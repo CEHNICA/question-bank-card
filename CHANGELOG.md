@@ -3,6 +3,13 @@
 这里记录源码改动；可下载安装包的版本以 [Releases](https://github.com/CEHNICA/question-bank-card/releases) 为准。
 
 
+## 未发布
+
+**双击文件夹可以展开，已经展开时连同下级一起收起**
+
+- **文件夹双击（`frontend/eagle/index.html`、`frontend/test_eagle_folder_keyboard.js`）**：收着的文件夹双击展开一层；已经展开时，双击收起这一支和下面的子文件夹。改名仍用 Enter 或 F2。
+
+
 ## 2.3.21
 
 **录入页入口留在原位、文件夹用键盘改名、上传遮罩盖住顶栏、空标签框不再乱弹**

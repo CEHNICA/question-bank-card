@@ -190,8 +190,9 @@ describe("文件夹键盘导航", () => {
     assert.match(html, /armFolderKeyboardIfTreeEvent\(/);
   });
 
-  it("文件夹按 F2 改名，双击只收起自己和全部子文件夹", () => {
-    assert.match(html, /ondblclick="event\.stopPropagation\(\); collapseFolderBranch\(/);
+  it("文件夹按 F2 改名，双击展开，已展开时收起自己和全部子文件夹", () => {
+    assert.match(html, /ondblclick="event\.stopPropagation\(\); toggleFolderByDoubleClick\(/);
+    assert.doesNotMatch(html, /ondblclick="event\.stopPropagation\(\); collapseFolderBranch\(/);
     assert.doesNotMatch(html, /ondblclick="event\.stopPropagation\(\); beginInlineTreeRename\(/);
     assert.doesNotMatch(html, /重命名此入库项目 \(或双击\)/);
     assert.doesNotMatch(html, /ondblclick="startRenamePaper/);
@@ -234,5 +235,27 @@ describe("文件夹键盘导航", () => {
     assert.equal(sandbox.writes, 1);
     sandbox.collapseFolderBranch("parent");
     assert.equal(sandbox.writes, 1, "已经收起时不再重画整棵树");
+
+    const toggleStart = html.indexOf("function collapseFolderBranch(");
+    const toggleEnd = html.indexOf("function handleTreeSearch(", toggleStart);
+    const toggle = {
+      folderNodeRegistry: sandbox.folderNodeRegistry,
+      folderTreeState: { expanded: new Set() },
+      writes: 0,
+      renders: 0,
+      writeExpandedFolderNodes() { toggle.writes += 1; },
+      renderFolderTree() { toggle.renders += 1; },
+      ensureExpandedFolderInView() {},
+    };
+    vm.runInNewContext(html.slice(toggleStart, toggleEnd), toggle);
+    toggle.toggleFolderByDoubleClick("parent");
+    assert.equal(toggle.folderTreeState.expanded.has("parent"), true);
+    assert.equal(toggle.folderTreeState.expanded.has("child"), false);
+    toggle.folderTreeState.expanded.add("child");
+    toggle.folderTreeState.expanded.add("grand");
+    toggle.toggleFolderByDoubleClick("parent");
+    assert.equal(toggle.folderTreeState.expanded.has("parent"), false);
+    assert.equal(toggle.folderTreeState.expanded.has("child"), false);
+    assert.equal(toggle.folderTreeState.expanded.has("grand"), false);
   });
 });

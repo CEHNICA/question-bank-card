@@ -4532,7 +4532,7 @@
           </div>
         </div>
         <div class="pt-2 border-t border-slate-100 flex items-center justify-between text-[11px] text-slate-500">
-          <span>点过文件夹后，上下键更换文件夹，Enter 或 F2 重命名；双击收起该文件夹及其全部子文件夹。Del 移入回收站，Esc 关闭弹窗。</span>
+          <span>点过文件夹后，上下键更换文件夹，Enter 或 F2 重命名；双击展开文件夹，已展开时连同子文件夹一起收起。Del 移入回收站，Esc 关闭弹窗。</span>
           <button type="button" onclick="closeShortcutsModal(); openEagleHelpModal();" class="text-emerald-700 hover:underline font-medium cursor-pointer">打开工作台使用指南 →</button>
         </div>
       </div>
@@ -21916,8 +21916,8 @@
         dragAttr + dropAttr + timeTip +
         ' oncontextmenu="handleFolderTreeContextMenu(event, \'' + safeNodeId + '\')">' +
         '<div class="flex items-center gap-1 min-w-0 cursor-pointer flex-1" onclick="applyFolderNode(\'' + safeNodeId + '\')"' +
-        ((node.type === 'paper' || node.type === 'book' || node.type === 'userfolder' || node.type === 'custom' || node.type === 'tag')
-          ? ' ondblclick="event.stopPropagation(); collapseFolderBranch(\'' + safeNodeId + '\')"'
+        (hasKids && (node.type === 'paper' || node.type === 'book' || node.type === 'book_chapter' || node.type === 'book_section' || node.type === 'userfolder' || node.type === 'custom' || node.type === 'tag')
+          ? ' ondblclick="event.stopPropagation(); toggleFolderByDoubleClick(\'' + safeNodeId + '\')"'
           : '') +
         '>' +
         arrow +
@@ -22018,6 +22018,16 @@
         if (typeof requestAnimationFrame === 'function') requestAnimationFrame(run);
         else run();
       }
+    }
+
+    /** 双击：收着的展开一层；已经展开的连同下级一起收起。 */
+    function toggleFolderByDoubleClick(nodeId) {
+      if (!nodeId || !folderNodeRegistry.get(nodeId)) return;
+      if (folderTreeState.expanded.has(nodeId)) {
+        collapseFolderBranch(nodeId);
+        return;
+      }
+      toggleFolderNode(nodeId);
     }
 
     function handleTreeSearch(val) {
