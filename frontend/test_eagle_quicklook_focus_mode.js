@@ -1,22 +1,24 @@
 "use strict";
-// 快速审题弹窗：「指针移开 → 弹窗壳整体消失，只剩题干」。
+// 快速审题弹窗由两层拼成：题卡（.ql-stem）和周围的白底外壳。
+// 鼠标移到周围黑色遮罩上满 2 秒后，外壳按减速曲线淡出并轻轻滑开，只留题卡。
+// 指针还在白底或题卡上时不淡出。回到按钮上再同样缓动淡入。
 //
-// 用户要的是：鼠标停在界面上时一切正常显示；鼠标移开这个界面后，
-// 除了题目，其余字面全部隐藏 —— 只是显示题目的感觉。
+// 外壳只改底色、边框、阴影和栏的透明度。
+// 不撤布局、不重新居中，题卡的大小和位置不动。
 //
-// 关键约束（都是踩过坑换来的）：
-//   · 题干必须像素级零衰减 → 祖先不能挂 CSS filter（滤镜没法让子元素反向提亮）。
-//   · 四周不能刻意压黑 → 遮罩保持原样，靠「弹窗壳透明」露出跟别处一样的画面。
-//   · 只藏不撤会留空隙 → 解析区与题名行用 display:none 撤出布局。
+// 关键约束：
+//   · 题卡必须像素级零衰减 → 祖先不能挂 CSS filter，也不能把面板 opacity 收成 0。
+//   · 四周不能刻意压黑 → 遮罩保持原样，外壳变透明后透出原来的遮罩。
+//   · 按钮仍占原来的位置，鼠标才能回到按钮上把外壳叫出来。
 //
 // 三档状态：
-//   指针在白色卡片内 → 全亮（徽标、题名、标签、解析区、底部按钮都在）
-//   指针移出卡片     → 弹窗壳消失（底色/边框/阴影全去），只剩题干白卡浮在原地
-//   触屏（hover:none）→ 永远全亮，否则手机上开屏就是一片灰，像坏了
+//   指针在按钮 / 顶栏 / 底栏上 → 外壳按同一段缓动淡入
+//   指针离开这些区域满 2 秒   → 外壳淡出，题卡留在原地
+//   触屏（hover:none）        → 永远全亮
 //
 // 判定必须锚在白色卡片（.ql-panel）而不是遮罩容器：
 // 遮罩容器是 inset-0 铺满视口，用它判 :hover 的话指针停在遮罩上仍算
-// 「在界面上」，压暗永远不触发。
+// 「在界面上」。
 const test = require("node:test");
 const assert = require("node:assert/strict");
 const fs = require("node:fs");
@@ -34,7 +36,7 @@ function quickLookSection() {
   return html.slice(start, end);
 }
 
-test("快速审题：指针移开后压暗只留题干", async (t) => {
+test("快速审题：离开按钮 2 秒后外壳淡出，题卡留在原地", async (t) => {
   const section = quickLookSection();
 
   await t.test("1. 白色卡片带 ql-panel 钩子，三块非题干区带 ql-chrome 钩子", () => {
@@ -49,47 +51,64 @@ test("快速审题：指针移开后压暗只留题干", async (t) => {
     );
   });
 
-  await t.test("2. 存在 is-idle 压暗规则，同时淡出 opacity 与 filter", () => {
+  await t.test("2. is-idle 只把栏的透明度收到 0，进出都用减速曲线", () => {
+    const curve = "1\\.2s cubic-bezier\\(0\\.32, 0\\.72, 0, 1\\)";
     assert.ok(
-      /#quickLookModal\.is-idle \.ql-chrome[^{]*\{[^}]*opacity: 0;[^}]*\}/.test(html),
-      "is-idle 时非题干区应完全淡出"
+      !/#quickLookModal\.is-idle \.ql-chrome[^{]*\{[^}]*opacity:\s*0/.test(html),
+      "顶栏和底栏不能再单独淡出，否则会和白底叠成两层"
     );
     assert.ok(
-      /#quickLookModal\.is-idle \.ql-chrome[^{]*\{[^}]*filter: blur\(1px\) brightness\(0\.7\);[^}]*\}/.test(html),
-      "is-idle 时非题干区应轻微模糊并降亮度"
+      new RegExp(`#quickLookModal\\.is-idle \\.ql-shell[^{]*\\{[^}]*transition:[^}]*opacity[^}]*${curve}`).test(html),
+      "淡出的过渡应写在 .is-idle 上：离开时慢慢淡出"
+    );
+    const shellBase = html.match(/#quickLookModal \.ql-shell \{[^}]*\}/);
+    assert.ok(shellBase && /transition:\s*none/.test(shellBase[0]),
+      "白底常态不带过渡，挪回鼠标时瞬间显示");
+    assert.ok(
+      /#quickLookModal\.is-idle \.ql-shell[^{]*\{[^}]*opacity:\s*0/.test(html),
+      "移开时这一张白底应整块变透明"
+    );
+    const cssRulesForSlide = html.replace(/\/\*[\s\S]*?\*\//g, "");
+    assert.ok(
+      !/#quickLookModal\.is-idle[^}]*translate3d/.test(cssRulesForSlide),
+      "顶栏和底栏不应再各自滑开，否则白底会分成几块"
+    );
+    const cssRules = html.replace(/\/\*[\s\S]*?\*\//g, "");
+    assert.ok(
+      !/#quickLookModal\.is-idle[^}]*filter:/.test(cssRules),
+      "淡出不再加模糊或压暗，避免发虚、发跳"
     );
   });
 
-  await t.test("2c. 移开时弹窗壳整体消失：面板与阅读区底色透明", () => {
-    // 「只有题目显示，其余地方都是和四周黑色一致的」= 弹窗壳的白底要一起没，
-    // 只剩题干卡片（.ql-stem）那块白纸浮在原地，四周透出跟别处一样的画面。
+  await t.test("2c. 外壳变透明，题卡不撤布局、不重新居中", () => {
+    const cssRules = html.replace(/\/\*[\s\S]*?\*\//g, "");
     assert.ok(
-      /#quickLookModal\.is-idle \.ql-panel[^{]*\{[^}]*background-color: transparent;[^}]*\}/.test(html),
-      "移开时面板底色应透明（白底消失）"
+      /#quickLookModal \.ql-panel \{[^}]*background-color:\s*transparent/.test(html),
+      "面板本身不另画一块白，白底只留在 .ql-shell"
     );
     assert.ok(
-      /#quickLookModal\.is-idle #qlReadingPane[^{]*\{[^}]*background-color: transparent;[^}]*\}/.test(html),
-      "移开时阅读区底色应透明"
+      /#quickLookModal \.ql-chrome[^{]*\{[^}]*background-color:\s*transparent/.test(html),
+      "顶栏、题名行和底栏不再各画一块底"
     );
-    // 解析区必须撤出布局：只藏不撤会留下占位空隙，题干卡片下方拖一条看不见的壳
     assert.ok(
-      /#quickLookModal\.is-idle #qlAnalysisContainer[^{]*\{[^}]*display: none;[^}]*\}/.test(html),
-      "移开时解析区应 display:none 撤出布局（只淡出会留空隙）"
+      /class="ql-shell"/.test(html),
+      "应有单独的整块白底 .ql-shell"
     );
-    // 题名行同理：撤掉后题干卡片才能居中
     assert.ok(
-      /#quickLookModal\.is-idle #qlReadingPane > \.ql-chrome[^{]*\{[^}]*display: none;[^}]*\}/.test(html),
-      "移开时题名行应 display:none 撤出布局"
+      !/#quickLookModal\.is-idle[^}]*display:\s*none/.test(cssRules),
+      "移开时不能把题名行或解析区撤出布局，否则题干会跳"
     );
-    // 居中：阅读区改竖排 + 居中对齐
     assert.ok(
-      /#quickLookModal\.is-idle #qlReadingPane[^{]*\{[^}]*justify-content: center;[^}]*\}/.test(html),
-      "移开时题干卡片应在视口垂直居中"
+      !/#quickLookModal\.is-idle[^}]*justify-content:\s*center/.test(cssRules),
+      "移开时不能把题干重新垂直居中"
     );
-    // 题干卡片必须有独立钩子，才能与弹窗壳区分开
+    assert.ok(
+      !/#quickLookModal\.is-idle[^}]*\.ql-stem/.test(cssRules),
+      "淡出规则不能改到题卡本身"
+    );
     assert.ok(
       /class="ql-stem bg-white rounded-xl/.test(html),
-      "题干卡片应有 ql-stem 钩子（唯一保留白底的那块）"
+      "题卡应有自己的白底，外壳透明后它还在"
     );
   });
 
@@ -128,8 +147,7 @@ test("快速审题：指针移开后压暗只留题干", async (t) => {
   await t.test("2b. 题干区不得挂任何滤镜 —— 题干像素必须零衰减", () => {
     // 踩过的坑：把 brightness 加在 .ql-panel 上想让整卡沉下去，
     // 但 CSS 滤镜没法让子元素反向提亮 → 题干跟着被压了 12%。
-    // 现在降亮度只加在非题干区，四周靠「弹窗壳透明」露出原画面，
-    // 不靠加深遮罩（遮罩一加深就是刻意压黑，与需求相悖）。
+    // 外壳可以去掉底色和阴影，但不能给面板加滤镜，也不能改它的尺寸。
     // 扫规则前先剥掉 /* */ 注释，否则本文件的说明文字会被当成规则误伤。
     const cssRules = html.replace(/\/\*[\s\S]*?\*\//g, "");
     // 逐条规则切开看（跨规则匹配会把后面规则的 brightness 一并吞进来）
@@ -157,15 +175,19 @@ test("快速审题：指针移开后压暗只留题干", async (t) => {
       ruleBlocks.some((r) => r.includes(".ql-panel") && /max-width:\s*1200px/.test(r)),
       "应有给 .ql-panel 设 max-width: 1200px 的规则"
     );
-    // 移开态的面板必须完全透明：白壳消失，四周透出跟别处一样的画面
-    assert.ok(
-      /#quickLookModal\.is-idle \.ql-panel[^{]*\{[^}]*background-color: transparent;[^}]*\}/.test(html),
-      "移开态面板应完全透明（弹窗壳消失）"
-    );
-    assert.ok(
-      /#quickLookModal\.is-idle \.ql-panel[^{]*\{[^}]*box-shadow: none;[^}]*\}/.test(html),
-      "移开态应去掉面板阴影（否则留下一个框）"
-    );
+    for (const rule of ruleBlocks) {
+      const selector = rule.split("{")[0];
+      const ruleBody = rule.slice(selector.length);
+      for (const part of selector.split(",").map((s) => s.trim())) {
+        const host = part.split(/[\s:>+~]+/).filter(Boolean).pop() || "";
+        if (host === ".ql-panel" && part.includes(".is-idle")) {
+          assert.ok(
+            !/\b(?:width|height|padding|margin|display|flex|brightness)\s*:/.test(ruleBody),
+            `移开态不能改面板尺寸或给它加滤镜：${ruleBody.trim()}`
+          );
+        }
+      }
+    }
   });
 
   await t.test("3. 题干容器不在淡出规则里（题干必须保持可读）", () => {
@@ -187,15 +209,23 @@ test("快速审题：指针移开后压暗只留题干", async (t) => {
         `淡出规则不应命中题干卡片：${block.slice(0, 80)}`
       );
     }
+    const shellAt = section.indexOf('class="ql-shell"');
+    const stemAt = section.indexOf('class="ql-stem ');
+    assert.ok(shellAt > -1 && stemAt > shellAt, "题卡应排在整块白底之后");
+    const insideShell = section.slice(shellAt, stemAt);
     assert.ok(
-      /#quickLookModal\.is-idle #qlAnalysisContainer/.test(html),
-      "答案与解析区属于「非题干」，应一并撤掉"
+      insideShell.includes("qlAnalysisContainer") && insideShell.includes("ql-chrome"),
+      "按钮和解析区应包在同一张白底里一起淡出"
+    );
+    assert.ok(
+      !/class="ql-stem /.test(insideShell),
+      "题卡不能包进要淡出的白底里"
     );
   });
 
   await t.test("4. :has() 兜底规则存在（JS 失效时仍能压暗）", () => {
     assert.ok(
-      /#quickLookModal:not\(\.ql-idle-js\):not\(:has\(\.ql-panel:hover\)\)/.test(html),
+      /#quickLookModal(?:\.ql-backdrop)?:not\(\.ql-idle-js\):not\(:has\(\.ql-panel:hover\)\)/.test(html),
       "应有 :has() 兜底规则，判定锚在白色卡片而非遮罩容器"
     );
     assert.ok(
@@ -290,14 +320,36 @@ test("快速审题：指针移开后压暗只留题干", async (t) => {
     );
   });
 
-  await t.test("6. 尊重系统的「减少动态效果」设置", () => {
-    const reducedIdx = html.indexOf("@media (prefers-reduced-motion: reduce)");
-    assert.ok(reducedIdx > -1, "应有 prefers-reduced-motion 媒体查询");
-    const block = html.slice(reducedIdx, reducedIdx + 600);
-    assert.ok(
-      /transition: none !important/.test(block),
-      "减少动效时应去掉过渡动画"
-    );
+  await t.test("6. 减少动态效果不能把外壳淡出收成 0 秒", () => {
+    const cssRules = html.replace(/\/\*[\s\S]*?\*\//g, "");
+    const blocks = [];
+    let from = 0;
+    for (;;) {
+      const at = cssRules.indexOf("@media (prefers-reduced-motion: reduce)", from);
+      if (at < 0) break;
+      const open = cssRules.indexOf("{", at);
+      let depth = 0;
+      let end = open;
+      for (let i = open; i < cssRules.length; i++) {
+        if (cssRules[i] === "{") depth++;
+        else if (cssRules[i] === "}") {
+          depth--;
+          if (depth === 0) {
+            end = i + 1;
+            break;
+          }
+        }
+      }
+      blocks.push(cssRules.slice(at, end));
+      from = end;
+    }
+    assert.ok(blocks.length > 0, "其他界面仍可尊重减少动态效果");
+    for (const block of blocks) {
+      assert.ok(
+        !/#quickLookModal/.test(block),
+        "减少动态效果不应关掉快速审题外壳的 1.2 秒过渡"
+      );
+    }
   });
 
   await t.test("7. JS 挂 pointerenter/pointerleave 到白色卡片并切 is-idle", () => {
@@ -308,7 +360,7 @@ test("快速审题：指针移开后压暗只留题干", async (t) => {
       mainScript.includes("function installQuickLookIdleHover"),
       "应定义 installQuickLookIdleHover"
     );
-    const fnStart = mainScript.indexOf("function installQuickLookIdleHover");
+    const fnStart = mainScript.indexOf("const QL_CHROME_HIDE_DELAY_MS");
     const fnEnd = mainScript.indexOf("function openQuickLookModal", fnStart);
     assert.ok(fnStart > -1 && fnEnd > fnStart, "应找到 installQuickLookIdleHover 函数体");
     const fnBody = mainScript.slice(fnStart, fnEnd);
@@ -318,12 +370,36 @@ test("快速审题：指针移开后压暗只留题干", async (t) => {
       "应在白色卡片上挂 pointerenter"
     );
     assert.ok(
-      /panel\.addEventListener\('pointerleave'/.test(fnBody),
-      "应在白色卡片上挂 pointerleave"
+      /modal\.addEventListener\('pointerover'/.test(fnBody),
+      "应在弹窗上辨认指针是否进入黑色遮罩"
+    );
+    assert.ok(
+      fnBody.includes("isQuickLookBackdrop"),
+      "只有进入黑色遮罩才开始隐藏"
+    );
+    assert.ok(
+      !fnBody.includes("pointerout"),
+      "在白底或题卡内部移动不能开始隐藏"
     );
     assert.ok(
       /classList\.toggle\('is-idle'/.test(fnBody),
       "应通过 classList 切换 is-idle（状态唯一真源 = DOM class）"
+    );
+    assert.ok(
+      /setTimeout\(/.test(fnBody) && /2000/.test(fnBody),
+      "鼠标移到黑色遮罩上后应等 2000 毫秒再隐藏"
+    );
+    assert.ok(
+      /clearTimeout/.test(fnBody),
+      "鼠标回到按钮上应取消尚未到期的隐藏"
+    );
+    assert.ok(
+      fnBody.includes("button") && fnBody.includes(".ql-chrome"),
+      "显示应认按钮和顶栏/底栏，题干上停留不把栏叫出来"
+    );
+    assert.ok(
+      /panel\.addEventListener\('pointerover'/.test(fnBody),
+      "从题干移到按钮时指针仍在卡片内，要用 pointerover 立刻显示"
     );
     assert.ok(
       fnBody.includes(".ql-panel"),
@@ -351,6 +427,10 @@ test("快速审题：指针移开后压暗只留题干", async (t) => {
       "打开时应清掉 is-idle，保证首次显示是全亮"
     );
     assert.ok(
+      openBody.includes("clearQuickLookChromeHideTimer()"),
+      "打开时应取消上一次留下的 2 秒隐藏计时"
+    );
+    assert.ok(
       openBody.includes("installQuickLookIdleHover()"),
       "打开时应安装悬停监听"
     );
@@ -367,6 +447,10 @@ test("快速审题：指针移开后压暗只留题干", async (t) => {
     assert.ok(
       closeBody.includes("classList.remove('is-idle')"),
       "关闭时应清掉 is-idle，否则下次打开会带着残态"
+    );
+    assert.ok(
+      closeBody.includes("clearQuickLookChromeHideTimer()"),
+      "关闭时应取消尚未到期的隐藏，避免关窗后计时还在走"
     );
   });
 
