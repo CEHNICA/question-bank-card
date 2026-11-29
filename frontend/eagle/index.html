@@ -671,6 +671,11 @@
     .eagle-q-figure { text-align: right; }
     html[data-q-figure-align="left"] .eagle-q-figure { text-align: left; }
     html[data-q-figure-align="center"] .eagle-q-figure { text-align: center; }
+    /* 配图随文：贴在引用它的那段文字右边，不占整屏 */
+    /* 锚定图是 float:right，容器要建立 BFC 才包得住，否则图会溢到下一块去 */
+    .eagle-analysis-body { display: flow-root; }
+    .eagle-q-figure-anchor { float: right; clear: right; margin: 4px 0 10px 16px; max-width: 42%; text-align: right; }
+    .eagle-q-figure-anchor img { max-width: 100%; max-height: 250px; width: auto; height: auto; border: 1px solid #e2e8f0; border-radius: 8px; background: #fff; padding: 4px; box-shadow: 0 1px 2px rgba(15, 23, 42, .06); }
     .qb-figure { margin: 0; border: 1px solid #e2e8f0; border-radius: 8px; padding: 6px; background: #ffffff; }
     .qb-figure img { display: block; max-width: min(100%, 300px); max-height: 210px; object-fit: contain; border-radius: 4px; }
     .qb-option .qb-figure { grid-column: 2; }
@@ -5546,6 +5551,102 @@
      * 将题干按段落切分为 HTML，同时保留跨行显示公式/表格块（$$...$$、\[...\]、裸 \begin{array}...\end{array}），
      * 避免按 \n 拆成多个 <p> 后导致 KaTeX auto-render 无法跨节点匹配定界符。
      */
+    /* ── 配图随文 ────────────────────────────────────────────────────
+       figure.anchor 写的是正文里引用它的那句话，渲染时把图插到那句话后面并右浮，
+       跟书上「文在左、图在右」的版式一样，图不再全堆在题干末尾占满屏幕。
+       figure.anchor_host='analysis' 的图属于解析正文，插在解析里。
+       没有 anchor、或者锚点落进公式中间的图，退回排在末尾（老行为）。 */
+    function eagleFigureHtml(f, qNum, anchored) {
+      const imgUrl = (f.url && f.url.startsWith('/') && API_BASE) ? (API_BASE + f.url) : (f.url || f.file || '');
+      if (!imgUrl) return '';
+      if (anchored) {
+        return `<div class="my-3 eagle-q-figure eagle-q-figure-anchor"><img src="${escapeHtml(imgUrl)}" alt="第 ${qNum} 题配图" /></div>`;
+      }
+      return `<div class="my-3 eagle-q-figure"><img src="${escapeHtml(imgUrl)}" alt="第 ${qNum} 题配图" class="max-h-56 max-w-full inline-block rounded-lg border border-slate-200 bg-white p-1.5 shadow-2xs" /></div>`;
+    }
+
+    /* 正文里的数学段区间。切分点落进公式中间会把公式劈成两半，这种锚点要作废。 */
+    function eagleMathSpans(text) {
+      const re = /(\$\$[\s\S]*?\$\$|\\\[[\s\S]*?\\\]|(?<!\\)\$[^$\n]+\$|\\\([^\n]*?\\\)|\\begin\{(array|cases|rcases|aligned|align\*?|alignedat|gather\*?|gathered|matrix|pmatrix|bmatrix|Bmatrix|vmatrix|Vmatrix|smallmatrix|split|multline\*?)\}[\s\S]*?\\end\{\2\})/g;
+      const spans = [];
+      let m;
+      while ((m = re.exec(text)) !== null) {
+        const bare = Boolean(m[2]);
+        const multi = m[0].includes('\n') && (m[0].startsWith('$$') || m[0].startsWith('\\['));
+        if (!bare && !multi) continue;
+        spans.push([m.index, m.index + m[0].length]);
+      }
+      return spans;
+    }
+
+    /* 找出可以插图的锚点：锚点要在正文里只出现一次，落点也不能切进公式中间。 */
+    function eagleFigureAnchors(text, figures) {
+      const src = String(text || '');
+      const spans = eagleMathSpans(src);
+      const hits = [];
+      for (const f of (Array.isArray(figures) ? figures : [])) {
+        if (!f) continue;
+        const anchor = f.anchor ? String(f.anchor) : '';
+        if (!anchor) continue;
+        const at = src.indexOf(anchor);
+        if (at < 0) continue;
+        if (src.indexOf(anchor, at + 1) >= 0) continue;
+        const end = at + anchor.length;
+        if (spans.some(span => end > span[0] && end < span[1])) continue;
+        hits.push({ f: f, at: at, end: end });
+      }
+      hits.sort((a, b) => a.at - b.at);
+      const kept = [];
+      let guard = -1;
+      for (const hit of hits) {
+        if (hit.at >= guard) { kept.push(hit); guard = hit.end; }
+      }
+      return kept;
+    }
+
+    /* 题干 HTML：带 anchor 的图插到引用它的句子后面，没有 anchor 的排末尾。 */
+    function renderEagleStemWithFiguresHtml(rawStem, stemFigures, qNum) {
+      const src = String(rawStem || '');
+      // 解析专用图（anchor_host='analysis'）跟着解析走，题干里不出现
+      const figs = (Array.isArray(stemFigures) ? stemFigures : []).filter(f => f && (f.anchor_host || 'stem') !== 'analysis');
+      if (!figs.length) return formatEagleStemBlocksHtml(src);
+      const kept = eagleFigureAnchors(src, figs);
+      if (!kept.length) {
+        return formatEagleStemBlocksHtml(src) + figs.map(f => eagleFigureHtml(f, qNum, false)).join('');
+      }
+      const used = new Set(kept.map(hit => hit.f));
+      const parts = [];
+      let cursor = 0;
+      for (const hit of kept) {
+        parts.push(formatEagleStemBlocksHtml(src.slice(cursor, hit.end)));
+        parts.push(eagleFigureHtml(hit.f, qNum, true));
+        cursor = hit.end;
+      }
+      parts.push(formatEagleStemBlocksHtml(src.slice(cursor)));
+      parts.push(figs.filter(f => !used.has(f)).map(f => eagleFigureHtml(f, qNum, false)).join(''));
+      return parts.join('');
+    }
+
+    /* 解析正文 HTML：解析自己引用的图（anchor_host='analysis'）插到对应句子后面。 */
+    function renderEagleAnalysisWithFiguresHtml(rawAnalysis, figures, qNum) {
+      const src = String(rawAnalysis || '');
+      if (!src.trim()) return '';
+      const figs = (Array.isArray(figures) ? figures : []).filter(f => f && (f.anchor_host || 'stem') === 'analysis');
+      const kept = eagleFigureAnchors(src, figs);
+      if (!kept.length) return escapeHtml(src.trim());
+      const used = new Set(kept.map(hit => hit.f));
+      const parts = [];
+      let cursor = 0;
+      for (const hit of kept) {
+        parts.push(escapeHtml(src.slice(cursor, hit.end)));
+        parts.push(eagleFigureHtml(hit.f, qNum, true));
+        cursor = hit.end;
+      }
+      parts.push(escapeHtml(src.slice(cursor)));
+      parts.push(figs.filter(f => !used.has(f)).map(f => eagleFigureHtml(f, qNum, false)).join(''));
+      return parts.join('');
+    }
+
     function formatEagleStemBlocksHtml(rawStem) {
       const normalized = String(rawStem || '').replace(/\r\n?/g, '\n');
       if (!normalized.trim()) return '';
@@ -6706,14 +6807,7 @@
           `;
         }).join('');
       } else if (stemFigures.length > 0) {
-        formattedStem += stemFigures.map(f => {
-          const imgUrl = (f.url && f.url.startsWith('/') && API_BASE) ? (API_BASE + f.url) : (f.url || '');
-          return `
-            <div class="my-3 eagle-q-figure">
-              <img src="${imgUrl}" alt="第 ${qNum} 题配图" class="max-h-56 max-w-full inline-block rounded-lg border border-slate-200 bg-white p-1.5 shadow-2xs" />
-            </div>
-          `;
-        }).join('');
+        formattedStem = renderEagleStemWithFiguresHtml(String(rawStem || ''), stemFigures, qNum);
       }
 
       const optionsHtml = renderAdaptiveOptionsHtml(rawOptions, optionFiguresMap, qNum);
@@ -6854,11 +6948,7 @@
       });
       let formattedStem = formatEagleStemBlocksHtml(rawStem);
       if (stemFigures.length > 0) {
-        formattedStem += stemFigures.map(f => {
-          const imgUrl = (f.url && f.url.startsWith('/') && API_BASE) ? (API_BASE + f.url) : (f.url || f.file || '');
-          if (!imgUrl) return '';
-          return `<div class="my-3 eagle-q-figure"><img src="${imgUrl}" alt="第 ${qNum} 题配图" class="max-h-56 max-w-full inline-block rounded-lg border border-slate-200 bg-white p-1.5 shadow-2xs" /></div>`;
-        }).join('');
+        formattedStem = renderEagleStemWithFiguresHtml(String(rawStem || ''), stemFigures, qNum);
       }
       // 原图题的正文：把原卷裁片逐段贴出来。裁片本身就是题目，缺了它卡片就是空的。
       if (rawQuestionImages.length > 0) {
@@ -12454,7 +12544,7 @@
               </button>
             </div>
             ${savedSol.answer ? `<div class="font-semibold text-emerald-900 text-xs">【答案】${escapeHtml(savedSol.answer)}</div>` : ''}
-            ${savedSol.analysis ? `<div class="eagle-analysis-body text-slate-800 leading-relaxed font-serif text-xs">${escapeHtml(String(savedSol.analysis).trim())}</div>` : ''}
+            ${savedSol.analysis ? `<div class="eagle-analysis-body text-slate-800 leading-relaxed font-serif text-xs">${renderEagleAnalysisWithFiguresHtml(savedSol.analysis, q.rawFigures, q.number || q.questionNumber || 1)}</div>` : ''}
             ${typeof SharedOneNote !== 'undefined' ? SharedOneNote.figuresHtml(savedSol, API_BASE) : ''}
           </div>
         `;
@@ -12475,7 +12565,7 @@
               </div>
             </div>
             ${q.rawAnswer ? `<div class="font-semibold text-emerald-800 text-xs">【答案】${escapeHtml(q.rawAnswer)}</div>` : ''}
-            <div class="eagle-analysis-body text-slate-700 leading-relaxed font-serif text-xs">${escapeHtml(String(q.rawAnalysis || '').trim())}</div>
+            <div class="eagle-analysis-body text-slate-700 leading-relaxed font-serif text-xs">${renderEagleAnalysisWithFiguresHtml(q.rawAnalysis, q.rawFigures, q.number || q.questionNumber || 1)}</div>
           </div>
         `;
       }
@@ -16335,11 +16425,7 @@
           return `<div class="my-2 eagle-q-figure"><img src="${escapeHtml(imgUrl)}" alt="原图题第 ${idx + 1} 段${escapeHtml(pageHint)}" loading="lazy" class="max-w-full inline-block rounded-lg border border-slate-200 bg-white p-1.5 shadow-2xs" /></div>`;
         }).join('');
       } else if (stemFigures.length > 0) {
-        formattedStem += stemFigures.map(f => {
-          const imgUrl = (f.url && f.url.startsWith('/') && API_BASE) ? (API_BASE + f.url) : (f.url || f.file || '');
-          if (!imgUrl) return '';
-          return `<div class="my-3 eagle-q-figure"><img src="${escapeHtml(imgUrl)}" alt="第 ${qNum} 题配图" class="max-h-56 max-w-full inline-block rounded-lg border border-slate-200 bg-white p-1.5 shadow-2xs" /></div>`;
-        }).join('');
+        formattedStem = renderEagleStemWithFiguresHtml(String(rawStem || ''), stemFigures, qNum);
       }
       const optHtml = renderAdaptiveOptionsHtml(rawOptions || {}, optionFiguresMap, qNum);
       if (optHtml) formattedStem += optHtml;

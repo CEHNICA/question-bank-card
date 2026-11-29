@@ -118,6 +118,13 @@ def _content_figure(figure: dict) -> dict:
     parts = figure_parts(figure)
     if parts:
         item["parts"] = parts
+    # 配图随文：anchor 是正文里引用这张图的那句话，anchor_host 说明这段话
+    # 在题干（stem）还是在解析（analysis）里。渲染时按它把图贴回那段话旁边，
+    # 图就不再全堆在题干末尾。这两个字段不参与版本身份比对，也不进指纹。
+    anchor = figure.get("anchor")
+    if isinstance(anchor, str) and anchor.strip():
+        item["anchor"] = anchor
+        item["anchor_host"] = "analysis" if figure.get("anchor_host") == "analysis" else "stem"
     return item
 
 
@@ -769,6 +776,38 @@ def publish(question: Question, *, queue_enrichment: bool = True) -> tuple[Publi
             shutil.rmtree(settings.DATA_ROOT / "library-solutions" / str(publication_id), ignore_errors=True)
             raise
     return publication, True
+
+
+def sync_figure_anchors(publication: PublishedQuestion, content: dict) -> bool:
+    """把配图锚点同步进已发布的快照，返回是否真的改了。
+
+    锚点只决定「图摆在哪」，不参与版本身份（content_hash 不含它），所以内容
+    身份没变时 publish 会沿用旧快照，新加的锚点就落不进去。这里把锚点就地
+    同步到快照里对应的图上，别的字段一个字不动，content_hash 也不用重算。
+
+    锚点是渲染元数据而不是题目内容，所以不需要新版本 —— 题面、答案、解析、
+    裁框都没变，学生看到的还是同一道题。
+    """
+    old_figures = (publication.content or {}).get("figures") or []
+    new_figures = content.get("figures") or []
+    old_anchors = [f.get("anchor") for f in old_figures if isinstance(f, dict)]
+    new_anchors = [f.get("anchor") for f in new_figures if isinstance(f, dict)]
+    if old_anchors == new_anchors:
+        return False
+    figures = deepcopy(old_figures)
+    for figure, source in zip(figures, new_figures):
+        if not isinstance(figure, dict) or not isinstance(source, dict):
+            continue
+        anchor = source.get("anchor")
+        if anchor:
+            figure["anchor"] = anchor
+            figure["anchor_host"] = "analysis" if source.get("anchor_host") == "analysis" else "stem"
+        else:
+            figure.pop("anchor", None)
+            figure.pop("anchor_host", None)
+    publication.content = {**(publication.content or {}), "figures": figures}
+    publication.save(update_fields=["content"])
+    return True
 
 
 def _materialize_word_solution_figures(question: Question, publication: PublishedQuestion) -> None:

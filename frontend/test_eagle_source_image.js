@@ -47,6 +47,16 @@ const inlineEnd = js.indexOf("\n    function ", inlineStart + 10);
 assert.ok(inlineStart > 0 && inlineEnd > inlineStart, "inlineStemPreview 必须存在（原图题速览行要有专门的文案）");
 const inlineBody = js.slice(inlineStart, inlineEnd);
 
+// 题面渲染现在走「配图随文」，转换函数的依赖也得一起进沙箱。
+const anchorBodies = ["eagleFigureHtml", "eagleMathSpans", "eagleFigureAnchors", "renderEagleStemWithFiguresHtml"]
+  .map((name) => {
+    const start = js.indexOf(`function ${name}(`);
+    const end = js.indexOf("\n    function ", start + 10);
+    assert.ok(start > 0 && end > start, `${name} 必须能被切出来`);
+    return js.slice(start, end);
+  })
+  .join("\n");
+
 const scope = {
   API_BASE: "",
   LIBRARY_TYPE_NAMES: { single_choice: "单选题", free_response: "解答题" },
@@ -56,7 +66,10 @@ const scope = {
   renderAdaptiveOptionsHtml: () => "",
   buildPendingTagSuggestions: () => [],
 };
-vm.runInNewContext(escapeBody + "\n" + formatStemBody + "\n" + cleanBody + "\n" + inlineBody + "\n" + convertBody, scope);
+vm.runInNewContext(
+  escapeBody + "\n" + formatStemBody + "\n" + anchorBodies + "\n" + cleanBody + "\n" + inlineBody + "\n" + convertBody,
+  scope,
+);
 assert.equal(typeof scope.convertLibraryListItem, "function");
 assert.equal(typeof scope.inlineStemPreview, "function");
 
