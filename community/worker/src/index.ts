@@ -7,6 +7,8 @@ import { postRoutes } from "./posts.ts";
 import { redeemRoutes } from "./redeem.ts";
 import { salesRoutes } from "./sales.ts";
 import { adminRoutes } from "./admin.ts";
+import { recoveryRoutes } from "./recovery.ts";
+import { recoveryEnabled } from "./mail.ts";
 
 export function createApp() {
   const app = new Hono<AppBindings>();
@@ -41,6 +43,7 @@ export function createApp() {
     c.json({
       site_name: c.env.SITE_NAME || "题有据社区",
       turnstile_site_key: c.env.TURNSTILE_SITE_KEY || "",
+      recovery_email_enabled: recoveryEnabled(c.env),
       max_pack_mb: Number(c.env.MAX_PACK_MB || 50),
       admin_max_pack_mb: Number(c.env.ADMIN_MAX_PACK_MB || 95),
       user_storage_quota_mb: Number(c.env.USER_STORAGE_QUOTA_MB || 500),
@@ -49,6 +52,7 @@ export function createApp() {
   );
 
   app.route("/api", authRoutes);
+  app.route("/api", recoveryRoutes);
   app.route("/api", packRoutes);
   app.route("/api", postRoutes);
   app.route("/api", redeemRoutes);
@@ -67,6 +71,7 @@ export async function runMaintenance(env: Env, nowMs = Date.now()) {
   const [expiredSessions, expiredRates] = await env.DB.batch([
     env.DB.prepare("DELETE FROM sessions WHERE expires_at < ?").bind(nowMs),
     env.DB.prepare("DELETE FROM rate_events WHERE at < ?").bind(rateCutoff),
+    env.DB.prepare("DELETE FROM recovery_links WHERE expires_at <= ?").bind(nowMs),
   ]);
   return {
     ...packResult,

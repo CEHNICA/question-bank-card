@@ -181,3 +181,27 @@ CREATE TABLE IF NOT EXISTS desktop_tokens (
   created_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ', 'now'))
 );
 CREATE INDEX IF NOT EXISTS desktop_tokens_user ON desktop_tokens(user_id);
+
+-- 在已有数据库上可单独运行 migrations/001-account-recovery.sql。
+CREATE TABLE IF NOT EXISTS recovery_emails (
+  user_id INTEGER PRIMARY KEY REFERENCES users(id) ON DELETE CASCADE,
+  email TEXT NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS recovery_links (
+  user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+  purpose TEXT NOT NULL CHECK (purpose IN ('bind', 'reset')),
+  email TEXT NOT NULL,
+  token_hash TEXT NOT NULL UNIQUE,
+  expires_at INTEGER NOT NULL,
+  PRIMARY KEY (user_id, purpose)
+);
+
+CREATE INDEX IF NOT EXISTS recovery_links_expires ON recovery_links(expires_at);
+
+CREATE TRIGGER IF NOT EXISTS clear_recovery_links_on_password_change
+AFTER UPDATE OF password_hash ON users
+WHEN OLD.password_hash <> NEW.password_hash
+BEGIN
+  DELETE FROM recovery_links WHERE user_id = NEW.id;
+END;

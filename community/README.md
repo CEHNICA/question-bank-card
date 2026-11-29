@@ -4,7 +4,7 @@
 
 - 题包：桌面版「导出为社区题包」生成的 zip，上传后**先审后发**；详情页只预览前 3 道题的题干，不含答案解析。
 - 售卖：**只有声明原创、且不带原卷的题包能定价**（元，1～999）。作者在「我的 → 收款方式」填收款说明或上传收款码（只给登录用户看）；买家直接付给作者后点「我已付款」，作者核对到账后一键开通。兑换码保留给团购、线下发放，只在生成时显示一次，库里只存哈希。**平台不代收钱、不存余额、不抽成**；作者「我的」页按开通时标价估算收入，仅供参考。
-- 表结构改动没有迁移脚本：上线前本地库可以直接删掉 `worker/.wrangler/state` 重建；上线后再改表需要另写 `ALTER TABLE`。
+- 全新数据库运行 `schema.sql`。已上线数据库使用相应的迁移脚本，例如下文的邮箱恢复迁移。
 - 心得：Markdown + KaTeX 帖子，评论、点赞，可挂题包。
 - 举报与下架、封号由管理员处理。
 
@@ -75,6 +75,23 @@ node scripts/e2e.mjs http://127.0.0.1:8787 <题有据社区题包-xxx.zip> --loc
    ```
 
 7. 用虚构题包验收：Turnstile 用的是正式密钥时，脚本无法自动注册。可以临时把站点切到 Cloudflare 官方测试密钥跑一遍 `node scripts/e2e.mjs https://community.你的域名 <zip>`（没有 `--local`，需先按第 6 步手动提升脚本注册的作者），也可以在网页上手动走一遍：上传 → 审核 → 设价 → 生成兑换码 → 另一个账号兑换 → 下载 → 桌面版「从备份合并」导入。
+
+## 开通邮箱找回密码
+
+在部署新版 Worker 前，先给现有生产库加上邮箱恢复表。以下命令在 `community` 目录运行：
+
+```powershell
+npx wrangler d1 execute tiyouju-community --remote --config worker/wrangler.toml --file migrations/001-account-recovery.sql
+```
+
+在 `worker/wrangler.toml` 设置 `RECOVERY_ORIGIN` 为社区的正式 HTTPS 网址。到 [Google 应用专用密码](https://myaccount.google.com/apppasswords) 创建一个专用于题有据的密码（Gmail 须开启两步验证）。在 Cloudflare Worker 的「设置 → 变量和机密」添加两个 **Secret**，`RECOVERY_GMAIL` 存发件 Gmail，`RECOVERY_GMAIL_APP_PASSWORD` 存应用专用密码。也可逐条运行以下命令，在 Wrangler 的隐藏提示里输入对应值。
+
+```powershell
+npx wrangler secret put RECOVERY_GMAIL --config worker/wrangler.toml
+npx wrangler secret put RECOVERY_GMAIL_APP_PASSWORD --config worker/wrangler.toml
+```
+
+运行 `npm run deploy`。配置完整后，「我的」出现找回密码邮箱，登录页出现「忘记密码」。用一个测试账号在「我的」验证邮箱，再退出并从登录页发起重置，确认邮件送达且新密码可以登录。邮箱可以是用户自己的其他邮件服务，只有发件账号使用 Gmail。已有账号必须先登录完成邮箱验证才能使用找回密码。
 
 ## 免费额度与防超额机制
 

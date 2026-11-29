@@ -27,6 +27,7 @@ bucket_name = "tiyouju-community-packs"
 
 [vars]
 SITE_NAME = "题有据社区"
+RECOVERY_ORIGIN = "https://community.tiyouju.com"
 # Turnstile 站点密钥是公开的（对应「题有据社区」小组件）。
 TURNSTILE_SITE_KEY = "0x4AAAAAAGUDaO1f7mbr5-CX"
 MAX_PACK_MB = "15"
@@ -53,4 +54,6 @@ crons = ["*/15 * * * *"]
 # 以下只用 `npx wrangler secret put <名字>` 设置，不写进仓库：
 #   TURNSTILE_SECRET   Turnstile 服务端密钥
 #   DOWNLOAD_SECRET    签发短时下载链接用的随机串（32 字节以上）
+#   RECOVERY_GMAIL     用于发送账号验证和重置邮件的 Gmail 地址
+#   RECOVERY_GMAIL_APP_PASSWORD  Gmail 应用专用密码，用于发送账号验证和重置邮件
 # 本机 `wrangler dev` 用 worker/.dev.vars（参照 .dev.vars.example，已被 .gitignore 忽略）。
