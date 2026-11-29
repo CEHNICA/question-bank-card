@@ -14686,6 +14686,7 @@
       const setIdle = (idle) => {
         // 只认鼠标指针：触摸笔/手指的 enter/leave 语义不可靠
         if (idle && !window.matchMedia('(hover: hover)').matches) return;
+        if (idle && document.activeElement?.matches?.(':focus-visible') && panel.contains(document.activeElement)) return;
         modal.classList.toggle('is-idle', idle);
       };
       const isQuickLookChrome = (node) => {
@@ -14700,6 +14701,8 @@
         clearQuickLookChromeHideTimer();
         setIdle(false);
       };
+      // Tab 进入按钮时同样恢复外壳，不能让键盘焦点停在透明按钮上。
+      panel.addEventListener('focusin', showChrome);
       const scheduleHide = () => {
         clearQuickLookChromeHideTimer();
         quickLookChromeHideTimer = setTimeout(() => {
@@ -21097,7 +21100,7 @@
       return sortFolderTreeNodes((childMap.get('__root__') || []).map(child => build(child, sectionMode)), sectionMode);
     }
 
-    function applyCustomSmartFolder(id) {
+    function applyCustomSmartFolder(id, preserveExpansion = false) {
       const item = readCustomSmartFolders().find(x => x.id === id);
       if (!item) return;
       const f = item.filter || {};
@@ -21129,7 +21132,7 @@
       folderTreeState.activeId = 'custom:' + id;
       syncExcludeUsedSelectUi();
       syncFilterDropdownStates();
-      renderFolderTree();
+      if (!preserveExpansion || !syncFolderTreeActiveHighlight(folderTreeState.activeId)) renderFolderTree();
       renderInlineActiveChips();
       updateFavoritesBadge();
       applyFilters();
@@ -21987,8 +21990,8 @@
         '"' +
         dragAttr + dropAttr + timeTip +
         ' oncontextmenu="handleFolderTreeContextMenu(event, \'' + safeNodeId + '\')">' +
-        '<div class="flex items-center gap-1 min-w-0 cursor-pointer flex-1" onclick="applyFolderNode(\'' + safeNodeId + '\')"' +
-        (hasKids && (node.type === 'paper' || node.type === 'book' || node.type === 'book_chapter' || node.type === 'book_section' || node.type === 'userfolder' || node.type === 'custom' || node.type === 'tag')
+        '<div class="flex items-center gap-1 min-w-0 cursor-pointer flex-1" onclick="applyFolderNode(\'' + safeNodeId + '\', true)"' +
+        (hasKids
           ? ' ondblclick="event.stopPropagation(); toggleFolderByDoubleClick(\'' + safeNodeId + '\')"'
           : '') +
         '>' +
@@ -23084,7 +23087,7 @@
       return true;
     }
 
-    function applyFolderNode(nodeId) {
+    function applyFolderNode(nodeId, preserveExpansion = false) {
       let node = folderNodeRegistry.get(nodeId);
       // NOTE: 专项视图与回收站已收纳进左上角 ≡ 主菜单，可能不在左侧树注册表中，按前缀兜底构造节点
       if (!node && typeof nodeId === 'string') {
@@ -23122,6 +23125,9 @@
       if (typeof armFolderKeyboardIfTreeEvent === 'function') armFolderKeyboardIfTreeEvent(typeof window !== 'undefined' ? window.event : null);
       folderTreeState.activeId = nodeId;
       const expandedSizeBefore = folderTreeState.expanded.size;
+      // 鼠标单击只选中和筛题。若先自动展开自己并重画，随后的双击会反向收起。
+      // 键盘定位等调用仍保留原来的自动展开行为。
+      const revealSelection = () => { if (!preserveExpansion) expandFolderAncestors(nodeId); };
 
       filterState.smartFilter = '';
       filterState.paperId = '';
@@ -23136,12 +23142,12 @@
         filterState.folderType = 'all';
       } else if (node.type === 'userfolder') {
         filterState.userFolderId = node.folderId;
-        expandFolderAncestors(nodeId);
+        revealSelection();
       } else if (node.type === 'paper' || node.type === 'book') {
         filterState.folderPaperIds = [node.paperId];
         filterState.paperId = node.paperId;
         filterState.paperName = node.label;
-        expandFolderAncestors(nodeId);
+        revealSelection();
         // 缺题时只拉「已入库」清单（/api/library?document=），不拉整卷 paper_detail：
         // 《思想方法导引》五百多题的原卷裁片会把主线程卡死，也会把未入库题混进题库。
         const targetPaper = papersData.find(p => p.id === node.paperId);
@@ -23155,9 +23161,11 @@
         }
       } else if (node.type === 'tag') {
         filterState.folderTagIds = collectTagIds(node);
-        expandFolderAncestors(nodeId);
-        folderTreeState.expanded.add(nodeId);
-        writeExpandedFolderNodes();
+        if (!preserveExpansion) {
+          expandFolderAncestors(nodeId);
+          folderTreeState.expanded.add(nodeId);
+          writeExpandedFolderNodes();
+        }
       } else if (node.type === 'bookchapter') {
         // 章/节：用「章号/节名」筛选，不能只挂 paperId（那会把整本教材都放出来）
         filterState.folderSections = [{
@@ -23166,7 +23174,7 @@
           value: node.chapterNo,
           groupName: node.chapterGroupName || ''
         }];
-        expandFolderAncestors(nodeId);
+        revealSelection();
       } else if (node.type === 'booksection') {
         filterState.folderSections = [{
           paperId: node.paperId,
@@ -23176,15 +23184,17 @@
           value: node.sectionName,
           matchMode: node.sectionMatchMode || 'exact'
         }];
-        expandFolderAncestors(nodeId);
+        revealSelection();
       } else if (node.type === 'group') {
         (node.children || []).forEach(c => {
           if (c.type === 'paper') filterState.folderPaperIds.push(c.paperId);
           if (c.type === 'book') filterState.folderPaperIds.push(c.paperId);
           if (c.type === 'tag') filterState.folderTagIds.push.apply(filterState.folderTagIds, collectTagIds(c));
         });
-        folderTreeState.expanded.add(nodeId);
-        writeExpandedFolderNodes();
+        if (!preserveExpansion) {
+          folderTreeState.expanded.add(nodeId);
+          writeExpandedFolderNodes();
+        }
       } else if (node.type === 'smart') {
         if (node.smartKey === 'random') {
           randomShuffleSeed = Date.now() + Math.random();
@@ -23192,7 +23202,7 @@
         filterState.smartFilter = node.smartKey;
         filterState.folderType = 'smart';
       } else if (node.type === 'custom') {
-        applyCustomSmartFolder(node.customId);
+        applyCustomSmartFolder(node.customId, preserveExpansion);
         if (typeof settleFolderKeyboardAfterApply === 'function') settleFolderKeyboardAfterApply();
         return;
       }
