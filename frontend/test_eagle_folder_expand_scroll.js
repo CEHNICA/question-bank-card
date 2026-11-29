@@ -27,7 +27,7 @@ describe("左栏展开文件夹自动滚入视口", () => {
   });
 
   it("3. 展开后才滚动，收起不抢滚动", () => {
-    const match = html.match(/function toggleFolderNode\(nodeId\) \{[\s\S]*?\n {4}function handleTreeSearch/);
+    const match = html.match(/function toggleFolderNode\(nodeId[^)]*\) \{[\s\S]*?\n {4}function handleTreeSearch/);
     assert.ok(match);
     assert.match(match[0], /if \(willExpand\)/);
     assert.doesNotMatch(match[0], /ensureExpandedFolderInView\(nodeId\);\s*\n\s*writeExpanded/);
