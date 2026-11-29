@@ -3,13 +3,13 @@
 这里记录源码改动；可下载安装包的版本以 [Releases](https://github.com/CEHNICA/question-bank-card/releases) 为准。
 
 
-## 未发布
+## 2.3.22
 
-**双击文件夹可以展开，已经展开时连同下级一起收起**
+**双击文件夹可以展开，已经展开时连同下级一起收起；快速审题的按钮栏晚 2 秒再淡出，题卡大小不变**
+
+- 说明见 [2.3.22 更新说明](docs/release-notes-v2.3.22.md)。
 
 - **文件夹双击（`frontend/eagle/index.html`、`frontend/test_eagle_folder_keyboard.js`）**：收着的文件夹双击展开一层；已经展开时，双击收起这一支和下面的子文件夹。改名仍用 Enter 或 F2。
-
-**快速审题的按钮栏晚 2 秒再淡出，题卡大小不变**
 
 - **快速审题（`frontend/eagle/index.html`、`frontend/test_eagle_quicklook_focus_mode.js`）**：界面分成题卡和周围白底两层。只有鼠标移到周围黑色遮罩上才开始计时，满 2 秒后周围白底作为一整块按 1.2 秒淡出，只留题卡。顶栏、阅读区和底栏不再各画一块底、也不再分开滑走。系统开了「减少动态效果」时，这层外壳仍按 1.2 秒播放。指针还在白底或题卡上时不淡出。鼠标回到按钮上，外壳瞬间显示。题卡的大小和位置不动。
 
