@@ -721,77 +721,69 @@
     #quickLookModal .katex-display,
     .eagle-stem-math .katex-display { margin: 0.45rem 0; overflow-x: auto; overflow-y: hidden; }
 
-    /* ---- 快速审题：加宽 + 指针移开只留题干 ----
+    /* ---- 快速审题：题卡和白底外壳是两层 ----
        ① 加宽：920px → 1200px。
           走自定义钩子而不是 max-w-[1200px]：tailwind.css 是预编译产物
           （tailwindcss@3.4.17，见 frontend/tailwind.config.js 注释），
           新增 utility class 不会进产物，样式会静默失效。
           本 <style> 在 tailwind.css 之后，同权重后来居上，直接生效。
-       ② 指针移开 → 只留题目：非题干区（头部 / 题名行 / 底部条 / 解析区）淡出到近乎不可见。
-          不用 display:none：物理隐藏会让弹窗高度塌缩，题干位置跳一下。
-       ③ 题干绝对不能被压暗 —— 这是「仅仅显示题目」的前提。
-          踩过的坑：原先把 brightness(.88) 加在 .ql-panel 上，想让整卡沉下去，
-          但 CSS 滤镜没法让子元素反向提亮 → 题干跟着被压了 12%（实测暗度比 0.877），
-          唯一该亮的东西反而也暗了。
-          现在改成三条互不干扰的路：
-            · 题干区：不加任何 filter、不降 opacity —— 像素级零衰减。
-            · 弹窗壳：底色/边框/阴影全去掉，壳整个消失。
-            · 四周：遮罩保持原样（不刻意压黑），壳透明后透出的是
-              跟别处一样的画面 —— 只剩题干那块白纸浮着。
-       ④ 判定锚在白色卡片（.ql-panel）而不是遮罩容器：
-          遮罩容器是 inset-0 铺满视口，用它判 :hover 的话，
-          指针停在遮罩上仍算「在界面上」，压暗永远不触发。
-       ⑤ 双保险：JS 切 .is-idle（主路径，可测） + :has() 兜底（JS 失效时仍能用）。
-          JS 挂上监听后给弹窗加上 .ql-idle-js，:has() 就不再参与。
-          否则按空格打开的第一帧，指针还没被算进刚出现的卡片，
-          :has() 会先把顶栏和底栏藏掉，0.18 秒的过渡再把它们淡回来，闪一下。
-       ⑥ 触屏（hover: none）永远全亮 —— 否则手机上开屏就是一片灰，像坏了。 */
+       ② 两层拼在一起：
+          · 题卡是 .ql-stem，自己有白底、边框和阴影。
+          ·           周围的白只有 .ql-shell 这一张。顶栏、阅读区、题名行、底栏不再各画一块底。
+          鼠标移到周围黑色遮罩上满 2 秒后，这一张白底连同按钮一起淡出，只剩题卡。
+          指针还在白底或题卡上时不淡出。
+          不撤出布局、不滑动栏、不重新居中，题卡的大小和位置不动。
+          按钮仍占原来的位置，鼠标回到按钮上就能点中，外壳再滑回来。
+       ③ 题卡不加 filter、不降 opacity。滤镜挂在祖先上时子元素没法单独提亮。
+          外壳也不要用面板的 opacity，否则题卡会跟着变淡。
+       ④ 判定锚在 .ql-panel 而不是遮罩容器：遮罩是 inset-0 铺满视口。
+       ⑤ JS 在离开 2 秒后切 .is-idle；:has() 只在 JS 没接管时兜底。
+          挂上监听后给弹窗加上 .ql-idle-js。
+          否则按空格打开的第一帧会先把外壳藏掉再淡回来。
+       ⑥ 藏和出现用同一条减速曲线（0.32, 0.72, 0, 1）：一开始就动，结尾慢慢停。
+          ease-in-out 会先顿一下再加速，大块白底看着发僵。
+          出现那一侧如果写成 transition:none，离开前的样式也是 none，外壳会直接跳没。
+       ⑦ 触屏（hover: none）永远全亮。 */
     #quickLookModal .ql-panel { max-width: 1200px; }
-    /* 壳消失要有过渡，不然「壳没了」是硬切，看着像界面崩了 */
     #quickLookModal .ql-panel {
-      transition: background-color 0.18s ease, border-color 0.18s ease, box-shadow 0.18s ease;
-    }
-    #quickLookModal .ql-chrome,
-    #quickLookModal #qlAnalysisContainer { transition: opacity 0.18s ease, filter 0.18s ease; }
-    /* 移开 → 只剩题目：面板与阅读区的底色一起透明，
-       弹窗壳消失，题干卡片（.ql-stem，白底）浮在原地，
-       四周透出跟别处一样的画面 —— 不刻意压黑。
-       注意：这里**不加深遮罩**。遮罩保持原样（bg-slate-900/70），
-       壳透明后透出来的就是遮罩 + Eagle 界面，跟四周完全一致；
-       刻意加深反而会让弹窗那块比四周更黑，与「变成旁边的颜色」相悖。 */
-    #quickLookModal.is-idle .ql-panel,
-    #quickLookModal.ql-backdrop:not(.ql-idle-js):not(:has(.ql-panel:hover)) .ql-panel {
+      position: relative;
       background-color: transparent;
       border-color: transparent;
       box-shadow: none;
     }
-    /* 阅读区改成竖排居中：题名行撤掉后，题干卡片落在视口正中 */
-    #quickLookModal.is-idle #qlReadingPane,
-    #quickLookModal.ql-backdrop:not(.ql-idle-js):not(:has(.ql-panel:hover)) #qlReadingPane {
-      background-color: transparent;
+    /* 周围白底和按钮在同一层里淡出。题卡在这一层外面，不跟着变淡。 */
+    #quickLookModal .ql-shell {
+      position: relative;
+      z-index: 0;
+      flex: 1 1 auto;
+      min-height: 0;
       display: flex;
       flex-direction: column;
-      justify-content: center;
+      border-radius: 1rem;
+      background-color: #ffffff;
+      border: 1px solid rgb(226 232 240);
+      box-shadow: 0 25px 50px -12px rgb(0 0 0 / 0.25);
+      /* 常态不带过渡：鼠标挪回按钮时瞬间显示。淡出的过渡写在 .is-idle 上（见下） */
+      transition: none;
     }
-    /* 题名行：移开时完全撤出布局（只藏不撤会留一条空白，
-       题干卡片就贴不到正中） */
-    #quickLookModal.is-idle #qlReadingPane > .ql-chrome,
-    #quickLookModal.ql-backdrop:not(.ql-idle-js):not(:has(.ql-panel:hover))
-      #qlReadingPane
-      > .ql-chrome {
-      display: none;
+    #quickLookModal .ql-chrome,
+    #quickLookModal #qlReadingPane {
+      background-color: transparent;
     }
-    /* 非题干区淡出 + 降亮度（降亮度加在这里，题干不受牵连）。
-       解析区用 display:none 而不是 opacity:0 —— 只藏不撤会留下占位空隙，
-       题干卡片下方拖一条看不见的壳。 */
-    #quickLookModal.is-idle .ql-chrome,
-    #quickLookModal:not(.ql-idle-js):not(:has(.ql-panel:hover)) .ql-chrome {
+    #quickLookModal .ql-chrome {
+      border-color: transparent;
+      box-shadow: none;
+    }
+    #quickLookModal .ql-stem {
+      position: absolute;
+      z-index: 2;
+      margin: 0;
+    }
+    /* 离开 2 秒后：慢慢淡出。过渡由目标状态（.is-idle）决定，所以只写在这里。 */
+    #quickLookModal.is-idle .ql-shell,
+    #quickLookModal.ql-backdrop:not(.ql-idle-js):not(:has(.ql-panel:hover)) .ql-shell {
       opacity: 0;
-      filter: blur(1px) brightness(0.7);
-    }
-    #quickLookModal.is-idle #qlAnalysisContainer,
-    #quickLookModal:not(.ql-idle-js):not(:has(.ql-panel:hover)) #qlAnalysisContainer {
-      display: none;
+      transition: opacity 1.2s cubic-bezier(0.32, 0.72, 0, 1);
     }
     /* 触屏没有 hover：永远全亮，绝不压暗（仓库同款先例见 .qc-evidence-btn） */
     @media (hover: none) {
@@ -799,6 +791,9 @@
         background-color: #ffffff !important;
         border-color: rgb(226 232 240) !important;
         box-shadow: 0 25px 50px -12px rgb(0 0 0 / 0.25) !important;
+      }
+      #quickLookModal .ql-shell {
+        opacity: 1 !important;
       }
       #quickLookModal #qlReadingPane {
         background-color: rgb(248 250 252 / 0.45) !important;
@@ -810,19 +805,18 @@
       #quickLookModal .ql-chrome {
         opacity: 1 !important;
         filter: none !important;
+        transform: none !important;
       }
       #quickLookModal #qlAnalysisContainer {
         display: block !important;
         opacity: 1 !important;
         filter: none !important;
+        transform: none !important;
       }
     }
-    /* 尊重系统的「减少动态效果」：压暗瞬时完成，不做过渡 */
-    @media (prefers-reduced-motion: reduce) {
-      #quickLookModal.ql-backdrop,
-      #quickLookModal .ql-chrome,
-      #quickLookModal #qlAnalysisContainer { transition: none !important; }
-    }
+    /* 这层外壳的淡出是用户明确要看的动画。
+       Windows 开了「减少动态效果」时，prefers-reduced-motion 会把过渡收成 0 秒，
+       1.2 秒的曲线一次都播不出来。这里不跟着关掉。 */
 
     /* ---- 右侧属性顶栏：名字/备注/链接收成「可选轻行」，别像三张表单 ---- */
     .inspector-meta-quiet {
@@ -4262,6 +4256,7 @@
   <!-- ================= 1. 空格快速审题模态框 (Eagle Spacebar Quick Look) ================= -->
   <div id="quickLookModal" class="ql-backdrop hidden fixed inset-0 z-[10005] flex items-center justify-center bg-slate-900/70 backdrop-blur-xs p-3 sm:p-5" onclick="closeQuickLookModal()">
     <div class="ql-panel bg-white rounded-2xl shadow-2xl w-full max-h-[92vh] flex flex-col overflow-hidden border border-slate-200" onclick="event.stopPropagation()">
+      <div class="ql-shell">
       <!-- 头部：单行紧凑不换行，聚焦审题、切题与收录 -->
       <div class="ql-chrome flex flex-wrap items-center justify-between gap-2.5 px-5 py-3 border-b border-slate-200/80 bg-slate-50/95 shrink-0">
         <div class="flex items-center gap-2 min-w-0 flex-wrap">
@@ -4309,12 +4304,7 @@
           <div id="qlTagsContainer" class="hidden flex-wrap items-center gap-1.5 shrink-0"></div>
         </div>
 
-        <!-- 题干与选项排版卡片 -->
-        <section class="ql-stem bg-white rounded-xl border border-slate-200/80 p-5 sm:p-6 shadow-2xs">
-          <div id="qlContentContainer" class="ql-question-body text-slate-900 font-serif">
-            <!-- 动态注入题目与选项 -->
-          </div>
-        </section>
+        <div id="qlStemGap" class="ql-stem-gap"></div>
 
         <!-- 答案与解析区 -->
         <div id="qlAnalysisContainer" class="space-y-3">
@@ -4346,6 +4336,12 @@
           </button>
         </div>
       </div>
+    </div>
+    <section class="ql-stem bg-white rounded-xl border border-slate-200/80 p-5 sm:p-6 shadow-2xs">
+      <div id="qlContentContainer" class="ql-question-body text-slate-900 font-serif">
+        <!-- 动态注入题目与选项 -->
+      </div>
+    </section>
     </div>
   </div>
 
@@ -14651,13 +14647,27 @@
     }
 
     // ================= 空格快速审题 (Spacebar Quick Look) =================
+    /** 鼠标离开按钮后再等这么久，才淡出顶栏和底栏。 */
+    const QL_CHROME_HIDE_DELAY_MS = 2000;
+    let quickLookChromeHideTimer = 0;
+    function clearQuickLookChromeHideTimer() {
+      if (!quickLookChromeHideTimer) return;
+      clearTimeout(quickLookChromeHideTimer);
+      quickLookChromeHideTimer = 0;
+    }
+
     /**
-     * 安装「指针移开只留题干」的悬停监听。
+     * 安装快速审题栏的显隐监听。
      *
-     * 判定锚在白色卡片（.ql-panel）而不是遮罩容器：遮罩容器是 inset-0 铺满视口，
-     * 用它判 :hover 的话指针停在遮罩上仍算「在界面上」，压暗永远不触发。
+     * 只有鼠标移到周围黑色遮罩上，才开始 2 秒计时，然后外壳淡出。
+     * 指针还在白底或题卡上时不计时。移出窗口也不算。
+     * 鼠标回到按钮或顶栏/底栏上立刻去掉 .is-idle，外壳再淡入。
+     * 题干上停留不把外壳叫出来。
      *
-     * 状态唯一真源 = 弹窗根节点的 .is-idle class，CSS 读它决定是否压暗。
+     * 黑色区域是弹窗自己（.ql-backdrop）里、白色卡片外面的那一圈。
+     * 不能拿整块遮罩当「还在界面上」，否则指针停在黑边上也不会淡出。
+     *
+     * 状态唯一真源 = 弹窗根节点的 .is-idle class。
      * 挂上监听时加上 .ql-idle-js，:has() 兜底只在 JS 没接管时生效，
      * 避免打开的第一帧指针还没进卡片就把顶栏底栏藏掉。
      *
@@ -14678,13 +14688,41 @@
         if (idle && !window.matchMedia('(hover: hover)').matches) return;
         modal.classList.toggle('is-idle', idle);
       };
+      const isQuickLookChrome = (node) => {
+        if (!node || !node.closest || !panel.contains(node)) return false;
+        return !!(node.closest('button') || node.closest('.ql-chrome'));
+      };
+      const isQuickLookBackdrop = (node) => {
+        if (!node || node.nodeType !== 1 || !modal.contains(node)) return false;
+        return !panel.contains(node);
+      };
+      const showChrome = () => {
+        clearQuickLookChromeHideTimer();
+        setIdle(false);
+      };
+      const scheduleHide = () => {
+        clearQuickLookChromeHideTimer();
+        quickLookChromeHideTimer = setTimeout(() => {
+          quickLookChromeHideTimer = 0;
+          setIdle(true);
+        }, QL_CHROME_HIDE_DELAY_MS);
+      };
       panel.addEventListener('pointerenter', (e) => {
         if (e.pointerType && e.pointerType !== 'mouse') return;
-        setIdle(false);
+        // 回到白底或题卡上，取消还没到点的淡出
+        clearQuickLookChromeHideTimer();
+        if (isQuickLookChrome(e.target)) showChrome();
       });
-      panel.addEventListener('pointerleave', (e) => {
+      // 从题干移到按钮时，指针一直在卡片里，pointerenter 不会再响
+      panel.addEventListener('pointerover', (e) => {
         if (e.pointerType && e.pointerType !== 'mouse') return;
-        setIdle(true);
+        if (isQuickLookChrome(e.target)) showChrome();
+      });
+      // 只有从卡片进入黑色遮罩才开始计时。卡片内部移动、移出窗口都不算。
+      modal.addEventListener('pointerover', (e) => {
+        if (e.pointerType && e.pointerType !== 'mouse') return;
+        if (!isQuickLookBackdrop(e.target) || isQuickLookBackdrop(e.relatedTarget)) return;
+        scheduleHide();
       });
     }
 
@@ -14705,7 +14743,11 @@
         // 先声明 JS 接管，再拿掉 hidden。顺序反了的话，显示的第一帧仍走 :has()
         // 兜底，顶栏和底栏会先没掉再淡回来。
         installQuickLookIdleHover();
-        // 上次关闭时若指针在弹窗外，压暗态会留在 DOM 上 —— 打开先清掉，保证全亮
+        installQuickLookStemFrame();
+        syncQuickLookStemFrame();
+        // 上次离开留下的 2 秒计时不能作用到这次打开的题
+        clearQuickLookChromeHideTimer();
+        // 上次关闭时若指针在弹窗外，淡出态会留在 DOM 上 —— 打开先清掉，保证全亮
         modal.classList.remove('is-idle');
         modal.classList.remove('hidden');
       }
@@ -14720,7 +14762,8 @@
       const modal = document.getElementById('quickLookModal');
       if (!modal) return;
       modal.classList.add('hidden');
-      // 清掉压暗态：否则下次打开时若指针仍在弹窗外，会带着「只剩题干」的残态
+      clearQuickLookChromeHideTimer();
+      // 清掉淡出态：否则下次打开时若指针仍在弹窗外，会带着栏已经藏起的残态
       modal.classList.remove('is-idle');
     }
 
@@ -15136,6 +15179,35 @@
       renderQuickLookMeta(q);
 
       triggerKaTeX(document.getElementById('quickLookModal'));
+      syncQuickLookStemFrame();
+      requestAnimationFrame(syncQuickLookStemFrame);
+    }
+
+    function syncQuickLookStemFrame() {
+      const panel = document.querySelector('#quickLookModal .ql-panel');
+      const gap = document.getElementById('qlStemGap');
+      const stem = document.querySelector('#quickLookModal .ql-stem');
+      if (!panel || !gap || !stem) return;
+      const height = stem.offsetHeight;
+      if (height) gap.style.height = height + 'px';
+      const panelRect = panel.getBoundingClientRect();
+      const gapRect = gap.getBoundingClientRect();
+      stem.style.top = (gapRect.top - panelRect.top) + 'px';
+      stem.style.left = (gapRect.left - panelRect.left) + 'px';
+      stem.style.width = gapRect.width + 'px';
+    }
+
+    function installQuickLookStemFrame() {
+      const pane = document.getElementById('qlReadingPane');
+      const stem = document.querySelector('#quickLookModal .ql-stem');
+      if (!pane || !stem || pane.dataset.qlStemFrame === '1') return;
+      pane.dataset.qlStemFrame = '1';
+      pane.addEventListener('scroll', syncQuickLookStemFrame, { passive: true });
+      if (window.ResizeObserver) {
+        const observer = new ResizeObserver(syncQuickLookStemFrame);
+        observer.observe(stem);
+        observer.observe(pane);
+      }
     }
 
     function toggleBasketFromQuickLook() {
