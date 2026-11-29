@@ -75,12 +75,15 @@ export async function verifyTurnstile(env: Env, token: unknown, ip: string): Pro
   if (!ok) fail(400, "人机验证没通过，请刷新后再试。");
 }
 
-async function createSession(c: AppContext, userId: number): Promise<void> {
+async function createSession(c: AppContext, userId: number, verifiedHash: string): Promise<void> {
   const token = bytesToBase64Url(randomBytes(32));
   const expires = Date.now() + SESSION_DAYS * 86400 * 1000;
-  await c.env.DB.prepare("INSERT INTO sessions (token_hash, user_id, expires_at) VALUES (?, ?, ?)")
-    .bind(await sha256Hex(token), userId, expires)
+  const result = await c.env.DB.prepare(
+    `INSERT INTO sessions (token_hash, user_id, expires_at)
+     SELECT ?, id, ? FROM users WHERE id = ? AND password_hash = ? AND banned_at IS NULL`,
+  ).bind(await sha256Hex(token), expires, userId, verifiedHash)
     .run();
+  if (!result.meta.changes) fail(409, "账号状态已变更，请重新登录。");
   setCookie(c, SESSION_COOKIE, token, {
     httpOnly: true,
     secure: new URL(c.req.url).protocol === "https:",
@@ -159,13 +162,14 @@ authRoutes.post("/register", async (c) => {
   await verifyTurnstile(c.env, body.turnstile_token, ip);
   const exists = await c.env.DB.prepare("SELECT id FROM users WHERE username = ?").bind(username).first();
   if (exists) fail(409, "这个用户名已经有人用了。");
+  const passwordHash = await hashPassword(password);
   const result = await c.env.DB.prepare(
     "INSERT INTO users (username, display_name, password_hash) VALUES (?, ?, ?) RETURNING id",
   )
-    .bind(username, displayName, await hashPassword(password))
+    .bind(username, displayName, passwordHash)
     .first<{ id: number }>();
   await hit(c.env, `register:${ip}`);
-  await createSession(c, Number(result!.id));
+  await createSession(c, Number(result!.id), passwordHash);
   return c.json({ user: { id: result!.id, username, display_name: displayName, role: "user" } }, 201);
 });
 
@@ -187,7 +191,7 @@ authRoutes.post("/login", async (c) => {
     fail(401, "用户名或密码不对。");
   }
   if (row.banned_at) fail(403, "这个账号已被停用。");
-  await createSession(c, row.id);
+  await createSession(c, row.id, row.password_hash);
   return c.json({ user: publicUser(row) });
 });
 
@@ -221,11 +225,15 @@ authRoutes.post("/me/password", async (c) => {
     .bind(user.id)
     .first<{ password_hash: string }>();
   if (!row || !(await verifyPassword(current, row.password_hash))) fail(400, "原密码不对。");
-  await c.env.DB.batch([
-    c.env.DB.prepare("UPDATE users SET password_hash = ? WHERE id = ?").bind(await hashPassword(next), user.id),
-    c.env.DB.prepare("DELETE FROM sessions WHERE user_id = ?").bind(user.id),
+  const newHash = await hashPassword(next);
+  const [updated] = await c.env.DB.batch([
+    c.env.DB.prepare("UPDATE users SET password_hash = ? WHERE id = ? AND password_hash = ?")
+      .bind(newHash, user.id, row.password_hash),
+    c.env.DB.prepare("DELETE FROM sessions WHERE user_id = (SELECT id FROM users WHERE id = ? AND password_hash = ?)")
+      .bind(user.id, newHash),
   ]);
-  await createSession(c, user.id);
+  if (!updated.meta.changes) fail(409, "密码已变更，请重新登录。");
+  await createSession(c, user.id, newHash);
   return c.json({ ok: true });
 });
 

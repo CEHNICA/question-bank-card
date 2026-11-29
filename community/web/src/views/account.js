@@ -1,6 +1,7 @@
 import { api, mountTurnstile, state } from "../api.js";
 import { escapeHtml, priceLabel, timeAgo } from "../render.js";
 import { busy, needLogin, queryParams, setView, toast } from "../ui.js";
+import { bindRecoveryEmailForm, recoveryEmailCard } from "./recovery.js";
 
 const STATUS_NAMES = {
   pending: "待审核",
@@ -43,6 +44,9 @@ async function authForm({ title, submitLabel, register }) {
         <div id="turnstileBox" class="min-h-[65px]"></div>
         <button class="btn btn-primary w-full" type="submit">${submitLabel}</button>
       </form>
+      ${state.config.recovery_email_enabled && !register
+        ? '<p class="mt-3 text-center text-sm"><a href="#/forgot-password" class="text-emerald-700">忘记密码？</a></p>'
+        : ""}
       <p class="mt-4 text-center text-xs text-slate-500">
         ${register ? '已经有账号？<a href="#/login" class="text-emerald-700">登录</a>' : '还没有账号？<a href="#/register" class="text-emerald-700">注册</a>'}
       </p>
@@ -68,7 +72,9 @@ async function authForm({ title, submitLabel, register }) {
         const result = await api(register ? "/api/register" : "/api/login", { method: "POST", body: payload });
         state.user = result.user;
         window.dispatchEvent(new Event("tyj:session"));
-        toast(register ? "注册成功，欢迎加入。" : "登录成功。", "success");
+        toast(register
+          ? (state.config.recovery_email_enabled ? "注册成功。可在「我的」里绑定找回密码邮箱。" : "注册成功，欢迎加入。")
+          : "登录成功。", "success");
         location.hash = nextHash();
       } finally {
         captcha.reset();
@@ -156,12 +162,13 @@ function paymentHtml(payment) {
 
 export async function meView() {
   if (!state.user) return needLogin("登录后才能看「我的」。");
-  const [data, profileData, payment, requests, tokensData] = await Promise.all([
+  const [data, profileData, payment, requests, tokensData, recovery] = await Promise.all([
     api("/api/me/packs"),
     api(`/api/users/${encodeURIComponent(state.user.username)}`).catch(() => ({ user: {} })),
     api("/api/me/payment"),
     api("/api/me/purchase-requests"),
     api("/api/desktop-tokens").catch(() => ({ tokens: [] })),
+    state.config.recovery_email_enabled ? api("/api/me/recovery-email") : null,
   ]);
   const bio = profileData.user?.bio || "";
   const pendingCount = requests.incoming.filter((r) => r.status === "pending").length;
@@ -277,6 +284,7 @@ export async function meView() {
               : '<li class="text-slate-400">暂无已授权设备。</li>'
           }</ul>
         </section>
+        ${recovery ? recoveryEmailCard(recovery.email) : ""}
         <section class="card p-5">
           <h2 class="font-semibold">修改密码</h2>
           <form id="passwordForm" class="mt-3 space-y-3">
@@ -290,6 +298,7 @@ export async function meView() {
   bindRedeemForm(document.getElementById("redeemForm"));
   bindSales();
   bindPayment();
+  bindRecoveryEmailForm();
   const profile = document.getElementById("profileForm");
   profile.addEventListener("submit", (event) => {
     event.preventDefault();

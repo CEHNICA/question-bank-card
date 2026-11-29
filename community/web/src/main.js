@@ -6,6 +6,7 @@ import { errorView, loading, toast } from "./ui.js";
 import { browseView, packDetailView, uploadView } from "./views/packs.js";
 import { newPostView, postDetailView, postsView } from "./views/posts.js";
 import { desktopAuthView, loginView, meView, registerView, userView } from "./views/account.js";
+import { forgotPasswordView, resetPasswordView, verifyEmailView } from "./views/recovery.js";
 import { adminView } from "./views/admin.js";
 import { rulesView } from "./views/rules.js";
 
@@ -18,6 +19,9 @@ const routes = [
   [/^\/post\/(\d+)$/, postDetailView, "posts"],
   [/^\/login$/, loginView, ""],
   [/^\/register$/, registerView, ""],
+  [/^\/forgot-password$/, forgotPasswordView, ""],
+  [/^\/reset-password$/, resetPasswordView, ""],
+  [/^\/verify-email$/, verifyEmailView, ""],
   [/^\/desktop-auth$/, desktopAuthView, ""],
   [/^\/me$/, meView, ""],
   [/^\/u\/([^/]+)$/, userView, ""],
