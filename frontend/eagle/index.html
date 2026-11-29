@@ -15198,6 +15198,15 @@
       stem.style.top = (gapRect.top - panelRect.top) + 'px';
       stem.style.left = (gapRect.left - panelRect.left) + 'px';
       stem.style.width = gapRect.width + 'px';
+      // 题卡浮在淡出外壳之外，但滚动时仍须被阅读区裁剪，不能覆盖顶栏/底栏按钮。
+      const pane = document.getElementById('qlReadingPane');
+      if (pane) {
+        const paneRect = pane.getBoundingClientRect();
+        const stemRect = stem.getBoundingClientRect();
+        const top = Math.max(0, paneRect.top - stemRect.top);
+        const bottom = Math.max(0, stemRect.bottom - paneRect.bottom);
+        stem.style.clipPath = `inset(${top}px 0px ${bottom}px 0px)`;
+      }
     }
 
     function installQuickLookStemFrame() {

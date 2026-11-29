@@ -6,7 +6,7 @@ const path = require("node:path");
 const vm = require("node:vm");
 const espree = require("espree");
 const html = fs.readFileSync(path.join(__dirname, "eagle/index.html"), "utf8");
-const names = new Set(["escapeHtml", "escapeInlineJsArg", "renderFolderTreeNode", "renderFolderTree", "expandFolderAncestors", "applyFolderNode", "applyCustomSmartFolder", "collapseFolderBranch", "toggleFolderNode", "toggleFolderByDoubleClick", "collectTagIds"]);
+const names = new Set(["escapeHtml", "escapeInlineJsArg", "renderFolderTreeNode", "renderFolderTree", "expandFolderAncestors", "applyFolderNode", "applyCustomSmartFolder", "collapseFolderBranch", "toggleFolderNode", "toggleFolderByDoubleClick", "collectTagIds", "syncQuickLookStemFrame"]);
 const functions = [];
 for (const match of html.matchAll(/<script\b[^>]*>([\s\S]*?)<\/script>/g)) {
   if (!match[1].includes("function renderFolderTreeNode")) continue;
@@ -74,4 +74,21 @@ test("快速审题淡出后 Tab 聚焦按钮会恢复按钮，键盘操作期间
   context.document.activeElement = button;
   assert.equal(typeof handlers.focusin, "function"); handlers.focusin(); assert.equal(classes.has("is-idle"), false);
   leave(); callbacks.at(-1)(); assert.equal(classes.has("is-idle"), false);
+});
+
+test("长题滚动仅显示阅读区内的题卡，不能挡住顶栏和底栏", () => {
+  for (const [cardTop, height] of [[-200, 2000], [100, 200]]) {
+    const paneRect = { top: 60, bottom: 700 };
+    const stem = { offsetHeight: height, style: {}, getBoundingClientRect: () => ({ top: cardTop, bottom: cardTop + height }) };
+    const gap = { style: {}, getBoundingClientRect: () => ({ top: cardTop, left: 20, width: 500 }) };
+    const panel = { getBoundingClientRect: () => ({ top: 0, left: 0 }) };
+    const pane = { getBoundingClientRect: () => paneRect };
+    const context = { document: { querySelector: key => key.endsWith(".ql-panel") ? panel : stem, getElementById: key => key === "qlStemGap" ? gap : pane } };
+    vm.createContext(context); vm.runInContext(functions.join("\n"), context); context.syncQuickLookStemFrame();
+    assert.ok(stem.style.clipPath, "独立题卡图层也必须裁剪滚动区域");
+    const [top, , bottom] = stem.style.clipPath.match(/-?[\d.]+/g).map(Number);
+    assert.ok(cardTop + top >= paneRect.top);
+    assert.ok(cardTop + height - bottom <= paneRect.bottom);
+    if (height === 200) assert.equal(top + bottom, 0, "短题不应多裁掉内容");
+  }
 });
