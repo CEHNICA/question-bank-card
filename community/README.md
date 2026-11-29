@@ -91,7 +91,7 @@ npx wrangler secret put RECOVERY_GMAIL --config worker/wrangler.toml
 npx wrangler secret put RECOVERY_GMAIL_APP_PASSWORD --config worker/wrangler.toml
 ```
 
-运行 `npm run deploy`。配置完整后，「我的」出现找回密码邮箱，登录页出现「忘记密码」。用一个测试账号在「我的」验证邮箱，再退出并从登录页发起重置，确认邮件送达且新密码可以登录。邮箱可以是用户自己的其他邮件服务，只有发件账号使用 Gmail。已有账号必须先登录完成邮箱验证才能使用找回密码。
+运行 `npm run deploy`。配置完整后，「账号设置」顶部出现找回密码邮箱，登录页出现「忘记密码」。用一个测试账号在「账号设置」验证邮箱，再退出并从登录页发起重置，确认邮件送达且新密码可以登录。邮箱可以是用户自己的其他邮件服务，只有发件账号使用 Gmail。已有账号必须先登录完成邮箱验证才能使用找回密码。
 
 ## 免费额度与防超额机制
 

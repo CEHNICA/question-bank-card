@@ -7,6 +7,25 @@ body {
 }
 
 @layer components {
+  .account-menu-toggle {
+    list-style: none;
+  }
+  .account-menu-toggle::-webkit-details-marker {
+    display: none;
+  }
+  .account-menu-toggle::after {
+    content: "";
+    width: 6px;
+    height: 6px;
+    border-right: 1px solid #64748b;
+    border-bottom: 1px solid #64748b;
+    margin: -3px 2px 0 2px;
+    transform: rotate(45deg);
+  }
+  #accountMenu[open] .account-menu-toggle::after {
+    margin-top: 3px;
+    transform: rotate(225deg);
+  }
   .nav-link {
     @apply inline-flex min-h-[36px] shrink-0 items-center whitespace-nowrap rounded-md px-2.5 py-1.5 text-slate-500 transition-colors hover:bg-slate-100 hover:text-slate-900;
   }

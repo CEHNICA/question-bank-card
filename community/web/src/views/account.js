@@ -1,7 +1,6 @@
 import { api, mountTurnstile, state } from "../api.js";
 import { escapeHtml, priceLabel, timeAgo } from "../render.js";
 import { busy, needLogin, queryParams, setView, toast } from "../ui.js";
-import { bindRecoveryEmailForm, recoveryEmailCard } from "./recovery.js";
 
 const STATUS_NAMES = {
   pending: "待审核",
@@ -73,7 +72,7 @@ async function authForm({ title, submitLabel, register }) {
         state.user = result.user;
         window.dispatchEvent(new Event("tyj:session"));
         toast(register
-          ? (state.config.recovery_email_enabled ? "注册成功。可在「我的」里绑定找回密码邮箱。" : "注册成功，欢迎加入。")
+          ? (state.config.recovery_email_enabled ? "注册成功。可在「账号设置」绑定找回密码邮箱。" : "注册成功，欢迎加入。")
           : "登录成功。", "success");
         location.hash = nextHash();
       } finally {
@@ -162,15 +161,11 @@ function paymentHtml(payment) {
 
 export async function meView() {
   if (!state.user) return needLogin("登录后才能看「我的」。");
-  const [data, profileData, payment, requests, tokensData, recovery] = await Promise.all([
+  const [data, payment, requests] = await Promise.all([
     api("/api/me/packs"),
-    api(`/api/users/${encodeURIComponent(state.user.username)}`).catch(() => ({ user: {} })),
     api("/api/me/payment"),
     api("/api/me/purchase-requests"),
-    api("/api/desktop-tokens").catch(() => ({ tokens: [] })),
-    state.config.recovery_email_enabled ? api("/api/me/recovery-email") : null,
   ]);
-  const bio = profileData.user?.bio || "";
   const pendingCount = requests.incoming.filter((r) => r.status === "pending").length;
   if (state.user.pending_sales !== pendingCount) {
     state.user.pending_sales = pendingCount;
@@ -225,6 +220,10 @@ export async function meView() {
     )
     .join("");
   setView(`
+    <div class="mb-5 flex flex-wrap items-center justify-between gap-3">
+      <h1 class="text-2xl font-semibold text-slate-900">我的题包</h1>
+      <a class="btn" href="#/settings">账号设置</a>
+    </div>
     <div class="grid gap-5 md:grid-cols-[1fr_320px]">
       <div class="min-w-0 space-y-5">
         <section class="card p-4 sm:p-5">
@@ -259,75 +258,11 @@ export async function meView() {
             <button class="btn btn-primary shrink-0" type="submit">兑换</button>
           </form>
         </section>
-        <section class="card p-5">
-          <h2 class="font-semibold">个人资料</h2>
-          <form id="profileForm" class="mt-3 space-y-3">
-            <div><label class="label">显示名</label><input class="input" name="display_name" maxlength="30"
-              value="${escapeHtml(state.user.display_name)}"></div>
-            <div><label class="label">简介</label><textarea class="input" name="bio" rows="3" maxlength="300">${escapeHtml(bio)}</textarea></div>
-            <button class="btn" type="submit">保存</button>
-          </form>
-        </section>
-        <section class="card p-5">
-          <h2 class="font-semibold">已授权的桌面端</h2>
-          <p class="mt-1 text-xs text-slate-500">用于从题有据桌面端一键打包上传题包，可随时吊销。</p>
-          <ul class="mt-2 space-y-2 text-xs" id="desktopTokensList">${
-            (tokensData.tokens || []).length
-              ? tokensData.tokens
-                  .map(
-                    (t) => `<li class="flex items-center justify-between gap-2 border-t border-slate-100 pt-2">
-                <div class="min-w-0"><div class="truncate font-medium text-slate-700">${escapeHtml(t.label)}</div>
-                  <div class="text-slate-400">${timeAgo(t.created_at)}授权${t.last_used_at ? ` · 最近使用 ${timeAgo(t.last_used_at)}` : ""}</div></div>
-                <button type="button" class="btn btn-danger shrink-0 px-2 py-1 text-xs" data-revoke-token="${t.id}">吊销</button></li>`,
-                  )
-                  .join("")
-              : '<li class="text-slate-400">暂无已授权设备。</li>'
-          }</ul>
-        </section>
-        ${recovery ? recoveryEmailCard(recovery.email) : ""}
-        <section class="card p-5">
-          <h2 class="font-semibold">修改密码</h2>
-          <form id="passwordForm" class="mt-3 space-y-3">
-            <input class="input" type="password" name="current_password" placeholder="原密码" autocomplete="current-password" required>
-            <input class="input" type="password" name="new_password" placeholder="新密码（至少 8 位）" minlength="8" autocomplete="new-password" required>
-            <button class="btn" type="submit">修改</button>
-          </form>
-        </section>
       </aside>
     </div>`);
   bindRedeemForm(document.getElementById("redeemForm"));
   bindSales();
   bindPayment();
-  bindRecoveryEmailForm();
-  const profile = document.getElementById("profileForm");
-  profile.addEventListener("submit", (event) => {
-    event.preventDefault();
-    busy(profile.querySelector("button"), async () => {
-      const body = Object.fromEntries(new FormData(profile));
-      await api("/api/me/profile", { method: "POST", body });
-      state.user.display_name = body.display_name || state.user.username;
-      window.dispatchEvent(new Event("tyj:session"));
-      toast("已保存。", "success");
-    });
-  });
-  const password = document.getElementById("passwordForm");
-  password.addEventListener("submit", (event) => {
-    event.preventDefault();
-    busy(password.querySelector("button"), async () => {
-      await api("/api/me/password", { method: "POST", body: Object.fromEntries(new FormData(password)) });
-      password.reset();
-      toast("密码已修改，其他设备上的登录已失效。", "success");
-    });
-  });
-  document.querySelectorAll("[data-revoke-token]").forEach((btn) =>
-    btn.addEventListener("click", () => {
-      busy(btn, async () => {
-        await api(`/api/desktop-tokens/${btn.dataset.revokeToken}`, { method: "DELETE", body: {} });
-        toast("已吊销该桌面端授权。", "success");
-        meView();
-      });
-    }),
-  );
 }
 
 export async function desktopAuthView() {
