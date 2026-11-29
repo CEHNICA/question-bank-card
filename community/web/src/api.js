@@ -77,6 +77,7 @@ export async function mountTurnstile(container) {
     container.textContent = "人机验证加载失败，请检查网络后刷新。";
     return { token: () => "", reset() {} };
   }
+  container.replaceChildren();
   widgetId = window.turnstile.render(container, {
     sitekey: state.config.turnstile_site_key,
     language: "zh-cn",

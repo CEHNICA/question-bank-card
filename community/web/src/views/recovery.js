@@ -4,26 +4,46 @@ import { busy, queryParams, setView, toast } from "../ui.js";
 
 export function recoveryEmailCard(email) {
   return `
-    <section class="card p-5">
-      <h2 class="font-semibold">找回密码邮箱</h2>
-      <p class="mt-1 break-words text-sm text-slate-600">${
-        email ? `已验证 ${escapeHtml(email)}` : "验证邮箱后，可以用它重置社区密码。"
-      }</p>
-      <form id="recoveryEmailForm" class="mt-3 space-y-3" onsubmit="return false">
-        <div><label class="label" for="recoveryEmail">${email ? "新邮箱" : "邮箱地址"}</label>
-          <input id="recoveryEmail" class="input" type="email" name="email" autocomplete="email" maxlength="254" required></div>
-        <div><label class="label" for="recoveryCurrentPassword">当前密码</label>
-          <input id="recoveryCurrentPassword" class="input" type="password" name="current_password"
-            autocomplete="current-password" maxlength="128" required></div>
-        <button class="btn" type="submit">发送验证邮件</button>
-        <p id="recoveryEmailStatus" class="text-sm text-slate-600" role="status"></p>
-      </form>
+    <section class="overflow-hidden rounded-[14px] border border-emerald-200 bg-white" aria-labelledby="settingsEmailTitle">
+      <div class="border-b border-emerald-100 bg-emerald-50/80 px-5 py-4 sm:px-6">
+        <div class="flex flex-wrap items-center gap-2.5">
+          <h2 id="settingsEmailTitle" class="text-base font-semibold text-emerald-950">找回密码邮箱</h2>
+          <span class="chip ${email ? "bg-emerald-100 text-emerald-800" : "bg-white text-slate-600"}">${email ? "已验证" : "未绑定"}</span>
+        </div>
+        <p class="mt-1 text-sm text-emerald-900/80">验证邮箱后，忘记社区密码时就能用它接收重置链接。</p>
+      </div>
+      <div class="px-5 py-4 sm:px-6">
+        ${email ? `<div class="flex flex-wrap items-center justify-between gap-3">
+          <p class="min-w-0 break-all text-sm font-medium text-slate-800">${escapeHtml(email)}</p>
+          <button id="changeRecoveryEmail" type="button" class="btn" aria-controls="recoveryEmailFields" aria-expanded="false">更换邮箱</button>
+        </div>` : ""}
+        <div id="recoveryEmailFields" ${email ? "hidden" : ""}>
+          <form id="recoveryEmailForm" class="grid gap-3 ${email ? "mt-4" : ""} sm:grid-cols-2" onsubmit="return false">
+            <div><label class="label" for="recoveryEmail">${email ? "新邮箱" : "邮箱地址"}</label>
+              <input id="recoveryEmail" class="input" type="email" name="email" autocomplete="email" maxlength="254" required></div>
+            <div><label class="label" for="recoveryCurrentPassword">当前密码</label>
+              <input id="recoveryCurrentPassword" class="input" type="password" name="current_password"
+                autocomplete="current-password" maxlength="128" required></div>
+            <div class="flex flex-wrap items-center gap-x-3 gap-y-2 sm:col-span-2">
+              <button class="btn btn-primary" type="submit">发送验证邮件</button>
+              <p id="recoveryEmailStatus" class="text-sm text-emerald-800" role="status"></p>
+            </div>
+          </form>
+        </div>
+      </div>
     </section>`;
 }
 
 export function bindRecoveryEmailForm() {
   const form = document.getElementById("recoveryEmailForm");
   if (!form) return;
+  const change = document.getElementById("changeRecoveryEmail");
+  change?.addEventListener("click", () => {
+    const fields = document.getElementById("recoveryEmailFields");
+    fields.hidden = !fields.hidden;
+    change.setAttribute("aria-expanded", String(!fields.hidden));
+    if (!fields.hidden) form.elements.email.focus();
+  });
   form.addEventListener("submit", (event) => {
     event.preventDefault();
     const body = Object.fromEntries(new FormData(form));
@@ -90,7 +110,7 @@ export function verifyEmailView() {
     <p class="mt-3 text-sm text-slate-600">确认后，这个邮箱可用来找回你的题有据社区密码。</p>
     <button id="verifyEmail" class="btn btn-primary mt-4" type="button">确认绑定</button>
     <p id="verifyEmailStatus" class="mt-3 text-sm text-slate-600" role="status"></p>`,
-    state.user ? "#/me" : "#/login", state.user ? "返回我的账号" : "返回登录");
+    state.user ? "#/settings" : "#/login", state.user ? "返回账号设置" : "返回登录");
   const button = document.getElementById("verifyEmail");
   button.addEventListener("click", async () => {
     const ok = await busy(button, async () => {
