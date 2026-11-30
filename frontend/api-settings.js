@@ -316,7 +316,7 @@
     detailsEl.addEventListener("toggle", () => {
       if (detailsEl.isConnected === false) return;
       state.openDetails.set(key, Boolean(detailsEl.open));
-      if (!detailsEl.open && (key === "cloud-cutting" || key === "more-credentials")) hideSecrets();
+      if (!detailsEl.open && key === "more-credentials") hideSecrets();
     });
   }
 
@@ -352,16 +352,17 @@
 
   function serviceEffectiveState(serviceKey) {
     const cred = state.draft?.credentials?.[serviceKey];
+    const isMineru = serviceKey === "mineru";
     if (!cred) return { configured: false, count: 0, label: "未配置", pending: false };
     const newAccounts = parseAccountsInput(cred.input);
     if (newAccounts.length > 0) {
-      return { configured: true, count: newAccounts.length, label: `待保存 · ${newAccounts.length} 个新账号`, pending: true };
+      return { configured: true, count: newAccounts.length, label: isMineru ? "Token 待保存" : `待保存 · ${newAccounts.length} 个新账号`, pending: true };
     }
     if (cred.clear) {
-      return { configured: false, count: 0, label: "待清除", pending: true };
+      return { configured: false, count: 0, label: isMineru ? "Token 待清除" : "待清除", pending: true };
     }
     if (cred.configured && cred.count > 0) {
-      return { configured: true, count: cred.count, label: `已保存 · ${cred.count} 个账号`, pending: false };
+      return { configured: true, count: cred.count, label: isMineru ? "Token 已保存" : `已保存 · ${cred.count} 个账号`, pending: false };
     }
     return { configured: false, count: 0, label: "未配置", pending: false };
   }
@@ -690,7 +691,7 @@
       refs.serviceCards.set(spec.key, badge);
     }
     if (spec.signup) {
-      const link = createEl("a", "api-signup-link", "获取密钥");
+      const link = createEl("a", "api-signup-link", spec.key === "mineru" ? "获取 Token" : "获取密钥");
       link.href = spec.signup;
       link.target = "_blank";
       link.rel = "noopener noreferrer";
@@ -733,7 +734,8 @@
     input.spellcheck = false;
     input.dataset.lpignore = "true";
     input.dataset["1pIgnore"] = "true";
-    input.placeholder = cred.configured && !cred.clear ? "粘贴新密钥以替换" : "粘贴 " + spec.label + (spec.key === "mineru" ? " Token" : " 密钥");
+    const keyLabel = spec.key === "mineru" ? "Token" : "密钥";
+    input.placeholder = cred.configured && !cred.clear ? "粘贴新的 " + keyLabel + " 以替换" : "粘贴 " + spec.label + " " + keyLabel;
     input.value = cred.input;
     input.disabled = isMutating();
     input.addEventListener("input", () => {
@@ -779,25 +781,27 @@
     return card;
   }
 
+  function buildMineruSection(spec, draft, refs) {
+    const section = createEl("section", "credential-service api-unified-section api-mineru-card");
+    section.setAttribute("aria-labelledby", "apiMineruTitle");
+    const description = createEl("div", "api-mineru-copy");
+    const heading = createEl("div", "credential-service-head");
+    const title = createEl("h3", "", "MinerU 整卷自动切题");
+    title.id = "apiMineruTitle";
+    const badge = createEl("span", "api-state");
+    heading.append(title, badge);
+    description.append(heading,
+      createEl("p", "credential-purpose", "把扫描卷和拍照卷自动切成题目，并提取配图。导入时可允许本次云端处理。"));
+    section.append(description, renderCredentialCard(spec, draft, refs, { inline: true }));
+    refs.serviceCards.set(spec.key, badge);
+    return section;
+  }
+
   function buildCredentialsSection(data, draft, refs) {
     const section = createEl("section", "credential-service api-unified-section api-extra-services");
     section.id = "apiSettingsCredentialPanel";
     const services = data.catalog?.services || [];
-    const mineru = services.find((spec) => spec.key === "mineru");
-    if (mineru) {
-      const cutting = createEl("details", "api-optional-service");
-      wireDetailsPersistence(cutting, "cloud-cutting");
-      const summary = createEl("summary");
-      const badge = createEl("span", "api-state");
-      const name = createEl("span", "api-detail-copy");
-      name.append(createEl("strong", "", "云端切题 · MinerU"), createEl("small", "", "需要云端自动切分整卷时配置"));
-      summary.append(name, badge);
-      cutting.append(summary, renderCredentialCard(mineru, draft, refs, { inline: true }));
-      refs.serviceCards.set(mineru.key, badge);
-      section.append(cutting);
-    }
-
-    const otherServices = services.filter((spec) => spec !== mineru && !refs.inputRows.has(spec.key));
+    const otherServices = services.filter((spec) => !refs.inputRows.has(spec.key));
     if (otherServices.length > 0) {
       const more = createEl("details", "api-more-credentials");
       wireDetailsPersistence(more, "more-credentials");
@@ -1242,13 +1246,16 @@
 
     const body = createEl("div", "credential-body");
     const intro = createEl("header", "api-settings-intro");
-    intro.append(createEl("h2", "", "API 配置"), createEl("p", "", "按用途选服务，填入密钥后可保存或测试连接。密钥加密保存在本机。"));
+    intro.append(createEl("h2", "", "API 配置"), createEl("p", "", "填入各项服务所需的密钥。密钥加密保存在本机。"));
     const main = createEl("div", "api-purpose-grid");
     main.append(
       buildReadingSection(state.serverData, state.draft, refs),
       buildAnsweringSection(state.serverData, state.draft, refs)
     );
-    body.append(intro, main, buildCredentialsSection(state.serverData, state.draft, refs));
+    body.append(intro);
+    const mineru = state.serverData.catalog?.services?.find((spec) => spec.key === "mineru");
+    if (mineru) body.append(buildMineruSection(mineru, state.draft, refs));
+    body.append(main, buildCredentialsSection(state.serverData, state.draft, refs));
 
     const footer = createEl("footer", "credential-actions");
     const statusMsg = createEl("span", `settings-save-result ${state.lastStatusTone || ""}`, state.lastStatusMessage || "");

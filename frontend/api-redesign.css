@@ -4,7 +4,8 @@
    ========================================================================== */
 
 /* — 统一成题库工作台双栏设置外壳（与 /eagle #eaglePreferencesModal 一致） — */
-.api-setup-entry { display: none; }
+/* 旧设置入口的通用卡片样式使用 display: grid !important。 */
+#settingsGeneral .api-setup-entry { display: none !important; }
 
 .settings-shell {
   border-radius: 16px;
@@ -377,6 +378,21 @@ body.settings-overlay-open {
   border: 1px solid var(--line);
 }
 
+.api-unified-root .api-mineru-card {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 260px), 1fr));
+  align-items: start;
+  gap: 14px 20px;
+  border-color: var(--accent-ring);
+  background: var(--accent-soft);
+}
+
+.api-mineru-card .api-mineru-copy { min-width: 0; }
+.api-mineru-card .api-mineru-copy h3 { font-size: 17px; }
+.api-mineru-card .credential-purpose { margin-top: 5px; }
+.api-mineru-card .api-state { background: var(--surface); }
+
+
 .api-provider-choice,
 .api-shared-key {
   min-width: 0;
@@ -495,7 +511,6 @@ body.settings-overlay-open {
 .api-unified-root .credential-connection-actions .settings-save-result { color: var(--ink-2); font-size: 12px; overflow-wrap: anywhere; }
 
 .api-unified-root .api-extra-services { gap: 0; padding-block: 0; }
-.api-extra-services details + details { border-top: 1px solid var(--line); }
 .api-extra-services summary { min-height: 52px; padding-block: 8px; color: var(--ink-2); }
 .api-extra-services summary::after { margin-inline-start: auto; }
 .api-detail-copy { display: grid; gap: 2px; font-size: 13px; }

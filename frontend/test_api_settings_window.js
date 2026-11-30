@@ -163,6 +163,13 @@ function makeSandbox(pathname = "/") {
   assert.ok(modal.byId.get("apiSettingsReadingPanel"), "renders reading section");
   assert.ok(modal.byId.get("apiSettingsCredentialPanel"), "renders unified credential pool section");
   assert.ok(modal.byId.get("credentialAnswerPanel"), "renders answering section");
+  const mineruCard = modal.byId.get("apiMineruTitle").parentElement.parentElement.parentElement;
+  const readingSection = modal.byId.get("apiSettingsReadingPanel").parentElement;
+  const sections = readingSection.parentElement.children;
+  assert.equal(sections.indexOf(mineruCard), sections.indexOf(readingSection) - 1, "MinerU is visible ahead of reading and answering");
+  assert.equal(modal.byId.get("apiKeyInput-mineru").parentElement.parentElement.parentElement, mineruCard);
+  assert.equal(mineruCard.children[0].children[0].children[1].textContent, "Token 已保存");
+
 
   // 2. 兼容门面 LibraryAISettings.open() 也只打开同一份统一弹窗，不再另起弹窗或第二份表单
   const compat = makeSandbox("/");

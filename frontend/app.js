@@ -5918,7 +5918,7 @@ if (typeof window !== "undefined" && typeof document !== "undefined") {
 
   // 1.26.16：每个区开头一句引导 —— 这一区管什么、要不要管。
   const SETTINGS_AREA_LEADS = {
-    settingsGeneral: "配置看图读题、云端切题和生成答案所用的服务。",
+    settingsGeneral: "配置整卷自动切题、看图读题和生成答案所用的服务。",
     settingsDisplay: "只改这台电脑上的显示和导出，不改题库里的题。",
     settingsTransfer: "换电脑、备份，或者把两台电脑的题库并到一起，都在这里。备份不联网，也不上传。",
     settingsReview: "先挑一种切题方式，别的随时能换。",
