@@ -15,7 +15,8 @@ import subprocess
 import zipfile
 
 ROOT = Path(__file__).resolve().parents[1]
-PREFIXES = {"backend", "frontend", "tools", "packaging", "assets", "docs", "skills", ".github", "THIRD_PARTY_LICENSES"}
+PREFIXES = {"backend", "frontend", "tools", "packaging", "assets", "docs", "skills", ".github",
+            "THIRD_PARTY_LICENSES", "tiyouju"}
 BLOCKED_PARTS = {".git", ".venv", ".build", "dist", "data", "runtime", "backups", "tmp", "__pycache__", "logs", ".planning"}
 BLOCKED_NAMES = {"credentials.dat", "credentials.bin", "secrets.json", "credentials.json", "library-ai-credentials.json"}
 EXTENSIONS = {".py", ".pyw", ".js", ".css", ".html", ".json", ".md", ".txt", ".ps1", ".cmd", ".iss", ".spec",
@@ -57,7 +58,8 @@ def source_files():
             selected.append((name, path))
     required = {"backend/core/version.py", "backend/core/library_tagging.py", "backend/core/tag_catalogue_seed.py",
                 "frontend/library.js", "frontend/library-tag-manager.js", "frontend/library-tag-map.js",
-                "frontend/library-tag-map.css", "backend/core/migrations/0027_librarytagrelation.py"}
+                "frontend/library-tag-map.css", "backend/core/migrations/0027_librarytagrelation.py",
+                "tiyouju_cli.py", "tiyouju/__init__.py", "tiyouju/core.py", "tiyouju/commands.py"}
     if not required.issubset({name for name, _ in selected}):
         raise ValueError("Source snapshot would omit required hierarchy files")
     return selected
