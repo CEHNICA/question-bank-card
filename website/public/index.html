@@ -298,12 +298,12 @@
               </article>
 
               <article class="agent-scenario-card">
-                <p class="scenario-prompt">“只读获取 Q-c65f1f5f 关联的 OneNote 笔记，看看我卡在哪并提些建议。”</p>
-                <h4>只读 OneNote 笔记，复盘思路提建议</h4>
-                <p>严格只读提取题目所绑定 OneNote 页的文本块与裁边后的手写墨迹图，让 AI 看懂你的板书与草稿，总结错因并给出针对性复习建议。</p>
+                <p class="scenario-prompt">“看完这道题的 OneNote 手写步骤，给我一个能继续做下去的提示，写回原页。”</p>
+                <h4>读手写步骤，把适合你的建议写回 OneNote</h4>
+                <p>2.3.27 起，题有据助手可用 eli5 根据读者程度拟写建议，从已经做对的那一步接着讲。明确要求写回后，具备 Windows 本机操作能力的助手可在关联页追加提示、评语或解答。</p>
                 <div class="scenario-cmds">
                   <code>tiyouju onenote read</code>
-                  <code>read_onenote_note</code>
+                  <code>tiyouju skill --topic onenote-review</code>
                 </div>
               </article>
             </div>
@@ -375,9 +375,9 @@
                       <button
                         type="button"
                         class="connect-prompt-pill"
-                        data-copy-prompt="只读获取 Q-c65f1f5f 关联的 OneNote 笔记，总结我的解题卡点并提复习建议。"
+                        data-copy-prompt="读这道题关联的 OneNote 手写步骤，找出我卡在哪。只给一个下一步提示，并追加到原页。"
                       >
-                        总结 OneNote 手写笔记
+                        给我一个提示，写回 OneNote
                       </button>
                       <button
                         type="button"
