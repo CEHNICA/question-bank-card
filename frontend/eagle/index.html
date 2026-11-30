@@ -5836,8 +5836,9 @@
       const docId = options.docId || '';
       const number = options.number == null ? qNum : options.number;
       const multi = options.multi || 'grid';
-      const keyOf = (f) => figureLayoutKey(f, docId, number);
+      const keyOf = (f) => (typeof figureLayoutKey === 'function' ? figureLayoutKey(f, docId, number) : '');
       const layoutOf = (f) => {
+        if (typeof figureLayoutOf !== 'function') return 'auto';
         const own = figureLayoutOf(f, docId, number);
         return own === 'auto' ? 'auto' : own;
       };
@@ -5869,8 +5870,8 @@
       const docId = options.docId || '';
       const number = options.number == null ? qNum : options.number;
       const multi = options.multi || 'grid';
-      const keyOf = (f) => figureLayoutKey(f, docId, number);
-      const layoutOf = (f) => figureLayoutOf(f, docId, number);
+      const keyOf = (f) => (typeof figureLayoutKey === 'function' ? figureLayoutKey(f, docId, number) : '');
+      const layoutOf = (f) => (typeof figureLayoutOf === 'function' ? figureLayoutOf(f, docId, number) : 'auto');
       const kept = eagleFigureAnchors(src, figs);
       if (!kept.length) {
         return escapeHtml(src.trim()) + eagleFigureGridHtml(figs, qNum, { multi, docId, number, figKeyOf: keyOf, layoutFor: layoutOf });
