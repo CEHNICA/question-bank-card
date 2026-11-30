@@ -3,6 +3,16 @@
 这里记录源码改动；可下载安装包的版本以 [Releases](https://github.com/CEHNICA/question-bank-card/releases) 为准。
 
 
+## 2.3.26
+
+**屏幕上的正文换成思源宋体，中文不糊、西文有书卷气**
+
+- 说明见 [2.3.26 更新说明](docs/release-notes-v2.3.26.md)。本版仍为未签名修复版。
+
+- **屏幕正文字体（`frontend/eagle/index.html`）**：题干、解析、选项的屏幕正文改成「Times New Roman + 思源宋体（Source Han Serif SC）」。教辅原书本是宋体，但屏幕小字号下 SimSun 笔画会粘连发虚，整屏看下去发胀；中文换思源宋体后清晰度明显改善，西文保留 Times New Roman 的书卷气与数学斜体惯例。
+- **只改屏幕，不改打印**：打印导出走 `styles.css` 的 `--content-font`，仍是宋体，导出的 PDF 与改前一致；界面本身的字体也一个字没动。
+- **回落链完整**：没装思源宋体的机器依次退到 Noto Serif CJK SC、Songti SC、STSong、SimSun、宋体、serif，不会出方块字。
+
 ## 2.3.24
 
 **配图回到它被引用的地方；题面里的多张图横排；配图怎么摆可以自己掌控**
