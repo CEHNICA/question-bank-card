@@ -3,6 +3,11 @@
 这里记录源码改动；可下载安装包的版本以 [Releases](https://github.com/CEHNICA/question-bank-card/releases) 为准。
 
 
+## 2.3.27
+
+- 题有据助手在 OneNote 写回评语、提示或解答前应用 `eli5`，根据读者已掌握的步骤和本次需求调整讲法。
+- 官网增加按要求把提示写回 OneNote 的示例。详见 [2.3.27 更新说明](docs/release-notes-v2.3.27.md)。本版 Windows 安装包未签名。
+
 ## 2.3.26
 
 **屏幕上的正文换成思源宋体，中文不糊、西文有书卷气**
