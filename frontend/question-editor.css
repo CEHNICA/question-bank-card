@@ -408,7 +408,7 @@ dialog.qb-editor-shell[open] {
     "body preview";
 }
 
-dialog.qb-editor-shell.no-source[open] {
+dialog.qb-editor-shell.no-source:not(.stem-crop-open)[open] {
   grid-template-rows: auto 0 minmax(0, 1fr);
 }
 
@@ -422,7 +422,9 @@ dialog.qb-editor-shell > .card-source {
   border-bottom: 1px solid var(--qe-line);
 }
 
-dialog.qb-editor-shell.no-source > .card-source {
+dialog.qb-editor-shell.no-source:not(.stem-crop-open) > .card-source,
+dialog.qb-editor-shell.no-source .source-crop-frame,
+dialog.qb-editor-shell.stem-crop-open .source-crop-frame {
   display: none;
 }
 
@@ -531,6 +533,12 @@ dialog.qb-editor-shell .editor-figure-row img {
       "body"
       "preview";
     overflow-y: auto;
+  }
+  dialog.qb-editor-shell.stem-crop-open .source-sticky {
+    max-height: none;
+  }
+  dialog.qb-editor-shell.stem-crop-open .source-sticky .answer-crop-scroll {
+    max-height: 45vh;
   }
   dialog.qb-editor-shell > .card-source,
   dialog.qb-editor-shell > .card-body,
@@ -842,6 +850,32 @@ dialog.qb-editor-shell .answer-crop-scroll {
   max-height: 360px;
   overflow: auto;
   margin-top: 8px;
+}
+
+dialog.qb-editor-shell.stem-crop-open .source-sticky > .answer-crop {
+  display: flex;
+  flex: 1 1 auto;
+  flex-direction: column;
+  min-height: 0;
+}
+
+dialog.qb-editor-shell.stem-crop-open .source-sticky .answer-crop-scroll {
+  min-height: 48px;
+  cursor: crosshair;
+}
+
+dialog.qb-editor-shell .stem-crop-status {
+  margin: 4px 0 0;
+  font-size: 12px;
+}
+
+dialog.qb-editor-shell .stem-crop-status:empty {
+  display: none;
+}
+
+dialog.qb-editor-shell .stem-crop-candidate textarea {
+  min-height: 2.5em;
+  max-height: 5em;
 }
 
 dialog.qb-editor-shell .answer-crop-guidance {

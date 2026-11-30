@@ -367,9 +367,9 @@ def _auto_reply(raw: str, base: dict) -> tuple[str, dict]:
     return text, recommendation_for(base, text, proposal)
 
 
-def crop(page: Image.Image, bbox: list[float]) -> Image.Image:
+def crop(page: Image.Image, bbox: list[float], *, padding: float = PAD) -> Image.Image:
     x0, y0, x1, y1 = bbox
-    padded = [max(0.0, x0 - PAD), max(0.0, y0 - PAD), min(1000.0, x1 + PAD), min(1000.0, y1 + PAD)]
+    padded = [max(0.0, x0 - padding), max(0.0, y0 - padding), min(1000.0, x1 + padding), min(1000.0, y1 + padding)]
     piece = page.crop(imaging.to_pixels(padded, page.size)).convert("RGB")
     long_side = max(piece.size)
     if long_side < MIN_LONG_SIDE:

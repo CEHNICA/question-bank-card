@@ -4,6 +4,7 @@ Allows teachers in the library workbench (/eagle) to adjust missed or clipped
 crop boxes directly on the high-resolution source paper:
 - replace_figure / add_figure: immediately update stem/option figure crops;
 - replace_source_image: update original-image question regions and re-crop;
+- ocr_fragment: transcribe one selected region for the editor draft;
 - ocr_preview / apply_ocr: re-run vision OCR on adjusted regions, preview the
   candidate side-by-side against the current card, and publish a new version
   once adopted (preserving tags, OneNote history, and active solutions).
@@ -21,7 +22,17 @@ from django.shortcuts import get_object_or_404
 from django.utils import timezone
 from django.views.decorators.csrf import csrf_exempt
 
-from . import imaging, library, library_question_editor, library_solutions, prose, qtypes, readers, source_images
+from . import (
+    imaging,
+    library,
+    library_question_editor,
+    library_solutions,
+    prose,
+    qtypes,
+    readers,
+    region_reads,
+    source_images,
+)
 from .figure_policy import figure_flag
 from .models import LibrarySolution, Paper, PublishedQuestion, Question
 from .pipeline import PageStore
@@ -218,7 +229,7 @@ def replace_source_image(publication_id, payload: dict) -> dict:
         return _publish_response(new_pub, old_pub)
 
 
-def ocr_preview(publication_id, payload: dict) -> dict:
+def ocr_preview(publication_id, payload: dict, *, fragment: bool = False) -> dict:
     publication = get_object_or_404(PublishedQuestion.objects.select_related("paper", "question"), pk=publication_id)
     if publication.status != PublishedQuestion.Status.PUBLISHED:
         raise RecropError("这道入库题已撤回或已被新版替代，请刷新题库", 409)
@@ -227,6 +238,8 @@ def ocr_preview(publication_id, payload: dict) -> dict:
     if paper is None or question is None:
         raise RecropError("缺少关联的原卷或题卡记录，无法重新识读", 409)
     regions = _parse_regions(paper, payload.get("regions"))
+    if fragment and len(regions) != 1:
+        raise RecropError("每次局部识读请在原卷上选一个区域")
     engine = readers.primary_engine()
     if engine is None or readers.assistant_mode():
         raise RecropError(
@@ -235,13 +248,20 @@ def ocr_preview(publication_id, payload: dict) -> dict:
         )
     store = PageStore(paper)
     try:
-        stacked, _ = imaging.stack_regions(regions, store.load)
+        if fragment:
+            region = regions[0]
+            stacked = region_reads.crop(store.load(region["page_idx"]), region["bbox"], padding=0)
+        else:
+            stacked, _ = imaging.stack_regions(regions, store.load)
     except (OSError, ValueError, KeyError) as error:
         raise RecropError("无法合成新框选的原卷截图，请检查原卷页面是否存在", 409) from error
-    preview_data_url = imaging.jpeg_data_url(stacked)
+    preview_data_url = imaging.jpeg_data_url(stacked, long_side=1600) if fragment else imaging.jpeg_data_url(stacked)
     with_figures = bool(question.figures or question.figure_candidates or payload.get("with_figures"))
     try:
         with readers.without_speculative_duplicates():
+            if fragment:
+                raw = readers.chat(engine, region_reads.prompt("stem"), [preview_data_url], max_tokens=800)
+                return {"ok": True, "text": region_reads.clean(raw, "stem", max_chars=None)}
             reading = readers.read_question(
                 engine,
                 preview_data_url,
@@ -249,6 +269,8 @@ def ocr_preview(publication_id, payload: dict) -> dict:
                 with_figures=with_figures,
                 source_kind=str(question.source_kind or Question.SourceKind.UNKNOWN),
             )
+    except region_reads.RegionError as error:
+        raise RecropError(str(error), 409) from error
     except readers.ReaderQuotaExhausted as error:
         raise RecropError(str(error) or "看图读题服务额度已用尽", 429) from error
     except readers.ReaderError as error:
@@ -347,8 +369,8 @@ def recrop_view(request, publication_id):
             return JsonResponse(replace_or_add_figure(publication_id, payload))
         if action == "replace_source_image":
             return JsonResponse(replace_source_image(publication_id, payload))
-        if action == "ocr_preview":
-            return JsonResponse(ocr_preview(publication_id, payload))
+        if action in {"ocr_preview", "ocr_fragment"}:
+            return JsonResponse(ocr_preview(publication_id, payload, fragment=action == "ocr_fragment"))
         if action == "apply_ocr":
             return JsonResponse(apply_ocr(publication_id, payload))
         raise RecropError("不支持的重框操作类型")

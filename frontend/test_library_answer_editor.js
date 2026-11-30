@@ -598,6 +598,7 @@ async function runUnifiedWorkbenchTests() {
   let allowConfirm = true;
   let recommendReply = { answer: "ABH", analysis: "AI 推导步骤", engine: "mock-model" };
   let failQReadOnce = false;
+  let fragmentReply = () => ({ ok: true, json: async () => ({ text: "补识原文" }) });
   let referenceOnly = false, storedReference = null, failReferenceSave = false, badReferenceReply = false, throwHostRefresh = false;
   let referenceSaveGate = null;
 
@@ -612,6 +613,10 @@ async function runUnifiedWorkbenchTests() {
     requestAnimationFrame: (cb) => cb(),
     fetch: async (url, opts = {}) => {
       reqs.push({ url, opts });
+      if (url === "/api/papers/doc-u1") {
+        return { ok: true, json: async () => ({ paper: { pages: [{ page_idx: 0 }, { page_idx: 1 }] } }) };
+      }
+      if (url === "/api/library/pub-u1/recrop" && opts.method === "POST") return fragmentReply();
       if (url === "/api/library/pub-u1/question" && !opts.method) {
         if (failQReadOnce) {
           failQReadOnce = false;
@@ -797,6 +802,61 @@ async function runUnifiedWorkbenchTests() {
   optHInput.value = "第八个选项";
   await optHInput.emit("input");
 
+  // 补识走草稿，换页后即使旧请求返回也不能覆盖新的选框。
+  const stem = uByClass("stem-input");
+  stem.setSelectionRange(2, 2);
+  const confirmsBeforeCrop = confirms.length;
+  await uByButtonText("从原卷补字").emit("click");
+  await uSettle();
+  assert.equal(confirms.length, confirmsBeforeCrop);
+  assert.equal(uEditor.isOpen(), true);
+  assert.equal(optHInput.value, "第八个选项");
+  const surface = uByClass("answer-crop-surface");
+  const image = surface.querySelector("img");
+  image.naturalWidth = 100;
+  const selectCrop = async () => {
+    await image.emit("load");
+    await surface.emit("click", { clientX: 10, clientY: 20, button: 0 });
+    await surface.emit("click", { clientX: 55, clientY: 40, button: 0 });
+  };
+  await selectCrop();
+  const immediateReply = fragmentReply;
+  let finishStaleFragment;
+  fragmentReply = () => new Promise((resolve) => { finishStaleFragment = resolve; });
+  await uByButtonText("识读这块").emit("click");
+  const crop = uByClass("answer-crop");
+  const pages = crop.querySelector("select");
+  pages.value = "1";
+  await pages.emit("change");
+  finishStaleFragment(immediateReply());
+  await uSettle();
+  assert.equal(uByClass("stem-crop-candidate").hidden, true);
+
+  fragmentReply = () => ({ ok: false, json: async () => ({ error: "读题服务暂时不可用" }) });
+  await selectCrop();
+  await uByButtonText("识读这块").emit("click");
+  await uSettle();
+  assert.equal(uByClass("stem-crop-status").textContent, "读题服务暂时不可用");
+  assert.equal(uByButtonText("识读这块").disabled, false);
+  fragmentReply = immediateReply;
+  await uByButtonText("识读这块").emit("click");
+  await uSettle();
+  const candidate = uByClass("stem-crop-candidate");
+  assert.equal(candidate.hidden, false);
+  assert.equal(stem.value, "题一题干");
+  assert.equal(candidate.querySelector("textarea").value, "补识原文");
+  assert.deepEqual(JSON.parse(reqs.filter((r) => r.url.endsWith("/recrop")).at(-1).opts.body), {
+    action: "ocr_fragment", regions: [{ page_idx: 1, bbox: [100, 200, 550, 400] }]
+  });
+  assert.equal(reqs.filter((r) => r.opts.method === "POST" && r.url.endsWith("/question")).length, 0);
+  candidate.querySelector("textarea").value = "补上的一行";
+  await candidate.querySelector("textarea").emit("input");
+  await uByButtonText("插入到题干光标处").emit("click");
+  assert.equal(stem.value, "题一补上的一行题干");
+  assert.equal(optHInput.value, "第八个选项");
+  assert.equal(uDoc.activeElement, stem);
+  assert.equal(crop.hidden, true);
+
   // 测试「✨ AI 推荐答案」：空框直接填入并标为 AI 初稿
   const aiBtn = uByButtonText("✨ AI 推荐答案");
   await aiBtn.emit("click");
@@ -819,6 +879,11 @@ async function runUnifiedWorkbenchTests() {
   // 触发保存：验证 /question 先发并迁出新 ID pub-u1-v2，紧接着清空 base_revision 保存 /solution
   await uByClass("editor-bar-save").emit("click");
   await uSettle();
+  const questionWrites = reqs.filter((r) => r.url === "/api/library/pub-u1/question" && r.opts.method === "POST");
+  assert.equal(questionWrites.length, 1);
+  const savedQuestion = JSON.parse(questionWrites[0].opts.body);
+  assert.equal(savedQuestion.stem, "题一补上的一行题干");
+  assert.equal(savedQuestion.options.H, "第八个选项");
   const lastSaved = savedEvents.at(-1);
   assert.equal(lastSaved[0].id, "pub-u1-v2");
   assert.equal(lastSaved[2].previousId, "pub-u1");

@@ -133,6 +133,41 @@ class LibraryRecropTests(TestCase):
         self.assertEqual(new_pub.content["question_images"][0]["bbox"], [40.0, 40.0, 950.0, 420.0])
 
     @mock.patch("core.library_recrop.readers.assistant_mode", return_value=False)
+    @mock.patch("core.library_recrop.readers.primary_engine", return_value=mock.Mock())
+    @mock.patch("core.library_recrop.readers.chat", return_value="仅这一行：$x=2$")
+    def test_ocr_fragment_returns_draft_text_without_changing_question(self, mock_chat, _engine, _assistant):
+        before = self.pub.content
+        self.question.refresh_from_db()
+        revision = self.question.content_revision
+        url = f"/api/library/{self.pub.pk}/recrop"
+        region = {"page_idx": 0, "bbox": [40, 40, 950, 420]}
+
+        def post(regions):
+            return self.client.post(
+                url,
+                data=json.dumps({"action": "ocr_fragment", "regions": regions}),
+                content_type="application/json",
+                **HEADERS,
+            )
+
+        self.assertEqual(post([region, region]).status_code, 400)
+        mock_chat.assert_not_called()
+        result = post([region])
+        self.assertEqual(result.status_code, 200, result.content.decode())
+        self.assertEqual(result.json(), {"ok": True, "text": "仅这一行：$x=2$"})
+        _, prompt, images = mock_chat.call_args.args
+        self.assertIn("题干的一部分", prompt)
+        self.assertEqual(len(images), 1)
+        mock_chat.return_value = "无"
+        self.assertEqual(post([region]).status_code, 409)
+        self.pub.refresh_from_db()
+        self.question.refresh_from_db()
+        self.assertEqual(self.pub.status, PublishedQuestion.Status.PUBLISHED)
+        self.assertEqual(self.pub.content, before)
+        self.assertEqual(self.question.content_revision, revision)
+        self.assertEqual(self.question.publications.count(), 1)
+
+    @mock.patch("core.library_recrop.readers.assistant_mode", return_value=False)
     @mock.patch("core.library_recrop.readers.primary_engine")
     @mock.patch("core.library_recrop.readers.read_question")
     def test_ocr_preview_and_apply_ocr_flow(self, mock_read, mock_engine, _mock_assist):
