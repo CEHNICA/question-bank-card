@@ -39,7 +39,7 @@ tiyouju onenote read Q-12345678 --max-pages 5 --json
 
 追加前重新读取当前页，选择现有题面、墨迹和图片之外的空白区，保留所有原对象。每次批改带唯一标记、题目定位码、助手名称、时间和原步骤引用；相同批次先查标记，不重复追加。不删除、替换或移动原笔记，不改题目关联，不把建议保存为正式解析。
 
-**有公式时，写入前必须读 [公式兼容与对账](mathml.md)。** OneNote 不直接显示 LaTeX；用 KaTeX 生成 MathML，并进行本项目的结构检查。行内 `\frac` 改为 `\tfrac`，不手工再套分数用的 `<mstyle>`；保留 KaTeX 自己生成的样式。段落使用独立 OneNote OE，不靠 `<br>` 换行，不写 HTML `<table>`。
+**有公式时，写入前必须读 [公式兼容与对账](mathml.md)。** OneNote 不直接显示 LaTeX；用 KaTeX 生成 MathML，并进行本项目的结构检查。行内 `\frac` 改为 `\tfrac`，不手工再套分数用的 `<mstyle>`；保留 KaTeX 自己生成的样式。短式嵌入句内，关键或复杂公式单独成行，连续推导逐行写入。段落使用独立 OneNote OE，不靠 `<br>` 换行，不写 HTML `<table>`。
 
 ## 写后核验与完成条件
 
