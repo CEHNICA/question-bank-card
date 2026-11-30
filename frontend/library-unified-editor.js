@@ -55,6 +55,13 @@
     let cropStart = null;
     let cropRange = null;
     let cropZoom = 1;
+    let cropMode = "image";
+    let cropSession = null;
+    let ocrRequest = null;
+    let lastQuestionInput = null;
+    let fragmentTarget = null;
+    let wholeRegions = [];
+    let wholeCandidate = null;
 
     const itemLabel = (item) => `第 ${item?.exam_number ?? item?.number ?? "?"} 题`;
 
@@ -86,7 +93,8 @@
         question_type: qType,
         stem: isSourceImage ? String(record.originalStem || "") : String(controls.stemInput.value || ""),
         options,
-        figures
+        figures,
+        ...(record.pendingRegions ? { regions: record.pendingRegions } : {})
       };
     }
 
@@ -135,7 +143,8 @@
       controls.barObj.nextButton.disabled = loading || saving || uploading || currentIndex >= items.length - 1;
 
       const adoptAi = aiUntouched && (!record.hasSavedSolution || dirty);
-      controls.barObj.saveButton.textContent = openOptions.closeAfterSave
+      const retrySolution = Boolean(record.solutionSavePending && !questionChanged());
+      controls.barObj.saveButton.textContent = retrySolution ? "重试保存解析" : openOptions.closeAfterSave
         ? (adoptAi ? "采纳保存并返回" : "保存并返回")
         : (adoptAi ? "采纳并保存" : "保存");
       controls.barObj.saveButton.title = adoptAi
@@ -195,6 +204,9 @@
       controls.analysisInput.disabled = busy;
       controls.uploadInput.disabled = busy;
       controls.cropToggle.disabled = busy || !record.item?.document_id;
+      controls.sourceOcrBtn.hidden = !record.questionEditable || !record.item?.document_id;
+      controls.sourceOcrBtn.disabled = busy;
+      syncCropActions();
       controls.restoreBtn.disabled = busy || !record.setAside;
       if (aiWidget?.button) aiWidget.button.disabled = busy;
       for (const row of controls.solutionFiguresList.children || []) {
@@ -253,7 +265,7 @@
         answer: record.solutionValue.answer,
         analysis: record.solutionValue.analysis,
         figures: activeFigs,
-        sources: record.sources || []
+        sources: record.pendingRegions || record.sources || []
       };
       const scroll = { top: controls.preview.scrollTop, left: controls.preview.scrollLeft };
       QB.renderQuestion(controls.preview, previewContent, {
@@ -514,8 +526,310 @@
       cropRange = null;
       if (controls) {
         controls.cropBox.hidden = true;
-        controls.cropSave.disabled = true;
+        clearCropOcr();
+        syncCropActions();
       }
+    }
+
+    function selectedCropRegion(minimum = 3) {
+      if (!cropRange || cropStart) return null;
+      const bbox = cropRange.map(Math.round);
+      if (bbox[2] - bbox[0] < minimum || bbox[3] - bbox[1] < minimum) return null;
+      return { page_idx: Number(controls.pages.value), bbox };
+    }
+
+    function fragmentTargetAt(input) {
+      const field = OPTION_KEYS.find((key) => optionEditor.inputs[key] === input);
+      const isOption = field && !optionEditor.container.hidden && !optionEditor.rows[field].hidden && !input.disabled;
+      const target = isOption ? input : controls.stemInput;
+      return {
+        input: target,
+        field: isOption ? field : "stem",
+        label: isOption ? `选项 ${field}` : "题干",
+        value: target.value,
+        start: target.selectionStart ?? target.value.length,
+        end: target.selectionEnd ?? target.value.length
+      };
+    }
+
+    function fragmentTargetIsCurrent() {
+      if (!fragmentTarget || fragmentTarget.input.disabled || fragmentTarget.input.value !== fragmentTarget.value) return false;
+      const visible = fragmentTargetAt(fragmentTarget.input);
+      return visible.input === fragmentTarget.input;
+    }
+
+    function syncCropActions() {
+      const busy = loading || saving || uploading;
+      const isWhole = cropMode === "whole";
+      const isFragment = cropMode === "fragment";
+      const region = selectedCropRegion(cropMode === "image" ? 2 : 3);
+      const ready = !busy && !ocrRequest && !cropStart;
+      const targetIsCurrent = isFragment && fragmentTargetIsCurrent();
+      const canRead = ready && record?.questionEditable && (isWhole || targetIsCurrent);
+      const showingReview = !controls.cropReview.hidden;
+      controls.cropSave.disabled = showingReview || (cropMode === "image"
+        ? !ready || !region
+        : !canRead || (isWhole ? !wholeRegions.length && !region : !region));
+      controls.addCropPart.disabled = !canRead || !isWhole || !region || wholeRegions.length >= 11;
+      controls.cropInsert.disabled = !isFragment || !canRead || !controls.cropText.value.trim();
+      controls.applyWhole.disabled = !isWhole || !canRead;
+      controls.cropTarget.hidden = !isFragment;
+      if (isFragment && fragmentTarget) {
+        const { label, start, end } = fragmentTarget;
+        controls.cropTarget.textContent = start === end ? "插入位置 · " + label : "替换所选文字 · " + label;
+        controls.cropInsert.textContent = start === end
+          ? `插入到${label}光标处`
+          : fragmentTarget.field === "stem" ? "替换题干中选中的文字" : `替换${label} 中选中的文字`;
+        if (!targetIsCurrent && !busy) {
+          controls.cropStatus.textContent = `${label}已变动。请在编辑区重新选中文字，再点「对照原卷」。`;
+        }
+      }
+    }
+
+    function clearCropOcr() {
+      ocrRequest = null;
+      wholeCandidate = null;
+      controls.cropReview.hidden = true;
+      controls.cropCandidate.hidden = true;
+      controls.wholeCandidate.hidden = true;
+      controls.cropRedo.hidden = true;
+      controls.cropSurface.hidden = false;
+      controls.cropEvidence.removeAttribute("src");
+      controls.cropEvidence.hidden = true;
+      controls.cropText.value = "";
+      controls.cropTextPreview.replaceChildren();
+      controls.wholeChanges.replaceChildren();
+      controls.cropStatus.textContent = "";
+    }
+
+    function closeCrop() {
+      cropSession = null;
+      controls.crop.hidden = true;
+      controls.sourceOcrBtn.setAttribute("aria-expanded", "false");
+      controls.cropImage.removeAttribute("src");
+      controls.cropImage.dataset.ready = "false";
+      dialog.classList.remove("stem-crop-open");
+      if (cropMode !== "image") {
+        controls.crop.remove();
+        controls.cropHome.append(controls.crop);
+      }
+      cropMode = "image";
+      fragmentTarget = null;
+      wholeRegions = [];
+      clearCrop();
+    }
+
+    function setQuestionCropMode(mode) {
+      if (mode === "fragment") fragmentTarget = fragmentTargetAt(lastQuestionInput);
+      cropMode = mode;
+      controls.cropModeSelect.value = mode;
+      const isWhole = mode === "whole";
+      controls.cropSave.textContent = isWhole ? "识读整题" : "识读这块";
+      controls.cropParts.hidden = !isWhole;
+      wholeRegions = [];
+      renderCropParts();
+      clearCrop();
+    }
+
+    function renderCropParts() {
+      controls.cropPartList.replaceChildren();
+      wholeRegions.forEach((region, index) => {
+        const remove = node("button", "button quiet small", `${index + 1}. 第 ${region.page_idx + 1} 页 ×`);
+        remove.type = "button";
+        remove.setAttribute("aria-label", `移除第 ${index + 1} 段选框`);
+        remove.addEventListener("click", () => {
+          wholeRegions.splice(index, 1);
+          renderCropParts();
+          clearCropOcr();
+          syncCropActions();
+        });
+        controls.cropPartList.append(remove);
+      });
+    }
+
+    function addCropPart() {
+      const region = selectedCropRegion();
+      if (!region || controls.addCropPart.disabled) return;
+      if (wholeRegions.some((part) => part.page_idx === region.page_idx && part.bbox.every((v, i) => v === region.bbox[i]))) {
+        controls.cropStatus.textContent = "这段范围已经加过了。";
+        return;
+      }
+      wholeRegions.push(region);
+      renderCropParts();
+      clearCrop();
+    }
+
+    function showCropReview(imageUrl) {
+      controls.cropReview.hidden = false;
+      controls.cropSurface.hidden = true;
+      controls.cropRedo.hidden = false;
+      if (typeof imageUrl === "string" && imageUrl.startsWith("data:image/jpeg;base64,")) {
+        controls.cropEvidence.src = imageUrl;
+        controls.cropEvidence.hidden = false;
+      }
+    }
+
+    function updateFragmentPreview() {
+      QB.renderTypeset(controls.cropTextPreview, controls.cropText.value, { empty: "" });
+      syncCropActions();
+    }
+
+    async function readCropText() {
+      if (controls.cropSave.disabled || !record) return;
+      const request = {};
+      const readingWhole = cropMode === "whole";
+      const region = selectedCropRegion();
+      const regions = readingWhole ? [...wholeRegions, ...(region ? [region] : [])] : [region];
+      if (new Set(regions.map((part) => JSON.stringify(part))).size !== regions.length) {
+        controls.cropStatus.textContent = "最后选的范围已经在本题里，请重新选框。";
+        return;
+      }
+      clearCropOcr();
+      ocrRequest = request;
+      controls.cropStatus.textContent = "正在识读选框中的文字…";
+      syncCropActions();
+      try {
+        const body = await post(`/api/library/${encodeURIComponent(record.id)}/recrop`, {
+          action: readingWhole ? "ocr_preview" : "ocr_fragment",
+          regions,
+          ...(readingWhole ? {} : { target: fragmentTarget.field })
+        });
+        if (ocrRequest !== request) return;
+        if (readingWhole) {
+          showWholeCandidate(body.preview, regions);
+        } else {
+          const result = String(body.text || "").trim();
+          if (!result) throw new Error("这块范围内没有读出文字，请调整选框后重试。");
+          controls.cropText.value = result;
+          controls.cropCandidate.hidden = false;
+          showCropReview(body.image_data_url);
+          updateFragmentPreview();
+          controls.cropStatus.textContent = "请对照原卷裁片核对文字和公式。";
+        }
+      } catch (error) {
+        if (ocrRequest === request) controls.cropStatus.textContent = error.message || "识读失败，请重试。";
+      } finally {
+        if (ocrRequest === request) {
+          ocrRequest = null;
+          syncCropActions();
+        }
+      }
+    }
+
+    function insertCropText() {
+      if (controls.cropInsert.disabled || controls.cropCandidate.hidden || !fragmentTargetIsCurrent()) return;
+      const { input, value, start, end, label } = fragmentTarget;
+      let text = input === controls.stemInput ? controls.cropText.value : controls.cropText.value.replace(/[\r\n]+/g, " ");
+      const delimiterWidth = (raw) => raw.startsWith("$$") || raw.startsWith("\\[") || raw.startsWith("\\(") ? 2 : 1;
+      const insideMath = QB.typesetSegments?.(value).some((part) => {
+        if (part.type !== "math" || part.auto) return false;
+        const width = delimiterWidth(value.slice(part.start, part.end));
+        return start >= part.start + width && end <= part.end - width;
+      });
+      if (insideMath) {
+        const fragment = text.trim();
+        const explicit = QB.typesetSegments(fragment).find((part) =>
+          part.type === "math" && !part.auto && part.start === 0 && part.end === fragment.length);
+        if (explicit) {
+          const width = delimiterWidth(fragment);
+          text = fragment.slice(width, -width);
+        }
+      }
+      if (value.length - (end - start) + text.length > input.maxLength) {
+        controls.cropStatus.textContent = `${label}超过长度限制，请缩短识读文字。`;
+        return;
+      }
+      input.value = value.slice(0, start) + text + value.slice(end);
+      closeCrop();
+      input.focus();
+      input.setSelectionRange(start + text.length, start + text.length);
+      cursorSync?.setActiveInput(input);
+      fitTextBoxes();
+      refreshAllSync();
+    }
+
+    function draftField(draft, field) {
+      if (field === "stem") return draft.body_mode === "source_image" ? "" : draft.stem;
+      if (field === "question_type") return draft.question_type;
+      return draft.options[field] || "";
+    }
+
+    function showWholeCandidate(preview, regions) {
+      if (!preview || typeof preview.stem !== "string" || !preview.stem.trim()) {
+        throw new Error("没能读出完整题干，请检查选框。");
+      }
+      const draft = collectQuestionDraft();
+      const baseline = JSON.parse(record.questionBaseline);
+      const fields = ["question_type", "stem", ...OPTION_KEYS];
+      const changes = [];
+      const rows = [];
+      const typeName = (type) => Array.from(controls.typeSelect.children).find((option) => option.value === type)?.textContent || type;
+      for (const field of fields) {
+        const before = draftField(draft, field);
+        const after = field === "stem" ? preview.stem
+          : field === "question_type" ? preview.question_type : (preview.options?.[field] || "");
+        if (before === after || typeof after !== "string") continue;
+        const label = field === "stem" ? "题干" : field === "question_type" ? "题型" : `选项 ${field}`;
+        const row = node("div", "whole-crop-change");
+        const toggle = node("input");
+        toggle.type = "checkbox";
+        // Missing OCR text and fields with manual edits require an explicit choice.
+        toggle.checked = Boolean(after) && before === draftField(baseline, field);
+        const heading = node("label");
+        heading.append(toggle, node("strong", "", label));
+        const comparison = node("div", "whole-crop-comparison");
+        for (const [caption, value] of [["当前草稿", before], ["识读结果", after]]) {
+          const column = node("div");
+          const display = node("div", "paper");
+          if (field === "question_type") display.textContent = typeName(value);
+          else QB.renderTypeset(display, value, { empty: "（空）" });
+          column.append(node("small", "hint", caption), display);
+          comparison.append(column);
+        }
+        row.append(heading, comparison);
+        rows.push(row);
+        changes.push({ field, before, after, toggle });
+      }
+      wholeCandidate = { changes, regions: preview.regions || regions, bodyMode: draft.body_mode };
+      controls.wholeChanges.replaceChildren(...rows);
+      controls.wholeCandidate.hidden = false;
+      showCropReview(preview.image_data_url);
+      controls.cropStatus.textContent = draft.body_mode === "source_image"
+        ? "采用后会改为文字题。请勾选要采用的题干与选项。"
+        : changes.length ? "勾选要填入草稿的差异，新范围会一并填入。" : "识读文字与草稿一致，可以只采用新范围。";
+    }
+
+    function applyWholeCandidate() {
+      if (controls.applyWhole.disabled || !wholeCandidate) return;
+      const { changes, regions, bodyMode } = wholeCandidate;
+      const draft = collectQuestionDraft();
+      const chosen = changes.filter((change) => change.toggle.checked);
+      if (draft.body_mode !== bodyMode || chosen.some(({ field, before }) => draftField(draft, field) !== before)) {
+        controls.cropStatus.textContent = "相应内容已在编辑区改动。请取消勾选这些项，或重新识读后再核对。";
+        return;
+      }
+      const values = { ...draft.options };
+      const stem = chosen.find((change) => change.field === "stem")?.after ?? draftField(draft, "stem");
+      const type = chosen.find((change) => change.field === "question_type")?.after ?? draft.question_type;
+      if (!stem.trim() || type === "unknown") {
+        controls.cropStatus.textContent = "请先采用或填写有效的文字题干和题型。";
+        return;
+      }
+      for (const { field, after } of chosen) {
+        if (OPTION_KEYS.includes(field)) values[field] = after;
+      }
+      controls.modeSelect.value = "text";
+      controls.typeSelect.value = type;
+      controls.stemInput.value = stem;
+      optionEditor.setValues(values, record.questionFigures.filter((figure) => !figure.removed));
+      const savedRegions = record.sources.map(({ page_idx, bbox }) => ({ page_idx, bbox }));
+      record.pendingRegions = JSON.stringify(savedRegions) === JSON.stringify(regions) ? null : regions;
+      closeCrop();
+      applyFocusField("stem");
+      stemToolbar.syncTypeState();
+      fitTextBoxes();
+      refreshAllSync();
+      notify("选中的内容和新范围已填入草稿。");
     }
 
     function updateCrop(point) {
@@ -541,18 +855,56 @@
       clearCrop();
       cropZoom = 1;
       controls.cropSurface.style.width = "100%";
+      controls.cropScroll.scrollTop = 0;
+      controls.cropScroll.scrollLeft = 0;
       controls.cropImage.dataset.ready = "false";
       controls.cropImage.src = `/api/documents/${encodeURIComponent(record.item.document_id)}/pages/${Number(controls.pages.value)}/preview`;
     }
 
-    async function openCrop() {
+    async function openCrop(mode = "image") {
       if (!record?.item?.document_id || loading || saving || uploading) return;
-      const requestToken = token;
+      const reading = mode !== "image";
+      if (reading && !record.questionEditable) return;
+      if (!controls.crop.hidden && (cropMode !== "image") === reading) {
+        if (cropMode === "fragment") {
+          const next = fragmentTargetAt(lastQuestionInput);
+          const keys = ["input", "value", "start", "end"];
+          if (keys.some((key) => next[key] !== fragmentTarget[key])) {
+            fragmentTarget = next;
+            clearCropOcr();
+            syncCropActions();
+          }
+        }
+        controls.crop.scrollIntoView({ block: "nearest" });
+        return;
+      }
+      closeCrop();
+      const session = {};
+      cropSession = session;
+      cropMode = mode;
       const targetRecord = record;
+      controls.cropModeSelect.hidden = !reading;
+      controls.cropModeSelect.children[0].disabled = controls.stemInput.disabled;
+      controls.pages.setAttribute("aria-label", reading ? "选择原卷页码" : "解析图来源页");
+      if (reading) {
+        setQuestionCropMode(mode);
+      } else {
+        controls.cropSave.textContent = "加入解析图";
+        controls.cropParts.hidden = true;
+      }
+      controls.cropImage.alt = reading ? "待补识的原卷页" : "原卷解析图来源页";
+      controls.cropStatus.hidden = !reading;
+      if (reading) {
+        controls.crop.remove();
+        controls.sourceSticky.append(controls.crop);
+        dialog.classList.add("stem-crop-open");
+      }
       controls.crop.hidden = false;
+      if (reading) {
+        controls.sourceOcrBtn.setAttribute("aria-expanded", "true");
+        controls.crop.scrollIntoView({ block: "nearest" });
+      }
       controls.pages.replaceChildren();
-      controls.cropImage.dataset.ready = "false";
-      clearCrop();
       let show = true;
       try {
         show = root.localStorage?.getItem("qb-crop-guidance") !== "0";
@@ -563,18 +915,23 @@
       controls.hintToggle.checked = show;
       try {
         const body = await api(`/api/papers/${encodeURIComponent(targetRecord.item.document_id)}`);
-        if (requestToken !== token || !dialog?.open || record !== targetRecord) return;
+        if (cropSession !== session || !dialog?.open || record !== targetRecord) return;
         for (const page of body.paper?.pages || body.pages || []) {
           const opt = node("option", "", `第 ${page.page_idx + 1} 页`);
           opt.value = page.page_idx;
           controls.pages.append(opt);
         }
-        if (!controls.pages.children.length) throw new Error("原卷页暂时无法打开，请使用上传或粘贴图片");
-        const first = (targetRecord.sources || []).find((src) => Number.isInteger(src.page_idx));
-        if (first) controls.pages.value = first.page_idx;
+        if (!controls.pages.children.length) throw new Error("原卷页暂时无法打开，请检查原卷是否仍在本机。");
+        controls.pages.value = controls.pages.children[0].value;
+        const first = (targetRecord.pendingRegions || targetRecord.sources || []).find((src) => Number.isInteger(src.page_idx));
+        if (first && Array.from(controls.pages.children).some((opt) => Number(opt.value) === first.page_idx)) {
+          controls.pages.value = first.page_idx;
+        }
         showCropPage();
       } catch (error) {
-        if (requestToken === token && dialog?.open) notify(error.message, "error");
+        if (cropSession !== session || !dialog?.open) return;
+        closeCrop();
+        notify(error.message, "error");
       }
     }
 
@@ -594,8 +951,7 @@
         });
         if (requestToken !== token || !dialog?.open || record !== targetRecord) return;
         targetRecord.solutionValue.figures.push(...S.figuresOf({ figures: [body.figure] }));
-        clearCrop();
-        controls.crop.hidden = true;
+        closeCrop();
         renderSolutionFigures();
         refreshAllSync();
       } catch (error) {
@@ -744,29 +1100,7 @@
       sourceHead.style.justifyContent = "space-between";
       sourceHead.style.gap = "8px";
       const sourceLabel = node("p", "source-label", "🔍 原卷截图 · 点击放大对照");
-      const sourceRecropBtn = node("button", "button quiet small", "✂️ 重框/重识");
-      sourceRecropBtn.type = "button";
-      sourceRecropBtn.title = "如果原图少裁了一部分，直接打开原卷画新框并重新识读";
-      sourceRecropBtn.addEventListener("click", () => {
-        if (typeof openOptions.onRecrop === "function") {
-          const currentRecord = record;
-          void close({ stayInPlace: true }).then((closed) => {
-            if (closed) openOptions.onRecrop(currentRecord);
-          });
-          return;
-        }
-        if (!record?.id || typeof root.openOriginalRecropModal !== "function") return;
-        const targetId = String(record.id);
-        const returnToEditor = {
-          qid: targetId,
-          focusField: openOptions.focusField || "answer",
-          returnTo: openOptions.returnTo || ""
-        };
-        void close({ stayInPlace: true }).then((closed) => {
-          if (closed) root.openOriginalRecropModal(targetId, { returnToEditor });
-        });
-      });
-      sourceHead.append(sourceLabel, sourceRecropBtn);
+      sourceHead.append(sourceLabel);
       const sourceCropFrame = node("div", "source-crop-frame");
       const sourceImg = node("img");
       sourceImg.alt = "题目原卷截图";
@@ -931,6 +1265,17 @@
       });
       uploadLabel.append(uploadInput);
 
+      const sourceOcrBtn = node("button", "button small editor-source-compare", "对照原卷");
+      sourceOcrBtn.setAttribute("aria-expanded", "false");
+      sourceOcrBtn.setAttribute("aria-controls", "unifiedEditorSourceTools");
+      sourceOcrBtn.type = "button";
+      sourceOcrBtn.hidden = true;
+      sourceOcrBtn.title = "在原卷上局部补字，或重框识读整题";
+      sourceOcrBtn.addEventListener("click", () => {
+        void openCrop(controls.stemInput.disabled ? "whole" : "fragment");
+      });
+      barObj.left.append(sourceOcrBtn);
+
       const cropToggle = node("button", "button quiet small", "原卷裁图");
       cropToggle.type = "button";
       cropToggle.title = "从原卷框选解析配图；也可直接粘贴图片";
@@ -939,7 +1284,10 @@
 
       const solutionFiguresList = node("div", "answer-image-list");
 
+      const cropHome = node("div", "answer-crop-home");
       const crop = node("section", "answer-crop");
+      crop.id = "unifiedEditorSourceTools";
+      cropHome.append(crop);
       crop.hidden = true;
       const cropBar = node("div", "answer-image-tools");
       const pages = node("select");
@@ -948,19 +1296,48 @@
       const cropSave = node("button", "button primary small", "加入解析图");
       cropSave.type = "button";
       cropSave.disabled = true;
-      cropSave.addEventListener("click", () => { void saveCrop(); });
+      cropSave.addEventListener("click", () => {
+        if (cropMode !== "image") void readCropText();
+        else void saveCrop();
+      });
       const cropClose = node("button", "button quiet small", W?.CROP?.label || "收起裁图");
       cropClose.type = "button";
       cropClose.title = W?.CROP?.hint || "收起原卷裁图面板";
       cropClose.addEventListener("click", () => {
-        crop.hidden = true;
-        clearCrop();
+        const reading = cropMode !== "image";
+        closeCrop();
+        if (reading) sourceOcrBtn.focus();
       });
       const hintLabel = node("label", "answer-crop-hint-switch");
       const hintToggle = node("input");
       hintToggle.type = "checkbox";
       hintLabel.append(hintToggle, root.document.createTextNode("显示画框提示"));
-      cropBar.append(pages, cropSave, cropClose, hintLabel);
+      const cropModeSelect = node("select");
+      cropModeSelect.setAttribute("aria-label", "原卷操作方式");
+      for (const [value, label] of [["fragment", "局部补字"], ["whole", "重框整题"]]) {
+        const option = node("option", "", label);
+        option.value = value;
+        cropModeSelect.append(option);
+      }
+      cropModeSelect.addEventListener("change", () => setQuestionCropMode(cropModeSelect.value));
+      const cropRedo = node("button", "button quiet small", "调整选框");
+      cropRedo.type = "button";
+      cropRedo.hidden = true;
+      cropRedo.addEventListener("click", () => {
+        clearCropOcr();
+        syncCropActions();
+      });
+      cropBar.append(cropModeSelect, pages, cropSave, cropRedo, cropClose, hintLabel);
+      const cropTarget = node("small", "crop-target hint");
+      cropTarget.hidden = true;
+      const cropParts = node("div", "answer-image-tools whole-crop-parts");
+      cropParts.hidden = true;
+      const addCropPartBtn = node("button", "button quiet small", "加入一段");
+      addCropPartBtn.type = "button";
+      addCropPartBtn.title = "题目分栏或跨页时，按阅读顺序加入各段范围";
+      addCropPartBtn.addEventListener("click", addCropPart);
+      const cropPartList = node("div", "answer-image-tools");
+      cropParts.append(addCropPartBtn, cropPartList);
 
       const cropHint = node("div", "answer-crop-guidance");
       cropHint.append(node("span", "", "点第一角 → 移动鼠标 → 点第二角固定。Esc 取消，Ctrl＋滚轮缩放。"));
@@ -994,30 +1371,60 @@
         if (!dialog?.open || crop.hidden) return;
         cropImage.dataset.ready = "false";
         clearCrop();
-        notify("这页原卷暂时无法显示，请换页重试，或上传、粘贴解析图。", "error");
+        if (cropMode !== "image") cropStatus.textContent = "这页原卷暂时无法显示，请换页重试。";
+        else notify("这页原卷暂时无法显示，请换页重试，或上传、粘贴解析图。", "error");
       });
       const cropBox = node("div", "answer-crop-box");
       cropBox.hidden = true;
       cropSurface.append(cropImage, cropBox);
       cropScroll.append(cropSurface, cropHint);
-      crop.append(cropBar, cropScroll);
+      const cropStatus = node("p", "stem-crop-status");
+      cropStatus.setAttribute("role", "status");
+      cropStatus.hidden = true;
+      const cropCandidate = node("div", "stem-crop-candidate");
+      cropCandidate.hidden = true;
+      const cropField = node("label", "field");
+      const cropText = node("textarea");
+      cropText.rows = 2;
+      cropText.addEventListener("input", updateFragmentPreview);
+      cropField.append(node("span", "", "识读结果"), cropText);
+      const cropInsert = node("button", "button primary small", "插入到题干光标处");
+      cropInsert.type = "button";
+      cropInsert.disabled = true;
+      cropInsert.addEventListener("click", insertCropText);
+      const cropTextPreview = node("div", "stem-crop-typeset paper");
+      cropTextPreview.setAttribute("aria-label", "公式排版预览");
+      cropCandidate.append(cropField, cropTextPreview, cropInsert);
+      const wholeCandidate = node("div", "whole-crop-candidate");
+      wholeCandidate.hidden = true;
+      const wholeChanges = node("div", "whole-crop-changes");
+      const applyWhole = node("button", "button primary small", "把勾选内容和新范围填入草稿");
+      applyWhole.type = "button";
+      applyWhole.addEventListener("click", applyWholeCandidate);
+      wholeCandidate.append(wholeChanges, applyWhole);
+      const cropReview = node("div", "question-crop-review");
+      cropReview.hidden = true;
+      const cropEvidence = node("img", "question-crop-evidence");
+      cropEvidence.alt = "本次识读的原卷裁片";
+      cropEvidence.hidden = true;
+      cropReview.append(cropEvidence, cropCandidate, wholeCandidate);
+      crop.append(cropBar, cropTarget, cropParts, cropScroll, cropStatus, cropReview);
 
       cropSurface.addEventListener("click", (event) => {
-        if (cropImage.dataset.ready !== "true" || !cropImage.naturalWidth || uploading || event.button !== 0) return;
+        if (cropImage.dataset.ready !== "true" || !cropImage.naturalWidth || uploading || saving || event.button !== 0) return;
         const rect = cropImage.getBoundingClientRect();
         const point = [
           Math.max(0, Math.min(1000, ((event.clientX - rect.left) * 1000) / rect.width)),
           Math.max(0, Math.min(1000, ((event.clientY - rect.top) * 1000) / rect.height))
         ];
         if (!cropStart) {
+          clearCrop();
           cropStart = point;
-          cropRange = null;
-          cropSave.disabled = true;
           updateCrop(point);
         } else {
           updateCrop(point);
           cropStart = null;
-          cropSave.disabled = !cropRange || cropRange[2] - cropRange[0] < 2 || cropRange[3] - cropRange[1] < 2;
+          syncCropActions();
         }
       });
       cropSurface.addEventListener("pointermove", (event) => {
@@ -1095,7 +1502,7 @@
         analysisField,
         imageTools,
         solutionFiguresList,
-        crop,
+        cropHome,
         setAside,
         versions,
         originPanel
@@ -1174,7 +1581,8 @@
       controls = {
         barObj,
         backBtn: barObj.backButton || barObj.bar?.querySelector?.(".editor-bar-back") || null,
-        sourceRecropBtn,
+        sourceOcrBtn,
+        sourceSticky,
         typeSelect,
         unknownTypeOption,
         sourcePane,
@@ -1202,6 +1610,23 @@
         cropToggle,
         solutionFiguresList,
         crop,
+        cropHome,
+        cropReview,
+        cropModeSelect,
+        cropRedo,
+        cropParts,
+        cropTarget,
+        addCropPart: addCropPartBtn,
+        cropPartList,
+        cropEvidence,
+        cropTextPreview,
+        wholeCandidate,
+        wholeChanges,
+        applyWhole,
+        cropStatus,
+        cropCandidate,
+        cropText,
+        cropInsert,
         pages,
         cropSave,
         cropImage,
@@ -1237,11 +1662,15 @@
         refreshAllSync();
       };
       stemInput.addEventListener("input", onQuestionInput);
+      for (const input of [stemInput, ...Object.values(optionEditor.inputs)]) {
+        input.addEventListener("focus", () => { lastQuestionInput = input; });
+      }
       typeSelect.addEventListener("change", () => {
         stemToolbar.syncTypeState();
         refreshAllSync();
       });
       modeSelect.addEventListener("change", () => {
+        if (cropMode !== "image") closeCrop();
         refreshAllSync();
       });
       answerInput.addEventListener("input", () => {
@@ -1279,6 +1708,11 @@
           clearCrop();
           return;
         }
+        if (cropMode !== "image") {
+          closeCrop();
+          sourceOcrBtn.focus();
+          return;
+        }
         void close();
       });
 
@@ -1306,6 +1740,7 @@
         cursorSync?.showPosition();
       } else {
         controls.stemInput.focus?.({ preventScroll: true });
+        lastQuestionInput = controls.stemInput;
         cursorSync?.setActiveInput(controls.stemInput);
         cursorSync?.showPosition();
       }
@@ -1336,7 +1771,7 @@
         controls.lockBanner.hidden = false;
         controls.lockBanner.append(
           node("strong", "", "当前为原图题面："),
-          node("span", "", "如需编辑文字题干，可切换「正文：文字题面」或关闭后使用「AI 识别转文字」。")
+          node("span", "", "可切换为文字题面，或在「对照原卷」中重框识读整题。")
         );
       } else {
         controls.lockBanner.hidden = true;
@@ -1387,8 +1822,9 @@
       currentIndex = index;
       loading = true;
       record = null;
-      controls.crop.hidden = true;
-      clearCrop();
+      lastQuestionInput = null;
+      closeCrop();
+      controls.sourceOcrBtn.disabled = true;
       aiWidget?.abort();
       aiWidget?.clearFeedback();
 
@@ -1542,6 +1978,10 @@
 
     async function saveCurrent() {
       if (!record || loading || saving || uploading || pendingSaves.has(record.id)) return;
+      if (ocrRequest || !controls.cropReview.hidden) {
+        notify("请先采用识读结果，或收起对照原卷面板后保存。");
+        return;
+      }
       root.clearTimeout(previewTimer);
 
       const qChanged = questionChanged();
@@ -1549,7 +1989,7 @@
       // 将参考内容转为正式解析本身就是一次保存，不要求用户先改一个字。
       const adoptAiInitial = isAiUntouched() && !record.hasSavedSolution && S.hasContent(record.solutionValue);
       const adoptReference = !qChanged && !record.hasSavedSolution && S.hasContent(record.solutionValue);
-      const needSaveSolution = sChanged || adoptAiInitial || adoptReference;
+      const needSaveSolution = sChanged || adoptAiInitial || adoptReference || Boolean(record.solutionSavePending);
 
       if (!qChanged && !needSaveSolution) {
         if (openOptions.closeAfterSave && record.hasSavedSolution) {
@@ -1608,9 +2048,18 @@
       let nextBaseRevision = targetRecord.base;
       let savedSolution = targetRecord.item.solution || null;
       let refreshFailed = false;
+      let questionCommitted = false;
+      const savedFields = { ...targetRecord.savedQuestionFields };
+      const beforeQuestion = JSON.parse(targetRecord.questionBaseline);
+      const beforeSolution = JSON.parse(targetRecord.solutionBaseline);
+      const addSavedField = (key, before, after) => {
+        const original = savedFields[key]?.before ?? before;
+        if (JSON.stringify(original) === JSON.stringify(after)) delete savedFields[key];
+        else savedFields[key] = { before: original, after };
+      };
       const notifyHost = async (meta) => {
         try {
-          await onSaved?.(targetRecord.item, savedSolution, meta);
+          await onSaved?.(targetRecord.item, meta.solutionChanged ? savedSolution : null, meta);
         } catch (error) {
           refreshFailed = true;
           console.warn("保存已成功，但题卡刷新失败", error);
@@ -1646,6 +2095,15 @@
           targetRecord.questionType = qDraft.question_type;
           targetRecord.originalStem = latestPublication?.content?.stem ?? qDraft.stem;
           targetRecord.originalOptions = latestPublication?.content?.options ?? qDraft.options;
+          targetRecord.sources = latestPublication?.content?.sources ?? qDraft.regions ?? targetRecord.sources;
+          targetRecord.pendingRegions = null;
+          if (latestPublication?.content) targetRecord.questionImages = latestPublication.content.question_images || [];
+          addSavedField("stem", beforeQuestion.stem, targetRecord.originalStem);
+          for (const key of OPTION_KEYS) {
+            addSavedField(key, beforeQuestion.options[key] || "", targetRecord.originalOptions[key] || "");
+          }
+          addSavedField("question_type", beforeQuestion.question_type, targetRecord.questionType);
+          if (qDraft.regions) addSavedField("regions", null, true);
           const newPubFigs = latestPublication?.content?.figures;
           if (Array.isArray(newPubFigs)) {
             targetRecord.questionFigures = newPubFigs.map((fig) => ({
@@ -1670,6 +2128,11 @@
               : targetRecord.questionFigures.map((f) => ({ file: f.file, slot: f.slot }))
           });
 
+          addSavedField("figures", beforeQuestion.figures, JSON.parse(targetRecord.questionBaseline).figures);
+          addSavedField("body_mode", beforeQuestion.body_mode, targetRecord.bodyMode);
+          targetRecord.savedQuestionFields = { ...savedFields };
+          questionCommitted = true;
+
           if (activeId !== previousId) {
             // 新版发布后旧版的 solution 不属于新版；清空 base_revision 让后端安全迁移新图
             nextBaseRevision = null;
@@ -1687,7 +2150,8 @@
               stem: targetRecord.originalStem,
               options: targetRecord.originalOptions,
               body_mode: targetRecord.bodyMode,
-              figures: targetRecord.questionFigures.map((f) => f.raw)
+              figures: targetRecord.questionFigures.map((f) => f.raw),
+              sources: targetRecord.sources
             };
             listItem.solution_needs_review = Boolean(latestPublication?.solution_needs_review);
           }
@@ -1728,6 +2192,11 @@
           targetRecord.item.solution_needs_review = false;
           targetRecord.solutionValue = S.editable(savedSolution);
           targetRecord.solutionBaseline = S.signature(targetRecord.solutionValue);
+          const afterSolution = JSON.parse(targetRecord.solutionBaseline);
+          addSavedField("answer", beforeSolution.answer, afterSolution.answer);
+          addSavedField("analysis", beforeSolution.analysis, afterSolution.analysis);
+          addSavedField("solution_figures", beforeSolution.figures, afterSolution.figures);
+          targetRecord.solutionSavePending = false;
           targetRecord.hasSavedSolution = true;
           targetRecord.aiFields = [];
           targetRecord.aiStale = false;
@@ -1756,16 +2225,28 @@
           : qChanged
             ? "题目修改已保存到题库，旧版已保留"
             : "答案解析已保存到题库";
+        targetRecord.savedQuestionFields = null;
         if (openOptions.closeAfterSave) {
-          forceClose();
+          const reveal = openOptions.revealSaved;
+          const canReveal = !refreshFailed && typeof reveal === "function";
+          forceClose({ restoreFocus: !canReveal });
+          if (canReveal) {
+            try {
+              if (reveal(activeId, savedFields)) return;
+            } catch (error) {
+              console.warn("保存成功后定位题目失败", error);
+            }
+            if (returnFocus?.isConnected) returnFocus.focus?.({ preventScroll: true });
+          }
         } else {
           applyRecordToControls(openOptions.focusField || "stem", { focus: false });
           updateStatusLine(msg);
         }
         notify(refreshFailed ? `${msg}。题卡刷新失败，请重新打开查看。` : msg, refreshFailed ? "info" : "success");
       } catch (error) {
-        if (qChanged && activeId !== previousId) {
-          // 题干已经先一步更新成功并迁出新 ID，先刷新宿主以免外部仍拿着旧 ID
+        if (questionCommitted && needSaveSolution) {
+          targetRecord.solutionSavePending = true;
+          // 题面已经确认保存，先同步列表，并让解析保留在编辑器中重试。
           await notifyHost({
             sync: true,
             scope: openOptions.scope || "library",
@@ -1773,10 +2254,14 @@
             publication: latestPublication,
             previousId,
             questionChanged: true,
-            solutionChanged: false
+            solutionChanged: false,
+            solutionPending: true
           });
         }
-        const message = error?.message || "保存失败，请重试";
+        const cause = error?.message || "保存失败，请重试";
+        const message = targetRecord.solutionSavePending
+          ? "题面已保存，解析仍在草稿中。" + cause
+          : cause;
         if (requestToken === token && dialog?.open && record === targetRecord) {
           updateStatusLine(message, true);
         }
@@ -1825,41 +2310,33 @@
           ? "返回录题界面；有未保存修改会先确认（Esc）"
           : "返回题库列表；有未保存修改会先确认（Esc）";
       }
-      if (controls?.sourceRecropBtn) {
-        controls.sourceRecropBtn.hidden = !(typeof openOptions.onRecrop === "function"
-          || typeof root.openOriginalRecropModal === "function");
-      }
       if (!dialog.open) dialog.showModal?.();
       await loadQuestionAt(startIdx, options.focusField || "stem");
     }
 
-    function forceClose() {
+    function forceClose({ restoreFocus = true } = {}) {
       if (!dialog?.open) return;
       closeSourceLightbox();
       ++token;
       const closedEpoch = ++epoch;
       root.clearTimeout(previewTimer);
       aiWidget?.abort();
+      closeCrop();
       dialog.close?.();
       loading = false;
       saving = false;
       uploading = false;
       closing = false;
-      cropStart = null;
-      cropRange = null;
       const focus = returnFocus;
       afterPaint(() => {
         if (dialog?.open || closedEpoch !== epoch) return;
-        clearCrop();
         if (controls) {
-          controls.crop.hidden = true;
-          controls.cropImage.removeAttribute?.("src");
           controls.sourceImg.removeAttribute?.("src");
           [controls.preview, controls.solutionFiguresList, controls.figureManager, controls.originBody, controls.versionsBody]
             .forEach((box) => box?.replaceChildren());
         }
         record = null;
-        if (focus?.isConnected) focus.focus?.({ preventScroll: true });
+        if (restoreFocus && focus?.isConnected) focus.focus?.({ preventScroll: true });
       });
     }
 

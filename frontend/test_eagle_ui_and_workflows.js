@@ -50,7 +50,8 @@ describe('Eagle 工作台集成美化、原卷重框重识、防误触 Ctrl 快�
     assert.match(eagleHtml, /\/api\/library\/\$\{encodeURIComponent\([^)]+\)\}\/recrop/);
     assert.match(eagleHtml, /id="qlRecropBtn"/);
     assert.match(eagleHtml, /openOriginalRecropModal\(/);
-    assert.match(unifiedEditorJs, /openOriginalRecropModal/);
+    assert.match(unifiedEditorJs, /对照原卷/);
+    assert.match(unifiedEditorJs, /重框整题/);
   });
 
   it('文件夹悬停即使未截断也展示完整层级路径（含母文件夹，如 例题）', () => {

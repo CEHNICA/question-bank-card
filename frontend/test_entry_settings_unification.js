@@ -59,7 +59,7 @@ describe("录题界面设置弹窗统一与交互细节契约", () => {
     assert.match(eagleHtml, /id="originalPaperModal"[^>]*onclick="if \(!opState\.recropActive\) closeOriginalPaperModal\(\)"/);
   });
 
-  it("录题界面合并重复编辑入口，只保留唯一「编辑」与「在题库中看」；Eagle 重框点叉号退回编辑器且带回 return_to", () => {
+  it("录题界面合并重复编辑入口，只保留唯一「编辑」与「在题库中看」；题库对照原卷留在编辑器内，退出仍带回 return_to", () => {
     const solEditorJs = fs.readFileSync(path.join(__dirname, "eagle-solution-editor.js"), "utf8");
     const unifiedEditorJs = fs.readFileSync(path.join(__dirname, "library-unified-editor.js"), "utf8");
     assert.doesNotMatch(appJs, /button\("编答案\/解析"/);
@@ -69,8 +69,9 @@ describe("录题界面设置弹窗统一与交互细节契约", () => {
     assert.match(eagleHtml, /openSolutionEditorForId\(backEditor\.qid/);
     assert.match(solEditorJs, /const ASSET_VER = "20261128-solution-save"/);
     assert.match(solEditorJs, /returnTo:\s*options\.returnTo \|\| ""/);
-    assert.match(unifiedEditorJs, /typeof openOptions\.onRecrop === "function"/);
-    assert.match(unifiedEditorJs, /close\(\{\s*stayInPlace:\s*true\s*\}\)/);
+    assert.match(unifiedEditorJs, /sourceOcrBtn[\s\S]*?openCrop\(/);
+    assert.match(unifiedEditorJs, /record\.pendingRegions =/);
+    assert.doesNotMatch(unifiedEditorJs, /openOriginalRecropModal/);
     assert.match(unifiedEditorJs, /root\.location\.href\s*=\s*returnTo/);
   });
 

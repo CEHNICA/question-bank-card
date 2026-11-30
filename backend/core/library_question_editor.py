@@ -167,7 +167,7 @@ def _review_figures(question, previous_figures, now):
 
 
 def save(publication, payload):
-    allowed = {"revision", "content_hash", "stem", "options", "question_type", "body_mode", "figures"}
+    allowed = {"revision", "content_hash", "stem", "options", "question_type", "body_mode", "figures", "regions"}
     required = {"revision", "content_hash", "stem", "options", "question_type"}
     if not isinstance(payload, dict) or set(payload) - allowed or not required <= set(payload):
         raise EditorError("请提供原题版本、题干、选项和题型；答案解析请在解析编辑器修改")
@@ -212,6 +212,22 @@ def save(publication, payload):
         figures, indices = _figures(publication, question, payload)
         if mode == "source_image" and figures:
             raise EditorError("完整原图正文已经包含配图，不应另加重复的配图")
+        if "regions" in payload:
+            from .pipeline import PageStore
+
+            if not source_images.valid_regions(paper, payload["regions"]):
+                raise EditorError("请选择原卷上 1–12 段有效范围")
+            regions = [{"page_idx": part["page_idx"], "bbox": part["bbox"]} for part in payload["regions"]]
+            if len({(part["page_idx"], *part["bbox"]) for part in regions}) != len(regions):
+                raise EditorError("原卷范围中有重复的选框")
+            # Check the selected pages before publishing their ranges as source evidence.
+            store = PageStore(paper)
+            try:
+                for page_idx in {part["page_idx"] for part in regions}:
+                    store.load(page_idx)
+            except (OSError, KeyError, IndexError, ValueError, RuntimeError) as error:
+                raise EditorError("新范围的原卷页暂时无法打开，请检查原卷后重试", 409) from error
+            question.regions = regions
         _verify_retained_assets(publication, question, indices)
         previous_figures = deepcopy(question.figures)
         tidied = prose.tidy_fields(

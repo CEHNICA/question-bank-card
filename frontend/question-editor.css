@@ -44,6 +44,15 @@
   justify-self: start;
 }
 
+.qb-editor-shell .editor-bar-left {
+  flex-wrap: wrap;
+}
+
+.qb-editor-shell .editor-source-compare {
+  flex: none;
+  white-space: nowrap;
+}
+
 .editor-bar-back {
   flex: none;
   font-weight: 600;
@@ -408,7 +417,7 @@ dialog.qb-editor-shell[open] {
     "body preview";
 }
 
-dialog.qb-editor-shell.no-source[open] {
+dialog.qb-editor-shell.no-source:not(.stem-crop-open)[open] {
   grid-template-rows: auto 0 minmax(0, 1fr);
 }
 
@@ -422,7 +431,9 @@ dialog.qb-editor-shell > .card-source {
   border-bottom: 1px solid var(--qe-line);
 }
 
-dialog.qb-editor-shell.no-source > .card-source {
+dialog.qb-editor-shell.no-source:not(.stem-crop-open) > .card-source,
+dialog.qb-editor-shell.no-source .source-crop-frame,
+dialog.qb-editor-shell.stem-crop-open .source-crop-frame {
   display: none;
 }
 
@@ -531,6 +542,12 @@ dialog.qb-editor-shell .editor-figure-row img {
       "body"
       "preview";
     overflow-y: auto;
+  }
+  dialog.qb-editor-shell.stem-crop-open .source-sticky {
+    max-height: none;
+  }
+  dialog.qb-editor-shell.stem-crop-open .source-sticky .answer-crop-scroll {
+    max-height: 45vh;
   }
   dialog.qb-editor-shell > .card-source,
   dialog.qb-editor-shell > .card-body,
@@ -842,6 +859,85 @@ dialog.qb-editor-shell .answer-crop-scroll {
   max-height: 360px;
   overflow: auto;
   margin-top: 8px;
+}
+
+dialog.qb-editor-shell.stem-crop-open .source-sticky > .answer-crop {
+  display: flex;
+  flex: 1 1 auto;
+  flex-direction: column;
+  min-height: 0;
+}
+
+dialog.qb-editor-shell.stem-crop-open .source-sticky .answer-crop-scroll {
+  min-height: 48px;
+  cursor: crosshair;
+}
+
+dialog.qb-editor-shell .question-crop-review {
+  display: grid;
+  grid-template-columns: minmax(0, 2fr) minmax(0, 3fr);
+  align-items: start;
+  gap: 10px;
+  overflow: auto;
+  min-height: 64px;
+  margin-top: 6px;
+}
+
+dialog.qb-editor-shell .question-crop-review[hidden],
+dialog.qb-editor-shell .whole-crop-parts[hidden],
+dialog.qb-editor-shell .answer-crop-surface[hidden] {
+  display: none;
+}
+
+dialog.qb-editor-shell .question-crop-evidence {
+  width: 100%;
+  height: auto;
+  min-width: 0;
+  object-fit: contain;
+}
+
+dialog.qb-editor-shell .whole-crop-comparison {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 6px;
+  margin-bottom: 8px;
+}
+
+dialog.qb-editor-shell .whole-crop-change > label {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+}
+
+dialog.qb-editor-shell .whole-crop-comparison .paper,
+dialog.qb-editor-shell .stem-crop-typeset {
+  overflow: auto;
+  overflow-wrap: anywhere;
+  white-space: pre-wrap;
+}
+
+dialog.qb-editor-shell .stem-crop-typeset {
+  margin: 6px 0;
+}
+
+@media (max-width: 650px) {
+  dialog.qb-editor-shell .question-crop-review {
+    grid-template-columns: 1fr;
+  }
+}
+
+dialog.qb-editor-shell .stem-crop-status {
+  margin: 4px 0 0;
+  font-size: 12px;
+}
+
+dialog.qb-editor-shell .stem-crop-status:empty {
+  display: none;
+}
+
+dialog.qb-editor-shell .stem-crop-candidate textarea {
+  min-height: 2.5em;
+  max-height: 5em;
 }
 
 dialog.qb-editor-shell .answer-crop-guidance {
