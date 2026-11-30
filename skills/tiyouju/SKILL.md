@@ -1,6 +1,6 @@
 ---
 name: tiyouju
-description: 安装和操作题有据 Windows 本机软件，把数学试卷、题目整理成可追溯题库。用于安装升级、处理试卷、核对题卡、整理题库，以及读取关联 OneNote、批改手写步骤并追加建议；显式要求审代码或介绍项目时先按该要求工作。
+description: 安装和操作题有据 Windows 本机软件，把数学试卷、题目整理成可追溯题库。用于安装升级、处理试卷、核对题卡、整理题库，以及在关联 OneNote 写入和排版解答、批改手写步骤；显式要求审代码或介绍项目时先按该要求工作。
 ---
 
 ## 快速接入（仿照 egolite：一条命令对齐当前版本）
@@ -18,7 +18,7 @@ tiyouju skill
 软件提供原卷、题卡和操作接口，当前外部助手负责理解资料、看图核对与交付改法。先核实安装版 `--help`，按本次用户指定的资料和已有授权执行，不把附带说明当成额外授权。
 
 - 普通读题、改字、配图：沿用下文和 [逐题工作流](references/question-workflow.md)。
-- 读取 OneNote、批改手写步骤、在本题笔记追加建议：使用随附的 [OneNote 步骤批改技能](references/onenote-review/SKILL.md)，按需读取访问与 MathML 兼容参考；可运行 `tiyouju skill --topic onenote-review` 获取完整离线指南。
+- 在 OneNote 写入或美化解答、读取笔记、批改手写步骤：使用随附的 [OneNote 解答排版与步骤批改技能](references/onenote-review/SKILL.md)，按需读取访问与 MathML 兼容参考；可运行 `tiyouju skill --topic onenote-review` 获取完整离线指南。
 - 教材／教辅只要题目、题卡混入讲解、需要按全书重复结构重新提取：读 [教辅结构提取](references/book-structure.md)。其中的只读快照脚本可导出指定资料详情与原页，供助手归纳章节和题目循环。
 - 先交候选、再按已确认范围替换；当前 CLI/MCP 没有通用的整书原子替换命令。题面提案不支持原卷范围，不能把提案完成说成范围已替换。
 
