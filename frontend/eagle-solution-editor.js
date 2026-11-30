@@ -265,6 +265,7 @@
         scope: "library",
         allowQuestionEdit: true,
         closeAfterSave: true,
+        revealSaved: (qid, fields) => window.revealSavedEagleQuestion?.(qid, fields),
         focus: item.id,
         focusField: options.focusField || "stem",
         returnTo: options.returnTo || ""

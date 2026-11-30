@@ -19,6 +19,21 @@
   <script defer src="/vendor/katex/contrib/auto-render.min.js" onerror="this.onerror=null;this.src='https://cdn.jsdelivr.net/npm/katex@0.16.8/dist/contrib/auto-render.min.js';"></script>
   <script defer src="/qb-api-client.js"></script>
   <style>
+    .eagle-recent-edit { background: #ecfdf5; outline: 2px solid #059669; outline-offset: 2px; border-radius: 4px; }
+    .eagle-saved-preview {
+      width: min(44rem, calc(100vw - 2rem));
+      max-height: 80dvh;
+      margin: auto;
+      padding: 1.25rem;
+      overflow: auto;
+      background: #fff;
+      border: 1px solid #cbd5e1;
+      border-radius: .75rem;
+      color: #0f172a;
+    }
+    .eagle-saved-preview::backdrop { background: rgb(15 23 42 / 45%); }
+    .eagle-saved-preview > header { display: flex; align-items: center; justify-content: space-between; gap: 1rem; margin-bottom: 1rem; }
+    .eagle-saved-preview h2 { font-weight: 650; }
     body {
       font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, "Helvetica Neue", Arial, sans-serif;
     }
@@ -5420,6 +5435,8 @@
 
     // 审题状态
     let quickLookQuestionIndex = 0;
+    let recentEagleSave = null;
+    let recentEagleSaveTimer = 0;
     let quickLookShowAnalysis = false;
 
     // KaTeX 标准配置与宏定义
@@ -7630,7 +7647,7 @@
           const imgUrl = fig ? ((fig.url && fig.url.startsWith('/') && API_BASE) ? (API_BASE + fig.url) : (fig.url || fig.file || '')) : '';
 
           return `
-            <div class="eagle-image-option group/opt flex flex-col rounded-lg border border-slate-200/90 bg-white p-2.5 transition-all duration-150 hover:border-emerald-400 hover:shadow-xs">
+            <div data-eagle-saved-field="${escapeHtml(k)}" class="eagle-image-option group/opt flex flex-col rounded-lg border border-slate-200/90 bg-white p-2.5 transition-all duration-150 hover:border-emerald-400 hover:shadow-xs">
               <div class="flex items-start gap-2 mb-1.5">
                 <span class="inline-flex items-center justify-center w-5 h-5 rounded-full bg-slate-100 text-slate-800 font-bold text-xs shrink-0 group-hover/opt:bg-emerald-100 group-hover/opt:text-emerald-800 transition-colors">${escapeHtml(k)}</span>
                 ${optText ? `<div class="text-xs text-slate-800 font-serif leading-relaxed flex-1">${escapeHtml(optText)}</div>` : ''}
@@ -7671,7 +7688,7 @@
       const optRows = sortedKeys.map(k => {
         const optText = (options && (options[k] || options[k.toLowerCase()])) || '';
         return `
-          <div class="flex items-baseline gap-2 py-0.5 min-w-0">
+          <div data-eagle-saved-field="${escapeHtml(k)}" class="flex items-baseline gap-2 py-0.5 min-w-0">
             <span class="font-bold text-slate-800 font-sans text-xs shrink-0">${escapeHtml(k)}.</span>
             <span class="text-slate-800 font-serif text-xs sm:text-sm leading-relaxed flex-1">${escapeHtml(optText)}</span>
           </div>
@@ -11174,7 +11191,7 @@
       }
     }
 
-    function showToast(message, type = 'info') {
+    function showToast(message, type = 'info', action = null) {
       let toastBox = document.getElementById('eagleToast');
       if (!toastBox) {
         toastBox = document.createElement('div');
@@ -11191,9 +11208,21 @@
       toastBox.innerHTML = `
         <div class="flex items-center gap-2 px-3.5 py-2 rounded-lg shadow-xl text-xs font-medium ${bgClass}">
           <span>${icon}</span>
-          <span>${escapeHtml(message)}</span>
+          <span role="status">${escapeHtml(message)}</span>
         </div>
       `;
+      if (action) {
+        const button = document.createElement('button');
+        button.type = 'button';
+        button.className = 'pointer-events-auto shrink-0 rounded px-2 py-1 bg-white text-slate-900 font-semibold';
+        button.textContent = action.label;
+        button.addEventListener('click', () => {
+          clearTimeout(toastBox._timer);
+          toastBox.replaceChildren();
+          action.run();
+        });
+        toastBox.firstElementChild.append(button);
+      }
 
       toastBox.classList.remove('translate-y-2', 'opacity-0');
       toastBox.classList.add('translate-y-0', 'opacity-100');
@@ -11202,7 +11231,8 @@
       toastBox._timer = setTimeout(() => {
         toastBox.classList.remove('translate-y-0', 'opacity-100');
         toastBox.classList.add('translate-y-2', 'opacity-0');
-      }, 2400);
+        if (action) toastBox.replaceChildren();
+      }, action ? 12000 : 2400);
     }
 
     async function filterByPaper(paperId) {
@@ -12042,7 +12072,12 @@
       getContainer: () => document.getElementById('questionListContainer'),
       isAnalysisExpanded: (qid) => expandedAnalysisQuestionIds.has(qid),
       renderItemHtml: (q, mode) => (mode === 'card' ? renderSingleQuestionCardHtml(q) : renderCompactQuestionRowHtml(q)),
-      triggerKaTeX: (el) => triggerKaTeX(el)
+      triggerKaTeX: (el) => {
+        triggerKaTeX(el);
+        if (recentEagleSave && el.id === `qcard_${recentEagleSave.qid}`) {
+          paintEagleSavedFields(el, recentEagleSave.fields);
+        }
+      }
     });
 
     // 顶栏不再显示「共 N 题」；题序跳转仍留给定位/深链等程序调用。
@@ -16366,16 +16401,147 @@
         }).join('');
       }
       const optHtml = renderAdaptiveOptionsHtml(rawOptions || {}, optionFiguresMap, qNum);
-      if (optHtml) formattedStem += optHtml;
-      return formattedStem;
+      return `<div data-eagle-saved-field="stem">${formattedStem}</div>${optHtml}`;
+    }
+
+    function savedEagleFieldsLabel(fields) {
+      const labels = {
+        stem: '题干', question_type: '题型', body_mode: '题面形式', regions: '原卷范围',
+        figures: '配图', answer: '答案', analysis: '解析', solution_figures: '解析配图'
+      };
+      return Object.keys(fields).map(key => labels[key] || `选项 ${key}`).join('、');
+    }
+
+    function paintEagleSavedFields(container, fields) {
+      const marks = [];
+      const formulas = value => (window.QBRender?.typesetSegments?.(String(value || '')) || [])
+        .filter(part => part.type === 'math' && !part.auto).map(part => part.latex);
+      const normalize = value => String(value || '').replace(/\s/g, '');
+      for (const [key, change] of Object.entries(fields)) {
+        const target = ['answer', 'analysis', 'solution_figures'].includes(key)
+          ? container.querySelector('[data-eagle-saved-solution], [id^="analysis_box_"]')
+          : container.querySelector(`[data-eagle-saved-field="${key}"], [data-qb-field="${key}"]`);
+        if (!target) continue;
+        const oldFormulas = formulas(change.before);
+        const newFormulas = formulas(change.after).filter(latex => !oldFormulas.includes(latex));
+        const formulaNodes = newFormulas.length === 1
+          ? Array.from(target.querySelectorAll('.katex')).filter(el =>
+            normalize(el.querySelector('annotation[encoding="application/x-tex"]')?.textContent) === normalize(newFormulas[0]))
+          : [];
+        const mark = formulaNodes.length === 1 ? formulaNodes[0] : target;
+        mark.classList.add('eagle-recent-edit');
+        marks.push(mark);
+      }
+      if (!marks.length) container.classList.add('eagle-recent-edit');
+      return marks[0] || container;
+    }
+
+    function renderUnifiedSaveList() {
+      const list = document.getElementById('questionListContainer');
+      const scrollTop = list?.scrollTop ?? 0;
+      renderQuestions();
+      if (list) {
+        list.scrollTop = scrollTop;
+        eagleVirtualList.syncWindow(false);
+      }
+    }
+
+    function openSavedEaglePreview(q, fields) {
+      const modal = document.createElement('dialog');
+      modal.className = 'eagle-saved-preview';
+      const heading = document.createElement('h2');
+      heading.id = 'eagleSavedPreviewTitle';
+      heading.textContent = `${questionIdentity(q)} · ${q.questionType}`;
+      modal.setAttribute('aria-labelledby', heading.id);
+      const close = document.createElement('button');
+      close.type = 'button';
+      close.className = 'px-3 py-1.5 rounded border border-slate-300 text-sm';
+      close.textContent = '关闭';
+      close.addEventListener('click', () => modal.close());
+      const toolbar = document.createElement('header');
+      toolbar.append(heading, close);
+      const content = document.createElement('div');
+      content.className = 'eagle-q-stem';
+      content.innerHTML = sanitizeMathHtml(q.content);
+      modal.append(toolbar, content);
+      if (['answer', 'analysis', 'solution_figures'].some(key => Object.hasOwn(fields, key))) {
+        const solution = document.createElement('div');
+        solution.dataset.eagleSavedSolution = '';
+        solution.className = 'mt-4 pt-3 border-t border-slate-200';
+        solution.innerHTML = renderAnalysisContentHtml(q);
+        modal.append(solution);
+      }
+      modal.addEventListener('close', () => modal.remove(), { once: true });
+      document.body.append(modal);
+      modal.showModal();
+      triggerKaTeX(modal);
+      paintEagleSavedFields(modal, fields);
+    }
+
+    function revealSavedEagleQuestion(qid, fields) {
+      const q = questionsData.find(item => String(item.id) === String(qid))
+        || serverSearchItems.find(item => String(item.id) === String(qid));
+      if (!q) return false;
+      const label = savedEagleFieldsLabel(fields);
+      const message = `${questionIdentity(q)} · ${label ? '已更新' + label : '已保存'}`;
+      const index = filteredQuestions.findIndex(item => String(item.id) === String(qid));
+      const quickLook = document.getElementById('quickLookModal');
+      const quickLookOpen = quickLook && !quickLook.classList.contains('hidden');
+      if (index === -1) {
+        if (quickLookOpen) closeQuickLookModal();
+        showToast(`${message}（${q.questionType}）`, 'success', {
+          label: '查看此题',
+          run: () => openSavedEaglePreview(q, fields)
+        });
+        return true;
+      }
+
+      if (recentEagleSave) recentEagleSave.clear();
+      const list = document.getElementById('questionListContainer');
+      const clear = () => {
+        list?.querySelectorAll('.eagle-recent-edit').forEach(el => el.classList.remove('eagle-recent-edit'));
+        document.getElementById('quickLookModal')?.querySelectorAll('.eagle-recent-edit')
+          .forEach(el => el.classList.remove('eagle-recent-edit'));
+        recentEagleSave = null;
+      };
+      recentEagleSave = { qid: String(qid), fields, clear };
+      clearTimeout(recentEagleSaveTimer);
+      recentEagleSaveTimer = setTimeout(clear, 6500);
+
+      if (['answer', 'analysis', 'solution_figures'].some(key => Object.hasOwn(fields, key))) {
+        expandedAnalysisQuestionIds.add(q.id);
+        eagleVirtualList.refreshSingleQuestion(q.id);
+      }
+      eagleVirtualList.scrollToQuestionId(qid);
+      const card = document.getElementById(`qcard_${qid}`);
+      if (card) {
+        focusQuestion(q.id);
+        const mark = paintEagleSavedFields(card, fields);
+        if (list && mark.getBoundingClientRect().bottom > list.getBoundingClientRect().bottom) {
+          alignQuestionCard(mark);
+        }
+      }
+
+      if (quickLookOpen) {
+        quickLookQuestionIndex = index;
+        renderQuickLookModal();
+        paintEagleSavedFields(quickLook, fields);
+      } else if (!card || currentViewMode !== 'card') {
+        openSavedEaglePreview(q, fields);
+      } else {
+        card.tabIndex = -1;
+        card.focus({ preventScroll: true });
+      }
+      showToast(message, 'success');
+      return true;
     }
 
     function applyUnifiedSaveToEagle(item, solution, meta = {}) {
       const oldId = String(meta.previousId || item?.id || '');
       const newPub = meta.publication || null;
       const targetQid = String(newPub?.id || item?.id || oldId);
-      const q = questionsData.find(card => String(card.id) === oldId)
-        || questionsData.find(card => String(card.id) === targetQid);
+      const matches = (card) => [oldId, targetQid].includes(String(card.id));
+      const q = questionsData.find(matches) || serverSearchItems.find(matches);
       if (!q) return;
 
       if (targetQid && oldId && targetQid !== oldId) {
@@ -16404,7 +16570,9 @@
         }
         q.content = buildEagleCardContentHtml(q, nextStem, nextOpts, nextFigs, nextQImgs);
         q.solutionNeedsReview = Boolean(newPub?.solution_needs_review ?? item?.solution_needs_review);
+        if (q.solutionNeedsReview && targetQid !== oldId) q.savedSolution = null;
       }
+      serverSearchItems = serverSearchItems.map(card => matches(card) ? q : card);
 
       if (solution) {
         q.savedSolution = solution;
@@ -16424,7 +16592,7 @@
           if (newCard) triggerKaTeX(newCard);
         }
       }
-      if (typeof renderQuestions === 'function') renderQuestions();
+      renderUnifiedSaveList();
       if (currentActiveQuestionId === targetQid && typeof renderRightInspector === 'function') {
         renderRightInspector();
       }
@@ -16432,9 +16600,10 @@
         && String(window.quickLookQuestionId) === targetQid) {
         renderQuickLookModal();
       }
-      if (typeof refreshQuestionSolution === 'function') {
+      if (!solution && !meta.solutionPending && typeof refreshQuestionSolution === 'function') {
         refreshQuestionSolution(q).then(() => {
-          if (typeof renderQuestions === 'function') renderQuestions();
+          if (String(q.id) !== targetQid) return;
+          renderUnifiedSaveList();
           if (currentActiveQuestionId === targetQid && typeof renderRightInspector === 'function') {
             renderRightInspector();
           }
@@ -26085,6 +26254,7 @@
     window.renderQuestions = typeof renderQuestions === 'function' ? renderQuestions : undefined;
     window.renderQuickLook = typeof renderQuickLookModal === 'function' ? renderQuickLookModal : undefined;
     window.applyUnifiedSaveToEagle = applyUnifiedSaveToEagle;
+    window.revealSavedEagleQuestion = revealSavedEagleQuestion;
     window.openOriginalPaperModal = openOriginalPaperModal;
     window.switchOpEvidenceSource = switchOpEvidenceSource;
     window.detachArchivedEvidence = detachArchivedEvidence;

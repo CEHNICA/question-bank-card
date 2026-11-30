@@ -601,6 +601,8 @@ async function runUnifiedWorkbenchTests() {
   const cropImageData = "data:image/jpeg;base64,AAA=";
   let fragmentReply = () => ({ ok: true, json: async () => ({ text: "补识原文", image_data_url: cropImageData }) });
   let wholePreview = null;
+  let failCombinedSolutionOnce = true;
+  const reveals = [];
   let referenceOnly = false, storedReference = null, failReferenceSave = false, badReferenceReply = false, throwHostRefresh = false;
   let referenceSaveGate = null;
 
@@ -715,6 +717,10 @@ async function runUnifiedWorkbenchTests() {
         };
       }
       if (opts.method === "POST" && url === "/api/library/pub-u1-v2/solution") {
+        if (failCombinedSolutionOnce) {
+          failCombinedSolutionOnce = false;
+          return { ok: false, json: async () => ({ error: "解析保存服务不可用" }) };
+        }
         const body = JSON.parse(opts.body);
         assert.equal(body.base_revision, null, "题干改版迁出新 ID 后，保存解析时应清空旧版 base_revision 以便后端安全迁移图片资产");
         return {
@@ -939,9 +945,17 @@ async function runUnifiedWorkbenchTests() {
   await uByButtonText("填入并覆盖").emit("click");
   assert.equal(uByClass("editor-answer-input").value, "ABGH");
 
-  // 触发保存：验证 /question 先发并迁出新 ID pub-u1-v2，紧接着清空 base_revision 保存 /solution
+  // 题面成功、解析失败时，重试只发新版 ID 的解析保存。
   await uByClass("editor-bar-save").emit("click");
   await uSettle();
+  assert.equal(uEditor.isOpen(), true);
+  assert.match(uByClass("editor-status-line").textContent, /题面已保存，解析仍在草稿中/);
+  assert.equal(uByClass("editor-answer-input").value, "ABGH");
+  assert.equal(savedEvents.at(-1)[1], null);
+  assert.equal(savedEvents.at(-1)[2].solutionChanged, false);
+  await uByButtonText("重试保存解析").emit("click");
+  await uSettle();
+  assert.equal(reqs.filter(r => r.opts.method === "POST" && r.url.endsWith("pub-u1-v2/solution")).length, 2);
   const questionWrites = reqs.filter((r) => r.url === "/api/library/pub-u1/question" && r.opts.method === "POST");
   assert.equal(questionWrites.length, 1);
   const savedQuestion = JSON.parse(questionWrites[0].opts.body);
@@ -955,8 +969,8 @@ async function runUnifiedWorkbenchTests() {
   ]);
   const lastSaved = savedEvents.at(-1);
   assert.equal(lastSaved[0].id, "pub-u1-v2");
-  assert.equal(lastSaved[2].previousId, "pub-u1");
-  assert.equal(lastSaved[2].questionChanged, true);
+  assert.equal(lastSaved[2].previousId, "pub-u1-v2");
+  assert.equal(lastSaved[2].questionChanged, false);
   assert.equal(lastSaved[2].solutionChanged, true);
   assert.equal(uByClass("editor-bar-count").textContent, "第 1 / 2 题");
 
@@ -990,7 +1004,10 @@ async function runUnifiedWorkbenchTests() {
   // 未改字的参考解析也必须能转成正式解析；收到保存结果后关闭，重新打开读取正式版本。
   referenceOnly = true;
   const beforeReference = reqs.filter(r => r.opts.method === "POST" && r.url.endsWith("/solution")).length;
-  await uEditor.open(items, { allowQuestionEdit: true, focus: "pub-u2", closeAfterSave: true });
+  await uEditor.open(items, {
+    allowQuestionEdit: true, focus: "pub-u2", closeAfterSave: true,
+    revealSaved: (id, fields) => { reveals.push({ id, fields, open: uEditor.isOpen() }); return false; }
+  });
   await uSettle();
   assert.equal(uByClass("editor-analysis-input").value, "直接代入", "参考解析原样载入，未改字");
   assert.equal(uByClass("editor-bar-save").textContent, "保存并返回");
@@ -999,6 +1016,8 @@ async function runUnifiedWorkbenchTests() {
   assert.equal(reqs.filter(r => r.opts.method === "POST" && r.url.endsWith("/solution")).length, beforeReference + 1,
     "未改字的参考解析必须真正 POST 为正式版本");
   assert.equal(uEditor.isOpen(), false, "确认保存后关闭工作台，让成功提示和题卡可见");
+  assert.equal(reveals.at(-1).id, "pub-u2");
+  assert.equal(reveals.at(-1).open, false);
   assert.equal(toastLog.at(-1)[1], "success");
   await uEditor.open(items, { allowQuestionEdit: true, focus: "pub-u2", closeAfterSave: true });
   await uSettle();

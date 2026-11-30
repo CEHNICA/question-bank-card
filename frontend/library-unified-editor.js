@@ -143,7 +143,8 @@
       controls.barObj.nextButton.disabled = loading || saving || uploading || currentIndex >= items.length - 1;
 
       const adoptAi = aiUntouched && (!record.hasSavedSolution || dirty);
-      controls.barObj.saveButton.textContent = openOptions.closeAfterSave
+      const retrySolution = Boolean(record.solutionSavePending && !questionChanged());
+      controls.barObj.saveButton.textContent = retrySolution ? "重试保存解析" : openOptions.closeAfterSave
         ? (adoptAi ? "采纳保存并返回" : "保存并返回")
         : (adoptAi ? "采纳并保存" : "保存");
       controls.barObj.saveButton.title = adoptAi
@@ -1988,7 +1989,7 @@
       // 将参考内容转为正式解析本身就是一次保存，不要求用户先改一个字。
       const adoptAiInitial = isAiUntouched() && !record.hasSavedSolution && S.hasContent(record.solutionValue);
       const adoptReference = !qChanged && !record.hasSavedSolution && S.hasContent(record.solutionValue);
-      const needSaveSolution = sChanged || adoptAiInitial || adoptReference;
+      const needSaveSolution = sChanged || adoptAiInitial || adoptReference || Boolean(record.solutionSavePending);
 
       if (!qChanged && !needSaveSolution) {
         if (openOptions.closeAfterSave && record.hasSavedSolution) {
@@ -2047,9 +2048,18 @@
       let nextBaseRevision = targetRecord.base;
       let savedSolution = targetRecord.item.solution || null;
       let refreshFailed = false;
+      let questionCommitted = false;
+      const savedFields = { ...targetRecord.savedQuestionFields };
+      const beforeQuestion = JSON.parse(targetRecord.questionBaseline);
+      const beforeSolution = JSON.parse(targetRecord.solutionBaseline);
+      const addSavedField = (key, before, after) => {
+        const original = savedFields[key]?.before ?? before;
+        if (JSON.stringify(original) === JSON.stringify(after)) delete savedFields[key];
+        else savedFields[key] = { before: original, after };
+      };
       const notifyHost = async (meta) => {
         try {
-          await onSaved?.(targetRecord.item, savedSolution, meta);
+          await onSaved?.(targetRecord.item, meta.solutionChanged ? savedSolution : null, meta);
         } catch (error) {
           refreshFailed = true;
           console.warn("保存已成功，但题卡刷新失败", error);
@@ -2088,6 +2098,12 @@
           targetRecord.sources = latestPublication?.content?.sources ?? qDraft.regions ?? targetRecord.sources;
           targetRecord.pendingRegions = null;
           if (latestPublication?.content) targetRecord.questionImages = latestPublication.content.question_images || [];
+          addSavedField("stem", beforeQuestion.stem, targetRecord.originalStem);
+          for (const key of OPTION_KEYS) {
+            addSavedField(key, beforeQuestion.options[key] || "", targetRecord.originalOptions[key] || "");
+          }
+          addSavedField("question_type", beforeQuestion.question_type, targetRecord.questionType);
+          if (qDraft.regions) addSavedField("regions", null, true);
           const newPubFigs = latestPublication?.content?.figures;
           if (Array.isArray(newPubFigs)) {
             targetRecord.questionFigures = newPubFigs.map((fig) => ({
@@ -2111,6 +2127,11 @@
               ? []
               : targetRecord.questionFigures.map((f) => ({ file: f.file, slot: f.slot }))
           });
+
+          addSavedField("figures", beforeQuestion.figures, JSON.parse(targetRecord.questionBaseline).figures);
+          addSavedField("body_mode", beforeQuestion.body_mode, targetRecord.bodyMode);
+          targetRecord.savedQuestionFields = { ...savedFields };
+          questionCommitted = true;
 
           if (activeId !== previousId) {
             // 新版发布后旧版的 solution 不属于新版；清空 base_revision 让后端安全迁移新图
@@ -2171,6 +2192,11 @@
           targetRecord.item.solution_needs_review = false;
           targetRecord.solutionValue = S.editable(savedSolution);
           targetRecord.solutionBaseline = S.signature(targetRecord.solutionValue);
+          const afterSolution = JSON.parse(targetRecord.solutionBaseline);
+          addSavedField("answer", beforeSolution.answer, afterSolution.answer);
+          addSavedField("analysis", beforeSolution.analysis, afterSolution.analysis);
+          addSavedField("solution_figures", beforeSolution.figures, afterSolution.figures);
+          targetRecord.solutionSavePending = false;
           targetRecord.hasSavedSolution = true;
           targetRecord.aiFields = [];
           targetRecord.aiStale = false;
@@ -2199,16 +2225,28 @@
           : qChanged
             ? "题目修改已保存到题库，旧版已保留"
             : "答案解析已保存到题库";
+        targetRecord.savedQuestionFields = null;
         if (openOptions.closeAfterSave) {
-          forceClose();
+          const reveal = openOptions.revealSaved;
+          const canReveal = !refreshFailed && typeof reveal === "function";
+          forceClose({ restoreFocus: !canReveal });
+          if (canReveal) {
+            try {
+              if (reveal(activeId, savedFields)) return;
+            } catch (error) {
+              console.warn("保存成功后定位题目失败", error);
+            }
+            if (returnFocus?.isConnected) returnFocus.focus?.({ preventScroll: true });
+          }
         } else {
           applyRecordToControls(openOptions.focusField || "stem", { focus: false });
           updateStatusLine(msg);
         }
         notify(refreshFailed ? `${msg}。题卡刷新失败，请重新打开查看。` : msg, refreshFailed ? "info" : "success");
       } catch (error) {
-        if (qChanged && activeId !== previousId) {
-          // 题干已经先一步更新成功并迁出新 ID，先刷新宿主以免外部仍拿着旧 ID
+        if (questionCommitted && needSaveSolution) {
+          targetRecord.solutionSavePending = true;
+          // 题面已经确认保存，先同步列表，并让解析保留在编辑器中重试。
           await notifyHost({
             sync: true,
             scope: openOptions.scope || "library",
@@ -2216,10 +2254,14 @@
             publication: latestPublication,
             previousId,
             questionChanged: true,
-            solutionChanged: false
+            solutionChanged: false,
+            solutionPending: true
           });
         }
-        const message = error?.message || "保存失败，请重试";
+        const cause = error?.message || "保存失败，请重试";
+        const message = targetRecord.solutionSavePending
+          ? "题面已保存，解析仍在草稿中。" + cause
+          : cause;
         if (requestToken === token && dialog?.open && record === targetRecord) {
           updateStatusLine(message, true);
         }
@@ -2272,7 +2314,7 @@
       await loadQuestionAt(startIdx, options.focusField || "stem");
     }
 
-    function forceClose() {
+    function forceClose({ restoreFocus = true } = {}) {
       if (!dialog?.open) return;
       closeSourceLightbox();
       ++token;
@@ -2294,7 +2336,7 @@
             .forEach((box) => box?.replaceChildren());
         }
         record = null;
-        if (focus?.isConnected) focus.focus?.({ preventScroll: true });
+        if (restoreFocus && focus?.isConnected) focus.focus?.({ preventScroll: true });
       });
     }
 

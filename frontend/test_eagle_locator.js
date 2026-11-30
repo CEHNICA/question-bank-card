@@ -120,3 +120,43 @@ assert.ok(
   movePaperFn.indexOf("/archive") < movePaperFn.indexOf("/api/library/withdraw-batch"),
   "删整份资料时应先校验归档，避免归档失败却已将试题孤立下架"
 );
+
+// Saving a new UUID must locate within current filters, or offer a single-question preview.
+const savedLabelStart = js.indexOf("function savedEagleFieldsLabel(");
+const savedLabelEnd = js.indexOf("\n    function paintEagleSavedFields", savedLabelStart);
+const savedRevealStart = js.indexOf("function revealSavedEagleQuestion(");
+const savedRevealEnd = js.indexOf("\n    function applyUnifiedSaveToEagle", savedRevealStart);
+const savedQ = { id: "new-version", questionType: "多选题" };
+const savedFields = { B: { before: "$1$", after: "$2$" } };
+const saveActions = [];
+const view = {
+  questionsData: [savedQ], serverSearchItems: [], filteredQuestions: [],
+  recentEagleSave: null, recentEagleSaveTimer: 0, expandedAnalysisQuestionIds: new Set(),
+  currentViewMode: "card", questionIdentity: () => "第 1 题",
+  document: { getElementById: () => null },
+  setTimeout: () => 1, clearTimeout() {},
+  showToast: (...args) => saveActions.push(["toast", ...args]),
+  openSavedEaglePreview: (q, fields) => saveActions.push(["preview", q, fields]),
+  eagleVirtualList: { scrollToQuestionId: id => saveActions.push(["scroll", id]) }
+};
+vm.runInNewContext(js.slice(savedLabelStart, savedLabelEnd) + "\n" + js.slice(savedRevealStart, savedRevealEnd), view);
+assert.equal(view.revealSavedEagleQuestion(savedQ.id, savedFields), true);
+assert.equal(saveActions.length, 1);
+assert.equal(saveActions[0][1], "第 1 题 · 已更新选项 B（多选题）");
+assert.equal(saveActions[0][3].label, "查看此题");
+saveActions[0][3].run();
+assert.deepEqual(saveActions.at(-1), ["preview", savedQ, savedFields]);
+assert.deepEqual(view.filteredQuestions, []);
+view.filteredQuestions = [savedQ];
+const fakeCard = { focus: () => saveActions.push(["focus", savedQ.id]) };
+view.document.getElementById = (id) => id === "qcard_new-version" ? fakeCard : null;
+view.focusQuestion = (id) => saveActions.push(["select", id]);
+view.paintEagleSavedFields = (card, fields) => {
+  assert.equal(card, fakeCard);
+  saveActions.push(["highlight", fields]);
+  return fakeCard;
+};
+saveActions.length = 0;
+assert.equal(view.revealSavedEagleQuestion(savedQ.id, savedFields), true);
+assert.deepEqual(saveActions.map(([action]) => action), ["scroll", "select", "highlight", "focus", "toast"]);
+assert.deepEqual(saveActions[2][1], savedFields);
