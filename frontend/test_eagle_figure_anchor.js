@@ -39,7 +39,17 @@ assert.match(html, /renderEagleAnalysisWithFiguresHtml\(savedSol\.analysis, q\.r
 assert.match(html, /if \(src\.indexOf\(anchor, at \+ 1\) >= 0\) continue;/);
 assert.match(html, /if \(spans\.some\(span => end > span\[0\] && end < span\[1\]\)\) continue;/);
 
-// 6. 原来的排末尾行为不能丢：没有锚点的图仍排在末尾
-assert.match(html, /return formatEagleStemBlocksHtml\(src\) \+ figs\.map\(f => eagleFigureHtml\(f, qNum, false\)\)\.join\(''\);/);
+// 6. 没有锚点的图仍排在末尾（只是改成网格排）
+assert.match(html, /return formatEagleStemBlocksHtml\(src\) \+ eagleFigureGridHtml\(figs, qNum\);/);
+
+// 7. 多张题面图排成网格，别竖着摞成一列
+assert.match(html, /function eagleFigureGridHtml\(figures, qNum\)/);
+assert.match(html, /if \(list\.length === 1\) return eagleFigureHtml\(list\[0\], qNum, false\);/);
+assert.match(html, /<div class="eagle-q-figure-grid">/);
+assert.match(
+  html,
+  /\.eagle-q-figure-grid \{ display: grid; grid-template-columns: repeat\(2, minmax\(0, 1fr\)\);/,
+);
+assert.match(html, /\.eagle-q-figure-grid \.eagle-q-figure \{ margin: 0; \}/);
 
 console.log("配图随文：OK");

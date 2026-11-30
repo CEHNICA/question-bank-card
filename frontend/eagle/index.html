@@ -676,6 +676,10 @@
     .eagle-analysis-body { display: flow-root; }
     .eagle-q-figure-anchor { float: right; clear: right; margin: 4px 0 10px 16px; max-width: 42%; text-align: right; }
     .eagle-q-figure-anchor img { max-width: 100%; max-height: 250px; width: auto; height: auto; border: 1px solid #e2e8f0; border-radius: 8px; background: #fff; padding: 4px; box-shadow: 0 1px 2px rgba(15, 23, 42, .06); }
+    /* 多张题面图横排成网格，别竖着摞成一列 */
+    .eagle-q-figure-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 8px; margin: 12px 0; align-items: start; justify-items: center; }
+    .eagle-q-figure-grid .eagle-q-figure { margin: 0; }
+    .eagle-q-figure-grid .eagle-q-figure img { max-height: 250px; width: auto; }
     .qb-figure { margin: 0; border: 1px solid #e2e8f0; border-radius: 8px; padding: 6px; background: #ffffff; }
     .qb-figure img { display: block; max-width: min(100%, 300px); max-height: 210px; object-fit: contain; border-radius: 4px; }
     .qb-option .qb-figure { grid-column: 2; }
@@ -5565,6 +5569,15 @@
       return `<div class="my-3 eagle-q-figure"><img src="${escapeHtml(imgUrl)}" alt="第 ${qNum} 题配图" class="max-h-56 max-w-full inline-block rounded-lg border border-slate-200 bg-white p-1.5 shadow-2xs" /></div>`;
     }
 
+    /* 多张题面图排成网格：书上这些图本来就是横排一行，竖着摞起来会占掉大半屏，
+       左边还空一大块。一张图就没必要套网格。 */
+    function eagleFigureGridHtml(figures, qNum) {
+      const list = Array.isArray(figures) ? figures : [];
+      if (!list.length) return '';
+      if (list.length === 1) return eagleFigureHtml(list[0], qNum, false);
+      return `<div class="eagle-q-figure-grid">${list.map(f => eagleFigureHtml(f, qNum, false)).join('')}</div>`;
+    }
+
     /* 正文里的数学段区间。切分点落进公式中间会把公式劈成两半，这种锚点要作废。 */
     function eagleMathSpans(text) {
       const re = /(\$\$[\s\S]*?\$\$|\\\[[\s\S]*?\\\]|(?<!\\)\$[^$\n]+\$|\\\([^\n]*?\\\)|\\begin\{(array|cases|rcases|aligned|align\*?|alignedat|gather\*?|gathered|matrix|pmatrix|bmatrix|Bmatrix|vmatrix|Vmatrix|smallmatrix|split|multline\*?)\}[\s\S]*?\\end\{\2\})/g;
@@ -5612,7 +5625,7 @@
       if (!figs.length) return formatEagleStemBlocksHtml(src);
       const kept = eagleFigureAnchors(src, figs);
       if (!kept.length) {
-        return formatEagleStemBlocksHtml(src) + figs.map(f => eagleFigureHtml(f, qNum, false)).join('');
+        return formatEagleStemBlocksHtml(src) + eagleFigureGridHtml(figs, qNum);
       }
       const used = new Set(kept.map(hit => hit.f));
       const parts = [];
@@ -5623,7 +5636,7 @@
         cursor = hit.end;
       }
       parts.push(formatEagleStemBlocksHtml(src.slice(cursor)));
-      parts.push(figs.filter(f => !used.has(f)).map(f => eagleFigureHtml(f, qNum, false)).join(''));
+      parts.push(eagleFigureGridHtml(figs.filter(f => !used.has(f)), qNum));
       return parts.join('');
     }
 
@@ -5643,7 +5656,7 @@
         cursor = hit.end;
       }
       parts.push(escapeHtml(src.slice(cursor)));
-      parts.push(figs.filter(f => !used.has(f)).map(f => eagleFigureHtml(f, qNum, false)).join(''));
+      parts.push(eagleFigureGridHtml(figs.filter(f => !used.has(f)), qNum));
       return parts.join('');
     }
 
