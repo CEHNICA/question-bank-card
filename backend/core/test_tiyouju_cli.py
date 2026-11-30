@@ -2,11 +2,13 @@
 
 from __future__ import annotations
 
+import argparse
 import contextlib
 import importlib.util
 import io
 import json
 import os
+import re
 import sys
 import tempfile
 from pathlib import Path
@@ -557,7 +559,7 @@ class TiyoujuOfflineTests(SimpleTestCase):
         }
         with (
             mock.patch.object(cli, "Client", side_effect=AssertionError("setup must stay offline")),
-            mock.patch.object(cli, "app_executable", return_value=Path("C:/Apps/QuestionBankCard.exe")),
+            mock.patch.object(cli.startup, "app_executable", return_value=Path("C:/Apps/QuestionBankCard.exe")),
             mock.patch.object(cli.setup, "assistant_setup", return_value=report) as finish,
         ):
             code, result = run_json("assistant-setup")
@@ -574,7 +576,7 @@ class TiyoujuOfflineTests(SimpleTestCase):
         with (
             tempfile.TemporaryDirectory() as folder,
             mock.patch.object(cli, "Client", side_effect=AssertionError("setup must stay offline")),
-            mock.patch.object(cli, "app_executable", return_value=None),
+            mock.patch.object(cli.startup, "app_executable", return_value=None),
             mock.patch.object(
                 cli.setup, "assistant_setup", side_effect=cli.setup.SetupError("未覆盖用户技能")
             ) as finish,
@@ -634,7 +636,7 @@ class TiyoujuOfflineTests(SimpleTestCase):
                 "path": {"status": "added", "dir": "C:/app"},
             }
             with (
-                mock.patch.object(cli, "app_executable", return_value=Path("C:/app/QuestionBankCard.exe")),
+                mock.patch.object(cli.startup, "app_executable", return_value=Path("C:/app/QuestionBankCard.exe")),
                 mock.patch.object(cli.setup, "setup_agents", return_value=report) as patched,
             ):
                 code, payload = run_json("setup-agents", "--no-path")
@@ -644,6 +646,32 @@ class TiyoujuOfflineTests(SimpleTestCase):
                 code, silent_out, _err = run("setup-agents", "--quiet")
                 self.assertEqual(code, 0)
                 self.assertEqual(silent_out.strip(), "")
+
+    def test_skill_guide_is_composed_from_the_bundled_files(self):
+        """接管指南必须逐字来自技能包原文件 —— 手册只有一份，不再手抄命令清单。"""
+        root = ROOT / "skills" / "tiyouju"
+        parts = [(root / name).read_text(encoding="utf-8") for name in cli.GUIDE_FILES]
+        with mock.patch.object(cli, "Client", side_effect=AssertionError("offline command")):
+            code, out, _err = run("skill")
+        self.assertEqual(code, 0)
+        for part in parts:
+            self.assertIn(part, out)
+        self.assertIn("[tiyouju:skill] end of guide", out)
+
+    def test_every_command_named_in_the_skill_package_exists(self):
+        """技能包里写到的每个 tiyouju 子命令都必须在 argparse 里存在（防手册漂移）。"""
+        parser = cli.build_parser()
+        known = set()
+        for action in parser._actions:  # noqa: SLF001
+            if isinstance(action, argparse._SubParsersAction):
+                known.update(action.choices.keys())
+        root = ROOT / "skills" / "tiyouju"
+        mentioned = set()
+        for path in sorted(root.rglob("*.md")):
+            text = path.read_text(encoding="utf-8")
+            mentioned.update(re.findall(r"tiyouju ([a-z][a-z-]*)", text))
+        unknown = sorted(name for name in mentioned if name not in known)
+        self.assertEqual(unknown, [], f"技能包里提到不存在的命令：{unknown}")
 
     def test_locate_resolves_short_id_via_api(self):
         sample = {

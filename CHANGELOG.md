@@ -3,6 +3,16 @@
 这里记录源码改动；可下载安装包的版本以 [Releases](https://github.com/CEHNICA/question-bank-card/releases) 为准。
 
 
+## 2.3.29
+
+**助手拿到的手册只有一份；命令行与 MCP 服务器拆成独立模块。**
+
+- 说明见 [2.3.29 更新说明](docs/release-notes-v2.3.29.md)。本版 Windows 安装包未签名。
+
+- **接管指南单一事实源（`tiyouju_cli.py`、`skills/tiyouju/`）**：`tiyouju skill` 改成直接输出技能包里的原文件（SKILL.md + 命令手册 + 逐题工作流 + 安装收尾），不再输出手抄在 CLI 里的另一份命令清单 —— 命令改了，手册自动跟着改。
+- **助手手册去版本化（`skills/tiyouju/SKILL.md`、`skills/tiyouju/references/commands.md`）**：去掉「1.21.1 当前规则」「1.11.13」这类按版本号叠加、互相覆盖的写法，规则按主题归到唯一位置；新增「红线：不能做的事」与「场景 → 用哪个命令 / MCP 工具」对照表。
+- **命令行与 MCP 拆包（`tiyouju/`、`tiyouju_cli.py`）**：近 4000 行的 `tiyouju_cli.py` 拆成 9 个模块（连接底座 / 启动配置 / 录题 / 读库 / 助手协同 / 文件夹 / 切题 / MCP 服务器 / 命令表），根目录只留门面文件；`python tiyouju_cli.py`、`import tiyouju_cli` 与打包入口都照旧可用，命令与工具输出逐字节未变。
+
 ## 2.3.28
 
 - 「下载并安装」把下载、校验、备份和安装连成一次操作。编辑进行中会暂停安装，已校验的安装包可直接续用。
