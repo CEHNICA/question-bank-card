@@ -689,6 +689,11 @@
     /* 配图随文：贴在引用它的那段文字右边，不占整屏 */
     /* 锚定图是 float:right，容器要建立 BFC 才包得住，否则图会溢到下一块去 */
     .eagle-analysis-body { display: flow-root; }
+    /* 题干/解析/选项的屏幕字体：教辅原书是宋体，但屏幕小字号下 SimSun 笔画
+       粘连发虚。中文换成思源宋体（跟原书一脉相承，笔画设计现代），西文保留
+       Times New Roman 的书卷气与数学斜体惯例。打印导出走 styles.css 的
+       --content-font，仍是宋体，不受影响。没装思源宋体的机器回落到宋体。 */
+    .font-serif { font-family: "Times New Roman", "Source Han Serif SC", "Noto Serif CJK SC", "Songti SC", "STSong", "SimSun", "宋体", serif; }
     .eagle-q-figure-anchor { float: right; clear: right; margin: 4px 0 10px 16px; max-width: 42%; text-align: right; }
     .eagle-q-figure-anchor img { max-width: 100%; max-height: 250px; width: auto; height: auto; border: 1px solid #e2e8f0; border-radius: 8px; background: #fff; padding: 4px; box-shadow: 0 1px 2px rgba(15, 23, 42, .06); }
     /* 多张题面图横排成网格，别竖着摞成一列 */
