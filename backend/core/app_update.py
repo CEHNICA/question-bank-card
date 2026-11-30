@@ -17,6 +17,7 @@ import time
 import urllib.error
 import urllib.parse
 import urllib.request
+import uuid
 from collections import deque
 from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime
@@ -59,7 +60,7 @@ class _ProgressState(TypedDict):
     speed_bps: float
     eta_seconds: int | None
     error: str
-    started_at: float
+    download_id: str
 
 
 _PROGRESS_STATE: _ProgressState = {
@@ -71,7 +72,7 @@ _PROGRESS_STATE: _ProgressState = {
     "speed_bps": 0.0,
     "eta_seconds": None,
     "error": "",
-    "started_at": 0.0,
+    "download_id": "",
 }
 _SPEED_SAMPLES: deque[tuple[float, int]] = deque(maxlen=64)
 
@@ -208,7 +209,7 @@ def _backup_database() -> None:
 _START_LOCK = threading.Lock()
 
 
-def _reset_progress(*, status: str = "preparing", stage_label: str = "", version: str = "") -> None:
+def _reset_progress(*, status: str = "preparing", stage_label: str = "", download_id: str = "") -> None:
     if _CANCEL_DOWNLOAD.is_set() and not _INSTALLING and status == "preparing":
         status, stage_label = "cancelling", "正在取消下载，等待当前连接结束…"
     now = time.monotonic()
@@ -217,13 +218,13 @@ def _reset_progress(*, status: str = "preparing", stage_label: str = "", version
             {
                 "status": status,
                 "stage_label": stage_label,
-                "version": version,
+                "version": "",
                 "bytes_downloaded": 0,
                 "bytes_total": 0,
                 "speed_bps": 0.0,
                 "eta_seconds": None,
                 "error": "",
-                "started_at": now,
+                "download_id": download_id,
             }
         )
         _SPEED_SAMPLES.clear()
@@ -310,6 +311,7 @@ def get_install_progress() -> dict:
             "active": status in _ACTIVE_STATUSES,
             "stage_label": _PROGRESS_STATE["stage_label"],
             "version": _PROGRESS_STATE["version"],
+            "download_id": _PROGRESS_STATE["download_id"],
             "bytes_downloaded": done,
             "bytes_total": total,
             "percent": percent,
@@ -483,7 +485,8 @@ def install_latest(*, download_only: bool = False, lock_owned: bool = False) -> 
     part_path: Path | None = None
     try:
         _READY_INSTALLER = None
-        _reset_progress(status="preparing", stage_label="正在向官网确认版本与校验信息…")
+        if not lock_owned:
+            _reset_progress(stage_label="正在向官网确认版本与校验信息…")
         info = describe_latest()
         _check_download_cancelled()
         if not info["update_available"]:
@@ -516,9 +519,7 @@ def install_latest(*, download_only: bool = False, lock_owned: bool = False) -> 
         with _START_LOCK:
             _check_download_cancelled()
             _READY_INSTALLER = (destination, checksums, info["latest"])
-            _set_progress(
-                status="ready", stage_label=f"{info['latest']} 已下载并通过校验。点击「安装更新」后再确认安装。"
-            )
+            _set_progress(status="ready", stage_label=f"{info['latest']} 已下载并通过校验。")
         if not download_only:
             _install_ready()
         return {"ok": True, "version": info["latest"]}
@@ -572,17 +573,24 @@ def _install_ready() -> None:
             "/AUTOSTART=1",
         ]
     )
-    _set_progress(status="succeeded", stage_label=f"正在安装 {version}，软件即将关掉并在装完后自动重开。")
+    _READY_INSTALLER = None
+    _set_progress(status="succeeded", stage_label=f"正在安装 {version}，软件会在安装完成后自动重开。")
 
 
-def start_install_background(*, download_only: bool = False, confirmed: bool = False) -> dict:
+def start_install_background(
+    *, download_only: bool = False, confirmed: bool = False, download_id: str | None = None
+) -> dict:
     global _INSTALLING
     with _START_LOCK:
         if not _INSTALL_LOCK.acquire(blocking=False):
             return {"ok": True, "already_running": True, **get_install_progress()}
-        if confirmed and _READY_INSTALLER is None:
-            _INSTALL_LOCK.release()
-            raise UpdateError("请先下载并校验更新，再确认安装。")
+        if confirmed:
+            if download_id is not None and get_install_progress()["download_id"] != download_id:
+                _INSTALL_LOCK.release()
+                raise UpdateError("下载任务已变更，请检查更新状态后再安装。")
+            if _READY_INSTALLER is None:
+                _INSTALL_LOCK.release()
+                raise UpdateError("请先下载并校验更新，再确认安装。")
         _CANCEL_DOWNLOAD.clear()
         _INSTALLING = confirmed
         if confirmed and _READY_INSTALLER is not None:
@@ -590,7 +598,9 @@ def start_install_background(*, download_only: bool = False, confirmed: bool = F
                 status="verifying", stage_label="正在重新校验已下载的安装包…", version=_READY_INSTALLER[2], error=""
             )
         else:
-            _reset_progress(status="preparing", stage_label="正在向官网确认版本与校验信息…")
+            _reset_progress(
+                stage_label="正在向官网确认版本与校验信息…", download_id=uuid.uuid4().hex if download_only else ""
+            )
 
         def _worker() -> None:
             global _INSTALLING
@@ -749,7 +759,10 @@ def update_install_confirm_view(request: HttpRequest):
         payload = json.loads(request.body or b"{}")
         if not isinstance(payload, dict) or payload.get("confirmed") is not True:
             raise UpdateError("请先确认关闭软件并安装更新。")
-        return JsonResponse(start_install_background(confirmed=True))
+        download_id = payload.get("download_id")
+        if download_id is not None and (not isinstance(download_id, str) or not download_id):
+            raise UpdateError("下载任务标识无效。")
+        return JsonResponse(start_install_background(confirmed=True, download_id=download_id))
     except (ValueError, UpdateError) as exc:
         return JsonResponse({"error": str(exc)}, status=400)
 

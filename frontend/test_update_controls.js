@@ -5,49 +5,104 @@ const { create } = require("./qb-update.js");
 const fs = require("node:fs");
 const path = require("node:path");
 const vm = require("node:vm");
-const newer = { update_available: true, current: "2.3.19", latest: "9.9.9" };
-const ready = { status: "ready", active: false, can_install: true, version: "9.9.9" };
-function harness(request, confirm = async () => true) {
+const newer = { update_available: true, current: "2.3.27", latest: "9.9.9" };
+const ready = { status: "ready", active: false, can_install: true, version: "9.9.9", download_id: "job-1" };
+const downloading = { status: "downloading", active: true, can_install: false, version: "9.9.9", download_id: "job-1" };
+const succeeded = { status: "succeeded", active: false };
+
+function harness(request, installBlock = () => "") {
   const states = [];
   const calls = [];
-  const controller = create({ request: async (path, options) => { calls.push({ path, options }); return request(path, options); },
-    onChange: (state) => states.push(state), confirmInstall: confirm });
+  const controller = create({
+    request: async (path, options) => { calls.push({ path, options }); return request(path, options); },
+    onChange: (state) => states.push(state), installBlock,
+  });
   return { controller, calls, state: () => states.at(-1) };
 }
 
-test("下载与安装分开：最新版本、无确认、取消确认均不发起安装", async () => {
-  const h = harness(async () => ready, async () => false);
-  h.controller.updateLatest({ update_available: false, latest: "2.3.19", current: "2.3.19" });
+test("检查版本或看到历史安装包均不会自行安装", async () => {
+  const h = harness(async () => ready);
+  h.controller.updateLatest({ update_available: false, latest: "2.3.27", current: "2.3.27" });
   await h.controller.start();
   assert.equal(h.calls.length, 0);
-  h.controller.updateLatest(newer);
-  await h.controller.start();
-  assert.equal(h.calls[0].path, "/api/update/download/start");
-  assert.equal(h.state().label, "安装更新");
-  assert.equal(h.state().disabled, false);
-  await h.controller.start();
-  assert.equal(h.calls.length, 1);
-  assert.equal(h.state().label, "安装更新");
+  await h.controller.refresh();
+  assert.deepEqual(h.calls.map(({ path }) => path), ["/api/update/progress"]);
+  assert.equal(h.state().label, "继续安装");
 });
 
-test("确认安装只发一次确认请求，不重新下载", async () => {
-  let release;
-  const h = harness(async () => ({ status: "succeeded", active: false }), () => new Promise((resolve) => { release = resolve; }));
-  h.controller.sync(ready);
-  const started = h.controller.start();
+test("下载并安装在校验后只提交一次同任务的安装请求", async () => {
+  const h = harness(async (path) => path.endsWith("start") ? { ...ready, started: true } : succeeded);
+  h.controller.updateLatest(newer);
+  assert.equal(h.state().label, "下载并安装");
   await h.controller.start();
+  await h.controller.start();
+  assert.deepEqual(h.calls.map(({ path }) => path), ["/api/update/download/start", "/api/update/install/confirm"]);
+  assert.deepEqual(h.calls[1].options.body, { confirmed: true, download_id: "job-1" });
   assert.equal(h.state().disabled, true);
-  release(true);
-  await started;
+});
+
+test("下载期间打开编辑会暂停安装，保存后直接继续", async () => {
+  let editing = false;
+  const h = harness(async (path) => {
+    if (path.endsWith("start")) return { ...downloading, started: true };
+    if (path.endsWith("progress")) return ready;
+    return succeeded;
+  }, () => editing ? "编辑尚未保存" : "");
+  h.controller.updateLatest(newer);
+  await h.controller.start();
+  editing = true;
+  await h.controller.refresh();
+  assert.equal(h.state().message, "编辑尚未保存");
+  assert.equal(h.state().label, "继续安装");
+  await h.controller.start();
+  assert.equal(h.calls.filter(({ path }) => path.endsWith("confirm")).length, 0);
+  editing = false;
+  await h.controller.start();
+  assert.equal(h.calls.filter(({ path }) => path.endsWith("confirm")).length, 1);
+});
+
+test("同一页面会话切换工作台后只接续原下载任务", async () => {
+  const memory = new Map();
+  const c = vm.createContext({
+    sessionStorage: {
+      setItem: (key, val) => memory.set(key, val), getItem: (key) => memory.get(key), removeItem: (key) => memory.delete(key),
+    },
+    setTimeout() {},
+  });
+  vm.runInContext(fs.readFileSync(path.join(__dirname, "qb-update.js"), "utf8"), c);
+  const before = c.QBUpdate.create({ request: async () => ({ ...downloading, started: true }), onChange() {} });
+  before.updateLatest(newer);
+  await before.start();
+  const afterCalls = [];
+  const after = c.QBUpdate.create({
+    request: async (path) => { afterCalls.push(path); return path.endsWith("progress") ? ready : succeeded; },
+    onChange() {},
+  });
+  await after.refresh();
+  assert.deepEqual(afterCalls, ["/api/update/progress", "/api/update/install/confirm"]);
+  assert.equal(memory.size, 0);
+});
+
+test("官网已经换版时保留已下载版本并等待用户选择", async () => {
+  const h = harness(async () => ({ ...ready, version: "9.9.10", started: true }));
+  h.controller.updateLatest(newer);
+  await h.controller.start();
   assert.equal(h.calls.length, 1);
-  assert.equal(h.calls[0].path, "/api/update/install/confirm");
-  assert.deepEqual(h.calls[0].options.body, { confirmed: true });
-  assert.equal(h.state().disabled, true);
+  assert.match(h.state().message, /版本已变化/);
+  assert.equal(h.state().label, "继续安装");
+});
+
+test("另一处已发起的下载不会被抢领", async () => {
+  const h = harness(async () => ({ ...ready, already_running: true }));
+  h.controller.updateLatest(newer);
+  await h.controller.start();
+  await h.controller.refresh();
+  assert.equal(h.calls.filter(({ path }) => path.endsWith("confirm")).length, 0);
 });
 
 test("下载时打开弹窗或检查结果返回均不重新启用按钮", () => {
   const h = harness(async () => ({}));
-  h.controller.sync({ status: "downloading", active: true, installing: false });
+  h.controller.sync(downloading);
   h.controller.updateLatest(newer);
   assert.equal(h.state().label, "正在下载…");
   assert.equal(h.state().disabled, true);
@@ -56,7 +111,7 @@ test("下载时打开弹窗或检查结果返回均不重新启用按钮", () =>
   h.controller.sync({ status: "cancelling", active: true });
   assert.equal(h.state().cancelDisabled, true);
   h.controller.sync({ status: "cancelled", active: false });
-  assert.equal(h.state().label, "下载更新");
+  assert.equal(h.state().label, "下载并安装");
   assert.equal(h.state().cancelVisible, false);
 });
 
@@ -71,7 +126,7 @@ test("检查失败显示失败，不把旧的更新信息当最新结果", async
 
 test("准备请求未完成时阻止重复下载；取消后可重试", async () => {
   let release;
-  const h = harness(async (path) => path.endsWith("start") ? new Promise((resolve) => { release = resolve; }) : { status: "cancelled", active: false });
+  const h = harness(async () => new Promise((resolve) => { release = resolve; }));
   h.controller.updateLatest(newer);
   const start = h.controller.start();
   await h.controller.start();
@@ -82,28 +137,32 @@ test("准备请求未完成时阻止重复下载；取消后可重试", async ()
   assert.equal(h.state().disabled, false);
 });
 
-test("取消必须调用后台取消接口；安装开始后不能取消", async () => {
-  const h = harness(async () => ({ status: "cancelled", active: false }));
-  h.controller.sync({ status: "downloading", active: true });
+test("取消即使碰到下载刚校验完成也不会安装，安装开始后没有取消入口", async () => {
+  const h = harness(async (path) => path.endsWith("start") ? { ...downloading, started: true } : ready);
+  h.controller.updateLatest(newer);
+  await h.controller.start();
   await h.controller.cancel();
-  assert.equal(h.calls[0].path, "/api/update/download/cancel");
+  await h.controller.refresh();
+  assert.equal(h.calls[1].path, "/api/update/download/cancel");
+  assert.equal(h.calls.filter(({ path }) => path.endsWith("confirm")).length, 0);
   h.controller.sync({ status: "backing_up", active: true, installing: true });
   await h.controller.cancel();
-  assert.equal(h.calls.length, 1);
   assert.equal(h.state().cancelVisible, false);
+  assert.equal(h.state().handoff, true);
 });
 
 test("下载失败快照恢复重试；安装失败保留已校验安装包", async () => {
   const h = harness(async () => ({ status: "failed", active: false, error: "下载校验失败" }));
   h.controller.updateLatest(newer);
-  h.controller.sync({ status: "downloading", active: true });
+  h.controller.sync(downloading);
   await h.controller.refresh();
   assert.equal(h.state().disabled, false);
-  assert.equal(h.state().label, "下载更新");
+  assert.equal(h.state().label, "下载并安装");
   assert.equal(h.state().message, "下载校验失败");
   h.controller.sync({ status: "failed", active: false, can_install: true, error: "安装未启动" });
   assert.equal(h.state().disabled, false);
-  assert.equal(h.state().label, "安装更新");
+  assert.equal(h.state().label, "继续安装");
+  assert.equal(h.state().handoff, false);
 });
 
 test("Eagle 请求层把失败进度交给控制器，而不是当成进度读取失败", async () => {

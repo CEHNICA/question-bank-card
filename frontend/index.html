@@ -15,7 +15,7 @@
 <!-- 1.26.50：打开软件时试卷列表还在准备，这一行说明现在是什么状态。 -->
 <link rel="stylesheet" href="/startup-hint.css">
 <!-- 1.26.15：API 配置这一页的重新排版，单独一个文件，方便整页回退。 -->
-<link rel="stylesheet" href="/api-redesign.css?v=5">
+<link rel="stylesheet" href="/api-redesign.css?v=6">
 </head>
 <body class="entry-page">
   <svg width="0" height="0" style="position:absolute" aria-hidden="true">
@@ -189,8 +189,9 @@
             </ul>
             <div class="about-row"><span>版本</span><strong id="aboutVersion">题有据</strong></div>
             <div class="about-row"><span>官网</span><strong><a href="https://tiyouju.com/" target="_blank" rel="noopener noreferrer">https://tiyouju.com/</a></strong></div>
-            <label class="settings-switch"><span><strong>自动检查更新</strong><small>打开软件后向官网 tiyouju.com 询问有没有新版本。点「下载并安装」才会更新，安装前先备份题库。</small></span><input id="settingsAutoUpdate" type="checkbox" role="switch" checked></label>
-            <p id="updateStatusLine" class="side-note"></p>
+            <label class="settings-switch"><span><strong>自动检查更新</strong><small>打开软件时检查新版本。点「下载并安装」才会开始更新。</small></span><input id="settingsAutoUpdate" type="checkbox" role="switch" checked></label>
+            <p id="updateStatusLine" class="side-note" role="status"></p>
+            <div id="updateAboutPlan" class="qb-update-plan qb-update-plan-settings" hidden></div>
             <div id="updateAboutProgress" class="update-progress-box" aria-live="polite" hidden>
               <div class="update-progress-head">
                 <span id="updateAboutProgressStage">正在准备下载…</span>
@@ -205,7 +206,7 @@
               </div>
             </div>
             <button type="button" class="button" id="updateCheckButton">检查更新</button>
-            <button type="button" class="button" id="updateInstallButton" hidden disabled>下载更新</button>
+            <button type="button" class="button primary" id="updateInstallButton" hidden disabled>下载并安装</button>
             <button type="button" class="button" id="updateCancelButton" hidden>取消下载</button>
             <div class="about-row"><span>许可证</span><strong>AGPL-3.0</strong></div>
             <a class="button" href="https://tiyouju.com/" target="_blank" rel="noopener noreferrer">前往官网</a>
@@ -906,8 +907,9 @@
       </div>
       <button id="updateFloatClose" class="update-float-close" type="button" aria-label="关闭更新提示">×</button>
     </div>
-    <p id="updateFloatSub" class="update-float-sub">发现新版本，安装前将先备份本地题库。</p>
+    <p id="updateFloatSub" class="update-float-sub">发现新版本。</p>
     <ul id="updateFloatHighlights" class="update-float-list" hidden></ul>
+    <div id="updateFloatPlan" class="qb-update-plan" hidden></div>
     <p id="updateFloatStatus" class="update-float-status" hidden></p>
     <div id="updateFloatProgress" class="update-progress-box" aria-live="polite" hidden>
       <div class="update-progress-head">
@@ -923,7 +925,7 @@
       </div>
     </div>
     <div class="update-float-actions">
-      <button id="updateFloatInstall" class="button primary" type="button" disabled>下载更新</button>
+      <button id="updateFloatInstall" class="button primary" type="button" disabled>下载并安装</button>
       <button id="updateFloatCancel" class="button" type="button" hidden>取消下载</button>
       <button id="updateFloatLater" class="button" type="button">稍后提醒</button>
       <a class="button quiet" href="https://tiyouju.com/" target="_blank" rel="noopener noreferrer" style="margin-left:0;text-decoration:none;" title="https://tiyouju.com/">官网 tiyouju.com</a>

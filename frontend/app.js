@@ -6190,7 +6190,7 @@ if (typeof window !== "undefined" && typeof document !== "undefined") {
           : (done > 0 ? `已下载 ${formatBytes(done)}` : "正在连接 tiyouju.com…");
       }
       if (speedEl) {
-        if (status === "ready") speedEl.textContent = "校验通过，等待确认安装";
+        if (status === "ready") speedEl.textContent = "安装包已校验";
         else if (status === "cancelling") speedEl.textContent = "正在停止下载…";
         else if (status === "verifying") speedEl.textContent = "正在校验 SHA-256…";
         else if (status === "backing_up") speedEl.textContent = "正在备份题库…";
@@ -6213,13 +6213,13 @@ if (typeof window !== "undefined" && typeof document !== "undefined") {
         floatList.textContent = "";
         const items = Array.isArray(data.highlights) && data.highlights.length
           ? data.highlights.slice(0, 3)
-          : ["安装前将自动备份本地题库并核对 SHA-256 校验值，装完自动重开。"];
+          : [];
         items.forEach((item) => {
           const li = document.createElement("li");
           li.textContent = String(item);
           floatList.appendChild(li);
         });
-        floatList.hidden = false;
+        floatList.hidden = items.length === 0;
       }
       controller.updateLatest(data);
       floatCard.hidden = false;
@@ -6237,10 +6237,16 @@ if (typeof window !== "undefined" && typeof document !== "undefined") {
         }
         return data;
       },
-      confirmInstall: (version) => confirmDialog({ title: `安装更新 ${version || ""}？`,
-        text: "请先保存正在编辑的内容。题库将自动备份，软件会关闭，安装完成后重新打开。",
-        ok: "关闭软件并安装", cancel: "稍后安装", focusCancel: true }),
+      installBlock: () => {
+        if (editGuard.hasPendingWork() || window.APISettings?.hasUnsavedChanges?.() || window.APISettings?.isMutating?.()) {
+          return "安装包已校验。请先处理手头的编辑，再点「继续安装」。";
+        }
+        return "";
+      },
       onChange: (state) => {
+        window.QBUpdate.renderPlan($("updateAboutPlan"), state);
+        window.QBUpdate.renderPlan($("updateFloatPlan"), state);
+        window.QBUpdate.renderHandoff(state);
         renderProgressBox("updateAbout", state.progress);
         renderProgressBox("updateFloat", state.progress);
         for (const btn of [install, floatInstall]) {
