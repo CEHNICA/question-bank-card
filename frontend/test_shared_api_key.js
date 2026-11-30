@@ -2,7 +2,7 @@
 
 // 统一密钥池自动共享验证：
 // 视觉服务与答题服务同一家时（modelscope / minimax / siliconflow），底层同居于唯一 credentials.dat，
-// 不再需要「共用读题密钥」按钮或跨文件复制动作；第 2 步填写/保存后第 3 步立刻反映可用。
+// 不再需要「共用读题密钥」按钮或跨文件复制动作；同一家服务只渲染一个密钥输入框。
 const assert = require("node:assert/strict");
 const fs = require("node:fs");
 const path = require("node:path");
@@ -88,7 +88,14 @@ function collectText(node) {
   await windowObj.APISettings.mount(host);
   const answerPanel = nodes.get("credentialAnswerPanel");
   assert.ok(answerPanel);
-  assert.match(collectText(answerPanel), /与读题全站共用，无需再次输入/, "answering panel automatically shares unified key without duplicate entry");
+  assert.match(collectText(answerPanel), /与看图读题共用 MiniMax 密钥/, "answering panel automatically shares unified key without duplicate entry");
+  const keyInputs = [];
+  const collectMatchingInput = (node) => {
+    if (node.id === "apiKeyInput-minimax") keyInputs.push(node);
+    for (const child of node.children) collectMatchingInput(child);
+  };
+  collectMatchingInput(host);
+  assert.equal(keyInputs.length, 1, "shared provider renders one credential input");
   assert.equal(windowObj.APISettings.hasUnsavedChanges(), false);
 
   console.log("unified shared key pool checks: OK");

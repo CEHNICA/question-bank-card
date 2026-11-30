@@ -3,6 +3,11 @@
 这里记录源码改动；可下载安装包的版本以 [Releases](https://github.com/CEHNICA/question-bank-card/releases) 为准。
 
 
+## 2.3.30
+
+- 「API 配置」首屏直接显示 MinerU 整卷自动切题、Token 输入与保存状态。
+- 看图读题和答案与标签建议分别在各自卡片选择服务、填写密钥和测试连接。同一家服务共用一个密钥。详见 [2.3.30 更新说明](docs/release-notes-v2.3.30.md)。本版 Windows 安装包未签名。
+
 ## 2.3.29
 
 **助手拿到的手册只有一份；命令行与 MCP 服务器拆成独立模块。**

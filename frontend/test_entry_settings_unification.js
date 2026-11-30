@@ -25,7 +25,7 @@ describe("录题界面设置弹窗统一与交互细节契约", () => {
   });
 
   it("api-redesign.css 全屏铺满浮层消除左右灰边，并保留 192px 双栏与窄屏回退", () => {
-    assert.match(apiCss, /\.api-setup-entry\s*\{\s*display:\s*none;\s*\}/);
+    assert.match(apiCss, /#settingsGeneral \.api-setup-entry\s*\{\s*display:\s*none\s*!important;\s*\}/);
     assert.match(apiCss, /#settingsDialog\s+\.settings-nav\s*\{[\s\S]*?width:\s*192px\s*!important;/);
     assert.match(apiCss, /#settingsHome\.is-modal-overlay\s*\{[\s\S]*?max-width:\s*none\s*!important;[\s\S]*?margin:\s*0\s*!important;/);
     assert.match(apiCss, /\[data-settings-tab="settingsGeneral"\]::before/);
@@ -43,7 +43,7 @@ describe("录题界面设置弹窗统一与交互细节契约", () => {
   });
 
   it("api-settings.js 与 assistant-connect.js 简洁表达交给 AI 助手与两种配合方式", () => {
-    assert.match(apiSettingsJs, /createEl\("span",\s*"",\s*"交给 AI 助手"\)/);
+    assert.match(apiSettingsJs, /value: "assistant", label: "交给 AI 助手"/);
     assert.doesNotMatch(apiSettingsJs, /暂不配置/);
     assert.match(assistantConnectJs, /两种配合方式[\s\S]*?MinerU/);
   });

@@ -4,7 +4,8 @@
    ========================================================================== */
 
 /* — 统一成题库工作台双栏设置外壳（与 /eagle #eaglePreferencesModal 一致） — */
-.api-setup-entry { display: none; }
+/* 旧设置入口的通用卡片样式使用 display: grid !important。 */
+#settingsGeneral .api-setup-entry { display: none !important; }
 
 .settings-shell {
   border-radius: 16px;
@@ -266,23 +267,12 @@ body.settings-overlay-open {
   padding: 16px 18px;
 }
 
-.api-unified-root .credential-step-number {
-  width: 24px; height: 24px; border-radius: 8px; vertical-align: -5px; margin-right: 8px;
-  font-size: 12.5px; font-weight: 700; background: var(--accent-soft); color: var(--accent-dark);
-  border: 1px solid var(--accent-ring);
-}
 .api-unified-root .credential-service-head {
   display: flex;
   align-items: center;
   justify-content: space-between;
   flex-wrap: wrap;
   gap: 8px 12px;
-}
-.api-unified-root .credential-service-head > strong {
-  font-size: 14.5px;
-  display: flex;
-  align-items: center;
-  flex-wrap: wrap;
 }
 .api-unified-root .credential-service-actions {
   position: static;
@@ -291,7 +281,6 @@ body.settings-overlay-open {
   margin-top: 6px;
 }
 .api-unified-root .model-id-field { margin-top: 4px; }
-.api-unified-root .credential-connection-test { margin-top: 8px; }
 .api-unified-root .credential-saved-list:empty { display: none; }
 
 /* — 状态徽章与提示色 — */
@@ -348,81 +337,191 @@ body.settings-overlay-open {
   flex: none;
 }
 
-/* — 勾选行：像几个可点的卡片，一眼看出选中了谁 — */
-.api-unified-root .provider-picker { border: 0; padding: 0; margin: 0; background: transparent; }
-.api-unified-root .provider-picker .field-legend { padding: 0; margin-bottom: 6px; color: var(--muted); font-size: 12px; }
-.api-unified-root .provider-option {
-  padding: 8px 13px; border-radius: 11px; border-color: var(--line-strong); background: var(--surface);
-  box-shadow: 0 1px 1px rgba(31, 35, 32, .03);
-}
-.api-unified-root .provider-option:hover { border-color: var(--accent-ring); }
-.api-unified-root .provider-option:has(input:checked) {
-  border-color: var(--accent); background: var(--accent-soft); box-shadow: 0 0 0 3px var(--accent-ring);
+/* API 配置的用途卡片、服务选择和密钥表单，由三个宿主共用。 */
+.api-unified-root .credential-body {
+  display: grid;
+  gap: 12px;
+  align-content: start;
+  min-width: 0;
 }
 
-.api-unified-root .credential-storage-note,
-.api-unified-root .settings-footnote { margin: 2px 0 0; font-size: 12px; line-height: 1.55; }
-.api-unified-root .credential-purpose { margin: 0; font-size: 13px; line-height: 1.6; color: var(--ink-2); }
-.api-unified-root .credential-saved-total {
-  display: inline-flex;
-  align-items: center;
+.api-settings-intro h2,
+.api-unified-root .credential-service-head h3 {
   margin: 0;
-  padding: 2px 9px;
-  border-radius: 999px;
-  background: var(--bg-sunken);
-  font-size: 12px;
-  color: var(--ink-2);
-  font-weight: 600;
+  color: var(--ink);
+  font-weight: 700;
+  line-height: 1.4;
 }
 
-/* — 服务商凭据网格与当前选中高亮 — */
+.api-settings-intro h2 { font-size: 22px; }
+.api-unified-root .credential-service-head h3 { font-size: 16px; }
+
+.api-settings-intro p,
+.api-unified-root .credential-purpose,
+.api-unified-root .settings-footnote {
+  margin: 2px 0 0;
+  color: var(--ink-2);
+  font-size: 12.5px;
+  line-height: 1.55;
+}
+
+.api-purpose-grid,
 .api-credential-grid {
   display: grid;
-  grid-template-columns: repeat(auto-fit, minmax(280px, 1fr));
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 290px), 1fr));
   gap: 12px;
+  align-items: start;
+}
+
+.api-unified-root .api-unified-section {
+  min-width: 0;
+  border: 1px solid var(--line);
+}
+
+.api-unified-root .api-mineru-card {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 260px), 1fr));
+  align-items: start;
+  gap: 14px 20px;
+  border-color: var(--accent-ring);
+  background: var(--accent-soft);
+}
+
+.api-mineru-card .api-mineru-copy { min-width: 0; }
+.api-mineru-card .api-mineru-copy h3 { font-size: 17px; }
+.api-mineru-card .credential-purpose { margin-top: 5px; }
+.api-mineru-card .api-state { background: var(--surface); }
+
+
+.api-provider-choice,
+.api-shared-key {
+  min-width: 0;
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  background: var(--surface-2);
+}
+
+.api-provider-summary,
+.api-extra-services summary {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 4px 8px;
+  cursor: pointer;
+  list-style: none;
+}
+
+.api-provider-summary { padding: 9px 10px; min-height: 40px; }
+.api-provider-summary::-webkit-details-marker,
+.api-extra-services summary::-webkit-details-marker { display: none; }
+
+.api-provider-current,
+.api-key-help,
+.api-detail-copy small { color: var(--muted); font-size: 12px; }
+
+.api-provider-summary strong { color: var(--ink); font-size: 13px; overflow-wrap: anywhere; }
+.api-provider-change { margin-inline-start: auto; color: var(--accent-dark); font-size: 12px; font-weight: 650; }
+.api-provider-change::after,
+.api-extra-services summary::after { content: "▾"; margin-inline-start: 5px; }
+.api-provider-choice[open] .api-provider-change::after,
+.api-extra-services details[open] summary::after { content: "▴"; }
+
+.api-unified-root .provider-picker {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 125px), 1fr));
+  gap: 6px;
+  min-width: 0;
+  margin: 0;
+  padding: 0 8px 8px;
+  border: 0;
+}
+
+.api-unified-root .provider-option {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  min-width: 0;
+  padding: 6px 8px;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  background: var(--surface);
+  cursor: pointer;
+}
+
+.api-unified-root .provider-option:has(input:checked) {
+  border-color: var(--accent);
+  background: var(--accent-soft);
+}
+
+.api-unified-root .provider-option input { flex: none; accent-color: var(--accent); }
+.api-provider-option-copy { display: grid; min-width: 0; overflow-wrap: anywhere; }
+.api-provider-option-copy strong { color: var(--ink); font-size: 12px; }
+.api-unified-root .provider-option-state { margin: 0; color: var(--muted); font-size: 11px; }
+.api-visually-hidden { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); }
+
+.api-inline-key,
+.api-unified-root .api-service-card {
+  min-width: 0;
+  display: grid;
+  gap: 6px;
 }
 
 .api-unified-root .api-service-card {
-  display: flex;
-  flex-direction: column;
-  gap: 8px;
-  border-radius: 12px;
+  padding: 11px;
+  border: 1px solid var(--line);
+  border-radius: 10px;
   background: var(--surface-2);
-  border-color: var(--line);
-  transition: border-color .15s, box-shadow .15s, background .15s;
-}
-.api-unified-root .api-service-card.is-active-service {
-  border-color: var(--accent);
-  background: var(--surface);
-  box-shadow: 0 0 0 2px var(--accent-ring);
 }
 
-.api-service-title {
+.api-unified-root .api-key-head { justify-content: flex-start; gap: 4px 8px; }
+.api-key-label { font-size: 13px; font-weight: 650; color: var(--ink-2); }
+.api-unified-root .api-signup-link { margin-inline-start: auto; color: var(--accent-dark); font-weight: 600; text-decoration: underline; text-underline-offset: 2px; }
+
+.api-unified-root .credential-saved-list { display: grid; gap: 4px; margin: 0; padding: 0; }
+.api-unified-root .credential-saved-row {
   display: flex;
   flex-wrap: wrap;
   align-items: center;
   gap: 6px;
+  padding: 5px 7px;
+  border-radius: 8px;
+  border: 1px solid var(--line);
+  background: var(--surface-2);
 }
 
-.api-role-pill {
-  display: inline-flex;
-  align-items: center;
-  padding: 2px 7px;
-  border-radius: 999px;
-  font-size: 11px;
-  font-weight: 500;
-  background: color-mix(in srgb, var(--accent, #2563eb) 10%, transparent);
-  color: var(--ink-2);
+.api-unified-root .api-quick-reuse { align-self: flex-start; }
+.api-shared-key { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 6px; padding: 6px 9px; font-size: 12.5px; }
+.api-unified-root .api-answer-advanced { margin: 0; padding-top: 8px; border-top: 1px solid var(--line); font-size: 12.5px; }
+.api-unified-root .api-answer-advanced > summary { cursor: pointer; overflow-wrap: anywhere; font-weight: 600; }
+.api-unified-root .api-answer-advanced > :not(summary) { margin-top: 8px; }
+.api-unified-root .model-id-field { display: grid; gap: 4px; min-width: 0; font-size: 12.5px; }
+.api-unified-root .model-id-field :is(input, select) { width: 100%; min-width: 0; }
+
+.api-unified-root .credential-connection-test {
+  display: grid;
+  gap: 7px;
+  margin: 0;
+  padding-top: 8px;
+  border-top: 1px solid var(--line);
 }
-.api-active-pill {
-  display: inline-flex;
-  align-items: center;
-  padding: 2px 7px;
-  border-radius: 999px;
-  font-size: 11px;
-  font-weight: 650;
-  background: var(--accent-soft);
-  color: var(--accent-dark);
+.api-unified-root .credential-consent { display: flex; align-items: flex-start; gap: 6px; font-size: 12px; line-height: 1.5; }
+.api-unified-root .credential-consent input { margin: 2px 0 0; flex: none; accent-color: var(--accent); }
+.api-unified-root .credential-connection-actions { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; }
+.api-unified-root .credential-connection-actions .button { max-width: 100%; white-space: normal; text-align: left; }
+.api-unified-root .credential-connection-actions .settings-save-result { color: var(--ink-2); font-size: 12px; overflow-wrap: anywhere; }
+
+.api-unified-root .api-extra-services { gap: 0; padding-block: 0; }
+.api-extra-services summary { min-height: 52px; padding-block: 8px; color: var(--ink-2); }
+.api-extra-services summary::after { margin-inline-start: auto; }
+.api-detail-copy { display: grid; gap: 2px; font-size: 13px; }
+.api-extra-services details[open] > :not(summary) { margin-bottom: 12px; }
+
+.api-unified-root [hidden],
+.settings-credential-host .api-unified-root .credential-actions[hidden] { display: none; }
+
+.api-unified-root :is(summary, button, input, select, a):focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 2px;
 }
 
 /* — 密钥输入框 + 显示/隐藏切换 — */
@@ -448,29 +547,6 @@ body.settings-overlay-open {
 }
 .api-secret-toggle {
   flex: none;
-}
-
-/* — 缺密钥引导条 — */
-.api-missing-key-bar {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  justify-content: space-between;
-  gap: 8px 12px;
-  padding: 9px 12px;
-  border-radius: 10px;
-  border: 1px solid var(--amber-line, #ecd3a2);
-  background: var(--amber-soft, #fbf3e2);
-  color: var(--amber, #93590b);
-  font-size: 12.5px;
-  line-height: 1.5;
-}
-.api-footnote-row {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  justify-content: space-between;
-  gap: 6px 10px;
 }
 
 /* — 内嵌模式页脚：有未保存改动时吸底轻浮，干净状态下保持简洁 — */
@@ -524,49 +600,10 @@ body.settings-overlay-open {
   font-size: 12px;
 }
 
-.api-quick-reuse-banner {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  justify-content: space-between;
-  gap: 8px 12px;
-  padding: 10px 12px;
-  border-radius: 10px;
-  border: 1px solid #f59e0b66;
-  background: #fffbeb;
-  color: #92400e;
-  font-size: 12.5px;
-  line-height: 1.5;
-}
-
 .api-sub-switch {
   margin-left: 16px;
   padding-left: 12px;
   border-left: 2px solid var(--line);
-}
-
-.api-more-credentials {
-  margin-top: 4px;
-  border: 1px dashed var(--line-strong);
-  border-radius: 12px;
-  padding: 10px 12px;
-  background: var(--bg-sunken);
-}
-
-.api-more-credentials > summary {
-  cursor: pointer;
-  font-size: 12.5px;
-  font-weight: 600;
-  color: var(--ink-2);
-  list-style-position: inside;
-}
-
-.api-more-credentials[open] > summary {
-  margin-bottom: 10px;
-}
-
-.api-answer-advanced {
-  margin-top: 4px;
 }
 
 .api-inline-hint {
@@ -611,19 +648,11 @@ body.settings-overlay-open {
     min-width: 0;
     max-width: 100%;
   }
-  .api-credential-grid {
-    grid-template-columns: 1fr;
-  }
   .api-unified-root input,
   .api-unified-root select {
     max-width: 100%;
     min-width: 0;
     box-sizing: border-box;
-  }
-  .api-unified-root .provider-picker {
-    display: grid;
-    grid-template-columns: repeat(2, minmax(0, 1fr));
-    gap: 8px;
   }
   .api-unified-root .credential-connection-actions {
     flex-wrap: wrap;
