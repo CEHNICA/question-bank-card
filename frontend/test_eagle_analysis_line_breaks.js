@@ -78,10 +78,29 @@ test("Eagle 列表卡片与快速审题解析正文均保留换行并转义内�
   const escapeMatch = mainScript.match(/function escapeHtml\(str\)\s*\{[\s\S]*?\n {4}\}/);
   const analysisMatch = mainScript.match(/function renderAnalysisContentHtml\(q\)\s*\{[\s\S]*?\n {4}\}/);
   const aiResultMatch = mainScript.match(/function renderAiResultHtml\(q,\s*errs\)\s*\{[\s\S]*?\n {4}\}/);
-  assert.ok(escapeMatch && analysisMatch && aiResultMatch, "应能提取 escapeHtml、renderAnalysisContentHtml 与 renderAiResultHtml");
+  // 解析正文可能带配图，随文那几个函数也得一起进沙箱，否则解析一渲染就 ReferenceError。
+  const analysisFigureMatch = mainScript.match(
+    /function renderEagleAnalysisWithFiguresHtml\(rawAnalysis, figures, qNum, opts\)\s*\{[\s\S]*?\n {4}\}/,
+  );
+  const figureHtmlMatch = mainScript.match(/function eagleFigureHtml\(f, qNum, opts\)\s*\{[\s\S]*?\n {4}\}/);
+  const figureGridMatch = mainScript.match(/function eagleFigureGridHtml\(figures, qNum, opts\)\s*\{[\s\S]*?\n {4}\}/);
+  const anchorsMatch = mainScript.match(/function eagleFigureAnchors\(text, figures\)\s*\{[\s\S]*?\n {4}\}/);
+  const spansMatch = mainScript.match(/function eagleMathSpans\(text\)\s*\{[\s\S]*?\n {4}\}/);
+  assert.ok(
+    escapeMatch && analysisMatch && aiResultMatch && analysisFigureMatch && figureHtmlMatch && figureGridMatch && anchorsMatch && spansMatch,
+    "应能提取 escapeHtml、renderAnalysisContentHtml、renderAiResultHtml 与配图随文那几个函数",
+  );
 
   const ctx = {};
-  vm.runInNewContext(`${escapeMatch[0]}\n${analysisMatch[0]}\n${aiResultMatch[0]}`, ctx);
+  vm.runInNewContext(
+    `${escapeMatch[0]}\n${analysisMatch[0]}\n${aiResultMatch[0]}\n` +
+      `${analysisFigureMatch[0]}\n${figureHtmlMatch[0]}\n${figureGridMatch[0]}\n${anchorsMatch[0]}\n${spansMatch[0]}`,
+    ctx,
+  );
+  // 排布设置读写那几��在真实页面里从 localStorage 取，沙箱里没有，给个简化替身
+  ctx.figureMultiOf = () => "grid";
+  ctx.figureLayoutOf = () => "auto";
+  ctx.figureLayoutKey = () => "";
 
   const sample = "\n思路 第一步。\n解答 取 $x=1$ 且 <script>bad</script>。\n反思 结论成立。\n";
   const cases = [
