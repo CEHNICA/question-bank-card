@@ -524,7 +524,8 @@ class TiyoujuOfflineTests(SimpleTestCase):
     def test_onenote_review_skill_topic_is_complete_and_offline(self):
         root = ROOT / "skills" / "tiyouju" / "references" / "onenote-review"
         expected = "\n\n---\n\n".join(
-            (root / name).read_text(encoding="utf-8") for name in ("SKILL.md", "windows-access.md", "mathml.md")
+            (root / name).read_text(encoding="utf-8")
+            for name in ("SKILL.md", "eli5/SKILL.md", "windows-access.md", "mathml.md")
         )
         with mock.patch.object(cli, "Client", side_effect=AssertionError("skill must stay offline")):
             code, result = run_json("skill", "--topic", "onenote-review")
@@ -532,12 +533,14 @@ class TiyoujuOfflineTests(SimpleTestCase):
         self.assertEqual(result["topic"], "onenote-review")
         self.assertEqual(result["guide"], expected)
 
-    def test_onenote_review_skill_missing_resource_is_actionable(self):
-        with (
-            tempfile.TemporaryDirectory() as folder,
-            mock.patch.object(cli.setup, "bundled_skill", return_value=Path(folder)),
-        ):
-            code, _text, err = run("skill", "--topic", "onenote-review")
+    def test_onenote_review_skill_missing_eli5_is_actionable(self):
+        with tempfile.TemporaryDirectory() as folder:
+            root = Path(folder) / "references" / "onenote-review"
+            root.mkdir(parents=True)
+            for name in ("SKILL.md", "windows-access.md", "mathml.md"):
+                (root / name).write_text(name, encoding="utf-8")
+            with mock.patch.object(cli.setup, "bundled_skill", return_value=Path(folder)):
+                code, _text, err = run("skill", "--topic", "onenote-review")
         self.assertEqual(code, cli.EXIT_NEEDS_USER)
         self.assertIn("批改指南不完整", err)
 

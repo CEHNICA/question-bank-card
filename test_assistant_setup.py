@@ -529,7 +529,10 @@ class SetupAgentsTests(unittest.TestCase):
 class BundledOneNoteReviewTests(unittest.TestCase):
     def test_review_resources_survive_install_sync_and_zip_export(self):
         source = Path(__file__).resolve().parent / "skills" / "tiyouju"
-        resources = [f"references/onenote-review/{name}" for name in ("SKILL.md", "windows-access.md", "mathml.md")]
+        resources = [
+            f"references/onenote-review/{name}"
+            for name in ("SKILL.md", "eli5/SKILL.md", "windows-access.md", "mathml.md")
+        ]
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
             installed = setup.install_skill(source, root / "assistant")
