@@ -142,22 +142,27 @@ class LibraryRecropTests(TestCase):
         url = f"/api/library/{self.pub.pk}/recrop"
         region = {"page_idx": 0, "bbox": [40, 40, 950, 420]}
 
-        def post(regions):
+        def post(regions, **extra):
             return self.client.post(
                 url,
-                data=json.dumps({"action": "ocr_fragment", "regions": regions}),
+                data=json.dumps({"action": "ocr_fragment", "regions": regions, **extra}),
                 content_type="application/json",
                 **HEADERS,
             )
 
         self.assertEqual(post([region, region]).status_code, 400)
+        self.assertEqual(post([region], target="answer").status_code, 400)
         mock_chat.assert_not_called()
         result = post([region])
         self.assertEqual(result.status_code, 200, result.content.decode())
-        self.assertEqual(result.json(), {"ok": True, "text": "仅这一行：$x=2$"})
+        self.assertEqual(result.json()["text"], "仅这一行：$x=2$")
+        self.assertTrue(result.json()["image_data_url"].startswith("data:image/jpeg;base64,"))
         _, prompt, images = mock_chat.call_args.args
         self.assertIn("题干的一部分", prompt)
         self.assertEqual(len(images), 1)
+        mock_chat.return_value = "B. $2$"
+        self.assertEqual(post([region], target="B").json()["text"], "$2$")
+        self.assertIn("选项 B", mock_chat.call_args.args[1])
         mock_chat.return_value = "无"
         self.assertEqual(post([region]).status_code, 409)
         self.pub.refresh_from_db()

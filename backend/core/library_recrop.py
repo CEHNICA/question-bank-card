@@ -230,6 +230,9 @@ def replace_source_image(publication_id, payload: dict) -> dict:
 
 
 def ocr_preview(publication_id, payload: dict, *, fragment: bool = False) -> dict:
+    target = payload.get("target", "stem")
+    if fragment and (not isinstance(target, str) or target not in region_reads.FIELDS):
+        raise RecropError("请选择题干或 A–H 选项作为识读位置")
     publication = get_object_or_404(PublishedQuestion.objects.select_related("paper", "question"), pk=publication_id)
     if publication.status != PublishedQuestion.Status.PUBLISHED:
         raise RecropError("这道入库题已撤回或已被新版替代，请刷新题库", 409)
@@ -260,8 +263,12 @@ def ocr_preview(publication_id, payload: dict, *, fragment: bool = False) -> dic
     try:
         with readers.without_speculative_duplicates():
             if fragment:
-                raw = readers.chat(engine, region_reads.prompt("stem"), [preview_data_url], max_tokens=800)
-                return {"ok": True, "text": region_reads.clean(raw, "stem", max_chars=None)}
+                raw = readers.chat(engine, region_reads.prompt(target), [preview_data_url], max_tokens=800)
+                return {
+                    "ok": True,
+                    "text": region_reads.clean(raw, target, max_chars=None),
+                    "image_data_url": preview_data_url,
+                }
             reading = readers.read_question(
                 engine,
                 preview_data_url,

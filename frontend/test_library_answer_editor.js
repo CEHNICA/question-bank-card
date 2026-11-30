@@ -598,7 +598,9 @@ async function runUnifiedWorkbenchTests() {
   let allowConfirm = true;
   let recommendReply = { answer: "ABH", analysis: "AI 推导步骤", engine: "mock-model" };
   let failQReadOnce = false;
-  let fragmentReply = () => ({ ok: true, json: async () => ({ text: "补识原文" }) });
+  const cropImageData = "data:image/jpeg;base64,AAA=";
+  let fragmentReply = () => ({ ok: true, json: async () => ({ text: "补识原文", image_data_url: cropImageData }) });
+  let wholePreview = null;
   let referenceOnly = false, storedReference = null, failReferenceSave = false, badReferenceReply = false, throwHostRefresh = false;
   let referenceSaveGate = null;
 
@@ -616,7 +618,13 @@ async function runUnifiedWorkbenchTests() {
       if (url === "/api/papers/doc-u1") {
         return { ok: true, json: async () => ({ paper: { pages: [{ page_idx: 0 }, { page_idx: 1 }] } }) };
       }
-      if (url === "/api/library/pub-u1/recrop" && opts.method === "POST") return fragmentReply();
+      if (url === "/api/library/pub-u1/recrop" && opts.method === "POST") {
+        const { action, regions } = JSON.parse(opts.body);
+        if (action === "ocr_preview") {
+          return { ok: true, json: async () => ({ preview: { ...wholePreview, regions, image_data_url: cropImageData } }) };
+        }
+        return fragmentReply();
+      }
       if (url === "/api/library/pub-u1/question" && !opts.method) {
         if (failQReadOnce) {
           failQReadOnce = false;
@@ -693,7 +701,8 @@ async function runUnifiedWorkbenchTests() {
             body_mode: body.body_mode,
             stem: body.stem,
             options: body.options,
-            figures: body.figures || []
+            figures: body.figures || [],
+            sources: body.regions || []
           }
         };
         return {
@@ -739,10 +748,14 @@ async function runUnifiedWorkbenchTests() {
       target.replaceChildren(uNode("p", "", `${value.stem || ""}|opts=${Object.keys(value.options || {}).join("")}|ans=${value.answer || ""}`));
     },
     renderTypeset: (target, value) => target.replaceChildren(uNode("span", "", value)),
+    typesetSegments: require("./qb-render.js").typesetSegments,
     previewSelection: () => null,
     fitOptions: () => {}
   };
-  const uCtx = { window: uRoot, document: uDoc, fetch: uRoot.fetch, AbortController, FormData, Event: MockEvent, setTimeout, clearTimeout };
+  const uCtx = {
+    window: uRoot, document: uDoc, fetch: uRoot.fetch, AbortController, FormData, Event: MockEvent,
+    requestAnimationFrame: (cb) => setTimeout(cb, 0), cancelAnimationFrame: clearTimeout, setTimeout, clearTimeout
+  };
   vm.createContext(uCtx);
   vm.runInContext(fs.readFileSync(path.join(__dirname, "qb-editor-helpers.js"), "utf8"), uCtx);
   vm.runInContext(fs.readFileSync(path.join(__dirname, "library-unified-editor.js"), "utf8"), uCtx);
@@ -806,7 +819,7 @@ async function runUnifiedWorkbenchTests() {
   const stem = uByClass("stem-input");
   stem.setSelectionRange(2, 2);
   const confirmsBeforeCrop = confirms.length;
-  await uByButtonText("从原卷补字").emit("click");
+  await uByButtonText("对照原卷").emit("click");
   await uSettle();
   assert.equal(confirms.length, confirmsBeforeCrop);
   assert.equal(uEditor.isOpen(), true);
@@ -825,7 +838,7 @@ async function runUnifiedWorkbenchTests() {
   fragmentReply = () => new Promise((resolve) => { finishStaleFragment = resolve; });
   await uByButtonText("识读这块").emit("click");
   const crop = uByClass("answer-crop");
-  const pages = crop.querySelector("select");
+  const [cropModeSelect, pages] = crop.querySelectorAll("select");
   pages.value = "1";
   await pages.emit("change");
   finishStaleFragment(immediateReply());
@@ -846,7 +859,7 @@ async function runUnifiedWorkbenchTests() {
   assert.equal(stem.value, "题一题干");
   assert.equal(candidate.querySelector("textarea").value, "补识原文");
   assert.deepEqual(JSON.parse(reqs.filter((r) => r.url.endsWith("/recrop")).at(-1).opts.body), {
-    action: "ocr_fragment", regions: [{ page_idx: 1, bbox: [100, 200, 550, 400] }]
+    action: "ocr_fragment", regions: [{ page_idx: 1, bbox: [100, 200, 550, 400] }], target: "stem"
   });
   assert.equal(reqs.filter((r) => r.opts.method === "POST" && r.url.endsWith("/question")).length, 0);
   candidate.querySelector("textarea").value = "补上的一行";
@@ -856,6 +869,56 @@ async function runUnifiedWorkbenchTests() {
   assert.equal(optHInput.value, "第八个选项");
   assert.equal(uDoc.activeElement, stem);
   assert.equal(crop.hidden, true);
+
+  // 选中分母后，仍在同一个编辑器内只替换选区。内联公式不会嵌套美元定界符。
+  const optB = findOptRow("B").querySelector("input");
+  optB.value = "$\\frac{1}{3}$";
+  const denominator = optB.value.indexOf("3");
+  optB.setSelectionRange(denominator, denominator + 1);
+  await optB.emit("focus");
+  fragmentReply = () => ({ ok: true, json: async () => ({ text: "$2$", image_data_url: cropImageData }) });
+  await uByButtonText("对照原卷").emit("click");
+  await uSettle();
+  await selectCrop();
+  await uByButtonText("识读这块").emit("click");
+  await uSettle();
+  assert.equal(JSON.parse(reqs.filter((r) => r.url.endsWith("/recrop")).at(-1).opts.body).target, "B");
+  assert.equal(uByClass("question-crop-evidence").src, cropImageData);
+  assert.equal(uByClass("stem-crop-typeset").textContent, "$2$");
+  await uByButtonText("替换选项 B 中选中的文字").emit("click");
+  assert.equal(optB.value, "$\\frac{1}{2}$");
+  assert.equal(stem.value, "题一补上的一行题干");
+
+  // 跨页重框，保留手改过的 B/H，逐项采用识读出的 C，最后走普通保存。
+  wholePreview = {
+    stem: "识读的整题题干",
+    question_type: "multiple_choice",
+    options: { A: "1", B: "识读的 B", C: "新的 C" }
+  };
+  await uByButtonText("对照原卷").emit("click");
+  await uSettle();
+  cropModeSelect.value = "whole";
+  await cropModeSelect.emit("change");
+  await selectCrop();
+  await uByButtonText("加入一段").emit("click");
+  pages.value = "1";
+  await pages.emit("change");
+  await selectCrop();
+  await uByButtonText("识读整题").emit("click");
+  await uSettle();
+  const whole = uByClass("whole-crop-candidate");
+  assert.equal(whole.hidden, false);
+  const diffs = whole.querySelectorAll(".whole-crop-change");
+  const checked = Object.fromEntries(diffs.map((row) => [row.querySelector("strong").textContent, row.querySelector("input").checked]));
+  assert.deepEqual(checked, { "题干": false, "选项 B": false, "选项 C": true, "选项 D": false, "选项 H": false });
+  assert.equal(reqs.filter((r) => r.opts.method === "POST" && r.url.endsWith("/question")).length, 0);
+  await uByButtonText("把勾选内容和新范围填入草稿").emit("click");
+  assert.equal(stem.value, "题一补上的一行题干");
+  assert.equal(optB.value, "$\\frac{1}{2}$");
+  assert.equal(findOptRow("C").querySelector("input").value, "新的 C");
+  assert.equal(findOptRow("D").querySelector("input").value, "4");
+  assert.equal(optHInput.value, "第八个选项");
+  assert.equal(reqs.filter((r) => r.opts.method === "POST" && r.url.endsWith("/question")).length, 0);
 
   // 测试「✨ AI 推荐答案」：空框直接填入并标为 AI 初稿
   const aiBtn = uByButtonText("✨ AI 推荐答案");
@@ -884,6 +947,12 @@ async function runUnifiedWorkbenchTests() {
   const savedQuestion = JSON.parse(questionWrites[0].opts.body);
   assert.equal(savedQuestion.stem, "题一补上的一行题干");
   assert.equal(savedQuestion.options.H, "第八个选项");
+  assert.equal(savedQuestion.options.B, "$\\frac{1}{2}$");
+  assert.equal(savedQuestion.options.C, "新的 C");
+  assert.deepEqual(savedQuestion.regions, [
+    { page_idx: 0, bbox: [100, 200, 550, 400] },
+    { page_idx: 1, bbox: [100, 200, 550, 400] }
+  ]);
   const lastSaved = savedEvents.at(-1);
   assert.equal(lastSaved[0].id, "pub-u1-v2");
   assert.equal(lastSaved[2].previousId, "pub-u1");
