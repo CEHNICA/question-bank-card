@@ -47,7 +47,7 @@ $ns.AddNamespace('one', $doc.DocumentElement.NamespaceURI)
 
 ## 构建追加片段
 
-只构造一个新的 Outline，保留所有现有对象 ID。片段使用实际页面的 namespace 和已确认的空白坐标：
+写入助手新增或改写的内容时，先按 [eli5](eli5/SKILL.md) 定稿。只构造一个新的 Outline，保留所有现有对象 ID。片段使用实际页面的 namespace 和已确认的空白坐标：
 
 ```xml
 <one:Outline xmlns:one="http://schemas.microsoft.com/office/onenote/2013/onenote">

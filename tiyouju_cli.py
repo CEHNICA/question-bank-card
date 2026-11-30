@@ -622,7 +622,10 @@ def cmd_skill(_client, _args) -> dict:
     if getattr(_args, "topic", None) == "onenote-review":
         root = setup.bundled_skill() / "references" / "onenote-review"
         try:
-            parts = [(root / name).read_text(encoding="utf-8") for name in ("SKILL.md", "windows-access.md", "mathml.md")]
+            parts = [
+                (root / name).read_text(encoding="utf-8")
+                for name in ("SKILL.md", "eli5/SKILL.md", "windows-access.md", "mathml.md")
+            ]
         except OSError as error:
             raise CliError("随软件附带的 OneNote 批改指南不完整，请更新软件。", EXIT_NEEDS_USER) from error
         return {"version": VERSION, "topic": "onenote-review", "guide": "\n\n---\n\n".join(parts)}
@@ -670,7 +673,7 @@ def cmd_skill(_client, _args) -> dict:
         "## 4. OneNote 深度协同（读笔记 + 跳转/建页，不删不覆盖）",
         "- `tiyouju onenote list [--paper P] [--q 关键词] [--json]`：列出已关联 OneNote 笔记的题目。",
         "- `tiyouju onenote read <ref...> [--no-images] [--max-pages N]`：严格只读提取题目关联 OneNote 页的文字块与裁边手写步骤图，用于 AI 总结与建议。",
-        "- `tiyouju skill --topic onenote-review`：读取随附的步骤批改技能、同页追加方法与 MathML 兼容/公式数量对账要求；原手写保留。",
+        "- `tiyouju skill --topic onenote-review`：读取随附的步骤批改、eli5 个性化讲解、同页追加与 MathML 公式核验指南。",
         "- `tiyouju onenote open <ref...>`：唤起桌面版 OneNote 并跳到本题笔记页（方便老师当场手写或核对）。",
         "- `tiyouju onenote create <ref...>`：为尚未关联的题目在 OneNote 新建专属答题页并双向绑定。",
         "",
@@ -3567,7 +3570,7 @@ def build_parser() -> argparse.ArgumentParser:
     finish.add_argument("--replace-skill", action="store_true", help="明确同意替换不同内容的技能，先保留恢复备份")
     finish.add_argument("--desktop", choices=["show", "hide"], help="使用者选择后显示或隐藏题有据自己的桌面图标")
     skill = sub.add_parser("skill", parents=[common], help="输出与当前安装版一致的 AI Agent 接管指南")
-    skill.add_argument("--topic", choices=["onenote-review"], help="输出 OneNote 步骤批改与同页追加建议的完整离线技能")
+    skill.add_argument("--topic", choices=["onenote-review"], help="输出 OneNote 批改、eli5 个性化讲解与同页追加的离线技能")
     agents = sub.add_parser("setup-agents", parents=[common], help="自动同步技能、MCP 到本机国际与国内 AI Agent 并配置 PATH")
     agents.add_argument("--home", help="指定用户主目录（默认当前用户目录）")
     agents.add_argument("--appdata", help="指定 Roaming AppData 目录（默认当前用户 APPDATA）")

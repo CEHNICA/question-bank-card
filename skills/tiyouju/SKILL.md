@@ -158,7 +158,7 @@ tiyouju publish latest
 2. **直读题库、标签树与防撞车选题**：结合 `tiyouju papers`（`list_papers`）、`tiyouju cards [--summary]`（`list_cards`）、`tiyouju tags`（`list_tags` 只读查看标签目录）、`tiyouju library --paper <p> --type <t> --sort ... --offset ... --exclude-used-days <d> --has-analysis --untagged`（MCP `search_library`）以及 `tiyouju usage`（`list_exam_usage` 查看近期用题记录），批量分析试卷命题特点并筛选不撞车的好题。
 3. **重题只读扫描与变式题组**：用 `tiyouju dedup scan`（MCP `scan_duplicates`）只读发现相似/重复题簇与变式建议（**绝不自动合并或删题**），并用 `tiyouju variants bind/unbind`（`bind_variants`/`unbind_variant`）管理可互换变式题组。
 4. **智慧组卷草稿与备份**：用 `tiyouju drafts list|show|create|update`（MCP `list_drafts`/`get_draft`/`save_draft`）把选好的题目列表（支持 `Q-xxxxxxxx`）和 A4/A3 双栏排版参数直接保存成组卷草稿（**绝不删除已有草稿**），供用户打开预览一键打印导出；用 `tiyouju backup`（`create_backup`）按需备份。
-5. **OneNote 深度协同**：运行 `tiyouju onenote list [--paper <p>] [--q 关键词]`（`list_onenote_notes`）查看关联笔记，再用 `tiyouju onenote read <ref>`（`read_onenote_note`）只读提取文字块与手写墨迹截图。用户要求在本题笔记批改时，按 [步骤批改技能](references/onenote-review/SKILL.md) 仅追加独立建议区，保留原手写及题目关联；不替换已有内容。需要当场书写时可用 `tiyouju onenote open <ref>`，尚未关联的题目可用 `tiyouju onenote create <ref>` 建立答题页。
+5. **OneNote 深度协同**：运行 `tiyouju onenote list [--paper <p>] [--q 关键词]`（`list_onenote_notes`）查看关联笔记，再用 `tiyouju onenote read <ref>`（`read_onenote_note`）只读提取文字块与手写墨迹截图。用户要求在本题笔记写评语、提示、讲解或解答时，按 [步骤批改技能](references/onenote-review/SKILL.md) 调用 `eli5` 拟稿，再追加独立区域，保留原手写及题目关联；不替换已有内容。需要当场书写时可用 `tiyouju onenote open <ref>`，尚未关联的题目可用 `tiyouju onenote create <ref>` 建立答题页。
 
 ## 不能运行命令时
 
