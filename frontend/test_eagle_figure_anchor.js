@@ -31,7 +31,7 @@ assert.match(html, /\.eagle-q-figure-anchor \{ float: right; clear: right;/);
 assert.match(html, /\.eagle-analysis-body \{ display: flow-root; \}/);
 
 // 4. 三处题面渲染、两处解析渲染都接到随文函数上
-assert.match(html, /renderEagleStemWithFiguresHtml\(String\(rawStem \|\| ''\), stemFigures, qNum\)/);
+assert.match(html, /renderEagleStemWithFiguresHtml\(String\(rawStem \|\| ''\), stemFigures, qNum,/);
 assert.match(html, /renderEagleAnalysisWithFiguresHtml\(q\.rawAnalysis, q\.rawFigures/);
 assert.match(html, /renderEagleAnalysisWithFiguresHtml\(savedSol\.analysis, q\.rawFigures/);
 
@@ -40,11 +40,10 @@ assert.match(html, /if \(src\.indexOf\(anchor, at \+ 1\) >= 0\) continue;/);
 assert.match(html, /if \(spans\.some\(span => end > span\[0\] && end < span\[1\]\)\) continue;/);
 
 // 6. 没有锚点的图仍排在末尾（只是改成网格排）
-assert.match(html, /return formatEagleStemBlocksHtml\(src\) \+ eagleFigureGridHtml\(figs, qNum\);/);
+assert.match(html, /return formatEagleStemBlocksHtml\(src\) \+ eagleFigureGridHtml\(figs, qNum, \{/);
 
 // 7. 多张题面图排成网格，别竖着摞成一列
-assert.match(html, /function eagleFigureGridHtml\(figures, qNum\)/);
-assert.match(html, /if \(list\.length === 1\) return eagleFigureHtml\(list\[0\], qNum, false\);/);
+assert.match(html, /function eagleFigureGridHtml\(figures, qNum, opts\)/);
 assert.match(html, /<div class="eagle-q-figure-grid">/);
 assert.match(
   html,

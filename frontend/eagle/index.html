@@ -680,6 +680,23 @@
     .eagle-q-figure-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 8px; margin: 12px 0; align-items: start; justify-items: center; }
     .eagle-q-figure-grid .eagle-q-figure { margin: 0; }
     .eagle-q-figure-grid .eagle-q-figure img { max-height: 250px; width: auto; }
+    /* 多图竖排：一列往下排，靠右 */
+    .eagle-q-figure-stack { display: flex; flex-direction: column; gap: 8px; align-items: flex-end; margin: 12px 0; }
+    .eagle-q-figure-stack .eagle-q-figure { margin: 0; }
+    /* ---- 单图环绕方式（像 Word 的环绕方式）---- */
+    /* 嵌入型：图跟在文字流里，同行 */
+    .eagle-q-figure-inline { display: inline-block; vertical-align: middle; margin: 0 0 4px 8px; max-width: 46%; }
+    .eagle-q-figure-inline img { max-width: 100%; max-height: 250px; width: auto; height: auto; border: 1px solid #e2e8f0; border-radius: 8px; background: #fff; padding: 4px; }
+    /* 上下型：图独占一行，文字在上下 */
+    .eagle-q-figure-block { display: block; margin: 10px auto; max-width: 92%; }
+    .eagle-q-figure-block img { max-width: 100%; max-height: 250px; width: auto; height: auto; border: 1px solid #e2e8f0; border-radius: 8px; background: #fff; padding: 4px; }
+    /* 衬于文字下方：图铺在文字当背景 */
+    .eagle-q-figure-behind { position: absolute; right: 10px; top: 10px; z-index: 0; opacity: .26; pointer-events: none; max-width: 44%; }
+    .eagle-q-figure-behind img { max-width: 100%; width: auto; height: auto; border: 1px solid #e2e8f0; border-radius: 8px; background: #fff; padding: 4px; }
+    /* 图能衬底，题干容器得先定位 */
+    .eagle-q-stem, .eagle-analysis-body { position: relative; }
+    /* 图上可右键改排布 */
+    .eagle-q-figure-layoutable { cursor: context-menu; }
     .qb-figure { margin: 0; border: 1px solid #e2e8f0; border-radius: 8px; padding: 6px; background: #ffffff; }
     .qb-figure img { display: block; max-width: min(100%, 300px); max-height: 210px; object-fit: contain; border-radius: 4px; }
     .qb-option .qb-figure { grid-column: 2; }
@@ -3497,6 +3514,20 @@
       </div>
       <div id="eagleFigureAlignRow" class="eagle-menu-scale-card" onclick="event.stopPropagation()">
         <div class="text-[12px] font-semibold text-slate-700 mb-1.5">题目配图</div>
+        <div class="text-[10px] text-slate-500 mb-1">单图环绕（右键某张图可单独改）</div>
+        <div class="eagle-menu-align-grid" role="radiogroup" aria-label="单图环绕方式">
+          <button type="button" data-figure-layout="auto" aria-pressed="true" onclick="setFigureLayoutDefault('auto')">自动</button>
+          <button type="button" data-figure-layout="inline" aria-pressed="false" onclick="setFigureLayoutDefault('inline')">嵌入</button>
+          <button type="button" data-figure-layout="float" aria-pressed="false" onclick="setFigureLayoutDefault('float')">环绕</button>
+          <button type="button" data-figure-layout="block" aria-pressed="false" onclick="setFigureLayoutDefault('block')">上下</button>
+          <button type="button" data-figure-layout="behind" aria-pressed="false" onclick="setFigureLayoutDefault('behind')">衬底</button>
+        </div>
+        <div class="text-[10px] text-slate-500 mb-1 mt-2">多图排列</div>
+        <div class="eagle-menu-align-grid" role="radiogroup" aria-label="多图排列方式">
+          <button type="button" data-figure-multi="grid" aria-pressed="true" onclick="setFigureMultiDefault('grid')">横排</button>
+          <button type="button" data-figure-multi="stack" aria-pressed="false" onclick="setFigureMultiDefault('stack')">竖排</button>
+        </div>
+        <div class="text-[10px] text-slate-500 mb-1 mt-2">整体位置</div>
         <div class="eagle-menu-align-grid" role="radiogroup" aria-label="题目配图位置">
           <button type="button" data-figure-align="left" aria-pressed="false" onclick="setQuestionFigureAlign('left')">靠左</button>
           <button type="button" data-figure-align="center" aria-pressed="false" onclick="setQuestionFigureAlign('center')">居中</button>
@@ -4854,6 +4885,134 @@
       return 'right';
     }
 
+    /* ---- 配图排布设置（Word 式：单图环绕 + 多图排列）----
+       存本机 localStorage：零后端改动，改完立刻生效，也不用重新入库。
+       单图 key = 资料|题号|页码|裁框 —— 换了裁框就是换了张图，设置自然重来。 */
+    const EAGLE_FIGURE_LAYOUT_KEY = 'eagle_figure_layout_v1';
+    const EAGLE_FIGURE_MULTI_KEY = 'eagle_figure_multi_v1';
+    const EAGLE_FIGURE_LAYOUT_DEFAULT_KEY = 'eagle_figure_layout_default_v1';
+    const EAGLE_FIGURE_MULTI_DEFAULT_KEY = 'eagle_figure_multi_default_v1';
+    const FIGURE_LAYOUTS = [
+      { key: 'auto', label: '自动', hint: '配了锚点就随文，没配就排末尾' },
+      { key: 'inline', label: '嵌入', hint: '图跟在文字流里，同行' },
+      { key: 'float', label: '环绕', hint: '图右浮，文字绕着走' },
+      { key: 'block', label: '上下', hint: '图独占一行，文字在上下' },
+      { key: 'behind', label: '衬底', hint: '图铺在文字当背景' },
+    ];
+    const FIGURE_MULTIS = [
+      { key: 'grid', label: '横排', hint: '两列并排' },
+      { key: 'stack', label: '竖排', hint: '一列往下' },
+    ];
+
+    function readJsonStore(key) {
+      try {
+        const raw = localStorage.getItem(key);
+        const obj = raw ? JSON.parse(raw) : null;
+        return obj && typeof obj === 'object' ? obj : {};
+      } catch (_) { return {}; }
+    }
+    function writeJsonStore(key, value) {
+      try { localStorage.setItem(key, JSON.stringify(value || {})); } catch (_) {}
+    }
+    function readFigureLayoutDefault() {
+      try {
+        const raw = localStorage.getItem(EAGLE_FIGURE_LAYOUT_DEFAULT_KEY);
+        if (FIGURE_LAYOUTS.some(item => item.key === raw)) return raw;
+      } catch (_) {}
+      return 'auto';
+    }
+    function readFigureMultiDefault() {
+      try {
+        const raw = localStorage.getItem(EAGLE_FIGURE_MULTI_DEFAULT_KEY);
+        if (FIGURE_MULTIS.some(item => item.key === raw)) return raw;
+      } catch (_) {}
+      return 'grid';
+    }
+    function setFigureLayoutDefault(layout) {
+      const next = FIGURE_LAYOUTS.some(item => item.key === layout) ? layout : 'auto';
+      try { localStorage.setItem(EAGLE_FIGURE_LAYOUT_DEFAULT_KEY, next); } catch (_) {}
+      document.querySelectorAll('#eagleFigureAlignRow [data-figure-layout]').forEach(btn => {
+        btn.setAttribute('aria-pressed', btn.getAttribute('data-figure-layout') === next ? 'true' : 'false');
+      });
+      refreshEagleFigureLayouts();
+    }
+    function setFigureMultiDefault(multi) {
+      const next = FIGURE_MULTIS.some(item => item.key === multi) ? multi : 'grid';
+      try { localStorage.setItem(EAGLE_FIGURE_MULTI_DEFAULT_KEY, next); } catch (_) {}
+      document.querySelectorAll('#eagleFigureAlignRow [data-figure-multi]').forEach(btn => {
+        btn.setAttribute('aria-pressed', btn.getAttribute('data-figure-multi') === next ? 'true' : 'false');
+      });
+      refreshEagleFigureLayouts();
+    }
+    function figureLayoutKey(fig, docId, number) {
+      const bbox = Array.isArray(fig && fig.bbox) ? fig.bbox.join(',') : '';
+      return `${docId || ''}|${number == null ? '' : number}|${fig && fig.page_idx != null ? fig.page_idx : ''}|${bbox}`;
+    }
+    function figureLayoutOf(fig, docId, number) {
+      const store = readJsonStore(EAGLE_FIGURE_LAYOUT_KEY);
+      const key = figureLayoutKey(fig, docId, number);
+      const own = store[key];
+      if (own && FIGURE_LAYOUTS.some(item => item.key === own)) return own;
+      return readFigureLayoutDefault();
+    }
+    function figureMultiOf(docId, number) {
+      const store = readJsonStore(EAGLE_FIGURE_MULTI_KEY);
+      const key = `${docId || ''}|${number == null ? '' : number}`;
+      const own = store[key];
+      if (own && FIGURE_MULTIS.some(item => item.key === own)) return own;
+      return readFigureMultiDefault();
+    }
+    function setFigureLayoutFor(key, layout) {
+      const store = readJsonStore(EAGLE_FIGURE_LAYOUT_KEY);
+      if (layout === 'auto' || !layout) delete store[key];
+      else store[key] = layout;
+      writeJsonStore(EAGLE_FIGURE_LAYOUT_KEY, store);
+      refreshEagleFigureLayouts();
+    }
+    function setFigureMultiFor(docId, number, multi) {
+      const store = readJsonStore(EAGLE_FIGURE_MULTI_KEY);
+      const key = `${docId || ''}|${number == null ? '' : number}`;
+      if (!multi || multi === 'grid') delete store[key];
+      else store[key] = multi;
+      writeJsonStore(EAGLE_FIGURE_MULTI_KEY, store);
+      refreshEagleFigureLayouts();
+    }
+    /* 排布改了要重画题卡；重画后把滚动位置放回去，别把用户甩回列表顶部 */
+    function refreshEagleFigureLayouts() {
+      try {
+        const scroller = document.getElementById('questionListContainer');
+        const top = scroller ? scroller.scrollTop : 0;
+        if (typeof renderQuestions === 'function') renderQuestions();
+        if (scroller) scroller.scrollTop = top;
+      } catch (_) {}
+    }
+    /* 单图右键：改这张图的环绕方式 */
+    function openFigureLayoutMenu(e, key, docId, number) {
+      if (e) { e.preventDefault(); e.stopPropagation(); }
+      const menuEl = document.getElementById('eagleContextMenu');
+      if (!menuEl) return;
+      const store = readJsonStore(EAGLE_FIGURE_LAYOUT_KEY);
+      const current = store[key] || readFigureLayoutDefault();
+      const items = FIGURE_LAYOUTS.map(item => `
+        <div data-ctx-item="1" onclick="setFigureLayoutFor('${key}', '${item.key}'); hideEagleContextMenu();"
+             class="flex items-center gap-2 px-2.5 py-1.5 rounded text-slate-700 hover:bg-emerald-50 hover:text-emerald-800 cursor-pointer transition-colors"
+             title="${escapeHtml(item.hint)}">
+          <span class="text-sm shrink-0">${item.key === current ? '●' : '○'}</span><span class="truncate">${item.label}</span>
+        </div>`).join('');
+      const multiItems = FIGURE_MULTIS.map(item => `
+        <div data-ctx-item="1" onclick="setFigureMultiFor('${docId || ''}', '${number == null ? '' : number}', '${item.key}'); hideEagleContextMenu();"
+             class="flex items-center gap-2 px-2.5 py-1.5 rounded text-slate-700 hover:bg-emerald-50 hover:text-emerald-800 cursor-pointer transition-colors"
+             title="${escapeHtml(item.hint)}">
+          <span class="text-sm shrink-0">${item.key === 'grid' ? '▦' : '▤'}</span><span class="truncate">多图${item.label}</span>
+        </div>`).join('');
+      menuEl.innerHTML = `
+        <div class="px-3 py-1.5 text-[11px] font-bold text-slate-700 border-b border-slate-100 bg-slate-50/80 rounded-t-lg">图片排布</div>
+        <div class="p-1 space-y-0.5">${items}</div>
+        <div class="px-3 pt-2 pb-1 text-[10px] font-bold text-slate-400 border-t border-slate-100">多张图怎么排</div>
+        <div class="p-1 space-y-0.5">${multiItems}</div>`;
+      positionEagleContextMenu(menuEl, e, 240, 320);
+    }
+
     function setQuestionFigureAlign(align) {
       const next = (align === 'left' || align === 'center') ? align : 'right';
       if (document?.documentElement?.dataset) document.documentElement.dataset.qFigureAlign = next;
@@ -4866,6 +5025,18 @@
     }
 
     setQuestionFigureAlign(readQuestionFigureAlign());
+    /* 面板按钮的按下状态跟着存的值走；这里只同步状态，不重画（首屏还没渲染） */
+    (function syncFigureLayoutButtons() {
+      if (typeof document === 'undefined' || typeof document.querySelectorAll !== 'function') return;
+      const layout = readFigureLayoutDefault();
+      document.querySelectorAll('#eagleFigureAlignRow [data-figure-layout]').forEach(btn => {
+        btn.setAttribute('aria-pressed', btn.getAttribute('data-figure-layout') === layout ? 'true' : 'false');
+      });
+      const multi = readFigureMultiDefault();
+      document.querySelectorAll('#eagleFigureAlignRow [data-figure-multi]').forEach(btn => {
+        btn.setAttribute('aria-pressed', btn.getAttribute('data-figure-multi') === multi ? 'true' : 'false');
+      });
+    })();
     bindEagleUiScaleWheel();
 
     function readRecentQuestions() {
@@ -5560,22 +5731,60 @@
        跟书上「文在左、图在右」的版式一样，图不再全堆在题干末尾占满屏幕。
        figure.anchor_host='analysis' 的图属于解析正文，插在解析里。
        没有 anchor、或者锚点落进公式中间的图，退回排在末尾（老行为）。 */
-    function eagleFigureHtml(f, qNum, anchored) {
+    /* opts: { layout: 'anchor'|'inline'|'float'|'block'|'behind'|'auto', anchored: bool, figKey: str } */
+    function eagleFigureHtml(f, qNum, opts) {
+      const options = (opts && typeof opts === 'object') ? opts : { anchored: !!opts };
       const imgUrl = (f.url && f.url.startsWith('/') && API_BASE) ? (API_BASE + f.url) : (f.url || f.file || '');
       if (!imgUrl) return '';
-      if (anchored) {
-        return `<div class="my-3 eagle-q-figure eagle-q-figure-anchor"><img src="${escapeHtml(imgUrl)}" alt="第 ${qNum} 题配图" /></div>`;
+      const key = options.figKey || '';
+      const ctxAttr = key ? ` oncontextmenu="openFigureLayoutMenu(event, '${key}', '${options.docId || ''}', '${options.number == null ? '' : options.number}')"` : '';
+      const alt = `第 ${qNum} 题配图`;
+      if (options.layout === 'inline') {
+        return `<span class="eagle-q-figure eagle-q-figure-inline eagle-q-figure-layoutable"${ctxAttr}><img src="${escapeHtml(imgUrl)}" alt="${alt}" /></span>`;
       }
-      return `<div class="my-3 eagle-q-figure"><img src="${escapeHtml(imgUrl)}" alt="第 ${qNum} 题配图" class="max-h-56 max-w-full inline-block rounded-lg border border-slate-200 bg-white p-1.5 shadow-2xs" /></div>`;
+      if (options.layout === 'float') {
+        return `<div class="my-3 eagle-q-figure eagle-q-figure-anchor eagle-q-figure-layoutable"${ctxAttr}><img src="${escapeHtml(imgUrl)}" alt="${alt}" /></div>`;
+      }
+      if (options.layout === 'block') {
+        return `<div class="eagle-q-figure eagle-q-figure-block eagle-q-figure-layoutable"${ctxAttr}><img src="${escapeHtml(imgUrl)}" alt="${alt}" /></div>`;
+      }
+      if (options.layout === 'behind') {
+        return `<div class="eagle-q-figure eagle-q-figure-behind eagle-q-figure-layoutable"${ctxAttr}><img src="${escapeHtml(imgUrl)}" alt="${alt}" /></div>`;
+      }
+      if (options.anchored) {
+        return `<div class="my-3 eagle-q-figure eagle-q-figure-anchor eagle-q-figure-layoutable"${ctxAttr}><img src="${escapeHtml(imgUrl)}" alt="${alt}" /></div>`;
+      }
+      return `<div class="my-3 eagle-q-figure eagle-q-figure-layoutable"${ctxAttr}><img src="${escapeHtml(imgUrl)}" alt="${alt}" class="max-h-56 max-w-full inline-block rounded-lg border border-slate-200 bg-white p-1.5 shadow-2xs" /></div>`;
     }
 
     /* 多张题面图排成网格：书上这些图本来就是横排一行，竖着摞起来会占掉大半屏，
        左边还空一大块。一张图就没必要套网格。 */
-    function eagleFigureGridHtml(figures, qNum) {
+    function eagleFigureGridHtml(figures, qNum, opts) {
       const list = Array.isArray(figures) ? figures : [];
       if (!list.length) return '';
-      if (list.length === 1) return eagleFigureHtml(list[0], qNum, false);
-      return `<div class="eagle-q-figure-grid">${list.map(f => eagleFigureHtml(f, qNum, false)).join('')}</div>`;
+      const options = (opts && typeof opts === 'object') ? opts : {};
+      const multi = options.multi || 'grid';
+      const make = (f) => eagleFigureHtml(f, qNum, {
+        layout: options.layoutFor ? options.layoutFor(f) : 'auto',
+        anchored: false,
+        figKey: options.figKeyOf ? options.figKeyOf(f) : '',
+        docId: options.docId,
+        number: options.number,
+      });
+      // 环绕模式的图不能待在网格里（grid item 会把 float 压成 none），
+      // 单独拿出来右浮在正文旁边。
+      const floated = list.filter(f => (options.layoutFor ? options.layoutFor(f) : 'auto') === 'float');
+      const rest = list.filter(f => floated.indexOf(f) < 0);
+      const floatedHtml = floated.map(f => eagleFigureHtml(f, qNum, {
+        layout: 'float', anchored: true, figKey: options.figKeyOf ? options.figKeyOf(f) : '',
+        docId: options.docId, number: options.number,
+      })).join('');
+      if (!rest.length) return floatedHtml;
+      if (rest.length === 1) return make(rest[0]) + floatedHtml;
+      if (multi === 'stack') {
+        return `<div class="eagle-q-figure-stack">${rest.map(make).join('')}</div>` + floatedHtml;
+      }
+      return `<div class="eagle-q-figure-grid">${rest.map(make).join('')}</div>` + floatedHtml;
     }
 
     /* 正文里的数学段区间。切分点落进公式中间会把公式劈成两半，这种锚点要作废。 */
@@ -5618,45 +5827,66 @@
     }
 
     /* 题干 HTML：带 anchor 的图插到引用它的句子后面，没有 anchor 的排末尾。 */
-    function renderEagleStemWithFiguresHtml(rawStem, stemFigures, qNum) {
+    function renderEagleStemWithFiguresHtml(rawStem, stemFigures, qNum, opts) {
       const src = String(rawStem || '');
+      const options = (opts && typeof opts === 'object') ? opts : {};
       // 解析专用图（anchor_host='analysis'）跟着解析走，题干里不出现
       const figs = (Array.isArray(stemFigures) ? stemFigures : []).filter(f => f && (f.anchor_host || 'stem') !== 'analysis');
       if (!figs.length) return formatEagleStemBlocksHtml(src);
+      const docId = options.docId || '';
+      const number = options.number == null ? qNum : options.number;
+      const multi = options.multi || 'grid';
+      const keyOf = (f) => figureLayoutKey(f, docId, number);
+      const layoutOf = (f) => {
+        const own = figureLayoutOf(f, docId, number);
+        return own === 'auto' ? 'auto' : own;
+      };
       const kept = eagleFigureAnchors(src, figs);
       if (!kept.length) {
-        return formatEagleStemBlocksHtml(src) + eagleFigureGridHtml(figs, qNum);
+        return formatEagleStemBlocksHtml(src) + eagleFigureGridHtml(figs, qNum, { multi, docId, number, figKeyOf: keyOf, layoutFor: layoutOf });
       }
       const used = new Set(kept.map(hit => hit.f));
       const parts = [];
       let cursor = 0;
       for (const hit of kept) {
         parts.push(formatEagleStemBlocksHtml(src.slice(cursor, hit.end)));
-        parts.push(eagleFigureHtml(hit.f, qNum, true));
+        const layout = layoutOf(hit.f);
+        const anchored = layout === 'auto' || layout === 'float';
+        parts.push(eagleFigureHtml(hit.f, qNum, { layout: layout === 'auto' ? 'anchor' : layout, anchored, figKey: keyOf(hit.f), docId, number }));
         cursor = hit.end;
       }
       parts.push(formatEagleStemBlocksHtml(src.slice(cursor)));
-      parts.push(eagleFigureGridHtml(figs.filter(f => !used.has(f)), qNum));
+      parts.push(eagleFigureGridHtml(figs.filter(f => !used.has(f)), qNum, { multi, docId, number, figKeyOf: keyOf, layoutFor: layoutOf }));
       return parts.join('');
     }
 
     /* 解析正文 HTML：解析自己引用的图（anchor_host='analysis'）插到对应句子后面。 */
-    function renderEagleAnalysisWithFiguresHtml(rawAnalysis, figures, qNum) {
+    function renderEagleAnalysisWithFiguresHtml(rawAnalysis, figures, qNum, opts) {
       const src = String(rawAnalysis || '');
       if (!src.trim()) return '';
+      const options = (opts && typeof opts === 'object') ? opts : {};
       const figs = (Array.isArray(figures) ? figures : []).filter(f => f && (f.anchor_host || 'stem') === 'analysis');
+      const docId = options.docId || '';
+      const number = options.number == null ? qNum : options.number;
+      const multi = options.multi || 'grid';
+      const keyOf = (f) => figureLayoutKey(f, docId, number);
+      const layoutOf = (f) => figureLayoutOf(f, docId, number);
       const kept = eagleFigureAnchors(src, figs);
-      if (!kept.length) return escapeHtml(src.trim());
+      if (!kept.length) {
+        return escapeHtml(src.trim()) + eagleFigureGridHtml(figs, qNum, { multi, docId, number, figKeyOf: keyOf, layoutFor: layoutOf });
+      }
       const used = new Set(kept.map(hit => hit.f));
       const parts = [];
       let cursor = 0;
       for (const hit of kept) {
         parts.push(escapeHtml(src.slice(cursor, hit.end)));
-        parts.push(eagleFigureHtml(hit.f, qNum, true));
+        const layout = layoutOf(hit.f);
+        const anchored = layout === 'auto' || layout === 'float';
+        parts.push(eagleFigureHtml(hit.f, qNum, { layout: layout === 'auto' ? 'anchor' : layout, anchored, figKey: keyOf(hit.f), docId, number }));
         cursor = hit.end;
       }
       parts.push(escapeHtml(src.slice(cursor)));
-      parts.push(eagleFigureGridHtml(figs.filter(f => !used.has(f)), qNum));
+      parts.push(eagleFigureGridHtml(figs.filter(f => !used.has(f)), qNum, { multi, docId, number, figKeyOf: keyOf, layoutFor: layoutOf }));
       return parts.join('');
     }
 
@@ -6820,7 +7050,9 @@
           `;
         }).join('');
       } else if (stemFigures.length > 0) {
-        formattedStem = renderEagleStemWithFiguresHtml(String(rawStem || ''), stemFigures, qNum);
+        formattedStem = renderEagleStemWithFiguresHtml(String(rawStem || ''), stemFigures, qNum, {
+          docId: '', number: qNum, multi: figureMultiOf('', qNum),
+        });
       }
 
       const optionsHtml = renderAdaptiveOptionsHtml(rawOptions, optionFiguresMap, qNum);
@@ -6961,7 +7193,9 @@
       });
       let formattedStem = formatEagleStemBlocksHtml(rawStem);
       if (stemFigures.length > 0) {
-        formattedStem = renderEagleStemWithFiguresHtml(String(rawStem || ''), stemFigures, qNum);
+        formattedStem = renderEagleStemWithFiguresHtml(String(rawStem || ''), stemFigures, qNum, {
+          docId: item.document_id || '', number: qNum, multi: figureMultiOf(item.document_id || '', qNum),
+        });
       }
       // 原图题的正文：把原卷裁片逐段贴出来。裁片本身就是题目，缺了它卡片就是空的。
       if (rawQuestionImages.length > 0) {
@@ -12557,7 +12791,7 @@
               </button>
             </div>
             ${savedSol.answer ? `<div class="font-semibold text-emerald-900 text-xs">【答案】${escapeHtml(savedSol.answer)}</div>` : ''}
-            ${savedSol.analysis ? `<div class="eagle-analysis-body text-slate-800 leading-relaxed font-serif text-xs">${renderEagleAnalysisWithFiguresHtml(savedSol.analysis, q.rawFigures, q.number || q.questionNumber || 1)}</div>` : ''}
+            ${savedSol.analysis ? `<div class="eagle-analysis-body text-slate-800 leading-relaxed font-serif text-xs">${renderEagleAnalysisWithFiguresHtml(savedSol.analysis, q.rawFigures, q.number || q.questionNumber || 1, { docId: q.documentId || '', number: q.number || q.questionNumber || 1, multi: figureMultiOf(q.documentId || '', q.number || q.questionNumber || 1) })}</div>` : ''}
             ${typeof SharedOneNote !== 'undefined' ? SharedOneNote.figuresHtml(savedSol, API_BASE) : ''}
           </div>
         `;
@@ -12578,7 +12812,7 @@
               </div>
             </div>
             ${q.rawAnswer ? `<div class="font-semibold text-emerald-800 text-xs">【答案】${escapeHtml(q.rawAnswer)}</div>` : ''}
-            <div class="eagle-analysis-body text-slate-700 leading-relaxed font-serif text-xs">${renderEagleAnalysisWithFiguresHtml(q.rawAnalysis, q.rawFigures, q.number || q.questionNumber || 1)}</div>
+            <div class="eagle-analysis-body text-slate-700 leading-relaxed font-serif text-xs">${renderEagleAnalysisWithFiguresHtml(q.rawAnalysis, q.rawFigures, q.number || q.questionNumber || 1, { docId: q.documentId || '', number: q.number || q.questionNumber || 1, multi: figureMultiOf(q.documentId || '', q.number || q.questionNumber || 1) })}</div>
           </div>
         `;
       }
@@ -16438,7 +16672,10 @@
           return `<div class="my-2 eagle-q-figure"><img src="${escapeHtml(imgUrl)}" alt="原图题第 ${idx + 1} 段${escapeHtml(pageHint)}" loading="lazy" class="max-w-full inline-block rounded-lg border border-slate-200 bg-white p-1.5 shadow-2xs" /></div>`;
         }).join('');
       } else if (stemFigures.length > 0) {
-        formattedStem = renderEagleStemWithFiguresHtml(String(rawStem || ''), stemFigures, qNum);
+        formattedStem = renderEagleStemWithFiguresHtml(String(rawStem || ''), stemFigures, qNum, {
+          docId: q.documentId || '', number: q.number == null ? qNum : q.number,
+          multi: figureMultiOf(q.documentId || '', q.number == null ? qNum : q.number),
+        });
       }
       const optHtml = renderAdaptiveOptionsHtml(rawOptions || {}, optionFiguresMap, qNum);
       if (optHtml) formattedStem += optHtml;
