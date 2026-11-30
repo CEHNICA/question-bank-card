@@ -43,7 +43,7 @@ describe("录题界面设置弹窗统一与交互细节契约", () => {
   });
 
   it("api-settings.js 与 assistant-connect.js 简洁表达交给 AI 助手与两种配合方式", () => {
-    assert.match(apiSettingsJs, /createEl\("span",\s*"",\s*"交给 AI 助手"\)/);
+    assert.match(apiSettingsJs, /value: "assistant", label: "交给 AI 助手"/);
     assert.doesNotMatch(apiSettingsJs, /暂不配置/);
     assert.match(assistantConnectJs, /两种配合方式[\s\S]*?MinerU/);
   });

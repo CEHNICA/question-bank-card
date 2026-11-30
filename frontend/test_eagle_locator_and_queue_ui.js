@@ -57,5 +57,5 @@ test("统一 API 设置页移除网页端助手模式单选框、支持后台慢
   assert.match(apiJs, /无标签题目后台自动慢跑/);
   assert.match(apiJs, /auto_tag_background/);
   assert.match(apiJs, /findRecommendedAnswerService/);
-  assert.match(apiJs, /api-quick-reuse-banner/);
+  assert.match(apiJs, /api-quick-reuse/);
 });

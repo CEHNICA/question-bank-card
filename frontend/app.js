@@ -5918,7 +5918,7 @@ if (typeof window !== "undefined" && typeof document !== "undefined") {
 
   // 1.26.16：每个区开头一句引导 —— 这一区管什么、要不要管。
   const SETTINGS_AREA_LEADS = {
-    settingsGeneral: "填好这一区，识读和生成答案就能用。密钥只加密保存在这台电脑上。",
+    settingsGeneral: "配置看图读题、云端切题和生成答案所用的服务。",
     settingsDisplay: "只改这台电脑上的显示和导出，不改题库里的题。",
     settingsTransfer: "换电脑、备份，或者把两台电脑的题库并到一起，都在这里。备份不联网，也不上传。",
     settingsReview: "先挑一种切题方式，别的随时能换。",
@@ -5927,6 +5927,7 @@ if (typeof window !== "undefined" && typeof document !== "undefined") {
 
   function showSettingsTab(id, { updateHash = true } = {}) {
     if (!Object.hasOwn(SETTINGS_HASHES, id)) id = "settingsGeneral";
+    if (id !== "settingsGeneral") window.APISettings?.hideSecrets?.();
     document.querySelectorAll("[data-settings-tab]").forEach((tab) => {
       const active = tab.dataset.settingsTab === id;
       tab.setAttribute("aria-selected", String(active));
@@ -6078,6 +6079,7 @@ if (typeof window !== "undefined" && typeof document !== "undefined") {
     if (!settingsOverlayOpen) return true;
     const allowed = await prepareSettingsLeave();
     if (!allowed) return false;
+    window.APISettings?.hideSecrets?.();
     const home = $("settingsHome");
     if (home) {
       home.hidden = true;
