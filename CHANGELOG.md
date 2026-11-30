@@ -3,6 +3,17 @@
 这里记录源码改动；可下载安装包的版本以 [Releases](https://github.com/CEHNICA/question-bank-card/releases) 为准。
 
 
+## 2.3.24
+
+**配图回到它被引用的地方；题面里的多张图横排；配图怎么摆可以自己掌控**
+
+- 说明见 [2.3.24 更新说明](docs/release-notes-v2.3.24.md)。本版仍为未签名修复版。
+
+- **配图随文（`frontend/eagle/index.html`、`backend/core/library.py`）**：题面里写着「如图①」「如图②」的图不再一股脑排在题干末尾，而是回到引用它的那句话旁边，还原书上「文在左、图在右」的版式。印在解析旁边的图跟着解析走，学生展开解析才看见；配图上印刷的「图①/图②」编号也补齐了，不用靠数第几张去猜。
+- **多图横排（`frontend/eagle/index.html`）**：同一道题有多张图时排成两列，不再竖着摞成一列占掉大半屏、左边空一大块。
+- **Word 式配图排布面板（`frontend/eagle/index.html`）**：Eagle 主菜单「题目配图」里可设「单图环绕」（自动/嵌入/环绕/上下/衬底）和「多图排列」（横排/竖排）；在题卡上右键某一张图，还能单独改那张图的摆法。设置存在本机，改完立刻生效。
+- **题库编辑器统一对照原卷与重识草稿（`frontend/library-unified-editor.js`、`frontend/eagle/index.html`、`backend/core/library_recrop.py`、`backend/core/library_question_editor.py`）**：保存后把改动过的字段在题卡上标出来，并可打开保存前后的对照预览；重框裁剪与重识的结果也统一到同一处对照。
+
 ## 2.3.23
 
 - 修复目录单击与双击互相抵消、教材章节漏绑双击，以及 Enter 改名确认后又进入编辑的问题。
