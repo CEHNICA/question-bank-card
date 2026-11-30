@@ -1,20 +1,8 @@
 # tiyouju 命令手册
 
-## 1.21.1 当前规则
-
-本页旧版本描述由 [技能入口的当前规则](../SKILL.md) 覆盖。保存或返回审核不会提交识读；新题入库不会自动贴标。人工标签即时保存；AI/助手提交标签只生成待核对候选，任务完成不等于采纳。旧名称 CLI/MCP 仍只提交知识点候选；不要假设它支持结构化新标签或方法参数，先核实实际安装版能力。
+本手册只讲**怎么调**。权限边界、协作流程、什么不能做，见 [技能入口](../SKILL.md) 的「红线」「场景 → 用哪个命令」两节。
 
 OneNote 步骤批改与同页追加建议见 [专项技能](onenote-review/SKILL.md)，或运行 `tiyouju skill --topic onenote-review` 获取完整离线说明；该命令只读指南，不读取或写入笔记。
-
-任意层级有效标签可贴题，分组与父子关系分开；新标签候选指定同类型父级，空目录或人工明确顶级除外。方法建议依据已保存且当前采用的解析。开发、发布和验收不读取实际密钥、用户题库或样卷。
-
-## 1.11.13：通过入库与补答案任务
-
-题卡人工或明确授权的 AI 审核“通过”后自动保存当前版本到题库，不需另点入库；示例卷不进正式题库。publish 旧命令仍兼容，重复执行不新增版本。题库的“修改题目”可直接改题干、选项、题型和已有配图归属/删除，保存保留历史版与原卷，旧组卷不会被静默换版。
-
-用户从答案解析窗口明确勾题补答案时，这是仅本次 solution_scope:true 任务，**无需打开全局 AI 标签/答案或自动生成开关**。使用交接文本中的同一个 job_id：enrich prepare <publication_id> --kinds answer --job-id <job_id> --agent <真实助手名> --json，实际查看返回的 local_images，逐小问解答，立即 enrich submit <job_id> --fingerprint <返回值> --result-file <UTF-8结果JSON绝对路径> --agent <真实助手名> --json。结果JSON是 answer 与 analysis 两字段，不做OCR、切题或审批。不要只领取后宣称已写回。若客户端无本机命令/MCP能力，说明限制并交付逐题解答；不要让用户反复等。
-
-只有普通附加标签/答案任务才遵循后文先启用对应功能的规则。solution_scope 结果写任务初稿，显示在答案编辑器；用户保存后才用于出卷。取消后的任务不能重新提交或新建任务顶替，已失效题面必须重新核对。现有、指纹有效的 AI 附加答案会自动预填编辑器缺失的原卷字段；已保存人工解析优先，原卷答案保留，初稿须保存后使用。
 
 
 `tiyouju.exe` 和题有据装在同一个文件夹，默认是 `%LOCALAPPDATA%\Programs\QuestionBankCard\`。它连接本机正在运行的题有据，端口从 `%LOCALAPPDATA%\QuestionBankCard\runtime\instance.json` 读，读不到就用 8768。环境变量 `TIYOUJU_URL` 可以指定别的地址。
@@ -33,7 +21,7 @@ OneNote 步骤批改与同页追加建议见 [专项技能](onenote-review/SKILL
 | --- | --- |
 | `status` | 题有据是否在运行、版本、密钥是否填好、上传条件是否满足、有多少试卷。缺密钥时列出缺哪个、去哪里申请；不检测云服务当前是否可用 |
 | `config [--reader R] [--checker C] [--minimax-plan P]` | 看或改读题方式（不碰密钥，改之前取得使用者选择）。R：`assistant`（AI 助手读题，处理新原卷仍需 MinerU）、`modelscope`、`minimax`、`siliconflow`。C：`auto` 或同上的服务名。P：`auto`、`plus`、`max`、`ultra`、`payg`。不加参数只显示现状；第三方额度和费用以当前账户规则为准 |
-| `assistant-setup [--skill-dir 绝对skills父目录] [--replace-skill] [--desktop show\|hide]` | **1.10.14 起支持，先检查安装版 `--help`**。默认只读核实安装并列出技能/图标选择；用户明确选择后才安装配套技能或显示/隐藏本软件桌面图标。技能覆盖须获明确同意，`--replace-skill` 保留备份 |
+| `assistant-setup [--skill-dir 绝对skills父目录] [--replace-skill] [--desktop show\|hide]` | **先检查安装版 `--help` 里有没有这条命令**。默认只读核实安装并列出技能/图标选择；用户明确选择后才安装配套技能或显示/隐藏本软件桌面图标。技能覆盖须获明确同意，`--replace-skill` 保留备份 |
 | `setup-agents [--home 目录] [--appdata 目录] [--no-path] [--no-mcp] [--replace]` | 一键同步技能到主流国际与国内 AI Agent（含 `.workbuddy`、`.minimax`、`MiniMax Agent`、`.trae-cn`、`.qwen`、`.qoder`、`.lingma`、`.codebuddy`、`.kimi`、`.openclaw` 等），生成 `tiyouju-skill.zip`，自动注册 `tiyouju` stdio MCP 并写入用户 `PATH` |
 | `mcp-config [--command-name]` | 离线输出标准 `mcpServers` JSON 配置、Codex 一行接入命令及豆包/WorkBuddy/MiniMax 导入说明，并检测本机客户端 MCP 配置状态 |
 | `skill-pack [--out 路径或目录]` | 离线导出可直接拖入 **豆包电脑版 / WorkBuddy / MiniMax Agent** 的标准 `tiyouju-skill.zip` 技能压缩包 |
@@ -82,7 +70,7 @@ OneNote 步骤批改与同页追加建议见 [专项技能](onenote-review/SKILL
 
 ## 组卷导出（软件界面）
 
-本地 1.11.4 提供 A4 分页预览、直接 PDF 与 Word 导出，**本轮没有新增 CLI/MCP 导出命令**。先核对安装版能力；助手支持界面操作时，可进入正式题库的“组卷预览”，选择题目卷、答案与解析卷或合卷，再导出 PDF 或 Word。“分别导出题目卷与答案卷”下载含两份 DOCX 的 ZIP。直接 PDF 使用本机已有 Edge 或 Chrome，不经过打印窗口；缺少可用浏览器时说明原因，不自行安装或改系统配置。
+本地提供 A4 分页预览、直接 PDF 与 Word 导出，**没有对应的 CLI/MCP 导出命令**。先核对安装版能力；助手支持界面操作时，可进入正式题库的“组卷预览”，选择题目卷、答案与解析卷或合卷，再导出 PDF 或 Word。“分别导出题目卷与答案卷”下载含两份 DOCX 的 ZIP。直接 PDF 使用本机已有 Edge 或 Chrome，不经过打印窗口；缺少可用浏览器时说明原因，不自行安装或改系统配置。
 
 默认省纸排版，也可尽量保持单题完整；选项可全卷设置自动、一行四项或两列，再按题覆盖，单题可另起页。这些选择与字号、解答留白、姓名班级栏、输出内容一起随草稿保存和读取。实际文件生成并可读取后才报告导出完成；缺题、旧版本、缺图片或不支持的公式须说明并处理，不能漏内容后报成功。PDF 与 Word 的公式能力分别检查，不把格式失败说成所有导出都不支持。不因导出开启 AI 功能、生成缺失答案或调用云端错误解释；明确选用的 AI 参考答案保留“未核对”标记。教学只认识入口，不替用户保存真实草稿或下载文件。
 
@@ -147,7 +135,19 @@ OneNote 步骤批改与同页追加建议见 [专项技能](onenote-review/SKILL
 
 先检查安装版 `tiyouju enrich --help`；旧发布包可能没有这些命令。本节是用户明确调用 CLI/MCP 的助手流程，由当前豆包工作版或当前助手自己完成，不需要豆包 API。用户明确要求为指定题目生成后，才启用所需开关；不趁安装或升级批量处理全部历史题。
 
-功能开关与独立答题 API 集中在“设置 → API 配置 → 标签与答案”，位于共用配置窗口中；旧 `/settings#ai`、`#api` 链接仍打开该分区。设置外层为“API 配置、显示与导出、数据备份与迁移、帮助、关于”五区，读题密钥和模型在同一窗口的“切题与读题”中。网页使用独立 API，CLI/MCP 协议保留。标签必须主动请求单题或明确批量范围，当前 `on_intake.tags` 始终为 false，不执行 `enrich auto --tags on`；旧版自动贴标签示例已被当前规则覆盖。答案自动排队仍是兼容能力，仅在用户明确授权后设置。助手任务由当前助手继续领取，不代表豆包后台常驻。
+**用户从答案解析窗口明确勾题补答案**时，走的是仅本次 `solution_scope:true` 任务，**无需打开全局 AI 标签/答案或自动生成开关**。用交接文本里的同一个 `job_id`：
+
+```powershell
+tiyouju enrich prepare <publication_id> --kinds answer --job-id <job_id> --agent <真实助手名> --json
+# 实际查看返回的 local_images，逐小问解答
+tiyouju enrich submit <job_id> --fingerprint <返回值> --result-file answer.json --agent <真实助手名> --json
+```
+
+结果 JSON 是 `answer` 与 `analysis` 两字段，不做 OCR、切题或审批。不要只领取后宣称已写回。若客户端无本机命令/MCP 能力，说明限制并交付逐题解答；不要让用户反复等。
+
+`solution_scope` 结果写任务初稿，显示在答案编辑器；用户保存后才用于出卷。取消后的任务不能重新提交或新建任务顶替，已失效题面必须重新核对。现有、指纹有效的 AI 附加答案会自动预填编辑器缺失的原卷字段；已保存人工解析优先，原卷答案保留，初稿须保存后使用。只有普通附加标签/答案任务才遵循上文先启用对应功能的规则。
+
+功能开关与独立答题 API 集中在“设置 → API 配置 → 标签与答案”，位于共用配置窗口中；旧 `/settings#ai`、`#api` 链接仍打开该分区。设置外层为“API 配置、显示与导出、数据备份与迁移、帮助、关于”五区，读题密钥和模型在同一窗口的“切题与读题”中。网页使用独立 API，CLI/MCP 协议保留。标签必须主动请求单题或明确批量范围，当前 `on_intake.tags` 始终为 false，不执行 `enrich auto --tags on`；旧版自动贴标签示例已作废。答案自动排队仍是兼容能力，仅在用户明确授权后设置。助手任务由当前助手继续领取，不代表豆包后台常驻。
 
 ```powershell
 tiyouju features --json
@@ -172,7 +172,7 @@ tiyouju enrich submit <答案任务UUID> --fingerprint <该任务指纹> --resul
 
 ## 助手和老师一起干活（领活、提案、工作台）
 
-1.26.34 起，助手可以领活、交改法，用户在题库页「助手工作台」里点头。先检查安装版 `tiyouju --help` 里有没有这些命令。
+助手可以领活、交改法，用户在题库页「助手工作台」里点头。先检查安装版 `tiyouju --help` 里有没有这些命令。
 
 **什么能直接改，什么不能。** 还没入库的题照旧走 `fix` 流程——那本来就是导入流程，用户会逐题核对原卷。**已经入库**的题不能直接改字：直接改会把用户打过的勾弄没，而且看不出是谁改的。已经入库的题要用 `propose` 交提案。
 
@@ -198,7 +198,7 @@ tiyouju whereami --json
 
 不给助手开这些权限：删除题卡、撤回入库、改标签目录、无人值守自动通过并入库。助手交上来的东西一律先落到「待核对」，由人点头。
 
-## 整理题库文件夹
+## 整理题库文件夹 · 完整命令与示例
 
 文件夹整理（自建文件夹树、题目归档、排序、教材 `section` 章节小节、试卷/教材名称与类型、标签管理里的个人分组）通过 `/api/library/folders`、`/api/library/tag-groups` 与 `PATCH /api/papers/<id>` **直接生效并支持撤销**，不会篡改正式题面或审核状态，且会与题库工作台网页自动双向同步。
 

@@ -1,0 +1,597 @@
+"""录入与逐题核对：导入试卷、读题卡、改字、配图、打勾、入库。"""
+
+from __future__ import annotations
+
+import sys
+import tempfile
+import time
+from pathlib import Path
+
+from .core import (
+    DECIDED_TYPES,
+    EXIT_NEEDS_USER,
+    FIGURE_BLOCKS,
+    OPTION_KEYS,
+    SLOTS,
+    STATES,
+    TYPES,
+    Client,
+    CliError,
+    approval,
+    candidates,
+    card_summary,
+    find_card,
+    find_paper,
+    first_line,
+    matches_filter,
+    paper_detail,
+    papers,
+    short,
+)
+
+
+def paper_summary(item: dict) -> dict:
+    counts = item.get("counts") or {}
+    return {
+        "id": item["id"],
+        "name": item.get("name"),
+        "status": item.get("status"),
+        "status_label": item.get("status_label"),
+        "material_type": item.get("material_type"),
+        "demo": bool(item.get("demo")),
+        "created_at": item.get("created_at"),
+        "total": counts.get("total", item.get("total", 0)),
+        "approved": counts.get("approved", 0),
+        "published": counts.get("published", 0),
+        "yellow": counts.get("yellow", 0),
+        "red": counts.get("red", 0),
+        "error": item.get("error") or "",
+        "processing_plan": item.get("processing_plan") or {},
+    }
+
+
+def cmd_papers(client: Client, args) -> list[dict]:
+    return [
+        paper_summary(item)
+        for item in sorted(papers(client), key=lambda item: item.get("created_at") or "", reverse=True)
+    ]
+
+
+def show_papers(result: list[dict]) -> str:
+    if not result:
+        return "还没有试卷。"
+    lines = []
+    for item in result:
+        tail = f"{item['total']} 题 · 通过 {item['approved']} · 入库 {item['published']}" if item["total"] else ""
+        demo = "（练习用）" if item["demo"] and "练习" not in str(item["name"]) else ""
+        lines.append(f"{short(item['id'])}  {item['name']}{demo}  [{item['status_label']}]  {tail}".rstrip())
+    return "\n".join(lines)
+
+
+def cmd_upload(client: Client, args) -> dict:
+    files = [Path(item).expanduser() for item in args.files]
+    missing = [str(item) for item in files if not item.is_file()]
+    if missing:
+        raise CliError("找不到文件：" + "、".join(missing))
+    parameters = {"material_type": "book" if args.book else "exam"}
+    parse_mode = getattr(args, "parse_mode", None) or "auto"
+    if parse_mode not in {"auto", "manual", "native", "mineru"}:
+        raise CliError("处理方式只能是 auto、manual、native 或 mineru")
+    parameters["parse_mode"] = parse_mode
+    parameters["allow_cloud"] = "1" if getattr(args, "allow_cloud", False) is True else "0"
+    if getattr(args, "cut_only", False) is True:
+        parameters["cut_only"] = "1"
+    if getattr(args, "scan_only", False) is True:
+        parameters["scan_only"] = "1"
+    result = client.upload(files, parameters)
+    paper = result["paper"]
+    summary = {"paper": paper_summary(paper), "duplicate": bool(result.get("duplicate"))}
+    if args.wait:
+        summary["wait"] = wait_for(client, paper, args.timeout, quiet=args.json)
+    return summary
+
+
+def show_upload(result: dict) -> str:
+    paper = result["paper"]
+    head = "这份文件以前上传过，" if result["duplicate"] else "已上传，"
+    text = f"{head}试卷编号 {short(paper['id'])}（{paper['name']}），状态：{paper['status_label']}。"
+    if "wait" in result:
+        text += "\n" + show_wait(result["wait"])
+    else:
+        plan = paper.get("processing_plan") or {}
+        if plan.get("scan_only"):
+            text += f"\n已启用仅扫描模式（scan_only）；就绪后可用 `tiyouju blocks {short(paper['id'])} --json` 或 `tiyouju pages {short(paper['id'])} --grid` 探查并切题。"
+        elif plan.get("word_direct"):
+            text += f"\n已从 Word 原件直接提取题面与答案解析，可用 `tiyouju cards {short(paper['id'])}` 对照原卷核对。"
+        elif plan.get("mode") == "manual":
+            text += "\n原卷已在本机准备好，可在软件中手工框题或由助手 `tiyouju pages`/`cut`；没有发起识读。"
+        else:
+            text += f"\n用 `tiyouju wait {short(paper['id'])}` 等它读完。"
+    return text
+
+
+def wait_for(client: Client, paper: dict, timeout: float, quiet: bool = False, interval: float = 5) -> dict:
+    deadline = time.monotonic() + max(1, timeout)
+    last = None
+    while True:
+        detail = paper_detail(client, paper)
+        current = detail["paper"]
+        status = current.get("status")
+        line = f"{current.get('status_label')} {current.get('progress') or 0}/{current.get('total') or '?'}"
+        if line != last and not quiet:
+            print(f"  … {line}", file=sys.stderr, flush=True)
+            last = line
+        if status == "ready":
+            cards = [card_summary(question) for question in detail.get("questions", [])]
+            return {
+                "paper": paper_summary(current),
+                "done": True,
+                "cards": len(cards),
+                "todo": sum(card["needs_check"] for card in cards),
+                "green": sum(matches_filter(question, "green") for question in detail.get("questions", [])),
+            }
+        if status == "failed":
+            raise CliError(f"这份试卷处理失败：{current.get('error') or '原因不明'}。可以让使用者在软件里点“重试”。")
+        if status == "needs_grouping":
+            raise CliError(
+                "这份资料的题号重复或重新开始了，需要使用者在软件里确认是一份资料还是几份。", EXIT_NEEDS_USER
+            )
+        if current.get("recoverable_pause"):
+            raise CliError("读题服务的额度用完了，已暂停。请使用者充值或换密钥后在软件里继续。", EXIT_NEEDS_USER)
+        if time.monotonic() >= deadline:
+            return {"paper": paper_summary(current), "done": False}
+        time.sleep(interval)
+
+
+def cmd_wait(client: Client, args) -> dict:
+    return wait_for(client, find_paper(client, args.paper), args.timeout, quiet=args.json)
+
+
+def show_wait(result: dict) -> str:
+    paper = result["paper"]
+    if not result["done"]:
+        return f"{short(paper['id'])} 还在处理（{paper['status_label']}），再运行一次 wait 接着等。"
+    if paper.get("processing_plan", {}).get("mode") == "manual":
+        return f"{short(paper['id'])} 原卷准备好了：{result['cards']} 道手工题，需核对 {result['todo']} 道。可以继续手工框题和配图。"
+    return (
+        f"{short(paper['id'])} 读完了：{result['cards']} 道题，需逐题核对 {result['todo']} 道，"
+        f"绿卡 {result['green']} 道，仍须对照原卷。下一步：`tiyouju cards {short(paper['id'])} --filter todo`。"
+    )
+
+
+def summarize_cards(cards: list[dict]) -> dict:
+    """统计试卷题卡的状态大盘与疑点分类。"""
+    from collections import Counter
+
+    total = len(cards)
+    human_approved = sum(1 for c in cards if c.get("approved_by") == "human")
+    ai_approved = sum(1 for c in cards if c.get("approved_by") == "ai")
+    approved = human_approved + ai_approved
+    todo = sum(1 for c in cards if c.get("needs_check"))
+    green = sum(1 for c in cards if not c.get("approved_by") and c.get("state") == "green" and not c.get("needs_check"))
+    published = sum(1 for c in cards if c.get("published"))
+
+    type_blocked_cnt = sum(1 for c in cards if c.get("type_blocked"))
+    figure_issues_cnt = sum(
+        1
+        for c in cards
+        if c.get("figure_status") in FIGURE_BLOCKS or any("图" in str(iss) for iss in c.get("issues", []))
+    )
+    source_image_cnt = sum(1 for c in cards if c.get("body_mode") == "source_image")
+
+    issue_counter: Counter[str] = Counter()
+    for c in cards:
+        for iss in c.get("issues", []):
+            issue_counter[str(iss)] += 1
+
+    return {
+        "total": total,
+        "approved": approved,
+        "human_approved": human_approved,
+        "ai_approved": ai_approved,
+        "todo": todo,
+        "green": green,
+        "published": published,
+        "type_blocked": type_blocked_cnt,
+        "figure_issues": figure_issues_cnt,
+        "source_image_mode": source_image_cnt,
+        "top_issues": issue_counter.most_common(5),
+    }
+
+
+def cmd_cards(client: Client, args) -> dict:
+    paper = find_paper(client, args.paper)
+    detail = paper_detail(client, paper)
+    all_cards = [
+        card_summary(question) for question in detail.get("questions", []) if matches_filter(question, args.filter)
+    ]
+    summary = summarize_cards(all_cards)
+    only_summary = getattr(args, "summary", False)
+    return {
+        "paper": paper_summary(detail["paper"]),
+        "filter": args.filter,
+        "summary": summary,
+        "cards": [] if only_summary else all_cards,
+    }
+
+
+def approval_label(card: dict) -> str:
+    if card["approved_by"] == "human":
+        return "人工通过"
+    if card["approved_by"] == "ai":
+        return f"{card['approval_agent'] or 'AI'} 通过"
+    return ""
+
+
+def show_cards(result: dict) -> str:
+    paper = result["paper"]
+    summary = result.get("summary")
+    count_str = f"{summary['total']} 道" if summary else f"{len(result['cards'])} 道"
+    lines = [f"{short(paper['id'])} {paper['name']}：{count_str}（筛选：{result['filter']}）"]
+    if summary:
+        lines.append(
+            f"  审核状态：已通过 {summary['approved']}（人工 {summary['human_approved']} / AI {summary['ai_approved']}），"
+            f"待核对 {summary['todo']}，就绪绿卡 {summary['green']}，已入库 {summary['published']}"
+        )
+        blocks = []
+        if summary.get("type_blocked"):
+            blocks.append(f"题型未定 {summary['type_blocked']} 道")
+        if summary.get("figure_issues"):
+            blocks.append(f"配图待确认 {summary['figure_issues']} 道")
+        if summary.get("source_image_mode"):
+            blocks.append(f"原图题 {summary['source_image_mode']} 道")
+        if blocks:
+            lines.append("  拦截疑点：" + "，".join(blocks))
+        if summary.get("top_issues"):
+            lines.append("  高频疑点：")
+            for issue, count in summary["top_issues"][:5]:
+                lines.append(f"    - {issue} ({count} 道)")
+    for card in result.get("cards", []):
+        state = approval_label(card) or STATES.get(card["state"], card["state"])
+        group = f"[{card['group']}] " if card["group"] else ""
+        caption = "原卷图片题" if card.get("body_mode") == "source_image" else first_line(card["stem"], 46)
+        lines.append(f"  第 {card['number']} 题 {group}#{card['id']}  {state}  {caption}")
+        for issue in card["issues"][:3]:
+            lines.append(f"      ! {issue}")
+    return "\n".join(lines)
+
+
+def images_dir(paper: dict, out: str | None) -> Path:
+    folder = Path(out).expanduser() if out else Path(tempfile.gettempdir()) / "tiyouju" / short(paper["id"])
+    folder.mkdir(parents=True, exist_ok=True)
+    return folder
+
+
+def card_detail(client: Client, paper_ref: str, card_ref: str, out: str | None = None, images: bool = True) -> dict:
+    paper = find_paper(client, paper_ref)
+    detail = paper_detail(client, paper)
+    question = find_card(detail, card_ref)
+    reads = question.get("reads") or {}
+    result = {
+        **card_summary(question),
+        "paper": paper_summary(detail["paper"]),
+        "options": question.get("options") or {},
+        "answer": question.get("answer") or "",
+        "analysis": question.get("analysis") or "",
+        "figure_reason": (question.get("figure_review") or {}).get("reason", ""),
+        "candidates": candidates(question),
+        "figure_slots": [figure.get("slot", "stem") for figure in question.get("figures") or []],
+        "readings": {
+            name: {
+                "stem": (reads.get(name) or {}).get("stem", ""),
+                "options": (reads.get(name) or {}).get("options") or {},
+            }
+            for name in ("a", "b", "c")
+            if (reads.get(name) or {}).get("stem")
+        },
+        "images": {},
+    }
+    if images:
+        folder = images_dir(detail["paper"], out)
+        tag = f"q{question.get('number')}-{question['id']}"
+        crop = folder / f"{tag}-crop.png"
+        crop.write_bytes(client.get_bytes(f"/api/questions/{question['id']}/crop"))
+        result["images"]["crop"] = str(crop)
+        if result["candidates"]:
+            marked = folder / f"{tag}-candidates.png"
+            marked.write_bytes(client.get_bytes(f"/api/questions/{question['id']}/crop?marks=1"))
+            result["images"]["candidates"] = str(marked)
+        figures = []
+        for index, _figure in enumerate(question.get("figures") or []):
+            target = folder / f"{tag}-figure{index + 1}.png"
+            target.write_bytes(client.get_bytes(f"/api/questions/{question['id']}/figures/{index}"))
+            figures.append(str(target))
+        result["images"]["figures"] = figures
+        if question.get("body_mode") == "source_image":
+            fragments = []
+            for index, _fragment in enumerate(question.get("question_images") or []):
+                target = folder / f"{tag}-question{index + 1}.png"
+                target.write_bytes(client.get_bytes(f"/api/questions/{question['id']}/question-images/{index}"))
+                fragments.append(str(target))
+            result["images"]["question_images"] = fragments
+    return result
+
+
+def cmd_show(client: Client, args) -> dict:
+    return card_detail(client, args.paper, args.card, args.out, images=not args.no_images)
+
+
+def show_card(result: dict) -> str:
+    lines = [
+        f"第 {result['number']} 题 #{result['id']}  {TYPES.get(result['type'], result['type'])}  "
+        f"{approval_label(result) or STATES.get(result['state'], result['state'])}"
+    ]
+    if result.get("origin"):
+        lines.append(f"题源：{result['origin']}（题干前印的出处，单独存放）")
+    if result.get("body_mode") == "source_image":
+        lines.append("题面：原卷图片题，按下列片段顺序核对；可以后补识读文字。")
+    else:
+        lines += [f"题干：{result['stem'] or '（空）'}"]
+    for key, value in result["options"].items():
+        lines.append(f"  {key}. {value}")
+    if result["answer"]:
+        lines.append(f"答案：{result['answer']}")
+    if result["analysis"]:
+        lines.append(f"解析：{result['analysis']}")
+    for issue in result["issues"]:
+        lines.append(f"! {issue}")
+    if len({reading["stem"] for reading in result["readings"].values()}) > 1:
+        lines.append("几次识读（写法不同不一定是错，以原卷为准）：")
+        for name, reading in result["readings"].items():
+            options = "；".join(f"{key}.{value}" for key, value in reading["options"].items())
+            lines.append(f"  [{name}] {reading['stem']}" + (f"  {options}" if options else ""))
+    if result["candidates"] or result["figure_slots"]:
+        lines.append(f"配图：{len(result['figure_slots'])} 张（{result['figure_reason'] or result['figure_status']}）")
+        for item in result["candidates"]:
+            used = (
+                f"→ 用作{'题干' if item['used_as'] == 'stem' else '选项' + item['used_as']}"
+                if item["used_as"]
+                else "→ 没用上"
+            )
+            lines.append(
+                f"  图{item['number']}（候选图编号截图里蓝框上的 {item['number']}）：第 {item['page']} 页 {used}"
+            )
+    images = result.get("images") or {}
+    if images:
+        lines.append("图片（请打开看）：")
+        lines.append(f"  原卷截图：{images['crop']}")
+        for index, path in enumerate(images.get("question_images") or [], 1):
+            lines.append(f"  题目片段 {index}：{path}")
+        if images.get("candidates"):
+            lines.append(f"  候选图编号：{images['candidates']}")
+        for path in images.get("figures") or []:
+            lines.append(f"  配图：{path}")
+    return "\n".join(lines)
+
+
+def read_text_arg(value: str | None, file: str | None) -> str | None:
+    if file:
+        return Path(file).expanduser().read_text(encoding="utf-8-sig")
+    if value == "-":
+        return sys.stdin.read()
+    return value
+
+
+def guard_human(question: dict, force: bool) -> None:
+    if approval(question) == "human" and not force:
+        raise CliError(
+            "这道题使用者已经人工通过了。除非使用者让你改，否则不要动它（确实要改就加 --force）。", EXIT_NEEDS_USER
+        )
+
+
+def cmd_fix(client: Client, args) -> dict:
+    paper = find_paper(client, args.paper)
+    detail = paper_detail(client, paper)
+    question = find_card(detail, args.card)
+    guard_human(question, args.force)
+    stem = read_text_arg(args.stem, args.stem_file)
+    options = dict(question.get("options") or {})
+    for item in args.option or []:
+        key, sep, value = item.partition("=")
+        key = key.strip().upper()
+        if not sep or key not in OPTION_KEYS:
+            raise CliError(f"--option 写成 A=内容（A 到 E），收到的是“{item}”")
+        options[key] = value
+    for key in args.clear_option or []:
+        options.pop(key.strip().upper(), None)
+    kind = args.type or question.get("question_type")
+    if kind not in TYPES:
+        raise CliError("--type 只能是 " + "、".join(TYPES))
+    origin = getattr(args, "origin", None)
+    section = getattr(args, "section", None)
+    text_given = any(value is not None for value in (stem, args.answer, args.analysis, origin)) or bool(
+        args.option or args.clear_option
+    )
+    if args.type and not text_given and section is None:
+        # Only the type: keep the text, its reading record and the other reminders.
+        if args.type == "unknown":
+            raise CliError("请选一个题型：" + "、".join(DECIDED_TYPES))
+        saved = client.post(
+            f"/api/questions/{question['id']}/type", {"question_type": args.type, "by": "ai", "agent": client.agent}
+        )["question"]
+        return {"saved": True, **card_summary(saved), "options": saved.get("options") or {}}
+    if section is not None and not text_given and not args.type:
+        saved = client.post(
+            f"/api/questions/{question['id']}/section",
+            {"section": section, "by": "ai", "agent": client.agent, "force": bool(args.force)},
+        )["question"]
+        return {"saved": True, **card_summary(saved), "options": saved.get("options") or {}}
+    body = {
+        "stem": stem if stem is not None else question.get("stem", ""),
+        "options": {key: value for key, value in options.items() if str(value).strip()},
+        "question_type": kind,
+        "answer": args.answer if args.answer is not None else question.get("answer", ""),
+        "analysis": read_text_arg(args.analysis, None) if args.analysis is not None else question.get("analysis", ""),
+        "approve": False,
+        "by": "ai",
+        "agent": client.agent,
+    }
+    if origin is not None:
+        body["origin"] = origin
+    if section is not None:
+        body["section"] = section
+    saved = client.post(f"/api/questions/{question['id']}/text", body)["question"]
+    return {"saved": True, **card_summary(saved), "options": saved.get("options") or {}}
+
+
+def show_fix(result: dict) -> str:
+    text = f"第 {result['number']} 题已保存。现在：{STATES.get(result['state'], result['state'])}"
+    if result["issues"]:
+        text += "；还有：" + "；".join(result["issues"])
+    return text + "。再用 show 看一眼，确认无误后 approve。"
+
+
+def parse_uses(values: list[str]) -> list[tuple[int, str]]:
+    uses = []
+    for value in values:
+        for piece in value.replace("，", ",").split(","):
+            piece = piece.strip()
+            if not piece:
+                continue
+            number, _sep, slot = piece.partition(":")
+            slot = slot.strip() or "stem"
+            slot = slot if slot == "stem" else slot.upper()
+            try:
+                uses.append((int(number.strip().removeprefix("图")), slot))
+            except ValueError:
+                raise CliError(f"--use 写成 1 或 1:stem、2:A（图的编号:用在哪），收到的是“{piece}”") from None
+            if slot not in SLOTS:
+                raise CliError(f"配图只能用在 stem（题干）或 A–E 选项，收到的是“{slot}”")
+    return uses
+
+
+def cmd_figures(client: Client, args) -> dict:
+    paper = find_paper(client, args.paper)
+    detail = paper_detail(client, paper)
+    question = find_card(detail, args.card)
+    guard_human(question, args.force)
+    tag = {"by": "ai", "agent": client.agent}
+    if args.none:
+        saved = client.post(f"/api/questions/{question['id']}/figure-review", {"decision": "confirm_no_figure", **tag})[
+            "question"
+        ]
+    else:
+        listed = candidates(question)
+        by_number = {item["number"]: item for item in listed}
+        if args.keep:
+            figures = [
+                {
+                    key: figure[key]
+                    for key in ("slot", "page_idx", "bbox", "candidate_key", "parts", "label_offset")
+                    if key in figure
+                }
+                for figure in question.get("figures") or []
+            ]
+            if not figures:
+                raise CliError("这道题现在没有配图可保留。用 --use 选候选图，或 --none 确认无图。")
+        else:
+            uses = parse_uses(args.use or [])
+            if not uses:
+                raise CliError("请用 --use 选候选图（编号见 show），或 --keep 保留现在的配图，或 --none 确认无图。")
+            figures = []
+            for number, slot in uses:
+                item = by_number.get(number)
+                if item is None:
+                    raise CliError(
+                        f"没有图{number}。这道题的候选图是："
+                        + ("、".join(f"图{entry['number']}" for entry in listed) or "没有")
+                    )
+                page_idx = int(item["key"].split(":", 1)[0])
+                figures.append({"slot": slot, "page_idx": page_idx, "bbox": item["bbox"], "candidate_key": item["key"]})
+        chosen = {piece.get("candidate_key") for figure in figures for piece in (figure, *(figure.get("parts") or []))}
+        # The assistant looked at every candidate: the ones not chosen are not this question's figures.
+        ignored = sorted(item["key"] for item in listed if item["key"] not in chosen)
+        saved = client.post(
+            f"/api/questions/{question['id']}/figures", {"figures": figures, "ignored_candidates": ignored, **tag}
+        )["question"]
+    return {"saved": True, **card_summary(saved), "figure_reason": (saved.get("figure_review") or {}).get("reason", "")}
+
+
+def show_figures(result: dict) -> str:
+    return (
+        f"第 {result['number']} 题的配图已保存：{result['figures']} 张（{result['figure_reason']}）。"
+        "用 show 看一眼配图图片，确认无误后 approve。"
+    )
+
+
+def cmd_approve(client: Client, args) -> dict:
+    paper = find_paper(client, args.paper)
+    tag = {"by": "ai", "agent": client.agent}
+    if args.green:
+        result = client.post(f"/api/papers/{paper['id']}/approve-green", tag)
+        return {"paper": paper_summary(result["paper"]), "approved": result.get("approved", 0), "results": []}
+    if not args.cards:
+        raise CliError("请写已对照原卷核对的题号（可以写好几个），或用 --green 一起通过已核对的绿卡。")
+    detail = paper_detail(client, paper)
+    results = []
+    for ref in args.cards:
+        try:
+            question = find_card(detail, ref)
+            saved = client.post(f"/api/questions/{question['id']}/approve", {"approved": True, **tag})["question"]
+            results.append({"card": ref, "ok": True, "approved_by": approval(saved)})
+        except CliError as error:
+            results.append({"card": ref, "ok": False, "error": str(error)})
+    return {
+        "paper": paper_summary(paper_detail(client, paper)["paper"]),
+        "approved": sum(item["ok"] for item in results),
+        "results": results,
+    }
+
+
+def show_approve(result: dict) -> str:
+    lines = [f"通过了 {result['approved']} 道（记为 AI 通过，使用者会在题卡上看到并核对）。"]
+    for item in result["results"]:
+        if not item["ok"]:
+            lines.append(f"  第 {item['card']} 题没通过：{item['error']}")
+        elif item["approved_by"] == "human":
+            lines.append(f"  第 {item['card']} 题本来就是人工通过的，没有改动。")
+    return "\n".join(lines)
+
+
+def cmd_unapprove(client: Client, args) -> dict:
+    paper = find_paper(client, args.paper)
+    question = find_card(paper_detail(client, paper), args.card)
+    saved = client.post(
+        f"/api/questions/{question['id']}/approve", {"approved": False, "by": "ai", "agent": client.agent}
+    )["question"]
+    return {"saved": True, **card_summary(saved)}
+
+
+def cmd_reread(client: Client, args) -> dict:
+    paper = find_paper(client, args.paper)
+    question = find_card(paper_detail(client, paper), args.card)
+    guard_human(question, args.force)
+    saved = client.post(
+        f"/api/questions/{question['id']}/reread", {"by": "ai", "agent": client.agent, "force": args.force is True}
+    )["question"]
+    return {"saved": True, **card_summary(saved)}
+
+
+def show_unapprove(result: dict) -> str:
+    return f"已撤销第 {result['number']} 题上 AI 打的勾。"
+
+
+def show_reread(result: dict) -> str:
+    return f"第 {result['number']} 题已交给软件重读，过一会儿用 `tiyouju show` 看结果。"
+
+
+def cmd_publish(client: Client, args) -> dict:
+    paper = find_paper(client, args.paper)
+    detail = paper_detail(client, paper)
+    waiting = [question.get("number") for question in detail.get("questions", []) if not approval(question)]
+    result = client.post(f"/api/papers/{paper['id']}/publish", {})
+    return {
+        "paper": paper_summary(result.get("paper") or detail["paper"]),
+        "created": result.get("created", 0),
+        "unchanged": result.get("unchanged", 0),
+        "problems": result.get("problems") or [],
+        "not_approved": waiting,
+    }
+
+
+def show_publish(result: dict) -> str:
+    lines = [f"入库：新增 {result['created']} 道，没变的 {result['unchanged']} 道。"]
+    if result["not_approved"]:
+        lines.append(f"还没通过、没有入库的：第 {'、'.join(map(str, result['not_approved'][:30]))} 题。")
+    lines += [f"  ! {problem}" for problem in result["problems"]]
+    return "\n".join(lines)
