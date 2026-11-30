@@ -283,19 +283,29 @@ class OfficialUpdateTests(SimpleTestCase):
             patch.object(app_update, "_launch_detached_installer") as launch,
             patch.object(app_update, "_backup_database") as backup,
         ):
-            self.client.post("/api/update/download/start", HTTP_X_QB_REQUEST="1")
+            started = self.client.post("/api/update/download/start", HTTP_X_QB_REQUEST="1").json()
             progress = self.wait_for_update()
+            self.assertTrue(started["download_id"])
+            self.assertEqual(progress["download_id"], started["download_id"])
             self.assertEqual(progress["status"], "ready")
             self.assertEqual(progress["percent"], 100)
             self.assertTrue(progress["can_install"])
             launch.assert_not_called()
             backup.assert_not_called()
             self.assertEqual(self.client.post("/api/update/install/confirm", HTTP_X_QB_REQUEST="1").status_code, 400)
+            stale = self.client.post(
+                "/api/update/install/confirm",
+                data={"confirmed": True, "download_id": "older-download"},
+                content_type="application/json",
+                HTTP_X_QB_REQUEST="1",
+            )
+            self.assertEqual(stale.status_code, 400)
+            self.assertEqual(app_update.get_install_progress()["status"], "ready")
             # 下载后被改写的文件不可安装，即使原来的校验通过了。
             (self.root / "TiYouJu-Setup-9.9.9.exe").write_bytes(b"tampered")
             result = self.client.post(
                 "/api/update/install/confirm",
-                data=json.dumps({"confirmed": True}),
+                data={"confirmed": True, "download_id": started["download_id"]},
                 content_type="application/json",
                 HTTP_X_QB_REQUEST="1",
             )

@@ -12,7 +12,7 @@
   <!-- Tailwind CSS：本地预编译产物（tailwindcss@3.4.17），断网/墙内也能出样式 -->
   <link rel="stylesheet" href="/eagle/tailwind.css?v=tw-20261116a">
   <link rel="stylesheet" href="/question-editor.css">
-  <link rel="stylesheet" href="/api-redesign.css?v=4">
+  <link rel="stylesheet" href="/api-redesign.css?v=6">
   <!-- KaTeX 数学公式渲染 (本地优先，CDN 回退) -->
   <link rel="stylesheet" href="/vendor/katex/katex.min.css" onerror="this.onerror=null;this.href='https://cdn.jsdelivr.net/npm/katex@0.16.8/dist/katex.min.css';">
   <script defer src="/vendor/katex/katex.min.js" onerror="this.onerror=null;this.src='https://cdn.jsdelivr.net/npm/katex@0.16.8/dist/katex.min.js';"></script>
@@ -3619,8 +3619,9 @@
       </div>
       <button id="eagleUpdatePopupClose" class="eagle-update-popup-close" type="button" aria-label="关闭更新提示">×</button>
     </div>
-    <p id="eagleUpdatePopupSub" class="eagle-update-popup-sub">发现新版本，安装前将先备份本地题库。</p>
+    <p id="eagleUpdatePopupSub" class="eagle-update-popup-sub">发现新版本。</p>
     <ul id="eagleUpdatePopupHighlights" class="eagle-update-popup-list hidden"></ul>
+    <div id="eagleUpdatePopupPlan" class="qb-update-plan" hidden></div>
     <p id="eagleUpdatePopupStatus" class="eagle-update-popup-status hidden"></p>
     <div id="eagleUpdatePopupProgress" class="eagle-update-progress hidden" aria-live="polite">
       <div class="eagle-update-progress-head">
@@ -3636,7 +3637,7 @@
       </div>
     </div>
     <div class="eagle-update-popup-actions">
-      <button id="eagleUpdatePopupInstall" class="eagle-update-popup-btn-primary" type="button" disabled>下载更新</button>
+      <button id="eagleUpdatePopupInstall" class="eagle-update-popup-btn-primary" type="button" disabled>下载并安装</button>
       <button id="eagleUpdatePopupCancel" class="eagle-update-popup-btn-secondary hidden" type="button">取消下载</button>
       <button id="eagleUpdatePopupLater" class="eagle-update-popup-btn-secondary" type="button">稍后提醒</button>
       <a class="eagle-update-popup-btn-link" href="https://tiyouju.com/" target="_blank" rel="noopener noreferrer" style="margin-left:0;text-decoration:none;display:inline-flex;align-items:center;" title="https://tiyouju.com/">官网 tiyouju.com</a>
@@ -4054,10 +4055,11 @@
               <div class="about-row"><span>版本</span><strong id="eaglePrefAboutVersion">题有据</strong></div>
               <div class="about-row"><span>官网</span><a href="https://tiyouju.com/" target="_blank" rel="noopener noreferrer" class="font-semibold text-emerald-700 hover:underline">https://tiyouju.com/</a></div>
               <label class="settings-switch">
-                <span><strong>自动检查更新</strong><small>打开软件后向官网 tiyouju.com 询问有没有新版本，安装前先备份题库。</small></span>
+                <span><strong>自动检查更新</strong><small>打开软件时检查新版本。点「下载并安装」才会开始更新。</small></span>
                 <input id="eaglePrefAutoUpdate" type="checkbox" role="switch" checked>
               </label>
               <p id="eaglePrefUpdateStatus" class="settings-footnote"></p>
+              <div id="eaglePrefUpdatePlan" class="qb-update-plan qb-update-plan-settings" hidden></div>
               <div id="eaglePrefUpdateProgress" class="eagle-update-progress hidden" aria-live="polite" style="margin: 10px 0;">
                 <div class="eagle-update-progress-head">
                   <span id="eaglePrefUpdateProgressStage">正在准备下载…</span>
@@ -4073,7 +4075,7 @@
               </div>
               <div class="settings-form-actions">
                 <button type="button" class="button" id="eaglePrefUpdateCheckBtn">检查更新</button>
-                <button type="button" class="button primary hidden" id="eaglePrefUpdateInstallBtn" disabled>下载更新</button>
+                <button type="button" class="button primary hidden" id="eaglePrefUpdateInstallBtn" disabled>下载并安装</button>
                 <button type="button" class="button hidden" id="eaglePrefUpdateCancelBtn">取消下载</button>
                 <a class="button" href="https://tiyouju.com/" target="_blank" rel="noopener noreferrer">前往官网</a>
                 <a class="button" href="https://github.com/CEHNICA/question-bank-card" target="_blank" rel="noopener noreferrer">查看源代码</a>
@@ -6275,7 +6277,7 @@
           : (done > 0 ? `已下载 ${formatUpdateBytes(done)}` : '正在连接 tiyouju.com…');
       }
       if (speedEl) {
-        if (status === 'ready') speedEl.textContent = '校验通过，等待确认安装';
+        if (status === 'ready') speedEl.textContent = '安装包已校验';
         else if (status === 'cancelling') speedEl.textContent = '正在停止下载…';
         else if (status === 'verifying') speedEl.textContent = '正在校验 SHA-256…';
         else if (status === 'backing_up') speedEl.textContent = '正在备份题库…';
@@ -6302,8 +6304,17 @@
           if (path.startsWith('/api/update/check')) latestOfficialUpdateInfo = data;
           return data;
         },
-        confirmInstall: (version) => window.confirm(`安装更新 ${version || ''}？\n请先保存正在编辑的内容。题库将自动备份，软件会关闭，安装完成后重新打开。\n选择“取消”可稍后安装。`),
+        installBlock: () => {
+          if (document.getElementById('unifiedEditorDialog')?.open || document.getElementById('answerEditorDialog')?.open
+              || opState.recropActive || window.APISettings?.hasUnsavedChanges?.() || window.APISettings?.isMutating?.()) {
+            return '安装包已校验。请先完成手头的编辑，再点「继续安装」。';
+          }
+          return '';
+        },
         onChange: (state) => {
+          QBUpdate.renderPlan(document.getElementById('eaglePrefUpdatePlan'), state);
+          QBUpdate.renderPlan(document.getElementById('eagleUpdatePopupPlan'), state);
+          QBUpdate.renderHandoff(state);
           const p = state.progress;
           applyUpdateProgressCard('eagleUpdatePopup', p);
           applyUpdateProgressCard('eaglePrefUpdate', p);
@@ -6325,7 +6336,7 @@
           if (checkBtn) { checkBtn.disabled = state.checkDisabled; checkBtn.textContent = state.checking ? '正在检查…' : '检查更新'; }
           const statusEl = document.getElementById('eaglePrefUpdateStatus');
           if (statusEl) {
-            statusEl.textContent = p.active && !p.installing && !state.error ? '关闭此页不会取消下载；需要停止时请点“取消下载”。' : state.message;
+            statusEl.textContent = p.active && !p.installing && !state.error ? '下载校验后会接着安装。需要停止时，请点「取消下载」。' : state.message;
             statusEl.setAttribute('role', 'status');
             statusEl.setAttribute('aria-live', 'polite');
           }
@@ -6391,13 +6402,13 @@
         listEl.textContent = '';
         const items = Array.isArray(data.highlights) && data.highlights.length
           ? data.highlights.slice(0, 3)
-          : ['安装前将自动备份本地题库并核对 SHA-256 校验值，装完自动重开。'];
+          : [];
         items.forEach((item) => {
           const li = document.createElement('li');
           li.textContent = String(item);
           listEl.appendChild(li);
         });
-        listEl.classList.remove('hidden');
+        listEl.classList.toggle('hidden', items.length === 0);
       }
       getEagleUpdateController().updateLatest(data);
       popup.classList.remove('hidden');
@@ -6428,6 +6439,7 @@
     }
 
     async function noticeOfficialUpdate() {
+      void getEagleUpdateController().refresh().catch(() => {});
       try {
         const resp = await fetch('/api/update/check?auto=1', {
           method: 'POST',

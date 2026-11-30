@@ -807,3 +807,55 @@ body.settings-overlay-open {
   border-color: #10b981;
   color: #047857;
 }
+
+/* 更新入口与安装进度共用三步提示。 */
+.qb-update-plan {
+  padding: 10px 12px;
+  border: 1px solid #dce9e3;
+  border-radius: 10px;
+  background: #f5faf7;
+  color: #496054;
+}
+
+.qb-update-plan[hidden] { display: none; }
+
+.qb-update-plan-settings { margin: 8px 0 12px; }
+
+.qb-update-plan ol {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 7px;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.qb-update-plan li {
+  border-top: 3px solid #dce9e3;
+  border-radius: 2px;
+  padding-top: 5px;
+  font-size: 12px;
+  font-weight: 600;
+  line-height: 1.5;
+}
+
+.qb-update-plan li.is-done { border-color: #72b69a; }
+.qb-update-plan li[aria-current="step"] { border-color: #087650; color: #086444; }
+
+dialog.qb-update-handoff {
+  box-sizing: border-box;
+  width: min(400px, calc(100vw - 32px));
+  margin: auto;
+  border: 1px solid #dce9e3;
+  border-radius: 14px;
+  padding: 22px;
+  background: #fff;
+  color: #182b23;
+  font-family: inherit;
+  box-shadow: 0 18px 52px rgba(19, 42, 31, 0.2);
+}
+
+dialog.qb-update-handoff::backdrop { background: rgba(23, 40, 33, 0.42); }
+
+.qb-update-handoff h2 { font-size: 19px; line-height: 1.35; margin: 0 0 8px; }
+.qb-update-handoff p { font-size: 13px; line-height: 1.65; color: #4b5e54; margin: 0 0 15px; }
