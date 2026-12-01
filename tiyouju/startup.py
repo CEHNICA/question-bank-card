@@ -181,12 +181,8 @@ def cmd_config(client: Client, args) -> dict:
 
 def _configured_vision_services(status: dict) -> list[str]:
     """App 里已经填了密钥的看图读题服务（按目录顺序）。"""
-    keys = status.get("keys") or {}
-    return [
-        str(item.get("service"))
-        for item in (status.get("services") or [])
-        if item.get("service") and keys.get(item.get("service"))
-    ]
+    configured = (status.get("engines") or {}).get("configured") or {}
+    return [service for service, available in configured.items() if available]
 
 
 def cmd_provider_check(client: Client, args) -> dict:
@@ -198,9 +194,8 @@ def cmd_provider_check(client: Client, args) -> dict:
     """
     if not client.running():
         raise CliError("题有据没有打开。运行 `tiyouju start` 打开它。", EXIT_NOT_RUNNING)
-    status = client.get("/api/status")
     if args.all:
-        services = _configured_vision_services(status)
+        services = _configured_vision_services(client.get("/api/status"))
         if not services:
             raise CliError("还没有填任何看图读题服务的密钥。先在软件里配置一家再测。", EXIT_NEEDS_USER)
     elif args.service:

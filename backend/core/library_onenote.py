@@ -1004,6 +1004,7 @@ def open_practice(question_ids: list[str]) -> dict:
             raise OneNoteError("请先在桌面版 OneNote 打开一个笔记本，再开始连续做题。")
         signature = hashlib.sha256(",".join(sorted(question_ids)).encode("ascii")).hexdigest()[:12]
         state = _read_practice(signature)
+        recover_practice_id = signature if state and not state.get("section_id") else ""
         if state:
             notebook = next((nb for nb in notebooks if nb.get("id") == state["notebook_id"]), None)
             if notebook is None:
@@ -1016,6 +1017,9 @@ def open_practice(question_ids: list[str]) -> dict:
             state = {"notebook_id": notebook["id"], "notebook": notebook["name"], "ids": question_ids}
             _save_practice(signature, state)
         section_name = f"{len(question_ids)} 题 · {signature}"
+        practice_pages = state.get("pages")
+        if not isinstance(practice_pages, dict):
+            practice_pages = {}
         items = []
         titles = {}
         for qid in question_ids:
@@ -1032,7 +1036,14 @@ def open_practice(question_ids: list[str]) -> dict:
                     publication, title, image, practice_id=signature, original_note_url=str(note.get("url") or "")
                 )
             )
-            items.append({"id": qid, "existingPageId": str(note.get("page_id") or ""), "pageXml": page_xml})
+            items.append(
+                {
+                    "id": qid,
+                    "practicePageId": str(practice_pages.get(qid) or ""),
+                    "existingPageId": str(note.get("page_id") or ""),
+                    "pageXml": page_xml,
+                }
+            )
 
         data = call_bridge(
             "practice_pages",
@@ -1040,10 +1051,22 @@ def open_practice(question_ids: list[str]) -> dict:
             notebookId=notebook["id"],
             group="连续练习",
             name=section_name,
+            sectionId=str(state.get("section_id") or ""),
+            recoverPracticeId=recover_practice_id,
             items=items,
         )
         records = {}
         pages = data.get("pages") or []
+        complete = not data.get("errors") and bool(data.get("firstPageId")) and len(pages) == len(question_ids)
+        _save_practice(
+            signature,
+            {
+                **state,
+                "ids": question_ids if complete else state["ids"],
+                "section_id": data.get("sectionId") or state.get("section_id", ""),
+                "pages": {**practice_pages, **{row["questionId"]: row["page"]["id"] for row in pages}},
+            },
+        )
         for row in pages:
             qid, page = row["questionId"], row["page"]
             publication = publications[qid]
@@ -1053,7 +1076,7 @@ def open_practice(question_ids: list[str]) -> dict:
                 record = _new_page_record(page, titles[qid], notebook["name"], data["section"])
                 _save_onenote_record(publication, record)
                 records[qid] = record
-        if data.get("errors") or not data.get("firstPageId") or len(pages) != len(question_ids):
+        if not complete:
             failed = [
                 str(publications[row["questionId"]].number)
                 for row in data.get("errors") or []
@@ -1066,7 +1089,6 @@ def open_practice(question_ids: list[str]) -> dict:
                 "error": f"已准备 {len(pages)} 道题，连续练习未完整打开。{details}请检查题面和 OneNote 后重试。",
             }
         first = pages[0]["page"]
-        _save_practice(signature, {**state, "ids": question_ids})
         _ensure_protocol_background()
         opened = _refine_open(data["firstPageId"], first.get("link"))
         return {
@@ -1650,6 +1672,11 @@ def onenote_practice_view(request: HttpRequest) -> JsonResponse:
         return JsonResponse(result, status=200 if result["ok"] else 409)
     except OneNoteError as err:
         return JsonResponse({"ok": False, "error": str(err)}, status=400)
+    except OSError:
+        logger.exception("Could not save local OneNote practice state")
+        return JsonResponse(
+            {"ok": False, "error": "无法保存 OneNote 练习记录。请检查题有据的数据目录后重试。"}, status=503
+        )
 
 
 @csrf_exempt

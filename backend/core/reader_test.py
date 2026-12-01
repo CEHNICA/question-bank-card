@@ -184,7 +184,7 @@ def test_reading_connection(service: str) -> dict:
             "model": model,
             "message": "服务有回应，但模型在思考过程中未输出正文答案；请检查所选模型是否为纯思考模型或改选非思考版本。",
         }
-    if "2" in text:
+    if re.fullmatch(r"(?:(?:【答案】|答案[：:])\s*)?[2２]\s*[。.]?", text):
         return {
             "ok": True,
             "model": model,

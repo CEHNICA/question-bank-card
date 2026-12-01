@@ -157,6 +157,7 @@ class TiyoujuCliTests(LiveServerTestCase):
         # 设置页「保存并测试」的后端路径搬到了命令行：一次一个，或 --all 全测。
         # 这里把真正的网络探测换掉，只验证命令怎么走、怎么报、退出码对不对。
         from . import reader_test
+        from .test_free_providers import keys
 
         seen: list[str] = []
 
@@ -178,7 +179,12 @@ class TiyoujuCliTests(LiveServerTestCase):
             self.assertFalse(bad["ok"])
             self.assertIn("拒绝了这次请求", bad["results"][0]["message"])
 
-        self.assertEqual(seen, ["minimax", "modelscope"])
+            with keys(minimax=1, opencode_go=1):
+                code, all_results = run_json("provider-check", "--all")
+            self.assertEqual(code, 3, all_results)
+            self.assertEqual([row["service"] for row in all_results["results"]], ["minimax", "opencode_go"])
+
+        self.assertEqual(seen, ["minimax", "modelscope", "minimax", "opencode_go"])
 
     def test_cards_summary_option(self):
         code, cards = run_json("cards", "期中", "--summary")
