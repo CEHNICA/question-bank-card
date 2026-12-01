@@ -2469,10 +2469,9 @@
       serverSearchLoading = true;
       try {
         const extra = buildServerLibraryFilterParams(q).toString();
-        const sortParam = filterState.smartFilter === 'recent'
-          ? (parseRecentWindowSpec(resolveRecentWindowKey(filterState.recentWindow)).mode === 'older' ? 'viewed_asc' : 'viewed_desc')
-          : 'display';
-        const url = `${API_BASE}/api/library?bulk=1&limit=200&offset=${offset}&slim=1&sort=${sortParam}${extra ? '&' + extra : ''}`;
+        const url = filterState.smartFilter === 'recent'
+          ? `${API_BASE}/api/library?sort=${parseRecentWindowSpec(resolveRecentWindowKey(filterState.recentWindow)).mode === 'older' ? 'viewed_asc' : 'viewed_desc'}&bulk=1&limit=200&offset=${offset}&slim=1${extra ? '&' + extra : ''}`
+          : `${API_BASE}/api/library?bulk=1&limit=200&offset=${offset}&slim=1&sort=display${extra ? '&' + extra : ''}`;
         const res = await fetch(url, {
           headers: { 'X-QB-Request': '1', 'Referer': window.location.href }
         });
@@ -14986,7 +14985,7 @@
         count: favoritesSet.size, 
         children: [] 
       });
-      const recentTreeWin = (filterState && filterState.smartFilter === 'recent')
+      const recentTreeWin = (typeof filterState !== 'undefined' && filterState && filterState.smartFilter === 'recent')
         ? (typeof resolveRecentWindowKey === 'function' ? resolveRecentWindowKey(filterState.recentWindow) : (filterState.recentWindow || '30d'))
         : (typeof readPreferredRecentWindow === 'function' ? readPreferredRecentWindow() : '30d');
       const recentTreeCount = typeof countRecentViewedQuestions === 'function'

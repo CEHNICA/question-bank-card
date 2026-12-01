@@ -3,7 +3,21 @@
 这里记录源码改动；可下载安装包的版本以 [Releases](https://github.com/CEHNICA/question-bank-card/releases) 为准。
 
 
-## 未发布
+## 2.3.38
+
+**「最近浏览」正式落库并支持按时间窗回炉复盘；工作台升级「雅纸·黛绿」视觉与批量底栏；Windows 启动更快；新增 AI 只读界面桥。**
+
+- 说明见 [2.3.38 更新说明](docs/release-notes-v2.3.38.md)。本版 Windows 安装包未签名。
+
+**「最近浏览」落库持久化与按时间窗筛选（近 7/30/60/90 天、翻旧账）**
+
+- **本机数据库持久化（`backend/core/models.py`、`0036_publishedquestion_view_tracking.py`、`library.py`、`library_similarity.py`、`library_browse.py`）**：`PublishedQuestion` 新增 `last_viewed_at` 与 `view_count`（`db_default=0`，兼容旧备份合并），改题重新入库与去重合并时自动继承；新增 `POST /api/library/<id>/view`（记录浏览）与 `POST /api/library/views/sync`（旧版 `localStorage` 记录一次性幂等补录）；`/api/library` 原生支持 `viewed=7d|30d|60d|90d|any|older_30d|older_60d` 筛选及 `sort=viewed_desc|viewed_asc`。
+- **工作台时间窗芯片与复盘闭环（`frontend/eagle/workbench-utils.js`、`frontend/eagle/workbench.js`）**：取消 30 条上限；筛选条统一范围在前、搜索在后，点击「最近浏览 · 近 30 天 ▾」可切换时间窗并查看当前搜索/标签在各区间的实时命中数；点 `×` 仅移出最近浏览范围而保留搜索与标签条件；自定义智能文件夹支持保存/恢复 `recentWindow`；修补交集空状态与服务端搜索计数口径。
+- **测试**：`core.test_library_view_tracking`、`frontend/test_eagle_recent_window.js`。
+
+**界面视觉统一、批量底栏重构与 OneNote 排版技能补充（#42、#52、#53、#54）**
+
+- 统一题库工作台、设置页与录入页为「雅纸·黛绿」视觉体系并精修图标与布局；重构批量操作浮动底栏，消除竖排折字并分层收纳低频操作（#54）；精简 AI 建议失败提示并直达设置（#53）；修复发布完整性、服务检测和 OneNote 连续练习（#52）；补充题有据 OneNote 数学解答排版与写后核验指南（#42）。
 
 **AI 能看到软件当前界面了（只读调试）**
 

@@ -4,8 +4,7 @@ from __future__ import annotations
 
 import re
 import uuid
-from datetime import datetime, timedelta
-from datetime import timezone as dt_timezone
+from datetime import UTC, datetime, timedelta
 
 from django.db import models
 from django.db.models import Count, Exists, F, Max, Min, OuterRef, Subquery
@@ -947,7 +946,7 @@ def _parse_view_timestamp(raw, *, now: datetime, min_allowed: datetime, max_allo
         # 兼容前端 Date.now() 毫秒时间戳与秒级时间戳
         seconds = val / 1000.0 if val > 1e11 else val
         try:
-            dt = datetime.fromtimestamp(seconds, tz=dt_timezone.utc)
+            dt = datetime.fromtimestamp(seconds, tz=UTC)
         except (OverflowError, OSError, ValueError):
             return None
     elif isinstance(raw, str):
@@ -959,7 +958,7 @@ def _parse_view_timestamp(raw, *, now: datetime, min_allowed: datetime, max_allo
         parsed = parse_datetime(text)
         if parsed is None:
             return None
-        dt = timezone.make_aware(parsed, dt_timezone.utc) if timezone.is_naive(parsed) else parsed
+        dt = timezone.make_aware(parsed, UTC) if timezone.is_naive(parsed) else parsed
     else:
         return None
     if dt < min_allowed:
@@ -980,9 +979,9 @@ def record_view(request, publication_id):
     if rejected is not None:
         return rejected
     now = timezone.now()
-    updated = PublishedQuestion.objects.filter(
-        pk=publication_id, status=PublishedQuestion.Status.PUBLISHED
-    ).update(last_viewed_at=now, view_count=F("view_count") + 1)
+    updated = PublishedQuestion.objects.filter(pk=publication_id, status=PublishedQuestion.Status.PUBLISHED).update(
+        last_viewed_at=now, view_count=F("view_count") + 1
+    )
     if not updated:
         return json_response({"error": "题目不存在或未入库"}, status=404)
     row = PublishedQuestion.objects.filter(pk=publication_id).values("last_viewed_at", "view_count").first()
@@ -1011,7 +1010,7 @@ def sync_views(request):
         return json_response({"error": "请提供 items 浏览记录列表"}, status=400)
     now = timezone.now()
     max_allowed = now + timedelta(minutes=5)
-    min_allowed = datetime(2020, 1, 1, tzinfo=dt_timezone.utc)
+    min_allowed = datetime(2020, 1, 1, tzinfo=UTC)
     parsed_by_id: dict[uuid.UUID, datetime] = {}
     for raw in payload["items"][:MAX_BATCH_IDS]:
         if not isinstance(raw, dict):

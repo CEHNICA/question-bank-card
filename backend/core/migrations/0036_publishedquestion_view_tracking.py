@@ -10,9 +10,7 @@ class Migration(migrations.Migration):
 
     operations = [
         migrations.AddField(
-            model_name="publishedquestion",
-            name="last_viewed_at",
-            field=models.DateTimeField(blank=True, null=True),
+            model_name="publishedquestion", name="last_viewed_at", field=models.DateTimeField(blank=True, null=True)
         ),
         migrations.AddField(
             model_name="publishedquestion",

@@ -837,7 +837,9 @@ def merge_library_publications(keep_id: str, merge_ids: list[str]) -> dict[str, 
         extras["evidence_sources"] = sources
         keep_pub.extras = extras
         keep_pub.search_text = library._search_text(keep_pub.content, keep_pub.extras)
-        keep_pub.save(update_fields=["content", "content_hash", "extras", "search_text", "last_viewed_at", "view_count"])
+        keep_pub.save(
+            update_fields=["content", "content_hash", "extras", "search_text", "last_viewed_at", "view_count"]
+        )
         if tags_adopted:
             library_tagging._sync_projection(keep_pub.pk)
             keep_pub.refresh_from_db()

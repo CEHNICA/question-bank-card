@@ -139,8 +139,7 @@ class LibraryViewTrackingTests(TestCase):
         self.assertEqual(fetch_ids({"viewed": "7d", "sort": "viewed_desc"}), (1, [str(pub_5d.pk)]))
         self.assertEqual(fetch_ids({"viewed": "30d", "sort": "viewed_desc"}), (2, [str(pub_5d.pk), str(pub_25d.pk)]))
         self.assertEqual(
-            fetch_ids({"viewed": "60d", "sort": "viewed_desc"}),
-            (3, [str(pub_5d.pk), str(pub_25d.pk), str(pub_45d.pk)]),
+            fetch_ids({"viewed": "60d", "sort": "viewed_desc"}), (3, [str(pub_5d.pk), str(pub_25d.pk), str(pub_45d.pk)])
         )
         self.assertEqual(
             fetch_ids({"viewed": "any", "sort": "viewed_desc"}),
@@ -149,16 +148,14 @@ class LibraryViewTrackingTests(TestCase):
 
         # Older windows ("翻旧账") sorted oldest-viewed first
         self.assertEqual(
-            fetch_ids({"viewed": "older_30d", "sort": "viewed_asc"}),
-            (2, [str(pub_80d.pk), str(pub_45d.pk)]),
+            fetch_ids({"viewed": "older_30d", "sort": "viewed_asc"}), (2, [str(pub_80d.pk), str(pub_45d.pk)])
         )
         self.assertEqual(fetch_ids({"viewed": "older_60d", "sort": "viewed_asc"}), (1, [str(pub_80d.pk)]))
 
         # Intersection: viewed=30d / 60d + keyword "不会"
         self.assertEqual(fetch_ids({"viewed": "30d", "q": "不会", "sort": "viewed_desc"}), (1, [str(pub_5d.pk)]))
         self.assertEqual(
-            fetch_ids({"viewed": "60d", "q": "不会", "sort": "viewed_desc"}),
-            (2, [str(pub_5d.pk), str(pub_45d.pk)]),
+            fetch_ids({"viewed": "60d", "q": "不会", "sort": "viewed_desc"}), (2, [str(pub_5d.pk), str(pub_45d.pk)])
         )
 
         # Intersection: viewed=60d + tag "不会"
@@ -250,8 +247,8 @@ class LibraryViewTrackingTests(TestCase):
         with connection.cursor() as cursor:
             cursor.execute(
                 'INSERT INTO "core_publishedquestion" '
-                '(id, source_filename, number, question_type, version, status, content, content_hash, '
-                'search_text, review_source, review_agent, published_at, extras, tags_text, tag_revision) '
+                "(id, source_filename, number, question_type, version, status, content, content_hash, "
+                "search_text, review_source, review_agent, published_at, extras, tags_text, tag_revision) "
                 "VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s)",
                 [
                     legacy_id,
