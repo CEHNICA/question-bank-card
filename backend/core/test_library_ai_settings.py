@@ -127,6 +127,7 @@ class IndependentAISettingsTests(TestCase):
             list(result["keys"]),
             [
                 "deepseek",
+                "opencode_go",
                 "minimax",
                 "nvidia",
                 "zhipu",
@@ -142,6 +143,7 @@ class IndependentAISettingsTests(TestCase):
             result["keys"],
             {
                 "deepseek": {"configured": True, "count": 1, "shared_with_reading": False},
+                "opencode_go": {"configured": False, "count": 0, "shared_with_reading": False},
                 "minimax": {"configured": True, "count": 1, "shared_with_reading": False},
                 "nvidia": {"configured": False, "count": 0, "shared_with_reading": False},
                 "zhipu": {"configured": False, "count": 0, "shared_with_reading": False},
@@ -1190,7 +1192,9 @@ class SharedMiniMaxKeyTests(IndependentAISettingsTests):
 
     def test_only_supported_reading_providers_can_be_shared(self):
         self.configure()  # doubao: answers only
-        self.assertEqual(service.public_status()["shareable_from_reading"], ["minimax", "modelscope", "siliconflow"])
+        self.assertEqual(
+            service.public_status()["shareable_from_reading"], ["minimax", "modelscope", "opencode_go", "siliconflow"]
+        )
         with self.assertRaises(service.SettingsError):
             service.share_reading_key("deepseek")
 

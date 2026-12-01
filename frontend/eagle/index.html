@@ -13416,6 +13416,7 @@
       zhipu: '智谱 BigModel',
       openrouter: 'OpenRouter 免费池',
       gemini: 'Google Gemini',
+      opencode_go: 'OpenCode Go',
       doubao: '豆包',
       custom: '其他兼容服务'
     };
@@ -13426,7 +13427,7 @@
 
     function pickReadyAnswerProvider(cfg) {
       const keys = (cfg && cfg.keys) || {};
-      const order = ['minimax', 'modelscope', 'siliconflow', 'deepseek', 'nvidia', 'zhipu', 'openrouter', 'gemini', 'doubao', 'custom'];
+      const order = ['minimax', 'modelscope', 'siliconflow', 'opencode_go', 'deepseek', 'nvidia', 'zhipu', 'openrouter', 'gemini', 'doubao', 'custom'];
       for (const k of order) {
         if (keys[k] && keys[k].configured) return k;
       }

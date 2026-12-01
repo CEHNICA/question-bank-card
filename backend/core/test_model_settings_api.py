@@ -188,7 +188,7 @@ class ModelSettingsApiTests(TestCase):
         )
         self.assertEqual(
             [item["provider_key"] for item in engines["choices"]],
-            ["minimax", "modelscope", "siliconflow", "nvidia", "gemini", "zhipu"],
+            ["minimax", "modelscope", "siliconflow", "nvidia", "gemini", "zhipu", "opencode_go"],
         )
         modelscope = next(item for item in engines["choices"] if item["provider_key"] == "modelscope")
         self.assertTrue(modelscope["free"])

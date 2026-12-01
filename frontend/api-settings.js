@@ -490,6 +490,7 @@
     gemini: ["gemini-2.5-flash", "gemini-2.5-flash-lite", "gemini-2.5-pro"],
     modelscope: ["Qwen/Qwen3.5-35B-A3B", "Qwen/Qwen3.5-122B-A10B", "Qwen/Qwen3.5-397B-A17B", "Qwen/Qwen3.5-27B"],
     siliconflow: ["Qwen/Qwen3-VL-32B-Instruct", "Qwen/Qwen3-VL-30B-A3B-Thinking", "Qwen/Qwen3-VL-30B-A3B-Instruct"],
+    opencode_go: ["deepseek-v4.1-flash", "minimax-m3", "qwen3.8-flash", "glm-5.3-flash", "gemini-4-argon"],
   });
 
   function buildProviderPicker({ id, group, label, activeLabel, options, activeValue, onSelect, refs }) {

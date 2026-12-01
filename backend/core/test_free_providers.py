@@ -241,6 +241,26 @@ class FreeProviderTests(SimpleTestCase):
         self.assertEqual(sent[0][0], readers.GEMINI_URL)
         self.assertEqual(sent[0][2]["reasoning_effort"], "none")
 
+    def test_opencode_go_reads_through_its_gateway_with_thinking_off(self):
+        sent = []
+
+        def post(url, key, payload, timeout=(10, 150)):
+            sent.append((url, key, payload))
+            return _Response(200, text="【题干】OpenCodeGo读的")
+
+        with keys(opencode_go=1), mock.patch.object(readers, "_post", side_effect=post):
+            engine = readers.engine_by_key("opencode_go")
+            self.assertEqual((engine.provider, engine.model), ("opencode_go", "deepseek-v4.1-flash"))
+            text = readers.chat(engine, "读题", ["data:image/png;base64,QUJD"])
+        self.assertEqual(text, "【题干】OpenCodeGo读的")
+        self.assertEqual(sent[0][0], "https://opencode.ai/inference/go/openai/v1/chat/completions")
+        self.assertEqual(sent[0][2]["temperature"], 0)
+        self.assertEqual(sent[0][2]["reasoning_effort"], "none")
+        # 网关不认这个字段时，去掉它还能再问一次（optional 键就是为此留的）。
+        _, payload, optional = readers._request(engine, [{"role": "user", "content": "读题"}], 1024)
+        self.assertEqual(optional, ("reasoning_effort",))
+        self.assertNotIn("reasoning_effort", {k: v for k, v in payload.items() if k not in optional})
+
     def test_zhipu_vision_disables_thinking_and_auto_route_allows_fallback_under_selected_only(self):
         from . import features
 

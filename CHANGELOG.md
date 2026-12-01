@@ -3,6 +3,13 @@
 这里记录源码改动；可下载安装包的版本以 [Releases](https://github.com/CEHNICA/question-bank-card/releases) 为准。
 
 
+## 2.3.32
+
+**新增 OpenCode Go 服务商：一个 Key 用 DeepSeek / MiniMax / Qwen 等多家视觉模型。**
+
+- 「设置 → API 配置」的看图读题与标签答案都能选 OpenCode Go，默认模型 DeepSeek V4.1 Flash 1017（`deepseek-v4.1-flash`）。详见 [2.3.32 更新说明](docs/release-notes-v2.3.32.md)。本版 Windows 安装包未签名。
+- **服务商目录与读题请求（`backend/core/provider_catalog.py`、`readers.py`、`library_ai_settings.py`）**：接口 `https://opencode.ai/inference/go/openai/v1`（OpenAI 兼容）；读题温度 0、`reasoning_effort: none`，网关不认这个字段时自动去掉重发；答案侧可用同一份密钥，也能复用读题侧已保存的。前端同步服务商名与建议模型（`frontend/api-settings.js`、`frontend/eagle/index.html`）。
+
 ## 2.3.31
 
 **全屏时任务栏不再盖住最后一题的按钮；窗口也不会再落到任务栏下面。**

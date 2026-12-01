@@ -42,6 +42,7 @@ MODELSCOPE_URL = "https://api-inference.modelscope.cn/v1/chat/completions"
 NVIDIA_URL = provider_catalog.NVIDIA_BASE + "/chat/completions"
 GEMINI_URL = provider_catalog.GEMINI_BASE + "/chat/completions"
 ZHIPU_URL = provider_catalog.ZHIPU_BASE + "/chat/completions"
+OPENCODE_GO_URL = provider_catalog.OPENCODE_GO_BASE + "/chat/completions"
 # 529 is MiniMax's "overloaded" answer (seen live during benchmarking); 520-524
 # are CDN-edge failures.  All are transient server-side conditions.
 SERVER_RETRYABLE = frozenset({500, 502, 503, 504, 520, 521, 522, 523, 524, 529})
@@ -1036,6 +1037,13 @@ def _request(engine: Engine, messages: list[dict], max_tokens: int) -> tuple[str
             ZHIPU_URL,
             {**base, "temperature": 0, "max_tokens": max_tokens, "thinking": {"type": "disabled"}},
             ("thinking",),
+        )
+    if engine.provider == "opencode_go":
+        # OpenCode Go 是聚合网关：DeepSeek 等模型默认带思考，誊录只要正文。
+        return (
+            OPENCODE_GO_URL,
+            {**base, "temperature": 0, "max_tokens": max_tokens, "reasoning_effort": "none"},
+            ("reasoning_effort",),
         )
     return SILICONFLOW_URL, {**base, "temperature": 0, "max_tokens": max_tokens}, ()
 

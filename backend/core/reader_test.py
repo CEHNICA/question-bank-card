@@ -31,6 +31,7 @@ SERVICE_URLS = {
     "nvidia": readers.NVIDIA_URL,
     "gemini": readers.GEMINI_URL,
     "zhipu": readers.ZHIPU_URL,
+    "opencode_go": readers.OPENCODE_GO_URL,
 }
 
 PROMPT = "这是合成连接测试，不是用户试卷。图中一共有几个黑色圆点？只输出【答案】数字，不要解释。"

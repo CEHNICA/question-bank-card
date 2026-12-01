@@ -47,11 +47,11 @@ KEY_PROVIDER_ORDER = provider_catalog.ANSWER_ORDER
 PROVIDER_NAMES = {key: provider_catalog.PROVIDER_NAMES[key] for key in KEY_PROVIDER_ORDER}
 # A key is shared only by an explicit local action and only with the same
 # provider. Existing independently configured services remain independent.
-SHAREABLE_FROM_READING = {"minimax", "modelscope", "siliconflow"}
-SHAREABLE_FROM_READING_ERROR = "只能共用读题侧已支持的 MiniMax、魔搭或硅基流动密钥。"
+SHAREABLE_FROM_READING = {"minimax", "modelscope", "siliconflow", "opencode_go"}
+SHAREABLE_FROM_READING_ERROR = "只能共用读题侧已支持的 MiniMax、魔搭、硅基流动或 OpenCode Go 密钥。"
 SHARE_SOURCE_MISSING = "读题这边还没有保存 {name} 密钥，请先在“读题与切题”里填一次。"
 ASSISTANT_MESSAGE = "由当前操作软件的豆包工作版或 AI 助手领取任务、看图解题，再通过本地工具写回。无需 API；软件不会自动连接桌面助手。生成结果仍需核对。"
-UNAVAILABLE = "标签与答案 API 尚未配置并通过显式测试，已暂停 API 生成；请打开“标签与答案”设置。可明确复用已配置的魔搭、MiniMax 或硅基流动，也可配置独立服务；不会自动回退到其他服务。"
+UNAVAILABLE = "标签与答案 API 尚未配置并通过显式测试，已暂停 API 生成；请打开“标签与答案”设置。可明确复用已配置的魔搭、MiniMax、硅基流动或 OpenCode Go，也可配置独立服务；不会自动回退到其他服务。"
 _lock = threading.RLock()
 API_FIELDS = ("provider", "model", "base_url", "supports_images", "thinking", "reasoning_effort")
 
@@ -113,6 +113,7 @@ AUTO_ROUTE_TEXT_ORDER = (
     "nvidia",
     "modelscope",
     "openrouter",
+    "opencode_go",
     "gemini",
     "siliconflow",
     "deepseek",
@@ -125,6 +126,7 @@ AUTO_ROUTE_VISION_ORDER = (
     "modelscope",
     "gemini",
     "openrouter",
+    "opencode_go",
     "siliconflow",
     "minimax",
     "zhipu",
@@ -377,7 +379,7 @@ def _base_url(raw, provider) -> str:
         raise SettingsError("OpenRouter 请使用官方地址 https://openrouter.ai/api/v1；其他兼容地址请选自定义。")
     if provider == "minimax" and value not in {MINIMAX_BASE, "https://api.minimaxi.com/v1"}:
         raise SettingsError("MiniMax 请使用中国区官方 OpenAI 地址 https://api.minimax.cn/v1；其他兼容地址请选自定义。")
-    if provider in {"modelscope", "siliconflow"} and value != DEFAULTS[provider]["base_url"]:
+    if provider in {"modelscope", "siliconflow", "opencode_go"} and value != DEFAULTS[provider]["base_url"]:
         raise SettingsError(f"{PROVIDER_NAMES[provider]}请使用官方服务地址；其他兼容地址请选自定义。")
     return value
 
