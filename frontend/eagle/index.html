@@ -31,6 +31,19 @@
         document.documentElement.dataset.eagleUiScale = String(n);
       } catch (_) { /* ignore */ }
     })();
+    // 一次性把左右栏宽度拉回题有据默认（左 180 / 右 240）。
+    // 起因：用户 2026-12-01 说右栏被拖到 180 之后中栏比例不舒服，要求回到默认比例。
+    // 本机存的值是 eagle_inspector_width_px=180、eagle_sidebar_width_px 未存（即 180）。
+    // 只做一次：标记位写进 localStorage，之后用户再拖就以他拖的为准，不再动。
+    (function () {
+      try {
+        var MARK = 'eagle_layout_reset_20261201';
+        if (localStorage.getItem(MARK)) return;
+        localStorage.setItem(MARK, '1');
+        localStorage.removeItem('eagle_sidebar_width_px');
+        localStorage.removeItem('eagle_inspector_width_px');
+      } catch (_) { /* ignore */ }
+    })();
   </script>
 </head>
 <body class="bg-[#f8fafc] text-slate-800 antialiased h-screen flex flex-col overflow-hidden select-none">

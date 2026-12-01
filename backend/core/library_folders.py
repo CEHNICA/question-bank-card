@@ -660,7 +660,7 @@ def _build_tree(state: dict, *, select_folder_id: str | None = None) -> dict:
     paper_by_id: dict[str, Paper] = {str(p.pk): p for p in all_papers}
 
     # Published questions per paper for counts & book chapter trees
-    fields = ("id", "paper_id", "number")
+    fields: tuple[str, ...] = ("id", "paper_id", "number")
     if select_folder_id is None:
         fields += ("content",)
     pub_rows = list(PublishedQuestion.objects.filter(status=PublishedQuestion.Status.PUBLISHED).values(*fields))
@@ -723,8 +723,7 @@ def _build_tree(state: dict, *, select_folder_id: str | None = None) -> dict:
             raise FolderError("找不到指定文件夹", 404)
         selected = uf_subtree_qids(select_folder_id)
         rows = sorted(
-            (row for row in pub_rows if str(row["id"]) in selected),
-            key=lambda row: (row["number"], str(row["id"])),
+            (row for row in pub_rows if str(row["id"]) in selected), key=lambda row: (row["number"], str(row["id"]))
         )
         return {"ids": [str(row["id"]) for row in rows]}
 

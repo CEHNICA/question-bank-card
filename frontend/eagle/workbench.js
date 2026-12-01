@@ -14714,20 +14714,22 @@
           curPathId = folderParentRegistry.get(curPathId);
         }
       }
-      const hasParentPath = fullPathParts.length > 1 && (
-        node.type === 'userfolder' ||
-        node.type === 'paper' ||
-        node.type === 'book' ||
-        node.type === 'book_chapter' ||
-        node.type === 'book_section' ||
-        node.type === 'custom'
-      );
+      // 有上级路径就把「路径：…」带进气泡正文。
+      // 注意类型名是 bookchapter / booksection（没有下划线）—— 早先写成
+      // book_chapter / book_section，导致章、节这两类节点的路径永远算不出来，
+      // 气泡里只剩一个时间戳。
+      const pathTipTypes = ['userfolder', 'paper', 'book', 'bookchapter', 'booksection', 'custom'];
+      const hasParentPath = fullPathParts.length > 1 && pathTipTypes.includes(node.type);
+      // 「被挡住才弹」是用户定的规矩，所以章、节只带路径、仍然只在截断时弹；
+      // 只有下面这几种（路径信息本身就是想看的东西）才允许没截断也弹。
+      const alwaysTipTypes = ['userfolder', 'paper', 'book', 'custom'];
+      const alwaysShowTip = hasParentPath && alwaysTipTypes.includes(node.type);
       const pathText = hasParentPath ? ('路径：' + fullPathParts.join(' / ')) : '';
       const rawTipBody = [pathText, node.createdLabel || (node.type === 'tag' ? '拖题贴标；拖标签改归属，按住 Alt 可多父' : '')].filter(Boolean).join(' · ');
       const tipTitle = escapeHtml(node.label || '');
       const tipBody = escapeHtml(rawTipBody);
       const timeTip = tipTitle
-        ? ` data-tip-title="${tipTitle}"${tipBody ? ` data-tip-body="${tipBody}"` : ''} data-tip-when-truncated="1"${hasParentPath ? ' data-tip-always="1"' : ''}`
+        ? ` data-tip-title="${tipTitle}"${tipBody ? ` data-tip-body="${tipBody}"` : ''} data-tip-when-truncated="1"${alwaysShowTip ? ' data-tip-always="1"' : ''}`
         : '';
       const isMethodTag = node.type === 'tag' && node.tagKind === 'method';
       const activeCls = isActive

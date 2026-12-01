@@ -98,16 +98,21 @@ class OneNoteLinkTests(TestCase):
         render.return_value = _sample_png_bytes()
         existing_note = {"page_id": "original", "url": "onenote:original"}
         second = PublishedQuestion.objects.create(
-            source_filename="虚构教辅.pdf", number=7, question_type="free_response", version=1,
-            content={"stem": "虚构题 7"}, extras={"onenote": existing_note}, content_hash="b" * 64,
+            source_filename="虚构教辅.pdf",
+            number=7,
+            question_type="free_response",
+            version=1,
+            content={"stem": "虚构题 7"},
+            extras={"onenote": existing_note},
+            content_hash="b" * 64,
         )
         first_ids = [str(self.item.pk), str(second.pk)]
-        folder = library_folders.mutate({
-            "action": "create", "name": "虚构练习", "question_ids": [first_ids[0]],
-        })["user_folders"][0]
-        library_folders.mutate({
-            "action": "create", "name": "虚构子文件夹", "parent_id": folder["id"], "question_ids": first_ids,
-        })
+        folder = library_folders.mutate({"action": "create", "name": "虚构练习", "question_ids": [first_ids[0]]})[
+            "user_folders"
+        ][0]
+        library_folders.mutate(
+            {"action": "create", "name": "虚构子文件夹", "parent_id": folder["id"], "question_ids": first_ids}
+        )
         captured = []
 
         def fake_bridge(op, **params):
@@ -120,8 +125,7 @@ class OneNoteLinkTests(TestCase):
                 "section": params["name"],
                 "firstPageId": f"page-{ids[0]}",
                 "pages": [
-                    {"questionId": qid, "page": {"id": f"page-{qid}", "link": f"onenote:page-{qid}"}}
-                    for qid in ids
+                    {"questionId": qid, "page": {"id": f"page-{qid}", "link": f"onenote:page-{qid}"}} for qid in ids
                 ],
             }
 
@@ -142,10 +146,14 @@ class OneNoteLinkTests(TestCase):
         self.assertIn("onenote:original", captured[0]["items"][1]["pageXml"])
         token = captured[0]["name"].split()[-1]
         self.assertIn(f"tiyouju://practice/{token}", captured[0]["items"][0]["pageXml"])
-        self.assertEqual(tiyouju_protocol.parse_protocol_action(f"tiyouju://practice/{token}"), {
-            "action": "practice", "practice_id": token,
-        })
-        with tempfile.TemporaryDirectory() as temp, patch.object(tiyouju_protocol, "_runtime_dirs", return_value=[Path(temp)]):
+        self.assertEqual(
+            tiyouju_protocol.parse_protocol_action(f"tiyouju://practice/{token}"),
+            {"action": "practice", "practice_id": token},
+        )
+        with (
+            tempfile.TemporaryDirectory() as temp,
+            patch.object(tiyouju_protocol, "_runtime_dirs", return_value=[Path(temp)]),
+        ):
             tiyouju_protocol.dispatch_protocol_action(f"tiyouju://practice/{token}")
             payload = tiyouju_protocol.consume_deep_link()
             self.assertEqual(payload["practice_id"], token)

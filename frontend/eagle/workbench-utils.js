@@ -338,6 +338,32 @@
       el.removeAttribute('title');
     }
 
+    // text-overflow: ellipsis 时 scrollWidth 靠不住：Chromium 把被裁掉的尾巴
+    // 一起算进省略号里，文字明明只多出来 1px，scrollWidth 却可能等于 clientWidth，
+    // 于是「明明有省略号」被判成「没被挡住」，气泡就不弹了（2026-12-01 用户报的）。
+    // 可靠的问法是量文字自己的排版宽度：Range 的 rect 是未裁剪的真实宽度，
+    // 而且和 getBoundingClientRect() 共用同一套缩放后坐标，界面缩放（zoom）不会串味。
+    function isEagleTextClipped(el) {
+      if (!el || el.nodeType !== 1) return false;
+      if (el.clientWidth <= 0 || el.clientHeight <= 0) return false;
+      let cs = null;
+      try { cs = window.getComputedStyle(el); } catch (_) { return false; }
+      if (!cs || cs.textOverflow !== 'ellipsis') return false;
+      let range = null;
+      try {
+        range = document.createRange();
+        range.selectNodeContents(el);
+      } catch (_) { return false; }
+      const textRect = range.getBoundingClientRect();
+      const boxRect = el.getBoundingClientRect();
+      if (!textRect || !boxRect || !(textRect.width > 0)) return false;
+      // overflow 裁在 padding box 上，所以拿 padding box 的宽度去比。
+      const borderLeft = parseFloat(cs.borderLeftWidth) || 0;
+      const borderRight = parseFloat(cs.borderRightWidth) || 0;
+      const paddingBox = boxRect.width - borderLeft - borderRight;
+      return textRect.width > paddingBox + 0.5;
+    }
+
     function isEagleTipHostTruncated(host) {
       if (!host) return false;
       const nodes = [host];
@@ -347,6 +373,7 @@
       for (let i = 0; i < nodes.length; i += 1) {
         const el = nodes[i];
         if (!el || el.nodeType !== 1) continue;
+        if (isEagleTextClipped(el)) return true;
         if (el.scrollWidth > el.clientWidth + 1) return true;
         if (el.scrollHeight > el.clientHeight + 1) return true;
       }

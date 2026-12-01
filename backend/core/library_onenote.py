@@ -746,8 +746,13 @@ def _question_rows(publication: PublishedQuestion, png: bytes | None, *, header_
 
 
 def build_page_xml(
-    publication: PublishedQuestion, title: str, png: bytes | None, *,
-    header_label: str = "", practice_id: str = "", original_note_url: str = "",
+    publication: PublishedQuestion,
+    title: str,
+    png: bytes | None,
+    *,
+    header_label: str = "",
+    practice_id: str = "",
+    original_note_url: str = "",
 ) -> str:
     """生成 OneNote 答题页的完整页面 XML（页面 ID 用占位符，由桥接脚本建页后替换）。
 
@@ -756,13 +761,18 @@ def build_page_xml(
     rows = _question_rows(publication, png, header_label=header_label)
     if practice_id:
         sort_link = f"{BACKLINK_SCHEME}://practice/{practice_id}"
-        rows.insert(0, _text_oe(
-            f'{_span(PRACTICE_SHORTCUTS, size="10.0pt", color="#475569")}'
-            f'&nbsp;&nbsp;<a href="{sort_link}">{_span("调整本组题序", size="10.0pt", color="#4B5563")}</a>'
-        ))
+        rows.insert(
+            0,
+            _text_oe(
+                f"{_span(PRACTICE_SHORTCUTS, size='10.0pt', color='#475569')}"
+                f'&nbsp;&nbsp;<a href="{sort_link}">{_span("调整本组题序", size="10.0pt", color="#4B5563")}</a>'
+            ),
+        )
         if original_note_url.startswith("onenote:"):
             link = html.escape(original_note_url, quote=True)
-            rows.insert(2, _text_oe(f'<a href="{link}">{_span("打开此题原有笔记", size="10.0pt", color="#4B5563")}</a>'))
+            rows.insert(
+                2, _text_oe(f'<a href="{link}">{_span("打开此题原有笔记", size="10.0pt", color="#4B5563")}</a>')
+            )
     return (
         '<?xml version="1.0"?>'
         f'<one:Page xmlns:one="{ONE_NS}" ID="{PAGE_ID_PLACEHOLDER}">'
@@ -867,17 +877,19 @@ def _new_page_record(data: dict, title: str, notebook: str, section: str) -> dic
         "notebook": notebook,
         "section": section,
         "updated_at": datetime.now(UTC).isoformat(),
-        "attempts": [{
-            "attempt": 1,
-            "created_at": created_iso,
-            "date": created_date,
-            "label": f"{created_date} 笔记",
-            "outline_id": outline_id,
-            "focus_object_id": str(data.get("focusObjectId") or outline_id).strip(),
-            "object_url": str(data.get("objectUrl") or link).strip(),
-            "x": DEFAULT_OUTLINE_X_PT,
-            "y": DEFAULT_OUTLINE_Y_PT,
-        }],
+        "attempts": [
+            {
+                "attempt": 1,
+                "created_at": created_iso,
+                "date": created_date,
+                "label": f"{created_date} 笔记",
+                "outline_id": outline_id,
+                "focus_object_id": str(data.get("focusObjectId") or outline_id).strip(),
+                "object_url": str(data.get("objectUrl") or link).strip(),
+                "x": DEFAULT_OUTLINE_X_PT,
+                "y": DEFAULT_OUTLINE_Y_PT,
+            }
+        ],
     }
 
 
@@ -964,7 +976,9 @@ def _save_practice(practice_id: str, state: dict) -> None:
     path.parent.mkdir(parents=True, exist_ok=True)
     temp_path = None
     try:
-        with tempfile.NamedTemporaryFile(mode="w", dir=path.parent, encoding="utf-8", suffix=".tmp", delete=False) as temp:
+        with tempfile.NamedTemporaryFile(
+            mode="w", dir=path.parent, encoding="utf-8", suffix=".tmp", delete=False
+        ) as temp:
             temp_path = Path(temp.name)
             json.dump(state, temp, ensure_ascii=False)
         temp_path.replace(path)
@@ -981,10 +995,10 @@ def open_practice(question_ids: list[str]) -> dict:
         if len(publications) != len(question_ids):
             raise OneNoteError("部分选中的题目已不在题库，请刷新后重新选择。")
 
-        listed = (call_bridge("list").get("notebooks") or [])
+        listed = call_bridge("list").get("notebooks") or []
         notebooks = [nb for nb in listed if nb.get("kind") == "notebook"]
         if not notebooks and _ensure_desktop_window():
-            listed = (call_bridge("list").get("notebooks") or [])
+            listed = call_bridge("list").get("notebooks") or []
             notebooks = [nb for nb in listed if nb.get("kind") == "notebook"]
         if not notebooks:
             raise OneNoteError("请先在桌面版 OneNote 打开一个笔记本，再开始连续做题。")
@@ -993,7 +1007,7 @@ def open_practice(question_ids: list[str]) -> dict:
         if state:
             notebook = next((nb for nb in notebooks if nb.get("id") == state["notebook_id"]), None)
             if notebook is None:
-                raise OneNoteError(f'请先在 OneNote 打开此组练习所在的「{state["notebook"]}」笔记本。')
+                raise OneNoteError(f"请先在 OneNote 打开此组练习所在的「{state['notebook']}」笔记本。")
         else:
             dedicated = [nb for nb in notebooks if nb.get("name") == PRACTICE_NOTEBOOK_NAME]
             if len(dedicated) > 1:
@@ -1011,18 +1025,22 @@ def open_practice(question_ids: list[str]) -> dict:
             titles[qid] = title
             image = render_question_image(publication)
             image_required = (publication.content or {}).get("body_mode") == "source_image"
-            page_xml = "" if image_required and image is None else build_page_xml(
-                publication, title, image, practice_id=signature, original_note_url=str(note.get("url") or ""),
+            page_xml = (
+                ""
+                if image_required and image is None
+                else build_page_xml(
+                    publication, title, image, practice_id=signature, original_note_url=str(note.get("url") or "")
+                )
             )
-            items.append({
-                "id": qid,
-                "existingPageId": str(note.get("page_id") or ""),
-                "pageXml": page_xml,
-            })
+            items.append({"id": qid, "existingPageId": str(note.get("page_id") or ""), "pageXml": page_xml})
 
         data = call_bridge(
-            "practice_pages", timeout_seconds=120,
-            notebookId=notebook["id"], group="连续练习", name=section_name, items=items,
+            "practice_pages",
+            timeout_seconds=120,
+            notebookId=notebook["id"],
+            group="连续练习",
+            name=section_name,
+            items=items,
         )
         records = {}
         pages = data.get("pages") or []
@@ -1036,10 +1054,15 @@ def open_practice(question_ids: list[str]) -> dict:
                 _save_onenote_record(publication, record)
                 records[qid] = record
         if data.get("errors") or not data.get("firstPageId") or len(pages) != len(question_ids):
-            failed = [str(publications[row["questionId"]].number) for row in data.get("errors") or [] if row.get("questionId") in publications]
+            failed = [
+                str(publications[row["questionId"]].number)
+                for row in data.get("errors") or []
+                if row.get("questionId") in publications
+            ]
             details = f"未完成的题号：{'、'.join(failed)}。" if failed else ""
             return {
-                "ok": False, "records": records,
+                "ok": False,
+                "records": records,
                 "error": f"已准备 {len(pages)} 道题，连续练习未完整打开。{details}请检查题面和 OneNote 后重试。",
             }
         first = pages[0]["page"]
@@ -1047,7 +1070,9 @@ def open_practice(question_ids: list[str]) -> dict:
         _ensure_protocol_background()
         opened = _refine_open(data["firstPageId"], first.get("link"))
         return {
-            "ok": opened, "records": records, "count": len(pages),
+            "ok": opened,
+            "records": records,
+            "count": len(pages),
             "error": "" if opened else "练习已准备好，但 OneNote 未切到第一题。可再次点击打开。",
         }
 
@@ -1566,14 +1591,19 @@ def onenote_practice_detail_view(request: HttpRequest, practice_id: str) -> Json
     if len(items) != len(state["ids"]):
         return JsonResponse({"ok": False, "error": "这组练习中有题目已不在题库，无法更新题序。"}, status=409)
     data = {str(pk): item for pk, item in items.items()}
-    return JsonResponse({
-        "ok": True,
-        "items": [{
-            "id": qid,
-            "label": f"第 {data[qid].number} 题 · {library.short_id_for(qid)}",
-            "preview": " ".join(str((data[qid].content or {}).get("stem") or "").split())[:100],
-        } for qid in state["ids"]],
-    })
+    return JsonResponse(
+        {
+            "ok": True,
+            "items": [
+                {
+                    "id": qid,
+                    "label": f"第 {data[qid].number} 题 · {library.short_id_for(qid)}",
+                    "preview": " ".join(str((data[qid].content or {}).get("stem") or "").split())[:100],
+                }
+                for qid in state["ids"]
+            ],
+        }
+    )
 
 
 @csrf_exempt
@@ -1596,10 +1626,16 @@ def onenote_practice_view(request: HttpRequest) -> JsonResponse:
         except library_folders.FolderError as err:
             return JsonResponse({"ok": False, "error": str(err)}, status=err.status)
         if not 2 <= len(folder_ids) <= 50:
-            return JsonResponse({"ok": False, "error": "文件夹内需有 2 到 50 道已入库的题；也可以手动勾选。"}, status=400)
+            return JsonResponse(
+                {"ok": False, "error": "文件夹内需有 2 到 50 道已入库的题；也可以手动勾选。"}, status=400
+            )
         preferred = payload.get("preferred_ids")
         allowed = set(folder_ids)
-        ordered = dict.fromkeys(qid for qid in preferred if isinstance(qid, str) and qid in allowed) if isinstance(preferred, list) else {}
+        ordered = (
+            dict.fromkeys(qid for qid in preferred if isinstance(qid, str) and qid in allowed)
+            if isinstance(preferred, list)
+            else {}
+        )
         raw_ids = list(dict.fromkeys([*ordered, *folder_ids]))
     if not isinstance(raw_ids, list) or not 2 <= len(raw_ids) <= 50:
         return JsonResponse({"ok": False, "error": "请勾选 2 到 50 道题开始连续练习。"}, status=400)

@@ -276,7 +276,6 @@ class FreeProviderTests(SimpleTestCase):
         # 别的服务商不该被塞上这些头
         self.assertEqual(provider_catalog.request_headers("https://api.minimax.cn/v1"), {})
 
-
     def test_zhipu_vision_disables_thinking_and_auto_route_allows_fallback_under_selected_only(self):
         from . import features
 

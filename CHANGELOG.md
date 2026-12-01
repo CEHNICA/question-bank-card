@@ -3,6 +3,17 @@
 这里记录源码改动；可下载安装包的版本以 [Releases](https://github.com/CEHNICA/question-bank-card/releases) 为准。
 
 
+## 2.3.37
+
+**被省略号挡住的字，现在一定能看到全名；题号上限从 999 放宽到 9999。**
+
+- 说明见 [2.3.37 更新说明](docs/release-notes-v2.3.37.md)。本版 Windows 安装包未签名。
+
+- **截断判据改用实测排版宽度（`frontend/eagle/workbench-utils.js`）**：`text-overflow: ellipsis` 时 Chromium 的 `scrollWidth` 会把被裁掉的尾巴算进省略号里，文字多出来不到 1px 时 `scrollWidth === clientWidth`，老判据（`scrollWidth > clientWidth + 1`）因此判成「没被挡住」，气泡不弹。新增 `isEagleTextClipped()`，用 `Range.selectNodeContents()` 量文字未裁剪的真实排版宽度，和元素 padding box 比（`Range` 与 `getBoundingClientRect()` 共用同一套缩放后坐标，界面缩放不影响判断）。
+- **章节、小节节点的气泡补上路径（`frontend/eagle/workbench.js`）**：类型名是 `bookchapter` / `booksection`（没有下划线），早先写成 `book_chapter` / `book_section` 导致「路径：…」永远算不出来，气泡里只剩时间戳。章、节仍然遵守「被挡住才弹」。
+- **左右栏比例一次性回到默认（`frontend/eagle/index.html`）**：新增一次性迁移 `eagle_layout_reset_20261201`，清掉 `eagle_sidebar_width_px` / `eagle_inspector_width_px`，让左栏回到 180、右栏回到 240。只复位一次，之后用户再拖以拖的为准。
+- **题号上限 999 → 9999（`backend/core/question_layout.py`、`frontend/original-paper-layout.js`、`frontend/app.js`、`frontend/index.html`）**：数据库字段本来就是 `PositiveIntegerField()`（无上限），卡的是应用层 6 处校验；合书后一个题组里塞进几百上千题就会撞上 999。前后端统一改用 `MAX_QUESTION_NUMBER = 9999`。
+
 ## 2.3.36
 
 **工作台脚本再拆一层；OneNote 支持「放进一个分区连续做题」。**

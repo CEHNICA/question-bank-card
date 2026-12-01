@@ -4,9 +4,11 @@ const { nextCropNumber, cropDraftSnapshot, moveCropBox, createEditGuard, protect
 
 assert.equal(nextCropNumber([{ number: 1 }, { number: 2 }, { number: 4 }]), 3, "Missing numbers may be filled without renumbering existing questions");
 assert.equal(nextCropNumber([{ number: 8 }, { number: 9 }], 8), 10, "Continuing skips already occupied numbers");
-assert.equal(nextCropNumber([{ number: 999 }, { number: 1 }], 999), 2, "The last supported number wraps safely");
+// 题号上限 2026-12-01 从 999 放宽到 9999（用户投诉「只能写入 1~999 序号」）。
+assert.equal(nextCropNumber([{ number: 999 }], 999), 1000, "A group may keep numbering past the old 999 ceiling");
+assert.equal(nextCropNumber([{ number: 9999 }, { number: 1 }], 9999), 2, "The last supported number wraps safely");
 assert.equal(nextCropNumber([{ number: 1, group: { id: 12 } }, { number: 2, group: { id: 13 } }], 1, 13), 1, "Different groups have their own numbering");
-assert.equal(nextCropNumber(Array.from({ length: 999 }, (_, i) => ({ number: i + 1 }))), null, "A full group must not suggest a duplicate");
+assert.equal(nextCropNumber(Array.from({ length: 9999 }, (_, i) => ({ number: i + 1 }))), null, "A full group must not suggest a duplicate");
 assert.deepEqual(moveCropBox([2, 4, 202, 104], -5, -20), [0, 0, 200, 100], "Edge movement preserves crop width and height");
 assert.deepEqual(moveCropBox([800, 850, 999, 998], 20, 20), [801, 852, 1000, 1000]);
 assert.deepEqual(moveCropBox([10.1, 20.2, 300.3, 400.4], 5, 0), [15.1, 20.2, 305.3, 400.4]);
