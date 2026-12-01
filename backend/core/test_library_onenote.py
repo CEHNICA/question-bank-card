@@ -122,7 +122,10 @@ class OneNoteLinkTests(TestCase):
             captured.append(params)
             ids = [row["id"] for row in params["items"]]
             return {
-                "section": params["name"],
+                "section": "虚构练习分区（已改名）"
+                if params["sectionId"] or params["recoverPracticeId"]
+                else params["name"],
+                "sectionId": "practice-section-id",
                 "firstPageId": f"page-{ids[0]}",
                 "pages": [
                     {"questionId": qid, "page": {"id": f"page-{qid}", "link": f"onenote:page-{qid}"}} for qid in ids
@@ -142,6 +145,11 @@ class OneNoteLinkTests(TestCase):
             self.assertEqual([row["id"] for row in captured[-1]["items"]], ids)
             navigate.assert_called_with(f"page-{ids[0]}", f"onenote:page-{ids[0]}")
         self.assertEqual(captured[0]["name"], captured[1]["name"])
+        self.assertEqual(captured[0]["sectionId"], "")
+        self.assertEqual(captured[1]["sectionId"], "practice-section-id")
+        self.assertEqual(
+            [row["practicePageId"] for row in captured[1]["items"]], [f"page-{qid}" for qid in reversed_ids]
+        )
         self.assertIn("Ctrl + Page Down", captured[0]["items"][0]["pageXml"])
         self.assertIn("onenote:original", captured[0]["items"][1]["pageXml"])
         token = captured[0]["name"].split()[-1]
@@ -160,6 +168,17 @@ class OneNoteLinkTests(TestCase):
             self.assertEqual(payload["action"], "practice")
         detail = self.client.get(f"{url}/{token}")
         self.assertEqual([row["id"] for row in detail.json()["items"]], reversed_ids)
+        legacy_state = library_onenote._read_practice(token)
+        legacy_state.pop("section_id")
+        legacy_state.pop("pages")
+        library_onenote._save_practice(token, legacy_state)
+        legacy_response = self.client.post(
+            url, {"ids": reversed_ids}, content_type="application/json", HTTP_X_QB_REQUEST="1"
+        )
+        self.assertEqual(legacy_response.status_code, 200, legacy_response.content)
+        self.assertEqual(captured[-1]["sectionId"], "")
+        self.assertEqual(captured[-1]["recoverPracticeId"], token)
+        self.assertEqual(library_onenote._read_practice(token)["section_id"], "practice-section-id")
         self.item.refresh_from_db()
         second.refresh_from_db()
         self.assertEqual(self.item.extras["onenote"]["page_id"], f"page-{self.item.pk}")

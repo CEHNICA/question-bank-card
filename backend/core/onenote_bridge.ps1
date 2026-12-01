@@ -285,6 +285,16 @@ function Get-PageContent([object]$one, [string]$id) {
 }
 
 function Set-OneNoteQuestionPage($one, [string]$sectionId, [string]$rawPageXml, [string]$targetId) {
+  $srcDoc = New-Object System.Xml.XmlDocument
+  $srcDoc.PreserveWhitespace = $true
+  $srcDoc.LoadXml($rawPageXml)
+  if ($srcDoc.DocumentElement.LocalName -ne 'Page' -or $srcDoc.DocumentElement.NamespaceURI -ne $ONE_NS) {
+    throw 'Expected OneNote page XML.'
+  }
+  $srcNs = New-Object System.Xml.XmlNamespaceManager($srcDoc.NameTable)
+  $srcNs.AddNamespace('one', $ONE_NS)
+
+  $created = $false
   $skeleton = $null
   if ($targetId) {
     try {
@@ -296,14 +306,9 @@ function Set-OneNoteQuestionPage($one, [string]$sectionId, [string]$rawPageXml, 
   if (-not $targetId) {
     [void]$one.CreateNewPage($sectionId, [ref]$targetId)
     if (-not $targetId) { throw 'CreateNewPage returned no page id' }
+    $created = $true
     $skeleton = Get-PageContent $one $targetId
   }
-
-  $srcDoc = New-Object System.Xml.XmlDocument
-  $srcDoc.PreserveWhitespace = $true
-  $srcDoc.LoadXml($rawPageXml.Replace('__QB_PAGE_ID__', $targetId))
-  $srcNs = New-Object System.Xml.XmlNamespaceManager($srcDoc.NameTable)
-  $srcNs.AddNamespace('one', $ONE_NS)
 
   $doc = New-Object System.Xml.XmlDocument
   $doc.PreserveWhitespace = $true
@@ -340,7 +345,20 @@ function Set-OneNoteQuestionPage($one, [string]$sectionId, [string]$rawPageXml, 
     }
   }
 
-  [void]$one.UpdatePageContent($doc.OuterXml)
+  try {
+    [void]$one.UpdatePageContent($doc.OuterXml)
+  } catch {
+    # A failed update may have succeeded remotely or the page may have since
+    # been edited. Clean up only the untouched blank page allocated above.
+    if ($created) {
+      try {
+        if ((Get-PageContent $one $targetId) -ceq $skeleton) {
+          [void]$one.DeleteHierarchy($targetId)
+        }
+      } catch {}
+    }
+    throw
+  }
   $link = $null
   try { [void]$one.GetHyperlinkToObject([string]$targetId, '', [ref]$link) } catch {}
 
@@ -392,7 +410,23 @@ function Test-OneNoteContainerWritable($node) {
   return $true
 }
 
-function Get-OrCreatePracticeSection($one, [string]$notebookId, [string]$groupName, [string]$sectionName) {
+function Find-LegacyPracticeSection($one, [string]$groupId, [string]$practiceId) {
+  [xml]$tree = Get-Hierarchy $one $groupId $HS_PAGES
+  $pattern = [regex]::Escape("tiyouju://practice/$practiceId") + '(?=["''<\s])'
+  $sections = @(foreach ($candidate in $tree.SelectNodes("//*[local-name()='Section']")) {
+    if (-not (Test-OneNoteContainerWritable $candidate)) { continue }
+    foreach ($page in $candidate.SelectNodes("./*[local-name()='Page']")) {
+      if ((Get-PageContent $one ($page.GetAttribute('ID'))) -match $pattern) {
+        $candidate
+        break
+      }
+    }
+  })
+  if ($sections.Count -gt 1) { throw 'More than one OneNote section contains this practice. Check the sections in OneNote.' }
+  if ($sections.Count -eq 1) { return $sections[0] }
+}
+
+function Get-OrCreatePracticeSection($one, [string]$notebookId, [string]$groupName, [string]$sectionName, [string]$previousId, [string]$recoverPracticeId) {
   [xml]$hier = Get-Hierarchy $one $notebookId $HS_SECTIONS
   $ns = New-Object System.Xml.XmlNamespaceManager($hier.NameTable)
   $ns.AddNamespace('one', $hier.DocumentElement.NamespaceURI)
@@ -401,12 +435,23 @@ function Get-OrCreatePracticeSection($one, [string]$notebookId, [string]$groupNa
     throw 'The selected OneNote notebook is unavailable or read-only.'
   }
 
+  if ($previousId) {
+    $savedSection = $notebook.SelectNodes('.//one:Section', $ns) | Where-Object { $_.GetAttribute('ID') -eq $previousId } | Select-Object -First 1
+    if (-not $savedSection -or -not (Test-OneNoteContainerWritable $savedSection)) {
+      throw 'The saved practice section is missing or read-only. Check its location in OneNote.'
+    }
+    return @{ id = $previousId; name = $savedSection.GetAttribute('name') }
+  }
+
   $section = $null
   $group = $notebook.SelectNodes('one:SectionGroup', $ns) | Where-Object { $_.GetAttribute('name') -eq $groupName } | Select-Object -First 1
   if ($group) {
     if (-not (Test-OneNoteContainerWritable $group)) { throw 'The practice group is unavailable or read-only.' }
     $groupId = $group.GetAttribute('ID')
     $section = $group.SelectNodes('one:Section', $ns) | Where-Object { $_.GetAttribute('name') -eq $sectionName } | Select-Object -First 1
+    if (-not $section -and $recoverPracticeId) {
+      $section = Find-LegacyPracticeSection $one $groupId $recoverPracticeId
+    }
   } else {
     $groupId = $null
     # CreateFileType.cftFolder = 2.
@@ -415,13 +460,13 @@ function Get-OrCreatePracticeSection($one, [string]$notebookId, [string]$groupNa
   }
   if ($section) {
     if (-not (Test-OneNoteContainerWritable $section)) { throw 'The practice section is unavailable or read-only.' }
-    return $section.GetAttribute('ID')
+    return @{ id = $section.GetAttribute('ID'); name = $section.GetAttribute('name') }
   }
   $sectionId = $null
   # CreateFileType.cftSection = 3. The suffix is stripped from the displayed name.
   [void]$one.OpenHierarchy("$sectionName.one", $groupId, [ref]$sectionId, 3)
   if (-not $sectionId) { throw 'OneNote did not return a practice section ID.' }
-  return [string]$sectionId
+  return @{ id = [string]$sectionId; name = $sectionName }
 }
 
 function Get-PracticePages($one, [string]$sectionId) {
@@ -459,16 +504,23 @@ function Set-PracticePageOrder($one, [string]$notebookId, [string]$sectionId, [s
 
 function Open-PracticePages($one, $params) {
   $notebookId = [string]$params.notebookId
-  $sectionId = Get-OrCreatePracticeSection $one $notebookId ([string]$params.group) ([string]$params.name)
+  $section = Get-OrCreatePracticeSection $one $notebookId ([string]$params.group) ([string]$params.name) ([string]$params.sectionId) ([string]$params.recoverPracticeId)
+  $sectionId = $section.id
   $known = @{}
-  $allIds = @()
-  foreach ($page in (Get-PracticePages $one $sectionId)) {
-    $id = $page.GetAttribute('ID')
-    $allIds += $id
-    $xml = Get-PageContent $one $id
-    if ($xml -match 'tiyouju://question/(?<id>[a-f0-9-]{36})(?=["''<\s])') {
-      $qid = $Matches.id
-      if (-not $known.ContainsKey($qid)) { $known[$qid] = $id }
+  $allIds = @(Get-PracticePages $one $sectionId | ForEach-Object { $_.GetAttribute('ID') })
+  foreach ($item in $params.items) {
+    $savedId = [string]$item.practicePageId
+    if (-not $savedId -or $savedId -notin $allIds) { $savedId = [string]$item.existingPageId }
+    if ($savedId -and $savedId -in $allIds) { $known[[string]$item.id] = $savedId }
+  }
+  if ($known.Count -lt $params.items.Count) {
+    foreach ($id in $allIds) {
+      if ($id -in $known.Values) { continue }
+      $xml = Get-PageContent $one $id
+      if ($xml -match 'tiyouju://question/(?<id>[a-f0-9-]{36})(?=["''<\s])') {
+        $qid = $Matches.id
+        if (-not $known.ContainsKey($qid)) { $known[$qid] = $id }
+      }
     }
   }
 
@@ -477,8 +529,7 @@ function Open-PracticePages($one, $params) {
   foreach ($item in $params.items) {
     $qid = [string]$item.id
     try {
-      $id = [string]$item.existingPageId
-      if (-not $id -or $id -notin $allIds) { $id = $known[$qid] }
+      $id = $known[$qid]
       if ($id) {
         $link = $null
         try { [void]$one.GetHyperlinkToObject($id, '', [ref]$link) } catch {}
@@ -505,7 +556,7 @@ function Open-PracticePages($one, $params) {
     }
     $firstPage = $practiceIds[0]
   }
-  return @{ section = [string]$params.name; firstPageId = $firstPage; pages = @($results); errors = @($errors) }
+  return @{ section = $section.name; sectionId = $sectionId; firstPageId = $firstPage; pages = @($results); errors = @($errors) }
 }
 
 # ---------- HTML -> text (the OneNote page body is HTML inside CDATA) ----------

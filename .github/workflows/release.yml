@@ -15,6 +15,9 @@ on:
 permissions:
   contents: write
 
+concurrency:
+  group: release-${{ github.ref }}
+
 jobs:
   release:
     runs-on: windows-latest
@@ -175,7 +178,7 @@ jobs:
       - name: Assemble the public assets
         run: python packaging/make_release_essentials.py ${{ steps.version.outputs.version }}
 
-      - name: Create the release
+      - name: Upload and verify the release before publishing
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         shell: pwsh
@@ -183,35 +186,12 @@ jobs:
           $version = '${{ steps.version.outputs.version }}'
           $notes = "docs/release-notes-v$version.md"
           if (-not (Test-Path $notes)) { throw "找不到单版说明 $notes" }
-          # 标题写明签没签名：签过就是普通标题，没签就带「未签名版」——
-          # 未签名包不许冒充已签名发行版。
           $title = if ('${{ steps.signpath.outputs.enabled }}' -eq 'true') { "题有据 $version" } else { "题有据 $version（未签名版）" }
-          # 可以重跑：同一个版本再次出包时，如果已经发布过，
-          # 就改一下它的说明和文件，不要再创建一次。
-          $existing = gh release view "v$version" --repo $env:GITHUB_REPOSITORY --json tagName --jq .tagName 2>$null
-          if ($existing) {
-            Write-Host "v$version 已经发布过，改说明和文件"
-            gh release edit "v$version" `
-              --repo $env:GITHUB_REPOSITORY `
-              --title $title `
-              --notes-file $notes
-          } else {
-            gh release create "v$version" `
-              --repo $env:GITHUB_REPOSITORY `
-              --title $title `
-              --notes-file $notes
-          }
-
-      - name: Upload the assets
-        env:
-          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-        shell: pwsh
-        run: |
-          $version = '${{ steps.version.outputs.version }}'
-          $assets = "packaging/dist/releases/$version-public"
-          Get-ChildItem $assets -File | ForEach-Object {
-            gh release upload "v$version" $_.FullName --repo $env:GITHUB_REPOSITORY --clobber
-          }
+          $commit = git rev-parse HEAD
+          if ($LASTEXITCODE -ne 0) { throw '无法读取当前 Git 提交。' }
+          . ./packaging/release-github.ps1
+          Publish-GitHubRelease -Repository $env:GITHUB_REPOSITORY -Version $version -Commit ($commit.Trim()) `
+            -Title $title -NotesFile $notes -AssetDirectory "packaging/dist/releases/$version-public"
 
       - name: Warm website release mirror
         shell: pwsh

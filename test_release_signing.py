@@ -138,6 +138,121 @@ class ReleaseSigningTests(unittest.TestCase):
         )
         self.assertNotEqual(result.returncode, 0)
 
+    def publish_fixture(self, scenario: str, *, draft: bool = False) -> tuple[subprocess.CompletedProcess, list[str]]:
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp)
+            assets = root / "assets"
+            assets.mkdir()
+            for name in ("TiYouJu-Setup-2.3.37.exe", "SHA256SUMS.txt", "source.zip"):
+                (assets / name).write_bytes(f"fixture {name}".encode())
+            asset_info = r"""
+$fixtureAssets = @(Get-ChildItem -LiteralPath $env:QB_TEST_RELEASE_DIR -File | ForEach-Object {
+    @{
+        name = $_.Name
+        size = $_.Length
+        state = 'uploaded'
+        digest = 'sha256:' + (Get-FileHash -LiteralPath $_.FullName -Algorithm SHA256).Hash.ToLowerInvariant()
+    }
+})
+$scenario = $env:QB_TEST_RELEASE_SCENARIO
+$global:LASTEXITCODE = 0
+function gh {
+    $global:LASTEXITCODE = 0
+    $command = $args -join ' '
+    Add-Content -LiteralPath $env:QB_TEST_RELEASE_CALLS -Value $command
+    if ($args[0] -eq 'api') {
+        if ($command -match '/git/ref/') {
+            switch ($scenario) {
+                'missing-tag' { $global:LASTEXITCODE = 1; return }
+                'wrong-tag' { '{"object":{"type":"commit","sha":"different"}}'; return }
+                'annotated' { '{"object":{"type":"tag","sha":"tag-object"}}'; return }
+            }
+        }
+        '{"object":{"type":"commit","sha":"expected"}}'
+        return
+    }
+    if ($args[1] -eq 'view') {
+        if ($args -contains 'isDraft,assets') {
+            if ($scenario -eq 'bad-digest') { $fixtureAssets[0].digest = 'sha256:wrong' }
+            if ($scenario -eq 'missing-asset') { $fixtureAssets = @($fixtureAssets | Select-Object -Skip 1) }
+            @{isDraft=$true;assets=$fixtureAssets} | ConvertTo-Json -Depth 4 -Compress
+        } elseif ($scenario -eq 'published') {
+            '{"isDraft":false}'
+        } elseif ($scenario -eq 'resume') {
+            '{"isDraft":true}'
+        } else {
+            $global:LASTEXITCODE = 1
+        }
+        return
+    }
+    if ($args[1] -eq 'upload' -and $scenario -eq 'upload-failed') { $global:LASTEXITCODE = 1 }
+}
+"""
+            command = (
+                "$ErrorActionPreference = 'Stop'; "
+                + asset_info
+                + "\n. "
+                + ps_literal(ROOT / "packaging/release-github.ps1")
+                + "\nPublish-GitHubRelease -Repository 'fixtures/sample' -Version '2.3.37' -Commit 'expected'"
+                + " -Title 'Fixture' -NotesFile 'notes.md' -AssetDirectory "
+                + ps_literal(assets)
+                + (" -Draft" if draft else "")
+            )
+            calls = root / "calls.txt"
+            result = self.run_ps(
+                command,
+                {
+                    **os.environ,
+                    "QB_TEST_RELEASE_DIR": str(assets),
+                    "QB_TEST_RELEASE_SCENARIO": scenario,
+                    "QB_TEST_RELEASE_CALLS": str(calls),
+                },
+            )
+            return result, calls.read_text(encoding="utf-8").splitlines() if calls.exists() else []
+
+    def test_release_stays_private_until_every_draft_asset_matches(self):
+        for scenario in ("upload-failed", "bad-digest", "missing-asset"):
+            with self.subTest(scenario=scenario):
+                result, calls = self.publish_fixture(scenario)
+                self.assertNotEqual(result.returncode, 0, result.stdout)
+                self.assertTrue(
+                    any("release create" in call and "--draft --verify-tag" in call for call in calls), calls
+                )
+                self.assertFalse(any("--draft=false" in call for call in calls), calls)
+                self.assertEqual(any("isDraft,assets" in call for call in calls), scenario != "upload-failed", calls)
+
+    def test_matching_annotated_tag_or_existing_draft_can_publish(self):
+        for scenario in ("annotated", "resume"):
+            with self.subTest(scenario=scenario):
+                result, calls = self.publish_fixture(scenario)
+                self.assertEqual(result.returncode, 0, result.stderr)
+                self.assertIn("--draft=false", calls[-1])
+                verified = next(i for i, call in enumerate(calls) if "isDraft,assets" in call)
+                self.assertTrue(any("git/ref/tags/" in call for call in calls[verified + 1 : -1]), calls)
+                self.assertLess(next(i for i, call in enumerate(calls) if "release upload" in call), verified)
+                if scenario == "annotated":
+                    self.assertTrue(any("/git/tags/tag-object" in call for call in calls), calls)
+                else:
+                    self.assertFalse(any("release create" in call for call in calls), calls)
+
+    def test_invalid_remote_tag_and_existing_public_release_stop_before_upload(self):
+        for scenario in ("missing-tag", "wrong-tag", "published"):
+            with self.subTest(scenario=scenario):
+                result, calls = self.publish_fixture(scenario)
+                self.assertNotEqual(result.returncode, 0, result.stdout)
+                self.assertFalse(
+                    any(
+                        "release create" in call or "release edit" in call or "release upload" in call for call in calls
+                    ),
+                    calls,
+                )
+
+    def test_explicit_draft_mode_verifies_assets_without_publishing(self):
+        result, calls = self.publish_fixture("annotated", draft=True)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn("isDraft,assets", calls[-1])
+        self.assertFalse(any("--draft=false" in call for call in calls), calls)
+
 
 class ReleaseWorkflowTests(unittest.TestCase):
     def test_signing_steps_are_gated_on_configured_credentials(self):

@@ -1,8 +1,4 @@
-# 本机发版：打包 → 组装附件 → 建 Release 并上传。
-#
-# 为什么不是靠 .github/workflows/release.yml：那条流水线要求 SignPath 签名凭证，
-# 缺了会直接停手（``packaging/check_release_signing.ps1``），而目前发布的是「未签名版」。
-# 所以每次发版实际都是人工在本机跑一遍 —— 这个脚本就是那几步，只是不再靠记忆拼命令。
+# 本机发版：校验已推送的标签 → 打包 → 上传并校验草稿附件 → 发布未签名版。
 #
 #   pwsh -NoProfile -File packaging/release-local.ps1                  # 用 version.py 里的版本
 #   pwsh -NoProfile -File packaging/release-local.ps1 -Version 2.3.34
@@ -27,6 +23,8 @@ $Repo = Split-Path -Parent $PSScriptRoot
 $VenvPython = Join-Path $Repo 'backend\.venv\Scripts\python.exe'
 $BuildVenvPython = Join-Path $Repo 'packaging\.build\venv\Scripts\python.exe'
 $VersionFile = Join-Path $Repo 'backend\core\version.py'
+$Repository = 'CEHNICA/question-bank-card'
+. (Join-Path $PSScriptRoot 'release-github.ps1')
 
 function Say([string]$text) { Write-Host "==> $text" -ForegroundColor Cyan }
 function Fail([string]$text) { throw $text }
@@ -49,27 +47,15 @@ Set-Location $Repo
 if (git status --porcelain) {
     Fail '工作区还有没提交的改动。发版的包必须对得上仓库里的提交，先提交再发。'
 }
-$commit = (git rev-parse --short HEAD).Trim()
-# 标签可以已经打好（commit → tag → push → 发版是正常顺序），但必须指向当前提交；
-# 指向别处就说明版本号已经许给别的代码了，这时候发出去的包装的不是这一版。
-if (git tag --list "v$Version") {
-    $tagCommit = (git rev-list -n 1 "v$Version").Trim()
-    if ($tagCommit -ne (git rev-parse HEAD).Trim()) {
-        Fail "标签 v$Version 指向 $($tagCommit.Substring(0, 7))，不是当前提交 $commit。先确认标签该指向哪一版。"
-    }
-    Say "标签 v$Version 已经指向 $commit"
-}
-if (Get-Command gh -ErrorAction SilentlyContinue) {
-    $existing = gh release view "v$Version" --json tagName --jq .tagName 2>$null
-    if ($existing) {
-        Fail "GitHub 上已经有 v$Version 的 Release。要重发先 gh release delete v$Version，别在半截上再叠一次。"
-    }
-}
 if (-not $NotesFile) { $NotesFile = Join-Path $Repo "docs\release-notes-v$Version.md" }
 if (-not (Test-Path $NotesFile)) {
     Fail "找不到单版说明 $NotesFile（Release 正文就是它，缺了不能发）"
 }
 if (-not (Get-Command gh -ErrorAction SilentlyContinue)) { Fail '没装 GitHub CLI（gh），无法建 Release。' }
+$head = git rev-parse HEAD
+if ($LASTEXITCODE -ne 0) { Fail '无法读取当前 Git 提交。' }
+$commit = $head.Trim()
+Assert-GitHubReleaseTag -Repository $Repository -Tag "v$Version" -Commit $commit
 
 Say "提交 $commit；说明文件 $([System.IO.Path]::GetFileName($NotesFile))"
 
@@ -106,18 +92,15 @@ Say "SHA-256 核对通过：$actual"
 
 # ---------------------------------------------------------------- 发 Release
 
-Say '建 Release 并上传'
-$createArgs = @('release', 'create', "v$Version", '--title', "题有据 $Version（未签名版）", '--notes-file', $NotesFile)
-if ($Draft) { $createArgs += '--draft' }
-& gh @createArgs
-if ($LASTEXITCODE -ne 0) { Fail 'Release 创建失败（标签是不是已经发过了？）。' }
+Say '上传并校验 Release 草稿附件'
+Publish-GitHubRelease -Repository $Repository -Version $Version -Commit $commit `
+    -Title "题有据 $Version（未签名版）" -NotesFile $NotesFile -AssetDirectory $Assets -Draft:$Draft
 
-foreach ($file in $files) {
-    & gh release upload "v$Version" $file.FullName --clobber
-    if ($LASTEXITCODE -ne 0) { Fail "上传失败：$($file.Name)" }
+$url = "https://github.com/$Repository/releases/tag/v$Version"
+if ($Draft) {
+    Say "草稿已更新：$url"
+    return
 }
-
-$url = "https://github.com/CEHNICA/question-bank-card/releases/tag/v$Version"
 Say "发布完成：$url"
 Say "共 $($files.Count) 个附件，合计 $([math]::Round(($files | Measure-Object Length -Sum).Sum / 1MB, 1)) MB"
 
