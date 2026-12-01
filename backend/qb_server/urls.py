@@ -45,13 +45,9 @@ urlpatterns = [
         views._frontend("eagle/workbench-folder.js", "application/javascript; charset=utf-8"),
     ),
     path(
-        "eagle/workbench-utils.js",
-        views._frontend("eagle/workbench-utils.js", "application/javascript; charset=utf-8"),
+        "eagle/workbench-utils.js", views._frontend("eagle/workbench-utils.js", "application/javascript; charset=utf-8")
     ),
-    path(
-        "eagle/workbench.js",
-        views._frontend("eagle/workbench.js", "application/javascript; charset=utf-8"),
-    ),
+    path("eagle/workbench.js", views._frontend("eagle/workbench.js", "application/javascript; charset=utf-8")),
     # 试题篮的 A4 预览页：独立文档 + iframe 隔离（library.css 带 body 级全局样式）。
     # 必须走 _page 注入 ?v= 指纹：styles.css / exam-layout.js 等是一周长缓存，
     # 裸 _frontend 的 HTML 不带版本号时，改完靠右排版浏览器仍会吃旧 CSS/JS。

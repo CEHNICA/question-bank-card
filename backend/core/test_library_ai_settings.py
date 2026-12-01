@@ -1564,11 +1564,7 @@ class PerServiceKeyTests(IndependentAISettingsTests):
         # OpenCode Go 的网关缺 x-opencode-session 会直接 400 MissingSessionID；
         # 它还要客户端自报 User-Agent，而不是通用的 SDK 名字。
         saved = service.save(
-            {
-                "mode": "api",
-                "provider": "opencode_go",
-                "key": {"action": "replace", "value": "offline-opencode-go-key"},
-            }
+            {"mode": "api", "provider": "opencode_go", "key": {"action": "replace", "value": "offline-opencode-go-key"}}
         )
         self.assertEqual(saved["base_url"], provider_catalog.OPENCODE_GO_BASE)
         self.assertEqual(saved["model"], provider_catalog.OPENCODE_GO_ANSWER_MODEL)
@@ -1585,7 +1581,6 @@ class PerServiceKeyTests(IndependentAISettingsTests):
         self.assertEqual(call.args[0], provider_catalog.OPENCODE_GO_BASE + "/chat/completions")
         self.assertEqual(call.kwargs["headers"]["x-opencode-session"], provider_catalog.OPENCODE_GO_SESSION)
         self.assertTrue(call.kwargs["headers"]["User-Agent"].startswith("TiYouJu/"))
-
 
     def test_multi_key_token_pool_rotates_on_429_and_supports_zhipu_openrouter_gemini(self):
         # 1) 验证多密钥 Token 池在统一凭据存储下轮询与 429 自动切换备用密钥
