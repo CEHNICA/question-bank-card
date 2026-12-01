@@ -50,8 +50,20 @@ if (git status --porcelain) {
     Fail '工作区还有没提交的改动。发版的包必须对得上仓库里的提交，先提交再发。'
 }
 $commit = (git rev-parse --short HEAD).Trim()
+# 标签可以已经打好（commit → tag → push → 发版是正常顺序），但必须指向当前提交；
+# 指向别处就说明版本号已经许给别的代码了，这时候发出去的包装的不是这一版。
 if (git tag --list "v$Version") {
-    Fail "标签 v$Version 已经存在。同一个版本不重复发；要重发先确认旧标签是不是发错了。"
+    $tagCommit = (git rev-list -n 1 "v$Version").Trim()
+    if ($tagCommit -ne (git rev-parse HEAD).Trim()) {
+        Fail "标签 v$Version 指向 $($tagCommit.Substring(0, 7))，不是当前提交 $commit。先确认标签该指向哪一版。"
+    }
+    Say "标签 v$Version 已经指向 $commit"
+}
+if (Get-Command gh -ErrorAction SilentlyContinue) {
+    $existing = gh release view "v$Version" --json tagName --jq .tagName 2>$null
+    if ($existing) {
+        Fail "GitHub 上已经有 v$Version 的 Release。要重发先 gh release delete v$Version，别在半截上再叠一次。"
+    }
 }
 if (-not $NotesFile) { $NotesFile = Join-Path $Repo "docs\release-notes-v$Version.md" }
 if (-not (Test-Path $NotesFile)) {
