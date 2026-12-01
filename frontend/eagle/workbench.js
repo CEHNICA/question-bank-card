@@ -11088,8 +11088,7 @@
             </button>
           `).join('')}</div>`);
         } else if (failedSuggestion) {
-          const failMsg = (suggestion.message || '').trim();
-          parts.push(`<span class="eagle-ai-hint is-error" title="${escapeHtml(failMsg)}">上次生成没成功${failMsg ? '：' + escapeHtml(failMsg.slice(0, 60)) : ''}</span>`);
+          parts.push(renderAiTagFailure(suggestion.message));
         } else if (suggestion && (suggestion.status === 'queued' || suggestion.status === 'running') && (aiTagPollingPausedQuestions.has(activeQ.id) || isTagSuggestionStale(suggestion))) {
           parts.push(`<span class="eagle-ai-hint is-warn">上次排队没有出结果 · 可重新生成</span>`);
         } else if (suggestion && suggestion.status === 'stale') {
@@ -11129,7 +11128,7 @@
             const genIcon = isFresh
               ? ''
               : '<svg class="eagle-ai-action-ico" viewBox="0 0 16 16" fill="none" aria-hidden="true"><path d="M3.2 8a4.8 4.8 0 0 1 8.2-3.3M12.8 8a4.8 4.8 0 0 1-8.2 3.3" stroke="currentColor" stroke-width="1.4" stroke-linecap="round"/><path d="M11.1 2.4v2.8H8.3M4.9 13.6v-2.8h2.8" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round"/></svg>';
-            parts.push(`<div class="flex flex-wrap items-center gap-2"><button id="aiTagRegenBtn" type="button" onclick="regenerateTagSuggestions('${activeQ.id}')" class="eagle-ai-action is-primary" title="基于题干生成 AI 考点标签建议">${genIcon}<span>${genLabel}</span></button></div>`);
+            parts.push(`<div class="flex flex-wrap items-center gap-2"><button id="aiTagRegenBtn" type="button" onclick="regenerateTagSuggestions('${activeQ.id}')" class="eagle-ai-action${failedSuggestion ? '' : ' is-primary'}" title="基于题干生成 AI 考点标签建议">${genIcon}<span>${genLabel}</span></button></div>`);
           }
         }
         aiContainer.innerHTML = parts.join('');

@@ -96,3 +96,28 @@ describe("标签联想", () => {
     assert.match(html, /scheduleUnusedCustomTagSweep\(\)/);
   });
 });
+
+describe("AI 建议失败提示", () => {
+  function renderFailure(message) {
+    const sandbox = {};
+    vm.runInNewContext(extractFunctions("escapeHtml", "renderAiTagFailure"), sandbox);
+    return sandbox.renderAiTagFailure(message);
+  }
+
+  it("已保存的 API 配置失败提示提供直达标签与答案的设置链接", () => {
+    const render = renderFailure("标签与答案 API 尚未配置并通过显式测试，已暂停 API 生成；请打开“标签与答案”设置。可明确复用已配置的魔搭或 MiniMax。");
+    assert.match(render, /标签与答案服务未就绪/);
+    assert.match(render, /<a href="\/settings#ai"[^>]*>设置<\/a>/);
+    assert.doesNotMatch(render, /可明确复用|is-error/);
+    assert.match(extractFunctions("renderRightInspector"), /renderAiTagFailure\(suggestion\.message\)/);
+  });
+
+  it("普通失败仍可展开完整原因，且只按文本显示", () => {
+    const detail = "请求超时，" + "请检查本地网络。".repeat(12) + "<script>fixture</script>";
+    const render = renderFailure(detail);
+    assert.match(render, /<details><summary>查看原因<\/summary>/);
+    assert.ok(render.includes("请检查本地网络。".repeat(12)));
+    assert.match(render, /&lt;script&gt;fixture&lt;\/script&gt;/);
+    assert.doesNotMatch(render, /href=|<script>/);
+  });
+});
