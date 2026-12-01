@@ -42,6 +42,12 @@
 - **顺序对话框重做（`frontend/eagle/index.html`、`frontend/eagle/workbench.css`、`frontend/eagle/workbench.js`）**：改成带说明的卡片，每行有序号、题干和预览，上移/下移换成图标按钮，底部显示题数；保存时状态行只写「正在按新顺序写入…」。
 - **提示清理（`frontend/eagle/index.html`、`frontend/eagle/workbench.js`、`frontend/test_onenote_attempt.js`）**：批量条按钮不再挂 `title` 气泡（悬停会盖住题面），打开成功只提示「已打开第一题，可以从这里做起」；不再向用户重复快捷键。
 
+**题库的编辑工作台在放大界面后不再把保存按钮和右侧预览推出屏幕。**
+
+- **铺满视口不再用 100vw/100dvh（`frontend/question-editor.css`）**：题库页把界面缩放放在 `<html>` 的 zoom 上（0.9～1.5），`100vw`/`100dvh` 会再乘一次缩放 —— 125% 时对话框变成 1.25 个屏幕宽，保存按钮和右侧预览直接跑出屏幕。改为 `inset: 0` + `width/height: auto`，任何缩放比例都正好铺满视口。
+- **窄窗口顶栏吸住（`frontend/question-editor.css`）**：单列布局下整个对话框会滚动，顶栏改为 sticky，返回/保存始终看得见；≤1100px 顶栏改两行，缩放后三列不再挤在一起。
+- **回归测试（`frontend/test_library_answer_editor.js`）**：锁住铺满规则与吸顶，禁止回退到 `100vw`/`100dvh`。
+
 **Windows 版打开更快：跳过多余的 migrate 子进程与启动系统检查，窗口先出来再拉后台工作者。**
 
 - **迁移没变就不再单独跑一次 migrate（`start_question_bank.py`）**：先比对迁移文件指纹和数据库 `django_migrations` 里的记录，全部齐了就直接跳过那次完整的 migrate 进程（约 1–2 秒）。换题库、从旧备份还原或上次迁移中断会对不上，仍照常迁移（`test_launcher.py` 锁住这两条路）。

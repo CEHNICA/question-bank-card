@@ -1,6 +1,22 @@
 "use strict";
 const assert = require("node:assert/strict");
 const fs = require("node:fs"); const vm = require("node:vm"); const path = require("node:path");
+
+// 2026-12-01 用户报：题库页右键「编辑」打开工作台后，有些图标跑到屏幕外。
+// 题库页用 <html> 的 zoom 做界面缩放（0.9～1.5）；工作台原来写 width:100vw;height:100dvh，
+// 100vw 会再乘一次 zoom —— 125% 时对话框宽 1.25 个屏幕，保存按钮和右侧预览直接出屏。
+// 铺满视口必须用 inset:0 + auto，不能回到 100vw/100dvh。
+const editorShellCss = fs.readFileSync(path.join(__dirname, "question-editor.css"), "utf8");
+const editorShellRule = (editorShellCss.match(/dialog\.qb-editor-shell\s*\{[^}]*\}/) || [""])[0];
+assert.ok(editorShellRule, "应能取到 dialog.qb-editor-shell 的铺满规则");
+assert.match(editorShellRule, /inset:\s*0;/, "编辑工作台要铺满视口");
+assert.match(editorShellRule, /width:\s*auto;/, "宽度交给 inset 计算，不能写死");
+assert.match(editorShellRule, /height:\s*auto;/, "高度交给 inset 计算，不能写死");
+assert.doesNotMatch(editorShellRule, /(?:width|height):\s*100(?:vw|dvh)/,
+  "界面缩放时 100vw/100dvh 会再乘一次 zoom，把保存按钮和右侧预览推出屏幕");
+assert.match(editorShellCss, /dialog\.qb-editor-shell \.editor-bar \{[^}]*position:\s*sticky;/,
+  "窄窗口下整个对话框会滚动，顶栏要吸住，返回/保存不能跟着滚出屏幕");
+
 class Element {
   constructor(tag) { this.tagName = tag.toUpperCase(); this.children = []; this.listeners = {}; this.style = {}; this.dataset = {}; this.value = ""; this.checked = false; this.disabled = false; this.hidden = false; this.isConnected = true; this.classList = { toggle() {} }; }
   append(...children) { this.children.push(...children); for (const value of children) if (value && typeof value === "object") value.parentNode = this; }
