@@ -1,4 +1,4 @@
-const { eagleSource } = require("./test_eagle_source");
+const { eagleSource, functionSource } = require("./test_eagle_source");
 /* 第十五轮守护测试：内容净化与转义。
  *
  * 覆盖三类缺陷：
@@ -28,22 +28,8 @@ const FILTER_BAR = path.join(FRONTEND, "eagle-filter-bar.js");
 
 /* ---------- 尺子：抽取 ---------- */
 
-function extractFunction(src, signature) {
-  const start = src.indexOf(signature);
-  if (start < 0) return null;
-  const open = src.indexOf("{", start);
-  if (open < 0) return null;
-  let depth = 0;
-  for (let i = open; i < src.length; i++) {
-    const ch = src[i];
-    if (ch === "{") depth++;
-    else if (ch === "}") {
-      depth--;
-      if (depth === 0) return src.slice(start, i + 1);
-    }
-  }
-  return null;
-}
+// 按函数名取源码走公共尺子（test_eagle_source），不在这里各写一份花括号计数：
+// 脚本拆文件后，按名字取才不会受邻居影响。
 
 // 净化器是一整块（常量 + 辅助函数 + 主函数），按标记切出来整体 eval，
 // 免得抽到一半缺依赖。
@@ -72,7 +58,7 @@ function loadSanitizer() {
 
 function loadExtractSolutionText() {
   const src = fs.readFileSync(FILTER_BAR, "utf8");
-  const code = extractFunction(src, "function extractSolutionText(");
+  const code = functionSource(src, "extractSolutionText");
   if (!code) return null;
   try {
     return new Function(code + "\n; return extractSolutionText;")();

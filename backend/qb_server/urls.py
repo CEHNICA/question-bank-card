@@ -34,6 +34,20 @@ urlpatterns = [
     # 工作台的样式与脚本从 index.html 里拆出来了：静态文件是逐条登记的，
     # 少一条这条路径就 404，页面直接白屏 —— 加文件时记得同时加路由。
     path("eagle/workbench.css", views._frontend("eagle/workbench.css", "text/css; charset=utf-8")),
+    # 脚本再拆一层：从 workbench.js 里抽出来的纯函数（渲染 / 文件夹 / 杂项）。
+    # 都是 classic script 的顶层函数声明，彼此调用、被 workbench.js 调用都照旧。
+    path(
+        "eagle/workbench-render.js",
+        views._frontend("eagle/workbench-render.js", "application/javascript; charset=utf-8"),
+    ),
+    path(
+        "eagle/workbench-folder.js",
+        views._frontend("eagle/workbench-folder.js", "application/javascript; charset=utf-8"),
+    ),
+    path(
+        "eagle/workbench-utils.js",
+        views._frontend("eagle/workbench-utils.js", "application/javascript; charset=utf-8"),
+    ),
     path(
         "eagle/workbench.js",
         views._frontend("eagle/workbench.js", "application/javascript; charset=utf-8"),
@@ -224,6 +238,7 @@ urlpatterns = [
     path("api/library/drafts/<uuid:draft_id>", library_drafts.draft_detail),
     path("api/library/folders", library_folders.folders_view),
     path("api/library/folders/undo", library_folders.undo_view),
+    path("api/library/folders/<str:folder_id>/onenote", library_onenote.onenote_folder_section_view),
     path("api/library/tag-groups", library_tag_groups.tag_groups_view),
     path("api/library/jobs", views.library_jobs_view),
     path("api/library/tags", library_tagging.catalogue_view),

@@ -3,15 +3,25 @@ const test = require("node:test");
 const assert = require("node:assert/strict");
 const vm = require("node:vm");
 const espree = require("espree");
-const { eagleSource } = require("./test_eagle_source");
+const { eagleSource, functionSource } = require("./test_eagle_source");
 const html = eagleSource();
-const main = [...html.matchAll(/<script\b[^>]*>([\s\S]*?)<\/script>/g)].map(m => m[1]).find(s => s.includes("function setupEventListeners"));
-const ast = espree.parse(main, { ecmaVersion: "latest", range: true });
-const names = new Set(["beginInlineTreeRename", "isEditableKeyTarget", "toggleFolderNode"]);
-const functions = ast.body.filter(n => n.type === "FunctionDeclaration" && names.has(n.id.name)).map(n => main.slice(...n.range));
-const setup = ast.body.find(n => n.type === "FunctionDeclaration" && n.id.name === "setupEventListeners");
-const listener = setup.body.body.find(n => n.expression?.callee?.object?.name === "document" && n.expression.callee.property?.name === "addEventListener" && n.expression.arguments[0]?.value === "keydown");
-const nav = main.slice(main.indexOf("// --- folder-keyboard-nav ---"), main.indexOf("// --- /folder-keyboard-nav ---"));
+
+// 按函数名取源码，不靠「这些函数和 setupEventListeners 在同一份 <script> 里」定位：
+// 脚本拆文件后，需要的函数未必还躺在同一份脚本里。
+function extractFunction(name) {
+  const code = functionSource(html, name);
+  assert.ok(code, "应能抽出 " + name);
+  return code;
+}
+
+const functions = ["beginInlineTreeRename", "isEditableKeyTarget", "toggleFolderNode"].map((name) => extractFunction(name));
+const setupSource = extractFunction("setupEventListeners");
+const setup = espree.parse(setupSource, { ecmaVersion: "latest", range: true }).body[0];
+const listenerNode = setup.body.body.find(n => n.expression?.callee?.object?.name === "document" && n.expression?.callee?.property?.name === "addEventListener" && n.expression.arguments[0]?.value === "keydown");
+assert.ok(listenerNode, "setupEventListeners 里应有 document keydown 监听");
+const listener = setupSource.slice(...listenerNode.range);
+const nav = html.slice(html.indexOf("// --- folder-keyboard-nav ---"), html.indexOf("// --- /folder-keyboard-nav ---"));
+assert.ok(nav, "应能抽出 folder-keyboard-nav 区段");
 
 function harness() {
   const id = "userfolder:one", writes = [], listeners = new Map();
@@ -49,7 +59,7 @@ function harness() {
     renderFolderTree() { label.input = null; label.textContent = node.label; document.activeElement = body; },
     toggleFocusMode() { focusToggles++; },
   };
-  vm.createContext(context); vm.runInContext([...functions, nav, main.slice(...listener.range)].join("\n"), context);
+  vm.createContext(context); vm.runInContext([...functions, nav, listener].join("\n"), context);
   context.armFolderKeyboardIfTreeEvent({ type: "click", target: row });
   function press(key) { const e = { key, code: key, target: document.activeElement, prevented: false, preventDefault() { this.prevented = true; } }; listeners.get("keydown")(e); return e; }
   return { context, document, label, row, modal, writes, press, focusToggles: () => focusToggles };

@@ -1,10 +1,22 @@
 "use strict";
-const { eagleSource } = require("./test_eagle_source");
+const { eagleSource, functionRange, functionSource } = require("./test_eagle_source");
 
 const test = require("node:test");
 const assert = require("node:assert/strict");
 const fs = require("node:fs");
 const path = require("node:path");
+
+// functionRange 把「函数名括号后面第一个 {」当成函数体开头。applyUnifiedSaveToEagle 的
+// 签名里有默认参数 meta = {}，会被当成函数体在签名处就收尾。把签名括号里的花括号换成
+// 等长空格再取区间（偏移不变），仍然按函数名定位。
+function blankSignatureBraces(source, name) {
+  const at = source.indexOf(`function ${name}(`);
+  if (at < 0) return source;
+  const open = source.indexOf("(", at);
+  const close = source.indexOf(")", open);
+  if (open < 0 || close < 0) return source;
+  return source.slice(0, open) + source.slice(open, close).replace(/[{}]/g, " ") + source.slice(close);
+}
 
 
 test('Eagle 7大核心Bug修复综合验证套件', async (t) => {
@@ -59,9 +71,8 @@ test('Eagle 7大核心Bug修复综合验证套件', async (t) => {
   });
 
   await t.test('标签浮层搜索必须按输入收列表', () => {
-    const start = content.indexOf('function renderTagFilterDropdownList()');
-    assert.ok(start > 0, '必须定义 renderTagFilterDropdownList()');
-    const slice = content.slice(start, start + 2200);
+    const slice = functionSource(content, 'renderTagFilterDropdownList');
+    assert.ok(slice, '必须定义 renderTagFilterDropdownList()');
     assert.match(slice, /dropTagSearchInput/, '重画标签列表时必须读取搜索框');
     assert.match(slice, /matchTagByQuery/, '必须走和联想框同一套名字/别名/拼音匹配');
     assert.match(slice, /没有匹配/, '一个都对不上时要有空态，不能继续铺全表');
@@ -69,10 +80,8 @@ test('Eagle 7大核心Bug修复综合验证套件', async (t) => {
   });
 
   await t.test('筛选条一个维度只有一个值时不画组头', () => {
-    const start = content.indexOf('function renderInlineActiveChips()');
-    assert.ok(start > 0, '必须定义 renderInlineActiveChips()');
-    const end = content.indexOf('\n    function removeFilterChip(', start);
-    const slice = content.slice(start, end > start ? end : start + 9000);
+    const slice = functionSource(content, 'renderInlineActiveChips');
+    assert.ok(slice, '必须定义 renderInlineActiveChips()');
     assert.match(slice, /tagChips\.length > 1[\s\S]{0,160}renderFilterGroupHead\('标签·'/, '标签只在多值时画「标签·全含/任一」组头');
     assert.match(slice, /typeChips\.length > 1[\s\S]{0,80}renderFilterGroupHead\('题型'/, '题型只在多值时画组头');
     assert.match(slice, /starChips\.length > 1[\s\S]{0,80}renderFilterGroupHead\('评分'/, '评分只在多值时画组头');
@@ -85,9 +94,8 @@ test('Eagle 7大核心Bug修复综合验证套件', async (t) => {
   });
 
   await t.test('顶栏关键词搜索覆盖右侧详情字段', () => {
-    const start = content.indexOf('function questionMatchesKeyword(');
-    assert.ok(start > 0, '必须抽出 questionMatchesKeyword()');
-    const slice = content.slice(start, start + 2800);
+    const slice = functionSource(content, 'questionMatchesKeyword');
+    assert.ok(slice, '必须抽出 questionMatchesKeyword()');
     assert.match(slice, /getQuestionAnnotation/, '必须搜自定义名称/注释/链接');
     assert.match(slice, /q\.tags/, '必须搜本题已贴标签');
     assert.match(slice, /matchTagByQuery/, '标签要命中别名/拼音');
@@ -115,9 +123,8 @@ test('Eagle 7大核心Bug修复综合验证套件', async (t) => {
   await t.test('筛选条项目与文件夹不得双写同一份卷子', () => {
     assert.match(content, /function folderCoversPaperChip\(/, '必须有 folderCoversPaperChip()');
     assert.match(content, /function clearActiveFolderScope\(/, '关掉文件夹时要清被覆盖的项目条件');
-    const start = content.indexOf('function renderInlineActiveChips()');
-    const end = content.indexOf('\n    function removeFilterChip(', start);
-    const slice = content.slice(start, end > start ? end : start + 4000);
+    const slice = functionSource(content, 'renderInlineActiveChips');
+    assert.ok(slice, '必须定义 renderInlineActiveChips()');
     assert.match(slice, /folderCoversPaperChip\(folderNode\)/, '画项目胶囊前必须检查文件夹是否已覆盖');
     assert.match(slice, /paperId && !paperCoveredByFolder/, '被覆盖时不得再画项目胶囊');
     assert.match(slice, /clearActiveFolderScope\(\)/, '文件夹胶囊的 × 必须走 clearActiveFolderScope');
@@ -167,10 +174,13 @@ test('Eagle 7大核心Bug修复综合验证套件', async (t) => {
     assert.ok(content.includes("onclick=\"openSolutionEditorFromQuickLook()\""), 'QuickLook 解析区按钮应接入统一编辑工作台并聚焦答案解析');
     assert.ok(content.includes("openSolutionEditorForId('${q.id}')"), '题卡解析编辑入口应保留');
 
-    const saveStart = content.indexOf('function applyUnifiedSaveToEagle(');
-    const saveEnd = content.indexOf('function openEditQuestionModal(', saveStart);
-    assert.ok(saveStart > 0 && saveEnd > saveStart, '应定义 applyUnifiedSaveToEagle 与转发兼容入口');
-    const saveSlice = content.slice(saveStart, saveEnd);
+    const saveRange = functionRange(blankSignatureBraces(content, 'applyUnifiedSaveToEagle'), 'applyUnifiedSaveToEagle');
+    const saveSlice = content.slice(saveRange.start, saveRange.end);
+    assert.ok(saveRange.start > 0 && saveRange.end > saveRange.start, '应定义 applyUnifiedSaveToEagle 与转发兼容入口');
+    assert.ok(
+      functionRange(content, 'openEditQuestionModal').start > 0,
+      '应定义 openEditQuestionModal 转发兼容入口'
+    );
     assert.ok(saveSlice.includes('migrateQuestionIdAfterEdit'), '题干改版生成新 UUID 后应迁移前端题卡 ID');
     assert.ok(saveSlice.includes('buildEagleCardContentHtml'), '保存同步时应重建前端题卡排版正文');
 
@@ -180,10 +190,9 @@ test('Eagle 7大核心Bug修复综合验证套件', async (t) => {
   });
 
   await t.test('打开已关联 OneNote 笔记期间必须显示等待条直到唤醒完成', () => {
-    const openStart = content.indexOf('async function openOneNotePage(');
-    const createStart = content.indexOf('async function createOneNotePage(');
-    assert.ok(openStart > 0 && createStart > openStart);
-    const openSlice = content.slice(openStart, createStart);
+    const openSlice = functionSource(content, 'openOneNotePage');
+    const createSlice = functionSource(content, 'createOneNotePage');
+    assert.ok(openSlice && createSlice, '应定义 openOneNotePage 与 createOneNotePage');
     assert.ok(openSlice.includes('showOneNoteBusy(qid, ONE_NOTE_OPEN_STEPS)'), 'openOneNotePage 应显示顶部等待条与按钮忙态');
     assert.ok(openSlice.includes('/onenote/open?wait=1'), 'openOneNotePage 应同步等待唤醒结束再关闭等待条');
     assert.ok(openSlice.includes('hideOneNoteBusy(token)'), 'openOneNotePage 必须在 finally 中收起等待条');
@@ -195,18 +204,17 @@ test('Eagle 7大核心Bug修复综合验证套件', async (t) => {
     assert.ok(content.includes('function formatEagleStemBlocksHtml(rawStem)'), '应定义共享题干块格式化函数 formatEagleStemBlocksHtml');
 
     ['convertPaperQuestionToItem', 'convertLibraryListItem', 'buildEagleCardContentHtml'].forEach((fnName) => {
-      const fnStart = content.indexOf(`function ${fnName}(`);
-      assert.ok(fnStart > 0, `应定义 ${fnName}`);
-      const fnSlice = content.slice(fnStart, fnStart + 2500);
+      const fnSlice = functionSource(content, fnName);
+      assert.ok(fnSlice, `应定义 ${fnName}`);
       assert.ok(fnSlice.includes('formatEagleStemBlocksHtml('), `${fnName} 应调用共享 formatEagleStemBlocksHtml`);
       assert.ok(!/rawStem[\s\S]{0,40}\.split\(['"]\\n['"]\)/.test(fnSlice), `${fnName} 不应再按行拆分 rawStem 破坏跨行公式`);
     });
 
-    const escMatch = content.match(/function escapeHtml\(str\)[\s\S]*?\n {4}\}/);
-    const fmtMatch = content.match(/function formatEagleStemBlocksHtml\(rawStem\)[\s\S]*?\n {4}\}/);
-    assert.ok(escMatch && fmtMatch, '应能提取 escapeHtml 与 formatEagleStemBlocksHtml 源码');
+    const escSrc = functionSource(content, 'escapeHtml');
+    const fmtSrc = functionSource(content, 'formatEagleStemBlocksHtml');
+    assert.ok(escSrc && fmtSrc, '应能提取 escapeHtml 与 formatEagleStemBlocksHtml 源码');
     const sandbox = {};
-    vm.runInNewContext(`${escMatch[0]}\n${fmtMatch[0]}`, sandbox);
+    vm.runInNewContext(`${escSrc}\n${fmtSrc}`, sandbox);
 
     const arrayStem = [
       '下表是拉力 $F$（单位：$\\mathrm{N}$）与弹簧伸长长度 $x$（单位：$\\mathrm{cm}$）的相关数据：',

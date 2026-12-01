@@ -3,22 +3,27 @@
 const assert = require("node:assert/strict");
 const vm = require("node:vm");
 const { describe, it } = require("node:test");
-const { eagleSource } = require("./test_eagle_source");
+const { eagleSource, functionSource } = require("./test_eagle_source");
 
 const html = eagleSource();
 
-function extractBetween(startNeedle, endNeedle) {
-  const start = html.indexOf(startNeedle);
-  const end = html.indexOf(endNeedle, start + startNeedle.length);
-  assert.ok(start >= 0 && end > start, "应能抽出 " + startNeedle);
-  return html.slice(start, end);
+// 按函数名取源码，不靠「下一个函数是谁」定位：脚本拆文件后邻居未必还挨着。
+// 一次取多个时按给定顺序拼接，调用方只列出真正被用到的函数。
+function extractFunctions(...names) {
+  return names
+    .map((name) => {
+      const code = functionSource(html, name);
+      assert.ok(code, "应能抽出 " + name);
+      return code;
+    })
+    .join("\n");
 }
 
 describe("标签联想", () => {
   it("绿条优先于输入框里的原文", () => {
     const sandbox = {};
     vm.runInNewContext(
-      extractBetween("function pickTagSuggestTarget", "async function commitTagSuggest") +
+      extractFunctions("pickTagSuggestTarget") +
         "\nthis.pickTagSuggestTarget = pickTagSuggestTarget;",
       sandbox
     );
@@ -34,7 +39,7 @@ describe("标签联想", () => {
   it("没有题目再用的自建标签不进入联想，知识点即使还没贴过也保留", () => {
     const sandbox = { questionsData: [] };
     vm.runInNewContext(
-      extractBetween("function tagIsUnusedCustom", "function computeTagSuggestions") +
+      extractFunctions("tagIsUnusedCustom") +
         "\nthis.tagIsUnusedCustom = tagIsUnusedCustom;",
       sandbox
     );
@@ -57,7 +62,13 @@ describe("标签联想", () => {
     };
     vm.runInNewContext(
       "const TAG_SUGGEST_MAX = 12;\n" +
-        extractBetween("function currentQuestionTagIds", "function renderTagSuggestDropdown") +
+        extractFunctions(
+          "currentQuestionTagIds",
+          "tagSearchKeys",
+          "matchTagByQuery",
+          "tagIsUnusedCustom",
+          "computeTagSuggestions"
+        ) +
         "\nthis.computeTagSuggestions = computeTagSuggestions;",
       sandbox
     );
@@ -71,7 +82,7 @@ describe("标签联想", () => {
   });
 
   it("空输入框不展开「没有可用标签」", () => {
-    const render = extractBetween("function renderTagSuggestDropdown", "function hideTagSuggestDropdown");
+    const render = extractFunctions("renderTagSuggestDropdown");
     assert.doesNotMatch(render, /没有可用标签/);
     assert.match(render, /if \(!trimmed\)/);
     assert.match(render, /classList\.add\('hidden'\)/);

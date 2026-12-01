@@ -1,4 +1,4 @@
-const { eagleSource } = require("./test_eagle_source");
+const { eagleSource, functionSource } = require("./test_eagle_source");
 const test = require('node:test');
 const assert = require('node:assert/strict');
 const vm = require('node:vm');
@@ -91,10 +91,9 @@ test('quickLook 脚本仅渲染已确认标签且保留完整结构化排版与�
     assert.ok(mainScript.includes(fn), `内联脚本应定义 ${fn}`);
   }
 
-  const metaFnStart = mainScript.indexOf('function renderQuickLookMeta');
-  const metaFnEnd = mainScript.indexOf('function renderQuickLookModal', metaFnStart);
-  assert.ok(metaFnStart > -1 && metaFnEnd > metaFnStart, '应找到 renderQuickLookMeta 函数体');
-  const metaFnBody = mainScript.slice(metaFnStart, metaFnEnd);
+  // 按函数名取函数体，不靠「下一个函数是谁」定位（脚本拆文件后邻居未必还挨着）。
+  const metaFnBody = functionSource(mainScript, 'renderQuickLookMeta');
+  assert.ok(metaFnBody, '应找到 renderQuickLookMeta 函数体');
   assert.ok(metaFnBody.includes('!t.needsReview'), '快速审题只应展示已确认标签，过滤 needsReview');
   assert.ok(!metaFnBody.includes('q.aiSuggestedTags'), '快速审题不应读取未采纳的 q.aiSuggestedTags');
 

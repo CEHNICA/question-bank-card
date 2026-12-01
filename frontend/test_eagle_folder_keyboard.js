@@ -4,7 +4,7 @@
 const assert = require("node:assert/strict");
 const vm = require("node:vm");
 const { describe, it } = require("node:test");
-const { eagleSource } = require("./test_eagle_source");
+const { eagleSource, functionSource } = require("./test_eagle_source");
 
 const html = eagleSource();
 
@@ -13,6 +13,13 @@ function extractNavSource() {
   const end = html.indexOf("// --- /folder-keyboard-nav ---");
   assert.ok(start >= 0 && end > start, "应能抽出文件夹键盘导航函数");
   return html.slice(start, end);
+}
+
+// 按名字取函数，不靠「下一个函数是谁」定位：脚本拆文件后邻居未必还挨着。
+function extractFunction(name) {
+  const code = functionSource(html, name);
+  assert.ok(code, "应能抽出 " + name);
+  return code;
 }
 
 function makeClassList() {
@@ -214,8 +221,6 @@ describe("文件夹键盘导航", () => {
     assert.equal(prevented, true);
     assert.deepEqual(renamed, ["parent"]);
 
-    const start = html.indexOf("function collapseFolderBranch(");
-    const end = html.indexOf("function toggleFolderNode(", start);
     const sandbox = {
       folderNodeRegistry: new Map(),
       folderTreeState: { expanded: new Set(["parent", "child", "grand"]) },
@@ -226,7 +231,7 @@ describe("文件夹键盘导航", () => {
     };
     const child = { id: "child", children: [{ id: "grand", children: [] }] };
     sandbox.folderNodeRegistry.set("parent", { id: "parent", children: [child] });
-    vm.runInNewContext(html.slice(start, end), sandbox);
+    vm.runInNewContext(extractFunction("collapseFolderBranch"), sandbox);
     sandbox.collapseFolderBranch("parent");
     assert.equal(sandbox.folderTreeState.expanded.has("parent"), false);
     assert.equal(sandbox.folderTreeState.expanded.has("child"), false);
@@ -235,8 +240,9 @@ describe("文件夹键盘导航", () => {
     sandbox.collapseFolderBranch("parent");
     assert.equal(sandbox.writes, 1, "已经收起时不再重画整棵树");
 
-    const toggleStart = html.indexOf("function collapseFolderBranch(");
-    const toggleEnd = html.indexOf("function handleTreeSearch(", toggleStart);
+    const toggleSource = ["collapseFolderBranch", "toggleFolderNode", "toggleFolderByDoubleClick"]
+      .map((name) => extractFunction(name))
+      .join("\n");
     const toggle = {
       folderNodeRegistry: sandbox.folderNodeRegistry,
       folderTreeState: { expanded: new Set() },
@@ -246,7 +252,7 @@ describe("文件夹键盘导航", () => {
       renderFolderTree() { toggle.renders += 1; },
       ensureExpandedFolderInView() {},
     };
-    vm.runInNewContext(html.slice(toggleStart, toggleEnd), toggle);
+    vm.runInNewContext(toggleSource, toggle);
     toggle.toggleFolderByDoubleClick("parent");
     assert.equal(toggle.folderTreeState.expanded.has("parent"), true);
     assert.equal(toggle.folderTreeState.expanded.has("child"), false);

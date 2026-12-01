@@ -3,6 +3,14 @@
 这里记录源码改动；可下载安装包的版本以 [Releases](https://github.com/CEHNICA/question-bank-card/releases) 为准。
 
 
+## 2.3.36
+
+**工作台脚本再拆一层：264 个纯函数搬出主文件。**
+
+- `frontend/eagle/workbench.js` 从 20,620 行降到 17,229 行；拆出的 264 个函数按用途放进 `workbench-render.js`、`workbench-folder.js`、`workbench-utils.js`。详见 [2.3.36 更新说明](docs/release-notes-v2.3.36.md)。本版 Windows 安装包未签名。
+- **只搬不碰顶层状态的函数**：classic script 之间只共享 `function` 声明，顶层 `const/let` 各文件独立；搬走一个引用顶层常量的函数就是运行时 `ReferenceError`。被测试按标记整块取用的净化器与文件夹键盘导航两段原样保留。
+- **测试现代化（8 个文件 + `frontend/test_eagle_source.js`）**：把「函数 A 到函数 B 的字符区间」切片改成按函数名取（`functionRange` / `functionSource`），不再依赖文件布局；`eslint.config.mjs` 为这四份脚本按实际情况关掉跨文件误报并写明原因。
+
 ## 2.3.35
 
 **工作台那个两万六千行的页面拆开了；发版流水线不再「永远红着」。**

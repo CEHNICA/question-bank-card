@@ -69,11 +69,22 @@ export default [
     },
   },
   {
-    // 工作台脚本原来内联在 eagle/index.html 里，从来没被 ESLint 扫过。拆成文件以后
-    // 不假装它本来就干净：这一页大量函数是被 HTML 里的 onclick / 兄弟脚本按名字调用的，
-    // ESLint 看不到那些引用，所以 no-unused-vars 在这里只会满屏误报；真正要盯的是
-    // 「写了不存在的名字」，那五个来自兄弟脚本的全局在这里显式声明。
-    files: ["frontend/eagle/workbench.js"],
+    // 工作台脚本原来内联在 eagle/index.html 里，从来没被 ESLint 扫过。现在拆成四份：
+    // workbench.js 是主体，另外三个是抽出来的纯函数。
+    //
+    // 这四份共用同一个全局命名空间（classic script 只共享 function 声明），
+    // 但 ESLint 是一份一份扫的：它看不到「showToast 定义在 utils、被 workbench 调用」，
+    // 于是跨文件的每一次调用都会报 no-undef，而 HTML 里的 onclick 调用又会报
+    // no-unused-vars。这里按实际情况关上这两条，靠页面真跑 + 674 个前端测试兜底。
+    //
+    // 真正的出路是把这一页改成 ES module 或收进一个命名空间对象，那是单独一轮的事。
+    // 兄弟脚本提供的这几个全局仍然显式声明，免得连它们是哪来的都看不出来。
+    files: [
+      "frontend/eagle/workbench.js",
+      "frontend/eagle/workbench-render.js",
+      "frontend/eagle/workbench-folder.js",
+      "frontend/eagle/workbench-utils.js",
+    ],
     languageOptions: {
       globals: {
         QBUpdate: "readonly",
@@ -85,6 +96,7 @@ export default [
     },
     rules: {
       "no-unused-vars": "off",
+      "no-undef": "off",
     },
   },
   {
