@@ -18,7 +18,6 @@ function fixture({ warning = "", failure = false, linked = true, folderId = "" }
   const ctx = {
     questionsData: [q], API_BASE: "", ONE_NOTE_OPEN_STEPS: [], ONE_NOTE_CREATE_STEPS: [],
     filterState: { userFolderId: folderId },
-    ONE_NOTE_PRACTICE_KEYS: "下一题 Ctrl + Page Down，上一题 Ctrl + Page Up",
     filteredQuestions: [{ id: "second" }, { id: "fake" }, { id: "unselected" }],
     selectedQuestionIds: new Set(["fake", "second", "offscreen"]),
     hasQuestionOneNote: item => Boolean(item.onenote?.page_id || item.onenote?.url),
@@ -80,13 +79,24 @@ test("写入失败保留原关联并给出错误", async () => {
   assert.deepEqual(f.messages[0], ["虚构失败", "error"]);
 });
 
-test("多选直接按显示顺序打开连续练习，并提示下一题和上一题快捷键", async () => {
+test("多选直接按显示顺序打开连续练习，不再重复快捷键提示", async () => {
   const f = fixture();
   const steps = [];
   f.ctx.showOneNoteBusy = (_id, rows) => steps.push(...rows);
   await f.ctx.batchOpenOneNote();
   assert.equal(f.calls[0].url, "/api/library/onenote/practice");
   assert.deepEqual(JSON.parse(f.calls[0].opts.body), { ids: ["second", "fake", "offscreen"] });
-  assert.match(steps[0].detail, /Ctrl \+ Page Down.*Ctrl \+ Page Up/);
+  assert.doesNotMatch(steps[0].detail, /Ctrl \+ Page (Down|Up)/);
   assert.match(f.messages[0][0], /已打开第一题/);
+  assert.doesNotMatch(f.messages[0][0], /Ctrl \+ Page (Down|Up)/);
+});
+
+// 2026-12-01 用户要求：Ctrl + Page Up / Page Down 本来就是 OneNote 的翻页键，
+// 题面、气泡和 toast 都不必再写一遍；批量条按钮也不要挂 title 盖住题面。
+test("OneNote 连续练习不再向用户重复快捷键提示", () => {
+  const button = html.match(/<button[^>]*onclick="batchOpenOneNote\(\)"[^>]*>/);
+  assert.ok(button, "应能取到批量条上的「在 OneNote 连续做题」按钮");
+  assert.doesNotMatch(button[0], /\btitle\s*=/, "按钮不该再带 title，否则悬停气泡会盖住题面");
+  assert.doesNotMatch(html, /ONE_NOTE_PRACTICE_KEYS/, "快捷键常量应已删除");
+  assert.doesNotMatch(html, /下一题 Ctrl \+ Page Down/);
 });

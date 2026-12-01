@@ -527,13 +527,18 @@ class MainFlowTests(unittest.TestCase):
                 created["shown"] = handler
                 return self
 
+        class Loaded:
+            def __iadd__(self, handler):
+                created["loaded"] = handler
+                return self
+
         class FakeWindow:
             class Closing:
                 def __iadd__(self, handler):
                     created["closing"] = handler
                     return self
 
-            events = types.SimpleNamespace(shown=Shown(), closing=Closing())
+            events = types.SimpleNamespace(shown=Shown(), closing=Closing(), loaded=Loaded())
 
         def create_window(title, url, **kwargs):
             created["title"] = title
@@ -561,6 +566,7 @@ class MainFlowTests(unittest.TestCase):
         self.assertIs(created["start"]["private_mode"], False)
         self.assertEqual(created["start"]["storage_path"], tmp)
         self.assertTrue(callable(created["shown"]))
+        self.assertTrue(callable(created["loaded"]))
         self.assertTrue(callable(created["closing"]))
         with patch.object(exit_dialog, "confirm_exit", return_value=False) as confirm:
             self.assertFalse(created["closing"]())
@@ -595,6 +601,7 @@ class MainFlowTests(unittest.TestCase):
         class Events:
             shown = _Sink()
             closing = _Sink()
+            loaded = _Sink()
 
         class FakeWindow:
             events = Events()

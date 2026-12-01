@@ -95,6 +95,15 @@ def _log_stream():
     return LOG_FILE.open("a", encoding="utf-8", buffering=1)
 
 
+# 从双击图标到窗口出现，各阶段各花了多久；写进 launcher.log，慢的时候有数字可查。
+_BOOT_STARTED = 0.0
+
+
+def _boot_stamp(label: str) -> None:
+    if _BOOT_STARTED:
+        print(f"启动耗时：{label} {time.monotonic() - _BOOT_STARTED:.2f}s", flush=True)
+
+
 def _run_step_hidden(args: list[str], label: str) -> None:
     """与 launcher._run_step 相同，但子进程不弹出黑色窗口。"""
     print(label, flush=True)
@@ -1281,9 +1290,11 @@ def run_own_window(url: str) -> None:
                 window.restore()
             _clamp_own_window_to_work_area(user32, hwnd)
             _raise_own_window(user32, hwnd, pulse_topmost=True)
+        _boot_stamp("窗口已显示")
         threading.Thread(target=_ensure_front_after_start, daemon=True).start()
 
     window.events.shown += _activate_own_window
+    window.events.loaded += lambda: _boot_stamp("页面载入完成")
     webview.start(
         gui="edgechromium",
         private_mode=False,
@@ -1775,6 +1786,8 @@ def _handle_protocol_uri(uri: str) -> int:
 
 
 def _main(arguments: list[str] | None = None) -> int:
+    global _BOOT_STARTED
+    _BOOT_STARTED = time.monotonic()
     _enable_dpi_awareness()
     _set_app_id()
     arguments = [] if arguments is None else list(arguments)
@@ -1849,6 +1862,7 @@ def _main(arguments: list[str] | None = None) -> int:
                 launcher._prepare()
             finally:
                 launcher._run_step = original_step
+            _boot_stamp("运行环境与数据库")
             ui.say("正在读取本机设置…")
             try:
                 credential_pools = credential_pools_quietly()
@@ -1880,21 +1894,24 @@ def _main(arguments: list[str] | None = None) -> int:
             worker_env.update(launcher._credential_status_environment(credential_pools))
             worker_env.update(model_env)
             del credential_pools, preferences, model_env
+            _boot_stamp("本机设置")
             ui.say("正在启动后台服务…")
             port = launcher._available_port()
             url = f"http://127.0.0.1:{port}"
             job = launcher.ChildJob()
-            worker, log = launcher._start(["run_worker"], worker_env, "worker.log")
-            processes.append(worker)
-            logs.append(log)
-            job.add(worker)
-            del worker_env
-            web, log = launcher._start(["runserver", f"127.0.0.1:{port}", "--noreload"], web_env, "web.log")
+            web, log = launcher._start(launcher._runserver_command(port), web_env, "web.log")
             processes.append(web)
             logs.append(log)
             job.add(web)
             launcher._health(url, web)
             launcher._write_instance(port)
+            _boot_stamp("服务就绪")
+            # 网页已经能打开，再启动后台工作者：它只接新卷，晚这一会儿不挡窗口。
+            worker, log = launcher._start(["run_worker"], worker_env, "worker.log")
+            processes.append(worker)
+            logs.append(log)
+            job.add(worker)
+            del worker_env
             if worker.poll() is not None:
                 print("注意：后台工作者没有启动成功，新卷暂时不会被处理；详见 worker.log", flush=True)
             ui.say("正在打开窗口…")

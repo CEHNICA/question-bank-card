@@ -24,6 +24,82 @@ class LauncherTests(unittest.TestCase):
             self.assertIsNone(launcher._mineru_token_validity("test-token"))
         network.assert_not_called()
 
+    def test_migrations_are_checked_in_sqlite_without_starting_django(self):
+        with tempfile.TemporaryDirectory() as temp:
+            database = Path(temp) / "db.sqlite3"
+            names = launcher._migration_names()
+            with contextlib.closing(sqlite3.connect(database)) as connection:
+                connection.execute(
+                    "CREATE TABLE django_migrations (id INTEGER PRIMARY KEY, app TEXT, name TEXT, applied TEXT)"
+                )
+                connection.executemany(
+                    "INSERT INTO django_migrations (app, name, applied) VALUES (?, ?, '2026-01-01')",
+                    [tuple(name.split(".")) for name in names],
+                )
+                connection.commit()
+            with patch.object(launcher, "DATABASE", database):
+                self.assertTrue(launcher._migrations_already_applied())
+
+            # 从旧备份还原后少一条迁移：必须照常跑 migrate，不能只看文件指纹。
+            with contextlib.closing(sqlite3.connect(database)) as connection:
+                connection.execute("DELETE FROM django_migrations WHERE id = 1")
+                connection.commit()
+            with patch.object(launcher, "DATABASE", database):
+                self.assertFalse(launcher._migrations_already_applied())
+
+    def test_prepare_skips_a_separate_migrate_process_when_nothing_changed(self):
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp)
+            (root / "data").mkdir()
+            (root / "runtime").mkdir()
+            marker = root / "runtime" / "migration.sha"
+            marker.write_text("same", encoding="ascii")
+            with (
+                patch.object(launcher, "FROZEN", True),
+                patch.object(launcher, "USER_ROOT", root),
+                patch.object(launcher, "DATA_ROOT", root / "data"),
+                patch.object(launcher, "RUNTIME", root / "runtime"),
+                patch.object(launcher, "DATABASE", root / "db.sqlite3"),
+                patch.object(launcher, "MIGRATION_MARKER", marker),
+                patch.object(launcher, "_migration_fingerprint", return_value="same"),
+                patch.object(launcher, "_migrations_already_applied", return_value=True) as applied,
+                patch.object(launcher, "_run_step") as step,
+                patch.object(launcher, "_reconcile_staged_storage", return_value=(0, 0)),
+                patch.object(launcher, "_relocate_local_paths"),
+            ):
+                launcher._prepare()
+        applied.assert_called_once_with()
+        step.assert_not_called()
+
+    def test_prepare_still_migrates_after_a_restored_older_database(self):
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp)
+            (root / "data").mkdir()
+            (root / "runtime").mkdir()
+            marker = root / "runtime" / "migration.sha"
+            marker.write_text("same", encoding="ascii")
+            with (
+                patch.object(launcher, "FROZEN", True),
+                patch.object(launcher, "USER_ROOT", root),
+                patch.object(launcher, "DATA_ROOT", root / "data"),
+                patch.object(launcher, "RUNTIME", root / "runtime"),
+                patch.object(launcher, "DATABASE", root / "db.sqlite3"),
+                patch.object(launcher, "MIGRATION_MARKER", marker),
+                patch.object(launcher, "_migration_fingerprint", return_value="same"),
+                patch.object(launcher, "_migrations_already_applied", return_value=False),
+                patch.object(launcher, "_run_step") as step,
+                patch.object(launcher, "_reconcile_staged_storage", return_value=(0, 0)),
+                patch.object(launcher, "_relocate_local_paths"),
+            ):
+                launcher._prepare()
+        self.assertIn("migrate", step.call_args.args[0])
+
+    def test_desktop_web_server_skips_the_slow_startup_checks_only_when_frozen(self):
+        with patch.object(launcher, "FROZEN", True):
+            self.assertIn("--skip-checks", launcher._runserver_command(8768))
+        with patch.object(launcher, "FROZEN", False):
+            self.assertNotIn("--skip-checks", launcher._runserver_command(8768))
+
     def run_main(
         self,
         saved: dict[str, str],

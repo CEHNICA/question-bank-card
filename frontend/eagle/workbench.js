@@ -2781,7 +2781,7 @@
       { title: '正在操作 OneNote', detail: '正在打开这道题的笔记' },
       { title: '正在操作 OneNote', detail: '马上好' },
     ];
-    const ONE_NOTE_PRACTICE_KEYS = '下一题 Ctrl + Page Down，上一题 Ctrl + Page Up';
+    // 翻页用 OneNote 自己的 Ctrl + Page Up / Page Down，不在题面和提示里反复写。
 
     function oneNoteBusyBlocked() {
       if (!oneNoteBusyQid) return false;
@@ -2940,7 +2940,10 @@
         return false;
       }
       const token = showOneNoteBusy('practice', [
-        { title: count === undefined ? '正在准备 OneNote 练习题' : `正在准备 ${count} 道 OneNote 练习题`, detail: ONE_NOTE_PRACTICE_KEYS },
+        {
+          title: count === undefined ? '正在准备 OneNote 练习题' : `正在准备 ${count} 道 OneNote 练习题`,
+          detail: '正在按顺序写进同一个分区',
+        },
       ]);
       try {
         const resp = await fetch(`${API_BASE}/api/library/onenote/practice`, {
@@ -2961,7 +2964,7 @@
           showError(data.error || '未能打开 OneNote 连续练习');
           return false;
         }
-        showToast(`已打开第一题 · ${ONE_NOTE_PRACTICE_KEYS}`, 'success');
+        showToast('已打开第一题，可以从这里做起', 'success');
         return true;
       } catch (_) {
         showError('OneNote 连续练习请求失败，请重试');
@@ -2986,28 +2989,38 @@
         }
         if (dialog.open) return;
         const items = data.items;
+        const countEl = dialog.querySelector('[data-count]');
         let submitting = false;
         const render = () => {
           list.replaceChildren();
+          if (countEl) countEl.textContent = String(items.length);
           items.forEach((item, index) => {
             const row = document.createElement('li');
-            row.className = 'flex items-center gap-2 border-b border-slate-100 py-2';
+            row.className = 'onenote-order-row';
+            const number = document.createElement('span');
+            number.className = 'onenote-order-index';
+            number.textContent = String(index + 1);
             const label = document.createElement('div');
-            label.className = 'min-w-0 flex-1';
+            label.className = 'onenote-order-label';
             const name = document.createElement('div');
-            name.className = 'text-sm font-medium';
+            name.className = 'onenote-order-name';
             name.textContent = item.label;
             const preview = document.createElement('div');
-            preview.className = 'truncate text-xs text-slate-500';
+            preview.className = 'onenote-order-preview';
             preview.textContent = item.preview;
             label.append(name, preview);
-            row.append(label);
-            for (const [step, text] of [[-1, '上移'], [1, '下移']]) {
+            row.append(number, label);
+            const arrows = [
+              [-1, '上移', 'M12 19V5m0 0-5 5m5-5 5 5'],
+              [1, '下移', 'M12 5v14m0 0 5-5m-5 5-5-5'],
+            ];
+            for (const [step, text, icon] of arrows) {
               const button = document.createElement('button');
               button.type = 'button';
-              button.className = 'rounded border border-slate-200 px-2 py-1 text-xs disabled:opacity-40';
-              button.textContent = text;
-              button.setAttribute('aria-label', `${text}${item.label}`);
+              button.className = 'onenote-order-move';
+              button.innerHTML = `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="${icon}"/></svg>`;
+              button.title = text;
+              button.setAttribute('aria-label', `${text}：${item.label}`);
               const next = index + step;
               button.disabled = submitting || next < 0 || next >= items.length;
               button.onclick = () => {
@@ -3028,7 +3041,7 @@
           submitting = true;
           apply.disabled = true;
           render();
-          status.textContent = ONE_NOTE_PRACTICE_KEYS;
+          status.textContent = '正在按新顺序写入…';
           const ok = await openOneNotePractice({ ids: items.map(item => item.id) }, message => { status.textContent = message; });
           submitting = false;
           apply.disabled = false;
@@ -18523,5 +18536,25 @@
       openSolutionEditorForId(id, { focusField: 'stem' });
     }
     window.openSolutionEditorFromMenu = openSolutionEditorFromMenu;
+    // 界面桥：只上报工作台状态，不做任何操作。
+    window.QBUi?.registerPage({
+      kind: 'eagle',
+      actionables: ['.question-card', '[data-question-id]', '.folder-node', '.eagle-folder-node'],
+      describe: () => ({
+        shown: Array.isArray(filteredQuestions) ? filteredQuestions.length : 0,
+        total: Array.isArray(questionsData) ? questionsData.length : 0,
+        basket: basketQuestionIds.size,
+        selected: selectedQuestionIds.size,
+        paper: filterState.paperName || '',
+        folder: filterState.folderType || filterState.smartFilter || '',
+        filters: {
+          keyword: filterState.keyword || '',
+          type: Array.isArray(filterState.questionTypes) ? filterState.questionTypes.join(',') : '',
+          date: filterState.datePreset || '',
+        },
+        current: currentActiveQuestionId ? String(currentActiveQuestionId) : '',
+        scale: document.documentElement.dataset.eagleUiScale || '',
+      }),
+    });
     window.addEventListener('DOMContentLoaded', init);
   

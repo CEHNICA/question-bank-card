@@ -150,7 +150,11 @@ class OneNoteLinkTests(TestCase):
         self.assertEqual(
             [row["practicePageId"] for row in captured[1]["items"]], [f"page-{qid}" for qid in reversed_ids]
         )
-        self.assertIn("Ctrl + Page Down", captured[0]["items"][0]["pageXml"])
+        # 2026-12-01 用户要求：题面不再写「下一题/上一题」快捷键，只留调整题序的入口。
+        first_page_xml = captured[0]["items"][0]["pageXml"]
+        self.assertIn("调整本组题序", first_page_xml)
+        self.assertNotIn("Ctrl + Page Down", first_page_xml)
+        self.assertNotIn("上一题", first_page_xml)
         self.assertIn("onenote:original", captured[0]["items"][1]["pageXml"])
         token = captured[0]["name"].split()[-1]
         self.assertIn(f"tiyouju://practice/{token}", captured[0]["items"][0]["pageXml"])

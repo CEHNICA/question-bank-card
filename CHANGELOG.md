@@ -13,6 +13,18 @@
 - Agent 在场提示：AI 看界面时窗口左下角短暂显示「AI 正在看界面」，`--focus` 时对应控件高亮 1 秒多；提示层在浏览器顶层、不拦截鼠标，也不进入快照。
 - 测试：`core.test_ui_bridge`、`frontend/test_ui_bridge.js`，以及隔离数据下的手动冒烟；不读取真实题库或密钥。
 
+**OneNote 连续练习不再往题面上写翻页快捷键，调整题序的入口做得更清楚。**
+
+- **题面只留顺序入口（`backend/core/library_onenote.py`）**：去掉每页顶部的「下一题 Ctrl + Page Down　上一题 Ctrl + Page Up」。Ctrl + Page Up / Page Down 本来就是 OneNote 自己的翻页键，不必逐页再教一遍；页首只保留一个「调整本组题序 →」链接。
+- **顺序对话框重做（`frontend/eagle/index.html`、`frontend/eagle/workbench.css`、`frontend/eagle/workbench.js`）**：改成带说明的卡片，每行有序号、题干和预览，上移/下移换成图标按钮，底部显示题数；保存时状态行只写「正在按新顺序写入…」。
+- **提示清理（`frontend/eagle/index.html`、`frontend/eagle/workbench.js`、`frontend/test_onenote_attempt.js`）**：批量条按钮不再挂 `title` 气泡（悬停会盖住题面），打开成功只提示「已打开第一题，可以从这里做起」；不再向用户重复快捷键。
+
+**Windows 版打开更快：跳过多余的 migrate 子进程与启动系统检查，窗口先出来再拉后台工作者。**
+
+- **迁移没变就不再单独跑一次 migrate（`start_question_bank.py`）**：先比对迁移文件指纹和数据库 `django_migrations` 里的记录，全部齐了就直接跳过那次完整的 migrate 进程（约 1–2 秒）。换题库、从旧备份还原或上次迁移中断会对不上，仍照常迁移（`test_launcher.py` 锁住这两条路）。
+- **桌面版 runserver 跳过启动系统检查（`start_question_bank.py`、`app_window.py`）**：冻结版每次启动都先把 Django 整套系统检查跑一遍（约 1.5 秒）；检查由测试与发布流水线保证，源码模式仍然保留。
+- **后台工作者改到网页就绪之后再启动（`start_question_bank.py`、`app_window.py`）**：它只接新卷，不和网页服务抢启动时的 CPU 与磁盘。
+- **启动耗时写进 `launcher.log`（`app_window.py`）**：`启动耗时：运行环境与数据库 / 本机设置 / 服务就绪 / 窗口已显示 / 页面载入完成`，下次觉得慢可以直接看数字。
 
 ## 2.3.37
 

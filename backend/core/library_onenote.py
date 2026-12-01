@@ -32,7 +32,9 @@ from .models import PublishedQuestion
 logger = logging.getLogger("core.onenote")
 _PRACTICE_LOCK = threading.Lock()
 PRACTICE_NOTEBOOK_NAME = "题有据"
-PRACTICE_SHORTCUTS = "下一题 Ctrl + Page Down　上一题 Ctrl + Page Up"
+# 页首只留一个安静的顺序入口。Ctrl + Page Up / Page Down 是 OneNote 自己的翻页键，
+# 不必在每道题的题面上再写一遍。
+PRACTICE_ORDER_LABEL = "调整本组题序 →"
 _PRACTICE_SECTION_NAME_RE = re.compile(r"\d+ 题 · [0-9a-f]{12}")
 
 PS_EXE = "powershell.exe"
@@ -762,11 +764,7 @@ def build_page_xml(
     if practice_id:
         sort_link = f"{BACKLINK_SCHEME}://practice/{practice_id}"
         rows.insert(
-            0,
-            _text_oe(
-                f"{_span(PRACTICE_SHORTCUTS, size='10.0pt', color='#475569')}"
-                f'&nbsp;&nbsp;<a href="{sort_link}">{_span("调整本组题序", size="10.0pt", color="#4B5563")}</a>'
-            ),
+            0, _text_oe(f'<a href="{sort_link}">{_span(PRACTICE_ORDER_LABEL, size="10.0pt", color="#047857")}</a>')
         )
         if original_note_url.startswith("onenote:"):
             link = html.escape(original_note_url, quote=True)
