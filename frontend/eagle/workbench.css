@@ -2705,7 +2705,7 @@
       position: absolute;
       right: 0;
       bottom: calc(100% + 10px);
-      width: 244px;
+      width: min(244px, calc(100vw - 24px));
       padding: 6px;
       border-radius: 12px;
       background: rgba(15, 23, 42, 0.98);
@@ -2728,11 +2728,11 @@
     @keyframes batchMenuIn {
       from {
         opacity: 0;
-        transform: translateY(6px) scale(0.98);
+        transform: translateY(6px);
       }
       to {
         opacity: 1;
-        transform: translateY(0) scale(1);
+        transform: translateY(0);
       }
     }
     .batch-dock-menu-item {

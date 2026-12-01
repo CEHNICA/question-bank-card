@@ -99,12 +99,17 @@ describe("Eagle 批量操作浮动底栏布局与交互", () => {
   it("3. 「更多」弹层支持开关、视口防裁切、与取消勾选同步收起", () => {
     const closeRange = functionRange(eagleHtml, "closeBatchMoreMenu");
     const toggleRange = functionRange(eagleHtml, "toggleBatchMoreMenu");
+    const positionRange = functionRange(eagleHtml, "positionBatchMoreMenu");
     const updateRange = functionRange(eagleHtml, "updateBatchActionBar");
-    assert.ok(closeRange.start >= 0 && toggleRange.start >= 0 && updateRange.start >= 0);
+    assert.ok([closeRange, toggleRange, positionRange, updateRange].every(range => range.start >= 0));
+    const resizeBinding = eagleHtml.match(/window\.addEventListener\('resize', positionBatchMoreMenu\);/);
+    assert.ok(resizeBinding, "窗口缩放时应重新定位展开的更多菜单");
 
     const code = [
       eagleHtml.slice(closeRange.start, closeRange.end),
       eagleHtml.slice(toggleRange.start, toggleRange.end),
+      eagleHtml.slice(positionRange.start, positionRange.end),
+      resizeBinding[0],
       eagleHtml.slice(updateRange.start, updateRange.end),
     ].join("\n");
 
@@ -116,10 +121,15 @@ describe("Eagle 批量操作浮动底栏布局与交互", () => {
       setAttribute: (k, v) => { attrs[k] = String(v); },
       focus: () => { focused = true; },
     };
+    let menuRect = { left: -18, right: 226 };
+    let repositionOnResize;
     const menu = {
       classList: makeFakeClassList(["batch-dock-menu", "hidden"]),
-      style: { transform: "" },
-      getBoundingClientRect: () => ({ left: -18, right: 226 }),
+      style: { translate: "" },
+      getBoundingClientRect: () => {
+        assert.equal(menu.style.translate, "", "测量前应移除上次定位的偏移");
+        return menuRect;
+      },
     };
 
     const selectedQuestionIds = new Set(["q1", "q2"]);
@@ -127,7 +137,13 @@ describe("Eagle 批量操作浮动底栏布局与交互", () => {
       selectedQuestionIds,
       filteredQuestions: [{ id: "q1" }, { id: "q2" }, { id: "q3" }],
       syncSelectAllCountTip: () => {},
-      window: { innerWidth: 420 },
+      window: {
+        innerWidth: 420,
+        addEventListener: (type, listener) => {
+          assert.equal(type, "resize");
+          repositionOnResize = listener;
+        },
+      },
       document: {
         getElementById: (id) => ({
           batchActionBar: bar,
@@ -151,12 +167,21 @@ describe("Eagle 批量操作浮动底栏布局与交互", () => {
     assert.equal(stopped, true);
     assert.equal(menu.classList.contains("hidden"), false, "点击更多应展开向上弹层");
     assert.equal(attrs["aria-expanded"], "true");
-    assert.equal(menu.style.transform, "translateX(30px)", "弹层越过左边界时应自动向右修正");
+    assert.equal(menu.style.translate, "30px", "弹层越过左边界时应自动向右修正");
+
+    sandbox.window.innerWidth = 320;
+    menuRect = { left: -96, right: 148 };
+    repositionOnResize();
+    assert.equal(menu.style.translate, "108px", "展开后缩小窗口应重新修正左边界");
+    sandbox.window.innerWidth = 1150;
+    menuRect = { left: 599, right: 843 };
+    repositionOnResize();
+    assert.equal(menu.style.translate, "", "放宽窗口后应恢复菜单与按钮对齐");
 
     sandbox.closeBatchMoreMenu({ restoreFocus: true });
     assert.equal(menu.classList.contains("hidden"), true);
     assert.equal(attrs["aria-expanded"], "false");
-    assert.equal(menu.style.transform, "");
+    assert.equal(menu.style.translate, "");
     assert.equal(focused, true, "Esc 关闭时应恢复焦点到更多按钮");
 
     sandbox.toggleBatchMoreMenu();
