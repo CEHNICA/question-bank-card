@@ -1138,6 +1138,10 @@
           void handleProtocolCommunityAuth(data.payload || {});
           return true;
         }
+        if (action === 'practice' && data.payload?.practice_id) {
+          void openOneNotePracticeOrder(data.payload.practice_id);
+          return true;
+        }
         const qid = data && data.q ? String(data.q) : '';
         if (!qid) return false;
         locateQuestionById(qid);
@@ -2777,9 +2781,7 @@
       { title: '正在操作 OneNote', detail: '正在打开这道题的笔记' },
       { title: '正在操作 OneNote', detail: '马上好' },
     ];
-    const ONE_NOTE_FOLDER_STEPS = [
-      { title: '正在操作 OneNote', detail: '正在打开文件夹对应的分区' },
-    ];
+    const ONE_NOTE_PRACTICE_KEYS = '下一题 Ctrl + Page Down，上一题 Ctrl + Page Up';
 
     function oneNoteBusyBlocked() {
       if (!oneNoteBusyQid) return false;
@@ -2889,11 +2891,10 @@
       const token = showOneNoteBusy(qid, ONE_NOTE_CREATE_STEPS);
       try {
         const hadNote = hasQuestionOneNote(q);
-        const folderId = !hadNote && filterState.userFolderId;
         const resp = await fetch(`${API_BASE}/api/library/${qid}/onenote/attempt`, {
           method: 'POST',
           headers: { 'Content-Type': 'application/json', 'X-QB-Request': '1' },
-          body: JSON.stringify(folderId ? { folder_id: folderId } : {})
+          body: '{}'
         });
         const data = await resp.json().catch(() => ({}));
         if (!resp.ok || !data.ok) {
@@ -2916,27 +2917,128 @@
       }
     }
 
-    async function openFolderOneNoteSection(folderId) {
-      if (oneNoteBusyBlocked()) return;
-      const token = showOneNoteBusy(`folder:${folderId}`, ONE_NOTE_FOLDER_STEPS);
+    async function batchOpenOneNote() {
+      const ids = new Set(
+        filteredQuestions.filter(q => selectedQuestionIds.has(q.id)).map(q => q.id)
+      );
+      selectedQuestionIds.forEach(id => ids.add(id));
+      await openOneNotePractice({ ids: Array.from(ids) });
+    }
+
+    async function openFolderOneNotePractice(folderId) {
+      const preferredIds = filterState.userFolderId === folderId
+        ? filteredQuestions.slice(0, 50).map(q => q.id)
+        : [];
+      await openOneNotePractice({ folder_id: folderId, preferred_ids: preferredIds });
+    }
+
+    async function openOneNotePractice(selection, showError = message => showToast(message, 'error')) {
+      if (oneNoteBusyBlocked()) return false;
+      const count = selection.ids?.length;
+      if (count !== undefined && (count < 2 || count > 50)) {
+        showToast('请勾选 2 到 50 道题开始连续练习', 'info');
+        return false;
+      }
+      const token = showOneNoteBusy('practice', [
+        { title: count === undefined ? '正在准备 OneNote 练习题' : `正在准备 ${count} 道 OneNote 练习题`, detail: ONE_NOTE_PRACTICE_KEYS },
+      ]);
       try {
-        const resp = await fetch(`${API_BASE}/api/library/folders/${encodeURIComponent(folderId)}/onenote`, {
+        const resp = await fetch(`${API_BASE}/api/library/onenote/practice`, {
           method: 'POST',
           headers: { 'Content-Type': 'application/json', 'X-QB-Request': '1' },
-          body: '{}'
+          body: JSON.stringify(selection),
         });
         const data = await resp.json().catch(() => ({}));
-        if (!resp.ok || !data.ok) {
-          showToast(data.error || '未能建立 OneNote 分区', 'error');
-        } else if (data.warning) {
-          showToast(data.warning, 'info');
-        } else {
-          showToast(`已打开 OneNote 分区「${data.section}」`, 'success');
+        let updated = false;
+        for (const [id, record] of Object.entries(data.records || {})) {
+          const question = questionsData.find(q => q.id === id);
+          if (!question) continue;
+          question.onenote = record;
+          updated = true;
         }
+        if (updated) refreshOneNoteFilterAndCounts();
+        if (!resp.ok || !data.ok) {
+          showError(data.error || '未能打开 OneNote 连续练习');
+          return false;
+        }
+        showToast(`已打开第一题 · ${ONE_NOTE_PRACTICE_KEYS}`, 'success');
+        return true;
       } catch (_) {
-        showToast('未能建立 OneNote 分区，请确认桌面版 OneNote 已启动', 'error');
+        showError('OneNote 连续练习请求失败，请重试');
+        return false;
       } finally {
         hideOneNoteBusy(token);
+      }
+    }
+
+    async function openOneNotePracticeOrder(practiceId) {
+      const dialog = document.getElementById('oneNotePracticeOrder');
+      if (!dialog || dialog.open) return;
+      const list = dialog.querySelector('ol');
+      const status = dialog.querySelector('[role="status"]');
+      const apply = dialog.querySelector('[data-apply]');
+      try {
+        const response = await fetch(`${API_BASE}/api/library/onenote/practice/${encodeURIComponent(practiceId)}`);
+        const data = await response.json();
+        if (!response.ok || !data.ok) {
+          showToast(data.error || '无法读取这组 OneNote 练习', 'error');
+          return;
+        }
+        if (dialog.open) return;
+        const items = data.items;
+        let submitting = false;
+        const render = () => {
+          list.replaceChildren();
+          items.forEach((item, index) => {
+            const row = document.createElement('li');
+            row.className = 'flex items-center gap-2 border-b border-slate-100 py-2';
+            const label = document.createElement('div');
+            label.className = 'min-w-0 flex-1';
+            const name = document.createElement('div');
+            name.className = 'text-sm font-medium';
+            name.textContent = item.label;
+            const preview = document.createElement('div');
+            preview.className = 'truncate text-xs text-slate-500';
+            preview.textContent = item.preview;
+            label.append(name, preview);
+            row.append(label);
+            for (const [step, text] of [[-1, '上移'], [1, '下移']]) {
+              const button = document.createElement('button');
+              button.type = 'button';
+              button.className = 'rounded border border-slate-200 px-2 py-1 text-xs disabled:opacity-40';
+              button.textContent = text;
+              button.setAttribute('aria-label', `${text}${item.label}`);
+              const next = index + step;
+              button.disabled = submitting || next < 0 || next >= items.length;
+              button.onclick = () => {
+                [items[index], items[next]] = [items[next], items[index]];
+                render();
+                const moved = list.children[next].querySelector(`button:nth-of-type(${step < 0 ? 1 : 2})`);
+                if (moved && !moved.disabled) moved.focus();
+              };
+              row.append(button);
+            }
+            list.append(row);
+          });
+        };
+        status.textContent = '';
+        apply.disabled = false;
+        apply.onclick = async () => {
+          if (submitting || oneNoteBusyBlocked()) return;
+          submitting = true;
+          apply.disabled = true;
+          render();
+          status.textContent = ONE_NOTE_PRACTICE_KEYS;
+          const ok = await openOneNotePractice({ ids: items.map(item => item.id) }, message => { status.textContent = message; });
+          submitting = false;
+          apply.disabled = false;
+          if (ok) dialog.close();
+          else render();
+        };
+        render();
+        dialog.showModal();
+      } catch (_) {
+        showToast('无法读取这组 OneNote 练习', 'error');
       }
     }
 
@@ -5065,7 +5167,7 @@
         html += treeMenuHeader('文件夹：' + escapeHtml(node.label));
         html += '<div class="space-y-0.5">';
         html += treeMenuItem('\u{1F441}', '查看此文件夹', "applyFolderNode('" + nodeId + "'); hideEagleContextMenu();");
-        html += treeMenuItem('📓', '建立或打开 OneNote 分区', "hideEagleContextMenu(); openFolderOneNoteSection('" + escapeInlineJsArg(node.folderId) + "');");
+        html += treeMenuItem('📓', '在 OneNote 连续做题', "hideEagleContextMenu(); openFolderOneNotePractice('" + escapeInlineJsArg(node.folderId) + "');");
         html += treeMenuItem('\u{270F}\u{FE0F}', '重命名', "renameUserFolder('" + escapeInlineJsArg(node.folderId) + "')");
         html += treeMenuItem('☁️', '上传到资源社区…', "publishUserFolderToCommunity('" + escapeInlineJsArg(node.folderId) + "'); hideEagleContextMenu();");
         if (ufDepth >= MAX_FOLDER_DEPTH) {
@@ -18280,7 +18382,8 @@
     window.openEditQuestionModal = openEditQuestionModal;
     window.closeEditQuestionModal = closeEditQuestionModal;
     window.startOneNoteAttempt = startOneNoteAttempt;
-    window.openFolderOneNoteSection = openFolderOneNoteSection;
+    window.batchOpenOneNote = batchOpenOneNote;
+    window.openFolderOneNotePractice = openFolderOneNotePractice;
     window.openOneNoteAttempt = openOneNoteAttempt;
     window.loadOneNoteTimeline = loadOneNoteTimeline;
     window.jumpFromTimelineToQuestion = jumpFromTimelineToQuestion;

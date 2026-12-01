@@ -6,7 +6,7 @@ const vm = require("node:vm");
 const { eagleSource, functionSource } = require("./test_eagle_source");
 
 const html = eagleSource();
-const funcs = ["openOneNotePage", "startOneNoteAttempt", "openFolderOneNoteSection"].map((name) => {
+const funcs = ["openOneNotePage", "startOneNoteAttempt", "openFolderOneNotePractice", "batchOpenOneNote", "openOneNotePractice"].map((name) => {
   const body = functionSource(html, name);
   assert.ok(body, `应能取到 ${name}`);
   return body;
@@ -16,8 +16,11 @@ function fixture({ warning = "", failure = false, linked = true, folderId = "" }
   const calls = [], messages = [];
   const q = { id: "fake", ...(linked ? { onenote: { page_id: "old" } } : {}) };
   const ctx = {
-    questionsData: [q], API_BASE: "", ONE_NOTE_OPEN_STEPS: [], ONE_NOTE_CREATE_STEPS: [], ONE_NOTE_FOLDER_STEPS: [],
+    questionsData: [q], API_BASE: "", ONE_NOTE_OPEN_STEPS: [], ONE_NOTE_CREATE_STEPS: [],
     filterState: { userFolderId: folderId },
+    ONE_NOTE_PRACTICE_KEYS: "下一题 Ctrl + Page Down，上一题 Ctrl + Page Up",
+    filteredQuestions: [{ id: "second" }, { id: "fake" }, { id: "unselected" }],
+    selectedQuestionIds: new Set(["fake", "second", "offscreen"]),
     hasQuestionOneNote: item => Boolean(item.onenote?.page_id || item.onenote?.url),
     oneNoteBusyBlocked: () => false, showOneNoteBusy: () => 1, hideOneNoteBusy: () => {},
     refreshOneNoteFilterAndCounts: () => {}, showToast: (...args) => messages.push(args),
@@ -42,21 +45,23 @@ test("普通打开只走 open，加号走 attempt 并采用新区域记录", asy
   assert.match(f.messages[1][0], /已新增并打开/);
 });
 
-test("普通文件夹建立分区后，首次建题页携带文件夹编号", async () => {
+test("普通文件夹使用同一个连续练习入口，并提供当前视图的题序", async () => {
   const f = fixture({ linked: false, folderId: "uf_sample" });
-  await f.ctx.openFolderOneNoteSection("uf_sample");
-  await f.ctx.startOneNoteAttempt("fake");
-  assert.equal(f.calls[0].url, "/api/library/folders/uf_sample/onenote");
+  await f.ctx.openFolderOneNotePractice("uf_sample");
+  assert.equal(f.calls[0].url, "/api/library/onenote/practice");
   assert.equal(f.calls[0].opts.headers["X-QB-Request"], "1");
-  assert.match(f.messages[0][0], /已打开 OneNote 分区「虚构小节」/);
-  assert.deepEqual(JSON.parse(f.calls[1].opts.body), { folder_id: "uf_sample" });
-  assert.equal(f.messages[1][0], "已创建并打开 OneNote 笔记");
+  assert.deepEqual(JSON.parse(f.calls[0].opts.body), {
+    folder_id: "uf_sample",
+    preferred_ids: ["second", "fake", "unselected"],
+  });
+  assert.match(f.messages[0][0], /已打开第一题/);
 });
 
-test("已有题页在文件夹里重做时不传新建分区", async () => {
-  const f = fixture({ folderId: "uf_sample" });
+test("单题记笔记与当前文件夹无关", async () => {
+  const f = fixture({ linked: false, folderId: "uf_sample" });
   await f.ctx.startOneNoteAttempt("fake");
   assert.deepEqual(JSON.parse(f.calls[0].opts.body), {});
+  assert.equal(f.messages[0][0], "已创建并打开 OneNote 笔记");
 });
 
 test("定位失败仍保存新记录，但显示后端提醒而非成功定位", async () => {
@@ -73,4 +78,15 @@ test("写入失败保留原关联并给出错误", async () => {
   await f.ctx.startOneNoteAttempt("fake");
   assert.equal(f.q.onenote.attempts, undefined);
   assert.deepEqual(f.messages[0], ["虚构失败", "error"]);
+});
+
+test("多选直接按显示顺序打开连续练习，并提示下一题和上一题快捷键", async () => {
+  const f = fixture();
+  const steps = [];
+  f.ctx.showOneNoteBusy = (_id, rows) => steps.push(...rows);
+  await f.ctx.batchOpenOneNote();
+  assert.equal(f.calls[0].url, "/api/library/onenote/practice");
+  assert.deepEqual(JSON.parse(f.calls[0].opts.body), { ids: ["second", "fake", "offscreen"] });
+  assert.match(steps[0].detail, /Ctrl \+ Page Down.*Ctrl \+ Page Up/);
+  assert.match(f.messages[0][0], /已打开第一题/);
 });

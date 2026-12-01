@@ -284,6 +284,230 @@ function Get-PageContent([object]$one, [string]$id) {
   return $x
 }
 
+function Set-OneNoteQuestionPage($one, [string]$sectionId, [string]$rawPageXml, [string]$targetId) {
+  $skeleton = $null
+  if ($targetId) {
+    try {
+      $skeleton = Get-PageContent $one $targetId
+    } catch {
+      $targetId = $null
+    }
+  }
+  if (-not $targetId) {
+    [void]$one.CreateNewPage($sectionId, [ref]$targetId)
+    if (-not $targetId) { throw 'CreateNewPage returned no page id' }
+    $skeleton = Get-PageContent $one $targetId
+  }
+
+  $srcDoc = New-Object System.Xml.XmlDocument
+  $srcDoc.PreserveWhitespace = $true
+  $srcDoc.LoadXml($rawPageXml.Replace('__QB_PAGE_ID__', $targetId))
+  $srcNs = New-Object System.Xml.XmlNamespaceManager($srcDoc.NameTable)
+  $srcNs.AddNamespace('one', $ONE_NS)
+
+  $doc = New-Object System.Xml.XmlDocument
+  $doc.PreserveWhitespace = $true
+  $doc.LoadXml($skeleton)
+  $ns = New-Object System.Xml.XmlNamespaceManager($doc.NameTable)
+  $ns.AddNamespace('one', $ONE_NS)
+  $page = $doc.DocumentElement
+
+  $srcTitle = $srcDoc.DocumentElement.SelectSingleNode('./one:Title', $srcNs)
+  if ($srcTitle) {
+    $importedTitle = $doc.ImportNode($srcTitle, $true)
+    $oldTitle = $page.SelectSingleNode('./one:Title', $ns)
+    if ($oldTitle) {
+      [void]$page.ReplaceChild($importedTitle, $oldTitle)
+    } else {
+      $anchor = $page.SelectSingleNode('./one:Outline | ./one:Image | ./one:InkDrawing | ./one:InsertedFile | ./one:MediaFile | ./one:htmlBody', $ns)
+      if ($anchor) { [void]$page.InsertBefore($importedTitle, $anchor) } else { [void]$page.AppendChild($importedTitle) }
+    }
+  }
+
+  $srcChildren = $srcDoc.DocumentElement.SelectSingleNode('./one:Outline/one:OEChildren', $srcNs)
+  if ($srcChildren) {
+    $importedChildren = $doc.ImportNode($srcChildren, $true)
+    $outline = $page.SelectSingleNode('./one:Outline', $ns)
+    if ($outline) {
+      $ocOld = $outline.SelectSingleNode('./one:OEChildren', $ns)
+      if ($ocOld) { [void]$ocOld.ParentNode.ReplaceChild($importedChildren, $ocOld) }
+      else { [void]$outline.AppendChild($importedChildren) }
+    } else {
+      $ol = New-OneElement $doc 'Outline'
+      [void]$ol.AppendChild($importedChildren)
+      $titleEl = $page.SelectSingleNode('./one:Title', $ns)
+      if ($titleEl) { [void]$page.InsertAfter($ol, $titleEl) } else { [void]$page.AppendChild($ol) }
+    }
+  }
+
+  [void]$one.UpdatePageContent($doc.OuterXml)
+  $link = $null
+  try { [void]$one.GetHyperlinkToObject([string]$targetId, '', [ref]$link) } catch {}
+
+  $outlineId = ''
+  $focusObjectId = ''
+  $objectUrl = ''
+  try {
+    $afterXml = Get-PageContent $one $targetId
+    if ($afterXml) {
+      $afterDoc = New-Object System.Xml.XmlDocument
+      $afterDoc.PreserveWhitespace = $true
+      $afterDoc.LoadXml($afterXml)
+      $afterNs = New-Object System.Xml.XmlNamespaceManager($afterDoc.NameTable)
+      $afterNs.AddNamespace('one', $ONE_NS)
+      $firstOutline = $afterDoc.DocumentElement.SelectSingleNode('./one:Outline[@objectID]', $afterNs)
+      if ($firstOutline) {
+        $outlineId = [string]$firstOutline.GetAttribute('objectID')
+        $focusObjectId = $outlineId
+        $firstOe = $firstOutline.SelectSingleNode('.//one:OE[@objectID]', $afterNs)
+        if ($firstOe) {
+          $oeId = [string]$firstOe.GetAttribute('objectID')
+          if ($oeId) { $focusObjectId = $oeId }
+        }
+        if ($outlineId) {
+          $objLinkOut = $null
+          try { [void]$one.GetHyperlinkToObject([string]$targetId, $outlineId, [ref]$objLinkOut) } catch {}
+          if ($objLinkOut) { $objectUrl = [string]$objLinkOut }
+        }
+      }
+    }
+  } catch {}
+
+  return [ordered]@{
+    id = [string]$targetId
+    link = [string]$link
+    outlineId = $outlineId
+    focusObjectId = $focusObjectId
+    objectUrl = $objectUrl
+  }
+}
+
+function Test-OneNoteContainerWritable($node) {
+  while ($node -and $node.NodeType -eq [System.Xml.XmlNodeType]::Element) {
+    foreach ($flag in @('readOnly', 'locked', 'isInRecycleBin', 'isDeletedPages', 'isRecycleBin')) {
+      if ($node.GetAttribute($flag) -eq 'true') { return $false }
+    }
+    $node = $node.ParentNode
+  }
+  return $true
+}
+
+function Get-OrCreatePracticeSection($one, [string]$notebookId, [string]$groupName, [string]$sectionName) {
+  [xml]$hier = Get-Hierarchy $one $notebookId $HS_SECTIONS
+  $ns = New-Object System.Xml.XmlNamespaceManager($hier.NameTable)
+  $ns.AddNamespace('one', $hier.DocumentElement.NamespaceURI)
+  $notebook = $hier.SelectSingleNode('/one:Notebooks/one:Notebook | /one:Notebook', $ns)
+  if (-not $notebook -or $notebook.GetAttribute('ID') -ne $notebookId -or -not (Test-OneNoteContainerWritable $notebook)) {
+    throw 'The selected OneNote notebook is unavailable or read-only.'
+  }
+
+  $section = $null
+  $group = $notebook.SelectNodes('one:SectionGroup', $ns) | Where-Object { $_.GetAttribute('name') -eq $groupName } | Select-Object -First 1
+  if ($group) {
+    if (-not (Test-OneNoteContainerWritable $group)) { throw 'The practice group is unavailable or read-only.' }
+    $groupId = $group.GetAttribute('ID')
+    $section = $group.SelectNodes('one:Section', $ns) | Where-Object { $_.GetAttribute('name') -eq $sectionName } | Select-Object -First 1
+  } else {
+    $groupId = $null
+    # CreateFileType.cftFolder = 2.
+    [void]$one.OpenHierarchy($groupName, $notebookId, [ref]$groupId, 2)
+    if (-not $groupId) { throw 'OneNote did not return a practice group ID.' }
+  }
+  if ($section) {
+    if (-not (Test-OneNoteContainerWritable $section)) { throw 'The practice section is unavailable or read-only.' }
+    return $section.GetAttribute('ID')
+  }
+  $sectionId = $null
+  # CreateFileType.cftSection = 3. The suffix is stripped from the displayed name.
+  [void]$one.OpenHierarchy("$sectionName.one", $groupId, [ref]$sectionId, 3)
+  if (-not $sectionId) { throw 'OneNote did not return a practice section ID.' }
+  return [string]$sectionId
+}
+
+function Get-PracticePages($one, [string]$sectionId) {
+  [xml]$xml = Get-Hierarchy $one $sectionId $HS_PAGES
+  return $xml.SelectNodes("//*[local-name()='Page']")
+}
+
+function Set-PracticePageOrder($one, [string]$notebookId, [string]$sectionId, [string[]]$order) {
+  [xml]$source = Get-Hierarchy $one $notebookId $HS_SECTIONS
+  $node = $source.SelectNodes("//*[local-name()='Section']") | Where-Object { $_.GetAttribute('ID') -eq $sectionId } | Select-Object -First 1
+  if (-not $node) { throw 'Practice section unavailable for reordering.' }
+
+  $update = New-Object System.Xml.XmlDocument
+  $root = $update.CreateElement('one', 'Notebooks', $ONE_NS)
+  [void]$update.AppendChild($root)
+  $parent = $null
+  while ($node -and $node.NodeType -eq [System.Xml.XmlNodeType]::Element -and $node.LocalName -ne 'Notebooks') {
+    $entry = $update.CreateElement('one', $node.LocalName, $ONE_NS)
+    $entry.SetAttribute('ID', $node.GetAttribute('ID'))
+    if ($parent) {
+      [void]$entry.AppendChild($parent)
+    } else {
+      foreach ($id in $order) {
+        $page = $update.CreateElement('one', 'Page', $ONE_NS)
+        $page.SetAttribute('ID', $id)
+        [void]$entry.AppendChild($page)
+      }
+    }
+    $parent = $entry
+    $node = $node.ParentNode
+  }
+  [void]$root.AppendChild($parent)
+  [void]$one.UpdateHierarchy($update.OuterXml)
+}
+
+function Open-PracticePages($one, $params) {
+  $notebookId = [string]$params.notebookId
+  $sectionId = Get-OrCreatePracticeSection $one $notebookId ([string]$params.group) ([string]$params.name)
+  $known = @{}
+  $allIds = @()
+  foreach ($page in (Get-PracticePages $one $sectionId)) {
+    $id = $page.GetAttribute('ID')
+    $allIds += $id
+    $xml = Get-PageContent $one $id
+    if ($xml -match 'tiyouju://question/(?<id>[a-f0-9-]{36})(?=["''<\s])') {
+      $qid = $Matches.id
+      if (-not $known.ContainsKey($qid)) { $known[$qid] = $id }
+    }
+  }
+
+  $results = @()
+  $errors = @()
+  foreach ($item in $params.items) {
+    $qid = [string]$item.id
+    try {
+      $id = [string]$item.existingPageId
+      if (-not $id -or $id -notin $allIds) { $id = $known[$qid] }
+      if ($id) {
+        $link = $null
+        try { [void]$one.GetHyperlinkToObject($id, '', [ref]$link) } catch {}
+        $result = [ordered]@{ id = $id; link = [string]$link }
+      } else {
+        if (-not $item.pageXml) { throw 'The source image for this question is unavailable.' }
+        $result = Set-OneNoteQuestionPage $one $sectionId ([string]$item.pageXml) ''
+        $allIds += $result.id
+      }
+      $results += @{ questionId = $qid; page = $result }
+    } catch {
+      $errors += @{ questionId = $qid; error = $_.Exception.Message }
+    }
+  }
+
+  $firstPage = ''
+  if (-not $errors.Count -and $results.Count) {
+    $practiceIds = @($results | ForEach-Object { $_.page.id })
+    $order = $practiceIds + @($allIds | Where-Object { $_ -notin $practiceIds })
+    if (($order -join '|') -ne ($allIds -join '|')) {
+      Set-PracticePageOrder $one $notebookId $sectionId $order
+      $actual = @(Get-PracticePages $one $sectionId | ForEach-Object { $_.GetAttribute('ID') })
+      if (($order -join '|') -ne ($actual -join '|')) { throw 'OneNote did not confirm the requested practice page order.' }
+    }
+    $firstPage = $practiceIds[0]
+  }
+  return @{ section = [string]$params.name; firstPageId = $firstPage; pages = @($results); errors = @($errors) }
+}
+
 # ---------- HTML -> text (the OneNote page body is HTML inside CDATA) ----------
 function Convert-HtmlToText([string]$html) {
   if (-not $html) { return '' }
@@ -784,104 +1008,7 @@ try {
     }
 
     'create_xml' {
-      $sectionId = [string]$params.sectionId
-      $rawPageXml = [string]$params.pageXml
-      $targetId = [string]$params.pageId
-      $skeleton = $null
-      if ($targetId) {
-        try {
-          $skeleton = Get-PageContent $one $targetId
-        } catch {
-          $targetId = $null
-        }
-      }
-      if (-not $targetId) {
-        [void]$one.CreateNewPage($sectionId, [ref]$targetId)
-        if (-not $targetId) { throw 'CreateNewPage returned no page id' }
-        $skeleton = Get-PageContent $one $targetId
-      }
-
-      $srcDoc = New-Object System.Xml.XmlDocument
-      $srcDoc.PreserveWhitespace = $true
-      $srcDoc.LoadXml($rawPageXml.Replace('__QB_PAGE_ID__', $targetId))
-      $srcNs = New-Object System.Xml.XmlNamespaceManager($srcDoc.NameTable)
-      $srcNs.AddNamespace('one', $ONE_NS)
-
-      $doc = New-Object System.Xml.XmlDocument
-      $doc.PreserveWhitespace = $true
-      $doc.LoadXml($skeleton)
-      $ns = New-Object System.Xml.XmlNamespaceManager($doc.NameTable)
-      $ns.AddNamespace('one', $ONE_NS)
-      $page = $doc.DocumentElement
-
-      $srcTitle = $srcDoc.DocumentElement.SelectSingleNode('./one:Title', $srcNs)
-      if ($srcTitle) {
-        $importedTitle = $doc.ImportNode($srcTitle, $true)
-        $oldTitle = $page.SelectSingleNode('./one:Title', $ns)
-        if ($oldTitle) {
-          [void]$page.ReplaceChild($importedTitle, $oldTitle)
-        } else {
-          $anchor = $page.SelectSingleNode('./one:Outline | ./one:Image | ./one:InkDrawing | ./one:InsertedFile | ./one:MediaFile | ./one:htmlBody', $ns)
-          if ($anchor) { [void]$page.InsertBefore($importedTitle, $anchor) } else { [void]$page.AppendChild($importedTitle) }
-        }
-      }
-
-      $srcChildren = $srcDoc.DocumentElement.SelectSingleNode('./one:Outline/one:OEChildren', $srcNs)
-      if ($srcChildren) {
-        $importedChildren = $doc.ImportNode($srcChildren, $true)
-        $outline = $page.SelectSingleNode('./one:Outline', $ns)
-        if ($outline) {
-          $ocOld = $outline.SelectSingleNode('./one:OEChildren', $ns)
-          if ($ocOld) { [void]$ocOld.ParentNode.ReplaceChild($importedChildren, $ocOld) }
-          else { [void]$outline.AppendChild($importedChildren) }
-        } else {
-          $ol = New-OneElement $doc 'Outline'
-          [void]$ol.AppendChild($importedChildren)
-          $titleEl = $page.SelectSingleNode('./one:Title', $ns)
-          if ($titleEl) { [void]$page.InsertAfter($ol, $titleEl) } else { [void]$page.AppendChild($ol) }
-        }
-      }
-
-      [void]$one.UpdatePageContent($doc.OuterXml)
-      $link = $null
-      try { [void]$one.GetHyperlinkToObject([string]$targetId, '', [ref]$link) } catch {}
-
-      $outlineId = ''
-      $focusObjectId = ''
-      $objectUrl = ''
-      try {
-        $afterXml = Get-PageContent $one $targetId
-        if ($afterXml) {
-          $afterDoc = New-Object System.Xml.XmlDocument
-          $afterDoc.PreserveWhitespace = $true
-          $afterDoc.LoadXml($afterXml)
-          $afterNs = New-Object System.Xml.XmlNamespaceManager($afterDoc.NameTable)
-          $afterNs.AddNamespace('one', $ONE_NS)
-          $firstOutline = $afterDoc.DocumentElement.SelectSingleNode('./one:Outline[@objectID]', $afterNs)
-          if ($firstOutline) {
-            $outlineId = [string]$firstOutline.GetAttribute('objectID')
-            $focusObjectId = $outlineId
-            $firstOe = $firstOutline.SelectSingleNode('.//one:OE[@objectID]', $afterNs)
-            if ($firstOe) {
-              $oeId = [string]$firstOe.GetAttribute('objectID')
-              if ($oeId) { $focusObjectId = $oeId }
-            }
-            if ($outlineId) {
-              $objLinkOut = $null
-              try { [void]$one.GetHyperlinkToObject([string]$targetId, $outlineId, [ref]$objLinkOut) } catch {}
-              if ($objLinkOut) { $objectUrl = [string]$objLinkOut }
-            }
-          }
-        }
-      } catch {}
-
-      $data = [ordered]@{
-        id = [string]$targetId
-        link = [string]$link
-        outlineId = $outlineId
-        focusObjectId = $focusObjectId
-        objectUrl = $objectUrl
-      }
+      $data = Set-OneNoteQuestionPage $one ([string]$params.sectionId) ([string]$params.pageXml) ([string]$params.pageId)
     }
 
     'update' {
@@ -941,6 +1068,10 @@ try {
       $x = $null
       [void]$one.OpenHierarchy([string]$params.path, [string]$params.relativeTo, [ref]$x, 0)
       $data = [ordered]@{ objectId = [string]$x }
+    }
+
+    'practice_pages' {
+      $data = Open-PracticePages $one $params
     }
 
     'open_package' {

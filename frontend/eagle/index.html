@@ -1751,6 +1751,15 @@
   <!-- ================= 全局脚本与交互驱动 ================= -->
   
   <!-- ================= 批量操作浮动工具栏 (Batch Action Bar) ================= -->
+  <dialog id="oneNotePracticeOrder" aria-labelledby="oneNotePracticeOrderTitle" class="m-auto w-full max-w-lg rounded-2xl bg-white p-5 text-slate-800 shadow-xl">
+    <h2 id="oneNotePracticeOrderTitle" class="text-base font-semibold">调整 OneNote 练习顺序</h2>
+    <ol class="my-3 max-h-64 overflow-y-auto"></ol>
+    <p role="status" class="text-sm text-slate-600"></p>
+    <div class="mt-4 flex justify-end gap-2">
+      <form method="dialog"><button class="rounded-lg border border-slate-200 px-3 py-1.5 text-sm">关闭</button></form>
+      <button type="button" data-apply class="rounded-lg bg-slate-900 px-3 py-1.5 text-sm text-white disabled:opacity-40">保存并打开第一题</button>
+    </div>
+  </dialog>
   <div id="batchActionBar" class="hidden fixed bottom-6 left-1/2 transform -translate-x-1/2 z-[10000] bg-slate-900/95 text-white shadow-2xl rounded-full px-5 py-2.5 flex items-center gap-4 text-xs backdrop-blur-md border border-slate-700 transition-all duration-300">
     <div class="flex items-center gap-2">
       <span class="w-2 h-2 rounded-full bg-emerald-400 animate-pulse"></span>
@@ -1759,6 +1768,9 @@
     <div class="h-4 w-px bg-slate-700"></div>
     <button onclick="batchAddToBasket()" class="hover:text-emerald-400 transition-colors flex items-center gap-1.5 font-medium cursor-pointer">
       <span>🧺</span><span>加入试题篮</span>
+    </button>
+    <button type="button" onclick="batchOpenOneNote()" class="hover:text-violet-300 transition-colors flex items-center gap-1.5 font-medium cursor-pointer" title="在同一分区连续做题，Ctrl + Page Down 下一题，Ctrl + Page Up 上一题">
+      <span aria-hidden="true">📓</span><span>在 OneNote 连续做题</span>
     </button>
     <button onclick="batchToggleFavorite()" class="hover:text-rose-400 transition-colors flex items-center gap-1.5 font-medium cursor-pointer">
       <svg class="w-3.5 h-3.5 text-rose-400 inline-block shrink-0" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><path d="M12 21.35l-1.45-1.32C5.4 15.36 2 12.28 2 8.5 2 5.42 4.42 3 7.5 3c1.74 0 3.41.81 4.5 2.09C13.09 3.81 14.76 3 16.5 3 19.58 3 22 5.42 22 8.5c0 3.78-3.4 6.86-8.55 11.54L12 21.35z"/></svg><span>加入收藏</span>

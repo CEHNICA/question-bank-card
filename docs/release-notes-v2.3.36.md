@@ -13,5 +13,9 @@
 - 测试这边同步现代化：原先有 8 个文件靠「函数 A 到函数 B 的字符区间」切源码，现在改成
   按函数名取（`test_eagle_source.js` 新增 `functionRange` / `functionSource`）。
   这类断言以后不受文件布局影响。
+- **OneNote 连续做题**：工具栏新增「在 OneNote 连续做题」——把选中的题按顺序写进同一个
+  OneNote 分区，先弹顺序对话框（可上下调整，保存后直接打开第一题），之后用
+  `Ctrl + Page Down / Page Up` 翻页。后端新增 `api/library/onenote/practice` 与
+  `practice/<id>` 两条接口，页面按顺序建页并在题卡上标出当前是第几题、共几题。
 
 本版 Windows 安装包未签名。发布附带便携版、技能包、对应源码和 SHA-256 校验清单。

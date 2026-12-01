@@ -12,6 +12,7 @@ from __future__ import annotations
 import json
 import logging
 import os
+import re
 import subprocess
 import sys
 import time
@@ -39,6 +40,7 @@ def parse_protocol_action(uri: str) -> dict | None:
 
     支持：
     - tiyouju://question/<uuid>
+    - tiyouju://practice/<practice_id>
     - tiyouju://community-auth?token=...&username=...&display_name=...&site=...
     - tiyouju://import-pack?url=...&title=...&pack_id=...
     """
@@ -57,6 +59,9 @@ def parse_protocol_action(uri: str) -> dict | None:
     if host == "question" and path_parts:
         qid = urllib.parse.unquote(path_parts[0]).strip()
         return {"action": "question", "q": qid} if qid else None
+
+    if host == "practice" and len(path_parts) == 1 and re.fullmatch(r"[0-9a-f]{12}", path_parts[0]):
+        return {"action": "practice", "practice_id": path_parts[0]}
 
     params = urllib.parse.parse_qs(parsed.query or "", keep_blank_values=False)
 
@@ -177,7 +182,7 @@ def consume_deep_link() -> dict | None:
             action = str(payload.get("action") or "").strip()
             if qid:
                 found = {"q": qid, "ts": payload.get("ts")}
-            elif action in {"import_pack", "community_auth"}:
+            elif action in {"import_pack", "community_auth", "practice"}:
                 found = dict(payload)
         except (OSError, ValueError, TypeError) as exc:
             logger.debug("读取深链失败 (%s): %s", path, exc)
@@ -238,6 +243,8 @@ def dispatch_protocol_action(uri: str) -> dict | None:
     kind = action.get("action")
     if kind == "question":
         queue_deep_link(action["q"])
+    elif kind == "practice":
+        queue_deep_link(action)
     elif kind == "community_auth":
         handle_community_auth(action)
     elif kind == "import_pack":

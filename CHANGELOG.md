@@ -5,11 +5,12 @@
 
 ## 2.3.36
 
-**工作台脚本再拆一层：264 个纯函数搬出主文件。**
+**工作台脚本再拆一层；OneNote 支持「放进一个分区连续做题」。**
 
 - `frontend/eagle/workbench.js` 从 20,620 行降到 17,229 行；拆出的 264 个函数按用途放进 `workbench-render.js`、`workbench-folder.js`、`workbench-utils.js`。详见 [2.3.36 更新说明](docs/release-notes-v2.3.36.md)。本版 Windows 安装包未签名。
 - **只搬不碰顶层状态的函数**：classic script 之间只共享 `function` 声明，顶层 `const/let` 各文件独立；搬走一个引用顶层常量的函数就是运行时 `ReferenceError`。被测试按标记整块取用的净化器与文件夹键盘导航两段原样保留。
 - **测试现代化（8 个文件 + `frontend/test_eagle_source.js`）**：把「函数 A 到函数 B 的字符区间」切片改成按函数名取（`functionRange` / `functionSource`），不再依赖文件布局；`eslint.config.mjs` 为这四份脚本按实际情况关掉跨文件误报并写明原因。
+- **OneNote 连续做题（`backend/core/library_onenote.py`、`onenote_bridge.ps1`、`frontend/eagle/workbench.js`、`frontend/eagle/index.html`）**：工具栏新增「在 OneNote 连续做题」，把选中的题按顺序写进同一个 OneNote 分区，并弹出顺序对话框（可调整、保存后直接打开第一题）；翻页用 `Ctrl + Page Down / Page Up`。后端新增 `api/library/onenote/practice` 与 `practice/<id>` 两条只读/建页接口。
 
 ## 2.3.35
 

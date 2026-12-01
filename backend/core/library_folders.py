@@ -647,7 +647,7 @@ def _parse_book_section_parts(raw_section: str) -> tuple[str, str, bool]:
     return left, (cleaned_sub or right), bool(left)
 
 
-def _build_tree(state: dict) -> dict:
+def _build_tree(state: dict, *, select_folder_id: str | None = None) -> dict:
     user_folders = state["user_folders"]
     sort_modes = state["sort_modes"]
     global_sort = state["paper_sort_mode"]
@@ -660,11 +660,10 @@ def _build_tree(state: dict) -> dict:
     paper_by_id: dict[str, Paper] = {str(p.pk): p for p in all_papers}
 
     # Published questions per paper for counts & book chapter trees
-    pub_rows = list(
-        PublishedQuestion.objects.filter(status=PublishedQuestion.Status.PUBLISHED).values(
-            "id", "paper_id", "number", "content"
-        )
-    )
+    fields = ("id", "paper_id", "number")
+    if select_folder_id is None:
+        fields += ("content",)
+    pub_rows = list(PublishedQuestion.objects.filter(status=PublishedQuestion.Status.PUBLISHED).values(*fields))
     pubs_by_paper: dict[str, list[dict]] = {}
     for row in pub_rows:
         pid = str(row["paper_id"]) if row["paper_id"] else ""
@@ -718,6 +717,16 @@ def _build_tree(state: dict) -> dict:
         for child_doc_id in placed_docs_by_parent.get(fid, []):
             qset.update(doc_subtree_qids(child_doc_id, seen))
         return qset
+
+    if select_folder_id is not None:
+        if select_folder_id not in uf_by_id:
+            raise FolderError("找不到指定文件夹", 404)
+        selected = uf_subtree_qids(select_folder_id)
+        rows = sorted(
+            (row for row in pub_rows if str(row["id"]) in selected),
+            key=lambda row: (row["number"], str(row["id"])),
+        )
+        return {"ids": [str(row["id"]) for row in rows]}
 
     def _sort_manual_items(items: list[dict], sort_key: str) -> list[dict]:
         if sort_modes.get(sort_key) != "manual":
@@ -930,6 +939,12 @@ def _public_operations(history: list[dict]) -> list[dict]:
         }
         for op in reversed(history[-20:])
     ]
+
+
+def folder_question_ids(folder_id: str) -> list[str]:
+    with _LOCK:
+        state = _load_unlocked()
+    return _build_tree(state, select_folder_id=folder_id)["ids"]
 
 
 def overview(*, include_tree: bool = True) -> dict:

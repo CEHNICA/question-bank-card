@@ -15,7 +15,7 @@ from unittest.mock import patch
 from django.test import TestCase
 from PIL import Image
 
-from . import library, library_onenote, tiyouju_protocol
+from . import library, library_folders, library_onenote, tiyouju_protocol
 from .models import PublishedQuestion
 
 
@@ -89,6 +89,73 @@ class OneNoteLinkTests(TestCase):
         self.assertIn("<one:Image", captured_params.get("pageXml", ""))
         time.sleep(0.05)
         mock_backfill.assert_not_called()
+
+    @patch("core.library_onenote._ensure_protocol_background")
+    @patch("core.library_onenote._refine_open", return_value=True)
+    @patch("core.library_onenote.render_question_image")
+    @patch("core.library_onenote.call_bridge")
+    def test_selected_practice_opens_first_and_reorders_same_group(self, bridge, render, navigate, _protocol):
+        render.return_value = _sample_png_bytes()
+        existing_note = {"page_id": "original", "url": "onenote:original"}
+        second = PublishedQuestion.objects.create(
+            source_filename="虚构教辅.pdf", number=7, question_type="free_response", version=1,
+            content={"stem": "虚构题 7"}, extras={"onenote": existing_note}, content_hash="b" * 64,
+        )
+        first_ids = [str(self.item.pk), str(second.pk)]
+        folder = library_folders.mutate({
+            "action": "create", "name": "虚构练习", "question_ids": [first_ids[0]],
+        })["user_folders"][0]
+        library_folders.mutate({
+            "action": "create", "name": "虚构子文件夹", "parent_id": folder["id"], "question_ids": first_ids,
+        })
+        captured = []
+
+        def fake_bridge(op, **params):
+            if op == "list":
+                return {"notebooks": [{"kind": "notebook", "id": "practice-notebook", "name": "题有据"}]}
+            self.assertEqual(op, "practice_pages")
+            captured.append(params)
+            ids = [row["id"] for row in params["items"]]
+            return {
+                "section": params["name"],
+                "firstPageId": f"page-{ids[0]}",
+                "pages": [
+                    {"questionId": qid, "page": {"id": f"page-{qid}", "link": f"onenote:page-{qid}"}}
+                    for qid in ids
+                ],
+            }
+
+        bridge.side_effect = fake_bridge
+        url = "/api/library/onenote/practice"
+        reversed_ids = list(reversed(first_ids))
+        selections = [
+            ({"ids": first_ids}, first_ids),
+            ({"folder_id": folder["id"], "preferred_ids": [reversed_ids[0], "not-in-folder"]}, reversed_ids),
+        ]
+        for selection, ids in selections:
+            response = self.client.post(url, selection, content_type="application/json", HTTP_X_QB_REQUEST="1")
+            self.assertEqual(response.status_code, 200, response.content)
+            self.assertEqual([row["id"] for row in captured[-1]["items"]], ids)
+            navigate.assert_called_with(f"page-{ids[0]}", f"onenote:page-{ids[0]}")
+        self.assertEqual(captured[0]["name"], captured[1]["name"])
+        self.assertIn("Ctrl + Page Down", captured[0]["items"][0]["pageXml"])
+        self.assertIn("onenote:original", captured[0]["items"][1]["pageXml"])
+        token = captured[0]["name"].split()[-1]
+        self.assertIn(f"tiyouju://practice/{token}", captured[0]["items"][0]["pageXml"])
+        self.assertEqual(tiyouju_protocol.parse_protocol_action(f"tiyouju://practice/{token}"), {
+            "action": "practice", "practice_id": token,
+        })
+        with tempfile.TemporaryDirectory() as temp, patch.object(tiyouju_protocol, "_runtime_dirs", return_value=[Path(temp)]):
+            tiyouju_protocol.dispatch_protocol_action(f"tiyouju://practice/{token}")
+            payload = tiyouju_protocol.consume_deep_link()
+            self.assertEqual(payload["practice_id"], token)
+            self.assertEqual(payload["action"], "practice")
+        detail = self.client.get(f"{url}/{token}")
+        self.assertEqual([row["id"] for row in detail.json()["items"]], reversed_ids)
+        self.item.refresh_from_db()
+        second.refresh_from_db()
+        self.assertEqual(self.item.extras["onenote"]["page_id"], f"page-{self.item.pk}")
+        self.assertEqual(second.extras["onenote"], existing_note)
 
     def _run_create_flow(self, mock_call, captured_params):
         def fake_call(op, **params):
