@@ -583,6 +583,115 @@ class MainFlowTests(unittest.TestCase):
         self.assertFalse(api.toggle_fullscreen())
         self.assertEqual(window_calls, ["toggle", "toggle"])
 
+    def test_the_own_window_never_starts_larger_than_the_work_area(self):
+        # 960×640 的兜底在小屏、高缩放的本子上比工作区还大：一开窗底边就钻到任务栏
+        # 下面去了。窗口宁可小一点，也不能超出。
+        created = {}
+
+        class _Sink:
+            def __iadd__(self, handler):
+                return self
+
+        class Events:
+            shown = _Sink()
+            closing = _Sink()
+
+        class FakeWindow:
+            events = Events()
+
+        def create_window(title, url, **kwargs):
+            created["window"] = kwargs
+            return FakeWindow()
+
+        fake = types.ModuleType("webview")
+        fake.create_window = create_window
+        fake.start = lambda **kwargs: None
+        with (
+            tempfile.TemporaryDirectory() as tmp,
+            patch.dict(sys.modules, {"webview": fake}),
+            patch.object(app_window, "_own_window_storage", return_value=Path(tmp)),
+            patch.object(app_window, "_work_area_logical_size", return_value=(1040, 620)),
+        ):
+            app_window.run_own_window("http://127.0.0.1:9/eagle")
+        self.assertLessEqual(created["window"]["width"], 1040)
+        self.assertLessEqual(created["window"]["height"], 620)
+
+    def test_fullscreen_toggle_refits_the_window_into_the_work_area(self):
+        # pywebview 的 WinForms 全屏按整块屏幕铺，任务栏仍压在最上面 —— 最后一题的
+        # 按钮正好在那条看不见的带子里。进出全屏都要再收一次窗口。
+        api = app_window._OwnWindowApi()
+        api.bind(SimpleNamespace(fullscreen=False, toggle_fullscreen=Mock()))
+        user32 = Mock()
+        with (
+            patch.object(app_window, "_user32", return_value=user32),
+            patch.object(app_window, "_own_window_hwnd", return_value=4242),
+            patch.object(app_window, "_clamp_own_window_to_work_area") as clamp,
+        ):
+            self.assertTrue(api.toggle_fullscreen())
+            clamp.assert_called_once_with(user32, 4242, ignore_zoomed=True)
+            # 进全屏后窗口是最大化的，SetWindowPos 改不动它 —— 先退出最大化。
+            user32.ShowWindow.assert_called_once_with(4242, app_window._SW_RESTORE)
+            clamp.reset_mock()
+            user32.ShowWindow.reset_mock()
+            self.assertFalse(api.toggle_fullscreen())
+            clamp.assert_called_once_with(user32, 4242, ignore_zoomed=True)
+            user32.ShowWindow.assert_not_called()
+
+    def test_clamp_pulls_a_window_that_hangs_below_the_taskbar_back_up(self):
+        class FakeUser32:
+            def __init__(self, zoomed=False):
+                self.zoomed = zoomed
+                self.moved = None
+
+            def IsZoomed(self, hwnd):
+                return self.zoomed
+
+            def GetWindowRect(self, hwnd, byref):
+                byref._obj.left, byref._obj.top = 100, 60
+                byref._obj.right, byref._obj.bottom = 1540, 1160
+                return True
+
+            def SetWindowPos(self, hwnd, after, x, y, width, height, flags):
+                self.moved = (x, y, width, height)
+                return True
+
+        with patch.object(app_window, "_monitor_work_area", return_value=(0, 0, 1920, 1032)):
+            maximized = FakeUser32(zoomed=True)
+            app_window._clamp_own_window_to_work_area(maximized, 7)
+            self.assertIsNone(maximized.moved, "最大化的窗口是系统和用户的选择，平时不动它")
+
+            normal = FakeUser32()
+            app_window._clamp_own_window_to_work_area(normal, 7)
+            self.assertEqual(normal.moved, (100, 0, 1440, 1032))
+
+            fullscreen = FakeUser32(zoomed=True)
+            app_window._clamp_own_window_to_work_area(fullscreen, 7, ignore_zoomed=True)
+            self.assertEqual(fullscreen.moved, (100, 0, 1440, 1032), "软件全屏退出后也得回到工作区里")
+
+    def test_clamp_uses_the_monitor_the_window_is_on(self):
+        # 主屏 1920×1032、第二块屏在右边并且任务栏在工作区里：按主屏算就会把窗口
+        # 拉回主屏，老师一拖就发现窗口自己跳走了。
+        class FakeUser32:
+            def __init__(self):
+                self.moved = None
+
+            def IsZoomed(self, hwnd):
+                return False
+
+            def GetWindowRect(self, hwnd, byref):
+                byref._obj.left, byref._obj.top = 2000, 20
+                byref._obj.right, byref._obj.bottom = 3400, 1200
+                return True
+
+            def SetWindowPos(self, hwnd, after, x, y, width, height, flags):
+                self.moved = (x, y, width, height)
+                return True
+
+        user32 = FakeUser32()
+        with patch.object(app_window, "_monitor_work_area", return_value=(1920, 0, 3840, 1000)):
+            app_window._clamp_own_window_to_work_area(user32, 7)
+        self.assertEqual(user32.moved, (2000, 0, 1400, 1000))
+
     def test_own_window_ignores_an_edge_page_with_the_same_title(self):
         windows = {11: ("题有据 · 题库工作台", 100), 22: ("题有据 · 题库工作台", 200)}
         names = {100: "msedge.exe", 200: "questionbankcard.exe"}

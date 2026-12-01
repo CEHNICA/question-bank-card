@@ -1095,7 +1095,29 @@ class _OwnWindowApi:
         self._window.toggle_fullscreen()
         # pywebview.fullscreen 仅为创建参数，WinForms 切换后不会更新它。
         self._fullscreen = not self._fullscreen
+        self._fit_to_work_area()
         return self._fullscreen
+
+    def _fit_to_work_area(self) -> None:
+        """全屏切换后再收一次窗口。
+
+        pywebview 的 WinForms 全屏是按**整块屏幕**（Screen.Bounds）铺的，任务栏虽然
+        在最上层，却盖住窗口最下面那条 —— 最后一题的按钮正好在那条里，看得见才怪。
+        退出全屏时它按切换前的尺寸还原，那个尺寸本身也可能压在任务栏下面，所以进出
+        都复核一遍。
+        """
+        user32 = _user32()
+        if user32 is None:
+            return
+        hwnd = _own_window_hwnd(user32)
+        if not hwnd:
+            return
+        if self._fullscreen:
+            # 最大化窗口不让 SetWindowPos 改几何（Windows 会照最大化区域摆回去），
+            # 先退出最大化，再按工作区铺满：任务栏留着，底部那条不再压在题卡上。
+            with contextlib.suppress(Exception):
+                user32.ShowWindow(hwnd, _SW_RESTORE)
+        _clamp_own_window_to_work_area(user32, hwnd, ignore_zoomed=True)
 
 
 def _work_area_logical_size() -> tuple[int, int]:
@@ -1122,30 +1144,71 @@ def _work_area_logical_size() -> tuple[int, int]:
         return (1440, 900)
 
 
-def _clamp_own_window_to_work_area(user32, hwnd: int) -> None:
-    """若非最大化窗口底边越过任务栏，收进系统可用工作区内，避免菜单或底栏被遮挡。"""
+def _monitor_work_area(user32, hwnd: int = 0) -> tuple[int, int, int, int] | None:
+    """窗口所在显示器扣除任务栏后的工作区（物理像素，左、上、右、下）。
+
+    用 SPI_GETWORKAREA 只问得到主显示器。老师把窗口拖到第二块屏上、那块屏的任务栏
+    又在左边或上边时，主屏的尺寸跟眼前这块完全对不上，钳制就会算错。
+    """
+    try:
+        import ctypes
+        from ctypes import wintypes
+
+        class MONITORINFO(ctypes.Structure):
+            _fields_ = [
+                ("cbSize", wintypes.DWORD),
+                ("rcMonitor", wintypes.RECT),
+                ("rcWork", wintypes.RECT),
+                ("dwFlags", wintypes.DWORD),
+            ]
+
+        get_monitor = getattr(user32, "MonitorFromWindow", None)
+        get_info = getattr(user32, "GetMonitorInfoW", None)
+        if hwnd and callable(get_monitor) and callable(get_info):
+            info = MONITORINFO()
+            info.cbSize = ctypes.sizeof(MONITORINFO)
+            monitor = get_monitor(hwnd, 2)  # MONITOR_DEFAULTTONEAREST
+            if monitor and get_info(monitor, ctypes.byref(info)):
+                rect = info.rcWork
+                return (int(rect.left), int(rect.top), int(rect.right), int(rect.bottom))
+        work = wintypes.RECT()
+        if user32.SystemParametersInfoW(48, 0, ctypes.byref(work), 0):  # SPI_GETWORKAREA
+            return (int(work.left), int(work.top), int(work.right), int(work.bottom))
+    except Exception:  # noqa: BLE001 - 读不到工作区时调用方保持原样
+        return None
+    return None
+
+
+def _clamp_own_window_to_work_area(user32, hwnd: int, *, ignore_zoomed: bool = False) -> None:
+    """窗口底边越过任务栏就收回工作区，避免底栏、菜单和最后一题的按钮被任务栏挡住。
+
+    已经最大化的窗口默认不动（那是系统和用户的选择）；软件全屏（F11）走的是
+    「无边框 + 最大化 + 整屏尺寸」，任务栏仍压在最上面，所以切换前后要传
+    ``ignore_zoomed=True`` 让它也收进工作区。
+    """
     if os.name != "nt" or not hwnd:
         return
     try:
         import ctypes
         from ctypes import wintypes
 
-        if getattr(user32, "IsZoomed", None) and user32.IsZoomed(hwnd):
+        if not ignore_zoomed and getattr(user32, "IsZoomed", None) and user32.IsZoomed(hwnd):
             return
-        work = wintypes.RECT()
+        area = _monitor_work_area(user32, hwnd)
+        if not area:
+            return
+        work_left, work_top, work_right, work_bottom = area
         win = wintypes.RECT()
-        if not user32.SystemParametersInfoW(48, 0, ctypes.byref(work), 0):
-            return
         if not user32.GetWindowRect(hwnd, ctypes.byref(win)):
             return
-        work_w = max(480, int(work.right - work.left))
-        work_h = max(360, int(work.bottom - work.top))
+        work_w = max(480, int(work_right - work_left))
+        work_h = max(360, int(work_bottom - work_top))
         cur_w = int(win.right - win.left)
         cur_h = int(win.bottom - win.top)
         new_w = min(cur_w, work_w)
         new_h = min(cur_h, work_h)
-        new_x = max(int(work.left), min(int(win.left), int(work.right) - new_w))
-        new_y = max(int(work.top), min(int(win.top), int(work.bottom) - new_h))
+        new_x = max(work_left, min(int(win.left), work_right - new_w))
+        new_y = max(work_top, min(int(win.top), work_bottom - new_h))
         if (new_x, new_y, new_w, new_h) != (int(win.left), int(win.top), cur_w, cur_h):
             user32.SetWindowPos(hwnd, 0, new_x, new_y, new_w, new_h, 0x0004 | 0x0010)  # NOZORDER | NOACTIVATE
     except Exception:  # noqa: BLE001 - 坐标调整失败不阻断窗口展示
@@ -1165,6 +1228,10 @@ def run_own_window(url: str) -> None:
     work_w, work_h = _work_area_logical_size()
     init_w = min(1440, max(960, work_w - 32))
     init_h = min(900, max(640, work_h - 32))
+    # 小屏 / 高缩放的本子上，上面的 960×640 兜底会比工作区还大：开窗时就顶到任务栏
+    # 下面去了，之后再怎么收，底部那条也是捡不回来的。宁可小一点，不能超出。
+    init_w = max(480, min(init_w, work_w))
+    init_h = max(360, min(init_h, work_h))
     min_w = min(1100, init_w)
     min_h = min(720, init_h)
     window_api = _OwnWindowApi()
@@ -1282,6 +1349,9 @@ def focus_existing_window() -> bool:
     if not hwnd:
         return False
     apply_window_icon(user32, hwnd)
+    # 从图标或 OneNote 回来时也顺手收一次：老师中途改过缩放、挪过任务栏，
+    # 窗口可能已经有一截压在任务栏下面，底部那条按钮就摸不着了。
+    _clamp_own_window_to_work_area(user32, hwnd)
     _raise_own_window(user32, hwnd)
     return True
 
