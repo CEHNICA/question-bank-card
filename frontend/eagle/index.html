@@ -1773,43 +1773,81 @@
       <button type="button" data-apply class="rounded-lg bg-slate-900 px-3 py-1.5 text-sm text-white disabled:opacity-40">保存并打开第一题</button>
     </div>
   </dialog>
-  <div id="batchActionBar" class="hidden fixed bottom-6 left-1/2 transform -translate-x-1/2 z-[10000] bg-slate-900/95 text-white shadow-2xl rounded-full px-5 py-2.5 flex items-center gap-4 text-xs backdrop-blur-md border border-slate-700 transition-all duration-300">
-    <div class="flex items-center gap-2">
-      <span class="w-2 h-2 rounded-full bg-emerald-400 animate-pulse"></span>
-      <span id="batchCountBadge" class="font-bold text-emerald-300">已勾选 0 题</span>
+  <div id="batchActionBar" class="batch-dock hidden" role="toolbar" aria-label="批量题目操作">
+    <div class="batch-dock-status">
+      <span class="batch-dock-dot" aria-hidden="true"></span>
+      <span id="batchCountBadge" class="batch-dock-count">已勾选 0 题</span>
     </div>
-    <div class="h-4 w-px bg-slate-700"></div>
-    <button onclick="batchAddToBasket()" class="hover:text-emerald-400 transition-colors flex items-center gap-1.5 font-medium cursor-pointer">
-      <span>🧺</span><span>加入试题篮</span>
-    </button>
-    <button type="button" onclick="batchOpenOneNote()" class="hover:text-violet-300 transition-colors flex items-center gap-1.5 font-medium cursor-pointer" title="在同一分区连续做题，Ctrl + Page Down 下一题，Ctrl + Page Up 上一题">
-      <span aria-hidden="true">📓</span><span>在 OneNote 连续做题</span>
-    </button>
-    <button onclick="batchToggleFavorite()" class="hover:text-rose-400 transition-colors flex items-center gap-1.5 font-medium cursor-pointer">
-      <svg class="w-3.5 h-3.5 text-rose-400 inline-block shrink-0" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><path d="M12 21.35l-1.45-1.32C5.4 15.36 2 12.28 2 8.5 2 5.42 4.42 3 7.5 3c1.74 0 3.41.81 4.5 2.09C13.09 3.81 14.76 3 16.5 3 19.58 3 22 5.42 22 8.5c0 3.78-3.4 6.86-8.55 11.54L12 21.35z"/></svg><span>加入收藏</span>
-    </button>
-    <button onclick="batchAssignToFolder()" class="hover:text-amber-300 transition-colors flex items-center gap-1.5 font-medium cursor-pointer">
-      <span>📁</span><span>放入文件夹</span>
-    </button>
-    <button onclick="batchExportPaper()" class="hover:text-emerald-400 transition-colors flex items-center gap-1.5 font-medium cursor-pointer">
-      <span>🖨️</span><span>快速组卷</span>
-    </button>
-    <button onclick="batchOcrUpgrade()" class="hover:text-sky-300 transition-colors flex items-center gap-1.5 font-medium cursor-pointer" title="将勾选的原图题提交 AI 识别转为文字版（原图保留历史版）">
-      <span>🤖</span><span>AI 转文字</span>
-    </button>
-    <button onclick="batchBindVariantGroup()" class="hover:text-amber-300 transition-colors flex items-center gap-1.5 font-medium cursor-pointer" title="将勾选的 2 道及以上题目互绑为同源变式题组，组卷时支持一键替换变式">
-      <span>🔄</span><span>互绑变式组</span>
-    </button>
-    <button onclick="batchPublishToCommunity()" class="hover:text-emerald-400 transition-colors flex items-center gap-1.5 font-medium cursor-pointer" title="将勾选的题目压缩打包并上传到资源社区">
-      <span>☁️</span><span>上传社区</span>
-    </button>
-    <button onclick="confirmDeleteQuestions(Array.from(selectedQuestionIds))" class="hover:text-rose-400 transition-colors flex items-center gap-1.5 font-medium cursor-pointer">
-      <span>🗑️</span><span>移入回收站</span>
-    </button>
-    <div class="h-4 w-px bg-slate-700"></div>
-    <button onclick="clearBatchSelection()" class="text-slate-400 hover:text-white transition-colors cursor-pointer">
-      取消全选
-    </button>
+    <span class="batch-dock-sep" aria-hidden="true"></span>
+    <div class="batch-dock-group">
+      <button type="button" onclick="batchAddToBasket()" class="batch-dock-btn is-primary">
+        <svg class="batch-dock-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M5 11h14l-1.5 8.5a1.5 1.5 0 0 1-1.48 1.25H7.98A1.5 1.5 0 0 1 6.5 19.5L5 11Z"/><path d="M9 11V7a3 3 0 0 1 6 0v4"/><path d="M12 14v4M10 16h4"/></svg>
+        <span>加入试题篮</span>
+      </button>
+      <button type="button" onclick="batchExportPaper()" class="batch-dock-btn">
+        <svg class="batch-dock-icon is-emerald" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M6 9V3h12v6"/><path d="M6 18H4a2 2 0 0 1-2-2v-5a2 2 0 0 1 2-2h16a2 2 0 0 1 2 2v5a2 2 0 0 1-2 2h-2"/><rect x="6" y="14" width="12" height="7" rx="1"/></svg>
+        <span>快速组卷</span>
+      </button>
+      <button type="button" onclick="batchOpenOneNote()" class="batch-dock-btn is-onenote" title="在同一分区连续做题，Ctrl + Page Down 下一题，Ctrl + Page Up 上一题">
+        <svg class="batch-dock-icon is-violet" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 5.5A2.5 2.5 0 0 1 6.5 3H19a1 1 0 0 1 1 1v16a1 1 0 0 1-1 1H6.5A2.5 2.5 0 0 1 4 18.5v-13Z"/><path d="M8 7h7M8 11h7M8 15h4"/></svg>
+        <span>OneNote 连续做题</span>
+      </button>
+      <button type="button" onclick="batchAssignToFolder()" class="batch-dock-btn">
+        <svg class="batch-dock-icon is-amber" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 7a2 2 0 0 1 2-2h4.6a2 2 0 0 1 1.56.75l1.18 1.5A2 2 0 0 0 13.9 8H19a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V7Z"/></svg>
+        <span>放入文件夹</span>
+      </button>
+      <button type="button" onclick="batchToggleFavorite()" class="batch-dock-btn">
+        <svg class="batch-dock-icon text-rose-400" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><path d="M12 21.35l-1.45-1.32C5.4 15.36 2 12.28 2 8.5 2 5.42 4.42 3 7.5 3c1.74 0 3.41.81 4.5 2.09C13.09 3.81 14.76 3 16.5 3 19.58 3 22 5.42 22 8.5c0 3.78-3.4 6.86-8.55 11.54L12 21.35z"/></svg>
+        <span>加入收藏</span>
+      </button>
+      <div class="batch-dock-more-wrap">
+        <button type="button" id="batchMoreBtn" onclick="toggleBatchMoreMenu(event)" class="batch-dock-btn" aria-haspopup="menu" aria-expanded="false" aria-controls="batchMoreMenu" title="更多批量操作">
+          <svg class="batch-dock-icon" viewBox="0 0 24 24" fill="none" aria-hidden="true"><circle cx="5" cy="12" r="1.6" fill="currentColor"/><circle cx="12" cy="12" r="1.6" fill="currentColor"/><circle cx="19" cy="12" r="1.6" fill="currentColor"/></svg>
+          <span>更多</span>
+          <svg class="batch-dock-caret" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m18 15-6-6-6 6"/></svg>
+        </button>
+        <div id="batchMoreMenu" class="batch-dock-menu hidden" role="menu" aria-labelledby="batchMoreBtn">
+          <button type="button" role="menuitem" onclick="closeBatchMoreMenu(); batchOcrUpgrade()" class="batch-dock-menu-item" title="将勾选的原图题提交 AI 识别转为文字版（原图保留历史版）">
+            <span class="batch-dock-menu-icon is-sky" aria-hidden="true">
+              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="M12 3l1.9 5.1L19 10l-5.1 1.9L12 17l-1.9-5.1L5 10l5.1-1.9L12 3Z"/><path d="M5 19h4M16 18h3"/></svg>
+            </span>
+            <span class="batch-dock-menu-text">
+              <span class="batch-dock-menu-title">AI 转文字</span>
+              <span class="batch-dock-menu-desc">识别原图题并转为可编辑文字</span>
+            </span>
+          </button>
+          <button type="button" role="menuitem" onclick="closeBatchMoreMenu(); batchBindVariantGroup()" class="batch-dock-menu-item" title="将勾选的 2 道及以上题目互绑为同源变式题组，组卷时支持一键替换变式">
+            <span class="batch-dock-menu-icon is-amber" aria-hidden="true">
+              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="M17 2l4 4-4 4"/><path d="M3 11v-1a4 4 0 0 1 4-4h14"/><path d="M7 22l-4-4 4-4"/><path d="M21 13v1a4 4 0 0 1-4 4H3"/></svg>
+            </span>
+            <span class="batch-dock-menu-text">
+              <span class="batch-dock-menu-title">互绑变式组</span>
+              <span class="batch-dock-menu-desc">绑定为同源变式，组卷可一键替换</span>
+            </span>
+          </button>
+          <button type="button" role="menuitem" onclick="closeBatchMoreMenu(); batchPublishToCommunity()" class="batch-dock-menu-item" title="将勾选的题目压缩打包并上传到资源社区">
+            <span class="batch-dock-menu-icon is-emerald" aria-hidden="true">
+              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="M12 16V8"/><path d="m8.5 11.5 3.5-3.5 3.5 3.5"/><path d="M20 16.58A5 5 0 0 0 18 7h-1.26A8 8 0 1 0 4 15.25"/></svg>
+            </span>
+            <span class="batch-dock-menu-text">
+              <span class="batch-dock-menu-title">上传社区</span>
+              <span class="batch-dock-menu-desc">打包所选题目分享到资源社区</span>
+            </span>
+          </button>
+        </div>
+      </div>
+    </div>
+    <span class="batch-dock-sep" aria-hidden="true"></span>
+    <div class="batch-dock-tail">
+      <button type="button" onclick="confirmDeleteQuestions(Array.from(selectedQuestionIds))" class="batch-dock-btn is-danger" title="将所选题目移入回收站">
+        <svg class="batch-dock-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 6h18"/><path d="M8 6V4a1 1 0 0 1 1-1h6a1 1 0 0 1 1 1v2"/><path d="M19 6l-1 14a2 2 0 0 1-2 2H8a2 2 0 0 1-2-2L5 6"/><path d="M10 11v6M14 11v6"/></svg>
+        <span>移入回收站</span>
+      </button>
+      <button type="button" onclick="clearBatchSelection()" class="batch-dock-btn is-clear text-slate-400" title="取消当前勾选">
+        <svg class="batch-dock-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M18 6 6 18M6 6l12 12"/></svg>
+        <span>取消选择</span>
+      </button>
+    </div>
   </div>
 
 

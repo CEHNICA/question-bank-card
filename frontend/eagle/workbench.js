@@ -8978,6 +8978,59 @@
       if (label) setEagleTip(label, { title: `已勾选 ${count} 题` });
     }
 
+    function closeBatchMoreMenu(options = {}) {
+      const menu = document.getElementById('batchMoreMenu');
+      const btn = document.getElementById('batchMoreBtn');
+      if (!menu) return;
+      const wasOpen = !menu.classList.contains('hidden');
+      menu.classList.add('hidden');
+      menu.style.transform = '';
+      if (btn) btn.setAttribute('aria-expanded', 'false');
+      if (wasOpen && options && options.restoreFocus && btn && typeof btn.focus === 'function') {
+        btn.focus();
+      }
+    }
+
+    function toggleBatchMoreMenu(ev) {
+      if (ev && typeof ev.stopPropagation === 'function') ev.stopPropagation();
+      const menu = document.getElementById('batchMoreMenu');
+      const btn = document.getElementById('batchMoreBtn');
+      if (!menu || !btn) return;
+      if (!menu.classList.contains('hidden')) {
+        closeBatchMoreMenu();
+        return;
+      }
+      menu.style.transform = '';
+      menu.classList.remove('hidden');
+      btn.setAttribute('aria-expanded', 'true');
+      if (typeof menu.getBoundingClientRect === 'function' && typeof window !== 'undefined' && window.innerWidth) {
+        const rect = menu.getBoundingClientRect();
+        const pad = 12;
+        if (rect.left < pad) {
+          menu.style.transform = `translateX(${Math.ceil(pad - rect.left)}px)`;
+        } else if (rect.right > window.innerWidth - pad) {
+          menu.style.transform = `translateX(${Math.floor(window.innerWidth - pad - rect.right)}px)`;
+        }
+      }
+    }
+
+    document.addEventListener('click', (ev) => {
+      const menu = document.getElementById('batchMoreMenu');
+      if (!menu || menu.classList.contains('hidden')) return;
+      const target = ev.target;
+      if (target && typeof target.closest === 'function' && target.closest('.batch-dock-more-wrap')) return;
+      closeBatchMoreMenu();
+    });
+
+    document.addEventListener('keydown', (ev) => {
+      if (ev.key !== 'Escape') return;
+      const menu = document.getElementById('batchMoreMenu');
+      if (!menu || menu.classList.contains('hidden')) return;
+      ev.preventDefault();
+      ev.stopPropagation();
+      closeBatchMoreMenu({ restoreFocus: true });
+    }, true);
+
     function updateBatchActionBar() {
       const bar = document.getElementById('batchActionBar');
       const countBadge = document.getElementById('batchCountBadge');
@@ -8996,6 +9049,7 @@
         bar.classList.remove('hidden');
         if (countBadge) countBadge.innerText = `已勾选 ${count} 题`;
       } else {
+        closeBatchMoreMenu();
         bar.classList.add('hidden');
       }
     }
@@ -18361,6 +18415,8 @@
     window.detachArchivedEvidence = detachArchivedEvidence;
     window.swapBasketVariant = swapBasketVariant;
     window.batchBindVariantGroup = batchBindVariantGroup;
+    window.toggleBatchMoreMenu = toggleBatchMoreMenu;
+    window.closeBatchMoreMenu = closeBatchMoreMenu;
     window.openDedupCenterModal = openDedupCenterModal;
     window.closeDedupCenterModal = closeDedupCenterModal;
     window.switchDedupTab = switchDedupTab;
