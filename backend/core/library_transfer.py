@@ -2775,10 +2775,16 @@ def undo_last_merge() -> dict:
                 )
             removed["filled"] += 1
         for question_id in record.get("questions") or []:
+            with connection.cursor() as cursor:
+                cursor.execute(
+                    'UPDATE "core_publishedquestion" SET question_id=NULL WHERE question_id=?', (question_id,)
+                )
             removed["questions"] += _delete("core_question", question_id)
         for publication_id in record.get("publications") or []:
             _delete("core_publishedquestion", publication_id)
         for solution_id in record.get("solutions") or []:
+            with connection.cursor() as cursor:
+                cursor.execute('UPDATE "core_librarysolution" SET parent_id=NULL WHERE parent_id=?', (solution_id,))
             removed["solutions"] += _delete("core_librarysolution", solution_id)
         for assignment_id in record.get("assignments") or []:
             _delete("core_librarytagassignment", assignment_id)
@@ -2791,14 +2797,26 @@ def undo_last_merge() -> dict:
         for group_id in record.get("groups") or []:
             _delete("core_librarytaggroup", group_id)
         for batch_id in record.get("deletion_batches") or []:
+            with connection.cursor() as cursor:
+                cursor.execute(
+                    'UPDATE "core_question" SET deletion_batch_id=NULL WHERE deletion_batch_id=?', (batch_id,)
+                )
+                cursor.execute(
+                    'UPDATE "core_questionlayoutoperation" SET deletion_batch_id=NULL WHERE deletion_batch_id=?',
+                    (batch_id,),
+                )
             _delete("core_questiondeletionbatch", batch_id)
         for group_id in record.get("question_groups") or []:
+            with connection.cursor() as cursor:
+                cursor.execute('UPDATE "core_question" SET group_id=NULL WHERE group_id=?', (group_id,))
             _delete("core_questiongroup", group_id)
         for block_id in record.get("blocks") or []:
             _delete("core_block", block_id)
         for region_id in record.get("regions") or []:
             _delete("core_regionread", region_id)
         for paper_id in record.get("papers") or []:
+            with connection.cursor() as cursor:
+                cursor.execute('UPDATE "core_publishedquestion" SET paper_id=NULL WHERE paper_id=?', (paper_id,))
             removed["papers"] += _delete("core_paper", paper_id)
             # 卷子的文件夹名是**带横杠**的编号（数据库里存的是连写的那个）——
             # 用数据库里的写法去删，删不掉真东西，原卷文件会留在盘上。

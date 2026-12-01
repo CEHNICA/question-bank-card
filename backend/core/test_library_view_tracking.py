@@ -12,7 +12,8 @@ from pathlib import Path
 from unittest import mock
 
 from django.db import connection
-from django.test import TestCase, override_settings
+from django.db.migrations.executor import MigrationExecutor
+from django.test import TestCase, TransactionTestCase, override_settings
 from django.utils import timezone
 from PIL import Image
 
@@ -271,3 +272,84 @@ class LibraryViewTrackingTests(TestCase):
         row = PublishedQuestion.objects.get(pk=legacy_id)
         self.assertIsNone(row.last_viewed_at)
         self.assertEqual(row.view_count, 0)
+
+
+class Migration0036DanglingForeignKeyTests(TransactionTestCase):
+    """Reproduces upgrading an older SQLite DB that contains dangling SET_NULL FKs (e.g. core_question.group_id)."""
+
+    def tearDown(self):
+        executor = MigrationExecutor(connection)
+        executor.loader.build_graph()
+        executor.migrate([("core", "0036_publishedquestion_view_tracking")])
+        super().tearDown()
+
+    def test_0036_heals_dangling_group_id_and_orphan_rows_before_constraint_check(self):
+        if connection.vendor != "sqlite":
+            self.skipTest("SQLite-specific foreign_key_check behavior")
+
+        executor = MigrationExecutor(connection)
+        executor.migrate([("core", "0035_publishedquestion_fts_and_display_index")])
+        executor.loader.build_graph()
+
+        old_apps = executor.loader.project_state([("core", "0035_publishedquestion_fts_and_display_index")]).apps
+        OldPaper = old_apps.get_model("core", "Paper")
+        OldQuestion = old_apps.get_model("core", "Question")
+        OldPublishedQuestion = old_apps.get_model("core", "PublishedQuestion")
+        OldRegionRead = old_apps.get_model("core", "RegionRead")
+
+        paper = OldPaper.objects.create(
+            filename="老库升级验证.pdf",
+            kind="pdf",
+            source_path="/tmp/old.pdf",
+            sha256="a" * 64,
+            status="ready",
+            pages=[],
+        )
+        question = OldQuestion.objects.create(
+            paper=paper, number=1, question_type="single_choice", stem="题干必须保留", state="green"
+        )
+        pub = OldPublishedQuestion.objects.create(
+            paper=paper,
+            question=question,
+            source_filename=paper.filename,
+            number=1,
+            question_type="single_choice",
+            version=1,
+            status="published",
+            content={"stem": "入库题必须保留"},
+            content_hash="h1",
+            search_text="入库题必须保留",
+        )
+        rr = OldRegionRead.objects.create(question=question, page_idx=0, bbox=[0, 0, 100, 100], status="done")
+
+        # Inject the exact dangling foreign keys observed on upgraded real DBs
+        with connection.cursor() as cursor:
+            cursor.execute("PRAGMA foreign_keys = OFF")
+            cursor.execute('UPDATE "core_question" SET group_id = 878 WHERE id = %s', [question.pk])
+            cursor.execute('UPDATE "core_publishedquestion" SET question_id = 999999 WHERE id = %s', [pub.pk.hex])
+            cursor.execute('UPDATE "core_regionread" SET question_id = 999999 WHERE id = %s', [rr.pk])
+            cursor.execute("PRAGMA foreign_keys = ON")
+            before_violations = cursor.execute("PRAGMA foreign_key_check").fetchall()
+        self.assertTrue(len(before_violations) >= 3)
+
+        # Applying 0036 must succeed without IntegrityError from check_constraints()
+        executor.loader.build_graph()
+        executor.migrate([("core", "0036_publishedquestion_view_tracking")])
+
+        with connection.cursor() as cursor:
+            after_violations = cursor.execute("PRAGMA foreign_key_check").fetchall()
+            q_row = cursor.execute(
+                'SELECT id, group_id, stem FROM "core_question" WHERE id = %s', [question.pk]
+            ).fetchone()
+            pub_row = cursor.execute(
+                'SELECT id, question_id, last_viewed_at, view_count FROM "core_publishedquestion" WHERE id = %s',
+                [pub.pk.hex],
+            ).fetchone()
+            orphan_reads = cursor.execute(
+                'SELECT COUNT(*) FROM "core_regionread" WHERE question_id = 999999'
+            ).fetchone()
+
+        self.assertEqual(after_violations, [])
+        self.assertEqual(q_row, (question.pk, None, "题干必须保留"))
+        self.assertEqual(pub_row, (pub.pk.hex, None, None, 0))
+        self.assertEqual(orphan_reads[0], 0)

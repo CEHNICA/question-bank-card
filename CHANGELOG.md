@@ -3,6 +3,15 @@
 这里记录源码改动；可下载安装包的版本以 [Releases](https://github.com/CEHNICA/question-bank-card/releases) 为准。
 
 
+## 2.3.39
+
+**修复部分老题库升级到 2.3.38 启动迁移时因历史悬空外键（`core_question.group_id` 等）触发 `IntegrityError` 无法启动的问题。**
+
+- 说明见 [2.3.39 更新说明](docs/release-notes-v2.3.39.md)。本版 Windows 安装包未签名。
+- **迁移前自动修复历史悬空外键（`backend/core/migrations/0036_publishedquestion_view_tracking.py`）**：在 `AddField` 之前先将所有 `on_delete=SET_NULL` 可空外键的悬空引用归 `NULL`（保留全部题卡与入库题），并清理父记录已彻底不存在的衍生/关联孤儿行，通过 SQLite `PRAGMA foreign_key_check`。
+- **修复撤销合并产生悬空外键的源头（`backend/core/library_transfer.py`）**：`undo_merge` 删除 `core_questiongroup`、`core_questiondeletionbatch`、`core_question`、`core_paper`、`core_librarysolution` 前先清空引用它们的可空外键。
+- **回归测试**：`core.test_library_view_tracking.Migration0036DanglingForeignKeyTests`。
+
 ## 2.3.38
 
 **「最近浏览」正式落库并支持按时间窗回炉复盘；工作台升级「雅纸·黛绿」视觉与批量底栏；Windows 启动更快；新增 AI 只读界面桥。**
