@@ -102,6 +102,7 @@ from .startup import (
     show_skill_pack,
     show_status,
 )
+from .ui import cmd_ui, show_ui
 
 SHOWERS = {
     "status": show_status,
@@ -141,6 +142,7 @@ SHOWERS = {
     "setup-agents": show_setup_agents,
     "mcp-config": show_mcp_config,
     "skill-pack": show_skill_pack,
+    "ui": show_ui,
 }
 
 # ---------------------------------------------------------------- 入口
@@ -159,6 +161,7 @@ WORKFLOW = """\
 批量的活先 claim 领一批（每道活带到期时间，助手没了活会自己回到池子里），干不完用 release 交回。
 已经入库的题不要直接 fix：改法用 propose 交成提案，题面一个字不动，等老师点采纳。
 whereami 告诉你老师此刻在哪、你刚提的有没有被否决。
+界面调试用 `tiyouju ui` 看当前屏幕的文字快照（只读，不替代题库操作）；`tiyouju ui history` 看最近操作与报错。
 没有看图读题的密钥：征得使用者同意后 tiyouju config --reader assistant，题卡先用 MinerU 的文字，由你逐题核对。
 每个命令加 --json 输出 JSON（纯 ASCII，中文写成 \\uXXXX，任何终端都不会乱码）。
 退出码：0 成功，1 出错，2 题有据没打开，3 需要使用者处理。"""
@@ -529,6 +532,21 @@ def build_parser() -> argparse.ArgumentParser:
     sol_undo = sol_sub.add_parser("undo", parents=[common], help="整批撤销一次批量解析导入（保留后续人工编辑）")
     sol_undo.add_argument("--batch-id", help="指定要撤销的批次 UUID（省略则撤销最近一次）")
     sub.add_parser("whereami", parents=[common], help="老师此刻在哪、我刚提的有没有被否决")
+    ui = sub.add_parser("ui", parents=[common], help="看软件当前界面（只读）：snapshot / history / wait / status")
+    ui.add_argument(
+        "ui_command",
+        nargs="?",
+        choices=["snapshot", "history", "wait", "status"],
+        default="snapshot",
+        help="snapshot 看当前界面（默认）；history 看最近操作/报错；wait 等界面变化；status 看有哪些页面",
+    )
+    ui.add_argument("--full", action="store_true", help="snapshot：连正文一起看（默认只看结构、按钮和状态）")
+    ui.add_argument("--focus", metavar="REF", help="snapshot：只看某个 ref 所在的这一块")
+    ui.add_argument("--wait", type=float, default=0, dest="wait_seconds", help="snapshot：等页面刷新最多几秒（0–3）")
+    ui.add_argument("--since", type=int, default=0, help="wait：从哪个快照编号之后开始等")
+    ui.add_argument("--timeout", type=float, default=20, help="wait：最多等多少秒（默认 20，上限 25）")
+    ui.add_argument("--limit", type=int, default=30, help="history：返回多少条（默认 30）")
+    ui.add_argument("--tab", help="指定标签页；默认最近活跃的窗口页面")
     backup = sub.add_parser("backup", parents=[common], help="备份题库（支持在线打包并指定导出目录）")
     backup.add_argument("--dest", metavar="DIR", help="备份包保存到的文件夹（如外部移动硬盘或网盘路径）")
     backup.add_argument(
@@ -680,6 +698,7 @@ COMMANDS = {
     "propose": cmd_propose,
     "workbench": cmd_workbench,
     "whereami": cmd_whereami,
+    "ui": cmd_ui,
     "solutions": cmd_solutions,
     "backup": cmd_backup,
     "folders": cmd_folders,

@@ -10566,6 +10566,24 @@ if (typeof window !== "undefined" && typeof document !== "undefined") {
     if (readPref("qb-welcome-seen", "") !== "1") openWelcome();
   }
 
+  // 界面桥：只上报当前录入/审核状态，不做任何操作。
+  window.QBUi?.registerPage({
+    kind: window.location.pathname === "/settings" ? "settings" : "entry",
+    actionables: [".card", ".paper-item", "[data-question-id]"],
+    describe: () => {
+      const current = state.questions.find((item) => String(item.id) === String(state.current)) || null;
+      return {
+        paper: state.paper?.name || state.paper?.display_name || state.paper?.filename || "",
+        paper_id: state.paperId || "",
+        questions: state.questions.length,
+        current: current ? `第 ${current.number} 题` : "",
+        filter: state.filter,
+        dirty: editGuard.hasPendingWork(),
+        view: window.location.pathname === "/settings" ? "settings" : "review",
+      };
+    },
+  });
+
   start();
 })();
 }

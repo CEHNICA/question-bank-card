@@ -157,6 +157,7 @@ from .startup import (
     show_skill_pack,
     show_status,
 )
+from .ui import cmd_ui, show_ui
 
 __all__ = [
     "ACTIVE",
@@ -250,6 +251,7 @@ __all__ = [
     "cmd_variants",
     "cmd_wait",
     "cmd_whereami",
+    "cmd_ui",
     "cmd_workbench",
     "find_card",
     "find_paper",
@@ -309,6 +311,7 @@ __all__ = [
     "show_usage",
     "show_variants",
     "show_wait",
+    "show_ui",
     "show_workbench",
     "summarize_cards",
     "type_blocked",

@@ -916,6 +916,7 @@ from .system_views import (  # noqa: F401
     startup_hint_script,
     startup_hint_styles,
     styles,
+    ui_bridge_script,
 )
 
 # ---------------------------------------------------------------- 状态

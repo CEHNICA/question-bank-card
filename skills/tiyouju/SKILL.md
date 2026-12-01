@@ -40,6 +40,7 @@ tiyouju skill
 - **开发、发布与验收只使用隔离虚构资料**，不读取实际密钥、用户题库或样卷。用户明确交付的真实题目整理仅限其授权资料和范围。
 - **领活有租约**：每道活带 30 分钟到期时间，助手中途没了（断网、崩了、关掉了）这道活自动回到池子里，别的助手能接着领；别人还占着、租约没到的活不会被抢走。
 - **动手前先问「用户此刻在哪」**（`whereami`），用户正在改的题绕开。
+- **界面调试先看屏幕**：用户说按钮灰了、点了没反应、界面卡住，用 `tiyouju ui`（MCP `look_at_screen`）读文字界面树；它只读，不能代替人通过/采纳/删除/发布，改题仍走提案或人工操作。
 
 ## 场景 → 用哪个命令 / MCP 工具
 
@@ -48,6 +49,7 @@ tiyouju skill
 | 你要做的事 | CLI | MCP |
 | --- | --- | --- |
 | 看软件在不在、版本、密钥配了没 | `tiyouju status --json` | `status` |
+| 看当前界面（只读调试） | `tiyouju ui` / `tiyouju ui history` | `look_at_screen` / `wait_for_screen_change` |
 | 导入试卷 | `tiyouju upload <文件> --wait` | `upload_paper` |
 | 等试卷读完 | `tiyouju wait <试卷>` | `wait_paper` |
 | 导出原页高清图（带 0–1000 坐标网格） | `tiyouju pages <试卷> --grid` | `get_paper_pages` |

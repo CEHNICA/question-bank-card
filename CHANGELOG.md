@@ -3,6 +3,17 @@
 这里记录源码改动；可下载安装包的版本以 [Releases](https://github.com/CEHNICA/question-bank-card/releases) 为准。
 
 
+## 未发布
+
+**AI 能看到软件当前界面了（只读调试）**
+
+- 新增 `frontend/ui-bridge.js`：页面把自己的 DOM 读成语义界面树（页面、弹窗、可操作项、禁用/隐藏原因、焦点、提示、最近点击/请求/报错），通过本机 Django 中转给 CLI/MCP；不截图、不执行任意脚本。录入页、题库、Eagle 工作台和练习页都加载了它。
+- 新增 `tiyouju ui`：默认摘要，`snapshot --full` 看正文，`snapshot --focus e12` 看某一块，`history` 看最近操作与报错，`wait` 等界面变化，`status` 看有哪些页面连着。MCP 对应 `look_at_screen` / `wait_for_screen_change`。
+- 只读第一版：不能点击、填写、按键，也不能通过界面代替人工通过/采纳/删除/发布；密钥、密码框和已显示的密钥文本在页面与服务端各脱敏一次。协议与边界见 [docs/UI-BRIDGE.md](docs/UI-BRIDGE.md)。
+- Agent 在场提示：AI 看界面时窗口左下角短暂显示「AI 正在看界面」，`--focus` 时对应控件高亮 1 秒多；提示层在浏览器顶层、不拦截鼠标，也不进入快照。
+- 测试：`core.test_ui_bridge`、`frontend/test_ui_bridge.js`，以及隔离数据下的手动冒烟；不读取真实题库或密钥。
+
+
 ## 2.3.37
 
 **被省略号挡住的字，现在一定能看到全名；题号上限从 999 放宽到 9999。**

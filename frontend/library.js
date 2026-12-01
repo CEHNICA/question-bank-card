@@ -8065,4 +8065,26 @@ if (ui.printOrigin.checked && origin) (block.querySelector(".qb-stem-body") || b
   if (tagMapParam) {
     void openTagManager({ view: "map", tagId: tagMapParam === "1" ? undefined : tagMapParam });
   }
+
+  // 界面桥：只上报题库当前筛选与数量，不做任何操作。
+  window.QBUi?.registerPage({
+    kind: "library",
+    actionables: [".library-card", ".question-card", "[data-question-id]"],
+    describe: () => ({
+      shown: state.items.length,
+      total: state.total,
+      view: state.view,
+      q: state.q || "",
+      filters: {
+        source: state.document || "",
+        type: state.type || "",
+        review: state.review || "",
+        answer: state.answer || "",
+        tag: state.tag || "",
+      },
+      sort: state.sort,
+      current: state.focus || "",
+      basket: state.basket.length,
+    }),
+  });
 })();

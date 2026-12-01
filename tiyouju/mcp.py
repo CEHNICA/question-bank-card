@@ -7,6 +7,7 @@ import base64
 import json
 import os
 import sys
+import urllib.parse
 from pathlib import Path
 
 from .assistant import (
@@ -55,6 +56,7 @@ from .library import (
 )
 from .scanning import cmd_blocks, cmd_layout, cmd_pages, cmd_read_cuts
 from .startup import CHECKERS, PLANS, READERS, cmd_config, cmd_start, cmd_status
+from .ui import ui_get, ui_post
 
 # ---------------------------------------------------------------- MCP（给支持 MCP 的 AI 用）
 
@@ -79,7 +81,9 @@ MCP_INSTRUCTIONS = (
     "严禁用 propose_question_change 批量灌整本答案书：批量写入标准答案书/官方解析必须使用 import_solutions（直接写入版本化解析层、不打回黄卡、默认保护已有解析且支持 undo_solutions 整批撤销）。"
     "但整理文件夹（list_folders / manage_folder / apply_folder_tree / set_question_sections / update_paper_folder / manage_tag_groups）直接生效并支持撤销。"
     "批量干活先 claim_work 领一批（每道活带到期时间，助手没了活会自己回到池子里），干不完 release_work 交回。"
-    "where_is_the_teacher 告诉你老师此刻在哪、你刚提的有没有被否决。\n"
+    "where_is_the_teacher 告诉你老师此刻在哪、你刚提的有没有被否决。"
+    "要看软件界面（例如“这个按钮怎么灰了”“点了保存没反应”）用 look_at_screen：返回文字界面树，不是截图；"
+    "ref 只对当前快照有效。界面工具只用于调试，不能代替人工审核或直接改题库数据。\n"
     "共研题目、统计分析与智慧组卷：library_stats 统计全景；locate_question / get_question_detail 按 Q-xxxxxxxx 秒查单题完整详情与原卷截图；search_library 支持翻页、排序、排除近期已用题及缺答案解析筛选；"
     "list_tags 只读查看标签目录；scan_duplicates 只读扫描重题簇（不自动合并），bind_variants / unbind_variant 管理变式题组；"
     "list_onenote_notes / read_onenote_note / open_onenote_note / create_onenote_note 完整串联 OneNote 笔记读写与跳转；"
@@ -523,6 +527,34 @@ MCP_TOOLS = [
         ),
     ),
     ("where_is_the_teacher", "问一句老师此刻在哪、你刚提的改动有没有被否决。", _schema({})),
+    (
+        "look_at_screen",
+        "看软件当前界面（只读）。返回文字界面树：页面、弹窗、可点控件、禁用/隐藏原因、提示和最近操作；"
+        "不是截图。ref 只对当前快照有效。不要用它改题库数据或绕过人工审核。",
+        _schema(
+            {
+                "detail": {
+                    "type": "string",
+                    "enum": ["summary", "full"],
+                    "description": "summary 默认；full 连正文一起看",
+                },
+                "focus": {"type": "string", "description": "只看某个 ref 所在的这一块，例如 e20"},
+                "wait": {"type": "integer", "minimum": 0, "maximum": 3, "description": "等页面刷新最多几秒"},
+                "tab": {"type": "string", "description": "标签页；默认最近活跃的窗口页面"},
+            }
+        ),
+    ),
+    (
+        "wait_for_screen_change",
+        "等界面变化（最多 25 秒）。适合点完保存或等待加载后确认结果；返回变化后的文字快照。",
+        _schema(
+            {
+                "since": {"type": "integer", "minimum": 0, "description": "上一次快照的 revision"},
+                "timeout": {"type": "integer", "minimum": 1, "maximum": 25},
+                "tab": {"type": "string"},
+            }
+        ),
+    ),
     (
         "list_folders",
         "查看题库文件夹树（我的文件夹、试卷夹、教材章节树、自定义目录、资料归类、智能文件夹、排序方式与标签个人分组）。",
@@ -1057,6 +1089,28 @@ def mcp_call(client: Client, name: str, arguments: dict) -> tuple[dict | list, l
         return cmd_workbench(
             client, _ns(limit=a.get("limit", 50), from_agent=a.get("agent"), scope=a.get("scope", "all"), clear=False)
         ), []
+    if name == "look_at_screen":
+        params = {
+            "detail": "full" if a.get("detail") == "full" else "summary",
+            "focus": str(a.get("focus") or ""),
+            "wait": max(0, min(int(a.get("wait") or 0), 3)),
+            "tab": str(a.get("tab") or ""),
+        }
+        data = ui_get(client, "/api/ui/agent/state?" + urllib.parse.urlencode(params), timeout=15)
+        return {"__mcp_text__": str(data.get("text") or ""), "meta": data.get("meta") or {}}, []
+    if name == "wait_for_screen_change":
+        timeout = max(1, min(int(a.get("timeout") or 20), 25))
+        data = ui_post(
+            client,
+            "/api/ui/agent/wait",
+            {"since": int(a.get("since") or 0), "timeout": timeout, "tab": str(a.get("tab") or "")},
+            timeout=timeout + 10,
+        )
+        text = str(data.get("text") or "")
+        if not data.get("changed"):
+            meta = data.get("meta") or {}
+            text = f"界面在等待时间内没有变化（快照 #{meta.get('revision', '?')}）。"
+        return {"__mcp_text__": text, "meta": data.get("meta") or {}}, []
     if name == "where_is_the_teacher":
         return cmd_whereami(client, _ns()), []
     if name == "list_folders":
@@ -1215,7 +1269,13 @@ def mcp_handle(client: Client, message: dict) -> dict | None:
             result, image_paths = mcp_call(client, name, params.get("arguments") or {})
         except CliError as error:
             return mcp_reply(message_id, {"content": [{"type": "text", "text": str(error)}], "isError": True})
-        content = [{"type": "text", "text": json.dumps(result, ensure_ascii=False, indent=1)}]
+        if isinstance(result, dict) and "__mcp_text__" in result:
+            content = [{"type": "text", "text": str(result.get("__mcp_text__") or "")}]
+            meta = result.get("meta")
+            if meta:
+                content.append({"type": "text", "text": json.dumps(meta, ensure_ascii=False, indent=1)})
+        else:
+            content = [{"type": "text", "text": json.dumps(result, ensure_ascii=False, indent=1)}]
         for path in image_paths:
             content.append(
                 {

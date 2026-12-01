@@ -125,5 +125,10 @@
   $("practicePreview").addEventListener("click", preview); $("practiceExport").addEventListener("click", download); $("practiceRetry").addEventListener("click", load);
   window.addEventListener("pagehide", () => { requestController?.abort(); requestController = null; busy = false; invalidate(false); });
   window.addEventListener("pageshow", event => { if (event.persisted) void load(); });
+  window.QBUi?.registerPage({
+    kind: "practice",
+    actionables: ["#practiceList input", ".practice-item"],
+    describe: () => ({ paper, items: items.length, selected: selected.size, ready, busy }),
+  });
   void load();
 })();
