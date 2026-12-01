@@ -1625,6 +1625,8 @@
         if (typeof loadFoldersFromServer === 'function') void loadFoldersFromServer();
       });
       bindTagAutocomplete();
+      bindListBottomBounce(document.getElementById('questionListContainer'));
+      bindListBottomBounce(document.getElementById('recycleBinPanel'));
       updatePaperSectionCollapseUI();
       renderFolderTree();
       updateBasketBadges();
@@ -1648,6 +1650,30 @@
         }
       }
       startDeepLinkPolling();
+    }
+
+    /**
+     * 列表已经滑到底时，再往下滚就轻轻弹一下。
+     * Windows 上的 Chromium 没有 iOS 那种橡皮筋，到底了毫无反馈，老师会以为
+     * 鼠标坏了或者题没加载完。这里只做一次 340ms 的位移，不改 scrollTop。
+     */
+    function bindListBottomBounce(el) {
+      if (!el || el.dataset.bottomBounceBound === '1') return;
+      el.dataset.bottomBounceBound = '1';
+      let releaseTimer = 0;
+      el.addEventListener('wheel', (event) => {
+        if (event.deltaY <= 0 || event.ctrlKey) return;
+        if (el.scrollHeight <= el.clientHeight + 2) return;
+        if (el.classList.contains('is-bottom-bounce')) return;
+        const remaining = el.scrollHeight - el.clientHeight - el.scrollTop;
+        if (remaining > 2) return;
+        el.classList.add('is-bottom-bounce');
+        clearTimeout(releaseTimer);
+        releaseTimer = setTimeout(() => el.classList.remove('is-bottom-bounce'), 380);
+      }, { passive: true });
+      el.addEventListener('animationend', (event) => {
+        if (event.animationName === 'listBottomBounce') el.classList.remove('is-bottom-bounce');
+      });
     }
 
     function updateFavoritesBadge() {

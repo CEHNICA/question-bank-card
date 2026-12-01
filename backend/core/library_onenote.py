@@ -985,6 +985,32 @@ def _save_practice(practice_id: str, state: dict) -> None:
             temp_path.unlink(missing_ok=True)
 
 
+_PRACTICE_ERROR_HINTS = {
+    "the source image for this question is unavailable.": "题面图没有渲染出来",
+    "createnewpage returned no page id": "OneNote 没有返回新页面",
+    "the selected onenote notebook is unavailable or read-only.": "选中的笔记本不可用或只读",
+    "the saved practice section is missing or read-only. check its location in onenote.": "上次的练习分区找不到了或已只读",
+    "the practice group is unavailable or read-only.": "「连续练习」分区组不可用或只读",
+    "the practice section is unavailable or read-only.": "练习分区不可用或只读",
+    "onenote did not return a practice section id.": "OneNote 没有返回练习分区",
+    "onenote did not return a practice group id.": "OneNote 没有返回分区组",
+    "expected onenote page xml.": "题面页面格式不对",
+    "more than one onenote section contains this practice. check the sections in onenote.": "有多份 OneNote 分区包含这组练习",
+    "onenote did not confirm the requested practice page order.": "OneNote 没有确认题序",
+}
+
+
+def _practice_error_text(reason: str) -> str:
+    """把桥接脚本抛出的英文错误换成老师看得懂的一句话；不认识的保留原文（截断）。"""
+    text = (reason or "").strip()
+    hint = _PRACTICE_ERROR_HINTS.get(text.lower())
+    if hint:
+        return hint
+    if len(text) > 80:
+        text = text[:77] + "…"
+    return text
+
+
 def open_practice(question_ids: list[str]) -> dict:
     """Keep a selection in one native OneNote page list and reopen its first page."""
     with _PRACTICE_LOCK:
@@ -993,21 +1019,27 @@ def open_practice(question_ids: list[str]) -> dict:
         if len(publications) != len(question_ids):
             raise OneNoteError("部分选中的题目已不在题库，请刷新后重新选择。")
 
-        listed = call_bridge("list").get("notebooks") or []
-        notebooks = [nb for nb in listed if nb.get("kind") == "notebook"]
-        if not notebooks and _ensure_desktop_window():
-            listed = call_bridge("list").get("notebooks") or []
-            notebooks = [nb for nb in listed if nb.get("kind") == "notebook"]
-        if not notebooks:
-            raise OneNoteError("请先在桌面版 OneNote 打开一个笔记本，再开始连续做题。")
         signature = hashlib.sha256(",".join(sorted(question_ids)).encode("ascii")).hexdigest()[:12]
         state = _read_practice(signature)
         recover_practice_id = signature if state and not state.get("section_id") else ""
         if state:
-            notebook = next((nb for nb in notebooks if nb.get("id") == state["notebook_id"]), None)
-            if notebook is None:
-                raise OneNoteError(f"请先在 OneNote 打开此组练习所在的「{state['notebook']}」笔记本。")
+            # 第二次打开同一组练习：状态文件里已经记着笔记本，直接用它。
+            # 不再起一次 PowerShell 重新列笔记本（每次约 1.4 秒）。
+            notebook = {"id": state["notebook_id"], "name": str(state.get("notebook") or "")}
         else:
+            listed = call_bridge("list").get("notebooks") or []
+            notebooks = [nb for nb in listed if nb.get("kind") == "notebook"]
+            if not notebooks and _ensure_desktop_window():
+                listed = call_bridge("list").get("notebooks") or []
+                notebooks = [nb for nb in listed if nb.get("kind") == "notebook"]
+            if not notebooks:
+                # OneNote 刚启动或刚同步时，第一次 list 偶尔还是空的；等半秒再问一次，
+                # 别让老师看到「请先打开笔记本」却明明已经打开了。
+                time.sleep(0.6)
+                listed = call_bridge("list").get("notebooks") or []
+                notebooks = [nb for nb in listed if nb.get("kind") == "notebook"]
+            if not notebooks:
+                raise OneNoteError("请先在桌面版 OneNote 左上角打开一本可写的笔记本，再开始连续做题。")
             dedicated = [nb for nb in notebooks if nb.get("name") == PRACTICE_NOTEBOOK_NAME]
             if len(dedicated) > 1:
                 raise OneNoteError("请只打开要用于连续做题的那一本「题有据」笔记本。")
@@ -1018,41 +1050,86 @@ def open_practice(question_ids: list[str]) -> dict:
         practice_pages = state.get("pages")
         if not isinstance(practice_pages, dict):
             practice_pages = {}
-        items = []
-        titles = {}
+        items: list[dict[str, Any]] = []
+        titles: dict[str, str] = {}
+        page_xml_by_id: dict[str, str] = {}
+
+        def page_xml_for(qid: str) -> str:
+            publication = publications[qid]
+            note = (publication.extras or {}).get("onenote") or {}
+            image = render_question_image(publication)
+            image_required = (publication.content or {}).get("body_mode") == "source_image"
+            if image_required and image is None:
+                return ""
+            return build_page_xml(
+                publication, titles[qid], image, practice_id=signature, original_note_url=str(note.get("url") or "")
+            )
+
         for qid in question_ids:
             publication = publications[qid]
             note = (publication.extras or {}).get("onenote") or {}
             title = f"第 {publication.number} 题 · {library.short_id_for(qid)}"
             titles[qid] = title
-            image = render_question_image(publication)
-            image_required = (publication.content or {}).get("body_mode") == "source_image"
-            page_xml = (
-                ""
-                if image_required and image is None
-                else build_page_xml(
-                    publication, title, image, practice_id=signature, original_note_url=str(note.get("url") or "")
-                )
-            )
+            saved_page_id = str(practice_pages.get(qid) or "")
+            # 已经有练习页的题不再重新渲染题面、重新拼整份页面 XML；
+            # 连续十几页时这一步比桥接本身还慢。
+            page_xml = "" if saved_page_id else page_xml_for(qid)
+            page_xml_by_id[qid] = page_xml
             items.append(
                 {
                     "id": qid,
-                    "practicePageId": str(practice_pages.get(qid) or ""),
+                    "practicePageId": saved_page_id,
                     "existingPageId": str(note.get("page_id") or ""),
                     "pageXml": page_xml,
+                    "needLink": not (note.get("page_id") or note.get("url")),
                 }
             )
 
-        data = call_bridge(
-            "practice_pages",
-            timeout_seconds=120,
-            notebookId=notebook["id"],
-            group="连续练习",
-            name=section_name,
-            sectionId=str(state.get("section_id") or ""),
-            recoverPracticeId=recover_practice_id,
-            items=items,
-        )
+        try:
+            data = call_bridge(
+                "practice_pages",
+                timeout_seconds=120,
+                notebookId=notebook["id"],
+                group="连续练习",
+                name=section_name,
+                sectionId=str(state.get("section_id") or ""),
+                recoverPracticeId=recover_practice_id,
+                navigateFirst=True,
+                items=items,
+            )
+        except OneNoteError as err:
+            if state and "notebook is unavailable or read-only" in str(err).lower():
+                raise OneNoteError(
+                    f"请先在 OneNote 打开此组练习所在的「{state.get('notebook') or '原'}」笔记本，并确认它能写入。"
+                ) from err
+            raise
+
+        # 状态里的页可能被老师在 OneNote 里删掉：第一轮对这些题没带 pageXml，
+        # 桥接会报「题面图不可用」。只给这几道题补渲染一次再重试；
+        # 正常打开走不到这里。
+        retry_ids = [
+            str(row["questionId"])
+            for row in (data.get("errors") or [])
+            if row.get("questionId") in publications and not page_xml_by_id.get(str(row["questionId"]))
+        ]
+        if retry_ids:
+            for qid in retry_ids:
+                page_xml_by_id[qid] = page_xml_for(qid)
+                for item in items:
+                    if item["id"] == qid:
+                        item["pageXml"] = page_xml_by_id[qid]
+                        break
+            data = call_bridge(
+                "practice_pages",
+                timeout_seconds=120,
+                notebookId=notebook["id"],
+                group="连续练习",
+                name=section_name,
+                sectionId=str(state.get("section_id") or ""),
+                recoverPracticeId=recover_practice_id,
+                navigateFirst=True,
+                items=items,
+            )
         records = {}
         pages = data.get("pages") or []
         complete = not data.get("errors") and bool(data.get("firstPageId")) and len(pages) == len(question_ids)
@@ -1075,20 +1152,36 @@ def open_practice(question_ids: list[str]) -> dict:
                 _save_onenote_record(publication, record)
                 records[qid] = record
         if not complete:
-            failed = [
-                str(publications[row["questionId"]].number)
+            failures = [
+                (str(publications[row["questionId"]].number), str(row.get("error") or "").strip())
                 for row in data.get("errors") or []
                 if row.get("questionId") in publications
             ]
-            details = f"未完成的题号：{'、'.join(failed)}。" if failed else ""
+            if failures:
+                # 桥接脚本只把失败原因塞在 errors 里；以前这里只报题号，老师看到
+                # 「两个题目写入失败」却不知道是题面图没渲染还是分区只读。原因既
+                # 写进日志，也挑前两条附在提示里。
+                logger.warning("OneNote 连续练习未完整打开（%s）：%s", signature, failures)
+                reasons = "；".join(
+                    f"第 {number} 题：{_practice_error_text(reason)}" if reason else f"第 {number} 题"
+                    for number, reason in failures[:2]
+                )
+                details = f"未完成的题：{reasons}。"
+            else:
+                details = "OneNote 没有返回完整页面。"
             return {
                 "ok": False,
                 "records": records,
-                "error": f"已准备 {len(pages)} 道题，连续练习未完整打开。{details}请检查题面和 OneNote 后重试。",
+                "error": f"已写入 {len(pages)} 道题，连续练习未完整打开。{details}请检查题面和 OneNote 后重试。",
             }
         first = pages[0]["page"]
         _ensure_protocol_background()
-        opened = _refine_open(data["firstPageId"], first.get("link"))
+        # 桥接已经在同一个 PowerShell 进程里切到第一页了，正常情况直接用它的结果；
+        # 只有它没切成功时才回退到单独的 navigate 桥接。
+        navigation = data.get("navigation") or {}
+        opened = bool(navigation.get("navigated")) and bool(navigation.get("focused") or navigation.get("has_window"))
+        if not opened:
+            opened = _refine_open(data["firstPageId"], first.get("link"))
         return {
             "ok": opened,
             "records": records,
@@ -1669,6 +1762,9 @@ def onenote_practice_view(request: HttpRequest) -> JsonResponse:
         result = open_practice(ids)
         return JsonResponse(result, status=200 if result["ok"] else 409)
     except OneNoteError as err:
+        # 桥接前的失败（没开笔记本、选中的题已不在库）也要留下痕迹，否则只有
+        # 页面弹一句提示，事后翻日志什么也看不到。
+        logger.warning("OneNote 连续练习失败（%s）：%s", ",".join(ids), err)
         return JsonResponse({"ok": False, "error": str(err)}, status=400)
     except OSError:
         logger.exception("Could not save local OneNote practice state")

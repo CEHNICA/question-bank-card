@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import hashlib
 import io
 import json
 import os
@@ -187,6 +188,80 @@ class OneNoteLinkTests(TestCase):
         second.refresh_from_db()
         self.assertEqual(self.item.extras["onenote"]["page_id"], f"page-{self.item.pk}")
         self.assertEqual(second.extras["onenote"], existing_note)
+
+    def test_warm_practice_skips_listing_and_rerendering_known_pages(self):
+        second = PublishedQuestion.objects.create(
+            source_filename="虚构教辅.pdf",
+            number=16,
+            question_type="free_response",
+            version=1,
+            content={"stem": "虚构题 16"},
+            content_hash="c" * 64,
+            extras={},
+        )
+        ids = [str(self.item.pk), str(second.pk)]
+        signature = hashlib.sha256(",".join(sorted(ids)).encode("ascii")).hexdigest()[:12]
+        library_onenote._save_practice(
+            signature,
+            {
+                "notebook_id": "practice-notebook",
+                "notebook": "题有据",
+                "ids": ids,
+                "section_id": "practice-section-id",
+                "pages": {qid: f"page-{qid}" for qid in ids},
+            },
+        )
+        calls: list[str] = []
+        captured: list[dict] = []
+
+        def fake_bridge(op, **params):
+            calls.append(op)
+            captured.append(params)
+            assert op == "practice_pages"
+            return {
+                "section": "2 题 · " + signature,
+                "sectionId": "practice-section-id",
+                "firstPageId": f"page-{ids[0]}",
+                "pages": [{"questionId": qid, "page": {"id": f"page-{qid}", "link": f"onenote:{qid}"}} for qid in ids],
+                "navigation": {"navigated": True, "focused": True, "has_window": True},
+            }
+
+        with (
+            patch("core.library_onenote.call_bridge", side_effect=fake_bridge),
+            patch("core.library_onenote.render_question_image") as render,
+            patch("core.library_onenote.build_page_xml") as build,
+            patch("core.library_onenote._refine_open") as refine,
+            patch("core.library_onenote._ensure_protocol_background"),
+        ):
+            response = self.client.post(
+                "/api/library/onenote/practice", {"ids": ids}, content_type="application/json", HTTP_X_QB_REQUEST="1"
+            )
+
+        self.assertEqual(response.status_code, 200, response.content)
+        self.assertEqual(calls, ["practice_pages"], "已保存的练习不应再列一次笔记本")
+        render.assert_not_called()
+        build.assert_not_called()
+        refine.assert_not_called()
+        params = captured[-1]
+        self.assertTrue(params["navigateFirst"])
+        self.assertEqual(params["notebookId"], "practice-notebook")
+        self.assertEqual(params["sectionId"], "practice-section-id")
+        self.assertTrue(all(item["pageXml"] == "" for item in params["items"]))
+        self.assertTrue(all(item["needLink"] for item in params["items"]))
+
+    def test_practice_failure_reports_the_reason_in_chinese(self):
+        # 桥接脚本的报错是英文；老师需要看到「哪道题、为什么没写进去」。
+        self.assertEqual(
+            library_onenote._practice_error_text("The source image for this question is unavailable."),
+            "题面图没有渲染出来",
+        )
+        self.assertEqual(
+            library_onenote._practice_error_text("CreateNewPage returned no page id"), "OneNote 没有返回新页面"
+        )
+        unknown = "COM error " + "x" * 200
+        text = library_onenote._practice_error_text(unknown)
+        self.assertEqual(len(text), 78)
+        self.assertTrue(text.endswith("…"))
 
     def _run_create_flow(self, mock_call, captured_params):
         def fake_call(op, **params):

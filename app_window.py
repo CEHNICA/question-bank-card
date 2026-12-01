@@ -382,6 +382,8 @@ _HWND_TOPMOST = -1
 _HWND_NOTOPMOST = -2
 _SWP_NOSIZE = 0x0001
 _SWP_NOMOVE = 0x0002
+_SWP_NOACTIVATE = 0x0010
+_SWP_SHOWWINDOW = 0x0040
 # 窗口迟迟不出现就放弃守候，不拖住退出。
 _WINDOW_GRACE = 60.0
 # 窗口还没出现时，别每轮都去重新定位：定位要起一个 PowerShell 查进程号，冷启动
@@ -1090,6 +1092,10 @@ class _OwnWindowApi:
     def __init__(self) -> None:
         self._window = None
         self._fullscreen = False
+        # 全屏时窗口要临时置顶才能盖住任务栏；但置顶窗口会一直压住 OneNote
+        # 等其他软件，所以切走时要把置顶摘掉，切回来再戴上。
+        self._fullscreen_topmost = False
+        self._fullscreen_watch_generation = 0
 
     def bind(self, window) -> None:
         self._window = window
@@ -1104,16 +1110,17 @@ class _OwnWindowApi:
         self._window.toggle_fullscreen()
         # pywebview.fullscreen 仅为创建参数，WinForms 切换后不会更新它。
         self._fullscreen = not self._fullscreen
-        self._fit_to_work_area()
+        self._apply_fullscreen_geometry()
         return self._fullscreen
 
-    def _fit_to_work_area(self) -> None:
-        """全屏切换后再收一次窗口。
+    def _apply_fullscreen_geometry(self) -> None:
+        """让 F11 真的铺满整块屏幕，退出时再收回工作区。
 
-        pywebview 的 WinForms 全屏是按**整块屏幕**（Screen.Bounds）铺的，任务栏虽然
-        在最上层，却盖住窗口最下面那条 —— 最后一题的按钮正好在那条里，看得见才怪。
-        退出全屏时它按切换前的尺寸还原，那个尺寸本身也可能压在任务栏下面，所以进出
-        都复核一遍。
+        pywebview 的 WinForms 全屏是「无边框 + 最大化」：最大化只到工作区，
+        任务栏仍然露在窗口下面。旧版为了不让任务栏压住最后一题，干脆把窗口钳回
+        工作区，于是老师看到的是「按了 F11，任务栏还在」。现在进全屏按整块屏幕
+        铺（含任务栏那一条）并临时置顶盖住任务栏；退出时摘掉置顶，再收回工作区，
+        底栏和菜单照旧不会被挡住。
         """
         user32 = _user32()
         if user32 is None:
@@ -1123,10 +1130,68 @@ class _OwnWindowApi:
             return
         if self._fullscreen:
             # 最大化窗口不让 SetWindowPos 改几何（Windows 会照最大化区域摆回去），
-            # 先退出最大化，再按工作区铺满：任务栏留着，底部那条不再压在题卡上。
+            # 先退出最大化，再按整块屏幕铺满。
             with contextlib.suppress(Exception):
                 user32.ShowWindow(hwnd, _SW_RESTORE)
+            bounds = _monitor_full_bounds(user32, hwnd)
+            if bounds:
+                left, top, right, bottom = bounds
+                with contextlib.suppress(Exception):
+                    import ctypes
+
+                    self._fullscreen_topmost = bool(
+                        user32.SetWindowPos(
+                            hwnd,
+                            ctypes.c_void_p(_HWND_TOPMOST),
+                            left,
+                            top,
+                            max(1, right - left),
+                            max(1, bottom - top),
+                            _SWP_SHOWWINDOW,
+                        )
+                    )
+            if self._fullscreen_topmost:
+                self._start_fullscreen_watch(hwnd)
+            return
+        # 退出全屏：先摘掉置顶，否则窗口会永远压在其他软件上面。
+        self._stop_fullscreen_watch()
+        self._fullscreen_topmost = False
+        _set_window_topmost(user32, hwnd, False)
         _clamp_own_window_to_work_area(user32, hwnd, ignore_zoomed=True)
+
+    def _start_fullscreen_watch(self, hwnd: int) -> None:
+        """全屏期间盯着前台窗口：切到 OneNote 就摘掉置顶，别再压住人家。"""
+        self._fullscreen_watch_generation += 1
+        generation = self._fullscreen_watch_generation
+
+        def watch() -> None:
+            user32 = _user32()
+            if user32 is None:
+                return
+            while True:
+                time.sleep(0.45)
+                if generation != self._fullscreen_watch_generation or not self._fullscreen:
+                    return
+                try:
+                    foreground = int(user32.GetForegroundWindow() or 0)
+                except Exception:  # noqa: BLE001 - 读不到前台窗口就保持现状
+                    continue
+                if not foreground:
+                    continue
+                if foreground == hwnd:
+                    # 切回题有据：重新置顶，任务栏继续藏起来。
+                    if not self._fullscreen_topmost and _set_window_topmost(user32, hwnd, True):
+                        self._fullscreen_topmost = True
+                    continue
+                # 切去 OneNote / 别的软件：摘掉置顶，别让全屏窗口压住人家。
+                if self._fullscreen_topmost:
+                    _set_window_topmost(user32, hwnd, False)
+                    self._fullscreen_topmost = False
+
+        threading.Thread(target=watch, name="fullscreen-foreground-watch", daemon=True).start()
+
+    def _stop_fullscreen_watch(self) -> None:
+        self._fullscreen_watch_generation += 1
 
 
 def _work_area_logical_size() -> tuple[int, int]:
@@ -1188,12 +1253,74 @@ def _monitor_work_area(user32, hwnd: int = 0) -> tuple[int, int, int, int] | Non
     return None
 
 
+def _set_window_topmost(user32, hwnd: int, on: bool = True) -> bool:
+    """把窗口临时置顶 / 取消置顶（不改尺寸和位置）。
+
+    ``SetWindowPos`` 的 ``hWndInsertAfter`` 是 HWND，指针宽度。直接传 Python 的
+    ``-1``，ctypes 会按 32 位 int 传进去，Windows 收到的是一个无效句柄，窗口
+    纹丝不动（实测 Win10/11 都是这样）；必须包成 ``c_void_p``。
+    """
+    try:
+        import ctypes
+
+        status = user32.SetWindowPos(
+            hwnd,
+            ctypes.c_void_p(_HWND_TOPMOST if on else _HWND_NOTOPMOST),
+            0,
+            0,
+            0,
+            0,
+            _SWP_NOMOVE | _SWP_NOSIZE | _SWP_NOACTIVATE,
+        )
+    except Exception:  # noqa: BLE001 - 置顶失败不影响窗口正常使用
+        return False
+    return bool(status)
+
+
+def _monitor_full_bounds(user32, hwnd: int = 0) -> tuple[int, int, int, int] | None:
+    """窗口所在显示器的整块屏幕（物理像素，左、上、右、下），含任务栏占的那条。
+
+    ``_monitor_work_area`` 返回的是扣掉任务栏之后的可用区；全屏要盖住任务栏，
+    得拿 ``rcMonitor``。拿不到显示器信息时退回主屏的 SystemMetrics。
+    """
+    try:
+        import ctypes
+        from ctypes import wintypes
+
+        class MONITORINFO(ctypes.Structure):
+            _fields_ = [
+                ("cbSize", wintypes.DWORD),
+                ("rcMonitor", wintypes.RECT),
+                ("rcWork", wintypes.RECT),
+                ("dwFlags", wintypes.DWORD),
+            ]
+
+        get_monitor = getattr(user32, "MonitorFromWindow", None)
+        get_info = getattr(user32, "GetMonitorInfoW", None)
+        if hwnd and callable(get_monitor) and callable(get_info):
+            info = MONITORINFO()
+            info.cbSize = ctypes.sizeof(MONITORINFO)
+            monitor = get_monitor(hwnd, 2)  # MONITOR_DEFAULTTONEAREST
+            if monitor and get_info(monitor, ctypes.byref(info)):
+                rect = info.rcMonitor
+                return (int(rect.left), int(rect.top), int(rect.right), int(rect.bottom))
+        get_metrics = getattr(user32, "GetSystemMetrics", None)
+        if callable(get_metrics):
+            width = int(get_metrics(0))  # SM_CXSCREEN
+            height = int(get_metrics(1))  # SM_CYSCREEN
+            if width > 0 and height > 0:
+                return (0, 0, width, height)
+    except Exception:  # noqa: BLE001 - 读不到整屏尺寸时保持 pywebview 的布局
+        return None
+    return None
+
+
 def _clamp_own_window_to_work_area(user32, hwnd: int, *, ignore_zoomed: bool = False) -> None:
     """窗口底边越过任务栏就收回工作区，避免底栏、菜单和最后一题的按钮被任务栏挡住。
 
-    已经最大化的窗口默认不动（那是系统和用户的选择）；软件全屏（F11）走的是
-    「无边框 + 最大化 + 整屏尺寸」，任务栏仍压在最上面，所以切换前后要传
-    ``ignore_zoomed=True`` 让它也收进工作区。
+    已经最大化的窗口默认不动（那是系统和用户的选择）；软件全屏（F11）退出时
+    窗口可能还停在整屏尺寸上，所以退出后要传 ``ignore_zoomed=True`` 让它收进
+    工作区，底栏和菜单才不会压在任务栏下面。
     """
     if os.name != "nt" or not hwnd:
         return
@@ -1341,9 +1468,9 @@ def _raise_own_window(user32, hwnd: int, *, pulse_topmost: bool = False) -> None
         with contextlib.suppress(Exception):
             after_fg = int(user32.GetForegroundWindow() or 0)
         if after_fg != hwnd and getattr(user32, "SetWindowPos", None):
+            _set_window_topmost(user32, hwnd, True)
+            _set_window_topmost(user32, hwnd, False)
             with contextlib.suppress(Exception):
-                user32.SetWindowPos(hwnd, _HWND_TOPMOST, 0, 0, 0, 0, _SWP_NOMOVE | _SWP_NOSIZE)
-                user32.SetWindowPos(hwnd, _HWND_NOTOPMOST, 0, 0, 0, 0, _SWP_NOMOVE | _SWP_NOSIZE)
                 user32.SetForegroundWindow(hwnd)
 
 

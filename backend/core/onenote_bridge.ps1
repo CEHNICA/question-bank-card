@@ -284,7 +284,7 @@ function Get-PageContent([object]$one, [string]$id) {
   return $x
 }
 
-function Set-OneNoteQuestionPage($one, [string]$sectionId, [string]$rawPageXml, [string]$targetId) {
+function Set-OneNoteQuestionPage($one, [string]$sectionId, [string]$rawPageXml, [string]$targetId, [switch]$Light) {
   $srcDoc = New-Object System.Xml.XmlDocument
   $srcDoc.PreserveWhitespace = $true
   $srcDoc.LoadXml($rawPageXml)
@@ -361,6 +361,12 @@ function Set-OneNoteQuestionPage($one, [string]$sectionId, [string]$rawPageXml, 
   }
   $link = $null
   try { [void]$one.GetHyperlinkToObject([string]$targetId, '', [ref]$link) } catch {}
+
+  if ($Light) {
+    # 连续练习只需要页面 ID 和链接；Outline 对象 ID 是单题「再做一刷」才用的。
+    # 每页少读一次页面内容、少取一次对象链接，连续十几页时省下的时间很可观。
+    return [ordered]@{ id = [string]$targetId; link = [string]$link }
+  }
 
   $outlineId = ''
   $focusObjectId = ''
@@ -531,12 +537,16 @@ function Open-PracticePages($one, $params) {
     try {
       $id = $known[$qid]
       if ($id) {
-        $link = $null
-        try { [void]$one.GetHyperlinkToObject($id, '', [ref]$link) } catch {}
+        # 已有页面只在题目还缺笔记记录时才取链接；平时连续 2~20 页，
+        # 这里不再逐页多跑一次 COM。
+        $link = ''
+        if ([bool]$item.needLink) {
+          try { [void]$one.GetHyperlinkToObject($id, '', [ref]$link) } catch {}
+        }
         $result = [ordered]@{ id = $id; link = [string]$link }
       } else {
         if (-not $item.pageXml) { throw 'The source image for this question is unavailable.' }
-        $result = Set-OneNoteQuestionPage $one $sectionId ([string]$item.pageXml) ''
+        $result = Set-OneNoteQuestionPage $one $sectionId ([string]$item.pageXml) '' -Light
         $allIds += $result.id
       }
       $results += @{ questionId = $qid; page = $result }
@@ -545,6 +555,7 @@ function Open-PracticePages($one, $params) {
     }
   }
 
+  $navigation = [ordered]@{ navigated = $false; focused = $false; has_window = $false }
   $firstPage = ''
   if (-not $errors.Count -and $results.Count) {
     $practiceIds = @($results | ForEach-Object { $_.page.id })
@@ -555,8 +566,43 @@ function Open-PracticePages($one, $params) {
       if (($order -join '|') -ne ($actual -join '|')) { throw 'OneNote did not confirm the requested practice page order.' }
     }
     $firstPage = $practiceIds[0]
+    # 第一页的链接留给后端做「COM 切不过去时用系统协议补开」的兜底。
+    $firstLink = ''
+    try { [void]$one.GetHyperlinkToObject($firstPage, '', [ref]$firstLink) } catch {}
+    foreach ($row in $results) {
+      if ($row.page.id -eq $firstPage) { $row.page['link'] = [string]$firstLink; break }
+    }
+    if ([bool]$params.navigateFirst) {
+      # 同一个 PowerShell 进程里顺手切到第一页：省掉后端再起一次
+      # navigate 桥接（每次约 1.4 秒）。失败就交给后端走原来的兜底。
+      try {
+        if (-not (Has-VisibleOneNoteFrame)) { [void](Ensure-OneNoteWindow -TimeoutSeconds 9) }
+        [void]$one.NavigateTo($firstPage)
+        $focused = $false
+        try { $focused = [bool](Show-OneNoteForeground) } catch { $focused = $false }
+        if (-not $focused -and (Has-VisibleOneNoteFrame)) {
+          Start-Sleep -Milliseconds 180
+          try { $focused = [bool](Show-OneNoteForeground) } catch { $focused = $false }
+        }
+        $navigation = [ordered]@{ navigated = $true; focused = $focused; has_window = [bool](Has-VisibleOneNoteFrame) }
+      } catch {
+        $navigation = [ordered]@{
+          navigated = $false
+          focused = $false
+          has_window = [bool](Has-VisibleOneNoteFrame)
+          error = $_.Exception.Message
+        }
+      }
+    }
   }
-  return @{ section = $section.name; sectionId = $sectionId; firstPageId = $firstPage; pages = @($results); errors = @($errors) }
+  return @{
+    section = $section.name
+    sectionId = $sectionId
+    firstPageId = $firstPage
+    pages = @($results)
+    errors = @($errors)
+    navigation = $navigation
+  }
 }
 
 # ---------- HTML -> text (the OneNote page body is HTML inside CDATA) ----------

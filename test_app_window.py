@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import ctypes
 import io
 import itertools
 import json
@@ -623,24 +624,37 @@ class MainFlowTests(unittest.TestCase):
         self.assertLessEqual(created["window"]["width"], 1040)
         self.assertLessEqual(created["window"]["height"], 620)
 
-    def test_fullscreen_toggle_refits_the_window_into_the_work_area(self):
-        # pywebview 的 WinForms 全屏按整块屏幕铺，任务栏仍压在最上面 —— 最后一题的
-        # 按钮正好在那条看不见的带子里。进出全屏都要再收一次窗口。
+    def test_fullscreen_toggle_covers_the_taskbar_then_restores_the_work_area(self):
+        # F11 要真的盖住任务栏：进全屏按整块屏幕铺并临时置顶；退出时摘掉置顶，
+        # 再收进工作区（底栏和菜单不能被任务栏压住）。
         api = app_window._OwnWindowApi()
         api.bind(SimpleNamespace(fullscreen=False, toggle_fullscreen=Mock()))
         user32 = Mock()
         with (
             patch.object(app_window, "_user32", return_value=user32),
             patch.object(app_window, "_own_window_hwnd", return_value=4242),
+            patch.object(app_window, "_monitor_full_bounds", return_value=(0, 0, 1920, 1080)),
             patch.object(app_window, "_clamp_own_window_to_work_area") as clamp,
         ):
             self.assertTrue(api.toggle_fullscreen())
-            clamp.assert_called_once_with(user32, 4242, ignore_zoomed=True)
+            clamp.assert_not_called()
             # 进全屏后窗口是最大化的，SetWindowPos 改不动它 —— 先退出最大化。
             user32.ShowWindow.assert_called_once_with(4242, app_window._SW_RESTORE)
-            clamp.reset_mock()
+            user32.SetWindowPos.assert_called_once()
+            args = user32.SetWindowPos.call_args.args
+            self.assertEqual(args[0], 4242)
+            self.assertEqual(args[1].value, ctypes.c_void_p(-1).value, "置顶要用 c_void_p(-1)，传 int -1 会被截断")
+            self.assertEqual(args[2:], (0, 0, 1920, 1080, app_window._SWP_SHOWWINDOW))
+            user32.SetWindowPos.reset_mock()
             user32.ShowWindow.reset_mock()
             self.assertFalse(api.toggle_fullscreen())
+            user32.SetWindowPos.assert_called_once()
+            args = user32.SetWindowPos.call_args.args
+            self.assertEqual(args[0], 4242)
+            self.assertEqual(args[1].value, ctypes.c_void_p(-2).value)
+            self.assertEqual(
+                args[2:], (0, 0, 0, 0, app_window._SWP_NOMOVE | app_window._SWP_NOSIZE | app_window._SWP_NOACTIVATE)
+            )
             clamp.assert_called_once_with(user32, 4242, ignore_zoomed=True)
             user32.ShowWindow.assert_not_called()
 
