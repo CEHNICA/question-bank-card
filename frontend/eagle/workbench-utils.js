@@ -685,6 +685,7 @@
         e.stopPropagation();
       }
       hideEagleContextMenu();
+      if (typeof hideEagleHoverTip === 'function') hideEagleHoverTip();
       const menu = document.getElementById('eagleAppMainMenu');
       if (!menu) return;
       const willOpen = menu.classList.contains('hidden');

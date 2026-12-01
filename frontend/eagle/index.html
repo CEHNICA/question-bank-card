@@ -221,7 +221,7 @@
               </svg>
               <span id="commUploadToolbarLabel" class="hidden font-mono font-semibold text-emerald-700"></span>
             </button>
-            <span class="text-slate-300">|</span>
+            <span class="eagle-tb-sep" aria-hidden="true"></span>
             <button
               id="btnOpenBasket"
               onclick="openBasketExportModal()"
@@ -232,7 +232,7 @@
               <svg class="w-3.5 h-3.5 text-emerald-600" fill="none" viewBox="0 0 24 24" stroke="currentColor" aria-hidden="true"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M16 11V7a4 4 0 00-8 0v4M5 9h14l1 12H4L5 9z"/></svg>
               <span id="headerBasketCount">1</span>
             </button>
-            <span class="text-slate-300">|</span>
+            <span class="eagle-tb-sep" aria-hidden="true"></span>
             <!-- 命中总数只写在左侧文件夹数字里，顶栏不再重复「共 N 题」 -->
             <span id="matchedQuestionCount" class="hidden" aria-hidden="true">0</span>
             <label
@@ -243,7 +243,7 @@
             >
               <input id="selectAllCheckbox" onchange="toggleSelectAll(this.checked)" type="checkbox" class="w-3.5 h-3.5 rounded text-emerald-600 border-slate-300 focus:ring-0">
             </label>
-            <span class="text-slate-300">|</span>
+            <span class="eagle-tb-sep" aria-hidden="true"></span>
             <button
               onclick="saveCurrentAsSmartFolder()"
               class="eagle-save-view-btn text-emerald-700 hover:text-emerald-800 font-medium inline-flex items-center gap-1 cursor-pointer"
@@ -282,7 +282,7 @@
                 onclick="toggleFilterDropdown('tag', event)"
                 class="relative z-[60] flex items-center gap-1.5 px-2.5 py-1 text-xs font-medium rounded-md border border-slate-200 bg-white hover:bg-slate-50 text-slate-700 transition-colors cursor-pointer"
               >
-                <span class="text-slate-400">🏷️</span>
+                <span class="eagle-pill-icon" aria-hidden="true"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="M20.59 13.41 13.42 20.58a2 2 0 0 1-2.83 0L2 12V2h10l8.59 8.59a2 2 0 0 1 0 2.82Z"/><line x1="7" y1="7" x2="7.01" y2="7"/></svg></span>
                 <span id="pillLabelTag">标签筛选</span>
                 <span id="pillBadgeTag" class="hidden min-w-[16px] h-4 px-1 rounded-full bg-emerald-500 text-white text-[10px] font-bold leading-none inline-flex items-center justify-center"></span>
                 <svg class="w-3 h-3 text-slate-400" fill="none" viewBox="0 0 24 24" stroke="currentColor"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M19 9l-7 7-7-7"/></svg>
@@ -321,7 +321,7 @@
                 onclick="toggleFilterDropdown('type', event)"
                 class="relative z-[60] flex items-center gap-1.5 px-2.5 py-1 text-xs font-medium rounded-md border border-slate-200 bg-white hover:bg-slate-50 text-slate-700 transition-colors cursor-pointer"
               >
-                <span>📑</span>
+                <span class="eagle-pill-icon" aria-hidden="true"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="3" width="7" height="7" rx="1.5"/><rect x="14" y="3" width="7" height="7" rx="1.5"/><rect x="3" y="14" width="7" height="7" rx="1.5"/><rect x="14" y="14" width="7" height="7" rx="1.5"/></svg></span>
                 <span id="pillLabelType">题型</span>
                 <span id="pillBadgeType" class="hidden min-w-[16px] h-4 px-1 rounded-full bg-sky-500 text-white text-[10px] font-bold leading-none inline-flex items-center justify-center"></span>
                 <svg class="w-3 h-3 text-slate-400" fill="none" viewBox="0 0 24 24" stroke="currentColor"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M19 9l-7 7-7-7"/></svg>
@@ -338,7 +338,7 @@
                 onclick="toggleFilterDropdown('star', event)"
                 class="relative z-[60] flex items-center gap-1.5 px-2.5 py-1 text-xs font-medium rounded-md border border-slate-200 bg-white hover:bg-slate-50 text-slate-700 transition-colors cursor-pointer"
               >
-                <span>⭐</span>
+                <span class="eagle-pill-icon" aria-hidden="true"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><polygon points="12 2 15.09 8.26 22 9.27 17 14.14 18.18 21.02 12 17.77 5.82 21.02 7 14.14 2 9.27 8.91 8.26 12 2"/></svg></span>
                 <span id="pillLabelStar">评分</span>
                 <span id="pillBadgeStar" class="hidden min-w-[16px] h-4 px-1 rounded-full bg-amber-500 text-white text-[10px] font-bold leading-none inline-flex items-center justify-center"></span>
                 <svg class="w-3 h-3 text-slate-400" fill="none" viewBox="0 0 24 24" stroke="currentColor"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M19 9l-7 7-7-7"/></svg>
@@ -360,7 +360,7 @@
                 onclick="toggleFilterDropdown('date', event)"
                 class="relative z-[60] flex items-center gap-1.5 px-2.5 py-1 text-xs font-medium rounded-md border border-slate-200 bg-white hover:bg-slate-50 text-slate-700 transition-colors cursor-pointer"
               >
-                <span>📅</span>
+                <span class="eagle-pill-icon" aria-hidden="true"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="4" width="18" height="18" rx="2"/><line x1="16" y1="2" x2="16" y2="6"/><line x1="8" y1="2" x2="8" y2="6"/><line x1="3" y1="10" x2="21" y2="10"/></svg></span>
                 <span id="pillLabelDate">入库时间</span>
                 <span id="pillBadgeDate" class="hidden min-w-[16px] h-4 px-1 rounded-full bg-violet-500 text-white text-[10px] font-bold leading-none inline-flex items-center justify-center"></span>
                 <svg class="w-3 h-3 text-slate-400" fill="none" viewBox="0 0 24 24" stroke="currentColor"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M19 9l-7 7-7-7"/></svg>
@@ -385,7 +385,7 @@
                 onclick="toggleFilterDropdown('status', event)"
                 class="relative z-[60] flex items-center gap-1.5 px-2.5 py-1 text-xs font-medium rounded-md border border-slate-200 bg-white hover:bg-slate-50 text-slate-700 transition-colors cursor-pointer"
               >
-                <span>✓</span>
+                <span class="eagle-pill-icon" aria-hidden="true"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M22 11.08V12a10 10 0 1 1-5.93-9.14"/><polyline points="22 4 12 14.01 9 11.01"/></svg></span>
                 <span id="pillLabelStatus">解析与答案</span>
                 <span id="pillBadgeStatus" class="hidden min-w-[16px] h-4 px-1 rounded-full bg-teal-500 text-white text-[10px] font-bold leading-none inline-flex items-center justify-center"></span>
                 <svg class="w-3 h-3 text-slate-400" fill="none" viewBox="0 0 24 24" stroke="currentColor"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M19 9l-7 7-7-7"/></svg>
@@ -410,7 +410,7 @@
                 class="relative z-[60] flex items-center gap-1.5 px-2.5 py-1 text-xs font-medium rounded-md border border-slate-200 bg-white hover:bg-slate-50 text-slate-700 transition-colors cursor-pointer"
                 title="防撞车：排除近期已组卷印发的题目或管理用题记录"
               >
-                <span>🕒</span>
+                <span class="eagle-pill-icon" aria-hidden="true"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="9"/><polyline points="12 7 12 12 15.5 14"/></svg></span>
                 <span id="pillLabelUsage">排除已用</span>
                 <span id="pillBadgeUsage" class="hidden min-w-[16px] h-4 px-1 rounded-full bg-amber-500 text-white text-[10px] font-bold leading-none inline-flex items-center justify-center"></span>
                 <svg class="w-3 h-3 text-slate-400" fill="none" viewBox="0 0 24 24" stroke="currentColor"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M19 9l-7 7-7-7"/></svg>
@@ -921,13 +921,15 @@
     <!-- 1. 顶部主要动作入口 -->
     <a href="/" class="eagle-menu-cta" title="切图、录入题目、发布入库 (Ctrl+I)">
       <span class="flex items-center gap-2.5 min-w-0">
-        <span class="w-7 h-7 rounded-lg bg-white/90 border border-emerald-200/80 flex items-center justify-center text-sm shrink-0">📄</span>
+        <span class="eagle-menu-cta-badge shrink-0" aria-hidden="true">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"/><polyline points="14 2 14 8 20 8"/><line x1="12" y1="18" x2="12" y2="12"/><line x1="9" y1="15" x2="15" y2="15"/></svg>
+        </span>
         <span class="flex flex-col min-w-0">
           <span class="eagle-menu-cta-title">录入题目</span>
           <span class="eagle-menu-cta-sub">上传试卷 · 切题与核对入库</span>
         </span>
       </span>
-      <span class="text-xs font-bold text-emerald-700 shrink-0">→</span>
+      <svg class="w-4 h-4 text-emerald-700 shrink-0" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><line x1="5" y1="12" x2="19" y2="12"/><polyline points="12 5 19 12 12 19"/></svg>
     </a>
 
     <!-- 2. 专题视图（筛选视角） -->
@@ -935,26 +937,26 @@
       <div class="eagle-menu-section-title">专题视图</div>
       <div class="eagle-menu-list">
         <button type="button" data-menu-node="smart:onenote" onclick="applyFolderNode('smart:onenote'); hideEagleAppMainMenu();" class="eagle-menu-item">
-          <span class="eagle-menu-item-left"><span class="eagle-menu-icon">📝</span><span class="truncate">OneNote 中有笔记</span></span>
+          <span class="eagle-menu-item-left"><span class="eagle-menu-icon is-plum" aria-hidden="true"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="M4 19.5A2.5 2.5 0 0 1 6.5 17H20"/><path d="M6.5 2H20v20H6.5A2.5 2.5 0 0 1 4 19.5v-15A2.5 2.5 0 0 1 6.5 2z"/></svg></span><span class="truncate">OneNote 中有笔记</span></span>
           <span id="menuBadgeOneNote" class="eagle-menu-pill">0</span>
         </button>
         <button type="button" data-menu-node="smart:uncategorized" onclick="applyFolderNode('smart:uncategorized'); hideEagleAppMainMenu();" class="eagle-menu-item">
-          <span class="eagle-menu-item-left"><span class="eagle-menu-icon">📂</span><span class="truncate">未分类试题</span></span>
+          <span class="eagle-menu-item-left"><span class="eagle-menu-icon" aria-hidden="true"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="M22 19a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h5l2 3h9a2 2 0 0 1 2 2z"/></svg></span><span class="truncate">未分类试题</span></span>
           <span id="menuBadgeUncategorized" class="eagle-menu-pill">0</span>
         </button>
         <button type="button" data-menu-node="smart:need_tags" onclick="applyFolderNode('smart:need_tags'); hideEagleAppMainMenu();" class="eagle-menu-item">
-          <span class="eagle-menu-item-left"><span class="eagle-menu-icon text-amber-500">●</span><span class="truncate">待补充考点标签</span></span>
+          <span class="eagle-menu-item-left"><span class="eagle-menu-icon is-amber" aria-hidden="true"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="9"/><line x1="12" y1="8" x2="12" y2="12"/><line x1="12" y1="16" x2="12.01" y2="16"/></svg></span><span class="truncate">待补充考点标签</span></span>
           <span id="menuBadgeNeedTags" class="eagle-menu-pill">0</span>
         </button>
         <button id="menuBtnAiUnverified" type="button" data-menu-node="smart:ai_unverified" onclick="applyFolderNode('smart:ai_unverified'); hideEagleAppMainMenu();" class="eagle-menu-item">
-          <span class="eagle-menu-item-left"><span class="eagle-menu-icon">⚡</span><span class="truncate">AI 生成未人工核对</span></span>
+          <span class="eagle-menu-item-left"><span class="eagle-menu-icon is-amber" aria-hidden="true"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><polygon points="13 2 3 14 12 14 11 22 21 10 12 10 13 2"/></svg></span><span class="truncate">AI 生成未人工核对</span></span>
           <span id="menuBadgeAiUnverified" class="eagle-menu-pill is-warn">0</span>
         </button>
         <button type="button" data-menu-node="smart:random" onclick="applyFolderNode('smart:random'); hideEagleAppMainMenu();" class="eagle-menu-item">
-          <span class="eagle-menu-item-left"><span class="eagle-menu-icon">🔀</span><span class="truncate">随机模式</span></span>
+          <span class="eagle-menu-item-left"><span class="eagle-menu-icon" aria-hidden="true"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><polyline points="16 3 21 3 21 8"/><line x1="4" y1="20" x2="21" y2="3"/><polyline points="21 16 21 21 16 21"/><line x1="15" y1="15" x2="21" y2="21"/><line x1="4" y1="4" x2="9" y2="9"/></svg></span><span class="truncate">随机模式</span></span>
         </button>
         <button type="button" data-menu-node="smart:recent" onclick="applyFolderNode('smart:recent'); hideEagleAppMainMenu();" class="eagle-menu-item">
-          <span class="eagle-menu-item-left"><span class="eagle-menu-icon">🕑</span><span class="truncate">最近浏览</span></span>
+          <span class="eagle-menu-item-left"><span class="eagle-menu-icon" aria-hidden="true"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="9"/><polyline points="12 7 12 12 15.5 14"/></svg></span><span class="truncate">最近浏览</span></span>
           <span id="menuBadgeRecent" class="eagle-menu-pill">0</span>
         </button>
       </div>
@@ -965,25 +967,25 @@
       <div class="eagle-menu-section-title">题库管理</div>
       <div class="eagle-menu-list">
         <button type="button" onclick="openTagManagerModal(); hideEagleAppMainMenu();" class="eagle-menu-item">
-          <span class="eagle-menu-item-left"><span class="eagle-menu-icon">🔖</span><span class="truncate">标签管理中心</span></span>
+          <span class="eagle-menu-item-left"><span class="eagle-menu-icon" aria-hidden="true"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="M20.59 13.41 13.42 20.58a2 2 0 0 1-2.83 0L2 12V2h10l8.59 8.59a2 2 0 0 1 0 2.82Z"/><line x1="7" y1="7" x2="7.01" y2="7"/></svg></span><span class="truncate">标签管理中心</span></span>
           <span id="menuBadgeTagCount" class="eagle-menu-pill">0</span>
         </button>
         <button type="button" onclick="openDedupCenterModal(); hideEagleAppMainMenu();" class="eagle-menu-item">
-          <span class="eagle-menu-item-left"><span class="eagle-menu-icon">🔍</span><span class="truncate">全库查重与变式整理</span></span>
+          <span class="eagle-menu-item-left"><span class="eagle-menu-icon" aria-hidden="true"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><rect x="8" y="8" width="13" height="13" rx="2"/><path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"/></svg></span><span class="truncate">全库查重与变式整理</span></span>
         </button>
         <button type="button" onclick="hideEagleAppMainMenu(); openSolutionEditorFromMenu();" class="eagle-menu-item" title="编辑当前题目 (Ctrl+E)">
-          <span class="eagle-menu-item-left"><span class="eagle-menu-icon">✏️</span><span class="truncate">编辑当前题目</span></span>
+          <span class="eagle-menu-item-left"><span class="eagle-menu-icon" aria-hidden="true"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="M11 4H4a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h14a2 2 0 0 0 2-2v-7"/><path d="M18.5 2.5a2.121 2.121 0 0 1 3 3L12 15l-4 1 1-4 9.5-9.5z"/></svg></span><span class="truncate">编辑当前题目</span></span>
         </button>
         <button type="button" onclick="openCommunityUploadCenter(); hideEagleAppMainMenu();" class="eagle-menu-item">
-          <span class="eagle-menu-item-left"><span class="eagle-menu-icon">☁️</span><span class="truncate">社区上传进度与记录</span></span>
+          <span class="eagle-menu-item-left"><span class="eagle-menu-icon" aria-hidden="true"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><polyline points="16 16 12 12 8 16"/><line x1="12" y1="12" x2="12" y2="21"/><path d="M20.39 18.39A5 5 0 0 0 18 9h-1.26A8 8 0 1 0 3 16.3"/></svg></span><span class="truncate">社区上传进度与记录</span></span>
           <span id="menuBadgeUploadCount" class="eagle-menu-pill hidden">0</span>
         </button>
         <button type="button" onclick="loadInitialLibraryData(); refreshPapersData(); hideEagleAppMainMenu();" class="eagle-menu-item">
-          <span class="eagle-menu-item-left"><span class="eagle-menu-icon">🔄</span><span class="truncate">刷新题库数据</span></span>
+          <span class="eagle-menu-item-left"><span class="eagle-menu-icon" aria-hidden="true"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><polyline points="23 4 23 10 17 10"/><path d="M20.49 15a9 9 0 1 1-2.12-9.36L23 10"/></svg></span><span class="truncate">刷新题库数据</span></span>
         </button>
         <div class="eagle-menu-trash-row">
           <button type="button" onclick="openRecycleBinView(); hideEagleAppMainMenu();" class="eagle-menu-item flex-1">
-            <span class="eagle-menu-item-left"><span class="eagle-menu-icon">🗑️</span><span class="truncate">回收站</span></span>
+            <span class="eagle-menu-item-left"><span class="eagle-menu-icon" aria-hidden="true"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><polyline points="3 6 5 6 21 6"/><path d="M19 6l-1 14a2 2 0 0 1-2 2H8a2 2 0 0 1-2-2L5 6"/><path d="M10 11v6M14 11v6"/><path d="M9 6V4a1 1 0 0 1 1-1h4a1 1 0 0 1 1 1v2"/></svg></span><span class="truncate">回收站</span></span>
             <span id="menuBadgeTrash" class="eagle-menu-pill">0</span>
           </button>
           <button type="button" onclick="hideEagleAppMainMenu(); confirmEmptyRecycleBin();" class="eagle-menu-trash-clear" title="清空回收站">清空</button>
@@ -1055,18 +1057,18 @@
     </div>
 
     <!-- 5. 帮助与系统设置 -->
-    <div class="eagle-menu-section space-y-1.5">
+    <div class="eagle-menu-section space-y-1">
       <div class="eagle-menu-dual-grid">
         <button type="button" onclick="openShortcutsModal(); hideEagleAppMainMenu();" class="eagle-menu-dual-btn" title="查看快捷键 (?)">
-          <span>⌨️</span><span>快捷键</span>
+          <span class="eagle-menu-icon" aria-hidden="true"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><rect x="2" y="6" width="20" height="12" rx="2"/><path d="M6 10h.01M10 10h.01M14 10h.01M18 10h.01M8 14h8"/></svg></span><span>快捷键</span>
         </button>
         <button type="button" onclick="openEaglePreferencesModal('help'); hideEagleAppMainMenu();" class="eagle-menu-dual-btn" title="接入豆包 / WorkBuddy / MiniMax / MCP">
-          <span>🤖</span><span>接 AI 助手</span>
+          <span class="eagle-menu-icon" aria-hidden="true"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="M12 2v4M12 18v4M4.93 4.93l2.83 2.83M16.24 16.24l2.83 2.83M2 12h4M18 12h4M4.93 19.07l2.83-2.83M16.24 7.76l2.83-2.83"/></svg></span><span>接 AI 助手</span>
         </button>
       </div>
       <button type="button" onclick="openEagleHelpModal(); hideEagleAppMainMenu();" class="eagle-menu-footer-link" title="查看工作台详细使用指南">
         <span class="flex items-center gap-2 min-w-0">
-          <span class="text-sm shrink-0">📖</span>
+          <span class="eagle-menu-icon" aria-hidden="true"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="M2 3h6a4 4 0 0 1 4 4v14a3 3 0 0 0-3-3H2z"/><path d="M22 3h-6a4 4 0 0 0-4 4v14a3 3 0 0 1 3-3h7z"/></svg></span>
           <span class="flex flex-col min-w-0">
             <span class="eagle-menu-footer-title">工作台使用指南</span>
             <span class="eagle-menu-footer-sub">切题 · 标签 · OneNote · 组卷</span>
@@ -1076,7 +1078,7 @@
       </button>
       <button type="button" onclick="openEaglePreferencesModal('general'); hideEagleAppMainMenu();" class="eagle-menu-footer-link" title="API 密钥、导出位置、数据备份、帮助与关于 (Ctrl+,)">
         <span class="flex items-center gap-2 min-w-0">
-          <span class="text-sm shrink-0">⚙</span>
+          <span class="eagle-menu-icon" aria-hidden="true"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 1 1-4 0v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 1 1 0-4h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 1 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9a1.65 1.65 0 0 0 1.51 1H21a2 2 0 1 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z"/></svg></span>
           <span class="flex flex-col min-w-0">
             <span class="eagle-menu-footer-title">偏好与系统设置</span>
             <span class="eagle-menu-footer-sub">API · 导出 · 备份 · 帮助</span>
