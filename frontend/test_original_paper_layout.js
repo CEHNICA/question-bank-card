@@ -37,7 +37,12 @@ assert.equal(L.validate(renumber, questions, pages), "");
 renumber.targets[0].number = 2;
 assert.match(L.validate(renumber, questions, pages), /已存在该题号/);
 renumber.targets[0].number = 0;
-assert.match(L.validate(renumber, questions, pages), /1–999/);
+assert.match(L.validate(renumber, questions, pages), /1–9999/);
+// 题号上限 2026-12-01 从 999 放宽到 9999：1000 号现在合法，10000 号仍然不合法。
+renumber.targets[0].number = 1000;
+assert.equal(L.validate(renumber, questions, pages), "", "A number past the old 999 ceiling is accepted");
+renumber.targets[0].number = 10000;
+assert.match(L.validate(renumber, questions, pages), /1–9999/);
 renumber.targets[0].number = 1;
 assert.equal(L.validate(renumber, questions, pages), "", "same number on the source or another group is allowed");
 assert.equal(L.movedEnough({ clientX: 10, clientY: 10 }, { clientX: 13, clientY: 13 }), false, "three-pixel diagonal jitter is harmless");

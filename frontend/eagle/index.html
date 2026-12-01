@@ -2558,6 +2558,19 @@
         document.documentElement.dataset.eagleUiScale = String(n);
       } catch (_) { /* ignore */ }
     })();
+    // 一次性把左右栏宽度拉回题有据默认（左 180 / 右 240）。
+    // 起因：用户 2026-12-01 说右栏被拖到 180 之后中栏比例不舒服，要求回到默认比例。
+    // 本机存的值是 eagle_inspector_width_px=180、eagle_sidebar_width_px 未存（即 180）。
+    // 只做一次：标记位写进 localStorage，之后用户再拖就以他拖的为准，不再动。
+    (function () {
+      try {
+        var MARK = 'eagle_layout_reset_20261201';
+        if (localStorage.getItem(MARK)) return;
+        localStorage.setItem(MARK, '1');
+        localStorage.removeItem('eagle_sidebar_width_px');
+        localStorage.removeItem('eagle_inspector_width_px');
+      } catch (_) { /* ignore */ }
+    })();
   </script>
 </head>
 <body class="bg-[#f8fafc] text-slate-800 antialiased h-screen flex flex-col overflow-hidden select-none">
@@ -6501,6 +6514,32 @@
       el.removeAttribute('title');
     }
 
+    // text-overflow: ellipsis 时 scrollWidth 靠不住：Chromium 把被裁掉的尾巴
+    // 一起算进省略号里，文字明明只多出来 1px，scrollWidth 却可能等于 clientWidth，
+    // 于是「明明有省略号」被判成「没被挡住」，气泡就不弹了（2026-12-01 用户报的）。
+    // 可靠的问法是量文字自己的排版宽度：Range 的 rect 是未裁剪的真实宽度，
+    // 而且和 getBoundingClientRect() 共用同一套缩放后坐标，界面缩放（zoom）不会串味。
+    function isEagleTextClipped(el) {
+      if (!el || el.nodeType !== 1) return false;
+      if (el.clientWidth <= 0 || el.clientHeight <= 0) return false;
+      let cs = null;
+      try { cs = window.getComputedStyle(el); } catch (_) { return false; }
+      if (!cs || cs.textOverflow !== 'ellipsis') return false;
+      let range = null;
+      try {
+        range = document.createRange();
+        range.selectNodeContents(el);
+      } catch (_) { return false; }
+      const textRect = range.getBoundingClientRect();
+      const boxRect = el.getBoundingClientRect();
+      if (!textRect || !boxRect || !(textRect.width > 0)) return false;
+      // overflow 裁在 padding box 上，所以拿 padding box 的宽度去比。
+      const borderLeft = parseFloat(cs.borderLeftWidth) || 0;
+      const borderRight = parseFloat(cs.borderRightWidth) || 0;
+      const paddingBox = boxRect.width - borderLeft - borderRight;
+      return textRect.width > paddingBox + 0.5;
+    }
+
     function isEagleTipHostTruncated(host) {
       if (!host) return false;
       const nodes = [host];
@@ -6510,6 +6549,7 @@
       for (let i = 0; i < nodes.length; i += 1) {
         const el = nodes[i];
         if (!el || el.nodeType !== 1) continue;
+        if (isEagleTextClipped(el)) return true;
         if (el.scrollWidth > el.clientWidth + 1) return true;
         if (el.scrollHeight > el.clientHeight + 1) return true;
       }
@@ -22497,20 +22537,22 @@
           curPathId = folderParentRegistry.get(curPathId);
         }
       }
-      const hasParentPath = fullPathParts.length > 1 && (
-        node.type === 'userfolder' ||
-        node.type === 'paper' ||
-        node.type === 'book' ||
-        node.type === 'book_chapter' ||
-        node.type === 'book_section' ||
-        node.type === 'custom'
-      );
+      // 有上级路径就把「路径：…」带进气泡正文。
+      // 注意类型名是 bookchapter / booksection（没有下划线）—— 早先写成
+      // book_chapter / book_section，导致章、节这两类节点的路径永远算不出来，
+      // 气泡里只剩一个时间戳。
+      const pathTipTypes = ['userfolder', 'paper', 'book', 'bookchapter', 'booksection', 'custom'];
+      const hasParentPath = fullPathParts.length > 1 && pathTipTypes.includes(node.type);
+      // 「被挡住才弹」是用户定的规矩，所以章、节只带路径、仍然只在截断时弹；
+      // 只有下面这几种（路径信息本身就是想看的东西）才允许没截断也弹。
+      const alwaysTipTypes = ['userfolder', 'paper', 'book', 'custom'];
+      const alwaysShowTip = hasParentPath && alwaysTipTypes.includes(node.type);
       const pathText = hasParentPath ? ('路径：' + fullPathParts.join(' / ')) : '';
       const rawTipBody = [pathText, node.createdLabel || (node.type === 'tag' ? '拖题贴标；拖标签改归属，按住 Alt 可多父' : '')].filter(Boolean).join(' · ');
       const tipTitle = escapeHtml(node.label || '');
       const tipBody = escapeHtml(rawTipBody);
       const timeTip = tipTitle
-        ? ` data-tip-title="${tipTitle}"${tipBody ? ` data-tip-body="${tipBody}"` : ''} data-tip-when-truncated="1"${hasParentPath ? ' data-tip-always="1"' : ''}`
+        ? ` data-tip-title="${tipTitle}"${tipBody ? ` data-tip-body="${tipBody}"` : ''} data-tip-when-truncated="1"${alwaysShowTip ? ' data-tip-always="1"' : ''}`
         : '';
       const isMethodTag = node.type === 'tag' && node.tagKind === 'method';
       const activeCls = isActive

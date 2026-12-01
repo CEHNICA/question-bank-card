@@ -811,12 +811,15 @@ const QBRegionWait = (() => {
 const QBManualCrop = (() => {
   // Question numbers belong to their group. An automatic group choice must
   // avoid every currently visible number until the server resolves the group.
+  // 题号上限：原来卡在 999，用户 2026-12-01 反馈「只能写入 1~999 序号」。
+  // 合书后同一题组里的题号会一路往上走，999 先撞上；后端已放宽到同一个数。
+  const MAX_CROP_QUESTION_NUMBER = 9999;
   function nextCropNumber(questions, start = 1, groupId = null) {
     const used = new Set((questions || []).filter((q) => groupId == null || Number(q.group?.id) === Number(groupId))
       .map((q) => Number(q.number)));
-    const first = Number.isInteger(start) && start >= 1 && start <= 999 ? start : 1;
-    for (let i = 0; i < 999; i += 1) {
-      const number = (first - 1 + i) % 999 + 1;
+    const first = Number.isInteger(start) && start >= 1 && start <= MAX_CROP_QUESTION_NUMBER ? start : 1;
+    for (let i = 0; i < MAX_CROP_QUESTION_NUMBER; i += 1) {
+      const number = (first - 1 + i) % MAX_CROP_QUESTION_NUMBER + 1;
       if (!used.has(number)) return number;
     }
     return null;

@@ -6,6 +6,9 @@
 })(typeof globalThis !== "undefined" ? globalThis : this, function () {
   "use strict";
   const COLORS = ["198,80,80", "63,151,102", "62,125,196", "139,99,186", "208,137,54", "48,155,167"];
+  // 题号（卷面编号）上限。原来是 999，用户 2026-12-01 反馈「只能写入 1~999 序号」。
+  // 合书后同一题组里的题号会一路往上走，999 先撞上；后端已放宽到同一个数，这里跟着走。
+  const MAX_QUESTION_NUMBER = 9999;
   const copy = (value) => JSON.parse(JSON.stringify(value));
   const regions = (items) => (items || []).map((r) => ({ page_idx: r.page_idx, bbox: [...r.bbox] }));
   const groupId = (q) => q.group?.id ?? q.group_id ?? null;
@@ -163,8 +166,8 @@
     const used = new Set(questions.filter((q) => groupId(q) === group && !excluded.includes(q.id)).map((q) => Number(q.number)));
     reserved.forEach((n) => used.add(Number(n)));
     let number = 1;
-    while (used.has(number) && number <= 999) number += 1;
-    return number <= 999 ? number : null;
+    while (used.has(number) && number <= MAX_QUESTION_NUMBER) number += 1;
+    return number <= MAX_QUESTION_NUMBER ? number : null;
   }
   function createDraft(kind, sources, questions, defaultGroup = null) {
     sources = kind === "add" ? [] : [...sources];
@@ -182,7 +185,7 @@
     if (!draft || !draft.targets.length) return "请先选择要做的操作";
     const seen = new Set(), excluded = new Set(draft.sources.map((s) => s.id));
     for (const target of draft.targets) {
-      if (!Number.isInteger(Number(target.number)) || Number(target.number) < 1 || Number(target.number) > 999) return "题号应为 1–999 的整数";
+      if (!Number.isInteger(Number(target.number)) || Number(target.number) < 1 || Number(target.number) > MAX_QUESTION_NUMBER) return `题号应为 1–${MAX_QUESTION_NUMBER} 的整数`;
       const key = `${target.group_id}:${Number(target.number)}`;
       if (seen.has(key)) return "同一题组内的题号不能重复";
       seen.add(key);
@@ -582,7 +585,7 @@
       if (draft.kind === "renumber") {
         const q = selectedQuestion(), t = current();
         panel.append(el("p", "layout-current", `当前：${label(q)}`));
-        const num = el("input"); num.id = "pageLayoutNumber"; num.type = "number"; num.min = "1"; num.max = "999"; num.value = t.number ?? ""; num.disabled = dialog.saving || lookupFailed;
+        const num = el("input"); num.id = "pageLayoutNumber"; num.type = "number"; num.min = "1"; num.max = String(MAX_QUESTION_NUMBER); num.value = t.number ?? ""; num.disabled = dialog.saving || lookupFailed;
         num.addEventListener("input", () => {
           if (dialog.saving || lookupFailed) return;
           markBefore(); t.number = Number(num.value); sync();
@@ -616,7 +619,7 @@
       }
       const t = current();
       if (draft.kind !== "regions") {
-        const num = el("input"); num.id = "pageLayoutNumber"; num.type = "number"; num.min = "1"; num.max = "999"; num.value = t.number ?? "";
+        const num = el("input"); num.id = "pageLayoutNumber"; num.type = "number"; num.min = "1"; num.max = String(MAX_QUESTION_NUMBER); num.value = t.number ?? "";
         num.addEventListener("change", () => change(() => { t.number = Number(num.value); t.numberTouched = true; })); panel.append(labeledField("题号", num));
         // The group of an existing question never changes here, so the field
         // is noise. Only a brand new question can land in two scopes at once,
@@ -891,8 +894,8 @@
       if (!question) return null;
       const group = groupId(question), used = new Set(state.questions.filter((q) => groupId(q) === group).map((q) => Number(q.number)));
       let number = Number(question.number) + 1;
-      while (number <= 999 && used.has(number)) number += 1;
-      return number <= 999 ? number : null;
+      while (number <= MAX_QUESTION_NUMBER && used.has(number)) number += 1;
+      return number <= MAX_QUESTION_NUMBER ? number : null;
     }
     async function accepted(data, disposition = saveDisposition || "stay") {
       const kind = draft?.kind, renumbered = kind === "renumber", wasContinuousAdd = kind === "add" && continuousAdd;
@@ -915,7 +918,7 @@
           await begin("add", null, { continuous: true, groupId: saved ? groupId(saved) : undefined, number, questionType: nextType, page: page });
           dialog.page = page; dialog.zoom = zoom; dialog.zoomMode = zoomMode;
           requestAnimationFrame(() => { if (dialog.layoutWorkspace) stage.scrollTo({ top, left }); });
-          toast(number === null ? "题目已保存。题号已到 999，请为下一题手动填写题号。" : "题目已保存；已准备下一题。", "success");
+          toast(number === null ? `题目已保存。题号已到 ${MAX_QUESTION_NUMBER}，请为下一题手动填写题号。` : "题目已保存；已准备下一题。", "success");
           void loadHistory();
           return true;
         }
