@@ -613,6 +613,26 @@
       `;
     }
 
+    function renderAiTagFailure(message) {
+      const detail = String(message || '').trim();
+      // Saved suggestions carry the message from the worker, including those
+      // generated before the inspector could show a setup action.
+      if (detail.includes('标签与答案 API 尚未配置并通过显式测试')) {
+        return `
+          <div class="eagle-ai-notice">
+            <strong>标签与答案服务未就绪</strong>
+            <span>在 <a href="/settings#ai" class="eagle-ai-notice-link" aria-label="打开标签与答案设置">设置</a> 中完成配置和连接测试。</span>
+          </div>
+        `;
+      }
+      return `
+        <div class="eagle-ai-notice">
+          <strong>上次生成失败</strong>
+          ${detail ? `<details><summary>查看原因</summary><div class="eagle-ai-notice-detail">${escapeHtml(detail)}</div></details>` : ''}
+        </div>
+      `;
+    }
+
     function renderAiSetupActionCard(cfg, qid, mode) {
       const providerName = eagleProviderLabel(cfg && cfg.provider);
       const readyFallback = pickReadyAnswerProvider(cfg);
