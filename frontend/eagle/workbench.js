@@ -91,6 +91,7 @@
       paperName: '',
       chapter: '',
       smartFilter: '',
+      recentWindow: '',          // smartFilter === 'recent' 时生效：'7d' | '30d' | '60d' | '90d' | 'any' | 'older_30d' | 'older_60d'
       questionTypes: [],
       difficultyStars: [],
       hasAnswer: false,
@@ -120,7 +121,11 @@
 
     // ================= Eagle：最近浏览 / TAB 专注 / 内联改名 / 时间筛选 =================
     const EAGLE_RECENT_KEY = 'eagle_recent_questions_v1';
-    const EAGLE_RECENT_MAX = 30;
+    const EAGLE_RECENT_MAX = 2000;
+    const EAGLE_RECENT_POST_DEBOUNCE_MS = 5000;
+    const _recentViewPostAtById = new Map();
+    let _legacyRecentSyncStarted = false;
+    const _recentWindowLoadInFlight = new Map();
     const EAGLE_UI_SCALE_KEY = 'eagle_ui_scale_v1';
     const EAGLE_UI_SCALE_MIN = 0.9;
     const EAGLE_UI_SCALE_MAX = 1.5;
@@ -364,8 +369,156 @@
 
     function writeRecentQuestions(list) {
       try {
-        localStorage.setItem(EAGLE_RECENT_KEY, JSON.stringify(list.slice(0, EAGLE_RECENT_MAX)));
+        const cutoff = Date.now() - (EAGLE_RECENT_RETENTION_DAYS * 86400000);
+        const kept = (Array.isArray(list) ? list : [])
+          .filter(x => x && x.id && (!x.at || Number(x.at) >= cutoff))
+          .slice(0, EAGLE_RECENT_MAX);
+        localStorage.setItem(EAGLE_RECENT_KEY, JSON.stringify(kept));
       } catch (_) {}
+    }
+
+    function _isUuidString(val) {
+      return /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(String(val || '').trim());
+    }
+
+    function updateRecentViewBadges() {
+      const winKey = (filterState && filterState.smartFilter === 'recent')
+        ? resolveRecentWindowKey(filterState.recentWindow)
+        : readPreferredRecentWindow();
+      const count = countRecentViewedQuestions(winKey);
+      const menuEl = document.getElementById('menuBadgeRecent');
+      if (menuEl) menuEl.innerText = String(count);
+      const treeRow = document.getElementById('ftree-smart:recent');
+      if (treeRow && treeRow.lastElementChild) {
+        treeRow.lastElementChild.textContent = String(count);
+      }
+    }
+
+    function persistRecentQuestionView(qid, nowMs) {
+      const id = String(qid || '').trim();
+      if (!_isUuidString(id) || typeof fetch !== 'function') return;
+      const ts = Number(nowMs) || Date.now();
+      const lastPosted = _recentViewPostAtById.get(id) || 0;
+      if (ts - lastPosted < EAGLE_RECENT_POST_DEBOUNCE_MS) return;
+      _recentViewPostAtById.set(id, ts);
+      fetch(`${API_BASE}/api/library/${encodeURIComponent(id)}/view`, {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          'X-QB-Request': '1',
+          'Referer': window.location.href
+        },
+        body: '{}'
+      })
+        .then(res => (res.ok ? res.json() : null))
+        .then(data => {
+          if (!data || !data.last_viewed_at) return;
+          const serverMs = Date.parse(String(data.last_viewed_at));
+          const target = questionsData.find(item => item && String(item.id) === id);
+          if (target && Number.isFinite(serverMs)) {
+            if (serverMs >= (target.lastViewedMs || 0)) {
+              target.lastViewedAt = data.last_viewed_at;
+              target.lastViewedMs = serverMs;
+            }
+            if (typeof data.view_count === 'number') target.viewCount = data.view_count;
+          }
+          updateRecentViewBadges();
+        })
+        .catch(() => { /* 离线或测试环境忽略 */ });
+    }
+
+    async function syncLegacyRecentViewsToServer() {
+      if (_legacyRecentSyncStarted || typeof fetch !== 'function') return;
+      _legacyRecentSyncStarted = true;
+      const localList = readRecentQuestions();
+      if (!localList.length) return;
+      const byId = new Map(questionsData.map(q => [String(q.id), q]));
+      const payloadItems = [];
+      for (let i = 0; i < localList.length; i++) {
+        const entry = localList[i];
+        const id = String((entry && entry.id) || '').trim();
+        const at = Number(entry && entry.at) || 0;
+        if (!_isUuidString(id) || at <= 0) continue;
+        const existing = byId.get(id);
+        if (!existing || at > (existing.lastViewedMs || 0) + 1000) {
+          payloadItems.push({ id, at });
+        }
+      }
+      if (!payloadItems.length) return;
+      try {
+        const res = await fetch(`${API_BASE}/api/library/views/sync`, {
+          method: 'POST',
+          headers: {
+            'Content-Type': 'application/json',
+            'X-QB-Request': '1',
+            'Referer': window.location.href
+          },
+          body: JSON.stringify({ items: payloadItems })
+        });
+        if (!res.ok) return;
+        const data = await res.json();
+        const syncedMap = (data && data.items && typeof data.items === 'object') ? data.items : {};
+        Object.keys(syncedMap).forEach(id => {
+          const info = syncedMap[id];
+          const target = byId.get(id);
+          if (!target || !info || !info.last_viewed_at) return;
+          const ms = Date.parse(String(info.last_viewed_at));
+          if (Number.isFinite(ms) && ms > (target.lastViewedMs || 0)) {
+            target.lastViewedAt = info.last_viewed_at;
+            target.lastViewedMs = ms;
+          }
+          if (typeof info.view_count === 'number' && info.view_count > (target.viewCount || 0)) {
+            target.viewCount = info.view_count;
+          }
+        });
+        updateRecentViewBadges();
+        if (filterState.smartFilter === 'recent') applyFilters();
+      } catch (_) { /* 忽略同步失败 */ }
+    }
+
+    async function ensureRecentViewedLoaded(rawWindow) {
+      if (typeof fetch !== 'function') return;
+      if (!libraryOnDemandMode && !libraryBackgroundPending && questionsData.length >= libraryTotalCount) return;
+      const winKey = resolveRecentWindowKey(rawWindow);
+      if (_recentWindowLoadInFlight.has(winKey)) return _recentWindowLoadInFlight.get(winKey);
+      const spec = parseRecentWindowSpec(winKey);
+      const sortParam = spec.mode === 'older' ? 'viewed_asc' : 'viewed_desc';
+      const job = (async () => {
+        try {
+          let offset = 0;
+          const pageSize = 500;
+          let addedAny = false;
+          while (offset < 2000) {
+            const url = `${API_BASE}/api/library?viewed=${encodeURIComponent(winKey)}&sort=${sortParam}&bulk=1&limit=${pageSize}&offset=${offset}&slim=1`;
+            const res = await fetch(url, { headers: { 'X-QB-Request': '1', 'Referer': window.location.href } });
+            if (!res.ok) break;
+            const data = await res.json();
+            const rawItems = Array.isArray(data.items) ? data.items : [];
+            if (!rawItems.length) break;
+            const converted = rawItems.map((item, idx) => convertLibraryListItem(item, offset + idx));
+            rawItems.forEach(it => {
+              if (it.draft_id) loadedSourceQuestionIds.add(String(it.draft_id));
+            });
+            const inserted = upsertLibraryItemsById(converted);
+            if (inserted.length) {
+              addedAny = true;
+              void backfillAiAnswersFromJobs(inserted);
+            }
+            if (!data.has_more || data.next_offset == null) break;
+            offset = Number(data.next_offset);
+          }
+          updateRecentViewBadges();
+          if (addedAny && filterState.smartFilter === 'recent') {
+            applyFilters();
+          }
+        } catch (err) {
+          console.warn('Load recent viewed batch failed:', err);
+        } finally {
+          _recentWindowLoadInFlight.delete(winKey);
+        }
+      })();
+      _recentWindowLoadInFlight.set(winKey, job);
+      return job;
     }
 
     // 窄屏下左栏抽屉和右侧属性浮层都是 position:fixed 的浮层，一起开会互相盖死：
@@ -1920,6 +2073,13 @@
         onenote: item.onenote || (item.extras && item.extras.onenote) || null,
         sharedOneNoteIds: item.shared_onenote_solution_ids || [],
         publishedAt: item.published_at || item.publishedAt || '',
+        lastViewedAt: item.last_viewed_at || item.lastViewedAt || '',
+        lastViewedMs: (() => {
+          const raw = item.last_viewed_at || item.lastViewedAt || '';
+          const parsed = raw ? Date.parse(String(raw)) : NaN;
+          return Number.isFinite(parsed) && parsed > 0 ? parsed : 0;
+        })(),
+        viewCount: Number(item.view_count != null ? item.view_count : item.viewCount) || 0,
         usageSummary,
         usageCount,
         lastUsedAt,
@@ -2159,6 +2319,7 @@
           if (totalCount > firstRawItems.length) {
             loadRemainingLibraryItems(libraryLoadGeneration, totalCount, firstRawItems.length);
           }
+          void syncLegacyRecentViewsToServer();
           void pollCommunityUploadTasks(true);
         }
       } catch (e) {
@@ -2209,12 +2370,22 @@
 
     function upsertLibraryItemsById(realItems) {
       if (!Array.isArray(realItems) || !realItems.length) return [];
-      const existing = new Set(questionsData.map(q => String(q.id)));
+      const existingById = new Map(questionsData.map(q => [String(q.id), q]));
       const inserted = [];
       realItems.forEach(item => {
         const key = String(item.id);
-        if (existing.has(key)) return;
-        existing.add(key);
+        const prev = existingById.get(key);
+        if (prev) {
+          if ((item.lastViewedMs || 0) > (prev.lastViewedMs || 0)) {
+            prev.lastViewedAt = item.lastViewedAt;
+            prev.lastViewedMs = item.lastViewedMs;
+          }
+          if ((item.viewCount || 0) > (prev.viewCount || 0)) {
+            prev.viewCount = item.viewCount;
+          }
+          return;
+        }
+        existingById.set(key, item);
         questionsData.push(item);
         inserted.push(item);
       });
@@ -2264,7 +2435,25 @@
       if (filterState.tagAgePreset) {
         p.set('tag_age', filterState.tagAgePreset);
       }
+      if (filterState.smartFilter === 'recent') {
+        p.set('viewed', resolveRecentWindowKey(filterState.recentWindow));
+      }
       return p;
+    }
+
+    function hasClientOnlyLibraryFilters(spec) {
+      const s = spec || filterState || {};
+      if (s.smartFilter && s.smartFilter !== 'recent' && s.smartFilter !== 'random') return true;
+      if (s.userFolderId) return true;
+      if (Array.isArray(s.folderPaperIds) && s.folderPaperIds.length > 1) return true;
+      if (Array.isArray(s.folderTagIds) && s.folderTagIds.length > 0) return true;
+      if (Array.isArray(s.folderSections) && s.folderSections.length > 0) return true;
+      if (s.chapter) return true;
+      if (Array.isArray(s.difficultyStars) && s.difficultyStars.length > 0) return true;
+      if (s.difficultyMinStar) return true;
+      if (s.hasOneNote) return true;
+      if (s.datePreset || s.dateFrom || s.dateTo) return true;
+      return false;
     }
 
     async function runServerLibrarySearch(keyword, { append = false } = {}) {
@@ -2280,7 +2469,10 @@
       serverSearchLoading = true;
       try {
         const extra = buildServerLibraryFilterParams(q).toString();
-        const url = `${API_BASE}/api/library?bulk=1&limit=200&offset=${offset}&slim=1&sort=display${extra ? '&' + extra : ''}`;
+        const sortParam = filterState.smartFilter === 'recent'
+          ? (parseRecentWindowSpec(resolveRecentWindowKey(filterState.recentWindow)).mode === 'older' ? 'viewed_asc' : 'viewed_desc')
+          : 'display';
+        const url = `${API_BASE}/api/library?bulk=1&limit=200&offset=${offset}&slim=1&sort=${sortParam}${extra ? '&' + extra : ''}`;
         const res = await fetch(url, {
           headers: { 'X-QB-Request': '1', 'Referer': window.location.href }
         });
@@ -2312,7 +2504,10 @@
 
         filteredQuestions = computeFilteredQuestions();
         const countEl = document.getElementById('matchedQuestionCount');
-        if (countEl) countEl.innerText = String(Math.max(filteredQuestions.length, serverSearchTotal));
+        if (countEl) {
+          const clientNarrowed = hasClientOnlyLibraryFilters(filterState);
+          countEl.innerText = String(clientNarrowed ? filteredQuestions.length : Math.max(filteredQuestions.length, serverSearchTotal));
+        }
         renderedQuestionCount = filteredQuestions.length;
         if (typeof eagleVirtualList !== 'undefined') {
           eagleVirtualList.setItems(filteredQuestions, currentViewMode, {
@@ -2528,6 +2723,7 @@
       }
       updateSmartFolderCounts();
       updateFavoritesBadge();
+      updateRecentViewBadges();
       updateBatchActionBar();
       renderFolderTree();
       renderRightInspector();
@@ -4587,7 +4783,10 @@
       setTxt('menuBadgeOneNote', oneNoteCount);
       setTxt('menuBadgeUncategorized', uncategorizedCount);
       setTxt('menuBadgeNeedTags', needTagsCount);
-      setTxt('menuBadgeRecent', readRecentQuestions().length);
+      const activeRecentWin = (filterState && filterState.smartFilter === 'recent')
+        ? resolveRecentWindowKey(filterState.recentWindow)
+        : readPreferredRecentWindow();
+      setTxt('menuBadgeRecent', countRecentViewedQuestions(activeRecentWin));
       setTxt('menuBadgeAiUnverified', aiUnverifiedCount);
       const aiBtn = document.getElementById('menuBtnAiUnverified');
       if (aiBtn) {
@@ -5956,7 +6155,7 @@
       } else if (s.smartFilter === 'random') {
         // 随机模式保留全部符合其他筛选条件的试题并打乱顺序
       } else if (s.smartFilter === 'recent') {
-        if (!recentQuestionIdSet().has(String(q.id))) return false;
+        if (!questionMatchesRecentWindow(q, s.recentWindow, membershipCache)) return false;
       }
 
       const dateRange = resolveDateFilterRange(s);
@@ -6073,7 +6272,13 @@
       if (s.smartFilter === 'uncategorized' && typeof buildCategorizedQuestionIdSet === 'function') {
         categorizedSet = buildCategorizedQuestionIdSet(folders, overrides);
       }
-      return { docSets, userFolderSet, excludedBatchIds, overrides, folders, categorizedSet };
+      let recentLocalMap = null;
+      let nowMs = 0;
+      if (s.smartFilter === 'recent') {
+        recentLocalMap = buildLocalRecentMap();
+        nowMs = Date.now();
+      }
+      return { docSets, userFolderSet, excludedBatchIds, overrides, folders, categorizedSet, recentLocalMap, nowMs };
     }
 
     /**
@@ -6109,8 +6314,13 @@
         };
         list.sort((a, b) => hashOf(String(a.id)) - hashOf(String(b.id)));
       } else if (filterState.smartFilter === 'recent') {
-        const order = new Map(readRecentQuestions().map((x, i) => [String(x.id), i]));
-        list.sort((a, b) => (order.get(String(a.id)) ?? 9999) - (order.get(String(b.id)) ?? 9999));
+        const localMap = buildLocalRecentMap();
+        const spec = parseRecentWindowSpec(resolveRecentWindowKey(filterState.recentWindow));
+        if (spec.mode === 'older') {
+          list.sort((a, b) => (questionLastViewedMs(a, localMap) - questionLastViewedMs(b, localMap)) || (a.questionNumber - b.questionNumber));
+        } else {
+          list.sort((a, b) => (questionLastViewedMs(b, localMap) - questionLastViewedMs(a, localMap)) || (a.questionNumber - b.questionNumber));
+        }
       } else if (filterState.sortBy === 'difficulty') {
         list.sort((a, b) => (b.difficultyStars - a.difficultyStars) || (a.questionNumber - b.questionNumber));
       } else if (filterState.sortBy === 'year') {
@@ -6218,68 +6428,160 @@
         if (sentinel) {
           const isFavFilter = filterState.smartFilter === 'favorites';
           const isRecentFilter = filterState.smartFilter === 'recent';
+          const hasOtherNarrowingFilters = Boolean(
+            filterState.keyword ||
+            filterState.selectedTagIds.length > 0 ||
+            filterState.excludedTagIds.length > 0 ||
+            filterState.questionTypes.length > 0 ||
+            filterState.difficultyStars.length > 0 ||
+            filterState.difficultyMinStar ||
+            filterState.hasAnswer ||
+            filterState.hasAnalysis ||
+            filterState.hasOneNote ||
+            filterState.bodyMode ||
+            filterState.datePreset ||
+            filterState.dateFrom ||
+            filterState.dateTo ||
+            filterState.chapter ||
+            filterState.tagAgePreset ||
+            filterState.excludeUsedMode
+          );
           const isBlankLibrary = questionsData.length === 0 && !hasActiveLibraryFilters();
-          sentinel.outerHTML = isRecentFilter ? `
-            <div class="eagle-empty-wrap">
-              <div class="eagle-empty-card space-y-2.5">
-                <div class="eagle-empty-icon is-filter">
-                  <svg class="w-6 h-6" fill="none" viewBox="0 0 24 24" stroke="currentColor"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="1.8" d="M12 8v4l3 3m6-3a9 9 0 11-18 0 9 9 0 0118 0z"/></svg>
+          let emptyHtml = '';
+          if (isRecentFilter) {
+            const activeWin = resolveRecentWindowKey(filterState.recentWindow);
+            const activeWinLabel = recentWindowLabel(activeWin);
+            const totalViewedEver = countRecentViewedQuestions('any');
+            if (totalViewedEver === 0 && !hasOtherNarrowingFilters) {
+              emptyHtml = `
+                <div class="eagle-empty-wrap">
+                  <div class="eagle-empty-card space-y-2.5">
+                    <div class="eagle-empty-icon is-filter">
+                      <svg class="w-6 h-6" fill="none" viewBox="0 0 24 24" stroke="currentColor"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="1.8" d="M12 8v4l3 3m6-3a9 9 0 11-18 0 9 9 0 0118 0z"/></svg>
+                    </div>
+                    <div class="text-sm font-semibold text-slate-800">还没有浏览过题目</div>
+                    <div class="text-xs text-slate-500 leading-relaxed">点开任意题卡或双击快速审题后，最近看过的题目会记录在题库中，方便按近 30 天、近 60 天回炉复盘。</div>
+                    <div class="pt-1">
+                      <button type="button" onclick="clearSmartFilter()" class="inline-flex items-center gap-1.5 text-xs text-emerald-700 bg-emerald-50 hover:bg-emerald-100 px-3.5 py-1.5 rounded-lg font-semibold cursor-pointer border border-emerald-200 transition-colors">
+                        <span>←</span><span>返回全部题库</span>
+                      </button>
+                    </div>
+                  </div>
                 </div>
-                <div class="text-sm font-semibold text-slate-800">还没有浏览过题目</div>
-                <div class="text-xs text-slate-500 leading-relaxed">点开任意题卡或双击快速审题后，最近看过的题目会留在这里。</div>
+              `;
+            } else {
+              const expandBtnHtml = activeWin === '7d'
+                ? `<button type="button" onclick="setRecentWindow('30d')" class="inline-flex items-center gap-1 px-3 py-1.5 rounded-lg text-xs text-amber-800 bg-amber-50 hover:bg-amber-100 border border-amber-200 font-semibold cursor-pointer transition-colors">扩大到近 30 天</button>`
+                : (activeWin === '30d'
+                  ? `<button type="button" onclick="setRecentWindow('60d')" class="inline-flex items-center gap-1 px-3 py-1.5 rounded-lg text-xs text-amber-800 bg-amber-50 hover:bg-amber-100 border border-amber-200 font-semibold cursor-pointer transition-colors">扩大到近 60 天</button>`
+                  : (activeWin !== 'any'
+                    ? `<button type="button" onclick="setRecentWindow('any')" class="inline-flex items-center gap-1 px-3 py-1.5 rounded-lg text-xs text-amber-800 bg-amber-50 hover:bg-amber-100 border border-amber-200 font-semibold cursor-pointer transition-colors">查看全部浏览记录</button>`
+                    : ''));
+              const titleText = hasOtherNarrowingFilters
+                ? (filterState.keyword
+                  ? `在「最近浏览 · ${escapeHtml(activeWinLabel)}」中未找到「${escapeHtml(filterState.keyword)}」`
+                  : `在「最近浏览 · ${escapeHtml(activeWinLabel)}」中未找到匹配试题`)
+                : `${escapeHtml(activeWinLabel)}内暂无浏览记录`;
+              const descText = hasOtherNarrowingFilters
+                ? '你可以扩大浏览时间范围，或者直接改在全部题库中查找（保留当前搜索与标签条件）。'
+                : `全部浏览记录共有 ${totalViewedEver} 道题，可以切换更长的时间范围查看。`;
+              const searchAllBtnHtml = hasOtherNarrowingFilters
+                ? `<button type="button" onclick="clearSmartFilter()" class="inline-flex items-center gap-1 px-3 py-1.5 rounded-lg text-xs text-emerald-700 bg-emerald-50 hover:bg-emerald-100 border border-emerald-200 font-semibold cursor-pointer transition-colors">改在全部题库中查找</button>`
+                : `<button type="button" onclick="clearSmartFilter()" class="inline-flex items-center gap-1 px-3 py-1.5 rounded-lg text-xs text-slate-700 bg-white hover:bg-slate-50 border border-slate-200 font-medium cursor-pointer transition-colors">返回全部题库</button>`;
+              const resetBtnHtml = hasOtherNarrowingFilters
+                ? `<button type="button" onclick="resetAllFilters()" class="inline-flex items-center gap-1 px-3 py-1.5 rounded-lg text-xs text-slate-600 bg-white hover:bg-slate-50 border border-slate-200 font-medium cursor-pointer transition-colors">清空所有筛选</button>`
+                : '';
+              emptyHtml = `
+                <div class="eagle-empty-wrap">
+                  <div class="eagle-empty-card space-y-2.5">
+                    <div class="eagle-empty-icon is-filter">
+                      <svg class="w-6 h-6" fill="none" viewBox="0 0 24 24" stroke="currentColor"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="1.8" d="M12 8v4l3 3m6-3a9 9 0 11-18 0 9 9 0 0118 0z"/></svg>
+                    </div>
+                    <div class="text-sm font-semibold text-slate-800">${titleText}</div>
+                    <div class="text-xs text-slate-500 leading-relaxed">${descText}</div>
+                    <div class="pt-1 flex items-center justify-center gap-2 flex-wrap">
+                      ${expandBtnHtml}
+                      ${searchAllBtnHtml}
+                      ${resetBtnHtml}
+                    </div>
+                  </div>
+                </div>
+              `;
+            }
+          } else if (isFavFilter) {
+            if (favoritesSet.size === 0 && !hasOtherNarrowingFilters) {
+              emptyHtml = `
+                <div class="eagle-empty-wrap">
+                  <div class="eagle-empty-card space-y-2.5">
+                    <div class="mx-auto flex justify-center">${getHeartIconSvg(true, 'w-9 h-9')}</div>
+                    <p class="text-sm font-semibold text-slate-800">暂无收藏的试题</p>
+                    <p class="text-xs text-slate-500 leading-relaxed">点击题卡上的爱心 ${getHeartIconSvg(true, 'w-3.5 h-3.5 align-text-bottom')}，即可快速收藏重点题目。</p>
+                    <div class="pt-2">
+                      <button onclick="applyFolderNode('all')" class="inline-flex items-center gap-1.5 text-xs text-emerald-700 bg-emerald-50 hover:bg-emerald-100 px-3.5 py-1.5 rounded-lg font-semibold cursor-pointer border border-emerald-200 transition-colors">
+                        <span>←</span><span>返回浏览全部题库</span>
+                      </button>
+                    </div>
+                  </div>
+                </div>
+              `;
+            } else {
+              emptyHtml = `
+                <div class="eagle-empty-wrap">
+                  <div class="eagle-empty-card space-y-2.5">
+                    <div class="mx-auto flex justify-center">${getHeartIconSvg(true, 'w-8 h-8')}</div>
+                    <p class="text-sm font-semibold text-slate-800">在「我收藏的试题」中未找到匹配试题</p>
+                    <p class="text-xs text-slate-500 leading-relaxed">当前收藏夹内没有符合附加搜索或筛选条件的题目。</p>
+                    <div class="pt-1 flex items-center justify-center gap-2 flex-wrap">
+                      <button type="button" onclick="clearSmartFilter()" class="inline-flex items-center gap-1 px-3 py-1.5 rounded-lg text-xs text-emerald-700 bg-emerald-50 hover:bg-emerald-100 border border-emerald-200 font-semibold cursor-pointer transition-colors">改在全部题库中查找</button>
+                      <button type="button" onclick="resetAllFilters()" class="inline-flex items-center gap-1 px-3 py-1.5 rounded-lg text-xs text-slate-600 bg-white hover:bg-slate-50 border border-slate-200 font-medium cursor-pointer transition-colors">清空所有筛选</button>
+                    </div>
+                  </div>
+                </div>
+              `;
+            }
+          } else if (isBlankLibrary) {
+            emptyHtml = `
+              <div class="eagle-empty-wrap">
+                <div class="eagle-empty-card space-y-3">
+                  <div class="eagle-empty-icon">
+                    <svg class="w-6 h-6" fill="none" viewBox="0 0 24 24" stroke="currentColor" aria-hidden="true">
+                      <path stroke-linecap="round" stroke-linejoin="round" stroke-width="1.8" d="M19 11H5m14 0a2 2 0 012 2v6a2 2 0 01-2 2H5a2 2 0 01-2-2v-6a2 2 0 012-2m14 0V9a2 2 0 00-2-2M5 11V9a2 2 0 012-2m0 0V5a2 2 0 012-2h6a2 2 0 012 2v2M7 7h10"/>
+                    </svg>
+                  </div>
+                  <div class="space-y-1">
+                    <h2 class="text-sm font-bold text-slate-800">题库工作台还是空的</h2>
+                    <p class="text-xs text-slate-500 leading-relaxed">上传试卷完成切题与人工核对后，已入库的题目卡片会汇聚在这里，支持多维标签筛选、智能视图与一键组卷。</p>
+                  </div>
+                  <div class="pt-1 flex items-center justify-center gap-2 flex-wrap">
+                    <a href="/" class="inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-lg bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-semibold shadow-xs transition-colors">
+                      <span>前往上传 / 切题入库</span>
+                    </a>
+                    <button type="button" onclick="openEagleHelpModal()" class="inline-flex items-center gap-1 px-3 py-1.5 rounded-lg border border-slate-200 bg-white hover:bg-slate-50 text-slate-700 text-xs font-medium cursor-pointer transition-colors">
+                      <span>查看使用指南</span>
+                    </button>
+                  </div>
+                </div>
               </div>
-            </div>
-          ` : isFavFilter ? `
-            <div class="eagle-empty-wrap">
-              <div class="eagle-empty-card space-y-2.5">
-                <div class="mx-auto flex justify-center">${getHeartIconSvg(true, 'w-9 h-9')}</div>
-                <p class="text-sm font-semibold text-slate-800">暂无收藏的试题</p>
-                <p class="text-xs text-slate-500 leading-relaxed">点击题卡上的爱心 ${getHeartIconSvg(true, 'w-3.5 h-3.5 align-text-bottom')}，即可快速收藏重点题目。</p>
-                <div class="pt-2">
-                  <button onclick="applyFolderNode('all')" class="inline-flex items-center gap-1.5 text-xs text-emerald-700 bg-emerald-50 hover:bg-emerald-100 px-3.5 py-1.5 rounded-lg font-semibold cursor-pointer border border-emerald-200 transition-colors">
-                    <span>←</span><span>返回浏览全部题库</span>
-                  </button>
+            `;
+          } else {
+            emptyHtml = `
+              <div class="eagle-empty-wrap">
+                <div class="eagle-empty-card space-y-2.5">
+                  <div class="eagle-empty-icon is-filter">
+                    <svg class="w-6 h-6" fill="none" viewBox="0 0 24 24" stroke="currentColor" aria-hidden="true">
+                      <path stroke-linecap="round" stroke-linejoin="round" stroke-width="1.8" d="M21 21l-6-6m2-5a7 7 0 11-14 0 7 7 0 0114 0z"/>
+                    </svg>
+                  </div>
+                  <p class="text-sm font-semibold text-slate-800">无匹配试题</p>
+                  <p class="text-xs text-slate-500">当前搜索或筛选条件没有命中题目，可以放宽条件后再试。</p>
+                  <div class="pt-1">
+                    <button onclick="resetAllFilters()" class="inline-flex items-center gap-1 px-3.5 py-1.5 rounded-lg text-xs text-emerald-700 bg-emerald-50 hover:bg-emerald-100 border border-emerald-200 font-semibold cursor-pointer transition-colors">清空所有筛选条件</button>
+                  </div>
                 </div>
               </div>
-            </div>
-          ` : isBlankLibrary ? `
-            <div class="eagle-empty-wrap">
-              <div class="eagle-empty-card space-y-3">
-                <div class="eagle-empty-icon">
-                  <svg class="w-6 h-6" fill="none" viewBox="0 0 24 24" stroke="currentColor" aria-hidden="true">
-                    <path stroke-linecap="round" stroke-linejoin="round" stroke-width="1.8" d="M19 11H5m14 0a2 2 0 012 2v6a2 2 0 01-2 2H5a2 2 0 01-2-2v-6a2 2 0 012-2m14 0V9a2 2 0 00-2-2M5 11V9a2 2 0 012-2m0 0V5a2 2 0 012-2h6a2 2 0 012 2v2M7 7h10"/>
-                  </svg>
-                </div>
-                <div class="space-y-1">
-                  <h2 class="text-sm font-bold text-slate-800">题库工作台还是空的</h2>
-                  <p class="text-xs text-slate-500 leading-relaxed">上传试卷完成切题与人工核对后，已入库的题目卡片会汇聚在这里，支持多维标签筛选、智能视图与一键组卷。</p>
-                </div>
-                <div class="pt-1 flex items-center justify-center gap-2 flex-wrap">
-                  <a href="/" class="inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-lg bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-semibold shadow-xs transition-colors">
-                    <span>前往上传 / 切题入库</span>
-                  </a>
-                  <button type="button" onclick="openEagleHelpModal()" class="inline-flex items-center gap-1 px-3 py-1.5 rounded-lg border border-slate-200 bg-white hover:bg-slate-50 text-slate-700 text-xs font-medium cursor-pointer transition-colors">
-                    <span>查看使用指南</span>
-                  </button>
-                </div>
-              </div>
-            </div>
-          ` : `
-            <div class="eagle-empty-wrap">
-              <div class="eagle-empty-card space-y-2.5">
-                <div class="eagle-empty-icon is-filter">
-                  <svg class="w-6 h-6" fill="none" viewBox="0 0 24 24" stroke="currentColor" aria-hidden="true">
-                    <path stroke-linecap="round" stroke-linejoin="round" stroke-width="1.8" d="M21 21l-6-6m2-5a7 7 0 11-14 0 7 7 0 0114 0z"/>
-                  </svg>
-                </div>
-                <p class="text-sm font-semibold text-slate-800">无匹配试题</p>
-                <p class="text-xs text-slate-500">当前搜索或筛选条件没有命中题目，可以放宽条件后再试。</p>
-                <div class="pt-1">
-                  <button onclick="resetAllFilters()" class="inline-flex items-center gap-1 px-3.5 py-1.5 rounded-lg text-xs text-emerald-700 bg-emerald-50 hover:bg-emerald-100 border border-emerald-200 font-semibold cursor-pointer transition-colors">清空所有筛选条件</button>
-                </div>
-              </div>
-            </div>
-          `;
+            `;
+          }
+          sentinel.outerHTML = emptyHtml;
         }
         return;
       }
@@ -11807,7 +12109,8 @@
       });
 
       filterState.smartFilter = (key === 'all') ? '' : key;
-      if (key === 'favorites' || key === 'onenote') {
+      filterState.recentWindow = (key === 'recent') ? readPreferredRecentWindow() : '';
+      if (key === 'favorites' || key === 'onenote' || key === 'recent') {
         folderTreeState.activeId = 'smart:' + key;
       } else if (folderTreeState.activeId && folderTreeState.activeId.startsWith('smart:')) {
         folderTreeState.activeId = '';
@@ -11821,7 +12124,137 @@
         renderFolderTree();
         updateFavoritesBadge();
         applyFilters();
+        if (key === 'recent') void ensureRecentViewedLoaded(filterState.recentWindow);
       }
+    }
+
+    function clearSmartFilter() {
+      document.getElementById('dropdownRecentWindow')?.classList.add('hidden');
+      filterState.smartFilter = '';
+      filterState.recentWindow = '';
+      if (folderTreeState.activeId && (folderTreeState.activeId.startsWith('smart:') || folderTreeState.activeId.startsWith('custom:'))) {
+        folderTreeState.activeId = 'all';
+        filterState.folderType = 'all';
+      }
+      if (typeof renderFolderTree === 'function') renderFolderTree();
+      if (typeof updateFavoritesBadge === 'function') updateFavoritesBadge();
+      applyFilters();
+      if (filterState.keyword && typeof runServerLibrarySearch === 'function' && (
+        (typeof libraryOnDemandMode !== 'undefined' && libraryOnDemandMode) ||
+        (typeof libraryBackgroundPending !== 'undefined' && libraryBackgroundPending) ||
+        (typeof libraryTotalCount !== 'undefined' && questionsData.length < libraryTotalCount)
+      )) {
+        void runServerLibrarySearch(filterState.keyword);
+      }
+    }
+
+    function setRecentWindow(windowKey) {
+      const clean = writePreferredRecentWindow(windowKey);
+      filterState.smartFilter = 'recent';
+      filterState.recentWindow = clean;
+      filterState.folderType = 'smart';
+      folderTreeState.activeId = 'smart:recent';
+      document.getElementById('dropdownRecentWindow')?.classList.add('hidden');
+      if (typeof renderFolderTree === 'function') renderFolderTree();
+      updateRecentViewBadges();
+      applyFilters();
+      if (typeof ensureRecentViewedLoaded === 'function') void ensureRecentViewedLoaded(clean);
+      if (filterState.keyword && typeof runServerLibrarySearch === 'function' && (
+        (typeof libraryOnDemandMode !== 'undefined' && libraryOnDemandMode) ||
+        (typeof libraryBackgroundPending !== 'undefined' && libraryBackgroundPending) ||
+        (typeof libraryTotalCount !== 'undefined' && questionsData.length < libraryTotalCount)
+      )) {
+        void runServerLibrarySearch(filterState.keyword);
+      }
+    }
+
+    function toggleRecentWindowMenu(event) {
+      if (event) event.stopPropagation();
+      const menu = document.getElementById('dropdownRecentWindow');
+      if (!menu) return;
+      const wasHidden = menu.classList.contains('hidden');
+      document.querySelectorAll('.dropdown-menu').forEach(d => {
+        if (d !== menu) d.classList.add('hidden');
+      });
+      if (!wasHidden) {
+        menu.classList.add('hidden');
+        return;
+      }
+      const activeWin = resolveRecentWindowKey(filterState.recentWindow);
+      const nonRecentSpec = Object.assign({}, filterState, { smartFilter: '', recentWindow: '' });
+      const baseCache = buildFilterMembershipCache(nonRecentSpec);
+      const baseList = questionsData.filter(q => questionMatchesFilterSpec(q, nonRecentSpec, baseCache));
+      const localMap = buildLocalRecentMap();
+      const nowMs = Date.now();
+      const viewCache = { recentLocalMap: localMap, nowMs };
+      const countFor = (winKey) => {
+        let n = 0;
+        for (let i = 0; i < baseList.length; i++) {
+          if (questionMatchesRecentWindow(baseList[i], winKey, viewCache)) n += 1;
+        }
+        return n;
+      };
+      const renderRow = (opt) => {
+        const isActive = activeWin === opt.key;
+        const cnt = countFor(opt.key);
+        const rowCls = isActive
+          ? 'bg-amber-50 text-amber-900 font-semibold border border-amber-200/80'
+          : 'text-slate-700 hover:bg-slate-100 border border-transparent';
+        const check = isActive ? '<span class="text-amber-700 font-bold ml-1">\u2713</span>' : '';
+        return `
+          <button type="button" onclick="setRecentWindow('${opt.key}')" class="w-full flex items-center justify-between gap-2 px-2 py-1.5 rounded-md text-xs cursor-pointer transition-colors ${rowCls}">
+            <span class="truncate">${escapeHtml(opt.label)}${check}</span>
+            <span class="text-[10px] tabular-nums ${isActive ? 'text-amber-700' : 'text-slate-400'}">${cnt} 题</span>
+          </button>
+        `;
+      };
+      const recentRows = RECENT_VIEW_OPTIONS.filter(o => o.group === 'recent').map(renderRow).join('');
+      const olderRows = RECENT_VIEW_OPTIONS.filter(o => o.group === 'older').map(renderRow).join('');
+      const hasExtraFilter = Boolean(
+        filterState.keyword ||
+        filterState.selectedTagIds.length ||
+        filterState.excludedTagIds.length ||
+        filterState.questionTypes.length ||
+        filterState.difficultyStars.length ||
+        filterState.difficultyMinStar ||
+        filterState.hasAnswer ||
+        filterState.hasAnalysis ||
+        filterState.hasOneNote
+      );
+      const escapeAllRow = hasExtraFilter ? `
+        <div class="my-1 border-t border-slate-100"></div>
+        <button type="button" onclick="clearSmartFilter()" class="w-full flex items-center justify-between gap-2 px-2 py-1.5 rounded-md text-xs text-emerald-700 hover:bg-emerald-50 font-medium cursor-pointer transition-colors">
+          <span class="truncate">改在全部题库中查找</span>
+          <span class="text-[10px] tabular-nums text-emerald-600">${baseList.length} 题</span>
+        </button>
+      ` : '';
+      menu.innerHTML = `
+        <div class="px-2 pt-0.5 pb-1 text-[10px] font-bold text-slate-400">按浏览时间范围</div>
+        ${recentRows}
+        <div class="my-1 border-t border-slate-100"></div>
+        <div class="px-2 pt-0.5 pb-1 text-[10px] font-bold text-slate-400">翻旧账（防遗忘）</div>
+        ${olderRows}
+        ${escapeAllRow}
+      `;
+      menu.classList.remove('hidden');
+    }
+
+    function syncSearchInputScopeHint() {
+      const input = document.getElementById('globalSearchInput');
+      if (!input) return;
+      if (filterState.smartFilter === 'recent') {
+        input.placeholder = `在「最近浏览 · ${recentWindowShortLabel(filterState.recentWindow)}」中搜索…`;
+        return;
+      }
+      if (filterState.smartFilter === 'favorites') {
+        input.placeholder = '在「我收藏的试题」中搜索…';
+        return;
+      }
+      if (filterState.smartFilter === 'onenote') {
+        input.placeholder = '在「OneNote 笔记」中搜索…';
+        return;
+      }
+      input.placeholder = '';
     }
 
     function filterByChapter(chapName) {
@@ -13931,6 +14364,7 @@
         tagIds: filterState.folderTagIds.slice(),
         sections: filterState.folderSections.slice(),
         smartFilter: filterState.smartFilter,
+        recentWindow: filterState.smartFilter === 'recent' ? resolveRecentWindowKey(filterState.recentWindow) : '',
         chapter: filterState.chapter,
         questionTypes: filterState.questionTypes.slice(),
         difficultyStars: filterState.difficultyStars.slice(),
@@ -13951,6 +14385,15 @@
     }
 
     function describeCurrentFilter() {
+      if (filterState.smartFilter === 'recent') {
+        const winText = recentWindowLabel(filterState.recentWindow);
+        if (filterState.keyword) return `${winText}浏览 · ${filterState.keyword}`;
+        if (filterState.selectedTagIds.length === 1) {
+          const t = tagCatalogue.find(x => x.id === filterState.selectedTagIds[0]);
+          if (t) return `${winText}浏览 · ${t.name}`;
+        }
+        return `最近浏览 · ${winText}`;
+      }
       if (filterState.userFolderId) {
         const uf = readUserFolders().find(x => x.id === filterState.userFolderId);
         if (uf) return uf.name + (filterState.hasOneNote ? ' · OneNote笔记' : '');
@@ -14039,6 +14482,9 @@
       filterState.folderTagIds = (f.tagIds || f.folderTagIds || []).slice();
       filterState.folderSections = (f.sections || f.folderSections || []).slice();
       filterState.smartFilter = f.smartFilter || '';
+      filterState.recentWindow = f.smartFilter === 'recent'
+        ? (typeof resolveRecentWindowKey === 'function' ? resolveRecentWindowKey(f.recentWindow) : (f.recentWindow || '30d'))
+        : '';
       filterState.chapter = f.chapter || '';
       filterState.questionTypes = (f.questionTypes || []).slice();
       filterState.difficultyStars = (f.difficultyStars || []).slice();
@@ -14057,12 +14503,26 @@
       filterState.excludeUsedMode = f.excludeUsedMode || '';
       filterState.folderType = 'custom';
       folderTreeState.activeId = 'custom:' + id;
+      const searchInput = (typeof document !== 'undefined' && document.getElementById)
+        ? document.getElementById('globalSearchInput')
+        : null;
+      if (searchInput) searchInput.value = filterState.keyword || '';
       syncExcludeUsedSelectUi();
       syncFilterDropdownStates();
       if (!preserveExpansion || !syncFolderTreeActiveHighlight(folderTreeState.activeId)) renderFolderTree();
       renderInlineActiveChips();
       updateFavoritesBadge();
       applyFilters();
+      if (filterState.smartFilter === 'recent' && typeof ensureRecentViewedLoaded === 'function') {
+        void ensureRecentViewedLoaded(filterState.recentWindow);
+      }
+      if (filterState.keyword && typeof runServerLibrarySearch === 'function' && (
+        (typeof libraryOnDemandMode !== 'undefined' && libraryOnDemandMode) ||
+        (typeof libraryBackgroundPending !== 'undefined' && libraryBackgroundPending) ||
+        (typeof libraryTotalCount !== 'undefined' && questionsData.length < libraryTotalCount)
+      )) {
+        void runServerLibrarySearch(filterState.keyword);
+      }
     }
 
     // ===== 教材版本虚拟文件夹树（教材 -> 章 -> 小节）=====
@@ -14526,13 +14986,23 @@
         count: favoritesSet.size, 
         children: [] 
       });
+      const recentTreeWin = (filterState && filterState.smartFilter === 'recent')
+        ? (typeof resolveRecentWindowKey === 'function' ? resolveRecentWindowKey(filterState.recentWindow) : (filterState.recentWindow || '30d'))
+        : (typeof readPreferredRecentWindow === 'function' ? readPreferredRecentWindow() : '30d');
+      const recentTreeCount = typeof countRecentViewedQuestions === 'function'
+        ? countRecentViewedQuestions(recentTreeWin)
+        : (typeof readRecentQuestions === 'function' ? readRecentQuestions().length : 0);
+      const recentTreeWinLabel = typeof recentWindowLabel === 'function'
+        ? recentWindowLabel(recentTreeWin)
+        : '近 30 天';
       roots.push({
         id: 'smart:recent',
         type: 'smart',
         smartKey: 'recent',
         label: '最近浏览',
         icon: '🕑',
-        count: readRecentQuestions().length,
+        count: recentTreeCount,
+        createdLabel: '当前时间范围：' + recentTreeWinLabel,
         children: []
       });
       // 资源社区：和 Eagle 一样放在左栏快捷视图里，点开是站内弹窗，不改变题库筛选。
@@ -15784,6 +16254,7 @@
       const revealSelection = () => { if (!preserveExpansion) expandFolderAncestors(nodeId); };
 
       filterState.smartFilter = '';
+      filterState.recentWindow = '';
       filterState.paperId = '';
       filterState.paperName = '';
       filterState.userFolderId = '';
@@ -15854,6 +16325,9 @@
           randomShuffleSeed = Date.now() + Math.random();
         }
         filterState.smartFilter = node.smartKey;
+        filterState.recentWindow = node.smartKey === 'recent'
+          ? (typeof readPreferredRecentWindow === 'function' ? readPreferredRecentWindow() : '30d')
+          : '';
         filterState.folderType = 'smart';
       } else if (node.type === 'custom') {
         applyCustomSmartFolder(node.customId, preserveExpansion);
@@ -15868,6 +16342,16 @@
       renderInlineActiveChips();
       updateFavoritesBadge();
       applyFilters();
+      if (filterState.smartFilter === 'recent' && typeof ensureRecentViewedLoaded === 'function') {
+        void ensureRecentViewedLoaded(filterState.recentWindow);
+      }
+      if (filterState.keyword && typeof runServerLibrarySearch === 'function' && (
+        (typeof libraryOnDemandMode !== 'undefined' && libraryOnDemandMode) ||
+        (typeof libraryBackgroundPending !== 'undefined' && libraryBackgroundPending) ||
+        (typeof libraryTotalCount !== 'undefined' && questionsData.length < libraryTotalCount)
+      )) {
+        void runServerLibrarySearch(filterState.keyword);
+      }
       if (typeof settleFolderKeyboardAfterApply === 'function') settleFolderKeyboardAfterApply();
     }
 
@@ -17041,6 +17525,7 @@
       const hasActive = hasActiveLibraryFilters();
 
       updateFilterPillBadges();
+      if (typeof syncSearchInputScopeHint === 'function') syncSearchInputScopeHint();
 
       if (!hasActive) {
         container.innerHTML = '';
@@ -17077,40 +17562,67 @@
         `;
       }
 
+      // 作用域（智能视图）排在搜索关键词之前，直观表达「在此范围内 → 搜索关键词」
+      if (filterState.smartFilter) {
+        if (filterState.smartFilter === 'recent') {
+          const activeWin = resolveRecentWindowKey(filterState.recentWindow);
+          const activeWinLabel = recentWindowLabel(activeWin);
+          html += `
+            <span class="relative inline-flex items-center rounded bg-amber-50 text-amber-900 border border-amber-200 text-xs">
+              <button
+                id="pillBtnRecentWindow"
+                type="button"
+                onclick="toggleRecentWindowMenu(event)"
+                title="点击切换「最近浏览」时间范围（近 7/30/60/90 天或翻旧账）"
+                class="inline-flex items-center gap-1 px-1.5 py-0.5 rounded-l hover:bg-amber-100/80 transition-colors cursor-pointer"
+              >
+                <span>🕑 最近浏览 · ${escapeHtml(activeWinLabel)}</span>
+                <svg class="w-3 h-3 opacity-70" fill="none" viewBox="0 0 24 24" stroke="currentColor" aria-hidden="true"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M19 9l-7 7-7-7"/></svg>
+              </button>
+              <button
+                type="button"
+                onclick="clearSmartFilter()"
+                title="移除「最近浏览」范围（保留其他搜索与筛选）"
+                aria-label="移除最近浏览范围"
+                class="text-amber-700 hover:text-amber-950 font-bold px-1.5 py-0.5 cursor-pointer border-l border-amber-200/70"
+              >×</button>
+              <div id="dropdownRecentWindow" onclick="event.stopPropagation()" class="hidden dropdown-menu absolute left-0 top-full mt-1.5 w-52 rounded-xl bg-white border border-slate-200 shadow-2xl p-1.5 z-[70] space-y-0.5 text-xs font-normal text-slate-700"></div>
+            </span>
+          `;
+        } else {
+          const smartNames = {
+            favorites: `<span class="inline-flex items-center gap-1">${getHeartIconSvg(true, 'w-3 h-3')}<span>我收藏的试题</span></span>`,
+            onenote: '📝 OneNote 中有笔记',
+            uncategorized: '📂 未分类试题',
+            ai_unverified: '⚡ AI生成未核对',
+            deriv: '🔥 导数与极值压轴题',
+            hard_geo: '📐 4星+ 几何与向量',
+            need_tags: '🟡 待补充考点标签',
+            random: '🔀 随机模式'
+          };
+          const isFavMode = filterState.smartFilter === 'favorites';
+          const isOneNoteMode = filterState.smartFilter === 'onenote';
+          const smartCls = isFavMode
+            ? 'bg-rose-50 text-rose-900 border-rose-200'
+            : (isOneNoteMode ? 'bg-indigo-50 text-indigo-900 border-indigo-200' : 'bg-amber-50 text-amber-900 border-amber-200');
+          const smartBtnCls = isFavMode
+            ? 'text-rose-700 hover:text-rose-950'
+            : (isOneNoteMode ? 'text-indigo-700 hover:text-indigo-950' : 'text-amber-700 hover:text-amber-950');
+          html += `
+            <span class="inline-flex items-center gap-1 px-1.5 py-0.5 rounded ${smartCls} border text-xs">
+              <span>${smartNames[filterState.smartFilter] || filterState.smartFilter}</span>
+              <button type="button" onclick="clearSmartFilter()" class="${smartBtnCls} font-bold ml-0.5 cursor-pointer">×</button>
+            </span>
+          `;
+        }
+      }
+
       if (filterState.keyword) {
         const keywordFull = '搜索「' + filterState.keyword + '」';
         html += `
           <span class="inline-flex items-center gap-1 px-1.5 py-0.5 rounded bg-slate-50 text-slate-700 border border-slate-200 text-xs" title="${escapeHtml(keywordFull)}">
             <span>${escapeHtml(shortFilterLabel(keywordFull, 28))}</span>
             <button onclick="clearKeywordFilter()" class="font-bold cursor-pointer opacity-60 hover:opacity-100">×</button>
-          </span>
-        `;
-      }
-
-      if (filterState.smartFilter) {
-        const smartNames = {
-          favorites: `<span class="inline-flex items-center gap-1">${getHeartIconSvg(true, 'w-3 h-3')}<span>我收藏的试题</span></span>`,
-          onenote: '📝 OneNote 中有笔记',
-          uncategorized: '📂 未分类试题',
-          ai_unverified: '⚡ AI生成未核对',
-          deriv: '🔥 导数与极值压轴题',
-          hard_geo: '📐 4星+ 几何与向量',
-          need_tags: '🟡 待补充考点标签',
-          random: '🔀 随机模式',
-          recent: '🕑 最近浏览'
-        };
-        const isFavMode = filterState.smartFilter === 'favorites';
-        const isOneNoteMode = filterState.smartFilter === 'onenote';
-        const smartCls = isFavMode
-          ? 'bg-rose-50 text-rose-900 border-rose-200'
-          : (isOneNoteMode ? 'bg-indigo-50 text-indigo-900 border-indigo-200' : 'bg-amber-50 text-amber-900 border-amber-200');
-        const smartBtnCls = isFavMode
-          ? 'text-rose-700 hover:text-rose-950'
-          : (isOneNoteMode ? 'text-indigo-700 hover:text-indigo-950' : 'text-amber-700 hover:text-amber-950');
-        html += `
-          <span class="inline-flex items-center gap-1 px-1.5 py-0.5 rounded ${smartCls} border text-xs">
-            <span>${smartNames[filterState.smartFilter] || filterState.smartFilter}</span>
-            <button onclick="applySmartFolder('all')" class="${smartBtnCls} font-bold ml-0.5 cursor-pointer">×</button>
           </span>
         `;
       }
@@ -17303,6 +17815,7 @@
       filterState.paperId = '';
       filterState.paperName = '';
       filterState.smartFilter = '';
+      filterState.recentWindow = '';
       filterState.folderType = 'all';
       filterState.userFolderId = '';
       filterState.folderPaperIds = [];

@@ -43,16 +43,159 @@
       } catch (_) {}
     }
 
+    const EAGLE_RECENT_WINDOW_KEY = 'eagle_recent_window_v1';
+    const EAGLE_RECENT_DEFAULT_WINDOW = '30d';
+    const EAGLE_RECENT_RETENTION_DAYS = 365;
+    const RECENT_VIEW_OPTIONS = [
+      { key: '7d', label: '近 7 天', shortLabel: '近7天', days: 7, mode: 'within', group: 'recent' },
+      { key: '30d', label: '近 30 天', shortLabel: '近30天', days: 30, mode: 'within', group: 'recent' },
+      { key: '60d', label: '近 60 天', shortLabel: '近60天', days: 60, mode: 'within', group: 'recent' },
+      { key: '90d', label: '近 90 天', shortLabel: '近90天', days: 90, mode: 'within', group: 'recent' },
+      { key: 'any', label: '全部记录', shortLabel: '全部', days: null, mode: 'any', group: 'recent' },
+      { key: 'older_30d', label: '超过 30 天未看', shortLabel: '>30天未看', days: 30, mode: 'older', group: 'older' },
+      { key: 'older_60d', label: '超过 60 天未看', shortLabel: '>60天未看', days: 60, mode: 'older', group: 'older' }
+    ];
+
+    function parseRecentWindowSpec(raw) {
+      const token = String(raw || '').trim().toLowerCase();
+      if (!token) return { key: EAGLE_RECENT_DEFAULT_WINDOW, mode: 'within', days: 30 };
+      if (token === 'any') return { key: 'any', mode: 'any', days: null };
+      const withinMatch = token.match(/^(\d{1,4})d$/);
+      if (withinMatch) {
+        const days = parseInt(withinMatch[1], 10);
+        if (days >= 1 && days <= 3650) return { key: days + 'd', mode: 'within', days };
+      }
+      const olderMatch = token.match(/^older_(\d{1,4})d$/);
+      if (olderMatch) {
+        const days = parseInt(olderMatch[1], 10);
+        if (days >= 1 && days <= 3650) return { key: 'older_' + days + 'd', mode: 'older', days };
+      }
+      return { key: EAGLE_RECENT_DEFAULT_WINDOW, mode: 'within', days: 30 };
+    }
+
+    function readPreferredRecentWindow() {
+      try {
+        const saved = localStorage.getItem(EAGLE_RECENT_WINDOW_KEY);
+        if (saved) return parseRecentWindowSpec(saved).key;
+      } catch (_) {}
+      return EAGLE_RECENT_DEFAULT_WINDOW;
+    }
+
+    function writePreferredRecentWindow(key) {
+      const clean = parseRecentWindowSpec(key).key;
+      try {
+        localStorage.setItem(EAGLE_RECENT_WINDOW_KEY, clean);
+      } catch (_) {}
+      return clean;
+    }
+
+    function resolveRecentWindowKey(raw) {
+      if (raw && String(raw).trim()) return parseRecentWindowSpec(raw).key;
+      return readPreferredRecentWindow();
+    }
+
+    function recentWindowLabel(raw) {
+      const spec = parseRecentWindowSpec(resolveRecentWindowKey(raw));
+      const hit = RECENT_VIEW_OPTIONS.find(o => o.key === spec.key);
+      if (hit) return hit.label;
+      if (spec.mode === 'older' && spec.days) return `超过 ${spec.days} 天未看`;
+      if (spec.mode === 'within' && spec.days) return `近 ${spec.days} 天`;
+      return '全部记录';
+    }
+
+    function recentWindowShortLabel(raw) {
+      const spec = parseRecentWindowSpec(resolveRecentWindowKey(raw));
+      const hit = RECENT_VIEW_OPTIONS.find(o => o.key === spec.key);
+      if (hit) return hit.shortLabel;
+      if (spec.mode === 'older' && spec.days) return `>${spec.days}天未看`;
+      if (spec.mode === 'within' && spec.days) return `近${spec.days}天`;
+      return '全部';
+    }
+
+    function buildLocalRecentMap() {
+      const map = new Map();
+      const list = typeof readRecentQuestions === 'function' ? readRecentQuestions() : [];
+      for (let i = 0; i < list.length; i++) {
+        const row = list[i];
+        if (!row || !row.id) continue;
+        const key = String(row.id);
+        const ms = Number(row.at) || 0;
+        if (ms > (map.get(key) || 0)) map.set(key, ms);
+      }
+      return map;
+    }
+
+    function questionLastViewedMs(q, localMap) {
+      if (!q) return 0;
+      let dbMs = 0;
+      if (typeof q.lastViewedMs === 'number' && Number.isFinite(q.lastViewedMs) && q.lastViewedMs > 0) {
+        dbMs = q.lastViewedMs;
+      } else if (q.lastViewedAt) {
+        const parsed = Date.parse(String(q.lastViewedAt));
+        if (Number.isFinite(parsed) && parsed > 0) dbMs = parsed;
+      }
+      const key = String(q.id || '');
+      const localMs = (localMap && key) ? (localMap.get(key) || 0) : 0;
+      return Math.max(dbMs, localMs);
+    }
+
+    function questionMatchesRecentWindow(q, rawWindow, cache) {
+      const localMap = (cache && cache.recentLocalMap) || buildLocalRecentMap();
+      const viewedMs = questionLastViewedMs(q, localMap);
+      if (!viewedMs) return false;
+      const spec = parseRecentWindowSpec(resolveRecentWindowKey(rawWindow));
+      if (spec.mode === 'any') return true;
+      const nowMs = (cache && typeof cache.nowMs === 'number') ? cache.nowMs : Date.now();
+      const cutoff = nowMs - spec.days * 86400000;
+      if (spec.mode === 'within') return viewedMs >= cutoff;
+      if (spec.mode === 'older') return viewedMs < cutoff;
+      return true;
+    }
+
+    function countRecentViewedQuestions(rawWindow) {
+      const list = (typeof questionsData !== 'undefined' && Array.isArray(questionsData)) ? questionsData : [];
+      const cache = { recentLocalMap: buildLocalRecentMap(), nowMs: Date.now() };
+      const winKey = resolveRecentWindowKey(rawWindow);
+      let count = 0;
+      for (let i = 0; i < list.length; i++) {
+        if (questionMatchesRecentWindow(list[i], winKey, cache)) count += 1;
+      }
+      return count;
+    }
+
     function recordRecentQuestion(qid) {
       const id = String(qid || '');
       if (!id) return;
+      const now = Date.now();
       const list = readRecentQuestions().filter(x => String(x.id) !== id);
-      list.unshift({ id, at: Date.now() });
+      list.unshift({ id, at: now });
       writeRecentQuestions(list);
+      if (typeof questionsData !== 'undefined' && Array.isArray(questionsData)) {
+        const target = questionsData.find(item => item && String(item.id) === id);
+        if (target) {
+          target.lastViewedAt = new Date(now).toISOString();
+          target.lastViewedMs = now;
+          target.viewCount = (Number(target.viewCount) || 0) + 1;
+        }
+      }
+      if (typeof updateRecentViewBadges === 'function') updateRecentViewBadges();
+      if (typeof persistRecentQuestionView === 'function') persistRecentQuestionView(id, now);
     }
 
-    function recentQuestionIdSet() {
-      return new Set(readRecentQuestions().map(x => String(x.id)));
+    function recentQuestionIdSet(rawWindow) {
+      const winKey = rawWindow ? parseRecentWindowSpec(rawWindow).key : 'any';
+      const localMap = buildLocalRecentMap();
+      const cache = { recentLocalMap: localMap, nowMs: Date.now() };
+      const ids = new Set();
+      const list = (typeof questionsData !== 'undefined' && Array.isArray(questionsData)) ? questionsData : [];
+      for (let i = 0; i < list.length; i++) {
+        const q = list[i];
+        if (q && questionMatchesRecentWindow(q, winKey, cache)) ids.add(String(q.id));
+      }
+      localMap.forEach((at, id) => {
+        if (questionMatchesRecentWindow({ id, lastViewedMs: at }, winKey, cache)) ids.add(id);
+      });
+      return ids;
     }
 
     function isEditableKeyTarget(el) {

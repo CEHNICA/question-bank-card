@@ -732,6 +732,8 @@ def publish(question: Question, *, queue_enrichment: bool = True) -> tuple[Publi
                 review_agent=agent,
                 extras=extras,
                 tags_text=tags_text(tags_of(extras)),
+                last_viewed_at=latest.last_viewed_at if latest else None,
+                view_count=(latest.view_count or 0) if latest else 0,
             )
             from . import library_fts
 
@@ -1248,6 +1250,8 @@ def publication_json(
         "review": {"source": publication.review_source or "human", "agent": publication.review_agent},
         "published_at": publication.published_at.isoformat(),
         "withdrawn_at": publication.withdrawn_at.isoformat() if publication.withdrawn_at else None,
+        "last_viewed_at": publication.last_viewed_at.isoformat() if publication.last_viewed_at else None,
+        "view_count": int(publication.view_count or 0),
         "content": content,
         "page": first_page(content.get("sources")),
         "origin": str((publication.content or {}).get("origin") or ""),

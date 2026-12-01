@@ -825,12 +825,19 @@ def merge_library_publications(keep_id: str, merge_ids: list[str]) -> dict[str, 
                     ):
                         library_tagging.restore_assignment_timestamps(kept_row, created_at=assign.created_at)
 
+            if victim.last_viewed_at is not None and (
+                keep_pub.last_viewed_at is None or victim.last_viewed_at > keep_pub.last_viewed_at
+            ):
+                keep_pub.last_viewed_at = victim.last_viewed_at
+            if victim.view_count:
+                keep_pub.view_count = int(keep_pub.view_count or 0) + int(victim.view_count or 0)
+
             library.withdraw(victim)
 
         extras["evidence_sources"] = sources
         keep_pub.extras = extras
         keep_pub.search_text = library._search_text(keep_pub.content, keep_pub.extras)
-        keep_pub.save(update_fields=["content", "content_hash", "extras", "search_text"])
+        keep_pub.save(update_fields=["content", "content_hash", "extras", "search_text", "last_viewed_at", "view_count"])
         if tags_adopted:
             library_tagging._sync_projection(keep_pub.pk)
             keep_pub.refresh_from_db()

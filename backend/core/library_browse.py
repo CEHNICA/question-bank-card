@@ -2,13 +2,16 @@
 
 from __future__ import annotations
 
+import re
 import uuid
-from datetime import timedelta
+from datetime import datetime, timedelta
+from datetime import timezone as dt_timezone
 
 from django.db import models
 from django.db.models import Count, Exists, F, Max, Min, OuterRef, Subquery
 from django.http import HttpResponseNotAllowed
 from django.utils import timezone
+from django.utils.dateparse import parse_datetime
 from django.views.decorators.csrf import csrf_exempt
 
 from . import features, library, library_ai_settings, library_jobs, qtypes
@@ -42,6 +45,9 @@ TAG_AGE_PRESETS: dict[str, tuple[str, int]] = {
     "older_365d": ("lt", 365),
 }
 TAG_TIME_SORTS = {"tagged_desc", "tagged_asc"}
+_VIEWED_WITHIN_RE = re.compile(r"^(\d{1,4})d$")
+_VIEWED_OLDER_RE = re.compile(r"^older_(\d{1,4})d$")
+VIEWED_MAX_DAYS = 3650
 # 「原卷顺序」承诺的是这份资料上印出来的先后。试卷的题号本身就是那个先后，
 # 教材不是：每章的习题都从 1 重新编，真库两本教材里「第 1 题」各有 94 / 82 张，
 # 按题号排等于把各章的「第 1 题」堆在一起（698 张里只有 14 张落在书上位置）。
@@ -60,7 +66,32 @@ SORTS = {
     # 有了这个键，首屏就能只取一批先把卡片画出来，剩下的后台补 —— 批次边界
     # 必须跟显示顺序对齐，不然补进来的题会把屏幕上这批挤下去。
     "display": ("number", "-published_at", "-id"),
+    # 按最近浏览时间排序（最近看过的在前 / 越久没看的在前）
+    "viewed_desc": (models.F("last_viewed_at").desc(nulls_last=True), "-published_at", "-id"),
+    "viewed_asc": (models.F("last_viewed_at").asc(nulls_last=True), "published_at", "id"),
 }
+
+
+def parse_viewed_window(raw: str) -> tuple[str, int | None] | None:
+    """解析 viewed 查询参数：any / <N>d（近 N 天内看过）/ older_<N>d（超过 N 天前看过）。"""
+    token = str(raw or "").strip().lower()
+    if not token:
+        return None
+    if token == "any":
+        return ("any", None)
+    match = _VIEWED_WITHIN_RE.match(token)
+    if match:
+        days = int(match.group(1))
+        if 1 <= days <= VIEWED_MAX_DAYS:
+            return ("within", days)
+        return None
+    match = _VIEWED_OLDER_RE.match(token)
+    if match:
+        days = int(match.group(1))
+        if 1 <= days <= VIEWED_MAX_DAYS:
+            return ("older", days)
+        return None
+    return None
 
 
 class BrowseError(ValueError):
@@ -207,6 +238,18 @@ def library_rows(params, *, omit: str = ""):
     from . import library_fts
 
     rows, _search_engine = library_fts.apply_fts_search(rows, params.get("q", ""))
+    if omit != "viewed":
+        viewed_spec = parse_viewed_window(params.get("viewed", ""))
+        if viewed_spec is not None:
+            mode, days = viewed_spec
+            if mode == "any":
+                rows = rows.filter(last_viewed_at__isnull=False)
+            elif mode == "within" and days is not None:
+                cutoff = timezone.now() - timedelta(days=days)
+                rows = rows.filter(last_viewed_at__isnull=False, last_viewed_at__gte=cutoff)
+            elif mode == "older" and days is not None:
+                cutoff = timezone.now() - timedelta(days=days)
+                rows = rows.filter(last_viewed_at__isnull=False, last_viewed_at__lt=cutoff)
     if omit != "usage":
         exclude_days = str(params.get("exclude_used_days", "")).strip()
         exclude_batch = str(params.get("exclude_used_batch", "")).strip()
@@ -870,6 +913,7 @@ def library_batch(request):
             "has_analysis",
             "exclude_used_days",
             "exclude_used_batch",
+            "viewed",
         }
         if (
             not isinstance(filters, dict)
@@ -890,3 +934,118 @@ def library_batch(request):
             tag_work=tag_work_counts(),
         )
     return json_response(result)
+
+
+def _parse_view_timestamp(raw, *, now: datetime, min_allowed: datetime, max_allowed: datetime) -> datetime | None:
+    if raw is None or isinstance(raw, bool):
+        return None
+    dt: datetime | None = None
+    if isinstance(raw, (int, float)):
+        val = float(raw)
+        if not (val > 0):
+            return None
+        # 兼容前端 Date.now() 毫秒时间戳与秒级时间戳
+        seconds = val / 1000.0 if val > 1e11 else val
+        try:
+            dt = datetime.fromtimestamp(seconds, tz=dt_timezone.utc)
+        except (OverflowError, OSError, ValueError):
+            return None
+    elif isinstance(raw, str):
+        text = raw.strip()
+        if not text:
+            return None
+        if text.isdigit():
+            return _parse_view_timestamp(int(text), now=now, min_allowed=min_allowed, max_allowed=max_allowed)
+        parsed = parse_datetime(text)
+        if parsed is None:
+            return None
+        dt = timezone.make_aware(parsed, dt_timezone.utc) if timezone.is_naive(parsed) else parsed
+    else:
+        return None
+    if dt < min_allowed:
+        return None
+    if dt > max_allowed:
+        return now
+    return dt
+
+
+@csrf_exempt
+def record_view(request, publication_id):
+    """记录一次题库浏览：原子刷新 last_viewed_at 与 view_count。"""
+    if request.method != "POST":
+        return HttpResponseNotAllowed(["POST"])
+    from .views import _guard
+
+    rejected = _guard(request, json_body=False)
+    if rejected is not None:
+        return rejected
+    now = timezone.now()
+    updated = PublishedQuestion.objects.filter(
+        pk=publication_id, status=PublishedQuestion.Status.PUBLISHED
+    ).update(last_viewed_at=now, view_count=F("view_count") + 1)
+    if not updated:
+        return json_response({"error": "题目不存在或未入库"}, status=404)
+    row = PublishedQuestion.objects.filter(pk=publication_id).values("last_viewed_at", "view_count").first()
+    last_viewed = row["last_viewed_at"] if row and row["last_viewed_at"] else now
+    return json_response(
+        {
+            "id": str(publication_id),
+            "last_viewed_at": last_viewed.isoformat(),
+            "view_count": int((row or {}).get("view_count") or 1),
+        }
+    )
+
+
+@csrf_exempt
+def sync_views(request):
+    """将旧版浏览器 localStorage 中的最近浏览记录一次性补录进本机数据库（幂等、只补不退）。"""
+    if request.method != "POST":
+        return HttpResponseNotAllowed(["POST"])
+    from .views import _body, _guard
+
+    rejected = _guard(request)
+    if rejected is not None:
+        return rejected
+    payload = _body(request)
+    if payload is None or not isinstance(payload.get("items"), list):
+        return json_response({"error": "请提供 items 浏览记录列表"}, status=400)
+    now = timezone.now()
+    max_allowed = now + timedelta(minutes=5)
+    min_allowed = datetime(2020, 1, 1, tzinfo=dt_timezone.utc)
+    parsed_by_id: dict[uuid.UUID, datetime] = {}
+    for raw in payload["items"][:MAX_BATCH_IDS]:
+        if not isinstance(raw, dict):
+            continue
+        try:
+            pub_uuid = uuid.UUID(str(raw.get("id") or "").strip())
+        except (ValueError, TypeError, AttributeError):
+            continue
+        at = _parse_view_timestamp(raw.get("at"), now=now, min_allowed=min_allowed, max_allowed=max_allowed)
+        if at is None:
+            continue
+        prev = parsed_by_id.get(pub_uuid)
+        if prev is None or at > prev:
+            parsed_by_id[pub_uuid] = at
+    if not parsed_by_id:
+        return json_response({"synced": 0, "items": {}})
+    pubs = list(
+        PublishedQuestion.objects.filter(
+            pk__in=list(parsed_by_id.keys()), status=PublishedQuestion.Status.PUBLISHED
+        ).only("id", "last_viewed_at", "view_count")
+    )
+    to_update: list[PublishedQuestion] = []
+    response_items: dict[str, dict] = {}
+    for pub in pubs:
+        target_at = parsed_by_id[pub.pk]
+        if pub.last_viewed_at is None or target_at > pub.last_viewed_at:
+            pub.last_viewed_at = target_at
+            if not pub.view_count:
+                pub.view_count = 1
+            to_update.append(pub)
+        response_items[str(pub.pk)] = {
+            "last_viewed_at": pub.last_viewed_at.isoformat() if pub.last_viewed_at else None,
+            "view_count": int(pub.view_count or 0),
+        }
+    if to_update:
+        PublishedQuestion.objects.bulk_update(to_update, ["last_viewed_at", "view_count"])
+    return json_response({"synced": len(to_update), "items": response_items})

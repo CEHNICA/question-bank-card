@@ -403,6 +403,10 @@ class PublishedQuestion(models.Model):
     tags_text = models.TextField(blank=True, default="")
     # Compare-and-swap revision for tag assignments only.
     tag_revision = models.PositiveIntegerField(default=0)
+    # 题库浏览追踪：记录最近一次查看时间与累计查看次数，用于「近 30/60 天浏览 + 不会」等周期复盘。
+    # 属于本机使用痕迹而非题面快照，不触发新版本，跟随数据库备份与合并。
+    last_viewed_at = models.DateTimeField(null=True, blank=True)
+    view_count = models.PositiveIntegerField(default=0, db_default=0)
 
     class Meta:
         ordering = ["-published_at"]
@@ -414,6 +418,7 @@ class PublishedQuestion(models.Model):
             models.Index(fields=["status", "review_source"], name="pubq_status_review"),
             models.Index(fields=["question", "status"], name="pubq_question_status"),
             models.Index(fields=["status", "number", "-published_at", "-id"], name="pubq_status_display"),
+            models.Index(fields=["status", "-last_viewed_at", "-id"], name="pubq_status_last_viewed"),
         ]
 
 

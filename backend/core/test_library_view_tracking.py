@@ -1,0 +1,276 @@
+"""Tests for SQLite-backed library view tracking, time-window filtering, sync, carry-over, and backup compatibility."""
+
+from __future__ import annotations
+
+import hashlib
+import json
+import os
+import tempfile
+import uuid
+from datetime import timedelta
+from pathlib import Path
+from unittest import mock
+
+from django.db import connection
+from django.test import TestCase, override_settings
+from django.utils import timezone
+from PIL import Image
+
+from . import library, library_browse, library_similarity, library_tagging
+from .models import LibraryTag, LibraryTagAssignment, Paper, PublishedQuestion, Question
+
+LOCAL_HEADERS = {"HTTP_X_QB_REQUEST": "1", "HTTP_REFERER": "http://127.0.0.1:8000/library"}
+
+
+class LibraryViewTrackingTests(TestCase):
+    def setUp(self):
+        directory = tempfile.TemporaryDirectory()
+        self.addCleanup(directory.cleanup)
+        self.root = Path(directory.name)
+        state = override_settings(DATA_ROOT=self.root)
+        state.enable()
+        self.addCleanup(state.disable)
+        env = mock.patch.dict(
+            os.environ,
+            {
+                "QB_FEATURES_FILE": str(self.root / "features.json"),
+                "QB_LIBRARY_AI_SETTINGS_FILE": str(self.root / "ai.json"),
+                "QB_LIBRARY_AI_CREDENTIAL_FILE": str(self.root / "key.dat"),
+            },
+        )
+        env.start()
+        self.addCleanup(env.stop)
+        (self.root / "features.json").write_text(
+            json.dumps({"ai_answer": False, "knowledge_tags": False}), encoding="utf-8"
+        )
+        self.paper = self._make_paper("2025虚构期中数学.png")
+
+    def _make_paper(self, filename: str) -> Paper:
+        source = self.root / f"src-{uuid.uuid4().hex[:8]}.png"
+        Image.new("RGB", (200, 260), "white").save(source)
+        paper = Paper.objects.create(
+            filename=filename,
+            kind="image",
+            source_path=str(source),
+            sha256=hashlib.sha256(source.read_bytes()).hexdigest(),
+            status=Paper.Status.READY,
+            pages=[{"page_idx": 0, "width": 200, "height": 260}],
+        )
+        pages_dir = self.root / str(paper.pk) / "pages"
+        pages_dir.mkdir(parents=True, exist_ok=True)
+        Image.new("RGB", (200, 260), "white").save(pages_dir / "page_0.png")
+        return paper
+
+    def _make_pub(self, number: int, stem: str) -> tuple[Question, PublishedQuestion]:
+        q = Question.objects.create(
+            paper=self.paper,
+            number=number,
+            question_type="single_choice",
+            stem=stem,
+            options={"A": "1", "B": "2", "C": "3", "D": "4"},
+            answer="A",
+            origin="2025虚构期中",
+            regions=[{"page_idx": 0, "bbox": [0, 0, 100, 100]}],
+            state=Question.State.GREEN,
+        )
+        library.approve(q, now=timezone.now())
+        q.save()
+        pub, _ = library.publish(q)
+        return q, pub
+
+    def test_record_view_endpoint_updates_timestamp_count_and_serialization(self):
+        _, pub = self._make_pub(1, "虚构题干：求导数极值")
+        self.assertIsNone(pub.last_viewed_at)
+        self.assertEqual(pub.view_count, 0)
+
+        # Missing guard header is rejected
+        unauth = self.client.post(f"/api/library/{pub.pk}/view")
+        self.assertEqual(unauth.status_code, 403)
+
+        first = self.client.post(f"/api/library/{pub.pk}/view", **LOCAL_HEADERS)
+        self.assertEqual(first.status_code, 200, first.content)
+        body1 = first.json()
+        self.assertEqual(body1["id"], str(pub.pk))
+        self.assertEqual(body1["view_count"], 1)
+        self.assertTrue(body1["last_viewed_at"])
+
+        second = self.client.post(f"/api/library/{pub.pk}/view", **LOCAL_HEADERS)
+        self.assertEqual(second.status_code, 200)
+        self.assertEqual(second.json()["view_count"], 2)
+
+        # Exposed in both full and slim /api/library payloads
+        listed = self.client.get("/api/library", {"bulk": "1", "slim": "1", "sort": "viewed_desc"}).json()
+        self.assertEqual(listed["total"], 1)
+        self.assertEqual(listed["items"][0]["view_count"], 2)
+        self.assertEqual(listed["items"][0]["last_viewed_at"], second.json()["last_viewed_at"])
+
+        # Withdrawn publication cannot be recorded as viewed
+        library.withdraw(pub)
+        gone = self.client.post(f"/api/library/{pub.pk}/view", **LOCAL_HEADERS)
+        self.assertEqual(gone.status_code, 404)
+
+    def test_viewed_time_windows_and_intersection_with_keyword_and_tag(self):
+        now = timezone.now()
+        _, pub_5d = self._make_pub(1, "近5天看过且不会的三角函数题")
+        _, pub_25d = self._make_pub(2, "近25天看过的常规函数题")
+        _, pub_45d = self._make_pub(3, "45天前看过且不会的数列题")
+        _, pub_80d = self._make_pub(4, "80天前看过且不会的立体几何题")
+        _, pub_never = self._make_pub(5, "从未看过且不会的解析几何题")
+
+        PublishedQuestion.objects.filter(pk=pub_5d.pk).update(last_viewed_at=now - timedelta(days=5), view_count=3)
+        PublishedQuestion.objects.filter(pk=pub_25d.pk).update(last_viewed_at=now - timedelta(days=25), view_count=1)
+        PublishedQuestion.objects.filter(pk=pub_45d.pk).update(last_viewed_at=now - timedelta(days=45), view_count=2)
+        PublishedQuestion.objects.filter(pk=pub_80d.pk).update(last_viewed_at=now - timedelta(days=80), view_count=1)
+
+        tag_unknown = LibraryTag.objects.create(name="不会", kind=LibraryTag.Kind.KNOWLEDGE, active=True)
+        for target in (pub_5d, pub_45d, pub_80d, pub_never):
+            LibraryTagAssignment.objects.create(
+                publication=target, tag=tag_unknown, source=LibraryTagAssignment.Source.HUMAN, scope={"whole": True}
+            )
+            library_tagging._sync_projection(target.pk)
+
+        def fetch_ids(params):
+            resp = self.client.get("/api/library", {"bulk": "1", "slim": "1", **params})
+            self.assertEqual(resp.status_code, 200, resp.content)
+            data = resp.json()
+            return data["total"], [item["id"] for item in data["items"]]
+
+        # Pure time windows sorted by newest viewed first
+        self.assertEqual(fetch_ids({"viewed": "7d", "sort": "viewed_desc"}), (1, [str(pub_5d.pk)]))
+        self.assertEqual(fetch_ids({"viewed": "30d", "sort": "viewed_desc"}), (2, [str(pub_5d.pk), str(pub_25d.pk)]))
+        self.assertEqual(
+            fetch_ids({"viewed": "60d", "sort": "viewed_desc"}),
+            (3, [str(pub_5d.pk), str(pub_25d.pk), str(pub_45d.pk)]),
+        )
+        self.assertEqual(
+            fetch_ids({"viewed": "any", "sort": "viewed_desc"}),
+            (4, [str(pub_5d.pk), str(pub_25d.pk), str(pub_45d.pk), str(pub_80d.pk)]),
+        )
+
+        # Older windows ("翻旧账") sorted oldest-viewed first
+        self.assertEqual(
+            fetch_ids({"viewed": "older_30d", "sort": "viewed_asc"}),
+            (2, [str(pub_80d.pk), str(pub_45d.pk)]),
+        )
+        self.assertEqual(fetch_ids({"viewed": "older_60d", "sort": "viewed_asc"}), (1, [str(pub_80d.pk)]))
+
+        # Intersection: viewed=30d / 60d + keyword "不会"
+        self.assertEqual(fetch_ids({"viewed": "30d", "q": "不会", "sort": "viewed_desc"}), (1, [str(pub_5d.pk)]))
+        self.assertEqual(
+            fetch_ids({"viewed": "60d", "q": "不会", "sort": "viewed_desc"}),
+            (2, [str(pub_5d.pk), str(pub_45d.pk)]),
+        )
+
+        # Intersection: viewed=60d + tag "不会"
+        self.assertEqual(
+            fetch_ids({"viewed": "60d", "tag_all": str(tag_unknown.pk), "sort": "viewed_desc"}),
+            (2, [str(pub_5d.pk), str(pub_45d.pk)]),
+        )
+
+        # Invalid viewed token is safely ignored (does not 500)
+        self.assertIsNone(library_browse.parse_viewed_window("bad_token"))
+        self.assertEqual(fetch_ids({"viewed": "bad_token"})[0], 5)
+
+    def test_sync_views_backfills_idempotently_without_regressing_newer_db_time(self):
+        now = timezone.now()
+        _, pub_empty = self._make_pub(1, "待补录浏览时间")
+        _, pub_newer = self._make_pub(2, "数据库已有更新的浏览时间")
+
+        db_recent = now - timedelta(days=2)
+        PublishedQuestion.objects.filter(pk=pub_newer.pk).update(last_viewed_at=db_recent, view_count=5)
+
+        t_10d = now - timedelta(days=10)
+        t_20d = now - timedelta(days=20)
+        resp = self.client.post(
+            "/api/library/views/sync",
+            data=json.dumps(
+                {
+                    "items": [
+                        {"id": str(pub_empty.pk), "at": int(t_10d.timestamp() * 1000)},
+                        {"id": str(pub_newer.pk), "at": int(t_20d.timestamp() * 1000)},
+                        {"id": "not-a-uuid", "at": int(t_10d.timestamp() * 1000)},
+                    ]
+                }
+            ),
+            content_type="application/json",
+            **LOCAL_HEADERS,
+        )
+        self.assertEqual(resp.status_code, 200, resp.content)
+        self.assertEqual(resp.json()["synced"], 1)
+
+        pub_empty.refresh_from_db()
+        pub_newer.refresh_from_db()
+        self.assertIsNotNone(pub_empty.last_viewed_at)
+        self.assertAlmostEqual(pub_empty.last_viewed_at.timestamp(), t_10d.timestamp(), delta=1.0)
+        self.assertEqual(pub_empty.view_count, 1)
+        # Newer DB timestamp and view_count are preserved
+        self.assertAlmostEqual(pub_newer.last_viewed_at.timestamp(), db_recent.timestamp(), delta=1.0)
+        self.assertEqual(pub_newer.view_count, 5)
+
+        # Second identical sync is a no-op
+        again = self.client.post(
+            "/api/library/views/sync",
+            data=json.dumps({"items": [{"id": str(pub_empty.pk), "at": int(t_10d.timestamp() * 1000)}]}),
+            content_type="application/json",
+            **LOCAL_HEADERS,
+        )
+        self.assertEqual(again.status_code, 200)
+        self.assertEqual(again.json()["synced"], 0)
+
+    def test_view_tracking_carries_over_on_republish_and_duplicate_merge(self):
+        now = timezone.now()
+        q1, pub1 = self._make_pub(1, "原始题干")
+        viewed_at = now - timedelta(days=12)
+        PublishedQuestion.objects.filter(pk=pub1.pk).update(last_viewed_at=viewed_at, view_count=4)
+
+        # Re-publish updated stem -> v2 inherits last_viewed_at and view_count
+        q1.stem = "修订后的题干"
+        library.approve(q1, now=timezone.now())
+        q1.save()
+        pub1_v2, created = library.publish(q1)
+        self.assertTrue(created)
+        self.assertEqual(pub1_v2.version, 2)
+        self.assertEqual(pub1_v2.last_viewed_at, viewed_at)
+        self.assertEqual(pub1_v2.view_count, 4)
+
+        # Duplicate merge takes newer last_viewed_at and sums view_count
+        _, pub2 = self._make_pub(2, "重复录入的同一题")
+        newer_viewed_at = now - timedelta(days=3)
+        PublishedQuestion.objects.filter(pk=pub2.pk).update(last_viewed_at=newer_viewed_at, view_count=2)
+
+        library_similarity.merge_library_publications(str(pub1_v2.pk), [str(pub2.pk)])
+        pub1_v2.refresh_from_db()
+        self.assertEqual(pub1_v2.last_viewed_at, newer_viewed_at)
+        self.assertEqual(pub1_v2.view_count, 6)
+
+    def test_pre_migration_raw_insert_without_view_columns_defaults_cleanly(self):
+        """Simulates library_transfer._insert() importing a PublishedQuestion row from an older backup zip."""
+        legacy_id = uuid.uuid4().hex
+        now_iso = timezone.now().isoformat()
+        with connection.cursor() as cursor:
+            cursor.execute(
+                'INSERT INTO "core_publishedquestion" '
+                '(id, source_filename, number, question_type, version, status, content, content_hash, '
+                'search_text, review_source, review_agent, published_at, extras, tags_text, tag_revision) '
+                "VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s)",
+                [
+                    legacy_id,
+                    "旧备份卷.pdf",
+                    9,
+                    "single_choice",
+                    1,
+                    "published",
+                    "{}",
+                    "legacyhash",
+                    "legacy",
+                    "human",
+                    "",
+                    now_iso,
+                    "{}",
+                    "",
+                    0,
+                ],
+            )
+        row = PublishedQuestion.objects.get(pk=legacy_id)
+        self.assertIsNone(row.last_viewed_at)
+        self.assertEqual(row.view_count, 0)
