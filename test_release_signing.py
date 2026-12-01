@@ -47,7 +47,8 @@ class ReleaseSigningTests(unittest.TestCase):
             result = self.run_ps("& " + ps_literal(ROOT / "packaging/check_release_signing.ps1"), env)
             return result, output.read_text(encoding="utf-8-sig") if output.exists() else ""
 
-    def test_missing_or_blank_credentials_stop_release(self):
+    def test_missing_or_blank_credentials_switch_to_unsigned_release(self):
+        # 没有签名凭证不再让整条流水线变红：明确切到未签名通道，并把缺哪几个说清楚。
         for values in (
             {},
             {"SIGNPATH_API_TOKEN": "fake-token"},
@@ -56,13 +57,15 @@ class ReleaseSigningTests(unittest.TestCase):
         ):
             with self.subTest(values=values):
                 result, output = self.preflight(values)
-                self.assertNotEqual(result.returncode, 0)
-                self.assertIn("SIGNPATH_", result.stderr)
-                self.assertEqual(output, "")
+                self.assertEqual(result.returncode, 0, result.stderr)
+                self.assertIn("enabled=false", output)
+                self.assertIn("SIGNPATH_", result.stdout + result.stderr)
+                self.assertNotIn("project_slug=question-bank-card", output)
 
     def test_complete_config_passes_without_printing_credentials(self):
         result, output = self.preflight({"SIGNPATH_API_TOKEN": "fake-private-token", "SIGNPATH_ORG_ID": "fake-org"})
         self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn("enabled=true", output)
         self.assertIn("project_slug=question-bank-card", output)
         self.assertIn("policy_slug=release-signing", output)
         self.assertNotIn("fake-private-token", result.stdout + result.stderr + output)
@@ -137,8 +140,9 @@ class ReleaseSigningTests(unittest.TestCase):
 
 
 class ReleaseWorkflowTests(unittest.TestCase):
-    def test_signing_is_required_before_build_and_publication(self):
+    def test_signing_steps_are_gated_on_configured_credentials(self):
         workflow = (ROOT / ".github/workflows/release.yml").read_text(encoding="utf-8")
+        # 检查配置要在打包之前，签名校验要在组装附件之前。
         self.assertLess(
             workflow.index("./packaging/check_release_signing.ps1"), workflow.index("name: Build the installer")
         )
@@ -146,7 +150,10 @@ class ReleaseWorkflowTests(unittest.TestCase):
             workflow.index("./packaging/verify_release_signatures.ps1"),
             workflow.index("name: Assemble the public assets"),
         )
-        self.assertNotIn("signpath.outputs.enabled", workflow)
+        # 八个签名相关步骤都按 enabled 门控：没有凭证时跳过，不留下失败的运行记录。
+        self.assertEqual(workflow.count("if: steps.signpath.outputs.enabled == 'true'"), 8)
+        # 未签名包必须在标题上写明，不许冒充已签名发行版。
+        self.assertIn("（未签名版）", workflow)
         self.assertIn("test_release_signing", workflow)
         self.assertIn("test_release_signing", (ROOT / ".github/workflows/ci.yml").read_text(encoding="utf-8"))
 

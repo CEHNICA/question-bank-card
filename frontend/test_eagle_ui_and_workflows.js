@@ -2,8 +2,9 @@ const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const path = require('node:path');
 const { describe, it } = require('node:test');
+const { eagleSource } = require("./test_eagle_source");
 
-const eagleHtml = fs.readFileSync(path.join(__dirname, 'eagle', 'index.html'), 'utf8');
+const eagleHtml = eagleSource();
 const unifiedEditorJs = fs.readFileSync(path.join(__dirname, 'library-unified-editor.js'), 'utf8');
 
 describe('Eagle 工作台集成美化、原卷重框重识、防误触 Ctrl 快捷键与工作流契约', () => {

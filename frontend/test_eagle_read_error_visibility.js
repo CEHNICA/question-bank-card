@@ -1,4 +1,5 @@
 "use strict";
+const { eagleSource } = require("./test_eagle_source");
 // Eagle 右栏「读不到被当成没有 / 还在跑」的守护测试（第十三轮）。
 //
 // 这一轮实测出来的真缺陷（Playwright 真实浏览器 + 故障注入，逐条对照过）：
@@ -26,8 +27,6 @@
 // 静态源码断言：喂修复前的文件进来必须变红（--eagle=）。
 
 const assert = require("node:assert/strict");
-const fs = require("node:fs");
-const path = require("node:path");
 const { it } = require("node:test");
 
 function arg(name) {
@@ -35,8 +34,8 @@ function arg(name) {
   return hit ? hit.slice(name.length + 3) : null;
 }
 
-const eaglePath = arg("eagle") || path.join(__dirname, "eagle", "index.html");
-const eagle = fs.readFileSync(eaglePath, "utf8");
+const eaglePath = arg("eagle") || "";
+const eagle = eagleSource(eaglePath);
 
 /** 取某个块（花括号配平），按关键词定位起点。 */
 function blockOf(src, keyword, startAt = 0) {

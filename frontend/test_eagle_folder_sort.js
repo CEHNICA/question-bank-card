@@ -6,11 +6,10 @@
 //   4. 教材/教辅《高中数学思想方法导引》等小节不再死板按题量降序打乱，默认按书内页序/自然序排列。
 const test = require("node:test");
 const assert = require("node:assert/strict");
-const fs = require("node:fs");
-const path = require("node:path");
 const vm = require("node:vm");
+const { eagleSource } = require("./test_eagle_source");
 
-const html = fs.readFileSync(path.join(__dirname, "eagle", "index.html"), "utf8");
+const html = eagleSource();
 
 function fnBody(name) {
   const lines = html.split(/\r?\n/);

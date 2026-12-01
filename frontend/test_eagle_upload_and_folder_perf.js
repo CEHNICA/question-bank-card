@@ -2,10 +2,9 @@
 
 const test = require("node:test");
 const assert = require("node:assert/strict");
-const fs = require("node:fs");
-const path = require("node:path");
+const { eagleSource } = require("./test_eagle_source");
 
-const html = fs.readFileSync(path.join(__dirname, "eagle", "index.html"), "utf8");
+const html = eagleSource();
 
 test("社区上传弹窗支持关闭二选一提示、后台浮动进度条与上传记录中心", () => {
   assert.match(html, /id="commUploadClosePrompt"/, "存在关闭时二选一提示弹窗");

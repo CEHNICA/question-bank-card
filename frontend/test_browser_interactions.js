@@ -1,4 +1,5 @@
 "use strict";
+const { eagleSource } = require("./test_eagle_source");
 const assert = require("node:assert/strict"), fs = require("node:fs"), vm = require("node:vm"), path = require("node:path");
 const events = [];
 const root = { document: { addEventListener: (name, callback) => events.push({ name, callback }) } };
@@ -17,7 +18,7 @@ console.log("Application context menus: reading area hidden, editable menu and n
 const source = fs.readFileSync(path.join(__dirname,"browser-interactions.js"),"utf8");
 assert.ok(!source.includes("/api/window/"), "the page no longer asks the launcher to move the window");
 for (const file of ["index.html","library.html","eagle/index.html"]) {
-  const page = fs.readFileSync(path.join(__dirname,file),"utf8");
+  const page = file.endsWith("eagle/index.html") ? eagleSource() : fs.readFileSync(path.join(__dirname,file),"utf8");
   assert.ok(page.includes('src="/browser-interactions.js"'), `${file} loads browser-interactions.js to suppress default browser context menu`);
   assert.ok(!page.includes("windowControls"), `${file} has no self-drawn window buttons`);
   assert.ok(!page.includes('id="windowClose"'), `${file} has no self-drawn close button`);

@@ -3,6 +3,11 @@ name: release
 # 打个 v 开头的标签（比如 v1.26.28）就自动出安装包、自动发 Release。
 # 标签必须跟 backend/core/version.py 里的 APP_VERSION 对得上 —— 打包脚本开头就会查，
 # 对不上直接停手，不会装出一个版本号是假的包。
+#
+# 签名：仓库配了 SignPath 凭证（SIGNPATH_API_TOKEN / SIGNPATH_ORG_ID）就走签名通道，
+# 每一步签名与校验都必须通过；没配就走未签名通道，Release 标题与说明写明「未签名版」。
+# 两条路都不静默：check_release_signing.ps1 会把 enabled 写进 GITHUB_OUTPUT，
+# 下面八个签名步骤按它门控。
 on:
   push:
     tags: ["v*"]
@@ -82,6 +87,7 @@ jobs:
           powershell -NoProfile -File packaging/build.ps1 -Version '${{ steps.version.outputs.version }}'
 
       - name: Stage unsigned app executables for SignPath
+        if: steps.signpath.outputs.enabled == 'true'
         shell: pwsh
         run: |
           $stage = "packaging/dist/unsigned-app-exes"
@@ -90,6 +96,7 @@ jobs:
           Copy-Item "packaging/dist/QuestionBankCard/tiyouju.exe" -Destination $stage -Force
 
       - name: Upload unsigned app executables
+        if: steps.signpath.outputs.enabled == 'true'
         id: upload-unsigned-app
         uses: actions/upload-artifact@v4
         with:
@@ -99,6 +106,7 @@ jobs:
           retention-days: 1
 
       - name: Sign app executables with SignPath
+        if: steps.signpath.outputs.enabled == 'true'
         uses: signpath/github-action-submit-signing-request@v3
         with:
           api-token: ${{ secrets.SIGNPATH_API_TOKEN }}
@@ -110,6 +118,7 @@ jobs:
           output-artifact-directory: packaging/dist/signed-app-exes
 
       - name: Rebuild installer with signed app executables
+        if: steps.signpath.outputs.enabled == 'true'
         shell: pwsh
         run: |
           foreach ($exeName in @('QuestionBankCard.exe', 'tiyouju.exe')) {
@@ -122,6 +131,7 @@ jobs:
           powershell -NoProfile -File packaging/build.ps1 -Version '${{ steps.version.outputs.version }}' -InstallerOnly
 
       - name: Upload unsigned installer
+        if: steps.signpath.outputs.enabled == 'true'
         id: upload-unsigned-installer
         uses: actions/upload-artifact@v4
         with:
@@ -131,6 +141,7 @@ jobs:
           retention-days: 1
 
       - name: Sign installer with SignPath
+        if: steps.signpath.outputs.enabled == 'true'
         uses: signpath/github-action-submit-signing-request@v3
         with:
           api-token: ${{ secrets.SIGNPATH_API_TOKEN }}
@@ -142,6 +153,7 @@ jobs:
           output-artifact-directory: packaging/dist/signed-installer
 
       - name: Apply signed installer before checksums
+        if: steps.signpath.outputs.enabled == 'true'
         shell: pwsh
         run: |
           $version = '${{ steps.version.outputs.version }}'
@@ -153,6 +165,7 @@ jobs:
           Copy-Item -LiteralPath $signed.FullName -Destination "packaging/dist/installer/$targetName" -Force
 
       - name: Verify all release signatures and timestamps
+        if: steps.signpath.outputs.enabled == 'true'
         shell: pwsh
         run: |
           ./packaging/verify_release_signatures.ps1 `
@@ -170,6 +183,9 @@ jobs:
           $version = '${{ steps.version.outputs.version }}'
           $notes = "docs/release-notes-v$version.md"
           if (-not (Test-Path $notes)) { throw "找不到单版说明 $notes" }
+          # 标题写明签没签名：签过就是普通标题，没签就带「未签名版」——
+          # 未签名包不许冒充已签名发行版。
+          $title = if ('${{ steps.signpath.outputs.enabled }}' -eq 'true') { "题有据 $version" } else { "题有据 $version（未签名版）" }
           # 可以重跑：同一个版本再次出包时，如果已经发布过，
           # 就改一下它的说明和文件，不要再创建一次。
           $existing = gh release view "v$version" --repo $env:GITHUB_REPOSITORY --json tagName --jq .tagName 2>$null
@@ -177,12 +193,12 @@ jobs:
             Write-Host "v$version 已经发布过，改说明和文件"
             gh release edit "v$version" `
               --repo $env:GITHUB_REPOSITORY `
-              --title "题有据 $version" `
+              --title $title `
               --notes-file $notes
           } else {
             gh release create "v$version" `
               --repo $env:GITHUB_REPOSITORY `
-              --title "题有据 $version" `
+              --title $title `
               --notes-file $notes
           }
 

@@ -11,10 +11,9 @@
 // 前清干净、按当前可见性重算），否则展开时公式永远排不出来。
 const test = require("node:test");
 const assert = require("node:assert/strict");
-const fs = require("node:fs");
-const path = require("node:path");
+const { eagleSource } = require("./test_eagle_source");
 
-const html = fs.readFileSync(path.join(__dirname, "eagle", "index.html"), "utf8");
+const html = eagleSource();
 
 test("Eagle 折叠解析框的公式按需排版", async (t) => {
   await t.test("1. 有专用的延后排版标记", () => {

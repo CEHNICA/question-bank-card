@@ -31,6 +31,13 @@ urlpatterns = [
     path("eagle", views._page("eagle/index.html")),
     path("eagle/", views._page("eagle/index.html")),
     path("preview.html", views._page("eagle/index.html")),
+    # 工作台的样式与脚本从 index.html 里拆出来了：静态文件是逐条登记的，
+    # 少一条这条路径就 404，页面直接白屏 —— 加文件时记得同时加路由。
+    path("eagle/workbench.css", views._frontend("eagle/workbench.css", "text/css; charset=utf-8")),
+    path(
+        "eagle/workbench.js",
+        views._frontend("eagle/workbench.js", "application/javascript; charset=utf-8"),
+    ),
     # 试题篮的 A4 预览页：独立文档 + iframe 隔离（library.css 带 body 级全局样式）。
     # 必须走 _page 注入 ?v= 指纹：styles.css / exam-layout.js 等是一周长缓存，
     # 裸 _frontend 的 HTML 不带版本号时，改完靠右排版浏览器仍会吃旧 CSS/JS。

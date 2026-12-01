@@ -5,9 +5,10 @@ const test = require("node:test");
 const assert = require("node:assert/strict");
 const fs = require("node:fs");
 const path = require("node:path");
+const { eagleSource } = require("./test_eagle_source");
 
 const libraryJs = fs.readFileSync(path.join(__dirname, "library.js"), "utf8");
-const eagleHtml = fs.readFileSync(path.join(__dirname, "eagle", "index.html"), "utf8");
+const eagleHtml = eagleSource();
 
 test("标签地图深链要真的能落到标签地图上", async (t) => {
   await t.test("1. 经典库页要消费 tag_map 参数", () => {

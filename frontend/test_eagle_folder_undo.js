@@ -2,11 +2,10 @@
 // Eagle 文件夹整理 Ctrl+Z / Ctrl+Y：拖题进夹等操作可撤销
 const test = require("node:test");
 const assert = require("node:assert/strict");
-const fs = require("node:fs");
-const path = require("node:path");
 const vm = require("node:vm");
+const { eagleSource } = require("./test_eagle_source");
 
-const html = fs.readFileSync(path.join(__dirname, "eagle", "index.html"), "utf8");
+const html = eagleSource();
 
 function fnBody(name) {
   const lines = html.split(/\r?\n/);

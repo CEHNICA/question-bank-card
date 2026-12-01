@@ -13,10 +13,9 @@
 //   4. 断点之上行为不变（不自动收起）。
 const test = require("node:test");
 const assert = require("node:assert/strict");
-const fs = require("node:fs");
-const path = require("node:path");
+const { eagleSource } = require("./test_eagle_source");
 
-const html = fs.readFileSync(path.join(__dirname, "eagle", "index.html"), "utf8");
+const html = eagleSource();
 
 test("窄屏下左栏别再把正文挤成一条缝", async (t) => {
   await t.test("1. 有窄屏断点和自动收起函数", () => {

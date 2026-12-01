@@ -16,11 +16,10 @@
 //   3. 紧凑速览行不能拿「题目内容」糊弄一道原图题。
 
 const assert = require("node:assert/strict");
-const fs = require("node:fs");
-const path = require("node:path");
 const vm = require("node:vm");
+const { eagleSource } = require("./test_eagle_source");
 
-const js = fs.readFileSync(path.join(__dirname, "eagle", "index.html"), "utf8");
+const js = eagleSource();
 
 // ---- 1. 把转换函数和它的依赖切出来 ----
 const convertStart = js.indexOf("function convertLibraryListItem(");

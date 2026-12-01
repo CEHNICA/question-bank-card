@@ -2,10 +2,9 @@
 // 配图随文：figure.anchor 指向正文里引用它的那句话，题卡把图贴回那句话旁边。
 // 这些断言盯的是源码文本 —— 前端测试本来就是这么写的。
 const assert = require("node:assert/strict");
-const fs = require("node:fs");
-const path = require("node:path");
+const { eagleSource } = require("./test_eagle_source");
 
-const html = fs.readFileSync(path.join(__dirname, "eagle", "index.html"), "utf8");
+const html = eagleSource();
 
 // 1. 随文用的五个函数都得在
 for (const name of [

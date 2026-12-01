@@ -1,11 +1,10 @@
 "use strict";
 // AI 建议区应对齐「标签 / 常用」的安静分区，不再用绿底高亮卡和闪电图标。
 const assert = require("node:assert/strict");
-const fs = require("node:fs");
-const path = require("node:path");
 const { describe, it } = require("node:test");
+const { eagleSource } = require("./test_eagle_source");
 
-const html = fs.readFileSync(path.join(__dirname, "eagle", "index.html"), "utf8");
+const html = eagleSource();
 
 describe("Eagle AI 建议安静化", () => {
   it("1. 去掉绿底高亮卡与闪电图标标题", () => {

@@ -1,12 +1,11 @@
 "use strict";
 
 const assert = require("node:assert/strict");
-const fs = require("node:fs");
-const path = require("node:path");
 const { test } = require("node:test");
 const vm = require("node:vm");
 const layout = require("./exam-layout.js");
 const examExport = require("./exam-export.js");
+const { eagleSource } = require("./test_eagle_source");
 
 function makeFakeElement(tag, env, doc) {
   const el = {
@@ -309,7 +308,7 @@ test("ExamLayout.paginate builds A3 2-column sheets with mirrored odd/even seal 
 });
 
 test("Eagle UI exposes Stage 4 paper-spec, seal-line, scoring, and usage-history controls", () => {
-  const html = fs.readFileSync(path.join(__dirname, "eagle", "index.html"), "utf8");
+  const html = eagleSource();
   for (const id of [
     'id="excludeUsedSelect"',
     'id="usageHistoryModal"',

@@ -4,6 +4,7 @@ const assert = require("node:assert/strict");
 const fs = require("node:fs");
 const path = require("node:path");
 const { describe, it } = require("node:test");
+const { eagleSource } = require("./test_eagle_source");
 
 const html = fs.readFileSync(path.join(__dirname, "index.html"), "utf8");
 const apiCss = fs.readFileSync(path.join(__dirname, "api-redesign.css"), "utf8");
@@ -11,7 +12,7 @@ const stylesCss = fs.readFileSync(path.join(__dirname, "styles.css"), "utf8");
 const appJs = fs.readFileSync(path.join(__dirname, "app.js"), "utf8");
 const apiSettingsJs = fs.readFileSync(path.join(__dirname, "api-settings.js"), "utf8");
 const assistantConnectJs = fs.readFileSync(path.join(__dirname, "assistant-connect.js"), "utf8");
-const eagleHtml = fs.readFileSync(path.join(__dirname, "eagle", "index.html"), "utf8");
+const eagleHtml = eagleSource();
 
 describe("录题界面设置弹窗统一与交互细节契约", () => {
   it("index.html 包含 Eagle 同款设置弹窗外壳、通俗只切图文案与现代试卷操作分组", () => {

@@ -19,10 +19,9 @@
 //   3. 后台补拉期间不许谎报「已呈现全部」。
 const test = require("node:test");
 const assert = require("node:assert/strict");
-const fs = require("node:fs");
-const path = require("node:path");
+const { eagleSource } = require("./test_eagle_source");
 
-const html = fs.readFileSync(path.join(__dirname, "eagle", "index.html"), "utf8");
+const html = eagleSource();
 
 // 按行提取函数体：这些函数都在 IIFE 里，缩进 4 空格，
 // 函数体结束那行是「    }」。正则按大括号配对会被嵌套的 {} 提前截断，

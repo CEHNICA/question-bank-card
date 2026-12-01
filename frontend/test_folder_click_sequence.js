@@ -1,11 +1,10 @@
 "use strict";
 const test = require("node:test");
 const assert = require("node:assert/strict");
-const fs = require("node:fs");
-const path = require("node:path");
 const vm = require("node:vm");
 const espree = require("espree");
-const html = fs.readFileSync(path.join(__dirname, "eagle/index.html"), "utf8");
+const { eagleSource } = require("./test_eagle_source");
+const html = eagleSource();
 const names = new Set(["escapeHtml", "escapeInlineJsArg", "renderFolderTreeNode", "renderFolderTree", "expandFolderAncestors", "applyFolderNode", "applyCustomSmartFolder", "collapseFolderBranch", "toggleFolderNode", "toggleFolderByDoubleClick", "collectTagIds", "syncQuickLookStemFrame"]);
 const functions = [];
 for (const match of html.matchAll(/<script\b[^>]*>([\s\S]*?)<\/script>/g)) {

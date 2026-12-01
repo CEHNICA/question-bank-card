@@ -3,10 +3,9 @@
 // 顶栏不再常驻「共 N 题」：左侧文件夹数字已经够用；跳转入口也不再挂在总数上。
 
 const assert = require("node:assert/strict");
-const fs = require("node:fs");
-const path = require("node:path");
+const { eagleSource } = require("./test_eagle_source");
 
-const html = fs.readFileSync(path.join(__dirname, "eagle", "index.html"), "utf8");
+const html = eagleSource();
 
 assert.doesNotMatch(html, /id="btnMatchedCountJump"/);
 assert.doesNotMatch(html, /id="jumpQuestionPopover"/);

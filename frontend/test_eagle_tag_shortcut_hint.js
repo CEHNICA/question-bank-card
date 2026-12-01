@@ -2,10 +2,9 @@
 // Eagle 标签区：安静标题 + 胶囊 + 末尾「+」；点 + / 按 T 才展开输入
 const test = require("node:test");
 const assert = require("node:assert/strict");
-const fs = require("node:fs");
-const path = require("node:path");
+const { eagleSource } = require("./test_eagle_source");
 
-const html = fs.readFileSync(path.join(__dirname, "eagle", "index.html"), "utf8");
+const html = eagleSource();
 
 test("Eagle 标签添加界面结构", () => {
   assert.doesNotMatch(html, /按 T 快速打标/);

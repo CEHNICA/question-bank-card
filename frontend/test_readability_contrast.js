@@ -1,4 +1,5 @@
 "use strict";
+const { eagleSource } = require("./test_eagle_source");
 // 浅灰小字看不清 —— 对比度体检的守护测试。
 //
 // 这批是实测（Playwright + 合成有效背景色算出来的）真缺陷，不是审美问题：
@@ -35,9 +36,9 @@ function arg(name) {
 }
 
 const cssPath = arg("css") || path.join(__dirname, "styles.css");
-const htmlPath = arg("html") || path.join(__dirname, "eagle", "index.html");
+const htmlPath = arg("html") || "";
 const stylesCss = fs.readFileSync(cssPath, "utf8");
-const eagleHtml = fs.readFileSync(htmlPath, "utf8");
+const eagleHtml = eagleSource(htmlPath);
 
 // ---- WCAG 对比度 ---------------------------------------------------------
 function srgbToLinear(channel) {

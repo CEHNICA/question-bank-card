@@ -1,11 +1,10 @@
 "use strict";
 // 左侧空状态别再堆说明文案；文件夹/考题属性悬浮统一走自定义气泡。
 const assert = require("node:assert/strict");
-const fs = require("node:fs");
-const path = require("node:path");
 const { describe, it } = require("node:test");
+const { eagleSource } = require("./test_eagle_source");
 
-const html = fs.readFileSync(path.join(__dirname, "eagle", "index.html"), "utf8");
+const html = eagleSource();
 
 describe("左侧空状态与全局悬浮气泡", () => {
   it("1. 智能文件夹/文件夹空态不再塞说明假节点", () => {

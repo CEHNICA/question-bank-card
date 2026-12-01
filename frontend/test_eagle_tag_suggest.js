@@ -1,12 +1,11 @@
 "use strict";
 // 联想打标：绿条落在哪一条就贴哪一条；没有题目再用的自建标签不进联想。
 const assert = require("node:assert/strict");
-const fs = require("node:fs");
-const path = require("node:path");
 const vm = require("node:vm");
 const { describe, it } = require("node:test");
+const { eagleSource } = require("./test_eagle_source");
 
-const html = fs.readFileSync(path.join(__dirname, "eagle", "index.html"), "utf8");
+const html = eagleSource();
 
 function extractBetween(startNeedle, endNeedle) {
   const start = html.indexOf(startNeedle);

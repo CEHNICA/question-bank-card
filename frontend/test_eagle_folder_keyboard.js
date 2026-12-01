@@ -2,12 +2,11 @@
 // 点过文件夹后，上下键更换文件夹，Enter 或 F2 重命名。
 // Ctrl+左右不参与文件夹移动。
 const assert = require("node:assert/strict");
-const fs = require("node:fs");
-const path = require("node:path");
 const vm = require("node:vm");
 const { describe, it } = require("node:test");
+const { eagleSource } = require("./test_eagle_source");
 
-const html = fs.readFileSync(path.join(__dirname, "eagle", "index.html"), "utf8");
+const html = eagleSource();
 
 function extractNavSource() {
   const start = html.indexOf("// --- folder-keyboard-nav ---");

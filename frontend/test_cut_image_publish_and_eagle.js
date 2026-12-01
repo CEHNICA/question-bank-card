@@ -1,4 +1,5 @@
 "use strict";
+const { eagleSource } = require("./test_eagle_source");
 // 切割原图题卡直接入库与 Eagle 题库闭环回归测试。
 
 const test = require("node:test");
@@ -8,7 +9,7 @@ const path = require("node:path");
 
 const indexHtml = fs.readFileSync(path.join(__dirname, "index.html"), "utf8");
 const appJs = fs.readFileSync(path.join(__dirname, "app.js"), "utf8");
-const eagleHtml = fs.readFileSync(path.join(__dirname, "eagle", "index.html"), "utf8");
+const eagleHtml = eagleSource();
 const unifiedEditorJs = fs.readFileSync(path.join(__dirname, "library-unified-editor.js"), "utf8");
 
 test("录题页提供独立的原图批量入库入口与 MinerU 只切题选项", () => {

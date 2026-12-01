@@ -1,13 +1,12 @@
 "use strict";
 
 const assert = require("node:assert/strict");
-const fs = require("node:fs");
-const path = require("node:path");
 const { test } = require("node:test");
 const vm = require("node:vm");
+const { eagleSource } = require("./test_eagle_source");
 
 test("Eagle workbench wires Stage 5 on-demand streaming and FTS5 server search", () => {
-  const html = fs.readFileSync(path.join(__dirname, "eagle", "index.html"), "utf8");
+  const html = eagleSource();
 
   assert.match(html, /const LIBRARY_EAGER_PRELOAD_CAP = 2000;/);
   assert.match(html, /async function loadNextOnDemandBatch\(/);

@@ -1,11 +1,10 @@
 "use strict";
 const test = require("node:test");
 const assert = require("node:assert/strict");
-const fs = require("node:fs");
-const path = require("node:path");
 const vm = require("node:vm");
 const QB = require("./qb-render.js");
-const html = fs.readFileSync(process.env.EAGLE_LAYOUT_HTML || path.join(__dirname, "eagle/index.html"), "utf8");
+const { eagleSource } = require("./test_eagle_source");
+const html = eagleSource();
 
 function functions() {
   return ["escapeHtml", "formatEagleStemBlocksHtml", "renderAdaptiveOptionsHtml"].map((name) => {

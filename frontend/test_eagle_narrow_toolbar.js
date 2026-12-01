@@ -19,10 +19,9 @@
 //   5. 宽屏（>1100px）行为不变 —— 规则必须都在媒体查询里。
 const test = require("node:test");
 const assert = require("node:assert/strict");
-const fs = require("node:fs");
-const path = require("node:path");
+const { eagleSource } = require("./test_eagle_source");
 
-const html = fs.readFileSync(path.join(__dirname, "eagle", "index.html"), "utf8");
+const html = eagleSource();
 
 function mediaBlock(bp) {
   // 同一个断点在本文件里可能有多个 @media 块，全部收进来

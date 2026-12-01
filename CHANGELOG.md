@@ -3,6 +3,14 @@
 这里记录源码改动；可下载安装包的版本以 [Releases](https://github.com/CEHNICA/question-bank-card/releases) 为准。
 
 
+## 2.3.35
+
+**工作台那个两万六千行的页面拆开了；发版流水线不再「永远红着」。**
+
+- `frontend/eagle/index.html` 从 26,739 行降到 2,077 行：样式搬进 `frontend/eagle/workbench.css`，脚本搬进 `frontend/eagle/workbench.js`；页面结构、加载顺序、样式级联和 `?v=` 缓存指纹都没变。详见 [2.3.35 更新说明](docs/release-notes-v2.3.35.md)。本版 Windows 安装包未签名。
+- **发布流水线（`.github/workflows/release.yml`、`packaging/check_release_signing.ps1`、`CODE_SIGNING_POLICY.md`）**：没有 SignPath 凭证时不再让整条运行变红，明确走未签名通道并在标题写明「未签名版」；八个签名相关步骤按 `enabled` 门控。凭证齐备时照旧：签完必须校验通过才发布。
+- **测试入口（`frontend/test_eagle_source.js` 与 61 个测试）**：测试改读"还原后的一整页"，断言不用改；新增路由守护（`backend/core/test_frontend_files_served.py`），拆出去的文件取不到就会红。
+
 ## 2.3.34
 
 **新增 `tiyouju provider-check`：发版前先用真 Key 连一次；测试不再被本机设置带红。**

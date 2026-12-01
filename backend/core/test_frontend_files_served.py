@@ -66,6 +66,18 @@ class FrontendFilesAreServedTests(SimpleTestCase):
                 missing.append(item)
         self.assertEqual(missing, [], "题库页引用的文件取不到：" + "、".join(missing))
 
+    def test_the_workbench_style_and_script_are_served(self):
+        """工作台的样式与脚本从 index.html 里拆了出来，路由漏登记就是白屏。"""
+        for path, content_type, least in (
+            ("/eagle/workbench.css", "text/css", 10_000),
+            ("/eagle/workbench.js", "javascript", 100_000),
+        ):
+            response = Client().get(path)
+            self.assertEqual(response.status_code, 200, f"{path} 取不到（前端文件要逐条登记）")
+            self.assertIn(content_type, response["Content-Type"], f"{path} 的类型不对")
+            body = b"".join(response.streaming_content) if response.streaming else response.content
+            self.assertGreater(len(body), least, f"{path} 内容看着不对")
+
     def test_the_eagle_page_files_are_served_too(self):
         """验证 Eagle 工作台页面引用的统一编辑器静态资源均可 HTTP 200 获取且带缓存指纹"""
         html = Client().get("/eagle").content.decode("utf-8")

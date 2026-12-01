@@ -5,6 +5,7 @@ const { create } = require("./qb-update.js");
 const fs = require("node:fs");
 const path = require("node:path");
 const vm = require("node:vm");
+const { eagleSource } = require("./test_eagle_source");
 const newer = { update_available: true, current: "2.3.27", latest: "9.9.9" };
 const ready = { status: "ready", active: false, can_install: true, version: "9.9.9", download_id: "job-1" };
 const downloading = { status: "downloading", active: true, can_install: false, version: "9.9.9", download_id: "job-1" };
@@ -166,7 +167,7 @@ test("下载失败快照恢复重试；安装失败保留已校验安装包", as
 });
 
 test("Eagle 请求层把失败进度交给控制器，而不是当成进度读取失败", async () => {
-  const html = fs.readFileSync(path.join(__dirname, "eagle/index.html"), "utf8");
+  const html = eagleSource();
   const source = html.match(/ {4}function getEagleUpdateController\([\s\S]*?\n {4}\}/)[0];
   let config;
   const failed = { status: "failed", active: false, error: "校验失败" };

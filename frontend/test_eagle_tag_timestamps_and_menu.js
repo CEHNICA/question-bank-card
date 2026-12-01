@@ -1,13 +1,12 @@
 "use strict";
+const { eagleSource } = require("./test_eagle_source");
 
 const test = require("node:test");
 const assert = require("node:assert/strict");
-const fs = require("node:fs");
-const path = require("node:path");
 const vm = require("node:vm");
 
-const eaglePath = path.join(__dirname, "eagle", "index.html");
-const eagleHtml = fs.readFileSync(eaglePath, "utf8");
+
+const eagleHtml = eagleSource();
 
 function extractInlineScript(html) {
   const scripts = [...html.matchAll(/<script\b([^>]*)>([\s\S]*?)<\/script>/gi)];

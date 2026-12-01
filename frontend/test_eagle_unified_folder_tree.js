@@ -6,11 +6,10 @@
 //   4. applyServerFoldersState 同步持久 doc_placements 与 custom_tree_docs
 const test = require("node:test");
 const assert = require("node:assert/strict");
-const fs = require("node:fs");
-const path = require("node:path");
 const vm = require("node:vm");
+const { eagleSource } = require("./test_eagle_source");
 
-const html = fs.readFileSync(path.join(__dirname, "eagle", "index.html"), "utf8");
+const html = eagleSource();
 
 function fnBody(name) {
   const lines = html.split(/\r?\n/);

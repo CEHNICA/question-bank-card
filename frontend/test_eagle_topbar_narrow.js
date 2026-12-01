@@ -20,10 +20,9 @@
 //      「全选」旁不再常驻「已勾选 N 题」，改悬停提示。
 
 const assert = require("node:assert/strict");
-const fs = require("node:fs");
-const path = require("node:path");
+const { eagleSource } = require("./test_eagle_source");
 
-const html = fs.readFileSync(path.join(__dirname, "eagle", "index.html"), "utf8");
+const html = eagleSource();
 
 // 1) 搜索框容器：不能再有 min-w-[10rem] 硬下限
 const inputAt = html.indexOf('id="globalSearchInput"');

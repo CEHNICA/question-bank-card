@@ -3,10 +3,9 @@
 // 详情页链接：只留一个链接图标打开；点输入框先全选，再点取消全选。
 
 const assert = require("node:assert/strict");
-const fs = require("node:fs");
-const path = require("node:path");
+const { eagleSource } = require("./test_eagle_source");
 
-const html = fs.readFileSync(path.join(__dirname, "eagle", "index.html"), "utf8");
+const html = eagleSource();
 
 assert.match(html, /id="inspectorUrlOpenBtn"/);
 assert.match(html, /aria-label="打开链接"/);

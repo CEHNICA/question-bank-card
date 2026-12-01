@@ -1,4 +1,5 @@
 "use strict";
+const { eagleSource } = require("./test_eagle_source");
 // 快速审题弹窗由两层拼成：题卡（.ql-stem）和周围的白底外壳。
 // 鼠标移到周围黑色遮罩上满 2 秒后，外壳按减速曲线淡出并轻轻滑开，只留题卡。
 // 指针还在白底或题卡上时不淡出。回到按钮上再同样缓动淡入。
@@ -21,12 +22,10 @@
 // 「在界面上」。
 const test = require("node:test");
 const assert = require("node:assert/strict");
-const fs = require("node:fs");
-const path = require("node:path");
 const vm = require("node:vm");
 
-const INDEX_HTML_PATH = path.join(__dirname, "eagle", "index.html");
-const html = fs.readFileSync(INDEX_HTML_PATH, "utf8");
+
+const html = eagleSource();
 
 function quickLookSection() {
   const start = html.indexOf('id="quickLookModal"');

@@ -25,10 +25,9 @@
 //   4. 别的首屏请求（资料、标签）不许被顺手改掉。
 
 const assert = require("node:assert/strict");
-const fs = require("node:fs");
-const path = require("node:path");
+const { eagleSource } = require("./test_eagle_source");
 
-const js = fs.readFileSync(path.join(__dirname, "eagle", "index.html"), "utf8");
+const js = eagleSource();
 
 // ---- 1. 首屏走 bulk，但只取一批 ----
 assert.match(

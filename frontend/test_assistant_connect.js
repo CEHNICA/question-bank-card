@@ -2,6 +2,7 @@ const assert = require("node:assert/strict");
 const fs = require("node:fs");
 const path = require("node:path");
 const { test } = require("node:test");
+const { eagleSource } = require("./test_eagle_source");
 
 const ROOT = path.resolve(__dirname, "..");
 
@@ -22,7 +23,7 @@ test("AssistantConnect component exposes Doubao, WorkBuddy, MiniMax, MCP guides 
     assert.ok(js.includes(token), `Missing token in assistant-connect.js: ${token}`);
   }
 
-  const eagleHtml = fs.readFileSync(path.join(ROOT, "frontend", "eagle", "index.html"), "utf8");
+  const eagleHtml = eagleSource();
   assert.match(eagleHtml, /id="eaglePrefAiConnectMount"/);
   assert.match(eagleHtml, /\/static\/assistant-connect\.js/);
   assert.match(eagleHtml, /openEaglePreferencesModal\('help'\)/);

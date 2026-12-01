@@ -2,11 +2,10 @@
 
 const test = require("node:test");
 const assert = require("node:assert/strict");
-const fs = require("node:fs");
-const path = require("node:path");
 const vm = require("node:vm");
+const { eagleSource } = require("./test_eagle_source");
 
-const html = fs.readFileSync(path.join(__dirname, "eagle/index.html"), "utf8");
+const html = eagleSource();
 const funcs = ["openOneNotePage", "startOneNoteAttempt"].map(name => {
   const match = html.match(new RegExp(`async function ${name}\\([^]*?\\n    }`));
   assert.ok(match);

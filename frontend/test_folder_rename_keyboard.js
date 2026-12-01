@@ -1,11 +1,10 @@
 "use strict";
 const test = require("node:test");
 const assert = require("node:assert/strict");
-const fs = require("node:fs");
-const path = require("node:path");
 const vm = require("node:vm");
 const espree = require("espree");
-const html = fs.readFileSync(path.join(__dirname, "eagle/index.html"), "utf8");
+const { eagleSource } = require("./test_eagle_source");
+const html = eagleSource();
 const main = [...html.matchAll(/<script\b[^>]*>([\s\S]*?)<\/script>/g)].map(m => m[1]).find(s => s.includes("function setupEventListeners"));
 const ast = espree.parse(main, { ecmaVersion: "latest", range: true });
 const names = new Set(["beginInlineTreeRename", "isEditableKeyTarget", "toggleFolderNode"]);

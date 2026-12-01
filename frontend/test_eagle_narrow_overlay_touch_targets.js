@@ -1,4 +1,5 @@
 "use strict";
+const { eagleSource } = require("./test_eagle_source");
 // Eagle：窄屏浮层（试题篮导出 / 标签管理 / 快捷键 / 快速审题 / 筛选胶囊）与
 // 题卡、工具栏的小触摸目标 —— 静态结构守护。
 //
@@ -24,8 +25,8 @@ const htmlArg = (() => {
   if (!hit) return null;
   return path.resolve(hit.slice("--html=".length));
 })();
-const htmlPath = htmlArg || path.join(__dirname, "eagle", "index.html");
-const html = fs.readFileSync(htmlPath, "utf8");
+
+const html = eagleSource(htmlArg);
 
 // ---- 工具：抽取 @media 块 / 剥离所有 @media 块 -------------------------------
 
@@ -387,5 +388,5 @@ assert.doesNotMatch(
 );
 
 console.log(
-  `Eagle 窄屏浮层触摸目标静态检查：OK（${htmlPath}）`
+  `Eagle 窄屏浮层触摸目标静态检查：OK（${htmlArg || "拆分后的 index.html + workbench.css/js"}）`
 );

@@ -11,12 +11,11 @@
 // 「移入回收站」从来没成功过，面板里的东西自然永远是空。
 
 const assert = require("node:assert/strict");
-const fs = require("node:fs");
-const path = require("node:path");
 const vm = require("node:vm");
 
 const L = require("./question-locator.js");
-const js = fs.readFileSync(path.join(__dirname, "eagle", "index.html"), "utf8");
+const { eagleSource } = require("./test_eagle_source");
+const js = eagleSource();
 
 // ---- 1. Eagle 页必须走统一模块 ----
 assert.match(js, /QBQuestionLocator/, "Eagle 页必须用统一定位模块 QBQuestionLocator");

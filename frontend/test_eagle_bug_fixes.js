@@ -1,14 +1,14 @@
 "use strict";
+const { eagleSource } = require("./test_eagle_source");
 
 const test = require("node:test");
 const assert = require("node:assert/strict");
 const fs = require("node:fs");
 const path = require("node:path");
 
-const eagleHtmlPath = path.resolve(__dirname, "eagle/index.html");
 
 test('Eagle 7大核心Bug修复综合验证套件', async (t) => {
-  const content = fs.readFileSync(eagleHtmlPath, 'utf-8');
+  const content = eagleSource();
 
   const helpersJs = fs.readFileSync(path.join(__dirname, 'qb-editor-helpers.js'), 'utf8');
   const unifiedJs = fs.readFileSync(path.join(__dirname, 'library-unified-editor.js'), 'utf8');

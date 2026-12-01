@@ -1,10 +1,9 @@
 "use strict";
 // Word 式图片排布面板：单图环绕方式 + 多图排列方式
 const assert = require("node:assert/strict");
-const fs = require("node:fs");
-const path = require("node:path");
+const { eagleSource } = require("./test_eagle_source");
 
-const html = fs.readFileSync(path.join(__dirname, "eagle", "index.html"), "utf8");
+const html = eagleSource();
 
 // 1. 设置存取：存本机 localStorage，零后端改动
 assert.match(html, /const EAGLE_FIGURE_LAYOUT_KEY = 'eagle_figure_layout_v1';/);

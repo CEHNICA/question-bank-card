@@ -1,13 +1,12 @@
 "use strict";
+const { eagleSource } = require("./test_eagle_source");
 
 const test = require("node:test");
 const assert = require("node:assert/strict");
-const fs = require("node:fs");
-const path = require("node:path");
 const vm = require("node:vm");
 const QB = require("./qb-render.js");
 
-const INDEX_HTML_PATH = path.join(__dirname, "eagle", "index.html");
+
 
 class Element {
   constructor(tag) {
@@ -57,7 +56,7 @@ function collectText(node) {
 }
 
 test("Eagle 列表卡片与快速审题解析正文均保留换行并转义内容", () => {
-  const html = fs.readFileSync(INDEX_HTML_PATH, "utf8");
+  const html = eagleSource();
 
   assert.match(
     html,

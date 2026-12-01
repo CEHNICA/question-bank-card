@@ -1,11 +1,10 @@
 "use strict";
 // 展开左栏文件夹时，若内容落到视口外，应自动滑到眼前。
 const assert = require("node:assert/strict");
-const fs = require("node:fs");
-const path = require("node:path");
 const { describe, it } = require("node:test");
+const { eagleSource } = require("./test_eagle_source");
 
-const html = fs.readFileSync(path.join(__dirname, "eagle", "index.html"), "utf8");
+const html = eagleSource();
 
 describe("左栏展开文件夹自动滚入视口", () => {
   it("1. toggle 展开后会调用 ensureExpandedFolderInView", () => {

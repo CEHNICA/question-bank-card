@@ -1,13 +1,12 @@
+const { eagleSource } = require("./test_eagle_source");
 const test = require('node:test');
 const assert = require('node:assert/strict');
-const fs = require('node:fs');
-const path = require('node:path');
 const vm = require('node:vm');
 
-const INDEX_HTML_PATH = path.join(__dirname, 'eagle', 'index.html');
+
 
 test('quickLookModal 保留所有既有 ID 并采用单栏极简布局与不折行控制', () => {
-  const html = fs.readFileSync(INDEX_HTML_PATH, 'utf8');
+  const html = eagleSource();
 
   const start = html.indexOf('id="quickLookModal"');
   assert.ok(start > -1, '应包含 quickLookModal 弹窗');
@@ -49,7 +48,7 @@ test('quickLookModal 保留所有既有 ID 并采用单栏极简布局与不折�
 });
 
 test('quickLookModal 加宽到 1200px 且走自定义钩子（不依赖预编译 utility class）', () => {
-  const html = fs.readFileSync(INDEX_HTML_PATH, 'utf8');
+  const html = eagleSource();
 
   // 宽度必须由自定义 CSS 钩子接管：tailwind.css 是预编译产物，
   // max-w-[1200px] 不在里面，直接用会静默失效。
@@ -68,7 +67,7 @@ test('quickLookModal 加宽到 1200px 且走自定义钩子（不依赖预编译
 });
 
 test('quickLook 脚本仅渲染已确认标签且保留完整结构化排版与动作能力', () => {
-  const html = fs.readFileSync(INDEX_HTML_PATH, 'utf8');
+  const html = eagleSource();
   const scriptMatches = [...html.matchAll(/<script>([\s\S]*?)<\/script>/g)];
   assert.ok(scriptMatches.length > 0, 'eagle/index.html 应包含内联脚本');
   const mainScript = scriptMatches[scriptMatches.length - 1][1];

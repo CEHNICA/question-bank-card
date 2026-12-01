@@ -2,12 +2,13 @@ const assert = require("node:assert/strict");
 const fs = require("node:fs");
 const path = require("node:path");
 const { test } = require("node:test");
+const { eagleSource } = require("./test_eagle_source");
 
 const FRONTEND = path.resolve(__dirname);
 const update = fs.readFileSync(path.join(FRONTEND, "qb-update.js"), "utf8");
 
 test("Eagle workspace renders a floating update popup with separate download and confirmed install", () => {
-  const html = fs.readFileSync(path.join(FRONTEND, "eagle", "index.html"), "utf8");
+  const html = eagleSource();
   for (const id of [
     "eagleUpdatePopup",
     "eagleUpdatePopupTitle",

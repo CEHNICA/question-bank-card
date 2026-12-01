@@ -1,3 +1,4 @@
+const { eagleSource } = require("./test_eagle_source");
 /* 第十四轮守护测试：时间显示的正确性与健壮性。
  *
  * 覆盖两类缺陷：
@@ -82,7 +83,6 @@ const TIME_FILES = [
   path.join("eagle", "index.html"),
 ];
 
-const EAGLE = path.join(FRONTEND, "eagle", "index.html");
 
 /* ---------- 尺子自检：尺子坏了要立刻炸 ---------- */
 
@@ -188,7 +188,7 @@ test("无效时间戳不能显示成 Invalid Date", () => {
 /* ---------- D4：Eagle 文件夹创建时间，无效时不能说成 Invalid Date ---------- */
 
 test("D4：文件夹创建时间无效时不能显示 Invalid Date", () => {
-  const src = fs.readFileSync(EAGLE, "utf8");
+  const src = eagleSource();
   const code = extractFunction(src, "function formatFolderCreatedLabel(");
   assert.ok(code, "抽不到 formatFolderCreatedLabel，尺子坏了");
   const fn = eval("(" + code + ")");

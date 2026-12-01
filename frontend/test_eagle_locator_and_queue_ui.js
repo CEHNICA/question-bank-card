@@ -2,11 +2,12 @@ const assert = require("node:assert/strict");
 const fs = require("node:fs");
 const path = require("node:path");
 const { test } = require("node:test");
+const { eagleSource } = require("./test_eagle_source");
 
 const ROOT = __dirname;
 
 test("Eagle 工作台提供题目身份证一键复制与定位搜索支持，且题目 ID、来源、原卷位置与核验证据均位于考题属性中", () => {
-  const html = fs.readFileSync(path.join(ROOT, "eagle", "index.html"), "utf8");
+  const html = eagleSource();
   assert.match(html, /id="inspectorLocatorRow"/);
   assert.match(html, /id="inspectorLocatorCode"/);
   assert.match(html, /id="btnCopyInspectorLocator"/);
@@ -31,7 +32,7 @@ test("Eagle 工作台提供题目身份证一键复制与定位搜索支持，�
 });
 
 test("AI 标签建议移除禁用排队死胡同，支持插队、取消、后台补标开关与一键就绪引导", () => {
-  const html = fs.readFileSync(path.join(ROOT, "eagle", "index.html"), "utf8");
+  const html = eagleSource();
   assert.match(html, /AI 建议/);
   assert.match(html, /eagle-ai-suggest/);
   assert.doesNotMatch(html, /AI 语义推荐/);

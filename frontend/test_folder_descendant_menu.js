@@ -1,10 +1,9 @@
 "use strict";
 const { test } = require("node:test");
 const assert = require("node:assert/strict");
-const fs = require("node:fs");
-const path = require("node:path");
 const vm = require("node:vm");
-const html = fs.readFileSync(path.join(__dirname, "eagle/index.html"), "utf8");
+const { eagleSource } = require("./test_eagle_source");
+const html = eagleSource();
 const fn = (name) => html.match(new RegExp(`    function ${name}\\([\\s\\S]*?\\n    \\}`))[0];
 function harness() {
   const grandchild = { id: "grandchild", children: [{ id: "leaf", children: [] }] };

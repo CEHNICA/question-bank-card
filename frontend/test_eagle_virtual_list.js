@@ -2,9 +2,8 @@
 
 const test = require("node:test");
 const assert = require("node:assert/strict");
-const fs = require("node:fs");
-const path = require("node:path");
 const VirtualList = require("./eagle-virtual-list.js");
+const { eagleSource } = require("./test_eagle_source");
 
 function createFakeDom(viewportHeight = 720, heightFn = () => 188) {
   function makeEl(tag, ownerDoc) {
@@ -223,7 +222,7 @@ test("Eagle 万题连续虚拟滚动与公式缓存引擎", async (t) => {
   });
 
   await t.test("3. /eagle 页面集成契约：全量全选；顶栏不再常驻题序/总数", () => {
-    const eagleHtml = fs.readFileSync(path.join(__dirname, "eagle", "index.html"), "utf8");
+    const eagleHtml = eagleSource();
     assert.match(eagleHtml, /<script src="\/eagle-virtual-list\.js"><\/script>/);
     assert.match(eagleHtml, /id="matchedQuestionCount"/);
     assert.doesNotMatch(eagleHtml, /id="eaglePositionIndicator"/);

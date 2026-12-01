@@ -1,3 +1,4 @@
+const { eagleSource } = require("./test_eagle_source");
 /* 第十五轮守护测试：内容净化与转义。
  *
  * 覆盖三类缺陷：
@@ -22,7 +23,7 @@ const fs = require("node:fs");
 const path = require("node:path");
 
 const FRONTEND = __dirname;
-const EAGLE = path.join(FRONTEND, "eagle", "index.html");
+
 const FILTER_BAR = path.join(FRONTEND, "eagle-filter-bar.js");
 
 /* ---------- 尺子：抽取 ---------- */
@@ -58,7 +59,7 @@ function extractSanitizerBlock(src) {
 }
 
 function loadSanitizer() {
-  const src = fs.readFileSync(EAGLE, "utf8");
+  const src = eagleSource();
   const block = extractSanitizerBlock(src);
   if (!block) return null;
   try {
@@ -147,7 +148,7 @@ test("尺子自检：旧版弱实现在这批用例上必须漏网（否则断�
 });
 
 test("尺子自检：必须抽到净化器区块", () => {
-  const src = fs.readFileSync(EAGLE, "utf8");
+  const src = eagleSource();
   const block = extractSanitizerBlock(src);
   assert.ok(block, "eagle/index.html 里找不到 SANITIZER-BLOCK 标记");
   assert.ok(/sanitizeMathHtml/.test(block), "净化器区块里没有 sanitizeMathHtml");
@@ -244,7 +245,7 @@ test("D3：解析正文不得当 HTML 塞进 DOM", () => {
 });
 
 test("D1-6：题干渲染点必须仍然过净化器", () => {
-  const src = fs.readFileSync(EAGLE, "utf8");
+  const src = eagleSource();
   const uses = (src.match(/sanitizeMathHtml\(/g) || []).length;
   // 1 处 sanitizer 定义 + 3 处题卡正文/QuickLook 渲染调用（原独立改题弹窗已合入统一工作台并改走 QB.renderQuestion DOM 渲染）
   assert.ok(uses >= 4, `sanitizeMathHtml 只被用了 ${uses} 次，题干渲染点可能被绕过`);

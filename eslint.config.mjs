@@ -69,6 +69,25 @@ export default [
     },
   },
   {
+    // 工作台脚本原来内联在 eagle/index.html 里，从来没被 ESLint 扫过。拆成文件以后
+    // 不假装它本来就干净：这一页大量函数是被 HTML 里的 onclick / 兄弟脚本按名字调用的，
+    // ESLint 看不到那些引用，所以 no-unused-vars 在这里只会满屏误报；真正要盯的是
+    // 「写了不存在的名字」，那五个来自兄弟脚本的全局在这里显式声明。
+    files: ["frontend/eagle/workbench.js"],
+    languageOptions: {
+      globals: {
+        QBUpdate: "readonly",
+        SharedOneNote: "readonly",
+        closeSolutionEditor: "writable",
+        refreshAiUnverifiedVisibility: "writable",
+        refreshSingleQuestionCard: "writable",
+      },
+    },
+    rules: {
+      "no-unused-vars": "off",
+    },
+  },
+  {
     // 测试文件：可以用 node 专有东西，也可以有没用的参数。
     // 测试里的假 DOM 故意叫 Element / document / Node —— 那是在沙箱里替身，
     // 不是「不小心把浏览器全局重定义了一遍」，所以 builtinGlobals 关掉。

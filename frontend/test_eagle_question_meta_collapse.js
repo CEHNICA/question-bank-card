@@ -1,12 +1,11 @@
 "use strict";
 // 考题属性应对齐 Eagle「基本信息」：整块可折叠，并记住本机偏好。
 const assert = require("node:assert/strict");
-const fs = require("node:fs");
-const path = require("node:path");
 const { describe, it } = require("node:test");
 const vm = require("node:vm");
+const { eagleSource } = require("./test_eagle_source");
 
-const eagleHtml = fs.readFileSync(path.join(__dirname, "eagle", "index.html"), "utf8");
+const eagleHtml = eagleSource();
 
 describe("Eagle 考题属性折叠（对齐基本信息）", () => {
   it("1. 标记与可点击标题齐全", () => {

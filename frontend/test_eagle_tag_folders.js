@@ -1,10 +1,9 @@
 "use strict";
 // Eagle：标签作为特殊文件夹 —— 静态结构与关键交互落点检查
 const assert = require("node:assert/strict");
-const fs = require("node:fs");
-const path = require("node:path");
+const { eagleSource } = require("./test_eagle_source");
 
-const html = fs.readFileSync(path.join(__dirname, "eagle", "index.html"), "utf8");
+const html = eagleSource();
 
 assert.match(html, /section:tags/, "主树包含 section:tags");
 assert.match(html, /sectionKind:\s*'tags'/, "标签分区 sectionKind=tags");

@@ -4,11 +4,12 @@ const fs = require("node:fs");
 const path = require("node:path");
 const { describe, it } = require("node:test");
 const vm = require("node:vm");
+const { eagleSource } = require("./test_eagle_source");
 
 const indexHtml = fs.readFileSync(path.join(__dirname, "index.html"), "utf8");
 const appJs = fs.readFileSync(path.join(__dirname, "app.js"), "utf8");
 const stylesCss = fs.readFileSync(path.join(__dirname, "styles.css"), "utf8");
-const eagleHtml = fs.readFileSync(path.join(__dirname, "eagle/index.html"), "utf8");
+const eagleHtml = eagleSource();
 
 describe("Stage 3: 查重提示、一题多源证据与变式题组前端集成", () => {
   it("1. 录题审核页提供温和查重提示条与不静默删题的四路对比弹窗", () => {

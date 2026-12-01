@@ -2,11 +2,12 @@ const assert = require("node:assert/strict");
 const fs = require("node:fs");
 const path = require("node:path");
 const { test } = require("node:test");
+const { eagleSource } = require("./test_eagle_source");
 
 const ROOT = __dirname;
 
 test("工作台版本号只在 ≡ 主菜单显示，左下角脚标已隐藏", () => {
-  const html = fs.readFileSync(path.join(ROOT, "eagle", "index.html"), "utf8");
+  const html = eagleSource();
   assert.match(html, /id="eagleSidebarVersionFooter"[^>]*\bhidden\b/);
   assert.match(html, /id="eagleMenuVersionPill"/);
   assert.match(html, /async function loadEagleAppVersion\(\)/);

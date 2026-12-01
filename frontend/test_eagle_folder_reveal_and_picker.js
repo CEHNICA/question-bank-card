@@ -4,11 +4,10 @@
 //   2. 打开「放入文件夹」弹窗时：不仅显示最外层文件夹，完整展示用户嵌套子文件夹与教材内部章节/小节文件夹，并支持搜索、展开与直接放入具体章节/小节。
 const test = require("node:test");
 const assert = require("node:assert/strict");
-const fs = require("node:fs");
-const path = require("node:path");
 const vm = require("node:vm");
+const { eagleSource } = require("./test_eagle_source");
 
-const html = fs.readFileSync(path.join(__dirname, "eagle", "index.html"), "utf8");
+const html = eagleSource();
 
 function fnBody(name) {
   const lines = html.split(/\r?\n/);

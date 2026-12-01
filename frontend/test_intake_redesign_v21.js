@@ -8,6 +8,7 @@ const path = require("node:path");
 const QBApi = require("./qb-api-client.js");
 const QBIntakeStaging = require("./intake-staging.js");
 const QBIntakeSplitCanvas = require("./intake-split-canvas.js");
+const { eagleSource } = require("./test_eagle_source");
 
 test("QBApi 统一注入安全头、解析结构化错误并串行执行同资源写队列", async () => {
   const seen = [];
@@ -110,7 +111,7 @@ test("QBIntakeSplitCanvas 坐标换算、页框叠加与三步进度条状态", 
 test("2.1.0 前后端集成契约：三步条、分屏原卷、回收站安全撤回与 Eagle 直达解析", () => {
   const indexHtml = fs.readFileSync(path.join(__dirname, "index.html"), "utf8");
   const appJs = fs.readFileSync(path.join(__dirname, "app.js"), "utf8");
-  const eagleHtml = fs.readFileSync(path.join(__dirname, "eagle", "index.html"), "utf8");
+  const eagleHtml = eagleSource();
 
   assert.ok(indexHtml.indexOf('src="/qb-api-client.js"') < indexHtml.indexOf('src="/app.js"'));
   assert.ok(indexHtml.indexOf('src="/intake-staging.js"') < indexHtml.indexOf('src="/app.js"'));
