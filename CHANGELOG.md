@@ -3,6 +3,16 @@
 这里记录源码改动；可下载安装包的版本以 [Releases](https://github.com/CEHNICA/question-bank-card/releases) 为准。
 
 
+## 2.3.34
+
+**新增 `tiyouju provider-check`：发版前先用真 Key 连一次；测试不再被本机设置带红。**
+
+- `tiyouju provider-check opencode_go`（或 `--all`）用已保存的密钥发一张合成图，确认这家**现在真的能用**；没通过退出码 3。详见 [2.3.34 更新说明](docs/release-notes-v2.3.34.md)。本版 Windows 安装包未签名。
+- **服务商连通性（`tiyouju/`、`tiyouju_cli.py`、`skills/tiyouju/references/commands.md`）**：命令行的错误响应体也认 `message`，不再只认 `error`；命令可以自带退出码。
+- **测试隔离（`backend/core/test_v110_types_origin.py`、`test_origin_editor.py`）**：`use_temp_data()` 现在把模型偏好、凭据、标签答案设置一并指到临时目录。以前只隔离 `DATA_ROOT`，本机把读题方式切成「助手」后，区域识读的两条用例就会红，而 CI 上是绿的。
+- **抖动（`backend/core/test_tiyouju_cli.py`）**：`LiveServerTestCase` 先探到端口应答再跑用例，不再因为机器忙而整批败在「连不上题有据」。
+- **发版脚本（`packaging/release-local.ps1`）**：把「打包 → 组装附件 → 建 Release → 上传 → 官网预热」固化成一条命令，上传前自校验安装包 SHA-256。
+
 ## 2.3.33
 
 **OpenCode Go 能用了：补上网关要的会话号；「保存更改」不再挂在“已保存”旁边。**

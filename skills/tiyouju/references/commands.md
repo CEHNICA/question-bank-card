@@ -21,6 +21,7 @@ OneNote 步骤批改与同页追加建议见 [专项技能](onenote-review/SKILL
 | --- | --- |
 | `status` | 题有据是否在运行、版本、密钥是否填好、上传条件是否满足、有多少试卷。缺密钥时列出缺哪个、去哪里申请；不检测云服务当前是否可用 |
 | `config [--reader R] [--checker C] [--minimax-plan P]` | 看或改读题方式（不碰密钥，改之前取得使用者选择）。R：`assistant`（AI 助手读题，处理新原卷仍需 MinerU）、`modelscope`、`minimax`、`siliconflow`。C：`auto` 或同上的服务名。P：`auto`、`plus`、`max`、`ultra`、`payg`。不加参数只显示现状；第三方额度和费用以当前账户规则为准 |
+| `provider-check [服务名] [--all]` | 用已保存的密钥向一家（或全部已配置的）看图读题服务发一张合成小图，确认**现在真的能连**：设置页「保存并测试」走的同一条后端路径。有一家没通过就退出码 3。换服务商、升级版本、发版之前先用它，别等识读到一半才发现。会消耗少量额度，所以只在明确需要时跑 |
 | `assistant-setup [--skill-dir 绝对skills父目录] [--replace-skill] [--desktop show\|hide]` | **先检查安装版 `--help` 里有没有这条命令**。默认只读核实安装并列出技能/图标选择；用户明确选择后才安装配套技能或显示/隐藏本软件桌面图标。技能覆盖须获明确同意，`--replace-skill` 保留备份 |
 | `setup-agents [--home 目录] [--appdata 目录] [--no-path] [--no-mcp] [--replace]` | 一键同步技能到主流国际与国内 AI Agent（含 `.workbuddy`、`.minimax`、`MiniMax Agent`、`.trae-cn`、`.qwen`、`.qoder`、`.lingma`、`.codebuddy`、`.kimi`、`.openclaw` 等），生成 `tiyouju-skill.zip`，自动注册 `tiyouju` stdio MCP 并写入用户 `PATH` |
 | `mcp-config [--command-name]` | 离线输出标准 `mcpServers` JSON 配置、Codex 一行接入命令及豆包/WorkBuddy/MiniMax 导入说明，并检测本机客户端 MCP 配置状态 |

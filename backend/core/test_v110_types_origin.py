@@ -58,9 +58,21 @@ class TempDataMixin:
         override = override_settings(DATA_ROOT=self.temp)
         override.enable()
         self.addCleanup(override.disable)
-        feature_file = mock.patch.dict(os.environ, {"QB_FEATURES_FILE": str(self.temp / "features.json")})
-        feature_file.start()
-        self.addCleanup(feature_file.stop)
+        # 测试只许读自己这份临时数据：以前只隔离了 DATA_ROOT 和开关文件，模型偏好与
+        # 密钥文件仍然指向这台机器的真实目录 —— 谁本机把读题方式切成了「助手」，
+        # 区域识读那几个用例就会莫名其妙变红，而 CI 上是绿的。
+        environment = mock.patch.dict(
+            os.environ,
+            {
+                "QB_FEATURES_FILE": str(self.temp / "features.json"),
+                "QB_MODEL_PREFERENCES_FILE": str(self.temp / "model-preferences.json"),
+                "QB_CREDENTIAL_FILE": str(self.temp / "credentials.dat"),
+                "QB_LIBRARY_AI_SETTINGS_FILE": str(self.temp / "library-ai-settings.json"),
+                "QB_LIBRARY_AI_CREDENTIAL_FILE": str(self.temp / "library-ai-credentials.dat"),
+            },
+        )
+        environment.start()
+        self.addCleanup(environment.stop)
 
     def make_paper(self, **extra):
         paper = Paper.objects.create(

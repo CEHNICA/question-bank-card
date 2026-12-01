@@ -179,6 +179,74 @@ def cmd_config(client: Client, args) -> dict:
     }
 
 
+def _configured_vision_services(status: dict) -> list[str]:
+    """App 里已经填了密钥的看图读题服务（按目录顺序）。"""
+    keys = status.get("keys") or {}
+    return [
+        str(item.get("service"))
+        for item in (status.get("services") or [])
+        if item.get("service") and keys.get(item.get("service"))
+    ]
+
+
+def cmd_provider_check(client: Client, args) -> dict:
+    """用真 Key 向一家（或全部已配置的）看图服务发一张合成小图。
+
+    设置页的「保存并测试」走的是同一个后端接口，这里把它搬到命令行：
+    换了服务商、升了版本、发版之前都能先确认「这家现在真的能用」，而不是等
+    识读到一半才发现少了请求头。会消耗一点点额度，所以只在明确调用时跑。
+    """
+    if not client.running():
+        raise CliError("题有据没有打开。运行 `tiyouju start` 打开它。", EXIT_NOT_RUNNING)
+    status = client.get("/api/status")
+    if args.all:
+        services = _configured_vision_services(status)
+        if not services:
+            raise CliError("还没有填任何看图读题服务的密钥。先在软件里配置一家再测。", EXIT_NEEDS_USER)
+    elif args.service:
+        services = [args.service]
+    else:
+        raise CliError("说明要测哪一家，例如 `tiyouju provider-check opencode_go`；或用 --all 把已配置的几家都测一遍。")
+    results: list[dict] = []
+    for service in services:
+        try:
+            reply = client.post(
+                "/api/settings/api-config/test", {"target": "reading", "service": service, "confirm": True}, timeout=180
+            )
+        except CliError as error:
+            results.append({"service": service, "ok": False, "message": str(error)})
+            continue
+        results.append(
+            {
+                "service": service,
+                "ok": bool(reply.get("ok")),
+                "model": reply.get("model") or "",
+                "message": reply.get("message") or "",
+            }
+        )
+    failed = [item for item in results if not item["ok"]]
+    return {
+        "ok": not failed,
+        "checked": len(results),
+        "results": results,
+        "exit_code": 0 if not failed else EXIT_NEEDS_USER,
+    }
+
+
+def show_provider_check(result: dict) -> str:
+    lines = []
+    for item in result.get("results") or []:
+        mark = "✅" if item.get("ok") else "❌"
+        model = f"（{item['model']}）" if item.get("model") else ""
+        lines.append(f"{mark} {item.get('service')}{model}")
+        if item.get("message"):
+            lines.append(f"   {item['message']}")
+    if not lines:
+        return ""
+    head = "全部通过。" if result.get("ok") else "有服务没通过，按上面的提示改。"
+    return "\n".join([*lines, "", head])
+
+
 def show_config(result: dict) -> str:
     lines = ["已保存，从下一份新卷子开始生效（正在读的卷子不受影响）。"] if result["changed"] else []
     lines += reading_lines(result)

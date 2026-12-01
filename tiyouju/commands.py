@@ -88,6 +88,7 @@ from .startup import (
     cmd_assistant_setup,
     cmd_config,
     cmd_mcp_config,
+    cmd_provider_check,
     cmd_setup_agents,
     cmd_skill,
     cmd_skill_pack,
@@ -95,6 +96,7 @@ from .startup import (
     cmd_status,
     show_config,
     show_mcp_config,
+    show_provider_check,
     show_setup_agents,
     show_skill,
     show_skill_pack,
@@ -104,6 +106,7 @@ from .startup import (
 SHOWERS = {
     "status": show_status,
     "config": show_config,
+    "provider-check": show_provider_check,
     "papers": show_papers,
     "upload": show_upload,
     "wait": show_wait,
@@ -185,6 +188,11 @@ def build_parser() -> argparse.ArgumentParser:
     )
     config.add_argument("--checker", choices=CHECKERS, help="谁来复核：auto＝自动选另一家")
     config.add_argument("--minimax-plan", choices=PLANS, help="MiniMax 会员档位")
+    check = sub.add_parser(
+        "provider-check", parents=[common], help="用真 Key 测一家看图服务现在能不能用（发一张合成小图，消耗少量额度）"
+    )
+    check.add_argument("service", nargs="?", help="要测的服务，例如 opencode_go、modelscope、minimax")
+    check.add_argument("--all", action="store_true", help="把已经填了密钥的几家都测一遍")
     start = sub.add_parser("start", parents=[common], help="打开题有据")
     start.add_argument("--timeout", type=int, default=90)
     finish = sub.add_parser(
@@ -632,6 +640,7 @@ def build_parser() -> argparse.ArgumentParser:
 COMMANDS = {
     "status": cmd_status,
     "config": cmd_config,
+    "provider-check": cmd_provider_check,
     "start": cmd_start,
     "papers": cmd_papers,
     "upload": cmd_upload,

@@ -101,11 +101,17 @@ class Client:
         try:
             return self.opener.open(request, timeout=timeout)
         except urllib.error.HTTPError as error:
+            payload: dict = {}
             try:
-                message = json.loads(error.read().decode("utf-8")).get("error")
+                loaded = json.loads(error.read().decode("utf-8"))
+                if isinstance(loaded, dict):
+                    payload = loaded
             except (ValueError, UnicodeDecodeError, AttributeError):
-                message = None
-            raise CliError(message or f"题有据返回错误 {error.code}") from None
+                payload = {}
+            # 错误体不一定叫 error：连接测试失败时后端返回的是完整的探测结果，
+            # 真正的原因在 message 里。先认 error，再认 message，别丢成人话之外的东西。
+            message = payload.get("error") or payload.get("message")
+            raise CliError(str(message) if message else f"题有据返回错误 {error.code}") from None
         except (urllib.error.URLError, ConnectionError, TimeoutError, OSError) as error:
             raise CliError(
                 f"连不上题有据（{self.url}）。软件没有打开的话，运行 `tiyouju start`。", EXIT_NOT_RUNNING

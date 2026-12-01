@@ -250,7 +250,8 @@ def main(argv: list[str] | None = None) -> int:
         output = shower(result) if shower else json.dumps(result, ensure_ascii=False, indent=2)
         if output:
             print(output)
-    return 0
+    # 命令可以自带退出码（例如 provider-check 有一家没通过），默认仍是 0。
+    return int(result.get("exit_code", 0)) if isinstance(result, dict) else 0
 
 
 if __name__ == "__main__":

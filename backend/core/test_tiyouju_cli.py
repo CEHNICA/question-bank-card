@@ -11,6 +11,9 @@ import os
 import re
 import sys
 import tempfile
+import time
+import urllib.error
+import urllib.request
 from pathlib import Path
 from unittest import mock
 
@@ -47,6 +50,26 @@ class TiyoujuCliTests(LiveServerTestCase):
     # Match the app's IPv4-only listener. On Windows, localhost may try ::1
     # for a full connection timeout before falling back on every CLI request.
     host = "127.0.0.1"
+
+    @classmethod
+    def setUpClass(cls):
+        super().setUpClass()
+        # 机器忙的时候（比如同时在建安装包），LiveServerTestCase 偶尔还没绑定端口
+        # 就开始跑第一个用例，整批测试就败在「连不上题有据」上 —— 单跑又是通的。
+        # 先探到端口真的应答再放行。
+        deadline = time.monotonic() + 20
+        last_error: Exception | None = None
+        while time.monotonic() < deadline:
+            try:
+                with urllib.request.urlopen(f"{cls.live_server_url}/api/status", timeout=2) as reply:
+                    if reply.status < 500:
+                        return
+            except urllib.error.HTTPError:
+                return  # 端口已经应答（哪怕是 4xx 权限拦截）就算起来了
+            except Exception as error:  # noqa: BLE001 - 还在启动，继续等
+                last_error = error
+            time.sleep(0.1)
+        raise RuntimeError(f"本地测试服务器 20 秒内没有起来：{last_error}")
 
     def setUp(self):
         temp = tempfile.TemporaryDirectory(ignore_cleanup_errors=True)
@@ -129,6 +152,33 @@ class TiyoujuCliTests(LiveServerTestCase):
         code, missing = run_json("cards", "没有这份")
         self.assertEqual(code, 1)
         self.assertIn("找不到试卷", missing["error"])
+
+    def test_provider_check_reports_each_service_and_exits_when_one_fails(self):
+        # 设置页「保存并测试」的后端路径搬到了命令行：一次一个，或 --all 全测。
+        # 这里把真正的网络探测换掉，只验证命令怎么走、怎么报、退出码对不对。
+        from . import reader_test
+
+        seen: list[str] = []
+
+        def fake(service):
+            seen.append(service)
+            if service == "minimax":
+                return {"ok": True, "model": "MiniMax-M3", "message": "连接正常"}
+            return {"ok": False, "model": "Qwen/Qwen3.5-35B-A3B", "message": "这家服务商拒绝了这次请求"}
+
+        with mock.patch.object(reader_test, "test_reading_connection", side_effect=fake):
+            code, good = run_json("provider-check", "minimax")
+            self.assertEqual(code, 0, good)
+            self.assertTrue(good["ok"])
+            self.assertEqual(good["results"][0]["service"], "minimax")
+            self.assertEqual(good["results"][0]["model"], "MiniMax-M3")
+
+            code, bad = run_json("provider-check", "modelscope")
+            self.assertEqual(code, 3, bad)  # EXIT_NEEDS_USER：要使用者改配置
+            self.assertFalse(bad["ok"])
+            self.assertIn("拒绝了这次请求", bad["results"][0]["message"])
+
+        self.assertEqual(seen, ["minimax", "modelscope"])
 
     def test_cards_summary_option(self):
         code, cards = run_json("cards", "期中", "--summary")
