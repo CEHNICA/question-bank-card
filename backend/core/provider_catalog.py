@@ -8,6 +8,9 @@
 from __future__ import annotations
 
 import re
+import uuid
+
+from .version import APP_VERSION
 
 ARK_BASE = "https://ark.cn-beijing.volces.com/api/v3"
 MINIMAX_API_BASE = "https://api.minimax.cn/v1"
@@ -23,6 +26,21 @@ SILICONFLOW_BASE = "https://api.siliconflow.cn/v1"
 # OpenCode Go：一个 Key 走多家模型（DeepSeek / MiniMax / Qwen 等），OpenAI 兼容。
 OPENCODE_GO_BASE = "https://opencode.ai/inference/go/openai/v1"
 OPENCODE_GO_ANSWER_MODEL = "deepseek-v4.1-flash"
+
+# OpenCode Go 的网关不是裸的 OpenAI 兼容：它要求客户端自报身份，并带一个稳定的会话号，
+# 否则直接 400 MissingSessionID（"cannot be routed efficiently"）。会话号只用于路由与
+# 提示缓存，不承载任何内容，一个进程共用一个即可。
+OPENCODE_GO_SESSION = f"ses_{uuid.uuid4().hex}"
+OPENCODE_GO_USER_AGENT = f"TiYouJu/{APP_VERSION} (+https://tiyouju.com)"
+
+
+def request_headers(base_url: str) -> dict[str, str]:
+    """这家服务商额外要求的请求头；只影响网关，不碰密钥。"""
+    if not isinstance(base_url, str) or not base_url.startswith(OPENCODE_GO_BASE):
+        return {}
+    return {"User-Agent": OPENCODE_GO_USER_AGENT, "x-opencode-session": OPENCODE_GO_SESSION}
+
+
 MINIMAX_TEXT_MODELS = {
     "MiniMax-M2",
     *(f"MiniMax-M2.{version}{speed}" for version in (1, 5, 7) for speed in ("", "-highspeed")),

@@ -1313,7 +1313,7 @@ def _request(
         response = requests.post(
             config["base_url"] + "/chat/completions",
             json=payload,
-            headers={"Authorization": f"Bearer {key}"},
+            headers={"Authorization": f"Bearer {key}", **provider_catalog.request_headers(config["base_url"])},
             timeout=(15, 180),
             allow_redirects=False,
         )

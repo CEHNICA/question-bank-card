@@ -20,7 +20,7 @@ import re
 import requests
 from PIL import Image, ImageDraw
 
-from . import credential_settings, library_ai_settings, preferences, readers
+from . import credential_settings, library_ai_settings, preferences, provider_catalog, readers
 from .provider_catalog import VISION
 
 # 每家看图服务的官方接口地址（读题 worker 用的就是这几个）。
@@ -115,7 +115,11 @@ def test_reading_connection(service: str) -> dict:
     if optional:
         variants.append({k: v for k, v in payload.items() if k not in optional})
 
-    headers = {"Authorization": f"Bearer {key}", "Content-Type": "application/json"}
+    headers = {
+        "Authorization": f"Bearer {key}",
+        "Content-Type": "application/json",
+        **provider_catalog.request_headers(url),
+    }
     response = None
     try:
         for index, body_payload in enumerate(variants):

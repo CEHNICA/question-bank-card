@@ -804,7 +804,11 @@ def _post(url: str, key: str, payload: dict, timeout=(10, 150)) -> requests.Resp
                     json=payload,
                     timeout=actual_timeout,
                     allow_redirects=False,
-                    headers={"Authorization": f"Bearer {key}", "Content-Type": "application/json"},
+                    headers={
+                        "Authorization": f"Bearer {key}",
+                        "Content-Type": "application/json",
+                        **provider_catalog.request_headers(url),
+                    },
                 )
         except (requests.Timeout, requests.ConnectionError):
             if attempt == len(BACKOFF):

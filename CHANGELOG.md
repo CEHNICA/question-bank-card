@@ -3,6 +3,13 @@
 这里记录源码改动；可下载安装包的版本以 [Releases](https://github.com/CEHNICA/question-bank-card/releases) 为准。
 
 
+## 2.3.33
+
+**OpenCode Go 能用了：补上网关要的会话号；「保存更改」不再挂在“已保存”旁边。**
+
+- 修 OpenCode Go 的 `HTTP 400 MissingSessionID`：请求补上 `x-opencode-session` 与自己的 `TiYouJu` User-Agent。详见 [2.3.33 更新说明](docs/release-notes-v2.3.33.md)。本版 Windows 安装包未签名。
+- **网关请求头（`backend/core/provider_catalog.py`、`readers.py`、`library_ai_settings.py`、`reader_test.py`）**：读题、框选识读、连接测试、标签答案四条路都带同一份会话号；别的服务商不受影响。**配置底栏（`frontend/api-settings.js`、`frontend/api-redesign.css`）**：没有未保存改动时不显示「保存更改 / 放弃更改」，只留一行结果文字。
+
 ## 2.3.32
 
 **新增 OpenCode Go 服务商：一个 Key 用 DeepSeek / MiniMax / Qwen 等多家视觉模型。**

@@ -1177,9 +1177,12 @@
     }
 
     if (saveBtn) {
-      saveBtn.hidden = !dirty && !state.saving;
+      // 没有未保存的改动就不留保存按钮：上面那行「API 配置已保存」已经把话说完了，
+      // 旁边再摆一个按钮，只会让人以为还有东西没存。保存中也不留按钮，改由结果行
+      // 显示「正在加密保存配置…」。
+      saveBtn.hidden = !dirty || state.saving;
       saveBtn.disabled = isMutating();
-      saveBtn.textContent = state.saving ? "正在保存…" : "保存更改";
+      saveBtn.textContent = "保存更改";
     }
     if (discardBtn) {
       discardBtn.hidden = !dirty || state.saving;
@@ -1191,8 +1194,9 @@
     }
     if (statusMsg) statusMsg.hidden = dirty && state.lastStatusTone === "is-success";
     if (footer) {
-      footer.className = `credential-actions${dirty ? " is-dirty" : ""}`;
-      footer.hidden = state.mode !== "modal" && !dirty && !state.saving && !state.lastStatusMessage;
+      const clean = !dirty && !state.saving;
+      footer.className = `credential-actions${dirty ? " is-dirty" : ""}${clean ? " is-clean" : ""}`;
+      footer.hidden = state.mode !== "modal" && clean && !state.lastStatusMessage;
     }
   }
 

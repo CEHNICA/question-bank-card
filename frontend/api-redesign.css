@@ -578,6 +578,12 @@ body.settings-overlay-open {
   margin: 0;
 }
 
+/* 已经保存干净时，底栏只留结果文字：保存/放弃按钮一律不出现，免得「已保存」旁边
+   还摆一个「保存更改」，看着像还有东西没存。 */
+.api-unified-root .credential-actions.is-clean .button {
+  display: none !important;
+}
+
 .api-answering-switches {
   display: flex;
   flex-direction: column;

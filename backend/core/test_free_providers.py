@@ -261,6 +261,22 @@ class FreeProviderTests(SimpleTestCase):
         self.assertEqual(optional, ("reasoning_effort",))
         self.assertNotIn("reasoning_effort", {k: v for k, v in payload.items() if k not in optional})
 
+    def test_opencode_go_requests_carry_the_session_header_and_own_user_agent(self):
+        # 网关缺 x-opencode-session 会直接 400 MissingSessionID，并要求客户端自报 UA。
+        sent = {}
+
+        def post(url, json=None, timeout=None, allow_redirects=None, headers=None):
+            sent["url"], sent["headers"] = url, headers or {}
+            return _Response(200, text="好")
+
+        with mock.patch.object(readers.requests, "post", side_effect=post):
+            readers._post("https://opencode.ai/inference/go/openai/v1/chat/completions", "k", {"model": "x"})
+        self.assertEqual(sent["headers"]["x-opencode-session"], provider_catalog.OPENCODE_GO_SESSION)
+        self.assertTrue(sent["headers"]["User-Agent"].startswith("TiYouJu/"))
+        # 别的服务商不该被塞上这些头
+        self.assertEqual(provider_catalog.request_headers("https://api.minimax.cn/v1"), {})
+
+
     def test_zhipu_vision_disables_thinking_and_auto_route_allows_fallback_under_selected_only(self):
         from . import features
 

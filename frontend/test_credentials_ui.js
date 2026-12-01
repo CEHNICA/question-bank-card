@@ -261,6 +261,11 @@ function basePayload() {
   assert.equal(enterSaveCount, 1, "pressing Enter in an input saves immediately");
   assert.equal(uxHarness.windowObj.APISettings.hasUnsavedChanges(), false);
   assert.equal(uxHarness.nodes.get("credentialSave").hidden, true, "save button hides again after save");
+  // 保存干净后底栏只留结果文字：不再摆一个「保存更改」，也不留「放弃更改」
+  const cleanFooter = uxHarness.nodes.get("credentialResult").parentElement;
+  assert.ok(String(cleanFooter.className).includes("is-clean"), "clean footer is marked is-clean");
+  assert.equal(uxHarness.nodes.get("credentialDiscard").hidden, true);
+  assert.match(uxHarness.nodes.get("credentialResult").textContent, /API 配置已保存/);
 
   // 触发读题连接测试返回 HTTP 409：不得吞掉后端 message
   const readingPanel = uxHarness.nodes.get("apiSettingsReadingPanel");
