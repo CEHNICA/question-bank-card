@@ -8,10 +8,16 @@
 3. 逐条检查旧版短语是否仍出现在新版文本中
 4. 打印新增短语（应该只有首屏刻意加的那几条）
 
+主动精简文案时（而不是改版时），用 --baseline 指定一个基线文件：
+    python website/tools/check_hero_copy.py --baseline website/tools/copy-baseline.txt
+基线文件里每行一条「必须保留的关键短语」——只保功能承诺，不保具体措辞，
+因为精简的目正是换掉啰嗦的说法。
+
 在仓库根目录执行：
     python website/tools/check_hero_copy.py
 """
 
+import argparse
 import re
 import subprocess
 import sys
@@ -59,6 +65,42 @@ def is_version_phrase(phrase: str) -> bool:
 
 
 def main() -> int:
+    parser = argparse.ArgumentParser()
+    parser.add_argument(
+        "--baseline",
+        help="基线文件：每行一条必须保留的关键短语。给了它就只查这些短语，不再逐字比对旧版。",
+    )
+    args = parser.parse_args()
+
+    new_html = INDEX.read_text(encoding="utf-8")
+    new_text = plain_text(new_html)
+
+    # ---- 模式 B：给基线短语表，只查关键承诺是否还在 ----
+    if args.baseline:
+        baseline_path = Path(args.baseline)
+        if not baseline_path.is_absolute():
+            baseline_path = REPO_ROOT / baseline_path
+        required = [
+            line.strip()
+            for line in baseline_path.read_text(encoding="utf-8").splitlines()
+            if line.strip() and not line.strip().startswith("#")
+        ]
+        missing = [p for p in required if p not in new_text]
+        print(f"关键承诺 {len(required)} 条 / 新版可见字符 {len(new_text)}")
+        if missing:
+            print("\n丢失的关键承诺：")
+            for p in missing:
+                print(f"  MISSING  {p}")
+            failures.append(f"丢失 {len(missing)} 条关键承诺")
+        else:
+            print("\n  OK   关键承诺全部保留")
+        if failures:
+            print("\nFAILED: " + "; ".join(failures))
+            return 1
+        print("\nALL CHECKS PASSED")
+        return 0
+
+    # ---- 模式 A：默认，逐字比对 git HEAD ----
     old_html = subprocess.run(
         ["git", "show", "HEAD:website/public/index.html"],
         cwd=REPO_ROOT,
@@ -67,10 +109,8 @@ def main() -> int:
         encoding="utf-8",
         check=True,
     ).stdout
-    new_html = INDEX.read_text(encoding="utf-8")
 
     old_text = plain_text(old_html)
-    new_text = plain_text(new_html)
 
     old_phrases = [p for p in phrases(old_text) if not is_version_phrase(p)]
     new_phrases = [p for p in phrases(new_text) if not is_version_phrase(p)]
