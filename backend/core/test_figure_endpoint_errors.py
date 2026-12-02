@@ -15,17 +15,17 @@ import hashlib
 import tempfile
 from pathlib import Path
 
-import fitz
+import pymupdf
 from django.test import TestCase, override_settings
 
 from .models import Paper, Question
 
 
 def original_pdf(pages=2):
-    document = fitz.open()
+    document = pymupdf.open()
     for index in range(pages):
         page = document.new_page(width=595, height=842)
-        page.draw_rect(fitz.Rect(50, 90, 470, 330), color=(1, 0, 0), fill=(index / 3, 0.3, 0.7))
+        page.draw_rect(pymupdf.Rect(50, 90, 470, 330), color=(1, 0, 0), fill=(index / 3, 0.3, 0.7))
     data = document.tobytes()
     document.close()
     return data

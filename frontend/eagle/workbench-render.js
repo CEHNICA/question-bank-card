@@ -1069,12 +1069,33 @@
 
     function formatFolderCreatedLabel(ms) {
       if (!ms) return '创建时间未知';
+      const cacheKey = (typeof ms === 'number' || typeof ms === 'string') ? String(ms) : '';
+      const memo = formatFolderCreatedLabel._memo || (formatFolderCreatedLabel._memo = new Map());
+      if (cacheKey && memo.has(cacheKey)) return memo.get(cacheKey);
       try {
         const date = new Date(ms);
         // try/catch 接不住 "Invalid Date"：new Date(坏值) 不会抛异常，只是把文本化成
         // "Invalid Date" 摆给老师看。无效就当不知道，不猜。
         if (Number.isNaN(date.getTime())) return '创建时间未知';
-        return date.toLocaleString('zh-CN', { hour12: false });
+        let fmt = formatFolderCreatedLabel._fmt;
+        if (!fmt && typeof Intl !== 'undefined' && typeof Intl.DateTimeFormat === 'function') {
+          fmt = new Intl.DateTimeFormat('zh-CN', {
+            hour12: false,
+            year: 'numeric',
+            month: 'numeric',
+            day: 'numeric',
+            hour: '2-digit',
+            minute: '2-digit',
+            second: '2-digit'
+          });
+          formatFolderCreatedLabel._fmt = fmt;
+        }
+        const out = fmt ? fmt.format(date) : date.toLocaleString('zh-CN', { hour12: false });
+        if (cacheKey) {
+          if (memo.size > 2000) memo.clear();
+          memo.set(cacheKey, out);
+        }
+        return out;
       } catch (e) {
         return '创建时间未知';
       }
@@ -1101,24 +1122,36 @@
       return { byId, childMap };
     }
 
-    function buildUserFolderTreeNodesForParent(parentKey, inheritedMode = null) {
-      const list = readUserFolders();
+    function buildUserFolderTreeNodesForParent(parentKey, inheritedMode = null, preloaded = null) {
+      const list = (preloaded && preloaded.foldersList)
+        || (typeof readUserFoldersCached === 'function' ? readUserFoldersCached() : readUserFolders());
       if (!list.length) return [];
-      const { childMap } = buildUserFolderChildMap(list);
+      const { childMap } = (preloaded && preloaded.userChildMap) || buildUserFolderChildMap(list);
       const effectiveParentKey = (!parentKey || parentKey === '__root__') ? 'section:folders' : String(parentKey);
       const parentMode = inheritedMode || getExplicitFolderSortMode(effectiveParentKey) || resolveFolderSortMode('section:folders');
-      const placements = typeof readDocPlacements === 'function' ? readDocPlacements() : {};
-      const overrides = typeof readDocFolderOverrides === 'function' ? readDocFolderOverrides() : {};
-      const preloaded = { overrides, foldersList: list, placements, chaptersAssigned: true };
+      const placements = (preloaded && preloaded.placements)
+        || (typeof readDocPlacements === 'function' ? readDocPlacements({ _cached: true }) : {});
+      const overrides = (preloaded && preloaded.overrides)
+        || (typeof readDocFolderOverridesCached === 'function'
+          ? readDocFolderOverridesCached()
+          : (typeof readDocFolderOverrides === 'function' ? readDocFolderOverrides() : {}));
+      const preloadedCtx = (preloaded && preloaded.foldersList === list && preloaded.userChildMap)
+        ? preloaded
+        : Object.assign({}, preloaded || {}, {
+            overrides,
+            foldersList: list,
+            placements,
+            chaptersAssigned: true,
+          });
       const build = (item, curParentMode = parentMode) => {
         const nodeId = 'userfolder:' + item.id;
         const folderMode = getExplicitFolderSortMode(nodeId) || curParentMode;
         const ufKids = (childMap.get(item.id) || []).map(child => build(child, folderMode));
         const docKids = typeof buildPlacedDocTreeNodesForParent === 'function'
-          ? buildPlacedDocTreeNodesForParent(item.id, folderMode, preloaded)
+          ? buildPlacedDocTreeNodesForParent(item.id, folderMode, preloadedCtx)
           : [];
         const kids = sortFolderTreeNodes(ufKids.concat(docKids), folderMode);
-        const memberSet = collectUserFolderQuestionIds(item.id, list);
+        const memberSet = collectUserFolderQuestionIds(item.id, list, null, preloadedCtx);
         const createdAtMs = folderCreatedAtMs(item);
         const sortRaw = Number(item.sortOrder);
         return {
@@ -1138,8 +1171,8 @@
       return sortFolderTreeNodes((childMap.get(parentKey || '__root__') || []).map(child => build(child, parentMode)), parentMode);
     }
 
-    function buildUserFolderTreeNodes(inheritedMode = null) {
-      return buildUserFolderTreeNodesForParent('__root__', inheritedMode);
+    function buildUserFolderTreeNodes(inheritedMode = null, preloaded = null) {
+      return buildUserFolderTreeNodesForParent('__root__', inheritedMode, preloaded);
     }
 
     function buildCustomSmartFolderTreeNodes(inheritedMode = null) {

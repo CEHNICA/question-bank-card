@@ -1162,7 +1162,6 @@
     let quickLookQuestionIndex = 0;
     let recentEagleSave = null;
     let recentEagleSaveTimer = 0;
-    let quickLookShowAnalysis = false;
 
     // KaTeX 标准配置与宏定义
     const KATEX_OPTIONS = {
@@ -1994,8 +1993,6 @@
      * @param {string} cls Tailwind 尺寸与对齐类
      * @returns {string} SVG 字符串
      */
-    let oneNoteBusyQid = '';
-
     // 渲染右侧属性栏 OneNote 联动区域（支持横向同画布多刷与历史节点对象级回跳）
     const oneNotePrewarmedIds = new Set();
     let oneNotePrewarmTimer = null;
@@ -3422,789 +3419,6 @@
       if (menuEl) menuEl.classList.add('hidden');
       activeContextMenuPaperId = null;
       activeContextMenuSortTargetId = null;
-    }
-
-    // ================= OneNote 知识库联动函数 =================
-    // 建页要等题面图和 OneNote 一起完成，短提示会先消失。这条进度条停到本次操作结束。
-    let oneNoteBusyTimer = null;
-    let oneNoteBusyToken = 0;
-
-    const ONE_NOTE_CREATE_STEPS = [
-      { title: '正在操作 OneNote', detail: '正在建页并打开' },
-      { title: '正在操作 OneNote', detail: '马上好' },
-    ];
-    const ONE_NOTE_OPEN_STEPS = [
-      { title: '正在操作 OneNote', detail: '正在打开这道题的笔记' },
-      { title: '正在操作 OneNote', detail: '马上好' },
-    ];
-    // OneNote 自己的 Ctrl + Page Up / Page Down 仍可翻页；只在连续做题的等待条里
-    // 温柔提一次，不写进每一页，也不在题面上反复写。
-
-    function oneNoteBusyBlocked() {
-      if (!oneNoteBusyQid) return false;
-      showToast('OneNote 还在处理，请稍候', 'info');
-      return true;
-    }
-
-    function refreshOneNoteBusyButton() {
-      if (typeof questionsData === 'undefined' || !Array.isArray(questionsData)) return;
-      const visible = questionsData.find(item => item.id === currentActiveQuestionId);
-      if (visible) renderInspectorOneNoteBox(visible);
-    }
-
-    function showOneNoteBusy(qid, steps) {
-      const token = ++oneNoteBusyToken;
-      oneNoteBusyQid = String(qid);
-      const bar = document.getElementById('onenoteBusyBar');
-      const titleEl = document.getElementById('onenoteBusyTitle');
-      const detailEl = document.getElementById('onenoteBusyDetail');
-      const hintEl = document.getElementById('onenoteBusyHint');
-      if (bar) bar.classList.remove('hidden');
-      const started = Date.now();
-      let stepIndex = 0;
-      const paint = () => {
-        if (token !== oneNoteBusyToken) return;
-        const step = steps[Math.min(stepIndex, steps.length - 1)];
-        const seconds = Math.floor((Date.now() - started) / 1000);
-        if (titleEl) titleEl.textContent = step.title;
-        if (detailEl) {
-          detailEl.textContent = seconds > 0 ? `${step.detail} · 已用 ${seconds} 秒` : step.detail;
-        }
-        if (hintEl) {
-          hintEl.textContent = step.hint || '';
-          hintEl.classList.toggle('hidden', !step.hint);
-        }
-      };
-      paint();
-      clearInterval(oneNoteBusyTimer);
-      oneNoteBusyTimer = setInterval(() => {
-        if (token !== oneNoteBusyToken) return;
-        const elapsed = Math.floor((Date.now() - started) / 1000);
-        if (stepIndex < steps.length - 1 && elapsed >= (stepIndex + 1) * 4) stepIndex += 1;
-        paint();
-      }, 1000);
-      refreshOneNoteBusyButton();
-      return token;
-    }
-
-    function hideOneNoteBusy(token) {
-      if (token != null && token !== oneNoteBusyToken) return;
-      oneNoteBusyQid = '';
-      clearInterval(oneNoteBusyTimer);
-      oneNoteBusyTimer = null;
-      const bar = document.getElementById('onenoteBusyBar');
-      if (bar) bar.classList.add('hidden');
-      const hintEl = document.getElementById('onenoteBusyHint');
-      if (hintEl) {
-        hintEl.textContent = '';
-        hintEl.classList.add('hidden');
-      }
-      refreshOneNoteBusyButton();
-    }
-
-    /**
-     * 统一入口：从题库进入 OneNote。
-     * - 尚未关联：在 OneNote 中创建答题页并跳转过去；
-     * - 已经关联：直接打开原来那一页（保留已写的手写内容，不会重新建页覆盖）。
-     */
-    async function goOneNote(qid) {
-      if (oneNoteBusyBlocked()) return;
-      const q = questionsData.find(item => item.id === qid);
-      if (!q) return;
-      if (hasQuestionOneNote(q)) {
-        await openOneNotePage(qid);
-        return;
-      }
-      await startOneNoteAttempt(qid);
-    }
-
-    async function openOneNotePage(qid, objectId = '', practicePageId = '') {
-      const q = questionsData.find(item => item.id === qid);
-      if (!q || !q.onenote || (!q.onenote.url && !q.onenote.page_id)) {
-        showToast('该题目尚未关联 OneNote 笔记', 'error');
-        return;
-      }
-      if (oneNoteBusyBlocked()) return;
-      if (typeof markQuestionIntentionallyViewed === 'function') markQuestionIntentionallyViewed(qid);
-
-      // 全屏时先让出前台，否则 OneNote 会被置顶的题有据压在后面。
-      releaseAppTopmostForExternalApp();
-      // 统一交由本机后端通过 COM / 系统协议直接唤起 OneNote，不在前端点击 <a target="_blank">，
-      // 避免 Edge/Chrome 应用窗口(--app)模式弹出多余的空白浏览器窗口。
-      const token = showOneNoteBusy(qid, ONE_NOTE_OPEN_STEPS);
-      try {
-        const payload = {};
-        if (objectId) payload.object_id = String(objectId);
-        if (practicePageId) payload.practice_page_id = String(practicePageId);
-        const fetchOpts = Object.keys(payload).length
-          ? {
-              method: 'POST',
-              headers: { 'Content-Type': 'application/json', 'X-QB-Request': '1' },
-              body: JSON.stringify(payload)
-            }
-          : { method: 'POST', headers: { 'X-QB-Request': '1' } };
-        const resp = await fetch(`${API_BASE}/api/library/${qid}/onenote/open?wait=1`, fetchOpts);
-        const data = await resp.json().catch(() => ({}));
-        if (data.ok) {
-          if (data.onenote && typeof data.onenote === 'object') {
-            q.onenote = data.onenote;
-          } else {
-            const nowIso = new Date().toISOString();
-            q.onenote = Object.assign({}, q.onenote, { last_opened_at: nowIso, last_active_at: nowIso });
-          }
-          if (typeof updateRecentViewBadges === 'function') updateRecentViewBadges();
-          const message = practicePageId
-            ? '已打开这天的练习页'
-            : (objectId ? '已定位到 OneNote 指定刷题区' : '已在 OneNote 中打开');
-          showToast(message, 'success');
-          return;
-        }
-        showToast(data.error || '未能唤起 OneNote', 'error');
-      } catch (_) {
-        showToast('打开 OneNote 失败，请确认 OneNote 已启动', 'error');
-      } finally {
-        hideOneNoteBusy(token);
-      }
-    }
-
-    async function startOneNoteAttempt(qid) {
-      const q = questionsData.find(item => item.id === qid);
-      if (!q) return;
-      if (oneNoteBusyBlocked()) return;
-      if (typeof markQuestionIntentionallyViewed === 'function') markQuestionIntentionallyViewed(qid);
-      releaseAppTopmostForExternalApp();
-      const token = showOneNoteBusy(qid, ONE_NOTE_CREATE_STEPS);
-      try {
-        const hadNote = hasQuestionOneNote(q);
-        const resp = await fetch(`${API_BASE}/api/library/${qid}/onenote/attempt`, {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json', 'X-QB-Request': '1' },
-          body: '{}'
-        });
-        const data = await resp.json().catch(() => ({}));
-        if (!resp.ok || !data.ok) {
-          showToast(data.error || '未能写入 OneNote 刷题区', 'error');
-          return;
-        }
-        q.onenote = data.onenote;
-        refreshOneNoteFilterAndCounts();
-        const attempts = (data.onenote && Array.isArray(data.onenote.attempts)) ? data.onenote.attempts : [];
-        const latest = attempts[attempts.length - 1];
-        if (data.warning) {
-          showToast(data.warning, 'info');
-        } else {
-          showToast(hadNote && latest && latest.label ? `已新增并打开「${latest.label}」重做区` : '已创建并打开 OneNote 笔记', 'success');
-        }
-      } catch (err) {
-        showToast('写入 OneNote 笔记异常: ' + err.message, 'error');
-      } finally {
-        hideOneNoteBusy(token);
-      }
-    }
-
-    async function batchOpenOneNote() {
-      const ids = new Set(
-        filteredQuestions.filter(q => selectedQuestionIds.has(q.id)).map(q => q.id)
-      );
-      selectedQuestionIds.forEach(id => ids.add(id));
-      await openOneNotePractice({ ids: Array.from(ids) });
-    }
-
-    function resolveFolderTreeNode(nodeId) {
-      const key = String(nodeId || '').trim();
-      if (!key) return null;
-      const registered = (typeof folderNodeRegistry !== 'undefined' && folderNodeRegistry && typeof folderNodeRegistry.get === 'function')
-        ? folderNodeRegistry.get(key)
-        : null;
-      if (registered) return registered;
-      if (key === 'all') return { id: 'all', type: 'all', label: '全部题库', children: [] };
-      if (key.startsWith('smart:')) {
-        return { id: key, type: 'smart', smartKey: key.slice('smart:'.length), label: key, children: [] };
-      }
-      if (key.startsWith('userfolder:')) {
-        const fid = key.slice('userfolder:'.length);
-        const uf = typeof readUserFolders === 'function' ? readUserFolders().find(f => String(f.id) === fid) : null;
-        return { id: key, type: 'userfolder', folderId: fid, label: (uf && uf.name) || key, children: [] };
-      }
-      if (key.startsWith('paper:') || key.startsWith('book:')) {
-        const isBook = key.startsWith('book:');
-        const pid = key.slice(isBook ? 5 : 6);
-        const paper = (typeof papersData !== 'undefined' && Array.isArray(papersData))
-          ? papersData.find(p => String(p.id) === pid)
-          : null;
-        return { id: key, type: isBook ? 'book' : 'paper', paperId: pid, label: (paper && paper.name) || key, children: [] };
-      }
-      if (key.startsWith('custom:')) {
-        const cid = key.slice('custom:'.length);
-        const csf = typeof readCustomSmartFolders === 'function'
-          ? readCustomSmartFolders().find(c => String(c.id) === cid)
-          : null;
-        return { id: key, type: 'custom', customId: cid, label: (csf && csf.name) || key, children: [] };
-      }
-      if (key.startsWith('tag:')) {
-        const tid = key.slice('tag:'.length);
-        const list = (typeof tagCatalogue !== 'undefined' && Array.isArray(tagCatalogue)) ? tagCatalogue : [];
-        const byId = new Map(list.map(t => [String(t.id), t]));
-        const rootTag = byId.get(tid);
-        if (!rootTag) return null;
-        const buildNode = (t, seen) => {
-          const curId = String(t.id);
-          if (seen.has(curId)) return null;
-          seen.add(curId);
-          const kids = list
-            .filter(item => item && item.active !== false && Array.isArray(item.parent_ids) && item.parent_ids.map(String).includes(curId))
-            .map(item => buildNode(item, seen))
-            .filter(Boolean);
-          return { id: 'tag:' + curId, type: 'tag', tagId: curId, label: t.name || curId, children: kids };
-        };
-        return buildNode(rootTag, new Set());
-      }
-      return null;
-    }
-
-    function buildFolderNodeFilterSpec(node) {
-      if (!node) return null;
-      const currentSort = (typeof filterState !== 'undefined' && filterState && filterState.sortBy)
-        ? filterState.sortBy
-        : 'number';
-      if (node.type === 'all') {
-        return { folderType: 'all', sortBy: currentSort };
-      }
-      if (node.type === 'userfolder') {
-        return node.folderId ? { folderType: 'userfolder', userFolderId: node.folderId, sortBy: currentSort } : null;
-      }
-      if (node.type === 'paper' || node.type === 'book') {
-        return node.paperId
-          ? { folderType: node.type, paperId: node.paperId, folderPaperIds: [node.paperId], sortBy: currentSort }
-          : null;
-      }
-      if (node.type === 'bookchapter') {
-        return {
-          folderType: 'bookchapter',
-          folderSections: [{
-            paperId: node.paperId,
-            kind: 'chapter',
-            value: node.chapterNo,
-            groupName: node.chapterGroupName || ''
-          }],
-          sortBy: currentSort
-        };
-      }
-      if (node.type === 'booksection') {
-        return {
-          folderType: 'booksection',
-          folderSections: [{
-            paperId: node.paperId,
-            kind: 'section',
-            chapterNo: node.chapterNo,
-            groupName: node.chapterGroupName || '',
-            value: node.sectionName,
-            matchMode: node.sectionMatchMode || 'exact'
-          }],
-          sortBy: currentSort
-        };
-      }
-      if (node.type === 'tag') {
-        const tagIds = typeof collectTagIds === 'function'
-          ? collectTagIds(node)
-          : (node.tagId ? [node.tagId] : []);
-        if (!tagIds.length) return null;
-        return { folderType: 'tag', folderTagIds: tagIds, sortBy: currentSort };
-      }
-      if (node.type === 'group') {
-        const folderPaperIds = [];
-        const folderTagIds = [];
-        const groupUserFolderIds = [];
-        (node.children || []).forEach(c => {
-          if (!c) return;
-          if (c.type === 'paper' || c.type === 'book') folderPaperIds.push(c.paperId);
-          else if (c.type === 'tag') {
-            const tids = typeof collectTagIds === 'function' ? collectTagIds(c) : (c.tagId ? [c.tagId] : []);
-            folderTagIds.push.apply(folderTagIds, tids);
-          } else if (c.type === 'userfolder' && c.folderId) {
-            groupUserFolderIds.push(c.folderId);
-          }
-        });
-        if (!folderPaperIds.length && !folderTagIds.length && !groupUserFolderIds.length) return null;
-        return {
-          folderType: 'group',
-          folderPaperIds,
-          folderTagIds,
-          _groupUserFolderIds: groupUserFolderIds,
-          sortBy: currentSort
-        };
-      }
-      if (node.type === 'smart') {
-        if (node.smartKey === 'recent') {
-          const isCurrentRecent = typeof filterState !== 'undefined' && filterState && filterState.smartFilter === 'recent';
-          return {
-            folderType: 'smart',
-            smartFilter: 'recent',
-            recentWindow: isCurrentRecent
-              ? (typeof resolveRecentWindowKey === 'function' ? resolveRecentWindowKey(filterState.recentWindow) : (filterState.recentWindow || '30d'))
-              : (typeof readPreferredRecentWindow === 'function' ? readPreferredRecentWindow() : '30d'),
-            recentOnlyOneNote: isCurrentRecent && Boolean(filterState.recentOnlyOneNote),
-            sortBy: currentSort
-          };
-        }
-        return { folderType: 'smart', smartFilter: node.smartKey || '', sortBy: currentSort };
-      }
-      if (node.type === 'custom') {
-        const item = typeof readCustomSmartFolders === 'function'
-          ? readCustomSmartFolders().find(x => x.id === node.customId)
-          : null;
-        if (!item) return null;
-        const f = item.filter || {};
-        return {
-          keyword: f.keyword || '',
-          paperId: f.paperId || '',
-          paperName: f.paperName || '',
-          userFolderId: f.userFolderId || '',
-          folderPaperIds: (f.paperIds || f.folderPaperIds || []).slice(),
-          folderTagIds: (f.tagIds || f.folderTagIds || []).slice(),
-          folderSections: (f.sections || f.folderSections || []).slice(),
-          smartFilter: f.smartFilter || '',
-          recentWindow: f.smartFilter === 'recent'
-            ? (typeof resolveRecentWindowKey === 'function' ? resolveRecentWindowKey(f.recentWindow) : (f.recentWindow || '30d'))
-            : '',
-          recentOnlyOneNote: Boolean(f.recentOnlyOneNote),
-          chapter: f.chapter || '',
-          questionTypes: (f.questionTypes || []).slice(),
-          difficultyStars: (f.difficultyStars || []).slice(),
-          difficultyMinStar: f.difficultyMinStar || null,
-          hasAnswer: !!f.hasAnswer,
-          hasAnalysis: !!f.hasAnalysis,
-          hasOneNote: !!f.hasOneNote,
-          selectedTagIds: (f.selectedTagIds || []).slice(),
-          excludedTagIds: (f.excludedTagIds || []).slice(),
-          tagLogic: f.tagLogic || 'and',
-          tagAgePreset: f.tagAgePreset || '',
-          sortBy: f.sortBy || 'number',
-          datePreset: f.datePreset || '',
-          dateFrom: f.dateFrom || '',
-          dateTo: f.dateTo || '',
-          excludeUsedMode: f.excludeUsedMode || '',
-          folderType: 'custom'
-        };
-      }
-      return null;
-    }
-
-    function collectFolderNodeDocumentIds(node, spec) {
-      const docIds = new Set();
-      if (spec) {
-        if (spec.paperId) docIds.add(String(spec.paperId));
-        (spec.folderPaperIds || []).forEach(id => { if (id) docIds.add(String(id)); });
-        (spec.folderSections || []).forEach(sec => { if (sec && sec.paperId) docIds.add(String(sec.paperId)); });
-      }
-      const walkChildren = (n) => {
-        if (!n) return;
-        if ((n.type === 'paper' || n.type === 'book') && n.paperId) docIds.add(String(n.paperId));
-        (n.children || []).forEach(walkChildren);
-      };
-      walkChildren(node);
-      if (
-        spec && (spec.userFolderId || (spec._groupUserFolderIds && spec._groupUserFolderIds.length)) &&
-        typeof readUserFolders === 'function' &&
-        typeof collectFolderSubtreeIds === 'function' &&
-        typeof getEffectiveDocParentId === 'function' &&
-        typeof papersData !== 'undefined' && Array.isArray(papersData)
-      ) {
-        const foldersList = readUserFolders();
-        const ufIds = new Set();
-        if (spec.userFolderId) collectFolderSubtreeIds(foldersList, spec.userFolderId).forEach(id => ufIds.add(id));
-        (spec._groupUserFolderIds || []).forEach(fid => {
-          collectFolderSubtreeIds(foldersList, fid).forEach(id => ufIds.add(id));
-        });
-        if (ufIds.size) {
-          const placements = typeof readDocPlacements === 'function' ? readDocPlacements() : {};
-          papersData.forEach(p => {
-            if (!p || (p.published || 0) <= 0) return;
-            const eff = getEffectiveDocParentId(p.id, p.materialType || 'exam', foldersList, placements);
-            if (ufIds.has(eff)) docIds.add(String(p.id));
-          });
-        }
-      }
-      return Array.from(docIds);
-    }
-
-    async function fetchAndUpsertLibrarySlice(url, errorLabel) {
-      if (typeof fetch !== 'function' || typeof upsertLibraryItemsById !== 'function') return true;
-      try {
-        const res = await fetch(url, {
-          headers: { 'X-QB-Request': '1', 'Referer': window.location.href }
-        });
-        if (!res.ok) {
-          showToast(`${errorLabel}（HTTP ${res.status}）`, 'error');
-          return false;
-        }
-        const data = await res.json().catch(() => ({}));
-        const rawItems = Array.isArray(data.items) ? data.items : [];
-        if (rawItems.length && typeof convertLibraryListItem === 'function') {
-          rawItems.forEach(it => {
-            if (it && it.draft_id && typeof loadedSourceQuestionIds !== 'undefined') {
-              loadedSourceQuestionIds.add(String(it.draft_id));
-            }
-          });
-          upsertLibraryItemsById(rawItems.map((item, idx) => convertLibraryListItem(item, idx)));
-        }
-        return true;
-      } catch (_) {
-        showToast(`${errorLabel}，请重试`, 'error');
-        return false;
-      }
-    }
-
-    async function fetchMissingLibraryQuestionsByIds(rawIds) {
-      if (typeof fetch !== 'function' || typeof upsertLibraryItemsById !== 'function') return true;
-      const existing = new Set((questionsData || []).map(q => String(q.id)));
-      const uuidPattern = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
-      const missing = [];
-      const seen = new Set();
-      for (const raw of (rawIds || [])) {
-        const id = String(raw || '').trim();
-        if (!id || seen.has(id) || existing.has(id) || !uuidPattern.test(id)) continue;
-        seen.add(id);
-        missing.push(id);
-      }
-      if (!missing.length) return true;
-      for (let i = 0; i < missing.length; i += 100) {
-        const chunk = missing.slice(i, i + 100);
-        const url = `${API_BASE}/api/library?ids=${encodeURIComponent(chunk.join(','))}&bulk=1&limit=${chunk.length}&slim=1`;
-        const ok = await fetchAndUpsertLibrarySlice(url, '补全文件夹题目失败');
-        if (!ok) return false;
-      }
-      return true;
-    }
-
-    async function ensureFolderNodeQuestionsLoaded(node, spec) {
-      if (!spec) return true;
-      const docIds = collectFolderNodeDocumentIds(node, spec);
-      if (docIds.length && typeof papersData !== 'undefined' && Array.isArray(papersData) && typeof ensureDocumentQuestionsLoaded === 'function') {
-        for (const docId of docIds) {
-          const targetPaper = papersData.find(p => String(p.id) === docId);
-          const wantTotal = (targetPaper && targetPaper.published) || 0;
-          if (!targetPaper || wantTotal <= 0 || typeof fetch !== 'function') continue;
-          let existingCount = 0;
-          for (let i = 0; i < questionsData.length; i++) {
-            if (String(questionsData[i].documentId) === docId) existingCount += 1;
-          }
-          if (existingCount < wantTotal) {
-            const res = await ensureDocumentQuestionsLoaded(docId, targetPaper, wantTotal, { silentSentinel: true });
-            if (res && res.ok === false) return false;
-          }
-        }
-      }
-      if (spec.smartFilter === 'recent' && typeof ensureRecentViewedLoaded === 'function') {
-        await ensureRecentViewedLoaded(spec.recentWindow, { onlyOneNote: Boolean(spec.recentOnlyOneNote) });
-      }
-      const needsLibraryCheck =
-        (typeof libraryTotalCount === 'number' && questionsData.length < libraryTotalCount) ||
-        Boolean(typeof libraryBackgroundPending !== 'undefined' && libraryBackgroundPending) ||
-        Boolean(typeof libraryOnDemandMode !== 'undefined' && libraryOnDemandMode);
-      if (!needsLibraryCheck || typeof fetch !== 'function') return true;
-
-      const missingCandidates = [];
-      if (spec.userFolderId && typeof collectUserFolderQuestionIds === 'function') {
-        collectUserFolderQuestionIds(spec.userFolderId).forEach(id => missingCandidates.push(id));
-      }
-      (spec._groupUserFolderIds || []).forEach(fid => {
-        if (typeof collectUserFolderQuestionIds === 'function') {
-          collectUserFolderQuestionIds(fid).forEach(id => missingCandidates.push(id));
-        }
-      });
-      if (typeof readDocFolderOverridesCached === 'function' || typeof readDocFolderOverrides === 'function') {
-        const overrides = typeof readDocFolderOverridesCached === 'function' ? readDocFolderOverridesCached() : readDocFolderOverrides();
-        docIds.forEach(docId => {
-          const ov = overrides && overrides[docId];
-          if (ov && Array.isArray(ov.added)) ov.added.forEach(id => missingCandidates.push(id));
-        });
-      }
-      if (spec.smartFilter === 'favorites' && typeof favoritesSet !== 'undefined' && favoritesSet) {
-        favoritesSet.forEach(id => missingCandidates.push(id));
-      }
-      if (missingCandidates.length) {
-        const ok = await fetchMissingLibraryQuestionsByIds(missingCandidates);
-        if (!ok) return false;
-      }
-
-      if (node && node.type === 'tag' && spec.folderTagIds && spec.folderTagIds.length) {
-        const localCount = resolveFolderNodeQuestions(node, spec).length;
-        if (localCount <= 50) {
-          const url = `${API_BASE}/api/library?tag_any=${encodeURIComponent(spec.folderTagIds.join(','))}&bulk=1&limit=100&offset=0&slim=1`;
-          const ok = await fetchAndUpsertLibrarySlice(url, '读取标签题目失败');
-          if (!ok) return false;
-        }
-      }
-      return true;
-    }
-
-    function resolveFolderNodeQuestions(node, spec) {
-      if (!spec) return [];
-      const membershipCache = buildFilterMembershipCache(spec);
-      let matched = [];
-      if (node && node.type === 'group') {
-        const hasSpecFolders = Boolean((spec.folderPaperIds && spec.folderPaperIds.length) || (spec.folderTagIds && spec.folderTagIds.length));
-        const extraUfSet = new Set();
-        (spec._groupUserFolderIds || []).forEach(fid => {
-          if (typeof collectUserFolderQuestionIds === 'function') {
-            collectUserFolderQuestionIds(fid, membershipCache.folders).forEach(id => extraUfSet.add(String(id)));
-          }
-        });
-        matched = questionsData.filter(q => (
-          (hasSpecFolders && questionMatchesFilterSpec(q, spec, membershipCache)) ||
-          extraUfSet.has(String(q.id))
-        ));
-      } else {
-        matched = questionsData.filter(q => questionMatchesFilterSpec(q, spec, membershipCache));
-      }
-      return sortQuestionsForSpec(matched, spec);
-    }
-
-    /**
-     * 把任意左栏文件夹视作一次特殊的多选，直接解析有序题号并进入 OneNote 做题。
-     */
-    async function openFolderNodeOneNote(nodeId) {
-      if (oneNoteBusyBlocked()) return false;
-      const node = resolveFolderTreeNode(nodeId);
-      if (!node || node.type === 'hint' || node.type === 'trash' || node.type === 'section' || node.type === 'action') {
-        return false;
-      }
-      if (node.type === 'bookchapter' || node.type === 'booksection') {
-        if (typeof assignTextbookChapters === 'function') assignTextbookChapters();
-      }
-      const spec = buildFolderNodeFilterSpec(node);
-      if (!spec) {
-        showToast('该文件夹内暂无可做题的已入库题目', 'info');
-        return false;
-      }
-      const loadedOk = await ensureFolderNodeQuestionsLoaded(node, spec);
-      if (!loadedOk) return false;
-      if (node.type === 'bookchapter' || node.type === 'booksection') {
-        if (typeof assignTextbookChapters === 'function') assignTextbookChapters();
-      }
-
-      if (node.type === 'all' && typeof libraryTotalCount === 'number' && libraryTotalCount > 50 && questionsData.length < libraryTotalCount) {
-        showToast(`当前文件夹共有 ${libraryTotalCount} 道题，单次连续做题最多支持 50 题；请点进子文件夹或筛选后手动勾选`, 'info');
-        return false;
-      }
-
-      const questions = resolveFolderNodeQuestions(node, spec);
-      const ids = [];
-      const seen = new Set();
-      for (let i = 0; i < questions.length; i++) {
-        const id = questions[i] && questions[i].id ? String(questions[i].id) : '';
-        if (!id || seen.has(id)) continue;
-        seen.add(id);
-        ids.push(id);
-      }
-
-      if (ids.length === 0) {
-        showToast('该文件夹内暂无可做题的已入库题目', 'info');
-        return false;
-      }
-      if (ids.length === 1) {
-        await goOneNote(ids[0]);
-        return true;
-      }
-      if (ids.length > 50) {
-        showToast(`当前文件夹共有 ${ids.length} 道题，单次连续做题最多支持 50 题；请点进子文件夹或筛选后手动勾选`, 'info');
-        return false;
-      }
-      return await openOneNotePractice({ ids });
-    }
-
-    async function openFolderOneNotePractice(folderId) {
-      const id = String(folderId || '').trim();
-      if (!id) return false;
-      return await openFolderNodeOneNote(id.startsWith('userfolder:') ? id : ('userfolder:' + id));
-    }
-
-    async function openOneNotePractice(
-      selection,
-      showError = message => showToast(message, 'error', { label: '知道了', run: () => {} })
-    ) {
-      if (oneNoteBusyBlocked()) return false;
-      const count = selection.ids?.length;
-      if (count !== undefined && (count < 2 || count > 50)) {
-        showToast('请勾选 2 到 50 道题开始连续练习', 'info');
-        return false;
-      }
-      // 全屏时先让出前台，OneNote 建好页后才能真的显示在最前面。
-      releaseAppTopmostForExternalApp();
-      const token = showOneNoteBusy('practice', [
-        {
-          title: count === undefined ? '正在准备 OneNote 练习题' : `正在准备 ${count} 道 OneNote 练习题`,
-          detail: '正在按顺序写进同一个分区',
-          hint: '小提示：OneNote 里 Ctrl+Alt+↑ / ↓ 切换题目',
-        },
-      ]);
-      try {
-        const resp = await fetch(`${API_BASE}/api/library/onenote/practice`, {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json', 'X-QB-Request': '1' },
-          body: JSON.stringify(selection),
-        });
-        const data = await resp.json().catch(() => ({}));
-        let updated = false;
-        const practicedIds = [];
-        for (const [id, record] of Object.entries(data.records || {})) {
-          const question = questionsData.find(q => q.id === id);
-          if (!question) continue;
-          question.onenote = record;
-          practicedIds.push(id);
-          updated = true;
-        }
-        if (practicedIds.length && typeof recordRecentQuestionsBatch === 'function') {
-          recordRecentQuestionsBatch(practicedIds);
-        }
-        if (updated) refreshOneNoteFilterAndCounts();
-        if (!resp.ok || !data.ok) {
-          showError(data.error || '未能打开 OneNote 连续练习');
-          return false;
-        }
-        const practiceDay = String(data.date || '').slice(5);
-        showToast(
-          practiceDay ? `已打开 ${practiceDay} 的练习，可以从第一题做起` : '已打开第一题，可以从这里做起',
-          'success'
-        );
-        return true;
-      } catch (_) {
-        showError('OneNote 连续练习请求失败，请重试');
-        return false;
-      } finally {
-        hideOneNoteBusy(token);
-      }
-    }
-
-    async function openOneNotePracticeOrder(practiceId) {
-      const dialog = document.getElementById('oneNotePracticeOrder');
-      if (!dialog || dialog.open) return;
-      const list = dialog.querySelector('ol');
-      const status = dialog.querySelector('[role="status"]');
-      const apply = dialog.querySelector('[data-apply]');
-      try {
-        const response = await fetch(`${API_BASE}/api/library/onenote/practice/${encodeURIComponent(practiceId)}`);
-        const data = await response.json();
-        if (!response.ok || !data.ok) {
-          showToast(data.error || '无法读取这组 OneNote 练习', 'error');
-          return;
-        }
-        if (dialog.open) return;
-        dialog.dataset.practiceId = practiceId;
-        const sessionEl = dialog.querySelector('[data-session]');
-        if (sessionEl) {
-          const session = String(data.section || data.date || '');
-          sessionEl.textContent = session;
-          sessionEl.hidden = !session;
-        }
-        const items = data.items;
-        const countEl = dialog.querySelector('[data-count]');
-        let submitting = false;
-        const render = () => {
-          list.replaceChildren();
-          if (countEl) countEl.textContent = String(items.length);
-          items.forEach((item, index) => {
-            const row = document.createElement('li');
-            row.className = 'onenote-order-row';
-            const number = document.createElement('span');
-            number.className = 'onenote-order-index';
-            number.textContent = String(index + 1);
-            const label = document.createElement('div');
-            label.className = 'onenote-order-label';
-            const name = document.createElement('div');
-            name.className = 'onenote-order-name';
-            name.textContent = item.label;
-            const preview = document.createElement('div');
-            preview.className = 'onenote-order-preview';
-            preview.textContent = item.preview;
-            label.append(name, preview);
-            row.append(number, label);
-            const arrows = [
-              [-1, '上移', 'M12 19V5m0 0-5 5m5-5 5 5'],
-              [1, '下移', 'M12 5v14m0 0 5-5m-5 5-5-5'],
-            ];
-            for (const [step, text, icon] of arrows) {
-              const button = document.createElement('button');
-              button.type = 'button';
-              button.className = 'onenote-order-move';
-              button.innerHTML = `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="${icon}"/></svg>`;
-              button.title = text;
-              button.setAttribute('aria-label', `${text}：${item.label}`);
-              const next = index + step;
-              button.disabled = submitting || next < 0 || next >= items.length;
-              button.onclick = () => {
-                [items[index], items[next]] = [items[next], items[index]];
-                render();
-                const moved = list.children[next].querySelector(`button:nth-of-type(${step < 0 ? 1 : 2})`);
-                if (moved && !moved.disabled) moved.focus();
-              };
-              row.append(button);
-            }
-            list.append(row);
-          });
-        };
-        status.textContent = '';
-        apply.disabled = false;
-        apply.onclick = async () => {
-          if (submitting || oneNoteBusyBlocked()) return;
-          submitting = true;
-          apply.disabled = true;
-          render();
-          status.textContent = '正在按新顺序写入…';
-          const ok = await openOneNotePractice(
-            { ids: items.map(item => item.id), practice_id: practiceId },
-            message => { status.textContent = message; }
-          );
-          submitting = false;
-          apply.disabled = false;
-          if (ok) dialog.close();
-          else render();
-        };
-        render();
-        dialog.showModal();
-      } catch (_) {
-        showToast('无法读取这组 OneNote 练习', 'error');
-      }
-    }
-
-    let oneNoteTimelineData = null;
-    let oneNoteTimelineQuestionId = '';
-    async function loadOneNoteTimeline() {
-      const panel = document.getElementById('onenoteTimelinePanel');
-      if (!panel) return;
-      panel.innerHTML = `<div class="bg-white rounded-2xl border border-slate-200 p-8 text-center text-xs text-slate-400">正在加载 OneNote 刷题时间轴…</div>`;
-      try {
-        const query = oneNoteTimelineQuestionId
-          ? `?qid=${encodeURIComponent(oneNoteTimelineQuestionId)}`
-          : '';
-        const resp = await fetch(`${API_BASE}/api/library/onenote/timeline${query}`, {
-          headers: { 'X-QB-Request': '1' }
-        });
-        const data = await resp.json().catch(() => ({}));
-        if (!resp.ok || !data.ok) {
-          throw new Error(data.error || '读取刷题时间轴失败');
-        }
-        oneNoteTimelineData = data;
-        renderOneNoteTimeline(data);
-      } catch (err) {
-        panel.innerHTML = `<div class="bg-white rounded-2xl border border-rose-200 p-6 text-center text-xs text-rose-600">${escapeHtml(err.message || '加载时间轴失败')}</div>`;
-      }
-    }
-
-    function openOneNoteTimelineForQuestion(qid) {
-      closeOneNoteHistory();
-      oneNoteTimelineQuestionId = String(qid || '');
-      filterState.smartFilter = 'onenote_timeline';
-      filterState.folderType = 'smart';
-      applyFilters();
-    }
-
-    function clearOneNoteTimelineFilter() {
-      oneNoteTimelineQuestionId = '';
-      if (filterState.smartFilter === 'onenote_timeline') {
-        void loadOneNoteTimeline();
-      }
     }
 
     // ================= 社区一键上传与自动下载导入 =================
@@ -8829,1434 +8043,6 @@
       }
     }
 
-    // ================= 原卷核验证据扫描件模态框（Devin 规范原卷交互） =================
-    const opState = {
-      paperId: '',
-      pageIdx: 0,
-      paperName: '',
-      questionId: null,
-      question: null,
-      baseQuestion: null,
-      activeSourceIndex: 0,
-      fallbackCropUrl: '',
-      showingFallbackCrop: false,
-      mode: 'page', // 'page' (整页位置) 或 'question' (只看本题)
-      zoom: 1.0,
-      recropActive: false,
-      recropStart: null,
-      recropRect: null,
-      recropOcrDraft: null,
-      // 这份原卷实际有的页码（升序）。答案常常印在下一页，翻页得先知道有哪些页。
-      pageList: [],
-      // 这道题所在的那一页：翻到别处以后还能一键回来。
-      questionPageIdx: null,
-      isPanning: false,
-      panStartX: 0,
-      panStartY: 0,
-      scrollStartX: 0,
-      scrollStartY: 0,
-      pointerId: null
-    };
-
-    // 同一份资料的页码清单不变，读一次就够（翻页时不用反复问后端）。
-    const opPageCache = new Map();
-
-    function renderOriginalPaperBoxes() {
-      const boxLayer = document.getElementById('opBoxLayer');
-      const img = document.getElementById('opPaperImg');
-      const canvas = document.getElementById('opCanvasContent');
-      if (!boxLayer || !canvas) return;
-
-      boxLayer.innerHTML = '';
-      const q = opState.question;
-      if (!q || opState.showingFallbackCrop) {
-        canvas.classList.remove('overflow-hidden');
-        canvas.style.aspectRatio = '';
-        if (img) {
-          img.style.position = '';
-          img.style.width = '100%';
-          img.style.maxWidth = '';
-          img.style.left = '';
-          img.style.top = '';
-        }
-        return;
-      }
-
-      const regions = extractQuestionRegions(q, opState.pageIdx);
-      if (!regions.length) {
-        canvas.classList.remove('overflow-hidden');
-        canvas.style.aspectRatio = '';
-        if (img) {
-          img.style.position = '';
-          img.style.width = '100%';
-          img.style.maxWidth = '';
-          img.style.left = '';
-          img.style.top = '';
-        }
-        return;
-      }
-
-      if (opState.mode === 'question') {
-        const bboxes = regions.map(r => r.bbox);
-        const x0 = Math.max(0, Math.min(...bboxes.map(b => b[0])) - 10);
-        const y0 = Math.max(0, Math.min(...bboxes.map(b => b[1])) - 10);
-        const x1 = Math.min(1000, Math.max(...bboxes.map(b => b[2])) + 10);
-        const y1 = Math.min(1000, Math.max(...bboxes.map(b => b[3])) + 10);
-        const rw = Math.max(1, x1 - x0);
-        const rh = Math.max(1, y1 - y0);
-
-        canvas.classList.add('overflow-hidden');
-        if (img && img.naturalWidth > 0) {
-          canvas.style.aspectRatio = `${(rw * img.naturalWidth)} / ${(rh * img.naturalHeight)}`;
-        }
-        if (img) {
-          img.style.position = 'absolute';
-          img.style.width = `${100000 / rw}%`;
-          img.style.maxWidth = 'none';
-          img.style.left = `${-100 * x0 / rw}%`;
-          img.style.top = `${-100 * y0 / rh}%`;
-        }
-
-        regions.forEach(region => {
-          const adjBbox = [
-            (region.bbox[0] - x0) * 1000 / rw,
-            (region.bbox[1] - y0) * 1000 / rh,
-            (region.bbox[2] - x0) * 1000 / rw,
-            (region.bbox[3] - y0) * 1000 / rh
-          ];
-          boxLayer.appendChild(createSourceBoxElement(adjBbox, region.kind));
-        });
-      } else {
-        canvas.classList.remove('overflow-hidden');
-        canvas.style.aspectRatio = '';
-        if (img) {
-          img.style.position = '';
-          img.style.width = '100%';
-          img.style.maxWidth = '';
-          img.style.left = '';
-          img.style.top = '';
-        }
-
-        regions.forEach(region => {
-          boxLayer.appendChild(createSourceBoxElement(region.bbox, region.kind));
-        });
-      }
-    }
-
-    function setOpMode(mode) {
-      opState.mode = mode;
-      const btnPage = document.getElementById('btnOpModePage');
-      const btnQuestion = document.getElementById('btnOpModeQuestion');
-      if (btnPage && btnQuestion) {
-        if (mode === 'page') {
-          btnPage.className = 'px-2.5 py-1 rounded border border-emerald-600 text-xs font-semibold bg-emerald-600 text-white shadow-2xs cursor-pointer';
-          btnQuestion.className = 'px-2.5 py-1 rounded border border-slate-200 text-xs font-medium bg-slate-100 text-slate-700 hover:bg-slate-200 cursor-pointer';
-        } else {
-          btnPage.className = 'px-2.5 py-1 rounded border border-slate-200 text-xs font-medium bg-slate-100 text-slate-700 hover:bg-slate-200 cursor-pointer';
-          btnQuestion.className = 'px-2.5 py-1 rounded border border-emerald-600 text-xs font-semibold bg-emerald-600 text-white shadow-2xs cursor-pointer';
-        }
-      }
-      renderOriginalPaperBoxes();
-      applyOpZoom();
-      if (mode === 'page') {
-        setTimeout(() => {
-          const firstBox = document.querySelector('#opBoxLayer .source-box');
-          if (firstBox) firstBox.scrollIntoView({ behavior: 'smooth', block: 'center' });
-        }, 60);
-      }
-    }
-
-    // ---------------- 原卷翻页 ----------------
-    // 一道题的答案常常印在下一页：题目在第 1 页、答案在第 2 页。
-    // 以前「核验证据」只给题目所在的那一页，老师只能自己另开一份 PDF 对页码；
-    // 这里把这份原卷的页码清单取回来，就能直接翻到答案所在的那一页。
-    function fetchOpPageList(paperId) {
-      if (!opPageCache.has(paperId)) {
-        const pending = fetch(`${API_BASE}/api/papers/${encodeURIComponent(paperId)}/pages`, {
-          headers: { 'X-QB-Request': '1', 'Referer': window.location.href },
-          cache: 'no-store'
-        })
-          .then(res => (res.ok ? res.json() : null))
-          .then(body => (
-            body && Array.isArray(body.pages)
-              ? body.pages.filter(page => Number.isInteger(page)).sort((a, b) => a - b)
-              : []
-          ))
-          .catch(() => []);
-        opPageCache.set(paperId, pending);
-      }
-      return opPageCache.get(paperId);
-    }
-
-    async function loadOpPageList(paperId) {
-      if (!paperId) {
-        opState.pageList = [];
-        renderOpPageNav();
-        return;
-      }
-      const pages = await fetchOpPageList(paperId);
-      if (opState.paperId !== paperId) return;  // 期间换开了别的原卷
-      opState.pageList = pages;
-      renderOpPageNav();
-    }
-
-    function renderOpPageNav() {
-      const nav = document.getElementById('opPageNav');
-      const input = document.getElementById('opPageInput');
-      const total = document.getElementById('opPageTotal');
-      const prev = document.getElementById('btnOpPrevPage');
-      const next = document.getElementById('btnOpNextPage');
-      const back = document.getElementById('btnOpQuestionPage');
-      if (!nav || !input) return;
-      const list = opState.pageList;
-      const current = opState.pageIdx;
-      const position = list.indexOf(current);
-      input.value = String(current + 1);
-      if (total) total.textContent = list.length ? `/ 共 ${list.length} 页` : `第 ${current + 1} 页`;
-      if (prev) prev.disabled = position <= 0;
-      if (next) next.disabled = position < 0 || position >= list.length - 1;
-      if (back) {
-        const onQuestionPage = !Number.isInteger(opState.questionPageIdx) || opState.questionPageIdx === current;
-        back.hidden = onQuestionPage;
-        if (!onQuestionPage) back.textContent = `回到第 ${opState.questionPageIdx + 1} 页`;
-      }
-      // 只有一页可翻的时候，整条翻页条没有意义（跟以前一样不占地方）。
-      nav.classList.toggle('hidden', list.length < 2);
-    }
-
-    function goToOpPage(pageIdx) {
-      const target = Number(pageIdx);
-      if (!Number.isInteger(target) || target < 0 || !opState.paperId) return;
-      const list = opState.pageList;
-      if (list.length && !list.includes(target)) return;
-      if (target === opState.pageIdx) {
-        renderOpPageNav();
-        return;
-      }
-      opState.pageIdx = target;
-      const img = document.getElementById('opPaperImg');
-      const paperBadge = document.getElementById('opPaperNameBadge');
-      const rawLink = document.getElementById('opRawImgLink');
-      if (paperBadge) paperBadge.innerText = `${opState.paperName} · 第 ${target + 1} 页`;
-      const previewUrl = opState.paperId
-        ? `${API_BASE}/api/documents/${encodeURIComponent(opState.paperId)}/pages/${target}/preview`
-        : '';
-      if (rawLink) rawLink.href = previewUrl || '#';
-      if (img) {
-        img.style.display = 'block';
-        img.src = previewUrl;
-      }
-      const viewport = document.getElementById('opViewport');
-      if (viewport) viewport.scrollTo({ top: 0, left: 0 });
-      renderOpPageNav();
-    }
-
-    function stepOpPage(delta) {
-      const list = opState.pageList;
-      if (!list.length) return;
-      const position = list.indexOf(opState.pageIdx);
-      if (position < 0) {
-        goToOpPage(list[0]);
-        return;
-      }
-      const next = position + delta;
-      if (next < 0 || next >= list.length) return;
-      goToOpPage(list[next]);
-    }
-
-    function jumpOpPageTo(value) {
-      const wanted = Number.parseInt(value, 10);
-      const input = document.getElementById('opPageInput');
-      if (!Number.isInteger(wanted) || wanted < 1) {
-        if (input) input.value = String(opState.pageIdx + 1);
-        return;
-      }
-      const target = wanted - 1;  // 界面写的是「第 N 页」，内部是从 0 起的页序号
-      const list = opState.pageList;
-      if (list.length && !list.includes(target)) {
-        showToast(`这份原卷没有第 ${wanted} 页`, 'info');
-        renderOpPageNav();
-        return;
-      }
-      goToOpPage(target);
-    }
-
-    function goToOpQuestionPage() {
-      if (!Number.isInteger(opState.questionPageIdx)) return;
-      goToOpPage(opState.questionPageIdx);
-    }
-
-    function renderOpSourceTabs() {
-      const bar = document.getElementById('opSourceTabs');
-      if (!bar) return;
-      const q = opState.baseQuestion;
-      const extras = (q && Array.isArray(q.evidenceSources)) ? q.evidenceSources : [];
-      if (!extras.length) {
-        bar.classList.add('hidden');
-        bar.innerHTML = '';
-        return;
-      }
-      bar.classList.remove('hidden');
-      const mainActive = opState.activeSourceIndex === 0;
-      const mainBtn = `
-        <button type="button" onclick="switchOpEvidenceSource(0)" class="px-2.5 py-1 rounded border whitespace-nowrap shrink-0 cursor-pointer ${
-          mainActive ? 'bg-amber-600 text-white border-amber-700 font-semibold shadow-2xs' : 'bg-white text-slate-700 border-slate-200 hover:bg-amber-100/60'
-        }" title="查看最初入库原卷">
-          📄 主原卷：${escapeHtml(q.source || '初始入库')}
-        </button>
-      `;
-      const extraBtns = extras.map((ev, idx) => {
-        const tabIdx = idx + 1;
-        const active = opState.activeSourceIndex === tabIdx;
-        const title = `${ev.source_filename || '归档证据'}${ev.number ? ' 第 ' + ev.number + ' 题' : ''}`;
-        return `
-          <span class="inline-flex items-center rounded border shrink-0 whitespace-nowrap overflow-hidden ${
-            active ? 'bg-amber-600 text-white border-amber-700 font-semibold shadow-2xs' : 'bg-white text-slate-700 border-slate-200 hover:bg-amber-100/60'
-          }">
-            <button type="button" onclick="switchOpEvidenceSource(${tabIdx})" class="px-2 py-1 cursor-pointer max-w-[200px] truncate" title="${escapeHtml(title)}">
-              ✍️ ${escapeHtml(title)}
-            </button>
-            <button type="button" onclick="detachArchivedEvidence('${escapeInlineJsArg(q.id)}', '${escapeInlineJsArg(ev.id)}')" class="px-1.5 py-1 opacity-75 hover:opacity-100 hover:text-rose-600 cursor-pointer border-l ${active ? 'border-amber-500/60' : 'border-slate-200'}" title="移除此条归档证据" aria-label="移除归档证据">×</button>
-          </span>
-        `;
-      }).join('');
-      bar.innerHTML = `<span class="text-amber-900 font-semibold shrink-0">多源证据:</span>${mainBtn}${extraBtns}`;
-    }
-
-    function applyOpSourcePayload(effectivePaperId, effectivePageIdx, effectivePaperName, activeQuestionObj, fallbackCropUrl) {
-      const img = document.getElementById('opPaperImg');
-      const paperBadge = document.getElementById('opPaperNameBadge');
-      const rawLink = document.getElementById('opRawImgLink');
-      opState.paperId = effectivePaperId;
-      opState.pageIdx = effectivePageIdx;
-      opState.paperName = effectivePaperName;
-      opState.question = activeQuestionObj;
-      opState.fallbackCropUrl = fallbackCropUrl || '';
-      opState.showingFallbackCrop = false;
-      opState.mode = 'page';
-      opState.zoom = 1.0;
-      opState.questionPageIdx = effectivePageIdx;
-      opState.pageList = [];
-      renderOpPageNav();
-      if (paperBadge) paperBadge.innerText = `${effectivePaperName} · 第 ${effectivePageIdx + 1} 页`;
-      const previewUrl = effectivePaperId
-        ? `${API_BASE}/api/documents/${encodeURIComponent(effectivePaperId)}/pages/${effectivePageIdx}/preview`
-        : '';
-      if (rawLink) rawLink.href = previewUrl || fallbackCropUrl || '#';
-      setOpMode('page');
-      loadOpPageList(effectivePaperId);
-      const errorNotice = document.getElementById('opErrorNotice');
-      if (errorNotice) errorNotice.remove();
-      const boxLayer = document.getElementById('opBoxLayer');
-      if (boxLayer) boxLayer.innerHTML = '';
-      if (img) {
-        img.style.display = 'block';
-        if (!previewUrl) {
-          img.onerror();
-        } else {
-          img.src = previewUrl;
-        }
-      }
-      applyOpZoom();
-    }
-
-    function switchOpEvidenceSource(sourceIdx) {
-      const q = opState.baseQuestion;
-      if (!q) return;
-      opState.activeSourceIndex = sourceIdx;
-      renderOpSourceTabs();
-      if (sourceIdx <= 0) {
-        const pageIdx = Number.isInteger(q.sourcePageIdx) ? q.sourcePageIdx : (q.sourcePage > 0 ? q.sourcePage - 1 : 0);
-        applyOpSourcePayload(q.documentId || '', pageIdx, q.source || '所属试卷', q, '');
-        return;
-      }
-      const ev = (q.evidenceSources || [])[sourceIdx - 1];
-      if (!ev) return;
-      const cropUrl = ev.crop_url
-        ? ((ev.crop_url.startsWith('/') && API_BASE) ? (API_BASE + ev.crop_url) : ev.crop_url)
-        : '';
-      const proxyQ = {
-        regions: Array.isArray(ev.regions) ? ev.regions : [],
-        figures: Array.isArray(ev.figures) ? ev.figures : []
-      };
-      applyOpSourcePayload(
-        ev.paper_id || '',
-        Number.isInteger(ev.page_idx) ? ev.page_idx : 0,
-        ev.source_filename || '归档手写卷',
-        proxyQ,
-        cropUrl
-      );
-    }
-
-    async function detachArchivedEvidence(qid, evidenceId) {
-      if (!qid || !evidenceId) return;
-      if (!confirm('确定要从「核验证据」中移除这条归档记录吗？（不影响题库题目本身）')) return;
-      try {
-        const res = await fetch(`${API_BASE}/api/library/${encodeURIComponent(qid)}/evidence/${encodeURIComponent(evidenceId)}`, {
-          method: 'DELETE',
-          headers: { 'X-QB-Request': '1', 'Referer': window.location.href }
-        });
-        const data = await res.json().catch(() => ({}));
-        if (!res.ok) throw new Error(data.error || '移除归档证据失败');
-        const q = questionsData.find(item => String(item.id) === String(qid));
-        if (q) {
-          q.evidenceSources = Array.isArray(data.evidence_sources) ? data.evidence_sources : [];
-          eagleVirtualList.invalidateQuestion(q.id);
-          refreshSingleQuestionCard(q.id);
-        }
-        switchOpEvidenceSource(0);
-        showToast('已移除该条归档核验证据', 'info');
-      } catch (e) {
-        showToast(e?.message || '移除失败', 'error');
-      }
-    }
-
-    function openOriginalPaperModal(paperId, pageIdx = 0, paperName = '', questionId = null, options = {}) {
-      const modal = document.getElementById('originalPaperModal');
-      const img = document.getElementById('opPaperImg');
-      const paperBadge = document.getElementById('opPaperNameBadge');
-      const qBadge = document.getElementById('opQuestionBadge');
-      const rawLink = document.getElementById('opRawImgLink');
-      if (!modal || !img) return;
-
-      let q = null;
-      if (questionId) {
-        q = questionsData.find(item => item.id === String(questionId)) || null;
-        if (typeof markQuestionIntentionallyViewed === 'function') markQuestionIntentionallyViewed(questionId);
-      }
-
-      const effectivePaperId = paperId || (q && q.documentId) || '';
-      let effectivePageIdx = Number.isInteger(pageIdx) ? pageIdx : 0;
-      if (q) {
-        if (Number.isInteger(q.sourcePageIdx)) {
-          effectivePageIdx = q.sourcePageIdx;
-        } else if (q.sourcePage && q.sourcePage > 0) {
-          effectivePageIdx = q.sourcePage - 1;
-        }
-      }
-      const effectivePaperName = paperName || (q && q.source) || '所属试卷';
-
-      opState.baseQuestion = q;
-      opState.activeSourceIndex = 0;
-      opState.fallbackCropUrl = '';
-      opState.showingFallbackCrop = false;
-      opState.paperId = effectivePaperId;
-      opState.pageIdx = effectivePageIdx;
-      opState.paperName = effectivePaperName;
-      opState.questionId = questionId;
-      opState.question = q;
-      opState.mode = 'page';
-      opState.zoom = 1.0;
-      // 这道题所在的那一页：翻去答案页以后还能一键回来。
-      opState.questionPageIdx = effectivePageIdx;
-      opState.pageList = [];
-      renderOpSourceTabs();
-      renderOpPageNav();
-
-      if (paperBadge) paperBadge.innerText = `${effectivePaperName} · 第 ${effectivePageIdx + 1} 页`;
-      if (qBadge) {
-        if (q) {
-          qBadge.classList.remove('hidden');
-          qBadge.innerText = questionIdentity(q);
-        } else {
-          qBadge.classList.add('hidden');
-        }
-      }
-
-      const previewUrl = effectivePaperId
-        ? `${API_BASE}/api/documents/${encodeURIComponent(effectivePaperId)}/pages/${effectivePageIdx}/preview`
-        : '';
-      if (rawLink) rawLink.href = previewUrl || '#';
-
-      setOpMode('page');
-      initOpGestures();
-      // 页码清单：取回来才知道能翻到哪一页（答案常常印在下一页）。
-      loadOpPageList(effectivePaperId);
-
-      const canvasContent = document.getElementById('opCanvasContent');
-      const errorNotice = document.getElementById('opErrorNotice');
-      if (errorNotice) errorNotice.remove();
-      img.style.display = 'block';
-
-      const boxLayer = document.getElementById('opBoxLayer');
-      if (boxLayer) boxLayer.innerHTML = '';
-      applyOpZoom();
-
-      img.onload = () => {
-        const errEl = document.getElementById('opErrorNotice');
-        if (errEl) errEl.remove();
-        img.style.display = 'block';
-        renderOriginalPaperBoxes();
-        applyOpZoom();
-        setTimeout(() => {
-          const firstBox = document.querySelector('#opBoxLayer .source-box');
-          if (firstBox) {
-            firstBox.scrollIntoView({ behavior: 'smooth', block: 'center' });
-          }
-        }, 100);
-      };
-
-      img.onerror = () => {
-        if (opState.fallbackCropUrl && !opState.showingFallbackCrop) {
-          opState.showingFallbackCrop = true;
-          if (boxLayer) boxLayer.innerHTML = '';
-          img.style.display = 'block';
-          img.src = opState.fallbackCropUrl;
-          if (rawLink) rawLink.href = opState.fallbackCropUrl;
-          if (paperBadge) paperBadge.innerText = `${opState.paperName} · 归档手写原卷裁片`;
-          return;
-        }
-        img.style.display = 'none';
-        if (boxLayer) boxLayer.innerHTML = '';
-        if (canvasContent && !document.getElementById('opErrorNotice')) {
-          const notice = document.createElement('div');
-          notice.id = 'opErrorNotice';
-          notice.className = 'p-10 text-center bg-white rounded-lg flex flex-col items-center justify-center my-8';
-          notice.innerHTML = `
-            <div class="text-4xl mb-3">📄</div>
-            <div class="text-base font-bold text-slate-800 mb-1.5">未找到高清原卷扫描件</div>
-            <div class="text-xs text-slate-500 max-w-md leading-relaxed">
-              该试卷扫描切片可能尚未下载到本地或由纯文本格式直接导入。您可以直接在工作台中查看题干、选项与推导解析。
-            </div>
-          `;
-          canvasContent.appendChild(notice);
-        }
-      };
-
-      if (!previewUrl) {
-        if (q && Array.isArray(q.evidenceSources) && q.evidenceSources.length > 0) {
-          switchOpEvidenceSource(1);
-        } else {
-          img.onerror();
-        }
-      } else {
-        img.src = previewUrl;
-      }
-      modal.classList.remove('hidden');
-      toggleOpRecropMode(Boolean(options && options.recrop));
-    }
-
-    function closeOriginalPaperModal() {
-      stopOpPan();
-      toggleOpRecropMode(false);
-      const modal = document.getElementById('originalPaperModal');
-      if (modal) modal.classList.add('hidden');
-      const errNotice = document.getElementById('opErrorNotice');
-      if (errNotice) errNotice.remove();
-      const img = document.getElementById('opPaperImg');
-      if (img) img.style.display = 'block';
-      const backEditor = opState.returnToEditor;
-      opState.returnToEditor = null;
-      if (backEditor && backEditor.qid) {
-        requestAnimationFrame(() => openSolutionEditorForId(backEditor.qid, {
-          focusField: backEditor.focusField || 'answer',
-          returnTo: backEditor.returnTo || ''
-        }));
-      }
-    }
-
-    function openOriginalRecropModal(qid, options = {}) {
-      const targetId = qid || currentActiveQuestionId || (filteredQuestions[0] && filteredQuestions[0].id);
-      const q = targetId ? questionsData.find(item => String(item.id) === String(targetId)) : null;
-      if (!q || !q.documentId) {
-        showToast('当前试题暂无关联原卷扫描页，无法重框', 'error');
-        return;
-      }
-      opState.returnToEditor = options?.returnToEditor || null;
-      const pageIdx = Number.isInteger(q.sourcePageIdx)
-        ? q.sourcePageIdx
-        : (q.sourcePage && q.sourcePage > 0 ? q.sourcePage - 1 : 0);
-      openOriginalPaperModal(q.documentId, pageIdx, q.source || '原卷重框', q.id, { recrop: true });
-    }
-
-    function toggleOpRecropMode(forceState) {
-      const next = (typeof forceState === 'boolean') ? forceState : !opState.recropActive;
-      opState.recropActive = next;
-      const overlay = document.getElementById('opCropOverlay');
-      const panel = document.getElementById('opRecropPanel');
-      const btn = document.getElementById('btnOpRecropMode');
-      if (next && opState.mode !== 'page') {
-        setOpMode('page');
-      }
-      if (overlay) overlay.classList.toggle('hidden', !next);
-      if (panel) panel.classList.toggle('hidden', !next);
-      if (btn) {
-        btn.className = next
-          ? 'px-2.5 py-1 rounded border border-emerald-600 text-xs font-semibold bg-emerald-600 text-white shadow-2xs cursor-pointer transition-colors'
-          : 'px-2.5 py-1 rounded border border-emerald-200 text-xs font-semibold bg-emerald-50 text-emerald-700 hover:bg-emerald-100 cursor-pointer transition-colors';
-      }
-      if (next) {
-        stopOpPan();
-        populateOpRecropFigureTargets();
-      } else {
-        clearOpRecropSelection();
-      }
-      syncOpRecropButtons();
-    }
-
-    function clearOpRecropSelection() {
-      opState.recropStart = null;
-      opState.recropRect = null;
-      opState.recropOcrDraft = null;
-      const box = document.getElementById('opCropSelection');
-      if (box) box.classList.add('hidden');
-      document.getElementById('opRecropClearWrap')?.classList.add('hidden');
-      const draftEl = document.getElementById('opRecropOcrDraft');
-      if (draftEl) draftEl.classList.add('hidden');
-      const errEl = document.getElementById('opRecropOcrError');
-      if (errEl) { errEl.classList.add('hidden'); errEl.textContent = ''; }
-      const coordEl = document.getElementById('opRecropCoordText');
-      if (coordEl) coordEl.textContent = '请在左侧原卷上点选第一角，再点第二角固定范围';
-      syncOpRecropButtons();
-    }
-
-    function handleOpCropClick(e) {
-      if (!opState.recropActive || e.button !== 0) return;
-      e.preventDefault();
-      e.stopPropagation();
-      const pt = eventToOpNormalizedPoint(e);
-      if (!pt) return;
-      const coordEl = document.getElementById('opRecropCoordText');
-      if (!opState.recropStart) {
-        opState.recropStart = pt;
-        opState.recropRect = null;
-        opState.recropOcrDraft = null;
-        document.getElementById('opRecropClearWrap')?.classList.add('hidden');
-        document.getElementById('opRecropOcrDraft')?.classList.add('hidden');
-        renderOpCropSelection([pt[0], pt[1], pt[0] + 2, pt[1] + 2]);
-        if (coordEl) coordEl.textContent = '已定左上角，请移动鼠标并点击第二角完成框选（Esc 取消）';
-        syncOpRecropButtons();
-        return;
-      }
-      const x0 = Math.min(opState.recropStart[0], pt[0]);
-      const y0 = Math.min(opState.recropStart[1], pt[1]);
-      const x1 = Math.max(opState.recropStart[0], pt[0]);
-      const y1 = Math.max(opState.recropStart[1], pt[1]);
-      if (x1 - x0 < 5 || y1 - y0 < 5) {
-        showToast('框选区域太小，请拉宽一点范围', 'info');
-        return;
-      }
-      opState.recropStart = null;
-      opState.recropRect = { page_idx: opState.pageIdx, bbox: [x0, y0, x1, y1] };
-      renderOpCropSelection(opState.recropRect.bbox);
-      document.getElementById('opRecropClearWrap')?.classList.remove('hidden');
-      if (coordEl) coordEl.textContent = `第 ${opState.pageIdx + 1} 页 · [${Math.round(x0)}, ${Math.round(y0)}, ${Math.round(x1)}, ${Math.round(y1)}]`;
-      syncOpRecropButtons();
-    }
-
-    function handleOpCropMove(e) {
-      if (!opState.recropActive || !opState.recropStart) return;
-      const pt = eventToOpNormalizedPoint(e);
-      if (!pt) return;
-      const x0 = Math.min(opState.recropStart[0], pt[0]);
-      const y0 = Math.min(opState.recropStart[1], pt[1]);
-      const x1 = Math.max(opState.recropStart[0], pt[0]);
-      const y1 = Math.max(opState.recropStart[1], pt[1]);
-      renderOpCropSelection([x0, y0, x1, y1]);
-    }
-
-    function populateOpRecropFigureTargets() {
-      const q = opState.question;
-      const figs = q ? (q.figures || q.rawFigures || []) : [];
-      const row = document.getElementById('opRecropFigureSlotRow');
-      const sel = document.getElementById('opRecropFigureIndex');
-      const repBtn = document.getElementById('btnOpReplaceFigure');
-      if (repBtn) repBtn.classList.toggle('hidden', figs.length === 0);
-      if (!row || !sel) return;
-      if (figs.length <= 1) {
-        row.classList.add('hidden');
-        sel.innerHTML = '<option value="0">第 1 张配图</option>';
-        return;
-      }
-      row.classList.remove('hidden');
-      sel.innerHTML = figs.map((f, idx) => {
-        const slotName = (f.slot && f.slot !== 'stem') ? `选项 ${f.slot} 配图` : `题干第 ${idx + 1} 张配图`;
-        return `<option value="${idx}">${escapeHtml(slotName)}</option>`;
-      }).join('');
-    }
-
-    function syncOpRecropButtons() {
-      const hasBox = Boolean(opState.recropRect);
-      const q = opState.question;
-      const hasPub = Boolean(q && q.id);
-      const enable = hasBox && hasPub;
-      ['btnOpReplaceFigure', 'btnOpAddFigure', 'btnOpReplaceSourceImg', 'btnOpRunReOcr'].forEach((id) => {
-        const el = document.getElementById(id);
-        if (el) el.disabled = !enable;
-      });
-    }
-
-    function applyRecropServerResult(body) {
-      const newPub = body && body.publication;
-      if (!newPub) return;
-      const prevId = String(body.previous_id || opState.questionId || newPub.id);
-      if (typeof applyUnifiedSaveToEagle === 'function') {
-        applyUnifiedSaveToEagle(
-          { id: newPub.id, question_type: newPub.question_type, content: newPub.content },
-          body.solution || null,
-          { previousId: prevId, publication: newPub, questionChanged: true }
-        );
-      }
-      const updatedQ = questionsData.find(item => String(item.id) === String(newPub.id))
-        || questionsData.find(item => String(item.id) === prevId)
-        || opState.question;
-      if (updatedQ && Array.isArray(newPub.content?.question_images)) {
-        const firstImg = newPub.content.question_images[0];
-        if (firstImg && Number.isInteger(firstImg.page_idx)) {
-          updatedQ.sourcePageIdx = firstImg.page_idx;
-          updatedQ.sourcePage = firstImg.page_idx + 1;
-        }
-        if (firstImg && Array.isArray(firstImg.bbox)) {
-          updatedQ.bbox = firstImg.bbox;
-        }
-      }
-      opState.question = updatedQ;
-      opState.questionId = updatedQ ? updatedQ.id : newPub.id;
-      clearOpRecropSelection();
-      populateOpRecropFigureTargets();
-      renderOriginalPaperBoxes();
-    }
-
-    async function submitOpRecropFigure(action) {
-      if (!opState.recropRect || !opState.question) return;
-      const qid = opState.question.id;
-      const figIdx = Number(document.getElementById('opRecropFigureIndex')?.value || 0);
-      const repBtn = document.getElementById('btnOpReplaceFigure');
-      const addBtn = document.getElementById('btnOpAddFigure');
-      if (repBtn) repBtn.disabled = true;
-      if (addBtn) addBtn.disabled = true;
-      try {
-        const resp = await fetch(`${API_BASE}/api/library/${encodeURIComponent(qid)}/recrop`, {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json', 'X-QB-Request': '1' },
-          body: JSON.stringify({
-            action,
-            page_idx: opState.recropRect.page_idx,
-            bbox: opState.recropRect.bbox,
-            figure_index: figIdx
-          })
-        });
-        const data = await resp.json().catch(() => ({}));
-        if (!resp.ok || !data.ok) throw new Error(data.error || '更新配图失败');
-        applyRecropServerResult(data);
-        showToast(action === 'replace_figure' ? '已替换题干配图并同步到题库' : '已新增题干配图并同步到题库', 'success');
-      } catch (err) {
-        showToast(err.message || '更新配图失败', 'error');
-      } finally {
-        syncOpRecropButtons();
-      }
-    }
-
-    async function submitOpRecropSourceImage() {
-      if (!opState.recropRect || !opState.question) return;
-      const btn = document.getElementById('btnOpReplaceSourceImg');
-      if (btn) btn.disabled = true;
-      try {
-        const resp = await fetch(`${API_BASE}/api/library/${encodeURIComponent(opState.question.id)}/recrop`, {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json', 'X-QB-Request': '1' },
-          body: JSON.stringify({
-            action: 'replace_source_image',
-            regions: [opState.recropRect]
-          })
-        });
-        const data = await resp.json().catch(() => ({}));
-        if (!resp.ok || !data.ok) throw new Error(data.error || '保存原图裁剪失败');
-        applyRecropServerResult(data);
-        showToast('已更新完整原图正文裁片', 'success');
-      } catch (err) {
-        showToast(err.message || '保存原图裁剪失败', 'error');
-      } finally {
-        syncOpRecropButtons();
-      }
-    }
-
-    async function submitOpRecropOcrPreview() {
-      if (!opState.recropRect || !opState.question) return;
-      const btn = document.getElementById('btnOpRunReOcr');
-      const errEl = document.getElementById('opRecropOcrError');
-      const draftEl = document.getElementById('opRecropOcrDraft');
-      if (btn) { btn.disabled = true; btn.textContent = '正在用新框识读…'; }
-      if (errEl) { errEl.classList.add('hidden'); errEl.textContent = ''; }
-      try {
-        const resp = await fetch(`${API_BASE}/api/library/${encodeURIComponent(opState.question.id)}/recrop`, {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json', 'X-QB-Request': '1' },
-          body: JSON.stringify({
-            action: 'ocr_preview',
-            regions: [opState.recropRect]
-          })
-        });
-        const data = await resp.json().catch(() => ({}));
-        if (!resp.ok || !data.ok || !data.preview) throw new Error(data.error || '重新 AI 识别失败');
-        const pv = data.preview;
-        opState.recropOcrDraft = pv;
-        const thumbEl = document.getElementById('opRecropOcrThumb');
-        if (thumbEl && pv.image_data_url) thumbEl.src = pv.image_data_url;
-        const engEl = document.getElementById('opRecropOcrEngine');
-        if (engEl) engEl.textContent = pv.engine || '';
-        const typeEl = document.getElementById('opRecropOcrType');
-        if (typeEl && pv.question_type) typeEl.value = pv.question_type;
-        const stemEl = document.getElementById('opRecropOcrStem');
-        if (stemEl) stemEl.value = pv.stem || '';
-        const optsBox = document.getElementById('opRecropOcrOptionsBox');
-        if (optsBox) {
-          const opts = pv.options || {};
-          const keys = Object.keys(opts);
-          if (keys.length) {
-            optsBox.classList.remove('hidden');
-            optsBox.innerHTML = keys.map(k => `
-              <div class="flex items-center gap-1.5">
-                <span class="font-mono font-bold text-slate-600 w-4 shrink-0">${escapeHtml(k)}</span>
-                <input type="text" data-recrop-opt="${escapeHtml(k)}" aria-label="选项 ${escapeHtml(k)}" value="${escapeHtml(opts[k])}" class="flex-1 h-7 px-2 rounded border border-slate-200 bg-white text-xs">
-              </div>
-            `).join('');
-          } else {
-            optsBox.classList.add('hidden');
-            optsBox.innerHTML = '';
-          }
-        }
-        if (draftEl) draftEl.classList.remove('hidden');
-      } catch (err) {
-        if (errEl) {
-          errEl.textContent = err.message || '重新 AI 识别失败';
-          errEl.classList.remove('hidden');
-        }
-        if (draftEl) draftEl.classList.add('hidden');
-      } finally {
-        if (btn) { btn.textContent = '🤖 用新框重新 AI 识别'; }
-        syncOpRecropButtons();
-      }
-    }
-
-    async function applyOpRecropOcr() {
-      if (!opState.question || !opState.recropOcrDraft) return;
-      const btn = document.getElementById('btnOpApplyOcr');
-      const stem = (document.getElementById('opRecropOcrStem')?.value || '').trim();
-      const questionType = (document.getElementById('opRecropOcrType')?.value || 'free_response').trim();
-      const options = {};
-      document.querySelectorAll('#opRecropOcrOptionsBox [data-recrop-opt]').forEach((inp) => {
-        const key = inp.getAttribute('data-recrop-opt');
-        const val = (inp.value || '').trim();
-        if (key && val) options[key] = val;
-      });
-      if (!stem) {
-        showToast('识别后的题干不能为空', 'error');
-        return;
-      }
-      if (btn) { btn.disabled = true; btn.textContent = '正在写入题库…'; }
-      try {
-        const resp = await fetch(`${API_BASE}/api/library/${encodeURIComponent(opState.question.id)}/recrop`, {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json', 'X-QB-Request': '1' },
-          body: JSON.stringify({
-            action: 'apply_ocr',
-            regions: opState.recropOcrDraft.regions || [opState.recropRect],
-            stem,
-            options,
-            question_type: questionType
-          })
-        });
-        const data = await resp.json().catch(() => ({}));
-        if (!resp.ok || !data.ok) throw new Error(data.error || '写入新版试题失败');
-        applyRecropServerResult(data);
-        toggleOpRecropMode(false);
-        showToast('已按新框识别结果更新题库，并保留原标签与笔记记录', 'success');
-      } catch (err) {
-        showToast(err.message || '写入新版试题失败', 'error');
-      } finally {
-        if (btn) { btn.disabled = false; btn.textContent = '✅ 采用并更新到题库'; }
-      }
-    }
-
-    function initOpGestures() {
-      const viewport = document.getElementById('opViewport');
-      if (!viewport || viewport.dataset.gesturesBound === 'true') return;
-      viewport.dataset.gesturesBound = 'true';
-
-      viewport.addEventListener('wheel', (e) => {
-        if (!e.ctrlKey) return;
-        e.preventDefault();
-        if (!e.deltaY) return;
-        const delta = e.deltaY * (e.deltaMode === 1 ? 16 : e.deltaMode === 2 ? viewport.clientHeight : 1);
-        const factor = Math.exp(-Math.max(-240, Math.min(240, delta)) * 0.002);
-        zoomOp(opState.zoom * factor, e.clientX, e.clientY);
-      }, { passive: false });
-
-      viewport.addEventListener('pointerdown', (e) => {
-        if (opState.recropActive) return;
-        if (e.button !== 0 || e.pointerType !== 'mouse' || e.altKey) return;
-        if (e.target.closest('a, button, input, textarea, select')) return;
-        e.preventDefault();
-        stopOpPan();
-        opState.isPanning = true;
-        opState.pointerId = e.pointerId;
-        opState.panStartX = e.clientX;
-        opState.panStartY = e.clientY;
-        opState.scrollStartX = viewport.scrollLeft;
-        opState.scrollStartY = viewport.scrollTop;
-        try { viewport.setPointerCapture(e.pointerId); } catch (_) {}
-        viewport.style.cursor = 'grabbing';
-      });
-
-      viewport.addEventListener('pointermove', (e) => {
-        if (!opState.isPanning || e.pointerId !== opState.pointerId) return;
-        if (!(e.buttons & 1)) { stopOpPan(); return; }
-        viewport.scrollLeft = opState.scrollStartX - (e.clientX - opState.panStartX);
-        viewport.scrollTop = opState.scrollStartY - (e.clientY - opState.panStartY);
-      });
-
-      ['pointerup', 'pointercancel', 'lostpointercapture'].forEach(type => {
-        viewport.addEventListener(type, stopOpPan);
-      });
-      viewport.addEventListener('dragstart', (e) => e.preventDefault());
-      window.addEventListener('blur', stopOpPan);
-    }
-
-    function stopOpPan() {
-      const viewport = document.getElementById('opViewport');
-      if (opState.isPanning && opState.pointerId !== null && viewport) {
-        if (viewport.hasPointerCapture(opState.pointerId)) {
-          try { viewport.releasePointerCapture(opState.pointerId); } catch (_) {}
-        }
-      }
-      opState.isPanning = false;
-      opState.pointerId = null;
-      if (viewport) viewport.style.cursor = 'grab';
-    }
-
-    function zoomOp(value, clientX, clientY) {
-      const viewport = document.getElementById('opViewport');
-      const canvas = document.getElementById('opCanvasContent');
-      if (!viewport || !canvas) return;
-
-      const next = Math.min(4.0, Math.max(0.25, Math.round(value * 100) / 100));
-      if (next === opState.zoom) return;
-      stopOpPan();
-
-      const rect = viewport.getBoundingClientRect();
-      const x = clientX ?? (rect.left + viewport.clientWidth / 2);
-      const y = clientY ?? (rect.top + viewport.clientHeight / 2);
-
-      const canvasRect = canvas.getBoundingClientRect();
-      const relX = canvasRect.width ? (x - canvasRect.left) / canvasRect.width : 0.5;
-      const relY = canvasRect.height ? (y - canvasRect.top) / canvasRect.height : 0.5;
-
-      opState.zoom = next;
-      applyOpZoom();
-
-      const newCanvasRect = canvas.getBoundingClientRect();
-      viewport.scrollLeft += (newCanvasRect.left + relX * newCanvasRect.width - x);
-      viewport.scrollTop += (newCanvasRect.top + relY * newCanvasRect.height - y);
-    }
-
-    function changeOpZoom(delta) {
-      zoomOp(opState.zoom + delta);
-    }
-
-    function applyOpZoom() {
-      const canvas = document.getElementById('opCanvasContent');
-      const badge = document.getElementById('opZoomPercentBadge');
-      if (badge) badge.textContent = `${Math.round(opState.zoom * 100)}%`;
-      if (canvas) {
-        canvas.style.width = `${Math.round(opState.zoom * 1000)}px`;
-        canvas.style.maxWidth = 'none';
-      }
-    }
-
-    // ================= 空格快速审题 (Spacebar Quick Look) =================
-    /** 鼠标离开按钮后再等这么久，才淡出顶栏和底栏。 */
-    const QL_CHROME_HIDE_DELAY_MS = 2000;
-    let quickLookChromeHideTimer = 0;
-    function clearQuickLookChromeHideTimer() {
-      if (!quickLookChromeHideTimer) return;
-      clearTimeout(quickLookChromeHideTimer);
-      quickLookChromeHideTimer = 0;
-    }
-
-    /**
-     * 安装快速审题栏的显隐监听。
-     *
-     * 只有鼠标移到周围黑色遮罩上，才开始 2 秒计时，然后外壳淡出。
-     * 指针还在白底或题卡上时不计时。移出窗口也不算。
-     * 鼠标回到按钮或顶栏/底栏上立刻去掉 .is-idle，外壳再淡入。
-     * 题干上停留不把外壳叫出来。
-     *
-     * 黑色区域是弹窗自己（.ql-backdrop）里、白色卡片外面的那一圈。
-     * 不能拿整块遮罩当「还在界面上」，否则指针停在黑边上也不会淡出。
-     *
-     * 状态唯一真源 = 弹窗根节点的 .is-idle class。
-     * 挂上监听时加上 .ql-idle-js，:has() 兜底只在 JS 没接管时生效，
-     * 避免打开的第一帧指针还没进卡片就把顶栏底栏藏掉。
-     *
-     * 触屏没有 hover：pointerType 不是 mouse 就直接不处理，
-     * 加上 CSS 里 @media (hover: none) 强制全亮，双保险。
-     */
-    function installQuickLookIdleHover() {
-      const modal = document.getElementById('quickLookModal');
-      const panel = modal?.querySelector('.ql-panel');
-      if (!modal || !panel) return;
-      // JS 接管后 :has() 兜底退出。打开瞬间指针通常还不在刚出现的卡片上，
-      // 那条兜底会先藏掉顶栏和底栏，过渡结束才淡回来。
-      modal.classList.add('ql-idle-js');
-      if (modal.dataset.qlIdleHover === '1') return;
-      modal.dataset.qlIdleHover = '1';
-      const setIdle = (idle) => {
-        // 只认鼠标指针：触摸笔/手指的 enter/leave 语义不可靠
-        if (idle && !window.matchMedia('(hover: hover)').matches) return;
-        if (idle && document.activeElement?.matches?.(':focus-visible') && panel.contains(document.activeElement)) return;
-        modal.classList.toggle('is-idle', idle);
-      };
-      const isQuickLookChrome = (node) => {
-        if (!node || !node.closest || !panel.contains(node)) return false;
-        return !!(node.closest('button') || node.closest('.ql-chrome'));
-      };
-      const isQuickLookBackdrop = (node) => {
-        if (!node || node.nodeType !== 1 || !modal.contains(node)) return false;
-        return !panel.contains(node);
-      };
-      const showChrome = () => {
-        clearQuickLookChromeHideTimer();
-        setIdle(false);
-      };
-      // Tab 进入按钮时同样恢复外壳，不能让键盘焦点停在透明按钮上。
-      panel.addEventListener('focusin', showChrome);
-      const scheduleHide = () => {
-        clearQuickLookChromeHideTimer();
-        quickLookChromeHideTimer = setTimeout(() => {
-          quickLookChromeHideTimer = 0;
-          setIdle(true);
-        }, QL_CHROME_HIDE_DELAY_MS);
-      };
-      panel.addEventListener('pointerenter', (e) => {
-        if (e.pointerType && e.pointerType !== 'mouse') return;
-        // 回到白底或题卡上，取消还没到点的淡出
-        clearQuickLookChromeHideTimer();
-        if (isQuickLookChrome(e.target)) showChrome();
-      });
-      // 从题干移到按钮时，指针一直在卡片里，pointerenter 不会再响
-      panel.addEventListener('pointerover', (e) => {
-        if (e.pointerType && e.pointerType !== 'mouse') return;
-        if (isQuickLookChrome(e.target)) showChrome();
-      });
-      // 只有从卡片进入黑色遮罩才开始计时。卡片内部移动、移出窗口都不算。
-      modal.addEventListener('pointerover', (e) => {
-        if (e.pointerType && e.pointerType !== 'mouse') return;
-        if (!isQuickLookBackdrop(e.target) || isQuickLookBackdrop(e.relatedTarget)) return;
-        scheduleHide();
-      });
-    }
-
-    /**
-     * 打开快速审题弹窗并定位到指定题目
-     * @param {string} qid 题目 ID
-     */
-    function openQuickLookModal(qid) {
-      const idx = filteredQuestions.findIndex(q => q.id === qid);
-      if (idx === -1) return;
-      quickLookQuestionIndex = idx;
-      if (qid && typeof markQuestionIntentionallyViewed === 'function') markQuestionIntentionallyViewed(qid);
-      // 每次打开默认隐藏答案与解析，避免随机做题或审题时剧透
-      quickLookShowAnalysis = false;
-      renderQuickLookModal();
-      const modal = document.getElementById('quickLookModal');
-      if (modal) {
-        // 先声明 JS 接管，再拿掉 hidden。顺序反了的话，显示的第一帧仍走 :has()
-        // 兜底，顶栏和底栏会先没掉再淡回来。
-        installQuickLookIdleHover();
-        installQuickLookStemFrame();
-        syncQuickLookStemFrame();
-        // 上次离开留下的 2 秒计时不能作用到这次打开的题
-        clearQuickLookChromeHideTimer();
-        // 上次关闭时若指针在弹窗外，淡出态会留在 DOM 上 —— 打开先清掉，保证全亮
-        modal.classList.remove('is-idle');
-        modal.classList.remove('hidden');
-      }
-      const pane = document.getElementById('qlReadingPane');
-      if (pane) pane.scrollTop = 0;
-    }
-
-    /**
-     * 关闭快速审题弹窗
-     */
-    /**
-     * 在当前筛选列表内上下切题
-     * @param {number} step 偏移量（-1 或 +1）
-     */
-    function navQuickLook(step) {
-      const newIdx = quickLookQuestionIndex + step;
-      if (newIdx < 0 || newIdx >= filteredQuestions.length) {
-        showToast(step < 0 ? '已是第一道题' : '已是最后一道题', 'info');
-        return;
-      }
-      quickLookQuestionIndex = newIdx;
-      // 切题时自动重新隐藏下一题答案
-      quickLookShowAnalysis = false;
-      renderQuickLookModal();
-      const pane = document.getElementById('qlReadingPane');
-      if (pane) pane.scrollTop = 0;
-      const nextQ = filteredQuestions[quickLookQuestionIndex];
-      if (nextQ && nextQ.id && typeof scheduleQuickLookRecentDwell === 'function') scheduleQuickLookRecentDwell(nextQ.id);
-    }
-
-    /**
-     * 切换快速审题中答案与解析的显示/隐藏状态
-     */
-    function toggleQuickLookAnalysis() {
-      const q = filteredQuestions[quickLookQuestionIndex];
-      if (!q) return;
-      quickLookShowAnalysis = !quickLookShowAnalysis;
-      if (quickLookShowAnalysis && typeof markQuestionIntentionallyViewed === 'function') markQuestionIntentionallyViewed(q.id);
-      const analysisContainer = document.getElementById('qlAnalysisContainer');
-      renderQuickLookSolution(analysisContainer, q);
-      if (quickLookShowAnalysis && analysisContainer) {
-        triggerKaTeX(analysisContainer);
-      }
-    }
-
-    /**
-     * 同步更新快速审题顶栏的收藏按钮状态
-     * @param {boolean} isFav 是否已收藏
-     * @param {string|null} targetQid 限定仅当快速审题当前题匹配时更新
-     */
-    function renderQuickLookFavoriteState(isFav, targetQid = null) {
-      if (targetQid) {
-        const activeQ = filteredQuestions[quickLookQuestionIndex];
-        if (!activeQ || activeQ.id !== targetQid) return;
-      }
-      const btn = document.getElementById('qlFavoriteBtn');
-      const icon = document.getElementById('qlFavoriteIcon');
-      const label = document.getElementById('qlFavoriteLabel');
-      if (!btn) return;
-      btn.className = isFav
-        ? 'px-2.5 py-1.5 bg-rose-50 hover:bg-rose-100 text-rose-700 border border-rose-200 rounded-lg text-xs font-semibold transition-colors whitespace-nowrap shrink-0 cursor-pointer flex items-center gap-1'
-        : 'px-2.5 py-1.5 bg-white hover:bg-rose-50 text-slate-700 border border-slate-200 rounded-lg text-xs font-medium transition-colors whitespace-nowrap shrink-0 cursor-pointer flex items-center gap-1';
-      if (icon) icon.innerText = isFav ? '♥' : '♡';
-      if (label) label.innerText = isFav ? '已收藏' : '收藏';
-    }
-
-    /**
-     * 将文本渲染为带 KaTeX 公式的安全排版节点（优先复用 QB.renderTypeset）
-     * @param {HTMLElement} el 目标节点
-     * @param {string} rawText 原始文本
-     */
-    /**
-     * 渲染快速审题左侧的题干与选项正文，并绑定配图点击放大
-     * @param {HTMLElement} container 容器节点
-     * @param {object} q 题目对象
-     */
-    /**
-     * 渲染快速审题里的附图缩略网格（可点击灯箱放大）
-     * @param {Array} figures 配图数组
-     * @param {string} titlePrefix 灯箱标题前缀
-     * @returns {string} HTML 字符串
-     */
-    /**
-     * 渲染快速审题的分层答案与解析区（正式解析 / 原卷答案 / AI 初稿）
-     * @param {HTMLElement} container 容器节点
-     * @param {object} q 题目对象
-     */
-    function renderQuickLookSolution(container, q) {
-      if (!container) return;
-      const saved = q.savedSolution && (q.savedSolution.answer || q.savedSolution.analysis || (Array.isArray(q.savedSolution.figures) && q.savedSolution.figures.length))
-        ? q.savedSolution
-        : null;
-      const hasRaw = Boolean((q.rawAnswer && String(q.rawAnswer).trim()) || (q.rawAnalysis && String(q.rawAnalysis).trim()));
-      const ai = q.aiAnswer && (q.aiAnswer.answer || q.aiAnswer.analysis) ? q.aiAnswer : null;
-
-      // 更新顶栏解析状态徽标
-      const statusBadge = document.getElementById('qlSolutionStatusBadge');
-      if (statusBadge) {
-        if (saved) {
-          statusBadge.className = 'text-xs px-2.5 py-0.5 rounded-full bg-emerald-50 text-emerald-700 border border-emerald-200 font-semibold whitespace-nowrap shrink-0';
-          statusBadge.innerText = '✓ 已有正式解析';
-        } else if (hasRaw) {
-          statusBadge.className = 'text-xs px-2.5 py-0.5 rounded-full bg-sky-50 text-sky-700 border border-sky-200 font-medium whitespace-nowrap shrink-0';
-          statusBadge.innerText = '原卷含答案';
-        } else if (ai) {
-          statusBadge.className = 'text-xs px-2.5 py-0.5 rounded-full bg-amber-50 text-amber-700 border border-amber-200 font-medium whitespace-nowrap shrink-0';
-          statusBadge.innerText = '⚡ 仅 AI 初稿';
-        } else if (q.detailReadError) {
-          // 读不到详情 ≠ 没有解析。以前这里一律说「暂无解析」，把读失败说成了没有内容。
-          statusBadge.className = 'text-xs px-2.5 py-0.5 rounded-full bg-amber-50 text-amber-800 border border-amber-200 font-medium whitespace-nowrap shrink-0';
-          statusBadge.innerText = '⚠ 解析没读到';
-        } else {
-          statusBadge.className = 'text-xs px-2.5 py-0.5 rounded-full bg-slate-100 text-slate-500 border border-slate-200 font-medium whitespace-nowrap shrink-0';
-          statusBadge.innerText = '○ 暂无解析';
-        }
-      }
-
-      const safeQid = escapeHtml(q.id);
-      const hasAnySolution = Boolean(saved || hasRaw || ai);
-      const blocks = [];
-
-      if (hasAnySolution && !quickLookShowAnalysis) {
-        const summaryHint = saved
-          ? '已收录正式答案与解析'
-          : (hasRaw ? '原卷含参考答案' : '已有 AI 解析初稿');
-        blocks.push(`
-          <div class="rounded-xl border border-slate-200/90 bg-white px-4 py-3 flex flex-wrap items-center justify-between gap-3 shadow-2xs">
-            <div class="flex items-center gap-2 text-xs text-slate-600">
-              <span class="font-semibold text-slate-800">答案与解析默认隐藏</span>
-              <span class="text-slate-400">· ${summaryHint}</span>
-            </div>
-            <button type="button" id="qlToggleAnalysisBtn" onclick="toggleQuickLookAnalysis()" class="px-3 py-1.5 rounded-lg bg-emerald-50 hover:bg-emerald-100 text-emerald-800 border border-emerald-200/80 text-xs font-semibold whitespace-nowrap shrink-0 cursor-pointer flex items-center gap-1.5 transition-colors">
-              <span>👁 查看答案与解析</span>
-              <span class="text-[10px] text-emerald-600/80 font-mono">V</span>
-            </button>
-          </div>
-          <div id="qlAiStatusHost_${safeQid}" class="hidden"></div>
-        `);
-        container.innerHTML = blocks.join('');
-        return;
-      }
-
-      const rawCardHtml = hasRaw ? `
-        <section class="rounded-xl border border-slate-200 bg-white p-4 sm:p-5 space-y-2.5 shadow-2xs">
-          <div class="flex items-center justify-between gap-2 pb-2 border-b border-slate-100">
-            <span class="text-xs font-bold text-slate-700">原卷参考答案与解析</span>
-            ${!saved ? `<button type="button" onclick="openSolutionEditorFromQuickLook()" class="text-[11px] font-medium text-emerald-700 hover:text-emerald-900 whitespace-nowrap cursor-pointer">转为正式解析 →</button>` : ''}
-          </div>
-          ${q.rawAnswer ? `
-            <div class="flex items-baseline gap-2">
-              <span class="text-xs font-bold text-slate-600 whitespace-nowrap shrink-0">【参考答案】</span>
-              <div class="ql-sol-content font-semibold text-slate-900" data-ql-typeset="raw-answer"></div>
-            </div>
-          ` : ''}
-          ${q.rawAnalysis ? `
-            <div class="ql-sol-content font-serif text-slate-700" data-ql-typeset="raw-analysis"></div>
-          ` : ''}
-        </section>
-      ` : '';
-
-      const aiCardHtml = ai ? `
-        <section class="rounded-xl border border-emerald-200/80 bg-white p-4 sm:p-5 space-y-2.5 shadow-2xs">
-          <div class="flex flex-wrap items-center justify-between gap-2 pb-2 border-b border-emerald-100">
-            <div class="flex items-center gap-2 min-w-0">
-              <span class="text-xs font-bold text-emerald-800 whitespace-nowrap">⚡ AI 智能解析初稿</span>
-              ${ai.model ? `<span class="text-[10px] px-2 py-0.5 rounded-full bg-emerald-100 text-emerald-800 font-medium truncate max-w-[220px]">${escapeHtml(ai.model)}</span>` : ''}
-            </div>
-            <button type="button" onclick="triggerQuickLookAiAnalysis()" class="text-[11px] font-medium text-emerald-700 hover:text-emerald-900 whitespace-nowrap cursor-pointer">↻ 重新推导</button>
-          </div>
-          ${ai.answer ? `
-            <div class="flex items-baseline gap-2">
-              <span class="text-xs font-bold text-emerald-800 whitespace-nowrap shrink-0">【参考答案】</span>
-              <div class="ql-sol-content font-semibold text-slate-900" data-ql-typeset="ai-answer"></div>
-            </div>
-          ` : ''}
-          ${ai.analysis ? `
-            <div class="ql-sol-content font-serif text-slate-800" data-ql-typeset="ai-analysis"></div>
-          ` : ''}
-        </section>
-      ` : '';
-
-      if (saved) {
-        blocks.push(`
-          <section class="rounded-xl border border-emerald-200 bg-emerald-50/45 p-4 sm:p-5 space-y-3 shadow-2xs">
-            <div class="flex items-center justify-between gap-2 pb-2 border-b border-emerald-200/60">
-              <span class="text-xs font-bold text-emerald-900 flex items-center gap-1.5"><span>✓</span><span>正式答案与解析</span></span>
-              <button type="button" onclick="openSolutionEditorFromQuickLook()" class="text-[11px] font-semibold text-emerald-700 hover:text-emerald-900 whitespace-nowrap cursor-pointer">✎ 编辑正式解析</button>
-            </div>
-            ${saved.answer ? `
-              <div class="flex items-baseline gap-2">
-                <span class="text-xs font-bold text-emerald-800 whitespace-nowrap shrink-0">【答案】</span>
-                <div class="ql-sol-content font-semibold text-emerald-950" data-ql-typeset="saved-answer"></div>
-              </div>
-            ` : ''}
-            ${saved.analysis ? `
-              <div class="space-y-1">
-                <div class="text-xs font-bold text-emerald-800">【解析】</div>
-                <div class="ql-sol-content font-serif" data-ql-typeset="saved-analysis"></div>
-              </div>
-            ` : ''}
-            ${buildQuickLookFiguresHtml(saved.figures, `${questionIdentity(q)} 正式解析`)}
-          </section>
-        `);
-        if (rawCardHtml || aiCardHtml) {
-          blocks.push(`
-            <details class="group rounded-xl border border-slate-200/80 bg-white/80 px-4 py-2.5 text-xs text-slate-600">
-              <summary class="cursor-pointer select-none font-medium text-slate-500 hover:text-slate-800 flex items-center justify-between">
-                <span>展开原卷答案 / AI 初稿对照</span>
-                <span class="text-[11px] text-slate-400 group-open:hidden">点击展开</span>
-              </summary>
-              <div class="pt-3 space-y-3">${rawCardHtml}${aiCardHtml}</div>
-            </details>
-          `);
-        }
-      } else {
-        if (rawCardHtml) blocks.push(rawCardHtml);
-        if (aiCardHtml) blocks.push(aiCardHtml);
-      }
-
-      if (hasAnySolution && quickLookShowAnalysis) {
-        blocks.unshift(`
-          <div class="flex items-center justify-between px-1">
-            <span class="text-[11px] font-semibold text-slate-400">答案与解析已展开</span>
-            <button type="button" id="qlToggleAnalysisBtn" onclick="toggleQuickLookAnalysis()" class="px-2.5 py-1 rounded-md bg-white hover:bg-slate-100 text-slate-600 border border-slate-200 text-[11px] font-medium whitespace-nowrap cursor-pointer">
-              🙈 收起答案 (V)
-            </button>
-          </div>
-        `);
-      }
-
-      if (!blocks.length) {
-        // 详情没读到 ≠ 这道题没有解析。以前这里一律说「还没有答案与解析」，把读失败说成了没有内容。
-        const readFailed = Boolean(q.detailReadError);
-        blocks.push(`
-          <section class="rounded-xl border border-dashed ${readFailed ? 'border-amber-200 bg-amber-50/50' : 'border-slate-300 bg-white/80'} p-5 flex flex-wrap items-center justify-between gap-3">
-            <div class="space-y-0.5">
-              <div class="text-xs font-semibold ${readFailed ? 'text-amber-900' : 'text-slate-700'}">${readFailed ? '这道题的解析没读到' : '这道题还没有答案与解析'}</div>
-              <div class="text-[11px] ${readFailed ? 'text-amber-800' : 'text-slate-400'}">${readFailed
-                ? '读取详情失败（' + escapeHtml(q.detailReadError) + '）：这里显示的是「读不到」，不是「没有解析」。先重试读取，或直接录入正式解析。'
-                : '可立即打开图文解析编辑器录入，或调用 AI 生成解题思路初稿'}</div>
-            </div>
-            <div class="flex items-center gap-2 shrink-0">
-              ${readFailed
-                ? `<button type="button" onclick="retryReadQuestionDetail('${safeQid}')" class="px-3 py-1.5 rounded-lg bg-white hover:bg-slate-50 text-amber-800 border border-amber-200 text-xs font-medium whitespace-nowrap cursor-pointer">↻ 重新读取</button>`
-                : `<button type="button" onclick="openSolutionEditorFromQuickLook()" class="px-3 py-1.5 rounded-lg bg-white hover:bg-slate-50 text-slate-700 border border-slate-200 text-xs font-medium whitespace-nowrap cursor-pointer">✎ 录入正式解析</button>`}
-              <button type="button" onclick="triggerQuickLookAiAnalysis()" class="px-3 py-1.5 rounded-lg bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-semibold whitespace-nowrap cursor-pointer shadow-2xs">⚡ AI 生成解析</button>
-            </div>
-          </section>
-        `);
-      }
-
-      blocks.push(`<div id="qlAiStatusHost_${safeQid}" class="hidden"></div>`);
-      container.innerHTML = blocks.join('');
-
-      // 使用统一排版管线渲染每一段答案/解析中的 KaTeX 公式
-      const textMap = {
-        'saved-answer': saved?.answer || '',
-        'saved-analysis': saved?.analysis || '',
-        'raw-answer': q.rawAnswer || '',
-        'raw-analysis': q.rawAnalysis || '',
-        'ai-answer': ai?.answer || '',
-        'ai-analysis': ai?.analysis || ''
-      };
-      container.querySelectorAll('[data-ql-typeset]').forEach(el => {
-        const key = el.getAttribute('data-ql-typeset');
-        renderQuickLookTypeset(el, textMap[key] || '');
-      });
-    }
-
-    /**
-     * 渲染快速审题里的已确认知识点标签与底部元数据（剔除未确认的 AI 推荐标签）
-     * @param {object} q 题目对象
-     */
-    /**
-     * 刷新快速审题弹窗的全部视图与状态
-     */
-    function renderQuickLookModal() {
-      const q = filteredQuestions[quickLookQuestionIndex];
-      if (!q) return;
-
-      currentActiveQuestionId = q.id;
-
-      document.getElementById('qlTitleBadge').innerText = `${questionIdentity(q)} · 快速审题 (${quickLookQuestionIndex + 1}/${filteredQuestions.length})`;
-      const qlNameEl = document.getElementById('qlNameInput');
-      if (qlNameEl) qlNameEl.value = getQuestionDisplayName(q);
-      document.getElementById('qlTypeBadge').innerText = q.questionType;
-      const starEl = document.getElementById('qlStarBadge');
-      if (starEl) {
-        const stars = q.difficultyStars > 0 ? '★'.repeat(q.difficultyStars) : '';
-        starEl.innerText = stars;
-        starEl.classList.toggle('hidden', !stars);
-      }
-      document.getElementById('qlScoreBadge').innerText = `${q.score || 5} 分`;
-
-      const inBasket = basketQuestionIds.has(q.id);
-      const basketBtn = document.getElementById('qlBasketBtn');
-      if (basketBtn) {
-        basketBtn.className = inBasket
-          ? 'px-3 py-1.5 bg-emerald-600 text-white rounded-lg text-xs font-semibold shadow-2xs hover:bg-emerald-700 whitespace-nowrap shrink-0 cursor-pointer'
-          : 'px-3 py-1.5 bg-emerald-50 text-emerald-700 hover:bg-emerald-100 border border-emerald-200 rounded-lg text-xs font-semibold whitespace-nowrap shrink-0 cursor-pointer';
-        basketBtn.innerText = inBasket ? '✓ 已在试题篮' : '+ 试题篮';
-      }
-
-      renderQuickLookFavoriteState(favoritesSet.has(q.id));
-      renderQuickLookStem(document.getElementById('qlContentContainer'), q);
-      renderQuickLookSolution(document.getElementById('qlAnalysisContainer'), q);
-      renderQuickLookMeta(q);
-
-      triggerKaTeX(document.getElementById('quickLookModal'));
-      syncQuickLookStemFrame();
-      requestAnimationFrame(syncQuickLookStemFrame);
-    }
-
-    function toggleBasketFromQuickLook() {
-      const q = filteredQuestions[quickLookQuestionIndex];
-      if (!q) return;
-      toggleBasketItem(q.id);
-      renderQuickLookModal();
-    }
-
-    function toggleFavoriteFromQuickLook() {
-      const q = filteredQuestions[quickLookQuestionIndex];
-      if (!q) return;
-      toggleFavorite(q.id);
-    }
-
-    function openSolutionEditorFromQuickLook() {
-      const q = filteredQuestions[quickLookQuestionIndex];
-      if (!q) return;
-      closeQuickLookModal();
-      openSolutionEditorForId(q.id, { focusField: 'answer' });
-    }
-
-    function openEditFromQuickLook() {
-      const q = filteredQuestions[quickLookQuestionIndex];
-      if (!q) return;
-      closeQuickLookModal();
-      openSolutionEditorForId(q.id, { focusField: 'stem' });
-    }
-
-    /**
-     * 在快速审题上方直接唤起原卷对照视口
-     */
-    function openPaperFromQuickLook() {
-      const q = filteredQuestions[quickLookQuestionIndex];
-      if (!q || !q.documentId) {
-        showToast('当前试题暂无关联原卷图片', 'info');
-        return;
-      }
-      const pageIdx = q.sourcePageIdx ?? (q.sourcePage ? q.sourcePage - 1 : 0);
-      openOriginalPaperModal(q.documentId, pageIdx, q.source || '原卷查看', q.id);
-    }
-
-    function openRecropFromQuickLook() {
-      const q = filteredQuestions[quickLookQuestionIndex];
-      if (!q || !q.documentId) {
-        showToast('当前试题暂无关联原卷图片', 'info');
-        return;
-      }
-      openOriginalRecropModal(q.id);
-    }
-
-    /**
-     * 复制当前快速审题题目的 Markdown 文本
-     */
-    function copyTextFromQuickLook() {
-      const q = filteredQuestions[quickLookQuestionIndex];
-      if (!q) return;
-      copyQuestionText(q.id, 'markdown');
-    }
-
-    /**
-     * 在快速审题弹窗内触发 AI 答案解析推导
-     */
-    function triggerQuickLookAiAnalysis() {
-      const q = filteredQuestions[quickLookQuestionIndex];
-      if (!q) return;
-      quickLookShowAnalysis = true;
-      requestAiReAnalysis(q.id);
-    }
-
-    function copyImageFromQuickLook() {
-      const q = filteredQuestions[quickLookQuestionIndex];
-      if (!q) return;
-      const btn = document.getElementById('qlCopyImageBtn');
-      copyQuestionImage(q.id, btn);
-    }
-
     function copyCurrentImageFromInspector() {
       const targetId = currentActiveQuestionId || (filteredQuestions[0] && filteredQuestions[0].id);
       if (!targetId) {
@@ -10409,756 +8195,6 @@
       document.querySelectorAll('#questionListContainer input[type="checkbox"]').forEach(cb => cb.checked = false);
       updateBatchActionBar();
       renderRightInspector();
-    }
-
-    // ================= 试题篮与组卷导出 =================
-    let basketQuestionScores = {};
-    let currentUsageBatchKey = '';
-
-    function ensureUsageBatchKey() {
-      if (!currentUsageBatchKey) {
-        if (window.crypto && typeof window.crypto.randomUUID === 'function') {
-          currentUsageBatchKey = window.crypto.randomUUID();
-        } else {
-          currentUsageBatchKey = `b_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 8)}`;
-        }
-      }
-      return currentUsageBatchKey;
-    }
-
-    function updateScoringUiSummary() {
-      const enabled = Boolean(document.getElementById('exportScoringEnabled')?.checked);
-      const panel = document.getElementById('scoringConfigPanel');
-      const badge = document.getElementById('exportTotalScoreBadge');
-      if (panel) panel.classList.toggle('hidden', !enabled);
-      if (!badge) return;
-      if (!enabled) {
-        badge.classList.add('hidden');
-        return;
-      }
-      const basketList = Array.from(basketQuestionIds)
-        .map(id => questionsData.find(q => String(q.id) === String(id)))
-        .filter(Boolean);
-      const typeScores = readTypeScoresFromUi();
-      let total = 0;
-      basketList.forEach(q => {
-        const qid = String(q.id);
-        const typeKey = q.questionTypeCode || 'other';
-        if (Object.prototype.hasOwnProperty.call(basketQuestionScores, qid)) {
-          total += Number(basketQuestionScores[qid]) || 0;
-        } else {
-          total += Object.prototype.hasOwnProperty.call(typeScores, typeKey) ? typeScores[typeKey] : (typeScores.other || 5);
-        }
-      });
-      badge.textContent = `满分：${formatStage4ScoreText(total)} 分`;
-      badge.classList.remove('hidden');
-    }
-
-    function setBasketQuestionScore(qid, rawValue) {
-      const key = String(qid);
-      const trimmed = String(rawValue == null ? '' : rawValue).trim();
-      if (!trimmed) {
-        delete basketQuestionScores[key];
-      } else {
-        const parsed = Number(trimmed);
-        if (Number.isFinite(parsed) && parsed >= 0 && parsed <= 200) {
-          basketQuestionScores[key] = parsed;
-        }
-      }
-      updateScoringUiSummary();
-      onExportOptionsChanged();
-    }
-
-    function removeRecentlyUsedFromBasket() {
-      const toRemove = Array.from(basketQuestionIds).filter(id => {
-        const q = questionsData.find(item => String(item.id) === String(id));
-        return q && isQuestionUsedWithinDays(q, 30);
-      });
-      if (!toRemove.length) return;
-      toRemove.forEach(id => {
-        basketQuestionIds.delete(id);
-        delete basketQuestionScores[String(id)];
-      });
-      if (basketQuestionIds.size === 0) currentUsageBatchKey = '';
-      try {
-        localStorage.setItem('qb-basket', JSON.stringify(Array.from(basketQuestionIds)));
-      } catch (e) {}
-      updateBasketBadges();
-      renderBasketModalList();
-      if (typeof eagleVirtualList !== 'undefined') {
-        eagleVirtualList.setItems(filteredQuestions, currentViewMode, { resetScroll: false, forceRemount: true });
-      }
-      showToast(`已从试题篮移出 ${toRemove.length} 道近 30 天用过的题目`, 'info');
-    }
-
-    function toggleBasketItem(qid) {
-      if (basketQuestionIds.has(qid)) {
-        basketQuestionIds.delete(qid);
-        delete basketQuestionScores[String(qid)];
-        if (basketQuestionIds.size === 0) {
-          currentUsageBatchKey = '';
-        }
-      } else {
-        basketQuestionIds.add(qid);
-      }
-
-      try {
-        localStorage.setItem('qb-basket', JSON.stringify(Array.from(basketQuestionIds)));
-      } catch (e) {}
-
-      updateBasketBadges();
-
-      const btn = document.getElementById(`btn_basket_${qid}`);
-      if (btn) {
-        const inBasket = basketQuestionIds.has(qid);
-        btn.className = `px-2.5 py-1 rounded font-medium transition-all cursor-pointer ${
-          inBasket 
-            ? 'bg-emerald-600 text-white shadow-2xs hover:bg-emerald-700' 
-            : 'bg-emerald-50 text-emerald-700 hover:bg-emerald-100'
-        }`;
-        btn.innerText = inBasket ? '✓ 已在试题篮' : '+ 试题篮';
-      }
-    }
-
-    function updateBasketBadges() {
-      const count = basketQuestionIds.size;
-      const hBadge = document.getElementById('headerBasketCount');
-      if (hBadge) hBadge.innerText = count;
-
-      const mBadge = document.getElementById('basketModalCountBadge');
-      if (mBadge) mBadge.innerText = `${count} 题`;
-    }
-
-    // ================= B7 组卷预览：真 A4 预览（与导出同一套引擎） =================
-    // 旧版试题篮的主按钮叫「组卷预览」，弹窗里是货真价实的 A4 卷面 ——
-    // 老师得先看见排好的样子，才敢印。这一版把它补回来：独立页面 + iframe，
-    // 排版走 qb-render / exam-layout / exam-export，跟导出共用同一份分组定义。
-
-    // pageCount 是预览排出来的页数。导出 PDF 时把它一起送回后台：后台排出来
-    // 对不上就拒发 —— 老师印的必须是他刚在屏幕上看过的那一份卷子。
-    const previewState = { ready: false, items: [], pageCount: 0 };
-
-    // 预览框懒加载：第一次打开预览时把 src 填上。
-    // 预览页自己带一整套排版资源（styles.css / library.css / exam-layout.js …），
-    // 首屏用不上，别让它们跟题库数据抢带宽。
-    // 预览 HTML 由后端 _page 注入 ?v= 指纹；这里只负责第一次挂上 src。
-    // 父页硬刷新后 iframe 会回到空 src，自然拿到新指纹，不会卡在一周缓存的旧排版脚本上。
-    function ensurePreviewFrameLoaded() {
-      const frame = document.getElementById('eaglePreviewFrame');
-      if (!frame) return null;
-      if (!frame.getAttribute('src') && frame.dataset.src) {
-        previewState.ready = false;
-        frame.setAttribute('src', frame.dataset.src);
-      }
-      return frame;
-    }
-
-    function postPreviewPayload() {
-      const frame = document.getElementById('eaglePreviewFrame');
-      if (!frame || !frame.contentWindow || !previewState.ready) return;
-      const title = (document.getElementById('paperMainTitle')?.value || '练习').trim() || '练习';
-      frame.contentWindow.postMessage({
-        type: 'qbc:eagle-print-preview',
-        items: previewState.items,
-        options: collectExportPrintOptions(),
-        title
-      }, '*');
-    }
-
-    async function openBasketPreview() {
-      if (basketQuestionIds.size === 0) {
-        showToast('试题篮为空，请先选题再预览！', 'error');
-        return;
-      }
-      const modal = document.getElementById('basketPreviewModal');
-      if (!modal) return;
-      modal.classList.remove('hidden');
-      // 先把预览页拉起来，跟读取题目原文并行跑，别等题取回来才开始排版。
-      ensurePreviewFrameLoaded();
-      previewState.pageCount = 0;
-      setPreviewStatus('正在读取题目原文…', '');
-      try {
-        const items = await loadExportItems(Array.from(basketQuestionIds));
-        previewState.items = items;
-        setPreviewStatus(`正在排版 ${items.length} 道题…`, '');
-        postPreviewPayload();
-      } catch (error) {
-        const message = error && error.message ? error.message : '读取题目失败';
-        setPreviewStatus(message, 'error');
-        showToast(message, 'error');
-      }
-    }
-
-    // 排版设置改了，预览跟着改 —— 预览和设置栏得同时看得到才对得上。
-    function onExportOptionsChanged() {
-      // 选了「自定义…」才把毫米输入框放出来。
-      const select = document.getElementById('exportAnswerSpace');
-      const custom = document.getElementById('exportAnswerSpaceCustom');
-      if (select && custom) custom.classList.toggle('hidden', select.value !== 'custom');
-      syncExportPaperLabels();
-      updateScoringUiSummary();
-      const modal = document.getElementById('basketPreviewModal');
-      // 预览没开着的时候改设置，屏幕上那份卷已经作废了，页数也跟着作废。
-      // 不作废的话，导出会拿旧页数去跟后台对不上，白白把老师挡在门外。
-      if (!modal || modal.classList.contains('hidden')) { previewState.pageCount = 0; return; }
-      setPreviewStatus('正在按新设置排版…', '');
-      postPreviewPayload();
-    }
-
-    window.addEventListener('message', (event) => {
-      const data = event.data;
-      if (!data || typeof data !== 'object') return;
-      const frame = document.getElementById('eaglePreviewFrame');
-      // 只认自己那个预览框的消息，别把别的 iframe 的当成自己的。
-      if (frame && event.source && frame.contentWindow && event.source !== frame.contentWindow) return;
-      if (data.type === 'qbc:eagle-print-preview-ready') {
-        previewState.ready = true;
-        // 题还没取回来就别先发一个空篮子过去 —— 预览页会把「试题篮是空的」
-        // 当成真的结果报上来，状态栏会闪一下假消息。
-        if (previewState.items.length) postPreviewPayload();
-        return;
-      }
-      if (data.type === 'qbc:eagle-print-preview-result') {
-        previewState.pageCount = Number(data.page_count) || 0;
-        if (data.error) { setPreviewStatus(data.error, 'error'); return; }
-        const warnings = Array.isArray(data.warnings) ? data.warnings : [];
-        const specLabel = (document.getElementById('exportPaperSpec')?.value === 'a3_2col') ? 'A3 双栏' : 'A4';
-        setPreviewStatus(
-          warnings.length ? `${specLabel} · ${data.page_count} 页 · ${warnings.length} 处提醒` : `${specLabel} · 共 ${data.page_count} 页`,
-          warnings.length ? 'warn' : 'ok'
-        );
-        return;
-      }
-      if (data.type === 'qbc:eagle-print-preview-overrides') {
-        exportPreviewOverrides.option_overrides = Object.assign({}, data.option_overrides || {});
-        exportPreviewOverrides.answer_space_overrides = Object.assign({}, data.answer_space_overrides || {});
-        exportPreviewOverrides.figure_overrides = Object.assign({}, data.figure_overrides || {});
-        exportPreviewOverrides.question_breaks = Array.isArray(data.question_breaks) ? data.question_breaks.slice() : [];
-        return;
-      }
-    });
-
-    function renderBasketModalList() {
-      const container = document.getElementById('basketModalItemList');
-      if (!container) return;
-
-      if (basketQuestionIds.size === 0) {
-        container.innerHTML = `
-          <div class="py-16 text-center text-slate-400">
-            <span class="text-2xl block mb-2">🧺</span>
-            <p class="text-xs">试题篮目前是空的</p>
-            <p class="text-[11px] text-slate-400 mt-1">在题库浏览中点击试题右下角「+ 试题篮」即可加入组卷</p>
-          </div>
-        `;
-        return;
-      }
-
-      // 按试题篮顺序展示，确保上下调序和「按选题顺序混排」所见即所得。
-      const basketList = Array.from(basketQuestionIds)
-        .map(id => questionsData.find(q => String(q.id) === String(id)))
-        .filter(Boolean);
-      const undecided = basketList.filter(q => !q.questionTypeCode || q.questionTypeCode === 'unknown');
-      const recentUsed = basketList.filter(q => isQuestionUsedWithinDays(q, 30));
-      const scoringEnabled = Boolean(document.getElementById('exportScoringEnabled')?.checked);
-      const typeScores = readTypeScoresFromUi();
-      const currentGroupMode = document.getElementById('exportGroupMode')?.value || 'by_type';
-
-      const recentUsedBanner = recentUsed.length > 0 ? `
-        <div class="p-2.5 mb-2 rounded-lg border border-sky-200 bg-sky-50/90 text-sky-950 text-[11px] flex flex-wrap items-center justify-between gap-2">
-          <div>
-            <strong>防撞车提醒：</strong>篮中有 <strong>${recentUsed.length}</strong> 道题近 30 天内已组过卷（鼠标悬停题目「用过」徽标可看上次出卷日期）。
-          </div>
-          <button type="button" onclick="removeRecentlyUsedFromBasket()" class="px-2.5 py-1 rounded bg-sky-600 hover:bg-sky-700 text-white font-semibold cursor-pointer shrink-0">
-            一键移出近期已用题
-          </button>
-        </div>
-      ` : '';
-
-      const alertBanner = undecided.length > 0 ? `
-        <div class="p-2.5 mb-2 rounded-lg border border-amber-200 bg-amber-50/90 text-amber-950 text-[11px] space-y-2">
-          <div class="leading-relaxed">
-            <strong>提醒：</strong>篮中有 <strong>${undecided.length}</strong> 题为「题型未定」。按题型归组时未定题会落入“其他”，且解答题不会自动留白。建议直接补选题型（自动保存回题库），或切换右侧为「按选题顺序混排」。
-          </div>
-          <div class="flex flex-wrap items-center gap-1.5">
-            <select id="basketBulkTypeSelect" class="px-2 py-1 border border-amber-300 rounded bg-white text-[11px] text-slate-800 focus:outline-none">
-              <option value="single_choice">单选题</option>
-              <option value="multiple_choice">多选题</option>
-              <option value="fill_blank">填空题</option>
-              <option value="true_false">判断题</option>
-              <option value="free_response" selected>解答题</option>
-            </select>
-            <button type="button" onclick="applyBasketBulkQuestionType()" class="px-2.5 py-1 rounded bg-amber-600 hover:bg-amber-700 text-white font-semibold cursor-pointer">
-              未定题批量设为此题型
-            </button>
-            ${currentGroupMode !== 'basket_order' ? `
-              <button type="button" onclick="switchExportGroupMode('basket_order')" class="px-2 py-1 rounded border border-amber-300 bg-white hover:bg-amber-100 text-amber-900 font-medium cursor-pointer">
-                改用按选题顺序混排
-              </button>
-            ` : '<span class="px-2 py-0.5 rounded bg-emerald-100 text-emerald-800 font-medium">已启用：按选题顺序混排</span>'}
-          </div>
-        </div>
-      ` : '';
-
-      const rowsHtml = basketList.map((q, idx) => {
-        const qName = getQuestionDisplayName(q);
-        const isUnknown = !q.questionTypeCode || q.questionTypeCode === 'unknown';
-        const qid = String(q.id);
-        const typeKey = q.questionTypeCode || 'other';
-        const defaultScore = Object.prototype.hasOwnProperty.call(typeScores, typeKey) ? typeScores[typeKey] : (typeScores.other || 5);
-        const hasOverride = Object.prototype.hasOwnProperty.call(basketQuestionScores, qid);
-        const overrideVal = hasOverride ? String(basketQuestionScores[qid]) : '';
-        return `
-        <div class="flex items-center justify-between p-3 rounded-lg border ${isUnknown ? 'border-amber-300 bg-amber-50/30' : 'border-slate-200 bg-white'} hover:border-emerald-300 transition-colors text-xs">
-          <div class="flex items-center gap-2.5 min-w-0 flex-1 mr-3">
-            <span class="inline-flex items-center justify-center w-5 h-5 rounded bg-slate-100 text-slate-700 font-bold text-[11px] shrink-0 font-mono">${idx + 1}</span>
-            <div class="min-w-0 flex-1">
-              <div class="flex items-center gap-2 mb-0.5 flex-wrap">
-                <span class="font-bold text-slate-900">${escapeHtml(questionIdentity(q))}</span>
-                ${qName ? `<span class="px-1.5 py-0.5 rounded bg-emerald-50 text-emerald-800 border border-emerald-200/80 font-bold text-[11px] shrink-0 max-w-[160px] truncate" data-tip-title="${escapeHtml(qName)}" data-tip-when-truncated="1">${escapeHtml(qName)}</span>` : ''}
-                ${isUnknown
-                  ? `<select aria-label="快捷设置题型" onchange="saveBasketQuestionType('${q.id}', this.value)" class="px-1.5 py-0.5 rounded border border-amber-400 bg-white text-amber-900 text-[11px] font-semibold focus:border-emerald-500 outline-none">
-                      <option value="unknown" selected>题型未定 · 请选</option>
-                      <option value="single_choice">单选题</option>
-                      <option value="multiple_choice">多选题</option>
-                      <option value="fill_blank">填空题</option>
-                      <option value="true_false">判断题</option>
-                      <option value="free_response">解答题</option>
-                    </select>`
-                  : `<span class="text-slate-400 font-medium">· ${escapeHtml(q.questionType)}</span>`
-                }
-                <span class="text-amber-500 font-bold">${q.difficultyStars > 0 ? '★'.repeat(q.difficultyStars) : ''}</span>
-                ${renderUsageBadgeHtml(q)}
-              </div>
-              <p class="truncate text-slate-600 text-xs font-serif min-w-0"${q.isSourceImage ? '' : ` data-tip-title="${escapeHtml((q.rawStem || '').replace(/\n+/g, ' '))}" data-tip-when-truncated="1"`}>${inlineStemPreview(q)}</p>
-            </div>
-          </div>
-          <div class="flex items-center gap-1 shrink-0">
-            ${scoringEnabled ? `<input type="number" min="0" max="200" step="0.5" value="${escapeHtml(overrideVal)}" placeholder="${formatStage4ScoreText(defaultScore)}" aria-label="第 ${idx + 1} 题分值" onchange="setBasketQuestionScore('${q.id}', this.value)" class="w-14 px-1.5 py-0.5 border border-slate-200 rounded bg-white text-[11px] text-right font-mono focus:border-emerald-500 outline-none"><span class="text-[10px] text-slate-400 mr-1">分</span>` : ''}
-            ${Array.isArray(q.variantPeers) && q.variantPeers.length > 0 ? `<button onclick="swapBasketVariant('${q.id}')" class="px-1.5 py-0.5 text-[11px] font-semibold text-indigo-700 bg-indigo-50 hover:bg-indigo-100 border border-indigo-200 rounded cursor-pointer mr-1" title="一键替换为同源变式题组的下一道（位置保持不变）">🔄 换变式</button>` : ''}
-            <button onclick="moveBasketItem('${q.id}', -1)" class="p-1 text-slate-400 hover:text-slate-700 hover:bg-slate-100 rounded cursor-pointer" aria-label="上移">↑</button>
-            <button onclick="moveBasketItem('${q.id}', 1)" class="p-1 text-slate-400 hover:text-slate-700 hover:bg-slate-100 rounded cursor-pointer" aria-label="下移">↓</button>
-            <button onclick="toggleBasketItem('${q.id}'); renderBasketModalList();" class="p-1 text-rose-500 hover:text-rose-700 hover:bg-rose-50 rounded ml-1 cursor-pointer" aria-label="移出试题篮">✕</button>
-          </div>
-        </div>
-      `;
-      }).join('');
-
-      container.innerHTML = recentUsedBanner + alertBanner + rowsHtml;
-      updateScoringUiSummary();
-      triggerKaTeX(container);
-    }
-
-    async function persistLibraryQuestionType(qid, newType) {
-      const q = questionsData.find(item => String(item.id) === String(qid));
-      if (!q || !newType || newType === 'unknown') return false;
-      const revRes = await fetch(`${API_BASE}/api/library/${encodeURIComponent(qid)}/question`, {
-        headers: { 'X-QB-Request': '1', 'Referer': window.location.href },
-        cache: 'no-store'
-      });
-      if (!revRes.ok) {
-        const err = await revRes.json().catch(() => ({}));
-        throw new Error(err?.error || `获取版本信息失败 (HTTP ${revRes.status})`);
-      }
-      const revInfo = await revRes.json();
-      if (revInfo && revInfo.editable === false) {
-        throw new Error(revInfo.reason || '当前题目暂不可修改，请先处理来源题卡');
-      }
-      const payload = {
-        revision: (revInfo && typeof revInfo.revision === 'number') ? revInfo.revision : 1,
-        content_hash: (revInfo && revInfo.content_hash) || '',
-        body_mode: q.isSourceImage ? 'source_image' : 'text',
-        question_type: newType,
-        stem: q.isSourceImage ? (q.rawStem || '') : (q.rawStem || ''),
-        options: q.isSourceImage ? {} : (q.rawOptions || {}),
-        figures: (revInfo && revInfo.figures) || q.figures || []
-      };
-      const saveRes = await fetch(`${API_BASE}/api/library/${encodeURIComponent(qid)}/question`, {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json', 'X-QB-Request': '1', 'Referer': window.location.href },
-        body: JSON.stringify(payload)
-      });
-      if (!saveRes.ok) {
-        const err = await saveRes.json().catch(() => ({}));
-        throw new Error(err?.error || `题型保存失败 (HTTP ${saveRes.status})`);
-      }
-      const qData = await saveRes.json();
-      const newPub = qData?.publication || null;
-      const targetQid = String(newPub?.id || qid);
-      if (targetQid !== String(qid)) {
-        migrateQuestionIdAfterEdit(q, String(qid), targetQid, newPub);
-      }
-      q.questionTypeCode = (newPub && newPub.question_type) || newType;
-      q.questionType = LIBRARY_TYPE_NAMES[q.questionTypeCode] || '题型未定';
-      q.score = (newPub && newPub.score) || ((q.questionTypeCode === 'free_response') ? 12 : 5);
-      return true;
-    }
-
-    async function saveBasketQuestionType(qid, newType) {
-      if (!newType || newType === 'unknown') return;
-      try {
-        await persistLibraryQuestionType(qid, newType);
-        previewState.pageCount = 0;
-        previewState.items = [];
-        renderBasketModalList();
-        applyFilters();
-        showToast(`已将题型更新为「${LIBRARY_TYPE_NAMES[newType] || newType}」并保存回题库`, 'success');
-      } catch (err) {
-        showToast(err?.message || '题型保存失败', 'error');
-        renderBasketModalList();
-      }
-    }
-
-    async function applyBasketBulkQuestionType() {
-      const sel = document.getElementById('basketBulkTypeSelect');
-      const newType = sel?.value;
-      if (!newType || newType === 'unknown') return;
-      const targets = Array.from(basketQuestionIds)
-        .map(id => questionsData.find(q => String(q.id) === String(id)))
-        .filter(q => q && (!q.questionTypeCode || q.questionTypeCode === 'unknown'));
-      if (!targets.length) return;
-      let updated = 0;
-      try {
-        for (const q of targets) {
-          if (await persistLibraryQuestionType(q.id, newType)) updated += 1;
-        }
-        previewState.pageCount = 0;
-        previewState.items = [];
-        renderBasketModalList();
-        applyFilters();
-        showToast(`已将 ${updated} 道未定题型批量设为「${LIBRARY_TYPE_NAMES[newType] || newType}」`, 'success');
-      } catch (err) {
-        renderBasketModalList();
-        applyFilters();
-        showToast(updated > 0 ? `已保存 ${updated} 题，但中断：${err?.message || err}` : (err?.message || '批量设题型失败'), 'error');
-      }
-    }
-
-    function moveBasketItem(qid, direction) {
-      const arr = Array.from(basketQuestionIds);
-      const idx = arr.indexOf(qid);
-      if (idx === -1) return;
-      const targetIdx = idx + direction;
-      if (targetIdx < 0 || targetIdx >= arr.length) return;
-
-      const temp = arr[idx];
-      arr[idx] = arr[targetIdx];
-      arr[targetIdx] = temp;
-
-      basketQuestionIds.clear();
-      arr.forEach(id => basketQuestionIds.add(id));
-
-      try {
-        localStorage.setItem('qb-basket', JSON.stringify(arr));
-      } catch (e) {}
-
-      renderBasketModalList();
-    }
-
-    async function swapBasketVariant(qid) {
-      const q = questionsData.find(item => String(item.id) === String(qid));
-      if (!q || !Array.isArray(q.variantPeers) || !q.variantPeers.length) {
-        showToast('这道题暂无已绑定的变式题', 'info');
-        return false;
-      }
-      const arr = Array.from(basketQuestionIds);
-      const idx = arr.indexOf(String(qid));
-      if (idx === -1) return false;
-
-      const availablePeer = q.variantPeers.find(p => !basketQuestionIds.has(String(p.id))) || q.variantPeers[0];
-      const nextId = String(availablePeer.id);
-      if (nextId === String(qid)) return false;
-
-      let nextObj = questionsData.find(item => String(item.id) === nextId);
-      if (!nextObj) {
-        try {
-          const res = await fetch(`${API_BASE}/api/library?ids=${encodeURIComponent(nextId)}&slim=1`, {
-            headers: { 'X-QB-Request': '1', 'Referer': window.location.href },
-            cache: 'no-store'
-          });
-          if (res.ok) {
-            const data = await res.json();
-            const raw = (data.items && data.items[0]) || null;
-            if (raw) {
-              nextObj = convertLibraryListItem(raw, questionsData.length);
-              questionsData.push(nextObj);
-            }
-          }
-        } catch (e) {}
-      }
-
-      if (basketQuestionIds.has(nextId)) {
-        showToast('同组变式题都已在试题篮中了', 'info');
-        return false;
-      }
-      arr[idx] = nextId;
-      basketQuestionIds.clear();
-      arr.forEach(id => basketQuestionIds.add(id));
-      try {
-        localStorage.setItem('qb-basket', JSON.stringify(arr));
-      } catch (e) {}
-
-      updateBasketBadges();
-      renderBasketModalList();
-      if (typeof onExportOptionsChanged === 'function') onExportOptionsChanged();
-      refreshSingleQuestionCard(String(qid));
-      refreshSingleQuestionCard(nextId);
-      showToast(`已将第 ${idx + 1} 题替换为变式 ${availablePeer.short_id || nextId.slice(0, 8)}`, 'success');
-      return true;
-    }
-
-    async function batchBindVariantGroup() {
-      const ids = Array.from(selectedQuestionIds);
-      if (ids.length < 2) {
-        showToast('请至少勾选 2 道同源题目再互绑为变式题组', 'info');
-        return;
-      }
-      try {
-        const res = await fetch(`${API_BASE}/api/library/variants/bind`, {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json', 'X-QB-Request': '1', 'Referer': window.location.href },
-          body: JSON.stringify({ publication_ids: ids })
-        });
-        const data = await res.json().catch(() => ({}));
-        if (!res.ok) throw new Error(data.error || '绑定变式题组失败');
-        const groupIds = Array.isArray(data.publication_ids) ? data.publication_ids : ids;
-        await refreshQuestionsInLibraryByIds(groupIds);
-        clearBatchSelection();
-        showToast(`已将 ${groupIds.length} 道题互绑为同源变式题组`, 'success');
-      } catch (e) {
-        showToast(e?.message || '绑定变式题组失败', 'error');
-      }
-    }
-
-    async function refreshQuestionsInLibraryByIds(ids) {
-      const unique = Array.from(new Set((ids || []).map(String).filter(Boolean)));
-      if (!unique.length) return;
-      try {
-        const res = await fetch(`${API_BASE}/api/library?ids=${encodeURIComponent(unique.join(','))}&slim=1`, {
-          headers: { 'X-QB-Request': '1', 'Referer': window.location.href },
-          cache: 'no-store'
-        });
-        if (!res.ok) return;
-        const data = await res.json();
-        (data.items || []).forEach(raw => {
-          const existing = questionsData.find(x => String(x.id) === String(raw.id));
-          if (existing) {
-            const conv = convertLibraryListItem(raw, 0);
-            Object.assign(existing, {
-              evidenceSources: conv.evidenceSources,
-              variantGroupId: conv.variantGroupId,
-              variantPeers: conv.variantPeers,
-              tags: conv.tags && conv.tags.length ? conv.tags : existing.tags,
-              rawAnswer: conv.rawAnswer,
-              rawAnalysis: conv.rawAnalysis,
-              hasAnswer: conv.hasAnswer,
-              hasAnalysis: conv.hasAnalysis
-            });
-            eagleVirtualList.invalidateQuestion(existing.id);
-          }
-        });
-        applyFilters();
-      } catch (e) {}
-    }
-
-    function clearAllBasket() {
-      if (basketQuestionIds.size === 0) return;
-      if (!confirm('确定要清空试题篮中的全部试题吗？')) return;
-
-      basketQuestionIds.clear();
-      basketQuestionScores = {};
-      currentUsageBatchKey = '';
-      try {
-        localStorage.setItem('qb-basket', JSON.stringify([]));
-      } catch (e) {}
-
-      updateBasketBadges();
-      renderBasketModalList();
-
-      document.querySelectorAll('[id^="btn_basket_"]').forEach(btn => {
-        btn.className = 'px-2.5 py-1 rounded font-medium transition-all bg-emerald-50 text-emerald-700 hover:bg-emerald-100 cursor-pointer';
-        btn.innerText = '+ 试题篮';
-      });
-
-      showToast('试题篮已清空', 'info');
-    }
-
-    // ================= B4 组卷导出：真链（后端 docx / pdf 排版引擎） =================
-    // 以前这里是自己拼一个 HTML 丢进 window.print()：公式没排版、配图没有、
-    // 没有 A4 分页、也导不出 Word。老子现在直接用题库正式排版引擎
-    // （exam-export.js + 后端 library_export / library_pdf），排版口径和正式题库一致。
-
-    // 预览里逐题调整的结果。权威持有者是这里 —— 预览页改完回传，
-    // 导出时直接吃这份设置，「预览看到的」和「导出的」才是同一份。
-    const exportPreviewOverrides = {
-      option_overrides: {},
-      answer_space_overrides: {},
-      figure_overrides: {},
-      question_breaks: []
-    };
-
-    function collectExportPrintOptions() {
-      const documentMode = document.getElementById('exportDocument')?.value || 'questions';
-      const answerLayout = document.getElementById('exportAnswerLayout')?.value || 'inline';
-      const fontSize = parseInt(document.getElementById('exportFontSize')?.value || '12', 10);
-      // 留白只有两种形态：「auto」按题型自动，其余是毫米数。
-      const spaceRaw = document.getElementById('exportAnswerSpace')?.value || 'auto';
-      let answerSpace = 'auto';
-      if (spaceRaw === 'custom') {
-        const custom = parseInt(document.getElementById('exportAnswerSpaceCustom')?.value || '', 10);
-        answerSpace = Number.isFinite(custom) ? Math.max(0, Math.min(200, custom)) : 30;
-      } else if (spaceRaw !== 'auto') {
-        const millimetres = parseInt(spaceRaw, 10);
-        answerSpace = Number.isFinite(millimetres) ? Math.max(0, Math.min(200, millimetres)) : 'auto';
-      }
-      const pagination = document.getElementById('exportPagination')?.value || 'compact';
-      const optionLayout = document.getElementById('exportOptionLayout')?.value || 'auto';
-      const figureAlignRaw = document.getElementById('exportFigureAlign')?.value || 'right';
-      const figureAlign = ['left', 'center', 'right'].includes(figureAlignRaw) ? figureAlignRaw : 'right';
-      const groupModeRaw = document.getElementById('exportGroupMode')?.value || 'by_type';
-      const groupMode = groupModeRaw === 'basket_order' ? 'basket_order' : 'by_type';
-      const mode = ['questions', 'answers', 'combined'].includes(documentMode) ? documentMode : 'questions';
-      const paperSpec = document.getElementById('exportPaperSpec')?.value === 'a3_2col' ? 'a3_2col' : 'a4';
-      const sealLine = Boolean(document.getElementById('exportSealLine')?.checked);
-      const scoringEnabled = Boolean(document.getElementById('exportScoringEnabled')?.checked);
-      const durationRaw = parseInt(document.getElementById('exportDurationMinutes')?.value || '0', 10);
-      const durationMinutes = Number.isFinite(durationRaw) ? Math.max(0, Math.min(600, durationRaw)) : 0;
-      const filteredQuestionScores = {};
-      Object.keys(basketQuestionScores).forEach(qid => {
-        if (basketQuestionIds.has(qid) || basketQuestionIds.has(String(qid))) {
-          filteredQuestionScores[qid] = basketQuestionScores[qid];
-        }
-      });
-      return {
-        answers: mode !== 'questions',
-        origin: Boolean(document.getElementById('exportOrigin')?.checked),
-        ai_answers: Boolean(document.getElementById('exportAiAnswers')?.checked),
-        answer_layout: answerLayout === 'appendix' ? 'appendix' : 'inline',
-        document: mode,
-        font_size: [12, 14, 16].includes(fontSize) ? fontSize : 12,
-        answer_space: answerSpace,
-        student_info: document.getElementById('exportStudentInfo')?.checked !== false,
-        pagination: pagination === 'keep' ? 'keep' : 'compact',
-        option_layout: ['auto', 'four', 'two', 'vertical'].includes(optionLayout) ? optionLayout : 'auto',
-        figure_align: figureAlign,
-        group_mode: groupMode,
-        paper_spec: paperSpec,
-        seal_line: sealLine,
-        scoring_enabled: scoringEnabled,
-        exam_duration_minutes: durationMinutes,
-        type_scores: readTypeScoresFromUi(),
-        question_scores: filteredQuestionScores,
-        record_usage: Boolean(document.getElementById('exportRecordUsage')?.checked),
-        usage_batch_key: ensureUsageBatchKey(),
-        option_overrides: Object.assign({}, exportPreviewOverrides.option_overrides),
-        answer_space_overrides: Object.assign({}, exportPreviewOverrides.answer_space_overrides),
-        figure_overrides: Object.assign({}, exportPreviewOverrides.figure_overrides),
-        question_breaks: exportPreviewOverrides.question_breaks.slice()
-      };
-    }
-
-    // 取题目的完整原文（题面 / 选项 / 答案 / 解析 / 配图）。
-    // 列表接口给的是渲染好的 HTML，导出要的是 LaTeX 原文，所以这里重新取一次。
-    // 如果是未终审入库题目，后端 batch 会报 missing，在此处自动从本地 questionsData 兜底组装。
-    async function loadExportItems(ids) {
-      let items = [];
-      let missing = [];
-      try {
-        const response = await fetch(`${API_BASE}/api/library/batch`, {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json', 'X-QB-Request': '1' },
-          body: JSON.stringify({ ids })
-        });
-        if (response.ok) {
-          const body = await response.json();
-          items = Array.isArray(body?.items) ? body.items : [];
-          missing = Array.isArray(body?.missing) ? body.missing : [];
-        } else {
-          // 如果后端返回非 200（如 400 未发布试题），转为本地兜底处理
-          missing = ids.map(id => ({ id, message: '未在正式题库中' }));
-        }
-      } catch (e) {
-        missing = ids.map(id => ({ id, message: '网络请求异常' }));
-      }
-
-      if (missing.length > 0) {
-        const stillMissing = [];
-        for (const entry of missing) {
-          const mId = typeof entry === 'string' ? entry : entry.id;
-          const localQ = questionsData.find(q => String(q.id) === String(mId));
-          if (localQ) {
-            items.push(convertQuestionDataToExportItem(localQ, items.length));
-          } else {
-            stillMissing.push(entry);
-          }
-        }
-        if (stillMissing.length > 0) {
-          const reasons = stillMissing.map(entry => entry.message || '这道题当前不能使用');
-          throw new Error(`有 ${stillMissing.length} 道题不能导出：${reasons.slice(0, 3).join('；')}`);
-        }
-      }
-
-      if (!items.length) {
-        throw new Error('题篮里的题都没能读出来，请重新选题');
-      }
-
-      // 保持题目导出顺序与传入的 ids 顺序一致
-      const idOrderMap = new Map(ids.map((id, index) => [String(id), index]));
-      items.sort((a, b) => (idOrderMap.get(String(a.id)) ?? 0) - (idOrderMap.get(String(b.id)) ?? 0));
-
-      return items;
-    }
-
-    async function runBasketExport(format) {
-      if (basketQuestionIds.size === 0) {
-        showToast('试题篮为空，请先选题再组卷导出！', 'error');
-        return;
-      }
-      if (!window.ExamExport || typeof window.ExamExport.download !== 'function') {
-        setExportStatus('导出组件没载入（exam-export.js），请刷新页面后重试。', 'error');
-        showToast('导出组件未载入，请刷新页面后重试', 'error');
-        return;
-      }
-      const title = (document.getElementById('paperMainTitle')?.value || '练习').trim() || '练习';
-      const ids = Array.from(basketQuestionIds);
-      setExportBusy(true);
-      setExportStatus('正在读取题目原文并排版，请稍等…');
-      try {
-        const items = await loadExportItems(ids);
-        setExportStatus(`正在排版 ${items.length} 道题…`);
-        // 看过预览才把页数带过去：后台排出来不是同一份卷，就拒发并让老师重新预览。
-        // 篮里换了题、或者预览早就作废了，这种不带，免得白挡老师一次。
-        const previewIds = previewState.items.map((item) => String(item.id));
-        const currentIds = items.map((item) => String(item.id));
-        const previewMatches = previewIds.length === currentIds.length
-          && previewIds.every((id) => currentIds.includes(id));
-        const printOpts = collectExportPrintOptions();
-        const result = await window.ExamExport.download(items, {
-          title,
-          print_options: printOpts,
-          solutions: {},
-          format,
-          ...(format === "pdf" && previewState.pageCount > 0 && previewMatches
-            ? { preview_page_count: previewState.pageCount }
-            : {})
-        });
-        if (printOpts.record_usage) {
-          void refreshUsageSummariesFromServer();
-        }
-        const count = result.question_count || items.length;
-        const suffix = result.warning ? `（${result.warning}）` : '';
-        if (result.saved) {
-          setExportStatus(`已导出 ${count} 道题${suffix}，文件在 ${result.path}`, 'ok');
-        } else {
-          setExportStatus(`已导出 ${count} 道题${suffix}：${result.filename}`, 'ok');
-        }
-        showToast(`${format === 'pdf' ? 'PDF' : format === 'split' ? '题目卷+答案卷' : 'Word'} 导出完成`, 'success');
-      } catch (error) {
-        const message = error && error.message ? error.message : '导出失败，请重试';
-        setExportStatus(message, 'error');
-        showToast(message, 'error');
-      } finally {
-        setExportBusy(false);
-      }
     }
 
 
@@ -13449,23 +10485,7 @@
     const EAGLE_DOC_PLACEMENTS_KEY = 'eagle_doc_placements_v1';
     const EAGLE_CUSTOM_TREE_DOCS_KEY = 'eagle_custom_tree_docs_v1';
     const CUSTOM_SMART_FOLDERS_STORAGE_KEY = 'eagle_custom_smart_folders';
-    const EAGLE_TRASH_STORAGE_KEY = 'eagle_trash_v1';
-    const EAGLE_PAPER_TRASH_QIDS_KEY = 'eagle_paper_trash_qids_v1';
     let folderPickerState = null;
-    let activeRecycleTab = 'all';
-    let deleteConfirmState = null;
-    let libraryTrashCache = {
-      archivedPapers: [],
-      withdrawnQuestions: [],
-      counts: { papers: 0, questions: 0 },
-      loaded: false,
-      // 明细（10 份资料 + 445 道下架题，真库实测 331 KB）是不是真的读过了。
-      // 首屏只要徽标上的一个数字，明细等回收站面板真打开了再拉。
-      detailLoaded: false,
-      // 读失败时的话要看得见。静默失败时面板装作是空的，
-      // 用户以为没删过东西，其实请求当场就被守卫拦下了。
-      error: ''
-    };
 
     function folderIconFor(nodeId, hasChildren) {
       return (hasChildren && folderTreeState.expanded.has(nodeId)) ? '📂' : '📁';
@@ -14038,29 +11058,37 @@
     }
 
     function buildPaperTreeNodes(inheritedMode = null, opts = null) {
-      const list = papersData.filter(p => (p.published || 0) > 0 && (p.materialType || 'exam') !== 'book');
       const preloaded = opts && opts._preloaded;
-      const overrides = (preloaded && preloaded.overrides) || readDocFolderOverrides();
-      const foldersList = (preloaded && preloaded.foldersList) || readUserFolders();
-      const placements = (preloaded && preloaded.placements)
-        || (typeof readDocPlacements === 'function' ? readDocPlacements() : {});
-      const papersMode = inheritedMode || resolveFolderSortMode('group:papers', resolveFolderSortMode('section:folders'));
-      const targetParent = (opts && opts.targetParent) ? String(opts.targetParent) : 'group:papers';
       const includeAll = !!(opts && opts.includeAllPapers);
+      const targetParent = (opts && opts.targetParent) ? String(opts.targetParent) : 'group:papers';
+      const list = (preloaded && preloaded.docsByEffectiveParent && !includeAll)
+        ? (preloaded.docsByEffectiveParent.get(targetParent) || []).filter(p => (p.materialType || 'exam') !== 'book')
+        : papersData.filter(p => (p.published || 0) > 0 && (p.materialType || 'exam') !== 'book');
+      if (!list.length) return [];
+      const overrides = (preloaded && preloaded.overrides)
+        || (typeof readDocFolderOverridesCached === 'function' ? readDocFolderOverridesCached() : readDocFolderOverrides());
+      const foldersList = (preloaded && preloaded.foldersList)
+        || (typeof readUserFoldersCached === 'function' ? readUserFoldersCached() : readUserFolders());
+      const placements = (preloaded && preloaded.placements)
+        || (typeof readDocPlacements === 'function' ? readDocPlacements({ _cached: true }) : {});
+      const preloadedCtx = (preloaded && preloaded.foldersList === foldersList && preloaded.overrides === overrides)
+        ? preloaded
+        : Object.assign({}, preloaded || {}, { overrides, foldersList, placements });
+      const papersMode = inheritedMode || resolveFolderSortMode('group:papers', resolveFolderSortMode('section:folders'));
       const nodes = [];
       list.forEach(p => {
-        if (!includeAll && typeof getEffectiveDocParentId === 'function') {
+        if (!includeAll && !(preloaded && preloaded.docsByEffectiveParent) && typeof getEffectiveDocParentId === 'function') {
           const eff = getEffectiveDocParentId(p.id, 'exam', foldersList, placements);
           if (eff !== targetParent) return;
         }
         const nodeId = 'paper:' + p.id;
         const paperMode = getExplicitFolderSortMode(nodeId) || papersMode;
-        const attached = buildUserFolderTreeNodesForParent(nodeId, paperMode);
+        const attached = buildUserFolderTreeNodesForParent(nodeId, paperMode, preloadedCtx);
         const childDocs = typeof buildPlacedDocTreeNodesForParent === 'function'
-          ? buildPlacedDocTreeNodesForParent(nodeId, paperMode, { overrides, foldersList, placements, chaptersAssigned: !!(preloaded && preloaded.chaptersAssigned) })
+          ? buildPlacedDocTreeNodesForParent(nodeId, paperMode, Object.assign({}, preloadedCtx, { chaptersAssigned: !!(preloaded && preloaded.chaptersAssigned) }))
           : [];
         const children = sortFolderTreeNodes(attached.concat(childDocs), paperMode);
-        const docSet = collectDocFolderQuestionIds(p.id, overrides, foldersList);
+        const docSet = collectDocFolderQuestionIds(p.id, overrides, foldersList, null, preloadedCtx);
         const ov = overrides[String(p.id)] || { added: [], removed: [] };
         const delta = (Array.isArray(ov.added) ? ov.added.length : 0) - (Array.isArray(ov.removed) ? ov.removed.length : 0);
         const adjustedPublished = Math.max(0, Number(p.published || 0) + delta);
@@ -14131,14 +11159,23 @@
       if (typeof scheduleFoldersSync === 'function') scheduleFoldersSync();
     }
 
-    function readCustomTreeDocs() {
+    function readCustomTreeDocs(opts) {
       try {
         const key = (typeof EAGLE_CUSTOM_TREE_DOCS_KEY === 'string') ? EAGLE_CUSTOM_TREE_DOCS_KEY : 'eagle_custom_tree_docs_v1';
-        const raw = localStorage.getItem(key);
-        const arr = raw ? JSON.parse(raw) : [];
-        if (!Array.isArray(arr)) return [];
-        return Array.from(new Set(arr.map(x => String(x || '').trim()).filter(Boolean)));
-      } catch (e) { return []; }
+        const raw = localStorage.getItem(key) || '';
+        const cache = readCustomTreeDocs._cache || (readCustomTreeDocs._cache = { raw: null, value: null, set: null });
+        if (cache.raw !== raw || !cache.value) {
+          const arr = raw ? JSON.parse(raw) : [];
+          cache.value = Array.isArray(arr)
+            ? Array.from(new Set(arr.map(x => String(x || '').trim()).filter(Boolean)))
+            : [];
+          cache.set = new Set(cache.value);
+          cache.raw = raw;
+        }
+        if (opts && opts._asSet === true) return cache.set;
+        if (opts && opts._cached === true) return cache.value;
+        return cache.value.slice();
+      } catch (e) { return (opts && opts._asSet === true) ? new Set() : []; }
     }
 
     function writeCustomTreeDocs(list) {
@@ -14147,6 +11184,7 @@
         const clean = Array.from(new Set((list || []).map(x => String(x || '').trim()).filter(Boolean)));
         localStorage.setItem(key, JSON.stringify(clean));
       } catch (e) {}
+      if (typeof readCustomTreeDocs === 'function') readCustomTreeDocs._cache = null;
       if (typeof scheduleFoldersSync === 'function') scheduleFoldersSync();
     }
 
@@ -14592,33 +11630,68 @@
      * @param {Array} [preloadedFolders] 可选预加载用户文件夹数组
      * @returns {Set<string>} 去重后的题目 ID 集合
      */
-    function collectDocFolderQuestionIds(docId, preloadedOverrides, preloadedFolders, _visited) {
-      const overrides = preloadedOverrides || readDocFolderOverrides();
-      const foldersList = preloadedFolders || readUserFolders();
-      const qset = new Set();
-      if (!docId) return qset;
+    function collectDocFolderQuestionIds(docId, preloadedOverrides, preloadedFolders, _visited, preloadedContext) {
+      if (!docId) return new Set();
       const key = String(docId);
+      if (!_visited && preloadedContext && preloadedContext.docQidsMemo && preloadedContext.docQidsMemo.has(key)) {
+        return preloadedContext.docQidsMemo.get(key);
+      }
+      const overrides = (preloadedContext && preloadedContext.overrides)
+        || preloadedOverrides
+        || (typeof readDocFolderOverridesCached === 'function' ? readDocFolderOverridesCached() : readDocFolderOverrides());
+      const foldersList = (preloadedContext && preloadedContext.foldersList)
+        || preloadedFolders
+        || (typeof readUserFoldersCached === 'function' ? readUserFoldersCached() : readUserFolders());
+      const qset = new Set();
       const visited = _visited || new Set();
       if (visited.has('doc:' + key)) return qset;
       visited.add('doc:' + key);
-      questionsData.forEach(q => {
-        if (isQuestionInDocFolder(q, key, overrides)) qset.add(String(q.id));
-      });
       const ov = overrides[key];
+      if (preloadedContext && preloadedContext.questionsByDocId) {
+        const removedSet = ov && (ov._removedSet || (Array.isArray(ov.removed) ? new Set(ov.removed.map(String)) : null));
+        const directQs = preloadedContext.questionsByDocId.get(key) || [];
+        for (let i = 0; i < directQs.length; i++) {
+          const qidStr = String(directQs[i].id);
+          if (!removedSet || !removedSet.has(qidStr)) qset.add(qidStr);
+        }
+      } else {
+        questionsData.forEach(q => {
+          if (isQuestionInDocFolder(q, key, overrides)) qset.add(String(q.id));
+        });
+      }
       if (ov && Array.isArray(ov.added)) {
         ov.added.forEach(qid => qset.add(String(qid)));
       }
-      collectMountedSubfolderQuestionIds('paper:' + key, foldersList, visited).forEach(qid => qset.add(qid));
-      collectMountedSubfolderQuestionIds('book:' + key, foldersList, visited).forEach(qid => qset.add(qid));
-      if (typeof getEffectiveDocParentId === 'function' && typeof papersData !== 'undefined') {
-        const placements = typeof readDocPlacements === 'function' ? readDocPlacements() : {};
+      collectMountedSubfolderQuestionIds('paper:' + key, foldersList, visited, preloadedContext).forEach(qid => qset.add(qid));
+      collectMountedSubfolderQuestionIds('book:' + key, foldersList, visited, preloadedContext).forEach(qid => qset.add(qid));
+      if (preloadedContext && preloadedContext.docsByEffectiveParent) {
+        const childPapers = preloadedContext.docsByEffectiveParent.get('paper:' + key) || [];
+        const childBooks = preloadedContext.docsByEffectiveParent.get('book:' + key) || [];
+        for (let i = 0; i < childPapers.length; i++) {
+          const cp = childPapers[i];
+          if (cp && String(cp.id) !== key) {
+            collectDocFolderQuestionIds(cp.id, overrides, foldersList, visited, preloadedContext).forEach(qid => qset.add(qid));
+          }
+        }
+        for (let i = 0; i < childBooks.length; i++) {
+          const cb = childBooks[i];
+          if (cb && String(cb.id) !== key) {
+            collectDocFolderQuestionIds(cb.id, overrides, foldersList, visited, preloadedContext).forEach(qid => qset.add(qid));
+          }
+        }
+      } else if (typeof getEffectiveDocParentId === 'function' && typeof papersData !== 'undefined') {
+        const placements = (preloadedContext && preloadedContext.placements)
+          || (typeof readDocPlacements === 'function' ? readDocPlacements({ _cached: true }) : {});
         papersData.forEach(p => {
           if (!p || (p.published || 0) <= 0 || String(p.id) === key) return;
           const eff = getEffectiveDocParentId(p.id, p.materialType || 'exam', foldersList, placements);
           if (eff === ('paper:' + key) || eff === ('book:' + key)) {
-            collectDocFolderQuestionIds(p.id, overrides, foldersList, visited).forEach(qid => qset.add(qid));
+            collectDocFolderQuestionIds(p.id, overrides, foldersList, visited, preloadedContext).forEach(qid => qset.add(qid));
           }
         });
+      }
+      if (!_visited && preloadedContext && preloadedContext.docQidsMemo) {
+        preloadedContext.docQidsMemo.set(key, qset);
       }
       return qset;
     }
@@ -15217,11 +12290,44 @@
     /**
      * 汇总文件夹及其全部子文件夹（含内部归档资料）的去重试题 ID 集合
      */
-    function collectUserFolderQuestionIds(folderId, preloadedList, _visited) {
-      const list = preloadedList || readUserFolders();
+    function collectUserFolderQuestionIds(folderId, preloadedList, _visited, preloadedContext) {
+      const fidStr = String(folderId || '');
+      if (!fidStr) return new Set();
+      if (preloadedContext && preloadedContext.userFolderQidsMemo && preloadedContext.userFolderQidsMemo.has(fidStr)) {
+        return preloadedContext.userFolderQidsMemo.get(fidStr);
+      }
+      const list = (preloadedContext && preloadedContext.foldersList)
+        || preloadedList
+        || (typeof readUserFoldersCached === 'function' ? readUserFoldersCached() : readUserFolders());
+      const visited = _visited || new Set();
+      if (preloadedContext && preloadedContext.userChildMap && preloadedContext.userChildMap.byId) {
+        if (visited.has('uf:' + fidStr)) return new Set();
+        visited.add('uf:' + fidStr);
+        const qset = new Set();
+        const item = preloadedContext.userChildMap.byId.get(fidStr);
+        if (item && Array.isArray(item.questionIds)) {
+          for (let i = 0; i < item.questionIds.length; i++) qset.add(String(item.questionIds[i]));
+        }
+        const childFolders = (preloadedContext.userChildMap.childMap && preloadedContext.userChildMap.childMap.get(fidStr)) || [];
+        for (let i = 0; i < childFolders.length; i++) {
+          const childSet = collectUserFolderQuestionIds(childFolders[i].id, list, visited, preloadedContext);
+          childSet.forEach(qid => qset.add(qid));
+        }
+        if (preloadedContext.docsByEffectiveParent && typeof collectDocFolderQuestionIds === 'function') {
+          const mountedDocs = preloadedContext.docsByEffectiveParent.get(fidStr) || [];
+          for (let i = 0; i < mountedDocs.length; i++) {
+            const p = mountedDocs[i];
+            if (!p || visited.has('doc:' + p.id)) continue;
+            collectDocFolderQuestionIds(p.id, preloadedContext.overrides, list, visited, preloadedContext).forEach(qid => qset.add(qid));
+          }
+        }
+        if (!_visited && preloadedContext.userFolderQidsMemo) {
+          preloadedContext.userFolderQidsMemo.set(fidStr, qset);
+        }
+        return qset;
+      }
       const ids = collectFolderSubtreeIds(list, folderId);
       const qset = new Set();
-      const visited = _visited || new Set();
       ids.forEach(fid => visited.add('uf:' + fid));
       list.forEach(item => {
         if (ids.has(item.id)) {
@@ -15229,14 +12335,15 @@
         }
       });
       if (typeof getEffectiveDocParentId === 'function' && typeof collectDocFolderQuestionIds === 'function' && typeof papersData !== 'undefined') {
-        const placements = typeof readDocPlacements === 'function' ? readDocPlacements() : {};
+        const placements = (preloadedContext && preloadedContext.placements)
+          || (typeof readDocPlacements === 'function' ? readDocPlacements({ _cached: true }) : {});
         papersData.forEach(p => {
           if (!p || (p.published || 0) <= 0) return;
           const docKey = 'doc:' + p.id;
           if (visited.has(docKey)) return;
           const eff = getEffectiveDocParentId(p.id, p.materialType || 'exam', list, placements);
           if (ids.has(eff)) {
-            collectDocFolderQuestionIds(p.id, null, list, visited).forEach(qid => qset.add(qid));
+            collectDocFolderQuestionIds(p.id, null, list, visited, preloadedContext).forEach(qid => qset.add(qid));
           }
         });
       }
@@ -15675,11 +12782,28 @@
     }
 
     // 按页码区间把每道题落到章里：锚点章节区间互不重叠，区间外的归「其他小节」。
-    function assignTextbookChapters() {
+    function assignTextbookChapters(preloaded = null) {
       textbookChapterOf.clear();
       textbookSectionOf.clear();
-      papersData.filter(p => (p.materialType || 'exam') === 'book').forEach(p => {
-        const qs = questionsData.filter(q => q.documentId === p.id && (p.published || 0) > 0);
+      const books = papersData.filter(p => (p.materialType || 'exam') === 'book' && (p.published || 0) > 0);
+      if (!books.length) return;
+      let byDocId = preloaded && preloaded.questionsByDocId;
+      if (!byDocId) {
+        byDocId = new Map();
+        for (let i = 0; i < questionsData.length; i++) {
+          const q = questionsData[i];
+          if (!q || !q.documentId) continue;
+          const docKey = String(q.documentId);
+          let arr = byDocId.get(docKey);
+          if (!arr) {
+            arr = [];
+            byDocId.set(docKey, arr);
+          }
+          arr.push(q);
+        }
+      }
+      books.forEach(p => {
+        const qs = byDocId.get(String(p.id)) || [];
         if (!qs.length) return;
 
         if (isPepACompulsory1Book(p, qs)) {
@@ -15740,12 +12864,20 @@
     function buildPlacedDocTreeNodesForParent(parentKey, inheritedMode = null, preloaded = null) {
       if (typeof papersData === 'undefined' || !Array.isArray(papersData)) return [];
       const targetParent = (!parentKey || parentKey === '__root__') ? 'section:folders' : String(parentKey);
-      const overrides = (preloaded && preloaded.overrides) || readDocFolderOverrides();
-      const foldersList = (preloaded && preloaded.foldersList) || readUserFolders();
+      if (preloaded && preloaded.docsByEffectiveParent) {
+        const placed = preloaded.docsByEffectiveParent.get(targetParent);
+        if (!placed || !placed.length) return [];
+      }
+      const overrides = (preloaded && preloaded.overrides)
+        || (typeof readDocFolderOverridesCached === 'function' ? readDocFolderOverridesCached() : readDocFolderOverrides());
+      const foldersList = (preloaded && preloaded.foldersList)
+        || (typeof readUserFoldersCached === 'function' ? readUserFoldersCached() : readUserFolders());
       const placements = (preloaded && preloaded.placements)
-        || (typeof readDocPlacements === 'function' ? readDocPlacements() : {});
+        || (typeof readDocPlacements === 'function' ? readDocPlacements({ _cached: true }) : {});
       const hasChapters = !!(preloaded && preloaded.chaptersAssigned);
-      const nextPreloaded = { overrides, foldersList, placements, chaptersAssigned: hasChapters };
+      const nextPreloaded = (preloaded && preloaded.foldersList === foldersList && preloaded.overrides === overrides)
+        ? Object.assign({}, preloaded, { chaptersAssigned: hasChapters })
+        : { overrides, foldersList, placements, chaptersAssigned: hasChapters };
       const paperNodes = typeof buildPaperTreeNodes === 'function'
         ? buildPaperTreeNodes(inheritedMode, { targetParent, _preloaded: nextPreloaded })
         : [];
@@ -15756,33 +12888,78 @@
     }
 
     function buildTextbookTreeNodes(inheritedMode = null, opts = null) {
-      if (!(opts && opts.skipAssign) && typeof assignTextbookChapters === 'function') {
-        assignTextbookChapters();
-      }
-      const books = papersData.filter(p => (p.published || 0) > 0 && (p.materialType || 'exam') === 'book');
       const preloaded = opts && opts._preloaded;
-      const overrides = (preloaded && preloaded.overrides) || readDocFolderOverrides();
-      const foldersList = (preloaded && preloaded.foldersList) || readUserFolders();
-      const placements = (preloaded && preloaded.placements)
-        || (typeof readDocPlacements === 'function' ? readDocPlacements() : {});
-      const booksGroupMode = inheritedMode || getExplicitFolderSortMode('group:books') || resolveFolderSortMode('section:folders');
-      const targetParent = (opts && opts.targetParent) ? String(opts.targetParent) : 'group:books';
+      if (!(opts && opts.skipAssign) && typeof assignTextbookChapters === 'function') {
+        assignTextbookChapters(preloaded);
+      }
       const includeAll = !!(opts && opts.includeAllBooks);
+      const targetParent = (opts && opts.targetParent) ? String(opts.targetParent) : 'group:books';
+      const books = (preloaded && preloaded.docsByEffectiveParent && !includeAll)
+        ? (preloaded.docsByEffectiveParent.get(targetParent) || []).filter(p => (p.materialType || 'exam') === 'book')
+        : papersData.filter(p => (p.published || 0) > 0 && (p.materialType || 'exam') === 'book');
+      if (!books.length) return [];
+      const overrides = (preloaded && preloaded.overrides)
+        || (typeof readDocFolderOverridesCached === 'function' ? readDocFolderOverridesCached() : readDocFolderOverrides());
+      const foldersList = (preloaded && preloaded.foldersList)
+        || (typeof readUserFoldersCached === 'function' ? readUserFoldersCached() : readUserFolders());
+      const placements = (preloaded && preloaded.placements)
+        || (typeof readDocPlacements === 'function' ? readDocPlacements({ _cached: true }) : {});
+      const preloadedCtx = (preloaded && preloaded.foldersList === foldersList && preloaded.overrides === overrides)
+        ? preloaded
+        : Object.assign({}, preloaded || {}, { overrides, foldersList, placements });
+      const customTreeDocsSet = preloaded && preloaded.customTreeDocsSet;
+      const booksGroupMode = inheritedMode || getExplicitFolderSortMode('group:books') || resolveFolderSortMode('section:folders');
       const nodes = [];
       books.forEach(p => {
-        if (!includeAll && typeof getEffectiveDocParentId === 'function') {
+        if (!includeAll && !(preloaded && preloaded.docsByEffectiveParent) && typeof getEffectiveDocParentId === 'function') {
           const eff = getEffectiveDocParentId(p.id, 'book', foldersList, placements);
           if (eff !== targetParent) return;
         }
-        const qs = questionsData.filter(q => isQuestionInDocFolder(q, p.id, overrides));
-        const docSet = collectDocFolderQuestionIds(p.id, overrides, foldersList);
+        const docKey = String(p.id);
+        let qs;
+        if (preloaded && preloaded.questionsByDocId) {
+          const ovEntry = overrides[docKey] || {};
+          const addedList = Array.isArray(ovEntry.added) ? ovEntry.added : [];
+          const removedSet = ovEntry._removedSet || (Array.isArray(ovEntry.removed) ? new Set(ovEntry.removed.map(String)) : null);
+          const direct = preloaded.questionsByDocId.get(docKey) || [];
+          if (!addedList.length && (!removedSet || !removedSet.size)) {
+            qs = direct.slice();
+          } else {
+            const seen = new Set();
+            const addedSet = ovEntry._addedSet || new Set(addedList.map(String));
+            qs = [];
+            for (let qi = 0; qi < direct.length; qi++) {
+              const q = direct[qi];
+              const qidStr = String(q.id);
+              if (addedSet.has(qidStr) || !removedSet || !removedSet.has(qidStr)) {
+                if (!seen.has(qidStr)) {
+                  seen.add(qidStr);
+                  qs.push(q);
+                }
+              }
+            }
+            for (let ai = 0; ai < addedList.length; ai++) {
+              const qidStr = String(addedList[ai]);
+              if (!seen.has(qidStr)) {
+                const q = preloaded.questionById ? preloaded.questionById.get(qidStr) : null;
+                if (q) {
+                  seen.add(qidStr);
+                  qs.push(q);
+                }
+              }
+            }
+          }
+        } else {
+          qs = questionsData.filter(q => isQuestionInDocFolder(q, p.id, overrides));
+        }
+        const docSet = collectDocFolderQuestionIds(p.id, overrides, foldersList, null, preloadedCtx);
         const bookNodeId = 'book:' + p.id;
         const explicitBookMode = getExplicitFolderSortMode(bookNodeId);
-        const attached = buildUserFolderTreeNodesForParent(bookNodeId, explicitBookMode || booksGroupMode);
+        const attached = buildUserFolderTreeNodesForParent(bookNodeId, explicitBookMode || booksGroupMode, preloadedCtx);
         const childDocs = typeof buildPlacedDocTreeNodesForParent === 'function'
-          ? buildPlacedDocTreeNodesForParent(bookNodeId, explicitBookMode || booksGroupMode, { overrides, foldersList, placements, chaptersAssigned: true })
+          ? buildPlacedDocTreeNodesForParent(bookNodeId, explicitBookMode || booksGroupMode, Object.assign({}, preloadedCtx, { chaptersAssigned: true }))
           : [];
-        const customTree = (typeof isCustomTreeDoc === 'function') && isCustomTreeDoc(p.id);
+        const customTree = (typeof isCustomTreeDoc === 'function') && isCustomTreeDoc(p.id, customTreeDocsSet);
         if (!qs.length && !docSet.size && !(customTree && (attached.length || childDocs.length))) return;
 
         const title = parseTextbookTitle(p.name || p.filename);
@@ -16044,8 +13221,67 @@
       return sortFolderTreeNodes(nodes, booksGroupMode);
     }
 
+    function buildFolderTreePreloadContext(opts = null) {
+      const overrides = (opts && opts.overrides)
+        || (typeof readDocFolderOverridesCached === 'function' ? readDocFolderOverridesCached() : readDocFolderOverrides());
+      const foldersList = (opts && opts.foldersList)
+        || (typeof readUserFoldersCached === 'function' ? readUserFoldersCached() : readUserFolders());
+      const placements = (opts && opts.placements)
+        || (typeof readDocPlacements === 'function' ? readDocPlacements({ _cached: true }) : {});
+      const customTreeDocsSet = (opts && opts.customTreeDocsSet)
+        || (typeof readCustomTreeDocs === 'function' ? readCustomTreeDocs({ _asSet: true }) : new Set());
+      const questionsByDocId = new Map();
+      const questionById = new Map();
+      const qsList = typeof questionsData !== 'undefined' && Array.isArray(questionsData) ? questionsData : [];
+      for (let i = 0; i < qsList.length; i++) {
+        const q = qsList[i];
+        if (!q) continue;
+        if (q.id !== undefined && q.id !== null) questionById.set(String(q.id), q);
+        const docId = q.documentId ? String(q.documentId) : '';
+        if (!docId) continue;
+        let arr = questionsByDocId.get(docId);
+        if (!arr) {
+          arr = [];
+          questionsByDocId.set(docId, arr);
+        }
+        arr.push(q);
+      }
+      const docsByEffectiveParent = new Map();
+      const docsList = typeof papersData !== 'undefined' && Array.isArray(papersData) ? papersData : [];
+      const hasEff = typeof getEffectiveDocParentId === 'function';
+      for (let i = 0; i < docsList.length; i++) {
+        const p = docsList[i];
+        if (!p || (p.published || 0) <= 0) continue;
+        const mtype = p.materialType || 'exam';
+        const eff = hasEff ? getEffectiveDocParentId(p.id, mtype, foldersList, placements) : (mtype === 'book' ? 'group:books' : 'group:papers');
+        let bucket = docsByEffectiveParent.get(eff);
+        if (!bucket) {
+          bucket = [];
+          docsByEffectiveParent.set(eff, bucket);
+        }
+        bucket.push(p);
+      }
+      const userChildMap = typeof buildUserFolderChildMap === 'function' ? buildUserFolderChildMap(foldersList) : null;
+      return {
+        overrides,
+        foldersList,
+        placements,
+        customTreeDocsSet,
+        questionsByDocId,
+        questionById,
+        docsByEffectiveParent,
+        userChildMap,
+        docQidsMemo: new Map(),
+        userFolderQidsMemo: new Map(),
+        chaptersAssigned: Boolean(opts && opts.chaptersAssigned),
+      };
+    }
+
     function getFolderTreeRoots() {
-      if (typeof assignTextbookChapters === 'function') assignTextbookChapters();
+      const treePreload = typeof buildFolderTreePreloadContext === 'function'
+        ? buildFolderTreePreloadContext({ chaptersAssigned: true })
+        : null;
+      if (typeof assignTextbookChapters === 'function') assignTextbookChapters(treePreload);
       const roots = [];
       roots.push({ id: 'all', type: 'all', label: '全部题库', icon: '\u{1F4DA}', count: questionsData.length, children: [] });
 
@@ -16165,14 +13401,14 @@
       const papersGroupMode = getExplicitFolderSortMode('group:papers') || folderSectionMode;
       const booksGroupMode = getExplicitFolderSortMode('group:books') || folderSectionMode;
       const rootPlacedDocs = typeof buildPlacedDocTreeNodesForParent === 'function'
-        ? buildPlacedDocTreeNodesForParent('section:folders', folderSectionMode, { chaptersAssigned: true })
+        ? buildPlacedDocTreeNodesForParent('section:folders', folderSectionMode, treePreload || { chaptersAssigned: true })
         : [];
       const folderChildren = sortFolderTreeNodes(
-        buildUserFolderTreeNodes(folderSectionMode).concat(rootPlacedDocs),
+        buildUserFolderTreeNodes(folderSectionMode, treePreload).concat(rootPlacedDocs),
         folderSectionMode
       );
-      const papers = buildPaperTreeNodes(papersGroupMode);
-      const paperGroupSubfolders = buildUserFolderTreeNodesForParent('group:papers', papersGroupMode);
+      const papers = buildPaperTreeNodes(papersGroupMode, treePreload ? { _preloaded: treePreload } : null);
+      const paperGroupSubfolders = buildUserFolderTreeNodesForParent('group:papers', papersGroupMode, treePreload);
       if (papers.length || paperGroupSubfolders.length) {
         // 试卷与挂在「试卷」下的自建夹一起按当前排序键排，避免自建夹永远沉底。
         const paperKids = sortFolderTreeNodes(papers.concat(paperGroupSubfolders), papersGroupMode);
@@ -16186,8 +13422,8 @@
         });
       }
 
-      const books = buildTextbookTreeNodes(booksGroupMode, { skipAssign: true });
-      const bookGroupSubfolders = buildUserFolderTreeNodesForParent('group:books', booksGroupMode);
+      const books = buildTextbookTreeNodes(booksGroupMode, Object.assign({ skipAssign: true }, treePreload ? { _preloaded: treePreload } : {}));
+      const bookGroupSubfolders = buildUserFolderTreeNodesForParent('group:books', booksGroupMode, treePreload);
       if (books.length || bookGroupSubfolders.length) {
         const bookKids = sortFolderTreeNodes(books.concat(bookGroupSubfolders), booksGroupMode);
         folderChildren.push({
@@ -16202,7 +13438,7 @@
 
       // 父资料已经不在列表里的自建夹（书被归档、临时不在数据里）：单开一栏，
       // 不能混进根级文件夹，否则删一本书就等于把整棵章节树倒进「文件夹」。
-      const detachedSubfolders = buildUserFolderTreeNodesForParent('__detached__', folderSectionMode);
+      const detachedSubfolders = buildUserFolderTreeNodesForParent('__detached__', folderSectionMode, treePreload);
       if (detachedSubfolders.length) {
         folderChildren.push({
           id: 'group:detached',
@@ -16215,7 +13451,7 @@
       }
 
       const allPublishedDocsCount = papersData.filter(p => (p.published || 0) > 0).length;
-      const totalFolderCount = readUserFolders().length + allPublishedDocsCount;
+      const totalFolderCount = ((treePreload && treePreload.foldersList) ? treePreload.foldersList.length : readUserFolders().length) + allPublishedDocsCount;
       roots.push({
         id: 'section:folders',
         type: 'section',
@@ -16816,8 +14052,11 @@
       folderPickerSearch = '';
       const searchEl = document.getElementById('folderPickerSearchInput');
       if (searchEl) searchEl.value = '';
-      const list = readUserFolders();
-      const bookNodes = typeof buildTextbookTreeNodes === 'function' ? buildTextbookTreeNodes(null, { includeAllBooks: true }) : [];
+      const pickerPreload = typeof buildFolderTreePreloadContext === 'function' ? buildFolderTreePreloadContext() : null;
+      const list = (pickerPreload && pickerPreload.foldersList) || readUserFolders();
+      const bookNodes = typeof buildTextbookTreeNodes === 'function'
+        ? buildTextbookTreeNodes(null, pickerPreload ? { includeAllBooks: true, _preloaded: pickerPreload } : { includeAllBooks: true })
+        : [];
       initFolderPickerExpandedState('assign', list, false, bookNodes, ids);
       const titleEl = document.getElementById('folderPickerTitle');
       const subEl = document.getElementById('folderPickerSubtitle');
@@ -16857,7 +14096,7 @@
       document.getElementById('folderPickerModal')?.classList.remove('hidden');
     }
 
-    function buildPickerFolderRowsHtml(list, rootKey, baseDepth, excluded, isCustom, movedId = '', kw = '') {
+    function buildPickerFolderRowsHtml(list, rootKey, baseDepth, excluded, isCustom, movedId = '', kw = '', preloadedContext = null) {
       const byId = new Map((list || []).map(x => [x.id, x]));
       const byParent = new Map();
       (list || []).forEach(item => {
@@ -16892,7 +14131,7 @@
           const icon = isCustom ? '🔖' : ((hasKids && isExpanded) ? '📂' : '📁');
           const count = isCustom
             ? countQuestionsForFilterSpec(item.filter)
-            : collectUserFolderQuestionIds(item.id, list).size;
+            : collectUserFolderQuestionIds(item.id, list, null, preloadedContext).size;
           const arrowHtml = hasKids
             ? `<button type="button" onclick="event.stopPropagation(); togglePickerNodeExpand('${escapeInlineJsArg(expandKey)}')" class="w-5 h-6 inline-flex items-center justify-center rounded text-slate-400 hover:text-slate-700 hover:bg-slate-200/70 cursor-pointer shrink-0 select-none text-[10px]" aria-label="${isExpanded ? '收起子文件夹' : '展开子文件夹'}">${isExpanded ? '▾' : '▸'}</button>`
             : `<span class="w-5 inline-block shrink-0"></span>`;
@@ -16920,7 +14159,12 @@
       const isMoveDoc = mode === 'move_doc';
       const isMove = (mode === 'move_user' || mode === 'move_custom' || isMoveDoc);
       const movedId = isMove ? folderPickerState.sourceId : '';
-      const list = isCustom ? readCustomSmartFolders() : readUserFolders();
+      const pickerPreload = (!isCustom && typeof buildFolderTreePreloadContext === 'function')
+        ? buildFolderTreePreloadContext({ chaptersAssigned: false })
+        : null;
+      const list = isCustom
+        ? readCustomSmartFolders()
+        : ((pickerPreload && pickerPreload.foldersList) || readUserFolders());
       const excluded = (mode === 'move_user' || mode === 'move_custom') ? collectFolderSubtreeIds(list, movedId) : null;
       const kw = folderPickerSearch;
 
@@ -16940,13 +14184,15 @@
         return;
       }
 
-      const rootUserHtml = buildPickerFolderRowsHtml(list, '__root__', 0, excluded, false, movedId, kw);
+      const rootUserHtml = buildPickerFolderRowsHtml(list, '__root__', 0, excluded, false, movedId, kw, pickerPreload);
       html += rootUserHtml;
 
       const exams = papersData.filter(p => (p.published || 0) > 0 && (p.materialType || 'exam') !== 'book');
       const books = papersData.filter(p => (p.published || 0) > 0 && (p.materialType || 'exam') === 'book');
-      const overrides = readDocFolderOverrides();
-      const bookTreeNodes = (!isMove && typeof buildTextbookTreeNodes === 'function') ? buildTextbookTreeNodes(null, { includeAllBooks: true }) : [];
+      const overrides = (pickerPreload && pickerPreload.overrides) || readDocFolderOverrides();
+      const bookTreeNodes = (!isMove && typeof buildTextbookTreeNodes === 'function')
+        ? buildTextbookTreeNodes(null, pickerPreload ? { includeAllBooks: true, _preloaded: pickerPreload } : { includeAllBooks: true })
+        : [];
       const bookNodeByPaperId = new Map(bookTreeNodes.map(n => [String(n.paperId), n]));
 
       const renderBookChapterRowsHtml = (docId, chapNodes, baseDepth) => {
@@ -17005,19 +14251,19 @@
       };
 
       const renderDocGroupHtml = (groupId, groupLabel, docs, prefix, formatLabel) => {
-        const groupSubfoldersHtml = buildPickerFolderRowsHtml(list, groupId, 1, excluded, false, movedId, kw);
+        const groupSubfoldersHtml = buildPickerFolderRowsHtml(list, groupId, 1, excluded, false, movedId, kw, pickerPreload);
         let docsHtml = '';
         docs.forEach(doc => {
           const targetKey = prefix + doc.id;
           const docLabel = formatLabel(doc);
           const docSelfMatch = !kw || String(docLabel || '').toLowerCase().includes(kw) || String(doc.name || '').toLowerCase().includes(kw);
-          const childUserHtml = buildPickerFolderRowsHtml(list, targetKey, 2, excluded, false, movedId, docSelfMatch ? '' : kw);
+          const childUserHtml = buildPickerFolderRowsHtml(list, targetKey, 2, excluded, false, movedId, docSelfMatch ? '' : kw, pickerPreload);
           const bookNode = prefix === 'book:' ? bookNodeByPaperId.get(String(doc.id)) : null;
           const chapNodes = bookNode ? (bookNode.children || []).filter(c => c.type === 'bookchapter') : [];
           const bookChapsHtml = (!isMove && chapNodes.length) ? renderBookChapterRowsHtml(doc.id, chapNodes, 2) : '';
           if (kw && !docSelfMatch && !childUserHtml && !bookChapsHtml) return;
 
-          const docSet = collectDocFolderQuestionIds(doc.id, overrides, list);
+          const docSet = collectDocFolderQuestionIds(doc.id, overrides, list, null, pickerPreload);
           const ov = overrides[String(doc.id)] || { added: [], removed: [] };
           const delta = (Array.isArray(ov.added) ? ov.added.length : 0) - (Array.isArray(ov.removed) ? ov.removed.length : 0);
           const docCount = Math.max(Math.max(0, Number(doc.published || 0) + delta), docSet.size);
@@ -17465,884 +14711,6 @@
       if (typeof settleFolderKeyboardAfterApply === 'function') settleFolderKeyboardAfterApply();
     }
 
-    // ================= 统一删除提醒弹窗与回收站（文件夹 / 智能文件夹 / 试卷 / 题目） =================
-    function readLocalTrash() {
-      try {
-        const raw = localStorage.getItem(EAGLE_TRASH_STORAGE_KEY);
-        const obj = raw ? JSON.parse(raw) : {};
-        return {
-          folders: Array.isArray(obj.folders) ? obj.folders : [],
-          smartFolders: Array.isArray(obj.smartFolders) ? obj.smartFolders : []
-        };
-      } catch (e) {
-        return { folders: [], smartFolders: [] };
-      }
-    }
-
-    function writeLocalTrash(trashObj) {
-      try {
-        localStorage.setItem(EAGLE_TRASH_STORAGE_KEY, JSON.stringify({
-          folders: Array.isArray(trashObj.folders) ? trashObj.folders : [],
-          smartFolders: Array.isArray(trashObj.smartFolders) ? trashObj.smartFolders : []
-        }));
-      } catch (e) {}
-    }
-
-    function readPaperTrashQidsMap() {
-      try {
-        const raw = localStorage.getItem(EAGLE_PAPER_TRASH_QIDS_KEY);
-        const obj = raw ? JSON.parse(raw) : {};
-        return (obj && typeof obj === 'object') ? obj : {};
-      } catch (e) { return {}; }
-    }
-
-    function writePaperTrashQidsMap(mapObj) {
-      try { localStorage.setItem(EAGLE_PAPER_TRASH_QIDS_KEY, JSON.stringify(mapObj || {})); } catch (e) {}
-    }
-
-    async function refreshLibraryTrashSummary() {
-      // 首屏只要左下角那个「🗑️ 回收站」徽标上的一个数字。
-      // 明细是 10 份资料 + 445 道下架题（真库实测 331 KB），首屏一个字节都用不上，
-      // 却是首屏网络里最大的一块 —— 比 /api/library/tags 还大。所以先问一句「有几个」，
-      // 明细等回收站面板真打开了再拉。
-      try {
-        const resp = await fetch('/api/library/trash?summary=1', {
-          headers: { 'X-QB-Request': '1', 'Referer': window.location.origin + '/eagle' }
-        });
-        if (!resp.ok) {
-          const reason = resp.status === 403 ? '请求需从题库页面发起' : ('回收站读取失败（HTTP ' + resp.status + '）');
-          libraryTrashCache.error = reason;
-          libraryTrashCache.loaded = false;
-          return libraryTrashCache;
-        }
-        const data = await resp.json();
-        if (data && data.counts) {
-          libraryTrashCache.counts = data.counts;
-          libraryTrashCache.loaded = true;
-          libraryTrashCache.error = '';
-        }
-      } catch (e) {
-        libraryTrashCache.error = '回收站读取失败：' + ((e && e.message) || e);
-        libraryTrashCache.loaded = false;
-      }
-      return libraryTrashCache;
-    }
-
-    async function refreshLibraryTrash() {
-      // 改动必须来自本机题库页面：不带 X-QB-Request 头，后端守卫一律 403。
-      // 以前这里既没带头、又把失败静默吞掉 —— 面板于是装作是空的，
-      // 用户以为没删过东西，其实「移入回收站」当场就被拦下了。
-      try {
-        const resp = await fetch('/api/library/trash', {
-          headers: { 'X-QB-Request': '1', 'Referer': window.location.origin + '/eagle' }
-        });
-        if (!resp.ok) {
-          const reason = resp.status === 403 ? '请求需从题库页面发起' : ('回收站读取失败（HTTP ' + resp.status + '）');
-          libraryTrashCache.error = reason;
-          libraryTrashCache.loaded = false;
-          return libraryTrashCache;
-        }
-        const data = await resp.json();
-        if (data && Array.isArray(data.archived_papers) && Array.isArray(data.withdrawn_questions)) {
-          libraryTrashCache = {
-            archivedPapers: data.archived_papers,
-            withdrawnQuestions: data.withdrawn_questions,
-            counts: data.counts || {
-              papers: data.archived_papers.length,
-              questions: data.withdrawn_questions.length
-            },
-            loaded: true,
-            detailLoaded: true,
-            error: ''
-          };
-        }
-      } catch (e) {
-        libraryTrashCache.error = '回收站读取失败：' + ((e && e.message) || e);
-        libraryTrashCache.loaded = false;
-      }
-      return libraryTrashCache;
-    }
-
-    // 明细没读过的时候，先去把明细拉回来再干活。
-    // 面板按钮、恢复、彻底删除都要明细行（题目 id、资料 id），
-    // 拿着空数组去干这些事等于「看着像成功，其实什么都没做」。
-    async function ensureLibraryTrashDetail() {
-      if (libraryTrashCache.detailLoaded) return libraryTrashCache;
-      return refreshLibraryTrash();
-    }
-
-    function trashTotalCount() {
-      const local = readLocalTrash();
-      // 用 counts，不用明细数组长度：首屏只读过摘要，明细数组是空的。
-      // 两边口径一致（全量模式的 counts 就是数组长度），所以徽标数字不会变。
-      // 用解构取值，不写「counts.加字段名」这种写法：那个写法被侧栏的资料计数
-      // 占着（只允许 total / published），回收站的计数换个写法，
-      // 免得跟资料清单的计数混成一锅。
-      const { papers: trashPaperCount = 0, questions: trashQuestionCount = 0 } = libraryTrashCache.counts || {};
-      return (local.folders ? local.folders.length : 0)
-        + (local.smartFolders ? local.smartFolders.length : 0)
-        + Number(trashPaperCount || 0)
-        + Number(trashQuestionCount || 0);
-    }
-
-    function openDeleteConfirmModal(config) {
-      deleteConfirmState = config;
-      const modal = document.getElementById('deleteConfirmModal');
-      const headerEl = document.getElementById('deleteConfirmHeader');
-      const iconEl = document.getElementById('deleteConfirmIcon');
-      const titleEl = document.getElementById('deleteConfirmTitle');
-      const summaryEl = document.getElementById('deleteConfirmSummary');
-      const impactEl = document.getElementById('deleteConfirmImpactList');
-      const btnEl = document.getElementById('deleteConfirmBtn');
-      const isDanger = config && config.tone === 'danger';
-
-      if (headerEl) {
-        headerEl.className = isDanger
-          ? 'px-5 py-3.5 border-b border-red-200 bg-red-50 flex items-center justify-between'
-          : 'px-5 py-3.5 border-b border-amber-200 bg-amber-50 flex items-center justify-between';
-      }
-      if (iconEl) iconEl.innerText = isDanger ? '⚠️' : '🗑️';
-      if (titleEl) {
-        titleEl.innerText = (config && config.title) || '确认删除';
-        titleEl.className = isDanger ? 'text-sm font-bold text-red-900' : 'text-sm font-bold text-amber-950';
-      }
-      if (summaryEl) summaryEl.innerText = (config && config.summary) || '';
-      if (impactEl) {
-        const items = Array.isArray(config && config.impacts) ? config.impacts : [];
-        impactEl.innerHTML = items.length
-          ? `<ul class="space-y-1.5 rounded-lg border ${isDanger ? 'border-red-200 bg-red-50/50 text-red-800' : 'border-amber-200 bg-amber-50/50 text-amber-900'} px-3 py-2.5 text-xs">${items.map(x => `<li class="flex items-start gap-1.5"><span class="shrink-0">•</span><span>${escapeHtml(x)}</span></li>`).join('')}</ul>`
-          : '';
-      }
-      if (btnEl) {
-        btnEl.innerText = (config && config.confirmLabel) || (isDanger ? '永久删除' : '移入回收站');
-        btnEl.className = isDanger
-          ? 'px-3.5 py-1.5 rounded-lg bg-red-600 text-white hover:bg-red-700 text-xs font-semibold cursor-pointer shadow-xs'
-          : 'px-3.5 py-1.5 rounded-lg bg-amber-600 text-white hover:bg-amber-700 text-xs font-semibold cursor-pointer shadow-xs';
-        btnEl.disabled = false;
-      }
-      if (modal) modal.classList.remove('hidden');
-    }
-
-    function closeDeleteConfirmModal() {
-      deleteConfirmState = null;
-      document.getElementById('deleteConfirmModal')?.classList.add('hidden');
-    }
-
-    async function executePendingDelete() {
-      if (!deleteConfirmState || typeof deleteConfirmState.onConfirm !== 'function') {
-        closeDeleteConfirmModal();
-        return;
-      }
-      const action = deleteConfirmState.onConfirm;
-      const btnEl = document.getElementById('deleteConfirmBtn');
-      if (btnEl) {
-        btnEl.disabled = true;
-        btnEl.innerText = '处理中...';
-      }
-      closeDeleteConfirmModal();
-      await action();
-    }
-
-    function confirmDeletePaper(paperId) {
-      const p = papersData.find(x => x.id === paperId);
-      if (!p) return;
-      // 用资料侧栏的已入库数，不看 questionsData：首屏分页没载完时，内存里只有一部分题。
-      const liveCount = Math.max(0, Number(p.published) || 0);
-      const mountedSubfolders = readUserFolders().filter(u => u.parentId === ('paper:' + paperId) || u.parentId === ('book:' + paperId));
-      const impacts = [
-        `将归档资料项目「${p.name}」（从左侧目录中隐藏）`,
-        liveCount > 0
-          ? `该资料下有 ${liveCount} 道已发布试题，将一并从正式题库下架至回收站`
-          : '该资料当前无已发布试题'
-      ];
-      if (mountedSubfolders.length > 0) {
-        impacts.push(`其下的 ${mountedSubfolders.length} 个自建子文件夹会随资料一起收进「原资料已归档」，资料恢复后回到原位`);
-      }
-      openDeleteConfirmModal({
-        tone: 'warning',
-        title: '确认删除整份试卷/教材并移入回收站',
-        summary: `确定要删除「${p.name}」吗？资料与试题将统一移入回收站，可随时恢复。`,
-        impacts,
-        confirmLabel: '移入回收站',
-        onConfirm: async () => movePaperToTrash(paperId)
-      });
-    }
-
-    function moveUserFolderToTrash(folderId) {
-      const list = readUserFolders();
-      const rootItem = list.find(x => x.id === folderId);
-      if (!rootItem) return;
-      const undoToken = beginFolderUndo('删除文件夹「' + rootItem.name + '」');
-      const subtree = collectFolderSubtreeIds(list, folderId);
-      const itemsToTrash = list.filter(x => subtree.has(x.id));
-      const trash = readLocalTrash();
-      trash.folders.unshift({
-        trashId: 'tr_uf_' + Date.now() + '_' + Math.random().toString(36).slice(2, 6),
-        deletedAt: new Date().toISOString(),
-        rootId: rootItem.id,
-        rootName: rootItem.name,
-        originalParentId: rootItem.parentId || null,
-        items: itemsToTrash
-      });
-      writeLocalTrash(trash);
-      if (typeof readDocPlacements === 'function' && typeof writeDocPlacements === 'function') {
-        const placements = readDocPlacements();
-        let placementChanged = false;
-        Object.keys(placements).forEach(docId => {
-          const pid = placements[docId] && placements[docId].parentId;
-          if (pid && subtree.has(pid)) {
-            delete placements[docId];
-            placementChanged = true;
-          }
-        });
-        if (placementChanged) writeDocPlacements(placements);
-      }
-      writeUserFolders(list.filter(x => !subtree.has(x.id)));
-      commitFolderUndo(undoToken, true);
-
-      if (filterState.userFolderId && subtree.has(filterState.userFolderId)) {
-        filterState.userFolderId = '';
-        filterState.folderType = 'all';
-        folderTreeState.activeId = 'all';
-        applyFilters();
-      } else {
-        renderFolderTree();
-      }
-      renderInlineActiveChips();
-      if (filterState.folderType === 'trash') renderRecycleBinPanel();
-      showToast(`已将文件夹「${rootItem.name}」移入回收站（Ctrl+Z 撤销）`, 'info');
-    }
-
-    function moveCustomSmartFolderToTrash(customId) {
-      const list = readCustomSmartFolders();
-      const rootItem = list.find(x => x.id === customId);
-      if (!rootItem) return;
-      const undoToken = beginFolderUndo('删除智能文件夹「' + rootItem.name + '」');
-      const subtree = collectFolderSubtreeIds(list, customId);
-      const itemsToTrash = list.filter(x => subtree.has(x.id));
-      const trash = readLocalTrash();
-      trash.smartFolders.unshift({
-        trashId: 'tr_csf_' + Date.now() + '_' + Math.random().toString(36).slice(2, 6),
-        deletedAt: new Date().toISOString(),
-        rootId: rootItem.id,
-        rootName: rootItem.name,
-        originalParentId: rootItem.parentId || null,
-        items: itemsToTrash
-      });
-      writeLocalTrash(trash);
-      writeCustomSmartFolders(list.filter(x => !subtree.has(x.id)));
-      commitFolderUndo(undoToken, true);
-
-      const activeCustomId = folderTreeState.activeId && folderTreeState.activeId.startsWith('custom:')
-        ? folderTreeState.activeId.slice('custom:'.length)
-        : '';
-      if (activeCustomId && subtree.has(activeCustomId)) {
-        folderTreeState.activeId = 'all';
-        filterState.smartFilter = '';
-        filterState.folderType = 'all';
-        filterState.userFolderId = '';
-        filterState.folderPaperIds = [];
-        filterState.folderTagIds = [];
-        filterState.folderSections = [];
-        applyFilters();
-      } else {
-        renderFolderTree();
-      }
-      renderInlineActiveChips();
-      if (filterState.folderType === 'trash') renderRecycleBinPanel();
-      showToast(`已将智能文件夹「${rootItem.name}」移入回收站`, 'info');
-    }
-
-    async function movePaperToTrash(paperId) {
-      const p = papersData.find(x => x.id === paperId);
-      try {
-        // 先归档资料再下架题目：若资料仍在解析/识读中被拒绝归档，不会先把名下试题孤立撤进回收站。
-        await eagleApiPost(`/api/papers/${paperId}/archive`, {}, '归档试卷失败', { 'Content-Type': 'application/json', 'X-QB-Request': '1' });
-
-        // 按资料整批下架：后端按 paper_id 扫全部 published，不依赖本页 questionsData（X-QB-Request 已统一注入）。
-        let wData;
-        try {
-          wData = await eagleApiPost('/api/library/withdraw-batch', { document_id: paperId }, '下架试卷题目失败', { 'Content-Type': 'application/json', 'X-QB-Request': '1' });
-        } catch (withdrawError) {
-          // 撤题失败时尽量回滚刚才的归档状态，避免试卷消失但题还在库里
-          await eagleApiPost(`/api/papers/${paperId}/restore`, {}, '恢复归档失败').catch(() => {});
-          throw withdrawError;
-        }
-        const withdrawnIds = Array.isArray(wData.withdrawn) ? wData.withdrawn.map(String) : [];
-        if (withdrawnIds.length) {
-          const qMap = readPaperTrashQidsMap();
-          qMap[paperId] = withdrawnIds;
-          writePaperTrashQidsMap(qMap);
-        }
-
-        if (filterState.folderPaperIds.includes(paperId) || filterState.paperId === paperId) {
-          filterState.folderPaperIds = [];
-          filterState.paperId = '';
-          filterState.paperName = '';
-          filterState.folderType = 'all';
-          folderTreeState.activeId = 'all';
-        }
-        await loadInitialLibraryData();
-        await refreshLibraryTrash();
-        renderFolderTree();
-        renderInlineActiveChips();
-        applyFilters();
-        showToast(`已将「${p ? p.name : paperId}」移入回收站`, 'info');
-      } catch (e) {
-        showToast('移入回收站失败：' + (e.message || e), 'error');
-      }
-    }
-
-    async function moveQuestionsToTrash(qids) {
-      try {
-        const batches = splitIdBatches(qids, 500);
-        const withdrawnAll = [];
-        const skippedAll = [];
-        for (const batch of batches) {
-          const resp = await fetch('/api/library/withdraw-batch', {
-            method: 'POST',
-            headers: { 'Content-Type': 'application/json', 'X-QB-Request': '1' },
-            body: JSON.stringify({ ids: batch })
-          });
-          const data = await resp.json().catch(() => ({}));
-          // 只把显式 ok:false 或非 2xx 当失败。旧后端按 ids 撤回成功时不带 ok 字段，
-          // 用 !data.ok 会把真成功误报成「下架试题失败」。
-          if (!resp.ok || (data && data.ok === false)) {
-            throw new Error((data && data.error) || '下架试题失败');
-          }
-          if (Array.isArray(data.withdrawn)) withdrawnAll.push(...data.withdrawn);
-          if (Array.isArray(data.skipped)) skippedAll.push(...data.skipped);
-        }
-        selectedQuestionIds.clear();
-        if (typeof updateBatchActionBar === 'function') updateBatchActionBar();
-        await loadInitialLibraryData();
-        await refreshLibraryTrash();
-        renderFolderTree();
-        renderInlineActiveChips();
-        applyFilters();
-        const done = withdrawnAll.length;
-        const skippedText = skippedAll.length
-          ? `；${skippedAll.length} 道没撤成（${[...new Set(skippedAll.map((row) => row.reason))].join('、')}）`
-          : '';
-        showToast(`已将 ${done} 道试题移入回收站${skippedText}`, skippedAll.length ? 'error' : 'info');
-      } catch (e) {
-        showToast('移入回收站失败：' + (e.message || e), 'error');
-      }
-    }
-
-    function restoreTrashFolder(trashId) {
-      const trash = readLocalTrash();
-      const entry = trash.folders.find(x => x.trashId === trashId);
-      if (!entry) return;
-      const list = readUserFolders();
-      const existingIds = new Set(list.map(x => x.id));
-      const rootCanKeepParent = entry.originalParentId &&
-        (existingIds.has(entry.originalParentId) || isActiveSystemFolderParentId(entry.originalParentId));
-
-      (entry.items || []).forEach(it => {
-        if (existingIds.has(it.id)) return;
-        const nextItem = { ...it };
-        if (nextItem.id === entry.rootId && !rootCanKeepParent) {
-          nextItem.parentId = null;
-        }
-        list.push(nextItem);
-        existingIds.add(nextItem.id);
-      });
-      writeUserFolders(list);
-      trash.folders = trash.folders.filter(x => x.trashId !== trashId);
-      writeLocalTrash(trash);
-      renderFolderTree();
-      if (filterState.folderType === 'trash') renderRecycleBinPanel();
-      showToast(`已恢复文件夹「${entry.rootName}」`, 'success');
-    }
-
-    function restoreTrashSmartFolder(trashId) {
-      const trash = readLocalTrash();
-      const entry = trash.smartFolders.find(x => x.trashId === trashId);
-      if (!entry) return;
-      const list = readCustomSmartFolders();
-      const existingIds = new Set(list.map(x => x.id));
-      const rootCanKeepParent = entry.originalParentId && existingIds.has(entry.originalParentId);
-
-      (entry.items || []).forEach(it => {
-        if (existingIds.has(it.id)) return;
-        const nextItem = { ...it };
-        if (nextItem.id === entry.rootId && !rootCanKeepParent) {
-          nextItem.parentId = null;
-        }
-        list.push(nextItem);
-        existingIds.add(nextItem.id);
-      });
-      writeCustomSmartFolders(list);
-      trash.smartFolders = trash.smartFolders.filter(x => x.trashId !== trashId);
-      writeLocalTrash(trash);
-      renderFolderTree();
-      if (filterState.folderType === 'trash') renderRecycleBinPanel();
-      showToast(`已恢复智能文件夹「${entry.rootName}」`, 'success');
-    }
-
-    async function restoreTrashPaper(paperId) {
-      try {
-        // 先把回收站总账拉最新：要恢复哪些伴随下架的题，是从这份总账里对出来的。
-        await refreshLibraryTrash();
-        const resp = await fetch(`/api/papers/${paperId}/restore`, {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json', 'X-QB-Request': '1' },
-          body: '{}'
-        });
-        const rData = await resp.json().catch(() => ({}));
-        if (!resp.ok || (rData && rData.ok === false)) {
-          throw new Error((rData && rData.error) || '恢复资料失败');
-        }
-        const qMap = readPaperTrashQidsMap();
-        const recordedIds = Array.isArray(qMap[paperId]) ? qMap[paperId].map(String) : [];
-        // 以回收站里该资料名下全部下架题为准，不只信本地记录——旧版漏撤修好后，
-        // 恢复时仍要把这卷在回收站里的题一并放回。
-        const fromTrash = (libraryTrashCache.withdrawnQuestions || [])
-          .filter(q => String(q.documentId || q.document_id || '') === String(paperId))
-          .map(q => String(q.id));
-        const idsToRestore = Array.from(new Set([...recordedIds, ...fromTrash]));
-        if (idsToRestore.length) {
-          await postBatchIdsAction('/api/library/restore-batch', idsToRestore, '恢复试卷下架试题失败', {
-            'Content-Type': 'application/json',
-            'X-QB-Request': '1'
-          });
-        }
-        delete qMap[paperId];
-        writePaperTrashQidsMap(qMap);
-        await loadInitialLibraryData();
-        await refreshLibraryTrash();
-        renderFolderTree();
-        if (filterState.folderType === 'trash') renderRecycleBinPanel();
-        showToast('已恢复试卷/教材及其伴随下架的试题', 'success');
-      } catch (e) {
-        showToast('恢复资料失败：' + (e.message || e), 'error');
-      }
-    }
-
-    async function restoreTrashQuestion(pubId) {
-      try {
-        const resp = await fetch(`/api/library/${pubId}/restore`, {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json', 'X-QB-Request': '1' },
-          body: '{}'
-        });
-        const data = await resp.json().catch(() => ({}));
-        if (!resp.ok || (data && data.ok === false)) throw new Error((data && data.error) || '恢复试题失败');
-        await loadInitialLibraryData();
-        await refreshLibraryTrash();
-        renderFolderTree();
-        if (filterState.folderType === 'trash') renderRecycleBinPanel();
-        showToast('已将该试题恢复至正式题库', 'success');
-      } catch (e) {
-        showToast('恢复失败：' + (e.message || e), 'error');
-      }
-    }
-
-    function purgeTrashFolder(trashId) {
-      const trash = readLocalTrash();
-      const entry = trash.folders.find(x => x.trashId === trashId);
-      if (!entry) return;
-      openDeleteConfirmModal({
-        tone: 'danger',
-        title: '确认永久删除文件夹',
-        summary: `确定要彻底清除回收站中的文件夹「${entry.rootName}」吗？此操作不可撤销。`,
-        impacts: [
-          `永久移除 ${entry.items ? entry.items.length : 1} 个文件夹节点及关联清单`,
-          '正式题库中的原始试题不受影响'
-        ],
-        confirmLabel: '永久删除',
-        onConfirm: async () => {
-          const cur = readLocalTrash();
-          cur.folders = cur.folders.filter(x => x.trashId !== trashId);
-          writeLocalTrash(cur);
-          renderFolderTree();
-          if (filterState.folderType === 'trash') renderRecycleBinPanel();
-          showToast(`已永久删除文件夹「${entry.rootName}」`, 'info');
-        }
-      });
-    }
-
-    function purgeTrashSmartFolder(trashId) {
-      const trash = readLocalTrash();
-      const entry = trash.smartFolders.find(x => x.trashId === trashId);
-      if (!entry) return;
-      openDeleteConfirmModal({
-        tone: 'danger',
-        title: '确认永久删除智能文件夹',
-        summary: `确定要彻底删除智能文件夹「${entry.rootName}」吗？此操作不可撤销。`,
-        impacts: [`永久移除 ${entry.items ? entry.items.length : 1} 个智能文件夹筛选规则`],
-        confirmLabel: '永久删除',
-        onConfirm: async () => {
-          const cur = readLocalTrash();
-          cur.smartFolders = cur.smartFolders.filter(x => x.trashId !== trashId);
-          writeLocalTrash(cur);
-          renderFolderTree();
-          if (filterState.folderType === 'trash') renderRecycleBinPanel();
-          showToast(`已永久删除智能文件夹「${entry.rootName}」`, 'info');
-        }
-      });
-    }
-
-    function purgeTrashPaper(paperId, paperName) {
-      openDeleteConfirmModal({
-        tone: 'danger',
-        title: '确认永久删除整份资料及源文件',
-        summary: `即将永久删除「${paperName || paperId}」及其磁盘目录、任务页和下架试题，操作后无法找回！`,
-        impacts: [
-          '从数据库和磁盘永久删除该资料记录（DELETE /api/papers/）',
-          '同步永久清理该资料关联的已下架试题文件'
-        ],
-        confirmLabel: '确认永久删除',
-        onConfirm: async () => {
-          try {
-            // 永久删除要按资料 id 找出它名下所有下架题 —— 明细还没读过就去拿，
-            // 不然会「看着像删干净了，其实那 445 道题还躺在库里」。
-            await ensureLibraryTrashDetail();
-            const qids = (libraryTrashCache.withdrawnQuestions || [])
-              .filter(q => (q.documentId || q.document_id) === paperId)
-              .map(q => q.id);
-            if (qids.length) {
-              await postBatchIdsAction('/api/library/purge-batch', qids, '永久删除下架试题失败', {
-                'Content-Type': 'application/json',
-                'X-QB-Request': '1'
-              });
-            }
-            const resp = await fetch(`/api/papers/${paperId}`, { method: 'DELETE', headers: { 'X-QB-Request': '1' } });
-            const pData = await resp.json().catch(() => ({}));
-            if (!resp.ok || (pData && pData.ok === false)) throw new Error((pData && pData.error) || '删除资料失败');
-            const qMap = readPaperTrashQidsMap();
-            delete qMap[paperId];
-            writePaperTrashQidsMap(qMap);
-            await refreshLibraryTrash();
-            renderFolderTree();
-            if (filterState.folderType === 'trash') renderRecycleBinPanel();
-            showToast('已永久删除该资料及其下架试题', 'info');
-          } catch (e) {
-            showToast('永久删除失败：' + (e.message || e), 'error');
-          }
-        }
-      });
-    }
-
-    function purgeTrashQuestion(pubId) {
-      openDeleteConfirmModal({
-        tone: 'danger',
-        title: '确认永久删除试题',
-        summary: '确定要将该已下架试题从磁盘与题库中永久清除吗？此操作不可逆！',
-        impacts: ['删除 PublishedQuestion 记录与磁盘导出目录（library/<id>/）'],
-        confirmLabel: '确认永久删除',
-        onConfirm: async () => {
-          try {
-            const resp = await fetch(`/api/library/${pubId}/purge`, {
-              method: 'POST',
-              headers: { 'Content-Type': 'application/json', 'X-QB-Request': '1' },
-              body: '{}'
-            });
-            const data = await resp.json().catch(() => ({}));
-            if (!resp.ok || (data && data.ok === false)) throw new Error((data && data.error) || '永久删除失败');
-            await refreshLibraryTrash();
-            renderFolderTree();
-            if (filterState.folderType === 'trash') renderRecycleBinPanel();
-            showToast('已永久清除该试题', 'info');
-          } catch (e) {
-            showToast('永久删除失败：' + (e.message || e), 'error');
-          }
-        }
-      });
-    }
-
-    async function confirmEmptyRecycleBin() {
-      const local = readLocalTrash();
-      // 清空回收站要拿全部下架题的 id 去 purge-batch，明细没读过就先去拿。
-      await ensureLibraryTrashDetail();
-      const papers = libraryTrashCache.archivedPapers || [];
-      const qs = libraryTrashCache.withdrawnQuestions || [];
-      const total = local.folders.length + local.smartFolders.length + papers.length + qs.length;
-      if (!total) {
-        showToast('回收站当前已经是空的', 'info');
-        return;
-      }
-      openDeleteConfirmModal({
-        tone: 'danger',
-        title: '警告：清空整个回收站',
-        summary: `即将永久删除回收站内全部 ${total} 项内容，所有文件与记录将彻底销毁且不可恢复！`,
-        impacts: [
-          `文件夹：${local.folders.length} 组`,
-          `智能文件夹：${local.smartFolders.length} 组`,
-          `已归档试卷/教材：${papers.length} 份`,
-          `已下架试题：${qs.length} 道`
-        ],
-        confirmLabel: '全部永久清除',
-        onConfirm: async () => {
-          try {
-            if (qs.length) {
-              await postBatchIdsAction('/api/library/purge-batch', qs.map(x => x.id), '清空下架试题失败', {
-                'Content-Type': 'application/json',
-                'X-QB-Request': '1'
-              });
-            }
-            // 录入归档的试卷不是题库垃圾：清空回收站时绝不删它们，避免连带藏掉/毁掉已入库题来源。
-            for (const p of papers) {
-              const published = Number(p.published || p.counts?.published || 0);
-              if (published > 0 || p.entryArchived || p.archived) continue;
-              await fetch(`/api/papers/${p.id}`, { method: 'DELETE', headers: { 'X-QB-Request': '1' } });
-            }
-            writeLocalTrash({ folders: [], smartFolders: [] });
-            writePaperTrashQidsMap({});
-            await refreshLibraryTrash();
-            renderFolderTree();
-            if (filterState.folderType === 'trash') renderRecycleBinPanel();
-            showToast('已清空回收站', 'success');
-          } catch (e) {
-            showToast('清空回收站过程中部分操作失败：' + (e.message || e), 'error');
-          }
-        }
-      });
-    }
-
-    function setRecycleTab(tab) {
-      activeRecycleTab = tab || 'all';
-      renderRecycleBinPanel();
-    }
-
-    function openRecycleBinView() {
-      folderTreeState.activeId = 'trash:root';
-      filterState.folderType = 'trash';
-      selectedQuestionIds.clear();
-      if (typeof updateBatchActionBar === 'function') updateBatchActionBar();
-      const listEl = document.getElementById('questionListContainer');
-      const recyclePanel = document.getElementById('recycleBinPanel');
-      if (listEl) listEl.classList.add('hidden');
-      if (recyclePanel) recyclePanel.classList.remove('hidden');
-      const cntEl = document.getElementById('matchedQuestionCount');
-      if (cntEl) cntEl.innerText = '回收站 (' + trashTotalCount() + ')';
-      renderFolderTree();
-      renderInlineActiveChips();
-      renderRecycleBinPanel();
-      refreshLibraryTrash().then(() => {
-        if (filterState.folderType === 'trash') renderRecycleBinPanel();
-        renderFolderTree();
-      });
-    }
-
-    function renderRecycleBinPanel() {
-      const local = readLocalTrash();
-      const papers = libraryTrashCache.archivedPapers || [];
-      const qs = libraryTrashCache.withdrawnQuestions || [];
-      // 计数用 counts：明细还没读过时数组是空的，但数字已经在手上（摘要模式给的）。
-      // 解构取值、不写「counts.加字段名」这种写法 —— 那写法被侧栏的资料计数占着。
-      const { papers: trashPaperCount = 0, questions: trashQuestionCount = 0 } = libraryTrashCache.counts || {};
-      const paperCount = Number(trashPaperCount || 0);
-      const questionCount = Number(trashQuestionCount || 0);
-
-      // 资料下架时，挂在它下面的自建章节夹不进 local.folders —— 它们跟着资料走。
-      // 以前「文件夹」分类只剩用户手删的那几个，删一本书之后跑去看，一片空白，
-      // 看着就像“我删的文件夹根本没进回收站”。这里按资料聚合成一行补上。
-      // 判定不依赖回收站明细：只要这份资料已经不在书架（papersData 中活跃）里，而夹子还挂着它，
-      // 就说明它随资料一起归档了。明细到了再把真名补上。
-      const docFolderClusters = (() => {
-        try {
-          const isArchivedDoc = (p) => !!p && (p.entryArchived === true || p.archived === true || p.archived === 1);
-          const live = new Set((typeof papersData !== 'undefined' ? papersData : [])
-            .filter(p => !isArchivedDoc(p) || (p.published || 0) > 0)
-            .map(p => String(p.id)));
-          const archived = new Set((papers || []).map(p => String(p.id)));
-          const uf = readUserFolders();
-          const byDoc = new Map();
-          uf.forEach(f => {
-            const pid = String(f.parentId || '');
-            if (!pid.startsWith('book:') && !pid.startsWith('paper:')) return;
-            const docId = pid.slice(pid.indexOf(':') + 1);
-            if (live.has(docId)) return;
-            if (archived.size && !archived.has(docId)) return;
-            const hit = byDoc.get(docId) || {
-              roots: 0, nodes: 0,
-              kind: pid.startsWith('book:') ? 'book' : 'paper',
-              name: ''
-            };
-            hit.roots += 1;
-            hit.nodes += (typeof collectFolderSubtreeIds === 'function')
-              ? collectFolderSubtreeIds(uf, f.id).size
-              : 1;
-            byDoc.set(docId, hit);
-          });
-          return byDoc;
-        } catch (e) { return new Map(); }
-      })();
-      const docFolderClusterCount = docFolderClusters.size;
-
-      const total = local.folders.length + local.smartFolders.length + docFolderClusterCount
-        + paperCount + questionCount;
-
-      const badgeEl = document.getElementById('recycleBinTotalBadge');
-      if (badgeEl) {
-        badgeEl.innerText = total ? `${total} 项待处理` : '空';
-        badgeEl.classList.toggle('has', total > 0);
-      }
-      const emptyBtn = document.getElementById('recycleBinEmptyBtn');
-      if (emptyBtn) emptyBtn.disabled = !total;
-      const cntEl = document.getElementById('matchedQuestionCount');
-      if (cntEl && filterState.folderType === 'trash') cntEl.innerText = `回收站 (${total})`;
-
-      const tabsEl = document.getElementById('recycleBinFilterTabs');
-      if (tabsEl) {
-        const tabs = [
-          { key: 'all', label: '全部', n: total },
-          { key: 'folders', label: '文件夹', n: local.folders.length + docFolderClusterCount },
-          { key: 'smartFolders', label: '智能文件夹', n: local.smartFolders.length },
-          { key: 'papers', label: '试卷/教材', n: paperCount },
-          { key: 'questions', label: '试题', n: questionCount }
-        ];
-        tabsEl.innerHTML = tabs.map(t => {
-          const active = activeRecycleTab === t.key;
-          return `<button type="button" onclick="setRecycleTab('${t.key}')" class="rb-tab${active ? ' is-on' : ''}${(!t.n && !active) ? ' is-zero' : ''}">${t.label}<span class="n">${t.n}</span></button>`;
-        }).join('');
-      }
-
-      const listEl = document.getElementById('recycleBinListContainer');
-      if (!listEl) return;
-      // 读失败的话要说出来。装作是空的，用户会以为「刚才删的东西没进去」。
-      const errorNote = libraryTrashCache.error
-        ? `<div class="rb-error">⚠️ ${escapeHtml(String(libraryTrashCache.error))}</div>`
-        : '';
-      if (!total) {
-        listEl.classList.add('is-empty');
-        listEl.innerHTML = errorNote + `<div class="rb-empty"><span class="big">🗑️</span>回收站是空的。删掉的文件夹、智能视图、试卷或试题会先暂存在这里。</div>`;
-        return;
-      }
-      // 有东西、但明细还没读回来：说「正在读取」，别印「暂无已删除项目」——
-      // 那个提示会让用户以为东西不见了。
-      if (!libraryTrashCache.detailLoaded) {
-        // 夹子簇只依赖书架数据和本地文件夹，不必等明细回来。
-        if (activeRecycleTab !== 'folders' || !docFolderClusterCount) {
-          listEl.classList.add('is-empty');
-          listEl.innerHTML = errorNote + `<div class="rb-empty">正在读取回收站明细…</div>`;
-          return;
-        }
-      }
-
-      const rows = [];
-      const showFolders = activeRecycleTab === 'all' || activeRecycleTab === 'folders';
-      const showSmarts = activeRecycleTab === 'all' || activeRecycleTab === 'smartFolders';
-      const showPapers = activeRecycleTab === 'all' || activeRecycleTab === 'papers';
-      const showQs = activeRecycleTab === 'all' || activeRecycleTab === 'questions';
-
-      // 一种行结构，四种类型只差图标色调和标签文案。
-      const rowHtml = (o) => `<div class="rb-row">` +
-        `<div class="rb-ico k-${o.kind}">${o.icon}</div>` +
-        `<div class="rb-main">` +
-          `<div class="rb-title">` +
-            `<span class="rb-name">${escapeHtml(o.name)}</span>` +
-            (o.tag ? `<span class="rb-tag${o.tagClass ? ' ' + o.tagClass : ''}">${escapeHtml(o.tag)}</span>` : '') +
-          `</div>` +
-          `<div class="rb-meta">${o.meta}</div>` +
-        `</div>` +
-        `<div class="rb-acts">` +
-          `<button type="button" onclick="${o.restoreCall}" class="rb-act restore">♻️ 恢复</button>` +
-          `<button type="button" onclick="${o.purgeCall}" class="rb-act purge">彻底删除</button>` +
-        `</div>` +
-      `</div>`;
-
-      if (showFolders) {
-        local.folders.forEach(f => {
-          const subCount = (f.items || []).length;
-          rows.push(rowHtml({
-            kind: 'folder', icon: '📁',
-            name: f.rootName,
-            tag: `含 ${subCount} 个节点`,
-            meta: `删除于 ${escapeHtml(String(f.deletedAt || '').replace('T', ' ').slice(0, 16))}`,
-            restoreCall: `restoreTrashFolder('${escapeInlineJsArg(f.trashId)}')`,
-            purgeCall: `purgeTrashFolder('${escapeInlineJsArg(f.trashId)}')`
-          }));
-        });
-
-        // 跟着资料一起归档的章节夹：在「文件夹」分类里点名，恢复动作直接作用于那份资料。
-        if (activeRecycleTab === 'folders' && docFolderClusters.size) {
-          docFolderClusters.forEach((hit, docId) => {
-            const doc = (papers || []).find(p => String(p.id) === String(docId)) || {};
-            const docName = doc.name || doc.task_name || doc.filename
-              || (hit.kind === 'book' ? '已归档的教材' : '已归档的试卷');
-            rows.push(rowHtml({
-              kind: 'folder', icon: '📁',
-              name: `${docName} 下的 ${hit.roots} 个文件夹`,
-              tag: `随资料归档 · ${hit.nodes} 个节点`,
-              tagClass: 'warn',
-              meta: `恢复这份资料后，这些文件夹自动挂回它下面（共 ${hit.nodes} 个节点）`,
-              restoreCall: `restoreTrashPaper('${escapeInlineJsArg(docId)}')`,
-              purgeCall: `purgeTrashPaper('${escapeInlineJsArg(docId)}', '${escapeInlineJsArg(docName)}')`
-            }));
-          });
-        }
-      }
-
-      if (showSmarts) {
-        local.smartFolders.forEach(s => {
-          const subCount = (s.items || []).length;
-          rows.push(rowHtml({
-            kind: 'smart', icon: '🔖',
-            name: s.rootName,
-            tag: `智能视图 · ${subCount} 项`,
-            meta: `删除于 ${escapeHtml(String(s.deletedAt || '').replace('T', ' ').slice(0, 16))}`,
-            restoreCall: `restoreTrashSmartFolder('${escapeInlineJsArg(s.trashId)}')`,
-            purgeCall: `purgeTrashSmartFolder('${escapeInlineJsArg(s.trashId)}')`
-          }));
-        });
-      }
-
-      if (showPapers) {
-        papers.forEach(p => {
-          const pName = p.name || p.task_name || p.filename || p.id;
-          const isBook = (p.materialType || p.material_type) === 'book';
-          const pArch = p.archivedAt || p.archived_at || p.updated_at || '';
-          const qCount = Number(p.questionCount || p.question_count || 0);
-          const mounted = (typeof readUserFolders === 'function' ? readUserFolders() : [])
-            .filter(u => u.parentId === ('paper:' + p.id) || u.parentId === ('book:' + p.id)).length;
-          rows.push(rowHtml({
-            kind: isBook ? 'book' : 'paper',
-            icon: isBook ? '📚' : '📄',
-            name: pName,
-            tag: `${isBook ? '教材' : '试卷'} · 已归档`,
-            tagClass: 'warn',
-            meta: `归档于 ${escapeHtml(String(pArch).replace('T', ' ').slice(0, 16) || '未知时间')}` +
-                  (qCount ? ` · 含 ${qCount} 道题` : '') +
-                  (mounted ? ` · 其下 ${mounted} 个文件夹随资料一起归档` : ''),
-            restoreCall: `restoreTrashPaper('${escapeInlineJsArg(p.id)}')`,
-            purgeCall: `purgeTrashPaper('${escapeInlineJsArg(p.id)}', '${escapeInlineJsArg(pName)}')`
-          }));
-        });
-      }
-
-      if (showQs) {
-        qs.forEach(q => {
-          const qPaperName = q.paperName || q.source_filename || '未知试卷';
-          // 回收站里也要说得清是哪道题：教材里「第 1 题」有一百多处，
-          // 光有题号认不出来，得带上原卷页码和章节。
-          const qIdentity = questionIdentity(q);
-          const qPosition = questionPosition(q);
-          const qType = q.questionType || q.question_type || '试题';
-          const rawStem = q.stemPreview || (q.content && q.content.stem) || '';
-          const preview = String(rawStem).trim() || '（无文字题干预览）';
-          rows.push(rowHtml({
-            kind: 'question', icon: '📝',
-            name: `${qPaperName} · ${qIdentity}`,
-            tag: qType,
-            meta: `${escapeHtml(preview)}` + (qPosition ? ` <span class="rb-tag">${escapeHtml(qPosition)}</span>` : ''),
-            restoreCall: `restoreTrashQuestion('${escapeInlineJsArg(q.id)}')`,
-            purgeCall: `purgeTrashQuestion('${escapeInlineJsArg(q.id)}')`
-          }));
-        });
-      }
-
-      listEl.classList.toggle('is-empty', !rows.length);
-      // 「文件夹空空」多半不是 bug：删整份资料时，它的章节夹跟着资料走，不在这里单独占一行。
-      const emptyHint = activeRecycleTab === 'folders'
-        ? '这里只放单独删除的文件夹。<br>删掉整份试卷/教材时，它下面的章节文件夹跟着资料走 —— 去「试卷/教材」分类里恢复那份资料，文件夹会一起回来。'
-        : '当前分类下暂无已删除项目';
-      listEl.innerHTML = errorNote + (rows.length
-        ? rows.join('')
-        : `<div class="rb-empty">${emptyHint}</div>`);
-    }
 
     // ---- 死按钮修复：标签 AND / OR 逻辑切换 ----
     function setTagLogic(logic) {

@@ -84,6 +84,10 @@ export default [
       "frontend/eagle/workbench-render.js",
       "frontend/eagle/workbench-folder.js",
       "frontend/eagle/workbench-utils.js",
+      "frontend/eagle/workbench-onenote.js",
+      "frontend/eagle/workbench-quicklook.js",
+      "frontend/eagle/workbench-export.js",
+      "frontend/eagle/workbench-recycle.js",
     ],
     languageOptions: {
       globals: {

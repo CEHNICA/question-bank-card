@@ -272,9 +272,18 @@
       return 0;
     }
 
-    function isCustomTreeDoc(docId) {
+    function isCustomTreeDoc(docId, preloadedSet) {
       if (!docId) return false;
-      return readCustomTreeDocs().includes(String(docId));
+      const idStr = String(docId);
+      if (preloadedSet instanceof Set) return preloadedSet.has(idStr);
+      if (Array.isArray(preloadedSet)) return preloadedSet.includes(idStr);
+      if (typeof readCustomTreeDocs === 'function') {
+        const cachedSet = readCustomTreeDocs({ _asSet: true });
+        if (cachedSet && typeof cachedSet.has === 'function') return cachedSet.has(idStr);
+        const list = readCustomTreeDocs();
+        return Array.isArray(list) ? list.includes(idStr) : false;
+      }
+      return false;
     }
 
     function getUserFolderRootSystemId(folderId, preloadedList) {
@@ -333,15 +342,18 @@
       return String(q.documentId || '') === String(docId);
     }
 
-    function collectMountedSubfolderQuestionIds(parentKey, preloadedFolders, _visited) {
-      const list = preloadedFolders || readUserFolders();
+    function collectMountedSubfolderQuestionIds(parentKey, preloadedFolders, _visited, preloadedContext) {
+      const list = (preloadedContext && preloadedContext.foldersList)
+        || preloadedFolders
+        || (typeof readUserFoldersCached === 'function' ? readUserFoldersCached() : readUserFolders());
       const qset = new Set();
       if (!parentKey || !list.length) return qset;
-      list.forEach(item => {
-        if (item.parentId === parentKey) {
-          const subSet = collectUserFolderQuestionIds(item.id, list, _visited);
-          subSet.forEach(qid => qset.add(String(qid)));
-        }
+      const directKids = (preloadedContext && preloadedContext.userChildMap && preloadedContext.userChildMap.childMap)
+        ? (preloadedContext.userChildMap.childMap.get(parentKey) || [])
+        : list.filter(item => item.parentId === parentKey);
+      directKids.forEach(item => {
+        const subSet = collectUserFolderQuestionIds(item.id, list, _visited, preloadedContext);
+        subSet.forEach(qid => qset.add(String(qid)));
       });
       return qset;
     }

@@ -96,7 +96,10 @@ def render_with_wps(docx, pdf):
 def measure(pdf):
     """Every image box in the PDF, in millimetres from the top-left of the text area."""
     sys.path.insert(0, os.path.join(ROOT, "packaging", ".build", "venv", "Lib", "site-packages"))
-    import fitz
+    try:
+        import pymupdf as fitz
+    except ImportError:
+        import fitz
 
     document = fitz.open(pdf)
     point = 72 / 25.4

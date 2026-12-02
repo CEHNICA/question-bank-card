@@ -20,9 +20,9 @@ from core.models import Block, LibraryTag, LibraryTagAssignment, Paper, Publishe
 
 def _make_pdf_bytes(text: str = "1. Test question") -> bytes:
     """生成一份最小合法单页 PDF 用于隔离测试。"""
-    import fitz
+    import pymupdf
 
-    doc = fitz.open()
+    doc = pymupdf.open()
     page = doc.new_page(width=595, height=842)
     page.insert_text((72, 100), text)
     data = doc.tobytes()

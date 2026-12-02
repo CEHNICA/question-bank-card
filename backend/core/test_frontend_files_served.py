@@ -70,6 +70,10 @@ class FrontendFilesAreServedTests(SimpleTestCase):
         """工作台的样式与脚本从 index.html 里拆了出来，路由漏登记就是白屏。"""
         for path, content_type, least in (
             ("/eagle/workbench.css", "text/css", 10_000),
+            ("/eagle/workbench-onenote.js", "javascript", 10_000),
+            ("/eagle/workbench-quicklook.js", "javascript", 10_000),
+            ("/eagle/workbench-export.js", "javascript", 10_000),
+            ("/eagle/workbench-recycle.js", "javascript", 10_000),
             ("/eagle/workbench.js", "javascript", 100_000),
         ):
             response = Client().get(path)

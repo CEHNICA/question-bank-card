@@ -17,6 +17,10 @@ const BUNDLES = [
   ["/eagle/workbench-render.js", "workbench-render.js"],
   ["/eagle/workbench-folder.js", "workbench-folder.js"],
   ["/eagle/workbench-utils.js", "workbench-utils.js"],
+  ["/eagle/workbench-onenote.js", "workbench-onenote.js"],
+  ["/eagle/workbench-quicklook.js", "workbench-quicklook.js"],
+  ["/eagle/workbench-export.js", "workbench-export.js"],
+  ["/eagle/workbench-recycle.js", "workbench-recycle.js"],
   ["/eagle/workbench.js", "workbench.js"],
 ];
 
