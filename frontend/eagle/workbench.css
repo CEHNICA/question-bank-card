@@ -1,0 +1,3918 @@
+    .eagle-recent-edit { background: #ecfdf5; outline: 2px solid #059669; outline-offset: 2px; border-radius: 4px; }
+    .eagle-saved-preview {
+      width: min(44rem, calc(100vw - 2rem));
+      max-height: 80dvh;
+      margin: auto;
+      padding: 1.25rem;
+      overflow: auto;
+      background: #fff;
+      border: 1px solid #cbd5e1;
+      border-radius: .75rem;
+      color: #0f172a;
+    }
+    .eagle-saved-preview::backdrop { background: rgb(15 23 42 / 45%); }
+    .eagle-saved-preview > header { display: flex; align-items: center; justify-content: space-between; gap: 1rem; margin-bottom: 1rem; }
+    .eagle-saved-preview h2 { font-weight: 650; }
+    body {
+      font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, "Helvetica Neue", Arial, sans-serif;
+    }
+    ::-webkit-scrollbar {
+      width: 5px;
+      height: 5px;
+    }
+    ::-webkit-scrollbar-track {
+      background: transparent;
+    }
+    ::-webkit-scrollbar-thumb {
+      background-color: rgba(148, 163, 184, 0.36);
+      border: 1px solid transparent;
+      background-clip: content-box;
+      border-radius: 9999px;
+    }
+    ::-webkit-scrollbar-thumb:hover {
+      background-color: rgba(100, 116, 139, 0.58);
+      border: 1px solid transparent;
+      background-clip: content-box;
+    }
+    /* Eagle 风格边界滚动条：离开区域自动隐藏（transparent），进入面板显现 3px 细滑块，
+       靠近右侧热区（.is-scrollbar-hot）或悬停/拖拽时原地放大到 6px，固定 8px 轨道防抖动。 */
+    #questionListContainer::-webkit-scrollbar,
+    #recycleBinPanel::-webkit-scrollbar,
+    #onenoteTimelinePanel::-webkit-scrollbar,
+    #folderTreeContainer::-webkit-scrollbar,
+    #inspectorBody::-webkit-scrollbar {
+      width: 8px;
+    }
+    #questionListContainer::-webkit-scrollbar-thumb,
+    #recycleBinPanel::-webkit-scrollbar-thumb,
+    #onenoteTimelinePanel::-webkit-scrollbar-thumb,
+    #folderTreeContainer::-webkit-scrollbar-thumb,
+    #inspectorBody::-webkit-scrollbar-thumb {
+      background-color: transparent;
+      border-style: solid;
+      border-color: transparent;
+      border-width: 2px 2px 2px 3px;
+      background-clip: content-box;
+      border-radius: 9999px;
+    }
+    #questionListContainer.is-scrollbar-visible::-webkit-scrollbar-thumb,
+    #recycleBinPanel.is-scrollbar-visible::-webkit-scrollbar-thumb,
+    #onenoteTimelinePanel.is-scrollbar-visible::-webkit-scrollbar-thumb,
+    #folderTreeContainer.is-scrollbar-visible::-webkit-scrollbar-thumb,
+    #inspectorBody.is-scrollbar-visible::-webkit-scrollbar-thumb,
+    #questionListContainer:hover::-webkit-scrollbar-thumb,
+    #recycleBinPanel:hover::-webkit-scrollbar-thumb,
+    #onenoteTimelinePanel:hover::-webkit-scrollbar-thumb,
+    #folderTreeContainer:hover::-webkit-scrollbar-thumb,
+    #inspectorBody:hover::-webkit-scrollbar-thumb {
+      background-color: rgba(148, 163, 184, 0.38);
+    }
+    #questionListContainer.is-scrollbar-hot::-webkit-scrollbar-thumb,
+    #recycleBinPanel.is-scrollbar-hot::-webkit-scrollbar-thumb,
+    #onenoteTimelinePanel.is-scrollbar-hot::-webkit-scrollbar-thumb,
+    #folderTreeContainer.is-scrollbar-hot::-webkit-scrollbar-thumb,
+    #inspectorBody.is-scrollbar-hot::-webkit-scrollbar-thumb {
+      background-color: rgba(100, 116, 139, 0.56);
+      border-width: 1px;
+      background-clip: content-box;
+    }
+    #questionListContainer::-webkit-scrollbar-thumb:hover,
+    #recycleBinPanel::-webkit-scrollbar-thumb:hover,
+    #onenoteTimelinePanel::-webkit-scrollbar-thumb:hover,
+    #folderTreeContainer::-webkit-scrollbar-thumb:hover,
+    #inspectorBody::-webkit-scrollbar-thumb:hover,
+    #questionListContainer::-webkit-scrollbar-thumb:active,
+    #recycleBinPanel::-webkit-scrollbar-thumb:active,
+    #onenoteTimelinePanel::-webkit-scrollbar-thumb:active,
+    #folderTreeContainer::-webkit-scrollbar-thumb:active,
+    #inspectorBody::-webkit-scrollbar-thumb:active {
+      background-color: rgba(71, 85, 105, 0.72);
+      border-width: 1px;
+      background-clip: content-box;
+    }
+    .dropdown-menu {
+      animation: fadeIn 0.12s ease-out forwards;
+    }
+    @keyframes fadeIn {
+      from { opacity: 0; transform: translateY(-4px); }
+      to { opacity: 1; transform: translateY(0); }
+    }
+    /* ---- 原卷核验：翻页控件 ----
+       一道题的答案常常印在下一页（题目在第 1 页、答案在第 2 页）。
+       以前「核验证据」只钉在题目所在的那一页，老师只能自己另开一份 PDF 对页码；
+       现在能直接翻到答案那一页。这些类名是自定义的：Tailwind 是本地预编译产物，
+       现成的工具类里没有这一组，别指望临时换个类名就有样式。 */
+    .op-page-nav { flex-wrap: wrap; row-gap: 4px; }
+    .op-page-btn {
+      min-width: 28px; height: 26px; padding: 0 6px; line-height: 1;
+      border: 1px solid #e2e8f0; border-radius: 6px; background: #ffffff;
+      color: #475569; font-size: 12px; cursor: pointer;
+    }
+    .op-page-btn:hover:not(:disabled) { background: #f1f5f9; color: #0f172a; }
+    .op-page-btn:disabled { opacity: 0.35; cursor: not-allowed; }
+    .op-page-input {
+      width: 54px; height: 26px; padding: 0 4px; text-align: center;
+      border: 1px solid #e2e8f0; border-radius: 6px; background: #f8fafc;
+      color: #1e293b; font-size: 12px;
+      font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+      -moz-appearance: textfield;
+    }
+    .op-page-input::-webkit-outer-spin-button,
+    .op-page-input::-webkit-inner-spin-button { -webkit-appearance: none; margin: 0; }
+    .op-page-input:focus { outline: 2px solid #059669; outline-offset: 1px; }
+    .op-page-total { color: #64748b; font-size: 11px; white-space: nowrap; }
+    .op-page-back {
+      border: 1px solid #6ee7b7; border-radius: 6px; background: #ecfdf5;
+      color: #047857; font-size: 11px; padding: 3px 8px; white-space: nowrap; cursor: pointer;
+    }
+    .op-page-back:hover { background: #d1fae5; }
+    /* ---- 右侧「题目属性」面板：可收起 + 可拖左边调宽（仿 Eagle）---- */
+    #rightInspectorPane {
+      --inspector-width: 240px;
+      position: relative;
+      width: var(--inspector-width);
+      min-width: 0;
+      transition: width .15s ease;
+    }
+    #rightInspectorPane.collapsed { width: 0; min-width: 0; border-left-width: 0; overflow: hidden; }
+    #rightInspectorPane.collapsed #inspectorBody,
+    #rightInspectorPane.collapsed #inspectorHead,
+    #rightInspectorPane.collapsed #rightInspectorHead { display: none; }
+    #rightInspectorPane.resizing { transition: none; }
+    #inspectorResizeHandle {
+      position: absolute;
+      left: -2px;
+      top: 0;
+      bottom: 0;
+      width: 10px;
+      z-index: 8;
+      cursor: col-resize;
+      touch-action: none;
+      background: transparent;
+      outline: none;
+    }
+    #rightInspectorPane.is-near-scrollbar #inspectorResizeHandle {
+      pointer-events: none;
+    }
+    #rightInspectorPane.is-near-scrollbar #inspectorResizeHandle::after {
+      opacity: 0;
+    }
+    #inspectorResizeHandle:focus-visible,
+    #sidebarResizeHandle:focus-visible {
+      outline: none;
+    }
+    #inspectorResizeHandle::after,
+    #sidebarResizeHandle::after {
+      content: '';
+      position: absolute;
+      top: 0;
+      bottom: 0;
+      left: 50%;
+      width: 1px;
+      transform: translateX(-50%);
+      background: transparent;
+      transition: background-color .14s ease, width .14s ease;
+      pointer-events: none;
+    }
+    #inspectorResizeHandle:hover::after,
+    #inspectorResizeHandle:focus-visible::after,
+    #sidebarResizeHandle:hover::after,
+    #sidebarResizeHandle:focus-visible::after {
+      background: rgba(148, 163, 184, 0.55);
+    }
+    #rightInspectorPane.resizing #inspectorResizeHandle::after,
+    #leftFolderSidebar.resizing #sidebarResizeHandle::after {
+      width: 2px;
+      background: rgba(100, 116, 139, 0.72);
+    }
+    #rightInspectorPane.collapsed #inspectorResizeHandle { display: none; }
+    /* 左侧导航：默认可拖右边调宽，默认左 180、右 240，且两边均可继续拖窄。 */
+    #leftFolderSidebar {
+      --sidebar-width: 180px;
+      position: relative;
+      width: var(--sidebar-width);
+      min-width: 0;
+      transition: width .15s ease, opacity .15s ease;
+    }
+    #leftFolderSidebar.collapsed { width: 0 !important; min-width: 0 !important; overflow: hidden; border-right-width: 0 !important; opacity: 0; }
+    #leftFolderSidebar.resizing { transition: none; }
+    #sidebarResizeHandle {
+      position: absolute;
+      right: -2px;
+      top: 0;
+      bottom: 0;
+      width: 10px;
+      z-index: 8;
+      cursor: col-resize;
+      touch-action: none;
+      background: transparent;
+      outline: none;
+    }
+    #leftFolderSidebar.is-near-scrollbar #sidebarResizeHandle {
+      pointer-events: none;
+    }
+    #leftFolderSidebar.is-near-scrollbar #sidebarResizeHandle::after {
+      opacity: 0;
+    }
+    #leftFolderSidebar.collapsed #sidebarResizeHandle { display: none; }
+    @media (max-width: 1100px) {
+      #rightInspectorPane { width: 3rem; }
+      #rightInspectorPane #inspectorBody,
+      #rightInspectorPane #inspectorHead,
+      #rightInspectorPane #rightInspectorHead { display: none; }
+      #rightInspectorPane #inspectorResizeHandle { display: none; }
+    }
+    @media (max-width: 1100px) {
+      #rightInspectorPane.force-open #inspectorBody { display: block; }
+      #rightInspectorPane.force-open #inspectorHead { display: flex; }
+      #rightInspectorPane.force-open #rightInspectorHead { display: flex; }
+      #rightInspectorPane.force-open #inspectorResizeHandle { display: block; }
+      /* 窄屏下展开的属性栏浮在内容上面，别再把正文挤没了：
+         它是 flex 占位时，390px 视口下正文从 342px 被挤到 102px，
+         题卡只剩 78px，题干跟挤牙膏似的。 */
+      #rightInspectorPane.force-open {
+        position: fixed;
+        right: 0; top: 0; bottom: 0;
+        z-index: 60;
+        width: var(--inspector-width) !important;
+        max-width: 85vw;
+        box-shadow: -8px 0 32px rgba(15, 23, 42, 0.18);
+      }
+    }
+    /* 窄屏（<768px）：左栏别再跟中栏抢宽度。
+       所以窄屏默认收起左栏；手动展开时左栏浮在内容上面，不再把正文挤成一条缝。 */
+    @media (max-width: 767px) {
+      #leftFolderSidebar:not(.collapsed) {
+        position: fixed;
+        left: 0; top: 0; bottom: 0;
+        /* z-index 必须高于右侧属性浮层（60）：
+           万一互斥逻辑没生效，抽屉也得压在属性栏上面 —— 不然抽屉自己的
+           「收起」按钮被盖住，用户点不到出口，只能刷新页面。 */
+        z-index: 70;
+        width: var(--sidebar-width) !important;
+        max-width: 85vw;
+        box-shadow: 0 8px 32px rgba(15, 23, 42, 0.18);
+      }
+      #leftFolderSidebar:not(.collapsed) #sidebarResizeHandle { display: block; }
+    }
+    /* 窄屏（<768px）工具栏：别再挤成一团。
+       390px 视口下中栏本来就只有 342px（右侧属性栏还占着 48px），
+       一行里却要塞 ≡ + ◫侧栏 + 搜索 + 筛选 + 篮/全选：
+       搜索框被压到只剩 19px，还直接压在「筛选」按钮上 —— 外部视觉模型
+       把「筛选」二字看成了搜索框里的内容，就是压住了。
+       所以窄屏让搜索框独占第二行，上面一行留给按钮。 */
+    @media (max-width: 767px) {
+      .eagle-toolbar-row { flex-wrap: wrap; }
+      .eagle-toolbar-left { display: contents; }
+      .eagle-search-slot { order: 10; flex: 1 0 100%; }
+      .eagle-toolbar-right { margin-left: auto; }
+    }
+    /* 窄屏触摸目标：手机上 24px 高的按钮/输入框根本点不准（实测 390px 下
+       顶栏 ≡ / 筛选 / 篮 / 搜索框全是 23~24px 高，搜索框 366×24）。
+       只放大「拇指区」——顶栏和抽屉头部；题卡里的星标、勾选框不动，
+       放大会撑破卡片头（那条路已经单独处理过了）。
+       宽度不动的按钮用 min-height 撑高，行高跟着长，不影响横向排版。 */
+    @media (max-width: 767px) {
+      .eagle-toolbar-row button,
+      .eagle-toolbar-row input:not([type="checkbox"]),
+      .eagle-search-slot input { min-height: 32px; }
+      #leftSidebarHead button,
+      #leftSidebarHead input { min-height: 32px; }
+    }
+    /* 窄屏：题卡头部别把右组挤出卡片。
+       卡片一窄，左组（题号 + 页码 + 名称 + 题型 + 星 + 收藏 + OneNote）
+       加右组（核验证据 + 来源名）就放不下了，右组会被卡片容器裁掉 ——
+       768px 视口下实测 5 张卡的右组都被切掉半截，等于白给。
+       所以 ≤1100px 让右组另起一行（这一行整行都是它的，名字不会被切）；
+       ≤767px 连左组也得能换行收缩，否则左组自己就撑破卡片。 */
+    @media (max-width: 1100px) {
+      .qc-card-head { flex-wrap: wrap; }
+      .qc-card-head-right { min-width: 0; flex-shrink: 1; }
+      .qc-card-head-right > span { min-width: 0; flex-shrink: 1; }
+    }
+    @media (max-width: 767px) {
+      .qc-card-head-left { flex-shrink: 1 !important; min-width: 0; flex-wrap: wrap; }
+      /* 右侧属性栏在窄屏只剩一条 3rem 宽的空条（里面就一个小箭头），
+         390px 视口下白白吃掉 48px —— 占了屏宽的 12%。
+         收成 0 宽，切换按钮改成贴右边的小竖标签。 */
+      #rightInspectorPane:not(.force-open) {
+        width: 0 !important;
+        min-width: 0 !important;
+        border-left-width: 0 !important;
+        overflow: hidden;
+      }
+    }
+    /* 触屏没有 hover：「核验证据」按钮不能永远藏着点不到 */
+    @media (hover: none) {
+      .qc-evidence-btn { opacity: 1 !important; }
+    }
+    #btnCopyInspectorLocator {
+      transition: background-color 0.14s ease, border-color 0.14s ease, color 0.14s ease, transform 0.1s ease, box-shadow 0.14s ease;
+    }
+    #btnCopyInspectorLocator:active {
+      transform: translateY(1px) scale(0.94);
+      background-color: #cbd5e1;
+      border-color: #94a3b8;
+    }
+    #btnCopyInspectorLocator.is-copied,
+    #btnCopyInspectorLocator.is-copied:hover {
+      background-color: #065f46;
+      border-color: #064e3b;
+      color: #ffffff;
+      box-shadow: inset 0 1.5px 3px rgba(0, 0, 0, 0.28);
+      transform: translateY(1px) scale(0.96);
+    }
+    /* 窄屏弹窗：头部按钮别挤出屏幕。
+       390px 实测三处硬伤：
+       ① 快速审题头部右组（上一题/下一题 + 试题篮 + 收藏 + 关闭）372px，
+          弹窗内可用只有 326px，「✕」跑到 x=405，屏幕外 15px —— 点不到。
+       ② 原卷核验的「整页位置 / 只看本题」组被容器裁掉 24px。
+       ③ 标签管理的「+ 新建标签」按钮落在 x=380..408，屏幕外 18px。
+       修法：窄屏下头部行允许换行、按钮组允许收缩换行、长标题截断。 */
+    @media (max-width: 640px) {
+      .ql-head-actions { flex-wrap: wrap; flex-shrink: 1 !important; min-width: 0; margin-left: 0 !important; }
+      .ql-head-actions > * { min-width: 0; }
+      /* 底部工具条（📄原卷/✎解析/✏️编辑/📷复制图片/📋文本）一行放不下，
+         390px 下「📋 文本」被推到 x=340..405，屏幕外 15px，点不到。 */
+      .ql-foot-actions { flex-wrap: wrap; flex-shrink: 1 !important; min-width: 0; row-gap: 4px; }
+      .op-head, .op-toolbar { flex-wrap: wrap; row-gap: 6px; }
+      .op-head-left { min-width: 0; flex: 1 1 auto; }
+      .op-title { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+      .tm-head { flex-wrap: wrap; row-gap: 4px; }
+      .tm-head-text { min-width: 0; flex: 1 1 auto; }
+      /* 说明文字不是标题：窄屏下让它整句换行显示。截断会把
+         "可新建标签、启用/停用；标签归并请走题库设置" 这后半句藏进省略号，
+         而它既没有 title 也没有详情入口，用户永远看不到（.op-title 的标题
+         截断是设计内，保留）。 */
+      .tm-head-text p { overflow: visible; text-overflow: clip; white-space: normal; }
+      .tm-body { min-width: 0; }
+      .tm-search-row { flex-wrap: wrap; }
+      .tm-search-row input { width: auto; flex: 1 1 120px; min-width: 0; }
+    }
+
+    /* ---- 窄屏浮层体检修整（390×844 实测，全部只作用于窄屏）----
+       ① 试题篮导出弹窗：两栏并排时右栏只剩 142px，里面的 6 个下拉框被压到
+          47px 宽，选项文字（"智能（解答题 30 毫米、选择题不留白）"）全挤没了，
+          基本没法选。窄屏改成上下堆叠，右栏整栏吃满宽度，下拉框回到 ~150px。
+       ② 一批触摸目标不足 32px：弹窗 ✕（11×20）、标签「停用」（20×16）、
+          筛选胶囊（高 26px）、快速审题的题名输入框（高 16px）等。
+       全部锁在媒体查询里，宽屏零变化。 */
+    @media (max-width: 768px) {
+      #basketExportModal .bkm-body { flex-direction: column; overflow-y: auto; }
+      #basketExportModal .bkm-col-left,
+      #basketExportModal .bkm-col-right { display: block; width: 100%; overflow: visible; }
+      #basketExportModal .bkm-col-left { border-right: none; border-bottom: 1px solid #f1f5f9; }
+      #basketExportModal select,
+      #basketExportModal input[type="text"],
+      #basketExportModal input[type="number"] { min-height: 32px; }
+      #basketExportModal .bkm-close { min-width: 32px; min-height: 32px; }
+      #basketExportModal #basketModalItemList button { min-width: 32px; min-height: 32px; }
+    }
+    /* ---- 其余浮层的窄屏体检修整（第三轮，390×844 实测）----
+       统一编辑工作台（dialog.qb-editor-shell）的响应式规则在 /question-editor.css；
+       这里保留其余模态框的触摸目标尺寸修整。 */
+    @media (max-width: 640px) {
+      /* 触摸目标统一抬到 32px（窄屏手指头最小能打中的尺寸） */
+      .ql-head-actions button { min-height: 32px; }
+      .ql-head-actions > button { min-width: 32px; }
+      .ql-foot-actions button { min-height: 32px; }
+      #qlNameInput { min-height: 32px; }
+      #tagManagerModal .tm-head > button { min-width: 32px; min-height: 32px; }
+      #tagManagerModal .tm-search-row button { min-height: 32px; }
+      #tagManagerModal #modalSearchTagInput { min-height: 32px; }
+      #tagManagerModal #modalTagList button { min-width: 32px; min-height: 32px; padding: 0 8px; }
+      #tagManagerModal > div > div:last-child button { min-height: 32px; }
+      #shortcutsModal .sc-close { min-width: 32px; min-height: 32px; }
+      #filterPillsPanel button[id^="pillBtn"] { min-height: 32px; }
+      #basketExportModal .bkm-clear { min-height: 32px; padding: 0 6px; }
+      #basketExportModal label:has(input[type="checkbox"]) { min-height: 32px; }
+      #basketExportModal input[type="checkbox"] { width: 18px; height: 18px; }
+      /* 题卡与工具栏上的小按钮：390px 下收藏星只有 18×18、「查看解析」24px 高，
+         手指头根本点不准 —— 窄屏统一抬到 32px。 */
+      #btnCollapsedAppMenu { min-width: 32px; min-height: 32px; }
+      .eagle-save-view-btn { min-width: 32px; min-height: 32px; }
+      label:has(#selectAllCheckbox) { min-height: 32px; }
+      #selectAllCheckbox { width: 18px; height: 18px; }
+      #questionListContainer button[id^="star_btn_"] { min-width: 32px; min-height: 32px; }
+      #questionListContainer button[id^="btn_analysis_"] { min-height: 32px; }
+      #questionListContainer button[id^="btn_basket_"] { min-height: 32px; }
+      #questionListContainer button[title^="更多操作"],
+    #questionListContainer button[aria-label="更多操作"] { min-width: 32px; min-height: 32px; }
+      #questionListContainer button[title^="OneNote 中有此题做题笔记"] { min-height: 32px; }
+      /* 题卡勾选框：14×14 太迷你，按 WCAG 2.5.8 (AA) 的 24px 最小目标放大 */
+      #questionListContainer input[type="checkbox"] { width: 24px; height: 24px; }
+      #qlToggleAnalysisBtn { min-height: 32px; }
+      /* 标签管理中心：390px 下左栏群组导航占 176px（w-44），右列表只剩 148px，
+         标签名被 truncate 到 63px（「一元一次不等式」少 21px），而且 ✕ 被 flex-wrap
+         挤到标题第二行左侧。→ 窄屏改上下堆叠：群组变顶部横条，列表整栏吃满宽度；
+         标题行不换行，✕ 归位右上角。 */
+      #tagManagerModal .tm-body { flex-direction: column; overflow-y: auto; }
+      #tagManagerModal #modalTagGroupsNav {
+        width: 100%; flex-shrink: 0; display: flex; gap: 4px; overflow-x: auto;
+        border-right: none; border-bottom: 1px solid #f1f5f9;
+      }
+      #tagManagerModal #modalTagGroupsNav > div { flex: 0 0 auto; gap: 6px; }
+      #tagManagerModal #modalTagList { min-height: 160px; }
+      /* 标签名宁可换行也不许丢字 —— 窄屏右列窄，truncate 会把「一元一次不等式」
+         砍成「一元一次…」，用户根本看不出是哪个标签。 */
+      #tagManagerModal #modalTagList .truncate {
+        overflow: visible; text-overflow: clip; white-space: normal;
+      }
+      #tagManagerModal .tm-head { flex-wrap: nowrap; align-items: center; }
+      #tagManagerModal .tm-head-text { min-width: 0; flex: 1 1 auto; }
+      #tagManagerModal .tm-head > button { flex-shrink: 0; }
+      /* 顶栏 / 左栏工具条：还有一批 23~24px 高的入口（应用菜单、左右栏开关、
+         展开全部、顶栏搜索、筛选按钮、试题篮入口），窄屏下同样难点。 */
+      #btnEagleAppMenu,
+      #btnToggleLeftSidebar,
+      #btnExpandCollapseFolders { min-width: 32px; min-height: 32px; }
+      #globalSearchInput { min-height: 32px; }
+      #btnToggleFilterPanel,
+      #btnOpenBasket { min-height: 32px; }
+      /* 弹窗关闭按钮：文件夹选择 / 删除确认 / 原卷核验 */
+      #folderPickerModal .x-close,
+      #deleteConfirmModal .x-close,
+      #originalPaperModal .x-close { min-width: 32px; min-height: 32px; }
+      #eagleHelpModal .x-close { min-width: 32px; min-height: 32px; }
+      /* 文件夹选择弹窗：树行与底部按钮 */
+      #folderPickerModal #folderPickerTreeList button { min-height: 32px; }
+      #folderPickerModal #folderPickerNewBtn,
+      #folderPickerModal > div > div:last-child button { min-height: 32px; }
+      /* 删除确认弹窗 */
+      #deleteConfirmModal #deleteConfirmBtn,
+      #deleteConfirmModal > div > div:last-child button { min-height: 32px; }
+      /* A4 试卷预览：窄屏下底部说明文字被 truncate 削剩「预览与导…」，
+         徽章也被削成「A4 · 共 1…」→ 都改成完整显示（说明最多两行）。 */
+      #basketPreviewModal > div > div:last-child { flex-wrap: wrap; row-gap: 6px; }
+      #basketPreviewModal #previewStatusLine {
+        flex: 1 1 100%; white-space: normal; text-overflow: clip;
+        display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical;
+      }
+      #basketPreviewModal #previewStatusBadge { white-space: normal; }
+      /* 原卷核验弹窗 */
+      #originalPaperModal #opRawImgLink {
+        min-height: 32px; display: inline-flex; align-items: center;
+      }
+      #originalPaperModal .op-zoom-btn,
+      #originalPaperModal .op-fit-btn { min-height: 32px; }
+      #originalPaperModal .op-zoom-btn { min-width: 32px; }
+      /* 图片灯箱 */
+      #imageLightboxModal button { min-width: 32px; min-height: 32px; }
+      /* A4 试卷预览弹窗：头部「重新排版 / ✕」与底部导出按钮 */
+      #basketPreviewModal button { min-width: 32px; min-height: 32px; }
+      /* 文件夹树分组标题行的「+」小按钮：w-4 h-4 = 16×16，手机上根本点不准
+         （390px 抽屉展开态实测 3 个都是 16×16）→ 抬到 32px。
+         用 class 钩子 .eagle-tree-action-btn 定位：Tailwind 是本地预编译产物，
+         新增 utility class 不会生效，只能靠钩子写自定义规则。 */
+      #folderTreeContainer .eagle-tree-action-btn { min-width: 32px; min-height: 32px; }
+    }
+    /* Eagle 风格：长按拖文件夹时，上/下边插线 = 同级挪位，中间高亮 = 放进该夹 */
+    #folderTreeContainer [id^="ftree-"] { position: relative; }
+    #folderTreeContainer .ftree-drop-before::before,
+    #folderTreeContainer .ftree-drop-after::after {
+      content: '';
+      position: absolute;
+      left: 6px;
+      right: 6px;
+      height: 2px;
+      border-radius: 1px;
+      background: #10b981;
+      pointer-events: none;
+      z-index: 2;
+      box-shadow: 0 0 0 1px rgba(16, 185, 129, 0.25);
+    }
+    #folderTreeContainer .ftree-drop-before::before { top: -1px; }
+    #folderTreeContainer .ftree-drop-after::after { bottom: -1px; }
+    #folderTreeContainer .ftree-drop-into {
+      box-shadow: inset 0 0 0 1.5px rgba(16, 185, 129, 0.55);
+      background: rgba(236, 253, 245, 0.72);
+    }
+    #folderTreeContainer .ftree-dragging { opacity: 0.45; }
+    #folderTreeContainer .ftree-kbd-cursor {
+      outline: 2px solid #10b981;
+      outline-offset: -2px;
+    }
+    #folderTreeContainer .ftree-drop-into.ftree-drop-tag-alt {
+      box-shadow: inset 0 0 0 1.5px rgba(139, 92, 246, 0.55);
+      background: rgba(245, 243, 255, 0.78);
+    }
+    /* 题目拖入文件夹：左侧色条 + 淡绿底，比整圈描边更干净 */
+    #folderTreeContainer .ftree-drop-receive {
+      background: linear-gradient(90deg, rgba(16, 185, 129, 0.16), rgba(16, 185, 129, 0.03) 72%);
+      box-shadow: inset 3px 0 0 #059669;
+      border-radius: 6px;
+    }
+    #folderTreeContainer .ftree-drop-receive-pulse {
+      animation: ftreeReceivePulse 0.42s ease-out;
+    }
+    @keyframes ftreeReceivePulse {
+      0% { background: rgba(16, 185, 129, 0.28); box-shadow: inset 3px 0 0 #059669; }
+      100% { background: transparent; box-shadow: none; }
+    }
+    /* 拖题时源卡片变淡，避免整卡被浏览器拖成半透明怪物 */
+    .eagle-question-card.q-dragging,
+    .compact-row.q-dragging {
+      opacity: 0.38;
+      filter: grayscale(0.15);
+      transition: opacity 0.12s ease, filter 0.12s ease;
+    }
+    /* Eagle 式拖拽角标：小卡片 + 数量徽章，跟手走 */
+    .eagle-q-drag-ghost {
+      position: fixed;
+      top: 0;
+      left: 0;
+      z-index: 100000;
+      display: flex;
+      align-items: center;
+      gap: 8px;
+      width: max-content;
+      max-width: 240px;
+      padding: 8px 12px 8px 8px;
+      border-radius: 12px;
+      background: #ffffff;
+      border: 1px solid rgba(15, 23, 42, 0.08);
+      box-shadow:
+        0 1px 2px rgba(15, 23, 42, 0.05),
+        0 10px 28px rgba(15, 23, 42, 0.16);
+      color: #0f172a;
+      font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, "Helvetica Neue", Arial, sans-serif;
+      pointer-events: none;
+      will-change: transform;
+    }
+    .eagle-q-drag-ghost .eqd-icon {
+      flex-shrink: 0;
+      width: 28px;
+      height: 28px;
+      border-radius: 8px;
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      background: #ecfdf5;
+      color: #047857;
+      font-size: 14px;
+      line-height: 1;
+    }
+    .eagle-q-drag-ghost .eqd-body {
+      min-width: 0;
+      display: flex;
+      flex-direction: column;
+      gap: 1px;
+    }
+    .eagle-q-drag-ghost .eqd-label {
+      font-size: 12px;
+      font-weight: 600;
+      line-height: 1.25;
+      white-space: nowrap;
+      overflow: hidden;
+      text-overflow: ellipsis;
+      max-width: 168px;
+    }
+    .eagle-q-drag-ghost .eqd-sub {
+      font-size: 10px;
+      color: #64748b;
+      line-height: 1.2;
+      white-space: nowrap;
+    }
+    .eagle-q-drag-ghost .eqd-badge {
+      position: absolute;
+      top: -7px;
+      right: -7px;
+      min-width: 20px;
+      height: 20px;
+      padding: 0 5px;
+      border-radius: 999px;
+      background: #047857;
+      color: #fff;
+      font-size: 11px;
+      font-weight: 700;
+      font-variant-numeric: tabular-nums;
+      line-height: 20px;
+      text-align: center;
+      box-shadow: 0 0 0 2px #fff;
+    }
+    /* 浅灰小字看不清（对比度，不是窄屏问题，所有宽度都要修）：
+       Tailwind 的 text-slate-400 在白底上只有 2.56:1，WCAG AA 要 4.5:1。
+       题卡上的来源文件名、目录里的计数、滚动提示、树上的「+」、右侧属性栏的
+       「评分:」「OneNote:」「常用高频考点」全都用它 → 整族抬到
+       #5b6574（白底 5.90:1 / slate-100 5.39:1 / slate-50 5.64:1，全部达标）。
+       Tailwind 是本地预编译产物，改不了 utility class，只能用自定义规则盖过去；
+       本规则写在 tailwind.css 之后、选择器权重相同 → 天然覆盖。 */
+    .text-slate-400 { color: #5b6574; }
+    /* 深色批量操作条上必须保持浅色，别跟着变灰。 */
+    #batchActionBar .text-slate-400 { color: #cbd5e1; }
+    /* 评分星星：未点亮的 slate-300 只有 1.44:1（非文字控件要 3:1）→ 抬到 5.73:1。
+       点亮时 JS 会摘掉 text-slate-300 换成 text-amber-500，本规则自动失效。 */
+    #metaDifficultyStars .text-slate-300 { color: #5b6574; }
+    /* 列表里的收藏星（未收藏态）同理。 */
+    button[id^="star_btn_"].text-slate-300,
+    button[id^="compact_fav_btn_"].text-slate-300 { color: #5b6574; }
+    /* 标签上的「×」是唯一的删除入口，emerald-400 只有 1.84:1 → 提到 emerald-700（5.1:1）。 */
+    button.text-emerald-400 { color: #047857; }
+    /* 文件夹/标签条上的「×」移出按钮：emerald-500 在 emerald-50 底上只有 2.4:1。 */
+    button.text-emerald-500 { color: #047857; }
+    /* 「点标签即采纳」用了 emerald-700/80（3.68:1）→ 去掉透明度。 */
+    #inspectorBody .text-emerald-700\/80 { color: #047857; }
+
+    /* 白字压浅色底（筛选芯片上的计数徽章、主操作按钮）：
+       emerald-500 2.54 / emerald-600 3.77 / amber-500 2.15 / amber-600 3.19 /
+       teal-500 2.49 / sky-500 2.77 / violet-500 4.23 —— 白字一律达不到 AA 要求的 4.5:1。
+       底色整族抬到 -700：emerald #047857(5.48) / amber #b45309(5.29) /
+       teal #0f766e(5.60) / sky #0369a1(5.93) / violet #6d28d9(7.42)。 */
+    .bg-emerald-500 { background-color: #047857; }
+    .bg-emerald-600 { background-color: #047857; }
+    .bg-amber-500 { background-color: #b45309; }
+    .bg-amber-600 { background-color: #b45309; }
+    .bg-teal-500 { background-color: #0f766e; }
+    .bg-sky-500 { background-color: #0369a1; }
+    .bg-violet-500 { background-color: #6d28d9; }
+    /* 底色抬到 -700 后 hover:bg-emerald-700 / amber-700 就跟常态同色了，悬停反馈要另给一档。 */
+    button.bg-emerald-500:hover, button.bg-emerald-600:hover { background-color: #036249; }
+    button.bg-amber-500:hover, button.bg-amber-600:hover { background-color: #92400e; }
+
+    /* 次级文字色：这几个在白底/浅底上都不到 4.5:1。
+       emerald-600 3.68 → #047857 5.48；amber-500 2.15 → #b45309 5.29；
+       slate-500 压 slate-100 底 4.34、压 slate-200 底 3.86 → #475569 6.92 / 5.90。 */
+    .text-emerald-600 { color: #047857; }
+    .text-amber-500 { color: #b45309; }
+    .text-slate-500 { color: #475569; }
+    /* 星星悬停的浅金色 hover:text-amber-400 只有 1.71:1 → 换成 amber-600（3.19:1）。 */
+    .hover\:text-amber-400:hover { color: #d97706; }
+
+    /* —— 第二轮：静态色对扫描挖出来的「字色压浅底」——
+       浏览器看不见的坑（默认 hidden、激活才出现、hover 才变色）：
+       slate-300 2.56 / rose-400 2.69 / rose-500 3.67 / rose-600 4.28 /
+       amber-600 3.19 —— 全都在 AA 的 4.5:1 线下。
+       涉及的都是真文字，不是装饰：
+         · 排序菜单里未选中的项（text-slate-300）
+         · 文件夹树里「（当前目录）」「（超过 N 层上限）」（text-slate-300）
+         · 题干预览占位符「在左侧输入题干以预览效果」（text-slate-300）
+         · 主菜单徽章「⚡ AI生成未人工核对」后面的计数（text-amber-600）
+         · 「清空试题篮」「停用」这类小字按钮（text-rose-500）
+         · 上下文菜单里的 Delete 键帽（text-rose-400）
+         · 导出状态行报错文字（text-rose-600，压 rose-50 底 4.28:1）
+       修法：整族抬到 -700 一档，白底 6.29 / slate-50 6.01 / rose-50 5.72，
+       深色批量条上的玫瑰红图标（rose-400 on slate-900）保持 3.80:1 达标。 */
+    .text-slate-300 { color: #5b6574; }
+    .text-amber-600 { color: #b45309; }
+    .text-rose-400 { color: #be123c; }
+    /* 深色批量条上的玫瑰红图标例外：rose-700 压 slate-900 只有 2.84:1（图标要 3:1），
+       换 rose-400 (#fb7185) → 6.26:1 达标且在深底上更通透。 */
+    #batchActionBar .text-rose-400 { color: #fb7185; }
+    .text-rose-500 { color: #be123c; }
+    .text-rose-600 { color: #be123c; }
+    /* 输入框占位符：Tailwind 的 preflight 把 ::placeholder 设成 slate-400（2.56:1）/
+       gray-400（2.54:1），白底上根本看不出这个框该填什么 → 抬到 #5b6574（5.90:1）。
+       注意 placeholder-slate-400 这个工具类是 0-1-1 权重，比 input::placeholder（0-0-2）高，
+       只写前者盖不住，必须把工具类一起点名（我的 <style> 在 tailwind.css 之后，同权重后来居上）。
+       经典页用的是浏览器默认 #757575（4.61:1），达标，不动。 */
+    input::placeholder, textarea::placeholder,
+    .placeholder-slate-400::placeholder { color: #5b6574; opacity: 1; }
+      .compact-row .katex-display {
+      display: inline !important;
+      margin: 0 !important;
+    }
+    .compact-row .katex {
+      font-size: 1.05em;
+    }
+    .compact-row {
+      min-height: 40px;
+    }
+      .compact-row .katex-display {
+      display: inline !important;
+      margin: 0 !important;
+    }
+    .compact-row .katex {
+      font-size: 1.05em;
+    }
+    .compact-row {
+      min-height: 40px;
+    }
+      .compact-row .katex-display {
+      display: inline !important;
+      margin: 0 !important;
+    }
+    .compact-row .katex {
+      font-size: 1.05em;
+    }
+    .compact-row {
+      min-height: 40px;
+    }
+
+    /* ---- 既有题库 Devin 规范：光标与选区预览定位与公式高亮 ---- */
+    .qb-preview-position { position: absolute; pointer-events: none; z-index: 10; }
+    .qb-preview-caret { border-left: 3px solid #006b50; box-shadow: 0 0 0 2px rgba(0, 107, 80, .2); }
+    .qb-preview-caret::before, .qb-preview-caret::after { content: ""; position: absolute; left: -5px; width: 8px; height: 2px; border-radius: 1px; background: #006b50; }
+    .qb-preview-caret::before { top: -2px; }
+    .qb-preview-caret::after { bottom: -2px; }
+    .qb-preview-selection { background: rgba(31, 107, 95, .3); box-shadow: inset 0 0 0 1.5px #006b50; border-radius: 2px; }
+    .qb-preview-active-formula { outline: 2.5px solid #086bb8; outline-offset: 2px; background: rgba(8, 107, 184, .12); border-radius: 3px; }
+    .qb-preview-active-symbol .katex-html [style*="rgb(31, 107, 95)"],
+    .qb-preview-active-symbol .katex-html [style*="#1f6b5f"] { background: #fff2a8; outline: 2px solid #006b50; outline-offset: 1px; box-shadow: 0 0 0 2px #fff2a8; border-radius: 2px; }
+    .qb-preview-active-region { outline: 2.5px solid #006b50; outline-offset: 2px; background: rgba(31, 107, 95, .12); }
+    .qb-preview-empty-field { margin: 8px 0 0; color: #94a3b8; font-style: italic; }
+
+    /* ---- 既有排版渲染语义样式（适配 #editLivePreviewBox） ---- */
+    .qb-question { font-size: 13.5px; line-height: 1.8; color: #1e293b; }
+    .qb-stem { display: flex; gap: 0.35em; margin-bottom: 0.75rem; }
+    .qb-number { flex: none; font-weight: 700; }
+    .qb-stem-body { white-space: pre-wrap; min-width: 0; overflow-wrap: anywhere; }
+    .qb-options { list-style: none; margin: 0.5rem 0 0; padding: 0; display: grid; column-gap: 1.5rem; row-gap: 0.35rem; }
+    .qb-options.cols-5 { grid-template-columns: repeat(5, minmax(0, 1fr)); }
+    .qb-options.cols-4 { grid-template-columns: repeat(4, minmax(0, 1fr)); }
+    .qb-options.cols-3 { grid-template-columns: repeat(3, minmax(0, 1fr)); }
+    .qb-options.cols-2 { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+    .qb-options.cols-1 { grid-template-columns: 1fr; }
+    @media (min-width: 640px) { .sm\:grid-cols-3 { grid-template-columns: repeat(3, minmax(0, 1fr)); } }
+    .qb-option { display: grid; grid-template-columns: auto minmax(0, 1fr); column-gap: 0.4em; align-items: baseline; }
+    .qb-option-label { font-weight: 700; color: #475569; }
+    .qb-option-body { min-width: 0; white-space: pre-wrap; overflow-wrap: anywhere; }
+    .qb-answer { margin-top: 1rem; border-top: 1px solid #f1f5f9; padding-top: 0.75rem; font-size: 13px; }
+    .qb-answer summary { cursor: pointer; font-weight: 600; color: #059669; }
+    .qb-answer-row { margin-top: 0.5rem; }
+
+    /* ---- 答案解析编辑器预览排版样式（配合 QB.renderQuestion / QB.renderTypeset） ---- */
+    .qb-blank { display: inline-block; min-width: 3.6em; height: 1.1em; margin: 0 0.2em; border-bottom: 1.5px solid #334155; padding: 0 0.25em; vertical-align: baseline; text-align: center; }
+    .qb-bracket { display: inline-block; min-width: 2.2em; letter-spacing: 0.2em; white-space: pre; text-align: center; color: #334155; }
+    .qb-parallelogram-symbol { display: inline-block; margin: 0 0.08em; color: currentColor; font-family: "Segoe UI Symbol", "Noto Sans Symbols 2", "Arial Unicode MS", sans-serif; }
+    .qb-parallelogram-symbol.is-display { display: block; text-align: center; margin-block: 0.3em; }
+    .qb-figures { display: flex; flex-wrap: wrap; justify-content: flex-end; gap: 12px; margin: 0.6rem 0 0.2rem; }
+    html[data-q-figure-align="left"] .qb-figures { justify-content: flex-start; }
+    html[data-q-figure-align="center"] .qb-figures { justify-content: center; }
+    .eagle-q-figure { text-align: right; }
+    html[data-q-figure-align="left"] .eagle-q-figure { text-align: left; }
+    html[data-q-figure-align="center"] .eagle-q-figure { text-align: center; }
+    /* 配图随文：贴在引用它的那段文字右边，不占整屏 */
+    /* 锚定图是 float:right，容器要建立 BFC 才包得住，否则图会溢到下一块去 */
+    .eagle-analysis-body { display: flow-root; }
+    /* 题干/解析/选项的屏幕字体：教辅原书是宋体，但屏幕小字号下 SimSun 笔画
+       粘连发虚。中文换成思源宋体（跟原书一脉相承，笔画设计现代），西文保留
+       Times New Roman 的书卷气与数学斜体惯例。打印导出走 styles.css 的
+       --content-font，仍是宋体，不受影响。没装思源宋体的机器回落到宋体。 */
+    .font-serif { font-family: "Times New Roman", "Source Han Serif SC", "Noto Serif CJK SC", "Songti SC", "STSong", "SimSun", "宋体", serif; }
+    .eagle-q-figure-anchor { float: right; clear: right; margin: 4px 0 10px 16px; max-width: 42%; text-align: right; }
+    .eagle-q-figure-anchor img { max-width: 100%; max-height: 250px; width: auto; height: auto; border: 1px solid #e2e8f0; border-radius: 8px; background: #fff; padding: 4px; box-shadow: 0 1px 2px rgba(15, 23, 42, .06); }
+    /* 多张题面图横排成网格，别竖着摞成一列 */
+    .eagle-q-figure-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 8px; margin: 12px 0; align-items: start; justify-items: center; }
+    .eagle-q-figure-grid .eagle-q-figure { margin: 0; }
+    .eagle-q-figure-grid .eagle-q-figure img { max-height: 250px; width: auto; }
+    /* 多图竖排：一列往下排，靠右 */
+    .eagle-q-figure-stack { display: flex; flex-direction: column; gap: 8px; align-items: flex-end; margin: 12px 0; }
+    .eagle-q-figure-stack .eagle-q-figure { margin: 0; }
+    /* ---- 单图环绕方式（像 Word 的环绕方式）---- */
+    /* 嵌入型：图跟在文字流里，同行 */
+    .eagle-q-figure-inline { display: inline-block; vertical-align: middle; margin: 0 0 4px 8px; max-width: 46%; }
+    .eagle-q-figure-inline img { max-width: 100%; max-height: 250px; width: auto; height: auto; border: 1px solid #e2e8f0; border-radius: 8px; background: #fff; padding: 4px; }
+    /* 上下型：图独占一行，文字在上下 */
+    .eagle-q-figure-block { display: block; margin: 10px auto; max-width: 92%; }
+    .eagle-q-figure-block img { max-width: 100%; max-height: 250px; width: auto; height: auto; border: 1px solid #e2e8f0; border-radius: 8px; background: #fff; padding: 4px; }
+    /* 衬于文字下方：图铺在文字当背景 */
+    .eagle-q-figure-behind { position: absolute; right: 10px; top: 10px; z-index: 0; opacity: .26; pointer-events: none; max-width: 44%; }
+    .eagle-q-figure-behind img { max-width: 100%; width: auto; height: auto; border: 1px solid #e2e8f0; border-radius: 8px; background: #fff; padding: 4px; }
+    /* 图能衬底，题干容器得先定位 */
+    .eagle-q-stem, .eagle-analysis-body { position: relative; }
+    /* 图上可右键改排布 */
+    .eagle-q-figure-layoutable { cursor: context-menu; }
+    .qb-figure { margin: 0; border: 1px solid #e2e8f0; border-radius: 8px; padding: 6px; background: #ffffff; }
+    .qb-figure img { display: block; max-width: min(100%, 300px); max-height: 210px; object-fit: contain; border-radius: 4px; }
+    .qb-option .qb-figure { grid-column: 2; }
+    .qb-option .qb-figure img { max-height: 140px; }
+    /* 图片选项按题卡自身宽度排成四列/两列，小图不拉伸，原图由灯箱查看。 */
+    .eagle-image-options { container-type: inline-size; width: 100%; max-width: 820px; margin: 12px 0 8px; }
+    .eagle-image-options-grid { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 12px; }
+    .eagle-image-option { min-width: 0; }
+    .eagle-option-image-frame { display: grid; place-items: center; width: 100%; padding: 6px; border: 1px solid #f1f5f9; border-radius: 4px; background: #f8fafc; cursor: zoom-in; }
+    .eagle-option-image-frame:focus-visible { outline: 2px solid #059669; outline-offset: 2px; }
+    .eagle-option-image { display: block; width: auto; height: auto; max-width: 100%; max-height: 112px; object-fit: contain; }
+    @container (max-width: 580px) { .eagle-image-options-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); } }
+    @container (max-width: 280px) { .eagle-image-options-grid { grid-template-columns: 1fr; } }
+    .qb-figure-action { display: flex; justify-content: center; margin-top: 4px; font-size: 11px; color: #64748b; }
+    .qb-question-images { display: flex; flex-direction: column; gap: 8px; min-width: 0; }
+    .qb-question-image { margin: 0; }
+    .qb-question-image img { display: block; max-width: 100%; max-height: 360px; object-fit: contain; border-radius: 6px; border: 1px solid #e2e8f0; }
+    .qb-image-error { font-size: 12px; color: #b45309; background: #fffbeb; border: 1px dashed #fcd34d; padding: 6px 8px; border-radius: 6px; }
+    .qb-table-wrap { display: block; max-width: 100%; margin: 0.45rem 0 0.55rem; overflow-x: auto; overflow-y: hidden; }
+    .qb-table { border-collapse: collapse; margin: 0; white-space: normal; line-height: 1.6; font-size: 13px; }
+    .qb-table td, .qb-table th { min-width: 2.4em; height: 2em; padding: 0.25rem 0.65rem; border: 1px solid #cbd5e1; text-align: center; }
+    .qb-table th { background: #f8fafc; font-weight: 600; }
+    .qb-table .qb-cell-marked, .qb-table mark.qb-mark { background: #fef08a; }
+    .qb-math-display-group { display: inline-block; max-width: 100%; overflow-x: auto; overflow-y: hidden; vertical-align: middle; margin: 0.2rem 0; }
+    .qb-math-fallback { font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 12px; color: #334155; background: #f8fafc; padding: 1px 4px; border-radius: 3px; }
+    .qb-nobr { white-space: nowrap; }
+    .qb-choice-answer { font-weight: 700; color: #047857; letter-spacing: 0.04em; }
+    .qb-subquestions { display: flex; flex-direction: column; gap: 0.5rem; }
+    .qb-subquestion { display: grid; grid-template-columns: auto minmax(0, 1fr); column-gap: 0.45em; align-items: baseline; }
+    .qb-subquestion-label { font-weight: 600; color: #334155; white-space: nowrap; }
+    .qb-subquestion-body { min-width: 0; white-space: pre-wrap; overflow-wrap: anywhere; }
+    .qb-analysis { white-space: pre-wrap; overflow-wrap: anywhere; line-height: 1.8; color: #1e293b; }
+
+    /* ---- 快速审题模态框 (Quick Look) 排版与附图约束 ----
+       题干字号 15px → 17px：弹窗加宽到 1200px 后，原来 15px 在宽屏上显得小、
+       要盯着看。解析区 13.5px → 15px，与题干拉开一级层次。
+       行高保持 1.85 不动 —— 公式多的时候靠行高呼吸，字号一加行高就得跟着调。 */
+    #quickLookModal .ql-question-body { font-size: 17px; line-height: 1.85; color: #0f172a; }
+    #quickLookModal .ql-question-body .qb-figures { margin: 0.85rem 0; }
+    #quickLookModal .ql-question-body .qb-fig,
+    #quickLookModal .ql-fig-card { border: 1px solid #e2e8f0; border-radius: 0.5rem; padding: 0.35rem; background: #ffffff; max-width: 100%; }
+    #quickLookModal .ql-question-body img,
+    #quickLookModal .ql-sol-content img { max-height: 17rem; max-width: 100%; height: auto; border-radius: 0.375rem; cursor: zoom-in; transition: transform 0.15s ease, box-shadow 0.15s ease; }
+    #quickLookModal .ql-question-body img:hover,
+    #quickLookModal .ql-sol-content img:hover { box-shadow: 0 4px 12px rgba(15, 23, 42, 0.12); }
+    #quickLookModal .ql-sol-content { font-size: 15px; line-height: 1.78; color: #1e293b; white-space: pre-wrap; overflow-wrap: anywhere; }
+    .eagle-analysis-body { white-space: pre-line; overflow-wrap: anywhere; }
+    #quickLookModal .katex-display,
+    .eagle-stem-math .katex-display { margin: 0.45rem 0; overflow-x: auto; overflow-y: hidden; }
+
+    /* ---- 快速审题：题卡和白底外壳是两层 ----
+       ① 加宽：920px → 1200px。
+          走自定义钩子而不是 max-w-[1200px]：tailwind.css 是预编译产物
+          （tailwindcss@3.4.17，见 frontend/tailwind.config.js 注释），
+          新增 utility class 不会进产物，样式会静默失效。
+          本 <style> 在 tailwind.css 之后，同权重后来居上，直接生效。
+       ② 两层拼在一起：
+          · 题卡是 .ql-stem，自己有白底、边框和阴影。
+          ·           周围的白只有 .ql-shell 这一张。顶栏、阅读区、题名行、底栏不再各画一块底。
+          鼠标移到周围黑色遮罩上满 2 秒后，这一张白底连同按钮一起淡出，只剩题卡。
+          指针还在白底或题卡上时不淡出。
+          不撤出布局、不滑动栏、不重新居中，题卡的大小和位置不动。
+          按钮仍占原来的位置，鼠标回到按钮上就能点中，外壳再滑回来。
+       ③ 题卡不加 filter、不降 opacity。滤镜挂在祖先上时子元素没法单独提亮。
+          外壳也不要用面板的 opacity，否则题卡会跟着变淡。
+       ④ 判定锚在 .ql-panel 而不是遮罩容器：遮罩是 inset-0 铺满视口。
+       ⑤ JS 在离开 2 秒后切 .is-idle；:has() 只在 JS 没接管时兜底。
+          挂上监听后给弹窗加上 .ql-idle-js。
+          否则按空格打开的第一帧会先把外壳藏掉再淡回来。
+       ⑥ 藏和出现用同一条减速曲线（0.32, 0.72, 0, 1）：一开始就动，结尾慢慢停。
+          ease-in-out 会先顿一下再加速，大块白底看着发僵。
+          出现那一侧如果写成 transition:none，离开前的样式也是 none，外壳会直接跳没。
+       ⑦ 触屏（hover: none）永远全亮。 */
+    #quickLookModal .ql-panel { max-width: 1200px; }
+    #quickLookModal .ql-panel {
+      position: relative;
+      background-color: transparent;
+      border-color: transparent;
+      box-shadow: none;
+    }
+    /* 周围白底和按钮在同一层里淡出。题卡在这一层外面，不跟着变淡。 */
+    #quickLookModal .ql-shell {
+      position: relative;
+      z-index: 0;
+      flex: 1 1 auto;
+      min-height: 0;
+      display: flex;
+      flex-direction: column;
+      border-radius: 1rem;
+      background-color: #ffffff;
+      border: 1px solid rgb(226 232 240);
+      box-shadow: 0 25px 50px -12px rgb(0 0 0 / 0.25);
+      /* 常态不带过渡：鼠标挪回按钮时瞬间显示。淡出的过渡写在 .is-idle 上（见下） */
+      transition: none;
+    }
+    #quickLookModal .ql-chrome,
+    #quickLookModal #qlReadingPane {
+      background-color: transparent;
+    }
+    #quickLookModal .ql-chrome {
+      border-color: transparent;
+      box-shadow: none;
+    }
+    #quickLookModal .ql-stem {
+      position: absolute;
+      z-index: 2;
+      margin: 0;
+    }
+    /* 离开 2 秒后：慢慢淡出。过渡由目标状态（.is-idle）决定，所以只写在这里。 */
+    #quickLookModal.is-idle .ql-shell,
+    #quickLookModal.ql-backdrop:not(.ql-idle-js):not(:has(.ql-panel:hover)) .ql-shell {
+      opacity: 0;
+      transition: opacity 1.2s cubic-bezier(0.32, 0.72, 0, 1);
+    }
+    /* 触屏没有 hover：永远全亮，绝不压暗（仓库同款先例见 .qc-evidence-btn） */
+    @media (hover: none) {
+      #quickLookModal .ql-panel {
+        background-color: #ffffff !important;
+        border-color: rgb(226 232 240) !important;
+        box-shadow: 0 25px 50px -12px rgb(0 0 0 / 0.25) !important;
+      }
+      #quickLookModal .ql-shell {
+        opacity: 1 !important;
+      }
+      #quickLookModal #qlReadingPane {
+        background-color: rgb(248 250 252 / 0.45) !important;
+        display: block !important;
+      }
+      #quickLookModal #qlReadingPane > .ql-chrome {
+        display: flex !important;
+      }
+      #quickLookModal .ql-chrome {
+        opacity: 1 !important;
+        filter: none !important;
+        transform: none !important;
+      }
+      #quickLookModal #qlAnalysisContainer {
+        display: block !important;
+        opacity: 1 !important;
+        filter: none !important;
+        transform: none !important;
+      }
+    }
+    /* 这层外壳的淡出是用户明确要看的动画。
+       Windows 开了「减少动态效果」时，prefers-reduced-motion 会把过渡收成 0 秒，
+       1.2 秒的曲线一次都播不出来。这里不跟着关掉。 */
+
+    /* ---- 右侧属性顶栏：名字/备注/链接收成「可选轻行」，别像三张表单 ---- */
+    .inspector-meta-quiet {
+      width: 100%;
+      border: 1px solid transparent;
+      border-radius: 6px;
+      background: transparent;
+      padding: 4px 6px;
+      color: #1e293b;
+      transition: background 0.14s ease, border-color 0.14s ease, box-shadow 0.14s ease;
+    }
+    .inspector-meta-quiet::placeholder { color: #94a3b8; }
+    .inspector-meta-quiet:hover {
+      background: #f8fafc;
+      border-color: #e2e8f0;
+    }
+    .inspector-meta-quiet:focus {
+      background: #ffffff;
+      border-color: #10b981;
+      outline: none;
+      box-shadow: 0 0 0 2px rgba(16, 185, 129, 0.12);
+    }
+    .inspector-meta-name {
+      font-size: 13px;
+      font-weight: 650;
+      letter-spacing: -0.01em;
+      line-height: 1.35;
+    }
+    .inspector-meta-note {
+      font-size: 11px;
+      line-height: 1.5;
+      color: #475569;
+      resize: none;
+      min-height: 1.6em;
+    }
+    .inspector-meta-url {
+      font-size: 11px;
+      font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+      color: #64748b;
+      padding-right: 1.7rem;
+    }
+    #inspectorUrlOpenBtn {
+      width: 1.25rem;
+      height: 1.25rem;
+      padding: 0;
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      border-radius: 0.3rem;
+      color: #059669;
+      background: #ecfdf5;
+      border: none;
+      cursor: pointer;
+      transition: background 0.12s ease, color 0.12s ease;
+    }
+    #inspectorUrlOpenBtn:hover {
+      background: #d1fae5;
+      color: #047857;
+    }
+    #inspectorUrlOpenBtn svg {
+      width: 0.75rem;
+      height: 0.75rem;
+      display: block;
+    }
+    .inspector-meta-row {
+      display: flex;
+      align-items: center;
+      gap: 4px;
+      min-width: 0;
+    }
+    .inspector-meta-glyph {
+      flex: none;
+      width: 1.1rem;
+      text-align: center;
+      font-size: 11px;
+      color: #94a3b8;
+      user-select: none;
+    }
+
+    /* Eagle 标签行末尾的「+」：小方钮，不是大输入框 */
+    .eagle-tag-add-btn {
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      width: 22px;
+      height: 22px;
+      padding: 0;
+      border-radius: 6px;
+      border: 1px solid #e2e8f0;
+      background: #ffffff;
+      color: #64748b;
+      font-size: 15px;
+      font-weight: 500;
+      line-height: 1;
+      cursor: pointer;
+      transition: background-color 0.12s ease, border-color 0.12s ease, color 0.12s ease;
+    }
+    .eagle-tag-add-btn:hover,
+    .eagle-tag-add-btn:focus-visible {
+      background: #f8fafc;
+      border-color: #cbd5e1;
+      color: #0f172a;
+      outline: none;
+    }
+    .eagle-tag-add-btn:focus-visible {
+      box-shadow: 0 0 0 2px rgba(16, 185, 129, 0.25);
+    }
+
+    /* ---- 题卡/属性栏标签：仿 Eagle 软件标签悬停（克制抬升 + 色块加深，不抖、不弹 tip） ---- */
+    .eagle-q-tag {
+      display: inline-flex;
+      align-items: center;
+      position: relative;
+      cursor: pointer;
+      transform: translateY(0) scale(1);
+      transform-origin: center center;
+      transition:
+        transform 0.16s cubic-bezier(0.2, 0.8, 0.2, 1),
+        box-shadow 0.16s ease,
+        filter 0.16s ease,
+        border-color 0.16s ease,
+        background-color 0.16s ease,
+        color 0.16s ease;
+    }
+    .eagle-q-tag:hover,
+    .eagle-q-tag:focus-visible {
+      z-index: 2;
+      transform: translateY(-1px) scale(1.03);
+      filter: saturate(1.12) contrast(1.04);
+      box-shadow:
+        0 1px 0 rgba(255, 255, 255, 0.55) inset,
+        0 4px 12px rgba(15, 23, 42, 0.12);
+    }
+    .eagle-q-tag:active {
+      transform: translateY(0) scale(0.98);
+      box-shadow: 0 1px 3px rgba(15, 23, 42, 0.1);
+      filter: saturate(1.06);
+    }
+    @media (prefers-reduced-motion: reduce) {
+      .eagle-q-tag,
+      .eagle-q-tag:hover,
+      .eagle-q-tag:focus-visible,
+      .eagle-q-tag:active {
+        transition: none;
+        transform: none;
+        filter: none;
+        box-shadow: none;
+      }
+    }
+
+    /* ---- 既有题库 Devin 规范：原卷出处高亮框 ---- */
+    .source-box { position: absolute; border: 2.5px solid; border-radius: 3px; pointer-events: none; z-index: 10; transition: border-color .15s ease; box-sizing: border-box; }
+    .source-box.text { border-color: #c47f1c; background: rgba(255, 196, 68, .2); box-shadow: 0 0 0 1px rgba(196, 127, 28, .25); }
+    .source-box.figure { border-color: #16936b; background: rgba(29, 170, 117, .18); box-shadow: 0 0 0 1px rgba(22, 147, 107, .25); }
+    .source-box-badge { position: absolute; top: -22px; left: -2px; font-size: 10px; font-weight: 700; padding: 1px 6px; border-radius: 3px 3px 0 0; color: #ffffff; pointer-events: none; white-space: nowrap; line-height: 18px; }
+    .source-box.text .source-box-badge { background: #c47f1c; }
+    .source-box.figure .source-box-badge { background: #16936b; }
+
+    /* OneNote 做题：操作期间停住的进度条，避免短提示在建页完成前就消失 */
+    #onenoteBusyBar { pointer-events: none; }
+    .onenote-busy-track { position: relative; height: 3px; background: #ede9fe; overflow: hidden; }
+    .onenote-busy-bar {
+      position: absolute; top: 0; left: 0; height: 100%; width: 38%;
+      background: linear-gradient(90deg, #c4b5fd, #7c3aed 55%, #4f46e5);
+      animation: onenoteBusySlide 1.15s ease-in-out infinite;
+    }
+    @keyframes onenoteBusySlide {
+      0% { transform: translateX(-110%); }
+      100% { transform: translateX(280%); }
+    }
+    .onenote-busy-pulse {
+      width: 8px; height: 8px; border-radius: 999px; background: #7c3aed; flex: none;
+      animation: onenotePulse 1.2s ease-in-out infinite;
+    }
+    @keyframes onenotePulse {
+      0%, 100% { opacity: 1; transform: scale(1); }
+      50% { opacity: 0.4; transform: scale(0.82); }
+    }
+    .onenote-btn-spin {
+      width: 11px; height: 11px; border-radius: 999px; display: inline-block;
+      border: 1.5px solid rgba(109, 40, 217, 0.25);
+      border-top-color: #6d28d9;
+      animation: onenoteSpin 0.7s linear infinite;
+    }
+
+    /* 界面缩放：用 zoom 统一放大字号、按钮与间距（含 Tailwind 的 px 字号） */
+    #eagleUiScaleMenuRow input[type="range"] {
+      accent-color: #059669;
+    }
+
+    /*
+      菜单栏原先大量 10–11px，题面却是 14–15px，一眼看去差一截。
+      菜单抬到约 12.5–13px，题面收到 13.5px，读起来更齐，仍保留题面略大一点。
+    */
+    .eagle-chrome .text-\[10px\] { font-size: 12px !important; }
+    .eagle-chrome .text-\[11px\] { font-size: 12.5px !important; }
+    .eagle-chrome .text-xs { font-size: 13px !important; }
+    /* NOTE: 外层使用 overflow-x-auto 时，若不显式限制 overflow-y，CSS 会按规范将 overflow-y 计算为 auto，
+       导致 KaTeX 分数/上下标仅高出行框 1-2px 时就在卡片内部长出多余的纵向滚动条；上下留出少量内边距防止裁切。 */
+    .eagle-q-stem {
+      font-size: 13.5px;
+      line-height: 1.7;
+      overflow-y: hidden;
+      padding-block: 4px;
+    }
+
+    /* ---- Eagle 工作台视觉精修（三栏顶栏齐平、收起导轨、空状态与题卡层次） ---- */
+    @media (min-width: 768px) {
+      #leftSidebarHead,
+      #rightInspectorHead {
+        height: 42px;
+        box-sizing: border-box;
+      }
+      .eagle-toolbar-row {
+        min-height: 42px;
+        box-sizing: border-box;
+      }
+      #leftSidebarHead button,
+      #leftSidebarHead input {
+        height: 28px;
+        border-radius: 7px;
+      }
+      .eagle-toolbar-row .eagle-search-slot input,
+      .eagle-toolbar-row #btnToggleFilterPanel,
+      .eagle-toolbar-row #btnOpenBasket,
+      .eagle-toolbar-row .eagle-save-view-btn {
+        height: 28px;
+        border-radius: 7px;
+      }
+    }
+    /* Eagle 式按键帽：实体键外观，不写「按 T 快速…」说明书灰字 */
+    .eagle-kbd,
+    .eagle-kbd-slash {
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      min-width: 18px;
+      height: 18px;
+      padding: 0 5px;
+      border-radius: 5px;
+      border: 1px solid #d0d7e2;
+      border-bottom-width: 2px;
+      background: linear-gradient(180deg, #ffffff 0%, #f3f5f8 100%);
+      color: #64748b;
+      font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, "Courier New", monospace;
+      font-size: 10px;
+      font-weight: 600;
+      line-height: 1;
+      letter-spacing: 0.02em;
+      box-shadow: 0 1px 0 rgba(15, 23, 42, 0.03);
+      user-select: none;
+    }
+    .eagle-kbd-slash {
+      min-width: 17px;
+      height: 17px;
+      padding: 0 4px;
+      border-radius: 4px;
+    }
+    .eagle-save-view-btn {
+      padding: 0 8px;
+      border: 1px solid transparent;
+      border-radius: 7px;
+      transition: background-color 0.15s ease, border-color 0.15s ease, color 0.15s ease;
+    }
+    .eagle-save-view-btn:hover {
+      background-color: #ecfdf5;
+      border-color: #a7f3d0;
+      text-decoration: none;
+    }
+    .eagle-inspector-rail {
+      display: none;
+      flex: 1 1 auto;
+      flex-direction: column;
+      align-items: center;
+      justify-content: flex-start;
+      padding-top: 16px;
+      gap: 10px;
+      background: linear-gradient(180deg, #f8fafc 0%, #ffffff 100%);
+      color: #64748b;
+      cursor: pointer;
+      user-select: none;
+      transition: background-color 0.15s ease, color 0.15s ease;
+    }
+    .eagle-inspector-rail:hover {
+      background: #f1f5f9;
+      color: #059669;
+    }
+    .eagle-inspector-rail-label {
+      writing-mode: vertical-rl;
+      letter-spacing: 0.16em;
+      font-size: 11px;
+      font-weight: 600;
+    }
+    #rightInspectorPane.collapsed:not(.force-open) .eagle-inspector-rail,
+    #rightInspectorPane.collapsed:not(.force-open) #rightInspectorHead {
+      display: none;
+    }
+    @media (min-width: 768px) and (max-width: 1100px) {
+      #rightInspectorPane:not(.force-open) .eagle-inspector-rail {
+        display: none;
+      }
+    }
+    @media (max-width: 767px) {
+      #rightInspectorPane:not(.force-open) .eagle-inspector-rail {
+        display: none;
+      }
+    }
+    /* 查虫弹层兜底：本地 tailwind.css 若漏收 max-h-[88vh] / bg-slate-900/65，
+       白卡片会被重复组撑到数千像素高，垂直居中后只看见中间几组，
+       两侧栏透过透明遮罩露出来，看起来就像被右边「题目属性」挡住。 */
+    #dedupCenterModal {
+      z-index: 10008;
+      background-color: rgba(15, 23, 42, 0.65);
+      -webkit-backdrop-filter: blur(2px);
+      backdrop-filter: blur(2px);
+    }
+    #dedupCenterModal > .eagle-dedup-dialog {
+      max-height: 88vh;
+    }
+    /* 右侧「考题属性」：对齐 Eagle「基本信息」可折叠区块 */
+    .eagle-inspector-section-toggle {
+      display: flex;
+      align-items: center;
+      gap: 6px;
+      width: 100%;
+      padding: 0;
+      border: 0;
+      background: transparent;
+      cursor: pointer;
+      text-align: left;
+      color: #334155;
+      font-size: 10px;
+      font-weight: 700;
+      letter-spacing: 0.06em;
+      text-transform: uppercase;
+      line-height: 1.2;
+    }
+    .eagle-inspector-section-toggle:hover {
+      color: #0f172a;
+    }
+    .eagle-inspector-section-toggle:focus-visible {
+      outline: 2px solid rgba(16, 185, 129, 0.45);
+      outline-offset: 2px;
+      border-radius: 4px;
+    }
+    .eagle-inspector-section-chevron {
+      width: 12px;
+      height: 12px;
+      flex-shrink: 0;
+      color: #94a3b8;
+      transition: transform 0.15s ease;
+      transform: rotate(90deg);
+    }
+    #questionMetaCard.is-collapsed .eagle-inspector-section-chevron {
+      transform: rotate(0deg);
+    }
+    #questionMetaCard.is-collapsed #questionMetaCardBody {
+      display: none;
+    }
+    /* AI 建议：后台补标用图标按钮，汉字只进 title/悬浮提示 */
+    .eagle-ai-suggest .eagle-ai-bg-toggle {
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      width: 24px;
+      height: 24px;
+      padding: 0;
+      border: 1px solid #e2e8f0;
+      border-radius: 7px;
+      background: #ffffff;
+      color: #94a3b8;
+      cursor: pointer;
+      flex-shrink: 0;
+      transition: color 0.15s ease, border-color 0.15s ease, background-color 0.15s ease, box-shadow 0.15s ease;
+    }
+    .eagle-ai-suggest .eagle-ai-bg-toggle svg {
+      width: 13px;
+      height: 13px;
+      display: block;
+    }
+    .eagle-ai-suggest .eagle-ai-bg-toggle:hover {
+      color: #64748b;
+      border-color: #cbd5e1;
+      background: #f8fafc;
+    }
+    .eagle-ai-suggest .eagle-ai-bg-toggle:focus-visible {
+      outline: 2px solid rgba(16, 185, 129, 0.4);
+      outline-offset: 1px;
+    }
+    .eagle-ai-suggest .eagle-ai-bg-toggle.is-on {
+      color: #059669;
+      border-color: #a7f3d0;
+      background: #ecfdf5;
+      box-shadow: inset 0 0 0 1px rgba(16, 185, 129, 0.08);
+    }
+    .eagle-ai-suggest .eagle-ai-bg-toggle.is-on:hover {
+      color: #047857;
+      border-color: #6ee7b7;
+      background: #d1fae5;
+    }
+    .eagle-ai-suggest .eagle-ai-bg-toggle:disabled {
+      opacity: 0.55;
+      cursor: wait;
+    }
+    .eagle-ai-chip {
+      display: inline-flex;
+      align-items: center;
+      max-width: 100%;
+      padding: 2px 8px;
+      border: 1px solid #e2e8f0;
+      border-radius: 6px;
+      background: #fff;
+      color: #475569;
+      font-size: 11px;
+      line-height: 1.4;
+      cursor: pointer;
+      transition: background-color 0.15s ease, border-color 0.15s ease, color 0.15s ease;
+    }
+    .eagle-ai-chip:hover {
+      border-color: #cbd5e1;
+      background: #f8fafc;
+      color: #0f172a;
+    }
+    .eagle-ai-action {
+      display: inline-flex;
+      align-items: center;
+      gap: 5px;
+      padding: 5px 10px;
+      border: 1px solid #e2e8f0;
+      border-radius: 8px;
+      background: #ffffff;
+      color: #64748b;
+      font-size: 11px;
+      font-weight: 500;
+      line-height: 1.2;
+      text-decoration: none;
+      cursor: pointer;
+      box-shadow: 0 1px 0 rgba(15, 23, 42, 0.03);
+      transition: color 0.16s ease, border-color 0.16s ease, background-color 0.16s ease,
+        box-shadow 0.16s ease, transform 0.16s ease;
+    }
+    .eagle-ai-action:hover {
+      color: #0f172a;
+      border-color: #cbd5e1;
+      background: #f8fafc;
+      transform: translateY(-1px);
+      box-shadow: 0 4px 10px rgba(15, 23, 42, 0.08);
+    }
+    .eagle-ai-action:active {
+      transform: translateY(0);
+      box-shadow: 0 1px 0 rgba(15, 23, 42, 0.04);
+    }
+    .eagle-ai-action.is-primary {
+      color: #047857;
+      border-color: #a7f3d0;
+      background: linear-gradient(180deg, #ecfdf5 0%, #d1fae5 100%);
+      box-shadow: 0 1px 0 rgba(16, 185, 129, 0.12);
+    }
+    .eagle-ai-action.is-primary:hover {
+      color: #065f46;
+      border-color: #6ee7b7;
+      background: linear-gradient(180deg, #d1fae5 0%, #a7f3d0 100%);
+      box-shadow: 0 6px 14px rgba(16, 185, 129, 0.18);
+    }
+    .eagle-ai-action.is-primary .eagle-ai-action-ico {
+      transition: transform 0.28s cubic-bezier(0.34, 1.45, 0.64, 1);
+    }
+    .eagle-ai-action.is-primary:hover .eagle-ai-action-ico {
+      transform: rotate(-18deg) scale(1.12);
+    }
+    .eagle-ai-action.is-danger {
+      color: #94a3b8;
+    }
+    .eagle-ai-action.is-danger:hover {
+      color: #be123c;
+      border-color: #fecdd3;
+      background: #fff1f2;
+    }
+    .eagle-ai-action-ico {
+      width: 12px;
+      height: 12px;
+      flex-shrink: 0;
+      display: block;
+    }
+    /* 自定义悬浮气泡：替代丑陋的系统 title */
+    #eagleHoverTip {
+      --eagle-tip-bg: rgba(255, 255, 255, 0.48);
+      --eagle-tip-border: rgba(148, 163, 184, 0.35);
+      position: fixed;
+      z-index: 10040;
+      max-width: min(320px, calc(100vw - 16px));
+      padding: 10px 12px;
+      border: 1px solid var(--eagle-tip-border);
+      border-radius: 12px;
+      background: var(--eagle-tip-bg);
+      box-shadow: 0 14px 32px rgba(15, 23, 42, 0.12), 0 2px 8px rgba(15, 23, 42, 0.05);
+      color: #334155;
+      font-size: 11px;
+      line-height: 1.45;
+      pointer-events: none;
+      opacity: 0;
+      transform: translateY(4px) scale(0.98);
+      transition: opacity 0.14s ease, transform 0.14s ease;
+      backdrop-filter: blur(18px) saturate(1.25);
+      -webkit-backdrop-filter: blur(18px) saturate(1.25);
+    }
+    #eagleHoverTip.is-open {
+      opacity: 1;
+      transform: translateY(0) scale(1);
+    }
+    #eagleHoverTip .eagle-hover-tip-title {
+      display: block;
+      margin-bottom: 4px;
+      color: #0f172a;
+      font-size: 12px;
+      font-weight: 650;
+      letter-spacing: 0.01em;
+    }
+    #eagleHoverTip .eagle-hover-tip-body {
+      color: #475569;
+    }
+    #eagleHoverTip .eagle-hover-tip-arrow {
+      position: absolute;
+      width: 10px;
+      height: 10px;
+      background: var(--eagle-tip-bg);
+      border-right: 1px solid var(--eagle-tip-border);
+      border-bottom: 1px solid var(--eagle-tip-border);
+      transform: rotate(45deg);
+      backdrop-filter: blur(18px) saturate(1.25);
+      -webkit-backdrop-filter: blur(18px) saturate(1.25);
+    }
+    #eagleHoverTip[data-place="below"] .eagle-hover-tip-arrow {
+      top: -5px;
+      right: 14px;
+      border-right: 0;
+      border-bottom: 0;
+      border-left: 1px solid var(--eagle-tip-border);
+      border-top: 1px solid var(--eagle-tip-border);
+    }
+    #eagleHoverTip[data-place="above"] .eagle-hover-tip-arrow {
+      bottom: -5px;
+      right: 14px;
+    }
+    /* 左栏被截断的文件夹名：贴在侧栏右侧、与当前行对齐，别盖住下面的文件夹 */
+    #eagleHoverTip[data-place="right"] .eagle-hover-tip-arrow {
+      left: -5px;
+      top: 50%;
+      margin-top: -5px;
+      right: auto;
+      border-right: 0;
+      border-bottom: 0;
+      border-left: 1px solid var(--eagle-tip-border);
+      border-top: 1px solid var(--eagle-tip-border);
+    }
+    #eagleHoverTip[data-place="left"] .eagle-hover-tip-arrow {
+      right: -5px;
+      top: 50%;
+      margin-top: -5px;
+      left: auto;
+      border-left: 0;
+      border-top: 0;
+      border-right: 1px solid var(--eagle-tip-border);
+      border-bottom: 1px solid var(--eagle-tip-border);
+    }
+    #eagleHoverTip.is-tree-peek {
+      padding: 5px 10px;
+      border-radius: 8px;
+      max-width: min(380px, calc(100vw - 24px));
+      box-shadow: 0 8px 22px rgba(15, 23, 42, 0.12), 0 1px 4px rgba(15, 23, 42, 0.05);
+    }
+    #eagleHoverTip.is-tree-peek .eagle-hover-tip-title {
+      margin-bottom: 0;
+      font-size: 11px;
+      font-weight: 600;
+      white-space: nowrap;
+    }
+    #eagleHoverTip.is-tree-peek.is-tree-peek-rich .eagle-hover-tip-title {
+      margin-bottom: 2px;
+      white-space: normal;
+    }
+    #eagleHoverTip.is-tree-peek .eagle-hover-tip-body {
+      font-size: 10px;
+      line-height: 1.35;
+      color: #64748b;
+    }
+    .eagle-ai-status {
+      display: flex;
+      flex-direction: column;
+      gap: 4px;
+      font-size: 10px;
+      line-height: 1.45;
+      color: #64748b;
+    }
+    .eagle-ai-status-row {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 8px;
+      min-width: 0;
+    }
+    .eagle-ai-status-label {
+      display: inline-flex;
+      align-items: center;
+      gap: 6px;
+      min-width: 0;
+      color: #64748b;
+    }
+    .eagle-ai-status-label .eagle-ai-spinner {
+      width: 10px;
+      height: 10px;
+      flex-shrink: 0;
+      border: 1.5px solid #cbd5e1;
+      border-top-color: #64748b;
+      border-radius: 999px;
+      animation: eagle-ai-spin 0.7s linear infinite;
+    }
+    @keyframes eagle-ai-spin {
+      to { transform: rotate(360deg); }
+    }
+    .eagle-ai-elapsed {
+      flex-shrink: 0;
+      font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+      font-variant-numeric: tabular-nums;
+      color: #94a3b8;
+    }
+    .eagle-ai-hint {
+      color: #94a3b8;
+    }
+    .eagle-ai-hint.is-warn {
+      color: #a16207;
+    }
+    .eagle-ai-notice {
+      display: grid;
+      gap: 3px;
+      padding: 8px 10px;
+      border: 1px solid #e2e8f0;
+      border-radius: 8px;
+      background: #f8fafc;
+      color: #475569;
+      font-size: 12px;
+      line-height: 1.5;
+      overflow-wrap: anywhere;
+    }
+    .eagle-ai-notice strong {
+      color: #334155;
+      font-weight: 600;
+    }
+    .eagle-ai-notice-link {
+      color: #0f766e;
+      font-weight: 600;
+      text-decoration: underline;
+      text-underline-offset: 2px;
+    }
+    .eagle-ai-notice-link:focus-visible {
+      outline: 2px solid #0f766e;
+      outline-offset: 2px;
+      border-radius: 2px;
+    }
+    .eagle-ai-notice summary {
+      cursor: pointer;
+    }
+    .eagle-ai-notice-detail {
+      margin-top: 3px;
+    }
+    .eagle-ai-setup {
+      display: flex;
+      flex-direction: column;
+      gap: 6px;
+      padding: 0;
+      border: 0;
+      background: transparent;
+      color: #64748b;
+      font-size: 10px;
+      line-height: 1.45;
+    }
+    .eagle-ai-setup-title {
+      color: #475569;
+      font-weight: 600;
+    }
+    .eagle-empty-wrap {
+      min-height: calc(100% - 2rem);
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      padding: 28px 16px;
+    }
+    .eagle-empty-card {
+      width: 100%;
+      max-width: 420px;
+      background: #ffffff;
+      border: 1px solid #e2e8f0;
+      border-radius: 16px;
+      padding: 28px 24px;
+      text-align: center;
+      box-shadow: 0 10px 28px -16px rgba(15, 23, 42, 0.14);
+    }
+    .eagle-empty-icon {
+      width: 48px;
+      height: 48px;
+      margin: 0 auto 14px;
+      border-radius: 14px;
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      background: linear-gradient(135deg, #ecfdf5 0%, #f0fdf4 100%);
+      border: 1px solid #bbf7d0;
+      color: #059669;
+    }
+    .eagle-empty-icon.is-filter {
+      background: linear-gradient(135deg, #f8fafc 0%, #f1f5f9 100%);
+      border-color: #e2e8f0;
+      color: #64748b;
+    }
+    .eagle-question-card {
+      box-shadow: 0 1px 2px rgba(15, 23, 42, 0.03);
+    }
+    .eagle-question-card:hover {
+      box-shadow: 0 6px 18px -10px rgba(15, 23, 42, 0.12);
+    }
+
+    /* ---- 左上角 ≡ 应用主菜单（Eagle 轻量命令与偏好面板） ---- */
+    #eagleAppMainMenu.eagle-menu-panel {
+      width: 272px;
+      max-height: calc(100vh - 54px);
+      overflow-y: auto;
+      overscroll-behavior: contain;
+      padding: 8px 8px 12px 8px;
+      border-radius: 14px;
+      border: 1px solid rgba(203, 213, 225, 0.85);
+      background: rgba(255, 255, 255, 0.94);
+      box-shadow: 0 20px 44px -14px rgba(15, 23, 42, 0.22), 0 4px 12px -4px rgba(15, 23, 42, 0.08);
+    }
+    #eagleAppMainMenu .eagle-menu-cta {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 10px;
+      padding: 8px 10px;
+      border-radius: 10px;
+      background: linear-gradient(135deg, #ecfdf5 0%, #f0fdf4 100%);
+      border: 1px solid #a7f3d0;
+      color: #065f46;
+      text-decoration: none;
+      transition: background-color 0.15s ease, border-color 0.15s ease, box-shadow 0.15s ease;
+    }
+    #eagleAppMainMenu .eagle-menu-cta:hover {
+      background: linear-gradient(135deg, #d1fae5 0%, #ecfdf5 100%);
+      border-color: #6ee7b7;
+      box-shadow: 0 4px 12px -6px rgba(5, 150, 105, 0.25);
+    }
+    #eagleAppMainMenu .eagle-menu-cta-title {
+      font-weight: 700;
+      font-size: 13px;
+      line-height: 1.25;
+      color: #064e3b;
+    }
+    #eagleAppMainMenu .eagle-menu-cta-sub {
+      font-size: 11px !important;
+      line-height: 1.25;
+      color: #047857;
+      margin-top: 2px;
+    }
+    #eagleAppMainMenu .eagle-menu-section {
+      margin-top: 7px;
+      padding-top: 7px;
+      border-top: 1px solid #eef2f6;
+    }
+    #eagleAppMainMenu .eagle-menu-section-title {
+      padding: 0 8px 4px;
+      font-size: 10.5px !important;
+      line-height: 1.25;
+      font-weight: 700;
+      letter-spacing: 0.06em;
+      color: #64748b;
+    }
+    #eagleAppMainMenu .eagle-menu-list {
+      display: flex;
+      flex-direction: column;
+      gap: 1px;
+    }
+    #eagleAppMainMenu .eagle-menu-item {
+      width: 100%;
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 8px;
+      min-height: 28px;
+      padding: 4px 8px;
+      border-radius: 8px;
+      font-size: 12.5px;
+      line-height: 1.3;
+      color: #1e293b;
+      text-align: left;
+      cursor: pointer;
+      transition: background-color 0.12s ease, color 0.12s ease;
+    }
+    #eagleAppMainMenu .eagle-menu-item.hidden {
+      display: none;
+    }
+    #eagleAppMainMenu .eagle-menu-item:hover {
+      background-color: #f1f5f9;
+      color: #0f172a;
+    }
+    #eagleAppMainMenu .eagle-menu-item.bg-emerald-50 {
+      background-color: #ecfdf5;
+      color: #065f46;
+      font-weight: 600;
+    }
+    #eagleAppMainMenu .eagle-menu-item-left {
+      display: flex;
+      align-items: center;
+      gap: 8px;
+      min-width: 0;
+      flex: 1;
+    }
+    #eagleAppMainMenu .eagle-menu-icon {
+      width: 18px;
+      text-align: center;
+      flex-shrink: 0;
+      font-size: 13px;
+      line-height: 1;
+    }
+    #eagleAppMainMenu .eagle-menu-pill {
+      flex-shrink: 0;
+      padding: 1px 6px;
+      border-radius: 9999px;
+      background: #f1f5f9;
+      color: #475569;
+      font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+      font-size: 10.5px !important;
+      line-height: 1.4;
+      font-weight: 600;
+    }
+    #eagleAppMainMenu .eagle-menu-pill.is-warn {
+      background: #fef3c7;
+      color: #b45309;
+    }
+    #eagleAppMainMenu .eagle-menu-pill.is-accent {
+      background: #ecfdf5;
+      color: #047857;
+    }
+    #eagleAppMainMenu .eagle-menu-trash-row {
+      display: flex;
+      align-items: center;
+      gap: 4px;
+    }
+    #eagleAppMainMenu .eagle-menu-trash-clear {
+      flex-shrink: 0;
+      min-height: 28px;
+      padding: 0 9px;
+      border-radius: 8px;
+      font-size: 11.5px;
+      font-weight: 600;
+      color: #be123c;
+      background: transparent;
+      cursor: pointer;
+      transition: background-color 0.12s ease;
+    }
+    #eagleAppMainMenu .eagle-menu-trash-clear:hover {
+      background: #fff1f2;
+    }
+    #eagleAppMainMenu .eagle-menu-scale-card {
+      margin: 2px 2px 5px;
+      padding: 6px 9px;
+      border-radius: 9px;
+      background: #f8fafc;
+      border: 1px solid #e2e8f0;
+    }
+    #eagleAppMainMenu .eagle-menu-align-grid {
+      display: grid;
+      grid-template-columns: repeat(3, minmax(0, 1fr));
+      gap: 4px;
+    }
+    #eagleAppMainMenu .eagle-menu-align-grid button {
+      min-height: 26px;
+      border-radius: 7px;
+      border: 1px solid #e2e8f0;
+      background: #ffffff;
+      font-size: 12px;
+      font-weight: 500;
+      color: #334155;
+      cursor: pointer;
+    }
+    #eagleAppMainMenu .eagle-menu-align-grid button:hover {
+      background: #f1f5f9;
+    }
+    #eagleAppMainMenu .eagle-menu-align-grid button[aria-pressed="true"] {
+      background: #ecfdf5;
+      border-color: #6ee7b7;
+      color: #047857;
+      font-weight: 650;
+    }
+    #eagleAppMainMenu .eagle-menu-dual-grid {
+      display: grid;
+      grid-template-columns: repeat(2, minmax(0, 1fr));
+      gap: 5px;
+      padding: 1px 2px;
+    }
+    #eagleAppMainMenu .eagle-menu-dual-btn {
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      gap: 5px;
+      min-height: 28px;
+      padding: 3px 8px;
+      border-radius: 8px;
+      border: 1px solid #e2e8f0;
+      background: #ffffff;
+      font-size: 12px;
+      font-weight: 500;
+      color: #334155;
+      cursor: pointer;
+      transition: background-color 0.12s ease, border-color 0.12s ease, color 0.12s ease;
+    }
+    #eagleAppMainMenu .eagle-menu-dual-btn:hover {
+      background: #f1f5f9;
+      border-color: #cbd5e1;
+      color: #0f172a;
+    }
+    #eagleAppMainMenu .eagle-menu-footer-link {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      flex-wrap: wrap;
+      gap: 6px 8px;
+      padding: 7px 10px;
+      border-radius: 10px;
+      background: #f8fafc;
+      border: 1px solid #e2e8f0;
+      color: #0f172a;
+      text-decoration: none;
+      cursor: pointer;
+      width: 100%;
+      text-align: left;
+      transition: background-color 0.12s ease, border-color 0.12s ease;
+    }
+    #eagleAppMainMenu .eagle-menu-footer-link:hover {
+      background: #f1f5f9;
+      border-color: #cbd5e1;
+    }
+    #eagleAppMainMenu .eagle-menu-footer-title {
+      font-weight: 650;
+      font-size: 12.5px;
+      line-height: 1.25;
+      color: #0f172a;
+      white-space: nowrap;
+    }
+    #eagleAppMainMenu .eagle-menu-footer-sub {
+      font-size: 11px !important;
+      line-height: 1.25;
+      color: #64748b;
+      margin-top: 2px;
+      white-space: nowrap;
+    }
+    #eagleAppMainMenu .eagle-menu-footer-link.has-update-pill .eagle-menu-footer-meta {
+      width: 100%;
+      padding-left: 22px;
+      justify-content: space-between;
+      margin-top: 2px;
+    }
+
+    /* ---- Eagle 风格内嵌「偏好设置中心」（整合原 /settings 五区 + 统一 API） ---- */
+    #eaglePreferencesModal {
+      z-index: 10012;
+      background-color: rgba(15, 23, 42, 0.55);
+      backdrop-filter: blur(4px);
+      -webkit-backdrop-filter: blur(4px);
+      --surface: #ffffff;
+      --surface-2: #f8fafc;
+      --bg-sunken: #f1f5f9;
+      --line: #e2e8f0;
+      --line-strong: #cbd5e1;
+      --ink: #0f172a;
+      --ink-2: #334155;
+      --muted: #64748b;
+      --accent: #059669;
+      --accent-soft: #ecfdf5;
+      --accent-dark: #047857;
+      --accent-ring: rgba(5, 150, 105, 0.22);
+      --green: #047857;
+      --green-soft: #ecfdf5;
+      --green-bar: #6ee7b7;
+      --amber: #93590b;
+      --amber-soft: #fbf3e2;
+      --amber-line: #ecd3a2;
+      --red: #be123c;
+      --mono: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+    }
+    #eaglePreferencesModal .eagle-pref-shell {
+      width: min(980px, 95vw);
+      height: min(86vh, 760px);
+      display: flex;
+      flex-direction: column;
+      border-radius: 16px;
+      border: 1px solid #cbd5e1;
+      background: #f8fafc;
+      box-shadow: 0 24px 60px -15px rgba(15, 23, 42, 0.28);
+      overflow: hidden;
+    }
+    #eaglePreferencesModal .eagle-pref-main {
+      flex: 1 1 0;
+      min-height: 0;
+      display: flex;
+    }
+    #eaglePreferencesModal .eagle-pref-nav {
+      width: 192px;
+      flex-shrink: 0;
+      padding: 12px 10px;
+      background: #f8fafc;
+      border-right: 1px solid #e2e8f0;
+      display: flex;
+      flex-direction: column;
+      gap: 3px;
+      overflow-y: auto;
+    }
+    #eaglePreferencesModal .eagle-pref-nav-btn {
+      display: flex;
+      align-items: center;
+      gap: 8px;
+      width: 100%;
+      padding: 8px 10px;
+      border-radius: 9px;
+      border: 1px solid transparent;
+      background: transparent;
+      color: #475569;
+      font-size: 12.5px;
+      font-weight: 500;
+      text-align: left;
+      cursor: pointer;
+      transition: background-color 0.12s ease, color 0.12s ease, border-color 0.12s ease;
+    }
+    #eaglePreferencesModal .eagle-pref-nav-btn:hover {
+      background: #e2e8f0/55;
+      background-color: rgba(226, 232, 240, 0.55);
+      color: #0f172a;
+    }
+    #eaglePreferencesModal .eagle-pref-nav-btn[aria-selected="true"] {
+      background: #ffffff;
+      border-color: #e2e8f0;
+      color: #047857;
+      font-weight: 650;
+      box-shadow: 0 1px 2px rgba(15, 23, 42, 0.05);
+    }
+    #eaglePreferencesModal .eagle-pref-body {
+      flex: 1 1 0;
+      min-width: 0;
+      overflow-y: auto;
+      padding: 18px 22px 26px;
+      background: #ffffff;
+    }
+    #communityPublishModal {
+      z-index: 10014;
+      background-color: rgba(15, 23, 42, 0.58);
+      backdrop-filter: blur(4px);
+      -webkit-backdrop-filter: blur(4px);
+    }
+    #communityImportModal {
+      z-index: 10015;
+      background-color: rgba(15, 23, 42, 0.58);
+      backdrop-filter: blur(4px);
+      -webkit-backdrop-filter: blur(4px);
+    }
+    #communityPublishModal > div,
+    #communityImportModal > div {
+      max-height: 90vh;
+    }
+    #eaglePreferencesModal .settings-section {
+      border: 1px solid var(--line);
+      border-radius: 14px;
+      background: var(--surface);
+      box-shadow: 0 1px 2px rgba(31, 35, 32, 0.04);
+      padding: 16px 18px;
+      margin-bottom: 14px;
+      display: grid;
+      gap: 10px;
+    }
+    #eaglePreferencesModal .settings-section > h3 {
+      margin: 0;
+      font-size: 15px;
+      font-weight: 700;
+      color: var(--ink);
+    }
+    #eaglePreferencesModal .settings-footnote {
+      margin: 0;
+      font-size: 12px;
+      line-height: 1.55;
+      color: var(--muted);
+    }
+    #eaglePreferencesModal .settings-switch {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 12px;
+      padding: 10px 12px;
+      border: 1px solid var(--line);
+      border-radius: 10px;
+      background: var(--surface-2);
+      cursor: pointer;
+    }
+    #eaglePreferencesModal .settings-switch strong {
+      display: block;
+      font-size: 13px;
+      color: var(--ink);
+    }
+    #eaglePreferencesModal .settings-switch small {
+      display: block;
+      font-size: 11.5px;
+      color: var(--muted);
+      margin-top: 2px;
+    }
+    #eaglePreferencesModal .button {
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      gap: 5px;
+      min-height: 32px;
+      padding: 0 12px;
+      border-radius: 8px;
+      border: 1px solid var(--line-strong);
+      background: #ffffff;
+      color: var(--ink-2);
+      font-size: 12.5px;
+      font-weight: 550;
+      cursor: pointer;
+      transition: background-color 0.12s ease, border-color 0.12s ease;
+    }
+    #eaglePreferencesModal .button:hover:not(:disabled) {
+      background: var(--bg-sunken);
+      color: var(--ink);
+    }
+    #eaglePreferencesModal .button:disabled {
+      opacity: 0.5;
+      cursor: not-allowed;
+    }
+    #eaglePreferencesModal .button.primary,
+    #eaglePreferencesModal .button.button-primary {
+      background: var(--accent);
+      border-color: var(--accent);
+      color: #ffffff;
+    }
+    #eaglePrefUpdateInstallBtn:disabled,
+    #eagleUpdatePopupInstall:disabled {
+      background: #e2e8f0 !important;
+      border-color: #cbd5e1 !important;
+      color: #64748b !important;
+      opacity: 1 !important;
+      cursor: not-allowed;
+    }
+    #eaglePrefUpdateInstallBtn.hidden,
+    #eaglePrefUpdateCancelBtn.hidden,
+    #eagleUpdatePopupInstall.hidden,
+    #eagleUpdatePopupCancel.hidden {
+      display: none !important;
+    }
+    #eaglePreferencesModal .button.primary:hover:not(:disabled),
+    #eaglePreferencesModal .button.button-primary:hover:not(:disabled) {
+      background: var(--accent-dark);
+      border-color: var(--accent-dark);
+    }
+    #eaglePreferencesModal .button.button-small {
+      min-height: 28px;
+      padding: 0 10px;
+      font-size: 12px;
+    }
+    #eaglePreferencesModal .button.button-quiet,
+    #eaglePreferencesModal .button.quiet {
+      border-color: transparent;
+      background: transparent;
+      color: var(--muted);
+    }
+    #eaglePreferencesModal .button.button-quiet:hover:not(:disabled),
+    #eaglePreferencesModal .button.quiet:hover:not(:disabled) {
+      background: var(--bg-sunken);
+      color: var(--ink);
+    }
+    #eaglePreferencesModal .field {
+      display: grid;
+      gap: 4px;
+      font-size: 12px;
+      color: var(--ink-2);
+    }
+    #eaglePreferencesModal input[type="text"],
+    #eaglePreferencesModal input[type="password"],
+    #eaglePreferencesModal select {
+      min-height: 34px;
+      padding: 5px 10px;
+      border: 1px solid var(--line-strong);
+      border-radius: 8px;
+      background: #ffffff;
+      color: var(--ink);
+      font-size: 12.5px;
+    }
+    #eaglePreferencesModal .settings-form-actions,
+    #eaglePreferencesModal .transfer-actions,
+    #eaglePreferencesModal .transfer-scope-bar,
+    #eaglePreferencesModal .transfer-picker-bar {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      gap: 8px;
+    }
+    #eaglePreferencesModal .transfer-scope-btn.is-active {
+      background: var(--accent-soft);
+      border-color: var(--accent);
+      color: var(--accent-dark);
+      font-weight: 600;
+    }
+    #eaglePreferencesModal .transfer-paper-list {
+      max-height: 190px;
+      overflow-y: auto;
+      border: 1px solid var(--line);
+      border-radius: 10px;
+      padding: 6px;
+      display: grid;
+      gap: 4px;
+    }
+    #eaglePreferencesModal .transfer-paper-option {
+      display: flex;
+      align-items: center;
+      gap: 8px;
+      padding: 5px 8px;
+      border-radius: 7px;
+      font-size: 12px;
+      cursor: pointer;
+    }
+    #eaglePreferencesModal .transfer-paper-option:hover {
+      background: var(--surface-2);
+    }
+    #eaglePreferencesModal .transfer-paper-name {
+      flex: 1;
+      min-width: 0;
+      overflow: hidden;
+      text-overflow: ellipsis;
+      white-space: nowrap;
+    }
+    #eaglePreferencesModal .transfer-paper-meta {
+      font-size: 11px;
+      color: var(--muted);
+    }
+    #eaglePreferencesModal .transfer-preview {
+      border: 1px solid var(--green-bar);
+      border-radius: 10px;
+      background: var(--green-soft);
+      padding: 12px;
+      display: grid;
+      gap: 8px;
+      font-size: 12px;
+    }
+    #eaglePreferencesModal .transfer-records {
+      margin: 0;
+      padding-left: 16px;
+      font-size: 12px;
+      color: var(--ink-2);
+      display: grid;
+      gap: 4px;
+    }
+    #eaglePreferencesModal .transfer-status.is-error {
+      color: var(--red);
+      font-weight: 600;
+    }
+    #eaglePreferencesModal .provider-options {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 8px;
+    }
+    #eaglePreferencesModal .provider-option {
+      display: inline-flex;
+      align-items: center;
+      gap: 6px;
+      border: 1px solid var(--line-strong);
+      cursor: pointer;
+      font-size: 12.5px;
+    }
+    #eaglePreferencesModal .credential-service-card {
+      border: 1px solid var(--line);
+      padding: 12px 14px;
+    }
+    #eaglePreferencesModal .credential-saved-row {
+      display: flex;
+      align-items: center;
+      gap: 8px;
+      padding: 5px 8px;
+      border-radius: 8px;
+      background: var(--surface-2);
+      border: 1px solid var(--line);
+    }
+    #eaglePreferencesModal .about-row {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      padding: 8px 12px;
+      border-radius: 9px;
+      background: var(--surface-2);
+      border: 1px solid var(--line);
+      font-size: 12.5px;
+    }
+    #eaglePreferencesModal .about-row + .about-row {
+      margin-top: 8px;
+    }
+    @media (max-width: 720px) {
+      #eaglePreferencesModal .eagle-pref-main {
+        flex-direction: column;
+      }
+      #eaglePreferencesModal .eagle-pref-nav {
+        width: 100%;
+        flex-direction: row;
+        overflow-x: auto;
+        border-right: 0;
+        border-bottom: 1px solid #e2e8f0;
+      }
+      #eaglePreferencesModal .eagle-pref-nav-btn {
+        width: auto;
+        white-space: nowrap;
+      }
+    }
+
+    /* OneNote 刷题历史节点与时间轴卡片 */
+    .onenote-attempt-pill {
+      display: inline-flex;
+      align-items: center;
+      gap: 4px;
+      padding: 2px 7px;
+      border-radius: 6px;
+      border: 1px solid #ddd6fe;
+      background: #f5f3ff;
+      color: #5b21b6;
+      font-size: 11px;
+      font-weight: 500;
+      cursor: pointer;
+      transition: background-color 0.12s ease, border-color 0.12s ease;
+    }
+    .onenote-attempt-pill:hover {
+      background: #ede9fe;
+      border-color: #c4b5fd;
+    }
+
+    /* ---- 补全预编译 Tailwind v3 未内置的精细阴影 / 模糊 / 圆角与模态层级 ---- */
+    .backdrop-blur-xs {
+      backdrop-filter: blur(3px);
+      -webkit-backdrop-filter: blur(3px);
+    }
+    .shadow-xs {
+      box-shadow: 0 1px 2px rgba(15, 23, 42, 0.05);
+    }
+    .shadow-2xs {
+      box-shadow: 0 1px 1px rgba(15, 23, 42, 0.04);
+    }
+    .rounded-xs {
+      border-radius: 3px;
+    }
+    .outline-hidden:focus {
+      outline: none;
+    }
+    #quickLookModal { z-index: 10004; background-color: rgba(15, 23, 42, 0.65); }
+    #originalPaperModal { z-index: 10006; background-color: rgba(15, 23, 42, 0.72); }
+    #shortcutsModal { z-index: 10007; background-color: rgba(15, 23, 42, 0.58); }
+    #dedupCenterModal { z-index: 10008; background-color: rgba(15, 23, 42, 0.62); }
+
+    /* ---- 工作台精细排版：空状态、右栏空闲概览卡、题卡与原卷重框选区 ---- */
+    .eagle-empty-wrap {
+      min-height: min(62vh, 520px);
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      padding: 28px 16px;
+    }
+    .eagle-empty-card {
+      width: 100%;
+      max-width: 440px;
+      background: #ffffff;
+      border: 1px solid #e2e8f0;
+      border-radius: 16px;
+      padding: 28px 28px 24px;
+      text-align: center;
+      box-shadow: 0 12px 32px -12px rgba(15, 23, 42, 0.08), 0 1px 3px rgba(15, 23, 42, 0.03);
+    }
+    .eagle-empty-icon {
+      width: 52px;
+      height: 52px;
+      margin: 0 auto 4px;
+      border-radius: 14px;
+      background: linear-gradient(135deg, #ecfdf5 0%, #f0fdf4 100%);
+      border: 1px solid #bbf7d0;
+      color: #059669;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+    }
+    .eagle-empty-icon.is-filter {
+      background: linear-gradient(135deg, #f1f5f9 0%, #f8fafc 100%);
+      border-color: #e2e8f0;
+      color: #64748b;
+    }
+    .eagle-inspector-idle-card {
+      border-radius: 12px;
+      border: 1px solid #e2e8f0;
+      background: linear-gradient(180deg, #fafcfb 0%, #ffffff 100%);
+      padding: 14px;
+    }
+    .eagle-question-card {
+      box-shadow: 0 1px 2px rgba(15, 23, 42, 0.03);
+    }
+    .eagle-question-card:hover {
+      box-shadow: 0 6px 18px -6px rgba(15, 23, 42, 0.08);
+    }
+    #opCropOverlay {
+      position: absolute;
+      inset: 0;
+      z-index: 25;
+      cursor: crosshair;
+      background: rgba(15, 23, 42, 0.04);
+    }
+    #opCropOverlay.hidden {
+      display: none;
+    }
+    #opCropSelection {
+      position: absolute;
+      border: 2px solid #059669;
+      background: rgba(16, 185, 129, 0.16);
+      box-shadow: 0 0 0 9999px rgba(15, 23, 42, 0.22);
+      border-radius: 3px;
+      pointer-events: none;
+    }
+    #opCropSelection.hidden {
+      display: none;
+    }
+    .op-recrop-panel {
+      width: 340px;
+      max-width: 42vw;
+      background: #ffffff;
+      border-left: 1px solid #e2e8f0;
+      display: flex;
+      flex-direction: column;
+      overflow-y: auto;
+      padding: 14px 16px;
+      gap: 12px;
+    }
+    .op-recrop-panel.hidden {
+      display: none;
+    }
+    @media (max-width: 900px) {
+      #opModalBodySplit {
+        flex-direction: column;
+      }
+      .op-recrop-panel {
+        width: 100%;
+        max-width: none;
+        max-height: 44vh;
+        border-left: 0;
+        border-top: 1px solid #e2e8f0;
+      }
+    }
+    /* 右下角软件更新悬浮窗 */
+    .eagle-update-popup {
+      position: fixed;
+      right: 20px;
+      bottom: 20px;
+      z-index: 9500;
+      width: min(376px, calc(100vw - 24px));
+      padding: 16px 18px;
+      border-radius: 14px;
+      border: 1px solid rgba(16, 185, 129, 0.28);
+      background: #ffffff;
+      color: #0f172a;
+      box-shadow: 0 20px 44px -12px rgba(15, 23, 42, 0.22), 0 4px 12px rgba(16, 185, 129, 0.14);
+      display: grid;
+      gap: 10px;
+      animation: eagleUpdateFloatIn 0.22s cubic-bezier(0.16, 1, 0.3, 1);
+    }
+    .eagle-update-popup.hidden {
+      display: none;
+    }
+    @keyframes eagleUpdateFloatIn {
+      from { opacity: 0; transform: translateY(12px) scale(0.98); }
+      to { opacity: 1; transform: translateY(0) scale(1); }
+    }
+    .eagle-update-popup-head {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 8px;
+    }
+    .eagle-update-popup-badges {
+      display: flex;
+      align-items: center;
+      gap: 8px;
+      min-width: 0;
+    }
+    .eagle-update-popup-pill {
+      display: inline-flex;
+      align-items: center;
+      padding: 2px 8px;
+      border-radius: 999px;
+      background: #ecfdf5;
+      color: #047857;
+      font-size: 11px;
+      font-weight: 700;
+      letter-spacing: 0.02em;
+    }
+    .eagle-update-popup-ver {
+      font-size: 15px;
+      font-weight: 700;
+      color: #0f172a;
+    }
+    .eagle-update-popup-close {
+      width: 26px;
+      height: 26px;
+      border: 0;
+      border-radius: 7px;
+      background: transparent;
+      color: #64748b;
+      font-size: 18px;
+      line-height: 1;
+      cursor: pointer;
+    }
+    .eagle-update-popup-close:hover {
+      background: #f1f5f9;
+      color: #0f172a;
+    }
+    .eagle-update-popup-sub {
+      margin: 0;
+      font-size: 12.5px;
+      color: #475569;
+      line-height: 1.5;
+    }
+    .eagle-update-popup-list {
+      margin: 0;
+      padding: 10px 12px 10px 26px;
+      border-radius: 10px;
+      background: #f8fafc;
+      border: 1px solid #e2e8f0;
+      font-size: 12px;
+      color: #334155;
+      line-height: 1.6;
+      max-height: 150px;
+      overflow-y: auto;
+      display: grid;
+      gap: 4px;
+    }
+    .eagle-update-popup-list.hidden {
+      display: none;
+    }
+    .eagle-update-popup-status {
+      margin: 0;
+      font-size: 12px;
+      font-weight: 600;
+      color: #047857;
+      line-height: 1.5;
+    }
+    .eagle-update-popup-status.hidden {
+      display: none;
+    }
+    .eagle-update-popup-status.is-error {
+      color: #b91c1c;
+    }
+    .eagle-update-popup-actions {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      gap: 8px;
+      padding-top: 2px;
+    }
+    .eagle-update-popup-btn-primary {
+      min-height: 32px;
+      padding: 0 14px;
+      border: 0;
+      border-radius: 8px;
+      background: #047857;
+      color: #ffffff;
+      font-size: 12.5px;
+      font-weight: 600;
+      cursor: pointer;
+      transition: background 0.14s ease;
+    }
+    .eagle-update-popup-btn-primary:hover:not(:disabled) {
+      background: #065f46;
+    }
+    .eagle-update-popup-btn-primary:disabled {
+      opacity: 0.6;
+      cursor: default;
+    }
+    .eagle-update-popup-btn-secondary {
+      min-height: 32px;
+      padding: 0 12px;
+      border: 1px solid #cbd5e1;
+      border-radius: 8px;
+      background: #ffffff;
+      color: #334155;
+      font-size: 12.5px;
+      font-weight: 500;
+      cursor: pointer;
+    }
+    .eagle-update-popup-btn-secondary:hover {
+      background: #f8fafc;
+    }
+    .eagle-update-popup-btn-link {
+      margin-left: auto;
+      min-height: 32px;
+      padding: 0 8px;
+      border: 0;
+      border-radius: 8px;
+      background: transparent;
+      color: #64748b;
+      font-size: 12px;
+      cursor: pointer;
+    }
+    .eagle-update-popup-btn-link:hover {
+      background: #f1f5f9;
+      color: #0f172a;
+    }
+    .eagle-update-progress {
+      display: grid;
+      gap: 6px;
+      padding: 10px 12px;
+      border-radius: 10px;
+      background: #f8fafc;
+      border: 1px solid #e2e8f0;
+    }
+    .eagle-update-progress.hidden {
+      display: none;
+    }
+    .eagle-update-progress-head {
+      display: flex;
+      align-items: baseline;
+      justify-content: space-between;
+      gap: 8px;
+      font-size: 12px;
+      font-weight: 600;
+      color: #0f172a;
+    }
+    .eagle-update-progress-head strong {
+      color: #047857;
+      font-variant-numeric: tabular-nums;
+      white-space: nowrap;
+    }
+    .eagle-update-progress-track {
+      width: 100%;
+      height: 8px;
+      border-radius: 999px;
+      background: #e2e8f0;
+      overflow: hidden;
+    }
+    .eagle-update-progress-fill {
+      height: 100%;
+      width: 0%;
+      border-radius: 999px;
+      background: linear-gradient(90deg, #10b981, #047857);
+      transition: width 0.2s ease;
+    }
+    .eagle-update-progress-fill.is-indeterminate {
+      width: 38% !important;
+      animation: eagleUpdateIndeterminate 1.25s ease-in-out infinite;
+    }
+    @keyframes eagleUpdateIndeterminate {
+      0% { transform: translateX(-110%); }
+      100% { transform: translateX(300%); }
+    }
+    .eagle-update-progress-meta {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 8px;
+      font-size: 11px;
+      color: #64748b;
+      font-variant-numeric: tabular-nums;
+    }
+    @media (max-width: 540px) {
+      .eagle-update-popup { right: 12px; bottom: 12px; padding: 14px; }
+    }
+    .comm-progress-track {
+      width: 100%;
+      height: 6px;
+      border-radius: 999px;
+      background: #e2e8f0;
+      overflow: hidden;
+    }
+    .comm-progress-fill {
+      height: 100%;
+      width: 0%;
+      border-radius: 999px;
+      background: #047857;
+      transition: width 0.22s ease;
+    }
+    .eagle-upload-float {
+      position: fixed;
+      left: 20px;
+      bottom: 20px;
+      z-index: 9505;
+      width: min(336px, calc(100vw - 24px));
+      padding: 12px 14px;
+      border-radius: 12px;
+      border: 1px solid #cbd5e1;
+      background: #ffffff;
+      color: #0f172a;
+      box-shadow: 0 16px 36px -10px rgba(15, 23, 42, 0.18), 0 4px 10px rgba(4, 120, 87, 0.12);
+      display: grid;
+      gap: 8px;
+    }
+    .eagle-upload-float.hidden {
+      display: none;
+    }
+    #communityUploadCenterModal > div {
+      width: min(94vw, 680px);
+      max-height: 85vh;
+    }
+    /* 预编译 Tailwind 里没有 z-[10012] 到 z-[10016]。顶栏是 z-30，
+       遮罩没有更高的层就会盖不住它，顶上会剩一条白。 */
+    #eaglePreferencesModal { z-index: 10012; }
+    #communityPublishModal { z-index: 10014; }
+    #communityImportModal { z-index: 10015; }
+    #communityUploadCenterModal { z-index: 10016; }
+
+    /* ================= 批量操作浮动底栏（Batch Dock）=================
+       原版用 fixed left-1/2 -translate-x-1/2 + rounded-full 塞 11 项，
+       CSS 收缩计算把宽度卡死在 50vw，每个中文按钮被压成 4~5 行竖排字。
+       新版显式 width: max-content + max-width: calc(100vw - 24px)，
+       所有按钮 nowrap 永不折字，低频操作收入向上弹层，窄屏只按整按钮换行。
+       2.3.40 起换成「雅纸·黛绿」的暖纸底 + 细墨边 + 松绿主按钮：原来的深蓝
+       胶囊浮在浅色题库上像另一个软件的托盘，跟周围的纸面卡片不是一套语言。 */
+    #batchActionBar.batch-dock {
+      position: fixed;
+      left: 50%;
+      bottom: 20px;
+      transform: translateX(-50%);
+      z-index: 10000;
+      width: max-content;
+      max-width: calc(100vw - 24px);
+      display: flex;
+      align-items: center;
+      gap: 4px;
+      padding: 6px 8px;
+      border-radius: 14px;
+      background: rgba(255, 255, 255, 0.97);
+      backdrop-filter: blur(16px) saturate(130%);
+      -webkit-backdrop-filter: blur(16px) saturate(130%);
+      border: 1px solid rgba(15, 23, 42, 0.12);
+      box-shadow:
+        0 18px 40px -16px rgba(15, 23, 42, 0.24),
+        0 3px 10px -2px rgba(15, 23, 42, 0.08),
+        inset 0 1px 0 rgba(255, 255, 255, 0.9);
+      color: #0f172a;
+      font-size: 12.5px;
+      line-height: 1;
+      animation: batchDockIn 180ms cubic-bezier(0.16, 1, 0.3, 1);
+    }
+    #batchActionBar.batch-dock.hidden {
+      display: none;
+    }
+    @keyframes batchDockIn {
+      from {
+        opacity: 0;
+        transform: translate(-50%, 10px) scale(0.985);
+      }
+      to {
+        opacity: 1;
+        transform: translate(-50%, 0) scale(1);
+      }
+    }
+    .batch-dock-status {
+      display: inline-flex;
+      align-items: center;
+      gap: 7px;
+      height: 32px;
+      padding: 0 11px;
+      border-radius: 9px;
+      background: rgba(4, 120, 87, 0.075);
+      border: 1px solid rgba(4, 120, 87, 0.2);
+      flex-shrink: 0;
+      white-space: nowrap;
+    }
+    .batch-dock-dot {
+      width: 6px;
+      height: 6px;
+      border-radius: 999px;
+      background: #047857;
+      box-shadow: 0 0 0 3px rgba(4, 120, 87, 0.14);
+      flex-shrink: 0;
+    }
+    .batch-dock-count {
+      font-size: 12px;
+      font-weight: 600;
+      color: #065f46;
+      white-space: nowrap;
+      font-variant-numeric: tabular-nums;
+      letter-spacing: 0.01em;
+    }
+    .batch-dock-sep {
+      width: 1px;
+      height: 18px;
+      background: rgba(24, 30, 26, 0.12);
+      margin: 0 3px;
+      flex-shrink: 0;
+    }
+    .batch-dock-group,
+    .batch-dock-tail {
+      display: inline-flex;
+      align-items: center;
+      gap: 3px;
+      flex-shrink: 0;
+    }
+    .batch-dock-btn {
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      gap: 5px;
+      height: 32px;
+      padding: 0 10px;
+      border-radius: 8px;
+      border: 1px solid transparent;
+      background: transparent;
+      color: #374151;
+      font-size: 12.5px;
+      font-weight: 500;
+      line-height: 1;
+      white-space: nowrap;
+      flex-shrink: 0;
+      cursor: pointer;
+      transition: background-color 140ms ease, color 140ms ease, border-color 140ms ease, transform 90ms ease;
+    }
+    .batch-dock-btn:hover {
+      background: rgba(4, 120, 87, 0.08);
+      color: #065f46;
+    }
+    .batch-dock-btn:active {
+      transform: scale(0.98);
+    }
+    .batch-dock-btn:focus-visible {
+      outline: 2px solid #047857;
+      outline-offset: 1px;
+    }
+    .batch-dock-btn.is-primary {
+      background: #047857;
+      border-color: rgba(4, 120, 87, 0.9);
+      color: #ffffff;
+      font-weight: 600;
+      box-shadow: 0 1px 2px rgba(4, 120, 87, 0.18);
+    }
+    .batch-dock-btn.is-primary:hover {
+      background: #065f46;
+      border-color: #065f46;
+      color: #ffffff;
+    }
+    .batch-dock-btn.is-onenote:hover {
+      background: rgba(124, 58, 237, 0.08);
+      border-color: rgba(124, 58, 237, 0.22);
+      color: #4c1d95;
+    }
+    .batch-dock-btn.is-danger {
+      color: #be123c;
+    }
+    .batch-dock-btn.is-danger:hover {
+      background: rgba(190, 18, 60, 0.08);
+      border-color: rgba(190, 18, 60, 0.22);
+      color: #9f1239;
+    }
+    .batch-dock-btn.is-clear {
+      padding: 0 9px;
+      color: #64748b;
+    }
+    .batch-dock-btn.is-clear:hover {
+      background: rgba(24, 30, 26, 0.06);
+      color: #111827;
+    }
+    .batch-dock-btn[aria-expanded="true"] {
+      background: rgba(4, 120, 87, 0.1);
+      border-color: rgba(4, 120, 87, 0.24);
+      color: #065f46;
+    }
+    .batch-dock-icon {
+      width: 14px;
+      height: 14px;
+      flex-shrink: 0;
+    }
+    .batch-dock-icon.is-emerald { color: #047857; }
+    .batch-dock-icon.is-violet { color: #7c3aed; }
+    .batch-dock-icon.is-amber { color: #b45309; }
+    .batch-dock-caret {
+      width: 12px;
+      height: 12px;
+      opacity: 0.72;
+      flex-shrink: 0;
+      transition: transform 150ms ease;
+    }
+    .batch-dock-btn[aria-expanded="true"] .batch-dock-caret {
+      transform: rotate(180deg);
+    }
+    .batch-dock-more-wrap {
+      position: relative;
+      display: inline-flex;
+      flex-shrink: 0;
+    }
+    .batch-dock-menu {
+      position: absolute;
+      right: 0;
+      bottom: calc(100% + 10px);
+      width: min(244px, calc(100vw - 24px));
+      padding: 6px;
+      border-radius: 12px;
+      background: rgba(255, 255, 255, 0.99);
+      backdrop-filter: blur(16px);
+      -webkit-backdrop-filter: blur(16px);
+      border: 1px solid rgba(15, 23, 42, 0.12);
+      box-shadow:
+        0 18px 38px -12px rgba(15, 23, 42, 0.2),
+        0 4px 12px rgba(15, 23, 42, 0.07),
+        inset 0 1px 0 rgba(255, 255, 255, 0.9);
+      display: flex;
+      flex-direction: column;
+      gap: 2px;
+      z-index: 10002;
+      animation: batchMenuIn 130ms cubic-bezier(0.16, 1, 0.3, 1);
+    }
+    .batch-dock-menu.hidden {
+      display: none;
+    }
+    @keyframes batchMenuIn {
+      from {
+        opacity: 0;
+        transform: translateY(6px);
+      }
+      to {
+        opacity: 1;
+        transform: translateY(0);
+      }
+    }
+    .batch-dock-menu-item {
+      display: flex;
+      align-items: flex-start;
+      gap: 10px;
+      width: 100%;
+      padding: 8px 9px;
+      border: 0;
+      border-radius: 8px;
+      background: transparent;
+      color: #1f2a25;
+      text-align: left;
+      cursor: pointer;
+      transition: background-color 120ms ease;
+    }
+    .batch-dock-menu-item:hover,
+    .batch-dock-menu-item:focus-visible {
+      background: #f1f4f6;
+      outline: none;
+    }
+    .batch-dock-menu-icon {
+      width: 28px;
+      height: 28px;
+      border-radius: 7px;
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      flex-shrink: 0;
+      margin-top: 1px;
+    }
+    .batch-dock-menu-icon svg {
+      width: 15px;
+      height: 15px;
+    }
+    .batch-dock-menu-icon.is-sky {
+      background: #e7f2fb;
+      color: #0369a1;
+    }
+    .batch-dock-menu-icon.is-amber {
+      background: #fbf3e2;
+      color: #93590b;
+    }
+    .batch-dock-menu-icon.is-emerald {
+      background: #ebf7f2;
+      color: #047857;
+    }
+    .batch-dock-menu-text {
+      display: flex;
+      flex-direction: column;
+      gap: 3px;
+      min-width: 0;
+    }
+    .batch-dock-menu-title {
+      font-size: 12.5px;
+      font-weight: 600;
+      color: #181c1a;
+      line-height: 1.25;
+      white-space: nowrap;
+    }
+    .batch-dock-menu-desc {
+      font-size: 11px;
+      font-weight: 400;
+      color: #64748b;
+      line-height: 1.35;
+    }
+    @media (max-width: 1020px) {
+      #batchActionBar.batch-dock {
+        flex-wrap: wrap;
+        justify-content: center;
+        row-gap: 6px;
+        column-gap: 4px;
+        padding: 8px 10px;
+      }
+      .batch-dock-group,
+      .batch-dock-tail {
+        display: contents;
+      }
+      .batch-dock-sep {
+        display: none;
+      }
+    }
+    @media (max-width: 640px) {
+      #batchActionBar.batch-dock {
+        bottom: 12px;
+      }
+    }
+    @media (prefers-reduced-motion: reduce) {
+      #batchActionBar.batch-dock,
+      .batch-dock-menu {
+        animation: none;
+      }
+      .batch-dock-btn,
+      .batch-dock-caret {
+        transition: none;
+      }
+    }
+
+    /* 已经滑到最底下还继续往下滚：列表轻轻弹一下，给老师一个「到底了」的反馈。
+       只做位移，不改滚动位置，松手后仍停在最后一张题卡上。 */
+    #questionListContainer.is-bottom-bounce,
+    #recycleBinPanel.is-bottom-bounce {
+      animation: listBottomBounce 340ms cubic-bezier(0.22, 1.2, 0.36, 1);
+      overscroll-behavior: contain;
+    }
+    @keyframes listBottomBounce {
+      0% { transform: translateY(0); }
+      32% { transform: translateY(-9px); }
+      62% { transform: translateY(2px); }
+      100% { transform: translateY(0); }
+    }
+    @media (prefers-reduced-motion: reduce) {
+      #questionListContainer.is-bottom-bounce,
+      #recycleBinPanel.is-bottom-bounce {
+        animation: none;
+      }
+    }
+
+    /* =========================================================================
+       清石 · 黛绿（Crisp Alabaster & Pine Emerald Studio）美学精修层
+       三层空间景深（零泛黄、零断头、无套娃卡片、全色阶严守 WCAG AA ≥4.5:1）：
+         1. 左右侧栏（#f9fafb 清浅中性白）— 安静不抢戏的工作边界
+         2. 中间画布（#f3f5f8 通透冷石底）— 让纯白精印题卡自然悬浮
+         3. 试题卡片（#ffffff 精印纯白）— 轻投影、微软雅黑/苹方正文 + KaTeX 学术公式
+       ========================================================================= */
+    :root {
+      --studio-canvas: #f3f5f8;
+      --studio-sidebar: #f9fafb;
+      --studio-surface: #ffffff;
+      --studio-surface-soft: #f1f4f7;
+      --studio-border: rgba(15, 23, 42, 0.085);
+      --studio-border-strong: rgba(15, 23, 42, 0.14);
+      --studio-ink: #111827;
+      --studio-ink-2: #475569;
+      --studio-pine: #047857;
+      --studio-pine-deep: #065f46;
+      --studio-pine-soft: #ecfdf5;
+      --studio-pine-border: #a7f3d0;
+      --studio-shadow-card:
+        0 1px 2px rgba(15, 23, 42, 0.035),
+        0 4px 12px -6px rgba(15, 23, 42, 0.06);
+      --studio-shadow-card-hover:
+        0 2px 6px rgba(15, 23, 42, 0.05),
+        0 10px 24px -10px rgba(15, 23, 42, 0.1);
+      --studio-shadow-card-focus:
+        inset 3px 0 0 #047857,
+        0 0 0 2.5px rgba(4, 120, 87, 0.11),
+        0 8px 22px -10px rgba(4, 120, 87, 0.15);
+      --studio-shadow-pop:
+        0 20px 44px -14px rgba(15, 23, 42, 0.2),
+        0 4px 12px -2px rgba(15, 23, 42, 0.07);
+    }
+
+    body {
+      background-color: var(--studio-canvas);
+      color: var(--studio-ink);
+      font-family: "Microsoft YaHei UI", "PingFang SC", -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+      text-rendering: optimizeLegibility;
+      -webkit-font-smoothing: antialiased;
+    }
+
+    /* 1. 三栏顶部 42px 完全对齐（左栏头、中栏工具栏、右栏详情头同一条基线与底边） */
+    #leftFolderSidebar {
+      background-color: var(--studio-sidebar);
+      border-right-color: var(--studio-border);
+    }
+    #leftSidebarHead {
+      height: 43px;
+      min-height: 43px;
+      padding: 0 10px;
+      display: flex;
+      flex-direction: column;
+      justify-content: center;
+      background-color: #ffffff;
+      border-bottom: 1px solid var(--studio-border);
+    }
+    #leftSidebarHead button {
+      border-radius: 7px;
+      transition: background-color 140ms ease, color 140ms ease, transform 90ms ease;
+    }
+    #leftSidebarHead button:hover {
+      background-color: var(--studio-surface-soft);
+    }
+    #leftSidebarHead button:active {
+      transform: scale(0.95);
+    }
+
+    main.bg-\[\#f8fafc\],
+    main {
+      background-color: var(--studio-canvas);
+    }
+
+    /* 2. 中栏顶部工具栏：纯白不透底，与左右顶栏无缝贯通 */
+    main > .eagle-chrome {
+      background: #ffffff;
+      border-bottom: 1px solid var(--studio-border);
+      box-shadow: none;
+    }
+    .eagle-toolbar-row {
+      height: 42px;
+      min-height: 42px;
+      padding: 0 14px;
+      gap: 10px;
+    }
+    .eagle-search-slot {
+      width: 248px;
+    }
+    #globalSearchInput {
+      height: 29px;
+      padding-left: 30px;
+      padding-right: 28px;
+      border-radius: 8px;
+      background-color: var(--studio-canvas);
+      border: 1px solid rgba(15, 23, 42, 0.085);
+      color: var(--studio-ink);
+      font-size: 12.5px;
+      box-shadow: inset 0 1px 2px rgba(15, 23, 42, 0.03);
+      transition: background-color 150ms ease, border-color 150ms ease, box-shadow 150ms ease;
+    }
+    #globalSearchInput:hover {
+      background-color: #ebeff4;
+      border-color: rgba(15, 23, 42, 0.14);
+    }
+    #globalSearchInput:focus {
+      background-color: #ffffff;
+      border-color: #059669;
+      box-shadow: 0 0 0 3px rgba(4, 120, 87, 0.12), 0 1px 3px rgba(15, 23, 42, 0.06);
+    }
+    .eagle-kbd-slash {
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      min-width: 18px;
+      height: 18px;
+      padding: 0 4px;
+      border-radius: 5px;
+      background: #ffffff;
+      border: 1px solid rgba(15, 23, 42, 0.12);
+      box-shadow: 0 1px 0 rgba(15, 23, 42, 0.07);
+      font-size: 10.5px;
+      font-weight: 600;
+      color: #5b6574;
+    }
+    #btnToggleFilterPanel {
+      height: 29px;
+      min-width: 29px;
+      padding: 0 8px;
+      border-radius: 8px;
+      border-color: rgba(15, 23, 42, 0.11);
+      background-color: #ffffff;
+      box-shadow: 0 1px 2px rgba(15, 23, 42, 0.04);
+      transition: background-color 140ms ease, border-color 140ms ease, color 140ms ease, box-shadow 140ms ease;
+    }
+    #btnToggleFilterPanel:hover {
+      background-color: var(--studio-surface-soft);
+      border-color: rgba(15, 23, 42, 0.2);
+    }
+    #btnToggleFilterPanel[aria-expanded="true"] {
+      background-color: var(--studio-pine-soft);
+      border-color: var(--studio-pine-border);
+      color: var(--studio-pine-deep);
+    }
+    #btnToggleFilterPanel[aria-expanded="true"] svg {
+      color: var(--studio-pine);
+    }
+    .eagle-tb-sep {
+      display: inline-block;
+      width: 1px;
+      height: 16px;
+      background: rgba(15, 23, 42, 0.11);
+      flex-shrink: 0;
+    }
+    #btnOpenBasket {
+      height: 28px;
+      padding: 0 10px;
+      border-radius: 8px;
+      background: var(--studio-pine-soft);
+      border-color: var(--studio-pine-border);
+      color: var(--studio-pine-deep);
+      font-variant-numeric: tabular-nums;
+      box-shadow: 0 1px 2px rgba(4, 120, 87, 0.07);
+    }
+    #btnOpenBasket:hover {
+      background: #d1fae5;
+      border-color: #6ee7b7;
+    }
+    #btnCommunityUploadCenter,
+    .eagle-save-view-btn {
+      height: 28px;
+      padding: 0 7px;
+      border-radius: 8px;
+    }
+    #btnCommunityUploadCenter:hover,
+    .eagle-save-view-btn:hover {
+      background-color: var(--studio-surface-soft);
+    }
+
+    /* 3. 筛选胶囊条与下拉浮层 */
+    #filterPillsPanel {
+      background-color: #f8fafc;
+      border-top-color: var(--studio-border);
+      padding: 7px 14px 8px;
+    }
+    #activeFilterStrip {
+      background-color: #f8fafc;
+      border-top-color: var(--studio-border);
+      padding: 6px 14px;
+    }
+    #filterPillsPanel .dropdown-parent > button {
+      height: 28px;
+      padding: 0 10px;
+      border-radius: 8px;
+      border-color: rgba(15, 23, 42, 0.1);
+      background-color: #ffffff;
+      color: #1e293b;
+      font-weight: 500;
+      box-shadow: 0 1px 2px rgba(15, 23, 42, 0.03);
+      transition: background-color 140ms ease, border-color 140ms ease, box-shadow 140ms ease, color 140ms ease;
+    }
+    #filterPillsPanel .dropdown-parent > button:hover {
+      background-color: #ffffff;
+      border-color: rgba(4, 120, 87, 0.32);
+      box-shadow: 0 2px 6px -2px rgba(15, 23, 42, 0.09);
+      color: #0f172a;
+    }
+    .eagle-pill-icon {
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      width: 14px;
+      height: 14px;
+      color: #5b6574;
+      flex-shrink: 0;
+    }
+    .eagle-pill-icon svg {
+      width: 13.5px;
+      height: 13.5px;
+    }
+    #filterPillsPanel .dropdown-parent > button:hover .eagle-pill-icon {
+      color: var(--studio-pine);
+    }
+    .dropdown-menu {
+      border-radius: 13px;
+      border-color: var(--studio-border-strong);
+      box-shadow: var(--studio-shadow-pop);
+      background: #ffffff;
+    }
+
+    /* 4. 左侧文件夹树与统一矢量图标 */
+    #folderTreeContainer {
+      padding: 8px 2px 16px 10px;
+      scrollbar-gutter: stable;
+    }
+    #folderTreeContainer [id^="ftree-"]:not([id^="ftree-section:"]) {
+      border-radius: 7px;
+      transition: background-color 120ms ease, color 120ms ease, box-shadow 120ms ease;
+    }
+    #folderTreeContainer [id^="ftree-"]:not([id^="ftree-section:"]):hover {
+      background-color: rgba(15, 23, 42, 0.05);
+    }
+    #folderTreeContainer [id^="ftree-"]:not([id^="ftree-section:"]).bg-emerald-50 {
+      background-color: var(--studio-pine-soft);
+      color: var(--studio-pine-deep);
+      box-shadow: inset 3px 0 0 var(--studio-pine);
+    }
+    .ftree-node-icon {
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      width: 15px;
+      height: 15px;
+      color: #64748b;
+    }
+    .ftree-node-icon svg {
+      width: 13.5px;
+      height: 13.5px;
+    }
+    .ftree-node-icon.is-folder {
+      color: #b45309;
+      opacity: 0.78;
+    }
+    .ftree-node-icon.is-paper {
+      color: #64748b;
+    }
+    .ftree-node-icon.is-book {
+      color: #047857;
+      opacity: 0.85;
+    }
+    #folderTreeContainer [id^="ftree-"].bg-emerald-50 .ftree-node-icon {
+      color: var(--studio-pine);
+      opacity: 1;
+    }
+
+    /* 5. 试题卡片流：精印纯白卡片 + 清晰无衬线中文题干 + KaTeX 公式自然衔接 */
+    /* 右侧给 8px 滚动条轨道留出对应空间，让左右栏到题卡边缘视觉间距完全等宽（16px == 8px + 8px） */
+    #questionListContainer {
+      padding: 12px 8px 24px 16px;
+      scrollbar-gutter: stable;
+      gap: 10px;
+      display: flex;
+      flex-direction: column;
+    }
+    #questionListContainer.space-y-2 > :not([hidden]) ~ :not([hidden]) {
+      margin-top: 0;
+    }
+    .eagle-question-card {
+      background-color: var(--studio-surface);
+      border-radius: 12px;
+      border: 1px solid var(--studio-border);
+      padding: 13px 18px 11px;
+      box-shadow: var(--studio-shadow-card);
+      transition:
+        border-color 160ms ease,
+        box-shadow 180ms cubic-bezier(0.22, 1, 0.36, 1);
+    }
+    .eagle-question-card:hover {
+      border-color: var(--studio-border-strong);
+      box-shadow: var(--studio-shadow-card-hover);
+    }
+    .eagle-question-card.border-emerald-500 {
+      border-color: #059669;
+      box-shadow: var(--studio-shadow-card-focus);
+    }
+    .eagle-question-card .qc-card-head {
+      margin-bottom: 8px;
+      padding-bottom: 8px;
+      border-bottom-color: rgba(15, 23, 42, 0.06);
+    }
+    .eagle-question-card .qc-card-head-left > .font-bold.text-slate-900 {
+      color: #0f172a;
+      letter-spacing: 0.01em;
+      font-variant-numeric: tabular-nums;
+    }
+    .eagle-question-card .qc-card-head-left > .text-slate-600.font-medium {
+      display: inline-flex;
+      align-items: center;
+      padding: 1px 7px;
+      border-radius: 6px;
+      background-color: var(--studio-surface-soft);
+      border: 1px solid rgba(15, 23, 42, 0.07);
+      color: #475569;
+      font-size: 11.5px;
+      line-height: 1.45;
+    }
+    /* 消除 Windows 下 SimSun 老旧宋体与 KaTeX/雅黑混排的违和感 */
+    .eagle-question-card .eagle-q-stem,
+    .eagle-question-card .eagle-q-stem .font-serif,
+    .eagle-question-card .eagle-q-stem p {
+      font-family: "Microsoft YaHei UI", "PingFang SC", "Noto Sans SC", -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+      font-size: 14.5px;
+      line-height: 1.75;
+      color: #111827;
+      letter-spacing: 0.005em;
+    }
+    .eagle-question-card .eagle-q-stem p {
+      margin-bottom: 0.45rem;
+    }
+    .eagle-question-card .eagle-q-stem .katex {
+      font-size: 1.07em;
+      color: #0f172a;
+    }
+    .eagle-question-card [id^="analysis_box_"] {
+      margin-top: 10px;
+      padding-top: 10px;
+      border-top: 1px dashed rgba(15, 23, 42, 0.1);
+      line-height: 1.72;
+    }
+    .eagle-question-card [id^="analysis_box_"] > div {
+      border-radius: 10px;
+      border: 1px solid rgba(4, 120, 87, 0.16);
+      border-left: 3px solid var(--studio-pine);
+      background-color: #f7fcfa;
+      box-shadow: none;
+    }
+    .eagle-question-card > div:last-child {
+      margin-top: 9px;
+      padding-top: 8px;
+      border-top: 1px solid rgba(15, 23, 42, 0.055);
+    }
+    .eagle-question-card .eagle-q-tag {
+      border-radius: 6px;
+      padding: 2px 8px;
+      transition: background-color 130ms ease, border-color 130ms ease;
+    }
+    .eagle-question-card button[id^="btn_analysis_"] {
+      height: 27px;
+      padding: 0 10px;
+      border-radius: 7px;
+      border: 1px solid transparent;
+      color: #475569;
+      font-weight: 500;
+    }
+    .eagle-question-card button[id^="btn_analysis_"]:hover {
+      background-color: var(--studio-surface-soft);
+      border-color: rgba(15, 23, 42, 0.1);
+      color: var(--studio-ink);
+    }
+    .eagle-question-card button[id^="btn_basket_"] {
+      height: 27px;
+      padding: 0 11px;
+      border-radius: 7px;
+      font-weight: 600;
+      letter-spacing: 0.01em;
+      transition: background-color 140ms ease, border-color 140ms ease, color 140ms ease, transform 90ms ease;
+    }
+    .eagle-question-card button[id^="btn_basket_"]:active {
+      transform: scale(0.97);
+    }
+
+    /* 6. 右侧属性检查器：42px 齐平顶栏 + 轻分割线平铺分组（彻底告别套娃白盒） */
+    #rightInspectorPane {
+      background-color: #ffffff;
+      border-left-color: var(--studio-border);
+    }
+    #rightInspectorHead {
+      height: 43px;
+      min-height: 43px;
+      background-color: #ffffff;
+      border-bottom: 1px solid var(--studio-border);
+    }
+    .inspector-head-title {
+      font-size: 12px;
+      font-weight: 600;
+      color: #475569;
+      letter-spacing: 0.02em;
+    }
+    #rightInspectorHead:has(#inspectorTitle:not(:empty)) .inspector-head-title {
+      display: none;
+    }
+    #recycleBinPanel,
+    #onenoteTimelinePanel {
+      padding: 20px 12px 20px 20px;
+      scrollbar-gutter: stable;
+    }
+    #inspectorBody {
+      padding: 10px 6px 20px 14px;
+      scrollbar-gutter: stable;
+      gap: 0;
+      display: flex;
+      flex-direction: column;
+    }
+    #inspectorBody.space-y-4 > :not([hidden]) ~ :not([hidden]) {
+      margin-top: 0;
+    }
+    #inspectorEagleTopMeta {
+      padding: 2px 0 12px;
+      margin-bottom: 0;
+      border-bottom: 1px solid rgba(15, 23, 42, 0.07);
+    }
+    #inspectorTagSection {
+      padding: 11px 0 12px;
+      border-bottom: 1px solid rgba(15, 23, 42, 0.07);
+    }
+    #aiTagSuggestSection {
+      padding: 11px 0 12px;
+      border-top: 0;
+      border-bottom: 1px solid rgba(15, 23, 42, 0.07);
+    }
+    #questionMetaCard {
+      padding: 11px 0 4px;
+      border-top: 0;
+    }
+    #questionMetaCardBody {
+      background-color: var(--studio-sidebar);
+      border-color: rgba(15, 23, 42, 0.07);
+      border-radius: 10px;
+      padding: 10px 11px;
+    }
+    #inspectorEagleTopMeta .inspector-meta-quiet:hover {
+      background-color: var(--studio-surface-soft);
+    }
+    #inspectorEagleTopMeta .inspector-meta-quiet:focus {
+      background-color: #ffffff;
+      border-color: #059669;
+      box-shadow: 0 0 0 2.5px rgba(4, 120, 87, 0.12);
+    }
+
+    /* 7. 左上角 ≡ 应用主菜单 */
+    #eagleAppMainMenu.eagle-menu-panel {
+      width: 278px;
+      padding: 6px 7px;
+      border-radius: 14px;
+      border: 1px solid rgba(15, 23, 42, 0.12);
+      background: rgba(255, 255, 255, 0.97);
+      backdrop-filter: blur(18px) saturate(150%);
+      -webkit-backdrop-filter: blur(18px) saturate(150%);
+      box-shadow: var(--studio-shadow-pop);
+    }
+    #eagleAppMainMenu .eagle-menu-cta {
+      padding: 6px 9px;
+      border-radius: 10px;
+      background: linear-gradient(135deg, #ecfdf5 0%, #f4fbf8 100%);
+      border: 1px solid #a7f3d0;
+    }
+    #eagleAppMainMenu .eagle-menu-cta:hover {
+      background: linear-gradient(135deg, #d1fae5 0%, #ecfdf5 100%);
+      border-color: #6ee7b7;
+    }
+    #eagleAppMainMenu .eagle-menu-cta-badge {
+      width: 26px;
+      height: 26px;
+      border-radius: 8px;
+      background: #ffffff;
+      border: 1px solid rgba(4, 120, 87, 0.18);
+      color: var(--studio-pine);
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      box-shadow: 0 1px 2px rgba(4, 120, 87, 0.08);
+    }
+    #eagleAppMainMenu .eagle-menu-cta-badge svg {
+      width: 14px;
+      height: 14px;
+    }
+    #eagleAppMainMenu .eagle-menu-section {
+      margin-top: 4px;
+      padding-top: 4px;
+      border-top-color: rgba(15, 23, 42, 0.07);
+    }
+    #eagleAppMainMenu .eagle-menu-section-title {
+      padding: 0 8px 2px;
+      font-size: 10px !important;
+      letter-spacing: 0.07em;
+      color: #5b6574;
+    }
+    #eagleAppMainMenu .eagle-menu-item {
+      min-height: 24px;
+      padding: 2.5px 8px;
+      border-radius: 7px;
+      font-size: 12px;
+      color: var(--studio-ink);
+    }
+    #eagleAppMainMenu .eagle-menu-item:hover {
+      background-color: var(--studio-surface-soft);
+    }
+    #eagleAppMainMenu .eagle-menu-icon {
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      width: 15px;
+      height: 15px;
+      color: #5b6574;
+    }
+    #eagleAppMainMenu .eagle-menu-icon svg {
+      width: 13.5px;
+      height: 13.5px;
+    }
+    #eagleAppMainMenu .eagle-menu-icon.is-amber { color: #b45309; }
+    #eagleAppMainMenu .eagle-menu-icon.is-plum { color: #6d28d9; }
+    #eagleAppMainMenu .eagle-menu-item:hover .eagle-menu-icon {
+      color: var(--studio-pine);
+    }
+    #eagleAppMainMenu .eagle-menu-scale-card {
+      margin: 2px 0 3px;
+      padding: 4px 8px;
+      border-radius: 9px;
+      background-color: var(--studio-sidebar);
+      border-color: var(--studio-border);
+    }
+    #eagleAppMainMenu .eagle-menu-align-grid button {
+      min-height: 21px;
+      font-size: 11px;
+      border-radius: 6px;
+    }
+    #eagleAppMainMenu .eagle-menu-dual-btn {
+      min-height: 26px;
+      padding: 3px 6px;
+      font-size: 11.5px;
+      border-radius: 8px;
+    }
+    #eagleAppMainMenu .eagle-menu-footer-link {
+      padding: 4px 8px;
+      border-radius: 8px;
+    }
+    #eagleAppMainMenu .eagle-menu-footer-link:hover {
+      background-color: var(--studio-surface-soft);
+    }
+
+    /* 8. 右键菜单与弹窗统一精致质感 */
+    #eagleContextMenu {
+      border-radius: 12px;
+      border-color: var(--studio-border-strong);
+      background: rgba(255, 255, 255, 0.98);
+      box-shadow: var(--studio-shadow-pop);
+      padding: 5px;
+    }
+    #folderPickerModal > div,
+    #deleteConfirmModal > div,
+    #tagManagerModal > div,
+    #basketExportModal > div,
+    #quickLookModal > div {
+      border-radius: 16px;
+      border-color: var(--studio-border-strong);
+      box-shadow: 0 28px 64px -18px rgba(15, 23, 42, 0.28), 0 4px 14px rgba(15, 23, 42, 0.07);
+    }
+
+    /* 9. 减弱动效完整守卫 */
+    @media (prefers-reduced-motion: reduce) {
+      .eagle-question-card,
+      #globalSearchInput,
+      #btnToggleFilterPanel,
+      #filterPillsPanel .dropdown-parent > button,
+      #folderTreeContainer [id^="ftree-"],
+      #leftSidebarHead button,
+      .eagle-question-card button[id^="btn_basket_"] {
+        transition: none;
+      }
+      .eagle-question-card button[id^="btn_basket_"]:active,
+      #leftSidebarHead button:active {
+        transform: none;
+      }
+    }
+  
+
+    /* ================= OneNote 连续练习：调整做题顺序（雅纸·黛绿） ================= */
+    .onenote-order-dialog {
+      width: min(560px, calc(100vw - 32px));
+      max-height: min(78vh, 640px);
+      margin: auto;
+      padding: 0;
+      overflow: hidden;
+      border: 1px solid var(--studio-border, rgba(24, 30, 26, 0.085));
+      border-radius: 16px;
+      background: var(--studio-surface, #fff);
+      color: var(--studio-ink, #181c1a);
+      box-shadow: var(--studio-shadow-pop, 0 24px 60px -20px rgba(18, 26, 22, 0.25));
+    }
+    .onenote-order-dialog::backdrop {
+      background: rgba(18, 26, 22, 0.38);
+      backdrop-filter: blur(3px);
+    }
+    .onenote-order-head {
+      display: flex;
+      align-items: flex-start;
+      gap: 12px;
+      padding: 20px 22px 16px;
+      border-bottom: 1px solid var(--studio-border, rgba(24, 30, 26, 0.085));
+      background: linear-gradient(180deg, var(--studio-surface-soft, #f7f6f2) 0%, #fff 100%);
+    }
+    .onenote-order-badge {
+      display: grid;
+      place-items: center;
+      flex: none;
+      width: 38px;
+      height: 38px;
+      border-radius: 12px;
+      background: var(--studio-pine-soft, #ebf7f2);
+      color: var(--studio-pine-deep, #065f46);
+      font-size: 18px;
+      line-height: 1;
+    }
+    .onenote-order-heading { min-width: 0; }
+    .onenote-order-heading h2 {
+      margin: 0;
+      font-size: 15px;
+      font-weight: 600;
+      letter-spacing: .01em;
+      color: var(--studio-ink, #181c1a);
+    }
+    .onenote-order-heading p {
+      margin: 3px 0 0;
+      font-size: 12px;
+      line-height: 1.5;
+      color: var(--studio-ink-2, #475569);
+    }
+    .onenote-order-list {
+      display: flex;
+      flex-direction: column;
+      gap: 2px;
+      margin: 0;
+      padding: 10px 12px;
+      max-height: min(52vh, 380px);
+      overflow-y: auto;
+      list-style: none;
+    }
+    .onenote-order-row {
+      display: flex;
+      align-items: center;
+      gap: 10px;
+      padding: 8px;
+      border-radius: 10px;
+      transition: background .15s ease;
+    }
+    .onenote-order-row:hover { background: var(--studio-surface-soft, #f7f6f2); }
+    .onenote-order-index {
+      display: grid;
+      place-items: center;
+      flex: none;
+      width: 24px;
+      height: 24px;
+      border-radius: 8px;
+      background: #e9edf2;
+      color: var(--studio-ink-2, #475569);
+      font-size: 11px;
+      font-weight: 600;
+      font-variant-numeric: tabular-nums;
+    }
+    .onenote-order-label { min-width: 0; flex: 1 1 auto; }
+    .onenote-order-name { font-size: 13px; font-weight: 500; color: var(--studio-ink, #181c1a); }
+    .onenote-order-preview { margin-top: 1px; font-size: 11.5px; color: #7c8780; }
+    .onenote-order-name,
+    .onenote-order-preview { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+    .onenote-order-move {
+      display: grid;
+      place-items: center;
+      flex: none;
+      width: 28px;
+      height: 28px;
+      padding: 0;
+      border: 1px solid var(--studio-border-strong, rgba(24, 30, 26, 0.15));
+      border-radius: 8px;
+      background: var(--studio-surface, #fff);
+      color: var(--studio-ink-2, #475569);
+      cursor: pointer;
+      transition: all .15s ease;
+    }
+    .onenote-order-move:hover:not(:disabled) {
+      border-color: var(--studio-pine-border, #a7dfca);
+      background: var(--studio-pine-soft, #ebf7f2);
+      color: var(--studio-pine-deep, #065f46);
+    }
+    .onenote-order-move:disabled { opacity: .3; cursor: default; }
+    .onenote-order-move svg { width: 14px; height: 14px; }
+    .onenote-order-status {
+      margin: 0;
+      padding: 0 22px;
+      font-size: 12px;
+      line-height: 1.5;
+      color: var(--studio-ink-2, #475569);
+    }
+    .onenote-order-status:empty { display: none; }
+    .onenote-order-foot {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 12px;
+      padding: 14px 22px 18px;
+      border-top: 1px solid var(--studio-border, rgba(15, 23, 42, 0.085));
+      background: #f9fafb;
+    }
+    .onenote-order-count { font-size: 12px; color: #8a938c; }
+    .onenote-order-count b { font-weight: 600; color: var(--studio-ink-2, #475569); font-variant-numeric: tabular-nums; }
+    .onenote-order-actions { display: flex; align-items: center; gap: 8px; }
+    .onenote-order-cancel {
+      padding: 7px 14px;
+      border: 1px solid var(--studio-border-strong, rgba(24, 30, 26, 0.15));
+      border-radius: 9px;
+      background: var(--studio-surface, #fff);
+      color: var(--studio-ink-2, #475569);
+      font-size: 12.5px;
+      cursor: pointer;
+      transition: background .15s ease;
+    }
+    .onenote-order-cancel:hover { background: var(--studio-surface-soft, #f7f6f2); }
+    .onenote-order-apply {
+      padding: 7px 14px;
+      border: 0;
+      border-radius: 9px;
+      background: var(--studio-pine, #047857);
+      color: #fff;
+      font-size: 12.5px;
+      font-weight: 500;
+      cursor: pointer;
+      transition: background .15s ease;
+    }
+    .onenote-order-apply:hover:not(:disabled) { background: #059669; }
+    .onenote-order-apply:disabled { opacity: .45; cursor: default; }
+
+    /* OneNote 详情栏：打开 / 选择哪一天（文字 + 一个下拉箭头，不加 emoji） */
+    .onenote-inspector-row {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 8px;
+      padding: 2px 0;
+    }
+    .onenote-inspector-label { flex: none; color: #94a3b8; font-size: 11px; }
+    .onenote-inspector-actions {
+      display: flex;
+      align-items: center;
+      justify-content: flex-end;
+      flex-wrap: wrap;
+      gap: 4px;
+    }
+    .onenote-open-split { display: inline-flex; align-items: stretch; }
+    .onenote-open-main {
+      display: inline-flex;
+      align-items: center;
+      gap: 4px;
+      height: 22px;
+      padding: 0 8px;
+      border: 1px solid var(--studio-border-strong, rgba(24, 30, 26, 0.15));
+      border-radius: 6px;
+      background: var(--studio-surface, #fff);
+      color: var(--studio-ink-2, #475569);
+      font-size: 11px;
+      font-weight: 500;
+      cursor: pointer;
+      transition: background .15s ease, border-color .15s ease, color .15s ease;
+    }
+    .onenote-open-main:hover {
+      border-color: var(--studio-pine-border, #a7dfca);
+      background: var(--studio-pine-soft, #ebf7f2);
+      color: var(--studio-pine-deep, #065f46);
+    }
+    .onenote-open-main:disabled { cursor: wait; opacity: .7; }
+    .onenote-open-main .onenote-btn-spin {
+      border-color: rgba(4, 120, 87, 0.22);
+      border-top-color: var(--studio-pine, #047857);
+    }
+    .onenote-open-toggle {
+      display: grid;
+      place-items: center;
+      width: 20px;
+      height: 22px;
+      padding: 0;
+      margin-left: -1px;
+      border: 1px solid var(--studio-border-strong, rgba(24, 30, 26, 0.15));
+      border-radius: 0 6px 6px 0;
+      background: var(--studio-surface, #fff);
+      color: #7c8780;
+      cursor: pointer;
+      transition: background .15s ease, color .15s ease;
+    }
+    .onenote-open-toggle svg { width: 12px; height: 12px; }
+    .onenote-open-toggle:hover,
+    .onenote-open-toggle[aria-expanded="true"] {
+      background: var(--studio-pine-soft, #ebf7f2);
+      color: var(--studio-pine-deep, #065f46);
+    }
+    .onenote-open-split:not(.is-busy) .onenote-open-main { border-radius: 6px 0 0 6px; }
+    .onenote-open-split:not(.is-busy) .onenote-open-main:last-child { border-radius: 6px; }
+
+    .onenote-history-popover {
+      position: fixed;
+      z-index: 80;
+      width: 236px;
+      padding: 6px;
+      border: 1px solid var(--studio-border, rgba(24, 30, 26, 0.085));
+      border-radius: 12px;
+      background: var(--studio-surface, #fff);
+      box-shadow: var(--studio-shadow-pop, 0 20px 44px -14px rgba(18, 26, 22, 0.2));
+      color: var(--studio-ink, #181c1a);
+    }
+    .onenote-history-title {
+      padding: 4px 8px 6px;
+      font-size: 10.5px;
+      font-weight: 600;
+      letter-spacing: .04em;
+      color: #8a938c;
+    }
+    .onenote-history-list { display: flex; flex-direction: column; gap: 2px; }
+    .onenote-history-row {
+      display: flex;
+      align-items: baseline;
+      justify-content: space-between;
+      gap: 8px;
+      width: 100%;
+      padding: 6px 8px;
+      border: 0;
+      border-radius: 7px;
+      background: transparent;
+      text-align: left;
+      cursor: pointer;
+      transition: background .15s ease;
+    }
+    .onenote-history-row:hover { background: var(--studio-surface-soft, #f7f6f2); }
+    .onenote-history-row.is-current { background: var(--studio-pine-soft, #ebf7f2); }
+    .onenote-history-date { font-size: 12px; font-weight: 600; color: var(--studio-ink, #181c1a); }
+    .onenote-history-meta { font-size: 10.5px; color: #7c8780; }
+    .onenote-history-all {
+      width: 100%;
+      margin-top: 4px;
+      padding: 7px 8px 5px;
+      border: 0;
+      border-top: 1px solid var(--studio-border, rgba(24, 30, 26, 0.085));
+      border-radius: 0 0 7px 7px;
+      background: transparent;
+      text-align: left;
+      font-size: 11px;
+      color: var(--studio-pine-deep, #065f46);
+      cursor: pointer;
+    }
+    .onenote-history-all:hover { background: var(--studio-surface-soft, #f7f6f2); }
+
+    .onenote-order-session {
+      margin-left: 6px;
+      padding: 1px 6px;
+      border-radius: 999px;
+      background: var(--studio-pine-soft, #ebf7f2);
+      color: var(--studio-pine-deep, #065f46);
+      font-size: 10.5px;
+      font-weight: 500;
+      vertical-align: 1px;
+    }
+
+    /* ===== 统一回收站：克制分段与单卡列表（保持在 43px 齐平顶栏下方，不被 z-30 工具栏遮挡） ===== */
+    /* 修复 #questionListContainer { display: flex } 盖住 Tailwind .hidden 的问题，避免切进回收站/时间轴时上方留半屏空白 */
+    #questionListContainer.hidden,
+    #recycleBinPanel.hidden,
+    #onenoteTimelinePanel.hidden {
+      display: none;
+    }
+    main.eagle-main { position: relative; }
+    #recycleBinPanel.rb-panel {
+      padding: 0;
+      background: var(--studio-canvas, #f8fafc);
+    }
+    .rb-page { max-width: 940px; margin: 0 auto; padding: 22px 26px 44px; }
+    .rb-head { display: flex; align-items: flex-start; gap: 12px; }
+    .rb-head-main { min-width: 0; flex: 1; }
+    .rb-head-title { display: flex; align-items: baseline; gap: 8px; }
+    .rb-head-title h2 { margin: 0; font-size: 16px; font-weight: 800; color: #0f172a; letter-spacing: .01em; }
+    .rb-badge { font-size: 11.5px; font-weight: 600; color: #9aa6b6; font-variant-numeric: tabular-nums; }
+    .rb-badge.has { color: #b45309; }
+    .rb-head-desc { margin: 4px 0 0; font-size: 11.5px; line-height: 1.6; color: #9aa6b6; }
+    .rb-head-actions { margin-left: auto; flex: 0 0 auto; }
+    .rb-btn-empty {
+      display: inline-flex; align-items: center; gap: 5px; height: 28px; padding: 0 10px;
+      border-radius: 8px; border: 1px solid transparent; background: transparent;
+      color: #be123c; font-size: 11.5px; font-weight: 600; cursor: pointer; transition: .14s;
+    }
+    .rb-btn-empty:hover { background: #fff1f2; border-color: #fecdd3; }
+    .rb-btn-empty:disabled { color: #cbd5e1; cursor: not-allowed; background: transparent; border-color: transparent; }
+    .rb-divider { height: 1px; background: #eceff4; margin: 13px 0 0; }
+    .rb-tabs { display: flex; flex-wrap: wrap; gap: 18px; }
+    .rb-tab {
+      position: relative; display: inline-flex; align-items: baseline; gap: 5px;
+      height: 36px; padding: 0; border: 0; background: transparent; cursor: pointer;
+      font-size: 12.5px; font-weight: 600; color: #64748b; transition: color .14s;
+    }
+    .rb-tab .n { font-size: 11px; font-weight: 600; color: #b6bfcc; font-variant-numeric: tabular-nums; }
+    .rb-tab::after { content: ''; position: absolute; left: 0; right: 0; bottom: 0; height: 2px; border-radius: 2px; background: transparent; transition: background-color .14s; }
+    .rb-tab:hover { color: #0f172a; }
+    .rb-tab.is-on { color: #0f172a; }
+    .rb-tab.is-on .n { color: #0f172a; }
+    .rb-tab.is-on::after { background: #0f172a; }
+    .rb-tab.is-zero { color: #b6bfcc; }
+    .rb-list {
+      margin-top: 12px; display: block; overflow: hidden;
+      border-radius: 14px; background: #fff; border: 1px solid #e8edf5;
+      box-shadow: 0 1px 2px rgba(15, 23, 42, .03), 0 18px 36px -32px rgba(15, 23, 42, .45);
+    }
+    .rb-list.is-empty { background: transparent; border: 0; box-shadow: none; }
+    .rb-row { display: flex; align-items: center; gap: 12px; padding: 11px 16px; transition: background-color .12s; }
+    .rb-row + .rb-row { border-top: 1px solid #f1f4f9; }
+    .rb-row:hover { background: #fafbfd; }
+    .rb-ico {
+      width: 30px; height: 30px; flex: 0 0 auto; border-radius: 9px;
+      display: flex; align-items: center; justify-content: center; font-size: 14px; border: 1px solid transparent;
+    }
+    .rb-ico.k-book { background: #eff6ff; border-color: #dbeafe; }
+    .rb-ico.k-paper { background: #eef2ff; border-color: #e0e7ff; }
+    .rb-ico.k-question { background: #ecfeff; border-color: #cffafe; }
+    .rb-ico.k-folder { background: #fffbeb; border-color: #fef3c7; }
+    .rb-ico.k-smart { background: #f5f3ff; border-color: #ede9fe; }
+    .rb-main { min-width: 0; flex: 1; }
+    .rb-title { display: flex; align-items: center; gap: 7px; min-width: 0; }
+    .rb-name { font-size: 12.5px; font-weight: 600; color: #1e293b; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+    .rb-tag { font-size: 10px; font-weight: 600; padding: 1px 6px; border-radius: 5px; background: #f4f6fa; color: #7d8ba1; border: 0; flex: 0 0 auto; }
+    .rb-tag.warn { background: #fdf6e7; color: #a16207; }
+    .rb-meta { margin-top: 2px; font-size: 11px; color: #9aa6b6; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+    .rb-acts { display: flex; align-items: center; gap: 4px; flex: 0 0 auto; }
+    .rb-act {
+      height: 26px; padding: 0 9px; border-radius: 7px; font-size: 11.5px; font-weight: 600;
+      cursor: pointer; border: 1px solid transparent; background: transparent; transition: .12s;
+    }
+    .rb-act.restore { color: #047857; border-color: #d9f0e5; }
+    .rb-act.restore:hover { background: #ecfdf5; border-color: #a7f3d0; }
+    .rb-act.purge { color: #94a3b8; }
+    .rb-act.purge:hover { color: #be123c; background: #fff1f2; border-color: #fecdd3; }
+    .rb-empty { padding: 62px 0; text-align: center; color: #9aa6b6; font-size: 12px; line-height: 1.85; }
+    .rb-empty .big { display: block; font-size: 24px; margin-bottom: 8px; opacity: .55; }
+    .rb-error { margin-top: 10px; padding: 9px 12px; border-radius: 10px; border: 1px solid #fecdd3; background: #fff1f2; color: #be123c; font-size: 11.5px; }

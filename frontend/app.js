@@ -13,8 +13,8 @@ const QBUpload = (() => {
     { category: "photo", label: "照片", extension: /\.(jpe?g|png|webp)$/i, mime: /^image\/(jpeg|png|webp)$/i },
     { category: "pdf", label: "PDF", extension: /\.pdf$/i, mime: /^application\/pdf$/i },
     {
-      category: "docx", label: "Word", extension: /\.docx$/i,
-      mime: /^application\/vnd\.openxmlformats-officedocument\.wordprocessingml\.document$/i
+      category: "docx", label: "Word", extension: /\.(docx|doc)$/i,
+      mime: /^(application\/vnd\.openxmlformats-officedocument\.wordprocessingml\.document|application\/msword)$/i
     }
   ];
 
@@ -811,12 +811,15 @@ const QBRegionWait = (() => {
 const QBManualCrop = (() => {
   // Question numbers belong to their group. An automatic group choice must
   // avoid every currently visible number until the server resolves the group.
+  // 题号上限：原来卡在 999，用户 2026-12-01 反馈「只能写入 1~999 序号」。
+  // 合书后同一题组里的题号会一路往上走，999 先撞上；后端已放宽到同一个数。
+  const MAX_CROP_QUESTION_NUMBER = 9999;
   function nextCropNumber(questions, start = 1, groupId = null) {
     const used = new Set((questions || []).filter((q) => groupId == null || Number(q.group?.id) === Number(groupId))
       .map((q) => Number(q.number)));
-    const first = Number.isInteger(start) && start >= 1 && start <= 999 ? start : 1;
-    for (let i = 0; i < 999; i += 1) {
-      const number = (first - 1 + i) % 999 + 1;
+    const first = Number.isInteger(start) && start >= 1 && start <= MAX_CROP_QUESTION_NUMBER ? start : 1;
+    for (let i = 0; i < MAX_CROP_QUESTION_NUMBER; i += 1) {
+      const number = (first - 1 + i) % MAX_CROP_QUESTION_NUMBER + 1;
       if (!used.has(number)) return number;
     }
     return null;
@@ -1161,11 +1164,11 @@ if (typeof window !== "undefined" && typeof document !== "undefined") {
     return node;
   }
 
-  async function api(path, { method = "GET", body, form, signal } = {}) {
+  async function api(path, { method = "GET", body, form, headers, signal } = {}) {
     if (window.QBApi?.request) {
-      return window.QBApi.request(path, { method, body, form, signal });
+      return window.QBApi.request(path, { method, body, form, headers, signal });
     }
-    const options = { method, headers: {}, cache: "no-store" };
+    const options = { method, headers: Object.assign({}, headers || {}), cache: "no-store" };
     if (signal) options.signal = signal;
     if (method !== "GET") options.headers["X-QB-Request"] = "1";
     if (form) options.body = form;
@@ -1393,8 +1396,13 @@ if (typeof window !== "undefined" && typeof document !== "undefined") {
     return needsCheck(q) || needsGeneralReview(q);
   }
 
-  function anyDialogOpen() {
+  function nativeDialogOpen() {
     return [...document.querySelectorAll("dialog")].some((dialog) => dialog.open);
+  }
+
+  function anyDialogOpen() {
+    return nativeDialogOpen()
+      || Boolean(document.getElementById("settingsHome")?.classList.contains("is-modal-overlay"));
   }
 
   // ---------------------------------------------------------------- 配置与试卷列表
@@ -2971,7 +2979,7 @@ if (typeof window !== "undefined" && typeof document !== "undefined") {
   function viewTop() {
     // 全屏时顶栏收起，高度是 0，不能当成没取到。
     const bar = document.querySelector(".topbar");
-    return (bar ? bar.offsetHeight : 56) + ($("toolbar")?.offsetHeight || 0);
+    return (bar ? bar.offsetHeight : 0) + ($("toolbar")?.offsetHeight || 0);
   }
 
   function onScreen(card) {
@@ -3516,31 +3524,8 @@ if (typeof window !== "undefined" && typeof document !== "undefined") {
     void openPaperContextMenu({ clientX: rect.left, clientY: rect.bottom + 6 }, state.paperId);
   });
 
-  /**
-   * 切换左侧试卷与章节侧边栏收起状态，并在本地持久化
-   * @param {boolean} collapsed 是否收起侧栏
-   */
-  function setEntrySidebarCollapsed(collapsed) {
-    const next = Boolean(collapsed);
-    document.documentElement.classList.toggle("entry-sidebar-collapsed", next);
-    const toggle = $("entrySidebarToggle");
-    if (toggle) {
-      toggle.setAttribute("aria-pressed", String(next));
-      const label = next ? "展开待录列表" : "收起待录列表";
-      toggle.setAttribute("aria-label", label);
-      toggle.title = `${label}（快捷键 [）`;
-    }
-    writePref("qb-entry-sidebar-collapsed", next ? "1" : "0");
-  }
-
-  if (typeof readPref === "function" && readPref("qb-entry-sidebar-collapsed") === "1") {
-    setEntrySidebarCollapsed(true);
-  }
-  $("entrySidebarToggle")?.addEventListener("click", (event) => {
-    const collapsed = !document.documentElement.classList.contains("entry-sidebar-collapsed");
-    setEntrySidebarCollapsed(collapsed);
-    releaseToggleFocus(event);
-  });
+  // 录入页左侧待录列表不再收起（需要大画面审核直接使用「全屏」模式）。
+  document.documentElement.classList.remove("entry-sidebar-collapsed");
 
   $("entryChapterToggle")?.addEventListener("click", () => {
     const nav = $("entryChapterNav");
@@ -3569,14 +3554,6 @@ if (typeof window !== "undefined" && typeof document !== "undefined") {
       event.preventDefault();
       closePaperContextMenu();
       return;
-    }
-    if (event.key === "[" && !event.ctrlKey && !event.metaKey && !event.altKey) {
-      const active = document.activeElement;
-      if (active && (/^(INPUT|TEXTAREA|SELECT)$/.test(active.tagName) || active.isContentEditable)) return;
-      if (window.location.pathname === "/settings") return;
-      if (document.querySelector("dialog[open]") || document.documentElement.classList.contains("review-fullscreen")) return;
-      event.preventDefault();
-      setEntrySidebarCollapsed(!document.documentElement.classList.contains("entry-sidebar-collapsed"));
     }
   }, true);
   $("paperMenu")?.querySelector(".paper-menu-panel")?.addEventListener("click", (event) => {
@@ -4471,6 +4448,184 @@ if (typeof window !== "undefined" && typeof document !== "undefined") {
     return panel;
   }
 
+  function similarityBanner(q) {
+    const matches = Array.isArray(q?.similarity_matches) ? q.similarity_matches : [];
+    if (!matches.length) return null;
+    const match = matches[0];
+    const isVariant = match.kind === "variant";
+    const banner = el("div", `similarity-banner${isVariant ? " is-variant" : ""}`);
+    const text = el("div", "similarity-banner-text");
+    const numText = match.number ? `第 ${match.number} 题` : match.short_id;
+    const msg = isVariant
+      ? `🔗 库内发现同源变式题：《${match.source_filename || "题库原题"}》${numText}（相似度 ${Math.round((match.score || 0) * 100)}%）`
+      : `💡 库内已有高度相似原题：《${match.source_filename || "题库原题"}》${numText}`;
+    text.append(el("span", "", msg));
+    if (q.bind_variant_pub_id && q.bind_variant_pub_id === match.publication_id) {
+      text.append(el("span", "similarity-variant-tag", "✓ 通过入库后自动绑为变式"));
+    }
+    const actions = el("div", "similarity-banner-actions");
+    const compareBtn = button(isVariant ? "对比 / 绑为变式" : "点开对比处理", "small", (event) => {
+      event.stopPropagation();
+      openSimilarityDialog(q, match);
+    });
+    actions.append(compareBtn);
+    banner.append(text, actions);
+    return banner;
+  }
+
+  function openSimilarityDialog(q, match) {
+    const dlg = $("similarityDialog");
+    const body = $("similarityDialogBody");
+    const sub = $("similarityDialogSub");
+    const mergeBtn = $("similarityMergeBtn");
+    const bindBtn = $("similarityBindVariantBtn");
+    const keepBtn = $("similarityKeepBtn");
+    const skipBtn = $("similaritySkipBtn");
+    if (!dlg || !body) return;
+
+    const isVariant = match.kind === "variant";
+    $("similarityDialogTitle").textContent = isVariant ? "发现同源变式题 · 核对处理" : "发现高度相似原题 · 核对处理";
+    if (sub) {
+      sub.textContent = isVariant
+        ? "两题题干结构高度相似且数值/局部条件不同。你可以按独立题入库并互绑为「变式题组」，之后组卷可一键换变式。"
+        : "若本题来自学生错题卷/批注卷，建议点「合并证据」：题库列表保持 1 题不重复，同时把本卷手写截图归档进原题核验证据栏。";
+    }
+
+    body.replaceChildren();
+    const grid = el("div", "similarity-compare-grid");
+
+    const leftPane = el("section", "similarity-pane");
+    const leftHead = el("div", "similarity-pane-head");
+    leftHead.append(el("span", "", `当前待审第 ${q.number} 题`), el("span", "hint", q.body_mode === "source_image" ? "原图" : "文字"));
+    leftPane.append(leftHead);
+    if (Array.isArray(q.regions) && q.regions.length) {
+      leftPane.append(cropView(q.regions, { figures: q.figures || [], capToNatural: true, questionId: q.id }));
+    }
+    const leftRendered = el("div", "rendered");
+    R.renderQuestion(leftRendered, content(q), { showNumber: false, showAnswer: "collapsed" });
+    leftPane.append(leftRendered);
+
+    const rightPane = el("section", "similarity-pane");
+    const rightHead = el("div", "similarity-pane-head");
+    rightHead.append(
+      el("span", "", `题库原题 ${match.short_id || ""}`),
+      el("span", "hint", match.has_answer ? "已有答案/解析" : "暂无解析")
+    );
+    rightPane.append(
+      rightHead,
+      el("div", "similarity-pane-meta", `来源：《${match.source_filename || "未命名"}》${match.number ? ` · 第 ${match.number} 题` : ""}`)
+    );
+    const rightRendered = el("div", "rendered");
+    R.renderQuestion(rightRendered, {
+      number: match.number || 1,
+      question_type: match.question_type || "unknown",
+      stem: match.stem || "",
+      options: match.options || {},
+      answer: match.answer || "",
+      figures: []
+    }, { showNumber: false, showAnswer: match.answer ? "collapsed" : false });
+    rightPane.append(rightRendered);
+    if (Array.isArray(match.tags) && match.tags.length) {
+      const tagsWrap = el("div", "similarity-pane-tags");
+      match.tags.forEach((tag) => tagsWrap.append(el("span", "", tag)));
+      rightPane.append(tagsWrap);
+    }
+
+    grid.append(leftPane, rightPane);
+    body.append(grid);
+
+    const setBusy = (busy) => {
+      [mergeBtn, bindBtn, keepBtn, skipBtn].forEach((btn) => { if (btn) btn.disabled = busy; });
+    };
+
+    if (mergeBtn) {
+      mergeBtn.hidden = Boolean(q.publication);
+      mergeBtn.onclick = async () => {
+        const paperId = state.paperId;
+        setBusy(true);
+        try {
+          const data = await api(`/api/questions/${q.id}/merge-duplicate`, {
+            method: "POST",
+            body: { target_publication_id: match.publication_id }
+          });
+          dlg.close();
+          if (state.paperId === paperId) {
+            state.questions = state.questions.filter((item) => item.id !== q.id);
+            state.rendered.delete(q.id);
+            state.expanded.delete(q.id);
+            state.editing.delete(q.id);
+            if (state.current === q.id) {
+              state.current = state.questions.find(visible)?.id ?? state.questions[0]?.id ?? null;
+            }
+            if (data.paper) updatePaperFromResponse(data.paper);
+            renderPaper();
+          }
+          toast(`已将本题手写原图归档至 ${data.target_short_id || match.short_id || "原题"} 核验证据（不重复入库）`, "success", data.undo_batch_id ? {
+            label: "撤销",
+            onClick: () => restoreDeletedBatch(paperId, data.undo_batch_id)
+          } : null);
+        } catch (error) {
+          toast(error.message || "合并证据失败", "error");
+        } finally {
+          setBusy(false);
+        }
+      };
+    }
+
+    if (bindBtn) {
+      bindBtn.onclick = async () => {
+        setBusy(true);
+        try {
+          await api(`/api/questions/${q.id}/similarity-preference`, {
+            method: "POST",
+            body: { target_publication_id: match.publication_id, mode: "bind_variant" }
+          });
+          q.bind_variant_pub_id = match.publication_id;
+          state.rendered.delete(q.id);
+          dlg.close();
+          renderCards();
+          toast(`已标记：本题核对入库后自动与 ${match.short_id || "原题"} 互绑为变式题组`, "success");
+        } catch (error) {
+          toast(error.message || "设置失败", "error");
+        } finally {
+          setBusy(false);
+        }
+      };
+    }
+
+    if (keepBtn) {
+      keepBtn.onclick = async () => {
+        setBusy(true);
+        try {
+          await api(`/api/questions/${q.id}/similarity-preference`, {
+            method: "POST",
+            body: { target_publication_id: match.publication_id, mode: "keep_independent" }
+          });
+          q.similarity_matches = (q.similarity_matches || []).filter((item) => item.publication_id !== match.publication_id);
+          if (q.bind_variant_pub_id === match.publication_id) q.bind_variant_pub_id = null;
+          state.rendered.delete(q.id);
+          dlg.close();
+          renderCards();
+          toast("已忽略本条提醒，将保留为独立题", "info");
+        } catch (error) {
+          toast(error.message || "操作失败", "error");
+        } finally {
+          setBusy(false);
+        }
+      };
+    }
+
+    if (skipBtn) {
+      skipBtn.onclick = async () => {
+        dlg.close();
+        await deleteQuestion(q);
+      };
+    }
+
+    setBusy(false);
+    dlg.showModal();
+  }
+
   function content(q) {
     return {
       number: q.number,
@@ -4608,6 +4763,8 @@ if (typeof window !== "undefined" && typeof document !== "undefined") {
     if (flags) body.append(flags);
     const disagreement = disagreementPanel(q);
     if (disagreement) body.append(disagreement);
+    const simBanner = !approved ? similarityBanner(q) : null;
+    if (simBanner) body.append(simBanner);
 
     if (q.origin) {
       const origin = el("p", "card-origin");
@@ -4658,10 +4815,7 @@ if (typeof window !== "undefined" && typeof document !== "undefined") {
     if (q.publication?.id) {
       actions.append(button("在题库中看", "", () => {
         window.location.href = `/eagle?q=${encodeURIComponent(q.publication.id)}`;
-      }, "到题库工作台里找到这道题，看它的标签、答案和入库版本"));
-      actions.append(button("编答案/解析", "quiet", () => {
-        window.location.href = `/eagle?q=${encodeURIComponent(q.publication.id)}&edit_solution=1`;
-      }, "去题库工作台打开统一答案解析编辑器，编写标准答案与解析"));
+      }, "到题库工作台里找到这道题，看它的标签、版本化答案解析和入库记录"));
     }
     const more = el("details", "more");
     const summary = el("summary", "", "更多");
@@ -5767,7 +5921,7 @@ if (typeof window !== "undefined" && typeof document !== "undefined") {
 
   // 1.26.16：每个区开头一句引导 —— 这一区管什么、要不要管。
   const SETTINGS_AREA_LEADS = {
-    settingsGeneral: "填好这一区，识读和生成答案就能用。密钥只加密保存在这台电脑上。",
+    settingsGeneral: "配置整卷自动切题、看图读题和生成答案所用的服务。",
     settingsDisplay: "只改这台电脑上的显示和导出，不改题库里的题。",
     settingsTransfer: "换电脑、备份，或者把两台电脑的题库并到一起，都在这里。备份不联网，也不上传。",
     settingsReview: "先挑一种切题方式，别的随时能换。",
@@ -5776,6 +5930,7 @@ if (typeof window !== "undefined" && typeof document !== "undefined") {
 
   function showSettingsTab(id, { updateHash = true } = {}) {
     if (!Object.hasOwn(SETTINGS_HASHES, id)) id = "settingsGeneral";
+    if (id !== "settingsGeneral") window.APISettings?.hideSecrets?.();
     document.querySelectorAll("[data-settings-tab]").forEach((tab) => {
       const active = tab.dataset.settingsTab === id;
       tab.setAttribute("aria-selected", String(active));
@@ -5786,6 +5941,7 @@ if (typeof window !== "undefined" && typeof document !== "undefined") {
     if (lead) lead.textContent = SETTINGS_AREA_LEADS[id] || SETTINGS_AREA_LEADS.settingsGeneral;
     if (id === "settingsDisplay") void window.ExportSettings?.refresh?.();
     if (id === "settingsTransfer") void window.LibraryTransfer?.refresh?.();
+    if (id === "settingsReview") void window.AssistantConnect?.mount?.($("settingsAiConnectMount"));
     const scroller = document.querySelector("#settingsDialog .settings-scroll");
     if (scroller) scroller.scrollTop = 0;
     if (window.location.pathname === "/settings" && updateHash) {
@@ -5818,9 +5974,10 @@ if (typeof window !== "undefined" && typeof document !== "undefined") {
   document.querySelectorAll("[data-settings-tab]").forEach((tab, index, tabs) => {
     tab.addEventListener("click", () => showSettingsTab(tab.dataset.settingsTab));
     tab.addEventListener("keydown", (event) => {
-      if (!["ArrowLeft", "ArrowRight"].includes(event.key)) return;
+      if (!["ArrowLeft", "ArrowRight", "ArrowUp", "ArrowDown"].includes(event.key)) return;
       event.preventDefault();
-      const next = tabs[(index + (event.key === "ArrowRight" ? 1 : -1) + tabs.length) % tabs.length];
+      const step = event.key === "ArrowRight" || event.key === "ArrowDown" ? 1 : -1;
+      const next = tabs[(index + step + tabs.length) % tabs.length];
       showSettingsTab(next.dataset.settingsTab);
       next.focus();
     });
@@ -5890,16 +6047,276 @@ if (typeof window !== "undefined" && typeof document !== "undefined") {
     requestAnimationFrame(() => { if (!anyDialogOpen()) $("settingsTitle").focus({ preventScroll: true }); });
   }
 
+  let settingsOverlayOpen = false;
+  function openSettingsOverlay({ tab = "settingsGeneral", focusAiConnect = false } = {}) {
+    const home = $("settingsHome");
+    if (!home) return;
+    settingsOverlayOpen = true;
+    home.classList.add("is-modal-overlay");
+    home.hidden = false;
+    if ($("settingsOverlayClose")) $("settingsOverlayClose").hidden = false;
+    document.body.classList.add("settings-overlay-open");
+    void loadFeatureSwitches();
+    $("settingsLens").checked = state.lens;
+    $("settingsAutoExpand").checked = state.autoExpand;
+    const targetTab = focusAiConnect ? "settingsReview" : tab;
+    showSettingsTab(targetTab, { updateHash: false });
+    void loadStatus();
+    void showCredentialInline();
+    if (focusAiConnect) {
+      const aiDetails = $("settingsAiConnect");
+      if (aiDetails) {
+        aiDetails.open = true;
+        void window.AssistantConnect?.mount?.($("settingsAiConnectMount"));
+        requestAnimationFrame(() => {
+          if (typeof aiDetails.scrollIntoView === "function") aiDetails.scrollIntoView({ block: "nearest" });
+        });
+      }
+    }
+    requestAnimationFrame(() => {
+      if (!nativeDialogOpen()) $("settingsTitle")?.focus({ preventScroll: true });
+    });
+  }
+
+  async function closeSettingsOverlay() {
+    if (!settingsOverlayOpen) return true;
+    const allowed = await prepareSettingsLeave();
+    if (!allowed) return false;
+    window.APISettings?.hideSecrets?.();
+    const home = $("settingsHome");
+    if (home) {
+      home.hidden = true;
+      home.classList.remove("is-modal-overlay");
+    }
+    if ($("settingsOverlayClose")) $("settingsOverlayClose").hidden = true;
+    document.body.classList.remove("settings-overlay-open");
+    settingsOverlayOpen = false;
+    return true;
+  }
+
   $("settingsButton").addEventListener("click", (event) => {
-    if (window.location.pathname === "/settings") { event.preventDefault(); openSettings(); }
+    event.preventDefault();
+    if (window.location.pathname === "/settings") {
+      openSettings();
+    } else {
+      openSettingsOverlay();
+    }
+  });
+  $("settingsOverlayClose")?.addEventListener("click", () => { void closeSettingsOverlay(); });
+  document.addEventListener("keydown", (event) => {
+    if (settingsOverlayOpen && event.key === "Escape" && !nativeDialogOpen()) {
+      event.preventDefault();
+      void closeSettingsOverlay();
+    }
+  });
+  $("emptyConnectAi")?.addEventListener("click", () => {
+    openSettingsOverlay({ tab: "settingsReview", focusAiConnect: true });
   });
   document.addEventListener("api-config-saved", () => { void loadFeatureSwitches(); void loadStatus(); });
   document.addEventListener("library-ai-settings-saved", () => { void loadFeatureSwitches(); });
   $("settingsLens").addEventListener("change", (event) => setLens(event.target.checked));
+  function bindOfficialUpdate() {
+    const toggle = $("settingsAutoUpdate");
+    const line = $("updateStatusLine");
+    const install = $("updateInstallButton");
+    const floatCard = $("updateFloatCard");
+    const floatTitle = $("updateFloatTitle");
+    const floatSub = $("updateFloatSub");
+    const floatList = $("updateFloatHighlights");
+    const floatStatus = $("updateFloatStatus");
+    const floatInstall = $("updateFloatInstall");
+    const floatLater = $("updateFloatLater");
+    const floatClose = $("updateFloatClose");
+    const floatAbout = $("updateFloatAbout");
+    if (!toggle || !line || !install) return;
+
+    let currentLatest = "";
+    const dismissKey = (ver) => `tiyouju-update-dismissed:${String(ver || "").trim()}`;
+    const isDismissed = (ver) => {
+      if (!ver) return false;
+      try {
+        return sessionStorage.getItem(dismissKey(ver)) === "1";
+      } catch {
+        return false;
+      }
+    };
+    const markDismissed = (ver) => {
+      if (!ver) return;
+      try {
+        sessionStorage.setItem(dismissKey(ver), "1");
+      } catch {}
+    };
+    const formatBytes = (bytes) => {
+      const n = Number(bytes) || 0;
+      if (n <= 0) return "0 MB";
+      if (n < 1024 * 1024) return `${(n / 1024).toFixed(0)} KB`;
+      return `${(n / (1024 * 1024)).toFixed(1)} MB`;
+    };
+    const formatSpeed = (bps) => {
+      const n = Number(bps) || 0;
+      if (n <= 0) return "测速中…";
+      if (n >= 1024 * 1024) return `${(n / (1024 * 1024)).toFixed(2)} MB/s`;
+      return `${(n / 1024).toFixed(0)} KB/s`;
+    };
+    const formatEta = (sec) => {
+      const s = Number(sec);
+      if (!Number.isFinite(s) || s <= 0) return "";
+      if (s < 60) return ` · 约剩 ${Math.ceil(s)} 秒`;
+      return ` · 约剩 ${Math.floor(s / 60)} 分 ${Math.ceil(s % 60)} 秒`;
+    };
+    const renderProgressBox = (prefix, progress) => {
+      const box = $(`${prefix}Progress`);
+      if (!box) return;
+      const fill = $(`${prefix}ProgressFill`);
+      if (!progress || ["idle", "failed", "cancelled"].includes(progress.status)) {
+        box.hidden = true;
+        if (fill) fill.classList.remove("is-indeterminate");
+        return;
+      }
+      box.hidden = false;
+      const status = String(progress.status || "");
+      const total = Number(progress.bytes_total) || 0;
+      const done = Number(progress.bytes_downloaded) || 0;
+      const pct = Number(progress.percent) || 0;
+      const indeterminate = status === "preparing" || (status === "downloading" && total <= 0);
+      const stage = $(`${prefix}ProgressStage`);
+      const pctEl = $(`${prefix}ProgressPct`);
+      const bytesEl = $(`${prefix}ProgressBytes`);
+      const speedEl = $(`${prefix}ProgressSpeed`);
+      if (stage) stage.textContent = progress.stage_label || "正在从官网下载更新…";
+      if (pctEl) pctEl.textContent = indeterminate ? "准备中" : `${pct.toFixed(total > 0 && pct < 100 ? 1 : 0)}%`;
+      if (fill) {
+        fill.classList.toggle("is-indeterminate", indeterminate);
+        fill.style.width = indeterminate ? "38%" : `${Math.max(0, Math.min(100, pct))}%`;
+      }
+      if (bytesEl) {
+        bytesEl.textContent = total > 0
+          ? `${formatBytes(done)} / ${formatBytes(total)}`
+          : (done > 0 ? `已下载 ${formatBytes(done)}` : "正在连接 tiyouju.com…");
+      }
+      if (speedEl) {
+        if (status === "ready") speedEl.textContent = "安装包已校验";
+        else if (status === "cancelling") speedEl.textContent = "正在停止下载…";
+        else if (status === "verifying") speedEl.textContent = "正在校验 SHA-256…";
+        else if (status === "backing_up") speedEl.textContent = "正在备份题库…";
+        else if (status === "launching" || status === "succeeded") speedEl.textContent = "即将启动安装程序";
+        else speedEl.textContent = `${formatSpeed(progress.speed_bps)}${formatEta(progress.eta_seconds)}`;
+      }
+    };
+    const setFloatStatus = (text, isError = false) => {
+      if (!floatStatus) return;
+      floatStatus.textContent = text || "";
+      floatStatus.hidden = !text;
+      floatStatus.classList.toggle("is-error", Boolean(isError));
+    };
+    const showFloatPopup = (data) => {
+      if (!floatCard || !data || !data.update_available || isDismissed(data.latest)) return;
+      currentLatest = String(data.latest || "").trim();
+      if (floatTitle) floatTitle.textContent = `v${currentLatest}`;
+      if (floatSub) floatSub.textContent = `当前版本 v${data.current} → 官网最新版 v${currentLatest}`;
+      if (floatList) {
+        floatList.textContent = "";
+        const items = Array.isArray(data.highlights) && data.highlights.length
+          ? data.highlights.slice(0, 3)
+          : [];
+        items.forEach((item) => {
+          const li = document.createElement("li");
+          li.textContent = String(item);
+          floatList.appendChild(li);
+        });
+        floatList.hidden = items.length === 0;
+      }
+      controller.updateLatest(data);
+      floatCard.hidden = false;
+    };
+    const hideFloatPopup = () => {
+      if (currentLatest) markDismissed(currentLatest);
+      if (floatCard) floatCard.hidden = true;
+    };
+    const controller = window.QBUpdate.create({
+      request: async (path, options = {}) => {
+        const data = await api(path, { ...options, headers: { "X-QB-Request": "1" } });
+        if (path.startsWith("/api/update/check")) {
+          toggle.checked = data.auto_check !== false;
+          if (data.update_available) showFloatPopup(data);
+        }
+        return data;
+      },
+      installBlock: () => {
+        if (editGuard.hasPendingWork() || window.APISettings?.hasUnsavedChanges?.() || window.APISettings?.isMutating?.()) {
+          return "安装包已校验。请先处理手头的编辑，再点「继续安装」。";
+        }
+        return "";
+      },
+      onChange: (state) => {
+        window.QBUpdate.renderPlan($("updateAboutPlan"), state);
+        window.QBUpdate.renderPlan($("updateFloatPlan"), state);
+        window.QBUpdate.renderHandoff(state);
+        renderProgressBox("updateAbout", state.progress);
+        renderProgressBox("updateFloat", state.progress);
+        for (const btn of [install, floatInstall]) {
+          if (!btn) continue;
+          btn.disabled = state.disabled; btn.textContent = state.label; btn.hidden = !state.visible;
+        }
+        for (const id of ["updateCancelButton", "updateFloatCancel"]) {
+          const btn = $(id);
+          if (!btn) continue;
+          btn.hidden = !state.cancelVisible; btn.disabled = state.cancelDisabled;
+          btn.textContent = state.progress.status === "cancelling" ? "正在取消…" : "取消下载";
+        }
+        $("updateCheckButton").disabled = state.checkDisabled;
+        $("updateCheckButton").textContent = state.checking ? "正在检查…" : "检查更新";
+        line.textContent = state.message;
+        setFloatStatus(state.message, state.error);
+      }
+    });
+    const runInstall = () => controller.start();
+    for (const id of ["updateCancelButton", "updateFloatCancel"]) {
+      $(id)?.addEventListener("click", () => { void controller.cancel(); });
+    }
+
+    if (floatLater) floatLater.addEventListener("click", hideFloatPopup);
+    if (floatClose) floatClose.addEventListener("click", hideFloatPopup);
+    if (floatInstall) floatInstall.addEventListener("click", () => { void runInstall(); });
+    if (floatAbout) {
+      floatAbout.addEventListener("click", () => {
+        if (floatCard) floatCard.hidden = true;
+        if (window.location.pathname === "/settings") {
+          showSettingsTab("settingsAbout");
+          openSettings();
+        } else {
+          openSettingsOverlay({ tab: "settingsAbout" });
+        }
+      });
+    }
+
+    const check = async (auto) => {
+      await controller.check(auto);
+    };
+    toggle.addEventListener("change", async () => {
+      try {
+        const data = await api("/api/update/settings", { method: "POST", body: { auto_check: toggle.checked } });
+        toggle.checked = data.auto_check !== false;
+      } catch (error) {
+        line.textContent = error.message || "没能保存这个开关。";
+      }
+    });
+    $("updateCheckButton").addEventListener("click", () => check(false));
+    install.addEventListener("click", () => { void runInstall(); });
+    $("settingsAiConnect")?.addEventListener("toggle", (event) => {
+      if (event.currentTarget.open) {
+        void window.AssistantConnect?.mount?.($("settingsAiConnectMount"));
+      }
+    });
+    void check(true);
+    void controller.refresh().catch(() => {});
+  }
+
   $("settingsAutoExpand").addEventListener("change", (event) => {
     state.autoExpand = event.target.checked;
     writePref("qb-auto-expand", state.autoExpand ? "1" : "0");
   });
+  bindOfficialUpdate();
   $("settingsRename").addEventListener("click", () => closeSettingsThen(openRenameDialog));
   $("settingsReparse").addEventListener("click", () => closeSettingsThen(reparsePaper));
   $("settingsStop").addEventListener("click", () => closeSettingsThen(stopPaper));
@@ -7065,6 +7482,7 @@ if (typeof window !== "undefined" && typeof document !== "undefined") {
     }
     renderPageTabs();
     renderStage();
+    if (typeof syncPageModeTabs === "function") syncPageModeTabs();
     $("pageDialog").showModal();
     trackCropDraft();
     requestPageZoom();
@@ -7074,6 +7492,30 @@ if (typeof window !== "undefined" && typeof document !== "undefined") {
   $("groupSelect").addEventListener("change", () => {
     if (dialog.mode !== "new" || dialog.saving) return;
     $("numberInput").value = QBManualCrop.nextCropNumber(state.questions, 1, $("groupSelect").value || null) ?? "";
+  });
+
+  function syncPageModeTabs() {
+    const switcher = $("pageModeSwitch");
+    if (!switcher) return;
+    const canSwitch = Boolean(dialog.question) && ["regions", "figures", "read"].includes(dialog.mode);
+    switcher.hidden = !canSwitch;
+    if (!canSwitch) return;
+    const figsBtn = $("pageModeFigures");
+    if (figsBtn) figsBtn.hidden = dialog.question?.body_mode === "source_image";
+    switcher.querySelectorAll("[data-page-mode]").forEach((btn) => {
+      const active = btn.dataset.pageMode === dialog.mode;
+      btn.setAttribute("aria-pressed", String(active));
+      btn.classList.toggle("is-active", active);
+    });
+  }
+
+  $("pageModeSwitch")?.addEventListener("click", (event) => {
+    const btn = event.target.closest("[data-page-mode]");
+    if (!btn) return;
+    const targetMode = btn.dataset.pageMode;
+    if (!targetMode || targetMode === dialog.mode || !dialog.question || dialog.saving || dialog.closing) return;
+    const q = questionById(dialog.question.id) || dialog.question;
+    openPageDialog(targetMode, q, { page: dialog.page });
   });
 
   function applyPageZoom() {
@@ -7108,9 +7550,14 @@ if (typeof window !== "undefined" && typeof document !== "undefined") {
         if (dialog.session !== session || !$("pageDialog").open) return;
         dialog.zoomFrame = 0;
         if (mode && dialog.drag) return;
+        const surface = $("pageStage").querySelector(".stage-surface");
+        // 适页 / 适宽是让整页回到右栏里。居中用的大边距如果留着，
+        // 页会缩在右下角的空白里，切换模式后再点缩放尤其明显。
+        if (mode) clearLayoutCenterMargins(surface);
         if (mode) dialog.zoomMode = mode;
         applyPageZoom();
         if (mode) $("pageStage").scrollTo({ top: 0, left: 0 });
+        else if (surface && dialog.layoutFocus) centerLayoutFocus(surface);
       });
     });
     return true;
@@ -7761,7 +8208,7 @@ if (typeof window !== "undefined" && typeof document !== "undefined") {
       dialog.imageReady = true;
       $("pageImageState").hidden = true;
       applyPageZoom();
-      if (dialog.layoutWorkspace) centerLayoutFocus(surface);
+      if (dialog.layoutWorkspace && $("pageDialog").open) centerLayoutFocus(surface);
     }, { once: true });
     image.addEventListener("error", () => {
       if (!currentImage()) return;
@@ -7965,26 +8412,46 @@ if (typeof window !== "undefined" && typeof document !== "undefined") {
     }
   }
 
+  function clearLayoutCenterMargins(surface) {
+    dialog.layoutCenterMargins = false;
+    const node = surface || $("pageStage").querySelector(".stage-surface");
+    if (node) node.style.margin = "";
+  }
+
   function applyLayoutCenterMargins(surface) {
     const stage = $("pageStage");
+    if (!(stage.clientWidth > 40) || !(stage.clientHeight > 40)) return false;
     const vertical = Math.max(24, Math.round(stage.clientHeight * 0.46));
     const horizontal = Math.max(24, Math.round(stage.clientWidth * 0.46));
     surface.style.margin = `${vertical}px ${horizontal}px`;
+    return true;
   }
 
   function centerLayoutFocus(surface) {
     const focus = dialog.layoutFocus;
-    if (!focus || !dialog.layoutWorkspace) return;
+    if (!focus || !dialog.layoutWorkspace || !$("pageDialog").open || !surface?.isConnected) return;
     const stage = $("pageStage");
+    if (!(stage.clientWidth > 40) || !(stage.clientHeight > 40)) return;
+    const target = [...surface.querySelectorAll("[data-layout-source-question-id]")].find((node) =>
+      Number(node.dataset.layoutSourceQuestionId) === Number(focus.questionId)
+      && Number(node.dataset.layoutCoveragePiece) === Number(focus.index));
+    // 当前页没有这段题框时，不能先铺上半屏空白。否则滚动停在原点，
+    // 整页原卷会缩在右栏右下角。
+    if (!target) {
+      clearLayoutCenterMargins(surface);
+      dialog.layoutFocus = null;
+      return;
+    }
+    if (!applyLayoutCenterMargins(surface)) return;
     dialog.layoutCenterMargins = true;
-    applyLayoutCenterMargins(surface);
     requestAnimationFrame(() => {
       if (!surface.isConnected || !dialog.layoutWorkspace) return;
-      const target = [...surface.querySelectorAll("[data-layout-source-question-id]")].find((node) =>
-        Number(node.dataset.layoutSourceQuestionId) === Number(focus.questionId)
-        && Number(node.dataset.layoutCoveragePiece) === Number(focus.index));
-      if (!target) { dialog.layoutFocus = null; return; }
       const frame = target.getBoundingClientRect(), bounds = stage.getBoundingClientRect();
+      if (frame.width < 1 || frame.height < 1) {
+        clearLayoutCenterMargins(surface);
+        dialog.layoutFocus = null;
+        return;
+      }
       stage.scrollTo({
         left: Math.max(0, stage.scrollLeft + frame.left + frame.width / 2 - (bounds.left + stage.clientWidth / 2)),
         top: Math.max(0, stage.scrollTop + frame.top + frame.height / 2 - (bounds.top + stage.clientHeight / 2)),
@@ -9335,7 +9802,7 @@ if (typeof window !== "undefined" && typeof document !== "undefined") {
   const toolbar = $("toolbar");
   const syncScroll = () => {
     toTop.hidden = window.scrollY < 400;
-    const top = document.querySelector(".topbar")?.offsetHeight || 56;
+    const top = document.querySelector(".topbar")?.offsetHeight || 0;
     toolbar.classList.toggle("stuck", toolbar.getBoundingClientRect().top <= top + 1 && window.scrollY > 0);
   };
   window.addEventListener("scroll", syncScroll, { passive: true });
@@ -9593,6 +10060,15 @@ if (typeof window !== "undefined" && typeof document !== "undefined") {
   $("tourSkip").addEventListener("click", endTour);
   window.addEventListener("resize", () => requestAnimationFrame(placeTour));
   window.addEventListener("scroll", () => requestAnimationFrame(placeTour), { passive: true });
+  // 全局软件窗口全屏快捷键 (F11)
+  document.addEventListener("keydown", (event) => {
+    if (event.key === "F11" && !event.ctrlKey && !event.altKey && !event.metaKey && !event.shiftKey) {
+      if (window.pywebview?.api?.toggle_fullscreen) {
+        event.preventDefault();
+        void window.pywebview.api.toggle_fullscreen();
+      }
+    }
+  });
   // While the tour is open its keys come first and the review shortcuts wait.
   document.addEventListener("keydown", (event) => {
     const tourNode = $("tour");
@@ -9665,6 +10141,7 @@ if (typeof window !== "undefined" && typeof document !== "undefined") {
       return;
     }
     if (!(await discardEdits())) return;
+    if (!(await closeSettingsOverlay())) return;
     closeSettingsThen(() => {});
     if ($("welcomeDialog").open) finishWelcome();
     const previous = !reset && task === "basic" ? readTeachingProgress() : null;
@@ -9994,8 +10471,6 @@ if (typeof window !== "undefined" && typeof document !== "undefined") {
       document.title = "题有据 · 共用设置";
       document.querySelector(".layout").hidden = true;
       $("settingsHome").hidden = false;
-      // 设置页没有待录侧栏；共用录入页顶栏时把收起按钮藏掉，避免空壳开关。
-      if ($("entrySidebarToggle")) $("entrySidebarToggle").hidden = true;
       document.querySelectorAll(".topnav a").forEach((link) => {
         const active = new URL(link.href, window.location.href).pathname === "/settings";
         link.classList.toggle("active", active);
@@ -10090,6 +10565,24 @@ if (typeof window !== "undefined" && typeof document !== "undefined") {
     }
     if (readPref("qb-welcome-seen", "") !== "1") openWelcome();
   }
+
+  // 界面桥：只上报当前录入/审核状态，不做任何操作。
+  window.QBUi?.registerPage({
+    kind: window.location.pathname === "/settings" ? "settings" : "entry",
+    actionables: [".card", ".paper-item", "[data-question-id]"],
+    describe: () => {
+      const current = state.questions.find((item) => String(item.id) === String(state.current)) || null;
+      return {
+        paper: state.paper?.name || state.paper?.display_name || state.paper?.filename || "",
+        paper_id: state.paperId || "",
+        questions: state.questions.length,
+        current: current ? `第 ${current.number} 题` : "",
+        filter: state.filter,
+        dirty: editGuard.hasPendingWork(),
+        view: window.location.pathname === "/settings" ? "settings" : "review",
+      };
+    },
+  });
 
   start();
 })();

@@ -17,10 +17,9 @@
 // 要求：Eagle 页的列表取数一律带 slim=1；单题详情接口不许带（详情要全字段）。
 const test = require("node:test");
 const assert = require("node:assert/strict");
-const fs = require("node:fs");
-const path = require("node:path");
+const { eagleSource } = require("./test_eagle_source");
 
-const html = fs.readFileSync(path.join(__dirname, "eagle", "index.html"), "utf8");
+const html = eagleSource();
 
 test("Eagle 列表取数要瘦身，详情取数不许瘦身", async (t) => {
   await t.test("1. 首屏取首批的那次请求必须带 slim=1", () => {

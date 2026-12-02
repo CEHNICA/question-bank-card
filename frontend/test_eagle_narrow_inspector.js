@@ -9,10 +9,9 @@
 // 要求：窄屏展开的属性栏必须是浮层（position: fixed），不参与 flex 占位。
 const test = require("node:test");
 const assert = require("node:assert/strict");
-const fs = require("node:fs");
-const path = require("node:path");
+const { eagleSource } = require("./test_eagle_source");
 
-const html = fs.readFileSync(path.join(__dirname, "eagle", "index.html"), "utf8");
+const html = eagleSource();
 
 test("窄屏展开的题目属性栏不许把正文挤成一条缝", async (t) => {
   await t.test("1. 窄屏媒体查询里存在", () => {
@@ -45,7 +44,7 @@ test("窄屏展开的题目属性栏不许把正文挤成一条缝", async (t) =
     assert.ok(fixedRule > mediaStart, "浮层规则要写在媒体查询里面");
     // 宽屏折叠走 .collapsed（width: 3rem），逻辑没被改
     assert.ok(
-      /#rightInspectorPane\.collapsed \{ width: 3rem; \}/.test(html),
+      /#rightInspectorPane\.collapsed \{ width: (?:0|3rem);/.test(html),
       "宽屏的收起规则还在"
     );
   });

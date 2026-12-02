@@ -14,6 +14,7 @@ from __future__ import annotations
 
 import json
 import shutil
+from skill_resources import skill_files
 import subprocess
 import sys
 from pathlib import Path
@@ -53,6 +54,10 @@ def main() -> None:
     common.archive(output / f"third-party-licenses-{VERSION}.zip",
                    [(path.relative_to(licenses).as_posix(), path) for path in sorted(licenses.rglob("*")) if path.is_file()],
                    "THIRD_PARTY_LICENSES/")
+    skill_root = ROOT / "skills" / "tiyouju"
+    common.archive(output / "tiyouju-skill.zip",
+                   [(path.relative_to(skill_root).as_posix(), path) for path in skill_files(skill_root)],
+                   "tiyouju/")
     for source, name in [
         (ROOT / "docs" / f"release-notes-v{VERSION}.md", f"release-notes-v{VERSION}.md"),
         (bundle / "CORRESPONDING_SOURCE.txt", "CORRESPONDING_SOURCE.txt"),
@@ -67,7 +72,7 @@ def main() -> None:
               for path in sorted(output.iterdir()) if path.is_file()]
     manifest = {
         "version": VERSION, "git_commit": commit, "artifact_type": "GitHub release",
-        "local_installation_performed": True,
+        "local_installation_performed": False,
         "source_file_count": len(sources), "portable_file_count": len(portable),
         "acceptance": [], "assets": assets,
     }

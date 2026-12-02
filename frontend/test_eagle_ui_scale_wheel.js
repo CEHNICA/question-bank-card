@@ -1,17 +1,35 @@
 "use strict";
 const test = require("node:test");
 const assert = require("node:assert/strict");
-const fs = require("node:fs");
-const path = require("node:path");
 const vm = require("node:vm");
+const { eagleSource, functionSource } = require("./test_eagle_source");
 
-const eagleHtml = fs.readFileSync(path.join(__dirname, "eagle", "index.html"), "utf8");
+const eagleHtml = eagleSource();
 
 function extractUiScaleScript() {
-  const start = eagleHtml.indexOf("    const EAGLE_UI_SCALE_KEY = 'eagle_ui_scale_v1';");
-  const end = eagleHtml.indexOf("    function readRecentQuestions()", start);
-  assert.ok(start > 0 && end > start, "应能定位到 Eagle 界面缩放脚本段");
-  return eagleHtml.slice(start, end);
+  // 按名字取：EAGLE_UI_SCALE_* 常量 + 缩放实现（按名字逐个取，不靠它们在文件里挨着）
+  // + 首屏那两行初始化。
+  const constants = eagleHtml.match(/const EAGLE_UI_SCALE_[A-Z]+ = [^;]+;/g) || [];
+  assert.ok(constants.length >= 5, "应能找到 EAGLE_UI_SCALE_* 常量");
+  const names = [
+    "clampEagleUiScale",
+    "readEagleUiScale",
+    "syncEagleUiScaleControls",
+    "setEagleUiScale",
+    "bumpEagleUiScale",
+    "resetEagleUiScale",
+    "bindEagleUiScaleWheel",
+  ];
+  const bodies = names.map((name) => {
+    const body = functionSource(eagleHtml, name);
+    assert.ok(body, `应能取到 ${name}`);
+    return body;
+  });
+  const applySaved = eagleHtml.match(/^[ \t]*setEagleUiScale\(readEagleUiScale\(\)\);/m);
+  const bindWheel = eagleHtml.match(/^[ \t]*bindEagleUiScaleWheel\(\);/m);
+  assert.ok(applySaved, "首屏应把已保存的界面缩放应用上");
+  assert.ok(bindWheel, "首屏应绑定 Ctrl + 滚轮缩放");
+  return [constants.join("\n"), bodies.join("\n\n"), applySaved[0], bindWheel[0]].join("\n");
 }
 
 function createWheelHarness() {

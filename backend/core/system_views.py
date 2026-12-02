@@ -107,6 +107,7 @@ export_settings_script = _frontend("export-settings.js", "application/javascript
 library_transfer_script = _frontend("library-transfer.js", "application/javascript; charset=utf-8")
 library_question_viewer_script = _frontend("library-question-viewer.js", "application/javascript; charset=utf-8")
 browser_interactions_script = _frontend("browser-interactions.js", "application/javascript; charset=utf-8")
+ui_bridge_script = _frontend("ui-bridge.js", "application/javascript; charset=utf-8")
 site_drawer_script = _frontend("site-drawer.js", "application/javascript; charset=utf-8")
 exam_export_script = _frontend("exam-export.js", "application/javascript; charset=utf-8")
 exam_layout_script = _frontend("exam-layout.js", "application/javascript; charset=utf-8")

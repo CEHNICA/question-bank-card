@@ -167,7 +167,10 @@ function Clear-StaleHeadlessOneNote {
 }
 
 function Ensure-OneNoteWindow {
-  param([int]$TimeoutSeconds = 9)
+  param(
+    [int]$TimeoutSeconds = 9,
+    [switch]$Silent
+  )
   Reset-OneNoteCrashFlags
   if (Has-VisibleOneNoteFrame) { return $true }
   Clear-StaleHeadlessOneNote
@@ -176,16 +179,37 @@ function Ensure-OneNoteWindow {
   $exe = Get-OneNoteExecutable
   if (-not $exe) { return $false }
   Reset-OneNoteCrashFlags
+  $prevFg = [IntPtr]::Zero
+  if ($Silent) {
+    try { $prevFg = [TiYouJuOneNote.Native]::GetForegroundWindow() } catch { $prevFg = [IntPtr]::Zero }
+  }
   try {
-    Start-Process -FilePath $exe | Out-Null
+    if ($Silent) {
+      Start-Process -FilePath $exe -WindowStyle Minimized | Out-Null
+    } else {
+      Start-Process -FilePath $exe | Out-Null
+    }
   } catch {
     return $false
   }
   $deadline = (Get-Date).AddSeconds($TimeoutSeconds)
+  $ready = $false
   while ((Get-Date) -lt $deadline) {
     Start-Sleep -Milliseconds 200
-    if (Has-VisibleOneNoteFrame) { return $true }
+    if (Has-VisibleOneNoteFrame) {
+      $ready = $true
+      break
+    }
   }
+  if ($Silent -and $prevFg -ne [IntPtr]::Zero) {
+    try {
+      $curFg = [TiYouJuOneNote.Native]::GetForegroundWindow()
+      if ($curFg -ne $prevFg) {
+        [void][TiYouJuOneNote.Native]::SetForegroundWindow($prevFg)
+      }
+    } catch {}
+  }
+  if ($ready) { return $true }
   return (Has-VisibleOneNoteFrame)
 }
 
@@ -260,6 +284,338 @@ function Get-PageContent([object]$one, [string]$id) {
   return $x
 }
 
+function Set-OneNoteQuestionPage($one, [string]$sectionId, [string]$rawPageXml, [string]$targetId, [switch]$Light) {
+  $srcDoc = New-Object System.Xml.XmlDocument
+  $srcDoc.PreserveWhitespace = $true
+  $srcDoc.LoadXml($rawPageXml)
+  if ($srcDoc.DocumentElement.LocalName -ne 'Page' -or $srcDoc.DocumentElement.NamespaceURI -ne $ONE_NS) {
+    throw 'Expected OneNote page XML.'
+  }
+  $srcNs = New-Object System.Xml.XmlNamespaceManager($srcDoc.NameTable)
+  $srcNs.AddNamespace('one', $ONE_NS)
+
+  $created = $false
+  $skeleton = $null
+  if ($targetId) {
+    try {
+      $skeleton = Get-PageContent $one $targetId
+    } catch {
+      $targetId = $null
+    }
+  }
+  if (-not $targetId) {
+    [void]$one.CreateNewPage($sectionId, [ref]$targetId)
+    if (-not $targetId) { throw 'CreateNewPage returned no page id' }
+    $created = $true
+    $skeleton = Get-PageContent $one $targetId
+  }
+
+  $doc = New-Object System.Xml.XmlDocument
+  $doc.PreserveWhitespace = $true
+  $doc.LoadXml($skeleton)
+  $ns = New-Object System.Xml.XmlNamespaceManager($doc.NameTable)
+  $ns.AddNamespace('one', $ONE_NS)
+  $page = $doc.DocumentElement
+
+  $srcTitle = $srcDoc.DocumentElement.SelectSingleNode('./one:Title', $srcNs)
+  if ($srcTitle) {
+    $importedTitle = $doc.ImportNode($srcTitle, $true)
+    $oldTitle = $page.SelectSingleNode('./one:Title', $ns)
+    if ($oldTitle) {
+      [void]$page.ReplaceChild($importedTitle, $oldTitle)
+    } else {
+      $anchor = $page.SelectSingleNode('./one:Outline | ./one:Image | ./one:InkDrawing | ./one:InsertedFile | ./one:MediaFile | ./one:htmlBody', $ns)
+      if ($anchor) { [void]$page.InsertBefore($importedTitle, $anchor) } else { [void]$page.AppendChild($importedTitle) }
+    }
+  }
+
+  $srcChildren = $srcDoc.DocumentElement.SelectSingleNode('./one:Outline/one:OEChildren', $srcNs)
+  if ($srcChildren) {
+    $importedChildren = $doc.ImportNode($srcChildren, $true)
+    $outline = $page.SelectSingleNode('./one:Outline', $ns)
+    if ($outline) {
+      $ocOld = $outline.SelectSingleNode('./one:OEChildren', $ns)
+      if ($ocOld) { [void]$ocOld.ParentNode.ReplaceChild($importedChildren, $ocOld) }
+      else { [void]$outline.AppendChild($importedChildren) }
+    } else {
+      $ol = New-OneElement $doc 'Outline'
+      [void]$ol.AppendChild($importedChildren)
+      $titleEl = $page.SelectSingleNode('./one:Title', $ns)
+      if ($titleEl) { [void]$page.InsertAfter($ol, $titleEl) } else { [void]$page.AppendChild($ol) }
+    }
+  }
+
+  try {
+    [void]$one.UpdatePageContent($doc.OuterXml)
+  } catch {
+    # A failed update may have succeeded remotely or the page may have since
+    # been edited. Clean up only the untouched blank page allocated above.
+    if ($created) {
+      try {
+        if ((Get-PageContent $one $targetId) -ceq $skeleton) {
+          [void]$one.DeleteHierarchy($targetId)
+        }
+      } catch {}
+    }
+    throw
+  }
+  $link = $null
+  try { [void]$one.GetHyperlinkToObject([string]$targetId, '', [ref]$link) } catch {}
+
+  if ($Light) {
+    # 连续练习只需要页面 ID 和链接；Outline 对象 ID 是单题「再做一刷」才用的。
+    # 每页少读一次页面内容、少取一次对象链接，连续十几页时省下的时间很可观。
+    return [ordered]@{ id = [string]$targetId; link = [string]$link }
+  }
+
+  $outlineId = ''
+  $focusObjectId = ''
+  $objectUrl = ''
+  try {
+    $afterXml = Get-PageContent $one $targetId
+    if ($afterXml) {
+      $afterDoc = New-Object System.Xml.XmlDocument
+      $afterDoc.PreserveWhitespace = $true
+      $afterDoc.LoadXml($afterXml)
+      $afterNs = New-Object System.Xml.XmlNamespaceManager($afterDoc.NameTable)
+      $afterNs.AddNamespace('one', $ONE_NS)
+      $firstOutline = $afterDoc.DocumentElement.SelectSingleNode('./one:Outline[@objectID]', $afterNs)
+      if ($firstOutline) {
+        $outlineId = [string]$firstOutline.GetAttribute('objectID')
+        $focusObjectId = $outlineId
+        $firstOe = $firstOutline.SelectSingleNode('.//one:OE[@objectID]', $afterNs)
+        if ($firstOe) {
+          $oeId = [string]$firstOe.GetAttribute('objectID')
+          if ($oeId) { $focusObjectId = $oeId }
+        }
+        if ($outlineId) {
+          $objLinkOut = $null
+          try { [void]$one.GetHyperlinkToObject([string]$targetId, $outlineId, [ref]$objLinkOut) } catch {}
+          if ($objLinkOut) { $objectUrl = [string]$objLinkOut }
+        }
+      }
+    }
+  } catch {}
+
+  return [ordered]@{
+    id = [string]$targetId
+    link = [string]$link
+    outlineId = $outlineId
+    focusObjectId = $focusObjectId
+    objectUrl = $objectUrl
+  }
+}
+
+function Test-OneNoteContainerWritable($node) {
+  while ($node -and $node.NodeType -eq [System.Xml.XmlNodeType]::Element) {
+    foreach ($flag in @('readOnly', 'locked', 'isInRecycleBin', 'isDeletedPages', 'isRecycleBin')) {
+      if ($node.GetAttribute($flag) -eq 'true') { return $false }
+    }
+    $node = $node.ParentNode
+  }
+  return $true
+}
+
+function Find-LegacyPracticeSection($one, [string]$groupId, [string]$practiceId) {
+  [xml]$tree = Get-Hierarchy $one $groupId $HS_PAGES
+  $pattern = [regex]::Escape("tiyouju://practice/$practiceId") + '(?=["''<\s])'
+  $sections = @(foreach ($candidate in $tree.SelectNodes("//*[local-name()='Section']")) {
+    if (-not (Test-OneNoteContainerWritable $candidate)) { continue }
+    foreach ($page in $candidate.SelectNodes("./*[local-name()='Page']")) {
+      if ((Get-PageContent $one ($page.GetAttribute('ID'))) -match $pattern) {
+        $candidate
+        break
+      }
+    }
+  })
+  if ($sections.Count -gt 1) { throw 'More than one OneNote section contains this practice. Check the sections in OneNote.' }
+  if ($sections.Count -eq 1) { return $sections[0] }
+}
+
+function Get-OrCreatePracticeSection($one, [string]$notebookId, [string]$groupName, [string]$sectionName, [string]$previousId, [string]$recoverPracticeId) {
+  [xml]$hier = Get-Hierarchy $one $notebookId $HS_SECTIONS
+  $ns = New-Object System.Xml.XmlNamespaceManager($hier.NameTable)
+  $ns.AddNamespace('one', $hier.DocumentElement.NamespaceURI)
+  $notebook = $hier.SelectSingleNode('/one:Notebooks/one:Notebook | /one:Notebook', $ns)
+  if (-not $notebook -or $notebook.GetAttribute('ID') -ne $notebookId -or -not (Test-OneNoteContainerWritable $notebook)) {
+    throw 'The selected OneNote notebook is unavailable or read-only.'
+  }
+
+  if ($previousId) {
+    $savedSection = $notebook.SelectNodes('.//one:Section', $ns) | Where-Object { $_.GetAttribute('ID') -eq $previousId } | Select-Object -First 1
+    if (-not $savedSection -or -not (Test-OneNoteContainerWritable $savedSection)) {
+      throw 'The saved practice section is missing or read-only. Check its location in OneNote.'
+    }
+    return @{ id = $previousId; name = $savedSection.GetAttribute('name') }
+  }
+
+  $section = $null
+  $existingNames = @()
+  $group = $notebook.SelectNodes('one:SectionGroup', $ns) | Where-Object { $_.GetAttribute('name') -eq $groupName } | Select-Object -First 1
+  if ($group) {
+    if (-not (Test-OneNoteContainerWritable $group)) { throw 'The practice group is unavailable or read-only.' }
+    $groupId = $group.GetAttribute('ID')
+    $existingNames = @($group.SelectNodes('one:Section', $ns) | ForEach-Object { $_.GetAttribute('name') })
+    if ($recoverPracticeId) {
+      # 只有状态文件丢了 sectionId 时才按页面里的回跳链接找旧分区；
+      # 正常打开同一组题走上面的 previousId，不会再按名字猜。
+      $section = Find-LegacyPracticeSection $one $groupId $recoverPracticeId
+    }
+  } else {
+    $groupId = $null
+    # CreateFileType.cftFolder = 2.
+    [void]$one.OpenHierarchy($groupName, $notebookId, [ref]$groupId, 2)
+    if (-not $groupId) { throw 'OneNote did not return a practice group ID.' }
+  }
+  if ($section) {
+    if (-not (Test-OneNoteContainerWritable $section)) { throw 'The practice section is unavailable or read-only.' }
+    return @{ id = $section.GetAttribute('ID'); name = $section.GetAttribute('name') }
+  }
+  # 同一天不同题组可能撞名（12-02 · 3 题）；第二条起用 (2)、(3) 区分。
+  # 同一组题同一天再打开会带 previousId 直接从上面返回，不会走到这里。
+  $candidate = $sectionName
+  $suffix = 2
+  while ($existingNames -contains $candidate) {
+    $candidate = "$sectionName ($suffix)"
+    $suffix += 1
+  }
+  $sectionId = $null
+  # CreateFileType.cftSection = 3. The suffix is stripped from the displayed name.
+  [void]$one.OpenHierarchy("$candidate.one", $groupId, [ref]$sectionId, 3)
+  if (-not $sectionId) { throw 'OneNote did not return a practice section ID.' }
+  return @{ id = [string]$sectionId; name = $candidate }
+}
+
+function Get-PracticePages($one, [string]$sectionId) {
+  [xml]$xml = Get-Hierarchy $one $sectionId $HS_PAGES
+  return $xml.SelectNodes("//*[local-name()='Page']")
+}
+
+function Set-PracticePageOrder($one, [string]$notebookId, [string]$sectionId, [string[]]$order) {
+  [xml]$source = Get-Hierarchy $one $notebookId $HS_SECTIONS
+  $node = $source.SelectNodes("//*[local-name()='Section']") | Where-Object { $_.GetAttribute('ID') -eq $sectionId } | Select-Object -First 1
+  if (-not $node) { throw 'Practice section unavailable for reordering.' }
+
+  $update = New-Object System.Xml.XmlDocument
+  $root = $update.CreateElement('one', 'Notebooks', $ONE_NS)
+  [void]$update.AppendChild($root)
+  $parent = $null
+  while ($node -and $node.NodeType -eq [System.Xml.XmlNodeType]::Element -and $node.LocalName -ne 'Notebooks') {
+    $entry = $update.CreateElement('one', $node.LocalName, $ONE_NS)
+    $entry.SetAttribute('ID', $node.GetAttribute('ID'))
+    if ($parent) {
+      [void]$entry.AppendChild($parent)
+    } else {
+      foreach ($id in $order) {
+        $page = $update.CreateElement('one', 'Page', $ONE_NS)
+        $page.SetAttribute('ID', $id)
+        [void]$entry.AppendChild($page)
+      }
+    }
+    $parent = $entry
+    $node = $node.ParentNode
+  }
+  [void]$root.AppendChild($parent)
+  [void]$one.UpdateHierarchy($update.OuterXml)
+}
+
+function Open-PracticePages($one, $params) {
+  $notebookId = [string]$params.notebookId
+  $section = Get-OrCreatePracticeSection $one $notebookId ([string]$params.group) ([string]$params.name) ([string]$params.sectionId) ([string]$params.recoverPracticeId)
+  $sectionId = $section.id
+  $known = @{}
+  $allIds = @(Get-PracticePages $one $sectionId | ForEach-Object { $_.GetAttribute('ID') })
+  foreach ($item in $params.items) {
+    $savedId = [string]$item.practicePageId
+    if (-not $savedId -or $savedId -notin $allIds) { $savedId = [string]$item.existingPageId }
+    if ($savedId -and $savedId -in $allIds) { $known[[string]$item.id] = $savedId }
+  }
+  if ($known.Count -lt $params.items.Count) {
+    foreach ($id in $allIds) {
+      if ($id -in $known.Values) { continue }
+      $xml = Get-PageContent $one $id
+      if ($xml -match 'tiyouju://question/(?<id>[a-f0-9-]{36})(?=["''<\s])') {
+        $qid = $Matches.id
+        if (-not $known.ContainsKey($qid)) { $known[$qid] = $id }
+      }
+    }
+  }
+
+  $results = @()
+  $errors = @()
+  foreach ($item in $params.items) {
+    $qid = [string]$item.id
+    try {
+      $id = $known[$qid]
+      if ($id) {
+        # 已有页面只在题目还缺笔记记录时才取链接；平时连续 2~20 页，
+        # 这里不再逐页多跑一次 COM。
+        $link = ''
+        if ([bool]$item.needLink) {
+          try { [void]$one.GetHyperlinkToObject($id, '', [ref]$link) } catch {}
+        }
+        $result = [ordered]@{ id = $id; link = [string]$link }
+      } else {
+        if (-not $item.pageXml) { throw 'The source image for this question is unavailable.' }
+        $result = Set-OneNoteQuestionPage $one $sectionId ([string]$item.pageXml) '' -Light
+        $allIds += $result.id
+      }
+      $results += @{ questionId = $qid; page = $result }
+    } catch {
+      $errors += @{ questionId = $qid; error = $_.Exception.Message }
+    }
+  }
+
+  $navigation = [ordered]@{ navigated = $false; focused = $false; has_window = $false }
+  $firstPage = ''
+  if (-not $errors.Count -and $results.Count) {
+    $practiceIds = @($results | ForEach-Object { $_.page.id })
+    $order = $practiceIds + @($allIds | Where-Object { $_ -notin $practiceIds })
+    if (($order -join '|') -ne ($allIds -join '|')) {
+      Set-PracticePageOrder $one $notebookId $sectionId $order
+      $actual = @(Get-PracticePages $one $sectionId | ForEach-Object { $_.GetAttribute('ID') })
+      if (($order -join '|') -ne ($actual -join '|')) { throw 'OneNote did not confirm the requested practice page order.' }
+    }
+    $firstPage = $practiceIds[0]
+    # 第一页的链接留给后端做「COM 切不过去时用系统协议补开」的兜底。
+    $firstLink = ''
+    try { [void]$one.GetHyperlinkToObject($firstPage, '', [ref]$firstLink) } catch {}
+    foreach ($row in $results) {
+      if ($row.page.id -eq $firstPage) { $row.page['link'] = [string]$firstLink; break }
+    }
+    if ([bool]$params.navigateFirst) {
+      # 同一个 PowerShell 进程里顺手切到第一页：省掉后端再起一次
+      # navigate 桥接（每次约 1.4 秒）。失败就交给后端走原来的兜底。
+      try {
+        if (-not (Has-VisibleOneNoteFrame)) { [void](Ensure-OneNoteWindow -TimeoutSeconds 9) }
+        [void]$one.NavigateTo($firstPage)
+        $focused = $false
+        try { $focused = [bool](Show-OneNoteForeground) } catch { $focused = $false }
+        if (-not $focused -and (Has-VisibleOneNoteFrame)) {
+          Start-Sleep -Milliseconds 180
+          try { $focused = [bool](Show-OneNoteForeground) } catch { $focused = $false }
+        }
+        $navigation = [ordered]@{ navigated = $true; focused = $focused; has_window = [bool](Has-VisibleOneNoteFrame) }
+      } catch {
+        $navigation = [ordered]@{
+          navigated = $false
+          focused = $false
+          has_window = [bool](Has-VisibleOneNoteFrame)
+          error = $_.Exception.Message
+        }
+      }
+    }
+  }
+  return @{
+    section = $section.name
+    sectionId = $sectionId
+    firstPageId = $firstPage
+    pages = @($results)
+    errors = @($errors)
+    navigation = $navigation
+  }
+}
+
 # ---------- HTML -> text (the OneNote page body is HTML inside CDATA) ----------
 function Convert-HtmlToText([string]$html) {
   if (-not $html) { return '' }
@@ -286,7 +642,7 @@ function Convert-PageXml([string]$pageXml) {
   catch { return $res }
 
   $ns = New-Object System.Xml.XmlNamespaceManager($doc.NameTable)
-  $ns.AddNamespace('one', 'http://schemas.microsoft.com/office/onenote/2013/onenote')
+  $ns.AddNamespace('one', $doc.DocumentElement.NamespaceURI)
 
   # title lives in <one:Title><one:OE><one:T><![CDATA[html]]></one:T></one:OE></one:Title>
   $tnode = $doc.SelectSingleNode('//one:Title/one:OE/one:T', $ns)
@@ -362,7 +718,7 @@ function Get-HierarchyTree([string]$hierXml) {
   $doc = New-Object System.Xml.XmlDocument
   $doc.LoadXml($hierXml)
   $ns = New-Object System.Xml.XmlNamespaceManager($doc.NameTable)
-  $ns.AddNamespace('one', 'http://schemas.microsoft.com/office/onenote/2013/onenote')
+  $ns.AddNamespace('one', $doc.DocumentElement.NamespaceURI)
 
   $notebooks = @()
   foreach ($nb in $doc.SelectNodes('/one:Notebooks/one:Notebook', $ns)) {
@@ -690,24 +1046,55 @@ try {
       # PublishFormat: pfOneNote=0 pfOneNotePackage=1 pfMHTML=2 pfPDF=3 pfXPS=4 pfWord=5 pfEMF=6 pfHTML=7 pfOneNote2007=8
       $id = [string]$params.id
       $dest = [string]$params.dest
-      $pf = 1
+      $pf = 3
       if ($params.format) { $pf = [int]$params.format }
       $clsid = [string]$params.clsid
+      $silent = [bool]($params.silent)
+      $ensureWin = [bool]($params.ensureWindow)
+      $prevFg = [IntPtr]::Zero
+      if ($silent) {
+        try { $prevFg = [TiYouJuOneNote.Native]::GetForegroundWindow() } catch { $prevFg = [IntPtr]::Zero }
+      }
+      if (-not $silent -and ($ensureWin -or -not (Has-VisibleOneNoteFrame))) {
+        [void](Ensure-OneNoteWindow -TimeoutSeconds 12)
+        $one = Get-OneNote
+      }
       if (Test-Path -LiteralPath $dest) { Remove-Item -LiteralPath $dest -Force }
-      if ($clsid) { [void]$one.Publish($id, $dest, $pf, $clsid) }
-      else { [void]$one.Publish($id, $dest, $pf) }
-      # OneNote can finish writing the package after the call returns
-      for ($i = 0; $i -lt 20; $i++) {
+      $publishedOk = $false
+      for ($attempt = 0; $attempt -lt 2; $attempt++) {
+        try {
+          if ($clsid) { [void]$one.Publish($id, $dest, $pf, $clsid) }
+          else { [void]$one.Publish($id, $dest, $pf) }
+          $publishedOk = $true
+          break
+        } catch {
+          if ($attempt -eq 0 -and (Ensure-OneNoteWindow -TimeoutSeconds 12 -Silent:$silent)) {
+            $one = Get-OneNote
+            continue
+          }
+          throw
+        }
+      }
+      # OneNote can finish writing the file after Publish returns
+      for ($i = 0; $i -lt 24; $i++) {
         Start-Sleep -Milliseconds 250
         if (Test-Path -LiteralPath $dest) {
           $sz = (Get-Item -LiteralPath $dest).Length
           if ($sz -gt 0) { break }
         }
       }
+      if ($silent -and $prevFg -ne [IntPtr]::Zero) {
+        try {
+          $curFg = [TiYouJuOneNote.Native]::GetForegroundWindow()
+          if ($curFg -ne $prevFg) {
+            [void][TiYouJuOneNote.Native]::SetForegroundWindow($prevFg)
+          }
+        } catch {}
+      }
       $bytes = 0
       $exists = $false
       if (Test-Path -LiteralPath $dest) { $exists = $true; $bytes = (Get-Item -LiteralPath $dest).Length }
-      $data = [ordered]@{ dest = $dest; bytes = $bytes; exists = $exists; publishFormat = $pf }
+      $data = [ordered]@{ dest = $dest; bytes = $bytes; exists = $exists; publishFormat = $pf; published = $publishedOk }
     }
 
     'create' {
@@ -729,68 +1116,7 @@ try {
     }
 
     'create_xml' {
-      $sectionId = [string]$params.sectionId
-      $rawPageXml = [string]$params.pageXml
-      $targetId = [string]$params.pageId
-      $skeleton = $null
-      if ($targetId) {
-        try {
-          $skeleton = Get-PageContent $one $targetId
-        } catch {
-          $targetId = $null
-        }
-      }
-      if (-not $targetId) {
-        [void]$one.CreateNewPage($sectionId, [ref]$targetId)
-        if (-not $targetId) { throw 'CreateNewPage returned no page id' }
-        $skeleton = Get-PageContent $one $targetId
-      }
-
-      $srcDoc = New-Object System.Xml.XmlDocument
-      $srcDoc.PreserveWhitespace = $true
-      $srcDoc.LoadXml($rawPageXml.Replace('__QB_PAGE_ID__', $targetId))
-      $srcNs = New-Object System.Xml.XmlNamespaceManager($srcDoc.NameTable)
-      $srcNs.AddNamespace('one', $ONE_NS)
-
-      $doc = New-Object System.Xml.XmlDocument
-      $doc.PreserveWhitespace = $true
-      $doc.LoadXml($skeleton)
-      $ns = New-Object System.Xml.XmlNamespaceManager($doc.NameTable)
-      $ns.AddNamespace('one', $ONE_NS)
-      $page = $doc.DocumentElement
-
-      $srcTitle = $srcDoc.DocumentElement.SelectSingleNode('./one:Title', $srcNs)
-      if ($srcTitle) {
-        $importedTitle = $doc.ImportNode($srcTitle, $true)
-        $oldTitle = $page.SelectSingleNode('./one:Title', $ns)
-        if ($oldTitle) {
-          [void]$page.ReplaceChild($importedTitle, $oldTitle)
-        } else {
-          $anchor = $page.SelectSingleNode('./one:Outline | ./one:Image | ./one:InkDrawing | ./one:InsertedFile | ./one:MediaFile | ./one:htmlBody', $ns)
-          if ($anchor) { [void]$page.InsertBefore($importedTitle, $anchor) } else { [void]$page.AppendChild($importedTitle) }
-        }
-      }
-
-      $srcChildren = $srcDoc.DocumentElement.SelectSingleNode('./one:Outline/one:OEChildren', $srcNs)
-      if ($srcChildren) {
-        $importedChildren = $doc.ImportNode($srcChildren, $true)
-        $outline = $page.SelectSingleNode('./one:Outline', $ns)
-        if ($outline) {
-          $ocOld = $outline.SelectSingleNode('./one:OEChildren', $ns)
-          if ($ocOld) { [void]$ocOld.ParentNode.ReplaceChild($importedChildren, $ocOld) }
-          else { [void]$outline.AppendChild($importedChildren) }
-        } else {
-          $ol = New-OneElement $doc 'Outline'
-          [void]$ol.AppendChild($importedChildren)
-          $titleEl = $page.SelectSingleNode('./one:Title', $ns)
-          if ($titleEl) { [void]$page.InsertAfter($ol, $titleEl) } else { [void]$page.AppendChild($ol) }
-        }
-      }
-
-      [void]$one.UpdatePageContent($doc.OuterXml)
-      $link = $null
-      try { [void]$one.GetHyperlinkToObject([string]$targetId, '', [ref]$link) } catch {}
-      $data = [ordered]@{ id = [string]$targetId; link = [string]$link }
+      $data = Set-OneNoteQuestionPage $one ([string]$params.sectionId) ([string]$params.pageXml) ([string]$params.pageId)
     }
 
     'update' {
@@ -852,6 +1178,10 @@ try {
       $data = [ordered]@{ objectId = [string]$x }
     }
 
+    'practice_pages' {
+      $data = Open-PracticePages $one $params
+    }
+
     'open_package' {
       $x = $null
       [void]$one.OpenPackage([string]$params.path, [string]$params.dest, [ref]$x)
@@ -875,7 +1205,20 @@ try {
       if (-not (Has-VisibleOneNoteFrame)) {
         [void](Ensure-OneNoteWindow -TimeoutSeconds 9)
       }
-      [void]$one.NavigateTo([string]$params.id)
+      $targetId = [string]$params.id
+      $objectId = if ($params.objectId) { [string]$params.objectId } else { '' }
+      $objectNavigated = $false
+      if ($objectId) {
+        try {
+          [void]$one.NavigateTo($targetId, $objectId)
+          $objectNavigated = $true
+        } catch {
+          # Showing the page is useful, but it is not a successful object jump.
+          [void]$one.NavigateTo($targetId)
+        }
+      } else {
+        [void]$one.NavigateTo($targetId)
+      }
       $focused = $false
       try { $focused = [bool](Show-OneNoteForeground) } catch { $focused = $false }
       if (-not $focused -and (Has-VisibleOneNoteFrame)) {
@@ -883,13 +1226,102 @@ try {
         try { $focused = [bool](Show-OneNoteForeground) } catch { $focused = $false }
       }
       $hasWindow = Has-VisibleOneNoteFrame
-      $data = [ordered]@{ id = [string]$params.id; navigated = $true; focused = $focused; has_window = $hasWindow }
+      $data = [ordered]@{ id = $targetId; objectId = $objectId; navigated = $true; object_navigated = $objectNavigated; focused = $focused; has_window = $hasWindow }
     }
 
     'hyperlink' {
       $link = $null
-      [void]$one.GetHyperlinkToObject([string]$params.id, '', [ref]$link)
-      $data = [ordered]@{ id = [string]$params.id; link = [string]$link }
+      $objectId = if ($params.objectId) { [string]$params.objectId } else { '' }
+      [void]$one.GetHyperlinkToObject([string]$params.id, $objectId, [ref]$link)
+      $data = [ordered]@{ id = [string]$params.id; objectId = $objectId; link = [string]$link }
+    }
+
+    'append_outline' {
+      $targetPageId = [string]$params.pageId
+      $rawOutlineXml = [string]$params.outlineXml
+      $marker = if ($params.marker) { [string]$params.marker } else { '' }
+      if (-not $targetPageId) { throw 'pageId is required' }
+      if (-not $rawOutlineXml) { throw 'outlineXml is required' }
+
+      $beforeXml = Get-PageContent $one $targetPageId
+      if (-not $beforeXml) { throw ('page not found: ' + $targetPageId) }
+
+      $doc = New-Object System.Xml.XmlDocument
+      $doc.PreserveWhitespace = $true
+      $doc.LoadXml($beforeXml)
+      $ns = New-Object System.Xml.XmlNamespaceManager($doc.NameTable)
+      $page = $doc.DocumentElement
+      $pageNs = $page.NamespaceURI
+      if ($page.LocalName -ne 'Page' -or $pageNs -notin @(
+        'http://schemas.microsoft.com/office/onenote/2007/onenote',
+        'http://schemas.microsoft.com/office/onenote/2010/onenote',
+        'http://schemas.microsoft.com/office/onenote/2013/onenote'
+      )) { throw 'Unsupported OneNote page XML; nothing was appended.' }
+      $ns.AddNamespace('one', $pageNs)
+
+      $beforeIds = New-Object 'System.Collections.Generic.HashSet[string]'
+      foreach ($ol in $page.SelectNodes('./one:Outline', $ns)) {
+        $oid = $ol.GetAttribute('objectID')
+        if ($oid) { [void]$beforeIds.Add($oid) }
+      }
+
+      $fragDoc = New-Object System.Xml.XmlDocument
+      $fragDoc.PreserveWhitespace = $true
+      # GetPageContent may return an older schema. Mixing namespaces makes
+      # Outline/Position invisible to OneNote or puts the new attempt over the old one.
+      $fragDoc.LoadXml($rawOutlineXml.Replace($ONE_NS, $pageNs))
+      $importedOutline = $doc.ImportNode($fragDoc.DocumentElement, $true)
+      [void]$page.AppendChild($importedOutline)
+
+      [void]$one.UpdatePageContent($doc.OuterXml)
+
+      $newOutline = $null
+      # Wait for the assigned object ID, never append a second time on readback delay.
+      for ($readAttempt = 0; $readAttempt -lt 4 -and -not $newOutline; $readAttempt++) {
+        if ($readAttempt -gt 0) { Start-Sleep -Milliseconds 180 }
+        $afterXml = Get-PageContent $one $targetPageId
+        $afterDoc = New-Object System.Xml.XmlDocument
+        $afterDoc.PreserveWhitespace = $true
+        $afterDoc.LoadXml($afterXml)
+        $afterNs = New-Object System.Xml.XmlNamespaceManager($afterDoc.NameTable)
+        $afterNs.AddNamespace('one', $afterDoc.DocumentElement.NamespaceURI)
+        foreach ($ol in $afterDoc.DocumentElement.SelectNodes('./one:Outline', $afterNs)) {
+          $oid = $ol.GetAttribute('objectID')
+          if ($oid -and -not $beforeIds.Contains($oid) -and
+            (-not $marker -or $ol.InnerText.Contains($marker))) {
+            $newOutline = $ol
+            break
+          }
+        }
+      }
+
+      $newOutlineId = if ($newOutline) { [string]$newOutline.GetAttribute('objectID') } else { '' }
+      $focusObjectId = $newOutlineId
+      if ($newOutline) {
+        $firstOe = $newOutline.SelectSingleNode('.//one:OE[@objectID]', $afterNs)
+        if ($firstOe) {
+          $oeId = [string]$firstOe.GetAttribute('objectID')
+          if ($oeId) { $focusObjectId = $oeId }
+        }
+      }
+
+      $objLink = $null
+      if ($newOutlineId) {
+        try {
+          [void]$one.GetHyperlinkToObject($targetPageId, $newOutlineId, [ref]$objLink)
+        } catch {
+          $objLink = ''
+        }
+      }
+      # Save the association before navigating. A focus failure must not cause
+      # the caller to retry the write and create a duplicate attempt.
+      $data = [ordered]@{
+        id = $targetPageId
+        outlineId = $newOutlineId
+        focusObjectId = $focusObjectId
+        objectUrl = [string]$objLink
+        appended = [bool]$newOutlineId
+      }
     }
 
     'scan_backups' {

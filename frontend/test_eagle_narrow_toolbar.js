@@ -19,10 +19,9 @@
 //   5. 宽屏（>1100px）行为不变 —— 规则必须都在媒体查询里。
 const test = require("node:test");
 const assert = require("node:assert/strict");
-const fs = require("node:fs");
-const path = require("node:path");
+const { eagleSource } = require("./test_eagle_source");
 
-const html = fs.readFileSync(path.join(__dirname, "eagle", "index.html"), "utf8");
+const html = eagleSource();
 
 function mediaBlock(bp) {
   // 同一个断点在本文件里可能有多个 @media 块，全部收进来
@@ -124,8 +123,8 @@ test("窄屏下工具栏与题卡头部别再挤成一团", async (t) => {
       "窄屏收起的属性栏要 0 宽，别白占 48px"
     );
     assert.ok(
-      /#rightInspectorPane:not\(\.force-open\) #btnToggleInspector \{[\s\S]{0,400}?position: fixed;/.test(narrow),
-      "切换按钮要变成贴右边的小标签，不然就点不到了"
+      !/#btnToggleInspector/.test(narrow),
+      "右栏不再单独放收起按钮，两侧一起由左上角那个按钮开关"
     );
     assert.ok(
       /#rightInspectorPane\.force-open/.test(html),

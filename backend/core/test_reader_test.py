@@ -97,15 +97,20 @@ class ReaderConnectionCallTests(TestCase):
         self.assertIn("不是用户试卷", content[0]["text"])
 
     def test_a_miscount_is_reported_as_a_model_that_cannot_see(self):
-        body = {"choices": [{"message": {"content": "【答案】5"}}]}
-        with (
-            mock.patch.object(reader_test.credential_settings, "reveal_saved_key", return_value="offline-key"),
-            mock.patch.object(reader_test, "_saved_model", return_value="MiniMax-M3"),
-            mock.patch.object(reader_test.requests, "post", return_value=self._response(200, body)),
-        ):
-            result = reader_test.test_reading_connection("minimax")
-        self.assertFalse(result["ok"])
-        self.assertIn("看不懂图片", result["message"])
+        for answer in ("【答案】5", "【答案】12", "【答案】20", "可能是 2"):
+            with (
+                self.subTest(answer=answer),
+                mock.patch.object(reader_test.credential_settings, "reveal_saved_key", return_value="offline-key"),
+                mock.patch.object(reader_test, "_saved_model", return_value="deepseek-v4.1-flash"),
+                mock.patch.object(
+                    reader_test.requests,
+                    "post",
+                    return_value=self._response(200, {"choices": [{"message": {"content": answer}}]}),
+                ),
+            ):
+                result = reader_test.test_reading_connection("opencode_go")
+                self.assertFalse(result["ok"])
+                self.assertIn("看不懂图片", result["message"])
 
     def test_a_rejected_key_says_so(self):
         with (

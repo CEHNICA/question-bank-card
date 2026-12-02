@@ -8,6 +8,9 @@
 from __future__ import annotations
 
 import re
+import uuid
+
+from .version import APP_VERSION
 
 ARK_BASE = "https://ark.cn-beijing.volces.com/api/v3"
 MINIMAX_API_BASE = "https://api.minimax.cn/v1"
@@ -20,6 +23,24 @@ GEMINI_DEFAULT_MODEL = "gemini-2.5-flash"
 ZHIPU_BASE = "https://open.bigmodel.cn/api/paas/v4"
 OPENROUTER_BASE = "https://openrouter.ai/api/v1"
 SILICONFLOW_BASE = "https://api.siliconflow.cn/v1"
+# OpenCode Go：一个 Key 走多家模型（DeepSeek / MiniMax / Qwen 等），OpenAI 兼容。
+OPENCODE_GO_BASE = "https://opencode.ai/inference/go/openai/v1"
+OPENCODE_GO_ANSWER_MODEL = "deepseek-v4.1-flash"
+
+# OpenCode Go 的网关不是裸的 OpenAI 兼容：它要求客户端自报身份，并带一个稳定的会话号，
+# 否则直接 400 MissingSessionID（"cannot be routed efficiently"）。会话号只用于路由与
+# 提示缓存，不承载任何内容，一个进程共用一个即可。
+OPENCODE_GO_SESSION = f"ses_{uuid.uuid4().hex}"
+OPENCODE_GO_USER_AGENT = f"TiYouJu/{APP_VERSION} (+https://tiyouju.com)"
+
+
+def request_headers(base_url: str) -> dict[str, str]:
+    """这家服务商额外要求的请求头；只影响网关，不碰密钥。"""
+    if not isinstance(base_url, str) or not base_url.startswith(OPENCODE_GO_BASE):
+        return {}
+    return {"User-Agent": OPENCODE_GO_USER_AGENT, "x-opencode-session": OPENCODE_GO_SESSION}
+
+
 MINIMAX_TEXT_MODELS = {
     "MiniMax-M2",
     *(f"MiniMax-M2.{version}{speed}" for version in (1, 5, 7) for speed in ("", "-highspeed")),
@@ -99,11 +120,23 @@ VISION = {
         "signup": "https://open.bigmodel.cn/usercenter/apikeys",
         "note": "免费不限总量；高峰期偶发 1305 拥堵，建议配合「跨服务自动路由」作免费兜底",
     },
+    "opencode_go": {
+        "label": "OpenCode Go",
+        "engine": "opencode_go",
+        "default_model": OPENCODE_GO_ANSWER_MODEL,
+        "suggested": ["deepseek-v4.1-flash", "minimax-m3", "qwen3.8-flash", "glm-5.3-flash", "gemini-4-argon"],
+        "free_models": ["minimax-m3.1-flash-free", "step-5-preview-free", "longcat-2.5-free"],
+        "credential": ("opencode_go_key", "opencode_go_keys"),
+        "environment": ("OPENCODE_API_KEY", "OPENCODE_API_KEYS_JSON"),
+        "concurrency": (2, 2),
+        "signup": "https://opencode.ai/auth",
+        "note": "OpenCode Go 会员；一个 Key 可用 DeepSeek / MiniMax / Qwen 等多家视觉模型（OpenAI 兼容）",
+    },
 }
 
 # 主读未配置密钥时的兜底优先级（MiniMax 优先保证付费用户默认体验，魔搭为免费主力）。
-PRIMARY_ORDER = ("minimax", "modelscope", "siliconflow", "nvidia", "gemini", "zhipu")
-CHECKER_ORDER = ("modelscope", "siliconflow", "nvidia", "gemini", "zhipu", "minimax")
+PRIMARY_ORDER = ("minimax", "modelscope", "siliconflow", "nvidia", "gemini", "zhipu", "opencode_go")
+CHECKER_ORDER = ("modelscope", "siliconflow", "nvidia", "gemini", "zhipu", "minimax", "opencode_go")
 ASSISTANT_ENGINE = "assistant"
 ENGINES = {spec["engine"]: key for key, spec in VISION.items()}
 
@@ -189,10 +222,17 @@ ANSWER_DEFAULTS = {
         "supports_images": True,
         "thinking": False,
     },
+    "opencode_go": {
+        "base_url": OPENCODE_GO_BASE,
+        "model": OPENCODE_GO_ANSWER_MODEL,
+        "supports_images": True,
+        "thinking": True,
+    },
 }
 
 ANSWER_ORDER = (
     "deepseek",
+    "opencode_go",
     "minimax",
     "nvidia",
     "zhipu",
@@ -203,7 +243,7 @@ ANSWER_ORDER = (
     "modelscope",
     "siliconflow",
 )
-VISION_ORDER = ("modelscope", "minimax", "siliconflow", "nvidia", "gemini", "zhipu")
+VISION_ORDER = ("modelscope", "minimax", "siliconflow", "nvidia", "gemini", "zhipu", "opencode_go")
 ALL_SERVICES = ("mineru", *VISION_ORDER, "deepseek", "openrouter", "doubao", "custom")
 PROVIDER_NAMES = {
     "mineru": MINERU["label"],

@@ -5,8 +5,9 @@
 const assert = require("node:assert/strict");
 const fs = require("node:fs");
 const path = require("node:path");
+const { eagleSource } = require("./test_eagle_source");
 
-const html = fs.readFileSync(path.join(__dirname, "eagle", "index.html"), "utf8");
+const html = eagleSource();
 const cssPath = path.join(__dirname, "eagle", "tailwind.css");
 
 // 1) 页面不许再引用外网 Tailwind CDN

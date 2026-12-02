@@ -1,3 +1,4 @@
+const { eagleSource, functionSource } = require("./test_eagle_source");
 /* 第十五轮守护测试：内容净化与转义。
  *
  * 覆盖三类缺陷：
@@ -22,27 +23,13 @@ const fs = require("node:fs");
 const path = require("node:path");
 
 const FRONTEND = __dirname;
-const EAGLE = path.join(FRONTEND, "eagle", "index.html");
+
 const FILTER_BAR = path.join(FRONTEND, "eagle-filter-bar.js");
 
 /* ---------- 尺子：抽取 ---------- */
 
-function extractFunction(src, signature) {
-  const start = src.indexOf(signature);
-  if (start < 0) return null;
-  const open = src.indexOf("{", start);
-  if (open < 0) return null;
-  let depth = 0;
-  for (let i = open; i < src.length; i++) {
-    const ch = src[i];
-    if (ch === "{") depth++;
-    else if (ch === "}") {
-      depth--;
-      if (depth === 0) return src.slice(start, i + 1);
-    }
-  }
-  return null;
-}
+// 按函数名取源码走公共尺子（test_eagle_source），不在这里各写一份花括号计数：
+// 脚本拆文件后，按名字取才不会受邻居影响。
 
 // 净化器是一整块（常量 + 辅助函数 + 主函数），按标记切出来整体 eval，
 // 免得抽到一半缺依赖。
@@ -58,7 +45,7 @@ function extractSanitizerBlock(src) {
 }
 
 function loadSanitizer() {
-  const src = fs.readFileSync(EAGLE, "utf8");
+  const src = eagleSource();
   const block = extractSanitizerBlock(src);
   if (!block) return null;
   try {
@@ -71,7 +58,7 @@ function loadSanitizer() {
 
 function loadExtractSolutionText() {
   const src = fs.readFileSync(FILTER_BAR, "utf8");
-  const code = extractFunction(src, "function extractSolutionText(");
+  const code = functionSource(src, "extractSolutionText");
   if (!code) return null;
   try {
     return new Function(code + "\n; return extractSolutionText;")();
@@ -147,7 +134,7 @@ test("尺子自检：旧版弱实现在这批用例上必须漏网（否则断�
 });
 
 test("尺子自检：必须抽到净化器区块", () => {
-  const src = fs.readFileSync(EAGLE, "utf8");
+  const src = eagleSource();
   const block = extractSanitizerBlock(src);
   assert.ok(block, "eagle/index.html 里找不到 SANITIZER-BLOCK 标记");
   assert.ok(/sanitizeMathHtml/.test(block), "净化器区块里没有 sanitizeMathHtml");
@@ -244,7 +231,7 @@ test("D3：解析正文不得当 HTML 塞进 DOM", () => {
 });
 
 test("D1-6：题干渲染点必须仍然过净化器", () => {
-  const src = fs.readFileSync(EAGLE, "utf8");
+  const src = eagleSource();
   const uses = (src.match(/sanitizeMathHtml\(/g) || []).length;
   // 1 处 sanitizer 定义 + 3 处题卡正文/QuickLook 渲染调用（原独立改题弹窗已合入统一工作台并改走 QB.renderQuestion DOM 渲染）
   assert.ok(uses >= 4, `sanitizeMathHtml 只被用了 ${uses} 次，题干渲染点可能被绕过`);

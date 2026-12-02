@@ -2,20 +2,23 @@
 
 from __future__ import annotations
 
+import hashlib
 import io
 import json
 import os
+import re
 import tempfile
 import threading
 import time
 import xml.etree.ElementTree as ET
+from datetime import date
 from pathlib import Path
 from unittest.mock import patch
 
 from django.test import TestCase
 from PIL import Image
 
-from . import library, library_onenote, tiyouju_protocol
+from . import library, library_folders, library_onenote, tiyouju_protocol
 from .models import PublishedQuestion
 
 
@@ -54,12 +57,392 @@ class OneNoteLinkTests(TestCase):
 
     @patch("core.library_onenote._backfill_page_image")
     @patch("core.library_onenote.shell_open_onenote", return_value=True)
+    @patch("core.library_onenote._render_in_background")
     @patch("core.library_onenote.cached_question_image", return_value=None)
     @patch("core.library_onenote.call_bridge")
-    def test_create_or_sync_page_success(self, mock_call, _mock_cache, mock_shell, mock_backfill):
-        """建页热路径不渲染题面图：先文字页打开，图丢后台补。"""
+    def test_create_or_sync_page_success(self, mock_call, _mock_cache, mock_render, mock_shell, mock_backfill):
+        """渲染赶不上预算：先文字页打开，图丢后台补。"""
+        never_done = threading.Event()
+        mock_render.return_value = ({"png": None}, never_done)
         captured_params = {}
+        with patch.object(library_onenote, "IMAGE_WAIT_BUDGET_SECONDS", 0.01):
+            self._run_create_flow(mock_call, captured_params)
 
+        mock_shell.assert_called_once()
+        self.assertNotIn("<one:Image", captured_params.get("pageXml", ""))
+        self.assertNotIn("pageId", captured_params)
+        time.sleep(0.05)
+        mock_backfill.assert_called()
+
+    @patch("core.library_onenote._backfill_page_image")
+    @patch("core.library_onenote.shell_open_onenote", return_value=True)
+    @patch("core.library_onenote._render_in_background")
+    @patch("core.library_onenote.cached_question_image", return_value=None)
+    @patch("core.library_onenote.call_bridge")
+    def test_create_or_sync_page_waits_for_parallel_render_and_skips_backfill(
+        self, mock_call, _mock_cache, mock_render, _mock_shell, mock_backfill
+    ):
+        """渲染在预算内完成：一次带图建页，不再先出文字后补图。"""
+        done = threading.Event()
+        done.set()
+        mock_render.return_value = ({"png": _sample_png_bytes(400, 120)}, done)
+        captured_params = {}
+        self._run_create_flow(mock_call, captured_params)
+
+        self.assertIn("<one:Image", captured_params.get("pageXml", ""))
+        time.sleep(0.05)
+        mock_backfill.assert_not_called()
+
+    @patch("core.library_onenote._ensure_protocol_background")
+    @patch("core.library_onenote._refine_open", return_value=True)
+    @patch("core.library_onenote.render_question_image")
+    @patch("core.library_onenote.call_bridge")
+    def test_selected_practice_opens_first_and_reorders_same_group(self, bridge, render, navigate, _protocol):
+        render.return_value = _sample_png_bytes()
+        existing_note = {"page_id": "original", "url": "onenote:original"}
+        second = PublishedQuestion.objects.create(
+            source_filename="虚构教辅.pdf",
+            number=7,
+            question_type="free_response",
+            version=1,
+            content={"stem": "虚构题 7"},
+            extras={"onenote": existing_note},
+            content_hash="b" * 64,
+        )
+        first_ids = [str(self.item.pk), str(second.pk)]
+        folder = library_folders.mutate({"action": "create", "name": "虚构练习", "question_ids": [first_ids[0]]})[
+            "user_folders"
+        ][0]
+        library_folders.mutate(
+            {"action": "create", "name": "虚构子文件夹", "parent_id": folder["id"], "question_ids": first_ids}
+        )
+        captured = []
+
+        def fake_bridge(op, **params):
+            if op == "list":
+                return {"notebooks": [{"kind": "notebook", "id": "practice-notebook", "name": "题有据"}]}
+            self.assertEqual(op, "practice_pages")
+            captured.append(params)
+            ids = [row["id"] for row in params["items"]]
+            return {
+                "section": "虚构练习分区（已改名）"
+                if params["sectionId"] or params["recoverPracticeId"]
+                else params["name"],
+                "sectionId": "practice-section-id",
+                "firstPageId": f"page-{ids[0]}",
+                "pages": [
+                    {"questionId": qid, "page": {"id": f"page-{qid}", "link": f"onenote:page-{qid}"}} for qid in ids
+                ],
+            }
+
+        bridge.side_effect = fake_bridge
+        url = "/api/library/onenote/practice"
+        reversed_ids = list(reversed(first_ids))
+        selections = [
+            ({"ids": first_ids}, first_ids),
+            ({"folder_id": folder["id"], "preferred_ids": [reversed_ids[0], "not-in-folder"]}, reversed_ids),
+        ]
+        for selection, ids in selections:
+            response = self.client.post(url, selection, content_type="application/json", HTTP_X_QB_REQUEST="1")
+            self.assertEqual(response.status_code, 200, response.content)
+            self.assertEqual([row["id"] for row in captured[-1]["items"]], ids)
+            navigate.assert_called_with(f"page-{ids[0]}", f"onenote:page-{ids[0]}")
+        self.assertEqual(captured[0]["name"], captured[1]["name"])
+        self.assertEqual(captured[0]["sectionId"], "")
+        self.assertEqual(captured[1]["sectionId"], "practice-section-id")
+        self.assertEqual(
+            [row["practicePageId"] for row in captured[1]["items"]], [f"page-{qid}" for qid in reversed_ids]
+        )
+        # 2026-12-01 用户要求：题面不再写「下一题/上一题」快捷键，只留调整题序的入口。
+        first_page_xml = captured[0]["items"][0]["pageXml"]
+        self.assertIn("调整本组题序", first_page_xml)
+        self.assertNotIn("Ctrl + Page Down", first_page_xml)
+        self.assertNotIn("上一题", first_page_xml)
+        self.assertIn("onenote:original", captured[0]["items"][1]["pageXml"])
+        match = re.search(r"tiyouju://practice/(\d{8}-[0-9a-f]{12})", first_page_xml)
+        self.assertIsNotNone(match, "页面应带上日期 + 题组指纹的练习编号")
+        token = match.group(1)
+        self.assertTrue(token.startswith(f"{library_onenote.datetime.now().astimezone():%Y%m%d}-"))
+        self.assertRegex(captured[0]["name"], r"^\d{2}-\d{2} · 2 题$")
+        self.assertEqual(
+            tiyouju_protocol.parse_protocol_action(f"tiyouju://practice/{token}"),
+            {"action": "practice", "practice_id": token},
+        )
+        with (
+            tempfile.TemporaryDirectory() as temp,
+            patch.object(tiyouju_protocol, "_runtime_dirs", return_value=[Path(temp)]),
+        ):
+            tiyouju_protocol.dispatch_protocol_action(f"tiyouju://practice/{token}")
+            payload = tiyouju_protocol.consume_deep_link()
+            self.assertEqual(payload["practice_id"], token)
+            self.assertEqual(payload["action"], "practice")
+        detail = self.client.get(f"{url}/{token}")
+        self.assertEqual([row["id"] for row in detail.json()["items"]], reversed_ids)
+        legacy_state = library_onenote._read_practice(token)
+        legacy_state.pop("section_id")
+        legacy_state.pop("pages")
+        library_onenote._save_practice(token, legacy_state)
+        legacy_response = self.client.post(
+            url, {"ids": reversed_ids, "practice_id": token}, content_type="application/json", HTTP_X_QB_REQUEST="1"
+        )
+        self.assertEqual(legacy_response.status_code, 200, legacy_response.content)
+        self.assertEqual(captured[-1]["sectionId"], "")
+        self.assertEqual(captured[-1]["recoverPracticeId"], token)
+        self.assertEqual(library_onenote._read_practice(token)["section_id"], "practice-section-id")
+        self.item.refresh_from_db()
+        second.refresh_from_db()
+        self.assertEqual(self.item.extras["onenote"]["page_id"], f"page-{self.item.pk}")
+        self.assertEqual(self.item.extras["onenote"]["kind"], "practice")
+        self.assertEqual(self.item.extras["onenote"]["practices"][0]["page_id"], f"page-{self.item.pk}")
+        # 单题笔记仍是默认入口；练习页只进历史，不抢笔记。
+        self.assertEqual(second.extras["onenote"]["page_id"], "original")
+        self.assertEqual(second.extras["onenote"]["kind"], "note")
+        self.assertEqual(second.extras["onenote"]["practices"][0]["page_id"], f"page-{second.pk}")
+
+    def test_warm_practice_skips_listing_and_rerendering_known_pages(self):
+        second = PublishedQuestion.objects.create(
+            source_filename="虚构教辅.pdf",
+            number=16,
+            question_type="free_response",
+            version=1,
+            content={"stem": "虚构题 16"},
+            content_hash="c" * 64,
+            extras={},
+        )
+        ids = [str(self.item.pk), str(second.pk)]
+        practice_key = library_onenote._practice_key(ids)
+        library_onenote._save_practice(
+            practice_key,
+            {
+                "notebook_id": "practice-notebook",
+                "notebook": "题有据",
+                "ids": ids,
+                "section": "12-02 · 2 题",
+                "section_id": "practice-section-id",
+                "pages": {qid: f"page-{qid}" for qid in ids},
+            },
+        )
+        calls: list[str] = []
+        captured: list[dict] = []
+
+        def fake_bridge(op, **params):
+            calls.append(op)
+            captured.append(params)
+            assert op == "practice_pages"
+            return {
+                "section": "12-02 · 2 题",
+                "sectionId": "practice-section-id",
+                "firstPageId": f"page-{ids[0]}",
+                "pages": [{"questionId": qid, "page": {"id": f"page-{qid}", "link": f"onenote:{qid}"}} for qid in ids],
+                "navigation": {"navigated": True, "focused": True, "has_window": True},
+            }
+
+        with (
+            patch("core.library_onenote.call_bridge", side_effect=fake_bridge),
+            patch("core.library_onenote.render_question_image") as render,
+            patch("core.library_onenote.build_page_xml") as build,
+            patch("core.library_onenote._refine_open") as refine,
+            patch("core.library_onenote._ensure_protocol_background"),
+        ):
+            response = self.client.post(
+                "/api/library/onenote/practice", {"ids": ids}, content_type="application/json", HTTP_X_QB_REQUEST="1"
+            )
+
+        self.assertEqual(response.status_code, 200, response.content)
+        self.assertEqual(calls, ["practice_pages"], "已保存的练习不应再列一次笔记本")
+        render.assert_not_called()
+        build.assert_not_called()
+        refine.assert_not_called()
+        params = captured[-1]
+        self.assertTrue(params["navigateFirst"])
+        self.assertEqual(params["notebookId"], "practice-notebook")
+        self.assertEqual(params["sectionId"], "practice-section-id")
+        self.assertTrue(all(item["pageXml"] == "" for item in params["items"]))
+        self.assertTrue(all(item["needLink"] for item in params["items"]))
+
+    def test_practice_failure_reports_the_reason_in_chinese(self):
+        # 桥接脚本的报错是英文；老师需要看到「哪道题、为什么没写进去」。
+        self.assertEqual(
+            library_onenote._practice_error_text("The source image for this question is unavailable."),
+            "题面图没有渲染出来",
+        )
+        self.assertEqual(
+            library_onenote._practice_error_text("CreateNewPage returned no page id"), "OneNote 没有返回新页面"
+        )
+        unknown = "COM error " + "x" * 200
+        text = library_onenote._practice_error_text(unknown)
+        self.assertEqual(len(text), 78)
+        self.assertTrue(text.endswith("…"))
+
+    @patch("core.library_onenote._ensure_protocol_background")
+    @patch("core.library_onenote._refine_open", return_value=True)
+    @patch("core.library_onenote.render_question_image")
+    @patch("core.library_onenote.call_bridge")
+    def test_second_practice_page_links_back_to_the_previous_day(self, bridge, render, _navigate, _protocol):
+        render.return_value = _sample_png_bytes()
+        second = PublishedQuestion.objects.create(
+            source_filename="虚构教辅.pdf",
+            number=7,
+            question_type="free_response",
+            version=1,
+            content={"stem": "虚构题 7"},
+            content_hash="b" * 64,
+            extras={},
+        )
+        ids = [str(self.item.pk), str(second.pk)]
+        old_entry = {
+            "date": "2026-11-30",
+            "section": "11-30 · 2 题",
+            "page_id": "old",
+            "url": "onenote:old",
+            "attempts": [{"attempt": 1, "date": "2026-11-30", "label": "2026-11-30 练习"}],
+        }
+        self.item.extras = {
+            "onenote": {
+                "kind": "practice",
+                "page_id": "old",
+                "url": "onenote:old",
+                "section": "11-30 · 2 题",
+                "attempts": old_entry["attempts"],
+                "practices": [old_entry],
+            }
+        }
+        self.item.save(update_fields=["extras"])
+        captured = {}
+
+        def fake_bridge(op, **params):
+            if op == "list":
+                return {"notebooks": [{"kind": "notebook", "id": "practice-notebook", "name": "题有据"}]}
+            captured.update(params)
+            return {
+                "section": "12-02 · 2 题",
+                "sectionId": "practice-section-id",
+                "firstPageId": f"page-{ids[0]}",
+                "pages": [{"questionId": qid, "page": {"id": f"page-{qid}", "link": f"onenote:{qid}"}} for qid in ids],
+            }
+
+        bridge.side_effect = fake_bridge
+        with patch("core.library_onenote._practice_key", return_value="20261202-abcdef123456"):
+            response = self.client.post(
+                "/api/library/onenote/practice", {"ids": ids}, content_type="application/json", HTTP_X_QB_REQUEST="1"
+            )
+        self.assertEqual(response.status_code, 200, response.content)
+        page_xml = captured["items"][0]["pageXml"]
+        self.assertIn("第 2 次", page_xml)
+        self.assertIn("上次 11-30", page_xml)
+        self.assertIn('href="onenote:old"', page_xml)
+        self.item.refresh_from_db()
+        self.assertEqual(
+            [item["page_id"] for item in self.item.extras["onenote"]["practices"]], ["page-" + ids[0], "old"]
+        )
+
+    def test_practice_key_changes_with_the_day(self):
+        ids = [str(self.item.pk), "00000000-0000-0000-0000-000000000002"]
+        first = library_onenote._practice_key(ids, date(2026, 12, 1))
+        second = library_onenote._practice_key(ids, date(2026, 12, 2))
+        self.assertTrue(first.startswith("20261201-"))
+        self.assertTrue(second.startswith("20261202-"))
+        self.assertNotEqual(first, second)
+        self.assertTrue(library_onenote._PRACTICE_ID_RE.fullmatch(first))
+
+    def test_page_header_shows_attempt_and_previous_day_without_icons(self):
+        xml = library_onenote.build_page_xml(
+            self.item,
+            "第 15 题",
+            _sample_png_bytes(),
+            practice_id="20261202-abcdef123456",
+            practice_number=2,
+            previous_practice={"date": "2026-11-30", "url": "onenote:previous"},
+        )
+        self.assertIn("第 2 次", xml)
+        self.assertIn("上次 11-30", xml)
+        self.assertIn('href="onenote:previous"', xml)
+        self.assertIn("调整本组题序", xml)
+        self.assertNotIn("Ctrl + Page Down", xml)
+        first = library_onenote.build_page_xml(
+            self.item, "第 15 题", _sample_png_bytes(), practice_id="20261202-abcdef123456", practice_number=1
+        )
+        self.assertNotIn("第 1 次", first)
+        self.assertNotIn("上次", first)
+
+    def test_practice_history_keeps_a_single_note_as_default(self):
+        note = {"page_id": "original", "url": "onenote:original", "section": "做题解答", "kind": "note"}
+        self.item.extras = {"onenote": note}
+        self.item.save(update_fields=["extras"])
+        record = library_onenote._record_practice(
+            self.item, {"id": "page-new", "link": "onenote:new"}, "第 15 题", "题有据", "12-02 · 2 题", 2
+        )
+        self.assertEqual(record["page_id"], "original")
+        self.assertEqual(record["kind"], "note")
+        self.assertEqual(record["practices"][0]["page_id"], "page-new")
+        self.assertEqual(record["practices"][0]["count"], 2)
+
+    def test_new_practice_replaces_the_main_page_and_archives_the_old_one(self):
+        old = {
+            "page_id": "old",
+            "url": "onenote:old",
+            "section": "11-30 · 2 题",
+            "kind": "practice",
+            "attempts": [{"attempt": 1, "date": "2026-11-30", "label": "2026-11-30 练习"}],
+        }
+        self.item.extras = {"onenote": old}
+        self.item.save(update_fields=["extras"])
+        record = library_onenote._record_practice(
+            self.item, {"id": "new", "link": "onenote:new"}, "第 15 题", "题有据", "12-02 · 2 题", 2
+        )
+        self.assertEqual(record["page_id"], "new")
+        self.assertEqual([item["page_id"] for item in record["practices"]], ["new", "old"])
+        self.assertEqual(record["practices"][1]["attempts"][0]["date"], "2026-11-30")
+
+    def test_timeline_includes_each_practice_page(self):
+        self.item.extras = {
+            "onenote": {
+                "page_id": "new",
+                "url": "onenote:new",
+                "section": "12-02 · 2 题",
+                "kind": "practice",
+                "attempts": [{"attempt": 1, "date": "2026-12-02", "label": "2026-12-02 练习"}],
+                "practices": [
+                    {
+                        "date": "2026-12-02",
+                        "section": "12-02 · 2 题",
+                        "page_id": "new",
+                        "url": "onenote:new",
+                        "attempts": [{"date": "2026-12-02"}],
+                    },
+                    {
+                        "date": "2026-11-30",
+                        "section": "11-30 · 2 题",
+                        "page_id": "old",
+                        "url": "onenote:old",
+                        "attempts": [{"date": "2026-11-30"}],
+                    },
+                ],
+            }
+        }
+        self.item.save(update_fields=["extras"])
+        data = library_onenote.build_onenote_timeline(str(self.item.pk))
+        self.assertEqual(data["question_id"], str(self.item.pk))
+        self.assertEqual(data["total_attempts"], 2)
+        self.assertEqual({day["date"] for day in data["days"]}, {"2026-12-02", "2026-11-30"})
+        self.assertCountEqual([item["label"] for day in data["days"] for item in day["items"]], ["第 2 次", "第 1 次"])
+        self.assertCountEqual([item["page_id"] for day in data["days"] for item in day["items"]], ["new", "old"])
+
+    def test_dated_practice_detail_accepts_new_ids(self):
+        ids = [str(self.item.pk)]
+        key = library_onenote._practice_key(ids, date(2026, 12, 2))
+        library_onenote._save_practice(
+            key,
+            {"notebook_id": "nb", "notebook": "题有据", "ids": ids, "section": "12-02 · 1 题", "date": "2026-12-02"},
+        )
+        response = self.client.get(f"/api/library/onenote/practice/{key}")
+        self.assertEqual(response.status_code, 200, response.content)
+        self.assertEqual(response.json()["practice_id"], key)
+        self.assertEqual(response.json()["section"], "12-02 · 1 题")
+        bad = self.client.get("/api/library/onenote/practice/20261202-abcdef12345g")
+        self.assertEqual(bad.status_code, 400)
+
+    def _run_create_flow(self, mock_call, captured_params):
         def fake_call(op, **params):
             if op == "list":
                 return {"notebooks": [{"id": "{nb-1}", "name": "math", "sections": 1, "pages": 10}]}
@@ -75,15 +458,10 @@ class OneNoteLinkTests(TestCase):
         mock_call.side_effect = fake_call
 
         record = library_onenote.create_or_sync_page(self.item)
-        mock_shell.assert_called_once()
         self.assertEqual(record["page_id"], "{page-999}")
         self.assertRegex(record["title"], r"^\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2}$")
         self.assertIn("onenote:", record["url"])
-        self.assertNotIn("<one:Image", captured_params.get("pageXml", ""))
         self.assertIn(f"tiyouju://question/{self.item.pk}", captured_params.get("pageXml", ""))
-        self.assertNotIn("pageId", captured_params)
-        time.sleep(0.05)
-        mock_backfill.assert_called()
 
         # 检查数据库是否正确持久化
         refreshed = PublishedQuestion.objects.get(pk=self.item.pk)
@@ -94,6 +472,27 @@ class OneNoteLinkTests(TestCase):
         json_data = library.publication_json(refreshed)
         self.assertIsNotNone(json_data["onenote"])
         self.assertEqual(json_data["onenote"]["page_id"], "{page-999}")
+
+    @patch("core.library_onenote._prewarm_in_background")
+    def test_prewarm_view_starts_background_render_only_for_unlinked_uncached_question(self, mock_prewarm):
+        url = f"/api/library/{self.item.pk}/onenote/prewarm"
+        with patch("core.library_onenote.cached_question_image", return_value=None):
+            res = self.client.post(url, HTTP_X_QB_REQUEST="1")
+        self.assertEqual(res.status_code, 200)
+        self.assertTrue(res.json()["warming"])
+        time.sleep(0.05)
+        mock_prewarm.assert_called_once_with(str(self.item.pk))
+
+        with patch("core.library_onenote.cached_question_image", return_value=b"png"):
+            cached = self.client.post(url, HTTP_X_QB_REQUEST="1")
+        self.assertFalse(cached.json()["warming"])
+        self.assertEqual(cached.json()["reason"], "cached")
+
+        self.item.extras = {"onenote": {"page_id": "{p}", "url": "onenote:x"}}
+        self.item.save(update_fields=["extras"])
+        linked = self.client.post(url, HTTP_X_QB_REQUEST="1")
+        self.assertFalse(linked.json()["warming"])
+        self.assertEqual(linked.json()["reason"], "linked")
 
     @patch("core.library_onenote.open_page")
     @patch("core.library_onenote.shell_open_onenote", return_value=True)
@@ -192,6 +591,28 @@ class OneNoteLinkTests(TestCase):
         pending = tiyouju_protocol.consume_deep_link()
         self.assertEqual(pending["q"], qid)
         self.assertIsNone(tiyouju_protocol.consume_deep_link())
+
+    def test_open_external_uses_the_default_browser(self):
+        with patch("core.library_onenote.os.startfile", create=True) as opened:
+            response = self.client.post(
+                "/api/open-external",
+                data=json.dumps({"url": "https://community.tiyouju.com/"}),
+                content_type="application/json",
+                HTTP_X_QB_REQUEST="1",
+            )
+        self.assertEqual(response.status_code, 200)
+        opened.assert_called_once_with("https://community.tiyouju.com/")
+
+    def test_open_external_rejects_non_web_addresses(self):
+        with patch("core.library_onenote.os.startfile", create=True) as opened:
+            response = self.client.post(
+                "/api/open-external",
+                data=json.dumps({"url": "onenote:https://d.docs.live.net/fake"}),
+                content_type="application/json",
+                HTTP_X_QB_REQUEST="1",
+            )
+        self.assertEqual(response.status_code, 400)
+        opened.assert_not_called()
 
     @patch("core.library_onenote.shell_open_onenote", return_value=False)
     @patch("core.library_onenote.call_bridge")
@@ -308,6 +729,24 @@ class OneNoteLinkTests(TestCase):
         self.assertEqual(sec_id, "{sec-math}")
         self.assertEqual(sec_name, "数学试题")
 
+    @patch("core.library_onenote.time.sleep")
+    @patch("core.library_onenote._ensure_desktop_window", return_value=True)
+    @patch("core.library_onenote.call_bridge")
+    def test_empty_notebooks_retry_after_window_is_ready(self, bridge, ensure, _sleep):
+        bridge.side_effect = [
+            {"notebooks": []},
+            {"notebooks": [{"id": "{fake-nb}", "name": "题有据"}]},
+            {"xml": '<one:Notebook><one:Section name="试题" ID="{fake-sec}"/></one:Notebook>'},
+        ]
+        self.assertEqual(library_onenote.resolve_target_section()[:2], ("{fake-nb}", "{fake-sec}"))
+        ensure.assert_called_once()
+
+    @patch("core.library_onenote._ensure_desktop_window", return_value=False)
+    @patch("core.library_onenote.call_bridge", return_value={"notebooks": []})
+    def test_empty_notebooks_explains_desktop_requirement_and_shared_notes(self, _bridge, _ensure):
+        with self.assertRaisesRegex(library_onenote.OneNoteError, "作者笔记"):
+            library_onenote.resolve_target_section()
+
     @patch("core.library_onenote.subprocess.run")
     @patch("core.library_onenote.get_bridge_script")
     def test_call_bridge_uses_create_no_window_and_hidden_flags(self, mock_script, mock_run):
@@ -381,3 +820,286 @@ class OneNoteLinkTests(TestCase):
         ok = library_onenote._refine_open("{page-none}", "onenote:https://d.docs.live.net/fake/page-none")
         self.assertFalse(ok)
         mock_shell.assert_called_once_with("onenote:https://d.docs.live.net/fake/page-none")
+
+    def test_compute_page_right_edge_scans_outline_and_ink_drawing(self):
+        """XML 边界扫描应同时考虑 Outline、InkDrawing（含缺失 Size 兜底）与 Image 的最右侧坐标。"""
+        sample_xml = (
+            '<?xml version="1.0"?>'
+            '<one:Page xmlns:one="http://schemas.microsoft.com/office/onenote/2013/onenote" ID="{p1}">'
+            '<one:Outline objectID="{o1}"><one:Position x="36.0" y="86.0" z="0"/>'
+            '<one:Size width="520.0" height="200.0" isSetByUser="true"/></one:Outline>'
+            '<one:InkDrawing objectID="{ink1}"><one:Position x="620.5" y="140.0" z="1"/>'
+            '<one:Size width="180.0" height="90.0"/></one:InkDrawing>'
+            "</one:Page>"
+        )
+        self.assertEqual(library_onenote.compute_page_right_edge(sample_xml), 800.5)
+
+        ink_no_size = (
+            '<?xml version="1.0"?>'
+            '<one:Page xmlns:one="http://schemas.microsoft.com/office/onenote/2013/onenote" ID="{p2}">'
+            '<one:InkDrawing objectID="{ink2}"><one:Position x="700.0" y="120.0" z="1"/></one:InkDrawing>'
+            "</one:Page>"
+        )
+        self.assertEqual(
+            library_onenote.compute_page_right_edge(ink_no_size), 700.0 + library_onenote.FALLBACK_INK_WIDTH_PT
+        )
+
+    @patch("core.library_onenote.cached_question_image")
+    @patch("core.library_onenote.call_bridge")
+    def test_start_attempt_appends_to_right_safe_zone_and_updates_timeline(self, mock_call, mock_cache):
+        """发起二刷应扫描现有 XML 最大横坐标，在右侧安全区追加 Outline 并写回对象级深链与时间轴。"""
+        mock_cache.return_value = _sample_png_bytes(1000, 300)
+        self.item.extras = {
+            "onenote": {
+                "page_id": "{page-multi}",
+                "url": "onenote:https://d.docs.live.net/fake/page-multi",
+                "title": "2026-11-20 09:00:00",
+                "attempts": [
+                    {
+                        "attempt": 1,
+                        "created_at": "2026-11-20T09:00:00+08:00",
+                        "date": "2026-11-20",
+                        "label": "第 1 刷 · 2026-11-20 09:00",
+                        "outline_id": "{ol-1}",
+                        "focus_object_id": "{oe-1}",
+                        "object_url": "onenote:https://d.docs.live.net/fake/page-multi&object-id={ol-1}",
+                        "x": 36.0,
+                        "y": 86.0,
+                    }
+                ],
+            }
+        }
+        self.item.save(update_fields=["extras"])
+
+        captured = {}
+
+        def fake_bridge(op, **params):
+            if op == "page":
+                return {
+                    "id": "{page-multi}",
+                    "xml": (
+                        '<?xml version="1.0"?>'
+                        '<one:Page xmlns:one="http://schemas.microsoft.com/office/onenote/2013/onenote" ID="{page-multi}">'
+                        '<one:Outline objectID="{ol-1}"><one:Position x="36.0" y="86.0" z="0"/>'
+                        '<one:Size width="540.0" height="240.0" isSetByUser="true"/></one:Outline>'
+                        '<one:InkDrawing objectID="{ink-1}"><one:Position x="580.0" y="210.0" z="1"/>'
+                        '<one:Size width="140.0" height="80.0"/></one:InkDrawing>'
+                        "</one:Page>"
+                    ),
+                }
+            if op == "append_outline":
+                captured.update(params)
+                return {
+                    "id": "{page-multi}",
+                    "outlineId": "{ol-2}",
+                    "focusObjectId": "{oe-2}",
+                    "objectUrl": "onenote:https://d.docs.live.net/fake/page-multi&object-id={ol-2}",
+                    "navigated": True,
+                    "focused": True,
+                }
+            if op == "navigate":
+                captured["nav"] = params
+                return {"id": params.get("id"), "objectId": params.get("objectId"), "navigated": True, "focused": True}
+            return {}
+
+        mock_call.side_effect = fake_bridge
+
+        resp = self.client.post(f"/api/library/{self.item.id}/onenote/attempt")
+        self.assertEqual(resp.status_code, 200)
+        body = resp.json()
+        self.assertTrue(body["ok"])
+        attempts = body["onenote"]["attempts"]
+        self.assertEqual(len(attempts), 2)
+        self.assertEqual(attempts[1]["attempt"], 2)
+        expected_x = 580.0 + 140.0 + library_onenote.SAFE_HORIZONTAL_GAP_PT
+        self.assertEqual(attempts[1]["x"], expected_x)
+        self.assertEqual(attempts[1]["outline_id"], "{ol-2}")
+        self.assertEqual(attempts[1]["focus_object_id"], "{oe-2}")
+        self.assertIn(f'x="{expected_x:.1f}"', captured["outlineXml"])
+        self.assertIn("重做", captured["outlineXml"])
+
+        # 点击第 1 条记录历史节点应精确传 object_id 跳转到 {oe-1}
+        resp_open = self.client.post(
+            f"/api/library/{self.item.id}/onenote/open?wait=1",
+            data=json.dumps({"object_id": "{oe-1}"}),
+            content_type="application/json",
+        )
+        self.assertEqual(resp_open.status_code, 200)
+        self.assertEqual(captured["nav"]["objectId"], "{oe-1}")
+
+        # 时间轴接口仍向后兼容
+        tl_resp = self.client.get("/api/library/onenote/timeline")
+        self.assertEqual(tl_resp.status_code, 200)
+        tl = tl_resp.json()
+        self.assertTrue(tl["ok"])
+        self.assertEqual(tl["total_attempts"], 2)
+        self.assertEqual(tl["total_questions"], 1)
+        self.assertEqual(tl["days"][-1]["date"], "2026-11-20")
+
+    @patch("core.library_onenote._ensure_desktop_window", return_value=True)
+    @patch("core.library_onenote.call_bridge")
+    def test_export_page_step_images_crops_whitespace_and_compresses(self, mock_call, mock_win):
+        """验证 OneNote 默认静默导出 PDF（不唤起/置前窗口），并在渲染后自动裁掉多余白边。"""
+        import pymupdf
+        from PIL import Image
+
+        def fake_publish(op, **params):
+            self.assertEqual(op, "publish")
+            self.assertFalse(params.get("ensureWindow"))
+            self.assertTrue(params.get("silent"))
+            self.assertEqual(params.get("format"), 3)
+            dest = Path(params["dest"])
+            doc = pymupdf.open()
+            page = doc.new_page(width=600, height=800)
+            page.draw_rect(pymupdf.Rect(80, 120, 260, 220), color=(0, 0, 0), fill=(0, 0, 0))
+            doc.save(str(dest))
+            doc.close()
+            return {"dest": str(dest), "exists": True, "bytes": dest.stat().st_size, "publishFormat": 3}
+
+        mock_call.side_effect = fake_publish
+        with tempfile.TemporaryDirectory() as tmp:
+            out_dir = Path(tmp) / "steps"
+            paths = library_onenote.export_page_step_images("{page-crop}", out_dir, max_pages=3)
+            mock_win.assert_not_called()
+            self.assertEqual(len(paths), 1)
+            self.assertTrue(paths[0].is_file())
+            with Image.open(paths[0]) as cropped:
+                # 原本 ~1250x1667 的白纸页应被自动裁剪到只比黑框略大（远小于整页高 1667）
+                self.assertLess(cropped.width, 600)
+                self.assertLess(cropped.height, 450)
+
+    @patch("core.library_onenote.call_bridge")
+    def test_complete_note_export_never_silently_truncates_pages(self, mock_call):
+        import pymupdf
+
+        def fake_publish(_op, **params):
+            with pymupdf.open() as doc:
+                for _ in range(4):
+                    page = doc.new_page(width=120, height=160)
+                    page.draw_rect(pymupdf.Rect(10, 10, 80, 80), fill=(0, 0, 0))
+                doc.save(params["dest"])
+            return {"exists": True}
+
+        mock_call.side_effect = fake_publish
+        with tempfile.TemporaryDirectory() as tmp:
+            with self.assertRaisesRegex(library_onenote.OneNoteError, "无法完整附带"):
+                library_onenote.export_page_step_images(
+                    "{fictional-page}", Path(tmp), max_pages=3, require_complete=True
+                )
+            self.assertEqual(list(Path(tmp).glob("*.png")), [])
+            paths = library_onenote.export_page_step_images(
+                "{fictional-page}", Path(tmp), max_pages=12, require_complete=True
+            )
+            self.assertEqual(len(paths), 4)
+
+    @patch("core.library_onenote.export_page_step_images")
+    @patch("core.library_onenote.call_bridge")
+    def test_list_linked_notes_and_read_page_note_are_read_only(self, mock_call, mock_export):
+        """OneNote 只读列表与读取接口应返回文字块、手写图路径并在导出图片失败时优雅降级。"""
+        with tempfile.TemporaryDirectory() as tmp_root:
+            img_path = Path(tmp_root) / "cache" / "onenote_read" / str(self.item.id) / "onenote-step-1.png"
+            img_path.parent.mkdir(parents=True, exist_ok=True)
+            img_path.write_bytes(_sample_png_bytes(300, 120))
+            mock_export.return_value = [img_path]
+            mock_call.return_value = {
+                "id": "{page-ro}",
+                "title": "2026-11-27 10:00:00",
+                "text": "构造函数求导：f'(x) > 0",
+                "blocks": ["构造函数求导：f'(x) > 0", "答案选 B"],
+            }
+
+            # 未关联时读笔记返回 400
+            empty_resp = self.client.get(f"/api/library/{self.item.id}/onenote/read")
+            self.assertEqual(empty_resp.status_code, 400)
+
+            self.item.extras = {
+                "onenote": {
+                    "page_id": "{page-ro}",
+                    "url": "onenote:https://d.docs.live.net/fake/page-ro",
+                    "title": "2026-11-27 10:00:00",
+                    "notebook_name": "高三数学",
+                    "section_name": "导数压轴",
+                }
+            }
+            self.item.save(update_fields=["extras"])
+
+            list_resp = self.client.get("/api/library/onenote/notes?q=导数")
+            self.assertEqual(list_resp.status_code, 200)
+            list_body = list_resp.json()
+            self.assertTrue(list_body["ok"])
+            self.assertEqual(list_body["total"], 1)
+            self.assertEqual(list_body["items"][0]["onenote"]["notebook_name"], "高三数学")
+
+            bad_doc_resp = self.client.get("/api/library/onenote/notes?document=not-a-uuid")
+            self.assertEqual(bad_doc_resp.status_code, 400)
+
+            with self.settings(DATA_ROOT=Path(tmp_root)):
+                read_resp = self.client.get(f"/api/library/{self.item.id}/onenote/read?max_pages=2")
+            self.assertEqual(read_resp.status_code, 200)
+            read_body = read_resp.json()
+            self.assertTrue(read_body["ok"])
+            self.assertIn("构造函数求导", read_body["text"])
+            self.assertEqual(len(read_body["blocks"]), 2)
+            self.assertEqual(read_body["image_paths"], [str(img_path)])
+            self.assertEqual(read_body["image_warning"], "")
+
+            # 图片导出失败时仍保留文字结果并附 image_warning
+            mock_export.side_effect = library_onenote.OneNoteError("未安装桌面版 OneNote")
+            with self.settings(DATA_ROOT=Path(tmp_root)):
+                fallback_resp = self.client.get(f"/api/library/{self.item.id}/onenote/read")
+            self.assertEqual(fallback_resp.status_code, 200)
+            fallback_body = fallback_resp.json()
+            self.assertTrue(fallback_body["ok"])
+            self.assertIn("构造函数求导", fallback_body["text"])
+            self.assertEqual(fallback_body["image_paths"], [])
+            self.assertIn("未安装桌面版 OneNote", fallback_body["image_warning"])
+
+    @patch("core.library_onenote.call_bridge", return_value={"navigated": True, "focused": True})
+    def test_open_page_and_notes_list_track_recent_activity_and_days_filter(self, _mock_bridge):
+        """打开旧笔记更新 last_opened_at/last_active_at 且不篡改历史 updated_at，notes 接口支持按最近活跃排序与 days 过滤。"""
+        from datetime import timedelta
+
+        from django.utils import timezone
+
+        old_iso = (timezone.now() - timedelta(days=40)).isoformat()
+        recent_iso = (timezone.now() - timedelta(days=2)).isoformat()
+        self.item.extras = {
+            "onenote": {
+                "page_id": "{page-old-note}",
+                "url": "onenote:old",
+                "title": "2026-10-20 12:00:00",
+                "updated_at": old_iso,
+            }
+        }
+        self.item.save(update_fields=["extras"])
+
+        # 再造一道 2 天前新建但从未再打开的题
+        pub2 = PublishedQuestion.objects.create(
+            source_filename=self.item.source_filename,
+            number=2,
+            question_type="single_choice",
+            version=1,
+            content={"stem": "虚构数列求通项"},
+            content_hash="c" * 64,
+            extras={"onenote": {"page_id": "{page-2d}", "url": "onenote:2d", "updated_at": recent_iso}},
+        )
+
+        # 未重新打开时，近 7 天只命中 pub2
+        resp_before = self.client.get("/api/library/onenote/notes?days=7").json()
+        self.assertEqual(resp_before["total"], 1)
+        self.assertEqual(resp_before["items"][0]["publication_id"], str(pub2.pk))
+
+        # 打开 self.item：last_active_at / last_opened_at 更新为当下，但原 updated_at 保留
+        opened = library_onenote.open_page(self.item, wait=True)
+        self.assertTrue(opened["ok"])
+        self.item.refresh_from_db()
+        note_rec = self.item.extras["onenote"]
+        self.assertEqual(note_rec["updated_at"], old_iso)
+        self.assertTrue(note_rec.get("last_opened_at"))
+        self.assertTrue(note_rec.get("last_active_at"))
+
+        # 打开之后，近 7 天命中两道且刚打开的 self.item 排在第一位
+        resp_after = self.client.get("/api/library/onenote/notes?days=7").json()
+        self.assertEqual(resp_after["total"], 2)
+        self.assertEqual(resp_after["items"][0]["publication_id"], str(self.item.pk))
+        self.assertTrue(resp_after["items"][0]["onenote"]["last_active_at"])

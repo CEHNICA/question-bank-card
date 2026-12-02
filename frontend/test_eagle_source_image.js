@@ -16,11 +16,10 @@
 //   3. 紧凑速览行不能拿「题目内容」糊弄一道原图题。
 
 const assert = require("node:assert/strict");
-const fs = require("node:fs");
-const path = require("node:path");
 const vm = require("node:vm");
+const { eagleSource } = require("./test_eagle_source");
 
-const js = fs.readFileSync(path.join(__dirname, "eagle", "index.html"), "utf8");
+const js = eagleSource();
 
 // ---- 1. 把转换函数和它的依赖切出来 ----
 const convertStart = js.indexOf("function convertLibraryListItem(");
@@ -32,6 +31,11 @@ const escapeStart = js.indexOf("function escapeHtml(");
 const escapeEnd = js.indexOf("\n    function ", escapeStart + 10);
 const escapeBody = js.slice(escapeStart, escapeEnd);
 
+const formatStemStart = js.indexOf("function formatEagleStemBlocksHtml(");
+const formatStemEnd = js.indexOf("\n    function ", formatStemStart + 10);
+assert.ok(formatStemStart > 0 && formatStemEnd > formatStemStart, "formatEagleStemBlocksHtml 必须存在");
+const formatStemBody = js.slice(formatStemStart, formatStemEnd);
+
 const cleanStart = js.indexOf("function getCleanInlineStem(");
 const cleanEnd = js.indexOf("\n    function ", cleanStart + 10);
 assert.ok(cleanStart > 0 && cleanEnd > cleanStart, "getCleanInlineStem 必须存在");
@@ -42,6 +46,16 @@ const inlineEnd = js.indexOf("\n    function ", inlineStart + 10);
 assert.ok(inlineStart > 0 && inlineEnd > inlineStart, "inlineStemPreview 必须存在（原图题速览行要有专门的文案）");
 const inlineBody = js.slice(inlineStart, inlineEnd);
 
+// 题面渲染现在走「配图随文」，转换函数的依赖也得一起进沙箱。
+const anchorBodies = ["eagleFigureHtml", "eagleMathSpans", "eagleFigureAnchors", "renderEagleStemWithFiguresHtml"]
+  .map((name) => {
+    const start = js.indexOf(`function ${name}(`);
+    const end = js.indexOf("\n    function ", start + 10);
+    assert.ok(start > 0 && end > start, `${name} 必须能被切出来`);
+    return js.slice(start, end);
+  })
+  .join("\n");
+
 const scope = {
   API_BASE: "",
   LIBRARY_TYPE_NAMES: { single_choice: "单选题", free_response: "解答题" },
@@ -51,7 +65,10 @@ const scope = {
   renderAdaptiveOptionsHtml: () => "",
   buildPendingTagSuggestions: () => [],
 };
-vm.runInNewContext(escapeBody + "\n" + cleanBody + "\n" + inlineBody + "\n" + convertBody, scope);
+vm.runInNewContext(
+  escapeBody + "\n" + formatStemBody + "\n" + anchorBodies + "\n" + cleanBody + "\n" + inlineBody + "\n" + convertBody,
+  scope,
+);
 assert.equal(typeof scope.convertLibraryListItem, "function");
 assert.equal(typeof scope.inlineStemPreview, "function");
 

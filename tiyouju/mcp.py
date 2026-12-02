@@ -1,0 +1,1321 @@
+"""MCP 服务器：给支持 MCP 的 AI 用的工具层。"""
+
+from __future__ import annotations
+
+import argparse
+import base64
+import json
+import os
+import sys
+import urllib.parse
+from pathlib import Path
+
+from .assistant import (
+    ENRICH_FEATURES,
+    ENRICH_KINDS,
+    cmd_backup,
+    cmd_claim,
+    cmd_enrich_auto,
+    cmd_enrich_prepare,
+    cmd_enrich_submit,
+    cmd_enrich_tasks,
+    cmd_features,
+    cmd_propose,
+    cmd_release,
+    cmd_whereami,
+    cmd_workbench,
+)
+from .core import FILTERS, TYPES, VERSION, Client, CliError, card_summary, find_paper
+from .folders import SORT_MODES
+from .ingest import (
+    card_detail,
+    cmd_approve,
+    cmd_cards,
+    cmd_figures,
+    cmd_fix,
+    cmd_papers,
+    cmd_publish,
+    cmd_reread,
+    cmd_unapprove,
+    cmd_upload,
+    paper_summary,
+    wait_for,
+)
+from .library import (
+    cmd_dedup,
+    cmd_detail,
+    cmd_drafts,
+    cmd_library,
+    cmd_locate,
+    cmd_onenote,
+    cmd_stats,
+    cmd_tags,
+    cmd_usage,
+    cmd_variants,
+    resolve_publication_id,
+)
+from .scanning import cmd_blocks, cmd_layout, cmd_pages, cmd_read_cuts
+from .startup import CHECKERS, PLANS, READERS, cmd_config, cmd_start, cmd_status
+from .ui import ui_get, ui_post
+
+# ---------------------------------------------------------------- MCP（给支持 MCP 的 AI 用）
+
+MCP_INSTRUCTIONS = (
+    "题有据：把扫描/拍照的数学试卷变成核对过的题库。支持两条录题路线：\n"
+    "1) 传统流水线：upload_paper → wait_paper → list_cards(filter=todo) → show_card → fix_card / set_figures → approve_cards → publish_paper。\n"
+    "2) 助手自主探查与切题（推荐复杂教辅或无看图密钥时）：upload_paper(scan_only=true 或 manual) → wait_paper → "
+    "get_paper_blocks（读 MinerU/本地文字块及 bbox）与 get_paper_pages(grid=true，查看原页高清图与 0–1000 网格）→ "
+    "由你自己分析章节与题号规则后调用 cut_questions 批量切题；cut_questions 支持双轨：传入 stem 直接落库为 text（跳过内置 OCR 队列），"
+    "或不传 stem 只存切图范围（body_mode=source_image），之后可按需调用 read_cut_questions 交给内置看图模型识读；局部微调用 edit_question_layout。\n"
+    "你打的勾记成“AI 通过”，使用者会再核对。不要碰密钥；缺密钥请使用者在软件“设置 → 常用”里填写"
+    "（status 会给出申请网址，费用与额度按当前账户规则）。题卡写着“MinerU 初稿”或助手直录时（AI 助手读题），"
+    "题面还没人看图核对过：每一道都要对照截图逐字核对。"
+    "题型没读出来（type_blocked）的题不能通过：先用 fix_card 只传 type 选好题型。"
+    "用户明确需要标签或参考答案时，当前助手自己完成，不需要豆包API：configure_features明确打开所需开关，"
+    "list_enrichment_tasks → prepare_enrichment（看题面、原卷和配图，按目录选标签或自己解题复核）→ submit_enrichment。"
+    "按每个kind任务的fingerprint提交，不改原卷答案或审核；结果仍是AI附加内容、未核对。独立模型API只是可选方式。"
+    "用户要整批生成时，逐个入库题prepare，再按每个kind分别submit，不把多道题合成一段答案。"
+    "用户明确要以后新题入库时自动处理，可configure_enrichment_auto设置自动排队（默认关闭），所需feature仍需显式启用。"
+    "自动任务在新题入库之后创建；助手模式由当前助手继续领取完成，不声称已在OCR前生成答案或已常驻豆包。"
+    "已经入库的题不要直接改字：单题题面勘误用 propose_question_change 交成提案，题面不动，等老师点采纳。"
+    "严禁用 propose_question_change 批量灌整本答案书：批量写入标准答案书/官方解析必须使用 import_solutions（直接写入版本化解析层、不打回黄卡、默认保护已有解析且支持 undo_solutions 整批撤销）。"
+    "但整理文件夹（list_folders / manage_folder / apply_folder_tree / set_question_sections / update_paper_folder / manage_tag_groups）直接生效并支持撤销。"
+    "批量干活先 claim_work 领一批（每道活带到期时间，助手没了活会自己回到池子里），干不完 release_work 交回。"
+    "where_is_the_teacher 告诉你老师此刻在哪、你刚提的有没有被否决。"
+    "要看软件界面（例如“这个按钮怎么灰了”“点了保存没反应”）用 look_at_screen：返回文字界面树，不是截图；"
+    "ref 只对当前快照有效。界面工具只用于调试，不能代替人工审核或直接改题库数据。\n"
+    "共研题目、统计分析与智慧组卷：library_stats 统计全景；locate_question / get_question_detail 按 Q-xxxxxxxx 秒查单题完整详情与原卷截图；search_library 支持翻页、排序、排除近期已用题及缺答案解析筛选；"
+    "list_tags 只读查看标签目录；scan_duplicates 只读扫描重题簇（不自动合并），bind_variants / unbind_variant 管理变式题组；"
+    "list_onenote_notes / read_onenote_note / open_onenote_note / create_onenote_note 完整串联 OneNote 笔记读写与跳转；"
+    "list_exam_usage 查看用题防撞车记录，list_drafts / get_draft / save_draft 自动保存组卷草稿，create_backup 打包备份。"
+)
+
+
+def _schema(properties: dict, required: list[str] | None = None) -> dict:
+    return {"type": "object", "properties": properties, "required": required or [], "additionalProperties": False}
+
+
+PAPER = {"type": "string", "description": "试卷：编号（前 8 位即可）、latest（最新一份）或名字里的一段"}
+CARD = {"type": "string", "description": '题号，例如 "9"；题号重复时用 "#题卡编号"'}
+
+MCP_TOOLS = [
+    ("status", "看题有据是否在运行、密钥是否填好、有多少试卷。", _schema({})),
+    ("start_app", "题有据没开时把它打开。", _schema({})),
+    (
+        "configure_reading",
+        "看或改读题方式（先征得使用者同意）。reader=assistant：没有看图密钥时由你对照原卷核对 MinerU 的初稿；"
+        "或选 modelscope（免费）、minimax、siliconflow。不传参数就只看现状。",
+        _schema(
+            {
+                "reader": {"type": "string", "enum": list(READERS)},
+                "checker": {"type": "string", "enum": list(CHECKERS)},
+                "minimax_plan": {"type": "string", "enum": list(PLANS)},
+            }
+        ),
+    ),
+    ("list_papers", "列出所有试卷和进度。", _schema({})),
+    (
+        "upload_paper",
+        "上传一份试卷（PDF、Word，或几张照片合成一份）。",
+        _schema(
+            {
+                "paths": {"type": "array", "items": {"type": "string"}, "description": "本机文件的完整路径"},
+                "book": {"type": "boolean", "description": "是一本书/讲义而不是一份试卷"},
+                "parse_mode": {
+                    "type": "string",
+                    "enum": ["auto", "manual", "native", "mineru"],
+                    "description": "默认auto先处理本地文字，无可靠题卡则手工；manual手工；native本地文字；mineru明确云解析",
+                },
+                "allow_cloud": {
+                    "type": "boolean",
+                    "description": "默认false；明确同意auto本地无可靠结果时尝试已配置MinerU，不另选付费服务",
+                },
+                "cut_only": {"type": "boolean", "description": "默认false；只切题不调用看图识读，保留原图题卡"},
+                "scan_only": {
+                    "type": "boolean",
+                    "description": "默认false；仅保留原页及版面扫描块(blocks)，跳过自动切题与自动分组停在READY，供助手自主探查切题",
+                },
+            },
+            ["paths"],
+        ),
+    ),
+    (
+        "wait_paper",
+        "等一份试卷读完（最多等 timeout 秒，没读完可以再调一次）。",
+        _schema({"paper": PAPER, "timeout": {"type": "integer", "minimum": 5, "maximum": 600}}, ["paper"]),
+    ),
+    (
+        "list_cards",
+        "列出一份试卷的题卡和疑点。filter：todo 需逐题核对、green 识读完成未通过、approved、ai、human、all；summary=true 时只返回汇总统计。",
+        _schema(
+            {
+                "paper": PAPER,
+                "filter": {"type": "string", "enum": list(FILTERS)},
+                "summary": {"type": "boolean", "description": "是否仅返回状态与疑点统计"},
+            },
+            ["paper"],
+        ),
+    ),
+    (
+        "show_card",
+        "看一道题：读出的文字、疑点、识读记录，以及原卷截图（有候选图时另给一张标了 图1、图2… 的截图）和配图。",
+        _schema({"paper": PAPER, "card": CARD}, ["paper", "card"]),
+    ),
+    (
+        "fix_card",
+        "改一道题的文字。只传要改的字段；公式用 $...$ 包住的 LaTeX；表格用 Markdown。",
+        _schema(
+            {
+                "paper": PAPER,
+                "card": CARD,
+                "stem": {"type": "string"},
+                "options": {
+                    "type": "object",
+                    "description": '要改的选项，例如 {"B": "-3"}；值为空字符串表示删掉该选项',
+                    "additionalProperties": {"type": "string"},
+                },
+                "type": {"type": "string", "enum": list(TYPES), "description": "只传 type 时只改题型"},
+                "answer": {"type": "string"},
+                "analysis": {"type": "string"},
+                "origin": {"type": "string", "description": "题源：题干前印的出处，如“2026××中学月考”"},
+                "section": {"type": "string", "description": "章节小节目录（如 第1章 / 1.1 或 第1节 公式法 · 例题）"},
+            },
+            ["paper", "card"],
+        ),
+    ),
+    (
+        "set_figures",
+        '处理一道题的配图：use 选候选图（编号见 show_card，如 ["1", "2:A"]）、keep 保留现有配图、none 确认无图。',
+        _schema(
+            {
+                "paper": PAPER,
+                "card": CARD,
+                "use": {"type": "array", "items": {"type": "string"}},
+                "keep": {"type": "boolean"},
+                "none": {"type": "boolean"},
+            },
+            ["paper", "card"],
+        ),
+    ),
+    (
+        "approve_cards",
+        "逐题对照原卷无误后打勾（记为 AI 通过）。cards 写题号；green=true 一起通过已核对的绿卡。",
+        _schema(
+            {"paper": PAPER, "cards": {"type": "array", "items": {"type": "string"}}, "green": {"type": "boolean"}},
+            ["paper"],
+        ),
+    ),
+    (
+        "unapprove_card",
+        "撤销自己（AI）打的勾。人工通过的不能撤。",
+        _schema({"paper": PAPER, "card": CARD}, ["paper", "card"]),
+    ),
+    ("reread_card", "让题有据的读题模型重读一道题。", _schema({"paper": PAPER, "card": CARD}, ["paper", "card"])),
+    ("publish_paper", "把已通过的题入库（AI 通过的题在题库里标着“AI 审核”）。", _schema({"paper": PAPER}, ["paper"])),
+    (
+        "search_library",
+        "在正式题库里搜题（支持试卷、题型、标签、分页、排序及排除近期已用题，用于分析特点和选题组卷）。",
+        _schema(
+            {
+                "keywords": {"type": "string"},
+                "paper": PAPER,
+                "type": {"type": "string", "enum": list(TYPES)},
+                "review": {"type": "string", "enum": ["human", "ai"]},
+                "answer": {
+                    "type": "string",
+                    "enum": ["yes", "no"],
+                    "description": "yes 只要有答案的，no 只要原卷没答案的",
+                },
+                "tag": {"type": "string", "description": "知识点标签（设置里打开“知识点标签”后才有）"},
+                "sort": {
+                    "type": "string",
+                    "enum": ["recent", "source", "number", "display"],
+                    "description": "排序方式",
+                },
+                "offset": {"type": "integer", "minimum": 0, "description": "分页偏移量"},
+                "exclude_used_days": {
+                    "type": "integer",
+                    "minimum": 1,
+                    "description": "排除最近 N 天内已在组卷中出现过的题目",
+                },
+                "has_analysis": {"type": "boolean", "description": "true 只要有参考答案或解析的题目"},
+                "untagged": {"type": "boolean", "description": "true 只要尚未贴知识点标签的题目"},
+                "limit": {"type": "integer", "minimum": 1, "maximum": 100},
+            }
+        ),
+    ),
+    (
+        "library_stats",
+        "只读统计全库或指定试卷的题型、审核、答案、OneNote 笔记及草稿全景概览。",
+        _schema({"paper": PAPER}),
+    ),
+    (
+        "locate_question",
+        "通过题目短码（如 Q-xxxxxxxx）、UUID 或整段定位文本秒查一道已入库题，并返回题干、标签与本机原卷/配图。",
+        _schema({"ref": {"type": "string", "description": "Q-xxxxxxxx 短码、UUID 或粘贴的位置文本"}}, ["ref"]),
+    ),
+    (
+        "get_question_detail",
+        "获取已入库题目的完整详情：版本历史、一题多源证据、已保存答案解析与本机原卷图。",
+        _schema({"ref": {"type": "string", "description": "Q-xxxxxxxx 短码、UUID 或粘贴的位置文本"}}, ["ref"]),
+    ),
+    (
+        "list_tags",
+        "只读查看用户当前的知识点与解题方法标签目录树（含题目计数，绝不修改目录）。",
+        _schema({"kind": {"type": "string", "enum": ["knowledge", "method"], "description": "筛选知识标签或方法标签"}}),
+    ),
+    ("scan_duplicates", "只读扫描潜在重题簇、相似变式建议与已有变式题组（不自动合并或删题）。", _schema({})),
+    (
+        "bind_variants",
+        "将多道同类题目绑定为可互换变式题组（至少 2 道，支持短码或 UUID）。",
+        _schema({"question_ids": {"type": "array", "minItems": 2, "items": {"type": "string"}}}, ["question_ids"]),
+    ),
+    (
+        "unbind_variant",
+        "将一道题从所属变式题组解绑。",
+        _schema({"question_id": {"type": "string", "description": "Q-xxxxxxxx 短码或 UUID"}}, ["question_id"]),
+    ),
+    (
+        "list_onenote_notes",
+        "只读列出已关联 OneNote 笔记的入库题目（按最近 OneNote 活动时间倒序，可按试卷、关键词或最近天数筛选）。",
+        _schema(
+            {
+                "paper": PAPER,
+                "q": {"type": "string", "description": "按题目或笔记标题关键词过滤"},
+                "days": {"type": "integer", "minimum": 1, "maximum": 3650, "description": "只看最近 N 天内处理过的"},
+                "limit": {"type": "integer", "minimum": 1, "maximum": 100},
+            }
+        ),
+    ),
+    (
+        "read_onenote_note",
+        "严格只读提取指定题目所关联的 OneNote 页面文字块与手写墨迹截图，供 AI 总结笔记与提建议。",
+        _schema(
+            {
+                "ref": {"type": "string", "description": "Q-xxxxxxxx 短码、UUID 或完整定位文本"},
+                "include_images": {"type": "boolean", "description": "是否同时导出裁边后的手写步骤截图（默认 true）"},
+                "max_pages": {
+                    "type": "integer",
+                    "minimum": 1,
+                    "maximum": 5,
+                    "description": "最多导出前几页截图（默认 3）",
+                },
+            },
+            ["ref"],
+        ),
+    ),
+    (
+        "open_onenote_note",
+        "唤起桌面版 OneNote 并跳到指定题目的笔记页（方便老师直接手写）。",
+        _schema({"ref": {"type": "string", "description": "Q-xxxxxxxx 短码、UUID 或定位文本"}}, ["ref"]),
+    ),
+    (
+        "create_onenote_note",
+        "为尚未关联笔记的题目在桌面版 OneNote 中新建专属答题页并双向绑定。",
+        _schema({"ref": {"type": "string", "description": "Q-xxxxxxxx 短码、UUID 或定位文本"}}, ["ref"]),
+    ),
+    (
+        "list_exam_usage",
+        "只读查看近期组卷出题使用记录，出新卷时避开近期已用题。",
+        _schema({"limit": {"type": "integer", "minimum": 1, "maximum": 100}}),
+    ),
+    ("list_drafts", "只读列出已保存的组卷草稿。", _schema({})),
+    (
+        "get_draft",
+        "读取指定组卷草稿的详细题目顺序与打印排版设置。",
+        _schema({"draft_id": {"type": "string"}}, ["draft_id"]),
+    ),
+    (
+        "save_draft",
+        "新建或更新一份组卷草稿（传入 title 与 question_ids 列表，支持 Q-xxxxxxxx 短码；传 draft_id 为更新，不删已有草稿）。",
+        _schema(
+            {
+                "draft_id": {"type": "string", "description": "可选：传则更新该草稿"},
+                "title": {"type": "string", "description": "试卷草稿标题"},
+                "question_ids": {
+                    "type": "array",
+                    "minItems": 1,
+                    "items": {"type": "string"},
+                    "description": "入库题目短码或 UUID 列表",
+                },
+                "print_options": {
+                    "type": "object",
+                    "description": "可选：paper_spec(a4/a3_2col)、document(questions/answers/combined)、scoring_enabled 等",
+                },
+            },
+            ["question_ids"],
+        ),
+    ),
+    (
+        "create_backup",
+        "按用户要求打包备份题库或指定试卷/文件夹到本地目标目录。",
+        _schema(
+            {
+                "dest": {"type": "string", "description": "备份包保存的本机绝对目录"},
+                "papers": {
+                    "type": "array",
+                    "items": {"type": "string"},
+                    "description": "可选：只备份指定的试卷 UUID 列表",
+                },
+                "folders": {
+                    "type": "array",
+                    "items": {"type": "string"},
+                    "description": "可选：只备份指定的标签或目录 UUID 列表",
+                },
+            },
+            ["dest"],
+        ),
+    ),
+    (
+        "configure_features",
+        "只读查看标签/参考答案开关，或按用户明确生成需求启用/关闭。默认关闭；不配置API、不生成内容。",
+        _schema(
+            {
+                "enable": {"type": "array", "items": {"type": "string", "enum": list(ENRICH_FEATURES)}},
+                "disable": {"type": "array", "items": {"type": "string", "enum": list(ENRICH_FEATURES)}},
+            }
+        ),
+    ),
+    (
+        "list_enrichment_tasks",
+        "查看待当前助手自己完成的标签/参考答案任务。不自动启用功能或调用云模型。ids是入库题UUID。",
+        _schema(
+            {
+                "ids": {"type": "array", "maxItems": 500, "items": {"type": "string"}},
+                "limit": {"type": "integer", "minimum": 1, "maximum": 50},
+            }
+        ),
+    ),
+    (
+        "configure_enrichment_auto",
+        "查看或明确设置新题入库后自动排队标签/参考答案（默认关闭）。不改功能开关、模型、API或旧题；助手继续领任务完成。",
+        _schema({"tags": {"type": "boolean"}, "answer": {"type": "boolean"}}),
+    ),
+    (
+        "prepare_enrichment",
+        "为指定入库题准备标签或参考答案任务，返回题面、原卷/配图、知识点目录、prompt和fingerprint。当前助手自己看图完成，不调用API。",
+        _schema(
+            {
+                "publication_id": {"type": "string"},
+                "job_id": {"type": "string", "description": "本次待办的精确任务ID；取消或完成后拒绝，不重新创建任务"},
+                "kinds": {
+                    "type": "array",
+                    "minItems": 1,
+                    "maxItems": 2,
+                    "items": {"type": "string", "enum": list(ENRICH_KINDS)},
+                },
+                "agent": {"type": "string", "description": "真实助手名称，缺省使用当前MCP客户端名"},
+            },
+            ["publication_id"],
+        ),
+    ),
+    (
+        "submit_enrichment",
+        "交回当前助手完成的一种任务。tags从目录选1–3个；答案自己解题复核，仍标未核对。不改原卷答案或审核；过期任务拒绝写入。",
+        _schema(
+            {
+                "job_id": {"type": "string"},
+                "fingerprint": {"type": "string"},
+                "agent": {"type": "string", "description": "真实助手名称，缺省使用当前MCP客户端名"},
+                "tags": {"type": "array", "minItems": 1, "maxItems": 3, "items": {"type": "string"}},
+                "answer": {"type": "string"},
+                "analysis": {"type": "string"},
+            },
+            ["job_id", "fingerprint"],
+        ),
+    ),
+    (
+        "claim_work",
+        "领一批助手活。每道活带到期时间；助手中途没了，活会自己回到池子里，别的助手能接着领。",
+        _schema(
+            {
+                "limit": {"type": "integer", "minimum": 1, "maximum": 50},
+                "kinds": {
+                    "type": "array",
+                    "minItems": 1,
+                    "maxItems": 2,
+                    "items": {"type": "string", "enum": list(ENRICH_KINDS)},
+                },
+                "ids": {"type": "array", "maxItems": 500, "items": {"type": "string"}},
+                "agent": {"type": "string", "description": "真实助手名称，缺省使用当前MCP客户端名"},
+            }
+        ),
+    ),
+    (
+        "release_work",
+        "把没干完的助手活交回池子，别的助手能接着领。",
+        _schema(
+            {
+                "ids": {"type": "array", "minItems": 1, "maxItems": 500, "items": {"type": "string"}},
+                "agent": {"type": "string", "description": "真实助手名称，缺省使用当前MCP客户端名"},
+            },
+            ["ids"],
+        ),
+    ),
+    (
+        "propose_question_change",
+        "交一份单题题面改动提案（仅限修正题干、选项、题型、题源或个别错字）：题面一个字不动，等老师点采纳。严禁用此工具批量灌整本答案书（批量导入标准答案解析请改用 import_solutions）。",
+        _schema(
+            {
+                "publication_id": {"type": "string", "description": "入库题 UUID"},
+                "fields": {
+                    "type": "object",
+                    "description": "要改的字段。只写要改的那几项。",
+                    "properties": {
+                        "stem": {"type": "string"},
+                        "options": {"type": "object", "additionalProperties": {"type": "string"}},
+                        "question_type": {"type": "string", "enum": list(TYPES)},
+                        "answer": {"type": "string"},
+                        "analysis": {"type": "string"},
+                        "origin": {"type": "string"},
+                    },
+                },
+                "agent": {"type": "string", "description": "真实助手名称，缺省使用当前MCP客户端名"},
+            },
+            ["publication_id", "fields"],
+        ),
+    ),
+    (
+        "import_solutions",
+        "批量将已有标准答案书/官方解析直接写入正式题库解析层（LibrarySolution），不动源题卡、不清通过勾、默认不覆盖已有解析且支持整批撤销。严禁用 propose_question_change 批量灌书本答案解析。建议先设 dry_run=true 预览并核对客观/填空题已填写 answer。",
+        _schema(
+            {
+                "items": {
+                    "type": "array",
+                    "minItems": 1,
+                    "maxItems": 500,
+                    "description": "待导入列表：每项含 publication_id（UUID 或 Q-xxxxxxxx 短码）及 answer / analysis（至少填一项）",
+                    "items": {
+                        "type": "object",
+                        "properties": {
+                            "publication_id": {"type": "string"},
+                            "answer": {"type": "string"},
+                            "analysis": {"type": "string"},
+                        },
+                        "required": ["publication_id"],
+                    },
+                },
+                "overwrite": {"type": "boolean", "description": "是否覆盖已有保存解析（默认 false 保护已有解析）"},
+                "dry_run": {
+                    "type": "boolean",
+                    "description": "是否仅干跑校验和统计预览而不写入（建议首次先设为 true）",
+                },
+                "note": {"type": "string", "description": "本次导入批次说明"},
+                "agent": {"type": "string", "description": "真实助手名称，缺省使用当前MCP客户端名"},
+            },
+            ["items"],
+        ),
+    ),
+    (
+        "list_solution_batches",
+        "查看最近的批量解析导入历史批次（可用于核查或整批撤销）。",
+        _schema({"limit": {"type": "integer", "minimum": 1, "maximum": 50}}),
+    ),
+    (
+        "undo_solutions",
+        "整批撤销指定（或最近一次）批量解析导入；若某题后续已被人工另行修改则自动跳过保护。",
+        _schema({"batch_id": {"type": "string", "description": "要撤销的批次 UUID（省略则撤销最近一次未撤销批次）"}}),
+    ),
+    (
+        "read_workbench",
+        "读助手工作台：待核对真实总数、按助手汇总、谁在干活、老师此刻在哪。",
+        _schema(
+            {
+                "limit": {"type": "integer", "minimum": 1, "maximum": 200},
+                "agent": {"type": "string", "description": "按指定助手名称筛选待核对提案"},
+                "scope": {"type": "string", "enum": ["all", "solution_only", "face"], "description": "筛选提案类型"},
+            }
+        ),
+    ),
+    ("where_is_the_teacher", "问一句老师此刻在哪、你刚提的改动有没有被否决。", _schema({})),
+    (
+        "look_at_screen",
+        "看软件当前界面（只读）。返回文字界面树：页面、弹窗、可点控件、禁用/隐藏原因、提示和最近操作；"
+        "不是截图。ref 只对当前快照有效。不要用它改题库数据或绕过人工审核。",
+        _schema(
+            {
+                "detail": {
+                    "type": "string",
+                    "enum": ["summary", "full"],
+                    "description": "summary 默认；full 连正文一起看",
+                },
+                "focus": {"type": "string", "description": "只看某个 ref 所在的这一块，例如 e20"},
+                "wait": {"type": "integer", "minimum": 0, "maximum": 3, "description": "等页面刷新最多几秒"},
+                "tab": {"type": "string", "description": "标签页；默认最近活跃的窗口页面"},
+            }
+        ),
+    ),
+    (
+        "wait_for_screen_change",
+        "等界面变化（最多 25 秒）。适合点完保存或等待加载后确认结果；返回变化后的文字快照。",
+        _schema(
+            {
+                "since": {"type": "integer", "minimum": 0, "description": "上一次快照的 revision"},
+                "timeout": {"type": "integer", "minimum": 1, "maximum": 25},
+                "tab": {"type": "string"},
+            }
+        ),
+    ),
+    (
+        "list_folders",
+        "查看题库文件夹树（我的文件夹、试卷夹、教材章节树、自定义目录、资料归类、智能文件夹、排序方式与标签个人分组）。",
+        _schema({}),
+    ),
+    (
+        "manage_folder",
+        "直接整理我的文件夹、智能文件夹、资料位置、手动排序、书本自定义目录接管与题目归档（最多 8 层，支持 undo 撤销）。",
+        _schema(
+            {
+                "action": {
+                    "type": "string",
+                    "enum": [
+                        "create",
+                        "rename",
+                        "move",
+                        "move_doc",
+                        "delete",
+                        "add_questions",
+                        "remove_questions",
+                        "set_sort",
+                        "reorder",
+                        "set_custom_tree",
+                        "create_smart",
+                        "rename_smart",
+                        "move_smart",
+                        "delete_smart",
+                        "undo",
+                    ],
+                },
+                "name": {"type": "string", "description": "文件夹名称（create/rename/create_smart/rename_smart 用）"},
+                "folder_id": {"type": "string", "description": "目标文件夹 ID 或名称"},
+                "doc_id": {
+                    "type": "string",
+                    "description": "试卷/教材 UUID 或 paper:<uuid> / book:<uuid>（move_doc / set_custom_tree 用）",
+                },
+                "parent_id": {
+                    "type": "string",
+                    "description": "父级节点 ID（为空或 section:folders 表示根目录；default 表示恢复默认分组；也可传 group:papers / group:books / paper:<uuid> / book:<uuid> / 文件夹ID）",
+                },
+                "target_id": {
+                    "type": "string",
+                    "description": "归档目标（folder_id、userfolder:<id>、paper:<uuid>、book:<uuid>）或排序节点 ID（global 表示全局默认）",
+                },
+                "question_ids": {
+                    "type": "array",
+                    "items": {"type": "string"},
+                    "description": "入库题目 UUID 或 Q-xxxxxxxx 短码列表",
+                },
+                "order": {
+                    "type": "array",
+                    "items": {"type": "string"},
+                    "description": "同级子节点 ID 或名称的期望顺序列表（reorder 用）",
+                },
+                "set_manual": {
+                    "type": "boolean",
+                    "description": "reorder 时是否同时将该父级切为 manual 手动排序（默认 true）",
+                },
+                "sort_order": {"type": "integer", "description": "可选手动排序权重（create/move/move_doc 用）"},
+                "enabled": {
+                    "type": "boolean",
+                    "description": "是否启用书本自定义目录树接管（set_custom_tree 用，默认 true）",
+                },
+                "kind": {"type": "string", "enum": ["folder", "smart"], "description": "reorder 对象类型，默认 folder"},
+                "mode": {"type": "string", "enum": list(SORT_MODES), "description": "排序方式（set_sort 用）"},
+                "filter": {"type": "object", "description": "智能文件夹筛选条件（create_smart 用）"},
+                "operation_id": {"type": "string", "description": "指定要撤销的操作 ID（undo 可选）"},
+            },
+            ["action"],
+        ),
+    ),
+    (
+        "apply_folder_tree",
+        "一次性原子提交整棵多级文件夹或书本自定义目录树（最多 8 层，支持 dry_run 预览、稳定复用 ID、树内挂载资料、可选同步 section 及单步 undo 撤销）。",
+        _schema(
+            {
+                "root": {
+                    "type": "string",
+                    "description": "挂载根（默认 section:folders；可传 book:<uuid>、paper:<uuid> 或文件夹 ID）",
+                },
+                "tree": {
+                    "type": "array",
+                    "description": "目录树节点列表：每项含 name，及可选 id、questions、docs、sortOrder、children",
+                    "items": {"type": "object"},
+                },
+                "mode": {
+                    "type": "string",
+                    "enum": ["replace", "merge"],
+                    "description": "replace（默认，替换该根下旧子目录）或 merge（保留未提及兄弟）",
+                },
+                "takeover": {
+                    "type": "boolean",
+                    "description": "当 root 为 book:<uuid> 时是否开启自定义目录接管（默认 true）",
+                },
+                "set_manual_sort": {
+                    "type": "boolean",
+                    "description": "是否按数组顺序写入 sortOrder 并开启 manual 排序（默认 true）",
+                },
+                "sync_sections": {
+                    "type": "boolean",
+                    "description": "是否同步把路径写入题目的 section 字段（不新建题目版本，默认 false）",
+                },
+                "dry_run": {"type": "boolean", "description": "为 true 时只预览变更摘要不落盘"},
+            },
+            ["tree"],
+        ),
+    ),
+    (
+        "set_question_sections",
+        "批量整理已入库教材/教辅题目的章节小节目录（section），直接生效且可通过 manage_folder(action=undo) 撤销。",
+        _schema(
+            {
+                "section": {"type": "string", "description": "统一设置的章节小节名（配合 question_ids 使用）"},
+                "question_ids": {
+                    "type": "array",
+                    "items": {"type": "string"},
+                    "description": "入库题目 UUID 或 Q-xxxxxxxx 短码列表",
+                },
+                "items": {
+                    "type": "array",
+                    "description": "逐题映射列表：[{publication_id, section}]（最多 500 项）",
+                    "items": {
+                        "type": "object",
+                        "properties": {"publication_id": {"type": "string"}, "section": {"type": "string"}},
+                        "required": ["publication_id", "section"],
+                    },
+                },
+            }
+        ),
+    ),
+    (
+        "update_paper_folder",
+        "重命名试卷/教材显示名称，或在「试卷(exam) ↔ 教材(book)」之间切换资料类型。",
+        _schema(
+            {
+                "paper": PAPER,
+                "name": {"type": "string", "description": "新的显示名称"},
+                "material_type": {
+                    "type": "string",
+                    "enum": ["exam", "book"],
+                    "description": "资料类型：exam 试卷，book 教材教辅",
+                },
+            },
+            ["paper"],
+        ),
+    ),
+    (
+        "manage_tag_groups",
+        "查看或整理标签管理里的「个人分组」（建组/改名/删组/增减标签/撤销），不改动知识上下级。",
+        _schema(
+            {
+                "action": {
+                    "type": "string",
+                    "enum": [
+                        "list",
+                        "create_group",
+                        "update_group",
+                        "delete_group",
+                        "add_tags",
+                        "remove_tags",
+                        "set_tags",
+                        "undo",
+                    ],
+                },
+                "group_id": {"type": "string", "description": "个人分组 UUID 或名称"},
+                "name": {"type": "string", "description": "分组名称"},
+                "color": {"type": "string", "description": "#RRGGBB 颜色（可选）"},
+                "position": {"type": "integer", "minimum": 0, "description": "排序位置（可选）"},
+                "tag_ids": {"type": "array", "items": {"type": "string"}, "description": "标签 UUID 或精确标签名列表"},
+                "operation_id": {"type": "string", "description": "指定要撤销的个人分组操作 ID"},
+            },
+            ["action"],
+        ),
+    ),
+    (
+        "get_paper_pages",
+        "导出指定页的原页高清截图（可选叠加 0–1000 网格），单次最多附加 8 张图片。",
+        _schema(
+            {
+                "paper": PAPER,
+                "pages": {
+                    "type": "string",
+                    "description": '页码范围（从0起，如 "0,1" 或 "0-3"）；不传则从第0页起取最多8页',
+                },
+                "grid": {"type": "boolean", "description": "是否在图像副本上绘制 0–1000 归一化坐标网格"},
+            },
+            ["paper"],
+        ),
+    ),
+    (
+        "get_paper_blocks",
+        "获取资料已扫描的版面块（MinerU/本地文字层文本、表格Markdown、bbox坐标及suggested_scopes结构）。",
+        _schema(
+            {"paper": PAPER, "pages": {"type": "string", "description": '可选，只看某几页（如 "0,1" 或 "0-5"）'}},
+            ["paper"],
+        ),
+    ),
+    (
+        "cut_questions",
+        "助手批量切分题卡，支持双轨：传入 stem 直接跳过OCR录为文字题；不传 stem 存为原图题卡（可后续调 read_cut_questions）。支持安全重切 replace_scope。",
+        _schema(
+            {
+                "paper": PAPER,
+                "questions": {
+                    "type": "array",
+                    "description": "1–500 道待建题卡：每项需包含 regions:[{page_idx, bbox}]；可选 figures/confirm_no_figure/number/group_id/group_title/section/source_kind/question_type/stem/options/answer/analysis/origin",
+                    "items": {"type": "object"},
+                },
+                "replace_scope": {
+                    "type": "string",
+                    "enum": ["none", "page", "group", "paper", "question_ids"],
+                    "description": "重切范围（默认none）。仅替换未审核、未入库、未编辑的旧草稿，受保护题卡绝不删除",
+                },
+                "replace_pages": {
+                    "type": "array",
+                    "items": {"type": "integer"},
+                    "description": "replace_scope=page 时指定页码",
+                },
+                "replace_group_id": {"type": "integer", "description": "replace_scope=group 时指定题组 ID"},
+                "replace_question_ids": {
+                    "type": "array",
+                    "items": {"type": "integer"},
+                    "description": "replace_scope=question_ids 时指定旧题 ID",
+                },
+                "layout_revision": {"type": "integer", "description": "可选乐观锁版本号"},
+                "agent": {"type": "string"},
+            },
+            ["paper", "questions"],
+        ),
+    ),
+    (
+        "edit_question_layout",
+        "调整已切题卡的原卷布局：改范围(regions)、改题号(renumber)、拆题(split)、合题(merge)或撤销(undo)。",
+        _schema(
+            {
+                "paper": PAPER,
+                "action": {"type": "string", "enum": ["regions", "renumber", "split", "merge", "undo"]},
+                "card": {"type": "string", "description": "源题号或 #id（regions/renumber/split 用）"},
+                "cards": {
+                    "type": "array",
+                    "items": {"type": "string"},
+                    "description": "待合并的多道题号或 #id（merge 用）",
+                },
+                "regions": {
+                    "type": "array",
+                    "description": "新的 [{page_idx, bbox}]（regions 用）",
+                    "items": {"type": "object"},
+                },
+                "number": {"type": "integer", "description": "新题号（renumber/merge 可用）"},
+                "targets": {
+                    "type": "array",
+                    "description": "拆题目标列表 [{number, regions, question_type}]（split 用）",
+                    "items": {"type": "object"},
+                },
+                "operation_id": {"type": "string", "description": "要撤销的操作 UUID（undo 可选）"},
+            },
+            ["paper", "action"],
+        ),
+    ),
+    (
+        "read_cut_questions",
+        "把已切好但还是原图状态（source_image）的题卡提交给软件内置看图模型进行识读。",
+        _schema(
+            {
+                "paper": PAPER,
+                "cards": {
+                    "type": "array",
+                    "items": {"type": "string"},
+                    "description": "指定题号或 #id；不传则识读该资料所有待识读原图题卡",
+                },
+                "wait": {"type": "boolean", "description": "是否阻塞等待识读完成"},
+                "timeout": {"type": "integer", "minimum": 5, "maximum": 1800},
+            },
+            ["paper"],
+        ),
+    ),
+]
+
+
+def _ns(**values) -> argparse.Namespace:
+    defaults = {"json": True, "force": False, "out": None, "no_images": False}
+    return argparse.Namespace(**{**defaults, **values})
+
+
+def mcp_call(client: Client, name: str, arguments: dict) -> tuple[dict | list, list[str]]:
+    """Run one tool; return (result, image paths to attach)."""
+    a = arguments or {}
+    if name == "status":
+        return cmd_status(client, _ns()), []
+    if name == "start_app":
+        return cmd_start(client, _ns(timeout=90)), []
+    if name == "configure_reading":
+        return cmd_config(
+            client, _ns(reader=a.get("reader"), checker=a.get("checker"), minimax_plan=a.get("minimax_plan"))
+        ), []
+    if name == "list_papers":
+        return cmd_papers(client, _ns()), []
+    if name == "upload_paper":
+        return cmd_upload(
+            client,
+            _ns(
+                files=a.get("paths") or [],
+                book=bool(a.get("book")),
+                parse_mode=a.get("parse_mode"),
+                allow_cloud=a.get("allow_cloud") is True,
+                cut_only=bool(a.get("cut_only")),
+                scan_only=bool(a.get("scan_only")),
+                wait=False,
+                timeout=0,
+            ),
+        ), []
+    if name == "wait_paper":
+        return wait_for(
+            client, find_paper(client, a.get("paper", "")), min(600, int(a.get("timeout") or 300)), quiet=True
+        ), []
+    if name == "list_cards":
+        return cmd_cards(
+            client, _ns(paper=a.get("paper", ""), filter=a.get("filter") or "all", summary=bool(a.get("summary")))
+        ), []
+    if name == "show_card":
+        result = card_detail(client, a.get("paper", ""), a.get("card", ""))
+        images = result.get("images") or {}
+        paths = images.get("question_images") or [
+            images.get("candidates") or images.get("crop"),
+            *(images.get("figures") or []),
+        ]
+        return result, [path for path in paths if path]
+    if name == "fix_card":
+        options = a.get("options") or {}
+        return cmd_fix(
+            client,
+            _ns(
+                paper=a.get("paper", ""),
+                card=a.get("card", ""),
+                stem=a.get("stem"),
+                stem_file=None,
+                option=[f"{key}={value}" for key, value in options.items() if str(value).strip()],
+                clear_option=[key for key, value in options.items() if not str(value).strip()],
+                type=a.get("type"),
+                answer=a.get("answer"),
+                analysis=a.get("analysis"),
+                origin=a.get("origin"),
+                section=a.get("section"),
+            ),
+        ), []
+    if name == "set_figures":
+        return cmd_figures(
+            client,
+            _ns(
+                paper=a.get("paper", ""),
+                card=a.get("card", ""),
+                use=a.get("use") or [],
+                keep=bool(a.get("keep")),
+                none=bool(a.get("none")),
+            ),
+        ), []
+    if name == "approve_cards":
+        return cmd_approve(
+            client, _ns(paper=a.get("paper", ""), cards=a.get("cards") or [], green=bool(a.get("green")))
+        ), []
+    if name == "unapprove_card":
+        return cmd_unapprove(client, _ns(paper=a.get("paper", ""), card=a.get("card", ""))), []
+    if name == "reread_card":
+        return cmd_reread(client, _ns(paper=a.get("paper", ""), card=a.get("card", ""))), []
+    if name == "publish_paper":
+        return cmd_publish(client, _ns(paper=a.get("paper", ""))), []
+    if name == "search_library":
+        return cmd_library(
+            client,
+            _ns(
+                keywords=str(a.get("keywords") or "").split(),
+                paper=a.get("paper"),
+                type=a.get("type"),
+                review=a.get("review"),
+                answer=a.get("answer"),
+                tag=a.get("tag"),
+                limit=int(a.get("limit") or 20),
+                offset=a.get("offset"),
+                sort=a.get("sort"),
+                exclude_used_days=a.get("exclude_used_days"),
+                has_analysis=bool(a.get("has_analysis")),
+                untagged=bool(a.get("untagged")),
+            ),
+        ), []
+    if name == "library_stats":
+        return cmd_stats(client, _ns(paper=a.get("paper"))), []
+    if name == "locate_question":
+        result = cmd_locate(client, _ns(ref=[str(a.get("ref") or "")]))
+        paths = [str(p) for p in (result.get("local_images") or []) if p]
+        return result, paths
+    if name == "get_question_detail":
+        result = cmd_detail(client, _ns(ref=[str(a.get("ref") or "")]))
+        paths = [str(p) for p in (result.get("local_images") or []) if p]
+        return result, paths
+    if name == "list_tags":
+        return cmd_tags(client, _ns(kind=a.get("kind"))), []
+    if name == "scan_duplicates":
+        return cmd_dedup(client, _ns()), []
+    if name == "bind_variants":
+        return cmd_variants(client, _ns(variants_command="bind", questions=list(a.get("question_ids") or []))), []
+    if name == "unbind_variant":
+        return cmd_variants(client, _ns(variants_command="unbind", question=str(a.get("question_id") or ""))), []
+    if name == "list_onenote_notes":
+        return cmd_onenote(
+            client,
+            _ns(
+                onenote_command="list",
+                paper=a.get("paper"),
+                q=a.get("q"),
+                days=a.get("days"),
+                limit=int(a.get("limit") or 50),
+            ),
+        ), []
+    if name == "read_onenote_note":
+        include_images = True if a.get("include_images") is None else bool(a.get("include_images"))
+        result = cmd_onenote(
+            client,
+            _ns(
+                onenote_command="read",
+                ref=[str(a.get("ref") or "")],
+                no_images=not include_images,
+                max_pages=int(a.get("max_pages") or 3),
+            ),
+        )
+        paths = [str(p) for p in (result.get("image_paths") or []) if p]
+        return result, paths
+    if name == "open_onenote_note":
+        return cmd_onenote(client, _ns(onenote_command="open", ref=[str(a.get("ref") or "")])), []
+    if name == "create_onenote_note":
+        return cmd_onenote(client, _ns(onenote_command="create", ref=[str(a.get("ref") or "")])), []
+    if name == "list_exam_usage":
+        return cmd_usage(client, _ns(limit=int(a.get("limit") or 20))), []
+    if name == "list_drafts":
+        return cmd_drafts(client, _ns(drafts_command="list")), []
+    if name == "get_draft":
+        return cmd_drafts(client, _ns(drafts_command="show", draft_id=str(a.get("draft_id") or ""))), []
+    if name == "save_draft":
+        draft_id = str(a.get("draft_id") or "").strip()
+        qids = [resolve_publication_id(client, str(ref)) for ref in (a.get("question_ids") or [])]
+        if not qids:
+            raise CliError("请提供 question_ids")
+        print_opts = a.get("print_options") if isinstance(a.get("print_options"), dict) else None
+        if draft_id:
+            cur = client.get(f"/api/library/drafts/{draft_id}").get("draft") or {}
+            if not cur:
+                raise CliError(f"找不到组卷草稿 {draft_id}")
+            merged_opts = {**(cur.get("print_options") or {}), **(print_opts or {})}
+            return client.put(
+                f"/api/library/drafts/{cur['id']}",
+                {
+                    "title": str(a.get("title") or cur.get("title") or "").strip(),
+                    "ids": qids,
+                    "print_options": merged_opts,
+                    "revision": cur.get("revision"),
+                },
+            ), []
+        title = str(a.get("title") or "").strip()
+        if not title:
+            raise CliError("新建组卷草稿需要提供 title")
+        payload = {"title": title, "ids": qids}
+        if print_opts:
+            payload["print_options"] = print_opts
+        return client.post("/api/library/drafts", payload), []
+    if name == "create_backup":
+        return cmd_backup(client, _ns(dest=a.get("dest"), papers=a.get("papers"), folders=a.get("folders"))), []
+    if name == "configure_features":
+        return cmd_features(client, _ns(enable=a.get("enable"), disable=a.get("disable"))), []
+    if name == "list_enrichment_tasks":
+        return cmd_enrich_tasks(client, _ns(ids=a.get("ids"), limit=a.get("limit", 50))), []
+    if name == "configure_enrichment_auto":
+        return cmd_enrich_auto(client, _ns(tags=a.get("tags"), answer=a.get("answer"))), []
+    if name == "prepare_enrichment":
+        result = cmd_enrich_prepare(
+            client,
+            _ns(
+                publication_id=a.get("publication_id"),
+                kinds=a.get("kinds"),
+                agent=a.get("agent"),
+                job_id=a.get("job_id"),
+            ),
+        )
+        images = result.get("local_images") or {}
+        paths = images.get("question_images") or [images.get("crop"), *(images.get("figures") or [])]
+        return result, [path for path in paths if path]
+    if name == "submit_enrichment":
+        return cmd_enrich_submit(
+            client,
+            _ns(
+                job_id=a.get("job_id"),
+                fingerprint=a.get("fingerprint"),
+                agent=a.get("agent"),
+                tags=a.get("tags"),
+                answer=a.get("answer"),
+                analysis=a.get("analysis"),
+            ),
+        ), []
+    if name == "claim_work":
+        return cmd_claim(
+            client, _ns(limit=a.get("limit", 10), kinds=a.get("kinds"), ids=a.get("ids"), agent=a.get("agent"))
+        ), []
+    if name == "release_work":
+        return cmd_release(client, _ns(job_id=a.get("ids"), agent=a.get("agent"))), []
+    if name == "propose_question_change":
+        fields = a.get("fields") or {}
+        options = fields.get("options") or {}
+        return cmd_propose(
+            client,
+            _ns(
+                publication_id=a.get("publication_id"),
+                agent=a.get("agent"),
+                stem=fields.get("stem"),
+                stem_file=None,
+                option=[f"{key}={value}" for key, value in options.items() if str(value).strip()],
+                type=fields.get("question_type"),
+                answer=fields.get("answer"),
+                analysis=fields.get("analysis"),
+                origin=fields.get("origin"),
+            ),
+        ), []
+    if name == "import_solutions":
+        body = {
+            "items": list(a.get("items") or []),
+            "overwrite": bool(a.get("overwrite", False)),
+            "dry_run": bool(a.get("dry_run", False)),
+            "agent": a.get("agent") or client.agent,
+        }
+        if a.get("note") is not None:
+            body["note"] = a["note"]
+        return client.post("/api/library/solutions/batch", body, timeout=120), []
+    if name == "list_solution_batches":
+        limit = int(a.get("limit") or 20)
+        return client.get(f"/api/library/solutions/batches?limit={limit}"), []
+    if name == "undo_solutions":
+        body = {}
+        if a.get("batch_id"):
+            body["batch_id"] = a["batch_id"]
+        return client.post("/api/library/solutions/undo", body), []
+    if name == "read_workbench":
+        return cmd_workbench(
+            client, _ns(limit=a.get("limit", 50), from_agent=a.get("agent"), scope=a.get("scope", "all"), clear=False)
+        ), []
+    if name == "look_at_screen":
+        params = {
+            "detail": "full" if a.get("detail") == "full" else "summary",
+            "focus": str(a.get("focus") or ""),
+            "wait": max(0, min(int(a.get("wait") or 0), 3)),
+            "tab": str(a.get("tab") or ""),
+        }
+        data = ui_get(client, "/api/ui/agent/state?" + urllib.parse.urlencode(params), timeout=15)
+        return {"__mcp_text__": str(data.get("text") or ""), "meta": data.get("meta") or {}}, []
+    if name == "wait_for_screen_change":
+        timeout = max(1, min(int(a.get("timeout") or 20), 25))
+        data = ui_post(
+            client,
+            "/api/ui/agent/wait",
+            {"since": int(a.get("since") or 0), "timeout": timeout, "tab": str(a.get("tab") or "")},
+            timeout=timeout + 10,
+        )
+        text = str(data.get("text") or "")
+        if not data.get("changed"):
+            meta = data.get("meta") or {}
+            text = f"界面在等待时间内没有变化（快照 #{meta.get('revision', '?')}）。"
+        return {"__mcp_text__": text, "meta": data.get("meta") or {}}, []
+    if name == "where_is_the_teacher":
+        return cmd_whereami(client, _ns()), []
+    if name == "list_folders":
+        return client.get("/api/library/folders"), []
+    if name == "manage_folder":
+        action = a.get("action")
+        if action == "undo":
+            body = {}
+            if a.get("operation_id"):
+                body["operation_id"] = a["operation_id"]
+            return client.post("/api/library/folders/undo", body), []
+        return client.post("/api/library/folders", a), []
+    if name == "apply_folder_tree":
+        body = {k: v for k, v in a.items() if v is not None}
+        body["action"] = "apply_tree"
+        return client.post("/api/library/folders", body), []
+    if name == "set_question_sections":
+        return client.post(
+            "/api/library/folders",
+            {
+                "action": "set_section",
+                "section": a.get("section"),
+                "question_ids": a.get("question_ids"),
+                "items": a.get("items"),
+            },
+        ), []
+    if name == "update_paper_folder":
+        paper = find_paper(client, a.get("paper", ""))
+        body = {}
+        if a.get("name") is not None:
+            body["name"] = a["name"]
+        if a.get("material_type") is not None:
+            body["material_type"] = a["material_type"]
+        if not body:
+            raise CliError("请提供 name 或 material_type")
+        return client.patch(f"/api/papers/{paper['id']}", body), []
+    if name == "manage_tag_groups":
+        if a.get("action") == "list":
+            return client.get("/api/library/tag-groups"), []
+        return client.post("/api/library/tag-groups", a), []
+    if name == "get_paper_pages":
+        result = cmd_pages(
+            client, _ns(paper=a.get("paper", ""), pages=a.get("pages"), grid=bool(a.get("grid")), out=None)
+        )
+        all_paths = list(result.get("image_paths") or [])
+        attached = all_paths[:8]
+        result["attached_count"] = len(attached)
+        result["truncated"] = len(all_paths) > 8
+        return result, attached
+    if name == "get_paper_blocks":
+        return cmd_blocks(client, _ns(paper=a.get("paper", ""), pages=a.get("pages"))), []
+    if name == "cut_questions":
+        paper = find_paper(client, a.get("paper", ""))
+        body = {k: v for k, v in a.items() if k != "paper" and v is not None}
+        body.setdefault("agent", client.agent)
+        resp = client.post(f"/api/papers/{paper['id']}/agent-cut", body)
+        created_set = set(resp.get("created_ids") or [])
+        return {
+            "paper": paper_summary(resp["paper"]),
+            "layout_revision": resp.get("layout_revision"),
+            "operation_id": (resp.get("operation") or {}).get("id"),
+            "already_applied": bool(resp.get("already_applied")),
+            "created_ids": resp.get("created_ids") or [],
+            "replaced_ids": resp.get("replaced_ids") or [],
+            "skipped_protected": resp.get("skipped_protected") or [],
+            "questions": [card_summary(q) for q in (resp.get("questions") or []) if q.get("id") in created_set],
+        }, []
+    if name == "edit_question_layout":
+        action = a.get("action")
+        region_strs = [
+            f"{r['page_idx']}:{','.join(str(v) for v in r['bbox'])}"
+            for r in (a.get("regions") or [])
+            if isinstance(r, dict) and "page_idx" in r and isinstance(r.get("bbox"), list)
+        ]
+        part_strs = []
+        if action == "split" and isinstance(a.get("targets"), list):
+            for t in a["targets"]:
+                if isinstance(t, dict) and isinstance(t.get("regions"), list):
+                    segs = [
+                        f"{r['page_idx']}:{','.join(str(v) for v in r['bbox'])}"
+                        for r in t["regions"]
+                        if isinstance(r, dict) and "page_idx" in r and isinstance(r.get("bbox"), list)
+                    ]
+                    if segs:
+                        part_strs.append(";".join(segs))
+        return cmd_layout(
+            client,
+            _ns(
+                paper=a.get("paper", ""),
+                layout_action=action,
+                card=a.get("card"),
+                cards=a.get("cards") or [],
+                region=region_strs,
+                part=part_strs,
+                number=a.get("number"),
+                operation_id=a.get("operation_id"),
+                file=None,
+            ),
+        ), []
+    if name == "read_cut_questions":
+        return cmd_read_cuts(
+            client,
+            _ns(
+                paper=a.get("paper", ""),
+                cards=a.get("cards") or [],
+                wait=bool(a.get("wait")),
+                timeout=int(a.get("timeout") or 1800),
+            ),
+        ), []
+    raise CliError(f"没有这个工具：{name}")
+
+
+def mcp_reply(message_id, result=None, error=None) -> dict:
+    reply = {"jsonrpc": "2.0", "id": message_id}
+    if error is not None:
+        reply["error"] = error
+    else:
+        reply["result"] = result
+    return reply
+
+
+def mcp_handle(client: Client, message: dict) -> dict | None:
+    method = message.get("method")
+    message_id = message.get("id")
+    if message_id is None:  # notifications need no answer
+        return None
+    params = message.get("params") or {}
+    if method == "initialize":
+        client_name = (params.get("clientInfo") or {}).get("name")
+        if client_name and not os.environ.get("TIYOUJU_AGENT"):
+            client.agent = str(client_name)[:40]
+        return mcp_reply(
+            message_id,
+            {
+                "protocolVersion": params.get("protocolVersion") or "2025-06-18",
+                "capabilities": {"tools": {"listChanged": False}},
+                "serverInfo": {"name": "tiyouju", "title": "题有据", "version": VERSION},
+                "instructions": MCP_INSTRUCTIONS,
+            },
+        )
+    if method == "ping":
+        return mcp_reply(message_id, {})
+    if method == "tools/list":
+        return mcp_reply(
+            message_id,
+            {
+                "tools": [
+                    {"name": name, "description": description, "inputSchema": schema}
+                    for name, description, schema in MCP_TOOLS
+                ]
+            },
+        )
+    if method == "tools/call":
+        name = params.get("name", "")
+        try:
+            result, image_paths = mcp_call(client, name, params.get("arguments") or {})
+        except CliError as error:
+            return mcp_reply(message_id, {"content": [{"type": "text", "text": str(error)}], "isError": True})
+        if isinstance(result, dict) and "__mcp_text__" in result:
+            content = [{"type": "text", "text": str(result.get("__mcp_text__") or "")}]
+            meta = result.get("meta")
+            if meta:
+                content.append({"type": "text", "text": json.dumps(meta, ensure_ascii=False, indent=1)})
+        else:
+            content = [{"type": "text", "text": json.dumps(result, ensure_ascii=False, indent=1)}]
+        for path in image_paths:
+            content.append(
+                {
+                    "type": "image",
+                    "mimeType": "image/png",
+                    "data": base64.b64encode(Path(path).read_bytes()).decode("ascii"),
+                }
+            )
+        return mcp_reply(message_id, {"content": content, "isError": False})
+    return mcp_reply(message_id, error={"code": -32601, "message": f"Method not found: {method}"})
+
+
+def run_mcp(client: Client, stdin=None, stdout=None) -> int:
+    stdin = stdin or sys.stdin
+    stdout = stdout or sys.stdout
+    for line in stdin:
+        line = line.strip()
+        if not line:
+            continue
+        try:
+            message = json.loads(line)
+        except ValueError:
+            reply = mcp_reply(None, error={"code": -32700, "message": "Parse error"})
+        else:
+            if not isinstance(message, dict):
+                reply = mcp_reply(None, error={"code": -32600, "message": "Invalid request"})
+            else:
+                try:
+                    reply = mcp_handle(client, message)
+                except Exception as error:  # keep the server alive for the next call
+                    reply = mcp_reply(message.get("id"), error={"code": -32603, "message": str(error)})
+        if reply is not None:
+            stdout.write(json.dumps(reply, ensure_ascii=False) + "\n")
+            stdout.flush()
+    return 0

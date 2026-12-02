@@ -1,6 +1,22 @@
 "use strict";
 const assert = require("node:assert/strict");
 const fs = require("node:fs"); const vm = require("node:vm"); const path = require("node:path");
+
+// 2026-12-01 用户报：题库页右键「编辑」打开工作台后，有些图标跑到屏幕外。
+// 题库页用 <html> 的 zoom 做界面缩放（0.9～1.5）；工作台原来写 width:100vw;height:100dvh，
+// 100vw 会再乘一次 zoom —— 125% 时对话框宽 1.25 个屏幕，保存按钮和右侧预览直接出屏。
+// 铺满视口必须用 inset:0 + auto，不能回到 100vw/100dvh。
+const editorShellCss = fs.readFileSync(path.join(__dirname, "question-editor.css"), "utf8");
+const editorShellRule = (editorShellCss.match(/dialog\.qb-editor-shell\s*\{[^}]*\}/) || [""])[0];
+assert.ok(editorShellRule, "应能取到 dialog.qb-editor-shell 的铺满规则");
+assert.match(editorShellRule, /inset:\s*0;/, "编辑工作台要铺满视口");
+assert.match(editorShellRule, /width:\s*auto;/, "宽度交给 inset 计算，不能写死");
+assert.match(editorShellRule, /height:\s*auto;/, "高度交给 inset 计算，不能写死");
+assert.doesNotMatch(editorShellRule, /(?:width|height):\s*100(?:vw|dvh)/,
+  "界面缩放时 100vw/100dvh 会再乘一次 zoom，把保存按钮和右侧预览推出屏幕");
+assert.match(editorShellCss, /dialog\.qb-editor-shell \.editor-bar \{[^}]*position:\s*sticky;/,
+  "窄窗口下整个对话框会滚动，顶栏要吸住，返回/保存不能跟着滚出屏幕");
+
 class Element {
   constructor(tag) { this.tagName = tag.toUpperCase(); this.children = []; this.listeners = {}; this.style = {}; this.dataset = {}; this.value = ""; this.checked = false; this.disabled = false; this.hidden = false; this.isConnected = true; this.classList = { toggle() {} }; }
   append(...children) { this.children.push(...children); for (const value of children) if (value && typeof value === "object") value.parentNode = this; }
@@ -401,6 +417,13 @@ const settle = async () => { for (let index = 0; index < 10; index++) await Prom
   await byId("answerEditorAi").emit("click"); await settle();
   assert.equal(requests.filter(value => value.opts.method === "POST").length, missingPosts, "Generation rechecks a configuration that was cleared after the button appeared");
   await byText("关闭").emit("click"); paint(); paint(); await new Promise(resolve => setTimeout(resolve, 5));
+  figureFixture = null; aiFixture = null; jobResult = null; revision = null;
+  originFixture = { answer: "1", analysis: "（虚构）AI 初稿核对后的解析" };
+  await editor.open([original], { scope: "library", closeAfterSave: true }); await settle();
+  await byId("answerEditorSave").emit("click"); await settle();
+  assert.equal(editor.isOpen(), false, "旧版单题解析编辑器保存成功后同样关闭");
+  assert.equal(notices.at(-1)[1], "success");
+  originFixture = null;
   await runUnifiedWorkbenchTests();
   console.log("Answer editor: explicit selected AI, direct unsaved drafts, failure preservation, source protection, scope and repeated-save guards: OK");
 })().catch(error => { console.error(error); process.exitCode = 1; });
@@ -591,6 +614,13 @@ async function runUnifiedWorkbenchTests() {
   let allowConfirm = true;
   let recommendReply = { answer: "ABH", analysis: "AI 推导步骤", engine: "mock-model" };
   let failQReadOnce = false;
+  const cropImageData = "data:image/jpeg;base64,AAA=";
+  let fragmentReply = () => ({ ok: true, json: async () => ({ text: "补识原文", image_data_url: cropImageData }) });
+  let wholePreview = null;
+  let failCombinedSolutionOnce = true;
+  const reveals = [];
+  let referenceOnly = false, storedReference = null, failReferenceSave = false, badReferenceReply = false, throwHostRefresh = false;
+  let referenceSaveGate = null;
 
   const uRoot = {
     document: uDoc,
@@ -603,6 +633,16 @@ async function runUnifiedWorkbenchTests() {
     requestAnimationFrame: (cb) => cb(),
     fetch: async (url, opts = {}) => {
       reqs.push({ url, opts });
+      if (url === "/api/papers/doc-u1") {
+        return { ok: true, json: async () => ({ paper: { pages: [{ page_idx: 0 }, { page_idx: 1 }] } }) };
+      }
+      if (url === "/api/library/pub-u1/recrop" && opts.method === "POST") {
+        const { action, regions } = JSON.parse(opts.body);
+        if (action === "ocr_preview") {
+          return { ok: true, json: async () => ({ preview: { ...wholePreview, regions, image_data_url: cropImageData } }) };
+        }
+        return fragmentReply();
+      }
       if (url === "/api/library/pub-u1/question" && !opts.method) {
         if (failQReadOnce) {
           failQReadOnce = false;
@@ -651,6 +691,10 @@ async function runUnifiedWorkbenchTests() {
         };
       }
       if (url === "/api/library/pub-u2/solution" && !opts.method) {
+        if (referenceOnly) return { ok: true, json: async () => ({
+          solution: storedReference, base_revision: storedReference?.id || null,
+          origin: { answer: "5", analysis: "直接代入" }, history: storedReference ? [storedReference] : []
+        }) };
         return {
           ok: true,
           json: async () => ({
@@ -675,7 +719,8 @@ async function runUnifiedWorkbenchTests() {
             body_mode: body.body_mode,
             stem: body.stem,
             options: body.options,
-            figures: body.figures || []
+            figures: body.figures || [],
+            sources: body.regions || []
           }
         };
         return {
@@ -688,6 +733,10 @@ async function runUnifiedWorkbenchTests() {
         };
       }
       if (opts.method === "POST" && url === "/api/library/pub-u1-v2/solution") {
+        if (failCombinedSolutionOnce) {
+          failCombinedSolutionOnce = false;
+          return { ok: false, json: async () => ({ error: "解析保存服务不可用" }) };
+        }
         const body = JSON.parse(opts.body);
         assert.equal(body.base_revision, null, "题干改版迁出新 ID 后，保存解析时应清空旧版 base_revision 以便后端安全迁移图片资产");
         return {
@@ -699,7 +748,12 @@ async function runUnifiedWorkbenchTests() {
         };
       }
       if (opts.method === "POST" && url === "/api/library/pub-u2/solution") {
+        if (referenceSaveGate) await referenceSaveGate;
+        if (failReferenceSave) return { ok: false, json: async () => ({ error: "（虚构）保存失败，请重试" }) };
+        if (badReferenceReply) return { ok: true, json: async () => ({}) };
         const body = JSON.parse(opts.body);
+        if (referenceOnly) storedReference = { id: "sol-reference", publication_id: "pub-u2", answer: body.answer, analysis: body.analysis, figures: [] };
+        if (referenceOnly) return { ok: true, json: async () => ({ solution: storedReference, base_revision: storedReference.id }) };
         return {
           ok: true,
           json: async () => ({
@@ -716,10 +770,14 @@ async function runUnifiedWorkbenchTests() {
       target.replaceChildren(uNode("p", "", `${value.stem || ""}|opts=${Object.keys(value.options || {}).join("")}|ans=${value.answer || ""}`));
     },
     renderTypeset: (target, value) => target.replaceChildren(uNode("span", "", value)),
+    typesetSegments: require("./qb-render.js").typesetSegments,
     previewSelection: () => null,
     fitOptions: () => {}
   };
-  const uCtx = { window: uRoot, document: uDoc, fetch: uRoot.fetch, AbortController, FormData, Event: MockEvent, setTimeout, clearTimeout };
+  const uCtx = {
+    window: uRoot, document: uDoc, fetch: uRoot.fetch, AbortController, FormData, Event: MockEvent,
+    requestAnimationFrame: (cb) => setTimeout(cb, 0), cancelAnimationFrame: clearTimeout, setTimeout, clearTimeout
+  };
   vm.createContext(uCtx);
   vm.runInContext(fs.readFileSync(path.join(__dirname, "qb-editor-helpers.js"), "utf8"), uCtx);
   vm.runInContext(fs.readFileSync(path.join(__dirname, "library-unified-editor.js"), "utf8"), uCtx);
@@ -733,7 +791,10 @@ async function runUnifiedWorkbenchTests() {
       confirms.push(cfg);
       return allowConfirm;
     },
-    onSaved: (...args) => savedEvents.push(args)
+    onSaved: (...args) => {
+      savedEvents.push(args);
+      if (throwHostRefresh) throw new Error("（虚构）题卡渲染失败");
+    }
   });
 
   const uSettle = async () => {
@@ -776,6 +837,111 @@ async function runUnifiedWorkbenchTests() {
   optHInput.value = "第八个选项";
   await optHInput.emit("input");
 
+  // 补识走草稿，换页后即使旧请求返回也不能覆盖新的选框。
+  const stem = uByClass("stem-input");
+  stem.setSelectionRange(2, 2);
+  const confirmsBeforeCrop = confirms.length;
+  await uByButtonText("对照原卷").emit("click");
+  await uSettle();
+  assert.equal(confirms.length, confirmsBeforeCrop);
+  assert.equal(uEditor.isOpen(), true);
+  assert.equal(optHInput.value, "第八个选项");
+  const surface = uByClass("answer-crop-surface");
+  const image = surface.querySelector("img");
+  image.naturalWidth = 100;
+  const selectCrop = async () => {
+    await image.emit("load");
+    await surface.emit("click", { clientX: 10, clientY: 20, button: 0 });
+    await surface.emit("click", { clientX: 55, clientY: 40, button: 0 });
+  };
+  await selectCrop();
+  const immediateReply = fragmentReply;
+  let finishStaleFragment;
+  fragmentReply = () => new Promise((resolve) => { finishStaleFragment = resolve; });
+  await uByButtonText("识读这块").emit("click");
+  const crop = uByClass("answer-crop");
+  const [cropModeSelect, pages] = crop.querySelectorAll("select");
+  pages.value = "1";
+  await pages.emit("change");
+  finishStaleFragment(immediateReply());
+  await uSettle();
+  assert.equal(uByClass("stem-crop-candidate").hidden, true);
+
+  fragmentReply = () => ({ ok: false, json: async () => ({ error: "读题服务暂时不可用" }) });
+  await selectCrop();
+  await uByButtonText("识读这块").emit("click");
+  await uSettle();
+  assert.equal(uByClass("stem-crop-status").textContent, "读题服务暂时不可用");
+  assert.equal(uByButtonText("识读这块").disabled, false);
+  fragmentReply = immediateReply;
+  await uByButtonText("识读这块").emit("click");
+  await uSettle();
+  const candidate = uByClass("stem-crop-candidate");
+  assert.equal(candidate.hidden, false);
+  assert.equal(stem.value, "题一题干");
+  assert.equal(candidate.querySelector("textarea").value, "补识原文");
+  assert.deepEqual(JSON.parse(reqs.filter((r) => r.url.endsWith("/recrop")).at(-1).opts.body), {
+    action: "ocr_fragment", regions: [{ page_idx: 1, bbox: [100, 200, 550, 400] }], target: "stem"
+  });
+  assert.equal(reqs.filter((r) => r.opts.method === "POST" && r.url.endsWith("/question")).length, 0);
+  candidate.querySelector("textarea").value = "补上的一行";
+  await candidate.querySelector("textarea").emit("input");
+  await uByButtonText("插入到题干光标处").emit("click");
+  assert.equal(stem.value, "题一补上的一行题干");
+  assert.equal(optHInput.value, "第八个选项");
+  assert.equal(uDoc.activeElement, stem);
+  assert.equal(crop.hidden, true);
+
+  // 选中分母后，仍在同一个编辑器内只替换选区。内联公式不会嵌套美元定界符。
+  const optB = findOptRow("B").querySelector("input");
+  optB.value = "$\\frac{1}{3}$";
+  const denominator = optB.value.indexOf("3");
+  optB.setSelectionRange(denominator, denominator + 1);
+  await optB.emit("focus");
+  fragmentReply = () => ({ ok: true, json: async () => ({ text: "$2$", image_data_url: cropImageData }) });
+  await uByButtonText("对照原卷").emit("click");
+  await uSettle();
+  await selectCrop();
+  await uByButtonText("识读这块").emit("click");
+  await uSettle();
+  assert.equal(JSON.parse(reqs.filter((r) => r.url.endsWith("/recrop")).at(-1).opts.body).target, "B");
+  assert.equal(uByClass("question-crop-evidence").src, cropImageData);
+  assert.equal(uByClass("stem-crop-typeset").textContent, "$2$");
+  await uByButtonText("替换选项 B 中选中的文字").emit("click");
+  assert.equal(optB.value, "$\\frac{1}{2}$");
+  assert.equal(stem.value, "题一补上的一行题干");
+
+  // 跨页重框，保留手改过的 B/H，逐项采用识读出的 C，最后走普通保存。
+  wholePreview = {
+    stem: "识读的整题题干",
+    question_type: "multiple_choice",
+    options: { A: "1", B: "识读的 B", C: "新的 C" }
+  };
+  await uByButtonText("对照原卷").emit("click");
+  await uSettle();
+  cropModeSelect.value = "whole";
+  await cropModeSelect.emit("change");
+  await selectCrop();
+  await uByButtonText("加入一段").emit("click");
+  pages.value = "1";
+  await pages.emit("change");
+  await selectCrop();
+  await uByButtonText("识读整题").emit("click");
+  await uSettle();
+  const whole = uByClass("whole-crop-candidate");
+  assert.equal(whole.hidden, false);
+  const diffs = whole.querySelectorAll(".whole-crop-change");
+  const checked = Object.fromEntries(diffs.map((row) => [row.querySelector("strong").textContent, row.querySelector("input").checked]));
+  assert.deepEqual(checked, { "题干": false, "选项 B": false, "选项 C": true, "选项 D": false, "选项 H": false });
+  assert.equal(reqs.filter((r) => r.opts.method === "POST" && r.url.endsWith("/question")).length, 0);
+  await uByButtonText("把勾选内容和新范围填入草稿").emit("click");
+  assert.equal(stem.value, "题一补上的一行题干");
+  assert.equal(optB.value, "$\\frac{1}{2}$");
+  assert.equal(findOptRow("C").querySelector("input").value, "新的 C");
+  assert.equal(findOptRow("D").querySelector("input").value, "4");
+  assert.equal(optHInput.value, "第八个选项");
+  assert.equal(reqs.filter((r) => r.opts.method === "POST" && r.url.endsWith("/question")).length, 0);
+
   // 测试「✨ AI 推荐答案」：空框直接填入并标为 AI 初稿
   const aiBtn = uByButtonText("✨ AI 推荐答案");
   await aiBtn.emit("click");
@@ -795,13 +961,32 @@ async function runUnifiedWorkbenchTests() {
   await uByButtonText("填入并覆盖").emit("click");
   assert.equal(uByClass("editor-answer-input").value, "ABGH");
 
-  // 触发保存：验证 /question 先发并迁出新 ID pub-u1-v2，紧接着清空 base_revision 保存 /solution
+  // 题面成功、解析失败时，重试只发新版 ID 的解析保存。
   await uByClass("editor-bar-save").emit("click");
   await uSettle();
+  assert.equal(uEditor.isOpen(), true);
+  assert.match(uByClass("editor-status-line").textContent, /题面已保存，解析仍在草稿中/);
+  assert.equal(uByClass("editor-answer-input").value, "ABGH");
+  assert.equal(savedEvents.at(-1)[1], null);
+  assert.equal(savedEvents.at(-1)[2].solutionChanged, false);
+  await uByButtonText("重试保存解析").emit("click");
+  await uSettle();
+  assert.equal(reqs.filter(r => r.opts.method === "POST" && r.url.endsWith("pub-u1-v2/solution")).length, 2);
+  const questionWrites = reqs.filter((r) => r.url === "/api/library/pub-u1/question" && r.opts.method === "POST");
+  assert.equal(questionWrites.length, 1);
+  const savedQuestion = JSON.parse(questionWrites[0].opts.body);
+  assert.equal(savedQuestion.stem, "题一补上的一行题干");
+  assert.equal(savedQuestion.options.H, "第八个选项");
+  assert.equal(savedQuestion.options.B, "$\\frac{1}{2}$");
+  assert.equal(savedQuestion.options.C, "新的 C");
+  assert.deepEqual(savedQuestion.regions, [
+    { page_idx: 0, bbox: [100, 200, 550, 400] },
+    { page_idx: 1, bbox: [100, 200, 550, 400] }
+  ]);
   const lastSaved = savedEvents.at(-1);
   assert.equal(lastSaved[0].id, "pub-u1-v2");
-  assert.equal(lastSaved[2].previousId, "pub-u1");
-  assert.equal(lastSaved[2].questionChanged, true);
+  assert.equal(lastSaved[2].previousId, "pub-u1-v2");
+  assert.equal(lastSaved[2].questionChanged, false);
   assert.equal(lastSaved[2].solutionChanged, true);
   assert.equal(uByClass("editor-bar-count").textContent, "第 1 / 2 题");
 
@@ -832,5 +1017,77 @@ async function runUnifiedWorkbenchTests() {
   assert.equal(uDoc.activeElement, uByClass("editor-answer-input"), "focusField: 'answer' 时应聚焦答案框");
   await uEditor.close();
   await uSettle();
+  // 未改字的参考解析也必须能转成正式解析；收到保存结果后关闭，重新打开读取正式版本。
+  referenceOnly = true;
+  const beforeReference = reqs.filter(r => r.opts.method === "POST" && r.url.endsWith("/solution")).length;
+  await uEditor.open(items, {
+    allowQuestionEdit: true, focus: "pub-u2", closeAfterSave: true,
+    revealSaved: (id, fields) => { reveals.push({ id, fields, open: uEditor.isOpen() }); return false; }
+  });
+  await uSettle();
+  assert.equal(uByClass("editor-analysis-input").value, "直接代入", "参考解析原样载入，未改字");
+  assert.equal(uByClass("editor-bar-save").textContent, "保存并返回");
+  await uByClass("editor-bar-save").emit("click");
+  await uSettle();
+  assert.equal(reqs.filter(r => r.opts.method === "POST" && r.url.endsWith("/solution")).length, beforeReference + 1,
+    "未改字的参考解析必须真正 POST 为正式版本");
+  assert.equal(uEditor.isOpen(), false, "确认保存后关闭工作台，让成功提示和题卡可见");
+  assert.equal(reveals.at(-1).id, "pub-u2");
+  assert.equal(reveals.at(-1).open, false);
+  assert.equal(toastLog.at(-1)[1], "success");
+  await uEditor.open(items, { allowQuestionEdit: true, focus: "pub-u2", closeAfterSave: true });
+  await uSettle();
+  assert.equal(uByClass("editor-analysis-input").value, "直接代入");
+  assert.ok(uDoc.body.textContent.includes("已保存正式解析"), "重新打开明确显示正式解析状态");
+  const beforeSavedAgain = reqs.filter(r => r.opts.method === "POST" && r.url.endsWith("/solution")).length;
+  await uByClass("editor-bar-save").emit("click");
+  await uSettle();
+  assert.equal(uEditor.isOpen(), false, "已正式保存且没有修改时也能返回");
+  assert.equal(reqs.filter(r => r.opts.method === "POST" && r.url.endsWith("/solution")).length, beforeSavedAgain,
+    "重复打开未修改时不重复生成版本");
+
+  await uEditor.open(items, { allowQuestionEdit: true, focus: "pub-u2", closeAfterSave: true });
+  await uSettle();
+  const failedInput = uByClass("editor-analysis-input");
+  failedInput.value = "（虚构）待重试的解析";
+  await failedInput.emit("input");
+  failReferenceSave = true;
+  await uByClass("editor-bar-save").emit("click");
+  await uSettle();
+  assert.equal(uEditor.isOpen(), true, "保存失败必须保留工作台");
+  assert.equal(failedInput.value, "（虚构）待重试的解析");
+  assert.equal(toastLog.at(-1)[1], "error");
+  failReferenceSave = false;
+
+  badReferenceReply = true;
+  await uByClass("editor-bar-save").emit("click");
+  await uSettle();
+  assert.equal(uEditor.isOpen(), true, "不完整的保存响应不能冒充保存成功");
+  assert.ok(toastLog.at(-1)[0].includes("未确认"));
+  badReferenceReply = false;
+
+  let releaseReference;
+  referenceSaveGate = new Promise(resolve => { releaseReference = resolve; });
+  await uByClass("editor-bar-save").emit("click");
+  await uSettle();
+  await uEditor.close();
+  await uEditor.open(items, { allowQuestionEdit: true, focus: "pub-u1", closeAfterSave: true });
+  await uSettle();
+  releaseReference(); referenceSaveGate = null;
+  await uSettle();
+  assert.equal(uEditor.isOpen(), true, "旧保存结果不能关闭后来打开的题目");
+  await uEditor.close();
+  await uEditor.open(items, { allowQuestionEdit: true, focus: "pub-u2", closeAfterSave: true });
+  await uSettle();
+  const refreshInput = uByClass("editor-analysis-input");
+  refreshInput.value = "（虚构）已保存但刷新失败";
+  await refreshInput.emit("input");
+  throwHostRefresh = true;
+  await uByClass("editor-bar-save").emit("click");
+  await uSettle();
+  assert.equal(uEditor.isOpen(), false);
+  assert.ok(toastLog.at(-1)[0].includes("已保存") && toastLog.at(-1)[0].includes("刷新失败"),
+    "保存已成功、仅刷新失败时不能谎报保存失败");
+  throwHostRefresh = false;
   console.log("Unified editor workbench tests (allowQuestionEdit: true): OK");
 }

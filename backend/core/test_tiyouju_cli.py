@@ -2,13 +2,18 @@
 
 from __future__ import annotations
 
+import argparse
 import contextlib
 import importlib.util
 import io
 import json
 import os
+import re
 import sys
 import tempfile
+import time
+import urllib.error
+import urllib.request
 from pathlib import Path
 from unittest import mock
 
@@ -45,6 +50,26 @@ class TiyoujuCliTests(LiveServerTestCase):
     # Match the app's IPv4-only listener. On Windows, localhost may try ::1
     # for a full connection timeout before falling back on every CLI request.
     host = "127.0.0.1"
+
+    @classmethod
+    def setUpClass(cls):
+        super().setUpClass()
+        # 机器忙的时候（比如同时在建安装包），LiveServerTestCase 偶尔还没绑定端口
+        # 就开始跑第一个用例，整批测试就败在「连不上题有据」上 —— 单跑又是通的。
+        # 先探到端口真的应答再放行。
+        deadline = time.monotonic() + 20
+        last_error: Exception | None = None
+        while time.monotonic() < deadline:
+            try:
+                with urllib.request.urlopen(f"{cls.live_server_url}/api/status", timeout=2) as reply:
+                    if reply.status < 500:
+                        return
+            except urllib.error.HTTPError:
+                return  # 端口已经应答（哪怕是 4xx 权限拦截）就算起来了
+            except Exception as error:  # noqa: BLE001 - 还在启动，继续等
+                last_error = error
+            time.sleep(0.1)
+        raise RuntimeError(f"本地测试服务器 20 秒内没有起来：{last_error}")
 
     def setUp(self):
         temp = tempfile.TemporaryDirectory(ignore_cleanup_errors=True)
@@ -127,6 +152,39 @@ class TiyoujuCliTests(LiveServerTestCase):
         code, missing = run_json("cards", "没有这份")
         self.assertEqual(code, 1)
         self.assertIn("找不到试卷", missing["error"])
+
+    def test_provider_check_reports_each_service_and_exits_when_one_fails(self):
+        # 设置页「保存并测试」的后端路径搬到了命令行：一次一个，或 --all 全测。
+        # 这里把真正的网络探测换掉，只验证命令怎么走、怎么报、退出码对不对。
+        from . import reader_test
+        from .test_free_providers import keys
+
+        seen: list[str] = []
+
+        def fake(service):
+            seen.append(service)
+            if service == "minimax":
+                return {"ok": True, "model": "MiniMax-M3", "message": "连接正常"}
+            return {"ok": False, "model": "Qwen/Qwen3.5-35B-A3B", "message": "这家服务商拒绝了这次请求"}
+
+        with mock.patch.object(reader_test, "test_reading_connection", side_effect=fake):
+            code, good = run_json("provider-check", "minimax")
+            self.assertEqual(code, 0, good)
+            self.assertTrue(good["ok"])
+            self.assertEqual(good["results"][0]["service"], "minimax")
+            self.assertEqual(good["results"][0]["model"], "MiniMax-M3")
+
+            code, bad = run_json("provider-check", "modelscope")
+            self.assertEqual(code, 3, bad)  # EXIT_NEEDS_USER：要使用者改配置
+            self.assertFalse(bad["ok"])
+            self.assertIn("拒绝了这次请求", bad["results"][0]["message"])
+
+            with keys(minimax=1, opencode_go=1):
+                code, all_results = run_json("provider-check", "--all")
+            self.assertEqual(code, 3, all_results)
+            self.assertEqual([row["service"] for row in all_results["results"]], ["minimax", "opencode_go"])
+
+        self.assertEqual(seen, ["minimax", "modelscope", "minimax", "opencode_go"])
 
     def test_cards_summary_option(self):
         code, cards = run_json("cards", "期中", "--summary")
@@ -521,6 +579,29 @@ class TiyoujuCliTests(LiveServerTestCase):
 
 
 class TiyoujuOfflineTests(SimpleTestCase):
+    def test_onenote_review_skill_topic_is_complete_and_offline(self):
+        root = ROOT / "skills" / "tiyouju" / "references" / "onenote-review"
+        expected = "\n\n---\n\n".join(
+            (root / name).read_text(encoding="utf-8")
+            for name in ("SKILL.md", "eli5/SKILL.md", "windows-access.md", "mathml.md")
+        )
+        with mock.patch.object(cli, "Client", side_effect=AssertionError("skill must stay offline")):
+            code, result = run_json("skill", "--topic", "onenote-review")
+        self.assertEqual(code, 0)
+        self.assertEqual(result["topic"], "onenote-review")
+        self.assertEqual(result["guide"], expected)
+
+    def test_onenote_review_skill_missing_eli5_is_actionable(self):
+        with tempfile.TemporaryDirectory() as folder:
+            root = Path(folder) / "references" / "onenote-review"
+            root.mkdir(parents=True)
+            for name in ("SKILL.md", "windows-access.md", "mathml.md"):
+                (root / name).write_text(name, encoding="utf-8")
+            with mock.patch.object(cli.setup, "bundled_skill", return_value=Path(folder)):
+                code, _text, err = run("skill", "--topic", "onenote-review")
+        self.assertEqual(code, cli.EXIT_NEEDS_USER)
+        self.assertIn("批改指南不完整", err)
+
     def test_assistant_setup_does_not_connect_to_the_app(self):
         report = {
             "software": {"installed": True, "version": "1.10.14", "version_verified": True},
@@ -534,7 +615,7 @@ class TiyoujuOfflineTests(SimpleTestCase):
         }
         with (
             mock.patch.object(cli, "Client", side_effect=AssertionError("setup must stay offline")),
-            mock.patch.object(cli, "app_executable", return_value=Path("C:/Apps/QuestionBankCard.exe")),
+            mock.patch.object(cli.startup, "app_executable", return_value=Path("C:/Apps/QuestionBankCard.exe")),
             mock.patch.object(cli.setup, "assistant_setup", return_value=report) as finish,
         ):
             code, result = run_json("assistant-setup")
@@ -551,7 +632,7 @@ class TiyoujuOfflineTests(SimpleTestCase):
         with (
             tempfile.TemporaryDirectory() as folder,
             mock.patch.object(cli, "Client", side_effect=AssertionError("setup must stay offline")),
-            mock.patch.object(cli, "app_executable", return_value=None),
+            mock.patch.object(cli.startup, "app_executable", return_value=None),
             mock.patch.object(
                 cli.setup, "assistant_setup", side_effect=cli.setup.SetupError("未覆盖用户技能")
             ) as finish,
@@ -611,7 +692,7 @@ class TiyoujuOfflineTests(SimpleTestCase):
                 "path": {"status": "added", "dir": "C:/app"},
             }
             with (
-                mock.patch.object(cli, "app_executable", return_value=Path("C:/app/QuestionBankCard.exe")),
+                mock.patch.object(cli.startup, "app_executable", return_value=Path("C:/app/QuestionBankCard.exe")),
                 mock.patch.object(cli.setup, "setup_agents", return_value=report) as patched,
             ):
                 code, payload = run_json("setup-agents", "--no-path")
@@ -621,6 +702,32 @@ class TiyoujuOfflineTests(SimpleTestCase):
                 code, silent_out, _err = run("setup-agents", "--quiet")
                 self.assertEqual(code, 0)
                 self.assertEqual(silent_out.strip(), "")
+
+    def test_skill_guide_is_composed_from_the_bundled_files(self):
+        """接管指南必须逐字来自技能包原文件 —— 手册只有一份，不再手抄命令清单。"""
+        root = ROOT / "skills" / "tiyouju"
+        parts = [(root / name).read_text(encoding="utf-8") for name in cli.GUIDE_FILES]
+        with mock.patch.object(cli, "Client", side_effect=AssertionError("offline command")):
+            code, out, _err = run("skill")
+        self.assertEqual(code, 0)
+        for part in parts:
+            self.assertIn(part, out)
+        self.assertIn("[tiyouju:skill] end of guide", out)
+
+    def test_every_command_named_in_the_skill_package_exists(self):
+        """技能包里写到的每个 tiyouju 子命令都必须在 argparse 里存在（防手册漂移）。"""
+        parser = cli.build_parser()
+        known = set()
+        for action in parser._actions:  # noqa: SLF001
+            if isinstance(action, argparse._SubParsersAction):
+                known.update(action.choices.keys())
+        root = ROOT / "skills" / "tiyouju"
+        mentioned = set()
+        for path in sorted(root.rglob("*.md")):
+            text = path.read_text(encoding="utf-8")
+            mentioned.update(re.findall(r"tiyouju ([a-z][a-z-]*)", text))
+        unknown = sorted(name for name in mentioned if name not in known)
+        self.assertEqual(unknown, [], f"技能包里提到不存在的命令：{unknown}")
 
     def test_locate_resolves_short_id_via_api(self):
         sample = {
@@ -646,3 +753,443 @@ class TiyoujuOfflineTests(SimpleTestCase):
             self.assertIn("Q-c65f1f5f", out)
             self.assertIn("已知集合", out)
             self.assertIn("集合的运算", out)
+
+    def test_onenote_cli_and_mcp_read_tools(self):
+        pub_uuid = "c65f1f5f-0d23-4291-a72d-246d5b2eabc1"
+        fake = mock.Mock()
+
+        def fake_get(path, **_kwargs):
+            if path.startswith("/api/papers"):
+                return {
+                    "papers": [
+                        {
+                            "id": "11111111-1111-1111-1111-111111111111",
+                            "name": "高三一模.pdf",
+                            "filename": "高三一模.pdf",
+                            "created_at": "2026-11-27T08:00:00Z",
+                        }
+                    ]
+                }
+            if path.startswith("/api/library/locate"):
+                return {
+                    "publication": {
+                        "id": pub_uuid,
+                        "short_id": "Q-c65f1f5f",
+                        "question_type": "single_choice",
+                        "version": 1,
+                        "content": {"stem": "已知函数 $f(x)$"},
+                        "extras": {"onenote": {"page_id": "{p1}", "title": "导数笔记"}},
+                    },
+                    "locator": {"short_id": "Q-c65f1f5f", "copy_text": "[题有据题目 Q-c65f1f5f]"},
+                    "local_images": ["C:/tmp/crop.png"],
+                }
+            if path.startswith("/api/library/onenote/notes"):
+                return {
+                    "ok": True,
+                    "total": 1,
+                    "items": [
+                        {
+                            "publication_id": pub_uuid,
+                            "short_id": "Q-c65f1f5f",
+                            "source_filename": "高三一模",
+                            "number": 12,
+                            "stem_preview": "已知函数 f(x)",
+                            "onenote": {"title": "导数笔记", "notebook_name": "数学", "section_name": "导数"},
+                        }
+                    ],
+                }
+            if path.startswith(f"/api/library/{pub_uuid}/onenote/read"):
+                return {
+                    "ok": True,
+                    "publication_id": pub_uuid,
+                    "short_id": "Q-c65f1f5f",
+                    "source_filename": "高三一模",
+                    "number": 12,
+                    "title": "导数笔记",
+                    "stem_preview": "已知函数 f(x)",
+                    "text": "思路：先求导再分类讨论",
+                    "blocks": ["思路：先求导再分类讨论"],
+                    "image_paths": ["C:/tmp/step-1.png"],
+                    "image_warning": "",
+                }
+            if path.startswith("/api/library?"):
+                return {
+                    "total": 1,
+                    "items": [
+                        {
+                            "id": pub_uuid,
+                            "source_filename": "高三一模.pdf",
+                            "number": 12,
+                            "question_type": "single_choice",
+                            "version": 1,
+                            "content": {"stem": "已知函数"},
+                        }
+                    ],
+                }
+            raise AssertionError(f"unexpected path: {path}")
+
+        fake.get.side_effect = fake_get
+        with mock.patch.object(cli, "Client", return_value=fake):
+            code, out, _err = run("onenote", "list", "--paper", "高三一模", "--q", "导数", "--days", "7")
+            self.assertEqual(code, 0)
+            self.assertIn("Q-c65f1f5f", out)
+            self.assertIn("导数笔记", out)
+            self.assertTrue(any("days=7" in str(c.args[0]) for c in fake.get.call_args_list))
+
+            code2, out2, _err2 = run("onenote", "read", "Q-c65f1f5f")
+            self.assertEqual(code2, 0)
+            self.assertIn("先求导再分类讨论", out2)
+            self.assertIn("step-1.png", out2)
+
+            loc_res, loc_imgs = cli.mcp_call(fake, "locate_question", {"ref": "Q-c65f1f5f"})
+            self.assertEqual(loc_res["publication"]["id"], pub_uuid)
+            self.assertEqual(loc_imgs, ["C:/tmp/crop.png"])
+
+            lib_res, _ = cli.mcp_call(fake, "search_library", {"paper": "高三一模", "type": "single_choice"})
+            self.assertEqual(lib_res["total"], 1)
+
+            on_list_res, _ = cli.mcp_call(fake, "list_onenote_notes", {"q": "导数", "days": 7})
+            self.assertEqual(on_list_res["total"], 1)
+
+            on_read_res, on_imgs = cli.mcp_call(fake, "read_onenote_note", {"ref": "Q-c65f1f5f"})
+            self.assertIn("先求导再分类讨论", on_read_res["text"])
+            self.assertEqual(on_imgs, ["C:/tmp/step-1.png"])
+
+    def test_expanded_cli_mcp_analytics_drafts_dedup_variants_and_onenote_actions(self):
+        from urllib.parse import parse_qs, urlparse
+
+        pub_a = "c65f1f5f-0d23-4291-a72d-246d5b2eabc1"
+        pub_b = "d75f1f5f-0d23-4291-a72d-246d5b2eabc2"
+        draft_id = "aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa"
+        fake = mock.Mock()
+        seen_gets = []
+        seen_posts = []
+        seen_puts = []
+
+        def fake_get(path, **_kwargs):
+            seen_gets.append(path)
+            if path.startswith("/api/papers"):
+                return {
+                    "papers": [
+                        {
+                            "id": "11111111-1111-1111-1111-111111111111",
+                            "name": "高三一模.pdf",
+                            "filename": "高三一模.pdf",
+                            "created_at": "2026-11-27T08:00:00Z",
+                        }
+                    ]
+                }
+            if path.startswith("/api/library/locate"):
+                ref = parse_qs(urlparse(path).query).get("ref", [""])[0]
+                pid = pub_b if "d75f" in ref else pub_a
+                sid = "Q-d75f1f5f" if pid == pub_b else "Q-c65f1f5f"
+                return {
+                    "publication": {
+                        "id": pid,
+                        "short_id": sid,
+                        "question_type": "single_choice",
+                        "version": 2,
+                        "content": {"stem": "函数题"},
+                    },
+                    "locator": {"short_id": sid},
+                    "local_images": [f"C:/tmp/{sid}-crop.png"],
+                }
+            if path.startswith("/api/library/tags"):
+                return {
+                    "published_questions": 20,
+                    "tagged_questions": 15,
+                    "questions_pending_review": 2,
+                    "tags": [
+                        {"id": "t1", "name": "导数", "kind": "knowledge", "count": 8, "subtree_count": 12},
+                        {"id": "t2", "name": "分类讨论", "kind": "method", "count": 5, "subtree_count": 5},
+                    ],
+                }
+            if path.startswith("/api/library/usage"):
+                return {
+                    "total": 1,
+                    "batches": [
+                        {
+                            "id": "u1",
+                            "title": "周测一",
+                            "ids": [pub_a],
+                            "paper_spec": "a4",
+                            "created_at": "2026-11-26T10:00:00Z",
+                        }
+                    ],
+                }
+            if path == "/api/library/drafts":
+                return {
+                    "total": 1,
+                    "drafts": [
+                        {
+                            "id": draft_id,
+                            "title": "周测草稿",
+                            "ids": [pub_a],
+                            "revision": 2,
+                            "updated_at": "2026-11-27T09:00:00Z",
+                            "print_options": {
+                                "paper_spec": "a3_2col",
+                                "document": "questions",
+                                "scoring_enabled": True,
+                            },
+                        }
+                    ],
+                }
+            if path == f"/api/library/drafts/{draft_id}":
+                return {
+                    "draft": {
+                        "id": draft_id,
+                        "title": "周测草稿",
+                        "ids": [pub_a],
+                        "revision": 2,
+                        "print_options": {"paper_spec": "a3_2col", "document": "questions", "scoring_enabled": True},
+                    }
+                }
+            if path.startswith("/api/library/dedup/scan"):
+                return {
+                    "duplicate_groups": [
+                        {
+                            "score": 0.96,
+                            "items": [{"id": pub_a, "short_id": "Q-c65f1f5f"}, {"id": pub_b, "short_id": "Q-d75f1f5f"}],
+                        }
+                    ],
+                    "variant_suggestions": [
+                        {"score": 0.82, "a": {"short_id": "Q-c65f1f5f"}, "b": {"short_id": "Q-d75f1f5f"}}
+                    ],
+                    "variant_groups": [],
+                }
+            if path == f"/api/library/{pub_a}":
+                return {
+                    "publication": {
+                        "id": pub_a,
+                        "source_filename": "高三一模.pdf",
+                        "number": 4,
+                        "version": 2,
+                        "question_type": "single_choice",
+                        "content": {"stem": "函数题"},
+                    },
+                    "history": [{"id": pub_a, "version": 2}, {"id": "old", "version": 1}],
+                    "versions": [{"id": "old", "version": 1}],
+                    "sources": [{"paper_id": "p1"}],
+                }
+            if path == f"/api/library/{pub_a}/solution":
+                return {"solution": {"answer": "B", "analysis": "求导即可"}, "previous_solution": None}
+            if path.startswith("/api/library/onenote/notes"):
+                return {"ok": True, "total": 3, "items": []}
+            if path.startswith("/api/library?"):
+                return {
+                    "total": 20,
+                    "offset": 10,
+                    "has_more": True,
+                    "next_offset": 20,
+                    "facets": {
+                        "type": {"single_choice": 12},
+                        "review": {"human": 18, "ai": 2},
+                        "answer": {"yes": 15, "no": 5},
+                    },
+                    "presence": {},
+                    "tag_work": {},
+                    "items": [
+                        {
+                            "id": pub_a,
+                            "source_filename": "高三一模.pdf",
+                            "number": 4,
+                            "question_type": "single_choice",
+                            "version": 2,
+                            "content": {"stem": "函数题"},
+                        }
+                    ],
+                }
+            raise AssertionError(f"unexpected GET: {path}")
+
+        def fake_post(path, body=None, **_kwargs):
+            seen_posts.append((path, body))
+            if path == "/api/library/drafts":
+                return {
+                    "draft": {
+                        "id": draft_id,
+                        "title": body["title"],
+                        "ids": body["ids"],
+                        "revision": 1,
+                        "print_options": body.get("print_options") or {},
+                    }
+                }
+            if path == "/api/library/variants/bind":
+                return {"variant_group_id": "vg1", "items": [{"short_id": "Q-c65f1f5f"}, {"short_id": "Q-d75f1f5f"}]}
+            if path == "/api/library/variants/unbind":
+                return {"ok": True}
+            if path.endswith("/onenote/open?wait=1"):
+                return {
+                    "ok": True,
+                    "opened": True,
+                    "onenote": {"title": "导数笔记", "notebook_name": "数学", "section_name": "导数"},
+                }
+            if path.endswith("/onenote/create"):
+                return {"ok": True, "onenote": {"title": "新建页", "notebook_name": "数学", "section_name": "导数"}}
+            if path == "/api/backup/export":
+                return {"name": "backup.zip", "size": 2048}
+            raise AssertionError(f"unexpected POST: {path}")
+
+        def fake_put(path, body=None, **_kwargs):
+            seen_puts.append((path, body))
+            return {
+                "draft": {
+                    "id": draft_id,
+                    "title": body["title"],
+                    "ids": body["ids"],
+                    "revision": 3,
+                    "print_options": body.get("print_options") or {},
+                }
+            }
+
+        fake.get.side_effect = fake_get
+        fake.post.side_effect = fake_post
+        fake.put.side_effect = fake_put
+        with mock.patch.object(cli, "Client", return_value=fake), tempfile.TemporaryDirectory() as tmp_dir:
+            # 1) library extended filters + skill guide check
+            code_lib, lib_json = run_json(
+                "library",
+                "--paper",
+                "高三一模",
+                "--sort",
+                "number",
+                "--offset",
+                "10",
+                "--exclude-used-days",
+                "7",
+                "--has-analysis",
+                "--untagged",
+            )
+            self.assertEqual(code_lib, 0)
+            self.assertTrue(lib_json["has_more"])
+            self.assertIn("exclude_used_days=7", seen_gets[-1])
+            self.assertIn("has_analysis=yes", seen_gets[-1])
+            self.assertIn("untagged_knowledge=1", seen_gets[-1])
+
+            # 2) stats, detail, tags, usage, dedup
+            code_st, out_st, _ = run("stats", "--paper", "高三一模")
+            self.assertEqual(code_st, 0)
+            self.assertIn("共 20 道已入库题目", out_st)
+            self.assertIn("OneNote 已关联笔记：3 道", out_st)
+
+            code_det, out_det, _ = run("detail", "Q-c65f1f5f")
+            self.assertEqual(code_det, 0)
+            self.assertIn("求导即可", out_det)
+            self.assertIn("共 2 个版本", out_det)
+
+            code_tags, out_tags, _ = run("tags", "--kind", "method")
+            self.assertEqual(code_tags, 0)
+            self.assertIn("分类讨论", out_tags)
+            self.assertNotIn("导数（直接", out_tags)
+
+            code_usg, out_usg, _ = run("usage")
+            self.assertEqual(code_usg, 0)
+            self.assertIn("周测一", out_usg)
+
+            code_dup, out_dup, _ = run("dedup", "scan")
+            self.assertEqual(code_dup, 0)
+            self.assertIn("疑似重题簇 1 组", out_dup)
+
+            # 3) drafts create / update + variants bind / unbind + onenote open / create
+            code_dc, out_dc, _ = run(
+                "drafts",
+                "create",
+                "--title",
+                "新周测",
+                "--questions",
+                "Q-c65f1f5f",
+                "Q-d75f1f5f",
+                "--paper-spec",
+                "a3_2col",
+                "--scoring",
+            )
+            self.assertEqual(code_dc, 0)
+            self.assertIn("新周测", out_dc)
+            self.assertEqual(seen_posts[-1][1]["ids"], [pub_a, pub_b])
+
+            code_du, _ = run_json("drafts", "update", draft_id, "--title", "修订周测", "--no-scoring")
+            self.assertEqual(code_du, 0)
+            self.assertEqual(seen_puts[-1][1]["revision"], 2)
+            self.assertFalse(seen_puts[-1][1]["print_options"]["scoring_enabled"])
+
+            code_vb, out_vb, _ = run("variants", "bind", "Q-c65f1f5f", "Q-d75f1f5f")
+            self.assertEqual(code_vb, 0)
+            self.assertIn("vg1", out_vb)
+
+            code_vu, _ = run_json("variants", "unbind", "Q-c65f1f5f")
+            self.assertEqual(code_vu, 0)
+
+            code_oo, out_oo, _ = run("onenote", "open", "Q-c65f1f5f")
+            self.assertEqual(code_oo, 0)
+            self.assertIn("已在桌面版 OneNote 中打开", out_oo)
+
+            code_oc, out_oc, _ = run("onenote", "create", "Q-c65f1f5f")
+            self.assertEqual(code_oc, 0)
+            self.assertIn("创建并绑定笔记页：新建页（数学/导数）", out_oc)
+
+            # 4) All new MCP tools dispatch cleanly
+            det_res, det_imgs = cli.mcp_call(fake, "get_question_detail", {"ref": "Q-c65f1f5f"})
+            self.assertEqual(det_res["solution"]["answer"], "B")
+            self.assertEqual(det_imgs, ["C:/tmp/Q-c65f1f5f-crop.png"])
+            self.assertEqual(cli.mcp_call(fake, "library_stats", {})[0]["total_questions"], 20)
+            self.assertEqual(cli.mcp_call(fake, "list_tags", {"kind": "knowledge"})[0]["total"], 1)
+            self.assertEqual(cli.mcp_call(fake, "scan_duplicates", {})[0]["duplicate_groups"][0]["score"], 0.96)
+            self.assertEqual(
+                cli.mcp_call(fake, "bind_variants", {"question_ids": ["Q-c65f1f5f", "Q-d75f1f5f"]})[0][
+                    "variant_group_id"
+                ],
+                "vg1",
+            )
+            self.assertTrue(cli.mcp_call(fake, "unbind_variant", {"question_id": "Q-c65f1f5f"})[0]["ok"])
+            self.assertTrue(cli.mcp_call(fake, "open_onenote_note", {"ref": "Q-c65f1f5f"})[0]["opened"])
+            self.assertTrue(cli.mcp_call(fake, "create_onenote_note", {"ref": "Q-c65f1f5f"})[0]["ok"])
+            self.assertEqual(cli.mcp_call(fake, "list_exam_usage", {})[0]["total"], 1)
+            self.assertEqual(cli.mcp_call(fake, "list_drafts", {})[0]["total"], 1)
+            self.assertEqual(cli.mcp_call(fake, "get_draft", {"draft_id": draft_id})[0]["draft"]["id"], draft_id)
+            self.assertEqual(
+                cli.mcp_call(fake, "save_draft", {"title": "AI 卷", "question_ids": ["Q-c65f1f5f"]})[0]["draft"][
+                    "title"
+                ],
+                "AI 卷",
+            )
+            self.assertEqual(cli.mcp_call(fake, "create_backup", {"dest": tmp_dir})[0]["name"], "backup.zip")
+
+        with mock.patch.object(cli, "Client", side_effect=AssertionError("offline command")):
+            code_sk, skill_out, _ = run("skill")
+            self.assertEqual(code_sk, 0)
+            for token in (
+                "tiyouju stats",
+                "tiyouju detail",
+                "tiyouju tags",
+                "tiyouju dedup scan",
+                "tiyouju variants bind",
+                "tiyouju onenote read",
+                "tiyouju usage",
+                "tiyouju drafts",
+                "tiyouju mcp-config",
+                "tiyouju skill-pack",
+            ):
+                self.assertIn(token, skill_out)
+
+            with tempfile.TemporaryDirectory() as home_tmp:
+                home_dir = Path(home_tmp)
+                (home_dir / ".qwen").mkdir()
+                (home_dir / ".workbuddy").mkdir()
+                (home_dir / ".minimax").mkdir()
+                code_mc, mc_data = run_json("mcp-config", "--command-name", "--home", str(home_dir))
+                self.assertEqual(code_mc, 0)
+                self.assertEqual(
+                    mc_data["mcp_servers"]["mcpServers"]["tiyouju"], {"command": "tiyouju", "args": ["mcp"]}
+                )
+                self.assertEqual({item["client"] for item in mc_data["clients"]}, {"qwen_code", "workbuddy", "minimax"})
+
+                code_mc_txt, mc_txt, _ = run("mcp-config", "--command-name", "--home", str(home_dir))
+                self.assertEqual(code_mc_txt, 0)
+                self.assertIn("codex mcp add tiyouju", mc_txt)
+                self.assertIn("WorkBuddy", mc_txt)
+                self.assertIn("豆包", mc_txt)
+
+                code_sp, sp_data = run_json("skill-pack", "--out", f"{home_tmp}/")
+                self.assertEqual(code_sp, 0)
+                self.assertTrue(sp_data["verified"])
+                self.assertTrue(Path(sp_data["path"]).is_file())

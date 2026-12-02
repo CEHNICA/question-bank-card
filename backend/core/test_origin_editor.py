@@ -97,9 +97,18 @@ class TempDataMixin:
         override = override_settings(DATA_ROOT=self.temp)
         override.enable()
         self.addCleanup(override.disable)
-        feature_file = mock.patch.dict(os.environ, {"QB_FEATURES_FILE": str(self.temp / "features.json")})
-        feature_file.start()
-        self.addCleanup(feature_file.stop)
+        environment = mock.patch.dict(
+            os.environ,
+            {
+                "QB_FEATURES_FILE": str(self.temp / "features.json"),
+                "QB_MODEL_PREFERENCES_FILE": str(self.temp / "model-preferences.json"),
+                "QB_CREDENTIAL_FILE": str(self.temp / "credentials.dat"),
+                "QB_LIBRARY_AI_SETTINGS_FILE": str(self.temp / "library-ai-settings.json"),
+                "QB_LIBRARY_AI_CREDENTIAL_FILE": str(self.temp / "library-ai-credentials.dat"),
+            },
+        )
+        environment.start()
+        self.addCleanup(environment.stop)
 
     def make_paper(self, **extra):
         paper = Paper.objects.create(

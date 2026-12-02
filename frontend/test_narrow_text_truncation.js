@@ -1,4 +1,5 @@
 "use strict";
+const { eagleSource } = require("./test_eagle_source");
 // 窄屏说明文字截断的守护测试（第十轮：内容溢出与截断维度）。
 //
 // 实测发现的真缺陷（Playwright 真实渲染几何，390px 宽度，DOM 几何实测）：
@@ -32,8 +33,8 @@ function arg(name) {
   return hit ? hit.slice(name.length + 3) : null;
 }
 
-const eaglePath = arg("html") || path.join(__dirname, "eagle", "index.html");
-const eagle = fs.readFileSync(eaglePath, "utf8");
+const eaglePath = arg("html") || "";
+const eagle = eagleSource(eaglePath);
 
 // ---------------------------------------------------------------- 样式解析
 

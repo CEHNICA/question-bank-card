@@ -1,4 +1,5 @@
 "use strict";
+const { eagleSource } = require("./test_eagle_source");
 // 读失败被当成「没有 / 已完成」的守护测试（第十二轮：经典页 + Eagle 的错误态）。
 //
 // 这一轮实测出来的真缺陷（Playwright 真实浏览器 + 故障注入，逐条对照过）：
@@ -36,11 +37,11 @@ function arg(name) {
 }
 
 const libraryPath = arg("library") || path.join(__dirname, "library.js");
-const eaglePath = arg("eagle") || path.join(__dirname, "eagle", "index.html");
+const eaglePath = arg("eagle") || "";
 const solPath = arg("sol") || path.join(__dirname, "eagle-solution-editor.js");
 
 const library = fs.readFileSync(libraryPath, "utf8");
-const eagle = fs.readFileSync(eaglePath, "utf8");
+const eagle = eagleSource(eaglePath);
 const sol = fs.readFileSync(solPath, "utf8");
 
 /** 取某个函数体（花括号配平），按关键词定位起点。 */

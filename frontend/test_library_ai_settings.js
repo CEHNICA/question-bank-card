@@ -150,7 +150,7 @@ function setup(fetcher) {
   assert.equal(testBtn.disabled, true, "test probe button disabled until consent checked");
 
   // 勾选同意后测试按钮解锁并发送 confirm=true
-  const consentBox = checkboxes.at(-1);
+  const consentBox = checkboxes.find((box) => box.parentElement.className === "credential-consent");
   consentBox.checked = true;
   consentBox.trigger("change");
   assert.equal(testBtn.disabled, false);
@@ -162,8 +162,10 @@ function setup(fetcher) {
   // 关闭 AI 参考答案时连带关闭新入库自动生成
   const draft = interactive.windowObj.APISettings._test.state.draft;
   assert.equal(draft.answering.on_intake.answer, true);
-  checkboxes[0].checked = false;
-  checkboxes[0].trigger("change");
+  const answerSwitch = checkboxes.find((box) => box.attributes.role === "switch" &&
+    box.parentElement.children[0].children[0].textContent === "AI 参考答案");
+  answerSwitch.checked = false;
+  answerSwitch.trigger("change");
   assert.equal(draft.answering.on_intake.answer, false, "turning off ai_answer forces on_intake.answer=false");
 
   // 4. 存在 unverified_reason 时显示失效原因，未测且无原因时保留首次连接提示
@@ -180,7 +182,7 @@ function setup(fetcher) {
   }));
   await firstTime.windowObj.APISettings.mount(firstTime.host);
   const firstTexts = collectTexts(firstTime.nodes.get("credentialAnswerPanel")).join("\n");
-  assert.match(firstTexts, /还差一步：/);
+  assert.match(firstTexts, /测试通过后，就能用这家服务/);
 
   const broken = setup(async () => ({
     ok: true,
@@ -190,6 +192,24 @@ function setup(fetcher) {
   await broken.windowObj.APISettings.mount(broken.host);
   const brokenTexts = collectTexts(broken.nodes.get("credentialAnswerPanel")).join("\n");
   assert.match(brokenTexts, /上次连接校验已失效（独立 API 请求未完成（HTTP 401））/);
+
+  // A test result belongs to the saved model, even when the provider name stays the same.
+  const verified = setup(async () => ({
+    ok: true,
+    status: 200,
+    text: async () => JSON.stringify(makePayload({ verified: true })),
+  }));
+  await verified.windowObj.APISettings.mount(verified.host);
+  const verifiedPanel = verified.nodes.get("credentialAnswerPanel");
+  const modelDetails = verifiedPanel.children.find((node) =>
+    node.children.some((child) => child.textContent.includes("解题模型")));
+  const modelField = modelDetails.children.find((node) => node.className === "model-id-field");
+  const model = modelField.children.find((node) => node.tagName === "INPUT");
+  assert.match(collectTexts(verifiedPanel).join("\n"), /已测通/);
+  model.value = "another-model";
+  model.trigger("input");
+  assert.doesNotMatch(collectTexts(verifiedPanel).join("\n"), /已测通/);
+  assert.match(collectTexts(verifiedPanel).join("\n"), /待测试连接/);
 
   console.log("unified answering settings & probe flow checks: OK");
 })();

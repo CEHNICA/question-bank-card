@@ -1954,7 +1954,7 @@
   let tagDialog = null, tagManagerDialog = null, tagCatalogueEditorDialog = null, tagTemplateDialog = null, tagCatalogue = { revision: 1, tags: [] };
   let inspectorRenderedKey = null;
   const inspectorScrolls = new Map(), inlineTagStates = new Map(), inlineTagLocks = new Set(), suggestionLocks = new Set(), suggestionAttempts = new Map();
-  let tagHover = null, tagHoverPanel = null, tagHoverOpenTimer = null, tagHoverCloseTimer = null, tagHoverSequence = 0, tagHoverSuppressFocus = false;
+  let tagHover = null, tagHoverPanel = null, tagHoverCloseTimer = null, tagHoverSequence = 0;
   const suggestionDraftKey = "qb-library-tag-suggestion-drafts";
   let suggestionDrafts = {};
   try { suggestionDrafts = JSON.parse(sessionStorage.getItem(suggestionDraftKey) || "{}"); } catch (_) {}
@@ -2026,7 +2026,7 @@
     }, 320);
   }
   function closeTagHover({ restoreFocus = false } = {}) {
-    window.clearTimeout(tagHoverOpenTimer); cancelTagHoverClose(); ++tagHoverSequence;
+    cancelTagHoverClose(); ++tagHoverSequence;
     const anchor = tagHover?.anchor; tagHover = null;
     if (tagHoverPanel) {
       try { if (tagHoverPanel.matches(":popover-open")) tagHoverPanel.hidePopover(); } catch (_) {}
@@ -2034,7 +2034,7 @@
     }
     document.querySelectorAll('[data-tag-hover][aria-expanded="true"]').forEach(chip => chip.setAttribute("aria-expanded", "false"));
     if (restoreFocus && anchor?.isConnected) {
-      tagHoverSuppressFocus = true; anchor.focus({ preventScroll: true }); queueMicrotask(() => { tagHoverSuppressFocus = false; });
+      anchor.focus({ preventScroll: true });
     }
   }
   function ensureTagHoverPanel() {
@@ -2072,16 +2072,11 @@
     const chipColor = workspace.tagColor(tag, tagCatalogue.tags || []);
     if (chipColor) chip.style.setProperty("--tag-color", chipColor);
     chip.setAttribute("aria-haspopup", "dialog"); chip.setAttribute("aria-controls", "libraryTagHover"); chip.setAttribute("aria-expanded", "false");
-    chip.title = "浏览上级、下级；点击名称校正当前题标签";
-    chip.addEventListener("pointerenter", event => {
-      if (event.pointerType === "touch") return;
-      cancelTagHoverClose(); window.clearTimeout(tagHoverOpenTimer);
-      tagHoverOpenTimer = window.setTimeout(() => openTagHover(item.id, link, chip), 220);
-    });
-    chip.addEventListener("pointerleave", () => { window.clearTimeout(tagHoverOpenTimer); scheduleTagHoverClose(); });
-    chip.addEventListener("focus", () => { if (tagHoverSuppressFocus) return; cancelTagHoverClose(); void openTagHover(item.id, link, chip); });
+    // 悬停不弹 tip、不自动打开层级浮层；点一下才打开。
+    chip.removeAttribute("title");
+    chip.addEventListener("pointerleave", () => { scheduleTagHoverClose(); });
     chip.addEventListener("blur", scheduleTagHoverClose);
-    chip.addEventListener("click", event => { event.stopPropagation(); window.clearTimeout(tagHoverOpenTimer); void openTagHover(item.id, link, chip, true); });
+    chip.addEventListener("click", event => { event.stopPropagation(); void openTagHover(item.id, link, chip, true); });
     return chip;
   }
   async function openTagHover(publicationId, link, anchor, pinned = false) {
@@ -5337,7 +5332,9 @@ $("selectedViewCount").textContent = String(state.basket.length);
         deferAnswerRefresh(scope === "paper" ? scopeContext : null, sync, item.id);
         // 一次只编一道：保存后停在本题，不再自动跳下一道缺解析。
       } });
-    return answerEditor.open(items, { ...options, scopeContext: { token: printState.token, draftId: state.draft?.id || null } });
+    return answerEditor.open(items, { ...options,
+      closeAfterSave: options.closeAfterSave ?? (options.scope === "library" && items.length === 1),
+      scopeContext: { token: printState.token, draftId: state.draft?.id || null } });
   }
 
   function printAnswerRow(number, item, inline = false) {
@@ -8068,4 +8065,26 @@ if (ui.printOrigin.checked && origin) (block.querySelector(".qb-stem-body") || b
   if (tagMapParam) {
     void openTagManager({ view: "map", tagId: tagMapParam === "1" ? undefined : tagMapParam });
   }
+
+  // 界面桥：只上报题库当前筛选与数量，不做任何操作。
+  window.QBUi?.registerPage({
+    kind: "library",
+    actionables: [".library-card", ".question-card", "[data-question-id]"],
+    describe: () => ({
+      shown: state.items.length,
+      total: state.total,
+      view: state.view,
+      q: state.q || "",
+      filters: {
+        source: state.document || "",
+        type: state.type || "",
+        review: state.review || "",
+        answer: state.answer || "",
+        tag: state.tag || "",
+      },
+      sort: state.sort,
+      current: state.focus || "",
+      basket: state.basket.length,
+    }),
+  });
 })();

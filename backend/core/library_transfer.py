@@ -30,13 +30,17 @@
 
 from __future__ import annotations
 
+import base64
 import contextlib
+import hashlib
+import io
 import json
 import os
 import re
 import shutil
 import sqlite3
 import tempfile
+import threading
 import time
 import uuid
 import zipfile
@@ -48,6 +52,12 @@ from django.utils import timezone
 
 BUNDLE_FORMAT = 1
 MANIFEST_NAME = "题有据备份.json"
+COMMUNITY_PREVIEW_NAME = "community-preview.json"
+COMMUNITY_COVER_STEM = "community-cover"
+COMMUNITY_PREVIEW_FORMAT = 1
+COMMUNITY_PREVIEW_QUESTIONS = 3
+COMMUNITY_COVER_MAX_BYTES = 1024 * 1024
+COMMUNITY_ORIGINAL_SUFFIXES = {".pdf", ".zip", ".doc", ".docx"}
 DATABASE_NAME = "题库.sqlite3"
 ORIGINALS = "原卷"
 MAX_BUNDLE_BYTES = 2 * 1024 * 1024 * 1024
@@ -81,13 +91,19 @@ SKIP_NAMES = {
     "mineru_engine.json",
     "knowledge-points.txt",
     "library-drafts.json",
+    "library-usage.json",
     "worker.lock",
     "library-drafts.lock",
+    "library-usage.lock",
 }
 
 
 class TransferError(ValueError):
     """A problem the teacher can act on; the message says what to do next."""
+
+
+class UploadCancelledError(TransferError):
+    """Raised when the user cancels a community upload task mid-flight."""
 
 
 def _uuid_text(value) -> str:
@@ -159,6 +175,37 @@ def records_root() -> Path:
 def backups_root() -> Path:
     """软件本机备份锁与历史备份所在目录（打包导出时已由 SKIP_DIRECTORIES 排除）。"""
     return data_root() / "backups"
+
+
+LEGACY_AUTO_BACKUP_PREFIX = "题有据自动备份-"
+
+
+def purge_legacy_auto_backups(root: Path | None = None) -> dict[str, int]:
+    """清理历史“每天自动备份（保留最近 10 份）”留下的压缩包，释放磁盘空间。
+
+    只删 ``题有据自动备份-*.zip`` 及中断残留的 ``*.zip.part``；
+    绝不触碰用户手动导出的 ``题有据备份-*.zip``、升级前快照或上传记录。
+    """
+    folder = Path(root) if root is not None else backups_root()
+    if not folder.is_dir():
+        return {"removed": 0, "freed_bytes": 0}
+    removed = 0
+    freed_bytes = 0
+    for pattern in (f"{LEGACY_AUTO_BACKUP_PREFIX}*.zip", f"{LEGACY_AUTO_BACKUP_PREFIX}*.zip.part"):
+        for candidate in folder.glob(pattern):
+            if not candidate.is_file():
+                continue
+            try:
+                size = candidate.stat().st_size
+            except OSError:
+                size = 0
+            try:
+                candidate.unlink()
+                removed += 1
+                freed_bytes += max(0, int(size))
+            except OSError:
+                continue
+    return {"removed": removed, "freed_bytes": freed_bytes}
 
 
 # ---------------------------------------------------------------- 导出
@@ -335,6 +382,64 @@ def _resolve_export_folders(tag_ids: list[str] | None) -> dict:
     }
 
 
+def _resolve_export_publications(publication_ids: list[str] | None) -> dict:
+    """校验并展开指定题目（单题、多选题或自定义文件夹汇总的 PublishedQuestion ID）。"""
+    if not isinstance(publication_ids, (list, tuple)) or not publication_ids:
+        raise TransferError("先选择至少一道要打包的题目。")
+
+    from .demo import is_demo
+    from .models import PublishedQuestion
+
+    ordered_ids: list[str] = []
+    seen: set[str] = set()
+    for raw in publication_ids:
+        text = str(raw or "").strip()
+        if not text:
+            continue
+        try:
+            norm = _uuid_text(text)
+        except (ValueError, AttributeError, TypeError):
+            raise TransferError(f"题目编号「{text}」格式无效。") from None
+        if norm not in seen:
+            seen.add(norm)
+            ordered_ids.append(norm)
+
+    if not ordered_ids:
+        raise TransferError("先选择至少一道要打包的题目。")
+
+    matched_pubs = []
+    for start in range(0, len(ordered_ids), 500):
+        chunk_ids = ordered_ids[start : start + 500]
+        rows = (
+            PublishedQuestion.objects.filter(
+                pk__in=chunk_ids,
+                status=PublishedQuestion.Status.PUBLISHED,
+                question__isnull=False,
+                question__deleted_at__isnull=True,
+                paper__isnull=False,
+            )
+            .select_related("paper", "question")
+            .order_by("source_filename", "number", "id")
+        )
+        matched_pubs.extend(pub for pub in rows if not is_demo(pub.paper))
+    if not matched_pubs:
+        raise TransferError("所选范围内没有可分享的已入库正式题目（示例题不参与上传）。")
+    if {_uuid_text(pub.pk) for pub in matched_pubs} != set(ordered_ids):
+        raise TransferError("部分所选题目已失效，请重新选择；不会改为打包所属资料或只上传部分题目。")
+
+    question_ids = {int(pub.question_id) for pub in matched_pubs if pub.question_id is not None}
+    publication_hexes = {_uuid_hex(pub.pk) for pub in matched_pubs}
+    papers_by_id = {pub.paper_id: pub.paper for pub in matched_pubs if pub.paper is not None}
+    papers = sorted(papers_by_id.values(), key=lambda paper: (paper.created_at, str(paper.pk)))
+    return {
+        "publications": matched_pubs,
+        "publication_hexes": publication_hexes,
+        "question_ids": question_ids,
+        "papers": papers,
+        "paper_hexes": {_uuid_hex(paper.pk) for paper in papers},
+    }
+
+
 def _resolve_export_papers(paper_ids: list[str] | None) -> list | None:
     """校验并按顺序取出要单独打包的资料；传入 None 表示整库导出。"""
     if paper_ids is None:
@@ -382,6 +487,7 @@ def _prune_snapshot_database(
     keep_paper_hexes: set[str],
     *,
     keep_question_ids: set[int] | None = None,
+    keep_publication_hexes: set[str] | None = None,
     extra_keep_tag_hexes: set[str] | None = None,
 ) -> None:
     """按选定资料或目录文件夹裁剪临时快照库：只留目标题目、解析、配图归属与相关标签。"""
@@ -426,6 +532,16 @@ def _prune_snapshot_database(
         f'OR question_id NOT IN (SELECT id FROM "{QUESTION_TABLE}")',
         (*paper_params, "published"),
     )
+    if keep_publication_hexes is not None:
+        # 精选题目已冻结正文和裁片。母资料的 OCR 块可能包含未选择的整卷题目。
+        if _table_exists(writer, BLOCK_TABLE):
+            writer.execute(f'DELETE FROM "{BLOCK_TABLE}"')
+        writer.execute("CREATE TEMP TABLE IF NOT EXISTS _keep_publications (id TEXT PRIMARY KEY)")
+        writer.execute("DELETE FROM _keep_publications")
+        writer.executemany(
+            "INSERT OR IGNORE INTO _keep_publications (id) VALUES (?)", [(str(pid),) for pid in keep_publication_hexes]
+        )
+        writer.execute(f'DELETE FROM "{PUBLICATION_TABLE}" WHERE id NOT IN (SELECT id FROM _keep_publications)')
     if _table_exists(writer, SOLUTION_TABLE):
         writer.execute(
             f'DELETE FROM "{SOLUTION_TABLE}" WHERE publication_id NOT IN (SELECT id FROM "{PUBLICATION_TABLE}")'
@@ -517,6 +633,7 @@ def _snapshot_database(
     keep_paper_hexes: set[str] | None = None,
     *,
     keep_question_ids: set[int] | None = None,
+    keep_publication_hexes: set[str] | None = None,
     extra_keep_tag_hexes: set[str] | None = None,
 ) -> dict | None:
     """拍一份一致的题库快照。
@@ -538,6 +655,9 @@ def _snapshot_database(
     with contextlib_closing(sqlite3.connect(target)) as writer:
         writer.execute("PRAGMA foreign_keys=OFF")
         for kind, name, sql in objects:
+            # Skip FTS5 virtual/shadow tables in snapshots; library_fts.ensure_populated() rebuilds them cleanly on first query.
+            if name == "core_publishedquestion_fts" or name.startswith("core_publishedquestion_fts_"):
+                continue
             if kind != "table":
                 writer.execute(sql)
                 continue
@@ -560,7 +680,11 @@ def _snapshot_database(
             writer.execute("INSERT OR REPLACE INTO sqlite_sequence (name, seq) VALUES (?, ?)", (name, value))
         if keep_paper_hexes is not None:
             _prune_snapshot_database(
-                writer, keep_paper_hexes, keep_question_ids=keep_question_ids, extra_keep_tag_hexes=extra_keep_tag_hexes
+                writer,
+                keep_paper_hexes,
+                keep_question_ids=keep_question_ids,
+                keep_publication_hexes=keep_publication_hexes,
+                extra_keep_tag_hexes=extra_keep_tag_hexes,
             )
         writer.commit()
         if keep_paper_hexes is not None:
@@ -756,24 +880,448 @@ def _backup_lock():
             pass
 
 
-def export_bundle(
-    directory: Path, prefix: str = "题有据备份", *, paper_ids: list[str] | None = None, tag_ids: list[str] | None = None
-) -> dict:
-    """把整库、选定资料或目录文件夹打包成一个 zip 放进 `directory`。
+COMMUNITY_MAX_PACK_BYTES = 15 * 1024 * 1024
+COMMUNITY_MAX_QUESTIONS = 100
+COMMUNITY_MAX_IMAGES = 250
+COMMUNITY_MAX_ORIGINALS_BYTES = 8 * 1024 * 1024
+COMMUNITY_IMAGE_MAX_LONG_SIDE = 1280
+COMMUNITY_COVER_MAX_LONG_SIDE = 800
+COMMUNITY_IMAGE_SUFFIXES = {".png", ".jpg", ".jpeg", ".webp"}
 
-    1.26.20：**先写临时文件，写成了再改名**。以前直接往最终文件名上写，
-    中途出错（比如软件被关掉）就留下一个半个的包 —— 那不是备份，是垃圾：
-    程序打不开，还白占磁盘。写坏了的临时文件当场删掉，不留残骸。
-    """
+
+def _compress_community_image_bytes(
+    raw_bytes: bytes, suffix: str, *, max_long_side: int = COMMUNITY_IMAGE_MAX_LONG_SIDE, colors: int = 128
+) -> bytes:
+    """仅在打社区分享包时压缩图片体积（不改原文件后缀，不触碰本机题库原图）。"""
+    try:
+        from PIL import Image, ImageOps
+
+        with Image.open(io.BytesIO(raw_bytes)) as opened:
+            im = ImageOps.exif_transpose(opened)
+            if im.mode in {"RGBA", "LA"} or (im.mode == "P" and "transparency" in im.info):
+                rgba = im.convert("RGBA")
+                bg = Image.new("RGB", rgba.size, (255, 255, 255))
+                bg.paste(rgba, mask=rgba.getchannel("A"))
+                rgb = bg
+            else:
+                rgb = im.convert("RGB")
+
+            long_side = max(rgb.width, rgb.height)
+            if long_side > max_long_side > 0:
+                scale = max_long_side / float(long_side)
+                rgb = rgb.resize(
+                    (max(1, int(round(rgb.width * scale))), max(1, int(round(rgb.height * scale)))),
+                    Image.Resampling.LANCZOS,
+                )
+
+            ext = suffix.lower()
+            out = io.BytesIO()
+            if ext in {".jpg", ".jpeg"}:
+                rgb.save(out, format="JPEG", quality=82, optimize=True)
+            elif ext == ".webp":
+                rgb.save(out, format="WEBP", quality=80, method=6)
+            else:
+                quantized = rgb.quantize(colors=max(16, min(256, colors)), method=Image.Quantize.FASTOCTREE)
+                quantized.save(out, format="PNG", optimize=True, compress_level=9)
+            candidate = out.getvalue()
+            if candidate and len(candidate) < len(raw_bytes):
+                return candidate
+    except Exception:
+        pass
+    return raw_bytes
+
+
+def _attach_onenote_steps_to_snapshot(snapshot: Path, work_dir: Path, *, max_pages_per_question: int = 12) -> dict:
+    """在社区打包临时库中，导出并注入作者已关联的 OneNote 思考与做题步骤。"""
+    from . import library, library_onenote
+
+    extra_files: list[tuple[Path, str]] = []
+    attached = 0
+    skipped = 0
+    preview_data_uri: str | None = None
+    staging_root = Path(work_dir) / "onenote-solutions"
+    staging_root.mkdir(parents=True, exist_ok=True)
+
+    with contextlib_closing(sqlite3.connect(snapshot)) as conn:
+        if not _table_exists(conn, PUBLICATION_TABLE) or not _table_exists(conn, SOLUTION_TABLE):
+            return {"attached": 0, "skipped": 0, "preview_data_uri": None, "files": []}
+        rows = conn.execute(
+            f"SELECT id, content, extras FROM \"{PUBLICATION_TABLE}\" WHERE status = 'published' ORDER BY source_filename, number, id"
+        ).fetchall()
+
+        now_iso = timezone.now().isoformat()
+        for pub_hex, raw_content, raw_extras in rows:
+            try:
+                extras = json.loads(raw_extras) if isinstance(raw_extras, str) and raw_extras.strip() else {}
+            except json.JSONDecodeError:
+                extras = {}
+            if not isinstance(extras, dict):
+                continue
+            onenote = extras.get("onenote")
+            if not isinstance(onenote, dict):
+                continue
+            page_id = str(onenote.get("page_id") or "").strip()
+            if not page_id:
+                continue
+
+            pub_text = _uuid_text(pub_hex)
+            pub_dir = staging_root / pub_text
+            try:
+                step_paths = library_onenote.export_page_step_images(
+                    page_id,
+                    pub_dir,
+                    max_pages=max_pages_per_question,
+                    max_long_side=COMMUNITY_IMAGE_MAX_LONG_SIDE,
+                    require_complete=True,
+                )
+            except Exception as exc:
+                raise TransferError(
+                    "关联的 OneNote 笔记导出失败，已停止分享以免丢失笔记。请在桌面版 OneNote 中打开原笔记后重试。"
+                ) from exc
+            if not step_paths:
+                raise TransferError("关联的 OneNote 笔记没有导出任何页面，已停止分享，请打开原笔记检查后重试。")
+
+            try:
+                content = json.loads(raw_content) if isinstance(raw_content, str) and raw_content.strip() else {}
+            except json.JSONDecodeError:
+                content = {}
+            if not isinstance(content, dict):
+                content = {}
+
+            normalized_figs: list[dict] = []
+            for img_path in step_paths:
+                img_bytes = img_path.read_bytes()
+                if preview_data_uri is None:
+                    thumb = _compress_community_image_bytes(img_bytes, ".png", max_long_side=640, colors=64)
+                    b64 = base64.b64encode(thumb).decode("ascii")
+                    if len(b64) <= 120_000:
+                        preview_data_uri = f"data:image/png;base64,{b64}"
+                asset_id = str(uuid.uuid4())
+                png_name = f"{asset_id}.png"
+                meta_name = f"{asset_id}.json"
+                png_out = pub_dir / png_name
+                meta_out = pub_dir / meta_name
+                img_path.replace(png_out)
+                sha = hashlib.sha256(img_bytes).hexdigest()
+                try:
+                    from PIL import Image
+
+                    with Image.open(io.BytesIO(img_bytes)) as opened:
+                        w, h = opened.size
+                except Exception:
+                    w, h = 800, 600
+                spec = {"id": asset_id, "publication_id": pub_text, "sha256": sha, "width": int(w), "height": int(h)}
+                meta_out.write_text(json.dumps(spec, ensure_ascii=False), encoding="utf-8")
+                disp_w = round(min(178.0, max(20.0, int(w) * 25.4 / 150.0)), 1)
+                normalized_figs.append({"id": asset_id, "display_width": disp_w, "position": "after", "paragraph": 0})
+                extra_files.append((png_out, f"{ORIGINALS}/library-solutions/{pub_text}/{png_name}"))
+                extra_files.append((meta_out, f"{ORIGINALS}/library-solutions/{pub_text}/{meta_name}"))
+
+            if not normalized_figs:
+                continue
+
+            existing_sol_hex = str(extras.get("solution_id") or "").strip().replace("-", "")
+            parent_row = None
+            if existing_sol_hex:
+                parent_row = conn.execute(
+                    f'SELECT id, answer, analysis, figures, fingerprint FROM "{SOLUTION_TABLE}" WHERE id = ?',
+                    (existing_sol_hex,),
+                ).fetchone()
+            if parent_row is None:
+                parent_row = conn.execute(
+                    f'SELECT id, answer, analysis, figures, fingerprint FROM "{SOLUTION_TABLE}" '
+                    f"WHERE publication_id = ? ORDER BY created_at DESC, id DESC LIMIT 1",
+                    (pub_hex,),
+                ).fetchone()
+
+            if parent_row is not None:
+                parent_hex, prev_answer, prev_analysis, raw_prev_figs, prev_fp = parent_row
+                try:
+                    prev_figs = json.loads(raw_prev_figs) if isinstance(raw_prev_figs, str) else (raw_prev_figs or [])
+                except json.JSONDecodeError:
+                    prev_figs = []
+                if not isinstance(prev_figs, list):
+                    prev_figs = []
+                base_answer = str(prev_answer or "")
+                base_analysis = str(prev_analysis or "")
+                merged_figs = prev_figs + normalized_figs
+                fp = str(prev_fp or library.generation_fingerprint(content, pub_text))
+            else:
+                parent_hex = None
+                base_answer = str(content.get("answer") or "")
+                base_analysis = str(content.get("analysis") or "")
+                merged_figs = normalized_figs
+                fp = library.generation_fingerprint(content, pub_text)
+
+            heading = "【作者 OneNote 思考与做题步骤】"
+            if heading not in base_analysis:
+                base_analysis = f"{base_analysis.rstrip()}\n\n{heading}".strip()
+
+            new_sol_hex = _uuid_hex(uuid.uuid4())
+            conn.execute(
+                f'INSERT INTO "{SOLUTION_TABLE}" (id, publication_id, parent_id, fingerprint, answer, analysis, figures, created_at) '
+                f"VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
+                (
+                    new_sol_hex,
+                    pub_hex,
+                    parent_hex,
+                    fp,
+                    base_answer,
+                    base_analysis,
+                    json.dumps(merged_figs, ensure_ascii=False),
+                    now_iso,
+                ),
+            )
+            next_extras = dict(extras)
+            next_extras["solution_id"] = _uuid_text(new_sol_hex)
+            next_extras["shared_onenote_solution_ids"] = [_uuid_text(new_sol_hex)]
+            next_extras.pop("onenote", None)
+            conn.execute(
+                f'UPDATE "{PUBLICATION_TABLE}" SET extras = ? WHERE id = ?',
+                (json.dumps(next_extras, ensure_ascii=False), pub_hex),
+            )
+            attached += 1
+        conn.commit()
+
+    return {"attached": attached, "skipped": skipped, "preview_data_uri": preview_data_uri, "files": extra_files}
+
+
+def export_community_pack(
+    directory: Path,
+    *,
+    paper_ids: list[str] | None = None,
+    tag_ids: list[str] | None = None,
+    publication_ids: list[str] | None = None,
+    include_originals: bool = False,
+    include_onenote: bool = False,
+    custom_title: str | None = None,
+    unlimited: bool = False,
+    max_pack_bytes: int | None = None,
+    progress_cb=None,
+    cancel_check=None,
+) -> dict:
+    """打一份发到题有据社区的题包：支持按试卷/教材、目录文件夹或选定题目导出，不能整库导出。"""
+    mode_count = sum(1 for val in (paper_ids, tag_ids, publication_ids) if val is not None)
+    if mode_count != 1:
+        raise TransferError("社区题包要先选卷子、文件夹或具体题目（一次选一种范围），不能把整个题库发出去。")
+    return export_bundle(
+        directory,
+        "题有据社区题包",
+        paper_ids=paper_ids,
+        tag_ids=tag_ids,
+        publication_ids=publication_ids,
+        community={
+            "include_originals": bool(include_originals) if paper_ids is not None else False,
+            "include_onenote": bool(include_onenote),
+            "title": str(custom_title or "").strip(),
+            "unlimited": bool(unlimited),
+            "max_pack_bytes": max_pack_bytes,
+        },
+        progress_cb=progress_cb,
+        cancel_check=cancel_check,
+    )
+
+
+def _is_original_document(relative: Path, original_names: set[str]) -> bool:
+    """卷子文件夹里的原卷本体（PDF / Word / 识读压缩包），配图之类不算。"""
+    parts = relative.parts
+    if not parts or not _looks_like_uuid(parts[0]):
+        return False
+    if relative.as_posix() in original_names:
+        return True
+    return relative.suffix.lower() in COMMUNITY_ORIGINAL_SUFFIXES
+
+
+def _options_preview(options) -> list[dict]:
+    if isinstance(options, dict):
+        return [{"key": str(key), "text": str(value or "")} for key, value in options.items()]
+    if isinstance(options, list):
+        rows = []
+        for index, item in enumerate(options):
+            if isinstance(item, dict):
+                key = str(item.get("key") or item.get("label") or chr(ord("A") + index))
+                rows.append({"key": key, "text": str(item.get("text") or item.get("content") or "")})
+            else:
+                rows.append({"key": chr(ord("A") + index), "text": str(item or "")})
+        return rows
+    return []
+
+
+def _community_preview(snapshot: Path, manifest: dict, *, include_originals: bool) -> dict:
+    """从打进包里的那份快照算预览：题数、题型分布、标签、前几道题的题干。"""
+    with contextlib_closing(sqlite3.connect(snapshot)) as reader:
+        rows = reader.execute(
+            f'SELECT id, number, question_type, content FROM "{PUBLICATION_TABLE}" '
+            "WHERE status = 'published' ORDER BY source_filename, number, id"
+        ).fetchall()
+        type_counts: dict[str, int] = {}
+        for _pid, _number, question_type, _content in rows:
+            key = str(question_type or "other")
+            type_counts[key] = type_counts.get(key, 0) + 1
+        tags: list[dict] = []
+        if _table_exists(reader, TAG_TABLE) and _table_exists(reader, ASSIGNMENT_TABLE):
+            tags = [
+                {"name": str(name), "kind": str(kind or ""), "questions": int(count)}
+                for name, kind, count in reader.execute(
+                    f'SELECT t.name, t.kind, COUNT(DISTINCT a.publication_id) FROM "{TAG_TABLE}" t '
+                    f'JOIN "{ASSIGNMENT_TABLE}" a ON a.tag_id = t.id '
+                    "GROUP BY t.id ORDER BY COUNT(DISTINCT a.publication_id) DESC, t.name LIMIT 30"
+                ).fetchall()
+            ]
+    samples = []
+    for pid, number, question_type, raw in rows[:COMMUNITY_PREVIEW_QUESTIONS]:
+        try:
+            content = json.loads(raw) if isinstance(raw, str) else (raw or {})
+        except json.JSONDecodeError:
+            content = {}
+        if not isinstance(content, dict):
+            content = {}
+        samples.append(
+            {
+                "number": number,
+                "question_type": str(question_type or ""),
+                "stem": str(content.get("stem") or ""),
+                "options": _options_preview(content.get("options")),
+                "figures": len(content.get("figures") or []),
+                "_publication": _uuid_text(pid),
+            }
+        )
+    return {
+        "format": COMMUNITY_PREVIEW_FORMAT,
+        "app_version": manifest.get("app_version", ""),
+        "created_at": manifest.get("created_at"),
+        "scope": manifest.get("scope", ""),
+        "include_originals": include_originals,
+        "papers": [
+            {
+                "title": str(item.get("title") or item.get("filename") or ""),
+                "questions": int(item.get("questions") or 0),
+            }
+            for item in manifest.get("papers") or []
+        ],
+        "folders": [str(item.get("name") or "") for item in manifest.get("folders") or []],
+        "counts": {
+            "papers": int((manifest.get("counts") or {}).get("papers", 0)),
+            "questions": len(rows),
+            "tags": len(tags),
+        },
+        "question_types": type_counts,
+        "tags": tags,
+        "samples": samples,
+        "cover": None,
+    }
+
+
+def _community_reading_image(path: Path, max_chars: int = 360_000) -> str | None:
+    """只在临时分享预览中缩放图像，输出经过解码的位图，不修改原文件。"""
+    from PIL import Image, ImageOps
+
+    try:
+        with Image.open(path) as source:
+            image = ImageOps.exif_transpose(source).convert("RGB")
+        for size in (1280, 1024, 800, 640):
+            scaled = image.copy()
+            scaled.thumbnail((size, size), Image.Resampling.LANCZOS)
+            output = io.BytesIO()
+            scaled.quantize(colors=128).save(output, format="PNG", optimize=True)
+            uri = "data:image/png;base64," + base64.b64encode(output.getvalue()).decode("ascii")
+            if len(uri) <= max_chars:
+                return uri
+    except (OSError, ValueError, Image.DecompressionBombError):
+        pass
+    return None
+
+
+def _single_question_preview(snapshot: Path, sample: dict, onenote_meta: dict) -> dict:
+    """单题阅读页只引用该题冻结的正文、配图及本次明确附带的笔记。"""
+    publication_id = sample["_publication"]
+    folder = (data_root() / "library" / publication_id).resolve()
+    with contextlib_closing(sqlite3.connect(snapshot)) as conn:
+        row = conn.execute(
+            f'SELECT content FROM "{PUBLICATION_TABLE}" WHERE id = ?', (_uuid_hex(publication_id),)
+        ).fetchone()
+    try:
+        content = json.loads(row[0]) if row else {}
+    except (TypeError, json.JSONDecodeError):
+        content = {}
+    if not isinstance(content, dict):
+        content = {}
+    result: dict = {"question_images": [], "figures": [], "onenote_pages": [], "images_omitted": 0}
+    remaining = 1_200_000
+
+    def append_image(kind: str, path: Path) -> None:
+        nonlocal remaining
+        uri = _community_reading_image(path, max_chars=min(360_000, remaining)) if remaining > 1000 else None
+        if uri:
+            result[kind].append(uri)
+            remaining -= len(uri)
+        else:
+            result["images_omitted"] += 1
+
+    for kind in ("question_images", "figures"):
+        items = content.get(kind)
+        for item in (items if isinstance(items, list) else [])[:12]:
+            if not isinstance(item, dict):
+                continue
+            name = str(item.get("file") or "").strip()
+            if not name:
+                continue
+            path = (folder / name).resolve()
+            if path.is_relative_to(folder) and path.is_file() and not path.is_symlink():
+                append_image(kind, path)
+    prefix = f"{ORIGINALS}/library-solutions/{publication_id}/"
+    for path, name in onenote_meta.get("files") or []:
+        if name.startswith(prefix) and path.suffix.lower() in COMMUNITY_IMAGE_SUFFIXES:
+            append_image("onenote_pages", path)
+    return result
+
+
+def _community_cover(preview: dict, root: Path, staging_dir: Path | None = None) -> tuple[str, Path] | None:
+    """封面：优先用第一道示例题的配图并缩放到 800px 宽，找不到就不放。"""
+    for sample in preview.get("samples") or []:
+        folder = root / "library" / str(sample.get("_publication") or "")
+        if not folder.is_dir():
+            continue
+        for path in sorted(folder.rglob("*")):
+            suffix = path.suffix.lower()
+            if path.is_file() and suffix in COMMUNITY_IMAGE_SUFFIXES:
+                if staging_dir is not None:
+                    raw = path.read_bytes()
+                    compressed = _compress_community_image_bytes(
+                        raw, suffix, max_long_side=COMMUNITY_COVER_MAX_LONG_SIDE, colors=128
+                    )
+                    if len(compressed) <= COMMUNITY_COVER_MAX_BYTES:
+                        cover_out = Path(staging_dir) / f"{COMMUNITY_COVER_STEM}{suffix}"
+                        cover_out.write_bytes(compressed)
+                        return f"{COMMUNITY_COVER_STEM}{suffix}", cover_out
+                elif path.stat().st_size <= COMMUNITY_COVER_MAX_BYTES:
+                    return f"{COMMUNITY_COVER_STEM}{suffix}", path
+    return None
+
+
+def export_bundle(
+    directory: Path,
+    prefix: str = "题有据备份",
+    *,
+    paper_ids: list[str] | None = None,
+    tag_ids: list[str] | None = None,
+    publication_ids: list[str] | None = None,
+    community: dict | None = None,
+    progress_cb=None,
+    cancel_check=None,
+) -> dict:
+    """把整库、选定资料、目录文件夹或精选题目打包成一个 zip 放进 `directory`。"""
     directory = Path(directory)
     if not directory.is_dir():
         raise TransferError("选的文件夹不在了，重新选一个。")
-    if paper_ids is not None and tag_ids is not None:
-        raise TransferError("一次只能按卷子或按目录文件夹其中一种方式导出。")
+    scope_count = sum(1 for val in (paper_ids, tag_ids, publication_ids) if val is not None)
+    if scope_count > 1:
+        raise TransferError("一次只能按卷子、目录文件夹或选定题目其中一种方式导出。")
 
     selected_papers: list | None = None
     selected_folders: list | None = None
     keep_question_ids: set[int] | None = None
+    keep_publication_hexes: set[str] | None = None
     extra_keep_tag_hexes: set[str] | None = None
     actual_prefix = prefix
 
@@ -783,20 +1331,38 @@ def export_bundle(
         selected_folders = folder_selection["tags"]
         keep_question_ids = folder_selection["question_ids"]
         extra_keep_tag_hexes = folder_selection["subtree_tag_hexes"]
-        if prefix == "题有据备份":
+        stem_base = "题有据社区题包" if community is not None else "题有据题包"
+        if prefix in {"题有据备份", "题有据社区题包"}:
             first_stem = _safe_bundle_stem(selected_folders[0].name)
             if len(selected_folders) == 1:
-                actual_prefix = f"题有据题包-{first_stem}"
+                actual_prefix = f"{stem_base}-{first_stem}"
             else:
-                actual_prefix = f"题有据题包-{first_stem}等{len(selected_folders)}个文件夹"
+                actual_prefix = f"{stem_base}-{first_stem}等{len(selected_folders)}个文件夹"
+    elif publication_ids is not None:
+        pub_selection = _resolve_export_publications(publication_ids)
+        selected_papers = pub_selection["papers"]
+        keep_question_ids = pub_selection["question_ids"]
+        keep_publication_hexes = pub_selection["publication_hexes"]
+        stem_base = "题有据社区题包" if community is not None else "题有据题包"
+        if prefix in {"题有据备份", "题有据社区题包"}:
+            custom = str((community or {}).get("title") or "").strip()
+            if custom:
+                actual_prefix = f"{stem_base}-{_safe_bundle_stem(custom)}"
+            elif len(keep_publication_hexes) == 1:
+                actual_prefix = f"{stem_base}-精选单题"
+            else:
+                actual_prefix = f"{stem_base}-精选{len(keep_publication_hexes)}题"
     elif paper_ids is not None:
         selected_papers = _resolve_export_papers(paper_ids)
-        if selected_papers is not None and prefix == "题有据备份":
+        stem_base = "题有据社区题包" if community is not None else "题有据题包"
+        if selected_papers is not None and prefix in {"题有据备份", "题有据社区题包"}:
             first_stem = _safe_bundle_stem(selected_papers[0].display_name)
             if len(selected_papers) == 1:
-                actual_prefix = f"题有据题包-{first_stem}"
+                actual_prefix = f"{stem_base}-{first_stem}"
             else:
-                actual_prefix = f"题有据题包-{first_stem}等{len(selected_papers)}套"
+                actual_prefix = f"{stem_base}-{first_stem}等{len(selected_papers)}套"
+    if community is not None and selected_papers is None:
+        raise TransferError("社区题包要先选卷子、文件夹或题目，不能把整个题库发出去。")
 
     with _backup_lock():
         return _export_bundle(
@@ -805,7 +1371,11 @@ def export_bundle(
             selected_papers=selected_papers,
             selected_folders=selected_folders,
             keep_question_ids=keep_question_ids,
+            keep_publication_hexes=keep_publication_hexes,
             extra_keep_tag_hexes=extra_keep_tag_hexes,
+            community=community,
+            progress_cb=progress_cb,
+            cancel_check=cancel_check,
         )
 
 
@@ -816,12 +1386,35 @@ def _export_bundle(
     *,
     selected_folders: list | None = None,
     keep_question_ids: set[int] | None = None,
+    keep_publication_hexes: set[str] | None = None,
     extra_keep_tag_hexes: set[str] | None = None,
+    community: dict | None = None,
+    progress_cb=None,
+    cancel_check=None,
 ) -> dict:
+    def _check_cancelled():
+        if callable(cancel_check) and cancel_check():
+            raise UploadCancelledError("已取消上传。")
+
+    def _emit(phase: str, done: int = 0, total: int = 0, detail: str = ""):
+        if callable(progress_cb):
+            try:
+                progress_cb(phase=phase, done=done, total=total, detail=detail)
+            except Exception:
+                pass
+
     stamp = time.strftime("%Y%m%d-%H%M%S")
     target = directory / f"{prefix}-{stamp}.zip"
     temp = directory / f".{prefix}-{stamp}.part"
+    include_originals = True if community is None else bool(community.get("include_originals"))
+    include_onenote = False if community is None else bool(community.get("include_onenote"))
+    unlimited_community = bool(community and community.get("unlimited"))
+    explicit_max_pack_bytes = community.get("max_pack_bytes") if community else None
+    preview: dict | None = None
+    onenote_meta = {"attached": 0, "skipped": 0, "preview_data_uri": None, "files": []}
     try:
+        _check_cancelled()
+        _emit("snapshot", 0, 1, "正在生成题库快照…")
         with tempfile.TemporaryDirectory() as work:
             snapshot = Path(work) / DATABASE_NAME
             if selected_papers is None:
@@ -834,10 +1427,16 @@ def _export_bundle(
                     snapshot,
                     keep_paper_hexes=keep_paper_hexes,
                     keep_question_ids=keep_question_ids,
+                    keep_publication_hexes=keep_publication_hexes,
                     extra_keep_tag_hexes=extra_keep_tag_hexes,
                 )
                 counts_override = snapshot_info["counts"] if snapshot_info else None
                 allowed_publications = snapshot_info["publications"] if snapshot_info else set()
+                if (
+                    keep_publication_hexes is not None
+                    and {_uuid_hex(pid) for pid in allowed_publications} != keep_publication_hexes
+                ):
+                    raise TransferError("打包后的题目范围与选择不一致，已停止上传，没有扩大到母资料。")
                 paper_question_counts = snapshot_info.get("paper_question_counts") if snapshot_info else None
                 manifest = _manifest(
                     papers_list=selected_papers,
@@ -847,19 +1446,154 @@ def _export_bundle(
                     folders_list=selected_folders,
                 )
                 allowed_papers = {_uuid_text(paper.pk) for paper in selected_papers}
+                if community is not None and keep_publication_hexes is not None:
+                    # 单题/精选分享仅取已冻结的题面与解析附件，不递归带走母资料目录。
+                    allowed_papers = set()
                 files_iter = _bundle_files(
                     data_root(), allowed_papers=allowed_papers, allowed_publications=allowed_publications
                 )
+            _check_cancelled()
+            original_names: set[str] = set()
+            if community is not None:
+                q_total = int(
+                    (manifest.get("counts") or {}).get("publications")
+                    or (manifest.get("counts") or {}).get("questions")
+                    or 0
+                )
+                if not unlimited_community and q_total > COMMUNITY_MAX_QUESTIONS:
+                    raise TransferError(
+                        f"单次最多上传 {COMMUNITY_MAX_QUESTIONS} 道题目（当前 {q_total} 道），请拆分后再试。"
+                    )
+                for item in manifest.get("papers") or []:
+                    original_names.update(str(v) for v in (item.get("files") or {}).values() if isinstance(v, str))
+                    if not include_originals:
+                        item["files"] = {}
+                if keep_publication_hexes is not None:
+                    manifest["scope"] = "selection"
+                    custom_title = str(community.get("title") or "").strip()
+                    if custom_title and not manifest.get("folders"):
+                        manifest["folders"] = [{"id": "", "name": custom_title, "kind": "custom"}]
+                manifest["community"] = {"format": COMMUNITY_PREVIEW_FORMAT, "include_originals": include_originals}
+                if include_onenote:
+                    _emit("onenote", 0, 1, "正在导出 OneNote 思考步骤…")
+                    onenote_meta = _attach_onenote_steps_to_snapshot(snapshot, Path(work))
+                    if (
+                        keep_publication_hexes is not None
+                        and len(keep_publication_hexes) == 1
+                        and onenote_meta["skipped"]
+                    ):
+                        raise TransferError(
+                            "这道题的 OneNote 笔记未能完整导出，已停止分享。请检查笔记或拆分长笔记后重试，也可取消附带笔记。"
+                        )
+                    _check_cancelled()
+                # 本机路径里有 Windows 用户名，发到网上之前抹掉；合并时会按本机重新指过去。
+                with contextlib_closing(sqlite3.connect(snapshot)) as scrub:
+                    scrub.execute(f"UPDATE \"{PAPER_TABLE}\" SET source_path = '', render_path = '', zip_path = ''")
+                    scrub.commit()
+                preview = _community_preview(snapshot, manifest, include_originals=include_originals)
+                if (
+                    keep_publication_hexes is not None
+                    and len(preview["samples"]) == preview["counts"]["questions"] == 1
+                ):
+                    preview["single_question"] = _single_question_preview(snapshot, preview["samples"][0], onenote_meta)
+                if onenote_meta["attached"] > 0:
+                    preview["has_onenote_notes"] = True
+                    preview["onenote_count"] = onenote_meta["attached"]
+                    if onenote_meta["preview_data_uri"]:
+                        preview["onenote_preview"] = onenote_meta["preview_data_uri"]
+            cover = _community_cover(preview, data_root(), Path(work)) if preview is not None else None
+            if preview is not None:
+                if cover is not None:
+                    preview["cover"] = cover[0]
+                for sample in preview["samples"]:
+                    sample.pop("_publication", None)
+
+            files_list = list(files_iter)
+            total_files = len(files_list) + len(onenote_meta["files"])
+            _emit("packing", 0, max(1, total_files), "正在压缩打包题包…")
+
+            originals_total_bytes = 0
+            image_count = 0
+            packed_done = 0
             with zipfile.ZipFile(temp, "w", zipfile.ZIP_DEFLATED) as archive:
                 archive.writestr(MANIFEST_NAME, json.dumps(manifest, ensure_ascii=False, indent=2))
                 archive.write(snapshot, DATABASE_NAME)
-                for path in files_iter:
-                    archive.write(path, f"{ORIGINALS}/{path.relative_to(data_root()).as_posix()}")
+                for path in files_list:
+                    _check_cancelled()
+                    relative = path.relative_to(data_root())
+                    is_orig = _is_original_document(relative, original_names)
+                    if not include_originals and is_orig:
+                        packed_done += 1
+                        continue
+                    arc_name = f"{ORIGINALS}/{relative.as_posix()}"
+                    if community is not None and is_orig:
+                        originals_total_bytes += path.stat().st_size
+                        if not unlimited_community and originals_total_bytes > COMMUNITY_MAX_ORIGINALS_BYTES:
+                            raise TransferError(
+                                "附带的原卷 PDF / Word 总体积超过 8 MB 上限，请取消「附带原卷」后再上传。"
+                            )
+                        archive.write(path, arc_name)
+                    elif community is not None and path.suffix.lower() in COMMUNITY_IMAGE_SUFFIXES:
+                        image_count += 1
+                        if not unlimited_community and image_count > COMMUNITY_MAX_IMAGES:
+                            raise TransferError(
+                                f"单个题包最多包含 {COMMUNITY_MAX_IMAGES} 张图片，请拆分成多个小包后再上传。"
+                            )
+                        # 冻结题面与解析图片有字节校验/指纹，二次压缩会让导入后的解析失效。
+                        compressed = path.read_bytes()
+                        if relative.parts[0] not in {"library", "library-solutions"}:
+                            compressed = _compress_community_image_bytes(compressed, path.suffix)
+                        archive.writestr(arc_name, compressed)
+                    else:
+                        archive.write(path, arc_name)
+                    packed_done += 1
+                    if packed_done == total_files or packed_done % 10 == 0:
+                        _emit(
+                            "packing",
+                            packed_done,
+                            max(1, total_files),
+                            f"正在压缩文件 ({packed_done}/{max(1, total_files)})…",
+                        )
+                for extra_src, extra_arc in onenote_meta["files"]:
+                    _check_cancelled()
+                    if extra_src.suffix.lower() in COMMUNITY_IMAGE_SUFFIXES:
+                        image_count += 1
+                        if not unlimited_community and image_count > COMMUNITY_MAX_IMAGES:
+                            raise TransferError(
+                                f"包含 OneNote 笔记后的总图片数超过 {COMMUNITY_MAX_IMAGES} 张上限，请分批上传。"
+                            )
+                    archive.write(extra_src, extra_arc)
+                    packed_done += 1
+                    if packed_done == total_files or packed_done % 10 == 0:
+                        _emit(
+                            "packing",
+                            packed_done,
+                            max(1, total_files),
+                            f"正在压缩文件 ({packed_done}/{max(1, total_files)})…",
+                        )
+                if preview is not None:
+                    archive.writestr(COMMUNITY_PREVIEW_NAME, json.dumps(preview, ensure_ascii=False, indent=2))
+                if cover is not None:
+                    archive.write(cover[1], cover[0])
+        _check_cancelled()
         # 写完了自己先验一遍：包能打开、清单和题库都在，才算是个备份。
         with zipfile.ZipFile(temp) as check:
             names = set(check.namelist())
         if MANIFEST_NAME not in names or DATABASE_NAME not in names:
             raise TransferError("备份包没写完整，已经把半成品删掉了，请再打一次。")
+        if community is not None and COMMUNITY_PREVIEW_NAME not in names:
+            raise TransferError("社区题包没写完整，已经把半成品删掉了，请再打一次。")
+        pack_cap = (
+            int(explicit_max_pack_bytes)
+            if isinstance(explicit_max_pack_bytes, (int, float)) and explicit_max_pack_bytes > 0
+            else (None if unlimited_community else COMMUNITY_MAX_PACK_BYTES)
+        )
+        if community is not None and pack_cap is not None and temp.stat().st_size > pack_cap:
+            mb = temp.stat().st_size / 1024 / 1024
+            cap_mb = round(pack_cap / 1024 / 1024)
+            raise TransferError(
+                f"压缩打包后体积为 {mb:.1f} MB，超出单包 {cap_mb} MB 上限，请减少题目数量或取消附带原卷。"
+            )
     except Exception:
         try:
             temp.unlink()
@@ -871,7 +1605,7 @@ def _export_bundle(
         str(item.get("title") or item.get("filename") or "").strip() for item in (manifest.get("papers") or [])
     ]
     folder_names = [str(item.get("name") or "").strip() for item in (manifest.get("folders") or [])]
-    return {
+    result = {
         "file": str(target),
         "name": target.name,
         "size": target.stat().st_size,
@@ -880,6 +1614,17 @@ def _export_bundle(
         "paper_names": [name for name in paper_names if name],
         "folder_names": [name for name in folder_names if name],
     }
+    if preview is not None:
+        result["community"] = {
+            "include_originals": include_originals,
+            "include_onenote": include_onenote,
+            "onenote_count": int(onenote_meta["attached"]),
+            "onenote_skipped": int(onenote_meta["skipped"]),
+            "questions": preview["counts"]["questions"],
+            "samples": len(preview["samples"]),
+            "cover": preview["cover"],
+        }
+    return result
 
 
 # ---------------------------------------------------------------- 看一眼
@@ -958,6 +1703,7 @@ class _Merge:
             "questions": [],
             "publications": [],
             "solutions": [],
+            "publication_extras": [],
             "tags": [],
             "groups": [],
             "relations": [],
@@ -1165,6 +1911,17 @@ class _Merge:
         solutions_by_publication: dict[str, list] = {}
         for solution in solutions:
             solutions_by_publication.setdefault(str(solution.get("publication_id")), []).append(solution)
+        # 已发布的旧题包也能显示作者笔记入口，无需重新连接作者的 OneNote 页面。
+        for publication in publications:
+            extras = json.loads(publication.get("extras") or "{}")
+            note_ids = [
+                _uuid_text(s["id"])
+                for s in solutions_by_publication.get(str(publication["id"]), [])
+                if "【作者 OneNote 思考与做题步骤】" in str(s.get("analysis") or "") and s.get("figures")
+            ]
+            if note_ids and not extras.get("shared_onenote_solution_ids"):
+                extras["shared_onenote_solution_ids"] = note_ids
+                publication["extras"] = json.dumps(extras, ensure_ascii=False)
         regions_by_question: dict[str, list] = {}
         for region in regions:
             regions_by_question.setdefault(str(region.get("question_id")), []).append(region)
@@ -1514,6 +2271,7 @@ class _Merge:
                     # 对方这个入库快照在本机是另一个编号（版本号一样、内容一样，
                     # 但两边各编各的号）—— 题上贴的标签要跟着本机那个走。
                     self.publication_map[str(publication["id"])] = str(local_snapshot["id"])
+                    self._merge_solutions(publication, local_snapshot, incoming_solutions)
                     continue
                 self._add_publication(
                     {**publication, "question_id": local["id"], "paper_id": local_paper_id}, solutions_by_publication
@@ -1558,6 +2316,48 @@ class _Merge:
             # 别把别章的题配过来。
             return self._question_row("paper_id=? AND group_id IS NULL AND number=?", (paper_id, number))
         return self._question_row("paper_id=? AND number=?", (paper_id, number))
+
+    def _merge_solutions(self, incoming_publication: dict, local: dict, solutions: list[dict]) -> None:
+        """已有题目也追加解析版本；本机选用的解析与 OneNote 关联保持不变。"""
+        local_id = str(local["id"])
+        for solution in solutions:
+            row = {**solution, "publication_id": local_id}
+            inserted = self._insert(SOLUTION_TABLE, row)
+            if inserted:
+                self.added["solutions"].append(inserted)
+                self.report["补进来的解析版本"] += 1
+        incoming_extras = json.loads(incoming_publication.get("extras") or "{}")
+        old = json.loads(local.get("extras") or "{}")
+        updated = dict(old)
+        note_ids = incoming_extras.get("shared_onenote_solution_ids") or []
+        # 兼容已经发布、还没写显式标记的旧题包。
+        note_ids = list(note_ids) + [
+            _uuid_text(s["id"]) for s in solutions if "【作者 OneNote 思考与做题步骤】" in str(s.get("analysis") or "")
+        ]
+        if note_ids:
+            valid_ids = {
+                _uuid_text(s["id"])
+                for s in solutions
+                if self.dry_run or self._local_exists(SOLUTION_TABLE, "id=? AND publication_id=?", (s["id"], local_id))
+            }
+            merged = list(
+                dict.fromkeys(
+                    [*(old.get("shared_onenote_solution_ids") or []), *[sid for sid in note_ids if sid in valid_ids]]
+                )
+            )
+            if merged:
+                updated["shared_onenote_solution_ids"] = merged
+        if not old.get("solution_id") and local.get("content_hash") == incoming_publication.get("content_hash"):
+            chosen = str(incoming_extras.get("solution_id") or "")
+            if chosen and any(_uuid_text(s["id"]) == chosen for s in solutions):
+                updated["solution_id"] = chosen
+        if updated != old and not self.dry_run:
+            with connection.cursor() as cursor:
+                cursor.execute(
+                    'UPDATE "core_publishedquestion" SET extras=? WHERE id=?',
+                    (json.dumps(updated, ensure_ascii=False), local_id),
+                )
+            self.added["publication_extras"].append({"id": local_id, "old": old, "new": updated})
 
     def _question_with_same_stem(self, paper_id: str, group_id, stem: str) -> dict | None:
         """本机有没有题干一样的这道题。
@@ -1620,11 +2420,11 @@ class _Merge:
             return None
         with connection.cursor() as cursor:
             cursor.execute(
-                'SELECT id, content_hash FROM "core_publishedquestion" WHERE question_id=? AND version=? LIMIT 1',
+                'SELECT id, content_hash, extras FROM "core_publishedquestion" WHERE question_id=? AND version=? LIMIT 1',
                 (question_id, version),
             )
             row = cursor.fetchone()
-        return {"id": str(row[0]), "content_hash": row[1]} if row else None
+        return {"id": str(row[0]), "content_hash": row[1], "extras": row[2]} if row else None
 
     def _local_solution_count(self, publication_id: str) -> int:
         with connection.cursor() as cursor:
@@ -1791,7 +2591,12 @@ class _Merge:
             target.parent.mkdir(parents=True, exist_ok=True)
             try:
                 with self.archive.open(name) as reader, open(target, "wb") as writer:
-                    shutil.copyfileobj(reader, writer)
+                    if PurePosixPath(relative).parts[0] == "library-solutions" and target.suffix == ".json":
+                        metadata = json.loads(reader.read())
+                        metadata["publication_id"] = PurePosixPath(target_relative).parts[1]
+                        writer.write(json.dumps(metadata, ensure_ascii=False).encode("utf-8"))
+                    else:
+                        shutil.copyfileobj(reader, writer)
             except (OSError, KeyError):
                 continue
         self.report["补回的文件"] = count
@@ -1834,9 +2639,25 @@ def merge_bundle(path: Path) -> dict:
             merge = _Merge(archive, manifest, dry_run=False)
             report = merge.run()
             record = _write_record(merge)
+            added_pub_ids = [_uuid_text(pid) for pid in merge.added["publications"] if pid]
+            pub_ids = list(
+                dict.fromkeys(
+                    [
+                        _uuid_text(pid)
+                        for pid in list(merge.added["publications"]) + list(merge.publication_map.values())
+                        if pid
+                    ]
+                )
+            )
     finally:
         archive.close()
-    return {"report": report, "record": record, "manifest": manifest}
+    return {
+        "report": report,
+        "record": record,
+        "manifest": manifest,
+        "publication_ids": pub_ids,
+        "added_publication_ids": added_pub_ids,
+    }
 
 
 def _write_record(merge: _Merge) -> dict:
@@ -1918,6 +2739,30 @@ def undo_last_merge() -> dict:
         raise TransferError("这次合并的记录读不出来，没法撤销。") from None
     removed = {"questions": 0, "papers": 0, "solutions": 0, "tags": 0, "filled": 0}
     with transaction.atomic():
+        for item in record.get("publication_extras") or []:
+            with connection.cursor() as cursor:
+                row = cursor.execute('SELECT extras FROM "core_publishedquestion" WHERE id=?', (item["id"],)).fetchone()
+                if row is None:
+                    continue
+                current = json.loads(row[0] or "{}")
+                for key, value in item["new"].items():
+                    if key == "shared_onenote_solution_ids" and isinstance(current.get(key), list):
+                        added_ids = set(value) - set(item["old"].get(key) or [])
+                        remaining = [sid for sid in current[key] if sid not in added_ids]
+                        if remaining or key in item["old"]:
+                            current[key] = remaining
+                        else:
+                            current.pop(key, None)
+                        continue
+                    if current.get(key) == value and item["old"].get(key) != value:
+                        if key in item["old"]:
+                            current[key] = item["old"][key]
+                        else:
+                            current.pop(key, None)
+                cursor.execute(
+                    'UPDATE "core_publishedquestion" SET extras=? WHERE id=?',
+                    (json.dumps(current, ensure_ascii=False), item["id"]),
+                )
         # 先把"填进已有题里的答案"还原回去 —— 不然撤销撤不干净。
         for item in record.get("filled") or []:
             field = str(item.get("field") or "")
@@ -1930,10 +2775,16 @@ def undo_last_merge() -> dict:
                 )
             removed["filled"] += 1
         for question_id in record.get("questions") or []:
+            with connection.cursor() as cursor:
+                cursor.execute(
+                    'UPDATE "core_publishedquestion" SET question_id=NULL WHERE question_id=?', (question_id,)
+                )
             removed["questions"] += _delete("core_question", question_id)
         for publication_id in record.get("publications") or []:
             _delete("core_publishedquestion", publication_id)
         for solution_id in record.get("solutions") or []:
+            with connection.cursor() as cursor:
+                cursor.execute('UPDATE "core_librarysolution" SET parent_id=NULL WHERE parent_id=?', (solution_id,))
             removed["solutions"] += _delete("core_librarysolution", solution_id)
         for assignment_id in record.get("assignments") or []:
             _delete("core_librarytagassignment", assignment_id)
@@ -1946,14 +2797,26 @@ def undo_last_merge() -> dict:
         for group_id in record.get("groups") or []:
             _delete("core_librarytaggroup", group_id)
         for batch_id in record.get("deletion_batches") or []:
+            with connection.cursor() as cursor:
+                cursor.execute(
+                    'UPDATE "core_question" SET deletion_batch_id=NULL WHERE deletion_batch_id=?', (batch_id,)
+                )
+                cursor.execute(
+                    'UPDATE "core_questionlayoutoperation" SET deletion_batch_id=NULL WHERE deletion_batch_id=?',
+                    (batch_id,),
+                )
             _delete("core_questiondeletionbatch", batch_id)
         for group_id in record.get("question_groups") or []:
+            with connection.cursor() as cursor:
+                cursor.execute('UPDATE "core_question" SET group_id=NULL WHERE group_id=?', (group_id,))
             _delete("core_questiongroup", group_id)
         for block_id in record.get("blocks") or []:
             _delete("core_block", block_id)
         for region_id in record.get("regions") or []:
             _delete("core_regionread", region_id)
         for paper_id in record.get("papers") or []:
+            with connection.cursor() as cursor:
+                cursor.execute('UPDATE "core_publishedquestion" SET paper_id=NULL WHERE paper_id=?', (paper_id,))
             removed["papers"] += _delete("core_paper", paper_id)
             # 卷子的文件夹名是**带横杠**的编号（数据库里存的是连写的那个）——
             # 用数据库里的写法去删，删不掉真东西，原卷文件会留在盘上。
@@ -1966,3 +2829,70 @@ def _delete(table: str, row_id: str) -> int:
     with connection.cursor() as cursor:
         cursor.execute(f'DELETE FROM "{table}" WHERE id=?', (row_id,))
         return cursor.rowcount
+
+
+COMMUNITY_UPLOADS_LOCK = threading.Lock()
+COMMUNITY_UPLOADS_MAX = 100
+
+
+def community_uploads_path() -> Path:
+    return backups_root() / "community-uploads.json"
+
+
+def _read_community_uploads_locked() -> list[dict]:
+    path = community_uploads_path()
+    if not path.is_file():
+        return []
+    try:
+        raw = json.loads(path.read_text(encoding="utf-8"))
+        if isinstance(raw, list):
+            return [row for row in raw if isinstance(row, dict)]
+    except (OSError, ValueError, TypeError):
+        pass
+    return []
+
+
+def _write_community_uploads_locked(items: list[dict]) -> None:
+    path = community_uploads_path()
+    path.parent.mkdir(parents=True, exist_ok=True)
+    tmp = path.with_suffix(".tmp")
+    tmp.write_text(json.dumps(items[:COMMUNITY_UPLOADS_MAX], ensure_ascii=False, indent=2), encoding="utf-8")
+    tmp.replace(path)
+
+
+def list_community_uploads() -> list[dict]:
+    with COMMUNITY_UPLOADS_LOCK:
+        return _read_community_uploads_locked()
+
+
+def record_community_upload(entry: dict) -> dict:
+    item = dict(entry)
+    item.setdefault("id", uuid.uuid4().hex)
+    item.setdefault("created_at", timezone.now().isoformat())
+    with COMMUNITY_UPLOADS_LOCK:
+        items = _read_community_uploads_locked()
+        items = [row for row in items if row.get("id") != item.get("id")]
+        items.insert(0, item)
+        _write_community_uploads_locked(items[:COMMUNITY_UPLOADS_MAX])
+    return item
+
+
+def delete_community_upload(record_id: str) -> bool:
+    clean = str(record_id or "").strip()
+    if not clean:
+        return False
+    with COMMUNITY_UPLOADS_LOCK:
+        items = _read_community_uploads_locked()
+        kept = [row for row in items if str(row.get("id") or "") != clean]
+        if len(kept) == len(items):
+            return False
+        _write_community_uploads_locked(kept)
+    return True
+
+
+def clear_community_uploads() -> int:
+    with COMMUNITY_UPLOADS_LOCK:
+        items = _read_community_uploads_locked()
+        count = len(items)
+        _write_community_uploads_locked([])
+    return count

@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import ctypes
 import io
 import itertools
 import json
@@ -9,6 +10,7 @@ import os
 import shutil
 import sys
 import tempfile
+import types
 import unittest
 from pathlib import Path
 from types import SimpleNamespace
@@ -16,6 +18,8 @@ from unittest.mock import Mock, patch
 
 import app_window
 import create_shortcut
+import exit_dialog
+import onenote_hotkeys
 
 
 class DirectSplash:
@@ -36,6 +40,78 @@ def _record(slot, sequence):
     value = next(sequence, False)
     slot[0] = value
     return value
+
+
+class OneNotePageHotkeyTests(unittest.TestCase):
+    def test_decide_only_switches_inside_onenote_with_ctrl_alt(self):
+        decide = onenote_hotkeys.OneNotePageHotkeys.decide
+        self.assertEqual(decide(onenote_hotkeys.VK_UP, True, True, "ONENOTE.EXE"), "prev")
+        self.assertEqual(decide(onenote_hotkeys.VK_DOWN, True, True, "onenote.exe"), "next")
+        self.assertIsNone(decide(onenote_hotkeys.VK_UP, False, True, "onenote.exe"))
+        self.assertIsNone(decide(onenote_hotkeys.VK_UP, True, False, "onenote.exe"))
+        self.assertIsNone(decide(onenote_hotkeys.VK_UP, True, True, "chrome.exe"))
+        self.assertIsNone(decide(0x25, True, True, "onenote.exe"))
+
+    def test_start_is_a_noop_off_windows(self):
+        with patch.object(onenote_hotkeys.os, "name", "posix"):
+            self.assertFalse(onenote_hotkeys.OneNotePageHotkeys().start())
+
+    def test_send_page_key_releases_alt_before_sending_the_page_key(self):
+        hotkeys = onenote_hotkeys.OneNotePageHotkeys()
+        user32 = Mock()
+        user32.GetAsyncKeyState.side_effect = lambda vk: (
+            0x8000 if vk in (onenote_hotkeys.VK_CONTROL, onenote_hotkeys.VK_MENU) else 0
+        )
+        user32.SendInput.return_value = 1
+        hotkeys._user32 = user32
+        hotkeys._kernel32 = Mock()
+        hotkeys._send_page_key("next")
+        self.assertEqual(user32.SendInput.call_count, 3)
+        first = user32.SendInput.call_args_list[0].args[1]
+        self.assertEqual(
+            (first[0].u.ki.wVk, first[0].u.ki.dwFlags), (onenote_hotkeys.VK_MENU, onenote_hotkeys.KEYEVENTF_KEYUP)
+        )
+        second = user32.SendInput.call_args_list[1].args[1]
+        self.assertEqual(
+            [(item.u.ki.wVk, item.u.ki.dwFlags) for item in second],
+            [(onenote_hotkeys.VK_NEXT, 0), (onenote_hotkeys.VK_NEXT, onenote_hotkeys.KEYEVENTF_KEYUP)],
+        )
+        third = user32.SendInput.call_args_list[2].args[1]
+        self.assertEqual((third[0].u.ki.wVk, third[0].u.ki.dwFlags), (onenote_hotkeys.VK_MENU, 0))
+
+
+class OwnWindowFullscreenTests(unittest.TestCase):
+    def test_fullscreen_state_tracks_toggles_when_creation_option_stays_false(self):
+        # pywebview 的 fullscreen 是创建参数；WinForms 切换时不更新它。
+        window = SimpleNamespace(fullscreen=False, toggle_fullscreen=Mock())
+        api = app_window._OwnWindowApi()
+        api.bind(window)
+
+        for expected in (True, False, True, False):
+            self.assertEqual(api.toggle_fullscreen(), expected)
+            self.assertEqual(api.is_fullscreen(), expected)
+            self.assertFalse(window.fullscreen)
+        self.assertEqual(window.toggle_fullscreen.call_count, 4)
+
+    def test_initially_fullscreen_window_exits_then_enters(self):
+        window = SimpleNamespace(fullscreen=True, toggle_fullscreen=Mock())
+        api = app_window._OwnWindowApi()
+        api.bind(window)
+
+        self.assertTrue(api.is_fullscreen())
+        self.assertFalse(api.toggle_fullscreen())
+        self.assertFalse(api.is_fullscreen())
+        self.assertTrue(api.toggle_fullscreen())
+        self.assertTrue(api.is_fullscreen())
+
+    def test_failed_toggle_keeps_previous_state(self):
+        window = SimpleNamespace(fullscreen=False, toggle_fullscreen=Mock(side_effect=RuntimeError("切换失败")))
+        api = app_window._OwnWindowApi()
+        api.bind(window)
+
+        with self.assertRaisesRegex(RuntimeError, "切换失败"):
+            api.toggle_fullscreen()
+        self.assertFalse(api.is_fullscreen())
 
 
 class CredentialTests(unittest.TestCase):
@@ -374,6 +450,7 @@ class WindowTests(unittest.TestCase):
                 self.assertTrue(app_window._disable_profile_password_saving(profile))
             self.assertEqual(reads, [preferences])
             expected = dict(original, credentials_enable_service=False, credentials_enable_autosignin=False)
+            expected["session"] = {"restore_on_startup": 5}
             self.assertEqual(json.loads(preferences.read_text(encoding="utf-8")), expected)
             self.assertEqual(ordinary.read_bytes(), ordinary_bytes)
             for target in unrelated:
@@ -460,25 +537,281 @@ class MainFlowTests(unittest.TestCase):
         opened.assert_not_called()
         prepare.assert_not_called()
 
-    def test_running_instance_opens_a_window_when_none_can_be_found(self):
-        # 服务还在、窗口已经关了（或没找到）：退回原来的「只打开窗口」。
+    def test_running_instance_does_not_open_a_second_window(self):
+        # 服务还在、一时没找到窗口：不再另开一扇。两扇窗口正是「关掉一个、另一个变空」的来源。
         prepare = Mock()
-        opened = Mock(return_value=Mock())
-        waited = Mock()
+        opened = Mock()
+        owned = Mock()
+        message = Mock()
         result = self.run_patched(
             self.patches(
-                open_window=opened, wait_for_reattached_window=waited, focus_existing_window=Mock(return_value=False)
+                open_window=opened,
+                run_own_window=owned,
+                _message=message,
+                focus_existing_window=Mock(return_value=False),
+                _FOCUS_RETRY_SECONDS=0,
             ),
             {"_running_instance": Mock(return_value="http://127.0.0.1:8768"), "_prepare": prepare},
         )
         self.assertEqual(result, 0)
-        opened.assert_called_once_with("http://127.0.0.1:8768/eagle")
+        opened.assert_not_called()
+        owned.assert_not_called()
         prepare.assert_not_called()
-        # This launch has to stay alive for as long as the window is open. The
-        # page draws its own minimise and close buttons, and the thread that acts
-        # on them dies with the process — returning straight out of here left the
-        # teacher with an open window whose two buttons did nothing.
-        waited.assert_called_once_with(opened.return_value)
+        message.assert_called_once()
+
+    def test_the_app_opens_its_own_window_instead_of_edge(self):
+        created = {}
+
+        class Shown:
+            def __iadd__(self, handler):
+                created["shown"] = handler
+                return self
+
+        class Loaded:
+            def __iadd__(self, handler):
+                created["loaded"] = handler
+                return self
+
+        class FakeWindow:
+            class Closing:
+                def __iadd__(self, handler):
+                    created["closing"] = handler
+                    return self
+
+            events = types.SimpleNamespace(shown=Shown(), closing=Closing(), loaded=Loaded())
+
+        def create_window(title, url, **kwargs):
+            created["title"] = title
+            created["url"] = url
+            created["window"] = kwargs
+            return FakeWindow()
+
+        def start(**kwargs):
+            created["start"] = kwargs
+
+        fake = types.ModuleType("webview")
+        fake.create_window = create_window
+        fake.start = start
+        with (
+            tempfile.TemporaryDirectory() as tmp,
+            patch.dict(sys.modules, {"webview": fake}),
+            patch.object(app_window, "_own_window_storage", return_value=Path(tmp)),
+            patch.object(app_window, "OneNotePageHotkeys") as hotkeys,
+        ):
+            app_window.run_own_window("http://127.0.0.1:9/eagle")
+        hotkeys.return_value.start.assert_called_once_with()
+        hotkeys.return_value.stop.assert_called_once_with()
+        self.assertEqual(created["title"], "题有据")
+        self.assertEqual(created["url"], "http://127.0.0.1:9/eagle")
+        self.assertTrue(created["window"]["text_select"])
+        self.assertIsNotNone(created["window"].get("js_api"))
+        self.assertEqual(created["start"]["gui"], "edgechromium")
+        self.assertIs(created["start"]["private_mode"], False)
+        self.assertEqual(created["start"]["storage_path"], tmp)
+        self.assertTrue(callable(created["shown"]))
+        self.assertTrue(callable(created["loaded"]))
+        self.assertTrue(callable(created["closing"]))
+        with patch.object(exit_dialog, "confirm_exit", return_value=False) as confirm:
+            self.assertFalse(created["closing"]())
+            confirm.assert_called_once_with(None)
+
+        api = created["window"]["js_api"]
+        self.assertFalse(api.is_fullscreen())
+        window_calls: list[str] = []
+
+        class _FakeFullscreenWindow:
+            fullscreen = False
+
+            def toggle_fullscreen(self):
+                self.fullscreen = not self.fullscreen
+                window_calls.append("toggle")
+
+        api.bind(_FakeFullscreenWindow())
+        self.assertTrue(api.toggle_fullscreen())
+        self.assertTrue(api.is_fullscreen())
+        self.assertFalse(api.toggle_fullscreen())
+        self.assertEqual(window_calls, ["toggle", "toggle"])
+
+    def test_the_own_window_never_starts_larger_than_the_work_area(self):
+        # 960×640 的兜底在小屏、高缩放的本子上比工作区还大：一开窗底边就钻到任务栏
+        # 下面去了。窗口宁可小一点，也不能超出。
+        created = {}
+
+        class _Sink:
+            def __iadd__(self, handler):
+                return self
+
+        class Events:
+            shown = _Sink()
+            closing = _Sink()
+            loaded = _Sink()
+
+        class FakeWindow:
+            events = Events()
+
+        def create_window(title, url, **kwargs):
+            created["window"] = kwargs
+            return FakeWindow()
+
+        fake = types.ModuleType("webview")
+        fake.create_window = create_window
+        fake.start = lambda **kwargs: None
+        with (
+            tempfile.TemporaryDirectory() as tmp,
+            patch.dict(sys.modules, {"webview": fake}),
+            patch.object(app_window, "_own_window_storage", return_value=Path(tmp)),
+            patch.object(app_window, "_work_area_logical_size", return_value=(1040, 620)),
+            patch.object(app_window, "OneNotePageHotkeys"),
+        ):
+            app_window.run_own_window("http://127.0.0.1:9/eagle")
+        self.assertLessEqual(created["window"]["width"], 1040)
+        self.assertLessEqual(created["window"]["height"], 620)
+
+    def test_fullscreen_toggle_covers_the_taskbar_then_restores_the_work_area(self):
+        # F11 要真的盖住任务栏：进全屏按整块屏幕铺并临时置顶；退出时摘掉置顶，
+        # 再收进工作区（底栏和菜单不能被任务栏压住）。
+        api = app_window._OwnWindowApi()
+        api.bind(SimpleNamespace(fullscreen=False, toggle_fullscreen=Mock()))
+        user32 = Mock()
+        with (
+            patch.object(app_window, "_user32", return_value=user32),
+            patch.object(app_window, "_own_window_hwnd", return_value=4242),
+            patch.object(app_window, "_monitor_full_bounds", return_value=(0, 0, 1920, 1080)),
+            patch.object(app_window, "_clamp_own_window_to_work_area") as clamp,
+        ):
+            self.assertTrue(api.toggle_fullscreen())
+            clamp.assert_not_called()
+            # 进全屏后窗口是最大化的，SetWindowPos 改不动它 —— 先退出最大化。
+            user32.ShowWindow.assert_called_once_with(4242, app_window._SW_RESTORE)
+            user32.SetWindowPos.assert_called_once()
+            args = user32.SetWindowPos.call_args.args
+            self.assertEqual(args[0], 4242)
+            self.assertEqual(args[1].value, ctypes.c_void_p(-1).value, "置顶要用 c_void_p(-1)，传 int -1 会被截断")
+            self.assertEqual(args[2:], (0, 0, 1920, 1080, app_window._SWP_SHOWWINDOW))
+            user32.SetWindowPos.reset_mock()
+            user32.ShowWindow.reset_mock()
+            self.assertFalse(api.toggle_fullscreen())
+            user32.SetWindowPos.assert_called_once()
+            args = user32.SetWindowPos.call_args.args
+            self.assertEqual(args[0], 4242)
+            self.assertEqual(args[1].value, ctypes.c_void_p(-2).value)
+            self.assertEqual(
+                args[2:], (0, 0, 0, 0, app_window._SWP_NOMOVE | app_window._SWP_NOSIZE | app_window._SWP_NOACTIVATE)
+            )
+            clamp.assert_called_once_with(user32, 4242, ignore_zoomed=True)
+            user32.ShowWindow.assert_not_called()
+
+    def test_allow_other_app_foreground_releases_topmost_for_a_moment(self):
+        # 全屏置顶会盖住 OneNote；打开 OneNote 前必须让出前台。
+        api = app_window._OwnWindowApi()
+        api.bind(SimpleNamespace(fullscreen=True, toggle_fullscreen=Mock()))
+        api._fullscreen = True
+        api._fullscreen_topmost = True
+        user32 = Mock()
+        with (
+            patch.object(app_window, "_user32", return_value=user32),
+            patch.object(app_window, "_own_window_hwnd", return_value=4242),
+            patch.object(app_window, "_set_window_topmost") as topmost,
+        ):
+            self.assertTrue(api.allow_other_app_foreground())
+        topmost.assert_called_once_with(user32, 4242, False)
+        self.assertFalse(api._fullscreen_topmost)
+        self.assertGreater(api._topmost_release_until, 0)
+
+    def test_clamp_pulls_a_window_that_hangs_below_the_taskbar_back_up(self):
+        class FakeUser32:
+            def __init__(self, zoomed=False):
+                self.zoomed = zoomed
+                self.moved = None
+
+            def IsZoomed(self, hwnd):
+                return self.zoomed
+
+            def GetWindowRect(self, hwnd, byref):
+                byref._obj.left, byref._obj.top = 100, 60
+                byref._obj.right, byref._obj.bottom = 1540, 1160
+                return True
+
+            def SetWindowPos(self, hwnd, after, x, y, width, height, flags):
+                self.moved = (x, y, width, height)
+                return True
+
+        with patch.object(app_window, "_monitor_work_area", return_value=(0, 0, 1920, 1032)):
+            maximized = FakeUser32(zoomed=True)
+            app_window._clamp_own_window_to_work_area(maximized, 7)
+            self.assertIsNone(maximized.moved, "最大化的窗口是系统和用户的选择，平时不动它")
+
+            normal = FakeUser32()
+            app_window._clamp_own_window_to_work_area(normal, 7)
+            self.assertEqual(normal.moved, (100, 0, 1440, 1032))
+
+            fullscreen = FakeUser32(zoomed=True)
+            app_window._clamp_own_window_to_work_area(fullscreen, 7, ignore_zoomed=True)
+            self.assertEqual(fullscreen.moved, (100, 0, 1440, 1032), "软件全屏退出后也得回到工作区里")
+
+    def test_clamp_uses_the_monitor_the_window_is_on(self):
+        # 主屏 1920×1032、第二块屏在右边并且任务栏在工作区里：按主屏算就会把窗口
+        # 拉回主屏，老师一拖就发现窗口自己跳走了。
+        class FakeUser32:
+            def __init__(self):
+                self.moved = None
+
+            def IsZoomed(self, hwnd):
+                return False
+
+            def GetWindowRect(self, hwnd, byref):
+                byref._obj.left, byref._obj.top = 2000, 20
+                byref._obj.right, byref._obj.bottom = 3400, 1200
+                return True
+
+            def SetWindowPos(self, hwnd, after, x, y, width, height, flags):
+                self.moved = (x, y, width, height)
+                return True
+
+        user32 = FakeUser32()
+        with patch.object(app_window, "_monitor_work_area", return_value=(1920, 0, 3840, 1000)):
+            app_window._clamp_own_window_to_work_area(user32, 7)
+        self.assertEqual(user32.moved, (2000, 0, 1400, 1000))
+
+    def test_own_window_ignores_an_edge_page_with_the_same_title(self):
+        windows = {11: ("题有据 · 题库工作台", 100), 22: ("题有据 · 题库工作台", 200)}
+        names = {100: "msedge.exe", 200: "questionbankcard.exe"}
+
+        class FakeUser32:
+            def IsWindowVisible(self, handle):
+                return handle in windows
+
+            def GetForegroundWindow(self):
+                return 11
+
+            def GetWindowThreadProcessId(self, handle, byref):
+                byref._obj.value = windows[handle][1]
+                return 1
+
+            def GetWindowTextLengthW(self, handle):
+                return len(windows[handle][0])
+
+            def GetWindowTextW(self, handle, buffer, _limit):
+                buffer.value = windows[handle][0]
+
+            def EnumWindows(self, callback, _):
+                for handle in windows:
+                    callback(handle, 0)
+
+        with patch.object(app_window, "_process_image_name", side_effect=lambda pid: names[pid]):
+            hwnd = app_window._own_window_hwnd(FakeUser32())
+        self.assertEqual(hwnd, 22)
+
+    def test_raising_the_own_window_restores_and_foregrounds_it(self):
+        user32 = Mock()
+        user32.GetForegroundWindow.return_value = 11
+        user32.GetWindowThreadProcessId.side_effect = [7, 9]
+        user32.AttachThreadInput.return_value = True
+        app_window._raise_own_window(user32, 22)
+        user32.ShowWindow.assert_called_once_with(22, app_window._SW_RESTORE)
+        user32.SetForegroundWindow.assert_called_once_with(22)
+        user32.AttachThreadInput.assert_any_call(7, 9, True)
+        user32.AttachThreadInput.assert_any_call(7, 9, False)
 
     def test_a_reattached_window_is_waited_for_without_a_server_handle(self):
         # 判据是窗口句柄本身：窗口还开着就一直陪着，窗口一关立刻收工。
@@ -624,8 +957,7 @@ class MainFlowTests(unittest.TestCase):
                     _needs_install=Mock(return_value=False),
                     Splash=DirectSplash,
                     load_credentials=Mock(return_value=saved),
-                    open_window=Mock(return_value=Mock()),
-                    wait_for_window=waited,
+                    run_own_window=waited,
                 ),
                 {
                     "_running_instance": Mock(return_value=None),
@@ -698,8 +1030,7 @@ class MainFlowTests(unittest.TestCase):
                     _needs_install=Mock(return_value=False),
                     Splash=DirectSplash,
                     load_credentials=Mock(return_value=saved),
-                    open_window=Mock(return_value=Mock()),
-                    wait_for_window=waited,
+                    run_own_window=waited,
                 ),
                 {
                     "_running_instance": Mock(return_value=None),
@@ -764,8 +1095,7 @@ class MainFlowTests(unittest.TestCase):
                     Splash=DirectSplash,
                     load_credentials=Mock(return_value={}),
                     _configure_credentials=configure,
-                    open_window=Mock(return_value=Mock()),
-                    wait_for_window=waited,
+                    run_own_window=waited,
                 ),
                 {
                     "_running_instance": Mock(return_value=None),
@@ -1108,6 +1438,16 @@ class BrowserCacheTests(unittest.TestCase):
 
             # 首次捕获（1 次）+ 2 秒后复核（1 次）+ 检测到浏览器重置图标后补刷（1 次）= 3 次
             self.assertEqual(applied, [6161, 6161, 6161])
+
+    def test_raise_own_window_restores_minimized_and_pulses_topmost_when_fg_locked(self):
+        fake_user32 = Mock()
+        fake_user32.IsIconic.return_value = True
+        fake_user32.GetForegroundWindow.side_effect = [100, 100]
+        fake_user32.GetWindowThreadProcessId.return_value = 42
+        app_window._raise_own_window(fake_user32, 999, pulse_topmost=True)
+        fake_user32.ShowWindow.assert_called_once_with(999, app_window._SW_RESTORE)
+        self.assertEqual(fake_user32.SetWindowPos.call_count, 2)
+        self.assertGreaterEqual(fake_user32.SetForegroundWindow.call_count, 2)
 
     def test_apply_window_icon_caches_handles_and_writes_property_store_on_windows(self):
         app_window._ICON_HANDLE_CACHE.clear()

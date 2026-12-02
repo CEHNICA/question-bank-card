@@ -3,6 +3,463 @@
 这里记录源码改动；可下载安装包的版本以 [Releases](https://github.com/CEHNICA/question-bank-card/releases) 为准。
 
 
+## 2.3.42
+
+**Eagle 工作台交互与视觉精修：减噪悬浮提示、3 秒停留防误触「最近浏览」、Eagle 式自动显隐兼靠近放大滚动条、卡片左右对称留白；新增「最近在 OneNote 做题」筛选与文件夹右键多选/连续记笔记。**
+
+- 说明：[2.3.42 更新说明](docs/release-notes-v2.3.42.md)（仅 Windows 安装包，未签名）
+
+- **悬浮提示减噪（`frontend/eagle/workbench.js`、`frontend/eagle/workbench-utils.js`、`frontend/eagle/index.html`）**：委托悬浮加入 `380ms` 防闪烁延迟并仅 `:focus-visible` 键盘焦点弹出；去掉「查看解析」「+ 试题篮」「收藏」及筛选芯片等自明控件的冗余 `title`，支持 `data-no-tip` 与通用短符号拦截。
+- **「最近浏览」防误触与单题移出（`frontend/eagle/workbench.js`、`backend/core/library_browse.py`）**：单击选中题卡停留满 `3 秒` 或触发查看解析/审题（切换停留 `1.2 秒`）/原卷/编辑/OneNote 等主动行为后才计入；支持在「最近浏览」中右键单题移除（`DELETE /api/library/<id>/view`）并新增批量浏览同步接口 `POST /api/library/views/sync`。
+- **Eagle 式滚动条、边距对称与左栏防整块染黑（`frontend/eagle/workbench.css`、`frontend/eagle/workbench.js`）**：固定 `8px` 透明占位并扣减列表/目录树/属性栏右内边距，保证题卡左右视觉外距精确对称（`16px / 16px`）且零重排；移出面板自动隐藏滑块，移入显现 `3px` 细滑块，靠近边缘 `22px` 或拖拽时原地放大到 `6px` 并让开侧栏调整手柄；修正左栏 `[id^="ftree-section:"]` 外框随子项 `:hover` 变暗的问题。
+- **「最近在 OneNote 做题」筛选与文件夹批量操作（`backend/core/library_browse.py`、`backend/core/library_onenote.py`、`tiyouju/`、`frontend/eagle/workbench.js`）**：打开/练习 OneNote 笔记记录 `last_active_at`/`last_opened_at`，列表支持 `viewed_source=onenote` 与 `onenote_desc/onenote_asc` 排序，CLI/MCP `list_onenote_notes` 新增 `--days` 过滤；左栏文件夹支持多选与右键批量/连续进 OneNote 练习；移除右侧属性栏 OneNote 行冗余 `✕` 删除按钮。
+- **回归**：`frontend/test_eagle_hover_silence_and_recent_dwell.js`、`frontend/test_eagle_boundary_sensitivity.js`、`frontend/test_folder_onenote_multiselect.js`、`frontend/test_eagle_recent_window.js`、`frontend/test_onenote_attempt.js`、`frontend/test_onenote_practice_history.js`、`core.test_library_view_tracking`、`core.test_library_onenote`、`core.test_tiyouju_cli`、`test_packaging`。
+
+
+## 2.3.41
+
+**OneNote 连续练习按日期分区、保留每一次练习；新增 Ctrl+Alt+↑/↓ 在 OneNote 里翻题；全屏时 OneNote 会到前面来。**
+
+- 说明：[2.3.41 更新说明](docs/release-notes-v2.3.41.md)（仅 Windows 安装包，未签名）
+
+- **分区名带日期（`backend/core/library_onenote.py`、`backend/core/onenote_bridge.ps1`）**：`12-02 · 3 题`；同一天第二个同题数分组自动加 `(2)`。同一组题同一天再打开复用当天分区，换一天就是新的一次练习。旧的 `2 题 · 哈希` 分区保持不动。
+- **每次练习都进历史（`backend/core/library_onenote.py`）**：题目的 OneNote 关联里记录每一次练习页（日期、分区、页面链接、题数）。没有单题笔记时最新一次是默认入口；有单题笔记时笔记仍是主入口，练习页只进记录。
+- **页首写清第几次（`backend/core/library_onenote.py`）**：第二次起显示 `第 2 次 · 上次 11-30`（可点回旧页），不加图标，也不写翻页快捷键。
+- **详情栏选日期（`frontend/eagle/workbench.js`、`frontend/eagle/workbench.css`、`frontend/eagle/index.html`）**：OneNote 的「打开」右侧多一个细下拉箭头，按「今天 / 11-30」选择打开哪一天的练习页；只有一条记录时不显示箭头；右键菜单保持原样。
+- **时间轴收录练习页（`backend/core/library_onenote.py`、`frontend/eagle/workbench-render.js`）**：连续练习的每一页都算一次记录，可直接跳页；从日期菜单的「查看全部记录」进来时只显示这一题。
+- **OneNote 翻页快捷键（`onenote_hotkeys.py`、`app_window.py`）**：`Ctrl+Alt+↑ / ↓` 只在 OneNote 前台时接管，翻译成 OneNote 自己的 `Ctrl+PageUp / PageDown`；其他软件和其他按键原样放行。不需要 PgUp/PgDn，OneNote 页面不加字、不加链接。
+- **全屏时 OneNote 到前面来（`app_window.py`、`frontend/eagle/workbench.js`、`frontend/eagle/workbench-utils.js`）**：打开 / 新建 / 连续做题前先让出全屏置顶，OneNote 建好后能显示在最前面；切回题有据后自动恢复置顶。
+- **等待条提示**：连续做题时只显示一句「小提示：OneNote 里 Ctrl+Alt+↑ / ↓ 切换题目」；`?` 快捷键指南同步加一行。
+- **回归**：`core.test_library_onenote`（日期键、页首第几次、练习历史、时间轴、日期编号校验）、`frontend/test_onenote_practice_history.js`、`test_app_window`（OneNote 翻页键判断与发送顺序、全屏让出前台）、`frontend/test_onenote_attempt.js`。
+
+
+## 2.3.40
+
+**批量栏统一「雅纸·黛绿」、列表到底回弹、F11 真正盖住任务栏；OneNote 连续练习大幅提速，失败时会说明题号和原因。**
+
+- 说明：[2.3.40 更新说明](docs/release-notes-v2.3.40.md)（仅 Windows 安装包，未签名）
+- **批量操作浮动底栏**：深蓝胶囊改为暖纸底、细墨边、松绿主按钮，和题卡同一套视觉；布局与入口不变。
+- **列表到底回弹**：题目列表/回收站已经滑到底时继续向下滚轮，会轻弹一下；不改滚动位置，尊重 `prefers-reduced-motion`。
+- **F11 真全屏**：按整块屏幕铺满并临时置顶盖住任务栏；切到其它软件自动摘掉置顶，退出时收回工作区；修正 `SetWindowPos` 传 int `-1` 被截断导致置顶不生效的问题。
+- **OneNote 连续练习提速**：复用状态里的笔记本、列页/排序/切页合并到同一次桥接、已有页不再重复渲染、新建页跳过 Outline 回读。2 页二次打开 4.39 秒 → 1.73 秒，6 页热打开约 1.7 秒，单题打开维持 1.43 秒。
+- **失败原因**：连续练习未完整打开时提示题号与中文原因，并写入后端日志；状态页被删除时自动补渲染重试一次。
+- **回归**：`core.test_library_onenote`（热路径跳过 list/渲染、失败原因中文化）、`test_app_window`（全屏几何与置顶）、`frontend/test_eagle_bottom_bounce.js`。
+
+## 2.3.39
+
+**修复部分老题库升级到 2.3.38 启动迁移时因历史悬空外键（`core_question.group_id` 等）触发 `IntegrityError` 无法启动的问题。**
+
+- 说明见 [2.3.39 更新说明](docs/release-notes-v2.3.39.md)。本版 Windows 安装包未签名。
+- **迁移前自动修复历史悬空外键（`backend/core/migrations/0036_publishedquestion_view_tracking.py`）**：在 `AddField` 之前先将所有 `on_delete=SET_NULL` 可空外键的悬空引用归 `NULL`（保留全部题卡与入库题），并清理父记录已彻底不存在的衍生/关联孤儿行，通过 SQLite `PRAGMA foreign_key_check`。
+- **修复撤销合并产生悬空外键的源头（`backend/core/library_transfer.py`）**：`undo_merge` 删除 `core_questiongroup`、`core_questiondeletionbatch`、`core_question`、`core_paper`、`core_librarysolution` 前先清空引用它们的可空外键。
+- **回归测试**：`core.test_library_view_tracking.Migration0036DanglingForeignKeyTests`。
+
+## 2.3.38
+
+**「最近浏览」正式落库并支持按时间窗回炉复盘；工作台升级「雅纸·黛绿」视觉与批量底栏；Windows 启动更快；新增 AI 只读界面桥。**
+
+- 说明见 [2.3.38 更新说明](docs/release-notes-v2.3.38.md)。本版 Windows 安装包未签名。
+
+**「最近浏览」落库持久化与按时间窗筛选（近 7/30/60/90 天、翻旧账）**
+
+- **本机数据库持久化（`backend/core/models.py`、`0036_publishedquestion_view_tracking.py`、`library.py`、`library_similarity.py`、`library_browse.py`）**：`PublishedQuestion` 新增 `last_viewed_at` 与 `view_count`（`db_default=0`，兼容旧备份合并），改题重新入库与去重合并时自动继承；新增 `POST /api/library/<id>/view`（记录浏览）与 `POST /api/library/views/sync`（旧版 `localStorage` 记录一次性幂等补录）；`/api/library` 原生支持 `viewed=7d|30d|60d|90d|any|older_30d|older_60d` 筛选及 `sort=viewed_desc|viewed_asc`。
+- **工作台时间窗芯片与复盘闭环（`frontend/eagle/workbench-utils.js`、`frontend/eagle/workbench.js`）**：取消 30 条上限；筛选条统一范围在前、搜索在后，点击「最近浏览 · 近 30 天 ▾」可切换时间窗并查看当前搜索/标签在各区间的实时命中数；点 `×` 仅移出最近浏览范围而保留搜索与标签条件；自定义智能文件夹支持保存/恢复 `recentWindow`；修补交集空状态与服务端搜索计数口径。
+- **测试**：`core.test_library_view_tracking`、`frontend/test_eagle_recent_window.js`。
+
+**界面视觉统一、批量底栏重构与 OneNote 排版技能补充（#42、#52、#53、#54）**
+
+- 统一题库工作台、设置页与录入页为「雅纸·黛绿」视觉体系并精修图标与布局；重构批量操作浮动底栏，消除竖排折字并分层收纳低频操作（#54）；精简 AI 建议失败提示并直达设置（#53）；修复发布完整性、服务检测和 OneNote 连续练习（#52）；补充题有据 OneNote 数学解答排版与写后核验指南（#42）。
+
+**AI 能看到软件当前界面了（只读调试）**
+
+- 新增 `frontend/ui-bridge.js`：页面把自己的 DOM 读成语义界面树（页面、弹窗、可操作项、禁用/隐藏原因、焦点、提示、最近点击/请求/报错），通过本机 Django 中转给 CLI/MCP；不截图、不执行任意脚本。录入页、题库、Eagle 工作台和练习页都加载了它。
+- 新增 `tiyouju ui`：默认摘要，`snapshot --full` 看正文，`snapshot --focus e12` 看某一块，`history` 看最近操作与报错，`wait` 等界面变化，`status` 看有哪些页面连着。MCP 对应 `look_at_screen` / `wait_for_screen_change`。
+- 只读第一版：不能点击、填写、按键，也不能通过界面代替人工通过/采纳/删除/发布；密钥、密码框和已显示的密钥文本在页面与服务端各脱敏一次。协议与边界见 [docs/UI-BRIDGE.md](docs/UI-BRIDGE.md)。
+- Agent 在场提示：AI 看界面时窗口左下角短暂显示「AI 正在看界面」，`--focus` 时对应控件高亮 1 秒多；提示层在浏览器顶层、不拦截鼠标，也不进入快照。
+- 测试：`core.test_ui_bridge`、`frontend/test_ui_bridge.js`，以及隔离数据下的手动冒烟；不读取真实题库或密钥。
+
+**OneNote 连续练习不再往题面上写翻页快捷键，调整题序的入口做得更清楚。**
+
+- **题面只留顺序入口（`backend/core/library_onenote.py`）**：去掉每页顶部的「下一题 Ctrl + Page Down　上一题 Ctrl + Page Up」。Ctrl + Page Up / Page Down 本来就是 OneNote 自己的翻页键，不必逐页再教一遍；页首只保留一个「调整本组题序 →」链接。
+- **顺序对话框重做（`frontend/eagle/index.html`、`frontend/eagle/workbench.css`、`frontend/eagle/workbench.js`）**：改成带说明的卡片，每行有序号、题干和预览，上移/下移换成图标按钮，底部显示题数；保存时状态行只写「正在按新顺序写入…」。
+- **提示清理（`frontend/eagle/index.html`、`frontend/eagle/workbench.js`、`frontend/test_onenote_attempt.js`）**：批量条按钮不再挂 `title` 气泡（悬停会盖住题面），打开成功只提示「已打开第一题，可以从这里做起」；不再向用户重复快捷键。
+
+**题库的编辑工作台在放大界面后不再把保存按钮和右侧预览推出屏幕。**
+
+- **铺满视口不再用 100vw/100dvh（`frontend/question-editor.css`）**：题库页把界面缩放放在 `<html>` 的 zoom 上（0.9～1.5），`100vw`/`100dvh` 会再乘一次缩放 —— 125% 时对话框变成 1.25 个屏幕宽，保存按钮和右侧预览直接跑出屏幕。改为 `inset: 0` + `width/height: auto`，任何缩放比例都正好铺满视口。
+- **窄窗口顶栏吸住（`frontend/question-editor.css`）**：单列布局下整个对话框会滚动，顶栏改为 sticky，返回/保存始终看得见；≤1100px 顶栏改两行，缩放后三列不再挤在一起。
+- **回归测试（`frontend/test_library_answer_editor.js`）**：锁住铺满规则与吸顶，禁止回退到 `100vw`/`100dvh`。
+
+**Windows 版打开更快：跳过多余的 migrate 子进程与启动系统检查，窗口先出来再拉后台工作者。**
+
+- **迁移没变就不再单独跑一次 migrate（`start_question_bank.py`）**：先比对迁移文件指纹和数据库 `django_migrations` 里的记录，全部齐了就直接跳过那次完整的 migrate 进程（约 1–2 秒）。换题库、从旧备份还原或上次迁移中断会对不上，仍照常迁移（`test_launcher.py` 锁住这两条路）。
+- **桌面版 runserver 跳过启动系统检查（`start_question_bank.py`、`app_window.py`）**：冻结版每次启动都先把 Django 整套系统检查跑一遍（约 1.5 秒）；检查由测试与发布流水线保证，源码模式仍然保留。
+- **后台工作者改到网页就绪之后再启动（`start_question_bank.py`、`app_window.py`）**：它只接新卷，不和网页服务抢启动时的 CPU 与磁盘。
+- **启动耗时写进 `launcher.log`（`app_window.py`）**：`启动耗时：运行环境与数据库 / 本机设置 / 服务就绪 / 窗口已显示 / 页面载入完成`，下次觉得慢可以直接看数字。
+
+## 2.3.37
+
+**被省略号挡住的字，现在一定能看到全名；题号上限从 999 放宽到 9999。**
+
+- 说明见 [2.3.37 更新说明](docs/release-notes-v2.3.37.md)。本版 Windows 安装包未签名。
+
+- **截断判据改用实测排版宽度（`frontend/eagle/workbench-utils.js`）**：`text-overflow: ellipsis` 时 Chromium 的 `scrollWidth` 会把被裁掉的尾巴算进省略号里，文字多出来不到 1px 时 `scrollWidth === clientWidth`，老判据（`scrollWidth > clientWidth + 1`）因此判成「没被挡住」，气泡不弹。新增 `isEagleTextClipped()`，用 `Range.selectNodeContents()` 量文字未裁剪的真实排版宽度，和元素 padding box 比（`Range` 与 `getBoundingClientRect()` 共用同一套缩放后坐标，界面缩放不影响判断）。
+- **章节、小节节点的气泡补上路径（`frontend/eagle/workbench.js`）**：类型名是 `bookchapter` / `booksection`（没有下划线），早先写成 `book_chapter` / `book_section` 导致「路径：…」永远算不出来，气泡里只剩时间戳。章、节仍然遵守「被挡住才弹」。
+- **左右栏比例一次性回到默认（`frontend/eagle/index.html`）**：新增一次性迁移 `eagle_layout_reset_20261201`，清掉 `eagle_sidebar_width_px` / `eagle_inspector_width_px`，让左栏回到 180、右栏回到 240。只复位一次，之后用户再拖以拖的为准。
+- **题号上限 999 → 9999（`backend/core/question_layout.py`、`frontend/original-paper-layout.js`、`frontend/app.js`、`frontend/index.html`）**：数据库字段本来就是 `PositiveIntegerField()`（无上限），卡的是应用层 6 处校验；合书后一个题组里塞进几百上千题就会撞上 999。前后端统一改用 `MAX_QUESTION_NUMBER = 9999`。
+
+## 2.3.36
+
+**工作台脚本再拆一层；OneNote 支持「放进一个分区连续做题」。**
+
+- `frontend/eagle/workbench.js` 从 20,620 行降到 17,229 行；拆出的 264 个函数按用途放进 `workbench-render.js`、`workbench-folder.js`、`workbench-utils.js`。详见 [2.3.36 更新说明](docs/release-notes-v2.3.36.md)。本版 Windows 安装包未签名。
+- **只搬不碰顶层状态的函数**：classic script 之间只共享 `function` 声明，顶层 `const/let` 各文件独立；搬走一个引用顶层常量的函数就是运行时 `ReferenceError`。被测试按标记整块取用的净化器与文件夹键盘导航两段原样保留。
+- **测试现代化（8 个文件 + `frontend/test_eagle_source.js`）**：把「函数 A 到函数 B 的字符区间」切片改成按函数名取（`functionRange` / `functionSource`），不再依赖文件布局；`eslint.config.mjs` 为这四份脚本按实际情况关掉跨文件误报并写明原因。
+- **OneNote 连续做题（`backend/core/library_onenote.py`、`onenote_bridge.ps1`、`frontend/eagle/workbench.js`、`frontend/eagle/index.html`）**：工具栏新增「在 OneNote 连续做题」，把选中的题按顺序写进同一个 OneNote 分区，并弹出顺序对话框（可调整、保存后直接打开第一题）；翻页用 `Ctrl + Page Down / Page Up`。后端新增 `api/library/onenote/practice` 与 `practice/<id>` 两条只读/建页接口。
+
+## 2.3.35
+
+**工作台那个两万六千行的页面拆开了；发版流水线不再「永远红着」。**
+
+- `frontend/eagle/index.html` 从 26,739 行降到 2,077 行：样式搬进 `frontend/eagle/workbench.css`，脚本搬进 `frontend/eagle/workbench.js`；页面结构、加载顺序、样式级联和 `?v=` 缓存指纹都没变。详见 [2.3.35 更新说明](docs/release-notes-v2.3.35.md)。本版 Windows 安装包未签名。
+- **发布流水线（`.github/workflows/release.yml`、`packaging/check_release_signing.ps1`、`CODE_SIGNING_POLICY.md`）**：没有 SignPath 凭证时不再让整条运行变红，明确走未签名通道并在标题写明「未签名版」；八个签名相关步骤按 `enabled` 门控。凭证齐备时照旧：签完必须校验通过才发布。
+- **测试入口（`frontend/test_eagle_source.js` 与 61 个测试）**：测试改读"还原后的一整页"，断言不用改；新增路由守护（`backend/core/test_frontend_files_served.py`），拆出去的文件取不到就会红。
+
+## 2.3.34
+
+**新增 `tiyouju provider-check`：发版前先用真 Key 连一次；测试不再被本机设置带红。**
+
+- `tiyouju provider-check opencode_go`（或 `--all`）用已保存的密钥发一张合成图，确认这家**现在真的能用**；没通过退出码 3。详见 [2.3.34 更新说明](docs/release-notes-v2.3.34.md)。本版 Windows 安装包未签名。
+- **服务商连通性（`tiyouju/`、`tiyouju_cli.py`、`skills/tiyouju/references/commands.md`）**：命令行的错误响应体也认 `message`，不再只认 `error`；命令可以自带退出码。
+- **测试隔离（`backend/core/test_v110_types_origin.py`、`test_origin_editor.py`）**：`use_temp_data()` 现在把模型偏好、凭据、标签答案设置一并指到临时目录。以前只隔离 `DATA_ROOT`，本机把读题方式切成「助手」后，区域识读的两条用例就会红，而 CI 上是绿的。
+- **抖动（`backend/core/test_tiyouju_cli.py`）**：`LiveServerTestCase` 先探到端口应答再跑用例，不再因为机器忙而整批败在「连不上题有据」。
+- **发版脚本（`packaging/release-local.ps1`）**：把「打包 → 组装附件 → 建 Release → 上传 → 官网预热」固化成一条命令，上传前自校验安装包 SHA-256。
+
+## 2.3.33
+
+**OpenCode Go 能用了：补上网关要的会话号；「保存更改」不再挂在“已保存”旁边。**
+
+- 修 OpenCode Go 的 `HTTP 400 MissingSessionID`：请求补上 `x-opencode-session` 与自己的 `TiYouJu` User-Agent。详见 [2.3.33 更新说明](docs/release-notes-v2.3.33.md)。本版 Windows 安装包未签名。
+- **网关请求头（`backend/core/provider_catalog.py`、`readers.py`、`library_ai_settings.py`、`reader_test.py`）**：读题、框选识读、连接测试、标签答案四条路都带同一份会话号；别的服务商不受影响。**配置底栏（`frontend/api-settings.js`、`frontend/api-redesign.css`）**：没有未保存改动时不显示「保存更改 / 放弃更改」，只留一行结果文字。
+
+## 2.3.32
+
+**新增 OpenCode Go 服务商：一个 Key 用 DeepSeek / MiniMax / Qwen 等多家视觉模型。**
+
+- 「设置 → API 配置」的看图读题与标签答案都能选 OpenCode Go，默认模型 DeepSeek V4.1 Flash 1017（`deepseek-v4.1-flash`）。详见 [2.3.32 更新说明](docs/release-notes-v2.3.32.md)。本版 Windows 安装包未签名。
+- **服务商目录与读题请求（`backend/core/provider_catalog.py`、`readers.py`、`library_ai_settings.py`）**：接口 `https://opencode.ai/inference/go/openai/v1`（OpenAI 兼容）；读题温度 0、`reasoning_effort: none`，网关不认这个字段时自动去掉重发；答案侧可用同一份密钥，也能复用读题侧已保存的。前端同步服务商名与建议模型（`frontend/api-settings.js`、`frontend/eagle/index.html`）。
+
+## 2.3.31
+
+**全屏时任务栏不再盖住最后一题的按钮；窗口也不会再落到任务栏下面。**
+
+- 窗口按自己所在那块显示器的工作区收放（多屏、任务栏在左侧或顶部都算得对），启动尺寸不再超出可用区域。详见 [2.3.31 更新说明](docs/release-notes-v2.3.31.md)。本版 Windows 安装包未签名。
+- **全屏与任务栏（`app_window.py`、`test_app_window.py`）**：软件全屏（F11）原先按**整块屏幕**铺，任务栏仍压在最上层，题卡上吸底的按钮条正好落在被盖住的那一条里 —— 最后一题的按钮看不见也点不到。现在进全屏先退出最大化、再按工作区铺满（最大化的窗口不接受 `SetWindowPos` 改几何），退出全屏和从桌面图标 / OneNote 回到窗口时各再收一次。
+
+## 2.3.30
+
+- 「API 配置」首屏直接显示 MinerU 整卷自动切题、Token 输入与保存状态。
+- 看图读题和答案与标签建议分别在各自卡片选择服务、填写密钥和测试连接。同一家服务共用一个密钥。详见 [2.3.30 更新说明](docs/release-notes-v2.3.30.md)。本版 Windows 安装包未签名。
+
+## 2.3.29
+
+**助手拿到的手册只有一份；命令行与 MCP 服务器拆成独立模块。**
+
+- 说明见 [2.3.29 更新说明](docs/release-notes-v2.3.29.md)。本版 Windows 安装包未签名。
+
+- **接管指南单一事实源（`tiyouju_cli.py`、`skills/tiyouju/`）**：`tiyouju skill` 改成直接输出技能包里的原文件（SKILL.md + 命令手册 + 逐题工作流 + 安装收尾），不再输出手抄在 CLI 里的另一份命令清单 —— 命令改了，手册自动跟着改。
+- **助手手册去版本化（`skills/tiyouju/SKILL.md`、`skills/tiyouju/references/commands.md`）**：去掉「1.21.1 当前规则」「1.11.13」这类按版本号叠加、互相覆盖的写法，规则按主题归到唯一位置；新增「红线：不能做的事」与「场景 → 用哪个命令 / MCP 工具」对照表。
+- **命令行与 MCP 拆包（`tiyouju/`、`tiyouju_cli.py`）**：近 4000 行的 `tiyouju_cli.py` 拆成 9 个模块（连接底座 / 启动配置 / 录题 / 读库 / 助手协同 / 文件夹 / 切题 / MCP 服务器 / 命令表），根目录只留门面文件；`python tiyouju_cli.py`、`import tiyouju_cli` 与打包入口都照旧可用，命令与工具输出逐字节未变。
+
+## 2.3.28
+
+- 「下载并安装」把下载、校验、备份和安装连成一次操作。编辑进行中会暂停安装，已校验的安装包可直接续用。
+- 用应用内进度卡展示更新步骤。详见 [2.3.28 更新说明](docs/release-notes-v2.3.28.md)。本版 Windows 安装包未签名。
+
+## 2.3.27
+
+- 题有据助手在 OneNote 写回评语、提示或解答前应用 `eli5`，根据读者已掌握的步骤和本次需求调整讲法。
+- 官网增加按要求把提示写回 OneNote 的示例。详见 [2.3.27 更新说明](docs/release-notes-v2.3.27.md)。本版 Windows 安装包未签名。
+
+## 2.3.26
+
+**屏幕上的正文换成思源宋体，中文不糊、西文有书卷气**
+
+- 说明见 [2.3.26 更新说明](docs/release-notes-v2.3.26.md)。本版仍为未签名修复版。
+
+- **屏幕正文字体（`frontend/eagle/index.html`）**：题干、解析、选项的屏幕正文改成「Times New Roman + 思源宋体（Source Han Serif SC）」。教辅原书本是宋体，但屏幕小字号下 SimSun 笔画会粘连发虚，整屏看下去发胀；中文换思源宋体后清晰度明显改善，西文保留 Times New Roman 的书卷气与数学斜体惯例。
+- **只改屏幕，不改打印**：打印导出走 `styles.css` 的 `--content-font`，仍是宋体，导出的 PDF 与改前一致；界面本身的字体也一个字没动。
+- **回落链完整**：没装思源宋体的机器依次退到 Noto Serif CJK SC、Songti SC、STSong、SimSun、宋体、serif，不会出方块字。
+
+## 2.3.24
+
+**配图回到它被引用的地方；题面里的多张图横排；配图怎么摆可以自己掌控**
+
+- 说明见 [2.3.24 更新说明](docs/release-notes-v2.3.24.md)。本版仍为未签名修复版。
+
+- **配图随文（`frontend/eagle/index.html`、`backend/core/library.py`）**：题面里写着「如图①」「如图②」的图不再一股脑排在题干末尾，而是回到引用它的那句话旁边，还原书上「文在左、图在右」的版式。印在解析旁边的图跟着解析走，学生展开解析才看见；配图上印刷的「图①/图②」编号也补齐了，不用靠数第几张去猜。
+- **多图横排（`frontend/eagle/index.html`）**：同一道题有多张图时排成两列，不再竖着摞成一列占掉大半屏、左边空一大块。
+- **Word 式配图排布面板（`frontend/eagle/index.html`）**：Eagle 主菜单「题目配图」里可设「单图环绕」（自动/嵌入/环绕/上下/衬底）和「多图排列」（横排/竖排）；在题卡上右键某一张图，还能单独改那张图的摆法。设置存在本机，改完立刻生效。
+- **题库编辑器统一对照原卷与重识草稿（`frontend/library-unified-editor.js`、`frontend/eagle/index.html`、`backend/core/library_recrop.py`、`backend/core/library_question_editor.py`）**：保存后把改动过的字段在题卡上标出来，并可打开保存前后的对照预览；重框裁剪与重识的结果也统一到同一处对照。
+
+## 2.3.23
+
+- 修复目录单击与双击互相抵消、教材章节漏绑双击，以及 Enter 改名确认后又进入编辑的问题。
+- 修复目录箭头/题数点击后的键盘焦点、快速审题 Tab 焦点及长题遮挡操作栏的问题。
+- 说明见 [2.3.23 更新说明](docs/release-notes-v2.3.23.md)。本版仍为未签名修复版。
+
+## 2.3.22
+
+**双击文件夹可以展开，已经展开时连同下级一起收起；快速审题的按钮栏晚 2 秒再淡出，题卡大小不变**
+
+- 说明见 [2.3.22 更新说明](docs/release-notes-v2.3.22.md)。
+
+- **文件夹双击（`frontend/eagle/index.html`、`frontend/test_eagle_folder_keyboard.js`）**：收着的文件夹双击展开一层；已经展开时，双击收起这一支和下面的子文件夹。改名仍用 Enter 或 F2。
+
+- **快速审题（`frontend/eagle/index.html`、`frontend/test_eagle_quicklook_focus_mode.js`）**：界面分成题卡和周围白底两层。只有鼠标移到周围黑色遮罩上才开始计时，满 2 秒后周围白底作为一整块按 1.2 秒淡出，只留题卡。顶栏、阅读区和底栏不再各画一块底、也不再分开滑走。系统开了「减少动态效果」时，这层外壳仍按 1.2 秒播放。指针还在白底或题卡上时不淡出。鼠标回到按钮上，外壳瞬间显示。题卡的大小和位置不动。
+
+
+## 2.3.21
+
+**录入页入口留在原位、文件夹用键盘改名、上传遮罩盖住顶栏、空标签框不再乱弹**
+
+- 说明见 [2.3.21 更新说明](docs/release-notes-v2.3.21.md)。
+- **录入页侧栏（`frontend/index.html`、`frontend/styles.css`、`frontend/test_entry_redesign.js`）**：滚动条改到按钮下面，试卷一多时「题库工作台」和「设置」仍留在原位。
+- **文件夹（`frontend/eagle/index.html`、`frontend/test_eagle_folder_keyboard.js`）**：改名改为 Enter 或 F2，双击改为连同下级一起收起。键盘选文件夹不再把焦点交给题目。
+- **上传记录遮罩（`frontend/eagle/index.html`、`frontend/test_eagle_upload_and_folder_perf.js`）**：灰色遮罩盖住顶栏，不再在上面留一条白。
+- **标签搜索（`frontend/eagle/index.html`、`frontend/test_eagle_tag_suggest.js`）**：没输入时不展开列表，不再按拼音倒出目录最前面的无关标签。输入之后仍可搜索或新建。
+
+
+## 2.3.20
+
+**更新分步安装、子文件夹右键收起、快速审题不再闪一下、切换原卷模式时整页留在右栏**
+
+- 说明见 [2.3.20 更新说明](docs/release-notes-v2.3.20.md)。
+
+**按空格打开快速审题时，顶栏和底栏不再闪一下**
+
+- **快速审题打开的第一帧不再先藏起界面（`frontend/eagle/index.html`、`frontend/test_eagle_quicklook_focus_mode.js`）**：指针不在白色卡片上时会把顶栏、题名行和底栏淡出。按空格打开的瞬间，指针还没被算进刚出现的卡片，这条规则会先生效，大约 0.18 秒后再淡回来。悬停监听挂上之后只在指针真正离开卡片时才压暗；脚本没跑起来时，原来的兜底仍然有效。
+
+
+## 2.3.16
+
+**修复工作台题卡跨行显示公式与 LaTeX 表格被拆行导致 KaTeX 无法渲染的问题**
+
+- **题卡跨行显示公式与表格块整块保留渲染（`frontend/eagle/index.html`、`frontend/test_eagle_bug_fixes.js`、`frontend/test_eagle_source_image.js`）**：
+  - 提取共享格式化函数 `formatEagleStemBlocksHtml(rawStem)`，统一替换 `convertPaperQuestionToItem`、`convertLibraryListItem` 和 `buildEagleCardContentHtml` 三处按 `\n` 拆行的题干拼接逻辑；
+  - 先将跨行 `$$...$$`、`\[...\]` 及未外包定界符的 KaTeX 数学/表格环境（如 `\begin{array}...\end{array}`、`\begin{cases}...\end{cases}` 等）保留在单个 `<div class="eagle-stem-math ... overflow-x-auto">` 容器内再交给 KaTeX 排版，防止首尾定界符落入不同 `<p>` 导致原文露出，同时支持宽表格在题卡内横向滚动；
+  - 补充 `vendor/katex/katex.min.js` 真实渲染回归测试覆盖跨行 `\begin{array}` 与裸 `\begin{cases}` 场景。
+
+
+## 2.3.15
+
+**修复应用内自动更新无法弹出安装与重复下载、OneNote 一次带图建页加速、窗口工作区防任务栏遮挡及 `F11` 全屏快捷键**
+
+- **应用内更新安装与复用修复（`packaging/installer.iss`、`backend/core/app_update.py`、`backend/core/test_app_update.py`、`test_packaging.py`）**：
+  - 移除安装包 `StopRunningAppProcesses()` 中误杀子进程树的 `/T` 参数，避免应用内拉起安装程序时把安装程序自己一并终止；新增 `IsMainAppRunning()` 与 `ShouldAutoRelaunch()`，装完后自动重开新版软件；
+  - 安装启动改用脱离父进程标志并传入 `/SILENT /AUTOSTART=1` 展示标准安装进度窗口；下载前优先校验 `%TEMP%\TiYouJu-Setup-<version>.exe` 的官网 SHA-256，命中一致即跳过重复下载。
+- **OneNote 一次带图建页与选中预渲染（`backend/core/library_onenote.py`、`backend/qb_server/urls.py`、`frontend/eagle/index.html`、`backend/core/test_library_onenote.py`）**：
+  - 首次建页将题面图渲染与 OneNote 分区准备并行执行（8 秒预算内直接一次带图建页，超时才后台补图）；
+  - 新增 `POST /api/library/<id>/onenote/prewarm` 接口，在工作台选中未建页题目停留 0.8 秒后后台悄悄预渲染题面图进缓存。
+- **窗口工作区防任务栏遮挡与 `F11` 软件全屏（`app_window.py`、`frontend/eagle/index.html`、`frontend/app.js`、`frontend/shortcut-help.js`、`test_app_window.py`、`frontend/test_eagle_upload_and_folder_perf.js`）**：
+  - 桌面端启动按 `SPI_GETWORKAREA` 与系统 DPI 计算可用工作区宽高并钳制窗口范围，主菜单定位 `positionEagleAppMainMenu()` 同步扣除越过系统任务栏的不可见高度，防止菜单底部「偏好与系统设置」被任务栏挡住；
+  - 新增桌面端 `_OwnWindowApi.toggle_fullscreen()` 与全局 **`F11`** 全屏快捷键及工作台 ≡ 主菜单全屏按钮，并在快捷键面板同步展示。
+
+
+## 2.3.14
+
+**修复社区题包上传被 Cloudflare 拦截报错、经典页更新进度头及 SignPath 开源签名工作流接入**
+
+- **社区直传请求头与错误透传修复（`backend/core/transfer_views.py`、`backend/core/test_library_transfer.py`）**：
+  - 为社区登记题包（`/api/packs/init`）、同步账号角色（`/api/me`）、流式/直传上传（`PUT /api/packs/:id/bundle`）与社区题包下载统一加上 `User-Agent: TiYouJu-Desktop/<version>`，避免被 Cloudflare 边缘风控误判 `Error 1010` 返回 403；
+  - 统一提取 `_parse_community_error_body()` 解析非 `error` 键名（如 `detail` / `title` / `message`）与空响应体，真实错误原因不再被覆盖为泛化提示。
+- **经典页更新进度请求头修正（`frontend/app.js`）**：
+  - `api()` 透传自定义请求头并在轮询 `/api/update/progress` 时携带 `X-QB-Request: 1`，消除本地守卫 403 拦截。
+- **SignPath Foundation 开源签名策略与流水线接入（`CODE_SIGNING_POLICY.md`、`PRIVACY.md`、`packaging/build.ps1`、`.github/workflows/release.yml`）**：
+  - 新增开源代码签名策略与隐私说明文档，打包流水线按密钥开关自动支持先签名主体可执行文件再重新封包并签名安装器。
+
+
+## 2.3.13
+
+**应用内更新 6 路并发加速、实时下载进度条、官网直达入口及小窗菜单滚动修复**
+
+- **应用内更新多线程分片加速与实时进度条（`backend/core/app_update.py`、`backend/qb_server/urls.py`、`frontend/eagle/index.html`、`frontend/index.html`、`frontend/styles.css`、`frontend/app.js`、`website/worker.js`）**：
+  - 安装包下载改为首段嗅探 + 6 路 HTTP `Range` 并发分片下载（2 MB 分片 + 自动重试 + 仅限 `tiyouju.com` 校验与 `SHA-256` 整包核对），实测官网下载速度提升至 4+ MB/s；服务器不支持分片时无缝回退单流下载；
+  - 新增异步更新任务与进度接口 `/api/update/install/start`、`/api/update/progress`，工作台与经典页的更新浮窗和「关于与更新」同步显示百分比进度条、已下载/总大小、实时网速与预计剩余时间；
+  - 官网 Worker 已知文件大小的 `Range` 请求跳过多余 `RELEASES.head()` 预检，非分片请求接入 `caches.default` 边缘缓存。
+- **「关于与更新」与更新浮窗附上官网地址（`frontend/eagle/index.html`、`frontend/index.html`）**：
+  - 在工作台与经典设置页的「关于与更新」区域新增官网键值行与「前往官网」按钮（`https://tiyouju.com/`），并在右下角更新浮窗底部操作栏附带直达官网链接。
+- **小窗口主菜单滚动与更新角标排版修复（`frontend/eagle/index.html`）**：
+  - 按按钮底边到视口底部的实际可用高度动态计算 `#eagleAppMainMenu` 的 `maxHeight` 并开启 `overscroll-behavior: contain`，修复窗口缩小或调大缩放比例时菜单底部设置入口被截断无法滚到底的问题；
+  - 底部设置按钮 `.eagle-menu-footer-link.has-update-pill` 在窄宽状态下允许更新角标自然折行，避免左侧「偏好与系统设置」文字被压成竖排单字。
+
+
+## 2.3.12
+
+**大文件夹流畅切换、社区大包进度与上传记录、OneNote 静默读取、磁盘空间止血及启动弹窗修复**
+
+- **题库工作台大文件夹性能优化与定位码反馈（`frontend/eagle/index.html`）**：
+  - 将 `readUserFolders`、`readDocFolderOverrides`、`readDocPlacements` 解析逻辑内聚缓存并暴露零拷贝只读路径，目录树重绘开头统一执行一次 `assignTextbookChapters()` 并向各级子树传递 `chaptersAssigned: true` / `skipAssign: true`（避免单轮渲染重算百余次章节归属）；
+  - 使用单遍索引 `buildCategorizedQuestionIdSet()` 与 `buildQuestionTagIndexMap()` 替代逐题循环重扫；点击已展开节点原地刷新高亮且按卷拉取改走 `bulk=1&limit=500`；
+  - 复制题目定位码（`#btnCopyInspectorLocator`）增加按压凹陷与深色「✓ 已复制」视觉状态反馈。
+- **社区大包上传、关闭二选一提示、实时进度与上传记录（`community/`、`credential_store.py`、`backend/core/tiyouju_protocol.py`、`backend/core/library_transfer.py`、`backend/core/transfer_views.py`、`frontend/eagle/index.html`）**：
+  - 社区 Worker（`packs.ts`、`auth.ts`、`index.ts`、`env.ts`）与桌面端同步识别社区账号 `role`，管理员/作者账号导出社区题包时放开 100 题、250 图、8 MB 原卷与 15 MB 打包上限（线上支持至 Cloudflare 单包 `ADMIN_MAX_PACK_MB = 95 MB`）；
+  - 新增后台流式上传任务接口（`/api/backup/community-upload/start`、`tasks`、`cancel`、`history`）；上传过程中关闭弹窗提供「取消上传 / 后台继续」二选一确认，收起后顶栏与右下角浮动条持续显示上传进度与历史记录。
+- **OneNote 静默读取步骤、彻底清理自动备份与主库防膨胀（`backend/core/library_onenote.py`、`backend/core/onenote_bridge.ps1`、`backend/core/library_transfer.py`、`backend/core/library_jobs.py`、`backend/core/library_job_control.py`、`backend/core/app_update.py`、`start_question_bank.py`、`app_window.py`）**：
+  - AI Agent 调用 `read_onenote_note` / `export_page_step_images` 时默认 `silent=True`，直接通过 COM 静默导出不把 OneNote 窗口顶到前台；
+  - 彻底下线并从工作台设置移除残留「每天自动打一份备份」开关，启动时自动清理历史 `题有据自动备份-*.zip`；升级前库快照（`before-*`、`pre-migrate-*`）滚动保留最新 3 份；修复 `_clear_stale_cache` 同步清扫 `Default` / `EBWebView\Default` 下的浏览器缓存；
+  - 后台自动补标签（`enqueue_untagged_background`）排除 `FAILED` / `STALE` 建议并跳过 >6 配图题目，排队与失败行不再重复存入整份目录快照，启动恢复时自动精简既有失败行大快照。
+- **桌面窗口启动置前与官网 R2 同步加速（`app_window.py`、`website/worker.js`、`website/wrangler.toml`、`.github/workflows/release.yml`）**：
+  - 启动关闭启动画面并创建 WebView2 窗口后主动执行恢复与置前（必要时短脉冲置顶拉回前台），避免界面缩在任务栏后面；
+  - 官网 `tiyouju.com` 接入 Cloudflare R2 存储桶 `tiyouju-releases`、5 分钟 Cron 预同步与 GitHub 发布完成预热步骤，安装包与版本清单直接从边缘节点高速分发。
+
+
+## 2.3.11
+
+**录题界面视觉重塑、设置与原卷窗统一，以及国内 AI 助手（豆包 / WorkBuddy / MiniMax）一键接入**
+
+- **国内 AI Agent 探测、一键技能包与双向协同引导（`assistant_setup.py`、`tiyouju_cli.py`、`backend/core/assistant_connect.py`、`frontend/assistant-connect.js`、`skills/tiyouju/`、`website/`）**：
+  - 扩展 `setup-agents` 与 `mcp-config`，支持 **腾讯 WorkBuddy（`.workbuddy`）、MiniMax Agent（`.minimax` / `MiniMax Agent`）** 及 **CodeBuddy（`.mcp.json`）** 自动发现与注册；新增 `tiyouju skill-pack` 与打包产出的现成拖入式 `tiyouju-skill.zip`，方便豆包电脑版「上传技能」及各类桌面 Agent 直接导入；
+  - 新增本机 HTTP 接口 `/api/assistant/connect`、`/setup`、`/open-skill-zip`、`/skill-zip` 及跨页复用的「连接 AI 助手」3 步交互卡片（豆包 / WorkBuddy / MiniMax / MCP 页签、一键复制接入提示与指令、0 密钥直用与 MinerU 切图+助手核对两档协作说明），同步更新官网交互式 3 步接入展示区与 `/download/skill` 下载入口。
+- **录题界面整体视觉重塑与交互统一（`frontend/index.html`、`frontend/styles.css`、`frontend/api-redesign.css`、`frontend/app.js`、`frontend/intake-split-canvas.js`、`frontend/api-settings.js`）**：
+  - 移除冗余整行顶栏并在左侧边栏顶部提供紧凑「题库工作台 / 设置」入口；将顶部步骤条收拢为轻量行内面包屑，恢复桌面端筛选工具栏文字标签并严格区分激活状态；
+  - 打开左侧「对照原卷」分屏画布时自动隐藏题卡内重复原图、释放完整宽度并对齐单行底栏操作，同时修复关闭后再开分屏时原卷图片首帧空白的重绘问题；
+  - 录题页点「设置」改为直接弹出与题库工作台一致的居中双栏弹窗（去掉多余三步进度条、保留右上角 `✕`/`Esc` 关闭与未保存改动保护），看图读题选项直接明示「交给 AI 助手（豆包 / WorkBuddy / MiniMax · 或原图审核）」；
+  - 「试卷操作」菜单升级为带线性图标的分栏现代浮层；简化「只切图，不转文字」文案；合并重复「编答案/解析」入口，只保留唯一「编辑」与「在题库中看」；
+  - 重设计录题原卷编辑窗（`#pageDialog`），顶部新增 `调整范围 ｜ 管理配图 ｜ 框选识读` 一键互切分段条与现代画布控制条。
+- **题库工作台体验打磨（`frontend/eagle/index.html`、`frontend/eagle-solution-editor.js`、`frontend/library-unified-editor.js`）**：
+  - 将左右侧栏拖拽分隔线由 6px 绿色光柱改为 1px/2px 柔和中性细线，并下调左右栏最小可拖宽度（左侧 `150px`、右侧 `180px`）；
+  - 修复工作台「关于」页更新开关对接 `/api/update`；「重框/重识」弹窗进入画框态后防误点外部关闭，点 `✕` 关闭后自动退回对应编辑窗口。
+
+
+## 2.3.10
+
+**国际与国内 AI Agent 技能/MCP 全自动接入，以及右下角软件更新悬浮弹窗**
+
+- **全平台（含国内 Agent）技能探测与 MCP 自动注册（`assistant_setup.py`、`tiyouju_cli.py`、`skills/tiyouju/`）**：
+  - 安装器自动执行的 `tiyouju setup-agents` 除原有目录外，新增自动探测并链接 **Trae 国内版（`.trae-cn`）、Qwen Code（`.qwen`）、Qoder（`.qoder`）、通义灵码（`.lingma`）、CodeBuddy（`.codebuddy`）、Kimi（`.kimi`）、iFlow（`.iflow`）、OpenClaw（`.openclaw`）、Cline、Roo Code、Kilo Code** 及 `CODEX_HOME`（仅在对应客户端目录已存在时写入）；
+  - 安全自动将 `tiyouju` stdio MCP 写入上述主流客户端的标准 JSON 配置文件（含 `~/.cursor/mcp.json`、`%APPDATA%\Trae CN\User\mcp.json`、`Claude\claude_desktop_config.json`、`~/.claude.json` 等，格式异常或已有同名自定义项默认跳过保护，加 `--replace` 时自动备份再更新）；
+  - 新增离线命令 `tiyouju mcp-config`（支持 `--command-name`、`--json`），方便 Cherry Studio / Chatbox 等客户端一键复制标准 `mcpServers` 配置或 Codex CLI 一行接入命令，并查看本机各客户端接入状态。
+- **右下角官方版本更新悬浮弹窗（`frontend/eagle/index.html`、`frontend/index.html`、`frontend/app.js`、`backend/core/app_update.py`、`website/worker.js`）**：
+  - 检测到 `tiyouju.com` 有新版本时，工作台与录题页右下角主动弹出悬浮更新卡片，展示当前与最新版本号、本次更新亮点摘要（由 `tiyouju.com/api/latest-release` 透传随版本附带的发布说明），并提供「**立即更新**」「稍后提醒」（本次会话不重复打扰）与「设置」快捷入口；
+  - 同步修复 Eagle 工作台「偏好设置 → 关于」中“自动检查更新”开关对接 `/api/update/status` 与 `/api/update/settings`，主菜单版本徽标点击可随时唤起更新卡片。
+
+
+## 2.3.9
+
+**CLI / Skill / MCP 协同全面升级：OneNote 笔记只读总结、全景统计、重题扫描与防撞车智慧组卷**
+
+- **OneNote 笔记只读提取与快速协同（`backend/core/library_onenote.py`、`tiyouju_cli.py`）**：新增 `GET /api/library/onenote/notes` 与 `GET /api/library/<id>/onenote/read` 严格只读接口，CLI 开放 `tiyouju onenote list/read/open/create`，MCP 开放 `list_onenote_notes` / `read_onenote_note` / `open_onenote_note` / `create_onenote_note`，支持提取文本块与裁边压缩手写墨迹图供 AI 总结思路、指出疏漏与给复习建议。
+- **读库统计、单题详情、标签目录、重题扫描与组卷草稿（`tiyouju_cli.py`、`skills/tiyouju/`）**：
+  - 新增 `stats`（`library_stats`）、`detail`（`get_question_detail`）、`tags`（`list_tags`）、`usage`（`list_exam_usage`）、`drafts list/show/create/update`（`list_drafts`/`get_draft`/`save_draft`）、`dedup scan`（`scan_duplicates`）及 `variants bind/unbind`（`bind_variants`/`unbind_variant`）；
+  - 扩展 `library` / `search_library` 分页（`offset`）、`sort`、`exclude_used_days`、`has_analysis`、`untagged`；MCP 补全 `locate_question`、`list_cards(summary)` 与 `create_backup`，并同步更新 `tiyouju skill` 离线指南与技能手册。
+  - 修复 `/api/library/locate` 返回 `local_images` 时遗漏 `crop.png` 原卷主图的问题，确保 Agent 定位入库题时可直接看原卷截图。
+- **社区存储与官网升级（`community/`、`website/`）**：社区采用 R2 热层 + 123 云盘 WebDAV 定时冷归档分层，冷读 `stream.tee()` 流式返回同时带 `FixedLengthStream` 异步回温；官网升级深色曜石翡翠主题并突出 AI-Native Skill/MCP、OneNote 联动、杂卷抽卡与 4 大 Agent 日常场景。
+
+
+## 2.3.8
+
+**原卷重框重识、社区多范围压缩上传、OneNote 思路随包分享与「来自云端」自动归类**
+
+- **原卷重框裁剪与重新 AI 识读（`backend/core/library_recrop.py`、`frontend/eagle/index.html`、`frontend/library-unified-editor.js`）**：题库原卷证据弹窗、统一编辑左栏与快速审题支持两点画框重裁配图/原图题干，并可一键提交 AI 重新识别更新题卡。
+- **工作台界面精简与防误触快捷键（`frontend/eagle/index.html`、`frontend/index.html`）**：录入按钮收进 `≡` 主菜单、题库字母快捷键统一改为 `Ctrl + 键` 防误触、去除多余刷数计数与刷题时间轴，并将定位码复制、原卷核验、`✨ 建议`与 OneNote 操作栏精简为直观图标与短标签；文件夹悬停展示完整祖先路径。
+- **社区上传扩展、压缩与 OneNote 步骤分享（`backend/core/library_transfer.py`、`backend/core/library_onenote.py`、`backend/core/library_folders.py`）**：
+  - 除整套试卷/教材外，新增**普通自定义文件夹**右键、**单题卡片**右键及**多选批量操作栏**打包上传社区；
+  - 导出社区题包时在临时包内等比缩放并压缩图片，卡控单包 `15 MB` / `100 题` / `250 图` 上限；支持可选导出作者 OneNote 页面（未启动自动打开 OneNote，裁边压缩后入临时解析层随包展示在题目下方）；
+  - 云端下载并合并社区题包后，自动创建并放入顶级 **`来自云端`** 文件夹。
+- **社区后端存储适配与空间配额（`community/`）**：新增 `storage.ts` 存储适配层支持 **R2 封面 + 123 云盘 WebDAV 题包**混合存储；增加普通用户个人 **500 MB** 累计配额与每日上传限制（管理员不限），详情页展示 `含作者 OneNote 思路` 徽章与首图试看。
+
+
+## 2.3.7
+
+**题有据自己的窗口**
+
+- 窗口由程序自己创建，不再另开 Edge。关掉这扇窗口才停止后端。
+- 从 OneNote 点「在题有据中打开」会把这扇窗口拉回前台并定位到该题。
+- 左栏「资源社区」用系统默认浏览器打开。
+- 设置 → 关于里可以打开「自动检查更新」。有新版本时从官网 tiyouju.com 下载安装包，核对 SHA-256 后再安装，安装前先备份题库。
+
+## 2.3.6
+
+**题有据社区正式上线、桌面端直达社区入口、流式直传 R2 与 `tiyouju.com` 官网发布**
+
+- **题包导出与社区分享闭环（`backend/core/library_transfer.py`、`frontend/eagle/index.html`）**：
+  - 桌面端新增「题包导出」与社区直达入口（默认指向 `https://community.tiyouju.com/`），支持在桌面浏览器或系统默认浏览器安全打开外部 HTTPS 社区站点并导入结构化题包。
+  - 社区支持分享者发布免费题包或原创题包站外收款与兑换码验证，平台不代收任何款项。
+- **Cloudflare Workers 社区后端加固（`community/`）**：
+  - 改为两步流式直传 R2，避免 128 MB 内存限制溢出；增加 8500 MB R2 免费额度硬顶、每用户每日 10 次上传限流与过期孤立文件清理。
+  - 修复 Turnstile 服务端校验时对密钥与令牌做首尾空白裁剪并记录详细错误码。
+- **题有据官网介绍与下载页上线（`website/`）**：
+  - 上线 `https://tiyouju.com/`（与 `https://www.tiyouju.com/`）官方产品介绍、四步工作流、实跑界面轮播预览、Windows 安装包 / 便携版 / PowerShell 一行安装说明，并与 `https://community.tiyouju.com/` 双向互通。
+
+
+## 2.3.5
+
+**CI / 类型检查修复与测试 / Lint 全量收口**
+
+- **类型检查修复（`backend/core/library_folders.py`）**：修正 `_mutate_reorder` 节点字典类型收窄与 `add_questions` 分支局部变量 `doc_added_count` 命名冲突，消除 `mypy` 全部报错。
+- **前端测试与导出脚本清理（`frontend/test_eagle_bug_fixes.js` 等）**：保留 Eagle 顶栏精简搜索占位符（`"搜索题干、名称、标签…"`）与完整 `aria-label` 无障碍提示，同步对应测试断言并清理导出脚本 ESLint 报错。
+- **完整包含 `2.3.4` 全部功能**：大一统数据驱动文件夹树（8 层上限）、书本自定义自由目录接管、资料节点归组拖排与整树 JSON 原子提交。
+
+
+## 2.3.4
+
+**大一统数据驱动文件夹树、书本自由目录接管、资料节点归组与整树原子提交（含 2.3.3 界面收口）**
+
+- **书本纯数据驱动自定义目录接管（`backend/core/library_folders.py`、`frontend/eagle/index.html`）**：
+  - 新增 `custom_tree_docs`：任一教材启用后，前端彻底跳过硬编码页码表、` · ` 拆两层与 `习题N.M` 猜章号，直接按 `user_folders` 数据树与 `sortOrder` 渲染任意多级目录（支持空目录）；未启用的老书保持完全兼容。
+- **大一统自由树与 8 层深度上限（`library_folders.py`、`frontend/eagle/index.html`）**：
+  - 层级上限从 `4` 层放宽至 `8` 层，容量上限提升至 `5000`；新增 `doc_placements`，支持把 `paper:` / `book:` 资料节点自由归入任意 `user_folder` 或文件夹根目录、与普通文件夹混合同级拖拽排序（`manual` / `sortOrder`），并在父夹自动汇总内部书/卷题目数量；删除包含资料的文件夹只释放资料回默认分组，绝不删资料或删题，且支持 `Ctrl+Z` / `undo` 完整撤销。
+- **整树 JSON 原子提交与 CLI / MCP 全量开放（`library_folders.py`、`tiyouju_cli.py`、`skills/tiyouju/`）**：
+  - 新增 `apply_tree`（CLI `tiyouju folders apply-tree` / MCP `apply_folder_tree`），支持 `--dry-run` 预览、按 `id` 或 `(parentId, name)` 稳定复用已有文件夹 ID、树内挂载资料、可选 `--sync-sections` 同步 `section`（不新建 `PublishedQuestion` 版本也不掉审核勾）及单步 `undo` 回滚目录与 `section`；同步开放 `tiyouju folders reorder`、`custom-tree`、`move <book:|paper:>` 及 `SORT_MODES` 中的 `manual`。
+- **一并包含 `2.3.3` 正式安装包**：包含 Eagle 工作台安静收口、统一毛玻璃悬浮提示、文件夹拖排撤销与详情页参考链接图标化。
+
+
+## 2.3.3
+
+**Eagle 工作台安静收口、文件夹拖排撤销、统一悬浮提示、详情页链接图标化**
+
+- **查虫遮罩、考题属性折叠、AI 建议安静化与顶栏收口（`frontend/eagle/index.html`）**：查虫中心不再挡整页；考题属性可折叠；后台补标与生成建议改图标/悬停说明；搜索缩短；去掉含糊「当前第几题」与重复「共 N 题」。
+- **文件夹手动排序、拖排、撤销与展开滚入视野（`backend/core/library_folders.py`、`frontend/eagle/index.html`）**：支持 `manual` / `sortOrder`；拖题有影子；展开后自动滚到眼前。
+- **统一自定义悬浮气泡（`frontend/eagle/index.html`）**：半透明毛玻璃；未截断不弹；左栏长名侧栏外窥；全选计数改悬停显示。
+- **详情页参考链接（`frontend/eagle/index.html`）**：去掉「开 / 复制」文字，改为链接图标直开；点输入框全选，再点取消全选。
+
+
+## 2.3.2
+
+**（未正式发 Release；改动并入 2.3.3）**
+
+
+## 2.3.1
+
+**标签打标时间右键查看、打标时间全链路保真与改题继承、真实年份/时间排序、标签时效筛选及筛选栏收口**
+
+- **仿 Eagle 标签右键菜单与打标时间透传（`library_tagging.py`、`library_browse.py`、`frontend/eagle/index.html`）**：
+  - `LibraryTagAssignment` 原有的 `created_at` 与 `updated_at` 统一透传至全量接口、`/api/library?slim=1` 列表瘦身载荷与单题/批量标签接口，老题库无需迁移即可直接回溯历史打标时间。
+  - `/eagle` 题卡底栏与右侧属性栏保持悬停纯净（不显示时间），右键点击任意标签胶囊弹出仿 Eagle 风格菜单：顶部展示相对时长、精确日期时间与来源，下方提供只看/筛选/排除、按打标时长筛选、按此标签时间排序、复制标签名与从本题移除快捷动作。
+- **打标时间全链路保真与「改题干后丢标签」P0 修复（`library.py`、`library_tagging.py`、`pipeline.py`、`library_similarity.py`）**：
+  - 修复 `library.publish()` 在编辑已入库题干生成新版时未继承旧版 `LibraryTagAssignment` 导致标签与时间丢失的问题；同步在撤销打标、原图 AI 转文字升级、重复题合并与单/批量标签合并中精确保留原始（或更早）打标时间。
+- **真实年份排序、打标/入库时间排序、标签时效筛选与顶栏收口（`library_browse.py`、`frontend/eagle/index.html`）**：
+  - 修复前端写死 `year: 2024` 导致「最新年份优先」失效的问题；新增「最近入库优先 / 最近打标优先 / 最早打标优先」排序及 `tag_age` 标签时效筛选（支持智能文件夹持久化）。
+  - 将「不排除已用」与「🕒 用题记录」从顶栏移入「筛选」展开栏的 `🕒 排除已用` 胶囊中，同步计入「筛选」徽标。
+
+
+## 2.3.0
+
+**Word 双轨直读与答案同拆、Eagle 虚拟滚动、本地查重与一题多源证据归档、A3 双栏密封线考卷及 FTS5 万题按需检索**
+
+- **Word（`.docx` / `.doc`）双轨直读与答案同拆（`word.py`、`word_extract.py`、`word_omml.py`、`word_mtef.py`、`intake.py`、`printed_answers.py`、`tiyouju_cli.py`）**：
+  - 免 OCR 秒提 `.docx` 文字、OMML 原生公式、常见 MathType 公式与内嵌图片（本机装有 Word 或 WPS 时同步兼容老版 `.doc` 静默转换）；后台优先自动调用本机 Word / WPS 静默生成原貌 PDF 留作「📄 核验证据」（无办公软件时自动降级预览兜底）；支持题后及卷尾参考答案与解析（含配图）全自动剥离归位，疑难古董公式与矢量几何图诚实标黄提醒。
+- **`/eagle` 连续丝滑虚拟滚动与公式缓存（`frontend/eagle-virtual-list.js`、`frontend/eagle/index.html`、`backend/core/views.py`、`backend/qb_server/urls.py`）**：
+  - 保留连续一滚到底的手感，可视区外自动回收卡片、缓存排好的 KaTeX 公式 HTML；实时显示「当前第 X / 共 N 题」并支持输入题序秒跳；全选依然覆盖当前筛选出的全部题目。
+- **本地相似题查重、一题多源证据归档与变式题组（`library_similarity.py`、`models.py`、`library.py`、`views.py`、`urls.py`、`frontend/app.js`、`frontend/eagle/index.html`）**：
+  - 纯离线毫秒级识别重复原题与换皮变式，并在录题审核页入口挂提醒、在 `/eagle` 提供「全库查重整理」专区；合并重复题时保留唯一正式题卡并把新卷（含学生手写错解原图）追加到「📄 核验证据」多标签切换栏；支持同源变式题组互绑与组卷时一键切换变式。
+- **考卷赋分、A3 横向双栏镜像密封线与按卷用题历史（`library_usage.py`、`library_drafts.py`、`library_pdf.py`、`library_export.py`、`library_browse.py`、`library_transfer.py`、`frontend/exam-layout.js`、`frontend/exam-export.js`、`frontend/library.css`、`frontend/eagle/eagle-print-preview.html`、`frontend/eagle/eagle-print-preview.js`、`frontend/eagle/index.html`）**：
+  - 支持单题/大题分节赋分与总分自动汇总；新增标准 A3 横向双栏版式（奇偶页自动镜像密封线），并确保屏幕打印预览、PDF 与 Word 三端版式一致；按卷合并自动记录用题历史，支持筛选「排除近期已用题」防止周测撞车。
+- **SQLite FTS5 全文检索与万题级按需数据流（`library_fts.py`、`apps.py`、`migrations/0035_publishedquestion_fts_and_display_index.py`、`management/commands/refresh_search_index.py`、`library_browse.py`、`library_tagging.py`、`library_transfer.py`、`frontend/eagle/index.html`）**：
+  - 内置 `core_publishedquestion_fts`（FTS5 Unicode61 分词 + 中文逐字 / ASCII bigram 索引）实现万题库毫秒级检索，通过 Django 信号实时同步并支持迁移与命令重建；题量超 `2000` 时自动切换按需分批加载、服务端全文搜索与跨页全选；数据库快照备份自动安全跳过 FTS5 虚拟与影子表。
+
+
 ## 2.2.11
 
 **统一全屏三区「编辑」工作台、选项扩展至 A–H、AI 推荐答案与录题 0 题待切整理**

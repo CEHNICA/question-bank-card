@@ -12,10 +12,9 @@
 // 要求：首屏走摘要，明细等回收站面板真打开了再拉。
 const test = require("node:test");
 const assert = require("node:assert/strict");
-const fs = require("node:fs");
-const path = require("node:path");
+const { eagleSource } = require("./test_eagle_source");
 
-const html = fs.readFileSync(path.join(__dirname, "eagle", "index.html"), "utf8");
+const html = eagleSource();
 
 test("Eagle 首屏不该把回收站明细全拉回来", async (t) => {
   await t.test("1. 必须有摘要模式的概念", () => {

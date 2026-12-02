@@ -1,4 +1,5 @@
 "use strict";
+const { eagleSource } = require("./test_eagle_source");
 // 题库后台补拉中断的守护测试（第十一轮：空态 / 错误态 / 加载态反馈一致性）。
 //
 // 实测发现的真缺陷（Playwright 真实浏览器 + 故障注入）：
@@ -18,8 +19,6 @@
 // 静态源码断言：喂修复前的 HTML（--html=）进来必须变红。
 
 const assert = require("node:assert/strict");
-const fs = require("node:fs");
-const path = require("node:path");
 const { it } = require("node:test");
 
 function arg(name) {
@@ -27,8 +26,8 @@ function arg(name) {
   return hit ? hit.slice(name.length + 3) : null;
 }
 
-const eaglePath = arg("html") || path.join(__dirname, "eagle", "index.html");
-const eagle = fs.readFileSync(eaglePath, "utf8");
+const eaglePath = arg("html") || "";
+const eagle = eagleSource(eaglePath);
 
 /** 取某个 try/catch 块（花括号配平），按关键词定位 try。 */
 function blockOf(src, keyword, startAt = 0) {

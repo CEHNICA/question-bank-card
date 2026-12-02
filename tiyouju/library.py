@@ -1,0 +1,477 @@
+"""读正式题库、查题、共研、组卷草稿与 OneNote 协同。"""
+
+from __future__ import annotations
+
+import json
+import urllib.error
+import urllib.parse
+import urllib.request
+import uuid
+from pathlib import Path
+
+from .core import OPTION_KEYS, TYPES, Client, CliError, find_paper, first_line
+from .ingest import paper_summary
+
+
+def cmd_library(client: Client, args) -> dict:
+    query = {"limit": str(args.limit)}
+    if getattr(args, "offset", None):
+        query["offset"] = str(max(0, int(args.offset)))
+    if getattr(args, "sort", None):
+        query["sort"] = str(args.sort)
+    if args.keywords:
+        query["q"] = " ".join(args.keywords)
+    if args.paper:
+        query["document"] = find_paper(client, args.paper)["id"]
+    if args.type:
+        query["type"] = args.type
+    if args.review:
+        query["review"] = args.review
+    if getattr(args, "answer", None):
+        query["answer"] = args.answer
+    if getattr(args, "tag", None):
+        query["tag"] = args.tag
+    if getattr(args, "has_analysis", False):
+        query["has_analysis"] = "yes"
+    if getattr(args, "untagged", False):
+        query["untagged_knowledge"] = "1"
+    if getattr(args, "exclude_used_days", None):
+        query["exclude_used_days"] = str(max(1, int(args.exclude_used_days)))
+    result = client.get("/api/library?" + urllib.parse.urlencode(query))
+    items = [
+        {
+            "id": item["id"],
+            "short_id": item.get("short_id") or f"Q-{str(item['id']).replace('-', '')[:8].lower()}",
+            "source": item.get("source_filename"),
+            "number": item.get("number"),
+            "type": item.get("question_type"),
+            "version": item.get("version"),
+            "review": (item.get("review") or {}).get("source", "human"),
+            "origin": item.get("origin") or "",
+            "section": (item.get("content") or {}).get("section", ""),
+            "stem": (item.get("content") or {}).get("stem", ""),
+            "options": (item.get("content") or {}).get("options") or {},
+            "answer": (item.get("content") or {}).get("answer", ""),
+            "tags": item.get("tags") or [],
+            "subquestions": item.get("subquestions") or 0,
+        }
+        for item in result.get("items", [])
+    ]
+    return {
+        "total": result.get("total", 0),
+        "offset": result.get("offset", 0),
+        "has_more": bool(result.get("has_more")),
+        "next_offset": result.get("next_offset"),
+        "items": items,
+    }
+
+
+def show_library(result: dict) -> str:
+    lines = [
+        f"题库里找到 {result['total']} 道" + (f"，下面是前 {len(result['items'])} 道：" if result["items"] else "。")
+    ]
+    for item in result["items"]:
+        review = "（AI 审核）" if item["review"] == "ai" else ""
+        origin = f"〔{item['origin']}〕" if item.get("origin") else ""
+        sid = item.get("short_id") or f"Q-{str(item['id']).replace('-', '')[:8].lower()}"
+        lines.append(
+            f"  [{sid}] {item['source']} 第 {item['number']} 题{review}{origin}：{first_line(item['stem'], 50)}"
+        )
+        if item.get("tags"):
+            lines.append(f"      知识点：{'、'.join(item['tags'])}")
+    return "\n".join(lines)
+
+
+def resolve_publication_id(client: Client, ref: str) -> str:
+    """支持将 Q-xxxxxxxx 短码、粘贴定位文本或 UUID 解析为标准题目 UUID。"""
+    text = str(ref or "").strip()
+    if not text:
+        raise CliError("请给出题目 UUID 或定位码（如 Q-xxxxxxxx）")
+    try:
+        return str(uuid.UUID(text))
+    except (ValueError, TypeError, AttributeError):
+        pass
+    located = client.get("/api/library/locate?" + urllib.parse.urlencode({"ref": text}))
+    pub = located.get("publication") or {}
+    pub_id = str(pub.get("id") or "").strip()
+    if not pub_id:
+        raise CliError(f"未能定位到题目：{text}")
+    return pub_id
+
+
+def cmd_locate(client: Client, args) -> dict:
+    """按短码（Q-xxxxxxxx）、UUID 或整段复制的位置信息快速定位一道已入库题。"""
+    raw_ref = " ".join(args.ref).strip()
+    if not raw_ref:
+        raise CliError("请给出要定位的题目编号或复制的位置文本")
+    return client.get("/api/library/locate?" + urllib.parse.urlencode({"ref": raw_ref}))
+
+
+def show_locate(result: dict) -> str:
+    pub = result.get("publication") or {}
+    locator = result.get("locator") or pub.get("locator") or {}
+    content = pub.get("content") or {}
+    tags = [t.get("name") for t in (pub.get("tags") or []) if isinstance(t, dict) and t.get("name")]
+    lines = [
+        f"定位成功：{locator.get('copy_text') or pub.get('id')}",
+        f"题型：{TYPES.get(pub.get('question_type'), pub.get('question_type') or '')}  版本：v{pub.get('version', 1)}  UUID：{pub.get('id')}",
+        f"题干：{content.get('stem') or '(无文字题干)'}",
+    ]
+    options = content.get("options") or {}
+    for key in OPTION_KEYS:
+        if str(options.get(key) or "").strip():
+            lines.append(f"  {key}. {options[key]}")
+    if str(content.get("answer") or "").strip():
+        lines.append(f"原卷答案：{content['answer']}")
+    if tags:
+        lines.append(f"当前标签：{'、'.join(tags)}")
+    for img in result.get("local_images") or []:
+        lines.append(f"本机原图：{img}")
+    extras = pub.get("extras") or {}
+    onenote = extras.get("onenote") if isinstance(extras, dict) else None
+    if isinstance(onenote, dict) and (onenote.get("page_id") or onenote.get("url")):
+        sid = locator.get("short_id") or f"Q-{str(pub.get('id') or '').replace('-', '')[:8].lower()}"
+        lines.append(f"OneNote 笔记：已关联（{onenote.get('title') or '答题页'}），可运行 tiyouju onenote read {sid}")
+    return "\n".join(lines)
+
+
+def cmd_onenote(client: Client, args) -> dict:
+    """只读查看或读取与题目关联的 OneNote 笔记内容与手写步骤图。"""
+    action = getattr(args, "onenote_command", None)
+    if action == "list":
+        query: dict[str, str] = {"limit": str(max(1, min(100, int(getattr(args, "limit", 50) or 50))))}
+        paper_ref = str(getattr(args, "paper", None) or "").strip()
+        if paper_ref:
+            query["document"] = find_paper(client, paper_ref)["id"]
+        q = str(getattr(args, "q", None) or "").strip()
+        if q:
+            query["q"] = q
+        days = getattr(args, "days", None)
+        if days is not None:
+            query["days"] = str(max(1, min(3650, int(days))))
+        return client.get("/api/library/onenote/notes?" + urllib.parse.urlencode(query))
+    if action == "read":
+        raw_ref = " ".join(getattr(args, "ref", None) or []).strip()
+        pub_id = resolve_publication_id(client, raw_ref)
+        include_images = not bool(getattr(args, "no_images", False))
+        max_pages = max(1, min(5, int(getattr(args, "max_pages", 3) or 3)))
+        qs = urllib.parse.urlencode({"images": "1" if include_images else "0", "max_pages": str(max_pages)})
+        return client.get(f"/api/library/{pub_id}/onenote/read?{qs}", timeout=60)
+    if action == "open":
+        raw_ref = " ".join(getattr(args, "ref", None) or []).strip()
+        pub_id = resolve_publication_id(client, raw_ref)
+        resp = client.post(f"/api/library/{pub_id}/onenote/open?wait=1", {}, timeout=30)
+        return {"action": "open", "publication_id": pub_id, **resp}
+    if action == "create":
+        raw_ref = " ".join(getattr(args, "ref", None) or []).strip()
+        pub_id = resolve_publication_id(client, raw_ref)
+        resp = client.post(f"/api/library/{pub_id}/onenote/create", {}, timeout=30)
+        return {"action": "create", "publication_id": pub_id, **resp}
+    raise CliError("请使用 onenote list、read、open 或 create")
+
+
+def show_onenote(result: dict) -> str:
+    if result.get("action") in {"open", "create"}:
+        on = result.get("onenote") or {}
+        verb = "已在桌面版 OneNote 中打开" if result["action"] == "open" else "已在 OneNote 创建并绑定笔记页"
+        nb = on.get("notebook_name") or ""
+        sec = on.get("section_name") or ""
+        loc = f"（{nb}/{sec}）" if (nb or sec) else ""
+        return f"{verb}：{on.get('title') or result.get('publication_id')}{loc}"
+    if "items" in result:
+        items = result.get("items") or []
+        lines = [
+            f"共找到 {result.get('total', len(items))} 道已关联 OneNote 的题目"
+            + (f"（显示前 {len(items)} 条）：" if items else "。")
+        ]
+        for item in items:
+            sid = item.get("short_id") or ""
+            on = item.get("onenote") or {}
+            note_title = on.get("title") or "答题页"
+            nb = on.get("notebook_name") or ""
+            sec = on.get("section_name") or ""
+            loc = f" · {nb}/{sec}" if nb or sec else ""
+            lines.append(f"  [{sid}] {item.get('source_filename')} 第 {item.get('number')} 题 → 「{note_title}」{loc}")
+            if item.get("stem_preview"):
+                lines.append(f"      {item['stem_preview']}")
+        return "\n".join(lines)
+    lines = [
+        f"OneNote 笔记：{result.get('title') or '(无标题)'}  （关联题目 {result.get('short_id')} · {result.get('source_filename')} 第 {result.get('number')} 题）"
+    ]
+    if result.get("stem_preview"):
+        lines.append(f"题干摘要：{result['stem_preview']}")
+    text = str(result.get("text") or "").strip()
+    lines.append("笔记文字：\n" + text if text else "笔记文字：（当前页以手写墨迹/图片为主，无纯文本）")
+    for img in result.get("image_paths") or []:
+        lines.append(f"手写步骤图：{img}")
+    if result.get("image_warning"):
+        lines.append(f"截图提示：{result['image_warning']}")
+    return "\n".join(lines)
+
+
+def cmd_stats(client: Client, args) -> dict:
+    """只读统计全库或指定试卷的题型、审核、答案、标签与 OneNote 关联全景。"""
+    query: dict[str, str] = {"limit": "1"}
+    on_query: dict[str, str] = {"limit": "1"}
+    paper_info = None
+    paper_ref = str(getattr(args, "paper", None) or "").strip()
+    if paper_ref:
+        paper_info = find_paper(client, paper_ref)
+        query["document"] = paper_info["id"]
+        on_query["document"] = paper_info["id"]
+    lib = client.get("/api/library?" + urllib.parse.urlencode(query))
+    notes = client.get("/api/library/onenote/notes?" + urllib.parse.urlencode(on_query))
+    usage = client.get("/api/library/usage")
+    drafts = client.get("/api/library/drafts")
+    return {
+        "paper": paper_summary(paper_info) if paper_info else None,
+        "total_questions": int(lib.get("total") or 0),
+        "facets": lib.get("facets") or {},
+        "presence": lib.get("presence") or {},
+        "tag_work": lib.get("tag_work") or {},
+        "onenote_linked_total": int(notes.get("total") or 0),
+        "usage_batches_total": int(usage.get("total") or len(usage.get("batches") or [])),
+        "drafts_total": int(drafts.get("total") or len(drafts.get("drafts") or [])),
+    }
+
+
+def show_stats(result: dict) -> str:
+    scope = f"资料《{result['paper']['name']}》" if result.get("paper") else "正式题库全局"
+    facets = result.get("facets") or {}
+    lines = [
+        f"{scope}全景统计：共 {result.get('total_questions', 0)} 道已入库题目",
+        f"  OneNote 已关联笔记：{result.get('onenote_linked_total', 0)} 道 | 出卷使用记录：{result.get('usage_batches_total', 0)} 批 | 组卷草稿：{result.get('drafts_total', 0)} 份",
+    ]
+    by_type = facets.get("type") or {}
+    if by_type:
+        type_str = "、".join(f"{TYPES.get(k, k)} {v}" for k, v in by_type.items() if v)
+        if type_str:
+            lines.append(f"  题型分布：{type_str}")
+    by_review = facets.get("review") or {}
+    if by_review:
+        lines.append(f"  审核来源：人工 {by_review.get('human', 0)} / AI {by_review.get('ai', 0)}")
+    by_ans = facets.get("answer") or {}
+    if by_ans:
+        lines.append(f"  答案情况：有答案/解析 {by_ans.get('yes', 0)} / 暂缺 {by_ans.get('no', 0)}")
+    return "\n".join(lines)
+
+
+def cmd_detail(client: Client, args) -> dict:
+    """读取已入库题目的完整详情：定位信息、版本历史、一题多源证据、已保存答案解析及本机原图。"""
+    raw_ref = " ".join(getattr(args, "ref", None) or []).strip()
+    if not raw_ref:
+        raise CliError("请给出题目编号（Q-xxxxxxxx）、UUID 或定位文本")
+    located = client.get("/api/library/locate?" + urllib.parse.urlencode({"ref": raw_ref}))
+    pub = located.get("publication") or {}
+    pub_id = str(pub.get("id") or "").strip()
+    if not pub_id:
+        raise CliError(f"未能定位到题目：{raw_ref}")
+    detail = client.get(f"/api/library/{pub_id}")
+    sol = client.get(f"/api/library/{pub_id}/solution")
+    return {
+        "publication": detail.get("publication") or pub,
+        "locator": located.get("locator") or pub.get("locator") or {},
+        "local_images": located.get("local_images") or [],
+        "history": detail.get("history") or [],
+        "versions": detail.get("versions") or [],
+        "sources": detail.get("sources") or [],
+        "solution": sol.get("solution"),
+        "previous_solution": sol.get("previous_solution"),
+    }
+
+
+def show_detail(result: dict) -> str:
+    pub = result.get("publication") or {}
+    locator = result.get("locator") or {}
+    content = pub.get("content") or {}
+    sid = locator.get("short_id") or f"Q-{str(pub.get('id') or '').replace('-', '')[:8].lower()}"
+    lines = [
+        f"[{sid}] {pub.get('source_filename') or ''} 第 {pub.get('number')} 题 · v{pub.get('version', 1)} · {TYPES.get(pub.get('question_type'), pub.get('question_type') or '')}",
+        f"题干：{content.get('stem') or '(无文字题干)'}",
+    ]
+    options = content.get("options") or {}
+    for key in OPTION_KEYS:
+        if str(options.get(key) or "").strip():
+            lines.append(f"  {key}. {options[key]}")
+    sol = result.get("solution") or {}
+    ans = sol.get("answer") or content.get("answer") or ""
+    ana = sol.get("analysis") or content.get("analysis") or ""
+    if ans:
+        lines.append(f"当前答案：{ans}")
+    if ana:
+        lines.append(f"当前解析：{first_line(str(ana), 140)}")
+    tags = [t.get("name") for t in (pub.get("tags") or []) if isinstance(t, dict) and t.get("name")]
+    if tags:
+        lines.append(f"已贴标签：{'、'.join(tags)}")
+    sources = result.get("sources") or []
+    history = result.get("history") or []
+    lines.append(f"溯源与版本：{len(sources)} 份原卷证据 · 共 {len(history)} 个版本")
+    for img in result.get("local_images") or []:
+        lines.append(f"本机原图：{img}")
+    return "\n".join(lines)
+
+
+def cmd_tags(client: Client, args) -> dict:
+    """只读查看当前用户的知识点与解题方法标签目录（绝不修改目录结构）。"""
+    data = client.get("/api/library/tags")
+    kind = str(getattr(args, "kind", None) or "").strip()
+    tags = list(data.get("tags") or [])
+    if kind:
+        tags = [t for t in tags if t.get("kind") == kind]
+    return {
+        "kind": kind or "all",
+        "total": len(tags),
+        "published_questions": data.get("published_questions", 0),
+        "tagged_questions": data.get("tagged_questions", 0),
+        "questions_pending_review": data.get("questions_pending_review", 0),
+        "tags": tags,
+    }
+
+
+def show_tags(result: dict) -> str:
+    tags = result.get("tags") or []
+    lines = [
+        f"标签目录（筛选：{result.get('kind', 'all')}）：共 {result.get('total', len(tags))} 个标签 "
+        f"| 全库 {result.get('published_questions', 0)} 题，已贴标 {result.get('tagged_questions', 0)} 题"
+    ]
+    for t in tags[:40]:
+        kind_label = "方法" if t.get("kind") == "method" else "知识点"
+        lines.append(
+            f"  [{kind_label}] {t.get('name')}（直接 {t.get('count', 0)} / 含子级 {t.get('subtree_count', 0)} 题）"
+        )
+    if len(tags) > 40:
+        lines.append(f"  ……还有 {len(tags) - 40} 个标签（加 --json 查看完整目录）")
+    return "\n".join(lines)
+
+
+def cmd_usage(client: Client, args) -> dict:
+    """只读查看近期组卷/打印用题记录，防止新组卷与近期周测/考试撞车。"""
+    data = client.get("/api/library/usage")
+    limit = max(1, min(100, int(getattr(args, "limit", 20) or 20)))
+    batches = list(data.get("batches") or [])[:limit]
+    return {"total": int(data.get("total") or len(data.get("batches") or [])), "batches": batches}
+
+
+def show_usage(result: dict) -> str:
+    batches = result.get("batches") or []
+    lines = [
+        f"共 {result.get('total', len(batches))} 条近期组卷记录"
+        + (f"（显示前 {len(batches)} 条）：" if batches else "。")
+    ]
+    for b in batches:
+        lines.append(
+            f"  [{b.get('id', '')[:8]}] 《{b.get('title')}》 · {len(b.get('ids') or [])} 题 · {b.get('paper_spec', 'a4')} · {str(b.get('created_at') or '')[:10]}"
+        )
+    return "\n".join(lines)
+
+
+def _draft_print_options(args, existing: dict | None = None) -> dict:
+    opts = dict(existing or {})
+    if getattr(args, "paper_spec", None):
+        opts["paper_spec"] = args.paper_spec
+    if getattr(args, "document", None):
+        opts["document"] = args.document
+    if getattr(args, "scoring", None) is True:
+        opts["scoring_enabled"] = True
+    elif getattr(args, "scoring", None) is False:
+        opts["scoring_enabled"] = False
+    return opts
+
+
+def cmd_drafts(client: Client, args) -> dict:
+    """查看或保存组卷草稿（严禁通过 CLI/MCP 删除草稿）。"""
+    action = getattr(args, "drafts_command", None) or "list"
+    if action == "list":
+        return client.get("/api/library/drafts")
+    if action == "show":
+        return client.get(f"/api/library/drafts/{args.draft_id}")
+    if action == "create":
+        file_path = getattr(args, "file", None)
+        if file_path:
+            payload = json.loads(Path(file_path).expanduser().read_text(encoding="utf-8-sig"))
+            if not isinstance(payload, dict):
+                raise CliError("草稿 JSON 文件必须是对象")
+            return client.post("/api/library/drafts", payload)
+        raw_qids = list(getattr(args, "questions", None) or [])
+        if not raw_qids:
+            raise CliError("请用 --questions 指定至少一道题目（短码或 UUID），或用 --file 传草稿 JSON")
+        resolved_ids = [resolve_publication_id(client, ref) for ref in raw_qids]
+        title = str(getattr(args, "title", None) or "").strip()
+        if not title:
+            raise CliError("请用 --title 指定试卷草稿标题")
+        body: dict = {"title": title, "ids": resolved_ids}
+        opts = _draft_print_options(args)
+        if opts:
+            body["print_options"] = opts
+        return client.post("/api/library/drafts", body)
+    if action == "update":
+        cur_resp = client.get(f"/api/library/drafts/{args.draft_id}")
+        cur = cur_resp.get("draft") or {}
+        if not cur:
+            raise CliError(f"找不到组卷草稿 {args.draft_id}")
+        raw_qids = getattr(args, "questions", None)
+        ids = [resolve_publication_id(client, ref) for ref in raw_qids] if raw_qids else list(cur.get("ids") or [])
+        title = str(getattr(args, "title", None) or cur.get("title") or "").strip()
+        opts = _draft_print_options(args, cur.get("print_options") or {})
+        body = {"title": title, "ids": ids, "print_options": opts, "revision": cur.get("revision")}
+        return client.put(f"/api/library/drafts/{cur['id']}", body)
+    raise CliError("请使用 drafts list、show、create 或 update")
+
+
+def show_drafts(result: dict) -> str:
+    if "draft" in result:
+        d = result["draft"]
+        opts = d.get("print_options") or {}
+        return (
+            f"组卷草稿：[{d.get('id')}] 《{d.get('title')}》（v{d.get('revision', 1)}）\n"
+            f"  题数：{len(d.get('ids') or [])} 道 · 版式：{opts.get('paper_spec', 'a4')} · 卷种：{opts.get('document', 'questions')} · 赋分：{'开' if opts.get('scoring_enabled') else '关'}"
+        )
+    drafts = result.get("drafts") or []
+    lines = [f"共 {result.get('total', len(drafts))} 份组卷草稿："]
+    for d in drafts:
+        lines.append(
+            f"  [{d.get('id', '')[:8]}] 《{d.get('title')}》 · {len(d.get('ids') or [])} 题 · 更新于 {str(d.get('updated_at') or '')[:16]}"
+        )
+    return "\n".join(lines)
+
+
+def cmd_dedup(client: Client, _args) -> dict:
+    """只读扫描潜在重题簇、相似变式建议与已有变式题组（绝不自动合并或删题）。"""
+    return client.get("/api/library/dedup/scan", timeout=60)
+
+
+def show_dedup(result: dict) -> str:
+    dups = result.get("duplicate_groups") or []
+    sugg = result.get("variant_suggestions") or []
+    groups = result.get("variant_groups") or []
+    lines = [f"重题与变式扫描：疑似重题簇 {len(dups)} 组 · 变式建议 {len(sugg)} 对 · 已建变式组 {len(groups)} 组"]
+    for g in dups[:10]:
+        items = g.get("items") or []
+        sids = "、".join(it.get("short_id") or it.get("id", "")[:8] for it in items)
+        lines.append(f"  [重题 {g.get('score', 0):.0%}] {sids}")
+    for s in sugg[:10]:
+        a, b = s.get("a") or {}, s.get("b") or {}
+        lines.append(f"  [建议变式 {s.get('score', 0):.0%}] {a.get('short_id', '')} ↔ {b.get('short_id', '')}")
+    return "\n".join(lines)
+
+
+def cmd_variants(client: Client, args) -> dict:
+    """将多道入库题目绑定为可互换变式题组，或解除某道题的绑定（均可在软件或 CLI 互逆还原）。"""
+    action = getattr(args, "variants_command", None)
+    if action == "bind":
+        refs = list(getattr(args, "questions", None) or [])
+        if len(refs) < 2:
+            raise CliError("绑定变式题至少需要指定 2 道题")
+        pub_ids = [resolve_publication_id(client, ref) for ref in refs]
+        return client.post("/api/library/variants/bind", {"publication_ids": pub_ids})
+    if action == "unbind":
+        pub_id = resolve_publication_id(client, getattr(args, "question", ""))
+        return client.post("/api/library/variants/unbind", {"publication_id": pub_id})
+    raise CliError("请使用 variants bind 或 variants unbind")
+
+
+def show_variants(result: dict) -> str:
+    if result.get("variant_group_id") and result.get("items"):
+        sids = "、".join(it.get("short_id") or it.get("id", "")[:8] for it in result["items"])
+        return f"已绑定变式题组 {result['variant_group_id']}：{sids}"
+    return "已完成变式题组操作。"

@@ -3,12 +3,20 @@ name: release
 # 打个 v 开头的标签（比如 v1.26.28）就自动出安装包、自动发 Release。
 # 标签必须跟 backend/core/version.py 里的 APP_VERSION 对得上 —— 打包脚本开头就会查，
 # 对不上直接停手，不会装出一个版本号是假的包。
+#
+# 签名：仓库配了 SignPath 凭证（SIGNPATH_API_TOKEN / SIGNPATH_ORG_ID）就走签名通道，
+# 每一步签名与校验都必须通过；没配就走未签名通道，Release 标题与说明写明「未签名版」。
+# 两条路都不静默：check_release_signing.ps1 会把 enabled 写进 GITHUB_OUTPUT，
+# 下面八个签名步骤按它门控。
 on:
   push:
     tags: ["v*"]
 
 permissions:
   contents: write
+
+concurrency:
+  group: release-${{ github.ref }}
 
 jobs:
   release:
@@ -21,7 +29,7 @@ jobs:
           python-version: "3.12"
       - uses: actions/setup-node@v7.0.0
         with:
-          node-version: "22"
+          node-version: "24"
 
       - name: Work out the version
         id: version
@@ -30,6 +38,18 @@ jobs:
           $version = '${{ github.ref_name }}'.TrimStart('v')
           "version=$version" >> $env:GITHUB_OUTPUT
           Write-Host "这个标签对应版本 $version"
+
+      - name: Check SignPath configuration
+        id: signpath
+        env:
+          SIGNPATH_API_TOKEN: ${{ secrets.SIGNPATH_API_TOKEN }}
+          SIGNPATH_ORG_ID: ${{ secrets.SIGNPATH_ORG_ID }}
+          SIGNPATH_PROJECT_VAR: ${{ vars.SIGNPATH_PROJECT_SLUG }}
+          SIGNPATH_PROJECT_SEC: ${{ secrets.SIGNPATH_PROJECT_SLUG }}
+          SIGNPATH_POLICY_VAR: ${{ vars.SIGNPATH_POLICY_SLUG }}
+          SIGNPATH_POLICY_SEC: ${{ secrets.SIGNPATH_POLICY_SLUG }}
+        shell: pwsh
+        run: ./packaging/check_release_signing.ps1
 
       - name: Install Inno Setup 7
         shell: pwsh
@@ -55,19 +75,110 @@ jobs:
           python -m ruff format --check backend tools
           npm run lint
           python -m mypy --config-file pyproject.toml backend/core
-          python -m unittest test_launcher test_backup test_app_window test_credential_dialog test_packaging test_assistant_setup test_create_shortcut test_dev_script
+          python -m unittest test_launcher test_update_handoff test_backup test_app_window test_exit_dialog test_credential_dialog test_packaging test_release_signing test_assistant_setup test_create_shortcut test_dev_script
           Push-Location backend; try { $env:QB_EXPORT_BROWSER_TEST = '1'; python manage.py test core } finally { Pop-Location }
           node --test frontend/test_*.js
+          node --test website/test_*.mjs
+          npm --prefix community ci --no-audit --no-fund
+          npm --prefix community run typecheck
+          npm --prefix community test
+          npm --prefix community run build
 
       - name: Build the installer and the portable folder
         shell: pwsh
         run: |
           powershell -NoProfile -File packaging/build.ps1 -Version '${{ steps.version.outputs.version }}'
 
+      - name: Stage unsigned app executables for SignPath
+        if: steps.signpath.outputs.enabled == 'true'
+        shell: pwsh
+        run: |
+          $stage = "packaging/dist/unsigned-app-exes"
+          New-Item -ItemType Directory -Path $stage -Force | Out-Null
+          Copy-Item "packaging/dist/QuestionBankCard/QuestionBankCard.exe" -Destination $stage -Force
+          Copy-Item "packaging/dist/QuestionBankCard/tiyouju.exe" -Destination $stage -Force
+
+      - name: Upload unsigned app executables
+        if: steps.signpath.outputs.enabled == 'true'
+        id: upload-unsigned-app
+        uses: actions/upload-artifact@v4
+        with:
+          name: unsigned-app-exes-${{ steps.version.outputs.version }}
+          path: packaging/dist/unsigned-app-exes/*.exe
+          if-no-files-found: error
+          retention-days: 1
+
+      - name: Sign app executables with SignPath
+        if: steps.signpath.outputs.enabled == 'true'
+        uses: signpath/github-action-submit-signing-request@v3
+        with:
+          api-token: ${{ secrets.SIGNPATH_API_TOKEN }}
+          organization-id: ${{ secrets.SIGNPATH_ORG_ID }}
+          project-slug: ${{ steps.signpath.outputs.project_slug }}
+          signing-policy-slug: ${{ steps.signpath.outputs.policy_slug }}
+          github-artifact-id: ${{ steps.upload-unsigned-app.outputs.artifact-id }}
+          wait-for-completion: true
+          output-artifact-directory: packaging/dist/signed-app-exes
+
+      - name: Rebuild installer with signed app executables
+        if: steps.signpath.outputs.enabled == 'true'
+        shell: pwsh
+        run: |
+          foreach ($exeName in @('QuestionBankCard.exe', 'tiyouju.exe')) {
+            $signed = Get-ChildItem "packaging/dist/signed-app-exes" -Recurse -Filter $exeName -File | Select-Object -First 1
+            if (-not $signed) { throw "未找到签名后的 $exeName" }
+            $sig = Get-AuthenticodeSignature -LiteralPath $signed.FullName
+            if ($sig.Status -ne 'Valid') { throw "$exeName 签名校验未通过: $($sig.Status)" }
+            Copy-Item -LiteralPath $signed.FullName -Destination "packaging/dist/QuestionBankCard/$exeName" -Force
+          }
+          powershell -NoProfile -File packaging/build.ps1 -Version '${{ steps.version.outputs.version }}' -InstallerOnly
+
+      - name: Upload unsigned installer
+        if: steps.signpath.outputs.enabled == 'true'
+        id: upload-unsigned-installer
+        uses: actions/upload-artifact@v4
+        with:
+          name: unsigned-installer-${{ steps.version.outputs.version }}
+          path: packaging/dist/installer/TiYouJu-Setup-${{ steps.version.outputs.version }}.exe
+          if-no-files-found: error
+          retention-days: 1
+
+      - name: Sign installer with SignPath
+        if: steps.signpath.outputs.enabled == 'true'
+        uses: signpath/github-action-submit-signing-request@v3
+        with:
+          api-token: ${{ secrets.SIGNPATH_API_TOKEN }}
+          organization-id: ${{ secrets.SIGNPATH_ORG_ID }}
+          project-slug: ${{ steps.signpath.outputs.project_slug }}
+          signing-policy-slug: ${{ steps.signpath.outputs.policy_slug }}
+          github-artifact-id: ${{ steps.upload-unsigned-installer.outputs.artifact-id }}
+          wait-for-completion: true
+          output-artifact-directory: packaging/dist/signed-installer
+
+      - name: Apply signed installer before checksums
+        if: steps.signpath.outputs.enabled == 'true'
+        shell: pwsh
+        run: |
+          $version = '${{ steps.version.outputs.version }}'
+          $targetName = "TiYouJu-Setup-$version.exe"
+          $signed = Get-ChildItem "packaging/dist/signed-installer" -Recurse -Filter $targetName -File | Select-Object -First 1
+          if (-not $signed) { throw "未找到签名后的 $targetName" }
+          $sig = Get-AuthenticodeSignature -LiteralPath $signed.FullName
+          if ($sig.Status -ne 'Valid') { throw "$targetName 签名校验未通过: $($sig.Status)" }
+          Copy-Item -LiteralPath $signed.FullName -Destination "packaging/dist/installer/$targetName" -Force
+
+      - name: Verify all release signatures and timestamps
+        if: steps.signpath.outputs.enabled == 'true'
+        shell: pwsh
+        run: |
+          ./packaging/verify_release_signatures.ps1 `
+            -BundleRoot 'packaging/dist/QuestionBankCard' `
+            -InstallerPath 'packaging/dist/installer/TiYouJu-Setup-${{ steps.version.outputs.version }}.exe'
+
       - name: Assemble the public assets
         run: python packaging/make_release_essentials.py ${{ steps.version.outputs.version }}
 
-      - name: Create the release
+      - name: Upload and verify the release before publishing
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         shell: pwsh
@@ -75,29 +186,28 @@ jobs:
           $version = '${{ steps.version.outputs.version }}'
           $notes = "docs/release-notes-v$version.md"
           if (-not (Test-Path $notes)) { throw "找不到单版说明 $notes" }
-          # 可以重跑：同一个版本再次出包时，如果已经发布过，
-          # 就改一下它的说明和文件，不要再创建一次。
-          $existing = gh release view "v$version" --repo $env:GITHUB_REPOSITORY --json tagName --jq .tagName 2>$null
-          if ($existing) {
-            Write-Host "v$version 已经发布过，改说明和文件"
-            gh release edit "v$version" `
-              --repo $env:GITHUB_REPOSITORY `
-              --title "题有据 $version" `
-              --notes-file $notes
-          } else {
-            gh release create "v$version" `
-              --repo $env:GITHUB_REPOSITORY `
-              --title "题有据 $version" `
-              --notes-file $notes
-          }
+          $title = if ('${{ steps.signpath.outputs.enabled }}' -eq 'true') { "题有据 $version" } else { "题有据 $version（未签名版）" }
+          $commit = git rev-parse HEAD
+          if ($LASTEXITCODE -ne 0) { throw '无法读取当前 Git 提交。' }
+          . ./packaging/release-github.ps1
+          Publish-GitHubRelease -Repository $env:GITHUB_REPOSITORY -Version $version -Commit ($commit.Trim()) `
+            -Title $title -NotesFile $notes -AssetDirectory "packaging/dist/releases/$version-public"
 
-      - name: Upload the assets
-        env:
-          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+      - name: Warm website release mirror
         shell: pwsh
+        continue-on-error: true
         run: |
-          $version = '${{ steps.version.outputs.version }}'
-          $assets = "packaging/dist/releases/$version-public"
-          Get-ChildItem $assets -File | ForEach-Object {
-            gh release upload "v$version" $_.FullName --repo $env:GITHUB_REPOSITORY --clobber
+          try {
+            $meta = Invoke-RestMethod -Uri "https://tiyouju.com/api/latest-release?refresh=1" -TimeoutSec 20
+            Write-Host "官网同步已触发: $($meta.tag)"
+            foreach ($path in @('/download/SHA256SUMS.txt', '/download/install.ps1', '/download/skill', '/download/installer', '/download/portable')) {
+              try {
+                Invoke-WebRequest -Uri "https://tiyouju.com$path" -OutFile $null -TimeoutSec 60 -UseBasicParsing | Out-Null
+                Write-Host "已预热 $path"
+              } catch {
+                Write-Host "预热 $path 跳过: $($_.Exception.Message)"
+              }
+            }
+          } catch {
+            Write-Host "官网同步触发跳过: $($_.Exception.Message)"
           }

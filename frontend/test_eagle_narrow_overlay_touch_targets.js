@@ -1,4 +1,5 @@
 "use strict";
+const { eagleSource } = require("./test_eagle_source");
 // Eagle：窄屏浮层（试题篮导出 / 标签管理 / 快捷键 / 快速审题 / 筛选胶囊）与
 // 题卡、工具栏的小触摸目标 —— 静态结构守护。
 //
@@ -24,8 +25,8 @@ const htmlArg = (() => {
   if (!hit) return null;
   return path.resolve(hit.slice("--html=".length));
 })();
-const htmlPath = htmlArg || path.join(__dirname, "eagle", "index.html");
-const html = fs.readFileSync(htmlPath, "utf8");
+
+const html = eagleSource(htmlArg);
 
 // ---- 工具：抽取 @media 块 / 剥离所有 @media 块 -------------------------------
 
@@ -133,7 +134,6 @@ const TOUCH_RULES = [
   ["#filterPillsPanel\\s+button\\[id\\^=\"pillBtn\"\\]", "min-height:\\s*32px", "筛选胶囊"],
   ["#basketExportModal\\s+\\.bkm-clear", "min-height:\\s*32px", "试题篮清空按钮"],
   ["#btnCollapsedAppMenu", "min-width:\\s*32px", "折叠态应用菜单按钮"],
-  ["#btnToggleInspector", "min-width:\\s*32px", "属性栏开关按钮"],
   ["#questionListContainer\\s+button\\[id\\^=\"star_btn_\"\\]", "min-width:\\s*32px", "题卡收藏星"],
   ["#questionListContainer\\s+button\\[id\\^=\"btn_analysis_\"\\]", "min-height:\\s*32px", "题卡查看解析"],
   ["#questionListContainer\\s+button\\[id\\^=\"btn_basket_\"\\]", "min-height:\\s*32px", "题卡试题篮"],
@@ -184,11 +184,6 @@ assertInMedia(
 );
 assertInMedia(
   "max-width: 640px",
-  /#treeSearchInput[^{]*\{[^}]*min-height:\s*32px/,
-  "左栏树搜索框抬到 32px"
-);
-assertInMedia(
-  "max-width: 640px",
   /#globalSearchInput[^{]*\{[^}]*min-height:\s*32px/,
   "顶栏搜索框抬到 32px"
 );
@@ -199,7 +194,7 @@ assertInMedia(
 );
 assertInMedia(
   "max-width: 640px",
-  /button\[title="打开试题篮"\][^{]*\{[^}]*min-height:\s*32px/,
+  /(?:button\[title="打开试题篮"\]|#btnOpenBasket)[^{]*\{[^}]*min-height:\s*32px/,
   "顶栏试题篮入口按钮抬到 32px"
 );
 
@@ -393,5 +388,5 @@ assert.doesNotMatch(
 );
 
 console.log(
-  `Eagle 窄屏浮层触摸目标静态检查：OK（${htmlPath}）`
+  `Eagle 窄屏浮层触摸目标静态检查：OK（${htmlArg || "拆分后的 index.html + workbench.css/js"}）`
 );

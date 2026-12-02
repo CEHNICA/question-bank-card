@@ -13,10 +13,9 @@
 //   4. 断点之上行为不变（不自动收起）。
 const test = require("node:test");
 const assert = require("node:assert/strict");
-const fs = require("node:fs");
-const path = require("node:path");
+const { eagleSource } = require("./test_eagle_source");
 
-const html = fs.readFileSync(path.join(__dirname, "eagle", "index.html"), "utf8");
+const html = eagleSource();
 
 test("窄屏下左栏别再把正文挤成一条缝", async (t) => {
   await t.test("1. 有窄屏断点和自动收起函数", () => {
@@ -41,7 +40,7 @@ test("窄屏下左栏别再把正文挤成一条缝", async (t) => {
   });
 
   await t.test("2. 用户手动开合过就听用户的", () => {
-    const fn = html.match(/function toggleLeftSidebar\([\s\S]{0,1200}?\n {4}\}/);
+    const fn = html.match(/function toggleLeftSidebar\([\s\S]{0,1800}?\n {4}\}/);
     assert.ok(fn, "应能找到 toggleLeftSidebar");
     assert.ok(
       /leftSidebarUserPref = collapsed;/.test(fn[0]),
@@ -72,7 +71,7 @@ test("窄屏下左栏别再把正文挤成一条缝", async (t) => {
   });
 
   await t.test("4. 初始化和窗口缩放都要跟", () => {
-    const init = html.match(/async function init\([\s\S]{0,1500}?\n {4}\}/);
+    const init = html.match(/async function init\([\s\S]{0,6000}?\n {4}\}/);
     assert.ok(init, "应能找到 init");
     assert.ok(
       /applyResponsiveLeftSidebar\(\);/.test(init[0]),

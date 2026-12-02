@@ -2,11 +2,15 @@
 
 from __future__ import annotations
 
+import re
 import uuid
+from datetime import UTC, datetime, timedelta
 
 from django.db import models
-from django.db.models import Count, Exists, F, Max, Min, OuterRef
+from django.db.models import Count, Exists, F, Max, Min, OuterRef, Subquery
 from django.http import HttpResponseNotAllowed
+from django.utils import timezone
+from django.utils.dateparse import parse_datetime
 from django.views.decorators.csrf import csrf_exempt
 
 from . import features, library, library_ai_settings, library_jobs, qtypes
@@ -30,7 +34,20 @@ BULK_LIMIT_CAP = 1000
 # 那条详情接口走的是完整载荷，一个字段都没少。
 SLIM_DROP_CONTENT_KEYS = ("review", "source_group")
 SLIM_TAG_KEYS = ("id", "name", "kind", "color")
-SLIM_ASSIGNMENT_KEYS = ("source", "needs_review")
+SLIM_ASSIGNMENT_KEYS = ("source", "needs_review", "created_at", "updated_at")
+TAG_AGE_PRESETS: dict[str, tuple[str, int]] = {
+    "within_7d": ("gte", 7),
+    "within_30d": ("gte", 30),
+    "older_30d": ("lt", 30),
+    "older_90d": ("lt", 90),
+    "older_180d": ("lt", 180),
+    "older_365d": ("lt", 365),
+}
+TAG_TIME_SORTS = {"tagged_desc", "tagged_asc"}
+ONENOTE_SORTS = {"onenote_desc", "onenote_asc"}
+_VIEWED_WITHIN_RE = re.compile(r"^(\d{1,4})d$")
+_VIEWED_OLDER_RE = re.compile(r"^older_(\d{1,4})d$")
+VIEWED_MAX_DAYS = 3650
 # 「原卷顺序」承诺的是这份资料上印出来的先后。试卷的题号本身就是那个先后，
 # 教材不是：每章的习题都从 1 重新编，真库两本教材里「第 1 题」各有 94 / 82 张，
 # 按题号排等于把各章的「第 1 题」堆在一起（698 张里只有 14 张落在书上位置）。
@@ -49,7 +66,32 @@ SORTS = {
     # 有了这个键，首屏就能只取一批先把卡片画出来，剩下的后台补 —— 批次边界
     # 必须跟显示顺序对齐，不然补进来的题会把屏幕上这批挤下去。
     "display": ("number", "-published_at", "-id"),
+    # 按最近浏览时间排序（最近看过的在前 / 越久没看的在前）
+    "viewed_desc": (models.F("last_viewed_at").desc(nulls_last=True), "-published_at", "-id"),
+    "viewed_asc": (models.F("last_viewed_at").asc(nulls_last=True), "published_at", "id"),
 }
+
+
+def parse_viewed_window(raw: str) -> tuple[str, int | None] | None:
+    """解析 viewed 查询参数：any / <N>d（近 N 天内看过）/ older_<N>d（超过 N 天前看过）。"""
+    token = str(raw or "").strip().lower()
+    if not token:
+        return None
+    if token == "any":
+        return ("any", None)
+    match = _VIEWED_WITHIN_RE.match(token)
+    if match:
+        days = int(match.group(1))
+        if 1 <= days <= VIEWED_MAX_DAYS:
+            return ("within", days)
+        return None
+    match = _VIEWED_OLDER_RE.match(token)
+    if match:
+        days = int(match.group(1))
+        if 1 <= days <= VIEWED_MAX_DAYS:
+            return ("older", days)
+        return None
+    return None
 
 
 class BrowseError(ValueError):
@@ -92,7 +134,17 @@ def library_rows(params, *, omit: str = ""):
             rows = rows.none()
     kind = params.get("type", "").strip()
     if kind and omit != "type":
-        rows = rows.filter(question_type=kind)
+        kinds = [part.strip() for part in kind.split(",") if part.strip()]
+        if len(kinds) == 1:
+            rows = rows.filter(question_type=kinds[0])
+        elif len(kinds) > 1:
+            rows = rows.filter(question_type__in=kinds)
+    has_analysis = str(params.get("has_analysis", "")).strip()
+    if has_analysis == "yes":
+        no_analysis = (models.Q(content__analysis="") | models.Q(content__analysis__isnull=True)) & (
+            models.Q(extras__solution_id="") | models.Q(extras__solution_id__isnull=True)
+        )
+        rows = rows.exclude(no_analysis)
     review = params.get("review", "").strip()
     if review in library.APPROVAL_SOURCES and omit != "review":
         rows = rows.filter(review_source=review)
@@ -119,8 +171,17 @@ def library_rows(params, *, omit: str = ""):
                 continue
         return list(dict.fromkeys(result))
 
+    def _tag_age_filter_kwargs(raw: str) -> dict:
+        spec = TAG_AGE_PRESETS.get(str(raw or "").strip())
+        if spec is None:
+            return {}
+        op, days = spec
+        cutoff = timezone.now() - timedelta(days=days)
+        return {f"created_at__{op}": cutoff}
+
     if omit != "tag":
         all_ids, any_ids, excluded = tag_ids("tag_all"), tag_ids("tag_any"), tag_ids("tag_not")
+        age_kwargs = _tag_age_filter_kwargs(params.get("tag_age", ""))
         from .library_tagging import descendant_ids, relation_context
 
         context = relation_context() if all_ids or any_ids or excluded else {}
@@ -132,6 +193,7 @@ def library_rows(params, *, omit: str = ""):
                             publication_id=OuterRef("pk"),
                             tag_id__in=descendant_ids([tag_id], context=context),
                             needs_review=False,
+                            **age_kwargs,
                         )
                     )
                 )
@@ -142,7 +204,14 @@ def library_rows(params, *, omit: str = ""):
                         publication_id=OuterRef("pk"),
                         tag_id__in=descendant_ids(any_ids, context=context),
                         needs_review=False,
+                        **age_kwargs,
                     )
+                )
+            )
+        if age_kwargs and not all_ids and not any_ids:
+            rows = rows.filter(
+                Exists(
+                    LibraryTagAssignment.objects.filter(publication_id=OuterRef("pk"), needs_review=False, **age_kwargs)
                 )
             )
         if excluded:
@@ -166,10 +235,52 @@ def library_rows(params, *, omit: str = ""):
             rows = rows.filter(
                 models.Q(tag_suggestions__status="pending") | models.Q(tag_assignments__needs_review=True)
             ).distinct()
-    for term in params.get("q", "").split()[:8]:
-        key = library.search_key(term)
-        if key:
-            rows = rows.filter(search_text__contains=key)
+    from . import library_fts
+
+    rows, _search_engine = library_fts.apply_fts_search(rows, params.get("q", ""))
+    if omit != "viewed":
+        viewed_spec = parse_viewed_window(params.get("viewed", ""))
+        viewed_source = str(params.get("viewed_source", "") or "").strip().lower()
+        if viewed_spec is not None and viewed_source == "onenote":
+            matched_ids = _matching_onenote_ids(rows, viewed_spec)
+            rows = rows.filter(pk__in=matched_ids) if matched_ids else rows.none()
+        elif viewed_spec is not None:
+            mode, days = viewed_spec
+            if mode == "any":
+                rows = rows.filter(last_viewed_at__isnull=False)
+            elif mode == "within" and days is not None:
+                cutoff = timezone.now() - timedelta(days=days)
+                rows = rows.filter(last_viewed_at__isnull=False, last_viewed_at__gte=cutoff)
+            elif mode == "older" and days is not None:
+                cutoff = timezone.now() - timedelta(days=days)
+                rows = rows.filter(last_viewed_at__isnull=False, last_viewed_at__lt=cutoff)
+    if omit != "usage":
+        exclude_days = str(params.get("exclude_used_days", "")).strip()
+        exclude_batch = str(params.get("exclude_used_batch", "")).strip()
+        if exclude_days or exclude_batch:
+            from . import library_usage
+
+            used_excluded: set[str] = set()
+            if exclude_days == "all":
+                used_excluded |= library_usage.excluded_ids_within_days(0)
+            elif exclude_days:
+                try:
+                    days_val = int(exclude_days)
+                    if days_val > 0:
+                        used_excluded |= library_usage.excluded_ids_within_days(days_val)
+                except ValueError:
+                    pass
+            if exclude_batch:
+                used_excluded |= library_usage.excluded_ids_for_batch(exclude_batch)
+            if used_excluded:
+                excluded_uuids = []
+                for raw_id in used_excluded:
+                    try:
+                        excluded_uuids.append(uuid.UUID(raw_id))
+                    except ValueError:
+                        continue
+                if excluded_uuids:
+                    rows = rows.exclude(pk__in=excluded_uuids)
     return rows
 
 
@@ -188,6 +299,7 @@ def _active_facets(params) -> set[str]:
         active.add("body_mode")
     if (
         str(params.get("tag", "")).strip()
+        or str(params.get("tag_age", "")).strip() in TAG_AGE_PRESETS
         or params.get("untagged_knowledge") == "true"
         or params.get("tag_review") == "true"
     ):
@@ -622,6 +734,76 @@ def selected_tag_names(params) -> dict:
     return {tag_id: names[tag_id] for tag_id in dict.fromkeys(ids) if tag_id in names}
 
 
+def _matching_onenote_ids(rows, viewed_spec: tuple[str, int | None]) -> list[uuid.UUID]:
+    """按 OneNote 最近活动时间（兼容极早期关联回退浏览时间）筛选匹配的入库题 UUID。"""
+    from . import library_onenote
+
+    mode, days = viewed_spec
+    cutoff = (timezone.now() - timedelta(days=days)) if days is not None else None
+    matched: list[uuid.UUID] = []
+    for pk, extras, last_viewed_at in rows.exclude(extras={}).values_list("id", "extras", "last_viewed_at"):
+        onenote = extras.get("onenote") if isinstance(extras, dict) else None
+        if not library_onenote.has_onenote_link(onenote):
+            continue
+        if mode == "any":
+            matched.append(pk)
+            continue
+        activity_dt = library_onenote.onenote_activity_dt(onenote, fallback=last_viewed_at)
+        if activity_dt is None or cutoff is None:
+            continue
+        if mode == "within" and activity_dt >= cutoff or mode == "older" and activity_dt < cutoff:
+            matched.append(pk)
+    return matched
+
+
+def _ordered_onenote_ids(rows, *, sort: str) -> list[uuid.UUID]:
+    """按 OneNote 最近活动时间排序，未记录时间的条目排在末尾。"""
+    from . import library_onenote
+
+    with_dt: list[tuple[uuid.UUID, datetime, datetime]] = []
+    without_dt: list[tuple[uuid.UUID, datetime]] = []
+    for pk, extras, last_viewed_at, published_at in rows.values_list("id", "extras", "last_viewed_at", "published_at"):
+        onenote = extras.get("onenote") if isinstance(extras, dict) else None
+        activity_dt = library_onenote.onenote_activity_dt(onenote, fallback=last_viewed_at)
+        pub_dt = published_at or timezone.now()
+        if activity_dt is not None:
+            with_dt.append((pk, activity_dt, pub_dt))
+        else:
+            without_dt.append((pk, pub_dt))
+    reverse = sort != "onenote_asc"
+    with_dt.sort(key=lambda entry: (entry[1], entry[2], str(entry[0])), reverse=reverse)
+    without_dt.sort(key=lambda entry: (entry[1], str(entry[0])), reverse=reverse)
+    return [entry[0] for entry in with_dt] + [entry[0] for entry in without_dt]
+
+
+def _apply_sort(rows, sort: str, params=None):
+    """应用列表排序；打标时间排序在有选中标签时优先按命中标签的打标时间排。"""
+    if sort in TAG_TIME_SORTS:
+        target_ids: list[str] = []
+        if params is not None:
+            for key in ("tag_all", "tag_any"):
+                raw = params.get(key, "")
+                values = raw if isinstance(raw, list) else str(raw or "").split(",")
+                for value in values:
+                    try:
+                        target_ids.append(str(uuid.UUID(str(value))))
+                    except (ValueError, TypeError, AttributeError):
+                        continue
+        assign_qs = LibraryTagAssignment.objects.filter(publication_id=OuterRef("pk"), needs_review=False)
+        if target_ids:
+            from .library_tagging import descendant_ids, relation_context
+
+            assign_qs = assign_qs.filter(tag_id__in=descendant_ids(target_ids, context=relation_context()))
+        if sort == "tagged_desc":
+            subq = Subquery(assign_qs.order_by("-created_at", "-id").values("created_at")[:1])
+            return rows.annotate(_tag_sort_ts=subq).order_by(
+                F("_tag_sort_ts").desc(nulls_last=True), "-published_at", "-id"
+            )
+        subq = Subquery(assign_qs.order_by("created_at", "id").values("created_at")[:1])
+        return rows.annotate(_tag_sort_ts=subq).order_by(F("_tag_sort_ts").asc(nulls_last=True), "published_at", "id")
+    return rows.order_by(*SORTS[sort])
+
+
 def library_list(request):
     if request.method != "GET":
         return HttpResponseNotAllowed(["GET"])
@@ -636,9 +818,18 @@ def library_list(request):
     except ValueError:
         return json_response({"error": "limit 与 offset 必须是整数"}, status=400)
     sort = request.GET.get("sort", "recent")
-    if sort not in SORTS:
+    if sort not in SORTS and sort not in TAG_TIME_SORTS and sort not in ONENOTE_SORTS:
         return json_response({"error": "sort 只能是 recent、source 或 number"}, status=400)
-    rows = library_rows(request.GET).order_by(*SORTS[sort])
+    query_raw = str(request.GET.get("q", "") or "").strip()
+    search_engine = None
+    if query_raw:
+        from . import library_fts
+
+        base_rows = PublishedQuestion.objects.filter(status=PublishedQuestion.Status.PUBLISHED)
+        rows = library_rows(request.GET)
+        _, search_engine = library_fts.apply_fts_search(base_rows, query_raw)
+    else:
+        rows = library_rows(request.GET)
     # 1.25.31：只取指定的几道题。后台刷新任务进度时用它，只读有任务的那几行，
     # 不再把屏上几百道题整屏重读一遍。编号先校验，非法值直接 400，不交给 ORM。
     wanted_param = request.GET.get("ids", "").strip()
@@ -648,21 +839,33 @@ def library_list(request):
         except BrowseError as error:
             return json_response({"error": str(error)}, status=400)
         rows = rows.filter(id__in=wanted)
-    if request.GET.get("ids_only") == "1":
-        # 「选中当前筛选的全部」：只回编号，不受分页限制。
-        ids = [str(pk) for pk in rows.values_list("id", flat=True)]
-        return json_response({"total": len(ids), "ids": ids})
-    total = rows.count()
-    # slim=1：列表瘦身，只给列表用得上的字段。题库工作台首屏拉全库时用，
-    # 详情页那条接口走完整载荷，展开一道题时补齐。
     slim = request.GET.get("slim") == "1"
-    # 先只排编号取这一批，再按编号回表取整行。
-    # 整行排序在 810 道题上要多花一百多毫秒：SQLite 的 filesort 会把
-    # content 这些大字段也带着走。只排编号时排序器只带 id 和排序键，
-    # 810 道题两毫秒排完，回表取 150 行七毫秒。
-    batch_ids = list(rows.values_list("id", flat=True)[offset : offset + limit])
-    picked = rows.filter(id__in=batch_ids).order_by(*SORTS[sort])
-    items = serialize_items(picked, slim=slim)
+    if sort in ONENOTE_SORTS:
+        ordered_ids = _ordered_onenote_ids(rows, sort=sort)
+        if request.GET.get("ids_only") == "1":
+            ids = [str(pk) for pk in ordered_ids]
+            return json_response({"total": len(ids), "ids": ids})
+        total = len(ordered_ids)
+        batch_ids = ordered_ids[offset : offset + limit]
+        by_id = rows.in_bulk(batch_ids)
+        picked = [by_id[pk] for pk in batch_ids if pk in by_id]
+        items = serialize_items(picked, slim=slim)
+    else:
+        rows = _apply_sort(rows, sort, request.GET)
+        if request.GET.get("ids_only") == "1":
+            # 「选中当前筛选的全部」：只回编号，不受分页限制。
+            ids = [str(pk) for pk in rows.values_list("id", flat=True)]
+            return json_response({"total": len(ids), "ids": ids})
+        total = rows.count()
+        # slim=1：列表瘦身，只给列表用得上的字段。题库工作台首屏拉全库时用，
+        # 详情页那条接口走完整载荷，展开一道题时补齐。
+        # 先只排编号取这一批，再按编号回表取整行。
+        # 整行排序在 810 道题上要多花一百多毫秒：SQLite 的 filesort 会把
+        # content 这些大字段也带着走。只排编号时排序器只带 id 和排序键，
+        # 810 道题两毫秒排完，回表取 150 行七毫秒。
+        batch_ids = list(rows.values_list("id", flat=True)[offset : offset + limit])
+        picked = _apply_sort(rows.filter(id__in=batch_ids), sort, request.GET)
+        items = serialize_items(picked, slim=slim)
     next_offset = offset + len(items)
     if wanted_param:
         # 只为刷新而读：不带全库统计、排队数量这些重活，前端也只合并这几行。
@@ -680,17 +883,18 @@ def library_list(request):
     if bulk:
         # 批量模式只给题目本身。facets / presence / ai 这些是全库统计，
         # 跟分页无关 —— 批量请求再算一遍就是白算，题库工作台也不用它们。
-        return json_response(
-            {
-                "total": total,
-                "items": items,
-                "sort": sort,
-                "limit": limit,
-                "offset": offset,
-                "has_more": next_offset < total,
-                "next_offset": next_offset if next_offset < total else None,
-            }
-        )
+        payload = {
+            "total": total,
+            "items": items,
+            "sort": sort,
+            "limit": limit,
+            "offset": offset,
+            "has_more": next_offset < total,
+            "next_offset": next_offset if next_offset < total else None,
+        }
+        if search_engine is not None:
+            payload["search_engine"] = search_engine
+        return json_response(payload)
     ai_status = library_ai_settings.public_status()
     tag_work = tag_work_counts()
     return json_response(
@@ -725,6 +929,7 @@ def library_list(request):
             "offset": offset,
             "has_more": next_offset < total,
             "next_offset": next_offset if next_offset < total else None,
+            **({"search_engine": search_engine} if search_engine is not None else {}),
         }
     )
 
@@ -762,6 +967,11 @@ def library_batch(request):
             "tag_mode",
             "untagged_knowledge",
             "tag_review",
+            "has_analysis",
+            "exclude_used_days",
+            "exclude_used_batch",
+            "viewed",
+            "viewed_source",
         }
         if (
             not isinstance(filters, dict)
@@ -782,3 +992,144 @@ def library_batch(request):
             tag_work=tag_work_counts(),
         )
     return json_response(result)
+
+
+def _parse_view_timestamp(raw, *, now: datetime, min_allowed: datetime, max_allowed: datetime) -> datetime | None:
+    if raw is None or isinstance(raw, bool):
+        return None
+    dt: datetime | None = None
+    if isinstance(raw, (int, float)):
+        val = float(raw)
+        if not (val > 0):
+            return None
+        # 兼容前端 Date.now() 毫秒时间戳与秒级时间戳
+        seconds = val / 1000.0 if val > 1e11 else val
+        try:
+            dt = datetime.fromtimestamp(seconds, tz=UTC)
+        except (OverflowError, OSError, ValueError):
+            return None
+    elif isinstance(raw, str):
+        text = raw.strip()
+        if not text:
+            return None
+        if text.isdigit():
+            return _parse_view_timestamp(int(text), now=now, min_allowed=min_allowed, max_allowed=max_allowed)
+        parsed = parse_datetime(text)
+        if parsed is None:
+            return None
+        dt = timezone.make_aware(parsed, UTC) if timezone.is_naive(parsed) else parsed
+    else:
+        return None
+    if dt < min_allowed:
+        return None
+    if dt > max_allowed:
+        return now
+    return dt
+
+
+@csrf_exempt
+def record_view(request, publication_id):
+    """记录一次题库浏览：原子刷新 last_viewed_at 与 view_count。"""
+    if request.method != "POST":
+        return HttpResponseNotAllowed(["POST"])
+    from .views import _guard
+
+    rejected = _guard(request, json_body=False)
+    if rejected is not None:
+        return rejected
+    now = timezone.now()
+    updated = PublishedQuestion.objects.filter(pk=publication_id, status=PublishedQuestion.Status.PUBLISHED).update(
+        last_viewed_at=now, view_count=F("view_count") + 1
+    )
+    if not updated:
+        return json_response({"error": "题目不存在或未入库"}, status=404)
+    row = PublishedQuestion.objects.filter(pk=publication_id).values("last_viewed_at", "view_count").first()
+    last_viewed = row["last_viewed_at"] if row and row["last_viewed_at"] else now
+    return json_response(
+        {
+            "id": str(publication_id),
+            "last_viewed_at": last_viewed.isoformat(),
+            "view_count": int((row or {}).get("view_count") or 1),
+        }
+    )
+
+
+@csrf_exempt
+def sync_views(request):
+    """将旧版浏览器 localStorage 中的最近浏览记录一次性补录进本机数据库（幂等、只补不退）。"""
+    if request.method != "POST":
+        return HttpResponseNotAllowed(["POST"])
+    from .views import _body, _guard
+
+    rejected = _guard(request)
+    if rejected is not None:
+        return rejected
+    payload = _body(request)
+    if payload is None or not isinstance(payload.get("items"), list):
+        return json_response({"error": "请提供 items 浏览记录列表"}, status=400)
+    now = timezone.now()
+    max_allowed = now + timedelta(minutes=5)
+    min_allowed = datetime(2020, 1, 1, tzinfo=UTC)
+    parsed_by_id: dict[uuid.UUID, datetime] = {}
+    for raw in payload["items"][:MAX_BATCH_IDS]:
+        if not isinstance(raw, dict):
+            continue
+        try:
+            pub_uuid = uuid.UUID(str(raw.get("id") or "").strip())
+        except (ValueError, TypeError, AttributeError):
+            continue
+        at = _parse_view_timestamp(raw.get("at"), now=now, min_allowed=min_allowed, max_allowed=max_allowed)
+        if at is None:
+            continue
+        prev = parsed_by_id.get(pub_uuid)
+        if prev is None or at > prev:
+            parsed_by_id[pub_uuid] = at
+    if not parsed_by_id:
+        return json_response({"synced": 0, "items": {}})
+    pubs = list(
+        PublishedQuestion.objects.filter(
+            pk__in=list(parsed_by_id.keys()), status=PublishedQuestion.Status.PUBLISHED
+        ).only("id", "last_viewed_at", "view_count")
+    )
+    to_update: list[PublishedQuestion] = []
+    response_items: dict[str, dict] = {}
+    for pub in pubs:
+        target_at = parsed_by_id[pub.pk]
+        if pub.last_viewed_at is None or target_at > pub.last_viewed_at:
+            pub.last_viewed_at = target_at
+            if not pub.view_count:
+                pub.view_count = 1
+            to_update.append(pub)
+        response_items[str(pub.pk)] = {
+            "last_viewed_at": pub.last_viewed_at.isoformat() if pub.last_viewed_at else None,
+            "view_count": int(pub.view_count or 0),
+        }
+    if to_update:
+        PublishedQuestion.objects.bulk_update(to_update, ["last_viewed_at", "view_count"])
+    return json_response({"synced": len(to_update), "items": response_items})
+
+
+@csrf_exempt
+def clear_view(request, publication_id):
+    """清除单题的最近浏览记录（仅重置 last_viewed_at 与 view_count，不删题目）。"""
+    if request.method not in ("DELETE", "POST"):
+        return HttpResponseNotAllowed(["DELETE", "POST"])
+    from .views import _guard
+
+    rejected = _guard(request, json_body=False)
+    if rejected is not None:
+        return rejected
+    updated = PublishedQuestion.objects.filter(pk=publication_id, status=PublishedQuestion.Status.PUBLISHED).update(
+        last_viewed_at=None, view_count=0
+    )
+    if not updated:
+        return json_response({"error": "题库条目不存在或已下架"}, status=404)
+    return json_response({"id": str(publication_id), "last_viewed_at": None, "view_count": 0})
+
+
+@csrf_exempt
+def question_view_endpoint(request, publication_id):
+    """分派单题浏览记录请求：DELETE 移除记录，POST 新增浏览。"""
+    if request.method == "DELETE":
+        return clear_view(request, publication_id)
+    return record_view(request, publication_id)

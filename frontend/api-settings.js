@@ -7,12 +7,6 @@
 (function () {
   "use strict";
 
-  const ROLE_LABELS = {
-    cutting: "切题",
-    reading: "读题",
-    answering: "解题",
-  };
-
   const MINIMAX_PLANS = [
     ["auto", "自动适应（推荐）"],
     ["plus", "Token Plan · Plus"],
@@ -34,7 +28,6 @@
     draft: null,
     baselineSignature: "",
     loadEpoch: 0,
-    dialogSession: 0,
     loading: false,
     saving: false,
     testingTarget: "", // "" | "reading:<svc>" | "answering"
@@ -45,6 +38,7 @@
     lastStatusTone: "",
     // key -> { value, timerId, pending, error }，key 形如 `${service}:${index}`
     revealedKeys: new Map(),
+    revealEpoch: 0,
     // 折叠面板展开态、输入框本地明文查看态与当前会话已测通的读题模型记录
     openDetails: new Map(),
     visibleInputs: new Set(),
@@ -293,6 +287,7 @@
   }
 
   function hideSecrets() {
+    state.revealEpoch += 1;
     for (const key of Array.from(state.revealedKeys.keys())) {
       hideSecretEntry(key);
     }
@@ -303,6 +298,7 @@
         if (row.toggleBtn) {
           row.toggleBtn.textContent = "显示";
           row.toggleBtn.setAttribute("aria-pressed", "false");
+          row.toggleBtn.setAttribute("aria-label", "显示正在输入的 " + row.label + " 密钥");
         }
       }
     }
@@ -318,30 +314,10 @@
     const stored = state.openDetails.get(key);
     detailsEl.open = stored !== undefined ? stored : Boolean(defaultOpen);
     detailsEl.addEventListener("toggle", () => {
+      if (detailsEl.isConnected === false) return;
       state.openDetails.set(key, Boolean(detailsEl.open));
+      if (!detailsEl.open && key === "more-credentials") hideSecrets();
     });
-  }
-
-  /**
-   * 展开（如需）并滚动聚焦到指定服务商的密钥输入框。
-   * @param {string} serviceKey 服务键名
-   */
-  function focusServiceKeyInput(serviceKey) {
-    if (ANSWER_ONLY_KEY_SERVICES.has(serviceKey)) {
-      state.openDetails.set("more-credentials", true);
-      if (state.dom?.moreCredentialsDetails) {
-        state.dom.moreCredentialsDetails.open = true;
-      }
-    }
-    const input = document.getElementById(`apiKeyInput-${serviceKey}`);
-    if (input) {
-      if (typeof input.scrollIntoView === "function") {
-        input.scrollIntoView({ behavior: "smooth", block: "center" });
-      }
-      if (typeof input.focus === "function") {
-        input.focus({ preventScroll: true });
-      }
-    }
   }
 
   async function toggleSecretReveal(service, index) {
@@ -356,19 +332,19 @@
     const btn = row?.querySelector?.(".credential-reveal-btn");
     const code = row?.querySelector?.(".credential-secret-text");
     if (btn) btn.disabled = true;
-    const session = state.dialogSession;
+    const revealEpoch = state.revealEpoch;
     try {
       const data = await requestJson("/api/settings/api-config/key/reveal", {
         method: "POST",
         body: { service, index },
       });
-      if (session !== state.dialogSession) return;
+      if (revealEpoch !== state.revealEpoch || (row && row.isConnected === false)) return;
       const timerId = window.setTimeout(() => hideSecretEntry(entryKey), SECRET_REVEAL_TIMEOUT_MS);
       state.revealedKeys.set(entryKey, { value: data.key || "", timerId });
       if (code) code.textContent = data.key || "";
       if (btn) btn.textContent = "隐藏";
     } catch (error) {
-      showToast(error.message || "无法读取已保存的密钥", "error");
+      if (revealEpoch === state.revealEpoch) showToast(error.message || "无法读取已保存的密钥", "error");
     } finally {
       if (btn) btn.disabled = false;
     }
@@ -376,16 +352,17 @@
 
   function serviceEffectiveState(serviceKey) {
     const cred = state.draft?.credentials?.[serviceKey];
+    const isMineru = serviceKey === "mineru";
     if (!cred) return { configured: false, count: 0, label: "未配置", pending: false };
     const newAccounts = parseAccountsInput(cred.input);
     if (newAccounts.length > 0) {
-      return { configured: true, count: newAccounts.length, label: `待保存 · ${newAccounts.length} 个新账号`, pending: true };
+      return { configured: true, count: newAccounts.length, label: isMineru ? "Token 待保存" : `待保存 · ${newAccounts.length} 个新账号`, pending: true };
     }
     if (cred.clear) {
-      return { configured: false, count: 0, label: "待清除", pending: true };
+      return { configured: false, count: 0, label: isMineru ? "Token 待清除" : "待清除", pending: true };
     }
     if (cred.configured && cred.count > 0) {
-      return { configured: true, count: cred.count, label: `已保存 · ${cred.count} 个账号`, pending: false };
+      return { configured: true, count: cred.count, label: isMineru ? "Token 已保存" : `已保存 · ${cred.count} 个账号`, pending: false };
     }
     return { configured: false, count: 0, label: "未配置", pending: false };
   }
@@ -442,8 +419,7 @@
     }
   }
 
-  function readingBadgeState(data, draft, activeSpec) {
-    const serverReady = Boolean(data?.reading?.readiness?.ready);
+  function readingBadgeState(draft, activeSpec) {
     if (!activeSpec || draft.reading.primary === "assistant") {
       return { tone: "", text: "暂不调用云端" };
     }
@@ -453,21 +429,33 @@
     if (st.pending) {
       return { tone: "is-pending", text: st.configured ? "待保存密钥" : "待清除密钥" };
     }
-    if (verifiedModel !== undefined && verifiedModel === currentModel && st.configured) {
+    const planMatches = activeSpec.key !== "minimax" ||
+      draft.reading.plans.minimax === (state.serverData?.reading?.plans?.minimax || "auto");
+    if (verifiedModel !== undefined && verifiedModel === currentModel && st.configured && planMatches) {
       return { tone: "is-ready", text: "已测通 ✓" };
     }
-    if (serverReady || st.configured) {
+    if (st.configured) {
       return { tone: "is-warn", text: "已填密钥（未测试）" };
     }
     return { tone: "", text: "未配密钥" };
   }
 
-  function answeringInlineHintText(ansData) {
-    const unverifiedReason = String(ansData?.unverified_reason || "").trim();
+  function answeringMatchesSaved(ansData, draft) {
+    const profile = draft.answering.profiles[draft.answering.provider];
+    if (!profile || draft.answering.provider !== ansData?.provider ||
+        serviceEffectiveState(ansData.provider).pending) return false;
+    return profile.model === ansData.model && profile.base_url === ansData.base_url &&
+      profile.supports_images === Boolean(ansData.supports_images) &&
+      profile.thinking === Boolean(ansData.thinking) &&
+      profile.reasoning_effort === (ansData.reasoning_effort || "high");
+  }
+
+  function answeringInlineHintText(ansData, matchesSaved) {
+    const unverifiedReason = matchesSaved && String(ansData?.unverified_reason || "").trim();
     if (!ansData?.verified && unverifiedReason) {
-      return `上次连接校验已失效（${unverifiedReason}）；核对配置后勾选下方确认框重新「测试解题连接」即可恢复。`;
+      return `上次连接校验已失效（${unverifiedReason}）。请核对密钥和模型，再测试一次。`;
     }
-    return "还差一步：确认配置已保存（输入后按 Enter 可直接保存），勾选确认框并点击「测试解题连接」，测通后题库即可生成答案和标签。";
+    return "测试通过后，就能用这家服务生成答案和标签建议。";
   }
 
   function answeringBadgeState(data, draft) {
@@ -477,25 +465,16 @@
     if (st.pending) {
       return { tone: "is-pending", text: st.configured ? "待保存密钥" : "待清除密钥" };
     }
-    if (ansData.verified && ans.provider === ansData.provider) {
+    if (st.configured && answeringMatchesSaved(ansData, draft) && ans.testTone === "is-error" && ans.testResult) {
+      return { tone: "is-warn", text: "测试未通过" };
+    }
+    if (st.configured && ansData.verified && answeringMatchesSaved(ansData, draft)) {
       return { tone: "is-ready", text: "已测通 ✓" };
     }
     if (st.configured) {
       return { tone: "is-warn", text: "待测试连接" };
     }
     return { tone: "", text: "未配密钥" };
-  }
-
-  function buildMissingKeyBar(serviceKey, label) {
-    const bar = createEl("div", "api-missing-key-bar");
-    bar.append(createEl("span", "", `尚未填写 ${label} 密钥，填入后即可测试连接。`));
-    const gotoBtn = createEl("button", "button small", "去填写密钥");
-    gotoBtn.type = "button";
-    gotoBtn.addEventListener("click", () => {
-      focusServiceKeyInput(serviceKey);
-    });
-    bar.append(gotoBtn);
-    return bar;
   }
 
   const ANSWER_SUGGESTED_MODELS = Object.freeze({
@@ -511,89 +490,89 @@
     gemini: ["gemini-2.5-flash", "gemini-2.5-flash-lite", "gemini-2.5-pro"],
     modelscope: ["Qwen/Qwen3.5-35B-A3B", "Qwen/Qwen3.5-122B-A10B", "Qwen/Qwen3.5-397B-A17B", "Qwen/Qwen3.5-27B"],
     siliconflow: ["Qwen/Qwen3-VL-32B-Instruct", "Qwen/Qwen3-VL-30B-A3B-Thinking", "Qwen/Qwen3-VL-30B-A3B-Instruct"],
+    opencode_go: ["deepseek-v4.1-flash", "minimax-m3", "qwen3.8-flash", "glm-5.3-flash", "gemini-4-argon"],
   });
 
-  const ANSWER_ONLY_KEY_SERVICES = new Set(["deepseek", "openrouter", "doubao", "custom"]);
-
-  function findRecommendedAnswerService(data, draft) {
-    const services = data.catalog?.services || [];
-    const readingEngine = draft.reading?.primary;
-    const preferredReadingSpec = services.find((s) => s.engine === readingEngine && s.roles?.includes("answering"));
-    const candidates = [];
-    if (preferredReadingSpec) candidates.push(preferredReadingSpec);
-    for (const s of services) {
-      if (s.roles?.includes("answering") && s.key !== draft.answering.provider && !candidates.some((c) => c.key === s.key)) {
-        candidates.push(s);
-      }
+  function buildProviderPicker({ id, group, label, activeLabel, options, activeValue, onSelect, refs }) {
+    const details = createEl("details", "api-provider-choice");
+    const summary = createEl("summary", "api-provider-summary");
+    summary.append(createEl("span", "api-provider-current", label), createEl("strong", "", activeLabel),
+      createEl("span", "api-provider-change", "更换"));
+    details.append(summary);
+    const fieldset = createEl("fieldset", "provider-picker");
+    fieldset.id = id;
+    fieldset.append(createEl("legend", "api-visually-hidden", label));
+    for (const option of options) {
+      const row = createEl("label", "provider-option");
+      const radio = createEl("input");
+      radio.type = "radio";
+      radio.name = group;
+      radio.id = group + "-" + option.value;
+      radio.value = option.value;
+      radio.checked = option.value === activeValue;
+      radio.disabled = isMutating();
+      radio.addEventListener("change", () => {
+        const keyboardFocus = Boolean(radio.matches?.(":focus-visible"));
+        hideSecrets();
+        onSelect(option.value);
+        renderContent();
+        const newPicker = document.getElementById(id)?.parentElement;
+        if (keyboardFocus && newPicker) {
+          newPicker.open = true;
+          document.getElementById(radio.id)?.focus({ preventScroll: true });
+        } else {
+          newPicker?.querySelector?.("summary")?.focus({ preventScroll: true });
+        }
+      });
+      const copy = createEl("span", "api-provider-option-copy");
+      copy.append(createEl("strong", "", option.label));
+      const note = option.key ? serviceEffectiveState(option.key).label : "无需密钥";
+      const status = createEl("span", "provider-option-state", note);
+      if (option.key) refs.providerStates.push({ key: option.key, status });
+      copy.append(status);
+      row.append(radio, copy);
+      fieldset.append(row);
     }
-    return candidates.find((s) => serviceEffectiveState(s.key).configured) || null;
+    details.append(fieldset);
+    return details;
   }
 
   function buildReadingSection(data, draft, refs) {
     const card = createEl("section", "credential-service api-unified-section");
     card.id = "apiSettingsReadingPanel";
     const head = createEl("div", "credential-service-head");
-    const title = createEl("strong");
-    title.append(createEl("span", "credential-step-number", "1"), " 看图读题设置");
+    const title = createEl("h3", "", "看图读题");
     const visionServices = (data.catalog?.services || []).filter((spec) => spec.roles?.includes("reading"));
     const activeSpec = visionServices.find((spec) => spec.engine === draft.reading.primary);
-    const badgeState = readingBadgeState(data, draft, activeSpec);
+    const badgeState = readingBadgeState(draft, activeSpec);
     const badge = createEl("span", `api-state ${badgeState.tone}`, badgeState.text);
     head.append(title, badge);
     card.append(head);
 
-    card.append(createEl("p", "credential-purpose", "切完题后负责识别图片里的文字和公式；推荐魔搭（每日免费）或 MiniMax。"));
-
-    const fieldset = createEl("fieldset", "provider-picker");
-    fieldset.id = "credentialVisionPicker";
-    fieldset.append(createEl("legend", "field-legend", "选择看图读题服务"));
-
-    for (const spec of visionServices) {
-      const label = createEl("label", "provider-option");
-      const radio = createEl("input");
-      radio.type = "radio";
-      radio.name = "apiUnifiedVisionProvider";
-      radio.value = spec.engine;
-      radio.checked = draft.reading.primary === spec.engine;
-      radio.disabled = isMutating();
-      radio.addEventListener("change", () => {
-        draft.reading.primary = spec.engine;
+    card.append(createEl("p", "credential-purpose", "识别切好的题图里的文字和公式。"));
+    card.append(buildProviderPicker({
+      id: "credentialVisionPicker",
+      group: "apiUnifiedVisionProvider",
+      label: "读题服务",
+      activeLabel: activeSpec?.label || "交给 AI 助手",
+      options: [
+        ...visionServices.map((spec) => ({ key: spec.key, label: spec.label, value: spec.engine })),
+        { value: "assistant", label: "交给 AI 助手" },
+      ],
+      activeValue: draft.reading.primary,
+      onSelect(value) {
+        draft.reading.primary = value;
         draft.reading.testConsent = false;
         draft.reading.testResult = "";
-        renderContent();
-      });
-      const span = createEl("span", "", spec.label);
-      if (spec.recommended) span.append(createEl("small", "", "推荐"));
-      const st = serviceEffectiveState(spec.key);
-      const stateEm = createEl("em", "provider-option-state", st.label);
-      refs.visionOptionStates.set(spec.key, stateEm);
-      span.append(stateEm);
-      label.append(radio, span);
-      fieldset.append(label);
-    }
-
-    // AI 助手（免视觉密钥）
-    const assistantLabel = createEl("label", "provider-option");
-    const assistantRadio = createEl("input");
-    assistantRadio.type = "radio";
-    assistantRadio.name = "apiUnifiedVisionProvider";
-    assistantRadio.value = "assistant";
-    assistantRadio.checked = draft.reading.primary === "assistant";
-    assistantRadio.disabled = isMutating();
-    assistantRadio.addEventListener("change", () => {
-      draft.reading.primary = "assistant";
-      renderContent();
-    });
-    const assistantSpan = createEl("span", "", "暂不配置");
-    assistantSpan.append(createEl("small", "", "原图审核或 AI 助手"), createEl("em", "provider-option-state", "不用密钥"));
-    assistantLabel.append(assistantRadio, assistantSpan);
-    fieldset.append(assistantLabel);
-    card.append(fieldset);
+      },
+      refs,
+    }));
 
     refs.readingBadge = badge;
     refs.readingActiveSpec = activeSpec || null;
 
     if (activeSpec) {
+      card.append(renderCredentialCard(activeSpec, draft, refs, { inline: true }));
       const currentModel = draft.reading.models[activeSpec.key] ?? activeSpec.reading_default_model ?? "";
       const advanced = createEl("details", "settings-advanced api-answer-advanced");
       wireDetailsPersistence(
@@ -601,7 +580,7 @@
         `reading-advanced:${activeSpec.key}`,
         Boolean(currentModel && currentModel !== activeSpec.reading_default_model)
       );
-      advanced.append(createEl("summary", "", `模型与档位参数（当前：${currentModel || "默认"} · 一般不用改）`));
+      advanced.append(createEl("summary", "", `读题模型（${currentModel || "默认"}）`));
 
       const modelRow = createEl("label", "model-id-field");
       modelRow.append(createEl("span", "", `${activeSpec.label} 读题模型名称`));
@@ -653,10 +632,6 @@
       // 读题连接测试（明确确认才发送合成图；未填密钥时先引导去填密钥）
       const hasKey = serviceEffectiveState(activeSpec.key).configured;
       const probeBox = createEl("div", "credential-connection-test");
-      const missingBar = buildMissingKeyBar(activeSpec.key, activeSpec.label);
-      missingBar.hidden = hasKey;
-      probeBox.append(missingBar);
-
       const consentLabel = createEl("label", "credential-consent");
       const consentBox = createEl("input");
       consentBox.type = "checkbox";
@@ -666,7 +641,7 @@
         draft.reading.testConsent = consentBox.checked;
         syncDirtyIndicator();
       });
-      consentLabel.append(consentBox, createEl("span", "", `我同意测试 ${activeSpec.label} 看图读题连接（发送一张本地合成图，可能消耗极少额度）`));
+      consentLabel.append(consentBox, createEl("span", "", "同意发送一张合成图进行测试，可能消耗少量额度"));
 
       const actions = createEl("div", "credential-connection-actions");
       const dirty = hasUnsavedChanges();
@@ -684,50 +659,46 @@
       testBtn.addEventListener("click", () => {
         void runConnectionTest("reading", activeSpec.key);
       });
-      const resultSpan = createEl("span", `settings-save-result ${draft.reading.testTone || ""}`, draft.reading.testResult || "");
+      const resultSpan = createEl("span", "settings-save-result");
+      resultSpan.setAttribute("role", "status");
       actions.append(testBtn, resultSpan);
       probeBox.append(consentLabel, actions);
       card.append(probeBox);
       refs.readingProbe = {
+        resultSpan,
         serviceKey: activeSpec.key,
         label: activeSpec.label,
-        missingBar,
+        probeBox,
         consentBox,
         testBtn,
       };
     } else {
-      card.append(createEl("p", "settings-footnote", "当前选择暂不调用云端看图模型：切题后直接原图审核或交由 AI 助手读取。"));
+      card.append(createEl("p", "settings-footnote", "切题后可直接原图审核或交由 AI 助手读取。"));
     }
     return card;
   }
 
-  function renderCredentialCard(spec, draft, refs) {
+  function renderCredentialCard(spec, draft, refs, { inline = false } = {}) {
     const cred = draft.credentials[spec.key];
-    const isReadingActive = Boolean(spec.engine && draft.reading.primary === spec.engine);
-    const isAnsweringActive = draft.answering.provider === spec.key;
-    const isActive = isReadingActive || isAnsweringActive;
-    const card = createEl("article", `credential-service api-service-card${isActive ? " is-active-service" : ""}`);
+    const card = createEl("article", inline ? "api-inline-key" : "credential-service api-service-card");
     card.dataset.service = spec.key;
-
-    const cardHead = createEl("div", "credential-service-head");
-    const nameWrap = createEl("div", "api-service-title");
-    const titleLabel = spec.key === "mineru" ? `${spec.label}（可选 · 仅整卷自动切题）` : spec.label;
-    nameWrap.append(createEl("strong", "", titleLabel));
-    for (const role of spec.roles || []) {
-      nameWrap.append(createEl("span", "api-role-pill", ROLE_LABELS[role] || role));
+    const head = createEl("div", "credential-service-head api-key-head");
+    const title = createEl("label", "api-key-label", inline ? (spec.key === "mineru" ? "Token" : "密钥") : spec.label);
+    title.htmlFor = "apiKeyInput-" + spec.key;
+    head.append(title);
+    if (!inline) {
+      const badge = createEl("span", "api-state");
+      head.append(badge);
+      refs.serviceCards.set(spec.key, badge);
     }
-    if (isReadingActive) nameWrap.append(createEl("span", "api-active-pill", "当前读题"));
-    if (isAnsweringActive) nameWrap.append(createEl("span", "api-active-pill", "当前答题"));
-    const st = serviceEffectiveState(spec.key);
-    const badgeTone = st.pending ? "is-pending" : st.configured ? "is-ready" : "";
-    const stateBadge = createEl("span", `api-state ${badgeTone}`, st.label);
-    cardHead.append(nameWrap, stateBadge);
-    card.append(cardHead);
-    refs.serviceCards.set(spec.key, { card, badge: stateBadge, spec });
-
-    if (spec.note) {
-      card.append(createEl("p", "credential-purpose", spec.note));
+    if (spec.signup) {
+      const link = createEl("a", "api-signup-link", spec.key === "mineru" ? "获取 Token" : "获取密钥");
+      link.href = spec.signup;
+      link.target = "_blank";
+      link.rel = "noopener noreferrer";
+      head.append(link);
     }
+    card.append(head);
 
     // 已保存密钥行（按 count 渲染 0..N 行；子节点顺序受 test_credential_saved_keys.js 契约保护）
     if (cred.configured && cred.count > 0 && !cred.clear) {
@@ -753,16 +724,6 @@
 
     // 输入新密钥（支持本地显隐切换，绝不触碰后端明文接口）
     const inputId = `apiKeyInput-${spec.key}`;
-    const labelRow = createEl("label");
-    labelRow.htmlFor = inputId;
-    labelRow.append(createEl("span", "", spec.input_label || "填写或更新密钥（留空就不改）"));
-    if (spec.signup) {
-      const link = createEl("a", "api-signup-link", "去官网申请");
-      link.href = spec.signup;
-      link.target = "_blank";
-      link.rel = "noopener noreferrer";
-      labelRow.append(" · ", link);
-    }
     const isInputVisible = state.visibleInputs.has(spec.key);
     const inputWrap = createEl("div", "api-secret-input-wrap");
     const input = createEl("input");
@@ -774,7 +735,8 @@
     input.spellcheck = false;
     input.dataset.lpignore = "true";
     input.dataset["1pIgnore"] = "true";
-    input.placeholder = spec.placeholder || `粘贴 ${spec.label} 密钥（多个账号可用英文分号 ; 隔开）`;
+    const keyLabel = spec.key === "mineru" ? "Token" : "密钥";
+    input.placeholder = cred.configured && !cred.clear ? "粘贴新的 " + keyLabel + " 以替换" : "粘贴 " + spec.label + " " + keyLabel;
     input.value = cred.input;
     input.disabled = isMutating();
     input.addEventListener("input", () => {
@@ -796,10 +758,12 @@
       input.type = nextVisible ? "text" : "password";
       visToggleBtn.textContent = nextVisible ? "隐藏" : "显示";
       visToggleBtn.setAttribute("aria-pressed", nextVisible ? "true" : "false");
+      visToggleBtn.setAttribute("aria-label", (nextVisible ? "隐藏" : "显示") + "正在输入的 " + spec.label + " 密钥");
     });
     inputWrap.append(input, visToggleBtn);
-    refs.inputRows.set(spec.key, { input, toggleBtn: visToggleBtn });
-    card.append(labelRow, inputWrap);
+    refs.inputRows.set(spec.key, { input, toggleBtn: visToggleBtn, label: spec.label });
+    card.append(inputWrap);
+    if (spec.key !== "mineru") card.append(createEl("span", "api-key-help", "多个账号用英文分号隔开"));
 
     if (cred.configured) {
       const actions = createEl("div", "credential-service-actions");
@@ -818,50 +782,50 @@
     return card;
   }
 
+  function buildMineruSection(spec, draft, refs) {
+    const section = createEl("section", "credential-service api-unified-section api-mineru-card");
+    section.setAttribute("aria-labelledby", "apiMineruTitle");
+    const description = createEl("div", "api-mineru-copy");
+    const heading = createEl("div", "credential-service-head");
+    const title = createEl("h3", "", "MinerU 整卷自动切题");
+    title.id = "apiMineruTitle";
+    const badge = createEl("span", "api-state");
+    heading.append(title, badge);
+    description.append(heading,
+      createEl("p", "credential-purpose", "把扫描卷和拍照卷自动切成题目，并提取配图。导入时可允许本次云端处理。"));
+    section.append(description, renderCredentialCard(spec, draft, refs, { inline: true }));
+    refs.serviceCards.set(spec.key, badge);
+    return section;
+  }
+
   function buildCredentialsSection(data, draft, refs) {
-    const section = createEl("section", "credential-service api-unified-section");
+    const section = createEl("section", "credential-service api-unified-section api-extra-services");
     section.id = "apiSettingsCredentialPanel";
-    const head = createEl("div", "credential-service-head");
-    const title = createEl("strong");
-    title.append(createEl("span", "credential-step-number", "2"), " 填写服务密钥（填一次全站共用）");
-    const totalCount = Object.keys(draft.credentials).reduce((acc, key) => {
-      const st = serviceEffectiveState(key);
-      return acc + (st.configured ? st.count : 0);
-    }, 0);
-    const totalEl = createEl("span", "credential-saved-total", `已配 ${totalCount} 个账号`);
-    totalEl.id = "credentialSavedTotal";
-    refs.totalEl = totalEl;
-    head.append(title, totalEl);
-    section.append(head);
-    section.append(createEl("p", "credential-storage-note", "密钥全部加密保存在这台电脑里；读题和题库生成答案/标签同一家只填一次。"));
-
     const services = data.catalog?.services || [];
-    const primaryServices = services.filter((spec) => !ANSWER_ONLY_KEY_SERVICES.has(spec.key));
-    const secondaryServices = services.filter((spec) => ANSWER_ONLY_KEY_SERVICES.has(spec.key));
-
-    const list = createEl("div", "api-credential-grid");
-    for (const spec of primaryServices) {
-      list.append(renderCredentialCard(spec, draft, refs));
-    }
-    section.append(list);
-
-    if (secondaryServices.length > 0) {
+    const otherServices = services.filter((spec) => !refs.inputRows.has(spec.key));
+    if (otherServices.length > 0) {
       const more = createEl("details", "api-more-credentials");
-      const anySecondaryUsed = secondaryServices.some((spec) => {
-        const st = serviceEffectiveState(spec.key);
-        return st.configured || Boolean(draft.credentials[spec.key]?.input?.trim()) || draft.answering.provider === spec.key;
-      });
-      wireDetailsPersistence(more, "more-credentials", anySecondaryUsed);
-      more.append(createEl("summary", "", "更多仅用于题库答题/标签的独立模型密钥（DeepSeek / OpenRouter 免费池 / 豆包 / 其他自定义，可选）"));
-      const secondaryGrid = createEl("div", "api-credential-grid");
-      for (const spec of secondaryServices) {
-        secondaryGrid.append(renderCredentialCard(spec, draft, refs));
-      }
-      more.append(secondaryGrid);
-      refs.moreCredentialsDetails = more;
+      wireDetailsPersistence(more, "more-credentials");
+      const savedCount = otherServices.filter((spec) => draft.credentials[spec.key]?.configured).length;
+      const summary = createEl("summary");
+      const title = createEl("span", "api-detail-copy");
+      title.append(createEl("strong", "", "备用服务密钥"), createEl("small", "", "管理目前未选中的服务"));
+      summary.append(title);
+      if (savedCount) summary.append(createEl("span", "api-state", savedCount + " 家已保存"));
+      more.append(summary);
+      const grid = createEl("div", "api-credential-grid");
+      for (const spec of otherServices) grid.append(renderCredentialCard(spec, draft, refs));
+      more.append(grid);
       section.append(more);
     }
     return section;
+  }
+
+  function findRecommendedAnswerService(data, draft) {
+    const services = data.catalog?.services || [];
+    const candidates = services.filter((spec) => spec.roles?.includes("answering") &&
+      spec.key !== draft.answering.provider && serviceEffectiveState(spec.key).configured);
+    return candidates.find((spec) => spec.engine === draft.reading.primary) || candidates[0];
   }
 
   function buildAnsweringSection(data, draft, refs) {
@@ -871,32 +835,15 @@
     const ans = draft.answering;
 
     const head = createEl("div", "credential-service-head");
-    const title = createEl("strong");
-    title.append(createEl("span", "credential-step-number", "3"), " 题库生成答案与 AI 标签建议");
+    const title = createEl("h3", "", "答案与标签建议");
     const badgeState = answeringBadgeState(data, draft);
     const badge = createEl("span", `api-state ${badgeState.tone}`, badgeState.text);
     head.append(title, badge);
     panel.append(head);
     refs.answeringBadge = badge;
 
-    // 若当前所选答题服务未配置，但用户已在上方填了其他服务密钥（如 MiniMax / 魔搭 / 硅基流动），给一键沿用按钮
+    panel.append(createEl("p", "credential-purpose", "在题库里生成参考答案，或按已有目录建议标签。"));
     const activeProviderConfigured = serviceEffectiveState(ans.provider).configured;
-    const recommended = !activeProviderConfigured ? findRecommendedAnswerService(data, draft) : null;
-    if (recommended) {
-      const banner = createEl("div", "api-quick-reuse-banner");
-      const bannerText = createEl("span", "", `你已在上方填好「${recommended.label}」密钥，可直接切换使用它来生成题库答案和 AI 标签。`);
-      const useBtn = createEl("button", "button small primary", `一键改用 ${recommended.label}`);
-      useBtn.type = "button";
-      useBtn.disabled = isMutating();
-      useBtn.addEventListener("click", () => {
-        ans.provider = recommended.key;
-        ans.testConsent = false;
-        ans.testResult = "";
-        renderContent();
-      });
-      banner.append(bannerText, useBtn);
-      panel.append(banner);
-    }
 
     // 功能开关区（主开关 + 缩进子开关）
     const switchesBox = createEl("div", "api-answering-switches");
@@ -950,7 +897,7 @@
     const poolTotalKeys = poolProviders.reduce((sum, key) => sum + (serviceEffectiveState(key).count || 0), 0);
     const autoRouteHint = poolProviders.length
       ? `当前池子已配 ${poolProviders.length} 家 / ${poolTotalKeys} 个账号（${poolLabels}）；哪家有额度或未限流就自动走哪家`
-      : "开启后，第 2 步填过密钥的服务商自动组成统一 API 池，限流、拥堵或额度耗尽时自动切到下一家";
+      : "开启后，填过密钥的服务商自动加入 API 池，限流、拥堵或额度耗尽时自动切到下一家";
     const autoRouteSwitch = createSwitchRow(
       "自动路由（多免费 API 池）",
       autoRouteHint,
@@ -961,58 +908,61 @@
       }
     );
     switchesBox.append(answerSwitch, intakeSwitch, tagSwitch, bgTagSwitch, autoRouteSwitch);
-    panel.append(switchesBox);
+    const featureDetails = createEl("details", "settings-advanced api-answer-advanced");
+    wireDetailsPersistence(featureDetails, "answering-features");
+    featureDetails.append(createEl("summary", "", "答案与标签功能开关"), switchesBox);
 
     {
       const answerServices = (data.catalog?.answer_order || []).map(
         (key) => (data.catalog?.services || []).find((spec) => spec.key === key)
       ).filter(Boolean);
 
-      const providerRow = createEl("label", "model-id-field");
-      providerRow.append(createEl("span", "", "解题与标签使用哪家服务"));
-      const select = createEl("select");
-      select.disabled = isMutating();
-      for (const spec of answerServices) {
-        const st = serviceEffectiveState(spec.key);
-        const opt = document.createElement("option");
-        opt.value = spec.key;
-        opt.textContent = `${spec.label}${st.configured ? `（✓ ${st.label}）` : "（未填密钥）"}`;
-        select.append(opt);
-      }
-      select.value = ans.provider;
-      select.addEventListener("change", () => {
-        ans.provider = select.value;
-        ans.testConsent = false;
-        ans.testResult = "";
-        renderContent();
-      });
-      providerRow.append(select);
-      panel.append(providerRow);
-      refs.answeringSelect = select;
-      refs.answerServices = answerServices;
-
-      // 共用提示（第 2 步统一管理，未填密钥时提供跳转填写入口）
-      const activeKeyState = serviceEffectiveState(ans.provider);
       const activeSpec = answerServices.find((spec) => spec.key === ans.provider);
-      const isSharedVision = activeSpec?.roles?.includes("reading");
-      const footnoteRow = createEl("div", "api-footnote-row");
-      const footnoteText = createEl(
-        "p",
-        "settings-footnote",
-        activeKeyState.configured
-          ? `已关联上方第 2 步的 ${activeSpec?.label || ans.provider} 密钥（${activeKeyState.label}${isSharedVision ? " · 与读题全站共用，无需再次输入" : ""}）。`
-          : `尚未填写 ${activeSpec?.label || ans.provider} 密钥：请直接在上方第 2 步填写，或改选你已经填好密钥的服务商。`
-      );
-      const footnoteGotoBtn = createEl("button", "button small", "去填写密钥");
-      footnoteGotoBtn.type = "button";
-      footnoteGotoBtn.hidden = activeKeyState.configured;
-      footnoteGotoBtn.addEventListener("click", () => {
-        focusServiceKeyInput(ans.provider);
-      });
-      footnoteRow.append(footnoteText, footnoteGotoBtn);
-      panel.append(footnoteRow);
-      refs.answeringFootnote = footnoteText;
-      refs.answeringGotoBtn = footnoteGotoBtn;
+      panel.append(buildProviderPicker({
+        id: "credentialAnswerPicker",
+        group: "apiAnswerProvider",
+        label: "解题服务",
+        activeLabel: activeSpec?.label || ans.provider,
+        options: answerServices.map((spec) => ({ key: spec.key, label: spec.label, value: spec.key })),
+        activeValue: ans.provider,
+        onSelect(value) {
+          ans.provider = value;
+          ans.testConsent = false;
+          ans.testResult = "";
+        },
+        refs,
+      }));
+      if (activeSpec && refs.inputRows.has(activeSpec.key)) {
+        const sharedRow = createEl("div", "api-shared-key");
+        const edit = createEl("button", "button small quiet", "管理密钥");
+        edit.type = "button";
+        edit.disabled = isMutating();
+        edit.addEventListener("click", () => {
+          const input = refs.inputRows.get(activeSpec.key).input;
+          input.scrollIntoView?.({ block: "nearest" });
+          input.focus?.({ preventScroll: true });
+        });
+        sharedRow.append(createEl("span", "", "与看图读题共用 " + activeSpec.label + " 密钥"), edit);
+        panel.append(sharedRow);
+      } else if (activeSpec) {
+        panel.append(renderCredentialCard(activeSpec, draft, refs, { inline: true }));
+      }
+
+      const recommended = !activeProviderConfigured && findRecommendedAnswerService(data, draft);
+      if (recommended) {
+        const reuse = createEl("button", "button small quiet api-quick-reuse", "改用已配置的 " + recommended.label);
+        reuse.type = "button";
+        reuse.disabled = isMutating();
+        reuse.addEventListener("click", () => {
+          hideSecrets();
+          ans.provider = recommended.key;
+          ans.testConsent = false;
+          ans.testResult = "";
+          renderContent();
+          document.getElementById("credentialAnswerPicker")?.parentElement?.querySelector?.("summary")?.focus();
+        });
+        panel.append(reuse);
+      }
 
       const profile = ans.profiles[ans.provider] || {
         model: "",
@@ -1027,7 +977,7 @@
         `answering-advanced:${ans.provider}`,
         ans.provider === "custom" || ans.provider === "doubao" || !profile.model
       );
-      advanced.append(createEl("summary", "", `高级模型参数（当前模型：${profile.model || "未填写"} · 一般保持默认即可）`));
+      advanced.append(createEl("summary", "", `解题模型（${profile.model || "未填写"}）`));
 
       const modelField = createEl("label", "model-id-field");
       modelField.append(createEl("span", "", ans.provider === "doubao" ? "火山方舟 Endpoint ID（以 ep- 开头）" : "模型 ID"));
@@ -1089,12 +1039,7 @@
 
       // 独立解题连接测试（未填密钥时先引导填写，禁止空发请求）
       const probeBox = createEl("div", "credential-connection-test");
-      const missingBar = buildMissingKeyBar(ans.provider, activeSpec?.label || ans.provider);
-      missingBar.hidden = activeProviderConfigured;
-      probeBox.append(missingBar);
-
-      const inlineHint = createEl("p", "api-inline-hint", answeringInlineHintText(ansData));
-      inlineHint.hidden = !activeProviderConfigured || Boolean(ansData.verified);
+      const inlineHint = createEl("p", "api-inline-hint");
       probeBox.append(inlineHint);
 
       const consentLabel = createEl("label", "credential-consent");
@@ -1106,7 +1051,7 @@
         ans.testConsent = consentBox.checked;
         syncDirtyIndicator();
       });
-      consentLabel.append(consentBox, createEl("span", "", "我同意运行一次合成数学连接测试（已保存后可测，可能产生少量费用）"));
+      consentLabel.append(consentBox, createEl("span", "", "同意发送合成数学题进行测试，可能消耗少量额度"));
       const actions = createEl("div", "credential-connection-actions");
       const dirty = hasUnsavedChanges();
       const testBtn = createEl(
@@ -1123,19 +1068,21 @@
       testBtn.addEventListener("click", () => {
         void runConnectionTest("answering", ans.provider);
       });
-      const noteText = ans.testResult || (ansData.verified ? `已测通（模型：${ansData.resolved_model || ansData.model}）` : "");
-      const resSpan = createEl("span", `settings-save-result ${ans.testTone || (ansData.verified ? "is-success" : "")}`, noteText);
+      const resSpan = createEl("span", "settings-save-result");
+      resSpan.setAttribute("role", "status");
       actions.append(testBtn, resSpan);
       probeBox.append(consentLabel, actions);
       panel.append(probeBox);
       refs.answeringProbe = {
-        missingBar,
+        resultSpan: resSpan,
+        probeBox,
         inlineHint,
         consentBox,
         testBtn,
       };
     }
 
+    panel.append(featureDetails);
     return panel;
   }
 
@@ -1163,47 +1110,37 @@
       discardBtn,
       dirtyTag,
       serviceCards,
-      totalEl,
-      visionOptionStates,
+      providerStates,
+      statusMsg,
       readingBadge,
       readingActiveSpec,
       readingProbe,
       answeringBadge,
-      answeringSelect,
-      answerServices,
-      answeringFootnote,
-      answeringGotoBtn,
       answeringProbe,
     } = state.dom;
 
-    if (serviceCards) {
-      for (const [key, entry] of serviceCards.entries()) {
-        const st = serviceEffectiveState(key);
-        const tone = st.pending ? "is-pending" : st.configured ? "is-ready" : "";
-        entry.badge.className = `api-state ${tone}`;
-        entry.badge.textContent = st.label;
-      }
+    for (const [key, badge] of serviceCards) {
+      const st = serviceEffectiveState(key);
+      const tone = st.pending ? "is-pending" : st.configured ? "is-ready" : "";
+      badge.className = "api-state " + tone;
+      badge.textContent = st.label;
     }
-    if (totalEl) {
-      const totalCount = Object.keys(state.draft.credentials).reduce((acc, key) => {
-        const st = serviceEffectiveState(key);
-        return acc + (st.configured ? st.count : 0);
-      }, 0);
-      totalEl.textContent = `已配 ${totalCount} 个账号`;
-    }
-    if (visionOptionStates) {
-      for (const [key, stateEm] of visionOptionStates.entries()) {
-        stateEm.textContent = serviceEffectiveState(key).label;
-      }
-    }
+    for (const { key, status } of providerStates) status.textContent = serviceEffectiveState(key).label;
     if (readingBadge) {
-      const rb = readingBadgeState(state.serverData, state.draft, readingActiveSpec);
+      const rb = readingBadgeState(state.draft, readingActiveSpec);
       readingBadge.className = `api-state ${rb.tone}`;
       readingBadge.textContent = rb.text;
     }
     if (readingProbe) {
       const hasKey = serviceEffectiveState(readingProbe.serviceKey).configured;
-      readingProbe.missingBar.hidden = hasKey;
+      const reading = state.draft.reading;
+      const saved = state.serverData.reading || {};
+      const matchesSaved = hasKey && !serviceEffectiveState(readingProbe.serviceKey).pending &&
+        reading.primary === saved.primary && reading.models[readingProbe.serviceKey] === saved.models?.[readingProbe.serviceKey] &&
+        (readingProbe.serviceKey !== "minimax" || reading.plans.minimax === (saved.plans?.minimax || "auto"));
+      readingProbe.resultSpan.textContent = matchesSaved ? reading.testResult : "";
+      readingProbe.resultSpan.className = `settings-save-result ${matchesSaved ? reading.testTone : ""}`;
+      readingProbe.probeBox.hidden = !hasKey;
       readingProbe.consentBox.disabled = isMutating() || !hasKey;
       readingProbe.testBtn.disabled = isMutating() || !hasKey || !state.draft.reading.testConsent;
       readingProbe.testBtn.textContent = state.testingTarget === `reading:${readingProbe.serviceKey}`
@@ -1220,31 +1157,16 @@
       answeringBadge.className = `api-state ${ab.tone}`;
       answeringBadge.textContent = ab.text;
     }
-    if (answeringSelect && answerServices) {
-      const specByKey = new Map(answerServices.map((item) => [item.key, item]));
-      for (const opt of answeringSelect.children || []) {
-        const spec = specByKey.get(opt.value);
-        if (!spec) continue;
-        const st = serviceEffectiveState(spec.key);
-        opt.textContent = `${spec.label}${st.configured ? `（✓ ${st.label}）` : "（未填密钥）"}`;
-      }
-    }
-    if (answeringFootnote && answerServices) {
-      const activeSpec = answerServices.find((spec) => spec.key === ans.provider);
-      const activeKeyState = serviceEffectiveState(ans.provider);
-      const isSharedVision = activeSpec?.roles?.includes("reading");
-      answeringFootnote.textContent = activeKeyState.configured
-        ? `已关联上方第 2 步的 ${activeSpec?.label || ans.provider} 密钥（${activeKeyState.label}${isSharedVision ? " · 与读题全站共用，无需再次输入" : ""}）。`
-        : `尚未填写 ${activeSpec?.label || ans.provider} 密钥：请直接在上方第 2 步填写，或改选你已经填好密钥的服务商。`;
-    }
-    if (answeringGotoBtn) {
-      answeringGotoBtn.hidden = ansHasKey;
-    }
     if (answeringProbe) {
       const ansServer = state.serverData?.answering || {};
-      answeringProbe.inlineHint.textContent = answeringInlineHintText(ansServer);
-      answeringProbe.missingBar.hidden = ansHasKey;
-      answeringProbe.inlineHint.hidden = !ansHasKey || Boolean(ansServer.verified);
+      const matchesSaved = ansHasKey && answeringMatchesSaved(ansServer, state.draft);
+      const verified = matchesSaved && ansServer.verified && !(ans.testTone === "is-error" && ans.testResult);
+      answeringProbe.resultSpan.textContent = matchesSaved ? (ans.testResult ||
+        (verified ? `已测通（模型：${ansServer.resolved_model || ansServer.model}）` : "")) : "";
+      answeringProbe.resultSpan.className = `settings-save-result ${matchesSaved && ans.testResult ? ans.testTone : verified ? "is-success" : ""}`;
+      answeringProbe.inlineHint.textContent = answeringInlineHintText(ansServer, matchesSaved);
+      answeringProbe.probeBox.hidden = !ansHasKey;
+      answeringProbe.inlineHint.hidden = !ansHasKey || verified || (matchesSaved && Boolean(ans.testResult));
       answeringProbe.consentBox.disabled = isMutating() || !ansHasKey;
       answeringProbe.testBtn.disabled = isMutating() || !ansHasKey || !ans.testConsent;
       answeringProbe.testBtn.textContent = state.testingTarget === "answering"
@@ -1255,9 +1177,12 @@
     }
 
     if (saveBtn) {
-      saveBtn.hidden = !dirty && !state.saving;
+      // 没有未保存的改动就不留保存按钮：上面那行「API 配置已保存」已经把话说完了，
+      // 旁边再摆一个按钮，只会让人以为还有东西没存。保存中也不留按钮，改由结果行
+      // 显示「正在加密保存配置…」。
+      saveBtn.hidden = !dirty || state.saving;
       saveBtn.disabled = isMutating();
-      saveBtn.textContent = state.saving ? "正在保存…" : "保存更改";
+      saveBtn.textContent = "保存更改";
     }
     if (discardBtn) {
       discardBtn.hidden = !dirty || state.saving;
@@ -1265,11 +1190,13 @@
     }
     if (dirtyTag) {
       dirtyTag.hidden = !dirty;
-      dirtyTag.textContent = dirty ? "有未保存的改动（输入后按 Enter 可直接保存）" : "";
+      dirtyTag.textContent = dirty ? "有未保存的改动" : "";
     }
+    if (statusMsg) statusMsg.hidden = dirty && state.lastStatusTone === "is-success";
     if (footer) {
-      footer.className = `credential-actions${dirty ? " is-dirty" : ""}`;
-      footer.hidden = state.mode !== "modal" && !dirty && !state.saving && !state.lastStatusMessage;
+      const clean = !dirty && !state.saving;
+      footer.className = `credential-actions${dirty ? " is-dirty" : ""}${clean ? " is-clean" : ""}`;
+      footer.hidden = state.mode !== "modal" && clean && !state.lastStatusMessage;
     }
   }
 
@@ -1312,28 +1239,28 @@
     }
 
     const refs = {
-      visionOptionStates: new Map(),
+      providerStates: [],
       serviceCards: new Map(),
       inputRows: new Map(),
       readingBadge: null,
       readingActiveSpec: null,
       readingProbe: null,
-      totalEl: null,
-      moreCredentialsDetails: null,
       answeringBadge: null,
-      answeringSelect: null,
-      answerServices: null,
-      answeringFootnote: null,
-      answeringGotoBtn: null,
       answeringProbe: null,
     };
 
     const body = createEl("div", "credential-body");
-    body.append(
+    const intro = createEl("header", "api-settings-intro");
+    intro.append(createEl("h2", "", "API 配置"), createEl("p", "", "填入各项服务所需的密钥。密钥加密保存在本机。"));
+    const main = createEl("div", "api-purpose-grid");
+    main.append(
       buildReadingSection(state.serverData, state.draft, refs),
-      buildCredentialsSection(state.serverData, state.draft, refs),
       buildAnsweringSection(state.serverData, state.draft, refs)
     );
+    body.append(intro);
+    const mineru = state.serverData.catalog?.services?.find((spec) => spec.key === "mineru");
+    if (mineru) body.append(buildMineruSection(mineru, state.draft, refs));
+    body.append(main, buildCredentialsSection(state.serverData, state.draft, refs));
 
     const footer = createEl("footer", "credential-actions");
     const statusMsg = createEl("span", `settings-save-result ${state.lastStatusTone || ""}`, state.lastStatusMessage || "");
@@ -1388,6 +1315,9 @@
     try {
       const data = await requestJson("/api/settings/api-config");
       if (epoch !== state.loadEpoch) return null;
+      // A fresh snapshot only contains account counts. It cannot prove a cached probe used the same key.
+      state.readingVerified.clear();
+      if (state.draft) state.draft.reading.testResult = "";
       state.serverData = data;
       updateStepTracks(data);
       if (!preserveDraftIfDirty || !hasUnsavedChanges()) {
@@ -1496,7 +1426,10 @@
       }
       const savedModels = payload.reading?.models || {};
       for (const [service, verifiedModel] of Array.from(state.readingVerified.entries())) {
-        if (savedModels[service] !== verifiedModel) {
+        const spec = updated.catalog?.services?.find((item) => item.key === service);
+        const savedModel = savedModels[service] ?? spec?.reading_default_model ?? "";
+        if (savedModel !== verifiedModel || (service === "minimax" &&
+            payload.reading.plans.minimax !== (state.serverData?.reading?.plans?.minimax || "auto"))) {
           state.readingVerified.delete(service);
         }
       }
@@ -1545,7 +1478,8 @@
       const msg = res.message || (res.ok ? "连接测试通过" : "连接测试未通过");
       if (target === "reading") {
         if (res.ok) {
-          state.readingVerified.set(service, res.model || state.draft.reading.models[service] || "");
+          const spec = state.serverData?.catalog?.services?.find((item) => item.key === service);
+          state.readingVerified.set(service, state.draft.reading.models[service] ?? spec?.reading_default_model ?? "");
         } else {
           state.readingVerified.delete(service);
         }
@@ -1647,6 +1581,10 @@
 
   async function mount(hostElement, options = {}) {
     if (!hostElement) return null;
+    if (state.host && state.host !== hostElement) {
+      hideSecrets();
+      state.host.replaceChildren();
+    }
     state.host = hostElement;
     state.mode = options.mode === "modal" ? "modal" : "inline";
     state.options = { ...state.options, ...options };
@@ -1665,7 +1603,6 @@
       return;
     }
     state.returnFocus = document.activeElement instanceof HTMLElement ? document.activeElement : null;
-    ++state.dialogSession;
     hideSecrets();
     if (!dialog.open) dialog.showModal();
     await mount(modalBody, { ...state.options, mode: "modal" });
@@ -1693,7 +1630,6 @@
         });
       });
       dialog.addEventListener("close", () => {
-        ++state.dialogSession;
         hideSecrets();
         const back = state.returnFocus;
         state.returnFocus = null;

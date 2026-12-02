@@ -15,10 +15,9 @@
 // 要求：iframe 的 src 留空，第一次打开预览时才填。
 const test = require("node:test");
 const assert = require("node:assert/strict");
-const fs = require("node:fs");
-const path = require("node:path");
+const { eagleSource } = require("./test_eagle_source");
 
-const html = fs.readFileSync(path.join(__dirname, "eagle", "index.html"), "utf8");
+const html = eagleSource();
 
 test("A4 预览框要懒加载，别在首屏就把排版资源拉下来", async (t) => {
   await t.test("1. iframe 不能写死 src", () => {

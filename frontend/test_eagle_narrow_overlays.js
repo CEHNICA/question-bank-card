@@ -1,4 +1,5 @@
 "use strict";
+const { eagleSource } = require("./test_eagle_source");
 // 窄屏（<768px）下左栏抽屉和右侧属性浮层不许同时开。
 //
 // 实测死锁（390×844 视口，Playwright 几何 + elementFromPoint 命中测试确认）：
@@ -20,12 +21,8 @@
 //   6. 宽屏行为零变化 —— 新规则必须全部锁在窄屏媒体查询里。
 const test = require("node:test");
 const assert = require("node:assert/strict");
-const fs = require("node:fs");
-const path = require("node:path");
 
-const HTML_PATH =
-  process.env.QB_EAGLE_HTML || path.join(__dirname, "eagle", "index.html");
-const html = fs.readFileSync(HTML_PATH, "utf8");
+const html = eagleSource(process.env.QB_EAGLE_HTML);
 
 function fnBody(name, span = 2500) {
   const m = html.match(new RegExp(`function ${name}\\([\\s\\S]{0,${span}}?\\n    \\}`));

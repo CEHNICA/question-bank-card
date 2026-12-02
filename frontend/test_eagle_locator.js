@@ -11,22 +11,21 @@
 // 「移入回收站」从来没成功过，面板里的东西自然永远是空。
 
 const assert = require("node:assert/strict");
-const fs = require("node:fs");
-const path = require("node:path");
 const vm = require("node:vm");
 
 const L = require("./question-locator.js");
-const js = fs.readFileSync(path.join(__dirname, "eagle", "index.html"), "utf8");
+const { eagleSource, functionSource } = require("./test_eagle_source");
+const js = eagleSource();
 
 // ---- 1. Eagle 页必须走统一模块 ----
 assert.match(js, /QBQuestionLocator/, "Eagle 页必须用统一定位模块 QBQuestionLocator");
 
 // ---- 2. 两个 helper 的行为 ----
-const identityStart = js.indexOf("function questionIdentity(");
-const helperEnd = js.indexOf("function convertLibraryListItem(", identityStart);
-assert.ok(identityStart > 0 && helperEnd > identityStart, "questionIdentity / questionPosition 必须存在");
+const identitySrc = functionSource(js, "questionIdentity");
+const positionSrc = functionSource(js, "questionPosition");
+assert.ok(identitySrc && positionSrc, "questionIdentity / questionPosition 必须存在");
 const scope = { window: { QBQuestionLocator: L } };
-vm.runInNewContext(js.slice(identityStart, helperEnd), scope);
+vm.runInNewContext(`${identitySrc}\n${positionSrc}`, scope);
 assert.equal(typeof scope.questionIdentity, "function");
 assert.equal(typeof scope.questionPosition, "function");
 
@@ -42,15 +41,13 @@ assert.equal(scope.questionPosition({ number: 4 }), "");
 
 // 模块没加载时也不能白屏，给个说得过去的默认值。
 const bare = { window: {} };
-vm.runInNewContext(js.slice(identityStart, helperEnd), bare);
+vm.runInNewContext(`${identitySrc}\n${positionSrc}`, bare);
 assert.equal(bare.questionIdentity({ number: 4 }), "第 4 题");
 assert.equal(bare.questionPosition({ number: 4 }), "");
 
 // ---- 3. 列表转换必须带原卷题号与页码 ----
-const convertStart = js.indexOf("function convertLibraryListItem(");
-const convertEnd = js.indexOf("\n    function ", convertStart + 10);
-assert.ok(convertStart > 0 && convertEnd > convertStart, "convertLibraryListItem 必须能被切出来");
-const convertBody = js.slice(convertStart, convertEnd);
+const convertBody = functionSource(js, "convertLibraryListItem");
+assert.ok(convertBody, "convertLibraryListItem 必须能被切出来");
 assert.match(convertBody, /number:\s*\(item\.number/, "必须把原卷题号原样带出来（列表序号不是题号）");
 assert.match(convertBody, /page:\s*\(item\.page/, "必须带原卷页码");
 
@@ -83,18 +80,16 @@ for (const url of TRASH_CALLS) {
 }
 
 // ---- 6. 回收站读失败不能装作是空的 ----
-const trashStart = js.indexOf("async function refreshLibraryTrash(");
-assert.ok(trashStart > 0, "refreshLibraryTrash 必须存在");
-const trashBody = js.slice(trashStart, js.indexOf("\n    function ", trashStart + 10));
+const trashBody = functionSource(js, "refreshLibraryTrash");
+assert.ok(trashBody, "refreshLibraryTrash 必须存在");
 assert.ok(
   !/catch \(e\) \{\s*\}/.test(trashBody),
   "回收站读失败不许静默吞掉 —— 静默失败时面板装作是空的，用户以为没删过东西"
 );
 
 // ---- 7. 下架试题不能把「没带 ok 字段的成功」当成失败 ----
-const moveQStart = js.indexOf("async function moveQuestionsToTrash(");
-assert.ok(moveQStart > 0, "moveQuestionsToTrash 必须存在");
-const moveQBody = js.slice(moveQStart, js.indexOf("\n    function ", moveQStart + 10));
+const moveQBody = functionSource(js, "moveQuestionsToTrash");
+assert.ok(moveQBody, "moveQuestionsToTrash 必须存在");
 assert.match(
   moveQBody,
   /data\.ok\s*===\s*false/,
@@ -115,8 +110,48 @@ for (const pattern of [
 ]) {
   assert.match(js, pattern, `回收站单条操作请求 (${pattern}) 必须附带 application/json 头以避免 415`);
 }
-const movePaperFn = js.slice(js.indexOf("async function movePaperToTrash("), js.indexOf("async function moveQuestionsToTrash("));
+const movePaperFn = functionSource(js, "movePaperToTrash");
+assert.ok(movePaperFn, "movePaperToTrash 必须存在");
 assert.ok(
   movePaperFn.indexOf("/archive") < movePaperFn.indexOf("/api/library/withdraw-batch"),
   "删整份资料时应先校验归档，避免归档失败却已将试题孤立下架"
 );
+
+// Saving a new UUID must locate within current filters, or offer a single-question preview.
+const savedLabelSrc = functionSource(js, "savedEagleFieldsLabel");
+const savedRevealSrc = functionSource(js, "revealSavedEagleQuestion");
+assert.ok(savedLabelSrc && savedRevealSrc, "savedEagleFieldsLabel / revealSavedEagleQuestion 必须存在");
+const savedQ = { id: "new-version", questionType: "多选题" };
+const savedFields = { B: { before: "$1$", after: "$2$" } };
+const saveActions = [];
+const view = {
+  questionsData: [savedQ], serverSearchItems: [], filteredQuestions: [],
+  recentEagleSave: null, recentEagleSaveTimer: 0, expandedAnalysisQuestionIds: new Set(),
+  currentViewMode: "card", questionIdentity: () => "第 1 题",
+  document: { getElementById: () => null },
+  setTimeout: () => 1, clearTimeout() {},
+  showToast: (...args) => saveActions.push(["toast", ...args]),
+  openSavedEaglePreview: (q, fields) => saveActions.push(["preview", q, fields]),
+  eagleVirtualList: { scrollToQuestionId: id => saveActions.push(["scroll", id]) }
+};
+vm.runInNewContext(savedLabelSrc + "\n" + savedRevealSrc, view);
+assert.equal(view.revealSavedEagleQuestion(savedQ.id, savedFields), true);
+assert.equal(saveActions.length, 1);
+assert.equal(saveActions[0][1], "第 1 题 · 已更新选项 B（多选题）");
+assert.equal(saveActions[0][3].label, "查看此题");
+saveActions[0][3].run();
+assert.deepEqual(saveActions.at(-1), ["preview", savedQ, savedFields]);
+assert.deepEqual(view.filteredQuestions, []);
+view.filteredQuestions = [savedQ];
+const fakeCard = { focus: () => saveActions.push(["focus", savedQ.id]) };
+view.document.getElementById = (id) => id === "qcard_new-version" ? fakeCard : null;
+view.focusQuestion = (id) => saveActions.push(["select", id]);
+view.paintEagleSavedFields = (card, fields) => {
+  assert.equal(card, fakeCard);
+  saveActions.push(["highlight", fields]);
+  return fakeCard;
+};
+saveActions.length = 0;
+assert.equal(view.revealSavedEagleQuestion(savedQ.id, savedFields), true);
+assert.deepEqual(saveActions.map(([action]) => action), ["scroll", "select", "highlight", "focus", "toast"]);
+assert.deepEqual(saveActions[2][1], savedFields);

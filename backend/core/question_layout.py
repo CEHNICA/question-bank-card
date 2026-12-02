@@ -34,6 +34,13 @@ from .models import (
 PALETTE_SIZE = 6
 ACTIVE_JOBS = (LibraryJob.Status.QUEUED, LibraryJob.Status.RUNNING)
 ACTIVE_READS = (RegionRead.Status.QUEUED, RegionRead.Status.RUNNING)
+# 题号（印在卷面上的编号）允许的最大值。
+# 原来卡在 999：用户 2026-12-01 反馈「只能写入 1~999 序号」。那是应用层的约定，
+# 数据库字段是 PositiveIntegerField，本来就没有上限；下游也没有按 3 位补零、
+# 固定栏宽之类的假设，放宽是安全的。
+# 9999 是给「合书」留的余量：一份资料合进来几百道题后，同一题组内题号会一路往上走，
+# 999 会先撞上（next_number 只在组内找空号）。
+MAX_QUESTION_NUMBER = 9999
 NO_CHANGE = "范围未变化，无需撤销。"
 NUMBER_NO_CHANGE = "题号未变化，无需撤销。"
 NO_CHANGE_REASONS = (NO_CHANGE, NUMBER_NO_CHANGE)
@@ -481,8 +488,8 @@ def _targets(paper, payload, kind, sources):
             raise LayoutError("结果题目格式不正确。")
         if kind == "renumber":
             number = entry.get("number")
-            if type(number) is not int or not 1 <= number <= 999:
-                raise LayoutError("请提供题号（1–999）。")
+            if type(number) is not int or not 1 <= number <= MAX_QUESTION_NUMBER:
+                raise LayoutError(f"请提供题号（1–{MAX_QUESTION_NUMBER}）。")
             result.append({"number": number, "group": sources[0].group})
             continue
         regions = _regions(paper, entry.get("regions"))
@@ -490,8 +497,8 @@ def _targets(paper, payload, kind, sources):
             result.append({"regions": regions})
             continue
         number, question_type = entry.get("number"), entry.get("question_type", "unknown")
-        if type(number) is not int or not 1 <= number <= 999 or question_type not in qtypes.TYPES:
-            raise LayoutError("请提供题号（1–999）和有效题型。")
+        if type(number) is not int or not 1 <= number <= MAX_QUESTION_NUMBER or question_type not in qtypes.TYPES:
+            raise LayoutError(f"请提供题号（1–{MAX_QUESTION_NUMBER}）和有效题型。")
         default = sources[0].group_id if sources else None
         group = _group(paper, entry, regions, default)
         if sources and (group.pk if group else None) != default:

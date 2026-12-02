@@ -279,7 +279,9 @@ class ChildJob:
         if not self.handle:
             raise ctypes.WinError(ctypes.get_last_error())
         limits = _ExtendedLimit()
-        limits.BasicLimitInformation.LimitFlags = 0x2000  # KILL_ON_JOB_CLOSE
+        # 普通后台进程仍随窗口退出而清理；更新安装器显式申请 BREAKAWAY
+        # 时必须能脱离，否则它结束旧窗口后也会被这个 Job 一起结束。
+        limits.BasicLimitInformation.LimitFlags = 0x2000 | 0x800  # KILL_ON_JOB_CLOSE | BREAKAWAY_OK
         if not kernel.SetInformationJobObject(self.handle, 9, ctypes.byref(limits), ctypes.sizeof(limits)):
             error = ctypes.WinError(ctypes.get_last_error())
             self.close()
@@ -357,9 +359,11 @@ def _prepare() -> None:
             INSTALL_MARKER.write_text(current_hash, encoding="ascii")
     migration_hash = _migration_fingerprint()
     previous_migration_hash = MIGRATION_MARKER.read_text(encoding="ascii").strip() if MIGRATION_MARKER.is_file() else ""
-    if migration_hash != previous_migration_hash:
+    # 迁移没变、库里也已经记过：再起一个完整进程跑 migrate 纯属让老师多等一两秒。
+    if migration_hash != previous_migration_hash or not _migrations_already_applied():
+        # 真要动库就先留一份可回退的备份（首次安装还没有库时这里直接跳过）。
         _backup_database_before_migrate(migration_hash)
-    _run_step(_service_command("migrate", "--noinput"), "检查本地数据")
+        _run_step(_service_command("migrate", "--noinput"), "检查本地数据")
     RUNTIME.mkdir(parents=True, exist_ok=True)
     MIGRATION_MARKER.write_text(migration_hash, encoding="ascii")
     _reconcile_staged_storage()
@@ -421,6 +425,43 @@ def _migration_fingerprint() -> str:
     return digest.hexdigest()
 
 
+def _migration_names() -> set[str]:
+    """本版本自带的迁移，例如 core.0001_initial。"""
+    root = BACKEND / "core" / "migrations"
+    return {f"core.{path.stem}" for path in root.glob("[0-9]*.py")}
+
+
+def _migrations_already_applied() -> bool:
+    """数据库里是否已经记录过本版本的全部迁移。
+
+    只跳过「确实不用做任何事」的那一次 migrate 进程。换过题库、从旧备份还原、
+    上次迁移中途失败，都会在这里对不上，于是照常启动 migrate 去补齐。
+    """
+    expected = _migration_names()
+    if not expected or not DATABASE.is_file():
+        return False
+    try:
+        with contextlib.closing(sqlite3.connect(f"file:{DATABASE.as_posix()}?mode=ro", uri=True)) as connection:
+            applied = {f"{app}.{name}" for app, name in connection.execute("SELECT app, name FROM django_migrations")}
+    except sqlite3.Error:
+        # 表还没建、库被锁或文件坏了：不猜，交给 migrate 自己判断。
+        return False
+    return expected <= applied
+
+
+def _runserver_command(port: int) -> list[str]:
+    """桌面版启动参数。
+
+    冻结版每次启动都先把 Django 的整套系统检查跑一遍（约 1.5 秒），而窗口在
+    等这几十道检查跑完才出来。检查本身由测试与发布流水线保证；源码模式仍然
+    保留检查，方便开发时立刻看到配置错误。
+    """
+    args = ["runserver", f"127.0.0.1:{port}", "--noreload"]
+    if FROZEN:
+        args.append("--skip-checks")
+    return args
+
+
 def _backup_database_before_migrate(migration_hash: str) -> Path | None:
     """Create a verified SQLite backup before a new migration set is applied."""
     database = DATABASE
@@ -436,6 +477,9 @@ def _backup_database_before_migrate(migration_hash: str) -> Path | None:
         if check.execute("PRAGMA quick_check").fetchone() != ("ok",):
             target.unlink(missing_ok=True)
             raise RuntimeError("升级前数据库备份校验失败，已停止迁移")
+    old_snapshots = sorted(BACKUPS.glob("pre-migrate-*.sqlite3"), key=lambda p: p.stat().st_mtime, reverse=True)
+    for stale in old_snapshots[3:]:
+        stale.unlink(missing_ok=True)
     print(f"升级前数据库备份：{target}", flush=True)
     return target
 
@@ -862,21 +906,21 @@ def main() -> int:
         port = _available_port()
         url = f"http://127.0.0.1:{port}"
         job = ChildJob()
-        worker, log = _start(["run_worker"], worker_env, "worker.log")
-        processes.append(worker)
-        logs.append(log)
-        job.add(worker)
-        del worker_env
-        time.sleep(1.5)
-        if worker.poll() is not None:
-            print("注意：后台工作者没有启动成功（可能已有另一个题有据在运行），新卷暂时不会被处理。"
-                  "详情见 backend/runtime/worker.log")
-        web, log = _start(["runserver", f"127.0.0.1:{port}", "--noreload"], web_env, "web.log")
+        web, log = _start(_runserver_command(port), web_env, "web.log")
         processes.append(web)
         logs.append(log)
         job.add(web)
         _health(url, web)
         _write_instance(port)
+        # 网页已经能打开，再启动后台工作者：它只接新卷，晚这一会儿不挡窗口。
+        worker, log = _start(["run_worker"], worker_env, "worker.log")
+        processes.append(worker)
+        logs.append(log)
+        job.add(worker)
+        del worker_env
+        if worker.poll() is not None:
+            print("注意：后台工作者没有启动成功（可能已有另一个题有据在运行），新卷暂时不会被处理。"
+                  "详情见 backend/runtime/worker.log")
         home = f"{url.rstrip('/')}/eagle"
         print(f"\n题有据题库工作台已就绪：{home}")
         print(f"切题核对：{url.rstrip('/')}/")

@@ -2,11 +2,12 @@ const assert = require("node:assert/strict");
 const fs = require("node:fs");
 const path = require("node:path");
 const { test } = require("node:test");
+const { eagleSource } = require("./test_eagle_source");
 
 const ROOT = __dirname;
 
 test("Eagle 工作台提供题目身份证一键复制与定位搜索支持，且题目 ID、来源、原卷位置与核验证据均位于考题属性中", () => {
-  const html = fs.readFileSync(path.join(ROOT, "eagle", "index.html"), "utf8");
+  const html = eagleSource();
   assert.match(html, /id="inspectorLocatorRow"/);
   assert.match(html, /id="inspectorLocatorCode"/);
   assert.match(html, /id="btnCopyInspectorLocator"/);
@@ -16,6 +17,9 @@ test("Eagle 工作台提供题目身份证一键复制与定位搜索支持，�
   assert.match(html, /id="inspectorPositionText"/);
   assert.match(html, /id="btnInspectorEvidence"/);
   assert.match(html, /function copyQuestionLocator\(/);
+  assert.match(html, /function markInspectorLocatorCopied\(/);
+  assert.match(html, /#btnCopyInspectorLocator\.is-copied/);
+  assert.doesNotMatch(html, /每天自动打一份备份|auto_backup/, "工作台设置开关已彻底移除自动备份");
   assert.match(html, /function getQuestionShortId\(/);
   assert.match(html, /if \(sid && \(sid\.includes\(kw\) \|\| kw\.includes\(sid\)\)\) return true;/);
   const metaIdx = html.indexOf('id="questionMetaCard"');
@@ -28,9 +32,11 @@ test("Eagle 工作台提供题目身份证一键复制与定位搜索支持，�
 });
 
 test("AI 标签建议移除禁用排队死胡同，支持插队、取消、后台补标开关与一键就绪引导", () => {
-  const html = fs.readFileSync(path.join(ROOT, "eagle", "index.html"), "utf8");
-  assert.match(html, /AI 标签建议/);
+  const html = eagleSource();
+  assert.match(html, /AI 建议/);
+  assert.match(html, /eagle-ai-suggest/);
   assert.doesNotMatch(html, /AI 语义推荐/);
+  assert.doesNotMatch(html, /border-emerald-200\/80 bg-emerald-50\/35/);
   assert.match(html, /id="aiBgTagToggleBtn"/);
   assert.match(html, /async function toggleAutoTagBackground\(/);
   assert.match(html, /async function cancelTagSuggestionJob\(/);
@@ -52,5 +58,5 @@ test("统一 API 设置页移除网页端助手模式单选框、支持后台慢
   assert.match(apiJs, /无标签题目后台自动慢跑/);
   assert.match(apiJs, /auto_tag_background/);
   assert.match(apiJs, /findRecommendedAnswerService/);
-  assert.match(apiJs, /api-quick-reuse-banner/);
+  assert.match(apiJs, /api-quick-reuse/);
 });

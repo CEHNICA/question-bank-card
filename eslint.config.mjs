@@ -69,6 +69,37 @@ export default [
     },
   },
   {
+    // 工作台脚本原来内联在 eagle/index.html 里，从来没被 ESLint 扫过。现在拆成四份：
+    // workbench.js 是主体，另外三个是抽出来的纯函数。
+    //
+    // 这四份共用同一个全局命名空间（classic script 只共享 function 声明），
+    // 但 ESLint 是一份一份扫的：它看不到「showToast 定义在 utils、被 workbench 调用」，
+    // 于是跨文件的每一次调用都会报 no-undef，而 HTML 里的 onclick 调用又会报
+    // no-unused-vars。这里按实际情况关上这两条，靠页面真跑 + 674 个前端测试兜底。
+    //
+    // 真正的出路是把这一页改成 ES module 或收进一个命名空间对象，那是单独一轮的事。
+    // 兄弟脚本提供的这几个全局仍然显式声明，免得连它们是哪来的都看不出来。
+    files: [
+      "frontend/eagle/workbench.js",
+      "frontend/eagle/workbench-render.js",
+      "frontend/eagle/workbench-folder.js",
+      "frontend/eagle/workbench-utils.js",
+    ],
+    languageOptions: {
+      globals: {
+        QBUpdate: "readonly",
+        SharedOneNote: "readonly",
+        closeSolutionEditor: "writable",
+        refreshAiUnverifiedVisibility: "writable",
+        refreshSingleQuestionCard: "writable",
+      },
+    },
+    rules: {
+      "no-unused-vars": "off",
+      "no-undef": "off",
+    },
+  },
+  {
     // 测试文件：可以用 node 专有东西，也可以有没用的参数。
     // 测试里的假 DOM 故意叫 Element / document / Node —— 那是在沙箱里替身，
     // 不是「不小心把浏览器全局重定义了一遍」，所以 builtinGlobals 关掉。

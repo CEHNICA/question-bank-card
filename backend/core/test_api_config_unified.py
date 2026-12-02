@@ -341,3 +341,33 @@ class UnifiedApiConfigTests(TestCase):
         self.assertTrue(body["answering"]["supports_images"])
         self.assertTrue(body["answering"]["thinking"])
         self.assertNotIn("nvapi-synthetic", resp.content.decode("utf-8"))
+
+    def test_unified_save_supports_opencode_go_with_multimodal_defaults(self) -> None:
+        resp = self.client.post(
+            "/api/settings/api-config",
+            data=json.dumps(
+                {
+                    "credentials": {"opencode_go": {"action": "replace", "accounts": ["ocgo-synthetic-unified-001"]}},
+                    "answering": {
+                        "mode": "api",
+                        "provider": "opencode_go",
+                        "model": provider_catalog.OPENCODE_GO_ANSWER_MODEL,
+                        "base_url": provider_catalog.OPENCODE_GO_BASE,
+                        "supports_images": True,
+                        "thinking": True,
+                        "features": {"ai_answer": True, "knowledge_tags": True},
+                    },
+                }
+            ),
+            content_type="application/json",
+            **self._same_origin_headers(),
+        )
+        self.assertEqual(resp.status_code, 200, resp.content)
+        body = resp.json()
+        self.assertTrue(body["credentials"]["opencode_go"]["configured"])
+        self.assertEqual(body["answering"]["provider"], "opencode_go")
+        self.assertEqual(body["answering"]["model"], "deepseek-v4.1-flash")
+        self.assertEqual(body["answering"]["base_url"], "https://opencode.ai/inference/go/openai/v1")
+        self.assertTrue(body["answering"]["supports_images"])
+        self.assertTrue(body["answering"]["thinking"])
+        self.assertNotIn("ocgo-synthetic", resp.content.decode("utf-8"))

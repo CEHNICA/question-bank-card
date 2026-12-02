@@ -111,17 +111,17 @@ class QuestionLayoutRenumberTests(TestCase):
         self.assertEqual(self.first.number, 4)
         self.assertIsNotNone(historical.deleted_at)
 
-    def test_renumber_requires_one_source_one_target_and_integer_number_1_to_999(self):
-        for number in (None, True, False, 0, -1, 1000, "4", 4.0):
+    def test_renumber_requires_one_source_one_target_and_integer_number_1_to_9999(self):
+        for number in (None, True, False, 0, -1, 10000, "4", 4.0):
             with self.subTest(number=number):
                 self.rejected(self.renumber(number), 400)
         for sources in ([], [self.first, self.second]):
             self.rejected(self.payload("renumber", sources=sources, targets=[{"number": 4}]), 400)
         for targets in ([], [{"number": 4}, {"number": 5}]):
             self.rejected(self.payload("renumber", targets=targets), 400)
-        self.mutate(self.renumber(999))
+        self.mutate(self.renumber(9999))
         self.first.refresh_from_db()
-        self.assertEqual(self.first.number, 999)
+        self.assertEqual(self.first.number, 9999)
 
     def test_receipt_retry_after_commit_returns_same_operation_and_changed_payload_is_rejected(self):
         payload = self.renumber()

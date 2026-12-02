@@ -44,6 +44,15 @@
   justify-self: start;
 }
 
+.qb-editor-shell .editor-bar-left {
+  flex-wrap: wrap;
+}
+
+.qb-editor-shell .editor-source-compare {
+  flex: none;
+  white-space: nowrap;
+}
+
 .editor-bar-back {
   flex: none;
   font-weight: 600;
@@ -385,9 +394,13 @@
 
 /* 题库统一全屏对话壳 */
 dialog.qb-editor-shell {
-  width: 100vw;
+  /* 铺满视口用 inset:0 + auto，不能用 100vw/100dvh：
+     题库页把界面缩放放在 <html> 的 zoom 上（0.9～1.5），100vw 会跟着再乘一次
+     缩放，125% 时对话框变成 1.25 个屏幕宽，保存按钮和右侧预览直接跑到屏外。 */
+  inset: 0;
+  width: auto;
+  height: auto;
   max-width: none;
-  height: 100dvh;
   max-height: none;
   margin: 0;
   padding: 0;
@@ -408,7 +421,14 @@ dialog.qb-editor-shell[open] {
     "body preview";
 }
 
-dialog.qb-editor-shell.no-source[open] {
+/* 窄窗口会退成一列并让整个对话框滚动；顶栏吸住，返回/保存不会跟着滚出屏幕。 */
+dialog.qb-editor-shell .editor-bar {
+  position: sticky;
+  top: 0;
+  z-index: 20;
+}
+
+dialog.qb-editor-shell.no-source:not(.stem-crop-open)[open] {
   grid-template-rows: auto 0 minmax(0, 1fr);
 }
 
@@ -422,7 +442,9 @@ dialog.qb-editor-shell > .card-source {
   border-bottom: 1px solid var(--qe-line);
 }
 
-dialog.qb-editor-shell.no-source > .card-source {
+dialog.qb-editor-shell.no-source:not(.stem-crop-open) > .card-source,
+dialog.qb-editor-shell.no-source .source-crop-frame,
+dialog.qb-editor-shell.stem-crop-open .source-crop-frame {
   display: none;
 }
 
@@ -532,6 +554,12 @@ dialog.qb-editor-shell .editor-figure-row img {
       "preview";
     overflow-y: auto;
   }
+  dialog.qb-editor-shell.stem-crop-open .source-sticky {
+    max-height: none;
+  }
+  dialog.qb-editor-shell.stem-crop-open .source-sticky .answer-crop-scroll {
+    max-height: 45vh;
+  }
   dialog.qb-editor-shell > .card-source,
   dialog.qb-editor-shell > .card-body,
   dialog.qb-editor-shell > .editor-preview-box {
@@ -543,6 +571,16 @@ dialog.qb-editor-shell .editor-figure-row img {
   }
   dialog.qb-editor-shell > .editor-preview-box {
     border-top: 1px solid var(--qe-line);
+  }
+  /* 这一档已经是单列版心；界面缩放放大后版心更窄，三列顶栏会挤在一起，改成两行。 */
+  dialog.qb-editor-shell .editor-bar {
+    grid-template-columns: minmax(0, 1fr) auto;
+    row-gap: 6px;
+  }
+  dialog.qb-editor-shell .editor-bar-center {
+    grid-column: 1 / -1;
+    grid-row: 2;
+    justify-content: flex-start;
   }
 }
 
@@ -842,6 +880,85 @@ dialog.qb-editor-shell .answer-crop-scroll {
   max-height: 360px;
   overflow: auto;
   margin-top: 8px;
+}
+
+dialog.qb-editor-shell.stem-crop-open .source-sticky > .answer-crop {
+  display: flex;
+  flex: 1 1 auto;
+  flex-direction: column;
+  min-height: 0;
+}
+
+dialog.qb-editor-shell.stem-crop-open .source-sticky .answer-crop-scroll {
+  min-height: 48px;
+  cursor: crosshair;
+}
+
+dialog.qb-editor-shell .question-crop-review {
+  display: grid;
+  grid-template-columns: minmax(0, 2fr) minmax(0, 3fr);
+  align-items: start;
+  gap: 10px;
+  overflow: auto;
+  min-height: 64px;
+  margin-top: 6px;
+}
+
+dialog.qb-editor-shell .question-crop-review[hidden],
+dialog.qb-editor-shell .whole-crop-parts[hidden],
+dialog.qb-editor-shell .answer-crop-surface[hidden] {
+  display: none;
+}
+
+dialog.qb-editor-shell .question-crop-evidence {
+  width: 100%;
+  height: auto;
+  min-width: 0;
+  object-fit: contain;
+}
+
+dialog.qb-editor-shell .whole-crop-comparison {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 6px;
+  margin-bottom: 8px;
+}
+
+dialog.qb-editor-shell .whole-crop-change > label {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+}
+
+dialog.qb-editor-shell .whole-crop-comparison .paper,
+dialog.qb-editor-shell .stem-crop-typeset {
+  overflow: auto;
+  overflow-wrap: anywhere;
+  white-space: pre-wrap;
+}
+
+dialog.qb-editor-shell .stem-crop-typeset {
+  margin: 6px 0;
+}
+
+@media (max-width: 650px) {
+  dialog.qb-editor-shell .question-crop-review {
+    grid-template-columns: 1fr;
+  }
+}
+
+dialog.qb-editor-shell .stem-crop-status {
+  margin: 4px 0 0;
+  font-size: 12px;
+}
+
+dialog.qb-editor-shell .stem-crop-status:empty {
+  display: none;
+}
+
+dialog.qb-editor-shell .stem-crop-candidate textarea {
+  min-height: 2.5em;
+  max-height: 5em;
 }
 
 dialog.qb-editor-shell .answer-crop-guidance {

@@ -16,7 +16,7 @@ from django.test import Client, SimpleTestCase, TestCase, TransactionTestCase
 from django.utils import timezone
 from PIL import Image
 
-from . import features, library, library_ai_settings as service, library_jobs, readers
+from . import features, library, library_ai_settings as service, library_jobs, provider_catalog, readers
 from .models import LibraryJob, PublishedQuestion, Question
 from .test_v110_types_origin import TempDataMixin
 
@@ -127,6 +127,7 @@ class IndependentAISettingsTests(TestCase):
             list(result["keys"]),
             [
                 "deepseek",
+                "opencode_go",
                 "minimax",
                 "nvidia",
                 "zhipu",
@@ -142,6 +143,7 @@ class IndependentAISettingsTests(TestCase):
             result["keys"],
             {
                 "deepseek": {"configured": True, "count": 1, "shared_with_reading": False},
+                "opencode_go": {"configured": False, "count": 0, "shared_with_reading": False},
                 "minimax": {"configured": True, "count": 1, "shared_with_reading": False},
                 "nvidia": {"configured": False, "count": 0, "shared_with_reading": False},
                 "zhipu": {"configured": False, "count": 0, "shared_with_reading": False},
@@ -1190,7 +1192,9 @@ class SharedMiniMaxKeyTests(IndependentAISettingsTests):
 
     def test_only_supported_reading_providers_can_be_shared(self):
         self.configure()  # doubao: answers only
-        self.assertEqual(service.public_status()["shareable_from_reading"], ["minimax", "modelscope", "siliconflow"])
+        self.assertEqual(
+            service.public_status()["shareable_from_reading"], ["minimax", "modelscope", "opencode_go", "siliconflow"]
+        )
         with self.assertRaises(service.SettingsError):
             service.share_reading_key("deepseek")
 
@@ -1555,6 +1559,28 @@ class PerServiceKeyTests(IndependentAISettingsTests):
         with self.assertRaises(service.RateLimitError):
             service.chat("计算 1+1", [], kind=None, explicit_api=True)
         self.assertTrue(service.public_status()["api_ready"], "HTTP 429 限流不该把已测通清掉")
+
+    def test_opencode_go_requests_identify_the_client_and_carry_a_session(self):
+        # OpenCode Go 的网关缺 x-opencode-session 会直接 400 MissingSessionID；
+        # 它还要客户端自报 User-Agent，而不是通用的 SDK 名字。
+        saved = service.save(
+            {"mode": "api", "provider": "opencode_go", "key": {"action": "replace", "value": "offline-opencode-go-key"}}
+        )
+        self.assertEqual(saved["base_url"], provider_catalog.OPENCODE_GO_BASE)
+        self.assertEqual(saved["model"], provider_catalog.OPENCODE_GO_ANSWER_MODEL)
+        self.assertTrue(saved["supports_images"])
+
+        with self.assertRaises(service.SettingsError):
+            service.save({"provider": "opencode_go", "base_url": "https://other.example.com/v1"})
+
+        self.network.side_effect = None
+        self.network.return_value = answer_response(model=provider_catalog.OPENCODE_GO_ANSWER_MODEL, thinking=True)
+        tested = service.test_connection({"confirm": True})
+        self.assertTrue(tested["api_ready"])
+        call = self.network.call_args
+        self.assertEqual(call.args[0], provider_catalog.OPENCODE_GO_BASE + "/chat/completions")
+        self.assertEqual(call.kwargs["headers"]["x-opencode-session"], provider_catalog.OPENCODE_GO_SESSION)
+        self.assertTrue(call.kwargs["headers"]["User-Agent"].startswith("TiYouJu/"))
 
     def test_multi_key_token_pool_rotates_on_429_and_supports_zhipu_openrouter_gemini(self):
         # 1) 验证多密钥 Token 池在统一凭据存储下轮询与 429 自动切换备用密钥

@@ -173,6 +173,26 @@ class LibraryQuestionEditorTests(TestCase):
         self.assertFalse(LibraryJob.objects.exists())
         self.transport.assert_not_called()
 
+    def test_reviewed_regions_and_selected_edits_publish_together(self):
+        before = self.unchanged()
+        regions = [{"page_idx": 1, "bbox": [5, 8, 800, 900]}, {"page_idx": 0, "bbox": [20, 50, 970, 800]}]
+        for invalid in ([regions[0], regions[0]], [{"page_idx": 2, "bbox": [5, 8, 800, 900]}]):
+            self.assertEqual(self.request(payload=self.payload(regions=invalid)).status_code, 400)
+            self.assertEqual(self.unchanged(), before)
+        response = self.request(payload=self.payload(regions=regions, stem="校对后的题干", options={"B": "保留的 B"}))
+        self.assertEqual(response.status_code, 201, response.content)
+        saved = json.loads(response.content)["publication"]
+        self.assertEqual(saved["content"]["stem"], "校对后的题干")
+        self.assertEqual(saved["content"]["options"], {"A": "", "B": "保留的 B", "C": "", "D": ""})
+        self.assertEqual(
+            [{"page_idx": part["page_idx"], "bbox": part["bbox"]} for part in saved["content"]["sources"]], regions
+        )
+        self.question.refresh_from_db()
+        self.pub.refresh_from_db()
+        self.assertEqual(self.question.regions, regions)
+        self.assertEqual(self.pub.content, before[1]["content"])
+        self.assertEqual(self.question.publications.count(), 2)
+
     def test_noop_keeps_snapshot_version_but_invalidates_late_read_revision(self):
         updated, created, revision = editor.save(self.pub, self.payload())
         self.assertEqual(updated.pk, self.pub.pk)

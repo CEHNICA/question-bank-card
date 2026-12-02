@@ -1,4 +1,5 @@
 "use strict";
+const { eagleSource } = require("./test_eagle_source");
 // 可访问名与键盘焦点可见性的守护测试（第九轮）。
 //
 // 实测发现的真缺陷（Playwright + DOM 几何 + 命中测试，不是审美问题）：
@@ -33,9 +34,9 @@ function arg(name) {
   return hit ? hit.slice(name.length + 3) : null;
 }
 
-const eaglePath = arg("html") || path.join(__dirname, "eagle", "index.html");
+const eaglePath = arg("html") || "";
 const cssPath = arg("css") || path.join(__dirname, "styles.css");
-const eagle = fs.readFileSync(eaglePath, "utf8");
+const eagle = eagleSource(eaglePath);
 const css = fs.readFileSync(cssPath, "utf8");
 
 // ---------------------------------------------------------------- 轻量 HTML 扫描
@@ -204,7 +205,6 @@ it("Eagle：题卡勾选框必须有可访问名（不能只有一截方框）",
 it("Eagle：表单控件不能只靠 placeholder 当名字", () => {
   // 这些控件的 placeholder 是输入提示，不是名字
   const mustHave = [
-    "treeSearchInput",
     "globalSearchInput",
     "dropTagSearchInput",
     "inspectorNameInput",

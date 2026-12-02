@@ -20,7 +20,7 @@ import re
 import requests
 from PIL import Image, ImageDraw
 
-from . import credential_settings, library_ai_settings, preferences, readers
+from . import credential_settings, library_ai_settings, preferences, provider_catalog, readers
 from .provider_catalog import VISION
 
 # 每家看图服务的官方接口地址（读题 worker 用的就是这几个）。
@@ -31,6 +31,7 @@ SERVICE_URLS = {
     "nvidia": readers.NVIDIA_URL,
     "gemini": readers.GEMINI_URL,
     "zhipu": readers.ZHIPU_URL,
+    "opencode_go": readers.OPENCODE_GO_URL,
 }
 
 PROMPT = "这是合成连接测试，不是用户试卷。图中一共有几个黑色圆点？只输出【答案】数字，不要解释。"
@@ -114,7 +115,11 @@ def test_reading_connection(service: str) -> dict:
     if optional:
         variants.append({k: v for k, v in payload.items() if k not in optional})
 
-    headers = {"Authorization": f"Bearer {key}", "Content-Type": "application/json"}
+    headers = {
+        "Authorization": f"Bearer {key}",
+        "Content-Type": "application/json",
+        **provider_catalog.request_headers(url),
+    }
     response = None
     try:
         for index, body_payload in enumerate(variants):
@@ -179,7 +184,7 @@ def test_reading_connection(service: str) -> dict:
             "model": model,
             "message": "服务有回应，但模型在思考过程中未输出正文答案；请检查所选模型是否为纯思考模型或改选非思考版本。",
         }
-    if "2" in text:
+    if re.fullmatch(r"(?:(?:【答案】|答案[：:])\s*)?[2２]\s*[。.]?", text):
         return {
             "ok": True,
             "model": model,

@@ -18,8 +18,9 @@
 const assert = require("node:assert/strict");
 const fs = require("node:fs");
 const path = require("node:path");
+const { eagleSource } = require("./test_eagle_source");
 
-const js = fs.readFileSync(path.join(__dirname, "eagle", "index.html"), "utf8");
+const js = eagleSource();
 const pdf = fs.readFileSync(path.join(__dirname, "..", "backend", "core", "library_pdf.py"), "utf8");
 const library = fs.readFileSync(path.join(__dirname, "library.js"), "utf8");
 

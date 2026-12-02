@@ -6,11 +6,10 @@
 //   4. 教材/教辅《高中数学思想方法导引》等小节不再死板按题量降序打乱，默认按书内页序/自然序排列。
 const test = require("node:test");
 const assert = require("node:assert/strict");
-const fs = require("node:fs");
-const path = require("node:path");
 const vm = require("node:vm");
+const { eagleSource } = require("./test_eagle_source");
 
-const html = fs.readFileSync(path.join(__dirname, "eagle", "index.html"), "utf8");
+const html = eagleSource();
 
 function fnBody(name) {
   const lines = html.split(/\r?\n/);
@@ -144,9 +143,10 @@ function createSortHarness(initialState = {}) {
   };
 
   const snippets = [
+    fnBody("folderDescendantMenu"),
     `let currentPaperSort = localStorage.getItem('paper_sort_mode') || 'time_desc';`,
     `const FOLDER_SORT_MODES_STORAGE_KEY = 'folder_sort_modes_v1';`,
-    `const VALID_FOLDER_SORT_MODES = new Set(['time_desc', 'time_asc', 'name', 'count_desc']);`,
+    `const VALID_FOLDER_SORT_MODES = new Set(['time_desc', 'time_asc', 'name', 'count_desc', 'manual']);`,
     fnBody("readFolderSortModes"),
     fnBody("writeFolderSortModes"),
     `let folderSortModes = readFolderSortModes();`,
@@ -166,6 +166,11 @@ function createSortHarness(initialState = {}) {
     fnBody("folderIconFor"),
     fnBody("isSystemFolderParentId"),
     fnBody("isActiveSystemFolderParentId"),
+    `const FOLDER_SORT_ORDERS_MIRROR_KEY = 'eagle_folder_sort_orders_v1';`,
+    fnBody("readFolderSortOrdersMirror"),
+    fnBody("writeFolderSortOrdersMirror"),
+    fnBody("updateFolderSortOrdersMirrorFromList"),
+    fnBody("applyFolderSortOrdersMirror"),
     fnBody("readUserFolders"),
     fnBody("buildUserFolderChildMap"),
     fnBody("buildUserFolderTreeNodesForParent"),

@@ -11,17 +11,21 @@
 
 from __future__ import annotations
 
+import base64
+import io
 import json
 import os
 import shutil
 import sqlite3
 import tempfile
+import threading
+import time
 import unittest
 import uuid
 import zipfile
 from pathlib import Path
 
-from django.test import Client, TestCase, override_settings
+from django.test import Client, TestCase, TransactionTestCase, override_settings
 
 from core import library_transfer
 from core.models import (
@@ -855,3 +859,816 @@ class SelectiveExportTests(TransferFixture):
             self.assertEqual(snap.execute("PRAGMA foreign_key_check").fetchall(), [])
         finally:
             snap.close()
+
+
+class CommunityPackTests(TransferFixture):
+    """发到题有据社区的题包：默认不带原卷、预览不含答案、照样能合并。"""
+
+    _publish = SelectiveExportTests._publish
+    _inspect_snapshot = SelectiveExportTests._inspect_snapshot
+
+    def _community_publish(self):
+        pub = self._publish(self.questions[0], answer="（虚构）答案甲")
+        pub.content = {
+            "stem": "（虚构）已知 $f(x)=x^2$，求 $f(2)$。",
+            "options": {"A": "$2$", "B": "$4$"},
+            "answer": "（虚构）答案甲",
+            "analysis": "（虚构）详细解析",
+        }
+        pub.save(update_fields=["content"])
+        figures = self.data / str(self.paper.pk) / "figures"
+        figures.mkdir(parents=True, exist_ok=True)
+        (figures / "f1.png").write_bytes(b"fig")
+        (self.data / str(self.paper.pk) / "source.docx").write_bytes(b"docx")
+        (self.data / "library" / str(pub.pk)).mkdir(parents=True, exist_ok=True)
+        (self.data / "library" / str(pub.pk) / "crop.png").write_bytes(b"\x89PNG crop")
+        tag = LibraryTag.objects.create(name="（虚构）函数求值", kind=LibraryTag.Kind.KNOWLEDGE)
+        LibraryTagAssignment.objects.create(publication=pub, tag=tag, source=LibraryTagAssignment.Source.HUMAN)
+        return pub
+
+    def _export(self, **kwargs):
+        out_dir = self.work / f"community-{uuid.uuid4().hex[:6]}"
+        out_dir.mkdir(parents=True, exist_ok=True)
+        return library_transfer.export_community_pack(out_dir, paper_ids=[str(self.paper.pk)], **kwargs)
+
+    def test_default_pack_has_no_originals_or_local_paths(self):
+        pub = self._community_publish()
+        result = self._export()
+        bundle = Path(result["file"])
+        self.assertTrue(bundle.name.startswith("题有据社区题包-"))
+        self.assertFalse(result["community"]["include_originals"])
+        with zipfile.ZipFile(bundle) as archive:
+            names = set(archive.namelist())
+            manifest = json.loads(archive.read(library_transfer.MANIFEST_NAME).decode("utf-8"))
+        prefix = library_transfer.ORIGINALS
+        self.assertNotIn(f"{prefix}/{self.paper.pk}/source.pdf", names)
+        self.assertNotIn(f"{prefix}/{self.paper.pk}/source.docx", names)
+        self.assertIn(f"{prefix}/{self.paper.pk}/figures/f1.png", names)
+        self.assertIn(f"{prefix}/library/{pub.pk}/crop.png", names)
+        self.assertEqual(manifest["papers"][0]["files"], {})
+        self.assertEqual(manifest["community"], {"format": 1, "include_originals": False})
+        snap = self._inspect_snapshot(bundle)
+        try:
+            paths = snap.execute("SELECT source_path, render_path, zip_path FROM core_paper").fetchall()
+        finally:
+            snap.close()
+        self.assertEqual(paths, [("", "", "")], "本机路径里有用户名，不能发到网上")
+
+    def test_preview_shows_stem_and_options_but_never_answers(self):
+        self._community_publish()
+        result = self._export()
+        with zipfile.ZipFile(result["file"]) as archive:
+            names = set(archive.namelist())
+            preview = json.loads(archive.read(library_transfer.COMMUNITY_PREVIEW_NAME).decode("utf-8"))
+        self.assertEqual(preview["counts"]["questions"], 1)
+        self.assertEqual(preview["question_types"], {"single_choice": 1})
+        self.assertEqual([tag["name"] for tag in preview["tags"]], ["（虚构）函数求值"])
+        sample = preview["samples"][0]
+        self.assertIn("$f(x)=x^2$", sample["stem"])
+        self.assertEqual(sample["options"], [{"key": "A", "text": "$2$"}, {"key": "B", "text": "$4$"}])
+        text = json.dumps(preview, ensure_ascii=False)
+        self.assertNotIn("答案甲", text)
+        self.assertNotIn("详细解析", text)
+        self.assertNotIn("_publication", text)
+        self.assertEqual(preview["cover"], "community-cover.png")
+        self.assertIn("community-cover.png", names)
+
+    def test_pack_with_originals_keeps_source_and_merges_cleanly(self):
+        from django.db import connection
+
+        self._community_publish()
+        result = self._export(include_originals=True)
+        bundle = Path(result["file"])
+        with zipfile.ZipFile(bundle) as archive:
+            self.assertIn(f"{library_transfer.ORIGINALS}/{self.paper.pk}/source.pdf", archive.namelist())
+
+        LibraryTagAssignment.objects.all().delete()
+        LibraryTag.objects.all().delete()
+        PublishedQuestion.objects.all().delete()
+        Question.all_objects.all().delete()
+        Block.objects.all().delete()
+        Paper.objects.all().delete()
+        shutil.rmtree(self.data / str(self.paper.pk), ignore_errors=True)
+
+        merged = library_transfer.merge_bundle(bundle)
+        self.assertEqual(merged["report"]["新增卷子"], 1)
+        with connection.cursor() as cursor:
+            cursor.execute("PRAGMA foreign_key_check")
+            self.assertEqual(cursor.fetchall(), [])
+
+    def test_stripped_pack_merges_without_originals(self):
+        self._community_publish()
+        bundle = Path(self._export()["file"])
+        LibraryTagAssignment.objects.all().delete()
+        LibraryTag.objects.all().delete()
+        PublishedQuestion.objects.all().delete()
+        Question.all_objects.all().delete()
+        Block.objects.all().delete()
+        Paper.objects.all().delete()
+        shutil.rmtree(self.data / str(self.paper.pk), ignore_errors=True)
+
+        merged = library_transfer.merge_bundle(bundle)
+        self.assertEqual(merged["report"]["新增卷子"], 1)
+        self.assertEqual(PublishedQuestion.objects.count(), 1)
+        paper = Paper.objects.get()
+        self.assertTrue((self.data / str(paper.pk) / "figures" / "f1.png").is_file())
+
+    def test_whole_library_is_refused(self):
+        with self.assertRaises(library_transfer.TransferError):
+            library_transfer.export_community_pack(self.work)
+
+    def test_view_requires_a_selection_and_returns_counts(self):
+        self._community_publish()
+        client = Client()
+        headers = {"HTTP_X_QB_REQUEST": "1"}
+        refused = client.post(
+            "/api/backup/community-export",
+            data=json.dumps({"directory": str(self.work)}),
+            content_type="application/json",
+            **headers,
+        )
+        self.assertEqual(refused.status_code, 400)
+        ok = client.post(
+            "/api/backup/community-export",
+            data=json.dumps({"directory": str(self.work), "paper_ids": [str(self.paper.pk)]}),
+            content_type="application/json",
+            **headers,
+        )
+        self.assertEqual(ok.status_code, 200, ok.content.decode("utf-8"))
+        body = ok.json()
+        self.assertEqual(body["questions"], 1)
+        self.assertFalse(body["include_originals"])
+
+
+class CommunityDirectTransferTests(TransferFixture):
+    def setUp(self):
+        super().setUp()
+        self.session_file = self.work / "community-session.dat"
+        self.env_patch = unittest.mock.patch.dict(
+            os.environ, {"QB_COMMUNITY_SESSION_FILE": str(self.session_file)}, clear=False
+        )
+        self.env_patch.start()
+        self.addCleanup(self.env_patch.stop)
+
+    def _publish_sample(self):
+        q = self.questions[0]
+        return PublishedQuestion.objects.create(
+            question=q,
+            paper=self.paper,
+            source_filename=self.paper.filename,
+            number=q.number,
+            question_type=q.question_type,
+            version=1,
+            content={
+                "stem": q.stem,
+                "options": q.options,
+                "answer": "甲",
+                "analysis": "",
+                "source_filename": self.paper.filename,
+            },
+            content_hash="b" * 64,
+        )
+
+    def test_protocol_parses_community_auth_and_import_pack(self):
+        from core import tiyouju_protocol
+
+        auth = tiyouju_protocol.parse_protocol_action(
+            "tiyouju://community-auth?token=tyj_dt_abc&username=alice&display_name=%E7%8E%8B%E8%80%81%E5%B8%88&site=https%3A%2F%2Fcommunity.tiyouju.com%2F"
+        )
+        self.assertEqual(auth["action"], "community_auth")
+        self.assertEqual(auth["username"], "alice")
+        self.assertEqual(auth["display_name"], "王老师")
+
+        imp = tiyouju_protocol.parse_protocol_action(
+            "tiyouju://import-pack?url=https%3A%2F%2Fcommunity.tiyouju.com%2Fapi%2Fdl%2Ftok&title=%E6%B5%8B%E8%AF%95%E9%A2%98%E5%8C%85&pack_id=p1"
+        )
+        self.assertEqual(imp["action"], "import_pack")
+        self.assertEqual(imp["pack_id"], "p1")
+        # Reject insecure http on non-loopback host
+        self.assertIsNone(
+            tiyouju_protocol.parse_protocol_action("tiyouju://import-pack?url=http%3A%2F%2Fevil.com%2Fapi%2Fdl%2F1")
+        )
+
+    def test_community_upload_requires_auth_and_uploads_paper_only(self):
+        from core import credential_settings
+
+        self._publish_sample()
+        client = Client()
+        headers = {"HTTP_X_QB_REQUEST": "1"}
+
+        # 1. Without community session -> 401 needs_auth
+        no_auth = client.post(
+            "/api/backup/community-upload",
+            data=json.dumps({"paper_ids": [str(self.paper.pk)], "title": "（虚构）模拟卷", "rights_confirmed": True}),
+            content_type="application/json",
+            **headers,
+        )
+        self.assertEqual(no_auth.status_code, 401)
+        self.assertTrue(no_auth.json()["needs_auth"])
+
+        # 2. Save DPAPI-protected session -> public endpoint never leaks token
+        store = credential_settings._load_store()
+        store.save_community_session(
+            "tyj_dt_secret_token", username="teacher1", display_name="张老师", site="https://community.tiyouju.com/"
+        )
+        pub_sess = client.get("/api/community/session").json()
+        self.assertTrue(pub_sess["connected"])
+        self.assertEqual(pub_sess["username"], "teacher1")
+        self.assertNotIn("token", pub_sess)
+
+        # 3. Upload succeeds with mocked community HTTP endpoints
+        with (
+            unittest.mock.patch(
+                "core.transfer_views._community_http_json",
+                return_value=(201, {"id": "pack-123", "upload_url": "/api/packs/pack-123/bundle"}),
+            ) as mock_init,
+            unittest.mock.patch(
+                "core.transfer_views._community_http_put_file",
+                return_value=(200, {"id": "pack-123", "status": "pending"}),
+            ) as mock_put,
+        ):
+            ok = client.post(
+                "/api/backup/community-upload",
+                data=json.dumps(
+                    {
+                        "paper_ids": [str(self.paper.pk)],
+                        "title": "（虚构）高一模拟卷",
+                        "stage": "高中",
+                        "rights_confirmed": True,
+                    }
+                ),
+                content_type="application/json",
+                **headers,
+            )
+        self.assertEqual(ok.status_code, 201, ok.content.decode("utf-8"))
+        self.assertEqual(ok.json()["id"], "pack-123")
+        mock_init.assert_called_once()
+        mock_put.assert_called_once()
+
+    def test_fetch_and_inspect_ssrf_guard_and_staged_import(self):
+        self._publish_sample()
+        bundle_info = library_transfer.export_community_pack(self.work, paper_ids=[str(self.paper.pk)])
+        zip_bytes = Path(bundle_info["file"]).read_bytes()
+
+        # Remove local data so merge proves import works
+        PublishedQuestion.objects.all().delete()
+        Question.all_objects.all().delete()
+        Block.objects.all().delete()
+        Paper.objects.all().delete()
+        shutil.rmtree(self.data / str(self.paper.pk), ignore_errors=True)
+
+        client = Client()
+        headers = {"HTTP_X_QB_REQUEST": "1"}
+
+        # Reject private IP / non-dl path
+        bad = client.post(
+            "/api/backup/fetch-and-inspect",
+            data=json.dumps({"url": "https://192.168.1.10/api/dl/abc"}),
+            content_type="application/json",
+            **headers,
+        )
+        self.assertEqual(bad.status_code, 400)
+
+        class _FakeResp:
+            def __init__(self, data: bytes):
+                self._buf = data
+                self._pos = 0
+
+            def read(self, n=-1):
+                if self._pos >= len(self._buf):
+                    return b""
+                chunk = self._buf[self._pos : self._pos + (len(self._buf) if n < 0 else n)]
+                self._pos += len(chunk)
+                return chunk
+
+            def __enter__(self):
+                return self
+
+            def __exit__(self, *args):
+                return False
+
+        with unittest.mock.patch("core.transfer_views.urllib.request.urlopen", return_value=_FakeResp(zip_bytes)):
+            inspected = client.post(
+                "/api/backup/fetch-and-inspect",
+                data=json.dumps(
+                    {"url": "https://community.tiyouju.com/api/dl/tok123", "title": "（虚构）导入卷", "pack_id": "p1"}
+                ),
+                content_type="application/json",
+                **headers,
+            )
+        self.assertEqual(inspected.status_code, 200, inspected.content.decode("utf-8"))
+        staging_id = inspected.json()["staging_id"]
+        self.assertEqual(inspected.json()["publications"], 1)
+
+        imported = client.post(
+            "/api/backup/import-staged",
+            data=json.dumps({"staging_id": staging_id}),
+            content_type="application/json",
+            **headers,
+        )
+        self.assertEqual(imported.status_code, 200, imported.content.decode("utf-8"))
+        self.assertEqual(PublishedQuestion.objects.count(), 1)
+        imported_data = imported.json()
+        self.assertIsNotNone(imported_data.get("cloud_folder"))
+        self.assertEqual(imported_data["cloud_folder"]["folder_name"], "来自云端")
+        self.assertEqual(imported_data["cloud_folder"]["added_count"], 1)
+
+        from core import library_folders
+
+        overview = library_folders.overview(include_tree=False)
+        cloud_folders = [f for f in overview["user_folders"] if f.get("name") == "来自云端"]
+        self.assertEqual(len(cloud_folders), 1)
+        self.assertEqual(len(cloud_folders[0]["questionIds"]), 1)
+
+    def test_community_pack_scoped_publications_compresses_images_and_embeds_onenote(self):
+        """单题范围精确，冻结原图字节不变，仅压缩网页预览，并完整附带 OneNote。"""
+        from PIL import Image, ImageDraw
+
+        from core import library_onenote
+        from core.models import Question
+
+        paper = Paper.objects.create(filename="（虚构）精选卷.pdf", sha256="e" * 64)
+        q1 = Question.objects.create(
+            paper=paper, number=1, question_type="single_choice", stem="（虚构）精选分享题", options=["甲", "乙"]
+        )
+        q2 = Question.objects.create(
+            paper=paper, number=2, question_type="single_choice", stem="（虚构）未选陪跑题", options=["甲", "乙"]
+        )
+        pub1 = PublishedQuestion.objects.create(
+            question=q1,
+            paper=paper,
+            source_filename=paper.filename,
+            number=q1.number,
+            question_type=q1.question_type,
+            version=1,
+            content={
+                "stem": q1.stem,
+                "options": q1.options,
+                "answer": "甲",
+                "analysis": "",
+                "source_filename": paper.filename,
+            },
+            content_hash="e" * 64,
+            extras={"onenote": {"page_id": "{page-share-1}", "title": "手写笔记"}},
+        )
+        pub2 = PublishedQuestion.objects.create(
+            question=q2,
+            paper=paper,
+            source_filename=paper.filename,
+            number=q2.number,
+            question_type=q2.question_type,
+            version=1,
+            content={
+                "stem": q2.stem,
+                "options": q2.options,
+                "answer": "乙",
+                "analysis": "",
+                "source_filename": paper.filename,
+            },
+            content_hash="f" * 64,
+        )
+
+        # 冻结图必须保持校验字节，网页预览单独缩放，不动本机或包内的正式原图。
+        fig_dir = self.data / "library" / str(pub1.pk) / "figures"
+        fig_dir.mkdir(parents=True, exist_ok=True)
+        big_path = fig_dir / "figure-1.png"
+        big_img = Image.new("RGB", (2400, 1800), (255, 255, 255))
+        draw = ImageDraw.Draw(big_img)
+        draw.line([(100, 100), (2300, 1700)], fill=(0, 0, 0), width=8)
+        big_img.save(big_path, format="PNG")
+        orig_size = big_path.stat().st_size
+        pub1.content["figures"] = [
+            {"file": "figures/figure-1.png", "url": f"/api/library/{pub1.pk}/figures/figure-1.png"}
+        ]
+        pub1.save(update_fields=["content"])
+
+        # 母资料里的其他题、OCR 缓存与其他笔记，不能跟着单题一起打包。
+        parent_assets = self.data / str(paper.pk)
+        parent_assets.mkdir(parents=True)
+        (parent_assets / "all-questions.json").write_text("（虚构）母目录全部题目", encoding="utf-8")
+        (parent_assets / "neighbor.png").write_bytes(big_path.read_bytes())
+        other_assets = self.data / "library" / str(pub2.pk)
+        other_assets.mkdir(parents=True)
+        (other_assets / "neighbor.png").write_bytes(big_path.read_bytes())
+        Block.objects.create(paper=paper, seq=1, page_idx=0, type="text", text="（虚构）未分享的原文", bbox=[])
+
+        def fake_step_export(page_id, dest_dir, **_kwargs):
+            self.assertEqual(page_id, "{page-share-1}")
+            self.assertTrue(_kwargs["require_complete"])
+            dest_dir.mkdir(parents=True, exist_ok=True)
+            steps = []
+            for index in range(4):
+                step = dest_dir / f"onenote-step-{index + 1}.png"
+                step_im = Image.new("RGB", (320, 200), (255, 255, 255))
+                ImageDraw.Draw(step_im).text((20, 20), f"Step {index + 1}", fill=(0, 0, 0))
+                step_im.save(step, format="PNG")
+                steps.append(step)
+            return steps
+
+        out_dir = self.work / "comm_selection"
+        out_dir.mkdir(parents=True, exist_ok=True)
+        with unittest.mock.patch.object(library_onenote, "export_page_step_images", side_effect=fake_step_export):
+            res = library_transfer.export_community_pack(
+                out_dir, publication_ids=[str(pub1.pk)], include_onenote=True, custom_title="高一函数精选单题"
+            )
+
+        self.assertEqual(res["community"]["questions"], 1)
+        self.assertEqual(res["community"]["onenote_count"], 1)
+        # 原图绝不被改动
+        self.assertEqual(big_path.stat().st_size, orig_size)
+        with Image.open(big_path) as orig_im:
+            self.assertEqual(orig_im.size, (2400, 1800))
+
+        bundle = Path(res["file"])
+        with zipfile.ZipFile(bundle) as zf:
+            names = set(zf.namelist())
+            self.assertFalse(any(n.startswith(f"{library_transfer.ORIGINALS}/{paper.pk}/") for n in names))
+            self.assertFalse(any(str(pub2.pk) in n for n in names))
+            self.assertNotIn("（虚构）未选陪跑题".encode(), zf.read(library_transfer.DATABASE_NAME))
+            self.assertNotIn("（虚构）未分享的原文".encode(), zf.read(library_transfer.DATABASE_NAME))
+            preview = json.loads(zf.read(library_transfer.COMMUNITY_PREVIEW_NAME).decode("utf-8"))
+            self.assertTrue(preview["has_onenote_notes"])
+            self.assertEqual(preview["onenote_count"], 1)
+            self.assertEqual(len(preview["single_question"]["figures"]), 1)
+            self.assertEqual(len(preview["single_question"]["onenote_pages"]), 4)
+            self.assertEqual(preview["single_question"]["images_omitted"], 0)
+            self.assertTrue(str(preview.get("onenote_preview") or "").startswith("data:image/png;base64,"))
+            packed_fig = zf.read(f"{library_transfer.ORIGINALS}/library/{pub1.pk}/figures/figure-1.png")
+            self.assertEqual(packed_fig, big_path.read_bytes())
+            preview_image = base64.b64decode(preview["single_question"]["figures"][0].split(",", 1)[1])
+            with Image.open(io.BytesIO(preview_image)) as packed_im:
+                self.assertLessEqual(max(packed_im.size), 1280)
+            self.assertTrue(
+                any(
+                    n.startswith(f"{library_transfer.ORIGINALS}/library-solutions/{pub1.pk}/") and n.endswith(".png")
+                    for n in names
+                )
+            )
+
+        snap_path = self.work / "snap-check.sqlite3"
+        with zipfile.ZipFile(bundle) as zf:
+            snap_path.write_bytes(zf.read(library_transfer.DATABASE_NAME))
+        snap = sqlite3.connect(snap_path)
+        try:
+            stems = {row[0] for row in snap.execute("SELECT stem FROM core_question").fetchall()}
+            self.assertEqual(stems, {"（虚构）精选分享题"})
+            self.assertEqual(snap.execute("SELECT COUNT(*) FROM core_block").fetchone()[0], 0)
+            sol_count = snap.execute("SELECT COUNT(*) FROM core_librarysolution").fetchone()[0]
+            self.assertGreaterEqual(sol_count, 1)
+        finally:
+            snap.close()
+
+        # 分享只改临时快照，源题和本机笔记关联不变。
+        pub1.refresh_from_db()
+        self.assertIn("onenote", pub1.extras)
+        self.assertEqual(LibrarySolution.objects.filter(publication=pub1).count(), 0)
+
+        from core import library, library_solutions
+
+        # 目标电脑已有同题和自己的解析，但入库编号不同；导入不能再丢作者笔记。
+        old_id = pub1.pk
+        PublishedQuestion.objects.filter(pk=old_id).delete()
+        pub1.pk = uuid.uuid4()
+        pub1.extras = {"onenote": {"page_id": "{recipient-own-page}"}}
+        pub1.save(force_insert=True)
+        own = LibrarySolution.objects.create(
+            publication=pub1,
+            fingerprint=library.generation_fingerprint(pub1.content, pub1.pk),
+            answer="本机答案",
+            analysis="（虚构）本机解析",
+        )
+        pub1.extras["solution_id"] = str(own.pk)
+        pub1.save(update_fields=["extras"])
+        before_extras = dict(pub1.extras)
+        library_transfer.merge_bundle(bundle)
+        pub1.refresh_from_db()
+        self.assertEqual(pub1.extras["solution_id"], str(own.pk))
+        self.assertEqual(pub1.extras["onenote"], before_extras["onenote"])
+        self.assertEqual(len(pub1.extras["shared_onenote_solution_ids"]), 1)
+        notes = self.client.get(f"/api/library/{pub1.pk}/onenote/shared").json()["notes"]
+        self.assertEqual(len(notes), 1)
+        self.assertEqual(len(notes[0]["figures"]), 4)
+        self.assertEqual(LibrarySolution.objects.filter(publication=pub1).count(), 2)
+        for figure in notes[0]["figures"]:
+            spec, raw = library_solutions._asset(pub1.pk, figure["id"])
+            self.assertEqual(spec["publication_id"], str(pub1.pk))
+            self.assertTrue(raw.startswith(b"\x89PNG"))
+            self.assertEqual(self.client.get(figure["url"]).status_code, 200)
+        library_transfer.undo_last_merge()
+        pub1.refresh_from_db()
+        self.assertEqual(pub1.extras, before_extras)
+        self.assertEqual(LibrarySolution.objects.filter(publication=pub1).count(), 1)
+        library_transfer.merge_bundle(bundle)
+        library_transfer.merge_bundle(bundle)
+        self.assertEqual(LibrarySolution.objects.filter(publication=pub1).count(), 2)
+
+        # 在隔离测试库模拟另一台空白电脑：导入后仍只有一道题、四张笔记。
+        PublishedQuestion.objects.all().delete()
+        Question.objects.all().delete()
+        Paper.objects.all().delete()
+        imported_data = self.work / "single-import"
+        with override_settings(DATA_ROOT=imported_data):
+            library_transfer.merge_bundle(bundle)
+            self.assertEqual(Question.objects.count(), 1)
+            self.assertEqual(PublishedQuestion.objects.count(), 1)
+            self.assertEqual(len(LibrarySolution.objects.get().figures), 4)
+            self.assertEqual(len(list((imported_data / "library-solutions").rglob("*.png"))), 4)
+            item = PublishedQuestion.objects.get()
+            self.assertIsNotNone(library.publication_json(item, include_tag_details=False)["solution"])
+            self.assertEqual(
+                len(self.client.get(f"/api/library/{item.pk}/onenote/shared").json()["notes"][0]["figures"]), 4
+            )
+
+    def test_failed_note_export_stops_instead_of_silently_dropping_notes(self):
+        pub = self._publish_sample()
+        pub.extras = {"onenote": {"page_id": "{fictional-page}"}}
+        pub.save(update_fields=["extras"])
+        with unittest.mock.patch("core.library_onenote.export_page_step_images", side_effect=RuntimeError("offline")):
+            with self.assertRaisesRegex(library_transfer.TransferError, "停止分享"):
+                library_transfer.export_community_pack(self.work, publication_ids=[str(pub.pk)], include_onenote=True)
+        pub.refresh_from_db()
+        self.assertEqual(pub.extras["onenote"]["page_id"], "{fictional-page}")
+
+    def test_single_question_request_never_falls_back_to_parent_paper(self):
+        from core.transfer_views import _parse_community_upload_payload
+
+        base = {"share_kind": "question", "title": "（虚构）单题", "rights_confirmed": True}
+        for scope in (
+            {"paper_ids": [str(self.paper.pk)]},
+            {"publication_ids": [str(uuid.uuid4()), str(uuid.uuid4())]},
+            {"publication_ids": [], "paper_ids": [str(self.paper.pk)]},
+        ):
+            params, error = _parse_community_upload_payload({**base, **scope})
+            self.assertIsNone(params)
+            self.assertEqual(error.status_code, 400)
+        params, error = _parse_community_upload_payload(
+            {
+                "title": "（虚构）单题",
+                "rights_confirmed": True,
+                "publication_ids": [],
+                "paper_ids": [str(self.paper.pk)],
+            }
+        )
+        self.assertIsNone(params)
+        self.assertEqual(error.status_code, 400)
+
+    def test_unavailable_selection_does_not_export_a_partial_or_parent_pack(self):
+        pub = self._publish_sample()
+        with self.assertRaisesRegex(library_transfer.TransferError, "部分所选题目已失效"):
+            library_transfer.export_community_pack(self.work, publication_ids=[str(pub.pk), str(uuid.uuid4())])
+
+    def test_single_share_stops_when_requested_onenote_export_fails(self):
+        from core import library_onenote
+
+        pub = self._publish_sample()
+        pub.extras = {"onenote": {"page_id": "{fictional-failed-page}"}}
+        pub.save(update_fields=["extras"])
+        with (
+            unittest.mock.patch.object(
+                library_onenote, "export_page_step_images", side_effect=library_onenote.OneNoteError("导出失败")
+            ),
+            self.assertRaisesRegex(library_transfer.TransferError, "停止分享"),
+        ):
+            library_transfer.export_community_pack(self.work, publication_ids=[str(pub.pk)], include_onenote=True)
+        self.assertEqual(list(self.work.glob("*.zip")), [])
+        pub.refresh_from_db()
+        self.assertIn("onenote", pub.extras)
+
+    def test_unlimited_community_export_for_admin(self):
+        pub1 = self._publish_sample()
+        pub2 = PublishedQuestion.objects.create(
+            question=self.questions[1],
+            paper=self.paper,
+            source_filename=self.paper.filename,
+            number=self.questions[1].number,
+            question_type=self.questions[1].question_type,
+            version=1,
+            content={"stem": self.questions[1].stem, "options": {}, "answer": "", "analysis": ""},
+            content_hash="c" * 64,
+        )
+
+        # Simulate tight regular cap (1 question) -> regular blocked, unlimited=True succeeds
+        with unittest.mock.patch.object(library_transfer, "COMMUNITY_MAX_QUESTIONS", 1):
+            with self.assertRaises(library_transfer.TransferError):
+                library_transfer.export_community_pack(
+                    self.work / "limited", publication_ids=[str(pub1.pk), str(pub2.pk)], unlimited=False
+                )
+            (self.work / "unlimited").mkdir(parents=True, exist_ok=True)
+            unlim_res = library_transfer.export_community_pack(
+                self.work / "unlimited",
+                publication_ids=[str(pub1.pk), str(pub2.pk)],
+                unlimited=True,
+                custom_title="作者超大题包",
+            )
+            self.assertEqual(unlim_res["community"]["questions"], 2)
+
+
+class CommunityAsyncUploadTaskTests(TransactionTestCase):
+    """后台异步社区上传任务、取消、历史记录（需要真实提交事务以便工作线程读取 SQLite）。"""
+
+    def setUp(self):
+        self.work = Path(tempfile.mkdtemp(prefix="qb-async-up-"))
+        self.addCleanup(shutil.rmtree, self.work, ignore_errors=True)
+        self.data = self.work / "data"
+        self.data.mkdir(parents=True, exist_ok=True)
+        override = override_settings(DATA_ROOT=self.data)
+        override.enable()
+        self.addCleanup(override.disable)
+        env_patch = unittest.mock.patch.dict(
+            os.environ,
+            {
+                "QB_DATA_ROOT": str(self.data),
+                "QB_CREDENTIAL_FILE": str(self.work / "credentials.dat"),
+                "QB_COMMUNITY_SESSION_FILE": str(self.work / "community.dat"),
+            },
+        )
+        env_patch.start()
+        self.addCleanup(env_patch.stop)
+
+        self.paper = Paper.objects.create(
+            filename="（虚构）异步卷.pdf",
+            kind="pdf",
+            sha256="f" * 64,
+            status=Paper.Status.READY,
+            pages=[{"page_idx": 0, "width": 1684, "height": 1190}],
+        )
+        q1 = Question.objects.create(
+            paper=self.paper,
+            number=1,
+            question_type="single_choice",
+            stem="（虚构）异步测试第一题",
+            options={"A": "甲"},
+            answer="甲",
+            analysis="",
+            state=Question.State.YELLOW,
+            text_source="agree",
+            regions=[{"page_idx": 0, "bbox": [10, 10, 200, 200]}],
+        )
+        PublishedQuestion.objects.create(
+            question=q1,
+            paper=self.paper,
+            source_filename=self.paper.filename,
+            number=q1.number,
+            question_type=q1.question_type,
+            version=1,
+            content={"stem": q1.stem, "options": q1.options, "answer": q1.answer, "analysis": ""},
+            content_hash="d" * 64,
+        )
+
+    def test_async_upload_tasks_progress_cancel_and_history(self):
+        from core import credential_settings
+
+        store = credential_settings._load_store()
+        store.save_community_session(
+            "tyj_dt_admin_tok",
+            username="author",
+            display_name="作者",
+            role="admin",
+            site="https://community.tiyouju.com/",
+        )
+        client = Client()
+        headers = {"HTTP_X_QB_REQUEST": "1"}
+        with (
+            unittest.mock.patch(
+                "core.transfer_views._sync_community_session_role", return_value=("admin", 95 * 1024 * 1024)
+            ),
+            unittest.mock.patch(
+                "core.transfer_views._community_http_json",
+                return_value=(201, {"id": "pack-async-1", "upload_url": "/api/packs/pack-async-1/bundle"}),
+            ),
+            unittest.mock.patch(
+                "core.transfer_views._community_http_put_file",
+                return_value=(200, {"id": "pack-async-1", "status": "pending"}),
+            ),
+        ):
+            started = client.post(
+                "/api/backup/community-upload/start",
+                data=json.dumps(
+                    {
+                        "paper_ids": [str(self.paper.pk)],
+                        "title": "（虚构）异步进度上传",
+                        "source_label": "试卷：测试（1 题）",
+                        "rights_confirmed": True,
+                    }
+                ),
+                content_type="application/json",
+                **headers,
+            )
+            self.assertEqual(started.status_code, 202, started.content.decode("utf-8"))
+            task_id = started.json()["task_id"]
+            deadline = time.monotonic() + 5.0
+            final_task = None
+            tasks_body = {}
+            while time.monotonic() < deadline:
+                poll = client.get("/api/backup/community-upload/tasks")
+                self.assertEqual(poll.status_code, 200)
+                tasks_body = poll.json()
+                hit = next((t for t in tasks_body.get("tasks", []) if t["task_id"] == task_id), None)
+                if hit and hit["status"] != "running":
+                    final_task = hit
+                    break
+                time.sleep(0.05)
+            self.assertIsNotNone(final_task)
+            self.assertEqual(final_task["status"], "succeeded", final_task)
+            self.assertEqual(final_task["percent"], 100)
+            self.assertEqual(final_task["pack_id"], "pack-async-1")
+            history = tasks_body.get("history", [])
+            self.assertTrue(any(h.get("id") == task_id for h in history))
+
+        # Cancel path
+        ev = threading.Event()
+        with (
+            unittest.mock.patch(
+                "core.transfer_views._sync_community_session_role", return_value=("admin", 95 * 1024 * 1024)
+            ),
+            unittest.mock.patch(
+                "core.transfer_views._community_http_json",
+                side_effect=lambda *a, **kw: (ev.wait(2.0), (201, {"id": "p2", "upload_url": "/api/packs/p2/bundle"}))[
+                    1
+                ],
+            ),
+        ):
+            started2 = client.post(
+                "/api/backup/community-upload/start",
+                data=json.dumps(
+                    {"paper_ids": [str(self.paper.pk)], "title": "（虚构）待取消上传", "rights_confirmed": True}
+                ),
+                content_type="application/json",
+                **headers,
+            )
+            tid2 = started2.json()["task_id"]
+            cancel_res = client.post(
+                f"/api/backup/community-upload/{tid2}/cancel", data="{}", content_type="application/json", **headers
+            )
+            self.assertEqual(cancel_res.status_code, 200)
+            ev.set()
+            deadline = time.monotonic() + 3.0
+            while time.monotonic() < deadline:
+                poll = client.get("/api/backup/community-upload/tasks").json()
+                hit2 = next((t for t in poll.get("tasks", []) if t["task_id"] == tid2), None)
+                if hit2 and hit2["status"] != "running":
+                    self.assertEqual(hit2["status"], "cancelled")
+                    break
+                time.sleep(0.05)
+
+        clear_res = client.post(
+            "/api/backup/community-upload/history",
+            data=json.dumps({"action": "clear"}),
+            content_type="application/json",
+            **headers,
+        )
+        self.assertEqual(clear_res.status_code, 200)
+        self.assertEqual(client.get("/api/backup/community-upload/tasks").json()["history"], [])
+
+    def test_community_http_helpers_set_custom_user_agent_and_parse_cloudflare_error(self):
+        import io
+        import urllib.error
+
+        from core import transfer_views
+
+        seen_headers: list[dict] = []
+
+        class _OkResp:
+            status = 200
+
+            def read(self):
+                return b'{"ok": true}'
+
+            def __enter__(self):
+                return self
+
+            def __exit__(self, *_a):
+                return False
+
+        def fake_urlopen(req, timeout=0):
+            seen_headers.append(dict(req.header_items()))
+            if "fail" in req.full_url:
+                raise urllib.error.HTTPError(
+                    req.full_url,
+                    403,
+                    "Forbidden",
+                    {},
+                    io.BytesIO(
+                        json.dumps(
+                            {
+                                "title": "Error 1010: Access denied",
+                                "detail": "The site owner has blocked access based on your browser's signature.",
+                            }
+                        ).encode("utf-8")
+                    ),
+                )
+            return _OkResp()
+
+        with unittest.mock.patch("core.transfer_views.urllib.request.urlopen", side_effect=fake_urlopen):
+            status_ok, body_ok = transfer_views._community_http_json(
+                "https://community.tiyouju.com/api/packs/init", token="tok", payload={"x": 1}
+            )
+            self.assertEqual(status_ok, 200)
+            self.assertTrue(body_ok["ok"])
+            status_err, body_err = transfer_views._community_http_json(
+                "https://community.tiyouju.com/api/fail", token="tok", payload={}
+            )
+            self.assertEqual(status_err, 403)
+            self.assertIn("browser's signature", body_err["error"])
+
+        self.assertTrue(all(h.get("User-agent", "").startswith("TiYouJu-Desktop/") for h in seen_headers), seen_headers)

@@ -8,10 +8,9 @@
 // 要求：轮询要限时、拿到定位请求就收工、页面不在前台就别打扰后端。
 const test = require("node:test");
 const assert = require("node:assert/strict");
-const fs = require("node:fs");
-const path = require("node:path");
+const { eagleSource } = require("./test_eagle_source");
 
-const html = fs.readFileSync(path.join(__dirname, "eagle", "index.html"), "utf8");
+const html = eagleSource();
 
 test("Eagle 的 OneNote 回跳轮询要有限", async (t) => {
   await t.test("1. 不能再用无限定时器轮询", () => {

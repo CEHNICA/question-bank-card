@@ -115,9 +115,8 @@ for (const format of ["docx", "pdf"]) {
   assert.match(arcMath.mathml, /<math[\s\S]*⏠[\s\S]*<\/math>/);
 }
 
-const fs = require("node:fs");
-const path = require("node:path");
-const eagleHtml = fs.readFileSync(path.join(__dirname, "eagle", "index.html"), "utf8");
+const { eagleSource } = require("./test_eagle_source");
+const eagleHtml = eagleSource();
 assert.match(eagleHtml, /normalizeArcInMathText/, "Eagle auto-render preprocessing handles \\wideparen / \\overparen");
 assert.match(eagleHtml, /KATEX_MACROS/, "Eagle KATEX_OPTIONS shares QBRender.KATEX_MACROS");
 

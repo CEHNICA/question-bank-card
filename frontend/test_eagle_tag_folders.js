@@ -1,10 +1,9 @@
 "use strict";
 // Eagle：标签作为特殊文件夹 —— 静态结构与关键交互落点检查
 const assert = require("node:assert/strict");
-const fs = require("node:fs");
-const path = require("node:path");
+const { eagleSource, functionSource } = require("./test_eagle_source");
 
-const html = fs.readFileSync(path.join(__dirname, "eagle", "index.html"), "utf8");
+const html = eagleSource();
 
 assert.match(html, /section:tags/, "主树包含 section:tags");
 assert.match(html, /sectionKind:\s*'tags'/, "标签分区 sectionKind=tags");
@@ -26,11 +25,12 @@ assert.doesNotMatch(
 assert.match(html, /openTagManagerModal\(\);\s*hideEagleAppMainMenu\(\);/, "≡ 主菜单保留标签管理中心");
 {
   // 左树：标签分区要紧挨「最近浏览」下面，别沉到文件夹后面。
-  const rootsFn = html.match(/function getFolderTreeRoots\(\)[\s\S]*?\n {4}function collectTagIds/);
+  // 按函数名取函数体，不靠「下一个函数是谁」定位（脚本拆文件后邻居未必还挨着）。
+  const rootsFn = functionSource(html, "getFolderTreeRoots");
   assert.ok(rootsFn, "应能找到 getFolderTreeRoots");
-  const recentAt = rootsFn[0].indexOf("smart:recent");
-  const tagsAt = rootsFn[0].indexOf("section:tags");
-  const foldersAt = rootsFn[0].indexOf("section:folders");
+  const recentAt = rootsFn.indexOf("smart:recent");
+  const tagsAt = rootsFn.indexOf("section:tags");
+  const foldersAt = rootsFn.indexOf("section:folders");
   assert.ok(recentAt >= 0 && tagsAt > recentAt, "标签分区应在最近浏览之后");
   assert.ok(foldersAt > tagsAt, "文件夹分区应在标签之后");
 }

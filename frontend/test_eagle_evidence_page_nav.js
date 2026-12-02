@@ -1,11 +1,9 @@
 "use strict";
 const assert = require("node:assert/strict");
-const fs = require("node:fs");
-const path = require("node:path");
 const test = require("node:test");
+const { eagleSource } = require("./test_eagle_source");
 
-const eagleHtmlPath = path.resolve(__dirname, "eagle/index.html");
-const eagleHtml = fs.readFileSync(eagleHtmlPath, "utf8");
+const eagleHtml = eagleSource();
 
 test("Eagle 工作台：核验证据能翻到答案印在下一页的那一页", () => {
   // 1. 翻页控件：上一页 / 下一页 / 页码输入 / 总页数 / 回到本题页

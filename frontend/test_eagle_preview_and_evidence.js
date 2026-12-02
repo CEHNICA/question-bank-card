@@ -3,9 +3,9 @@ const assert = require("node:assert/strict");
 const fs = require("node:fs");
 const path = require("node:path");
 const test = require("node:test");
+const { eagleSource } = require("./test_eagle_source");
 
-const eagleHtmlPath = path.resolve(__dirname, "eagle/index.html");
-const eagleHtml = fs.readFileSync(eagleHtmlPath, "utf8");
+const eagleHtml = eagleSource();
 const editorCss = fs.readFileSync(path.resolve(__dirname, "question-editor.css"), "utf8");
 const editorHelpersJs = fs.readFileSync(path.resolve(__dirname, "qb-editor-helpers.js"), "utf8");
 const unifiedEditorJs = fs.readFileSync(path.resolve(__dirname, "library-unified-editor.js"), "utf8");

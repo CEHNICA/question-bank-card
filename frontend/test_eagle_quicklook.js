@@ -1,13 +1,12 @@
+const { eagleSource, functionSource } = require("./test_eagle_source");
 const test = require('node:test');
 const assert = require('node:assert/strict');
-const fs = require('node:fs');
-const path = require('node:path');
 const vm = require('node:vm');
 
-const INDEX_HTML_PATH = path.join(__dirname, 'eagle', 'index.html');
+
 
 test('quickLookModal 保留所有既有 ID 并采用单栏极简布局与不折行控制', () => {
-  const html = fs.readFileSync(INDEX_HTML_PATH, 'utf8');
+  const html = eagleSource();
 
   const start = html.indexOf('id="quickLookModal"');
   assert.ok(start > -1, '应包含 quickLookModal 弹窗');
@@ -36,7 +35,8 @@ test('quickLookModal 保留所有既有 ID 并采用单栏极简布局与不折�
     assert.ok(section.includes(`id="${id}"`), `quickLookModal 应保留节点 #${id}`);
   }
 
-  assert.ok(section.includes('max-w-[920px]'), 'quickLookModal 应采用适中的 920px 单栏阅读宽度');
+  assert.ok(section.includes('ql-panel'), 'quickLookModal 应保留 ql-panel 宽度钩子');
+  assert.ok(!section.includes('max-w-[920px]'), '旧的 920px utility class 应移除（宽度改由 ql-panel 钩子接管）');
   assert.ok(!section.includes('<aside'), '精简后应移除重复的右侧信息侧栏');
   assert.ok(section.includes('whitespace-nowrap shrink-0'), '顶栏与底栏按钮、徽标应禁止折行');
 
@@ -47,8 +47,27 @@ test('quickLookModal 保留所有既有 ID 并采用单栏极简布局与不折�
   );
 });
 
+test('quickLookModal 加宽到 1200px 且走自定义钩子（不依赖预编译 utility class）', () => {
+  const html = eagleSource();
+
+  // 宽度必须由自定义 CSS 钩子接管：tailwind.css 是预编译产物，
+  // max-w-[1200px] 不在里面，直接用会静默失效。
+  assert.ok(
+    /#quickLookModal \.ql-panel \{ max-width: 1200px; \}/.test(html),
+    '应有 #quickLookModal .ql-panel { max-width: 1200px } 自定义宽度规则'
+  );
+  assert.ok(
+    !/class="[^"]*\bmax-w-\[1200px\]/.test(html),
+    '不应在 class 里使用 max-w-[1200px] utility class（预编译产物里没有，会静默失效）'
+  );
+  assert.ok(
+    html.includes('max-h-[92vh]'),
+    '弹窗高度上限沿用原样，本次只改宽度'
+  );
+});
+
 test('quickLook 脚本仅渲染已确认标签且保留完整结构化排版与动作能力', () => {
-  const html = fs.readFileSync(INDEX_HTML_PATH, 'utf8');
+  const html = eagleSource();
   const scriptMatches = [...html.matchAll(/<script>([\s\S]*?)<\/script>/g)];
   assert.ok(scriptMatches.length > 0, 'eagle/index.html 应包含内联脚本');
   const mainScript = scriptMatches[scriptMatches.length - 1][1];
@@ -72,10 +91,9 @@ test('quickLook 脚本仅渲染已确认标签且保留完整结构化排版与�
     assert.ok(mainScript.includes(fn), `内联脚本应定义 ${fn}`);
   }
 
-  const metaFnStart = mainScript.indexOf('function renderQuickLookMeta');
-  const metaFnEnd = mainScript.indexOf('function renderQuickLookModal', metaFnStart);
-  assert.ok(metaFnStart > -1 && metaFnEnd > metaFnStart, '应找到 renderQuickLookMeta 函数体');
-  const metaFnBody = mainScript.slice(metaFnStart, metaFnEnd);
+  // 按函数名取函数体，不靠「下一个函数是谁」定位（脚本拆文件后邻居未必还挨着）。
+  const metaFnBody = functionSource(mainScript, 'renderQuickLookMeta');
+  assert.ok(metaFnBody, '应找到 renderQuickLookMeta 函数体');
   assert.ok(metaFnBody.includes('!t.needsReview'), '快速审题只应展示已确认标签，过滤 needsReview');
   assert.ok(!metaFnBody.includes('q.aiSuggestedTags'), '快速审题不应读取未采纳的 q.aiSuggestedTags');
 
