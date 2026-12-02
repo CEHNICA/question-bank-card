@@ -270,18 +270,49 @@ function Show-OneNoteForeground {
   }
 }
 
+function Invoke-OneNoteCom([scriptblock]$Action) {
+  $delays = @(160, 320)
+  for ($attempt = 0; $attempt -le $delays.Count; $attempt++) {
+    try {
+      return (& $Action)
+    } catch {
+      $msg = [string]$_.Exception.Message
+      $inner = if ($_.Exception.InnerException) { [string]$_.Exception.InnerException.Message } else { '' }
+      $combined = ($msg + ' ' + $inner)
+      $isTransient = ($combined -match '0x80010001|0x8001010A|0x800706BA|RPC_E_CALL_REJECTED|RPC_E_SERVERCALL_RETRYLATER')
+      if (-not $isTransient -or $attempt -ge $delays.Count) { throw }
+      Start-Sleep -Milliseconds $delays[$attempt]
+    }
+  }
+}
+
 function Get-Hierarchy([object]$one, [string]$hid, [int]$scope) {
-  $x = $null
-  [void]$one.GetHierarchy($hid, $scope, [ref]$x)
-  if (-not $x) { return '' }
-  return $x
+  return Invoke-OneNoteCom {
+    $x = $null
+    [void]$one.GetHierarchy($hid, $scope, [ref]$x)
+    if (-not $x) { return '' }
+    return $x
+  }
 }
 
 function Get-PageContent([object]$one, [string]$id) {
-  $x = $null
-  [void]$one.GetPageContent($id, [ref]$x)
-  if (-not $x) { return '' }
-  return $x
+  return Invoke-OneNoteCom {
+    $x = $null
+    [void]$one.GetPageContent($id, [ref]$x)
+    if (-not $x) { return '' }
+    return $x
+  }
+}
+
+function Resolve-OneNoteNamespace([string]$Candidate) {
+  if ($Candidate -in @(
+    'http://schemas.microsoft.com/office/onenote/2007/onenote',
+    'http://schemas.microsoft.com/office/onenote/2010/onenote',
+    $ONE_NS
+  )) {
+    return $Candidate
+  }
+  return $ONE_NS
 }
 
 function Set-OneNoteQuestionPage($one, [string]$sectionId, [string]$rawPageXml, [string]$targetId, [switch]$Light) {
@@ -291,8 +322,6 @@ function Set-OneNoteQuestionPage($one, [string]$sectionId, [string]$rawPageXml, 
   if ($srcDoc.DocumentElement.LocalName -ne 'Page' -or $srcDoc.DocumentElement.NamespaceURI -ne $ONE_NS) {
     throw 'Expected OneNote page XML.'
   }
-  $srcNs = New-Object System.Xml.XmlNamespaceManager($srcDoc.NameTable)
-  $srcNs.AddNamespace('one', $ONE_NS)
 
   $created = $false
   $skeleton = $null
@@ -304,7 +333,12 @@ function Set-OneNoteQuestionPage($one, [string]$sectionId, [string]$rawPageXml, 
     }
   }
   if (-not $targetId) {
-    [void]$one.CreateNewPage($sectionId, [ref]$targetId)
+    $allocatedId = Invoke-OneNoteCom {
+      $newPid = $null
+      [void]$one.CreateNewPage($sectionId, [ref]$newPid)
+      return [string]$newPid
+    }
+    $targetId = $allocatedId
     if (-not $targetId) { throw 'CreateNewPage returned no page id' }
     $created = $true
     $skeleton = Get-PageContent $one $targetId
@@ -313,9 +347,18 @@ function Set-OneNoteQuestionPage($one, [string]$sectionId, [string]$rawPageXml, 
   $doc = New-Object System.Xml.XmlDocument
   $doc.PreserveWhitespace = $true
   $doc.LoadXml($skeleton)
-  $ns = New-Object System.Xml.XmlNamespaceManager($doc.NameTable)
-  $ns.AddNamespace('one', $ONE_NS)
   $page = $doc.DocumentElement
+  $pageNs = Resolve-OneNoteNamespace ([string]$page.NamespaceURI)
+  $ns = New-Object System.Xml.XmlNamespaceManager($doc.NameTable)
+  $ns.AddNamespace('one', $pageNs)
+
+  if ($pageNs -ne $ONE_NS) {
+    $srcDoc = New-Object System.Xml.XmlDocument
+    $srcDoc.PreserveWhitespace = $true
+    $srcDoc.LoadXml($rawPageXml.Replace($ONE_NS, $pageNs))
+  }
+  $srcNs = New-Object System.Xml.XmlNamespaceManager($srcDoc.NameTable)
+  $srcNs.AddNamespace('one', $pageNs)
 
   $srcTitle = $srcDoc.DocumentElement.SelectSingleNode('./one:Title', $srcNs)
   if ($srcTitle) {
@@ -329,24 +372,24 @@ function Set-OneNoteQuestionPage($one, [string]$sectionId, [string]$rawPageXml, 
     }
   }
 
-  $srcChildren = $srcDoc.DocumentElement.SelectSingleNode('./one:Outline/one:OEChildren', $srcNs)
+  $srcOutline = $srcDoc.DocumentElement.SelectSingleNode('./one:Outline', $srcNs)
+  $srcChildren = if ($srcOutline) { $srcOutline.SelectSingleNode('./one:OEChildren', $srcNs) } else { $null }
   if ($srcChildren) {
-    $importedChildren = $doc.ImportNode($srcChildren, $true)
     $outline = $page.SelectSingleNode('./one:Outline', $ns)
     if ($outline) {
+      $importedChildren = $doc.ImportNode($srcChildren, $true)
       $ocOld = $outline.SelectSingleNode('./one:OEChildren', $ns)
       if ($ocOld) { [void]$ocOld.ParentNode.ReplaceChild($importedChildren, $ocOld) }
       else { [void]$outline.AppendChild($importedChildren) }
     } else {
-      $ol = New-OneElement $doc 'Outline'
-      [void]$ol.AppendChild($importedChildren)
+      $importedOutline = $doc.ImportNode($srcOutline, $true)
       $titleEl = $page.SelectSingleNode('./one:Title', $ns)
-      if ($titleEl) { [void]$page.InsertAfter($ol, $titleEl) } else { [void]$page.AppendChild($ol) }
+      if ($titleEl) { [void]$page.InsertAfter($importedOutline, $titleEl) } else { [void]$page.AppendChild($importedOutline) }
     }
   }
 
   try {
-    [void]$one.UpdatePageContent($doc.OuterXml)
+    Invoke-OneNoteCom { [void]$one.UpdatePageContent($doc.OuterXml) }
   } catch {
     # A failed update may have succeeded remotely or the page may have since
     # been edited. Clean up only the untouched blank page allocated above.
@@ -363,8 +406,7 @@ function Set-OneNoteQuestionPage($one, [string]$sectionId, [string]$rawPageXml, 
   try { [void]$one.GetHyperlinkToObject([string]$targetId, '', [ref]$link) } catch {}
 
   if ($Light) {
-    # 连续练习只需要页面 ID 和链接；Outline 对象 ID 是单题「再做一刷」才用的。
-    # 每页少读一次页面内容、少取一次对象链接，连续十几页时省下的时间很可观。
+    # Fast mode: practice pages only need page id and hyperlink.
     return [ordered]@{ id = [string]$targetId; link = [string]$link }
   }
 
@@ -377,8 +419,9 @@ function Set-OneNoteQuestionPage($one, [string]$sectionId, [string]$rawPageXml, 
       $afterDoc = New-Object System.Xml.XmlDocument
       $afterDoc.PreserveWhitespace = $true
       $afterDoc.LoadXml($afterXml)
+      $afterNsUri = Resolve-OneNoteNamespace ([string]$afterDoc.DocumentElement.NamespaceURI)
       $afterNs = New-Object System.Xml.XmlNamespaceManager($afterDoc.NameTable)
-      $afterNs.AddNamespace('one', $ONE_NS)
+      $afterNs.AddNamespace('one', $afterNsUri)
       $firstOutline = $afterDoc.DocumentElement.SelectSingleNode('./one:Outline[@objectID]', $afterNs)
       if ($firstOutline) {
         $outlineId = [string]$firstOutline.GetAttribute('objectID')
@@ -406,9 +449,20 @@ function Set-OneNoteQuestionPage($one, [string]$sectionId, [string]$rawPageXml, 
   }
 }
 
-function Test-OneNoteContainerWritable($node) {
+function Test-OneNoteInRecycleBin($node) {
   while ($node -and $node.NodeType -eq [System.Xml.XmlNodeType]::Element) {
-    foreach ($flag in @('readOnly', 'locked', 'isInRecycleBin', 'isDeletedPages', 'isRecycleBin')) {
+    foreach ($flag in @('isInRecycleBin', 'isDeletedPages', 'isRecycleBin')) {
+      if ($node.GetAttribute($flag) -eq 'true') { return $true }
+    }
+    $node = $node.ParentNode
+  }
+  return $false
+}
+
+function Test-OneNoteContainerWritable($node) {
+  if (Test-OneNoteInRecycleBin $node) { return $false }
+  while ($node -and $node.NodeType -eq [System.Xml.XmlNodeType]::Element) {
+    foreach ($flag in @('readOnly', 'locked')) {
       if ($node.GetAttribute($flag) -eq 'true') { return $false }
     }
     $node = $node.ParentNode
@@ -443,45 +497,60 @@ function Get-OrCreatePracticeSection($one, [string]$notebookId, [string]$groupNa
 
   if ($previousId) {
     $savedSection = $notebook.SelectNodes('.//one:Section', $ns) | Where-Object { $_.GetAttribute('ID') -eq $previousId } | Select-Object -First 1
-    if (-not $savedSection -or -not (Test-OneNoteContainerWritable $savedSection)) {
-      throw 'The saved practice section is missing or read-only. Check its location in OneNote.'
+    if ($savedSection -and -not (Test-OneNoteInRecycleBin $savedSection)) {
+      if (-not (Test-OneNoteContainerWritable $savedSection)) {
+        throw 'The saved practice section is missing or read-only. Check its location in OneNote.'
+      }
+      return @{ id = $previousId; name = $savedSection.GetAttribute('name') }
     }
-    return @{ id = $previousId; name = $savedSection.GetAttribute('name') }
+    # If the user deleted the practice section (missing or in RecycleBin), clear legacy recovery
+    # and fall through cleanly to create/reuse an active section instead of bricking the group.
+    $recoverPracticeId = ''
   }
 
   $section = $null
   $existingNames = @()
-  $group = $notebook.SelectNodes('one:SectionGroup', $ns) | Where-Object { $_.GetAttribute('name') -eq $groupName } | Select-Object -First 1
+  $group = $notebook.SelectNodes('one:SectionGroup', $ns) |
+    Where-Object { $_.GetAttribute('name') -eq $groupName -and -not (Test-OneNoteInRecycleBin $_) } |
+    Select-Object -First 1
   if ($group) {
     if (-not (Test-OneNoteContainerWritable $group)) { throw 'The practice group is unavailable or read-only.' }
     $groupId = $group.GetAttribute('ID')
-    $existingNames = @($group.SelectNodes('one:Section', $ns) | ForEach-Object { $_.GetAttribute('name') })
+    $existingNames = @(
+      $group.SelectNodes('one:Section', $ns) |
+      Where-Object { -not (Test-OneNoteInRecycleBin $_) } |
+      ForEach-Object { $_.GetAttribute('name') }
+    )
     if ($recoverPracticeId) {
-      # 只有状态文件丢了 sectionId 时才按页面里的回跳链接找旧分区；
-      # 正常打开同一组题走上面的 previousId，不会再按名字猜。
+      # Only recover legacy state without sectionId by scanning pages inside active group.
       $section = Find-LegacyPracticeSection $one $groupId $recoverPracticeId
     }
   } else {
-    $groupId = $null
-    # CreateFileType.cftFolder = 2.
-    [void]$one.OpenHierarchy($groupName, $notebookId, [ref]$groupId, 2)
+    $groupId = Invoke-OneNoteCom {
+      $gid = $null
+      # CreateFileType.cftFolder = 2.
+      [void]$one.OpenHierarchy($groupName, $notebookId, [ref]$gid, 2)
+      return [string]$gid
+    }
     if (-not $groupId) { throw 'OneNote did not return a practice group ID.' }
   }
   if ($section) {
     if (-not (Test-OneNoteContainerWritable $section)) { throw 'The practice section is unavailable or read-only.' }
     return @{ id = $section.GetAttribute('ID'); name = $section.GetAttribute('name') }
   }
-  # 同一天不同题组可能撞名（12-02 · 3 题）；第二条起用 (2)、(3) 区分。
-  # 同一组题同一天再打开会带 previousId 直接从上面返回，不会走到这里。
+  # Disambiguate different practice groups on the same day that have the same question count.
   $candidate = $sectionName
   $suffix = 2
   while ($existingNames -contains $candidate) {
     $candidate = "$sectionName ($suffix)"
     $suffix += 1
   }
-  $sectionId = $null
-  # CreateFileType.cftSection = 3. The suffix is stripped from the displayed name.
-  [void]$one.OpenHierarchy("$candidate.one", $groupId, [ref]$sectionId, 3)
+  $sectionId = Invoke-OneNoteCom {
+    $sid = $null
+    # CreateFileType.cftSection = 3. The suffix is stripped from the displayed name.
+    [void]$one.OpenHierarchy("$candidate.one", $groupId, [ref]$sid, 3)
+    return [string]$sid
+  }
   if (-not $sectionId) { throw 'OneNote did not return a practice section ID.' }
   return @{ id = [string]$sectionId; name = $candidate }
 }
@@ -496,18 +565,19 @@ function Set-PracticePageOrder($one, [string]$notebookId, [string]$sectionId, [s
   $node = $source.SelectNodes("//*[local-name()='Section']") | Where-Object { $_.GetAttribute('ID') -eq $sectionId } | Select-Object -First 1
   if (-not $node) { throw 'Practice section unavailable for reordering.' }
 
+  $hierNs = Resolve-OneNoteNamespace ([string]$source.DocumentElement.NamespaceURI)
   $update = New-Object System.Xml.XmlDocument
-  $root = $update.CreateElement('one', 'Notebooks', $ONE_NS)
+  $root = $update.CreateElement('one', 'Notebooks', $hierNs)
   [void]$update.AppendChild($root)
   $parent = $null
   while ($node -and $node.NodeType -eq [System.Xml.XmlNodeType]::Element -and $node.LocalName -ne 'Notebooks') {
-    $entry = $update.CreateElement('one', $node.LocalName, $ONE_NS)
+    $entry = $update.CreateElement('one', $node.LocalName, $hierNs)
     $entry.SetAttribute('ID', $node.GetAttribute('ID'))
     if ($parent) {
       [void]$entry.AppendChild($parent)
     } else {
       foreach ($id in $order) {
-        $page = $update.CreateElement('one', 'Page', $ONE_NS)
+        $page = $update.CreateElement('one', 'Page', $hierNs)
         $page.SetAttribute('ID', $id)
         [void]$entry.AppendChild($page)
       }
@@ -516,7 +586,7 @@ function Set-PracticePageOrder($one, [string]$notebookId, [string]$sectionId, [s
     $node = $node.ParentNode
   }
   [void]$root.AppendChild($parent)
-  [void]$one.UpdateHierarchy($update.OuterXml)
+  Invoke-OneNoteCom { [void]$one.UpdateHierarchy($update.OuterXml) }
 }
 
 function Open-PracticePages($one, $params) {
@@ -919,8 +989,15 @@ try {
   }
   else {
     $hasVisibleWindow = Has-VisibleOneNoteFrame
-    if (($op -in @('navigate', 'create', 'create_xml')) -and -not $hasVisibleWindow) {
-      $hasVisibleWindow = [bool](Ensure-OneNoteWindow -TimeoutSeconds 9)
+    if (-not $hasVisibleWindow -and $op -ne 'publish') {
+      if ($op -in @('navigate', 'create', 'create_xml')) {
+        $hasVisibleWindow = [bool](Ensure-OneNoteWindow -TimeoutSeconds 9)
+      } elseif ($op -eq 'practice_pages') {
+        $silentPractice = -not ($params -and [bool]$params.navigateFirst)
+        $hasVisibleWindow = [bool](Ensure-OneNoteWindow -TimeoutSeconds 12 -Silent:$silentPractice)
+      } else {
+        $hasVisibleWindow = [bool](Ensure-OneNoteWindow -TimeoutSeconds 9 -Silent)
+      }
     }
     $quickCom = (($op -eq 'navigate' -or $op -eq 'hyperlink') -and $hasVisibleWindow)
     $one = Get-OneNote -Quick:$quickCom

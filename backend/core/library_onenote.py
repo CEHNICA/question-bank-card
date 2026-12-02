@@ -494,6 +494,45 @@ def cached_question_image(publication: PublishedQuestion) -> bytes | None:
     return None
 
 
+def _load_source_crop_bytes(folder: Path, item: Any, *, publication_id: Any) -> bytes | None:
+    """读取并校验单张入库原图裁片；发现缺失、损坏或与入库指纹不符时返回 None。"""
+    if not isinstance(item, dict):
+        return None
+    name = str(item.get("file") or "")
+    if not name or Path(name).name != name:
+        return None
+    candidate = folder / name
+    try:
+        if not candidate.is_file():
+            return None
+        data = candidate.read_bytes()
+    except OSError:
+        return None
+
+    expected_sha = item.get("image_sha256")
+    if isinstance(expected_sha, str) and expected_sha:
+        actual_sha = hashlib.sha256(data).hexdigest()
+        if actual_sha != expected_sha:
+            logger.warning("OneNote 原图裁片校验不一致 %s/%s", publication_id, name)
+            return None
+
+    from PIL import Image
+
+    try:
+        with Image.open(io.BytesIO(data)) as opened:
+            size = opened.size
+            opened.load()
+    except (OSError, ValueError, SyntaxError):
+        logger.warning("OneNote 原图裁片无法解码 %s/%s", publication_id, name)
+        return None
+
+    expected_w, expected_h = item.get("width"), item.get("height")
+    if type(expected_w) is int and type(expected_h) is int and (expected_w, expected_h) != size:
+        logger.warning("OneNote 原图裁片尺寸不符 %s/%s: %s != %s", publication_id, name, size, (expected_w, expected_h))
+        return None
+    return data
+
+
 def _source_image_png(publication: PublishedQuestion) -> bytes | None:
     """原图题直接读取本机已入库的原卷裁片（多段时纵向拼接），无需启动无头浏览器。"""
     content = publication.content or {}
@@ -506,27 +545,18 @@ def _source_image_png(publication: PublishedQuestion) -> bytes | None:
     from PIL import Image
 
     folder = Path(settings.DATA_ROOT) / "library" / str(publication.pk)
-    paths: list[Path] = []
+    raw_crops: list[bytes] = []
     for item in items:
-        if not isinstance(item, dict):
-            continue
-        name = str(item.get("file") or "")
-        if not name or Path(name).name != name:
-            continue
-        candidate = folder / name
-        if candidate.is_file():
-            paths.append(candidate)
-    if not paths:
-        return None
-    if len(paths) == 1:
-        try:
-            return paths[0].read_bytes()
-        except OSError:
+        crop = _load_source_crop_bytes(folder, item, publication_id=publication.pk)
+        if crop is None:
             return None
+        raw_crops.append(crop)
+    if len(raw_crops) == 1:
+        return raw_crops[0]
     images: list[Image.Image] = []
     try:
-        for path in paths:
-            with Image.open(path) as opened:
+        for raw in raw_crops:
+            with Image.open(io.BytesIO(raw)) as opened:
                 images.append(opened.convert("RGB"))
         gap = 12
         width = max(item.width for item in images)
@@ -561,9 +591,18 @@ def render_question_image(publication: PublishedQuestion) -> bytes | None:
         return source_png
 
     cache_file = clip._cache_path(publication, mode="combined")
+    render_errors = (
+        clip.ClipboardError,
+        TimeoutError,
+        subprocess.SubprocessError,
+        OSError,
+        RuntimeError,
+        ValueError,
+        ImportError,
+    )
     try:
         payload, _figures = clip._collect(publication, mode="combined")
-    except clip.ClipboardError as err:
+    except render_errors as err:
         logger.warning("OneNote 题面图收集失败 %s: %s", publication.pk, err)
         return None
 
@@ -577,7 +616,7 @@ def render_question_image(publication: PublishedQuestion) -> bytes | None:
         if cached_after_wait is not None:
             return cached_after_wait
         png = clip._render_question_png(payload)
-    except clip.ClipboardError as err:
+    except render_errors as err:
         logger.warning("OneNote 题面图渲染失败 %s: %s", publication.pk, err)
         return None
     finally:
@@ -674,9 +713,18 @@ def _backfill_page_image(publication_id: str, page_id: str, section_id: str, tit
         logger.exception("OneNote 后台补题面图失败 publication=%s page=%s", publication_id, page_id)
 
 
+_INVALID_XML_CHAR_RE = re.compile(r"[\x00-\x08\x0b\x0c\x0e-\x1f\ufffe\uffff]")
+
+
+def _xml_safe(text: Any) -> str:
+    """剥离 XML 1.0 禁止的控制字符，避免降级纯文本或异常字符破坏 OneNote 页面 XML。"""
+    return _INVALID_XML_CHAR_RE.sub("", str(text or ""))
+
+
 def _cdata(html_text: str) -> str:
     """OneNote 文本节点内容是 CDATA 包裹的 HTML。"""
-    return "<![CDATA[" + html_text.replace("]]>", "]]&gt;") + "]]>"
+    cleaned = _xml_safe(html_text).replace("]]>", "]]&gt;")
+    return "<![CDATA[" + cleaned + "]]>"
 
 
 def _text_oe(html_text: str) -> str:
@@ -716,7 +764,7 @@ def backlink_url(publication: PublishedQuestion) -> str:
 def _span(text: str, *, size: str = "11.0pt", color: str = "#1E293B", bold: bool = False) -> str:
     """OneNote 文本节点里实际生效的是这一小段 HTML。"""
     weight = "font-weight:bold;" if bold else ""
-    return f'<span style="font-family:微软雅黑;font-size:{size};color:{color};{weight}">{html.escape(text)}</span>'
+    return f'<span style="font-family:微软雅黑;font-size:{size};color:{color};{weight}">{html.escape(_xml_safe(text))}</span>'
 
 
 def _question_rows(publication: PublishedQuestion, png: bytes | None, *, header_label: str = "") -> list[str]:
@@ -1322,6 +1370,7 @@ def open_practice(question_ids: list[str], *, practice_id: str = "") -> dict:
             except ValueError:
                 practice_day = today
         recover_practice_id = practice_key if state and not state.get("section_id") else ""
+        had_saved_state = bool(state)
         if state:
             # 第二次打开同一组练习：状态文件里已经记着笔记本，直接用它。
             # 不再起一次 PowerShell 重新列笔记本（每次约 1.4 秒）。
@@ -1345,7 +1394,6 @@ def open_practice(question_ids: list[str], *, practice_id: str = "") -> dict:
                 raise OneNoteError("请只打开要用于连续做题的那一本「题有据」笔记本。")
             notebook = next(iter(dedicated), notebooks[0])
             state = {"notebook_id": notebook["id"], "notebook": notebook["name"], "ids": question_ids}
-            _save_practice(practice_key, state)
         section_name = str(state.get("section") or "") or _practice_section_name(len(question_ids), practice_day)
         practice_pages = state.get("pages")
         if not isinstance(practice_pages, dict):
@@ -1407,15 +1455,18 @@ def open_practice(question_ids: list[str], *, practice_id: str = "") -> dict:
                 items=items,
             )
         except OneNoteError as err:
-            if state and "notebook is unavailable or read-only" in str(err).lower():
+            if had_saved_state and "notebook is unavailable or read-only" in str(err).lower():
+                if not state.get("section_id") and not practice_pages:
+                    _practice_path(practice_key).unlink(missing_ok=True)
                 raise OneNoteError(
                     f"请先在 OneNote 打开此组练习所在的「{state.get('notebook') or '原'}」笔记本，并确认它能写入。"
                 ) from err
             raise
 
-        # 状态里的页可能被老师在 OneNote 里删掉：第一轮对这些题没带 pageXml，
+        # 状态里的页或分区可能被老师在 OneNote 里删掉：第一轮对这些题没带 pageXml，
         # 桥接会报「题面图不可用」。只给这几道题补渲染一次再重试；
         # 正常打开走不到这里。
+        resolved_section_id = str(data.get("sectionId") or state.get("section_id") or "")
         retry_ids = [
             str(row["questionId"])
             for row in (data.get("errors") or [])
@@ -1434,8 +1485,8 @@ def open_practice(question_ids: list[str], *, practice_id: str = "") -> dict:
                 notebookId=notebook["id"],
                 group="连续练习",
                 name=section_name,
-                sectionId=str(state.get("section_id") or ""),
-                recoverPracticeId=recover_practice_id,
+                sectionId=resolved_section_id,
+                recoverPracticeId="" if resolved_section_id else recover_practice_id,
                 navigateFirst=True,
                 items=items,
             )
@@ -1443,6 +1494,14 @@ def open_practice(question_ids: list[str], *, practice_id: str = "") -> dict:
         pages = data.get("pages") or []
         section_title = str(data.get("section") or state.get("section") or section_name)
         complete = not data.get("errors") and bool(data.get("firstPageId")) and len(pages) == len(question_ids)
+        section_switched = bool(
+            data.get("sectionId") and state.get("section_id") and data.get("sectionId") != state.get("section_id")
+        )
+        merged_pages = (
+            {row["questionId"]: row["page"]["id"] for row in pages}
+            if section_switched
+            else {**practice_pages, **{row["questionId"]: row["page"]["id"] for row in pages}}
+        )
         _save_practice(
             practice_key,
             {
@@ -1451,7 +1510,7 @@ def open_practice(question_ids: list[str], *, practice_id: str = "") -> dict:
                 "section_id": data.get("sectionId") or state.get("section_id", ""),
                 "section": section_title,
                 "date": practice_day.isoformat(),
-                "pages": {**practice_pages, **{row["questionId"]: row["page"]["id"] for row in pages}},
+                "pages": merged_pages,
             },
         )
         for row in pages:
@@ -1513,7 +1572,13 @@ def start_attempt(publication: PublishedQuestion) -> dict[str, Any]:
         return create_or_sync_page(publication)
 
     page_id = str(existing["page_id"]).strip()
-    page_data = call_bridge("page", id=page_id, timeout_seconds=20)
+    try:
+        page_data = call_bridge("page", id=page_id, timeout_seconds=20)
+    except OneNoteError as exc:
+        msg = str(exc).lower()
+        if any(code in msg for code in ("0x80042005", "0x8004200b", "0x80042014", "does not exist", "找不到")):
+            raise OneNoteError("未在 OneNote 中找到该题原页面；如需新建，请先取消当前关联后重试。") from exc
+        raise
     page_xml = str((page_data or {}).get("xml") or "")
     if not page_xml:
         raise OneNoteError("未在 OneNote 中找到该题原页面；如需新建，请先取消当前关联后重试。")
@@ -1969,8 +2034,8 @@ def list_linked_notes(
         source_name = _display_source_name(pub.source_filename or content.get("source_filename") or "")
         section = str(content.get("section") or "").strip()
         page_title = str(onenote.get("title") or "").strip()
-        notebook_name = str(onenote.get("notebook_name") or "").strip()
-        section_name = str(onenote.get("section_name") or "").strip()
+        notebook_name = str(onenote.get("notebook_name") or onenote.get("notebook") or "").strip()
+        section_name = str(onenote.get("section_name") or onenote.get("section") or "").strip()
 
         if keyword:
             haystack = "\n".join(
@@ -2002,8 +2067,8 @@ def list_linked_notes(
                         "page_id": str(onenote.get("page_id") or ""),
                         "title": page_title,
                         "url": str(onenote.get("url") or ""),
-                        "notebook_name": str(onenote.get("notebook_name") or ""),
-                        "section_name": str(onenote.get("section_name") or ""),
+                        "notebook_name": notebook_name,
+                        "section_name": section_name,
                         "updated_at": updated_at,
                         "last_active_at": activity_iso,
                     },

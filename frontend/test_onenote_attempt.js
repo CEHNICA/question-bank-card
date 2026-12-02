@@ -132,4 +132,26 @@ test("OneNote 连续练习不再向用户重复快捷键提示", () => {
   assert.doesNotMatch(button[0], /\btitle\s*=/, "按钮不该再带 title，否则悬停气泡会盖住题面");
   assert.doesNotMatch(html, /ONE_NOTE_PRACTICE_KEYS/, "快捷键常量应已删除");
   assert.doesNotMatch(html, /下一题 Ctrl \+ Page Down/);
+  assert.match(functionSource(html, "openOneNotePractice"), /知道了/);
+});
+
+test("部分写入或失败时保留提示且错误 toast 停留时间长于普通提示", async () => {
+  const showToastSource = functionSource(html, "showToast");
+  assert.ok(showToastSource, "应能取到 showToast");
+  assert.match(showToastSource, /type === 'error' \? 8000 : 2400/);
+
+  const f = fixture();
+  f.ctx.fetch = async () => ({
+    ok: false,
+    json: async () => ({
+      ok: false,
+      records: { second: { page_id: "p2", kind: "practice" } },
+      error: "已写入 1 道题，连续练习未完整打开",
+    }),
+  });
+  const ok = await f.ctx.openOneNotePractice({ ids: ["second", "fake"] });
+  assert.equal(ok, false);
+  assert.equal(f.messages[0][0], "已写入 1 道题，连续练习未完整打开");
+  assert.equal(f.messages[0][1], "error");
+  assert.equal(f.messages[0][2]?.label, "知道了");
 });

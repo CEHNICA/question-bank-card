@@ -143,3 +143,173 @@ class OneNoteAttemptBridgeTests(SimpleTestCase):
         result = self.invoke("navigate", {"id": "{page}", "objectId": "{oe}"})
         self.assertTrue(result["data"]["object_navigated"])
         self.assertEqual(result["nav"], ["{oe}"])
+
+    def _run_ps_functions(self, fn_names, body_script):
+        with tempfile.TemporaryDirectory(prefix="qb-ps-fn-") as directory:
+            harness = Path(directory) / "harness.ps1"
+            names_literal = ",".join(f"'{name}'" for name in fn_names)
+            script = (
+                "param([string]$Bridge)\n"
+                "$ErrorActionPreference = 'Stop'\n"
+                "$tokens = $null; $errors = $null\n"
+                "$ast = [System.Management.Automation.Language.Parser]::ParseFile($Bridge, [ref]$tokens, [ref]$errors)\n"
+                "if ($errors.Count) { throw ($errors | Out-String) }\n"
+                f"foreach ($fnName in @({names_literal})) {{\n"
+                "  $fn = $ast.Find({param($n) $n -is [System.Management.Automation.Language.FunctionDefinitionAst] -and $n.Name -eq $fnName}, $true)\n"
+                '  if (-not $fn) { throw "Missing $fnName" }\n'
+                "  Invoke-Expression $fn.Extent.Text\n"
+                "}\n"
+                "$ONE_NS = 'http://schemas.microsoft.com/office/onenote/2013/onenote'\n"
+                "$HS_SECTIONS = 3; $HS_PAGES = 4\n"
+                "function Has-VisibleOneNoteFrame { return $true }\n"
+                "function Show-OneNoteForeground { return $true }\n" + body_script
+            )
+            harness.write_text(script, encoding="utf-8-sig")
+            run = subprocess.run(
+                [
+                    SHELL,
+                    "-NoProfile",
+                    "-NonInteractive",
+                    "-ExecutionPolicy",
+                    "Bypass",
+                    "-File",
+                    str(harness),
+                    str(BRIDGE),
+                ],
+                capture_output=True,
+                timeout=15,
+            )
+            self.assertEqual(run.returncode, 0, run.stderr.decode(errors="replace"))
+            return json.loads(run.stdout.decode("utf-8"))
+
+    def test_set_question_page_adapts_2010_namespace_and_keeps_position(self):
+        """2010 分区建页不得混入 2013 命名空间或生成双 Title，且无默认 Outline 时应保留 Position/Size。"""
+        body = r"""
+$script:Written = ''
+$one = New-Object PSObject
+$one | Add-Member ScriptMethod CreateNewPage { param($s, $idOut) $idOut.Value = '{pg-2010}' }
+$one | Add-Member ScriptMethod GetPageContent {
+  param($id, $xmlOut)
+  $xmlOut.Value = '<?xml version="1.0"?><one:Page xmlns:one="http://schemas.microsoft.com/office/onenote/2010/onenote" ID="' + $id + '"><one:Title><one:OE><one:T><![CDATA[]]></one:T></one:OE></one:Title></one:Page>'
+}
+$one | Add-Member ScriptMethod UpdatePageContent { param($xml) $script:Written = $xml }
+$one | Add-Member ScriptMethod GetHyperlinkToObject { param($id, $o, $l) $l.Value = 'onenote:p2010' }
+
+$raw = '<?xml version="1.0"?><one:Page xmlns:one="http://schemas.microsoft.com/office/onenote/2013/onenote" ID="__QB_PAGE_ID__"><one:Title><one:OE><one:T><![CDATA[Q1]]></one:T></one:OE></one:Title><one:Outline><one:Position x="36.0" y="86.0" z="0"/><one:Size width="540.0" height="240.0" isSetByUser="true"/><one:OEChildren><one:OE><one:T><![CDATA[Body]]></one:T></one:OE></one:OEChildren></one:Outline></one:Page>'
+$res = Set-OneNoteQuestionPage $one '{sec}' $raw '' -Light
+@{ res = $res; xml = $script:Written } | ConvertTo-Json -Depth 6 -Compress
+"""
+        out = self._run_ps_functions(
+            ["Invoke-OneNoteCom", "Get-PageContent", "Resolve-OneNoteNamespace", "Set-OneNoteQuestionPage"], body
+        )
+        written = out["xml"]
+        self.assertIn("2010/onenote", written)
+        self.assertNotIn("2013/onenote", written)
+        self.assertEqual(written.count("<one:Title"), 1)
+        self.assertIn("one:Position", written)
+        self.assertIn('width="540.0"', written)
+
+    def test_deleted_practice_section_recovers_while_readonly_still_throws(self):
+        """已删进回收站的练习分区应自动重建新分区，仍处于活跃目录但只读的分区则报错阻止写入。"""
+        body = r"""
+$script:HierXml = ''
+$script:CreatedSec = ''
+$one = New-Object PSObject
+$one | Add-Member ScriptMethod GetHierarchy { param($id, $scope, $x) $x.Value = $script:HierXml }
+$one | Add-Member ScriptMethod OpenHierarchy {
+  param($path, $rel, $idOut, $cft)
+  $script:CreatedSec = $path
+  $idOut.Value = '{sec-new}'
+}
+
+$script:HierXml = '<one:Notebooks xmlns:one="http://schemas.microsoft.com/office/onenote/2013/onenote"><one:Notebook ID="{nb}" name="T"><one:SectionGroup ID="{bin}" name="OneNote_RecycleBin" isRecycleBin="true"><one:Section ID="{sec-old}" name="12-02 · 4 题" isInRecycleBin="true"/></one:SectionGroup><one:SectionGroup ID="{grp}" name="G"></one:SectionGroup></one:Notebook></one:Notebooks>'
+$recovered = Get-OrCreatePracticeSection $one '{nb}' 'G' '12-02 · 4 题' '{sec-old}' '20261202-123456789abc'
+
+$script:HierXml = '<one:Notebooks xmlns:one="http://schemas.microsoft.com/office/onenote/2013/onenote"><one:Notebook ID="{nb}" name="T"><one:SectionGroup ID="{grp}" name="G"><one:Section ID="{sec-ro}" name="12-02 · 4 题" readOnly="true"/></one:SectionGroup></one:Notebook></one:Notebooks>'
+$roErr = ''
+try { [void](Get-OrCreatePracticeSection $one '{nb}' 'G' '12-02 · 4 题' '{sec-ro}' '') } catch { $roErr = $_.Exception.Message }
+
+@{ recovered = $recovered; createdSec = $script:CreatedSec; roErr = $roErr } | ConvertTo-Json -Depth 6 -Compress
+"""
+        out = self._run_ps_functions(
+            [
+                "Invoke-OneNoteCom",
+                "Get-Hierarchy",
+                "Get-PageContent",
+                "Test-OneNoteInRecycleBin",
+                "Test-OneNoteContainerWritable",
+                "Find-LegacyPracticeSection",
+                "Get-OrCreatePracticeSection",
+            ],
+            body,
+        )
+        self.assertEqual(out["recovered"]["id"], "{sec-new}")
+        self.assertIn("is missing or read-only", out["roErr"])
+
+    def test_open_practice_pages_retries_transient_com_rpc_rejection(self):
+        """连续建页遇到一次性 RPC_E_CALL_REJECTED (0x80010001) 时应自动重试，不丢题。"""
+        body = r"""
+$script:Attempts = 0
+$script:Pages = @()
+$script:PageXml = @{}
+$one = New-Object PSObject
+$one | Add-Member ScriptMethod GetHierarchy {
+  param($id, $scope, $x)
+  if ($scope -eq 3) {
+    $x.Value = '<one:Notebooks xmlns:one="http://schemas.microsoft.com/office/onenote/2013/onenote"><one:Notebook ID="{nb}" name="T"><one:SectionGroup ID="{grp}" name="G"><one:Section ID="{sec}" name="12-02 · 4 题"/></one:SectionGroup></one:Notebook></one:Notebooks>'
+  } else {
+    $ps = ($script:Pages | ForEach-Object { "<one:Page ID=""$_"" name=""p""/>" }) -join ''
+    $x.Value = "<one:Section xmlns:one=""http://schemas.microsoft.com/office/onenote/2013/onenote"" ID=""$id"">$ps</one:Section>"
+  }
+}
+$one | Add-Member ScriptMethod CreateNewPage {
+  param($sec, $idOut)
+  $script:Attempts++
+  if ($script:Attempts -eq 2) { throw 'Exception calling CreateNewPage: 0x80010001 RPC_E_CALL_REJECTED' }
+  $np = "{pg-$($script:Pages.Count + 1)}"
+  $script:Pages += $np
+  $script:PageXml[$np] = '<?xml version="1.0"?><one:Page xmlns:one="http://schemas.microsoft.com/office/onenote/2013/onenote" ID="' + $np + '"><one:Title><one:OE><one:T><![CDATA[]]></one:T></one:OE></one:Title></one:Page>'
+  $idOut.Value = $np
+}
+$one | Add-Member ScriptMethod GetPageContent { param($id, $x) $x.Value = $script:PageXml[$id] }
+$one | Add-Member ScriptMethod UpdatePageContent { param($xml) }
+$one | Add-Member ScriptMethod GetHyperlinkToObject { param($id, $o, $l) $l.Value = "onenote:$id" }
+$one | Add-Member ScriptMethod UpdateHierarchy { param($xml) }
+$one | Add-Member ScriptMethod NavigateTo { param($id) }
+
+$items = @(1..4 | ForEach-Object {
+  [pscustomobject]@{
+    id = "00000000-0000-4000-8000-00000000000$_"
+    practicePageId = ''; existingPageId = ''; needLink = $true
+    pageXml = '<?xml version="1.0"?><one:Page xmlns:one="http://schemas.microsoft.com/office/onenote/2013/onenote" ID="__QB_PAGE_ID__"><one:Title><one:OE><one:T><![CDATA[Q]]></one:T></one:OE></one:Title><one:Outline><one:OEChildren><one:OE><one:T><![CDATA[B]]></one:T></one:OE></one:OEChildren></one:Outline></one:Page>'
+  }
+})
+$params = [pscustomobject]@{ notebookId = '{nb}'; group = 'G'; name = '12-02 · 4 题'; sectionId = '{sec}'; recoverPracticeId = ''; navigateFirst = $false; items = $items }
+Open-PracticePages $one $params | ConvertTo-Json -Depth 10 -Compress
+"""
+        out = self._run_ps_functions(
+            [
+                "Invoke-OneNoteCom",
+                "Get-Hierarchy",
+                "Get-PageContent",
+                "Resolve-OneNoteNamespace",
+                "Set-OneNoteQuestionPage",
+                "Test-OneNoteInRecycleBin",
+                "Test-OneNoteContainerWritable",
+                "Find-LegacyPracticeSection",
+                "Get-OrCreatePracticeSection",
+                "Get-PracticePages",
+                "Set-PracticePageOrder",
+                "Open-PracticePages",
+            ],
+            body,
+        )
+        self.assertEqual(len(out["pages"]), 4)
+        self.assertEqual(out["errors"], [])
+
+    def test_bridge_script_guards_com_ops_with_ensure_window(self):
+        """practice_pages 与非静默 publish 之外的 COM 操作都应在无窗口时守护桌面窗口，防止无头挂死。"""
+        text = BRIDGE.read_text(encoding="utf-8")
+        self.assertIn("$op -ne 'publish'", text)
+        self.assertIn("$op -eq 'practice_pages'", text)
+        self.assertIn("Ensure-OneNoteWindow -TimeoutSeconds 12 -Silent:$silentPractice", text)

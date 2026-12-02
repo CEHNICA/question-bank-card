@@ -4020,7 +4020,10 @@
       return await openFolderNodeOneNote(id.startsWith('userfolder:') ? id : ('userfolder:' + id));
     }
 
-    async function openOneNotePractice(selection, showError = message => showToast(message, 'error')) {
+    async function openOneNotePractice(
+      selection,
+      showError = message => showToast(message, 'error', { label: '知道了', run: () => {} })
+    ) {
       if (oneNoteBusyBlocked()) return false;
       const count = selection.ids?.length;
       if (count !== undefined && (count < 2 || count > 50)) {

@@ -1103,3 +1103,183 @@ class OneNoteLinkTests(TestCase):
         self.assertEqual(resp_after["total"], 2)
         self.assertEqual(resp_after["items"][0]["publication_id"], str(self.item.pk))
         self.assertTrue(resp_after["items"][0]["onenote"]["last_active_at"])
+
+    def test_render_question_image_falls_back_on_unexpected_render_exceptions(self):
+        """无头浏览器渲染超时/进程报错时应记日志并退回 None，避免整批建页崩掉。"""
+        import subprocess
+
+        for exc in (
+            TimeoutError("cdp"),
+            OSError("io"),
+            RuntimeError("edge"),
+            ValueError("png"),
+            subprocess.TimeoutExpired("edge", 5),
+        ):
+            with self.subTest(exc=type(exc).__name__):
+                with (
+                    patch("core.library_onenote.cached_question_image", return_value=None),
+                    patch("core.library_clipboard._collect", return_value=({"stem": "x"}, [])),
+                    patch("core.library_clipboard._render_question_png", side_effect=exc),
+                ):
+                    self.assertIsNone(library_onenote.render_question_image(self.item))
+
+    def test_build_page_xml_strips_illegal_xml_control_characters(self):
+        """降级文字 XML 与标题必须剔除 XML 1.0 非法控制字符。"""
+        self.item.content = {
+            **self.item.content,
+            "stem": "含\x00空字节与\x0b垂直制表\x0c换页与\x1f分隔 ]]> $x^2$",
+            "options": {"A": "选项\x00A", "B": "选项\x0cB"},
+        }
+        self.item.save(update_fields=["content"])
+        xml_text = library_onenote.build_page_xml(
+            self.item, "第 15 题\x00\x0c", None, practice_id="20261202-abcdef123456"
+        )
+        root = ET.fromstring(xml_text)
+        self.assertEqual(root.attrib["ID"], library_onenote.PAGE_ID_PLACEHOLDER)
+        self.assertNotIn("\x00", xml_text)
+        self.assertNotIn("\x0b", xml_text)
+        self.assertNotIn("\x0c", xml_text)
+
+    def test_source_image_png_verifies_sha256_size_and_complete_crop_set(self):
+        """原图裁片哈希不符、尺寸不匹配或缺任一裁片时应拒绝复用半残截图。"""
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            pub_dir = root / "library" / str(self.item.pk)
+            pub_dir.mkdir(parents=True)
+            png1 = _sample_png_bytes(120, 60)
+            png2 = _sample_png_bytes(120, 80)
+            (pub_dir / "question-1.png").write_bytes(png1)
+            (pub_dir / "question-2.png").write_bytes(png2)
+            sha1 = hashlib.sha256(png1).hexdigest()
+            sha2 = hashlib.sha256(png2).hexdigest()
+
+            with self.settings(DATA_ROOT=root):
+                self.item.content = {
+                    "body_mode": "source_image",
+                    "question_images": [
+                        {"file": "question-1.png", "image_sha256": sha1, "width": 120, "height": 60},
+                        {"file": "question-2.png", "image_sha256": sha2, "width": 120, "height": 80},
+                    ],
+                }
+                self.assertIsNotNone(library_onenote._source_image_png(self.item))
+
+                # 哈希被篡改 -> None
+                self.item.content["question_images"][0]["image_sha256"] = "0" * 64
+                self.assertIsNone(library_onenote._source_image_png(self.item))
+
+                # 尺寸不一致 -> None
+                self.item.content["question_images"][0]["image_sha256"] = sha1
+                self.item.content["question_images"][0]["width"] = 999
+                self.assertIsNone(library_onenote._source_image_png(self.item))
+
+                # 第 2 张裁片缺失 -> 整题返回 None，不静默只拼第 1 张
+                self.item.content["question_images"][0]["width"] = 120
+                (pub_dir / "question-2.png").unlink()
+                self.assertIsNone(library_onenote._source_image_png(self.item))
+
+    @patch("core.library_onenote._ensure_protocol_background")
+    @patch("core.library_onenote._refine_open", return_value=True)
+    @patch("core.library_onenote.render_question_image")
+    @patch("core.library_onenote.call_bridge")
+    def test_open_practice_recovers_deleted_section_and_skips_premature_state_save(
+        self, bridge, render, _navigate, _protocol
+    ):
+        """首次建页失败不残留毒状态；旧练习分区被删并重开新分区时，重试应落回新 sectionId。"""
+        render.return_value = _sample_png_bytes()
+        second = PublishedQuestion.objects.create(
+            source_filename="虚构教辅.pdf",
+            number=17,
+            question_type="free_response",
+            version=1,
+            content={"stem": "虚构题 17"},
+            content_hash="d" * 64,
+            extras={},
+        )
+        ids = [str(self.item.pk), str(second.pk)]
+        practice_key = library_onenote._practice_key(ids)
+
+        # 1) 首次实践分区桥接失败，本地不得留下未成功的 state 文件
+        def fail_first(op, **params):
+            if op == "list":
+                return {"notebooks": [{"kind": "notebook", "id": "ro-nb", "name": "只读笔记本"}]}
+            raise library_onenote.OneNoteError("The selected OneNote notebook is unavailable or read-only.")
+
+        bridge.side_effect = fail_first
+        with self.assertRaises(library_onenote.OneNoteError):
+            library_onenote.open_practice(ids)
+        self.assertIsNone(library_onenote._read_practice(practice_key))
+
+        # 2) 已存在旧 state（分区被用户删入回收站）-> 桥接返回新 sectionId 与缺失页 error -> 重试复用新 sectionId
+        library_onenote._save_practice(
+            practice_key,
+            {
+                "notebook_id": "nb-1",
+                "notebook": "题有据",
+                "ids": ids,
+                "section": "12-02 · 2 题",
+                "section_id": "deleted-sec-id",
+                "pages": {qid: f"old-page-{qid}" for qid in ids},
+            },
+        )
+        seen_section_ids: list[str] = []
+
+        def recover_bridge(op, **params):
+            assert op == "practice_pages"
+            seen_section_ids.append(params["sectionId"])
+            if len(seen_section_ids) == 1:
+                return {
+                    "section": "12-02 · 2 题",
+                    "sectionId": "recreated-sec-id",
+                    "firstPageId": "",
+                    "pages": [],
+                    "errors": [
+                        {"questionId": qid, "error": "The source image for this question is unavailable."}
+                        for qid in ids
+                    ],
+                }
+            return {
+                "section": "12-02 · 2 题",
+                "sectionId": "recreated-sec-id",
+                "firstPageId": f"new-page-{ids[0]}",
+                "pages": [
+                    {"questionId": qid, "page": {"id": f"new-page-{qid}", "link": f"onenote:{qid}"}} for qid in ids
+                ],
+                "navigation": {"navigated": True, "focused": True, "has_window": True},
+            }
+
+        bridge.side_effect = recover_bridge
+        res = library_onenote.open_practice(ids)
+        self.assertTrue(res["ok"])
+        self.assertEqual(seen_section_ids, ["deleted-sec-id", "recreated-sec-id"])
+        updated_state = library_onenote._read_practice(practice_key)
+        self.assertEqual(updated_state["section_id"], "recreated-sec-id")
+        self.assertEqual(updated_state["pages"], {qid: f"new-page-{qid}" for qid in ids})
+
+    def test_list_linked_notes_reads_notebook_and_section_aliases(self):
+        """列表与关键词检索应兼容 _new_page_record/_record_practice 写入的 notebook/section 键。"""
+        self.item.extras = {
+            "onenote": {
+                "page_id": "{page-alias}",
+                "url": "onenote:alias",
+                "title": "第 15 题",
+                "notebook": "题有据总本",
+                "section": "12-02 · 4 题",
+            }
+        }
+        self.item.save(update_fields=["extras"])
+        data = library_onenote.list_linked_notes(query="题有据总本")
+        self.assertEqual(data["total"], 1)
+        note_meta = data["items"][0]["onenote"]
+        self.assertEqual(note_meta["notebook_name"], "题有据总本")
+        self.assertEqual(note_meta["section_name"], "12-02 · 4 题")
+
+    @patch("core.library_onenote.call_bridge")
+    def test_start_attempt_translates_com_missing_page_error(self, mock_call):
+        """原 OneNote 页不存在抛出 0x80042005 时应给出清晰中文提示。"""
+        self.item.extras = {"onenote": {"page_id": "{gone}", "url": "onenote:gone"}}
+        self.item.save(update_fields=["extras"])
+        mock_call.side_effect = library_onenote.OneNoteError(
+            "使用“2”个参数调用“GetPageContent”时发生异常:“异常来自 HRESULT:0x80042005”"
+        )
+        with self.assertRaisesRegex(library_onenote.OneNoteError, "未在 OneNote 中找到该题原页面"):
+            library_onenote.start_attempt(self.item)

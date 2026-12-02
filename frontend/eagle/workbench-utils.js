@@ -1138,7 +1138,7 @@
         toastBox.classList.remove('translate-y-0', 'opacity-100');
         toastBox.classList.add('translate-y-2', 'opacity-0');
         if (action) toastBox.replaceChildren();
-      }, action ? 12000 : 2400);
+      }, action ? 12000 : (type === 'error' ? 8000 : 2400));
     }
 
     function hasQuestionOneNote(q) {

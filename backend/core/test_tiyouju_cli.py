@@ -1193,3 +1193,30 @@ class TiyoujuOfflineTests(SimpleTestCase):
                 self.assertEqual(code_sp, 0)
                 self.assertTrue(sp_data["verified"])
                 self.assertTrue(Path(sp_data["path"]).is_file())
+
+    def test_show_onenote_formats_notebook_and_section_aliases(self):
+        import tiyouju.library as cli_lib
+
+        text_open = cli_lib.show_onenote(
+            {
+                "action": "open",
+                "publication_id": "1",
+                "onenote": {"title": "第 1 题", "notebook": "题有据", "section": "12-02 · 4 题"},
+            }
+        )
+        self.assertIn("（题有据/12-02 · 4 题）", text_open)
+
+        text_list = cli_lib.show_onenote(
+            {
+                "total": 1,
+                "items": [
+                    {
+                        "short_id": "Q-12345678",
+                        "source_filename": "高三测试卷",
+                        "number": 3,
+                        "onenote": {"title": "第 3 题", "notebook": "题有据", "section": "练习"},
+                    }
+                ],
+            }
+        )
+        self.assertIn(" · 题有据/练习", text_list)

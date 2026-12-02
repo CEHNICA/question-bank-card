@@ -170,13 +170,20 @@ def cmd_onenote(client: Client, args) -> dict:
     raise CliError("请使用 onenote list、read、open 或 create")
 
 
+def _onenote_location(note: dict) -> str:
+    nb = str(note.get("notebook_name") or note.get("notebook") or "").strip()
+    sec = str(note.get("section_name") or note.get("section") or "").strip()
+    if nb and sec:
+        return f"{nb}/{sec}"
+    return nb or sec
+
+
 def show_onenote(result: dict) -> str:
     if result.get("action") in {"open", "create"}:
         on = result.get("onenote") or {}
         verb = "已在桌面版 OneNote 中打开" if result["action"] == "open" else "已在 OneNote 创建并绑定笔记页"
-        nb = on.get("notebook_name") or ""
-        sec = on.get("section_name") or ""
-        loc = f"（{nb}/{sec}）" if (nb or sec) else ""
+        loc_text = _onenote_location(on)
+        loc = f"（{loc_text}）" if loc_text else ""
         return f"{verb}：{on.get('title') or result.get('publication_id')}{loc}"
     if "items" in result:
         items = result.get("items") or []
@@ -188,9 +195,8 @@ def show_onenote(result: dict) -> str:
             sid = item.get("short_id") or ""
             on = item.get("onenote") or {}
             note_title = on.get("title") or "答题页"
-            nb = on.get("notebook_name") or ""
-            sec = on.get("section_name") or ""
-            loc = f" · {nb}/{sec}" if nb or sec else ""
+            loc_text = _onenote_location(on)
+            loc = f" · {loc_text}" if loc_text else ""
             lines.append(f"  [{sid}] {item.get('source_filename')} 第 {item.get('number')} 题 → 「{note_title}」{loc}")
             if item.get("stem_preview"):
                 lines.append(f"      {item['stem_preview']}")
