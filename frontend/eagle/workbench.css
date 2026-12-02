@@ -17,39 +17,50 @@
       font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, "Helvetica Neue", Arial, sans-serif;
     }
     ::-webkit-scrollbar {
-      width: 6px;
-      height: 6px;
+      width: 5px;
+      height: 5px;
     }
     ::-webkit-scrollbar-track {
       background: transparent;
     }
     ::-webkit-scrollbar-thumb {
-      background: rgba(148, 163, 184, 0.35);
+      background: rgba(148, 163, 184, 0.36);
+      border: 1px solid transparent;
+      background-clip: content-box;
       border-radius: 9999px;
     }
     ::-webkit-scrollbar-thumb:hover {
-      background: rgba(100, 116, 139, 0.55);
+      background: rgba(100, 116, 139, 0.58);
+      border: 1px solid transparent;
+      background-clip: content-box;
     }
-    /* 边界滚动条和侧栏拖拽手柄重叠：滚动条加宽、拇指保持 8px 好抓；
-       鼠标靠近滚动条时，拖拽手柄让开命中区（is-near-scrollbar），
-       想拖左右的人不会把鼠标压在滚动条上。 */
+    /* 边界滚动条保持极细观感（5px 轨 / 3px 滑块），靠 bindBoundarySensitivity 在靠近边缘时
+       让开侧栏拖拽手柄命中区，做到既纤细又不会拖错面板。 */
     #questionListContainer::-webkit-scrollbar,
     #recycleBinPanel::-webkit-scrollbar,
-    #folderTreeContainer::-webkit-scrollbar {
-      width: 12px;
+    #onenoteTimelinePanel::-webkit-scrollbar,
+    #folderTreeContainer::-webkit-scrollbar,
+    #inspectorBody::-webkit-scrollbar {
+      width: 5px;
     }
     #questionListContainer::-webkit-scrollbar-thumb,
     #recycleBinPanel::-webkit-scrollbar-thumb,
-    #folderTreeContainer::-webkit-scrollbar-thumb {
-      background: rgba(148, 163, 184, 0.35);
-      border: 2px solid transparent;
+    #onenoteTimelinePanel::-webkit-scrollbar-thumb,
+    #folderTreeContainer::-webkit-scrollbar-thumb,
+    #inspectorBody::-webkit-scrollbar-thumb {
+      background: rgba(148, 163, 184, 0.36);
+      border: 1px solid transparent;
       background-clip: content-box;
-      border-radius: 999px;
+      border-radius: 9999px;
     }
     #questionListContainer::-webkit-scrollbar-thumb:hover,
     #recycleBinPanel::-webkit-scrollbar-thumb:hover,
-    #folderTreeContainer::-webkit-scrollbar-thumb:hover {
-      background: rgba(100, 116, 139, 0.55);
+    #onenoteTimelinePanel::-webkit-scrollbar-thumb:hover,
+    #folderTreeContainer::-webkit-scrollbar-thumb:hover,
+    #inspectorBody::-webkit-scrollbar-thumb:hover {
+      background: rgba(100, 116, 139, 0.58);
+      border: 1px solid transparent;
+      background-clip: content-box;
     }
     .dropdown-menu {
       animation: fadeIn 0.12s ease-out forwards;
@@ -357,7 +368,8 @@
       #questionListContainer button[id^="star_btn_"] { min-width: 32px; min-height: 32px; }
       #questionListContainer button[id^="btn_analysis_"] { min-height: 32px; }
       #questionListContainer button[id^="btn_basket_"] { min-height: 32px; }
-      #questionListContainer button[title^="更多操作"] { min-width: 32px; min-height: 32px; }
+      #questionListContainer button[title^="更多操作"],
+    #questionListContainer button[aria-label="更多操作"] { min-width: 32px; min-height: 32px; }
       #questionListContainer button[title^="OneNote 中有此题做题笔记"] { min-height: 32px; }
       /* 题卡勾选框：14×14 太迷你，按 WCAG 2.5.8 (AA) 的 24px 最小目标放大 */
       #questionListContainer input[type="checkbox"] { width: 24px; height: 24px; }
@@ -3152,7 +3164,8 @@
 
     /* 4. 左侧文件夹树与统一矢量图标 */
     #folderTreeContainer {
-      padding: 8px 8px 16px;
+      padding: 8px 5px 16px 10px;
+      scrollbar-gutter: stable;
     }
     #folderTreeContainer [id^="ftree-"] {
       border-radius: 7px;
@@ -3195,8 +3208,10 @@
     }
 
     /* 5. 试题卡片流：精印纯白卡片 + 清晰无衬线中文题干 + KaTeX 公式自然衔接 */
+    /* 右侧给 5px 极细滚动条留出对应空间，让左右栏到题卡边缘视觉间距完全等宽（16px == 11px + 5px） */
     #questionListContainer {
-      padding: 12px 16px 24px;
+      padding: 12px 11px 24px 16px;
+      scrollbar-gutter: stable;
       gap: 10px;
       display: flex;
       flex-direction: column;
@@ -3328,8 +3343,14 @@
     #rightInspectorHead:has(#inspectorTitle:not(:empty)) .inspector-head-title {
       display: none;
     }
+    #recycleBinPanel,
+    #onenoteTimelinePanel {
+      padding: 20px 15px 20px 20px;
+      scrollbar-gutter: stable;
+    }
     #inspectorBody {
-      padding: 10px 14px 20px;
+      padding: 10px 9px 20px 14px;
+      scrollbar-gutter: stable;
       gap: 0;
       display: flex;
       flex-direction: column;
