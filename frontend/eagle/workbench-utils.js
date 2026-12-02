@@ -46,6 +46,8 @@
     const EAGLE_RECENT_WINDOW_KEY = 'eagle_recent_window_v1';
     const EAGLE_RECENT_DEFAULT_WINDOW = '30d';
     const EAGLE_RECENT_RETENTION_DAYS = 365;
+    const EAGLE_RECENT_DWELL_MS = 3000;
+    const EAGLE_RECENT_QUICKLOOK_DWELL_MS = 1200;
     const RECENT_VIEW_OPTIONS = [
       { key: '7d', label: '近 7 天', shortLabel: '近7天', days: 7, mode: 'within', group: 'recent' },
       { key: '30d', label: '近 30 天', shortLabel: '近30天', days: 30, mode: 'within', group: 'recent' },
@@ -167,7 +169,11 @@
       const id = String(qid || '');
       if (!id) return;
       const now = Date.now();
-      const list = readRecentQuestions().filter(x => String(x.id) !== id);
+      const prevList = readRecentQuestions();
+      const prevEntry = prevList.find(x => String(x.id) === id);
+      const debounceMs = (typeof EAGLE_RECENT_POST_DEBOUNCE_MS === 'number') ? EAGLE_RECENT_POST_DEBOUNCE_MS : 5000;
+      const withinDebounce = Boolean(prevEntry && prevEntry.at && (now - Number(prevEntry.at)) < debounceMs);
+      const list = prevList.filter(x => String(x.id) !== id);
       list.unshift({ id, at: now });
       writeRecentQuestions(list);
       if (typeof questionsData !== 'undefined' && Array.isArray(questionsData)) {
@@ -175,11 +181,34 @@
         if (target) {
           target.lastViewedAt = new Date(now).toISOString();
           target.lastViewedMs = now;
-          target.viewCount = (Number(target.viewCount) || 0) + 1;
+          if (!withinDebounce || !(Number(target.viewCount) > 0)) {
+            target.viewCount = (Number(target.viewCount) || 0) + 1;
+          }
         }
       }
       if (typeof updateRecentViewBadges === 'function') updateRecentViewBadges();
       if (typeof persistRecentQuestionView === 'function') persistRecentQuestionView(id, now);
+    }
+
+    function removeRecentQuestionLocal(qid) {
+      const id = String(qid || '');
+      if (!id) return;
+      if (typeof readRecentQuestions === 'function' && typeof writeRecentQuestions === 'function') {
+        writeRecentQuestions(readRecentQuestions().filter(x => String(x.id) !== id));
+      }
+      const clearItem = (item) => {
+        if (!item || String(item.id) !== id) return;
+        item.lastViewedAt = '';
+        item.lastViewedMs = 0;
+        item.viewCount = 0;
+      };
+      if (typeof questionsData !== 'undefined' && Array.isArray(questionsData)) {
+        questionsData.forEach(clearItem);
+      }
+      if (typeof serverSearchItems !== 'undefined' && Array.isArray(serverSearchItems)) {
+        serverSearchItems.forEach(clearItem);
+      }
+      if (typeof updateRecentViewBadges === 'function') updateRecentViewBadges();
     }
 
     function recentQuestionIdSet(rawWindow) {
@@ -525,14 +554,28 @@
 
     function shouldSkipRedundantNativeTip(anchor, text) {
       if (!anchor || !text) return false;
+      if (anchor.getAttribute('data-no-tip') === '1' || (anchor.closest && anchor.closest('[data-no-tip="1"]'))) {
+        return true;
+      }
       if (anchor.getAttribute('data-tip-when-truncated') === '1') {
         return !isEagleTipHostTruncated(anchor);
       }
       const visible = String(anchor.textContent || '').replace(/\s+/g, ' ').trim();
       const tipText = String(text || '').replace(/\s+/g, ' ').trim();
       if (!visible || !tipText) return false;
-      // 可见文字已经等于提示文案（或提示只是可见文字加括号说明）且并未截断 → 不必再弹。
-      if (!isEagleTipHostTruncated(anchor) && (tipText === visible || tipText.startsWith(visible + '（') || tipText.startsWith(visible + ' ('))) {
+      // 通用符号（关闭 × / + / − / 排序箭头）含义自明，不从原生 title 冒泡抢戏。
+      if (/^[×✕✖+−\-▸▾▴▾↑↓]$/.test(visible)) {
+        return true;
+      }
+      // 可见文字已经等于提示文案（或仅附带括号/冒号补充说明）且并未截断 → 不必再弹。
+      if (!isEagleTipHostTruncated(anchor) && (
+        tipText === visible
+        || tipText.startsWith(visible + '（')
+        || tipText.startsWith(visible + ' (')
+        || tipText.startsWith(visible + ' ·')
+        || tipText.startsWith(visible + '：')
+        || tipText.startsWith(visible + ':')
+      )) {
         return true;
       }
       return false;
@@ -1277,6 +1320,7 @@
     }
 
     function closeQuickLookModal() {
+      if (typeof cancelQuickLookRecentDwell === 'function') cancelQuickLookRecentDwell();
       const modal = document.getElementById('quickLookModal');
       if (!modal) return;
       modal.classList.add('hidden');
@@ -1324,6 +1368,8 @@
     function openSolutionEditorForId(qid, options = {}) {
       if (!qid) return;
       if (typeof window.openSolutionEditor === 'function') {
+        if (typeof markQuestionIntentionallyViewed === 'function') markQuestionIntentionallyViewed(qid);
+        else if (typeof recordRecentQuestion === 'function') recordRecentQuestion(qid);
         window.openSolutionEditor([qid], {
           focusField: options.focusField || 'answer',
           returnTo: options.returnTo || ''

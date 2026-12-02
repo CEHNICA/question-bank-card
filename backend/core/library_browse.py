@@ -1048,3 +1048,30 @@ def sync_views(request):
     if to_update:
         PublishedQuestion.objects.bulk_update(to_update, ["last_viewed_at", "view_count"])
     return json_response({"synced": len(to_update), "items": response_items})
+
+
+@csrf_exempt
+def clear_view(request, publication_id):
+    """清除单题的最近浏览记录（仅重置 last_viewed_at 与 view_count，不删题目）。"""
+    if request.method not in ("DELETE", "POST"):
+        return HttpResponseNotAllowed(["DELETE", "POST"])
+    from .views import _guard
+
+    rejected = _guard(request, json_body=False)
+    if rejected is not None:
+        return rejected
+    updated = PublishedQuestion.objects.filter(
+        pk=publication_id,
+        status=PublishedQuestion.Status.PUBLISHED,
+    ).update(last_viewed_at=None, view_count=0)
+    if not updated:
+        return json_response({"error": "题库条目不存在或已下架"}, status=404)
+    return json_response({"id": str(publication_id), "last_viewed_at": None, "view_count": 0})
+
+
+@csrf_exempt
+def question_view_endpoint(request, publication_id):
+    """分派单题浏览记录请求：DELETE 移除记录，POST 新增浏览。"""
+    if request.method == "DELETE":
+        return clear_view(request, publication_id)
+    return record_view(request, publication_id)

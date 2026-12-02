@@ -377,6 +377,124 @@
       } catch (_) {}
     }
 
+    let _recentDwellTimer = 0;
+    let _recentDwellQid = '';
+    let _qlRecentDwellTimer = 0;
+    let _qlRecentDwellQid = '';
+
+    function cancelRecentQuestionDwell(onlyQid = null) {
+      if (onlyQid != null && _recentDwellQid !== String(onlyQid)) return;
+      if (_recentDwellTimer) {
+        clearTimeout(_recentDwellTimer);
+        _recentDwellTimer = 0;
+      }
+      _recentDwellQid = '';
+    }
+
+    function cancelQuickLookRecentDwell(onlyQid = null) {
+      if (onlyQid != null && _qlRecentDwellQid !== String(onlyQid)) return;
+      if (_qlRecentDwellTimer) {
+        clearTimeout(_qlRecentDwellTimer);
+        _qlRecentDwellTimer = 0;
+      }
+      _qlRecentDwellQid = '';
+    }
+
+    function scheduleRecentQuestionDwell(qid, delayMs = EAGLE_RECENT_DWELL_MS) {
+      const id = String(qid || '');
+      cancelRecentQuestionDwell();
+      if (!id) return;
+      if (typeof document !== 'undefined' && document.hidden) return;
+      _recentDwellQid = id;
+      const waitMs = Math.max(0, Number(delayMs) || EAGLE_RECENT_DWELL_MS);
+      _recentDwellTimer = setTimeout(() => {
+        _recentDwellTimer = 0;
+        const armedId = _recentDwellQid;
+        _recentDwellQid = '';
+        if (!armedId || armedId !== id) return;
+        if (typeof document !== 'undefined' && document.hidden) return;
+        if (String(currentActiveQuestionId || '') !== id) return;
+        if (filterState.folderType === 'trash') return;
+        if (!questionsData.some(item => item && String(item.id) === id)) return;
+        recordRecentQuestion(id);
+      }, waitMs);
+    }
+
+    function scheduleQuickLookRecentDwell(qid, delayMs = EAGLE_RECENT_QUICKLOOK_DWELL_MS) {
+      const id = String(qid || '');
+      cancelRecentQuestionDwell();
+      cancelQuickLookRecentDwell();
+      if (!id) return;
+      if (typeof document !== 'undefined' && document.hidden) return;
+      _qlRecentDwellQid = id;
+      const waitMs = Math.max(0, Number(delayMs) || EAGLE_RECENT_QUICKLOOK_DWELL_MS);
+      _qlRecentDwellTimer = setTimeout(() => {
+        _qlRecentDwellTimer = 0;
+        const armedId = _qlRecentDwellQid;
+        _qlRecentDwellQid = '';
+        if (!armedId || armedId !== id) return;
+        if (typeof document !== 'undefined' && document.hidden) return;
+        const modal = document.getElementById('quickLookModal');
+        if (!modal || modal.classList.contains('hidden')) return;
+        const curr = filteredQuestions[quickLookQuestionIndex];
+        if (!curr || String(curr.id) !== id) return;
+        recordRecentQuestion(id);
+      }, waitMs);
+    }
+
+    function markQuestionIntentionallyViewed(qid) {
+      const id = String(qid || '');
+      if (!id) return;
+      cancelRecentQuestionDwell(id);
+      cancelQuickLookRecentDwell(id);
+      recordRecentQuestion(id);
+    }
+
+    if (typeof document !== 'undefined' && document.documentElement && document.documentElement.dataset.eagleRecentVisibilityBound !== '1') {
+      document.documentElement.dataset.eagleRecentVisibilityBound = '1';
+      document.addEventListener('visibilitychange', () => {
+        if (document.hidden) {
+          cancelRecentQuestionDwell();
+          cancelQuickLookRecentDwell();
+        }
+      });
+    }
+
+    function unpersistRecentQuestionView(qid) {
+      const id = String(qid || '').trim();
+      if (!id) return;
+      _recentViewPostAtById.delete(id);
+      if (!_isUuidString(id) || typeof fetch !== 'function') return;
+      fetch(`${API_BASE}/api/library/${encodeURIComponent(id)}/view`, {
+        method: 'DELETE',
+        headers: {
+          'X-QB-Request': '1',
+          'Referer': window.location.href
+        }
+      }).catch(() => { /* 离线或测试环境忽略 */ });
+    }
+
+    function removeQuestionFromRecentViews(qid) {
+      const id = String(qid || '');
+      if (!id) return;
+      cancelRecentQuestionDwell(id);
+      cancelQuickLookRecentDwell(id);
+      if (typeof removeRecentQuestionLocal === 'function') removeRecentQuestionLocal(id);
+      unpersistRecentQuestionView(id);
+      if (typeof renderFolderTree === 'function') renderFolderTree();
+      if (filterState.smartFilter === 'recent') {
+        applyFilters();
+      }
+      if (typeof showToast === 'function') showToast('已从最近浏览移除', 'info');
+    }
+
+    function openSharedOneNoteForQuestion(qid) {
+      if (qid) markQuestionIntentionallyViewed(qid);
+      if (typeof SharedOneNote !== 'undefined' && typeof SharedOneNote.open === 'function') {
+        SharedOneNote.open(qid, API_BASE);
+      }
+    }
+
     function _isUuidString(val) {
       return /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(String(val || '').trim());
     }
@@ -1461,34 +1579,78 @@
       if (eagleHoverTipAnchor) restoreNativeTitleFromTip(eagleHoverTipAnchor);
     }
 
+    const EAGLE_HOVER_TIP_DELAY_MS = 380;
     let eagleHoverTipAnchor = null;
+    let eagleHoverTipTimer = 0;
+
+    function clearEagleHoverTipTimer() {
+      if (eagleHoverTipTimer) {
+        clearTimeout(eagleHoverTipTimer);
+        eagleHoverTipTimer = 0;
+      }
+    }
+
+    function stashNativeTitleForTip(el) {
+      if (!el || !el.getAttribute) return;
+      if (!(el.getAttribute('data-tip-title') || '').trim() && !(el.getAttribute('data-tip-body') || '').trim()) {
+        const native = el.getAttribute('title');
+        if (native != null) {
+          el.setAttribute('data-tip-native', native);
+          el.removeAttribute('title');
+        }
+      }
+    }
+
+    function isKeyboardFocusVisible(el) {
+      try {
+        return Boolean(el && typeof el.matches === 'function' && el.matches(':focus-visible'));
+      } catch (_) {
+        return false;
+      }
+    }
+
     function installEagleHoverTipDelegation() {
       if (document.documentElement.dataset.eagleTipDelegation === '1') return;
       document.documentElement.dataset.eagleTipDelegation = '1';
       document.addEventListener('mouseover', (event) => {
         const host = findEagleTipHost(event.target);
         if (host === eagleHoverTipAnchor) return;
+        clearEagleHoverTipTimer();
         if (eagleHoverTipAnchor) restoreNativeTitleFromTip(eagleHoverTipAnchor);
         eagleHoverTipAnchor = host;
-        if (host) {
-          if (!showEagleHoverTip(host)) eagleHoverTipAnchor = null;
-        } else {
-          hideEagleHoverTip();
+        hideEagleHoverTip();
+        if (!host) return;
+        stashNativeTitleForTip(host);
+        if (host.getAttribute('data-no-tip') === '1' || (host.closest && host.closest('[data-no-tip="1"]'))) {
+          return;
         }
+        eagleHoverTipTimer = setTimeout(() => {
+          eagleHoverTipTimer = 0;
+          if (eagleHoverTipAnchor !== host || !host.isConnected) return;
+          showEagleHoverTip(host);
+        }, EAGLE_HOVER_TIP_DELAY_MS);
       }, true);
       document.addEventListener('mouseout', (event) => {
         if (!eagleHoverTipAnchor) return;
         const to = event.relatedTarget;
         if (to && eagleHoverTipAnchor.contains(to)) return;
         if (to && findEagleTipHost(to) === eagleHoverTipAnchor) return;
+        clearEagleHoverTipTimer();
         const prev = eagleHoverTipAnchor;
         eagleHoverTipAnchor = null;
         restoreNativeTitleFromTip(prev);
         hideEagleHoverTip();
       }, true);
+      document.addEventListener('mousedown', () => {
+        clearEagleHoverTipTimer();
+        if (eagleHoverTipAnchor) restoreNativeTitleFromTip(eagleHoverTipAnchor);
+        eagleHoverTipAnchor = null;
+        hideEagleHoverTip();
+      }, true);
       document.addEventListener('focusin', (event) => {
         const host = findEagleTipHost(event.target);
-        if (!host) return;
+        if (!host || !isKeyboardFocusVisible(host)) return;
+        clearEagleHoverTipTimer();
         if (eagleHoverTipAnchor && eagleHoverTipAnchor !== host) restoreNativeTitleFromTip(eagleHoverTipAnchor);
         eagleHoverTipAnchor = host;
         if (!showEagleHoverTip(host)) eagleHoverTipAnchor = null;
@@ -1497,17 +1659,20 @@
         if (!eagleHoverTipAnchor) return;
         const to = event.relatedTarget;
         if (to && findEagleTipHost(to) === eagleHoverTipAnchor) return;
+        clearEagleHoverTipTimer();
         const prev = eagleHoverTipAnchor;
         eagleHoverTipAnchor = null;
         restoreNativeTitleFromTip(prev);
         hideEagleHoverTip();
       }, true);
       document.addEventListener('scroll', () => {
+        clearEagleHoverTipTimer();
         if (eagleHoverTipAnchor) restoreNativeTitleFromTip(eagleHoverTipAnchor);
         eagleHoverTipAnchor = null;
         hideEagleHoverTip();
       }, true);
       window.addEventListener('blur', () => {
+        clearEagleHoverTipTimer();
         if (eagleHoverTipAnchor) restoreNativeTitleFromTip(eagleHoverTipAnchor);
         eagleHoverTipAnchor = null;
         hideEagleHoverTip();
@@ -1936,7 +2101,8 @@
       if (starBtn) {
         starBtn.innerHTML = getHeartIconSvg(isNowFav, 'w-3.5 h-3.5');
         starBtn.className = `ml-1 inline-flex items-center justify-center p-0.5 rounded transition-all cursor-pointer ${isNowFav ? 'text-rose-500 scale-105' : 'text-slate-300 hover:text-rose-500'}`;
-        starBtn.title = isNowFav ? '已收藏此题（点击取消，快捷键: S）' : '收藏此题 (快捷键: S)';
+        starBtn.removeAttribute('title');
+        starBtn.setAttribute('aria-label', isNowFav ? '取消收藏' : '收藏此题');
       }
 
       // 更新紧凑行收藏按钮
@@ -1944,12 +2110,13 @@
       if (compactBtn) {
         compactBtn.innerHTML = getHeartIconSvg(isNowFav, 'w-3.5 h-3.5');
         compactBtn.className = `p-1 inline-flex items-center justify-center hover:bg-slate-100 rounded cursor-pointer shrink-0 transition-all ${isNowFav ? 'text-rose-500' : 'text-slate-400 hover:text-rose-500'}`;
-        compactBtn.title = isNowFav ? '已收藏此题（点击取消）' : '收藏试题';
+        compactBtn.removeAttribute('title');
+        compactBtn.setAttribute('aria-label', isNowFav ? '取消收藏' : '收藏试题');
       }
 
-      // 同步聚焦到当前题并刷新右侧属性卡片
+      // 同步聚焦到当前题并刷新右侧属性卡片（仅点收藏不直接计入最近浏览）
       if (currentActiveQuestionId !== qid) {
-        focusQuestion(qid);
+        focusQuestion(qid, { trackRecent: false });
       } else {
         renderInspectorFavoriteState(isNowFav);
       }
@@ -2933,7 +3100,7 @@
                 ${optText ? `<div class="text-xs text-slate-800 font-serif leading-relaxed flex-1">${escapeHtml(optText)}</div>` : ''}
               </div>
               ${imgUrl ? `
-                <button type="button" class="eagle-option-image-frame" data-eagle-option-preview aria-label="放大查看选项 ${escapeHtml(k)} 配图" title="点击放大查看原图">
+                <button type="button" class="eagle-option-image-frame" data-eagle-option-preview aria-label="放大查看选项 ${escapeHtml(k)} 配图">
                   <img 
                     src="${escapeHtml(imgUrl)}"
                     alt="选项 ${escapeHtml(k)} 配图" 
@@ -3209,6 +3376,7 @@
         return;
       }
       if (oneNoteBusyBlocked()) return;
+      if (typeof markQuestionIntentionallyViewed === 'function') markQuestionIntentionallyViewed(qid);
 
       // 全屏时先让出前台，否则 OneNote 会被置顶的题有据压在后面。
       releaseAppTopmostForExternalApp();
@@ -3247,6 +3415,7 @@
       const q = questionsData.find(item => item.id === qid);
       if (!q) return;
       if (oneNoteBusyBlocked()) return;
+      if (typeof markQuestionIntentionallyViewed === 'function') markQuestionIntentionallyViewed(qid);
       releaseAppTopmostForExternalApp();
       const token = showOneNoteBusy(qid, ONE_NOTE_CREATE_STEPS);
       try {
@@ -4633,7 +4802,7 @@
       if (!q) return;
 
       currentActiveQuestionId = qid;
-      focusQuestion(qid);
+      focusQuestion(qid, { trackRecent: false });
 
       const menuEl = document.getElementById('eagleContextMenu');
       if (!menuEl) return;
@@ -4642,12 +4811,18 @@
       // OneNote 打开、写名字、贴标签、加文件夹——避免和界面按钮重复。
       const hasOneNote = hasQuestionOneNote(q);
       const hasCopiedTags = Array.isArray(copiedQuestionTags) && copiedQuestionTags.length > 0;
+      const inRecentView = filterState.smartFilter === 'recent';
+      const hasRecentRecord = Boolean(
+        inRecentView
+        || (Number(q.lastViewedMs) || 0) > 0
+        || (typeof recentQuestionIdSet === 'function' && recentQuestionIdSet().has(String(q.id)))
+      );
 
       const copyFlyout = eagleMenuFlyout({
         icon: '📋',
         title: '复制',
         itemsHtml: `
-          <div data-ctx-item="1" onclick="copyQuestionImage('${q.id}'); hideEagleContextMenu();" class="flex items-center gap-2 px-2.5 py-1.5 rounded text-slate-700 hover:bg-emerald-50 hover:text-emerald-800 cursor-pointer transition-colors" title="将题目与公式排版为高清图片写入剪贴板 (Ctrl+Shift+C)">
+          <div data-ctx-item="1" onclick="copyQuestionImage('${q.id}'); hideEagleContextMenu();" class="flex items-center gap-2 px-2.5 py-1.5 rounded text-slate-700 hover:bg-emerald-50 hover:text-emerald-800 cursor-pointer transition-colors">
             <span class="text-sm shrink-0">📷</span><span class="truncate font-medium">复制题目图片</span>
           </div>
           <div data-ctx-item="1" onclick="copyQuestionText('${q.id}', 'markdown'); hideEagleContextMenu();" class="flex items-center gap-2 px-2.5 py-1.5 rounded text-slate-700 hover:bg-slate-100 cursor-pointer transition-colors">
@@ -4656,10 +4831,10 @@
           <div data-ctx-item="1" onclick="copyQuestionText('${q.id}', 'with_solution'); hideEagleContextMenu();" class="flex items-center gap-2 px-2.5 py-1.5 rounded text-slate-700 hover:bg-slate-100 cursor-pointer transition-colors">
             <span class="text-sm shrink-0">📝</span><span class="truncate">复制题干 + 参考解析</span>
           </div>
-          <div data-ctx-item="1" onclick="copyQuestionTags('${q.id}'); hideEagleContextMenu();" class="flex items-center gap-2 px-2.5 py-1.5 rounded text-slate-700 hover:bg-slate-100 cursor-pointer transition-colors" title="复制标签 (Ctrl+Alt+C)">
+          <div data-ctx-item="1" onclick="copyQuestionTags('${q.id}'); hideEagleContextMenu();" class="flex items-center gap-2 px-2.5 py-1.5 rounded text-slate-700 hover:bg-slate-100 cursor-pointer transition-colors">
             <span class="text-sm shrink-0">🔖</span><span class="truncate">复制标签</span>
           </div>
-          <div data-ctx-item="1" onclick="pasteQuestionTags(['${q.id}']); hideEagleContextMenu();" class="flex items-center gap-2 px-2.5 py-1.5 rounded ${hasCopiedTags ? 'text-slate-700 hover:bg-slate-100 cursor-pointer' : 'text-slate-300 cursor-not-allowed'} transition-colors" title="${hasCopiedTags ? '粘贴已复制的 ' + copiedQuestionTags.length + ' 个标签 (Ctrl+Alt+V)' : '请先在任意题目上复制标签'}">
+          <div data-ctx-item="1" onclick="pasteQuestionTags(['${q.id}']); hideEagleContextMenu();" class="flex items-center gap-2 px-2.5 py-1.5 rounded ${hasCopiedTags ? 'text-slate-700 hover:bg-slate-100 cursor-pointer' : 'text-slate-300 cursor-not-allowed'} transition-colors">
             <span class="text-sm shrink-0">📌</span><span class="truncate">粘贴标签${hasCopiedTags ? ' (' + copiedQuestionTags.length + ')' : ''}</span>
           </div>
         `
@@ -4669,12 +4844,17 @@
         icon: '⋯',
         title: '更多',
         itemsHtml: `
-          <div data-ctx-item="1" onclick="openQuickLookModal('${q.id}'); hideEagleContextMenu();" class="flex items-center gap-2 px-2.5 py-1.5 rounded text-slate-700 hover:bg-slate-100 cursor-pointer transition-colors" title="全屏快速审题 (Space)">
+          <div data-ctx-item="1" onclick="openQuickLookModal('${q.id}'); hideEagleContextMenu();" class="flex items-center gap-2 px-2.5 py-1.5 rounded text-slate-700 hover:bg-slate-100 cursor-pointer transition-colors">
             <span class="text-sm shrink-0">🔍</span><span class="truncate">全屏快速审题</span>
           </div>
           <div data-ctx-item="1" onclick="locateQuestionFolderInTree('${q.id}'); hideEagleContextMenu();" class="flex items-center gap-2 px-2.5 py-1.5 rounded text-slate-700 hover:bg-slate-100 cursor-pointer transition-colors">
             <span class="text-sm shrink-0">📍</span><span class="truncate">定位到所属文件夹</span>
           </div>
+          ${!inRecentView && hasRecentRecord ? `
+          <div data-ctx-item="1" onclick="removeQuestionFromRecentViews('${q.id}'); hideEagleContextMenu();" class="flex items-center gap-2 px-2.5 py-1.5 rounded text-amber-700 hover:bg-amber-50 cursor-pointer transition-colors">
+            <span class="text-sm shrink-0">🕒</span><span class="truncate">从最近浏览移除</span>
+          </div>
+          ` : ''}
           ${filterState.userFolderId ? `
           <div data-ctx-item="1" onclick="removeQuestionsFromUserFolder(['${q.id}'], '${filterState.userFolderId}'); hideEagleContextMenu();" class="flex items-center gap-2 px-2.5 py-1.5 rounded text-rose-600 hover:bg-rose-50 cursor-pointer transition-colors">
             <span class="text-sm shrink-0">📤</span><span class="truncate">从当前文件夹移出</span>
@@ -4706,7 +4886,6 @@
             data-ctx-item="1"
             onclick="openSolutionEditorForId('${q.id}', { focusField: 'stem' }); hideEagleContextMenu();"
             class="flex items-center gap-2 px-2.5 py-1.5 rounded text-slate-800 hover:bg-emerald-50 cursor-pointer transition-colors font-semibold"
-            title="打开统一编辑工作台 (Ctrl+E)"
           >
             <span class="text-sm shrink-0">✏️</span>
             <span class="truncate">编辑</span>
@@ -4715,7 +4894,6 @@
             data-ctx-item="1"
             onclick="openOriginalRecropModal('${q.id}'); hideEagleContextMenu();"
             class="flex items-center gap-2 px-2.5 py-1.5 rounded text-emerald-800 hover:bg-emerald-50 cursor-pointer transition-colors font-semibold"
-            title="图片或题目文字少裁了一部分？直接在原卷上重框裁剪或重新 AI 识别 (Ctrl+U)"
           >
             <span class="text-sm shrink-0">✂️</span>
             <span class="truncate">原卷重框与重新识别</span>
@@ -4725,7 +4903,6 @@
             data-ctx-item="1"
             onclick="ocrUpgradeQuestion('${q.id}'); hideEagleContextMenu();"
             class="flex items-center justify-between px-2.5 py-1.5 rounded text-sky-800 hover:bg-sky-50 cursor-pointer transition-colors font-semibold"
-            title="提交 AI 识读转为可编辑文字版，原图版保留在版本历史中"
           >
             <div class="flex items-center gap-2 min-w-0">
               <span class="text-sm shrink-0">🤖</span>
@@ -4740,7 +4917,6 @@
             data-ctx-item="1"
             onclick="goOneNote('${q.id}'); hideEagleContextMenu();" 
             class="flex items-center justify-between px-2.5 py-1.5 rounded text-purple-900 bg-purple-50 hover:bg-purple-100 cursor-pointer transition-colors group font-semibold"
-            title="自动在 OneNote 中创建该题的推导页并排版"
           >
             <div class="flex items-center gap-2">
               <span class="text-sm">📝</span>
@@ -4753,7 +4929,6 @@
             data-ctx-item="1"
             onclick="unbindOneNotePage('${q.id}'); hideEagleContextMenu();" 
             class="flex items-center gap-2 px-2.5 py-1.5 rounded text-rose-600 hover:bg-rose-50 cursor-pointer transition-colors"
-            title="取消关联（不删除 OneNote 原页面；打开笔记请点卡片上的 OneNote 按钮）"
           >
             <span class="text-sm">✕</span>
             <span>取消 OneNote 笔记关联</span>
@@ -4764,11 +4939,20 @@
           ${moreFlyout}
           ${questionSortMenuBlock()}
           <div data-ctx-sep="1" class="my-1 border-t border-slate-100"></div>
+          ${inRecentView ? `
+          <div
+            data-ctx-item="1"
+            onclick="removeQuestionFromRecentViews('${q.id}'); hideEagleContextMenu();"
+            class="flex items-center gap-2 px-2.5 py-1.5 rounded text-amber-700 hover:bg-amber-50 cursor-pointer transition-colors font-medium"
+          >
+            <span class="text-sm shrink-0">🕒</span>
+            <span class="truncate">从最近浏览移除</span>
+          </div>
+          ` : ''}
           <div
             data-ctx-item="1"
             onclick="publishQuestionToCommunity('${q.id}'); hideEagleContextMenu();"
             class="flex items-center gap-2 px-2.5 py-1.5 rounded text-emerald-700 hover:bg-emerald-50 cursor-pointer transition-colors font-medium"
-            title="将此题（可选附带 OneNote 思考步骤）压缩打包并上传到资源社区"
           >
             <span class="text-sm">☁️</span>
             <span>分享这一道题…</span>
@@ -4777,7 +4961,6 @@
             data-ctx-item="1"
             onclick="confirmDeleteQuestions(['${q.id}']); hideEagleContextMenu();" 
             class="flex items-center gap-2 px-2.5 py-1.5 rounded text-rose-600 hover:bg-rose-50 cursor-pointer transition-colors font-medium"
-            title="移入回收站 (Delete)"
           >
             <span class="text-sm">🗑️</span>
             <span>移入回收站（从题库下架）</span>
@@ -6251,7 +6434,7 @@
               <button type="button" onclick="excludeUsageBatch('${escapeInlineJsArg(bid)}')" class="px-2.5 py-1 rounded border text-[11px] font-medium cursor-pointer ${activeBatch ? 'bg-emerald-600 text-white border-emerald-600' : 'bg-white hover:bg-emerald-50 text-emerald-700 border-emerald-200'}">
                 ${activeBatch ? '✓ 正在排除' : '排除本卷题目'}
               </button>
-              <button type="button" onclick="deleteUsageBatchRecord('${escapeInlineJsArg(bid)}')" class="px-2 py-1 rounded border border-rose-200 bg-white hover:bg-rose-50 text-rose-600 text-[11px] cursor-pointer" title="撤销该次用题记录">删除</button>
+              <button type="button" onclick="deleteUsageBatchRecord('${escapeInlineJsArg(bid)}')" class="px-2 py-1 rounded border border-rose-200 bg-white hover:bg-rose-50 text-rose-600 text-[11px] cursor-pointer">删除</button>
             </div>
           </div>`;
       }).join('');
@@ -6661,7 +6844,7 @@
                       <svg class="w-6 h-6" fill="none" viewBox="0 0 24 24" stroke="currentColor"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="1.8" d="M12 8v4l3 3m6-3a9 9 0 11-18 0 9 9 0 0118 0z"/></svg>
                     </div>
                     <div class="text-sm font-semibold text-slate-800">还没有浏览过题目</div>
-                    <div class="text-xs text-slate-500 leading-relaxed">点开任意题卡或双击快速审题后，最近看过的题目会记录在题库中，方便按近 30 天、近 60 天回炉复盘。</div>
+                    <div class="text-xs text-slate-500 leading-relaxed">停留阅读 3 秒以上，或打开解析 / 快速审题 / 原卷 / 编辑 / OneNote 后，才会记入最近浏览，避免误点刷屏。</div>
                     <div class="pt-1">
                       <button type="button" onclick="clearSmartFilter()" class="inline-flex items-center gap-1.5 text-xs text-emerald-700 bg-emerald-50 hover:bg-emerald-100 px-3.5 py-1.5 rounded-lg font-semibold cursor-pointer border border-emerald-200 transition-colors">
                         <span>←</span><span>返回全部题库</span>
@@ -6861,7 +7044,7 @@
                 class="w-3.5 h-3.5 rounded text-emerald-600 border-slate-300 focus:ring-0 cursor-pointer"
               >
               <span class="font-bold text-slate-900 text-sm">${escapeHtml(questionIdentity(q))}</span>
-              ${qName ? `<span onclick="event.stopPropagation(); focusInspectorNameInput('${q.id}')" class="px-2 py-0.5 rounded bg-emerald-50 text-emerald-800 border border-emerald-200/80 font-bold text-xs truncate max-w-[240px] cursor-pointer hover:bg-emerald-100 transition-colors" title="题目名称：${escapeHtml(qName)}（点击可修改）">${escapeHtml(qName)}</span>` : ''}
+              ${qName ? `<span onclick="event.stopPropagation(); focusInspectorNameInput('${q.id}')" class="px-2 py-0.5 rounded bg-emerald-50 text-emerald-800 border border-emerald-200/80 font-bold text-xs truncate max-w-[240px] cursor-pointer hover:bg-emerald-100 transition-colors" data-tip-title="${escapeHtml(qName)}" data-tip-when-truncated="1">${escapeHtml(qName)}</span>` : ''}
               <span class="text-slate-300">·</span>
               <span class="text-slate-600 font-medium">${escapeHtml(q.questionType)}</span>
               ${q.isSourceImage ? '<span class="px-1.5 py-0.5 rounded bg-amber-50 text-amber-800 border border-amber-200/80 text-[10px] font-semibold">原图题</span>' : ''}
@@ -6875,7 +7058,7 @@
                 id="star_btn_${q.id}"
                 onclick="event.stopPropagation(); toggleFavorite('${q.id}')" 
                 class="ml-1 inline-flex items-center justify-center p-0.5 rounded transition-all cursor-pointer ${isFav ? 'text-rose-500 scale-105' : 'text-slate-300 hover:text-rose-500'}"
-                title="${isFav ? '已收藏此题（点击取消，快捷键: S）' : '收藏此题 (快捷键: S)'}"
+                aria-label="${isFav ? '取消收藏' : '收藏此题'}"
               >
                 ${getHeartIconSvg(isFav, 'w-3.5 h-3.5')}
               </button>
@@ -6884,7 +7067,6 @@
               <button 
                 onclick="event.stopPropagation(); openOneNotePage('${q.id}')" 
                 class="ml-1 text-[11px] font-semibold text-purple-700 bg-purple-50 hover:bg-purple-100 border border-purple-200/90 px-1.5 py-0.5 rounded flex items-center gap-1 cursor-pointer transition-colors shadow-2xs"
-                title="OneNote 中有此题做题笔记（点击立即在 OneNote 中打开解答过程）"
               >
                 <span>📝</span>
                 <span>OneNote 有笔记</span>
@@ -6936,12 +7118,11 @@
                 id="btn_analysis_${q.id}"
                 onclick="event.stopPropagation(); toggleAnalysisInstant('${q.id}')" 
                 class="px-2.5 py-1 text-slate-600 hover:text-slate-900 hover:bg-slate-100 rounded font-medium transition-colors cursor-pointer shrink-0 whitespace-nowrap text-xs"
-                title="展开或折叠卡片内参考解析与答案"
               >
                 ${isAnalysisExpanded ? '收起解析' : '查看解析'}
               </button>
 
-              ${q.sharedOneNoteIds?.length ? `<button onclick="event.stopPropagation(); SharedOneNote.open('${q.id}', API_BASE)" class="px-2 py-1 text-violet-700 hover:bg-violet-50 rounded text-xs" title="阅读随题保存的笔记，无需打开 OneNote">作者笔记</button>` : ''}
+              ${q.sharedOneNoteIds?.length ? `<button onclick="event.stopPropagation(); openSharedOneNoteForQuestion('${q.id}')" class="px-2 py-1 text-violet-700 hover:bg-violet-50 rounded text-xs">作者笔记</button>` : ''}
 
               <button 
                 id="btn_basket_${q.id}"
@@ -6951,7 +7132,6 @@
                     ? 'bg-emerald-600 text-white hover:bg-emerald-700' 
                     : 'bg-emerald-50 text-emerald-700 hover:bg-emerald-100 border border-emerald-200/80'
                 }"
-                title="加入或移出试题篮 (快捷键: B)"
               >
                 ${inBasket ? '✓ 已在试题篮' : '+ 试题篮'}
               </button>
@@ -6959,7 +7139,7 @@
               <button 
                 onclick="event.stopPropagation(); openQuestionContextMenu(event, '${q.id}')" 
                 class="p-1 px-1.5 text-slate-400 hover:text-slate-700 hover:bg-slate-100 rounded transition-colors cursor-pointer shrink-0 whitespace-nowrap text-sm font-bold leading-none tracking-widest"
-                title="更多操作：复制图片/Markdown/编辑/审题/核验 (右键卡片也可直接打开)"
+                aria-label="更多操作"
               >
                 ···
               </button>
@@ -7002,10 +7182,10 @@
               class="w-3.5 h-3.5 rounded text-emerald-600 border-slate-300 focus:ring-0 cursor-pointer shrink-0"
             >
             <span class="font-bold text-slate-900 font-mono shrink-0">${escapeHtml(questionIdentity(q))}</span>
-            ${qName ? `<span class="px-1.5 py-0.5 rounded bg-emerald-50 text-emerald-800 border border-emerald-200/80 font-bold text-[11px] shrink-0 max-w-[160px] truncate" title="题目名称：${escapeHtml(qName)}">${escapeHtml(qName)}</span>` : ''}
+            ${qName ? `<span class="px-1.5 py-0.5 rounded bg-emerald-50 text-emerald-800 border border-emerald-200/80 font-bold text-[11px] shrink-0 max-w-[160px] truncate" data-tip-title="${escapeHtml(qName)}" data-tip-when-truncated="1">${escapeHtml(qName)}</span>` : ''}
             <span class="px-1.5 py-0.5 rounded text-[10px] bg-slate-100 text-slate-700 font-medium shrink-0 whitespace-nowrap">${escapeHtml(q.questionType)}</span>
             <span class="q-difficulty-stars text-amber-500 font-bold shrink-0 text-[11px] whitespace-nowrap transition-transform inline-block">${q.difficultyStars > 0 ? '★'.repeat(q.difficultyStars) : ''}</span>
-            <div class="eagle-compact-stem truncate text-slate-700 font-serif flex-1 min-w-0 leading-normal text-xs" title="${q.isSourceImage ? '原图题：正文是原卷裁片' : escapeHtml((q.rawStem || '').replace(/\n+/g, ' '))}">
+            <div class="eagle-compact-stem truncate text-slate-700 font-serif flex-1 min-w-0 leading-normal text-xs"${q.isSourceImage ? '' : ` data-tip-title="${escapeHtml((q.rawStem || '').replace(/\n+/g, ' '))}" data-tip-when-truncated="1"`}>
               ${inlineStemPreview(q)}
             </div>
           </div>
@@ -7019,17 +7199,16 @@
             <button 
               onclick="event.stopPropagation(); openOneNotePage('${q.id}')" 
               class="px-1.5 py-0.5 rounded text-[10px] font-semibold text-purple-700 bg-purple-50 hover:bg-purple-100 border border-purple-200/90 cursor-pointer transition-colors shrink-0 flex items-center gap-0.5"
-              title="OneNote 中有此题做题笔记（点击立即在 OneNote 中打开解答过程）"
             >
               <span>📝</span>
               <span>有笔记</span>
             </button>
             ` : ''}
-            <span class="text-[10px] text-slate-400 truncate max-w-[90px] hidden xl:inline-block font-mono" title="${escapeHtml(q.source)}">${escapeHtml(q.source)}</span>
+            <span class="text-[10px] text-slate-400 truncate max-w-[90px] hidden xl:inline-block font-mono" data-tip-title="${escapeHtml(q.source)}" data-tip-when-truncated="1">${escapeHtml(q.source)}</span>
             <button 
               onclick="event.stopPropagation(); openQuestionContextMenu(event, '${q.id}')" 
               class="p-1 px-1.5 text-slate-400 hover:text-slate-700 hover:bg-slate-100 rounded transition-colors cursor-pointer shrink-0 whitespace-nowrap text-xs font-bold leading-none tracking-widest"
-              title="更多操作 (右键此行也可直接打开)"
+              aria-label="更多操作"
             >
               ···
             </button>
@@ -7037,7 +7216,7 @@
               id="compact_fav_btn_${q.id}"
               onclick="event.stopPropagation(); toggleFavorite('${q.id}')" 
               class="p-1 inline-flex items-center justify-center hover:bg-slate-100 rounded cursor-pointer shrink-0 transition-all ${isFav ? 'text-rose-500' : 'text-slate-400 hover:text-rose-500'}" 
-              title="${isFav ? '已收藏此题（点击取消）' : '收藏试题'}"
+              aria-label="${isFav ? '取消收藏' : '收藏试题'}"
             >
               ${getHeartIconSvg(isFav, 'w-3.5 h-3.5')}
             </button>
@@ -7156,6 +7335,7 @@
 
       const isHidden = box.classList.contains('hidden');
       if (isHidden) {
+        if (typeof markQuestionIntentionallyViewed === 'function') markQuestionIntentionallyViewed(qid);
         box.classList.remove('hidden');
         if (btn) btn.innerText = '收起解析';
         expandedAnalysisQuestionIds.add(qid);
@@ -8438,6 +8618,7 @@
       let q = null;
       if (questionId) {
         q = questionsData.find(item => item.id === String(questionId)) || null;
+        if (typeof markQuestionIntentionallyViewed === 'function') markQuestionIntentionallyViewed(questionId);
       }
 
       const effectivePaperId = paperId || (q && q.documentId) || '';
@@ -9070,7 +9251,7 @@
       const idx = filteredQuestions.findIndex(q => q.id === qid);
       if (idx === -1) return;
       quickLookQuestionIndex = idx;
-      if (qid) recordRecentQuestion(qid);
+      if (qid && typeof markQuestionIntentionallyViewed === 'function') markQuestionIntentionallyViewed(qid);
       // 每次打开默认隐藏答案与解析，避免随机做题或审题时剧透
       quickLookShowAnalysis = false;
       renderQuickLookModal();
@@ -9110,6 +9291,8 @@
       renderQuickLookModal();
       const pane = document.getElementById('qlReadingPane');
       if (pane) pane.scrollTop = 0;
+      const nextQ = filteredQuestions[quickLookQuestionIndex];
+      if (nextQ && nextQ.id && typeof scheduleQuickLookRecentDwell === 'function') scheduleQuickLookRecentDwell(nextQ.id);
     }
 
     /**
@@ -9119,6 +9302,7 @@
       const q = filteredQuestions[quickLookQuestionIndex];
       if (!q) return;
       quickLookShowAnalysis = !quickLookShowAnalysis;
+      if (quickLookShowAnalysis && typeof markQuestionIntentionallyViewed === 'function') markQuestionIntentionallyViewed(q.id);
       const analysisContainer = document.getElementById('qlAnalysisContainer');
       renderQuickLookSolution(analysisContainer, q);
       if (quickLookShowAnalysis && analysisContainer) {
@@ -9926,7 +10110,7 @@
             <div class="min-w-0 flex-1">
               <div class="flex items-center gap-2 mb-0.5 flex-wrap">
                 <span class="font-bold text-slate-900">${escapeHtml(questionIdentity(q))}</span>
-                ${qName ? `<span class="px-1.5 py-0.5 rounded bg-emerald-50 text-emerald-800 border border-emerald-200/80 font-bold text-[11px] shrink-0 max-w-[160px] truncate" title="题目名称：${escapeHtml(qName)}">${escapeHtml(qName)}</span>` : ''}
+                ${qName ? `<span class="px-1.5 py-0.5 rounded bg-emerald-50 text-emerald-800 border border-emerald-200/80 font-bold text-[11px] shrink-0 max-w-[160px] truncate" data-tip-title="${escapeHtml(qName)}" data-tip-when-truncated="1">${escapeHtml(qName)}</span>` : ''}
                 ${isUnknown
                   ? `<select aria-label="快捷设置题型" onchange="saveBasketQuestionType('${q.id}', this.value)" class="px-1.5 py-0.5 rounded border border-amber-400 bg-white text-amber-900 text-[11px] font-semibold focus:border-emerald-500 outline-none">
                       <option value="unknown" selected>题型未定 · 请选</option>
@@ -9941,15 +10125,15 @@
                 <span class="text-amber-500 font-bold">${q.difficultyStars > 0 ? '★'.repeat(q.difficultyStars) : ''}</span>
                 ${renderUsageBadgeHtml(q)}
               </div>
-              <p class="truncate text-slate-600 text-xs font-serif min-w-0" title="${q.isSourceImage ? '原图题：正文是原卷裁片' : escapeHtml((q.rawStem || '').replace(/\n+/g, ' '))}">${inlineStemPreview(q)}</p>
+              <p class="truncate text-slate-600 text-xs font-serif min-w-0"${q.isSourceImage ? '' : ` data-tip-title="${escapeHtml((q.rawStem || '').replace(/\n+/g, ' '))}" data-tip-when-truncated="1"`}>${inlineStemPreview(q)}</p>
             </div>
           </div>
           <div class="flex items-center gap-1 shrink-0">
             ${scoringEnabled ? `<input type="number" min="0" max="200" step="0.5" value="${escapeHtml(overrideVal)}" placeholder="${formatStage4ScoreText(defaultScore)}" aria-label="第 ${idx + 1} 题分值" onchange="setBasketQuestionScore('${q.id}', this.value)" class="w-14 px-1.5 py-0.5 border border-slate-200 rounded bg-white text-[11px] text-right font-mono focus:border-emerald-500 outline-none"><span class="text-[10px] text-slate-400 mr-1">分</span>` : ''}
             ${Array.isArray(q.variantPeers) && q.variantPeers.length > 0 ? `<button onclick="swapBasketVariant('${q.id}')" class="px-1.5 py-0.5 text-[11px] font-semibold text-indigo-700 bg-indigo-50 hover:bg-indigo-100 border border-indigo-200 rounded cursor-pointer mr-1" title="一键替换为同源变式题组的下一道（位置保持不变）">🔄 换变式</button>` : ''}
-            <button onclick="moveBasketItem('${q.id}', -1)" class="p-1 text-slate-400 hover:text-slate-700 hover:bg-slate-100 rounded cursor-pointer" title="上移">↑</button>
-            <button onclick="moveBasketItem('${q.id}', 1)" class="p-1 text-slate-400 hover:text-slate-700 hover:bg-slate-100 rounded cursor-pointer" title="下移">↓</button>
-            <button onclick="toggleBasketItem('${q.id}'); renderBasketModalList();" class="p-1 text-rose-500 hover:text-rose-700 hover:bg-rose-50 rounded ml-1 cursor-pointer" title="移出">✕</button>
+            <button onclick="moveBasketItem('${q.id}', -1)" class="p-1 text-slate-400 hover:text-slate-700 hover:bg-slate-100 rounded cursor-pointer" aria-label="上移">↑</button>
+            <button onclick="moveBasketItem('${q.id}', 1)" class="p-1 text-slate-400 hover:text-slate-700 hover:bg-slate-100 rounded cursor-pointer" aria-label="下移">↓</button>
+            <button onclick="toggleBasketItem('${q.id}'); renderBasketModalList();" class="p-1 text-rose-500 hover:text-rose-700 hover:bg-rose-50 rounded ml-1 cursor-pointer" aria-label="移出试题篮">✕</button>
           </div>
         </div>
       `;
@@ -10464,7 +10648,7 @@
       eagleVirtualList.scrollToQuestionId(qid);
       const card = document.getElementById(`qcard_${qid}`);
       if (card) {
-        focusQuestion(q.id);
+        focusQuestion(q.id, { trackRecent: false });
         const mark = paintEagleSavedFields(card, fields);
         if (list && mark.getBoundingClientRect().bottom > list.getBoundingClientRect().bottom) {
           alignQuestionCard(mark);
@@ -11088,7 +11272,7 @@
       eagleVirtualList.scrollToQuestionId(targetId);
       const card = document.getElementById(`qcard_${targetId}`);
       if (!card) return false;
-      focusQuestion(targetId);
+      focusQuestion(targetId, { trackRecent: false });
       settleQuestionCard(targetId);
       document.getElementById('ftree-' + folderTreeState.activeId)?.scrollIntoView({ block: 'nearest' });
       return true;
@@ -11120,10 +11304,12 @@
       return revealLocatedQuestion(targetId);
     }
 
-    function focusQuestion(qid) {
+    function focusQuestion(qid, options = {}) {
       noteQuestionVisit(qid);
       currentActiveQuestionId = qid;
-      if (qid) recordRecentQuestion(qid);
+      const trackRecent = !options || options.trackRecent !== false;
+      if (typeof cancelRecentQuestionDwell === 'function') cancelRecentQuestionDwell();
+      if (qid && trackRecent && typeof scheduleRecentQuestionDwell === 'function') scheduleRecentQuestionDwell(qid);
       document.querySelectorAll('[id^="qcard_"]').forEach(el => {
         el.className = el.className.replace('border-emerald-500 shadow-sm ring-1 ring-emerald-500/20', 'border-slate-200/80 hover:border-slate-300');
       });
@@ -11417,7 +11603,7 @@
           docPills.push(`
             <span class="inline-flex items-center gap-1 rounded-md border border-slate-200 bg-slate-50 hover:bg-slate-100 text-slate-700 px-2 py-0.5 text-[11px] font-medium transition-colors max-w-full">
               <button type="button" onclick="navigateToInspectorBookTarget('${escapeInlineJsArg(p.id)}', '${escapeInlineJsArg(leafInfo.chapterKey)}', '${escapeInlineJsArg(leafInfo.sectionName)}')" class="inline-flex items-center gap-1 min-w-0 truncate cursor-pointer hover:text-emerald-700" data-tip-title="${escapeHtml(leafInfo.leafLabel)}" data-tip-body="${escapeHtml(leafInfo.fullPath)} · 点击定位" data-tip-when-truncated="1"${alwaysTip}>${folderMiniSvg}<span class="truncate">${escapeHtml(leafInfo.leafLabel)}</span></button>
-              <button type="button" onclick="event.stopPropagation(); removeQuestionsFromDocFolder(['${escapeInlineJsArg(q.id)}'], '${escapeInlineJsArg(p.id)}')" class="text-slate-400 hover:text-rose-600 font-bold leading-none px-0.5 cursor-pointer shrink-0" data-tip-title="移出文件夹">×</button>
+              <button type="button" onclick="event.stopPropagation(); removeQuestionsFromDocFolder(['${escapeInlineJsArg(q.id)}'], '${escapeInlineJsArg(p.id)}')" class="text-slate-400 hover:text-rose-600 font-bold leading-none px-0.5 cursor-pointer shrink-0" aria-label="移出文件夹">×</button>
             </span>
           `);
           return;
@@ -11427,7 +11613,7 @@
         docPills.push(`
           <span class="inline-flex items-center gap-1 rounded-md border border-slate-200 bg-slate-50 hover:bg-slate-100 text-slate-700 px-2 py-0.5 text-[11px] font-medium transition-colors max-w-full">
             <button type="button" onclick="navigateToInspectorFolderNode('${escapeInlineJsArg(nodeId)}')" class="inline-flex items-center gap-1 min-w-0 truncate cursor-pointer hover:text-emerald-700" data-tip-title="${escapeHtml(p.name)}" data-tip-body="${escapeHtml(fullPath)} · 点击定位" data-tip-when-truncated="1" data-tip-always="1">${paperMiniSvg}<span class="truncate">${escapeHtml(p.name)}</span></button>
-            <button type="button" onclick="event.stopPropagation(); removeQuestionsFromDocFolder(['${escapeInlineJsArg(q.id)}'], '${escapeInlineJsArg(p.id)}')" class="text-slate-400 hover:text-rose-600 font-bold leading-none px-0.5 cursor-pointer shrink-0" data-tip-title="移出文件夹">×</button>
+            <button type="button" onclick="event.stopPropagation(); removeQuestionsFromDocFolder(['${escapeInlineJsArg(q.id)}'], '${escapeInlineJsArg(p.id)}')" class="text-slate-400 hover:text-rose-600 font-bold leading-none px-0.5 cursor-pointer shrink-0" aria-label="移出文件夹">×</button>
           </span>
         `);
       });
@@ -11445,7 +11631,7 @@
           docPills.push(`
             <span class="inline-flex items-center gap-1 rounded-md border border-slate-200 bg-slate-50 hover:bg-slate-100 text-slate-700 px-2 py-0.5 text-[11px] font-medium transition-colors max-w-full">
               <button type="button" onclick="locateQuestionFolderInTree('${escapeInlineJsArg(q.id)}')" class="inline-flex items-center gap-1 min-w-0 truncate cursor-pointer hover:text-emerald-700" data-tip-title="${escapeHtml(leafLabel)}" data-tip-body="${escapeHtml(fullPath)} · 点击定位" data-tip-when-truncated="1"${alwaysTip}>${fallbackMiniSvg}<span class="truncate">${escapeHtml(leafLabel)}</span></button>
-              <button type="button" onclick="event.stopPropagation(); removeQuestionsFromDocFolder(['${escapeInlineJsArg(q.id)}'], '${escapeInlineJsArg(q.documentId)}')" class="text-slate-400 hover:text-rose-600 font-bold leading-none px-0.5 cursor-pointer shrink-0" data-tip-title="移出文件夹">×</button>
+              <button type="button" onclick="event.stopPropagation(); removeQuestionsFromDocFolder(['${escapeInlineJsArg(q.id)}'], '${escapeInlineJsArg(q.documentId)}')" class="text-slate-400 hover:text-rose-600 font-bold leading-none px-0.5 cursor-pointer shrink-0" aria-label="移出文件夹">×</button>
             </span>
           `);
         }
@@ -11461,14 +11647,14 @@
         return `
           <span class="inline-flex items-center gap-1 rounded-md border border-emerald-200/80 bg-emerald-50/70 hover:bg-emerald-100/70 text-emerald-900 px-2 py-0.5 text-[11px] font-medium transition-colors max-w-full">
             <button type="button" onclick="navigateToInspectorFolderNode('userfolder:${escapeInlineJsArg(f.id)}')" class="inline-flex items-center gap-1 min-w-0 truncate cursor-pointer hover:text-emerald-700" data-tip-title="${escapeHtml(f.name)}" data-tip-body="${escapeHtml(fullPath)} · 点击定位" data-tip-when-truncated="1"${alwaysTip}>${ufMiniSvg}<span class="truncate">${escapeHtml(f.name)}</span></button>
-            <button type="button" onclick="event.stopPropagation(); removeQuestionsFromUserFolder(['${escapeInlineJsArg(q.id)}'], '${escapeInlineJsArg(f.id)}')" class="text-emerald-500 hover:text-rose-600 font-bold leading-none px-0.5 cursor-pointer shrink-0" data-tip-title="移出文件夹">×</button>
+            <button type="button" onclick="event.stopPropagation(); removeQuestionsFromUserFolder(['${escapeInlineJsArg(q.id)}'], '${escapeInlineJsArg(f.id)}')" class="text-emerald-500 hover:text-rose-600 font-bold leading-none px-0.5 cursor-pointer shrink-0" aria-label="移出文件夹">×</button>
           </span>
         `;
       });
 
       const allPills = docPills.concat(userPills).join('');
       const emptyHint = allPills ? '' : `<span class="text-[11px] text-slate-400">未归入文件夹</span>`;
-      const addBtn = `<button type="button" onclick="openFolderPickerForQuestions(['${escapeInlineJsArg(q.id)}'])" class="inline-flex items-center justify-center w-6 h-6 rounded-md border border-dashed border-slate-300 text-slate-500 hover:border-emerald-500 hover:text-emerald-700 hover:bg-emerald-50 text-xs font-bold cursor-pointer transition-colors" data-tip-title="添加到文件夹">+</button>`;
+      const addBtn = `<button type="button" onclick="openFolderPickerForQuestions(['${escapeInlineJsArg(q.id)}'])" class="inline-flex items-center justify-center w-6 h-6 rounded-md border border-dashed border-slate-300 text-slate-500 hover:border-emerald-500 hover:text-emerald-700 hover:bg-emerald-50 text-xs font-bold cursor-pointer transition-colors" aria-label="添加到文件夹">+</button>`;
       box.innerHTML = allPills + emptyHint + addBtn;
     }
 
@@ -11498,7 +11684,6 @@
       if (!card || !btn || !body) return;
       card.classList.toggle('is-collapsed', !questionMetaCardOpen);
       btn.setAttribute('aria-expanded', questionMetaCardOpen ? 'true' : 'false');
-      setEagleTip(btn, questionMetaCardOpen ? '折叠基本信息' : '展开基本信息');
     }
 
     function toggleQuestionMetaCard(event) {
@@ -11537,7 +11722,7 @@
         tagSectionEl?.classList.remove('hidden');
         aiSectionEl?.classList.remove('hidden');
         titleEl.innerText = '批量打标模式';
-        setEagleTip(titleEl, '批量打标模式');
+        setEagleTip(titleEl, { title: '批量打标模式', whenTruncated: true });
         if (badgeEl) {
           badgeEl.innerText = `${selectedQuestionIds.size} 题`;
           badgeEl.classList.remove('hidden');
@@ -11573,7 +11758,15 @@
           if (nameInput) nameInput.value = ann.name || '';
           const heading = inspectorHeading(curr, ann.name);
           titleEl.innerText = heading.text;
-          setEagleTip(titleEl, heading.tipTitle, heading.tipBody);
+          if (heading.tipTitle || heading.tipBody || heading.text) {
+            setEagleTip(titleEl, {
+              title: heading.tipTitle || heading.text,
+              body: heading.tipBody || '',
+              whenTruncated: !heading.tipBody
+            });
+          } else {
+            setEagleTip(titleEl, '');
+          }
           if (noteInput) noteInput.value = ann.note || '';
           if (urlInput) urlInput.value = ann.url || '';
           updateInspectorUrlActions();
@@ -11600,11 +11793,11 @@
         const chipHtml = tags.map(t => `
             <span onclick="onQuestionTagClick(event, '${escapeInlineJsArg(t.id)}')" oncontextmenu="openQuestionTagContextMenu(event, '${escapeInlineJsArg(activeQ && activeQ.id || '')}', '${escapeInlineJsArg(t.id)}')" class="eagle-q-tag inline-flex items-center gap-1 rounded-md bg-slate-100 text-slate-700 px-2 py-0.5 text-[11px] font-medium border border-slate-200/80">
               <span>${escapeHtml(t.name)}</span>
-              <button type="button" onclick="event.stopPropagation(); removeTagFromCurrent('${t.id}')" class="text-slate-400 hover:text-slate-700 cursor-pointer leading-none" title="移除该标签" aria-label="移除标签">×</button>
+              <button type="button" onclick="event.stopPropagation(); removeTagFromCurrent('${t.id}')" class="text-slate-400 hover:text-slate-700 cursor-pointer leading-none" aria-label="移除标签">×</button>
             </span>
           `).join('');
         const addTitle = isBatch ? '批量追加标签 (Ctrl+G)' : '添加标签 (Ctrl+G)';
-        const addBtn = `<button type="button" id="eagleTagAddBtn" class="eagle-tag-add-btn${tagComposeOpen ? ' hidden' : ''}" onclick="openTagCompose()" title="${escapeHtml(addTitle)}" aria-label="${escapeHtml(addTitle)}">+</button>`;
+        const addBtn = `<button type="button" id="eagleTagAddBtn" class="eagle-tag-add-btn${tagComposeOpen ? ' hidden' : ''}" onclick="openTagCompose()" aria-label="${escapeHtml(addTitle)}">+</button>`;
         tagsContainer.innerHTML = chipHtml + addBtn;
         const wrap = document.getElementById('tagAutocompleteWrap');
         if (wrap) wrap.classList.toggle('hidden', !tagComposeOpen);
@@ -11709,7 +11902,7 @@
             const genIcon = isFresh
               ? ''
               : '<svg class="eagle-ai-action-ico" viewBox="0 0 16 16" fill="none" aria-hidden="true"><path d="M3.2 8a4.8 4.8 0 0 1 8.2-3.3M12.8 8a4.8 4.8 0 0 1-8.2 3.3" stroke="currentColor" stroke-width="1.4" stroke-linecap="round"/><path d="M11.1 2.4v2.8H8.3M4.9 13.6v-2.8h2.8" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round"/></svg>';
-            parts.push(`<div class="flex flex-wrap items-center gap-2"><button id="aiTagRegenBtn" type="button" onclick="regenerateTagSuggestions('${activeQ.id}')" class="eagle-ai-action${failedSuggestion ? '' : ' is-primary'}" title="基于题干生成 AI 考点标签建议">${genIcon}<span>${genLabel}</span></button></div>`);
+            parts.push(`<div class="flex flex-wrap items-center gap-2"><button id="aiTagRegenBtn" type="button" onclick="regenerateTagSuggestions('${activeQ.id}')" class="eagle-ai-action${failedSuggestion ? '' : ' is-primary'}">${genIcon}<span>${genLabel}</span></button></div>`);
           }
         }
         aiContainer.innerHTML = parts.join('');
@@ -12334,6 +12527,7 @@
     }
 
     function clearSmartFilter() {
+      if (typeof cancelRecentQuestionDwell === 'function') cancelRecentQuestionDwell();
       document.getElementById('dropdownRecentWindow')?.classList.add('hidden');
       filterState.smartFilter = '';
       filterState.recentWindow = '';
@@ -12440,6 +12634,7 @@
         <div class="px-2 pt-0.5 pb-1 text-[10px] font-bold text-slate-400">翻旧账（防遗忘）</div>
         ${olderRows}
         ${escapeAllRow}
+        <div class="mt-1 pt-1 px-2 border-t border-slate-100 text-[10px] text-slate-400 leading-snug">停留 3 秒以上，或看解析 / 审题 / 原卷 / 编辑 / 笔记后计入</div>
       `;
       menu.classList.remove('hidden');
     }
@@ -16009,7 +16204,7 @@
             ? countQuestionsForFilterSpec(item.filter)
             : collectUserFolderQuestionIds(item.id, list).size;
           const arrowHtml = hasKids
-            ? `<button type="button" onclick="event.stopPropagation(); togglePickerNodeExpand('${escapeInlineJsArg(expandKey)}')" class="w-5 h-6 inline-flex items-center justify-center rounded text-slate-400 hover:text-slate-700 hover:bg-slate-200/70 cursor-pointer shrink-0 select-none text-[10px]" title="${isExpanded ? '收起子文件夹' : '展开子文件夹'}">${isExpanded ? '▾' : '▸'}</button>`
+            ? `<button type="button" onclick="event.stopPropagation(); togglePickerNodeExpand('${escapeInlineJsArg(expandKey)}')" class="w-5 h-6 inline-flex items-center justify-center rounded text-slate-400 hover:text-slate-700 hover:bg-slate-200/70 cursor-pointer shrink-0 select-none text-[10px]" aria-label="${isExpanded ? '收起子文件夹' : '展开子文件夹'}">${isExpanded ? '▾' : '▸'}</button>`
             : `<span class="w-5 inline-block shrink-0"></span>`;
           if (isSelfOrChild || exceedsDepth) {
             const reason = isSelfOrChild ? '当前目录' : `超过${MAX_FOLDER_DEPTH}层上限`;
@@ -16092,7 +16287,7 @@
           const isChExpanded = Boolean(kw && matchingSecs.length > 0) || folderPickerExpanded.has(ch.id);
           const chPad = 8 + baseDepth * 18;
           const chArrow = hasSecs
-            ? `<button type="button" onclick="event.stopPropagation(); togglePickerNodeExpand('${escapeInlineJsArg(ch.id)}')" class="w-5 h-6 inline-flex items-center justify-center rounded text-slate-400 hover:text-slate-700 hover:bg-slate-200/70 cursor-pointer shrink-0 select-none text-[10px]" title="${isChExpanded ? '收起小节' : '展开小节'}">${isChExpanded ? '▾' : '▸'}</button>`
+            ? `<button type="button" onclick="event.stopPropagation(); togglePickerNodeExpand('${escapeInlineJsArg(ch.id)}')" class="w-5 h-6 inline-flex items-center justify-center rounded text-slate-400 hover:text-slate-700 hover:bg-slate-200/70 cursor-pointer shrink-0 select-none text-[10px]" aria-label="${isChExpanded ? '收起小节' : '展开小节'}">${isChExpanded ? '▾' : '▸'}</button>`
             : `<span class="w-5 inline-block shrink-0"></span>`;
           const chIcon = (hasSecs && isChExpanded) ? '📂' : '📁';
           rows += `<div class="w-full flex items-center gap-0.5 rounded-md hover:bg-emerald-50 transition-colors" style="padding-left:${chPad}px">${chArrow}<button type="button" onclick="selectFolderFromPicker('${escapeInlineJsArg(ch.id)}')" class="flex-1 min-w-0 flex items-center justify-between px-1.5 py-1.5 rounded-md text-xs text-slate-700 hover:text-emerald-900 cursor-pointer text-left"><span class="truncate">${chIcon} ${escapeHtml(ch.label)}</span><span class="font-mono text-[11px] text-slate-400 shrink-0 ml-2">${ch.count || 0}</span></button></div>`;
@@ -16143,7 +16338,7 @@
           const hasInnerFolders = Boolean(childUserHtml || chapNodes.length);
           const isDocExpanded = Boolean(kw) || folderPickerExpanded.has(targetKey);
           const docArrow = hasInnerFolders
-            ? `<button type="button" onclick="event.stopPropagation(); togglePickerNodeExpand('${escapeInlineJsArg(targetKey)}')" class="w-5 h-6 inline-flex items-center justify-center rounded text-slate-400 hover:text-slate-700 hover:bg-slate-200/70 cursor-pointer shrink-0 select-none text-[10px]" title="${isDocExpanded ? '收起内部文件夹' : '展开内部文件夹'}">${isDocExpanded ? '▾' : '▸'}</button>`
+            ? `<button type="button" onclick="event.stopPropagation(); togglePickerNodeExpand('${escapeInlineJsArg(targetKey)}')" class="w-5 h-6 inline-flex items-center justify-center rounded text-slate-400 hover:text-slate-700 hover:bg-slate-200/70 cursor-pointer shrink-0 select-none text-[10px]" aria-label="${isDocExpanded ? '收起内部文件夹' : '展开内部文件夹'}">${isDocExpanded ? '▾' : '▸'}</button>`
             : `<span class="w-5 inline-block shrink-0"></span>`;
           const docIcon = (hasInnerFolders && isDocExpanded) ? '📂' : '📁';
 
@@ -16435,6 +16630,7 @@
     }
 
     function applyFolderNode(nodeId, preserveExpansion = false) {
+      if (typeof cancelRecentQuestionDwell === 'function') cancelRecentQuestionDwell();
       let node = folderNodeRegistry.get(nodeId);
       // NOTE: 专项视图与回收站已收纳进左上角 ≡ 主菜单，可能不在左侧树注册表中，按前缀兜底构造节点
       if (!node && typeof nodeId === 'string') {
@@ -17653,7 +17849,7 @@
 
     function renderFilterChip(kind, text, removeCall) {
       const style = FILTER_CHIP_STYLE[kind] || 'bg-slate-50 text-slate-700 border-slate-200';
-      return `<span class="inline-flex items-center gap-0.5 pl-1.5 pr-1 py-0.5 rounded border text-xs ${style}"><span>${text}</span><button onclick="${removeCall}" class="font-bold cursor-pointer opacity-60 hover:opacity-100" title="移除此条件">×</button></span>`;
+      return `<span class="inline-flex items-center gap-0.5 pl-1.5 pr-1 py-0.5 rounded border text-xs ${style}"><span>${text}</span><button onclick="${removeCall}" class="font-bold cursor-pointer opacity-60 hover:opacity-100" aria-label="移除此条件">×</button></span>`;
     }
 
     // 维度组头：× = 清空该维度全部
@@ -17765,9 +17961,9 @@
       if (filterState.paperId && !paperCoveredByFolder) {
         const paperFull = filterState.paperName || '指定试卷';
         html += `
-          <span class="inline-flex items-center gap-1 px-1.5 py-0.5 rounded bg-emerald-50 text-emerald-900 border border-emerald-200 text-xs" title="${escapeHtml(paperFull)}">
-            <span>项目: ${escapeHtml(shortFilterLabel(paperFull))}</span>
-            <button onclick="filterByPaper('')" class="text-emerald-700 hover:text-emerald-950 font-bold ml-0.5 cursor-pointer">×</button>
+          <span class="inline-flex items-center gap-1 px-1.5 py-0.5 rounded bg-emerald-50 text-emerald-900 border border-emerald-200 text-xs max-w-[260px]">
+            <span class="truncate min-w-0" data-tip-title="${escapeHtml(paperFull)}" data-tip-when-truncated="1">项目: ${escapeHtml(shortFilterLabel(paperFull))}</span>
+            <button onclick="filterByPaper('')" class="text-emerald-700 hover:text-emerald-950 font-bold ml-0.5 cursor-pointer shrink-0" aria-label="移除试卷筛选">×</button>
           </span>
         `;
       }
@@ -17778,9 +17974,9 @@
         const folderFull = folderNode.pathLabel || folderNode.label || '';
         // 不写「文件夹:」前缀：标签/试卷/自建夹都只显示名称本身
         html += `
-          <span class="inline-flex items-center gap-1 px-1.5 py-0.5 rounded bg-indigo-50 text-indigo-900 border border-indigo-200 text-xs" title="${escapeHtml(folderFull)}">
-            <span>${escapeHtml(shortFilterLabel(folderFull))}</span>
-            <button onclick="clearActiveFolderScope()" class="text-indigo-700 hover:text-indigo-950 font-bold ml-0.5 cursor-pointer">×</button>
+          <span class="inline-flex items-center gap-1 px-1.5 py-0.5 rounded bg-indigo-50 text-indigo-900 border border-indigo-200 text-xs max-w-[260px]">
+            <span class="truncate min-w-0" data-tip-title="${escapeHtml(folderFull)}" data-tip-when-truncated="1">${escapeHtml(shortFilterLabel(folderFull))}</span>
+            <button onclick="clearActiveFolderScope()" class="text-indigo-700 hover:text-indigo-950 font-bold ml-0.5 cursor-pointer shrink-0" aria-label="清除文件夹范围">×</button>
           </span>
         `;
       }
@@ -17796,7 +17992,7 @@
                 id="pillBtnRecentWindow"
                 type="button"
                 onclick="toggleRecentWindowMenu(event)"
-                title="点击切换「最近浏览」时间范围（近 7/30/60/90 天或翻旧账）"
+                aria-label="切换最近浏览时间范围"
                 class="inline-flex items-center gap-1 px-1.5 py-0.5 rounded-l hover:bg-amber-100/80 transition-colors cursor-pointer"
               >
                 <span>🕑 最近浏览 · ${escapeHtml(activeWinLabel)}</span>
@@ -17805,7 +18001,6 @@
               <button
                 type="button"
                 onclick="clearSmartFilter()"
-                title="移除「最近浏览」范围（保留其他搜索与筛选）"
                 aria-label="移除最近浏览范围"
                 class="text-amber-700 hover:text-amber-950 font-bold px-1.5 py-0.5 cursor-pointer border-l border-amber-200/70"
               >×</button>
@@ -17834,7 +18029,7 @@
           html += `
             <span class="inline-flex items-center gap-1 px-1.5 py-0.5 rounded ${smartCls} border text-xs">
               <span>${smartNames[filterState.smartFilter] || filterState.smartFilter}</span>
-              <button type="button" onclick="clearSmartFilter()" class="${smartBtnCls} font-bold ml-0.5 cursor-pointer">×</button>
+              <button type="button" onclick="clearSmartFilter()" class="${smartBtnCls} font-bold ml-0.5 cursor-pointer" aria-label="移除视图筛选">×</button>
             </span>
           `;
         }
@@ -17843,9 +18038,9 @@
       if (filterState.keyword) {
         const keywordFull = '搜索「' + filterState.keyword + '」';
         html += `
-          <span class="inline-flex items-center gap-1 px-1.5 py-0.5 rounded bg-slate-50 text-slate-700 border border-slate-200 text-xs" title="${escapeHtml(keywordFull)}">
-            <span>${escapeHtml(shortFilterLabel(keywordFull, 28))}</span>
-            <button onclick="clearKeywordFilter()" class="font-bold cursor-pointer opacity-60 hover:opacity-100">×</button>
+          <span class="inline-flex items-center gap-1 px-1.5 py-0.5 rounded bg-slate-50 text-slate-700 border border-slate-200 text-xs max-w-[260px]">
+            <span class="truncate min-w-0" data-tip-title="${escapeHtml(keywordFull)}" data-tip-when-truncated="1">${escapeHtml(shortFilterLabel(keywordFull, 28))}</span>
+            <button onclick="clearKeywordFilter()" class="font-bold cursor-pointer opacity-60 hover:opacity-100 shrink-0" aria-label="清除搜索关键词">×</button>
           </span>
         `;
       }
@@ -17854,7 +18049,7 @@
         html += `
           <span class="inline-flex items-center gap-1 px-1.5 py-0.5 rounded bg-blue-50 text-blue-800 border border-blue-200 text-xs">
             <span>章节: ${escapeHtml(filterState.chapter)}</span>
-            <button onclick="clearChapterFilter()" class="text-blue-600 hover:text-blue-900 font-bold cursor-pointer">×</button>
+            <button onclick="clearChapterFilter()" class="text-blue-600 hover:text-blue-900 font-bold cursor-pointer" aria-label="清除章节筛选">×</button>
           </span>
         `;
       }
@@ -18178,12 +18373,10 @@
                 : (banned
                   ? 'bg-rose-50 border-rose-300 text-rose-700 line-through'
                   : 'bg-white border-slate-200 text-slate-700 hover:border-emerald-400');
-              const tip = banned ? '已排除（再次点击取消）'
-                : (picked ? '已选中（再次点击取消）' : '点击选中，Alt 点击排除');
+              const tipAttr = (!picked && !banned) ? ' title="Alt + 点击可排除该标签"' : '';
               return `
               <button 
-                onclick="handleTagFilterClick('${t.id}', event)"
-                title="${tip}"
+                onclick="handleTagFilterClick('${t.id}', event)"${tipAttr}
                 class="px-2 py-0.5 rounded text-[11px] border cursor-pointer transition-colors ${cls}"
               >
                 ${escapeHtml(t.name)}
@@ -18246,7 +18439,7 @@
           ? 'bg-emerald-500 border-emerald-500 text-white font-bold'
           : 'bg-white border-slate-200 text-slate-700 hover:border-emerald-400';
         return `
-        <button onclick="toggleTypeFilter('${o.code}')" title="${on ? '已选中（再次点击取消）' : '点击选中'}"
+        <button onclick="toggleTypeFilter('${o.code}')"
           class="w-full text-left px-2 py-1.5 rounded-md border text-xs cursor-pointer transition-colors ${cls}">
           ${o.label}
         </button>`;
@@ -18262,7 +18455,7 @@
             ? 'bg-amber-500 border-amber-500 text-white font-bold'
             : 'bg-white border-slate-200 text-slate-700 hover:border-amber-400';
           return `
-          <button onclick="toggleStarFilter(${s})" title="${on ? '已选中（再次点击取消）' : '只看恰好该评分'}"
+          <button onclick="toggleStarFilter(${s})"
             class="w-full text-left px-2 py-1.5 rounded-md border text-xs cursor-pointer transition-colors ${cls}">
             <span class="${on ? 'text-white' : 'text-amber-500'} font-bold">${'★'.repeat(s)}${'☆'.repeat(5 - s)} (${s}星)</span>
           </button>`;
@@ -18276,8 +18469,7 @@
             <button onclick="setMinStar(${s})"
               class="px-1 py-1 rounded text-[11px] border transition-colors ${on
                 ? 'bg-amber-500 border-amber-500 text-white font-bold'
-                : 'bg-white border-slate-200 text-slate-600 hover:border-amber-400'}"
-              title="${s}★及以上（含更高）">${s}★</button>`;
+                : 'bg-white border-slate-200 text-slate-600 hover:border-amber-400'}">${s}★</button>`;
         }).join('');
       }
     }
@@ -18434,7 +18626,7 @@
         listEl.innerHTML = headerBar + groups.map(g => {
           const safeId = escapeInlineJsArg(g.id);
           const safeName = escapeInlineJsArg(g.name);
-          const chips = (g.tags || []).map(t => `<span class="inline-flex items-center gap-1 px-1.5 py-0.5 rounded bg-slate-100 text-slate-700 text-[10px]">${escapeHtml(t.name)}<button type="button" onclick="removeTagFromPersonalGroup('${safeId}', '${escapeInlineJsArg(t.id)}')" class="text-slate-400 hover:text-rose-500" title="移出分组">×</button></span>`).join('');
+          const chips = (g.tags || []).map(t => `<span class="inline-flex items-center gap-1 px-1.5 py-0.5 rounded bg-slate-100 text-slate-700 text-[10px]">${escapeHtml(t.name)}<button type="button" onclick="removeTagFromPersonalGroup('${safeId}', '${escapeInlineJsArg(t.id)}')" class="text-slate-400 hover:text-rose-500" aria-label="移出分组">×</button></span>`).join('');
           return `<div class="p-2.5 rounded-lg border border-slate-200/80 bg-slate-50/40 space-y-1.5 mb-2">
             <div class="flex items-center justify-between gap-2">
               <div class="font-semibold text-slate-800 truncate">${escapeHtml(g.name)} <span class="font-mono text-[10px] font-normal text-slate-400">(${(g.tags || []).length})</span></div>

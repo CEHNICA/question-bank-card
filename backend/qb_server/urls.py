@@ -214,7 +214,7 @@ urlpatterns = [
     path("api/library", views.library_list),
     path("api/library/batch", library_browse.library_batch),
     path("api/library/views/sync", library_browse.sync_views),
-    path("api/library/<uuid:publication_id>/view", library_browse.record_view),
+    path("api/library/<uuid:publication_id>/view", library_browse.question_view_endpoint),
     path("api/library/ocr-upgrade-batch", views.library_ocr_upgrade_batch),
     path("api/library/copy-image", library_clipboard.copy_question_view),
     path("api/library/withdraw-batch", views.library_withdraw_batch),

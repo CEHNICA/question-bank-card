@@ -198,6 +198,10 @@
 
     function showEagleHoverTip(anchor) {
       if (!anchor) return false;
+      if (anchor.getAttribute('data-no-tip') === '1' || (anchor.closest && anchor.closest('[data-no-tip="1"]'))) {
+        hideEagleHoverTip();
+        return false;
+      }
       let title = (anchor.getAttribute('data-tip-title') || '').trim();
       let body = (anchor.getAttribute('data-tip-body') || '').trim();
       const nativeTitle = (
@@ -798,7 +802,7 @@
             const safeCap = fig.caption ? escapeHtml(fig.caption) : '';
             return `
               <figure class="ql-fig-card inline-flex flex-col items-center gap-1">
-                <img src="${safeUrl}" alt="${safeTitle}" onclick="event.stopPropagation(); previewImageModal('${safeUrl}', '${safeTitle}')" title="点击放大查看原图" />
+                <img src="${safeUrl}" alt="${safeTitle}" onclick="event.stopPropagation(); previewImageModal('${safeUrl}', '${safeTitle}')" />
                 ${safeCap ? `<figcaption class="text-[11px] text-slate-500 text-center max-w-[200px] truncate">${safeCap}</figcaption>` : ''}
               </figure>
             `;
@@ -921,9 +925,6 @@
 
       const starsHtml = [1, 2, 3, 4, 5].map(starNum => {
         const isActive = starNum <= currentStars;
-        const tipText = (starNum === currentStars)
-          ? `当前 ${starNum} 星（再次点击取消评分）`
-          : `点击评为 ${starNum} 星`;
         return `
           <button
             type="button"
@@ -934,7 +935,6 @@
             onclick="event.stopPropagation(); setQuestionDifficultyFromInspector('${q.id}', ${starNum})"
             onmouseenter="hoverInspectorDifficultyStars(${starNum})"
             onmouseleave="resetInspectorDifficultyStars()"
-            title="${tipText}"
             aria-label="评为 ${starNum} 星"
           >★</button>
         `;
@@ -1193,5 +1193,5 @@
     }
 
     function renderFilterGroupHead(label, kind, bgClass) {
-      return `<span class="inline-flex items-center gap-1 pl-1.5 pr-1 py-0.5 rounded border text-xs font-bold ${bgClass}"><span>${label}</span><button onclick="removeFilterChip('group', '${kind}')" class="font-bold cursor-pointer opacity-60 hover:opacity-100" title="清空该维度">×</button></span>`;
+      return `<span class="inline-flex items-center gap-1 pl-1.5 pr-1 py-0.5 rounded border text-xs font-bold ${bgClass}"><span>${label}</span><button onclick="removeFilterChip('group', '${kind}')" class="font-bold cursor-pointer opacity-60 hover:opacity-100" aria-label="清空该维度">×</button></span>`;
     }

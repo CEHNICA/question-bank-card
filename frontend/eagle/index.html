@@ -75,7 +75,6 @@
         role="separator"
         aria-orientation="vertical"
         aria-label="拖动调整左侧导航栏宽度"
-        title="拖动调整宽度"
         tabindex="0"
       ></div>
       <div id="leftSidebarHead" class="px-2 py-1.5 border-b border-slate-200/60 shrink-0">
@@ -509,7 +508,6 @@
         role="separator"
         aria-orientation="vertical"
         aria-label="拖动调整右栏宽度"
-        title="拖动调整宽度"
         tabindex="0"
       ></div>
       <div id="rightInspectorHead" class="flex items-center justify-between gap-2 px-3 border-b border-slate-200/80 shrink-0">
@@ -667,7 +665,6 @@
             onclick="toggleQuestionMetaCard()"
             aria-expanded="true"
             aria-controls="questionMetaCardBody"
-            title="折叠或展开基本信息"
           >
             <svg class="eagle-inspector-section-chevron" viewBox="0 0 16 16" fill="none" aria-hidden="true">
               <path d="M6 3.5L10.5 8 6 12.5" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"/>
@@ -677,7 +674,7 @@
           <div id="questionMetaCardBody" class="space-y-1.5 text-slate-600 bg-slate-50/70 p-2.5 rounded-lg border border-slate-100">
             <!-- 题目身份证：一键复制完整定位串发给 AI Agent -->
             <div id="inspectorLocatorRow" class="flex justify-between items-center py-0.5 gap-2">
-              <span class="text-slate-400 shrink-0" data-tip-title="题目 ID" data-tip-body="唯一定位码；点右侧复制可发给 AI Agent。">题目 ID:</span>
+              <span class="text-slate-400 shrink-0">题目 ID:</span>
               <div class="flex items-center gap-1.5 min-w-0">
                 <code id="inspectorLocatorCode" class="text-[11px] font-mono font-semibold text-slate-700 truncate">Q-</code>
                 <button
@@ -686,7 +683,6 @@
                   onclick="copyQuestionLocator(currentActiveQuestionId, this)"
                   class="shrink-0 inline-flex items-center justify-center p-1 rounded bg-white border border-slate-200 hover:border-emerald-400 hover:bg-emerald-50 hover:text-emerald-700 text-slate-600 cursor-pointer transition-colors"
                   aria-label="复制题目定位码"
-                  title="复制题目定位码"
                   data-tip-title="复制定位码"
                   data-tip-body="复制题目定位码与来源，方便发给 AI Agent。"
                 ><svg class="w-3.5 h-3.5" viewBox="0 0 16 16" fill="none" aria-hidden="true"><rect x="5.2" y="5.2" width="8.3" height="8.3" rx="1.4" stroke="currentColor" stroke-width="1.35"/><path d="M10.8 5.2V3.6A1.4 1.4 0 0 0 9.4 2.2H3.6A1.4 1.4 0 0 0 2.2 3.6v5.8a1.4 1.4 0 0 0 1.4 1.4h1.6" stroke="currentColor" stroke-width="1.35" stroke-linecap="round"/></svg></button>
@@ -707,15 +703,14 @@
                   type="button"
                   onclick="openCurrentQuestionEvidence()"
                   class="qc-evidence-btn shrink-0 inline-flex items-center gap-1 px-1.5 py-0.5 rounded bg-emerald-50 border border-emerald-200/80 hover:bg-emerald-100 text-[10px] font-medium text-emerald-700 cursor-pointer transition-colors"
-                  title="查看高清原卷与重框裁剪 (Ctrl+O)"
                   data-tip-title="核验证据"
-                  data-tip-body="查看本题高清原卷扫描页，并支持重框裁剪与重新识别。"
+                  data-tip-body="查看本题高清原卷扫描页，并支持重框裁剪与重新识别 (Ctrl+O)。"
                 ><span>📄</span><span>原卷</span></button>
               </div>
             </div>
             <div class="flex justify-between items-center py-0.5">
-              <span class="text-slate-400" data-tip-title="评分" data-tip-body="点星星打 1～5 分；再点同一颗可取消。">评分:</span>
-              <div id="metaDifficultyStars" class="flex items-center gap-0.5 select-none" role="group" aria-label="评分调节" data-tip-title="评分" data-tip-body="点星星打 1～5 分；再点同一颗可取消。">
+              <span class="text-slate-400">评分:</span>
+              <div id="metaDifficultyStars" class="flex items-center gap-0.5 select-none" role="group" aria-label="评分调节">
                 <span class="text-slate-300 text-base leading-none">★★★★★</span>
               </div>
             </div>
@@ -987,7 +982,7 @@
         <button type="button" onclick="openDedupCenterModal(); hideEagleAppMainMenu();" class="eagle-menu-item">
           <span class="eagle-menu-item-left"><span class="eagle-menu-icon" aria-hidden="true"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><rect x="8" y="8" width="13" height="13" rx="2"/><path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"/></svg></span><span class="truncate">全库查重与变式整理</span></span>
         </button>
-        <button type="button" onclick="hideEagleAppMainMenu(); openSolutionEditorFromMenu();" class="eagle-menu-item" title="编辑当前题目 (Ctrl+E)">
+        <button type="button" onclick="hideEagleAppMainMenu(); openSolutionEditorFromMenu();" class="eagle-menu-item">
           <span class="eagle-menu-item-left"><span class="eagle-menu-icon" aria-hidden="true"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="M11 4H4a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h14a2 2 0 0 0 2-2v-7"/><path d="M18.5 2.5a2.121 2.121 0 0 1 3 3L12 15l-4 1 1-4 9.5-9.5z"/></svg></span><span class="truncate">编辑当前题目</span></span>
         </button>
         <button type="button" onclick="openCommunityUploadCenter(); hideEagleAppMainMenu();" class="eagle-menu-item">
@@ -1002,7 +997,7 @@
             <span class="eagle-menu-item-left"><span class="eagle-menu-icon" aria-hidden="true"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><polyline points="3 6 5 6 21 6"/><path d="M19 6l-1 14a2 2 0 0 1-2 2H8a2 2 0 0 1-2-2L5 6"/><path d="M10 11v6M14 11v6"/><path d="M9 6V4a1 1 0 0 1 1-1h4a1 1 0 0 1 1 1v2"/></svg></span><span class="truncate">回收站</span></span>
             <span id="menuBadgeTrash" class="eagle-menu-pill">0</span>
           </button>
-          <button type="button" onclick="hideEagleAppMainMenu(); confirmEmptyRecycleBin();" class="eagle-menu-trash-clear" title="清空回收站">清空</button>
+          <button type="button" onclick="hideEagleAppMainMenu(); confirmEmptyRecycleBin();" class="eagle-menu-trash-clear">清空</button>
         </div>
       </div>
     </div>
@@ -1019,7 +1014,7 @@
           </div>
         </div>
         <div class="flex items-center gap-1.5">
-          <button type="button" onclick="bumpEagleUiScale(-0.05)" class="w-6 h-5 rounded border border-slate-200 bg-white text-slate-600 hover:bg-slate-100 cursor-pointer leading-none" title="缩小" aria-label="缩小界面">−</button>
+          <button type="button" onclick="bumpEagleUiScale(-0.05)" class="w-6 h-5 rounded border border-slate-200 bg-white text-slate-600 hover:bg-slate-100 cursor-pointer leading-none" aria-label="缩小界面">−</button>
           <input
             id="eagleUiScaleRange"
             type="range"
@@ -1031,7 +1026,7 @@
             class="flex-1 min-w-0 h-1.5 cursor-pointer"
             aria-label="界面缩放百分比"
           >
-          <button type="button" onclick="bumpEagleUiScale(0.05)" class="w-6 h-5 rounded border border-slate-200 bg-white text-slate-600 hover:bg-slate-100 cursor-pointer leading-none" title="放大" aria-label="放大界面">+</button>
+          <button type="button" onclick="bumpEagleUiScale(0.05)" class="w-6 h-5 rounded border border-slate-200 bg-white text-slate-600 hover:bg-slate-100 cursor-pointer leading-none" aria-label="放大界面">+</button>
         </div>
       </div>
       <div id="eagleFigureAlignRow" class="eagle-menu-scale-card" onclick="event.stopPropagation()">
@@ -1064,7 +1059,7 @@
           <span>◨</span><span>显隐右栏</span>
         </button>
       </div>
-      <button id="eagleMenuFullscreenBtn" type="button" onclick="toggleAppFullscreen(); hideEagleAppMainMenu();" class="eagle-menu-item" title="切换软件窗口全屏 (F11)">
+      <button id="eagleMenuFullscreenBtn" type="button" onclick="toggleAppFullscreen(); hideEagleAppMainMenu();" class="eagle-menu-item">
         <span class="eagle-menu-item-left"><span class="eagle-menu-icon">⛶</span><span id="eagleMenuFullscreenLabel">全屏显示</span></span>
         <span class="eagle-menu-pill">F11</span>
       </button>
@@ -1073,14 +1068,14 @@
     <!-- 5. 帮助与系统设置 -->
     <div class="eagle-menu-section space-y-1">
       <div class="eagle-menu-dual-grid">
-        <button type="button" onclick="openShortcutsModal(); hideEagleAppMainMenu();" class="eagle-menu-dual-btn" title="查看快捷键 (?)">
+        <button type="button" onclick="openShortcutsModal(); hideEagleAppMainMenu();" class="eagle-menu-dual-btn">
           <span class="eagle-menu-icon" aria-hidden="true"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><rect x="2" y="6" width="20" height="12" rx="2"/><path d="M6 10h.01M10 10h.01M14 10h.01M18 10h.01M8 14h8"/></svg></span><span>快捷键</span>
         </button>
-        <button type="button" onclick="openEaglePreferencesModal('help'); hideEagleAppMainMenu();" class="eagle-menu-dual-btn" title="接入豆包 / WorkBuddy / MiniMax / MCP">
+        <button type="button" onclick="openEaglePreferencesModal('help'); hideEagleAppMainMenu();" class="eagle-menu-dual-btn">
           <span class="eagle-menu-icon" aria-hidden="true"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="M12 2v4M12 18v4M4.93 4.93l2.83 2.83M16.24 16.24l2.83 2.83M2 12h4M18 12h4M4.93 19.07l2.83-2.83M16.24 7.76l2.83-2.83"/></svg></span><span>接 AI 助手</span>
         </button>
       </div>
-      <button type="button" onclick="openEagleHelpModal(); hideEagleAppMainMenu();" class="eagle-menu-footer-link" title="查看工作台详细使用指南">
+      <button type="button" onclick="openEagleHelpModal(); hideEagleAppMainMenu();" class="eagle-menu-footer-link">
         <span class="flex items-center gap-2 min-w-0">
           <span class="eagle-menu-icon" aria-hidden="true"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="M2 3h6a4 4 0 0 1 4 4v14a3 3 0 0 0-3-3H2z"/><path d="M22 3h-6a4 4 0 0 0-4 4v14a3 3 0 0 1 3-3h7z"/></svg></span>
           <span class="flex flex-col min-w-0">
@@ -1090,7 +1085,7 @@
         </span>
         <span class="text-xs text-slate-400">›</span>
       </button>
-      <button type="button" onclick="openEaglePreferencesModal('general'); hideEagleAppMainMenu();" class="eagle-menu-footer-link" title="API 密钥、导出位置、数据备份、帮助与关于 (Ctrl+,)">
+      <button type="button" onclick="openEaglePreferencesModal('general'); hideEagleAppMainMenu();" class="eagle-menu-footer-link">
         <span class="flex items-center gap-2 min-w-0">
           <span class="eagle-menu-icon" aria-hidden="true"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 1 1-4 0v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 1 1 0-4h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 1 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9a1.65 1.65 0 0 0 1.51 1H21a2 2 0 1 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z"/></svg></span>
           <span class="flex flex-col min-w-0">
@@ -1424,9 +1419,8 @@
           <button
             onclick="refreshBasketPreview()"
             class="px-2.5 py-1 text-[11px] border border-slate-200 rounded-md text-slate-600 hover:bg-slate-100 transition-colors"
-            title="按当前的排版设置重新排一次"
           >↻ 重新排版</button>
-          <button onclick="closeBasketPreviewModal()" class="text-slate-400 hover:text-slate-600 p-1 rounded-md text-base ml-1" title="关闭预览">✕</button>
+          <button onclick="closeBasketPreviewModal()" class="text-slate-400 hover:text-slate-600 p-1 rounded-md text-base ml-1" aria-label="关闭预览">✕</button>
         </div>
       </div>
 
@@ -1826,13 +1820,13 @@
         <span>加入收藏</span>
       </button>
       <div class="batch-dock-more-wrap">
-        <button type="button" id="batchMoreBtn" onclick="toggleBatchMoreMenu(event)" class="batch-dock-btn" aria-haspopup="menu" aria-expanded="false" aria-controls="batchMoreMenu" title="更多批量操作">
+        <button type="button" id="batchMoreBtn" onclick="toggleBatchMoreMenu(event)" class="batch-dock-btn" aria-haspopup="menu" aria-expanded="false" aria-controls="batchMoreMenu">
           <svg class="batch-dock-icon" viewBox="0 0 24 24" fill="none" aria-hidden="true"><circle cx="5" cy="12" r="1.6" fill="currentColor"/><circle cx="12" cy="12" r="1.6" fill="currentColor"/><circle cx="19" cy="12" r="1.6" fill="currentColor"/></svg>
           <span>更多</span>
           <svg class="batch-dock-caret" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m18 15-6-6-6 6"/></svg>
         </button>
         <div id="batchMoreMenu" class="batch-dock-menu hidden" role="menu" aria-labelledby="batchMoreBtn">
-          <button type="button" role="menuitem" onclick="closeBatchMoreMenu(); batchOcrUpgrade()" class="batch-dock-menu-item" title="将勾选的原图题提交 AI 识别转为文字版（原图保留历史版）">
+          <button type="button" role="menuitem" onclick="closeBatchMoreMenu(); batchOcrUpgrade()" class="batch-dock-menu-item">
             <span class="batch-dock-menu-icon is-sky" aria-hidden="true">
               <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="M12 3l1.9 5.1L19 10l-5.1 1.9L12 17l-1.9-5.1L5 10l5.1-1.9L12 3Z"/><path d="M5 19h4M16 18h3"/></svg>
             </span>
@@ -1841,7 +1835,7 @@
               <span class="batch-dock-menu-desc">识别原图题并转为可编辑文字</span>
             </span>
           </button>
-          <button type="button" role="menuitem" onclick="closeBatchMoreMenu(); batchBindVariantGroup()" class="batch-dock-menu-item" title="将勾选的 2 道及以上题目互绑为同源变式题组，组卷时支持一键替换变式">
+          <button type="button" role="menuitem" onclick="closeBatchMoreMenu(); batchBindVariantGroup()" class="batch-dock-menu-item">
             <span class="batch-dock-menu-icon is-amber" aria-hidden="true">
               <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="M17 2l4 4-4 4"/><path d="M3 11v-1a4 4 0 0 1 4-4h14"/><path d="M7 22l-4-4 4-4"/><path d="M21 13v1a4 4 0 0 1-4 4H3"/></svg>
             </span>
@@ -1850,7 +1844,7 @@
               <span class="batch-dock-menu-desc">绑定为同源变式，组卷可一键替换</span>
             </span>
           </button>
-          <button type="button" role="menuitem" onclick="closeBatchMoreMenu(); batchPublishToCommunity()" class="batch-dock-menu-item" title="将勾选的题目压缩打包并上传到资源社区">
+          <button type="button" role="menuitem" onclick="closeBatchMoreMenu(); batchPublishToCommunity()" class="batch-dock-menu-item">
             <span class="batch-dock-menu-icon is-emerald" aria-hidden="true">
               <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="M12 16V8"/><path d="m8.5 11.5 3.5-3.5 3.5 3.5"/><path d="M20 16.58A5 5 0 0 0 18 7h-1.26A8 8 0 1 0 4 15.25"/></svg>
             </span>
@@ -1864,11 +1858,11 @@
     </div>
     <span class="batch-dock-sep" aria-hidden="true"></span>
     <div class="batch-dock-tail">
-      <button type="button" onclick="confirmDeleteQuestions(Array.from(selectedQuestionIds))" class="batch-dock-btn is-danger" title="将所选题目移入回收站">
+      <button type="button" onclick="confirmDeleteQuestions(Array.from(selectedQuestionIds))" class="batch-dock-btn is-danger">
         <svg class="batch-dock-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 6h18"/><path d="M8 6V4a1 1 0 0 1 1-1h6a1 1 0 0 1 1 1v2"/><path d="M19 6l-1 14a2 2 0 0 1-2 2H8a2 2 0 0 1-2-2L5 6"/><path d="M10 11v6M14 11v6"/></svg>
         <span>移入回收站</span>
       </button>
-      <button type="button" onclick="clearBatchSelection()" class="batch-dock-btn is-clear text-slate-400" title="取消当前勾选">
+      <button type="button" onclick="clearBatchSelection()" class="batch-dock-btn is-clear text-slate-400">
         <svg class="batch-dock-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M18 6 6 18M6 6l12 12"/></svg>
         <span>取消选择</span>
       </button>
@@ -1891,20 +1885,20 @@
         </div>
         <div class="ql-head-actions flex items-center gap-1.5 sm:gap-2 shrink-0 ml-auto">
           <div class="flex items-center border border-slate-200 rounded-lg overflow-hidden bg-white shadow-2xs shrink-0">
-            <button type="button" onclick="navQuickLook(-1)" class="px-2.5 py-1.5 text-slate-700 hover:bg-slate-100 text-xs font-medium border-r border-slate-200 flex items-center gap-1 whitespace-nowrap shrink-0 cursor-pointer" title="上一题 (快捷键: ← 或 A)">
+            <button type="button" onclick="navQuickLook(-1)" class="px-2.5 py-1.5 text-slate-700 hover:bg-slate-100 text-xs font-medium border-r border-slate-200 flex items-center gap-1 whitespace-nowrap shrink-0 cursor-pointer">
               <span>←</span><span>上一题</span>
             </button>
-            <button type="button" onclick="navQuickLook(1)" class="px-2.5 py-1.5 text-slate-700 hover:bg-slate-100 text-xs font-medium flex items-center gap-1 whitespace-nowrap shrink-0 cursor-pointer" title="下一题 (快捷键: → 或 D)">
+            <button type="button" onclick="navQuickLook(1)" class="px-2.5 py-1.5 text-slate-700 hover:bg-slate-100 text-xs font-medium flex items-center gap-1 whitespace-nowrap shrink-0 cursor-pointer">
               <span>下一题</span><span>→</span>
             </button>
           </div>
           <button type="button" id="qlBasketBtn" onclick="toggleBasketFromQuickLook()" class="px-3 py-1.5 bg-emerald-50 text-emerald-700 hover:bg-emerald-100 border border-emerald-200 rounded-lg text-xs font-semibold transition-all whitespace-nowrap shrink-0 cursor-pointer">
             + 试题篮
           </button>
-          <button type="button" id="qlFavoriteBtn" onclick="toggleFavoriteFromQuickLook()" class="px-2.5 py-1.5 bg-white hover:bg-rose-50 text-slate-700 border border-slate-200 rounded-lg text-xs font-medium transition-colors whitespace-nowrap shrink-0 cursor-pointer flex items-center gap-1" title="收藏此题 (快捷键: S)">
+          <button type="button" id="qlFavoriteBtn" onclick="toggleFavoriteFromQuickLook()" class="px-2.5 py-1.5 bg-white hover:bg-rose-50 text-slate-700 border border-slate-200 rounded-lg text-xs font-medium transition-colors whitespace-nowrap shrink-0 cursor-pointer flex items-center gap-1">
             <span id="qlFavoriteIcon">♡</span><span id="qlFavoriteLabel">收藏</span>
           </button>
-          <button type="button" onclick="closeQuickLookModal()" class="text-slate-400 hover:text-slate-700 hover:bg-slate-200/60 p-1.5 rounded-lg text-base leading-none shrink-0 cursor-pointer transition-colors" title="关闭 (Space / Esc)">✕</button>
+          <button type="button" onclick="closeQuickLookModal()" class="text-slate-400 hover:text-slate-700 hover:bg-slate-200/60 p-1.5 rounded-lg text-base leading-none shrink-0 cursor-pointer transition-colors" aria-label="关闭快速审题">✕</button>
         </div>
       </div>
 
@@ -1942,19 +1936,19 @@
           <span class="hidden sm:inline text-[11px] text-slate-400 whitespace-nowrap shrink-0">Space/Esc 关闭 · ←→ 切题 · V 看解析</span>
         </div>
         <div class="ql-foot-actions flex items-center gap-1.5 shrink-0">
-          <button type="button" id="qlPaperBtn" onclick="openPaperFromQuickLook()" class="px-2.5 py-1 bg-white hover:bg-slate-100 text-slate-700 border border-slate-200 rounded-md text-xs font-medium transition-colors whitespace-nowrap shrink-0 cursor-pointer flex items-center gap-1" title="查看原卷裁切区域 (Ctrl+O)">
+          <button type="button" id="qlPaperBtn" onclick="openPaperFromQuickLook()" class="px-2.5 py-1 bg-white hover:bg-slate-100 text-slate-700 border border-slate-200 rounded-md text-xs font-medium transition-colors whitespace-nowrap shrink-0 cursor-pointer flex items-center gap-1">
             <span>📄 原卷</span>
           </button>
-          <button type="button" id="qlRecropBtn" onclick="openRecropFromQuickLook()" class="px-2.5 py-1 bg-white hover:bg-emerald-50 text-emerald-700 border border-emerald-200 rounded-md text-xs font-medium transition-colors whitespace-nowrap shrink-0 cursor-pointer flex items-center gap-1" title="在原卷重新框选并识别或更新配图 (Ctrl+U)">
+          <button type="button" id="qlRecropBtn" onclick="openRecropFromQuickLook()" class="px-2.5 py-1 bg-white hover:bg-emerald-50 text-emerald-700 border border-emerald-200 rounded-md text-xs font-medium transition-colors whitespace-nowrap shrink-0 cursor-pointer flex items-center gap-1">
             <span>✂️ 重框/重识</span>
           </button>
-          <button type="button" onclick="openEditFromQuickLook()" class="px-2.5 py-1 bg-white hover:bg-slate-100 text-slate-700 border border-slate-200 rounded-md text-xs font-medium transition-colors whitespace-nowrap shrink-0 cursor-pointer flex items-center gap-1" title="修改题干与选项 (Ctrl+E)">
+          <button type="button" onclick="openEditFromQuickLook()" class="px-2.5 py-1 bg-white hover:bg-slate-100 text-slate-700 border border-slate-200 rounded-md text-xs font-medium transition-colors whitespace-nowrap shrink-0 cursor-pointer flex items-center gap-1">
             <span>✏️ 编辑</span>
           </button>
-          <button type="button" id="qlCopyImageBtn" onclick="copyImageFromQuickLook()" class="px-2.5 py-1 bg-white hover:bg-slate-100 text-slate-700 border border-slate-200 rounded-md text-xs font-medium transition-colors whitespace-nowrap shrink-0 cursor-pointer flex items-center gap-1" title="把这道题做成图片放进剪贴板">
+          <button type="button" id="qlCopyImageBtn" onclick="copyImageFromQuickLook()" class="px-2.5 py-1 bg-white hover:bg-slate-100 text-slate-700 border border-slate-200 rounded-md text-xs font-medium transition-colors whitespace-nowrap shrink-0 cursor-pointer flex items-center gap-1">
             <span>📷 复制图片</span>
           </button>
-          <button type="button" onclick="copyTextFromQuickLook()" class="px-2.5 py-1 bg-white hover:bg-slate-100 text-slate-700 border border-slate-200 rounded-md text-xs font-medium transition-colors whitespace-nowrap shrink-0 cursor-pointer flex items-center gap-1" title="复制 Markdown 纯文本">
+          <button type="button" onclick="copyTextFromQuickLook()" class="px-2.5 py-1 bg-white hover:bg-slate-100 text-slate-700 border border-slate-200 rounded-md text-xs font-medium transition-colors whitespace-nowrap shrink-0 cursor-pointer flex items-center gap-1">
             <span>📋 文本</span>
           </button>
         </div>
@@ -1980,7 +1974,7 @@
         </div>
         <div class="flex items-center gap-3">
           <a id="opRawImgLink" href="#" target="_blank" class="text-xs text-emerald-600 hover:underline">在新标签页查看大图</a>
-          <button onclick="closeOriginalPaperModal()" class="x-close text-slate-400 hover:text-slate-700 text-base cursor-pointer px-1.5 py-0.5 rounded hover:bg-slate-200/60" title="关闭 (Esc)">✕</button>
+          <button onclick="closeOriginalPaperModal()" class="x-close text-slate-400 hover:text-slate-700 text-base cursor-pointer px-1.5 py-0.5 rounded hover:bg-slate-200/60" aria-label="关闭原卷查看">✕</button>
         </div>
       </div>
 
@@ -1988,13 +1982,13 @@
       <div class="op-toolbar flex items-center justify-between px-5 py-2 border-b border-slate-100 bg-white text-xs shrink-0 gap-3">
         <div class="flex items-center gap-1.5">
           <span class="text-slate-500 font-medium mr-1">显示方式:</span>
-          <button id="btnOpModePage" onclick="setOpMode('page')" class="px-2.5 py-1 rounded border border-emerald-600 text-xs font-semibold bg-emerald-600 text-white shadow-2xs cursor-pointer" title="显示整页原卷，并在原卷上高亮框出题目位置">
+          <button id="btnOpModePage" onclick="setOpMode('page')" class="px-2.5 py-1 rounded border border-emerald-600 text-xs font-semibold bg-emerald-600 text-white shadow-2xs cursor-pointer">
             整页位置
           </button>
-          <button id="btnOpModeQuestion" onclick="setOpMode('question')" class="px-2.5 py-1 rounded border border-slate-200 text-xs font-medium bg-slate-100 text-slate-700 hover:bg-slate-200 cursor-pointer" title="自动裁切聚焦到当前题目选框">
+          <button id="btnOpModeQuestion" onclick="setOpMode('question')" class="px-2.5 py-1 rounded border border-slate-200 text-xs font-medium bg-slate-100 text-slate-700 hover:bg-slate-200 cursor-pointer">
             只看本题
           </button>
-          <button id="btnOpRecropMode" type="button" onclick="toggleOpRecropMode()" class="px-2.5 py-1 rounded border border-emerald-200 text-xs font-semibold bg-emerald-50 text-emerald-700 hover:bg-emerald-100 cursor-pointer transition-colors" title="图片或字少裁了一部分？在原卷画新框以替换配图或重新 AI 识别 (Ctrl+U)">
+          <button id="btnOpRecropMode" type="button" onclick="toggleOpRecropMode()" class="px-2.5 py-1 rounded border border-emerald-200 text-xs font-semibold bg-emerald-50 text-emerald-700 hover:bg-emerald-100 cursor-pointer transition-colors">
             ✂️ 调整裁剪 / 重识
           </button>
           <span class="text-slate-300 mx-1">|</span>
@@ -2007,11 +2001,11 @@
         <div class="flex items-center gap-2">
           <span class="text-[11px] text-slate-400 hidden sm:inline">Ctrl + 滚轮缩放 · 鼠标拖拽平移</span>
           <div class="flex items-center border border-slate-200 rounded-md bg-slate-50 overflow-hidden shadow-2xs">
-            <button onclick="changeOpZoom(-0.25)" class="op-zoom-btn px-2 py-1 hover:bg-slate-200 text-slate-700 font-bold cursor-pointer" title="缩小原卷">−</button>
+            <button onclick="changeOpZoom(-0.25)" class="op-zoom-btn px-2 py-1 hover:bg-slate-200 text-slate-700 font-bold cursor-pointer" aria-label="缩小原卷">−</button>
             <span id="opZoomPercentBadge" class="px-2.5 py-1 text-slate-800 font-mono text-xs border-x border-slate-200 min-w-[50px] text-center font-semibold">100%</span>
-            <button onclick="changeOpZoom(0.25)" class="op-zoom-btn px-2 py-1 hover:bg-slate-200 text-slate-700 font-bold cursor-pointer" title="放大原卷">＋</button>
+            <button onclick="changeOpZoom(0.25)" class="op-zoom-btn px-2 py-1 hover:bg-slate-200 text-slate-700 font-bold cursor-pointer" aria-label="放大原卷">＋</button>
           </div>
-          <button onclick="fitOpWindow()" class="op-fit-btn px-2.5 py-1 rounded border border-slate-200 bg-white hover:bg-slate-100 text-slate-700 text-xs font-medium shadow-2xs cursor-pointer" title="把整页原卷缩到刚好放进窗口 (快捷键 0)">
+          <button onclick="fitOpWindow()" class="op-fit-btn px-2.5 py-1 rounded border border-slate-200 bg-white hover:bg-slate-100 text-slate-700 text-xs font-medium shadow-2xs cursor-pointer">
             适合窗口
           </button>
         </div>
@@ -2023,12 +2017,12 @@
       <!-- 翻页条：题目的答案常常印在下一页，光看题目那一页核验不了一半 -->
       <div id="opPageNav" class="op-page-nav flex items-center gap-1.5 px-5 py-1.5 border-b border-slate-100 bg-slate-50/70 text-xs">
         <span class="text-slate-500 font-medium">原卷页:</span>
-        <button id="btnOpPrevPage" onclick="stepOpPage(-1)" class="op-page-btn" title="上一页 (←)" aria-label="上一页">◀</button>
+        <button id="btnOpPrevPage" onclick="stepOpPage(-1)" class="op-page-btn" aria-label="上一页">◀</button>
         <input id="opPageInput" type="number" min="1" step="1" value="1" class="op-page-input"
-               title="输入页码直接跳转" aria-label="原卷页码" onchange="jumpOpPageTo(this.value)">
+               aria-label="原卷页码" onchange="jumpOpPageTo(this.value)">
         <span id="opPageTotal" class="op-page-total">/ 共 ? 页</span>
-        <button id="btnOpNextPage" onclick="stepOpPage(1)" class="op-page-btn" title="下一页 (→)" aria-label="下一页">▶</button>
-        <button id="btnOpQuestionPage" onclick="goToOpQuestionPage()" class="op-page-back" title="回到这道题所在的那一页" hidden>回到本题页</button>
+        <button id="btnOpNextPage" onclick="stepOpPage(1)" class="op-page-btn" aria-label="下一页">▶</button>
+        <button id="btnOpQuestionPage" onclick="goToOpQuestionPage()" class="op-page-back" hidden>回到本题页</button>
       </div>
 
       <!-- 画布视口区域 + 右侧重框重识面板 -->
@@ -2169,7 +2163,7 @@
         </div>
         <div class="flex items-center gap-2">
           <button type="button" onclick="loadDedupScanData()" class="px-2.5 py-1 rounded border border-slate-200 bg-white hover:bg-slate-100 text-xs text-slate-700 cursor-pointer">↻ 重新扫描</button>
-          <button type="button" onclick="closeDedupCenterModal()" class="text-slate-400 hover:text-slate-700 text-base cursor-pointer px-1.5 py-0.5 rounded hover:bg-slate-200/60" title="关闭 (Esc)">✕</button>
+          <button type="button" onclick="closeDedupCenterModal()" class="text-slate-400 hover:text-slate-700 text-base cursor-pointer px-1.5 py-0.5 rounded hover:bg-slate-200/60" aria-label="关闭查重整理">✕</button>
         </div>
       </div>
       <div class="px-5 pt-2.5 border-b border-slate-100 bg-white flex items-center gap-2 shrink-0 text-xs">
@@ -2196,7 +2190,7 @@
         <span class="text-sm font-bold text-slate-800 flex items-center gap-2">
           <span>📖</span><span>题有据题库工作台使用指南</span>
         </span>
-        <button type="button" onclick="closeEagleHelpModal()" class="x-close text-slate-400 hover:text-slate-700 text-sm cursor-pointer p-1" title="关闭 (Esc)">✕</button>
+        <button type="button" onclick="closeEagleHelpModal()" class="x-close text-slate-400 hover:text-slate-700 text-sm cursor-pointer p-1" aria-label="关闭使用指南">✕</button>
       </div>
       <div class="p-5 overflow-y-auto space-y-3 text-xs text-slate-700 leading-relaxed">
         <div class="p-3 rounded-lg bg-emerald-50 border border-emerald-200/80 space-y-1">

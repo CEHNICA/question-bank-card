@@ -273,6 +273,37 @@ class LibraryViewTrackingTests(TestCase):
         self.assertIsNone(row.last_viewed_at)
         self.assertEqual(row.view_count, 0)
 
+    def test_delete_view_endpoint_clears_record_and_rejects_unauth_or_missing(self):
+        _, pub = self._make_pub(1, "误点进最近浏览的立体几何题")
+        # Record a view first
+        post_resp = self.client.post(f"/api/library/{pub.pk}/view", **LOCAL_HEADERS)
+        self.assertEqual(post_resp.status_code, 200)
+        pub.refresh_from_db()
+        self.assertIsNotNone(pub.last_viewed_at)
+        self.assertEqual(pub.view_count, 1)
+
+        # Missing guard header is rejected
+        unauth = self.client.delete(f"/api/library/{pub.pk}/view")
+        self.assertEqual(unauth.status_code, 403)
+
+        # DELETE clears view_count & last_viewed_at without withdrawing the question
+        del_resp = self.client.delete(f"/api/library/{pub.pk}/view", **LOCAL_HEADERS)
+        self.assertEqual(del_resp.status_code, 200, del_resp.content)
+        self.assertEqual(del_resp.json(), {"id": str(pub.pk), "last_viewed_at": None, "view_count": 0})
+        pub.refresh_from_db()
+        self.assertEqual(pub.status, PublishedQuestion.Status.PUBLISHED)
+        self.assertIsNone(pub.last_viewed_at)
+        self.assertEqual(pub.view_count, 0)
+
+        # No longer appears in recent window listing
+        recent = self.client.get("/api/library", {"viewed": "any"}).json()
+        self.assertEqual(recent["total"], 0)
+
+        # Withdrawn publication returns 404
+        library.withdraw(pub)
+        gone = self.client.delete(f"/api/library/{pub.pk}/view", **LOCAL_HEADERS)
+        self.assertEqual(gone.status_code, 404)
+
 
 class Migration0036DanglingForeignKeyTests(TransactionTestCase):
     """Reproduces upgrading an older SQLite DB that contains dangling SET_NULL FKs (e.g. core_question.group_id)."""
