@@ -450,12 +450,15 @@ function Get-OrCreatePracticeSection($one, [string]$notebookId, [string]$groupNa
   }
 
   $section = $null
+  $existingNames = @()
   $group = $notebook.SelectNodes('one:SectionGroup', $ns) | Where-Object { $_.GetAttribute('name') -eq $groupName } | Select-Object -First 1
   if ($group) {
     if (-not (Test-OneNoteContainerWritable $group)) { throw 'The practice group is unavailable or read-only.' }
     $groupId = $group.GetAttribute('ID')
-    $section = $group.SelectNodes('one:Section', $ns) | Where-Object { $_.GetAttribute('name') -eq $sectionName } | Select-Object -First 1
-    if (-not $section -and $recoverPracticeId) {
+    $existingNames = @($group.SelectNodes('one:Section', $ns) | ForEach-Object { $_.GetAttribute('name') })
+    if ($recoverPracticeId) {
+      # 只有状态文件丢了 sectionId 时才按页面里的回跳链接找旧分区；
+      # 正常打开同一组题走上面的 previousId，不会再按名字猜。
       $section = Find-LegacyPracticeSection $one $groupId $recoverPracticeId
     }
   } else {
@@ -468,11 +471,19 @@ function Get-OrCreatePracticeSection($one, [string]$notebookId, [string]$groupNa
     if (-not (Test-OneNoteContainerWritable $section)) { throw 'The practice section is unavailable or read-only.' }
     return @{ id = $section.GetAttribute('ID'); name = $section.GetAttribute('name') }
   }
+  # 同一天不同题组可能撞名（12-02 · 3 题）；第二条起用 (2)、(3) 区分。
+  # 同一组题同一天再打开会带 previousId 直接从上面返回，不会走到这里。
+  $candidate = $sectionName
+  $suffix = 2
+  while ($existingNames -contains $candidate) {
+    $candidate = "$sectionName ($suffix)"
+    $suffix += 1
+  }
   $sectionId = $null
   # CreateFileType.cftSection = 3. The suffix is stripped from the displayed name.
-  [void]$one.OpenHierarchy("$sectionName.one", $groupId, [ref]$sectionId, 3)
+  [void]$one.OpenHierarchy("$candidate.one", $groupId, [ref]$sectionId, 3)
   if (-not $sectionId) { throw 'OneNote did not return a practice section ID.' }
-  return @{ id = [string]$sectionId; name = $sectionName }
+  return @{ id = [string]$sectionId; name = $candidate }
 }
 
 function Get-PracticePages($one, [string]$sectionId) {

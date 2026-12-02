@@ -19,6 +19,7 @@ from unittest.mock import Mock, patch
 import app_window
 import create_shortcut
 import exit_dialog
+import onenote_hotkeys
 
 
 class DirectSplash:
@@ -39,6 +40,44 @@ def _record(slot, sequence):
     value = next(sequence, False)
     slot[0] = value
     return value
+
+
+class OneNotePageHotkeyTests(unittest.TestCase):
+    def test_decide_only_switches_inside_onenote_with_ctrl_alt(self):
+        decide = onenote_hotkeys.OneNotePageHotkeys.decide
+        self.assertEqual(decide(onenote_hotkeys.VK_UP, True, True, "ONENOTE.EXE"), "prev")
+        self.assertEqual(decide(onenote_hotkeys.VK_DOWN, True, True, "onenote.exe"), "next")
+        self.assertIsNone(decide(onenote_hotkeys.VK_UP, False, True, "onenote.exe"))
+        self.assertIsNone(decide(onenote_hotkeys.VK_UP, True, False, "onenote.exe"))
+        self.assertIsNone(decide(onenote_hotkeys.VK_UP, True, True, "chrome.exe"))
+        self.assertIsNone(decide(0x25, True, True, "onenote.exe"))
+
+    def test_start_is_a_noop_off_windows(self):
+        with patch.object(onenote_hotkeys.os, "name", "posix"):
+            self.assertFalse(onenote_hotkeys.OneNotePageHotkeys().start())
+
+    def test_send_page_key_releases_alt_before_sending_the_page_key(self):
+        hotkeys = onenote_hotkeys.OneNotePageHotkeys()
+        user32 = Mock()
+        user32.GetAsyncKeyState.side_effect = lambda vk: (
+            0x8000 if vk in (onenote_hotkeys.VK_CONTROL, onenote_hotkeys.VK_MENU) else 0
+        )
+        user32.SendInput.return_value = 1
+        hotkeys._user32 = user32
+        hotkeys._kernel32 = Mock()
+        hotkeys._send_page_key("next")
+        self.assertEqual(user32.SendInput.call_count, 3)
+        first = user32.SendInput.call_args_list[0].args[1]
+        self.assertEqual(
+            (first[0].u.ki.wVk, first[0].u.ki.dwFlags), (onenote_hotkeys.VK_MENU, onenote_hotkeys.KEYEVENTF_KEYUP)
+        )
+        second = user32.SendInput.call_args_list[1].args[1]
+        self.assertEqual(
+            [(item.u.ki.wVk, item.u.ki.dwFlags) for item in second],
+            [(onenote_hotkeys.VK_NEXT, 0), (onenote_hotkeys.VK_NEXT, onenote_hotkeys.KEYEVENTF_KEYUP)],
+        )
+        third = user32.SendInput.call_args_list[2].args[1]
+        self.assertEqual((third[0].u.ki.wVk, third[0].u.ki.dwFlags), (onenote_hotkeys.VK_MENU, 0))
 
 
 class OwnWindowFullscreenTests(unittest.TestCase):
@@ -557,8 +596,11 @@ class MainFlowTests(unittest.TestCase):
             tempfile.TemporaryDirectory() as tmp,
             patch.dict(sys.modules, {"webview": fake}),
             patch.object(app_window, "_own_window_storage", return_value=Path(tmp)),
+            patch.object(app_window, "OneNotePageHotkeys") as hotkeys,
         ):
             app_window.run_own_window("http://127.0.0.1:9/eagle")
+        hotkeys.return_value.start.assert_called_once_with()
+        hotkeys.return_value.stop.assert_called_once_with()
         self.assertEqual(created["title"], "题有据")
         self.assertEqual(created["url"], "http://127.0.0.1:9/eagle")
         self.assertTrue(created["window"]["text_select"])
@@ -619,6 +661,7 @@ class MainFlowTests(unittest.TestCase):
             patch.dict(sys.modules, {"webview": fake}),
             patch.object(app_window, "_own_window_storage", return_value=Path(tmp)),
             patch.object(app_window, "_work_area_logical_size", return_value=(1040, 620)),
+            patch.object(app_window, "OneNotePageHotkeys"),
         ):
             app_window.run_own_window("http://127.0.0.1:9/eagle")
         self.assertLessEqual(created["window"]["width"], 1040)
@@ -657,6 +700,23 @@ class MainFlowTests(unittest.TestCase):
             )
             clamp.assert_called_once_with(user32, 4242, ignore_zoomed=True)
             user32.ShowWindow.assert_not_called()
+
+    def test_allow_other_app_foreground_releases_topmost_for_a_moment(self):
+        # 全屏置顶会盖住 OneNote；打开 OneNote 前必须让出前台。
+        api = app_window._OwnWindowApi()
+        api.bind(SimpleNamespace(fullscreen=True, toggle_fullscreen=Mock()))
+        api._fullscreen = True
+        api._fullscreen_topmost = True
+        user32 = Mock()
+        with (
+            patch.object(app_window, "_user32", return_value=user32),
+            patch.object(app_window, "_own_window_hwnd", return_value=4242),
+            patch.object(app_window, "_set_window_topmost") as topmost,
+        ):
+            self.assertTrue(api.allow_other_app_foreground())
+        topmost.assert_called_once_with(user32, 4242, False)
+        self.assertFalse(api._fullscreen_topmost)
+        self.assertGreater(api._topmost_release_until, 0)
 
     def test_clamp_pulls_a_window_that_hangs_below_the_taskbar_back_up(self):
         class FakeUser32:

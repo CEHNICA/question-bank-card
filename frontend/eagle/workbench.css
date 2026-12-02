@@ -3571,3 +3571,131 @@
     }
     .onenote-order-apply:hover:not(:disabled) { background: #059669; }
     .onenote-order-apply:disabled { opacity: .45; cursor: default; }
+
+    /* OneNote 详情栏：打开 / 选择哪一天（文字 + 一个下拉箭头，不加 emoji） */
+    .onenote-inspector-row {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 8px;
+      padding: 2px 0;
+    }
+    .onenote-inspector-label { flex: none; color: #94a3b8; font-size: 11px; }
+    .onenote-inspector-actions {
+      display: flex;
+      align-items: center;
+      justify-content: flex-end;
+      flex-wrap: wrap;
+      gap: 4px;
+    }
+    .onenote-open-split { display: inline-flex; align-items: stretch; }
+    .onenote-open-main {
+      display: inline-flex;
+      align-items: center;
+      gap: 4px;
+      height: 22px;
+      padding: 0 8px;
+      border: 1px solid var(--studio-border-strong, rgba(24, 30, 26, 0.15));
+      border-radius: 6px;
+      background: var(--studio-surface, #fff);
+      color: var(--studio-ink-2, #475569);
+      font-size: 11px;
+      font-weight: 500;
+      cursor: pointer;
+      transition: background .15s ease, border-color .15s ease, color .15s ease;
+    }
+    .onenote-open-main:hover {
+      border-color: var(--studio-pine-border, #a7dfca);
+      background: var(--studio-pine-soft, #ebf7f2);
+      color: var(--studio-pine-deep, #065f46);
+    }
+    .onenote-open-main:disabled { cursor: wait; opacity: .7; }
+    .onenote-open-main .onenote-btn-spin {
+      border-color: rgba(4, 120, 87, 0.22);
+      border-top-color: var(--studio-pine, #047857);
+    }
+    .onenote-open-toggle {
+      display: grid;
+      place-items: center;
+      width: 20px;
+      height: 22px;
+      padding: 0;
+      margin-left: -1px;
+      border: 1px solid var(--studio-border-strong, rgba(24, 30, 26, 0.15));
+      border-radius: 0 6px 6px 0;
+      background: var(--studio-surface, #fff);
+      color: #7c8780;
+      cursor: pointer;
+      transition: background .15s ease, color .15s ease;
+    }
+    .onenote-open-toggle svg { width: 12px; height: 12px; }
+    .onenote-open-toggle:hover,
+    .onenote-open-toggle[aria-expanded="true"] {
+      background: var(--studio-pine-soft, #ebf7f2);
+      color: var(--studio-pine-deep, #065f46);
+    }
+    .onenote-open-split:not(.is-busy) .onenote-open-main { border-radius: 6px 0 0 6px; }
+    .onenote-open-split:not(.is-busy) .onenote-open-main:last-child { border-radius: 6px; }
+
+    .onenote-history-popover {
+      position: fixed;
+      z-index: 80;
+      width: 236px;
+      padding: 6px;
+      border: 1px solid var(--studio-border, rgba(24, 30, 26, 0.085));
+      border-radius: 12px;
+      background: var(--studio-surface, #fff);
+      box-shadow: var(--studio-shadow-pop, 0 20px 44px -14px rgba(18, 26, 22, 0.2));
+      color: var(--studio-ink, #181c1a);
+    }
+    .onenote-history-title {
+      padding: 4px 8px 6px;
+      font-size: 10.5px;
+      font-weight: 600;
+      letter-spacing: .04em;
+      color: #8a938c;
+    }
+    .onenote-history-list { display: flex; flex-direction: column; gap: 2px; }
+    .onenote-history-row {
+      display: flex;
+      align-items: baseline;
+      justify-content: space-between;
+      gap: 8px;
+      width: 100%;
+      padding: 6px 8px;
+      border: 0;
+      border-radius: 7px;
+      background: transparent;
+      text-align: left;
+      cursor: pointer;
+      transition: background .15s ease;
+    }
+    .onenote-history-row:hover { background: var(--studio-surface-soft, #f7f6f2); }
+    .onenote-history-row.is-current { background: var(--studio-pine-soft, #ebf7f2); }
+    .onenote-history-date { font-size: 12px; font-weight: 600; color: var(--studio-ink, #181c1a); }
+    .onenote-history-meta { font-size: 10.5px; color: #7c8780; }
+    .onenote-history-all {
+      width: 100%;
+      margin-top: 4px;
+      padding: 7px 8px 5px;
+      border: 0;
+      border-top: 1px solid var(--studio-border, rgba(24, 30, 26, 0.085));
+      border-radius: 0 0 7px 7px;
+      background: transparent;
+      text-align: left;
+      font-size: 11px;
+      color: var(--studio-pine-deep, #065f46);
+      cursor: pointer;
+    }
+    .onenote-history-all:hover { background: var(--studio-surface-soft, #f7f6f2); }
+
+    .onenote-order-session {
+      margin-left: 6px;
+      padding: 1px 6px;
+      border-radius: 999px;
+      background: var(--studio-pine-soft, #ebf7f2);
+      color: var(--studio-pine-deep, #065f46);
+      font-size: 10.5px;
+      font-weight: 500;
+      vertical-align: 1px;
+    }

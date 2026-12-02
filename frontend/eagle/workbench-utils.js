@@ -620,14 +620,14 @@
       return openOneNotePage(qid, objectId);
     }
 
-    function jumpFromTimelineToQuestion(qid, alsoOpenOneNote, objectId = '') {
+    function jumpFromTimelineToQuestion(qid, alsoOpenOneNote, objectId = '', practicePageId = '') {
       if (!qid) return;
       applyFolderNode('all');
       if (typeof locateQuestionById === 'function') {
         locateQuestionById(qid);
       }
       if (alsoOpenOneNote) {
-        void openOneNotePage(qid, objectId || '');
+        void openOneNotePage(qid, objectId || '', practicePageId || '');
       }
     }
 
@@ -820,6 +820,16 @@
         showToast('请按 F11 切换全屏显示');
       }
       return full;
+    }
+
+    // 全屏时窗口会临时置顶盖住任务栏；打开 OneNote 前先让出前台，
+    // 否则 OneNote 窗口会被全屏的题有据压在后面。切回题有据后看门狗会重新置顶。
+    function releaseAppTopmostForExternalApp() {
+      try {
+        if (window.pywebview?.api?.allow_other_app_foreground) {
+          void window.pywebview.api.allow_other_app_foreground();
+        }
+      } catch (_) {}
     }
 
     function toggleEagleAppMainMenu(e) {

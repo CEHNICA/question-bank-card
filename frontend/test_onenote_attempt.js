@@ -13,7 +13,7 @@ const funcs = ["openOneNotePage", "startOneNoteAttempt", "openFolderOneNotePract
 }).join("\n");
 
 function fixture({ warning = "", failure = false, linked = true, folderId = "" } = {}) {
-  const calls = [], messages = [];
+  const calls = [], messages = [], releases = [];
   const q = { id: "fake", ...(linked ? { onenote: { page_id: "old" } } : {}) };
   const ctx = {
     questionsData: [q], API_BASE: "", ONE_NOTE_OPEN_STEPS: [], ONE_NOTE_CREATE_STEPS: [],
@@ -21,6 +21,7 @@ function fixture({ warning = "", failure = false, linked = true, folderId = "" }
     filteredQuestions: [{ id: "second" }, { id: "fake" }, { id: "unselected" }],
     selectedQuestionIds: new Set(["fake", "second", "offscreen"]),
     hasQuestionOneNote: item => Boolean(item.onenote?.page_id || item.onenote?.url),
+    releaseAppTopmostForExternalApp: () => releases.push("release"),
     oneNoteBusyBlocked: () => false, showOneNoteBusy: () => 1, hideOneNoteBusy: () => {},
     refreshOneNoteFilterAndCounts: () => {}, showToast: (...args) => messages.push(args),
     fetch: async (url, opts) => {
@@ -31,7 +32,7 @@ function fixture({ warning = "", failure = false, linked = true, folderId = "" }
     }
   };
   vm.runInNewContext(funcs, ctx);
-  return { ctx, calls, messages, q };
+  return { ctx, calls, messages, q, releases };
 }
 
 test("普通打开只走 open，加号走 attempt 并采用新区域记录", async () => {
@@ -42,6 +43,7 @@ test("普通打开只走 open，加号走 attempt 并采用新区域记录", asy
   assert.equal(f.calls[1].url, "/api/library/fake/onenote/attempt");
   assert.equal(f.q.onenote.attempts[0].outline_id, "new");
   assert.match(f.messages[1][0], /已新增并打开/);
+  assert.equal(f.releases.length, 2, "打开和新建 OneNote 前都要先让出全屏置顶");
 });
 
 test("普通文件夹使用同一个连续练习入口，并提供当前视图的题序", async () => {
@@ -86,9 +88,12 @@ test("多选直接按显示顺序打开连续练习，不再重复快捷键提�
   await f.ctx.batchOpenOneNote();
   assert.equal(f.calls[0].url, "/api/library/onenote/practice");
   assert.deepEqual(JSON.parse(f.calls[0].opts.body), { ids: ["second", "fake", "offscreen"] });
+  assert.match(steps[0].hint, /Ctrl\+Alt\+↑ \/ ↓/, "等待条里应提示题有据自己的 OneNote 翻页键");
+  assert.doesNotMatch(steps[0].hint, /PageDown|PgUp|PgDn|Fn\+/);
   assert.doesNotMatch(steps[0].detail, /Ctrl \+ Page (Down|Up)/);
   assert.match(f.messages[0][0], /已打开第一题/);
   assert.doesNotMatch(f.messages[0][0], /Ctrl \+ Page (Down|Up)/);
+  assert.equal(f.releases.length, 1, "连续做题前也要先让出全屏置顶");
 });
 
 // 2026-12-01 用户要求：Ctrl + Page Up / Page Down 本来就是 OneNote 的翻页键，

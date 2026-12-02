@@ -32,6 +32,7 @@ from pathlib import Path
 import start_question_bank as launcher
 from credential_dialog import show_credential_dialog
 from credential_store import CredentialStoreError, credential_pool, load_credentials, provider_catalog
+from onenote_hotkeys import OneNotePageHotkeys
 
 ROOT = launcher.ROOT
 ASSETS = ROOT / "assets"
@@ -1096,6 +1097,9 @@ class _OwnWindowApi:
         # 等其他软件，所以切走时要把置顶摘掉，切回来再戴上。
         self._fullscreen_topmost = False
         self._fullscreen_watch_generation = 0
+        # 打开 OneNote 前临时让出前台；在这段时间内看门狗不要马上把窗口重新置顶，
+        # 否则 OneNote 刚冒头又被全屏的题有据盖回去了。
+        self._topmost_release_until = 0.0
 
     def bind(self, window) -> None:
         self._window = window
@@ -1103,6 +1107,23 @@ class _OwnWindowApi:
 
     def is_fullscreen(self) -> bool:
         return self._fullscreen
+
+    def allow_other_app_foreground(self) -> bool:
+        """全屏置顶时让出前台几秒，给 OneNote 等外部窗口显示的机会。
+
+        前端在打开/创建 OneNote 页面前调用。只摘掉置顶，不退出全屏；
+        看门狗在宽限期结束后、且用户切回题有据时再重新置顶。
+        """
+        self._topmost_release_until = time.monotonic() + 4.0
+        self._fullscreen_topmost = False
+        user32 = _user32()
+        if user32 is None:
+            return False
+        hwnd = _own_window_hwnd(user32)
+        if not hwnd:
+            return False
+        _set_window_topmost(user32, hwnd, False)
+        return True
 
     def toggle_fullscreen(self) -> bool:
         if self._window is None:
@@ -1179,6 +1200,9 @@ class _OwnWindowApi:
                 if not foreground:
                     continue
                 if foreground == hwnd:
+                    # 刚给 OneNote 让过前台：先别急着重置顶，等它把窗口显示出来。
+                    if time.monotonic() < self._topmost_release_until:
+                        continue
                     # 切回题有据：重新置顶，任务栏继续藏起来。
                     if not self._fullscreen_topmost and _set_window_topmost(user32, hwnd, True):
                         self._fullscreen_topmost = True
@@ -1422,12 +1446,21 @@ def run_own_window(url: str) -> None:
 
     window.events.shown += _activate_own_window
     window.events.loaded += lambda: _boot_stamp("页面载入完成")
-    webview.start(
-        gui="edgechromium",
-        private_mode=False,
-        storage_path=str(_own_window_storage()),
-        icon=str(icon) if icon.is_file() else None,
-    )
+    # 只对 OneNote 前台生效的 Ctrl+Alt+↑/↓，不往页面里加提示或链接。
+    hotkeys = OneNotePageHotkeys()
+    if hotkeys.start():
+        _boot_stamp("OneNote 翻页快捷键已启用")
+    else:
+        _boot_stamp("OneNote 翻页快捷键未启用")
+    try:
+        webview.start(
+            gui="edgechromium",
+            private_mode=False,
+            storage_path=str(_own_window_storage()),
+            icon=str(icon) if icon.is_file() else None,
+        )
+    finally:
+        hotkeys.stop()
 
 
 def _raise_own_window(user32, hwnd: int, *, pulse_topmost: bool = False) -> None:

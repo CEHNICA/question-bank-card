@@ -34,8 +34,12 @@ _PRACTICE_LOCK = threading.Lock()
 PRACTICE_NOTEBOOK_NAME = "题有据"
 # 页首只留一个安静的顺序入口。Ctrl + Page Up / Page Down 是 OneNote 自己的翻页键，
 # 不必在每道题的题面上再写一遍。
-PRACTICE_ORDER_LABEL = "调整本组题序 →"
-_PRACTICE_SECTION_NAME_RE = re.compile(r"\d+ 题 · [0-9a-f]{12}")
+PRACTICE_ORDER_LABEL = "调整本组题序"
+# 旧版分区「2 题 · 3f2a…」与新版「12-02 · 3 题 / 12-02 · 3 题 (2)」都要认。
+_PRACTICE_SECTION_NAME_RE = re.compile(r"(?:\d+ 题 · [0-9a-f]{12}|\d{2}-\d{2} · \d+ 题(?: \(\d+\))?)")
+_PRACTICE_ID_RE = re.compile(r"(?:\d{8}-)?[0-9a-f]{12}")
+# 一道题最多在题库里保留多少次练习入口；旧页面仍在 OneNote 里，只是不再列进 App。
+PRACTICE_HISTORY_LIMIT = 50
 
 PS_EXE = "powershell.exe"
 # 避免无控制台桌面应用(QuestionBankCard.exe)拉起 powershell.exe 时弹出可见的蓝色控制台窗口。
@@ -755,6 +759,8 @@ def build_page_xml(
     header_label: str = "",
     practice_id: str = "",
     original_note_url: str = "",
+    practice_number: int = 0,
+    previous_practice: dict | None = None,
 ) -> str:
     """生成 OneNote 答题页的完整页面 XML（页面 ID 用占位符，由桥接脚本建页后替换）。
 
@@ -763,8 +769,23 @@ def build_page_xml(
     rows = _question_rows(publication, png, header_label=header_label)
     if practice_id:
         sort_link = f"{BACKLINK_SCHEME}://practice/{practice_id}"
+        meta = ""
+        if practice_number > 1:
+            meta = _span(f"第 {practice_number} 次", size="10.0pt", color="#475569")
+            previous = previous_practice if isinstance(previous_practice, dict) else {}
+            previous_date = _short_day(str(previous.get("date") or ""))
+            if previous_date:
+                label = _span(f"上次 {previous_date}", size="10.0pt", color="#047857")
+                previous_url = str(previous.get("url") or "")
+                if previous_url.startswith(("onenote:", "http")):
+                    meta += _span(" · ", size="10.0pt", color="#94A3B8")
+                    meta += f'<a href="{html.escape(previous_url, quote=True)}">{label}</a>'
+                else:
+                    meta += _span(" · ", size="10.0pt", color="#94A3B8") + label
+            meta += "&nbsp;&nbsp;"
         rows.insert(
-            0, _text_oe(f'<a href="{sort_link}">{_span(PRACTICE_ORDER_LABEL, size="10.0pt", color="#047857")}</a>')
+            0,
+            _text_oe(meta + f'<a href="{sort_link}">{_span(PRACTICE_ORDER_LABEL, size="10.0pt", color="#047857")}</a>'),
         )
         if original_note_url.startswith("onenote:"):
             link = html.escape(original_note_url, quote=True)
@@ -847,6 +868,175 @@ def _format_attempt_stamp(dt: datetime | None = None) -> tuple[str, str, str]:
     return local_dt.isoformat(), local_dt.strftime("%Y-%m-%d"), local_dt.strftime("%Y-%m-%d %H:%M")
 
 
+def _practice_signature(question_ids: list[str]) -> str:
+    return hashlib.sha256(",".join(sorted(question_ids)).encode("ascii")).hexdigest()[:12]
+
+
+def _practice_key(question_ids: list[str], day=None) -> str:
+    """一次练习的标识：日期 + 题组指纹。
+
+    同一天同一组题复用同一分区；换一天就是新的一次练习。
+    """
+    local_day = day or datetime.now().astimezone().date()
+    return f"{local_day:%Y%m%d}-{_practice_signature(question_ids)}"
+
+
+def _practice_section_name(count: int, day=None) -> str:
+    local_day = day or datetime.now().astimezone().date()
+    return f"{local_day:%m-%d} · {count} 题"
+
+
+def _short_day(raw: str) -> str:
+    text = str(raw or "").strip()
+    return text[5:10] if re.fullmatch(r"\d{4}-\d{2}-\d{2}", text) else text
+
+
+def _practice_entries(record: dict) -> list[dict]:
+    if not isinstance(record, dict):
+        return []
+    raw = record.get("practices")
+    if not isinstance(raw, list):
+        return []
+    return [item for item in raw if isinstance(item, dict)]
+
+
+def _is_practice_record(record: dict) -> bool:
+    """这条 OneNote 关联是不是「连续练习」页，而不是老师自己的单题笔记。"""
+    if not isinstance(record, dict):
+        return False
+    kind = str(record.get("kind") or "")
+    if kind == "practice":
+        return True
+    if kind == "note":
+        return False
+    return bool(_PRACTICE_SECTION_NAME_RE.fullmatch(str(record.get("section") or ""))) or bool(
+        _practice_entries(record)
+    )
+
+
+def _practice_entry_from_record(record: dict) -> dict:
+    raw_attempts = record.get("attempts")
+    attempts: list = raw_attempts if isinstance(raw_attempts, list) else []
+    first = attempts[0] if attempts and isinstance(attempts[0], dict) else {}
+    return {
+        "date": str(first.get("date") or record.get("updated_at") or "")[:10],
+        "section": str(record.get("section") or ""),
+        "page_id": str(record.get("page_id") or ""),
+        "url": str(record.get("url") or ""),
+        "title": str(record.get("title") or ""),
+        "attempts": [item for item in attempts if isinstance(item, dict)][:10],
+    }
+
+
+def _latest_practice(record: dict) -> dict:
+    """这条关联里最近的一次练习页（可能就是主页面）。"""
+    if not isinstance(record, dict):
+        return {}
+    entries = _practice_entries(record)
+    if _is_practice_record(record) and str(record.get("page_id") or ""):
+        if not entries or str(entries[0].get("page_id") or "") != str(record.get("page_id")):
+            return _practice_entry_from_record(record)
+        return entries[0]
+    return entries[0] if entries else {}
+
+
+def _practice_count(record: dict) -> int:
+    entries = _practice_entries(record)
+    page_ids = {str(item.get("page_id") or "") for item in entries}
+    count = len(entries)
+    main_page_id = str(record.get("page_id") or "")
+    if _is_practice_record(record) and main_page_id and main_page_id not in page_ids:
+        count += 1
+    return count
+
+
+def _record_practice(
+    publication: PublishedQuestion, page: dict, title: str, notebook: str, section: str, count: int
+) -> dict:
+    """把这次练习页记进题目的练习历史；没有单题笔记时，最新一次就是默认入口。"""
+    created_iso, created_date, _created_hm = _format_attempt_stamp()
+    page_id = str(page.get("id") or "").strip()
+    link = str(page.get("link") or "")
+    extras = dict(publication.extras or {})
+    record = extras.get("onenote")
+    record = dict(record) if isinstance(record, dict) else {}
+    entries = _practice_entries(record)
+    existing = next((item for item in entries if str(item.get("page_id") or "") == page_id), None)
+    if existing is not None:
+        # 同一次练习再次调整题序：页面已经在历史里，别把页上的「＋」重做区冲掉。
+        existing["section"] = section or str(existing.get("section") or "")
+        existing["url"] = link or str(existing.get("url") or "")
+        existing["count"] = int(count)
+        record["practices"] = entries
+        extras["onenote"] = record
+        _save_onenote_extras(publication, extras)
+        return record
+
+    practice_record = _is_practice_record(record) or not str(record.get("page_id") or "")
+    old_page_id = str(record.get("page_id") or "")
+    old_attempts = record.get("attempts") if isinstance(record.get("attempts"), list) else []
+    # 迁移旧记录或页已存在但历史里还没有：保留页上真实发生过的刷次。
+    initial_attempts = (
+        [item for item in old_attempts if isinstance(item, dict)][:10]
+        if practice_record and old_page_id == page_id and old_attempts
+        else [
+            {
+                "attempt": 1,
+                "created_at": created_iso,
+                "date": created_date,
+                "label": f"{created_date} 练习",
+                "outline_id": "",
+                "focus_object_id": "",
+                "object_url": link,
+                "x": DEFAULT_OUTLINE_X_PT,
+                "y": DEFAULT_OUTLINE_Y_PT,
+            }
+        ]
+    )
+    entry = {
+        "date": created_date,
+        "section": section,
+        "page_id": page_id,
+        "url": link,
+        "title": title,
+        "count": int(count),
+        "created_at": created_iso,
+        "attempts": initial_attempts,
+    }
+    remaining = [item for item in entries if str(item.get("page_id") or "") != page_id]
+    if practice_record and old_page_id and not any(str(item.get("page_id") or "") == old_page_id for item in remaining):
+        remaining.insert(0, _practice_entry_from_record(record))
+    remaining.insert(0, entry)
+    record["practices"] = remaining[:PRACTICE_HISTORY_LIMIT]
+    if practice_record:
+        record.update(
+            {
+                "url": link,
+                "page_id": page_id,
+                "title": title,
+                "notebook": notebook,
+                "section": section,
+                "updated_at": datetime.now(UTC).isoformat(),
+                "kind": "practice",
+                "attempts": initial_attempts,
+            }
+        )
+    elif not record.get("kind"):
+        record["kind"] = "note"
+    extras["onenote"] = record
+    _save_onenote_extras(publication, extras)
+    return record
+
+
+def _save_onenote_extras(publication: PublishedQuestion, extras: dict) -> None:
+    try:
+        library.save_extras(publication, extras)
+    except Exception:
+        logger.exception("OneNote 练习页已建好，但写入题库关联失败 publication=%s", publication.pk)
+        publication.extras = extras
+        publication.save(update_fields=["extras"])
+
+
 def _save_onenote_record(publication: PublishedQuestion, onenote_record: dict[str, Any]) -> None:
     content = dict(publication.content or {})
     if not str(content.get("source_filename") or "").strip():
@@ -864,7 +1054,7 @@ def _save_onenote_record(publication: PublishedQuestion, onenote_record: dict[st
         publication.save(update_fields=["extras"])
 
 
-def _new_page_record(data: dict, title: str, notebook: str, section: str) -> dict:
+def _new_page_record(data: dict, title: str, notebook: str, section: str, *, kind: str = "note") -> dict:
     created_iso, created_date, _created_hm = _format_attempt_stamp()
     link = str(data.get("link") or "")
     outline_id = str(data.get("outlineId") or "").strip()
@@ -874,13 +1064,14 @@ def _new_page_record(data: dict, title: str, notebook: str, section: str) -> dic
         "title": title,
         "notebook": notebook,
         "section": section,
+        "kind": kind,
         "updated_at": datetime.now(UTC).isoformat(),
         "attempts": [
             {
                 "attempt": 1,
                 "created_at": created_iso,
                 "date": created_date,
-                "label": f"{created_date} 笔记",
+                "label": f"{created_date} {'练习' if kind == 'practice' else '笔记'}",
                 "outline_id": outline_id,
                 "focus_object_id": str(data.get("focusObjectId") or outline_id).strip(),
                 "object_url": str(data.get("objectUrl") or link).strip(),
@@ -1011,17 +1202,34 @@ def _practice_error_text(reason: str) -> str:
     return text
 
 
-def open_practice(question_ids: list[str]) -> dict:
-    """Keep a selection in one native OneNote page list and reopen its first page."""
+def open_practice(question_ids: list[str], *, practice_id: str = "") -> dict:
+    """把一组题写进某一天的练习分区；同一组题同一天复用，换一天就是新的一次练习。"""
     with _PRACTICE_LOCK:
         found = PublishedQuestion.objects.filter(status=PublishedQuestion.Status.PUBLISHED).in_bulk(question_ids)
         publications = {str(pk): publication for pk, publication in found.items()}
         if len(publications) != len(question_ids):
             raise OneNoteError("部分选中的题目已不在题库，请刷新后重新选择。")
 
-        signature = hashlib.sha256(",".join(sorted(question_ids)).encode("ascii")).hexdigest()[:12]
-        state = _read_practice(signature)
-        recover_practice_id = signature if state and not state.get("section_id") else ""
+        today = datetime.now().astimezone().date()
+        requested = str(practice_id or "").strip()
+        if requested and _PRACTICE_ID_RE.fullmatch(requested):
+            practice_key = requested
+            state = _read_practice(practice_key)
+            if state is None or sorted(str(qid) for qid in state.get("ids") or []) != sorted(question_ids):
+                # 页面上的回跳链接过期或题组已变：按今天新开一次，别把旧日期写进新分区。
+                state = None
+                practice_key = _practice_key(question_ids, today)
+                state = _read_practice(practice_key)
+        else:
+            practice_key = _practice_key(question_ids, today)
+            state = _read_practice(practice_key)
+        practice_day = today
+        if re.fullmatch(r"\d{8}-[0-9a-f]{12}", practice_key):
+            try:
+                practice_day = datetime.strptime(practice_key[:8], "%Y%m%d").date()
+            except ValueError:
+                practice_day = today
+        recover_practice_id = practice_key if state and not state.get("section_id") else ""
         if state:
             # 第二次打开同一组练习：状态文件里已经记着笔记本，直接用它。
             # 不再起一次 PowerShell 重新列笔记本（每次约 1.4 秒）。
@@ -1045,8 +1253,8 @@ def open_practice(question_ids: list[str]) -> dict:
                 raise OneNoteError("请只打开要用于连续做题的那一本「题有据」笔记本。")
             notebook = next(iter(dedicated), notebooks[0])
             state = {"notebook_id": notebook["id"], "notebook": notebook["name"], "ids": question_ids}
-            _save_practice(signature, state)
-        section_name = f"{len(question_ids)} 题 · {signature}"
+            _save_practice(practice_key, state)
+        section_name = str(state.get("section") or "") or _practice_section_name(len(question_ids), practice_day)
         practice_pages = state.get("pages")
         if not isinstance(practice_pages, dict):
             practice_pages = {}
@@ -1061,8 +1269,17 @@ def open_practice(question_ids: list[str]) -> dict:
             image_required = (publication.content or {}).get("body_mode") == "source_image"
             if image_required and image is None:
                 return ""
+            # 单题笔记才给「打开此题原有笔记」；练习页的旧记录只写「上次」，
+            # 否则一页上会出现两个指向不同旧页的入口。
+            original_note_url = "" if _is_practice_record(note) else str(note.get("url") or "")
             return build_page_xml(
-                publication, titles[qid], image, practice_id=signature, original_note_url=str(note.get("url") or "")
+                publication,
+                titles[qid],
+                image,
+                practice_id=practice_key,
+                original_note_url=original_note_url,
+                practice_number=_practice_count(note) + 1,
+                previous_practice=_latest_practice(note),
             )
 
         for qid in question_ids:
@@ -1132,13 +1349,16 @@ def open_practice(question_ids: list[str]) -> dict:
             )
         records = {}
         pages = data.get("pages") or []
+        section_title = str(data.get("section") or state.get("section") or section_name)
         complete = not data.get("errors") and bool(data.get("firstPageId")) and len(pages) == len(question_ids)
         _save_practice(
-            signature,
+            practice_key,
             {
                 **state,
                 "ids": question_ids if complete else state["ids"],
                 "section_id": data.get("sectionId") or state.get("section_id", ""),
+                "section": section_title,
+                "date": practice_day.isoformat(),
                 "pages": {**practice_pages, **{row["questionId"]: row["page"]["id"] for row in pages}},
             },
         )
@@ -1146,11 +1366,9 @@ def open_practice(question_ids: list[str]) -> dict:
             qid, page = row["questionId"], row["page"]
             publication = publications[qid]
             publication.refresh_from_db(fields=["extras"])
-            existing = (publication.extras or {}).get("onenote") or {}
-            if not (existing.get("page_id") or existing.get("url")):
-                record = _new_page_record(page, titles[qid], notebook["name"], data["section"])
-                _save_onenote_record(publication, record)
-                records[qid] = record
+            records[qid] = _record_practice(
+                publication, page, titles[qid], notebook["name"], section_title, len(question_ids)
+            )
         if not complete:
             failures = [
                 (str(publications[row["questionId"]].number), str(row.get("error") or "").strip())
@@ -1161,7 +1379,7 @@ def open_practice(question_ids: list[str]) -> dict:
                 # 桥接脚本只把失败原因塞在 errors 里；以前这里只报题号，老师看到
                 # 「两个题目写入失败」却不知道是题面图没渲染还是分区只读。原因既
                 # 写进日志，也挑前两条附在提示里。
-                logger.warning("OneNote 连续练习未完整打开（%s）：%s", signature, failures)
+                logger.warning("OneNote 连续练习未完整打开（%s）：%s", practice_key, failures)
                 reasons = "；".join(
                     f"第 {number} 题：{_practice_error_text(reason)}" if reason else f"第 {number} 题"
                     for number, reason in failures[:2]
@@ -1172,6 +1390,8 @@ def open_practice(question_ids: list[str]) -> dict:
             return {
                 "ok": False,
                 "records": records,
+                "section": section_title,
+                "date": practice_day.isoformat(),
                 "error": f"已写入 {len(pages)} 道题，连续练习未完整打开。{details}请检查题面和 OneNote 后重试。",
             }
         first = pages[0]["page"]
@@ -1186,6 +1406,8 @@ def open_practice(question_ids: list[str]) -> dict:
             "ok": opened,
             "records": records,
             "count": len(pages),
+            "section": section_title,
+            "date": practice_day.isoformat(),
             "error": "" if opened else "练习已准备好，但 OneNote 未切到第一题。可再次点击打开。",
         }
 
@@ -1253,6 +1475,12 @@ def start_attempt(publication: PublishedQuestion) -> dict[str, Any]:
     updated_record = dict(existing)
     updated_record["updated_at"] = datetime.now(UTC).isoformat()
     updated_record["attempts"] = updated_attempts
+    # 当前页如果是连续练习的最新一页，练习历史里的同一条也要跟着更新，
+    # 否则时间轴会以为它只有第一次练习。
+    entries = [dict(item) for item in _practice_entries(updated_record)]
+    if entries and str(entries[0].get("page_id") or "") == str(page_id):
+        entries[0]["attempts"] = updated_attempts
+        updated_record["practices"] = entries
     _save_onenote_record(publication, updated_record)
     return updated_record
 
@@ -1284,7 +1512,13 @@ def _refine_open(page_id: str | None, url: str | None, *, object_id: str | None 
     return (navigated and (focused or has_window)) or opened_by_shell
 
 
-def open_page(publication: PublishedQuestion, *, wait: bool = False, object_id: str | None = None) -> dict[str, Any]:
+def open_page(
+    publication: PublishedQuestion,
+    *,
+    wait: bool = False,
+    object_id: str | None = None,
+    practice_page_id: str | None = None,
+) -> dict[str, Any]:
     """打开已关联解答页（支持传入 object_id 精确跳转到某一次刷题区域）。
 
     默认兼容立刻返回的异步路径；前端传入 wait=True 时同步完成 COM/协议唤起，
@@ -1298,6 +1532,17 @@ def open_page(publication: PublishedQuestion, *, wait: bool = False, object_id: 
     page_id = record.get("page_id")
     url = record.get("url")
     target_object_id = str(object_id or "").strip() or None
+    requested_page = str(practice_page_id or "").strip()
+    if requested_page:
+        # 只认这条题目练习历史里的页面，避免前端传任意 ID 去打开别的笔记。
+        entry = next(
+            (item for item in _practice_entries(record) if str(item.get("page_id") or "") == requested_page), None
+        )
+        if entry is None:
+            raise OneNoteError("这条练习记录已不在本题下，可能页面被删除或关联已更新。")
+        page_id = entry.get("page_id")
+        url = entry.get("url")
+        target_object_id = None
     outline_id = None
     if target_object_id:
         # An ordinary page URL cannot recover a failed jump to a specific attempt.
@@ -1318,6 +1563,10 @@ def open_page(publication: PublishedQuestion, *, wait: bool = False, object_id: 
         if not ok and outline_id and outline_id != target_object_id:
             ok = _refine_open(page_id, url, object_id=outline_id)
         if not ok:
+            if requested_page:
+                raise OneNoteError("这一天的练习页没能打开，可能被删除或移动了；在「打开」右侧换一天试试。")
+            if _is_practice_record(record) and _practice_entries(record):
+                raise OneNoteError("最近一次练习页没能打开，可能被删除或移动了；在「打开」右侧换一天试试。")
             raise OneNoteError("未能唤起 OneNote，请确认桌面版 OneNote 已启动并打开对应笔记本。")
         return {"ok": True, "opened": True, "focused": True, "onenote": record, "deferred": False}
 
@@ -1416,13 +1665,52 @@ def export_page_step_images(
         return out_paths
 
 
-def build_onenote_timeline() -> dict[str, Any]:
-    """聚合全库所有刷题记录，按日期倒序生成每日刷题时间轴。"""
-    rows = PublishedQuestion.objects.filter(status=PublishedQuestion.Status.PUBLISHED).only(
-        "id", "source_filename", "number", "question_type", "content", "extras", "published_at"
-    )
+def build_onenote_timeline(question_id: str | None = None) -> dict[str, Any]:
+    """聚合全库（或指定一题）的刷题记录，按日期倒序生成每日时间轴。
+
+    同一次连续练习的页面也计入：每一页就是一次「练习」，跨分区的旧手写
+    仍然能在时间轴里找到并直接跳过去。
+    """
+    rows = PublishedQuestion.objects.filter(status=PublishedQuestion.Status.PUBLISHED)
+    if question_id:
+        rows = rows.filter(pk=question_id)
+    rows = rows.only("id", "source_filename", "number", "question_type", "content", "extras", "published_at")
     events: list[dict[str, Any]] = []
     questions_seen: set[str] = set()
+
+    def add_event(
+        pub,
+        *,
+        stem_preview,
+        source_name,
+        section,
+        attempt,
+        label,
+        created_at,
+        date_str,
+        object_id,
+        object_url,
+        page_id,
+        practice,
+    ) -> None:
+        events.append(
+            {
+                "publication_id": str(pub.pk),
+                "number": pub.number,
+                "question_type": pub.question_type,
+                "source_filename": source_name,
+                "section": section,
+                "stem_preview": stem_preview,
+                "attempt": attempt,
+                "label": label,
+                "created_at": created_at,
+                "date": date_str,
+                "object_id": object_id,
+                "object_url": object_url,
+                "page_id": page_id,
+                "practice": practice,
+            }
+        )
 
     for pub in rows:
         extras = pub.extras if isinstance(pub.extras, dict) else {}
@@ -1430,15 +1718,56 @@ def build_onenote_timeline() -> dict[str, Any]:
         if not isinstance(onenote, dict) or (not onenote.get("page_id") and not onenote.get("url")):
             continue
         pid = str(pub.pk)
-        questions_seen.add(pid)
         content = pub.content if isinstance(pub.content, dict) else {}
         stem = str(content.get("stem") or "").strip()
         stem_preview = re.sub(r"\s+", " ", stem)[:120]
         source_name = _display_source_name(pub.source_filename or content.get("source_filename") or "")
-        section = str(content.get("section") or "").strip()
+        base_section = str(content.get("section") or "").strip()
+        practice_record = _is_practice_record(onenote)
+        practices = _practice_entries(onenote)
+        if (
+            practice_record
+            and str(onenote.get("page_id") or "")
+            and not any(str(item.get("page_id") or "") == str(onenote.get("page_id")) for item in practices)
+        ):
+            practices.insert(0, _practice_entry_from_record(onenote))
+
+        if practices:
+            questions_seen.add(pid)
+            total = len(practices)
+            for index, entry in enumerate(practices):
+                practice_no = total - index
+                entry_attempts = entry.get("attempts") if isinstance(entry.get("attempts"), list) else []
+                if not entry_attempts:
+                    entry_attempts = [{}]
+                for item in entry_attempts:
+                    if not isinstance(item, dict):
+                        continue
+                    created_at = str(item.get("created_at") or entry.get("created_at") or entry.get("date") or "")
+                    date_str = str(item.get("date") or entry.get("date") or created_at[:10] or "").strip()
+                    if not date_str:
+                        date_str = "未记录日期"
+                    add_event(
+                        pub,
+                        stem_preview=stem_preview,
+                        source_name=source_name,
+                        section=str(entry.get("section") or base_section),
+                        attempt=practice_no,
+                        label=f"第 {practice_no} 次",
+                        created_at=created_at,
+                        date_str=date_str,
+                        object_id=str(item.get("focus_object_id") or item.get("outline_id") or ""),
+                        object_url=str(item.get("object_url") or entry.get("url") or ""),
+                        page_id=str(entry.get("page_id") or ""),
+                        practice=True,
+                    )
+
         raw_attempts = onenote.get("attempts")
         attempts: list[Any] = raw_attempts if isinstance(raw_attempts, list) else []
-
+        if practice_record:
+            # 练习页的 attempts 已经在上面的 practices 里算过，不能再算一遍。
+            continue
+        questions_seen.add(pid)
         if attempts:
             for item in attempts:
                 if not isinstance(item, dict):
@@ -1447,42 +1776,36 @@ def build_onenote_timeline() -> dict[str, Any]:
                 date_str = str(item.get("date") or created_at[:10] or "").strip()
                 if not date_str:
                     date_str = (onenote.get("title") or "")[:10] or "未记录日期"
-                events.append(
-                    {
-                        "publication_id": pid,
-                        "number": pub.number,
-                        "question_type": pub.question_type,
-                        "source_filename": source_name,
-                        "section": section,
-                        "stem_preview": stem_preview,
-                        "attempt": int(item.get("attempt") or 1),
-                        "label": str(item.get("label") or f"第 {item.get('attempt') or 1} 刷"),
-                        "created_at": created_at,
-                        "date": date_str,
-                        "object_id": str(item.get("focus_object_id") or item.get("outline_id") or ""),
-                        "object_url": str(item.get("object_url") or onenote.get("url") or ""),
-                        "page_id": str(onenote.get("page_id") or ""),
-                    }
+                add_event(
+                    pub,
+                    stem_preview=stem_preview,
+                    source_name=source_name,
+                    section=base_section,
+                    attempt=int(item.get("attempt") or 1),
+                    label=str(item.get("label") or f"第 {item.get('attempt') or 1} 刷"),
+                    created_at=created_at,
+                    date_str=date_str,
+                    object_id=str(item.get("focus_object_id") or item.get("outline_id") or ""),
+                    object_url=str(item.get("object_url") or onenote.get("url") or ""),
+                    page_id=str(onenote.get("page_id") or ""),
+                    practice=False,
                 )
         else:
             raw_date = str(onenote.get("updated_at") or onenote.get("title") or "")
             date_str = raw_date[:10] if len(raw_date) >= 10 and raw_date[4] == "-" else "早期记录"
-            events.append(
-                {
-                    "publication_id": pid,
-                    "number": pub.number,
-                    "question_type": pub.question_type,
-                    "source_filename": source_name,
-                    "section": section,
-                    "stem_preview": stem_preview,
-                    "attempt": 1,
-                    "label": str(onenote.get("title") or "第 1 刷"),
-                    "created_at": raw_date,
-                    "date": date_str,
-                    "object_id": "",
-                    "object_url": str(onenote.get("url") or ""),
-                    "page_id": str(onenote.get("page_id") or ""),
-                }
+            add_event(
+                pub,
+                stem_preview=stem_preview,
+                source_name=source_name,
+                section=base_section,
+                attempt=1,
+                label=str(onenote.get("title") or "第 1 刷"),
+                created_at=raw_date,
+                date_str=date_str,
+                object_id="",
+                object_url=str(onenote.get("url") or ""),
+                page_id=str(onenote.get("page_id") or ""),
+                practice=False,
             )
 
     events.sort(key=lambda item: (item["date"], item["created_at"], item["attempt"]), reverse=True)
@@ -1494,7 +1817,13 @@ def build_onenote_timeline() -> dict[str, Any]:
         {"date": day, "count": len(items), "items": items}
         for day, items in sorted(grouped.items(), key=lambda pair: pair[0], reverse=True)
     ]
-    return {"ok": True, "days": days, "total_attempts": len(events), "total_questions": len(questions_seen)}
+    return {
+        "ok": True,
+        "question_id": question_id or "",
+        "days": days,
+        "total_attempts": len(events),
+        "total_questions": len(questions_seen),
+    }
 
 
 def _parse_optional_uuid(raw: str | None) -> str | None:
@@ -1695,7 +2024,7 @@ def onenote_prewarm_view(request: HttpRequest, publication_id: str) -> JsonRespo
 def onenote_practice_detail_view(request: HttpRequest, practice_id: str) -> JsonResponse:
     if request.method != "GET":
         return HttpResponseNotAllowed(["GET"])
-    if not re.fullmatch(r"[0-9a-f]{12}", practice_id):
+    if not _PRACTICE_ID_RE.fullmatch(practice_id):
         return JsonResponse({"ok": False, "error": "练习编号无效。"}, status=400)
     state = _read_practice(practice_id)
     if not state:
@@ -1707,6 +2036,9 @@ def onenote_practice_detail_view(request: HttpRequest, practice_id: str) -> Json
     return JsonResponse(
         {
             "ok": True,
+            "practice_id": practice_id,
+            "date": str(state.get("date") or ""),
+            "section": str(state.get("section") or ""),
             "items": [
                 {
                     "id": qid,
@@ -1758,8 +2090,9 @@ def onenote_practice_view(request: HttpRequest) -> JsonResponse:
         return JsonResponse({"ok": False, "error": "选中的题目编号无效。"}, status=400)
     if len(set(ids)) != len(ids):
         return JsonResponse({"ok": False, "error": "选中的题目有重复，请重新选择。"}, status=400)
+    requested_practice = str(payload.get("practice_id") or "").strip()
     try:
-        result = open_practice(ids)
+        result = open_practice(ids, practice_id=requested_practice)
         return JsonResponse(result, status=200 if result["ok"] else 409)
     except OneNoteError as err:
         # 桥接前的失败（没开笔记本、选中的题已不在库）也要留下痕迹，否则只有
@@ -1811,14 +2144,18 @@ def onenote_open_view(request: HttpRequest, publication_id: str) -> JsonResponse
     try:
         wait = request.GET.get("wait") in {"1", "true", "yes"}
         object_id = str(request.GET.get("object_id") or "").strip() or None
-        if not object_id and request.body:
+        practice_page_id = str(request.GET.get("practice_page_id") or "").strip() or None
+        if request.body and (not object_id or not practice_page_id):
             try:
                 body = json.loads(request.body)
                 if isinstance(body, dict):
-                    object_id = str(body.get("object_id") or "").strip() or None
+                    object_id = object_id or str(body.get("object_id") or "").strip() or None
+                    practice_page_id = practice_page_id or str(body.get("practice_page_id") or "").strip() or None
             except (ValueError, TypeError):
-                object_id = None
-        if object_id:
+                pass
+        if practice_page_id:
+            result = open_page(publication, wait=wait, practice_page_id=practice_page_id)
+        elif object_id:
             result = open_page(publication, wait=wait, object_id=object_id)
         else:
             result = open_page(publication, wait=wait)
@@ -1832,10 +2169,14 @@ def onenote_open_view(request: HttpRequest, publication_id: str) -> JsonResponse
 
 @csrf_exempt
 def onenote_timeline_view(request: HttpRequest) -> JsonResponse:
-    """GET /api/library/onenote/timeline: 返回按天分组的个人刷题时间轴。"""
+    """GET /api/library/onenote/timeline: 返回按天分组的个人刷题时间轴（可按题筛选）。"""
     if request.method != "GET":
         return HttpResponseNotAllowed(["GET"])
-    return JsonResponse(build_onenote_timeline())
+    raw = str(request.GET.get("qid") or "").strip()
+    question_id = _parse_optional_uuid(raw)
+    if raw and question_id is None:
+        return JsonResponse({"ok": False, "error": "题目编号无效。"}, status=400)
+    return JsonResponse(build_onenote_timeline(question_id))
 
 
 @csrf_exempt

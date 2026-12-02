@@ -60,7 +60,7 @@ def parse_protocol_action(uri: str) -> dict | None:
         qid = urllib.parse.unquote(path_parts[0]).strip()
         return {"action": "question", "q": qid} if qid else None
 
-    if host == "practice" and len(path_parts) == 1 and re.fullmatch(r"[0-9a-f]{12}", path_parts[0]):
+    if host == "practice" and len(path_parts) == 1 and re.fullmatch(r"(?:\d{8}-)?[0-9a-f]{12}", path_parts[0]):
         return {"action": "practice", "practice_id": path_parts[0]}
 
     params = urllib.parse.parse_qs(parsed.query or "", keep_blank_values=False)

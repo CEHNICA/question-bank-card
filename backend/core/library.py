@@ -1200,6 +1200,23 @@ def _variant_peers_map(publications: list[PublishedQuestion]) -> dict[str, list[
     return out
 
 
+def _slim_onenote(record: object) -> object:
+    """列表只带最近几次练习的日期与链接；完整历史留在库里供时间轴使用。"""
+    if not isinstance(record, dict):
+        return record
+    practices = record.get("practices")
+    if not isinstance(practices, list) or not practices:
+        return record
+    slim = dict(record)
+    slim["practices"] = [
+        {key: item.get(key) for key in ("date", "section", "page_id", "url", "title", "count")}
+        for item in practices[:8]
+        if isinstance(item, dict)
+    ]
+    slim["practice_count"] = len(practices)
+    return slim
+
+
 def publication_json(
     publication: PublishedQuestion,
     *,
@@ -1259,7 +1276,7 @@ def publication_json(
         "subquestions": qtypes.subquestion_count((publication.content or {}).get("stem")),
         "tags": tags_of(publication.extras),
         "ai_answer": extras_dict.get("ai_answer"),
-        "onenote": extras_dict.get("onenote"),
+        "onenote": _slim_onenote(extras_dict.get("onenote")),
         "shared_onenote_solution_ids": extras_dict.get("shared_onenote_solution_ids") or [],
         "evidence_sources": _normalized_evidence_sources(publication.pk, extras_dict),
         "variant_group_id": variant_group_id,

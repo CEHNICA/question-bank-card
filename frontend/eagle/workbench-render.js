@@ -350,16 +350,21 @@
       const panel = document.getElementById('onenoteTimelinePanel');
       if (!panel) return;
       const days = (data && Array.isArray(data.days)) ? data.days : [];
+      const filteredQuestion = String((data && data.question_id) || '');
       const totalAttempts = Number((data && data.total_attempts) || 0);
       const totalQuestions = Number((data && data.total_questions) || 0);
       const headerHtml = `
         <div class="bg-white rounded-2xl border border-slate-200/90 px-5 py-4 flex flex-wrap items-center justify-between gap-3 shadow-xs">
           <div>
-            <h2 class="text-sm font-bold text-slate-900 flex items-center gap-2"><span>📅</span><span>OneNote 刷题时间轴</span></h2>
-            <p class="text-[11px] text-slate-500 mt-0.5">累计 ${totalAttempts} 次刷题记录 · 覆盖 ${totalQuestions} 道试题 · 点击任一节点直接回跳题卡或 OneNote 对应演算区</p>
+            <div class="flex items-center gap-2 flex-wrap">
+              <h2 class="text-sm font-bold text-slate-900">${filteredQuestion ? '这道题的 OneNote 记录' : 'OneNote 刷题时间轴'}</h2>
+              ${filteredQuestion ? '<span class="px-2 py-0.5 rounded-full text-[10px] font-medium bg-emerald-50 text-emerald-700 border border-emerald-200">只看这一题</span>' : ''}
+            </div>
+            <p class="text-[11px] text-slate-500 mt-0.5">累计 ${totalAttempts} 次刷题记录 · 覆盖 ${totalQuestions} 道试题 · 连续练习的每一页也会出现在这里，点击可直接回跳题卡或对应页面</p>
           </div>
           <div class="flex items-center gap-2">
-            <button type="button" onclick="loadOneNoteTimeline()" class="px-3 py-1.5 rounded-lg border border-slate-200 bg-white hover:bg-slate-50 text-xs font-medium text-slate-700 cursor-pointer">🔄 刷新</button>
+            ${filteredQuestion ? '<button type="button" onclick="clearOneNoteTimelineFilter()" class="px-3 py-1.5 rounded-lg border border-slate-200 bg-white hover:bg-slate-50 text-xs font-medium text-slate-700 cursor-pointer">看全部</button>' : ''}
+            <button type="button" onclick="loadOneNoteTimeline()" class="px-3 py-1.5 rounded-lg border border-slate-200 bg-white hover:bg-slate-50 text-xs font-medium text-slate-700 cursor-pointer">刷新</button>
             <button type="button" onclick="applyFolderNode('all')" class="px-3 py-1.5 rounded-lg border border-slate-200 bg-slate-50 hover:bg-slate-100 text-xs font-medium text-slate-700 cursor-pointer">返回题库</button>
           </div>
         </div>
@@ -367,9 +372,8 @@
       if (!days.length) {
         panel.innerHTML = headerHtml + `
           <div class="bg-white rounded-2xl border border-dashed border-slate-300 p-10 text-center space-y-2">
-            <div class="text-2xl">📝</div>
-            <div class="text-xs font-semibold text-slate-700">还没有 OneNote 刷题时间轴记录</div>
-            <p class="text-[11px] text-slate-400">选中任意试题，在右侧栏点击「去 OneNote 做题 (第1刷)」或「+ 第2刷」，每次书写坐标都会自动沉淀到这里。</p>
+            <div class="text-xs font-semibold text-slate-700">${filteredQuestion ? '这道题还没有 OneNote 记录' : '还没有 OneNote 刷题记录'}</div>
+            <p class="text-[11px] text-slate-400">选中试题后，在右侧栏点「记笔记」或批量「在 OneNote 连续做题」；每次练习都会按日期记在这里。</p>
           </div>
         `;
         return;
@@ -380,6 +384,8 @@
           const metaText = [item.source_filename, item.section, item.question_type, item.number ? `#${item.number}` : ''].filter(Boolean).join(' · ');
           const objArg = escapeInlineJsArg(item.object_id || '');
           const qidArg = escapeInlineJsArg(item.publication_id || '');
+          // 只有连续练习的页面才按 page_id 打开；单题笔记的刷次仍按 object_id 定位。
+          const pageArg = item.practice ? escapeInlineJsArg(item.page_id || '') : '';
           return `
             <div class="flex items-start justify-between gap-3 p-3 rounded-xl border border-slate-200/80 bg-slate-50/70 hover:bg-white hover:border-emerald-300 transition-colors">
               <div class="min-w-0 flex-1 space-y-1">
@@ -392,7 +398,7 @@
               </div>
               <div class="flex items-center gap-1.5 shrink-0">
                 <button type="button" onclick="jumpFromTimelineToQuestion('${qidArg}', false)" class="px-2.5 py-1 rounded-lg border border-slate-200 bg-white hover:bg-slate-100 text-[11px] font-medium text-slate-700 cursor-pointer">看题卡</button>
-                <button type="button" onclick="jumpFromTimelineToQuestion('${qidArg}', true, '${objArg}')" class="px-2.5 py-1 rounded-lg bg-purple-600 hover:bg-purple-700 text-[11px] font-semibold text-white cursor-pointer">直跳笔迹</button>
+                <button type="button" onclick="jumpFromTimelineToQuestion('${qidArg}', true, '${objArg}', '${pageArg}')" class="px-2.5 py-1 rounded-lg bg-purple-600 hover:bg-purple-700 text-[11px] font-semibold text-white cursor-pointer">直跳笔迹</button>
               </div>
             </div>
           `;

@@ -1712,42 +1712,75 @@
       }, 800);
     }
 
+    const ONENOTE_HISTORY_CHEVRON =
+      '<svg viewBox="0 0 16 16" fill="none" aria-hidden="true"><path d="M4 6.5 8 10.5l4-4" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"/></svg>';
+    let oneNoteHistoryCleanup = null;
+
+    function localDateKey() {
+      const now = new Date();
+      return [
+        now.getFullYear(),
+        String(now.getMonth() + 1).padStart(2, '0'),
+        String(now.getDate()).padStart(2, '0')
+      ].join('-');
+    }
+
+    function oneNotePracticeList(q) {
+      const record = q && q.onenote && typeof q.onenote === 'object' ? q.onenote : {};
+      const practices = Array.isArray(record.practices) ? record.practices.filter(item => item && item.page_id) : [];
+      const mainPageId = String(record.page_id || '');
+      const mainIsPractice =
+        record.kind === 'practice' || Boolean(practices[0] && String(practices[0].page_id) === mainPageId);
+      return { record, practices, mainPageId, mainIsPractice };
+    }
+
     function renderInspectorOneNoteBox(q) {
       const box = document.getElementById('metaOneNoteBox');
       if (!box) return;
       if (!q) {
         box.innerHTML = '';
         box.classList.add('hidden');
+        closeOneNoteHistory();
         return;
       }
       box.classList.remove('hidden');
+      const openPopover = document.getElementById('onenoteHistoryPopover');
+      if (openPopover && openPopover.dataset.qid !== String(q.id)) closeOneNoteHistory();
       const hasNote = hasQuestionOneNote(q);
       if (!hasNote) scheduleOneNotePrewarm(q.id);
-      const noteTitle = (q.onenote && q.onenote.title) || '已关联笔记页';
-      const attempts = (q.onenote && Array.isArray(q.onenote.attempts)) ? q.onenote.attempts : [];
+      const { practices, mainIsPractice } = oneNotePracticeList(q);
+      // 只有一条最新记录时不必再开一层菜单；有旧记录才出现下拉箭头。
+      const showHistory = mainIsPractice ? practices.length > 1 : practices.length > 0;
       const busyHere = oneNoteBusyQid === String(q.id);
-      const primaryLabel = busyHere
-        ? (hasNote ? '正在打开…' : '正在创建…')
-        : (hasNote ? '打开' : '记笔记');
+      const primaryLabel = busyHere ? (hasNote ? '正在打开…' : '正在创建…') : (hasNote ? '打开' : '记笔记');
       const primaryOnclick = hasNote
         ? `openOneNotePage('${escapeInlineJsArg(q.id)}')`
         : `startOneNoteAttempt('${escapeInlineJsArg(q.id)}')`;
-      const btnClass = busyHere
-        ? 'inline-flex items-center gap-1 px-2 py-0.5 rounded text-xs font-medium bg-purple-100 text-purple-700 border border-purple-200 cursor-wait whitespace-nowrap'
-        : 'inline-flex items-center gap-1 px-2 py-0.5 rounded text-xs transition-all cursor-pointer font-medium bg-purple-50 text-purple-700 border border-purple-200 hover:bg-purple-100 whitespace-nowrap';
+      const splitClass = `onenote-open-split${busyHere ? ' is-busy' : ''}`;
       box.innerHTML = `
-        <div class="flex items-center justify-between gap-2 py-0.5">
-          <span class="text-slate-400 shrink-0">OneNote:</span>
-          <div class="flex items-center gap-1 flex-wrap justify-end">
-            <button
-              type="button"
-              ${busyHere ? 'disabled' : `onclick="${primaryOnclick}"`}
-              class="${btnClass}"
-              title="${busyHere ? 'OneNote 正在处理，请稍候' : (hasNote ? '打开 OneNote 查看与书写：' + escapeHtml(noteTitle) : '在 OneNote 创建并打开本题笔记页')}"
-            >
-              ${busyHere ? '<span class="onenote-btn-spin" aria-hidden="true"></span>' : '<span>📝</span>'}
-              <span>${primaryLabel}</span>
-            </button>
+        <div class="onenote-inspector-row">
+          <span class="onenote-inspector-label">OneNote:</span>
+          <div class="onenote-inspector-actions">
+            <span class="${splitClass}">
+              <button
+                type="button"
+                ${busyHere ? 'disabled' : `onclick="${primaryOnclick}"`}
+                class="onenote-open-main"
+              >
+                ${busyHere ? '<span class="onenote-btn-spin" aria-hidden="true"></span>' : ''}
+                <span>${primaryLabel}</span>
+              </button>
+              ${showHistory ? `
+              <button
+                type="button"
+                class="onenote-open-toggle"
+                data-onenote-history-toggle
+                onclick="toggleOneNoteHistory('${escapeInlineJsArg(q.id)}', event)"
+                aria-label="选择哪一天的练习记录"
+                aria-expanded="false"
+              >${ONENOTE_HISTORY_CHEVRON}</button>
+              ` : ''}
+            </span>
             ${hasNote && !busyHere ? `
             <button
               type="button"
@@ -1767,6 +1800,92 @@
           </div>
         </div>
       `;
+    }
+
+    function closeOneNoteHistory() {
+      document.getElementById('onenoteHistoryPopover')?.remove();
+      document.querySelectorAll('[data-onenote-history-toggle]').forEach(button => {
+        button.setAttribute('aria-expanded', 'false');
+      });
+      if (oneNoteHistoryCleanup) {
+        oneNoteHistoryCleanup();
+        oneNoteHistoryCleanup = null;
+      }
+    }
+
+    function openOneNoteHistoryPage(qid, pageId) {
+      closeOneNoteHistory();
+      void openOneNotePage(qid, '', pageId);
+    }
+
+    function toggleOneNoteHistory(qid, event) {
+      if (event) {
+        event.preventDefault();
+        event.stopPropagation();
+      }
+      const trigger = event && event.currentTarget;
+      const existing = document.getElementById('onenoteHistoryPopover');
+      if (existing && existing.dataset.qid === String(qid)) {
+        closeOneNoteHistory();
+        return;
+      }
+      closeOneNoteHistory();
+      const q = questionsData.find(item => String(item.id) === String(qid));
+      if (!q || !trigger) return;
+      const { record, practices, mainIsPractice } = oneNotePracticeList(q);
+      if (!practices.length) return;
+      const today = localDateKey();
+      const total = Math.max(practices.length, Number(record.practice_count || 0));
+      const rows = practices.map((item, index) => {
+        const date = String(item.date || '');
+        const dayLabel = date === today ? '今天' : (date.length >= 10 ? date.slice(5) : '较早记录');
+        const number = practices.length - index;
+        const count = Number(item.count || 0);
+        const meta = `第 ${number} 次${count ? ` · ${count} 题` : ''}`;
+        const current = mainIsPractice && index === 0 ? ' is-current' : '';
+        return `
+          <button
+            type="button"
+            class="onenote-history-row${current}"
+            onclick="openOneNoteHistoryPage('${escapeInlineJsArg(qid)}', '${escapeInlineJsArg(item.page_id)}')"
+          >
+            <span class="onenote-history-date">${escapeHtml(dayLabel)}</span>
+            <span class="onenote-history-meta">${escapeHtml(meta)}</span>
+          </button>`;
+      }).join('');
+      const popover = document.createElement('div');
+      popover.id = 'onenoteHistoryPopover';
+      popover.className = 'onenote-history-popover';
+      popover.dataset.qid = String(qid);
+      popover.innerHTML = `
+        <div class="onenote-history-title">练习记录${total > practices.length ? ` · 共 ${total} 次` : ''}</div>
+        <div class="onenote-history-list">${rows}</div>
+        <button type="button" class="onenote-history-all" onclick="openOneNoteTimelineForQuestion('${escapeInlineJsArg(qid)}')">查看全部记录</button>
+      `;
+      document.body.appendChild(popover);
+      trigger.setAttribute('aria-expanded', 'true');
+      const rect = trigger.getBoundingClientRect();
+      const size = popover.getBoundingClientRect();
+      const width = size.width || 236;
+      const height = size.height || 160;
+      const below = window.innerHeight - rect.bottom;
+      popover.style.top = `${below >= height + 8 ? rect.bottom + 6 : Math.max(8, rect.top - height - 6)}px`;
+      popover.style.left = `${Math.max(8, Math.min(rect.right - width, window.innerWidth - width - 8))}px`;
+
+      const onDocClick = e => {
+        if (!popover.contains(e.target)) closeOneNoteHistory();
+      };
+      const onKey = e => {
+        if (e.key === 'Escape') closeOneNoteHistory();
+      };
+      setTimeout(() => document.addEventListener('click', onDocClick), 0);
+      document.addEventListener('keydown', onKey);
+      window.addEventListener('scroll', closeOneNoteHistory, true);
+      oneNoteHistoryCleanup = () => {
+        document.removeEventListener('click', onDocClick);
+        document.removeEventListener('keydown', onKey);
+        window.removeEventListener('scroll', closeOneNoteHistory, true);
+      };
     }
 
     function filterByFavorites() {
@@ -3002,7 +3121,8 @@
       { title: '正在操作 OneNote', detail: '正在打开这道题的笔记' },
       { title: '正在操作 OneNote', detail: '马上好' },
     ];
-    // 翻页用 OneNote 自己的 Ctrl + Page Up / Page Down，不在题面和提示里反复写。
+    // OneNote 自己的 Ctrl + Page Up / Page Down 仍可翻页；只在连续做题的等待条里
+    // 温柔提一次，不写进每一页，也不在题面上反复写。
 
     function oneNoteBusyBlocked() {
       if (!oneNoteBusyQid) return false;
@@ -3022,6 +3142,7 @@
       const bar = document.getElementById('onenoteBusyBar');
       const titleEl = document.getElementById('onenoteBusyTitle');
       const detailEl = document.getElementById('onenoteBusyDetail');
+      const hintEl = document.getElementById('onenoteBusyHint');
       if (bar) bar.classList.remove('hidden');
       const started = Date.now();
       let stepIndex = 0;
@@ -3032,6 +3153,10 @@
         if (titleEl) titleEl.textContent = step.title;
         if (detailEl) {
           detailEl.textContent = seconds > 0 ? `${step.detail} · 已用 ${seconds} 秒` : step.detail;
+        }
+        if (hintEl) {
+          hintEl.textContent = step.hint || '';
+          hintEl.classList.toggle('hidden', !step.hint);
         }
       };
       paint();
@@ -3053,6 +3178,11 @@
       oneNoteBusyTimer = null;
       const bar = document.getElementById('onenoteBusyBar');
       if (bar) bar.classList.add('hidden');
+      const hintEl = document.getElementById('onenoteBusyHint');
+      if (hintEl) {
+        hintEl.textContent = '';
+        hintEl.classList.add('hidden');
+      }
       refreshOneNoteBusyButton();
     }
 
@@ -3072,7 +3202,7 @@
       await startOneNoteAttempt(qid);
     }
 
-    async function openOneNotePage(qid, objectId = '') {
+    async function openOneNotePage(qid, objectId = '', practicePageId = '') {
       const q = questionsData.find(item => item.id === qid);
       if (!q || !q.onenote || (!q.onenote.url && !q.onenote.page_id)) {
         showToast('该题目尚未关联 OneNote 笔记', 'error');
@@ -3080,21 +3210,29 @@
       }
       if (oneNoteBusyBlocked()) return;
 
+      // 全屏时先让出前台，否则 OneNote 会被置顶的题有据压在后面。
+      releaseAppTopmostForExternalApp();
       // 统一交由本机后端通过 COM / 系统协议直接唤起 OneNote，不在前端点击 <a target="_blank">，
       // 避免 Edge/Chrome 应用窗口(--app)模式弹出多余的空白浏览器窗口。
       const token = showOneNoteBusy(qid, ONE_NOTE_OPEN_STEPS);
       try {
-        const fetchOpts = objectId
+        const payload = {};
+        if (objectId) payload.object_id = String(objectId);
+        if (practicePageId) payload.practice_page_id = String(practicePageId);
+        const fetchOpts = Object.keys(payload).length
           ? {
               method: 'POST',
               headers: { 'Content-Type': 'application/json', 'X-QB-Request': '1' },
-              body: JSON.stringify({ object_id: String(objectId) })
+              body: JSON.stringify(payload)
             }
           : { method: 'POST', headers: { 'X-QB-Request': '1' } };
         const resp = await fetch(`${API_BASE}/api/library/${qid}/onenote/open?wait=1`, fetchOpts);
         const data = await resp.json().catch(() => ({}));
         if (data.ok) {
-          showToast(objectId ? '已定位到 OneNote 指定刷题区' : '已在 OneNote 中打开', 'success');
+          const message = practicePageId
+            ? '已打开这天的练习页'
+            : (objectId ? '已定位到 OneNote 指定刷题区' : '已在 OneNote 中打开');
+          showToast(message, 'success');
           return;
         }
         showToast(data.error || '未能唤起 OneNote', 'error');
@@ -3109,6 +3247,7 @@
       const q = questionsData.find(item => item.id === qid);
       if (!q) return;
       if (oneNoteBusyBlocked()) return;
+      releaseAppTopmostForExternalApp();
       const token = showOneNoteBusy(qid, ONE_NOTE_CREATE_STEPS);
       try {
         const hadNote = hasQuestionOneNote(q);
@@ -3160,10 +3299,13 @@
         showToast('请勾选 2 到 50 道题开始连续练习', 'info');
         return false;
       }
+      // 全屏时先让出前台，OneNote 建好页后才能真的显示在最前面。
+      releaseAppTopmostForExternalApp();
       const token = showOneNoteBusy('practice', [
         {
           title: count === undefined ? '正在准备 OneNote 练习题' : `正在准备 ${count} 道 OneNote 练习题`,
           detail: '正在按顺序写进同一个分区',
+          hint: '小提示：OneNote 里 Ctrl+Alt+↑ / ↓ 切换题目',
         },
       ]);
       try {
@@ -3185,7 +3327,11 @@
           showError(data.error || '未能打开 OneNote 连续练习');
           return false;
         }
-        showToast('已打开第一题，可以从这里做起', 'success');
+        const practiceDay = String(data.date || '').slice(5);
+        showToast(
+          practiceDay ? `已打开 ${practiceDay} 的练习，可以从第一题做起` : '已打开第一题，可以从这里做起',
+          'success'
+        );
         return true;
       } catch (_) {
         showError('OneNote 连续练习请求失败，请重试');
@@ -3209,6 +3355,13 @@
           return;
         }
         if (dialog.open) return;
+        dialog.dataset.practiceId = practiceId;
+        const sessionEl = dialog.querySelector('[data-session]');
+        if (sessionEl) {
+          const session = String(data.section || data.date || '');
+          sessionEl.textContent = session;
+          sessionEl.hidden = !session;
+        }
         const items = data.items;
         const countEl = dialog.querySelector('[data-count]');
         let submitting = false;
@@ -3263,7 +3416,10 @@
           apply.disabled = true;
           render();
           status.textContent = '正在按新顺序写入…';
-          const ok = await openOneNotePractice({ ids: items.map(item => item.id) }, message => { status.textContent = message; });
+          const ok = await openOneNotePractice(
+            { ids: items.map(item => item.id), practice_id: practiceId },
+            message => { status.textContent = message; }
+          );
           submitting = false;
           apply.disabled = false;
           if (ok) dialog.close();
@@ -3277,12 +3433,16 @@
     }
 
     let oneNoteTimelineData = null;
+    let oneNoteTimelineQuestionId = '';
     async function loadOneNoteTimeline() {
       const panel = document.getElementById('onenoteTimelinePanel');
       if (!panel) return;
       panel.innerHTML = `<div class="bg-white rounded-2xl border border-slate-200 p-8 text-center text-xs text-slate-400">正在加载 OneNote 刷题时间轴…</div>`;
       try {
-        const resp = await fetch(`${API_BASE}/api/library/onenote/timeline`, {
+        const query = oneNoteTimelineQuestionId
+          ? `?qid=${encodeURIComponent(oneNoteTimelineQuestionId)}`
+          : '';
+        const resp = await fetch(`${API_BASE}/api/library/onenote/timeline${query}`, {
           headers: { 'X-QB-Request': '1' }
         });
         const data = await resp.json().catch(() => ({}));
@@ -3293,6 +3453,21 @@
         renderOneNoteTimeline(data);
       } catch (err) {
         panel.innerHTML = `<div class="bg-white rounded-2xl border border-rose-200 p-6 text-center text-xs text-rose-600">${escapeHtml(err.message || '加载时间轴失败')}</div>`;
+      }
+    }
+
+    function openOneNoteTimelineForQuestion(qid) {
+      closeOneNoteHistory();
+      oneNoteTimelineQuestionId = String(qid || '');
+      filterState.smartFilter = 'onenote_timeline';
+      filterState.folderType = 'smart';
+      applyFilters();
+    }
+
+    function clearOneNoteTimelineFilter() {
+      oneNoteTimelineQuestionId = '';
+      if (filterState.smartFilter === 'onenote_timeline') {
+        void loadOneNoteTimeline();
       }
     }
 
@@ -6401,6 +6576,7 @@
     }
 
     function applyFilters() {
+      if (filterState.smartFilter !== 'onenote_timeline') oneNoteTimelineQuestionId = '';
       if (filterState.folderType === 'trash') {
         const container = document.getElementById('questionListContainer');
         if (container) container.innerHTML = '';
@@ -19001,6 +19177,10 @@
     window.openFolderOneNotePractice = openFolderOneNotePractice;
     window.openOneNoteAttempt = openOneNoteAttempt;
     window.loadOneNoteTimeline = loadOneNoteTimeline;
+    window.openOneNoteTimelineForQuestion = openOneNoteTimelineForQuestion;
+    window.clearOneNoteTimelineFilter = clearOneNoteTimelineFilter;
+    window.toggleOneNoteHistory = toggleOneNoteHistory;
+    window.openOneNoteHistoryPage = openOneNoteHistoryPage;
     window.jumpFromTimelineToQuestion = jumpFromTimelineToQuestion;
     window.openEaglePreferencesModal = openEaglePreferencesModal;
     window.closeEaglePreferencesModal = closeEaglePreferencesModal;
