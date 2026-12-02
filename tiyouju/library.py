@@ -146,6 +146,9 @@ def cmd_onenote(client: Client, args) -> dict:
         q = str(getattr(args, "q", None) or "").strip()
         if q:
             query["q"] = q
+        days = getattr(args, "days", None)
+        if days is not None:
+            query["days"] = str(max(1, min(3650, int(days))))
         return client.get("/api/library/onenote/notes?" + urllib.parse.urlencode(query))
     if action == "read":
         raw_ref = " ".join(getattr(args, "ref", None) or []).strip()

@@ -17,13 +17,14 @@ import threading
 import time
 import uuid
 import xml.etree.ElementTree as ET
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any
 
 from django.conf import settings
 from django.http import HttpRequest, HttpResponseNotAllowed, JsonResponse
 from django.shortcuts import get_object_or_404
+from django.utils import timezone
 from django.views.decorators.csrf import csrf_exempt
 
 from . import library, library_folders, qtypes
@@ -955,6 +956,7 @@ def _record_practice(
 ) -> dict:
     """把这次练习页记进题目的练习历史；没有单题笔记时，最新一次就是默认入口。"""
     created_iso, created_date, _created_hm = _format_attempt_stamp()
+    now_iso = datetime.now(UTC).isoformat()
     page_id = str(page.get("id") or "").strip()
     link = str(page.get("link") or "")
     extras = dict(publication.extras or {})
@@ -963,10 +965,13 @@ def _record_practice(
     entries = _practice_entries(record)
     existing = next((item for item in entries if str(item.get("page_id") or "") == page_id), None)
     if existing is not None:
-        # 同一次练习再次调整题序：页面已经在历史里，别把页上的「＋」重做区冲掉。
+        # 同一次练习再次调整题序或重新打开：页面已经在历史里，别把页上的「＋」重做区冲掉。
         existing["section"] = section or str(existing.get("section") or "")
         existing["url"] = link or str(existing.get("url") or "")
         existing["count"] = int(count)
+        existing["last_opened_at"] = now_iso
+        record["last_opened_at"] = now_iso
+        record["last_active_at"] = now_iso
         record["practices"] = entries
         extras["onenote"] = record
         _save_onenote_extras(publication, extras)
@@ -1008,6 +1013,7 @@ def _record_practice(
         remaining.insert(0, _practice_entry_from_record(record))
     remaining.insert(0, entry)
     record["practices"] = remaining[:PRACTICE_HISTORY_LIMIT]
+    record["last_active_at"] = now_iso
     if practice_record:
         record.update(
             {
@@ -1016,7 +1022,7 @@ def _record_practice(
                 "title": title,
                 "notebook": notebook,
                 "section": section,
-                "updated_at": datetime.now(UTC).isoformat(),
+                "updated_at": now_iso,
                 "kind": "practice",
                 "attempts": initial_attempts,
             }
@@ -1026,6 +1032,91 @@ def _record_practice(
     extras["onenote"] = record
     _save_onenote_extras(publication, extras)
     return record
+
+
+def has_onenote_link(record: Any) -> bool:
+    """判断 extras.onenote 是否已有效绑定 OneNote 页面或链接。"""
+    return isinstance(record, dict) and bool(
+        str(record.get("page_id") or "").strip() or str(record.get("url") or "").strip()
+    )
+
+
+def _parse_activity_dt(raw: Any) -> datetime | None:
+    if isinstance(raw, datetime):
+        return timezone.make_aware(raw, UTC) if timezone.is_naive(raw) else raw
+    text = str(raw or "").strip()
+    if not text:
+        return None
+    if re.fullmatch(r"\d{4}-\d{2}-\d{2}", text):
+        try:
+            local_tz = datetime.now().astimezone().tzinfo or UTC
+            return datetime.strptime(text, "%Y-%m-%d").replace(hour=12, tzinfo=local_tz).astimezone(UTC)
+        except ValueError:
+            return None
+    normalized = text[:-1] + "+00:00" if text.endswith("Z") else text
+    try:
+        parsed = datetime.fromisoformat(normalized)
+    except ValueError:
+        return None
+    if timezone.is_naive(parsed):
+        local_tz = datetime.now().astimezone().tzinfo or UTC
+        return parsed.replace(tzinfo=local_tz).astimezone(UTC)
+    return parsed.astimezone(UTC)
+
+
+def onenote_activity_dt(record: Any, *, fallback: datetime | None = None) -> datetime | None:
+    """提取一条题目关联 OneNote 的最近活动时间（新建、打开、重做、连续练习）。"""
+    if not has_onenote_link(record):
+        return None
+    best: datetime | None = None
+
+    def bump(raw: Any) -> None:
+        nonlocal best
+        dt = _parse_activity_dt(raw)
+        if dt is not None and (best is None or dt > best):
+            best = dt
+
+    for key in ("last_active_at", "last_opened_at", "updated_at"):
+        bump(record.get(key))
+    for item in record.get("attempts") or ():
+        if isinstance(item, dict):
+            bump(item.get("created_at") or item.get("date"))
+    for item in record.get("practices") or ():
+        if isinstance(item, dict):
+            bump(item.get("last_opened_at") or item.get("created_at") or item.get("date"))
+    if best is not None:
+        return best
+    if fallback is not None:
+        return timezone.make_aware(fallback, UTC) if timezone.is_naive(fallback) else fallback
+    return None
+
+
+def onenote_activity_iso(record: Any) -> str:
+    dt = onenote_activity_dt(record)
+    return dt.isoformat() if dt is not None else ""
+
+
+def _touch_onenote_activity(
+    publication: PublishedQuestion, *, practice_page_id: str | None = None
+) -> dict[str, Any]:
+    """记录一次打开 OneNote 的最近处理时间，不覆盖旧笔记原本的 updated_at。"""
+    extras = dict(publication.extras or {})
+    record = extras.get("onenote")
+    if not isinstance(record, dict):
+        return {}
+    now_iso = datetime.now(UTC).isoformat()
+    updated = dict(record)
+    updated["last_opened_at"] = now_iso
+    updated["last_active_at"] = now_iso
+    if practice_page_id and isinstance(updated.get("practices"), list):
+        practices = [dict(item) if isinstance(item, dict) else item for item in updated["practices"]]
+        for entry in practices:
+            if isinstance(entry, dict) and str(entry.get("page_id") or "") == practice_page_id:
+                entry["last_opened_at"] = now_iso
+        updated["practices"] = practices
+    extras["onenote"] = updated
+    _save_onenote_extras(publication, extras)
+    return updated
 
 
 def _save_onenote_extras(publication: PublishedQuestion, extras: dict) -> None:
@@ -1056,6 +1147,7 @@ def _save_onenote_record(publication: PublishedQuestion, onenote_record: dict[st
 
 def _new_page_record(data: dict, title: str, notebook: str, section: str, *, kind: str = "note") -> dict:
     created_iso, created_date, _created_hm = _format_attempt_stamp()
+    now_iso = datetime.now(UTC).isoformat()
     link = str(data.get("link") or "")
     outline_id = str(data.get("outlineId") or "").strip()
     return {
@@ -1065,7 +1157,8 @@ def _new_page_record(data: dict, title: str, notebook: str, section: str, *, kin
         "notebook": notebook,
         "section": section,
         "kind": kind,
-        "updated_at": datetime.now(UTC).isoformat(),
+        "updated_at": now_iso,
+        "last_active_at": now_iso,
         "attempts": [
             {
                 "attempt": 1,
@@ -1097,8 +1190,9 @@ def create_or_sync_page(publication: PublishedQuestion) -> dict[str, Any]:
             # 之后再点「去 OneNote」= 打开，不是重建。
             if existing_url:
                 shell_open_onenote(existing_url)
-            open_page(publication)
-            return dict(existing_onenote)
+            opened = open_page(publication)
+            updated_note = opened.get("onenote") if isinstance(opened, dict) else None
+            return dict(updated_note) if isinstance(updated_note, dict) else dict(existing_onenote)
 
     # 只吃缓存 / 本地裁片；没有时在后台线程渲染，与下面的 COM 查分区并行，不再串行相加。
     png = cached_question_image(publication) or _source_image_png(publication)
@@ -1472,8 +1566,10 @@ def start_attempt(publication: PublishedQuestion) -> dict[str, Any]:
     }
 
     updated_attempts = [a for a in prev_attempts if isinstance(a, dict)] + [attempt_entry]
+    now_iso = datetime.now(UTC).isoformat()
     updated_record = dict(existing)
-    updated_record["updated_at"] = datetime.now(UTC).isoformat()
+    updated_record["updated_at"] = now_iso
+    updated_record["last_active_at"] = now_iso
     updated_record["attempts"] = updated_attempts
     # 当前页如果是连续练习的最新一页，练习历史里的同一条也要跟着更新，
     # 否则时间轴会以为它只有第一次练习。
@@ -1568,8 +1664,10 @@ def open_page(
             if _is_practice_record(record) and _practice_entries(record):
                 raise OneNoteError("最近一次练习页没能打开，可能被删除或移动了；在「打开」右侧换一天试试。")
             raise OneNoteError("未能唤起 OneNote，请确认桌面版 OneNote 已启动并打开对应笔记本。")
-        return {"ok": True, "opened": True, "focused": True, "onenote": record, "deferred": False}
+        updated_record = _touch_onenote_activity(publication, practice_page_id=requested_page or None) or record
+        return {"ok": True, "opened": True, "focused": True, "onenote": updated_record, "deferred": False}
 
+    updated_record = _touch_onenote_activity(publication, practice_page_id=requested_page or None) or record
     refine_kwargs = {"object_id": target_object_id} if target_object_id else {}
     threading.Thread(
         target=_refine_open,
@@ -1578,7 +1676,7 @@ def open_page(
         name=f"onenote-open-{publication.pk}",
         daemon=True,
     ).start()
-    return {"ok": True, "opened": True, "focused": False, "onenote": record, "deferred": True}
+    return {"ok": True, "opened": True, "focused": False, "onenote": updated_record, "deferred": True}
 
 
 def _crop_and_compress_onenote_page(img, *, max_long_side: int = 1280, pad_px: int = 24) -> bytes:
@@ -1836,9 +1934,16 @@ def _parse_optional_uuid(raw: str | None) -> str | None:
         return None
 
 
-def list_linked_notes(*, limit: int = 50, paper_id: str | None = None, query: str = "") -> dict[str, Any]:
+def list_linked_notes(
+    *, limit: int = 50, paper_id: str | None = None, query: str = "", days: int | None = None
+) -> dict[str, Any]:
     """只读列出已关联 OneNote 笔记的正式入库题目，供 AI Agent 浏览与按需阅读。"""
     clamped_limit = max(1, min(100, int(limit)))
+    cutoff: datetime | None = None
+    if days is not None:
+        if not 1 <= int(days) <= 3650:
+            raise OneNoteError("days 参数应在 1 到 3650 之间。")
+        cutoff = timezone.now() - timedelta(days=int(days))
     qs = PublishedQuestion.objects.filter(status=PublishedQuestion.Status.PUBLISHED).only(
         "id", "paper_id", "source_filename", "number", "question_type", "content", "extras", "published_at"
     )
@@ -1853,7 +1958,10 @@ def list_linked_notes(*, limit: int = 50, paper_id: str | None = None, query: st
     for pub in qs:
         extras = pub.extras if isinstance(pub.extras, dict) else {}
         onenote = extras.get("onenote")
-        if not isinstance(onenote, dict) or (not onenote.get("page_id") and not onenote.get("url")):
+        if not has_onenote_link(onenote):
+            continue
+        activity_dt = onenote_activity_dt(onenote)
+        if cutoff is not None and (activity_dt is None or activity_dt < cutoff):
             continue
         pid = str(pub.pk)
         short_id = f"Q-{pid.replace('-', '')[:8].lower()}"
@@ -1874,8 +1982,9 @@ def list_linked_notes(*, limit: int = 50, paper_id: str | None = None, query: st
                 continue
 
         updated_at = str(onenote.get("updated_at") or "")
+        activity_iso = activity_dt.isoformat() if activity_dt is not None else ""
         published_iso = pub.published_at.isoformat() if pub.published_at else ""
-        sort_key = updated_at or published_iso
+        sort_key = activity_iso or updated_at or published_iso
         raw_attempts = onenote.get("attempts")
         attempts: list[Any] = raw_attempts if isinstance(raw_attempts, list) else []
         matched.append(
@@ -1898,6 +2007,7 @@ def list_linked_notes(*, limit: int = 50, paper_id: str | None = None, query: st
                         "notebook_name": str(onenote.get("notebook_name") or ""),
                         "section_name": str(onenote.get("section_name") or ""),
                         "updated_at": updated_at,
+                        "last_active_at": activity_iso,
                     },
                 },
             )
@@ -2189,10 +2299,17 @@ def onenote_notes_list_view(request: HttpRequest) -> JsonResponse:
         limit = int(raw_limit)
     except ValueError:
         return JsonResponse({"ok": False, "error": "limit 参数必须为整数"}, status=400)
+    raw_days = str(request.GET.get("days") or "").strip()
+    days: int | None = None
+    if raw_days:
+        try:
+            days = int(raw_days)
+        except ValueError:
+            return JsonResponse({"ok": False, "error": "days 参数必须为整数"}, status=400)
     paper_id = str(request.GET.get("document") or "").strip() or None
     query = str(request.GET.get("q") or "").strip()
     try:
-        return JsonResponse(list_linked_notes(limit=limit, paper_id=paper_id, query=query))
+        return JsonResponse(list_linked_notes(limit=limit, paper_id=paper_id, query=query, days=days))
     except OneNoteError as err:
         return JsonResponse({"ok": False, "error": str(err)}, status=400)
 

@@ -92,6 +92,7 @@
       chapter: '',
       smartFilter: '',
       recentWindow: '',          // smartFilter === 'recent' 时生效：'7d' | '30d' | '60d' | '90d' | 'any' | 'older_30d' | 'older_60d'
+      recentOnlyOneNote: false,  // smartFilter === 'recent' 时的叠加开关：仅看在 OneNote 处理过的题目
       questionTypes: [],
       difficultyStars: [],
       hasAnswer: false,
@@ -500,16 +501,66 @@
     }
 
     function updateRecentViewBadges() {
-      const winKey = (filterState && filterState.smartFilter === 'recent')
+      const isRecentActive = Boolean(filterState && filterState.smartFilter === 'recent');
+      const winKey = isRecentActive
         ? resolveRecentWindowKey(filterState.recentWindow)
         : readPreferredRecentWindow();
-      const count = countRecentViewedQuestions(winKey);
+      const onlyOneNote = isRecentActive && Boolean(filterState.recentOnlyOneNote);
+      const count = countRecentViewedQuestions(winKey, { onlyOneNote });
       const menuEl = document.getElementById('menuBadgeRecent');
       if (menuEl) menuEl.innerText = String(count);
       const treeRow = document.getElementById('ftree-smart:recent');
       if (treeRow && treeRow.lastElementChild) {
         treeRow.lastElementChild.textContent = String(count);
       }
+    }
+
+    function applySyncedViewsPayload(data) {
+      const syncedMap = (data && data.items && typeof data.items === 'object') ? data.items : {};
+      const byId = new Map(questionsData.map(q => [String(q.id), q]));
+      Object.keys(syncedMap).forEach(id => {
+        const info = syncedMap[id];
+        const target = byId.get(id);
+        if (!target || !info || !info.last_viewed_at) return;
+        const ms = Date.parse(String(info.last_viewed_at));
+        if (Number.isFinite(ms) && ms >= (target.lastViewedMs || 0)) {
+          target.lastViewedAt = info.last_viewed_at;
+          target.lastViewedMs = ms;
+        }
+        if (typeof info.view_count === 'number' && info.view_count > (target.viewCount || 0)) {
+          target.viewCount = info.view_count;
+        }
+      });
+      updateRecentViewBadges();
+    }
+
+    function persistRecentQuestionViewsBatch(qids, nowMs) {
+      if (typeof fetch !== 'function') return;
+      const ts = Number(nowMs) || Date.now();
+      const payloadItems = [];
+      for (let i = 0; i < (qids || []).length; i++) {
+        const id = String(qids[i] || '').trim();
+        if (!_isUuidString(id)) continue;
+        const lastPosted = _recentViewPostAtById.get(id) || 0;
+        if (ts - lastPosted < EAGLE_RECENT_POST_DEBOUNCE_MS) continue;
+        _recentViewPostAtById.set(id, ts);
+        payloadItems.push({ id, at: ts });
+      }
+      if (!payloadItems.length) return;
+      fetch(`${API_BASE}/api/library/views/sync`, {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          'X-QB-Request': '1',
+          'Referer': window.location.href
+        },
+        body: JSON.stringify({ items: payloadItems })
+      })
+        .then(res => (res.ok ? res.json() : null))
+        .then(data => {
+          if (data) applySyncedViewsPayload(data);
+        })
+        .catch(() => { /* 离线或测试环境忽略 */ });
     }
 
     function persistRecentQuestionView(qid, nowMs) {
@@ -575,39 +626,30 @@
         });
         if (!res.ok) return;
         const data = await res.json();
-        const syncedMap = (data && data.items && typeof data.items === 'object') ? data.items : {};
-        Object.keys(syncedMap).forEach(id => {
-          const info = syncedMap[id];
-          const target = byId.get(id);
-          if (!target || !info || !info.last_viewed_at) return;
-          const ms = Date.parse(String(info.last_viewed_at));
-          if (Number.isFinite(ms) && ms > (target.lastViewedMs || 0)) {
-            target.lastViewedAt = info.last_viewed_at;
-            target.lastViewedMs = ms;
-          }
-          if (typeof info.view_count === 'number' && info.view_count > (target.viewCount || 0)) {
-            target.viewCount = info.view_count;
-          }
-        });
-        updateRecentViewBadges();
+        applySyncedViewsPayload(data);
         if (filterState.smartFilter === 'recent') applyFilters();
       } catch (_) { /* 忽略同步失败 */ }
     }
 
-    async function ensureRecentViewedLoaded(rawWindow) {
+    async function ensureRecentViewedLoaded(rawWindow, opts) {
       if (typeof fetch !== 'function') return;
       if (!libraryOnDemandMode && !libraryBackgroundPending && questionsData.length >= libraryTotalCount) return;
       const winKey = resolveRecentWindowKey(rawWindow);
-      if (_recentWindowLoadInFlight.has(winKey)) return _recentWindowLoadInFlight.get(winKey);
+      const onlyOneNote = Boolean(opts && opts.onlyOneNote);
+      const cacheKey = onlyOneNote ? `${winKey}:onenote` : winKey;
+      if (_recentWindowLoadInFlight.has(cacheKey)) return _recentWindowLoadInFlight.get(cacheKey);
       const spec = parseRecentWindowSpec(winKey);
-      const sortParam = spec.mode === 'older' ? 'viewed_asc' : 'viewed_desc';
+      const sortParam = onlyOneNote
+        ? (spec.mode === 'older' ? 'onenote_asc' : 'onenote_desc')
+        : (spec.mode === 'older' ? 'viewed_asc' : 'viewed_desc');
+      const sourceParam = onlyOneNote ? '&viewed_source=onenote' : '';
       const job = (async () => {
         try {
           let offset = 0;
           const pageSize = 500;
           let addedAny = false;
           while (offset < 2000) {
-            const url = `${API_BASE}/api/library?viewed=${encodeURIComponent(winKey)}&sort=${sortParam}&bulk=1&limit=${pageSize}&offset=${offset}&slim=1`;
+            const url = `${API_BASE}/api/library?viewed=${encodeURIComponent(winKey)}${sourceParam}&sort=${sortParam}&bulk=1&limit=${pageSize}&offset=${offset}&slim=1`;
             const res = await fetch(url, { headers: { 'X-QB-Request': '1', 'Referer': window.location.href } });
             if (!res.ok) break;
             const data = await res.json();
@@ -632,10 +674,10 @@
         } catch (err) {
           console.warn('Load recent viewed batch failed:', err);
         } finally {
-          _recentWindowLoadInFlight.delete(winKey);
+          _recentWindowLoadInFlight.delete(cacheKey);
         }
       })();
-      _recentWindowLoadInFlight.set(winKey, job);
+      _recentWindowLoadInFlight.set(cacheKey, job);
       return job;
     }
 
@@ -2497,11 +2539,12 @@
     /**
      * 按资料补拉已入库题（分页 /api/library?document=），禁止走 paper_detail 整卷裁片。
      */
-    async function ensureDocumentQuestionsLoaded(paperId, targetPaper, wantTotal) {
+    async function ensureDocumentQuestionsLoaded(paperId, targetPaper, wantTotal, opts = null) {
       const key = String(paperId || '');
-      if (!key) return;
+      if (!key) return { ok: true, loadError: '' };
       if (_documentLoadInFlight.has(key)) return _documentLoadInFlight.get(key);
-      const sentinel = document.getElementById('chunkSentinel');
+      const silentSentinel = Boolean(opts && opts.silentSentinel);
+      const sentinel = silentSentinel ? null : document.getElementById('chunkSentinel');
       const label = (targetPaper && (targetPaper.name || targetPaper.filename)) || '资料';
       const job = (async () => {
         if (sentinel) sentinel.innerText = `正在载入《${label}》的已入库试题...`;
@@ -2554,14 +2597,17 @@
           if (sentinel) sentinel.innerText = `— ${tail} —`;
           showToast(tail, 'error');
         }
+        return { ok: !loadError, loadError };
       })().catch(err => {
         console.warn('Failed to load published questions for document:', err);
-        const tail = `《${label}》没有载入完：${(err && err.message) || '读取失败'}。再点一次这份资料可重试。`;
+        const errMsg = (err && err.message) || '读取失败';
+        const tail = `《${label}》没有载入完：${errMsg}。再点一次这份资料可重试。`;
         if (sentinel) sentinel.innerText = `— ${tail} —`;
         showToast(tail, 'error');
+        return { ok: false, loadError: errMsg };
       });
       _documentLoadInFlight.set(key, job);
-      try { await job; } finally { _documentLoadInFlight.delete(key); }
+      try { return await job; } finally { _documentLoadInFlight.delete(key); }
     }
 
     async function loadRealData() {
@@ -2787,6 +2833,11 @@
           if ((item.viewCount || 0) > (prev.viewCount || 0)) {
             prev.viewCount = item.viewCount;
           }
+          if (item.onenote && typeof questionOneNoteActivityMs === 'function') {
+            if (questionOneNoteActivityMs(item) >= questionOneNoteActivityMs(prev)) {
+              prev.onenote = item.onenote;
+            }
+          }
           return;
         }
         existingById.set(key, item);
@@ -2841,6 +2892,7 @@
       }
       if (filterState.smartFilter === 'recent') {
         p.set('viewed', resolveRecentWindowKey(filterState.recentWindow));
+        if (filterState.recentOnlyOneNote) p.set('viewed_source', 'onenote');
       }
       return p;
     }
@@ -2873,8 +2925,12 @@
       serverSearchLoading = true;
       try {
         const extra = buildServerLibraryFilterParams(q).toString();
+        const recentOlder = parseRecentWindowSpec(resolveRecentWindowKey(filterState.recentWindow)).mode === 'older';
+        const recentSortParam = filterState.recentOnlyOneNote
+          ? (recentOlder ? 'onenote_asc' : 'onenote_desc')
+          : (recentOlder ? 'viewed_asc' : 'viewed_desc');
         const url = filterState.smartFilter === 'recent'
-          ? `${API_BASE}/api/library?sort=${parseRecentWindowSpec(resolveRecentWindowKey(filterState.recentWindow)).mode === 'older' ? 'viewed_asc' : 'viewed_desc'}&bulk=1&limit=200&offset=${offset}&slim=1${extra ? '&' + extra : ''}`
+          ? `${API_BASE}/api/library?sort=${recentSortParam}&bulk=1&limit=200&offset=${offset}&slim=1${extra ? '&' + extra : ''}`
           : `${API_BASE}/api/library?bulk=1&limit=200&offset=${offset}&slim=1&sort=display${extra ? '&' + extra : ''}`;
         const res = await fetch(url, {
           headers: { 'X-QB-Request': '1', 'Referer': window.location.href }
@@ -3343,6 +3399,7 @@
         menuHtml += treeMenuDivider();
         menuHtml += treeMenuHeader('项目: ' + escapeHtml(targetPaper.name));
         menuHtml += '<div class="space-y-0.5">';
+        menuHtml += treeMenuItem('📓', '去 OneNote 做题', `hideEagleContextMenu(); openFolderNodeOneNote('${safeParentKey}');`);
         menuHtml += treeMenuItem('☁️', '上传到资源社区…', `openCommunityPublishModal('${escapeInlineJsArg(targetPaper.id)}'); hideEagleContextMenu();`);
         menuHtml += treeMenuItem('✏️', '重命名此入库项目 (F2)', `startRenamePaper('${targetPaper.id}'); hideEagleContextMenu();`);
         menuHtml += treeMenuItem('📄', '查看原卷扫描核验件', `openOriginalPaperModal('${targetPaper.id}', 0, '${escapeHtml(targetPaper.name)}'); hideEagleContextMenu();`);
@@ -3489,6 +3546,13 @@
         const resp = await fetch(`${API_BASE}/api/library/${qid}/onenote/open?wait=1`, fetchOpts);
         const data = await resp.json().catch(() => ({}));
         if (data.ok) {
+          if (data.onenote && typeof data.onenote === 'object') {
+            q.onenote = data.onenote;
+          } else {
+            const nowIso = new Date().toISOString();
+            q.onenote = Object.assign({}, q.onenote, { last_opened_at: nowIso, last_active_at: nowIso });
+          }
+          if (typeof updateRecentViewBadges === 'function') updateRecentViewBadges();
           const message = practicePageId
             ? '已打开这天的练习页'
             : (objectId ? '已定位到 OneNote 指定刷题区' : '已在 OneNote 中打开');
@@ -3546,11 +3610,414 @@
       await openOneNotePractice({ ids: Array.from(ids) });
     }
 
+    function resolveFolderTreeNode(nodeId) {
+      const key = String(nodeId || '').trim();
+      if (!key) return null;
+      const registered = (typeof folderNodeRegistry !== 'undefined' && folderNodeRegistry && typeof folderNodeRegistry.get === 'function')
+        ? folderNodeRegistry.get(key)
+        : null;
+      if (registered) return registered;
+      if (key === 'all') return { id: 'all', type: 'all', label: '全部题库', children: [] };
+      if (key.startsWith('smart:')) {
+        return { id: key, type: 'smart', smartKey: key.slice('smart:'.length), label: key, children: [] };
+      }
+      if (key.startsWith('userfolder:')) {
+        const fid = key.slice('userfolder:'.length);
+        const uf = typeof readUserFolders === 'function' ? readUserFolders().find(f => String(f.id) === fid) : null;
+        return { id: key, type: 'userfolder', folderId: fid, label: (uf && uf.name) || key, children: [] };
+      }
+      if (key.startsWith('paper:') || key.startsWith('book:')) {
+        const isBook = key.startsWith('book:');
+        const pid = key.slice(isBook ? 5 : 6);
+        const paper = (typeof papersData !== 'undefined' && Array.isArray(papersData))
+          ? papersData.find(p => String(p.id) === pid)
+          : null;
+        return { id: key, type: isBook ? 'book' : 'paper', paperId: pid, label: (paper && paper.name) || key, children: [] };
+      }
+      if (key.startsWith('custom:')) {
+        const cid = key.slice('custom:'.length);
+        const csf = typeof readCustomSmartFolders === 'function'
+          ? readCustomSmartFolders().find(c => String(c.id) === cid)
+          : null;
+        return { id: key, type: 'custom', customId: cid, label: (csf && csf.name) || key, children: [] };
+      }
+      if (key.startsWith('tag:')) {
+        const tid = key.slice('tag:'.length);
+        const list = (typeof tagCatalogue !== 'undefined' && Array.isArray(tagCatalogue)) ? tagCatalogue : [];
+        const byId = new Map(list.map(t => [String(t.id), t]));
+        const rootTag = byId.get(tid);
+        if (!rootTag) return null;
+        const buildNode = (t, seen) => {
+          const curId = String(t.id);
+          if (seen.has(curId)) return null;
+          seen.add(curId);
+          const kids = list
+            .filter(item => item && item.active !== false && Array.isArray(item.parent_ids) && item.parent_ids.map(String).includes(curId))
+            .map(item => buildNode(item, seen))
+            .filter(Boolean);
+          return { id: 'tag:' + curId, type: 'tag', tagId: curId, label: t.name || curId, children: kids };
+        };
+        return buildNode(rootTag, new Set());
+      }
+      return null;
+    }
+
+    function buildFolderNodeFilterSpec(node) {
+      if (!node) return null;
+      const currentSort = (typeof filterState !== 'undefined' && filterState && filterState.sortBy)
+        ? filterState.sortBy
+        : 'number';
+      if (node.type === 'all') {
+        return { folderType: 'all', sortBy: currentSort };
+      }
+      if (node.type === 'userfolder') {
+        return node.folderId ? { folderType: 'userfolder', userFolderId: node.folderId, sortBy: currentSort } : null;
+      }
+      if (node.type === 'paper' || node.type === 'book') {
+        return node.paperId
+          ? { folderType: node.type, paperId: node.paperId, folderPaperIds: [node.paperId], sortBy: currentSort }
+          : null;
+      }
+      if (node.type === 'bookchapter') {
+        return {
+          folderType: 'bookchapter',
+          folderSections: [{
+            paperId: node.paperId,
+            kind: 'chapter',
+            value: node.chapterNo,
+            groupName: node.chapterGroupName || ''
+          }],
+          sortBy: currentSort
+        };
+      }
+      if (node.type === 'booksection') {
+        return {
+          folderType: 'booksection',
+          folderSections: [{
+            paperId: node.paperId,
+            kind: 'section',
+            chapterNo: node.chapterNo,
+            groupName: node.chapterGroupName || '',
+            value: node.sectionName,
+            matchMode: node.sectionMatchMode || 'exact'
+          }],
+          sortBy: currentSort
+        };
+      }
+      if (node.type === 'tag') {
+        const tagIds = typeof collectTagIds === 'function'
+          ? collectTagIds(node)
+          : (node.tagId ? [node.tagId] : []);
+        if (!tagIds.length) return null;
+        return { folderType: 'tag', folderTagIds: tagIds, sortBy: currentSort };
+      }
+      if (node.type === 'group') {
+        const folderPaperIds = [];
+        const folderTagIds = [];
+        const groupUserFolderIds = [];
+        (node.children || []).forEach(c => {
+          if (!c) return;
+          if (c.type === 'paper' || c.type === 'book') folderPaperIds.push(c.paperId);
+          else if (c.type === 'tag') {
+            const tids = typeof collectTagIds === 'function' ? collectTagIds(c) : (c.tagId ? [c.tagId] : []);
+            folderTagIds.push.apply(folderTagIds, tids);
+          } else if (c.type === 'userfolder' && c.folderId) {
+            groupUserFolderIds.push(c.folderId);
+          }
+        });
+        if (!folderPaperIds.length && !folderTagIds.length && !groupUserFolderIds.length) return null;
+        return {
+          folderType: 'group',
+          folderPaperIds,
+          folderTagIds,
+          _groupUserFolderIds: groupUserFolderIds,
+          sortBy: currentSort
+        };
+      }
+      if (node.type === 'smart') {
+        if (node.smartKey === 'recent') {
+          const isCurrentRecent = typeof filterState !== 'undefined' && filterState && filterState.smartFilter === 'recent';
+          return {
+            folderType: 'smart',
+            smartFilter: 'recent',
+            recentWindow: isCurrentRecent
+              ? (typeof resolveRecentWindowKey === 'function' ? resolveRecentWindowKey(filterState.recentWindow) : (filterState.recentWindow || '30d'))
+              : (typeof readPreferredRecentWindow === 'function' ? readPreferredRecentWindow() : '30d'),
+            recentOnlyOneNote: isCurrentRecent && Boolean(filterState.recentOnlyOneNote),
+            sortBy: currentSort
+          };
+        }
+        return { folderType: 'smart', smartFilter: node.smartKey || '', sortBy: currentSort };
+      }
+      if (node.type === 'custom') {
+        const item = typeof readCustomSmartFolders === 'function'
+          ? readCustomSmartFolders().find(x => x.id === node.customId)
+          : null;
+        if (!item) return null;
+        const f = item.filter || {};
+        return {
+          keyword: f.keyword || '',
+          paperId: f.paperId || '',
+          paperName: f.paperName || '',
+          userFolderId: f.userFolderId || '',
+          folderPaperIds: (f.paperIds || f.folderPaperIds || []).slice(),
+          folderTagIds: (f.tagIds || f.folderTagIds || []).slice(),
+          folderSections: (f.sections || f.folderSections || []).slice(),
+          smartFilter: f.smartFilter || '',
+          recentWindow: f.smartFilter === 'recent'
+            ? (typeof resolveRecentWindowKey === 'function' ? resolveRecentWindowKey(f.recentWindow) : (f.recentWindow || '30d'))
+            : '',
+          recentOnlyOneNote: Boolean(f.recentOnlyOneNote),
+          chapter: f.chapter || '',
+          questionTypes: (f.questionTypes || []).slice(),
+          difficultyStars: (f.difficultyStars || []).slice(),
+          difficultyMinStar: f.difficultyMinStar || null,
+          hasAnswer: !!f.hasAnswer,
+          hasAnalysis: !!f.hasAnalysis,
+          hasOneNote: !!f.hasOneNote,
+          selectedTagIds: (f.selectedTagIds || []).slice(),
+          excludedTagIds: (f.excludedTagIds || []).slice(),
+          tagLogic: f.tagLogic || 'and',
+          tagAgePreset: f.tagAgePreset || '',
+          sortBy: f.sortBy || 'number',
+          datePreset: f.datePreset || '',
+          dateFrom: f.dateFrom || '',
+          dateTo: f.dateTo || '',
+          excludeUsedMode: f.excludeUsedMode || '',
+          folderType: 'custom'
+        };
+      }
+      return null;
+    }
+
+    function collectFolderNodeDocumentIds(node, spec) {
+      const docIds = new Set();
+      if (spec) {
+        if (spec.paperId) docIds.add(String(spec.paperId));
+        (spec.folderPaperIds || []).forEach(id => { if (id) docIds.add(String(id)); });
+        (spec.folderSections || []).forEach(sec => { if (sec && sec.paperId) docIds.add(String(sec.paperId)); });
+      }
+      const walkChildren = (n) => {
+        if (!n) return;
+        if ((n.type === 'paper' || n.type === 'book') && n.paperId) docIds.add(String(n.paperId));
+        (n.children || []).forEach(walkChildren);
+      };
+      walkChildren(node);
+      if (
+        spec && (spec.userFolderId || (spec._groupUserFolderIds && spec._groupUserFolderIds.length)) &&
+        typeof readUserFolders === 'function' &&
+        typeof collectFolderSubtreeIds === 'function' &&
+        typeof getEffectiveDocParentId === 'function' &&
+        typeof papersData !== 'undefined' && Array.isArray(papersData)
+      ) {
+        const foldersList = readUserFolders();
+        const ufIds = new Set();
+        if (spec.userFolderId) collectFolderSubtreeIds(foldersList, spec.userFolderId).forEach(id => ufIds.add(id));
+        (spec._groupUserFolderIds || []).forEach(fid => {
+          collectFolderSubtreeIds(foldersList, fid).forEach(id => ufIds.add(id));
+        });
+        if (ufIds.size) {
+          const placements = typeof readDocPlacements === 'function' ? readDocPlacements() : {};
+          papersData.forEach(p => {
+            if (!p || (p.published || 0) <= 0) return;
+            const eff = getEffectiveDocParentId(p.id, p.materialType || 'exam', foldersList, placements);
+            if (ufIds.has(eff)) docIds.add(String(p.id));
+          });
+        }
+      }
+      return Array.from(docIds);
+    }
+
+    async function fetchAndUpsertLibrarySlice(url, errorLabel) {
+      if (typeof fetch !== 'function' || typeof upsertLibraryItemsById !== 'function') return true;
+      try {
+        const res = await fetch(url, {
+          headers: { 'X-QB-Request': '1', 'Referer': window.location.href }
+        });
+        if (!res.ok) {
+          showToast(`${errorLabel}（HTTP ${res.status}）`, 'error');
+          return false;
+        }
+        const data = await res.json().catch(() => ({}));
+        const rawItems = Array.isArray(data.items) ? data.items : [];
+        if (rawItems.length && typeof convertLibraryListItem === 'function') {
+          rawItems.forEach(it => {
+            if (it && it.draft_id && typeof loadedSourceQuestionIds !== 'undefined') {
+              loadedSourceQuestionIds.add(String(it.draft_id));
+            }
+          });
+          upsertLibraryItemsById(rawItems.map((item, idx) => convertLibraryListItem(item, idx)));
+        }
+        return true;
+      } catch (_) {
+        showToast(`${errorLabel}，请重试`, 'error');
+        return false;
+      }
+    }
+
+    async function fetchMissingLibraryQuestionsByIds(rawIds) {
+      if (typeof fetch !== 'function' || typeof upsertLibraryItemsById !== 'function') return true;
+      const existing = new Set((questionsData || []).map(q => String(q.id)));
+      const uuidPattern = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+      const missing = [];
+      const seen = new Set();
+      for (const raw of (rawIds || [])) {
+        const id = String(raw || '').trim();
+        if (!id || seen.has(id) || existing.has(id) || !uuidPattern.test(id)) continue;
+        seen.add(id);
+        missing.push(id);
+      }
+      if (!missing.length) return true;
+      for (let i = 0; i < missing.length; i += 100) {
+        const chunk = missing.slice(i, i + 100);
+        const url = `${API_BASE}/api/library?ids=${encodeURIComponent(chunk.join(','))}&bulk=1&limit=${chunk.length}&slim=1`;
+        const ok = await fetchAndUpsertLibrarySlice(url, '补全文件夹题目失败');
+        if (!ok) return false;
+      }
+      return true;
+    }
+
+    async function ensureFolderNodeQuestionsLoaded(node, spec) {
+      if (!spec) return true;
+      const docIds = collectFolderNodeDocumentIds(node, spec);
+      if (docIds.length && typeof papersData !== 'undefined' && Array.isArray(papersData) && typeof ensureDocumentQuestionsLoaded === 'function') {
+        for (const docId of docIds) {
+          const targetPaper = papersData.find(p => String(p.id) === docId);
+          const wantTotal = (targetPaper && targetPaper.published) || 0;
+          if (!targetPaper || wantTotal <= 0 || typeof fetch !== 'function') continue;
+          let existingCount = 0;
+          for (let i = 0; i < questionsData.length; i++) {
+            if (String(questionsData[i].documentId) === docId) existingCount += 1;
+          }
+          if (existingCount < wantTotal) {
+            const res = await ensureDocumentQuestionsLoaded(docId, targetPaper, wantTotal, { silentSentinel: true });
+            if (res && res.ok === false) return false;
+          }
+        }
+      }
+      if (spec.smartFilter === 'recent' && typeof ensureRecentViewedLoaded === 'function') {
+        await ensureRecentViewedLoaded(spec.recentWindow, { onlyOneNote: Boolean(spec.recentOnlyOneNote) });
+      }
+      const needsLibraryCheck =
+        (typeof libraryTotalCount === 'number' && questionsData.length < libraryTotalCount) ||
+        Boolean(typeof libraryBackgroundPending !== 'undefined' && libraryBackgroundPending) ||
+        Boolean(typeof libraryOnDemandMode !== 'undefined' && libraryOnDemandMode);
+      if (!needsLibraryCheck || typeof fetch !== 'function') return true;
+
+      const missingCandidates = [];
+      if (spec.userFolderId && typeof collectUserFolderQuestionIds === 'function') {
+        collectUserFolderQuestionIds(spec.userFolderId).forEach(id => missingCandidates.push(id));
+      }
+      (spec._groupUserFolderIds || []).forEach(fid => {
+        if (typeof collectUserFolderQuestionIds === 'function') {
+          collectUserFolderQuestionIds(fid).forEach(id => missingCandidates.push(id));
+        }
+      });
+      if (typeof readDocFolderOverridesCached === 'function' || typeof readDocFolderOverrides === 'function') {
+        const overrides = typeof readDocFolderOverridesCached === 'function' ? readDocFolderOverridesCached() : readDocFolderOverrides();
+        docIds.forEach(docId => {
+          const ov = overrides && overrides[docId];
+          if (ov && Array.isArray(ov.added)) ov.added.forEach(id => missingCandidates.push(id));
+        });
+      }
+      if (spec.smartFilter === 'favorites' && typeof favoritesSet !== 'undefined' && favoritesSet) {
+        favoritesSet.forEach(id => missingCandidates.push(id));
+      }
+      if (missingCandidates.length) {
+        const ok = await fetchMissingLibraryQuestionsByIds(missingCandidates);
+        if (!ok) return false;
+      }
+
+      if (node && node.type === 'tag' && spec.folderTagIds && spec.folderTagIds.length) {
+        const localCount = resolveFolderNodeQuestions(node, spec).length;
+        if (localCount <= 50) {
+          const url = `${API_BASE}/api/library?tag_any=${encodeURIComponent(spec.folderTagIds.join(','))}&bulk=1&limit=100&offset=0&slim=1`;
+          const ok = await fetchAndUpsertLibrarySlice(url, '读取标签题目失败');
+          if (!ok) return false;
+        }
+      }
+      return true;
+    }
+
+    function resolveFolderNodeQuestions(node, spec) {
+      if (!spec) return [];
+      const membershipCache = buildFilterMembershipCache(spec);
+      let matched = [];
+      if (node && node.type === 'group') {
+        const hasSpecFolders = Boolean((spec.folderPaperIds && spec.folderPaperIds.length) || (spec.folderTagIds && spec.folderTagIds.length));
+        const extraUfSet = new Set();
+        (spec._groupUserFolderIds || []).forEach(fid => {
+          if (typeof collectUserFolderQuestionIds === 'function') {
+            collectUserFolderQuestionIds(fid, membershipCache.folders).forEach(id => extraUfSet.add(String(id)));
+          }
+        });
+        matched = questionsData.filter(q => (
+          (hasSpecFolders && questionMatchesFilterSpec(q, spec, membershipCache)) ||
+          extraUfSet.has(String(q.id))
+        ));
+      } else {
+        matched = questionsData.filter(q => questionMatchesFilterSpec(q, spec, membershipCache));
+      }
+      return sortQuestionsForSpec(matched, spec);
+    }
+
+    /**
+     * 把任意左栏文件夹视作一次特殊的多选，直接解析有序题号并进入 OneNote 做题。
+     */
+    async function openFolderNodeOneNote(nodeId) {
+      if (oneNoteBusyBlocked()) return false;
+      const node = resolveFolderTreeNode(nodeId);
+      if (!node || node.type === 'hint' || node.type === 'trash' || node.type === 'section' || node.type === 'action') {
+        return false;
+      }
+      if (node.type === 'bookchapter' || node.type === 'booksection') {
+        if (typeof assignTextbookChapters === 'function') assignTextbookChapters();
+      }
+      const spec = buildFolderNodeFilterSpec(node);
+      if (!spec) {
+        showToast('该文件夹内暂无可做题的已入库题目', 'info');
+        return false;
+      }
+      const loadedOk = await ensureFolderNodeQuestionsLoaded(node, spec);
+      if (!loadedOk) return false;
+      if (node.type === 'bookchapter' || node.type === 'booksection') {
+        if (typeof assignTextbookChapters === 'function') assignTextbookChapters();
+      }
+
+      if (node.type === 'all' && typeof libraryTotalCount === 'number' && libraryTotalCount > 50 && questionsData.length < libraryTotalCount) {
+        showToast(`当前文件夹共有 ${libraryTotalCount} 道题，单次连续做题最多支持 50 题；请点进子文件夹或筛选后手动勾选`, 'info');
+        return false;
+      }
+
+      const questions = resolveFolderNodeQuestions(node, spec);
+      const ids = [];
+      const seen = new Set();
+      for (let i = 0; i < questions.length; i++) {
+        const id = questions[i] && questions[i].id ? String(questions[i].id) : '';
+        if (!id || seen.has(id)) continue;
+        seen.add(id);
+        ids.push(id);
+      }
+
+      if (ids.length === 0) {
+        showToast('该文件夹内暂无可做题的已入库题目', 'info');
+        return false;
+      }
+      if (ids.length === 1) {
+        await goOneNote(ids[0]);
+        return true;
+      }
+      if (ids.length > 50) {
+        showToast(`当前文件夹共有 ${ids.length} 道题，单次连续做题最多支持 50 题；请点进子文件夹或筛选后手动勾选`, 'info');
+        return false;
+      }
+      return await openOneNotePractice({ ids });
+    }
+
     async function openFolderOneNotePractice(folderId) {
-      const preferredIds = filterState.userFolderId === folderId
-        ? filteredQuestions.slice(0, 50).map(q => q.id)
-        : [];
-      await openOneNotePractice({ folder_id: folderId, preferred_ids: preferredIds });
+      const id = String(folderId || '').trim();
+      if (!id) return false;
+      return await openFolderNodeOneNote(id.startsWith('userfolder:') ? id : ('userfolder:' + id));
     }
 
     async function openOneNotePractice(selection, showError = message => showToast(message, 'error')) {
@@ -3577,11 +4044,16 @@
         });
         const data = await resp.json().catch(() => ({}));
         let updated = false;
+        const practicedIds = [];
         for (const [id, record] of Object.entries(data.records || {})) {
           const question = questionsData.find(q => q.id === id);
           if (!question) continue;
           question.onenote = record;
+          practicedIds.push(id);
           updated = true;
+        }
+        if (practicedIds.length && typeof recordRecentQuestionsBatch === 'function') {
+          recordRecentQuestionsBatch(practicedIds);
         }
         if (updated) refreshOneNoteFilterAndCounts();
         if (!resp.ok || !data.ok) {
@@ -5805,6 +6277,7 @@
       activeContextMenuSortTargetId = resolveContextSortTargetId(nodeId);
 
       let html = '';
+      const safeNodeId = escapeInlineJsArg(nodeId);
       if (node.type === 'trash') {
         html += treeMenuHeader('🗑️ 回收站');
         html += '<div class="space-y-0.5">';
@@ -5836,6 +6309,7 @@
         html += treeMenuHeader('标签：' + escapeHtml(node.label));
         html += '<div class="space-y-0.5">';
         html += treeMenuItem('\u{1F4C2}', '只看该标签（含子标签）', "applyFolderNode('" + nodeId + "'); hideEagleContextMenu();");
+        html += treeMenuItem('📓', '去 OneNote 做题', "hideEagleContextMenu(); openFolderNodeOneNote('" + safeNodeId + "');");
         html += treeMenuItem('\u{2795}', '新建子标签', "promptCreateTreeTag('" + safeTagId + "', '" + escapeInlineJsArg(node.tagKind || '') + "')");
         html += treeMenuItem('\u{270F}\u{FE0F}', '重命名', "beginInlineTreeRename('" + nodeId + "')");
         html += filterFlyout;
@@ -5854,7 +6328,7 @@
         html += treeMenuHeader('文件夹：' + escapeHtml(node.label));
         html += '<div class="space-y-0.5">';
         html += treeMenuItem('\u{1F441}', '查看此文件夹', "applyFolderNode('" + nodeId + "'); hideEagleContextMenu();");
-        html += treeMenuItem('📓', '在 OneNote 连续做题', "hideEagleContextMenu(); openFolderOneNotePractice('" + escapeInlineJsArg(node.folderId) + "');");
+        html += treeMenuItem('📓', '去 OneNote 做题', "hideEagleContextMenu(); openFolderNodeOneNote('" + safeNodeId + "');");
         html += treeMenuItem('\u{270F}\u{FE0F}', '重命名', "renameUserFolder('" + escapeInlineJsArg(node.folderId) + "')");
         html += treeMenuItem('☁️', '上传到资源社区…', "publishUserFolderToCommunity('" + escapeInlineJsArg(node.folderId) + "'); hideEagleContextMenu();");
         if (ufDepth >= MAX_FOLDER_DEPTH) {
@@ -5876,6 +6350,7 @@
         html += treeMenuHeader('智能文件夹：' + escapeHtml(node.label));
         html += '<div class="space-y-0.5">';
         html += treeMenuItem('\u{1F441}', '设为当前视图', "applyFolderNode('" + nodeId + "'); hideEagleContextMenu();");
+        html += treeMenuItem('📓', '去 OneNote 做题', "hideEagleContextMenu(); openFolderNodeOneNote('" + safeNodeId + "');");
         html += treeMenuItem('\u{270F}\u{FE0F}', '重命名此智能文件夹', "renameCustomSmartFolder('" + escapeInlineJsArg(node.customId) + "')");
         if (csfDepth >= MAX_FOLDER_DEPTH) {
           html += `<div class="flex items-center gap-2 px-2 py-1 text-[11px] text-slate-400 cursor-not-allowed select-none"><span>🚫</span><span>已达最多 ${MAX_FOLDER_DEPTH} 层上限</span></div>`;
@@ -5904,13 +6379,15 @@
       } else if (node.type === 'smart') {
         html += treeMenuHeader('智能视图：' + escapeHtml(node.label));
         html += '<div class="space-y-0.5">';
-        html += treeMenuItem('\u{1F441}', '设为当前视图', "applyFolderNode('" + nodeId + "'); hideEagleContextMenu();");
+        html += treeMenuItem('\u{1F441}', '设为当前视图', "applyFolderNode('" + safeNodeId + "'); hideEagleContextMenu();");
+        html += treeMenuItem('📓', '去 OneNote 做题', "hideEagleContextMenu(); openFolderNodeOneNote('" + safeNodeId + "');");
         html += '</div>';
       } else if (node.type === 'bookchapter') {
         const safeNodeArg = escapeInlineJsArg(nodeId);
         html += treeMenuHeader('章节：' + escapeHtml(node.label));
         html += '<div class="space-y-0.5">';
         html += treeMenuItem('\u{1F441}', '查看此章节', "applyFolderNode('" + safeNodeArg + "'); hideEagleContextMenu();");
+        html += treeMenuItem('📓', '去 OneNote 做题', "hideEagleContextMenu(); openFolderNodeOneNote('" + safeNodeArg + "');");
         html += '</div>';
         html += treeMenuDivider();
         html += treeSortMenuBlock();
@@ -5919,6 +6396,7 @@
         html += treeMenuHeader('小节：' + escapeHtml(node.label));
         html += '<div class="space-y-0.5">';
         html += treeMenuItem('\u{1F441}', '查看此小节', "applyFolderNode('" + safeNodeArg + "'); hideEagleContextMenu();");
+        html += treeMenuItem('📓', '去 OneNote 做题', "hideEagleContextMenu(); openFolderNodeOneNote('" + safeNodeArg + "');");
         html += '</div>';
         html += treeMenuDivider();
         html += treeSortMenuBlock();
@@ -5926,6 +6404,9 @@
         const groupIsTags = node.id === 'group:knowledge' || node.id === 'group:method';
         html += treeMenuHeader((groupIsTags ? '标签分组：' : '文件夹：') + escapeHtml(node.label));
         html += '<div class="space-y-0.5">';
+        if (node.type === 'all' || node.type === 'group') {
+          html += treeMenuItem('📓', '去 OneNote 做题', "hideEagleContextMenu(); openFolderNodeOneNote('" + safeNodeId + "');");
+        }
         if (node.id === 'group:papers' || node.id === 'group:books') {
           html += treeMenuItem('\u{2795}', '新建子文件夹', "createUserFolder('" + escapeInlineJsArg(node.id) + "')");
         }
@@ -6630,7 +7111,7 @@
       } else if (s.smartFilter === 'random') {
         // 随机模式保留全部符合其他筛选条件的试题并打乱顺序
       } else if (s.smartFilter === 'recent') {
-        if (!questionMatchesRecentWindow(q, s.recentWindow, membershipCache)) return false;
+        if (!questionMatchesRecentWindow(q, s.recentWindow, membershipCache, { onlyOneNote: Boolean(s.recentOnlyOneNote) })) return false;
       }
 
       const dateRange = resolveDateFilterRange(s);
@@ -6749,11 +7230,68 @@
       }
       let recentLocalMap = null;
       let nowMs = 0;
+      let recentOnlyOneNote = false;
       if (s.smartFilter === 'recent') {
         recentLocalMap = buildLocalRecentMap();
         nowMs = Date.now();
+        recentOnlyOneNote = Boolean(s.recentOnlyOneNote);
       }
-      return { docSets, userFolderSet, excludedBatchIds, overrides, folders, categorizedSet, recentLocalMap, nowMs };
+      return { docSets, userFolderSet, excludedBatchIds, overrides, folders, categorizedSet, recentLocalMap, nowMs, recentOnlyOneNote };
+    }
+
+    function sortQuestionsForSpec(questions, spec) {
+      const s = spec || {};
+      const list = Array.isArray(questions) ? questions.slice() : [];
+      // 排序
+      if (s.smartFilter === 'random') {
+        const hashOf = (str) => {
+          let h = (randomShuffleSeed ^ 0x9e3779b9) >>> 0;
+          for (let i = 0; i < str.length; i++) {
+            h = (Math.imul(h ^ str.charCodeAt(i), 2654435761)) >>> 0;
+          }
+          return h;
+        };
+        list.sort((a, b) => hashOf(String(a.id)) - hashOf(String(b.id)));
+      } else if (s.smartFilter === 'recent') {
+        const localMap = buildLocalRecentMap();
+        const winSpec = parseRecentWindowSpec(resolveRecentWindowKey(s.recentWindow));
+        const onlyOneNote = Boolean(s.recentOnlyOneNote);
+        const timeOf = onlyOneNote
+          ? (q) => questionOneNoteActivityMs(q, localMap)
+          : (q) => questionLastViewedMs(q, localMap);
+        if (winSpec.mode === 'older') {
+          list.sort((a, b) => (timeOf(a) - timeOf(b)) || (a.questionNumber - b.questionNumber));
+        } else {
+          list.sort((a, b) => (timeOf(b) - timeOf(a)) || (a.questionNumber - b.questionNumber));
+        }
+      } else if (s.sortBy === 'difficulty') {
+        list.sort((a, b) => (b.difficultyStars - a.difficultyStars) || (a.questionNumber - b.questionNumber));
+      } else if (s.sortBy === 'year') {
+        list.sort((a, b) => ((b.year || 0) - (a.year || 0)) || (a.questionNumber - b.questionNumber));
+      } else if (s.sortBy === 'published_desc') {
+        list.sort((a, b) => (questionPublishedMs(b) - questionPublishedMs(a)) || (a.questionNumber - b.questionNumber));
+      } else if (s.sortBy === 'tagged_desc') {
+        list.sort((a, b) => {
+          const ta = questionRelevantTagTimeMs(a, 'tagged_desc', s);
+          const tb = questionRelevantTagTimeMs(b, 'tagged_desc', s);
+          if (ta === null && tb === null) return a.questionNumber - b.questionNumber;
+          if (ta === null) return 1;
+          if (tb === null) return -1;
+          return (tb - ta) || (a.questionNumber - b.questionNumber);
+        });
+      } else if (s.sortBy === 'tagged_asc') {
+        list.sort((a, b) => {
+          const ta = questionRelevantTagTimeMs(a, 'tagged_asc', s);
+          const tb = questionRelevantTagTimeMs(b, 'tagged_asc', s);
+          if (ta === null && tb === null) return a.questionNumber - b.questionNumber;
+          if (ta === null) return 1;
+          if (tb === null) return -1;
+          return (ta - tb) || (a.questionNumber - b.questionNumber);
+        });
+      } else {
+        list.sort((a, b) => a.questionNumber - b.questionNumber);
+      }
+      return list;
     }
 
     /**
@@ -6778,52 +7316,7 @@
         list = Array.from(byId.values());
       }
 
-      // 排序
-      if (filterState.smartFilter === 'random') {
-        const hashOf = (str) => {
-          let h = (randomShuffleSeed ^ 0x9e3779b9) >>> 0;
-          for (let i = 0; i < str.length; i++) {
-            h = (Math.imul(h ^ str.charCodeAt(i), 2654435761)) >>> 0;
-          }
-          return h;
-        };
-        list.sort((a, b) => hashOf(String(a.id)) - hashOf(String(b.id)));
-      } else if (filterState.smartFilter === 'recent') {
-        const localMap = buildLocalRecentMap();
-        const spec = parseRecentWindowSpec(resolveRecentWindowKey(filterState.recentWindow));
-        if (spec.mode === 'older') {
-          list.sort((a, b) => (questionLastViewedMs(a, localMap) - questionLastViewedMs(b, localMap)) || (a.questionNumber - b.questionNumber));
-        } else {
-          list.sort((a, b) => (questionLastViewedMs(b, localMap) - questionLastViewedMs(a, localMap)) || (a.questionNumber - b.questionNumber));
-        }
-      } else if (filterState.sortBy === 'difficulty') {
-        list.sort((a, b) => (b.difficultyStars - a.difficultyStars) || (a.questionNumber - b.questionNumber));
-      } else if (filterState.sortBy === 'year') {
-        list.sort((a, b) => ((b.year || 0) - (a.year || 0)) || (a.questionNumber - b.questionNumber));
-      } else if (filterState.sortBy === 'published_desc') {
-        list.sort((a, b) => (questionPublishedMs(b) - questionPublishedMs(a)) || (a.questionNumber - b.questionNumber));
-      } else if (filterState.sortBy === 'tagged_desc') {
-        list.sort((a, b) => {
-          const ta = questionRelevantTagTimeMs(a, 'tagged_desc', filterState);
-          const tb = questionRelevantTagTimeMs(b, 'tagged_desc', filterState);
-          if (ta === null && tb === null) return a.questionNumber - b.questionNumber;
-          if (ta === null) return 1;
-          if (tb === null) return -1;
-          return (tb - ta) || (a.questionNumber - b.questionNumber);
-        });
-      } else if (filterState.sortBy === 'tagged_asc') {
-        list.sort((a, b) => {
-          const ta = questionRelevantTagTimeMs(a, 'tagged_asc', filterState);
-          const tb = questionRelevantTagTimeMs(b, 'tagged_asc', filterState);
-          if (ta === null && tb === null) return a.questionNumber - b.questionNumber;
-          if (ta === null) return 1;
-          if (tb === null) return -1;
-          return (ta - tb) || (a.questionNumber - b.questionNumber);
-        });
-      } else {
-        list.sort((a, b) => a.questionNumber - b.questionNumber);
-      }
-      return list;
+      return sortQuestionsForSpec(list, filterState);
     }
 
     const eagleVirtualList = window.EagleVirtualList.createVirtualListController({
@@ -6927,17 +7420,26 @@
           if (isRecentFilter) {
             const activeWin = resolveRecentWindowKey(filterState.recentWindow);
             const activeWinLabel = recentWindowLabel(activeWin);
-            const totalViewedEver = countRecentViewedQuestions('any');
+            const onlyOneNote = Boolean(filterState.recentOnlyOneNote);
+            const totalViewedEver = countRecentViewedQuestions('any', { onlyOneNote });
             if (totalViewedEver === 0 && !hasOtherNarrowingFilters) {
+              const emptyTitle = onlyOneNote ? '还没有在 OneNote 做过题' : '还没有浏览过题目';
+              const emptyDesc = onlyOneNote
+                ? '在右侧栏点「记笔记」，或勾选题目「在 OneNote 连续做题」后，这里会自动按处理时间列出。'
+                : '停留阅读 3 秒以上，或打开解析 / 快速审题 / 原卷 / 编辑 / OneNote 后，才会记入最近浏览，避免误点刷屏。';
+              const offBtnHtml = onlyOneNote
+                ? `<button type="button" onclick="toggleRecentOnlyOneNote()" class="inline-flex items-center gap-1.5 text-xs text-indigo-700 bg-indigo-50 hover:bg-indigo-100 px-3.5 py-1.5 rounded-lg font-semibold cursor-pointer border border-indigo-200 transition-colors">关闭「只看 OneNote」</button>`
+                : '';
               emptyHtml = `
                 <div class="eagle-empty-wrap">
                   <div class="eagle-empty-card space-y-2.5">
                     <div class="eagle-empty-icon is-filter">
                       <svg class="w-6 h-6" fill="none" viewBox="0 0 24 24" stroke="currentColor"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="1.8" d="M12 8v4l3 3m6-3a9 9 0 11-18 0 9 9 0 0118 0z"/></svg>
                     </div>
-                    <div class="text-sm font-semibold text-slate-800">还没有浏览过题目</div>
-                    <div class="text-xs text-slate-500 leading-relaxed">停留阅读 3 秒以上，或打开解析 / 快速审题 / 原卷 / 编辑 / OneNote 后，才会记入最近浏览，避免误点刷屏。</div>
-                    <div class="pt-1">
+                    <div class="text-sm font-semibold text-slate-800">${emptyTitle}</div>
+                    <div class="text-xs text-slate-500 leading-relaxed">${emptyDesc}</div>
+                    <div class="pt-1 flex items-center justify-center gap-2 flex-wrap">
+                      ${offBtnHtml}
                       <button type="button" onclick="clearSmartFilter()" class="inline-flex items-center gap-1.5 text-xs text-emerald-700 bg-emerald-50 hover:bg-emerald-100 px-3.5 py-1.5 rounded-lg font-semibold cursor-pointer border border-emerald-200 transition-colors">
                         <span>←</span><span>返回全部题库</span>
                       </button>
@@ -6951,16 +7453,22 @@
                 : (activeWin === '30d'
                   ? `<button type="button" onclick="setRecentWindow('60d')" class="inline-flex items-center gap-1 px-3 py-1.5 rounded-lg text-xs text-amber-800 bg-amber-50 hover:bg-amber-100 border border-amber-200 font-semibold cursor-pointer transition-colors">扩大到近 60 天</button>`
                   : (activeWin !== 'any'
-                    ? `<button type="button" onclick="setRecentWindow('any')" class="inline-flex items-center gap-1 px-3 py-1.5 rounded-lg text-xs text-amber-800 bg-amber-50 hover:bg-amber-100 border border-amber-200 font-semibold cursor-pointer transition-colors">查看全部浏览记录</button>`
+                    ? `<button type="button" onclick="setRecentWindow('any')" class="inline-flex items-center gap-1 px-3 py-1.5 rounded-lg text-xs text-amber-800 bg-amber-50 hover:bg-amber-100 border border-amber-200 font-semibold cursor-pointer transition-colors">${onlyOneNote ? '查看全部 OneNote 记录' : '查看全部浏览记录'}</button>`
                     : ''));
+              const offBtnHtml = onlyOneNote
+                ? `<button type="button" onclick="toggleRecentOnlyOneNote()" class="inline-flex items-center gap-1 px-3 py-1.5 rounded-lg text-xs text-indigo-700 bg-indigo-50 hover:bg-indigo-100 border border-indigo-200 font-semibold cursor-pointer transition-colors">关闭「只看 OneNote」</button>`
+                : '';
+              const scopeLabel = onlyOneNote ? `最近浏览 · ${escapeHtml(activeWinLabel)} · OneNote 做题` : `最近浏览 · ${escapeHtml(activeWinLabel)}`;
               const titleText = hasOtherNarrowingFilters
                 ? (filterState.keyword
-                  ? `在「最近浏览 · ${escapeHtml(activeWinLabel)}」中未找到「${escapeHtml(filterState.keyword)}」`
-                  : `在「最近浏览 · ${escapeHtml(activeWinLabel)}」中未找到匹配试题`)
-                : `${escapeHtml(activeWinLabel)}内暂无浏览记录`;
+                  ? `在「${scopeLabel}」中未找到「${escapeHtml(filterState.keyword)}」`
+                  : `在「${scopeLabel}」中未找到匹配试题`)
+                : `${escapeHtml(activeWinLabel)}内暂无${onlyOneNote ? ' OneNote 做题' : '浏览'}记录`;
               const descText = hasOtherNarrowingFilters
                 ? '你可以扩大浏览时间范围，或者直接改在全部题库中查找（保留当前搜索与标签条件）。'
-                : `全部浏览记录共有 ${totalViewedEver} 道题，可以切换更长的时间范围查看。`;
+                : (onlyOneNote
+                  ? `全部 OneNote 做题记录共有 ${totalViewedEver} 道题，可以切换更长的时间范围或关闭 OneNote 过滤。`
+                  : `全部浏览记录共有 ${totalViewedEver} 道题，可以切换更长的时间范围查看。`);
               const searchAllBtnHtml = hasOtherNarrowingFilters
                 ? `<button type="button" onclick="clearSmartFilter()" class="inline-flex items-center gap-1 px-3 py-1.5 rounded-lg text-xs text-emerald-700 bg-emerald-50 hover:bg-emerald-100 border border-emerald-200 font-semibold cursor-pointer transition-colors">改在全部题库中查找</button>`
                 : `<button type="button" onclick="clearSmartFilter()" class="inline-flex items-center gap-1 px-3 py-1.5 rounded-lg text-xs text-slate-700 bg-white hover:bg-slate-50 border border-slate-200 font-medium cursor-pointer transition-colors">返回全部题库</button>`;
@@ -6977,6 +7485,7 @@
                     <div class="text-xs text-slate-500 leading-relaxed">${descText}</div>
                     <div class="pt-1 flex items-center justify-center gap-2 flex-wrap">
                       ${expandBtnHtml}
+                      ${offBtnHtml}
                       ${searchAllBtnHtml}
                       ${resetBtnHtml}
                     </div>
@@ -12600,6 +13109,7 @@
 
       filterState.smartFilter = (key === 'all') ? '' : key;
       filterState.recentWindow = (key === 'recent') ? readPreferredRecentWindow() : '';
+      filterState.recentOnlyOneNote = false;
       if (key === 'favorites' || key === 'onenote' || key === 'recent') {
         folderTreeState.activeId = 'smart:' + key;
       } else if (folderTreeState.activeId && folderTreeState.activeId.startsWith('smart:')) {
@@ -12623,6 +13133,7 @@
       document.getElementById('dropdownRecentWindow')?.classList.add('hidden');
       filterState.smartFilter = '';
       filterState.recentWindow = '';
+      filterState.recentOnlyOneNote = false;
       if (folderTreeState.activeId && (folderTreeState.activeId.startsWith('smart:') || folderTreeState.activeId.startsWith('custom:'))) {
         folderTreeState.activeId = 'all';
         filterState.folderType = 'all';
@@ -12649,7 +13160,9 @@
       if (typeof renderFolderTree === 'function') renderFolderTree();
       updateRecentViewBadges();
       applyFilters();
-      if (typeof ensureRecentViewedLoaded === 'function') void ensureRecentViewedLoaded(clean);
+      if (typeof ensureRecentViewedLoaded === 'function') {
+        void ensureRecentViewedLoaded(clean, { onlyOneNote: Boolean(filterState.recentOnlyOneNote) });
+      }
       if (filterState.keyword && typeof runServerLibrarySearch === 'function' && (
         (typeof libraryOnDemandMode !== 'undefined' && libraryOnDemandMode) ||
         (typeof libraryBackgroundPending !== 'undefined' && libraryBackgroundPending) ||
@@ -12659,35 +13172,64 @@
       }
     }
 
-    function toggleRecentWindowMenu(event) {
+    function toggleRecentOnlyOneNote(event, opts) {
+      if (event) event.stopPropagation();
+      const activeWin = resolveRecentWindowKey(filterState.recentWindow);
+      filterState.smartFilter = 'recent';
+      filterState.recentWindow = activeWin;
+      filterState.recentOnlyOneNote = !filterState.recentOnlyOneNote;
+      filterState.folderType = 'smart';
+      folderTreeState.activeId = 'smart:recent';
+      document.getElementById('dropdownRecentWindow')?.classList.add('hidden');
+      if (typeof renderFolderTree === 'function') renderFolderTree();
+      updateRecentViewBadges();
+      applyFilters();
+      if (opts && opts.keepMenuOpen) {
+        toggleRecentWindowMenu(null, { forceOpen: true });
+      }
+      if (typeof ensureRecentViewedLoaded === 'function') {
+        void ensureRecentViewedLoaded(activeWin, { onlyOneNote: Boolean(filterState.recentOnlyOneNote) });
+      }
+      if (filterState.keyword && typeof runServerLibrarySearch === 'function' && (
+        (typeof libraryOnDemandMode !== 'undefined' && libraryOnDemandMode) ||
+        (typeof libraryBackgroundPending !== 'undefined' && libraryBackgroundPending) ||
+        (typeof libraryTotalCount !== 'undefined' && questionsData.length < libraryTotalCount)
+      )) {
+        void runServerLibrarySearch(filterState.keyword);
+      }
+    }
+
+    function toggleRecentWindowMenu(event, opts) {
       if (event) event.stopPropagation();
       const menu = document.getElementById('dropdownRecentWindow');
       if (!menu) return;
+      const forceOpen = Boolean(opts && opts.forceOpen);
       const wasHidden = menu.classList.contains('hidden');
       document.querySelectorAll('.dropdown-menu').forEach(d => {
         if (d !== menu) d.classList.add('hidden');
       });
-      if (!wasHidden) {
+      if (!wasHidden && !forceOpen) {
         menu.classList.add('hidden');
         return;
       }
       const activeWin = resolveRecentWindowKey(filterState.recentWindow);
-      const nonRecentSpec = Object.assign({}, filterState, { smartFilter: '', recentWindow: '' });
+      const onlyOneNote = Boolean(filterState.recentOnlyOneNote);
+      const nonRecentSpec = Object.assign({}, filterState, { smartFilter: '', recentWindow: '', recentOnlyOneNote: false });
       const baseCache = buildFilterMembershipCache(nonRecentSpec);
       const baseList = questionsData.filter(q => questionMatchesFilterSpec(q, nonRecentSpec, baseCache));
       const localMap = buildLocalRecentMap();
       const nowMs = Date.now();
       const viewCache = { recentLocalMap: localMap, nowMs };
-      const countFor = (winKey) => {
+      const countFor = (winKey, useOneNote = onlyOneNote) => {
         let n = 0;
         for (let i = 0; i < baseList.length; i++) {
-          if (questionMatchesRecentWindow(baseList[i], winKey, viewCache)) n += 1;
+          if (questionMatchesRecentWindow(baseList[i], winKey, viewCache, { onlyOneNote: useOneNote })) n += 1;
         }
         return n;
       };
       const renderRow = (opt) => {
         const isActive = activeWin === opt.key;
-        const cnt = countFor(opt.key);
+        const cnt = countFor(opt.key, onlyOneNote);
         const rowCls = isActive
           ? 'bg-amber-50 text-amber-900 font-semibold border border-amber-200/80'
           : 'text-slate-700 hover:bg-slate-100 border border-transparent';
@@ -12701,6 +13243,31 @@
       };
       const recentRows = RECENT_VIEW_OPTIONS.filter(o => o.group === 'recent').map(renderRow).join('');
       const olderRows = RECENT_VIEW_OPTIONS.filter(o => o.group === 'older').map(renderRow).join('');
+      const oneNoteWinCount = countFor(activeWin, true);
+      const oneNoteRowCls = onlyOneNote
+        ? 'bg-indigo-50 text-indigo-900 font-semibold border border-indigo-200'
+        : 'text-slate-700 hover:bg-slate-100 border border-transparent';
+      const oneNoteBoxCls = onlyOneNote
+        ? 'bg-indigo-600 border-transparent text-white'
+        : 'bg-white border-slate-300';
+      const oneNoteOverlayRow = `
+        <div class="my-1 border-t border-slate-100"></div>
+        <div class="px-2 pt-0.5 pb-1 text-[10px] font-bold text-slate-400">叠加筛选</div>
+        <button
+          id="btnRecentOnlyOneNote"
+          type="button"
+          role="menuitemcheckbox"
+          aria-checked="${onlyOneNote ? 'true' : 'false'}"
+          onclick="toggleRecentOnlyOneNote(event, { keepMenuOpen: true })"
+          class="w-full flex items-center justify-between gap-2 px-2 py-1.5 rounded-md text-xs cursor-pointer transition-colors ${oneNoteRowCls}"
+        >
+          <span class="inline-flex items-center gap-1.5 min-w-0">
+            <span class="inline-flex items-center justify-center w-3.5 h-3.5 rounded border text-[10px] leading-none shrink-0 ${oneNoteBoxCls}">${onlyOneNote ? '\u2713' : ''}</span>
+            <span class="truncate">最近在 OneNote 做题</span>
+          </span>
+          <span class="text-[10px] tabular-nums shrink-0 ${onlyOneNote ? 'text-indigo-700' : 'text-slate-400'}">${oneNoteWinCount} 题</span>
+        </button>
+      `;
       const hasExtraFilter = Boolean(
         filterState.keyword ||
         filterState.selectedTagIds.length ||
@@ -12725,6 +13292,7 @@
         <div class="my-1 border-t border-slate-100"></div>
         <div class="px-2 pt-0.5 pb-1 text-[10px] font-bold text-slate-400">翻旧账（防遗忘）</div>
         ${olderRows}
+        ${oneNoteOverlayRow}
         ${escapeAllRow}
         <div class="mt-1 pt-1 px-2 border-t border-slate-100 text-[10px] text-slate-400 leading-snug">停留 3 秒以上，或看解析 / 审题 / 原卷 / 编辑 / 笔记后计入</div>
       `;
@@ -12735,7 +13303,8 @@
       const input = document.getElementById('globalSearchInput');
       if (!input) return;
       if (filterState.smartFilter === 'recent') {
-        input.placeholder = `在「最近浏览 · ${recentWindowShortLabel(filterState.recentWindow)}」中搜索…`;
+        const oneNoteHint = filterState.recentOnlyOneNote ? ' · OneNote' : '';
+        input.placeholder = `在「最近浏览 · ${recentWindowShortLabel(filterState.recentWindow)}${oneNoteHint}」中搜索…`;
         return;
       }
       if (filterState.smartFilter === 'favorites') {
@@ -14857,6 +15426,7 @@
         sections: filterState.folderSections.slice(),
         smartFilter: filterState.smartFilter,
         recentWindow: filterState.smartFilter === 'recent' ? resolveRecentWindowKey(filterState.recentWindow) : '',
+        recentOnlyOneNote: filterState.smartFilter === 'recent' ? Boolean(filterState.recentOnlyOneNote) : false,
         chapter: filterState.chapter,
         questionTypes: filterState.questionTypes.slice(),
         difficultyStars: filterState.difficultyStars.slice(),
@@ -14879,12 +15449,13 @@
     function describeCurrentFilter() {
       if (filterState.smartFilter === 'recent') {
         const winText = recentWindowLabel(filterState.recentWindow);
-        if (filterState.keyword) return `${winText}浏览 · ${filterState.keyword}`;
+        const prefix = filterState.recentOnlyOneNote ? `${winText} OneNote做题` : `${winText}浏览`;
+        if (filterState.keyword) return `${prefix} · ${filterState.keyword}`;
         if (filterState.selectedTagIds.length === 1) {
           const t = tagCatalogue.find(x => x.id === filterState.selectedTagIds[0]);
-          if (t) return `${winText}浏览 · ${t.name}`;
+          if (t) return `${prefix} · ${t.name}`;
         }
-        return `最近浏览 · ${winText}`;
+        return filterState.recentOnlyOneNote ? `最近浏览 · ${winText} · OneNote做题` : `最近浏览 · ${winText}`;
       }
       if (filterState.userFolderId) {
         const uf = readUserFolders().find(x => x.id === filterState.userFolderId);
@@ -14977,6 +15548,7 @@
       filterState.recentWindow = f.smartFilter === 'recent'
         ? (typeof resolveRecentWindowKey === 'function' ? resolveRecentWindowKey(f.recentWindow) : (f.recentWindow || '30d'))
         : '';
+      filterState.recentOnlyOneNote = f.smartFilter === 'recent' ? Boolean(f.recentOnlyOneNote) : false;
       filterState.chapter = f.chapter || '';
       filterState.questionTypes = (f.questionTypes || []).slice();
       filterState.difficultyStars = (f.difficultyStars || []).slice();
@@ -15006,7 +15578,7 @@
       updateFavoritesBadge();
       applyFilters();
       if (filterState.smartFilter === 'recent' && typeof ensureRecentViewedLoaded === 'function') {
-        void ensureRecentViewedLoaded(filterState.recentWindow);
+        void ensureRecentViewedLoaded(filterState.recentWindow, { onlyOneNote: Boolean(filterState.recentOnlyOneNote) });
       }
       if (filterState.keyword && typeof runServerLibrarySearch === 'function' && (
         (typeof libraryOnDemandMode !== 'undefined' && libraryOnDemandMode) ||
@@ -15481,8 +16053,11 @@
       const recentTreeWin = (typeof filterState !== 'undefined' && filterState && filterState.smartFilter === 'recent')
         ? (typeof resolveRecentWindowKey === 'function' ? resolveRecentWindowKey(filterState.recentWindow) : (filterState.recentWindow || '30d'))
         : (typeof readPreferredRecentWindow === 'function' ? readPreferredRecentWindow() : '30d');
+      const recentOnlyOneNoteActive = Boolean(
+        typeof filterState !== 'undefined' && filterState && filterState.smartFilter === 'recent' && filterState.recentOnlyOneNote
+      );
       const recentTreeCount = typeof countRecentViewedQuestions === 'function'
-        ? countRecentViewedQuestions(recentTreeWin)
+        ? countRecentViewedQuestions(recentTreeWin, { onlyOneNote: recentOnlyOneNoteActive })
         : (typeof readRecentQuestions === 'function' ? readRecentQuestions().length : 0);
       const recentTreeWinLabel = typeof recentWindowLabel === 'function'
         ? recentWindowLabel(recentTreeWin)
@@ -15494,7 +16069,7 @@
         label: '最近浏览',
         icon: '🕑',
         count: recentTreeCount,
-        createdLabel: '当前时间范围：' + recentTreeWinLabel,
+        createdLabel: '当前时间范围：' + recentTreeWinLabel + (recentOnlyOneNoteActive ? ' · 仅 OneNote 做题' : ''),
         children: []
       });
       // 资源社区：和 Eagle 一样放在左栏快捷视图里，点开是站内弹窗，不改变题库筛选。
@@ -16766,6 +17341,7 @@
 
       filterState.smartFilter = '';
       filterState.recentWindow = '';
+      filterState.recentOnlyOneNote = false;
       filterState.paperId = '';
       filterState.paperName = '';
       filterState.userFolderId = '';
@@ -16854,7 +17430,7 @@
       updateFavoritesBadge();
       applyFilters();
       if (filterState.smartFilter === 'recent' && typeof ensureRecentViewedLoaded === 'function') {
-        void ensureRecentViewedLoaded(filterState.recentWindow);
+        void ensureRecentViewedLoaded(filterState.recentWindow, { onlyOneNote: Boolean(filterState.recentOnlyOneNote) });
       }
       if (filterState.keyword && typeof runServerLibrarySearch === 'function' && (
         (typeof libraryOnDemandMode !== 'undefined' && libraryOnDemandMode) ||
@@ -18078,6 +18654,7 @@
         if (filterState.smartFilter === 'recent') {
           const activeWin = resolveRecentWindowKey(filterState.recentWindow);
           const activeWinLabel = recentWindowLabel(activeWin);
+          const onlyOneNote = Boolean(filterState.recentOnlyOneNote);
           html += `
             <span class="relative inline-flex items-center rounded bg-amber-50 text-amber-900 border border-amber-200 text-xs">
               <button
@@ -18096,9 +18673,17 @@
                 aria-label="移除最近浏览范围"
                 class="text-amber-700 hover:text-amber-950 font-bold px-1.5 py-0.5 cursor-pointer border-l border-amber-200/70"
               >×</button>
-              <div id="dropdownRecentWindow" onclick="event.stopPropagation()" class="hidden dropdown-menu absolute left-0 top-full mt-1.5 w-52 rounded-xl bg-white border border-slate-200 shadow-2xl p-1.5 z-[70] space-y-0.5 text-xs font-normal text-slate-700"></div>
+              <div id="dropdownRecentWindow" onclick="event.stopPropagation()" class="hidden dropdown-menu absolute left-0 top-full mt-1.5 w-56 rounded-xl bg-white border border-slate-200 shadow-2xl p-1.5 z-[70] space-y-0.5 text-xs font-normal text-slate-700"></div>
             </span>
           `;
+          if (onlyOneNote) {
+            html += `
+              <span class="inline-flex items-center gap-1 px-1.5 py-0.5 rounded bg-indigo-50 text-indigo-800 border border-indigo-200 text-xs">
+                <span>📝 仅 OneNote 做题</span>
+                <button type="button" onclick="toggleRecentOnlyOneNote(event)" aria-label="取消仅看 OneNote 做题" class="text-indigo-700 hover:text-indigo-950 font-bold ml-0.5 cursor-pointer">×</button>
+              </span>
+            `;
+          }
         } else {
           const smartNames = {
             favorites: `<span class="inline-flex items-center gap-1">${getHeartIconSvg(true, 'w-3 h-3')}<span>我收藏的试题</span></span>`,
@@ -18326,6 +18911,7 @@
       filterState.paperName = '';
       filterState.smartFilter = '';
       filterState.recentWindow = '';
+      filterState.recentOnlyOneNote = false;
       filterState.folderType = 'all';
       filterState.userFolderId = '';
       filterState.folderPaperIds = [];
@@ -19480,6 +20066,7 @@
     window.closeEditQuestionModal = closeEditQuestionModal;
     window.startOneNoteAttempt = startOneNoteAttempt;
     window.batchOpenOneNote = batchOpenOneNote;
+    window.openFolderNodeOneNote = openFolderNodeOneNote;
     window.openFolderOneNotePractice = openFolderOneNotePractice;
     window.openOneNoteAttempt = openOneNoteAttempt;
     window.loadOneNoteTimeline = loadOneNoteTimeline;

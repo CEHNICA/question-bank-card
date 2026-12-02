@@ -830,10 +830,11 @@ class TiyoujuOfflineTests(SimpleTestCase):
 
         fake.get.side_effect = fake_get
         with mock.patch.object(cli, "Client", return_value=fake):
-            code, out, _err = run("onenote", "list", "--paper", "高三一模", "--q", "导数")
+            code, out, _err = run("onenote", "list", "--paper", "高三一模", "--q", "导数", "--days", "7")
             self.assertEqual(code, 0)
             self.assertIn("Q-c65f1f5f", out)
             self.assertIn("导数笔记", out)
+            self.assertTrue(any("days=7" in str(c.args[0]) for c in fake.get.call_args_list))
 
             code2, out2, _err2 = run("onenote", "read", "Q-c65f1f5f")
             self.assertEqual(code2, 0)
@@ -847,7 +848,7 @@ class TiyoujuOfflineTests(SimpleTestCase):
             lib_res, _ = cli.mcp_call(fake, "search_library", {"paper": "高三一模", "type": "single_choice"})
             self.assertEqual(lib_res["total"], 1)
 
-            on_list_res, _ = cli.mcp_call(fake, "list_onenote_notes", {"q": "导数"})
+            on_list_res, _ = cli.mcp_call(fake, "list_onenote_notes", {"q": "导数", "days": 7})
             self.assertEqual(on_list_res["total"], 1)
 
             on_read_res, on_imgs = cli.mcp_call(fake, "read_onenote_note", {"ref": "Q-c65f1f5f"})

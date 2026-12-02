@@ -127,6 +127,54 @@
       return map;
     }
 
+    function parseEagleTimestampMs(raw) {
+      if (typeof raw === 'number' && Number.isFinite(raw) && raw > 0) return raw;
+      const text = String(raw || '').trim();
+      if (!text) return 0;
+      const ymd = text.match(/^(\d{4})-(\d{2})-(\d{2})$/);
+      if (ymd) {
+        const dt = new Date(Number(ymd[1]), Number(ymd[2]) - 1, Number(ymd[3]), 12, 0, 0, 0);
+        const ms = dt.getTime();
+        return Number.isFinite(ms) && ms > 0 ? ms : 0;
+      }
+      const parsed = Date.parse(text);
+      return Number.isFinite(parsed) && parsed > 0 ? parsed : 0;
+    }
+
+    function questionHasOneNoteLink(q) {
+      if (!q) return false;
+      if (typeof hasQuestionOneNote === 'function') return Boolean(hasQuestionOneNote(q));
+      const rec = q.onenote;
+      return Boolean(rec && typeof rec === 'object' && (String(rec.page_id || '').trim() || String(rec.url || '').trim()));
+    }
+
+    function questionOneNoteActivityMs(q, localMap) {
+      if (!questionHasOneNoteLink(q)) return 0;
+      const rec = (q && q.onenote && typeof q.onenote === 'object') ? q.onenote : {};
+      let maxMs = 0;
+      const bump = (raw) => {
+        const ms = parseEagleTimestampMs(raw);
+        if (ms > maxMs) maxMs = ms;
+      };
+      bump(rec.last_active_at);
+      bump(rec.last_opened_at);
+      bump(rec.updated_at);
+      if (Array.isArray(rec.attempts)) {
+        for (let i = 0; i < rec.attempts.length; i++) {
+          const att = rec.attempts[i];
+          if (att && typeof att === 'object') bump(att.created_at || att.date);
+        }
+      }
+      if (Array.isArray(rec.practices)) {
+        for (let i = 0; i < rec.practices.length; i++) {
+          const pr = rec.practices[i];
+          if (pr && typeof pr === 'object') bump(pr.last_opened_at || pr.created_at || pr.date);
+        }
+      }
+      if (maxMs > 0) return maxMs;
+      return questionLastViewedMs(q, localMap);
+    }
+
     function questionLastViewedMs(q, localMap) {
       if (!q) return 0;
       let dbMs = 0;
@@ -141,28 +189,61 @@
       return Math.max(dbMs, localMs);
     }
 
-    function questionMatchesRecentWindow(q, rawWindow, cache) {
+    function questionMatchesRecentWindow(q, rawWindow, cache, opts) {
+      const onlyOneNote = Boolean((opts && opts.onlyOneNote) || (cache && cache.recentOnlyOneNote));
       const localMap = (cache && cache.recentLocalMap) || buildLocalRecentMap();
-      const viewedMs = questionLastViewedMs(q, localMap);
-      if (!viewedMs) return false;
       const spec = parseRecentWindowSpec(resolveRecentWindowKey(rawWindow));
+      if (onlyOneNote) {
+        if (!questionHasOneNoteLink(q)) return false;
+        if (spec.mode === 'any') return true;
+      }
+      const ts = onlyOneNote ? questionOneNoteActivityMs(q, localMap) : questionLastViewedMs(q, localMap);
+      if (!ts) return false;
       if (spec.mode === 'any') return true;
       const nowMs = (cache && typeof cache.nowMs === 'number') ? cache.nowMs : Date.now();
       const cutoff = nowMs - spec.days * 86400000;
-      if (spec.mode === 'within') return viewedMs >= cutoff;
-      if (spec.mode === 'older') return viewedMs < cutoff;
+      if (spec.mode === 'within') return ts >= cutoff;
+      if (spec.mode === 'older') return ts < cutoff;
       return true;
     }
 
-    function countRecentViewedQuestions(rawWindow) {
+    function countRecentViewedQuestions(rawWindow, opts) {
       const list = (typeof questionsData !== 'undefined' && Array.isArray(questionsData)) ? questionsData : [];
       const cache = { recentLocalMap: buildLocalRecentMap(), nowMs: Date.now() };
       const winKey = resolveRecentWindowKey(rawWindow);
       let count = 0;
       for (let i = 0; i < list.length; i++) {
-        if (questionMatchesRecentWindow(list[i], winKey, cache)) count += 1;
+        if (questionMatchesRecentWindow(list[i], winKey, cache, opts)) count += 1;
       }
       return count;
+    }
+
+    function recordRecentQuestionsBatch(qids) {
+      const ids = Array.from(new Set((Array.isArray(qids) ? qids : []).map(x => String(x || '').trim()))).filter(Boolean);
+      if (!ids.length) return;
+      const now = Date.now();
+      const prevList = typeof readRecentQuestions === 'function' ? readRecentQuestions() : [];
+      const prevAtById = new Map(prevList.map(x => [String(x.id), Number(x.at) || 0]));
+      const idSet = new Set(ids);
+      const nextList = ids.map(id => ({ id, at: now })).concat(prevList.filter(x => !idSet.has(String(x.id))));
+      if (typeof writeRecentQuestions === 'function') writeRecentQuestions(nextList);
+      const debounceMs = (typeof EAGLE_RECENT_POST_DEBOUNCE_MS === 'number') ? EAGLE_RECENT_POST_DEBOUNCE_MS : 5000;
+      const nowIso = new Date(now).toISOString();
+      if (typeof questionsData !== 'undefined' && Array.isArray(questionsData)) {
+        for (let i = 0; i < questionsData.length; i++) {
+          const item = questionsData[i];
+          if (!item || !idSet.has(String(item.id))) continue;
+          const prevAt = prevAtById.get(String(item.id)) || 0;
+          const withinDebounce = prevAt > 0 && (now - prevAt) < debounceMs;
+          item.lastViewedAt = nowIso;
+          item.lastViewedMs = now;
+          if (!withinDebounce || !(Number(item.viewCount) > 0)) {
+            item.viewCount = (Number(item.viewCount) || 0) + 1;
+          }
+        }
+      }
+      if (typeof updateRecentViewBadges === 'function') updateRecentViewBadges();
+      if (typeof persistRecentQuestionViewsBatch === 'function') persistRecentQuestionViewsBatch(ids, now);
     }
 
     function recordRecentQuestion(qid) {

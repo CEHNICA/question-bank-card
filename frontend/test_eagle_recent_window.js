@@ -87,6 +87,7 @@ function createRecentTestEnv(initialQuestions, initialLocalStorage = {}) {
       chapter: "",
       smartFilter: "",
       recentWindow: "",
+      recentOnlyOneNote: false,
       questionTypes: [],
       difficultyStars: [],
       difficultyMinStar: null,
@@ -124,7 +125,7 @@ function createRecentTestEnv(initialQuestions, initialLocalStorage = {}) {
     folderMatchesQuestionForSpec: () => true,
     resolveDateFilterRange: () => null,
     questionPublishedMs: () => 0,
-    hasQuestionOneNote: () => false,
+    hasQuestionOneNote: (q) => Boolean(q && q.onenote && (q.onenote.page_id || q.onenote.url)),
     getQuestionShortId: (q) => q.shortId || "",
     getQuestionAnnotation: (id) => (ctx._annotations && ctx._annotations[id]) || { name: "", note: "", url: "" },
     readUserFolders: () => [],
@@ -173,9 +174,11 @@ function createRecentTestEnv(initialQuestions, initialLocalStorage = {}) {
     "questionMatchesKeyword",
     "questionMatchesFilterSpec",
     "buildFilterMembershipCache",
+    "sortQuestionsForSpec",
     "computeFilteredQuestions",
     "clearSmartFilter",
     "setRecentWindow",
+    "toggleRecentOnlyOneNote",
     "toggleRecentWindowMenu",
     "syncSearchInputScopeHint",
     "snapshotCurrentFilter",
@@ -322,4 +325,135 @@ test("空状态区分「真没看过」与「时间窗/搜索交集为空」，�
   assert.match(combinedHtml, /改在全部题库中查找/);
   assert.match(combinedHtml, /\/api\/library\/\$\{encodeURIComponent\(id\)\}\/view/);
   assert.match(combinedHtml, /\/api\/library\/views\/sync/);
+});
+
+test("最近浏览叠加开关「最近在 OneNote 做题」：按 OneNote 活动时间过滤排序，并保留时间窗切换与芯片/智能夹状态", () => {
+  const now = Date.now();
+  const day = 86400000;
+  const qs = [
+    {
+      id: "q-prac-3d",
+      questionNumber: 1,
+      rawStem: "导数连续练习题",
+      lastViewedMs: 0,
+      onenote: {
+        page_id: "p-prac",
+        kind: "practice",
+        practices: [{ page_id: "p-prac", created_at: new Date(now - 3 * day).toISOString() }],
+      },
+    },
+    {
+      id: "q-open-1d",
+      questionNumber: 2,
+      rawStem: "导数单题重做笔记",
+      lastViewedMs: now - 1 * day,
+      onenote: {
+        page_id: "p-open",
+        updated_at: new Date(now - 40 * day).toISOString(),
+        last_opened_at: new Date(now - 1 * day).toISOString(),
+        last_active_at: new Date(now - 1 * day).toISOString(),
+      },
+    },
+    {
+      id: "q-stale-50d",
+      questionNumber: 3,
+      rawStem: "导数五十天前笔记但今天仅在题库卡片停留",
+      lastViewedMs: now - 3600 * 1000,
+      onenote: {
+        page_id: "p-stale",
+        updated_at: new Date(now - 50 * day).toISOString(),
+      },
+    },
+    {
+      id: "q-legacy",
+      questionNumber: 4,
+      rawStem: "早期无时间戳笔记",
+      lastViewedMs: 0,
+      onenote: { page_id: "p-legacy", url: "onenote:legacy" },
+    },
+    {
+      id: "q-plain-1d",
+      questionNumber: 5,
+      rawStem: "普通浏览导数题（无 OneNote）",
+      lastViewedMs: now - 1 * day,
+    },
+  ];
+
+  const ctx = createRecentTestEnv(qs);
+  ctx.filterState.smartFilter = "recent";
+  ctx.filterState.recentWindow = "30d";
+  ctx.folderTreeState.activeId = "smart:recent";
+
+  // 1) 未开叠加开关：命中近 30 天内浏览过的 q-open-1d, q-stale-50d, q-plain-1d
+  assert.equal(ctx.computeFilteredQuestions().length, 3);
+
+  // 打开下拉菜单可见「叠加筛选 → 最近在 OneNote 做题」且预估当前时间窗命中 2 题
+  ctx.toggleRecentWindowMenu();
+  const menuBefore = ctx._elements.dropdownRecentWindow.innerHTML;
+  assert.match(menuBefore, /id="btnRecentOnlyOneNote"/);
+  assert.match(menuBefore, /最近在 OneNote 做题[\s\S]*?2 题/);
+
+  // 2) 点叠加开关（保持菜单打开）：保留近 30 天窗口，仅命中最近在 OneNote 处理过的 q-open-1d 和 q-prac-3d，按 OneNote 活动时间倒序
+  ctx.toggleRecentOnlyOneNote(null, { keepMenuOpen: true });
+  assert.equal(ctx.filterState.recentOnlyOneNote, true);
+  assert.equal(ctx.filterState.recentWindow, "30d");
+  assert.equal(ctx._elements.dropdownRecentWindow.classList.contains("hidden"), false);
+  const hit30OneNote = ctx.computeFilteredQuestions();
+  assert.deepEqual(hit30OneNote.map(q => q.id), ["q-open-1d", "q-prac-3d"]);
+  assert.equal(ctx._elements.menuBadgeRecent.innerText, "2");
+
+  // 下拉菜单内的时间窗数字同步切为 OneNote 口径（近 60 天=3题，超过 30 天未看=1题）
+  const menuAfter = ctx._elements.dropdownRecentWindow.innerHTML;
+  assert.match(menuAfter, /aria-checked="true"/);
+  assert.match(menuAfter, /近 60 天[\s\S]*?3 题/);
+  assert.match(menuAfter, /超过 30 天未看[\s\S]*?1 题/);
+
+  // 3) 芯片条与搜索框占位符体现叠加状态，且点单个 × 仅关闭 OneNote 叠加
+  ctx.filterState.keyword = "导数";
+  ctx.renderInlineActiveChips();
+  const chipsHtml = ctx._elements.inlineActiveChipsContainer.innerHTML;
+  assert.match(chipsHtml, /最近浏览 · 近 30 天/);
+  assert.match(chipsHtml, /仅 OneNote 做题/);
+  assert.ok(chipsHtml.indexOf("仅 OneNote 做题") < chipsHtml.indexOf("搜索「导数」"));
+  assert.equal(ctx._elements.globalSearchInput.placeholder, "在「最近浏览 · 近30天 · OneNote」中搜索…");
+
+  // 服务端搜索参数携带 viewed + viewed_source=onenote，不误判为纯前端过滤
+  const srvParams = ctx.buildServerLibraryFilterParams("导数");
+  assert.equal(srvParams.get("viewed"), "30d");
+  assert.equal(srvParams.get("viewed_source"), "onenote");
+  assert.equal(ctx.hasClientOnlyLibraryFilters(ctx.filterState), false);
+
+  // 保存/恢复智能文件夹保留 recentOnlyOneNote
+  const snap = ctx.snapshotCurrentFilter();
+  assert.equal(snap.recentOnlyOneNote, true);
+  assert.match(ctx.describeCurrentFilter(), /OneNote/);
+  ctx._customFolders = [{ id: "csf_on", name: "近30天OneNote", filter: snap }];
+
+  // 4) 切时间窗到「超过 30 天未看」时保留叠加开关，命中 q-stale-50d；切到「全部记录」包含无时间戳旧关联
+  ctx.filterState.keyword = "";
+  ctx.setRecentWindow("older_30d");
+  assert.equal(ctx.filterState.recentOnlyOneNote, true);
+  assert.deepEqual(ctx.computeFilteredQuestions().map(q => q.id), ["q-stale-50d"]);
+
+  ctx.setRecentWindow("any");
+  assert.deepEqual(ctx.computeFilteredQuestions().map(q => q.id), ["q-open-1d", "q-prac-3d", "q-stale-50d", "q-legacy"]);
+
+  // 点「仅 OneNote 做题 ×」只关掉叠加，仍停留在最近浏览
+  ctx.toggleRecentOnlyOneNote();
+  assert.equal(ctx.filterState.recentOnlyOneNote, false);
+  assert.equal(ctx.filterState.smartFilter, "recent");
+
+  // 恢复自定义智能文件夹会重新开启叠加开关，clearSmartFilter 会一并清零
+  ctx.applyCustomSmartFolder("csf_on");
+  assert.equal(ctx.filterState.recentOnlyOneNote, true);
+  assert.equal(ctx.filterState.recentWindow, "30d");
+  ctx.clearSmartFilter();
+  assert.equal(ctx.filterState.recentOnlyOneNote, false);
+  assert.equal(ctx.filterState.smartFilter, "");
+});
+
+test("批量 OneNote 连续练习同步写入最近浏览，OneNote 空状态提示与回退按钮就绪", () => {
+  assert.match(combinedHtml, /recordRecentQuestionsBatch\(practicedIds\)/);
+  assert.match(combinedHtml, /还没有在 OneNote 做过题/);
+  assert.match(combinedHtml, /关闭「只看 OneNote」/);
 });

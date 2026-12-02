@@ -304,6 +304,75 @@ class LibraryViewTrackingTests(TestCase):
         gone = self.client.delete(f"/api/library/{pub.pk}/view", **LOCAL_HEADERS)
         self.assertEqual(gone.status_code, 404)
 
+    def test_viewed_source_onenote_overlay_filters_and_sorts_by_onenote_activity(self):
+        now = timezone.now()
+        _, pub_practice = self._make_pub(1, "连续练习最近做的题")
+        _, pub_opened = self._make_pub(2, "今天打开继续做的 OneNote 题")
+        _, pub_stale_note = self._make_pub(3, "50天前做过OneNote但今天误看卡片")
+        _, pub_legacy = self._make_pub(4, "极早期无时间字段的 OneNote 关联")
+        _, pub_plain = self._make_pub(5, "今天浏览过但没开 OneNote 的普通题")
+
+        # pub_practice: 2天前连续练习过，last_viewed_at 仍为空（历史数据/后台建页）
+        PublishedQuestion.objects.filter(pk=pub_practice.pk).update(
+            extras={
+                "onenote": {
+                    "page_id": "{p-prac}",
+                    "kind": "practice",
+                    "practices": [{"page_id": "{p-prac}", "created_at": (now - timedelta(days=2)).isoformat()}],
+                }
+            }
+        )
+        # pub_opened: 1天前刚打开过（last_opened_at/last_active_at）
+        PublishedQuestion.objects.filter(pk=pub_opened.pk).update(
+            last_viewed_at=now - timedelta(days=1),
+            extras={
+                "onenote": {
+                    "page_id": "{p-open}",
+                    "updated_at": (now - timedelta(days=40)).isoformat(),
+                    "last_opened_at": (now - timedelta(days=1)).isoformat(),
+                    "last_active_at": (now - timedelta(days=1)).isoformat(),
+                }
+            },
+        )
+        # pub_stale_note: 50天前在 OneNote 做过，今天仅在题库停留看了卡片
+        PublishedQuestion.objects.filter(pk=pub_stale_note.pk).update(
+            last_viewed_at=now - timedelta(hours=1),
+            extras={
+                "onenote": {
+                    "page_id": "{p-stale}",
+                    "updated_at": (now - timedelta(days=50)).isoformat(),
+                }
+            },
+        )
+        # pub_legacy: 只有 page_id/url，无任何时间字段
+        PublishedQuestion.objects.filter(pk=pub_legacy.pk).update(
+            extras={"onenote": {"page_id": "{p-legacy}", "url": "onenote:legacy"}}
+        )
+        # pub_plain: 无 OneNote
+        PublishedQuestion.objects.filter(pk=pub_plain.pk).update(last_viewed_at=now - timedelta(hours=2))
+
+        def fetch_ids(params):
+            resp = self.client.get("/api/library", {"bulk": "1", "slim": "1", **params})
+            self.assertEqual(resp.status_code, 200, resp.content)
+            body = resp.json()
+            return body["total"], [item["id"] for item in body["items"]]
+
+        # 近 7 天 + OneNote 叠加：只命中 pub_opened(1d) 和 pub_practice(2d)，排除 50d 前做的和无 OneNote 的
+        self.assertEqual(
+            fetch_ids({"viewed": "7d", "viewed_source": "onenote", "sort": "onenote_desc"}),
+            (2, [str(pub_opened.pk), str(pub_practice.pk)]),
+        )
+        # 翻旧账（>30天）+ OneNote 叠加：命中 50d 前做过的 pub_stale_note
+        self.assertEqual(
+            fetch_ids({"viewed": "older_30d", "viewed_source": "onenote", "sort": "onenote_asc"}),
+            (1, [str(pub_stale_note.pk)]),
+        )
+        # 全部记录 + OneNote 叠加：包含无时间字段的极早期关联，且无时间的排在最后
+        total_any, ids_any = fetch_ids({"viewed": "any", "viewed_source": "onenote", "sort": "onenote_desc"})
+        self.assertEqual(total_any, 4)
+        self.assertEqual(ids_any[:3], [str(pub_opened.pk), str(pub_practice.pk), str(pub_stale_note.pk)])
+        self.assertEqual(ids_any[3], str(pub_legacy.pk))
+
 
 class Migration0036DanglingForeignKeyTests(TransactionTestCase):
     """Reproduces upgrading an older SQLite DB that contains dangling SET_NULL FKs (e.g. core_question.group_id)."""

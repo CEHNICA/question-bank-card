@@ -277,11 +277,12 @@ MCP_TOOLS = [
     ),
     (
         "list_onenote_notes",
-        "只读列出已关联 OneNote 笔记的入库题目（可按试卷或关键词筛选）。",
+        "只读列出已关联 OneNote 笔记的入库题目（按最近 OneNote 活动时间倒序，可按试卷、关键词或最近天数筛选）。",
         _schema(
             {
                 "paper": PAPER,
                 "q": {"type": "string", "description": "按题目或笔记标题关键词过滤"},
+                "days": {"type": "integer", "minimum": 1, "maximum": 3650, "description": "只看最近 N 天内处理过的"},
                 "limit": {"type": "integer", "minimum": 1, "maximum": 100},
             }
         ),
@@ -959,7 +960,14 @@ def mcp_call(client: Client, name: str, arguments: dict) -> tuple[dict | list, l
         return cmd_variants(client, _ns(variants_command="unbind", question=str(a.get("question_id") or ""))), []
     if name == "list_onenote_notes":
         return cmd_onenote(
-            client, _ns(onenote_command="list", paper=a.get("paper"), q=a.get("q"), limit=int(a.get("limit") or 50))
+            client,
+            _ns(
+                onenote_command="list",
+                paper=a.get("paper"),
+                q=a.get("q"),
+                days=a.get("days"),
+                limit=int(a.get("limit") or 50),
+            ),
         ), []
     if name == "read_onenote_note":
         include_images = True if a.get("include_images") is None else bool(a.get("include_images"))

@@ -1209,7 +1209,7 @@ def _slim_onenote(record: object) -> object:
         return record
     slim = dict(record)
     slim["practices"] = [
-        {key: item.get(key) for key in ("date", "section", "page_id", "url", "title", "count")}
+        {key: item.get(key) for key in ("date", "created_at", "section", "page_id", "url", "title", "count")}
         for item in practices[:8]
         if isinstance(item, dict)
     ]

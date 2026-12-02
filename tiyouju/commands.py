@@ -444,6 +444,7 @@ def build_parser() -> argparse.ArgumentParser:
     on_list = on_sub.add_parser("list", parents=[common], help="列出已关联 OneNote 笔记的正式题目")
     on_list.add_argument("--paper", help="按试卷/教材编号、latest 或名称片段筛选")
     on_list.add_argument("--q", help="按题干或笔记标题关键词过滤")
+    on_list.add_argument("--days", type=int, help="只看最近 N 天在 OneNote 处理过的题目（1–3650）")
     on_list.add_argument("--limit", type=int, default=50, help="最多返回几条（1–100）")
     on_read = on_sub.add_parser("read", parents=[common], help="只读读取指定题目关联 OneNote 页面的文字与手写墨迹截图")
     on_read.add_argument("ref", nargs="+", help="Q-xxxxxxxx、UUID 或完整定位文本")

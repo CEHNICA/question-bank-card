@@ -6,7 +6,22 @@ const vm = require("node:vm");
 const { eagleSource, functionSource } = require("./test_eagle_source");
 
 const html = eagleSource();
-const funcs = ["openOneNotePage", "startOneNoteAttempt", "openFolderOneNotePractice", "batchOpenOneNote", "openOneNotePractice"].map((name) => {
+const funcs = [
+  "goOneNote",
+  "openOneNotePage",
+  "startOneNoteAttempt",
+  "resolveFolderTreeNode",
+  "buildFolderNodeFilterSpec",
+  "collectFolderNodeDocumentIds",
+  "fetchAndUpsertLibrarySlice",
+  "fetchMissingLibraryQuestionsByIds",
+  "ensureFolderNodeQuestionsLoaded",
+  "resolveFolderNodeQuestions",
+  "openFolderNodeOneNote",
+  "openFolderOneNotePractice",
+  "batchOpenOneNote",
+  "openOneNotePractice",
+].map((name) => {
   const body = functionSource(html, name);
   assert.ok(body, `应能取到 ${name}`);
   return body;
@@ -14,12 +29,24 @@ const funcs = ["openOneNotePage", "startOneNoteAttempt", "openFolderOneNotePract
 
 function fixture({ warning = "", failure = false, linked = true, folderId = "" } = {}) {
   const calls = [], messages = [], releases = [];
-  const q = { id: "fake", ...(linked ? { onenote: { page_id: "old" } } : {}) };
+  const q = { id: "fake", questionNumber: 2, ...(linked ? { onenote: { page_id: "old" } } : {}) };
+  const q2 = { id: "second", questionNumber: 1 };
+  const q3 = { id: "unselected", questionNumber: 3 };
   const ctx = {
-    questionsData: [q], API_BASE: "", ONE_NOTE_OPEN_STEPS: [], ONE_NOTE_CREATE_STEPS: [],
-    filterState: { userFolderId: folderId },
+    questionsData: [q, q2, q3], API_BASE: "", ONE_NOTE_OPEN_STEPS: [], ONE_NOTE_CREATE_STEPS: [],
+    papersData: [], tagCatalogue: [], favoritesSet: new Set(), randomShuffleSeed: 1,
+    filterState: { userFolderId: folderId, sortBy: "number" },
     filteredQuestions: [{ id: "second" }, { id: "fake" }, { id: "unselected" }],
     selectedQuestionIds: new Set(["fake", "second", "offscreen"]),
+    folderNodeRegistry: new Map(),
+    readUserFolders: () => [{ id: "uf_sample", name: "虚构小节", parentId: null, questionIds: ["fake", "second", "unselected"] }],
+    readCustomSmartFolders: () => [],
+    readDocFolderOverridesCached: () => ({}),
+    readUserFoldersCached: () => [{ id: "uf_sample", name: "虚构小节", parentId: null, questionIds: ["fake", "second", "unselected"] }],
+    collectUserFolderQuestionIds: () => new Set(["fake", "second", "unselected"]),
+    buildFilterMembershipCache: () => ({ userFolderSet: new Set(["fake", "second", "unselected"]) }),
+    questionMatchesFilterSpec: (item, spec, cache) => !cache?.userFolderSet || cache.userFolderSet.has(item.id),
+    sortQuestionsForSpec: (list) => list.slice().sort((a, b) => a.questionNumber - b.questionNumber),
     hasQuestionOneNote: item => Boolean(item.onenote?.page_id || item.onenote?.url),
     releaseAppTopmostForExternalApp: () => releases.push("release"),
     oneNoteBusyBlocked: () => false, showOneNoteBusy: () => 1, hideOneNoteBusy: () => {},
@@ -46,15 +73,16 @@ test("普通打开只走 open，加号走 attempt 并采用新区域记录", asy
   assert.equal(f.releases.length, 2, "打开和新建 OneNote 前都要先让出全屏置顶");
 });
 
-test("普通文件夹使用同一个连续练习入口，并提供当前视图的题序", async () => {
+test("文件夹看作特殊多选，按排序解析为有序 ids 进入连续练习且不改勾选状态", async () => {
   const f = fixture({ linked: false, folderId: "uf_sample" });
+  const beforeSelected = Array.from(f.ctx.selectedQuestionIds);
   await f.ctx.openFolderOneNotePractice("uf_sample");
   assert.equal(f.calls[0].url, "/api/library/onenote/practice");
   assert.equal(f.calls[0].opts.headers["X-QB-Request"], "1");
   assert.deepEqual(JSON.parse(f.calls[0].opts.body), {
-    folder_id: "uf_sample",
-    preferred_ids: ["second", "fake", "unselected"],
+    ids: ["second", "fake", "unselected"],
   });
+  assert.deepEqual(Array.from(f.ctx.selectedQuestionIds), beforeSelected);
   assert.match(f.messages[0][0], /已打开第一题/);
 });
 

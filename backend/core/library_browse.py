@@ -44,6 +44,7 @@ TAG_AGE_PRESETS: dict[str, tuple[str, int]] = {
     "older_365d": ("lt", 365),
 }
 TAG_TIME_SORTS = {"tagged_desc", "tagged_asc"}
+ONENOTE_SORTS = {"onenote_desc", "onenote_asc"}
 _VIEWED_WITHIN_RE = re.compile(r"^(\d{1,4})d$")
 _VIEWED_OLDER_RE = re.compile(r"^older_(\d{1,4})d$")
 VIEWED_MAX_DAYS = 3650
@@ -239,7 +240,11 @@ def library_rows(params, *, omit: str = ""):
     rows, _search_engine = library_fts.apply_fts_search(rows, params.get("q", ""))
     if omit != "viewed":
         viewed_spec = parse_viewed_window(params.get("viewed", ""))
-        if viewed_spec is not None:
+        viewed_source = str(params.get("viewed_source", "") or "").strip().lower()
+        if viewed_spec is not None and viewed_source == "onenote":
+            matched_ids = _matching_onenote_ids(rows, viewed_spec)
+            rows = rows.filter(pk__in=matched_ids) if matched_ids else rows.none()
+        elif viewed_spec is not None:
             mode, days = viewed_spec
             if mode == "any":
                 rows = rows.filter(last_viewed_at__isnull=False)
@@ -729,6 +734,50 @@ def selected_tag_names(params) -> dict:
     return {tag_id: names[tag_id] for tag_id in dict.fromkeys(ids) if tag_id in names}
 
 
+def _matching_onenote_ids(rows, viewed_spec: tuple[str, int | None]) -> list[uuid.UUID]:
+    """按 OneNote 最近活动时间（兼容极早期关联回退浏览时间）筛选匹配的入库题 UUID。"""
+    from . import library_onenote
+
+    mode, days = viewed_spec
+    cutoff = (timezone.now() - timedelta(days=days)) if days is not None else None
+    matched: list[uuid.UUID] = []
+    for pk, extras, last_viewed_at in rows.exclude(extras={}).values_list("id", "extras", "last_viewed_at"):
+        onenote = extras.get("onenote") if isinstance(extras, dict) else None
+        if not library_onenote.has_onenote_link(onenote):
+            continue
+        if mode == "any":
+            matched.append(pk)
+            continue
+        activity_dt = library_onenote.onenote_activity_dt(onenote, fallback=last_viewed_at)
+        if activity_dt is None or cutoff is None:
+            continue
+        if mode == "within" and activity_dt >= cutoff:
+            matched.append(pk)
+        elif mode == "older" and activity_dt < cutoff:
+            matched.append(pk)
+    return matched
+
+
+def _ordered_onenote_ids(rows, *, sort: str) -> list[uuid.UUID]:
+    """按 OneNote 最近活动时间排序，未记录时间的条目排在末尾。"""
+    from . import library_onenote
+
+    with_dt: list[tuple[uuid.UUID, datetime, datetime]] = []
+    without_dt: list[tuple[uuid.UUID, datetime]] = []
+    for pk, extras, last_viewed_at, published_at in rows.values_list("id", "extras", "last_viewed_at", "published_at"):
+        onenote = extras.get("onenote") if isinstance(extras, dict) else None
+        activity_dt = library_onenote.onenote_activity_dt(onenote, fallback=last_viewed_at)
+        pub_dt = published_at or timezone.now()
+        if activity_dt is not None:
+            with_dt.append((pk, activity_dt, pub_dt))
+        else:
+            without_dt.append((pk, pub_dt))
+    reverse = sort != "onenote_asc"
+    with_dt.sort(key=lambda entry: (entry[1], entry[2], str(entry[0])), reverse=reverse)
+    without_dt.sort(key=lambda entry: (entry[1], str(entry[0])), reverse=reverse)
+    return [entry[0] for entry in with_dt] + [entry[0] for entry in without_dt]
+
+
 def _apply_sort(rows, sort: str, params=None):
     """应用列表排序；打标时间排序在有选中标签时优先按命中标签的打标时间排。"""
     if sort in TAG_TIME_SORTS:
@@ -771,7 +820,7 @@ def library_list(request):
     except ValueError:
         return json_response({"error": "limit 与 offset 必须是整数"}, status=400)
     sort = request.GET.get("sort", "recent")
-    if sort not in SORTS and sort not in TAG_TIME_SORTS:
+    if sort not in SORTS and sort not in TAG_TIME_SORTS and sort not in ONENOTE_SORTS:
         return json_response({"error": "sort 只能是 recent、source 或 number"}, status=400)
     query_raw = str(request.GET.get("q", "") or "").strip()
     search_engine = None
@@ -781,9 +830,8 @@ def library_list(request):
         base_rows = PublishedQuestion.objects.filter(status=PublishedQuestion.Status.PUBLISHED)
         rows = library_rows(request.GET)
         _, search_engine = library_fts.apply_fts_search(base_rows, query_raw)
-        rows = _apply_sort(rows, sort, request.GET)
     else:
-        rows = _apply_sort(library_rows(request.GET), sort, request.GET)
+        rows = library_rows(request.GET)
     # 1.25.31：只取指定的几道题。后台刷新任务进度时用它，只读有任务的那几行，
     # 不再把屏上几百道题整屏重读一遍。编号先校验，非法值直接 400，不交给 ORM。
     wanted_param = request.GET.get("ids", "").strip()
@@ -793,21 +841,33 @@ def library_list(request):
         except BrowseError as error:
             return json_response({"error": str(error)}, status=400)
         rows = rows.filter(id__in=wanted)
-    if request.GET.get("ids_only") == "1":
-        # 「选中当前筛选的全部」：只回编号，不受分页限制。
-        ids = [str(pk) for pk in rows.values_list("id", flat=True)]
-        return json_response({"total": len(ids), "ids": ids})
-    total = rows.count()
-    # slim=1：列表瘦身，只给列表用得上的字段。题库工作台首屏拉全库时用，
-    # 详情页那条接口走完整载荷，展开一道题时补齐。
     slim = request.GET.get("slim") == "1"
-    # 先只排编号取这一批，再按编号回表取整行。
-    # 整行排序在 810 道题上要多花一百多毫秒：SQLite 的 filesort 会把
-    # content 这些大字段也带着走。只排编号时排序器只带 id 和排序键，
-    # 810 道题两毫秒排完，回表取 150 行七毫秒。
-    batch_ids = list(rows.values_list("id", flat=True)[offset : offset + limit])
-    picked = _apply_sort(rows.filter(id__in=batch_ids), sort, request.GET)
-    items = serialize_items(picked, slim=slim)
+    if sort in ONENOTE_SORTS:
+        ordered_ids = _ordered_onenote_ids(rows, sort=sort)
+        if request.GET.get("ids_only") == "1":
+            ids = [str(pk) for pk in ordered_ids]
+            return json_response({"total": len(ids), "ids": ids})
+        total = len(ordered_ids)
+        batch_ids = ordered_ids[offset : offset + limit]
+        by_id = rows.in_bulk(batch_ids)
+        picked = [by_id[pk] for pk in batch_ids if pk in by_id]
+        items = serialize_items(picked, slim=slim)
+    else:
+        rows = _apply_sort(rows, sort, request.GET)
+        if request.GET.get("ids_only") == "1":
+            # 「选中当前筛选的全部」：只回编号，不受分页限制。
+            ids = [str(pk) for pk in rows.values_list("id", flat=True)]
+            return json_response({"total": len(ids), "ids": ids})
+        total = rows.count()
+        # slim=1：列表瘦身，只给列表用得上的字段。题库工作台首屏拉全库时用，
+        # 详情页那条接口走完整载荷，展开一道题时补齐。
+        # 先只排编号取这一批，再按编号回表取整行。
+        # 整行排序在 810 道题上要多花一百多毫秒：SQLite 的 filesort 会把
+        # content 这些大字段也带着走。只排编号时排序器只带 id 和排序键，
+        # 810 道题两毫秒排完，回表取 150 行七毫秒。
+        batch_ids = list(rows.values_list("id", flat=True)[offset : offset + limit])
+        picked = _apply_sort(rows.filter(id__in=batch_ids), sort, request.GET)
+        items = serialize_items(picked, slim=slim)
     next_offset = offset + len(items)
     if wanted_param:
         # 只为刷新而读：不带全库统计、排队数量这些重活，前端也只合并这几行。
@@ -913,6 +973,7 @@ def library_batch(request):
             "exclude_used_days",
             "exclude_used_batch",
             "viewed",
+            "viewed_source",
         }
         if (
             not isinstance(filters, dict)

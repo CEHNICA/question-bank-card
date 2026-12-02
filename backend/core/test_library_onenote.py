@@ -1053,3 +1053,52 @@ class OneNoteLinkTests(TestCase):
             self.assertIn("构造函数求导", fallback_body["text"])
             self.assertEqual(fallback_body["image_paths"], [])
             self.assertIn("未安装桌面版 OneNote", fallback_body["image_warning"])
+
+    @patch("core.library_onenote.call_bridge", return_value={"navigated": True, "focused": True})
+    def test_open_page_and_notes_list_track_recent_activity_and_days_filter(self, _mock_bridge):
+        """打开旧笔记更新 last_opened_at/last_active_at 且不篡改历史 updated_at，notes 接口支持按最近活跃排序与 days 过滤。"""
+        from datetime import timedelta
+        from django.utils import timezone
+
+        old_iso = (timezone.now() - timedelta(days=40)).isoformat()
+        recent_iso = (timezone.now() - timedelta(days=2)).isoformat()
+        self.item.extras = {
+            "onenote": {
+                "page_id": "{page-old-note}",
+                "url": "onenote:old",
+                "title": "2026-10-20 12:00:00",
+                "updated_at": old_iso,
+            }
+        }
+        self.item.save(update_fields=["extras"])
+
+        # 再造一道 2 天前新建但从未再打开的题
+        pub2 = PublishedQuestion.objects.create(
+            source_filename=self.item.source_filename,
+            number=2,
+            question_type="single_choice",
+            version=1,
+            content={"stem": "虚构数列求通项"},
+            content_hash="c" * 64,
+            extras={"onenote": {"page_id": "{page-2d}", "url": "onenote:2d", "updated_at": recent_iso}},
+        )
+
+        # 未重新打开时，近 7 天只命中 pub2
+        resp_before = self.client.get("/api/library/onenote/notes?days=7").json()
+        self.assertEqual(resp_before["total"], 1)
+        self.assertEqual(resp_before["items"][0]["publication_id"], str(pub2.pk))
+
+        # 打开 self.item：last_active_at / last_opened_at 更新为当下，但原 updated_at 保留
+        opened = library_onenote.open_page(self.item, wait=True)
+        self.assertTrue(opened["ok"])
+        self.item.refresh_from_db()
+        note_rec = self.item.extras["onenote"]
+        self.assertEqual(note_rec["updated_at"], old_iso)
+        self.assertTrue(note_rec.get("last_opened_at"))
+        self.assertTrue(note_rec.get("last_active_at"))
+
+        # 打开之后，近 7 天命中两道且刚打开的 self.item 排在第一位
+        resp_after = self.client.get("/api/library/onenote/notes?days=7").json()
+        self.assertEqual(resp_after["total"], 2)
+        self.assertEqual(resp_after["items"][0]["publication_id"], str(self.item.pk))
+        self.assertTrue(resp_after["items"][0]["onenote"]["last_active_at"])
