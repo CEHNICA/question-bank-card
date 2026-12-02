@@ -3,6 +3,17 @@
 这里记录源码改动；可下载安装包的版本以 [Releases](https://github.com/CEHNICA/question-bank-card/releases) 为准。
 
 
+## 2.3.43
+
+**修复 OneNote 批量做题丢题/COM 阻塞/命名空间/已删分区卡死等 7 项稳定性问题；合并 PR #55 改版回收站与随资料归档文件夹归位，并修复列表 `.hidden` 失效导致的半屏空白问题。**
+
+- 说明：[2.3.43 更新说明](docs/release-notes-v2.3.43.md)（仅 Windows 安装包，未签名）
+
+- **OneNote 稳定性与错误可见性（`backend/core/library_onenote.py`、`backend/core/onenote_bridge.ps1`、`tiyouju/library.py`、`frontend/eagle/workbench.js`、`frontend/eagle/workbench-utils.js`）**：为 `Invoke-OneNoteCom` 增加瞬态 RPC 重试；为 `practice_pages` 等补齐 `Ensure-OneNoteWindow` 窗口守护；新增 `Test-OneNoteInRecycleBin` 自动恢复已删练习分区并延后写入初次练习 `state`；`Resolve-OneNoteNamespace` 兼容 2007/2010/2013 页面命名空间并保留 `Outline` `Position`/`Size`；`_xml_safe` 清理 XML 1.0 非法控制字符并补全 `render_question_image` 异常处理与原图 `image_sha256` 校验；`start_attempt` 转换 `0x80042005`/`0x8004200b`/`0x80042014` 报错；`list_linked_notes` 与 CLI `show_onenote` 兼容 `notebook`/`section` 字段；延长桌面错误 Toast 时长并提供手动关闭按钮。
+- **Eagle 回收站改版与随资料归档文件夹归位（`frontend/eagle/index.html`、`frontend/eagle/workbench.css`、`frontend/eagle/workbench-render.js`、`frontend/eagle/workbench.js`，合并 PR #55）**：回收站采用单卡列表与下划线分段筛选，按资料聚合随资料归档的章节夹簇，并将父资料已归档的自建子夹收拢进「原资料已归档」分组；修复 `#questionListContainer { display: flex }` 盖住 `.hidden` 导致回收站/OneNote 时间轴上方留白问题，并避免独立函数抽出测试缺少 `DETACHED_FOLDER_PARENT`；放宽活跃资料判断同时识别 `entryArchived` 状态。
+- **回归**：`core.test_library_onenote`、`core.test_onenote_attempt_bridge`、`core.test_tiyouju_cli`、`frontend/test_onenote_attempt.js`、`frontend/test_eagle_recycle_and_detached_folders.js`、全量前后端/桌面/官网/社区测试与代码规范检查。
+
+
 ## 2.3.42
 
 **Eagle 工作台交互与视觉精修：减噪悬浮提示、3 秒停留防误触「最近浏览」、Eagle 式自动显隐兼靠近放大滚动条、卡片左右对称留白；新增「最近在 OneNote 做题」筛选与文件夹右键多选/连续记笔记。**
