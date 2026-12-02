@@ -3,6 +3,23 @@
 这里记录源码改动；可下载安装包的版本以 [Releases](https://github.com/CEHNICA/question-bank-card/releases) 为准。
 
 
+## 2.3.41
+
+**OneNote 连续练习按日期分区、保留每一次练习；新增 Ctrl+Alt+↑/↓ 在 OneNote 里翻题；全屏时 OneNote 会到前面来。**
+
+- 说明：[2.3.41 更新说明](docs/release-notes-v2.3.41.md)（仅 Windows 安装包，未签名）
+
+- **分区名带日期（`backend/core/library_onenote.py`、`backend/core/onenote_bridge.ps1`）**：`12-02 · 3 题`；同一天第二个同题数分组自动加 `(2)`。同一组题同一天再打开复用当天分区，换一天就是新的一次练习。旧的 `2 题 · 哈希` 分区保持不动。
+- **每次练习都进历史（`backend/core/library_onenote.py`）**：题目的 OneNote 关联里记录每一次练习页（日期、分区、页面链接、题数）。没有单题笔记时最新一次是默认入口；有单题笔记时笔记仍是主入口，练习页只进记录。
+- **页首写清第几次（`backend/core/library_onenote.py`）**：第二次起显示 `第 2 次 · 上次 11-30`（可点回旧页），不加图标，也不写翻页快捷键。
+- **详情栏选日期（`frontend/eagle/workbench.js`、`frontend/eagle/workbench.css`、`frontend/eagle/index.html`）**：OneNote 的「打开」右侧多一个细下拉箭头，按「今天 / 11-30」选择打开哪一天的练习页；只有一条记录时不显示箭头；右键菜单保持原样。
+- **时间轴收录练习页（`backend/core/library_onenote.py`、`frontend/eagle/workbench-render.js`）**：连续练习的每一页都算一次记录，可直接跳页；从日期菜单的「查看全部记录」进来时只显示这一题。
+- **OneNote 翻页快捷键（`onenote_hotkeys.py`、`app_window.py`）**：`Ctrl+Alt+↑ / ↓` 只在 OneNote 前台时接管，翻译成 OneNote 自己的 `Ctrl+PageUp / PageDown`；其他软件和其他按键原样放行。不需要 PgUp/PgDn，OneNote 页面不加字、不加链接。
+- **全屏时 OneNote 到前面来（`app_window.py`、`frontend/eagle/workbench.js`、`frontend/eagle/workbench-utils.js`）**：打开 / 新建 / 连续做题前先让出全屏置顶，OneNote 建好后能显示在最前面；切回题有据后自动恢复置顶。
+- **等待条提示**：连续做题时只显示一句「小提示：OneNote 里 Ctrl+Alt+↑ / ↓ 切换题目」；`?` 快捷键指南同步加一行。
+- **回归**：`core.test_library_onenote`（日期键、页首第几次、练习历史、时间轴、日期编号校验）、`frontend/test_onenote_practice_history.js`、`test_app_window`（OneNote 翻页键判断与发送顺序、全屏让出前台）、`frontend/test_onenote_attempt.js`。
+
+
 ## 2.3.40
 
 **批量栏统一「雅纸·黛绿」、列表到底回弹、F11 真正盖住任务栏；OneNote 连续练习大幅提速，失败时会说明题号和原因。**
