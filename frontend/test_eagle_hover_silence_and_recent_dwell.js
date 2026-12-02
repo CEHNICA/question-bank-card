@@ -511,35 +511,40 @@ describe("Eagle 悬浮提示减噪 + 最近浏览防误触与移出", () => {
     assert.equal(fetchCalls.some((c) => c.url === `/api/library/${q4}/view` && c.method === "DELETE"), true);
   });
 
-  it("4. 滚动条纤细化与列表左右视觉留白对称（含 5px 滚动条补偿）", () => {
+  it("4. 滚动条平时极细、靠近原地放大，且列表左右视觉留白对称（含 8px 轨道补偿）", () => {
     assert.match(
       eagleHtml,
-      /#questionListContainer::-webkit-scrollbar,[\s\S]*?#inspectorBody::-webkit-scrollbar\s*\{\s*width:\s*5px;\s*\}/,
-      "边界滚动容器应使用 5px 极细滚动条轨道"
+      /#questionListContainer::-webkit-scrollbar,[\s\S]*?#inspectorBody::-webkit-scrollbar\s*\{\s*width:\s*8px;\s*\}/,
+      "边界滚动容器应使用 8px 固定轨道以防悬浮/靠近重排"
     );
     assert.match(
       eagleHtml,
-      /#questionListContainer::-webkit-scrollbar-thumb,[\s\S]*?#inspectorBody::-webkit-scrollbar-thumb\s*\{[\s\S]*?border:\s*1px solid transparent;[\s\S]*?background-clip:\s*content-box;/,
-      "滚动条滑块应通过 1px 透明边框收成 3px 细条"
+      /#questionListContainer::-webkit-scrollbar-thumb,[\s\S]*?#inspectorBody::-webkit-scrollbar-thumb\s*\{[\s\S]*?border-width:\s*2px 2px 2px 3px;[\s\S]*?background-clip:\s*content-box;/,
+      "滚动条滑块静息态应通过 3px+2px 透明边框收成 3px 细条"
     );
     assert.match(
       eagleHtml,
-      /#folderTreeContainer\s*\{\s*padding:\s*8px 5px 16px 10px;\s*scrollbar-gutter:\s*stable;/,
-      "左侧目录栏左右视觉间距应均为 10px（右侧 5px + 5px 滚动条）"
+      /#questionListContainer\.is-scrollbar-hot::-webkit-scrollbar-thumb,[\s\S]*?#inspectorBody\.is-scrollbar-hot::-webkit-scrollbar-thumb\s*\{[\s\S]*?border-width:\s*1px;/,
+      "靠近滚动条（.is-scrollbar-hot）时应把边框收成 1px，原地放大到 6px"
     );
     assert.match(
       eagleHtml,
-      /#questionListContainer\s*\{\s*padding:\s*12px 11px 24px 16px;\s*scrollbar-gutter:\s*stable;/,
-      "中央题卡列表左右视觉间距应均为 16px（右侧 11px + 5px 滚动条）"
+      /#folderTreeContainer\s*\{\s*padding:\s*8px 2px 16px 10px;\s*scrollbar-gutter:\s*stable;/,
+      "左侧目录栏左右视觉间距应均为 10px（右侧 2px + 8px 轨道）"
     );
     assert.match(
       eagleHtml,
-      /#inspectorBody\s*\{\s*padding:\s*10px 9px 20px 14px;\s*scrollbar-gutter:\s*stable;/,
-      "右侧属性栏左右视觉间距应均为 14px（右侧 9px + 5px 滚动条）"
+      /#questionListContainer\s*\{\s*padding:\s*12px 8px 24px 16px;\s*scrollbar-gutter:\s*stable;/,
+      "中央题卡列表左右视觉间距应均为 16px（右侧 8px + 8px 轨道）"
     );
     assert.match(
       eagleHtml,
-      /#recycleBinPanel,\s*#onenoteTimelinePanel\s*\{\s*padding:\s*20px 15px 20px 20px;\s*scrollbar-gutter:\s*stable;/,
+      /#inspectorBody\s*\{\s*padding:\s*10px 6px 20px 14px;\s*scrollbar-gutter:\s*stable;/,
+      "右侧属性栏左右视觉间距应均为 14px（右侧 6px + 8px 轨道）"
+    );
+    assert.match(
+      eagleHtml,
+      /#recycleBinPanel,\s*#onenoteTimelinePanel\s*\{\s*padding:\s*20px 12px 20px 20px;\s*scrollbar-gutter:\s*stable;/,
       "回收站与 OneNote 时间线左右视觉间距也应保持 20px 对称"
     );
   });

@@ -1848,19 +1848,77 @@
     /**
      * 滚动条和侧栏拖拽手柄在边界上重叠。鼠标只要落在滚动条那侧（列表右边缘
      * 往左 12px，或左栏右边缘往左 12px），就把拖拽手柄的命中区关掉；
-     * 想拖左右的人不会把鼠标压在滚动条上，所以不影响正常调节。
+     * 同时鼠标靠近各垂直滚动条（22px 内）时给容器加 .is-scrollbar-hot，
+     * 滚动条滑块从 3px 原地放大到 6px 方便抓取。
      */
     function bindBoundarySensitivity(options) {
-      const { rightPane, leftSidebar, doc = document, zone = 12 } = options || {};
+      const {
+        rightPane,
+        leftSidebar,
+        doc = document,
+        zone = 12,
+        scrollbarZone = 22,
+        scrollContainers = null,
+      } = options || {};
       if (!rightPane || !leftSidebar || doc.__boundarySensitivityBound) return;
       doc.__boundarySensitivityBound = true;
+      const listContainers = () => {
+        if (Array.isArray(scrollContainers)) return scrollContainers.filter(Boolean);
+        if (typeof doc.getElementById !== 'function') return [];
+        return [
+          'folderTreeContainer',
+          'questionListContainer',
+          'recycleBinPanel',
+          'onenoteTimelinePanel',
+          'inspectorBody',
+        ].map((id) => doc.getElementById(id)).filter(Boolean);
+      };
+      let draggingEl = null;
       const clear = () => {
+        draggingEl = null;
         rightPane.classList.remove('is-near-scrollbar');
         leftSidebar.classList.remove('is-near-scrollbar');
+        listContainers().forEach((el) => el.classList.remove('is-scrollbar-hot'));
+      };
+      const onDown = (event) => {
+        draggingEl = null;
+        for (const el of listContainers()) {
+          if (el.scrollHeight <= el.clientHeight + 1) continue;
+          const rect = el.getBoundingClientRect();
+          if (
+            rect.width > 0
+            && rect.height > 0
+            && event.clientY >= rect.top
+            && event.clientY <= rect.bottom
+            && event.clientX >= rect.left + el.clientWidth - 2
+            && event.clientX <= rect.right + 1
+          ) {
+            draggingEl = el;
+            break;
+          }
+        }
+      };
+      const onUp = (event) => {
+        if (!draggingEl) return;
+        draggingEl = null;
+        if (event && typeof event.clientX === 'number') onMove(event);
       };
       const onMove = (event) => {
         const rightX = rightPane.getBoundingClientRect().left;
         const leftX = leftSidebar.getBoundingClientRect().right;
+        const containerStates = listContainers().map((el) => {
+          const rect = el.getBoundingClientRect();
+          const hasVScroll = el.scrollHeight > el.clientHeight + 1;
+          const nearEdge = (
+            rect.width > 0
+            && rect.height > 0
+            && event.clientX >= rect.right - scrollbarZone
+            && event.clientX <= rect.right + 1
+            && event.clientY >= rect.top
+            && event.clientY <= rect.bottom
+          );
+          return [el, Boolean(hasVScroll && (draggingEl === el || nearEdge))];
+        });
         rightPane.classList.toggle(
           'is-near-scrollbar',
           event.clientX <= rightX && rightX - event.clientX <= zone
@@ -1869,8 +1927,13 @@
           'is-near-scrollbar',
           event.clientX <= leftX && leftX - event.clientX <= zone
         );
+        containerStates.forEach(([el, hot]) => {
+          el.classList.toggle('is-scrollbar-hot', hot);
+        });
       };
       doc.addEventListener('mousemove', onMove, { passive: true });
+      doc.addEventListener('mousedown', onDown, { passive: true });
+      doc.addEventListener('mouseup', onUp, { passive: true });
       doc.addEventListener('mouseleave', clear, { passive: true });
       if (typeof window !== 'undefined') window.addEventListener('blur', clear);
     }

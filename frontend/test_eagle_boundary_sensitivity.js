@@ -10,11 +10,14 @@ const { eagleSource, functionRange } = require("./test_eagle_source");
 
 const source = eagleSource();
 
-function makeElement(rect = {}) {
+function makeElement(rect = {}, extra = {}) {
   const classes = new Set();
   return {
     classes,
-    getBoundingClientRect: () => ({ left: 0, right: 0, ...rect }),
+    scrollHeight: extra.scrollHeight ?? 0,
+    clientHeight: extra.clientHeight ?? 0,
+    clientWidth: extra.clientWidth ?? 0,
+    getBoundingClientRect: () => ({ left: 0, right: 0, top: 0, bottom: 800, width: 200, height: 800, ...rect }),
     classList: {
       add: (name) => classes.add(name),
       remove: (name) => classes.delete(name),
@@ -67,5 +70,46 @@ describe("靠近滚动条时降低侧栏拖拽灵敏度", () => {
     doc.listeners.mouseleave();
     assert.equal(rightPane.classList.contains("is-near-scrollbar"), false);
     assert.equal(leftSidebar.classList.contains("is-near-scrollbar"), false);
+  });
+
+  it("靠近垂直滚动条 22px 内容器获得 is-scrollbar-hot 放大滑块，拖拽时保持放大", () => {
+    const { sandbox, doc } = load();
+    const rightPane = makeElement({ left: 1000 });
+    const leftSidebar = makeElement({ right: 200 });
+    const listBox = makeElement(
+      { left: 200, right: 1000, top: 60, bottom: 760, width: 800, height: 700 },
+      { scrollHeight: 1600, clientHeight: 700, clientWidth: 792 }
+    );
+    const shortTree = makeElement(
+      { left: 0, right: 200, top: 60, bottom: 760, width: 200, height: 700 },
+      { scrollHeight: 500, clientHeight: 700, clientWidth: 192 }
+    );
+    sandbox.bindBoundarySensitivity({
+      rightPane,
+      leftSidebar,
+      doc,
+      scrollContainers: [listBox, shortTree],
+    });
+
+    // 远离滚动条时保持细态，不加 is-scrollbar-hot
+    doc.listeners.mousemove({ clientX: 900, clientY: 300 });
+    assert.equal(listBox.classList.contains("is-scrollbar-hot"), false);
+    assert.equal(shortTree.classList.contains("is-scrollbar-hot"), false);
+
+    // 进入右侧 22px 热区且纵向在容器内：放大滚动条；无溢出的目录树保持不激活
+    doc.listeners.mousemove({ clientX: 985, clientY: 300 });
+    assert.equal(listBox.classList.contains("is-scrollbar-hot"), true);
+    assert.equal(shortTree.classList.contains("is-scrollbar-hot"), false);
+
+    // 纵向超出顶部工具栏区域：不触发放大
+    doc.listeners.mousemove({ clientX: 985, clientY: 20 });
+    assert.equal(listBox.classList.contains("is-scrollbar-hot"), false);
+
+    // 按住滚动条拖拽即使鼠标横向偏离也保持放大，松开恢复
+    doc.listeners.mousedown({ clientX: 996, clientY: 200 });
+    doc.listeners.mousemove({ clientX: 920, clientY: 300 });
+    assert.equal(listBox.classList.contains("is-scrollbar-hot"), true);
+    doc.listeners.mouseup({ clientX: 920, clientY: 300 });
+    assert.equal(listBox.classList.contains("is-scrollbar-hot"), false);
   });
 });
