@@ -896,11 +896,11 @@ dialog.qb-update-handoff::backdrop { background: rgba(23, 40, 33, 0.42); }
 .qb-update-handoff p { font-size: 13px; line-height: 1.65; color: #4b5e54; margin: 0 0 15px; }
 
 /* ==========================================================================
-   雅纸 · 黛绿 设置页美学精修层（严格遵守 14px 卡片圆角 / 淡边 / 极淡投影规范）
+   清石 · 黛绿 设置页美学精修层（严格遵守 14px 卡片圆角 / 淡边 / 极淡投影规范）
    ========================================================================== */
 html:has(#settingsHome:not([hidden]):not(.is-modal-overlay)),
 body:has(#settingsHome:not([hidden]):not(.is-modal-overlay)) {
-  background: #f2f1ec;
+  background: #f3f5f8;
   min-height: 100vh;
 }
 
@@ -911,17 +911,17 @@ body:has(#settingsHome:not([hidden]):not(.is-modal-overlay)) {
 
 .settings-shell {
   border-radius: 16px;
-  border: 1px solid rgba(24, 30, 26, 0.11);
-  background: #faf9f6;
+  border: 1px solid rgba(15, 23, 42, 0.11);
+  background: #f9fafb;
   box-shadow:
-    0 24px 60px -18px rgba(18, 26, 22, 0.16),
-    0 2px 6px rgba(18, 26, 22, 0.05);
+    0 24px 60px -18px rgba(15, 23, 42, 0.14),
+    0 2px 6px rgba(15, 23, 42, 0.04);
 }
 
 .settings-shell .settings-head,
 .settings-home .settings-shell .settings-head {
   padding: 14px 22px !important;
-  border-bottom: 1px solid rgba(24, 30, 26, 0.08) !important;
+  border-bottom: 1px solid rgba(15, 23, 42, 0.08) !important;
   background: #ffffff !important;
 }
 
@@ -929,15 +929,15 @@ body:has(#settingsHome:not([hidden]):not(.is-modal-overlay)) {
   width: 32px;
   height: 32px;
   border-radius: 9px;
-  background: linear-gradient(135deg, #ecf9f3 0%, #f5fcf9 100%);
-  border: 1px solid #a7dfca;
+  background: linear-gradient(135deg, #ecfdf5 0%, #f4fbf8 100%);
+  border: 1px solid #a7f3d0;
   color: #047857;
   box-shadow: 0 1px 2px rgba(4, 120, 87, 0.08);
 }
 
 #settingsDialog .settings-nav {
-  background: #faf9f6 !important;
-  border-right: 1px solid rgba(24, 30, 26, 0.08) !important;
+  background: #f9fafb !important;
+  border-right: 1px solid rgba(15, 23, 42, 0.08) !important;
   padding: 14px 10px !important;
   gap: 4px !important;
 }
@@ -989,17 +989,17 @@ body:has(#settingsHome:not([hidden]):not(.is-modal-overlay)) {
 }
 
 #settingsDialog .settings-nav [data-settings-tab]:hover {
-  background-color: rgba(24, 30, 26, 0.05) !important;
-  color: #181c1a !important;
+  background-color: rgba(15, 23, 42, 0.045) !important;
+  color: #111827 !important;
 }
 
 #settingsDialog .settings-nav [data-settings-tab][aria-selected="true"] {
   background: #ffffff !important;
-  border-color: rgba(24, 30, 26, 0.1) !important;
+  border-color: rgba(15, 23, 42, 0.09) !important;
   color: #047857 !important;
   box-shadow:
     inset 3px 0 0 #047857,
-    0 1px 3px rgba(20, 28, 24, 0.06) !important;
+    0 1px 3px rgba(15, 23, 42, 0.05) !important;
 }
 
 #settingsDialog .settings-scroll {
@@ -1010,21 +1010,21 @@ body:has(#settingsHome:not([hidden]):not(.is-modal-overlay)) {
 .settings-page .settings-section,
 .api-unified-root .api-unified-section {
   border-radius: 14px;
-  border: 1px solid rgba(24, 30, 26, 0.09);
-  box-shadow: 0 1px 3px rgba(20, 28, 24, 0.035), 0 4px 12px -8px rgba(20, 28, 24, 0.06);
+  border: 1px solid rgba(15, 23, 42, 0.09);
+  box-shadow: 0 1px 3px rgba(15, 23, 42, 0.035), 0 4px 12px -8px rgba(15, 23, 42, 0.06);
   background: #ffffff;
 }
 
 .api-unified-root .api-mineru-card {
-  background: linear-gradient(135deg, #eef9f4 0%, #f7fcfa 100%);
+  background: linear-gradient(135deg, #ecfdf5 0%, #f5fcf9 100%);
   border: 1px solid rgba(4, 120, 87, 0.22);
   box-shadow: 0 2px 10px -6px rgba(4, 120, 87, 0.14);
 }
 
 .api-provider-choice,
 .api-shared-key {
-  border-color: rgba(24, 30, 26, 0.09);
-  background: #faf9f6;
+  border-color: rgba(15, 23, 42, 0.09);
+  background: #f9fafb;
   transition: border-color 140ms ease, background-color 140ms ease;
 }
 

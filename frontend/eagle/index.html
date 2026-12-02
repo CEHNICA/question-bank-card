@@ -86,8 +86,12 @@
                 <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M4 6h16M4 12h16M4 18h16"/>
               </svg>
             </button>
-            <button id="btnExpandCollapseFolders" onclick="toggleExpandCollapseAllFolders()" class="w-6 h-6 rounded flex items-center justify-center text-slate-500 hover:text-slate-800 hover:bg-slate-200/70 text-[11px] cursor-pointer shrink-0" title="一键展开 / 收起全部文件夹" aria-label="一键展开或收起全部文件夹">⇄</button>
-            <button id="btnToggleLeftSidebar" type="button" onclick="toggleLeftSidebar()" class="w-6 h-6 rounded flex items-center justify-center text-slate-500 hover:text-slate-800 hover:bg-slate-200/70 text-[11px] cursor-pointer shrink-0" title="收起两侧栏" aria-label="收起两侧栏">◫</button>
+            <button id="btnExpandCollapseFolders" onclick="toggleExpandCollapseAllFolders()" class="w-6 h-6 rounded flex items-center justify-center text-slate-500 hover:text-slate-800 hover:bg-slate-200/70 cursor-pointer shrink-0" title="一键展开 / 收起全部文件夹" aria-label="一键展开或收起全部文件夹">
+              <svg class="w-3.5 h-3.5" fill="none" viewBox="0 0 24 24" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M7 15l5 5 5-5"/><path d="M7 9l5-5 5 5"/></svg>
+            </button>
+            <button id="btnToggleLeftSidebar" type="button" onclick="toggleLeftSidebar()" class="w-6 h-6 rounded flex items-center justify-center text-slate-500 hover:text-slate-800 hover:bg-slate-200/70 cursor-pointer shrink-0" title="收起两侧栏" aria-label="收起两侧栏">
+              <svg class="w-3.5 h-3.5" fill="none" viewBox="0 0 24 24" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="3" y="4" width="18" height="16" rx="2"/><line x1="9" y1="4" x2="9" y2="20"/></svg>
+            </button>
           </div>
           <button type="button" onclick="openEaglePreferencesModal('general')" class="w-6 h-6 rounded flex items-center justify-center text-slate-500 hover:text-emerald-700 hover:bg-emerald-50 cursor-pointer transition-colors shrink-0" title="偏好设置 (Ctrl+,)" aria-label="偏好设置">
             <svg class="w-3.5 h-3.5" fill="none" viewBox="0 0 24 24" stroke="currentColor" aria-hidden="true"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M10.325 4.317c.426-1.756 2.924-1.756 3.35 0a1.724 1.724 0 002.573 1.066c1.543-.94 3.31.826 2.37 2.37a1.724 1.724 0 001.065 2.572c1.756.426 1.756 2.924 0 3.35a1.724 1.724 0 00-1.066 2.573c.94 1.543-.826 3.31-2.37 2.37a1.724 1.724 0 00-2.572 1.065c-.426 1.756-2.924 1.756-3.35 0a1.724 1.724 0 00-2.573-1.066c-1.543.94-3.31-.826-2.37-2.37a1.724 1.724 0 00-1.065-2.572c-1.756-.426-1.756-2.924 0-3.35a1.724 1.724 0 001.066-2.573c-.94-1.543.826-3.31 2.37-2.37.996.608 2.296.07 2.572-1.065z"/><circle cx="12" cy="12" r="3" stroke-width="2"/></svg>
@@ -173,7 +177,9 @@
               title="展开两侧栏"
               aria-label="展开两侧栏"
               class="hidden items-center justify-center w-7 h-7 rounded-md border border-slate-200 bg-white hover:bg-slate-50 text-slate-700 cursor-pointer transition-colors shrink-0"
-            >◫</button>
+            >
+              <svg class="w-3.5 h-3.5" fill="none" viewBox="0 0 24 24" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="3" y="4" width="18" height="16" rx="2"/><line x1="9" y1="4" x2="9" y2="20"/></svg>
+            </button>
 
             <div class="relative w-56 shrink-0 min-w-0 eagle-search-slot">
               <div class="absolute inset-y-0 left-0 pl-2 flex items-center pointer-events-none text-slate-400">
@@ -506,9 +512,15 @@
         title="拖动调整宽度"
         tabindex="0"
       ></div>
-      <div id="rightInspectorHead" class="hidden" hidden>
-        <span id="inspectorTitle"></span>
-        <span id="inspectorBadge" class="hidden"></span>
+      <div id="rightInspectorHead" class="flex items-center justify-between gap-2 px-3 border-b border-slate-200/80 shrink-0">
+        <div class="flex items-center gap-1.5 min-w-0">
+          <span class="inspector-head-title">题目属性</span>
+          <span id="inspectorTitle" class="text-xs font-semibold text-slate-800 truncate"></span>
+          <span id="inspectorBadge" class="hidden px-1.5 py-0.5 rounded-full bg-emerald-50 text-emerald-700 border border-emerald-200/80 text-[10px] font-semibold shrink-0"></span>
+        </div>
+        <button id="btnToggleRightInspectorHead" type="button" onclick="toggleRightInspector()" class="w-6 h-6 rounded flex items-center justify-center text-slate-500 hover:text-slate-800 hover:bg-slate-200/70 cursor-pointer shrink-0 transition-colors" title="收起右侧属性栏" aria-label="收起右侧属性栏">
+          <svg class="w-3.5 h-3.5" fill="none" viewBox="0 0 24 24" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="3" y="4" width="18" height="16" rx="2"/><line x1="15" y1="4" x2="15" y2="20"/></svg>
+        </button>
       </div>
 
       <div id="inspectorBody" class="flex-1 overflow-y-auto px-3 pt-3 pb-4 space-y-4 text-xs">

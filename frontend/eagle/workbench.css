@@ -76,7 +76,8 @@
     }
     #rightInspectorPane.collapsed { width: 0; min-width: 0; border-left-width: 0; overflow: hidden; }
     #rightInspectorPane.collapsed #inspectorBody,
-    #rightInspectorPane.collapsed #inspectorHead { display: none; }
+    #rightInspectorPane.collapsed #inspectorHead,
+    #rightInspectorPane.collapsed #rightInspectorHead { display: none; }
     #rightInspectorPane.resizing { transition: none; }
     #inspectorResizeHandle {
       position: absolute;
@@ -145,12 +146,14 @@
     @media (max-width: 1100px) {
       #rightInspectorPane { width: 3rem; }
       #rightInspectorPane #inspectorBody,
-      #rightInspectorPane #inspectorHead { display: none; }
+      #rightInspectorPane #inspectorHead,
+      #rightInspectorPane #rightInspectorHead { display: none; }
       #rightInspectorPane #inspectorResizeHandle { display: none; }
     }
     @media (max-width: 1100px) {
       #rightInspectorPane.force-open #inspectorBody { display: block; }
       #rightInspectorPane.force-open #inspectorHead { display: flex; }
+      #rightInspectorPane.force-open #rightInspectorHead { display: flex; }
       #rightInspectorPane.force-open #inspectorResizeHandle { display: block; }
       /* 窄屏下展开的属性栏浮在内容上面，别再把正文挤没了：
          它是 flex 占位时，390px 视口下正文从 342px 被挤到 102px，
@@ -2575,15 +2578,15 @@
       gap: 4px;
       padding: 6px 8px;
       border-radius: 14px;
-      background: rgba(251, 250, 246, 0.96);
+      background: rgba(255, 255, 255, 0.97);
       backdrop-filter: blur(16px) saturate(130%);
       -webkit-backdrop-filter: blur(16px) saturate(130%);
-      border: 1px solid rgba(24, 30, 26, 0.13);
+      border: 1px solid rgba(15, 23, 42, 0.12);
       box-shadow:
-        0 18px 40px -18px rgba(24, 30, 26, 0.32),
-        0 3px 10px -2px rgba(24, 30, 26, 0.08),
+        0 18px 40px -16px rgba(15, 23, 42, 0.24),
+        0 3px 10px -2px rgba(15, 23, 42, 0.08),
         inset 0 1px 0 rgba(255, 255, 255, 0.9);
-      color: #1f2a25;
+      color: #0f172a;
       font-size: 12.5px;
       line-height: 1;
       animation: batchDockIn 180ms cubic-bezier(0.16, 1, 0.3, 1);
@@ -2741,13 +2744,13 @@
       width: min(244px, calc(100vw - 24px));
       padding: 6px;
       border-radius: 12px;
-      background: rgba(252, 251, 247, 0.99);
+      background: rgba(255, 255, 255, 0.99);
       backdrop-filter: blur(16px);
       -webkit-backdrop-filter: blur(16px);
-      border: 1px solid rgba(24, 30, 26, 0.12);
+      border: 1px solid rgba(15, 23, 42, 0.12);
       box-shadow:
-        0 18px 38px -12px rgba(24, 30, 26, 0.22),
-        0 4px 12px rgba(24, 30, 26, 0.08),
+        0 18px 38px -12px rgba(15, 23, 42, 0.2),
+        0 4px 12px rgba(15, 23, 42, 0.07),
         inset 0 1px 0 rgba(255, 255, 255, 0.9);
       display: flex;
       flex-direction: column;
@@ -2784,7 +2787,7 @@
     }
     .batch-dock-menu-item:hover,
     .batch-dock-menu-item:focus-visible {
-      background: #f1f0ea;
+      background: #f1f4f6;
       outline: none;
     }
     .batch-dock-menu-icon {
@@ -2885,39 +2888,38 @@
     }
 
     /* =========================================================================
-       雅纸 · 黛绿（Warm Archival Paper & Pine Emerald Studio）美学精修层
-       三层空间景深：
-         1. 左右侧栏（#faf9f6 暖宣纸白）— 静谧书桌边界
-         2. 中间画布（#f2f1ec 暖石纸底）— 让纯白题卡自然悬浮
-         3. 试题卡片（#ffffff 精印纯白）— 轻投影、微浮起、印刷级数学排版
-       不覆盖任何 Tailwind 对比度守护规则，全色阶严守 WCAG AA（≥4.5:1）。
+       清石 · 黛绿（Crisp Alabaster & Pine Emerald Studio）美学精修层
+       三层空间景深（零泛黄、零断头、无套娃卡片、全色阶严守 WCAG AA ≥4.5:1）：
+         1. 左右侧栏（#f9fafb 清浅中性白）— 安静不抢戏的工作边界
+         2. 中间画布（#f3f5f8 通透冷石底）— 让纯白精印题卡自然悬浮
+         3. 试题卡片（#ffffff 精印纯白）— 轻投影、微软雅黑/苹方正文 + KaTeX 学术公式
        ========================================================================= */
     :root {
-      --studio-canvas: #f2f1ec;
-      --studio-sidebar: #faf9f6;
+      --studio-canvas: #f3f5f8;
+      --studio-sidebar: #f9fafb;
       --studio-surface: #ffffff;
-      --studio-surface-soft: #f7f6f2;
-      --studio-border: rgba(24, 30, 26, 0.085);
-      --studio-border-strong: rgba(24, 30, 26, 0.15);
-      --studio-ink: #181c1a;
+      --studio-surface-soft: #f1f4f7;
+      --studio-border: rgba(15, 23, 42, 0.085);
+      --studio-border-strong: rgba(15, 23, 42, 0.14);
+      --studio-ink: #111827;
       --studio-ink-2: #475569;
       --studio-pine: #047857;
       --studio-pine-deep: #065f46;
-      --studio-pine-soft: #ebf7f2;
-      --studio-pine-border: #a7dfca;
+      --studio-pine-soft: #ecfdf5;
+      --studio-pine-border: #a7f3d0;
       --studio-shadow-card:
-        0 1px 2px rgba(20, 28, 24, 0.035),
-        0 4px 12px -6px rgba(20, 28, 24, 0.065);
+        0 1px 2px rgba(15, 23, 42, 0.035),
+        0 4px 12px -6px rgba(15, 23, 42, 0.06);
       --studio-shadow-card-hover:
-        0 2px 6px rgba(20, 28, 24, 0.05),
-        0 12px 26px -10px rgba(20, 28, 24, 0.11);
+        0 2px 6px rgba(15, 23, 42, 0.05),
+        0 10px 24px -10px rgba(15, 23, 42, 0.1);
       --studio-shadow-card-focus:
         inset 3px 0 0 #047857,
-        0 0 0 3px rgba(4, 120, 87, 0.1),
-        0 10px 26px -10px rgba(4, 120, 87, 0.16);
+        0 0 0 2.5px rgba(4, 120, 87, 0.11),
+        0 8px 22px -10px rgba(4, 120, 87, 0.15);
       --studio-shadow-pop:
-        0 20px 44px -14px rgba(18, 26, 22, 0.2),
-        0 4px 12px -2px rgba(18, 26, 22, 0.07);
+        0 20px 44px -14px rgba(15, 23, 42, 0.2),
+        0 4px 12px -2px rgba(15, 23, 42, 0.07);
     }
 
     body {
@@ -2928,26 +2930,27 @@
       -webkit-font-smoothing: antialiased;
     }
 
-    /* 1. 三栏空间层次：左右暖宣纸侧栏 + 中间暖石画布 */
+    /* 1. 三栏顶部 42px 完全对齐（左栏头、中栏工具栏、右栏详情头同一条基线与底边） */
     #leftFolderSidebar {
       background-color: var(--studio-sidebar);
       border-right-color: var(--studio-border);
     }
     #leftSidebarHead {
-      min-height: 44px;
-      padding: 6px 10px;
+      height: 43px;
+      min-height: 43px;
+      padding: 0 10px;
       display: flex;
       flex-direction: column;
       justify-content: center;
-      background-color: rgba(250, 249, 246, 0.92);
-      border-bottom-color: var(--studio-border);
+      background-color: #ffffff;
+      border-bottom: 1px solid var(--studio-border);
     }
     #leftSidebarHead button {
       border-radius: 7px;
       transition: background-color 140ms ease, color 140ms ease, transform 90ms ease;
     }
     #leftSidebarHead button:hover {
-      background-color: rgba(24, 30, 26, 0.065);
+      background-color: var(--studio-surface-soft);
     }
     #leftSidebarHead button:active {
       transform: scale(0.95);
@@ -2958,42 +2961,41 @@
       background-color: var(--studio-canvas);
     }
 
-    /* 2. 顶部悬浮感毛玻璃工具栏 */
+    /* 2. 中栏顶部工具栏：纯白不透底，与左右顶栏无缝贯通 */
     main > .eagle-chrome {
-      background: rgba(255, 255, 255, 0.9);
-      backdrop-filter: blur(14px) saturate(140%);
-      -webkit-backdrop-filter: blur(14px) saturate(140%);
-      border-bottom-color: var(--studio-border);
-      box-shadow: 0 1px 0 rgba(255, 255, 255, 0.7), 0 4px 14px -10px rgba(20, 28, 24, 0.14);
+      background: #ffffff;
+      border-bottom: 1px solid var(--studio-border);
+      box-shadow: none;
     }
     .eagle-toolbar-row {
-      min-height: 44px;
-      padding: 6px 14px;
+      height: 42px;
+      min-height: 42px;
+      padding: 0 14px;
       gap: 10px;
     }
     .eagle-search-slot {
       width: 248px;
     }
     #globalSearchInput {
-      height: 30px;
+      height: 29px;
       padding-left: 30px;
       padding-right: 28px;
-      border-radius: 9px;
+      border-radius: 8px;
       background-color: var(--studio-canvas);
-      border: 1px solid rgba(24, 30, 26, 0.09);
+      border: 1px solid rgba(15, 23, 42, 0.085);
       color: var(--studio-ink);
       font-size: 12.5px;
-      box-shadow: inset 0 1px 2px rgba(20, 28, 24, 0.03);
+      box-shadow: inset 0 1px 2px rgba(15, 23, 42, 0.03);
       transition: background-color 150ms ease, border-color 150ms ease, box-shadow 150ms ease;
     }
     #globalSearchInput:hover {
-      background-color: #ecebe4;
-      border-color: rgba(24, 30, 26, 0.14);
+      background-color: #ebeff4;
+      border-color: rgba(15, 23, 42, 0.14);
     }
     #globalSearchInput:focus {
       background-color: #ffffff;
       border-color: #059669;
-      box-shadow: 0 0 0 3px rgba(4, 120, 87, 0.12), 0 1px 3px rgba(20, 28, 24, 0.06);
+      box-shadow: 0 0 0 3px rgba(4, 120, 87, 0.12), 0 1px 3px rgba(15, 23, 42, 0.06);
     }
     .eagle-kbd-slash {
       display: inline-flex;
@@ -3003,26 +3005,26 @@
       height: 18px;
       padding: 0 4px;
       border-radius: 5px;
-      background: rgba(255, 255, 255, 0.9);
-      border: 1px solid rgba(24, 30, 26, 0.12);
-      box-shadow: 0 1px 0 rgba(24, 30, 26, 0.08);
+      background: #ffffff;
+      border: 1px solid rgba(15, 23, 42, 0.12);
+      box-shadow: 0 1px 0 rgba(15, 23, 42, 0.07);
       font-size: 10.5px;
       font-weight: 600;
       color: #5b6574;
     }
     #btnToggleFilterPanel {
-      height: 30px;
-      min-width: 30px;
+      height: 29px;
+      min-width: 29px;
       padding: 0 8px;
-      border-radius: 9px;
-      border-color: rgba(24, 30, 26, 0.11);
+      border-radius: 8px;
+      border-color: rgba(15, 23, 42, 0.11);
       background-color: #ffffff;
-      box-shadow: 0 1px 2px rgba(20, 28, 24, 0.04);
+      box-shadow: 0 1px 2px rgba(15, 23, 42, 0.04);
       transition: background-color 140ms ease, border-color 140ms ease, color 140ms ease, box-shadow 140ms ease;
     }
     #btnToggleFilterPanel:hover {
       background-color: var(--studio-surface-soft);
-      border-color: rgba(24, 30, 26, 0.2);
+      border-color: rgba(15, 23, 42, 0.2);
     }
     #btnToggleFilterPanel[aria-expanded="true"] {
       background-color: var(--studio-pine-soft);
@@ -3036,7 +3038,7 @@
       display: inline-block;
       width: 1px;
       height: 16px;
-      background: rgba(24, 30, 26, 0.11);
+      background: rgba(15, 23, 42, 0.11);
       flex-shrink: 0;
     }
     #btnOpenBasket {
@@ -3050,7 +3052,7 @@
       box-shadow: 0 1px 2px rgba(4, 120, 87, 0.07);
     }
     #btnOpenBasket:hover {
-      background: #d7f2e7;
+      background: #d1fae5;
       border-color: #6ee7b7;
     }
     #btnCommunityUploadCenter,
@@ -3061,17 +3063,17 @@
     }
     #btnCommunityUploadCenter:hover,
     .eagle-save-view-btn:hover {
-      background-color: rgba(24, 30, 26, 0.055);
+      background-color: var(--studio-surface-soft);
     }
 
     /* 3. 筛选胶囊条与下拉浮层 */
     #filterPillsPanel {
-      background-color: rgba(250, 249, 246, 0.86);
+      background-color: #f8fafc;
       border-top-color: var(--studio-border);
       padding: 7px 14px 8px;
     }
     #activeFilterStrip {
-      background-color: rgba(247, 246, 242, 0.92);
+      background-color: #f8fafc;
       border-top-color: var(--studio-border);
       padding: 6px 14px;
     }
@@ -3079,17 +3081,17 @@
       height: 28px;
       padding: 0 10px;
       border-radius: 8px;
-      border-color: rgba(24, 30, 26, 0.1);
+      border-color: rgba(15, 23, 42, 0.1);
       background-color: #ffffff;
-      color: #2c3531;
+      color: #1e293b;
       font-weight: 500;
-      box-shadow: 0 1px 2px rgba(20, 28, 24, 0.03);
+      box-shadow: 0 1px 2px rgba(15, 23, 42, 0.03);
       transition: background-color 140ms ease, border-color 140ms ease, box-shadow 140ms ease, color 140ms ease;
     }
     #filterPillsPanel .dropdown-parent > button:hover {
       background-color: #ffffff;
       border-color: rgba(4, 120, 87, 0.32);
-      box-shadow: 0 2px 6px -2px rgba(20, 28, 24, 0.09);
+      box-shadow: 0 2px 6px -2px rgba(15, 23, 42, 0.09);
       color: #0f172a;
     }
     .eagle-pill-icon {
@@ -3112,30 +3114,57 @@
       border-radius: 13px;
       border-color: var(--studio-border-strong);
       box-shadow: var(--studio-shadow-pop);
-      background: rgba(255, 255, 255, 0.98);
+      background: #ffffff;
     }
 
-    /* 4. 左侧文件夹树精修 */
+    /* 4. 左侧文件夹树与统一矢量图标 */
     #folderTreeContainer {
-      padding: 10px 8px 16px;
+      padding: 8px 8px 16px;
     }
     #folderTreeContainer [id^="ftree-"] {
-      border-radius: 8px;
+      border-radius: 7px;
       transition: background-color 120ms ease, color 120ms ease, box-shadow 120ms ease;
     }
     #folderTreeContainer [id^="ftree-"]:hover {
-      background-color: rgba(24, 30, 26, 0.048);
+      background-color: rgba(15, 23, 42, 0.045);
     }
     #folderTreeContainer [id^="ftree-"].bg-emerald-50 {
       background-color: var(--studio-pine-soft);
       color: var(--studio-pine-deep);
       box-shadow: inset 3px 0 0 var(--studio-pine);
     }
+    .ftree-node-icon {
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      width: 15px;
+      height: 15px;
+      color: #64748b;
+    }
+    .ftree-node-icon svg {
+      width: 13.5px;
+      height: 13.5px;
+    }
+    .ftree-node-icon.is-folder {
+      color: #b45309;
+      opacity: 0.78;
+    }
+    .ftree-node-icon.is-paper {
+      color: #64748b;
+    }
+    .ftree-node-icon.is-book {
+      color: #047857;
+      opacity: 0.85;
+    }
+    #folderTreeContainer [id^="ftree-"].bg-emerald-50 .ftree-node-icon {
+      color: var(--studio-pine);
+      opacity: 1;
+    }
 
-    /* 5. 试题卡片流：精印纸面卡片（视觉主角） */
+    /* 5. 试题卡片流：精印纯白卡片 + 清晰无衬线中文题干 + KaTeX 公式自然衔接 */
     #questionListContainer {
-      padding: 14px 18px 28px;
-      gap: 12px;
+      padding: 12px 16px 24px;
+      gap: 10px;
       display: flex;
       flex-direction: column;
     }
@@ -3144,14 +3173,13 @@
     }
     .eagle-question-card {
       background-color: var(--studio-surface);
-      border-radius: 13px;
+      border-radius: 12px;
       border: 1px solid var(--studio-border);
-      padding: 16px 20px 14px;
+      padding: 13px 18px 11px;
       box-shadow: var(--studio-shadow-card);
       transition:
         border-color 160ms ease,
-        box-shadow 180ms cubic-bezier(0.22, 1, 0.36, 1),
-        transform 160ms cubic-bezier(0.22, 1, 0.36, 1);
+        box-shadow 180ms cubic-bezier(0.22, 1, 0.36, 1);
     }
     .eagle-question-card:hover {
       border-color: var(--studio-border-strong);
@@ -3162,12 +3190,12 @@
       box-shadow: var(--studio-shadow-card-focus);
     }
     .eagle-question-card .qc-card-head {
-      margin-bottom: 12px;
-      padding-bottom: 10px;
-      border-bottom-color: rgba(24, 30, 26, 0.065);
+      margin-bottom: 8px;
+      padding-bottom: 8px;
+      border-bottom-color: rgba(15, 23, 42, 0.06);
     }
     .eagle-question-card .qc-card-head-left > .font-bold.text-slate-900 {
-      color: #141916;
+      color: #0f172a;
       letter-spacing: 0.01em;
       font-variant-numeric: tabular-nums;
     }
@@ -3177,45 +3205,45 @@
       padding: 1px 7px;
       border-radius: 6px;
       background-color: var(--studio-surface-soft);
-      border: 1px solid rgba(24, 30, 26, 0.075);
+      border: 1px solid rgba(15, 23, 42, 0.07);
       color: #475569;
       font-size: 11.5px;
-      line-height: 1.5;
+      line-height: 1.45;
     }
-    .eagle-question-card .eagle-q-stem {
-      color: var(--studio-ink);
-      font-family: "Times New Roman", "Source Han Serif SC", "Noto Serif CJK SC", "Songti SC", "STSong", "SimSun", serif;
-      line-height: 1.85;
-      letter-spacing: 0.008em;
+    /* 消除 Windows 下 SimSun 老旧宋体与 KaTeX/雅黑混排的违和感 */
+    .eagle-question-card .eagle-q-stem,
+    .eagle-question-card .eagle-q-stem .font-serif,
+    .eagle-question-card .eagle-q-stem p {
+      font-family: "Microsoft YaHei UI", "PingFang SC", "Noto Sans SC", -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+      font-size: 14.5px;
+      line-height: 1.75;
+      color: #111827;
+      letter-spacing: 0.005em;
     }
     .eagle-question-card .eagle-q-stem p {
-      color: var(--studio-ink);
-      line-height: 1.85;
-      margin-bottom: 0.55rem;
+      margin-bottom: 0.45rem;
     }
     .eagle-question-card .eagle-q-stem .katex {
-      font-size: 1.06em;
-      color: #111613;
+      font-size: 1.07em;
+      color: #0f172a;
     }
-    /* 题卡内解析展开区：直接润色内部卡片，避免内外双层嵌套描边 */
     .eagle-question-card [id^="analysis_box_"] {
-      margin-top: 12px;
-      padding-top: 12px;
-      border-top: 1px dashed rgba(24, 30, 26, 0.1);
-      line-height: 1.75;
+      margin-top: 10px;
+      padding-top: 10px;
+      border-top: 1px dashed rgba(15, 23, 42, 0.1);
+      line-height: 1.72;
     }
     .eagle-question-card [id^="analysis_box_"] > div {
       border-radius: 10px;
       border: 1px solid rgba(4, 120, 87, 0.16);
       border-left: 3px solid var(--studio-pine);
-      background-color: #f8fbf9;
+      background-color: #f7fcfa;
       box-shadow: none;
     }
-    /* 题卡底部标签与操作栏 */
     .eagle-question-card > div:last-child {
-      margin-top: 12px;
-      padding-top: 10px;
-      border-top: 1px solid rgba(24, 30, 26, 0.055);
+      margin-top: 9px;
+      padding-top: 8px;
+      border-top: 1px solid rgba(15, 23, 42, 0.055);
     }
     .eagle-question-card .eagle-q-tag {
       border-radius: 6px;
@@ -3223,54 +3251,82 @@
       transition: background-color 130ms ease, border-color 130ms ease;
     }
     .eagle-question-card button[id^="btn_analysis_"] {
-      height: 28px;
-      padding: 0 11px;
-      border-radius: 8px;
+      height: 27px;
+      padding: 0 10px;
+      border-radius: 7px;
       border: 1px solid transparent;
       color: #475569;
       font-weight: 500;
     }
     .eagle-question-card button[id^="btn_analysis_"]:hover {
       background-color: var(--studio-surface-soft);
-      border-color: rgba(24, 30, 26, 0.1);
+      border-color: rgba(15, 23, 42, 0.1);
       color: var(--studio-ink);
     }
     .eagle-question-card button[id^="btn_basket_"] {
-      height: 28px;
-      padding: 0 12px;
-      border-radius: 8px;
+      height: 27px;
+      padding: 0 11px;
+      border-radius: 7px;
       font-weight: 600;
       letter-spacing: 0.01em;
-      transition: background-color 140ms ease, border-color 140ms ease, color 140ms ease, transform 90ms ease, box-shadow 140ms ease;
+      transition: background-color 140ms ease, border-color 140ms ease, color 140ms ease, transform 90ms ease;
     }
     .eagle-question-card button[id^="btn_basket_"]:active {
       transform: scale(0.97);
     }
 
-    /* 6. 右侧属性检查器：与左栏呼应的暖宣纸书桌边栏 + 内部精致分组卡片 */
+    /* 6. 右侧属性检查器：42px 齐平顶栏 + 轻分割线平铺分组（彻底告别套娃白盒） */
     #rightInspectorPane {
-      background-color: var(--studio-sidebar);
+      background-color: #ffffff;
       border-left-color: var(--studio-border);
     }
+    #rightInspectorHead {
+      height: 43px;
+      min-height: 43px;
+      background-color: #ffffff;
+      border-bottom: 1px solid var(--studio-border);
+    }
+    .inspector-head-title {
+      font-size: 12px;
+      font-weight: 600;
+      color: #475569;
+      letter-spacing: 0.02em;
+    }
+    #rightInspectorHead:has(#inspectorTitle:not(:empty)) .inspector-head-title {
+      display: none;
+    }
     #inspectorBody {
-      padding: 12px 12px 20px;
-      gap: 10px;
+      padding: 10px 14px 20px;
+      gap: 0;
       display: flex;
       flex-direction: column;
     }
     #inspectorBody.space-y-4 > :not([hidden]) ~ :not([hidden]) {
       margin-top: 0;
     }
-    #inspectorEagleTopMeta,
-    #inspectorTagSection,
-    #aiTagSuggestSection,
-    #inspectorBody > .border-t {
-      background-color: #ffffff;
-      border: 1px solid var(--studio-border);
-      border-radius: 11px;
+    #inspectorEagleTopMeta {
+      padding: 2px 0 12px;
+      margin-bottom: 0;
+      border-bottom: 1px solid rgba(15, 23, 42, 0.07);
+    }
+    #inspectorTagSection {
+      padding: 11px 0 12px;
+      border-bottom: 1px solid rgba(15, 23, 42, 0.07);
+    }
+    #aiTagSuggestSection {
+      padding: 11px 0 12px;
+      border-top: 0;
+      border-bottom: 1px solid rgba(15, 23, 42, 0.07);
+    }
+    #questionMetaCard {
+      padding: 11px 0 4px;
+      border-top: 0;
+    }
+    #questionMetaCardBody {
+      background-color: var(--studio-sidebar);
+      border-color: rgba(15, 23, 42, 0.07);
+      border-radius: 10px;
       padding: 10px 11px;
-      margin: 0;
-      box-shadow: 0 1px 2px rgba(20, 28, 24, 0.025);
     }
     #inspectorEagleTopMeta .inspector-meta-quiet:hover {
       background-color: var(--studio-surface-soft);
@@ -3281,25 +3337,25 @@
       box-shadow: 0 0 0 2.5px rgba(4, 120, 87, 0.12);
     }
 
-    /* 7. 左上角 ≡ 应用主菜单：精致毛玻璃 + 紧凑韵律（900px 视口完整展示不裁切） */
+    /* 7. 左上角 ≡ 应用主菜单 */
     #eagleAppMainMenu.eagle-menu-panel {
       width: 278px;
       padding: 6px 7px;
-      border-radius: 15px;
-      border: 1px solid rgba(24, 30, 26, 0.12);
-      background: rgba(255, 255, 255, 0.96);
+      border-radius: 14px;
+      border: 1px solid rgba(15, 23, 42, 0.12);
+      background: rgba(255, 255, 255, 0.97);
       backdrop-filter: blur(18px) saturate(150%);
       -webkit-backdrop-filter: blur(18px) saturate(150%);
       box-shadow: var(--studio-shadow-pop);
     }
     #eagleAppMainMenu .eagle-menu-cta {
       padding: 6px 9px;
-      border-radius: 11px;
-      background: linear-gradient(135deg, #ecf9f3 0%, #f5fcf9 100%);
-      border: 1px solid #a7dfca;
+      border-radius: 10px;
+      background: linear-gradient(135deg, #ecfdf5 0%, #f4fbf8 100%);
+      border: 1px solid #a7f3d0;
     }
     #eagleAppMainMenu .eagle-menu-cta:hover {
-      background: linear-gradient(135deg, #dcf5ea 0%, #ecf9f3 100%);
+      background: linear-gradient(135deg, #d1fae5 0%, #ecfdf5 100%);
       border-color: #6ee7b7;
     }
     #eagleAppMainMenu .eagle-menu-cta-badge {
@@ -3321,7 +3377,7 @@
     #eagleAppMainMenu .eagle-menu-section {
       margin-top: 4px;
       padding-top: 4px;
-      border-top-color: rgba(24, 30, 26, 0.07);
+      border-top-color: rgba(15, 23, 42, 0.07);
     }
     #eagleAppMainMenu .eagle-menu-section-title {
       padding: 0 8px 2px;
@@ -3386,7 +3442,7 @@
     #eagleContextMenu {
       border-radius: 12px;
       border-color: var(--studio-border-strong);
-      background: rgba(255, 255, 255, 0.97);
+      background: rgba(255, 255, 255, 0.98);
       box-shadow: var(--studio-shadow-pop);
       padding: 5px;
     }
@@ -3397,7 +3453,7 @@
     #quickLookModal > div {
       border-radius: 16px;
       border-color: var(--studio-border-strong);
-      box-shadow: 0 28px 64px -18px rgba(15, 23, 20, 0.34), 0 4px 14px rgba(15, 23, 20, 0.08);
+      box-shadow: 0 28px 64px -18px rgba(15, 23, 42, 0.28), 0 4px 14px rgba(15, 23, 42, 0.07);
     }
 
     /* 9. 减弱动效完整守卫 */
@@ -3495,7 +3551,7 @@
       width: 24px;
       height: 24px;
       border-radius: 8px;
-      background: #ecebe4;
+      background: #e9edf2;
       color: var(--studio-ink-2, #475569);
       font-size: 11px;
       font-weight: 600;
@@ -3541,8 +3597,8 @@
       justify-content: space-between;
       gap: 12px;
       padding: 14px 22px 18px;
-      border-top: 1px solid var(--studio-border, rgba(24, 30, 26, 0.085));
-      background: #fbfaf6;
+      border-top: 1px solid var(--studio-border, rgba(15, 23, 42, 0.085));
+      background: #f9fafb;
     }
     .onenote-order-count { font-size: 12px; color: #8a938c; }
     .onenote-order-count b { font-weight: 600; color: var(--studio-ink-2, #475569); font-variant-numeric: tabular-nums; }

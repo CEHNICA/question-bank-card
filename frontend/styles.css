@@ -5466,21 +5466,21 @@ body.entry-page .split-canvas-sheet {
 }
 
 /* ==========================================================================
-   雅纸 · 黛绿 录入与审核页（/）美学精修层（与 /eagle、/settings 共用统一视觉语言）
+   清石 · 黛绿 录入与审核页（/）美学精修层（与 /eagle、/settings 共用统一视觉语言）
    ========================================================================== */
 body.entry-page {
-  background: #f2f1ec;
-  color: #181c1a;
+  background: #f3f5f8;
+  color: #111827;
 }
 
 body.entry-page .sidebar {
-  background: #faf9f6;
-  border-right: 1px solid rgba(24, 30, 26, 0.085);
+  background: #f9fafb;
+  border-right: 1px solid rgba(15, 23, 42, 0.085);
 }
 
 body.entry-page .entry-sidebar-nav {
   padding-bottom: 10px;
-  border-bottom: 1px solid rgba(24, 30, 26, 0.07);
+  border-bottom: 1px solid rgba(15, 23, 42, 0.07);
 }
 
 body.entry-page .entry-sidebar-nav .review-return,
@@ -5490,40 +5490,40 @@ body.entry-page .entry-sidebar-nav .review-settings-link {
 }
 
 body.entry-page .entry-sidebar-nav .review-return {
-  background: linear-gradient(135deg, #ecf9f3 0%, #f5fcf9 100%);
-  border-color: #a7dfca;
+  background: linear-gradient(135deg, #ecfdf5 0%, #f4fbf8 100%);
+  border-color: #a7f3d0;
   color: #065f46;
   box-shadow: 0 1px 2px rgba(4, 120, 87, 0.07);
 }
 
 body.entry-page .entry-sidebar-nav .review-return:hover {
-  background: #dcf5ea;
+  background: #d1fae5;
   border-color: #6ee7b7;
 }
 
 body.entry-page .entry-sidebar-nav .review-settings-link {
   background: #ffffff;
-  border-color: rgba(24, 30, 26, 0.11);
+  border-color: rgba(15, 23, 42, 0.11);
   color: #334155;
-  box-shadow: 0 1px 2px rgba(20, 28, 24, 0.04);
+  box-shadow: 0 1px 2px rgba(15, 23, 42, 0.04);
 }
 
 body.entry-page .entry-sidebar-nav .review-settings-link:hover {
-  background: #f7f6f2;
-  border-color: rgba(24, 30, 26, 0.2);
+  background: #f1f4f7;
+  border-color: rgba(15, 23, 42, 0.2);
   color: #0f172a;
 }
 
 body.entry-page .upload-drop {
   border-radius: 12px;
   border: 1.5px dashed rgba(4, 120, 87, 0.28);
-  background: linear-gradient(180deg, #ffffff 0%, #f7fcf9 100%);
+  background: linear-gradient(180deg, #ffffff 0%, #f5fcf9 100%);
   transition: border-color 150ms ease, background-color 150ms ease, box-shadow 150ms ease;
 }
 
 body.entry-page .upload-drop:hover {
   border-color: #059669;
-  background: #eef9f4;
+  background: #ecfdf5;
   box-shadow: 0 4px 12px -6px rgba(4, 120, 87, 0.18);
 }
 
@@ -5534,7 +5534,7 @@ body.entry-page .paper-link {
 
 body.entry-page .paper-item.active .paper-link {
   background: #ffffff;
-  border-color: #a7dfca;
+  border-color: #a7f3d0;
   box-shadow:
     inset 3px 0 0 #047857,
     0 2px 8px -4px rgba(4, 120, 87, 0.16);
@@ -5542,23 +5542,21 @@ body.entry-page .paper-item.active .paper-link {
 
 body.entry-page .intake-stepper {
   border-radius: 12px;
-  border: 1px solid rgba(24, 30, 26, 0.085);
-  background: rgba(255, 255, 255, 0.94);
-  box-shadow: 0 1px 2px rgba(20, 28, 24, 0.03);
+  border: 1px solid rgba(15, 23, 42, 0.085);
+  background: #ffffff;
+  box-shadow: 0 1px 2px rgba(15, 23, 42, 0.03);
 }
 
 body.entry-page .toolbar {
   border-radius: 12px;
-  border: 1px solid rgba(24, 30, 26, 0.085);
-  background: rgba(255, 255, 255, 0.94);
-  backdrop-filter: blur(10px);
-  -webkit-backdrop-filter: blur(10px);
-  box-shadow: 0 2px 8px -6px rgba(20, 28, 24, 0.12);
+  border: 1px solid rgba(15, 23, 42, 0.085);
+  background: #ffffff;
+  box-shadow: 0 2px 8px -6px rgba(15, 23, 42, 0.1);
 }
 
 body.entry-page .filters {
-  background: #f2f1ec;
-  border: 1px solid rgba(24, 30, 26, 0.06);
+  background: #f3f5f8;
+  border: 1px solid rgba(15, 23, 42, 0.06);
   border-radius: 10px;
   padding: 3px;
 }
@@ -5566,50 +5564,50 @@ body.entry-page .filters {
 body.entry-page .filter[aria-pressed="true"],
 body.entry-page .filter.active {
   background: #ffffff;
-  color: #181c1a;
-  box-shadow: 0 1px 3px rgba(20, 28, 24, 0.08);
+  color: #111827;
+  box-shadow: 0 1px 3px rgba(15, 23, 42, 0.08);
 }
 
 body.entry-page .intake-split-pane {
   border-radius: 14px;
-  border: 1px solid rgba(24, 30, 26, 0.09);
-  box-shadow: 0 2px 10px -4px rgba(20, 28, 24, 0.07);
+  border: 1px solid rgba(15, 23, 42, 0.09);
+  box-shadow: 0 2px 10px -4px rgba(15, 23, 42, 0.06);
   overflow: hidden;
 }
 
 body.entry-page .split-canvas-head {
-  background: #faf9f6;
-  border-bottom: 1px solid rgba(24, 30, 26, 0.08);
+  background: #f9fafb;
+  border-bottom: 1px solid rgba(15, 23, 42, 0.08);
 }
 
 body.entry-page .split-canvas-stage {
   padding: 14px;
-  background: #e7e5dd;
+  background: #e5e9ef;
 }
 
 body.entry-page .split-canvas-sheet {
   border-radius: 7px;
   box-shadow:
-    0 12px 30px -10px rgba(18, 26, 22, 0.22),
-    0 2px 6px rgba(18, 26, 22, 0.07),
-    0 0 0 1px rgba(24, 30, 26, 0.09);
+    0 12px 30px -10px rgba(15, 23, 42, 0.2),
+    0 2px 6px rgba(15, 23, 42, 0.07),
+    0 0 0 1px rgba(15, 23, 42, 0.09);
 }
 
 body.entry-page .card {
-  border-radius: 14px;
-  border: 1px solid rgba(24, 30, 26, 0.085);
+  border-radius: 13px;
+  border: 1px solid rgba(15, 23, 42, 0.085);
   background: #ffffff;
   box-shadow:
-    0 1px 2px rgba(20, 28, 24, 0.035),
-    0 4px 12px -6px rgba(20, 28, 24, 0.065);
+    0 1px 2px rgba(15, 23, 42, 0.035),
+    0 4px 12px -6px rgba(15, 23, 42, 0.06);
   transition: border-color 150ms ease, box-shadow 180ms ease;
 }
 
 body.entry-page .card:hover {
-  border-color: rgba(24, 30, 26, 0.15);
+  border-color: rgba(15, 23, 42, 0.14);
   box-shadow:
-    0 2px 6px rgba(20, 28, 24, 0.05),
-    0 10px 24px -10px rgba(20, 28, 24, 0.11);
+    0 2px 6px rgba(15, 23, 42, 0.05),
+    0 10px 24px -10px rgba(15, 23, 42, 0.1);
 }
 
 body.entry-page .card.is-current {
@@ -5620,13 +5618,13 @@ body.entry-page .card.is-current {
 }
 
 body.entry-page .card-head {
-  background: #faf9f6;
-  border-bottom: 1px solid rgba(24, 30, 26, 0.07);
+  background: #f9fafb;
+  border-bottom: 1px solid rgba(15, 23, 42, 0.07);
 }
 
 body.entry-page .card-body .rendered {
-  color: #181c1a;
-  line-height: 1.82;
+  color: #111827;
+  line-height: 1.78;
 }
 
 body.entry-page .figure-review-blocked_missing,
@@ -5639,7 +5637,7 @@ body.entry-page .figure-review-conflict {
 }
 
 body.entry-page .card:not(.compact) .card-actions {
-  border-top: 1px solid rgba(24, 30, 26, 0.075);
+  border-top: 1px solid rgba(15, 23, 42, 0.075);
   background: #ffffff;
 }
 
