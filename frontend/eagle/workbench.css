@@ -30,6 +30,27 @@
     ::-webkit-scrollbar-thumb:hover {
       background: rgba(100, 116, 139, 0.55);
     }
+    /* 边界滚动条和侧栏拖拽手柄重叠：滚动条加宽、拇指保持 8px 好抓；
+       鼠标靠近滚动条时，拖拽手柄让开命中区（is-near-scrollbar），
+       想拖左右的人不会把鼠标压在滚动条上。 */
+    #questionListContainer::-webkit-scrollbar,
+    #recycleBinPanel::-webkit-scrollbar,
+    #folderTreeContainer::-webkit-scrollbar {
+      width: 12px;
+    }
+    #questionListContainer::-webkit-scrollbar-thumb,
+    #recycleBinPanel::-webkit-scrollbar-thumb,
+    #folderTreeContainer::-webkit-scrollbar-thumb {
+      background: rgba(148, 163, 184, 0.35);
+      border: 2px solid transparent;
+      background-clip: content-box;
+      border-radius: 999px;
+    }
+    #questionListContainer::-webkit-scrollbar-thumb:hover,
+    #recycleBinPanel::-webkit-scrollbar-thumb:hover,
+    #folderTreeContainer::-webkit-scrollbar-thumb:hover {
+      background: rgba(100, 116, 139, 0.55);
+    }
     .dropdown-menu {
       animation: fadeIn 0.12s ease-out forwards;
     }
@@ -81,15 +102,21 @@
     #rightInspectorPane.resizing { transition: none; }
     #inspectorResizeHandle {
       position: absolute;
-      left: -3px;
+      left: -2px;
       top: 0;
       bottom: 0;
-      width: 6px;
+      width: 10px;
       z-index: 8;
       cursor: col-resize;
       touch-action: none;
       background: transparent;
       outline: none;
+    }
+    #rightInspectorPane.is-near-scrollbar #inspectorResizeHandle {
+      pointer-events: none;
+    }
+    #rightInspectorPane.is-near-scrollbar #inspectorResizeHandle::after {
+      opacity: 0;
     }
     #inspectorResizeHandle:focus-visible,
     #sidebarResizeHandle:focus-visible {
@@ -132,15 +159,21 @@
     #leftFolderSidebar.resizing { transition: none; }
     #sidebarResizeHandle {
       position: absolute;
-      right: -3px;
+      right: -2px;
       top: 0;
       bottom: 0;
-      width: 6px;
+      width: 10px;
       z-index: 8;
       cursor: col-resize;
       touch-action: none;
       background: transparent;
       outline: none;
+    }
+    #leftFolderSidebar.is-near-scrollbar #sidebarResizeHandle {
+      pointer-events: none;
+    }
+    #leftFolderSidebar.is-near-scrollbar #sidebarResizeHandle::after {
+      opacity: 0;
     }
     #leftFolderSidebar.collapsed #sidebarResizeHandle { display: none; }
     @media (max-width: 1100px) {

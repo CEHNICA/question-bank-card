@@ -1792,6 +1792,10 @@
       bindTagAutocomplete();
       bindListBottomBounce(document.getElementById('questionListContainer'));
       bindListBottomBounce(document.getElementById('recycleBinPanel'));
+      bindBoundarySensitivity({
+        rightPane: document.getElementById('rightInspectorPane'),
+        leftSidebar: document.getElementById('leftFolderSidebar'),
+      });
       updatePaperSectionCollapseUI();
       renderFolderTree();
       updateBasketBadges();
@@ -1839,6 +1843,36 @@
       el.addEventListener('animationend', (event) => {
         if (event.animationName === 'listBottomBounce') el.classList.remove('is-bottom-bounce');
       });
+    }
+
+    /**
+     * 滚动条和侧栏拖拽手柄在边界上重叠。鼠标只要落在滚动条那侧（列表右边缘
+     * 往左 12px，或左栏右边缘往左 12px），就把拖拽手柄的命中区关掉；
+     * 想拖左右的人不会把鼠标压在滚动条上，所以不影响正常调节。
+     */
+    function bindBoundarySensitivity(options) {
+      const { rightPane, leftSidebar, doc = document, zone = 12 } = options || {};
+      if (!rightPane || !leftSidebar || doc.__boundarySensitivityBound) return;
+      doc.__boundarySensitivityBound = true;
+      const clear = () => {
+        rightPane.classList.remove('is-near-scrollbar');
+        leftSidebar.classList.remove('is-near-scrollbar');
+      };
+      const onMove = (event) => {
+        const rightX = rightPane.getBoundingClientRect().left;
+        const leftX = leftSidebar.getBoundingClientRect().right;
+        rightPane.classList.toggle(
+          'is-near-scrollbar',
+          event.clientX <= rightX && rightX - event.clientX <= zone
+        );
+        leftSidebar.classList.toggle(
+          'is-near-scrollbar',
+          event.clientX <= leftX && leftX - event.clientX <= zone
+        );
+      };
+      doc.addEventListener('mousemove', onMove, { passive: true });
+      doc.addEventListener('mouseleave', clear, { passive: true });
+      if (typeof window !== 'undefined') window.addEventListener('blur', clear);
     }
 
     function updateFavoritesBadge() {
@@ -1954,13 +1988,6 @@
               title="在当前页右侧空白区追加本题配图并标注今天日期"
               aria-label="右侧追加今日重做"
             >+</button>
-            <button
-              type="button"
-              onclick="unbindOneNotePage('${escapeInlineJsArg(q.id)}')"
-              class="px-1.5 py-0.5 rounded text-slate-400 hover:text-rose-600 hover:bg-rose-50 border border-transparent hover:border-rose-200 text-xs transition-colors cursor-pointer"
-              title="取消 OneNote 关联（不删除 OneNote 原页面）"
-              aria-label="取消 OneNote 笔记关联"
-            >✕</button>
             ` : ''}
           </div>
         </div>

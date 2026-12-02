@@ -40,6 +40,13 @@ test("详情栏的打开按钮带日期下拉，只有一条记录时不显示�
   assert.doesNotMatch(source, /📝/);
 });
 
+test("取消 OneNote 关联只放在题目右键菜单里，详情栏不再放 ✕", () => {
+  const inspector = functionSource(html, "renderInspectorOneNoteBox");
+  assert.doesNotMatch(inspector, /unbindOneNotePage/);
+  const menu = functionSource(html, "openQuestionContextMenu");
+  assert.match(menu, /unbindOneNotePage/);
+});
+
 test("点某一天打开对应练习页，而不是总打开最新一页", () => {
   assert.match(functionSource(html, "openOneNotePage"), /practice_page_id/);
   assert.match(functionSource(html, "toggleOneNoteHistory"), /openOneNoteHistoryPage/);
