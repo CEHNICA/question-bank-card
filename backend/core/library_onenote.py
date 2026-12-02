@@ -1096,9 +1096,7 @@ def onenote_activity_iso(record: Any) -> str:
     return dt.isoformat() if dt is not None else ""
 
 
-def _touch_onenote_activity(
-    publication: PublishedQuestion, *, practice_page_id: str | None = None
-) -> dict[str, Any]:
+def _touch_onenote_activity(publication: PublishedQuestion, *, practice_page_id: str | None = None) -> dict[str, Any]:
     """记录一次打开 OneNote 的最近处理时间，不覆盖旧笔记原本的 updated_at。"""
     extras = dict(publication.extras or {})
     record = extras.get("onenote")
@@ -1958,7 +1956,7 @@ def list_linked_notes(
     for pub in qs:
         extras = pub.extras if isinstance(pub.extras, dict) else {}
         onenote = extras.get("onenote")
-        if not has_onenote_link(onenote):
+        if not isinstance(onenote, dict) or not has_onenote_link(onenote):
             continue
         activity_dt = onenote_activity_dt(onenote)
         if cutoff is not None and (activity_dt is None or activity_dt < cutoff):

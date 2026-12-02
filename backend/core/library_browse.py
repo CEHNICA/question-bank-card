@@ -751,9 +751,7 @@ def _matching_onenote_ids(rows, viewed_spec: tuple[str, int | None]) -> list[uui
         activity_dt = library_onenote.onenote_activity_dt(onenote, fallback=last_viewed_at)
         if activity_dt is None or cutoff is None:
             continue
-        if mode == "within" and activity_dt >= cutoff:
-            matched.append(pk)
-        elif mode == "older" and activity_dt < cutoff:
+        if mode == "within" and activity_dt >= cutoff or mode == "older" and activity_dt < cutoff:
             matched.append(pk)
     return matched
 
@@ -1121,10 +1119,9 @@ def clear_view(request, publication_id):
     rejected = _guard(request, json_body=False)
     if rejected is not None:
         return rejected
-    updated = PublishedQuestion.objects.filter(
-        pk=publication_id,
-        status=PublishedQuestion.Status.PUBLISHED,
-    ).update(last_viewed_at=None, view_count=0)
+    updated = PublishedQuestion.objects.filter(pk=publication_id, status=PublishedQuestion.Status.PUBLISHED).update(
+        last_viewed_at=None, view_count=0
+    )
     if not updated:
         return json_response({"error": "题库条目不存在或已下架"}, status=404)
     return json_response({"id": str(publication_id), "last_viewed_at": None, "view_count": 0})

@@ -337,12 +337,7 @@ class LibraryViewTrackingTests(TestCase):
         # pub_stale_note: 50天前在 OneNote 做过，今天仅在题库停留看了卡片
         PublishedQuestion.objects.filter(pk=pub_stale_note.pk).update(
             last_viewed_at=now - timedelta(hours=1),
-            extras={
-                "onenote": {
-                    "page_id": "{p-stale}",
-                    "updated_at": (now - timedelta(days=50)).isoformat(),
-                }
-            },
+            extras={"onenote": {"page_id": "{p-stale}", "updated_at": (now - timedelta(days=50)).isoformat()}},
         )
         # pub_legacy: 只有 page_id/url，无任何时间字段
         PublishedQuestion.objects.filter(pk=pub_legacy.pk).update(

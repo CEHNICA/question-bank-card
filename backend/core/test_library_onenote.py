@@ -1058,6 +1058,7 @@ class OneNoteLinkTests(TestCase):
     def test_open_page_and_notes_list_track_recent_activity_and_days_filter(self, _mock_bridge):
         """打开旧笔记更新 last_opened_at/last_active_at 且不篡改历史 updated_at，notes 接口支持按最近活跃排序与 days 过滤。"""
         from datetime import timedelta
+
         from django.utils import timezone
 
         old_iso = (timezone.now() - timedelta(days=40)).isoformat()
