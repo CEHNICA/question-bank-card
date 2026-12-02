@@ -181,11 +181,13 @@ def main() -> int:
                 page.locator(".tab-btn").nth(4).click()
                 page.wait_for_timeout(300)
                 src = page.locator("#galleryMainImg").get_attribute("src")
-                check(src == "assets/paper-preview.webp", f"图集切换主图同步 (src={src})")
+                # 截图引用带 ?v= 指纹（换图后必须换指纹，否则 CDN 会给旧图），
+                # 所以这里比路径部分，不比整个属性值。
+                check(src.split("?")[0] == "assets/paper-preview.webp", f"图集切换主图同步 (src={src})")
                 caption = page.locator("#galleryCaption").inner_text()
                 check("组卷" in caption and "A3" in caption, "图集切换 caption 同步 (含'组卷'与'A3')")
                 zoom_src = page.locator("#galleryZoomBtn").get_attribute("data-zoom-src")
-                check(zoom_src == "assets/paper-preview.webp", f"灯箱 data-zoom-src 同步 (={zoom_src})")
+                check(zoom_src.split("?")[0] == "assets/paper-preview.webp", f"灯箱 data-zoom-src 同步 (={zoom_src})")
 
                 page.locator("#copyPsBtn").click()
                 page.wait_for_timeout(300)
