@@ -151,7 +151,7 @@
 
 
     <!-- ================= 2. 中间主区域：极简 Eagle 筛选胶囊条 + 试题流 ================= -->
-    <main class="flex-1 flex flex-col min-w-0 bg-[#f8fafc] overflow-hidden">
+    <main class="eagle-main flex-1 flex flex-col min-w-0 bg-[#f8fafc] overflow-hidden">
 
       <!-- ================= Eagle 合并工具栏：筛选 + 全选/排序 一行；点「筛选」才展开胶囊 ================= -->
       <div class="eagle-chrome bg-white border-b border-slate-200/80 shrink-0 z-30 relative">
@@ -461,25 +461,24 @@
       </div>
 
       <!-- Eagle 统一回收站主视图（点击左下角「🗑️ 回收站」时切换显示） -->
-      <div id="recycleBinPanel" class="hidden flex-1 overflow-y-auto p-5 bg-slate-50/70 space-y-4">
-        <div class="bg-white rounded-xl border border-slate-200 p-4 flex flex-wrap items-center justify-between gap-3 shadow-2xs">
-          <div>
-            <div class="flex items-center gap-2">
-              <span class="text-base">🗑️</span>
-              <h2 class="text-sm font-bold text-slate-800">统一回收站</h2>
-              <span id="recycleBinTotalBadge" class="px-2 py-0.5 rounded-full text-[11px] font-mono bg-slate-100 text-slate-600">0 项</span>
+      <div id="recycleBinPanel" class="hidden flex-1 overflow-y-auto rb-panel">
+        <div class="rb-page">
+          <div class="rb-head">
+            <div class="rb-head-main">
+              <div class="rb-head-title">
+                <h2>回收站</h2>
+                <span id="recycleBinTotalBadge" class="rb-badge">空</span>
+              </div>
+              <p class="rb-head-desc">删掉的文件夹、智能视图、试卷/教材与试题先放这里。恢复回到原位置，彻底删除不可撤销。</p>
             </div>
-            <p class="text-[11px] text-slate-500 mt-1">文件夹、智能文件夹、下架试题与归档资料均先暂存此处；还原可恢复原状，彻底删除将不可逆移除。</p>
+            <div class="rb-head-actions">
+              <button id="recycleBinEmptyBtn" type="button" onclick="confirmEmptyRecycleBin()" class="rb-btn-empty">清空回收站</button>
+            </div>
           </div>
-          <div class="flex items-center gap-2">
-            <button type="button" onclick="confirmEmptyRecycleBin()" class="px-3 py-1.5 rounded-lg border border-rose-200 bg-rose-50 text-rose-700 hover:bg-rose-100 text-xs font-semibold cursor-pointer transition-colors">
-              🧹 清空回收站
-            </button>
-          </div>
+          <div class="rb-divider"></div>
+          <div id="recycleBinFilterTabs" class="rb-tabs"></div>
+          <div id="recycleBinListContainer" class="rb-list"></div>
         </div>
-
-        <div id="recycleBinFilterTabs" class="flex flex-wrap items-center gap-1.5 text-xs"></div>
-        <div id="recycleBinListContainer" class="space-y-2.5"></div>
       </div>
 
       <!-- OneNote 按天刷题时间轴主视图（点击左栏「📅 刷题时间轴」时切换显示） -->

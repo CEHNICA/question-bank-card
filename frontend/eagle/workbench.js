@@ -13473,7 +13473,13 @@
       if (pid === 'group:papers' || pid === 'group:books') return true;
       if (pid.startsWith('paper:') || pid.startsWith('book:')) {
         const docId = pid.slice(pid.indexOf(':') + 1);
-        return papersData.some(p => p.id === docId && (p.published || 0) > 0);
+        // 只要这份资料还在书架且未进回收站（即使刚恢复、published 计数还没刷回来）就算活着；
+        // 若资料被整体删除进回收站（entryArchived=true 且无已发布题）则收进「原资料已归档」。
+        return papersData.some(p => {
+          if (String(p.id) !== docId) return false;
+          const isArchivedDoc = p.entryArchived === true || p.archived === true || p.archived === 1;
+          return !isArchivedDoc || (p.published || 0) > 0;
+        });
       }
       return false;
     }
@@ -16191,6 +16197,20 @@
         });
       }
 
+      // 父资料已经不在列表里的自建夹（书被归档、临时不在数据里）：单开一栏，
+      // 不能混进根级文件夹，否则删一本书就等于把整棵章节树倒进「文件夹」。
+      const detachedSubfolders = buildUserFolderTreeNodesForParent('__detached__', folderSectionMode);
+      if (detachedSubfolders.length) {
+        folderChildren.push({
+          id: 'group:detached',
+          type: 'group',
+          label: '原资料已归档',
+          icon: folderIconFor('group:detached', detachedSubfolders.length > 0),
+          count: detachedSubfolders.reduce((s, n) => s + (n.count || 0), 0),
+          children: sortFolderTreeNodes(detachedSubfolders, folderSectionMode)
+        });
+      }
+
       const allPublishedDocsCount = papersData.filter(p => (p.published || 0) > 0).length;
       const totalFolderCount = readUserFolders().length + allPublishedDocsCount;
       roots.push({
@@ -17633,7 +17653,7 @@
           : '该资料当前无已发布试题'
       ];
       if (mountedSubfolders.length > 0) {
-        impacts.push(`其下的 ${mountedSubfolders.length} 个自建子文件夹将在资料恢复前自动提升显示在根目录`);
+        impacts.push(`其下的 ${mountedSubfolders.length} 个自建子文件夹会随资料一起收进「原资料已归档」，资料恢复后回到原位`);
       }
       openDeleteConfirmModal({
         tone: 'warning',
@@ -18112,25 +18132,68 @@
       const { papers: trashPaperCount = 0, questions: trashQuestionCount = 0 } = libraryTrashCache.counts || {};
       const paperCount = Number(trashPaperCount || 0);
       const questionCount = Number(trashQuestionCount || 0);
-      const total = local.folders.length + local.smartFolders.length + paperCount + questionCount;
+
+      // 资料下架时，挂在它下面的自建章节夹不进 local.folders —— 它们跟着资料走。
+      // 以前「文件夹」分类只剩用户手删的那几个，删一本书之后跑去看，一片空白，
+      // 看着就像“我删的文件夹根本没进回收站”。这里按资料聚合成一行补上。
+      // 判定不依赖回收站明细：只要这份资料已经不在书架（papersData 中活跃）里，而夹子还挂着它，
+      // 就说明它随资料一起归档了。明细到了再把真名补上。
+      const docFolderClusters = (() => {
+        try {
+          const isArchivedDoc = (p) => !!p && (p.entryArchived === true || p.archived === true || p.archived === 1);
+          const live = new Set((typeof papersData !== 'undefined' ? papersData : [])
+            .filter(p => !isArchivedDoc(p) || (p.published || 0) > 0)
+            .map(p => String(p.id)));
+          const archived = new Set((papers || []).map(p => String(p.id)));
+          const uf = readUserFolders();
+          const byDoc = new Map();
+          uf.forEach(f => {
+            const pid = String(f.parentId || '');
+            if (!pid.startsWith('book:') && !pid.startsWith('paper:')) return;
+            const docId = pid.slice(pid.indexOf(':') + 1);
+            if (live.has(docId)) return;
+            if (archived.size && !archived.has(docId)) return;
+            const hit = byDoc.get(docId) || {
+              roots: 0, nodes: 0,
+              kind: pid.startsWith('book:') ? 'book' : 'paper',
+              name: ''
+            };
+            hit.roots += 1;
+            hit.nodes += (typeof collectFolderSubtreeIds === 'function')
+              ? collectFolderSubtreeIds(uf, f.id).size
+              : 1;
+            byDoc.set(docId, hit);
+          });
+          return byDoc;
+        } catch (e) { return new Map(); }
+      })();
+      const docFolderClusterCount = docFolderClusters.size;
+
+      const total = local.folders.length + local.smartFolders.length + docFolderClusterCount
+        + paperCount + questionCount;
 
       const badgeEl = document.getElementById('recycleBinTotalBadge');
-      if (badgeEl) badgeEl.innerText = `${total} 项待处理`;
+      if (badgeEl) {
+        badgeEl.innerText = total ? `${total} 项待处理` : '空';
+        badgeEl.classList.toggle('has', total > 0);
+      }
+      const emptyBtn = document.getElementById('recycleBinEmptyBtn');
+      if (emptyBtn) emptyBtn.disabled = !total;
       const cntEl = document.getElementById('matchedQuestionCount');
       if (cntEl && filterState.folderType === 'trash') cntEl.innerText = `回收站 (${total})`;
 
       const tabsEl = document.getElementById('recycleBinFilterTabs');
       if (tabsEl) {
         const tabs = [
-          { key: 'all', label: `全部 (${total})` },
-          { key: 'folders', label: `📁 文件夹 (${local.folders.length})` },
-          { key: 'smartFolders', label: `🔖 智能文件夹 (${local.smartFolders.length})` },
-          { key: 'papers', label: `📄 试卷/教材 (${paperCount})` },
-          { key: 'questions', label: `📝 试题 (${questionCount})` }
+          { key: 'all', label: '全部', n: total },
+          { key: 'folders', label: '文件夹', n: local.folders.length + docFolderClusterCount },
+          { key: 'smartFolders', label: '智能文件夹', n: local.smartFolders.length },
+          { key: 'papers', label: '试卷/教材', n: paperCount },
+          { key: 'questions', label: '试题', n: questionCount }
         ];
         tabsEl.innerHTML = tabs.map(t => {
           const active = activeRecycleTab === t.key;
-          return `<button onclick="setRecycleTab('${t.key}')" class="px-2.5 py-1 rounded-md text-[11px] cursor-pointer transition-colors ${active ? 'bg-slate-900 text-white font-semibold' : 'bg-white border border-slate-200 text-slate-600 hover:bg-slate-100'}">${t.label}</button>`;
+          return `<button type="button" onclick="setRecycleTab('${t.key}')" class="rb-tab${active ? ' is-on' : ''}${(!t.n && !active) ? ' is-zero' : ''}">${t.label}<span class="n">${t.n}</span></button>`;
         }).join('');
       }
 
@@ -18138,17 +18201,22 @@
       if (!listEl) return;
       // 读失败的话要说出来。装作是空的，用户会以为「刚才删的东西没进去」。
       const errorNote = libraryTrashCache.error
-        ? `<div class="mb-3 rounded-lg border border-rose-200 bg-rose-50 px-3 py-2 text-[11px] text-rose-700">⚠️ ${escapeHtml(String(libraryTrashCache.error))}</div>`
+        ? `<div class="rb-error">⚠️ ${escapeHtml(String(libraryTrashCache.error))}</div>`
         : '';
       if (!total) {
-        listEl.innerHTML = errorNote + `<div class="py-16 text-center text-slate-400 text-xs">🗑️ 回收站是空的，删除的文件夹、智能视图、试卷或试题会先暂存在这里。</div>`;
+        listEl.classList.add('is-empty');
+        listEl.innerHTML = errorNote + `<div class="rb-empty"><span class="big">🗑️</span>回收站是空的。删掉的文件夹、智能视图、试卷或试题会先暂存在这里。</div>`;
         return;
       }
       // 有东西、但明细还没读回来：说「正在读取」，别印「暂无已删除项目」——
       // 那个提示会让用户以为东西不见了。
       if (!libraryTrashCache.detailLoaded) {
-        listEl.innerHTML = errorNote + `<div class="py-16 text-center text-slate-400 text-xs">正在读取回收站明细…</div>`;
-        return;
+        // 夹子簇只依赖书架数据和本地文件夹，不必等明细回来。
+        if (activeRecycleTab !== 'folders' || !docFolderClusterCount) {
+          listEl.classList.add('is-empty');
+          listEl.innerHTML = errorNote + `<div class="rb-empty">正在读取回收站明细…</div>`;
+          return;
+        }
       }
 
       const rows = [];
@@ -18157,53 +18225,88 @@
       const showPapers = activeRecycleTab === 'all' || activeRecycleTab === 'papers';
       const showQs = activeRecycleTab === 'all' || activeRecycleTab === 'questions';
 
+      // 一种行结构，四种类型只差图标色调和标签文案。
+      const rowHtml = (o) => `<div class="rb-row">` +
+        `<div class="rb-ico k-${o.kind}">${o.icon}</div>` +
+        `<div class="rb-main">` +
+          `<div class="rb-title">` +
+            `<span class="rb-name">${escapeHtml(o.name)}</span>` +
+            (o.tag ? `<span class="rb-tag${o.tagClass ? ' ' + o.tagClass : ''}">${escapeHtml(o.tag)}</span>` : '') +
+          `</div>` +
+          `<div class="rb-meta">${o.meta}</div>` +
+        `</div>` +
+        `<div class="rb-acts">` +
+          `<button type="button" onclick="${o.restoreCall}" class="rb-act restore">♻️ 恢复</button>` +
+          `<button type="button" onclick="${o.purgeCall}" class="rb-act purge">彻底删除</button>` +
+        `</div>` +
+      `</div>`;
+
       if (showFolders) {
         local.folders.forEach(f => {
           const subCount = (f.items || []).length;
-          rows.push(`<div class="flex items-center justify-between gap-3 rounded-lg border border-slate-200 bg-white px-4 py-3 shadow-2xs">` +
-            `<div class="min-w-0 flex-1">` +
-              `<div class="flex items-center gap-2"><span class="text-sm">📁</span><span class="text-xs font-bold text-slate-800 truncate">${escapeHtml(f.rootName)}</span><span class="px-1.5 py-0.5 rounded bg-slate-100 text-[10px] text-slate-500">文件夹 · 含 ${subCount} 个节点</span></div>` +
-              `<div class="text-[11px] text-slate-400 mt-0.5">删除于 ${escapeHtml(String(f.deletedAt || '').replace('T', ' ').slice(0, 16))}</div>` +
-            `</div>` +
-            `<div class="flex items-center gap-2 shrink-0">` +
-              `<button onclick="restoreTrashFolder('${escapeInlineJsArg(f.trashId)}')" class="px-2.5 py-1 rounded bg-emerald-50 text-emerald-700 border border-emerald-200 hover:bg-emerald-100 text-[11px] font-medium cursor-pointer">♻️ 恢复</button>` +
-              `<button onclick="purgeTrashFolder('${escapeInlineJsArg(f.trashId)}')" class="px-2.5 py-1 rounded bg-red-50 text-red-600 border border-red-200 hover:bg-red-100 text-[11px] font-medium cursor-pointer">彻底删除</button>` +
-            `</div>` +
-          `</div>`);
+          rows.push(rowHtml({
+            kind: 'folder', icon: '📁',
+            name: f.rootName,
+            tag: `含 ${subCount} 个节点`,
+            meta: `删除于 ${escapeHtml(String(f.deletedAt || '').replace('T', ' ').slice(0, 16))}`,
+            restoreCall: `restoreTrashFolder('${escapeInlineJsArg(f.trashId)}')`,
+            purgeCall: `purgeTrashFolder('${escapeInlineJsArg(f.trashId)}')`
+          }));
         });
+
+        // 跟着资料一起归档的章节夹：在「文件夹」分类里点名，恢复动作直接作用于那份资料。
+        if (activeRecycleTab === 'folders' && docFolderClusters.size) {
+          docFolderClusters.forEach((hit, docId) => {
+            const doc = (papers || []).find(p => String(p.id) === String(docId)) || {};
+            const docName = doc.name || doc.task_name || doc.filename
+              || (hit.kind === 'book' ? '已归档的教材' : '已归档的试卷');
+            rows.push(rowHtml({
+              kind: 'folder', icon: '📁',
+              name: `${docName} 下的 ${hit.roots} 个文件夹`,
+              tag: `随资料归档 · ${hit.nodes} 个节点`,
+              tagClass: 'warn',
+              meta: `恢复这份资料后，这些文件夹自动挂回它下面（共 ${hit.nodes} 个节点）`,
+              restoreCall: `restoreTrashPaper('${escapeInlineJsArg(docId)}')`,
+              purgeCall: `purgeTrashPaper('${escapeInlineJsArg(docId)}', '${escapeInlineJsArg(docName)}')`
+            }));
+          });
+        }
       }
 
       if (showSmarts) {
         local.smartFolders.forEach(s => {
           const subCount = (s.items || []).length;
-          rows.push(`<div class="flex items-center justify-between gap-3 rounded-lg border border-slate-200 bg-white px-4 py-3 shadow-2xs">` +
-            `<div class="min-w-0 flex-1">` +
-              `<div class="flex items-center gap-2"><span class="text-sm">🔖</span><span class="text-xs font-bold text-slate-800 truncate">${escapeHtml(s.rootName)}</span><span class="px-1.5 py-0.5 rounded bg-slate-100 text-[10px] text-slate-500">智能文件夹 · ${subCount} 项</span></div>` +
-              `<div class="text-[11px] text-slate-400 mt-0.5">删除于 ${escapeHtml(String(s.deletedAt || '').replace('T', ' ').slice(0, 16))}</div>` +
-            `</div>` +
-            `<div class="flex items-center gap-2 shrink-0">` +
-              `<button onclick="restoreTrashSmartFolder('${escapeInlineJsArg(s.trashId)}')" class="px-2.5 py-1 rounded bg-emerald-50 text-emerald-700 border border-emerald-200 hover:bg-emerald-100 text-[11px] font-medium cursor-pointer">♻️ 恢复</button>` +
-              `<button onclick="purgeTrashSmartFolder('${escapeInlineJsArg(s.trashId)}')" class="px-2.5 py-1 rounded bg-red-50 text-red-600 border border-red-200 hover:bg-red-100 text-[11px] font-medium cursor-pointer">彻底删除</button>` +
-            `</div>` +
-          `</div>`);
+          rows.push(rowHtml({
+            kind: 'smart', icon: '🔖',
+            name: s.rootName,
+            tag: `智能视图 · ${subCount} 项`,
+            meta: `删除于 ${escapeHtml(String(s.deletedAt || '').replace('T', ' ').slice(0, 16))}`,
+            restoreCall: `restoreTrashSmartFolder('${escapeInlineJsArg(s.trashId)}')`,
+            purgeCall: `purgeTrashSmartFolder('${escapeInlineJsArg(s.trashId)}')`
+          }));
         });
       }
 
       if (showPapers) {
         papers.forEach(p => {
           const pName = p.name || p.task_name || p.filename || p.id;
-          const pType = (p.materialType || p.material_type) === 'book' ? '教材' : '试卷';
+          const isBook = (p.materialType || p.material_type) === 'book';
           const pArch = p.archivedAt || p.archived_at || p.updated_at || '';
-          rows.push(`<div class="flex items-center justify-between gap-3 rounded-lg border border-slate-200 bg-white px-4 py-3 shadow-2xs">` +
-            `<div class="min-w-0 flex-1">` +
-              `<div class="flex items-center gap-2"><span class="text-sm">📁</span><span class="text-xs font-bold text-slate-800 truncate">${escapeHtml(pName)}</span><span class="px-1.5 py-0.5 rounded bg-amber-50 border border-amber-200 text-[10px] text-amber-800">${pType} · 已归档</span></div>` +
-              `<div class="text-[11px] text-slate-400 mt-0.5">归档于 ${escapeHtml(String(pArch).replace('T', ' ').slice(0, 16) || '未知时间')}</div>` +
-            `</div>` +
-            `<div class="flex items-center gap-2 shrink-0">` +
-              `<button onclick="restoreTrashPaper('${escapeInlineJsArg(p.id)}')" class="px-2.5 py-1 rounded bg-emerald-50 text-emerald-700 border border-emerald-200 hover:bg-emerald-100 text-[11px] font-medium cursor-pointer">♻️ 恢复</button>` +
-              `<button onclick="purgeTrashPaper('${escapeInlineJsArg(p.id)}', '${escapeInlineJsArg(pName)}')" class="px-2.5 py-1 rounded bg-red-50 text-red-600 border border-red-200 hover:bg-red-100 text-[11px] font-medium cursor-pointer">彻底删除</button>` +
-            `</div>` +
-          `</div>`);
+          const qCount = Number(p.questionCount || p.question_count || 0);
+          const mounted = (typeof readUserFolders === 'function' ? readUserFolders() : [])
+            .filter(u => u.parentId === ('paper:' + p.id) || u.parentId === ('book:' + p.id)).length;
+          rows.push(rowHtml({
+            kind: isBook ? 'book' : 'paper',
+            icon: isBook ? '📚' : '📄',
+            name: pName,
+            tag: `${isBook ? '教材' : '试卷'} · 已归档`,
+            tagClass: 'warn',
+            meta: `归档于 ${escapeHtml(String(pArch).replace('T', ' ').slice(0, 16) || '未知时间')}` +
+                  (qCount ? ` · 含 ${qCount} 道题` : '') +
+                  (mounted ? ` · 其下 ${mounted} 个文件夹随资料一起归档` : ''),
+            restoreCall: `restoreTrashPaper('${escapeInlineJsArg(p.id)}')`,
+            purgeCall: `purgeTrashPaper('${escapeInlineJsArg(p.id)}', '${escapeInlineJsArg(pName)}')`
+          }));
         });
       }
 
@@ -18217,24 +18320,25 @@
           const qType = q.questionType || q.question_type || '试题';
           const rawStem = q.stemPreview || (q.content && q.content.stem) || '';
           const preview = String(rawStem).trim() || '（无文字题干预览）';
-          rows.push(`<div class="flex items-center justify-between gap-3 rounded-lg border border-slate-200 bg-white px-4 py-3 shadow-2xs">` +
-            `<div class="min-w-0 flex-1">` +
-              `<div class="flex items-center gap-2"><span class="text-sm">📝</span><span class="text-xs font-bold text-slate-800 truncate">${escapeHtml(qPaperName)} · ${escapeHtml(qIdentity)}</span>` +
-              (qPosition ? `<span class="text-[10px] text-slate-500 font-mono shrink-0">${escapeHtml(qPosition)}</span>` : '') +
-              `<span class="px-1.5 py-0.5 rounded bg-slate-100 text-[10px] text-slate-600">${escapeHtml(qType)}</span></div>` +
-              `<div class="text-[11px] text-slate-500 mt-0.5 truncate">${escapeHtml(preview)}</div>` +
-            `</div>` +
-            `<div class="flex items-center gap-2 shrink-0">` +
-              `<button onclick="restoreTrashQuestion('${escapeInlineJsArg(q.id)}')" class="px-2.5 py-1 rounded bg-emerald-50 text-emerald-700 border border-emerald-200 hover:bg-emerald-100 text-[11px] font-medium cursor-pointer">♻️ 恢复</button>` +
-              `<button onclick="purgeTrashQuestion('${escapeInlineJsArg(q.id)}')" class="px-2.5 py-1 rounded bg-red-50 text-red-600 border border-red-200 hover:bg-red-100 text-[11px] font-medium cursor-pointer">彻底删除</button>` +
-            `</div>` +
-          `</div>`);
+          rows.push(rowHtml({
+            kind: 'question', icon: '📝',
+            name: `${qPaperName} · ${qIdentity}`,
+            tag: qType,
+            meta: `${escapeHtml(preview)}` + (qPosition ? ` <span class="rb-tag">${escapeHtml(qPosition)}</span>` : ''),
+            restoreCall: `restoreTrashQuestion('${escapeInlineJsArg(q.id)}')`,
+            purgeCall: `purgeTrashQuestion('${escapeInlineJsArg(q.id)}')`
+          }));
         });
       }
 
+      listEl.classList.toggle('is-empty', !rows.length);
+      // 「文件夹空空」多半不是 bug：删整份资料时，它的章节夹跟着资料走，不在这里单独占一行。
+      const emptyHint = activeRecycleTab === 'folders'
+        ? '这里只放单独删除的文件夹。<br>删掉整份试卷/教材时，它下面的章节文件夹跟着资料走 —— 去「试卷/教材」分类里恢复那份资料，文件夹会一起回来。'
+        : '当前分类下暂无已删除项目';
       listEl.innerHTML = errorNote + (rows.length
         ? rows.join('')
-        : `<div class="py-12 text-center text-slate-400 text-xs">当前分类下暂无已删除项目</div>`);
+        : `<div class="rb-empty">${emptyHint}</div>`);
     }
 
     // ---- 死按钮修复：标签 AND / OR 逻辑切换 ----

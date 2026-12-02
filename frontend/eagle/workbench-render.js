@@ -1081,13 +1081,19 @@
     }
 
     function buildUserFolderChildMap(list) {
+      // 挂在试卷/教材下面的自建夹，父资料一时不在列表里（归档进回收站、列表还没刷新）时，
+      // 绝不能把整棵子树当根级夹抛到「文件夹」根上——删掉一本书，它下面几十个章节夹会一起
+      // 平铺出来，看起来就是整棵树乱套。这类夹子先收到这一个虚拟父下单独显示。
+      const detachedParent = '__detached__';
       const byId = new Map(list.map(x => [x.id, x]));
       const childMap = new Map();
       list.forEach(item => {
         let pid = '__root__';
         if (item.parentId) {
           if (byId.has(item.parentId)) pid = item.parentId;
-          else if (isActiveSystemFolderParentId(item.parentId)) pid = item.parentId;
+          else if (typeof isSystemFolderParentId === 'function' && isSystemFolderParentId(item.parentId)) {
+            pid = isActiveSystemFolderParentId(item.parentId) ? item.parentId : detachedParent;
+          }
         }
         if (!childMap.has(pid)) childMap.set(pid, []);
         childMap.get(pid).push(item);
