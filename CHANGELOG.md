@@ -3,6 +3,19 @@
 这里记录源码改动；可下载安装包的版本以 [Releases](https://github.com/CEHNICA/question-bank-card/releases) 为准。
 
 
+## 2.3.42
+
+**Eagle 工作台交互与视觉精修：减噪悬浮提示、3 秒停留防误触「最近浏览」、Eagle 式自动显隐兼靠近放大滚动条、卡片左右对称留白；新增「最近在 OneNote 做题」筛选与文件夹右键多选/连续记笔记。**
+
+- 说明：[2.3.42 更新说明](docs/release-notes-v2.3.42.md)（仅 Windows 安装包，未签名）
+
+- **悬浮提示减噪（`frontend/eagle/workbench.js`、`frontend/eagle/workbench-utils.js`、`frontend/eagle/index.html`）**：委托悬浮加入 `380ms` 防闪烁延迟并仅 `:focus-visible` 键盘焦点弹出；去掉「查看解析」「+ 试题篮」「收藏」及筛选芯片等自明控件的冗余 `title`，支持 `data-no-tip` 与通用短符号拦截。
+- **「最近浏览」防误触与单题移出（`frontend/eagle/workbench.js`、`backend/core/library_browse.py`）**：单击选中题卡停留满 `3 秒` 或触发查看解析/审题（切换停留 `1.2 秒`）/原卷/编辑/OneNote 等主动行为后才计入；支持在「最近浏览」中右键单题移除（`DELETE /api/library/<id>/view`）并新增批量浏览同步接口 `POST /api/library/views/sync`。
+- **Eagle 式滚动条、边距对称与左栏防整块染黑（`frontend/eagle/workbench.css`、`frontend/eagle/workbench.js`）**：固定 `8px` 透明占位并扣减列表/目录树/属性栏右内边距，保证题卡左右视觉外距精确对称（`16px / 16px`）且零重排；移出面板自动隐藏滑块，移入显现 `3px` 细滑块，靠近边缘 `22px` 或拖拽时原地放大到 `6px` 并让开侧栏调整手柄；修正左栏 `[id^="ftree-section:"]` 外框随子项 `:hover` 变暗的问题。
+- **「最近在 OneNote 做题」筛选与文件夹批量操作（`backend/core/library_browse.py`、`backend/core/library_onenote.py`、`tiyouju/`、`frontend/eagle/workbench.js`）**：打开/练习 OneNote 笔记记录 `last_active_at`/`last_opened_at`，列表支持 `viewed_source=onenote` 与 `onenote_desc/onenote_asc` 排序，CLI/MCP `list_onenote_notes` 新增 `--days` 过滤；左栏文件夹支持多选与右键批量/连续进 OneNote 练习；移除右侧属性栏 OneNote 行冗余 `✕` 删除按钮。
+- **回归**：`frontend/test_eagle_hover_silence_and_recent_dwell.js`、`frontend/test_eagle_boundary_sensitivity.js`、`frontend/test_folder_onenote_multiselect.js`、`frontend/test_eagle_recent_window.js`、`frontend/test_onenote_attempt.js`、`frontend/test_onenote_practice_history.js`、`core.test_library_view_tracking`、`core.test_library_onenote`、`core.test_tiyouju_cli`、`test_packaging`。
+
+
 ## 2.3.41
 
 **OneNote 连续练习按日期分区、保留每一次练习；新增 Ctrl+Alt+↑/↓ 在 OneNote 里翻题；全屏时 OneNote 会到前面来。**
