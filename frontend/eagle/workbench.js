@@ -1878,8 +1878,12 @@
         draggingEl = null;
         rightPane.classList.remove('is-near-scrollbar');
         leftSidebar.classList.remove('is-near-scrollbar');
-        listContainers().forEach((el) => el.classList.remove('is-scrollbar-hot'));
+        listContainers().forEach((el) => {
+          el.classList.remove('is-scrollbar-visible');
+          el.classList.remove('is-scrollbar-hot');
+        });
       };
+      const containerRightBound = (el, rect) => (el && el.id === 'inspectorBody' ? rect.right + 1 : rect.right);
       const onDown = (event) => {
         draggingEl = null;
         for (const el of listContainers()) {
@@ -1891,7 +1895,7 @@
             && event.clientY >= rect.top
             && event.clientY <= rect.bottom
             && event.clientX >= rect.left + el.clientWidth - 2
-            && event.clientX <= rect.right + 1
+            && event.clientX <= containerRightBound(el, rect)
           ) {
             draggingEl = el;
             break;
@@ -1909,15 +1913,12 @@
         const containerStates = listContainers().map((el) => {
           const rect = el.getBoundingClientRect();
           const hasVScroll = el.scrollHeight > el.clientHeight + 1;
-          const nearEdge = (
-            rect.width > 0
-            && rect.height > 0
-            && event.clientX >= rect.right - scrollbarZone
-            && event.clientX <= rect.right + 1
-            && event.clientY >= rect.top
-            && event.clientY <= rect.bottom
-          );
-          return [el, Boolean(hasVScroll && (draggingEl === el || nearEdge))];
+          const rightBound = containerRightBound(el, rect);
+          const insideVert = rect.width > 0 && rect.height > 0 && event.clientY >= rect.top && event.clientY <= rect.bottom;
+          const inBox = insideVert && event.clientX >= rect.left && event.clientX <= rightBound;
+          const nearEdge = insideVert && event.clientX >= rect.right - scrollbarZone && event.clientX <= rightBound;
+          const isDrag = draggingEl === el;
+          return [el, Boolean(hasVScroll && (isDrag || inBox)), Boolean(hasVScroll && (isDrag || nearEdge))];
         });
         rightPane.classList.toggle(
           'is-near-scrollbar',
@@ -1927,7 +1928,8 @@
           'is-near-scrollbar',
           event.clientX <= leftX && leftX - event.clientX <= zone
         );
-        containerStates.forEach(([el, hot]) => {
+        containerStates.forEach(([el, visible, hot]) => {
+          el.classList.toggle('is-scrollbar-visible', visible);
           el.classList.toggle('is-scrollbar-hot', hot);
         });
       };

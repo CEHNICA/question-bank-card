@@ -511,21 +511,31 @@ describe("Eagle 悬浮提示减噪 + 最近浏览防误触与移出", () => {
     assert.equal(fetchCalls.some((c) => c.url === `/api/library/${q4}/view` && c.method === "DELETE"), true);
   });
 
-  it("4. 滚动条平时极细、靠近原地放大，且列表左右视觉留白对称（含 8px 轨道补偿）", () => {
+  it("4. 滚动条离开自动隐藏、进入面板显现且靠近放大，侧栏分组悬停不变暗", () => {
     assert.match(
       eagleHtml,
       /#questionListContainer::-webkit-scrollbar,[\s\S]*?#inspectorBody::-webkit-scrollbar\s*\{\s*width:\s*8px;\s*\}/,
-      "边界滚动容器应使用 8px 固定轨道以防悬浮/靠近重排"
+      "边界滚动容器应使用 8px 固定轨道以防显现/隐藏/放大时页面重排"
     );
     assert.match(
       eagleHtml,
-      /#questionListContainer::-webkit-scrollbar-thumb,[\s\S]*?#inspectorBody::-webkit-scrollbar-thumb\s*\{[\s\S]*?border-width:\s*2px 2px 2px 3px;[\s\S]*?background-clip:\s*content-box;/,
-      "滚动条滑块静息态应通过 3px+2px 透明边框收成 3px 细条"
+      /#questionListContainer::-webkit-scrollbar-thumb,[\s\S]*?#inspectorBody::-webkit-scrollbar-thumb\s*\{\s*background-color:\s*transparent;[\s\S]*?border-width:\s*2px 2px 2px 3px;[\s\S]*?background-clip:\s*content-box;/,
+      "滚动条离开容器时默认完全透明隐藏，并保持 3px 细滑块几何"
+    );
+    assert.match(
+      eagleHtml,
+      /#questionListContainer\.is-scrollbar-visible::-webkit-scrollbar-thumb,[\s\S]*?#inspectorBody\.is-scrollbar-visible::-webkit-scrollbar-thumb,[\s\S]*?#inspectorBody:hover::-webkit-scrollbar-thumb\s*\{\s*background-color:\s*rgba\(148,\s*163,\s*184,\s*0\.38\);/,
+      "鼠标进入目标滚动容器范围时显现 3px 细滚动条"
     );
     assert.match(
       eagleHtml,
       /#questionListContainer\.is-scrollbar-hot::-webkit-scrollbar-thumb,[\s\S]*?#inspectorBody\.is-scrollbar-hot::-webkit-scrollbar-thumb\s*\{[\s\S]*?border-width:\s*1px;/,
       "靠近滚动条（.is-scrollbar-hot）时应把边框收成 1px，原地放大到 6px"
+    );
+    assert.match(
+      eagleHtml,
+      /#folderTreeContainer \[id\^="ftree-"\]:not\(\[id\^="ftree-section:"\]\):hover/,
+      "文件夹树悬停高亮只作用于具体行节点，不得波及整块 section 分组外框"
     );
     assert.match(
       eagleHtml,

@@ -34,8 +34,8 @@
       border: 1px solid transparent;
       background-clip: content-box;
     }
-    /* 边界滚动条平时呈极细观感（3px 滑块藏在 8px 固定轨道内），靠近边缘（.is-scrollbar-hot）或悬停时
-       原地放大到 6px 方便抓取且零重排；配合 bindBoundarySensitivity 让开侧栏拖拽手柄命中区。 */
+    /* Eagle 风格边界滚动条：离开区域自动隐藏（transparent），进入面板显现 3px 细滑块，
+       靠近右侧热区（.is-scrollbar-hot）或悬停/拖拽时原地放大到 6px，固定 8px 轨道防抖动。 */
     #questionListContainer::-webkit-scrollbar,
     #recycleBinPanel::-webkit-scrollbar,
     #onenoteTimelinePanel::-webkit-scrollbar,
@@ -48,19 +48,31 @@
     #onenoteTimelinePanel::-webkit-scrollbar-thumb,
     #folderTreeContainer::-webkit-scrollbar-thumb,
     #inspectorBody::-webkit-scrollbar-thumb {
-      background-color: rgba(148, 163, 184, 0.36);
+      background-color: transparent;
       border-style: solid;
       border-color: transparent;
       border-width: 2px 2px 2px 3px;
       background-clip: content-box;
       border-radius: 9999px;
     }
+    #questionListContainer.is-scrollbar-visible::-webkit-scrollbar-thumb,
+    #recycleBinPanel.is-scrollbar-visible::-webkit-scrollbar-thumb,
+    #onenoteTimelinePanel.is-scrollbar-visible::-webkit-scrollbar-thumb,
+    #folderTreeContainer.is-scrollbar-visible::-webkit-scrollbar-thumb,
+    #inspectorBody.is-scrollbar-visible::-webkit-scrollbar-thumb,
+    #questionListContainer:hover::-webkit-scrollbar-thumb,
+    #recycleBinPanel:hover::-webkit-scrollbar-thumb,
+    #onenoteTimelinePanel:hover::-webkit-scrollbar-thumb,
+    #folderTreeContainer:hover::-webkit-scrollbar-thumb,
+    #inspectorBody:hover::-webkit-scrollbar-thumb {
+      background-color: rgba(148, 163, 184, 0.38);
+    }
     #questionListContainer.is-scrollbar-hot::-webkit-scrollbar-thumb,
     #recycleBinPanel.is-scrollbar-hot::-webkit-scrollbar-thumb,
     #onenoteTimelinePanel.is-scrollbar-hot::-webkit-scrollbar-thumb,
     #folderTreeContainer.is-scrollbar-hot::-webkit-scrollbar-thumb,
     #inspectorBody.is-scrollbar-hot::-webkit-scrollbar-thumb {
-      background-color: rgba(100, 116, 139, 0.54);
+      background-color: rgba(100, 116, 139, 0.56);
       border-width: 1px;
       background-clip: content-box;
     }
@@ -3183,14 +3195,14 @@
       padding: 8px 2px 16px 10px;
       scrollbar-gutter: stable;
     }
-    #folderTreeContainer [id^="ftree-"] {
+    #folderTreeContainer [id^="ftree-"]:not([id^="ftree-section:"]) {
       border-radius: 7px;
       transition: background-color 120ms ease, color 120ms ease, box-shadow 120ms ease;
     }
-    #folderTreeContainer [id^="ftree-"]:hover {
-      background-color: rgba(15, 23, 42, 0.045);
+    #folderTreeContainer [id^="ftree-"]:not([id^="ftree-section:"]):hover {
+      background-color: rgba(15, 23, 42, 0.05);
     }
-    #folderTreeContainer [id^="ftree-"].bg-emerald-50 {
+    #folderTreeContainer [id^="ftree-"]:not([id^="ftree-section:"]).bg-emerald-50 {
       background-color: var(--studio-pine-soft);
       color: var(--studio-pine-deep);
       box-shadow: inset 3px 0 0 var(--studio-pine);

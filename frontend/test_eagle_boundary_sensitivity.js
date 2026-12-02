@@ -91,25 +91,35 @@ describe("靠近滚动条时降低侧栏拖拽灵敏度", () => {
       scrollContainers: [listBox, shortTree],
     });
 
-    // 远离滚动条时保持细态，不加 is-scrollbar-hot
+    // 远离滚动条但仍在容器内：显现 3px 滚动条（is-scrollbar-visible），不加 is-scrollbar-hot
     doc.listeners.mousemove({ clientX: 900, clientY: 300 });
+    assert.equal(listBox.classList.contains("is-scrollbar-visible"), true);
     assert.equal(listBox.classList.contains("is-scrollbar-hot"), false);
+    assert.equal(shortTree.classList.contains("is-scrollbar-visible"), false);
     assert.equal(shortTree.classList.contains("is-scrollbar-hot"), false);
 
-    // 进入右侧 22px 热区且纵向在容器内：放大滚动条；无溢出的目录树保持不激活
+    // 挪出容器到左侧栏或顶栏外：滚动条立刻隐藏
+    doc.listeners.mousemove({ clientX: 100, clientY: 300 });
+    assert.equal(listBox.classList.contains("is-scrollbar-visible"), false);
+
+    // 进入右侧 22px 热区且纵向在容器内：既显现又放大滚动条；无溢出的目录树保持不激活
     doc.listeners.mousemove({ clientX: 985, clientY: 300 });
+    assert.equal(listBox.classList.contains("is-scrollbar-visible"), true);
     assert.equal(listBox.classList.contains("is-scrollbar-hot"), true);
     assert.equal(shortTree.classList.contains("is-scrollbar-hot"), false);
 
-    // 纵向超出顶部工具栏区域：不触发放大
+    // 纵向超出顶部工具栏区域：不显现也不放大
     doc.listeners.mousemove({ clientX: 985, clientY: 20 });
+    assert.equal(listBox.classList.contains("is-scrollbar-visible"), false);
     assert.equal(listBox.classList.contains("is-scrollbar-hot"), false);
 
-    // 按住滚动条拖拽即使鼠标横向偏离也保持放大，松开恢复
+    // 按住滚动条拖拽即使鼠标横向偏离也保持显现与放大，松开恢复细态
     doc.listeners.mousedown({ clientX: 996, clientY: 200 });
     doc.listeners.mousemove({ clientX: 920, clientY: 300 });
+    assert.equal(listBox.classList.contains("is-scrollbar-visible"), true);
     assert.equal(listBox.classList.contains("is-scrollbar-hot"), true);
     doc.listeners.mouseup({ clientX: 920, clientY: 300 });
+    assert.equal(listBox.classList.contains("is-scrollbar-visible"), true);
     assert.equal(listBox.classList.contains("is-scrollbar-hot"), false);
   });
 });
