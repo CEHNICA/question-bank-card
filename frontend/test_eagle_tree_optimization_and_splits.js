@@ -157,3 +157,58 @@ test("Eagle 文件夹树预加载缓存与模块化拆分回归", async (t) => {
     }
   });
 });
+
+test("单题和批量收藏同步徽标，依赖收藏的智能目录重新排序", () => {
+  const badge = {};
+  const treeNode = {};
+  const folders = [];
+  const ctx = {
+    favoritesSet: new Set(["a"]),
+    folderNodeRegistry: new Map([["smart:favorites", treeNode]]),
+    document: { getElementById: () => badge },
+    readCustomSmartFolders: () => folders,
+    updateFavoritesBadge() {},
+    redraws: 0,
+  };
+  vm.createContext(ctx);
+  vm.runInContext("function renderFolderTree() { redraws++; }" + functionSource(html, "refreshFavoriteCounts"), ctx);
+  for (const name of ["toggleFavorite", "batchToggleFavorite"]) {
+    assert.match(functionSource(html, name), /refreshFavoriteCounts\(\)/);
+  }
+  for (const count of [1, 0]) {
+    if (!count) ctx.favoritesSet.clear();
+    vm.runInContext("refreshFavoriteCounts()", ctx);
+    assert.equal(treeNode.count, count);
+    assert.equal(badge.textContent, String(count));
+    assert.equal(ctx.redraws, 0);
+  }
+  folders.push({ filter: { smartFilter: "favorites" } });
+  vm.runInContext("refreshFavoriteCounts()", ctx);
+  assert.equal(ctx.redraws, 1);
+});
+
+test("批量粘贴逐题保存，部分失败时只计成功题，整批只刷新一次", async () => {
+  const questions = ["a", "b", "c"].map(id => ({ id, tags: [], tagRevision: 1 }));
+  const paints = [];
+  const messages = [];
+  const ctx = {
+    questionsData: questions,
+    copiedQuestionTags: [{ id: "x" }],
+    resolveTargetQuestionIds: ids => ids,
+    API_BASE: "",
+    window: { location: { href: "" } },
+    makeRequestId: () => "test",
+    fetch: async url => ({ ok: !url.includes("/b/"), status: 409, text: async () => "conflict" }),
+    refreshQuestionFromServer: async q => { q.tags = [{ id: "x" }]; },
+    renderFolderTree: () => paints.push("tree"),
+    renderRightInspector: () => paints.push("inspector"),
+    applyFilters: () => paints.push("filters"),
+    showToast: message => messages.push(message),
+  };
+  vm.createContext(ctx);
+  vm.runInContext(["assignTagsToQuestion", "pasteQuestionTags"].map(name => functionSource(html, name)).join("\n"), ctx);
+  assert.equal(await ctx.pasteQuestionTags(["a", "b", "c"]), 2);
+  assert.deepEqual(questions.map(q => q.tags.length), [1, 0, 1]);
+  assert.deepEqual(paints, ["inspector", "tree", "filters"]);
+  assert.match(messages.at(-1), /2 道，1 道保存失败/);
+});
