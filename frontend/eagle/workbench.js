@@ -9440,7 +9440,6 @@
       }
 
       const activeQ = questionsData.find(q => q.id === currentActiveQuestionId) || questionsData[0];
-      setInspectorCardLinkQuestion(!isBatch && activeQ && activeQ.id === currentActiveQuestionId ? activeQ.id : null);
       const tags = (isBatch || !activeQ) ? [] : (activeQ.tags || []);
 
       if (tagsContainer) {
@@ -16048,79 +16047,9 @@
     }
 
     // ================= 全局快捷键与事件监听 =================
-    let setInspectorCardLinkQuestion = () => {};
-
-    function bindInspectorCardLink(list) {
-      const pane = document.getElementById('rightInspectorPane');
-      const link = document.getElementById('inspectorCardLink');
-      if (!pane || !link) return;
-
-      let questionId = null;
-      let observedCard = null;
-      let shownQuestionId = null;
-      let fade = null;
-      let frame = 0;
-      const reducedMotion = window.matchMedia('(prefers-reduced-motion: reduce)');
-      const sideBySide = window.matchMedia('(min-width: 1101px)');
-
-      function schedule() {
-        if (!frame) frame = requestAnimationFrame(update);
-      }
-
-      const resize = new ResizeObserver(schedule);
-      function update() {
-        frame = 0;
-        const card = questionId == null ? null : document.getElementById(`qcard_${questionId}`);
-        if (card !== observedCard) {
-          if (observedCard) resize.unobserve(observedCard);
-          if (card) resize.observe(card);
-          observedCard = card;
-        }
-
-        if (card && list.contains(card) && sideBySide.matches && !pane.classList.contains('collapsed')) {
-          const bounds = card.getBoundingClientRect();
-          const viewport = list.getBoundingClientRect();
-          const detail = pane.getBoundingClientRect();
-          const visibleTop = Math.max(bounds.top, viewport.top, detail.top);
-          const visibleBottom = Math.min(bounds.bottom, viewport.bottom, detail.bottom);
-          const gap = detail.left + pane.clientLeft - bounds.right;
-          if (visibleBottom > visibleTop && gap >= 0 && bounds.width > 0 && detail.width > 0) {
-            link.style.setProperty('--card-link-gap', `${gap}px`);
-            link.style.setProperty('--card-link-y', `${(visibleTop + visibleBottom) / 2 - detail.top - pane.clientTop}px`);
-            link.classList.add('is-visible');
-            if (shownQuestionId !== questionId) {
-              fade?.cancel();
-              if (!reducedMotion.matches) {
-                fade = link.animate([{ opacity: 0 }, { opacity: 1 }], { duration: 120, easing: 'ease-out' });
-              }
-            }
-            shownQuestionId = questionId;
-            return;
-          }
-        }
-        fade?.cancel();
-        fade = null;
-        shownQuestionId = null;
-        link.classList.remove('is-visible');
-      }
-
-      setInspectorCardLinkQuestion = id => {
-        questionId = id;
-        schedule();
-      };
-      resize.observe(list);
-      resize.observe(pane);
-      const changes = new MutationObserver(schedule);
-      changes.observe(list, { childList: true, subtree: true });
-      changes.observe(pane, { attributes: true, attributeFilter: ['class'] });
-      sideBySide.addEventListener('change', schedule);
-      list.addEventListener('scroll', schedule, { passive: true });
-    }
-
     function setupEventListeners() {
       const qContainer = document.getElementById('questionListContainer');
       if (qContainer) {
-        bindInspectorCardLink(qContainer);
         qContainer.addEventListener('scroll', () => {
           eagleVirtualList.onScroll();
           const { scrollTop, scrollHeight, clientHeight } = qContainer;
