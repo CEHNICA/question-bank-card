@@ -290,6 +290,10 @@ def read_project_model() -> str:
     return model or DEFAULT_MODEL
 
 
+def _as_dict(value: Any) -> dict[str, Any]:
+    return value if isinstance(value, dict) else {}
+
+
 def _parse_models_verbose_output(raw: str) -> tuple[list[dict[str, Any]], list[str]]:
     """解析 `opencode models --verbose` 的公开模型目录，只取模型 ID、视觉标记与公开标价，不读任何密钥。"""
     lines = raw.splitlines()
@@ -325,10 +329,10 @@ def _parse_models_verbose_output(raw: str) -> tuple[list[dict[str, Any]], list[s
         if provider_id and provider_id not in seen_providers:
             seen_providers.add(provider_id)
             providers.append(provider_id)
-        caps = meta.get("capabilities") if isinstance(meta.get("capabilities"), dict) else {}
-        cap_input = caps.get("input") if isinstance(caps.get("input"), dict) else {}
+        caps = _as_dict(meta.get("capabilities"))
+        cap_input = _as_dict(caps.get("input"))
         vision = bool(cap_input.get("image"))
-        cost = meta.get("cost") if isinstance(meta.get("cost"), dict) else {}
+        cost = _as_dict(meta.get("cost"))
         is_free = (cost.get("input") in (0, 0.0, None)) and (cost.get("output") in (0, 0.0, None))
         if vision or model_id == DEFAULT_MODEL:
             models.append(
@@ -565,7 +569,7 @@ def inspect_setup_status(*, fast: bool = True) -> dict[str, Any]:
         protocol_ready = False
 
     binding = _read_binding_state(root)
-    skill_check = binding.get("skill_check") if isinstance(binding.get("skill_check"), dict) else {}
+    skill_check = _as_dict(binding.get("skill_check"))
     skill_verified = bool(
         skill_deployed and onenote_skill_deployed and cli_ready and skill_check.get("verified") is True
     )
