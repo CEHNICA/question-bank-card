@@ -6,9 +6,16 @@ const { eagleSource } = require("./test_eagle_source");
 
 const ROOT = path.resolve(__dirname, "..");
 
-test("AssistantConnect component exposes Doubao, WorkBuddy, MiniMax, MCP guides and copy buttons", () => {
+test("AssistantConnect component exposes OpenCode wizard, Doubao, WorkBuddy, MiniMax, MCP guides and copy buttons", () => {
   const js = fs.readFileSync(path.join(ROOT, "frontend", "assistant-connect.js"), "utf8");
   for (const token of [
+    "OpenCode（OneNote 订正）",
+    "/api/opencode/setup",
+    "/api/opencode/setup/init",
+    "/api/opencode/setup/model",
+    "/api/opencode/setup/verify-skill",
+    "/api/opencode/setup/bind",
+    "完成绑定",
     "豆包电脑版",
     "WorkBuddy / MiniMax",
     "Cursor / Trae / Cherry / Codex",

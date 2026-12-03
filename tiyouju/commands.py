@@ -448,6 +448,7 @@ def build_parser() -> argparse.ArgumentParser:
     on_list.add_argument("--limit", type=int, default=50, help="最多返回几条（1–100）")
     on_read = on_sub.add_parser("read", parents=[common], help="只读读取指定题目关联 OneNote 页面的文字与手写墨迹截图")
     on_read.add_argument("ref", nargs="+", help="Q-xxxxxxxx、UUID 或完整定位文本")
+    on_read.add_argument("--page-id", help="可选，指定本题下某一练习页的 OneNote page_id")
     on_read.add_argument("--no-images", action="store_true", help="只提取笔记文字，不渲染手写步骤图")
     on_read.add_argument("--max-pages", type=int, default=3, help="最多导出前几页手写图（1–5，默认 3）")
     on_open = on_sub.add_parser("open", parents=[common], help="唤起桌面版 OneNote 并跳转到本题笔记页")

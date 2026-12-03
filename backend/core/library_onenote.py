@@ -27,7 +27,7 @@ from django.shortcuts import get_object_or_404
 from django.utils import timezone
 from django.views.decorators.csrf import csrf_exempt
 
-from . import library, library_folders, qtypes
+from . import library, library_folders, opencode_correction, qtypes
 from .models import PublishedQuestion
 
 logger = logging.getLogger("core.onenote")
@@ -767,20 +767,26 @@ def _span(text: str, *, size: str = "11.0pt", color: str = "#1E293B", bold: bool
     return f'<span style="font-family:微软雅黑;font-size:{size};color:{color};{weight}">{html.escape(_xml_safe(text))}</span>'
 
 
-def _question_rows(publication: PublishedQuestion, png: bytes | None, *, header_label: str = "") -> list[str]:
+def _question_rows(
+    publication: PublishedQuestion, png: bytes | None, *, header_label: str = "", correction_url: str = ""
+) -> list[str]:
     """构造一组 OneNote Outline 内部的行（回跳链接、可选刷次标头与题面图/文字兜底）。"""
     content = publication.content or {}
     link = html.escape(backlink_url(publication), quote=True)
     rows: list[str] = []
+    home_link = f'<a href="{link}">{_span("在题有据中打开此题", size="10.0pt", color="#4B5563")}</a>'
+    if correction_url:
+        correction_link = (
+            f'<a href="{html.escape(correction_url, quote=True)}">'
+            f"{_span(opencode_correction.LINK_LABEL, size='10.0pt', color='#B45309')}</a>"
+        )
+        home_link = f"{home_link}&nbsp;&nbsp;{correction_link}"
     if header_label:
         rows.append(
-            _text_oe(
-                f"{_span(header_label, size='11.0pt', color='#047857', bold=True)}"
-                f'&nbsp;&nbsp;<a href="{link}">{_span("在题有据中打开此题", size="10.0pt", color="#4B5563")}</a>'
-            )
+            _text_oe(f"{_span(header_label, size='11.0pt', color='#047857', bold=True)}&nbsp;&nbsp;{home_link}")
         )
     else:
-        rows.append(_text_oe(f'<a href="{link}">{_span("在题有据中打开此题", size="10.0pt", color="#4B5563")}</a>'))
+        rows.append(_text_oe(home_link))
 
     if png:
         rows.append(_image_oe(png))
@@ -815,7 +821,12 @@ def build_page_xml(
 
     题号和出处放在 OneNote 自己的大标题里。正文只留回跳链接和题面，手写写在下面的空白处。
     """
-    rows = _question_rows(publication, png, header_label=header_label)
+    rows = _question_rows(
+        publication,
+        png,
+        header_label=header_label,
+        correction_url=opencode_correction.correction_link_url(publication, practice_id),
+    )
     if practice_id:
         sort_link = f"{BACKLINK_SCHEME}://practice/{practice_id}"
         meta = ""
@@ -855,8 +866,14 @@ def build_page_xml(
 def build_attempt_outline_xml(
     publication: PublishedQuestion, png: bytes | None, *, x: float, y: float, header_label: str
 ) -> str:
-    """构造可追加到现有 OneNote 页面的独立 <one:Outline> 片段（带定位坐标与刷次标头）。"""
-    rows = _question_rows(publication, png, header_label=header_label)
+    """构造可追加到现有 OneNote 页面的独立 <one:Outline> 片段（带定位坐标与刷次标头）。
+
+    重做区也带「AI 订正答案」入口：这样功能上线前就建好的老页面，
+    下一次发起重做时也会出现这个链接，不必回改用户已经写过的原页面。
+    """
+    rows = _question_rows(
+        publication, png, header_label=header_label, correction_url=opencode_correction.correction_link_url(publication)
+    )
     return (
         f'<one:Outline xmlns:one="{ONE_NS}">'
         f'<one:Position x="{x:.1f}" y="{y:.1f}" z="0"/>'
@@ -1267,6 +1284,8 @@ def create_or_sync_page(publication: PublishedQuestion) -> dict[str, Any]:
         link_data = call_bridge("hyperlink", id=page_id)
         link = link_data.get("link", "")
     onenote_record = _new_page_record({**data, "link": link}, title, nb_name, sec_name)
+    if isinstance(existing_onenote, dict) and existing_onenote.get("opencode_session_id"):
+        onenote_record["opencode_session_id"] = str(existing_onenote["opencode_session_id"]).strip()
 
     _save_onenote_record(publication, onenote_record)
 
@@ -2081,17 +2100,37 @@ def list_linked_notes(
     return {"ok": True, "total": len(matched), "items": items}
 
 
+def _resolve_readable_page_id(record: dict[str, Any], requested_page_id: str | None) -> tuple[str, bool]:
+    """校验并返回允许读取的 OneNote 页面 ID，以及是否为默认主关联页。"""
+    primary = str(record.get("page_id") or "").strip()
+    requested = str(requested_page_id or "").strip()
+    if not requested:
+        if not primary:
+            for item in _practice_entries(record):
+                cand = str(item.get("page_id") or "").strip()
+                if cand:
+                    return cand, False
+            raise OneNoteError("该题目尚未关联 OneNote 笔记。")
+        return primary, True
+    if requested == primary:
+        return requested, True
+    for item in _practice_entries(record):
+        if str(item.get("page_id") or "").strip() == requested:
+            return requested, False
+    raise OneNoteError("指定的 OneNote 页面不属于这道题。")
+
+
 def read_page_note(
-    publication: PublishedQuestion, *, include_images: bool = True, max_pages: int = 3
+    publication: PublishedQuestion, *, include_images: bool = True, max_pages: int = 3, page_id: str | None = None
 ) -> dict[str, Any]:
     """严格只读提取题目关联的 OneNote 页面文字块与可选手写墨迹截图，绝不改动原笔记。"""
     extras = publication.extras if isinstance(publication.extras, dict) else {}
     record = extras.get("onenote")
-    if not isinstance(record, dict) or not str(record.get("page_id") or "").strip():
+    if not isinstance(record, dict) or (not str(record.get("page_id") or "").strip() and not _practice_entries(record)):
         raise OneNoteError("该题目尚未关联 OneNote 笔记。")
 
-    page_id = str(record["page_id"]).strip()
-    page_data = call_bridge("page", id=page_id, timeout_seconds=20)
+    resolved_page_id, is_primary = _resolve_readable_page_id(record, page_id)
+    page_data = call_bridge("page", id=resolved_page_id, timeout_seconds=20)
     if not isinstance(page_data, dict):
         raise OneNoteError("未能读取到有效的 OneNote 页面内容。")
 
@@ -2103,9 +2142,14 @@ def read_page_note(
     image_warning = ""
     if include_images:
         clamped_pages = max(1, min(5, int(max_pages)))
-        cache_dir = Path(settings.DATA_ROOT) / "cache" / "onenote_read" / str(publication.pk)
+        base_cache_dir = Path(settings.DATA_ROOT) / "cache" / "onenote_read" / str(publication.pk)
+        if is_primary:
+            cache_dir = base_cache_dir
+        else:
+            page_digest = hashlib.sha1(resolved_page_id.encode("utf-8")).hexdigest()[:12]
+            cache_dir = base_cache_dir / f"page-{page_digest}"
         try:
-            exported = export_page_step_images(page_id, cache_dir, max_pages=clamped_pages)
+            exported = export_page_step_images(resolved_page_id, cache_dir, max_pages=clamped_pages)
             image_paths = [str(p) for p in exported if p.is_file()]
         except Exception as exc:
             logger.warning("Failed to export OneNote read images for %s: %s", publication.pk, exc)
@@ -2117,6 +2161,7 @@ def read_page_note(
     return {
         "ok": True,
         "publication_id": pid,
+        "page_id": resolved_page_id,
         "short_id": f"Q-{pid.replace('-', '')[:8].lower()}",
         "source_filename": _display_source_name(publication.source_filename or ""),
         "number": publication.number,
@@ -2386,12 +2431,15 @@ def onenote_read_view(request: HttpRequest, publication_id: str) -> JsonResponse
     raw_images = str(request.GET.get("images") or "1").strip().lower()
     include_images = raw_images not in {"0", "false", "no", "off"}
     raw_max_pages = request.GET.get("max_pages") or "3"
+    requested_page_id = str(request.GET.get("page_id") or "").strip() or None
     try:
         max_pages = int(raw_max_pages)
     except ValueError:
         return JsonResponse({"ok": False, "error": "max_pages 参数必须为整数"}, status=400)
     try:
-        return JsonResponse(read_page_note(publication, include_images=include_images, max_pages=max_pages))
+        return JsonResponse(
+            read_page_note(publication, include_images=include_images, max_pages=max_pages, page_id=requested_page_id)
+        )
     except OneNoteError as err:
         return JsonResponse({"ok": False, "error": str(err)}, status=400)
     except Exception as exc:

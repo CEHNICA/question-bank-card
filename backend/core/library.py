@@ -544,7 +544,7 @@ def carried_extras(previous: PublishedQuestion | None, content: dict) -> dict:
         extras["ai_answer"] = deepcopy(answer)
     if "onenote" in previous.extras:
         extras["onenote"] = deepcopy(previous.extras["onenote"])
-    for key in ("evidence_sources", "variant_group_id", "dismissed_similarity_ids"):
+    for key in ("opencode_session_id", "evidence_sources", "variant_group_id", "dismissed_similarity_ids"):
         if key in previous.extras:
             extras[key] = deepcopy(previous.extras[key])
     if previous.extras.get("solution_id"):
@@ -615,6 +615,8 @@ def save_extras(publication: PublishedQuestion, extras: dict) -> PublishedQuesti
             extras[key] = deepcopy(saved[key])
         else:
             extras.pop(key, None)
+    if saved.get("opencode_session_id") and not str(extras.get("opencode_session_id") or "").strip():
+        extras["opencode_session_id"] = str(saved["opencode_session_id"])
     publication.extras = extras
     publication.tags_text = tags_text(tags_of(extras))
     publication.search_text = _search_text(publication.content, extras)

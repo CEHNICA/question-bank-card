@@ -13,6 +13,8 @@ from django.conf import settings
 from django.http import HttpRequest, HttpResponse, HttpResponseNotAllowed, JsonResponse
 from django.views.decorators.csrf import csrf_exempt
 
+from . import opencode_correction
+
 DEFAULT_PROMPT_INTRO = (
     "我的电脑已经安装了题有据。请先运行 tiyouju skill 读取当前版本的操作指南，"
     "接下来帮我查题库、核对试卷和总结 OneNote 笔记。"
@@ -95,6 +97,7 @@ def _build_connect_payload(
         "example_prompts": [dict(item) for item in DEFAULT_EXAMPLE_PROMPTS],
         "detected_agents": [agent_id for agent_id, _path in skill_parents],
         "clients": list(inspected.get("clients") or []),
+        "opencode": opencode_correction.inspect_setup_status(fast=True),
     }
 
 

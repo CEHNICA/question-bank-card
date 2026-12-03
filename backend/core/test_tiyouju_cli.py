@@ -1220,3 +1220,22 @@ class TiyoujuOfflineTests(SimpleTestCase):
             }
         )
         self.assertIn(" · 题有据/练习", text_list)
+
+    def test_onenote_read_forwards_optional_page_id(self):
+        import tiyouju.commands as cli_cmds
+        import tiyouju.library as cli_lib
+
+        parser = cli_cmds.build_parser()
+        args = parser.parse_args(["onenote", "read", "Q-c65f1f5f", "--page-id", "{page-2}", "--max-pages", "5"])
+        seen = {}
+
+        class FakeClient:
+            def get(self, url, timeout=None):
+                seen["url"] = url
+                seen["timeout"] = timeout
+                return {"ok": True}
+
+        with mock.patch.object(cli_lib, "resolve_publication_id", return_value="11111111-1111-1111-1111-111111111111"):
+            cli_lib.cmd_onenote(FakeClient(), args)
+        self.assertIn("page_id=%7Bpage-2%7D", seen["url"])
+        self.assertIn("max_pages=5", seen["url"])

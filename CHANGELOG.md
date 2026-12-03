@@ -3,6 +3,19 @@
 这里记录源码改动；可下载安装包的版本以 [Releases](https://github.com/CEHNICA/question-bank-card/releases) 为准。
 
 
+## 2.3.44
+
+**OneNote 练习页新增「AI 订正答案（OpenCode）」；「接 AI 助手」新增 OpenCode 首次配置与绑定向导；一题固定对应一个 OpenCode 会话，再点永远回到同一对话。**
+
+- **专属 OpenCode 项目（`backend/core/opencode_correction.py`）**：首次初始化或使用时自动建出 `题有据-数学学习/`（`AGENTS.md` + `opencode.json` + `.opencode/skills/tiyouju/`），把题有据现有 Skill 和 OneNote 批改指南原样搬过去，支持启发式教学与自然追问；重复执行不覆盖用户改过的 `opencode.json`，也不污染用户全局配置。
+- **首次环境检测与绑定向导（`frontend/assistant-connect.js`、`backend/core/assistant_connect.py`、`backend/core/opencode_correction.py`）**：在「接 AI 助手 → OpenCode」提供 5 步向导（安装检测 → 项目初始化 → 免费视觉/自定义模型与 API 配置 → Skill 与协议自检 → 完成绑定），绑定后固定使用该专属项目。
+- **一题一会话硬约束与并发防重（`backend/core/opencode_correction.py`、`backend/core/library.py`）**：以题目唯一 ID 绑定唯一 OpenCode 会话（持久化在题目的 `extras.opencode_session_id` 中，不加新表、不动 OpenCode 内部库）；同一道题即使存在多个 OneNote 练习页面，也始终进入同一个会话。通过单题互斥锁与服务锁防止连点/重试建出重复会话；旧会话缺失或被删时明确报错，不静默新建。
+- **页面链接、精确读页与冷启动链路（`backend/core/library_onenote.py`、`tiyouju/library.py`、`backend/core/tiyouju_protocol.py`、`app_window.py`）**：答题页与重做区带 `tiyouju://ai-correct`；`tiyouju onenote read` 支持 `--page-id` 精确读取被点击的练习页手写图；修复已运行实例退出的线程竞态及冷启动 `consume_deep_link` 丢弃 `ai_correct` 的问题；`launch_tui` 使用 `--dir` 锁定专属项目目录。
+- **失败必须说人话（`backend/core/opencode_correction.py`）**：模型额度用尽、密钥无效、模型不存在都弹窗说明原因，不让调用方干等；OpenCode 同步接口在模型报错时不返回，改用 `prompt_async` 加轮询会话状态。
+- **发到云端前先说清楚（`backend/core/opencode_correction.py`）**：第一次把这一页交给模型服务商之前弹一次说明——手写照片与题目内容会发给模型服务商，对话记录只存本机、不自动公开分享；之后不再重复打扰。
+- **回归**：完善 `core.test_opencode_correction`、`frontend/test_assistant_connect.js` 与全量回归（涵盖一题多页复用同会话、并发防重、冷启动与重启恢复、向导接口校验）。
+
+
 ## 2.3.43
 
 **修复 OneNote 批量做题丢题/COM 阻塞/命名空间/已删分区卡死等 7 项稳定性问题；合并 PR #55 改版回收站与随资料归档文件夹归位，并修复列表 `.hidden` 失效导致的半屏空白问题。**

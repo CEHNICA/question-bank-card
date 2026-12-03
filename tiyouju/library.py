@@ -155,7 +155,11 @@ def cmd_onenote(client: Client, args) -> dict:
         pub_id = resolve_publication_id(client, raw_ref)
         include_images = not bool(getattr(args, "no_images", False))
         max_pages = max(1, min(5, int(getattr(args, "max_pages", 3) or 3)))
-        qs = urllib.parse.urlencode({"images": "1" if include_images else "0", "max_pages": str(max_pages)})
+        params: dict[str, str] = {"images": "1" if include_images else "0", "max_pages": str(max_pages)}
+        requested_page_id = str(getattr(args, "page_id", None) or "").strip()
+        if requested_page_id:
+            params["page_id"] = requested_page_id
+        qs = urllib.parse.urlencode(params)
         return client.get(f"/api/library/{pub_id}/onenote/read?{qs}", timeout=60)
     if action == "open":
         raw_ref = " ".join(getattr(args, "ref", None) or []).strip()
