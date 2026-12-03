@@ -555,6 +555,8 @@ class SetupWizardTests(TestCase):
             patch.object(opencode_correction, "_http_json", side_effect=fake_http),
             patch.object(tiyouju_protocol, "ensure_registered", return_value=True),
             patch.object(tiyouju_protocol, "is_registered", return_value=True),
+            patch.object(opencode_correction.shutil, "which", return_value=None),
+            patch.dict("os.environ", {"LOCALAPPDATA": str(self.data_root)}),
         ):
             r_init = self.client.post("/api/opencode/setup/init", HTTP_X_QB_REQUEST="1")
             self.assertEqual(r_init.status_code, 200)

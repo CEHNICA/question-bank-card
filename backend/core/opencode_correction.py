@@ -526,8 +526,8 @@ def _find_tiyouju_cli() -> tuple[bool, str]:
         installed = Path(local) / "Programs" / "QuestionBankCard" / "tiyouju.exe"
         if installed.is_file():
             return True, str(installed)
-    if (PROJECT_ROOT / "tiyouju" / "__main__.py").is_file():
-        return True, f'"{sys.executable}" -m tiyouju'
+    if (PROJECT_ROOT / "tiyouju_cli.py").is_file():
+        return True, f'"{sys.executable}" "{PROJECT_ROOT / "tiyouju_cli.py"}"'
     return False, ""
 
 
