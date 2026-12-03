@@ -11,6 +11,10 @@
 
 from __future__ import annotations
 
+import base64
+import contextlib
+import hashlib
+import importlib.util
 import json
 import logging
 import os
@@ -24,6 +28,7 @@ import time
 import urllib.error
 import urllib.parse
 import urllib.request
+import webbrowser
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
@@ -42,6 +47,27 @@ PROJECT_DIR_NAME = "题有据-数学学习"
 # 默认模型：OpenCode 官方免费额度里带图片识别（vision）的模型。
 # 不用付费模型，避免在用户未授权的情况下产生付费调用。
 DEFAULT_MODEL = "opencode/nemotron-3.5-super-vl-free"
+
+# 固定优先使用的本机服务端口：避免每次重启换随机端口，导致 OpenCode Web 端里
+# 保存在 localStorage 的模型选择与「Manage models」开关丢掉。被占用时再退回随机端口。
+PREFERRED_OPENCODE_PORT = 18768
+
+# 专属项目默认工具权限：允许读取项目外（如 installed skills/tiyouju 与 OneNote 导出图片），
+# 避免批改一道题中途反复弹出「访问项目目录之外的文件」中断界面。
+DEFAULT_PERMISSIONS: dict[str, str] = {
+    "read": "allow",
+    "edit": "allow",
+    "glob": "allow",
+    "grep": "allow",
+    "list": "allow",
+    "skill": "allow",
+    "bash": "allow",
+    "external_directory": "allow",
+    "webfetch": "deny",
+}
+
+# 显式绕过系统 HTTP/HTTPS 代理，避免本机 127.0.0.1 通信被 Clash/V2Ray 等代理拦截。
+_LOCAL_OPENER = urllib.request.build_opener(urllib.request.ProxyHandler({}))
 
 LINK_LABEL = "AI 订正答案（OpenCode）"
 SERVER_STATE_FILE = ".opencode-server.json"
@@ -155,8 +181,38 @@ def _default_opencode_config() -> dict[str, Any]:
         "model": DEFAULT_MODEL,
         "share": "disabled",
         "snapshot": False,
-        "permission": {"edit": "allow", "bash": "allow", "webfetch": "deny"},
+        "permission": dict(DEFAULT_PERMISSIONS),
     }
+
+
+def _ensure_config_permissions(config_path: Path) -> None:
+    """为已存在的项目级 opencode.json 补齐缺失权限项，保留用户已改过的模型与明确设置。"""
+    try:
+        loaded = json.loads(config_path.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return
+    if not isinstance(loaded, dict):
+        return
+    perm = loaded.get("permission")
+    changed = False
+    if perm is None:
+        loaded["permission"] = dict(DEFAULT_PERMISSIONS)
+        changed = True
+    elif isinstance(perm, dict):
+        for key, value in DEFAULT_PERMISSIONS.items():
+            if key not in perm:
+                perm[key] = value
+                changed = True
+    if changed:
+        config_path.write_text(json.dumps(loaded, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
+
+
+def _project_config_signature(root: Path) -> str:
+    """返回专属项目 opencode.json 的短摘要，用于判断正在跑的服务是否需要平滑重载配置。"""
+    try:
+        return hashlib.sha256((root / "opencode.json").read_bytes()).hexdigest()[:16]
+    except OSError:
+        return ""
 
 
 def project_root() -> Path:
@@ -219,6 +275,8 @@ def ensure_project() -> Path:
         config_path.write_text(
             json.dumps(_default_opencode_config(), ensure_ascii=False, indent=2) + "\n", encoding="utf-8"
         )
+    else:
+        _ensure_config_permissions(config_path)
 
     _deploy_skill(root / ".opencode" / "skills" / "tiyouju")
     return root
@@ -288,6 +346,195 @@ def read_project_model() -> str:
     cfg = _read_project_config_dict()
     model = str(cfg.get("model") or "").strip()
     return model or DEFAULT_MODEL
+
+
+def _split_model_id(model_id: str) -> dict[str, str] | None:
+    clean = str(model_id or "").strip()
+    if not clean or "/" not in clean or not _MODEL_ID_RE.fullmatch(clean):
+        return None
+    provider, model_name = clean.split("/", 1)
+    return {"providerID": provider, "modelID": model_name}
+
+
+def _extract_global_model_records(raw: bytes) -> list[tuple[int, dict[str, Any]]]:
+    """从 Chromium LevelDB 日志或表文件里提取所有 `opencode.global.dat:model` JSON 记录。"""
+    records: list[tuple[int, dict[str, Any]]] = []
+    marker = b"opencode.global.dat:model"
+    decoder = json.JSONDecoder()
+    pos = 0
+    while True:
+        idx = raw.find(marker, pos)
+        if idx < 0:
+            break
+        pos = idx + len(marker)
+        tail = raw[pos : pos + 32]
+        brace_offset = tail.find(b"{")
+        if 0 <= brace_offset <= 16:
+            after = raw[pos + brace_offset :]
+            if after.startswith(b"{\x00"):
+                chunk = after[:16384]
+                if len(chunk) % 2:
+                    chunk = chunk[:-1]
+                text = chunk.decode("utf-16-le", "ignore")
+            else:
+                text = after[:16384].decode("utf-8", "ignore")
+            try:
+                parsed, _ = decoder.raw_decode(text)
+            except ValueError:
+                continue
+            if isinstance(parsed, dict):
+                records.append((idx, parsed))
+    return records
+
+
+def _extract_webui_model_snapshot(root: Path) -> tuple[str, float, str] | None:
+    """读取独立 Edge/Chrome 配置目录里 OpenCode Web 端最近一次主动选中的模型。"""
+    profile_parent = root.parent / ".browser-profile"
+    if not profile_parent.is_dir():
+        return None
+
+    best_key: tuple[int, float, int, int] | None = None
+    best_result: tuple[str, float, str] | None = None
+
+    for browser_dir in profile_parent.iterdir():
+        for rel in (("Default", "Local Storage", "leveldb"), ("EBWebView", "Default", "Local Storage", "leveldb")):
+            ldb_dir = browser_dir.joinpath(*rel)
+            if not ldb_dir.is_dir():
+                continue
+            candidates = [p for p in ldb_dir.iterdir() if p.is_file() and p.suffix.lower() in {".log", ".ldb"}]
+            for file_path in candidates:
+                try:
+                    stat = file_path.stat()
+                    raw = file_path.read_bytes()
+                except OSError:
+                    continue
+                records = _extract_global_model_records(raw)
+                if not records:
+                    continue
+                offset, parsed = records[-1]
+                recent = parsed.get("recent")
+                if not isinstance(recent, list) or not recent or not isinstance(recent[0], dict):
+                    continue
+                provider = str(recent[0].get("providerID") or "").strip()
+                model_name = str(recent[0].get("modelID") or "").strip()
+                candidate = f"{provider}/{model_name}" if provider and model_name else ""
+                if not candidate or not _MODEL_ID_RE.fullmatch(candidate):
+                    continue
+                is_log = 1 if file_path.suffix.lower() == ".log" else 0
+                try:
+                    seq_num = int(file_path.stem, 16)
+                except ValueError:
+                    seq_num = 0
+                sort_key = (is_log, float(stat.st_mtime), seq_num, int(offset))
+                if best_key is None or sort_key > best_key:
+                    best_key = sort_key
+                    best_result = (candidate, float(stat.st_mtime), f"{file_path.name}:{offset}:{candidate}")
+    return best_result
+
+
+def _sync_webui_model_to_project(root: Path) -> str | None:
+    """把 OpenCode Web 端左下角选过的模型写回项目 opencode.json，避免跨题打开时被默认模型盖掉。"""
+    config_path = root / "opencode.json"
+    if not config_path.is_file():
+        return None
+    snap = _extract_webui_model_snapshot(root)
+    if snap is None:
+        return None
+    candidate, snap_mtime, token = snap
+
+    binding = _read_binding_state(root)
+    if token == str(binding.get("last_webui_token") or ""):
+        return None
+    wizard_ts = float(binding.get("model_set_in_wizard_at") or 0.0)
+    if wizard_ts and snap_mtime + 0.5 < wizard_ts:
+        return None
+
+    cfg = _read_project_config_dict() or _default_opencode_config()
+    updated = False
+    if str(cfg.get("model") or "").strip() != candidate:
+        cfg["model"] = candidate
+        config_path.write_text(json.dumps(cfg, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
+        updated = True
+
+    binding["last_webui_token"] = token
+    binding["last_webui_sync_at"] = time.time()
+    if binding.get("bound") or updated:
+        binding["model"] = candidate
+    _write_binding_state(binding, root)
+    return candidate if updated else None
+
+
+def _sync_live_session_model(root: Path, base_url: str) -> str | None:
+    """若用户在已打开的会话窗里刚切完模型并发送消息、浏览器还未落盘，也从会话消息同步最新模型。"""
+    config_path = root / "opencode.json"
+    if not config_path.is_file() or not _server_state_path(root).is_file():
+        return None
+    binding = _read_binding_state(root)
+    cutoff = max(float(binding.get("model_set_in_wizard_at") or 0.0), float(binding.get("last_webui_sync_at") or 0.0))
+    try:
+        status, sessions = _http_json(f"{base_url}/session{_directory_query()}", timeout=3.0)
+    except OpenCodeError:
+        return None
+    if status != 200 or not isinstance(sessions, list) or not sessions:
+        return None
+
+    def _updated_at(item: Any) -> float:
+        if not isinstance(item, dict):
+            return 0.0
+        ts = _as_dict(item.get("time")).get("updated")
+        try:
+            return float(ts or 0.0) / 1000.0
+        except (TypeError, ValueError):
+            return 0.0
+
+    latest = max(sessions, key=_updated_at)
+    if not isinstance(latest, dict) or _updated_at(latest) <= cutoff:
+        return None
+    sid = str(latest.get("id") or "").strip()
+    if not sid:
+        return None
+    try:
+        m_status, msgs = _http_json(f"{base_url}/session/{sid}/message{_directory_query()}", timeout=3.0)
+    except OpenCodeError:
+        return None
+    if m_status != 200 or not isinstance(msgs, list):
+        return None
+
+    for msg in reversed(msgs):
+        if not isinstance(msg, dict):
+            continue
+        info = _as_dict(msg.get("info"))
+        if info.get("role") != "user":
+            continue
+        created_raw = _as_dict(info.get("time")).get("created")
+        try:
+            created_sec = float(created_raw or 0.0) / 1000.0
+        except (TypeError, ValueError):
+            created_sec = 0.0
+        if created_sec <= cutoff:
+            break
+        parts = msg.get("parts") or []
+        first_text = next(
+            (str(p.get("text") or "") for p in parts if isinstance(p, dict) and p.get("type") == "text"), ""
+        )
+        if first_text.startswith("请使用题有据 Skill"):
+            continue
+        model_info = _as_dict(info.get("model"))
+        provider = str(model_info.get("providerID") or "").strip()
+        model_name = str(model_info.get("modelID") or "").strip()
+        candidate = f"{provider}/{model_name}" if provider and model_name else ""
+        if not candidate or not _MODEL_ID_RE.fullmatch(candidate):
+            continue
+        cfg = _read_project_config_dict() or _default_opencode_config()
+        if str(cfg.get("model") or "").strip() == candidate:
+            return None
+        cfg["model"] = candidate
+        config_path.write_text(json.dumps(cfg, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
+        binding["last_webui_sync_at"] = created_sec
+        binding["model"] = candidate
+        _write_binding_state(binding, root)
+        return candidate
+    return None
 
 
 def _as_dict(value: Any) -> dict[str, Any]:
@@ -379,6 +626,17 @@ def _free_port() -> int:
         return int(sock.getsockname()[1])
 
 
+def _choose_server_port() -> int:
+    """优先使用固定本机端口 18768，让 OpenCode Web 端 localStorage 里的模型开关稳定保留。"""
+    with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as sock:
+        try:
+            sock.bind(("127.0.0.1", PREFERRED_OPENCODE_PORT))
+            return PREFERRED_OPENCODE_PORT
+        except OSError:
+            pass
+    return _free_port()
+
+
 def _http_json(
     url: str, *, method: str = "GET", payload: dict[str, Any] | None = None, timeout: float = 20.0
 ) -> tuple[int, Any]:
@@ -390,7 +648,7 @@ def _http_json(
         headers["Content-Type"] = "application/json"
     request = urllib.request.Request(url, data=data, headers=headers, method=method)
     try:
-        with urllib.request.urlopen(request, timeout=timeout) as response:
+        with _LOCAL_OPENER.open(request, timeout=timeout) as response:
             body = response.read()
             status = int(response.status)
     except urllib.error.HTTPError as exc:
@@ -429,31 +687,100 @@ def _server_alive(base_url: str) -> bool:
     return status == 200
 
 
+def _has_busy_session(base_url: str) -> bool:
+    try:
+        status, data = _http_json(f"{base_url}/session/status{_directory_query()}", timeout=4.0)
+    except OpenCodeError:
+        return False
+    if status != 200 or not isinstance(data, dict):
+        return False
+    blocked_sids: set[str] = set()
+    try:
+        p_status, perms = _http_json(f"{base_url}/permission{_directory_query()}", timeout=3.0)
+        if p_status == 200 and isinstance(perms, list):
+            blocked_sids = {
+                str(item.get("sessionID") or "").strip()
+                for item in perms
+                if isinstance(item, dict) and item.get("sessionID")
+            }
+    except OpenCodeError:
+        pass
+    return any(
+        sid not in blocked_sids and isinstance(entry, dict) and entry.get("type") in {"busy", "retry"}
+        for sid, entry in data.items()
+    )
+
+
+def _stop_legacy_server(port: int) -> None:
+    """升级后遇到旧版 DETACHED_PROCESS 留下的空闲服务时温和停掉，避免继续弹黑框。"""
+    if os.name != "nt" or not port:
+        return
+    script = (
+        f"$pids = Get-NetTCPConnection -LocalAddress 127.0.0.1 -LocalPort {int(port)} "
+        "-State Listen -ErrorAction SilentlyContinue | Select-Object -ExpandProperty OwningProcess -Unique; "
+        "foreach ($p in $pids) { "
+        "$proc = Get-Process -Id $p -ErrorAction SilentlyContinue; "
+        "if ($proc -and $proc.ProcessName -like 'opencode*') { "
+        "Stop-Process -Id $p -Force -ErrorAction SilentlyContinue } }"
+    )
+    try:
+        subprocess.run(
+            ["powershell", "-NoProfile", "-NonInteractive", "-Command", script],
+            stdin=subprocess.DEVNULL,
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL,
+            timeout=5,
+            creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0x08000000),
+        )
+    except (OSError, subprocess.SubprocessError):
+        logger.debug("清理旧版 OpenCode 后台服务失败 port=%s", port, exc_info=True)
+        return
+    deadline = time.monotonic() + 2.0
+    while time.monotonic() < deadline:
+        with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as probe:
+            try:
+                probe.bind(("127.0.0.1", int(port)))
+                break
+            except OSError:
+                pass
+        time.sleep(0.05)
+
+
 def ensure_server() -> tuple[str, int]:
     """确保这个项目的 OpenCode 服务在跑，返回 (基地址, 端口)。
 
-    已经在跑就直接复用；否则在项目目录下起一个 `opencode serve`。
+    已经在跑就直接复用；否则在项目目录下起一个隐藏窗口的 `opencode serve`。
     """
     with _SERVER_LOCK:
         root = ensure_project()
         state_path = _server_state_path(root)
+        config_sig = _project_config_signature(root)
 
         if state_path.is_file():
             try:
-                state = json.loads(state_path.read_text(encoding="utf-8"))
+                loaded = json.loads(state_path.read_text(encoding="utf-8"))
+                state = loaded if isinstance(loaded, dict) else {}
                 port = int(state.get("port") or 0)
             except (OSError, ValueError, TypeError):
+                state = {}
                 port = 0
             if port:
                 base_url = f"http://127.0.0.1:{port}"
                 if _server_alive(base_url):
-                    return base_url, port
+                    # Windows 旧版如果按 DETACHED_PROCESS 起服，每次跑 tiyouju.exe 都会闪黑框；
+                    # 或 opencode.json 配置刚更新（如补齐跨目录读取权限、切了默认模型）且服务空闲时，
+                    # 自动平滑重启，让隐藏窗口标记与最新配置生效。
+                    needs_window_fix = os.name == "nt" and not bool(state.get("window_hidden"))
+                    needs_config_reload = bool(config_sig) and state.get("config_sig") != config_sig
+                    if (not needs_window_fix and not needs_config_reload) or _has_busy_session(base_url):
+                        return base_url, port
+                    _stop_legacy_server(port)
 
         exe = _opencode_exe()
         if not exe:
             raise OpenCodeError("本机没有找到 OpenCode，请先安装 OpenCode 再用这个功能。")
 
-        port = _free_port()
+        port = _choose_server_port()
         base_url = f"http://127.0.0.1:{port}"
         log_dir = root / ".opencode-logs"
         log_dir.mkdir(parents=True, exist_ok=True)
@@ -461,11 +788,13 @@ def ensure_server() -> tuple[str, int]:
 
         creationflags = 0
         if os.name == "nt":
-            creationflags = getattr(subprocess, "DETACHED_PROCESS", 0x00000008) | getattr(
+            # 必须使用 CREATE_NO_WINDOW 而不是 DETACHED_PROCESS：
+            # 无控制台的 DETACHED_PROCESS 每次拉起 tiyouju.exe 等子命令都会弹出黑框。
+            creationflags = getattr(subprocess, "CREATE_NO_WINDOW", 0x08000000) | getattr(
                 subprocess, "CREATE_NEW_PROCESS_GROUP", 0x00000200
             )
         try:
-            subprocess.Popen(
+            proc = subprocess.Popen(
                 [exe, "serve", "--port", str(port), "--hostname", "127.0.0.1"],
                 cwd=str(root),
                 stdin=subprocess.DEVNULL,
@@ -482,7 +811,17 @@ def ensure_server() -> tuple[str, int]:
         while time.monotonic() < deadline:
             if _server_alive(base_url):
                 state_path.write_text(
-                    json.dumps({"port": port, "started_at": time.time()}, ensure_ascii=False), encoding="utf-8"
+                    json.dumps(
+                        {
+                            "port": port,
+                            "pid": getattr(proc, "pid", None),
+                            "started_at": time.time(),
+                            "window_hidden": True,
+                            "config_sig": config_sig,
+                        },
+                        ensure_ascii=False,
+                    ),
+                    encoding="utf-8",
                 )
                 return base_url, port
             time.sleep(0.5)
@@ -547,15 +886,30 @@ def inspect_setup_status(*, fast: bool = True) -> dict[str, Any]:
     ).is_file()
     project_ready = bool(agents_exists and config_exists and skill_deployed and onenote_skill_deployed)
 
+    if config_exists:
+        _sync_webui_model_to_project(root)
+
+    binding = _read_binding_state(root)
     model = read_project_model()
-    discovered_models: list[dict[str, Any]] = []
-    connected_providers: list[str] = ["opencode"]
+    cached_models = [entry for entry in (binding.get("cached_models") or []) if isinstance(entry, dict)]
+    cached_providers = [str(p).strip() for p in (binding.get("cached_providers") or []) if str(p).strip()]
+    discovered_models: list[dict[str, Any]] = cached_models
+    connected_providers: list[str] = cached_providers or ["opencode"]
     models_refreshed = False
     if exe and not fast:
         raw_models = _run_opencode_cli(["models", "--verbose"], timeout=10.0)
         if raw_models:
-            discovered_models, connected_providers = _parse_models_verbose_output(raw_models)
-            models_refreshed = True
+            parsed_models, parsed_providers = _parse_models_verbose_output(raw_models)
+            if parsed_models or parsed_providers:
+                discovered_models = parsed_models
+                connected_providers = parsed_providers or ["opencode"]
+                models_refreshed = True
+                if config_exists:
+                    updated_binding = dict(binding)
+                    updated_binding["cached_models"] = discovered_models
+                    updated_binding["cached_providers"] = connected_providers
+                    _write_binding_state(updated_binding, root)
+                    binding = updated_binding
 
     vision_models = _merge_vision_models(discovered_models, model)
     cli_ready, cli_path = _find_tiyouju_cli()
@@ -568,7 +922,6 @@ def inspect_setup_status(*, fast: bool = True) -> dict[str, Any]:
     except Exception:
         protocol_ready = False
 
-    binding = _read_binding_state(root)
     skill_check = _as_dict(binding.get("skill_check"))
     skill_verified = bool(
         skill_deployed and onenote_skill_deployed and cli_ready and skill_check.get("verified") is True
@@ -625,9 +978,12 @@ def set_project_model(model: str) -> dict[str, Any]:
     config_path.write_text(json.dumps(cfg, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
 
     binding = _read_binding_state(root)
-    if binding.get("bound"):
-        binding["model"] = clean
-        _write_binding_state(binding, root)
+    binding["model"] = clean
+    binding["model_set_in_wizard_at"] = time.time()
+    snap = _extract_webui_model_snapshot(root)
+    if snap is not None:
+        binding["last_webui_token"] = snap[2]
+    _write_binding_state(binding, root)
     return inspect_setup_status(fast=True)
 
 
@@ -718,14 +1074,8 @@ def open_providers_terminal() -> dict[str, Any]:
     if sys.platform == "win32":
         creationflags = getattr(subprocess, "CREATE_NEW_CONSOLE", 0x00000010)
         try:
-            subprocess.Popen(
-                [exe, "providers", "login"],
-                cwd=str(root),
-                stdin=subprocess.DEVNULL,
-                stdout=subprocess.DEVNULL,
-                stderr=subprocess.DEVNULL,
-                creationflags=creationflags,
-            )
+            # 交互式终端不能接 DEVNULL，否则新控制台只会是全黑空框。
+            subprocess.Popen([exe, "providers", "login"], cwd=str(root), creationflags=creationflags)
             return {"ok": True, "opened": True}
         except OSError as exc:
             raise OpenCodeError(f"打开 OpenCode 服务商登录终端失败：{exc}") from exc
@@ -838,9 +1188,28 @@ def session_exists(base_url: str, session_id: str) -> bool:
     return status == 200
 
 
+def _session_permission_ruleset() -> list[dict[str, str]]:
+    """按项目 opencode.json 生成会话级权限规则集，防止子 Agent 或旧会话再弹跨目录确认。"""
+    merged: dict[str, Any] = dict(DEFAULT_PERMISSIONS)
+    perm_cfg = _read_project_config_dict().get("permission")
+    if isinstance(perm_cfg, dict):
+        for key, value in perm_cfg.items():
+            if isinstance(value, str):
+                merged[str(key)] = value
+    rules: list[dict[str, str]] = []
+    for key, action in merged.items():
+        clean_action = str(action).strip()
+        if clean_action in {"allow", "ask", "deny"}:
+            rules.append({"permission": str(key), "pattern": "*", "action": clean_action})
+    return rules
+
+
 def create_session(base_url: str, title: str) -> str:
     status, data = _http_json(
-        f"{base_url}/session{_directory_query()}", method="POST", payload={"title": title}, timeout=20.0
+        f"{base_url}/session{_directory_query()}",
+        method="POST",
+        payload={"title": title, "permission": _session_permission_ruleset()},
+        timeout=20.0,
     )
     if status != 200 or not isinstance(data, dict):
         raise OpenCodeError("OpenCode 没有返回新会话，请稍后再试。")
@@ -937,16 +1306,20 @@ def _wait_for_reply(base_url: str, session_id: str, timeout_seconds: float = 180
     raise OpenCodeError("OpenCode 这一轮批改还没结束就超时了，请到 OpenCode 对话里看看进度。")
 
 
-def send_instruction(base_url: str, session_id: str, text: str) -> None:
+def send_instruction(base_url: str, session_id: str, text: str, *, model: str = "") -> None:
     """把订正指令发进会话，并等这一轮批改给出结果。
 
     用 ``prompt_async`` 发送（立刻返回，不会因为模型卡住而把调用方吊死），
     再轮询会话状态判断这一轮是成了还是败了。
     """
+    payload: dict[str, Any] = {"parts": [{"type": "text", "text": text}]}
+    parsed_model = _split_model_id(model) if model else None
+    if parsed_model is not None:
+        payload["model"] = parsed_model
     status, data = _http_json(
         f"{base_url}/session/{session_id}/prompt_async{_directory_query()}",
         method="POST",
-        payload={"parts": [{"type": "text", "text": text}]},
+        payload=payload,
         timeout=30.0,
     )
     if status not in (200, 204):
@@ -985,27 +1358,476 @@ def _notify_user(message: str, *, error: bool = False) -> None:
     tiyouju_protocol.notify_user(message, error=error)
 
 
-def launch_tui(base_url: str, session_id: str) -> bool:
-    """打开 OpenCode 对话界面，停在指定专属项目与指定会话上。"""
-    exe = _opencode_exe()
-    if not exe:
-        raise OpenCodeError("本机没有找到 OpenCode，请先安装 OpenCode 再用这个功能。")
-    creationflags = 0
+def _session_web_url(base_url: str, session_id: str) -> str:
+    """构造 OpenCode 原生 Web 会话界面地址（直达指定项目与会话）。"""
+    clean_base = base_url.rstrip("/")
+    encoded_server = base64.urlsafe_b64encode(clean_base.encode("utf-8")).decode("ascii").rstrip("=")
+    return f"{clean_base}/server/{encoded_server}/session/{urllib.parse.quote(session_id, safe='')}"
+
+
+def _find_app_browser() -> tuple[str, Path] | None:
+    """查找本机 Edge / Chrome，用于以独立 App 窗口打开 OpenCode 原生会话界面。"""
     if os.name == "nt":
-        creationflags = getattr(subprocess, "CREATE_NEW_CONSOLE", 0x00000010)
-    proj = str(project_root())
+        candidates: list[tuple[str, Path]] = []
+        for key in ("PROGRAMFILES(X86)", "PROGRAMFILES", "LOCALAPPDATA"):
+            root = os.environ.get(key, "").strip()
+            if root:
+                candidates.append(("edge", Path(root) / "Microsoft" / "Edge" / "Application" / "msedge.exe"))
+        for key in ("PROGRAMFILES", "PROGRAMFILES(X86)", "LOCALAPPDATA"):
+            root = os.environ.get(key, "").strip()
+            if root:
+                candidates.append(("chrome", Path(root) / "Google" / "Chrome" / "Application" / "chrome.exe"))
+        for tag, path in candidates:
+            if path.is_file():
+                return tag, path.resolve()
+        return None
+    for tag, cmd in (("edge", "microsoft-edge"), ("chrome", "google-chrome"), ("chrome", "chromium")):
+        found = shutil.which(cmd)
+        if found:
+            return tag, Path(found)
+    return None
+
+
+def _browser_profile_dir(browser_tag: str) -> Path:
+    """独立存放 OpenCode App 窗口的浏览器配置目录，放在项目目录外避免污染工作区。"""
+    profile_dir = project_root().parent / ".browser-profile" / browser_tag
+    profile_dir.mkdir(parents=True, exist_ok=True)
+    return profile_dir
+
+
+def _profile_markers(profile_dir: Path) -> tuple[str, ...]:
+    raw_variants = [str(profile_dir)]
+    with contextlib.suppress(OSError):
+        raw_variants.append(str(profile_dir.resolve()))
+    markers: list[str] = []
+    for variant in raw_variants:
+        for slash in (variant, variant.replace("\\", "/")):
+            lowered = slash.strip().lower()
+            if lowered and lowered not in markers:
+                markers.append(lowered)
+    return tuple(markers)
+
+
+def _matching_profile_pids(profile_dir: Path) -> set[int]:
+    """查询命令行绑定到该独立浏览器配置目录的 Edge/Chrome 进程 PID。"""
+    if sys.platform != "win32":
+        return set()
+    markers = _profile_markers(profile_dir)
+    if not markers:
+        return set()
     try:
-        subprocess.Popen(
-            [exe, "attach", base_url, "--dir", proj, "--session", session_id],
-            cwd=proj,
+        import ctypes
+        from ctypes import wintypes
+
+        kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
+        ntdll = ctypes.WinDLL("ntdll", use_last_error=True)
+
+        class PROCESSENTRY32W(ctypes.Structure):
+            _fields_ = [
+                ("dwSize", wintypes.DWORD),
+                ("cntUsage", wintypes.DWORD),
+                ("th32ProcessID", wintypes.DWORD),
+                ("th32DefaultHeapID", ctypes.c_void_p),
+                ("th32ModuleID", wintypes.DWORD),
+                ("cntThreads", wintypes.DWORD),
+                ("th32ParentProcessID", wintypes.DWORD),
+                ("pcPriClassBase", ctypes.c_long),
+                ("dwFlags", wintypes.DWORD),
+                ("szExeFile", wintypes.WCHAR * 260),
+            ]
+
+        class UNICODE_STRING(ctypes.Structure):
+            _fields_ = [("Length", wintypes.USHORT), ("MaximumLength", wintypes.USHORT), ("Buffer", ctypes.c_void_p)]
+
+        kernel32.CreateToolhelp32Snapshot.argtypes = [wintypes.DWORD, wintypes.DWORD]
+        kernel32.CreateToolhelp32Snapshot.restype = wintypes.HANDLE
+        kernel32.Process32FirstW.argtypes = [wintypes.HANDLE, ctypes.POINTER(PROCESSENTRY32W)]
+        kernel32.Process32FirstW.restype = wintypes.BOOL
+        kernel32.Process32NextW.argtypes = [wintypes.HANDLE, ctypes.POINTER(PROCESSENTRY32W)]
+        kernel32.Process32NextW.restype = wintypes.BOOL
+        kernel32.OpenProcess.argtypes = [wintypes.DWORD, wintypes.BOOL, wintypes.DWORD]
+        kernel32.OpenProcess.restype = wintypes.HANDLE
+        kernel32.CloseHandle.argtypes = [wintypes.HANDLE]
+        ntdll.NtQueryInformationProcess.argtypes = [
+            wintypes.HANDLE,
+            wintypes.ULONG,
+            ctypes.c_void_p,
+            wintypes.ULONG,
+            ctypes.POINTER(wintypes.ULONG),
+        ]
+        ntdll.NtQueryInformationProcess.restype = ctypes.c_long
+
+        th32cs_snapprocess = 0x00000002
+        process_query_limited_information = 0x1000
+        process_command_line_information = 60
+        invalid_handle_value = ctypes.c_void_p(-1).value
+
+        snap = kernel32.CreateToolhelp32Snapshot(th32cs_snapprocess, 0)
+        if not snap or snap == invalid_handle_value:
+            return set()
+        pids: set[int] = set()
+        try:
+            entry = PROCESSENTRY32W()
+            entry.dwSize = ctypes.sizeof(PROCESSENTRY32W)
+            ok = bool(kernel32.Process32FirstW(snap, ctypes.byref(entry)))
+            while ok:
+                if entry.szExeFile.lower() in {"msedge.exe", "chrome.exe"}:
+                    handle = kernel32.OpenProcess(process_query_limited_information, False, entry.th32ProcessID)
+                    if handle:
+                        try:
+                            needed = wintypes.ULONG()
+                            buf_size = 8192
+                            buf = ctypes.create_string_buffer(buf_size)
+                            status = ntdll.NtQueryInformationProcess(
+                                handle, process_command_line_information, buf, buf_size, ctypes.byref(needed)
+                            )
+                            if status != 0 and needed.value > buf_size:
+                                buf = ctypes.create_string_buffer(needed.value)
+                                status = ntdll.NtQueryInformationProcess(
+                                    handle,
+                                    process_command_line_information,
+                                    buf,
+                                    ctypes.sizeof(buf),
+                                    ctypes.byref(needed),
+                                )
+                            if status == 0:
+                                us = UNICODE_STRING.from_buffer(buf)
+                                if us.Buffer and us.Length:
+                                    cmd = ctypes.wstring_at(us.Buffer, us.Length // 2)
+                                    lowered = cmd.lower()
+                                    normalized = lowered.replace("/", "\\")
+                                    if any(m in lowered or m in normalized for m in markers):
+                                        pids.add(int(entry.th32ProcessID))
+                        finally:
+                            kernel32.CloseHandle(handle)
+                ok = bool(kernel32.Process32NextW(snap, ctypes.byref(entry)))
+        finally:
+            kernel32.CloseHandle(snap)
+        return pids
+    except Exception:  # noqa: BLE001 - 前台置前只是增强体验，失败不能阻塞启动
+        return set()
+
+
+def _profile_window_hwnds(profile_dir: Path) -> list[int]:
+    """返回绑定到该独立浏览器配置目录的可见 `Chrome_WidgetWin_1` 窗口句柄列表。"""
+    if sys.platform != "win32":
+        return []
+    pids = _matching_profile_pids(profile_dir)
+    if not pids:
+        return []
+    try:
+        import ctypes
+        from ctypes import wintypes
+
+        user32 = ctypes.WinDLL("user32", use_last_error=True)
+        hwnds: list[int] = []
+
+        @ctypes.WINFUNCTYPE(ctypes.c_bool, ctypes.c_void_p, ctypes.c_size_t)
+        def _collect(hwnd, _lparam):
+            if not user32.IsWindowVisible(hwnd):
+                return True
+            pid = wintypes.DWORD()
+            user32.GetWindowThreadProcessId(hwnd, ctypes.byref(pid))
+            if int(pid.value) not in pids:
+                return True
+            rect = wintypes.RECT()
+            if not user32.GetWindowRect(hwnd, ctypes.byref(rect)):
+                return True
+            if (rect.right - rect.left) <= 0 or (rect.bottom - rect.top) <= 0:
+                return True
+            class_buf = ctypes.create_unicode_buffer(64)
+            length = user32.GetClassNameW(hwnd, class_buf, len(class_buf))
+            cls_name = class_buf.value[:length] if length else ""
+            if cls_name == "Chrome_WidgetWin_1":
+                hwnds.append(int(hwnd))
+            return True
+
+        user32.EnumWindows(_collect, 0)
+        return hwnds
+    except Exception:  # noqa: BLE001
+        return []
+
+
+def _raise_foreground_window(hwnd: int) -> bool:
+    """把指定 HWND 窗口还原并切到前台最上方（兼容从 OneNote 后台服务拉起）。"""
+    if sys.platform != "win32" or not hwnd:
+        return False
+    try:
+        import ctypes
+        from ctypes import wintypes
+
+        user32 = ctypes.WinDLL("user32", use_last_error=True)
+        user32.SetWindowPos.argtypes = [
+            wintypes.HWND,
+            wintypes.HWND,
+            ctypes.c_int,
+            ctypes.c_int,
+            ctypes.c_int,
+            ctypes.c_int,
+            wintypes.UINT,
+        ]
+        user32.SetWindowPos.restype = wintypes.BOOL
+
+        sw_show = 5
+        sw_restore = 9
+        if user32.IsIconic(hwnd):
+            user32.ShowWindow(hwnd, sw_restore)
+        else:
+            user32.ShowWindow(hwnd, sw_show)
+
+        foreground = int(user32.GetForegroundWindow() or 0)
+        attached = False
+        fg_thread = 0
+        target_thread = 0
+        if foreground and foreground != hwnd:
+            fg_pid = wintypes.DWORD()
+            target_pid = wintypes.DWORD()
+            fg_thread = int(user32.GetWindowThreadProcessId(foreground, ctypes.byref(fg_pid)) or 0)
+            target_thread = int(user32.GetWindowThreadProcessId(hwnd, ctypes.byref(target_pid)) or 0)
+            if fg_thread and target_thread and fg_thread != target_thread:
+                attached = bool(user32.AttachThreadInput(fg_thread, target_thread, True))
+        try:
+            user32.BringWindowToTop(hwnd)
+            user32.SetForegroundWindow(hwnd)
+        finally:
+            if attached:
+                user32.AttachThreadInput(fg_thread, target_thread, False)
+
+        after_fg = int(user32.GetForegroundWindow() or 0)
+        if after_fg != hwnd:
+            swp_nomove = 0x0002
+            swp_nosize = 0x0001
+            user32.SetWindowPos(hwnd, wintypes.HWND(-1), 0, 0, 0, 0, swp_nomove | swp_nosize)
+            user32.SetWindowPos(hwnd, wintypes.HWND(-2), 0, 0, 0, 0, swp_nomove | swp_nosize)
+            user32.SetForegroundWindow(hwnd)
+        return True
+    except Exception:  # noqa: BLE001
+        return False
+
+
+def _focus_launched_app_window(profile_dir: Path, existing_hwnds: set[int], proc: subprocess.Popen[Any]) -> None:
+    """等独立 App 窗口出现后立即切到前台；若浏览器复用了现有窗口则唤起当前窗口。"""
+    if sys.platform != "win32":
+        return
+    wait_seconds = 2.5 if not existing_hwnds else 0.7
+    started = time.monotonic()
+    deadline = started + wait_seconds
+    target_hwnd = 0
+    while time.monotonic() < deadline:
+        current = _profile_window_hwnds(profile_dir)
+        new_hwnds = [hwnd for hwnd in current if hwnd not in existing_hwnds]
+        if new_hwnds:
+            target_hwnd = new_hwnds[0]
+            break
+        if (
+            not existing_hwnds
+            and not _matching_profile_pids(profile_dir)
+            and (time.monotonic() - started) >= 0.15
+            and proc.poll() is not None
+        ):
+            break
+        time.sleep(0.08)
+    if not target_hwnd:
+        fallback = _profile_window_hwnds(profile_dir)
+        if fallback:
+            target_hwnd = fallback[0]
+    if target_hwnd:
+        _raise_foreground_window(target_hwnd)
+
+
+def _katex_dir() -> Path | None:
+    """定位离线 KaTeX 资源目录（供原生 OpenCode 桌面窗口渲染数学公式）。"""
+    candidates: list[Path] = [PROJECT_ROOT / "frontend" / "vendor" / "katex"]
+    meipass = getattr(sys, "_MEIPASS", None)
+    if meipass:
+        candidates.append(Path(meipass) / "frontend" / "vendor" / "katex")
+    if getattr(sys, "frozen", False):
+        exe_dir = Path(sys.executable).resolve().parent
+        candidates.append(exe_dir / "_internal" / "frontend" / "vendor" / "katex")
+        candidates.append(exe_dir / "frontend" / "vendor" / "katex")
+    for candidate in candidates:
+        if (candidate / "katex.min.js").is_file() and (candidate / "contrib" / "auto-render.min.js").is_file():
+            return candidate
+    return None
+
+
+def _desktop_window_command(launch_file: Path) -> list[str] | None:
+    """返回独立的 WebView2 OpenCode 桌面窗口启动命令；不可用时退回 Edge App 模式。"""
+    if sys.platform != "win32":
+        return None
+    if getattr(sys, "frozen", False):
+        exe = Path(sys.executable).resolve()
+        if exe.name.lower() == "questionbankcard.exe":
+            return [str(exe), "--internal-role", "opencode-window", "--launch-file", str(launch_file)]
+        sibling = exe.with_name("QuestionBankCard.exe")
+        if sibling.is_file():
+            return [str(sibling), "--internal-role", "opencode-window", "--launch-file", str(launch_file)]
+        return None
+    if (
+        importlib.util.find_spec("webview") is not None
+        and (PROJECT_ROOT / "opencode_window.py").is_file()
+        and (PROJECT_ROOT / "app_launcher.pyw").is_file()
+    ):
+        python_exe = Path(sys.executable).resolve()
+        pythonw = python_exe.with_name("pythonw.exe")
+        runner = pythonw if pythonw.is_file() else python_exe
+        return [
+            str(runner),
+            str(PROJECT_ROOT / "app_launcher.pyw"),
+            "--internal-role",
+            "opencode-window",
+            "--launch-file",
+            str(launch_file),
+        ]
+    return None
+
+
+def _launch_desktop_webview(url: str, root: Path) -> bool:
+    """用题有据自带的 WebView2 原生桌面窗口打开 OpenCode（含离线 KaTeX 数学公式渲染）。"""
+    if sys.platform != "win32":
+        return False
+    opencode_root = root.parent
+    state_file = opencode_root / ".opencode-window.json"
+    if state_file.is_file():
+        try:
+            state = json.loads(state_file.read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            state = {}
+        if isinstance(state, dict):
+            win_port = int(state.get("port") or 0)
+            old_hwnd = int(state.get("hwnd") or 0)
+            if win_port > 0:
+                req = urllib.request.Request(
+                    f"http://127.0.0.1:{win_port}/open",
+                    data=json.dumps({"url": url}).encode("utf-8"),
+                    headers={"Content-Type": "application/json"},
+                    method="POST",
+                )
+                try:
+                    with _LOCAL_OPENER.open(req, timeout=1.5) as resp:
+                        if 200 <= getattr(resp, "status", 200) < 300:
+                            body = json.loads(resp.read().decode("utf-8") or "{}")
+                            hwnd = int((body.get("hwnd") if isinstance(body, dict) else 0) or old_hwnd)
+                            if hwnd:
+                                _raise_foreground_window(hwnd)
+                            return True
+                except (OSError, urllib.error.URLError, TimeoutError, ValueError):
+                    pass
+
+    launch_file = opencode_root / ".opencode-window-launch.json"
+    cmd = _desktop_window_command(launch_file)
+    if cmd is None:
+        return False
+
+    storage_dir = opencode_root / ".browser-profile" / "webview"
+    storage_dir.mkdir(parents=True, exist_ok=True)
+    katex_dir = _katex_dir()
+    launch_payload = {
+        "url": url,
+        "storage_dir": str(storage_dir),
+        "state_file": str(state_file),
+        "katex_dir": str(katex_dir) if katex_dir is not None else "",
+    }
+    try:
+        launch_file.write_text(json.dumps(launch_payload, ensure_ascii=False), encoding="utf-8")
+        creationflags = getattr(subprocess, "CREATE_NO_WINDOW", 0x08000000) | getattr(
+            subprocess, "CREATE_NEW_PROCESS_GROUP", 0x00000200
+        )
+        proc = subprocess.Popen(
+            cmd,
             stdin=subprocess.DEVNULL,
             stdout=subprocess.DEVNULL,
             stderr=subprocess.DEVNULL,
             creationflags=creationflags,
         )
     except OSError as exc:
+        logger.warning("拉起独立 OpenCode 桌面窗口失败，改用 Edge App 模式: %s", exc)
+        return False
+
+    started_pid = int(getattr(proc, "pid", 0) or 0)
+    deadline = time.monotonic() + 4.0
+    while time.monotonic() < deadline:
+        if state_file.is_file():
+            try:
+                cur = json.loads(state_file.read_text(encoding="utf-8"))
+                if isinstance(cur, dict) and int(cur.get("pid") or 0) == started_pid and int(cur.get("hwnd") or 0) > 0:
+                    _raise_foreground_window(int(cur["hwnd"]))
+                    break
+            except (OSError, ValueError):
+                pass
+        if proc.poll() is not None:
+            return False
+        time.sleep(0.08)
+    return True
+
+
+def _launch_web_app(base_url: str, session_id: str) -> bool:
+    """优先用原生桌面 WebView2 窗口（支持公式渲染），不可用时退回 Edge/Chrome App 与默认浏览器。"""
+    url = _session_web_url(base_url, session_id)
+    if _launch_desktop_webview(url, project_root()):
+        return True
+    found = _find_app_browser()
+    if found is not None:
+        tag, browser_exe = found
+        profile_dir = _browser_profile_dir(tag)
+        existing_hwnds = set(_profile_window_hwnds(profile_dir))
+        cmd = [
+            str(browser_exe),
+            f"--app={url}",
+            f"--user-data-dir={profile_dir}",
+            "--no-first-run",
+            "--no-default-browser-check",
+            "--disable-features=Translate,msEdgeTranslate",
+            "--window-size=1160,840",
+        ]
+        creationflags = (
+            getattr(subprocess, "CREATE_NO_WINDOW", 0x08000000)
+            | getattr(subprocess, "CREATE_NEW_PROCESS_GROUP", 0x00000200)
+            if os.name == "nt"
+            else 0
+        )
+        try:
+            proc = subprocess.Popen(
+                cmd,
+                stdin=subprocess.DEVNULL,
+                stdout=subprocess.DEVNULL,
+                stderr=subprocess.DEVNULL,
+                creationflags=creationflags,
+            )
+            _focus_launched_app_window(profile_dir, existing_hwnds, proc)
+            return True
+        except OSError as exc:
+            logger.warning("独立 App 窗口打开 OpenCode 失败，改走默认浏览器: %s", exc)
+    try:
+        if webbrowser.open(url):
+            return True
+    except Exception:  # noqa: BLE001
+        logger.warning("默认浏览器打开 OpenCode 失败", exc_info=True)
+    return False
+
+
+def _launch_console_tui(exe: str, base_url: str, session_id: str) -> bool:
+    """在真实控制台里运行 `opencode attach`（绝不把 stdio 接到 DEVNULL）。"""
+    creationflags = getattr(subprocess, "CREATE_NEW_CONSOLE", 0x00000010) if os.name == "nt" else 0
+    proj = str(project_root())
+    try:
+        subprocess.Popen(
+            [exe, "attach", base_url, "--dir", proj, "--session", session_id], cwd=proj, creationflags=creationflags
+        )
+    except OSError as exc:
         raise OpenCodeError(f"打开 OpenCode 对话界面失败：{exc}") from exc
     return True
+
+
+def launch_tui(base_url: str, session_id: str) -> bool:
+    """打开 OpenCode 对话界面，停在指定专属项目与指定会话上。"""
+    exe = _opencode_exe()
+    if not exe:
+        raise OpenCodeError("本机没有找到 OpenCode，请先安装 OpenCode 再用这个功能。")
+    ui_mode = os.environ.get("TIYOUJU_OPENCODE_UI", "").strip().lower()
+    if ui_mode != "tui" and _launch_web_app(base_url, session_id):
+        return True
+    return _launch_console_tui(exe, base_url, session_id)
 
 
 # ---------------------------------------------------------------- 对外核心动作
@@ -1038,7 +1860,11 @@ def open_or_resume(question_id: str, practice_id: str = "") -> dict[str, Any]:
             raise OpenCodeError("这道题还没有对应的 OneNote 页面，先建好答题页再来订正。")
 
         root = ensure_project()
+        _sync_webui_model_to_project(root)
         base_url, _port = ensure_server()
+        if _sync_live_session_model(root, base_url):
+            base_url, _port = ensure_server()
+        active_model = read_project_model()
         # 进锁后刷新一次，确保紧邻前一次并发写入的结果立即可见。
         publication.refresh_from_db(fields=["extras"])
         session_id = load_binding(publication.extras or {})
@@ -1076,7 +1902,7 @@ def open_or_resume(question_id: str, practice_id: str = "") -> dict[str, Any]:
 
     def _send() -> None:
         try:
-            send_instruction(base_url, session_id, instruction)
+            send_instruction(base_url, session_id, instruction, model=active_model)
         except OpenCodeError as exc:
             logger.warning("OpenCode 订正失败 session=%s: %s", session_id, exc)
             _notify_user(f"OpenCode 没能完成订正：{exc}", error=True)

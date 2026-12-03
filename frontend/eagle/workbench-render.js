@@ -297,12 +297,12 @@
         btn.className = 'inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-md text-[11px] transition-all cursor-pointer font-medium bg-rose-50/90 text-rose-600 border border-rose-200/80 hover:bg-rose-100/80';
         if (icon) icon.innerHTML = getHeartIconSvg(true, 'w-3.5 h-3.5');
         if (text) text.innerText = '已收藏';
-        btn.title = '已加入收藏（点击取消，快捷键: S）';
+        btn.title = '已加入收藏（点击取消，快捷键：Ctrl+S）';
       } else {
         btn.className = 'inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-md text-[11px] transition-all cursor-pointer font-medium bg-white text-slate-500 border border-slate-200 hover:text-rose-600 hover:border-rose-200';
         if (icon) icon.innerHTML = getHeartIconSvg(false, 'w-3.5 h-3.5');
         if (text) text.innerText = '未收藏';
-        btn.title = '点击加入收藏 (快捷键: S)';
+        btn.title = '点击加入收藏（快捷键：Ctrl+S）';
       }
     }
 

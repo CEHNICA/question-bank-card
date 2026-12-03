@@ -30,15 +30,17 @@ def _log_stream() -> tuple[TextIO | None, bool]:
     import start_question_bank as launcher
 
     launcher.RUNTIME.mkdir(parents=True, exist_ok=True)
-    return (launcher.RUNTIME / "internal.log").open(
-        "a", encoding="utf-8", errors="backslashreplace", buffering=1
-    ), True
+    return (launcher.RUNTIME / "internal.log").open("a", encoding="utf-8", errors="backslashreplace", buffering=1), True
 
 
 def _run(role: str, extra: list[str]) -> int:
     if role == "_utf8_probe":
         print("处理试卷 中文文件名.pdf", flush=True)
         return 0
+    if role == "opencode-window":
+        import opencode_window
+
+        return opencode_window.main(extra)
     if role not in ALLOWED_ROLES:
         raise ValueError(f"不支持的内部角色：{role}")
 

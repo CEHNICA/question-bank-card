@@ -35,6 +35,22 @@ BACKEND_DIR = SCRIPT_PATH.parent.parent
 PROJECT_ROOT = BACKEND_DIR.parent
 FROZEN = bool(getattr(sys, "frozen", False))
 
+# 显式绕过系统代理，防止本机 127.0.0.1 回环请求被系统代理拦截返回 502。
+_LOCAL_OPENER = urllib.request.build_opener(urllib.request.ProxyHandler({}))
+
+
+def _allow_foreground_activation() -> None:
+    """在用户点击协议链接的前台权限还有效时，允许本机后续进程拉起窗口到最前。"""
+    if sys.platform != "win32":
+        return
+    try:
+        import ctypes
+
+        # ASFW_ANY = -1
+        ctypes.windll.user32.AllowSetForegroundWindow(-1)
+    except Exception:  # noqa: BLE001 - 置前放行失败不影响后续流程
+        pass
+
 
 def parse_protocol_action(uri: str) -> dict | None:
     """解析 tiyouju:// 协议动作。
@@ -300,6 +316,7 @@ def run_ai_correct(action: dict) -> bool:
     题有据服务负责建会话、发订正指令、开 OpenCode 对话界面；
     这里只负责转交和把结果直接告诉用户。
     """
+    _allow_foreground_activation()
     port = find_running_port()
     if port is None:
         return False
@@ -313,7 +330,7 @@ def run_ai_correct(action: dict) -> bool:
         method="POST",
     )
     try:
-        with urllib.request.urlopen(request, timeout=180) as response:
+        with _LOCAL_OPENER.open(request, timeout=180) as response:
             result = json.loads(response.read().decode("utf-8") or "{}")
     except urllib.error.HTTPError as exc:
         notify_user(f"没能叫起 OpenCode 订正（HTTP {exc.code}）。", error=True)
@@ -367,7 +384,7 @@ def probe_health(port: int, timeout: float = 0.45) -> bool:
     url = f"http://127.0.0.1:{port}/api/health"
     req = urllib.request.Request(url, method="GET")
     try:
-        with urllib.request.urlopen(req, timeout=timeout) as resp:
+        with _LOCAL_OPENER.open(req, timeout=timeout) as resp:
             return 200 <= getattr(resp, "status", 200) < 300
     except (urllib.error.URLError, TimeoutError, OSError):
         return False
@@ -468,7 +485,7 @@ def _launch_server_process() -> bool:
     creationflags = 0
     if sys.platform == "win32":
         creationflags = getattr(subprocess, "CREATE_NEW_PROCESS_GROUP", 0x00000200) | getattr(
-            subprocess, "DETACHED_PROCESS", 0x00000008
+            subprocess, "CREATE_NO_WINDOW", 0x08000000
         )
 
     if FROZEN:

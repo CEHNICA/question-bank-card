@@ -3,6 +3,19 @@
 这里记录源码改动；可下载安装包的版本以 [Releases](https://github.com/CEHNICA/question-bank-card/releases) 为准。
 
 
+## 2.3.45
+
+**修复 Windows 下点击 OneNote「AI 订正答案（OpenCode）」弹全黑空框与后台黑框闪烁的问题，并解决反复授权、窗口躲在后台与 Web 端模型切换失效。**
+
+- 说明：[2.3.45 更新说明](docs/release-notes-v2.3.45.md)（仅 Windows 安装包，未签名）
+
+- **OpenCode 原生桌面窗口、公式排版与自动置前（`opencode_window.py`、`internal_runtime.py`、`backend/core/opencode_correction.py`、`backend/core/tiyouju_protocol.py`）**：修正 `launch_tui` 在 `CREATE_NEW_CONSOLE` 下绑定 `DEVNULL` 导致全黑空框的问题；打包桌面端优先通过内置 WebView2 独立窗口（`--internal-role opencode-window`）展示 OpenCode 原生会话界面，内联离线 KaTeX 字体与渲染器自动把对话里的 `$...$` / `$$...$$` / `\(...\)` / `\[...\]` 渲染为数学公式，支持单窗切换会话、应用图标与前台置顶；找不到桌面运行时依次回退 Edge/Chrome `--app=` 独立窗口、默认浏览器与无 `DEVNULL` 遮蔽的 `opencode attach` 控制台，并同步修复 `open_providers_terminal` 的 `DEVNULL` 重定向。
+- **免反复目录授权、稳住端口与绕过本地代理（`backend/core/opencode_correction.py`、`backend/core/tiyouju_protocol.py`、`frontend/assistant-connect.js`）**：默认配置与旧项目自动补齐 `read`/`glob`/`grep`/`list`/`skill`/`external_directory` 允许规则（不覆盖用户已改模型与权限），并在新建会话时同步下发会话级 `permission` 规则集；`ensure_server` 排除卡在待授权状态的旧会话阻拦，按配置指纹与 `window_hidden` 标记在空闲时平滑切换，优先使用固定端口 `18768` 并把 OpenCode 窗口左下角（含 Edge 与 WebView2）切换过的模型自动同步回专属项目 `opencode.json`（及首轮 `prompt_async` 请求），确保跨题打开或重启后依然沿用所选模型；本机回环 HTTP 显式绕过系统代理，向导缓存已发现视觉模型并在设置中提示 Web 端模型开关位置。
+- **隐藏后台服务（`backend/core/opencode_correction.py`、`backend/core/tiyouju_protocol.py`）**：将 `ensure_server` 与 `_launch_server_process` 从 `DETACHED_PROCESS` 改为 `CREATE_NO_WINDOW | CREATE_NEW_PROCESS_GROUP`，避免 OpenCode 后台调用 `tiyouju.exe` 时连串弹出黑框。
+- **Eagle 工作台贴标与快捷键修复（`frontend/eagle/workbench.js`、`frontend/eagle/index.html`、`frontend/eagle/workbench-render.js`、`frontend/test_eagle_tag_suggest.js`，合入 `codex/eagle-keyboard`）**：恢复单键 `T` 打开贴标并在右侧属性栏收起或处于专注模式时自动展开；改为原地切换联想高亮并保留鼠标焦点，修复鼠标点击候选丢失与批量贴标已有标签交集判断、重复提交防护及 `ESC`/中文输入法守卫；修正窄屏收起断点（`<=`）、`Space`/`Tab`/`Ctrl+F` 守卫，以及收藏按钮（`Ctrl+S`）与快捷键面板提示。
+- **回归**：补充 `core.test_opencode_correction`、`test_packaging` 与 `frontend/test_eagle_tag_suggest.js` 单测，通过本机隔离联调与全量前后端/打包测试。
+
+
 ## 2.3.44
 
 **OneNote 练习页新增「AI 订正答案（OpenCode）」与「接 AI 助手」五步配置绑定向导，严格坚持「一题一会话」；同步合入 Eagle 工作台构树提速、四模块拆解与收藏/日期筛选/批量贴标防重刷优化。**

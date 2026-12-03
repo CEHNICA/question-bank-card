@@ -135,6 +135,7 @@ hiddenimports = [
     "webview",
     "webview.platforms.winforms",
     "webview.platforms.edgechromium",
+    "opencode_window",
     "onenote_hotkeys",
     "bottle",
     "proxy_tools",

@@ -373,7 +373,7 @@
     const providersText = Array.isArray(oc.connected_providers) && oc.connected_providers.length
       ? oc.connected_providers.join("、")
       : "opencode（内置免费视觉通道）";
-    const s3Desc = `默认使用带图片识别的免费模型（${oc.default_model || "opencode/nemotron-3.5-super-vl-free"}），不会未经授权产生付费调用；已可用服务商：${providersText}。`;
+    const s3Desc = `默认使用带图片识别的免费模型（${oc.default_model || "opencode/nemotron-3.5-super-vl-free"}），不会未经授权产生付费调用；已可用服务商：${providersText}。在 OpenCode 会话窗口左下角切完模型后会自动同步保存，下次打开其他题目也会继续沿用（新接入模型需先在左下角模型名 → Manage models 打开开关）。`;
     makeStep(3, "配置模型及 API 服务", Boolean(oc.model), s3Desc, modelWrap);
 
     // Step 4: 检测 Skill 是否正常工作

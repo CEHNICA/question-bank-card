@@ -8607,7 +8607,7 @@
       const pane = document.getElementById('rightInspectorPane');
       if (!pane) return;
       const btn = document.getElementById('btnToggleInspector');
-      const narrow = window.innerWidth < INSPECTOR_COLLAPSE_BREAKPOINT;
+      const narrow = window.innerWidth <= INSPECTOR_COLLAPSE_BREAKPOINT;
       if (narrow) {
         if (pane.classList.contains('force-open')) {
           pane.classList.remove('force-open');
@@ -9449,8 +9449,8 @@
               <button type="button" onclick="event.stopPropagation(); removeTagFromCurrent('${t.id}')" class="text-slate-400 hover:text-slate-700 cursor-pointer leading-none" aria-label="移除标签">×</button>
             </span>
           `).join('');
-        const addTitle = isBatch ? '批量追加标签 (Ctrl+G)' : '添加标签 (Ctrl+G)';
-        const addBtn = `<button type="button" id="eagleTagAddBtn" class="eagle-tag-add-btn${tagComposeOpen ? ' hidden' : ''}" onclick="openTagCompose()" aria-label="${escapeHtml(addTitle)}">+</button>`;
+        const addTitle = isBatch ? '批量追加标签 (T)' : '添加标签 (T)';
+        const addBtn = `<button type="button" id="eagleTagAddBtn" class="eagle-tag-add-btn${tagComposeOpen ? ' hidden' : ''}" onclick="openTagCompose()" title="${escapeHtml(addTitle)}" aria-label="${escapeHtml(addTitle)}">+</button>`;
         tagsContainer.innerHTML = chipHtml + addBtn;
         const wrap = document.getElementById('tagAutocompleteWrap');
         if (wrap) wrap.classList.toggle('hidden', !tagComposeOpen);
@@ -9754,6 +9754,7 @@
       if (activeQ.tags.some(t => t.id === tagId)) { showToast('该题已有此标签', 'info'); return; }
       const ok = await assignTagsToQuestion(activeQ, [tagId], []);
       if (ok) showToast(`已为题目追加标签「${tag.name}」`, 'success');
+      return ok;
     }
 
     async function removeTagFromCurrent(tagId) {
@@ -9782,12 +9783,18 @@
     const TAG_SUGGEST_MAX = 12;
     let tagSuggestMatches = [];
     let tagSuggestHighlight = -1;
+    let tagSuggestSaving = false;
     /** Eagle：平时只显示胶囊 +「+」；点 + / 按 T 才展开输入。 */
     let tagComposeOpen = false;
     let tagSuggestBound = false;
 
     /** 取当前题已贴的标签 id 集合（联想时要把它们标成「已贴」）。 */
     function currentQuestionTagIds() {
+      if (selectedQuestionIds.size > 1) {
+        const selected = questionsData.filter(q => selectedQuestionIds.has(q.id));
+        return new Set((selected[0]?.tags || []).map(tag => tag.id)
+          .filter(id => selected.every(q => (q.tags || []).some(tag => tag.id === id))));
+      }
       const activeQ = questionsData.find(q => q.id === currentActiveQuestionId);
       return new Set((activeQ?.tags || []).map(t => t.id));
     }
@@ -9893,18 +9900,34 @@
     /** 移动高亮项（方向键）。 */
     function moveTagSuggestHighlight(step) {
       if (!tagSuggestMatches.length) return;
-      tagSuggestHighlight = (tagSuggestHighlight + step + tagSuggestMatches.length) % tagSuggestMatches.length;
-      renderTagSuggestDropdown();
+      const count = tagSuggestMatches.length;
+      const next = tagSuggestHighlight < 0
+        ? (step > 0 ? 0 : count - 1)
+        : (tagSuggestHighlight + step + count) % count;
+      setTagSuggestHighlight(next);
       const active = document.querySelector('#tagSuggestDropdown [data-tag-index="' + tagSuggestHighlight + '"]');
       if (active) active.scrollIntoView({ block: 'nearest' });
+    }
+
+    function setTagSuggestHighlight(index) {
+      tagSuggestHighlight = index;
+      // 更新原有节点，鼠标移入时不能替换即将被点击的按钮。
+      document.querySelectorAll('#tagSuggestDropdown [data-tag-index]').forEach(button => {
+        const active = Number(button.dataset.tagIndex) === index;
+        button.classList.toggle('bg-emerald-50', active);
+        button.classList.toggle('text-emerald-900', active);
+        button.classList.toggle('text-slate-700', !active);
+        button.classList.toggle('hover:bg-slate-50', !active);
+      });
     }
 
     /** 在目录里新建标签，然后立刻贴到当前题上。 */
     async function createTagAndApply(rawName) {
       const name = (rawName || '').trim();
       if (!name) return;
+      const batchIds = selectedQuestionIds.size > 1 ? [...selectedQuestionIds] : null;
       const activeQ = questionsData.find(q => q.id === currentActiveQuestionId);
-      if (!activeQ) { showToast('请先在中间列表选中一道题', 'error'); return; }
+      if (!activeQ && !batchIds) { showToast('请先在中间列表选中一道题', 'error'); return; }
 
       const buildBody = () => ({
         action: 'create_tag',
@@ -10004,13 +10027,10 @@
           showToast('新建标签没有返回标签编号，请刷新后重试', 'error');
           return;
         }
+        if (batchIds) return await assignTagToQuestions(created.id, batchIds);
         const ok = await assignTagsToQuestion(activeQ, [created.id], []);
-        if (ok) {
-          showToast(`已新建并贴上标签「${created.name}」`, 'success');
-          const input = document.getElementById('tagAutocompleteInput');
-          if (input) input.value = '';
-          hideTagSuggestDropdown();
-        }
+        if (ok) showToast(`已新建并贴上标签「${created.name}」`, 'success');
+        return ok;
       } catch (e) {
         showToast('新建标签失败：' + e.message, 'error');
       }
@@ -10018,22 +10038,33 @@
 
     /** 绿条优先：已经用上下键落到某一条时，就贴那一条，不要退回输入框里的原文。 */
     /** Enter：绿条优先，其次精确匹配，最后才按输入新建。 */
-    async function commitTagSuggest() {
+    async function commitTagSuggest(choice) {
       const input = document.getElementById('tagAutocompleteInput');
-      if (!input) return;
+      if (!input || tagSuggestSaving) return;
       const query = (input.value || '').trim();
-      const picked = pickTagSuggestTarget(query, tagSuggestMatches, tagSuggestHighlight);
+      const picked = choice || pickTagSuggestTarget(query, tagSuggestMatches, tagSuggestHighlight);
       if (picked.kind === 'none') { hideTagSuggestDropdown(); return; }
-      if (picked.kind === 'match') {
-        if (picked.tag._alreadyApplied) { showToast('该题已有此标签', 'info'); return; }
-        input.value = '';
-        hideTagSuggestDropdown();
-        await addTagToCurrent(picked.tag.id);
-        openTagCompose({ keepValue: false });
+      if (picked.kind === 'match' && picked.tag._alreadyApplied) {
+        showToast('该题已有此标签', 'info');
         return;
       }
-      await createTagAndApply(picked.name);
-      openTagCompose({ keepValue: false });
+      tagSuggestSaving = true;
+      try {
+        let saved;
+        if (picked.kind === 'create') {
+          saved = await createTagAndApply(picked.name);
+        } else if (selectedQuestionIds.size > 1) {
+          saved = await assignTagToQuestions(picked.tag.id, [...selectedQuestionIds]);
+        } else {
+          saved = await addTagToCurrent(picked.tag.id);
+        }
+        if (saved && tagComposeOpen && input.value.trim() === query) {
+          input.value = '';
+          hideTagSuggestDropdown();
+        }
+      } finally {
+        tagSuggestSaving = false;
+      }
     }
 
     /** 给联想框绑事件（只绑一次）。 */
@@ -10053,6 +10084,7 @@
         renderTagSuggestDropdown();
       });
       input.addEventListener('keydown', async (evt) => {
+        if (evt.isComposing || evt.keyCode === 229) return;
         if (evt.key === 'ArrowDown') {
           evt.preventDefault();
           moveTagSuggestHighlight(1);
@@ -10070,7 +10102,9 @@
         }
         if (evt.key === 'Escape') {
           evt.preventDefault();
+          evt.stopPropagation();
           closeTagCompose();
+          document.getElementById('eagleTagAddBtn')?.focus();
           return;
         }
       });
@@ -10079,51 +10113,45 @@
         if (!item || !box.contains(item)) return;
         const index = Number(item.getAttribute('data-tag-index'));
         if (!Number.isFinite(index) || index === tagSuggestHighlight) return;
-        tagSuggestHighlight = index;
-        renderTagSuggestDropdown();
+        setTagSuggestHighlight(index);
       });
-      // 点下拉项：用 mousedown 抢在 blur 之前，并按按钮上的标签编号贴，不按输入框原文。
-      box.addEventListener('mousedown', async (evt) => {
+      // 点击时保留输入焦点，提交以点击的标签编号为准。
+      box.addEventListener('mousedown', (evt) => {
+        if (evt.button === 0 && evt.target.closest('[data-tag-create], [data-tag-id]')) evt.preventDefault();
+      });
+      box.addEventListener('click', (evt) => {
         const createBtn = evt.target.closest('[data-tag-create]');
         const item = evt.target.closest('[data-tag-id]');
-        if (!createBtn && !item) return;
-        evt.preventDefault();
         if (createBtn) {
-          await createTagAndApply(createBtn.getAttribute('data-tag-create'));
-          openTagCompose({ keepValue: false });
+          void commitTagSuggest({ kind: 'create', name: createBtn.dataset.tagCreate });
           return;
         }
-        const tagId = item.getAttribute('data-tag-id');
-        const tag = tagSuggestMatches.find(entry => String(entry.id) === String(tagId))
-          || tagCatalogue.find(entry => String(entry.id) === String(tagId));
-        if (!tag) return;
-        if (tag._alreadyApplied) { showToast('该题已有此标签', 'info'); return; }
-        input.value = '';
-        hideTagSuggestDropdown();
-        await addTagToCurrent(tag.id);
-        openTagCompose({ keepValue: false });
+        if (!item) return;
+        const tag = tagSuggestMatches.find(entry => String(entry.id) === item.dataset.tagId);
+        if (tag) void commitTagSuggest({ kind: 'match', tag });
       });
       input.addEventListener('blur', () => {
         // 延后关闭，给点击下拉项留出时间；空内容则收起回「+」态
         setTimeout(() => {
+          if (document.activeElement === input || box.contains(document.activeElement)) return;
           hideTagSuggestDropdown();
-          const still = document.getElementById('tagAutocompleteInput');
-          if (!still) return;
-          if (document.activeElement === still) return;
-          if (String(still.value || '').trim()) return;
+          if (String(input.value || '').trim()) return;
           closeTagCompose({ silent: true });
         }, 160);
       });
     }
 
     function openTagCompose(opts) {
-      tagComposeOpen = true;
       const wrap = document.getElementById('tagAutocompleteWrap');
       const addBtn = document.getElementById('eagleTagAddBtn');
       const input = document.getElementById('tagAutocompleteInput');
-      if (wrap) wrap.classList.remove('hidden');
+      if (!wrap || !input || (selectedQuestionIds.size < 2 && !currentActiveQuestionId)) return;
+      if (focusMode) toggleFocusMode();
+      const inspectorBody = document.getElementById('inspectorBody');
+      if (inspectorBody && getComputedStyle(inspectorBody).display === 'none') toggleRightInspector();
+      tagComposeOpen = true;
+      wrap.classList.remove('hidden');
       if (addBtn) addBtn.classList.add('hidden');
-      if (!input) return;
       if (!(opts && opts.keepValue)) input.value = '';
       if (wrap && typeof wrap.scrollIntoView === 'function') {
         try { wrap.scrollIntoView({ block: 'nearest' }); } catch (err) {}
@@ -16140,10 +16168,28 @@
 
       // 强大的键盘快捷键体系 (Eagle 灵魂交互)
       document.addEventListener('keydown', (e) => {
+        if (e.defaultPrevented || e.isComposing || e.keyCode === 229) return;
+        const shortcutsOpen = document.getElementById('shortcutsModal')?.classList.contains('hidden') === false;
+        if (shortcutsOpen) {
+          if (e.key === 'Escape') {
+            e.preventDefault();
+            closeShortcutsModal();
+          }
+          return;
+        }
+        const questionOverlayOpen = ['quickLookModal', 'originalPaperModal'].some(
+          id => document.getElementById(id)?.classList.contains('hidden') === false
+        );
+        const openDialogs = typeof document.querySelectorAll === 'function' ? document.querySelectorAll('dialog[open]') : [];
+        const editingDialogOpen = Array.from(openDialogs).some(el => Boolean(el?.open));
+        const openFixedModals = typeof document.querySelectorAll === 'function'
+          ? document.querySelectorAll('[id$="Modal"].fixed.inset-0:not(.hidden):not(#quickLookModal):not(#originalPaperModal)')
+          : [];
+        const otherModalOpen = openFixedModals.length > 0;
+        if (otherModalOpen && e.key !== 'Escape') return;
         // Tab：专注模式（输入框内不拦截，留给焦点移动）
-        if (e.key === 'Tab' && !e.ctrlKey && !e.altKey && !e.metaKey) {
-          const quickLookOpen = document.getElementById('quickLookModal')?.classList.contains('hidden') === false;
-          if (!quickLookOpen && !isEditableKeyTarget(e.target)) {
+        if (e.key === 'Tab' && !e.shiftKey && !e.ctrlKey && !e.altKey && !e.metaKey) {
+          if (!questionOverlayOpen && !editingDialogOpen && !isEditableKeyTarget(e.target)) {
             e.preventDefault();
             toggleFocusMode();
             return;
@@ -16224,9 +16270,25 @@
           }
         }
 
+        if (editingDialogOpen) return;
+        if (!questionOverlayOpen && document.activeElement?.id === 'globalSearchInput'
+          && e.ctrlKey && !e.altKey && !e.shiftKey && !e.metaKey
+          && String(e.key || '').toLowerCase() === 'f') {
+          e.preventDefault();
+          toggleFilterPanel();
+          return;
+        }
         if (isTyping) return;
 
-        // 题库简洁 Ctrl+键 快捷键（字母全部带 Ctrl 防单键误触）
+        // Eagle 式贴标，输入区和审题窗口保留自己的按键行为。
+        if (!questionOverlayOpen && !e.ctrlKey && !e.altKey && !e.metaKey && !e.shiftKey
+          && !e.repeat && String(e.key || '').toLowerCase() === 't') {
+          e.preventDefault();
+          focusTagAutocompleteInput();
+          return;
+        }
+
+        // 题库组合快捷键。
         if (e.ctrlKey && !e.altKey && !e.metaKey && !e.shiftKey) {
           const lower = String(e.key || '').toLowerCase();
           if (lower === 'i') {
@@ -16287,7 +16349,7 @@
             }
             return;
           }
-          if (lower === 'g') {
+          if (lower === 'g' && !questionOverlayOpen) {
             e.preventDefault();
             focusTagAutocompleteInput();
             return;
@@ -16396,7 +16458,8 @@
         }
 
         // Space: 打开/关闭快速审题 (Quick Look)
-        if (e.code === 'Space') {
+        if (e.code === 'Space' && !e.ctrlKey && !e.altKey && !e.metaKey && !e.shiftKey
+          && !e.target?.closest?.('button, a, [role="button"]')) {
           e.preventDefault();
           const qlModal = document.getElementById('quickLookModal');
           if (qlModal && !qlModal.classList.contains('hidden')) {

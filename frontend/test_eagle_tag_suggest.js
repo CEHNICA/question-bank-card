@@ -54,6 +54,7 @@ describe("标签联想", () => {
     const sandbox = {
       questionsData: [],
       currentActiveQuestionId: null,
+      selectedQuestionIds: new Set(),
       tagCatalogue: [
         { id: "1", name: "倍长中线", kind: "method", active: true, count: 0 },
         { id: "2", name: "比例尺与相似比", kind: "knowledge", active: true, count: 5, favorite: true },
@@ -79,6 +80,10 @@ describe("标签联想", () => {
     assert.equal(typed[0].id, "2");
     const exact = sandbox.computeTagSuggestions("向量");
     assert.equal(exact[0].id, "3");
+    sandbox.questionsData = [{ id: "a", tags: [{ id: "2" }, { id: "3" }] }, { id: "b", tags: [{ id: "3" }] }];
+    sandbox.selectedQuestionIds = new Set(["a", "b"]);
+    assert.equal(sandbox.computeTagSuggestions("比例")[0]._alreadyApplied, false);
+    assert.equal(sandbox.computeTagSuggestions("向量")[0]._alreadyApplied, true);
   });
 
   it("空输入框不展开「没有可用标签」", () => {
