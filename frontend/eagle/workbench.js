@@ -1987,6 +1987,19 @@
       if (el) el.innerText = count;
     }
 
+    function refreshFavoriteCounts() {
+      updateFavoritesBadge();
+      // Saved favorite filters can change both counts and count-based folder ordering.
+      if (readCustomSmartFolders().some(folder => folder.filter.smartFilter === 'favorites')) {
+        renderFolderTree();
+        return;
+      }
+      const node = folderNodeRegistry.get('smart:favorites');
+      if (node) node.count = favoritesSet.size;
+      const badge = document.getElementById('folderTreeFavoriteCount');
+      if (badge) badge.textContent = String(favoritesSet.size);
+    }
+
     /**
      * 统一生成扁平矢量爱心 SVG 图标
      * @param {boolean} isFilled 是否为已收藏（实心）状态
@@ -2224,8 +2237,7 @@
         localStorage.setItem('qb-favorites', JSON.stringify(Array.from(favoritesSet)));
       } catch (e) {}
 
-      updateFavoritesBadge();
-      renderFolderTree();
+      refreshFavoriteCounts();
 
       // 更新大卡片收藏按钮 (矢量红心图标与高亮样式)
       const starBtn = document.getElementById(`star_btn_${qid}`);
@@ -5292,27 +5304,28 @@
         return 0;
       }
       let updatedQuestions = 0;
+      let failedQuestions = 0;
       for (const tid of targetIds) {
         const q = questionsData.find(x => String(x.id) === String(tid));
         if (!q) continue;
         const existingIds = new Set((q.tags || []).map(t => t.id));
         const toAdd = copiedQuestionTags.filter(t => t && t.id && !existingIds.has(t.id));
         if (!toAdd.length) continue;
-        q.tags = (q.tags || []).concat(toAdd.map(t => ({ ...t })));
-        updatedQuestions++;
-        if (typeof assignTagsToQuestion === 'function') {
-          await assignTagsToQuestion(q, toAdd.map(t => t.id), []);
-        }
+        const saved = await assignTagsToQuestion(q, toAdd.map(t => t.id), [], { deferRender: true });
+        if (saved) updatedQuestions++;
+        else failedQuestions++;
       }
-      renderRightInspector();
-      renderFolderTree();
-      applyFilters();
-      showToast(
-        updatedQuestions > 0
-          ? `已将标签粘贴到 ${updatedQuestions} 道试题`
-          : '目标试题已包含全部所复制标签',
-        updatedQuestions > 0 ? 'success' : 'info'
-      );
+      if (updatedQuestions) {
+        renderRightInspector();
+        renderFolderTree();
+        applyFilters();
+      }
+      if (failedQuestions) {
+        showToast(`已粘贴 ${updatedQuestions} 道，${failedQuestions} 道保存失败`, 'error');
+      } else {
+        showToast(updatedQuestions ? `已将标签粘贴到 ${updatedQuestions} 道试题` : '目标试题已包含全部所复制标签',
+          updatedQuestions ? 'success' : 'info');
+      }
       return updatedQuestions;
     }
 
@@ -6331,7 +6344,7 @@
         if (!questionMatchesRecentWindow(q, s.recentWindow, membershipCache, { onlyOneNote: Boolean(s.recentOnlyOneNote) })) return false;
       }
 
-      const dateRange = resolveDateFilterRange(s);
+      const dateRange = membershipCache?.dateRange !== undefined ? membershipCache.dateRange : resolveDateFilterRange(s);
       if (dateRange) {
         const ms = questionPublishedMs(q);
         if (!ms || ms < dateRange.start || ms > dateRange.end) return false;
@@ -6453,7 +6466,8 @@
         nowMs = Date.now();
         recentOnlyOneNote = Boolean(s.recentOnlyOneNote);
       }
-      return { docSets, userFolderSet, excludedBatchIds, overrides, folders, categorizedSet, recentLocalMap, nowMs, recentOnlyOneNote };
+      const dateRange = s.datePreset ? resolveDateFilterRange(s) : null;
+      return { docSets, userFolderSet, excludedBatchIds, overrides, folders, categorizedSet, recentLocalMap, nowMs, recentOnlyOneNote, dateRange };
     }
 
     function sortQuestionsForSpec(questions, spec) {
@@ -8166,8 +8180,7 @@
       try {
         localStorage.setItem('qb-favorites', JSON.stringify(Array.from(favoritesSet)));
       } catch (e) {}
-      updateFavoritesBadge();
-      renderFolderTree();
+      refreshFavoriteCounts();
       applyFilters();
       showToast(`已将选中的 ${selectedQuestionIds.size} 道试题加入收藏！`, 'success');
     }
@@ -9560,7 +9573,7 @@
     }
 
     // ---- 真实落库：POST /api/library/{publication_id}/tags/assign ----
-    async function assignTagsToQuestion(q, addIds, removeIds) {
+    async function assignTagsToQuestion(q, addIds, removeIds, { deferRender = false } = {}) {
       if (!q || !q.id) return false;
       const payload = {
         publication_ids: [q.id],
@@ -9586,9 +9599,11 @@
           return false;
         }
         await refreshQuestionFromServer(q);
-        renderRightInspector();
-        applyFilters();
-        renderFolderTree();
+        if (!deferRender) {
+          renderRightInspector();
+          applyFilters();
+          renderFolderTree();
+        }
         return true;
       } catch (e) {
         showToast('标签落库失败：' + e.message, 'error');
@@ -13650,7 +13665,7 @@
         nodeIconHtml +
         '<span class="truncate text-[11px]" data-tree-label="' + safeNodeId + '">' + escapeHtml(node.label) + '</span>' +
         '</div>' +
-        '<span class="font-mono text-[10px] shrink-0 ml-1 ' + countCls + '">' + countDisplay + '</span>' +
+        '<span' + (node.id === 'smart:favorites' ? ' id="folderTreeFavoriteCount"' : '') + ' class="font-mono text-[10px] shrink-0 ml-1 ' + countCls + '">' + countDisplay + '</span>' +
         '</div>' + kidsHtml;
     }
 
