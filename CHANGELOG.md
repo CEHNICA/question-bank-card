@@ -3,6 +3,13 @@
 这里记录源码改动；可下载安装包的版本以 [Releases](https://github.com/CEHNICA/question-bank-card/releases) 为准。
 
 
+## 2.3.46
+
+- 标签「＋」按钮悬浮时显示「添加标签 (T)」。
+- 单题贴标、批量贴标和粘贴标签保存后，列表保留当前题的阅读位置。若贴标后题目离开筛选结果，列表保留附近的位置。
+- [2.3.46 更新说明](docs/release-notes-v2.3.46.md)
+
+
 ## 2.3.45
 
 **修复 Windows 下点击 OneNote「AI 订正答案（OpenCode）」弹全黑空框与后台黑框闪烁的问题，并解决反复授权、窗口躲在后台与 Web 端模型切换失效。**

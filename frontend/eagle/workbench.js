@@ -5318,7 +5318,7 @@
       if (updatedQuestions) {
         renderRightInspector();
         renderFolderTree();
-        applyFilters();
+        applyFilters({ preserveQuestionPosition: true });
       }
       if (failedQuestions) {
         showToast(`已粘贴 ${updatedQuestions} 道，${failedQuestions} 道保存失败`, 'error');
@@ -6574,7 +6574,7 @@
       return targetQ;
     }
 
-    function applyFilters() {
+    function applyFilters({ preserveQuestionPosition = false } = {}) {
       if (filterState.smartFilter !== 'onenote_timeline') oneNoteTimelineQuestionId = '';
       if (filterState.folderType === 'trash') {
         const container = document.getElementById('questionListContainer');
@@ -6600,7 +6600,9 @@
       }
       document.getElementById('recycleBinPanel')?.classList.add('hidden');
       document.getElementById('onenoteTimelinePanel')?.classList.add('hidden');
-      document.getElementById('questionListContainer')?.classList.remove('hidden');
+      const container = document.getElementById('questionListContainer');
+      const scrollAnchor = preserveQuestionPosition ? captureQuestionListScroll(container) : null;
+      container.classList.remove('hidden');
       filteredQuestions = computeFilteredQuestions();
 
       // 后台还在补拉时，命中数先按整库口径报（就是服务端给的总数），
@@ -6612,12 +6614,40 @@
       }
 
       renderedQuestionCount = 0;
-      const container = document.getElementById('questionListContainer');
       container.innerHTML = '<div id="chunkSentinel" class="py-4 text-center text-xs text-slate-400">正在载入试题...</div>';
 
       renderNextQuestionChunk();
+      if (scrollAnchor) restoreQuestionListScroll(container, scrollAnchor);
       renderInlineActiveChips();
       updateBatchActionBar();
+    }
+
+    function captureQuestionListScroll(container) {
+      const viewport = container.getBoundingClientRect();
+      const visible = card => {
+        if (!card) return false;
+        const bounds = card.getBoundingClientRect();
+        return bounds.bottom > viewport.top && bounds.top < viewport.bottom;
+      };
+      const focused = document.getElementById(`qcard_${currentActiveQuestionId}`);
+      const anchor = visible(focused) ? focused : Array.from(container.querySelectorAll('[id^="qcard_"]')).find(visible);
+      return {
+        questionId: anchor?.id.slice('qcard_'.length),
+        offset: anchor ? anchor.getBoundingClientRect().top - viewport.top : 0,
+        scrollTop: container.scrollTop
+      };
+    }
+
+    function restoreQuestionListScroll(container, anchor) {
+      if (anchor.questionId && eagleVirtualList.scrollToQuestionId(anchor.questionId)) {
+        const card = document.getElementById(`qcard_${anchor.questionId}`);
+        const offset = card.getBoundingClientRect().top - container.getBoundingClientRect().top;
+        container.scrollTop += offset - anchor.offset;
+      } else {
+        // 当前题可能贴标后离开了「未贴标签」筛选，从原先的阅读位置继续。
+        container.scrollTop = anchor.scrollTop;
+      }
+      eagleVirtualList.syncWindow(false);
     }
 
     function renderNextQuestionChunk() {
@@ -9450,7 +9480,7 @@
             </span>
           `).join('');
         const addTitle = isBatch ? '批量追加标签 (T)' : '添加标签 (T)';
-        const addBtn = `<button type="button" id="eagleTagAddBtn" class="eagle-tag-add-btn${tagComposeOpen ? ' hidden' : ''}" onclick="openTagCompose()" title="${escapeHtml(addTitle)}" aria-label="${escapeHtml(addTitle)}">+</button>`;
+        const addBtn = `<button type="button" id="eagleTagAddBtn" class="eagle-tag-add-btn${tagComposeOpen ? ' hidden' : ''}" onclick="openTagCompose()" data-tip-title="${escapeHtml(addTitle)}" data-tip-always="1" aria-label="${escapeHtml(addTitle)}">+</button>`;
         tagsContainer.innerHTML = chipHtml + addBtn;
         const wrap = document.getElementById('tagAutocompleteWrap');
         if (wrap) wrap.classList.toggle('hidden', !tagComposeOpen);
@@ -9601,7 +9631,7 @@
         await refreshQuestionFromServer(q);
         if (!deferRender) {
           renderRightInspector();
-          applyFilters();
+          applyFilters({ preserveQuestionPosition: true });
           renderFolderTree();
         }
         return true;
@@ -10952,7 +10982,7 @@
         }
         await reloadTagCatalogue();
         renderRightInspector();
-        applyFilters();
+        applyFilters({ preserveQuestionPosition: true });
         renderFolderTree();
         showToast(`已给 ${ids.length} 道题贴上「${tag.name}」（可撤销）`, 'success');
         return true;
