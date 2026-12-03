@@ -3,6 +3,20 @@
 这里记录源码改动；可下载安装包的版本以 [Releases](https://github.com/CEHNICA/question-bank-card/releases) 为准。
 
 
+## 2.3.52（未发布）
+
+**普通试卷默认流程：软件先判断资料类型，是普通试卷就直接按题号切出原图题卡并全量转可编辑文字；复杂教辅仍由助手接管。OneNote 页面新增「复制题目 ID」，不用切回题库就能把短码发给 AI。**
+
+- 说明：[2.3.52 更新说明](docs/release-notes-v2.3.52.md)
+
+- **普通试卷默认快车道**：`tiyouju upload <文件> --parse-mode mineru --cut-only --wait`（MCP `upload_paper(parse_mode="mineru", cut_only=true, allow_cloud=true)`；仍需明确云授权，MinerU 切题模式不需要看图读题密钥）——MinerU 扫整卷后软件按题号和版面一次切出全部原图题卡（`source_image` 黄卡，不识读、不打勾、不入库），普通试卷随后直接全量 `read-cuts --wait` 转可编辑文字，不再中途询问使用者；`--wait` 可能提前返回，转完用 `cards --summary` 看 `source_image_mode=0` 确认。复杂教辅或自动切不对时仍走 `--scan-only` 由助手自己划题。Skill `SKILL.md`、`references/commands.md`、MCP 说明同步改默认。
+- **`tiyouju confirm-structure <试卷>` / MCP `confirm_paper_structure`**（`tiyouju/scanning.py`、`tiyouju/commands.py`、`tiyouju/mcp.py`）：包装已有 `POST /api/papers/<id>/confirm-structure`；`needs_grouping` 时确认题号重启的资料属于同一份、按建议分组继续切题（重复题号分属不同题组），确实是多份资料仍交用户拆分；`wait` 的退出提示同步指向它。
+- **复核分流数据**：`cards --json`（MCP `list_cards`）每道题带 `flags`、`pages`（基础原页码）、`cross_page`、`multi_region`、`regions`（`tiyouju/core.py`）；`papers`/`wait`/`cards` 的 `paper.notes` 带出试卷级切题提示（漏题号、题数少于页数、缺号被吞、云端未读出的页）。
+- **配图疑点统计**：`summarize_cards` 的 `figure_issues` 只按 `figure_status` 统计，不再把“MinerU 切题原图卡”“已确认无图”等普通标记误报成配图问题。
+- **OneNote「复制题目 ID」**：新建或追加的答题页在「在题有据中打开此题」旁显示本题短码与「复制题目 ID」链接；点击后题有据前台弹出并复制 `Q-xxxxxxxx`，可直接粘贴给 AI Agent。已有页面可重新建页或追加练习区获得该链接。
+- **回归**：`core.test_agent_cutting.ConfirmStructureCliTests`；已跑 `test_grouping_lifecycle`（`confirm-structure` 后端）、`test_cut_image_library_flow`（`cut_only` MinerU 无读题密钥）、`test_agent_cutting`、`test_cut_reconciliation` 通过。
+
+
 ## 2.3.51
 
 - 支持单张无题号截图整图成题：MinerU 未检出印刷题号时自动整图切为第 1 题；未配 MinerU 但已配看图读题服务时，单张截图直接由看图模型识读。

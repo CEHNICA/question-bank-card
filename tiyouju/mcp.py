@@ -54,7 +54,7 @@ from .library import (
     cmd_variants,
     resolve_publication_id,
 )
-from .scanning import cmd_blocks, cmd_layout, cmd_pages, cmd_read_cuts
+from .scanning import cmd_blocks, cmd_confirm_structure, cmd_layout, cmd_pages, cmd_read_cuts
 from .startup import CHECKERS, PLANS, READERS, cmd_config, cmd_start, cmd_status
 from .ui import ui_get, ui_post
 
@@ -62,8 +62,11 @@ from .ui import ui_get, ui_post
 
 MCP_INSTRUCTIONS = (
     "题有据：把扫描/拍照的数学试卷变成核对过的题库。支持两条录题路线：\n"
-    "1) 传统流水线：upload_paper → wait_paper → list_cards(filter=todo) → show_card → fix_card / set_figures → approve_cards → publish_paper。\n"
-    "2) 助手自主探查与切题（推荐复杂教辅或无看图密钥时）：upload_paper(scan_only=true 或 manual) → wait_paper → "
+    "1) 普通试卷先判断资料类型（upload 的 material_type=auto 按页数区分试卷/教材，structure 的 page_ranges/signals 看题号是否连续；题号重启进 needs_grouping，讲义/知识点总结会被 classify_numbering 拒绝），是普通试卷就直接按题号一次切完、不要逐题划框：upload_paper(parse_mode=\"mineru\", cut_only=true, allow_cloud=true，需用户明确云授权；MinerU 切题模式不需要看图读题密钥) → wait_paper → "
+    "list_cards(filter=todo) 分流（跨页 cross_page/双栏/漏切 flags/配图 figure_status/试卷级 paper.notes）→ 只修有问题的题（edit_question_layout / cut_questions replace_scope / set_figures）→ "
+    "普通试卷直接把全部题转可编辑文字、不要中途问使用者：read_cut_questions(paper, wait=true) → 再用 list_cards(summary=true) 看 source_image_mode=0 确认后台识读全部完成（--wait 可能提前返回 ready），最后由使用者统一逐题对照原卷核对；助手只在异常信号（needs_grouping / 漏切 / 题数异常 / 配图疑点 / 使用者点名）时介入复核。\n"
+    "遇 needs_grouping（题号重启/疑似合订卷）先看 structure.suggested_scopes，确认是同一份资料 confirm_paper_structure，确实是多份交用户拆分。\n"
+    "2) 助手自主探查与切题（复杂教辅/内置切题不适用/自动切不对时，也是未配置看图密钥时的路线）：upload_paper(scan_only=true 或 manual) → wait_paper → "
     "get_paper_blocks（读 MinerU/本地文字块及 bbox）与 get_paper_pages(grid=true，查看原页高清图与 0–1000 网格）→ "
     "由你自己分析章节与题号规则后调用 cut_questions 批量切题；cut_questions 支持双轨：传入 stem 直接落库为 text（跳过内置 OCR 队列），"
     "或不传 stem 只存切图范围（body_mode=source_image），之后可按需调用 read_cut_questions 交给内置看图模型识读；局部微调用 edit_question_layout。\n"
@@ -816,6 +819,12 @@ MCP_TOOLS = [
         ),
     ),
     (
+        "confirm_paper_structure",
+        "任务因题号重启/疑似合订卷停在 needs_grouping 时：确认属于同一份资料，按建议分组继续切题；重复题号分属不同题组。"
+        "确实是多份资料要拆分时不要调用，交给用户在软件里拆分。",
+        _schema({"paper": PAPER}, ["paper"]),
+    ),
+    (
         "read_cut_questions",
         "把已切好但还是原图状态（source_image）的题卡提交给软件内置看图模型进行识读。",
         _schema(
@@ -1218,6 +1227,8 @@ def mcp_call(client: Client, name: str, arguments: dict) -> tuple[dict | list, l
                 file=None,
             ),
         ), []
+    if name == "confirm_paper_structure":
+        return cmd_confirm_structure(client, _ns(paper=a.get("paper", ""), wait=False, timeout=0)), []
     if name == "read_cut_questions":
         return cmd_read_cuts(
             client,

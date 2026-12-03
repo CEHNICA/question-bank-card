@@ -383,6 +383,23 @@ def show_layout(result: dict) -> str:
     return "\n".join(lines)
 
 
+def cmd_confirm_structure(client: Client, args) -> dict:
+    """Confirm suggested numbering scopes (one material) and continue cutting."""
+    paper = find_paper(client, args.paper)
+    resp = client.post(f"/api/papers/{paper['id']}/confirm-structure", {})
+    result = {"paper": paper_summary(resp["paper"]), "message": resp.get("message") or ""}
+    if getattr(args, "wait", False):
+        result["wait"] = wait_for(client, resp["paper"], getattr(args, "timeout", 1800), quiet=args.json)
+    return result
+
+
+def show_confirm_structure(result: dict) -> str:
+    lines = [result.get("message") or "已确认资料结构，继续切题。"]
+    if "wait" in result:
+        lines.append(show_wait(result["wait"]))
+    return "\n".join(lines)
+
+
 def cmd_read_cuts(client: Client, args) -> dict:
     paper = find_paper(client, args.paper)
     detail = paper_detail(client, paper)

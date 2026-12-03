@@ -311,6 +311,8 @@ def matches_filter(question: dict, name: str) -> bool:
 def card_summary(question: dict) -> dict:
     review = question.get("figure_review") or {}
     publication = question.get("publication") or {}
+    regions = [r for r in (question.get("regions") or []) if isinstance(r, dict)]
+    pages = sorted({int(r["page_idx"]) for r in regions if isinstance(r.get("page_idx"), int)})
     return {
         "id": question["id"],
         "number": question.get("number"),
@@ -323,6 +325,12 @@ def card_summary(question: dict) -> dict:
         "approval_agent": question.get("approval_agent") or "",
         "needs_check": needs_check(question),
         "issues": issues(question),
+        "flags": list(question.get("flags") or []),
+        # 复核分流：跨页/多区域题优先看跨页、双栏与漏切，pages 为 0 基原页码
+        "pages": pages,
+        "cross_page": len(pages) > 1,
+        "multi_region": len(regions) > 1,
+        "regions": len(regions),
         "figures": len(question.get("figures") or []),
         "figure_status": review.get("status", ""),
         "published": bool(publication),

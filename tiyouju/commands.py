@@ -71,11 +71,13 @@ from .library import (
 )
 from .scanning import (
     cmd_blocks,
+    cmd_confirm_structure,
     cmd_cut,
     cmd_layout,
     cmd_pages,
     cmd_read_cuts,
     show_blocks,
+    show_confirm_structure,
     show_cut,
     show_layout,
     show_pages,
@@ -115,6 +117,7 @@ SHOWERS = {
     "blocks": show_blocks,
     "cut": show_cut,
     "layout": show_layout,
+    "confirm-structure": show_confirm_structure,
     "read-cuts": show_read_cuts,
     "cards": show_cards,
     "show": show_card,
@@ -311,6 +314,16 @@ def build_parser() -> argparse.ArgumentParser:
     lu = layout_sub.add_parser("undo", parents=[common], help="撤销最近一次（或指定）原卷切题/布局操作")
     lu.add_argument("paper")
     lu.add_argument("--operation-id", help="指定操作 UUID")
+
+    # confirm-structure：题号重启/疑似合订卷卡在 NEEDS_GROUPING 时，确认是同一份资料并继续切题
+    cs = sub.add_parser(
+        "confirm-structure",
+        parents=[common],
+        help="确认题号重启的资料是同一份（重复题号分属不同题组），从等待确认资料结构继续切题",
+    )
+    cs.add_argument("paper")
+    cs.add_argument("--wait", action="store_true", help="确认后等待切题识读完成")
+    cs.add_argument("--timeout", type=int, default=1800)
 
     rc_p = sub.add_parser(
         "read-cuts", parents=[common], help="将已切好但还是原图（source_image）的题卡提交给内置看图模型识读"
@@ -669,6 +682,7 @@ COMMANDS = {
     "blocks": cmd_blocks,
     "cut": cmd_cut,
     "layout": cmd_layout,
+    "confirm-structure": cmd_confirm_structure,
     "read-cuts": cmd_read_cuts,
     "cards": cmd_cards,
     "show": cmd_show,

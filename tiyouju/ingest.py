@@ -47,6 +47,7 @@ def paper_summary(item: dict) -> dict:
         "red": counts.get("red", 0),
         "error": item.get("error") or "",
         "processing_plan": item.get("processing_plan") or {},
+        "notes": list(item.get("notes") or []),
     }
 
 
@@ -101,6 +102,8 @@ def show_upload(result: dict) -> str:
         plan = paper.get("processing_plan") or {}
         if plan.get("scan_only"):
             text += f"\n已启用仅扫描模式（scan_only）；就绪后可用 `tiyouju blocks {short(paper['id'])} --json` 或 `tiyouju pages {short(paper['id'])} --grid` 探查并切题。"
+        elif plan.get("cut_only"):
+            text += f"\n已启用只切题模式（cut_only）；`tiyouju wait {short(paper['id'])}` 等切完，用 `tiyouju cards {short(paper['id'])} --json` 复核跨页/双栏/漏切与配图，需要转文字的题用 `tiyouju read-cuts {short(paper['id'])}`。"
         elif plan.get("word_direct"):
             text += f"\n已从 Word 原件直接提取题面与答案解析，可用 `tiyouju cards {short(paper['id'])}` 对照原卷核对。"
         elif plan.get("mode") == "manual":
@@ -134,7 +137,10 @@ def wait_for(client: Client, paper: dict, timeout: float, quiet: bool = False, i
             raise CliError(f"这份试卷处理失败：{current.get('error') or '原因不明'}。可以让使用者在软件里点“重试”。")
         if status == "needs_grouping":
             raise CliError(
-                "这份资料的题号重复或重新开始了，需要使用者在软件里确认是一份资料还是几份。", EXIT_NEEDS_USER
+                "这份资料的题号重复或重新开始了，需要确认是一份资料还是几份。"
+                "确认是同一份资料可运行 `tiyouju confirm-structure " + short(current["id"]) + "`"
+                "（MCP `confirm_paper_structure`）；确实是几份资料需要使用者在软件里拆分。",
+                EXIT_NEEDS_USER,
             )
         if current.get("recoverable_pause"):
             raise CliError("读题服务的额度用完了，已暂停。请使用者充值或换密钥后在软件里继续。", EXIT_NEEDS_USER)
@@ -172,11 +178,8 @@ def summarize_cards(cards: list[dict]) -> dict:
     published = sum(1 for c in cards if c.get("published"))
 
     type_blocked_cnt = sum(1 for c in cards if c.get("type_blocked"))
-    figure_issues_cnt = sum(
-        1
-        for c in cards
-        if c.get("figure_status") in FIGURE_BLOCKS or any("图" in str(iss) for iss in c.get("issues", []))
-    )
+    # 只数真正的配图疑点（figure_status），不把"MinerU 切题原图卡""已确认无图"等标记算成配图问题
+    figure_issues_cnt = sum(1 for c in cards if c.get("figure_status") in FIGURE_BLOCKS)
     source_image_cnt = sum(1 for c in cards if c.get("body_mode") == "source_image")
 
     issue_counter: Counter[str] = Counter()

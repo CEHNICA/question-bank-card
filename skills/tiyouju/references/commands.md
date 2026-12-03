@@ -28,13 +28,14 @@ OneNote 步骤批改与同页追加建议见 [专项技能](onenote-review/SKILL
 | `skill-pack [--out 路径或目录]` | 离线导出可直接拖入 **豆包电脑版 / WorkBuddy / MiniMax Agent** 的标准 `tiyouju-skill.zip` 技能压缩包 |
 | `start [--timeout 90]` | 打开题有据，等它就绪 |
 | `papers` | 列出试卷：编号、名字、状态、题数、通过数、入库数 |
-| `upload 文件… [--book] [--parse-mode auto\|manual\|native\|mineru] [--allow-cloud] [--cut-only] [--scan-only] [--wait] [--timeout 秒]` | 默认 `auto` 本地优先。加 `--scan-only` 时仅解析原页与版面块（`blocks`），跳过自动切题与 `NEEDS_GROUPING` 停在 `READY`，便于外部助手自主切题；`--cut-only` 只切题不调用内置看图识读 |
+| `upload 文件… [--book] [--parse-mode auto\|manual\|native\|mineru] [--allow-cloud] [--cut-only] [--scan-only] [--wait] [--timeout 秒]` | 默认 `auto` 本地优先。常规试卷默认快车道：`--parse-mode mineru --cut-only` 让软件先自动批量切出原图题卡再由助手复核（仍需明确云授权，MinerU 切题模式不需要看图读题密钥）；`--cut-only` 只切题不调用内置看图识读。加 `--scan-only` 时仅解析原页与版面块（`blocks`），跳过自动切题与 `NEEDS_GROUPING` 停在 `READY`，供复杂教辅或自动切不对时助手自主切题 |
 | `wait <试卷> [--timeout 秒]` | 等试卷读完，打印进度。读完后告诉你有几道需要逐题核对 |
 | `pages <试卷> [--pages 0,1 \| 0-3] [--grid] [--out 目录]` | 导出原页高清图；加 `--grid` 在导出副本上叠加 `0–1000` 坐标网格便于视觉精确定位切题坐标（不改动本机原页缓存） |
 | `blocks <试卷> [--pages 0,1]` | 读取资料已提取的 MinerU / 本地文字层版面块（`seq`、`type`、`bbox`、`text`、`table_markdown`）及 `suggested_scopes` 结构 |
 | `cut <试卷> (--file JSON \| --region p:x0,y0,x1,y1…) [--replace-scope none\|page\|group\|paper\|question_ids]` | 助手批量切题：传入 `stem` 走直录轨跳过内置 OCR；不传 `stem` 存为 `source_image` 原图题卡。`--replace-scope` 仅替换未审核/未入库/未编辑草稿，支持 `layout undo` 整批撤销 |
 | `layout <regions\|renumber\|split\|merge\|undo> <试卷> …` | 调整已切题卡的原卷范围、改题号、拆题、合题或撤销最近一次原卷切题/布局操作 |
-| `read-cuts <试卷> [题号…] [--wait]` | 将已切好但仍是原图状态（`source_image`）的题卡提交给内置看图模型队列识读 |
+| `confirm-structure <试卷> [--wait]` | 任务因题号重启/疑似合订卷停在 `needs_grouping` 时，确认属于同一份资料（先看 `structure.suggested_scopes`），按建议分组继续切题；重复题号分属不同题组；确实是多份资料交用户拆分 |
+| `read-cuts <试卷> [题号…] [--wait]` | 将已切好但仍是原图状态（`source_image`）的题卡提交给内置看图模型队列识读；**普通试卷默认不传题号一次转全部，不要中途问使用者**；`--wait` 可能提前返回，转完用 `cards --summary` 看 `source_image_mode=0` 确认 |
 | `cards <试卷> [--filter F]` | 列出题卡和疑点。F 可以是 `todo`（需逐题核对）、`green`（识读完成、未通过）、`approved`、`ai`（AI 通过）、`human`（人工通过）、`all` |
 | `show <试卷> <题号> [--out 文件夹] [--no-images]` | 一道题的全部信息，原卷截图、候选图编号截图、配图都存成 PNG |
 | `fix <试卷> <题号> [--stem 文字 \| --stem-file 文件] [--option A=内容]… [--clear-option E]… [--type T] [--origin 题源] [--section 章节] [--answer 文字] [--analysis 文字] [--force]` | 改字。没写的部分保持原样。`--stem -` 从标准输入读。只写 `--type` 时只改题型；只写 `--section` 时只改章节目录 |
@@ -90,6 +91,9 @@ OneNote 步骤批改与同页追加建议见 [专项技能](onenote-review/SKILL
 | `approved_by` / `approval_agent` | `human`（人工通过）、`ai`（AI 通过，以及是哪个 AI）、`""`（还没通过） |
 | `needs_check` | 是否需要逐题核对 |
 | `issues` | 疑点，按重要程度排列 |
+| `flags` | 原始标记（如漏切「可能和第 N 题在同一张卡里」、跨栏待核查、MinerU 切题原图卡） |
+| `pages` | 本题覆盖的原页码（0 基） |
+| `cross_page` / `multi_region` | 跨页 / 多区域题（优先复核跨页、双栏、漏切）；`regions` 为区域数 |
 | `figures` / `figure_status` | 配图张数 / 配图检查结果（`blocked_missing` 可能漏图，`conflict` 配图冲突，`ok`，`confirmed_no_figure`） |
 | `published` | 是否已经入库 |
 | `text_source` | 文字从哪来：`mineru`（AI 助手读题时 MinerU 的初稿，还没人对照原卷核对）、`assistant`（AI 助手改过）、`human`（人改过）、空（看图读题模型读的） |
@@ -274,7 +278,8 @@ tiyouju folders undo --json
 
 - `status`、`start_app`、`list_papers`
 - `configure_reading(reader, checker, minimax_plan)`：同 `config`，不传参数只看现状
-- `upload_paper(paths, book, parse_mode="auto"|"manual"|"native"|"mineru", allow_cloud=false, cut_only=false, scan_only=false)`、`wait_paper(paper, timeout≤600)`；`scan_only=true` 仅生成原页和 `blocks` 并停在 `READY`，跳过自动切题；只有显式 `allow_cloud:true` 或 `parse_mode="mineru"` 才调用 MinerU。
+- `upload_paper(paths, book, parse_mode="auto"|"manual"|"native"|"mineru", allow_cloud=false, cut_only=false, scan_only=false)`、`wait_paper(paper, timeout≤600)`；常规试卷默认 `parse_mode="mineru", cut_only=true, allow_cloud=true`（须明确云授权）让软件先自动批量切出原图题卡再复核，MinerU 切题模式不需要看图读题密钥；`scan_only=true` 仅生成原页和 `blocks` 并停在 `READY`，跳过自动切题（复杂教辅或自动切不对时的回退）；只有显式 `allow_cloud:true` 或 `parse_mode="mineru"` 才调用 MinerU。
+- `confirm_paper_structure(paper)`：`needs_grouping` 时确认题号重启的资料属于同一份（重复题号分属不同题组）继续切题；多份资料要拆分交用户。
 - `get_paper_pages(paper, pages, grid=false)`：导出原页高清图（单次最多附加 8 张），`grid=true` 时叠加 `0–1000` 归一化网格。
 - `get_paper_blocks(paper, pages)`：返回 MinerU/本地文字版面块及 `bbox`、`table_markdown` 与 `structure`。
 - `cut_questions(paper, questions, replace_scope="none", ...)`：助手批量切题，双轨支持直接录入文字或保留原图；严格保护已通过/已入库/已编辑题卡，支持撤销。

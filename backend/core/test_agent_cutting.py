@@ -482,3 +482,21 @@ class AgentCuttingCliAndMcpTests(LiveServerTestCase):
         res_pages, page_imgs = cli.mcp_call(client, "get_paper_pages", {"paper": paper_id, "grid": True})
         self.assertEqual(len(page_imgs), 2)
         self.assertFalse(res_pages["truncated"])
+
+
+class ConfirmStructureCliTests(TestCase):
+    def test_cmd_confirm_structure_posts_suggested_confirmation(self):
+        from tiyouju.scanning import cmd_confirm_structure
+
+        client = mock.Mock()
+        client.post.return_value = {
+            "paper": {"id": "p", "name": "合订卷", "status": "segmenting"},
+            "message": "已确认属于同一份资料；重复题号会分属不同题组，现已继续切题。",
+        }
+        args = mock.Mock(paper="p", wait=False, json=True)
+        with mock.patch("tiyouju.scanning.find_paper", return_value={"id": "p", "name": "合订卷"}):
+            result = cmd_confirm_structure(client, args)
+        client.post.assert_called_once_with("/api/papers/p/confirm-structure", {})
+        self.assertEqual(result["paper"]["id"], "p")
+        self.assertIn("同一份资料", result["message"])
+        self.assertNotIn("wait", result)
