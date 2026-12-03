@@ -139,6 +139,25 @@
     #rightInspectorPane.collapsed #inspectorHead,
     #rightInspectorPane.collapsed #rightInspectorHead { display: none; }
     #rightInspectorPane.resizing { transition: none; }
+    #inspectorCardLink {
+      position: absolute;
+      top: var(--card-link-y, 0px);
+      left: calc(0px - var(--card-link-gap, 0px));
+      width: calc(var(--card-link-gap, 0px) + 6px);
+      height: 2px;
+      transform: translateY(-50%);
+      background: linear-gradient(90deg, rgb(16 185 129 / .45), rgb(16 185 129 / .25) calc(100% - 7px), transparent);
+      box-shadow: 0 0 5px rgb(16 185 129 / .14);
+      border-radius: 999px;
+      pointer-events: none;
+      visibility: hidden;
+      opacity: 0;
+    }
+    #inspectorCardLink.is-visible {
+      visibility: visible;
+      opacity: 1;
+    }
+    #rightInspectorPane.collapsed #inspectorCardLink { display: none; }
     #inspectorResizeHandle {
       position: absolute;
       left: -2px;
@@ -216,6 +235,7 @@
     }
     #leftFolderSidebar.collapsed #sidebarResizeHandle { display: none; }
     @media (max-width: 1100px) {
+      #inspectorCardLink { display: none; }
       #rightInspectorPane { width: 3rem; }
       #rightInspectorPane #inspectorBody,
       #rightInspectorPane #inspectorHead,
