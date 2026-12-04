@@ -214,12 +214,15 @@ function buildEnv(options = {}) {
     vm.runInContext(functionSource(folderSrc, name), ctx);
   }
 
+  vm.runInContext("let oneNoteReturnQuestions = null;", ctx);
+
   // 3. Load targeted functions from workbench.js (via eagleSource)
   for (const name of [
     "upsertLibraryItemsById",
     "openEagleContextMenu",
     "handleFolderTreeContextMenu",
     "goOneNote",
+    "prepareOneNoteReturn",
     "openOneNotePage",
     "startOneNoteAttempt",
     "openOneNotePractice",

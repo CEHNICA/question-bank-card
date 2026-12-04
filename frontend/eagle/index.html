@@ -1187,12 +1187,75 @@
       onclick="event.stopPropagation()"
     >
       <!-- 头部 -->
-      <div class="flex items-center justify-between px-5 py-3.5 border-b border-slate-100 bg-slate-50/80">
+      <div class="bkm-head flex items-center justify-between px-5 py-3.5 border-b border-slate-100 bg-slate-50/80">
         <div class="flex items-center gap-2">
           <span class="text-base font-bold text-slate-800">🧺 试题篮组卷与排版导出</span>
           <span id="basketModalCountBadge" class="text-xs px-2 py-0.5 rounded-full bg-emerald-100 text-emerald-800 font-bold font-mono">0 题</span>
         </div>
-        <button onclick="closeBasketExportModal()" class="bkm-close text-slate-400 hover:text-slate-600 p-1 rounded-md text-base">✕</button>
+        <!-- 右上角操作区：预览 + 悬停展开的「导出」菜单。按钮 id 保持不变，导出逻辑与忙碌态沿用。 -->
+        <div class="bkm-actions">
+          <button
+            id="exportPreviewBtn"
+            type="button"
+            onclick="openBasketPreview()"
+            class="bkm-btn"
+            title="按下面这套排版设置铺成一张张考卷纸：预览里看到的分页就是导出的分页"
+          >
+            <span id="exportPreviewBtnLabel">👁 预览 A4 试卷</span>
+          </button>
+          <div id="exportMenu" class="bkm-menu">
+            <button
+              id="exportMenuTrigger"
+              type="button"
+              class="bkm-btn bkm-btn-primary"
+              aria-haspopup="true"
+              title="鼠标移上来选择导出格式"
+            >
+              <span id="exportMenuTriggerLabel">📤 导出</span>
+              <span class="bkm-caret" aria-hidden="true">▾</span>
+            </button>
+            <div class="bkm-menu-panel" role="menu">
+              <div class="bkm-menu-inner">
+                <button id="exportWordBtn" type="button" role="menuitem" class="bkm-menu-item" onclick="runBasketExport('docx')">
+                  <span class="bkm-menu-icon">📝</span>
+                  <span><b>导出 Word</b><small>可继续编辑的 .docx</small></span>
+                </button>
+                <button id="exportPdfBtn" type="button" role="menuitem" class="bkm-menu-item" onclick="runBasketExport('pdf')">
+                  <span class="bkm-menu-icon">📄</span>
+                  <span><b id="exportPdfBtnLabel">导出 PDF（A4 分页）</b><small>分页与预览完全一致</small></span>
+                </button>
+                <div class="bkm-menu-sep"></div>
+                <button id="exportSplitBtn" type="button" role="menuitem" class="bkm-menu-item" onclick="runBasketExport('split')">
+                  <span class="bkm-menu-icon">📦</span>
+                  <span><b>分别导出题目卷与答案卷</b><small>打包成一个压缩包</small></span>
+                </button>
+              </div>
+            </div>
+          </div>
+          <button onclick="closeBasketExportModal()" class="bkm-close text-slate-400 hover:text-slate-600 p-1 rounded-md text-base" aria-label="关闭">✕</button>
+        </div>
+      </div>
+
+      <!-- 导出状态条：导出结果、文件去向与「打开文件夹 / 设置导出位置」固定在这里，不用滚到面板底部。 -->
+      <div class="bkm-status">
+        <p id="exportStatusLine" class="text-[11px] text-slate-500 leading-relaxed">排版与内容由题库正式排版引擎完成：Word 可继续编辑，PDF 为 A4 分页文件。</p>
+        <div id="exportSetFolderRow" class="hidden">
+          <a
+            id="exportSetFolderLink"
+            href="/settings#display"
+            class="bkm-btn bkm-btn-warn"
+            title="在「设置 → 显示与导出」里选一个导出文件夹，以后导出的文件会直接保存到那里"
+          >⚙ 设置导出位置</a>
+        </div>
+        <div id="exportOpenFolderRow" class="hidden">
+          <button
+            id="exportOpenFolderBtn"
+            type="button"
+            onclick="openBasketExportFolder(this)"
+            class="bkm-btn bkm-btn-soft"
+            title="打开保存导出文件的文件夹"
+          >📂 打开文件夹</button>
+        </div>
       </div>
 
       <!-- 主体内容 -->
@@ -1354,58 +1417,6 @@
                 <span>记入用题历史（同卷微调反复导出自动合并）</span>
               </label>
             </div>
-            <p id="exportStatusLine" class="text-[11px] text-slate-500 leading-relaxed">排版与内容由题库正式排版引擎完成：Word 可继续编辑，PDF 为 A4 分页文件。</p>
-            <div id="exportSetFolderRow" class="hidden pt-1">
-              <a
-                id="exportSetFolderLink"
-                href="/settings#display"
-                class="w-full py-1.5 px-3 bg-amber-50 hover:bg-amber-100 text-amber-800 border border-amber-200 rounded-lg text-xs font-medium transition-colors flex items-center justify-center gap-1.5"
-                title="在「设置 → 显示与导出」里选一个导出文件夹，以后导出的文件会直接保存到那里"
-              >⚙ 设置导出位置</a>
-            </div>
-            <div id="exportOpenFolderRow" class="hidden pt-1">
-              <button
-                id="exportOpenFolderBtn"
-                type="button"
-                onclick="openBasketExportFolder(this)"
-                class="w-full py-1.5 px-3 bg-emerald-50 hover:bg-emerald-100 text-emerald-700 border border-emerald-200 rounded-lg text-xs font-medium transition-colors flex items-center justify-center gap-1.5"
-                title="打开保存导出文件的文件夹"
-              >
-                <span>📂 打开文件夹</span>
-              </button>
-            </div>
-          </div>
-
-          <div class="space-y-2 pt-4 border-t border-slate-200">
-            <button
-              id="exportPreviewBtn"
-              onclick="openBasketPreview()"
-              class="w-full py-2 bg-white hover:bg-slate-100 text-slate-800 border border-slate-300 rounded-lg font-semibold transition-colors flex items-center justify-center gap-2"
-              title="按下面这套排版设置铺成一张张考卷纸：预览里看到的分页就是导出的分页"
-            >
-              <span id="exportPreviewBtnLabel">👁 预览 A4 试卷</span>
-            </button>
-            <button
-              id="exportPdfBtn"
-              onclick="runBasketExport('pdf')"
-              class="w-full py-2 bg-emerald-600 hover:bg-emerald-700 text-white rounded-lg font-semibold shadow-xs transition-colors flex items-center justify-center gap-2"
-            >
-              <span id="exportPdfBtnLabel">📄 导出 PDF（A4 分页）</span>
-            </button>
-            <button
-              id="exportWordBtn"
-              onclick="runBasketExport('docx')"
-              class="w-full py-2 bg-slate-800 hover:bg-slate-900 text-white rounded-lg font-semibold shadow-xs transition-colors flex items-center justify-center gap-2"
-            >
-              <span>📝 导出 Word（可继续编辑）</span>
-            </button>
-            <button
-              id="exportSplitBtn"
-              onclick="runBasketExport('split')"
-              class="w-full py-1.5 bg-white hover:bg-slate-100 text-slate-700 border border-slate-200 rounded-lg text-xs font-medium transition-colors"
-            >
-              📦 分别导出题目卷与答案卷
-            </button>
           </div>
         </div>
       </div>
@@ -2163,12 +2174,12 @@
           </div>
           <div class="rounded-xl border border-slate-200/80 bg-slate-50/60 p-3 space-y-2">
             <div class="text-[11px] font-bold text-slate-500">浏览导航与全局切换</div>
-            <div class="flex items-center justify-between"><span>进入录入题目界面</span><kbd class="eagle-kbd">Ctrl + I</kbd></div>
+            <div class="flex items-center justify-between"><span>进入录入题目界面（Alt+← 后退，Alt+→ 前进）</span><kbd class="eagle-kbd">Ctrl + I</kbd></div>
             <div class="flex items-center justify-between"><span>打开偏好与系统设置</span><kbd class="eagle-kbd">Ctrl + ,</kbd></div>
             <div class="flex items-center justify-between"><span>上一题 / 下一题 · 审题</span><kbd class="eagle-kbd">↑ / ↓ · Space</kbd></div>
             <div class="flex items-center justify-between"><span>在 OneNote 窗口内切换题目</span><kbd class="eagle-kbd">Ctrl + Alt + ↑ / ↓</kbd></div>
             <div class="flex items-center justify-between"><span>返回上一题 / 前进</span><kbd class="eagle-kbd">Ctrl + ← / Ctrl + →</kbd></div>
-            <div class="flex items-center justify-between"><span>撤销 / 重做整理（拖题进夹、挪夹）</span><kbd class="eagle-kbd">Ctrl + Z / Y</kbd></div>
+            <div class="flex items-center justify-between"><span>撤销最近操作 / 重做文件夹整理</span><kbd class="eagle-kbd">Ctrl + Z / Y</kbd></div>
           </div>
         </div>
         <div class="pt-2 border-t border-slate-100 flex items-center justify-between text-[11px] text-slate-500">

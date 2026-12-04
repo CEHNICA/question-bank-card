@@ -792,3 +792,57 @@
       }
     }
 
+
+    // 「导出」折叠菜单：悬停 / 键盘聚焦由 CSS 展开；这里补三件事——
+    // 1) 选了一项后立刻收起（鼠标仍停在上面时 :hover 会让它一直开着）；
+    // 2) 触屏没有悬停，点触发按钮切换展开；
+    // 3) 鼠标离开或点到菜单外，恢复默认折叠。
+    function initBasketExportMenu() {
+      const menu = document.getElementById('exportMenu');
+      if (!menu || menu.dataset.ready) return;
+      menu.dataset.ready = '1';
+      const trigger = document.getElementById('exportMenuTrigger');
+      const reset = () => {
+        menu.removeAttribute('data-collapsed');
+        menu.removeAttribute('data-open');
+        if (menu.contains(document.activeElement)) document.activeElement.blur();
+      };
+      menu.addEventListener('mouseleave', reset);
+      // 键盘 Tab 回到菜单时取消「已收起」状态，让它能再次展开（鼠标点击不走这里）。
+      menu.addEventListener('focusin', (event) => {
+        if (event.target.matches?.(':focus-visible')) menu.removeAttribute('data-collapsed');
+      });
+      menu.addEventListener('click', (event) => {
+        if (event.target.closest('.bkm-menu-item')) {
+          menu.setAttribute('data-collapsed', '1');
+          menu.removeAttribute('data-open');
+          document.activeElement?.blur?.();
+        }
+      });
+      if (trigger) {
+        trigger.addEventListener('click', () => {
+          if (menu.hasAttribute('data-open')) {
+            menu.removeAttribute('data-open');
+            menu.setAttribute('data-collapsed', '1');
+          } else {
+            menu.removeAttribute('data-collapsed');
+            menu.setAttribute('data-open', '1');
+          }
+        });
+      }
+      document.addEventListener('click', (event) => {
+        if (!menu.contains(event.target)) reset();
+      });
+      menu.addEventListener('keydown', (event) => {
+        if (event.key === 'Escape' && menu.contains(document.activeElement)) {
+          menu.setAttribute('data-collapsed', '1');
+          document.activeElement.blur();
+          event.stopPropagation();
+        }
+      });
+    }
+    if (document.readyState === 'loading') {
+      document.addEventListener('DOMContentLoaded', initBasketExportMenu);
+    } else {
+      initBasketExportMenu();
+    }

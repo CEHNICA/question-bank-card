@@ -116,7 +116,7 @@ test("Eagle 首屏先画首批、后台再补拉", async (t) => {
 
   await t.test("6. 用户中途改过筛选，补完必须重画一次", () => {
     const body = fnBody("refreshLibraryAfterBackgroundLoad");
-    assert.match(body, /if \(filterChanged\) \{\s*applyFilters\(\);/, "筛选变过要重画");
+    assert.match(body, /if \(filterChanged\) \{\s*applyFilters\(\{ preserveQuestionPosition: true \}\);/, "筛选变过要重画");
     assert.match(body, /filteredQuestions = computeFilteredQuestions\(\);/, "没变也要重算命中集合");
   });
 

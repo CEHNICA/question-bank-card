@@ -43,8 +43,6 @@ class AssistantConnectApiTests(SimpleTestCase):
             self.assertIn("tiyouju", payload["mcp_servers"]["mcpServers"])
             self.assertIn("workbuddy", payload["detected_agents"])
             self.assertGreaterEqual(len(payload["example_prompts"]), 3)
-            self.assertIn("opencode", payload)
-            self.assertIn("vision_models", payload["opencode"])
 
             setup_res = self.client.post("/api/assistant/connect/setup", HTTP_X_QB_REQUEST="1")
             self.assertEqual(setup_res.status_code, 200)

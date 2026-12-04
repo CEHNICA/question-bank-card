@@ -32,7 +32,7 @@ test("文件夹整理撤销栈", async (t) => {
     assert.match(html, /Ctrl\+Z 撤销/);
     assert.match(html, /undoLastFolderOrganizeAction\(\)/);
     assert.match(html, /redoLastFolderOrganizeAction\(\)/);
-    assert.match(html, /撤销 \/ 重做整理/);
+    assert.match(html, /撤销最近操作 \/ 重做文件夹整理/);
   });
 
   await t.test("2. 放入文件夹后 Ctrl+Z 能恢复题号归属", () => {
