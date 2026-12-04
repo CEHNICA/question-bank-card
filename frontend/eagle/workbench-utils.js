@@ -1577,6 +1577,16 @@
         const btn = document.getElementById(id);
         if (btn) btn.disabled = Boolean(busy);
       });
+      // 导出中：触发按钮置灰、菜单不再展开，文字换成「导出中…」，避免重复点击。
+      const menu = document.getElementById('exportMenu');
+      const trigger = document.getElementById('exportMenuTrigger');
+      const triggerLabel = document.getElementById('exportMenuTriggerLabel');
+      if (menu) {
+        if (busy) menu.setAttribute('data-busy', '1');
+        else menu.removeAttribute('data-busy');
+      }
+      if (trigger) trigger.disabled = Boolean(busy);
+      if (triggerLabel) triggerLabel.textContent = busy ? '⏳ 导出中…' : '📤 导出';
     }
 
     function convertQuestionDataToExportItem(q, idx) {
