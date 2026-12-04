@@ -9632,6 +9632,8 @@
           showToast(`标签落库失败(${res.status})：${txt.slice(0, 140)}`, 'error');
           return false;
         }
+        const result = await res.json();
+        recordTagUndo(result, [q.id]);
         await refreshQuestionFromServer(q);
         if (!deferRender) {
           renderRightInspector();
@@ -10977,6 +10979,7 @@
           return false;
         }
         const data = await res.json().catch(() => ({}));
+        recordTagUndo(data, ids);
         const revisions = data.revisions || {};
         for (const id of ids) {
           const q = questionsData.find(x => String(x.id) === id);
@@ -11661,7 +11664,41 @@
       return true;
     }
 
+    function recordTagUndo(data, ids) {
+      if (!data.operation_id) return;
+      commitFolderUndo({ label: '修改题目标签', undo: async () => {
+        await eagleApiPost('/api/library/tags/undo', { operation_id: data.operation_id }, '撤销标签失败');
+        for (const id of ids) {
+          const q = questionsData.find(item => item.id === id);
+          if (q) await refreshQuestionFromServer(q);
+        }
+        await reloadTagCatalogue();
+        renderRightInspector();
+        applyFilters({ preserveQuestionPosition: true });
+        renderFolderTree();
+      } }, true);
+    }
+
+    async function undoServerAction(entry) {
+      if (entry.busy) return false;
+      entry.busy = true;
+      try {
+        await entry.undo();
+        const index = folderOrganizeUndoStack.indexOf(entry);
+        if (index >= 0) folderOrganizeUndoStack.splice(index, 1);
+        showToast('已撤销：' + entry.label, 'success');
+        return true;
+      } catch (error) {
+        showToast(error.message || '撤销失败', 'error');
+        return false;
+      } finally {
+        entry.busy = false;
+      }
+    }
+
     function undoLastFolderOrganizeAction() {
+      const latest = folderOrganizeUndoStack[folderOrganizeUndoStack.length - 1];
+      if (latest?.undo) return undoServerAction(latest);
       const entry = folderOrganizeUndoStack.pop();
       if (!entry) {
         showToast('没有可撤销的整理操作', 'info');

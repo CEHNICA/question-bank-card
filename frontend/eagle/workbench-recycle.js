@@ -344,6 +344,18 @@
       }
     }
 
+    function recordQuestionTrashUndo(ids) {
+      commitFolderUndo({ label: '删除题目', undo: async () => {
+        const result = await postBatchIdsAction('/api/library/restore-batch', ids, '恢复题目失败', {
+          'Content-Type': 'application/json', 'X-QB-Request': '1'
+        });
+        ids = result.skipped.map(row => row.id);
+        await loadInitialLibraryData();
+        await refreshLibraryTrash();
+        if (result.skipped.length) throw new Error(result.skipped.map(row => row.reason).join('、'));
+      } }, true);
+    }
+
     async function moveQuestionsToTrash(qids) {
       try {
         const batches = splitIdBatches(qids, 500);
@@ -361,7 +373,11 @@
           if (!resp.ok || (data && data.ok === false)) {
             throw new Error((data && data.error) || '下架试题失败');
           }
-          if (Array.isArray(data.withdrawn)) withdrawnAll.push(...data.withdrawn);
+          if (Array.isArray(data.withdrawn) && data.withdrawn.length) {
+            const ids = data.withdrawn.slice();
+            withdrawnAll.push(...ids);
+            recordQuestionTrashUndo(ids);
+          }
           if (Array.isArray(data.skipped)) skippedAll.push(...data.skipped);
         }
         selectedQuestionIds.clear();
