@@ -1355,6 +1355,25 @@
               </label>
             </div>
             <p id="exportStatusLine" class="text-[11px] text-slate-500 leading-relaxed">排版与内容由题库正式排版引擎完成：Word 可继续编辑，PDF 为 A4 分页文件。</p>
+            <div id="exportSetFolderRow" class="hidden pt-1">
+              <a
+                id="exportSetFolderLink"
+                href="/settings#display"
+                class="w-full py-1.5 px-3 bg-amber-50 hover:bg-amber-100 text-amber-800 border border-amber-200 rounded-lg text-xs font-medium transition-colors flex items-center justify-center gap-1.5"
+                title="在「设置 → 显示与导出」里选一个导出文件夹，以后导出的文件会直接保存到那里"
+              >⚙ 设置导出位置</a>
+            </div>
+            <div id="exportOpenFolderRow" class="hidden pt-1">
+              <button
+                id="exportOpenFolderBtn"
+                type="button"
+                onclick="openBasketExportFolder(this)"
+                class="w-full py-1.5 px-3 bg-emerald-50 hover:bg-emerald-100 text-emerald-700 border border-emerald-200 rounded-lg text-xs font-medium transition-colors flex items-center justify-center gap-1.5"
+                title="打开保存导出文件的文件夹"
+              >
+                <span>📂 打开文件夹</span>
+              </button>
+            </div>
           </div>
 
           <div class="space-y-2 pt-4 border-t border-slate-200">
@@ -1443,6 +1462,13 @@
           预览与导出共用同一套排版引擎：这里看到的分页就是导出的分页。每道题下的「调整」只影响这一次组卷。
         </span>
         <div class="flex items-center gap-2 shrink-0">
+          <button
+            id="previewOpenFolderBtn"
+            type="button"
+            onclick="openBasketExportFolder(this)"
+            class="hidden px-2.5 py-1 bg-emerald-50 hover:bg-emerald-100 text-emerald-700 border border-emerald-200 rounded-md text-[11px] font-medium transition-colors"
+            title="打开保存导出文件的文件夹"
+          >📂 打开文件夹</button>
           <button
             id="previewExportWordBtn"
             onclick="runBasketExport('docx')"

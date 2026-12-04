@@ -696,6 +696,39 @@
       return items;
     }
 
+    function setExportOpenFolderVisible(visible) {
+      const show = Boolean(visible);
+      const row = document.getElementById('exportOpenFolderRow');
+      if (row) row.classList.toggle('hidden', !show);
+      const previewBtn = document.getElementById('previewOpenFolderBtn');
+      if (previewBtn) previewBtn.classList.toggle('hidden', !show);
+    }
+
+    // 文件走了浏览器下载（没设导出目录，或目录写入失败回退）：页面不知道文件落在哪，
+    // 只能照实说，并给出「设置导出位置」入口。
+    function setExportSetFolderVisible(visible) {
+      const row = document.getElementById('exportSetFolderRow');
+      if (row) row.classList.toggle('hidden', !visible);
+    }
+
+    async function openBasketExportFolder(btn) {
+      if (btn) btn.disabled = true;
+      try {
+        const data = await eagleApiPost(
+          '/api/export-preferences/open',
+          { target: 'directory' },
+          '打不开导出文件夹，请检查文件夹是否还在。'
+        );
+        if (!data?.opened) {
+          throw new Error('这个位置打不开，请检查文件夹是否还在。');
+        }
+      } catch (error) {
+        showToast((error && error.message) || '打不开导出文件夹', 'error');
+      } finally {
+        if (btn) btn.disabled = false;
+      }
+    }
+
     async function runBasketExport(format) {
       if (basketQuestionIds.size === 0) {
         showToast('试题篮为空，请先选题再组卷导出！', 'error');
@@ -709,6 +742,8 @@
       const title = (document.getElementById('paperMainTitle')?.value || '练习').trim() || '练习';
       const ids = Array.from(basketQuestionIds);
       setExportBusy(true);
+      setExportOpenFolderVisible(false);
+      setExportSetFolderVisible(false);
       setExportStatus('正在读取题目原文并排版，请稍等…');
       try {
         const items = await loadExportItems(ids);
@@ -736,12 +771,20 @@
         const suffix = result.warning ? `（${result.warning}）` : '';
         if (result.saved) {
           setExportStatus(`已导出 ${count} 道题${suffix}，文件在 ${result.path}`, 'ok');
+          setExportOpenFolderVisible(true);
         } else {
-          setExportStatus(`已导出 ${count} 道题${suffix}：${result.filename}`, 'ok');
+          setExportStatus(
+            `已导出 ${count} 道题${suffix}：${result.filename}。文件由浏览器下载，通常在系统的“下载”文件夹（请看浏览器的下载记录）；想让文件直接保存到指定位置，请先设置导出文件夹。`,
+            'ok'
+          );
+          setExportOpenFolderVisible(false);
+          setExportSetFolderVisible(true);
         }
         showToast(`${format === 'pdf' ? 'PDF' : format === 'split' ? '题目卷+答案卷' : 'Word'} 导出完成`, 'success');
       } catch (error) {
         const message = error && error.message ? error.message : '导出失败，请重试';
+        setExportOpenFolderVisible(false);
+        setExportSetFolderVisible(false);
         setExportStatus(message, 'error');
         showToast(message, 'error');
       } finally {
