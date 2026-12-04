@@ -13790,10 +13790,12 @@
         ? ` data-tip-title="${tipTitle}"${tipBody ? ` data-tip-body="${tipBody}"` : ''} data-tip-when-truncated="1"${alwaysShowTip ? ' data-tip-always="1"' : ''}`
         : '';
       const isMethodTag = node.type === 'tag' && node.tagKind === 'method';
-      const activeCls = isActive && isMethodTag
-        ? 'bg-violet-50 text-violet-900 font-semibold'
+      const activeCls = isActive
+        ? (isMethodTag ? 'bg-violet-50 text-violet-900 font-semibold' : 'bg-slate-100 text-slate-900 font-semibold')
         : 'text-slate-600 hover:bg-slate-100';
-      const countCls = isActive && isMethodTag ? 'text-violet-700' : 'text-slate-400';
+      const countCls = isActive
+        ? (isMethodTag ? 'text-violet-700' : 'text-slate-700')
+        : 'text-slate-400';
       let tagDot = '';
       if (node.type === 'tag' && node.tagId) {
         const meta = tagCatalogue.find(t => String(t.id) === String(node.tagId));
@@ -14731,20 +14733,20 @@
         const n = folderNodeRegistry.get(el.id.slice('ftree-'.length));
         const isMethod = Boolean(n && n.type === 'tag' && n.tagKind === 'method');
         el.classList.remove(
-          'bg-violet-50', 'text-violet-900', 'font-semibold'
+          'bg-slate-100', 'text-slate-900', 'bg-violet-50', 'text-violet-900', 'font-semibold'
         );
         el.classList.add('text-slate-600', 'hover:bg-slate-100');
         const cntEl = el.lastElementChild;
         if (cntEl) {
-          cntEl.classList.remove('text-violet-700');
+          cntEl.classList.remove('text-slate-700', 'text-violet-700');
           cntEl.classList.add('text-slate-400');
         }
-        if (el === targetEl && isMethod) {
+        if (el === targetEl) {
           el.classList.remove('text-slate-600', 'hover:bg-slate-100');
-          el.classList.add('bg-violet-50', 'text-violet-900', 'font-semibold');
+          el.classList.add(isMethod ? 'bg-violet-50' : 'bg-slate-100', isMethod ? 'text-violet-900' : 'text-slate-900', 'font-semibold');
           if (cntEl) {
             cntEl.classList.remove('text-slate-400');
-            cntEl.classList.add('text-violet-700');
+            cntEl.classList.add(isMethod ? 'text-violet-700' : 'text-slate-700');
           }
         }
       });
