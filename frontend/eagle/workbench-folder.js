@@ -614,6 +614,29 @@
       });
     }
 
+    function confirmDeleteDetachedFolders() {
+      const list = readUserFolders();
+      if (!list.length || typeof buildUserFolderChildMap !== 'function') return;
+      const { childMap } = buildUserFolderChildMap(list);
+      const roots = childMap.get('__detached__') || [];
+      if (!roots.length) return;
+      let totalNodes = 0;
+      roots.forEach(r => {
+        totalNodes += collectFolderSubtreeIds(list, r.id).size;
+      });
+      openDeleteConfirmModal({
+        tone: 'warning',
+        title: '确认删除「原资料已归档」下的全部文件夹',
+        summary: `原资料已归档或已删除，确定要将其下的 ${roots.length} 组文件夹（共 ${totalNodes} 个节点）移入回收站吗？清空后该分组会自动消失。`,
+        impacts: [
+          '仅移走失去原资料归属的自建文件夹，不会删除正式题库中的原始试题',
+          '移入回收站后仍可按 Ctrl+Z 撤销，或在左下角「🗑️ 回收站」恢复或彻底清除'
+        ],
+        confirmLabel: '全部移入回收站',
+        onConfirm: async () => moveDetachedFoldersToTrash()
+      });
+    }
+
     function confirmDeleteCustomSmartFolder(customId) {
       const list = readCustomSmartFolders();
       const item = list.find(x => x.id === customId);

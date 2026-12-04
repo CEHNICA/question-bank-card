@@ -219,39 +219,51 @@
       });
     }
 
-    function moveUserFolderToTrash(folderId) {
+    function moveUserFolderRootsToTrash(folderIds, undoLabel, toastMessage) {
       const list = readUserFolders();
-      const rootItem = list.find(x => x.id === folderId);
-      if (!rootItem) return;
-      const undoToken = beginFolderUndo('删除文件夹「' + rootItem.name + '」');
-      const subtree = collectFolderSubtreeIds(list, folderId);
-      const itemsToTrash = list.filter(x => subtree.has(x.id));
+      const targetIds = Array.from(new Set((folderIds || []).map(String).filter(Boolean)));
+      const roots = targetIds.map(id => list.find(x => x.id === id)).filter(Boolean);
+      if (!roots.length) return 0;
+
+      const undoToken = beginFolderUndo(undoLabel || `删除文件夹「${roots[0].name}」`);
+      const removedAll = new Set();
       const trash = readLocalTrash();
-      trash.folders.unshift({
-        trashId: 'tr_uf_' + Date.now() + '_' + Math.random().toString(36).slice(2, 6),
-        deletedAt: new Date().toISOString(),
-        rootId: rootItem.id,
-        rootName: rootItem.name,
-        originalParentId: rootItem.parentId || null,
-        items: itemsToTrash
+      const nowIso = new Date().toISOString();
+
+      roots.forEach(rootItem => {
+        if (removedAll.has(rootItem.id)) return;
+        const subtree = collectFolderSubtreeIds(list, rootItem.id);
+        const itemsToTrash = list.filter(x => subtree.has(x.id));
+        subtree.forEach(id => removedAll.add(id));
+        trash.folders.unshift({
+          trashId: 'tr_uf_' + Date.now() + '_' + Math.random().toString(36).slice(2, 6),
+          deletedAt: nowIso,
+          rootId: rootItem.id,
+          rootName: rootItem.name,
+          originalParentId: rootItem.parentId || null,
+          items: itemsToTrash
+        });
       });
+
       writeLocalTrash(trash);
       if (typeof readDocPlacements === 'function' && typeof writeDocPlacements === 'function') {
         const placements = readDocPlacements();
         let placementChanged = false;
         Object.keys(placements).forEach(docId => {
           const pid = placements[docId] && placements[docId].parentId;
-          if (pid && subtree.has(pid)) {
+          if (pid && removedAll.has(pid)) {
             delete placements[docId];
             placementChanged = true;
           }
         });
         if (placementChanged) writeDocPlacements(placements);
       }
-      writeUserFolders(list.filter(x => !subtree.has(x.id)));
+      writeUserFolders(list.filter(x => !removedAll.has(x.id)));
       commitFolderUndo(undoToken, true);
 
-      if (filterState.userFolderId && subtree.has(filterState.userFolderId)) {
+      const activeRemoved = filterState.userFolderId && removedAll.has(filterState.userFolderId);
+      const groupDetachedActive = folderTreeState.activeId === 'group:detached' && roots.length === targetIds.length;
+      if (activeRemoved || groupDetachedActive) {
         filterState.userFolderId = '';
         filterState.folderType = 'all';
         folderTreeState.activeId = 'all';
@@ -261,7 +273,32 @@
       }
       renderInlineActiveChips();
       if (filterState.folderType === 'trash') renderRecycleBinPanel();
-      showToast(`已将文件夹「${rootItem.name}」移入回收站（Ctrl+Z 撤销）`, 'info');
+      showToast(toastMessage || `已将文件夹「${roots[0].name}」移入回收站（Ctrl+Z 撤销）`, 'info');
+      return roots.length;
+    }
+
+    function moveUserFolderToTrash(folderId) {
+      const list = readUserFolders();
+      const rootItem = list.find(x => x.id === folderId);
+      if (!rootItem) return;
+      moveUserFolderRootsToTrash(
+        [folderId],
+        '删除文件夹「' + rootItem.name + '」',
+        `已将文件夹「${rootItem.name}」移入回收站（Ctrl+Z 撤销）`
+      );
+    }
+
+    function moveDetachedFoldersToTrash() {
+      const list = readUserFolders();
+      if (!list.length || typeof buildUserFolderChildMap !== 'function') return 0;
+      const { childMap } = buildUserFolderChildMap(list);
+      const roots = (childMap.get('__detached__') || []).map(x => x.id);
+      if (!roots.length) return 0;
+      return moveUserFolderRootsToTrash(
+        roots,
+        '清空「原资料已归档」分组',
+        `已将「原资料已归档」中的 ${roots.length} 组文件夹移入回收站（Ctrl+Z 撤销）`
+      );
     }
 
     function moveCustomSmartFolderToTrash(customId) {

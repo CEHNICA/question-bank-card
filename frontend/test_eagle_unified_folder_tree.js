@@ -250,6 +250,7 @@ function createUnifiedTreeHarness(initialState = {}) {
     fnBody("reorderUnifiedSiblingNode"),
     fnBody("expandFolderAncestors"),
     fnBody("getUserFolderFullPath"),
+    fnBody("moveUserFolderRootsToTrash"),
     fnBody("moveUserFolderToTrash"),
     fnBody("getFolderDropZoneFromEvent"),
     fnBody("resolveFolderDropZone"),

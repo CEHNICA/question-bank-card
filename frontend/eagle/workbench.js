@@ -5709,6 +5709,17 @@
         html += '</div>';
         html += treeMenuDivider();
         html += treeSortMenuBlock();
+      } else if (node.id === 'group:detached') {
+        const detachedRoots = typeof buildUserFolderTreeNodesForParent === 'function'
+          ? buildUserFolderTreeNodesForParent('__detached__', null)
+          : (node.children || []);
+        html += treeMenuHeader('分组：' + escapeHtml(node.label));
+        html += '<div class="space-y-0.5">';
+        html += treeMenuItem('\u{1F4C2}', folderTreeState.expanded.has(nodeId) ? '收起此分组' : '展开查看其中文件夹', "toggleFolderNode('" + safeNodeId + "'); hideEagleContextMenu();");
+        if (detachedRoots.length > 0) {
+          html += treeMenuItem('\u{1F5D1}\u{FE0F}', '删除全部（移入回收站）...', 'hideEagleContextMenu(); confirmDeleteDetachedFolders();');
+        }
+        html += '</div>';
       } else {
         const groupIsTags = node.id === 'group:knowledge' || node.id === 'group:method';
         html += treeMenuHeader((groupIsTags ? '标签分组：' : '文件夹：') + escapeHtml(node.label));

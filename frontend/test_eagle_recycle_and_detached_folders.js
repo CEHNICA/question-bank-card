@@ -398,4 +398,97 @@ test("PR #55：回收站改版 + 随资料归档文件夹归位与防散落根�
     assert.deepEqual(JSON.parse(store.get("eagle_user_folders_v1")).map((x) => x.id), ["uf_root"]);
     assert.equal(toasts[0]?.tone, "success");
   });
+
+  await t.test("7. 「原资料已归档」分组支持一键整组删除（移入回收站），清空后分组消失且不影响正常文件夹", async () => {
+    const store = new Map([
+      ["eagle_user_folders_v1", JSON.stringify([
+        { id: "uf_root", name: "正常文件夹", parentId: null, questionIds: [] },
+        { id: "uf_det1", name: "旧书第一章", parentId: "book:gone_book", questionIds: ["q1"] },
+        { id: "uf_det1_sub", name: "1.1 小节", parentId: "uf_det1", questionIds: [] },
+        { id: "uf_det2", name: "旧卷子夹", parentId: "paper:gone_paper", questionIds: [] },
+      ])],
+      ["eagle_trash_v1", JSON.stringify({ folders: [], smartFolders: [] })],
+    ]);
+    let confirmCfg = null;
+    const toasts = [];
+    const ctx = {
+      console, Map, Set, Array, String, Number, Boolean, Math, JSON, Date,
+      USER_FOLDERS_STORAGE_KEY: "eagle_user_folders_v1",
+      EAGLE_TRASH_STORAGE_KEY: "eagle_trash_v1",
+      papersData: [],
+      questionsData: [],
+      favoritesSet: new Set(),
+      tagCatalogue: [],
+      folderNodeRegistry: new Map(),
+      folderParentRegistry: new Map(),
+      textbookChapterOf: new Map(),
+      textbookSectionOf: new Map(),
+      folderTreeState: { expanded: new Set(["section:folders", "group:detached"]), activeId: "group:detached", search: "" },
+      filterState: { folderType: "group", userFolderId: "" },
+      readUserFolders: () => JSON.parse(store.get("eagle_user_folders_v1") || "[]"),
+      writeUserFolders: (v) => store.set("eagle_user_folders_v1", JSON.stringify(v)),
+      readLocalTrash: () => JSON.parse(store.get("eagle_trash_v1") || '{"folders":[],"smartFolders":[]}'),
+      writeLocalTrash: (v) => store.set("eagle_trash_v1", JSON.stringify(v)),
+      readDocPlacements: () => ({}),
+      writeDocPlacements: () => {},
+      readDocFolderOverrides: () => ({}),
+      readCustomSmartFolders: () => [],
+      buildCustomSmartFolderTreeNodes: () => [],
+      buildTagTreeNodes: () => [],
+      countQuestionsForTagIdSet: () => 0,
+      buildPaperTreeNodes: () => [],
+      buildTextbookTreeNodes: () => [],
+      buildPlacedDocTreeNodesForParent: () => [],
+      assignTextbookChapters: () => {},
+      getHeartIconSvg: () => "",
+      resolveRecentWindowKey: (k) => k || "30d",
+      readPreferredRecentWindow: () => "30d",
+      countRecentViewedQuestions: () => 0,
+      recentWindowLabel: () => "近 30 天",
+      getExplicitFolderSortMode: () => "",
+      resolveFolderSortMode: () => "name",
+      folderCreatedAtMs: () => 0,
+      formatFolderCreatedLabel: () => "",
+      sortFolderTreeNodes: (nodes) => nodes,
+      folderIconFor: (_id, hasKids) => (hasKids ? "📂" : "📁"),
+      beginFolderUndo: () => "tok",
+      commitFolderUndo: () => {},
+      applyFilters: () => {},
+      renderFolderTree: () => {},
+      renderInlineActiveChips: () => {},
+      renderRecycleBinPanel: () => {},
+      openDeleteConfirmModal: (cfg) => { confirmCfg = cfg; },
+      showToast: (msg, tone) => { toasts.push({ msg, tone }); },
+    };
+    const fns = [
+      "isSystemFolderParentId",
+      "isActiveSystemFolderParentId",
+      "collectFolderSubtreeIds",
+      "collectUserFolderQuestionIds",
+      "buildUserFolderChildMap",
+      "buildUserFolderTreeNodesForParent",
+      "buildUserFolderTreeNodes",
+      "getFolderTreeRoots",
+      "moveUserFolderRootsToTrash",
+      "moveDetachedFoldersToTrash",
+      "confirmDeleteDetachedFolders",
+    ].map((n) => functionSource(html, n));
+    fns.forEach((f, idx) => assert.ok(f, `缺少函数 ${idx}`));
+    vm.runInNewContext(fns.join("\n\n"), ctx);
+
+    assert.match(html, /node\.id === 'group:detached'[\s\S]{0,800}confirmDeleteDetachedFolders\(\)/);
+    ctx.confirmDeleteDetachedFolders();
+    assert.ok(confirmCfg, "右键清空「原资料已归档」应弹出确认框");
+    assert.match(confirmCfg.summary, /2 组文件夹（共 3 个节点）/);
+    await confirmCfg.onConfirm();
+
+    const remaining = JSON.parse(store.get("eagle_user_folders_v1"));
+    assert.deepEqual(remaining.map((x) => x.id), ["uf_root"], "只保留正常根文件夹");
+    const trash = JSON.parse(store.get("eagle_trash_v1"));
+    assert.equal(trash.folders.length, 2, "两组孤儿文件夹子树均已进入回收站");
+    const foldersSection = ctx.getFolderTreeRoots().find((r) => r.id === "section:folders");
+    assert.ok(!foldersSection.children.some((c) => c.id === "group:detached"), "清空后「原资料已归档」分组应从目录树消失");
+    assert.equal(ctx.folderTreeState.activeId, "all", "当前激活节点为 group:detached 时应自动切回全部");
+    assert.equal(toasts[0]?.tone, "info");
+  });
 });
