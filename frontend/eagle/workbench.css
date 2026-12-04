@@ -3216,7 +3216,8 @@
       border-radius: 7px;
       transition: background-color 120ms ease, color 120ms ease, box-shadow 120ms ease;
     }
-    #folderTreeContainer [id^="ftree-"]:not([id^="ftree-section:"]):hover {
+    #folderTreeContainer [id^="ftree-"]:not([id^="ftree-section:"]):hover,
+    #folderTreeContainer [id^="ftree-"]:not([id^="ftree-section:"]).bg-slate-100 {
       background-color: rgba(15, 23, 42, 0.05);
     }
     #folderTreeContainer [id^="ftree-"]:not([id^="ftree-section:"]).bg-emerald-50 {
