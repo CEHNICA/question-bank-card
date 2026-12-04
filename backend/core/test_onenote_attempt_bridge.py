@@ -35,6 +35,10 @@ function Get-PageContent($one, $id) {
 }
 function Has-VisibleOneNoteFrame { return $true }
 function Show-OneNoteForeground { return $true }
+function Set-OneNoteQuestionViewport($one, $pageId) {
+  if ($f.failViewport) { throw 'fake viewport failure' }
+  return ($pageId -eq '{page}')
+}
 $one = New-Object PSObject
 $one | Add-Member ScriptMethod UpdatePageContent {param($xml) $script:Writes += $xml}
 $one | Add-Member ScriptMethod NavigateTo {
@@ -75,6 +79,18 @@ class OneNoteAttemptBridgeTests(SimpleTestCase):
             )
             self.assertEqual(run.returncode, 0, run.stderr.decode(errors="replace"))
             return json.loads(run.stdout)
+
+    def test_page_navigation_applies_default_viewport_only_to_page_jumps(self):
+        page = self.invoke("navigate", {"id": "{page}"})["data"]
+        self.assertTrue(page["viewport_applied"])
+
+        attempt = self.invoke("navigate", {"id": "{page}", "objectId": "{attempt}"})["data"]
+        self.assertTrue(attempt["object_navigated"])
+        self.assertFalse(attempt["viewport_applied"])
+
+        partial = self.invoke("navigate", {"id": "{page}"}, failViewport=True)["data"]
+        self.assertTrue(partial["navigated"])
+        self.assertFalse(partial["viewport_applied"])
 
     @staticmethod
     def snapshots(year):
