@@ -405,21 +405,6 @@ class FrozenRuntimeTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "不支持的内部角色"):
             internal_runtime._run("arbitrary-command", [])
 
-    def test_opencode_window_role_and_offline_katex_script_inlining(self):
-        import opencode_window
-
-        katex_dir = opencode_window.resolve_katex_dir()
-        self.assertIsNotNone(katex_dir)
-        script = opencode_window.build_katex_injection_script(str(katex_dir))
-        self.assertIn("data:font/woff2;base64,", script)
-        self.assertNotIn('format("truetype")', script)
-        self.assertIn("[data-markdown-block]", script)
-        self.assertIn("renderMathInElement", script)
-        with patch.object(opencode_window, "main", return_value=0) as mock_main:
-            rc = internal_runtime._run("opencode-window", ["--launch-file", "C:/tmp/fake.json"])
-        self.assertEqual(rc, 0)
-        mock_main.assert_called_once_with(["--launch-file", "C:/tmp/fake.json"])
-
 
 if __name__ == "__main__":
     unittest.main()

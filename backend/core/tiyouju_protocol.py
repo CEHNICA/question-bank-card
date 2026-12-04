@@ -15,7 +15,6 @@ import os
 import re
 import subprocess
 import sys
-import threading
 import time
 import urllib.error
 import urllib.parse
@@ -37,19 +36,6 @@ FROZEN = bool(getattr(sys, "frozen", False))
 
 # 显式绕过系统代理，防止本机 127.0.0.1 回环请求被系统代理拦截返回 502。
 _LOCAL_OPENER = urllib.request.build_opener(urllib.request.ProxyHandler({}))
-
-
-def _allow_foreground_activation() -> None:
-    """在用户点击协议链接的前台权限还有效时，允许本机后续进程拉起窗口到最前。"""
-    if sys.platform != "win32":
-        return
-    try:
-        import ctypes
-
-        # ASFW_ANY = -1
-        ctypes.windll.user32.AllowSetForegroundWindow(-1)
-    except Exception:  # noqa: BLE001 - 置前放行失败不影响后续流程
-        pass
 
 
 def parse_protocol_action(uri: str) -> dict | None:
@@ -109,16 +95,6 @@ def parse_protocol_action(uri: str) -> dict | None:
             "url": pack_url,
             "title": str((params.get("title") or [""])[0]).strip(),
             "pack_id": str((params.get("pack_id") or [""])[0]).strip(),
-        }
-
-    if host == "ai-correct":
-        question_id = str((params.get("question") or [""])[0]).strip()
-        if not question_id:
-            return None
-        return {
-            "action": "ai_correct",
-            "question": question_id,
-            "practice": str((params.get("practice") or [""])[0]).strip(),
         }
 
     return None
@@ -209,7 +185,7 @@ def consume_deep_link() -> dict | None:
             action = str(payload.get("action") or "").strip()
             if qid:
                 found = {"q": qid, "ts": payload.get("ts")}
-            elif action in {"import_pack", "community_auth", "practice", "ai_correct"}:
+            elif action in {"import_pack", "community_auth", "practice"}:
                 found = dict(payload)
         except (OSError, ValueError, TypeError) as exc:
             logger.debug("读取深链失败 (%s): %s", path, exc)
@@ -262,7 +238,7 @@ def handle_community_auth(action: dict) -> bool:
     return True
 
 
-def dispatch_protocol_action(uri: str, *, run_ai_sync: bool = False) -> dict | None:
+def dispatch_protocol_action(uri: str) -> dict | None:
     """解析并执行深链队列写入（含 community-auth 加密落盘），供启动器与协议入口共用。"""
     action = parse_protocol_action(uri)
     if not action:
@@ -283,68 +259,7 @@ def dispatch_protocol_action(uri: str, *, run_ai_sync: bool = False) -> dict | N
                 "pack_id": action.get("pack_id", ""),
             }
         )
-    elif kind == "ai_correct":
-        # 题有据已经在跑就直接执行；冷启动时服务还没起来，才写进 deep-link 留给开机流程接手。
-        if find_running_port() is not None:
-            if run_ai_sync:
-                run_ai_correct(action)
-            else:
-                threading.Thread(target=run_ai_correct, args=(action,), name="opencode-ai-correct", daemon=True).start()
-        else:
-            queue_deep_link(
-                {"action": "ai_correct", "question": action.get("question", ""), "practice": action.get("practice", "")}
-            )
     return action
-
-
-def notify_user(message: str, *, error: bool = False) -> None:
-    """点链接的人正在 OneNote 里，看不到题有据窗口，所以失败要弹出来说清楚。"""
-    if sys.platform != "win32":
-        return
-    try:
-        import ctypes
-
-        flags = 0x10 if error else 0x40  # MB_ICONERROR / MB_ICONINFORMATION
-        ctypes.windll.user32.MessageBoxW(None, message, "题有据", flags)
-    except OSError:
-        pass
-
-
-def run_ai_correct(action: dict) -> bool:
-    """把「AI 订正答案」交给正在跑的题有据服务去做。
-
-    题有据服务负责建会话、发订正指令、开 OpenCode 对话界面；
-    这里只负责转交和把结果直接告诉用户。
-    """
-    _allow_foreground_activation()
-    port = find_running_port()
-    if port is None:
-        return False
-    payload = json.dumps(
-        {"question": str(action.get("question") or ""), "practice": str(action.get("practice") or "")}
-    ).encode("utf-8")
-    request = urllib.request.Request(
-        f"http://127.0.0.1:{port}/api/opencode/ai-correct",
-        data=payload,
-        headers={"Content-Type": "application/json"},
-        method="POST",
-    )
-    try:
-        with _LOCAL_OPENER.open(request, timeout=180) as response:
-            result = json.loads(response.read().decode("utf-8") or "{}")
-    except urllib.error.HTTPError as exc:
-        notify_user(f"没能叫起 OpenCode 订正（HTTP {exc.code}）。", error=True)
-        return False
-    except (urllib.error.URLError, TimeoutError, OSError, ValueError) as exc:
-        notify_user(f"没能叫起 OpenCode 订正：{exc}", error=True)
-        return False
-    if isinstance(result, dict) and result.get("ok"):
-        # 成功不弹窗：OpenCode 对话界面已经打开，批改结果就在那儿。
-        # 只有失败才打扰用户，沉默即故障。
-        return True
-    reason = result.get("error") if isinstance(result, dict) else ""
-    notify_user(str(reason or "OpenCode 订正没有成功。"), error=True)
-    return False
 
 
 def candidate_ports() -> list[int]:
@@ -425,21 +340,6 @@ def build_command_line() -> str:
         return f'"{exe}" "{window_launcher}" {URI_FLAG} "%1"'
     # 极端兜底：没有窗口脚本时仍可调起本模块，但 main() 也不再外开浏览器。
     return f'"{exe}" "{SCRIPT_PATH}" "%1"'
-
-
-def is_registered() -> bool:
-    """只读检查 Windows 注册表里是否已经登记了 tiyouju:// 自定义协议。"""
-    if sys.platform != "win32":
-        return False
-    import winreg
-
-    cmd_key_path = rf"Software\Classes\{SCHEME}\shell\open\command"
-    try:
-        with winreg.OpenKey(winreg.HKEY_CURRENT_USER, cmd_key_path) as cmd_key:
-            value, _ = winreg.QueryValueEx(cmd_key, "")
-            return bool(value and URI_FLAG in str(value))
-    except OSError:
-        return False
 
 
 def ensure_registered() -> bool:
@@ -545,22 +445,13 @@ def handle_uri(uri: str, *, open_browser: bool = False) -> bool:
     默认不外开浏览器。正常回跳应由窗口启动器置前题有据；只有显式
     ``open_browser=True``（无窗口环境）才用 webbrowser 打开 /eagle?q=。
     """
-    running_port = find_running_port()
-    action = dispatch_protocol_action(uri, run_ai_sync=running_port is not None)
-    action_name = str(action.get("action") or "") if action else ""
-    question_id = str(action.get("q") or "").strip() if action and action_name == "question" else None
+    action = dispatch_protocol_action(uri)
+    question_id = str(action.get("q") or "").strip() if action and action.get("action") == "question" else None
 
-    port = running_port if running_port is not None else ensure_server_running()
+    port = ensure_server_running()
     if port is None:
         logger.error("未能连接或启动题有据本地服务 (uri=%s)", uri)
         return False
-
-    if action_name == "ai_correct":
-        if running_port is None:
-            # 刚完成冷拉起时如果 deep-link 还没被消化，这里兜底清掉并同步调用一次。
-            consume_deep_link()
-            return run_ai_correct(action or {})
-        return True
 
     if not open_browser:
         return True

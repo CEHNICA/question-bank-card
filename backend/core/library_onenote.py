@@ -27,7 +27,7 @@ from django.shortcuts import get_object_or_404
 from django.utils import timezone
 from django.views.decorators.csrf import csrf_exempt
 
-from . import library, library_folders, opencode_correction, qtypes
+from . import library, library_folders, qtypes
 from .models import PublishedQuestion
 
 logger = logging.getLogger("core.onenote")
@@ -767,26 +767,20 @@ def _span(text: str, *, size: str = "11.0pt", color: str = "#1E293B", bold: bool
     return f'<span style="font-family:微软雅黑;font-size:{size};color:{color};{weight}">{html.escape(_xml_safe(text))}</span>'
 
 
-def _question_rows(
-    publication: PublishedQuestion, png: bytes | None, *, header_label: str = "", correction_url: str = ""
-) -> list[str]:
+def _question_rows(publication: PublishedQuestion, png: bytes | None, *, header_label: str = "") -> list[str]:
     """构造一组 OneNote Outline 内部的行（回跳链接、可选刷次标头与题面图/文字兜底）。"""
     content = publication.content or {}
     link = html.escape(backlink_url(publication), quote=True)
     rows: list[str] = []
-    home_link = f'<a href="{link}">{_span("在题有据中打开此题", size="10.0pt", color="#4B5563")}</a>'
-    if correction_url:
-        correction_link = (
-            f'<a href="{html.escape(correction_url, quote=True)}">'
-            f"{_span(opencode_correction.LINK_LABEL, size='10.0pt', color='#B45309')}</a>"
-        )
-        home_link = f"{home_link}&nbsp;&nbsp;{correction_link}"
     if header_label:
         rows.append(
-            _text_oe(f"{_span(header_label, size='11.0pt', color='#047857', bold=True)}&nbsp;&nbsp;{home_link}")
+            _text_oe(
+                f"{_span(header_label, size='11.0pt', color='#047857', bold=True)}"
+                f'&nbsp;&nbsp;<a href="{link}">{_span("在题有据中打开此题", size="10.0pt", color="#4B5563")}</a>'
+            )
         )
     else:
-        rows.append(_text_oe(home_link))
+        rows.append(_text_oe(f'<a href="{link}">{_span("在题有据中打开此题", size="10.0pt", color="#4B5563")}</a>'))
 
     if png:
         rows.append(_image_oe(png))
@@ -821,12 +815,7 @@ def build_page_xml(
 
     题号和出处放在 OneNote 自己的大标题里。正文只留回跳链接和题面，手写写在下面的空白处。
     """
-    rows = _question_rows(
-        publication,
-        png,
-        header_label=header_label,
-        correction_url=opencode_correction.correction_link_url(publication, practice_id),
-    )
+    rows = _question_rows(publication, png, header_label=header_label)
     if practice_id:
         sort_link = f"{BACKLINK_SCHEME}://practice/{practice_id}"
         meta = ""
@@ -866,14 +855,8 @@ def build_page_xml(
 def build_attempt_outline_xml(
     publication: PublishedQuestion, png: bytes | None, *, x: float, y: float, header_label: str
 ) -> str:
-    """构造可追加到现有 OneNote 页面的独立 <one:Outline> 片段（带定位坐标与刷次标头）。
-
-    重做区也带「AI 订正答案」入口：这样功能上线前就建好的老页面，
-    下一次发起重做时也会出现这个链接，不必回改用户已经写过的原页面。
-    """
-    rows = _question_rows(
-        publication, png, header_label=header_label, correction_url=opencode_correction.correction_link_url(publication)
-    )
+    """构造可追加到现有 OneNote 页面的独立 <one:Outline> 片段（带定位坐标与刷次标头）。"""
+    rows = _question_rows(publication, png, header_label=header_label)
     return (
         f'<one:Outline xmlns:one="{ONE_NS}">'
         f'<one:Position x="{x:.1f}" y="{y:.1f}" z="0"/>'
@@ -1284,8 +1267,6 @@ def create_or_sync_page(publication: PublishedQuestion) -> dict[str, Any]:
         link_data = call_bridge("hyperlink", id=page_id)
         link = link_data.get("link", "")
     onenote_record = _new_page_record({**data, "link": link}, title, nb_name, sec_name)
-    if isinstance(existing_onenote, dict) and existing_onenote.get("opencode_session_id"):
-        onenote_record["opencode_session_id"] = str(existing_onenote["opencode_session_id"]).strip()
 
     _save_onenote_record(publication, onenote_record)
 

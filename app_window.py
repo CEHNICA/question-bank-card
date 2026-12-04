@@ -1930,17 +1930,14 @@ def _handle_protocol_uri(uri: str) -> int:
     except Exception as exc:  # noqa: BLE001 - 注册失败不能挡住回跳
         print(f"协议注册失败：{exc!r}", flush=True)
 
-    action = tiyouju_protocol.dispatch_protocol_action(uri, run_ai_sync=True)
+    action = tiyouju_protocol.dispatch_protocol_action(uri)
     question_id = str(action.get("q") or "").strip() if action and action.get("action") == "question" else None
     action_name = str(action.get("action") or "") if action else ""
 
     existing = launcher._running_instance()
     if existing:
-        focused = False if action_name == "ai_correct" else _focus_running_window()
+        focused = _focus_running_window()
         print(f"协议回跳：已通知运行中的窗口 action={action_name} q={question_id} focused={focused}", flush=True)
-        return 0
-    if action_name == "ai_correct" and tiyouju_protocol.find_running_port() is not None:
-        # 源码无壳模式后台服务已在运行，同步请求已在 dispatch_protocol_action 内完成。
         return 0
 
     # 尚未运行：本进程就是冷启动，不要再拉一份 exe。深链留给 Eagle 首屏消费。
@@ -2089,11 +2086,6 @@ def _main(arguments: list[str] | None = None) -> int:
                         # 冷启动时把 q 直接带进首屏；同时再写回一份，供轮询兜底。
                         protocol.queue_deep_link(pending["q"])
                         home = protocol.build_target_url(port, pending["q"])
-                    elif pending.get("action") == "ai_correct":
-                        # 冷启动点「AI 订正答案」：服务刚就绪，直接把这个动作做掉。
-                        threading.Thread(
-                            target=protocol.run_ai_correct, args=(pending,), name="opencode-ai-correct", daemon=True
-                        ).start()
                     elif pending.get("action"):
                         protocol.queue_deep_link(pending)
             except Exception as exc:  # noqa: BLE001
