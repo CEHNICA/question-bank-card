@@ -4,6 +4,22 @@
     let oneNoteBusyQid = '';
     let oneNoteBusyTimer = null;
     let oneNoteBusyToken = 0;
+    let oneNoteReturnQuestions = null;
+
+    function prepareOneNoteReturn(questionIds) {
+      const previous = oneNoteReturnQuestions;
+      const pending = new Set(questionIds.map(String));
+      oneNoteReturnQuestions = pending;
+      return () => {
+        if (oneNoteReturnQuestions === pending) oneNoteReturnQuestions = previous;
+      };
+    }
+
+    function consumeOneNoteReturn(qid) {
+      const samePractice = oneNoteReturnQuestions?.has(qid) ?? false;
+      oneNoteReturnQuestions = null;
+      return samePractice;
+    }
 
     const ONE_NOTE_CREATE_STEPS = [
       { title: '正在操作 OneNote', detail: '正在建页并打开' },
@@ -108,6 +124,7 @@
       // 统一交由本机后端通过 COM / 系统协议直接唤起 OneNote，不在前端点击 <a target="_blank">，
       // 避免 Edge/Chrome 应用窗口(--app)模式弹出多余的空白浏览器窗口。
       const token = showOneNoteBusy(qid, ONE_NOTE_OPEN_STEPS);
+      const cancelReturn = prepareOneNoteReturn([qid]);
       try {
         const payload = {};
         if (objectId) payload.object_id = String(objectId);
@@ -135,8 +152,10 @@
           showToast(message, 'success');
           return;
         }
+        cancelReturn();
         showToast(data.error || '未能唤起 OneNote', 'error');
       } catch (_) {
+        cancelReturn();
         showToast('打开 OneNote 失败，请确认 OneNote 已启动', 'error');
       } finally {
         hideOneNoteBusy(token);
@@ -150,6 +169,7 @@
       if (typeof markQuestionIntentionallyViewed === 'function') markQuestionIntentionallyViewed(qid);
       releaseAppTopmostForExternalApp();
       const token = showOneNoteBusy(qid, ONE_NOTE_CREATE_STEPS);
+      const cancelReturn = prepareOneNoteReturn([qid]);
       try {
         const hadNote = hasQuestionOneNote(q);
         const resp = await fetch(`${API_BASE}/api/library/${qid}/onenote/attempt`, {
@@ -159,6 +179,7 @@
         });
         const data = await resp.json().catch(() => ({}));
         if (!resp.ok || !data.ok) {
+          cancelReturn();
           showToast(data.error || '未能写入 OneNote 刷题区', 'error');
           return;
         }
@@ -172,6 +193,7 @@
           showToast(hadNote && latest && latest.label ? `已新增并打开「${latest.label}」重做区` : '已创建并打开 OneNote 笔记', 'success');
         }
       } catch (err) {
+        cancelReturn();
         showToast('写入 OneNote 笔记异常: ' + err.message, 'error');
       } finally {
         hideOneNoteBusy(token);
@@ -615,6 +637,7 @@
           hint: '小提示：OneNote 里 Ctrl+Alt+↑ / ↓ 切换题目',
         },
       ]);
+      const cancelReturn = prepareOneNoteReturn(selection.ids || []);
       try {
         const resp = await fetch(`${API_BASE}/api/library/onenote/practice`, {
           method: 'POST',
@@ -636,6 +659,7 @@
         }
         if (updated) refreshOneNoteFilterAndCounts();
         if (!resp.ok || !data.ok) {
+          cancelReturn();
           showError(data.error || '未能打开 OneNote 连续练习');
           return false;
         }
@@ -646,6 +670,7 @@
         );
         return true;
       } catch (_) {
+        cancelReturn();
         showError('OneNote 连续练习请求失败，请重试');
         return false;
       } finally {

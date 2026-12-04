@@ -1125,7 +1125,7 @@
             renderFolderTree();
             sortAndRenderPapers(currentPaperSort);
             renderRightInspector();
-            applyFilters();
+            applyFilters({ preserveQuestionPosition: true });
           }
           return changed;
         }
@@ -1477,7 +1477,8 @@
         }
         const qid = data && data.q ? String(data.q) : '';
         if (!qid) return false;
-        locateQuestionById(qid);
+        // 本窗口刚交给 OneNote 的题，回链只负责把窗口带回前台。
+        if (!consumeOneNoteReturn(qid)) locateQuestionById(qid);
         return true;
       } catch (_) {
         return false; // 回跳轮询失败时静默，下一轮再试
@@ -1867,7 +1868,27 @@
       void loadAutoTagBackgroundState();
       await loadRealData();
       const urlParams = new URLSearchParams(window.location.search);
-      const targetQid = urlParams.get('q');
+      const saved = performance.getEntriesByType('navigation')[0]?.type === 'back_forward' && history.state?.eagleReading;
+      if (saved) {
+        Object.assign(filterState, saved.filters);
+        folderTreeState.activeId = saved.folder;
+        for (const id of saved.selected) selectedQuestionIds.add(id);
+        if (saved.position && (libraryBackgroundPending || libraryOnDemandMode)) {
+          await fetchMissingLibraryQuestionsByIds([saved.position.active, saved.position.anchor.questionId]);
+        }
+        document.getElementById('globalSearchInput').value = filterState.keyword || '';
+        syncFilterDropdownStates();
+        renderFolderTree();
+        applyFilters();
+        resumeQuestionPosition(saved.position);
+      }
+      window.addEventListener('pagehide', () => {
+        history.replaceState({ ...history.state, eagleReading: {
+          position: readQuestionPosition(), filters: filterState, folder: folderTreeState.activeId,
+          selected: [...selectedQuestionIds]
+        } }, '');
+      });
+      const targetQid = !saved && urlParams.get('q');
       const rawReturnTo = urlParams.get('return_to') || '';
       const safeReturnTo = /^\/(?!\/)/.test(rawReturnTo) ? rawReturnTo : '';
       if (targetQid) {
@@ -3200,7 +3221,7 @@
     function refreshLibraryAfterBackgroundLoad() {
       const filterChanged = (JSON.stringify(filterState) !== libraryFilterSignature);
       if (filterChanged) {
-        applyFilters();
+        applyFilters({ preserveQuestionPosition: true });
         return;
       }
       filteredQuestions = computeFilteredQuestions();
@@ -3233,7 +3254,34 @@
       return (libraryBackgroundPending && pristine) ? libraryTotalCount : filteredQuestions.length;
     }
 
+    const folderReadingPositions = new Map();
+
+    function readQuestionPosition() {
+      const list = document.getElementById('questionListContainer');
+      if (!list || list.classList.contains('hidden') || !filteredQuestions.length) return null;
+      const anchor = captureQuestionListScroll(list);
+      const index = filteredQuestions.findIndex(q => q.id === currentActiveQuestionId);
+      const next = filteredQuestions[index + 1]?.id;
+      const previous = filteredQuestions[index - 1]?.id;
+      return { anchor, active: currentActiveQuestionId, next, previous, index };
+    }
+
+    function resumeQuestionPosition(position) {
+      if (!position || !filteredQuestions.length) return;
+      const list = document.getElementById('questionListContainer');
+      if (!list || list.classList.contains('hidden')) return;
+      const ids = new Set(filteredQuestions.map(q => q.id));
+      currentActiveQuestionId = [position.active, position.next, position.previous].find(id => ids.has(id))
+        || filteredQuestions[Math.min(Math.max(position.index, 0), filteredQuestions.length - 1)].id;
+      const anchor = { ...position.anchor };
+      if (anchor.questionId && !ids.has(anchor.questionId)) anchor.questionId = currentActiveQuestionId;
+      restoreQuestionListScroll(list, anchor);
+      focusQuestion(currentActiveQuestionId, { trackRecent: false });
+    }
+
     async function loadInitialLibraryData() {
+      const position = readQuestionPosition();
+      const folder = folderTreeState.activeId;
       questionsData.length = 0;
       loadedSourceQuestionIds.clear();
       libraryLoadGeneration += 1;
@@ -3245,6 +3293,13 @@
       libraryOnDemandLoading = false;
       resetServerLibrarySearchState();
       await loadRealData();
+      if (position && folder === folderTreeState.activeId) {
+        if (libraryBackgroundPending || libraryOnDemandMode) {
+          await fetchMissingLibraryQuestionsByIds([position.active, position.anchor.questionId, position.next, position.previous]);
+          applyFilters();
+        }
+        if (folder === folderTreeState.activeId) resumeQuestionPosition(position);
+      }
     }
     window.loadInitialLibraryData = loadInitialLibraryData;
 
@@ -4337,10 +4392,12 @@
       }
       if (oneNoteBusyBlocked()) return;
       const token = showOneNoteBusy(qid, ONE_NOTE_CREATE_STEPS);
+      const cancelReturn = prepareOneNoteReturn([qid]);
       try {
         const resp = await fetch(`${API_BASE}/api/library/${qid}/onenote/create`, { method: 'POST' });
         const data = await resp.json();
         if (!data.ok) {
+          cancelReturn();
           showToast(data.error || '创建 OneNote 页面失败', 'error');
           return;
         }
@@ -4348,6 +4405,7 @@
         refreshOneNoteFilterAndCounts();
         showToast('已打开 OneNote', 'success');
       } catch (err) {
+        cancelReturn();
         showToast('创建 OneNote 页面异常: ' + err.message, 'error');
       } finally {
         hideOneNoteBusy(token);
@@ -9649,6 +9707,8 @@
           showToast(`标签落库失败(${res.status})：${txt.slice(0, 140)}`, 'error');
           return false;
         }
+        const result = await res.json();
+        recordTagUndo(result, [q.id]);
         await refreshQuestionFromServer(q);
         if (!deferRender) {
           renderRightInspector();
@@ -10801,7 +10861,7 @@
         '<span class="text-[10px] shrink-0 opacity-80">' + node.icon + '</span>' +
         '<span class="truncate text-[11px]">' + escapeHtml(node.label) + '</span>' +
         '</div>' +
-        '<span class="font-mono text-[10px] shrink-0 ml-1 ' + countCls + '">' + (node.count || 0) + '</span>' +
+        '<span class="font-mono text-[10px] shrink-0 ml-1 ' + (kidsHtml ? 'hidden ' : '') + countCls + '">' + (node.count || 0) + '</span>' +
         '</div>' + kidsHtml;
     }
 
@@ -10994,6 +11054,7 @@
           return false;
         }
         const data = await res.json().catch(() => ({}));
+        recordTagUndo(data, ids);
         const revisions = data.revisions || {};
         for (const id of ids) {
           const q = questionsData.find(x => String(x.id) === id);
@@ -11674,11 +11735,45 @@
       if (typeof renderFolderTree === 'function') renderFolderTree();
       if (typeof sortAndRenderPapers === 'function') sortAndRenderPapers(currentPaperSort);
       if (typeof renderRightInspector === 'function') renderRightInspector();
-      if (typeof applyFilters === 'function') applyFilters();
+      if (typeof applyFilters === 'function') applyFilters({ preserveQuestionPosition: true });
       return true;
     }
 
+    function recordTagUndo(data, ids) {
+      if (!data.operation_id) return;
+      commitFolderUndo({ label: '修改题目标签', undo: async () => {
+        await eagleApiPost('/api/library/tags/undo', { operation_id: data.operation_id }, '撤销标签失败');
+        for (const id of ids) {
+          const q = questionsData.find(item => item.id === id);
+          if (q) await refreshQuestionFromServer(q);
+        }
+        await reloadTagCatalogue();
+        renderRightInspector();
+        applyFilters({ preserveQuestionPosition: true });
+        renderFolderTree();
+      } }, true);
+    }
+
+    async function undoServerAction(entry) {
+      if (entry.busy) return false;
+      entry.busy = true;
+      try {
+        await entry.undo();
+        const index = folderOrganizeUndoStack.indexOf(entry);
+        if (index >= 0) folderOrganizeUndoStack.splice(index, 1);
+        showToast('已撤销：' + entry.label, 'success');
+        return true;
+      } catch (error) {
+        showToast(error.message || '撤销失败', 'error');
+        return false;
+      } finally {
+        entry.busy = false;
+      }
+    }
+
     function undoLastFolderOrganizeAction() {
+      const latest = folderOrganizeUndoStack[folderOrganizeUndoStack.length - 1];
+      if (latest?.undo) return undoServerAction(latest);
       const entry = folderOrganizeUndoStack.pop();
       if (!entry) {
         showToast('没有可撤销的整理操作', 'info');
@@ -13695,12 +13790,10 @@
         ? ` data-tip-title="${tipTitle}"${tipBody ? ` data-tip-body="${tipBody}"` : ''} data-tip-when-truncated="1"${alwaysShowTip ? ' data-tip-always="1"' : ''}`
         : '';
       const isMethodTag = node.type === 'tag' && node.tagKind === 'method';
-      const activeCls = isActive
-        ? (isMethodTag ? 'bg-violet-50 text-violet-900 font-semibold' : 'bg-emerald-50 text-emerald-900 font-semibold')
+      const activeCls = isActive && isMethodTag
+        ? 'bg-violet-50 text-violet-900 font-semibold'
         : 'text-slate-600 hover:bg-slate-100';
-      const countCls = isActive
-        ? (isMethodTag ? 'text-violet-700' : 'text-emerald-700')
-        : 'text-slate-400';
+      const countCls = isActive && isMethodTag ? 'text-violet-700' : 'text-slate-400';
       let tagDot = '';
       if (node.type === 'tag' && node.tagId) {
         const meta = tagCatalogue.find(t => String(t.id) === String(node.tagId));
@@ -13744,7 +13837,7 @@
         nodeIconHtml +
         '<span class="truncate text-[11px]" data-tree-label="' + safeNodeId + '">' + escapeHtml(node.label) + '</span>' +
         '</div>' +
-        '<span' + (node.id === 'smart:favorites' ? ' id="folderTreeFavoriteCount"' : '') + ' class="font-mono text-[10px] shrink-0 ml-1 ' + countCls + '">' + countDisplay + '</span>' +
+        '<span' + (node.id === 'smart:favorites' ? ' id="folderTreeFavoriteCount"' : '') + ' class="font-mono text-[10px] shrink-0 ml-1 ' + (kidsHtml ? 'hidden ' : '') + countCls + '">' + countDisplay + '</span>' +
         '</div>' + kidsHtml;
     }
 
@@ -14638,20 +14731,20 @@
         const n = folderNodeRegistry.get(el.id.slice('ftree-'.length));
         const isMethod = Boolean(n && n.type === 'tag' && n.tagKind === 'method');
         el.classList.remove(
-          'bg-emerald-50', 'text-emerald-900', 'bg-violet-50', 'text-violet-900', 'font-semibold'
+          'bg-violet-50', 'text-violet-900', 'font-semibold'
         );
         el.classList.add('text-slate-600', 'hover:bg-slate-100');
         const cntEl = el.lastElementChild;
         if (cntEl) {
-          cntEl.classList.remove('text-emerald-700', 'text-violet-700');
+          cntEl.classList.remove('text-violet-700');
           cntEl.classList.add('text-slate-400');
         }
-        if (el === targetEl) {
+        if (el === targetEl && isMethod) {
           el.classList.remove('text-slate-600', 'hover:bg-slate-100');
-          el.classList.add(isMethod ? 'bg-violet-50' : 'bg-emerald-50', isMethod ? 'text-violet-900' : 'text-emerald-900', 'font-semibold');
+          el.classList.add('bg-violet-50', 'text-violet-900', 'font-semibold');
           if (cntEl) {
             cntEl.classList.remove('text-slate-400');
-            cntEl.classList.add(isMethod ? 'text-violet-700' : 'text-emerald-700');
+            cntEl.classList.add('text-violet-700');
           }
         }
       });
@@ -14685,6 +14778,10 @@
         else if (node.hintAction === 'create_tag_knowledge') promptCreateTreeTag(null, 'knowledge');
         else if (node.hintAction === 'create_tag_method') promptCreateTreeTag(null, 'method');
         return;
+      }
+      if (typeof readQuestionPosition === 'function') {
+        const position = readQuestionPosition();
+        if (position) folderReadingPositions.set(folderTreeState.activeId, position);
       }
       if (node.type === 'trash') {
         openRecycleBinView();
@@ -14781,6 +14878,7 @@
         filterState.folderType = 'smart';
       } else if (node.type === 'custom') {
         applyCustomSmartFolder(node.customId, preserveExpansion);
+        if (typeof resumeQuestionPosition === 'function') resumeQuestionPosition(folderReadingPositions.get(nodeId));
         if (typeof settleFolderKeyboardAfterApply === 'function') settleFolderKeyboardAfterApply();
         return;
       }
@@ -14792,6 +14890,7 @@
       renderInlineActiveChips();
       updateFavoritesBadge();
       applyFilters();
+      if (typeof resumeQuestionPosition === 'function') resumeQuestionPosition(folderReadingPositions.get(nodeId));
       if (filterState.smartFilter === 'recent' && typeof ensureRecentViewedLoaded === 'function') {
         void ensureRecentViewedLoaded(filterState.recentWindow, { onlyOneNote: Boolean(filterState.recentOnlyOneNote) });
       }

@@ -11,6 +11,12 @@
     return Boolean(target?.closest?.("input, textarea, [contenteditable]:not([contenteditable='false']), [role='textbox']"));
   }
   if (typeof module !== "undefined" && module.exports) module.exports = { keepTextMenu };
+  root.document?.addEventListener("keydown", event => {
+    if (event.defaultPrevented || event.isComposing || !event.altKey || event.ctrlKey || event.metaKey || event.shiftKey) return;
+    if (event.key !== "ArrowLeft" && event.key !== "ArrowRight") return;
+    event.preventDefault();
+    if (!event.repeat) root.history.go(event.key === "ArrowLeft" ? -1 : 1);
+  }, true);
   root.document?.addEventListener("contextmenu", event => {
     if (!keepTextMenu(event.target)) event.preventDefault();
   });

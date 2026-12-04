@@ -255,7 +255,7 @@
         filterState.userFolderId = '';
         filterState.folderType = 'all';
         folderTreeState.activeId = 'all';
-        applyFilters();
+        applyFilters({ preserveQuestionPosition: true });
       } else {
         renderFolderTree();
       }
@@ -295,7 +295,7 @@
         filterState.folderPaperIds = [];
         filterState.folderTagIds = [];
         filterState.folderSections = [];
-        applyFilters();
+        applyFilters({ preserveQuestionPosition: true });
       } else {
         renderFolderTree();
       }
@@ -337,11 +337,23 @@
         await refreshLibraryTrash();
         renderFolderTree();
         renderInlineActiveChips();
-        applyFilters();
+        applyFilters({ preserveQuestionPosition: true });
         showToast(`已将「${p ? p.name : paperId}」移入回收站`, 'info');
       } catch (e) {
         showToast('移入回收站失败：' + (e.message || e), 'error');
       }
+    }
+
+    function recordQuestionTrashUndo(ids) {
+      commitFolderUndo({ label: '删除题目', undo: async () => {
+        const result = await postBatchIdsAction('/api/library/restore-batch', ids, '恢复题目失败', {
+          'Content-Type': 'application/json', 'X-QB-Request': '1'
+        });
+        ids = result.skipped.map(row => row.id);
+        await loadInitialLibraryData();
+        await refreshLibraryTrash();
+        if (result.skipped.length) throw new Error(result.skipped.map(row => row.reason).join('、'));
+      } }, true);
     }
 
     async function moveQuestionsToTrash(qids) {
@@ -361,16 +373,20 @@
           if (!resp.ok || (data && data.ok === false)) {
             throw new Error((data && data.error) || '下架试题失败');
           }
-          if (Array.isArray(data.withdrawn)) withdrawnAll.push(...data.withdrawn);
+          if (Array.isArray(data.withdrawn) && data.withdrawn.length) {
+            const ids = data.withdrawn.slice();
+            withdrawnAll.push(...ids);
+            recordQuestionTrashUndo(ids);
+          }
           if (Array.isArray(data.skipped)) skippedAll.push(...data.skipped);
         }
-        selectedQuestionIds.clear();
+        for (const id of withdrawnAll) selectedQuestionIds.delete(id);
         if (typeof updateBatchActionBar === 'function') updateBatchActionBar();
         await loadInitialLibraryData();
         await refreshLibraryTrash();
         renderFolderTree();
         renderInlineActiveChips();
-        applyFilters();
+        applyFilters({ preserveQuestionPosition: true });
         const done = withdrawnAll.length;
         const skippedText = skippedAll.length
           ? `；${skippedAll.length} 道没撤成（${[...new Set(skippedAll.map((row) => row.reason))].join('、')}）`

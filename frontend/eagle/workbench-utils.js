@@ -825,7 +825,7 @@
     }
 
     function refreshOneNoteFilterAndCounts() {
-      applyFilters();
+      applyFilters({ preserveQuestionPosition: true });
       renderFolderTree();
       renderRightInspector();
     }

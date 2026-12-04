@@ -552,6 +552,42 @@ class OneNoteLinkTests(TestCase):
         self.assertNotIn("我的解答", xml_fallback)
         self.assertNotIn("shadingColor", xml_fallback)
 
+    def test_read_page_note_supports_bound_secondary_page_and_rejects_foreign_page(self):
+        self.item.extras = {"onenote": {"page_id": "page-main", "practices": [{"page_id": "page-prac-2"}]}}
+        self.item.save(update_fields=["extras"])
+
+        with patch.object(
+            library_onenote,
+            "call_bridge",
+            return_value={"id": "page-prac-2", "title": "练习2", "text": "step 2", "blocks": ["step 2"]},
+        ) as bridge:
+            res = library_onenote.read_page_note(self.item, include_images=False, page_id="page-prac-2")
+        bridge.assert_called_once_with("page", id="page-prac-2", timeout_seconds=20)
+        self.assertEqual(res["page_id"], "page-prac-2")
+
+        with self.assertRaises(library_onenote.OneNoteError):
+            library_onenote.read_page_note(self.item, include_images=False, page_id="page-other-question")
+
+    def test_new_notes_and_attempts_only_link_back_to_tiyouju(self):
+        practice_id = "20261202-abcdef123456"
+        backlink = f"tiyouju://question/{self.item.pk}"
+        practice = library_onenote.build_page_xml(self.item, "第 15 题", None, practice_id=practice_id)
+        retry = library_onenote.build_attempt_outline_xml(self.item, None, x=25, y=100, header_label="第 2 刷")
+        for document in (practice, retry):
+            with self.subTest(document=document):
+                ET.fromstring(document)
+                self.assertIn(backlink, document)
+                self.assertNotIn("tiyouju://ai-correct", document)
+                self.assertNotIn("AI 订正答案（OpenCode）", document)
+        self.assertIn(f"tiyouju://practice/{practice_id}", practice)
+
+    def test_legacy_opencode_links_do_not_dispatch(self):
+        uri = f"tiyouju://ai-correct?question={self.item.pk}"
+        with patch.object(tiyouju_protocol, "queue_deep_link") as queue:
+            self.assertIsNone(tiyouju_protocol.dispatch_protocol_action(uri))
+        queue.assert_not_called()
+        self.assertEqual(self.client.post("/api/opencode/ai-correct").status_code, 404)
+
     def test_tiyouju_protocol_parsing_and_ports(self):
         """验证 tiyouju:// URI 解析、目标 URL 生成与环境变量端口优先级。"""
         qid = "8762746b-08d4-4896-bd3d-9a2440536872"
