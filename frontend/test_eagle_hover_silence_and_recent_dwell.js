@@ -409,10 +409,12 @@ describe("Eagle 悬浮提示减噪 + 最近浏览防误触与移出", () => {
       "toggleQuickLookAnalysis",
       "openOriginalPaperModal",
       "openSolutionEditorForId",
+      "prepareOneNoteReturn",
       "openOneNotePage",
     ];
     vm.runInContext(
       [
+        "let oneNoteReturnQuestions = null;",
         "let _recentDwellTimer = 0;",
         "let _recentDwellQid = '';",
         "let _qlRecentDwellTimer = 0;",

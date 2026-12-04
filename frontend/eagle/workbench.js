@@ -1104,7 +1104,7 @@
             renderFolderTree();
             sortAndRenderPapers(currentPaperSort);
             renderRightInspector();
-            applyFilters();
+            applyFilters({ preserveQuestionPosition: true });
           }
           return changed;
         }
@@ -1456,7 +1456,8 @@
         }
         const qid = data && data.q ? String(data.q) : '';
         if (!qid) return false;
-        locateQuestionById(qid);
+        // 本窗口刚交给 OneNote 的题，回链只负责把窗口带回前台。
+        if (!consumeOneNoteReturn(qid)) locateQuestionById(qid);
         return true;
       } catch (_) {
         return false; // 回跳轮询失败时静默，下一轮再试
@@ -4316,10 +4317,12 @@
       }
       if (oneNoteBusyBlocked()) return;
       const token = showOneNoteBusy(qid, ONE_NOTE_CREATE_STEPS);
+      const cancelReturn = prepareOneNoteReturn([qid]);
       try {
         const resp = await fetch(`${API_BASE}/api/library/${qid}/onenote/create`, { method: 'POST' });
         const data = await resp.json();
         if (!data.ok) {
+          cancelReturn();
           showToast(data.error || '创建 OneNote 页面失败', 'error');
           return;
         }
@@ -4327,6 +4330,7 @@
         refreshOneNoteFilterAndCounts();
         showToast('已打开 OneNote', 'success');
       } catch (err) {
+        cancelReturn();
         showToast('创建 OneNote 页面异常: ' + err.message, 'error');
       } finally {
         hideOneNoteBusy(token);

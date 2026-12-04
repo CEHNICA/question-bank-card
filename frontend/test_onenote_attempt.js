@@ -7,6 +7,9 @@ const { eagleSource, functionSource } = require("./test_eagle_source");
 
 const html = eagleSource();
 const funcs = [
+  "prepareOneNoteReturn",
+  "consumeOneNoteReturn",
+  "consumeDeepLinkOnce",
   "goOneNote",
   "openOneNotePage",
   "startOneNoteAttempt",
@@ -58,7 +61,7 @@ function fixture({ warning = "", failure = false, linked = true, folderId = "" }
       } };
     }
   };
-  vm.runInNewContext(funcs, ctx);
+  vm.runInNewContext("let oneNoteReturnQuestions = null;\n" + funcs, ctx);
   return { ctx, calls, messages, q, releases };
 }
 
@@ -122,6 +125,58 @@ test("多选直接按显示顺序打开连续练习，不再重复快捷键提�
   assert.match(f.messages[0][0], /已打开第一题/);
   assert.doesNotMatch(f.messages[0][0], /Ctrl \+ Page (Down|Up)/);
   assert.equal(f.releases.length, 1, "连续做题前也要先让出全屏置顶");
+});
+
+test("OneNote 回到当前窗口时保留原视图，其他深链继续定位", async () => {
+  const f = fixture();
+  const located = [];
+  const openedOrders = [];
+  let backlink = {};
+  const fetchOriginal = f.ctx.fetch;
+  f.ctx.fetch = async (url, options) => url === "/api/deep-link"
+    ? { ok: true, json: async () => backlink }
+    : fetchOriginal(url, options);
+  f.ctx.locateQuestionById = id => located.push(id);
+  f.ctx.openOneNotePracticeOrder = id => openedOrders.push(id);
+
+  await f.ctx.openOneNotePage("fake");
+  backlink = { q: "fake" };
+  assert.equal(await f.ctx.consumeDeepLinkOnce(), true);
+  assert.deepEqual(located, []);
+
+  await f.ctx.batchOpenOneNote();
+  backlink = { action: "practice", payload: { practice_id: "mock-practice" } };
+  assert.equal(await f.ctx.consumeDeepLinkOnce(), true);
+  assert.deepEqual(openedOrders, ["mock-practice"]);
+  backlink = { q: "second" };
+  assert.equal(await f.ctx.consumeDeepLinkOnce(), true);
+  assert.deepEqual(located, []);
+
+  backlink = { q: "unselected" };
+  assert.equal(await f.ctx.consumeDeepLinkOnce(), true);
+  assert.deepEqual(located, ["unselected"]);
+});
+
+test("打开 OneNote 失败后，旧笔记的回链仍按题目定位", async () => {
+  const f = fixture({ failure: true });
+  await f.ctx.startOneNoteAttempt("fake");
+  const located = [];
+  f.ctx.locateQuestionById = id => located.push(id);
+  f.ctx.fetch = async () => ({ ok: true, json: async () => ({ q: "fake" }) });
+  assert.equal(await f.ctx.consumeDeepLinkOnce(), true);
+  assert.deepEqual(located, ["fake"]);
+});
+
+test("更新 OneNote 记录沿用当前题目的滚动锚点", () => {
+  const calls = [];
+  const ctx = {
+    applyFilters: options => calls.push(options.preserveQuestionPosition),
+    renderFolderTree: () => calls.push("tree"),
+    renderRightInspector: () => calls.push("inspector"),
+  };
+  vm.runInNewContext(functionSource(html, "refreshOneNoteFilterAndCounts"), ctx);
+  ctx.refreshOneNoteFilterAndCounts();
+  assert.deepEqual(calls, [true, "tree", "inspector"]);
 });
 
 // 2026-12-01 用户要求：Ctrl + Page Up / Page Down 本来就是 OneNote 的翻页键，
