@@ -992,6 +992,14 @@
     let libraryFoldersRevision = 0;
     let _suppressFoldersSync = false;
     let _foldersSyncTimer = null;
+    // 本机「还没传到后台」的文件夹改动：防抖等待中，或 POST 还在路上。
+    // 这段时间里后台的文件夹状态一定比本机旧，绝不能拿它覆盖本机（新建的文件夹会凭空消失）。
+    let _foldersSyncInFlight = false;
+    let _foldersLocalEditSeq = 0;
+
+    function foldersHaveUnsyncedLocalEdits() {
+      return _foldersSyncTimer !== null || _foldersSyncInFlight;
+    }
 
     function applyServerFoldersState(data) {
       if (!data || typeof data !== 'object') return false;
@@ -1045,12 +1053,17 @@
 
     function scheduleFoldersSync() {
       if (_suppressFoldersSync || typeof fetch !== 'function') return;
+      _foldersLocalEditSeq += 1;
       clearTimeout(_foldersSyncTimer);
-      _foldersSyncTimer = setTimeout(() => { void syncFoldersToServer(); }, 180);
+      _foldersSyncTimer = setTimeout(() => {
+        _foldersSyncTimer = null;
+        void syncFoldersToServer();
+      }, 180);
     }
 
     async function syncFoldersToServer() {
       if (_suppressFoldersSync || typeof fetch !== 'function') return;
+      _foldersSyncInFlight = true;
       try {
         const res = await fetch(`${API_BASE}/api/library/folders`, {
           method: 'POST',
@@ -1083,11 +1096,17 @@
         } else if (typeof data.revision === 'number') {
           libraryFoldersRevision = data.revision;
         }
-      } catch (e) {}
+      } catch (e) {
+      } finally {
+        _foldersSyncInFlight = false;
+      }
     }
 
     async function loadFoldersFromServer({ rerender = true } = {}) {
       if (typeof fetch !== 'function') return false;
+      // 本机刚改过、还没传上去：后台那份是旧的，这时候拉回来覆盖会把刚建的文件夹冲掉。
+      if (foldersHaveUnsyncedLocalEdits()) return false;
+      const editSeqBefore = _foldersLocalEditSeq;
       try {
         const res = await fetch(`${API_BASE}/api/library/folders?tree=0`, {
           headers: { 'X-QB-Request': '1', 'Referer': window.location.href },
@@ -1096,6 +1115,8 @@
         if (!res.ok) return false;
         const data = await res.json().catch(() => null);
         if (!data) return false;
+        // 请求在路上时本机又改了文件夹：这份响应已经过时，丢掉，以本机为准。
+        if (editSeqBefore !== _foldersLocalEditSeq || foldersHaveUnsyncedLocalEdits()) return false;
         const serverRev = Number(data.revision) || 0;
         if (serverRev > 0) {
           const changed = serverRev !== libraryFoldersRevision;
