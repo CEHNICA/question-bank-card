@@ -1847,7 +1847,27 @@
       void loadAutoTagBackgroundState();
       await loadRealData();
       const urlParams = new URLSearchParams(window.location.search);
-      const targetQid = urlParams.get('q');
+      const saved = performance.getEntriesByType('navigation')[0]?.type === 'back_forward' && history.state?.eagleReading;
+      if (saved) {
+        Object.assign(filterState, saved.filters);
+        folderTreeState.activeId = saved.folder;
+        for (const id of saved.selected) selectedQuestionIds.add(id);
+        if (saved.position && (libraryBackgroundPending || libraryOnDemandMode)) {
+          await fetchMissingLibraryQuestionsByIds([saved.position.active, saved.position.anchor.questionId]);
+        }
+        document.getElementById('globalSearchInput').value = filterState.keyword || '';
+        syncFilterDropdownStates();
+        renderFolderTree();
+        applyFilters();
+        resumeQuestionPosition(saved.position);
+      }
+      window.addEventListener('pagehide', () => {
+        history.replaceState({ ...history.state, eagleReading: {
+          position: readQuestionPosition(), filters: filterState, folder: folderTreeState.activeId,
+          selected: [...selectedQuestionIds]
+        } }, '');
+      });
+      const targetQid = !saved && urlParams.get('q');
       const rawReturnTo = urlParams.get('return_to') || '';
       const safeReturnTo = /^\/(?!\/)/.test(rawReturnTo) ? rawReturnTo : '';
       if (targetQid) {
@@ -3180,7 +3200,7 @@
     function refreshLibraryAfterBackgroundLoad() {
       const filterChanged = (JSON.stringify(filterState) !== libraryFilterSignature);
       if (filterChanged) {
-        applyFilters();
+        applyFilters({ preserveQuestionPosition: true });
         return;
       }
       filteredQuestions = computeFilteredQuestions();
@@ -3213,7 +3233,34 @@
       return (libraryBackgroundPending && pristine) ? libraryTotalCount : filteredQuestions.length;
     }
 
+    const folderReadingPositions = new Map();
+
+    function readQuestionPosition() {
+      const list = document.getElementById('questionListContainer');
+      if (!list || list.classList.contains('hidden') || !filteredQuestions.length) return null;
+      const anchor = captureQuestionListScroll(list);
+      const index = filteredQuestions.findIndex(q => q.id === currentActiveQuestionId);
+      const next = filteredQuestions[index + 1]?.id;
+      const previous = filteredQuestions[index - 1]?.id;
+      return { anchor, active: currentActiveQuestionId, next, previous, index };
+    }
+
+    function resumeQuestionPosition(position) {
+      if (!position || !filteredQuestions.length) return;
+      const list = document.getElementById('questionListContainer');
+      if (!list || list.classList.contains('hidden')) return;
+      const ids = new Set(filteredQuestions.map(q => q.id));
+      currentActiveQuestionId = [position.active, position.next, position.previous].find(id => ids.has(id))
+        || filteredQuestions[Math.min(Math.max(position.index, 0), filteredQuestions.length - 1)].id;
+      const anchor = { ...position.anchor };
+      if (anchor.questionId && !ids.has(anchor.questionId)) anchor.questionId = currentActiveQuestionId;
+      restoreQuestionListScroll(list, anchor);
+      focusQuestion(currentActiveQuestionId, { trackRecent: false });
+    }
+
     async function loadInitialLibraryData() {
+      const position = readQuestionPosition();
+      const folder = folderTreeState.activeId;
       questionsData.length = 0;
       loadedSourceQuestionIds.clear();
       libraryLoadGeneration += 1;
@@ -3225,6 +3272,13 @@
       libraryOnDemandLoading = false;
       resetServerLibrarySearchState();
       await loadRealData();
+      if (position && folder === folderTreeState.activeId) {
+        if (libraryBackgroundPending || libraryOnDemandMode) {
+          await fetchMissingLibraryQuestionsByIds([position.active, position.anchor.questionId, position.next, position.previous]);
+          applyFilters();
+        }
+        if (folder === folderTreeState.activeId) resumeQuestionPosition(position);
+      }
     }
     window.loadInitialLibraryData = loadInitialLibraryData;
 
@@ -11660,7 +11714,7 @@
       if (typeof renderFolderTree === 'function') renderFolderTree();
       if (typeof sortAndRenderPapers === 'function') sortAndRenderPapers(currentPaperSort);
       if (typeof renderRightInspector === 'function') renderRightInspector();
-      if (typeof applyFilters === 'function') applyFilters();
+      if (typeof applyFilters === 'function') applyFilters({ preserveQuestionPosition: true });
       return true;
     }
 
@@ -14706,6 +14760,10 @@
         else if (node.hintAction === 'create_tag_method') promptCreateTreeTag(null, 'method');
         return;
       }
+      if (typeof readQuestionPosition === 'function') {
+        const position = readQuestionPosition();
+        if (position) folderReadingPositions.set(folderTreeState.activeId, position);
+      }
       if (node.type === 'trash') {
         openRecycleBinView();
         return;
@@ -14801,6 +14859,7 @@
         filterState.folderType = 'smart';
       } else if (node.type === 'custom') {
         applyCustomSmartFolder(node.customId, preserveExpansion);
+        if (typeof resumeQuestionPosition === 'function') resumeQuestionPosition(folderReadingPositions.get(nodeId));
         if (typeof settleFolderKeyboardAfterApply === 'function') settleFolderKeyboardAfterApply();
         return;
       }
@@ -14812,6 +14871,7 @@
       renderInlineActiveChips();
       updateFavoritesBadge();
       applyFilters();
+      if (typeof resumeQuestionPosition === 'function') resumeQuestionPosition(folderReadingPositions.get(nodeId));
       if (filterState.smartFilter === 'recent' && typeof ensureRecentViewedLoaded === 'function') {
         void ensureRecentViewedLoaded(filterState.recentWindow, { onlyOneNote: Boolean(filterState.recentOnlyOneNote) });
       }

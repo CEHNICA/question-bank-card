@@ -255,7 +255,7 @@
         filterState.userFolderId = '';
         filterState.folderType = 'all';
         folderTreeState.activeId = 'all';
-        applyFilters();
+        applyFilters({ preserveQuestionPosition: true });
       } else {
         renderFolderTree();
       }
@@ -295,7 +295,7 @@
         filterState.folderPaperIds = [];
         filterState.folderTagIds = [];
         filterState.folderSections = [];
-        applyFilters();
+        applyFilters({ preserveQuestionPosition: true });
       } else {
         renderFolderTree();
       }
@@ -337,7 +337,7 @@
         await refreshLibraryTrash();
         renderFolderTree();
         renderInlineActiveChips();
-        applyFilters();
+        applyFilters({ preserveQuestionPosition: true });
         showToast(`已将「${p ? p.name : paperId}」移入回收站`, 'info');
       } catch (e) {
         showToast('移入回收站失败：' + (e.message || e), 'error');
@@ -380,13 +380,13 @@
           }
           if (Array.isArray(data.skipped)) skippedAll.push(...data.skipped);
         }
-        selectedQuestionIds.clear();
+        for (const id of withdrawnAll) selectedQuestionIds.delete(id);
         if (typeof updateBatchActionBar === 'function') updateBatchActionBar();
         await loadInitialLibraryData();
         await refreshLibraryTrash();
         renderFolderTree();
         renderInlineActiveChips();
-        applyFilters();
+        applyFilters({ preserveQuestionPosition: true });
         const done = withdrawnAll.length;
         const skippedText = skippedAll.length
           ? `；${skippedAll.length} 道没撤成（${[...new Set(skippedAll.map((row) => row.reason))].join('、')}）`
