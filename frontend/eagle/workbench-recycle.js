@@ -551,15 +551,105 @@
       });
     }
 
+    function removeDetachedSubfoldersForPapers(paperIds) {
+      const targets = new Set((paperIds || []).map(String).filter(Boolean));
+      if (!targets.size || typeof readUserFolders !== 'function' || typeof writeUserFolders !== 'function') return 0;
+      const list = readUserFolders();
+      const roots = list.filter(u => {
+        const pid = String(u.parentId || '');
+        if (!pid.startsWith('paper:') && !pid.startsWith('book:')) return false;
+        const docId = pid.slice(pid.indexOf(':') + 1);
+        return targets.has(docId);
+      });
+      if (!roots.length) return 0;
+      const toRemove = new Set();
+      roots.forEach(r => {
+        if (typeof collectFolderSubtreeIds === 'function') {
+          collectFolderSubtreeIds(list, r.id).forEach(id => toRemove.add(id));
+        } else {
+          toRemove.add(r.id);
+        }
+      });
+      if (typeof readDocPlacements === 'function' && typeof writeDocPlacements === 'function') {
+        const placements = readDocPlacements();
+        let placementChanged = false;
+        Object.keys(placements).forEach(docId => {
+          const pid = placements[docId] && placements[docId].parentId;
+          if (pid && toRemove.has(pid)) {
+            delete placements[docId];
+            placementChanged = true;
+          }
+        });
+        if (placementChanged) writeDocPlacements(placements);
+      }
+      const remaining = list.filter(u => !toRemove.has(u.id));
+      if (remaining.length !== list.length) {
+        writeUserFolders(remaining);
+      }
+      return list.length - remaining.length;
+    }
+
+    async function purgeSinglePaperWithQuestions(paperId, knownWithdrawnIds = []) {
+      // 1. 资料若是从录题页归档的，名下试题可能仍在正式题库里；先整批撤回，
+      //    否则 DELETE /api/papers/<id> 会被「还有 N 道题在正式题库里」拦住。
+      let newlyWithdrawn = [];
+      try {
+        const wData = await eagleApiPost(
+          '/api/library/withdraw-batch',
+          { document_id: paperId },
+          '撤回该资料在库试题失败',
+          { 'Content-Type': 'application/json', 'X-QB-Request': '1' }
+        );
+        if (Array.isArray(wData?.withdrawn)) {
+          newlyWithdrawn = wData.withdrawn.map(String);
+        }
+      } catch (e) {
+        if (!String(e?.message || '').includes('已经没有这份资料')) throw e;
+      }
+
+      // 2. 合并原有的下架题与刚撤回的在库题，一并彻底清除。
+      const qidSet = new Set((knownWithdrawnIds || []).map(String).filter(Boolean));
+      newlyWithdrawn.forEach(id => qidSet.add(id));
+      const allQids = Array.from(qidSet);
+      if (allQids.length) {
+        await postBatchIdsAction('/api/library/purge-batch', allQids, '永久删除下架试题失败', {
+          'Content-Type': 'application/json',
+          'X-QB-Request': '1'
+        });
+      }
+
+      // 3. 永久删除资料记录与源文件目录。
+      const resp = await fetch(`/api/papers/${paperId}`, {
+        method: 'DELETE',
+        headers: { 'X-QB-Request': '1' }
+      });
+      const pData = await resp.json().catch(() => ({}));
+      if (!resp.ok || (pData && pData.ok === false)) {
+        throw new Error((pData && pData.error) || '删除资料失败');
+      }
+      return { hadLiveQuestions: newlyWithdrawn.length > 0 };
+    }
+
     function purgeTrashPaper(paperId, paperName) {
+      const paperObj = (libraryTrashCache.archivedPapers || []).find(x => String(x.id) === String(paperId));
+      const liveCount = Number(paperObj?.published || paperObj?.counts?.published || 0);
+      const mountedSubfolders = (typeof readUserFolders === 'function' ? readUserFolders() : [])
+        .filter(u => u.parentId === ('paper:' + paperId) || u.parentId === ('book:' + paperId));
+      const impacts = [
+        '从数据库和磁盘永久删除该资料记录（DELETE /api/papers/）',
+        '同步永久清理该资料关联的已下架试题文件'
+      ];
+      if (liveCount > 0) {
+        impacts.push(`同时从正式题库撤回并永久清除该资料名下仍在库里的 ${liveCount} 道试题`);
+      }
+      if (mountedSubfolders.length > 0) {
+        impacts.push(`同步清理挂在该资料名下的 ${mountedSubfolders.length} 个自建子文件夹`);
+      }
       openDeleteConfirmModal({
         tone: 'danger',
         title: '确认永久删除整份资料及源文件',
-        summary: `即将永久删除「${paperName || paperId}」及其磁盘目录、任务页和下架试题，操作后无法找回！`,
-        impacts: [
-          '从数据库和磁盘永久删除该资料记录（DELETE /api/papers/）',
-          '同步永久清理该资料关联的已下架试题文件'
-        ],
+        summary: `即将永久删除「${paperName || paperId}」及其磁盘目录、任务页和关联试题，操作后无法找回！`,
+        impacts,
         confirmLabel: '确认永久删除',
         onConfirm: async () => {
           try {
@@ -567,24 +657,21 @@
             // 不然会「看着像删干净了，其实那 445 道题还躺在库里」。
             await ensureLibraryTrashDetail();
             const qids = (libraryTrashCache.withdrawnQuestions || [])
-              .filter(q => (q.documentId || q.document_id) === paperId)
+              .filter(q => String(q.documentId || q.document_id || '') === String(paperId))
               .map(q => q.id);
-            if (qids.length) {
-              await postBatchIdsAction('/api/library/purge-batch', qids, '永久删除下架试题失败', {
-                'Content-Type': 'application/json',
-                'X-QB-Request': '1'
-              });
-            }
-            const resp = await fetch(`/api/papers/${paperId}`, { method: 'DELETE', headers: { 'X-QB-Request': '1' } });
-            const pData = await resp.json().catch(() => ({}));
-            if (!resp.ok || (pData && pData.ok === false)) throw new Error((pData && pData.error) || '删除资料失败');
+            const res = await purgeSinglePaperWithQuestions(paperId, qids);
             const qMap = readPaperTrashQidsMap();
             delete qMap[paperId];
             writePaperTrashQidsMap(qMap);
+            removeDetachedSubfoldersForPapers([paperId]);
+            if (liveCount > 0 || res.hadLiveQuestions) {
+              if (typeof loadInitialLibraryData === 'function') await loadInitialLibraryData();
+              if (typeof applyFilters === 'function') applyFilters({ preserveQuestionPosition: true });
+            }
             await refreshLibraryTrash();
             renderFolderTree();
             if (filterState.folderType === 'trash') renderRecycleBinPanel();
-            showToast('已永久删除该资料及其下架试题', 'info');
+            showToast('已永久删除该资料及其关联试题', 'info');
           } catch (e) {
             showToast('永久删除失败：' + (e.message || e), 'error');
           }
@@ -630,16 +717,22 @@
         showToast('回收站当前已经是空的', 'info');
         return;
       }
+      const livePaperCount = papers.filter(p => Number(p.published || p.counts?.published || 0) > 0).length;
+      const liveQuestionCount = papers.reduce((sum, p) => sum + Number(p.published || p.counts?.published || 0), 0);
+      const impacts = [
+        `文件夹：${local.folders.length} 组`,
+        `智能文件夹：${local.smartFolders.length} 组`,
+        `已归档试卷/教材：${papers.length} 份`,
+        `已下架试题：${qs.length} 道`
+      ];
+      if (liveQuestionCount > 0) {
+        impacts.push(`同时从正式题库撤回并永久清除其中 ${livePaperCount} 份资料名下仍在库里的 ${liveQuestionCount} 道试题`);
+      }
       openDeleteConfirmModal({
         tone: 'danger',
         title: '警告：清空整个回收站',
         summary: `即将永久删除回收站内全部 ${total} 项内容，所有文件与记录将彻底销毁且不可恢复！`,
-        impacts: [
-          `文件夹：${local.folders.length} 组`,
-          `智能文件夹：${local.smartFolders.length} 组`,
-          `已归档试卷/教材：${papers.length} 份`,
-          `已下架试题：${qs.length} 道`
-        ],
+        impacts,
         confirmLabel: '全部永久清除',
         onConfirm: async () => {
           try {
@@ -649,18 +742,36 @@
                 'X-QB-Request': '1'
               });
             }
-            // 录入归档的试卷不是题库垃圾：清空回收站时绝不删它们，避免连带藏掉/毁掉已入库题来源。
+            const deletedPaperIds = [];
+            const failedPapers = [];
+            let hadAnyLive = liveQuestionCount > 0;
             for (const p of papers) {
-              const published = Number(p.published || p.counts?.published || 0);
-              if (published > 0 || p.entryArchived || p.archived) continue;
-              await fetch(`/api/papers/${p.id}`, { method: 'DELETE', headers: { 'X-QB-Request': '1' } });
+              try {
+                const res = await purgeSinglePaperWithQuestions(p.id, []);
+                if (res.hadLiveQuestions) hadAnyLive = true;
+                deletedPaperIds.push(String(p.id));
+              } catch (err) {
+                const label = p.name || p.task_name || p.filename || p.id;
+                failedPapers.push(`${label}：${(err && err.message) || err || '删除失败'}`);
+              }
             }
             writeLocalTrash({ folders: [], smartFolders: [] });
-            writePaperTrashQidsMap({});
+            const qMap = readPaperTrashQidsMap();
+            deletedPaperIds.forEach(id => { delete qMap[id]; });
+            writePaperTrashQidsMap(qMap);
+            removeDetachedSubfoldersForPapers(deletedPaperIds);
+            if (hadAnyLive || deletedPaperIds.length) {
+              if (typeof loadInitialLibraryData === 'function') await loadInitialLibraryData();
+              if (typeof applyFilters === 'function') applyFilters({ preserveQuestionPosition: true });
+            }
             await refreshLibraryTrash();
             renderFolderTree();
             if (filterState.folderType === 'trash') renderRecycleBinPanel();
-            showToast('已清空回收站', 'success');
+            if (failedPapers.length) {
+              showToast(`已清理其余项目，但有 ${failedPapers.length} 份资料未能删除：${failedPapers[0]}`, 'error');
+            } else {
+              showToast('已清空回收站', 'success');
+            }
           } catch (e) {
             showToast('清空回收站过程中部分操作失败：' + (e.message || e), 'error');
           }

@@ -243,4 +243,159 @@ test("PR #55：回收站改版 + 随资料归档文件夹归位与防散落根�
     assert.doesNotMatch(html, /#recycleBinPanel\.rb-panel\s*\{[^}]*position:\s*absolute/);
     assert.match(html, /随资料一起收进「原资料已归档」，资料恢复后回到原位/);
   });
+
+  await t.test("5. 回收站单份彻底删除：即便资料名下仍有在库正式题，也能先撤回再彻底清理并移除随资料孤儿夹", async () => {
+    const calls = [];
+    const store = new Map([
+      ["eagle_user_folders_v1", JSON.stringify([
+        { id: "uf_keep", name: "保留文件夹", parentId: null, questionIds: [] },
+        { id: "uf_sub", name: "章节夹", parentId: "book:b_live", questionIds: [] },
+        { id: "uf_sub_child", name: "小节夹", parentId: "uf_sub", questionIds: [] },
+      ])],
+      ["eagle_paper_trash_qids_v1", JSON.stringify({ b_live: ["q_w1"] })],
+    ]);
+    let confirmCfg = null;
+    const toasts = [];
+    const ctx = {
+      console, Set, Array, String, Number, Boolean, Object, JSON, Promise,
+      USER_FOLDERS_STORAGE_KEY: "eagle_user_folders_v1",
+      libraryTrashCache: {
+        counts: { papers: 1, questions: 1 },
+        archivedPapers: [{ id: "b_live", name: "含在库题的教材", archived: true, published: 2 }],
+        withdrawnQuestions: [{ id: "q_w1", documentId: "b_live" }],
+        detailLoaded: true,
+        error: "",
+      },
+      filterState: { folderType: "trash" },
+      readUserFolders: () => JSON.parse(store.get("eagle_user_folders_v1") || "[]"),
+      writeUserFolders: (v) => store.set("eagle_user_folders_v1", JSON.stringify(v)),
+      readDocPlacements: () => ({}),
+      writeDocPlacements: () => {},
+      collectFolderSubtreeIds: (list, rootId) => {
+        const res = new Set([rootId]);
+        let added = true;
+        while (added) {
+          added = false;
+          list.forEach((x) => {
+            if (x.parentId && res.has(x.parentId) && !res.has(x.id)) { res.add(x.id); added = true; }
+          });
+        }
+        return res;
+      },
+      readPaperTrashQidsMap: () => JSON.parse(store.get("eagle_paper_trash_qids_v1") || "{}"),
+      writePaperTrashQidsMap: (v) => store.set("eagle_paper_trash_qids_v1", JSON.stringify(v)),
+      ensureLibraryTrashDetail: async () => {},
+      eagleApiPost: async (url, body) => {
+        calls.push({ url, body });
+        return { ok: true, withdrawn: ["q_live1", "q_live2"] };
+      },
+      postBatchIdsAction: async (url, ids) => {
+        calls.push({ url, ids });
+        return { purged: ids, skipped: [] };
+      },
+      fetch: async (url, init) => {
+        calls.push({ url, method: init?.method || "GET" });
+        return { ok: true, json: async () => ({ ok: true }) };
+      },
+      loadInitialLibraryData: async () => { calls.push({ fn: "loadInitialLibraryData" }); },
+      applyFilters: () => { calls.push({ fn: "applyFilters" }); },
+      refreshLibraryTrash: async () => { calls.push({ fn: "refreshLibraryTrash" }); },
+      renderFolderTree: () => { calls.push({ fn: "renderFolderTree" }); },
+      renderRecycleBinPanel: () => { calls.push({ fn: "renderRecycleBinPanel" }); },
+      openDeleteConfirmModal: (cfg) => { confirmCfg = cfg; },
+      showToast: (msg, tone) => { toasts.push({ msg, tone }); },
+    };
+    const fns = [
+      "removeDetachedSubfoldersForPapers",
+      "purgeSinglePaperWithQuestions",
+      "purgeTrashPaper",
+    ].map((n) => functionSource(html, n));
+    fns.forEach((f, idx) => assert.ok(f, `缺少函数 ${idx}`));
+    vm.runInNewContext(fns.join("\n\n"), ctx);
+
+    ctx.purgeTrashPaper("b_live", "含在库题的教材");
+    assert.ok(confirmCfg, "应打开确认弹窗");
+    assert.ok(confirmCfg.impacts.some((s) => /正式题库撤回并永久清除.*2 道试题/.test(s)), "弹窗应写明会一并撤回并删除在库试题");
+    await confirmCfg.onConfirm();
+
+    assert.deepEqual(JSON.parse(JSON.stringify(calls[0])), { url: "/api/library/withdraw-batch", body: { document_id: "b_live" } });
+    assert.equal(calls[1].url, "/api/library/purge-batch");
+    assert.deepEqual(new Set(calls[1].ids), new Set(["q_w1", "q_live1", "q_live2"]));
+    assert.deepEqual(JSON.parse(JSON.stringify(calls[2])), { url: "/api/papers/b_live", method: "DELETE" });
+    const leftFolders = JSON.parse(store.get("eagle_user_folders_v1"));
+    assert.deepEqual(leftFolders.map((x) => x.id), ["uf_keep"], "被永久删除资料名下的孤儿文件夹应同步清理");
+    assert.equal(toasts[0]?.tone, "info");
+  });
+
+  await t.test("6. 清空回收站：不会再因为 archived=true 跳过所有资料，且能撤回并彻底清除在库试题", async () => {
+    const calls = [];
+    const store = new Map([
+      ["eagle_user_folders_v1", JSON.stringify([
+        { id: "uf_root", name: "正常文件夹", parentId: null, questionIds: [] },
+        { id: "uf_orphan", name: "随卷归档夹", parentId: "paper:p_zero", questionIds: [] },
+      ])],
+      ["eagle_trash_v1", JSON.stringify({ folders: [{ trashId: "t1" }], smartFolders: [] })],
+      ["eagle_paper_trash_qids_v1", JSON.stringify({ p_zero: [], p_live: ["q_w"] })],
+    ]);
+    let confirmCfg = null;
+    const toasts = [];
+    const ctx = {
+      console, Set, Array, String, Number, Boolean, Object, JSON, Promise,
+      libraryTrashCache: {
+        counts: { papers: 2, questions: 1 },
+        archivedPapers: [
+          { id: "p_zero", name: "无在库题试卷", archived: true, published: 0 },
+          { id: "p_live", name: "有在库题试卷", archived: true, published: 1 },
+        ],
+        withdrawnQuestions: [{ id: "q_w", documentId: "p_live" }],
+        detailLoaded: true,
+        error: "",
+      },
+      filterState: { folderType: "trash" },
+      readLocalTrash: () => JSON.parse(store.get("eagle_trash_v1") || "{}"),
+      writeLocalTrash: (v) => store.set("eagle_trash_v1", JSON.stringify(v)),
+      readUserFolders: () => JSON.parse(store.get("eagle_user_folders_v1") || "[]"),
+      writeUserFolders: (v) => store.set("eagle_user_folders_v1", JSON.stringify(v)),
+      readDocPlacements: () => ({}),
+      writeDocPlacements: () => {},
+      collectFolderSubtreeIds: (_list, id) => new Set([id]),
+      readPaperTrashQidsMap: () => JSON.parse(store.get("eagle_paper_trash_qids_v1") || "{}"),
+      writePaperTrashQidsMap: (v) => store.set("eagle_paper_trash_qids_v1", JSON.stringify(v)),
+      ensureLibraryTrashDetail: async () => {},
+      eagleApiPost: async (url, body) => {
+        calls.push({ url, body });
+        return { ok: true, withdrawn: body.document_id === "p_live" ? ["q_live"] : [] };
+      },
+      postBatchIdsAction: async (url, ids) => {
+        calls.push({ url, ids });
+        return { purged: ids, skipped: [] };
+      },
+      fetch: async (url, init) => {
+        calls.push({ url, method: init?.method || "GET" });
+        return { ok: true, json: async () => ({ ok: true }) };
+      },
+      loadInitialLibraryData: async () => {},
+      applyFilters: () => {},
+      refreshLibraryTrash: async () => {},
+      renderFolderTree: () => {},
+      renderRecycleBinPanel: () => {},
+      openDeleteConfirmModal: (cfg) => { confirmCfg = cfg; },
+      showToast: (msg, tone) => { toasts.push({ msg, tone }); },
+    };
+    const fns = [
+      "removeDetachedSubfoldersForPapers",
+      "purgeSinglePaperWithQuestions",
+      "confirmEmptyRecycleBin",
+    ].map((n) => functionSource(html, n));
+    vm.runInNewContext(fns.join("\n\n"), ctx);
+
+    await ctx.confirmEmptyRecycleBin();
+    assert.ok(confirmCfg, "应打开清空回收站确认弹窗");
+    await confirmCfg.onConfirm();
+
+    const deletedUrls = calls.filter((c) => c.method === "DELETE").map((c) => c.url);
+    assert.deepEqual(deletedUrls, ["/api/papers/p_zero", "/api/papers/p_live"], "两份归档资料都必须真正调用 DELETE");
+    assert.deepEqual(JSON.parse(store.get("eagle_user_folders_v1")).map((x) => x.id), ["uf_root"]);
+    assert.equal(toasts[0]?.tone, "success");
+  });
 });
