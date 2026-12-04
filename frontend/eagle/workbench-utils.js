@@ -1166,6 +1166,7 @@
         btn.innerHTML = btn.dataset.defaultHtml;
       }
       btn.classList.remove('is-copied');
+      btn.closest?.('#inspectorLocatorRow')?.classList.remove('is-copied');
       btn.setAttribute('aria-label', '复制题目定位码');
       btn.setAttribute('title', '复制题目定位码');
     }
@@ -1182,7 +1183,8 @@
         clearTimeout(btn._copiedTimer);
       }
       btn.classList.add('is-copied');
-      btn.innerHTML = '<svg class="w-3.5 h-3.5" viewBox="0 0 16 16" fill="none" aria-hidden="true"><path d="M3.2 8.4l3 3 6.6-6.8" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/></svg><span class="text-[10px] font-medium leading-none ml-0.5">已复制</span>';
+      btn.closest?.('#inspectorLocatorRow')?.classList.add('is-copied');
+      btn.innerHTML = '<svg class="w-3.5 h-3.5 shrink-0" viewBox="0 0 16 16" fill="none" aria-hidden="true"><circle cx="8" cy="8" r="7" fill="#10b981"/><path d="M5 8.2l2.1 2.1 4-4.4" stroke="#ffffff" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"/></svg><span class="text-[11px] font-semibold leading-none">已复制</span>';
       btn.setAttribute('aria-label', '已复制题目定位码');
       btn.setAttribute('title', '已复制定位码');
       btn._copiedTimer = setTimeout(() => {
