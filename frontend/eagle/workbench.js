@@ -10840,7 +10840,7 @@
         '<span class="text-[10px] shrink-0 opacity-80">' + node.icon + '</span>' +
         '<span class="truncate text-[11px]">' + escapeHtml(node.label) + '</span>' +
         '</div>' +
-        '<span class="font-mono text-[10px] shrink-0 ml-1 ' + countCls + '">' + (node.count || 0) + '</span>' +
+        '<span class="font-mono text-[10px] shrink-0 ml-1 ' + (kidsHtml ? 'hidden ' : '') + countCls + '">' + (node.count || 0) + '</span>' +
         '</div>' + kidsHtml;
     }
 
@@ -13769,12 +13769,10 @@
         ? ` data-tip-title="${tipTitle}"${tipBody ? ` data-tip-body="${tipBody}"` : ''} data-tip-when-truncated="1"${alwaysShowTip ? ' data-tip-always="1"' : ''}`
         : '';
       const isMethodTag = node.type === 'tag' && node.tagKind === 'method';
-      const activeCls = isActive
-        ? (isMethodTag ? 'bg-violet-50 text-violet-900 font-semibold' : 'bg-emerald-50 text-emerald-900 font-semibold')
+      const activeCls = isActive && isMethodTag
+        ? 'bg-violet-50 text-violet-900 font-semibold'
         : 'text-slate-600 hover:bg-slate-100';
-      const countCls = isActive
-        ? (isMethodTag ? 'text-violet-700' : 'text-emerald-700')
-        : 'text-slate-400';
+      const countCls = isActive && isMethodTag ? 'text-violet-700' : 'text-slate-400';
       let tagDot = '';
       if (node.type === 'tag' && node.tagId) {
         const meta = tagCatalogue.find(t => String(t.id) === String(node.tagId));
@@ -13818,7 +13816,7 @@
         nodeIconHtml +
         '<span class="truncate text-[11px]" data-tree-label="' + safeNodeId + '">' + escapeHtml(node.label) + '</span>' +
         '</div>' +
-        '<span' + (node.id === 'smart:favorites' ? ' id="folderTreeFavoriteCount"' : '') + ' class="font-mono text-[10px] shrink-0 ml-1 ' + countCls + '">' + countDisplay + '</span>' +
+        '<span' + (node.id === 'smart:favorites' ? ' id="folderTreeFavoriteCount"' : '') + ' class="font-mono text-[10px] shrink-0 ml-1 ' + (kidsHtml ? 'hidden ' : '') + countCls + '">' + countDisplay + '</span>' +
         '</div>' + kidsHtml;
     }
 
@@ -14712,20 +14710,20 @@
         const n = folderNodeRegistry.get(el.id.slice('ftree-'.length));
         const isMethod = Boolean(n && n.type === 'tag' && n.tagKind === 'method');
         el.classList.remove(
-          'bg-emerald-50', 'text-emerald-900', 'bg-violet-50', 'text-violet-900', 'font-semibold'
+          'bg-violet-50', 'text-violet-900', 'font-semibold'
         );
         el.classList.add('text-slate-600', 'hover:bg-slate-100');
         const cntEl = el.lastElementChild;
         if (cntEl) {
-          cntEl.classList.remove('text-emerald-700', 'text-violet-700');
+          cntEl.classList.remove('text-violet-700');
           cntEl.classList.add('text-slate-400');
         }
-        if (el === targetEl) {
+        if (el === targetEl && isMethod) {
           el.classList.remove('text-slate-600', 'hover:bg-slate-100');
-          el.classList.add(isMethod ? 'bg-violet-50' : 'bg-emerald-50', isMethod ? 'text-violet-900' : 'text-emerald-900', 'font-semibold');
+          el.classList.add('bg-violet-50', 'text-violet-900', 'font-semibold');
           if (cntEl) {
             cntEl.classList.remove('text-slate-400');
-            cntEl.classList.add(isMethod ? 'text-violet-700' : 'text-emerald-700');
+            cntEl.classList.add('text-violet-700');
           }
         }
       });

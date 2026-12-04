@@ -488,8 +488,8 @@
       background: rgba(236, 253, 245, 0.72);
     }
     #folderTreeContainer .ftree-dragging { opacity: 0.45; }
-    #folderTreeContainer .ftree-kbd-cursor {
-      outline: 2px solid #10b981;
+    #folderTreeContainer .ftree-kbd-cursor:focus-visible {
+      outline: 2px solid #94a3b8;
       outline-offset: -2px;
     }
     #folderTreeContainer .ftree-drop-into.ftree-drop-tag-alt {
