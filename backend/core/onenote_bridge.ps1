@@ -1,4 +1,4 @@
-﻿<#
+<#
   on.ps1 - OneNote COM core (ASCII-only source on purpose).
 
   Why PowerShell: OneNote.Application is exposed through the .NET PIA
@@ -284,6 +284,79 @@ function Invoke-OneNoteCom([scriptblock]$Action) {
       Start-Sleep -Milliseconds $delays[$attempt]
     }
   }
+}
+
+
+function Find-OneNoteControl($root, $property, $value) {
+  $condition = [Windows.Automation.PropertyCondition]::new($property, $value)
+  return $root.FindFirst([Windows.Automation.TreeScope]::Descendants, $condition)
+}
+
+function Set-OneNoteQuestionViewport($one, [string]$pageId) {
+  # The desktop COM API navigates to the page; use the ribbon for zoom.
+  Add-Type -AssemblyName UIAutomationClient, UIAutomationTypes, System.Windows.Forms
+  $window = $one.Windows.CurrentWindow
+  $hwnd = [IntPtr][long]$window.WindowHandle
+  if ([string]$window.CurrentPageId -ne $pageId -or
+      [TiYouJuOneNote.Native]::GetForegroundWindow() -ne $hwnd) { return $false }
+  $root = [Windows.Automation.AutomationElement]::FromHandle($hwnd)
+  $idProperty = [Windows.Automation.AutomationElement]::AutomationIdProperty
+  $selectionItem = [Windows.Automation.SelectionItemPattern]::Pattern
+  $fullPage = [bool]$window.FullPageView
+  $previousTab = $null
+  try {
+    if ($fullPage) { $window.FullPageView = $false }
+    $view = Find-OneNoteControl $root $idProperty 'TabView'
+    if (-not $view) { return $false }
+    $viewTab = $view.GetCurrentPattern($selectionItem)
+    $tabList = $viewTab.Current.SelectionContainer
+    $tabs = $tabList.GetCurrentPattern([Windows.Automation.SelectionPattern]::Pattern)
+    $selectedTabs = $tabs.Current.GetSelection()
+    if ($selectedTabs.Length -gt 0) { $previousTab = $selectedTabs[0] }
+    $viewTab.Select()
+
+    $zoom = $null
+    for ($i = 0; $i -lt 5 -and -not $zoom; $i++) {
+      $zoom = Find-OneNoteControl $root $idProperty 'ZoomClassic'
+      if (-not $zoom) { Start-Sleep -Milliseconds 60 }
+    }
+    if (-not $zoom) { return $false }
+    $valuePattern = [Windows.Automation.ValuePattern]::Pattern
+    $zoomValue = $zoom.GetCurrentPattern($valuePattern)
+    if ($zoomValue.Current.Value -notmatch '^161\s*%?$') {
+      $edit = Find-OneNoteControl $zoom ([Windows.Automation.AutomationElement]::ControlTypeProperty) ([Windows.Automation.ControlType]::Edit)
+      if (-not $edit) { return $false }
+      $edit.SetFocus()
+      if (-not $edit.Equals([Windows.Automation.AutomationElement]::FocusedElement) -or
+          [TiYouJuOneNote.Native]::GetForegroundWindow() -ne $hwnd -or
+          [string]$window.CurrentPageId -ne $pageId) { return $false }
+      [Windows.Forms.SendKeys]::SendWait('^a161{ENTER}')
+      if ($zoomValue.Current.Value -notmatch '^161\s*%?$') { return $false }
+    }
+  } finally {
+    if ($previousTab) {
+      try { $previousTab.GetCurrentPattern($selectionItem).Select() } catch {}
+    }
+    if ($fullPage) { $window.FullPageView = $true }
+  }
+
+  if ([string]$window.CurrentPageId -ne $pageId) { return $false }
+  # Ignore the separate scrollbars in the notebook and page lists.
+  $pagePane = $null
+  foreach ($name in @('OneNote Page', ('OneNote ' + [char]0x9875))) {
+    $pagePane = Find-OneNoteControl $root ([Windows.Automation.AutomationElement]::NameProperty) $name
+    if ($pagePane) { break }
+  }
+  if (-not $pagePane) { return $false }
+  $condition = [Windows.Automation.PropertyCondition]::new(
+    [Windows.Automation.AutomationElement]::ControlTypeProperty, [Windows.Automation.ControlType]::ScrollBar
+  )
+  foreach ($bar in $pagePane.FindAll([Windows.Automation.TreeScope]::Descendants, $condition)) {
+    $range = $bar.GetCurrentPattern([Windows.Automation.RangeValuePattern]::Pattern)
+    if ($range.Current.Value -ne $range.Current.Minimum) { $range.SetValue($range.Current.Minimum) }
+    if ($range.Current.Value -ne $range.Current.Minimum) { return $false }
+  }
+  return $true
 }
 
 function Get-Hierarchy([object]$one, [string]$hid, [int]$scope) {
@@ -1303,7 +1376,11 @@ try {
         try { $focused = [bool](Show-OneNoteForeground) } catch { $focused = $false }
       }
       $hasWindow = Has-VisibleOneNoteFrame
-      $data = [ordered]@{ id = $targetId; objectId = $objectId; navigated = $true; object_navigated = $objectNavigated; focused = $focused; has_window = $hasWindow }
+      $viewportApplied = $false
+      if ($hasWindow -and -not $objectId) {
+        try { $viewportApplied = [bool](Set-OneNoteQuestionViewport $one $targetId) } catch {}
+      }
+      $data = [ordered]@{ id = $targetId; objectId = $objectId; navigated = $true; object_navigated = $objectNavigated; focused = $focused; has_window = $hasWindow; viewport_applied = $viewportApplied }
     }
 
     'hyperlink' {
