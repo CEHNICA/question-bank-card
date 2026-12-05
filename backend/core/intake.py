@@ -508,6 +508,25 @@ def prepare(paper: Paper, mode: str) -> Paper:
     return paper
 
 
+SMALL_SCREENSHOT_LONG_SIDE = 1800
+SMALL_SCREENSHOT_AREA = 2_000_000
+
+
+def is_small_screenshot(paper: Paper) -> bool:
+    """单张图的像素很小：屏幕截图通常只框一两道题，直接看图即可。"""
+    pages = paper.pages or []
+    if paper.kind != "image" or len(pages) != 1 or not isinstance(pages[0], dict):
+        return False
+    try:
+        width = float(pages[0].get("width") or 0)
+        height = float(pages[0].get("height") or 0)
+    except (TypeError, ValueError):
+        return False
+    if width <= 0 or height <= 0:
+        return False
+    return max(width, height) <= SMALL_SCREENSHOT_LONG_SIDE and width * height <= SMALL_SCREENSHOT_AREA
+
+
 def prepare_auto(
     paper: Paper, *, allow_cloud: bool = False, cloud_ready: bool = False, vision_ready: bool = False
 ) -> Paper:
@@ -537,6 +556,15 @@ def prepare_auto(
         paper = Paper.objects.select_for_update().get(pk=paper.pk)
         plan = deepcopy(paper.processing_plan or {})
         plan.update(requested_mode="auto", cloud_authorized=bool(allow_cloud), auto_fallback=True)
+        single_image = bool(
+            allow_cloud
+            and vision_ready
+            and paper.kind == "image"
+            and len(paper.pages or []) == 1
+            and not plan.get("cut_only")
+            and not plan.get("scan_only")
+        )
+        small_screenshot = single_image and is_small_screenshot(paper)
         if paper.questions.exists():
             plan["fallback_reason"] = (
                 "已从 Word 原件直接提取题面、公式、配图与答案解析，请对照原卷核对。"
@@ -547,21 +575,21 @@ def prepare_auto(
             # scan_only 模式提取完本地版面块后直接停留 READY，由外部助手自主探查并切题。
             plan["mode"] = "native"
             plan["fallback_reason"] = "已提取本地文字与版面块（scan_only），等待助手探查与切题。"
-        elif allow_cloud and cloud_ready:
+        elif allow_cloud and cloud_ready and not small_screenshot:
             plan.update(mode="mineru", revision=int(plan.get("revision", 0)) + 1)
             plan["fallback_reason"] = "本地文字层没有可靠题卡，按本次授权尝试已配置的 MinerU。"
             paper.status = Paper.Status.QUEUED
-        elif (
-            allow_cloud
-            and vision_ready
-            and paper.kind == "image"
-            and len(paper.pages or []) == 1
-            and not plan.get("cut_only")
-            and not plan.get("scan_only")
-        ):
-            # 未配 MinerU 但配好了看图读题时，单张截图无需再等版面切题，直接整图交由看图模型识读。
+        elif single_image:
+            # 单张截图无需先等版面切题，直接整图交由看图模型识读。
+            # 小尺寸截图即使配了 MinerU 也先看图：没有配图的题（多数情况）完全不必走云端；
+            # 题干提到图形时识读后再补跑 MinerU 抠图（见 pipeline.followup_figures_with_mineru）。
             plan.update(mode="vision_direct", revision=int(plan.get("revision", 0)) + 1)
-            plan["fallback_reason"] = "未配置 MinerU，已直接将单张截图整图交由看图读题模型识读。"
+            plan["figure_followup"] = bool(cloud_ready)
+            plan["fallback_reason"] = (
+                "小尺寸截图已先交由看图读题模型整图识读；题目带图时再用 MinerU 抠图。"
+                if cloud_ready
+                else "未配置 MinerU，已直接将单张截图整图交由看图读题模型识读。"
+            )
             group = paper.question_groups.order_by("sequence", "id").first()
             if group is None:
                 group = QuestionGroup.objects.create(

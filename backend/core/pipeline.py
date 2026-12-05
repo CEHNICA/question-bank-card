@@ -6818,6 +6818,124 @@ def _set_if_plan_current(paper: Paper, revision: int, **fields) -> bool:
         return True
 
 
+FLAG_PARALLEL_FIGURE = "截图配图由 MinerU 与看图识读同步抠出，请对照原图核对配图。"
+MINERU_AHEAD_WAIT_SECONDS = 240
+
+
+class _MineruAhead:
+    """小尺寸截图：MinerU 版面解析与看图识读同时发出。
+
+    线程只做云端请求并把结果存成本机缓存，不写数据库、不改任务状态，所以不会和识读互相覆盖。
+    看图识读说「这题没有图」时直接 ``cancel()`` 丢掉它，什么都不用等。
+    """
+
+    def __init__(self, paper: Paper, revision: int) -> None:
+        self.paper_id = paper.pk
+        self.revision = revision
+        self.render, _kind = render_source(paper)
+        self.page_count = max(1, len(paper.pages or []))
+        self.folder = paper_dir(paper)
+        self.stop = threading.Event()
+        self.blocks: list[dict] | None = None
+        self.error: Exception | None = None
+        self.thread = threading.Thread(target=self._run, name=f"mineru-ahead-{paper.pk}", daemon=True)
+
+    def start(self) -> None:
+        self.thread.start()
+
+    def cancel(self) -> None:
+        self.stop.set()
+
+    def _run(self) -> None:
+        archive = self.folder / "mineru_result.zip"
+        run_folder = self.folder / f".ahead-{self.revision}-{uuid.uuid4().hex}"
+        try:
+            if archive.is_file():
+                self.blocks = load_blocks(archive, self.page_count)
+                return
+            run_folder.mkdir(parents=True, exist_ok=True)
+            download = run_folder / "mineru_result.zip"
+            request_extract_file_from_pool(self.render, download, self.page_count, cancel=self.stop.is_set)
+            blocks = load_blocks(download, self.page_count)
+            if not self.stop.is_set() and not archive.exists():
+                download.replace(archive)
+            self.blocks = blocks
+        except Exception as error:  # noqa: BLE001 - 同步抠图失败只退回「请核对」，不影响识读
+            self.error = error
+        finally:
+            shutil.rmtree(run_folder, ignore_errors=True)
+            close_old_connections()
+
+    def wait(self, timeout: float = MINERU_AHEAD_WAIT_SECONDS) -> list[dict] | None:
+        self.thread.join(timeout)
+        if self.thread.is_alive():
+            self.stop.set()
+            return None
+        return self.blocks
+
+
+def _start_mineru_ahead(paper: Paper, run_revision: int) -> _MineruAhead | None:
+    plan = paper.processing_plan or {}
+    if plan.get("mode") != "vision_direct" or not plan.get("figure_followup"):
+        return None
+    try:
+        ahead = _MineruAhead(paper, run_revision)
+        ahead.start()
+        return ahead
+    except Exception:  # noqa: BLE001
+        logger.exception("paper %s could not start parallel MinerU", paper.pk)
+        return None
+
+
+def attach_parallel_figures(paper: Paper, ahead: _MineruAhead | None) -> bool:
+    """看图识读结束后，按模型自己的判断决定要不要 MinerU 的图。
+
+    模型认为没有图：丢掉 MinerU，不等它。模型认为有图（它写了「缺图」，或题干有图形提示语）：
+    取 MinerU 检出的图形块直接挂到这张卡，不重新识读。
+    """
+    if ahead is None:
+        return False
+    paper.refresh_from_db()
+    question = paper.questions.filter(deleted_at__isnull=True).order_by("id").first()
+    needs_figure = bool(
+        question is not None
+        and not question.figures
+        and (
+            bool((question.read_a or {}).get("missing_figure"))
+            or has_figure_cue(question.stem or "", question.options or {})
+        )
+    )
+    if not needs_figure or question is None:
+        ahead.cancel()
+        return False
+    blocks = ahead.wait()
+    if not blocks:
+        return False
+    boxes = [
+        {"slot": "stem", "page_idx": 0, "bbox": [float(v) for v in block["bbox"]], "source": "mineru_parallel"}
+        for block in blocks
+        if int(block.get("page_idx", -1)) == 0 and block.get("type") in segment.FIGURE_TYPES and block.get("bbox")
+    ]
+    if not boxes:
+        return False
+    with transaction.atomic():
+        question = Question.objects.select_for_update().get(pk=question.pk)
+        if question.figures or _figure_decision_protected(question):
+            return False
+        question.figures = boxes
+        question.figure_review = automatic_review(
+            stem=question.stem, options=question.options, candidate_labels=set(), assignments={}, figures=boxes
+        )
+        flags = [flag for flag in (question.flags or []) if not figure_flag(flag)]
+        flags = _flags_after_figure_review(flags, question.figure_review, boxes)
+        question.flags = [*flags, FLAG_PARALLEL_FIGURE]
+        if question.state in {Question.State.GREEN, Question.State.YELLOW}:
+            question.state = Question.State.YELLOW
+        _invalidate_approval(question)
+        question.save()
+    return True
+
+
 def process_paper(paper: Paper) -> None:
     paper.refresh_from_db()
     if demo.is_demo(paper):
@@ -6852,7 +6970,14 @@ def process_paper(paper: Paper) -> None:
                     processing_mode="auto", state__in=[Question.State.WAITING, Question.State.READING]
                 ).exclude(pk__in=_continued_existing_ids(paper))
             )
-            read_questions(paper, pending, revision=run_revision)
+            ahead = _start_mineru_ahead(paper, run_revision)
+            try:
+                read_questions(paper, pending, revision=run_revision)
+            except BaseException:
+                if ahead is not None:
+                    ahead.cancel()
+                raise
+            attach_parallel_figures(paper, ahead)
             _set_if_plan_current(paper, run_revision, status=Paper.Status.READY)
     except mineru.MineruCancelled as error:
         logger.info("paper %s stopped on request", paper.pk)

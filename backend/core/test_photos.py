@@ -13,7 +13,7 @@ from unittest import mock
 from django.test import Client, SimpleTestCase, TestCase, override_settings
 from PIL import Image, ImageDraw, ImageStat
 
-from . import photos, pipeline
+from . import intake, photos, pipeline
 from .models import Paper, Question, QuestionGroup
 
 
@@ -374,3 +374,132 @@ class PhotoPaperTests(TestCase):
         q = paper.questions.get()
         self.assertEqual((q.number, q.start_source, q.processing_mode), (1, "single_image", "auto"))
         self.assertEqual(q.regions, [{"page_idx": 0, "bbox": [0.0, 0.0, 1000.0, 1000.0]}])
+
+    def test_small_screenshot_reads_first_even_when_mineru_is_ready(self):
+        buf = io.BytesIO()
+        marked_page(1, size=(800, 360)).save(buf, format="PNG")
+        with mock.patch.dict("os.environ", {"MINERU_TOKEN": "t", "MINIMAX_API_KEY": "k"}):
+            response = self.upload({"shot.png": buf.getvalue()}, enhance="0", parse_mode="auto", allow_cloud="1")
+        self.assertEqual(response.status_code, 201, response.content)
+        paper = Paper.objects.get(pk=response.json()["paper"]["id"])
+        self.assertEqual(paper.processing_plan["mode"], "vision_direct")
+        self.assertTrue(paper.processing_plan["figure_followup"])
+        self.assertEqual(paper.status, Paper.Status.READING)
+
+    def test_large_image_still_uses_mineru_first(self):
+        buf = io.BytesIO()
+        marked_page(1, size=(800, 360)).save(buf, format="PNG")
+        with (
+            mock.patch.dict("os.environ", {"MINERU_TOKEN": "t", "MINIMAX_API_KEY": "k"}),
+            mock.patch.object(intake, "SMALL_SCREENSHOT_AREA", 1000),
+        ):
+            response = self.upload({"shot.png": buf.getvalue()}, enhance="0", parse_mode="auto", allow_cloud="1")
+        self.assertEqual(response.status_code, 201, response.content)
+        paper = Paper.objects.get(pk=response.json()["paper"]["id"])
+        self.assertEqual(paper.processing_plan["mode"], "mineru")
+
+    def _vision_direct_paper(self, stem):
+        buf = io.BytesIO()
+        marked_page(1, size=(900, 420)).save(buf, format="PNG")
+        with mock.patch.dict("os.environ", {"MINERU_TOKEN": "t", "MINIMAX_API_KEY": "k"}):
+            response = self.upload({"shot.png": buf.getvalue()}, enhance="0", parse_mode="auto", allow_cloud="1")
+        paper = Paper.objects.get(pk=response.json()["paper"]["id"])
+        question = paper.questions.get()
+        question.stem = stem
+        question.state = Question.State.GREEN
+        question.save()
+        return paper
+
+    def test_parallel_mineru_is_dropped_when_model_sees_no_figure(self):
+        paper = self._vision_direct_paper("已知函数 $f(x)=x^2$，求最小值。")
+
+        class Ahead:
+            cancelled = False
+
+            def cancel(self):
+                self.cancelled = True
+
+            def wait(self):
+                raise AssertionError("没有图时不该等 MinerU")
+
+        ahead = Ahead()
+        self.assertFalse(pipeline.attach_parallel_figures(paper, ahead))
+        self.assertTrue(ahead.cancelled)
+        self.assertEqual(paper.questions.get().figures, [])
+
+    def test_parallel_mineru_figures_attach_without_rereading(self):
+        paper = self._vision_direct_paper("如图，在三角形ABC中，求角A的大小。")
+
+        class Ahead:
+            def cancel(self):
+                raise AssertionError("有图时不该丢弃 MinerU")
+
+            def wait(self):
+                return [
+                    {"type": "text", "page_idx": 0, "bbox": [40, 40, 860, 180], "text": "如图"},
+                    {"type": "image", "page_idx": 0, "bbox": [300, 210, 600, 380]},
+                ]
+
+        with mock.patch.object(pipeline, "read_questions", side_effect=AssertionError("不许重读")):
+            self.assertTrue(pipeline.attach_parallel_figures(paper, Ahead()))
+        live = paper.questions.filter(deleted_at__isnull=True)
+        self.assertEqual(live.count(), 1)
+        question = live.get()
+        self.assertEqual(len(question.figures), 1)
+        self.assertEqual(question.figures[0]["bbox"], [300.0, 210.0, 600.0, 380.0])
+        self.assertIn(pipeline.FLAG_PARALLEL_FIGURE, question.flags)
+
+    def test_parallel_mineru_failure_leaves_card_untouched(self):
+        paper = self._vision_direct_paper("如图，在三角形ABC中，求角A的大小。")
+
+        class Ahead:
+            def cancel(self):
+                pass
+
+            def wait(self):
+                return None
+
+        self.assertFalse(pipeline.attach_parallel_figures(paper, Ahead()))
+        self.assertEqual(paper.questions.get().figures, [])
+
+    def test_process_paper_runs_mineru_alongside_reading(self):
+        paper = self._vision_direct_paper("已知函数 $f(x)=x^2$，求最小值。")
+        events = []
+
+        class Ahead:
+            def cancel(self):
+                events.append("cancel")
+
+            def wait(self):
+                return None
+
+        with (
+            mock.patch.object(
+                pipeline, "_start_mineru_ahead", side_effect=lambda *a: events.append("start") or Ahead()
+            ),
+            mock.patch.object(pipeline, "read_questions", side_effect=lambda *a, **k: events.append("read")),
+        ):
+            pipeline.process_paper(paper)
+        self.assertEqual(events, ["start", "read", "cancel"])
+
+    def test_mineru_ahead_thread_returns_blocks_and_caches_archive(self):
+        paper = self._vision_direct_paper("如图，求角A。")
+        blocks = [{"type": "image", "page_idx": 0, "bbox": [300, 210, 600, 380]}]
+
+        def fake_extract(_source, target, _pages, **_kwargs):
+            mineru_zip(target, blocks)
+            return target
+
+        with mock.patch.object(pipeline, "request_extract_file_from_pool", side_effect=fake_extract):
+            ahead = pipeline._MineruAhead(paper, 1)
+            ahead.start()
+            result = ahead.wait(10)
+        self.assertEqual([b["type"] for b in result], ["image"])
+        self.assertTrue((pipeline.paper_dir(paper) / "mineru_result.zip").is_file())
+
+    def test_mineru_ahead_thread_failure_returns_none(self):
+        paper = self._vision_direct_paper("如图，求角A。")
+        with mock.patch.object(pipeline, "request_extract_file_from_pool", side_effect=RuntimeError("boom")):
+            ahead = pipeline._MineruAhead(paper, 1)
+            ahead.start()
+            self.assertIsNone(ahead.wait(10))
