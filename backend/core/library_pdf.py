@@ -503,7 +503,7 @@ window.__qbPdfStatus = {ready:false};
     const row=node('div','print-answer-row'+(isInline?' print-answer-inline':'')),body=node('div','');
     row.dataset.questionId=item.id;row.append(node('strong','',isInline?'':n+'.'));
     LibrarySolutions.render(body,{...(item.selected||{}),figures:(item.solution_images||[]).map(f=>({...f,url:f.file}))},
-      {node,QB:QBRender,empty:'（原卷未提供答案解析）'});
+      {node,QB:QBRender,empty:'（原卷未提供答案解析）',allowFloats:false,paperPanel:true,fontSize:o.font_size||12});
     if(item.ai)body.prepend(node('span','print-ai-note','（AI 参考，未核对）'));
     row.append(body);return row;
   };
@@ -519,7 +519,7 @@ window.__qbPdfStatus = {ready:false};
     for(const item of items){
       number++;numbered.push([number,item]);if(o.document==='answers')continue;
       const block=node('div','print-question');
-      QBRender.renderQuestion(block,item.content,{number,showAnswer:'none',resolveUrl:x=>x.file,resolveQuestionImageUrl:x=>x.file});
+      QBRender.renderQuestion(block,item.content,{number,showAnswer:'none',resolveUrl:x=>x.file,resolveQuestionImageUrl:x=>x.file,floatStemFigures:false});
       block.dataset.questionId=item.id;
       const stemHead=block.querySelector('.qb-stem-body')||block.querySelector('.qb-stem');
       if(o.origin && item.content.origin && stemHead)stemHead.prepend(node('span','print-origin','（'+item.content.origin+'）'));
@@ -635,7 +635,7 @@ def _html_document(captured, title, options):
                 "selected": item["selected"] if options["document"] != "questions" else {},
                 "solution_images": [
                     {
-                        **{key: image[key] for key in ("position", "paragraph", "display_width")},
+                        **{key: image[key] for key in ("position", "paragraph", "display_width", "layout") if key in image},
                         "file": "data:image/png;base64," + base64.b64encode(image["bytes"]).decode("ascii"),
                     }
                     for image in item.get("solution_images", [])

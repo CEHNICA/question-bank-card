@@ -278,6 +278,26 @@ class LibraryQuestionEditorTests(TestCase):
         self.assertEqual(emptied.content["figures"], [])
         self.assertEqual(emptied.content["review"]["figure_review"]["status"], "confirmed_no_figure")
 
+    def test_figure_layout_only_change_syncs_without_publishing_a_new_version(self):
+        _, question, pub = self.fixture(figures=True)
+        before_id, before_count = pub.pk, PublishedQuestion.objects.count()
+        edited, created, _ = editor.save(
+            pub,
+            self.payload(
+                pub,
+                figures=[
+                    {"file": "figure-1.png", "slot": "stem", "layout": "right"},
+                    {"file": "figure-2.png", "slot": "B", "layout": "block"},
+                ],
+            ),
+        )
+        self.assertFalse(created)
+        self.assertEqual(edited.pk, before_id)
+        self.assertEqual(PublishedQuestion.objects.count(), before_count)
+        self.assertEqual([figure.get("layout") for figure in edited.content["figures"]], ["right", "block"])
+        question.refresh_from_db()
+        self.assertEqual([figure.get("layout") for figure in question.figures], ["right", "block"])
+
     def test_external_duplicate_path_and_malformed_asset_roles_are_rejected(self):
         _, question, pub = self.fixture(figures=True)
         before = self.unchanged(question, pub)
@@ -287,6 +307,7 @@ class LibraryQuestionEditorTests(TestCase):
             [{"file": "figure-1.png", "slot": []}],
             [{"file": "figure-1.png", "slot": "I"}],
             [{"file": "figure-1.png", "slot": "stem", "bbox": [0, 0, 2, 2]}],
+            [{"file": "figure-1.png", "slot": "stem", "layout": "middle"}],
             [{"file": "figure-999.png", "slot": "stem"}],
             None,
         ]

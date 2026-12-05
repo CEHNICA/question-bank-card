@@ -137,6 +137,11 @@ def _content_figure(figure: dict) -> dict:
     if isinstance(anchor, str) and anchor.strip():
         item["anchor"] = anchor
         item["anchor_host"] = "analysis" if figure.get("anchor_host") == "analysis" else "stem"
+    # 题目配图的排法也是显示元数据：right/left 让题干文字绕图，block 保持整行。
+    # 它不参与 content_hash，也不改变裁图身份。
+    layout = figure.get("layout")
+    if layout in {"auto", "block", "left", "right"}:
+        item["layout"] = layout
     return item
 
 
@@ -819,6 +824,33 @@ def sync_figure_anchors(publication: PublishedQuestion, content: dict) -> bool:
         else:
             figure.pop("anchor", None)
             figure.pop("anchor_host", None)
+    publication.content = {**(publication.content or {}), "figures": figures}
+    publication.save(update_fields=["content"])
+    return True
+
+
+def sync_figure_layouts(publication: PublishedQuestion, content: dict) -> bool:
+    """把题目配图的排法同步进已发布快照，返回是否真的改了。
+
+    排法只决定图在题干里是整行还是左右环绕，不参与版本身份。老师只改排法
+    时 content_hash 不变，publish 会沿用旧快照；这里把新排法补进快照，不生成
+    新版本、不重算哈希，也不碰题面、裁框和原卷。
+    """
+    old_figures = (publication.content or {}).get("figures") or []
+    new_figures = content.get("figures") or []
+    old_layouts = [f.get("layout") for f in old_figures if isinstance(f, dict)]
+    new_layouts = [f.get("layout") for f in new_figures if isinstance(f, dict)]
+    if old_layouts == new_layouts:
+        return False
+    figures = deepcopy(old_figures)
+    for figure, source in zip(figures, new_figures):
+        if not isinstance(figure, dict) or not isinstance(source, dict):
+            continue
+        layout = source.get("layout")
+        if layout in {"auto", "block", "left", "right"}:
+            figure["layout"] = layout
+        else:
+            figure.pop("layout", None)
     publication.content = {**(publication.content or {}), "figures": figures}
     publication.save(update_fields=["content"])
     return True

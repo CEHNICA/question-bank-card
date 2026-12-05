@@ -171,6 +171,10 @@ const settle = async () => { for (let index = 0; index < 10; index++) await Prom
   await editor.open([original], { scope: "paper" }); await settle();
   const width = descend(document.body).find(element => element.tagName === "INPUT" && element.min === "5");
   assert.equal(Number(width.value), 164.59);
+  const slider = descend(document.body).find(element => element.className?.includes("answer-image-slider"));
+  assert.ok(slider, "the figure has a direct size slider");
+  slider.value = "64"; await slider.emit("input");
+  assert.equal(Number(width.value), 64, "Dragging the slider updates the millimetre field");
   width.value = "50"; await width.emit("input"); assert.equal(width.value, "50", "Typing updates the model without rewriting the active control");
   const position = descend(document.body).find(element => element["aria-label"] === "解析图 1 插入位置");
   position.value = "paragraph"; await position.emit("change");

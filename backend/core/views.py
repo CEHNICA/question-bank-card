@@ -94,6 +94,8 @@ from .models import (
 )
 from .pipeline import (
     CUT_PRODUCED_NOTHING,
+    FLAG_PARALLEL_FIGURE_PENDING,
+    FLAG_SPLIT_RANGE_PENDING,
     TEXT_DRAFT_FLAGS,
     PageStore,
     check_spots,
@@ -741,6 +743,9 @@ def question_json(
         "figures": figures,
         "figure_review": figure_review,
         "figure_blocked": blocks_approval(figure_review),
+        # 后台补图/切范围时前端据此继续轮询；不要再靠提示文字的写法判断。
+        "parallel_figure_pending": FLAG_PARALLEL_FIGURE_PENDING in (question.flags or []),
+        "split_range_pending": FLAG_SPLIT_RANGE_PENDING in (question.flags or []),
         "stem": question.stem,
         "options": question.options,
         "text_source": question.text_source,
@@ -1929,7 +1934,17 @@ def paper_detail(request, paper_id):
     if paper.status == Paper.Status.READY:
         summary_tuples = list(
             paper.questions.values_list(
-                "id", "number", "group_id", "state", "approved", "content_revision", "edited", "question_type"
+                "id",
+                "number",
+                "group_id",
+                "state",
+                "approved",
+                "content_revision",
+                "edited",
+                "question_type",
+                # 后台补图、切范围只改题卡字段，不会动 content_revision 或卷名。
+                # 少了保存时间，旧快照会一直回到「还在后台抠图」的那一版。
+                "updated_at",
             )
         )
         raw_sig = (

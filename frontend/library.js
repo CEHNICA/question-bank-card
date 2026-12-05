@@ -5342,7 +5342,7 @@ $("selectedViewCount").textContent = String(state.basket.length);
     row.dataset.questionId = item.id;
     row.append(node("strong", "", inline ? "" : `${number}.`));
     const body = node("div"), selected = printAnswerContent(item);
-    solutions.render(body, selected?.content, { node, QB, empty: "（原卷未提供答案解析）" });
+    solutions.render(body, selected?.content, { node, QB, empty: "（原卷未提供答案解析）", allowFloats: false, paperPanel: true, fontSize: Number(printState.options?.font_size) || 12 });
     if (selected?.ai) body.prepend(node("span", "print-ai-note", "（AI 参考，未核对）"));
     row.append(body); return row;
   }
@@ -6078,7 +6078,7 @@ $("selectedViewCount").textContent = String(state.basket.length);
         number += 1;
         if (options.document !== "answers") {
           const block = node("div", "print-question");
-          QB.renderQuestion(block, item.content, { number, showAnswer: "none" });
+          QB.renderQuestion(block, item.content, { number, showAnswer: "none", floatStemFigures: false });
           const origin = item.origin || item.content?.origin;
           // 原图题只建 .qb-stem，没有 .qb-stem-body。两边的插入点必须一样，
 // 否则这类题在屏幕上没题源、导出的卷子上有，老师照着屏幕核对会找不到。

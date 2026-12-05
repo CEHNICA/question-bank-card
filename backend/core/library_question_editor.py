@@ -94,12 +94,16 @@ def _figures(publication, question, payload):
     for value in requested:
         if (
             not isinstance(value, dict)
-            or set(value) != {"file", "slot"}
+            or not {"file", "slot"} <= set(value)
+            or set(value) - {"file", "slot", "layout"}
             or not isinstance(value["file"], str)
             or not isinstance(value["slot"], str)
             or value["slot"] not in {"stem", *library.OPTION_KEYS}
         ):
-            raise EditorError("配图应提供已有图片 file 和题干或选项 slot")
+            raise EditorError("配图应提供已有图片 file、题干或选项 slot，以及可选的排法")
+        layout = value.get("layout")
+        if layout is not None and layout not in {"auto", "block", "left", "right"}:
+            raise EditorError("配图排法应为自动、整行、左上或右上")
         name = value["file"]
         if name not in files or name in seen:
             raise EditorError("配图不属于这道题，或同一张图片被重复添加")
@@ -110,6 +114,8 @@ def _figures(publication, question, payload):
         figure = deepcopy(question.figures[index])
         # Geometry, provenance, cross-page pieces and label offsets stay intact.
         figure["slot"] = value["slot"]
+        if layout is not None:
+            figure["layout"] = layout
         result.append(figure)
         indices.append(index)
     return result, indices
@@ -258,6 +264,8 @@ def save(publication, payload):
         library.approve(question, now=now, source="human")
         question.save()
         updated, created = library.publish(question)
+        # 只改配图排法时 content_hash 不变，publish 会沿用旧快照；把排法补进去。
+        library.sync_figure_layouts(updated, library.final_content(question))
         return updated, created, question.content_revision
 
 

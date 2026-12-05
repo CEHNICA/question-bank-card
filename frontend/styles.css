@@ -677,6 +677,8 @@ body.drawer-open { overflow: hidden; }
   border: 0; border-left: 3px solid var(--amber-bar); color: #6b4a12; font-size: 13px; line-height: 1.6; display: grid; gap: 3px; }
 .state-red .flags { background: var(--red-soft); border-left-color: var(--red); color: var(--red); }
 .flags li { display: block; }
+.flags .flag-pending { display: flex; align-items: center; flex-wrap: wrap; gap: 4px 8px; }
+.flags .flag-pending .button { flex: none; }
 .reading-difference { padding: 8px 12px; border: 1px solid var(--line); border-radius: 8px; background: var(--surface-2); color: var(--ink-2); }
 .reading-difference-title { cursor: pointer; font-size: 12.5px; line-height: 1.55; }
 .reading-difference[open] > .reading-difference-list { margin-top: 10px; }
@@ -1728,6 +1730,35 @@ dialog[open]:has(> .teach-panel:not([hidden]), > .tour:not([hidden])) { animatio
 .intake-mode small { font-weight: 400; color: var(--muted); line-height: 1.65; }
 .qb-figure img { display: block; max-width: min(100%, 320px); max-height: 220px; object-fit: contain; mix-blend-mode: multiply; }
 .qb-option .qb-figure img { max-height: 150px; }
+/* 题干配图右上 / 左上：题号留在左上，正文从图旁边绕过去。只用于屏幕；
+   打印预览会传 floatStemFigures:false，纸面仍按整行。 */
+@media screen {
+  /* .qb-stem 平时是 flex（题号和正文同一行）；flex item 不认 float。
+     有环绕图时改回普通块级流，题号仍是行内元素，图才能浮在右边。 */
+  .qb-stem:has(> .qb-figure.is-float-right),
+  .qb-stem:has(> .qb-figure.is-float-left) { display: flow-root; }
+  .qb-stem:has(> .qb-figure.is-float-right) > .qb-number,
+  .qb-stem:has(> .qb-figure.is-float-left) > .qb-number { margin-right: .35em; }
+  .qb-stem > .qb-figure.is-float-right,
+  .qb-stem > .qb-figure.is-float-left {
+    width: clamp(140px, 38%, 320px);
+    margin: 0 0 10px;
+  }
+  .qb-stem > .qb-figure.is-float-right { float: right; margin-left: 16px; }
+  .qb-stem > .qb-figure.is-float-left { float: left; margin-right: 16px; }
+  .qb-stem > .qb-figure.is-float-right img,
+  .qb-stem > .qb-figure.is-float-left img { width: 100%; max-width: 100%; max-height: none; }
+  .library-card.compact .qb-stem > .qb-figure.is-float-right,
+  .library-card.compact .qb-stem > .qb-figure.is-float-left { float: none; width: auto; margin: 6px 0; }
+  @media (max-width: 640px) {
+    .qb-stem > .qb-figure.is-float-right,
+    .qb-stem > .qb-figure.is-float-left { float: none; width: auto; margin: 6px 0; }
+  }
+}
+.print-flow .qb-stem > .qb-figure.is-float-right,
+.print-flow .qb-stem > .qb-figure.is-float-left,
+.exam-page .qb-stem > .qb-figure.is-float-right,
+.exam-page .qb-stem > .qb-figure.is-float-left { float: none; width: auto; margin: 0; }
 /* 1.12.7：原卷裁片和排版文字要一眼分得开。照片上常常印着铅笔草稿和旁边那道题
    的字，裁得宽一点就会把那些浅色痕迹一起框进来，看着像两层字叠在一起 ——
    其实那就是原片。给它一道细边和一个小角标，一眼就知道是拍下来的原卷。 */

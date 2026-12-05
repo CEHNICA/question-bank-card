@@ -1589,12 +1589,28 @@
     const marks = opts.marks || {};
     if (opts.trackSource) stemBody.dataset.qbField = "stem";
     view(stemBody, content.stem, { empty: "（题干为空）", marks: marks.stem || [], trackSource: opts.trackSource });
+    const stemFigures = figures.filter((figure) => figure.slot === "stem");
+    // 题干配图的右上/左上环绕：图放在题号之后、题干正文之前，正文自己绕过去。
+    // 打印预览显式传 floatStemFigures:false，纸面仍按整行，分页器不用面对浮动图。
+    const stemTextLength = String(content.stem || "").trim().length;
+    const stemFloats = opts.floatStemFigures === false ? [] : stemFigures.filter((figure) => {
+      if (figure.layout === "right" || figure.layout === "left") return true;
+      // 自动：题干够长（至少三四行）才让图浮到右上；短题干下面直接整行，
+      // 否则图会比题干还高，选项被推到一大片空白后面。
+      return figure.layout === "auto" && stemTextLength >= 120;
+    });
+    stemFloats.forEach((figure, index) => {
+      const element = figureElement(figure, opts.resolveUrl, opts.figureAction, index + 1);
+      element.classList.add(`is-float-${figure.layout}`);
+      element.dataset.layout = figure.layout;
+      stem.append(element);
+    });
     stem.append(stemBody);
     container.append(stem);
-    const stemFigures = figures.filter((figure) => figure.slot === "stem");
-    if (stemFigures.length) {
+    const stemRest = stemFigures.filter((figure) => !stemFloats.includes(figure));
+    if (stemRest.length) {
       const row = make("div", "qb-figures");
-      stemFigures.forEach((figure, index) => row.append(figureElement(figure, opts.resolveUrl, opts.figureAction, index + 1)));
+      stemRest.forEach((figure, index) => row.append(figureElement(figure, opts.resolveUrl, opts.figureAction, index + 1)));
       container.append(row);
     }
     const options = content.options && typeof content.options === "object" ? content.options : {};

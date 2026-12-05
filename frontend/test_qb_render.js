@@ -258,6 +258,42 @@ console.log("missing figure notes: OK");
     const optList8 = box8.querySelector(".qb-options");
     assert.ok(optList8.classList.contains("cols-4"), "8 个短选项应排成 4 列 (cols-4)");
     assert.equal(optList8.querySelectorAll(".qb-option").length, 8);
+
+    const floatBox = global.document.createElement("div");
+    QB.renderQuestion(floatBox, {
+      stem: "如图，先看右上角的图。",
+      figures: [
+        { slot: "stem", url: "/media/float.png", layout: "right" },
+        { slot: "stem", url: "/media/below.png", layout: "block" },
+      ],
+    }, { showNumber: false, showAnswer: "none" });
+    const floated = floatBox.querySelector(".qb-stem").querySelectorAll("figure");
+    assert.equal(floated.length, 1, "right 排法的题干图进入题干正文");
+    assert.ok(floated[0].classList.contains("is-float-right"));
+    assert.equal(floatBox.querySelector(".qb-figures").querySelectorAll("figure").length, 1, "block 排法的图仍留在整行");
+
+    const autoShort = global.document.createElement("div");
+    QB.renderQuestion(autoShort, {
+      stem: "短题干。",
+      figures: [{ slot: "stem", url: "/media/auto.png", layout: "auto" }],
+    }, { showNumber: false, showAnswer: "none" });
+    assert.equal(autoShort.querySelector(".qb-stem").querySelectorAll("figure").length, 0, "短题干不自动环绕");
+    assert.equal(autoShort.querySelector(".qb-figures").querySelectorAll("figure").length, 1);
+
+    const autoLong = global.document.createElement("div");
+    QB.renderQuestion(autoLong, {
+      stem: "这是一段足够长的题干，用来验证自动环绕只在正文有足够行数时才生效。".repeat(4),
+      figures: [{ slot: "stem", url: "/media/auto.png", layout: "auto" }],
+    }, { showNumber: false, showAnswer: "none" });
+    assert.equal(autoLong.querySelector(".qb-stem").querySelectorAll("figure").length, 1, "长题干自动环绕");
+
+    const printBox = global.document.createElement("div");
+    QB.renderQuestion(printBox, {
+      stem: "打印时图回到整行。",
+      figures: [{ slot: "stem", url: "/media/float.png", layout: "right" }],
+    }, { showNumber: false, showAnswer: "none", floatStemFigures: false });
+    assert.equal(printBox.querySelector(".qb-stem").querySelectorAll("figure").length, 0, "纸面不把图塞进题干行内");
+    assert.equal(printBox.querySelector(".qb-figures").querySelectorAll("figure").length, 1);
   } finally {
     global.document = previousDocument;
   }

@@ -61,6 +61,39 @@
 .solution-paragraph { margin: 3pt 0; }
 .solution-figure { margin: 6pt 0; max-width: 100%; break-inside: avoid; }
 .solution-figure img { display: block; max-width: 100%; height: auto; }
+.solution-figure-panel { width: 100%; table-layout: fixed; border-collapse: collapse; margin: 3pt 0; break-inside: avoid; }
+.solution-figure-panel > tbody > tr > td { border: 0; padding: 0; vertical-align: top; }
+.solution-figure-panel .solution-panel-figure { padding-left: 4mm; }
+.solution-figure-panel .solution-panel-text { padding-right: 2mm; }
+.solution-figure-panel .solution-paragraph { margin: 0; }
+.solution-figure-panel .solution-paragraph + .solution-paragraph { margin-top: 3pt; }
+.solution-figure-panel .solution-figure { margin: 0; }
+.solution-figure-panel img { display: block; width: 100%; max-width: 100%; height: auto; }
+/* 解析图的「右上 / 左上」：图在段落旁边，文字绕着走。只影响屏幕阅读和编辑器
+   预览；A4 排版和 Word 仍按整行输出，避免分页器把浮动图切到下一页。 */
+@media screen {
+  .solution-figure.is-float-right,
+  .solution-figure.is-float-left {
+    max-width: 46%;
+    margin-top: 2pt;
+    margin-bottom: 9pt;
+    padding: 4px;
+    border: 1px solid #e2e8e1;
+    border-radius: 8px;
+    background: #fff;
+  }
+  .solution-figure.is-float-right { float: right; margin-left: 16px; }
+  .solution-figure.is-float-left { float: left; margin-right: 16px; }
+  .solution-figure.is-float-right img,
+  .solution-figure.is-float-left img { width: 100%; max-width: 100%; }
+  .solution-figure-clear { clear: both; height: 0; margin: 0; }
+}
+.print-flow .solution-figure,
+.exam-page .solution-figure { float: none; max-width: 100%; }
+@media screen {
+  .print-flow .solution-figure,
+  .exam-page .solution-figure { padding: 0; border: 0; background: transparent; }
+}
 /* 1.12.7：答案解析改成全屏。顶栏一条横排操作栏（返回、题号进度、存题库、保存），
    第二条是横排题号带和 AI 按钮；正文三块 —— 左上原卷本题、左下编辑区、右边整列
    预览。原来左边那条 230px 的题号侧栏和底部钉住的保存条都取消了：侧栏吃掉了本该
@@ -168,6 +201,10 @@
 .answer-image-fields { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
 .answer-image-fields label { font-size: 12px; display: flex; align-items: center; gap: 6px; }
 .answer-image-fields input { width: 74px; }
+.answer-image-fields input.answer-image-slider { flex: 1 1 120px; width: auto; min-width: 90px; accent-color: var(--accent); }
+.answer-image-fields .answer-image-height { color: var(--muted); font-size: 11px; white-space: nowrap; }
+.answer-image-fields .answer-image-presets { display: flex; flex-basis: 100%; gap: 4px; }
+.answer-image-fields .answer-image-cap { flex-basis: 100%; color: var(--amber); font-size: 11px; line-height: 1.45; }
 .answer-image-fields select { max-width: 155px; }
 .answer-image-fields .answer-image-tools { flex-basis: 100%; margin: 0; }
 .answer-editor-preview, .answer-origin > .paper, .answer-ai-draft > .paper { padding: 16px; margin: 8px 0 16px; border: 1px solid var(--line); border-radius: 10px; background: #fff; }

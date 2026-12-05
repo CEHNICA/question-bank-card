@@ -38,7 +38,7 @@
       for (const hit of kept) {
         parts.push(formatEagleStemBlocksHtml(src.slice(cursor, hit.end)));
         const layout = layoutOf(hit.f);
-        const anchored = layout === 'auto' || layout === 'float';
+        const anchored = layout === 'auto' || layout === 'float' || layout === 'float-left';
         parts.push(eagleFigureHtml(hit.f, qNum, { layout: layout === 'auto' ? 'anchor' : layout, anchored, figKey: keyOf(hit.f), docId, number }));
         cursor = hit.end;
       }
@@ -67,7 +67,7 @@
       for (const hit of kept) {
         parts.push(escapeHtml(src.slice(cursor, hit.end)));
         const layout = layoutOf(hit.f);
-        const anchored = layout === 'auto' || layout === 'float';
+        const anchored = layout === 'auto' || layout === 'float' || layout === 'float-left';
         parts.push(eagleFigureHtml(hit.f, qNum, { layout: layout === 'auto' ? 'anchor' : layout, anchored, figKey: keyOf(hit.f), docId, number }));
         cursor = hit.end;
       }

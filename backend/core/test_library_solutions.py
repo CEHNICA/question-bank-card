@@ -224,6 +224,53 @@ class LibrarySolutionTests(TransactionTestCase):
         with self.assertRaises(library_solutions.SolutionError):
             self.save(figures=[figure["id"]])
 
+    def test_upload_trims_white_border_and_keeps_new_figures_off_a_full_page(self):
+        from PIL import ImageDraw
+
+        source = Image.new("RGB", (600, 1200), "white")
+        ImageDraw.Draw(source).rectangle((100, 200, 500, 1000), fill="black")
+        output = io.BytesIO()
+        source.save(output, format="PNG")
+        response = self.client.post(
+            f"/api/library/{self.pub.pk}/solution-images",
+            {"image": SimpleUploadedFile("白边.png", output.getvalue(), content_type="image/png")},
+            HTTP_X_QB_REQUEST="1",
+        )
+        self.assertEqual(response.status_code, 201, response.content)
+        figure = response.json()["figure"]
+        self.assertEqual(figure["layout"], "auto")
+        self.assertLess(figure["width"], 600, "the white page border is trimmed")
+        self.assertLess(figure["height"], 1200)
+        display_height = figure["display_width"] * figure["height"] / figure["width"]
+        self.assertLessEqual(display_height, library_solutions.FIGURE_DEFAULT_MAX_HEIGHT_MM + 0.1)
+
+    def test_upload_drops_a_sparse_page_footer_and_edge_scrollbar(self):
+        from PIL import ImageDraw
+
+        source = Image.new("RGB", (600, 1200), "white")
+        draw = ImageDraw.Draw(source)
+        draw.rectangle((100, 100, 500, 700), fill="black")
+        draw.rectangle((250, 1150, 350, 1160), fill="black")
+        draw.rectangle((590, 0, 599, 1199), fill=(180, 180, 180))
+        output = io.BytesIO()
+        source.save(output, format="PNG")
+        response = self.client.post(
+            f"/api/library/{self.pub.pk}/solution-images",
+            {"image": SimpleUploadedFile("页脚.png", output.getvalue(), content_type="image/png")},
+            HTTP_X_QB_REQUEST="1",
+        )
+        self.assertEqual(response.status_code, 201, response.content)
+        figure = response.json()["figure"]
+        self.assertLess(figure["height"], 900, "the footer and outer chrome are gone")
+        self.assertLess(figure["width"], 600, "the scrollbar strip is gone")
+
+    def test_layout_is_saved_and_invalid_layout_is_rejected(self):
+        figure = self.asset()
+        row = self.save(figures=[{"id": figure["id"], "display_width": 40, "layout": "right"}])
+        self.assertEqual(row.figures[0]["layout"], "right")
+        with self.assertRaises(library_solutions.SolutionError):
+            self.save(figures=[{"id": figure["id"], "display_width": 40, "layout": "middle"}])
+
     def test_upload_requires_explicit_local_header_and_real_image(self):
         url = f"/api/library/{self.pub.pk}/solution-images"
         self.assertEqual(self.client.post(url, {"image": SimpleUploadedFile("a.png", b"bad")}).status_code, 403)

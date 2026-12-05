@@ -13,8 +13,8 @@ assert.match(html, /function figureMultiOf\(docId, number\)/);
 assert.match(html, /function setFigureLayoutFor\(key, layout\)/);
 assert.match(html, /function setFigureMultiFor\(docId, number, multi\)/);
 
-// 2. 五种单图环绕 + 两种多图排列
-for (const key of ["auto", "inline", "float", "block", "behind"]) {
+// 2. 六种单图环绕 + 两种多图排列
+for (const key of ["auto", "inline", "float", "float-left", "block", "behind"]) {
   assert.match(html, new RegExp(`\\{ key: '${key}',`), `缺单图环绕方式 ${key}`);
 }
 for (const key of ["grid", "stack"]) {
@@ -33,7 +33,8 @@ assert.match(html, /options\.layout === 'behind'/);
 
 // 4. 网格里的图拿不到 float（grid item 会把 float 压成 none），所以要把
 //    环绕模式的图从网格里拿出来单独右浮
-assert.match(html, /const floated = list\.filter\(f => \(options\.layoutFor \? options\.layoutFor\(f\) : 'auto'\) === 'float'\);/);
+assert.match(html, /const floated = list\.filter\(f => \{/);
+assert.match(html, /layout === 'float' \|\| layout === 'float-left'/);
 assert.match(html, /if \(!rest\.length\) return floatedHtml;/);
 
 // 5. 面板：主菜单里两组选择 + 逐图右键菜单

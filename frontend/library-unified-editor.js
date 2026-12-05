@@ -87,7 +87,7 @@
         ? []
         : (record.questionFigures || [])
           .filter((item) => !item.removed)
-          .map((item) => ({ file: item.file, slot: item.slot }));
+          .map((item) => ({ file: item.file, slot: item.slot, layout: item.layout || "auto" }));
       return {
         body_mode: bodyMode,
         question_type: qType,
@@ -256,7 +256,7 @@
       const bodyMode = controls.modeSelect.value || record.bodyMode || "text";
       const activeFigs = (record.questionFigures || [])
         .filter((fig) => !fig.removed)
-        .map((fig) => ({ ...fig.raw, slot: fig.slot }));
+        .map((fig) => ({ ...fig.raw, slot: fig.slot, layout: fig.layout || "auto" }));
       const previewContent = {
         body_mode: bodyMode,
         question_images: record.questionImages || [],
@@ -343,6 +343,20 @@
           refreshAllSync();
         });
 
+        const layout = node("select");
+        layout.setAttribute("aria-label", `题目配图 ${index + 1} 排法`);
+        [["auto", "自动"], ["block", "整行"], ["left", "左上"], ["right", "右上"]].forEach(([value, textLabel]) => {
+          const opt = node("option", "", textLabel);
+          opt.value = value;
+          layout.append(opt);
+        });
+        layout.value = fig.layout || "auto";
+        layout.title = "只影响题干配图：右上/左上让文字绕图；选项配图仍按原位置。纸面导出暂按整行。";
+        layout.addEventListener("change", () => {
+          fig.layout = layout.value;
+          refreshAllSync();
+        });
+
         const toggleBtn = node("button", "button small", fig.removed ? "恢复" : "移除");
         toggleBtn.type = "button";
         toggleBtn.addEventListener("click", () => {
@@ -353,7 +367,7 @@
           refreshAllSync();
         });
 
-        row.append(img, select, toggleBtn);
+        row.append(img, select, layout, toggleBtn);
         box.append(row);
       });
     }
@@ -377,17 +391,107 @@
         width.step = ".01";
         width.value = figure.display_width;
         widthLabel.append(width);
+        const slider = node("input", "answer-image-slider");
+        slider.type = "range";
+        slider.min = "5";
+        slider.max = "178";
+        slider.step = "1";
+        slider.value = String(Math.round(figure.display_width));
+        slider.setAttribute("aria-label", `解析图 ${index + 1} 宽度滑杆`);
+        const heightHint = node("span", "answer-image-height");
+        const capHint = node("span", "answer-image-cap");
+        capHint.hidden = true;
+        const besideNow = () => figure.layout === "left" || figure.layout === "right";
+        const updateHeight = () => {
+          const pxWidth = Number(figure.width), pxHeight = Number(figure.height);
+          heightHint.textContent = pxWidth > 0 && pxHeight > 0
+            ? `约 ${Math.round(figure.display_width * pxHeight / pxWidth)}mm 高`
+            : "";
+        };
+        const setWidth = (raw, { preview = true } = {}) => {
+          const max = besideNow() ? 75 : 178;
+          const value = Math.round(Math.max(5, Math.min(max, Number(raw) || 20)) * 100) / 100;
+          figure.display_width = value;
+          width.value = value;
+          slider.value = String(Math.round(value));
+          updateHeight();
+          if (preview) schedulePreview();
+        };
+        const syncLayoutHints = () => {
+          const beside = besideNow();
+          width.max = beside ? "75" : "178";
+          slider.max = beside ? "75" : "178";
+          capHint.hidden = !beside;
+          capHint.textContent = beside ? "环绕最多 75mm；要更大请选「整行」" : "";
+        };
         width.addEventListener("input", () => {
           const val = Number(width.value);
-          if (String(width.value).trim() && Number.isFinite(val) && val >= 5 && val <= 178) {
-            figure.display_width = Math.round(val * 100) / 100;
-            schedulePreview();
-          }
+          if (!String(width.value).trim() || !Number.isFinite(val)) return;
+          const max = besideNow() ? 75 : 178;
+          if (val < 5 || val > max) return;
+          figure.display_width = Math.round(val * 100) / 100;
+          slider.value = String(Math.round(val));
+          updateHeight();
+          schedulePreview();
           syncTopBarState();
         });
-        width.addEventListener("change", () => {
-          figure.display_width = Math.round(Math.max(5, Math.min(178, Number(width.value) || 20)) * 100) / 100;
-          width.value = figure.display_width;
+        width.addEventListener("change", () => { setWidth(width.value); refreshAllSync(); });
+        slider.addEventListener("input", () => { setWidth(slider.value); syncTopBarState(); });
+        slider.addEventListener("change", () => { setWidth(slider.value); refreshAllSync(); });
+        const presets = node("div", "answer-image-presets");
+        [["小", 45], ["中", 60], ["大", 75]].forEach(([label, value]) => {
+          const button = node("button", "button quiet small", label);
+          button.type = "button";
+          button.title = `把图宽设为 ${value} 毫米`;
+          button.addEventListener("click", () => { setWidth(value); refreshAllSync(); });
+          presets.append(button);
+        });
+        const full = node("button", "button quiet small", "整行");
+        full.type = "button";
+        full.title = "取消环绕，图占一整行；这时可以继续放大宽度";
+        full.addEventListener("click", () => {
+          figure.layout = "block";
+          layout.value = "block";
+          setWidth(160);
+          syncLayoutHints();
+          syncPositionLabels();
+          refreshAllSync();
+        });
+        presets.append(full);
+        updateHeight();
+
+        const layoutLabel = node("label", "", "排法");
+        const layout = node("select");
+        layout.setAttribute("aria-label", `解析图 ${index + 1} 排法`);
+        [["auto", "自动"], ["block", "整行"], ["left", "左上"], ["right", "右上"]].forEach(([value, textLabel]) => {
+          const opt = node("option", "", textLabel);
+          opt.value = value;
+          layout.append(opt);
+        });
+        layout.value = figure.layout || "auto";
+        layout.title = "自动：竖图放右上让文字绕排，横图照旧整行。左上/右上：图和正文并排。";
+        const syncPositionLabels = () => {
+          const beside = layout.value === "left" || layout.value === "right";
+          position.children[0].textContent = beside ? "解析开头" : "解析前";
+          position.children[1].textContent = beside ? "解析末尾" : "解析后";
+          position.children[2].textContent = beside ? "指定段落旁" : "指定段落后";
+        };
+        layout.addEventListener("change", () => {
+          figure.layout = layout.value;
+          syncLayoutHints();
+          setWidth(figure.display_width, { preview: false });
+          syncPositionLabels();
+          refreshAllSync();
+        });
+        const fit = node("button", "button quiet small", "适合环绕");
+        fit.type = "button";
+        fit.title = "把图收到正文的一半左右并放到右上角，适合竖图、示意图；横图仍建议整行。";
+        fit.addEventListener("click", () => {
+          figure.layout = "right";
+          layout.value = "right";
+          setWidth(75, { preview: false });
+          syncLayoutHints();
+          syncPositionLabels();
           refreshAllSync();
         });
 
@@ -399,6 +503,8 @@
           position.append(opt);
         });
         position.value = figure.position;
+        syncPositionLabels();
+        syncLayoutHints();
 
         const paragraph = node("input");
         paragraph.type = "number";
@@ -453,7 +559,7 @@
         });
         actions.append(remove);
 
-        fields.append(widthLabel, position, paragraph, actions);
+        fields.append(widthLabel, slider, heightHint, layoutLabel, layout, fit, position, paragraph, actions, presets, capHint);
         row.append(image, fields);
         controls.solutionFiguresList.append(row);
         record.figureInputs.push({ figure, width, paragraph });
@@ -1884,6 +1990,7 @@
         file: fig.file,
         url: fig.url || "",
         slot: fig.slot || "stem",
+        layout: fig.layout || "auto",
         removed: false,
         raw: fig
       }));
@@ -1900,7 +2007,7 @@
         options: bodyMode === "source_image" ? {} : Object.fromEntries(
           OPTION_KEYS.map((k) => [k, String(options[k] ?? "")]).filter(([, v]) => v.trim())
         ),
-        figures: bodyMode === "source_image" ? [] : questionFigures.map((f) => ({ file: f.file, slot: f.slot }))
+        figures: bodyMode === "source_image" ? [] : questionFigures.map((f) => ({ file: f.file, slot: f.slot, layout: f.layout || "auto" }))
       };
 
       const solResponse = solBody || {};
@@ -2110,6 +2217,7 @@
               file: fig.file,
               url: fig.url || "",
               slot: fig.slot || "stem",
+              layout: fig.layout || "auto",
               removed: false,
               raw: fig
             }));
@@ -2125,7 +2233,7 @@
               : Object.fromEntries(OPTION_KEYS.map((k) => [k, String(targetRecord.originalOptions[k] ?? "")]).filter(([, v]) => v.trim())),
             figures: targetRecord.bodyMode === "source_image"
               ? []
-              : targetRecord.questionFigures.map((f) => ({ file: f.file, slot: f.slot }))
+              : targetRecord.questionFigures.map((f) => ({ file: f.file, slot: f.slot, layout: f.layout || "auto" }))
           });
 
           addSavedField("figures", beforeQuestion.figures, JSON.parse(targetRecord.questionBaseline).figures);

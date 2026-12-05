@@ -31,6 +31,12 @@ MAX_PIXELS = 24_000_000
 MAX_FIGURES = 24
 MAX_BATCH_ITEMS = 500
 MAX_BATCH_HISTORY = 50
+# 解析图在段落里的排法。auto 由显示端按图的形状决定；block 是原来的整行。
+FIGURE_LAYOUTS = frozenset({"auto", "block", "left", "right"})
+# 新上传的解析图先按这个高度收一下。手机截图动辄 1200–1600 像素高，
+# 按 150dpi 直接换算会得到 200 毫米以上的整页大图；教材里的配图通常只占
+# 正文高度的一小半。显式保存过的 display_width 不受影响。
+FIGURE_DEFAULT_MAX_HEIGHT_MM = 110.0
 OBJECTIVE_ANSWER_TYPES = frozenset({"single_choice", "multiple_choice", "fill_blank", "true_false"})
 _BATCH_LOCK = threading.RLock()
 
@@ -261,7 +267,7 @@ def save(publication, payload):
         value = {"id": value} if isinstance(value, str) else value
         if (
             not isinstance(value, dict)
-            or set(value) - {"id", "display_width", "position", "paragraph"}
+            or set(value) - {"id", "display_width", "layout", "position", "paragraph"}
             or "id" not in value
         ):
             raise SolutionError("解析图片位置格式不正确")
@@ -278,17 +284,27 @@ def save(publication, payload):
                 raise
             spec, _data = adopted
         width = value.get("display_width", min(178, max(20, spec["width"] * 25.4 / 150)))
+        layout = value.get("layout", "auto")
         position, paragraph = value.get("position", "after"), value.get("paragraph", 0)
         if (
             type(width) not in {float, int}
             or not math.isfinite(width)
             or not 5 <= width <= 178
+            or layout not in FIGURE_LAYOUTS
             or position not in {"before", "after", "paragraph"}
             or type(paragraph) is not int
             or not 0 <= paragraph <= 1000
         ):
-            raise SolutionError("解析图宽度应为 5–178 mm，位置应为解析前、解析后或段落")
-        normalized.append({"id": key, "display_width": width, "position": position, "paragraph": paragraph})
+            raise SolutionError("解析图宽度应为 5–178 mm，排法应为自动、整行、左上或右上")
+        normalized.append(
+            {
+                "id": key,
+                "display_width": width,
+                "layout": layout,
+                "position": position,
+                "paragraph": paragraph,
+            }
+        )
     if not answer and not analysis and not normalized:
         raise SolutionError("请填写答案、解析或添加解析图片")
     base = identity(payload["base_revision"]) if payload["base_revision"] is not None else None
@@ -418,6 +434,90 @@ def solution_view(request, publication_id):
         return JsonResponse({"error": "解析正在被另一个操作保存，请稍后重试；当前输入和原解析保留"}, status=409)
 
 
+def _trim_white_border(image):
+    """裁掉截图四周的页边空白和窗口边框。
+
+    从书页或屏幕截下来的图常常带着一圈白边：放进解析里既显得图很大，又把
+    正文挤得只剩一条。这里只裁「接近纯白」的边框，保留 1.5% 的呼吸位；
+    彩色底图、透明底图和内容本来就顶到边的图原样返回。宁可少裁，不能把
+    图注或坐标轴裁掉。
+
+    截图边缘经常还有一层滚动条、窗口线，以及页面底部一行「第 1 页」之类
+    的页脚。它们会把内容框撑到整张图，白边就永远裁不掉。这里先忽略最外圈
+    3%（窗口线和滚动条通常就在这一圈），再把和主体隔着大片空白的细页脚
+    去掉；正文里的图注因为离主体近，不会被误删。
+    """
+    if image.width < 24 or image.height < 24:
+        return image
+    frame = max(2, round(min(image.size) * 0.03))
+    if image.width <= frame * 2 + 8 or image.height <= frame * 2 + 8:
+        return image
+    if "A" in image.getbands():
+        mask = image.getchannel("A").point(lambda value: 255 if value > 8 else 0)
+    else:
+        from PIL import ImageChops
+
+        white = Image.new("RGB", image.size, (255, 255, 255))
+        mask = ImageChops.difference(image.convert("RGB"), white).convert("L")
+        mask = mask.point(lambda value: 255 if value > 10 else 0)
+
+    from PIL import ImageDraw
+
+    ink = mask.copy()
+    draw = ImageDraw.Draw(ink)
+    draw.rectangle((0, 0, frame - 1, image.height - 1), fill=0)
+    draw.rectangle((image.width - frame, 0, image.width - 1, image.height - 1), fill=0)
+    draw.rectangle((0, 0, image.width - 1, frame - 1), fill=0)
+    draw.rectangle((0, image.height - frame, image.width - 1, image.height - 1), fill=0)
+
+    # 页面底部单独一行页脚：和主体隔着至少 1/4 页高的空白时，整行去掉。
+    # getprojection() 返回 (每列和, 每行和)，直接拿第二项，不用引入 numpy。
+    _cols, rows = ink.getprojection()
+    end = len(rows) - 1
+    while end >= 0 and not rows[end]:
+        end -= 1
+    if end >= 0:
+        start = end
+        while start >= 0 and rows[start]:
+            start -= 1
+        start += 1
+        previous = start - 1
+        while previous >= 0 and not rows[previous]:
+            previous -= 1
+        gap = start - previous - 1 if previous >= 0 else start
+        if end - start + 1 <= image.height * 0.04 and gap >= image.height * 0.25:
+            draw.rectangle((0, start, image.width - 1, end), fill=0)
+
+    box = ink.getbbox()
+    if not box:
+        return image
+    left, top, right, bottom = box
+    removed_x = left + (image.width - right)
+    removed_y = top + (image.height - bottom)
+    # 只削掉一条细边时不值得重编码，也避免把本来就贴边的图裁得更紧。
+    if removed_x < image.width * 0.03 and removed_y < image.height * 0.03:
+        return image
+    padding = max(8, round(min(image.size) * 0.015))
+    left, top = max(0, left - padding), max(0, top - padding)
+    right, bottom = min(image.width, right + padding), min(image.height, bottom + padding)
+    # 剩下的内容太少说明原图就是一张几乎空白的纸，别裁成一条。
+    if right - left < image.width * 0.2 or bottom - top < image.height * 0.2:
+        return image
+    return image.crop((left, top, right, bottom))
+
+
+def _default_display_width(image):
+    """新图默认多宽：不超过 178 毫米，也不高过正文的一小半。"""
+    if image.width < 1 or image.height < 1:
+        return 20.0
+    natural_width = image.width * 25.4 / 150
+    width = min(178.0, max(20.0, natural_width))
+    height = width * image.height / image.width
+    if height > FIGURE_DEFAULT_MAX_HEIGHT_MM:
+        width = max(20.0, FIGURE_DEFAULT_MAX_HEIGHT_MM * image.width / image.height)
+    return round(width, 2)
+
+
 def _store_image(publication, image):
     image.load()
     if image.width < 1 or image.height < 1 or image.width * image.height > MAX_PIXELS:
@@ -425,6 +525,7 @@ def _store_image(publication, image):
     image = ImageOps.exif_transpose(image).convert(
         "RGBA" if "A" in image.getbands() or "transparency" in image.info else "RGB"
     )
+    image = _trim_white_border(image)
     output = io.BytesIO()
     image.save(output, format="PNG", optimize=True)
     data = output.getvalue()
@@ -454,7 +555,13 @@ def _store_image(publication, image):
             temporary.unlink(missing_ok=True)
     return _figure_json(
         publication.pk,
-        {"id": key, "display_width": min(178, max(20, image.width * 25.4 / 150)), "position": "after", "paragraph": 0},
+        {
+            "id": key,
+            "display_width": _default_display_width(image),
+            "layout": "auto",
+            "position": "after",
+            "paragraph": 0,
+        },
     )
 
 

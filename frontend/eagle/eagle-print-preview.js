@@ -87,7 +87,7 @@
     row.append(node("strong", "", inline ? "" : `${number}.`));
     const body = node("div");
     const selected = answerContent(item);
-    Solutions.render(body, selected && selected.content, { node, QB, empty: "（原卷未提供答案解析）" });
+    Solutions.render(body, selected && selected.content, { node, QB, empty: "（原卷未提供答案解析）", allowFloats: false, paperPanel: true, fontSize: Number(state.options?.font_size) || 12 });
     if (selected && selected.ai) body.prepend(node("span", "print-ai-note", "（AI 参考，未核对）"));
     row.append(body);
     return row;
@@ -336,7 +336,7 @@
         number += 1;
         if (options.document !== "answers") {
           const block = node("div", "print-question");
-          QB.renderQuestion(block, item.content, { number, showAnswer: "none" });
+          QB.renderQuestion(block, item.content, { number, showAnswer: "none", floatStemFigures: false });
           const scorePrefix = window.ExamExport?.questionScorePrefix
             ? window.ExamExport.questionScorePrefix(item, group, options)
             : "";

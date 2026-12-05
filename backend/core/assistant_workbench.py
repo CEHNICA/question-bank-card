@@ -412,7 +412,7 @@ def _apply_solution_proposal(publication: PublishedQuestion, proposal: Assistant
         base_answer = existing_sol.answer or ""
         base_analysis = existing_sol.analysis or ""
         base_figures = [
-            {key: item[key] for key in ("id", "display_width", "position", "paragraph") if key in item}
+            {key: item[key] for key in ("id", "display_width", "layout", "position", "paragraph") if key in item}
             for item in (existing_sol.figures or [])
             if isinstance(item, dict) and item.get("id")
         ]

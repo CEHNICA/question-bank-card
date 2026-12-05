@@ -236,7 +236,8 @@
     const FIGURE_LAYOUTS = [
       { key: 'auto', label: '自动', hint: '配了锚点就随文，没配就排末尾' },
       { key: 'inline', label: '嵌入', hint: '图跟在文字流里，同行' },
-      { key: 'float', label: '环绕', hint: '图右浮，文字绕着走' },
+      { key: 'float', label: '右上环绕', hint: '图右浮，文字绕着走' },
+      { key: 'float-left', label: '左上环绕', hint: '图左浮，文字绕着走' },
       { key: 'block', label: '上下', hint: '图独占一行，文字在上下' },
       { key: 'behind', label: '衬底', hint: '图铺在文字当背景' },
     ];
@@ -280,6 +281,10 @@
       const key = figureLayoutKey(fig, docId, number);
       const own = store[key];
       if (own && FIGURE_LAYOUTS.some(item => item.key === own)) return own;
+      // 统一编辑台保存的排法（right/left/block）在 Eagle 里也照办；localStorage
+      // 里老师手动调过的排法优先。
+      if (fig && (fig.layout === 'right' || fig.layout === 'left')) return fig.layout === 'left' ? 'float-left' : 'float';
+      if (fig && fig.layout === 'block') return 'block';
       return readFigureLayoutDefault();
     }
     function figureMultiOf(docId, number) {
@@ -1314,6 +1319,9 @@
       }
       if (options.layout === 'float') {
         return `<div class="my-3 eagle-q-figure eagle-q-figure-anchor eagle-q-figure-layoutable"${ctxAttr}><img src="${escapeHtml(imgUrl)}" alt="${alt}" /></div>`;
+      }
+      if (options.layout === 'float-left') {
+        return `<div class="my-3 eagle-q-figure eagle-q-figure-anchor is-left eagle-q-figure-layoutable"${ctxAttr}><img src="${escapeHtml(imgUrl)}" alt="${alt}" /></div>`;
       }
       if (options.layout === 'block') {
         return `<div class="eagle-q-figure eagle-q-figure-block eagle-q-figure-layoutable"${ctxAttr}><img src="${escapeHtml(imgUrl)}" alt="${alt}" /></div>`;

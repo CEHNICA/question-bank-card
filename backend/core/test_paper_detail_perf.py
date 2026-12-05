@@ -12,7 +12,7 @@ from unittest import mock
 
 from django.test import RequestFactory, TestCase
 
-from core import source_images, views
+from core import pipeline, source_images, views
 from core.models import Paper, Question
 
 
@@ -87,6 +87,40 @@ class PaperDetailPerfTests(TestCase):
         resp3 = views.paper_detail(request3, self.paper.id)
         self.assertEqual(resp3.status_code, 200)
         self.assertEqual(resp3.headers["ETag"], new_etag)
+
+    def test_background_figure_pending_updates_etag_and_payload(self):
+        """后台补图只改题目字段时，快照也必须失效，前端才能刷出新配图。"""
+        request = self.factory.get(f"/api/papers/{self.paper.id}")
+        first = views.paper_detail(request, self.paper.id)
+        old_etag = first.headers["ETag"]
+        card = next(
+            item for item in json.loads(first.content)["questions"] if item["id"] == self.paper.questions.first().id
+        )
+        self.assertFalse(card["parallel_figure_pending"])
+
+        question = self.paper.questions.order_by("id").first()
+        pipeline._mark_parallel_figure_pending(question.pk)
+
+        pending = views.paper_detail(self.factory.get(f"/api/papers/{self.paper.id}"), self.paper.id)
+        self.assertNotEqual(pending.headers["ETag"], old_etag)
+        card = next(item for item in json.loads(pending.content)["questions"] if item["id"] == question.pk)
+        self.assertTrue(card["parallel_figure_pending"])
+        self.assertIn(pipeline.FLAG_PARALLEL_FIGURE_PENDING, card["flags"])
+
+        # The real follow-up finishes by attaching figures, not by merely
+        # clearing the note.  This second read used to hit the cached
+        # "still extracting" payload even though the card already had its
+        # picture; the teacher then saw the yellow note forever.
+        pipeline._attach_parallel_blocks(
+            question.pk,
+            [{"type": "image", "page_idx": 0, "bbox": [100, 120, 500, 420]}],
+        )
+        attached = views.paper_detail(self.factory.get(f"/api/papers/{self.paper.id}"), self.paper.id)
+        self.assertNotEqual(attached.headers["ETag"], pending.headers["ETag"])
+        card = next(item for item in json.loads(attached.content)["questions"] if item["id"] == question.pk)
+        self.assertEqual(len(card["figures"]), 1)
+        self.assertFalse(card["parallel_figure_pending"])
+        self.assertNotIn(pipeline.FLAG_PARALLEL_FIGURE_PENDING, card["flags"])
 
     def test_renumber_invalidates_etag(self):
         """测试题号变更后，指纹与 ETag 自动更新。"""

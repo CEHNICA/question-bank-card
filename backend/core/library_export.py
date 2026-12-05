@@ -3298,6 +3298,193 @@ def _write_solution_image(document, image, indent_mm=0.0, text_width_mm=None, sp
     return paragraph
 
 
+def _solution_panel_choice(parts, images, size, column_mm):
+    """Pick one solution figure for the paper's left-text/right-picture panel.
+
+    Returns ``(image, start_index, paragraph_count, width_mm, height_mm)`` or
+    ``None``.  The criteria mirror ``frontend/library-solutions.js``: estimate
+    how many lines fit beside the figure at this font size, and take 1–N
+    paragraphs that fill roughly 55% of that height.  A panel that is mostly
+    blank (short paragraph) or a narrow strip (long paragraph) is worse than a
+    full-width figure, so those cases fall back to the block layout.
+    """
+    if not parts:
+        return None
+    analysis_length = sum(
+        len(segment.get("raw") or "")
+        for blocks in parts
+        for block in blocks
+        for segment in block.get("segments") or []
+        if segment.get("type") == "text"
+    )
+    for image in images:
+        layout = image.get("layout") or "auto"
+        if layout not in {"auto", "block", "left", "right"} or layout == "block":
+            continue
+        px_width, px_height = image.get("size") or (0, 0)
+        if px_width <= 0 or px_height <= 0:
+            continue
+        display_width = float(image.get("display_width") or 0)
+        if layout == "auto":
+            display_height = display_width * px_height / px_width
+            if analysis_length < 100 or not (display_height >= 80 and display_width <= 100):
+                continue
+        if image.get("position") == "before":
+            index = 0
+        elif image.get("position") == "after":
+            index = len(parts) - 1
+        else:
+            index = max(0, min(len(parts) - 1, int(image.get("paragraph") or 0)))
+        max_width = 67.0 if size >= 16 else 72.0 if size >= 14 else 75.0
+        width = max(35.0, min(display_width or 70.0, max_width))
+        height = width * px_height / px_width
+        if height > 120:
+            height = 120.0
+            width = max(35.0, height * px_width / px_height)
+        text_width = max(40.0, column_mm - width - 4.0)
+        line_mm = max(4.0, size * 1.7 * 25.4 / 72)
+        char_mm = max(2.6, size * 0.3528)
+        capacity = max(1, int(height / line_mm)) * max(8, int(text_width / char_mm))
+        count = 0
+        chars = 0
+        for cursor in range(index, len(parts)):
+            blocks = parts[cursor]
+            if any(block.get("type") == "table" for block in blocks):
+                break
+            display_formula = any(
+                segment.get("display") or segment.get("displayGroup")
+                for block in blocks
+                for segment in block.get("segments") or []
+            )
+            if display_formula:
+                break
+            length = sum(
+                len(segment.get("raw") or "")
+                for block in blocks
+                for segment in block.get("segments") or []
+                if segment.get("type") == "text"
+            )
+            if not length:
+                continue
+            if chars + length > capacity * 1.15:
+                break
+            chars += length
+            count += 1
+            if chars >= capacity * 0.55:
+                break
+        if not count or chars < capacity * 0.45:
+            continue
+        return image, index, count, round(width, 1), round(height, 1)
+    return None
+
+
+def _write_solution_panel(document, item, size, blocks_list, image, width_mm, height_mm, indent_mm, column_mm):
+    """Write one borderless two-cell panel: first paragraph + one figure.
+
+    Word's real ``wrapSquare`` floating picture looks perfect at the top of a
+    page but Word 12 crashes exporting to PDF when the anchor paragraph lands
+    near a page break (measured 2026-12-05).  A fixed two-cell table with a
+    ``cantSplit`` row has the same visual for the book's common case and is
+    stable in both Word and Chromium.
+    """
+    import io
+
+    from docx.enum.table import WD_ALIGN_VERTICAL, WD_TABLE_ALIGNMENT
+    from docx.oxml import OxmlElement
+    from docx.oxml.ns import qn
+    from docx.shared import Mm, Pt
+
+    gap_mm = 4.0
+    figure_cell_mm = width_mm + gap_mm
+    text_cell_mm = max(30.0, column_mm - figure_cell_mm)
+    table = document.add_table(rows=1, cols=2)
+    table.alignment = WD_TABLE_ALIGNMENT.LEFT
+    table.autofit = False
+    row = table.rows[0]
+    tr_pr = row._tr.get_or_add_trPr()
+    tr_pr.append(OxmlElement("w:cantSplit"))
+    cells = row.cells
+    if image.get("layout") == "left":
+        figure_cell, text_cell = cells
+        widths = (figure_cell_mm, text_cell_mm)
+    else:
+        text_cell, figure_cell = cells
+        widths = (text_cell_mm, figure_cell_mm)
+    for column, value in zip(table.columns, widths):
+        column.width = Mm(value)
+    figure_cell.width, text_cell.width = Mm(figure_cell_mm), Mm(text_cell_mm)
+    figure_cell.vertical_alignment = WD_ALIGN_VERTICAL.TOP
+    text_cell.vertical_alignment = WD_ALIGN_VERTICAL.TOP
+
+    tbl_pr = table._tbl.tblPr
+    for tag in ("w:tblW", "w:tblInd", "w:tblLayout", "w:tblBorders", "w:tblCellMar"):
+        for old in tbl_pr.findall(qn(tag)):
+            tbl_pr.remove(old)
+    table_width = OxmlElement("w:tblW")
+    table_width.set(qn("w:w"), str(round(column_mm * 56.6929)))
+    table_width.set(qn("w:type"), "dxa")
+    table_indent = OxmlElement("w:tblInd")
+    table_indent.set(qn("w:w"), str(round(indent_mm * 56.6929)))
+    table_indent.set(qn("w:type"), "dxa")
+    layout = OxmlElement("w:tblLayout")
+    layout.set(qn("w:type"), "fixed")
+    borders = OxmlElement("w:tblBorders")
+    for edge in ("top", "left", "bottom", "right", "insideH", "insideV"):
+        node = OxmlElement(f"w:{edge}")
+        node.set(qn("w:val"), "nil")
+        borders.append(node)
+    cell_margins = OxmlElement("w:tblCellMar")
+    for edge in ("top", "left", "bottom", "right"):
+        node = OxmlElement(f"w:{edge}")
+        node.set(qn("w:w"), "0")
+        node.set(qn("w:type"), "dxa")
+        cell_margins.append(node)
+    tbl_pr.append(table_width)
+    tbl_pr.append(table_indent)
+    tbl_pr.append(layout)
+    tbl_pr.append(borders)
+    tbl_pr.append(cell_margins)
+
+    for offset, blocks in enumerate(blocks_list):
+        _write_field(
+            text_cell,
+            blocks,
+            size,
+            where=item["where"],
+            indent_mm=0,
+            text_width_mm=text_cell_mm,
+            space_before_pt=0.0 if offset == 0 else 3.0,
+            space_after_pt=3.0 if offset < len(blocks_list) - 1 else 0.0,
+            table_column=(0.0, text_cell_mm),
+            first_paragraph=text_cell.paragraphs[0] if offset == 0 else None,
+        )
+    if len(text_cell.paragraphs) > 1 and not text_cell.paragraphs[0].text.strip():
+        text_cell.paragraphs[0]._element.getparent().remove(text_cell.paragraphs[0]._element)
+
+    figure_paragraph = figure_cell.paragraphs[0]
+    figure_paragraph.paragraph_format.space_before = Pt(0)
+    figure_paragraph.paragraph_format.space_after = Pt(0)
+    # Inline pictures are clipped/raised by Word's "exactly 1pt" line spacing;
+    # single spacing lets the row grow to the picture's own height.
+    figure_paragraph.paragraph_format.line_spacing = 1.0
+    if image.get("layout") == "left":
+        figure_paragraph.paragraph_format.right_indent = Mm(gap_mm)
+    else:
+        figure_paragraph.paragraph_format.left_indent = Mm(gap_mm)
+    figure_paragraph.add_run().add_picture(
+        io.BytesIO(image["bytes"]), width=Mm(width_mm), height=Mm(height_mm)
+    )
+
+    # Tables have no paragraph margin.  A 1pt trailing paragraph carries the
+    # block's bottom spacing without adding a visible blank line.
+    trailing = document.add_paragraph()
+    trailing.paragraph_format.space_before = Pt(0)
+    trailing.paragraph_format.space_after = Pt(0)
+    trailing.paragraph_format.line_spacing = Pt(1)
+    trailing.add_run("").font.size = Pt(1)
+    return trailing
+
+
 def _write_solution(
     document, item, size, label, lead_space_pt=0.0, table_lefts=None, text_width_mm=PREVIEW_TEXT_WIDTH_MM
 ):
@@ -3392,6 +3579,10 @@ def _write_solution(
         _close_block()
         return
     parts = _analysis_parts(item["fields"].get("analysis", []))
+    panel = _solution_panel_choice(parts, images, size, column)
+    panel_image = panel[0] if panel else None
+    panel_start = panel[1] if panel else -1
+    panel_end = panel_start + panel[2] if panel else -1
     # 答案正文列里的表：预览把它放在这一列里居中（实测离版心左缘 79.80 毫米）。
     answer_lefts = (table_lefts or {}).get("answer")
     # 解析里的表按段落顺序排，这里按同样的顺序一段一段切给它们。
@@ -3423,7 +3614,7 @@ def _write_solution(
         # 只有答案配图、没有解析正文时，题号不能丢；预览里这一行只有题号和图。
         _paragraph(head_runs, hanging=bool(number), first=True)
     for image in images:
-        if image["position"] == "before":
+        if image["position"] == "before" and image is not panel_image:
             _image(image)
     for index, blocks in enumerate(parts):
         # 「解析：」标签在预览里独占一行：library-solutions.js 把 strong 直接挂在
@@ -3434,36 +3625,66 @@ def _write_solution(
                 _paragraph([("解析：", True)])
             else:
                 _paragraph(head_runs + [("解析：", True)], hanging=bool(number))
-        written = _write_field(
-            document,
-            blocks,
-            size,
-            where=item["where"],
-            indent_mm=indent,
-            text_width_mm=column,
-            # 紧跟「解析：」标签的那一段要补 1.5 磅（Chrome 的行盒被行内公式
-            # 撑高，字顶比 Word 高）。后面的解析段不补 —— 预览里那些段之间
-            # 的间距是折叠后的 3 磅，补了就多一截。
-            space_before_pt=_space_before(
+        if panel and panel_start == index:
+            _space_before(
                 PREVIEW_SOLUTION_PARAGRAPH_MARGIN_PT
                 + (PREVIEW_SOLUTION_LINE_BOX_COMPENSATION_PT if index == 0 else 0.0)
-            ),
-            space_after_pt=PREVIEW_SOLUTION_PARAGRAPH_MARGIN_PT,
-            table_lefts=(
-                analysis_offsets[sum(part_tables[:index]) : sum(part_tables[: index + 1])]
-                if analysis_offsets is not None
-                else None
-            ),
-            table_column=(indent, column),
-        )
-        if written:
-            last[0] = written[-1]
-        pending[0] = PREVIEW_SOLUTION_PARAGRAPH_MARGIN_PT
+            )
+            last[0] = _write_solution_panel(
+                document,
+                item,
+                size,
+                parts[panel_start:panel_end],
+                panel[0],
+                panel[3],
+                panel[4],
+                indent,
+                column,
+            )
+            pending[0] = PREVIEW_SOLUTION_PARAGRAPH_MARGIN_PT
+            for cursor in range(panel_start, panel_end):
+                for picture in images:
+                    if (
+                        picture is not panel_image
+                        and picture["position"] == "paragraph"
+                        and picture["paragraph"] == cursor
+                    ):
+                        _image(picture)
+        elif panel and panel_start < index < panel_end:
+            continue
+        else:
+            written = _write_field(
+                document,
+                blocks,
+                size,
+                where=item["where"],
+                indent_mm=indent,
+                text_width_mm=column,
+                # 紧跟「解析：」标签的那一段要补 1.5 磅（Chrome 的行盒被行内公式
+                # 撑高，字顶比 Word 高）。后面的解析段不补 —— 预览里那些段之间
+                # 的间距是折叠后的 3 磅，补了就多一截。
+                space_before_pt=_space_before(
+                    PREVIEW_SOLUTION_PARAGRAPH_MARGIN_PT
+                    + (PREVIEW_SOLUTION_LINE_BOX_COMPENSATION_PT if index == 0 else 0.0)
+                ),
+                space_after_pt=PREVIEW_SOLUTION_PARAGRAPH_MARGIN_PT,
+                table_lefts=(
+                    analysis_offsets[sum(part_tables[:index]) : sum(part_tables[: index + 1])]
+                    if analysis_offsets is not None
+                    else None
+                ),
+                table_column=(indent, column),
+            )
+            if written:
+                last[0] = written[-1]
+            pending[0] = PREVIEW_SOLUTION_PARAGRAPH_MARGIN_PT
         for image in images:
-            if image["position"] == "paragraph" and image["paragraph"] == index:
+            if image is not panel_image and image["position"] == "paragraph" and image["paragraph"] == index:
                 _image(image)
     for image in images:
-        if image["position"] == "after" or (image["position"] == "paragraph" and image["paragraph"] >= len(parts)):
+        if image is not panel_image and (
+            image["position"] == "after" or (image["position"] == "paragraph" and image["paragraph"] >= len(parts))
+        ):
             _image(image)
     _close_block()
 

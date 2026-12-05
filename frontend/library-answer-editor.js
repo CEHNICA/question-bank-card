@@ -559,14 +559,97 @@ let lastField = "analysis", positionFrame = 0, positionArmed = false;
         const row = node("div", "answer-image-row"); const image = node("img"); image.src = figure.url; image.alt = `解析配图 ${index + 1}`;
         const fields = node("div", "answer-image-fields");
         const widthLabel = node("label", "", "宽度（毫米）"); const width = node("input"); width.type = "number"; width.min = "5"; width.max = "178"; width.step = ".01"; width.value = figure.display_width; widthLabel.append(width);
+        const slider = node("input", "answer-image-slider"); slider.type = "range"; slider.min = "5"; slider.max = "178"; slider.step = "1"; slider.value = String(Math.round(figure.display_width));
+        slider.setAttribute("aria-label", `解析图 ${index + 1} 宽度滑杆`);
+        const heightHint = node("span", "answer-image-height");
+        const capHint = node("span", "answer-image-cap"); capHint.hidden = true;
+        const besideNow = () => figure.layout === "left" || figure.layout === "right";
+        const updateHeight = () => {
+          const pxWidth = Number(figure.width), pxHeight = Number(figure.height);
+          heightHint.textContent = pxWidth > 0 && pxHeight > 0
+            ? `约 ${Math.round(figure.display_width * pxHeight / pxWidth)}mm 高`
+            : "";
+        };
+        const setWidth = (raw, { preview = true } = {}) => {
+          const max = besideNow() ? 75 : 178;
+          const value = Math.round(Math.max(5, Math.min(max, Number(raw) || 20)) * 100) / 100;
+          figure.display_width = value;
+          width.value = value;
+          slider.value = String(Math.round(value));
+          updateHeight();
+          current.dirty = true;
+          if (preview) schedulePreview();
+        };
+        const syncLayoutHints = () => {
+          const beside = besideNow();
+          width.max = beside ? "75" : "178";
+          slider.max = beside ? "75" : "178";
+          capHint.hidden = !beside;
+          capHint.textContent = beside ? "环绕最多 75mm；要更大请选「整行」" : "";
+        };
         width.addEventListener("input", () => {
           const value = Number(width.value);
+          if (!String(width.value).trim() || !Number.isFinite(value)) return;
+          const max = besideNow() ? 75 : 178;
+          if (value < 5 || value > max) return;
+          figure.display_width = Math.round(value * 100) / 100;
+          slider.value = String(Math.round(value));
+          updateHeight();
           current.dirty = true;
-          if (String(width.value).trim() && Number.isFinite(value) && value >= 5 && value <= 178) { figure.display_width = Math.round(value * 100) / 100; schedulePreview(); }
+          schedulePreview();
         });
-        width.addEventListener("change", () => { figure.display_width = Math.round(Math.max(5, Math.min(178, Number(width.value) || 20)) * 100) / 100; width.value = figure.display_width; current.dirty = true; renderPreview(); });
+        width.addEventListener("change", () => setWidth(width.value));
+        slider.addEventListener("input", () => setWidth(slider.value));
+        slider.addEventListener("change", () => { setWidth(slider.value); renderPreview(); });
+        const presets = node("div", "answer-image-presets");
+        [["小", 45], ["中", 60], ["大", 75]].forEach(([label, value]) => {
+          const button = node("button", "button button-quiet button-small", label); button.type = "button";
+          button.title = `把图宽设为 ${value} 毫米`;
+          button.addEventListener("click", () => { setWidth(value); renderPreview(); });
+          presets.append(button);
+        });
+        const full = node("button", "button button-quiet button-small", "整行"); full.type = "button";
+        full.title = "取消环绕，图占一整行；这时可以继续放大宽度";
+        full.addEventListener("click", () => {
+          figure.layout = "block"; layout.value = "block"; setWidth(160); syncLayoutHints(); syncPositionLabels(); renderPreview();
+        });
+        presets.append(full);
+        updateHeight();
+        const layoutLabel = node("label", "", "排法");
+        const layout = node("select"); layout.setAttribute("aria-label", `解析图 ${index + 1} 排法`);
+        [["auto", "自动"], ["block", "整行"], ["left", "左上"], ["right", "右上"]].forEach(([value, textLabel]) => {
+          const option = node("option", "", textLabel); option.value = value; layout.append(option);
+        });
+        layout.value = figure.layout || "auto";
+        layout.title = "自动：竖图放右上让文字绕排，横图照旧整行。左上/右上：图和正文并排。";
+        const syncPositionLabels = () => {
+          const beside = layout.value === "left" || layout.value === "right";
+          position.children[0].textContent = beside ? "解析开头" : "解析前";
+          position.children[1].textContent = beside ? "解析末尾" : "解析后";
+          position.children[2].textContent = beside ? "指定段落旁" : "指定段落后";
+        };
+        layout.addEventListener("change", () => {
+          figure.layout = layout.value;
+          syncLayoutHints();
+          setWidth(figure.display_width, { preview: false });
+          syncPositionLabels();
+          current.dirty = true;
+          renderPreview();
+        });
+        const fit = node("button", "button button-quiet button-small", "适合环绕");
+        fit.type = "button";
+        fit.title = "把图收到正文的一半左右并放到右上角，适合竖图、示意图；横图仍建议整行。";
+        fit.addEventListener("click", () => {
+          figure.layout = "right";
+          layout.value = "right";
+          setWidth(75, { preview: false });
+          syncLayoutHints();
+          syncPositionLabels();
+          current.dirty = true;
+          renderPreview();
+        });
         const position = node("select"); position.setAttribute("aria-label", `解析图 ${index + 1} 插入位置`);
-        [["before", "解析前"], ["after", "解析后"], ["paragraph", "指定段落后"]].forEach(([value, label]) => { const option = node("option", "", label); option.value = value; position.append(option); }); position.value = figure.position;
+        [["before", "解析前"], ["after", "解析后"], ["paragraph", "指定段落后"]].forEach(([value, label]) => { const option = node("option", "", label); option.value = value; position.append(option); }); position.value = figure.position; syncPositionLabels(); syncLayoutHints();
         const paragraph = node("input"); paragraph.type = "number"; paragraph.min = "1"; paragraph.max = "1001"; paragraph.value = (figure.paragraph || 0) + 1; paragraph.setAttribute("aria-label", "插入到第几段后"); paragraph.hidden = figure.position !== "paragraph";
         position.addEventListener("change", () => { figure.position = position.value; paragraph.hidden = figure.position !== "paragraph"; current.dirty = true; renderPreview(); });
         paragraph.addEventListener("input", () => {
@@ -579,7 +662,7 @@ let lastField = "analysis", positionFrame = 0, positionArmed = false;
         const move = direction => { const list = current.value.figures, to = index + direction; if (to < 0 || to >= list.length) return; [list[index], list[to]] = [list[to], list[index]]; current.dirty = true; renderFigures(); renderPreview(); };
         for (const [label, direction] of [["上移", -1], ["下移", 1]]) { const button = node("button", "button button-quiet button-small", label); button.type = "button"; button.disabled = index + direction < 0 || index + direction >= current.value.figures.length; button.dataset.unavailable = button.disabled ? "1" : "0"; button.addEventListener("click", () => move(direction)); actions.append(button); }
         const remove = node("button", "button button-quiet button-small", "移除"); remove.type = "button"; remove.addEventListener("click", () => { current.value.figures.splice(index, 1); current.dirty = true; renderFigures(); renderPreview(); }); actions.append(remove);
-        fields.append(widthLabel, position, paragraph, actions); row.append(image, fields); controls.figures.append(row);
+        fields.append(widthLabel, slider, heightHint, layoutLabel, layout, fit, position, paragraph, actions, presets, capHint); row.append(image, fields); controls.figures.append(row);
         current.figureInputs.push({ figure, width, paragraph });
       });
     }

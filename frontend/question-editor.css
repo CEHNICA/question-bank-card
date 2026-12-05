@@ -523,7 +523,7 @@ dialog.qb-editor-shell .editor-figure-manager {
 
 dialog.qb-editor-shell .editor-figure-row {
   display: grid;
-  grid-template-columns: 80px minmax(0, 1fr) auto;
+  grid-template-columns: 80px minmax(0, 1fr) auto auto;
   align-items: center;
   gap: 10px;
   padding: 6px 8px;
@@ -812,6 +812,54 @@ dialog.qb-editor-shell .answer-image-tools {
   gap: 6px;
 }
 
+/* 纸面解析面板：Eagle 的打印预览 iframe 也会用到。 */
+.solution-figure-panel { width: 100%; table-layout: fixed; border-collapse: collapse; margin: 3pt 0; break-inside: avoid; }
+.solution-figure-panel > tbody > tr > td { border: 0; padding: 0; vertical-align: top; }
+.solution-figure-panel .solution-panel-figure { padding-left: 4mm; }
+.solution-figure-panel .solution-panel-text { padding-right: 2mm; }
+.solution-figure-panel .solution-paragraph { margin: 0; }
+.solution-figure-panel .solution-paragraph + .solution-paragraph { margin-top: 3pt; }
+.solution-figure-panel .solution-figure { margin: 0; }
+.solution-figure-panel img { display: block; width: 100%; max-width: 100%; height: auto; }
+
+/* 统一编辑台的题目预览：题干配图右上 / 左上环绕。Eagle 不加载 styles.css，
+   所以这一份必须自带；打印和 Word 仍按整行。 */
+@media screen {
+  dialog.qb-editor-shell .qb-stem:has(> .qb-figure.is-float-right),
+  dialog.qb-editor-shell .qb-stem:has(> .qb-figure.is-float-left) { display: flow-root; }
+  dialog.qb-editor-shell .qb-stem:has(> .qb-figure.is-float-right) > .qb-number,
+  dialog.qb-editor-shell .qb-stem:has(> .qb-figure.is-float-left) > .qb-number { margin-right: .35em; }
+  dialog.qb-editor-shell .qb-stem > .qb-figure.is-float-right,
+  dialog.qb-editor-shell .qb-stem > .qb-figure.is-float-left {
+    width: clamp(140px, 38%, 320px);
+    margin: 0 0 10px;
+  }
+  dialog.qb-editor-shell .qb-stem > .qb-figure.is-float-right { float: right; margin-left: 16px; }
+  dialog.qb-editor-shell .qb-stem > .qb-figure.is-float-left { float: left; margin-right: 16px; }
+  dialog.qb-editor-shell .qb-stem > .qb-figure.is-float-right img,
+  dialog.qb-editor-shell .qb-stem > .qb-figure.is-float-left img { width: 100%; max-width: 100%; max-height: none; }
+}
+
+/* 统一编辑台的解析预览也要能看见「右上 / 左上」环绕。Eagle 不加载
+   library.css，这一份必须自带；打印和 Word 仍按整行。 */
+@media screen {
+  dialog.qb-editor-shell .solution-figure.is-float-right,
+  dialog.qb-editor-shell .solution-figure.is-float-left {
+    max-width: 46%;
+    margin-top: 2pt;
+    margin-bottom: 9pt;
+    padding: 4px;
+    border: 1px solid #e2e8e1;
+    border-radius: 8px;
+    background: #fff;
+  }
+  dialog.qb-editor-shell .solution-figure.is-float-right { float: right; margin-left: 16px; }
+  dialog.qb-editor-shell .solution-figure.is-float-left { float: left; margin-right: 16px; }
+  dialog.qb-editor-shell .solution-figure.is-float-right img,
+  dialog.qb-editor-shell .solution-figure.is-float-left img { width: 100%; max-width: 100%; }
+  dialog.qb-editor-shell .solution-figure-clear { clear: both; height: 0; margin: 0; }
+}
+
 dialog.qb-editor-shell .answer-image-list {
   display: grid;
   gap: 8px;
@@ -855,6 +903,17 @@ dialog.qb-editor-shell .answer-image-fields input {
   border: 1px solid var(--qe-line-strong);
   border-radius: 6px;
 }
+dialog.qb-editor-shell .answer-image-fields input.answer-image-slider {
+  flex: 1 1 120px;
+  width: auto;
+  min-width: 90px;
+  padding: 0;
+  border: 0;
+  accent-color: var(--qe-accent, #1f6b5f);
+}
+dialog.qb-editor-shell .answer-image-fields .answer-image-height { color: var(--qe-muted, #7b7e76); font-size: 11px; white-space: nowrap; }
+dialog.qb-editor-shell .answer-image-fields .answer-image-presets { display: flex; flex-basis: 100%; gap: 4px; }
+dialog.qb-editor-shell .answer-image-fields .answer-image-cap { flex-basis: 100%; color: var(--qe-amber, #93590b); font-size: 11px; line-height: 1.45; }
 
 dialog.qb-editor-shell .answer-image-fields select {
   max-width: 145px;

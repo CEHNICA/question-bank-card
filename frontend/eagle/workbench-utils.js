@@ -390,10 +390,14 @@
       });
       // 环绕模式的图不能待在网格里（grid item 会把 float 压成 none），
       // 单独拿出来右浮在正文旁边。
-      const floated = list.filter(f => (options.layoutFor ? options.layoutFor(f) : 'auto') === 'float');
+      const floated = list.filter(f => {
+        const layout = options.layoutFor ? options.layoutFor(f) : 'auto';
+        return layout === 'float' || layout === 'float-left';
+      });
       const rest = list.filter(f => floated.indexOf(f) < 0);
       const floatedHtml = floated.map(f => eagleFigureHtml(f, qNum, {
-        layout: 'float', anchored: true, figKey: options.figKeyOf ? options.figKeyOf(f) : '',
+        layout: (options.layoutFor ? options.layoutFor(f) : 'float') === 'float-left' ? 'float-left' : 'float',
+        anchored: true, figKey: options.figKeyOf ? options.figKeyOf(f) : '',
         docId: options.docId, number: options.number,
       })).join('');
       if (!rest.length) return floatedHtml;

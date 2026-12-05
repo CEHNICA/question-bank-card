@@ -1805,10 +1805,17 @@ if (typeof window !== "undefined" && typeof document !== "undefined") {
 
   function splitRangePending() {
     return (state.questions || []).some((question) =>
-      (question.flags || []).some((flag) => {
+      question.split_range_pending
+      || (question.flags || []).some((flag) => {
         const text = String(flag);
         return text.includes("MinerU") && text.includes("后台");
       }));
+  }
+
+  // MinerU 在后台抠出的配图会补到题卡上；这里等它回来，别让「稍后刷新」
+  // 真的变成让老师自己找刷新入口。
+  function parallelFigurePending() {
+    return (state.questions || []).some((question) => question.parallel_figure_pending);
   }
 
   function renderSplitRangeNotice() {
@@ -1843,13 +1850,16 @@ if (typeof window !== "undefined" && typeof document !== "undefined") {
     renderPaper();
     if ($("viewerDialog").open) renderViewer();
     void readNewlyCutUpload(paperId);
-    const rangePending = state.questions.some((question) =>
-      (question.flags || []).some((flag) => {
+    // 后台补图/切范围都只改题卡字段；题卡还在等它们时继续轮询。
+    const backgroundPending = (state.questions || []).some((question) =>
+      question.split_range_pending
+      || question.parallel_figure_pending
+      || (question.flags || []).some((flag) => {
         const text = String(flag);
         return text.includes("MinerU") && text.includes("后台");
       }));
     const busy = ACTIVE_STATUS.has(state.paper.status)
-      || rangePending
+      || backgroundPending
       || state.questions.some((q) => q.state === "waiting" || q.state === "reading" || q.ocr_pending || regionReadPending(q));
     if (busy) state.pollTimer = setTimeout(refreshPaper, 2500);
     return true;
@@ -4329,6 +4339,7 @@ if (typeof window !== "undefined" && typeof document !== "undefined") {
     const review = figureReview(q);
     return (q.flags || []).filter((flag) => {
       const text = String(flag || "");
+      if (q.parallel_figure_pending && /后台抠图/.test(text)) return false;
       if (/^只有一次识读成功（另一次：/.test(text)) return false;
       if (/^AI 看到的题号是 .+，请确认$/.test(text)) return false;
       if (/^这张卡的范围里还印着第 .+ 题的题号，卡上只有这一道/.test(text)) return false;
@@ -4341,6 +4352,24 @@ if (typeof window !== "undefined" && typeof document !== "undefined") {
       return !(FIGURE_REVIEW_BLOCKS.has(review.status)
         && /还没有配图|原卷可能有图没有被找到|选项是图|没有发现图像提示词/.test(text));
     });
+  }
+
+  function pendingFigureFlagItem(q) {
+    const text = (q.flags || []).find((flag) => /后台抠图/.test(String(flag)));
+    if (!text) return null;
+    const item = el("li", "flag-pending");
+    item.append(document.createTextNode(String(text)), document.createTextNode(" "));
+    item.append(button("刷新题卡", "small", () => { void refreshPendingFigureCard(); },
+      "立即查看 MinerU 已经抠好的配图；完成后通常会自动刷新"));
+    return item;
+  }
+
+  async function refreshPendingFigureCard() {
+    const refreshed = await refreshPaper();
+    if (refreshed && parallelFigurePending()) {
+      toast("MinerU 还在后台抠图，完成后会自动刷新到题卡上");
+    }
+    return refreshed;
   }
 
   function flagsNode(q) {
@@ -4366,8 +4395,10 @@ if (typeof window !== "undefined" && typeof document !== "undefined") {
     const suggested = q.body_mode === "source_image" && q.ocr_suggestion
       && Object.keys(q.ocr_suggestion).length ? q.ocr_suggestion.error : "";
     const owned = suggested && suggested === q.error ? q.error : "";
-    if (!flags.length && (!q.error || owned)) return null;
+    const pendingFigure = q.parallel_figure_pending ? pendingFigureFlagItem(q) : null;
+    if (!flags.length && !pendingFigure && (!q.error || owned)) return null;
     const list = el("ul", "flags");
+    if (pendingFigure) list.append(pendingFigure);
     if (q.error && !owned) list.append(el("li", "", q.error));
     flags.forEach((flag) => list.append(flagItem(flag)));
     return list;

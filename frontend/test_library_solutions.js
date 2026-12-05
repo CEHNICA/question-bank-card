@@ -22,7 +22,7 @@ assert.deepEqual(S.draftSelections({ question: "saved", removed: "old" }, ["ques
 const legacy = { ...edited, solution_revision: "origin" };
 assert.equal(S.selected(legacy).content.answer, "A", "An explicit origin choice wins over a later synced overlay");
 assert.equal(Export.serializeFields([legacy], { document: "combined" }).question.answer.source, "A");
-assert.deepEqual(S.payload(edited.solution).figures, [{ id: "image", display_width: 50, position: "paragraph", paragraph: 0 }], "Only server asset ids and placement are sent when saving");
+assert.deepEqual(S.payload(edited.solution).figures, [{ id: "image", display_width: 50, layout: "auto", position: "paragraph", paragraph: 0 }], "Only server asset ids, width, layout and placement are sent when saving");
 assert.equal(question.content.answer, "A", "Editing cannot mutate the source answer");
 class Element {
   constructor(tag) { this.tagName = tag.toUpperCase(); this.children = []; this.style = {}; this.dataset = {}; this.className = ""; }
@@ -36,6 +36,51 @@ assert.deepEqual(host.children.map(value => value.className), ["solution-result"
 assert.equal(host.children[3].children[0].dataset.solutionWidth, "50");
 const onlyImages = node("div"); S.render(onlyImages, { figures: [{ id: "i", url: "/api/i", position: "paragraph", paragraph: 8 }] }, { node, QB });
 assert.equal(onlyImages.children[0].className, "solution-figure", "Unavailable paragraph positions safely render after the text without losing the image");
+const floated = node("div");
+S.render(floated, { analysis: "第一段\n\n第二段", figures: [{ id: "tall", url: "/api/tall", display_width: 75, layout: "right", position: "before", width: 884, height: 1280 }] }, { node, QB });
+assert.deepEqual(floated.children.map(value => value.className), [
+  "solution-label", "qb-analysis solution-paragraph", "qb-analysis solution-paragraph", "solution-figure-clear"
+], "A right-floated figure rides inside the paragraph it belongs to");
+const floatedFigure = floated.children[1].children[0];
+assert.equal(floatedFigure.className, "solution-figure is-float-right");
+assert.equal(floatedFigure.dataset.layout, "right");
+assert.equal(floatedFigure.dataset.height, "108.6");
+assert.equal(floatedFigure.style.maxWidth, "min(75mm, 46%)");
+const printed = node("div");
+S.render(printed, { analysis: "第一段\n\n第二段", figures: [{ id: "tall", url: "/api/tall", display_width: 75, layout: "right", position: "before", width: 884, height: 1280 }] }, { node, QB, allowFloats: false });
+assert.equal(printed.children[0].className, "solution-figure", "Print/PDF keeps the figure on its own line without a panel");
+assert.equal(printed.children[0].dataset.layout, "block");
+
+const longAnalysis = "第一段：证明 证法1，如图，不妨令 α ≠ 2kπ + β，k ∈ Z。设单位圆与 x 轴相交于点 A(1,0)，以 x 轴非负半轴为始边作角 α、β、α − β。\n\n第二段：连接 A₁P₁、AP，可知弧 AP = 弧 A₁P₁，所以 AP = A₁P₁。根据两点间距离公式，得 [cos(α − β) − 1]² + sin²(α − β) = (cos α − cos β)² + (sin α − sin β)²。";
+const paper = node("div");
+S.render(paper, { analysis: longAnalysis, figures: [{ id: "tall", url: "/api/tall", display_width: 75, layout: "right", position: "before", width: 884, height: 1280 }] }, { node, QB, allowFloats: false, paperPanel: true });
+assert.equal(paper.children[0].className, "solution-label");
+assert.equal(paper.children[1].className, "solution-figure-panel", "Paper wraps the first paragraphs and the figure in a borderless panel");
+const panelRow = paper.children[1].children[0].children[0];
+assert.equal(panelRow.children[0].className, "solution-panel-text");
+assert.equal(panelRow.children[1].className, "solution-panel-figure");
+assert.equal(panelRow.children[0].children[0].children[0].startsWith("第一段"), true);
+assert.equal(panelRow.children[0].children[1].children[0].startsWith("第二段"), true, "The panel takes enough paragraphs to fill the figure height");
+assert.equal(panelRow.children[1].style.width, "79mm");
+assert.equal(panelRow.children[1].children[0].dataset.layout, "panel");
+assert.equal(panelRow.children[1].children[0].dataset.solutionWidth, "75");
+
+const shortPaper = node("div");
+S.render(shortPaper, { analysis: "第一段。", figures: [{ id: "tall", url: "/api/tall", display_width: 75, layout: "right", position: "before", width: 884, height: 1280 }] }, { node, QB, allowFloats: false, paperPanel: true });
+assert.equal(shortPaper.children[0].className, "solution-figure", "A short paragraph does not get a mostly blank panel");
+
+const paperLeft = node("div");
+S.render(paperLeft, { analysis: longAnalysis, figures: [{ id: "tall", url: "/api/tall", display_width: 60, layout: "left", position: "before", width: 884, height: 1280 }] }, { node, QB, allowFloats: false, paperPanel: true });
+assert.equal(paperLeft.children[1].children[0].children[0].children[0].className, "solution-panel-figure", "Left layout puts the figure in the first cell");
+
+const tooLong = node("div");
+S.render(tooLong, { analysis: "长".repeat(601) + "\n\n第二段", figures: [{ id: "tall", url: "/api/tall", display_width: 75, layout: "right", position: "before", width: 884, height: 1280 }] }, { node, QB, allowFloats: false, paperPanel: true });
+assert.equal(tooLong.children[0].className, "solution-figure", "A long first paragraph falls back to a full-width figure");
+assert.equal(S.resolvedLayout(S.figuresOf({ figures: [{ id: "tall", display_width: 75, width: 884, height: 1280 }] })[0]), "right", "Auto floats a tall figure that is not full width");
+const shortAuto = node("div");
+S.render(shortAuto, { analysis: "只有一行短解析。", figures: [{ id: "tall", url: "/api/tall", display_width: 75, layout: "auto", position: "before", width: 884, height: 1280 }] }, { node, QB });
+assert.equal(shortAuto.children[0].dataset.layout, "block", "Auto does not float beside a very short analysis");
+assert.equal(S.resolvedLayout(S.figuresOf({ figures: [{ id: "wide", display_width: 150, width: 2000, height: 280 }] })[0]), "block", "Auto leaves a wide figure on its own line");
 const smallValue = { figures: [{ id: "small", url: "/api/small", display_width: 5, position: "after" }] };
 const smallHost = node("div"); S.render(smallHost, smallValue, { node, QB });
 assert.equal(smallHost.children[0].children[0].style.width, "5mm", "Small diagrams retain the configured 5 mm size in previews");
