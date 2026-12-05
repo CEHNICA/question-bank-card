@@ -20,6 +20,7 @@
 <body class="entry-page">
   <svg width="0" height="0" style="position:absolute" aria-hidden="true">
     <symbol id="i-upload" viewBox="0 0 24 24"><path d="M12 15V4m0 0-4 4m4-4 4 4"/><path d="M4 15v3a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2v-3"/></symbol>
+    <symbol id="i-clipboard" viewBox="0 0 24 24"><rect x="6" y="4.5" width="12" height="16" rx="2"/><path d="M9 4.5V3.5h6v1"/><path d="M9.5 9.5h5M9.5 13.5h5"/></symbol>
     <symbol id="i-keyboard" viewBox="0 0 24 24"><rect x="2.5" y="6" width="19" height="12" rx="2.5"/><path d="M6.5 10h.01M10 10h.01M13.5 10h.01M17 10h.01M7.5 14h9"/></symbol>
     <symbol id="i-zoom" viewBox="0 0 24 24"><circle cx="11" cy="11" r="6.5"/><path d="m20 20-4.2-4.2M11 8.5v5M8.5 11h5"/></symbol>
     <symbol id="i-check" viewBox="0 0 24 24"><path d="m5 12.5 4.5 4.5L19 7.5"/></symbol>
@@ -239,6 +240,12 @@
           <span>拖拽文件或 Ctrl+V 粘贴截图</span>
         </span>
       </label>
+      <button id="sidePasteButton" class="side-paste-button" type="button"
+              title="直接读取剪贴板里的截图并上传；也可以按 Ctrl+V 粘贴">
+        <svg class="icon" aria-hidden="true"><use href="#i-clipboard"/></svg>
+        <span>粘贴截图</span>
+        <span class="side-paste-hint">Ctrl+V</span>
+      </button>
       <label id="uploadCutOnlyWrap" class="side-cut-only" hidden title="上传后只按题切出原图卡片，不自动转文字；省额度，可以直接原图入库，之后也可以再转文字">
         <input id="uploadCutOnly" type="checkbox">
         <span>只切图，不转文字</span>
@@ -289,7 +296,14 @@
         <p class="empty-lead">从左侧上传试卷或照片，核对通过后题目自动进入题库；已完成的试卷可随时归档，保持桌面清爽。</p>
         <div class="empty-actions-stack">
           <div class="empty-primary-row">
-            <button id="emptyUploadButton" class="button primary" type="button">选择文件或照片上传</button>
+            <div class="empty-primary-buttons">
+              <button id="emptyUploadButton" class="button primary" type="button">选择文件或照片上传</button>
+              <button id="emptyPasteButton" class="button empty-paste-button" type="button"
+                      title="直接读取剪贴板里的截图并上传；也可以按 Ctrl+V 粘贴">
+                <svg class="icon" aria-hidden="true"><use href="#i-clipboard"/></svg>
+                <span>粘贴截图</span>
+              </button>
+            </div>
             <span class="empty-format-hint">支持 PDF · Word · 多张照片 · Ctrl+V 粘贴截图</span>
           </div>
           <div class="empty-learning">
@@ -310,6 +324,10 @@
         <div id="archivedPaperNotice" class="archived-paper-notice" hidden>
           <span>这份试卷已归档；原卷、题卡和入库历史都保留。</span>
           <button id="restoreCurrentPaper" class="button" type="button">恢复到试卷列表</button>
+        </div>
+        <div id="splitRangeNotice" class="split-range-notice" hidden>
+          <span class="split-range-spinner" aria-hidden="true"></span>
+          <span id="splitRangeNoticeText">MinerU 正在后台核对原题卡范围，完成后会自动刷新；当前先按截图分块显示。</span>
         </div>
         <div class="paper-head">
           <div class="paper-title">
@@ -935,6 +953,7 @@
 
   <script src="/vendor/katex/katex.min.js" defer></script>
   <script src="/ui-bridge.js" defer></script>
+  <script src="/clipboard-image.js" defer></script>
   <script src="/qb-api-client.js" defer></script>
   <script src="/intake-staging.js" defer></script>
   <script src="/intake-split-canvas.js" defer></script>

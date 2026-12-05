@@ -409,6 +409,92 @@ class LocalIntakeTests(TestCase):
         cloud.assert_not_called()
         vision.assert_not_called()
 
+    def test_native_ink_snap_uses_snapped_regions_when_enabled(self):
+        paper = self.paper()
+        seen = {}
+
+        def fake_snap(items, loader, layout=None):
+            seen["source"] = items[0]["start"]["source"]
+            seen["loader"] = callable(loader)
+            seen["layout"] = layout is not None
+            seen["before"] = list(items[0]["regions"][0]["bbox"])
+            items[0]["regions"][0]["bbox"][3] -= 5
+            return 1
+
+        with (
+            mock.patch("core.intake.features.enabled", side_effect=lambda name: name == "native_ink_snap"),
+            mock.patch("core.intake.cuts.snap_cuts", side_effect=fake_snap),
+        ):
+            intake.prepare(paper, "native")
+        paper.refresh_from_db()
+        first = paper.questions.get(number=1)
+        self.assertEqual(seen["source"], "native")
+        self.assertTrue(seen["loader"])
+        self.assertTrue(seen["layout"])
+        self.assertEqual(first.regions[0]["bbox"][3], seen["before"][3] - 5)
+        self.assertEqual(paper.processing_plan["native_ink_snapped_cuts"], 1)
+        self.assertTrue(
+            any(item["code"] == "native_ink_snap" for item in paper.processing_plan["segmentation_diagnostics"])
+        )
+
+    def test_native_ink_snap_moves_a_cut_that_runs_through_text(self):
+        # Two text lines overlap by a few points; the native segmenter's shared
+        # band therefore contains ink.  The real ink pass must move the cut.
+        path = self.folder / "tight.pdf"
+        with fitz.open() as pdf:
+            page = pdf.new_page(width=400, height=600)
+            page.insert_text((30, 280), "1. Find x when x + 2 = 5.")
+            page.insert_text((30, 292), "2. Compute the area of this triangle.")
+            pdf.save(path)
+        paper = Paper.objects.create(
+            filename=path.name,
+            kind="pdf",
+            source_path=str(path),
+            sha256=hashlib.sha256(path.read_bytes()).hexdigest(),
+            status=Paper.Status.READY,
+        )
+        blocks = native_pdf.extract(path)["blocks"]
+        before = segment.segment(imaging.page_sizes(path, "pdf"), blocks)
+        before_bottom = next(q for q in before["questions"] if q["number"] == 1)["regions"][0]["bbox"][3]
+        with mock.patch("core.intake.features.enabled", side_effect=lambda name: name == "native_ink_snap"):
+            intake.prepare(paper, "native")
+        paper.refresh_from_db()
+        first = paper.questions.get(number=1)
+        self.assertGreater(first.regions[0]["bbox"][3], before_bottom)
+        self.assertGreaterEqual(paper.processing_plan["native_ink_snapped_cuts"], 1)
+        self.assertTrue(
+            any(item["code"] == "native_ink_snap" for item in paper.processing_plan["segmentation_diagnostics"])
+        )
+
+    def test_native_ink_page_loader_renders_a_small_page(self):
+        paper = self.paper()
+        image = intake._ink_page_loader(paper)(0)
+        self.assertIsInstance(image, Image.Image)
+        self.assertLessEqual(max(image.size), 1800)
+
+    def test_native_ink_snap_is_skipped_when_disabled(self):
+        paper = self.paper()
+        with (
+            mock.patch("core.intake.features.enabled", return_value=False),
+            mock.patch("core.intake.cuts.snap_cuts") as snap,
+        ):
+            intake.prepare(paper, "native")
+        snap.assert_not_called()
+
+    def test_native_ink_snap_failure_keeps_original_ranges(self):
+        paper = self.paper()
+        with (
+            mock.patch("core.intake.features.enabled", side_effect=lambda name: name == "native_ink_snap"),
+            mock.patch("core.intake.cuts.snap_cuts", side_effect=RuntimeError("boom")),
+        ):
+            intake.prepare(paper, "native")
+        paper.refresh_from_db()
+        self.assertTrue(paper.questions.exists())
+        self.assertEqual(paper.processing_plan["native_ink_snapped_cuts"], 0)
+        self.assertTrue(
+            any(item["code"] == "native_ink_snap_failed" for item in paper.processing_plan["segmentation_diagnostics"])
+        )
+
     def test_native_preserves_boundary_flags_notes_and_location_diagnostics(self):
         paper = self.paper()
         source = Path(paper.source_path)

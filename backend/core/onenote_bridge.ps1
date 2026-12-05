@@ -61,12 +61,13 @@ namespace TiYouJuOneNote {
     [DllImport("user32.dll")] public static extern IntPtr GetForegroundWindow();
     [DllImport("user32.dll")] public static extern uint GetWindowThreadProcessId(IntPtr hWnd, out uint pid);
     [DllImport("user32.dll", CharSet = CharSet.Unicode)] public static extern int GetClassNameW(IntPtr hWnd, StringBuilder lpClassName, int nMaxCount);
+    [DllImport("user32.dll", CharSet = CharSet.Unicode)] public static extern int GetWindowTextLengthW(IntPtr hWnd);
     [DllImport("kernel32.dll")] public static extern uint GetCurrentThreadId();
     [DllImport("user32.dll")] public static extern bool AttachThreadInput(uint idAttach, uint idAttachTo, bool fAttach);
     [DllImport("user32.dll")] public static extern bool BringWindowToTop(IntPtr hWnd);
     [DllImport("user32.dll")] public static extern void keybd_event(byte bVk, byte bScan, uint dwFlags, UIntPtr dwExtraInfo);
 
-    public static IntPtr FindOneNoteFrameWindow() {
+    private static IntPtr FindOneNoteWindow(bool frameOnly) {
       var pids = new HashSet<uint>();
       foreach (var p in Process.GetProcessesByName("ONENOTE")) {
         try { pids.Add((uint)p.Id); } catch {}
@@ -76,7 +77,8 @@ namespace TiYouJuOneNote {
       }
       if (pids.Count == 0) return IntPtr.Zero;
 
-      IntPtr found = IntPtr.Zero;
+      IntPtr frame = IntPtr.Zero;
+      IntPtr anyVisible = IntPtr.Zero;
       EnumWindows((hWnd, lParam) => {
         uint pid = 0;
         GetWindowThreadProcessId(hWnd, out pid);
@@ -85,12 +87,25 @@ namespace TiYouJuOneNote {
         var sb = new StringBuilder(128);
         GetClassNameW(hWnd, sb, sb.Capacity);
         if (sb.ToString() == "Framework::CFrame") {
-          found = hWnd;
+          frame = hWnd;
           return false;
+        }
+        // The first-run / sign-in / recovery window is not Framework::CFrame,
+        // but it still means OneNote is alive and should not be killed.
+        if (!frameOnly && anyVisible == IntPtr.Zero && GetWindowTextLengthW(hWnd) > 0) {
+          anyVisible = hWnd;
         }
         return true;
       }, IntPtr.Zero);
-      return found;
+      return frame != IntPtr.Zero ? frame : anyVisible;
+    }
+
+    public static IntPtr FindOneNoteFrameWindow() {
+      return FindOneNoteWindow(true);
+    }
+
+    public static IntPtr FindOneNoteVisibleWindow() {
+      return FindOneNoteWindow(false);
     }
   }
 }
@@ -115,8 +130,21 @@ function Get-OneNoteFrameHwnd {
   }
 }
 
+function Get-OneNoteWindowHwnd {
+  Init-OneNoteNative
+  try {
+    return [TiYouJuOneNote.Native]::FindOneNoteVisibleWindow()
+  } catch {
+    return [IntPtr]::Zero
+  }
+}
+
 function Has-VisibleOneNoteFrame {
   return ((Get-OneNoteFrameHwnd) -ne [IntPtr]::Zero)
+}
+
+function Has-VisibleOneNoteWindow {
+  return ((Get-OneNoteWindowHwnd) -ne [IntPtr]::Zero)
 }
 
 function Get-OneNoteExecutable {
@@ -143,8 +171,10 @@ function Get-OneNoteExecutable {
 }
 
 function Clear-StaleHeadlessOneNote {
-  # Never kill anything if a real visible Framework::CFrame window exists.
-  if (Has-VisibleOneNoteFrame) { return }
+  param([int]$GraceSeconds = 60)
+  # Never kill anything if OneNote already has a visible window.  A first-run
+  # or sign-in window is not Framework::CFrame but it is still the real app.
+  if (Has-VisibleOneNoteWindow) { return }
   try {
     $procs = Get-CimInstance Win32_Process -Filter "Name='ONENOTE.EXE'" -ErrorAction SilentlyContinue
     $killed = $false
@@ -152,10 +182,17 @@ function Clear-StaleHeadlessOneNote {
       $p = Get-Process -Id $procInfo.ProcessId -ErrorAction SilentlyContinue
       if (-not $p) { continue }
       $isHyperlink = ($procInfo.CommandLine -like '*/hyperlink*')
-      $ageSeconds = ((Get-Date) - $p.StartTime).TotalSeconds
-      # No real Framework::CFrame window exists, so any /hyperlink process,
-      # headless DCOM host, or process stuck on a recovery dialog can be cleared.
-      if ($isHyperlink -or $p.MainWindowHandle -eq [IntPtr]::Zero -or $ageSeconds -gt 2) {
+      $ageSeconds = 0
+      try { $ageSeconds = ((Get-Date) - $p.StartTime).TotalSeconds } catch { $ageSeconds = 0 }
+      $hasWindow = $false
+      try { $hasWindow = ($p.MainWindowHandle -ne [IntPtr]::Zero) } catch {}
+      # Kill /hyperlink helpers quickly: they are the headless processes that
+      # hold the single-instance lock.  A normal OneNote may spend a while on
+      # first-run, antivirus scanning or a roaming profile; only clear it after
+      # a long grace period so we do not kill the app while it is booting.
+      $staleHyperlink = ($isHyperlink -and $ageSeconds -gt 5)
+      $stuckHeadless = (-not $hasWindow -and $ageSeconds -gt $GraceSeconds)
+      if ($staleHyperlink -or $stuckHeadless) {
         Stop-Process -Id $p.Id -Force -ErrorAction SilentlyContinue
         try { [void]$p.WaitForExit(2000) } catch {}
         $killed = $true
@@ -168,13 +205,13 @@ function Clear-StaleHeadlessOneNote {
 
 function Ensure-OneNoteWindow {
   param(
-    [int]$TimeoutSeconds = 9,
+    [int]$TimeoutSeconds = 12,
     [switch]$Silent
   )
   Reset-OneNoteCrashFlags
-  if (Has-VisibleOneNoteFrame) { return $true }
+  if (Has-VisibleOneNoteWindow) { return $true }
   Clear-StaleHeadlessOneNote
-  if (Has-VisibleOneNoteFrame) { return $true }
+  if (Has-VisibleOneNoteWindow) { return $true }
 
   $exe = Get-OneNoteExecutable
   if (-not $exe) { return $false }
@@ -195,8 +232,8 @@ function Ensure-OneNoteWindow {
   $deadline = (Get-Date).AddSeconds($TimeoutSeconds)
   $ready = $false
   while ((Get-Date) -lt $deadline) {
-    Start-Sleep -Milliseconds 200
-    if (Has-VisibleOneNoteFrame) {
+    Start-Sleep -Milliseconds 250
+    if (Has-VisibleOneNoteWindow) {
       $ready = $true
       break
     }
@@ -210,7 +247,7 @@ function Ensure-OneNoteWindow {
     } catch {}
   }
   if ($ready) { return $true }
-  return (Has-VisibleOneNoteFrame)
+  return (Has-VisibleOneNoteWindow)
 }
 
 function Get-OneNote {
@@ -232,10 +269,26 @@ function Get-OneNote {
   catch { return New-Object -ComObject ONENOTE.Application }
 }
 
+function Get-OneNoteReady {
+  param([int]$Attempts = 8)
+  $lastError = $null
+  for ($attempt = 0; $attempt -lt $Attempts; $attempt++) {
+    try {
+      return Get-OneNote
+    } catch {
+      $lastError = $_
+      if ($attempt -lt ($Attempts - 1)) {
+        Start-Sleep -Milliseconds 500
+      }
+    }
+  }
+  throw $lastError
+}
+
 function Show-OneNoteForeground {
   # NavigateTo alone often only flashes the taskbar: the bridge process has no
   # foreground rights. Restore + AttachThreadInput + SetForegroundWindow.
-  $hwnd = Get-OneNoteFrameHwnd
+  $hwnd = Get-OneNoteWindowHwnd
   if ($hwnd -eq [IntPtr]::Zero) {
     $targets = @(Get-Process -Name 'ONENOTE','OneNote' -ErrorAction SilentlyContinue |
       Where-Object { $_.MainWindowHandle -ne [IntPtr]::Zero } |
@@ -562,6 +615,325 @@ function Test-OneNoteContainerWritable($node) {
     $node = $node.ParentNode
   }
   return $true
+}
+
+function Get-OneNoteNodeSummary($node) {
+  if (-not $node) { return $null }
+  return [ordered]@{
+    id = [string]$node.GetAttribute('ID')
+    name = [string]$node.GetAttribute('name')
+    path = [string]$node.GetAttribute('path')
+  }
+}
+
+function Get-OneNoteNotebookNodes($one) {
+  $xmlText = Get-Hierarchy $one '' $HS_SECTIONS
+  if (-not $xmlText) { return @() }
+  $doc = New-Object System.Xml.XmlDocument
+  $doc.LoadXml($xmlText)
+  return @($doc.SelectNodes("//*[local-name()='Notebook']"))
+}
+
+function Get-OneNoteWritableSections($one, [string]$notebookId) {
+  $xmlText = Get-Hierarchy $one $notebookId $HS_SECTIONS
+  if (-not $xmlText) { return @() }
+  $doc = New-Object System.Xml.XmlDocument
+  $doc.LoadXml($xmlText)
+  $sections = @()
+  foreach ($section in $doc.SelectNodes("//*[local-name()='Section']")) {
+    if (-not $section.GetAttribute('path')) { continue }
+    if (-not (Test-OneNoteContainerWritable $section)) { continue }
+    $sections += $section
+  }
+  return $sections
+}
+
+function Find-OneNoteSection($one, [string]$notebookId, [string]$preferredName, [switch]$NoFallback) {
+  $sections = @(Get-OneNoteWritableSections $one $notebookId)
+  if (-not $sections -or $sections.Count -eq 0) { return $null }
+  if ($preferredName) {
+    foreach ($section in $sections) {
+      if ($section.GetAttribute('name') -eq $preferredName) { return $section }
+    }
+    foreach ($section in $sections) {
+      if ($section.GetAttribute('name') -like ('*' + $preferredName + '*')) { return $section }
+    }
+  }
+  if ($NoFallback) { return $null }
+  return $sections[0]
+}
+
+function New-OneNoteSection($one, [string]$notebookId, [string]$name) {
+  if (-not $notebookId) { throw 'OneNote section creation requires a notebook id.' }
+  $safeName = ($name -replace '[\\/:*?"<>|]', ' ').Trim()
+  if (-not $safeName) { $safeName = 'TiYouJu' }
+  $sectionId = Invoke-OneNoteCom {
+    $tmp = $null
+    # CreateFileType.cftSection = 3.  Passing the file name relative to the
+    # notebook keeps the new section inside that notebook.
+    [void]$one.OpenHierarchy(($safeName + '.one'), $notebookId, [ref]$tmp, 3)
+    return [string]$tmp
+  }
+  if (-not $sectionId) { throw 'OneNote did not return a new section id.' }
+  return $sectionId
+}
+
+function New-OneNoteNotebook($one, [string]$folderPath) {
+  $path = [string]$folderPath
+  if (-not $path) { throw 'No local notebook path was supplied.' }
+  $full = [IO.Path]::GetFullPath($path)
+  $parent = Split-Path -Parent $full
+  if ($parent -and -not (Test-Path -LiteralPath $parent)) {
+    New-Item -ItemType Directory -Path $parent -Force | Out-Null
+  }
+  $hadFolder = Test-Path -LiteralPath $full
+  $notebookId = $null
+  $lastError = $null
+
+  # Preferred path on current builds: let OneNote create the notebook folder
+  # itself.  Some older builds instead require the folder to exist, so the
+  # second attempt below creates it and retries.
+  if (-not $hadFolder) {
+    try {
+      $notebookId = Invoke-OneNoteCom {
+        $tmp = $null
+        [void]$one.OpenHierarchy($full, '', [ref]$tmp, 1)
+        return [string]$tmp
+      }
+    } catch { $lastError = [string]$_.Exception.Message }
+  }
+
+  if (-not $notebookId) {
+    if (-not (Test-Path -LiteralPath $full)) {
+      New-Item -ItemType Directory -Path $full -Force | Out-Null
+    }
+    $existingToc = @(Get-ChildItem -LiteralPath $full -Filter '*.onetoc2' -File -Force -ErrorAction SilentlyContinue)
+    $hadNotebook = ($existingToc.Count -gt 0)
+
+    if ($hadNotebook) {
+      try {
+        $notebookId = Invoke-OneNoteCom {
+          $tmp = $null
+          [void]$one.OpenHierarchy($full, '', [ref]$tmp, 0)
+          return [string]$tmp
+        }
+      } catch { $lastError = [string]$_.Exception.Message }
+    }
+    if (-not $notebookId) {
+      try {
+        $notebookId = Invoke-OneNoteCom {
+          $tmp = $null
+          # CreateFileType.cftNotebook = 1.  A local folder keeps ToG / offline
+          # machines working without a Microsoft account or OneDrive.
+          [void]$one.OpenHierarchy($full, '', [ref]$tmp, 1)
+          return [string]$tmp
+        }
+      } catch { $lastError = [string]$_.Exception.Message }
+    }
+    if ($notebookId) {
+      return [ordered]@{ id = [string]$notebookId; created = (-not $hadNotebook) }
+    }
+  } else {
+    return [ordered]@{ id = [string]$notebookId; created = $true }
+  }
+
+  $suffix = ''
+  if ($lastError) { $suffix = ': ' + $lastError }
+  throw ('OneNote could not create a local notebook at ' + $full + $suffix)
+}
+
+function Get-OneNoteUnfiledSection($one, [string]$displayName) {
+  # SpecialLocation.slUnfiledNotesSection = 1.  This section exists even when
+  # the user has never created a notebook, so it is the last safe fallback.
+  $path = $null
+  try { [void]$one.GetSpecialLocation(1, [ref]$path) } catch { $path = $null }
+  if ($path) {
+    try {
+      $sectionId = Invoke-OneNoteCom {
+        $tmp = $null
+        [void]$one.OpenHierarchy([string]$path, '', [ref]$tmp, 0)
+        return [string]$tmp
+      }
+      if ($sectionId) {
+        return [ordered]@{ id = $sectionId; name = $displayName; path = [string]$path }
+      }
+    } catch {}
+  }
+
+  try {
+    $xmlText = Get-Hierarchy $one '' $HS_SECTIONS
+    if ($xmlText) {
+      $doc = New-Object System.Xml.XmlDocument
+      $doc.LoadXml($xmlText)
+      foreach ($section in $doc.SelectNodes("//*[local-name()='UnfiledNotes']//*[local-name()='Section']")) {
+        if (Test-OneNoteContainerWritable $section) {
+          return [ordered]@{
+            id = [string]$section.GetAttribute('ID')
+            name = $displayName
+            path = [string]$section.GetAttribute('path')
+          }
+        }
+      }
+    }
+  } catch {}
+  return $null
+}
+
+function Initialize-OneNoteTarget {
+  param(
+    $one,
+    [string]$notebookPath,
+    [string]$notebookName,
+    [string]$sectionName,
+    [string]$unfiledName,
+    [string]$notebookId
+  )
+  $result = [ordered]@{
+    ready = $false
+    state = 'no_notebook'
+    created_notebook = $false
+    created_section = $false
+    fallback = ''
+    notebook = $null
+    section = $null
+    error = ''
+    warning = ''
+  }
+  $notebooks = @(Get-OneNoteNotebookNodes $one)
+  if ($notebooks.Count -eq 0) {
+    # The window can be visible before OneNote has finished loading its
+    # notebooks.  Do not create a duplicate notebook in that short window.
+    for ($attempt = 0; $attempt -lt 3; $attempt++) {
+      Start-Sleep -Milliseconds 400
+      try {
+        $notebooks = @(Get-OneNoteNotebookNodes $one)
+      } catch { break }
+      if ($notebooks.Count -gt 0) { break }
+    }
+  }
+  $target = $null
+  if ($notebookId) {
+    foreach ($notebook in $notebooks) {
+      if ($notebook.GetAttribute('ID') -eq $notebookId) { $target = $notebook; break }
+    }
+  }
+  if (-not $target -and $notebookName) {
+    foreach ($notebook in $notebooks) {
+      if ($notebook.GetAttribute('name') -eq $notebookName -and (Test-OneNoteContainerWritable $notebook)) {
+        $target = $notebook
+        break
+      }
+    }
+  }
+  if (-not $target -and $notebookName) {
+    foreach ($notebook in $notebooks) {
+      if ($notebook.GetAttribute('name') -like ('*' + $notebookName + '*') -and (Test-OneNoteContainerWritable $notebook)) {
+        $target = $notebook
+        break
+      }
+    }
+  }
+  if (-not $target) {
+    foreach ($notebook in $notebooks) {
+      if (Test-OneNoteContainerWritable $notebook) { $target = $notebook; break }
+    }
+  }
+
+  if (-not $target) {
+    if (-not $notebookPath) {
+      $result.error = 'No local notebook path was supplied.'
+      return $result
+    }
+    try {
+      $created = New-OneNoteNotebook $one $notebookPath
+      if ($created -and $created.id) {
+        $result.created_notebook = [bool]$created.created
+        $targetId = [string]$created.id
+        $notebooks = @(Get-OneNoteNotebookNodes $one)
+        foreach ($notebook in $notebooks) {
+          if ($notebook.GetAttribute('ID') -eq $targetId) { $target = $notebook; break }
+        }
+        if (-not $target) {
+          $result.notebook = [ordered]@{ id = $targetId; name = $notebookName; path = $notebookPath }
+        }
+      }
+    } catch {
+      $result.error = [string]$_.Exception.Message
+    }
+  }
+
+  if ($target) {
+    $result.notebook = Get-OneNoteNodeSummary $target
+    if (-not $result.notebook.name -and $notebookName) { $result.notebook.name = $notebookName }
+  }
+
+  if ($result.notebook -and $result.notebook.id) {
+    $section = Find-OneNoteSection $one ([string]$result.notebook.id) $sectionName -NoFallback:([bool]$result.created_notebook)
+    if ($section) {
+      $result.section = Get-OneNoteNodeSummary $section
+    } else {
+      try {
+        $newSectionId = New-OneNoteSection $one ([string]$result.notebook.id) $sectionName
+        $result.created_section = $true
+        $result.section = [ordered]@{ id = $newSectionId; name = $sectionName; path = '' }
+      } catch {
+        if (-not $result.error) { $result.error = [string]$_.Exception.Message }
+      }
+    }
+    if ($result.section -and $result.section.id) {
+      $result.ready = $true
+      $result.state = 'ready'
+      return $result
+    }
+    $result.state = 'no_writable_section'
+    return $result
+  }
+
+  # Last resort for a profile that has never had a notebook: a standalone
+  # .one section can be opened and written without creating a notebook.
+  $notebookError = $result.error
+  if ($notebookPath) {
+    try {
+      $folder = [IO.Path]::GetFullPath($notebookPath)
+      if (-not (Test-Path -LiteralPath $folder)) {
+        New-Item -ItemType Directory -Path $folder -Force | Out-Null
+      }
+      $sectionFile = Join-Path $folder ($sectionName + '.one')
+      $standaloneId = Invoke-OneNoteCom {
+        $tmp = $null
+        [void]$one.OpenHierarchy($sectionFile, '', [ref]$tmp, 3)
+        return [string]$tmp
+      }
+      if ($standaloneId) {
+        $result.ready = $true
+        $result.state = 'ready'
+        $result.fallback = 'section'
+        $result.notebook = [ordered]@{ id = ''; name = ''; path = $notebookPath }
+        $result.section = [ordered]@{ id = $standaloneId; name = $sectionName; path = $sectionFile }
+        $result.error = ''
+        $result.warning = $notebookError
+        return $result
+      }
+    } catch {
+      if (-not $result.error) { $result.error = [string]$_.Exception.Message }
+    }
+  }
+
+  $unfiled = $null
+  try { $unfiled = Get-OneNoteUnfiledSection $one $unfiledName } catch {}
+  if ($unfiled) {
+    $result.ready = $true
+    $result.state = 'ready'
+    $result.fallback = 'unfiled'
+    $result.notebook = [ordered]@{ id = ''; name = ''; path = '' }
+    $result.section = $unfiled
+    $result.error = ''
+    $result.warning = $notebookError
+    return $result
+  }
+
+  $result.state = 'no_notebook'
+  return $result
 }
 
 function Find-LegacyPracticeSection($one, [string]$groupId, [string]$practiceId) {
@@ -1074,16 +1446,55 @@ if ($params -and $params.includeScratch) { $script:IncludeScratch = $true }
 $exitCode = 0
 try {
   if ($op -eq 'ensure_window') {
-    $ready = Ensure-OneNoteWindow -TimeoutSeconds 8
+    $ready = Ensure-OneNoteWindow -TimeoutSeconds 15
     $focused = $false
     if ($ready) {
       try { $focused = [bool](Show-OneNoteForeground) } catch { $focused = $false }
     }
     $data = [ordered]@{ ready = [bool]$ready; focused = $focused }
   }
+  elseif ($op -eq 'ensure_ready') {
+    # One-shot readiness probe: start/wait for OneNote, open or create a local
+    # notebook, then guarantee a writable section.  Unlike the older `list`
+    # path this never treats "no notebook" as a terminal error.
+    $windowReady = [bool](Ensure-OneNoteWindow -TimeoutSeconds 25)
+    $info = [ordered]@{
+      ready = $false
+      state = 'no_notebook'
+      created_notebook = $false
+      created_section = $false
+      fallback = ''
+      notebook = $null
+      section = $null
+      window = $windowReady
+      error = ''
+      warning = ''
+    }
+    $exe = Get-OneNoteExecutable
+    try {
+      # COM activation can fail for a short moment after the window appears;
+      # retry instead of reporting "com_unavailable" on a cold start.
+      $one = Get-OneNoteReady
+      $info = Initialize-OneNoteTarget $one ([string]$params.notebookPath) ([string]$params.notebookName) ([string]$params.sectionName) ([string]$params.unfiledName) ([string]$params.notebookId)
+      $info.window = $windowReady
+    } catch {
+      if (-not $exe) {
+        $info.state = 'not_installed'
+      } elseif ($windowReady) {
+        # The window is up but COM is not answering yet: on a fresh profile this
+        # is usually the first-run / sign-in screen waiting for a choice.
+        $info.state = 'first_run'
+      } else {
+        $info.state = 'com_unavailable'
+      }
+      $info.error = [string]$_.Exception.Message
+      $info.window = $windowReady
+    }
+    $data = $info
+  }
   else {
     $hasVisibleWindow = Has-VisibleOneNoteFrame
-    if (-not $hasVisibleWindow -and $op -ne 'publish') {
+    if (-not (Has-VisibleOneNoteWindow) -and $op -ne 'publish') {
       if ($op -in @('navigate', 'create', 'create_xml')) {
         $hasVisibleWindow = [bool](Ensure-OneNoteWindow -TimeoutSeconds 9)
       } elseif ($op -eq 'practice_pages') {
@@ -1092,6 +1503,7 @@ try {
       } else {
         $hasVisibleWindow = [bool](Ensure-OneNoteWindow -TimeoutSeconds 9 -Silent)
       }
+      if (-not $hasVisibleWindow) { $hasVisibleWindow = Has-VisibleOneNoteFrame }
     }
     $quickCom = (($op -eq 'navigate' -or $op -eq 'hyperlink') -and $hasVisibleWindow)
     $one = Get-OneNote -Quick:$quickCom

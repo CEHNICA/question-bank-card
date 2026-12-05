@@ -40,7 +40,10 @@ NUMBER_REACH = 30.0  # 题号（标题）的字可能比 MinerU 的框低这么�
 LINE_DENSE = 0.05  # 连续这么黑、至少 LINE_MIN 高的几行，是一行字
 LINE_MIN = 3.0
 START_PAD = 9.0  # segment.START_PAD：题号上方原本留的白
-SNAPPABLE_SOURCES = {"mineru", "repaired", "inferred"}
+# Native text-layer starts are usually precise, but a formula's ink can still
+# run past its glyph box.  They go through the same conservative pass: only a
+# cut that already touches ink is moved, and only within the same limits.
+SNAPPABLE_SOURCES = {"mineru", "repaired", "inferred", "native"}
 
 
 def _local_ink_level(gray: Image.Image) -> int:
@@ -110,6 +113,25 @@ def row_ink(page: Image.Image, x0: float, x1: float, y0: float, y1: float) -> li
     ink = gray.point(lambda value: 255 if value < level else 0)
     means = ink.resize((1, ink.height), Image.Resampling.BOX)
     return [((top + row + 0.5) * 1000 / height, means.getpixel((0, row)) / 255) for row in range(means.height)]
+
+
+def column_ink(page: Image.Image, x0: float, x1: float, y0: float, y1: float) -> list[tuple[float, float]]:
+    """[(x, share of dark pixels)] for every pixel column between x0 and x1 (page units).
+
+    The vertical twin of :func:`row_ink`; it uses the same local threshold so a
+    gutter and a cut never disagree about what counts as ink.
+    """
+    width, height = page.size
+    x0, x1 = max(0.0, x0), min(1000.0, x1)
+    left = max(0, min(width - 1, int(x0 * width / 1000)))
+    right = max(left + 1, min(width, int(round(x1 * width / 1000))))
+    top = max(0, min(height - 1, int(y0 * height / 1000)))
+    bottom = max(top + 1, min(height, int(round(y1 * height / 1000))))
+    gray = page.crop((left, top, right, bottom)).convert("L")
+    level = _local_ink_level(gray)
+    ink = gray.point(lambda value: 255 if value < level else 0)
+    means = ink.resize((ink.width, 1), Image.Resampling.BOX)
+    return [((left + col + 0.5) * 1000 / width, means.getpixel((col, 0)) / 255) for col in range(means.width)]
 
 
 def first_gap(rows: list[tuple[float, float]], after: float, before: float) -> tuple[float, float] | None:

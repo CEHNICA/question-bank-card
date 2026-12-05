@@ -82,6 +82,7 @@ urlpatterns = [
     path("qb-api-client.js", views._frontend("qb-api-client.js", "application/javascript; charset=utf-8")),
     path("intake-staging.js", views._frontend("intake-staging.js", "application/javascript; charset=utf-8")),
     path("intake-split-canvas.js", views._frontend("intake-split-canvas.js", "application/javascript; charset=utf-8")),
+    path("clipboard-image.js", views._frontend("clipboard-image.js", "application/javascript; charset=utf-8")),
     path("app.js", views.app_script),
     path(
         "original-paper-layout.js", views._frontend("original-paper-layout.js", "application/javascript; charset=utf-8")

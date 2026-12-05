@@ -78,6 +78,22 @@ class RemovedDoubleReadSettingsTests(IsolatedData, TestCase):
         self.assertFalse(features.enabled("knowledge_tags"))
 
 
+class NativeInkSnapSettingsTests(IsolatedData, TestCase):
+    def setUp(self):
+        self.isolate()
+
+    def test_default_is_on_and_the_switch_can_be_turned_off(self):
+        self.assertTrue(features.enabled("native_ink_snap"))
+        response = self.client.post(
+            "/api/settings/features",
+            json.dumps({"features": {"native_ink_snap": False}}),
+            content_type="application/json",
+            HTTP_X_QB_REQUEST="1",
+        )
+        self.assertEqual(response.status_code, 200, response.content)
+        self.assertFalse(features.enabled("native_ink_snap"))
+
+
 class SingleCardTests(IsolatedData, SimpleTestCase):
     def setUp(self):
         self.isolate()

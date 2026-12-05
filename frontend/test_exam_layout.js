@@ -228,6 +228,55 @@ assert.equal(list.style.gridTemplateColumns, "repeat(1, minmax(0, 1fr))");
 assert.deepEqual(list.children.map(option => option.label), ["A", "B", "C", "D", "E"]);
 console.log("Explicit vertical option layout preserves all option nodes: OK");
 
+// 公式选项在四栏里会于运算符处断行（\ln(y-x+1)>0 的 + 后面断，>0 掉到第二行）。
+// 打印样式 .print-paper .katex-html { white-space: normal } 允许这样断；
+// 量宽时只把 .qb-option-body 按住 nowrap 是不够的 —— 公式自己折行后
+// scrollWidth 正好等于 clientWidth，四栏就被当成「放得下」带进了 Word。
+// 这里用假 DOM 复现：只有正文和公式都被按住 nowrap，126 才量得出来。
+{
+  const formula = {
+    style: { whiteSpace: "normal" },
+    querySelectorAll: () => [],
+  };
+  const formulaList = {};
+  const body = {
+    className: "qb-option-body",
+    style: { whiteSpace: "normal", removeProperty(prop) { delete this[prop]; } },
+    get clientWidth() {
+      return String(formulaList.style?.gridTemplateColumns || "").includes("repeat(2") ? 284 : 115;
+    },
+    classList: { contains: name => name === "qb-option-body" },
+    querySelectorAll: selector => (selector === ".katex, .katex-html, .katex .base" ? [formula] : []),
+    closest: () => body,
+  };
+  Object.defineProperty(body, "scrollWidth", {
+    get: () => (body.style.whiteSpace === "nowrap" && formula.style.whiteSpace === "nowrap" ? 126 : 115),
+  });
+  Object.assign(formulaList, {
+    children: ["A", "B", "C", "D"].map(label => ({ label })),
+    dataset: { cols: "4" },
+    style: {},
+    classList: { contains: () => true, remove() {}, add() {} },
+    querySelectorAll: selector => {
+      if (selector === ".qb-option-body") return [body];
+      if (selector === ".qb-option-body, .qb-figure, .katex-html") return [body];
+      return [];
+    },
+  });
+  const formulaQuestion = {
+    dataset: { questionId: "formula" },
+    querySelector: selector => (selector === ".qb-number" ? { textContent: "5." } : null),
+    querySelectorAll: () => [formulaList],
+  };
+  fit.fitOptions(formulaQuestion, layout.normalize({ option_layout: "four" }), []);
+  assert.equal(formulaList.dataset.examColumns, "2",
+    "公式在四栏里明明会断成两行，却被量成放得下：Word 会照四栏排，>0 掉到第二行");
+  assert.equal(formulaList.style.gridTemplateColumns, "repeat(2, minmax(0, 1fr))");
+  assert.equal(body.style.whiteSpace, "normal", "量完必须把正文的 nowrap 还原");
+  assert.equal(formula.style.whiteSpace, "normal", "量完必须把公式的 nowrap 还原");
+}
+console.log("A wrapped formula reduces the option columns: OK");
+
 // A preview/PDF fit is based on the final field width, clears a stale screen
 // size, and reports an unfit formula instead of silently shrinking below 12px.
 const fitted=[];

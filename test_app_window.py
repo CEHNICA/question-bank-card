@@ -113,6 +113,33 @@ class OwnWindowFullscreenTests(unittest.TestCase):
             api.toggle_fullscreen()
         self.assertFalse(api.is_fullscreen())
 
+    def test_read_clipboard_image_returns_png_data_url(self):
+        from PIL import Image
+
+        api = app_window._OwnWindowApi()
+        with patch("PIL.ImageGrab.grabclipboard", return_value=Image.new("RGB", (8, 6), "white")):
+            result = api.read_clipboard_image()
+
+        self.assertTrue(result["ok"])
+        self.assertTrue(result["data_url"].startswith("data:image/png;base64,"))
+        self.assertEqual((result["width"], result["height"]), (8, 6))
+        self.assertTrue(result["name"].startswith("剪贴板截图-"))
+        self.assertTrue(result["name"].endswith(".png"))
+
+    def test_read_clipboard_image_reports_empty_instead_of_guessing(self):
+        api = app_window._OwnWindowApi()
+        with patch("PIL.ImageGrab.grabclipboard", return_value=None):
+            result = api.read_clipboard_image()
+        self.assertEqual(result, {"ok": False, "empty": True})
+
+    def test_read_clipboard_image_is_not_exposed_to_external_pages(self):
+        api = app_window._OwnWindowApi()
+        api.bind(SimpleNamespace(fullscreen=False, toggle_fullscreen=Mock(), get_current_url=lambda: "https://example.com/"))
+        with patch("PIL.ImageGrab.grabclipboard") as grab:
+            result = api.read_clipboard_image()
+        self.assertEqual(result, {"ok": False})
+        grab.assert_not_called()
+
 
 class CredentialTests(unittest.TestCase):
     def setUp(self):

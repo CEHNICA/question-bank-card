@@ -62,6 +62,20 @@ class InkCutTests(SimpleTestCase):
         self.assertLess(top, 866)  # 第 7 题第一行完整
         self.assertLessEqual(top, bottom)
 
+    def test_native_text_layer_cuts_are_snapped_too(self):
+        # The native path uses the same conservative rule: a formula's ink can
+        # run below its glyph box even when the PDF text layer is exact.
+        image = page(
+            lines=[(800, 830), (866, 890)], strokes=[(100, 836, 108, 856), (220, 836, 228, 856), (330, 836, 338, 856)]
+        )
+        q6 = item(6, [[*COLUMN[:1], 765, COLUMN[1], 852]], y=774, source="native")
+        q7 = item(7, [[COLUMN[0], 845, COLUMN[1], 972]], y=854, source="native")
+        self.assertEqual(cuts.snap_cuts([q6, q7], lambda _p: image), 1)
+        bottom, top = q6["regions"][0]["bbox"][3], q7["regions"][0]["bbox"][1]
+        self.assertGreater(bottom, 856)
+        self.assertGreater(top, 856)
+        self.assertLess(top, 866)
+
     def test_a_clean_cut_on_a_printed_page_does_not_move(self):
         image = page(lines=[(800, 840), (870, 890)])
         q1 = item(1, [[COLUMN[0], 700, COLUMN[1], 866]], y=868)

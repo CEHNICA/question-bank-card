@@ -483,6 +483,16 @@ OUTPUT_FORMAT = """只按下面的格式输出，不要输出别的内容：
 【E】…（原卷没有 E 选项就不写这一行）
 【配图】…"""
 
+MULTI_QUESTION_RULES = """这张截图里可能只有一道题，也可能并排或上下排了几道互相独立的题。
+先看题号：只有出现同一级的印刷题号（例如 1. 2. 3.，或 1、2、3），并且每个题号各自领起一道完整题目时，才算多道题。
+“一、二、三、”这种大题标题不是题号；一道题内部的 (1)(2)(3)、①②③、A/B/C/D 选项、解答步骤里的编号也不算新题；同一道题的小问必须留在同一段里。
+分不清是两道题还是一道题时，按一道题输出，不要猜；不要为了凑数硬拆。
+上面“若图里还露出了别的题目的印刷内容……不要誊录它”这一条，在多题截图里改为：每一道完整题目都要分别誊录到各自的段落；只忽略被截断的半道题（例如上一题只剩末尾，或下一题只露出开头）。"""
+
+MULTI_OUTPUT_NOTE = """有几道互相独立的题就输出几段，每段以“==== 第N题 ====”单独一行开头，N 用原卷印的题号（例如第一段开头写“==== 第1题 ====”）；原卷没印题号时，并排的题从左到右、上下排的题从上到下写 1、2、3。
+每段内部仍按下面的格式誊录；段与段之间空一行。只输出这些段落，不要解释。
+每段的【配图】只判断属于这一段题目的蓝框；别的题的图写“无关”或“第N题”。"""
+
 
 def transcribe_prompt(number: int, with_figures: bool, source_kind: str = "unknown") -> str:
     parts = [TRANSCRIBE_RULES]
@@ -495,6 +505,27 @@ def transcribe_prompt(number: int, with_figures: bool, source_kind: str = "unkno
         "manual": "这段范围由人手工框出；请按原图独立判断内容类型。",
     }.get(source_kind, "这是程序切出的候选范围；它也可能是教材正文或标题，请独立判断。")
     parts.append(f"候选显示编号为 {number}。{expected}不要为了迎合候选编号而虚构题目性质或印刷题号。")
+    return "\n\n".join(parts)
+
+
+def multi_transcribe_prompt(number: int, with_figures: bool, source_kind: str = "unknown") -> str:
+    """One call for a whole screenshot that may hold several independent questions.
+
+    The model numbers the questions itself.  Keeping this to one request is what
+    makes the multi-question path as fast as the single-question one: no layout
+    pass, no second call per card.
+    """
+    parts = [TRANSCRIBE_RULES, MULTI_QUESTION_RULES]
+    if with_figures:
+        parts.append(FIGURE_RULES)
+    parts.append(MULTI_OUTPUT_NOTE)
+    parts.append(OUTPUT_FORMAT if with_figures else OUTPUT_FORMAT.replace("【配图】…\n", ""))
+    expected = {
+        "example": "本地版面规则检测到“例N/例题N”起点；请核对它是否确为例题。",
+        "exercise": "本地版面规则检测到练习或习题中的题目起点；请核对它是否确为练习题。",
+        "manual": "这张截图由人手工提供；请按原图独立判断内容类型。",
+    }.get(source_kind, "这是整张截图，不是程序切出的单题范围；请按原图独立判断内容类型。")
+    parts.append(f"本图显示编号为 {number}，仅作兜底。{expected}不要为了迎合编号而虚构题目性质或印刷题号。")
     return "\n\n".join(parts)
 
 
@@ -735,6 +766,47 @@ def parse_reading(text: str, number: int) -> dict:
         "figure_descriptions": figure_descriptions,
         "unclear": "[?]" in stem or any("[?]" in v for v in options.values()),
     }
+
+
+_MULTI_HEADING = re.compile(
+    r"^\s*(?:(?:={2,}|-{2,})\s*第\s*(\d{1,3})\s*题\s*(?:={2,}|-{2,})|【\s*第\s*(\d{1,3})\s*题\s*】)\s*$", re.M
+)
+
+
+def parse_multi_readings(text: str, fallback_number: int = 1) -> list[dict]:
+    """Split one model answer into per-question readings.
+
+    A missing heading means the model saw one question, so the whole answer is
+    parsed as one card.  Once headings are present every block must parse; a
+    broken block raises instead of silently dropping a question, and the caller
+    falls back to the ordinary single-question read.
+    """
+    raw = re.sub(r"<think>.*?</think>", "", str(text or ""), flags=re.S)
+    # Models sometimes wrap the whole answer in a Markdown fence; the fence
+    # lines are not part of any question.
+    raw = re.sub(r"^\s*```[a-zA-Z]*\s*$", "", raw, flags=re.M)
+    matches = list(_MULTI_HEADING.finditer(raw))
+    if not matches:
+        reading = parse_reading(raw, fallback_number)
+        reading["raw"] = raw[:6000]
+        return [reading]
+    readings: list[dict] = []
+    for index, match in enumerate(matches):
+        end = matches[index + 1].start() if index + 1 < len(matches) else len(raw)
+        block = raw[match.end() : end].strip()
+        if not block:
+            continue
+        number = int(match.group(1) or match.group(2))
+        reading = parse_reading(block, number)
+        if not str(reading.get("stem") or "").strip():
+            raise ValueError(f"第 {number} 题没有题干")
+        if not isinstance(reading.get("number_seen"), int) or reading["number_seen"] <= 0:
+            reading["number_seen"] = number
+        reading["raw"] = block[:6000]
+        readings.append(reading)
+    if not readings:
+        raise ValueError("没有按格式拆出题目")
+    return readings
 
 
 _INLINE_OPTIONS = re.compile(
@@ -1233,6 +1305,72 @@ def read_question(
             reading["retried_after_refusal"] = True
         return reading
     raise ReaderError(f"{engine.label} 两次输出都不合格式")
+
+
+def read_multi_question(
+    engine: Engine, image_url: str, with_figures: bool, source_kind: str = "unknown", fallback_number: int = 1
+) -> list[dict]:
+    """Read a whole screenshot once and return every independent question.
+
+    One request, one image.  The model is asked to number the questions itself;
+    a single-question screenshot returns a one-item list and follows the same
+    path as before.
+    """
+    prompt = multi_transcribe_prompt(fallback_number, with_figures, source_kind)
+    last_error = ""
+    for attempt in range(2):
+        raw = chat(
+            engine,
+            prompt if not last_error else prompt + f"\n\n（上次输出不合格式：{last_error}。请严格按格式重写。）",
+            [image_url],
+            max_tokens=6000,
+        )
+        try:
+            readings = parse_multi_readings(raw, fallback_number)
+        except ValueError as error:
+            last_error = str(error)
+            continue
+        if any(reading.get("unreadable") for reading in readings) and attempt == 0:
+            # Same rare refusal as read_question: the image is fine, the model
+            # answered “无法识别”.  One resend is cheaper than a yellow card.
+            last_error = "有一道题只回了「无法识别」之类的话"
+            continue
+        label = answered_by(engine).label
+        for reading in readings:
+            reading["engine"] = label
+            if not isinstance(reading.get("raw"), str) or not reading["raw"]:
+                reading["raw"] = raw[:6000]
+        return readings
+    raise ReaderError(f"{engine.label} 两次都没有按多题格式输出")
+
+
+SPREAD_CUTS_PROMPT = """这是一张试卷图片。请判断它是不是横向跨了两页（A3 双页、两栏，或两页拼在一张图里）。
+如果是，只回答两个 0 到 1000 的整数，用逗号分隔：左切,右切。
+左切 = 裁左边这页时的右边界：要包含左边所有题目，可以多带一点右边页边，但不要把右边整道题带进来。
+右切 = 裁右边这页时的左边界：要包含右边所有题目，可以多带一点左边页边，但不要把左边整道题带进来。
+左切应当大于右切，两条线之间允许少量重叠；只有一页、一栏或看不出中缝时，只回答 0,0。
+不要解释，不要输出单位、百分号或其他文字。"""
+
+
+def locate_spread_cuts(engine: Engine, image_url: str) -> tuple[float, float] | None:
+    """Ask the vision model for the two crop boundaries of a two-page spread.
+
+    The answer is only a hint.  The caller still checks that each boundary sits
+    in a blank/near-blank corridor and that the overlap is not absurdly wide;
+    ``None`` means “not a spread” or an answer that cannot be trusted.
+    """
+    raw = chat(engine, SPREAD_CUTS_PROMPT, [image_url], max_tokens=30)
+    numbers = re.findall(r"(?<!\d)(\d{1,4})(?!\d)", raw)
+    if len(numbers) < 2:
+        return None
+    left, right = int(numbers[0]), int(numbers[1])
+    if left == 0 and right == 0:
+        return None
+    if not (200 <= left <= 800 and 200 <= right <= 800):
+        return None
+    if left <= right:
+        return None
+    return float(left), float(right)
 
 
 # 一道题读不出文字时，先问清楚这块范围里到底有没有印刷出来的内容。

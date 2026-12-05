@@ -177,15 +177,11 @@ assert.deepEqual(Progress.paperProgress(), { total: 0, todo: 0, done: 0 });
 assert.deepEqual(Progress.paperProgress({ total: 6, green: 4, red: 2, yellow: 0 }),
   { total: 6, todo: 2, done: 4 }, "识读失败的题同样算还要看，不能因为没有黄题就少算");
 
-// 1.25.11：卷名下面「还有 N 页没切出题目」和绿色完成条「全部 25 题已处理完」同屏出现。
-// 两句话必须自己交代清楚关系，否则读的人只会看见「还有活」和「干完了」对不上。
-assert.equal(Progress.manualPagesNote(4, 25),
-  "原卷另有 4 页没切出题目，不在上面这 25 道题里。需要更多题时可从原卷补齐。");
-assert.equal(Progress.manualPagesNote(1, 6),
-  "原卷另有 1 页没切出题目，不在上面这 6 道题里。需要更多题时可从原卷补齐。");
-// 一道题都还没切出来时不能说「不在上面这 0 道题里」。
-assert.equal(Progress.manualPagesNote(4, 0), "原卷有 4 页没切出题目。需要更多题时可从原卷补齐。");
-assert.equal(Progress.manualPagesNote(4, undefined), "原卷有 4 页没切出题目。需要更多题时可从原卷补齐。");
+// 卷名下面只留一句短话：还有几页没切出题，回原卷补。
+assert.equal(Progress.manualPagesNote(4, 25), "另有 4 页没切出题，可回原卷补。");
+assert.equal(Progress.manualPagesNote(1, 6), "另有 1 页没切出题，可回原卷补。");
+assert.equal(Progress.manualPagesNote(4, 0), "另有 4 页没切出题，可回原卷补。");
+assert.equal(Progress.manualPagesNote(4, undefined), "另有 4 页没切出题，可回原卷补。");
 assert.equal(Progress.manualPagesNote(0, 25), "", "没有手动页就别占一行");
 assert.equal(Progress.manualPagesNote(undefined, 25), "");
 // 旧口径会让人以为和绿色完成条打架：只说「还有页没切出来」，不说这几页不在题里。
@@ -196,7 +192,7 @@ for (const note of [Progress.manualPagesNote(4, 25), Progress.manualPagesNote(4,
 // 页数必须真的写出来，不能丢成「有  页」。
 assert.match(Progress.manualPagesNote(4, 25), /另有 4 页/, "页数要出现在句子里");
 assert.match(Progress.manualPagesNote(3, 25), /另有 3 页/, "页数要跟着数走");
-assert.match(Progress.manualPagesNote(4, 25), /这 25 道题/, "已入库的题数也要在句子里");
+assert.doesNotMatch(Progress.manualPagesNote(4, 25), /不在上面|这 25 道题/, "短句不再解释与总题数的关系");
 
 // 光测 manualPagesNote 不够：把这句话删掉、改回就地拼接，函数照样在那儿、上一批断言
 // 全绿，而页面上又变回「还有页没切出来」。所以要钉住调用点本身。

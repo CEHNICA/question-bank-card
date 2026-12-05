@@ -1493,10 +1493,14 @@
       const isA3 = spec === 'a3_2col';
       const prevBtnLbl = document.getElementById('exportPreviewBtnLabel');
       const pdfBtnLbl = document.getElementById('exportPdfBtnLabel');
+      const previewPdfLbl = document.getElementById('previewExportPdfLabel');
+      const previewPdfHint = document.getElementById('previewExportPdfHint');
       const modalTitle = document.getElementById('basketPreviewModalTitle');
       const statusLine = document.getElementById('exportStatusLine');
       if (prevBtnLbl) prevBtnLbl.textContent = isA3 ? '👁 预览 A3 双栏试卷' : '👁 预览 A4 试卷';
       if (pdfBtnLbl) pdfBtnLbl.textContent = isA3 ? '📄 导出 PDF（A3 双栏）' : '📄 导出 PDF（A4 分页）';
+      if (previewPdfLbl) previewPdfLbl.textContent = isA3 ? '导出 PDF（A3 双栏）' : '导出 PDF';
+      if (previewPdfHint) previewPdfHint.textContent = isA3 ? '按预览分页的 A3 双栏文件' : '按预览分页的 A4 文件';
       if (modalTitle) modalTitle.textContent = isA3 ? '👁 A3 双栏试卷预览' : '👁 A4 试卷预览';
       if (statusLine && !statusLine.dataset.customStatus) {
         statusLine.textContent = isA3
@@ -1538,16 +1542,20 @@
       const line = document.getElementById('previewStatusLine');
       if (badge) {
         badge.textContent = text;
-        badge.className = 'text-[11px] px-2 py-0.5 rounded-full font-mono truncate ' + (tone === 'error'
+        badge.className = 'pvm-badge ' + (tone === 'error'
           ? 'bg-rose-100 text-rose-700'
           : tone === 'ok' ? 'bg-emerald-100 text-emerald-700'
           : tone === 'warn' ? 'bg-amber-100 text-amber-800'
           : 'bg-slate-100 text-slate-600');
       }
-      if (line && tone === 'error') line.textContent = text;
+      if (line && tone === 'error') {
+        line.textContent = text;
+        line.className = 'pvm-status-line text-rose-600 font-medium';
+      }
     }
 
     function closeBasketPreviewModal() {
+      closePreviewExportMenu();
       const modal = document.getElementById('basketPreviewModal');
       if (modal) modal.classList.add('hidden');
     }
@@ -1576,7 +1584,7 @@
       const previewStatus = document.getElementById('previewStatusLine');
       if (previewStatus && tone) {
         previewStatus.innerText = text;
-        previewStatus.className = 'text-[11px] leading-relaxed truncate ' + (tone === 'error'
+        previewStatus.className = 'pvm-status-line ' + (tone === 'error'
           ? 'text-rose-600 font-medium'
           : tone === 'ok' ? 'text-emerald-700 font-medium' : 'text-slate-500');
       }
@@ -1597,6 +1605,18 @@
       }
       if (trigger) trigger.disabled = Boolean(busy);
       if (triggerLabel) triggerLabel.textContent = busy ? '⏳ 导出中…' : '📤 导出';
+
+      // 预览弹窗的导出菜单同进同退：忙时收起并锁住触发按钮。
+      const previewMenu = document.getElementById('previewExportMenu');
+      const previewTrigger = document.getElementById('previewExportMenuTrigger');
+      const previewTriggerLabel = document.getElementById('previewExportMenuTriggerLabel');
+      if (busy) closePreviewExportMenu();
+      if (previewMenu) {
+        if (busy) previewMenu.setAttribute('data-busy', '1');
+        else previewMenu.removeAttribute('data-busy');
+      }
+      if (previewTrigger) previewTrigger.disabled = Boolean(busy);
+      if (previewTriggerLabel) previewTriggerLabel.textContent = busy ? '⏳ 导出中…' : '📤 导出';
     }
 
     function convertQuestionDataToExportItem(q, idx) {

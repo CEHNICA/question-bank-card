@@ -137,17 +137,36 @@
         list.classList.add(`cols-${value}`);
         list.style.gridTemplateColumns = `repeat(${value}, minmax(0, 1fr))`;
       };
-      const overflows = () => Array.from(list.querySelectorAll(".qb-option-body, .qb-figure, .katex-html")).some(field => {
-        if (field.classList.contains("qb-option-body")) {
-          const old = field.style.whiteSpace; field.style.whiteSpace = "nowrap";
-          const tooLong = field.scrollWidth > field.clientWidth + 2;
-          field.style.whiteSpace = old;
-          if (tooLong) return true;
+      // 量「一条选项排成一行有多宽」时，正文和里面的公式都要按住不折行。
+      // 只给 .qb-option-body 写 nowrap 不够：打印样式特意让公式可以在运算符处
+      // 折行（.print-paper .katex-html { white-space: normal }），公式自己折成
+      // 两行后 scrollWidth 正好等于 clientWidth，看着像「放得下」。
+      // 实际出卷时 \ln(y-x+1)>0 就在 + 后面断开，>0 掉到第二行；
+      // 四栏的栏数被原样带进 Word，纸面上和 C/D 对不齐。
+      const overflows = () => {
+        const held = [];
+        const hold = (node) => {
+          held.push([node, node.style.whiteSpace]);
+          node.style.whiteSpace = "nowrap";
+        };
+        for (const body of list.querySelectorAll(".qb-option-body")) {
+          hold(body);
+          for (const math of body.querySelectorAll(".katex, .katex-html, .katex .base")) hold(math);
         }
-        if (field.scrollWidth > field.clientWidth + 2) return true;
-        if (field.classList.contains("katex-html")) return Array.from(field.children).some(base => base.getBoundingClientRect().width > field.closest(".qb-option-body").clientWidth + 2);
-        return false;
-      });
+        try {
+          return Array.from(list.querySelectorAll(".qb-option-body, .qb-figure, .katex-html")).some(field => {
+            if (field.scrollWidth > field.clientWidth + 2) return true;
+            if (field.classList.contains("katex-html")) return Array.from(field.children).some(base => base.getBoundingClientRect().width > field.closest(".qb-option-body").clientWidth + 2);
+            return false;
+          });
+        } finally {
+          for (const [node, value] of held.reverse()) {
+            if (value) node.style.whiteSpace = value;
+            else if (typeof node.style.removeProperty === "function") node.style.removeProperty("white-space");
+            else node.style.whiteSpace = "";
+          }
+        }
+      };
       setColumns(columns);
       while (columns > 1 && overflows()) { columns = columns > 2 ? 2 : 1; setColumns(columns); }
       if (layout !== "auto" && (columns !== start || (layout === "four" && count > 4))) warnings.push(`第 ${question.querySelector(".qb-number")?.textContent.replace(/\.$/, "") || "?"} 题选项较长，已改为${columns === 2 ? "两列" : "一列"}，保留全部选项。`);

@@ -1,6 +1,7 @@
 """运行真实 PowerShell 分支，替换 COM 为内存对象，不打开本机笔记。"""
 
 import json
+import os
 import shutil
 import subprocess
 import tempfile
@@ -170,6 +171,9 @@ class OneNoteAttemptBridgeTests(SimpleTestCase):
             script = (
                 "param([string]$Bridge)\n"
                 "$ErrorActionPreference = 'Stop'\n"
+                "$utf8 = New-Object System.Text.UTF8Encoding($false)\n"
+                "[Console]::OutputEncoding = $utf8\n"
+                "$OutputEncoding = $utf8\n"
                 "$tokens = $null; $errors = $null\n"
                 "$ast = [System.Management.Automation.Language.Parser]::ParseFile($Bridge, [ref]$tokens, [ref]$errors)\n"
                 "if ($errors.Count) { throw ($errors | Out-String) }\n"
@@ -332,3 +336,90 @@ Open-PracticePages $one $params | ConvertTo-Json -Depth 10 -Compress
         self.assertIn("$op -ne 'publish'", text)
         self.assertIn("$op -eq 'practice_pages'", text)
         self.assertIn("Ensure-OneNoteWindow -TimeoutSeconds 12 -Silent:$silentPractice", text)
+        self.assertIn("$op -eq 'ensure_ready'", text)
+        self.assertIn("Initialize-OneNoteTarget", text)
+        self.assertIn("$GraceSeconds = 60", text)
+        self.assertNotIn("$ageSeconds -gt 2", text)
+        self.assertIn("FindOneNoteVisibleWindow", text)
+
+    def test_initialize_target_bootstraps_notebook_section_and_fallbacks(self):
+        """无笔记本时应创建本机笔记本/分区；建不了再退到独立分区或未归档笔记。"""
+        functions = [
+            "Invoke-OneNoteCom",
+            "Get-Hierarchy",
+            "Test-OneNoteInRecycleBin",
+            "Test-OneNoteContainerWritable",
+            "Get-OneNoteNodeSummary",
+            "Get-OneNoteNotebookNodes",
+            "Get-OneNoteWritableSections",
+            "Find-OneNoteSection",
+            "New-OneNoteSection",
+            "New-OneNoteNotebook",
+            "Get-OneNoteUnfiledSection",
+            "Initialize-OneNoteTarget",
+        ]
+        body = r"""
+$script:Mode = $env:QB_BOOTSTRAP_MODE
+$script:OpenCalls = @()
+$script:RootXml = ''
+$script:NotebookXml = '<one:Notebook xmlns:one="http://schemas.microsoft.com/office/onenote/2013/onenote" ID="{nb-new}"><one:Section ID="{sec-default}" name="New Section" path="C:/fake/default.one"/></one:Notebook>'
+$one = New-Object PSObject
+$one | Add-Member ScriptMethod GetHierarchy {
+  param($hid, $scope, $out)
+  if ($hid -eq '') { $out.Value = $script:RootXml } else { $out.Value = $script:NotebookXml }
+}
+$one | Add-Member ScriptMethod OpenHierarchy {
+  param($path, $relative, $out, $type)
+  $script:OpenCalls += [ordered]@{ path = [string]$path; relative = [string]$relative; type = [int]$type }
+  if ($script:Mode -eq 'create') {
+    if ($type -eq 1) { $out.Value = '{nb-new}'; return }
+    if ($type -eq 3) { $out.Value = '{sec-new}'; return }
+  }
+  if ($script:Mode -eq 'section') {
+    if ($type -eq 1) { throw '0x80042006 notebook creation is not supported' }
+    if ($type -eq 3) { $out.Value = '{standalone-sec}'; return }
+  }
+  if ($script:Mode -eq 'unfiled') {
+    if ($type -eq 1) { throw '0x80042006 notebook creation is not supported' }
+    if ($type -eq 3) { throw '0x80042006 section creation is not supported' }
+    if ($type -eq 0) { $out.Value = '{unfiled-sec}'; return }
+  }
+  throw 'unexpected OpenHierarchy call'
+}
+$one | Add-Member ScriptMethod GetSpecialLocation { param($loc, $out) $out.Value = 'C:/fake/Unfiled Notes.one' }
+$target = Join-Path ([IO.Path]::GetTempPath()) ('qb-bootstrap-' + [guid]::NewGuid().ToString('N'))
+$result = Initialize-OneNoteTarget $one $target 'TiYouJu' 'TiYouJu' 'Unfiled Notes' ''
+Remove-Item -LiteralPath $target -Recurse -Force -ErrorAction SilentlyContinue
+@{ result = $result; calls = @($script:OpenCalls) } | ConvertTo-Json -Depth 8 -Compress
+"""
+        created = self._run_ps_functions_with_env(functions, body, QB_BOOTSTRAP_MODE="create")
+        self.assertTrue(created["result"]["ready"])
+        self.assertEqual(created["result"]["state"], "ready")
+        self.assertTrue(created["result"]["created_notebook"])
+        self.assertTrue(created["result"]["created_section"])
+        self.assertEqual(created["result"]["notebook"]["id"], "{nb-new}")
+        self.assertEqual(created["result"]["section"]["id"], "{sec-new}")
+        self.assertIn(1, [call["type"] for call in created["calls"]])
+
+        section = self._run_ps_functions_with_env(functions, body, QB_BOOTSTRAP_MODE="section")
+        self.assertTrue(section["result"]["ready"])
+        self.assertEqual(section["result"]["fallback"], "section")
+        self.assertEqual(section["result"]["section"]["id"], "{standalone-sec}")
+        self.assertEqual(section["result"]["notebook"]["id"], "")
+
+        unfiled = self._run_ps_functions_with_env(functions, body, QB_BOOTSTRAP_MODE="unfiled")
+        self.assertTrue(unfiled["result"]["ready"])
+        self.assertEqual(unfiled["result"]["fallback"], "unfiled")
+        self.assertEqual(unfiled["result"]["section"]["id"], "{unfiled-sec}")
+
+    def _run_ps_functions_with_env(self, fn_names, body_script, **env):
+        previous = {key: os.environ.get(key) for key in env}
+        try:
+            os.environ.update({key: str(value) for key, value in env.items()})
+            return self._run_ps_functions(fn_names, body_script)
+        finally:
+            for key, value in previous.items():
+                if value is None:
+                    os.environ.pop(key, None)
+                else:
+                    os.environ[key] = value

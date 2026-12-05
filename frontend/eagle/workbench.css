@@ -458,14 +458,6 @@
       /* 删除确认弹窗 */
       #deleteConfirmModal #deleteConfirmBtn,
       #deleteConfirmModal > div > div:last-child button { min-height: 32px; }
-      /* A4 试卷预览：窄屏下底部说明文字被 truncate 削剩「预览与导…」，
-         徽章也被削成「A4 · 共 1…」→ 都改成完整显示（说明最多两行）。 */
-      #basketPreviewModal > div > div:last-child { flex-wrap: wrap; row-gap: 6px; }
-      #basketPreviewModal #previewStatusLine {
-        flex: 1 1 100%; white-space: normal; text-overflow: clip;
-        display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical;
-      }
-      #basketPreviewModal #previewStatusBadge { white-space: normal; }
       /* 原卷核验弹窗 */
       #originalPaperModal #opRawImgLink {
         min-height: 32px; display: inline-flex; align-items: center;
@@ -3999,4 +3991,112 @@
     @media (prefers-reduced-motion: reduce) {
       #basketExportModal .bkm-menu-panel,
       #basketExportModal .bkm-caret { animation: none; transition: none; }
+    }
+
+    /* ===== A4 试卷预览弹窗：操作全部收进右上角，导出合成一个折叠菜单 =====
+       原来「导出 Word / 导出 PDF / 关闭」压在弹窗右下角，软件全屏时会被任务栏盖住；
+       现在标题栏右侧只留「重新排版 / 导出 / ✕」，导出菜单向下展开，状态条紧跟标题栏。 */
+    #basketPreviewModal .pvm-head {
+      position: relative; z-index: 20;
+      display: flex; align-items: center; justify-content: space-between; gap: 12px;
+      padding: 12px 20px; border-bottom: 1px solid #e8edf3;
+      background: linear-gradient(180deg, #fff 0%, #f8fafc 100%);
+    }
+    #basketPreviewModal .pvm-head-title { display: flex; align-items: center; gap: 8px; min-width: 0; }
+    #basketPreviewModal .pvm-title { font-size: 14px; font-weight: 700; color: #1e293b; white-space: nowrap; }
+    #basketPreviewModal .pvm-badge {
+      display: inline-block; max-width: 280px; padding: 2px 9px; border-radius: 999px;
+      font-size: 11px; line-height: 1.6;
+      font-family: ui-monospace, SFMono-Regular, Consolas, monospace;
+      white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
+    }
+    #basketPreviewModal .pvm-actions { display: flex; align-items: center; gap: 8px; flex: none; }
+    #basketPreviewModal .pvm-btn {
+      display: inline-flex; align-items: center; justify-content: center; gap: 6px;
+      min-height: 32px; padding: 0 12px; border-radius: 8px;
+      border: 1px solid #cbd5e1; background: #fff; color: #1e293b;
+      font-size: 12px; font-weight: 600; line-height: 1; white-space: nowrap;
+      cursor: pointer; transition: background .15s ease, border-color .15s ease, box-shadow .15s ease;
+    }
+    #basketPreviewModal .pvm-btn:hover { background: #f1f5f9; }
+    #basketPreviewModal .pvm-btn:focus-visible { outline: 2px solid #10b981; outline-offset: 2px; }
+    #basketPreviewModal .pvm-btn:disabled { opacity: .55; cursor: not-allowed; }
+    #basketPreviewModal .pvm-btn-primary {
+      background: #059669; border-color: #059669; color: #fff;
+      box-shadow: 0 1px 3px rgba(5, 150, 105, .28);
+    }
+    #basketPreviewModal .pvm-btn-primary:hover { background: #047857; border-color: #047857; }
+    #basketPreviewModal .pvm-close {
+      width: 32px; height: 32px; padding: 0; border: 0; border-radius: 8px;
+      background: transparent; color: #94a3b8; font-size: 16px; line-height: 1;
+      cursor: pointer; transition: background .15s ease, color .15s ease;
+    }
+    #basketPreviewModal .pvm-close:hover { background: #f1f5f9; color: #475569; }
+    #basketPreviewModal .pvm-close:focus-visible { outline: 2px solid #10b981; outline-offset: 2px; }
+    #basketPreviewModal .pvm-caret { font-size: 10px; opacity: .85; transition: transform .15s ease; }
+    #basketPreviewModal .pvm-menu { position: relative; }
+    #basketPreviewModal .pvm-menu[data-open] .pvm-caret { transform: rotate(180deg); }
+    #basketPreviewModal .pvm-menu-panel {
+      position: absolute; right: 0; top: calc(100% + 8px); z-index: 40;
+      display: none; min-width: 250px;
+    }
+    #basketPreviewModal .pvm-menu[data-open]:not([data-busy]) .pvm-menu-panel {
+      display: block; animation: pvm-menu-in .12s ease-out;
+    }
+    #basketPreviewModal .pvm-menu-inner {
+      padding: 6px; border: 1px solid #e2e8f0; border-radius: 12px; background: #fff;
+      box-shadow: 0 18px 40px -12px rgba(15, 23, 42, .30), 0 3px 10px rgba(15, 23, 42, .08);
+    }
+    #basketPreviewModal .pvm-menu-item {
+      display: flex; align-items: center; gap: 10px; width: 100%; text-align: left;
+      padding: 9px 10px; border: 0; border-radius: 8px; background: transparent;
+      color: #1e293b; cursor: pointer; transition: background .12s ease;
+    }
+    #basketPreviewModal .pvm-menu-item:hover,
+    #basketPreviewModal .pvm-menu-item:focus-visible { background: #ecfdf5; outline: none; }
+    #basketPreviewModal .pvm-menu-item:disabled { opacity: .5; cursor: not-allowed; }
+    #basketPreviewModal .pvm-menu-copy b { display: block; font-size: 12.5px; font-weight: 600; }
+    #basketPreviewModal .pvm-menu-copy small { display: block; margin-top: 2px; font-size: 11px; color: #64748b; }
+    #basketPreviewModal .pvm-menu-icon { width: 24px; flex: none; font-size: 18px; text-align: center; }
+    @keyframes pvm-menu-in { from { opacity: 0; transform: translateY(-4px); } to { opacity: 1; transform: none; } }
+
+    #basketPreviewModal .pvm-status {
+      display: flex; align-items: center; gap: 12px;
+      padding: 8px 20px; border-bottom: 1px solid #eef2f7; background: #fbfdff;
+      color: #64748b;
+    }
+    #basketPreviewModal #previewStatusLine {
+      flex: 1 1 auto; min-width: 0; margin: 0;
+      font-size: 11px; line-height: 1.6;
+      white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
+    }
+    #basketPreviewModal .pvm-folder {
+      flex: none; min-height: 28px; padding: 0 10px; border-radius: 7px;
+      border: 1px solid #a7f3d0; background: #ecfdf5; color: #047857;
+      font-size: 11px; font-weight: 600; cursor: pointer; white-space: nowrap;
+    }
+    #basketPreviewModal .pvm-folder:hover { background: #d1fae5; }
+    #basketPreviewModal .pvm-folder.hidden { display: none; }
+    #basketPreviewModal .pvm-canvas { flex: 1 1 auto; min-height: 0; overflow: hidden; background: #eef1f5; }
+
+    @media (max-width: 600px) {
+      #basketPreviewModal .pvm-head { flex-wrap: wrap; gap: 8px; }
+      #basketPreviewModal .pvm-head-title { flex: 1 1 100%; }
+      #basketPreviewModal .pvm-actions { width: 100%; flex-wrap: wrap; justify-content: flex-end; }
+      #basketPreviewModal .pvm-title { white-space: normal; }
+    }
+    @media (prefers-reduced-motion: reduce) {
+      #basketPreviewModal .pvm-menu-panel,
+      #basketPreviewModal .pvm-caret { animation: none; transition: none; }
+    }
+
+    @media (max-width: 640px) {
+      /* A4 试卷预览：窄屏下说明文字原来被 truncate 削剩「预览与导…」，
+         徽章也被削成「A4 · 共 1…」→ 都改成完整显示（说明最多两行）。 */
+      #basketPreviewModal .pvm-status { flex-wrap: wrap; row-gap: 6px; padding: 8px 14px; }
+      #basketPreviewModal #previewStatusLine {
+        flex: 1 1 100%; white-space: normal; text-overflow: clip;
+        display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical;
+      }
+      #basketPreviewModal #previewStatusBadge { white-space: normal; }
     }

@@ -160,6 +160,7 @@
       }
       const modal = document.getElementById('basketPreviewModal');
       if (!modal) return;
+      closePreviewExportMenu();
       modal.classList.remove('hidden');
       // 先把预览页拉起来，跟读取题目原文并行跑，别等题取回来才开始排版。
       ensurePreviewFrameLoaded();
@@ -792,6 +793,71 @@
       }
     }
 
+
+    // 预览弹窗右上角的「导出」菜单：默认折叠，点一下展开 Word / PDF 两项。
+    // 与试题篮里的菜单分开写：那边是鼠标悬停展开，这边用点击，免得鼠标移向
+    // 「重新排版」或「✕」时菜单自己弹出来挡住预览。
+    function setPreviewExportMenuOpen(open) {
+      const menu = document.getElementById('previewExportMenu');
+      const trigger = document.getElementById('previewExportMenuTrigger');
+      if (!menu || !trigger) return;
+      const shouldOpen = Boolean(open) && !menu.hasAttribute('data-busy');
+      if (shouldOpen) menu.setAttribute('data-open', '1');
+      else menu.removeAttribute('data-open');
+      trigger.setAttribute('aria-expanded', shouldOpen ? 'true' : 'false');
+    }
+
+    function closePreviewExportMenu() {
+      setPreviewExportMenuOpen(false);
+    }
+
+    function previewExportFromMenu(format) {
+      closePreviewExportMenu();
+      void runBasketExport(format);
+    }
+
+    function initPreviewExportMenu() {
+      const menu = document.getElementById('previewExportMenu');
+      const trigger = document.getElementById('previewExportMenuTrigger');
+      if (!menu || !trigger || menu.dataset.ready) return;
+      menu.dataset.ready = '1';
+
+      trigger.addEventListener('click', () => {
+        setPreviewExportMenuOpen(!menu.hasAttribute('data-open'));
+      });
+      trigger.addEventListener('keydown', (event) => {
+        if (event.key !== 'ArrowDown') return;
+        event.preventDefault();
+        setPreviewExportMenuOpen(true);
+        const first = menu.querySelector('.pvm-menu-item:not(:disabled)');
+        if (first) first.focus();
+      });
+      menu.addEventListener('click', (event) => {
+        if (event.target.closest('.pvm-menu-item')) closePreviewExportMenu();
+      });
+      menu.addEventListener('keydown', (event) => {
+        if (event.key !== 'Escape') return;
+        closePreviewExportMenu();
+        trigger.focus();
+        event.stopPropagation();
+      });
+      const shell = document.querySelector('#basketPreviewModal .pvm-shell');
+      if (shell) {
+        // 弹窗外壳的 onclick 会 stopPropagation，document 上的「点外面收起」收不到；
+        // 标题、状态条、预览区这些壳内区域也得能把菜单收起来。
+        shell.addEventListener('click', (event) => {
+          if (!menu.contains(event.target)) closePreviewExportMenu();
+        });
+      }
+      document.addEventListener('click', (event) => {
+        if (!menu.contains(event.target)) closePreviewExportMenu();
+      });
+    }
+    if (document.readyState === 'loading') {
+      document.addEventListener('DOMContentLoaded', initPreviewExportMenu);
+    } else {
+      initPreviewExportMenu();
+    }
 
     // 「导出」折叠菜单：悬停 / 键盘聚焦由 CSS 展开；这里补三件事——
     // 1) 选了一项后立刻收起（鼠标仍停在上面时 :hover 会让它一直开着）；

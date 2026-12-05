@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from collections import OrderedDict
 from copy import deepcopy
 from dataclasses import asdict, is_dataclass
 from pathlib import Path
@@ -9,8 +10,9 @@ from pathlib import Path
 from django.conf import settings
 from django.db import transaction
 from django.utils import timezone
+from PIL import Image
 
-from . import figure_policy, imaging, native_pdf, qtypes, segment, source_images, tables, word
+from . import cuts, features, figure_policy, imaging, native_pdf, qtypes, segment, source_images, tables, word
 from .models import Block, Paper, Question, QuestionGroup, RegionRead
 
 MODES = {"auto", "manual", "native", "mineru"}
@@ -105,6 +107,75 @@ def _native_segmentation_review(result: dict, blocks: list[dict]) -> tuple[list[
             if number is not None and message not in flags.setdefault(number, []):
                 flags[number].append(message)
     return diagnostics, flags, list(dict.fromkeys(messages))
+
+
+def _mark_native_starts(items: list[dict]) -> None:
+    """Give local text-layer starts their real source before the ink pass.
+
+    ``segment._candidates`` leaves the default ``mineru`` label on every start,
+    including the ones built from ``native_pdf``.  The source is not cosmetic:
+    ``cuts.snap_cuts`` only moves known-safe starts, and the diagnostic must
+    not call a local text line a cloud block.
+    """
+
+    for item in items:
+        start = item.get("start")
+        if isinstance(start, dict) and start.get("source") in {None, "mineru"}:
+            start["source"] = "native"
+
+
+def _ink_page_loader(paper: Paper):
+    """Render pages for the ink pass at a size that is cheap to keep in memory.
+
+    ``PageStore`` keeps full 3000 px pages for cropping.  The ink pass only
+    reads row profiles, so 1800 px on the long side is enough; two pages are
+    all the adjacent-question pass needs at a time.
+    """
+
+    source, kind, _digest = source_images.source_identity(paper)
+    memory: OrderedDict[int, Image.Image] = OrderedDict()
+
+    def load(page_idx: int) -> Image.Image:
+        if page_idx in memory:
+            memory.move_to_end(page_idx)
+            return memory[page_idx]
+        image = imaging.render_source_page(source, kind, page_idx, long_side=1800)
+        memory[page_idx] = image
+        while len(memory) > 2:
+            memory.popitem(last=False)
+        return image
+
+    return load
+
+
+def _snap_native_cuts(paper: Paper, items: list[dict], layout: segment.Layout | None, plan: dict) -> dict | None:
+    """Correct native text-layer cuts that run through ink.
+
+    This is deliberately a no-op unless the experimental switch is on.  A
+    failure or an unreadable page leaves every original range untouched; the
+    intake must still produce its text-layer draft.
+    """
+
+    if not items or not features.enabled("native_ink_snap"):
+        return None
+    _mark_native_starts(items)
+    try:
+        moved = cuts.snap_cuts(items, _ink_page_loader(paper), layout)
+    except Exception as exc:  # noqa: BLE001 - a failed hint must not fail intake
+        plan["native_ink_snapped_cuts"] = 0
+        return {
+            "code": "native_ink_snap_failed",
+            "message": "按墨迹校正切线失败，已保留原范围。",
+            "error": type(exc).__name__,
+        }
+    plan["native_ink_snapped_cuts"] = moved
+    if not moved:
+        return None
+    return {
+        "code": "native_ink_snap",
+        "moved_cuts": moved,
+        "message": f"按墨迹微调了 {moved} 处切线；只改范围，不改题面。",
+    }
 
 
 def _prepare_word_direct(paper: Paper) -> Paper:
@@ -432,7 +503,10 @@ def prepare(paper: Paper, mode: str) -> Paper:
             usable = {p["page_idx"] for p in plan["pages"] if p["mode"] == "native"}
             result = segment.segment(paper.pages, [b for b in extracted["blocks"] if b["page_idx"] in usable])
             items = result.get("questions", [])
+            snap_note = _snap_native_cuts(paper, items, result.get("layout"), plan)
             diagnostics, segmentation_flags, messages = _native_segmentation_review(result, extracted["blocks"])
+            if snap_note is not None:
+                diagnostics.append(snap_note)
             plan["warnings"] = list(dict.fromkeys([*(plan.get("warnings") or []), *messages]))
             created_numbers = set()
             for index, item in enumerate(items):
@@ -586,9 +660,9 @@ def prepare_auto(
             plan.update(mode="vision_direct", revision=int(plan.get("revision", 0)) + 1)
             plan["figure_followup"] = bool(cloud_ready)
             plan["fallback_reason"] = (
-                "小尺寸截图已先交由看图读题模型整图识读；题目带图时再用 MinerU 抠图。"
+                "小截图先整图识读；MinerU 后台补原图。"
                 if cloud_ready
-                else "未配置 MinerU，已直接将单张截图整图交由看图读题模型识读。"
+                else "未配 MinerU，先用整张截图识读。"
             )
             group = paper.question_groups.order_by("sequence", "id").first()
             if group is None:

@@ -402,6 +402,11 @@ body.drawer-open { overflow: hidden; }
 .side-footer { margin-top: auto; padding-top: 8px; border-top: 1px solid var(--line); }
 .side-footer .link-button { width: 100%; justify-content: flex-start; }
 .archived-paper-notice { display: flex; justify-content: space-between; align-items: center; flex-wrap: wrap; gap: 10px; padding: 12px 14px; margin-bottom: 16px; border: 1px solid var(--line); border-radius: 10px; background: var(--accent-soft); font-size: 13px; }
+.split-range-notice { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; padding: 11px 14px; margin-bottom: 14px; border: 1px solid #ecd39d; border-radius: 10px; background: #fff8e8; color: #8a5a00; font-size: 13px; font-weight: 600; }
+.split-range-notice[hidden] { display: none; }
+.split-range-spinner { flex: none; width: 15px; height: 15px; border: 2px solid #e7c77e; border-top-color: #b77900; border-radius: 50%; animation: split-range-spin .85s linear infinite; }
+@keyframes split-range-spin { to { transform: rotate(360deg); } }
+@media (prefers-reduced-motion: reduce) { .split-range-spinner { animation: none; } }
 .archived-papers-dialog { width: min(720px, 94vw); max-height: min(780px, 90vh); }
 .archived-papers-dialog[open] { display: flex; flex-direction: column; }
 .archived-papers-dialog .dialog-head { flex: none; }
@@ -1171,8 +1176,33 @@ dialog[open]:has(> .teach-panel:not([hidden]), > .tour:not([hidden])) { animatio
 .confirm-icon .icon { width: 20px; height: 20px; }
 .confirm-body h3 { font-size: 16px; margin-top: 7px; }
 .confirm-text { grid-column: 2; font-size: 13.5px; color: var(--ink-2); line-height: 1.7; white-space: pre-line; }
-.confirm-actions { display: flex; justify-content: flex-end; gap: 8px; padding: 16px 24px 20px; }
-.confirm-dialog.danger .button.primary { background: var(--red); border-color: var(--red); }
+.confirm-actions { display: flex; justify-content: flex-end; gap: 9px; padding: 16px 24px 20px; }
+.confirm-actions .button {
+  min-height: 36px;
+  padding: 0 18px;
+  border-radius: 9px;
+  font-size: 13px;
+  font-weight: 600;
+}
+.confirm-actions .button.primary {
+  min-width: 88px;
+  background: linear-gradient(180deg, #0b8f68 0%, #047857 100%);
+  border-color: #047857;
+  box-shadow: 0 6px 14px -6px rgba(4, 120, 87, .55);
+}
+.confirm-actions .button.primary:hover:not(:disabled) {
+  background: linear-gradient(180deg, #047857 0%, #065f46 100%);
+  border-color: #065f46;
+}
+.confirm-dialog.danger .button.primary {
+  background: linear-gradient(180deg, #d94a3f 0%, #b42318 100%);
+  border-color: #b42318;
+  box-shadow: 0 6px 14px -6px rgba(180, 35, 24, .5);
+}
+.confirm-dialog.danger .button.primary:hover:not(:disabled) {
+  background: linear-gradient(180deg, #b42318 0%, #8f1d14 100%);
+  border-color: #8f1d14;
+}
 .resegment-preview-dialog { width: min(820px, 94vw); max-height: min(90vh, 900px); max-height: min(90dvh, 900px); }
 .resegment-preview-dialog[open] { display: flex; flex-direction: column; }
 .resegment-preview-scroll { min-height: 220px; padding: 16px 20px 20px; overflow: auto; display: grid; align-content: start; gap: 14px; }
@@ -3291,6 +3321,44 @@ kbd {
   line-height: 1.35;
 }
 
+/* 点一下就读取剪贴板里的截图，不用先点上传再选文件。 */
+.side-paste-button {
+  width: 100%;
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  margin-top: 7px;
+  padding: 7px 10px;
+  border: 1px dashed #cbd5e1;
+  border-radius: 9px;
+  background: #ffffff;
+  color: #475569;
+  font-size: 12px;
+  font-weight: 600;
+  text-align: left;
+  cursor: pointer;
+  transition: border-color .15s, background .15s, color .15s;
+}
+.side-paste-button:hover {
+  border-color: #059669;
+  background: #f0fdf4;
+  color: #047857;
+}
+.side-paste-button:focus-visible {
+  outline: 2px solid #059669;
+  outline-offset: 2px;
+}
+.side-paste-button .icon {
+  width: 15px;
+  height: 15px;
+}
+.side-paste-hint {
+  margin-left: auto;
+  color: #94a3b8;
+  font-size: 10.5px;
+  font-weight: 500;
+}
+
 /* 挂载在对应试卷项下方的树形章节/小节目录 */
 .paper-item.has-chapters {
   padding-bottom: 4px;
@@ -3946,6 +4014,33 @@ kbd {
   display: grid;
   justify-items: center;
   gap: 6px;
+}
+.empty-primary-buttons {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 10px;
+  flex-wrap: wrap;
+}
+#emptyPasteButton.button {
+  min-height: 40px;
+  padding: 0 20px;
+  border-radius: 10px;
+  font-size: 13.5px;
+  font-weight: 650;
+  border-color: #a7f3d0;
+  background: #f0fdf4;
+  color: #047857;
+  box-shadow: none;
+}
+#emptyPasteButton.button:hover:not(:disabled) {
+  background: #dcfce7;
+  border-color: #6ee7b7;
+  color: #065f46;
+}
+#emptyPasteButton .icon {
+  width: 16px;
+  height: 16px;
 }
 #emptyUploadButton.button.primary {
   min-height: 40px;

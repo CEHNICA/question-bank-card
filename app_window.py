@@ -12,9 +12,11 @@
 
 from __future__ import annotations
 
+import base64
 import contextlib
 import faulthandler
 import hashlib
+import io
 import json
 import os
 import queue
@@ -1124,6 +1126,46 @@ class _OwnWindowApi:
             return False
         _set_window_topmost(user32, hwnd, False)
         return True
+
+    def read_clipboard_image(self) -> dict:
+        """把用户主动点「粘贴截图」时的剪贴板位图读成 PNG data URL。
+
+        只在页面上的按钮被点下后调用；不读文字、不读文件列表，也不在页面
+        加载或后台轮询时碰剪贴板。返回格式与浏览器 Clipboard API 读出的一
+        样，前端可以继续当普通截图上传。
+        """
+        if self._window is not None:
+            with contextlib.suppress(Exception):
+                url = str(self._window.get_current_url() or "")
+                if url and not url.startswith(("http://127.0.0.1:", "http://localhost:")):
+                    return {"ok": False}
+        try:
+            from PIL import Image, ImageGrab
+
+            image = ImageGrab.grabclipboard()
+        except Exception:  # noqa: BLE001 - 没有剪贴板权限、没有图都按“没有”处理
+            return {"ok": False}
+        if not isinstance(image, Image.Image):
+            return {"ok": False, "empty": True}
+        if max(image.size) > 3200:
+            scale = 3200 / max(image.size)
+            image = image.resize(
+                (max(1, int(image.width * scale)), max(1, int(image.height * scale))),
+                Image.LANCZOS,
+            )
+        buffer = io.BytesIO()
+        try:
+            image.convert("RGB").save(buffer, format="PNG")
+        except Exception:  # noqa: BLE001 - 剪贴板里是坏图时让页面显示“没有截图”
+            return {"ok": False}
+        encoded = base64.b64encode(buffer.getvalue()).decode("ascii")
+        return {
+            "ok": True,
+            "data_url": f"data:image/png;base64,{encoded}",
+            "name": f"剪贴板截图-{time.strftime('%Y%m%d-%H%M%S')}.png",
+            "width": image.width,
+            "height": image.height,
+        }
 
     def toggle_fullscreen(self) -> bool:
         if self._window is None:

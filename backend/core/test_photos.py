@@ -6,14 +6,16 @@ import io
 import json
 import shutil
 import tempfile
+import uuid
 import zipfile
 from pathlib import Path
+from types import SimpleNamespace
 from unittest import mock
 
 from django.test import Client, SimpleTestCase, TestCase, override_settings
 from PIL import Image, ImageDraw, ImageStat
 
-from . import intake, photos, pipeline
+from . import cuts, intake, photos, pipeline, readers
 from .models import Paper, Question, QuestionGroup
 
 
@@ -99,6 +101,316 @@ class OrderingTests(SimpleTestCase):
         ]
         pages = [{"page_idx": i, "width": 595, "height": 842} for i in range(3)]
         self.assertEqual(photos.page_ranges(pages, blocks), {0: (14, 15), 1: (1, 2), 2: None})
+
+
+def mineru_split_blocks() -> list[dict]:
+    return [
+        {
+            "seq": 0,
+            "type": "text",
+            "page_idx": 0,
+            "bbox": [60, 60, 850, 120],
+            "text": "1. 已知函数 f(x)=x^2，求最小值。",
+        },
+        {"seq": 1, "type": "text", "page_idx": 0, "bbox": [60, 140, 850, 200], "text": "（1）求 f(1)；（2）求最大值。"},
+        {
+            "seq": 2,
+            "type": "text",
+            "page_idx": 0,
+            "bbox": [60, 260, 850, 320],
+            "text": "2. 如图，在三角形 ABC 中，求角 A。",
+        },
+        {"seq": 3, "type": "text", "page_idx": 0, "bbox": [60, 340, 850, 400], "text": "（1）求边 BC；（2）求面积。"},
+    ]
+
+
+def model_reading(number: int, stem: str, **extra) -> dict:
+    reading = {
+        "stem": stem,
+        "options": {},
+        "type": "free_response",
+        "content_kind": "exercise",
+        "unreadable": False,
+        "figures": {},
+        "missing_figure": False,
+        "number_seen": number,
+        "figure_descriptions": [],
+        "unclear": False,
+        "engine": "MiniMax",
+        "raw": stem,
+    }
+    reading.update(extra)
+    return reading
+
+
+class MultiQuestionParsingTests(SimpleTestCase):
+    def test_parser_splits_independent_headers_but_keeps_subquestions(self):
+        raw = """==== 第1题 ====
+【内容类型】练习题
+【题号】1
+【题型】解答题
+【题干】
+已知函数 $f(x)=x^2$。
+（1）求最小值；
+（2）求最大值。
+==== 第2题 ====
+【内容类型】练习题
+【题号】2
+【题型】填空题
+【题干】
+若 $a+b=3$，则 $a-b=$ ____。"""
+        readings = readers.parse_multi_readings(raw, 1)
+        self.assertEqual([reading["number_seen"] for reading in readings], [1, 2])
+        self.assertIn("（1）", readings[0]["stem"])
+        self.assertIn("（2）", readings[0]["stem"])
+        self.assertEqual(readings[1]["stem"], "若 $a+b=3$，则 $a-b=$ ____。")
+
+    def test_parser_without_headers_reads_one_question(self):
+        raw = """【内容类型】练习题
+【题号】7
+【题型】填空题
+【题干】
+若 $x=2$，则 $x^2=$ ____。"""
+        readings = readers.parse_multi_readings(raw, 7)
+        self.assertEqual(len(readings), 1)
+        self.assertEqual(readings[0]["number_seen"], 7)
+
+    def test_parser_rejects_a_block_without_a_stem(self):
+        raw = """==== 第1题 ====
+【内容类型】练习题
+【题干】
+
+==== 第2题 ====
+【内容类型】练习题
+【题干】
+第二题正文"""
+        with self.assertRaises(ValueError):
+            readers.parse_multi_readings(raw, 1)
+
+    def test_matching_uses_printed_numbers_then_reading_order(self):
+        cards = [SimpleNamespace(pk=1, number=1, stem="第一道题"), SimpleNamespace(pk=2, number=2, stem="第二道题")]
+        numbered = [
+            {"number": 1, "regions": [{"page_idx": 0, "bbox": [0, 0, 500, 200]}]},
+            {"number": 2, "regions": [{"page_idx": 0, "bbox": [0, 200, 500, 400]}]},
+        ]
+        self.assertEqual(pipeline._match_split_items(cards, numbered, []), ({1: 0, 2: 1}, "exact"))
+        reversed_items = [numbered[1], numbered[0]]
+        self.assertEqual(pipeline._match_split_items(cards, reversed_items, []), ({1: 1, 2: 0}, "exact"))
+        unnumbered = [
+            {"number": 5, "regions": [{"page_idx": 0, "bbox": [0, 0, 500, 200]}]},
+            {"number": 6, "regions": [{"page_idx": 0, "bbox": [0, 200, 500, 400]}]},
+        ]
+        self.assertEqual(pipeline._match_split_items(cards, unnumbered, []), ({1: 0, 2: 1}, "order"))
+
+    def test_visual_fallback_splits_stacked_question_cards(self):
+        import tempfile
+
+        with tempfile.TemporaryDirectory() as folder:
+            path = Path(folder) / "cards.png"
+            image = Image.new("RGB", (600, 400), "white")
+            draw = ImageDraw.Draw(image)
+            draw.rectangle((20, 20, 580, 180), fill=(245, 245, 245))
+            draw.rectangle((20, 220, 580, 380), fill=(245, 245, 245))
+            draw.rectangle((40, 40, 560, 52), fill=(20, 20, 20))
+            draw.rectangle((40, 60, 520, 72), fill=(20, 20, 20))
+            draw.rectangle((40, 240, 560, 252), fill=(20, 20, 20))
+            draw.rectangle((40, 260, 520, 272), fill=(20, 20, 20))
+            image.save(path)
+            paper = Paper(kind="image", source_path=str(path), render_path="", pages=[])
+            regions = pipeline._visual_split_regions(paper, 2)
+        self.assertEqual(len(regions), 2)
+        self.assertEqual(regions[0]["bbox"][0], 0.0)
+        self.assertEqual(regions[0]["bbox"][2], 1000.0)
+        self.assertAlmostEqual(regions[0]["bbox"][3], 500.0, delta=30)
+        self.assertAlmostEqual(regions[1]["bbox"][1], 500.0, delta=30)
+
+    def test_visual_fallback_splits_two_columns(self):
+        import tempfile
+
+        with tempfile.TemporaryDirectory() as folder:
+            path = Path(folder) / "columns.png"
+            image = Image.new("RGB", (600, 400), "white")
+            draw = ImageDraw.Draw(image)
+            draw.rectangle((20, 20, 280, 380), fill=(245, 245, 245))
+            draw.rectangle((320, 20, 580, 380), fill=(245, 245, 245))
+            draw.rectangle((40, 40, 260, 52), fill=(20, 20, 20))
+            draw.rectangle((40, 60, 240, 72), fill=(20, 20, 20))
+            draw.rectangle((340, 40, 560, 52), fill=(20, 20, 20))
+            draw.rectangle((340, 60, 540, 72), fill=(20, 20, 20))
+            image.save(path)
+            paper = Paper(kind="image", source_path=str(path), render_path="", pages=[])
+            regions = pipeline._visual_split_regions(paper, 2)
+        self.assertEqual(len(regions), 2)
+        self.assertAlmostEqual(regions[0]["bbox"][2], 500.0, delta=30)
+        self.assertAlmostEqual(regions[1]["bbox"][0], 500.0, delta=30)
+
+    def test_panel_split_finds_a3_gutter(self):
+        image = Image.new("RGB", (1200, 850), "white")
+        draw = ImageDraw.Draw(image)
+        draw.rectangle((80, 80, 520, 770), fill=(30, 30, 30))
+        draw.rectangle((680, 80, 1120, 770), fill=(30, 30, 30))
+        boxes = pipeline._panel_boxes_from_image(image)
+        self.assertEqual(len(boxes), 2)
+        self.assertGreater(boxes[0][2], 680)
+        self.assertLess(boxes[1][0], 520)
+        self.assertLess(boxes[1][0], boxes[0][2], "两块要有一点重叠，切边才不会切到字")
+        self.assertEqual(boxes[0][0], 0)
+        self.assertEqual(boxes[1][2], 1200)
+
+    def test_panel_hint_uses_two_overlapping_cuts(self):
+        image = Image.new("RGB", (1200, 850), "white")
+        draw = ImageDraw.Draw(image)
+        draw.rectangle((80, 80, 520, 770), fill=(30, 30, 30))
+        draw.rectangle((680, 80, 1120, 770), fill=(30, 30, 30))
+        boxes = pipeline._panel_boxes_from_image(image, 500)
+        self.assertEqual(len(boxes), 2)
+        self.assertGreater(boxes[0][2], 680)
+        self.assertLess(boxes[1][0], 520)
+        self.assertLess(boxes[1][0], boxes[0][2])
+
+    def test_panel_split_rejects_a_footer_only_right_strip(self):
+        image = Image.new("RGB", (1000, 500), "white")
+        draw = ImageDraw.Draw(image)
+        draw.rectangle((0, 0, 450, 500), fill=(30, 30, 30))
+        draw.rectangle((550, 450, 1000, 470), fill=(30, 30, 30))
+        self.assertEqual(pipeline._panel_boxes_from_image(image), [])
+        self.assertEqual(pipeline._panel_boxes_from_image(image, (550.0, 450.0)), [])
+
+    def test_panel_fragment_is_dropped_or_falls_back(self):
+        panels = [
+            {"image": "data:left", "bbox": {"page_idx": 0, "bbox": [0.0, 0.0, 500.0, 1000.0]}},
+            {"image": "data:right", "bbox": {"page_idx": 0, "bbox": [500.0, 0.0, 1000.0, 1000.0]}},
+        ]
+
+        def fragment_only(_engine, image, **_kwargs):
+            if image == "data:left":
+                return [model_reading(1, "第一道完整题，求三角形的最小值。")]
+            return [model_reading(0, "=2BD，当 $\\dfrac{AC}{AB}$ 取得最小值时，查看解析")]
+
+        with mock.patch.object(pipeline.readers, "read_multi_question", side_effect=fragment_only):
+            with self.assertRaises(pipeline.readers.ReaderError):
+                pipeline._read_multi_panels(object(), panels, "unknown", 1)
+
+        def mixed(_engine, image, **_kwargs):
+            if image == "data:left":
+                return [model_reading(1, "第一道完整题，求三角形的最小值。")]
+            return [
+                model_reading(0, "=2BD，当 $\\dfrac{AC}{AB}$ 取得最小值时，查看解析"),
+                model_reading(2, "第二道完整题，求函数的值。"),
+            ]
+
+        with mock.patch.object(pipeline.readers, "read_multi_question", side_effect=mixed):
+            readings = pipeline._read_multi_panels(object(), panels, "unknown", 1)
+        self.assertEqual(
+            [reading["stem"] for reading in readings],
+            ["第一道完整题，求三角形的最小值。", "第二道完整题，求函数的值。"],
+        )
+
+    def test_panel_split_rejects_off_center_unbalanced_gutter(self):
+        image = Image.new("RGB", (1000, 500), "white")
+        draw = ImageDraw.Draw(image)
+        draw.rectangle((0, 0, 635, 500), fill=(30, 30, 30))
+        draw.rectangle((655, 0, 1000, 500), fill=(30, 30, 30))
+        self.assertEqual(pipeline._panel_boxes_from_image(image), [])
+        self.assertEqual(pipeline._panel_boxes_from_image(image, (650.0, 640.0)), [])
+
+    def test_panel_hint_on_a_text_column_is_rejected(self):
+        image = Image.new("RGB", (1200, 850), "white")
+        ImageDraw.Draw(image).rectangle((80, 80, 1120, 770), fill=(30, 30, 30))
+        self.assertEqual(pipeline._panel_boxes_from_image(image, 500), [])
+
+    def test_spread_cuts_reader_parses_two_numbers(self):
+        engine = readers.Engine("minimax", "MiniMax-Text-01")
+        cases = (
+            ("530,470", (530.0, 470.0)),
+            ("左切=530，右切=470", (530.0, 470.0)),
+            ("0,0", None),
+            ("不是双页", None),
+            ("530", None),
+            ("470,530", None),
+        )
+        for answer, expected in cases:
+            with mock.patch.object(readers, "chat", return_value=answer):
+                self.assertEqual(readers.locate_spread_cuts(engine, "data:image/jpeg;base64,x"), expected)
+
+    def test_two_model_cuts_snap_to_the_gutter(self):
+        image = Image.new("RGB", (1200, 850), "white")
+        draw = ImageDraw.Draw(image)
+        draw.rectangle((80, 80, 520, 770), fill=(30, 30, 30))
+        draw.rectangle((680, 80, 1120, 770), fill=(30, 30, 30))
+        boxes = pipeline._panel_boxes_from_image(image, (530.0, 470.0))
+        self.assertEqual(len(boxes), 2)
+        self.assertGreater(boxes[0][2], 680)
+        self.assertLess(boxes[1][0], 520)
+        self.assertLess(boxes[1][0], boxes[0][2])
+
+    def test_panel_hint_rejects_a_question_crossing_the_fold(self):
+        crossing = [{"page_idx": 0, "bbox": [100, 100, 900, 160], "text": "跨栏题"}]
+        self.assertFalse(pipeline._panel_hint_is_safe(crossing, 500))
+        left_only = [{"page_idx": 0, "bbox": [100, 100, 450, 160], "text": "左栏题"}]
+        self.assertTrue(pipeline._panel_hint_is_safe(left_only, 500))
+
+    def test_column_ink_is_the_vertical_twin_of_row_ink(self):
+        image = Image.new("RGB", (200, 100), "white")
+        ImageDraw.Draw(image).rectangle((50, 0, 60, 100), fill="black")
+        shares = [share for _x, share in cuts.column_ink(image, 0, 1000, 0, 1000)]
+        self.assertTrue(any(share > 0.9 for share in shares))
+        self.assertTrue(any(share == 0 for share in shares))
+
+    def test_panel_split_skips_portrait_and_single_column(self):
+        portrait = Image.new("RGB", (600, 850), "white")
+        ImageDraw.Draw(portrait).rectangle((80, 80, 520, 770), fill=(30, 30, 30))
+        self.assertEqual(pipeline._panel_boxes_from_image(portrait), [])
+
+        one_column = Image.new("RGB", (1200, 850), "white")
+        ImageDraw.Draw(one_column).rectangle((80, 80, 1120, 770), fill=(30, 30, 30))
+        self.assertEqual(pipeline._panel_boxes_from_image(one_column), [])
+
+    def test_panel_reads_are_merged_in_left_right_order(self):
+        panels = [
+            {"image": "data:left", "bbox": {"page_idx": 0, "bbox": [0.0, 0.0, 500.0, 1000.0]}},
+            {"image": "data:right", "bbox": {"page_idx": 0, "bbox": [500.0, 0.0, 1000.0, 1000.0]}},
+        ]
+
+        def fake(_engine, image, **_kwargs):
+            return [model_reading(1 if image == "data:left" else 2, "左半题" if image == "data:left" else "右半题")]
+
+        with mock.patch.object(pipeline.readers, "read_multi_question", side_effect=fake) as multi:
+            readings = pipeline._read_multi_panels(object(), panels, "unknown", 1)
+        self.assertEqual([reading["stem"] for reading in readings], ["左半题", "右半题"])
+        self.assertEqual([reading["panel_bbox"]["bbox"][0] for reading in readings], [0.0, 500.0])
+        self.assertEqual(multi.call_count, 2)
+
+        def half_unreadable(_engine, image, **_kwargs):
+            return [model_reading(1, "左半题" if image == "data:left" else "无法识别", unreadable=image != "data:left")]
+
+        with mock.patch.object(pipeline.readers, "read_multi_question", side_effect=half_unreadable):
+            with self.assertRaises(pipeline.readers.ReaderError):
+                pipeline._read_multi_panels(object(), panels, "unknown", 1)
+
+    def test_read_multi_question_uses_one_call_for_all_blocks(self):
+        raw = """==== 第1题 ====
+【内容类型】练习题
+【题号】1
+【题型】解答题
+【题干】
+第一题正文
+==== 第2题 ====
+【内容类型】练习题
+【题号】2
+【题型】填空题
+【题干】
+第二题正文"""
+        engine = readers.Engine("minimax", "MiniMax-Text-01")
+        with (
+            mock.patch.object(readers, "chat", return_value=raw) as chat,
+            mock.patch.object(readers, "answered_by", return_value=engine),
+        ):
+            readings = readers.read_multi_question(engine, "data:image/jpeg;base64,x", True)
+        self.assertEqual([reading["number_seen"] for reading in readings], [1, 2])
+        self.assertEqual([reading["stem"] for reading in readings], ["第一题正文", "第二题正文"])
+        self.assertEqual(chat.call_count, 1)
+        self.assertTrue(all(reading["engine"] == engine.label for reading in readings))
 
 
 class ImageTests(SimpleTestCase):
@@ -386,6 +698,255 @@ class PhotoPaperTests(TestCase):
         self.assertTrue(paper.processing_plan["figure_followup"])
         self.assertEqual(paper.status, Paper.Status.READING)
 
+    def test_multi_question_screenshot_creates_shared_image_cards(self):
+        paper = self._vision_direct_paper("占位")
+        first = paper.questions.get()
+        readings = [model_reading(1, "第一道题的题干"), model_reading(2, "第二道题的题干")]
+        with mock.patch.object(pipeline.readers, "read_multi_question", return_value=readings) as multi:
+            pipeline.read_questions(paper, [first])
+        cards = list(paper.questions.filter(deleted_at__isnull=True).order_by("number", "id"))
+        self.assertEqual(len(cards), 2)
+        self.assertEqual([(card.number, card.start_source) for card in cards], [(1, "single_image"), (2, "split")])
+        self.assertEqual([card.stem for card in cards], ["第一道题的题干", "第二道题的题干"])
+        self.assertEqual(cards[0].regions, [{"page_idx": 0, "bbox": [0.0, 0.0, 1000.0, 1000.0]}])
+        self.assertEqual(cards[1].regions, cards[0].regions)
+        self.assertTrue(all(card.state == Question.State.YELLOW for card in cards))
+        self.assertTrue(all(pipeline.FLAG_AUTO_SPLIT in card.flags for card in cards))
+        paper.refresh_from_db()
+        self.assertEqual((paper.total, paper.progress), (2, 2))
+        multi.assert_called_once()
+
+    def test_spread_screenshot_reads_each_half_and_keeps_its_box(self):
+        buf = io.BytesIO()
+        image = Image.new("RGB", (1200, 850), "white")
+        draw = ImageDraw.Draw(image)
+        draw.rectangle((80, 80, 520, 770), fill=(30, 30, 30))
+        draw.rectangle((680, 80, 1120, 770), fill=(30, 30, 30))
+        image.save(buf, format="PNG")
+        with mock.patch.dict("os.environ", {"MINERU_TOKEN": "t", "MINIMAX_API_KEY": "k"}):
+            response = self.upload({"spread.png": buf.getvalue()}, enhance="0", parse_mode="auto", allow_cloud="1")
+        self.assertEqual(response.status_code, 201, response.content)
+        paper = Paper.objects.get(pk=response.json()["paper"]["id"])
+        first = paper.questions.get()
+        left = {"page_idx": 0, "bbox": [0.0, 0.0, 433.3, 1000.0]}
+        right = {"page_idx": 0, "bbox": [566.7, 0.0, 1000.0, 1000.0]}
+        readings = [model_reading(1, "左半题", panel_bbox=left), model_reading(2, "右半题", panel_bbox=right)]
+        with mock.patch.object(pipeline, "_read_multi_panels", return_value=readings) as panel_read:
+            pipeline.read_questions(paper, [first])
+        cards = list(paper.questions.filter(deleted_at__isnull=True).order_by("number", "id"))
+        self.assertEqual([card.stem for card in cards], ["左半题", "右半题"])
+        self.assertEqual(cards[0].regions, [left])
+        self.assertEqual(cards[1].regions, [right])
+        panels = panel_read.call_args.args[1]
+        self.assertEqual(len(panels), 2)
+        self.assertLess(panels[1]["bbox"]["bbox"][0], panels[0]["bbox"]["bbox"][2], "两块应保留中缝重叠")
+
+    def test_single_question_multi_reader_keeps_one_card(self):
+        paper = self._vision_direct_paper("占位")
+        first = paper.questions.get()
+        with mock.patch.object(
+            pipeline.readers, "read_multi_question", return_value=[model_reading(1, "只有一道题的题干")]
+        ):
+            pipeline.read_questions(paper, [first])
+        cards = list(paper.questions.filter(deleted_at__isnull=True))
+        self.assertEqual(len(cards), 1)
+        self.assertEqual(cards[0].stem, "只有一道题的题干")
+        self.assertNotIn(pipeline.FLAG_AUTO_SPLIT, cards[0].flags)
+        self.assertEqual(cards[0].state, Question.State.GREEN)
+        paper.refresh_from_db()
+        self.assertEqual((paper.total, paper.progress), (1, 1))
+
+    def test_multi_question_figures_are_not_blocked_by_other_questions(self):
+        paper = self._vision_direct_paper("占位")
+        first = paper.questions.get()
+        first.figure_candidates = [
+            {"label": "1", "page_idx": 0, "bbox": [10, 10, 100, 100]},
+            {"label": "2", "page_idx": 0, "bbox": [200, 10, 300, 100]},
+        ]
+        first.save(update_fields=["figure_candidates", "updated_at"])
+        readings = [
+            model_reading(1, "如图，第一道题的题干", figures={"1": "stem"}),
+            model_reading(2, "如图，第二道题的题干", figures={"2": "stem"}),
+        ]
+        with mock.patch.object(pipeline.readers, "read_multi_question", return_value=readings):
+            pipeline.read_questions(paper, [first])
+        cards = list(paper.questions.filter(deleted_at__isnull=True).order_by("number", "id"))
+        self.assertEqual(len(cards), 2)
+        self.assertNotIn("candidate_unclassified", (cards[0].figure_review or {}).get("signals") or [])
+        self.assertEqual(cards[0].figures[0]["bbox"], [10.0, 10.0, 100.0, 100.0])
+        self.assertEqual(cards[1].figures[0]["bbox"], [200.0, 10.0, 300.0, 100.0])
+
+    def test_multi_question_reread_does_not_duplicate_cards(self):
+        paper = self._vision_direct_paper("占位")
+        first = paper.questions.get()
+        readings = [model_reading(1, "第一道题的题干"), model_reading(2, "第二道题的题干")]
+        with mock.patch.object(pipeline.readers, "read_multi_question", return_value=readings):
+            pipeline.read_questions(paper, [first])
+        first.refresh_from_db()
+        first.reread_requested = True
+        first.save(update_fields=["reread_requested", "updated_at"])
+        with mock.patch.object(pipeline.readers, "read_multi_question", return_value=readings) as multi:
+            pipeline.read_questions(paper, [first])
+        self.assertEqual(paper.questions.filter(deleted_at__isnull=True).count(), 2)
+        self.assertEqual(multi.call_count, 1)
+
+    def test_process_paper_finishes_with_split_cards(self):
+        paper = self._vision_direct_paper("占位")
+        placeholder = paper.questions.get()
+        placeholder.state = Question.State.WAITING
+        placeholder.save(update_fields=["state", "updated_at"])
+        readings = [model_reading(1, "第一道题的题干"), model_reading(2, "第二道题的题干")]
+        with (
+            mock.patch.object(pipeline, "_start_mineru_ahead", return_value=None),
+            mock.patch.object(pipeline.readers, "read_multi_question", return_value=readings),
+        ):
+            pipeline.process_paper(paper)
+        paper.refresh_from_db()
+        self.assertEqual(paper.status, Paper.Status.READY)
+        self.assertEqual(paper.questions.filter(deleted_at__isnull=True).count(), 2)
+        self.assertEqual((paper.total, paper.progress), (2, 2))
+
+    def test_multi_question_cards_get_mineru_question_ranges(self):
+        paper = self._vision_direct_paper("占位")
+        placeholder = paper.questions.get()
+        placeholder.state = Question.State.WAITING
+        placeholder.save(update_fields=["state", "updated_at"])
+        readings = [model_reading(1, "第一道题的题干"), model_reading(2, "第二道题的题干")]
+        blocks = mineru_split_blocks()
+        expected = pipeline.segment.segment(paper.pages, blocks)["questions"]
+        self.assertEqual([item["number"] for item in expected], [1, 2])
+
+        class Ahead:
+            revision = int((paper.processing_plan or {}).get("revision", 0))
+            blocks = None
+
+            def __init__(self):
+                self.blocks = blocks
+                self.thread = type("Thread", (), {"is_alive": staticmethod(lambda: False)})()
+
+            def wait(self, timeout=None, cancel_on_timeout=True):
+                return self.blocks
+
+            def cancel(self):
+                pass
+
+        with (
+            mock.patch.object(pipeline, "_start_mineru_ahead", side_effect=lambda *a: Ahead()),
+            mock.patch.object(pipeline.readers, "read_multi_question", return_value=readings),
+        ):
+            pipeline.process_paper(paper)
+        cards = list(paper.questions.filter(deleted_at__isnull=True).order_by("number", "id"))
+        self.assertEqual(len(cards), 2)
+        self.assertEqual([card.stem for card in cards], ["第一道题的题干", "第二道题的题干"])
+        self.assertEqual(cards[0].regions, expected[0]["regions"])
+        self.assertEqual(cards[1].regions, expected[1]["regions"])
+        self.assertEqual({card.start_source for card in cards}, {"split"})
+        self.assertNotEqual(cards[0].regions, [{"page_idx": 0, "bbox": [0.0, 0.0, 1000.0, 1000.0]}])
+        self.assertFalse(any(pipeline.FLAG_SPLIT_RANGE_FALLBACK in card.flags for card in cards))
+
+    def test_multi_question_finishes_mineru_ranges_in_background(self):
+        paper = self._vision_direct_paper("占位")
+        placeholder = paper.questions.get()
+        readings = [model_reading(1, "第一道题的题干"), model_reading(2, "第二道题的题干")]
+        with mock.patch.object(pipeline.readers, "read_multi_question", return_value=readings):
+            pipeline.read_questions(paper, [placeholder])
+        blocks = mineru_split_blocks()
+        expected = pipeline.segment.segment(paper.pages, blocks)["questions"]
+
+        class Ahead:
+            revision = int((paper.processing_plan or {}).get("revision", 0))
+
+            def __init__(self):
+                self.thread = type("Thread", (), {"is_alive": staticmethod(lambda: True)})()
+
+            def wait(self, timeout=None, cancel_on_timeout=True):
+                return blocks if timeout is None else None
+
+            def cancel(self):
+                pass
+
+        class ImmediateThread:
+            def __init__(self, target, args=(), name="", daemon=False):
+                self.target = target
+                self.args = args
+
+            def start(self):
+                self.target(*self.args)
+
+        with (
+            mock.patch.object(pipeline.threading, "Thread", ImmediateThread),
+            mock.patch.object(pipeline, "close_old_connections", lambda: None),
+        ):
+            self.assertTrue(pipeline.attach_mineru_split_regions(paper, Ahead()))
+        cards = list(paper.questions.filter(deleted_at__isnull=True).order_by("number", "id"))
+        self.assertEqual(len(cards), 2)
+        self.assertEqual(cards[0].regions, expected[0]["regions"])
+        self.assertEqual(cards[1].regions, expected[1]["regions"])
+        self.assertFalse(any(pipeline.FLAG_SPLIT_RANGE_PENDING in card.flags for card in cards))
+        self.assertFalse(any(pipeline.FLAG_SPLIT_RANGE_FALLBACK in card.flags for card in cards))
+
+    def test_setting_a_mineru_range_drops_other_questions_figure_candidates(self):
+        paper = self._vision_direct_paper("占位")
+        card = paper.questions.get()
+        card.figure_candidates = [
+            {"label": "1", "page_idx": 0, "bbox": [100, 70, 180, 110]},
+            {"label": "2", "page_idx": 0, "bbox": [100, 270, 180, 310]},
+        ]
+        card.save(update_fields=["figure_candidates", "updated_at"])
+        item = {
+            "regions": [{"page_idx": 0, "bbox": [40, 56, 870, 258]}],
+            "figure_candidates": [{"seq": 1, "page_idx": 0, "bbox": [100, 70, 180, 110]}],
+            "section": "",
+        }
+        self.assertTrue(pipeline._set_split_range(card, item, low_confidence=False))
+        card.refresh_from_db()
+        self.assertEqual(card.regions, item["regions"])
+        self.assertEqual([candidate["bbox"] for candidate in card.figure_candidates], [[100, 70, 180, 110]])
+
+    def test_multi_question_without_mineru_keeps_full_screenshot_and_flags_review(self):
+        paper = self._vision_direct_paper("占位")
+        placeholder = paper.questions.get()
+        placeholder.state = Question.State.WAITING
+        placeholder.save(update_fields=["state", "updated_at"])
+        readings = [model_reading(1, "第一道题的题干"), model_reading(2, "第二道题的题干")]
+        with (
+            mock.patch.object(pipeline, "_start_mineru_ahead", return_value=None),
+            mock.patch.object(pipeline.readers, "read_multi_question", return_value=readings),
+        ):
+            pipeline.process_paper(paper)
+        cards = list(paper.questions.filter(deleted_at__isnull=True).order_by("number", "id"))
+        self.assertEqual(len(cards), 2)
+        self.assertEqual(cards[0].regions, [{"page_idx": 0, "bbox": [0.0, 0.0, 1000.0, 1000.0]}])
+        self.assertTrue(all(pipeline.FLAG_SPLIT_RANGE_FALLBACK in card.flags for card in cards))
+
+    def test_multi_question_without_mineru_uses_visible_card_gaps(self):
+        buf = io.BytesIO()
+        image = Image.new("RGB", (600, 400), "white")
+        draw = ImageDraw.Draw(image)
+        draw.rectangle((20, 20, 580, 180), fill=(245, 245, 245))
+        draw.rectangle((20, 220, 580, 380), fill=(245, 245, 245))
+        draw.rectangle((40, 40, 560, 52), fill=(20, 20, 20))
+        draw.rectangle((40, 60, 520, 72), fill=(20, 20, 20))
+        draw.rectangle((40, 240, 560, 252), fill=(20, 20, 20))
+        draw.rectangle((40, 260, 520, 272), fill=(20, 20, 20))
+        image.save(buf, format="PNG")
+        with mock.patch.dict("os.environ", {"MINERU_TOKEN": "t", "MINIMAX_API_KEY": "k"}):
+            response = self.upload({"stacked.png": buf.getvalue()}, enhance="0", parse_mode="auto", allow_cloud="1")
+        self.assertEqual(response.status_code, 201, response.content)
+        paper = Paper.objects.get(pk=response.json()["paper"]["id"])
+        first = paper.questions.get()
+        readings = [model_reading(1, "上半题"), model_reading(2, "下半题")]
+        with (
+            mock.patch.object(pipeline, "_start_mineru_ahead", return_value=None),
+            mock.patch.object(pipeline.readers, "read_multi_question", return_value=readings),
+        ):
+            pipeline.process_paper(paper)
+        cards = list(paper.questions.filter(deleted_at__isnull=True).order_by("number", "id"))
+        self.assertEqual([card.stem for card in cards], ["上半题", "下半题"])
+        self.assertLessEqual(cards[0].regions[0]["bbox"][3], cards[1].regions[0]["bbox"][1])
+        self.assertTrue(all(pipeline.FLAG_SPLIT_RANGE_VISUAL in card.flags for card in cards))
+        self.assertFalse(any(pipeline.FLAG_SPLIT_RANGE_FALLBACK in card.flags for card in cards))
+
     def test_large_image_still_uses_mineru_first(self):
         buf = io.BytesIO()
         marked_page(1, size=(800, 360)).save(buf, format="PNG")
@@ -431,10 +992,13 @@ class PhotoPaperTests(TestCase):
         paper = self._vision_direct_paper("如图，在三角形ABC中，求角A的大小。")
 
         class Ahead:
+            revision = 1
+            thread = type("Thread", (), {"is_alive": staticmethod(lambda: False)})()
+
             def cancel(self):
                 raise AssertionError("有图时不该丢弃 MinerU")
 
-            def wait(self):
+            def wait(self, timeout=None, **kwargs):
                 return [
                     {"type": "text", "page_idx": 0, "bbox": [40, 40, 860, 180], "text": "如图"},
                     {"type": "image", "page_idx": 0, "bbox": [300, 210, 600, 380]},
@@ -453,14 +1017,101 @@ class PhotoPaperTests(TestCase):
         paper = self._vision_direct_paper("如图，在三角形ABC中，求角A的大小。")
 
         class Ahead:
+            revision = 1
+            blocks = None
+            thread = type("Thread", (), {"is_alive": staticmethod(lambda: False)})()
+
             def cancel(self):
                 pass
 
-            def wait(self):
+            def wait(self, timeout=None, **kwargs):
                 return None
 
         self.assertFalse(pipeline.attach_parallel_figures(paper, Ahead()))
         self.assertEqual(paper.questions.get().figures, [])
+
+    def test_parallel_figures_skip_when_screenshot_has_two_questions(self):
+        paper = self._vision_direct_paper("如图，在三角形ABC中，求角A的大小。")
+        first = paper.questions.get()
+        first.pk = None
+        first.number = 2
+        first.source_key = uuid.uuid4()
+        first.save()
+
+        class Ahead:
+            cancelled = False
+
+            def cancel(self):
+                self.cancelled = True
+
+            def wait(self, timeout=None, **kwargs):
+                raise AssertionError("多题截图不该等 MinerU 挂图")
+
+        ahead = Ahead()
+        self.assertFalse(pipeline.attach_parallel_figures(paper, ahead))
+        self.assertTrue(ahead.cancelled)
+        self.assertEqual(paper.questions.filter(deleted_at__isnull=True).count(), 2)
+        self.assertFalse(any(q.figures for q in paper.questions.all()))
+
+    def test_parallel_figures_attach_in_background_after_grace(self):
+        paper = self._vision_direct_paper("如图，在三角形ABC中，求角A的大小。")
+        question = paper.questions.get()
+        blocks = [{"type": "image", "page_idx": 0, "bbox": [300, 210, 600, 380]}]
+
+        class Ahead:
+            revision = int((paper.processing_plan or {}).get("revision", 0))
+            thread = type("Thread", (), {"is_alive": staticmethod(lambda: True)})()
+
+            def cancel(self):
+                pass
+
+            def wait(self, timeout=None, **kwargs):
+                return None if timeout is not None else blocks
+
+        class ImmediateThread:
+            def __init__(self, target, args=(), name="", daemon=False):
+                self.target = target
+                self.args = args
+
+            def start(self):
+                self.target(*self.args)
+
+        with (
+            mock.patch.object(pipeline.threading, "Thread", ImmediateThread),
+            mock.patch.object(pipeline, "close_old_connections", lambda: None),
+        ):
+            self.assertFalse(pipeline.attach_parallel_figures(paper, Ahead()))
+        question.refresh_from_db()
+        self.assertEqual(len(question.figures), 1)
+        self.assertIn(pipeline.FLAG_PARALLEL_FIGURE, question.flags)
+        self.assertNotIn(pipeline.FLAG_PARALLEL_FIGURE_PENDING, question.flags)
+
+    def test_parallel_figures_skip_stale_revision(self):
+        paper = self._vision_direct_paper("如图，在三角形ABC中，求角A的大小。")
+        question = paper.questions.get()
+        blocks = [{"type": "image", "page_idx": 0, "bbox": [300, 210, 600, 380]}]
+
+        class Ahead:
+            revision = int((paper.processing_plan or {}).get("revision", 0)) + 1
+
+            def wait(self, timeout=None, **kwargs):
+                return blocks
+
+        with mock.patch.object(pipeline, "close_old_connections", lambda: None):
+            pipeline._finish_parallel_figures(paper.pk, Ahead.revision, Ahead(), question.pk)
+        question.refresh_from_db()
+        self.assertEqual(question.figures, [])
+
+    def test_process_paper_survives_parallel_figure_error(self):
+        paper = self._vision_direct_paper("已知函数 $f(x)=x^2$，求最小值。")
+        with (
+            mock.patch.object(pipeline, "_start_mineru_ahead", return_value=None),
+            mock.patch.object(pipeline, "read_questions", return_value=None),
+            mock.patch.object(pipeline, "attach_parallel_figures", side_effect=RuntimeError("boom")),
+        ):
+            pipeline.process_paper(paper)
+        paper.refresh_from_db()
+        self.assertEqual(paper.status, Paper.Status.READY)
 
     def test_process_paper_runs_mineru_alongside_reading(self):
         paper = self._vision_direct_paper("已知函数 $f(x)=x^2$，求最小值。")

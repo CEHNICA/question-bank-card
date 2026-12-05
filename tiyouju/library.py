@@ -169,7 +169,7 @@ def cmd_onenote(client: Client, args) -> dict:
     if action == "create":
         raw_ref = " ".join(getattr(args, "ref", None) or []).strip()
         pub_id = resolve_publication_id(client, raw_ref)
-        resp = client.post(f"/api/library/{pub_id}/onenote/create", {}, timeout=30)
+        resp = client.post(f"/api/library/{pub_id}/onenote/create", {}, timeout=90)
         return {"action": "create", "publication_id": pub_id, **resp}
     raise CliError("请使用 onenote list、read、open 或 create")
 

@@ -80,14 +80,24 @@ assert.equal(screenshots[2].name, "已有名称.webp");
   assert.match(js, /试卷和整本书由程序自动判断/, "粘贴与拖放提示说清现在由程序判断");
   assert.match(js, /function selectedMaterialType\(\) \{\s*return "auto";/, "上传时交给后端自动判断");
   assert.match(js, /form\.append\("material_type", materialType\)/);
-  assert.match(js, /form\.append\("material_type", photoUpload\.materialType\)/);
+  assert.match(js, /form\.append\("material_type", materialType\)/);
   assert.match(js, /photoUpload\.policy = policy/);
   assert.match(js, /if \(!\$\("photoDialog"\)\.open\) \$\("photoDialog"\)\.showModal\(\)/);
   assert.match(js, /allClipboardScreenshots[\s\S]{0,220}\$\("photoEnhance"\)\.checked = !allClipboardScreenshots/);
   assert.match(js, /visionReadReady\(\)/);
+  assert.match(html, /id="sidePasteButton"/, "侧栏有单击读取剪贴板的入口");
+  assert.match(html, /id="emptyPasteButton"/, "空状态有单击读取剪贴板的入口");
+  assert.match(html, /clipboard-image\.js/, "剪贴板读取脚本已加载");
+  assert.match(js, /async function pasteClipboardScreenshot\(/, "单击粘贴入口有实现");
+  assert.match(js, /direct: batch\.accepted\.length === 1/, "单张截图粘贴后直接上传，不再多点一次");
+  assert.match(js, /const picturesOnly = batch\.accepted\.every/, "截图粘贴跳过文件确认弹窗");
   const workbenchJs = fs.readFileSync(path.join(__dirname, "eagle", "workbench.js"), "utf8");
+  const workbenchHtml = fs.readFileSync(path.join(__dirname, "eagle", "index.html"), "utf8");
   assert.match(workbenchJs, /function extractEagleClipboardImages\(/);
   assert.match(workbenchJs, /function handleEagleScreenshotUpload\(/);
+  assert.match(workbenchJs, /askEagleClipboardUploadPermission/, "题库工作台用站内弹窗询问，不再用系统 confirm");
+  assert.doesNotMatch(workbenchJs, /window\.confirm\(\s*`检测到/, "粘贴截图不再弹系统「确定」");
+  assert.match(workbenchHtml, /id="eagleClipboardUploadModal"/, "站内询问弹窗已就位");
 
   console.log("clipboard upload regression checks: OK");
 })().catch((error) => {

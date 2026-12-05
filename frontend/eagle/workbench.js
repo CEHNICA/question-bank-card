@@ -4219,6 +4219,26 @@
       });
     }
 
+    let eagleClipboardUploadResolve = null;
+
+    function askEagleClipboardUploadPermission(files) {
+      const title = document.getElementById('eagleClipboardUploadTitle');
+      const name = document.getElementById('eagleClipboardUploadName');
+      const modal = document.getElementById('eagleClipboardUploadModal');
+      if (title) title.textContent = files.length > 1 ? `上传这 ${files.length} 张截图？` : '上传这张截图？';
+      if (name) name.textContent = files.map(file => file.name).filter(Boolean).join('、').slice(0, 120);
+      if (!modal) return Promise.resolve(false);
+      modal.classList.remove('hidden');
+      return new Promise(resolve => { eagleClipboardUploadResolve = resolve; });
+    }
+
+    function closeEagleClipboardUploadChoice(allowCloud) {
+      const resolve = eagleClipboardUploadResolve;
+      eagleClipboardUploadResolve = null;
+      document.getElementById('eagleClipboardUploadModal')?.classList.add('hidden');
+      resolve?.(allowCloud);
+    }
+
     async function handleEagleScreenshotUpload(rawFiles) {
       const files = normalizeEagleScreenshotFiles(rawFiles);
       if (!files.length) return;
@@ -4236,24 +4256,16 @@
       if (canCloud) {
         let ack = false;
         try { ack = Boolean(sessionStorage.getItem('qb-cloud-upload-ack')); } catch (_) {}
-        if (ack) {
-          allowCloud = window.confirm(
-            `检测到 ${files.length} 张截图（${files[0].name}），将上传并跳转到「录题与核对」页自动识读，是否继续？`
-          );
-          if (!allowCloud) return;
+        if (!ack) {
+          const choice = await askEagleClipboardUploadPermission(files);
+          if (choice === null) return;
+          allowCloud = choice === true;
+          if (allowCloud) {
+            try { sessionStorage.setItem('qb-cloud-upload-ack', '1'); } catch (_) {}
+          }
         } else {
-          const ok = window.confirm(
-            `检测到 ${files.length} 张截图（${files[0].name}）。\n\n点击「确定」将上传截图、允许使用已配置的云服务自动识读，并跳转到「录题与核对」页；点击「取消」放弃本次上传。`
-          );
-          if (!ok) return;
           allowCloud = true;
-          try { sessionStorage.setItem('qb-cloud-upload-ack', '1'); } catch (_) {}
         }
-      } else {
-        const ok = window.confirm(
-          `检测到 ${files.length} 张截图（${files[0].name}）。当前未配置自动切题/看图服务，将保存到「录题与核对」页供手工框题，是否继续？`
-        );
-        if (!ok) return;
       }
 
       const allScreenshots = files.every(f => /^剪贴板截图-/i.test(String(f?.name || '')));
@@ -16541,6 +16553,7 @@
           closeFolderPickerModal();
           closeImageLightboxModal();
           closeBasketExportModal();
+          closeBasketPreviewModal();
           closeTagManagerModal();
           closeQuickLookModal();
           closeOriginalPaperModal();

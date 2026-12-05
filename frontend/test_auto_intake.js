@@ -49,7 +49,7 @@ const Upload = require("./app.js");
   assert.doesNotMatch(html, /id="parseMode"/);
   assert.doesNotMatch(js, /\$\("parseMode"\)|selectedParseMode|renderIntakeMode/);
   assert.doesNotMatch(js, /automatic_parse_ready\s*\?\?\s*state\.status\?\.upload_enabled/);
-  assert.match(js, /QBUpload\.appendUploadPolicy\(form, photoUpload\.policy\)/);
+  assert.match(js, /QBUpload\.appendUploadPolicy\(form, policy\)/);
   assert.match(library, /upload\.href = "\/#dropZone"/);
   assert.match(js, /window\.location\.hash === "#dropZone"/);
   assert.match(js, /button\("继续整理", "small primary", \(\) => switchToManual\(\)\)/);

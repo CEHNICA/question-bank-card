@@ -883,6 +883,38 @@
     </div>
   </div>
 
+  <!-- ================= 粘贴截图：第一次上传前选择是否交给云服务 ================= -->
+  <div
+    id="eagleClipboardUploadModal"
+    class="hidden fixed inset-0 z-[10025] flex items-center justify-center bg-slate-900/50 backdrop-blur-xs p-4"
+    onclick="closeEagleClipboardUploadChoice(null)"
+  >
+    <div
+      class="w-full max-w-md overflow-hidden rounded-2xl border border-slate-200 bg-white text-xs shadow-2xl"
+      onclick="event.stopPropagation()"
+    >
+      <div class="flex items-center gap-3 border-b border-slate-100 px-5 py-4">
+        <span class="grid h-10 w-10 shrink-0 place-items-center rounded-full bg-emerald-50 text-emerald-600" aria-hidden="true">
+          <svg class="h-5 w-5" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><rect x="6" y="4.5" width="12" height="16" rx="2"/><path d="M9 4.5V3.5h6v1"/><path d="M9.5 9.5h5M9.5 13.5h5"/></svg>
+        </span>
+        <div class="min-w-0">
+          <h3 id="eagleClipboardUploadTitle" class="text-sm font-bold text-slate-800">上传这张截图？</h3>
+          <p id="eagleClipboardUploadName" class="mt-0.5 truncate text-[11px] text-slate-500"></p>
+        </div>
+        <button type="button" onclick="closeEagleClipboardUploadChoice(null)" class="ml-auto rounded-md p-1 text-slate-400 hover:bg-slate-100 hover:text-slate-700 cursor-pointer" aria-label="关闭">✕</button>
+      </div>
+      <div class="space-y-2.5 px-5 py-4 text-[12px] leading-6 text-slate-600">
+        <p>允许后，截图会交给已配置的云服务识读，并跳转到「录题与核对」页。原图里的姓名、手写和批改痕迹不会预先擦除。</p>
+        <p class="rounded-lg bg-slate-50 px-3 py-2 text-[11px] leading-5 text-slate-500">只保存在本机也可以：之后仍能从原卷框题，只是不会自动转文字。</p>
+      </div>
+      <div class="flex flex-wrap items-center justify-end gap-2 border-t border-slate-100 bg-slate-50/70 px-5 py-3.5">
+        <button type="button" onclick="closeEagleClipboardUploadChoice(null)" class="rounded-lg border border-slate-200 bg-white px-3 py-1.5 font-medium text-slate-600 hover:bg-slate-100 cursor-pointer">取消</button>
+        <button type="button" onclick="closeEagleClipboardUploadChoice(false)" class="rounded-lg border border-slate-200 bg-white px-3 py-1.5 font-medium text-slate-700 hover:bg-slate-100 cursor-pointer">仅保存在本机</button>
+        <button type="button" onclick="closeEagleClipboardUploadChoice(true)" class="rounded-lg bg-emerald-600 px-3.5 py-1.5 font-semibold text-white shadow-xs hover:bg-emerald-700 cursor-pointer">允许云端识读并上传</button>
+      </div>
+    </div>
+  </div>
+
   <!-- ================= Eagle 风格右键菜单 (文件夹与排序) ================= -->
   <div 
     id="eagleContextMenu" 
@@ -1436,24 +1468,75 @@
     onclick="closeBasketPreviewModal()"
   >
     <div
-      class="bg-white rounded-xl shadow-2xl w-full max-w-6xl h-[92vh] flex flex-col overflow-hidden border border-slate-200"
+      class="pvm-shell bg-white rounded-xl shadow-2xl w-full max-w-6xl h-[92vh] flex flex-col overflow-hidden border border-slate-200"
       onclick="event.stopPropagation()"
     >
-      <div class="flex items-center justify-between px-5 py-3 border-b border-slate-100 bg-slate-50/80 gap-3">
-        <div class="flex items-center gap-2 min-w-0">
-          <span id="basketPreviewModalTitle" class="text-sm font-bold text-slate-800 shrink-0">👁 A4 试卷预览</span>
-          <span id="previewStatusBadge" class="text-[11px] px-2 py-0.5 rounded-full bg-slate-100 text-slate-600 font-mono truncate">准备中…</span>
+      <div class="pvm-head">
+        <div class="pvm-head-title">
+          <span id="basketPreviewModalTitle" class="pvm-title">👁 A4 试卷预览</span>
+          <span id="previewStatusBadge" class="pvm-badge bg-slate-100 text-slate-600">准备中…</span>
         </div>
-        <div class="flex items-center gap-2 shrink-0">
+        <div class="pvm-actions">
           <button
+            type="button"
             onclick="refreshBasketPreview()"
-            class="px-2.5 py-1 text-[11px] border border-slate-200 rounded-md text-slate-600 hover:bg-slate-100 transition-colors"
+            class="pvm-btn pvm-btn-quiet"
+            title="按当前排版设置重新铺一遍试卷"
           >↻ 重新排版</button>
-          <button onclick="closeBasketPreviewModal()" class="text-slate-400 hover:text-slate-600 p-1 rounded-md text-base ml-1" aria-label="关闭预览">✕</button>
+          <div id="previewExportMenu" class="pvm-menu">
+            <button
+              id="previewExportMenuTrigger"
+              type="button"
+              class="pvm-btn pvm-btn-primary"
+              aria-haspopup="menu"
+              aria-expanded="false"
+              aria-controls="previewExportMenuPanel"
+              title="选择导出格式"
+            >
+              <span id="previewExportMenuTriggerLabel">📤 导出</span>
+              <span class="pvm-caret" aria-hidden="true">▾</span>
+            </button>
+            <div id="previewExportMenuPanel" class="pvm-menu-panel" role="menu" aria-label="导出格式">
+              <div class="pvm-menu-inner">
+                <button
+                  id="previewExportWordBtn"
+                  type="button"
+                  role="menuitem"
+                  class="pvm-menu-item"
+                  onclick="previewExportFromMenu('docx')"
+                >
+                  <span class="pvm-menu-icon" aria-hidden="true">📝</span>
+                  <span class="pvm-menu-copy"><b>导出 Word</b><small>可继续编辑的 .docx</small></span>
+                </button>
+                <button
+                  id="previewExportPdfBtn"
+                  type="button"
+                  role="menuitem"
+                  class="pvm-menu-item"
+                  onclick="previewExportFromMenu('pdf')"
+                >
+                  <span class="pvm-menu-icon" aria-hidden="true">📄</span>
+                  <span class="pvm-menu-copy"><b id="previewExportPdfLabel">导出 PDF</b><small id="previewExportPdfHint">按预览分页的 A4 文件</small></span>
+                </button>
+              </div>
+            </div>
+          </div>
+          <button type="button" onclick="closeBasketPreviewModal()" class="pvm-close" aria-label="关闭预览" title="关闭预览">✕</button>
         </div>
       </div>
 
-      <div class="flex-1 min-h-0 overflow-hidden bg-slate-100">
+      <div class="pvm-status">
+        <span id="previewStatusLine" class="pvm-status-line">预览与导出共用同一套排版引擎：这里看到的分页就是导出的分页。每道题下的「调整」只影响这一次组卷。</span>
+        <button
+          id="previewOpenFolderBtn"
+          type="button"
+          onclick="openBasketExportFolder(this)"
+          class="pvm-folder hidden"
+          title="打开保存导出文件的文件夹"
+        >📂 打开文件夹</button>
+      </div>
+
+      <div class="pvm-canvas">
         <!--
           src 是空的，第一次打开预览时才由 ensurePreviewFrameLoaded() 填上。
           <iframe src> 即使外层是 hidden 也会照样下载：预览页带着 styles.css /
@@ -1466,35 +1549,6 @@
           title="A4 试卷预览"
           class="w-full h-full border-0 bg-white"
         ></iframe>
-      </div>
-
-      <div class="px-5 py-2.5 border-t border-slate-100 bg-slate-50/80 flex items-center justify-between gap-3">
-        <span id="previewStatusLine" class="text-[11px] text-slate-500 leading-relaxed truncate">
-          预览与导出共用同一套排版引擎：这里看到的分页就是导出的分页。每道题下的「调整」只影响这一次组卷。
-        </span>
-        <div class="flex items-center gap-2 shrink-0">
-          <button
-            id="previewOpenFolderBtn"
-            type="button"
-            onclick="openBasketExportFolder(this)"
-            class="hidden px-2.5 py-1 bg-emerald-50 hover:bg-emerald-100 text-emerald-700 border border-emerald-200 rounded-md text-[11px] font-medium transition-colors"
-            title="打开保存导出文件的文件夹"
-          >📂 打开文件夹</button>
-          <button
-            id="previewExportWordBtn"
-            onclick="runBasketExport('docx')"
-            class="px-3 py-1 bg-slate-800 hover:bg-slate-900 text-white rounded-md text-[11px] font-medium transition-colors shadow-2xs flex items-center gap-1"
-          >📝 导出 Word</button>
-          <button
-            id="previewExportPdfBtn"
-            onclick="runBasketExport('pdf')"
-            class="px-3 py-1 bg-emerald-600 hover:bg-emerald-700 text-white rounded-md text-[11px] font-medium transition-colors shadow-2xs flex items-center gap-1"
-          >📄 导出 PDF</button>
-          <button
-            onclick="closeBasketPreviewModal()"
-            class="px-3 py-1 bg-white hover:bg-slate-100 text-slate-600 border border-slate-200 rounded-md text-[11px] font-medium transition-colors"
-          >关闭</button>
-        </div>
       </div>
     </div>
   </div>

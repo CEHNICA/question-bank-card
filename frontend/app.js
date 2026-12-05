@@ -308,13 +308,10 @@ const QBProgress = (() => {
   // 出现在一屏上。两句话说的不是一回事（有几页原卷没切出题 vs 切出来的题审完了没有），
   // 可写在一起时人只会看见「还有活没干」和「都干完了」摆在一起，以为程序前后打架。
   // 这里把那层关系直接写进句子：这几页不在上面那几道题里。
-  function manualPagesNote(manualPageCount, totalQuestions) {
+  function manualPagesNote(manualPageCount) {
     const pages = Number(manualPageCount) || 0;
     if (pages <= 0) return "";
-    const total = Number(totalQuestions) || 0;
-    return total
-      ? `原卷另有 ${pages} 页没切出题目，不在上面这 ${total} 道题里。需要更多题时可从原卷补齐。`
-      : `原卷有 ${pages} 页没切出题目。需要更多题时可从原卷补齐。`;
+    return `另有 ${pages} 页没切出题，可回原卷补。`;
   }
 
   return { STAGES, formatDuration, formatAge, processingPresentation, paperProgress, canStopPaper, canSwitchMinerUToManual, canContinueAiCut, manualPagesNote };
@@ -883,7 +880,11 @@ const QBReviewGuidance = (() => {
     if (paper?.status !== "ready") return false;
     return [
       "本地文字层没有可靠题卡，按本次授权尝试已配置的 MinerU。",
-      "已从本地文字层准备题卡，请对照原卷核对；未切出的页面可手工补充。"
+      "已从本地文字层准备题卡，请对照原卷核对；未切出的页面可手工补充。",
+      "小截图先整图识读；MinerU 后台补原图。",
+      "未配 MinerU，先用整张截图识读。",
+      "小尺寸截图已先交由看图读题模型整图识读；MinerU 同时切出每题原图并抠图。",
+      "未配置 MinerU，已直接将单张截图整图交由看图读题模型识读；多题时暂用整张截图作原图。"
     ].includes(paper.processing_plan?.fallback_reason);
   }
   return { historicalParseReason };
@@ -1802,6 +1803,20 @@ if (typeof window !== "undefined" && typeof document !== "undefined") {
     return true;
   }
 
+  function splitRangePending() {
+    return (state.questions || []).some((question) =>
+      (question.flags || []).some((flag) => {
+        const text = String(flag);
+        return text.includes("MinerU") && text.includes("后台");
+      }));
+  }
+
+  function renderSplitRangeNotice() {
+    const notice = $("splitRangeNotice");
+    if (!notice) return;
+    notice.hidden = !splitRangePending();
+  }
+
   let paperRefreshToken = 0;
   async function refreshPaper() {
     clearTimeout(state.pollTimer);
@@ -1828,7 +1843,13 @@ if (typeof window !== "undefined" && typeof document !== "undefined") {
     renderPaper();
     if ($("viewerDialog").open) renderViewer();
     void readNewlyCutUpload(paperId);
+    const rangePending = state.questions.some((question) =>
+      (question.flags || []).some((flag) => {
+        const text = String(flag);
+        return text.includes("MinerU") && text.includes("后台");
+      }));
     const busy = ACTIVE_STATUS.has(state.paper.status)
+      || rangePending
       || state.questions.some((q) => q.state === "waiting" || q.state === "reading" || q.ocr_pending || regionReadPending(q));
     if (busy) state.pollTimer = setTimeout(refreshPaper, 2500);
     return true;
@@ -1979,7 +2000,10 @@ if (typeof window !== "undefined" && typeof document !== "undefined") {
     }
     if (!isProcessing) {
       const plan = paper.processing_plan || {};
-      const manualPages = (plan.pages || []).filter((page) => page.mode === "manual");
+      // 小截图整图识读时，这一页的题已经由看图模型读出来了，不能再说“这页没切出题”。
+      const manualPages = plan.mode === "vision_direct"
+        ? []
+        : (plan.pages || []).filter((page) => page.mode === "manual");
       const noTextLayer = !paper.parse_mode || paper.parse_mode !== "mineru";
       const reason = String(plan.fallback_reason || "").trim();
       const inErrorBar = Boolean(reason) && String(paper.error || "").includes(reason);
@@ -2101,6 +2125,7 @@ if (typeof window !== "undefined" && typeof document !== "undefined") {
       }
     }
     splitCanvas?.syncPaper(paper);
+    renderSplitRangeNotice();
     renderCards();
   }
 
@@ -6016,8 +6041,8 @@ if (typeof window !== "undefined" && typeof document !== "undefined") {
     (data.features || []).filter((item) => !["knowledge_tags", "ai_answer", "double_read", "auto_backup"].includes(item.key)).forEach((item) => {
       const label = el("label", "settings-switch");
       const text = el("span");
-      const labels = { origin_split: "提取题源", chinese_quotes: "统一中文引号", subquestions: "显示小问数" };
-      const descriptions = { origin_split: "将题干开头的出处移到题源字段。", chinese_quotes: "统一中文句子的引号，保留公式。", subquestions: "在题库标注题目包含的小问数量。" };
+      const labels = { origin_split: "提取题源", chinese_quotes: "统一中文引号", subquestions: "显示小问数", native_ink_snap: "切点按墨迹校正" };
+      const descriptions = { origin_split: "将题干开头的出处移到题源字段。", chinese_quotes: "统一中文句子的引号，保留公式。", subquestions: "在题库标注题目包含的小问数量。", native_ink_snap: "本地 PDF 切题后，把压到字的切线挪到空白处；不改题面。默认开启。" };
       text.append(el("strong", "", labels[item.key] || item.label));
       if (descriptions[item.key]) text.append(el("small", "", descriptions[item.key]));
       const input = el("input");
@@ -6038,7 +6063,7 @@ if (typeof window !== "undefined" && typeof document !== "undefined") {
         }
       });
       label.append(text, input);
-      (["origin_split", "chinese_quotes"].includes(item.key) ? advancedBox : box).append(label);
+      (["origin_split", "chinese_quotes", "native_ink_snap"].includes(item.key) ? advancedBox : box).append(label);
     });
     // 知识点目录原来挂在「显示与导出」页底下的「题面整理」里，和题面整理毫无关系。
     // 1.13.4 搬去「标签与答案」面板——打标签只能从目录里选，目录就该在开关旁边。
@@ -9293,7 +9318,7 @@ if (typeof window !== "undefined" && typeof document !== "undefined") {
     return data.paper;
   }
 
-  async function handleFiles(fileList) {
+  async function handleFiles(fileList, { direct = false } = {}) {
     const routed = QBUpload.routeFiles(fileList);
     if (!routed.files.length) return;
     if (!routed.accepted.length) {
@@ -9330,8 +9355,20 @@ if (typeof window !== "undefined" && typeof document !== "undefined") {
       try { last = await sendUpload(form, file.name); } catch (error) { toast(`${file.name}：${error.message}`, "error"); }
     }
     if (last) { await loadPapers(); selectPaper(last.id); }
-    if (pictures.length > MAX_PHOTOS) toast(`一份试卷最多 ${MAX_PHOTOS} 张照片，这次选了 ${pictures.length} 张`, "error");
-    else if (pictures.length) openPhotoDialog(pictures, { policy: uploadPolicy, materialType: "exam" });
+    if (pictures.length > MAX_PHOTOS) {
+      toast(`一份试卷最多 ${MAX_PHOTOS} 张照片，这次选了 ${pictures.length} 张`, "error");
+    } else if (pictures.length && direct && pictures.length === 1 && !others.length) {
+      // 一张截图没有页序要调，也没有多张要合成：直接上传，不再让人多点一次“上传”。
+      try {
+        const paper = await uploadPhotoFiles(pictures, { policy: uploadPolicy, materialType: "exam", enhance: false });
+        await loadPapers();
+        selectPaper(paper.id);
+      } catch (error) {
+        toast(error.message, "error");
+      }
+    } else if (pictures.length) {
+      openPhotoDialog(pictures, { policy: uploadPolicy, materialType: "exam" });
+    }
   }
 
   function fileSizeLabel(bytes) {
@@ -9515,22 +9552,31 @@ if (typeof window !== "undefined" && typeof document !== "undefined") {
     syncPhotoStagingBar();
   });
 
+  async function uploadPhotoFiles(files, { policy, materialType, turns = [], enhance = true } = {}) {
+    const prepared = await Promise.all(files.map((file, idx) => {
+      const rotation = Number(turns[idx]) || 0;
+      if (!rotation || !window.QBIntakeStaging?.rotateImageFile) return file;
+      return window.QBIntakeStaging.rotateImageFile(file, rotation);
+    }));
+    const form = new FormData();
+    prepared.forEach((file) => form.append("file", file));
+    form.append("enhance", enhance ? "1" : "0");
+    form.append("material_type", materialType);
+    QBUpload.appendUploadPolicy(form, policy);
+    return sendUpload(form, prepared.length > 1 ? `${prepared.length} 张照片` : prepared[0].name);
+  }
+
   $("photoUpload").addEventListener("click", async () => {
     const files = photoUpload.files;
     if (!files.length) return;
     $("photoUpload").disabled = true;
     try {
-      const prepared = await Promise.all(files.map((file, idx) => {
-        const turns = Number(photoUpload.turns[idx]) || 0;
-        if (!turns || !window.QBIntakeStaging?.rotateImageFile) return file;
-        return window.QBIntakeStaging.rotateImageFile(file, turns);
-      }));
-      const form = new FormData();
-      prepared.forEach((file) => form.append("file", file));
-      form.append("enhance", $("photoEnhance").checked ? "1" : "0");
-      form.append("material_type", photoUpload.materialType);
-      QBUpload.appendUploadPolicy(form, photoUpload.policy);
-      const paper = await sendUpload(form, prepared.length > 1 ? `${prepared.length} 张照片` : prepared[0].name);
+      const paper = await uploadPhotoFiles(files, {
+        policy: photoUpload.policy,
+        materialType: photoUpload.materialType,
+        turns: photoUpload.turns,
+        enhance: $("photoEnhance").checked
+      });
       $("photoDialog").close();
       await loadPapers();
       selectPaper(paper.id);
@@ -9588,6 +9634,39 @@ if (typeof window !== "undefined" && typeof document !== "undefined") {
     handleFiles(event.dataTransfer.files);
   });
 
+  let clipboardPasteReading = false;
+
+  async function pasteClipboardScreenshot() {
+    if (clipboardPasteReading) return;
+    if ($("fileInput").disabled) {
+      toast(state.status?.ready_reason || "当前暂不可上传资料", "error");
+      return;
+    }
+    if (anyDialogOpen()) {
+      toast("请先关闭当前窗口，再粘贴截图", "error");
+      return;
+    }
+    if (!window.QBClipboardImage || typeof window.QBClipboardImage.read !== "function") {
+      toast("这个窗口不能直接读剪贴板；请在页面空白处按 Ctrl+V 粘贴截图", "error");
+      return;
+    }
+    clipboardPasteReading = true;
+    try {
+      const result = await window.QBClipboardImage.read();
+      if (!result.files.length) {
+        toast(result.reason === "empty"
+          ? "剪贴板里没有截图。先用截图工具复制一张，或按 Ctrl+V。"
+          : "这个窗口读不到剪贴板；请在页面空白处按 Ctrl+V 粘贴截图。", "error");
+        return;
+      }
+      await handleFiles(result.files, { direct: result.files.length === 1 });
+    } catch (error) {
+      toast(error?.message || "读取剪贴板失败，请按 Ctrl+V 粘贴截图", "error");
+    } finally {
+      clipboardPasteReading = false;
+    }
+  }
+
   document.addEventListener("paste", async (event) => {
     if (!QBUpload.shouldInterceptPaste(event.target, event.clipboardData)) return;
     event.preventDefault();
@@ -9598,6 +9677,12 @@ if (typeof window !== "undefined" && typeof document !== "undefined") {
     const batch = QBUpload.buildClipboardBatch(QBUpload.extractClipboardFiles(event.clipboardData));
     if (!batch.accepted.length) {
       toast("剪贴板中的文件不支持；请选择 PDF、DOCX、JPG、PNG 或 WEBP", "error");
+      return;
+    }
+    const picturesOnly = batch.accepted.every((file) => QBUpload.classifyFile(file).category === "photo");
+    if (picturesOnly) {
+      // 截图没有页序和文件类型要确认：一张直接上传，多张只在照片窗口里排顺序。
+      await handleFiles(batch.accepted, { direct: batch.accepted.length === 1 });
       return;
     }
     await QBUpload.runConfirmedPaste(batch.accepted, () => openPasteDialog(batch), (files) => handleFiles(files));
@@ -10436,6 +10521,8 @@ if (typeof window !== "undefined" && typeof document !== "undefined") {
     }
     $("fileInput").click();
   });
+  $("emptyPasteButton")?.addEventListener("click", pasteClipboardScreenshot);
+  $("sidePasteButton")?.addEventListener("click", pasteClipboardScreenshot);
   $("automaticGuideImport").addEventListener("click", async () => {
     $("automaticGuideDialog").close();
     if (window.location.pathname === "/settings") { await leaveFor("/#dropZone"); return; }

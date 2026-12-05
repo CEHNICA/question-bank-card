@@ -23,7 +23,8 @@
 
     const ONE_NOTE_CREATE_STEPS = [
       { title: '正在操作 OneNote', detail: '正在建页并打开' },
-      { title: '正在操作 OneNote', detail: '马上好' },
+      { title: '正在操作 OneNote', detail: '第一次使用会在本机新建笔记本，不需要联网' },
+      { title: '正在操作 OneNote', detail: '还在处理，请稍候' },
     ];
     const ONE_NOTE_OPEN_STEPS = [
       { title: '正在操作 OneNote', detail: '正在打开这道题的笔记' },
@@ -634,6 +635,11 @@
         {
           title: count === undefined ? '正在准备 OneNote 练习题' : `正在准备 ${count} 道 OneNote 练习题`,
           detail: '正在按顺序写进同一个分区',
+          hint: '小提示：OneNote 里 Ctrl+Alt+↑ / ↓ 切换题目',
+        },
+        {
+          title: count === undefined ? '正在准备 OneNote 练习题' : `正在准备 ${count} 道 OneNote 练习题`,
+          detail: '第一次使用会先在本机新建笔记本，不需要联网',
           hint: '小提示：OneNote 里 Ctrl+Alt+↑ / ↓ 切换题目',
         },
       ]);

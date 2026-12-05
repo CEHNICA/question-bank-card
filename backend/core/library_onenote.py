@@ -33,6 +33,9 @@ from .models import PublishedQuestion
 logger = logging.getLogger("core.onenote")
 _PRACTICE_LOCK = threading.Lock()
 PRACTICE_NOTEBOOK_NAME = "题有据"
+ONENOTE_NOTEBOOK_FOLDER = "题有据笔记"
+ONENOTE_UNFILED_NAME = "未归档笔记"
+ONENOTE_SECTION_NAME = "题有据"
 # 页首只留一个安静的顺序入口。Ctrl + Page Up / Page Down 是 OneNote 自己的翻页键，
 # 不必在每道题的题面上再写一遍。
 PRACTICE_ORDER_LABEL = "调整本组题序"
@@ -79,7 +82,7 @@ def _ensure_desktop_window() -> bool:
     if os.name != "nt":
         return True
     try:
-        data = call_bridge("ensure_window", timeout_seconds=12)
+        data = call_bridge("ensure_window", timeout_seconds=28)
         return bool(data.get("ready")) if isinstance(data, dict) else False
     except Exception as exc:
         logger.warning("ensure OneNote desktop window failed: %s", exc)
@@ -193,6 +196,8 @@ _SECTION_CACHE: tuple[str, str, str, str] | None = None
 _SECTION_CACHE_AT = 0.0
 _SECTION_CACHE_TTL = 3600.0
 _SECTION_CACHE_LOCK = threading.Lock()
+# 首次初始化会真的创建笔记本/分区；同一时刻只让一个线程去做，避免连点建出重复笔记本。
+_SECTION_BOOTSTRAP_LOCK = threading.Lock()
 
 
 def clear_section_cache() -> None:
@@ -201,6 +206,125 @@ def clear_section_cache() -> None:
     with _SECTION_CACHE_LOCK:
         _SECTION_CACHE = None
         _SECTION_CACHE_AT = 0.0
+
+
+def _default_notebook_path() -> str:
+    """首次使用时创建的 OneNote 本机笔记本位置。
+
+    ToG / 内网机器通常没有 Microsoft 账号，也不允许同步到 OneDrive。
+    优先放在当前用户的 Documents 下；目录被重定向或不可写时退回题有据数据目录。
+    """
+    override = (os.environ.get("TIYOUJU_ONENOTE_NOTEBOOK") or "").strip()
+    if override:
+        return str(Path(override).expanduser())
+    home = Path(os.environ.get("USERPROFILE") or Path.home())
+    documents = home / "Documents"
+    base = documents if documents.parent.exists() else Path(settings.DATA_ROOT)
+    return str(base / ONENOTE_NOTEBOOK_FOLDER)
+
+
+def _ready_failure_message(data: dict[str, Any]) -> str:
+    """把桥接返回的初始化状态翻成老师能照着做的一句话。"""
+    state = str(data.get("state") or "").strip()
+    if state == "not_installed":
+        return "没有找到桌面版 OneNote。请先安装 OneNote 2016/Office 桌面版；网页版和商店版不支持自动建页。"
+    if state == "com_unavailable":
+        return (
+            "OneNote 已安装，但本机 COM 接口没有响应。可能是商店版、Office 未激活、"
+            "或题有据以管理员身份运行；请改用桌面版 OneNote 2016/Office 后重试。"
+        )
+    if state == "first_run":
+        return (
+            "OneNote 还没有完成首次设置。已为你打开 OneNote，请按提示选择「本机/此电脑」"
+            "创建或打开笔记本，完成后回到题有据重试；若一直停在登录页，请让 IT 确认 Office 已激活。"
+        )
+    if state == "no_writable_section":
+        return "笔记本里没有可写入的普通分区，自动创建分区也没有成功。请在 OneNote 中新建一个普通分区后重试。"
+    if state == "no_notebook":
+        return (
+            "没有找到可用的 OneNote 笔记本，自动创建本机笔记本也没有成功。"
+            "请打开桌面版 OneNote，点「文件 → 新建 → 此电脑」建一本本机笔记本后重试；"
+            "阅读下载题包的作者笔记不需要打开 OneNote。"
+        )
+    detail = str(data.get("error") or "").strip()
+    if detail:
+        return f"OneNote 尚未准备好：{detail[:160]}"
+    return "OneNote 尚未准备好，请稍后重试。"
+
+
+def _bootstrap_target_section(notebook_id: str = "") -> tuple[str, str, str, str]:
+    """没有可用笔记本/分区时，让桥接创建本机笔记本与分区，再返回目标。
+
+    返回的 notebook_id 可能为空：桥接退回到独立 .one 分区或 OneNote 的
+    「未归档笔记」时没有笔记本。单题笔记仍可写入；连续做题会单独提示。
+    """
+    global _SECTION_CACHE, _SECTION_CACHE_AT
+    try:
+        with _SECTION_BOOTSTRAP_LOCK:
+            if not notebook_id:
+                now = time.monotonic()
+                with _SECTION_CACHE_LOCK:
+                    if _SECTION_CACHE is not None and (now - _SECTION_CACHE_AT) < _SECTION_CACHE_TTL:
+                        return _SECTION_CACHE
+            data = call_bridge(
+                "ensure_ready",
+                timeout_seconds=75,
+                notebookPath=_default_notebook_path(),
+                notebookName=PRACTICE_NOTEBOOK_NAME,
+                sectionName=ONENOTE_SECTION_NAME,
+                unfiledName=ONENOTE_UNFILED_NAME,
+                notebookId=notebook_id or "",
+            )
+    except OneNoteError as exc:
+        if "unknown op: ensure_ready" in str(exc).lower():
+            raise OneNoteError("当前 OneNote 桥接脚本不支持自动初始化，请更新题有据后重试。") from exc
+        if "响应超时" in str(exc):
+            raise OneNoteError(
+                "OneNote 启动或初始化超时。请先打开桌面版 OneNote，完成首次设置（选择「本机/此电脑」）后再回来重试。"
+            ) from exc
+        raise
+    if not isinstance(data, dict):
+        raise OneNoteError("OneNote 初始化没有返回结果，请重试。")
+    if not data.get("ready"):
+        logger.warning(
+            "OneNote ensure_ready failed: state=%s window=%s error=%s",
+            data.get("state"),
+            data.get("window"),
+            str(data.get("error") or "")[:300],
+        )
+        raise OneNoteError(_ready_failure_message(data))
+
+    section = data.get("section") if isinstance(data.get("section"), dict) else {}
+    notebook = data.get("notebook") if isinstance(data.get("notebook"), dict) else {}
+    section_id = str(section.get("id") or "").strip()
+    if not section_id:
+        raise OneNoteError("OneNote 已初始化，但没有返回可写入的分区。请重试。")
+    notebook_id = str(notebook.get("id") or "").strip()
+    notebook_name = str(notebook.get("name") or "").strip()
+    section_name = str(section.get("name") or "").strip()
+    fallback = str(data.get("fallback") or "").strip()
+    if not notebook_name:
+        notebook_name = ONENOTE_UNFILED_NAME if fallback == "unfiled" else "未归档分区"
+    if not section_name:
+        section_name = ONENOTE_SECTION_NAME
+
+    result = (notebook_id, section_id, notebook_name, section_name)
+    with _SECTION_CACHE_LOCK:
+        _SECTION_CACHE = result
+        _SECTION_CACHE_AT = time.monotonic()
+    if fallback:
+        logger.warning(
+            "OneNote is using fallback=%s section=%s notebook_id=%s", fallback, section_id, notebook_id or "(none)"
+        )
+    elif data.get("created_notebook") or data.get("created_section"):
+        logger.info(
+            "OneNote initialized a local target: created_notebook=%s created_section=%s notebook=%s section=%s",
+            data.get("created_notebook"),
+            data.get("created_section"),
+            notebook_id or "(none)",
+            section_id,
+        )
+    return result
 
 
 def resolve_target_section() -> tuple[str, str, str, str]:
@@ -220,21 +344,28 @@ def resolve_target_section() -> tuple[str, str, str, str]:
         if _SECTION_CACHE is not None and (now - _SECTION_CACHE_AT) < _SECTION_CACHE_TTL:
             return _SECTION_CACHE
 
-    data = call_bridge("list")
+    try:
+        data = call_bridge("list")
+    except OneNoteError:
+        # OneNote may still be booting (or COM refused the first call).  Give
+        # the initialization path a chance to start it and create a notebook.
+        return _bootstrap_target_section()
     notebooks = data.get("notebooks") or []
     if not notebooks:
         # COM 能启动时主窗口与笔记本可能仍在加载，不能把第一次空结果当作最终状态。
         if _ensure_desktop_window():
             for _ in range(2):
                 time.sleep(0.35)
-                notebooks = call_bridge("list").get("notebooks") or []
+                try:
+                    notebooks = call_bridge("list").get("notebooks") or []
+                except OneNoteError:
+                    return _bootstrap_target_section()
                 if notebooks:
                     break
         if not notebooks:
-            raise OneNoteError(
-                "桌面版 OneNote 尚未返回可用笔记本。请打开桌面版 OneNote（网页端不支持此操作），"
-                "打开或创建一个笔记本及普通分区，等待加载后重试。阅读下载题包的笔记请点「作者笔记」，无需打开 OneNote。"
-            )
+            # 完全没有笔记本（企业/政务新机器最常见）：不要停在这里等老师手动建，
+            # 让桥接在本机创建专用笔记本与可写分区；建不了再退回独立分区/未归档笔记。
+            return _bootstrap_target_section()
 
     target_nb = None
     # 策略 1: 专用笔记本
@@ -260,7 +391,10 @@ def resolve_target_section() -> tuple[str, str, str, str]:
     nb_name = target_nb["name"]
 
     # 读取该笔记本的分区列表（必须过滤掉回收站、只读、加密等不可写入的分区）
-    hier = call_bridge("hierarchy", id=nb_id, scope=3).get("xml", "")
+    try:
+        hier = call_bridge("hierarchy", id=nb_id, scope=3).get("xml", "")
+    except OneNoteError:
+        return _bootstrap_target_section(str(nb_id))
     valid_sections: list[tuple[str, str]] = []
     for match in re.finditer(r"<(?:one:)?Section\b([^>]*)>", hier):
         attr_str = match.group(1)
@@ -286,7 +420,9 @@ def resolve_target_section() -> tuple[str, str, str, str]:
         valid_sections.append((sec_name, sec_id))
 
     if not valid_sections:
-        raise OneNoteError(f"笔记本「{nb_name}」中没有可写入的普通分区，请先在其中新建一个分区。")
+        # 笔记本存在但没有任何可写分区：同样交给初始化流程在该笔记本里建分区，
+        # 而不是让老师先手动新建分区再回来。
+        return _bootstrap_target_section(str(nb_id))
 
     # 优先匹配适合做题记录的分区名称，其次匹配包含“题”字的分区，最后回退到第一个普通分区
     target_sec_id = None
@@ -1397,24 +1533,40 @@ def open_practice(question_ids: list[str], *, practice_id: str = "") -> dict:
             # 不再起一次 PowerShell 重新列笔记本（每次约 1.4 秒）。
             notebook = {"id": state["notebook_id"], "name": str(state.get("notebook") or "")}
         else:
-            listed = call_bridge("list").get("notebooks") or []
-            notebooks = [nb for nb in listed if nb.get("kind") == "notebook"]
+
+            def list_practice_notebooks() -> list[dict[str, Any]]:
+                try:
+                    listed = call_bridge("list").get("notebooks") or []
+                except OneNoteError:
+                    return []
+                return [nb for nb in listed if nb.get("kind") == "notebook"]
+
+            notebooks = list_practice_notebooks()
             if not notebooks and _ensure_desktop_window():
-                listed = call_bridge("list").get("notebooks") or []
-                notebooks = [nb for nb in listed if nb.get("kind") == "notebook"]
+                notebooks = list_practice_notebooks()
             if not notebooks:
                 # OneNote 刚启动或刚同步时，第一次 list 偶尔还是空的；等半秒再问一次，
                 # 别让老师看到「请先打开笔记本」却明明已经打开了。
                 time.sleep(0.6)
-                listed = call_bridge("list").get("notebooks") or []
-                notebooks = [nb for nb in listed if nb.get("kind") == "notebook"]
+                notebooks = list_practice_notebooks()
             if not notebooks:
-                raise OneNoteError("请先在桌面版 OneNote 左上角打开一本可写的笔记本，再开始连续做题。")
-            dedicated = [nb for nb in notebooks if nb.get("name") == PRACTICE_NOTEBOOK_NAME]
-            if len(dedicated) > 1:
-                raise OneNoteError("请只打开要用于连续做题的那一本「题有据」笔记本。")
-            notebook = next(iter(dedicated), notebooks[0])
-            state = {"notebook_id": notebook["id"], "notebook": notebook["name"], "ids": question_ids}
+                # 新机器可能从来没有建过笔记本：先让桥接创建本机笔记本与分区。
+                boot_nb_id, _boot_sec_id, boot_nb_name, _boot_sec_name = _bootstrap_target_section()
+                if not boot_nb_id:
+                    raise OneNoteError(
+                        "连续做题需要一本 OneNote 笔记本；当前只能写入未归档分区。"
+                        "请先在桌面版 OneNote 中新建一本本机笔记本，再回来重试。"
+                    )
+                notebook = {"id": boot_nb_id, "name": boot_nb_name or PRACTICE_NOTEBOOK_NAME}
+                state = {"notebook_id": notebook["id"], "notebook": notebook["name"], "ids": question_ids}
+            else:
+                dedicated = [nb for nb in notebooks if nb.get("name") == PRACTICE_NOTEBOOK_NAME]
+                if not dedicated:
+                    dedicated = [nb for nb in notebooks if PRACTICE_NOTEBOOK_NAME in str(nb.get("name") or "")]
+                if len(dedicated) > 1:
+                    raise OneNoteError("请只打开要用于连续做题的那一本「题有据」笔记本。")
+                notebook = next(iter(dedicated), notebooks[0])
+                state = {"notebook_id": notebook["id"], "notebook": notebook["name"], "ids": question_ids}
         section_name = str(state.get("section") or "") or _practice_section_name(len(question_ids), practice_day)
         practice_pages = state.get("pages")
         if not isinstance(practice_pages, dict):

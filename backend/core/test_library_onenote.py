@@ -260,6 +260,98 @@ class OneNoteLinkTests(TestCase):
         self.assertTrue(all(item["pageXml"] == "" for item in params["items"]))
         self.assertTrue(all(item["needLink"] for item in params["items"]))
 
+    @patch("core.library_onenote._ensure_desktop_window", return_value=False)
+    @patch("core.library_onenote._refine_open", return_value=True)
+    @patch("core.library_onenote.build_page_xml", return_value="<one:Page/>")
+    @patch("core.library_onenote.render_question_image")
+    @patch("core.library_onenote.call_bridge")
+    def test_open_practice_bootstraps_notebook_when_none_exists(self, bridge, render, _build, _refine, _ensure):
+        """连续做题也不能停在「请先打开笔记本」：先把本机笔记本建出来再写入。"""
+        render.return_value = _sample_png_bytes()
+        second = PublishedQuestion.objects.create(
+            source_filename="虚构教辅.pdf",
+            number=8,
+            question_type="free_response",
+            version=1,
+            content={"stem": "虚构题 8"},
+            content_hash="c" * 64,
+            extras={},
+        )
+        ids = [str(self.item.pk), str(second.pk)]
+        captured = {}
+
+        def fake_bridge(op, **params):
+            if op == "list":
+                return {"notebooks": []}
+            if op == "ensure_ready":
+                return {
+                    "ready": True,
+                    "notebook": {"id": "new-nb", "name": "题有据笔记"},
+                    "section": {"id": "new-sec", "name": "题有据"},
+                    "fallback": "",
+                }
+            if op == "practice_pages":
+                captured.update(params)
+                return {
+                    "section": "12-02 · 2 题",
+                    "sectionId": "new-practice-sec",
+                    "firstPageId": f"page-{ids[0]}",
+                    "pages": [
+                        {"questionId": qid, "page": {"id": f"page-{qid}", "link": f"onenote:page-{qid}"}} for qid in ids
+                    ],
+                    "navigation": {"navigated": True, "focused": True, "has_window": True},
+                }
+            raise AssertionError(f"unexpected bridge op: {op}")
+
+        bridge.side_effect = fake_bridge
+        result = library_onenote.open_practice(ids)
+        self.assertEqual(captured["notebookId"], "new-nb")
+        self.assertEqual(result["section"], "12-02 · 2 题")
+
+    @patch("core.library_onenote._refine_open", return_value=True)
+    @patch("core.library_onenote.build_page_xml", return_value="<one:Page/>")
+    @patch("core.library_onenote.render_question_image")
+    @patch("core.library_onenote.call_bridge")
+    def test_open_practice_prefers_the_bootstrapped_notebook(self, bridge, render, _build, _refine):
+        """自动建出的笔记本叫「题有据笔记」，连续做题也应优先用它，而不是列表里第一本。"""
+        render.return_value = _sample_png_bytes()
+        second = PublishedQuestion.objects.create(
+            source_filename="虚构教辅.pdf",
+            number=9,
+            question_type="free_response",
+            version=1,
+            content={"stem": "虚构题 9"},
+            content_hash="e" * 64,
+            extras={},
+        )
+        ids = [str(self.item.pk), str(second.pk)]
+        captured = {}
+
+        def fake_bridge(op, **params):
+            if op == "list":
+                return {
+                    "notebooks": [
+                        {"kind": "notebook", "id": "other-nb", "name": "Other"},
+                        {"kind": "notebook", "id": "tiyouju-nb", "name": "题有据笔记"},
+                    ]
+                }
+            if op == "practice_pages":
+                captured.update(params)
+                return {
+                    "section": "12-02 · 2 题",
+                    "sectionId": "sec",
+                    "firstPageId": f"page-{ids[0]}",
+                    "pages": [
+                        {"questionId": qid, "page": {"id": f"page-{qid}", "link": f"onenote:page-{qid}"}} for qid in ids
+                    ],
+                    "navigation": {"navigated": True, "focused": True, "has_window": True},
+                }
+            raise AssertionError(f"unexpected bridge op: {op}")
+
+        bridge.side_effect = fake_bridge
+        library_onenote.open_practice(ids)
+        self.assertEqual(captured["notebookId"], "tiyouju-nb")
+
     def test_practice_failure_reports_the_reason_in_chinese(self):
         # 桥接脚本的报错是英文；老师需要看到「哪道题、为什么没写进去」。
         self.assertEqual(
@@ -819,11 +911,110 @@ class OneNoteLinkTests(TestCase):
         self.assertEqual(library_onenote.resolve_target_section()[:2], ("{fake-nb}", "{fake-sec}"))
         ensure.assert_called_once()
 
+    @patch("core.library_onenote.time.sleep")
+    @patch("core.library_onenote._ensure_desktop_window", return_value=True)
+    @patch("core.library_onenote.call_bridge")
+    def test_empty_notebooks_bootstraps_a_local_notebook(self, bridge, ensure, _sleep):
+        """新机器没有任何笔记本时，应让桥接创建本机笔记本与分区，而不是只报错。"""
+        captured = {}
+
+        def fake_call(op, **params):
+            if op == "list":
+                return {"notebooks": []}
+            if op == "ensure_ready":
+                captured.update(params)
+                return {
+                    "ready": True,
+                    "notebook": {"id": "{nb-new}", "name": "题有据笔记"},
+                    "section": {"id": "{sec-new}", "name": "题有据"},
+                    "fallback": "",
+                }
+            raise AssertionError(f"unexpected bridge op: {op}")
+
+        bridge.side_effect = fake_call
+        self.assertEqual(library_onenote.resolve_target_section(), ("{nb-new}", "{sec-new}", "题有据笔记", "题有据"))
+        self.assertTrue(captured["notebookPath"].endswith(library_onenote.ONENOTE_NOTEBOOK_FOLDER))
+        self.assertEqual(captured["notebookName"], library_onenote.PRACTICE_NOTEBOOK_NAME)
+        self.assertEqual(captured["sectionName"], library_onenote.ONENOTE_SECTION_NAME)
+        self.assertEqual(captured["notebookId"], "")
+        ensure.assert_called_once()
+
+    @patch("core.library_onenote.call_bridge")
+    def test_list_com_failure_still_bootstraps(self, bridge):
+        """第一次 list 因 OneNote 还在启动而失败时，也要继续走初始化，而不是直接报错。"""
+
+        def fake_call(op, **params):
+            if op == "list":
+                raise library_onenote.OneNoteError("Retrieving the COM class factory failed with 0x80080005")
+            if op == "ensure_ready":
+                return {
+                    "ready": True,
+                    "notebook": {"id": "{nb-new}", "name": "题有据笔记"},
+                    "section": {"id": "{sec-new}", "name": "题有据"},
+                }
+            raise AssertionError(f"unexpected bridge op: {op}")
+
+        bridge.side_effect = fake_call
+        self.assertEqual(library_onenote.resolve_target_section(), ("{nb-new}", "{sec-new}", "题有据笔记", "题有据"))
+
     @patch("core.library_onenote._ensure_desktop_window", return_value=False)
-    @patch("core.library_onenote.call_bridge", return_value={"notebooks": []})
-    def test_empty_notebooks_explains_desktop_requirement_and_shared_notes(self, _bridge, _ensure):
+    @patch("core.library_onenote.call_bridge")
+    def test_empty_notebooks_explains_com_unavailable(self, bridge, _ensure):
+        def fake_call(op, **params):
+            if op == "list":
+                return {"notebooks": []}
+            if op == "ensure_ready":
+                return {"ready": False, "state": "com_unavailable", "error": "0x80080005"}
+            raise AssertionError(f"unexpected bridge op: {op}")
+
+        bridge.side_effect = fake_call
+        with self.assertRaisesRegex(library_onenote.OneNoteError, "COM"):
+            library_onenote.resolve_target_section()
+
+    @patch("core.library_onenote._ensure_desktop_window", return_value=False)
+    @patch("core.library_onenote.call_bridge")
+    def test_empty_notebooks_explains_desktop_requirement_and_shared_notes(self, bridge, _ensure):
+        def fake_call(op, **params):
+            if op == "list":
+                return {"notebooks": []}
+            if op == "ensure_ready":
+                return {"ready": False, "state": "no_notebook"}
+            raise AssertionError(f"unexpected bridge op: {op}")
+
+        bridge.side_effect = fake_call
         with self.assertRaisesRegex(library_onenote.OneNoteError, "作者笔记"):
             library_onenote.resolve_target_section()
+
+    @patch("core.library_onenote.call_bridge")
+    def test_existing_notebook_without_writable_section_bootstraps_section(self, bridge):
+        """笔记本在，但只有回收站分区时，也应自动建分区而不是让老师手动建。"""
+        captured = {}
+
+        def fake_call(op, **params):
+            if op == "list":
+                return {"notebooks": [{"id": "{nb-math}", "name": "math", "kind": "notebook"}]}
+            if op == "hierarchy":
+                return {
+                    "xml": (
+                        '<one:Notebook name="math" ID="{nb-math}">'
+                        '<one:SectionGroup name="OneNote_RecycleBin" isRecycleBin="true">'
+                        '<one:Section name="删除的页面" ID="{sec-trash}" isInRecycleBin="true" isDeletedPages="true"/>'
+                        "</one:SectionGroup>"
+                        "</one:Notebook>"
+                    )
+                }
+            if op == "ensure_ready":
+                captured.update(params)
+                return {
+                    "ready": True,
+                    "notebook": {"id": "{nb-math}", "name": "math"},
+                    "section": {"id": "{sec-new}", "name": "题有据"},
+                }
+            raise AssertionError(f"unexpected bridge op: {op}")
+
+        bridge.side_effect = fake_call
+        self.assertEqual(library_onenote.resolve_target_section(), ("{nb-math}", "{sec-new}", "math", "题有据"))
+        self.assertEqual(captured["notebookId"], "{nb-math}")
 
     @patch("core.library_onenote.subprocess.run")
     @patch("core.library_onenote.get_bridge_script")
