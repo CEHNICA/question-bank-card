@@ -1373,7 +1373,10 @@ def _upload_photos(
         try:
             if parse_mode == "auto":
                 paper = intake.prepare_auto(
-                    paper, allow_cloud=request.POST.get("allow_cloud") == "1", cloud_ready=_cloud_cut_ready()
+                    paper,
+                    allow_cloud=request.POST.get("allow_cloud") == "1",
+                    cloud_ready=_cloud_cut_ready(),
+                    vision_ready=_reading_ready(),
                 )
             else:
                 intake.prepare(paper, parse_mode)

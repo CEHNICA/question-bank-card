@@ -4176,6 +4176,106 @@
       }
     }
 
+    function isSupportedEagleImageFile(file) {
+      return Boolean(file && (/^image\/(jpeg|png|webp)$/i.test(file.type || '') || /\.(jpe?g|png|webp)$/i.test(file.name || '')));
+    }
+
+    function extractEagleClipboardImages(clipboardData) {
+      let raw = [];
+      if (clipboardData && clipboardData.files && clipboardData.files.length) {
+        raw = Array.from(clipboardData.files);
+      } else if (clipboardData && clipboardData.items && clipboardData.items.length) {
+        raw = Array.from(clipboardData.items)
+          .filter(it => it && it.kind === 'file' && typeof it.getAsFile === 'function')
+          .map(it => it.getAsFile())
+          .filter(Boolean);
+      }
+      return raw.filter(isSupportedEagleImageFile);
+    }
+
+    function normalizeEagleScreenshotFiles(fileList) {
+      const now = new Date();
+      const pad2 = n => String(n).padStart(2, '0');
+      const stamp = `${now.getFullYear()}${pad2(now.getMonth() + 1)}${pad2(now.getDate())}-${pad2(now.getHours())}${pad2(now.getMinutes())}${pad2(now.getSeconds())}`;
+      let seq = 0;
+      return Array.from(fileList || []).map(file => {
+        const name = String(file?.name || '').trim();
+        const isGeneric = !name || /^(image|clipboard|pasted-image)(?:\.(?:jpe?g|png|webp))?$/i.test(name);
+        if (!isGeneric || typeof File !== 'function') return file;
+        seq += 1;
+        const fromName = name.match(/\.(jpe?g|png|webp)$/i)?.[1]?.toLowerCase();
+        const subtype = String(file?.type || '').toLowerCase().split('/')[1];
+        const ext = fromName ? (fromName === 'jpeg' ? 'jpg' : fromName)
+          : (subtype === 'jpeg' ? 'jpg' : (['jpg', 'png', 'webp'].includes(subtype) ? subtype : 'png'));
+        const nextName = `剪贴板截图-${stamp}${seq > 1 ? `-${seq}` : ''}.${ext}`;
+        return new File([file], nextName, {
+          type: file.type || `image/${ext === 'jpg' ? 'jpeg' : ext}`,
+          lastModified: file.lastModified || now.getTime()
+        });
+      });
+    }
+
+    async function handleEagleScreenshotUpload(rawFiles) {
+      const files = normalizeEagleScreenshotFiles(rawFiles);
+      if (!files.length) return;
+      let status = null;
+      try {
+        const stResp = await fetch(`${API_BASE}/api/status`, { cache: 'no-store' });
+        if (stResp.ok) status = await stResp.json().catch(() => null);
+      } catch (_) {}
+      const configured = (status && (status.configured || status.engines?.configured)) || {};
+      const hasMineru = Boolean((status && status.mineru) || configured.mineru);
+      const hasVision = Boolean(status && status.reader_readiness && status.reader_readiness.ready);
+      const canCloud = hasMineru || (files.length === 1 && hasVision);
+
+      let allowCloud = false;
+      if (canCloud) {
+        let ack = false;
+        try { ack = Boolean(sessionStorage.getItem('qb-cloud-upload-ack')); } catch (_) {}
+        if (ack) {
+          allowCloud = window.confirm(
+            `检测到 ${files.length} 张截图（${files[0].name}），将上传并跳转到「录题与核对」页自动识读，是否继续？`
+          );
+          if (!allowCloud) return;
+        } else {
+          const ok = window.confirm(
+            `检测到 ${files.length} 张截图（${files[0].name}）。\n\n点击「确定」将上传截图、允许使用已配置的云服务自动识读，并跳转到「录题与核对」页；点击「取消」放弃本次上传。`
+          );
+          if (!ok) return;
+          allowCloud = true;
+          try { sessionStorage.setItem('qb-cloud-upload-ack', '1'); } catch (_) {}
+        }
+      } else {
+        const ok = window.confirm(
+          `检测到 ${files.length} 张截图（${files[0].name}）。当前未配置自动切题/看图服务，将保存到「录题与核对」页供手工框题，是否继续？`
+        );
+        if (!ok) return;
+      }
+
+      const allScreenshots = files.every(f => /^剪贴板截图-/i.test(String(f?.name || '')));
+      const form = new FormData();
+      files.forEach(f => form.append('file', f));
+      form.append('material_type', 'exam');
+      form.append('parse_mode', 'auto');
+      form.append('allow_cloud', allowCloud ? '1' : '0');
+      form.append('enhance', allScreenshots ? '0' : '1');
+      showToast('正在上传截图并准备识读…', 'info');
+      try {
+        const resp = await fetch(`${API_BASE}/api/papers`, {
+          method: 'POST',
+          headers: { 'X-QB-Request': '1', 'Referer': window.location.href },
+          body: form
+        });
+        const data = await resp.json().catch(() => ({}));
+        if (!resp.ok) throw new Error(data.error || '上传截图失败');
+        const paperId = data.paper && data.paper.id;
+        if (!paperId) throw new Error('未能获取任务编号');
+        window.location.href = `/?paper=${encodeURIComponent(paperId)}`;
+      } catch (err) {
+        showToast((err && err.message) || '上传截图失败', 'error');
+      }
+    }
+
     async function confirmStagedCommunityImport() {
       if (!activeCommunityStagingId) return;
       const confirmBtn = document.getElementById('commImportConfirmBtn');
@@ -16266,12 +16366,34 @@
         qContainer.addEventListener('drop', (e) => {
           const files = e.dataTransfer && e.dataTransfer.files ? Array.from(e.dataTransfer.files) : [];
           const zipFile = files.find(f => f && /\.zip$/i.test(f.name || ''));
-          if (!zipFile) return;
-          e.preventDefault();
-          e.stopPropagation();
-          void handleLocalZipDropImport(zipFile);
+          if (zipFile) {
+            e.preventDefault();
+            e.stopPropagation();
+            void handleLocalZipDropImport(zipFile);
+            return;
+          }
+          const imageFiles = files.filter(isSupportedEagleImageFile);
+          if (imageFiles.length) {
+            e.preventDefault();
+            e.stopPropagation();
+            void handleEagleScreenshotUpload(imageFiles);
+          }
         });
       }
+
+      document.addEventListener('paste', (e) => {
+        const t = e.target;
+        if (t && typeof t.closest === 'function' && t.closest('input, textarea, select, [contenteditable]:not([contenteditable="false"]), [role="textbox"]')) {
+          return;
+        }
+        if (document.querySelector('#unifiedEditModal:not(.hidden), #communityPublishModal:not(.hidden), #communityImportModal:not(.hidden), #basketExportModal:not(.hidden), #basketPreviewModal:not(.hidden), #eaglePreferencesModal:not(.hidden), dialog[open]')) {
+          return;
+        }
+        const imageFiles = extractEagleClipboardImages(e.clipboardData);
+        if (!imageFiles.length) return;
+        e.preventDefault();
+        void handleEagleScreenshotUpload(imageFiles);
+      });
 
       const searchInput = document.getElementById('globalSearchInput');
       if (searchInput) {

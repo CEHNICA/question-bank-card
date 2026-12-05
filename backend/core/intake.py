@@ -508,7 +508,9 @@ def prepare(paper: Paper, mode: str) -> Paper:
     return paper
 
 
-def prepare_auto(paper: Paper, *, allow_cloud: bool = False, cloud_ready: bool = False) -> Paper:
+def prepare_auto(
+    paper: Paper, *, allow_cloud: bool = False, cloud_ready: bool = False, vision_ready: bool = False
+) -> Paper:
     """Use real local text first; cloud use requires this import's explicit consent.
 
     A paper whose local attempt produced no card must not arrive at the review
@@ -549,6 +551,45 @@ def prepare_auto(paper: Paper, *, allow_cloud: bool = False, cloud_ready: bool =
             plan.update(mode="mineru", revision=int(plan.get("revision", 0)) + 1)
             plan["fallback_reason"] = "本地文字层没有可靠题卡，按本次授权尝试已配置的 MinerU。"
             paper.status = Paper.Status.QUEUED
+        elif (
+            allow_cloud
+            and vision_ready
+            and paper.kind == "image"
+            and len(paper.pages or []) == 1
+            and not plan.get("cut_only")
+            and not plan.get("scan_only")
+        ):
+            # 未配 MinerU 但配好了看图读题时，单张截图无需再等版面切题，直接整图交由看图模型识读。
+            plan.update(mode="vision_direct", revision=int(plan.get("revision", 0)) + 1)
+            plan["fallback_reason"] = "未配置 MinerU，已直接将单张截图整图交由看图读题模型识读。"
+            group = paper.question_groups.order_by("sequence", "id").first()
+            if group is None:
+                group = QuestionGroup.objects.create(
+                    paper=paper,
+                    title=paper.display_name,
+                    kind=QuestionGroup.Kind.EXAM if paper.material_type == "exam" else QuestionGroup.Kind.OTHER,
+                    sequence=0,
+                    page_start=1,
+                    page_end=1,
+                    metadata={"pages": [0], "source": "single_image"},
+                )
+            Question.objects.create(
+                paper=paper,
+                group=group,
+                number=1,
+                section="",
+                question_type="unknown",
+                regions=[{"page_idx": 0, "bbox": [0.0, 0.0, 1000.0, 1000.0]}],
+                regions_auto=[{"page_idx": 0, "bbox": [0.0, 0.0, 1000.0, 1000.0]}],
+                start_source="single_image",
+                body_mode="text",
+                processing_mode="auto",
+                state=Question.State.WAITING,
+                flags=["单张截图直连看图识读（未经过版面切题），请对照原图核对。"],
+            )
+            paper.status = Paper.Status.READING
+            paper.total = 1
+            paper.progress = 0
         else:
             plan["mode"] = "manual"
             if plan.get("native_book_fallback"):
@@ -562,7 +603,7 @@ def prepare_auto(paper: Paper, *, allow_cloud: bool = False, cloud_ready: bool =
                     plan["fallback_reason"] = (
                         "这份资料是照片，本机没有可用的文字层来切题，已保留原页供手工切题。"
                         if not allow_cloud
-                        else "这份资料是照片，本机切不出题；云端切题未就绪，已保留原页供手工切题。"
+                        else "这份资料是照片，本机切不出题；云端切题与识读未就绪，已保留原页供手工切题。"
                     )
                 else:
                     plan["fallback_reason"] = (
@@ -572,11 +613,11 @@ def prepare_auto(paper: Paper, *, allow_cloud: bool = False, cloud_ready: bool =
                     )
             plan["pages"] = [{**page, "mode": "manual"} for page in plan.get("pages", [])]
         paper.processing_plan = plan
-        paper.save(update_fields=["processing_plan", "status", "updated_at"])
+        paper.save(update_fields=["processing_plan", "status", "total", "progress", "updated_at"])
     # 1.25.36：书 / 讲义「保留原页、不自动切题」是预期结果，不该记成失败。
     # 它本来就等着人一题一题框；标成「处理失败」只会让人以为文件有问题。
     book_kept_manual = bool(plan.get("native_book_fallback"))
-    if plan.get("mode") != "mineru" and not book_kept_manual and not plan.get("scan_only"):
+    if plan.get("mode") not in {"mineru", "vision_direct"} and not book_kept_manual and not plan.get("scan_only"):
         # Nothing will be queued for this run, so the worker never comes back to
         # check it.  The reason the local attempt gave up is the sentence the
         # teacher actually needs, so it is not overwritten by the generic one.

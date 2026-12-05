@@ -290,6 +290,12 @@ def load_photo(path: Path) -> Image.Image:
     with Image.open(path) as raw:
         image = ImageOps.exif_transpose(raw)
         image.load()
+        # 带透明通道的 PNG/WEBP 截图直接转 RGB 会把透明区域涂成纯黑，先铺白底再合成。
+        if image.mode in ("RGBA", "LA") or (image.mode == "P" and "transparency" in image.info):
+            rgba = image.convert("RGBA")
+            canvas = Image.new("RGB", rgba.size, (255, 255, 255))
+            canvas.paste(rgba, mask=rgba.split()[-1])
+            return canvas
         return image.convert("RGB")
 
 
@@ -303,7 +309,8 @@ def process_photo(path: Path, *, clean: bool) -> tuple[Image.Image, bool]:
         straightened = True
     if max(image.size) > LONG_SIDE:
         image.thumbnail((LONG_SIDE, LONG_SIDE), Image.Resampling.LANCZOS)
-    if clean:
+    # 尺寸很小的单题截图（< 320px）跳过中值滤波与大核背景估计，避免抹掉细笔画与小数点。
+    if clean and min(image.size) >= 320:
         image = enhance(image)
     return image, straightened
 

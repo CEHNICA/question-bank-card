@@ -130,6 +130,20 @@ class ImageTests(SimpleTestCase):
         self.assertGreater(ImageStat.Stat(paper).mean[0], 240)
         self.assertLess(ImageStat.Stat(text).mean[0], 60)
 
+    def test_transparent_png_screenshot_composites_onto_white_and_small_crop_skips_enhance(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "clip.png"
+            shot = Image.new("RGBA", (240, 120), (0, 0, 0, 0))
+            draw = ImageDraw.Draw(shot)
+            draw.line((30, 60, 210, 60), fill=(0, 0, 0, 255), width=1)
+            shot.save(path, format="PNG")
+            loaded = photos.load_photo(path)
+            self.assertEqual(loaded.getpixel((5, 5)), (255, 255, 255))
+            processed, straightened = photos.process_photo(path, clean=True)
+            self.assertFalse(straightened)
+            self.assertEqual(processed.getpixel((5, 5)), (255, 255, 255))
+            self.assertLess(processed.getpixel((100, 60))[0], 30)
+
 
 def mineru_zip(path: Path, blocks: list[dict]) -> None:
     with zipfile.ZipFile(path, "w") as archive:
@@ -313,3 +327,50 @@ class PhotoPaperTests(TestCase):
         self.assertEqual(question.group.sequence, 0)
         self.assertEqual(question.group.metadata["pages"], [0])
         self.assertEqual(paper.questions.count(), 12)
+
+    def test_single_unnumbered_screenshot_falls_back_to_whole_card_in_segment_paper(self):
+        buf = io.BytesIO()
+        marked_page(1, size=(900, 420)).save(buf, format="PNG")
+        response = self.upload({"shot.png": buf.getvalue()}, enhance="0", parse_mode="mineru")
+        self.assertEqual(response.status_code, 201, response.content)
+        paper = Paper.objects.get(pk=response.json()["paper"]["id"])
+        folder = self.temp / str(paper.id)
+        mineru_zip(
+            folder / "mineru_result.zip",
+            [
+                {
+                    "type": "text",
+                    "page_idx": 0,
+                    "bbox": [40, 40, 860, 180],
+                    "text": "已知函数 $f(x)=x^2-2x+3$，求其在 $[0,3]$ 上的最大值与最小值。",
+                },
+                {"type": "image", "page_idx": 0, "bbox": [300, 210, 600, 380]},
+            ],
+        )
+        pipeline.parse(paper)
+        paper.refresh_from_db()
+        with (
+            mock.patch.object(pipeline.imaging, "trim_regions", side_effect=lambda regions, _load: regions),
+            mock.patch.object(pipeline, "locate_missing", return_value=[]),
+        ):
+            pipeline.segment_paper(paper)
+        paper.refresh_from_db()
+        self.assertEqual(paper.status, Paper.Status.READING)
+        self.assertEqual(paper.questions.count(), 1)
+        q = paper.questions.get()
+        self.assertEqual((q.number, q.start_source, q.processing_mode), (1, "single_image", "auto"))
+        self.assertEqual(len(q.figure_candidates), 1)
+
+    def test_single_screenshot_with_vision_only_enters_reading_directly(self):
+        buf = io.BytesIO()
+        marked_page(1, size=(800, 360)).save(buf, format="PNG")
+        with mock.patch.dict("os.environ", {"MINERU_TOKEN": "", "MINIMAX_API_KEY": "k"}):
+            response = self.upload({"shot.png": buf.getvalue()}, enhance="0", parse_mode="auto", allow_cloud="1")
+        self.assertEqual(response.status_code, 201, response.content)
+        paper = Paper.objects.get(pk=response.json()["paper"]["id"])
+        self.assertEqual(paper.processing_plan["mode"], "vision_direct")
+        self.assertEqual(paper.status, Paper.Status.READING)
+        self.assertEqual(paper.questions.count(), 1)
+        q = paper.questions.get()
+        self.assertEqual((q.number, q.start_source, q.processing_mode), (1, "single_image", "auto"))
+        self.assertEqual(q.regions, [{"page_idx": 0, "bbox": [0.0, 0.0, 1000.0, 1000.0]}])

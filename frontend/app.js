@@ -35,9 +35,18 @@ const QBUpload = (() => {
     return ["input", "textarea", "select"].includes(tag) || target.isContentEditable === true;
   }
 
+  function extractClipboardFiles(clipboardData) {
+    if (clipboardData?.files?.length) return Array.from(clipboardData.files);
+    const items = Array.from(clipboardData?.items || []);
+    return items
+      .filter((item) => item && item.kind === "file" && typeof item.getAsFile === "function")
+      .map((item) => item.getAsFile())
+      .filter(Boolean);
+  }
+
   function shouldInterceptPaste(target, clipboardData) {
     if (isEditingTarget(target)) return false;
-    return Boolean(clipboardData?.files?.length);
+    return extractClipboardFiles(clipboardData).length > 0;
   }
 
   function pad(value) { return String(value).padStart(2, "0"); }
@@ -117,7 +126,7 @@ const QBUpload = (() => {
   }
 
   return {
-    classifyFile, isEditingTarget, shouldInterceptPaste, screenshotName,
+    classifyFile, isEditingTarget, extractClipboardFiles, shouldInterceptPaste, screenshotName,
     prepareClipboardFiles, routeFiles, buildClipboardBatch, runConfirmedPaste,
     resolveUploadPolicy, appendUploadPolicy
   };
@@ -9174,6 +9183,11 @@ if (typeof window !== "undefined" && typeof document !== "undefined") {
     return Boolean(state.status?.mineru || configured.mineru);
   }
 
+  function visionReadReady() {
+    const readiness = state.status?.reader_readiness;
+    return Boolean(readiness && readiness.ready);
+  }
+
   // The backend answers this the same way the reading worker will, so a card can
   // say “no key for the service you chose” before the request instead of after.
   function readerUnavailable() {
@@ -9290,9 +9304,12 @@ if (typeof window !== "undefined" && typeof document !== "undefined") {
     if (routed.unsupported.length) {
       toast(`已跳过 ${routed.unsupported.length} 个不支持的文件`, "error");
     }
+    const pictures = routed.pictures;
+    const others = routed.documents;
+    const singleImageWithVision = pictures.length === 1 && !others.length && visionReadReady();
     let acknowledged = false;
     try { acknowledged = Boolean(sessionStorage.getItem("qb-cloud-upload-ack")); } catch { /* 无存储时每次都提示 */ }
-    const policy = await QBUpload.resolveUploadPolicy({ cloudReady: cloudCutReady(), acknowledged }, () => confirmDialog({
+    const policy = await QBUpload.resolveUploadPolicy({ cloudReady: cloudCutReady() || singleImageWithVision, acknowledged }, () => confirmDialog({
       title: "本机无法切题时，允许云处理吗？",
       text: "资料会先保存在本机并尝试切题。若本机无法切题，允许后才会把原稿发送给已配置的 MinerU，并按现有读题设置使用看图服务或 AI 助手，可能使用服务额度。系统不会预先擦除姓名、手写或批改痕迹。\n\n不允许也能导入，然后从原卷选取题目。此选择适用于本次上传；允许后本窗口后续上传不再重复提示。",
       ok: "允许使用已配置服务",
@@ -9304,8 +9321,6 @@ if (typeof window !== "undefined" && typeof document !== "undefined") {
     }
     const cutOnly = Boolean($("uploadCutOnly")?.checked);
     const uploadPolicy = cutOnly && policy.allowCloud ? Object.freeze({ ...policy, cutOnly: true }) : policy;
-    const pictures = routed.pictures;
-    const others = routed.documents;
     let last = null;
     for (const file of others) {
       const form = new FormData();
@@ -9462,8 +9477,12 @@ if (typeof window !== "undefined" && typeof document !== "undefined") {
     photoUpload.policy = policy;
     photoUpload.materialType = materialType;
     photoUpload.urls = photoUpload.files.map((file) => URL.createObjectURL(file));
+    // 屏幕截图本身锐利清晰，默认不套用针对手机拍纸质卷子的去阴影滤镜；相机照片保持默认开启。
+    const allClipboardScreenshots = photoUpload.files.length > 0
+      && photoUpload.files.every((file) => /^剪贴板截图-/i.test(String(file?.name || "")));
+    if ($("photoEnhance")) $("photoEnhance").checked = !allClipboardScreenshots;
     if ($("photoCloudOption")) {
-      const canCloud = cloudCutReady();
+      const canCloud = cloudCutReady() || (photoUpload.files.length === 1 && visionReadReady());
       $("photoCloudOption").hidden = !canCloud;
       if ($("photoAllowCloud")) $("photoAllowCloud").checked = Boolean(photoUpload.policy.allowCloud);
     }
@@ -9576,7 +9595,7 @@ if (typeof window !== "undefined" && typeof document !== "undefined") {
       toast("请先确认或取消当前这批文件", "error");
       return;
     }
-    const batch = QBUpload.buildClipboardBatch(event.clipboardData.files);
+    const batch = QBUpload.buildClipboardBatch(QBUpload.extractClipboardFiles(event.clipboardData));
     if (!batch.accepted.length) {
       toast("剪贴板中的文件不支持；请选择 PDF、DOCX、JPG、PNG 或 WEBP", "error");
       return;

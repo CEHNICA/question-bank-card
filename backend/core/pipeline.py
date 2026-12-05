@@ -2476,6 +2476,44 @@ def _apply_local_solution_shortening(
     question.save()
 
 
+def _single_image_fallback_item(paper: Paper, group_blocks: list[dict]) -> dict | None:
+    """单张图片/截图未检测到印刷题号时，整图切为第 1 题交由看图读题识别。"""
+    if paper.kind != "image" or len(paper.pages or []) != 1:
+        return None
+    content_blocks = [
+        b
+        for b in group_blocks
+        if int(b.get("page_idx", -1)) == 0
+        and b.get("bbox")
+        and b.get("type") not in segment.NON_CONTENT
+        and (b.get("type") in segment.FIGURE_TYPES or bool(str(b.get("text") or "").strip()))
+    ]
+    if not content_blocks:
+        return None
+    x0 = max(0.0, min(float(b["bbox"][0]) for b in content_blocks) - 12.0)
+    y0 = max(0.0, min(float(b["bbox"][1]) for b in content_blocks) - 12.0)
+    x1 = min(1000.0, max(float(b["bbox"][2]) for b in content_blocks) + 12.0)
+    y1 = min(1000.0, max(float(b["bbox"][3]) for b in content_blocks) + 12.0)
+    if x1 <= x0 or y1 <= y0:
+        x0, y0, x1, y1 = 0.0, 0.0, 1000.0, 1000.0
+    candidates = [
+        {"seq": b.get("seq"), "page_idx": 0, "bbox": list(b["bbox"])}
+        for b in content_blocks
+        if b.get("type") in segment.FIGURE_TYPES
+    ]
+    first_seq = next((b.get("seq") for b in content_blocks if isinstance(b.get("seq"), int) and b["seq"] >= 0), None)
+    return {
+        "number": 1,
+        "section": "",
+        "question_type": "unknown",
+        "regions": [{"page_idx": 0, "bbox": [round(x0, 1), round(y0, 1), round(x1, 1), round(y1, 1)]}],
+        "figure_candidates": candidates,
+        "start": {"source": "single_image", "source_anchor_seq": first_seq},
+        "source_anchor_seq": first_seq,
+        "segmentation_flags": ["单张截图整图切为第 1 题（未检测到印刷题号），请核对范围与识读结果。"],
+    }
+
+
 def _collect_segmentation_items(
     paper: Paper, groups: list[QuestionGroup], *, locate_gaps: bool, page_store: PageStore | ReadOnlyPageStore
 ) -> tuple[list[dict], list[dict], list[str], list[dict]]:
@@ -2580,6 +2618,16 @@ def _collect_segmentation_items(
                 }
             )
         items = segment.build_questions(layout, starts, group_blocks)
+        if not items and len(groups) == 1:
+            manual_pages = {
+                int(p["page_idx"])
+                for p in ((paper.processing_plan or {}).get("pages") or [])
+                if isinstance(p, dict) and p.get("mode") == "manual" and isinstance(p.get("page_idx"), int)
+            }
+            if 0 not in manual_pages:
+                fallback_item = _single_image_fallback_item(paper, group_blocks)
+                if fallback_item is not None:
+                    items = [fallback_item]
         # 切线压在字上（照片里 MinerU 的框偏大）时，挪到两题之间的空白行。
         cuts.snap_cuts(items, page_store.load, layout)
         # 配图印在题目上方、被上一题的范围盖住时，把它改回本题（纯几何，不调模型）。

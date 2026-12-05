@@ -25,6 +25,14 @@ assert.equal(Upload.shouldInterceptPaste(input, { files: [file("卷子.pdf", "ap
 assert.equal(Upload.shouldInterceptPaste(editable, { files: [file("卷子.pdf", "application/pdf")] }), false);
 assert.equal(Upload.shouldInterceptPaste(page, { files: [] }), false);
 assert.equal(Upload.shouldInterceptPaste(page, { files: [file("卷子.pdf", "application/pdf")] }), true);
+assert.equal(
+  Upload.shouldInterceptPaste(page, { files: [], items: [{ kind: "file", getAsFile: () => file("image.png", "image/png") }] }),
+  true
+);
+assert.equal(
+  Upload.extractClipboardFiles({ files: [], items: [{ kind: "file", getAsFile: () => file("image.png", "image/png") }] }).length,
+  1
+);
 
 // 多文件按类型交给原有流程；每一类内部和总清单都保持剪贴板顺序。
 const mixed = [
@@ -75,6 +83,11 @@ assert.equal(screenshots[2].name, "已有名称.webp");
   assert.match(js, /form\.append\("material_type", photoUpload\.materialType\)/);
   assert.match(js, /photoUpload\.policy = policy/);
   assert.match(js, /if \(!\$\("photoDialog"\)\.open\) \$\("photoDialog"\)\.showModal\(\)/);
+  assert.match(js, /allClipboardScreenshots[\s\S]{0,220}\$\("photoEnhance"\)\.checked = !allClipboardScreenshots/);
+  assert.match(js, /visionReadReady\(\)/);
+  const workbenchJs = fs.readFileSync(path.join(__dirname, "eagle", "workbench.js"), "utf8");
+  assert.match(workbenchJs, /function extractEagleClipboardImages\(/);
+  assert.match(workbenchJs, /function handleEagleScreenshotUpload\(/);
 
   console.log("clipboard upload regression checks: OK");
 })().catch((error) => {
