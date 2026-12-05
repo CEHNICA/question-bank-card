@@ -537,6 +537,9 @@ class OneNoteLinkTests(TestCase):
         self.assertNotIn("我的解答", xml_with_img)
         self.assertIn(page_title, xml_with_img)
         self.assertIn("在题有据中打开此题", xml_with_img)
+        self.assertIn(f"题目 ID：{library.short_id_for(self.item.pk)}", xml_with_img)
+        self.assertIn(f"tiyouju://copy/{self.item.pk}", xml_with_img)
+        self.assertIn("复制题目 ID", xml_with_img)
         ET.fromstring(xml_with_img)
 
         self.item.source_filename = "微信图片_2025-10-10_000922_951 等 4 张照片"
@@ -577,6 +580,8 @@ class OneNoteLinkTests(TestCase):
             with self.subTest(document=document):
                 ET.fromstring(document)
                 self.assertIn(backlink, document)
+                self.assertIn(f"tiyouju://copy/{self.item.pk}", document)
+                self.assertIn("复制题目 ID", document)
                 self.assertNotIn("tiyouju://ai-correct", document)
                 self.assertNotIn("AI 订正答案（OpenCode）", document)
         self.assertIn(f"tiyouju://practice/{practice_id}", practice)
@@ -594,6 +599,11 @@ class OneNoteLinkTests(TestCase):
         self.assertEqual(tiyouju_protocol.parse_question_id(f"tiyouju://question/{qid}"), qid)
         self.assertEqual(tiyouju_protocol.parse_question_id(f"tiyouju://question/{qid}/"), qid)
         self.assertIsNone(tiyouju_protocol.parse_question_id("https://example.com/123"))
+        self.assertEqual(
+            tiyouju_protocol.parse_protocol_action(f"tiyouju://copy/{qid}"), {"action": "copy_locator", "q": qid}
+        )
+        self.assertIsNone(tiyouju_protocol.parse_protocol_action("tiyouju://copy/not-a-uuid"))
+        self.assertEqual(tiyouju_protocol.question_short_id(qid), library.short_id_for(qid))
         self.assertEqual(tiyouju_protocol.build_target_url(8769, qid), f"http://127.0.0.1:8769/eagle?q={qid}")
         self.assertEqual(
             tiyouju_protocol.extract_uri_from_argv(["--tiyouju-uri", f"tiyouju://question/{qid}"]),
@@ -627,6 +637,38 @@ class OneNoteLinkTests(TestCase):
         pending = tiyouju_protocol.consume_deep_link()
         self.assertEqual(pending["q"], qid)
         self.assertIsNone(tiyouju_protocol.consume_deep_link())
+
+        with (
+            patch.object(tiyouju_protocol, "copy_text_to_clipboard", return_value=True) as copy_text,
+            patch.object(tiyouju_protocol, "queue_deep_link") as queue,
+        ):
+            action = tiyouju_protocol.dispatch_protocol_action(f"tiyouju://copy/{qid}")
+        self.assertEqual(action, {"action": "copy_locator", "q": qid})
+        copy_text.assert_called_once_with("Q-8762746b")
+        queued = queue.call_args.args[0]
+        self.assertEqual(queued["action"], "copy_locator")
+        self.assertEqual(queued["q"], qid)
+        self.assertEqual(queued["short_id"], "Q-8762746b")
+        self.assertTrue(queued["copied"])
+
+        with (
+            tempfile.TemporaryDirectory() as temp,
+            patch.object(tiyouju_protocol, "_runtime_dirs", return_value=[Path(temp)]),
+        ):
+            tiyouju_protocol.queue_deep_link(queued)
+            pending = tiyouju_protocol.consume_deep_link()
+        self.assertEqual(pending["action"], "copy_locator")
+        self.assertEqual(pending["short_id"], "Q-8762746b")
+        self.assertTrue(pending["copied"])
+
+        # 复制提示只在点击后短时间内有效；过期文件不再在下次打开时弹一次。
+        with (
+            tempfile.TemporaryDirectory() as temp,
+            patch.object(tiyouju_protocol, "_runtime_dirs", return_value=[Path(temp)]),
+        ):
+            stale = {**queued, "ts": time.time() - tiyouju_protocol.COPY_DEEP_LINK_MAX_AGE_SECONDS - 1}
+            (Path(temp) / tiyouju_protocol.DEEP_LINK_NAME).write_text(json.dumps(stale), encoding="utf-8")
+            self.assertIsNone(tiyouju_protocol.consume_deep_link())
 
     def test_open_external_uses_the_default_browser(self):
         with patch("core.library_onenote.os.startfile", create=True) as opened:

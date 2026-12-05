@@ -1,7 +1,8 @@
 """tiyouju:// 自定义协议注册与回跳调起模块。
 
 OneNote 页面中的「在题有据中打开此题」链接使用 `tiyouju://question/<publication_id>`，
-点击时由本模块探测当前正在运行的题有据端口（或按需拉起服务），再打开对应题目页。
+「复制题目 ID」链接使用 `tiyouju://copy/<publication_id>`；点击时由本模块探测当前正在
+运行的题有据端口（或按需拉起服务），再打开对应题目页或把短码写进剪贴板。
 
 安装版（PyInstaller 冻结）没有松散的 .py 脚本可喂给解释器，必须注册成：
 `QuestionBankCard.exe --tiyouju-uri "%1"`，由窗口启动器接手。
@@ -19,6 +20,7 @@ import time
 import urllib.error
 import urllib.parse
 import urllib.request
+import uuid
 import webbrowser
 from pathlib import Path
 
@@ -28,6 +30,8 @@ SCHEME = "tiyouju"
 URI_FLAG = "--tiyouju-uri"
 FALLBACK_PORTS: tuple[int, ...] = (8768, 8769, 8765, 8000)
 DEEP_LINK_NAME = "deep-link.json"
+# 「复制题目 ID」只在点击后短时间内提示；剪贴板已经写好，旧文件不该在下次打开时再报一次。
+COPY_DEEP_LINK_MAX_AGE_SECONDS = 60
 
 SCRIPT_PATH = Path(__file__).resolve()
 BACKEND_DIR = SCRIPT_PATH.parent.parent
@@ -43,6 +47,7 @@ def parse_protocol_action(uri: str) -> dict | None:
 
     支持：
     - tiyouju://question/<uuid>
+    - tiyouju://copy/<uuid>
     - tiyouju://practice/<practice_id>
     - tiyouju://community-auth?token=...&username=...&display_name=...&site=...
     - tiyouju://import-pack?url=...&title=...&pack_id=...
@@ -62,6 +67,13 @@ def parse_protocol_action(uri: str) -> dict | None:
     if host == "question" and path_parts:
         qid = urllib.parse.unquote(path_parts[0]).strip()
         return {"action": "question", "q": qid} if qid else None
+
+    if host == "copy" and len(path_parts) == 1:
+        try:
+            qid = str(uuid.UUID(urllib.parse.unquote(path_parts[0]).strip()))
+        except (ValueError, AttributeError, TypeError):
+            return None
+        return {"action": "copy_locator", "q": qid}
 
     if host == "practice" and len(path_parts) == 1 and re.fullmatch(r"(?:\d{8}-)?[0-9a-f]{12}", path_parts[0]):
         return {"action": "practice", "practice_id": path_parts[0]}
@@ -106,6 +118,80 @@ def parse_question_id(uri: str) -> str | None:
     if action and action.get("action") == "question":
         return str(action.get("q") or "").strip() or None
     return None
+
+
+def question_short_id(publication_id: str, length: int = 8) -> str:
+    """由题目 UUID 生成短定位码，和题库里的 ``Q-xxxxxxxx`` 保持一致。"""
+    hex_id = str(publication_id).replace("-", "").lower()
+    return f"Q-{hex_id[:length]}" if hex_id else ""
+
+
+def copy_text_to_clipboard(text: str) -> bool:
+    """把纯文本写进 Windows 剪贴板。
+
+    OneNote 的「复制题目 ID」链接由协议进程接手，这里没有浏览器用户手势，
+    所以直接走 Win32 剪贴板；失败时返回 False，前端仍会尝试兜底复制。
+    """
+    if sys.platform != "win32":
+        return False
+    try:
+        import ctypes
+        from ctypes import wintypes
+
+        cf_unicode_text = 13
+        gmem_moveable = 0x0002
+        kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
+        user32 = ctypes.WinDLL("user32", use_last_error=True)
+        kernel32.GlobalAlloc.argtypes = [wintypes.UINT, ctypes.c_size_t]
+        kernel32.GlobalAlloc.restype = wintypes.HGLOBAL
+        kernel32.GlobalLock.argtypes = [wintypes.HGLOBAL]
+        kernel32.GlobalLock.restype = wintypes.LPVOID
+        kernel32.GlobalUnlock.argtypes = [wintypes.HGLOBAL]
+        kernel32.GlobalUnlock.restype = wintypes.BOOL
+        kernel32.GlobalFree.argtypes = [wintypes.HGLOBAL]
+        kernel32.GlobalFree.restype = wintypes.HGLOBAL
+        user32.OpenClipboard.argtypes = [wintypes.HWND]
+        user32.OpenClipboard.restype = wintypes.BOOL
+        user32.EmptyClipboard.restype = wintypes.BOOL
+        user32.SetClipboardData.argtypes = [wintypes.UINT, wintypes.HANDLE]
+        user32.SetClipboardData.restype = wintypes.HANDLE
+        user32.CloseClipboard.restype = wintypes.BOOL
+
+        if not user32.OpenClipboard(None):
+            opened = False
+            for _ in range(3):
+                time.sleep(0.05)
+                if user32.OpenClipboard(None):
+                    opened = True
+                    break
+            if not opened:
+                return False
+        try:
+            data = ctypes.create_unicode_buffer(str(text))
+            size = ctypes.sizeof(data)
+            handle = kernel32.GlobalAlloc(gmem_moveable, size)
+            if not handle:
+                return False
+            locked = kernel32.GlobalLock(handle)
+            if not locked:
+                kernel32.GlobalFree(handle)
+                return False
+            try:
+                ctypes.memmove(locked, data, size)
+            finally:
+                kernel32.GlobalUnlock(handle)
+            if not user32.EmptyClipboard():
+                kernel32.GlobalFree(handle)
+                return False
+            if not user32.SetClipboardData(cf_unicode_text, handle):
+                kernel32.GlobalFree(handle)
+                return False
+            return True
+        finally:
+            user32.CloseClipboard()
+    except Exception as exc:  # noqa: BLE001 - 剪贴板失败不能挡住打开软件
+        logger.warning("复制题目 ID 到剪贴板失败: %s", exc)
+        return False
 
 
 def extract_uri_from_argv(argv: list[str] | None) -> str | None:
@@ -183,7 +269,20 @@ def consume_deep_link() -> dict | None:
                 continue
             qid = str(payload.get("q") or "").strip()
             action = str(payload.get("action") or "").strip()
-            if qid:
+            if action == "copy_locator" and qid:
+                try:
+                    age = time.time() - float(payload.get("ts") or 0)
+                except (TypeError, ValueError):
+                    age = 0.0
+                if age <= COPY_DEEP_LINK_MAX_AGE_SECONDS:
+                    found = {
+                        "action": action,
+                        "q": qid,
+                        "short_id": str(payload.get("short_id") or ""),
+                        "copied": bool(payload.get("copied")),
+                        "ts": payload.get("ts"),
+                    }
+            elif qid:
                 found = {"q": qid, "ts": payload.get("ts")}
             elif action in {"import_pack", "community_auth", "practice"}:
                 found = dict(payload)
@@ -246,6 +345,11 @@ def dispatch_protocol_action(uri: str) -> dict | None:
     kind = action.get("action")
     if kind == "question":
         queue_deep_link(action["q"])
+    elif kind == "copy_locator":
+        qid = str(action.get("q") or "").strip()
+        short_id = question_short_id(qid)
+        copied = copy_text_to_clipboard(short_id) if short_id else False
+        queue_deep_link({"action": kind, "q": qid, "short_id": short_id, "copied": copied})
     elif kind == "practice":
         queue_deep_link(action)
     elif kind == "community_auth":

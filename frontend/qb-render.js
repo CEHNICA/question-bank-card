@@ -1348,7 +1348,18 @@
   // ---------------------------------------------------------------- 题面
 
   function displayWidth(value) {
-    const text = String(value ?? "").replace(/\$|\\(?:left|right|,|;|quad)/g, "").replace(/\\[A-Za-z]+/g, "x").replace(/[{}^_]/g, "");
+    const wideCommands = /^\\(?:dfrac|frac|overline|overrightarrow|sqrt|tfrac|underline|underrightarrow)$/;
+    const functionCommands = /^\\(?:arccos|arcsin|arctan|cos|cot|csc|exp|lim|ln|log|max|min|sec|sin|tan)$/;
+    const text = String(value ?? "")
+      .replace(/\$|\\(?:left|right|,|;|quad)/g, "")
+      // 公式命令不能都按一个字符算：\ln 实际有 2 个字母宽，\frac/\sqrt 更宽。
+      // 低估会把四个公式选项硬塞进四列，渲染后 >0 被挤到第二行。
+      .replace(/\\[A-Za-z]+/g, (command) => {
+        if (wideCommands.test(command)) return "xxx";
+        if (functionCommands.test(command)) return "xx";
+        return "x";
+      })
+      .replace(/[{}^_]/g, "");
     let width = 0;
     for (const character of text) width += CJK.test(character) ? 2 : character.trim() ? 1 : 0.5;
     return width;

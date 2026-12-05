@@ -65,6 +65,16 @@ assert.deepEqual(QB.shownOptionKeys({ A: "0个", B: "1个", C: "2个", D: "3个"
 assert.deepEqual(QB.shownOptionKeys({}, [{ slot: "E" }]), ["A", "B", "C", "D", "E"]);
 assert.equal(QB.optionColumns({ A: "0个", B: "1个", C: "2个", D: "3个", E: "4个" }), 5);
 assert.equal(QB.optionColumns({ A: "1", B: "2", C: "3", D: "4" }), 4);
+// 公式命令的实际宽度大于字符数；\ln(...) 若按 4 列会把 >0 挤到第二行。
+assert.equal(
+  QB.optionColumns({
+    A: "\\ln(y-x+1)>0",
+    B: "\\ln(y-x+1)<0",
+    C: "\\ln|x-y|>0",
+    D: "\\ln|x-y|<0",
+  }),
+  2,
+);
 
 // English stems: words stay text (with their spaces); only the maths inside is typeset.
 {

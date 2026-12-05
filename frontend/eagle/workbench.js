@@ -1475,6 +1475,10 @@
           void openOneNotePracticeOrder(data.payload.practice_id);
           return true;
         }
+        if (action === 'copy_locator' && data.q) {
+          void handleProtocolCopyLocator(data);
+          return true;
+        }
         const qid = data && data.q ? String(data.q) : '';
         if (!qid) return false;
         // 本窗口刚交给 OneNote 的题，回链只负责把窗口带回前台。
@@ -6185,14 +6189,52 @@
       return folderSectionMatchesForSpec(q, filterState);
     }
 
-    /**
-     * 判断试题是否已关联 OneNote 笔记
-     * 后端存的字段是下划线（url / page_id / title），旧数据与测试数据可能是驼峰，两种都要认。
-     * 只要有 page_id 也算已关联 —— 否则在拿不到深度链接时会被误判成"未关联"，
-     * 一点进去就重新建页，把 OneNote 里手写的内容覆盖掉。
-     * @param {Object} q 试题对象
-     * @returns {boolean} 是否存在有效的 OneNote 关联
-     */
+    async function writeClipboardText(text) {
+      const value = String(text == null ? '' : text);
+      if (navigator.clipboard && typeof navigator.clipboard.writeText === 'function') {
+        try {
+          await navigator.clipboard.writeText(value);
+          return;
+        } catch (_) {
+          // 回跳深链没有浏览器用户手势，Clipboard API 可能拒绝；继续走 execCommand 兜底。
+        }
+      }
+      const ta = document.createElement('textarea');
+      ta.value = value;
+      ta.style.position = 'fixed';
+      ta.style.opacity = '0';
+      document.body.appendChild(ta);
+      ta.select();
+      const ok = document.execCommand('copy');
+      ta.remove();
+      if (!ok) throw new Error('copy command failed');
+    }
+
+    async function handleProtocolCopyLocator(data) {
+      const qid = String((data && data.q) || '');
+      if (!qid) return;
+      const payload = (data && data.payload) || {};
+      const uuidLike = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+      let shortId = /^Q-[0-9a-f]{8}$/i.test(String(payload.short_id || '')) ? String(payload.short_id) : '';
+      if (!shortId && uuidLike.test(qid)) {
+        const q = questionsData.find(item => item.id === qid);
+        shortId = q ? getQuestionShortId(q) : getQuestionShortId({ id: qid });
+      }
+      if (!shortId) {
+        showToast('无法读取题目 ID', 'error');
+        return;
+      }
+      if (!payload.copied) {
+        try {
+          await writeClipboardText(shortId);
+        } catch {
+          showToast(`复制失败，题目 ID 为 ${shortId}`, 'error');
+          return;
+        }
+      }
+      showToast(`已复制题目 ID ${shortId}，可直接粘贴给 AI Agent`, 'success');
+    }
+
     /**
      * 顶栏关键词：对齐右侧详情里能看见的信息。
      * 题干 / 出处 / 自定义名称·注释·链接 / 已贴标签（含别名拼音）/
@@ -6203,18 +6245,7 @@
       if (!q) return;
       const text = buildQuestionLocatorText(q);
       try {
-        if (navigator.clipboard && typeof navigator.clipboard.writeText === 'function') {
-          await navigator.clipboard.writeText(text);
-        } else {
-          const ta = document.createElement('textarea');
-          ta.value = text;
-          ta.style.position = 'fixed';
-          ta.style.opacity = '0';
-          document.body.appendChild(ta);
-          ta.select();
-          document.execCommand('copy');
-          ta.remove();
-        }
+        await writeClipboardText(text);
         markInspectorLocatorCopied(btnEl);
         showToast(`已复制定位 ${getQuestionShortId(q)}，可直接发给 AI Agent`, 'success');
       } catch {

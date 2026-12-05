@@ -6,6 +6,14 @@
 
 **题卡人工或明确授权的 AI 审核「通过」后自动保存当前版本到题库，不需另点入库**；示例卷不进正式题库。`publish` 旧命令仍兼容，重复执行不新增版本。题库的「修改题目」可直接改题干、选项、题型和已有配图归属/删除，保存保留历史版与原卷，旧组卷不会被静默换版。
 
+## 普通试卷：先判断资料类型，再按题号一次切完
+
+`upload` 默认 `material_type=auto`（约 10 页以上按教材处理）。`papers` / `blocks` 返回的 `structure.page_ranges`、`signals`、`suggested_scopes` 显示题号是否连续；题号重启会进入 `needs_grouping`，讲义/知识点总结会被 `classify_numbering` 拒绝。
+
+判断为普通试卷且用户已授权本次云解析时，直接用 `tiyouju upload <文件> --parse-mode mineru --cut-only --wait`（MCP `upload_paper(parse_mode="mineru", cut_only=true, allow_cloud=true)` + `wait_paper`），让软件按题号和版面一次切出全部原图题卡（`source_image` 黄卡，不识读、不打勾、不入库），随后执行全量 `tiyouju read-cuts <试卷> --wait` 转可编辑文字，不要逐题询问“要不要转文字”。`--wait` 可能提前返回，转完用 `tiyouju cards <试卷> --summary --json` 看 `source_image_mode=0` 确认。
+
+复核时先看 `cards --json` 的 `flags`、`pages`、`cross_page`、`multi_region`、`regions` 与 `paper.notes`，只修跨页、漏切、误切和配图疑点。`needs_grouping` 确认是同一份资料时用 `tiyouju confirm-structure <试卷> --wait`（MCP `confirm_paper_structure`）；确实是多份资料交用户在软件里拆。复杂教辅或自动切题不对时，仍走下一节的 `--scan-only` 助手接管路线。
+
 首次核对或改字前读 [references/question-workflow.md](question-workflow.md)。命令、JSON 字段与 MCP 参数需要时查 [references/commands.md](commands.md)。以下用 `tiyouju` 作简称，实际执行用完整 EXE 路径。
 
 ```powershell

@@ -1141,6 +1141,14 @@
       }, action ? 12000 : (type === 'error' ? 8000 : 2400));
     }
 
+    /**
+     * 判断试题是否已关联 OneNote 笔记
+     * 后端存的字段是下划线（url / page_id / title），旧数据与测试数据可能是驼峰，两种都要认。
+     * 只要有 page_id 也算已关联 —— 否则在拿不到深度链接时会被误判成"未关联"，
+     * 一点进去就重新建页，把 OneNote 里手写的内容覆盖掉。
+     * @param {Object} q 试题对象
+     * @returns {boolean} 是否存在有效的 OneNote 关联
+     */
     function hasQuestionOneNote(q) {
       if (!q || !q.onenote || typeof q.onenote !== 'object') return false;
       return !!(q.onenote.url || q.onenote.page_id || q.onenote.pageId || q.onenote.pageTitle);
