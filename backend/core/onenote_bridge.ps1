@@ -292,20 +292,18 @@ function Find-OneNoteControl($root, $property, $value) {
   return $root.FindFirst([Windows.Automation.TreeScope]::Descendants, $condition)
 }
 
-function Set-OneNoteQuestionViewport($one, [string]$pageId) {
+function Set-OneNoteQuestionViewport($one, [string]$pageId, [switch]$KeepScroll) {
   # The desktop COM API navigates to the page; use the ribbon for zoom.
+  # Do not use $one.Windows.CurrentWindow here: some OneNote installs return null
+  # even while the page is open, which made every zoom attempt fail silently.
   Add-Type -AssemblyName UIAutomationClient, UIAutomationTypes, System.Windows.Forms
-  $window = $one.Windows.CurrentWindow
-  $hwnd = [IntPtr][long]$window.WindowHandle
-  if ([string]$window.CurrentPageId -ne $pageId -or
-      [TiYouJuOneNote.Native]::GetForegroundWindow() -ne $hwnd) { return $false }
+  $hwnd = Get-OneNoteFrameHwnd
+  if ($hwnd -eq [IntPtr]::Zero) { return $false }
   $root = [Windows.Automation.AutomationElement]::FromHandle($hwnd)
   $idProperty = [Windows.Automation.AutomationElement]::AutomationIdProperty
   $selectionItem = [Windows.Automation.SelectionItemPattern]::Pattern
-  $fullPage = [bool]$window.FullPageView
   $previousTab = $null
   try {
-    if ($fullPage) { $window.FullPageView = $false }
     $view = Find-OneNoteControl $root $idProperty 'TabView'
     if (-not $view) { return $false }
     $viewTab = $view.GetCurrentPattern($selectionItem)
@@ -316,31 +314,54 @@ function Set-OneNoteQuestionViewport($one, [string]$pageId) {
     $viewTab.Select()
 
     $zoom = $null
-    for ($i = 0; $i -lt 5 -and -not $zoom; $i++) {
+    for ($i = 0; $i -lt 10 -and -not $zoom; $i++) {
       $zoom = Find-OneNoteControl $root $idProperty 'ZoomClassic'
-      if (-not $zoom) { Start-Sleep -Milliseconds 60 }
+      if (-not $zoom) { Start-Sleep -Milliseconds 100 }
     }
     if (-not $zoom) { return $false }
     $valuePattern = [Windows.Automation.ValuePattern]::Pattern
     $zoomValue = $zoom.GetCurrentPattern($valuePattern)
     if ($zoomValue.Current.Value -notmatch '^161\s*%?$') {
-      $edit = Find-OneNoteControl $zoom ([Windows.Automation.AutomationElement]::ControlTypeProperty) ([Windows.Automation.ControlType]::Edit)
+      $edit = $null
+      for ($i = 0; $i -lt 10 -and -not $edit; $i++) {
+        $edit = Find-OneNoteControl $zoom ([Windows.Automation.AutomationElement]::ControlTypeProperty) ([Windows.Automation.ControlType]::Edit)
+        if (-not $edit) { Start-Sleep -Milliseconds 100 }
+      }
       if (-not $edit) { return $false }
-      $edit.SetFocus()
-      if (-not $edit.Equals([Windows.Automation.AutomationElement]::FocusedElement) -or
-          [TiYouJuOneNote.Native]::GetForegroundWindow() -ne $hwnd -or
-          [string]$window.CurrentPageId -ne $pageId) { return $false }
-      [Windows.Forms.SendKeys]::SendWait('^a161{ENTER}')
-      if ($zoomValue.Current.Value -notmatch '^161\s*%?$') { return $false }
+      $applied = $false
+      try {
+        $editValue = $edit.GetCurrentPattern($valuePattern)
+        if (-not $editValue.Current.IsReadOnly) {
+          # SetValue alone only changes the combo text; Enter commits the page zoom.
+          $edit.SetFocus()
+          if (-not $edit.Equals([Windows.Automation.AutomationElement]::FocusedElement)) {
+            [void](Show-OneNoteForeground)
+            Start-Sleep -Milliseconds 120
+            $edit.SetFocus()
+          }
+          $editValue.SetValue('161%')
+          Start-Sleep -Milliseconds 150
+          [Windows.Forms.SendKeys]::SendWait('{ENTER}')
+          Start-Sleep -Milliseconds 300
+          $applied = ($editValue.Current.Value -match '^161\s*%?$')
+        }
+      } catch {}
+      if (-not $applied) {
+        $edit.SetFocus()
+        if (-not $edit.Equals([Windows.Automation.AutomationElement]::FocusedElement) -or
+            [TiYouJuOneNote.Native]::GetForegroundWindow() -ne $hwnd) { return $false }
+        [Windows.Forms.SendKeys]::SendWait('^a161{ENTER}')
+        if ($zoomValue.Current.Value -notmatch '^161\s*%?$') { return $false }
+      }
     }
   } finally {
     if ($previousTab) {
       try { $previousTab.GetCurrentPattern($selectionItem).Select() } catch {}
     }
-    if ($fullPage) { $window.FullPageView = $true }
   }
 
-  if ([string]$window.CurrentPageId -ne $pageId) { return $false }
+  # Object jumps already place the attempt; keep that scroll position.
+  if ($KeepScroll) { return $true }
   # Ignore the separate scrollbars in the notebook and page lists.
   $pagePane = $null
   foreach ($name in @('OneNote Page', ('OneNote ' + [char]0x9875))) {
@@ -1377,8 +1398,8 @@ try {
       }
       $hasWindow = Has-VisibleOneNoteFrame
       $viewportApplied = $false
-      if ($hasWindow -and -not $objectId) {
-        try { $viewportApplied = [bool](Set-OneNoteQuestionViewport $one $targetId) } catch {}
+      if ($hasWindow) {
+        try { $viewportApplied = [bool](Set-OneNoteQuestionViewport $one $targetId -KeepScroll:([bool]$objectId)) } catch {}
       }
       $data = [ordered]@{ id = $targetId; objectId = $objectId; navigated = $true; object_navigated = $objectNavigated; focused = $focused; has_window = $hasWindow; viewport_applied = $viewportApplied }
     }

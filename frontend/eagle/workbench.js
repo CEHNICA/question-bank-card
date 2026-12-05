@@ -2148,7 +2148,7 @@
               type="button"
               onclick="startOneNoteAttempt('${escapeInlineJsArg(q.id)}')"
               class="px-2 py-0.5 rounded text-xs font-medium bg-emerald-50 text-emerald-700 border border-emerald-200 hover:bg-emerald-100 transition-colors cursor-pointer"
-              title="在当前页右侧空白区追加本题配图并标注今天日期"
+              title="在当前页右侧空白区追加本题配图并标注今天日期 (Ctrl+Shift+M)"
               aria-label="右侧追加今日重做"
             >+</button>
             ` : ''}
@@ -16717,6 +16717,18 @@
                         document.getElementById('qlCopyImageBtn') ||
                         document.getElementById('metaCopyImageBtn');
             copyQuestionImage(targetId, btn);
+          } else {
+            showToast('请先选择或聚焦一道题目', 'info');
+          }
+          return;
+        }
+
+        // Ctrl+Shift+M: 给当前题新建一次 OneNote 练习
+        if (e.ctrlKey && e.shiftKey && !e.altKey && !e.metaKey && (e.key === 'M' || e.key === 'm')) {
+          e.preventDefault();
+          const targetId = currentActiveQuestionId || (filteredQuestions[0] && filteredQuestions[0].id);
+          if (targetId) {
+            void startOneNoteAttempt(targetId);
           } else {
             showToast('请先选择或聚焦一道题目', 'info');
           }

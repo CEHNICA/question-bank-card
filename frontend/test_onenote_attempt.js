@@ -210,3 +210,15 @@ test("部分写入或失败时保留提示且错误 toast 停留时间长于普�
   assert.equal(f.messages[0][1], "error");
   assert.equal(f.messages[0][2]?.label, "知道了");
 });
+
+test("Ctrl+Shift+M 给当前题新建一次 OneNote 练习", () => {
+  const setup = functionSource(html, "setupEventListeners");
+  assert.ok(setup, "应能取到 setupEventListeners");
+  assert.match(
+    setup,
+    /e\.ctrlKey && e\.shiftKey && !e\.altKey && !e\.metaKey && \(e\.key === 'M' \|\| e\.key === 'm'\)/,
+    "Ctrl+Shift+M 应进入新建练习分支",
+  );
+  assert.match(setup, /startOneNoteAttempt\(targetId\)/, "分支应调用 startOneNoteAttempt");
+  assert.match(html, /Ctrl \+ Shift \+ M/, "快捷键说明里应写上 Ctrl+Shift+M");
+});

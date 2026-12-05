@@ -35,8 +35,9 @@ function Get-PageContent($one, $id) {
 }
 function Has-VisibleOneNoteFrame { return $true }
 function Show-OneNoteForeground { return $true }
-function Set-OneNoteQuestionViewport($one, $pageId) {
+function Set-OneNoteQuestionViewport($one, $pageId, [switch]$KeepScroll) {
   if ($f.failViewport) { throw 'fake viewport failure' }
+  $script:KeepScroll = [bool]$KeepScroll
   return ($pageId -eq '{page}')
 }
 $one = New-Object PSObject
@@ -67,7 +68,7 @@ class OneNoteAttemptBridgeTests(SimpleTestCase):
                 HARNESS
                 + r"""
 . ([scriptblock]::Create($body))
-@{data=$data; writes=@($script:Writes); nav=@($script:Nav); reads=$script:Reads} | ConvertTo-Json -Depth 20 -Compress
+@{data=$data; writes=@($script:Writes); nav=@($script:Nav); reads=$script:Reads; keep_scroll=$script:KeepScroll} | ConvertTo-Json -Depth 20 -Compress
 """
             )
             harness = folder / "harness.ps1"
@@ -80,13 +81,15 @@ class OneNoteAttemptBridgeTests(SimpleTestCase):
             self.assertEqual(run.returncode, 0, run.stderr.decode(errors="replace"))
             return json.loads(run.stdout)
 
-    def test_page_navigation_applies_default_viewport_only_to_page_jumps(self):
-        page = self.invoke("navigate", {"id": "{page}"})["data"]
-        self.assertTrue(page["viewport_applied"])
+    def test_page_navigation_applies_default_viewport_to_page_and_attempt_jumps(self):
+        page = self.invoke("navigate", {"id": "{page}"})
+        self.assertTrue(page["data"]["viewport_applied"])
+        self.assertFalse(page["keep_scroll"])
 
-        attempt = self.invoke("navigate", {"id": "{page}", "objectId": "{attempt}"})["data"]
-        self.assertTrue(attempt["object_navigated"])
-        self.assertFalse(attempt["viewport_applied"])
+        attempt = self.invoke("navigate", {"id": "{page}", "objectId": "{attempt}"})
+        self.assertTrue(attempt["data"]["object_navigated"])
+        self.assertTrue(attempt["data"]["viewport_applied"])
+        self.assertTrue(attempt["keep_scroll"])
 
         partial = self.invoke("navigate", {"id": "{page}"}, failViewport=True)["data"]
         self.assertTrue(partial["navigated"])
