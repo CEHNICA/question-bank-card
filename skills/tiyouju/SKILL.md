@@ -15,7 +15,11 @@ tiyouju skill
 
 该命令输出的就是**下面这份手册本身**（逐字读技能包 `skills/tiyouju/` 里的原文件，以 `[tiyouju:skill] end of guide` 结尾）。已经拿到这份手册就不用再运行；需要与最新安装版本对齐时重跑即可。
 
-如果用户发来了题目定位码（如 `Q-c65f1f5f` 或 `[题有据题目 ...]`），直接运行 `tiyouju locate <位置文本>` 即可立即定位题目原文、原卷图片与标签数据。
+收到题号、UUID 或题目定位文本时，按用户要求选入口：
+
+- 读题、解题、提示或查选项：运行 `tiyouju locate <题号> --json`，或调用 `locate_question`。使用题库的 `publication.content.stem` 和 `options`；题面需要配图时再看返回的 `local_images`。
+- 批改手写或复盘笔记：运行 `tiyouju onenote read <题号> --json`，或调用 `read_onenote_note`。一次读取完整题面和关联笔记，先看手写图，再决定是否需要局部放大。用户仅发送题号时，按项目约定或最近对话判断。
+- 已入库题直接复用题库文字。照片、扫描件或原卷需要云解析时，可使用题有据中已配置的 MinerU，并明确授权本次资料上传。批改流程可以直接看 OneNote 图片，无需配置 PaddleOCR。
 
 安装器已自动将 `tiyouju` 目录加入用户 `PATH`，并把本技能与 stdio MCP 配置自动探测写入本机主流国际与国内 AI Agent（包含 **WorkBuddy** `.workbuddy`、**MiniMax Agent** `.minimax` / `MiniMax Agent`、**Trae** 国际/国内版 `.trae-cn`、Cursor、Claude、Codex、Antigravity、Qwen Code、Qoder、通义灵码、CodeBuddy、Kimi、iFlow、OpenClaw 等），同时自动生成现成的拖入式技能包 `%LOCALAPPDATA%\QuestionBankCard\skills\tiyouju-skill.zip`（适用于 **豆包电脑版**「上传技能」、WorkBuddy、MiniMax 桌面版）；若需手动复制 MCP JSON 或单独导出技能包，可运行 `tiyouju mcp-config`、`tiyouju skill-pack` 或 `tiyouju setup-agents`。
 

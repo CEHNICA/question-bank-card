@@ -289,7 +289,7 @@ MCP_TOOLS = [
     ),
     (
         "read_onenote_note",
-        "严格只读提取指定题目所关联的 OneNote 页面文字块与手写墨迹截图，供 AI 总结笔记与提建议。",
+        "只读返回题库的完整题干、选项、题图，以及关联 OneNote 的笔记文字和可选手写截图，供 AI 批改。",
         _schema(
             {
                 "ref": {"type": "string", "description": "Q-xxxxxxxx 短码、UUID 或完整定位文本"},

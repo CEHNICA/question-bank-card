@@ -208,7 +208,15 @@ def show_onenote(result: dict) -> str:
     lines = [
         f"OneNote 笔记：{result.get('title') or '(无标题)'}  （关联题目 {result.get('short_id')} · {result.get('source_filename')} 第 {result.get('number')} 题）"
     ]
-    if result.get("stem_preview"):
+    if "stem" in result:
+        lines.append(f"题干：{result['stem'] or '(无文字题干)'}")
+        options = result.get("options") or {}
+        for key in OPTION_KEYS:
+            if str(options.get(key) or "").strip():
+                lines.append(f"  {key}. {options[key]}")
+        for image in result.get("question_image_paths") or []:
+            lines.append(f"题面原图：{image}")
+    elif result.get("stem_preview"):
         lines.append(f"题干摘要：{result['stem_preview']}")
     text = str(result.get("text") or "").strip()
     lines.append("笔记文字：\n" + text if text else "笔记文字：（当前页以手写墨迹/图片为主，无纯文本）")

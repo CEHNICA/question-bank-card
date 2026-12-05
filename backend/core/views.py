@@ -3994,28 +3994,11 @@ def library_locate(request):
         publication = library.resolve_publication_ref(ref)
     except ValueError as error:
         return _error(str(error), 404)
-    pub_dir = settings.DATA_ROOT / "library" / str(publication.pk)
-    content = publication.content or {}
-    local_images: list[str] = []
-    if pub_dir.is_dir():
-        crop_path = pub_dir / "crop.png"
-        if crop_path.is_file():
-            local_images.append(str(crop_path))
-        for entry in content.get("question_images") or []:
-            if isinstance(entry, dict) and entry.get("file"):
-                p = pub_dir / str(entry["file"])
-                if p.is_file() and str(p) not in local_images:
-                    local_images.append(str(p))
-        for entry in content.get("figures") or []:
-            if isinstance(entry, dict) and entry.get("file"):
-                p = pub_dir / str(entry["file"])
-                if p.is_file() and str(p) not in local_images:
-                    local_images.append(str(p))
     return JsonResponse(
         {
             "publication": library.publication_json(publication),
             "locator": library.question_locator(publication),
-            "local_images": local_images,
+            "local_images": library.question_image_paths(publication),
         }
     )
 

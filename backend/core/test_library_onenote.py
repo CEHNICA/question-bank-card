@@ -1036,6 +1036,9 @@ class OneNoteLinkTests(TestCase):
             img_path = Path(tmp_root) / "cache" / "onenote_read" / str(self.item.id) / "onenote-step-1.png"
             img_path.parent.mkdir(parents=True, exist_ok=True)
             img_path.write_bytes(_sample_png_bytes(300, 120))
+            source_image = Path(tmp_root) / "library" / str(self.item.id) / "crop.png"
+            source_image.parent.mkdir(parents=True, exist_ok=True)
+            source_image.write_bytes(_sample_png_bytes(300, 120))
             mock_export.return_value = [img_path]
             mock_call.return_value = {
                 "id": "{page-ro}",
@@ -1057,7 +1060,9 @@ class OneNoteLinkTests(TestCase):
                     "section_name": "导数压轴",
                 }
             }
-            self.item.save(update_fields=["extras"])
+            stem = "已知函数的条件。" * 22
+            self.item.content = {**self.item.content, "stem": stem, "options": {"A": "$x>0$", "B": "$x<0$"}}
+            self.item.save(update_fields=["extras", "content"])
 
             list_resp = self.client.get("/api/library/onenote/notes?q=导数")
             self.assertEqual(list_resp.status_code, 200)
@@ -1078,6 +1083,9 @@ class OneNoteLinkTests(TestCase):
             self.assertEqual(len(read_body["blocks"]), 2)
             self.assertEqual(read_body["image_paths"], [str(img_path)])
             self.assertEqual(read_body["image_warning"], "")
+            self.assertEqual(read_body["stem"], stem)
+            self.assertEqual(read_body["options"], {"A": "$x>0$", "B": "$x<0$"})
+            self.assertEqual(read_body["question_image_paths"], [str(source_image)])
 
             # 图片导出失败时仍保留文字结果并附 image_warning
             mock_export.side_effect = library_onenote.OneNoteError("未安装桌面版 OneNote")

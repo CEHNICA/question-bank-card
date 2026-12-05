@@ -28,6 +28,18 @@ BASE_OPTION_KEYS = ("A", "B", "C", "D")
 EXTRA_OPTION_KEYS = ("E", "F", "G", "H")
 
 
+def question_image_paths(publication: PublishedQuestion) -> list[str]:
+    """Return the local original crop and saved question figures in reading order."""
+    directory = settings.DATA_ROOT / "library" / str(publication.pk)
+    content = publication.content if isinstance(publication.content, dict) else {}
+    paths = [directory / "crop.png"]
+    for field in ("question_images", "figures"):
+        for entry in content.get(field) or []:
+            if isinstance(entry, dict) and entry.get("file"):
+                paths.append(directory / str(entry["file"]))
+    return list(dict.fromkeys(str(path) for path in paths if path.is_file()))
+
+
 def option_content(options: dict | None, *, plain: bool = False) -> dict:
     options = options or {}
     text = prose.plain_markup if plain else (lambda value: value)
