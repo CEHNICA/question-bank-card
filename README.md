@@ -8,7 +8,7 @@
 
 <p align="center">
   <a href="https://github.com/CEHNICA/question-bank-card/releases/latest">
-    <img src="https://img.shields.io/badge/release-v2.3.6-2f9668?style=flat-square" alt="Release v2.3.6" />
+    <img src="https://img.shields.io/badge/release-v3.0.0-2f9668?style=flat-square" alt="Release v3.0.0" />
   </a>
   <img src="https://img.shields.io/badge/platform-Windows%2010%2F11-163f3a?style=flat-square" alt="Windows 10/11" />
   <a href="LICENSE">
@@ -135,7 +135,7 @@
 
 ### 1. Windows 安装与启动
 
-- **图形安装版 / 便携版**：前往 [题有据官网](https://tiyouju.com/#download) 或 [GitHub Releases](https://github.com/CEHNICA/question-bank-card/releases/latest) 下载 `TiYouJu-Setup-2.3.6.exe`（推荐）或免安装便携压缩包 `QuestionBankCard-2.3.6-portable.zip`。
+- **图形安装版 / 便携版**：前往 [题有据官网](https://tiyouju.com/#download) 或 [GitHub Releases](https://github.com/CEHNICA/question-bank-card/releases/latest) 下载 `TiYouJu-Setup-3.0.0.exe`（推荐）或免安装便携压缩包 `QuestionBankCard-3.0.0-portable.zip`。
 - **PowerShell 一行安装**：
 
 ```powershell

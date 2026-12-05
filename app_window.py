@@ -1149,10 +1149,7 @@ class _OwnWindowApi:
             return {"ok": False, "empty": True}
         if max(image.size) > 3200:
             scale = 3200 / max(image.size)
-            image = image.resize(
-                (max(1, int(image.width * scale)), max(1, int(image.height * scale))),
-                Image.LANCZOS,
-            )
+            image = image.resize((max(1, int(image.width * scale)), max(1, int(image.height * scale))), Image.LANCZOS)
         buffer = io.BytesIO()
         try:
             image.convert("RGB").save(buffer, format="PNG")
@@ -1975,6 +1972,12 @@ def _handle_protocol_uri(uri: str) -> int:
     action = tiyouju_protocol.dispatch_protocol_action(uri)
     question_id = str(action.get("q") or "").strip() if action and action.get("action") == "question" else None
     action_name = str(action.get("action") or "") if action else ""
+
+    if action_name == "copy_locator":
+        # 复制定位码只写剪贴板：不把题有据窗口拉到前台，也不改变 OneNote 的
+        # 当前页和滚动位置。旧版这里对所有动作都调 _focus_running_window。
+        print(f"协议回跳：只复制定位码 q={question_id}，不切换窗口", flush=True)
+        return 0
 
     existing = launcher._running_instance()
     if existing:

@@ -345,73 +345,35 @@ function Find-OneNoteControl($root, $property, $value) {
   return $root.FindFirst([Windows.Automation.TreeScope]::Descendants, $condition)
 }
 
+function Set-OneNoteZoomByKeyboard {
+  # OneNote 2016/2019 does not expose ZoomClassic to UI Automation on every
+  # build (the frame can have an empty accessibility tree).  The View-tab
+  # shortcuts work anyway: go to the minimum, then step up to about 160%.
+  try {
+    if (-not (Show-OneNoteForeground)) { return $false }
+    Start-Sleep -Milliseconds 150
+    for ($i = 0; $i -lt 30; $i++) {
+      [Windows.Forms.SendKeys]::SendWait('^%{SUBTRACT}')
+      Start-Sleep -Milliseconds 30
+    }
+    for ($i = 0; $i -lt 14; $i++) {
+      [Windows.Forms.SendKeys]::SendWait('^%{ADD}')
+      Start-Sleep -Milliseconds 40
+    }
+    return $true
+  } catch {
+    return $false
+  }
+}
+
 function Set-OneNoteQuestionViewport($one, [string]$pageId, [switch]$KeepScroll) {
-  # The desktop COM API navigates to the page; use the ribbon for zoom.
-  # Do not use $one.Windows.CurrentWindow here: some OneNote installs return null
-  # even while the page is open, which made every zoom attempt fail silently.
+  # The desktop COM API navigates to the page; use the View-tab shortcuts for
+  # zoom.  UI Automation's ZoomClassic is missing on some OneNote builds.
   Add-Type -AssemblyName UIAutomationClient, UIAutomationTypes, System.Windows.Forms
   $hwnd = Get-OneNoteFrameHwnd
   if ($hwnd -eq [IntPtr]::Zero) { return $false }
+  if (-not (Set-OneNoteZoomByKeyboard)) { return $false }
   $root = [Windows.Automation.AutomationElement]::FromHandle($hwnd)
-  $idProperty = [Windows.Automation.AutomationElement]::AutomationIdProperty
-  $selectionItem = [Windows.Automation.SelectionItemPattern]::Pattern
-  $previousTab = $null
-  try {
-    $view = Find-OneNoteControl $root $idProperty 'TabView'
-    if (-not $view) { return $false }
-    $viewTab = $view.GetCurrentPattern($selectionItem)
-    $tabList = $viewTab.Current.SelectionContainer
-    $tabs = $tabList.GetCurrentPattern([Windows.Automation.SelectionPattern]::Pattern)
-    $selectedTabs = $tabs.Current.GetSelection()
-    if ($selectedTabs.Length -gt 0) { $previousTab = $selectedTabs[0] }
-    $viewTab.Select()
-
-    $zoom = $null
-    for ($i = 0; $i -lt 10 -and -not $zoom; $i++) {
-      $zoom = Find-OneNoteControl $root $idProperty 'ZoomClassic'
-      if (-not $zoom) { Start-Sleep -Milliseconds 100 }
-    }
-    if (-not $zoom) { return $false }
-    $valuePattern = [Windows.Automation.ValuePattern]::Pattern
-    $zoomValue = $zoom.GetCurrentPattern($valuePattern)
-    if ($zoomValue.Current.Value -notmatch '^161\s*%?$') {
-      $edit = $null
-      for ($i = 0; $i -lt 10 -and -not $edit; $i++) {
-        $edit = Find-OneNoteControl $zoom ([Windows.Automation.AutomationElement]::ControlTypeProperty) ([Windows.Automation.ControlType]::Edit)
-        if (-not $edit) { Start-Sleep -Milliseconds 100 }
-      }
-      if (-not $edit) { return $false }
-      $applied = $false
-      try {
-        $editValue = $edit.GetCurrentPattern($valuePattern)
-        if (-not $editValue.Current.IsReadOnly) {
-          # SetValue alone only changes the combo text; Enter commits the page zoom.
-          $edit.SetFocus()
-          if (-not $edit.Equals([Windows.Automation.AutomationElement]::FocusedElement)) {
-            [void](Show-OneNoteForeground)
-            Start-Sleep -Milliseconds 120
-            $edit.SetFocus()
-          }
-          $editValue.SetValue('161%')
-          Start-Sleep -Milliseconds 150
-          [Windows.Forms.SendKeys]::SendWait('{ENTER}')
-          Start-Sleep -Milliseconds 300
-          $applied = ($editValue.Current.Value -match '^161\s*%?$')
-        }
-      } catch {}
-      if (-not $applied) {
-        $edit.SetFocus()
-        if (-not $edit.Equals([Windows.Automation.AutomationElement]::FocusedElement) -or
-            [TiYouJuOneNote.Native]::GetForegroundWindow() -ne $hwnd) { return $false }
-        [Windows.Forms.SendKeys]::SendWait('^a161{ENTER}')
-        if ($zoomValue.Current.Value -notmatch '^161\s*%?$') { return $false }
-      }
-    }
-  } finally {
-    if ($previousTab) {
-      try { $previousTab.GetCurrentPattern($selectionItem).Select() } catch {}
-    }
-  }
 
   # Object jumps already place the attempt; keep that scroll position.
   if ($KeepScroll) { return $true }

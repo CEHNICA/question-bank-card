@@ -897,15 +897,6 @@ def backlink_url(publication: PublishedQuestion) -> str:
     return f"{BACKLINK_SCHEME}://question/{publication.pk}"
 
 
-def copy_locator_url(publication: PublishedQuestion) -> str:
-    """OneNote 页面里「复制题目 ID」的链接。
-
-    点击后由协议处理进程直接把短码写进 Windows 剪贴板，不必先打开题库页；
-    在 OneNote 里做题时也能一键把 ``Q-xxxxxxxx`` 发给 AI Agent。
-    """
-    return f"{BACKLINK_SCHEME}://copy/{publication.pk}"
-
-
 def _span(text: str, *, size: str = "11.0pt", color: str = "#1E293B", bold: bool = False) -> str:
     """OneNote 文本节点里实际生效的是这一小段 HTML。"""
     weight = "font-weight:bold;" if bold else ""
@@ -916,28 +907,16 @@ def _question_rows(publication: PublishedQuestion, png: bytes | None, *, header_
     """构造一组 OneNote Outline 内部的行（回跳链接、可选刷次标头与题面图/文字兜底）。"""
     content = publication.content or {}
     link = html.escape(backlink_url(publication), quote=True)
-    copy_link = html.escape(copy_locator_url(publication), quote=True)
-    short_id = library.short_id_for(publication.pk)
-    identity = (
-        f"{_span(f'题目 ID：{short_id}', size='10.0pt', color='#64748B')}"
-        f'&nbsp;&nbsp;<a href="{copy_link}">{_span("复制题目 ID", size="10.0pt", color="#047857")}</a>'
-    )
     rows: list[str] = []
     if header_label:
         rows.append(
             _text_oe(
                 f"{_span(header_label, size='11.0pt', color='#047857', bold=True)}"
                 f'&nbsp;&nbsp;<a href="{link}">{_span("在题有据中打开此题", size="10.0pt", color="#4B5563")}</a>'
-                f"&nbsp;&nbsp;·&nbsp;&nbsp;{identity}"
             )
         )
     else:
-        rows.append(
-            _text_oe(
-                f'<a href="{link}">{_span("在题有据中打开此题", size="10.0pt", color="#4B5563")}</a>'
-                f"&nbsp;&nbsp;·&nbsp;&nbsp;{identity}"
-            )
-        )
+        rows.append(_text_oe(f'<a href="{link}">{_span("在题有据中打开此题", size="10.0pt", color="#4B5563")}</a>'))
 
     if png:
         rows.append(_image_oe(png))
@@ -1598,7 +1577,7 @@ def open_practice(question_ids: list[str], *, practice_id: str = "") -> dict:
         for qid in question_ids:
             publication = publications[qid]
             note = (publication.extras or {}).get("onenote") or {}
-            title = f"第 {publication.number} 题 · {library.short_id_for(qid)}"
+            title = f"第 {publication.number} 题"
             titles[qid] = title
             saved_page_id = str(practice_pages.get(qid) or "")
             # 已经有练习页的题不再重新渲染题面、重新拼整份页面 XML；
@@ -2417,7 +2396,7 @@ def onenote_practice_detail_view(request: HttpRequest, practice_id: str) -> Json
             "items": [
                 {
                     "id": qid,
-                    "label": f"第 {data[qid].number} 题 · {library.short_id_for(qid)}",
+                    "label": f"第 {data[qid].number} 题",
                     "preview": " ".join(str((data[qid].content or {}).get("stem") or "").split())[:100],
                 }
                 for qid in state["ids"]

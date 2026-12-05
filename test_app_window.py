@@ -134,11 +134,29 @@ class OwnWindowFullscreenTests(unittest.TestCase):
 
     def test_read_clipboard_image_is_not_exposed_to_external_pages(self):
         api = app_window._OwnWindowApi()
-        api.bind(SimpleNamespace(fullscreen=False, toggle_fullscreen=Mock(), get_current_url=lambda: "https://example.com/"))
+        api.bind(
+            SimpleNamespace(fullscreen=False, toggle_fullscreen=Mock(), get_current_url=lambda: "https://example.com/")
+        )
         with patch("PIL.ImageGrab.grabclipboard") as grab:
             result = api.read_clipboard_image()
         self.assertEqual(result, {"ok": False})
         grab.assert_not_called()
+
+
+class ProtocolUriTests(unittest.TestCase):
+    def test_copy_locator_does_not_bring_the_app_forward(self):
+        with (
+            patch("core.tiyouju_protocol.ensure_registered"),
+            patch(
+                "core.tiyouju_protocol.dispatch_protocol_action",
+                return_value={"action": "copy_locator", "q": "abc"},
+            ),
+            patch.object(app_window.launcher, "_running_instance") as running,
+            patch.object(app_window, "_focus_running_window") as focus,
+        ):
+            self.assertEqual(app_window._handle_protocol_uri("tiyouju://copy/abc"), 0)
+        focus.assert_not_called()
+        running.assert_not_called()
 
 
 class CredentialTests(unittest.TestCase):

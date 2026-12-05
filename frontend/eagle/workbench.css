@@ -3929,6 +3929,22 @@
 
     /* ===== 试题篮组卷弹窗：右上角操作区（预览 + 悬停展开的导出菜单）与状态条 =====
        工作台的 tailwind.css 是预编译子集，新增样式一律写在这里，不依赖新的工具类名。 */
+    /* 窗口矮或界面放大时，92vh 加外层 16px 内边距会超过视口，顶部按钮被裁掉。
+       外层是 fixed inset-0 + p-4，所以 100% 就是“视口减内边距”；
+       标题栏和状态条锁住，按钮不再被压扁。 */
+    #basketExportModal > div {
+      max-height: 100%;
+    }
+    #basketPreviewModal .pvm-shell {
+      height: 100%;
+      max-height: 100%;
+    }
+    #basketExportModal .bkm-head,
+    #basketPreviewModal .pvm-head,
+    #basketExportModal .bkm-status,
+    #basketPreviewModal .pvm-status {
+      flex: 0 0 auto;
+    }
     #basketExportModal .bkm-actions { display: flex; align-items: center; gap: 8px; }
     #basketExportModal .bkm-btn {
       display: inline-flex; align-items: center; justify-content: center; gap: 6px;

@@ -629,9 +629,9 @@ class OneNoteLinkTests(TestCase):
         self.assertNotIn("我的解答", xml_with_img)
         self.assertIn(page_title, xml_with_img)
         self.assertIn("在题有据中打开此题", xml_with_img)
-        self.assertIn(f"题目 ID：{library.short_id_for(self.item.pk)}", xml_with_img)
-        self.assertIn(f"tiyouju://copy/{self.item.pk}", xml_with_img)
-        self.assertIn("复制题目 ID", xml_with_img)
+        self.assertNotIn("题目 ID", xml_with_img)
+        self.assertNotIn("复制题目 ID", xml_with_img)
+        self.assertNotIn(f"tiyouju://copy/{self.item.pk}", xml_with_img)
         ET.fromstring(xml_with_img)
 
         self.item.source_filename = "微信图片_2025-10-10_000922_951 等 4 张照片"
@@ -672,8 +672,9 @@ class OneNoteLinkTests(TestCase):
             with self.subTest(document=document):
                 ET.fromstring(document)
                 self.assertIn(backlink, document)
-                self.assertIn(f"tiyouju://copy/{self.item.pk}", document)
-                self.assertIn("复制题目 ID", document)
+                self.assertNotIn(f"tiyouju://copy/{self.item.pk}", document)
+                self.assertNotIn("复制题目 ID", document)
+                self.assertNotIn("题目 ID", document)
                 self.assertNotIn("tiyouju://ai-correct", document)
                 self.assertNotIn("AI 订正答案（OpenCode）", document)
         self.assertIn(f"tiyouju://practice/{practice_id}", practice)
