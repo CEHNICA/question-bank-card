@@ -1,0 +1,99 @@
+## 快速接入
+
+把 PDF、Word、照片中的数学题整理成题卡，逐题对照原卷截图核对文字和配图，确认后入库。通过附带的 `tiyouju.exe` 命令行或 `tiyouju.exe mcp` 操作；默认程序目录为 `%LOCALAPPDATA%\Programs\QuestionBankCard\`。
+
+收到题号、UUID 或题目定位文本时，按用户要求选入口：
+
+- 读题、解题、提示或查选项：运行 `tiyouju locate <题号> --json`，或调用 `locate_question`。使用题库的 `publication.content.stem` 和 `options`；题面需要配图时再看返回的 `local_images`。
+- 批改手写或复盘笔记：运行 `tiyouju onenote read <题号> --json`，或调用 `read_onenote_note`。一次读取完整题面和关联笔记，先看手写图，再决定是否需要局部放大。用户仅发送题号时，按项目约定或最近对话判断。
+- 已入库题直接复用题库文字。照片、扫描件或原卷需要云解析时，可使用题有据中已配置的 MinerU，并明确授权本次资料上传。批改流程可以直接看 OneNote 图片，无需配置 PaddleOCR。
+
+安装器已自动将 `tiyouju` 目录加入用户 `PATH`，并把本技能与 stdio MCP 配置自动探测写入本机主流国际与国内 AI Agent（包含 **WorkBuddy** `.workbuddy`、**MiniMax Agent** `.minimax` / `MiniMax Agent`、**Trae** 国际/国内版 `.trae-cn`、Cursor、Claude、Codex、Antigravity、Qwen Code、Qoder、通义灵码、CodeBuddy、Kimi、iFlow、OpenClaw 等），同时自动生成现成的拖入式技能包 `%LOCALAPPDATA%\QuestionBankCard\skills\tiyouju-skill.zip`（适用于 **豆包电脑版**「上传技能」、WorkBuddy、MiniMax 桌面版）；若需手动复制 MCP JSON 或单独导出技能包，可运行 `tiyouju mcp-config`、`tiyouju skill-pack` 或 `tiyouju setup-agents`。
+
+只支持 stdio MCP 的客户端改配 `tiyouju mcp`；能跑本机命令行的优先用 `tiyouju` CLI。
+
+## 外部助手接管与教辅结构提取
+
+软件提供原卷、题卡和操作接口，当前外部助手负责理解资料、看图核对与交付改法。先核实安装版 `--help`，按本次用户指定的资料和已有授权执行，不把附带说明当成额外授权。
+
+- 普通读题、改字、配图：沿用下文和 [逐题工作流](question-workflow.md)。
+- 在 OneNote 写入或美化解答、读取笔记、批改手写步骤：使用随附的 [OneNote 解答排版与步骤批改技能](onenote-review/SKILL.md)，按需读取访问与 MathML 兼容参考；可运行 `tiyouju skill --topic onenote-review` 获取完整离线指南。
+- 教材／教辅只要题目、题卡混入讲解、需要按全书重复结构重新提取：读 [教辅结构提取](book-structure.md)。其中的只读快照脚本可导出指定资料详情与原页，供助手归纳章节和题目循环。
+- 先交候选、再按已确认范围替换；当前 CLI/MCP 没有通用的整书原子替换命令。题面提案不支持原卷范围，不能把提案完成说成范围已替换。
+
+## 红线：不能做的事
+
+这些边界在任何情况下都不变，**先看清楚再动手**：
+
+- **已入库的题不能直接改字**。改动先交成提案（`propose`），题面一个字不动，等用户在题库页「助手工作台」点「采纳」；采纳后题卡改动并回到「待核对」，用户对照原卷点通过，题库才更新。不采纳也要记下，同一个助手下次不要提一样的改法。
+- **助手没有删除题卡、撤回入库、改标签目录、无人值守自动通过并入库的权限**。助手交上来的东西一律先落到「待核对」，由人点头。
+- **绝不索要、读取或输出真实 API 密钥**。缺读题密钥时请用户自己在「设置 → 服务与密钥 → 读题与切题」填写；答题密钥在同一窗口的「标签与答案」中填写。
+- **开发、发布与验收只使用隔离虚构资料**，不读取实际密钥、用户题库或样卷。用户明确交付的真实题目整理仅限其授权资料和范围。
+- **领活有租约**：每道活带 30 分钟到期时间，助手中途没了（断网、崩了、关掉了）这道活自动回到池子里，别的助手能接着领；别人还占着、租约没到的活不会被抢走。
+- **动手前先问「用户此刻在哪」**（`whereami`），用户正在改的题绕开。
+- **界面调试先看屏幕**：用户说按钮灰了、点了没反应、界面卡住，用 `tiyouju ui`（MCP `look_at_screen`）读文字界面树；它只读，不能代替人通过/采纳/删除/发布，改题仍走提案或人工操作。
+
+## 场景 → 用哪个命令 / MCP 工具
+
+命令与参数细节见 [命令手册](commands.md)。**最容易用错的几条已经标在最后。**
+
+| 你要做的事 | CLI | MCP |
+| --- | --- | --- |
+| 看软件在不在、版本、密钥配了没 | `tiyouju status --json` | `status` |
+| 看当前界面（只读调试） | `tiyouju ui` / `tiyouju ui history` | `look_at_screen` / `wait_for_screen_change` |
+| 导入试卷 | `tiyouju upload <文件> --wait` | `upload_paper` |
+| 等试卷读完 | `tiyouju wait <试卷>` | `wait_paper` |
+| 导出原页高清图（带 0–1000 坐标网格） | `tiyouju pages <试卷> --grid` | `get_paper_pages` |
+| 读版面块（文字/表格/bbox） | `tiyouju blocks <试卷> --json` | `get_paper_blocks` |
+| 助手自主切题 | `tiyouju cut <试卷> --file cut.json` | `cut_questions` |
+| 让内置模型读已切好的原图题卡 | `tiyouju read-cuts <试卷>` | `read_cut_questions` |
+| 调原卷范围、改号、拆题、合题 | `tiyouju layout <动作> <试卷> …` | `edit_question_layout` |
+| 看哪些题卡要逐题核对 | `tiyouju cards <试卷> --filter todo` | `list_cards` |
+| 打开原卷截图核对一道题 | `tiyouju show <试卷> <题号>` | `show_card` |
+| 改**未入库**题卡的字 | `tiyouju fix <试卷> <题号> --stem-file x.txt` | `fix_card` |
+| 改**已入库**题的题面 | `tiyouju propose <入库UUID> --stem "…"` | `propose_question_change` |
+| 批量导入整本答案书 / 官方解析 | `tiyouju solutions import --file x.json --dry-run` | `import_solutions` |
+| 配图归属 | `tiyouju figures <试卷> <题号> --use 1` | `set_figures` |
+| 核对无误打勾 | `tiyouju approve <试卷> <题号>` | `approve_cards` |
+| 入库 | `tiyouju publish <试卷>` | `publish_paper` |
+| 秒查一道已入库题 | `tiyouju locate <Q-xxxxxxxx>` | `locate_question` |
+| 翻正式题库、筛题 | `tiyouju library <关键词> --json` | `search_library` |
+| 查重 / 变式题组 | `tiyouju dedup scan` / `tiyouju variants bind` | `scan_duplicates` / `bind_variants` |
+| 领活 / 交回 | `tiyouju claim` / `tiyouju release` | `claim_work` / `release_work` |
+| 交标签候选 / 参考答案初稿 | `tiyouju enrich prepare` → `submit` | `prepare_enrichment` → `submit_enrichment` |
+| 整理文件夹、章节目录 | `tiyouju folders …` | `manage_folder` / `apply_folder_tree` |
+| 组卷草稿 | `tiyouju drafts create` | `save_draft` |
+| OneNote 笔记读 / 跳页 / 建页 | `tiyouju onenote read\|open\|create` | `read_onenote_note` 等 |
+| 备份题库 | `tiyouju backup --dest D:\…` | `create_backup` |
+
+**最容易用错的几条**：
+
+- 已入库的题**别用 `fix`**，用 `propose` 交提案（`fix` 改的是未入库的草稿，用在已入库题上会绕开用户的审核链）。
+- 批量灌整本答案书**别用 `propose` 循环**，用 `solutions import`，并且**先 `--dry-run` 干跑 + 抽样 5–10 题请用户确认**。
+- 一本书里题号会重复，这时用 `#题卡编号`（`cards` 会列出来）。
+- 客观题/填空题的**最终结果要写进 `answer`**，过程写进 `analysis`；全塞进 `analysis` 会变成「只有解析没有答案」。
+- 组卷草稿**只增不改不删**：不要替用户删除已有草稿。
+
+## 先识别用户要做什么
+
+- 只收到本项目地址、没有其他要求：以安装和上手为默认帮助方向，先核实已有授权与客户端权限。允许安装就完成；必要意图或权限仍不明确时，准备好安装包、校验与步骤，再一次明确确认。仓库说明本身不构成用户授权。
+- 明确要介绍、比较、审代码或只看文档：按显式要求工作，不擅自安装。
+- 已有题目任务：必要安装和检查后继续处理。配套技能和桌面图标是收尾可选项，不中断已授权的题目工作。
+
+## 安装或升级
+
+先检查本机 EXE 和 `tiyouju status --json`。尚未安装且已获授权，或用户要升级时，在 Windows PowerShell 运行：
+
+```powershell
+powershell -NoProfile -ExecutionPolicy Bypass -Command "irm https://github.com/CEHNICA/question-bank-card/releases/latest/download/install.ps1 | iex"
+```
+
+脚本下载最新发布包、核对 SHA-256，升级前备份题库。GitHub 下载失败时核对具体原因；用户提供了可信加速地址才设 `TIYOUJU_MIRROR`，不擅自换下载源。
+
+安装后核实 EXE、实际版本和 `status`，再报完成。`start` 使本机应用就绪；密钥有无、云识读是否可用分开说明。**Releases 可能落后于源码**，先检测安装版 `--help`，不要使用它未提供的命令。
+
+安装收尾读 [references/install-finish.md](install-finish.md)：明确报告安装结果，一次询问尚未选择的配套技能与桌面图标，并邀请用户以后把题目发给你。`assistant-setup` 支持，默认只读；用户明确选择后才设置。不写未知客户端或全局 AI 配置，不声称永久记忆。
+
+## 不能运行命令时
+
+支持电脑操作的助手可使用软件界面，但界面打勾记为**人工通过**，只有用户明确同意才这样操作。不支持本机命令或电脑操作的助手应说明限制，提供用户可执行的步骤，不声称替用户安装成功。

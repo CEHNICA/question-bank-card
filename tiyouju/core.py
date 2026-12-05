@@ -52,7 +52,7 @@ ACTIVE = {"queued", "parsing", "segmenting", "reading"}
 FILTERS = ("all", "todo", "green", "approved", "ai", "human")
 
 # 接管指南的正文来源：技能包里的原文件，手册只有一份。
-GUIDE_FILES = ("SKILL.md", "references/commands.md", "references/question-workflow.md", "references/install-finish.md")
+GUIDE_FILES = ("SKILL.md", "references/assistant-operations.md", "references/intake-review.md", "references/library-operations.md", "references/commands.md", "references/question-workflow.md", "references/install-finish.md")
 
 # Exit codes an agent can branch on.
 EXIT_ERROR = 1
