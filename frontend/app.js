@@ -1091,7 +1091,7 @@ if (typeof window !== "undefined" && typeof document !== "undefined") {
   }
 
   function saveReviewState() {
-    if (!state.paperId) return;
+    if (!state.paperId || (state.paper && state.paper.id !== state.paperId)) return;
     try {
       const saved = storedReviewContexts();
       saved.activePaperId = state.paperId;
@@ -1747,8 +1747,10 @@ if (typeof window !== "undefined" && typeof document !== "undefined") {
 
   // ---------------------------------------------------------------- 当前试卷
 
+  let paperSelectToken = 0;
   async function selectPaper(id) {
     if (state.paperId !== id && !(await discardEdits())) return;
+    const selectToken = ++paperSelectToken;
     const changedPaper = state.paperId !== id;
     if (changedPaper) saveReviewState();
     if (finishedUnseen.delete(id)) document.title = QBNotify.title(BASE_TITLE, finishedUnseen.size);
@@ -1762,6 +1764,8 @@ if (typeof window !== "undefined" && typeof document !== "undefined") {
       state.autoExpanded.clear();
       state.filter = "all";
       state.current = null;
+      deferredFigureRefresh = false;
+      lastViewerRenderKey = "";
       const url = new URL(window.location.href);
       url.searchParams.set("paper", id);
       url.searchParams.delete("document");
@@ -1786,6 +1790,7 @@ if (typeof window !== "undefined" && typeof document !== "undefined") {
       cards.classList.remove("is-loading");
       cards.removeAttribute("aria-busy");
     }
+    if (selectToken !== paperSelectToken || state.paperId !== id) return;
     if (changedPaper) {
       const saved = readReviewState(id);
       if (saved) restoreReviewState(saved);
@@ -1800,10 +1805,13 @@ if (typeof window !== "undefined" && typeof document !== "undefined") {
     if ($("pageDialog").open) closePageDialog();
     clearTimeout(state.pollTimer);
     clearTimeout(state.figureJobTimer);
+    if (typeof R?.renderInBatches === "function") R.renderInBatches([], () => {}, { channel: "cards" });
     state.paperId = null;
     state.paper = null;
     state.questions = [];
     state.current = null;
+    deferredFigureRefresh = false;
+    lastViewerRenderKey = "";
     state.rendered.clear();
     state.editing.clear();
     state.expanded.clear();
@@ -1845,6 +1853,8 @@ if (typeof window !== "undefined" && typeof document !== "undefined") {
   }
 
   let paperRefreshToken = 0;
+  let deferredFigureRefresh = false;
+  let lastViewerRenderKey = "";
   async function refreshPaper() {
     clearTimeout(state.pollTimer);
     if (typeof clearTimeout === "function") clearTimeout(state.figureJobTimer);
@@ -1856,6 +1866,13 @@ if (typeof window !== "undefined" && typeof document !== "undefined") {
       data = await api(`/api/papers/${paperId}`);
     } catch (error) {
       if (state.paperId !== paperId || refreshToken !== paperRefreshToken) return false;
+      if (error?.status === 404) {
+        clearStaleReviewPaper(paperId);
+        await clearPaperSelection();
+        void loadPapers();
+        toast("当前试卷已不存在或已被删除", "error");
+        return false;
+      }
       toast(error.message, "error");
       // 本机服务短暂重启或网页一次请求失败时，不能让进度永久停在旧画面。
       if (state.paperId === paperId) state.pollTimer = setTimeout(refreshPaper, 5000);
@@ -1869,7 +1886,11 @@ if (typeof window !== "undefined" && typeof document !== "undefined") {
     const index = state.papers.findIndex((paper) => paper.id === data.paper.id);
     if (index >= 0) { state.papers[index] = data.paper; renderPaperList(); }
     renderPaper();
-    if ($("viewerDialog").open) renderViewer();
+    if ($("viewerDialog").open) {
+      const viewed = questionById(viewer.id);
+      const nextViewerKey = viewed ? JSON.stringify([viewed, state.paper?.pages_version]) : "";
+      if (!viewed || nextViewerKey !== lastViewerRenderKey) renderViewer();
+    }
     void readNewlyCutUpload(paperId);
     // 后台补图/切范围都只改题卡字段；题卡还在等它们时继续轮询。
     const backgroundPending = (state.questions || []).some((question) =>
@@ -1882,8 +1903,10 @@ if (typeof window !== "undefined" && typeof document !== "undefined") {
     const busy = ACTIVE_STATUS.has(state.paper.status)
       || backgroundPending
       || state.questions.some((q) => q.state === "waiting" || q.state === "reading" || q.ocr_pending || regionReadPending(q));
-    if (busy) state.pollTimer = setTimeout(refreshPaper, 2500);
-    else if (typeof scheduleFigureJobPoll === "function") scheduleFigureJobPoll(paperId);
+    if (busy) {
+      const hidden = typeof document !== "undefined" && document.hidden;
+      state.pollTimer = setTimeout(refreshPaper, hidden ? 10000 : 2500);
+    } else if (typeof scheduleFigureJobPoll === "function") scheduleFigureJobPoll(paperId);
     return true;
   }
 
@@ -1920,18 +1943,18 @@ if (typeof window !== "undefined" && typeof document !== "undefined") {
     });
     if (settledAny) {
       if (state.editing.size > 0) {
+        deferredFigureRefresh = true;
         (state.questions || []).forEach((q) => {
-          const next = jobs[String(q.id)];
-          if (next !== undefined) {
-            q.figure_job = next;
-            q.figure_job_pending = Boolean(next && ["queued", "running"].includes(next.status));
-          }
+          const next = jobs[String(q.id)] ?? null;
+          q.figure_job = next;
+          q.figure_job_pending = Boolean(next && ["queued", "running"].includes(next.status));
         });
         renderPaper();
         toast("后台配图已更新，保存当前编辑后将显示最新配图");
         if (Number(data?.active_count || 0) > 0) scheduleFigureJobPoll(paperId);
         return;
       }
+      deferredFigureRefresh = false;
       await refreshPaper();
       return;
     }
@@ -2278,7 +2301,7 @@ if (typeof window !== "undefined" && typeof document !== "undefined") {
       }
       chapter.total += 1;
       chapter.questionIds.add(q.id);
-      if (q.review_status === "approved") chapter.approved += 1;
+      if (isDone(q)) chapter.approved += 1;
       else if (chapter.firstTodoId === null) chapter.firstTodoId = q.id;
     }
     if (chapters.length < 2) {
@@ -2966,6 +2989,22 @@ if (typeof window !== "undefined" && typeof document !== "undefined") {
 
   // ---------------------------------------------------------------- 当前题卡与键盘
 
+  function expandCompactCardSynchronously(q) {
+    if (!q) return null;
+    const card = document.querySelector(`.card[data-id="${q.id}"]`);
+    if (card?.classList.contains("compact")) {
+      state.expanded.add(q.id);
+      state.rendered.delete(q.id);
+      const expanded = renderCard(q);
+      stopWatchingCardOptions(card);
+      card.replaceWith(expanded);
+      state.rendered.set(q.id, JSON.stringify([q, state.expanded.has(q.id), state.paper?.pages_version]));
+      watchCardOptions(expanded);
+      return expanded;
+    }
+    return card;
+  }
+
   function cardNodes() {
     return [...$("cards").querySelectorAll(".card")];
   }
@@ -3379,6 +3418,7 @@ if (typeof window !== "undefined" && typeof document !== "undefined") {
         event.preventDefault();
         if (isHumanApproved(q)) moveNextCard();
         else if (isAiApproved(q) || canApprove(q)) approveQuestion(q, true);
+        else if (figureJobPending(q)) toast("配图还在后台处理中，请稍候；也可先编辑文字或手动框图");
         else if (figureBlocksApproval(q)) focusFigureReview(q);
         else if (typeBlocksApproval(q)) focusTypePicker(q);
         else toast(q.state === "red" ? "识读失败的题需先编辑或重读，不能直接通过" : "请等待识读完成", "error");
@@ -3393,10 +3433,8 @@ if (typeof window !== "undefined" && typeof document !== "undefined") {
       case "e":
         if (q) {
           event.preventDefault();
-          const card = document.querySelector(`.card[data-id="${q.id}"]`);
-          if (card?.classList.contains("compact")) { state.expanded.add(q.id); renderCards(); }
+          const fresh = expandCompactCardSynchronously(q);
           state.autoExpanded.delete(q.id);    // 正在改的题，离开时不收回
-          const fresh = document.querySelector(`.card[data-id="${q.id}"]`);
           if (fresh) openEditor(fresh, q);
         }
         break;
@@ -3869,7 +3907,8 @@ if (typeof window !== "undefined" && typeof document !== "undefined") {
     stopViewerSourcePan();
     if (stopViewerTextPan) stopViewerTextPan();
     const q = questionById(viewer.id);
-    if (!q) { $("viewerDialog").close(); return; }
+    if (!q) { lastViewerRenderKey = ""; $("viewerDialog").close(); return; }
+    lastViewerRenderKey = JSON.stringify([q, state.paper?.pages_version]);
     const list = viewerList();
     const index = list.findIndex((item) => item.id === q.id);
     $("viewerTitle").textContent = `${questionLabel(q)} · 原卷对照`;
@@ -4056,10 +4095,8 @@ if (typeof window !== "undefined" && typeof document !== "undefined") {
     const q = questionById(viewer.id);
     $("viewerDialog").close();
     if (!q) return;
-    const card = document.querySelector(`.card[data-id="${q.id}"]`);
-    if (card?.classList.contains("compact")) { state.expanded.add(q.id); renderCards(); }
+    const fresh = expandCompactCardSynchronously(q);
     state.autoExpanded.delete(q.id);
-    const fresh = document.querySelector(`.card[data-id="${q.id}"]`);
     if (fresh) { fresh.scrollIntoView({ block: "start" }); openEditor(fresh, q); }
   }
 
@@ -6952,6 +6989,10 @@ if (typeof window !== "undefined" && typeof document !== "undefined") {
         const result = await api(`/api/questions/${q.id}/text`, { method: "POST", body: { ...data, approve: false } });
         close(false);
         applyQuestion(result);
+        if (deferredFigureRefresh && state.editing.size === 0) {
+          deferredFigureRefresh = false;
+          void refreshPaper();
+        }
         toast(q.approved ? "已保存并撤销旧审批；请核对原卷后重新标记通过" : "已保存；请核对原卷后标记通过", "success");
         teach({ type: "text", number: q.number, stem: result.question?.stem || "" });
         setCurrent(q.id, { focus: true });
@@ -6978,6 +7019,10 @@ if (typeof window !== "undefined" && typeof document !== "undefined") {
       card.querySelector(".card-actions").hidden = false;
       if (toggle) toggle.hidden = false;
       if (rerender) { state.rendered.delete(q.id); renderCards(); document.querySelector(`.card[data-id="${q.id}"]`)?.focus({ preventScroll: true }); }
+      if (deferredFigureRefresh && state.editing.size === 0) {
+        deferredFigureRefresh = false;
+        void refreshPaper();
+      }
     }
     const toggle = card.querySelector(".card-toggle");
     if (toggle) toggle.hidden = true;
@@ -7197,6 +7242,7 @@ if (typeof window !== "undefined" && typeof document !== "undefined") {
       clipboardCopies.set(key, { pending: true });
       void QBClipboard.copyText(read.text).then((result) => {
         clipboardCopies.set(key, result);
+        state.rendered.delete(q.id);
         renderCards();
       });
     }
@@ -9701,6 +9747,17 @@ if (typeof window !== "undefined" && typeof document !== "undefined") {
       $("photoDialog").close();
       return;
     }
+    if ($("photoCloudOption")) {
+      const canCloud = cloudCutReady() || (photoUpload.files.length === 1 && visionReadReady());
+      $("photoCloudOption").hidden = !canCloud;
+      if (!canCloud && $("photoAllowCloud")) {
+        $("photoAllowCloud").checked = false;
+        photoUpload.policy = { ...photoUpload.policy, allowCloud: false, cutOnly: false };
+      }
+    }
+    if ($("photoCutOnlyOption")) {
+      $("photoCutOnlyOption").hidden = !cloudCutReady() || !photoUpload.policy?.allowCloud;
+    }
     renderPhotoDialogList();
   }
 
@@ -9819,15 +9876,19 @@ if (typeof window !== "undefined" && typeof document !== "undefined") {
   }
 
   $("photoUpload").addEventListener("click", async () => {
-    const files = photoUpload.files;
+    const files = [...photoUpload.files];
     if (!files.length) return;
+    const turns = [...photoUpload.turns];
+    const policy = { ...photoUpload.policy };
+    const materialType = photoUpload.materialType;
+    const enhance = Boolean($("photoEnhance")?.checked);
     $("photoUpload").disabled = true;
     try {
       const paper = await uploadPhotoFiles(files, {
-        policy: photoUpload.policy,
-        materialType: photoUpload.materialType,
-        turns: photoUpload.turns,
-        enhance: $("photoEnhance").checked
+        policy,
+        materialType,
+        turns,
+        enhance
       });
       $("photoDialog").close();
       await loadPapers();
@@ -9921,11 +9982,13 @@ if (typeof window !== "undefined" && typeof document !== "undefined") {
 
   document.addEventListener("paste", async (event) => {
     if (!QBUpload.shouldInterceptPaste(event.target, event.clipboardData)) return;
-    event.preventDefault();
     if ($("pasteDialog").open) {
+      event.preventDefault();
       toast("请先确认或取消当前这批文件", "error");
       return;
     }
+    if (anyDialogOpen()) return;
+    event.preventDefault();
     const batch = QBUpload.buildClipboardBatch(QBUpload.extractClipboardFiles(event.clipboardData));
     if (!batch.accepted.length) {
       toast("剪贴板中的文件不支持；请选择 PDF、DOCX、JPG、PNG 或 WEBP", "error");

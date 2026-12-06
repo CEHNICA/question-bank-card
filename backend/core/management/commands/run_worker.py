@@ -51,6 +51,7 @@ def reread_lane(stop: threading.Event, interval: float = 1.5) -> None:
 # The main lane's current paper, the paper the overlap lane is reading, and
 # the papers the parse lane is working on.
 LANES_LOCK = threading.Lock()
+SETTINGS_LOCK = threading.Lock()
 MAIN_CURRENT: dict = {"paper": None}
 OVERLAP_CURRENT: dict = {"paper": None}
 PARSING_AHEAD: set = set()
@@ -89,9 +90,9 @@ def settings_pending() -> bool:
 
 
 def other_lane_busy() -> bool:
-    """Whether the overlap lane is in the middle of a paper."""
+    """Whether the main or overlap lane is in the middle of a paper."""
     with LANES_LOCK:
-        return OVERLAP_CURRENT["paper"] is not None
+        return MAIN_CURRENT["paper"] is not None or OVERLAP_CURRENT["paper"] is not None
 
 
 def parse_lane(stop: threading.Event, interval: float = 2.0) -> None:
@@ -221,7 +222,8 @@ def figure_job_lane(stop: threading.Event, interval: float = 1.0) -> None:
             if figure_jobs.pending():
                 if settings_pending():
                     apply_saved_settings()
-                worked = figure_jobs.process_pending(stop=stop)
+                with lease_priority(1e12):
+                    worked = figure_jobs.process_pending(stop=stop)
         except Exception:  # the lane must never take the worker down
             logger.exception("figure job lane error")
         finally:
@@ -258,13 +260,14 @@ def apply_saved_settings() -> bool:
     Skipped while the overlap lane is mid-paper: switching models or resetting
     the account pools under it would mix two configurations in one paper.
     """
-    if other_lane_busy():
-        return False
-    signature = settings_signature()
-    apply_saved_credentials()
-    apply_saved_model_preferences()
-    SETTINGS_APPLIED["signature"] = signature
-    return True
+    with SETTINGS_LOCK:
+        if other_lane_busy():
+            return False
+        signature = settings_signature()
+        apply_saved_credentials()
+        apply_saved_model_preferences()
+        SETTINGS_APPLIED["signature"] = signature
+        return True
 
 
 def apply_saved_credentials():

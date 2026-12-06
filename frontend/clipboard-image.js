@@ -92,15 +92,14 @@ const QBClipboardImage = (function () {
 
   async function read() {
     // 桌面窗口自己有只读接口时先走它：不触发浏览器的剪贴板权限弹窗。
-    const hasDesktop = Boolean(globalThis.pywebview?.api?.read_clipboard_image);
-    if (hasDesktop) {
-      const desktop = await readDesktopClipboard();
+    let desktop = null;
+    if (globalThis.pywebview?.api?.read_clipboard_image) {
+      desktop = await readDesktopClipboard();
       if (desktop.files.length || desktop.reason === "empty") return desktop;
     }
     const browser = await readBrowserClipboard();
     if (browser.files.length || browser.reason !== "unsupported") return browser;
-    if (hasDesktop) return readDesktopClipboard();
-    return browser;
+    return desktop || browser;
   }
 
   return { read, screenshotName, extensionFor };

@@ -314,9 +314,13 @@ def _clear_approval(question):
 
 
 def _cancel_reads(question_ids):
+    from . import figure_jobs
+
     RegionRead.objects.filter(question_id__in=question_ids, status__in=ACTIVE_READS).update(
         status=RegionRead.Status.FAILED, error=CANCELLED, updated_at=timezone.now()
     )
+    for qid in question_ids:
+        figure_jobs.cancel_for_question(qid, reason=CANCELLED)
 
 
 def _withdraw(question_ids):

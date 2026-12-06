@@ -2642,14 +2642,22 @@
           if (offset >= total) break;
         }
         if (incoming.length) {
-          questionsData.push(...incoming);
-          updateSmartFolderCounts();
-          renderFolderTree();
-          if (String(filterState.paperId) === key || (filterState.folderPaperIds || []).map(String).includes(key)) {
-            applyFilters();
-            if (pendingLocateQuestionId) revealLocatedQuestion(pendingLocateQuestionId);
+          const inserted = typeof upsertLibraryItemsById === 'function'
+            ? upsertLibraryItemsById(incoming)
+            : (questionsData.push(...incoming), incoming);
+          if (inserted.length) {
+            updateSmartFolderCounts();
+            renderFolderTree();
+            const activeDocMatch =
+              String(filterState.paperId) === key ||
+              (filterState.folderPaperIds || []).map(String).includes(key) ||
+              (filterState.folderSections || []).some(sec => sec && String(sec.paperId) === key);
+            if (activeDocMatch) {
+              applyFilters();
+              if (pendingLocateQuestionId) revealLocatedQuestion(pendingLocateQuestionId);
+            }
+            renderRightInspector();
           }
-          renderRightInspector();
         } else if (sentinel && !loadError) {
           sentinel.innerText = total
             ? `— 《${label}》已入库 ${total} 题已在列表中 —`
@@ -3236,14 +3244,14 @@
       const filterChanged = (JSON.stringify(filterState) !== libraryFilterSignature);
       if (filterChanged) {
         applyFilters({ preserveQuestionPosition: true });
-        return;
-      }
-      filteredQuestions = computeFilteredQuestions();
-      const countEl = document.getElementById('matchedQuestionCount');
-      if (countEl) countEl.innerText = filteredQuestions.length;
-      renderedQuestionCount = filteredQuestions.length;
-      if (typeof eagleVirtualList !== 'undefined') {
-        eagleVirtualList.setItems(filteredQuestions, currentViewMode, { resetScroll: false, forceRemount: false });
+      } else {
+        filteredQuestions = computeFilteredQuestions();
+        const countEl = document.getElementById('matchedQuestionCount');
+        if (countEl) countEl.innerText = filteredQuestions.length;
+        renderedQuestionCount = filteredQuestions.length;
+        if (typeof eagleVirtualList !== 'undefined') {
+          eagleVirtualList.setItems(filteredQuestions, currentViewMode, { resetScroll: false, forceRemount: false });
+        }
       }
       updateSmartFolderCounts();
       updateFavoritesBadge();
@@ -13637,8 +13645,14 @@
         ? buildFolderTreePreloadContext({ chaptersAssigned: true })
         : null;
       if (typeof assignTextbookChapters === 'function') assignTextbookChapters(treePreload);
+      const allLibraryCount = (
+        ((typeof libraryBackgroundPending !== 'undefined' && libraryBackgroundPending) ||
+          (typeof libraryOnDemandMode !== 'undefined' && libraryOnDemandMode)) &&
+        typeof libraryTotalCount === 'number' &&
+        libraryTotalCount > questionsData.length
+      ) ? libraryTotalCount : questionsData.length;
       const roots = [];
-      roots.push({ id: 'all', type: 'all', label: '全部题库', icon: '\u{1F4DA}', count: questionsData.length, children: [] });
+      roots.push({ id: 'all', type: 'all', label: '全部题库', icon: '\u{1F4DA}', count: allLibraryCount, children: [] });
 
       // 收藏试题：常驻置顶展示，无论数量是否为 0 均展示，图标采用矢量爱心彻底区分评分五角星
       roots.push({ 
@@ -13813,7 +13827,7 @@
         sectionKind: 'folders',
         label: '文件夹',
         icon: '📁',
-        count: questionsData.length,
+        count: allLibraryCount,
         folderCount: totalFolderCount,
         actionLabel: '+',
         actionTitle: '新建文件夹',
@@ -14051,6 +14065,10 @@
       renderFolderTree();
       if (restoreFocus && typeof focusFolderKeyboardRow === 'function') focusFolderKeyboardRow(nodeId);
       if (willExpand) {
+        const node = folderNodeRegistry.get(nodeId);
+        if (node && (node.type === 'book' || node.type === 'bookchapter') && node.paperId && typeof ensurePaperFolderQuestionsLoaded === 'function') {
+          ensurePaperFolderQuestionsLoaded(node.paperId);
+        }
         // 等 DOM 落稳再滚：展开内容若在左栏下方屏幕外，自动滑到眼前。
         const run = () => ensureExpandedFolderInView(nodeId);
         if (typeof requestAnimationFrame === 'function') requestAnimationFrame(run);
@@ -14920,6 +14938,20 @@
       return true;
     }
 
+    function ensurePaperFolderQuestionsLoaded(paperId) {
+      if (!paperId || typeof fetch !== 'function' || typeof ensureDocumentQuestionsLoaded !== 'function') return;
+      const targetPaper = papersData.find(p => String(p.id) === String(paperId));
+      const wantTotal = (targetPaper && targetPaper.published) || 0;
+      if (!targetPaper || wantTotal <= 0) return;
+      let existingCount = 0;
+      for (let i = 0; i < questionsData.length; i++) {
+        if (String(questionsData[i].documentId) === String(paperId)) existingCount += 1;
+      }
+      if (existingCount < wantTotal) {
+        void ensureDocumentQuestionsLoaded(paperId, targetPaper, wantTotal);
+      }
+    }
+
     function applyFolderNode(nodeId, preserveExpansion = false) {
       if (typeof cancelRecentQuestionDwell === 'function') cancelRecentQuestionDwell();
       let node = folderNodeRegistry.get(nodeId);
@@ -14990,15 +15022,7 @@
         revealSelection();
         // 缺题时只拉「已入库」清单（/api/library?document=），不拉整卷 paper_detail：
         // 《思想方法导引》五百多题的原卷裁片会把主线程卡死，也会把未入库题混进题库。
-        const targetPaper = papersData.find(p => p.id === node.paperId);
-        let existingCount = 0;
-        for (let i = 0; i < questionsData.length; i++) {
-          if (String(questionsData[i].documentId) === String(node.paperId)) existingCount += 1;
-        }
-        const wantTotal = (targetPaper && targetPaper.published) || 0;
-        if (existingCount < wantTotal && targetPaper && wantTotal > 0 && typeof fetch === 'function') {
-          ensureDocumentQuestionsLoaded(node.paperId, targetPaper, wantTotal);
-        }
+        if (typeof ensurePaperFolderQuestionsLoaded === 'function') ensurePaperFolderQuestionsLoaded(node.paperId);
       } else if (node.type === 'tag') {
         filterState.folderTagIds = collectTagIds(node);
         if (!preserveExpansion) {
@@ -15015,6 +15039,7 @@
           groupName: node.chapterGroupName || ''
         }];
         revealSelection();
+        if (typeof ensurePaperFolderQuestionsLoaded === 'function') ensurePaperFolderQuestionsLoaded(node.paperId);
       } else if (node.type === 'booksection') {
         filterState.folderSections = [{
           paperId: node.paperId,
@@ -15025,6 +15050,7 @@
           matchMode: node.sectionMatchMode || 'exact'
         }];
         revealSelection();
+        if (typeof ensurePaperFolderQuestionsLoaded === 'function') ensurePaperFolderQuestionsLoaded(node.paperId);
       } else if (node.type === 'group') {
         (node.children || []).forEach(c => {
           if (c.type === 'paper') filterState.folderPaperIds.push(c.paperId);

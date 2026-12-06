@@ -3,6 +3,18 @@
 这里记录源码改动；可下载安装包的版本以 [Releases](https://github.com/CEHNICA/question-bank-card/releases) 为准。
 
 
+## 3.2.1
+
+**修复手机截图原图收窄与暗色 UI 黑块误加配图问题，全面加固录题流水线、`FigureJob` 队列、前端交互与 Eagle 教材小节加载。**
+
+- 说明：[3.2.1 更新说明](docs/release-notes-v3.2.1.md)
+
+- **手机截图原图收窄与暗色 UI 黑块过滤**：`intake.is_small_screenshot()` 改为读取图片真实像素尺寸而非 72dpi PDF point；`imaging.is_dark_ui_box()` 与墨迹分类新增 `非配图`（`non_figure`）双层拦截手机相册黑边与暗色工具栏；`_attach_parallel_blocks()` 自动收窄 `single_image` 左侧裁框到题干与有效配图区域，教师改字不再阻止 `MINERU_FOLLOWUP` 补图，异步模式直接复用在途 `_MineruAhead` 不重复上传。
+- **后台配图队列与入库管线加固**：`FigureJob` 新增 SQLite 锁冲突重试、`reusing_active_ids` 缓存、`CLASSIFY_BIND` 优先调度、租约超时与额度耗尽清理待处理标记，并修复 `cancel-figure-job` 后 `question.save()` 覆盖回写的问题；`parse_mode="mineru"` 正确透传看图授权并回写 `figure_layout` / `figures_handwritten`；`compute_deferred_figure_binding()` 按题卡页码过滤版面块避免全书扫描；`readers._post()` 新增 `ChunkedEncodingError` / `ContentDecodingError` 重试；`run_worker` 后台配图通道使用低优先级租约与配置锁隔离。
+- **录题前端与 Eagle 侧栏修复**：`pollFigureJobs` 编辑态同步清理已完成状态并在保存/关闭编辑后自动刷新；`E` 键与原卷对照编辑改用同步展开折叠卡；`intake-split-canvas` 同页切卡复用原卷 `<img>`；修复 `refreshPaper` 404 停轮询、快速切卷防串台与全局粘贴弹窗守卫；修复 Eagle 题库侧栏部分教材小节仅显示 1 题的问题。
+- 回归：后端关键回归套件（`test_photos`、`test_figure_jobs`、`test_figure_ink_classification`、`test_local_intake`、`test_mineru_outage` 等）与全量前端 `eslint` + `node --test frontend/test_*.js`（760 项）全部通过。
+
+
 ## 3.2.0
 
 **手写草稿两阶段自动过滤并支持一键恢复；有图题卡文字先出、配图改由持久化 `FigureJob` 后台队列处理；新增可选“图下小字（`figure.caption`）”。**

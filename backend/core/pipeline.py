@@ -70,7 +70,7 @@ from .figure_policy import (
     without_automatic_textbook_badges,
 )
 from .mineru import MAX_PDF_PAGES, MineruError, load_blocks, request_extract_file_from_pool, write_pdf_slice
-from .models import Block, ImportChunk, Paper, Question, QuestionDeletionBatch, QuestionGroup
+from .models import Block, ImportChunk, Paper, PublishedQuestion, Question, QuestionDeletionBatch, QuestionGroup
 from .textnorm import same_reading
 from .word import convert_docx_to_pdf
 
@@ -969,6 +969,7 @@ def _chunk_blocks(paper: Paper, render: Path, *, revision: int | None = None) ->
 
         if ready_jobs:
             try:
+                last_heartbeat = time.monotonic()
                 with ThreadPoolExecutor(max_workers=max_workers) as executor:
                     future_jobs = {executor.submit(run, job): job for job in ready_jobs}
                     pending = set(future_jobs)
@@ -980,7 +981,10 @@ def _chunk_blocks(paper: Paper, render: Path, *, revision: int | None = None) ->
                             raise mineru.MineruCancelled
                         done, pending = wait(pending, timeout=0.25, return_when=FIRST_COMPLETED)
                         if not done:
-                            _paper_heartbeat(paper.pk, revision=revision)
+                            now_mono = time.monotonic()
+                            if now_mono - last_heartbeat >= 5.0:
+                                _paper_heartbeat(paper.pk, revision=revision)
+                                last_heartbeat = now_mono
                             continue
                         for future in done:
                             job = future_jobs[future]
@@ -1018,6 +1022,7 @@ def _chunk_blocks(paper: Paper, render: Path, *, revision: int | None = None) ->
                                         updated_at=timezone.now(),
                                     )
                             _paper_heartbeat(paper.pk, progress=len(results), total=len(chunks), revision=revision)
+                            last_heartbeat = time.monotonic()
             finally:
                 cancelled.set()
                 if run_folder.exists():
@@ -1627,9 +1632,11 @@ def reorder_photo_pages(paper: Paper, order: list[int]) -> None:
     ]
     _store_ranges(info, ranges)
     with transaction.atomic():
+        from . import figure_jobs
         from .question_layout import invalidate_page_epoch
 
         invalidate_page_epoch(paper)
+        figure_jobs.cancel_for_paper(paper.pk, reason="照片页序已调整")
         changed = list(paper.blocks.all())
         # Two-phase renumbering avoids a transient collision on the
         # (paper, seq) unique constraint when seq values exchange places.
@@ -4735,6 +4742,10 @@ def _resolve_figure_ink_and_assignments(
         if primary_engine is not None and page_loader is not None and candidates
         else {}
     )
+    if not ink_audit and page_loader is not None and candidates:
+        dark_entries = figure_ink.dark_ui_entries(page_loader, candidates, proposed_roles=pre_assignments)
+        if dark_entries:
+            ink_audit = {"version": 1, "classifier": figure_ink.CLASSIFIER_VERSION, "candidates": dark_entries}
     excluded_ink_keys = figure_ink.excluded_keys(ink_audit)
     audited_ink_keys = figure_ink.audited_keys(ink_audit)
     filtered_raw_figures = dict(raw_figures)
@@ -4985,7 +4996,18 @@ def compute_deferred_figure_binding(
     options = dict(question.options or {})
     kind = str(question.question_type or "unknown")
     regions = list(question.regions or [])
-    all_blocks = list(paper.blocks.order_by("seq").values("seq", "type", "page_idx", "bbox", "text", "html"))
+    region_pages = {
+        int(region["page_idx"]) for region in regions if isinstance(region, dict) and region.get("page_idx") is not None
+    }
+    all_blocks = (
+        list(
+            paper.blocks.filter(page_idx__in=region_pages)
+            .order_by("seq")
+            .values("seq", "type", "page_idx", "bbox", "text", "html")
+        )
+        if region_pages
+        else []
+    )
     witness_blocks = [
         {
             "page_idx": int(b["page_idx"]),
@@ -5001,11 +5023,15 @@ def compute_deferred_figure_binding(
         and segment.center_in_regions(int(b["page_idx"]), b["bbox"], regions)
     ]
     witness_tables = list(payload.get("witness_tables") or [])
-    if not witness_tables and regions:
+    if not witness_tables and regions and region_pages:
         witness_tables = [
             item["html"]
-            for item in tables.table_blocks(paper)
-            if item.get("html") and segment.center_in_regions(int(item["page_idx"]), item["bbox"], regions)
+            for item in paper.blocks.filter(type="table", page_idx__in=region_pages)
+            .order_by("seq")
+            .values("page_idx", "bbox", "html")
+            if item.get("html")
+            and item.get("bbox")
+            and segment.center_in_regions(int(item["page_idx"]), item["bbox"], regions)
         ]
 
     engine = readers.primary_engine() if vision_authorized else None
@@ -5027,7 +5053,9 @@ def compute_deferred_figure_binding(
         slot for r in readings_for_slots for slot in (r.get("figure_descriptions") or [])
     }
     figure_source_labels = set(payload.get("figure_source_labels") or raw_figures.keys())
-    review, figure_flags, _ = _build_figure_review_and_flags(
+    reader_missing = bool(payload.get("reader_missing") or read_a.get("missing_figure"))
+    split_family = bool(payload.get("split_family"))
+    review, figure_flags, layout_diag = _build_figure_review_and_flags(
         stem=stem,
         options=options,
         policy_stem=stem,
@@ -5039,10 +5067,10 @@ def compute_deferred_figure_binding(
         witness_blocks=witness_blocks,
         witness_tables=witness_tables,
         figure_source_labels=figure_source_labels,
-        reader_missing=bool(payload.get("reader_missing") or read_a.get("missing_figure")),
+        reader_missing=reader_missing,
         described_slots=described_slots,
         readings_for_slots=readings_for_slots,
-        split_family=bool(payload.get("split_family")),
+        split_family=split_family,
         binding=binding,
     )
     return {
@@ -5050,6 +5078,15 @@ def compute_deferred_figure_binding(
         "figure_review": review,
         "figure_flags": figure_flags,
         "foreign_figures": binding["foreign"],
+        "layout_diag": layout_diag,
+        "scratch": binding.get("scratch") or {},
+        "binding": binding,
+        "witness_blocks": witness_blocks,
+        "witness_tables": witness_tables,
+        "described_slots": sorted(described_slots),
+        "figure_source_labels": sorted(figure_source_labels),
+        "reader_missing": reader_missing,
+        "split_family": split_family,
     }
 
 
@@ -5448,7 +5485,10 @@ def read_card(snapshot: dict, store: PageStore, *, defer_figure_ink: bool = Fals
     foreign: list[dict[str, Any]] = []
     labels = {c["label"]: c for c in snapshot["candidates"]}
     defer_this_card = bool(
-        defer_figure_ink and snapshot.get("candidates") and snapshot.get("body_mode") != "source_image"
+        defer_figure_ink
+        and snapshot.get("candidates")
+        and snapshot.get("body_mode") != "source_image"
+        and not split_readings
     )
     # Readers sometimes judge only some of the numbered boxes.  An unjudged box
     # made the card yellow (“原卷可能有图没有被找到”) although nothing was
@@ -5506,6 +5546,7 @@ def read_card(snapshot: dict, store: PageStore, *, defer_figure_ink: bool = Fals
             "split_family": bool(split_readings or snapshot.get("split_family")),
             "figure_source_labels": sorted((figure_source.get("figures") or {}).keys()),
             "witness_tables": list(snapshot.get("witness_tables") or []),
+            "_vision_authorized": bool(primary is not None),
         }
     else:
         binding = _resolve_figure_ink_and_assignments(
@@ -6421,11 +6462,17 @@ def read_questions(paper: Paper, questions: list[Question], *, revision: int | N
                     # Keep the existing request timeouts. Cancellation also
                     # covers account/HTTP-slot waiting and unstarted crops;
                     # an already-sent request can only be discarded locally.
+                    defer_ink = figure_jobs.should_defer_inline()
                     with readers.cancellable_request(cut_cancelled):
-                        return snapshot["id"], read_card(
-                            snapshot, store, defer_figure_ink=figure_jobs.should_defer_inline()
+                        return snapshot["id"], (
+                            read_card(snapshot, store, defer_figure_ink=True)
+                            if defer_ink
+                            else read_card(snapshot, store)
                         )
-                return snapshot["id"], read_card(snapshot, store, defer_figure_ink=figure_jobs.should_defer_inline())
+                defer_ink = figure_jobs.should_defer_inline()
+                return snapshot["id"], (
+                    read_card(snapshot, store, defer_figure_ink=True) if defer_ink else read_card(snapshot, store)
+                )
         except readers.ReaderRequestStopped:
             return snapshot["id"], {
                 "state": Question.State.RED,
@@ -6538,12 +6585,14 @@ def read_questions(paper: Paper, questions: list[Question], *, revision: int | N
         ):
             from .models import FigureJob
 
+            payload = dict(defer_figure_job)
+            vision_auth = bool(payload.pop("_vision_authorized", False))
             figure_jobs.enqueue(
                 question,
                 kind=str(FigureJob.Kind.CLASSIFY_BIND),
                 paper_revision=revision,
-                vision_authorized=bool((current.processing_plan or {}).get("cloud_authorized")),
-                payload=defer_figure_job,
+                vision_authorized=bool((current.processing_plan or {}).get("cloud_authorized")) or vision_auth,
+                payload=payload,
             )
         if split_readings:
             try:
@@ -6591,12 +6640,12 @@ def read_questions(paper: Paper, questions: list[Question], *, revision: int | N
                     except readers.ReaderQuotaExhausted as error:
                         quota_error = error
                         break
+                for question_id, fields in completed:
+                    persist(question_id, fields)
                 if quota_error is not None:
                     for future in pending:
                         future.cancel()
                     break
-                for question_id, fields in completed:
-                    persist(question_id, fields)
                 for _ in completed:
                     _check_run(paper.pk, revision)
                     try:
@@ -6610,15 +6659,6 @@ def read_questions(paper: Paper, questions: list[Question], *, revision: int | N
         _set_backlog(paper.pk, None)
     if not _run_current(paper.pk, revision):
         return
-    _write_reading_result(lambda: assign_foreign_figures(paper, foreign))
-    if not figure_jobs.active_question_ids(paper.pk):
-        _write_reading_result(lambda: distribute_figure_rows(paper))
-        _write_reading_result(lambda: audit_figure_claims(paper, revision=revision))
-        if verify_geometric_figures(paper, revision=revision):
-            # 撤掉一张图会解开也可能改写归属，冲突清单必须按剩下的图重算，
-            # 否则这一轮留给用户看的还是撤图之前那份。
-            _write_reading_result(lambda: audit_figure_claims(paper, revision=revision))
-        _write_reading_result(lambda: reconcile_geometric_figure_flags(paper))
     if quota_error is not None:
         for snapshot in snapshots:
             if snapshot["body_mode"] == "source_image":
@@ -6632,8 +6672,17 @@ def read_questions(paper: Paper, questions: list[Question], *, revision: int | N
             elif snapshot["processing_mode"] == "manual":
                 Question.objects.filter(
                     pk=snapshot["id"], content_revision=snapshot["content_revision"], reread_requested=True
-                ).update(reread_requested=False)
+                ).update(reread_requested=False, ocr_pending=False)
         raise quota_error
+    _write_reading_result(lambda: assign_foreign_figures(paper, foreign))
+    if not figure_jobs.active_question_ids(paper.pk):
+        _write_reading_result(lambda: distribute_figure_rows(paper))
+        _write_reading_result(lambda: audit_figure_claims(paper, revision=revision))
+        if verify_geometric_figures(paper, revision=revision):
+            # 撤掉一张图会解开也可能改写归属，冲突清单必须按剩下的图重算，
+            # 否则这一轮留给用户看的还是撤图之前那份。
+            _write_reading_result(lambda: audit_figure_claims(paper, revision=revision))
+        _write_reading_result(lambda: reconcile_geometric_figure_flags(paper))
 
 
 def _same_box(figure: dict, others: list[dict]) -> bool:
@@ -6832,15 +6881,20 @@ def assign_foreign_figures(paper: Paper, foreign: list[dict]) -> None:
         target.save()
 
 
-def _figure_decision_protected(question: Question) -> bool:
+def _parallel_figure_protected(question: Question) -> bool:
+    """Protect human figure/approval decisions without letting text edits drop MinerU figures."""
     return bool(
         question.approved
-        or question.edited
+        or question.publications.filter(status=PublishedQuestion.Status.PUBLISHED).exists()
         or question.processing_mode != "auto"
         or question.body_mode != "text"
         or (question.figure_review or {}).get("source") == "human"
         or any(item.get("source") == "manual" for item in question.figures or [])
     )
+
+
+def _figure_decision_protected(question: Question) -> bool:
+    return bool(question.edited or _parallel_figure_protected(question))
 
 
 def _figure_slot(card: Question, key: str) -> str:
@@ -7470,6 +7524,29 @@ FLAG_SPLIT_RANGE_VISUAL = "没有印刷题号，已按截图版面分成上下/�
 SPLIT_REGION_GRACE_SECONDS = 2.0
 
 
+_ACTIVE_MINERU_AHEAD: dict[tuple[str, int], _MineruAhead] = {}
+_ACTIVE_MINERU_AHEAD_LOCK = threading.Lock()
+
+
+def register_mineru_ahead(paper_id, revision: int, ahead: _MineruAhead) -> None:
+    with _ACTIVE_MINERU_AHEAD_LOCK:
+        _ACTIVE_MINERU_AHEAD[(str(paper_id), int(revision))] = ahead
+
+
+def pop_mineru_ahead(paper_id, revision: int) -> _MineruAhead | None:
+    with _ACTIVE_MINERU_AHEAD_LOCK:
+        return _ACTIVE_MINERU_AHEAD.pop((str(paper_id), int(revision)), None)
+
+
+def cancel_mineru_ahead(paper_id) -> None:
+    prefix = str(paper_id)
+    with _ACTIVE_MINERU_AHEAD_LOCK:
+        keys = [key for key in _ACTIVE_MINERU_AHEAD if key[0] == prefix]
+        aheads = [_ACTIVE_MINERU_AHEAD.pop(key) for key in keys]
+    for ahead in aheads:
+        ahead.cancel()
+
+
 class _MineruAhead:
     """小尺寸截图：MinerU 版面解析与看图识读同时发出。
 
@@ -7576,40 +7653,154 @@ def _parallel_figure_boxes(blocks: list[dict] | None) -> list[dict]:
     return boxes
 
 
+_STATUS_BAR_NOISE_RE = re.compile(r"\b\d{1,2}:\d{2}\b|KB/s|MB/s|5G|4G|Wi-?Fi", re.I)
+
+
+def _single_screenshot_content_region(
+    paper: Paper, question: Question, blocks: list[dict] | None, kept_boxes: list[dict]
+) -> dict | None:
+    """Narrow a whole-screen single_image crop down to the matched question + kept figures."""
+    if not blocks or question.start_source != "single_image":
+        return None
+    if not _regions_cover_page(question.regions):
+        return None
+    if question.regions_auto and question.regions != question.regions_auto:
+        return None
+
+    bboxes: list[list[float]] = []
+    split_items = _mineru_split_items(paper, blocks)
+    if split_items:
+        picked = None
+        if len(split_items) == 1:
+            picked = split_items[0]
+        else:
+            scored = sorted(
+                (
+                    (_split_text_score(question.stem or "", _mineru_item_text(blocks, item)), idx, item)
+                    for idx, item in enumerate(split_items)
+                ),
+                key=lambda entry: (-entry[0], entry[1]),
+            )
+            if scored and scored[0][0] >= 0.30:
+                picked = scored[0][2]
+        if picked is not None:
+            for region in picked.get("regions") or []:
+                bbox = region.get("bbox") if isinstance(region, dict) else None
+                if int(region.get("page_idx", -1)) == 0 and isinstance(bbox, list) and len(bbox) == 4:
+                    bboxes.append([float(v) for v in bbox])
+
+    if not bboxes:
+        text_blocks: list[tuple[list[float], str]] = []
+        for block in blocks:
+            if not isinstance(block, dict) or int(block.get("page_idx", -1)) != 0:
+                continue
+            if block.get("type") not in {"text", "title", "equation", "interline_equation", "table", "list"}:
+                continue
+            bbox = block.get("bbox")
+            if not isinstance(bbox, list) or len(bbox) != 4:
+                continue
+            text = str(block.get("text") or "").strip()
+            if not text:
+                continue
+            try:
+                coords = [float(v) for v in bbox]
+            except (TypeError, ValueError):
+                continue
+            text_blocks.append((coords, text))
+        if not text_blocks:
+            return None
+        lower_y0 = [coords[1] for coords, _ in text_blocks if coords[1] >= 120]
+        body_top = min(lower_y0) if lower_y0 else None
+        for coords, text in text_blocks:
+            if (
+                body_top is not None
+                and coords[3] <= 90
+                and body_top - coords[3] >= 80
+                and _STATUS_BAR_NOISE_RE.search(text)
+            ):
+                continue
+            bboxes.append(coords)
+
+    if not bboxes:
+        return None
+    for fig in kept_boxes:
+        bbox = fig.get("bbox") if isinstance(fig, dict) else None
+        if int(fig.get("page_idx", -1)) == 0 and isinstance(bbox, list) and len(bbox) == 4:
+            bboxes.append([float(v) for v in bbox])
+
+    x0 = max(0.0, min(b[0] for b in bboxes) - 18.0)
+    y0 = max(0.0, min(b[1] for b in bboxes) - 18.0)
+    x1 = min(1000.0, max(b[2] for b in bboxes) + 18.0)
+    y1 = min(1000.0, max(b[3] for b in bboxes) + 18.0)
+    width, height = x1 - x0, y1 - y0
+    if width < 120.0 or height < 60.0 or (width * height) >= 880_000.0:
+        return None
+    return {"page_idx": 0, "bbox": [round(x0, 2), round(y0, 2), round(x1, 2), round(y1, 2)]}
+
+
 def _attach_parallel_blocks(question_id, blocks: list[dict] | None, *, vision_authorized: bool | None = None) -> bool:
     boxes = _parallel_figure_boxes(blocks)
     if not boxes:
         return False
     probe = Question.objects.select_related("paper").filter(pk=question_id).first()
-    if probe is None or probe.figures or _figure_decision_protected(probe):
+    if probe is None or probe.figures or _parallel_figure_protected(probe):
         return False
+
     ink_audit: dict = {}
-    kept_boxes = boxes
-    excluded_any = False
+    dark_entries: dict[str, dict] = {}
+    temp_candidates = [
+        {"label": str(index), "page_idx": box["page_idx"], "bbox": list(box["bbox"])}
+        for index, box in enumerate(boxes, 1)
+    ]
+    loader = None
+    try:
+        loader = PageStore(probe.paper).load
+        dark_entries = figure_ink.dark_ui_entries(
+            loader, temp_candidates, proposed_roles={item["label"]: "stem" for item in temp_candidates}
+        )
+    except (OSError, ValueError, RuntimeError):
+        loader = None
+        dark_entries = {}
+
+    kept_boxes = [box for box in boxes if candidate_key(box) not in dark_entries]
+    excluded_any = len(kept_boxes) < len(boxes)
+
     plan = probe.paper.processing_plan or {}
     allow_vision = bool(plan.get("cloud_authorized")) if vision_authorized is None else bool(vision_authorized)
-    if allow_vision and (engine := readers.primary_engine()) is not None:
-        temp_candidates = [
-            {"label": str(index), "page_idx": box["page_idx"], "bbox": list(box["bbox"])}
-            for index, box in enumerate(boxes, 1)
-        ]
+    if kept_boxes and loader is not None and allow_vision and (engine := readers.primary_engine()) is not None:
+        non_dark_candidates = [item for item in temp_candidates if candidate_key(item) not in dark_entries]
         try:
             ink_audit = figure_ink.classify_candidates(
                 engine,
-                PageStore(probe.paper).load,
-                temp_candidates,
-                proposed_roles={item["label"]: "stem" for item in temp_candidates},
+                loader,
+                non_dark_candidates,
+                proposed_roles={item["label"]: "stem" for item in non_dark_candidates},
             )
+        except readers.ReaderQuotaExhausted:
+            raise
         except (OSError, ValueError, readers.ReaderError):
             ink_audit = {}
         if ink_audit:
             excluded = figure_ink.excluded_keys(ink_audit)
-            kept_boxes = [box for box in boxes if candidate_key(box) not in excluded]
+            kept_boxes = [box for box in kept_boxes if candidate_key(box) not in excluded]
             excluded_any = len(kept_boxes) < len(boxes)
+
+    if dark_entries:
+        merged_candidates = dict((ink_audit.get("candidates") if isinstance(ink_audit, dict) else {}) or {})
+        merged_candidates.update(dark_entries)
+        ink_audit = {
+            "version": 1,
+            "classifier": (ink_audit.get("classifier") if isinstance(ink_audit, dict) else None)
+            or figure_ink.CLASSIFIER_VERSION,
+            **({"model": ink_audit["model"]} if isinstance(ink_audit, dict) and ink_audit.get("model") else {}),
+            "candidates": merged_candidates,
+        }
+
+    refined_region = _single_screenshot_content_region(probe.paper, probe, blocks, kept_boxes)
 
     with transaction.atomic():
         question = Question.objects.select_for_update().filter(pk=question_id).first()
-        if question is None or question.figures or _figure_decision_protected(question):
+        if question is None or question.figures or _parallel_figure_protected(question):
             return False
         question.figures = kept_boxes
         review = automatic_review(
@@ -7634,10 +7825,21 @@ def _attach_parallel_blocks(question_id, blocks: list[dict] | None, *, vision_au
             if figure_policy.FLAG_DOUBTFUL_FIGURE not in flags:
                 flags.append(figure_policy.FLAG_DOUBTFUL_FIGURE)
         question.flags = flags
+        update_fields = ["figures", "figure_review", "flags", "state", "updated_at"]
+        if (
+            refined_region is not None
+            and _regions_cover_page(question.regions)
+            and (not question.regions_auto or question.regions == question.regions_auto)
+        ):
+            question.regions = [refined_region]
+            question.regions_auto = [deepcopy(refined_region)]
+            update_fields.extend(["regions", "regions_auto"])
         if question.state in {Question.State.GREEN, Question.State.YELLOW}:
             question.state = Question.State.YELLOW if (kept_boxes or flags) else Question.State.GREEN
         _invalidate_approval(question)
-        question.save()
+        if not question.approved:
+            update_fields.append("approved")
+        question.save(update_fields=list(dict.fromkeys(update_fields)))
     return bool(kept_boxes)
 
 
@@ -7705,7 +7907,7 @@ def attach_parallel_figures(paper: Paper, ahead: _MineruAhead | None) -> bool:
     if figure_jobs.should_defer_inline():
         from .models import FigureJob
 
-        ahead.cancel()
+        register_mineru_ahead(paper.pk, ahead.revision, ahead)
         plan = paper.processing_plan or {}
         cloud_authorized = bool(plan.get("cloud_authorized"))
         _mark_parallel_figure_pending(question.pk)
@@ -8252,62 +8454,117 @@ def _set_split_range(card: Question, item: dict, *, low_confidence: bool) -> boo
     regions = deepcopy(item.get("regions") or [])
     if not regions:
         return False
-    flags = [
-        flag
-        for flag in (card.flags or [])
-        if flag
-        not in {FLAG_SPLIT_RANGE_PENDING, FLAG_SPLIT_RANGE_FALLBACK, FLAG_SPLIT_RANGE_MINERU, FLAG_SPLIT_RANGE_VISUAL}
-    ]
-    if FLAG_AUTO_SPLIT not in flags:
-        flags.append(FLAG_AUTO_SPLIT)
-    if low_confidence:
-        flags.append(FLAG_SPLIT_RANGE_MINERU)
-    section = str(item.get("section") or card.section or "")[:120]
-    anchor = item.get("source_anchor_seq")
 
-    # Keep only the candidates that lie in this question's own crop.  This is
-    # what stops another question's picture from blocking approval on the
-    # shared screenshot.
-    candidates = []
-    for candidate in card.figure_candidates or []:
-        bbox = candidate.get("bbox") if isinstance(candidate, dict) else None
-        if not isinstance(bbox, list) or len(bbox) != 4:
-            continue
+    def _write() -> bool:
+        with transaction.atomic():
+            locked = Question.objects.select_for_update().filter(pk=card.pk).first()
+            if locked is None or not _split_range_editable(locked):
+                return False
+            flags = [
+                flag
+                for flag in (locked.flags or [])
+                if flag
+                not in {
+                    FLAG_SPLIT_RANGE_PENDING,
+                    FLAG_SPLIT_RANGE_FALLBACK,
+                    FLAG_SPLIT_RANGE_MINERU,
+                    FLAG_SPLIT_RANGE_VISUAL,
+                }
+            ]
+            if FLAG_AUTO_SPLIT not in flags:
+                flags.append(FLAG_AUTO_SPLIT)
+            if low_confidence:
+                flags.append(FLAG_SPLIT_RANGE_MINERU)
+            section = str(item.get("section") or locked.section or "")[:120]
+            anchor = item.get("source_anchor_seq")
+
+            # Keep only the candidates that lie in this question's own crop.  This is
+            # what stops another question's picture from blocking approval on the
+            # shared screenshot.
+            candidates = []
+            for candidate in locked.figure_candidates or []:
+                bbox = candidate.get("bbox") if isinstance(candidate, dict) else None
+                if not isinstance(bbox, list) or len(bbox) != 4:
+                    continue
+                try:
+                    page_idx = int(candidate.get("page_idx", 0))
+                except (TypeError, ValueError):
+                    continue
+                if segment.figure_in_regions(page_idx, bbox, regions):
+                    candidates.append(candidate)
+            # Keep the candidate labels that were on the card.  Adding MinerU candidates
+            # here with fresh labels would orphan the reading's saved figure roles.
+            regions_changed = locked.regions != regions or locked.regions_auto != regions
+            candidates_changed = candidates != (locked.figure_candidates or [])
+            changed = (
+                regions_changed
+                or candidates_changed
+                or locked.section != section
+                or (isinstance(anchor, int) and locked.source_anchor_seq != anchor)
+                or locked.flags != flags
+            )
+            if not changed:
+                return False
+            locked.regions = regions
+            locked.regions_auto = deepcopy(regions)
+            locked.figure_candidates = candidates
+            locked.section = section
+            if locked.start_source == "single_image":
+                # It is no longer the whole-image placeholder; it is the first split
+                # card.  Resegmentation must preserve this card instead of restoring
+                # the full screenshot.
+                locked.start_source = "split"
+            if isinstance(anchor, int):
+                locked.source_anchor_seq = anchor
+            locked.flags = flags
+            locked.state = Question.State.YELLOW
+            _invalidate_approval(locked)
+            locked.save(
+                update_fields=[
+                    "regions",
+                    "regions_auto",
+                    "figure_candidates",
+                    "section",
+                    "start_source",
+                    "source_anchor_seq",
+                    "flags",
+                    "state",
+                    "approved",
+                    "approved_at",
+                    "approved_content_hash",
+                    "approval_source",
+                    "approval_agent",
+                    "updated_at",
+                ]
+            )
+            for field in (
+                "regions",
+                "regions_auto",
+                "figure_candidates",
+                "section",
+                "start_source",
+                "source_anchor_seq",
+                "flags",
+                "state",
+                "approved",
+                "approved_at",
+                "approved_content_hash",
+                "approval_source",
+                "approval_agent",
+            ):
+                setattr(card, field, getattr(locked, field))
+            return True
+
+    result: list[bool] = []
+    for attempt in range(3):
         try:
-            page_idx = int(candidate.get("page_idx", 0))
-        except (TypeError, ValueError):
-            continue
-        if segment.figure_in_regions(page_idx, bbox, regions):
-            candidates.append(candidate)
-    # Keep the candidate labels that were on the card.  Adding MinerU candidates
-    # here with fresh labels would orphan the reading's saved figure roles.
-    regions_changed = card.regions != regions or card.regions_auto != regions
-    candidates_changed = candidates != (card.figure_candidates or [])
-    changed = (
-        regions_changed
-        or candidates_changed
-        or card.section != section
-        or (isinstance(anchor, int) and card.source_anchor_seq != anchor)
-        or card.flags != flags
-    )
-    if not changed:
-        return False
-    card.regions = regions
-    card.regions_auto = deepcopy(regions)
-    card.figure_candidates = candidates
-    card.section = section
-    if card.start_source == "single_image":
-        # It is no longer the whole-image placeholder; it is the first split
-        # card.  Resegmentation must preserve this card instead of restoring
-        # the full screenshot.
-        card.start_source = "split"
-    if isinstance(anchor, int):
-        card.source_anchor_seq = anchor
-    card.flags = flags
-    card.state = Question.State.YELLOW
-    _invalidate_approval(card)
-    card.save()
-    return True
+            result.append(_write())
+            break
+        except OperationalError as error:
+            if not _is_sqlite_lock_conflict(error) or attempt == 2:
+                raise
+            time.sleep(0.25 * (attempt + 1))
+    return bool(result and result[0])
 
 
 def _apply_visual_split(paper: Paper, cards: list[Question], *, provisional: bool = False) -> bool:
@@ -8524,6 +8781,10 @@ def process_paper(paper: Paper) -> None:
                 if ahead is not None:
                     ahead.cancel()
                 raise
+            if not _run_current(paper.pk, run_revision):
+                if ahead is not None:
+                    ahead.cancel()
+                return
             split_ranges_handled = False
             try:
                 split_ranges_handled = attach_mineru_split_regions(paper, ahead)
@@ -8540,6 +8801,14 @@ def process_paper(paper: Paper) -> None:
                 if ahead is not None:
                     ahead.cancel()
             _set_if_plan_current(paper, run_revision, status=Paper.Status.READY)
+            from .models import FigureJob
+
+            paper.refresh_from_db()
+            if (
+                paper.status == Paper.Status.READY
+                and FigureJob.objects.filter(paper_id=paper.pk, paper_revision=run_revision).exists()
+            ):
+                figure_jobs._maybe_reconcile_paper(paper.pk, run_revision)
     except mineru.MineruCancelled as error:
         logger.info("paper %s stopped on request", paper.pk)
         _set_if_plan_current(paper, run_revision, status=Paper.Status.FAILED, error=str(error)[:500])
@@ -8663,7 +8932,29 @@ def recover_interrupted_readings() -> int:
     它会永远停在「正在识读」。这里放它出来，让老师能重试。
     """
     ids = list(Question.objects.filter(ocr_pending=True, reread_requested=False).values_list("pk", flat=True))
-    return release_stuck_readings(ids)
+    released = release_stuck_readings(ids)
+
+    # 试卷已经 READY 但 auto 卡停在 READING（例如上次崩溃时未改写到 YELLOW/RED）：
+    # 绝不碰 FAILED 额度暂停的卷，让 retry 正常续跑。
+    message = "上次识读没有完成，请重新识读这道题。"
+    for question in Question.objects.filter(
+        paper__status=Paper.Status.READY, processing_mode="auto", state=Question.State.READING
+    ).exclude(pk__in=ids):
+        question.state = Question.State.YELLOW
+        question.ocr_pending = False
+        question.reread_requested = False
+        if not question.error:
+            question.error = message
+        question.save(update_fields=["state", "ocr_pending", "reread_requested", "error", "updated_at"])
+        released += 1
+
+    # 清理 READY 卷上遗留的后台切范围提示旗标，避免前端无限轮询。
+    for question in Question.objects.filter(paper__status=Paper.Status.READY).exclude(flags=[]).only("id", "flags"):
+        if FLAG_SPLIT_RANGE_PENDING in (question.flags or []):
+            flags = [flag for flag in (question.flags or []) if flag != FLAG_SPLIT_RANGE_PENDING]
+            Question.objects.filter(pk=question.pk).update(flags=flags, updated_at=timezone.now())
+
+    return released
 
 
 def process_rereads(*, idle_papers_only: bool = False) -> int:

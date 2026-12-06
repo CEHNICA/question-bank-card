@@ -460,7 +460,9 @@ def _strip_obsolete_second_read_flags(question: Question, review: dict | None) -
         question.state = Question.State.GREEN
 
 
-def _verdict(row: Question, live: PublishedQuestion | None = None) -> tuple[str, bool, bool, bool]:
+def _verdict(
+    row: Question, live: PublishedQuestion | None = None, *, active_job: bool | None = None
+) -> tuple[str, bool, bool, bool]:
     """(state, approval current, figures block approval, in the library as shown).
 
     The state is read after the figure review: a review saved under an older
@@ -472,7 +474,9 @@ def _verdict(row: Question, live: PublishedQuestion | None = None) -> tuple[str,
     """
     review = source_images.review(row)
     _strip_obsolete_second_read_flags(row, review)
-    approved, blocked = library.approval_is_current(row), blocks_approval(review)
+    if active_job is None:
+        active_job = figure_jobs.has_active_job(row.pk, paper_id=row.paper_id)
+    approved, blocked = library.approval_is_current(row), blocks_approval(review) or bool(active_job)
     settled = live is not None and live.content_hash == library.content_hash(library.final_content(row))
     return row.state, approved, blocked, settled
 
@@ -480,9 +484,10 @@ def _verdict(row: Question, live: PublishedQuestion | None = None) -> tuple[str,
 def card_verdicts(paper: Paper, rows: list[Question] | None = None) -> list[tuple[int, str, bool, bool, bool]]:
     """(id, state, approval current, figures block approval, settled) for each card."""
     live = _live_publications(paper)
+    active_ids = figure_jobs.active_question_ids(paper.pk)
     if rows is not None:
         with reusing_reviews():
-            return [(row.pk, *_verdict(row, live.get(row.pk))) for row in rows]
+            return [(row.pk, *_verdict(row, live.get(row.pk), active_job=row.pk in active_ids)) for row in rows]
     json_fields = [field.attname for field in Question._meta.concrete_fields if isinstance(field, models.JSONField)]
     plain_fields = [
         field.attname for field in Question._meta.concrete_fields if not isinstance(field, models.JSONField)
@@ -503,7 +508,9 @@ def card_verdicts(paper: Paper, rows: list[Question] | None = None) -> list[tupl
 
     fingerprints = {
         row[pk_at]: hashlib.sha1(
-            repr((row, groups.get(row[group_at]), paper.display_name, served(row[pk_at]))).encode()
+            repr(
+                (row, groups.get(row[group_at]), paper.display_name, served(row[pk_at]), row[pk_at] in active_ids)
+            ).encode()
         ).hexdigest()
         for row in raw
     }
@@ -519,7 +526,7 @@ def card_verdicts(paper: Paper, rows: list[Question] | None = None) -> list[tupl
         with reusing_reviews():
             for start in range(0, len(missing), 500):
                 for row in paper.questions.select_related("paper", "group").filter(pk__in=missing[start : start + 500]):
-                    known[row.pk] = _verdict(row, live.get(row.pk))
+                    known[row.pk] = _verdict(row, live.get(row.pk), active_job=row.pk in active_ids)
         with _VERDICTS_LOCK:
             for pk in missing:
                 if pk in known:
@@ -1379,20 +1386,27 @@ def _upload_photos(
         status=Paper.Status.READY if parse_mode != "mineru" else Paper.Status.QUEUED,
     )
     folder = settings.DATA_ROOT / str(paper.id)
-    folder.mkdir(parents=True, exist_ok=False)
+    staged = settings.DATA_ROOT / f".uploading-{paper.id}-{uuid.uuid4().hex}"
+    staged.mkdir(parents=True, exist_ok=False)
     files = []
-    for index, item in enumerate(uploads):
-        target = folder / f"photo_{index + 1:02d}{Path(item.name).suffix.lower()}"
-        with target.open("wb") as output:
-            for chunk in item.chunks():
-                output.write(chunk)
-        try:
-            with Image.open(target) as image:
-                image.verify()
-        except Exception:
-            shutil.rmtree(folder, ignore_errors=True)
-            return _error(f"{Path(item.name).name} 打不开，不是有效的图片")
-        files.append({"name": Path(item.name).name[:120], "file": target.name, "taken": photos.capture_time(target)})
+    try:
+        for index, item in enumerate(uploads):
+            target = staged / f"photo_{index + 1:02d}{Path(item.name).suffix.lower()}"
+            with target.open("wb") as output:
+                for chunk in item.chunks():
+                    output.write(chunk)
+            try:
+                with Image.open(target) as image:
+                    image.verify()
+            except Exception:
+                return _error(f"{Path(item.name).name} 打不开，不是有效的图片")
+            files.append(
+                {"name": Path(item.name).name[:120], "file": target.name, "taken": photos.capture_time(target)}
+            )
+        staged.rename(folder)
+    finally:
+        if staged.exists():
+            shutil.rmtree(staged, ignore_errors=True)
     order, basis = photos.initial_order(files)
     paper.photos = {"files": files, "enhance": enhance, "order": order, "basis": basis, "check": "", "notes": []}
     paper.source_path = str(folder / files[0]["file"])
@@ -1970,7 +1984,18 @@ def paper_detail(request, paper_id):
                 "updated_at",
             )
         )
-        job_sig = list(FigureJob.objects.filter(paper=paper).values_list("question_id", "status", "updated_at"))
+        job_stats = FigureJob.objects.filter(paper=paper).aggregate(
+            count=models.Count("id"),
+            active=models.Count("id", filter=models.Q(status__in=figure_jobs.ACTIVE_STATUSES)),
+            failed=models.Count("id", filter=models.Q(status=FigureJob.Status.FAILED)),
+            latest=models.Max("updated_at"),
+        )
+        job_sig = (
+            job_stats["count"] or 0,
+            job_stats["active"] or 0,
+            job_stats["failed"] or 0,
+            job_stats["latest"].isoformat() if job_stats["latest"] else "",
+        )
         raw_sig = (
             str(paper.id),
             str(paper.updated_at.isoformat() if paper.updated_at else ""),
@@ -2003,7 +2028,7 @@ def paper_detail(request, paper_id):
     # A textbook has 600+ cards: each card's figure review is derived once for
     # the card, its approval, its publication and the counts (1.10.3).
     job_map = figure_jobs.latest_jobs_for_paper(paper.pk)
-    with reusing_reviews():
+    with reusing_reviews(), figure_jobs.reusing_active_ids(paper.pk):
         guards = cut_guard.reasons_for(rows)
         sim_matches = library_similarity.find_matches_for_paper(paper, rows=rows)
         questions = [
@@ -2265,6 +2290,7 @@ def paper_stop(request, paper_id):
             RegionRead.objects.filter(question__paper=paper, status__in=region_reads.ACTIVE).update(
                 status=RegionRead.Status.FAILED, error="已停止本机处理，框选结果不再采用。", updated_at=timezone.now()
             )
+            figure_jobs.cancel_for_paper(paper.pk, reason="已停止本机处理")
         try:
             # Also wake callers holding an account lease in this worker. The
             # revision is authoritative, so failure to write cannot block stop.
@@ -2389,6 +2415,7 @@ def paper_read_cut_questions(request, paper_id):
             if question.error:
                 question.error = ""
             figure_jobs.cancel_for_question(question.pk, reason="已发起重新识读")
+            question.flags = [flag for flag in (question.flags or []) if flag != FLAG_PARALLEL_FIGURE_PENDING]
             question.updated_at = now
             update_fields = [
                 "content_revision",
@@ -2626,6 +2653,8 @@ def _resegment_safety_error(paper: Paper) -> str:
         models.Q(state__in=[Question.State.WAITING, Question.State.READING]) | models.Q(reread_requested=True)
     ).exists():
         return "仍有题卡正在识读或等待重读；完成后再重新切题"
+    if figure_jobs.active_question_ids(paper.pk):
+        return "仍有题卡正在后台处理配图；完成后或取消后再重新切题"
     return ""
 
 
@@ -2922,6 +2951,16 @@ def publish_cut_images(request, paper_id):
                         "category": "正在识读中",
                         "detail": "请等待识读完成或先停止识读",
                         "reason": "这道题正在识读中，暂不直接原图入库",
+                    }
+                )
+                continue
+            if figure_jobs.has_active_job(question.pk, paper_id=paper.pk):
+                skipped.append(
+                    {
+                        **_skip_locate(question),
+                        "category": "配图处理中",
+                        "detail": "请等待后台配图完成或先手动框图",
+                        "reason": "这道题正在后台处理配图，暂不直接原图入库",
                     }
                 )
                 continue
@@ -3224,7 +3263,9 @@ def _approver(payload: dict) -> tuple[str, str] | None:
 def _apply_figure_review(question: Question, review: dict) -> None:
     """Store a local decision and keep legacy flags/state in sync for old clients."""
     question.figure_review = review
-    question.flags = [flag for flag in (question.flags or []) if not figure_flag(flag)]
+    question.flags = [
+        flag for flag in (question.flags or []) if not figure_flag(flag) and flag != FLAG_PARALLEL_FIGURE_PENDING
+    ]
     if review.get("source") == "human":
         # A person picked the figures or confirmed there is none: “别的题认为有一张图
         # 属于本题，请确认是否需要” is answered (it stayed on cards confirmed 无图).
@@ -3300,13 +3341,20 @@ def _apply_text_edit(question: Question, payload: dict, actor: tuple[str, str]) 
     question.reread_requested = False
     # “assistant”：AI 助手（tiyouju）改的字，题卡上不说成“人工修改”。
     question.text_source = "assistant" if actor[0] == "ai" else "human"
+    has_active_fig_job = figure_jobs.has_active_job(question.pk, paper_id=question.paper_id)
     # 只留下截图范围的提醒；“MinerU 初稿”这类提醒随这次改字一起解决。
-    question.flags = [f for f in question.flags if not figure_flag(f) and "截图" in f and f not in TEXT_DRAFT_FLAGS]
-    question.figure_review = {}
-    review = stored_or_derived_review(question, ignored_candidates=previous_ignored)
-    if previous_ignored:
-        review = {**review, "ignored_candidates": previous_ignored, "excluded_count": len(previous_ignored)}
-    _apply_figure_review(question, review)
+    question.flags = [
+        f
+        for f in question.flags
+        if (not figure_flag(f) and "截图" in f and f not in TEXT_DRAFT_FLAGS)
+        or (has_active_fig_job and f == FLAG_PARALLEL_FIGURE_PENDING)
+    ]
+    if not has_active_fig_job:
+        question.figure_review = {}
+        review = stored_or_derived_review(question, ignored_candidates=previous_ignored)
+        if previous_ignored:
+            review = {**review, "ignored_candidates": previous_ignored, "excluded_count": len(previous_ignored)}
+        _apply_figure_review(question, review)
     question.flags = qtypes.with_flag(question.flags, question.question_type)
     question.state = Question.State.YELLOW if question.flags else Question.State.GREEN
     question.error = ""
@@ -3483,6 +3531,7 @@ def question_action(request, question_id, action: str):
             question.error = ""
             _clear_approval(question)
             figure_jobs.cancel_for_question(question.pk, reason="已转为手工处理")
+            question.flags = [flag for flag in (question.flags or []) if flag != FLAG_PARALLEL_FIGURE_PENDING]
         elif action == "text":
             try:
                 _apply_text_edit(question, payload, actor)
@@ -3593,6 +3642,7 @@ def question_action(request, question_id, action: str):
             if question.error:
                 question.error = ""
             figure_jobs.cancel_for_question(question.pk, reason="已发起重新识读")
+            question.flags = [flag for flag in (question.flags or []) if flag != FLAG_PARALLEL_FIGURE_PENDING]
         elif action == "figure-table":
             # A crop MinerU read as a table becomes a text table in the stem.
             index = payload.get("figure")
@@ -3781,6 +3831,7 @@ def question_action(request, question_id, action: str):
                         "请逐张选择题干/选项/无关，或明确确认其余候选均无关"
                     )
             question.figures = cleaned
+            prev_review = question.figure_review if isinstance(question.figure_review, dict) else {}
             if cleaned:
                 review = {
                     "status": OK,
@@ -3805,6 +3856,9 @@ def question_action(request, question_id, action: str):
                     "previous_ignored_candidates": previous_ignored,
                     "previous_figures": previous_figures,
                 }
+            for extra_key in ("ink_audit", "restored_candidates"):
+                if prev_review.get(extra_key):
+                    review[extra_key] = deepcopy(prev_review[extra_key])
             _apply_figure_review(question, _decided_by(review, actor))
             _clear_approval(question)
             figure_jobs.cancel_for_question(question.pk, reason="配图已人工保存")
@@ -3888,6 +3942,8 @@ def question_action(request, question_id, action: str):
                     question.state = Question.State.YELLOW if question.flags else Question.State.GREEN
             _clear_approval(question)
         elif action == "restore-ink-figure":
+            if question.paper.archived:
+                return _error("已归档的试卷不能修改配图", 409)
             raw_key = payload.get("candidate_key")
             if not isinstance(raw_key, str) or not raw_key.strip():
                 return _error("请提供要恢复的候选图标识")
@@ -3935,6 +3991,8 @@ def question_action(request, question_id, action: str):
                 for item in existing_figures
             )
             if not already_present:
+                if len(existing_figures) >= 12:
+                    return _error("单道题最多保留 12 张配图")
                 existing_figures.append(restored_entry)
             question.figures = existing_figures
             previous_ignored = [key for key in _saved_ignored_candidates(question) if key != canonical_key]
@@ -3970,14 +4028,18 @@ def question_action(request, question_id, action: str):
             figure_jobs.cancel_for_question(question.pk, reason="已取消后台配图任务")
         else:
             raise Http404
-        if action not in {"approve", "retry-figure-job", "cancel-figure-job"}:
-            question.content_revision += 1
-            if action != "reread":
-                question.ocr_suggestion = {}
-                question.ocr_pending = False
-        question.save()
-        if action in {"restore-ink-figure", "retry-figure-job", "cancel-figure-job"}:
+        if action in {"retry-figure-job", "cancel-figure-job"}:
             invalidate_paper_detail_cache(question.paper_id)
+            question.refresh_from_db()
+        else:
+            if action != "approve":
+                question.content_revision += 1
+                if action != "reread":
+                    question.ocr_suggestion = {}
+                    question.ocr_pending = False
+            question.save()
+            if action == "restore-ink-figure":
+                invalidate_paper_detail_cache(question.paper_id)
         if action == "approve" and value and not demo.is_demo(question.paper):
             try:
                 library.publish(question)

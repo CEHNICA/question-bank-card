@@ -369,3 +369,39 @@ class PolicyAntiResurrectionAndRestoreTests(TestCase):
             changed = pipeline.verify_geometric_figures(self.paper, revision=1)
         self.assertEqual(changed, 0)
         self.assertEqual(ask_gate.call_count, 0)
+
+
+class DarkUiAndNonFigureInkTests(SimpleTestCase):
+    def test_is_dark_ui_box_rejects_dark_ui_and_keeps_white_diagram(self):
+        dark_box = Image.new("RGB", (300, 180), (22, 22, 26))
+        self.assertTrue(imaging.is_dark_ui_box(dark_box))
+
+        white_page = _synthetic_page((400, 300))
+        self.assertFalse(imaging.is_dark_ui_box(white_page))
+
+    def test_non_figure_verdict_error_audited_keys_and_duplicate_labels(self):
+        parsed = readers.parse_candidate_ink("1=印刷\n2=非配图\n3=手写", 3)
+        self.assertEqual(parsed, {1: "printed", 2: "non_figure", 3: "handwritten"})
+
+        # audited_keys must ignore entries whose stage1 failed
+        audit_err = {
+            "candidates": {
+                "0:10,10,100,100": {"verdict": "uncertain", "stage1": "error", "excluded": False},
+                "0:200,200,300,300": {"verdict": "non_figure", "stage1": "non_figure", "excluded": True},
+            }
+        }
+        self.assertEqual(figure_ink.audited_keys(audit_err), {"0:200,200,300,300"})
+        self.assertEqual(figure_ink.excluded_keys(audit_err), {"0:200,200,300,300"})
+
+        # Duplicate candidate labels must keep distinct canonical keys instead of overwriting
+        page = _synthetic_page((1000, 1000))
+        c1 = _candidate("1", [50, 100, 300, 300])
+        c2 = _candidate("1", [400, 100, 700, 300])
+        with (
+            mock.patch.object(readers, "classify_candidate_ink", return_value={1: "printed", 2: "non_figure"}),
+            mock.patch.object(imaging, "jpeg_data_url", return_value="data:image/jpeg;base64,xx"),
+        ):
+            audit = figure_ink.classify_candidates(ENGINE, lambda _idx: page, [c1, c2], proposed_roles={"1": "stem"})
+        self.assertEqual(len(audit["candidates"]), 2)
+        self.assertEqual(audit["candidates"][figure_policy.candidate_key(c1)]["verdict"], "printed")
+        self.assertEqual(audit["candidates"][figure_policy.candidate_key(c2)]["verdict"], "non_figure")

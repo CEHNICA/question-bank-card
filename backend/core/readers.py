@@ -498,7 +498,7 @@ def transcribe_prompt(number: int, with_figures: bool, source_kind: str = "unkno
     parts = [TRANSCRIBE_RULES]
     if with_figures:
         parts.append(FIGURE_RULES)
-    parts.append(OUTPUT_FORMAT if with_figures else OUTPUT_FORMAT.replace("【配图】…\n", ""))
+    parts.append(OUTPUT_FORMAT if with_figures else re.sub(r"\n?【配图】[^\n]*", "", OUTPUT_FORMAT))
     expected = {
         "example": "本地版面规则检测到“例N/例题N”起点；请核对它是否确为例题。",
         "exercise": "本地版面规则检测到练习或习题中的题目起点；请核对它是否确为练习题。",
@@ -519,7 +519,7 @@ def multi_transcribe_prompt(number: int, with_figures: bool, source_kind: str = 
     if with_figures:
         parts.append(FIGURE_RULES)
     parts.append(MULTI_OUTPUT_NOTE)
-    parts.append(OUTPUT_FORMAT if with_figures else OUTPUT_FORMAT.replace("【配图】…\n", ""))
+    parts.append(OUTPUT_FORMAT if with_figures else re.sub(r"\n?【配图】[^\n]*", "", OUTPUT_FORMAT))
     expected = {
         "example": "本地版面规则检测到“例N/例题N”起点；请核对它是否确为例题。",
         "exercise": "本地版面规则检测到练习或习题中的题目起点；请核对它是否确为练习题。",
@@ -882,7 +882,12 @@ def _post(url: str, key: str, payload: dict, timeout=(10, 150)) -> requests.Resp
                         **provider_catalog.request_headers(url),
                     },
                 )
-        except (requests.Timeout, requests.ConnectionError):
+        except (
+            requests.Timeout,
+            requests.ConnectionError,
+            requests.exceptions.ChunkedEncodingError,
+            requests.exceptions.ContentDecodingError,
+        ):
             if attempt == len(BACKOFF):
                 raise ReaderUnavailable("连接模型服务超时或中断") from None
             _reader_pause(BACKOFF[attempt] * (0.8 + 0.4 * random.random()))
@@ -1421,23 +1426,25 @@ def figure_has_printed_ink(engine: Engine, image_url: str) -> bool | None:
 
 
 def classify_candidate_ink_prompt(count: int) -> str:
-    """批量逐张区分印刷图与手写草稿；不带题干文字，避免把草稿带偏。"""
+    """批量逐张区分印刷图、手写草稿与非配图界面/黑边；不带题干文字，避免把草稿带偏。"""
     return (
         f"下面是从同一道题范围内裁下来的 {count} 张候选图。每张图上方灰白标题条里的「图 1」「图 2」等是程序标注，不算图片内容。\n"
-        "请逐张只看图片本身，判断它是「印刷」「手写」还是「不确定」：\n"
+        "请逐张只看图片本身，判断它是「印刷」「手写」「非配图」还是「不确定」：\n"
         "- 印刷：包含任何正式印刷的几何图、函数图象、数轴、刻度、坐标网格、印刷字母或数字、表格边框、照片等。"
         "印刷图上被学生用铅笔/红笔写了答案、画了辅助线或批注，仍然算「印刷」。\n"
         "- 手写：整张图都是学生手写算式、演算草稿、涂画或随手画的草图，一笔印刷内容都没有。\n"
+        "- 非配图：手机状态栏、相册黑边、播放/下载/关闭按钮栏、软件界面控件、纯黑或深色遮罩色块等明显不属于试题插图的元素。\n"
         "- 不确定：图太糊、过小或实在看不清。\n\n"
         "请逐张输出编号和结论，每张一行，只用下面格式：\n"
         "1=印刷\n"
         "2=手写\n"
-        "3=不确定\n"
+        "3=非配图\n"
+        "4=不确定\n"
         "不要解释。"
     )
 
 
-_INK_VERDICT_MAP = {"印刷": "printed", "手写": "handwritten", "不确定": "uncertain"}
+_INK_VERDICT_MAP = {"印刷": "printed", "手写": "handwritten", "非配图": "non_figure", "不确定": "uncertain"}
 
 
 def parse_candidate_ink(raw: str, count: int) -> dict[int, str] | None:
@@ -1447,7 +1454,9 @@ def parse_candidate_ink(raw: str, count: int) -> dict[int, str] | None:
     text = re.sub(r"<think>.*?</think>", "", str(raw or ""), flags=re.S)
     text = re.sub(r"^\s*```[a-zA-Z]*\s*|\s*```\s*$", "", text.strip(), flags=re.M)
     parsed: dict[int, str] = {}
-    for num_text, label_text in re.findall(r"(?:图\s*)?(\d{1,2})\s*[=＝:：]\s*(印刷|手写|不确定)", text):
+    for num_text, label_text in re.findall(
+        r"(?:图\s*)?(\d{1,2})\s*[=＝:：]\s*(印刷|手写|非配图|不确定)(?![\u4e00-\u9fffA-Za-z0-9])", text
+    ):
         index = int(num_text)
         if not 1 <= index <= count:
             continue
@@ -1491,7 +1500,10 @@ HANDWRITING_FORMAT = """只按下面的格式输出，不要输出别的内容�
 
 
 def handwriting_prompt(number: int, with_figures: bool = True) -> str:
-    parts = [HANDWRITING_RULES, HANDWRITING_FORMAT if with_figures else HANDWRITING_FORMAT.replace("【配图】…\n", "")]
+    parts = [
+        HANDWRITING_RULES,
+        HANDWRITING_FORMAT if with_figures else re.sub(r"\n?【配图】[^\n]*", "", HANDWRITING_FORMAT),
+    ]
     parts.append(f"候选显示编号为 {number}。这是程序切出的候选范围；不要为了迎合编号而虚构题号或题目性质。")
     return "\n\n".join(parts)
 

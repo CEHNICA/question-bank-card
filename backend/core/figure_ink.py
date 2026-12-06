@@ -89,13 +89,58 @@ def doubtful_kept_keys(ink_audit, *, restored=()) -> set[str]:
 
 
 def audited_keys(ink_audit) -> set[str]:
-    """本次已经由 ink_audit 核验过的全部 candidate_key 集合（含印刷/手写/不确定）。"""
+    """本次已经由 ink_audit 核验过的全部 candidate_key 集合（不含错误未判定的条目）。"""
     result: set[str] = set()
-    for raw_key in _entries(ink_audit):
+    for raw_key, entry in _entries(ink_audit).items():
+        if isinstance(entry, dict) and entry.get("stage1") == "error":
+            continue
         key = _canonical(raw_key)
         if key:
             result.add(key)
     return result
+
+
+def dark_ui_entries(
+    page_loader,
+    candidates: list[dict] | None,
+    *,
+    proposed_roles: dict[str, str] | None = None,
+    protected_labels: set[str] | frozenset[str] = frozenset(),
+) -> dict[str, dict]:
+    """无需调用大模型，在像素层筛掉手机黑边、相册控制条等纯暗色非配图候选框。"""
+    if page_loader is None or not candidates:
+        return {}
+    from .figure_policy import candidate_key
+
+    roles = {str(k): str(v) for k, v in (proposed_roles or {}).items()}
+    entries: dict[str, dict] = {}
+    for candidate in candidates:
+        if not isinstance(candidate, dict) or candidate.get("label") is None:
+            continue
+        label = str(candidate["label"])
+        if label in protected_labels:
+            continue
+        role = roles.get(label, "")
+        if role in _SKIP_ROLES or _FOREIGN_ROLE.fullmatch(role):
+            continue
+        key = candidate_key(candidate)
+        if key is None:
+            continue
+        option_protected = role in readers.OPTION_KEYS
+        try:
+            crop = imaging.crop_candidate_clean(page_loader, candidate)
+        except (OSError, ValueError, IndexError):
+            crop = None
+        if imaging.is_dark_ui_box(crop):
+            entries[key] = {
+                "label": label,
+                "slot_proposed": role,
+                "option_protected": option_protected,
+                "stage1": "dark_ui",
+                "verdict": "non_figure",
+                "excluded": not option_protected,
+            }
+    return entries
 
 
 def pending_excluded_entries(ink_audit, *, restored=()) -> list[dict]:
@@ -134,8 +179,11 @@ def classify_candidates(
     roles = {str(k): str(v) for k, v in (proposed_roles or {}).items()}
     effective_auto_exclude = auto_exclude_enabled() if auto_exclude is None else bool(auto_exclude)
 
+    results: dict[str, dict] = dark_ui_entries(
+        page_loader, candidates, proposed_roles=roles, protected_labels=protected_labels
+    )
     to_inspect: list[dict] = []
-    meta_by_label: dict[str, dict] = {}
+    meta_by_key: dict[str, dict] = {}
     for candidate in candidates:
         if not isinstance(candidate, dict) or candidate.get("label") is None:
             continue
@@ -146,12 +194,12 @@ def classify_candidates(
         if role in _SKIP_ROLES or _FOREIGN_ROLE.fullmatch(role):
             continue
         key = candidate_key(candidate)
-        if key is None:
+        if key is None or key in results or key in meta_by_key:
             continue
         option_protected = role in readers.OPTION_KEYS
         item = {**candidate, "label": label}
         to_inspect.append(item)
-        meta_by_label[label] = {
+        meta_by_key[key] = {
             "key": key,
             "label": label,
             "role": role,
@@ -159,14 +207,10 @@ def classify_candidates(
             "candidate": item,
         }
 
-    if not to_inspect:
+    sheets = imaging.figure_batch_sheets(page_loader, to_inspect, batch_size=batch_size) if to_inspect else []
+    if not sheets and not results:
         return {}
 
-    sheets = imaging.figure_batch_sheets(page_loader, to_inspect, batch_size=batch_size)
-    if not sheets:
-        return {}
-
-    results: dict[str, dict] = {}
     for sheet in sheets:
         items = sheet["items"]
         batch_url = imaging.jpeg_data_url(sheet["image"])
@@ -176,7 +220,10 @@ def classify_candidates(
             raise
         except readers.ReaderError:
             for item in items:
-                meta = meta_by_label[item["label"]]
+                item_key = candidate_key(item["candidate"])
+                meta = meta_by_key.get(item_key) if item_key else None
+                if meta is None:
+                    continue
                 results[meta["key"]] = {
                     "label": meta["label"],
                     "slot_proposed": meta["role"],
@@ -189,7 +236,10 @@ def classify_candidates(
 
         if verdicts is None:
             for item in items:
-                meta = meta_by_label[item["label"]]
+                item_key = candidate_key(item["candidate"])
+                meta = meta_by_key.get(item_key) if item_key else None
+                if meta is None:
+                    continue
                 results[meta["key"]] = {
                     "label": meta["label"],
                     "slot_proposed": meta["role"],
@@ -201,8 +251,22 @@ def classify_candidates(
             continue
 
         for item in items:
-            meta = meta_by_label[item["label"]]
+            item_key = candidate_key(item["candidate"])
+            meta = meta_by_key.get(item_key) if item_key else None
+            if meta is None:
+                continue
             stage1 = verdicts.get(item["index"], "uncertain")
+            if stage1 == "non_figure":
+                excluded = effective_auto_exclude and not meta["option_protected"]
+                results[meta["key"]] = {
+                    "label": meta["label"],
+                    "slot_proposed": meta["role"],
+                    "option_protected": meta["option_protected"],
+                    "stage1": "non_figure",
+                    "verdict": "non_figure",
+                    "excluded": excluded,
+                }
+                continue
             if stage1 != "handwritten":
                 results[meta["key"]] = {
                     "label": meta["label"],

@@ -163,6 +163,8 @@
     let pageIdx = 0;
     let zoom = 1;
     let paperId = null;
+    let renderedSheetKey = "";
+    let renderedSheet = null;
 
     function isOpen() {
       return open;
@@ -252,6 +254,8 @@
       if (zoomLabel) zoomLabel.textContent = `${Math.round(zoom * 100)}%`;
 
       if (!paper || !pages.length) {
+        renderedSheetKey = "";
+        renderedSheet = null;
         if (indicator) indicator.textContent = "等待原卷";
         if (prevBtn) prevBtn.disabled = true;
         if (nextBtn) nextBtn.disabled = true;
@@ -290,17 +294,25 @@
 
       if (!stage) return;
 
-      const sheet = el("div", "split-canvas-sheet");
+      const sheetKey = `${paper.id}:${pageIdx}:${paper.pages_version || ""}`;
+      const reusingSheet = Boolean(renderedSheet && renderedSheetKey === sheetKey && renderedSheet.parentElement === stage);
+      let sheet = renderedSheet;
+      if (!reusingSheet) {
+        sheet = el("div", "split-canvas-sheet");
+        const img = el("img", "split-canvas-image");
+        img.alt = `${paper.name || "原卷"} 第 ${pos + 1} 页`;
+        const ver = paper.pages_version ? `?v=${encodeURIComponent(paper.pages_version)}` : "";
+        img.loading = "eager";
+        img.decoding = "sync";
+        img.src = `/api/papers/${paper.id}/pages/${pageIdx}/preview${ver}`;
+        img.draggable = false;
+        sheet.append(img);
+        renderedSheet = sheet;
+        renderedSheetKey = sheetKey;
+      } else {
+        sheet.querySelector(".split-canvas-overlay")?.remove();
+      }
       sheet.style.width = `${Math.round(zoom * 100)}%`;
-
-      const img = el("img", "split-canvas-image");
-      img.alt = `${paper.name || "原卷"} 第 ${pos + 1} 页`;
-      const ver = paper.pages_version ? `?v=${encodeURIComponent(paper.pages_version)}` : "";
-      img.loading = "eager";
-      img.decoding = "sync";
-      img.src = `/api/papers/${paper.id}/pages/${pageIdx}/preview${ver}`;
-      img.draggable = false;
-      sheet.append(img);
 
       let activeBoxNode = null;
       if (showBoxes) {
@@ -333,7 +345,7 @@
         sheet.append(overlay);
       }
 
-      stage.replaceChildren(sheet);
+      if (!reusingSheet) stage.replaceChildren(sheet);
       if (scrollActiveIntoView && activeBoxNode && typeof activeBoxNode.scrollIntoView === "function") {
         requestAnimationFrame(() => {
           activeBoxNode.scrollIntoView({ block: "nearest", inline: "nearest", behavior: "smooth" });

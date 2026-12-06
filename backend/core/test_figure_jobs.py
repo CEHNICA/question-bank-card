@@ -375,3 +375,94 @@ class FigureJobTests(TestCase):
         self.assertEqual(job.status, FigureJob.Status.DONE)
         q.refresh_from_db()
         self.assertEqual(len(q.figures), 1)
+
+    def test_cancel_figure_job_endpoint_clears_pending_flag_in_db(self):
+        q = self._question(
+            candidates=[{"label": "1", "page_idx": 0, "bbox": [100, 100, 400, 260]}], state=Question.State.YELLOW
+        )
+        q.flags = [pipeline.FLAG_PARALLEL_FIGURE_PENDING]
+        q.save(update_fields=["flags"])
+        figure_jobs.enqueue(q, kind=FigureJob.Kind.CLASSIFY_BIND, paper_revision=1, vision_authorized=False)
+        res = Client().post(
+            f"/api/questions/{q.pk}/cancel-figure-job", data=json.dumps({}), content_type="application/json", **HEADERS
+        )
+        self.assertEqual(res.status_code, 200, res.content)
+        q.refresh_from_db()
+        self.assertNotIn(pipeline.FLAG_PARALLEL_FIGURE_PENDING, q.flags)
+
+    def test_classify_bind_persists_layout_and_scratch_and_mineru_mode_enqueues_vision(self):
+        q = self._question(
+            number=3,
+            candidates=[{"label": "1", "page_idx": 0, "bbox": [100, 100, 400, 260]}],
+            state=Question.State.GREEN,
+        )
+        q.read_a = {"stem": "如图", "figures": {"1": "stem"}}
+        q.save(update_fields=["read_a", "updated_at"])
+        job = figure_jobs.enqueue(
+            q,
+            kind=FigureJob.Kind.CLASSIFY_BIND,
+            paper_revision=1,
+            vision_authorized=True,
+            payload={"raw_figures": {"1": "stem"}},
+        )
+        fake_result = {
+            "figures": [{"slot": "stem", "page_idx": 0, "bbox": [100, 100, 400, 260], "source": "auto"}],
+            "figure_review": {"status": "ok", "source": "automatic"},
+            "figure_flags": [],
+            "foreign_figures": [],
+            "layout_diag": {"stem_ratio": 0.45, "figure_count": 1},
+            "scratch": {"2": "handwritten"},
+        }
+        with mock.patch("core.pipeline.compute_deferred_figure_binding", return_value=fake_result):
+            figure_jobs.execute_job(figure_jobs.claim_next())
+        q.refresh_from_db()
+        job.refresh_from_db()
+        self.assertEqual(job.status, FigureJob.Status.DONE)
+        self.assertEqual(q.read_a.get("figure_layout"), {"stem_ratio": 0.45, "figure_count": 1})
+        self.assertEqual(q.read_a.get("figures_handwritten"), {"2": "handwritten"})
+
+    def test_lease_expiry_and_retry_guards_and_chunked_encoding_retry(self):
+        q1 = self._question(
+            number=1,
+            candidates=[{"label": "1", "page_idx": 0, "bbox": [100, 100, 400, 260]}],
+            state=Question.State.YELLOW,
+        )
+        q1.flags = [pipeline.FLAG_PARALLEL_FIGURE_PENDING]
+        q1.save(update_fields=["flags"])
+        expired = figure_jobs.enqueue(q1, kind=FigureJob.Kind.CLASSIFY_BIND, paper_revision=1, vision_authorized=False)
+        FigureJob.objects.filter(pk=expired.pk).update(
+            status=FigureJob.Status.RUNNING,
+            attempts=expired.max_attempts,
+            leased_until=timezone.now() - timezone.timedelta(seconds=30),
+        )
+        self.assertIsNone(figure_jobs.claim_next())
+        expired.refresh_from_db()
+        q1.refresh_from_db()
+        self.assertEqual(expired.status, FigureJob.Status.FAILED)
+        self.assertNotIn(pipeline.FLAG_PARALLEL_FIGURE_PENDING, q1.flags)
+
+        # Retry guards
+        unauth = figure_jobs.enqueue(q1, kind=FigureJob.Kind.MINERU_FOLLOWUP, paper_revision=1, mineru_authorized=False)
+        FigureJob.objects.filter(pk=unauth.pk).update(status=FigureJob.Status.FAILED)
+        with self.assertRaises(ValueError):
+            figure_jobs.retry_question(q1)
+
+        q1.state = Question.State.READING
+        q1.save(update_fields=["state", "updated_at"])
+        with self.assertRaises(ValueError):
+            figure_jobs.retry_question(q1)
+
+        # readers._post retries ChunkedEncodingError
+        import requests as req
+
+        ok_resp = mock.Mock(status_code=200)
+        with (
+            mock.patch.object(
+                readers.requests, "post", side_effect=[req.exceptions.ChunkedEncodingError("reset"), ok_resp]
+            ) as mock_post,
+            mock.patch.object(readers, "_reader_pause"),
+            mock.patch.object(readers, "_check_request"),
+        ):
+            resp = readers._post("http://127.0.0.1/chat", "key", {}, (5, 5))
+        self.assertIs(resp, ok_resp)
+        self.assertEqual(mock_post.call_count, 2)

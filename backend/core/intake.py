@@ -12,7 +12,7 @@ from django.db import transaction
 from django.utils import timezone
 from PIL import Image
 
-from . import cuts, features, figure_policy, imaging, native_pdf, qtypes, segment, source_images, tables, word
+from . import cuts, features, figure_policy, imaging, native_pdf, photos, qtypes, segment, source_images, tables, word
 from .models import Block, Paper, Question, QuestionGroup, RegionRead
 
 MODES = {"auto", "manual", "native", "mineru"}
@@ -586,16 +586,48 @@ SMALL_SCREENSHOT_LONG_SIDE = 1800
 SMALL_SCREENSHOT_AREA = 2_000_000
 
 
+def _image_pixel_dimensions(paper: Paper, page: dict) -> tuple[float, float]:
+    """Read true pixel dimensions of a single-image upload rather than PDF point size."""
+    if paper.pk and paper.photos:
+        try:
+            page_path = photos.page_file(Path(settings.DATA_ROOT) / str(paper.pk), 0)
+            if page_path.is_file():
+                with Image.open(page_path) as image:
+                    return float(image.width), float(image.height)
+        except (OSError, ValueError):
+            pass
+    source_raw = str(paper.source_path or "").strip()
+    if source_raw:
+        source_path = Path(source_raw)
+        if source_path.is_file() and source_path.suffix.lower() != ".pdf":
+            try:
+                with Image.open(source_path) as raw:
+                    w, h = raw.size
+                    orientation = raw.getexif().get(274) if hasattr(raw, "getexif") else None
+                    if orientation in {5, 6, 7, 8}:
+                        w, h = h, w
+                    return float(w), float(h)
+            except (OSError, ValueError):
+                pass
+    try:
+        width = float(page.get("width") or 0)
+        height = float(page.get("height") or 0)
+    except (TypeError, ValueError):
+        return 0.0, 0.0
+    if width <= 0 or height <= 0:
+        return 0.0, 0.0
+    if str(paper.render_path or "").lower().endswith(".pdf"):
+        scale = photos.PDF_DPI / 72.0
+        return width * scale, height * scale
+    return width, height
+
+
 def is_small_screenshot(paper: Paper) -> bool:
     """单张图的像素很小：屏幕截图通常只框一两道题，直接看图即可。"""
     pages = paper.pages or []
     if paper.kind != "image" or len(pages) != 1 or not isinstance(pages[0], dict):
         return False
-    try:
-        width = float(pages[0].get("width") or 0)
-        height = float(pages[0].get("height") or 0)
-    except (TypeError, ValueError):
-        return False
+    width, height = _image_pixel_dimensions(paper, pages[0])
     if width <= 0 or height <= 0:
         return False
     return max(width, height) <= SMALL_SCREENSHOT_LONG_SIDE and width * height <= SMALL_SCREENSHOT_AREA
@@ -732,25 +764,39 @@ def prepare_auto(
 
 def fallback_manual(paper: Paper, revision: int, reason: str) -> bool:
     """Recover one failed automatic run without replacing any successful draft."""
-    with transaction.atomic():
-        current = Paper.objects.select_for_update().filter(pk=paper.pk).first()
-        if current is None or int((current.processing_plan or {}).get("revision", 0)) != revision:
-            return False
-        if not current.pages:
-            prepare(current, "manual")
-            current.refresh_from_db()
-        else:
-            current = select_manual(current)
-        plan = deepcopy(current.processing_plan or {})
-        plan.update(mode="manual", requested_mode="auto", fallback_reason=reason[:500])
-        current.processing_plan = plan
-        current.save(update_fields=["processing_plan", "updated_at"])
+    current = Paper.objects.filter(pk=paper.pk).first()
+    if current is None or int((current.processing_plan or {}).get("revision", 0)) != revision:
+        return False
+    if not current.pages:
+        prepare(current, "manual")
+        with transaction.atomic():
+            locked = Paper.objects.select_for_update().filter(pk=paper.pk).first()
+            if locked is None or int((locked.processing_plan or {}).get("revision", 0)) != revision + 1:
+                return False
+            plan = deepcopy(locked.processing_plan or {})
+            plan.update(mode="manual", requested_mode="auto", fallback_reason=reason[:500])
+            locked.processing_plan = plan
+            locked.save(update_fields=["processing_plan", "updated_at"])
         paper.refresh_from_db()
         return True
+    with transaction.atomic():
+        locked = Paper.objects.select_for_update().filter(pk=paper.pk).first()
+        if locked is None or int((locked.processing_plan or {}).get("revision", 0)) != revision:
+            return False
+        pages = list(range(len(locked.pages)))
+        locked = _select_manual_locked(locked, pages, whole=True)
+        plan = deepcopy(locked.processing_plan or {})
+        plan.update(mode="manual", requested_mode="auto", fallback_reason=reason[:500])
+        locked.processing_plan = plan
+        locked.save(update_fields=["processing_plan", "updated_at"])
+    paper.refresh_from_db()
+    return True
 
 
 def _select_manual_locked(paper: Paper, pages: list[int], *, whole: bool) -> Paper:
     """Invalidate an old generation under its paper lock; keep every result."""
+    from . import figure_jobs
+
     plan = deepcopy(paper.processing_plan or {})
     plan.update(
         {
@@ -768,6 +814,8 @@ def _select_manual_locked(paper: Paper, pages: list[int], *, whole: bool) -> Pap
     if whole or paper.status in {Paper.Status.FAILED, Paper.Status.NEEDS_GROUPING}:
         paper.status, paper.error = Paper.Status.READY, ""
     paper.save(update_fields=["processing_plan", "status", "error", "updated_at"])
+    if whole:
+        figure_jobs.cancel_for_paper(paper.pk, reason="已切换为手工模式")
     for question in paper.questions.select_for_update():
         if whole or any(r["page_idx"] in pages for r in question.regions):
             was_queued = question.ocr_pending or question.reread_requested
@@ -797,6 +845,8 @@ def _select_manual_locked(paper: Paper, pages: list[int], *, whole: bool) -> Pap
                     "updated_at",
                 ]
             )
+            if not whole:
+                figure_jobs.cancel_for_question(question.pk, reason="已切换为手工模式")
     _ensure_manual_group(paper)
     return paper
 

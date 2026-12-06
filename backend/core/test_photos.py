@@ -1154,3 +1154,109 @@ class PhotoPaperTests(TestCase):
             ahead = pipeline._MineruAhead(paper, 1)
             ahead.start()
             self.assertIsNone(ahead.wait(10))
+
+    def test_is_small_screenshot_uses_true_pixel_dimensions(self):
+        big_buf = io.BytesIO()
+        marked_page(1, size=(1080, 2400)).save(big_buf, format="PNG")
+        with mock.patch.dict("os.environ", {"MINERU_TOKEN": "", "MINIMAX_API_KEY": "k"}):
+            big_res = self.upload({"tall.png": big_buf.getvalue()}, enhance="0", parse_mode="auto", allow_cloud="1")
+        big_paper = Paper.objects.get(pk=big_res.json()["paper"]["id"])
+        self.assertFalse(intake.is_small_screenshot(big_paper))
+
+        small_buf = io.BytesIO()
+        marked_page(1, size=(800, 400)).save(small_buf, format="PNG")
+        with mock.patch.dict("os.environ", {"MINERU_TOKEN": "", "MINIMAX_API_KEY": "k"}):
+            small_res = self.upload(
+                {"small.png": small_buf.getvalue()}, enhance="0", parse_mode="auto", allow_cloud="1"
+            )
+        small_paper = Paper.objects.get(pk=small_res.json()["paper"]["id"])
+        self.assertTrue(intake.is_small_screenshot(small_paper))
+
+    def test_attach_parallel_blocks_filters_dark_ui_and_narrows_single_image_region(self):
+        img = Image.new("RGB", (900, 1200), "white")
+        draw = ImageDraw.Draw(img)
+        # 顶部 35% 为纯黑相册/状态栏背景
+        draw.rectangle((0, 0, 900, 420), fill=(10, 10, 12))
+        # 下方白底几何三角形
+        draw.polygon([(280, 900), (620, 900), (450, 680)], outline=(20, 20, 20), width=4)
+        buf = io.BytesIO()
+        img.save(buf, format="PNG")
+        with (
+            mock.patch.dict("os.environ", {"MINERU_TOKEN": "t", "MINIMAX_API_KEY": "k"}),
+            mock.patch.object(intake, "SMALL_SCREENSHOT_LONG_SIDE", 2000),
+            mock.patch.object(intake, "SMALL_SCREENSHOT_AREA", 2_000_000),
+        ):
+            res = self.upload({"phone.png": buf.getvalue()}, enhance="0", parse_mode="auto", allow_cloud="1")
+        paper = Paper.objects.get(pk=res.json()["paper"]["id"])
+        q = paper.questions.get()
+        q.stem = "如图，在三角形ABC中，求角A的大小。"
+        q.state = Question.State.GREEN
+        q.save()
+
+        blocks = [
+            {"type": "image", "page_idx": 0, "bbox": [10.0, 10.0, 990.0, 330.0]},
+            {"type": "text", "page_idx": 0, "bbox": [40.0, 430.0, 920.0, 520.0], "text": "如图，在三角形ABC中"},
+            {"type": "image", "page_idx": 0, "bbox": [250.0, 540.0, 750.0, 820.0]},
+        ]
+        attached = pipeline._attach_parallel_blocks(q.pk, blocks, vision_authorized=False)
+        self.assertTrue(attached)
+        q.refresh_from_db()
+        self.assertEqual(len(q.figures), 1)
+        self.assertEqual(q.figures[0]["bbox"], [250.0, 540.0, 750.0, 820.0])
+        self.assertGreater(q.regions[0]["bbox"][1], 330.0)
+        dark_key = pipeline.candidate_key({"page_idx": 0, "bbox": [10.0, 10.0, 990.0, 330.0]})
+        dark_meta = q.figure_review["ink_audit"]["candidates"][dark_key]
+        self.assertEqual(dark_meta["verdict"], "non_figure")
+
+    def test_edited_teacher_text_still_receives_mineru_followup_figures(self):
+        paper = self._vision_direct_paper("如图，求角A。")
+        q = paper.questions.get()
+        q.stem = "老师改好的题干文字"
+        q.edited = True
+        q.text_source = "human"
+        q.state = Question.State.GREEN
+        q.save()
+
+        blocks = [{"type": "image", "page_idx": 0, "bbox": [300.0, 210.0, 600.0, 380.0]}]
+        self.assertTrue(pipeline._attach_parallel_blocks(q.pk, blocks, vision_authorized=False))
+        q.refresh_from_db()
+        self.assertEqual(q.stem, "老师改好的题干文字")
+        self.assertEqual(len(q.figures), 1)
+
+    def test_attach_parallel_figures_async_reuses_in_flight_mineru_ahead(self):
+        from . import figure_jobs
+        from .models import FigureJob
+
+        paper = self._vision_direct_paper("如图，在三角形ABC中，求角A的大小。")
+        blocks = [{"type": "image", "page_idx": 0, "bbox": [300.0, 210.0, 600.0, 380.0]}]
+
+        class Ahead:
+            def __init__(self, rev):
+                self.revision = rev
+                self.cancelled = False
+                self.calls = 0
+                self.thread = type("Thread", (), {"is_alive": staticmethod(lambda: self.calls < 2)})()
+
+            def cancel(self):
+                self.cancelled = True
+
+            def wait(self, timeout=None, **kwargs):
+                self.calls += 1
+                return None if self.calls == 1 else blocks
+
+        ahead = Ahead(int((paper.processing_plan or {}).get("revision", 0)))
+        with figure_jobs.async_mode(True):
+            self.assertFalse(pipeline.attach_parallel_figures(paper, ahead))
+        self.assertFalse(ahead.cancelled)
+        job = FigureJob.objects.get(paper=paper, kind=FigureJob.Kind.MINERU_FOLLOWUP)
+        self.assertEqual(job.status, FigureJob.Status.QUEUED)
+
+        with mock.patch.object(
+            pipeline, "request_extract_file_from_pool", side_effect=AssertionError("must reuse ahead")
+        ):
+            figure_jobs.process_pending()
+        job.refresh_from_db()
+        self.assertEqual(job.status, FigureJob.Status.DONE)
+        q = paper.questions.get()
+        self.assertEqual(len(q.figures), 1)
+        self.assertEqual(q.figures[0]["bbox"], [300.0, 210.0, 600.0, 380.0])

@@ -5,6 +5,7 @@ from __future__ import annotations
 import base64
 import io
 import math
+import threading
 from pathlib import Path
 
 from PIL import Image, ImageDraw, ImageFont, ImageOps
@@ -12,6 +13,7 @@ from PIL import Image, ImageDraw, ImageFont, ImageOps
 PAGE_LONG_SIDE = 3000  # 本地保存的原页图（读题、裁图用）
 PREVIEW_LONG_SIDE = 2000  # 网页显示用
 SEGMENT_GAP = 18
+_FONT_LOCK = threading.Lock()
 
 
 class NotAPdfFile(ValueError):
@@ -557,19 +559,62 @@ def figure_batch_sheets(page_loader, candidates: list[dict], *, batch_size: int 
     return sheets
 
 
+def is_dark_ui_box(crop: Image.Image | None) -> bool:
+    """识别手机相册黑边、暗色工具栏等明显不属于白底试题插图的暗色候选框。"""
+    if crop is None:
+        return False
+    gray = crop.convert("L")
+    if max(gray.size) > 160:
+        gray = gray.copy()
+        gray.thumbnail((160, 160), Image.Resampling.BILINEAR)
+    w, h = gray.size
+    if w <= 0 or h <= 0:
+        return False
+    pixels = list(gray.getdata())
+    total = len(pixels)
+    if total == 0:
+        return False
+    mean_luma = sum(pixels) / total
+    dark_ratio = sum(1 for v in pixels if v < 95) / total
+    white_ratio = sum(1 for v in pixels if v >= 220) / total
+    border_vals: list[int] = []
+    for y in range(h):
+        row_off = y * w
+        if y < 2 or y >= h - 2:
+            border_vals.extend(pixels[row_off : row_off + w])
+        else:
+            border_vals.extend(pixels[row_off : row_off + min(2, w)])
+            if w > 2:
+                border_vals.extend(pixels[row_off + max(0, w - 2) : row_off + w])
+    border_dark_ratio = sum(1 for v in border_vals if v < 100) / max(1, len(border_vals))
+    return (
+        (mean_luma < 35 and white_ratio < 0.12)
+        or (border_dark_ratio >= 0.78 and dark_ratio >= 0.65 and white_ratio < 0.15)
+        or (dark_ratio >= 0.85 and white_ratio < 0.08 and mean_luma < 95)
+    )
+
+
 def _font(size: int):
-    if size in _FONT_CACHE:
-        return _FONT_CACHE[size]
-    for name in ("arial.ttf", "DejaVuSans.ttf", "msyh.ttc", "simhei.ttf"):
-        try:
-            font = ImageFont.truetype(name, size)
-            break
-        except OSError:
-            continue
-    else:
-        font = ImageFont.load_default(size=size)
-    _FONT_CACHE[size] = font
-    return font
+    with _FONT_LOCK:
+        if size in _FONT_CACHE:
+            return _FONT_CACHE[size]
+        for name in (
+            "msyh.ttc",
+            "simhei.ttf",
+            "PingFang.ttc",
+            "NotoSansCJK-Regular.ttc",
+            "DejaVuSans.ttf",
+            "arial.ttf",
+        ):
+            try:
+                font = ImageFont.truetype(name, size)
+                break
+            except OSError:
+                continue
+        else:
+            font = ImageFont.load_default(size=size)
+        _FONT_CACHE[size] = font
+        return font
 
 
 def render_grid_overlay(path: Path) -> bytes:

@@ -2,17 +2,19 @@
 
 from __future__ import annotations
 
+import contextvars
 import hashlib
 import json
 import logging
 import os
 import shutil
 import threading
+import time
 from contextlib import contextmanager
 from datetime import timedelta
 
-from django.db import transaction
-from django.db.models import F, Q
+from django.db import OperationalError, transaction
+from django.db.models import Case, F, IntegerField, Q, Value, When
 from django.utils import timezone
 
 from .models import FigureJob, Paper, PublishedQuestion, Question
@@ -26,6 +28,36 @@ RETRY_BACKOFF_SECONDS = (5, 20, 60)
 _STATE_LOCK = threading.Lock()
 _WORKER_LANE_RUNNING = False
 _ASYNC_OVERRIDE: bool | None = None
+_ACTIVE_IDS_CACHE: contextvars.ContextVar[dict | None] = contextvars.ContextVar("_figure_jobs_active_ids", default=None)
+
+
+def _with_sqlite_retry(fn, *, attempts: int = 3):
+    for attempt in range(attempts):
+        try:
+            return fn()
+        except OperationalError as error:
+            msg = str(error).lower()
+            if ("locked" not in msg and "busy" not in msg) or attempt >= attempts - 1:
+                raise
+            time.sleep(0.25 * (attempt + 1))
+
+
+@contextmanager
+def reusing_active_ids(paper_id=None):
+    cache = _ACTIVE_IDS_CACHE.get()
+    if cache is not None:
+        if paper_id is not None and paper_id not in cache:
+            cache[paper_id] = active_question_ids(paper_id)
+        yield cache
+        return
+    new_cache: dict = {}
+    token = _ACTIVE_IDS_CACHE.set(new_cache)
+    try:
+        if paper_id is not None:
+            new_cache[paper_id] = active_question_ids(paper_id)
+        yield new_cache
+    finally:
+        _ACTIVE_IDS_CACHE.reset(token)
 
 
 def set_worker_lane_running(active: bool) -> None:
@@ -64,6 +96,9 @@ def should_defer_inline() -> bool:
 def _invalidate_cache(paper_id) -> None:
     if paper_id is None:
         return
+    cache = _ACTIVE_IDS_CACHE.get()
+    if cache is not None:
+        cache.pop(paper_id, None)
     try:
         from .views import invalidate_paper_detail_cache
 
@@ -77,18 +112,26 @@ def regions_hash(regions: list | None) -> str:
     return hashlib.sha256(canonical.encode("utf-8")).hexdigest()
 
 
-def has_active_job(question_id: int | None) -> bool:
+def has_active_job(question_id: int | None, *, paper_id=None) -> bool:
     if question_id is None:
         return False
+    if paper_id is not None and _ACTIVE_IDS_CACHE.get() is not None:
+        return question_id in active_question_ids(paper_id)
     return FigureJob.objects.filter(question_id=question_id, status__in=ACTIVE_STATUSES).exists()
 
 
 def active_question_ids(paper_id) -> set[int]:
     if paper_id is None:
         return set()
-    return set(
+    cache = _ACTIVE_IDS_CACHE.get()
+    if cache is not None and paper_id in cache:
+        return set(cache[paper_id])
+    ids = set(
         FigureJob.objects.filter(paper_id=paper_id, status__in=ACTIVE_STATUSES).values_list("question_id", flat=True)
     )
+    if cache is not None:
+        cache[paper_id] = ids
+    return set(ids)
 
 
 def latest_jobs_for_paper(paper_id) -> dict[int, FigureJob]:
@@ -146,24 +189,29 @@ def enqueue(
     payload: dict | None = None,
 ) -> FigureJob:
     """Create or replace the active FigureJob for ``question``."""
-    with transaction.atomic():
-        if paper_revision is None:
-            plan = question.paper.processing_plan or {}
-            paper_revision = int(plan.get("revision", 0))
-        FigureJob.objects.filter(question_id=question.pk, status__in=ACTIVE_STATUSES).update(
-            status=FigureJob.Status.CANCELLED, leased_until=None, updated_at=timezone.now()
-        )
-        job = FigureJob.objects.create(
-            paper_id=question.paper_id,
-            question_id=question.pk,
-            kind=kind,
-            status=FigureJob.Status.QUEUED,
-            paper_revision=int(paper_revision),
-            expected_regions_hash=regions_hash(question.regions),
-            mineru_authorized=bool(mineru_authorized),
-            vision_authorized=bool(vision_authorized),
-            payload=dict(payload or {}),
-        )
+
+    def _write():
+        with transaction.atomic():
+            rev = paper_revision
+            if rev is None:
+                plan = question.paper.processing_plan or {}
+                rev = int(plan.get("revision", 0))
+            FigureJob.objects.filter(question_id=question.pk, status__in=ACTIVE_STATUSES).update(
+                status=FigureJob.Status.CANCELLED, leased_until=None, updated_at=timezone.now()
+            )
+            return FigureJob.objects.create(
+                paper_id=question.paper_id,
+                question_id=question.pk,
+                kind=kind,
+                status=FigureJob.Status.QUEUED,
+                paper_revision=int(rev),
+                expected_regions_hash=regions_hash(question.regions),
+                mineru_authorized=bool(mineru_authorized),
+                vision_authorized=bool(vision_authorized),
+                payload=dict(payload or {}),
+            )
+
+    job = _with_sqlite_retry(_write)
     _invalidate_cache(question.paper_id)
     return job
 
@@ -188,36 +236,49 @@ def _clear_pending_flag(question_id: int) -> None:
 
 
 def cancel_for_question(question_id: int, *, reason: str = "") -> int:
-    with transaction.atomic():
-        now = timezone.now()
-        qs = FigureJob.objects.filter(question_id=question_id, status__in=ACTIVE_STATUSES)
-        paper_ids = list(qs.values_list("paper_id", flat=True))
-        updates = {"status": FigureJob.Status.CANCELLED, "leased_until": None, "updated_at": now}
-        if reason:
-            updates["error"] = reason[:300]
-        count = qs.update(**updates)
-        _clear_pending_flag(question_id)
+    from . import pipeline
+
+    def _write():
+        with transaction.atomic():
+            now = timezone.now()
+            qs = FigureJob.objects.filter(question_id=question_id, status__in=ACTIVE_STATUSES)
+            paper_ids = list(qs.values_list("paper_id", flat=True))
+            updates = {"status": FigureJob.Status.CANCELLED, "leased_until": None, "updated_at": now}
+            if reason:
+                updates["error"] = reason[:300]
+            count = qs.update(**updates)
+            _clear_pending_flag(question_id)
+            return count, paper_ids
+
+    count, paper_ids = _with_sqlite_retry(_write)
     for pid in set(paper_ids):
+        pipeline.cancel_mineru_ahead(pid)
         _invalidate_cache(pid)
+        if count:
+            paper = Paper.objects.filter(pk=pid).first()
+            if paper is not None:
+                _maybe_reconcile_paper(pid, int((paper.processing_plan or {}).get("revision", 0)))
     return count
 
 
 def cancel_for_paper(paper_id, *, reason: str = "") -> int:
-    from .pipeline import FLAG_PARALLEL_FIGURE_PENDING
+    from . import pipeline
 
-    with transaction.atomic():
-        now = timezone.now()
-        qs = FigureJob.objects.filter(paper_id=paper_id, status__in=ACTIVE_STATUSES)
-        qids = list(qs.values_list("question_id", flat=True))
-        updates = {"status": FigureJob.Status.CANCELLED, "leased_until": None, "updated_at": now}
-        if reason:
-            updates["error"] = reason[:300]
-        count = qs.update(**updates)
-        for qid in set(qids):
-            question = Question.all_objects.filter(pk=qid).first()
-            if question and FLAG_PARALLEL_FIGURE_PENDING in (question.flags or []):
-                flags = [flag for flag in (question.flags or []) if flag != FLAG_PARALLEL_FIGURE_PENDING]
-                Question.all_objects.filter(pk=qid).update(flags=flags, updated_at=now)
+    def _write():
+        with transaction.atomic():
+            now = timezone.now()
+            qs = FigureJob.objects.filter(paper_id=paper_id, status__in=ACTIVE_STATUSES)
+            qids = list(qs.values_list("question_id", flat=True))
+            updates = {"status": FigureJob.Status.CANCELLED, "leased_until": None, "updated_at": now}
+            if reason:
+                updates["error"] = reason[:300]
+            count = qs.update(**updates)
+            for qid in set(qids):
+                _clear_pending_flag(qid)
+            return count
+
+    count = _with_sqlite_retry(_write)
+    pipeline.cancel_mineru_ahead(paper_id)
     if count:
         _invalidate_cache(paper_id)
     return count
@@ -229,6 +290,12 @@ def retry_question(question: Question) -> FigureJob:
 
     if has_active_job(question.pk):
         raise ValueError("这道题已有后台配图任务在进行中")
+    if question.paper.archived:
+        raise ValueError("已归档试卷中的题目不能重跑后台配图任务")
+    if question.state in {Question.State.WAITING, Question.State.READING} or question.ocr_pending:
+        raise ValueError("这道题还在识读，读完再处理配图")
+    if question.body_mode == "source_image":
+        raise ValueError("原图题请直接对照原卷手动框图")
     if question.approved or question.publications.filter(status=PublishedQuestion.Status.PUBLISHED).exists():
         raise ValueError("已通过或已入库的题目不能重跑后台配图任务")
     if any(isinstance(f, dict) and f.get("source") == "manual" for f in (question.figures or [])):
@@ -240,6 +307,8 @@ def retry_question(question: Question) -> FigureJob:
     plan = question.paper.processing_plan or {}
     revision = int(plan.get("revision", 0))
     if previous is not None:
+        if previous.kind == FigureJob.Kind.MINERU_FOLLOWUP and not previous.mineru_authorized:
+            raise ValueError("未授权云端解析，无法在后台调用 MinerU 抠图，请手动框图")
         return enqueue(
             question,
             kind=previous.kind,
@@ -262,22 +331,35 @@ def retry_question(question: Question) -> FigureJob:
 
 def recover_interrupted() -> int:
     """Reset or fail RUNNING FigureJobs left over from an unexpected worker crash."""
-    recovered = 0
-    for job in FigureJob.objects.filter(status=FigureJob.Status.RUNNING):
-        if job.attempts < job.max_attempts:
-            job.status = FigureJob.Status.QUEUED
-            job.leased_until = None
-            job.next_retry_at = None
-            job.save(update_fields=["status", "leased_until", "next_retry_at", "updated_at"])
-        else:
-            job.status = FigureJob.Status.FAILED
-            job.leased_until = None
-            if not job.error:
-                job.error = "上次配图处理中断，请点击重试或手动框图"
-            job.save(update_fields=["status", "leased_until", "error", "updated_at"])
-            _clear_pending_flag(job.question_id)
-        _invalidate_cache(job.paper_id)
-        recovered += 1
+
+    def _write():
+        recovered = 0
+        affected_papers: set = set()
+        reconcile_targets: list[tuple] = []
+        with transaction.atomic():
+            for job in FigureJob.objects.select_for_update().filter(status=FigureJob.Status.RUNNING):
+                if job.attempts < job.max_attempts:
+                    job.status = FigureJob.Status.QUEUED
+                    job.leased_until = None
+                    job.next_retry_at = None
+                    job.save(update_fields=["status", "leased_until", "next_retry_at", "updated_at"])
+                else:
+                    job.status = FigureJob.Status.FAILED
+                    job.leased_until = None
+                    if not job.error:
+                        job.error = "上次配图处理中断，请点击重试或手动框图"
+                    job.save(update_fields=["status", "leased_until", "error", "updated_at"])
+                    _clear_pending_flag(job.question_id)
+                    reconcile_targets.append((job.paper_id, job.paper_revision))
+                affected_papers.add(job.paper_id)
+                recovered += 1
+        return recovered, affected_papers, reconcile_targets
+
+    recovered, affected_papers, reconcile_targets = _with_sqlite_retry(_write)
+    for pid in affected_papers:
+        _invalidate_cache(pid)
+    for pid, rev in reconcile_targets:
+        _maybe_reconcile_paper(pid, rev)
     return recovered
 
 
@@ -291,38 +373,56 @@ def pending() -> bool:
 
 def claim_next() -> FigureJob | None:
     now = timezone.now()
-    with transaction.atomic():
-        # First reclaim expired leases.
-        for expired in FigureJob.objects.select_for_update().filter(
-            status=FigureJob.Status.RUNNING, leased_until__lte=now
-        ):
-            if expired.attempts < expired.max_attempts:
-                expired.status = FigureJob.Status.QUEUED
-                expired.leased_until = None
-                expired.save(update_fields=["status", "leased_until", "updated_at"])
-            else:
-                expired.status = FigureJob.Status.FAILED
-                expired.leased_until = None
-                expired.error = expired.error or "后台配图处理超时，请点击重试或手动框图"
-                expired.save(update_fields=["status", "leased_until", "error", "updated_at"])
-                _invalidate_cache(expired.paper_id)
 
-        job = (
-            FigureJob.objects.select_for_update()
-            .filter(status=FigureJob.Status.QUEUED)
-            .filter(Q(next_retry_at__isnull=True) | Q(next_retry_at__lte=now))
-            .order_by("created_at", "id")
-            .first()
-        )
-        if job is None:
-            return None
-        job.status = FigureJob.Status.RUNNING
-        job.attempts = F("attempts") + 1
-        job.leased_until = now + timedelta(seconds=LEASE_SECONDS)
-        job.next_retry_at = None
-        job.save(update_fields=["status", "attempts", "leased_until", "next_retry_at", "updated_at"])
-        job.refresh_from_db()
-        return job
+    def _write():
+        reconcile_targets: list[tuple] = []
+        with transaction.atomic():
+            # First reclaim expired leases.
+            for expired in FigureJob.objects.select_for_update().filter(
+                status=FigureJob.Status.RUNNING, leased_until__lte=now
+            ):
+                if expired.attempts < expired.max_attempts:
+                    expired.status = FigureJob.Status.QUEUED
+                    expired.leased_until = None
+                    expired.save(update_fields=["status", "leased_until", "updated_at"])
+                else:
+                    expired.status = FigureJob.Status.FAILED
+                    expired.leased_until = None
+                    expired.error = expired.error or "后台配图处理超时，请点击重试或手动框图"
+                    expired.save(update_fields=["status", "leased_until", "error", "updated_at"])
+                    _clear_pending_flag(expired.question_id)
+                    _invalidate_cache(expired.paper_id)
+                    reconcile_targets.append((expired.paper_id, expired.paper_revision))
+
+            job = (
+                FigureJob.objects.select_for_update()
+                .filter(status=FigureJob.Status.QUEUED)
+                .filter(Q(leased_until__isnull=True))
+                .filter(Q(next_retry_at__isnull=True) | Q(next_retry_at__lte=now))
+                .annotate(
+                    _prio=Case(
+                        When(kind=FigureJob.Kind.CLASSIFY_BIND, then=Value(0)),
+                        default=Value(1),
+                        output_field=IntegerField(),
+                    )
+                )
+                .order_by("_prio", "created_at", "id")
+                .first()
+            )
+            if job is None:
+                return None, reconcile_targets
+            job.status = FigureJob.Status.RUNNING
+            job.attempts = F("attempts") + 1
+            job.leased_until = now + timedelta(seconds=LEASE_SECONDS)
+            job.next_retry_at = None
+            job.save(update_fields=["status", "attempts", "leased_until", "next_retry_at", "updated_at"])
+            job.refresh_from_db()
+            return job, reconcile_targets
+
+    job, reconcile_targets = _with_sqlite_retry(_write)
+    for pid, rev in reconcile_targets:
+        _maybe_reconcile_paper(pid, rev)
+    return job
 
 
 def _stale_reason(question: Question | None, paper: Paper | None, job: FigureJob) -> str:
@@ -347,15 +447,19 @@ def _stale_reason(question: Question | None, paper: Paper | None, job: FigureJob
 
 
 def _finish_cancelled(job: FigureJob, reason: str) -> str:
-    with transaction.atomic():
-        locked = FigureJob.objects.select_for_update().filter(pk=job.pk).first()
-        if locked and locked.status in ACTIVE_STATUSES:
-            locked.status = FigureJob.Status.CANCELLED
-            locked.leased_until = None
-            if reason:
-                locked.error = reason[:300]
-            locked.save(update_fields=["status", "leased_until", "error", "updated_at"])
-        _clear_pending_flag(job.question_id)
+    def _write():
+        with transaction.atomic():
+            locked = FigureJob.objects.select_for_update().filter(pk=job.pk).first()
+            if locked and locked.status in ACTIVE_STATUSES:
+                locked.status = FigureJob.Status.CANCELLED
+                locked.leased_until = None
+                if reason:
+                    locked.error = reason[:300]
+                locked.save(update_fields=["status", "leased_until", "error", "updated_at"])
+            _clear_pending_flag(job.question_id)
+
+    _with_sqlite_retry(_write)
+    _maybe_reconcile_paper(job.paper_id, job.paper_revision)
     _invalidate_cache(job.paper_id)
     return str(FigureJob.Status.CANCELLED)
 
@@ -366,39 +470,56 @@ def _handle_failure(job: FigureJob, error: Exception) -> str:
     now = timezone.now()
     if isinstance(error, readers.ReaderQuotaExhausted):
         msg = "看图模型额度已用尽，配好额度后可点击重试或手动框图"
-        with transaction.atomic():
-            FigureJob.objects.filter(pk=job.pk).update(
-                status=FigureJob.Status.FAILED, leased_until=None, error=msg, updated_at=now
-            )
-            # 同一份试卷其余排队的同类任务一起暂停失败，不再重复消耗配额。
-            FigureJob.objects.filter(
-                paper_id=job.paper_id, kind=FigureJob.Kind.CLASSIFY_BIND, status=FigureJob.Status.QUEUED
-            ).update(status=FigureJob.Status.FAILED, leased_until=None, error=msg, updated_at=now)
-            _clear_pending_flag(job.question_id)
+
+        def _write_quota():
+            with transaction.atomic():
+                FigureJob.objects.filter(pk=job.pk).update(
+                    status=FigureJob.Status.FAILED, leased_until=None, error=msg, updated_at=now
+                )
+                # 同一份试卷其余排队的同类任务一起暂停失败，不再重复消耗配额。
+                queued_qids = list(
+                    FigureJob.objects.filter(
+                        paper_id=job.paper_id, kind=FigureJob.Kind.CLASSIFY_BIND, status=FigureJob.Status.QUEUED
+                    ).values_list("question_id", flat=True)
+                )
+                FigureJob.objects.filter(
+                    paper_id=job.paper_id, kind=FigureJob.Kind.CLASSIFY_BIND, status=FigureJob.Status.QUEUED
+                ).update(status=FigureJob.Status.FAILED, leased_until=None, error=msg, updated_at=now)
+                for qid in {job.question_id, *queued_qids}:
+                    _clear_pending_flag(qid)
+
+        _with_sqlite_retry(_write_quota)
+        _maybe_reconcile_paper(job.paper_id, job.paper_revision)
         _invalidate_cache(job.paper_id)
         return str(FigureJob.Status.FAILED)
 
     detail = (str(error).strip() or type(error).__name__)[:240]
-    with transaction.atomic():
-        locked = FigureJob.objects.select_for_update().filter(pk=job.pk).first()
-        if locked is None or locked.status not in ACTIVE_STATUSES:
-            return str(FigureJob.Status.CANCELLED)
-        if locked.attempts < locked.max_attempts:
-            delay = RETRY_BACKOFF_SECONDS[min(max(locked.attempts - 1, 0), len(RETRY_BACKOFF_SECONDS) - 1)]
-            locked.status = FigureJob.Status.QUEUED
+
+    def _write_failure():
+        with transaction.atomic():
+            locked = FigureJob.objects.select_for_update().filter(pk=job.pk).first()
+            if locked is None or locked.status not in ACTIVE_STATUSES:
+                return str(FigureJob.Status.CANCELLED)
+            if locked.attempts < locked.max_attempts:
+                delay = RETRY_BACKOFF_SECONDS[min(max(locked.attempts - 1, 0), len(RETRY_BACKOFF_SECONDS) - 1)]
+                locked.status = FigureJob.Status.QUEUED
+                locked.leased_until = None
+                locked.next_retry_at = now + timedelta(seconds=delay)
+                locked.error = detail
+                locked.save(update_fields=["status", "leased_until", "next_retry_at", "error", "updated_at"])
+                return str(FigureJob.Status.QUEUED)
+            locked.status = FigureJob.Status.FAILED
             locked.leased_until = None
-            locked.next_retry_at = now + timedelta(seconds=delay)
             locked.error = detail
-            locked.save(update_fields=["status", "leased_until", "next_retry_at", "error", "updated_at"])
-            _invalidate_cache(job.paper_id)
-            return str(FigureJob.Status.QUEUED)
-        locked.status = FigureJob.Status.FAILED
-        locked.leased_until = None
-        locked.error = detail
-        locked.save(update_fields=["status", "leased_until", "error", "updated_at"])
-        _clear_pending_flag(job.question_id)
+            locked.save(update_fields=["status", "leased_until", "error", "updated_at"])
+            _clear_pending_flag(job.question_id)
+            return str(FigureJob.Status.FAILED)
+
+    status = _with_sqlite_retry(_write_failure)
+    if status == str(FigureJob.Status.FAILED):
+        _maybe_reconcile_paper(job.paper_id, job.paper_revision)
     _invalidate_cache(job.paper_id)
-    return str(FigureJob.Status.FAILED)
+    return status
 
 
 def _maybe_reconcile_paper(paper_id, revision: int) -> None:
@@ -421,7 +542,7 @@ def _maybe_reconcile_paper(paper_id, revision: int) -> None:
 
 
 def _run_classify_bind(job: FigureJob) -> str:
-    from . import figure_policy, pipeline
+    from . import figure_policy, pipeline, readers
 
     question = Question.all_objects.select_related("paper").filter(pk=job.question_id).first()
     paper = question.paper if question else None
@@ -430,72 +551,137 @@ def _run_classify_bind(job: FigureJob) -> str:
     if stale := _stale_reason(question, paper, job):
         return _finish_cancelled(job, stale)
 
-    result = pipeline.compute_deferred_figure_binding(
-        question, vision_authorized=bool(job.vision_authorized), payload=dict(job.payload or {})
-    )
+    pre_edit_rev = question.content_revision
+    with readers.selected_services_only(bool((paper.processing_plan or {}).get("auto_fallback"))):
+        result = pipeline.compute_deferred_figure_binding(
+            question, vision_authorized=bool(job.vision_authorized), payload=dict(job.payload or {})
+        )
 
     foreign_entries = list(result.get("foreign_figures") or [])
-    if foreign_entries:
+
+    def _write():
+        with transaction.atomic():
+            locked_paper = Paper.objects.select_for_update().filter(pk=job.paper_id).first()
+            locked_q = Question.all_objects.select_for_update().filter(pk=job.question_id).first()
+            locked_job = FigureJob.objects.select_for_update().filter(pk=job.pk).first()
+            if locked_job is None or locked_job.status not in ACTIVE_STATUSES:
+                _clear_pending_flag(job.question_id)
+                return str(FigureJob.Status.CANCELLED)
+            if locked_q is None or locked_paper is None:
+                locked_job.status = FigureJob.Status.CANCELLED
+                locked_job.leased_until = None
+                locked_job.error = "题目已删除"
+                locked_job.save(update_fields=["status", "leased_until", "error", "updated_at"])
+                _clear_pending_flag(job.question_id)
+                return str(FigureJob.Status.CANCELLED)
+            if stale := _stale_reason(locked_q, locked_paper, locked_job):
+                locked_job.status = FigureJob.Status.CANCELLED
+                locked_job.leased_until = None
+                locked_job.error = stale[:300]
+                locked_job.save(update_fields=["status", "leased_until", "error", "updated_at"])
+                _clear_pending_flag(job.question_id)
+                return str(FigureJob.Status.CANCELLED)
+
+            review = dict(result.get("figure_review") or {})
+            figure_flags = list(result.get("figure_flags") or [])
+            layout_diag = result.get("layout_diag")
+            if locked_q.content_revision != pre_edit_rev and "binding" in result:
+                review, figure_flags, layout_diag = pipeline._build_figure_review_and_flags(
+                    stem=str(locked_q.stem or ""),
+                    options=dict(locked_q.options or {}),
+                    policy_stem=str(locked_q.stem or ""),
+                    policy_options=dict(locked_q.options or {}),
+                    kind=str(locked_q.question_type or "unknown"),
+                    section=str(locked_q.section or ""),
+                    candidates=list(locked_q.figure_candidates or []),
+                    regions=list(locked_q.regions or []),
+                    witness_blocks=list(result.get("witness_blocks") or []),
+                    witness_tables=list(result.get("witness_tables") or []),
+                    figure_source_labels=set(result.get("figure_source_labels") or ()),
+                    reader_missing=bool(result.get("reader_missing")),
+                    described_slots=set(result.get("described_slots") or ()),
+                    readings_for_slots=[
+                        r for r in (locked_q.read_a, locked_q.read_b, locked_q.read_c) if isinstance(r, dict)
+                    ],
+                    split_family=bool(result.get("split_family")),
+                    binding=result["binding"],
+                )
+
+            new_figures = list(result.get("figures") or [])
+            preserved_figures = [
+                f
+                for f in (locked_q.figures or [])
+                if isinstance(f, dict)
+                and f.get("source") in {"other", "row", "shared"}
+                and not pipeline._same_box(f, new_figures)
+            ]
+            merged_figures = new_figures + preserved_figures
+
+            # Keep teacher text/type edits 100% untouched; update only figure fields & derived figure flags.
+            transient_ink_flags = {
+                figure_policy.FLAG_AUTO_EXCLUDED_HANDWRITTEN,
+                figure_policy.FLAG_DOUBTFUL_FIGURE,
+                figure_policy.FLAG_UNCERTAIN_FIGURE_INK,
+                figure_policy.FLAG_OPTION_ASSIGNMENT_CONFLICT,
+                figure_policy.FLAG_FIGURE_CUT_BY_RANGE,
+                pipeline.FLAG_PARALLEL_FIGURE_PENDING,
+            }
+            non_figure_flags = [
+                flag
+                for flag in (locked_q.flags or [])
+                if not figure_policy.figure_flag(flag) and flag not in transient_ink_flags
+            ]
+            merged_flags = list(non_figure_flags)
+            for flag in figure_flags:
+                if flag not in merged_flags:
+                    merged_flags.append(flag)
+            for source, flag in (("other", pipeline.FLAG_FOREIGN_FIGURE), ("row", pipeline.FLAG_ROW_FIGURE)):
+                if any(item.get("source") == source for item in merged_figures) and flag not in merged_flags:
+                    merged_flags.append(flag)
+
+            locked_q.figures = merged_figures
+            locked_q.figure_review = review
+            locked_q.flags = merged_flags
+            if locked_q.state in {Question.State.GREEN, Question.State.YELLOW}:
+                locked_q.state = Question.State.YELLOW if merged_flags else Question.State.GREEN
+
+            q_update_fields = ["figures", "figure_review", "flags", "state", "updated_at"]
+            scratch = result.get("scratch")
+            if scratch and isinstance(locked_q.read_a, dict):
+                locked_q.read_a = {**locked_q.read_a, "figures_handwritten": scratch}
+                if "read_a" not in q_update_fields:
+                    q_update_fields.append("read_a")
+            if layout_diag is not None:
+                for attr in ("read_a", "read_b"):
+                    reading = getattr(locked_q, attr)
+                    if isinstance(reading, dict) and ("stem" in reading or "figures" in reading):
+                        setattr(locked_q, attr, {**reading, "figure_layout": layout_diag})
+                        if attr not in q_update_fields:
+                            q_update_fields.append(attr)
+                        break
+
+            locked_q.save(update_fields=q_update_fields)
+
+            locked_job.status = FigureJob.Status.DONE
+            locked_job.leased_until = None
+            locked_job.error = ""
+            locked_job.save(update_fields=["status", "leased_until", "error", "updated_at"])
+            return str(FigureJob.Status.DONE)
+
+    status = _with_sqlite_retry(_write)
+    if status == str(FigureJob.Status.DONE) and foreign_entries:
         try:
             pipeline._write_reading_result(lambda: pipeline.assign_foreign_figures(paper, foreign_entries))
         except Exception:  # noqa: BLE001
             logger.exception("deferred foreign figure assign failed for job %s", job.pk)
 
-    with transaction.atomic():
-        locked_paper = Paper.objects.select_for_update().filter(pk=job.paper_id).first()
-        locked_q = Question.all_objects.select_for_update().filter(pk=job.question_id).first()
-        locked_job = FigureJob.objects.select_for_update().filter(pk=job.pk).first()
-        if locked_job is None or locked_job.status not in ACTIVE_STATUSES:
-            return str(FigureJob.Status.CANCELLED)
-        if locked_q is None or locked_paper is None:
-            return _finish_cancelled(job, "题目已删除")
-        if stale := _stale_reason(locked_q, locked_paper, locked_job):
-            locked_job.status = FigureJob.Status.CANCELLED
-            locked_job.leased_until = None
-            locked_job.error = stale[:300]
-            locked_job.save(update_fields=["status", "leased_until", "error", "updated_at"])
-            _clear_pending_flag(job.question_id)
-            _invalidate_cache(job.paper_id)
-            return str(FigureJob.Status.CANCELLED)
-
-        # Keep teacher text/type edits 100% untouched; update only figure fields & derived figure flags.
-        transient_ink_flags = {
-            figure_policy.FLAG_AUTO_EXCLUDED_HANDWRITTEN,
-            figure_policy.FLAG_DOUBTFUL_FIGURE,
-            figure_policy.FLAG_UNCERTAIN_FIGURE_INK,
-            figure_policy.FLAG_OPTION_ASSIGNMENT_CONFLICT,
-            figure_policy.FLAG_FIGURE_CUT_BY_RANGE,
-            pipeline.FLAG_PARALLEL_FIGURE_PENDING,
-        }
-        non_figure_flags = [
-            flag
-            for flag in (locked_q.flags or [])
-            if not figure_policy.figure_flag(flag) and flag not in transient_ink_flags
-        ]
-        merged_flags = list(non_figure_flags)
-        for flag in result.get("figure_flags") or []:
-            if flag not in merged_flags:
-                merged_flags.append(flag)
-
-        locked_q.figures = list(result.get("figures") or [])
-        locked_q.figure_review = dict(result.get("figure_review") or {})
-        locked_q.flags = merged_flags
-        if locked_q.state in {Question.State.GREEN, Question.State.YELLOW}:
-            locked_q.state = Question.State.YELLOW if merged_flags else Question.State.GREEN
-        locked_q.save(update_fields=["figures", "figure_review", "flags", "state", "updated_at"])
-
-        locked_job.status = FigureJob.Status.DONE
-        locked_job.leased_until = None
-        locked_job.error = ""
-        locked_job.save(update_fields=["status", "leased_until", "error", "updated_at"])
-
     _maybe_reconcile_paper(job.paper_id, job.paper_revision)
     _invalidate_cache(job.paper_id)
-    return str(FigureJob.Status.DONE)
+    return status
 
 
 def _run_mineru_followup(job: FigureJob) -> str:
-    from . import pipeline
+    from . import pipeline, readers
 
     question = Question.all_objects.select_related("paper").filter(pk=job.question_id).first()
     paper = question.paper if question else None
@@ -505,35 +691,61 @@ def _run_mineru_followup(job: FigureJob) -> str:
         return _finish_cancelled(job, stale)
 
     if not job.mineru_authorized:
-        with transaction.atomic():
-            FigureJob.objects.filter(pk=job.pk).update(
-                status=FigureJob.Status.FAILED,
-                leased_until=None,
-                error="未授权云端解析，无法在后台调用 MinerU 抠图，请手动框图",
-                updated_at=timezone.now(),
-            )
-            _clear_pending_flag(job.question_id)
+
+        def _write_unauth():
+            with transaction.atomic():
+                FigureJob.objects.filter(pk=job.pk).update(
+                    status=FigureJob.Status.FAILED,
+                    leased_until=None,
+                    error="未授权云端解析，无法在后台调用 MinerU 抠图，请手动框图",
+                    updated_at=timezone.now(),
+                )
+                _clear_pending_flag(job.question_id)
+
+        _with_sqlite_retry(_write_unauth)
+        _maybe_reconcile_paper(job.paper_id, job.paper_revision)
         _invalidate_cache(job.paper_id)
         return str(FigureJob.Status.FAILED)
 
     folder = pipeline.paper_dir(paper)
     archive = folder / "mineru_result.zip"
     page_count = max(1, len(paper.pages or []))
-    blocks: list[dict]
+    blocks: list[dict] | None = None
+
+    def _job_cancelled() -> bool:
+        return not FigureJob.objects.filter(pk=job.pk, status__in=ACTIVE_STATUSES).exists()
+
     if archive.is_file():
         blocks = pipeline.load_blocks(archive, page_count)
     else:
-        render, _kind = pipeline.render_source(paper)
-        run_folder = folder / f".figure-job-{job.pk}"
-        run_folder.mkdir(parents=True, exist_ok=True)
-        try:
-            download = run_folder / "mineru_result.zip"
-            pipeline.request_extract_file_from_pool(render, download, page_count)
-            blocks = pipeline.load_blocks(download, page_count)
-            if not archive.exists():
-                download.replace(archive)
-        finally:
-            shutil.rmtree(run_folder, ignore_errors=True)
+        ahead = pipeline.pop_mineru_ahead(paper.pk, job.paper_revision)
+        if ahead is not None:
+            while True:
+                blocks = ahead.wait(0.5, cancel_on_timeout=False)
+                if blocks is not None or not ahead.thread.is_alive():
+                    break
+                if _job_cancelled():
+                    ahead.cancel()
+                    return str(FigureJob.Status.CANCELLED)
+            if blocks is None and _job_cancelled():
+                return str(FigureJob.Status.CANCELLED)
+        if blocks is None and archive.is_file():
+            blocks = pipeline.load_blocks(archive, page_count)
+        if blocks is None:
+            render, _kind = pipeline.render_source(paper)
+            run_folder = folder / f".figure-job-{job.pk}"
+            run_folder.mkdir(parents=True, exist_ok=True)
+            try:
+                download = run_folder / "mineru_result.zip"
+                pipeline.request_extract_file_from_pool(render, download, page_count, cancel=_job_cancelled)
+                blocks = pipeline.load_blocks(download, page_count)
+                if not _job_cancelled() and not archive.exists():
+                    download.replace(archive)
+            finally:
+                shutil.rmtree(run_folder, ignore_errors=True)
+
+    if _job_cancelled():
+        return str(FigureJob.Status.CANCELLED)
 
     # Re-check stale before attaching
     question.refresh_from_db()
@@ -541,14 +753,26 @@ def _run_mineru_followup(job: FigureJob) -> str:
     if stale := _stale_reason(question, paper, job):
         return _finish_cancelled(job, stale)
 
-    pipeline._attach_parallel_blocks(question.pk, blocks, vision_authorized=bool(job.vision_authorized))
-    with transaction.atomic():
-        FigureJob.objects.filter(pk=job.pk).update(
-            status=FigureJob.Status.DONE, leased_until=None, error="", updated_at=timezone.now()
-        )
-        _clear_pending_flag(job.question_id)
+    with readers.selected_services_only(bool((paper.processing_plan or {}).get("auto_fallback"))):
+        pipeline._attach_parallel_blocks(question.pk, blocks, vision_authorized=bool(job.vision_authorized))
+
+    def _write_done():
+        with transaction.atomic():
+            locked_job = FigureJob.objects.select_for_update().filter(pk=job.pk).first()
+            if locked_job is None or locked_job.status not in ACTIVE_STATUSES:
+                _clear_pending_flag(job.question_id)
+                return str(FigureJob.Status.CANCELLED)
+            locked_job.status = FigureJob.Status.DONE
+            locked_job.leased_until = None
+            locked_job.error = ""
+            locked_job.save(update_fields=["status", "leased_until", "error", "updated_at"])
+            _clear_pending_flag(job.question_id)
+            return str(FigureJob.Status.DONE)
+
+    status = _with_sqlite_retry(_write_done)
+    _maybe_reconcile_paper(job.paper_id, job.paper_revision)
     _invalidate_cache(job.paper_id)
-    return str(FigureJob.Status.DONE)
+    return status
 
 
 def execute_job(job: FigureJob) -> str:
