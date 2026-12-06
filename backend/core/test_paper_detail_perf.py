@@ -111,10 +111,7 @@ class PaperDetailPerfTests(TestCase):
         # clearing the note.  This second read used to hit the cached
         # "still extracting" payload even though the card already had its
         # picture; the teacher then saw the yellow note forever.
-        pipeline._attach_parallel_blocks(
-            question.pk,
-            [{"type": "image", "page_idx": 0, "bbox": [100, 120, 500, 420]}],
-        )
+        pipeline._attach_parallel_blocks(question.pk, [{"type": "image", "page_idx": 0, "bbox": [100, 120, 500, 420]}])
         attached = views.paper_detail(self.factory.get(f"/api/papers/{self.paper.id}"), self.paper.id)
         self.assertNotEqual(attached.headers["ETag"], pending.headers["ETag"])
         card = next(item for item in json.loads(attached.content)["questions"] if item["id"] == question.pk)

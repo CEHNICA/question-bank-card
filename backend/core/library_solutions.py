@@ -297,13 +297,7 @@ def save(publication, payload):
         ):
             raise SolutionError("解析图宽度应为 5–178 mm，排法应为自动、整行、左上或右上")
         normalized.append(
-            {
-                "id": key,
-                "display_width": width,
-                "layout": layout,
-                "position": position,
-                "paragraph": paragraph,
-            }
+            {"id": key, "display_width": width, "layout": layout, "position": position, "paragraph": paragraph}
         )
     if not answer and not analysis and not normalized:
         raise SolutionError("请填写答案、解析或添加解析图片")

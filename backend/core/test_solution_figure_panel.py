@@ -40,9 +40,7 @@ def _captured(analysis=PANEL_TEXT, *, layout="right", width=75.0):
             "fields": {
                 "stem": [{"type": "text", "segments": [{"type": "text", "raw": "看图作答。"}]}],
                 "answer": [],
-                "analysis": [
-                    {"type": "text", "segments": [{"type": "text", "raw": analysis}]}
-                ],
+                "analysis": [{"type": "text", "segments": [{"type": "text", "raw": analysis}]}],
             },
             "images": [],
             "solution_images": [
@@ -67,7 +65,9 @@ def _document(analysis=PANEL_TEXT, *, layout="right", width=75.0):
     options = library_drafts._print_options(
         {"document": "answers", "student_info": False}, {"answer_layout": "appendix"}, ids=[UID]
     )
-    payload = export._document(_captured(analysis, layout=layout, width=width), "解析图面板", options, options["document"])
+    payload = export._document(
+        _captured(analysis, layout=layout, width=width), "解析图面板", options, options["document"]
+    )
     return Document(io.BytesIO(payload))
 
 

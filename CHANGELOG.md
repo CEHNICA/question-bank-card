@@ -3,6 +3,13 @@
 这里记录源码改动；可下载安装包的版本以 [Releases](https://github.com/CEHNICA/question-bank-card/releases) 为准。
 
 
+## 3.2.2
+
+**完整发布手机截图原图收窄与暗色黑块过滤修复，并补全 `mode="mineru"` 单图兜底暗色剔除、`FigureJob` 查询性能优化与全仓 CI 门禁。**
+
+- 说明：[3.2.2 更新说明](docs/release-notes-v3.2.2.md)
+
+
 ## 3.2.1
 
 **修复手机截图原图收窄与暗色 UI 黑块误加配图问题，全面加固录题流水线、`FigureJob` 队列、前端交互与 Eagle 教材小节加载。**

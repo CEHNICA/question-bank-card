@@ -969,7 +969,6 @@ def _chunk_blocks(paper: Paper, render: Path, *, revision: int | None = None) ->
 
         if ready_jobs:
             try:
-                last_heartbeat = time.monotonic()
                 with ThreadPoolExecutor(max_workers=max_workers) as executor:
                     future_jobs = {executor.submit(run, job): job for job in ready_jobs}
                     pending = set(future_jobs)
@@ -981,10 +980,7 @@ def _chunk_blocks(paper: Paper, render: Path, *, revision: int | None = None) ->
                             raise mineru.MineruCancelled
                         done, pending = wait(pending, timeout=0.25, return_when=FIRST_COMPLETED)
                         if not done:
-                            now_mono = time.monotonic()
-                            if now_mono - last_heartbeat >= 5.0:
-                                _paper_heartbeat(paper.pk, revision=revision)
-                                last_heartbeat = now_mono
+                            _paper_heartbeat(paper.pk, revision=revision)
                             continue
                         for future in done:
                             job = future_jobs[future]
@@ -1022,7 +1018,6 @@ def _chunk_blocks(paper: Paper, render: Path, *, revision: int | None = None) ->
                                         updated_at=timezone.now(),
                                     )
                             _paper_heartbeat(paper.pk, progress=len(results), total=len(chunks), revision=revision)
-                            last_heartbeat = time.monotonic()
             finally:
                 cancelled.set()
                 if run_folder.exists():
@@ -2488,11 +2483,11 @@ def _apply_local_solution_shortening(
     question.save()
 
 
-def _single_image_fallback_item(paper: Paper, group_blocks: list[dict]) -> dict | None:
+def _single_image_fallback_item(paper: Paper, group_blocks: list[dict], *, page_loader=None) -> dict | None:
     """单张图片/截图未检测到印刷题号时，整图切为第 1 题交由看图读题识别。"""
     if paper.kind != "image" or len(paper.pages or []) != 1:
         return None
-    content_blocks = [
+    raw_blocks = [
         b
         for b in group_blocks
         if int(b.get("page_idx", -1)) == 0
@@ -2500,8 +2495,37 @@ def _single_image_fallback_item(paper: Paper, group_blocks: list[dict]) -> dict 
         and b.get("type") not in segment.NON_CONTENT
         and (b.get("type") in segment.FIGURE_TYPES or bool(str(b.get("text") or "").strip()))
     ]
-    if not content_blocks:
+    if not raw_blocks:
         return None
+    content_blocks: list[dict] = []
+    lower_y0 = [
+        float(b["bbox"][1])
+        for b in raw_blocks
+        if b.get("type") not in segment.FIGURE_TYPES and float(b["bbox"][1]) >= 120
+    ]
+    body_top = min(lower_y0) if lower_y0 else None
+    for b in raw_blocks:
+        if b.get("type") in segment.FIGURE_TYPES:
+            if page_loader is not None:
+                try:
+                    crop = imaging.crop_candidate_clean(page_loader, {"page_idx": 0, "bbox": list(b["bbox"])})
+                    if imaging.is_dark_ui_box(crop):
+                        continue
+                except (OSError, ValueError, IndexError):
+                    pass
+            content_blocks.append(b)
+            continue
+        text = str(b.get("text") or "").strip()
+        if (
+            body_top is not None
+            and float(b["bbox"][3]) <= 90
+            and body_top - float(b["bbox"][3]) >= 80
+            and _STATUS_BAR_NOISE_RE.search(text)
+        ):
+            continue
+        content_blocks.append(b)
+    if not content_blocks:
+        content_blocks = raw_blocks
     x0 = max(0.0, min(float(b["bbox"][0]) for b in content_blocks) - 12.0)
     y0 = max(0.0, min(float(b["bbox"][1]) for b in content_blocks) - 12.0)
     x1 = min(1000.0, max(float(b["bbox"][2]) for b in content_blocks) + 12.0)
@@ -2637,7 +2661,7 @@ def _collect_segmentation_items(
                 if isinstance(p, dict) and p.get("mode") == "manual" and isinstance(p.get("page_idx"), int)
             }
             if 0 not in manual_pages:
-                fallback_item = _single_image_fallback_item(paper, group_blocks)
+                fallback_item = _single_image_fallback_item(paper, group_blocks, page_loader=page_store.load)
                 if fallback_item is not None:
                     items = [fallback_item]
         # 切线压在字上（照片里 MinerU 的框偏大）时，挪到两题之间的空白行。
@@ -5095,7 +5119,7 @@ def read_card(snapshot: dict, store: PageStore, *, defer_figure_ink: bool = Fals
     if "draft" in snapshot:
         return assistant_draft(snapshot)
     number = snapshot["number"]
-    source_kind = snapshot.get("source_kind") or Question.SourceKind.UNKNOWN
+    source_kind = str(snapshot.get("source_kind") or Question.SourceKind.UNKNOWN)
     # 新题卡只发起一次看图识读。旧数据里的第二读结果仍保存在 read_b/read_c，
     # 但不再创建新的复读、分歧裁决或额外配图分类请求。
     double_read = False
@@ -5260,6 +5284,7 @@ def read_card(snapshot: dict, store: PageStore, *, defer_figure_ink: bool = Fals
     witness_first = (
         bool(witness) and len(jobs) == 2 and len(textnorm.witness_key(witness)) >= textnorm.WITNESS_MIN_LENGTH
     )
+    completed: list[tuple[str, dict | None, str, readers.ReaderQuotaExhausted | None]] = []
     if multi_choice is not None:
         # One request already answered; do not start a second reader for a card
         # that came from a shared screenshot.
@@ -7974,7 +7999,7 @@ def _mineru_split_items(paper: Paper, blocks: list[dict]) -> list[dict]:
     """Run the normal exam segmenter on MinerU's blocks, without a model call."""
     if not blocks or not paper.pages:
         return []
-    ordered = sorted(blocks, key=lambda block: block.get("seq") if isinstance(block.get("seq"), int) else 0)
+    ordered = sorted(blocks, key=lambda block: int(seq) if isinstance((seq := block.get("seq")), int) else 0)
     try:
         if paper.material_type == Paper.MaterialType.BOOK:
             layout, starts = segment.analyse_book(paper.pages, ordered)
@@ -8062,9 +8087,9 @@ def _visual_split_regions(paper: Paper, count: int, *, min_aspect: float = 0.0) 
         return []
     if width / max(1, height) < min_aspect:
         return []
-    pixels = gray.load()
-    rows = [sum(1 for x in range(width) if pixels[x, y] < 248) for y in range(height)]
-    columns = [sum(1 for y in range(height) if pixels[x, y] < 248) for x in range(width)]
+    raw_pixels = gray.tobytes()
+    rows = [sum(1 for x in range(width) if raw_pixels[y * width + x] < 248) for y in range(height)]
+    columns = [sum(1 for y in range(height) if raw_pixels[y * width + x] < 248) for x in range(width)]
     # Card borders/shadows put a little ink in the gap; 5% is still far below
     # a text row, and the 38–62% block balance keeps a right-side button strip
     # from becoming a “column”.

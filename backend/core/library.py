@@ -340,7 +340,7 @@ def figure_job_blocks_approval(question: Question) -> bool:
         return False
     from . import figure_jobs
 
-    return figure_jobs.has_active_job(qid)
+    return figure_jobs.has_active_job(qid, paper_id=getattr(question, "paper_id", None))
 
 
 def approval_is_current(question: Question) -> bool:

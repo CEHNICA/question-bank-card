@@ -1260,3 +1260,40 @@ class PhotoPaperTests(TestCase):
         q = paper.questions.get()
         self.assertEqual(len(q.figures), 1)
         self.assertEqual(q.figures[0]["bbox"], [300.0, 210.0, 600.0, 380.0])
+
+    def test_single_unnumbered_phone_screenshot_filters_dark_ui_box_in_mineru_fallback(self):
+        img = Image.new("RGB", (900, 1200), "white")
+        draw = ImageDraw.Draw(img)
+        draw.rectangle((0, 0, 900, 420), fill=(10, 10, 12))
+        draw.polygon([(280, 900), (620, 900), (450, 680)], outline=(20, 20, 20), width=4)
+        buf = io.BytesIO()
+        img.save(buf, format="PNG")
+        res = self.upload({"phone_mineru.png": buf.getvalue()}, enhance="0", parse_mode="mineru")
+        self.assertEqual(res.status_code, 201, res.content)
+        paper = Paper.objects.get(pk=res.json()["paper"]["id"])
+        folder = self.temp / str(paper.id)
+        mineru_zip(
+            folder / "mineru_result.zip",
+            [
+                {"type": "text", "page_idx": 0, "bbox": [30, 15, 420, 45], "text": "16:57 5G 164KB/s"},
+                {"type": "image", "page_idx": 0, "bbox": [10, 10, 990, 330]},
+                {
+                    "type": "text",
+                    "page_idx": 0,
+                    "bbox": [40, 430, 920, 520],
+                    "text": "如图，在三角形ABC中，求角A的大小。",
+                },
+                {"type": "image", "page_idx": 0, "bbox": [250, 540, 750, 820]},
+            ],
+        )
+        pipeline.parse(paper)
+        paper.refresh_from_db()
+        with (
+            mock.patch.object(pipeline.imaging, "trim_regions", side_effect=lambda regions, _load: regions),
+            mock.patch.object(pipeline, "locate_missing", return_value=[]),
+        ):
+            pipeline.segment_paper(paper)
+        q = paper.questions.get()
+        self.assertGreater(q.regions[0]["bbox"][1], 350.0)
+        self.assertEqual(len(q.figure_candidates), 1)
+        self.assertEqual(q.figure_candidates[0]["bbox"], [250.0, 540.0, 750.0, 820.0])

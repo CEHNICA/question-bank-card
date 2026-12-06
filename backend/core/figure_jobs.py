@@ -115,8 +115,12 @@ def regions_hash(regions: list | None) -> str:
 def has_active_job(question_id: int | None, *, paper_id=None) -> bool:
     if question_id is None:
         return False
-    if paper_id is not None and _ACTIVE_IDS_CACHE.get() is not None:
-        return question_id in active_question_ids(paper_id)
+    cache = _ACTIVE_IDS_CACHE.get()
+    if cache is not None:
+        if paper_id is not None:
+            return question_id in active_question_ids(paper_id)
+        if len(cache) == 1:
+            return question_id in next(iter(cache.values()))
     return FigureJob.objects.filter(question_id=question_id, status__in=ACTIVE_STATUSES).exists()
 
 

@@ -294,8 +294,10 @@ def _bootstrap_target_section(notebook_id: str = "") -> tuple[str, str, str, str
         )
         raise OneNoteError(_ready_failure_message(data))
 
-    section = data.get("section") if isinstance(data.get("section"), dict) else {}
-    notebook = data.get("notebook") if isinstance(data.get("notebook"), dict) else {}
+    raw_section = data.get("section")
+    section: dict[str, Any] = dict(raw_section) if isinstance(raw_section, dict) else {}
+    raw_notebook = data.get("notebook")
+    notebook: dict[str, Any] = dict(raw_notebook) if isinstance(raw_notebook, dict) else {}
     section_id = str(section.get("id") or "").strip()
     if not section_id:
         raise OneNoteError("OneNote 已初始化，但没有返回可写入的分区。请重试。")

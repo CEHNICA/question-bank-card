@@ -736,6 +736,8 @@ class ScriptedChat:
             if "每一处空位上印的是甲还是乙" in prompt
             else "classify"
             if "上次没有判断编号" in prompt
+            else "ink_audit"
+            if "每张图上方灰白标题条里的" in prompt
             else "handwritten"
             if "整幅从头到尾都是手写" in prompt
             else "ownership"
@@ -745,7 +747,10 @@ class ScriptedChat:
             else "b"
         )
         self.calls.append((kind, number, engine.provider))
-        value = self.answers.get((kind, number), self.answers.get(("*", number), ""))
+        if kind == "ink_audit":
+            value = self.answers.get((kind, number), "1=印刷\n2=印刷\n3=印刷\n4=印刷")
+        else:
+            value = self.answers.get((kind, number), self.answers.get(("*", number), ""))
         if isinstance(value, Exception):
             raise value
         return value(prompt) if callable(value) else value
