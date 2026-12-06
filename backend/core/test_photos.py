@@ -15,7 +15,7 @@ from unittest import mock
 from django.test import Client, SimpleTestCase, TestCase, override_settings
 from PIL import Image, ImageDraw, ImageStat
 
-from . import cuts, intake, photos, pipeline, readers
+from . import cuts, photos, pipeline, readers
 from .models import Paper, Question, QuestionGroup
 
 
@@ -472,6 +472,9 @@ class PhotoPaperTests(TestCase):
         env = mock.patch.dict("os.environ", {"MINERU_TOKEN": "t", "MINIMAX_API_KEY": "k"})
         env.start()
         self.addCleanup(env.stop)
+        offline = mock.patch.object(readers, "_post", side_effect=readers.ReaderUnavailable("offline test"))
+        offline.start()
+        self.addCleanup(offline.stop)
         self.client = Client()
 
     def upload(self, files: dict[str, bytes], **extra):
@@ -947,17 +950,40 @@ class PhotoPaperTests(TestCase):
         self.assertTrue(all(pipeline.FLAG_SPLIT_RANGE_VISUAL in card.flags for card in cards))
         self.assertFalse(any(pipeline.FLAG_SPLIT_RANGE_FALLBACK in card.flags for card in cards))
 
-    def test_large_image_still_uses_mineru_first(self):
-        buf = io.BytesIO()
-        marked_page(1, size=(800, 360)).save(buf, format="PNG")
-        with (
-            mock.patch.dict("os.environ", {"MINERU_TOKEN": "t", "MINIMAX_API_KEY": "k"}),
-            mock.patch.object(intake, "SMALL_SCREENSHOT_AREA", 1000),
-        ):
-            response = self.upload({"shot.png": buf.getvalue()}, enhance="0", parse_mode="auto", allow_cloud="1")
-        self.assertEqual(response.status_code, 201, response.content)
-        paper = Paper.objects.get(pk=response.json()["paper"]["id"])
-        self.assertEqual(paper.processing_plan["mode"], "mineru")
+    def test_large_single_image_and_phone_screenshot_use_vision_direct_first(self):
+        for filename, size in [("phone.png", (1080, 2400)), ("copied_hd.png", (2400, 1800))]:
+            buf = io.BytesIO()
+            marked_page(1, size=size).save(buf, format="PNG")
+            with mock.patch.dict("os.environ", {"MINERU_TOKEN": "t", "MINIMAX_API_KEY": "k"}):
+                response = self.upload({filename: buf.getvalue()}, enhance="0", parse_mode="auto", allow_cloud="1")
+            self.assertEqual(response.status_code, 201, response.content)
+            paper = Paper.objects.get(pk=response.json()["paper"]["id"])
+            self.assertEqual(paper.processing_plan["mode"], "vision_direct", filename)
+            self.assertTrue(paper.processing_plan["figure_followup"], filename)
+            self.assertEqual(paper.status, Paper.Status.READING, filename)
+
+    def test_multi_photo_and_explicit_mineru_still_use_mineru_first(self):
+        first_buf, second_buf = io.BytesIO(), io.BytesIO()
+        marked_page(1, size=(800, 360)).save(first_buf, format="PNG")
+        marked_page(2, size=(800, 360)).save(second_buf, format="PNG")
+        with mock.patch.dict("os.environ", {"MINERU_TOKEN": "t", "MINIMAX_API_KEY": "k"}):
+            multi = self.upload(
+                {"IMG_1.png": first_buf.getvalue(), "IMG_2.png": second_buf.getvalue()},
+                enhance="0",
+                parse_mode="auto",
+                allow_cloud="1",
+            )
+            cut_only = self.upload(
+                {"cut.png": first_buf.getvalue()}, enhance="0", parse_mode="auto", allow_cloud="1", cut_only="1"
+            )
+            explicit = self.upload(
+                {"force.png": second_buf.getvalue()}, enhance="0", parse_mode="mineru", allow_cloud="1"
+            )
+        for label, resp in [("multi", multi), ("cut_only", cut_only), ("explicit", explicit)]:
+            self.assertEqual(resp.status_code, 201, resp.content)
+            paper = Paper.objects.get(pk=resp.json()["paper"]["id"])
+            self.assertEqual(paper.processing_plan["mode"], "mineru", label)
+            self.assertEqual(paper.status, Paper.Status.QUEUED, label)
 
     def _vision_direct_paper(self, stem):
         buf = io.BytesIO()
@@ -1155,22 +1181,15 @@ class PhotoPaperTests(TestCase):
             ahead.start()
             self.assertIsNone(ahead.wait(10))
 
-    def test_is_small_screenshot_uses_true_pixel_dimensions(self):
-        big_buf = io.BytesIO()
-        marked_page(1, size=(1080, 2400)).save(big_buf, format="PNG")
-        with mock.patch.dict("os.environ", {"MINERU_TOKEN": "", "MINIMAX_API_KEY": "k"}):
-            big_res = self.upload({"tall.png": big_buf.getvalue()}, enhance="0", parse_mode="auto", allow_cloud="1")
-        big_paper = Paper.objects.get(pk=big_res.json()["paper"]["id"])
-        self.assertFalse(intake.is_small_screenshot(big_paper))
-
-        small_buf = io.BytesIO()
-        marked_page(1, size=(800, 400)).save(small_buf, format="PNG")
-        with mock.patch.dict("os.environ", {"MINERU_TOKEN": "", "MINIMAX_API_KEY": "k"}):
-            small_res = self.upload(
-                {"small.png": small_buf.getvalue()}, enhance="0", parse_mode="auto", allow_cloud="1"
-            )
-        small_paper = Paper.objects.get(pk=small_res.json()["paper"]["id"])
-        self.assertTrue(intake.is_small_screenshot(small_paper))
+    def test_single_image_without_vision_falls_back_to_mineru(self):
+        buf = io.BytesIO()
+        marked_page(1, size=(1080, 2400)).save(buf, format="PNG")
+        with mock.patch.dict("os.environ", {"MINERU_TOKEN": "t", "MINIMAX_API_KEY": "", "MODELSCOPE_API_KEY": ""}):
+            res = self.upload({"tall.png": buf.getvalue()}, enhance="0", parse_mode="auto", allow_cloud="1")
+        self.assertEqual(res.status_code, 201, res.content)
+        paper = Paper.objects.get(pk=res.json()["paper"]["id"])
+        self.assertEqual(paper.processing_plan["mode"], "mineru")
+        self.assertEqual(paper.status, Paper.Status.QUEUED)
 
     def test_attach_parallel_blocks_filters_dark_ui_and_narrows_single_image_region(self):
         img = Image.new("RGB", (900, 1200), "white")
@@ -1181,11 +1200,7 @@ class PhotoPaperTests(TestCase):
         draw.polygon([(280, 900), (620, 900), (450, 680)], outline=(20, 20, 20), width=4)
         buf = io.BytesIO()
         img.save(buf, format="PNG")
-        with (
-            mock.patch.dict("os.environ", {"MINERU_TOKEN": "t", "MINIMAX_API_KEY": "k"}),
-            mock.patch.object(intake, "SMALL_SCREENSHOT_LONG_SIDE", 2000),
-            mock.patch.object(intake, "SMALL_SCREENSHOT_AREA", 2_000_000),
-        ):
+        with mock.patch.dict("os.environ", {"MINERU_TOKEN": "t", "MINIMAX_API_KEY": "k"}):
             res = self.upload({"phone.png": buf.getvalue()}, enhance="0", parse_mode="auto", allow_cloud="1")
         paper = Paper.objects.get(pk=res.json()["paper"]["id"])
         q = paper.questions.get()

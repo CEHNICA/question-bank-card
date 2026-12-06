@@ -1,6 +1,8 @@
 import logging
 import shutil
+import sys
 import tempfile
+import threading
 import time
 from pathlib import Path
 
@@ -141,6 +143,10 @@ def _newest_mtime(folder: Path) -> float:
     return newest
 
 
+_WAL_INITIALIZED_LOCK = threading.Lock()
+_WAL_INITIALIZED_PATHS: set[str] = set()
+
+
 def _tune_sqlite(sender, connection, **kwargs):
     """把 SQLite 的内存映射和页缓存调大，并开启 WAL 并发模式。
 
@@ -151,15 +157,38 @@ def _tune_sqlite(sender, connection, **kwargs):
     """
     if connection.vendor != "sqlite":
         return
+    db_name = str(connection.settings_dict.get("NAME") or "")
+    need_wal = db_name != ":memory:"
+    if need_wal:
+        with _WAL_INITIALIZED_LOCK:
+            need_wal = db_name not in _WAL_INITIALIZED_PATHS
     with connection.cursor() as cursor:
         try:
-            cursor.execute("PRAGMA journal_mode=WAL")
+            if need_wal:
+                cursor.execute("PRAGMA journal_mode=WAL")
+                with _WAL_INITIALIZED_LOCK:
+                    _WAL_INITIALIZED_PATHS.add(db_name)
             cursor.execute("PRAGMA synchronous=NORMAL")
         except Exception:
             pass
         cursor.execute("PRAGMA mmap_size=268435456")  # 256 MB
         cursor.execute("PRAGMA cache_size=-65536")  # 64 MB
         cursor.execute("PRAGMA temp_store=MEMORY")
+
+
+def _run_startup_sweeps() -> None:
+    from core.library_transfer import purge_legacy_auto_backups
+
+    for sweep in (
+        discard_interrupted_uploads,
+        discard_interrupted_deletes,
+        discard_stale_system_temps,
+        purge_legacy_auto_backups,
+    ):
+        try:
+            sweep()
+        except Exception as exc:  # 清理失败绝不能挡住软件启动。
+            logger.warning("启动时清理残留目录未完成：%s", exc)
 
 
 def _start_background_work() -> None:
@@ -180,20 +209,14 @@ class CoreConfig(AppConfig):
 
     def ready(self):
         from core import library_fts
-        from core.library_transfer import purge_legacy_auto_backups
 
         # 1.26.50：判定结果存到磁盘复用 —— 第二次打开软件不用再解析几千道题
         # 的 JSON 字段（冷启动那一遍要 3.9 秒）。接不上也不影响软件能用。
         verdict_cache.install()
         library_fts.install_signals()
-        for sweep in (
-            discard_interrupted_uploads,
-            discard_interrupted_deletes,
-            discard_stale_system_temps,
-            purge_legacy_auto_backups,
-        ):
-            try:
-                sweep()
-            except Exception as exc:  # 清理失败绝不能挡住软件启动。
-                logger.warning("启动时清理残留目录未完成：%s", exc)
         _start_background_work()
+        # 磁盘清扫放到后台守护线程，避免冷启动时递归扫 %TEMP% 与 DATA_ROOT 拖慢首屏响应。
+        if any(arg in {"test", "pytest"} for arg in sys.argv):
+            _run_startup_sweeps()
+        else:
+            threading.Thread(target=_run_startup_sweeps, name="qb-startup-sweep", daemon=True).start()

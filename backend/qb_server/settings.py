@@ -1,9 +1,11 @@
 """题有据：仅本机使用的设置。"""
 
 import os
+import sys
 from pathlib import Path
 
 BASE_DIR = Path(__file__).resolve().parent.parent
+_IN_TEST = any(arg in {"test", "pytest"} for arg in sys.argv)
 SECRET_KEY = os.environ.get("QB_DJANGO_SECRET_KEY", "local-only-question-bank-card")
 DEBUG = os.environ.get("QB_DEBUG", "0") == "1"
 ALLOWED_HOSTS = ["127.0.0.1", "localhost", "testserver"]
@@ -28,6 +30,12 @@ DATABASES = {
     "default": {
         "ENGINE": "django.db.backends.sqlite3",
         "NAME": Path(os.environ.get("QB_DATABASE", BASE_DIR / "db.sqlite3")),
+        # Keep SQLite connections alive across requests so the 64 MB page cache
+        # and 256 MB mmap configured in CoreConfig._tune_sqlite survive between
+        # requests instead of being torn down on every HTTP hit. Disabled during
+        # unit tests so temporary SQLite files can be unlinked cleanly on Windows.
+        "CONN_MAX_AGE": 0 if _IN_TEST else 600,
+        "CONN_HEALTH_CHECKS": not _IN_TEST,
         # Keep the normal application-wide transaction mode.  MinerU heartbeats
         # have a shorter, local busy timeout because dropping a progress tick is
         # preferable to blocking the worker's wait/cancel loop for 30 seconds.

@@ -8,19 +8,54 @@ import time
 from pathlib import Path
 
 from django.conf import settings
-from django.http import FileResponse, Http404, HttpResponse, HttpResponseNotAllowed, JsonResponse
+from django.http import (
+    FileResponse,
+    Http404,
+    HttpResponse,
+    HttpResponseNotAllowed,
+    HttpResponseNotModified,
+    JsonResponse,
+)
 
 FRONTEND = settings.FRONTEND_ROOT
 _ASSET_SUFFIXES = {".js", ".css", ".png", ".woff2", ".woff", ".ttf"}
 _ASSET_VERSION_TTL = 60.0
 _asset_version_cache: dict[str, tuple[float, str]] = {}
+_page_html_cache: dict[str, tuple[tuple[int, int, str], str]] = {}
 _ASSET_URL_RE = re.compile(r'((?:src|href)=")(/[A-Za-z0-9._/-]+\.(?:js|css))(\?v=[^"]*)?(")')
 
 
-def _file(path: Path, content_type: str):
+def _etag_matches(request, etag: str) -> bool:
+    if not etag or request is None:
+        return False
+    inm = request.headers.get("If-None-Match", "")
+    if not inm:
+        return False
+    if inm.strip() == "*":
+        return True
+    target = etag.removeprefix("W/").strip()
+    return any(token.strip().removeprefix("W/").strip() == target for token in inm.split(","))
+
+
+def _file(path: Path, content_type: str, request=None, *, cache_control: str | None = None):
+    try:
+        stat = path.stat()
+    except OSError:
+        raise Http404 from None
     if not path.is_file():
         raise Http404
-    return FileResponse(path.open("rb"), content_type=content_type)
+    etag = f'"{stat.st_mtime_ns:x}-{stat.st_size:x}"'
+    if _etag_matches(request, etag):
+        response = HttpResponseNotModified()
+        response["ETag"] = etag
+        if cache_control:
+            response["Cache-Control"] = cache_control
+        return response
+    response = FileResponse(path.open("rb"), content_type=content_type)
+    response["ETag"] = etag
+    if cache_control:
+        response["Cache-Control"] = cache_control
+    return response
 
 
 def _asset_version() -> str:
@@ -56,11 +91,22 @@ def _page(name: str):
         if request.method != "GET":
             return HttpResponseNotAllowed(["GET"])
         version = _asset_version()
+        page_path = FRONTEND / name
         try:
-            text = (FRONTEND / name).read_text(encoding="utf-8")
+            stat = page_path.stat()
         except OSError:
             raise Http404 from None
-        text = _ASSET_URL_RE.sub(lambda match: f"{match.group(1)}{match.group(2)}?v={version}{match.group(4)}", text)
+        cache_key = (stat.st_mtime_ns, stat.st_size, version)
+        cached = _page_html_cache.get(name)
+        if cached is not None and cached[0] == cache_key:
+            text = cached[1]
+        else:
+            try:
+                raw = page_path.read_text(encoding="utf-8")
+            except OSError:
+                raise Http404 from None
+            text = _ASSET_URL_RE.sub(lambda match: f"{match.group(1)}{match.group(2)}?v={version}{match.group(4)}", raw)
+            _page_html_cache[name] = (cache_key, text)
         response = HttpResponse(text, content_type="text/html; charset=utf-8")
         response["Cache-Control"] = "no-cache"
         return response
@@ -72,17 +118,15 @@ def _frontend(name: str, content_type: str):
     def view(request):
         if request.method != "GET":
             return HttpResponseNotAllowed(["GET"])
-        response = _file(FRONTEND / name, content_type)
         if "html" in content_type:
+            response = _file(FRONTEND / name, content_type)
             response["Cache-Control"] = "no-cache, no-store, must-revalidate"
             response["Pragma"] = "no-cache"
             response["Expires"] = "0"
-        else:
-            response["Cache-Control"] = "public, max-age=604800"
-            etag = _etag_for(FRONTEND / name)
-            if etag:
-                response["ETag"] = etag
-        return response
+            return response
+        # 带 ?v=<fingerprint> 的静态资源可直接交给浏览器长效强缓存（0 毫秒内存命中）
+        cache_control = "public, max-age=31536000, immutable" if request.GET.get("v") else "public, max-age=604800"
+        return _file(FRONTEND / name, content_type, request, cache_control=cache_control)
 
     return view
 
@@ -126,12 +170,7 @@ def favicon_ico(request):
     ico_path = FRONTEND.parent / "assets" / "app.ico"
     if not ico_path.is_file():
         ico_path = Path(settings.BASE_DIR).parent / "assets" / "app.ico"
-    response = _file(ico_path, "image/x-icon")
-    response["Cache-Control"] = "public, max-age=604800"
-    etag = _etag_for(ico_path)
-    if etag:
-        response["ETag"] = etag
-    return response
+    return _file(ico_path, "image/x-icon", request, cache_control="public, max-age=604800")
 
 
 startup_hint_script = _frontend("startup-hint.js", "application/javascript; charset=utf-8")
@@ -147,12 +186,12 @@ def katex_asset(request, asset: str):
         content_type = {"woff2": "font/woff2", "woff": "font/woff", "ttf": "font/ttf"}[asset.rsplit(".", 1)[1]]
     else:
         raise Http404
-    response = _file(FRONTEND / "vendor" / "katex" / asset, content_type)
-    response["Cache-Control"] = "public, max-age=604800"
-    etag = _etag_for(FRONTEND / "vendor" / "katex" / asset)
-    if etag:
-        response["ETag"] = etag
-    return response
+    return _file(
+        FRONTEND / "vendor" / "katex" / asset,
+        content_type,
+        request,
+        cache_control="public, max-age=31536000, immutable",
+    )
 
 
 def health(request):

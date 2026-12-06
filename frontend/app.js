@@ -883,6 +883,8 @@ const QBReviewGuidance = (() => {
     return [
       "本地文字层没有可靠题卡，按本次授权尝试已配置的 MinerU。",
       "已从本地文字层准备题卡，请对照原卷核对；未切出的页面可手工补充。",
+      "单张图片先整图识读；MinerU 后台补原图。",
+      "未配 MinerU，先用整张图片识读。",
       "小截图先整图识读；MinerU 后台补原图。",
       "未配 MinerU，先用整张截图识读。",
       "小尺寸截图已先交由看图读题模型整图识读；MinerU 同时切出每题原图并抠图。",
@@ -9823,10 +9825,12 @@ if (typeof window !== "undefined" && typeof document !== "undefined") {
     photoUpload.policy = policy;
     photoUpload.materialType = materialType;
     photoUpload.urls = photoUpload.files.map((file) => URL.createObjectURL(file));
-    // 屏幕截图本身锐利清晰，默认不套用针对手机拍纸质卷子的去阴影滤镜；相机照片保持默认开启。
+    // 单张图片（无论截图、手机图还是复制文件）以及多张剪贴板截图默认保留原图色彩，
+    // 不套用针对多页纸质试卷拍照的去阴影/灰度滤镜；多张相机照片保持默认开启。
     const allClipboardScreenshots = photoUpload.files.length > 0
       && photoUpload.files.every((file) => /^剪贴板截图-/i.test(String(file?.name || "")));
-    if ($("photoEnhance")) $("photoEnhance").checked = !allClipboardScreenshots;
+    const skipDefaultEnhance = photoUpload.files.length === 1 || allClipboardScreenshots;
+    if ($("photoEnhance")) $("photoEnhance").checked = !skipDefaultEnhance;
     if ($("photoCloudOption")) {
       const canCloud = cloudCutReady() || (photoUpload.files.length === 1 && visionReadReady());
       $("photoCloudOption").hidden = !canCloud;

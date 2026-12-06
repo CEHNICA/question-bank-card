@@ -308,10 +308,59 @@ def _valid_regions(paper: Paper, value) -> list[dict] | None:
     return regions
 
 
-def _file(path: Path, content_type: str):
+_IMAGE_SHA_CACHE_LOCK = threading.Lock()
+_IMAGE_SHA_CACHE: OrderedDict[tuple[str, int, int], str] = OrderedDict()
+_IMAGE_SHA_CACHE_MAX = 512
+
+
+def _cached_file_sha256(path: Path) -> str:
+    stat = path.stat()
+    key = (str(path), stat.st_mtime_ns, stat.st_size)
+    with _IMAGE_SHA_CACHE_LOCK:
+        cached = _IMAGE_SHA_CACHE.get(key)
+        if cached is not None:
+            _IMAGE_SHA_CACHE.move_to_end(key)
+            return cached
+    digest = hashlib.sha256(path.read_bytes()).hexdigest()
+    with _IMAGE_SHA_CACHE_LOCK:
+        _IMAGE_SHA_CACHE[key] = digest
+        _IMAGE_SHA_CACHE.move_to_end(key)
+        while len(_IMAGE_SHA_CACHE) > _IMAGE_SHA_CACHE_MAX:
+            _IMAGE_SHA_CACHE.popitem(last=False)
+    return digest
+
+
+def _etag_matches(request, etag: str) -> bool:
+    if not etag or request is None:
+        return False
+    inm = request.headers.get("If-None-Match", "")
+    if not inm:
+        return False
+    if inm.strip() == "*":
+        return True
+    target = etag.removeprefix("W/").strip()
+    return any(token.strip().removeprefix("W/").strip() == target for token in inm.split(","))
+
+
+def _file(path: Path, content_type: str, request=None, *, cache_control: str | None = None):
+    try:
+        stat = path.stat()
+    except OSError:
+        raise Http404 from None
     if not path.is_file():
         raise Http404
-    return FileResponse(path.open("rb"), content_type=content_type)
+    etag = f'"{stat.st_mtime_ns:x}-{stat.st_size:x}"'
+    if _etag_matches(request, etag):
+        response = HttpResponseNotModified()
+        response["ETag"] = etag
+        if cache_control:
+            response["Cache-Control"] = cache_control
+        return response
+    response = FileResponse(path.open("rb"), content_type=content_type)
+    response["ETag"] = etag
+    if cache_control:
+        response["Cache-Control"] = cache_control
+    return response
 
 
 def _valid_paper_name(value) -> str | None:
@@ -2176,7 +2225,8 @@ def page_preview(request, paper_id, page: int):
         if not preview_path.is_file():
             raise Http404
         return HttpResponse(imaging.render_grid_overlay(preview_path), content_type="image/jpeg")
-    return _file(preview_path, "image/jpeg")
+    cache_control = "private, max-age=86400, immutable" if request.GET.get("v") else "private, max-age=60"
+    return _file(preview_path, "image/jpeg", request, cache_control=cache_control)
 
 
 def paper_page_index(request, paper_id):
@@ -4112,7 +4162,7 @@ def question_figure(request, question_id, index: int):
     # 存下来的坐标裁不出图（框太小、页面被换过、缓存坏了）时，回一句能照着做的话，
     # 而不是让用户看着一张 500 白页。隔壁的 question_image 早就是这个做法。
     try:
-        return _file(library.figure_file(question, index), "image/png")
+        return _file(library.figure_file(question, index), "image/png", request, cache_control="private, no-cache")
     except (OSError, ValueError, IndexError, RuntimeError):
         return _error("原卷裁片无法生成，请检查原文件和范围", 409)
 
@@ -4124,7 +4174,7 @@ def question_image(request, question_id, index: int):
     if not source_images.is_image(question) and question.processing_mode != "manual":
         raise Http404
     try:
-        return _file(source_images.asset_file(question, index), "image/png")
+        return _file(source_images.asset_file(question, index), "image/png", request, cache_control="private, no-cache")
     except (OSError, ValueError, IndexError, RuntimeError):
         return _error("原卷裁片无法生成，请检查原文件和范围", 409)
 
@@ -4140,7 +4190,7 @@ def question_ocr_figure(request, question_id, index: int):
     question.figures = figures
     # 这些坐标是模型给的，没有经过 _valid_bbox。裁不出来就回 409，不给 500。
     try:
-        return _file(library.figure_file(question, index), "image/png")
+        return _file(library.figure_file(question, index), "image/png", request, cache_control="private, no-cache")
     except (OSError, ValueError, IndexError, RuntimeError):
         return _error("原卷裁片无法生成，请检查原文件和范围", 409)
 
@@ -4297,7 +4347,12 @@ def library_figure(request, publication_id, name):
     get_object_or_404(PublishedQuestion, pk=publication_id)
     if not re.fullmatch(r"figure-\d{1,3}\.png", name):
         raise Http404
-    return _file(settings.DATA_ROOT / "library" / str(publication_id) / name, "image/png")
+    return _file(
+        settings.DATA_ROOT / "library" / str(publication_id) / name,
+        "image/png",
+        request,
+        cache_control="private, max-age=86400, immutable",
+    )
 
 
 def library_question_image(request, publication_id, name):
@@ -4313,11 +4368,11 @@ def library_question_image(request, publication_id, name):
         raise Http404
     path = settings.DATA_ROOT / "library" / str(publication_id) / name
     try:
-        if hashlib.sha256(path.read_bytes()).hexdigest() != image["image_sha256"]:
+        if _cached_file_sha256(path) != image["image_sha256"]:
             return _error("正式题原图校验失败，请检查快照文件", 409)
     except (OSError, KeyError):
         raise Http404 from None
-    return _file(path, "image/png")
+    return _file(path, "image/png", request, cache_control="private, max-age=86400, immutable")
 
 
 def library_source_page(request, publication_id, page):

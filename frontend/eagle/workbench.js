@@ -1316,25 +1316,26 @@
       const alt = `第 ${qNum} 题配图`;
       const caption = typeof f.caption === 'string' ? f.caption.trim() : '';
       const capHtml = caption ? `<div class="eagle-q-figure-caption">${escapeHtml(caption)}</div>` : '';
+      const imgAttrs = 'loading="lazy" decoding="async"';
       if (options.layout === 'inline') {
-        return `<span class="eagle-q-figure eagle-q-figure-inline eagle-q-figure-layoutable"${ctxAttr}><img src="${escapeHtml(imgUrl)}" alt="${alt}" /></span>`;
+        return `<span class="eagle-q-figure eagle-q-figure-inline eagle-q-figure-layoutable"${ctxAttr}><img src="${escapeHtml(imgUrl)}" alt="${alt}" ${imgAttrs} /></span>`;
       }
       if (options.layout === 'float') {
-        return `<div class="my-3 eagle-q-figure eagle-q-figure-anchor eagle-q-figure-layoutable"${ctxAttr}><img src="${escapeHtml(imgUrl)}" alt="${alt}" />${capHtml}</div>`;
+        return `<div class="my-3 eagle-q-figure eagle-q-figure-anchor eagle-q-figure-layoutable"${ctxAttr}><img src="${escapeHtml(imgUrl)}" alt="${alt}" ${imgAttrs} />${capHtml}</div>`;
       }
       if (options.layout === 'float-left') {
-        return `<div class="my-3 eagle-q-figure eagle-q-figure-anchor is-left eagle-q-figure-layoutable"${ctxAttr}><img src="${escapeHtml(imgUrl)}" alt="${alt}" />${capHtml}</div>`;
+        return `<div class="my-3 eagle-q-figure eagle-q-figure-anchor is-left eagle-q-figure-layoutable"${ctxAttr}><img src="${escapeHtml(imgUrl)}" alt="${alt}" ${imgAttrs} />${capHtml}</div>`;
       }
       if (options.layout === 'block') {
-        return `<div class="eagle-q-figure eagle-q-figure-block eagle-q-figure-layoutable"${ctxAttr}><img src="${escapeHtml(imgUrl)}" alt="${alt}" />${capHtml}</div>`;
+        return `<div class="eagle-q-figure eagle-q-figure-block eagle-q-figure-layoutable"${ctxAttr}><img src="${escapeHtml(imgUrl)}" alt="${alt}" ${imgAttrs} />${capHtml}</div>`;
       }
       if (options.layout === 'behind') {
-        return `<div class="eagle-q-figure eagle-q-figure-behind eagle-q-figure-layoutable"${ctxAttr}><img src="${escapeHtml(imgUrl)}" alt="${alt}" />${capHtml}</div>`;
+        return `<div class="eagle-q-figure eagle-q-figure-behind eagle-q-figure-layoutable"${ctxAttr}><img src="${escapeHtml(imgUrl)}" alt="${alt}" ${imgAttrs} />${capHtml}</div>`;
       }
       if (options.anchored) {
-        return `<div class="my-3 eagle-q-figure eagle-q-figure-anchor eagle-q-figure-layoutable"${ctxAttr}><img src="${escapeHtml(imgUrl)}" alt="${alt}" />${capHtml}</div>`;
+        return `<div class="my-3 eagle-q-figure eagle-q-figure-anchor eagle-q-figure-layoutable"${ctxAttr}><img src="${escapeHtml(imgUrl)}" alt="${alt}" ${imgAttrs} />${capHtml}</div>`;
       }
-      return `<div class="my-3 eagle-q-figure eagle-q-figure-layoutable"${ctxAttr}><img src="${escapeHtml(imgUrl)}" alt="${alt}" class="max-h-56 max-w-full inline-block rounded-lg border border-slate-200 bg-white p-1.5 shadow-2xs" />${capHtml}</div>`;
+      return `<div class="my-3 eagle-q-figure eagle-q-figure-layoutable"${ctxAttr}><img src="${escapeHtml(imgUrl)}" alt="${alt}" ${imgAttrs} class="max-h-56 max-w-full inline-block rounded-lg border border-slate-200 bg-white p-1.5 shadow-2xs" />${capHtml}</div>`;
     }
 
     /* 多张题面图排成网格：书上这些图本来就是横排一行，竖着摞起来会占掉大半屏，
@@ -3359,7 +3360,9 @@
                 <button type="button" class="eagle-option-image-frame" data-eagle-option-preview aria-label="放大查看选项 ${escapeHtml(k)} 配图">
                   <img 
                     src="${escapeHtml(imgUrl)}"
-                    alt="选项 ${escapeHtml(k)} 配图" 
+                    alt="选项 ${escapeHtml(k)} 配图"
+                    loading="lazy"
+                    decoding="async"
                     class="eagle-option-image"
                   />
                 </button>
@@ -4288,13 +4291,16 @@
         }
       }
 
+      // 单张粘贴/拖入的图片（无论来自剪贴板还是复制的文件）统一保留原图色彩，不做扫描件滤镜；
+      // 多张非截图照片批量拖入时再默认开启扫描件去阴影。
       const allScreenshots = files.every(f => /^剪贴板截图-/i.test(String(f?.name || '')));
+      const skipEnhance = files.length === 1 || allScreenshots;
       const form = new FormData();
       files.forEach(f => form.append('file', f));
       form.append('material_type', 'exam');
       form.append('parse_mode', 'auto');
       form.append('allow_cloud', allowCloud ? '1' : '0');
-      form.append('enhance', allScreenshots ? '0' : '1');
+      form.append('enhance', skipEnhance ? '0' : '1');
       showToast('正在上传截图并准备识读…', 'info');
       try {
         const resp = await fetch(`${API_BASE}/api/papers`, {
@@ -9241,17 +9247,23 @@
     }
 
     function focusQuestion(qid, options = {}) {
+      const prevActiveId = currentActiveQuestionId;
       noteQuestionVisit(qid);
       currentActiveQuestionId = qid;
       const trackRecent = !options || options.trackRecent !== false;
       if (typeof cancelRecentQuestionDwell === 'function') cancelRecentQuestionDwell();
       if (qid && trackRecent && typeof scheduleRecentQuestionDwell === 'function') scheduleRecentQuestionDwell(qid);
-      document.querySelectorAll('[id^="qcard_"]').forEach(el => {
-        el.className = el.className.replace('border-emerald-500 shadow-sm ring-1 ring-emerald-500/20', 'border-slate-200/80 hover:border-slate-300');
-      });
+      const FOCUS_CLS = 'border-emerald-500 shadow-sm ring-1 ring-emerald-500/20';
+      const IDLE_CLS = 'border-slate-200/80 hover:border-slate-300';
+      if (prevActiveId && prevActiveId !== qid) {
+        const prevCard = document.getElementById(`qcard_${prevActiveId}`);
+        if (prevCard && prevCard.className.includes('border-emerald-500')) {
+          prevCard.className = prevCard.className.replace(FOCUS_CLS, IDLE_CLS);
+        }
+      }
       const card = document.getElementById(`qcard_${qid}`);
-      if (card) {
-        card.className = card.className.replace('border-slate-200/80 hover:border-slate-300', 'border-emerald-500 shadow-sm ring-1 ring-emerald-500/20');
+      if (card && !card.className.includes('border-emerald-500')) {
+        card.className = card.className.replace(IDLE_CLS, FOCUS_CLS);
       }
       renderRightInspector();
     }
@@ -16478,21 +16490,43 @@
 
       const searchInput = document.getElementById('globalSearchInput');
       if (searchInput) {
-        searchInput.addEventListener('input', (e) => {
-          const val = e.target.value.trim();
+        let localSearchDebounceTimer = null;
+        let searchComposing = false;
+        const commitSearch = (val) => {
           filterState.keyword = val;
-          if (serverSearchDebounceTimer) clearTimeout(serverSearchDebounceTimer);
+          if (localSearchDebounceTimer) {
+            clearTimeout(localSearchDebounceTimer);
+            localSearchDebounceTimer = null;
+          }
+          if (serverSearchDebounceTimer) {
+            clearTimeout(serverSearchDebounceTimer);
+            serverSearchDebounceTimer = null;
+          }
           if (!val) {
             resetServerLibrarySearchState();
             applyFilters();
             return;
           }
-          applyFilters();
+          localSearchDebounceTimer = setTimeout(() => {
+            localSearchDebounceTimer = null;
+            applyFilters();
+          }, 80);
           if (libraryOnDemandMode || libraryBackgroundPending || questionsData.length < libraryTotalCount) {
             serverSearchDebounceTimer = setTimeout(() => {
               void runServerLibrarySearch(val);
             }, 180);
           }
+        };
+        searchInput.addEventListener('compositionstart', () => {
+          searchComposing = true;
+        });
+        searchInput.addEventListener('compositionend', (e) => {
+          searchComposing = false;
+          commitSearch(e.target.value.trim());
+        });
+        searchInput.addEventListener('input', (e) => {
+          if (searchComposing || e.isComposing) return;
+          commitSearch(e.target.value.trim());
         });
       }
 

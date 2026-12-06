@@ -65,3 +65,7 @@ website/tools/_shots/
 # wrangler 本地状态（miniflare 缓存 / R2 模拟 / 观测日志），只在本机生成
 website/.wrangler/
 
+# 本地宣传片制作与导出产物（不进应用仓库与发布源码包）
+promo-video/
+promo_video/
+

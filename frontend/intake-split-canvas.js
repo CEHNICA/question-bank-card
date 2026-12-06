@@ -165,6 +165,26 @@
     let paperId = null;
     let renderedSheetKey = "";
     let renderedSheet = null;
+    let renderedOverlaySig = "";
+    const preloadedPageUrls = new Set();
+
+    function preloadAdjacentPages(paper, pages, pos) {
+      if (typeof Image !== "function" || !paper || !Array.isArray(pages) || pages.length <= 1) return;
+      const ver = paper.pages_version ? `?v=${encodeURIComponent(paper.pages_version)}` : "";
+      for (const delta of [1, -1]) {
+        const nextPos = pos + delta;
+        if (nextPos < 0 || nextPos >= pages.length) continue;
+        const idx = pages[nextPos]?.page_idx;
+        if (!Number.isInteger(idx)) continue;
+        const url = `/api/papers/${paper.id}/pages/${idx}/preview${ver}`;
+        if (preloadedPageUrls.has(url)) continue;
+        if (preloadedPageUrls.size > 48) preloadedPageUrls.clear();
+        preloadedPageUrls.add(url);
+        const pre = new Image();
+        pre.decoding = "async";
+        pre.src = url;
+      }
+    }
 
     function isOpen() {
       return open;
@@ -309,43 +329,67 @@
         sheet.append(img);
         renderedSheet = sheet;
         renderedSheetKey = sheetKey;
-      } else {
-        sheet.querySelector(".split-canvas-overlay")?.remove();
+        renderedOverlaySig = "";
       }
-      sheet.style.width = `${Math.round(zoom * 100)}%`;
+      const nextWidth = `${Math.round(zoom * 100)}%`;
+      if (sheet.style.width !== nextWidth) sheet.style.width = nextWidth;
 
       let activeBoxNode = null;
       if (showBoxes) {
-        const overlay = el("div", "split-canvas-overlay");
-        const boxes = pageBoxesForPage(getQuestions() || [], pageIdx, getCurrentId());
-        for (const box of boxes) {
-          const btn = el("button", `split-box tone-${box.tone}`);
-          btn.type = "button";
-          btn.dataset.splitBoxQid = String(box.questionId);
-          btn.style.left = `${box.rect.left}%`;
-          btn.style.top = `${box.rect.top}%`;
-          btn.style.width = `${box.rect.width}%`;
-          btn.style.height = `${box.rect.height}%`;
-          btn.title = `${box.label}（单击定位右卡，双击调整原卷范围）`;
+        const currentId = getCurrentId();
+        const boxes = pageBoxesForPage(getQuestions() || [], pageIdx, currentId);
+        const overlaySig = boxes
+          .map((b) => `${b.questionId}:${b.regionIndex}:${b.approved ? 1 : 0}:${b.label}:${b.rect.left},${b.rect.top},${b.rect.width},${b.rect.height}`)
+          .join("|");
+        const existingOverlay = reusingSheet ? sheet.querySelector(".split-canvas-overlay") : null;
+        if (existingOverlay && renderedOverlaySig === overlaySig && existingOverlay.children.length === boxes.length) {
+          // 同页切题或缩放时原地切换高亮态，零 DOM 销毁与事件重绑
+          for (let i = 0; i < boxes.length; i += 1) {
+            const box = boxes[i];
+            const btn = existingOverlay.children[i];
+            const nextCls = `split-box tone-${box.tone}`;
+            if (btn.className !== nextCls) btn.className = nextCls;
+            if (box.tone === "active") activeBoxNode = btn;
+          }
+        } else {
+          if (existingOverlay) existingOverlay.remove();
+          const overlay = el("div", "split-canvas-overlay");
+          for (const box of boxes) {
+            const btn = el("button", `split-box tone-${box.tone}`);
+            btn.type = "button";
+            btn.dataset.splitBoxQid = String(box.questionId);
+            btn.style.left = `${box.rect.left}%`;
+            btn.style.top = `${box.rect.top}%`;
+            btn.style.width = `${box.rect.width}%`;
+            btn.style.height = `${box.rect.height}%`;
+            btn.title = `${box.label}（单击定位右卡，双击调整原卷范围）`;
 
-          const tag = el("span", "split-box-tag", box.label);
-          btn.append(tag);
+            const tag = el("span", "split-box-tag", box.label);
+            btn.append(tag);
 
-          btn.addEventListener("click", (event) => {
-            event.stopPropagation();
-            if (typeof onSelectQuestion === "function") onSelectQuestion(box.questionId);
-          });
-          btn.addEventListener("dblclick", (event) => {
-            event.stopPropagation();
-            if (typeof onEditRegions === "function") onEditRegions(box.questionId, pageIdx, box.regionIndex);
-          });
-          if (box.tone === "active") activeBoxNode = btn;
-          overlay.append(btn);
+            btn.addEventListener("click", (event) => {
+              event.stopPropagation();
+              if (typeof onSelectQuestion === "function") onSelectQuestion(box.questionId);
+            });
+            btn.addEventListener("dblclick", (event) => {
+              event.stopPropagation();
+              if (typeof onEditRegions === "function") onEditRegions(box.questionId, pageIdx, box.regionIndex);
+            });
+            if (box.tone === "active") activeBoxNode = btn;
+            overlay.append(btn);
+          }
+          sheet.append(overlay);
+          renderedOverlaySig = overlaySig;
         }
-        sheet.append(overlay);
+      } else {
+        sheet.querySelector(".split-canvas-overlay")?.remove();
+        renderedOverlaySig = "";
       }
 
-      if (!reusingSheet) stage.replaceChildren(sheet);
+      if (!reusingSheet) {
+        stage.replaceChildren(sheet);
+        preloadAdjacentPages(paper, pages, pos);
+      }
       if (scrollActiveIntoView && activeBoxNode && typeof activeBoxNode.scrollIntoView === "function") {
         requestAnimationFrame(() => {
           activeBoxNode.scrollIntoView({ block: "nearest", inline: "nearest", behavior: "smooth" });

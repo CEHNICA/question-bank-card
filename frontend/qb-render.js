@@ -627,15 +627,49 @@
     "\\overparen": "\\overgroup"
   };
 
+  const KATEX_HTML_CACHE_LIMIT = 3000;
+  const katexHtmlCache = new Map();
+  let katexCacheOwner = null;
+
   function katexReady() {
-    return typeof root.katex?.render === "function";
+    return typeof root.katex?.render === "function" || typeof root.katex?.renderToString === "function";
   }
 
   function renderLatex(node, latex, display) {
     if (!katexReady()) return false;
+    const isDisplay = Boolean(display);
+    if (typeof root.katex?.renderToString === "function") {
+      if (katexCacheOwner !== root.katex) {
+        katexHtmlCache.clear();
+        katexCacheOwner = root.katex;
+      }
+      const cacheKey = `${isDisplay ? "D:" : "I:"}${latex}`;
+      const cached = katexHtmlCache.get(cacheKey);
+      if (cached !== undefined) {
+        katexHtmlCache.delete(cacheKey);
+        katexHtmlCache.set(cacheKey, cached);
+        node.innerHTML = cached;
+        return true;
+      }
+      try {
+        const html = root.katex.renderToString(latex, {
+          displayMode: isDisplay, throwOnError: true, strict: "ignore", trust: false, maxSize: 10, maxExpand: 1000,
+          macros: KATEX_MACROS
+        });
+        katexHtmlCache.set(cacheKey, html);
+        if (katexHtmlCache.size > KATEX_HTML_CACHE_LIMIT) {
+          const oldest = katexHtmlCache.keys().next().value;
+          katexHtmlCache.delete(oldest);
+        }
+        node.innerHTML = html;
+        return true;
+      } catch {
+        return false;
+      }
+    }
     try {
       root.katex.render(latex, node, {
-        displayMode: Boolean(display), throwOnError: true, strict: "ignore", trust: false, maxSize: 10, maxExpand: 1000,
+        displayMode: isDisplay, throwOnError: true, strict: "ignore", trust: false, maxSize: 10, maxExpand: 1000,
         macros: KATEX_MACROS
       });
       return true;

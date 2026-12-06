@@ -16,6 +16,8 @@
 <link rel="stylesheet" href="/startup-hint.css">
 <!-- 1.26.15：API 配置这一页的重新排版，单独一个文件，方便整页回退。 -->
 <link rel="stylesheet" href="/api-redesign.css?v=8">
+<!-- 晨光松翠浅色主题层：独立文件，删掉这一行即回退原样式。 -->
+<link rel="stylesheet" href="/tug-theme.css">
 </head>
 <body class="entry-page">
   <svg width="0" height="0" style="position:absolute" aria-hidden="true">
@@ -804,25 +806,31 @@
 
   <dialog id="welcomeDialog" class="welcome-dialog" aria-labelledby="welcomeTitle">
     <div class="welcome-body">
-      <img class="welcome-mark" src="/app-icon-256.png" width="52" height="52" alt="" aria-hidden="true">
-      <h2 id="welcomeTitle">欢迎使用题有据</h2>
-      <p class="welcome-lead">保留原卷，核对后入库。每道题都有出处，随时回看原页。</p>
+      <div class="welcome-head">
+        <img class="welcome-mark" src="/app-icon-256.png" width="44" height="44" alt="" aria-hidden="true">
+        <div class="welcome-head-copy">
+          <h2 id="welcomeTitle">欢迎使用题有据</h2>
+          <p class="welcome-lead">保留原卷，核对后入库 · 每道题都能随时回看原页。</p>
+        </div>
+      </div>
       <ol class="welcome-steps">
-        <li><b>1</b><span><strong>上传</strong>PDF、Word 或多张照片（支持调序与 90° 旋转转正），先保存在本机并尝试切题；未切出时可直接从原卷框取，无需密钥。</span></li>
-        <li><b>2</b><span><strong>核对</strong>在左右分屏画布中对照原卷与题框，完善题目、选项与配图；可直接保留原图，也可主动点击 AI 识读转为文字。</span></li>
-        <li><b>3</b><span><strong>入库</strong>核对后标记“通过”，题目自动进入“题库工作台”，可打标、编答案、加入 OneNote 并组卷导出。</span></li>
+        <li><b>01</b><span><strong>上传</strong>PDF、Word 或拍照卷，先存本机尝试切题，无需密钥。</span></li>
+        <li><b>02</b><span><strong>核对</strong>左右分屏对照原卷与题框，留原图或主动转文字。</span></li>
+        <li><b>03</b><span><strong>入库</strong>标记通过即进题库，支持打标、解析与 A3/A4 组卷。</span></li>
       </ol>
       <p id="welcomeSetup" class="settings-ready">正在检查读题服务…</p>
       <div class="welcome-learn">
-        <strong>想自己框题？用示例练习切题与校正</strong>
-        <span>用三道离线示例实际练框题、编辑、通过、选题和导出。不调用 AI，也不会改动正式题库。</span>
+        <div class="welcome-learn-copy">
+          <strong>先用离线示例练手</strong>
+          <span>三道示例体验框题、编辑与导出，不调 AI、不改正式题库。</span>
+        </div>
         <button id="welcomeLearn" class="button" type="button">开始手工练习</button>
       </div>
     </div>
     <footer class="welcome-actions">
+      <button id="welcomeTour" class="button quiet" type="button">先看看自动切题入门</button>
       <span class="welcome-spacer"></span>
       <button id="welcomeSkip" class="button primary" type="button">直接开始</button>
-      <button id="welcomeTour" class="button quiet" type="button">先看看自动切题入门</button>
     </footer>
   </dialog>
 

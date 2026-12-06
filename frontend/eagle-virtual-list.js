@@ -170,14 +170,20 @@
     const overscan = options.overscan ?? DEFAULT_OVERSCAN;
 
     let items = [];
+    let idToIndex = new Map();
     let viewMode = "card";
     let layout = { offsets: new Float64Array(1), heights: new Float64Array(0), totalHeight: 0 };
     const mountedByIndex = new Map();
     let mountedStart = 0;
     let mountedEnd = -1;
     let rafHandle = null;
+    let resizeRafHandle = null;
     let resizeObserver = null;
     let currentVisibleOneBased = 0;
+    let cachedContainer = null;
+    let cachedTopSpacer = null;
+    let cachedHost = null;
+    let cachedBottomSpacer = null;
 
     const getContainer = () =>
       typeof options.getContainer === "function" ? options.getContainer() : null;
@@ -194,14 +200,68 @@
       }
     };
 
+    function rebuildIdIndex() {
+      idToIndex = new Map();
+      for (let i = 0; i < items.length; i++) {
+        const q = items[i];
+        if (q && q.id != null) idToIndex.set(String(q.id), i);
+      }
+    }
+
+    function updateOffsetsFrom(startIdx) {
+      const n = items.length;
+      if (n === 0) {
+        layout = { offsets: new Float64Array(1), heights: new Float64Array(0), totalHeight: 0 };
+        return;
+      }
+      if (layout.heights.length !== n || layout.offsets.length !== n + 1) {
+        layout = buildOffsets(items, viewMode, heightMap, isExpanded);
+        return;
+      }
+      const from = Math.max(0, Math.min(n - 1, Number(startIdx) || 0));
+      const fallback = defaultItemHeight(viewMode);
+      const gap = itemGap(viewMode);
+      const { offsets, heights } = layout;
+      let y = from === 0 ? 0 : offsets[from];
+      for (let i = from; i < n; i++) {
+        offsets[i] = y;
+        const q = items[i];
+        const h = heightMap.get(heightKey(q, viewMode, isExpanded(q))) || fallback;
+        heights[i] = h;
+        y += h + (i + 1 < n ? gap : 0);
+      }
+      offsets[n] = y;
+      layout.totalHeight = y;
+    }
+
     function ensureResizeObserver() {
       if (resizeObserver || typeof ResizeObserver !== "function") return;
       resizeObserver = new ResizeObserver(() => {
-        measureMountedCards(true);
+        if (resizeRafHandle != null) return;
+        if (typeof requestAnimationFrame === "function") {
+          resizeRafHandle = requestAnimationFrame(() => {
+            resizeRafHandle = null;
+            measureMountedCards(true);
+          });
+        } else {
+          measureMountedCards(true);
+        }
       });
     }
 
     function ensureStructure(container) {
+      if (
+        cachedContainer === container &&
+        cachedTopSpacer &&
+        cachedHost &&
+        cachedBottomSpacer &&
+        cachedHost.parentNode === container
+      ) {
+        const expectedCls = viewMode === "card" ? "space-y-2" : "space-y-1.5";
+        if (cachedHost.className !== expectedCls) cachedHost.className = expectedCls;
+        return { topSpacer: cachedTopSpacer, host: cachedHost, bottomSpacer: cachedBottomSpacer };
+      }
+
       let topSpacer = container.querySelector("#virtualTopSpacer");
       let host = container.querySelector("#virtualCardsHost");
       let bottomSpacer = container.querySelector("#virtualBottomSpacer");
@@ -235,6 +295,10 @@
         }
       }
       host.className = viewMode === "card" ? "space-y-2" : "space-y-1.5";
+      cachedContainer = container;
+      cachedTopSpacer = topSpacer;
+      cachedHost = host;
+      cachedBottomSpacer = bottomSpacer;
       return { topSpacer, host, bottomSpacer };
     }
 
@@ -284,30 +348,39 @@
     }
 
     function updateSpacers(container) {
-      const topSpacer = container.querySelector("#virtualTopSpacer");
-      const bottomSpacer = container.querySelector("#virtualBottomSpacer");
+      const topSpacer =
+        cachedContainer === container && cachedTopSpacer && cachedTopSpacer.parentNode === container
+          ? cachedTopSpacer
+          : container.querySelector("#virtualTopSpacer");
+      const bottomSpacer =
+        cachedContainer === container && cachedBottomSpacer && cachedBottomSpacer.parentNode === container
+          ? cachedBottomSpacer
+          : container.querySelector("#virtualBottomSpacer");
       if (!topSpacer || !bottomSpacer) return;
       const n = items.length;
       if (n === 0 || mountedEnd < mountedStart) {
-        topSpacer.style.height = "0px";
-        bottomSpacer.style.height = "0px";
+        if (topSpacer.style.height !== "0px") topSpacer.style.height = "0px";
+        if (bottomSpacer.style.height !== "0px") bottomSpacer.style.height = "0px";
         return;
       }
       const gap = itemGap(viewMode);
       const topH = Math.max(0, layout.offsets[mountedStart]);
       const mountedBottom = layout.offsets[mountedEnd] + layout.heights[mountedEnd];
       const botH = Math.max(0, layout.totalHeight - mountedBottom + (mountedEnd < n - 1 ? gap : 0));
-      topSpacer.style.height = `${Math.round(topH)}px`;
-      bottomSpacer.style.height = `${Math.round(botH)}px`;
+      const nextTop = `${Math.round(topH)}px`;
+      const nextBot = `${Math.round(botH)}px`;
+      if (topSpacer.style.height !== nextTop) topSpacer.style.height = nextTop;
+      if (bottomSpacer.style.height !== nextBot) bottomSpacer.style.height = nextBot;
     }
 
     function measureMountedCards(adjustScrollAnchor = false) {
       const container = getContainer();
       if (!container || mountedByIndex.size === 0) return;
 
+      // 读阶段：集中测量所有已挂载卡片高度，避免读写交错导致重复回流
       const scrollTopBefore = container.scrollTop || 0;
       const firstVisibleIdx = findIndexAtScrollTop(layout.offsets, items.length, scrollTopBefore);
-      let changed = false;
+      let minChangedIdx = items.length;
       let deltaAboveAnchor = 0;
 
       for (const [idx, el] of mountedByIndex.entries()) {
@@ -319,7 +392,7 @@
           const prevH = layout.heights[idx] || defaultItemHeight(viewMode);
           if (Math.abs(rectH - prevH) >= 1.5) {
             heightMap.set(key, rectH);
-            changed = true;
+            if (idx < minChangedIdx) minChangedIdx = idx;
             if (adjustScrollAnchor && idx < firstVisibleIdx) {
               deltaAboveAnchor += rectH - prevH;
             }
@@ -327,8 +400,9 @@
         }
       }
 
-      if (changed) {
-        layout = buildOffsets(items, viewMode, heightMap, isExpanded);
+      // 写阶段：仅从首个高度变化的索引做增量前缀和更新，避免万题全量重算
+      if (minChangedIdx < items.length) {
+        updateOffsetsFrom(minChangedIdx);
         updateSpacers(container);
         if (adjustScrollAnchor && Math.abs(deltaAboveAnchor) >= 1.5) {
           container.scrollTop = Math.max(0, scrollTopBefore + deltaAboveAnchor);
@@ -354,7 +428,25 @@
       const range = computeWindowRange(layout.offsets, items.length, scrollTop, viewportH, overscan);
       const nextStart = range.start;
       const nextEnd = range.end;
+      const nextOneBased = clampIndex(range.visibleFirst + 1, items.length);
+
+      // 热路径快返：滚动仍在同一已挂载窗口内时，零 DOM 操作、零回流测量
+      const expectedMounted = nextEnd >= nextStart ? nextEnd - nextStart + 1 : 0;
+      if (
+        !forceRemount &&
+        nextStart === mountedStart &&
+        nextEnd === mountedEnd &&
+        mountedByIndex.size === expectedMounted
+      ) {
+        if (nextOneBased !== currentVisibleOneBased) {
+          currentVisibleOneBased = nextOneBased;
+          onPositionChange(nextOneBased, items.length);
+        }
+        return;
+      }
+
       const doc = container.ownerDocument;
+      let domMutated = Boolean(forceRemount);
 
       if (forceRemount) {
         if (resizeObserver) resizeObserver.disconnect();
@@ -366,6 +458,7 @@
             if (resizeObserver) resizeObserver.unobserve(el);
             if (el.parentNode === host) host.removeChild(el);
             mountedByIndex.delete(idx);
+            domMutated = true;
           }
         }
       }
@@ -386,14 +479,16 @@
           host.appendChild(created);
         }
         mountedByIndex.set(i, created);
+        domMutated = true;
       }
 
       mountedStart = nextStart;
       mountedEnd = nextEnd;
-      updateSpacers(container);
-      measureMountedCards(true);
+      if (domMutated) {
+        updateSpacers(container);
+        measureMountedCards(true);
+      }
 
-      const nextOneBased = clampIndex(range.visibleFirst + 1, items.length);
       if (nextOneBased !== currentVisibleOneBased || forceRemount) {
         currentVisibleOneBased = nextOneBased;
         onPositionChange(nextOneBased, items.length);
@@ -411,6 +506,7 @@
 
     function setItems(nextItems, nextViewMode, optionsReset = {}) {
       items = Array.isArray(nextItems) ? nextItems : [];
+      rebuildIdIndex();
       if (nextViewMode) viewMode = nextViewMode;
       layout = buildOffsets(items, viewMode, heightMap, isExpanded);
       const container = getContainer();
@@ -443,12 +539,12 @@
     function refreshSingleQuestion(qid) {
       const target = String(qid || "");
       invalidateQuestion(target);
-      const idx = items.findIndex((q) => String(q.id) === target);
-      if (idx < 0) return false;
+      const idx = idToIndex.has(target) ? idToIndex.get(target) : -1;
+      if (idx < 0 || idx >= items.length) return false;
       const container = getContainer();
       const oldEl = mountedByIndex.get(idx);
       if (!container || !oldEl || !oldEl.parentNode) {
-        layout = buildOffsets(items, viewMode, heightMap, isExpanded);
+        updateOffsetsFrom(idx);
         return false;
       }
       const nextEl = buildCardElement(container.ownerDocument, items[idx]);
@@ -465,7 +561,9 @@
       if (!container || items.length === 0) return null;
       const clamped = clampIndex(oneBasedIndex, items.length);
       const idx = clamped - 1;
-      layout = buildOffsets(items, viewMode, heightMap, isExpanded);
+      if (layout.heights.length !== items.length) {
+        layout = buildOffsets(items, viewMode, heightMap, isExpanded);
+      }
       container.scrollTop = Math.max(0, Math.round(layout.offsets[idx]));
       syncWindow(false);
       // Settle once more after real DOM height of target card is measured
@@ -481,8 +579,8 @@
 
     function scrollToQuestionId(qid) {
       const target = String(qid || "");
-      const idx = items.findIndex((q) => String(q.id) === target);
-      if (idx < 0) return false;
+      const idx = idToIndex.has(target) ? idToIndex.get(target) : -1;
+      if (idx < 0 || idx >= items.length) return false;
       scrollToOneBasedIndex(idx + 1);
       return Boolean(mountedByIndex.get(idx));
     }

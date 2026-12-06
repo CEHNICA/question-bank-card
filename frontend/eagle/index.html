@@ -20,6 +20,8 @@
   <script defer src="/ui-bridge.js"></script>
   <script defer src="/qb-api-client.js"></script>
   <link rel="stylesheet" href="/eagle/workbench.css">
+  <!-- 晨光松翠浅色主题层：独立文件，删掉这一行即回退原样式。 -->
+  <link rel="stylesheet" href="/tug-theme.css">
   <script>
     // 尽早套上上次的界面缩放，避免先出小字再猛跳一下。
     (function () {
@@ -47,7 +49,7 @@
     })();
   </script>
 </head>
-<body class="bg-[#f8fafc] text-slate-800 antialiased h-screen flex flex-col overflow-hidden select-none">
+<body class="tug-eagle-body bg-[#f8fafc] text-slate-800 antialiased h-screen flex flex-col overflow-hidden select-none">
 
   <!-- OneNote 做题进行中：停在顶栏下方，直到这次打开或建页结束 -->
   <div id="onenoteBusyBar" class="hidden fixed left-1/2 top-3 z-[10020] w-[min(28rem,calc(100vw-1.5rem))] -translate-x-1/2" role="status" aria-live="polite">
@@ -79,22 +81,28 @@
       ></div>
       <div id="leftSidebarHead" class="px-2 py-1.5 border-b border-slate-200/60 shrink-0">
         <div class="flex items-center justify-between gap-1">
-          <div class="flex items-center gap-1">
-            <button id="btnEagleAppMenu" type="button" onclick="toggleEagleAppMainMenu(event)" class="w-7 h-7 rounded-md flex items-center justify-center text-slate-600 hover:text-slate-900 hover:bg-slate-200/70 cursor-pointer transition-colors shrink-0" title="菜单与偏好设置" aria-label="打开应用主菜单">
+          <div class="flex items-center gap-1 min-w-0">
+            <button id="btnEagleAppMenu" type="button" onclick="toggleEagleAppMainMenu(event)" class="w-7 h-7 rounded-md flex items-center justify-center text-slate-600 hover:text-slate-900 hover:bg-slate-200/70 cursor-pointer transition-colors shrink-0" title="全部功能与视图设置" aria-label="打开应用主菜单">
               <svg class="w-4 h-4" fill="none" viewBox="0 0 24 24" stroke="currentColor" aria-hidden="true">
                 <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M4 6h16M4 12h16M4 18h16"/>
               </svg>
             </button>
+            <button id="btnToggleTugHome" type="button" onclick="window.toggleTugHomeView && window.toggleTugHomeView()" aria-pressed="false" class="tug-home-nav-pill inline-flex items-center gap-1 h-7 px-2 rounded-md text-slate-600 hover:text-slate-900 hover:bg-slate-200/70 cursor-pointer transition-colors shrink-0" title="工作台首页" aria-label="切换工作台首页">
+              <svg class="w-3.5 h-3.5 shrink-0" fill="none" viewBox="0 0 24 24" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 10.5 12 3l9 7.5"/><path d="M5.5 9.5V20h13V9.5"/></svg>
+              <span class="tug-home-nav-label">首页</span>
+            </button>
+          </div>
+          <div class="flex items-center gap-0.5 shrink-0">
             <button id="btnExpandCollapseFolders" onclick="toggleExpandCollapseAllFolders()" class="w-6 h-6 rounded flex items-center justify-center text-slate-500 hover:text-slate-800 hover:bg-slate-200/70 cursor-pointer shrink-0" title="一键展开 / 收起全部文件夹" aria-label="一键展开或收起全部文件夹">
               <svg class="w-3.5 h-3.5" fill="none" viewBox="0 0 24 24" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M7 15l5 5 5-5"/><path d="M7 9l5-5 5 5"/></svg>
             </button>
             <button id="btnToggleLeftSidebar" type="button" onclick="toggleLeftSidebar()" class="w-6 h-6 rounded flex items-center justify-center text-slate-500 hover:text-slate-800 hover:bg-slate-200/70 cursor-pointer shrink-0" title="收起两侧栏" aria-label="收起两侧栏">
               <svg class="w-3.5 h-3.5" fill="none" viewBox="0 0 24 24" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="3" y="4" width="18" height="16" rx="2"/><line x1="9" y1="4" x2="9" y2="20"/></svg>
             </button>
+            <button type="button" onclick="openEaglePreferencesModal('general')" class="w-6 h-6 rounded flex items-center justify-center text-slate-500 hover:text-emerald-700 hover:bg-emerald-50 cursor-pointer transition-colors shrink-0" title="偏好设置 (Ctrl+,)" aria-label="偏好设置">
+              <svg class="w-3.5 h-3.5" fill="none" viewBox="0 0 24 24" stroke="currentColor" aria-hidden="true"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M10.325 4.317c.426-1.756 2.924-1.756 3.35 0a1.724 1.724 0 002.573 1.066c1.543-.94 3.31.826 2.37 2.37a1.724 1.724 0 001.065 2.572c1.756.426 1.756 2.924 0 3.35a1.724 1.724 0 00-1.066 2.573c.94 1.543-.826 3.31-2.37 2.37a1.724 1.724 0 00-2.572 1.065c-.426 1.756-2.924 1.756-3.35 0a1.724 1.724 0 00-2.573-1.066c-1.543.94-3.31-.826-2.37-2.37a1.724 1.724 0 00-1.065-2.572c-1.756-.426-1.756-2.924 0-3.35a1.724 1.724 0 001.066-2.573c-.94-1.543.826-3.31 2.37-2.37.996.608 2.296.07 2.572-1.065z"/><circle cx="12" cy="12" r="3" stroke-width="2"/></svg>
+            </button>
           </div>
-          <button type="button" onclick="openEaglePreferencesModal('general')" class="w-6 h-6 rounded flex items-center justify-center text-slate-500 hover:text-emerald-700 hover:bg-emerald-50 cursor-pointer transition-colors shrink-0" title="偏好设置 (Ctrl+,)" aria-label="偏好设置">
-            <svg class="w-3.5 h-3.5" fill="none" viewBox="0 0 24 24" stroke="currentColor" aria-hidden="true"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M10.325 4.317c.426-1.756 2.924-1.756 3.35 0a1.724 1.724 0 002.573 1.066c1.543-.94 3.31.826 2.37 2.37a1.724 1.724 0 001.065 2.572c1.756.426 1.756 2.924 0 3.35a1.724 1.724 0 00-1.066 2.573c.94 1.543-.826 3.31-2.37 2.37a1.724 1.724 0 00-2.572 1.065c-.426 1.756-2.924 1.756-3.35 0a1.724 1.724 0 00-2.573-1.066c-1.543.94-3.31-.826-2.37-2.37a1.724 1.724 0 00-1.065-2.572c-1.756-.426-1.756-2.924 0-3.35a1.724 1.724 0 001.066-2.573c-.94-1.543.826-3.31 2.37-2.37.996.608 2.296.07 2.572-1.065z"/><circle cx="12" cy="12" r="3" stroke-width="2"/></svg>
-          </button>
         </div>
         <!-- 兼容：排序下拉已迁到右键菜单，保留隐藏 select 供旧脚本读写 -->
         <select id="treeSortSelect" class="hidden" aria-hidden="true" tabindex="-1">
@@ -207,57 +215,59 @@
               title="筛选 (Ctrl+F)"
               class="inline-flex items-center justify-center gap-1 h-6 w-6 rounded-md border border-slate-200 bg-white hover:bg-slate-50 text-slate-700 cursor-pointer transition-colors shrink-0"
             >
-              <svg class="w-3.5 h-3.5 text-slate-500" fill="none" viewBox="0 0 24 24" stroke="currentColor" aria-hidden="true">
+              <svg class="w-3.5 h-3.5 text-slate-500 shrink-0" fill="none" viewBox="0 0 24 24" stroke="currentColor" aria-hidden="true">
                 <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M3 5h18M6 12h12M10 19h4"/>
               </svg>
+              <span class="tug-tb-label">筛选</span>
               <span id="filterPanelBadge" class="hidden min-w-[14px] h-3.5 px-1 rounded-full bg-emerald-500 text-white text-[9px] font-bold leading-none inline-flex items-center justify-center"></span>
             </button>
           </div>
 
-          <div class="flex items-center gap-2 text-[11px] text-slate-500 shrink-0 whitespace-nowrap eagle-toolbar-right">
-            <button
-              id="btnCommunityUploadCenter"
-              type="button"
-              onclick="openCommunityUploadCenter()"
-              class="inline-flex items-center gap-1 px-1.5 py-0.5 text-[11px] font-medium text-slate-600 hover:text-emerald-700 hover:bg-slate-100 rounded-md border border-transparent hover:border-slate-200 transition-colors cursor-pointer"
-              title="社区上传进度与记录"
-              aria-label="社区上传进度与记录"
-            >
-              <svg class="w-3.5 h-3.5 shrink-0" fill="none" viewBox="0 0 24 24" stroke="currentColor" aria-hidden="true">
-                <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M4 16v2a2 2 0 002 2h12a2 2 0 002-2v-2M7 10l5-5m0 0l5 5m-5-5v12"/>
-              </svg>
-              <span id="commUploadToolbarLabel" class="hidden font-mono font-semibold text-emerald-700"></span>
-            </button>
+          <div class="flex items-center gap-1.5 text-[11px] text-slate-500 shrink-0 whitespace-nowrap eagle-toolbar-right">
+            <!-- 命中总数只写在左侧文件夹数字里，顶栏不再重复「共 N 题」 -->
+            <span id="matchedQuestionCount" class="hidden" aria-hidden="true">0</span>
+            <div class="tug-tb-tools" role="group" aria-label="列表快捷工具">
+              <label
+                id="selectAllLabel"
+                class="tug-tb-check flex items-center justify-center cursor-pointer select-none"
+                title="全选当前列表"
+                aria-label="全选"
+              >
+                <input id="selectAllCheckbox" onchange="toggleSelectAll(this.checked)" type="checkbox" class="w-3.5 h-3.5 rounded text-emerald-600 border-slate-300 focus:ring-0 cursor-pointer">
+              </label>
+              <button
+                onclick="saveCurrentAsSmartFolder()"
+                class="eagle-save-view-btn text-emerald-700 hover:text-emerald-800 font-medium inline-flex items-center justify-center gap-1 cursor-pointer"
+                title="存为智能视图"
+                aria-label="存为智能视图"
+              >
+                <svg class="w-3.5 h-3.5" fill="none" viewBox="0 0 24 24" stroke="currentColor" aria-hidden="true"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M5 5a2 2 0 012-2h10a2 2 0 012 2v16l-7-3.5L5 21V5z"/></svg>
+              </button>
+              <button
+                id="btnCommunityUploadCenter"
+                type="button"
+                onclick="openCommunityUploadCenter()"
+                class="inline-flex items-center justify-center gap-1 px-1.5 py-0.5 text-[11px] font-medium text-slate-600 hover:text-emerald-700 hover:bg-slate-100 rounded-md border border-transparent hover:border-slate-200 transition-colors cursor-pointer"
+                title="社区上传进度与记录"
+                aria-label="社区上传进度与记录"
+              >
+                <svg class="w-3.5 h-3.5 shrink-0" fill="none" viewBox="0 0 24 24" stroke="currentColor" aria-hidden="true">
+                  <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M4 16v2a2 2 0 002 2h12a2 2 0 002-2v-2M7 10l5-5m0 0l5 5m-5-5v12"/>
+                </svg>
+                <span id="commUploadToolbarLabel" class="hidden font-mono font-semibold text-emerald-700"></span>
+              </button>
+            </div>
             <span class="eagle-tb-sep" aria-hidden="true"></span>
             <button
               id="btnOpenBasket"
               onclick="openBasketExportModal()"
-              class="inline-flex items-center gap-1 px-1.5 py-0.5 text-[11px] font-semibold text-emerald-700 bg-emerald-50 hover:bg-emerald-100 border border-emerald-200 rounded-md transition-all"
-              title="试题篮"
+              class="inline-flex items-center gap-1.5 px-2.5 py-0.5 text-[11px] font-semibold text-emerald-700 bg-emerald-50 hover:bg-emerald-100 border border-emerald-200 rounded-md transition-all cursor-pointer"
+              title="打开试题篮与组卷导出"
               aria-label="打开试题篮"
             >
-              <svg class="w-3.5 h-3.5 text-emerald-600" fill="none" viewBox="0 0 24 24" stroke="currentColor" aria-hidden="true"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M16 11V7a4 4 0 00-8 0v4M5 9h14l1 12H4L5 9z"/></svg>
-              <span id="headerBasketCount">1</span>
-            </button>
-            <span class="eagle-tb-sep" aria-hidden="true"></span>
-            <!-- 命中总数只写在左侧文件夹数字里，顶栏不再重复「共 N 题」 -->
-            <span id="matchedQuestionCount" class="hidden" aria-hidden="true">0</span>
-            <label
-              id="selectAllLabel"
-              class="flex items-center gap-1.5 cursor-pointer select-none"
-              title="全选"
-              aria-label="全选"
-            >
-              <input id="selectAllCheckbox" onchange="toggleSelectAll(this.checked)" type="checkbox" class="w-3.5 h-3.5 rounded text-emerald-600 border-slate-300 focus:ring-0">
-            </label>
-            <span class="eagle-tb-sep" aria-hidden="true"></span>
-            <button
-              onclick="saveCurrentAsSmartFolder()"
-              class="eagle-save-view-btn text-emerald-700 hover:text-emerald-800 font-medium inline-flex items-center gap-1 cursor-pointer"
-              title="存为智能视图"
-              aria-label="存为智能视图"
-            >
-              <svg class="w-3.5 h-3.5" fill="none" viewBox="0 0 24 24" stroke="currentColor" aria-hidden="true"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M5 5a2 2 0 012-2h10a2 2 0 012 2v16l-7-3.5L5 21V5z"/></svg>
+              <svg class="w-3.5 h-3.5 text-emerald-600 shrink-0" fill="none" viewBox="0 0 24 24" stroke="currentColor" aria-hidden="true"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M16 11V7a4 4 0 00-8 0v4M5 9h14l1 12H4L5 9z"/></svg>
+              <span class="tug-basket-label">试题篮</span>
+              <span id="headerBasketCount" class="tug-basket-count">1</span>
             </button>
           </div>
         </div>
@@ -453,6 +463,141 @@
           </div>
         </div>
       </div>
+
+      <!-- 晨光松翠欢迎快捷首页（独立模块，可通过左上角首页按钮或菜单随时切换） -->
+      <section id="tugHomePanel" class="tug-home-panel hidden" aria-label="工作台首页">
+        <div class="tug-home-stage">
+          <header class="tug-home-head">
+            <div class="tug-home-brand">
+              <img class="tug-home-logo" src="/app-icon-256.png" width="34" height="34" alt="" aria-hidden="true">
+              <span class="tug-home-brand-name">题有据</span>
+              <span id="tugHomeVersionBadge" class="tug-home-ver">本地题库</span>
+            </div>
+            <div class="tug-home-head-right">
+              <span class="tug-home-stat-pill">
+                <span class="tug-home-stat-dot" aria-hidden="true"></span>
+                <span id="tugHomeTotalStat">本地私家题库 · 零云端上传</span>
+              </span>
+              <button id="btnTugHomeBack" type="button" class="tug-home-enter-btn" aria-label="进入题目列表">
+                <span>进入题库</span>
+                <svg class="w-3.5 h-3.5" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M5 12h14"/><path d="m13 6 6 6-6 6"/></svg>
+              </button>
+            </div>
+          </header>
+
+          <div class="tug-home-center">
+            <div class="tug-home-greet">
+              <h1 id="tugHomeGreeting">你好，欢迎回到题有据。</h1>
+              <p>今天想整理哪一套数学试卷？</p>
+            </div>
+
+            <div class="tug-home-grid">
+              <a href="/" class="tug-home-card" id="tugHomeCardImport">
+                <div>
+                  <span class="tug-home-card-kicker">01 · 收题切卷</span>
+                  <div class="tug-home-card-title">导入新试卷</div>
+                  <div class="tug-home-card-desc">Word、PDF、拍照卷或截屏，左右分屏对照原卷核验。</div>
+                </div>
+                <div class="tug-home-card-foot">
+                  <span class="tug-home-card-meta">进入录入页 →</span>
+                  <span class="tug-home-card-icon" aria-hidden="true">
+                    <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="M12 16V4"/><path d="m7 9 5-5 5 5"/><path d="M4 16v3a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2v-3"/></svg>
+                  </span>
+                </div>
+              </a>
+
+              <button type="button" class="tug-home-card" id="tugHomeCardBrowse">
+                <div>
+                  <span class="tug-home-card-kicker">02 · 私家题库</span>
+                  <div class="tug-home-card-title">继续浏览题库</div>
+                  <div class="tug-home-card-desc">按章节、试卷、标签与题型秒搜，随时回看原卷出处。</div>
+                </div>
+                <div class="tug-home-card-foot">
+                  <span id="tugHomeCardLibMeta" class="tug-home-card-meta">查看全部题目 →</span>
+                  <span class="tug-home-card-icon" aria-hidden="true">
+                    <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="3" width="7" height="7" rx="1.5"/><rect x="14" y="3" width="7" height="7" rx="1.5"/><rect x="3" y="14" width="7" height="7" rx="1.5"/><rect x="14" y="14" width="7" height="7" rx="1.5"/></svg>
+                  </span>
+                </div>
+              </button>
+
+              <button type="button" class="tug-home-card" id="tugHomeCardBasket" data-accent="gold">
+                <div>
+                  <span class="tug-home-card-kicker">03 · 组卷排版</span>
+                  <div class="tug-home-card-title">试题篮与导出</div>
+                  <div class="tug-home-card-desc">A4 / A3 双栏镜像密封线，预览、PDF 与 Word 严丝合缝。</div>
+                </div>
+                <div class="tug-home-card-foot">
+                  <span id="tugHomeCardBasketMeta" class="tug-home-card-meta">打开试题篮 →</span>
+                  <span class="tug-home-card-icon" aria-hidden="true">
+                    <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"/><polyline points="14 2 14 8 20 8"/><line x1="8" y1="13" x2="16" y2="13"/><line x1="8" y1="17" x2="13" y2="17"/></svg>
+                  </span>
+                </div>
+              </button>
+
+              <button type="button" class="tug-home-card" id="tugHomeCardTags">
+                <div>
+                  <span class="tug-home-card-kicker">04 · 体系沉淀</span>
+                  <div class="tug-home-card-title">标签与知识地图</div>
+                  <div class="tug-home-card-desc">列表与树状地图整理考点与解题方法，支持多父级归属。</div>
+                </div>
+                <div class="tug-home-card-foot">
+                  <span id="tugHomeCardTagMeta" class="tug-home-card-meta">管理目录 →</span>
+                  <span class="tug-home-card-icon" aria-hidden="true">
+                    <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="M20.59 13.41 13.42 20.58a2 2 0 0 1-2.83 0L2 12V2h10l8.59 8.59a2 2 0 0 1 0 2.82Z"/><line x1="7" y1="7" x2="7.01" y2="7"/></svg>
+                  </span>
+                </div>
+              </button>
+            </div>
+
+            <div class="tug-home-chips" aria-label="快捷专题">
+              <button type="button" class="tug-home-chip" data-tug-node="smart:recent">
+                <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="9"/><polyline points="12 7 12 12 15.5 14"/></svg>
+                <span>最近浏览</span>
+                <span id="tugHomeChipRecentCount" class="tug-home-chip-count">0</span>
+              </button>
+              <button type="button" class="tug-home-chip" data-tug-node="smart:need_tags">
+                <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="9"/><line x1="12" y1="8" x2="12" y2="12"/><line x1="12" y1="16" x2="12.01" y2="16"/></svg>
+                <span>待补考点标签</span>
+                <span id="tugHomeChipNeedTagsCount" class="tug-home-chip-count">0</span>
+              </button>
+              <button type="button" class="tug-home-chip" data-tug-node="smart:onenote">
+                <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 19.5A2.5 2.5 0 0 1 6.5 17H20"/><path d="M6.5 2H20v20H6.5A2.5 2.5 0 0 1 4 19.5v-15A2.5 2.5 0 0 1 6.5 2z"/></svg>
+                <span>OneNote 有笔记</span>
+                <span id="tugHomeChipOneNoteCount" class="tug-home-chip-count">0</span>
+              </button>
+              <button type="button" class="tug-home-chip" id="tugHomeChipDedup">
+                <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="8" y="8" width="13" height="13" rx="2"/><path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"/></svg>
+                <span>查重与变式</span>
+              </button>
+              <button type="button" class="tug-home-chip" id="tugHomeChipPrefs">
+                <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 1 1-4 0v-.09a1.65 1.65 0 0 0-1-1.51 1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 1 1 0-4h.09a1.65 1.65 0 0 0 1.51-1 1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33h.08a1.65 1.65 0 0 0 1-1.51V3a2 2 0 1 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82v.08a1.65 1.65 0 0 0 1.51 1H21a2 2 0 1 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z"/></svg>
+                <span>偏好与备份</span>
+              </button>
+            </div>
+          </div>
+
+          <footer class="tug-home-bottom-wrap">
+            <div class="tug-home-bar">
+              <svg class="tug-home-bar-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="11" cy="11" r="7"/><path d="m21 21-4.3-4.3"/></svg>
+              <input
+                id="tugHomeSearchInput"
+                type="search"
+                aria-label="快速搜索题干、公式或标签"
+                placeholder="搜题干、公式或标签，或 Ctrl+V 粘贴截图…"
+                autocomplete="off"
+              >
+              <a href="/" class="tug-home-cta">+ 导入试卷</a>
+            </div>
+            <div class="tug-home-foot">
+              <span>点击左侧任意文件夹或按 <kbd class="eagle-kbd">Esc</kbd> 随时回到题目列表</span>
+              <label for="tugHomeStartPref" class="tug-home-pref">
+                <input id="tugHomeStartPref" type="checkbox" aria-label="每次打开先显示工作台首页">
+                <span>每次打开先显示首页</span>
+              </label>
+            </div>
+          </footer>
+        </div>
+      </section>
 
       <!-- 试题列表内容区 -->
       <div id="questionListContainer" class="flex-1 overflow-y-auto px-3 pt-2 pb-3 space-y-2" oncontextmenu="handleQuestionListBlankContextMenu(event)">
@@ -976,7 +1121,10 @@
     <div class="eagle-menu-section">
       <div class="eagle-menu-section-title">专题视图</div>
       <div class="eagle-menu-list">
-        <button type="button" data-menu-node="smart:onenote" onclick="applyFolderNode('smart:onenote'); hideEagleAppMainMenu();" class="eagle-menu-item">
+        <button type="button" onclick="window.openTugHomeView && window.openTugHomeView(); hideEagleAppMainMenu();" class="eagle-menu-item">
+          <span class="eagle-menu-item-left"><span class="eagle-menu-icon" aria-hidden="true"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="M3 10.5 12 3l9 7.5"/><path d="M5.5 9.5V20h13V9.5"/></svg></span><span class="truncate">工作台首页</span></span>
+        </button>
+        <button type="button" data-menu-node="smart:onenote" onclick="window.closeTugHomeView && window.closeTugHomeView(); applyFolderNode('smart:onenote'); hideEagleAppMainMenu();" class="eagle-menu-item">
           <span class="eagle-menu-item-left"><span class="eagle-menu-icon is-plum" aria-hidden="true"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="M4 19.5A2.5 2.5 0 0 1 6.5 17H20"/><path d="M6.5 2H20v20H6.5A2.5 2.5 0 0 1 4 19.5v-15A2.5 2.5 0 0 1 6.5 2z"/></svg></span><span class="truncate">OneNote 中有笔记</span></span>
           <span id="menuBadgeOneNote" class="eagle-menu-pill">0</span>
         </button>
@@ -1033,95 +1181,14 @@
       </div>
     </div>
 
-    <!-- 4. 视图与界面 -->
+    <!-- 4. 偏好与系统设置（界面缩放、题目配图、快捷键、使用指南等统一收纳在设置中） -->
     <div class="eagle-menu-section">
-      <div class="eagle-menu-section-title">视图与界面</div>
-      <div id="eagleUiScaleMenuRow" class="eagle-menu-scale-card" onclick="event.stopPropagation()">
-        <div class="flex items-center justify-between gap-2 mb-1">
-          <span class="text-[12px] font-semibold text-slate-700">界面缩放 <span class="text-[10px] font-normal text-slate-400">· Ctrl+滚轮</span></span>
-          <div class="flex items-center gap-2 shrink-0">
-            <span id="eagleUiScaleMenuLabel" class="font-mono text-[11px] font-bold text-emerald-700">100%</span>
-            <button type="button" onclick="resetEagleUiScale()" class="text-[11px] text-emerald-700 hover:underline font-medium cursor-pointer">恢复</button>
-          </div>
-        </div>
-        <div class="flex items-center gap-1.5">
-          <button type="button" onclick="bumpEagleUiScale(-0.05)" class="w-6 h-5 rounded border border-slate-200 bg-white text-slate-600 hover:bg-slate-100 cursor-pointer leading-none" aria-label="缩小界面">−</button>
-          <input
-            id="eagleUiScaleRange"
-            type="range"
-            min="90"
-            max="150"
-            step="5"
-            value="100"
-            oninput="setEagleUiScale(Number(this.value) / 100)"
-            class="flex-1 min-w-0 h-1.5 cursor-pointer"
-            aria-label="界面缩放百分比"
-          >
-          <button type="button" onclick="bumpEagleUiScale(0.05)" class="w-6 h-5 rounded border border-slate-200 bg-white text-slate-600 hover:bg-slate-100 cursor-pointer leading-none" aria-label="放大界面">+</button>
-        </div>
-      </div>
-      <div id="eagleFigureAlignRow" class="eagle-menu-scale-card" onclick="event.stopPropagation()">
-        <div class="text-[12px] font-semibold text-slate-700 mb-1.5">题目配图</div>
-        <div class="text-[10px] text-slate-500 mb-1">单图环绕（右键某张图可单独改）</div>
-        <div class="eagle-menu-align-grid" role="radiogroup" aria-label="单图环绕方式">
-          <button type="button" data-figure-layout="auto" aria-pressed="true" onclick="setFigureLayoutDefault('auto')">自动</button>
-          <button type="button" data-figure-layout="inline" aria-pressed="false" onclick="setFigureLayoutDefault('inline')">嵌入</button>
-          <button type="button" data-figure-layout="float" aria-pressed="false" onclick="setFigureLayoutDefault('float')">环绕</button>
-          <button type="button" data-figure-layout="block" aria-pressed="false" onclick="setFigureLayoutDefault('block')">上下</button>
-          <button type="button" data-figure-layout="behind" aria-pressed="false" onclick="setFigureLayoutDefault('behind')">衬底</button>
-        </div>
-        <div class="text-[10px] text-slate-500 mb-1 mt-2">多图排列</div>
-        <div class="eagle-menu-align-grid" role="radiogroup" aria-label="多图排列方式">
-          <button type="button" data-figure-multi="grid" aria-pressed="true" onclick="setFigureMultiDefault('grid')">横排</button>
-          <button type="button" data-figure-multi="stack" aria-pressed="false" onclick="setFigureMultiDefault('stack')">竖排</button>
-        </div>
-        <div class="text-[10px] text-slate-500 mb-1 mt-2">整体位置</div>
-        <div class="eagle-menu-align-grid" role="radiogroup" aria-label="题目配图位置">
-          <button type="button" data-figure-align="left" aria-pressed="false" onclick="setQuestionFigureAlign('left')">靠左</button>
-          <button type="button" data-figure-align="center" aria-pressed="false" onclick="setQuestionFigureAlign('center')">居中</button>
-          <button type="button" data-figure-align="right" aria-pressed="true" onclick="setQuestionFigureAlign('right')">靠右</button>
-        </div>
-      </div>
-      <div class="eagle-menu-dual-grid">
-        <button type="button" onclick="toggleLeftSidebar(); hideEagleAppMainMenu();" class="eagle-menu-dual-btn">
-          <span>◫</span><span>显隐左栏</span>
-        </button>
-        <button type="button" onclick="toggleRightInspector(); hideEagleAppMainMenu();" class="eagle-menu-dual-btn">
-          <span>◨</span><span>显隐右栏</span>
-        </button>
-      </div>
-      <button id="eagleMenuFullscreenBtn" type="button" onclick="toggleAppFullscreen(); hideEagleAppMainMenu();" class="eagle-menu-item">
-        <span class="eagle-menu-item-left"><span class="eagle-menu-icon">⛶</span><span id="eagleMenuFullscreenLabel">全屏显示</span></span>
-        <span class="eagle-menu-pill">F11</span>
-      </button>
-    </div>
-
-    <!-- 5. 帮助与系统设置 -->
-    <div class="eagle-menu-section space-y-1">
-      <div class="eagle-menu-dual-grid">
-        <button type="button" onclick="openShortcutsModal(); hideEagleAppMainMenu();" class="eagle-menu-dual-btn">
-          <span class="eagle-menu-icon" aria-hidden="true"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><rect x="2" y="6" width="20" height="12" rx="2"/><path d="M6 10h.01M10 10h.01M14 10h.01M18 10h.01M8 14h8"/></svg></span><span>快捷键</span>
-        </button>
-        <button type="button" onclick="openEaglePreferencesModal('help'); hideEagleAppMainMenu();" class="eagle-menu-dual-btn">
-          <span class="eagle-menu-icon" aria-hidden="true"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="M12 2v4M12 18v4M4.93 4.93l2.83 2.83M16.24 16.24l2.83 2.83M2 12h4M18 12h4M4.93 19.07l2.83-2.83M16.24 7.76l2.83-2.83"/></svg></span><span>接 AI 助手</span>
-        </button>
-      </div>
-      <button type="button" onclick="openEagleHelpModal(); hideEagleAppMainMenu();" class="eagle-menu-footer-link">
-        <span class="flex items-center gap-2 min-w-0">
-          <span class="eagle-menu-icon" aria-hidden="true"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="M2 3h6a4 4 0 0 1 4 4v14a3 3 0 0 0-3-3H2z"/><path d="M22 3h-6a4 4 0 0 0-4 4v14a3 3 0 0 1 3-3h7z"/></svg></span>
-          <span class="flex flex-col min-w-0">
-            <span class="eagle-menu-footer-title">工作台使用指南</span>
-            <span class="eagle-menu-footer-sub">切题 · 标签 · OneNote · 组卷</span>
-          </span>
-        </span>
-        <span class="text-xs text-slate-400">›</span>
-      </button>
       <button type="button" onclick="openEaglePreferencesModal('general'); hideEagleAppMainMenu();" class="eagle-menu-footer-link">
         <span class="flex items-center gap-2 min-w-0">
           <span class="eagle-menu-icon" aria-hidden="true"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 1 1-4 0v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 1 1 0-4h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 1 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9a1.65 1.65 0 0 0 1.51 1H21a2 2 0 1 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z"/></svg></span>
           <span class="flex flex-col min-w-0">
             <span class="eagle-menu-footer-title">偏好与系统设置</span>
-            <span class="eagle-menu-footer-sub">API · 导出 · 备份 · 帮助</span>
+            <span class="eagle-menu-footer-sub">显示 · 配图 · 备份 · 帮助</span>
           </span>
         </span>
         <span class="eagle-menu-footer-meta flex items-center gap-1.5 shrink-0">
@@ -1613,6 +1680,67 @@
             <div id="eaglePrefCredentialHost" class="settings-credential-host"></div>
           </div>
           <div id="eaglePrefPaneDisplay" data-pref-pane="display" class="hidden space-y-4">
+            <section class="settings-section tug-pref-display-section">
+              <h3>工作台视图与配图</h3>
+              <p class="settings-footnote">调整界面缩放、题目配图环绕方式与面板显隐，仅影响当前电脑。</p>
+              <div id="eagleUiScaleMenuRow" class="tug-pref-subcard">
+                <div class="flex items-center justify-between gap-2 mb-1.5">
+                  <span class="text-[12.5px] font-semibold text-slate-800">界面缩放 <span class="text-[11px] font-normal text-slate-500">· 也可按 Ctrl + 滚轮</span></span>
+                  <div class="flex items-center gap-2 shrink-0">
+                    <span id="eagleUiScaleMenuLabel" class="font-mono text-[12px] font-bold text-emerald-700">100%</span>
+                    <button type="button" onclick="resetEagleUiScale()" class="text-[11.5px] text-emerald-700 hover:underline font-medium cursor-pointer">恢复 100%</button>
+                  </div>
+                </div>
+                <div class="flex items-center gap-2">
+                  <button type="button" onclick="bumpEagleUiScale(-0.05)" class="w-7 h-6 rounded-md border border-slate-200 bg-white text-slate-700 hover:bg-slate-100 cursor-pointer leading-none" aria-label="缩小界面">−</button>
+                  <input
+                    id="eagleUiScaleRange"
+                    type="range"
+                    min="90"
+                    max="150"
+                    step="5"
+                    value="100"
+                    oninput="setEagleUiScale(Number(this.value) / 100)"
+                    class="flex-1 min-w-0 h-1.5 cursor-pointer"
+                    aria-label="界面缩放百分比"
+                  >
+                  <button type="button" onclick="bumpEagleUiScale(0.05)" class="w-7 h-6 rounded-md border border-slate-200 bg-white text-slate-700 hover:bg-slate-100 cursor-pointer leading-none" aria-label="放大界面">+</button>
+                </div>
+              </div>
+              <div id="eagleFigureAlignRow" class="tug-pref-subcard">
+                <div class="text-[12.5px] font-semibold text-slate-800 mb-1">题目配图排布</div>
+                <div class="text-[11px] text-slate-500 mb-1.5">单图环绕（右键某张图也可单独改）</div>
+                <div class="tug-pref-seg-grid is-5" role="radiogroup" aria-label="单图环绕方式">
+                  <button type="button" data-figure-layout="auto" aria-pressed="true" onclick="setFigureLayoutDefault('auto')">自动</button>
+                  <button type="button" data-figure-layout="inline" aria-pressed="false" onclick="setFigureLayoutDefault('inline')">嵌入</button>
+                  <button type="button" data-figure-layout="float" aria-pressed="false" onclick="setFigureLayoutDefault('float')">环绕</button>
+                  <button type="button" data-figure-layout="block" aria-pressed="false" onclick="setFigureLayoutDefault('block')">上下</button>
+                  <button type="button" data-figure-layout="behind" aria-pressed="false" onclick="setFigureLayoutDefault('behind')">衬底</button>
+                </div>
+                <div class="tug-pref-seg-pair">
+                  <div>
+                    <div class="text-[11px] text-slate-500 mb-1.5">多图排列</div>
+                    <div class="tug-pref-seg-grid is-2" role="radiogroup" aria-label="多图排列方式">
+                      <button type="button" data-figure-multi="grid" aria-pressed="true" onclick="setFigureMultiDefault('grid')">横排</button>
+                      <button type="button" data-figure-multi="stack" aria-pressed="false" onclick="setFigureMultiDefault('stack')">竖排</button>
+                    </div>
+                  </div>
+                  <div>
+                    <div class="text-[11px] text-slate-500 mb-1.5">整体位置</div>
+                    <div class="tug-pref-seg-grid is-3" role="radiogroup" aria-label="题目配图位置">
+                      <button type="button" data-figure-align="left" aria-pressed="false" onclick="setQuestionFigureAlign('left')">靠左</button>
+                      <button type="button" data-figure-align="center" aria-pressed="false" onclick="setQuestionFigureAlign('center')">居中</button>
+                      <button type="button" data-figure-align="right" aria-pressed="true" onclick="setQuestionFigureAlign('right')">靠右</button>
+                    </div>
+                  </div>
+                </div>
+              </div>
+              <div class="tug-pref-layout-row">
+                <button type="button" onclick="toggleLeftSidebar()" class="tug-pref-layout-btn">◫ 显隐左栏</button>
+                <button type="button" onclick="toggleRightInspector()" class="tug-pref-layout-btn">◨ 显隐右栏</button>
+                <button id="eagleMenuFullscreenBtn" type="button" onclick="toggleAppFullscreen()" class="tug-pref-layout-btn" title="全屏显示 (F11)">⛶ <span id="eagleMenuFullscreenLabel">全屏显示</span></button>
+              </div>
+            </section>
             <div id="eaglePrefExportMount"></div>
             <section class="settings-section">
               <h3>题面整理</h3>
@@ -2301,9 +2429,12 @@
           <div class="font-semibold text-slate-800">④ 全屏看题、界面缩放与保真组卷导出</div>
           <p class="text-slate-600">选中题目按 <kbd class="px-1.5 py-0.5 rounded bg-white border border-slate-200 font-mono">Space</kbd> 全屏审题（<kbd class="px-1.5 py-0.5 rounded bg-white border border-slate-200 font-mono">← / →</kbd> 切题），<kbd class="px-1.5 py-0.5 rounded bg-white border border-slate-200 font-mono">Ctrl + Shift + C</kbd> 一键复制高清排版题图，<kbd class="px-1.5 py-0.5 rounded bg-white border border-slate-200 font-mono">Ctrl + 滚轮</kbd> 或 <kbd class="px-1.5 py-0.5 rounded bg-white border border-slate-200 font-mono">Ctrl + = / - / 0</kbd> 调节工作台缩放；加入试题篮后可预览并导出排版一致的 Word / PDF。</p>
         </div>
-        <div class="pt-2 border-t border-slate-100 flex items-center justify-between text-[11px] text-slate-500">
+        <div class="pt-2 border-t border-slate-100 flex items-center justify-between gap-2 flex-wrap text-[11px] text-slate-500">
           <a href="/settings#help" class="text-emerald-700 hover:underline font-medium">查看录题详细帮助与新手练习 →</a>
-          <button type="button" onclick="closeEagleHelpModal(); openShortcutsModal();" class="text-emerald-700 hover:underline font-medium cursor-pointer">查看键盘快捷键 (?)</button>
+          <div class="flex items-center gap-3">
+            <button type="button" onclick="closeEagleHelpModal(); openEaglePreferencesModal('help');" class="text-emerald-700 hover:underline font-medium cursor-pointer">接 AI 助手</button>
+            <button type="button" onclick="closeEagleHelpModal(); openShortcutsModal();" class="text-emerald-700 hover:underline font-medium cursor-pointer">查看键盘快捷键 (?)</button>
+          </div>
         </div>
       </div>
     </div>
@@ -2340,5 +2471,6 @@
   <script src="/static/library-transfer.js" defer></script>
   <script src="/static/assistant-connect.js" defer></script>
   <script src="/browser-interactions.js" defer></script>
+  <script src="/tug-home.js" defer></script>
 </body>
 </html>

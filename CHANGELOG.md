@@ -3,6 +3,18 @@
 这里记录源码改动；可下载安装包的版本以 [Releases](https://github.com/CEHNICA/question-bank-card/releases) 为准。
 
 
+## 3.3.0
+
+**全站「清透晨光」视觉重塑、工作台快捷首页、单图直连看图快通道，以及从 SQLite / HTTP 缓存到 KaTeX / 虚拟列表 / GPU 合成层的全栈流畅度大提速。**
+
+- 说明：[3.3.0 更新说明](docs/release-notes-v3.3.0.md)
+
+- **全站视觉焕新与交互精简**：新增独立可回退的清透雪白晨光主题层（`frontend/tug-theme.css`）与可切换工作台快捷首页（`frontend/tug-home.js`）；大幅减少厚重深绿并全面去除默认蓝色勾选框（定制统一亮翠圆角复选框）；重绘全选底部操作条为纯净雪白悬浮条；精简工作台左上角 `≡` 主菜单并将缩放/配图/面板设置归拢至「偏好与系统设置 → 显示与导出」；彻底重做录题页左上角、瑞士极简底线步骤轨、等高对称筛选/视图双组工具条与原卷画布顶栏；宽幅美化初次欢迎弹窗。
+- **单张图片识读快通道**：单张图片（无论截图、手机图还是复制/拖入的文件）统一跳过 MinerU 排队直接交由看图模型整图识读，带图或多题时后台按需补图与收窄范围，并默认保留原图色彩不套扫描件滤镜。
+- **全栈流畅度优化**：生产态启用 SQLite 持久连接（`CONN_MAX_AGE = 600`）保留 64 MB 页缓存与 256 MB mmap，冷启动磁盘清扫移入后台守护线程；修复 `FileResponse` 缺失 304 问题，为静态资源、原卷页图与题库配图快照补齐真 `ETag` / `304 Not Modified` 与 `immutable` 强缓存，并对原图快照 SHA-256 校验与页面 HTML 模板做内存缓存；`qb-render.js` 新增 3,000 条 KaTeX 公式 LRU 缓存；`eagle-virtual-list.js` 增加同窗口零回流快返、rAF 合并 `ResizeObserver`、增量偏移更新与 $O(1)$ ID 索引；工作台点击聚焦 $O(1)$ 化、搜索输入 IME 守卫 + 80ms 防抖、配图懒加载异步解码；录题分屏原卷增加相邻页预加载与同页题框原地高亮切换；去除滚动层 `backdrop-filter` GPU 模糊重绘与 `transition: all`，并为题卡接入 `contain: layout style` 与离屏 `content-visibility: auto`。
+- 回归：`ruff check` / `ruff format` / `mypy` 零错误，桌面与打包 `unittest` 202 项、前端 `eslint` + `node --test` 760 项、后端关键回归 179 项、官网 7 项及社区 54 项与构建全部通过。
+
+
 ## 3.2.2
 
 **完整发布手机截图原图收窄与暗色黑块过滤修复，并补全 `mode="mineru"` 单图兜底暗色剔除、`FigureJob` 查询性能优化与全仓 CI 门禁。**

@@ -129,6 +129,8 @@ urlpatterns = [
     ),
     path("styles.css", views.styles),
     path("api-redesign.css", views.api_redesign_styles),
+    path("tug-theme.css", views._frontend("tug-theme.css", "text/css; charset=utf-8")),
+    path("tug-home.js", views._frontend("tug-home.js", "application/javascript; charset=utf-8")),
     path("library.css", views.library_styles),
     path("eagle-filter-bar.css", views._frontend("eagle-filter-bar.css", "text/css; charset=utf-8")),
     # Eagle 的 Tailwind 本地预编译产物：跟着前端目录走，离线可用（不再依赖 cdn.tailwindcss.com）

@@ -12,7 +12,7 @@ from django.db import transaction
 from django.utils import timezone
 from PIL import Image
 
-from . import cuts, features, figure_policy, imaging, native_pdf, photos, qtypes, segment, source_images, tables, word
+from . import cuts, features, figure_policy, imaging, native_pdf, qtypes, segment, source_images, tables, word
 from .models import Block, Paper, Question, QuestionGroup, RegionRead
 
 MODES = {"auto", "manual", "native", "mineru"}
@@ -582,57 +582,6 @@ def prepare(paper: Paper, mode: str) -> Paper:
     return paper
 
 
-SMALL_SCREENSHOT_LONG_SIDE = 1800
-SMALL_SCREENSHOT_AREA = 2_000_000
-
-
-def _image_pixel_dimensions(paper: Paper, page: dict) -> tuple[float, float]:
-    """Read true pixel dimensions of a single-image upload rather than PDF point size."""
-    if paper.pk and paper.photos:
-        try:
-            page_path = photos.page_file(Path(settings.DATA_ROOT) / str(paper.pk), 0)
-            if page_path.is_file():
-                with Image.open(page_path) as image:
-                    return float(image.width), float(image.height)
-        except (OSError, ValueError):
-            pass
-    source_raw = str(paper.source_path or "").strip()
-    if source_raw:
-        source_path = Path(source_raw)
-        if source_path.is_file() and source_path.suffix.lower() != ".pdf":
-            try:
-                with Image.open(source_path) as raw:
-                    w, h = raw.size
-                    orientation = raw.getexif().get(274) if hasattr(raw, "getexif") else None
-                    if orientation in {5, 6, 7, 8}:
-                        w, h = h, w
-                    return float(w), float(h)
-            except (OSError, ValueError):
-                pass
-    try:
-        width = float(page.get("width") or 0)
-        height = float(page.get("height") or 0)
-    except (TypeError, ValueError):
-        return 0.0, 0.0
-    if width <= 0 or height <= 0:
-        return 0.0, 0.0
-    if str(paper.render_path or "").lower().endswith(".pdf"):
-        scale = photos.PDF_DPI / 72.0
-        return width * scale, height * scale
-    return width, height
-
-
-def is_small_screenshot(paper: Paper) -> bool:
-    """单张图的像素很小：屏幕截图通常只框一两道题，直接看图即可。"""
-    pages = paper.pages or []
-    if paper.kind != "image" or len(pages) != 1 or not isinstance(pages[0], dict):
-        return False
-    width, height = _image_pixel_dimensions(paper, pages[0])
-    if width <= 0 or height <= 0:
-        return False
-    return max(width, height) <= SMALL_SCREENSHOT_LONG_SIDE and width * height <= SMALL_SCREENSHOT_AREA
-
-
 def prepare_auto(
     paper: Paper, *, allow_cloud: bool = False, cloud_ready: bool = False, vision_ready: bool = False
 ) -> Paper:
@@ -670,7 +619,6 @@ def prepare_auto(
             and not plan.get("cut_only")
             and not plan.get("scan_only")
         )
-        small_screenshot = single_image and is_small_screenshot(paper)
         if paper.questions.exists():
             plan["fallback_reason"] = (
                 "已从 Word 原件直接提取题面、公式、配图与答案解析，请对照原卷核对。"
@@ -681,18 +629,14 @@ def prepare_auto(
             # scan_only 模式提取完本地版面块后直接停留 READY，由外部助手自主探查并切题。
             plan["mode"] = "native"
             plan["fallback_reason"] = "已提取本地文字与版面块（scan_only），等待助手探查与切题。"
-        elif allow_cloud and cloud_ready and not small_screenshot:
-            plan.update(mode="mineru", revision=int(plan.get("revision", 0)) + 1)
-            plan["fallback_reason"] = "本地文字层没有可靠题卡，按本次授权尝试已配置的 MinerU。"
-            paper.status = Paper.Status.QUEUED
         elif single_image:
-            # 单张截图无需先等版面切题，直接整图交由看图模型识读。
-            # 小尺寸截图即使配了 MinerU 也先看图：没有配图的题（多数情况）完全不必走云端；
-            # 题干提到图形时识读后再补跑 MinerU 抠图（见 pipeline.followup_figures_with_mineru）。
+            # 单张图片（无论电脑截图、手机截图还是复制/拖入的图片文件）统一跳过 MinerU 排队，
+            # 先直接整图交由看图模型识读；没有配图的单题直接丢弃并行 MinerU，
+            # 带图或多题时再由后台 MinerU 按需补图与收窄每题原图范围。
             plan.update(mode="vision_direct", revision=int(plan.get("revision", 0)) + 1)
             plan["figure_followup"] = bool(cloud_ready)
             plan["fallback_reason"] = (
-                "小截图先整图识读；MinerU 后台补原图。" if cloud_ready else "未配 MinerU，先用整张截图识读。"
+                "单张图片先整图识读；MinerU 后台补原图。" if cloud_ready else "未配 MinerU，先用整张图片识读。"
             )
             group = paper.question_groups.order_by("sequence", "id").first()
             if group is None:
@@ -717,11 +661,15 @@ def prepare_auto(
                 body_mode="text",
                 processing_mode="auto",
                 state=Question.State.WAITING,
-                flags=["单张截图直连看图识读（未经过版面切题），请对照原图核对。"],
+                flags=["单张图片直连看图识读（未经过版面切题），请对照原图核对。"],
             )
             paper.status = Paper.Status.READING
             paper.total = 1
             paper.progress = 0
+        elif allow_cloud and cloud_ready:
+            plan.update(mode="mineru", revision=int(plan.get("revision", 0)) + 1)
+            plan["fallback_reason"] = "本地文字层没有可靠题卡，按本次授权尝试已配置的 MinerU。"
+            paper.status = Paper.Status.QUEUED
         else:
             plan["mode"] = "manual"
             if plan.get("native_book_fallback"):
