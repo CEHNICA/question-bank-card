@@ -5,71 +5,64 @@
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
     <meta
       name="description"
-      content="题有据（TiYouJu）：AI-Native 本地数学题库。自带 Skill 与 MCP 接入 AI Agent 直接控软录题，深度联动 OneNote 手写笔记，从杂乱原卷精准抽离干净题卡，始终留在自己电脑上。"
+      content="题有据（TiYouJu）：本地优先的数学题库与正规组卷工作台。Word / PDF / 拍照秒拆干净题卡，两步滤除手写，原卷永久留证，支持 A3 双栏密封线、OneNote 联动与 AI Agent 协同。"
     />
-    <title>题有据 TiYouJu — 杂乱试卷一秒成卡 · AI-Native 本地数学题库</title>
+    <title>题有据 TiYouJu — 杂乱试卷，一秒成卡</title>
     <link rel="icon" type="image/png" href="assets/app-icon.png?v=2" />
-    <link rel="stylesheet" href="styles.css?v=6" />
+    <link rel="stylesheet" href="styles.css?v=8" />
 
-    <!-- 规范链接：主域为准，www 视为同一页的镜像 -->
     <link rel="canonical" href="https://tiyouju.com/" />
 
-    <!-- Open Graph：微信 / 微博 / QQ / Facebook 等分享卡片的来源 -->
     <meta property="og:type" content="website" />
     <meta property="og:site_name" content="题有据 TiYouJu" />
     <meta property="og:locale" content="zh_CN" />
     <meta property="og:url" content="https://tiyouju.com/" />
-    <meta property="og:title" content="题有据 TiYouJu — AI-Native 本地数学题库 · OneNote 联动 · 杂卷抽卡" />
+    <meta property="og:title" content="题有据 TiYouJu — 杂乱试卷，一秒成卡" />
     <meta
       property="og:description"
-      content="自带 Skill 与 MCP 接入 AI Agent 控软录题；深度联动 OneNote 双向直达手写笔记；从满页草稿与红笔批改中精准抽离干净题卡，一键组卷导出。"
+      content="拍照、PDF、Word 秒拆干净题卡，两步过滤手写草稿，每道题一秒回到原卷，支持 A3 双栏密封线导出。"
     />
     <meta property="og:image" content="https://tiyouju.com/assets/og-cover.png" />
     <meta property="og:image:type" content="image/png" />
     <meta property="og:image:width" content="1200" />
     <meta property="og:image:height" content="630" />
-    <meta property="og:image:alt" content="题有据逐题核对工作台：左侧原卷对照，右侧整理入库" />
+    <meta property="og:image:alt" content="题有据逐题核对工作台" />
 
-    <!-- Twitter / X 卡片 -->
     <meta name="twitter:card" content="summary_large_image" />
-    <meta name="twitter:title" content="题有据 TiYouJu — AI-Native 本地数学题库 · OneNote 联动" />
+    <meta name="twitter:title" content="题有据 TiYouJu — 杂乱试卷，一秒成卡" />
     <meta
       name="twitter:description"
-      content="自带 Skill 与 MCP 接入 AI Agent 控软录题；深度联动 OneNote；从杂乱原卷抽离干净题卡，题库始终留在自己电脑上。"
+      content="本地优先的数学题库与正规组卷工作台，每一道题，都能回到原卷。"
     />
     <meta name="twitter:image" content="https://tiyouju.com/assets/og-cover.png" />
-    <meta name="twitter:image:alt" content="题有据逐题核对工作台：左侧原卷对照，右侧整理入库" />
+    <meta name="twitter:image:alt" content="题有据逐题核对工作台" />
 
-    <!-- 浏览器与搜索引擎的基础信号 -->
-    <meta name="theme-color" content="#070a0d" />
+    <meta name="theme-color" content="#fbfdfb" />
     <meta name="robots" content="index, follow" />
     <meta name="author" content="题有据 TiYouJu" />
     <meta
       name="keywords"
-      content="题有据,TiYouJu,AI Native题库,MCP题库,OneNote联动,数学题库,试卷抽题,组卷软件,本地题库"
+      content="题有据,TiYouJu,数学题库,试卷抽题,A3双栏组卷,OneNote联动,MCP题库,本地题库"
     />
     <link rel="sitemap" type="application/xml" href="/sitemap.xml" />
   </head>
   <body>
-    <header class="site-header">
+    <header class="site-header" id="siteHeader">
       <div class="container header-inner">
         <a href="#" class="brand">
           <img src="assets/app-icon.png?v=2" alt="题有据图标" />
           <span class="brand-name">题有据</span>
-          <span class="version-badge" id="versionBadge">v3.0.0</span>
+          <span class="version-badge" id="versionBadge">v3.2.2</span>
         </a>
         <nav class="nav" aria-label="主导航">
-          <a href="#highlights">核心卖点</a>
-          <a href="#showcase">界面预览</a>
-          <a href="#features">全部能力</a>
-          <a href="#download">下载安装</a>
+          <a href="#showcase">界面</a>
+          <a href="#highlights">亮点</a>
+          <a href="#features">能力</a>
+          <a href="#download">下载</a>
           <a href="https://community.tiyouju.com/" target="_blank" rel="noopener">题包社区</a>
           <a href="https://github.com/CEHNICA/question-bank-card" target="_blank" rel="noopener">GitHub</a>
         </nav>
         <div class="header-actions">
-          <a class="btn btn-secondary btn-sm header-community-btn" href="https://community.tiyouju.com/" target="_blank" rel="noopener">
-            进入社区
-          </a>
           <a class="btn btn-primary btn-sm" href="#download">免费下载</a>
           <button
             type="button"
@@ -89,663 +82,667 @@
       </div>
       <nav class="mobile-nav" id="mobileNav" aria-label="移动端导航" hidden>
         <div class="container mobile-nav-inner">
-          <a href="#highlights">01 · 核心卖点</a>
-          <a href="#showcase">02 · 界面预览</a>
-          <a href="#features">03 · 全部能力</a>
-          <a href="#download">04 · 下载安装</a>
+          <a href="#showcase">界面预览</a>
+          <a href="#highlights">核心亮点</a>
+          <a href="#features">完整能力</a>
+          <a href="#download">下载安装</a>
           <a href="https://community.tiyouju.com/" target="_blank" rel="noopener">题包社区</a>
-          <a href="https://github.com/CEHNICA/question-bank-card" target="_blank" rel="noopener">GitHub 源码</a>
+          <a href="https://github.com/CEHNICA/question-bank-card" target="_blank" rel="noopener">GitHub</a>
         </div>
       </nav>
     </header>
 
     <main>
-      <section class="hero">
-        <div class="hero-glow" aria-hidden="true"></div>
-        <div class="container hero-shell">
-          <div class="hero-copy">
-            <p class="hero-kicker">
-              <span class="kicker-dot" aria-hidden="true"></span>
-              AI-Native · Skill / MCP · OneNote 联动 · 开源免费
-            </p>
-            <h1>杂乱试卷，一秒成卡。<br /><span class="accent">AI-Native 本地数学题库。</span></h1>
-            <p class="hero-sub">
-              自带 Skill 与 MCP，AI 助手直接控软录题；联动 OneNote，题卡与手写笔记互通；从涂满草稿的原卷抽出干净题卡，随时组卷导出，<strong>题库与原卷始终留在本机</strong>。
-            </p>
-            <div class="hero-cta">
-              <a class="btn btn-primary btn-lg" id="downloadInstallerBtn" href="/download/installer">
-                <svg viewBox="0 0 20 20" width="17" height="17" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-                  <path d="M10 3v10m0 0-3.75-3.75M10 13l3.75-3.75" />
-                  <path d="M4 15.5h12" />
-                </svg>
-                <span>下载 Windows 安装版</span>
-              </a>
-              <a class="btn btn-secondary btn-lg" href="https://community.tiyouju.com/" target="_blank" rel="noopener">
-                逛逛题包社区
-              </a>
+      <!-- ==================== ACT I · 明亮晨纸工作台 ==================== -->
+      <div class="act-light">
+        <div class="ambient-mesh" aria-hidden="true">
+          <span class="mesh-blob mesh-blob--emerald"></span>
+          <span class="mesh-blob mesh-blob--gold"></span>
+          <span class="mesh-blob mesh-blob--mint"></span>
+        </div>
+
+        <section class="hero">
+          <div class="container hero-shell">
+            <div class="hero-copy">
+              <p class="hero-kicker">
+                <span class="kicker-dot" aria-hidden="true"></span>
+                每一道题，都能回到原卷
+              </p>
+              <h1>
+                <span class="hero-line">杂乱试卷，<span class="hero-pill-mark">一秒成卡</span>。</span>
+                <span class="hero-line hero-accent-line">你的私家数学题库。</span>
+              </h1>
+              <p class="hero-sub">
+                拍照、PDF、Word 秒拆干净题卡，原卷永久留证，<strong>100% 留在本机</strong>。
+              </p>
+              <div class="hero-cta">
+                <a class="btn btn-primary btn-lg" id="downloadInstallerBtn" href="/download/installer">
+                  <svg viewBox="0 0 20 20" width="17" height="17" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                    <path d="M10 3v10m0 0-3.75-3.75M10 13l3.75-3.75" />
+                    <path d="M4 15.5h12" />
+                  </svg>
+                  <span>下载 Windows 版</span>
+                </a>
+                <a class="btn btn-secondary btn-lg" href="https://community.tiyouju.com/" target="_blank" rel="noopener">
+                  逛逛题包社区
+                </a>
+              </div>
+              <p class="release-meta" id="releaseMeta">
+                当前最新：<strong>v3.2.2</strong> · Windows 10 / 11 · 开源免费
+              </p>
+              <div class="hero-quick-links">
+                <a id="downloadPortableBtn" href="/download/portable">便携版 (.zip)</a>
+                <span class="sep" aria-hidden="true">·</span>
+                <a href="#install-cli">命令行安装</a>
+                <span class="sep" aria-hidden="true">·</span>
+                <a href="https://github.com/CEHNICA/question-bank-card/releases" target="_blank" rel="noopener">GitHub</a>
+              </div>
             </div>
-            <p class="release-meta" id="releaseMeta">
-              当前最新：<strong>v3.0.0</strong> · 点击即可直接下载安装包，自动同步 GitHub 最新正式版
-            </p>
-            <div class="hero-quick-links">
-              <a id="downloadPortableBtn" href="/download/portable">免安装便携版 (.zip)</a>
-              <span class="sep" aria-hidden="true">·</span>
-              <a href="#install-cli">PowerShell 一行安装</a>
-              <span class="sep" aria-hidden="true">·</span>
-              <a href="/download/SHA256SUMS.txt" target="_blank" rel="noopener">SHA-256 校验值</a>
-              <span class="sep" aria-hidden="true">·</span>
-              <a href="https://github.com/CEHNICA/question-bank-card/releases" target="_blank" rel="noopener">GitHub 历史版本</a>
+
+            <div class="hero-stage" id="heroStage">
+              <div class="shot-frame shot-frame--hero hero-studio">
+                <div class="shot-toolbar">
+                  <span class="shot-dots" aria-hidden="true"><i></i><i></i><i></i></span>
+                  <span class="shot-toolbar-title">2026高三模拟卷 · 原卷抽卡</span>
+                  <span class="shot-toolbar-tip">✓ 手写已清 · 已入库</span>
+                </div>
+
+                <div class="hero-studio-body">
+                  <!-- 左栏：带红笔草稿与橙绿双框的原卷出处 -->
+                  <div class="studio-pane studio-pane--source">
+                    <div class="studio-pane-head">
+                      <span class="studio-badge studio-badge--warm">原卷出处 · 第 1 页</span>
+                      <span class="studio-hint">橙框文字 · 绿框配图</span>
+                    </div>
+                    <div class="studio-paper">
+                      <div class="studio-paper-row">
+                        <div class="studio-paper-text">
+                          <strong>4.</strong> 如图，在直三棱柱 <em>ABC</em> − <em>A</em><sub>1</sub><em>B</em><sub>1</sub><em>C</em><sub>1</sub> 中，∠<em>BAC</em> = <i>π</i>/2，<em>AB</em> = <em>AC</em> = <em>AA</em><sub>1</sub>，则异面直线 <em>A</em><sub>1</sub><em>B</em> 与 <em>AC</em><sub>1</sub> 所成的角为（ &nbsp; ）
+                          <div class="studio-opts-mini">
+                            <span>A. <i>π</i>/6</span><span>B. <i>π</i>/4</span>
+                            <span>C. <i>π</i>/3</span><span>D. <i>π</i>/2</span>
+                          </div>
+                          <div class="studio-handwriting">建系：A(0,0,0), cos θ = 1/2 → 选 C ✓</div>
+                        </div>
+                        <div class="studio-paper-fig">
+                          <span class="studio-crop-tag studio-crop-tag--green">配图裁剪</span>
+                          <svg viewBox="0 0 210 190" aria-hidden="true">
+                            <line x1="66" y1="142" x2="170" y2="142" stroke="#1e423d" stroke-width="1.6" stroke-dasharray="5 4"/>
+                            <line x1="66" y1="42" x2="66" y2="142" stroke="#1e423d" stroke-width="1.8"/>
+                            <line x1="66" y1="42" x2="40" y2="172" stroke="#2f9668" stroke-width="2" stroke-dasharray="5 3"/>
+                            <line x1="66" y1="142" x2="170" y2="54" stroke="#d6a65d" stroke-width="2" stroke-dasharray="5 3"/>
+                            <polygon points="66,42 40,74 170,54" fill="rgba(47,150,104,0.08)" stroke="#163f3a" stroke-width="2.1" stroke-linejoin="round"/>
+                            <line x1="40" y1="74" x2="40" y2="172" stroke="#163f3a" stroke-width="2.1"/>
+                            <line x1="170" y1="54" x2="170" y2="142" stroke="#163f3a" stroke-width="2.1"/>
+                            <line x1="40" y1="172" x2="66" y2="142" stroke="#163f3a" stroke-width="2.1"/>
+                            <line x1="40" y1="172" x2="170" y2="142" stroke="#163f3a" stroke-width="2.1"/>
+                            <g fill="#163f3a" font-size="13" font-style="italic" font-family="Georgia, serif">
+                              <text x="54" y="34">A₁</text><text x="20" y="78">B₁</text><text x="176" y="58">C₁</text>
+                              <text x="58" y="136">A</text><text x="22" y="180">B</text><text x="176" y="150">C</text>
+                            </g>
+                            <text x="128" y="36" fill="#d9483b" font-size="11.5" font-style="italic">B(1,0,0)</text>
+                            <text x="134" y="96" fill="#2563eb" font-size="11.5" font-style="italic">cosθ=1/2</text>
+                          </svg>
+                        </div>
+                      </div>
+                      <span class="studio-crop-tag studio-crop-tag--orange">题干范围</span>
+                    </div>
+                  </div>
+
+                  <!-- 右栏：自动过滤手写后的干净题卡 -->
+                  <div class="studio-pane studio-pane--card">
+                    <div class="studio-pane-head">
+                      <span class="studio-card-title"><i></i>第 4 题 · 单选题 <code>Q-202604</code></span>
+                      <span class="studio-badge studio-badge--green">✓ 滤除手写</span>
+                    </div>
+                    <p class="studio-card-stem">
+                      如图，在直三棱柱 <em>ABC</em> − <em>A</em><sub>1</sub><em>B</em><sub>1</sub><em>C</em><sub>1</sub> 中，∠<em>BAC</em> = <span class="frac"><span><i>π</i></span><span>2</span></span>，<em>AB</em> = <em>AC</em> = <em>AA</em><sub>1</sub>，则异面直线 <em>A</em><sub>1</sub><em>B</em> 与 <em>AC</em><sub>1</sub> 所成的角为（ &nbsp; ）
+                    </p>
+                    <div class="studio-card-fig">
+                      <svg viewBox="0 0 210 190" aria-hidden="true">
+                        <line x1="66" y1="142" x2="170" y2="142" stroke="#1e423d" stroke-width="1.6" stroke-dasharray="5 4"/>
+                        <line x1="66" y1="42" x2="66" y2="142" stroke="#1e423d" stroke-width="1.8"/>
+                        <line x1="66" y1="42" x2="40" y2="172" stroke="#2f9668" stroke-width="2" stroke-dasharray="5 3"/>
+                        <line x1="66" y1="142" x2="170" y2="54" stroke="#d6a65d" stroke-width="2" stroke-dasharray="5 3"/>
+                        <polygon points="66,42 40,74 170,54" fill="rgba(47,150,104,0.08)" stroke="#163f3a" stroke-width="2.1" stroke-linejoin="round"/>
+                        <line x1="40" y1="74" x2="40" y2="172" stroke="#163f3a" stroke-width="2.1"/>
+                        <line x1="170" y1="54" x2="170" y2="142" stroke="#163f3a" stroke-width="2.1"/>
+                        <line x1="40" y1="172" x2="66" y2="142" stroke="#163f3a" stroke-width="2.1"/>
+                        <line x1="40" y1="172" x2="170" y2="142" stroke="#163f3a" stroke-width="2.1"/>
+                        <g fill="#163f3a" font-size="13" font-style="italic" font-family="Georgia, serif">
+                          <text x="54" y="34">A₁</text><text x="20" y="78">B₁</text><text x="176" y="58">C₁</text>
+                          <text x="58" y="136">A</text><text x="22" y="180">B</text><text x="176" y="150">C</text>
+                        </g>
+                      </svg>
+                      <div class="studio-card-fig-note">
+                        <span>纯净矢量配图</span>
+                        <small>自动去除红笔与演算草稿</small>
+                      </div>
+                    </div>
+                    <div class="studio-card-opts">
+                      <span>A. <i>π</i>/6</span>
+                      <span>B. <i>π</i>/4</span>
+                      <span class="is-ans">C. <i>π</i>/3</span>
+                      <span>D. <i>π</i>/2</span>
+                    </div>
+                    <div class="studio-card-foot">
+                      <div>
+                        <span class="studio-chip">立体几何</span>
+                        <span class="studio-chip studio-chip--gold">答案：C</span>
+                      </div>
+                      <span class="studio-basket">+ 加入试题篮</span>
+                    </div>
+                  </div>
+                </div>
+
+                <div class="shot-status">
+                  <span>原卷对照 · 两步滤手写</span>
+                  <span>示例题面 · 题库永久留据</span>
+                </div>
+              </div>
             </div>
           </div>
+        </section>
 
-          <div class="hero-stage">
-            <figure class="shot-frame shot-frame--hero">
-              <div class="shot-toolbar">
-                <span class="shot-dots" aria-hidden="true"><i></i><i></i><i></i></span>
-                <span class="shot-toolbar-title">逐题核对工作台 · 左侧留存原卷，右侧抽离成题卡</span>
-                <span class="shot-toolbar-tip">点击图片放大</span>
-              </div>
+        <!-- 宣传片同款动态词带 -->
+        <div class="kinetic-ribbon" aria-hidden="true">
+          <div class="kinetic-track" id="kineticTrack">
+            <div class="kinetic-group">
+              <span>从收题到组卷</span><i class="k-dot"></i>
+              <span class="k-solid">每一道题，都能回到原卷</span><i class="k-dot"></i>
+              <span>两步滤手写</span><i class="k-dot"></i>
+              <span class="k-solid">A3 双栏镜像密封线</span><i class="k-dot"></i>
+              <span>万题秒搜防撞车</span><i class="k-dot"></i>
+              <span class="k-solid">OneNote 联动 · AI 协同</span><i class="k-dot"></i>
+              <span>从收题到组卷</span><i class="k-dot"></i>
+              <span class="k-solid">每一道题，都能回到原卷</span><i class="k-dot"></i>
+              <span>两步滤手写</span><i class="k-dot"></i>
+              <span class="k-solid">A3 双栏镜像密封线</span><i class="k-dot"></i>
+              <span>万题秒搜防撞车</span><i class="k-dot"></i>
+              <span class="k-solid">OneNote 联动 · AI 协同</span><i class="k-dot"></i>
+            </div>
+            <div class="kinetic-group">
+              <span>从收题到组卷</span><i class="k-dot"></i>
+              <span class="k-solid">每一道题，都能回到原卷</span><i class="k-dot"></i>
+              <span>两步滤手写</span><i class="k-dot"></i>
+              <span class="k-solid">A3 双栏镜像密封线</span><i class="k-dot"></i>
+              <span>万题秒搜防撞车</span><i class="k-dot"></i>
+              <span class="k-solid">OneNote 联动 · AI 协同</span><i class="k-dot"></i>
+              <span>从收题到组卷</span><i class="k-dot"></i>
+              <span class="k-solid">每一道题，都能回到原卷</span><i class="k-dot"></i>
+              <span>两步滤手写</span><i class="k-dot"></i>
+              <span class="k-solid">A3 双栏镜像密封线</span><i class="k-dot"></i>
+              <span>万题秒搜防撞车</span><i class="k-dot"></i>
+              <span class="k-solid">OneNote 联动 · AI 协同</span><i class="k-dot"></i>
+            </div>
+          </div>
+        </div>
+
+        <!-- 01 · 界面预览 -->
+        <section class="section section--light" id="showcase">
+          <div class="container">
+            <div class="section-index">01</div>
+            <div class="section-head">
+              <h2>一眼看清</h2>
+              <p>从录题核验到组卷导出，全流程实拍。</p>
+            </div>
+
+            <div class="gallery-tabs" role="tablist" aria-label="界面截图切换">
+              <button
+                type="button"
+                class="tab-btn is-active"
+                data-src="assets/review-workspace.webp?v=93a82d73"
+                data-caption="左侧留存原卷与手写，右侧生成干净题卡，核验一键入库。"
+              >
+                核对台
+              </button>
+              <button
+                type="button"
+                class="tab-btn"
+                data-src="assets/source-view.webp?v=b1224022"
+                data-caption="橙框题干、绿框配图，随时一秒回到原卷页。"
+              >
+                看原卷
+              </button>
+              <button
+                type="button"
+                class="tab-btn"
+                data-src="assets/compare-view.webp?v=33ae82d9"
+                data-caption="高清并排放大，支持两点定框与局部重读。"
+              >
+                放大比对
+              </button>
+              <button
+                type="button"
+                class="tab-btn"
+                data-src="assets/library-and-basket.webp?v=61412a48"
+                data-caption="8 层目录、全文秒搜与试题篮批量选题。"
+              >
+                万题库
+              </button>
+              <button
+                type="button"
+                class="tab-btn"
+                data-src="assets/paper-preview.webp?v=82b68728"
+                data-caption="自动赋分、A3 双栏密封线，预览与 PDF / Word 严丝合缝。"
+              >
+                组卷预览
+              </button>
+            </div>
+
+            <figure class="shot-frame shot-frame--gallery">
               <button
                 type="button"
                 class="shot-trigger"
+                id="galleryZoomBtn"
                 data-zoom-src="assets/review-workspace.webp?v=93a82d73"
-                data-zoom-caption="逐题核对工作台：左侧保留真实原卷与手写痕迹，右侧抽离为干净的题面、公式与配图，核验后一键入库。"
-                aria-label="放大查看逐题核对工作台截图"
+                data-zoom-caption="左侧留存原卷与手写，右侧生成干净题卡，核验一键入库。"
+                aria-label="放大查看当前界面截图"
               >
-                <img src="assets/review-workspace.webp?v=93a82d73" alt="题有据逐题核对工作台界面" />
+                <img id="galleryMainImg" src="assets/review-workspace.webp?v=93a82d73" alt="逐题核对工作台" />
               </button>
-              <figcaption class="shot-status">
-                <span>AI-Native · Skill &amp; MCP · OneNote 联动</span>
-                <span>100% 本机优先 · 题库永久留据</span>
+              <figcaption class="shot-caption">
+                <span id="galleryCaption">左侧留存原卷与手写，右侧生成干净题卡，核验一键入库。</span>
+                <span class="zoom-cue">点击放大</span>
               </figcaption>
             </figure>
-          </div>
-        </div>
-      </section>
 
-      <section class="metrics-band" aria-label="核心差异化特性">
-        <div class="container">
-          <div class="metrics-strip">
-            <div class="metric-item">
-              <div class="metric-value">Skill / MCP</div>
-              <div class="metric-label">接入主流 AI Agent 直接录题</div>
-            </div>
-            <div class="metric-item">
-              <div class="metric-value">OneNote 联动</div>
-              <div class="metric-label">题卡直达手写页，步骤可分享</div>
-            </div>
-            <div class="metric-item">
-              <div class="metric-value">杂卷秒抽卡</div>
-              <div class="metric-label">满页草稿抽出干净题卡</div>
-            </div>
-            <div class="metric-item">
-              <div class="metric-value">100% 本机</div>
-              <div class="metric-label">离线秒搜，每日备份不抹库</div>
-            </div>
-          </div>
-        </div>
-      </section>
-
-      <section class="section" id="highlights">
-        <div class="container">
-          <div class="section-index">01</div>
-          <div class="section-head">
-            <h2>为什么老师和极客都在用题有据</h2>
-            <p>把 AI 助手、OneNote 笔记与杂乱真题卷连成一条本地闭环。</p>
-          </div>
-
-          <div class="spotlights-stack">
-            <article class="spotlight-card">
-              <div class="spotlight-body">
-                <span class="spotlight-kicker">PILLAR 01 · AI-NATIVE ARCHITECTURE</span>
-                <h3>接进你的 AI Agent，一句话自动控软录题</h3>
-                <p>
-                  安装即自带 <code>tiyouju</code> Skill 与 MCP，可接入 Claude Code、Cursor、Codex。整份试卷交给 Agent，自动切题、录公式、归档；已入库题卡走「助手工作台」提案人审——AI 干重活，拍板权在你手里。
-                </p>
-                <div class="cmd-pills">
-                  <code>tiyouju skill</code>
-                  <code>tiyouju mcp</code>
-                  <code>tiyouju cut</code>
-                  <code>tiyouju folders apply-tree</code>
-                </div>
-              </div>
-              <div class="spotlight-media">
-                <img src="assets/pillar-ai-agent.webp" alt="AI Agent 通过 Skill 与 MCP 自动将杂乱试卷结构化录入题有据题库" />
-              </div>
-            </article>
-
-            <article class="spotlight-card spotlight-card--reverse">
-              <div class="spotlight-body">
-                <span class="spotlight-kicker">PILLAR 02 · ONENOTE DEEP LINKAGE</span>
-                <h3>题库与 OneNote 打通，题卡一键直达手写笔记</h3>
-                <p>
-                  选中一道题，点「记笔记」就在桌面版 OneNote 建页并双向绑定，随时跳回当年那页推演。一题可关联多篇笔记，位置码可反查；导出题包时手写步骤自动去白边随题分享。
-                </p>
-                <div class="spotlight-chips">
-                  <span>一键建页直达</span>
-                  <span>多笔记双向绑定</span>
-                  <span>定位码跨软反查</span>
-                  <span>手写步骤随包导出</span>
-                </div>
-              </div>
-              <div class="spotlight-media">
-                <img src="assets/pillar-onenote.webp" alt="题有据题卡与 OneNote 桌面手写演算笔记双向联动" />
-              </div>
-            </article>
-
-            <article class="spotlight-card">
-              <div class="spotlight-body">
-                <span class="spotlight-kicker">PILLAR 03 · CLEAN EXTRACTION &amp; PROVENANCE</span>
-                <h3>写满草稿和红笔批改的卷子，也能抽出出版级题卡</h3>
-                <p>
-                  扫描卷、手机拍照题、合订教辅，框选题干与配图即可抽成排版干净的 LaTeX 题卡。原卷整页出处与不同学生的手写错解挂在题卡背后，点一下回到原卷核对。
-                </p>
-                <div class="spotlight-chips">
-                  <span>红笔手写卷抽离</span>
-                  <span>文字 / 配图双框定位</span>
-                  <span>一题多源手写归档</span>
-                  <span>一秒溯源原卷</span>
-                </div>
-              </div>
+            <div class="thumb-strip">
               <button
                 type="button"
-                class="spotlight-media spotlight-media--zoomable"
-                data-zoom-src="assets/source-view.webp?v=b1224022"
-                data-zoom-caption="杂乱原卷精准抽卡：从写满手写演算与红笔批改的原卷中，框出橙色文字范围与绿色配图范围，抽离出干净题卡并永久保留出处。"
-                aria-label="放大查看杂乱原卷精准抽卡实拍截图"
+                class="thumb-btn is-active"
+                data-src="assets/review-workspace.webp?v=93a82d73"
+                data-caption="左侧留存原卷与手写，右侧生成干净题卡，核验一键入库。"
               >
-                <img src="assets/source-view.webp?v=b1224022" alt="从涂满手写演算的原卷中精确抽离题干与配图" />
-                <span class="media-zoom-pill">点击放大看原卷实拍</span>
+                <img src="assets/review-workspace.webp?v=93a82d73" alt="核对台" />
+                <span>核对台</span>
               </button>
-            </article>
-          </div>
-
-          <div class="agent-scenarios">
-            <div class="agent-scenarios-head">
-              <h3>接进 AI Agent 后，日常还能这样用</h3>
-              <p>Skill 与 MCP 让 AI 直接读懂你的题库与手写笔记。</p>
-            </div>
-            <div class="agent-scenarios-grid">
-              <article class="agent-scenario-card">
-                <p class="scenario-prompt">“帮我看看第 4 题题干和原卷有没有抄错，你觉得这道题易错点在哪？”</p>
-                <h4>核对题面错漏，顺便问 AI 看法</h4>
-                <p>对照原卷截图与识别文字查出符号漏缺，再结合题型知识点点评难度与易错点。</p>
-                <div class="scenario-cmds">
-                  <code>tiyouju show</code>
-                  <code>locate_question</code>
-                </div>
-              </article>
-
-              <article class="agent-scenario-card">
-                <p class="scenario-prompt">“看看这道题 Q-c65f1f5f，帮我拆解两种不同解法，再配一道变式题。”</p>
-                <h4>复制题目 ID，随时共探一题多解</h4>
-                <p>复制短码 <code>Q-xxxxxxxx</code> 发给 Agent，调出题面、配图、原卷截图与参考解析，可继续拆解多解与变式。</p>
-                <div class="scenario-cmds">
-                  <code>Q-xxxxxxxx</code>
-                  <code>tiyouju locate</code>
-                </div>
-              </article>
-
-              <article class="agent-scenario-card">
-                <p class="scenario-prompt">“读取我高三一模以来的数学试卷库，总结最近高频考点与命题特点。”</p>
-                <h4>直读题库与试卷库，总结命题特点</h4>
-                <p>检索整份试卷或专题文件夹，汇总高频考点、题型比例与近期出题走向。</p>
-                <div class="scenario-cmds">
-                  <code>search_library</code>
-                  <code>papers</code>
-                  <code>folders</code>
-                </div>
-              </article>
-
-              <article class="agent-scenario-card">
-                <p class="scenario-prompt">“看完这道题的 OneNote 手写步骤，给我一个能继续做下去的提示，写回原页。”</p>
-                <h4>读手写步骤，把适合你的建议写回 OneNote</h4>
-                <p>助手可用 eli5 按读者程度拟写建议，从已做对的那一步接着讲；经你同意后在关联页追加提示、评语或解答。</p>
-                <div class="scenario-cmds">
-                  <code>tiyouju onenote read</code>
-                  <code>tiyouju skill --topic onenote-review</code>
-                </div>
-              </article>
+              <button
+                type="button"
+                class="thumb-btn"
+                data-src="assets/source-view.webp?v=b1224022"
+                data-caption="橙框题干、绿框配图，随时一秒回到原卷页。"
+              >
+                <img src="assets/source-view.webp?v=b1224022" alt="看原卷" />
+                <span>看原卷</span>
+              </button>
+              <button
+                type="button"
+                class="thumb-btn"
+                data-src="assets/compare-view.webp?v=33ae82d9"
+                data-caption="高清并排放大，支持两点定框与局部重读。"
+              >
+                <img src="assets/compare-view.webp?v=33ae82d9" alt="放大比对" />
+                <span>放大比对</span>
+              </button>
+              <button
+                type="button"
+                class="thumb-btn"
+                data-src="assets/library-and-basket.webp?v=61412a48"
+                data-caption="8 层目录、全文秒搜与试题篮批量选题。"
+              >
+                <img src="assets/library-and-basket.webp?v=61412a48" alt="万题库" />
+                <span>万题库</span>
+              </button>
+              <button
+                type="button"
+                class="thumb-btn"
+                data-src="assets/paper-preview.webp?v=82b68728"
+                data-caption="自动赋分、A3 双栏密封线，预览与 PDF / Word 严丝合缝。"
+              >
+                <img src="assets/paper-preview.webp?v=82b68728" alt="组卷预览" />
+                <span>组卷预览</span>
+              </button>
             </div>
           </div>
+        </section>
 
-          <div class="agent-connect-box" id="agentConnect">
-            <div class="agent-connect-header">
-              <div>
-                <span class="spotlight-kicker">ZERO-FRICTION SETUP · 一键接入</span>
-                <h3>3 步接入，不会写代码也能 1 分钟用上</h3>
-                <p>安装时已自动探测常见助手目录；也可直接下载技能包拖入。</p>
-              </div>
-              <div class="connect-tabs" role="tablist" aria-label="选择你的 AI 助手">
-                <button type="button" class="connect-tab is-active" role="tab" aria-selected="true" data-connect-tab="doubao">豆包电脑版</button>
-                <button type="button" class="connect-tab" role="tab" aria-selected="false" data-connect-tab="workbuddy">腾讯 WorkBuddy</button>
-                <button type="button" class="connect-tab" role="tab" aria-selected="false" data-connect-tab="minimax">MiniMax Agent</button>
-                <button type="button" class="connect-tab" role="tab" aria-selected="false" data-connect-tab="mcp">Trae / Cursor / MCP</button>
-              </div>
+        <!-- 宣传片同款亮转暗分幕过渡 -->
+        <div class="mode-switch-bridge" aria-hidden="true">
+          <div class="container bridge-inner">
+            <p class="bridge-eyebrow">这还远远不够…</p>
+            <div class="bridge-pill">
+              <span class="bridge-step">录题核验</span>
+              <span class="bridge-arrow">→</span>
+              <span class="bridge-pro">✦ 专业组卷 · AI 协同</span>
+            </div>
+          </div>
+          <div class="bridge-curve"></div>
+        </div>
+      </div>
+
+      <!-- ==================== ACT II · 黑曜石松绿暗黑高潮 ==================== -->
+      <div class="act-dark" id="actDark">
+        <div class="dark-ambient" aria-hidden="true">
+          <span class="dark-orb dark-orb--emerald"></span>
+          <span class="dark-orb dark-orb--gold"></span>
+        </div>
+
+        <!-- 02 · 三大亮点 -->
+        <section class="section section--dark" id="highlights">
+          <div class="container">
+            <div class="section-index">02</div>
+            <div class="section-head">
+              <h2>越用越趁手的<span class="grad-dark-text">三大核心</span></h2>
             </div>
 
-            <div class="agent-connect-grid">
-              <div class="connect-guide-col">
-                <ol class="connect-steps" id="webConnectSteps">
-                  <li>
-                    <strong>1. 下载或打开技能包 tiyouju-skill.zip</strong>
-                    <span>安装软件后已在本地自动生成压缩包，也可点右侧按钮直接下载。</span>
-                  </li>
-                  <li>
-                    <strong>2. 拖进豆包电脑版「上传技能」</strong>
-                    <span>打开「技能·连接器·伙伴 → 我的技能 → 新建 → 上传技能」，把压缩包拖进去。</span>
-                  </li>
-                  <li>
-                    <strong>3. 发一句开场指令就开始工作</strong>
-                    <span>复制下方开场指令发给豆包，即可自动查库、核对试卷与总结 OneNote 笔记。</span>
-                  </li>
-                </ol>
-
-                <div class="connect-code-box">
-                  <div class="connect-code-bar">
-                    <span id="webConnectCodeLabel">给 AI 的一句话开场指令（点右侧直接复制）</span>
-                    <button type="button" class="copy-btn" id="webConnectCopyCode">一键复制</button>
+            <div class="spotlights-stack">
+              <article class="spotlight-card">
+                <div class="spotlight-body">
+                  <span class="spotlight-kicker">AI-NATIVE · SKILL &amp; MCP</span>
+                  <h3>一句话，让 AI 帮你录题</h3>
+                  <p>自带 Skill 与 MCP，直连豆包、Claude Code、Cursor、Codex；改题走提案，拍板始终归你。</p>
+                  <div class="cmd-pills">
+                    <code>tiyouju skill</code>
+                    <code>tiyouju mcp</code>
+                    <code>提案人审</code>
                   </div>
-                  <pre><code id="webConnectCodeBody">我的电脑已经安装了题有据。请先运行 tiyouju skill 读取当前版本的操作指南，接下来帮我查题库、核对试卷和总结 OneNote 笔记。</code></pre>
                 </div>
-              </div>
+                <div class="spotlight-media">
+                  <img src="assets/pillar-ai-agent.webp" alt="AI Agent 协同录题" />
+                </div>
+              </article>
 
-              <div class="connect-action-col">
-                <div class="connect-action-card">
-                  <h4>零配置直连包 &amp; 常用指令</h4>
-                  <p>支持豆包电脑版 / WorkBuddy / MiniMax 拖入导入，也可标准 MCP 粘贴。</p>
-                  <div class="connect-primary-actions">
-                    <a class="btn btn-primary" id="webConnectDownloadSkillBtn" href="/download/skill">
-                      下载技能包 tiyouju-skill.zip
-                    </a>
-                    <button type="button" class="btn btn-secondary" id="webConnectCopyIntro">
-                      一键复制 AI 开场指令
-                    </button>
+              <article class="spotlight-card spotlight-card--reverse">
+                <div class="spotlight-body">
+                  <span class="spotlight-kicker">ONENOTE 联动</span>
+                  <h3>题卡一键直达手写笔记</h3>
+                  <p>按 <code>Ctrl+M</code> 建页双向绑定，随时回看当年推演，导出题包自动附带去白边手写步骤。</p>
+                  <div class="spotlight-chips">
+                    <span>双向绑定</span>
+                    <span>多笔记关联</span>
+                    <span>步骤随包分享</span>
                   </div>
-                  <div class="connect-prompts-wrap">
-                    <span class="connect-prompts-title">接好后点一下就能试的提问：</span>
-                    <div class="connect-prompt-pills">
-                      <button
-                        type="button"
-                        class="connect-prompt-pill"
-                        data-copy-prompt="帮我看看第 4 题题干和原卷有没有抄错，顺便说说这道题的易错点。"
-                      >
-                        核对第 4 题错漏 + 易错点
-                      </button>
-                      <button
-                        type="button"
-                        class="connect-prompt-pill"
-                        data-copy-prompt="读这道题关联的 OneNote 手写步骤，找出我卡在哪。只给一个下一步提示，并追加到原页。"
-                      >
-                        给我一个提示，写回 OneNote
-                      </button>
-                      <button
-                        type="button"
-                        class="connect-prompt-pill"
-                        data-copy-prompt="从题库挑 10 道函数或导数题组一份周测卷，避开最近 30 天用过的题。"
-                      >
-                        防撞车挑 10 道题组卷
-                      </button>
+                </div>
+                <div class="spotlight-media">
+                  <img src="assets/pillar-onenote.webp" alt="OneNote 双向联动" />
+                </div>
+              </article>
+
+              <article class="spotlight-card">
+                <div class="spotlight-body">
+                  <span class="spotlight-kicker">两步滤手写 · 原卷留证</span>
+                  <h3>满页红笔草稿，抽出干净题卡</h3>
+                  <p>拍照、扫描卷与合订教辅自动过滤手写草稿，原卷整页出处与学生错解一秒回看。</p>
+                  <div class="spotlight-chips">
+                    <span>过滤手写</span>
+                    <span>原卷出处</span>
+                    <span>一题多源</span>
+                  </div>
+                </div>
+                <button
+                  type="button"
+                  class="spotlight-media spotlight-media--zoomable"
+                  data-zoom-src="assets/source-view.webp?v=b1224022"
+                  data-zoom-caption="橙框题干、绿框配图，从满页红笔原卷抽出干净题卡并留存出处。"
+                  aria-label="放大查看原卷实拍"
+                >
+                  <img src="assets/source-view.webp?v=b1224022" alt="杂乱原卷精准抽卡" />
+                  <span class="media-zoom-pill">点击放大</span>
+                </button>
+              </article>
+            </div>
+
+            <!-- 折叠式 AI 接入指南：平时不占版面，需要时一键展开 -->
+            <details class="connect-drawer" id="agentConnect">
+              <summary class="connect-drawer-summary">
+                <div>
+                  <span class="spotlight-kicker">ZERO-FRICTION SETUP</span>
+                  <strong>3 步接入豆包 / WorkBuddy / MiniMax / MCP</strong>
+                </div>
+                <span class="drawer-chevron">展开指南 ▾</span>
+              </summary>
+
+              <div class="connect-drawer-body">
+                <div class="connect-tabs" role="tablist" aria-label="选择你的 AI 助手">
+                  <button type="button" class="connect-tab is-active" role="tab" aria-selected="true" data-connect-tab="doubao">豆包电脑版</button>
+                  <button type="button" class="connect-tab" role="tab" aria-selected="false" data-connect-tab="workbuddy">WorkBuddy</button>
+                  <button type="button" class="connect-tab" role="tab" aria-selected="false" data-connect-tab="minimax">MiniMax</button>
+                  <button type="button" class="connect-tab" role="tab" aria-selected="false" data-connect-tab="mcp">Trae / Cursor / MCP</button>
+                </div>
+
+                <div class="agent-connect-grid">
+                  <div class="connect-guide-col">
+                    <ol class="connect-steps" id="webConnectSteps">
+                      <li>
+                        <strong>1. 下载技能包 tiyouju-skill.zip</strong>
+                        <span>安装后本地自动生成，也可直接点右侧下载。</span>
+                      </li>
+                      <li>
+                        <strong>2. 拖进豆包「上传技能」</strong>
+                        <span>在「我的技能 → 上传技能」中拖入压缩包即可。</span>
+                      </li>
+                      <li>
+                        <strong>3. 发一句开场指令开用</strong>
+                        <span>自动查库、核对试卷与总结 OneNote 笔记。</span>
+                      </li>
+                    </ol>
+
+                    <div class="connect-code-box">
+                      <div class="connect-code-bar">
+                        <span id="webConnectCodeLabel">开场指令</span>
+                        <button type="button" class="copy-btn" id="webConnectCopyCode">一键复制</button>
+                      </div>
+                      <pre><code id="webConnectCodeBody">我的电脑已经安装了题有据。请先运行 tiyouju skill 读取当前版本的操作指南，接下来帮我查题库、核对试卷和总结 OneNote 笔记。</code></pre>
                     </div>
                   </div>
-                  <p class="connect-trust-note">
-                    安全边界：仅连接本机题有据，绝不读取 API 密钥，不擅自删题或篡改已入库题面。
-                  </p>
+
+                  <div class="connect-action-col">
+                    <div class="connect-action-card">
+                      <div class="connect-primary-actions">
+                        <a class="btn btn-primary" id="webConnectDownloadSkillBtn" href="/download/skill">
+                          下载 tiyouju-skill.zip
+                        </a>
+                        <button type="button" class="btn btn-secondary" id="webConnectCopyIntro">
+                          复制开场指令
+                        </button>
+                      </div>
+                      <p class="connect-trust-note">
+                        仅连本机，不读密钥，不擅自改题删题。
+                      </p>
+                    </div>
+                  </div>
                 </div>
               </div>
+            </details>
+          </div>
+        </section>
+
+        <!-- 03 · 完整能力 Bento Grid（极简一句话卡片） -->
+        <section class="section section--dark" id="features">
+          <div class="container">
+            <div class="section-index">03</div>
+            <div class="section-head">
+              <h2>完整教研<span class="grad-dark-text">闭环</span></h2>
             </div>
-          </div>
-        </div>
-      </section>
-
-      <section class="section" id="showcase">
-        <div class="container">
-          <div class="section-index">02</div>
-          <div class="section-head">
-            <h2>真实界面一览</h2>
-            <p>采自桌面端实跑环境，覆盖录题、定位、对照、筛选与打印预览。</p>
-          </div>
-
-          <div class="gallery-tabs" role="tablist" aria-label="界面截图切换">
-            <button
-              type="button"
-              class="tab-btn is-active"
-              data-src="assets/review-workspace.webp?v=93a82d73"
-              data-caption="逐题核对工作台：左侧保留真实手写演算与原卷对照，右侧完成题面、选项与配图整理，核对后一键入库。"
-            >
-              逐题核对工作台
-            </button>
-            <button
-              type="button"
-              class="tab-btn"
-              data-src="assets/source-view.webp?v=b1224022"
-              data-caption="原卷出处定位：橙框标出文字范围、绿框标出配图裁剪，随时一秒回到当年考过的那一页原卷。"
-            >
-              原卷出处定位
-            </button>
-            <button
-              type="button"
-              class="tab-btn"
-              data-src="assets/compare-view.webp?v=33ae82d9"
-              data-caption="高清并排核对：支持 Ctrl + 滚轮放大、两点定框裁剪与局部重新识读，细微符号不错看。"
-            >
-              高清并排核对
-            </button>
-            <button
-              type="button"
-              class="tab-btn"
-              data-src="assets/library-and-basket.webp?v=61412a48"
-              data-caption="正式题库、检索与试题篮：8 层文件夹树、多维标签、全文检索与右侧试题篮批量选题。"
-            >
-              万题库与试题篮
-            </button>
-            <button
-              type="button"
-              class="tab-btn"
-              data-src="assets/paper-preview.webp?v=82b68728"
-              data-caption="所见即所得组卷预览：支持分节赋分、A4 / A3 双栏密封线、答题留白调整与 PDF / Word 一致导出。"
-            >
-              组卷与打印预览
-            </button>
-          </div>
-
-          <figure class="shot-frame shot-frame--gallery">
-            <button
-              type="button"
-              class="shot-trigger"
-              id="galleryZoomBtn"
-              data-zoom-src="assets/review-workspace.webp?v=93a82d73"
-              data-zoom-caption="逐题核对工作台：左侧保留真实手写演算与原卷对照，右侧完成题面、选项与配图整理，核对后一键入库。"
-              aria-label="放大查看当前界面截图"
-            >
-              <img id="galleryMainImg" src="assets/review-workspace.webp?v=93a82d73" alt="逐题核对工作台" />
-            </button>
-            <figcaption class="shot-caption">
-              <span id="galleryCaption">
-                逐题核对工作台：左侧保留真实手写演算与原卷对照，右侧完成题面、选项与配图整理，核对后一键入库。
-              </span>
-              <span class="zoom-cue">点击图片放大</span>
-            </figcaption>
-          </figure>
-
-          <div class="thumb-strip">
-            <button
-              type="button"
-              class="thumb-btn is-active"
-              data-src="assets/review-workspace.webp?v=93a82d73"
-              data-caption="逐题核对工作台：左侧保留真实手写演算与原卷对照，右侧完成题面、选项与配图整理，核对后一键入库。"
-            >
-              <img src="assets/review-workspace.webp?v=93a82d73" alt="逐题核对缩略图" />
-              <span>核对工作台</span>
-            </button>
-            <button
-              type="button"
-              class="thumb-btn"
-              data-src="assets/source-view.webp?v=b1224022"
-              data-caption="原卷出处定位：橙框标出文字范围、绿框标出配图裁剪，随时一秒回到当年考过的那一页原卷。"
-            >
-              <img src="assets/source-view.webp?v=b1224022" alt="原卷出处定位缩略图" />
-              <span>出处定位</span>
-            </button>
-            <button
-              type="button"
-              class="thumb-btn"
-              data-src="assets/compare-view.webp?v=33ae82d9"
-              data-caption="高清并排核对：支持 Ctrl + 滚轮放大、两点定框裁剪与局部重新识读，细微符号不错看。"
-            >
-              <img src="assets/compare-view.webp?v=33ae82d9" alt="高清并排核对缩略图" />
-              <span>并排核对</span>
-            </button>
-            <button
-              type="button"
-              class="thumb-btn"
-              data-src="assets/library-and-basket.webp?v=61412a48"
-              data-caption="正式题库、检索与试题篮：8 层文件夹树、多维标签、全文检索与右侧试题篮批量选题。"
-            >
-              <img src="assets/library-and-basket.webp?v=61412a48" alt="题库与试题篮缩略图" />
-              <span>题库试题篮</span>
-            </button>
-            <button
-              type="button"
-              class="thumb-btn"
-              data-src="assets/paper-preview.webp?v=82b68728"
-              data-caption="所见即所得组卷预览：支持分节赋分、A4 / A3 双栏密封线、答题留白调整与 PDF / Word 一致导出。"
-            >
-              <img src="assets/paper-preview.webp?v=82b68728" alt="组卷与打印预览缩略图" />
-              <span>组卷预览</span>
-            </button>
-          </div>
-        </div>
-      </section>
-
-      <section class="section" id="features">
-        <div class="container">
-          <div class="section-index">03</div>
-          <div class="section-head">
-            <h2>为长期教研打磨的完整闭环</h2>
-            <p>导卷、查重、找题、组卷、分享与备份，最怕踩的坑一条条补齐。</p>
-          </div>
-          <div class="features-grid">
-            <article class="feature-card bento-wide">
-              <div class="feature-head">
-                <span class="feature-icon" aria-hidden="true">
-                  <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round">
-                    <path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z" />
-                    <path d="M14 2v6h6" />
-                    <path d="M8 13h8M8 17h5" />
-                  </svg>
-                </span>
-                <span class="feature-tag">免 OCR 直读</span>
-              </div>
-              <h3>Word（.docx / .doc）双轨拆题与答案剥离</h3>
-              <p>直读 OMML / MathType 公式和内嵌配图，自动分离题后或卷尾的【答案】【解析】，留存原貌 PDF 供核对。</p>
-              <div class="spec-chips" aria-hidden="true">
-                <span>.docx / .doc</span>
-                <span>OMML / MathType</span>
-                <span>内嵌配图</span>
-                <span>原貌 PDF</span>
-              </div>
-            </article>
-
-            <article class="feature-card bento-narrow">
-              <div class="feature-head">
-                <span class="feature-icon" aria-hidden="true">
-                  <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round">
-                    <path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z" />
-                    <path d="m9 12 2 2 4-4" />
-                  </svg>
-                </span>
-                <span class="feature-tag">防重护库</span>
-              </div>
-              <h3>毫秒级离线查重与一题多源证据归档</h3>
-              <p>库里只留唯一干净题卡，历次原卷与不同学生的手写错解挂入证据栏；变式题支持互绑替换。</p>
-            </article>
-
-            <article class="feature-card bento-narrow">
-              <div class="feature-head">
-                <span class="feature-icon" aria-hidden="true">
-                  <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round">
-                    <rect x="3" y="4" width="18" height="16" rx="2" />
-                    <path d="M12 4v16M7 8h1M7 12h2M16 8h1M16 12h1" />
-                  </svg>
-                </span>
-                <span class="feature-tag">正规排版</span>
-              </div>
-              <h3>分节赋分、A3 双栏密封线与用题防撞车</h3>
-              <p>支持 A4 单栏与标准 A3 横向双栏（奇偶页自动镜像密封线），自动记录历史用题并可排除近期用过的题。</p>
-            </article>
-
-            <article class="feature-card bento-wide">
-              <div class="feature-head">
-                <span class="feature-icon" aria-hidden="true">
-                  <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round">
-                    <circle cx="11" cy="11" r="7" />
-                    <path d="m20 20-3.5-3.5" />
-                  </svg>
-                </span>
-                <span class="feature-tag">万题流畅</span>
-              </div>
-              <h3>/eagle 虚拟滚动、FTS5 秒搜与 8 层目录</h3>
-              <p>公式缓存配合分段加载，上万道题拖动不卡顿；目录树与书本章节可自由接管，随时撤销。</p>
-              <div class="spec-chips" aria-hidden="true">
-                <span>SQLite FTS5</span>
-                <span>虚拟滚动</span>
-                <span>8 层目录树</span>
-                <span>可撤销</span>
-              </div>
-            </article>
-
-            <article class="feature-card bento-half">
-              <div class="feature-head">
-                <span class="feature-icon" aria-hidden="true">
-                  <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round">
-                    <path d="M21 16V8a2 2 0 0 0-1-1.73l-7-4a2 2 0 0 0-2 0l-7 4A2 2 0 0 0 3 8v8a2 2 0 0 0 1 1.73l7 4a2 2 0 0 0 2 0l7-4A2 2 0 0 0 21 16z" />
-                    <path d="m3.3 7 8.7 5 8.7-5M12 22V12" />
-                  </svg>
-                </span>
-                <span class="feature-tag">社区互通</span>
-              </div>
-              <h3>结构化题包一键导出分享与导入</h3>
-              <p>整理好的题包连同公式、配图与 OneNote 手写解答步骤导出到社区，也可直接导入题库。</p>
-            </article>
-
-            <article class="feature-card bento-half">
-              <div class="feature-head">
-                <span class="feature-icon" aria-hidden="true">
-                  <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round">
-                    <rect x="4" y="4" width="16" height="16" rx="3" />
-                    <path d="M9 12h6M12 9v6" />
-                  </svg>
-                </span>
-                <span class="feature-tag">本地护城河</span>
-              </div>
-              <h3>100% 本地存储 + 每天自动备份不抹库</h3>
-              <p>本机自动留存最近 10 份备份，恢复只合并补缺；AI 提案须人工确认，教研资产不动。</p>
-            </article>
-          </div>
-        </div>
-      </section>
-
-      <section class="section" id="download">
-        <div class="container">
-          <div class="section-index">04</div>
-          <div class="section-head">
-            <h2>下载与安装</h2>
-            <p>免费开源软件，支持 Windows 10 / 11（64 位），安装后不依赖云账号即可离线使用。</p>
-          </div>
-
-          <div class="download-grid">
-            <div class="download-card">
-              <h3>图形安装版 &amp; 便携版</h3>
-              <p>推荐安装版（自动配置 PATH、同步主流 AI Agent 技能与 MCP）；受限电脑可选便携版。</p>
-              <div class="download-actions">
-                <a class="btn btn-primary" id="downloadInstallerCardBtn" href="/download/installer">
-                  下载安装版 (TiYouJu-Setup.exe)
-                </a>
-                <a class="btn btn-secondary" id="downloadPortableCardBtn" href="/download/portable">
-                  下载便携版 (.zip)
-                </a>
-              </div>
-              <p class="release-meta" id="downloadCardMeta">
-                点按钮直接在当前网页开始下载最新正式版，与 GitHub Releases 自动同步。
-              </p>
-              <p class="checksum-note">
-                安装版如遇 Windows「已保护你的电脑」提醒，点「<strong>更多信息 → 仍要运行</strong>」。
-              </p>
-              <div class="hint-box">
-                <strong>不用配任何 API 密钥就能先试用：</strong>安装打开后点「手工切题练习」，用内置示例走通切题、录公式、审核入库与导出 PDF。
-              </div>
-            </div>
-
-            <div class="download-card" id="install-cli">
-              <h3>PowerShell 一行命令安装 / 接入 AI Agent</h3>
-              <p>自动获取最新正式版、校验 SHA-256，升级前自动备份本机题库；装好后运行 <code>tiyouju skill</code> 即可让 Agent 接管录题。</p>
-              <div class="code-box">
-                <div class="code-box-head">
-                  <span class="shot-dots" aria-hidden="true"><i></i><i></i><i></i></span>
-                  <span class="code-box-label">Windows PowerShell</span>
+            <div class="features-grid">
+              <article class="feature-card bento-wide">
+                <div class="feature-head">
+                  <span class="feature-icon" aria-hidden="true">
+                    <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round">
+                      <path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z" />
+                      <path d="M14 2v6h6" />
+                      <path d="M8 13h8M8 17h5" />
+                    </svg>
+                  </span>
+                  <span class="feature-tag">免 OCR</span>
                 </div>
-                <div class="code-box-body">
-                  <code id="psInstallCmd">irm https://github.com/CEHNICA/question-bank-card/releases/latest/download/install.ps1 | iex</code>
-                  <button type="button" class="copy-btn" id="copyPsBtn">复制命令</button>
-                </div>
-              </div>
-              <p class="checksum-note">
-                支持查看最新校验文件
-                <a class="inline-link" href="/download/SHA256SUMS.txt" target="_blank" rel="noopener">
-                  <code>SHA256SUMS.txt</code>
-                </a>
-                ；历史版本与完整源码归档也可在
-                <a
-                  class="inline-link"
-                  href="https://github.com/CEHNICA/question-bank-card/releases"
-                  target="_blank"
-                  rel="noopener"
-                >
-                  GitHub Releases
-                </a>
-                核查。
-              </p>
-            </div>
-          </div>
-        </div>
-      </section>
+                <h3>Word 双轨直读</h3>
+                <p>秒提公式与内嵌配图，自动剥离【答案】【解析】并留存原貌 PDF。</p>
+              </article>
 
-      <section class="section section--community">
-        <div class="container">
-          <div class="community-banner">
-            <div>
-              <h2>逛逛「题有据社区」</h2>
-              <p>
-                浏览老师们整理好的数学题包与手写解答，或把你的专题题包分享给更多一线老师。
-              </p>
+              <article class="feature-card bento-narrow">
+                <div class="feature-head">
+                  <span class="feature-icon" aria-hidden="true">
+                    <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round">
+                      <path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z" />
+                      <path d="m9 12 2 2 4-4" />
+                    </svg>
+                  </span>
+                  <span class="feature-tag">防重护库</span>
+                </div>
+                <h3>离线查重 · 变式组</h3>
+                <p>重复原题自动归档多源错解，变式题出卷一键互换。</p>
+              </article>
+
+              <article class="feature-card bento-narrow">
+                <div class="feature-head">
+                  <span class="feature-icon" aria-hidden="true">
+                    <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round">
+                      <rect x="3" y="4" width="18" height="16" rx="2" />
+                      <path d="M12 4v16M7 8h1M7 12h2M16 8h1M16 12h1" />
+                    </svg>
+                  </span>
+                  <span class="feature-tag">正规排版</span>
+                </div>
+                <h3>A3 双栏镜像密封线</h3>
+                <p>自动分节赋分与用题防撞车，预览、PDF、Word 严丝合缝。</p>
+              </article>
+
+              <article class="feature-card bento-wide">
+                <div class="feature-head">
+                  <span class="feature-icon" aria-hidden="true">
+                    <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round">
+                      <circle cx="11" cy="11" r="7" />
+                      <path d="m20 20-3.5-3.5" />
+                    </svg>
+                  </span>
+                  <span class="feature-tag">万题流畅</span>
+                </div>
+                <h3>万题秒搜不卡顿</h3>
+                <p>公式与关键词毫秒命中，虚拟滚动配合 8 层目录树轻松管库。</p>
+              </article>
+
+              <article class="feature-card bento-half">
+                <div class="feature-head">
+                  <span class="feature-icon" aria-hidden="true">
+                    <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round">
+                      <path d="M21 16V8a2 2 0 0 0-1-1.73l-7-4a2 2 0 0 0-2 0l-7 4A2 2 0 0 0 3 8v8a2 2 0 0 0 1 1.73l7 4a2 2 0 0 0 2 0l7-4A2 2 0 0 0 21 16z" />
+                      <path d="m3.3 7 8.7 5 8.7-5M12 22V12" />
+                    </svg>
+                  </span>
+                  <span class="feature-tag">图文精排</span>
+                </div>
+                <h3>图文环绕 · 题包分享</h3>
+                <p>截图自动收白边、左右环绕与图下小字，题包一键分享社区。</p>
+              </article>
+
+              <article class="feature-card bento-half">
+                <div class="feature-head">
+                  <span class="feature-icon" aria-hidden="true">
+                    <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round">
+                      <rect x="4" y="4" width="16" height="16" rx="3" />
+                      <path d="M9 12h6M12 9v6" />
+                    </svg>
+                  </span>
+                  <span class="feature-tag">100% 本地</span>
+                </div>
+                <h3>离线可用 · 每日备份</h3>
+                <p>数据永存自己硬盘，每天自动留存 10 份，恢复只增不减。</p>
+              </article>
             </div>
-            <a class="btn btn-primary" href="https://community.tiyouju.com/" target="_blank" rel="noopener">
-              打开 community.tiyouju.com
-            </a>
           </div>
-        </div>
-      </section>
+        </section>
+
+        <!-- 宣传片同款激光霓虹光环定版 -->
+        <section class="halo-showcase" aria-label="题有据品牌标语">
+          <div class="container halo-center">
+            <div class="neon-halo-ring" aria-hidden="true">
+              <span class="halo-spin"></span>
+              <span class="halo-core"></span>
+            </div>
+            <div class="halo-copy">
+              <p class="halo-eyebrow">LOCAL-FIRST · OPEN SOURCE</p>
+              <div class="halo-brand">题有据 <span class="grad-dark-text">3.2</span></div>
+              <p class="halo-tagline">每一道题，都能回到原卷</p>
+            </div>
+          </div>
+        </section>
+
+        <!-- 04 · 下载安装 -->
+        <section class="section section--dark" id="download">
+          <div class="container">
+            <div class="section-index">04</div>
+            <div class="section-head">
+              <h2>立即体验 <span class="grad-dark-text">题有据</span></h2>
+              <p>Windows 10 / 11（64 位）· 免费开源 · 离线可用。</p>
+            </div>
+
+            <div class="download-grid">
+              <div class="download-card">
+                <h3>图形安装版 &amp; 便携版</h3>
+                <p>免配 API 密钥，安装后可用内置手工练习立即上手。</p>
+                <div class="download-actions">
+                  <a class="btn btn-primary" id="downloadInstallerCardBtn" href="/download/installer">
+                    下载安装版 (Setup.exe)
+                  </a>
+                  <a class="btn btn-secondary" id="downloadPortableCardBtn" href="/download/portable">
+                    便携版 (.zip)
+                  </a>
+                </div>
+                <p class="release-meta" id="downloadCardMeta">
+                  自动同步 GitHub 最新正式版 · 遇系统提示点「更多信息 → 仍要运行」
+                </p>
+              </div>
+
+              <div class="download-card" id="install-cli">
+                <h3>PowerShell 一行安装</h3>
+                <p>自动校验 SHA-256，升级前自动备份本机题库。</p>
+                <div class="code-box">
+                  <div class="code-box-head">
+                    <span class="shot-dots" aria-hidden="true"><i></i><i></i><i></i></span>
+                    <span class="code-box-label">PowerShell</span>
+                  </div>
+                  <div class="code-box-body">
+                    <code id="psInstallCmd">irm https://github.com/CEHNICA/question-bank-card/releases/latest/download/install.ps1 | iex</code>
+                    <button type="button" class="copy-btn" id="copyPsBtn">复制</button>
+                  </div>
+                </div>
+                <p class="checksum-note">
+                  <a class="inline-link" href="/download/SHA256SUMS.txt" target="_blank" rel="noopener">SHA256SUMS.txt</a>
+                  &nbsp;·&nbsp;
+                  <a class="inline-link" href="https://github.com/CEHNICA/question-bank-card/releases" target="_blank" rel="noopener">GitHub Releases</a>
+                </p>
+              </div>
+            </div>
+          </div>
+        </section>
+
+        <section class="section section--community">
+          <div class="container">
+            <div class="community-banner">
+              <div>
+                <h2>题有据社区</h2>
+                <p>逛逛老师们分享的专题题包与手写解答。</p>
+              </div>
+              <a class="btn btn-primary" href="https://community.tiyouju.com/" target="_blank" rel="noopener">
+                前往 community.tiyouju.com
+              </a>
+            </div>
+          </div>
+        </section>
+
+        <footer class="site-footer">
+          <div class="container footer-inner">
+            <div class="footer-brand">
+              <strong>题有据 TiYouJu</strong>
+              <span class="footer-sep" aria-hidden="true">·</span>
+              <span>AGPL-3.0-only</span>
+            </div>
+            <div class="footer-links">
+              <a href="https://community.tiyouju.com/" target="_blank" rel="noopener">题包社区</a>
+              <a href="https://github.com/CEHNICA/question-bank-card" target="_blank" rel="noopener">GitHub</a>
+              <a href="https://github.com/CEHNICA/question-bank-card/blob/main/CHANGELOG.md" target="_blank" rel="noopener">更新记录</a>
+              <a href="https://github.com/CEHNICA/question-bank-card/blob/main/CODE_SIGNING_POLICY.md" target="_blank" rel="noopener">签名策略</a>
+              <a href="https://github.com/CEHNICA/question-bank-card/blob/main/PRIVACY.md" target="_blank" rel="noopener">隐私政策</a>
+            </div>
+          </div>
+          <div class="container footer-signpath">
+            Free code signing provided by SignPath.io, certificate by SignPath Foundation.
+          </div>
+        </footer>
+      </div>
     </main>
-
-    <footer class="site-footer">
-      <div class="container footer-inner">
-        <div class="footer-brand">
-          <strong>题有据 TiYouJu</strong>
-          <span class="footer-sep" aria-hidden="true">·</span>
-          <span>把零散试卷，变成你的私家题库 · 开源协议：AGPL-3.0-only</span>
-        </div>
-        <div class="footer-links">
-          <a href="https://community.tiyouju.com/" target="_blank" rel="noopener">题包社区</a>
-          <a href="https://github.com/CEHNICA/question-bank-card" target="_blank" rel="noopener">GitHub 源码</a>
-          <a href="https://github.com/CEHNICA/question-bank-card/releases" target="_blank" rel="noopener">版本下载</a>
-          <a
-            href="https://github.com/CEHNICA/question-bank-card/blob/main/CHANGELOG.md"
-            target="_blank"
-            rel="noopener"
-          >
-            更新记录
-          </a>
-          <a
-            href="https://github.com/CEHNICA/question-bank-card/blob/main/CODE_SIGNING_POLICY.md"
-            target="_blank"
-            rel="noopener"
-          >
-            Code signing policy
-          </a>
-          <a
-            href="https://github.com/CEHNICA/question-bank-card/blob/main/PRIVACY.md"
-            target="_blank"
-            rel="noopener"
-          >
-            Privacy policy
-          </a>
-        </div>
-      </div>
-      <div class="container" style="margin-top:8px;font-size:12px;color:#64748b;">
-        Free code signing provided by SignPath.io, certificate by SignPath Foundation.
-      </div>
-    </footer>
 
     <div class="lightbox" id="lightbox" role="dialog" aria-modal="true" aria-label="截图放大预览">
       <div class="lightbox-inner">
@@ -757,6 +754,6 @@
       </div>
     </div>
 
-    <script src="app.js?v=5"></script>
+    <script src="app.js?v=6"></script>
   </body>
 </html>

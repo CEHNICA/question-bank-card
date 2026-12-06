@@ -28,6 +28,53 @@
     }
   });
 
+  // ---------- 顶栏随亮/暗两幕自动切换主题 ----------
+  const siteHeader = document.getElementById("siteHeader");
+  const actDark = document.getElementById("actDark");
+  function syncHeaderTheme() {
+    if (!siteHeader || !actDark) return;
+    const darkTop = actDark.getBoundingClientRect().top;
+    siteHeader.classList.toggle("is-dark", darkTop <= 130);
+  }
+  if (siteHeader && actDark) {
+    let ticking = false;
+    const onScroll = () => {
+      if (ticking) return;
+      ticking = true;
+      requestAnimationFrame(() => {
+        syncHeaderTheme();
+        ticking = false;
+      });
+    };
+    window.addEventListener("scroll", onScroll, { passive: true });
+    window.addEventListener("resize", onScroll, { passive: true });
+    syncHeaderTheme();
+  }
+
+  // ---------- 动态词带超宽屏/缩屏自适应无缝填充 ----------
+  const kineticTrack = document.getElementById("kineticTrack");
+  function ensureKineticTrackWidth() {
+    if (!kineticTrack) return;
+    const groups = kineticTrack.querySelectorAll(".kinetic-group");
+    if (groups.length < 2) return;
+    const g0 = groups[0];
+    const g1 = groups[1];
+    if (!g0.dataset.baseHtml) g0.dataset.baseHtml = g0.innerHTML;
+    const baseHtml = g0.dataset.baseHtml;
+    const targetMin = Math.max(window.innerWidth * 1.15, 2400);
+    g0.innerHTML = baseHtml;
+    let copies = 1;
+    while (g0.offsetWidth > 0 && g0.offsetWidth < targetMin && copies < 8) {
+      g0.insertAdjacentHTML("beforeend", baseHtml);
+      copies += 1;
+    }
+    g1.innerHTML = g0.innerHTML;
+  }
+  if (kineticTrack) {
+    ensureKineticTrackWidth();
+    window.addEventListener("resize", ensureKineticTrackWidth, { passive: true });
+  }
+
   // ---------- 滚动渐显 ----------
   const revealEls = document.querySelectorAll(".reveal");
   if ("IntersectionObserver" in window && revealEls.length) {
