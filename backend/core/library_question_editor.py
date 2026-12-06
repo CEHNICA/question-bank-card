@@ -95,12 +95,12 @@ def _figures(publication, question, payload):
         if (
             not isinstance(value, dict)
             or not {"file", "slot"} <= set(value)
-            or set(value) - {"file", "slot", "layout"}
+            or set(value) - {"file", "slot", "layout", "caption"}
             or not isinstance(value["file"], str)
             or not isinstance(value["slot"], str)
             or value["slot"] not in {"stem", *library.OPTION_KEYS}
         ):
-            raise EditorError("配图应提供已有图片 file、题干或选项 slot，以及可选的排法")
+            raise EditorError("配图应提供已有图片 file、题干或选项 slot，以及可选的排法和图下小字")
         layout = value.get("layout")
         if layout is not None and layout not in {"auto", "block", "left", "right"}:
             raise EditorError("配图排法应为自动、整行、左上或右上")
@@ -116,6 +116,15 @@ def _figures(publication, question, payload):
         figure["slot"] = value["slot"]
         if layout is not None:
             figure["layout"] = layout
+        if "caption" in value:
+            try:
+                caption = library.clean_figure_caption(value["caption"])
+            except ValueError as error:
+                raise EditorError(str(error)) from None
+            if caption:
+                figure["caption"] = caption
+            else:
+                figure.pop("caption", None)
         result.append(figure)
         indices.append(index)
     return result, indices

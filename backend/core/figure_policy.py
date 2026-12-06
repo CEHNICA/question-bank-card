@@ -17,6 +17,8 @@ import unicodedata
 from copy import deepcopy
 from decimal import ROUND_HALF_UP, Decimal
 
+from . import figure_ink
+
 BLOCKED_MISSING = "blocked_missing"
 AUTO_EXCLUDED = "auto_excluded"
 CONFLICT = "conflict"
@@ -29,7 +31,7 @@ BLOCKING_STATUSES = {BLOCKED_MISSING, CONFLICT}
 # value lives inside the JSON review so existing databases do not need a schema
 # migration: old automatic decisions can be recognised and rebuilt from the
 # question data already on disk.
-FIGURE_REVIEW_POLICY_VERSION = 14
+FIGURE_REVIEW_POLICY_VERSION = 15
 
 # 「这张候选图印在别题里」的角色写法。严格匹配 q 后跟若干数字，避免把
 # q / qOtherQuestion / q1a 这种坏值也当合法 foreign。
@@ -1031,6 +1033,18 @@ def stored_or_derived_review(question, *, ignored_candidates: list[str] | None =
     return deepcopy(held[1])
 
 
+def _has_active_figure_job(question) -> bool:
+    qid = getattr(question, "pk", None)
+    if qid is None:
+        return False
+    try:
+        from .models import FigureJob
+
+        return FigureJob.objects.filter(question_id=qid, status__in=("queued", "running")).exists()
+    except Exception:  # noqa: BLE001 - pure in-memory SimpleTestCase or mock objects without DB
+        return False
+
+
 def _stored_or_derived_review(question, *, ignored_candidates: list[str] | None = None) -> dict:
     """Return a human decision or the current deterministic automatic decision.
 
@@ -1042,6 +1056,12 @@ def _stored_or_derived_review(question, *, ignored_candidates: list[str] | None 
     """
     stored = question.figure_review if isinstance(getattr(question, "figure_review", None), dict) else {}
     if stored.get("source") == "human" and stored.get("status") in VALID_STATUSES:
+        return stored
+    if (
+        stored.get("source") == "automatic"
+        and "figure_job_pending" in (stored.get("signals") or [])
+        and _has_active_figure_job(question)
+    ):
         return stored
 
     current_figures = list(getattr(question, "figures", None) or [])
@@ -1074,6 +1094,14 @@ def _stored_or_derived_review(question, *, ignored_candidates: list[str] | None 
     ignored_keys = (
         {value for value in raw_ignored if isinstance(value, str)} if isinstance(raw_ignored, list) else set()
     )
+    ink_audit = stored.get("ink_audit") if isinstance(stored.get("ink_audit"), dict) else None
+    raw_restored = stored.get("restored_candidates", [])
+    restored_keys = (
+        sorted({canonical_candidate_key(value) for value in raw_restored if isinstance(value, str) and value})
+        if isinstance(raw_restored, list)
+        else []
+    )
+    ink_excluded = figure_ink.excluded_keys(ink_audit, restored=restored_keys)
     ignored_labels = {
         str(candidate.get("label"))
         for candidate in candidates
@@ -1092,7 +1120,16 @@ def _stored_or_derived_review(question, *, ignored_candidates: list[str] | None 
         # called a bare (1)(2)... list a choice question and the other called it
         # free response.  Honour that saved decision during later policy
         # upgrades without rewriting either raw reading.
-        base_figures = without_automatic_textbook_badges(current_figures)
+        base_figures = [
+            fig
+            for fig in without_automatic_textbook_badges(current_figures)
+            if not (
+                isinstance(fig, dict)
+                and fig.get("source") in {"auto", "mineru_parallel"}
+                and fig.get("slot") not in OPTION_SLOTS
+                and (candidate_key(fig) in ink_excluded or legacy_candidate_key(fig) in ink_excluded)
+            )
+        ]
         if (
             kind in {"single_choice", "multiple_choice"}
             and str(getattr(question, "question_type", "unknown")) == "free_response"
@@ -1113,6 +1150,16 @@ def _stored_or_derived_review(question, *, ignored_candidates: list[str] | None 
             stem=question.stem, options=options, kind=kind, candidates=candidates, assignments=judged
         )
         assignments = validated_layout_assignments(primary, candidates, assignments)
+        for candidate in candidates:
+            if not isinstance(candidate, dict) or candidate.get("label") is None:
+                continue
+            label = str(candidate["label"])
+            if assignments.get(label) in OPTION_SLOTS:
+                continue
+            c_key = candidate_key(candidate)
+            l_key = legacy_candidate_key(candidate)
+            if c_key in ink_excluded or l_key in ink_excluded:
+                assignments[label] = "none"
         assignments.update(dict.fromkeys(ignored_labels, "none"))
         review_figures = repaired_automatic_figures(
             figures=base_figures, candidates=candidates, assignments=assignments
@@ -1148,12 +1195,19 @@ def _stored_or_derived_review(question, *, ignored_candidates: list[str] | None 
         )
 
     derived.update(_validated_layout_diagnostics(primary, candidates, stored))
+    if ink_audit:
+        derived["ink_audit"] = deepcopy(ink_audit)
+    if restored_keys:
+        derived["restored_candidates"] = restored_keys
     if (
         stored.get("source") == "automatic"
         and stored.get("status") in VALID_STATUSES
         and stored.get("policy_version") == FIGURE_REVIEW_POLICY_VERSION
         and stored.get("input_hash") == derived.get("input_hash")
-        and all(stored.get(key) == derived.get(key) for key in ("assignment_evidence", "assignment_conflicts"))
+        and all(
+            stored.get(key) == derived.get(key)
+            for key in ("assignment_evidence", "assignment_conflicts", "ink_audit", "restored_candidates")
+        )
     ):
         return stored
 
@@ -1209,6 +1263,13 @@ def persist_automatic_review_upgrades(questions) -> dict[str, int]:
         if str(getattr(question, "state", "") or "") not in {"green", "yellow"}:
             stats["state_skipped"] += 1
             continue
+        if (
+            stored.get("source") == "automatic"
+            and "figure_job_pending" in (stored.get("signals") or [])
+            and _has_active_figure_job(question)
+        ):
+            stats["unchanged"] += 1
+            continue
 
         before_review = deepcopy(stored)
         before_flags = deepcopy(getattr(question, "flags", None) or [])
@@ -1236,6 +1297,24 @@ def persist_automatic_review_upgrades(questions) -> dict[str, int]:
             else (primary.get("figures") or {}),
         )
         assignments = validated_layout_assignments(primary, candidates, assignments)
+        ink_audit = stored.get("ink_audit") if isinstance(stored.get("ink_audit"), dict) else None
+        raw_restored = stored.get("restored_candidates", [])
+        restored_keys = (
+            [canonical_candidate_key(value) for value in raw_restored if isinstance(value, str) and value]
+            if isinstance(raw_restored, list)
+            else []
+        )
+        ink_excluded = figure_ink.excluded_keys(ink_audit, restored=restored_keys)
+        for candidate in candidates:
+            if not isinstance(candidate, dict) or candidate.get("label") is None:
+                continue
+            label = str(candidate["label"])
+            if assignments.get(label) in OPTION_SLOTS:
+                continue
+            c_key = candidate_key(candidate)
+            l_key = legacy_candidate_key(candidate)
+            if c_key in ink_excluded or l_key in ink_excluded:
+                assignments[label] = "none"
         raw_ignored = stored.get("ignored_candidates", [])
         ignored_keys = set(raw_ignored) if isinstance(raw_ignored, list) else set()
         assignments.update(
@@ -1247,8 +1326,18 @@ def persist_automatic_review_upgrades(questions) -> dict[str, int]:
                 and candidate_key(candidate) in ignored_keys
             }
         )
+        clean_before = [
+            fig
+            for fig in before_figures
+            if not (
+                isinstance(fig, dict)
+                and fig.get("source") in {"auto", "mineru_parallel"}
+                and fig.get("slot") not in OPTION_SLOTS
+                and (candidate_key(fig) in ink_excluded or legacy_candidate_key(fig) in ink_excluded)
+            )
+        ]
         repaired_figures = repaired_automatic_figures(
-            figures=before_figures, candidates=candidates, assignments=assignments
+            figures=clean_before, candidates=candidates, assignments=assignments
         )
         if repaired_figures != before_figures:
             question.figures = repaired_figures
@@ -1294,6 +1383,8 @@ FLAG_SHARED_FIGURE = "原卷注明多道题共用配图，已补入对应题卡�
 FLAG_OPTION_ASSIGNMENT_CONFLICT = "印刷选项标签与识读的配图归属不一致，请核对对应选项"
 FLAG_WITHDRAWN_FIGURE = "自动撤下了疑似手写的配图（整幅没有一笔印刷内容）；若原卷确实印了这张图，请点“配图”框回来"
 FLAG_DOUBTFUL_FIGURE = "这张配图整幅没有一笔印刷内容，像是学生写上去的；请确认要不要删掉"
+FLAG_UNCERTAIN_FIGURE_INK = "有配图来源不太确定（难以区分印刷还是手写），请对照原卷核对"
+FLAG_AUTO_EXCLUDED_HANDWRITTEN = "已自动过滤疑似手写草稿的候选图；若原卷确有此图，可在配图记录中一键恢复"
 FLAG_SLOTTED_NON_CHOICE = (
     "这不是选择题，但有配图被分到 A/B/C/D 选项里，成品卷上会凭空印出这些字母；"
     "请把这些图改挂到题干下，或把本题改成选择题"
@@ -1307,6 +1398,8 @@ DECISION_FLAGS = frozenset(
         FLAG_OPTION_ASSIGNMENT_CONFLICT,
         FLAG_WITHDRAWN_FIGURE,
         FLAG_DOUBTFUL_FIGURE,
+        FLAG_UNCERTAIN_FIGURE_INK,
+        FLAG_AUTO_EXCLUDED_HANDWRITTEN,
     }
 )
 

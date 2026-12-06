@@ -39,7 +39,7 @@ OneNote 步骤批改与同页追加建议见 [专项技能](onenote-review/SKILL
 | `cards <试卷> [--filter F]` | 列出题卡和疑点。F 可以是 `todo`（需逐题核对）、`green`（识读完成、未通过）、`approved`、`ai`（AI 通过）、`human`（人工通过）、`all` |
 | `show <试卷> <题号> [--out 文件夹] [--no-images]` | 一道题的全部信息，原卷截图、候选图编号截图、配图都存成 PNG |
 | `fix <试卷> <题号> [--stem 文字 \| --stem-file 文件] [--option A=内容]… [--clear-option E]… [--type T] [--origin 题源] [--section 章节] [--answer 文字] [--analysis 文字] [--force]` | 改字。没写的部分保持原样。`--stem -` 从标准输入读。只写 `--type` 时只改题型；只写 `--section` 时只改章节目录 |
-| `figures <试卷> <题号> (--use 1[:slot],… \| --keep \| --none) [--force]` | 配图。slot 是 `stem` 或 `A`–`E`，不写就是 `stem` |
+| `figures <试卷> <题号> (--use 1[:slot],… \| --keep \| --none) [--caption 1=甲图]… [--force]` | 配图。slot 是 `stem` 或 `A`–`E`，不写就是 `stem`；`--caption` 设图下小字（`--keep` 按 1 起算配图序号，`1=` 清空） |
 | `approve <试卷> <题号>…` / `approve <试卷> --green` | 打勾，记为 AI 通过。`--green` 一起通过识读完成的绿卡；仍须逐题对照原卷 |
 | `unapprove <试卷> <题号>` | 撤销 AI 打的勾。人工通过的不能撤 |
 | `reread <试卷> <题号> [--force]` | 让软件的读题模型重读一道题 |
@@ -287,7 +287,7 @@ tiyouju folders undo --json
 - `read_cut_questions(paper, cards, wait=false)`：把原图题卡提交给软件内置看图模型进行识读。
 - `list_cards(paper, filter, summary)`、`show_card(paper, card)`：返回文字，以及原卷截图（有候选图时是编号截图）和配图；`summary=true` 只返回统计摘要
 - `fix_card(paper, card, stem, options, type, answer, analysis, origin, section)`：`options` 里值为空字符串，表示删掉这个选项；`section` 设置章节小节目录
-- `set_figures(paper, card, use | keep | none)`
+- `set_figures(paper, card, use | keep | none, captions)`：`captions` 可选，为编号到图下小字的映射，如 `{"1": "甲图"}`
 - `approve_cards(paper, cards | green)`、`unapprove_card(paper, card)`、`reread_card(paper, card)`
 - `publish_paper(paper)`、`library_stats(paper)`、`search_library(keywords, paper, type, review, answer, tag, sort, offset, exclude_used_days, has_analysis, untagged, limit)`
 - `locate_question(ref)`、`get_question_detail(ref)`、`list_tags(kind)`、`scan_duplicates()`、`bind_variants(question_ids)`、`unbind_variant(question_id)`

@@ -1387,13 +1387,7 @@ PRINTED_TEXT_PROMPT = """这块范围里有没有印刷出来的内容？
 只回答「有」或「没有」。不要解释。"""
 
 
-def has_printed_text(engine: Engine, image_url: str) -> bool | None:
-    """这块范围里有没有印刷出来的内容；``None`` 是没判出来。
-
-    判不出来时不能往「手写」那边倒：猜错一次，印刷题就会被说成手写题，
-    老师照着提示去手写誊录，反而把一道本来读得出来的题弄坏。
-    """
-    raw = chat(engine, PRINTED_TEXT_PROMPT, [image_url], max_tokens=20)
+def _parse_printed_yes_no(raw: str) -> bool | None:
     raw = re.sub(r"<think>.*?</think>", "", str(raw or ""), flags=re.S).strip()
     first = raw.split("\n")[0].strip() if raw else ""
     if not first:
@@ -1403,6 +1397,76 @@ def has_printed_text(engine: Engine, image_url: str) -> bool | None:
     if "有" in first:
         return True
     return None
+
+
+def has_printed_text(engine: Engine, image_url: str) -> bool | None:
+    """这块范围里有没有印刷出来的内容；``None`` 是没判出来。
+
+    判不出来时不能往「手写」那边倒：猜错一次，印刷题就会被说成手写题，
+    老师照着提示去手写誊录，反而把一道本来读得出来的题弄坏。
+    """
+    return _parse_printed_yes_no(chat(engine, PRINTED_TEXT_PROMPT, [image_url], max_tokens=20))
+
+
+FIGURE_PRINTED_INK_PROMPT = """这是一张单独裁出来的候选配图（图外没有任何程序边框）。请判断这张图里有没有一笔印刷出来的内容？
+判断标准很硬：只要有任何一个印刷出来的元素——印刷线条、几何图形、坐标轴、刻度、印刷字母 A B C D、印刷数字、表格边框、照片——就算「有」，哪怕上面还压着学生用铅笔写的字、辅助线或答案。
+整张图从头到尾都是学生手写算式、草稿、涂画、划线，一笔印刷内容都没有，才算「没有」。
+
+只回答「有」或「没有」。不要解释。"""
+
+
+def figure_has_printed_ink(engine: Engine, image_url: str) -> bool | None:
+    """单张干净裁图里是否至少有一笔印刷内容；``None`` 表示无法判断。"""
+    return _parse_printed_yes_no(chat(engine, FIGURE_PRINTED_INK_PROMPT, [image_url], max_tokens=20))
+
+
+def classify_candidate_ink_prompt(count: int) -> str:
+    """批量逐张区分印刷图与手写草稿；不带题干文字，避免把草稿带偏。"""
+    return (
+        f"下面是从同一道题范围内裁下来的 {count} 张候选图。每张图上方灰白标题条里的「图 1」「图 2」等是程序标注，不算图片内容。\n"
+        "请逐张只看图片本身，判断它是「印刷」「手写」还是「不确定」：\n"
+        "- 印刷：包含任何正式印刷的几何图、函数图象、数轴、刻度、坐标网格、印刷字母或数字、表格边框、照片等。"
+        "印刷图上被学生用铅笔/红笔写了答案、画了辅助线或批注，仍然算「印刷」。\n"
+        "- 手写：整张图都是学生手写算式、演算草稿、涂画或随手画的草图，一笔印刷内容都没有。\n"
+        "- 不确定：图太糊、过小或实在看不清。\n\n"
+        "请逐张输出编号和结论，每张一行，只用下面格式：\n"
+        "1=印刷\n"
+        "2=手写\n"
+        "3=不确定\n"
+        "不要解释。"
+    )
+
+
+_INK_VERDICT_MAP = {"印刷": "printed", "手写": "handwritten", "不确定": "uncertain"}
+
+
+def parse_candidate_ink(raw: str, count: int) -> dict[int, str] | None:
+    """解析批量墨迹分类输出；缺失或互相矛盾的编号安全落为 ``uncertain``。"""
+    if count < 1:
+        return None
+    text = re.sub(r"<think>.*?</think>", "", str(raw or ""), flags=re.S)
+    text = re.sub(r"^\s*```[a-zA-Z]*\s*|\s*```\s*$", "", text.strip(), flags=re.M)
+    parsed: dict[int, str] = {}
+    for num_text, label_text in re.findall(r"(?:图\s*)?(\d{1,2})\s*[=＝:：]\s*(印刷|手写|不确定)", text):
+        index = int(num_text)
+        if not 1 <= index <= count:
+            continue
+        verdict = _INK_VERDICT_MAP[label_text]
+        if index in parsed and parsed[index] != verdict:
+            parsed[index] = "uncertain"
+        else:
+            parsed.setdefault(index, verdict)
+    if not parsed:
+        return None
+    return {index: parsed.get(index, "uncertain") for index in range(1, count + 1)}
+
+
+def classify_candidate_ink(engine: Engine, image_url: str, count: int) -> dict[int, str] | None:
+    """对一批最多 4 张候选图做逐张墨迹分类；``None`` 表示答复不可解析。"""
+    if count < 1:
+        return None
+    raw = chat(engine, classify_candidate_ink_prompt(count), [image_url], max_tokens=200)
+    return parse_candidate_ink(raw, count)
 
 
 HANDWRITING_RULES = """你是数学资料誊录员。这块内容整块都是手写的（老师写在纸上或白板上、板书、草稿、拍照），没有印刷文字。请把上面的手写内容誊录成文字：

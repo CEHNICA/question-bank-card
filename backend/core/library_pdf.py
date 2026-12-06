@@ -624,6 +624,7 @@ def _html_document(captured, title, options):
                 {
                     "slot": image["slot"],
                     "file": "data:image/png;base64," + base64.b64encode(image["bytes"]).decode("ascii"),
+                    **({"caption": image["caption"]} if image.get("caption") else {}),
                 }
                 for image in item["images"]
             ]
@@ -635,7 +636,11 @@ def _html_document(captured, title, options):
                 "selected": item["selected"] if options["document"] != "questions" else {},
                 "solution_images": [
                     {
-                        **{key: image[key] for key in ("position", "paragraph", "display_width", "layout") if key in image},
+                        **{
+                            key: image[key]
+                            for key in ("position", "paragraph", "display_width", "layout")
+                            if key in image
+                        },
                         "file": "data:image/png;base64," + base64.b64encode(image["bytes"]).decode("ascii"),
                     }
                     for image in item.get("solution_images", [])

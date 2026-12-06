@@ -1041,6 +1041,11 @@ def _images(publication, where):
                     "size": size,
                     "name": name,
                     "sha256": digest,
+                    **(
+                        {"caption": caption}
+                        if (not image_body and (caption := library._optional_figure_caption(figure)))
+                        else {}
+                    ),
                 }
             )
         except (OSError, ValueError, SyntaxError, Image.DecompressionBombError, Image.DecompressionBombWarning):
@@ -2991,6 +2996,24 @@ def _option_cell_usable_mm(columns, text_width_mm=PREVIEW_TEXT_WIDTH_MM, size=12
     return _option_column_width_mm(columns, text_width_mm) - _option_label_indent_mm(letter, size)
 
 
+def _write_figure_caption(container, caption: str, alignment=None, *, indent_mm=None, space_after_pt: int = 2):
+    """在单张配图紧下方写入可选小字（空字符串绝不调用此函数）。"""
+    from docx.shared import Mm, Pt
+
+    paragraph = container.add_paragraph()
+    if indent_mm is not None:
+        paragraph.paragraph_format.left_indent = Mm(indent_mm)
+    if alignment is not None:
+        paragraph.alignment = alignment
+    fmt = paragraph.paragraph_format
+    fmt.space_before = Pt(2)
+    fmt.space_after = Pt(space_after_pt)
+    fmt.keep_together = True
+    run = paragraph.add_run(caption)
+    _font(run, 9, color="64748b")
+    return paragraph
+
+
 def _write_images(
     document,
     item,
@@ -3072,6 +3095,10 @@ def _write_images(
             )
         paragraph.add_run().add_picture(io.BytesIO(image["bytes"]), width=Mm(paper), height=Mm(height * paper / width))
         paragraph.paragraph_format.keep_together = True
+        caption = str(image.get("caption") or "").strip()
+        if caption:
+            paragraph.paragraph_format.keep_with_next = True
+            _write_figure_caption(document, caption, paragraph.alignment, indent_mm=indent_mm, space_after_pt=2)
 
 
 def _write_figure_rows(document, pictures, lines, align="center", widths=None, text_width_mm=PREVIEW_TEXT_WIDTH_MM):
@@ -3233,6 +3260,10 @@ def _write_figure_line(document, pictures, text_width_mm=PREVIEW_TEXT_WIDTH_MM, 
             io.BytesIO(image["bytes"]), width=Mm(width_mm * fit), height=Mm(height_mm * fit)
         )
         paragraph.paragraph_format.keep_together = True
+        caption = str(image.get("caption") or "").strip()
+        if caption:
+            paragraph.paragraph_format.keep_with_next = True
+            _write_figure_caption(cell, caption, paragraph.alignment, space_after_pt=0)
     for row in table.rows:
         row._tr.get_or_add_trPr().append(OxmlElement("w:cantSplit"))
 
@@ -3471,9 +3502,7 @@ def _write_solution_panel(document, item, size, blocks_list, image, width_mm, he
         figure_paragraph.paragraph_format.right_indent = Mm(gap_mm)
     else:
         figure_paragraph.paragraph_format.left_indent = Mm(gap_mm)
-    figure_paragraph.add_run().add_picture(
-        io.BytesIO(image["bytes"]), width=Mm(width_mm), height=Mm(height_mm)
-    )
+    figure_paragraph.add_run().add_picture(io.BytesIO(image["bytes"]), width=Mm(width_mm), height=Mm(height_mm))
 
     # Tables have no paragraph margin.  A 1pt trailing paragraph carries the
     # block's bottom spacing without adding a visible blank line.
@@ -3631,15 +3660,7 @@ def _write_solution(
                 + (PREVIEW_SOLUTION_LINE_BOX_COMPENSATION_PT if index == 0 else 0.0)
             )
             last[0] = _write_solution_panel(
-                document,
-                item,
-                size,
-                parts[panel_start:panel_end],
-                panel[0],
-                panel[3],
-                panel[4],
-                indent,
-                column,
+                document, item, size, parts[panel_start:panel_end], panel[0], panel[3], panel[4], indent, column
             )
             pending[0] = PREVIEW_SOLUTION_PARAGRAPH_MARGIN_PT
             for cursor in range(panel_start, panel_end):
@@ -4127,6 +4148,19 @@ def _pagination(document, start, mode, size):
         short_caption = bool(plain and len(plain) <= 40 and width_mm <= 178)
         if lead_only or (short_caption and next_visual):
             element.get_or_add_pPr().find(qn("w:keepNext")).set(qn("w:val"), "1")
+            continue
+        # 配图段落与其紧跟的图下小字保持同页，避免图片留在页尾而小字掉到下一页。
+        if element.findall(".//" + qn("w:drawing")) and next_element.tag == qn("w:p"):
+            color = next_element.find(".//" + qn("w:rPr") + "/" + qn("w:color"))
+            sz = next_element.find(".//" + qn("w:rPr") + "/" + qn("w:sz"))
+            if (
+                color is not None
+                and str(color.get(qn("w:val")) or "").upper() == "64748B"
+                and sz is not None
+                and sz.get(qn("w:val")) == "18"
+                and not next_element.findall(".//" + qn("w:drawing"))
+            ):
+                element.get_or_add_pPr().find(qn("w:keepNext")).set(qn("w:val"), "1")
 
 
 def _answer_space_groups(millimetres, plan):

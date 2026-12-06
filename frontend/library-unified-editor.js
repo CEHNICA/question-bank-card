@@ -87,7 +87,12 @@
         ? []
         : (record.questionFigures || [])
           .filter((item) => !item.removed)
-          .map((item) => ({ file: item.file, slot: item.slot, layout: item.layout || "auto" }));
+          .map((item) => ({
+            file: item.file,
+            slot: item.slot,
+            layout: item.layout || "auto",
+            caption: String(item.caption || "").trim()
+          }));
       return {
         body_mode: bodyMode,
         question_type: qType,
@@ -192,7 +197,7 @@
 
       if (controls.figureManager) {
         controls.figureManager.hidden = !(record.questionFigures || []).length || isSourceImage;
-        for (const el of controls.figureManager.querySelectorAll?.("select, button") || []) {
+        for (const el of controls.figureManager.querySelectorAll?.("select, button, input") || []) {
           el.disabled = busy || !record.questionEditable;
         }
       }
@@ -256,7 +261,13 @@
       const bodyMode = controls.modeSelect.value || record.bodyMode || "text";
       const activeFigs = (record.questionFigures || [])
         .filter((fig) => !fig.removed)
-        .map((fig) => ({ ...fig.raw, slot: fig.slot, layout: fig.layout || "auto" }));
+        .map((fig) => {
+          const cap = String(fig.caption || "").trim();
+          const next = { ...fig.raw, slot: fig.slot, layout: fig.layout || "auto" };
+          if (cap) next.caption = cap;
+          else delete next.caption;
+          return next;
+        });
       const previewContent = {
         body_mode: bodyMode,
         question_images: record.questionImages || [],
@@ -367,7 +378,18 @@
           refreshAllSync();
         });
 
-        row.append(img, select, layout, toggleBtn);
+        const captionInput = node("input", "editor-figure-caption");
+        captionInput.type = "text";
+        captionInput.maxLength = 80;
+        captionInput.value = fig.caption || "";
+        captionInput.placeholder = "图下小字（可选，留空不显示）";
+        captionInput.setAttribute("aria-label", `题目配图 ${index + 1} 图下小字`);
+        captionInput.addEventListener("input", () => {
+          fig.caption = captionInput.value;
+          refreshAllSync();
+        });
+
+        row.append(img, select, layout, toggleBtn, captionInput);
         box.append(row);
       });
     }
@@ -1991,6 +2013,7 @@
         url: fig.url || "",
         slot: fig.slot || "stem",
         layout: fig.layout || "auto",
+        caption: typeof fig.caption === "string" ? fig.caption : "",
         removed: false,
         raw: fig
       }));
@@ -2007,7 +2030,14 @@
         options: bodyMode === "source_image" ? {} : Object.fromEntries(
           OPTION_KEYS.map((k) => [k, String(options[k] ?? "")]).filter(([, v]) => v.trim())
         ),
-        figures: bodyMode === "source_image" ? [] : questionFigures.map((f) => ({ file: f.file, slot: f.slot, layout: f.layout || "auto" }))
+        figures: bodyMode === "source_image"
+          ? []
+          : questionFigures.map((f) => ({
+            file: f.file,
+            slot: f.slot,
+            layout: f.layout || "auto",
+            caption: String(f.caption || "").trim()
+          }))
       };
 
       const solResponse = solBody || {};
@@ -2218,6 +2248,7 @@
               url: fig.url || "",
               slot: fig.slot || "stem",
               layout: fig.layout || "auto",
+              caption: typeof fig.caption === "string" ? fig.caption : "",
               removed: false,
               raw: fig
             }));
@@ -2233,7 +2264,12 @@
               : Object.fromEntries(OPTION_KEYS.map((k) => [k, String(targetRecord.originalOptions[k] ?? "")]).filter(([, v]) => v.trim())),
             figures: targetRecord.bodyMode === "source_image"
               ? []
-              : targetRecord.questionFigures.map((f) => ({ file: f.file, slot: f.slot, layout: f.layout || "auto" }))
+              : targetRecord.questionFigures.map((f) => ({
+                file: f.file,
+                slot: f.slot,
+                layout: f.layout || "auto",
+                caption: String(f.caption || "").trim()
+              }))
           });
 
           addSavedField("figures", beforeQuestion.figures, JSON.parse(targetRecord.questionBaseline).figures);

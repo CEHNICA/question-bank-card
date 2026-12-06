@@ -110,6 +110,8 @@ _FIXED_CSS = (
     "#shotSource .qb-figure{margin:0;display:inline-block}"
     "#shotSource .qb-figure img{display:block;max-width:240px!important;max-height:180px!important;width:auto!important;height:auto!important;object-fit:contain;mix-blend-mode:multiply}"
     "#shotSource .qb-option .qb-figure img{max-width:140px!important;max-height:105px!important}"
+    "#shotSource .qb-figure-caption{margin:4px 0 0;font-size:10.5pt;line-height:1.35;color:#64748b;text-align:center;"
+    "width:0;min-width:100%;box-sizing:border-box;word-break:break-word;overflow-wrap:anywhere}"
     "#shotSource .qb-question-image img{max-width:100%!important;max-height:none!important;height:auto!important}"
 )
 
@@ -441,7 +443,8 @@ def _cache_path(publication, mode="separated") -> Path:
     cache_dir = Path(settings.DATA_ROOT) / "cache" / "clipboard"
     cache_dir.mkdir(parents=True, exist_ok=True)
     updated_str = publication.updated_at.isoformat() if getattr(publication, "updated_at", None) else ""
-    raw_key = f"{publication.id}:{updated_str}:{mode}:{RENDER_WIDTH}:{RENDER_SCALE}:v3_pad56"
+    content_hash = getattr(publication, "content_hash", "") or ""
+    raw_key = f"{publication.id}:{updated_str}:{content_hash}:{mode}:{RENDER_WIDTH}:{RENDER_SCALE}:v4_caption"
     digest = hashlib.sha256(raw_key.encode("utf-8")).hexdigest()
     return cache_dir / f"{digest}.png"
 
@@ -496,6 +499,7 @@ def _collect(publication, mode="separated"):
                 "width": image["size"][0],
                 "height": image["size"][1],
                 "slot": image.get("slot", "stem"),
+                **({"caption": image["caption"]} if image.get("caption") else {}),
             }
             for image in images
         ]

@@ -3,6 +3,18 @@
 这里记录源码改动；可下载安装包的版本以 [Releases](https://github.com/CEHNICA/question-bank-card/releases) 为准。
 
 
+## 3.2.0
+
+**手写草稿两阶段自动过滤并支持一键恢复；有图题卡文字先出、配图改由持久化 `FigureJob` 后台队列处理；新增可选“图下小字（`figure.caption`）”。**
+
+- 说明：[3.2.0 更新说明](docs/release-notes-v3.2.0.md)
+
+- **手写配图两阶段自动过滤（Phase 1）**：`imaging.figure_batch_sheets()` 采用 3–4 张无蓝框外置顶部编号干净拼条（宽图自动纵向堆叠），`figure_ink.classify_candidates()` 先批次初筛再对疑为手写者做单张放大独立二审，仅两次均确认为纯手写时自动剔除，覆盖自动认领、`mineru_parallel` 与几何检查全通道；选择题选项槽受保护，混合框不误删；`FIGURE_REVIEW_POLICY_VERSION` 升至 `15`，防止策略升级复活已过滤手写；题卡与放大预览新增折叠恢复面板及 `POST /api/questions/<id>/restore-ink-figure` 一键恢复（`QB_FIGURE_INK_AUTO_EXCLUDE=0` 可关闭）。
+- **文字先出 + 持久化后台队列 `FigureJob`（Phase 2）**：新增 `FigureJob` 模型及数据库迁移 `0037_figurejob`、worker 独立 `figure_job_lane` 与启动中断恢复。含候选图的题卡先交出题干与选项，老师编辑文字不被后台配图覆盖；纯文字题创建 0 任务；处理中拦截通过与入库，提供「手动框图 / 确认无图」随时取消接管、失败一键「重试配图」、指数退避（5s/20s/60s）、配额耗尽同卷暂停与 `/api/papers/<id>/figure-jobs` 轻量轮询（`QB_ASYNC_FIGURE_JOBS=0` 可退回同步模式）。
+- **可选图下小字 `figure.caption`（Phase 3）**：支持最多 80 字可选图注；留空不写入快照与 `content_hash`，不渲染 DOM、不占 Word 段落/间距；非空时在审核卡、Eagle 工作台、A4 预览、PDF、Word（含紧凑分页同页锁定）、剪贴板与 OneNote 一致展示并按图宽折行；审核配图窗、题库统一/独立编辑器、CLI `figures --caption` 与 MCP `set_figures.captions` 全线支持。
+- 回归：前端 752 项、后端配图与导出相关 388 项、打包与桌面工具链 202 项全部通过。
+
+
 ## 3.1.0
 
 **解析图和题干图可以放到右上/左上环绕，尺寸可直接调；纸面用左文右图的双栏面板，截图先收白边。**

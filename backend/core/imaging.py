@@ -388,6 +388,175 @@ def figure_strip(page_loader, figures: list[dict]) -> Image.Image | None:
     return canvas
 
 
+CLEAN_CROP_PAD_RATIO = 0.01
+CLEAN_CROP_MAX_PAD_PX = 8
+INK_BATCH_SIZE = 4
+INK_BATCH_WIDE_RATIO = 3.5
+INK_BATCH_MAX_SIDE = 1800
+INK_BATCH_HEADER_PX = 36
+INK_BATCH_GAP_PX = 18
+
+
+def crop_candidate_clean(
+    page_loader,
+    figure: dict,
+    *,
+    pad_ratio: float = CLEAN_CROP_PAD_RATIO,
+    max_pad_px: int = CLEAN_CROP_MAX_PAD_PX,
+    min_short_side: int = 0,
+    max_zoom: float = 3.0,
+) -> Image.Image | None:
+    """干净裁出单张候选图：极小留白、不画蓝框、不压编号、不触发 56px 外扩。"""
+    if not isinstance(figure, dict):
+        return None
+    box_in_page = _croppable(figure.get("bbox"))
+    if box_in_page is None:
+        return None
+    try:
+        page = page_loader(figure.get("page_idx"))
+        width, height = page.size
+    except (LookupError, AttributeError, TypeError, ValueError, OSError):
+        return None
+    x0, y0, x1, y1 = box_in_page
+    px0 = max(0, min(width - 1, math.floor(x0 * width / 1000)))
+    py0 = max(0, min(height - 1, math.floor(y0 * height / 1000)))
+    px1 = max(1, min(width, math.ceil(x1 * width / 1000)))
+    py1 = max(1, min(height, math.ceil(y1 * height / 1000)))
+    if px1 <= px0 or py1 <= py0:
+        return None
+    pad_x = min(max_pad_px, max(1, round((px1 - px0) * pad_ratio))) if max_pad_px > 0 else 0
+    pad_y = min(max_pad_px, max(1, round((py1 - py0) * pad_ratio))) if max_pad_px > 0 else 0
+    crop_box = (max(0, px0 - pad_x), max(0, py0 - pad_y), min(width, px1 + pad_x), min(height, py1 + pad_y))
+    if crop_box[2] <= crop_box[0] or crop_box[3] <= crop_box[1]:
+        return None
+    try:
+        crop = page.crop(crop_box).convert("RGB")
+    except (AttributeError, TypeError, ValueError, OSError):
+        return None
+    if min_short_side > 0 and min(crop.width, crop.height) < min_short_side:
+        factor = min(max_zoom, min_short_side / max(1, min(crop.width, crop.height)))
+        if max(crop.width, crop.height) * factor > INK_BATCH_MAX_SIDE:
+            factor = INK_BATCH_MAX_SIDE / max(1, max(crop.width, crop.height))
+        if factor > 1.02:
+            crop = crop.resize(
+                (max(1, round(crop.width * factor)), max(1, round(crop.height * factor))), Image.Resampling.LANCZOS
+            )
+    return crop
+
+
+def _render_batch_sheet(tiles: list[tuple[dict, Image.Image]], *, layout: str) -> dict:
+    gap = INK_BATCH_GAP_PX
+    header_h = INK_BATCH_HEADER_PX
+    font = _font(max(18, header_h - 14))
+    count = len(tiles)
+    if layout == "stack":
+        cols, rows = 1, count
+        max_cell_w = INK_BATCH_MAX_SIDE - 2 * gap
+        max_cell_h = max(160, (INK_BATCH_MAX_SIDE - gap * (rows + 1) - rows * header_h) // rows)
+    elif count <= 2:
+        cols, rows = count, 1
+        max_cell_w = max(240, (INK_BATCH_MAX_SIDE - gap * (cols + 1)) // cols)
+        max_cell_h = INK_BATCH_MAX_SIDE - 2 * gap - header_h
+    else:
+        cols, rows = 2, 2
+        max_cell_w = max(240, (INK_BATCH_MAX_SIDE - gap * (cols + 1)) // cols)
+        max_cell_h = max(200, (INK_BATCH_MAX_SIDE - gap * (rows + 1) - rows * header_h) // rows)
+
+    fitted: list[tuple[dict, Image.Image]] = []
+    for candidate, tile in tiles:
+        scale_down = min(1.0, max_cell_w / max(1, tile.width), max_cell_h / max(1, tile.height))
+        min_target_w = min(max_cell_w, 360)
+        min_target_h = min(max_cell_h, 240)
+        scale_up = min(3.0, max_cell_w / max(1, tile.width), max_cell_h / max(1, tile.height))
+        scale = scale_up if tile.width < min_target_w and tile.height < min_target_h and scale_up > 1.05 else scale_down
+        if abs(scale - 1.0) > 0.02:
+            tile = tile.resize(
+                (max(1, round(tile.width * scale)), max(1, round(tile.height * scale))), Image.Resampling.LANCZOS
+            )
+        fitted.append((candidate, tile))
+
+    col_widths = [0] * cols
+    row_heights = [0] * rows
+    for idx, (_candidate, tile) in enumerate(fitted):
+        r, c = divmod(idx, cols)
+        col_widths[c] = max(col_widths[c], tile.width, 160)
+        row_heights[r] = max(row_heights[r], tile.height + header_h)
+
+    canvas_w = sum(col_widths) + gap * (cols + 1)
+    canvas_h = sum(row_heights) + gap * (rows + 1)
+    canvas = Image.new("RGB", (canvas_w, canvas_h), "white")
+    draw = ImageDraw.Draw(canvas)
+
+    items = []
+    y_offsets = []
+    y_cursor = gap
+    for r in range(rows):
+        y_offsets.append(y_cursor)
+        y_cursor += row_heights[r] + gap
+    x_offsets = []
+    x_cursor = gap
+    for c in range(cols):
+        x_offsets.append(x_cursor)
+        x_cursor += col_widths[c] + gap
+
+    for idx, (candidate, tile) in enumerate(fitted, 1):
+        r, c = divmod(idx - 1, cols)
+        cell_x = x_offsets[c]
+        cell_y = y_offsets[r]
+        cell_w = col_widths[c]
+        # 编号写在图外独立浅灰标题条上，不压原图、不画蓝框。
+        draw.rectangle([cell_x, cell_y, cell_x + cell_w - 1, cell_y + header_h - 1], fill=(241, 245, 249))
+        draw.line([(cell_x, cell_y + header_h - 1), (cell_x + cell_w - 1, cell_y + header_h - 1)], fill=(203, 213, 225))
+        draw.text(
+            (cell_x + 10, cell_y + max(2, (header_h - font.size) // 2 - 1)), f"图 {idx}", fill=(15, 23, 42), font=font
+        )
+        paste_x = cell_x + (cell_w - tile.width) // 2
+        paste_y = cell_y + header_h + 2
+        canvas.paste(tile, (paste_x, paste_y))
+        items.append({"index": idx, "label": str(candidate.get("label") or ""), "candidate": candidate})
+
+    return {"image": canvas, "items": items, "layout": layout}
+
+
+def _balanced_chunks(items: list, max_size: int) -> list[list]:
+    """把候选均匀分成不超过 ``max_size`` 的批次（例如 10 -> 4 + 3 + 3，避免出现孤零零的 1 张尾批）。"""
+    total = len(items)
+    if total == 0:
+        return []
+    batches = math.ceil(total / max_size)
+    base, extra = divmod(total, batches)
+    chunks: list[list] = []
+    cursor = 0
+    for idx in range(batches):
+        size = base + (1 if idx < extra else 0)
+        chunks.append(items[cursor : cursor + size])
+        cursor += size
+    return chunks
+
+
+def figure_batch_sheets(page_loader, candidates: list[dict], *, batch_size: int = INK_BATCH_SIZE) -> list[dict]:
+    """按 3–4 张分批拼出带外部白边编号的候选图；超宽扁图自动改为竖排，防止缩放压糊。"""
+    step = max(1, min(4, int(batch_size or INK_BATCH_SIZE)))
+    normal: list[tuple[dict, Image.Image]] = []
+    wide: list[tuple[dict, Image.Image]] = []
+    for candidate in candidates or []:
+        crop = crop_candidate_clean(page_loader, candidate)
+        if crop is None:
+            continue
+        if crop.width / max(1, crop.height) > INK_BATCH_WIDE_RATIO:
+            wide.append((candidate, crop))
+        else:
+            normal.append((candidate, crop))
+
+    sheets: list[dict] = []
+    for chunk in _balanced_chunks(normal, step):
+        sheets.append(_render_batch_sheet(chunk, layout="grid"))
+    wide_step = min(3, step)
+    for chunk in _balanced_chunks(wide, wide_step):
+        sheets.append(_render_batch_sheet(chunk, layout="stack"))
+    return sheets
+
+
 def _font(size: int):
     if size in _FONT_CACHE:
         return _FONT_CACHE[size]

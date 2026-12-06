@@ -660,9 +660,7 @@ def prepare_auto(
             plan.update(mode="vision_direct", revision=int(plan.get("revision", 0)) + 1)
             plan["figure_followup"] = bool(cloud_ready)
             plan["fallback_reason"] = (
-                "小截图先整图识读；MinerU 后台补原图。"
-                if cloud_ready
-                else "未配 MinerU，先用整张截图识读。"
+                "小截图先整图识读；MinerU 后台补原图。" if cloud_ready else "未配 MinerU，先用整张截图识读。"
             )
             group = paper.question_groups.order_by("sequence", "id").first()
             if group is None:
@@ -890,6 +888,9 @@ def switch_to_manual(paper: Paper, *, expected_revision: int | None = None) -> t
         RegionRead.objects.filter(
             question__paper=current, status__in=[RegionRead.Status.QUEUED, RegionRead.Status.RUNNING]
         ).update(status=RegionRead.Status.FAILED, error="已转为手工切题，原框选识读已停止。", updated_at=timezone.now())
+        from . import figure_jobs
+
+        figure_jobs.cancel_for_paper(current.pk, reason="已转为手工切题")
     # Commit cancellation before any rendering. No worker or remote reply is
     # required; callbacks and result writes reject the obsolete revision.
     try:

@@ -738,3 +738,47 @@ class RegionRead(models.Model):
 
     class Meta:
         ordering = ["created_at"]
+
+
+class FigureJob(models.Model):
+    """持久化的单题后台配图任务（文字先出、配图后置过滤与绑定）。"""
+
+    class Kind(models.TextChoices):
+        CLASSIFY_BIND = "classify_bind", "候选图分类与绑定"
+        MINERU_FOLLOWUP = "mineru_followup", "后台 MinerU 补图"
+
+    class Status(models.TextChoices):
+        QUEUED = "queued", "等待处理"
+        RUNNING = "running", "处理中"
+        DONE = "done", "已完成"
+        FAILED = "failed", "处理失败"
+        CANCELLED = "cancelled", "已取消"
+
+    id = models.UUIDField(primary_key=True, default=uuid.uuid4, editable=False)
+    paper = models.ForeignKey(Paper, on_delete=models.CASCADE, related_name="figure_jobs")
+    question = models.ForeignKey(Question, on_delete=models.CASCADE, related_name="figure_jobs")
+    kind = models.CharField(max_length=24, choices=Kind.choices)
+    status = models.CharField(max_length=16, choices=Status.choices, default=Status.QUEUED, db_index=True)
+    paper_revision = models.PositiveIntegerField(default=0)
+    expected_regions_hash = models.CharField(max_length=64, blank=True, default="")
+    mineru_authorized = models.BooleanField(default=False)
+    vision_authorized = models.BooleanField(default=False)
+    payload = models.JSONField(default=dict, blank=True)
+    attempts = models.PositiveIntegerField(default=0)
+    max_attempts = models.PositiveIntegerField(default=3)
+    next_retry_at = models.DateTimeField(null=True, blank=True, db_index=True)
+    leased_until = models.DateTimeField(null=True, blank=True)
+    error = models.TextField(blank=True, default="")
+    created_at = models.DateTimeField(auto_now_add=True)
+    updated_at = models.DateTimeField(auto_now=True)
+
+    class Meta:
+        ordering = ["created_at", "id"]
+        constraints = [
+            models.UniqueConstraint(
+                fields=["question"],
+                condition=models.Q(status__in=["queued", "running"]),
+                name="unique_active_figure_job_per_question",
+            )
+        ]
+        indexes = [models.Index(fields=["paper", "status", "next_retry_at"], name="figurejob_paper_status_retry")]

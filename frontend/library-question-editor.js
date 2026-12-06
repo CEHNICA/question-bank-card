@@ -10,15 +10,23 @@
       return { revision: record.revision, content_hash: record.content_hash,
         body_mode: fields.mode.value, stem: fields.stem.value, question_type: fields.type.value,
         options: Object.fromEntries(KEYS.filter(key => fields.options[key].value.trim()).map(key => [key, fields.options[key].value])),
-        figures: fields.figures.filter(value => !value.removed).map(value => ({ file: value.file, slot: value.select.value })) };
+        figures: fields.figures.filter(value => !value.removed).map(value => {
+          const caption = value.caption.value.trim();
+          return { file: value.file, slot: value.select.value, ...(caption || value.hadCaption ? { caption } : {}) };
+        }) };
     }
     function update() {
       if (!record) return;
       const value = payload(), original = record.publication.content;
       fields.stem.disabled = value.body_mode === "source_image" || busy;
       for (const input of Object.values(fields.options)) input.disabled = value.body_mode === "source_image" || busy;
-      const selected = new Map(value.figures.map(figure => [figure.file, figure.slot]));
-      const content = { ...original, ...value, figures: (original.figures || []).filter(figure => selected.has(figure.file)).map(figure => ({ ...figure, slot: selected.get(figure.file) })) };
+      const selected = new Map(value.figures.map(figure => [figure.file, figure]));
+      const content = { ...original, ...value, figures: (original.figures || []).filter(figure => selected.has(figure.file)).map(figure => {
+        const picked = selected.get(figure.file);
+        const next = { ...figure, slot: picked.slot };
+        if (picked.caption) next.caption = picked.caption; else delete next.caption;
+        return next;
+      }) };
       QB.renderQuestion(preview, content, { showNumber: false, showAnswer: "none" });
     }
     async function requestClose() {
@@ -69,10 +77,12 @@
           const row = node("div", "library-question-editor-figure"), image = node("img"); image.src = figure.url; image.alt = "已保存配图";
           const select = node("select"); select.setAttribute("aria-label", "配图位置");
           ["stem", ...KEYS].forEach(key => { const option = node("option", "", key === "stem" ? "题干" : "选项 " + key); option.value = key; select.append(option); }); select.value = figure.slot;
-          const item = { file: figure.file, select, removed: false }; fields.figures.push(item);
+          const rawCaption = typeof figure.caption === "string" ? figure.caption.trim() : "";
+          const caption = node("input", "editor-figure-caption"); caption.type = "text"; caption.maxLength = 80; caption.value = rawCaption; caption.placeholder = "图下小字（可选）"; caption.setAttribute("aria-label", "图下小字");
+          const item = { file: figure.file, select, caption, hadCaption: Boolean(rawCaption), removed: false }; fields.figures.push(item);
           const remove = node("button", "button button-small", "移除"); remove.type = "button";
           remove.addEventListener("click", () => { if (busy) return; item.removed = !item.removed; remove.textContent = item.removed ? "恢复" : "移除"; row.classList.toggle("removed", item.removed); update(); });
-          row.append(image, select, remove); form.append(row);
+          row.append(image, select, remove, caption); form.append(row);
         });
       }
       baseline = signature(payload()); update();

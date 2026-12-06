@@ -1499,6 +1499,13 @@
       frame.prepend(note());
     }, { once: true });
     frame.append(image);
+    const captionText = typeof figure.caption === "string" ? figure.caption.trim() : "";
+    if (captionText) {
+      const caption = frame.ownerDocument.createElement("figcaption");
+      caption.className = "qb-figure-caption";
+      caption.textContent = captionText;
+      frame.append(caption);
+    }
     // The review page can offer an action under a figure (turn a table crop into text).
     const extra = typeof action === "function" ? action(figure) : null;
     if (extra) {

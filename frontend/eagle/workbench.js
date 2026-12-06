@@ -1314,25 +1314,27 @@
       const key = options.figKey || '';
       const ctxAttr = key ? ` oncontextmenu="openFigureLayoutMenu(event, '${key}', '${options.docId || ''}', '${options.number == null ? '' : options.number}')"` : '';
       const alt = `第 ${qNum} 题配图`;
+      const caption = typeof f.caption === 'string' ? f.caption.trim() : '';
+      const capHtml = caption ? `<div class="eagle-q-figure-caption">${escapeHtml(caption)}</div>` : '';
       if (options.layout === 'inline') {
         return `<span class="eagle-q-figure eagle-q-figure-inline eagle-q-figure-layoutable"${ctxAttr}><img src="${escapeHtml(imgUrl)}" alt="${alt}" /></span>`;
       }
       if (options.layout === 'float') {
-        return `<div class="my-3 eagle-q-figure eagle-q-figure-anchor eagle-q-figure-layoutable"${ctxAttr}><img src="${escapeHtml(imgUrl)}" alt="${alt}" /></div>`;
+        return `<div class="my-3 eagle-q-figure eagle-q-figure-anchor eagle-q-figure-layoutable"${ctxAttr}><img src="${escapeHtml(imgUrl)}" alt="${alt}" />${capHtml}</div>`;
       }
       if (options.layout === 'float-left') {
-        return `<div class="my-3 eagle-q-figure eagle-q-figure-anchor is-left eagle-q-figure-layoutable"${ctxAttr}><img src="${escapeHtml(imgUrl)}" alt="${alt}" /></div>`;
+        return `<div class="my-3 eagle-q-figure eagle-q-figure-anchor is-left eagle-q-figure-layoutable"${ctxAttr}><img src="${escapeHtml(imgUrl)}" alt="${alt}" />${capHtml}</div>`;
       }
       if (options.layout === 'block') {
-        return `<div class="eagle-q-figure eagle-q-figure-block eagle-q-figure-layoutable"${ctxAttr}><img src="${escapeHtml(imgUrl)}" alt="${alt}" /></div>`;
+        return `<div class="eagle-q-figure eagle-q-figure-block eagle-q-figure-layoutable"${ctxAttr}><img src="${escapeHtml(imgUrl)}" alt="${alt}" />${capHtml}</div>`;
       }
       if (options.layout === 'behind') {
-        return `<div class="eagle-q-figure eagle-q-figure-behind eagle-q-figure-layoutable"${ctxAttr}><img src="${escapeHtml(imgUrl)}" alt="${alt}" /></div>`;
+        return `<div class="eagle-q-figure eagle-q-figure-behind eagle-q-figure-layoutable"${ctxAttr}><img src="${escapeHtml(imgUrl)}" alt="${alt}" />${capHtml}</div>`;
       }
       if (options.anchored) {
-        return `<div class="my-3 eagle-q-figure eagle-q-figure-anchor eagle-q-figure-layoutable"${ctxAttr}><img src="${escapeHtml(imgUrl)}" alt="${alt}" /></div>`;
+        return `<div class="my-3 eagle-q-figure eagle-q-figure-anchor eagle-q-figure-layoutable"${ctxAttr}><img src="${escapeHtml(imgUrl)}" alt="${alt}" />${capHtml}</div>`;
       }
-      return `<div class="my-3 eagle-q-figure eagle-q-figure-layoutable"${ctxAttr}><img src="${escapeHtml(imgUrl)}" alt="${alt}" class="max-h-56 max-w-full inline-block rounded-lg border border-slate-200 bg-white p-1.5 shadow-2xs" /></div>`;
+      return `<div class="my-3 eagle-q-figure eagle-q-figure-layoutable"${ctxAttr}><img src="${escapeHtml(imgUrl)}" alt="${alt}" class="max-h-56 max-w-full inline-block rounded-lg border border-slate-200 bg-white p-1.5 shadow-2xs" />${capHtml}</div>`;
     }
 
     /* 多张题面图排成网格：书上这些图本来就是横排一行，竖着摞起来会占掉大半屏，
@@ -3337,6 +3339,7 @@
           const optText = (options && (options[k] || options[k.toLowerCase()])) || '';
           const fig = optionFiguresMap[k];
           const imgUrl = fig ? ((fig.url && fig.url.startsWith('/') && API_BASE) ? (API_BASE + fig.url) : (fig.url || fig.file || '')) : '';
+          const figCaption = fig && typeof fig.caption === 'string' ? fig.caption.trim() : '';
 
           return `
             <div data-eagle-saved-field="${escapeHtml(k)}" class="eagle-image-option group/opt flex flex-col rounded-lg border border-slate-200/90 bg-white p-2.5 transition-all duration-150 hover:border-emerald-400 hover:shadow-xs">
@@ -3352,6 +3355,7 @@
                     class="eagle-option-image"
                   />
                 </button>
+                ${figCaption ? `<div class="eagle-q-figure-caption">${escapeHtml(figCaption)}</div>` : ''}
               ` : ''}
             </div>
           `;

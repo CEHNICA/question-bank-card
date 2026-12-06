@@ -374,6 +374,9 @@ def build_parser() -> argparse.ArgumentParser:
     group.add_argument("--use", action="append", help="用候选图：1 或 1:stem、2:A（编号见 show 的候选图编号截图）")
     group.add_argument("--keep", action="store_true", help="保留现在的配图")
     group.add_argument("--none", action="store_true", help="确认这道题没有配图")
+    figures.add_argument(
+        "--caption", action="append", help="设置图下小字（可选）：1=甲图（--keep 时写第几张图）；写 1= 清空"
+    )
     figures.add_argument("--force", action="store_true")
 
     approve = sub.add_parser("approve", parents=[common], help="对照原卷无误后打勾（记为 AI 通过）")

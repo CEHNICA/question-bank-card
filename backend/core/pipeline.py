@@ -34,6 +34,8 @@ from . import (
     figure_assignment,
     figure_candidate_repair,
     figure_claims,
+    figure_ink,
+    figure_jobs,
     figure_policy,
     imaging,
     import_planning,
@@ -4707,7 +4709,351 @@ def _handwritten_fallback(primary, image_url: str, number: int) -> tuple[str, di
     return "handwritten", reading
 
 
-def read_card(snapshot: dict, store: PageStore) -> dict:
+def _resolve_figure_ink_and_assignments(
+    *,
+    stem: str,
+    options: dict,
+    kind: str,
+    candidates: list[dict],
+    raw_figures: dict,
+    witness_blocks: list[dict] | None,
+    group_id,
+    primary_engine,
+    page_loader,
+    allow_handwritten_fallback: bool = True,
+) -> dict:
+    """Shared deterministic option/row resolution + two-stage figure_ink filtering."""
+    labels = {c["label"]: c for c in candidates}
+    pre_option_result = figure_assignment.option_evidence(
+        stem=stem, options=options, kind=kind, candidates=candidates, assignments=raw_figures, blocks=witness_blocks
+    )
+    pre_assignments = _resolve_automatic_figure_assignments(
+        stem=stem, options=options, kind=kind, candidates=candidates, assignments=raw_figures, blocks=witness_blocks
+    )
+    ink_audit = (
+        figure_ink.classify_candidates(primary_engine, page_loader, candidates, proposed_roles=pre_assignments)
+        if primary_engine is not None and page_loader is not None and candidates
+        else {}
+    )
+    excluded_ink_keys = figure_ink.excluded_keys(ink_audit)
+    audited_ink_keys = figure_ink.audited_keys(ink_audit)
+    filtered_raw_figures = dict(raw_figures)
+    excluded_claimed_stem = False
+    if excluded_ink_keys:
+        for label, candidate in labels.items():
+            c_key = candidate_key(candidate)
+            if c_key not in excluded_ink_keys:
+                continue
+            if pre_assignments.get(label) in readers.OPTION_KEYS:
+                continue
+            if filtered_raw_figures.get(label) == "stem":
+                excluded_claimed_stem = True
+            filtered_raw_figures[label] = "none"
+
+    remaining_unclaimed = {
+        label: item
+        for label, item in labels.items()
+        if label not in filtered_raw_figures and candidate_key(item) not in audited_ink_keys
+    }
+    scratch = (
+        _exclude_handwritten_candidates(
+            primary_engine, _PageLoaderAdapter(page_loader), remaining_unclaimed, {"figures": filtered_raw_figures}
+        )
+        if (
+            allow_handwritten_fallback
+            and primary_engine is not None
+            and page_loader is not None
+            and remaining_unclaimed
+        )
+        else {}
+    )
+    if scratch:
+        filtered_raw_figures.update(scratch)
+
+    if excluded_ink_keys:
+        option_result = figure_assignment.option_evidence(
+            stem=stem,
+            options=options,
+            kind=kind,
+            candidates=candidates,
+            assignments=filtered_raw_figures,
+            blocks=witness_blocks,
+        )
+        figure_assignments = _resolve_automatic_figure_assignments(
+            stem=stem,
+            options=options,
+            kind=kind,
+            candidates=candidates,
+            assignments=filtered_raw_figures,
+            blocks=witness_blocks,
+        )
+        for label, role in pre_assignments.items():
+            if role in readers.OPTION_KEYS:
+                figure_assignments[label] = role
+        for label, candidate in labels.items():
+            if (
+                figure_assignments.get(label) not in readers.OPTION_KEYS
+                and candidate_key(candidate) in excluded_ink_keys
+            ):
+                figure_assignments[label] = "none"
+    else:
+        option_result = pre_option_result
+        figure_assignments = _resolve_automatic_figure_assignments(
+            stem=stem,
+            options=options,
+            kind=kind,
+            candidates=candidates,
+            assignments=filtered_raw_figures,
+            blocks=witness_blocks,
+        )
+
+    figures: list[dict[str, Any]] = []
+    foreign: list[dict[str, Any]] = []
+    for label, role in figure_assignments.items():
+        if label not in labels:
+            continue
+        box = {"page_idx": labels[label]["page_idx"], "bbox": labels[label]["bbox"]}
+        if role == "stem" or role in readers.OPTION_KEYS:
+            figure = {"slot": role, **box, "source": "auto"}
+            evidence = option_result["evidence"].get(label)
+            if evidence and evidence.get("applied"):
+                figure["assignment_evidence"] = evidence
+            figures.append(figure)
+        elif role.startswith("q") and role[1:].isdigit():
+            foreign.append({"number": int(role[1:]), "group_id": group_id, **box})
+    figures = without_automatic_textbook_badges(figures)
+    return {
+        "labels": labels,
+        "ink_audit": ink_audit,
+        "excluded_claimed_stem": excluded_claimed_stem,
+        "scratch": scratch,
+        "option_result": option_result,
+        "figure_assignments": figure_assignments,
+        "figures": figures,
+        "foreign": foreign,
+    }
+
+
+class _PageLoaderAdapter:
+    """Thin adapter exposing `.load(page_idx)` for `_exclude_handwritten_candidates`."""
+
+    def __init__(self, loader):
+        self.load = loader
+
+
+def _build_figure_review_and_flags(
+    *,
+    stem: str,
+    options: dict,
+    policy_stem: str,
+    policy_options: dict,
+    kind: str,
+    section: str,
+    candidates: list[dict],
+    regions: list[dict],
+    witness_blocks: list[dict] | None,
+    witness_tables: list[str],
+    figure_source_labels: set[str],
+    reader_missing: bool,
+    described_slots: set[str],
+    readings_for_slots: list[dict],
+    split_family: bool,
+    binding: dict,
+) -> tuple[dict, list[str], dict | None]:
+    """Build deterministic figure review, flags, and optional read_a layout diagnostics."""
+    labels = binding["labels"]
+    figures = binding["figures"]
+    figure_assignments = binding["figure_assignments"]
+    option_result = binding["option_result"]
+    ink_audit = binding["ink_audit"]
+    excluded_claimed_stem = binding["excluded_claimed_stem"]
+    flags: list[str] = []
+
+    if table_flag := _table_check_flag(stem, witness_tables, figure_assignments):
+        flags.append(table_flag)
+    if gaps := _option_gaps(options, figures):
+        flags.append(f"选项 {'、'.join(gaps)} 没有读出来，请对照原卷补上")
+    if surplus := _surplus_options(options, figures):
+        flags.append(
+            f"这张卡读出了 {'、'.join(surplus)} 这样的第 5 个及以后的选项；"
+            f"数学选择题通常只有四个，请对照原卷核对是不是把旁边的演算读成了选项"
+        )
+    if _section_choice_without_options(section, options, figures):
+        flags.append(
+            "卷面的大题标题写着这一段是选择题，可这道题一个选项都没有读出来（也没有选项配图）；"
+            "请对照原卷补上 A、B、C、D"
+        )
+    if solution_figures := _figures_below_solution(witness_blocks, figures):
+        flags.append(
+            f"这道题的范围里还印着答案和解析，其中 {solution_figures} 张配图印在【解析】之后，"
+            f"可能来自解析部分而不是题目；请对照原卷核对，确实不要就在“配图”里删掉"
+        )
+    if figure_policy.candidates_cut_by_own_range(
+        regions, candidates, figure_source_labels, [figure.get("label") for figure in figures]
+    ):
+        flags.append(figure_policy.FLAG_FIGURE_CUT_BY_RANGE)
+
+    choice_missing_slots = missing_choice_figure_slots(
+        kind=kind, options=options, figures=figures, readings=readings_for_slots
+    )
+    choice_missing = bool(choice_missing_slots)
+    review = automatic_review(
+        stem=policy_stem,
+        options=policy_options,
+        candidate_labels=set(labels),
+        assignments=figure_assignments,
+        figures=figures,
+        reader_missing=bool(reader_missing or choice_missing),
+        described_slots=described_slots | choice_missing_slots,
+    )
+    if split_family and "candidate_unclassified" in (review.get("signals") or []):
+        review = automatic_review(
+            stem=policy_stem,
+            options=policy_options,
+            candidate_labels=set(figure_source_labels),
+            assignments=figure_assignments,
+            figures=figures,
+            reader_missing=bool(reader_missing or choice_missing),
+            described_slots=described_slots | choice_missing_slots,
+        )
+    if ink_audit:
+        review["ink_audit"] = ink_audit
+        if excluded_claimed_stem and figure_policy.FLAG_AUTO_EXCLUDED_HANDWRITTEN not in flags:
+            flags.append(figure_policy.FLAG_AUTO_EXCLUDED_HANDWRITTEN)
+        bound_keys = {candidate_key(fig) for fig in figures}
+        if bound_keys & figure_ink.doubtful_kept_keys(ink_audit):
+            if figure_policy.FLAG_DOUBTFUL_FIGURE not in flags:
+                flags.append(figure_policy.FLAG_DOUBTFUL_FIGURE)
+        if bound_keys & figure_ink.uncertain_keys(ink_audit):
+            if figure_policy.FLAG_UNCERTAIN_FIGURE_INK not in flags:
+                flags.append(figure_policy.FLAG_UNCERTAIN_FIGURE_INK)
+
+    layout_diag = None
+    if option_result["evidence"] or option_result["conflicts"]:
+        local_evidence = {
+            label: {**evidence, "candidate_key": candidate_key(labels[label])}
+            for label, evidence in option_result["evidence"].items()
+            if label in labels
+        }
+        review["assignment_evidence"] = local_evidence
+        layout_diag = {
+            "evidence": local_evidence,
+            "conflicts": option_result["conflicts"],
+            "candidate_keys": {label: candidate_key(candidate) for label, candidate in labels.items()},
+        }
+    if option_result["conflicts"]:
+        review["assignment_conflicts"] = option_result["conflicts"]
+        flags.append(figure_policy.FLAG_OPTION_ASSIGNMENT_CONFLICT)
+    if review["status"] == BLOCKED_MISSING:
+        if choice_missing:
+            flags.append("选择题没有读出完整选项，请对照原卷补全；如果选项是图，再为对应选项添加配图")
+            flags.append(FLAG_UNFOUND_FIGURE)
+        elif review.get("cue_matches") and not figures:
+            flags.append(FLAG_NO_FIGURE)
+        else:
+            flags.append(FLAG_UNFOUND_FIGURE)
+    elif review["status"] == CONFLICT:
+        if "candidate_unclassified" in review.get("signals", []):
+            below, total = _unclassified_below_solution(witness_blocks, candidates, figure_assignments)
+            flags.append(
+                f"原卷有 {total} 张图印在这道题范围里的【答案】/【解析】之后，没有并进本题"
+                f"（可能来自解析）；确实属于题目的话，请对照原卷点“配图”框进来"
+                if below and below == total
+                else figure_policy.FLAG_UNFOUND_FIGURE
+            )
+        else:
+            flags.append(figure_policy.FLAG_UNCUED_FIGURE)
+    return review, flags, layout_diag
+
+
+def compute_deferred_figure_binding(
+    question: Question, *, vision_authorized: bool, payload: dict | None = None
+) -> dict:
+    """Compute filtered figures, figure_review, and figure_flags for a queued FigureJob."""
+    paper = question.paper
+    payload = payload or {}
+    candidates = list(question.figure_candidates or [])
+    read_a = question.read_a if isinstance(question.read_a, dict) else {}
+    raw_payload_figs = payload.get("raw_figures")
+    raw_read_a_figs = read_a.get("figures")
+    raw_figures: dict = (
+        dict(raw_payload_figs)
+        if isinstance(raw_payload_figs, dict)
+        else (dict(raw_read_a_figs) if isinstance(raw_read_a_figs, dict) else {})
+    )
+    stem = str(question.stem or "")
+    options = dict(question.options or {})
+    kind = str(question.question_type or "unknown")
+    regions = list(question.regions or [])
+    all_blocks = list(paper.blocks.order_by("seq").values("seq", "type", "page_idx", "bbox", "text", "html"))
+    witness_blocks = [
+        {
+            "page_idx": int(b["page_idx"]),
+            "bbox": b["bbox"],
+            "text": b.get("text") or "",
+            "seq": b.get("seq"),
+            "type": b.get("type", "text"),
+        }
+        for b in all_blocks
+        if b.get("type") in WITNESS_BLOCK_TYPES
+        and regions
+        and b.get("bbox")
+        and segment.center_in_regions(int(b["page_idx"]), b["bbox"], regions)
+    ]
+    witness_tables = list(payload.get("witness_tables") or [])
+    if not witness_tables and regions:
+        witness_tables = [
+            item["html"]
+            for item in tables.table_blocks(paper)
+            if item.get("html") and segment.center_in_regions(int(item["page_idx"]), item["bbox"], regions)
+        ]
+
+    engine = readers.primary_engine() if vision_authorized else None
+    store = PageStore(paper)
+    binding = _resolve_figure_ink_and_assignments(
+        stem=stem,
+        options=options,
+        kind=kind,
+        candidates=candidates,
+        raw_figures=raw_figures,
+        witness_blocks=witness_blocks,
+        group_id=question.group_id,
+        primary_engine=engine,
+        page_loader=store.load,
+        allow_handwritten_fallback=bool(vision_authorized and engine is not None),
+    )
+    readings_for_slots = [r for r in (question.read_a, question.read_b, question.read_c) if isinstance(r, dict)]
+    described_slots = set(payload.get("described_slots") or []) or {
+        slot for r in readings_for_slots for slot in (r.get("figure_descriptions") or [])
+    }
+    figure_source_labels = set(payload.get("figure_source_labels") or raw_figures.keys())
+    review, figure_flags, _ = _build_figure_review_and_flags(
+        stem=stem,
+        options=options,
+        policy_stem=stem,
+        policy_options=options,
+        kind=kind,
+        section=str(question.section or ""),
+        candidates=candidates,
+        regions=regions,
+        witness_blocks=witness_blocks,
+        witness_tables=witness_tables,
+        figure_source_labels=figure_source_labels,
+        reader_missing=bool(payload.get("reader_missing") or read_a.get("missing_figure")),
+        described_slots=described_slots,
+        readings_for_slots=readings_for_slots,
+        split_family=bool(payload.get("split_family")),
+        binding=binding,
+    )
+    return {
+        "figures": binding["figures"],
+        "figure_review": review,
+        "figure_flags": figure_flags,
+        "foreign_figures": binding["foreign"],
+    }
+
+
+def read_card(snapshot: dict, store: PageStore, *, defer_figure_ink: bool = False) -> dict:
     """纯计算，不碰数据库（在线程里运行）。返回要写回题卡的字段。"""
     if "draft" in snapshot:
         return assistant_draft(snapshot)
@@ -5098,8 +5444,12 @@ def read_card(snapshot: dict, store: PageStore) -> dict:
     ):
         flags.append(content_flag)
 
-    figures, foreign = [], []
+    figures: list[dict[str, Any]] = []
+    foreign: list[dict[str, Any]] = []
     labels = {c["label"]: c for c in snapshot["candidates"]}
+    defer_this_card = bool(
+        defer_figure_ink and snapshot.get("candidates") and snapshot.get("body_mode") != "source_image"
+    )
     # Readers sometimes judge only some of the numbered boxes.  An unjudged box
     # made the card yellow (“原卷可能有图没有被找到”) although nothing was
     # missing; ask once, about just those boxes.
@@ -5113,171 +5463,111 @@ def read_card(snapshot: dict, store: PageStore) -> dict:
             figure_source = {**figure_source, "figures": {**(figure_source.get("figures") or {}), **extra}}
             if isinstance(update.get("read_a"), dict):
                 update["read_a"] = {**update["read_a"], "figures_followup": extra}
-    scratch = _exclude_handwritten_candidates(primary, store, labels, figure_source)
-    if scratch:
-        figure_source = {**figure_source, "figures": {**(figure_source.get("figures") or {}), **scratch}}
-        if isinstance(update.get("read_a"), dict):
-            update["read_a"] = {**update["read_a"], "figures_handwritten": scratch}
     provisional_kind = final.get("type") or snapshot["question_type"] or "unknown"
-    option_result = figure_assignment.option_evidence(
-        stem=final.get("stem", ""),
-        options=final.get("options") or {},
-        kind=provisional_kind,
-        candidates=snapshot["candidates"],
-        assignments=figure_source.get("figures") or {},
-        blocks=snapshot.get("witness_blocks"),
-    )
-    figure_assignments = _resolve_automatic_figure_assignments(
-        stem=final.get("stem", ""),
-        options=final.get("options") or {},
-        kind=provisional_kind,
-        candidates=snapshot["candidates"],
-        assignments=figure_source.get("figures") or {},
-        blocks=snapshot.get("witness_blocks"),
-    )
-    for label, role in figure_assignments.items():
-        if label not in labels:
-            continue
-        box = {"page_idx": labels[label]["page_idx"], "bbox": labels[label]["bbox"]}
-        if role == "stem" or role in readers.OPTION_KEYS:
-            figure = {"slot": role, **box, "source": "auto"}
-            evidence = option_result["evidence"].get(label)
-            if evidence and evidence.get("applied"):
-                figure["assignment_evidence"] = evidence
-            figures.append(figure)
-        elif role.startswith("q") and role[1:].isdigit():
-            foreign.append(
-                {"number": int(role[1:]), "group_id": snapshot.get("group_id"), **box}
-            )  # 属于同一题组内别的题的图，交给那道题
-    figures = without_automatic_textbook_badges(figures)
-    if table_flag := _table_check_flag(
-        str(final.get("stem") or ""), snapshot.get("witness_tables") or [], figure_assignments
-    ):
-        flags.append(table_flag)
-    if gaps := _option_gaps(final.get("options") or {}, figures):
-        flags.append(f"选项 {'、'.join(gaps)} 没有读出来，请对照原卷补上")
-    if twins := _identical_options(final.get("options") or {}):
-        flags.append(f"选项 {'和'.join(twins)} 读成了一模一样的内容，请对照原卷核对")
-    if surplus := _surplus_options(final.get("options") or {}, figures):
-        flags.append(
-            f"这张卡读出了 {'、'.join(surplus)} 这样的第 5 个及以后的选项；"
-            f"数学选择题通常只有四个，请对照原卷核对是不是把旁边的演算读成了选项"
-        )
-    if _section_choice_without_options(str(snapshot.get("section") or ""), final.get("options") or {}, figures):
-        flags.append(
-            "卷面的大题标题写着这一段是选择题，可这道题一个选项都没有读出来（也没有选项配图）；"
-            "请对照原卷补上 A、B、C、D"
-        )
-    if solution_figures := _figures_below_solution(snapshot.get("witness_blocks"), figures):
-        flags.append(
-            f"这道题的范围里还印着答案和解析，其中 {solution_figures} 张配图印在【解析】之后，"
-            f"可能来自解析部分而不是题目；请对照原卷核对，确实不要就在“配图”里删掉"
-        )
-    if figure_policy.candidates_cut_by_own_range(
-        snapshot.get("regions") or [],
-        snapshot.get("candidates") or [],
-        (final.get("figures") or {}).keys(),
-        [figure.get("label") for figure in figures],
-    ):
-        # 识读点名要这张图，候选池里也有，可题目范围只截到它一半——成品卷上这张图
-        # 是残的。八下第 1 题 id=777 问「求 BD 的长」，菱形只剩上半截，B、D 不见了。
-        # 这条以前一声不吭：FLAG_UNFOUND_FIGURE 只在「识读说缺图」或「点的标签不在
-        # 候选池」时报，而这里标签就在候选池里，只是没被挂上。
-        flags.append(figure_policy.FLAG_FIGURE_CUT_BY_RANGE)
     audited_results = list(results.values()) + normalized_results
     if isinstance(update.get("read_c"), dict):
         audited_results.append(update["read_c"])
     described_slots = {slot for result in audited_results for slot in (result.get("figure_descriptions") or [])}
-    # The text reader sees the complete question and is more reliable than the
-    # segmentation heuristic for sub-numbered free-response questions such as
-    # “(1)…(2)…”.  Keep the segment type only as a fallback.
-    kind = final.get("type") or "unknown"
-    if kind == "unknown":
-        kind = snapshot["question_type"]
-    kind = _normalise_unlabelled_numeric_choice_type(
-        kind, final=final, readings=[a, b], candidates=snapshot["candidates"], figures=figures
-    )
-    kind = qtypes.with_section(qtypes.infer(kind, final.get("stem"), final.get("options")), snapshot.get("section"))
-    if conflict := _section_kind_conflict(snapshot.get("section"), kind):
-        # 题型是题型待核对之外的一类：模型判了、也定了案，可卷面标题说的不一样。
-        flags.append(f"卷面的大题标题写着这一段是{conflict[0]}，卡上却是{conflict[1]}；请在题卡上选一下题型")
-    if qtypes.fill_blank_without_slot(kind, final.get("stem")):
-        # 上面那条靠卷面标题对照，教材卡没有大题标题，所以要看题干：标成填空题
-        # 却没有任何可填的位置，那是把计算题、解答题判成了填空题（两本书 37 张）。
-        flags.append(qtypes.FLAG_FILL_NO_SLOT)
-    if broken := _broken_coordinate(str(final.get("stem") or "")):
-        flags.append(f"题干里这个坐标只读到一半（{broken.strip()}），缺的那一格没读出来；请对照原卷补上再入库")
-    choice_missing_slots = missing_choice_figure_slots(
-        kind=kind, options=final.get("options") or {}, figures=figures, readings=audited_results
-    )
-    choice_missing = bool(choice_missing_slots)
-    policy_stem = snapshot.get("stem", "") if snapshot.get("edited") else final.get("stem", "")
-    policy_options = snapshot.get("options", {}) if snapshot.get("edited") else final.get("options") or {}
-    review = automatic_review(
-        stem=policy_stem,
-        options=policy_options,
-        candidate_labels=set(labels),
-        assignments=figure_assignments,
-        figures=figures,
-        reader_missing=bool(figure_source.get("missing_figure") or choice_missing),
-        described_slots=described_slots | choice_missing_slots,
-    )
-    if (split_readings or snapshot.get("split_family")) and "candidate_unclassified" in (review.get("signals") or []):
-        # A multi-question screenshot also contains the other cards' figures.
-        # Only the boxes this block actually mentioned belong to this card;
-        # the rest are reviewed on their own cards instead of blocking this one.
-        review = automatic_review(
-            stem=policy_stem,
-            options=policy_options,
-            candidate_labels=set((figure_source.get("figures") or {}).keys()),
-            assignments=figure_assignments,
-            figures=figures,
-            reader_missing=bool(figure_source.get("missing_figure") or choice_missing),
-            described_slots=described_slots | choice_missing_slots,
+
+    defer_payload = None
+    if defer_this_card:
+        figures = []
+        foreign = []
+        if twins := _identical_options(final.get("options") or {}):
+            flags.append(f"选项 {'和'.join(twins)} 读成了一模一样的内容，请对照原卷核对")
+        kind = final.get("type") or "unknown"
+        if kind == "unknown":
+            kind = snapshot["question_type"]
+        kind = _normalise_unlabelled_numeric_choice_type(
+            kind, final=final, readings=[a, b], candidates=snapshot["candidates"], figures=figures
         )
-    if option_result["evidence"] or option_result["conflicts"]:
-        # Preserve the raw reader roles and keep geometry decisions separately.
-        local_evidence = {
-            label: {**evidence, "candidate_key": candidate_key(labels[label])}
-            for label, evidence in option_result["evidence"].items()
-            if label in labels
+        kind = qtypes.with_section(qtypes.infer(kind, final.get("stem"), final.get("options")), snapshot.get("section"))
+        if conflict := _section_kind_conflict(snapshot.get("section"), kind):
+            flags.append(f"卷面的大题标题写着这一段是{conflict[0]}，卡上却是{conflict[1]}；请在题卡上选一下题型")
+        if qtypes.fill_blank_without_slot(kind, final.get("stem")):
+            flags.append(qtypes.FLAG_FILL_NO_SLOT)
+        if broken := _broken_coordinate(str(final.get("stem") or "")):
+            flags.append(f"题干里这个坐标只读到一半（{broken.strip()}），缺的那一格没读出来；请对照原卷补上再入库")
+        policy_stem = snapshot.get("stem", "") if snapshot.get("edited") else final.get("stem", "")
+        policy_options = snapshot.get("options", {}) if snapshot.get("edited") else final.get("options") or {}
+        review = {
+            "status": figure_policy.OK,
+            "source": "automatic",
+            "reason": "文字已识读完成，配图正在后台筛选与绑定",
+            "signals": ["figure_job_pending"],
+            "cue_matches": figure_policy.cue_matches(policy_stem, policy_options),
+            "excluded_count": 0,
+            "policy_version": figure_policy.FIGURE_REVIEW_POLICY_VERSION,
         }
-        review["assignment_evidence"] = local_evidence
-        for name in ("read_a", "read_b"):
-            if isinstance(update.get(name), dict) and ("stem" in update[name] or "figures" in update[name]):
-                update[name] = {
-                    **update[name],
-                    "figure_layout": {
-                        "evidence": local_evidence,
-                        "conflicts": option_result["conflicts"],
-                        "candidate_keys": {label: candidate_key(candidate) for label, candidate in labels.items()},
-                    },
-                }
-                break
-    if option_result["conflicts"]:
-        review["assignment_conflicts"] = option_result["conflicts"]
-        flags.append(figure_policy.FLAG_OPTION_ASSIGNMENT_CONFLICT)
-    if review["status"] == BLOCKED_MISSING:
-        if choice_missing:
-            flags.append("选择题没有读出完整选项，请对照原卷补全；如果选项是图，再为对应选项添加配图")
-            flags.append(FLAG_UNFOUND_FIGURE)
-        elif review.get("cue_matches") and not figures:
-            flags.append(FLAG_NO_FIGURE)
-        else:
-            flags.append(FLAG_UNFOUND_FIGURE)
-    elif review["status"] == CONFLICT:
-        if "candidate_unclassified" in review.get("signals", []):
-            below, total = _unclassified_below_solution(
-                snapshot.get("witness_blocks"), snapshot.get("candidates"), figure_assignments
-            )
-            flags.append(
-                f"原卷有 {total} 张图印在这道题范围里的【答案】/【解析】之后，没有并进本题"
-                f"（可能来自解析）；确实属于题目的话，请对照原卷点“配图”框进来"
-                if below and below == total
-                else figure_policy.FLAG_UNFOUND_FIGURE
-            )
-        else:
-            flags.append(figure_policy.FLAG_UNCUED_FIGURE)
+        defer_payload = {
+            "raw_figures": dict(figure_source.get("figures") or {}),
+            "reader_missing": bool(figure_source.get("missing_figure")),
+            "described_slots": sorted(described_slots),
+            "split_family": bool(split_readings or snapshot.get("split_family")),
+            "figure_source_labels": sorted((figure_source.get("figures") or {}).keys()),
+            "witness_tables": list(snapshot.get("witness_tables") or []),
+        }
+    else:
+        binding = _resolve_figure_ink_and_assignments(
+            stem=final.get("stem", ""),
+            options=final.get("options") or {},
+            kind=provisional_kind,
+            candidates=snapshot["candidates"],
+            raw_figures=dict(figure_source.get("figures") or {}),
+            witness_blocks=snapshot.get("witness_blocks"),
+            group_id=snapshot.get("group_id"),
+            primary_engine=primary,
+            page_loader=store.load,
+            allow_handwritten_fallback=True,
+        )
+        if binding["scratch"] and isinstance(update.get("read_a"), dict):
+            update["read_a"] = {**update["read_a"], "figures_handwritten": binding["scratch"]}
+        figures = binding["figures"]
+        foreign = binding["foreign"]
+        if twins := _identical_options(final.get("options") or {}):
+            flags.append(f"选项 {'和'.join(twins)} 读成了一模一样的内容，请对照原卷核对")
+        kind = final.get("type") or "unknown"
+        if kind == "unknown":
+            kind = snapshot["question_type"]
+        kind = _normalise_unlabelled_numeric_choice_type(
+            kind, final=final, readings=[a, b], candidates=snapshot["candidates"], figures=figures
+        )
+        kind = qtypes.with_section(qtypes.infer(kind, final.get("stem"), final.get("options")), snapshot.get("section"))
+        if conflict := _section_kind_conflict(snapshot.get("section"), kind):
+            # 题型是题型待核对之外的一类：模型判了、也定了案，可卷面标题说的不一样。
+            flags.append(f"卷面的大题标题写着这一段是{conflict[0]}，卡上却是{conflict[1]}；请在题卡上选一下题型")
+        if qtypes.fill_blank_without_slot(kind, final.get("stem")):
+            # 上面那条靠卷面标题对照，教材卡没有大题标题，所以要看题干：标成填空题
+            # 却没有任何可填的位置，那是把计算题、解答题判成了填空题（两本书 37 张）。
+            flags.append(qtypes.FLAG_FILL_NO_SLOT)
+        if broken := _broken_coordinate(str(final.get("stem") or "")):
+            flags.append(f"题干里这个坐标只读到一半（{broken.strip()}），缺的那一格没读出来；请对照原卷补上再入库")
+        policy_stem = snapshot.get("stem", "") if snapshot.get("edited") else final.get("stem", "")
+        policy_options = snapshot.get("options", {}) if snapshot.get("edited") else final.get("options") or {}
+        review, fig_flags, layout_diag = _build_figure_review_and_flags(
+            stem=str(final.get("stem") or ""),
+            options=final.get("options") or {},
+            policy_stem=policy_stem,
+            policy_options=policy_options,
+            kind=kind,
+            section=str(snapshot.get("section") or ""),
+            candidates=snapshot["candidates"],
+            regions=snapshot.get("regions") or [],
+            witness_blocks=snapshot.get("witness_blocks"),
+            witness_tables=snapshot.get("witness_tables") or [],
+            figure_source_labels=set((figure_source.get("figures") or {}).keys()),
+            reader_missing=bool(figure_source.get("missing_figure")),
+            described_slots=described_slots,
+            readings_for_slots=audited_results,
+            split_family=bool(split_readings or snapshot.get("split_family")),
+            binding=binding,
+        )
+        flags.extend(fig_flags)
+        if layout_diag is not None:
+            for name in ("read_a", "read_b"):
+                if isinstance(update.get(name), dict) and ("stem" in update[name] or "figures" in update[name]):
+                    update[name] = {**update[name], "figure_layout": layout_diag}
+                    break
     if final.get("unclear"):
         flags.append("有看不清的字（[?]），请对照原卷补上")
     # 1.12.5：删掉"截图里还露出了第 N 题"。这条实际上从没成立过——双读被
@@ -5409,6 +5699,8 @@ def read_card(snapshot: dict, store: PageStore) -> dict:
         reading["state"] = Question.State.YELLOW
     if split_readings:
         reading["split_readings"] = split_readings
+    if defer_payload is not None:
+        reading["_defer_figure_job"] = defer_payload
     return reading
 
 
@@ -6130,8 +6422,10 @@ def read_questions(paper: Paper, questions: list[Question], *, revision: int | N
                     # covers account/HTTP-slot waiting and unstarted crops;
                     # an already-sent request can only be discarded locally.
                     with readers.cancellable_request(cut_cancelled):
-                        return snapshot["id"], read_card(snapshot, store)
-                return snapshot["id"], read_card(snapshot, store)
+                        return snapshot["id"], read_card(
+                            snapshot, store, defer_figure_ink=figure_jobs.should_defer_inline()
+                        )
+                return snapshot["id"], read_card(snapshot, store, defer_figure_ink=figure_jobs.should_defer_inline())
         except readers.ReaderRequestStopped:
             return snapshot["id"], {
                 "state": Question.State.RED,
@@ -6171,6 +6465,7 @@ def read_questions(paper: Paper, questions: list[Question], *, revision: int | N
         ):
             return
         split_readings = fields.pop("split_readings", None)
+        defer_figure_job = fields.pop("_defer_figure_job", None)
         if question.body_mode == "source_image":
             if not question.ocr_pending or (
                 _cut_content_protected(question) and not _has_library_ocr_upgrade(question)
@@ -6234,6 +6529,22 @@ def read_questions(paper: Paper, questions: list[Question], *, revision: int | N
             question.ocr_pending = False
             question.reread_requested = False
         _apply_reading_fields(question, fields)
+        if (
+            defer_figure_job is not None
+            and not split_readings
+            and not question.approved
+            and not any(isinstance(f, dict) and f.get("source") == "manual" for f in (question.figures or []))
+            and stored_or_derived_review(question).get("status") != CONFIRMED_NO_FIGURE
+        ):
+            from .models import FigureJob
+
+            figure_jobs.enqueue(
+                question,
+                kind=str(FigureJob.Kind.CLASSIFY_BIND),
+                paper_revision=revision,
+                vision_authorized=bool((current.processing_plan or {}).get("cloud_authorized")),
+                payload=defer_figure_job,
+            )
         if split_readings:
             try:
                 _create_split_cards(question, split_readings)
@@ -6300,13 +6611,14 @@ def read_questions(paper: Paper, questions: list[Question], *, revision: int | N
     if not _run_current(paper.pk, revision):
         return
     _write_reading_result(lambda: assign_foreign_figures(paper, foreign))
-    _write_reading_result(lambda: distribute_figure_rows(paper))
-    _write_reading_result(lambda: audit_figure_claims(paper, revision=revision))
-    if verify_geometric_figures(paper, revision=revision):
-        # 撤掉一张图会解开也可能改写归属，冲突清单必须按剩下的图重算，
-        # 否则这一轮留给用户看的还是撤图之前那份。
+    if not figure_jobs.active_question_ids(paper.pk):
+        _write_reading_result(lambda: distribute_figure_rows(paper))
         _write_reading_result(lambda: audit_figure_claims(paper, revision=revision))
-    _write_reading_result(lambda: reconcile_geometric_figure_flags(paper))
+        if verify_geometric_figures(paper, revision=revision):
+            # 撤掉一张图会解开也可能改写归属，冲突清单必须按剩下的图重算，
+            # 否则这一轮留给用户看的还是撤图之前那份。
+            _write_reading_result(lambda: audit_figure_claims(paper, revision=revision))
+        _write_reading_result(lambda: reconcile_geometric_figure_flags(paper))
     if quota_error is not None:
         for snapshot in snapshots:
             if snapshot["body_mode"] == "source_image":
@@ -6939,7 +7251,13 @@ def verify_geometric_figures(paper: Paper, *, revision: int | None = None) -> in
         if _figure_decision_protected(question):
             continue
         flags = set(question.flags or [])
-        pending = [figure for figure in question.figures or [] if _wants_handwritten_check(figure, flags)]
+        audited_ink = figure_ink.audited_keys((question.figure_review or {}).get("ink_audit"))
+        pending = [
+            figure
+            for figure in question.figures or []
+            if _wants_handwritten_check(figure, flags)
+            and not (figure.get("source") == AUTO_FIGURE_SOURCE and candidate_key(figure) in audited_ink)
+        ]
         if pending:
             targets.append((question, pending))
     if not targets:
@@ -7024,9 +7342,11 @@ def verify_geometric_figures(paper: Paper, *, revision: int | None = None) -> in
 
 
 def _figure_alone(store, figure: dict):
-    """One figure cropped on its own and blown up — the framing that decides."""
+    """One figure cropped cleanly on its own (no blue frame, no number) and blown up."""
     try:
-        return imaging.figure_strip(store.load, [{"page_idx": figure["page_idx"], "bbox": list(figure["bbox"])}])
+        return imaging.crop_candidate_clean(
+            store.load, {"page_idx": figure["page_idx"], "bbox": list(figure["bbox"])}, min_short_side=360
+        )
     except (ValueError, OSError, KeyError, TypeError):
         return None
 
@@ -7256,28 +7576,69 @@ def _parallel_figure_boxes(blocks: list[dict] | None) -> list[dict]:
     return boxes
 
 
-def _attach_parallel_blocks(question_id, blocks: list[dict] | None) -> bool:
+def _attach_parallel_blocks(question_id, blocks: list[dict] | None, *, vision_authorized: bool | None = None) -> bool:
     boxes = _parallel_figure_boxes(blocks)
     if not boxes:
         return False
+    probe = Question.objects.select_related("paper").filter(pk=question_id).first()
+    if probe is None or probe.figures or _figure_decision_protected(probe):
+        return False
+    ink_audit: dict = {}
+    kept_boxes = boxes
+    excluded_any = False
+    plan = probe.paper.processing_plan or {}
+    allow_vision = bool(plan.get("cloud_authorized")) if vision_authorized is None else bool(vision_authorized)
+    if allow_vision and (engine := readers.primary_engine()) is not None:
+        temp_candidates = [
+            {"label": str(index), "page_idx": box["page_idx"], "bbox": list(box["bbox"])}
+            for index, box in enumerate(boxes, 1)
+        ]
+        try:
+            ink_audit = figure_ink.classify_candidates(
+                engine,
+                PageStore(probe.paper).load,
+                temp_candidates,
+                proposed_roles={item["label"]: "stem" for item in temp_candidates},
+            )
+        except (OSError, ValueError, readers.ReaderError):
+            ink_audit = {}
+        if ink_audit:
+            excluded = figure_ink.excluded_keys(ink_audit)
+            kept_boxes = [box for box in boxes if candidate_key(box) not in excluded]
+            excluded_any = len(kept_boxes) < len(boxes)
+
     with transaction.atomic():
         question = Question.objects.select_for_update().filter(pk=question_id).first()
         if question is None or question.figures or _figure_decision_protected(question):
             return False
-        question.figures = boxes
-        question.figure_review = automatic_review(
-            stem=question.stem, options=question.options, candidate_labels=set(), assignments={}, figures=boxes
+        question.figures = kept_boxes
+        review = automatic_review(
+            stem=question.stem, options=question.options, candidate_labels=set(), assignments={}, figures=kept_boxes
         )
+        if ink_audit:
+            review["ink_audit"] = ink_audit
+        question.figure_review = review
         flags = [
             flag for flag in (question.flags or []) if not figure_flag(flag) and flag != FLAG_PARALLEL_FIGURE_PENDING
         ]
-        flags = _flags_after_figure_review(flags, question.figure_review, boxes)
-        question.flags = [*flags, FLAG_PARALLEL_FIGURE]
+        flags = _flags_after_figure_review(flags, review, kept_boxes)
+        if kept_boxes:
+            flags.append(FLAG_PARALLEL_FIGURE)
+        if excluded_any and figure_policy.FLAG_AUTO_EXCLUDED_HANDWRITTEN not in flags:
+            flags.append(figure_policy.FLAG_AUTO_EXCLUDED_HANDWRITTEN)
+        kept_keys = {candidate_key(box) for box in kept_boxes}
+        if ink_audit and (kept_keys & figure_ink.uncertain_keys(ink_audit)):
+            if figure_policy.FLAG_UNCERTAIN_FIGURE_INK not in flags:
+                flags.append(figure_policy.FLAG_UNCERTAIN_FIGURE_INK)
+        if ink_audit and (kept_keys & figure_ink.doubtful_kept_keys(ink_audit)):
+            if figure_policy.FLAG_DOUBTFUL_FIGURE not in flags:
+                flags.append(figure_policy.FLAG_DOUBTFUL_FIGURE)
+        question.flags = flags
         if question.state in {Question.State.GREEN, Question.State.YELLOW}:
-            question.state = Question.State.YELLOW
+            question.state = Question.State.YELLOW if (kept_boxes or flags) else Question.State.GREEN
         _invalidate_approval(question)
         question.save()
-    return True
+    return bool(kept_boxes)
 
 
 def _mark_parallel_figure_pending(question_id) -> None:
@@ -7340,6 +7701,21 @@ def attach_parallel_figures(paper: Paper, ahead: _MineruAhead | None) -> bool:
     if blocks:
         return _attach_parallel_blocks(question.pk, blocks)
     if not ahead.thread.is_alive():
+        return False
+    if figure_jobs.should_defer_inline():
+        from .models import FigureJob
+
+        ahead.cancel()
+        plan = paper.processing_plan or {}
+        cloud_authorized = bool(plan.get("cloud_authorized"))
+        _mark_parallel_figure_pending(question.pk)
+        figure_jobs.enqueue(
+            question,
+            kind=str(FigureJob.Kind.MINERU_FOLLOWUP),
+            paper_revision=ahead.revision,
+            mineru_authorized=cloud_authorized,
+            vision_authorized=cloud_authorized,
+        )
         return False
     _mark_parallel_figure_pending(question.pk)
     threading.Thread(

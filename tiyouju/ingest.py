@@ -463,13 +463,32 @@ def parse_uses(values: list[str]) -> list[tuple[int, str]]:
     return uses
 
 
+def parse_captions(values: list[str] | None) -> dict[int, str]:
+    captions: dict[int, str] = {}
+    for value in values or []:
+        if not isinstance(value, str) or "=" not in value:
+            raise CliError("--caption 写成 编号=图下小字，例如 1=甲图 或 1= 清空")
+        raw_num, _, text = value.partition("=")
+        try:
+            num = int(raw_num.strip().removeprefix("图"))
+        except ValueError:
+            raise CliError(f"--caption 的编号必须是正整数，收到的是“{raw_num}”") from None
+        if num < 1:
+            raise CliError(f"--caption 的编号必须从 1 开始，收到的是“{raw_num}”")
+        captions[num] = text
+    return captions
+
+
 def cmd_figures(client: Client, args) -> dict:
     paper = find_paper(client, args.paper)
     detail = paper_detail(client, paper)
     question = find_card(detail, args.card)
     guard_human(question, args.force)
+    captions = parse_captions(getattr(args, "caption", None))
     tag = {"by": "ai", "agent": client.agent}
     if args.none:
+        if captions:
+            raise CliError("确认无图时不能同时设置图下小字。")
         saved = client.post(f"/api/questions/{question['id']}/figure-review", {"decision": "confirm_no_figure", **tag})[
             "question"
         ]
@@ -480,17 +499,25 @@ def cmd_figures(client: Client, args) -> dict:
             figures = [
                 {
                     key: figure[key]
-                    for key in ("slot", "page_idx", "bbox", "candidate_key", "parts", "label_offset")
+                    for key in ("slot", "page_idx", "bbox", "candidate_key", "parts", "label_offset", "caption")
                     if key in figure
                 }
                 for figure in question.get("figures") or []
             ]
             if not figures:
                 raise CliError("这道题现在没有配图可保留。用 --use 选候选图，或 --none 确认无图。")
+            for idx, text in captions.items():
+                if idx > len(figures):
+                    raise CliError(f"第 {question['number']} 题当前只有 {len(figures)} 张配图，没有第 {idx} 张。")
+                figures[idx - 1]["caption"] = text
         else:
             uses = parse_uses(args.use or [])
             if not uses:
                 raise CliError("请用 --use 选候选图（编号见 show），或 --keep 保留现在的配图，或 --none 确认无图。")
+            used_numbers = {number for number, _ in uses}
+            unknown = sorted(num for num in captions if num not in used_numbers)
+            if unknown:
+                raise CliError(f"--caption 的编号 {', '.join(map(str, unknown))} 不在这次选用的候选图中。")
             figures = []
             for number, slot in uses:
                 item = by_number.get(number)
@@ -500,7 +527,10 @@ def cmd_figures(client: Client, args) -> dict:
                         + ("、".join(f"图{entry['number']}" for entry in listed) or "没有")
                     )
                 page_idx = int(item["key"].split(":", 1)[0])
-                figures.append({"slot": slot, "page_idx": page_idx, "bbox": item["bbox"], "candidate_key": item["key"]})
+                entry = {"slot": slot, "page_idx": page_idx, "bbox": item["bbox"], "candidate_key": item["key"]}
+                if number in captions:
+                    entry["caption"] = captions[number]
+                figures.append(entry)
         chosen = {piece.get("candidate_key") for figure in figures for piece in (figure, *(figure.get("parts") or []))}
         # The assistant looked at every candidate: the ones not chosen are not this question's figures.
         ignored = sorted(item["key"] for item in listed if item["key"] not in chosen)

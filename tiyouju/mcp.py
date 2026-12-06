@@ -62,7 +62,7 @@ from .ui import ui_get, ui_post
 
 MCP_INSTRUCTIONS = (
     "题有据：把扫描/拍照的数学试卷变成核对过的题库。支持两条录题路线：\n"
-    "1) 普通试卷先判断资料类型（upload 的 material_type=auto 按页数区分试卷/教材，structure 的 page_ranges/signals 看题号是否连续；题号重启进 needs_grouping，讲义/知识点总结会被 classify_numbering 拒绝），是普通试卷就直接按题号一次切完、不要逐题划框：upload_paper(parse_mode=\"mineru\", cut_only=true, allow_cloud=true，需用户明确云授权；MinerU 切题模式不需要看图读题密钥) → wait_paper → "
+    '1) 普通试卷先判断资料类型（upload 的 material_type=auto 按页数区分试卷/教材，structure 的 page_ranges/signals 看题号是否连续；题号重启进 needs_grouping，讲义/知识点总结会被 classify_numbering 拒绝），是普通试卷就直接按题号一次切完、不要逐题划框：upload_paper(parse_mode="mineru", cut_only=true, allow_cloud=true，需用户明确云授权；MinerU 切题模式不需要看图读题密钥) → wait_paper → '
     "list_cards(filter=todo) 分流（跨页 cross_page/双栏/漏切 flags/配图 figure_status/试卷级 paper.notes）→ 只修有问题的题（edit_question_layout / cut_questions replace_scope / set_figures）→ "
     "普通试卷直接把全部题转可编辑文字、不要中途问使用者：read_cut_questions(paper, wait=true) → 再用 list_cards(summary=true) 看 source_image_mode=0 确认后台识读全部完成（--wait 可能提前返回 ready），最后由使用者统一逐题对照原卷核对；助手只在异常信号（needs_grouping / 漏切 / 题数异常 / 配图疑点 / 使用者点名）时介入复核。\n"
     "遇 needs_grouping（题号重启/疑似合订卷）先看 structure.suggested_scopes，确认是同一份资料 confirm_paper_structure，确实是多份交用户拆分。\n"
@@ -188,7 +188,7 @@ MCP_TOOLS = [
     ),
     (
         "set_figures",
-        '处理一道题的配图：use 选候选图（编号见 show_card，如 ["1", "2:A"]）、keep 保留现有配图、none 确认无图。',
+        '处理一道题的配图：use 选候选图（编号见 show_card，如 ["1", "2:A"]）、keep 保留现有配图、none 确认无图；可选 captions 设图下小字，如 {"1": "甲图"}（清空传 ""）。',
         _schema(
             {
                 "paper": PAPER,
@@ -196,6 +196,11 @@ MCP_TOOLS = [
                 "use": {"type": "array", "items": {"type": "string"}},
                 "keep": {"type": "boolean"},
                 "none": {"type": "boolean"},
+                "captions": {
+                    "type": "object",
+                    "additionalProperties": {"type": "string"},
+                    "description": '可选图下小字：编号到文字的映射（--use 对应候选图编号；--keep 对应 1 起算的配图序号），传 "" 清空',
+                },
             },
             ["paper", "card"],
         ),
@@ -911,6 +916,14 @@ def mcp_call(client: Client, name: str, arguments: dict) -> tuple[dict | list, l
             ),
         ), []
     if name == "set_figures":
+        captions_raw = a.get("captions")
+        caption_args = []
+        if captions_raw is not None:
+            if not isinstance(captions_raw, dict) or any(
+                not isinstance(k, (str, int)) or not isinstance(v, str) for k, v in captions_raw.items()
+            ):
+                raise CliError('captions 必须是编号到文字字符串的映射，例如 {"1": "甲图"}。')
+            caption_args = [f"{k}={v}" for k, v in captions_raw.items()]
         return cmd_figures(
             client,
             _ns(
@@ -919,6 +932,7 @@ def mcp_call(client: Client, name: str, arguments: dict) -> tuple[dict | list, l
                 use=a.get("use") or [],
                 keep=bool(a.get("keep")),
                 none=bool(a.get("none")),
+                caption=caption_args,
             ),
         ), []
     if name == "approve_cards":

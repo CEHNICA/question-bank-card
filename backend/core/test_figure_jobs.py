@@ -1,0 +1,377 @@
+"""Phase 2 tests: persistent FigureJob async queue, text-first pipeline, guards & recovery."""
+
+from __future__ import annotations
+
+import json
+import tempfile
+import zipfile
+from pathlib import Path
+from types import SimpleNamespace
+from unittest import mock
+
+from django.core.management import call_command
+from django.db import IntegrityError, transaction
+from django.test import Client, TestCase, override_settings
+from django.utils import timezone
+from PIL import Image, ImageDraw
+
+from . import figure_jobs, library, pipeline, readers
+from .figure_policy import CONFIRMED_NO_FIGURE
+from .models import FigureJob, Paper, Question
+
+HEADERS = {"HTTP_X_QB_REQUEST": "1"}
+
+
+def _make_page(path: Path) -> None:
+    img = Image.new("RGB", (800, 1000), "white")
+    draw = ImageDraw.Draw(img)
+    draw.rectangle((80, 100, 320, 260), outline="black", width=3)
+    draw.line((380, 140, 620, 220), fill="blue", width=2)
+    img.save(path, format="PNG")
+
+
+def _engine():
+    return SimpleNamespace(
+        provider="siliconflow", model="mock-vision", api_key="test-key", base_url="http://127.0.0.1", wire="openai"
+    )
+
+
+def _mineru_zip(path: Path) -> None:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    content = [
+        {"page_idx": 0, "type": "text", "bbox": [50, 20, 900, 120], "text": "1. 如图，求面积。"},
+        {"page_idx": 0, "type": "image", "bbox": [100, 150, 400, 420], "text": ""},
+    ]
+    with zipfile.ZipFile(path, "w") as zf:
+        zf.writestr("doc_content_list.json", json.dumps(content, ensure_ascii=False))
+
+
+class FigureJobTests(TestCase):
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        self.root = Path(self.tmp.name)
+        override = override_settings(DATA_ROOT=self.root)
+        override.enable()
+        self.addCleanup(override.disable)
+
+        self.page_path = self.root / "page_0.png"
+        _make_page(self.page_path)
+        self.paper = Paper.objects.create(
+            filename="2026异步配图测试卷.pdf",
+            kind="pdf",
+            source_path=str(self.page_path),
+            render_path=str(self.page_path),
+            pages=[{"page_idx": 0, "width": 800, "height": 1000, "path": str(self.page_path)}],
+            status=Paper.Status.READY,
+            processing_plan={"revision": 1, "cloud_authorized": True},
+        )
+
+    def _question(self, number=1, *, candidates=None, state=Question.State.WAITING):
+        return Question.objects.create(
+            paper=self.paper,
+            number=number,
+            question_type="free_response",
+            regions=[{"page_idx": 0, "bbox": [50, 50, 950, 450]}],
+            regions_auto=[{"page_idx": 0, "bbox": [50, 50, 950, 450]}],
+            figure_candidates=candidates if candidates is not None else [],
+            stem="" if state == Question.State.WAITING else "如图，求阴影部分面积。",
+            state=state,
+        )
+
+    def test_unique_active_constraint_per_question(self):
+        q = self._question(state=Question.State.GREEN)
+        j1 = FigureJob.objects.create(
+            paper=self.paper, question=q, kind=FigureJob.Kind.CLASSIFY_BIND, status=FigureJob.Status.QUEUED
+        )
+        with self.assertRaises(IntegrityError), transaction.atomic():
+            FigureJob.objects.create(
+                paper=self.paper, question=q, kind=FigureJob.Kind.CLASSIFY_BIND, status=FigureJob.Status.RUNNING
+            )
+        j1.status = FigureJob.Status.DONE
+        j1.save(update_fields=["status"])
+        j2 = FigureJob.objects.create(
+            paper=self.paper, question=q, kind=FigureJob.Kind.CLASSIFY_BIND, status=FigureJob.Status.QUEUED
+        )
+        self.assertNotEqual(j1.pk, j2.pk)
+
+    def test_pure_text_card_creates_zero_figure_jobs(self):
+        q = self._question(candidates=[], state=Question.State.WAITING)
+        engine = _engine()
+        with (
+            figure_jobs.async_mode(True),
+            mock.patch.object(readers, "primary_engine", return_value=engine),
+            mock.patch.object(
+                readers,
+                "read_question",
+                return_value={
+                    "type": "free_response",
+                    "stem": "计算 $1+2$ 的值。",
+                    "options": {},
+                    "figures": {},
+                    "missing_figure": False,
+                },
+            ),
+        ):
+            pipeline.read_questions(self.paper, [q], revision=1)
+        q.refresh_from_db()
+        self.assertEqual(q.stem, "计算 $1+2$ 的值。")
+        self.assertEqual(FigureJob.objects.filter(question=q).count(), 0)
+
+    def test_text_first_and_teacher_concurrent_edit_preserved_when_figure_job_runs(self):
+        candidates = [
+            {"label": "1", "page_idx": 0, "bbox": [100, 100, 400, 260]},
+            {"label": "2", "page_idx": 0, "bbox": [475, 140, 775, 220]},
+        ]
+        q = self._question(candidates=candidates, state=Question.State.WAITING)
+        engine = _engine()
+
+        with (
+            figure_jobs.async_mode(True),
+            mock.patch.object(readers, "primary_engine", return_value=engine),
+            mock.patch.object(
+                readers,
+                "read_question",
+                return_value={
+                    "type": "free_response",
+                    "stem": "如图，求三角形面积。",
+                    "options": {},
+                    "figures": {"1": "stem", "2": "stem"},
+                    "missing_figure": False,
+                },
+            ),
+            mock.patch("core.figure_ink.classify_candidates") as mock_ink,
+        ):
+            pipeline.read_questions(self.paper, [q], revision=1)
+            # In deferred read stage, figure_ink was NOT called synchronously!
+            mock_ink.assert_not_called()
+
+        q.refresh_from_db()
+        self.assertEqual(q.stem, "如图，求三角形面积。")
+        self.assertEqual(q.figures, [])
+        self.assertTrue(figure_jobs.has_active_job(q.pk))
+
+        # Teacher concurrently edits text while FigureJob is still queued.
+        q.stem = "如图，求 $\\triangle ABC$ 的面积（老师人工改过）。"
+        q.edited = True
+        q.text_source = "human"
+        q.save(update_fields=["stem", "edited", "text_source", "updated_at"])
+
+        # Now FigureJob lane processes the job: #1 is printed, #2 is handwritten!
+        with (
+            mock.patch.object(readers, "primary_engine", return_value=engine),
+            mock.patch.object(readers, "classify_candidate_ink_prompt", return_value="classify"),
+            mock.patch.object(readers, "classify_candidate_ink", return_value={1: "printed", 2: "handwritten"}),
+            mock.patch.object(readers, "figure_has_printed_ink", return_value=False),
+        ):
+            processed = figure_jobs.process_pending()
+
+        self.assertEqual(processed, 1)
+        q.refresh_from_db()
+        # Teacher's text edit survived!
+        self.assertEqual(q.stem, "如图，求 $\\triangle ABC$ 的面积（老师人工改过）。")
+        self.assertTrue(q.edited)
+        self.assertEqual(q.text_source, "human")
+        # Printed figure #1 attached, handwritten #2 filtered out!
+        self.assertEqual(len(q.figures), 1)
+        self.assertEqual(q.figures[0]["bbox"], [100, 100, 400, 260])
+        job = FigureJob.objects.get(question=q)
+        self.assertEqual(job.status, FigureJob.Status.DONE)
+
+    def test_writeback_guards_cancel_stale_jobs_on_manual_action_or_region_edit(self):
+        q = self._question(
+            candidates=[{"label": "1", "page_idx": 0, "bbox": [100, 100, 400, 260]}], state=Question.State.GREEN
+        )
+        job = figure_jobs.enqueue(q, kind=FigureJob.Kind.CLASSIFY_BIND, paper_revision=1, vision_authorized=True)
+
+        # Changing regions makes the queued job stale.
+        q.regions = [{"page_idx": 0, "bbox": [60, 60, 920, 460]}]
+        q.save(update_fields=["regions"])
+        with mock.patch("core.pipeline.compute_deferred_figure_binding") as mock_bind:
+            figure_jobs.process_pending()
+            mock_bind.assert_not_called()
+        job.refresh_from_db()
+        self.assertEqual(job.status, FigureJob.Status.CANCELLED)
+
+        # Manual figures also cancels stale job cleanly.
+        q2 = self._question(number=2, state=Question.State.GREEN)
+        job2 = figure_jobs.enqueue(q2, kind=FigureJob.Kind.CLASSIFY_BIND, paper_revision=1, vision_authorized=True)
+        q2.figures = [{"slot": "stem", "page_idx": 0, "bbox": [100, 100, 400, 260], "source": "manual"}]
+        q2.save(update_fields=["figures"])
+        figure_jobs.process_pending()
+        job2.refresh_from_db()
+        self.assertEqual(job2.status, FigureJob.Status.CANCELLED)
+
+    def test_approve_and_publish_blocked_while_figure_job_active_and_unblocked_when_cancelled(self):
+        q = self._question(
+            candidates=[{"label": "1", "page_idx": 0, "bbox": [100, 100, 400, 260]}], state=Question.State.GREEN
+        )
+        figure_jobs.enqueue(q, kind=FigureJob.Kind.CLASSIFY_BIND, paper_revision=1, vision_authorized=True)
+        client = Client()
+
+        # 1. Single approve blocked
+        res = client.post(
+            f"/api/questions/{q.pk}/approve",
+            data=json.dumps({"approved": True}),
+            content_type="application/json",
+            **HEADERS,
+        )
+        self.assertEqual(res.status_code, 400)
+        self.assertIn("后台处理中", res.json()["error"])
+
+        # 2. approve_green skips question with active FigureJob
+        res_green = client.post(
+            f"/api/papers/{self.paper.pk}/approve-green",
+            data=json.dumps({}),
+            content_type="application/json",
+            **HEADERS,
+        )
+        self.assertEqual(res_green.status_code, 200)
+        self.assertEqual(res_green.json()["approved"], 0)
+        self.assertEqual(len(res_green.json()["skipped"]), 1)
+
+        # 3. Direct library.publish blocked even if approved flag forced
+        q.approved = True
+        q.save(update_fields=["approved"])
+        with self.assertRaisesRegex(ValueError, "后台处理中"):
+            library.publish(q)
+        q.approved = False
+        q.save(update_fields=["approved"])
+
+        # 4. confirm_no_figure cancels the job and unblocks approval
+        res_no = client.post(
+            f"/api/questions/{q.pk}/figure-review",
+            data=json.dumps({"decision": "confirm_no_figure"}),
+            content_type="application/json",
+            **HEADERS,
+        )
+        self.assertEqual(res_no.status_code, 200)
+        self.assertFalse(figure_jobs.has_active_job(q.pk))
+
+        res_ok = client.post(
+            f"/api/questions/{q.pk}/approve",
+            data=json.dumps({"approved": True}),
+            content_type="application/json",
+            **HEADERS,
+        )
+        self.assertEqual(res_ok.status_code, 200)
+        self.assertTrue(res_ok.json()["question"]["approved"])
+
+    def test_mineru_followup_cloud_authorization_and_execution(self):
+        q1 = self._question(state=Question.State.GREEN)
+        # Disallowed cloud auth -> fails without calling MinerU
+        job_denied = figure_jobs.enqueue(
+            q1, kind=FigureJob.Kind.MINERU_FOLLOWUP, paper_revision=1, mineru_authorized=False, vision_authorized=False
+        )
+        with mock.patch("core.pipeline.request_extract_file_from_pool") as mock_extract:
+            figure_jobs.process_pending()
+            mock_extract.assert_not_called()
+        job_denied.refresh_from_db()
+        self.assertEqual(job_denied.status, FigureJob.Status.FAILED)
+        self.assertIn("未授权", job_denied.error)
+
+        # Authorized -> attaches figures from MinerU zip without calling vision when vision_authorized=False
+        job_ok = figure_jobs.enqueue(
+            q1, kind=FigureJob.Kind.MINERU_FOLLOWUP, paper_revision=1, mineru_authorized=True, vision_authorized=False
+        )
+
+        def fake_extract(render, dest, page_count, cancel=None):
+            _mineru_zip(dest)
+
+        with (
+            mock.patch("core.pipeline.request_extract_file_from_pool", side_effect=fake_extract),
+            mock.patch("core.figure_ink.classify_candidates") as mock_ink,
+        ):
+            figure_jobs.process_pending()
+            mock_ink.assert_not_called()
+        job_ok.refresh_from_db()
+        self.assertEqual(job_ok.status, FigureJob.Status.DONE)
+        q1.refresh_from_db()
+        self.assertEqual(len(q1.figures), 1)
+        self.assertEqual(q1.figures[0]["source"], "mineru_parallel")
+
+    def test_retry_backoff_quota_pause_recovery_and_api_endpoints(self):
+        q1 = self._question(
+            number=1,
+            candidates=[{"label": "1", "page_idx": 0, "bbox": [100, 100, 400, 260]}],
+            state=Question.State.GREEN,
+        )
+        q2 = self._question(
+            number=2,
+            candidates=[{"label": "1", "page_idx": 0, "bbox": [100, 500, 400, 700]}],
+            state=Question.State.GREEN,
+        )
+        j1 = figure_jobs.enqueue(q1, kind=FigureJob.Kind.CLASSIFY_BIND, paper_revision=1, vision_authorized=True)
+
+        # 1. Transient error requeues j1 with backoff
+        with mock.patch(
+            "core.pipeline.compute_deferred_figure_binding", side_effect=readers.ReaderError("network glitch")
+        ):
+            figure_jobs.process_pending(max_jobs=1)
+        j1.refresh_from_db()
+        self.assertEqual(j1.status, FigureJob.Status.QUEUED)
+        self.assertEqual(j1.attempts, 1)
+        self.assertIsNotNone(j1.next_retry_at)
+
+        # 2. Quota exhausted fails j2 AND pauses remaining QUEUED CLASSIFY_BIND jobs (j1) on same paper
+        j2 = figure_jobs.enqueue(q2, kind=FigureJob.Kind.CLASSIFY_BIND, paper_revision=1, vision_authorized=True)
+        with mock.patch(
+            "core.pipeline.compute_deferred_figure_binding", side_effect=readers.ReaderQuotaExhausted("quota")
+        ):
+            figure_jobs.process_pending(max_jobs=1)
+        j1.refresh_from_db()
+        j2.refresh_from_db()
+        self.assertEqual(j1.status, FigureJob.Status.FAILED)
+        self.assertEqual(j2.status, FigureJob.Status.FAILED)
+        self.assertIn("额度", j2.error)
+
+        # 3. Lightweight status + retry + cancel endpoints work without bumping content_revision
+        client = Client()
+        res_list = client.get(f"/api/papers/{self.paper.pk}/figure-jobs")
+        self.assertEqual(res_list.status_code, 200)
+        self.assertEqual(res_list.json()["active_count"], 0)
+        self.assertEqual(res_list.json()["failed_count"], 2)
+
+        rev_before = q1.content_revision
+        res_retry = client.post(
+            f"/api/questions/{q1.pk}/retry-figure-job", data=json.dumps({}), content_type="application/json", **HEADERS
+        )
+        self.assertEqual(res_retry.status_code, 200)
+        self.assertTrue(res_retry.json()["question"]["figure_job_pending"])
+        q1.refresh_from_db()
+        self.assertEqual(q1.content_revision, rev_before)
+
+        res_cancel = client.post(
+            f"/api/questions/{q1.pk}/cancel-figure-job", data=json.dumps({}), content_type="application/json", **HEADERS
+        )
+        self.assertEqual(res_cancel.status_code, 200)
+        self.assertFalse(res_cancel.json()["question"]["figure_job_pending"])
+
+        # 4. recover_interrupted resets crashed RUNNING job
+        crashed = figure_jobs.enqueue(q1, kind=FigureJob.Kind.CLASSIFY_BIND, paper_revision=1, vision_authorized=False)
+        FigureJob.objects.filter(pk=crashed.pk).update(status=FigureJob.Status.RUNNING, attempts=1)
+        self.assertEqual(figure_jobs.recover_interrupted(), 1)
+        crashed.refresh_from_db()
+        self.assertEqual(crashed.status, FigureJob.Status.QUEUED)
+
+    def test_run_worker_once_drains_figure_jobs(self):
+        q = self._question(
+            candidates=[{"label": "1", "page_idx": 0, "bbox": [100, 100, 400, 260]}], state=Question.State.GREEN
+        )
+        job = figure_jobs.enqueue(
+            q,
+            kind=FigureJob.Kind.CLASSIFY_BIND,
+            paper_revision=1,
+            vision_authorized=False,
+            payload={"raw_figures": {"1": "stem"}},
+        )
+        with (
+            mock.patch("core.management.commands.run_worker.SingleInstance"),
+            mock.patch("core.management.commands.run_worker.apply_saved_settings"),
+            mock.patch("core.management.commands.run_worker.clean_saved_example_labels"),
+        ):
+            call_command("run_worker", once=True)
+        job.refresh_from_db()
+        self.assertEqual(job.status, FigureJob.Status.DONE)
+        q.refresh_from_db()
+        self.assertEqual(len(q.figures), 1)

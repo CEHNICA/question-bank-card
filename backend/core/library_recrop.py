@@ -167,6 +167,13 @@ def replace_or_add_figure(publication_id, payload: dict) -> dict:
     if is_replace and (type(figure_index) is not int or figure_index < 0):
         raise RecropError("要替换的配图序号不正确")
     slot = str(payload.get("slot") or payload.get("role") or "").strip()
+    has_caption = "caption" in payload
+    explicit_caption = ""
+    if has_caption:
+        try:
+            explicit_caption = library.clean_figure_caption(payload.get("caption"))
+        except ValueError as error:
+            raise RecropError(str(error)) from None
 
     with transaction.atomic():
         paper, question, old_pub = _load_locked_pair(publication_id)
@@ -174,7 +181,8 @@ def replace_or_add_figure(publication_id, payload: dict) -> dict:
             raise RecropError("原图题整题本身即为原卷截图，请点击「设为原图正文并更新」或「按新框重新 AI 识别」", 409)
         figures = deepcopy(list(question.figures or []))
         if is_replace and figure_index < len(figures):
-            target_slot = slot or str(figures[figure_index].get("slot") or "stem")
+            old_fig = figures[figure_index]
+            target_slot = slot or str(old_fig.get("slot") or "stem")
             entry = {
                 "page_idx": region["page_idx"],
                 "bbox": region["bbox"],
@@ -182,20 +190,26 @@ def replace_or_add_figure(publication_id, payload: dict) -> dict:
                 "confirmed": True,
                 "slot": target_slot if target_slot in {"stem", *library.OPTION_KEYS} else "stem",
             }
+            if old_fig.get("layout") in {"auto", "block", "left", "right"}:
+                entry["layout"] = old_fig["layout"]
+            caption = explicit_caption if has_caption else library._optional_figure_caption(old_fig)
+            if caption:
+                entry["caption"] = caption
             figures[figure_index] = entry
         else:
             target_slot = slot if slot in {"stem", *library.OPTION_KEYS} else "stem"
             if len(figures) >= 12:
                 raise RecropError("每道题最多支持 12 张配图")
-            figures.append(
-                {
-                    "page_idx": region["page_idx"],
-                    "bbox": region["bbox"],
-                    "source": "manual",
-                    "confirmed": True,
-                    "slot": target_slot,
-                }
-            )
+            entry = {
+                "page_idx": region["page_idx"],
+                "bbox": region["bbox"],
+                "source": "manual",
+                "confirmed": True,
+                "slot": target_slot,
+            }
+            if has_caption and explicit_caption:
+                entry["caption"] = explicit_caption
+            figures.append(entry)
         previous_figures = deepcopy(question.figures)
         question.figures = figures
         # Pre-render the cropped figure file right away so invalid coords fail fast inside transaction.

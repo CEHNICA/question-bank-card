@@ -595,7 +595,8 @@ const QBFigureJoin = (() => {
       const item = {
         page_idx: box.page_idx, bbox: [...box.bbox], slot: box.slot,
         ...(box.label_offset ? { label_offset: { ...box.label_offset } } : {}),
-        ...(box.candidate_key ? { candidate_key: box.candidate_key } : {})
+        ...(box.candidate_key ? { candidate_key: box.candidate_key } : {}),
+        ...(typeof box.caption === "string" ? { caption: box.caption } : {})
       };
       hosts.set(box, item);
       figures.push(item);
@@ -834,7 +835,8 @@ const QBManualCrop = (() => {
     return { number: String(number), group: String(group), boxes: (boxes || []).map((box) => ({
       page_idx: box.page_idx, bbox: [...box.bbox],
       ...(box.slot ? { slot: box.slot } : {}), ...(box.join ? { join: true } : {}),
-      ...(box.label_offset ? { label_offset: { ...box.label_offset } } : {})
+      ...(box.label_offset ? { label_offset: { ...box.label_offset } } : {}),
+      ...(typeof box.caption === "string" && box.caption.trim() ? { caption: box.caption.trim() } : {})
     })), ignored: [...ignored].sort() };
   }
   function moveCropBox(bbox, dx, dy) {
@@ -1001,7 +1003,7 @@ if (typeof window !== "undefined" && typeof document !== "undefined") {
   const state = {
     status: null, papers: [], paperId: null, paper: null, questions: [], filter: "all",
     archivedPapers: [], archiveNextOffset: null, archiveLoading: false, restoringPaperId: null,
-    rendered: new Map(), editing: new Set(), expanded: new Set(), pollTimer: null, listTimer: null,
+    rendered: new Map(), editing: new Set(), expanded: new Set(), pollTimer: null, figureJobTimer: null, listTimer: null,
     // autoExpanded：J/K 跳过去时自动展开的已通过题，离开时收回；手动展开的不在里面。
     autoExpanded: new Set(), autoExpand: readPref("qb-auto-expand", "1") === "1",
     current: null, lens: readPref("qb-lens", "1") === "1", focus: false, followHold: false,
@@ -1344,6 +1346,22 @@ if (typeof window !== "undefined" && typeof document !== "undefined") {
     return FIGURE_REVIEW_BLOCKS.has(figureReview(q)?.status);
   }
 
+  function figureJob(q) {
+    return q && typeof q.figure_job === "object" ? q.figure_job : null;
+  }
+
+  function figureJobPending(q) {
+    return Boolean(q?.figure_job_pending || ["queued", "running"].includes(figureJob(q)?.status));
+  }
+
+  function figureJobFailed(q) {
+    return figureJob(q)?.status === "failed";
+  }
+
+  function anyFigureJobPending() {
+    return (state.questions || []).some(figureJobPending);
+  }
+
   function isApproved(q) {
     const frozen = state.cropDraftAttention.get(q.id);
     return frozen ? frozen.approved : Boolean(q.approved && q.approval_valid !== false && !q.approval_stale && !figureBlocksApproval(q));
@@ -1377,6 +1395,7 @@ if (typeof window !== "undefined" && typeof document !== "undefined") {
   }
 
   function canApprove(q) {
+    if (figureJobPending(q)) return false;
     const hasBody = q.body_mode === "source_image" ? Boolean(q.question_images?.length) : Boolean(q.stem);
     return Boolean(hasBody && !figureBlocksApproval(q) && !typeBlocksApproval(q) && !cropDraftNeedsReview(q)
       && (q.state === "green" || q.state === "yellow"));
@@ -1780,6 +1799,7 @@ if (typeof window !== "undefined" && typeof document !== "undefined") {
     cancelPendingPageOpening();
     if ($("pageDialog").open) closePageDialog();
     clearTimeout(state.pollTimer);
+    clearTimeout(state.figureJobTimer);
     state.paperId = null;
     state.paper = null;
     state.questions = [];
@@ -1827,6 +1847,7 @@ if (typeof window !== "undefined" && typeof document !== "undefined") {
   let paperRefreshToken = 0;
   async function refreshPaper() {
     clearTimeout(state.pollTimer);
+    if (typeof clearTimeout === "function") clearTimeout(state.figureJobTimer);
     if (!state.paperId) return false;
     const paperId = state.paperId;
     const refreshToken = ++paperRefreshToken;
@@ -1862,12 +1883,67 @@ if (typeof window !== "undefined" && typeof document !== "undefined") {
       || backgroundPending
       || state.questions.some((q) => q.state === "waiting" || q.state === "reading" || q.ocr_pending || regionReadPending(q));
     if (busy) state.pollTimer = setTimeout(refreshPaper, 2500);
+    else if (typeof scheduleFigureJobPoll === "function") scheduleFigureJobPoll(paperId);
     return true;
   }
 
   // AI 助手通过、还等你核对的题数，接在“全部通过”后面说一句。
   function aiNote(c) {
     return c.ai ? `其中 ${c.ai} 题是 AI 通过的，在“AI 通过”里核对。` : "";
+  }
+
+  function scheduleFigureJobPoll(paperId) {
+    clearTimeout(state.figureJobTimer);
+    if (!paperId || state.paperId !== paperId || state.paper?.status !== "ready" || !anyFigureJobPending()) return;
+    if (typeof document !== "undefined" && document.hidden) return;
+    state.figureJobTimer = setTimeout(() => { void pollFigureJobs(paperId); }, 2500);
+  }
+
+  async function pollFigureJobs(paperId) {
+    if (!paperId || state.paperId !== paperId || state.paper?.status !== "ready") return;
+    if (typeof document !== "undefined" && document.hidden) return;
+    let data;
+    try {
+      data = await api(`/api/papers/${paperId}/figure-jobs`);
+    } catch {
+      if (state.paperId === paperId && anyFigureJobPending()) scheduleFigureJobPoll(paperId);
+      return;
+    }
+    if (state.paperId !== paperId) return;
+    const jobs = data?.jobs && typeof data.jobs === "object" ? data.jobs : {};
+    let settledAny = false;
+    (state.questions || []).forEach((q) => {
+      const next = jobs[String(q.id)] || null;
+      const wasActive = figureJobPending(q);
+      const isActive = Boolean(next && ["queued", "running"].includes(next.status));
+      if (wasActive && !isActive) settledAny = true;
+    });
+    if (settledAny) {
+      if (state.editing.size > 0) {
+        (state.questions || []).forEach((q) => {
+          const next = jobs[String(q.id)];
+          if (next !== undefined) {
+            q.figure_job = next;
+            q.figure_job_pending = Boolean(next && ["queued", "running"].includes(next.status));
+          }
+        });
+        renderPaper();
+        toast("后台配图已更新，保存当前编辑后将显示最新配图");
+        if (Number(data?.active_count || 0) > 0) scheduleFigureJobPoll(paperId);
+        return;
+      }
+      await refreshPaper();
+      return;
+    }
+    if (Number(data?.active_count || 0) > 0) scheduleFigureJobPoll(paperId);
+  }
+
+  if (typeof document !== "undefined") {
+    document.addEventListener("visibilitychange", () => {
+      if (!document.hidden && state.paperId && state.paper?.status === "ready" && anyFigureJobPending()) {
+        void pollFigureJobs(state.paperId);
+      }
+    });
   }
 
   // 1.26.36：这份资料还没处理完（或已归档）时，题目范围改不了。
@@ -2712,8 +2788,9 @@ if (typeof window !== "undefined" && typeof document !== "undefined") {
     const byAi = isAiApproved(q);
     const published = isSettled(q);
     const ticked = approved || byAi || published;
-    const blocked = !ticked && figureBlocksApproval(q);
-    const typeBlocked = !ticked && !blocked && typeBlocksApproval(q);
+    const blocked = !ticked && !figureJobPending(q) && figureBlocksApproval(q);
+    const jobPending = !ticked && figureJobPending(q);
+    const typeBlocked = !ticked && !blocked && !jobPending && typeBlocksApproval(q);
     const tick = el("button", `card-tick${byAi ? " ai" : ""}${published && !approved ? " published" : ""}`);
     tick.type = "button";
     tick.setAttribute("aria-pressed", byAi ? "mixed" : String(ticked));
@@ -2722,6 +2799,7 @@ if (typeof window !== "undefined" && typeof document !== "undefined") {
     tick.title = ticked ? (published ? "已通过并入库；取消勾会同时从题库撤回（题卡和原卷都保留）"
       : "已标记通过；再点一下撤销（U）")
       : byAi ? `${agentLabel(q)} 对照原卷后打的勾，你还没核对。核对无误就点一下，变成你的通过（Enter）；不对就按 U 撤销`
+        : jobPending ? "配图还在后台处理中；可先编辑文字，或点“手动框图 / 确认无图”立即接管"
         : blocked ? "配图还没处理好，点一下去处理"
           : typeBlocked ? "题型还没定，点一下去选题型"
           : canApprove(q) ? "对照原卷无误就打勾：标记通过（Enter）"
@@ -3836,6 +3914,10 @@ if (typeof window !== "undefined" && typeof document !== "undefined") {
     text.replaceChildren();
     const figurePanel = q.body_mode === "source_image" ? null : figureReviewPanel(q);
     if (figurePanel) text.append(figurePanel);
+    const jobPanel = q.body_mode === "source_image" ? null : figureJobNotice(q);
+    if (jobPanel) text.append(jobPanel);
+    const inkPanel = q.body_mode === "source_image" ? null : inkAuditPanel(q);
+    if (inkPanel) text.append(inkPanel);
     const flags = flagsNode(q);
     if (flags) text.append(flags);
     const disagreement = disagreementPanel(q);
@@ -3863,6 +3945,11 @@ if (typeof window !== "undefined" && typeof document !== "undefined") {
       approve.className = "button";
       approve.disabled = index < 0 || index >= list.length - 1;
       approve.title = "此题已通过；继续看下一题。撤销通过用 U 或取消题卡勾选。";
+    } else if (figureJobPending(q)) {
+      approve.replaceChildren(icon("check"), document.createTextNode("配图处理中…"));
+      approve.className = "button";
+      approve.disabled = true;
+      approve.title = "配图还在后台处理中；可先编辑文字，或点“手动框图 / 确认无图”立即接管";
     } else {
       const blocked = figureBlocksApproval(q);
       const typeBlocked = !blocked && typeBlocksApproval(q);
@@ -4111,9 +4198,13 @@ if (typeof window !== "undefined" && typeof document !== "undefined") {
       return hasFigureCandidateKey(q, key) ? key : null;
     }).filter(Boolean));
     const ignored = new Set(Array.isArray(review.ignored_candidates) ? review.ignored_candidates : []);
+    const restored = new Set(Array.isArray(review.restored_candidates) ? review.restored_candidates : []);
+    const inkCandidates = review.ink_audit?.candidates && typeof review.ink_audit.candidates === "object"
+      ? review.ink_audit.candidates : {};
     return candidates.filter((candidate) => {
       const key = figureCandidateKey(candidate);
-      return !selected.has(key) && !ignored.has(key);
+      const autoExcluded = inkCandidates[key]?.excluded === true && !restored.has(key);
+      return !selected.has(key) && !ignored.has(key) && !autoExcluded;
     });
   }
 
@@ -4332,6 +4423,92 @@ if (typeof window !== "undefined" && typeof document !== "undefined") {
     return panel;
   }
 
+  function excludedInkEntries(q) {
+    const review = figureReview(q);
+    const candidates = review?.ink_audit?.candidates;
+    if (!candidates || typeof candidates !== "object") return [];
+    const restored = new Set(Array.isArray(review.restored_candidates) ? review.restored_candidates : []);
+    return Object.entries(candidates)
+      .filter(([key, entry]) => entry && entry.excluded === true && !restored.has(key))
+      .map(([key, entry]) => ({ candidate_key: key, ...entry }));
+  }
+
+  async function restoreInkFigure(q, candidateKey) {
+    try {
+      const data = await api(`/api/questions/${q.id}/restore-ink-figure`, {
+        method: "POST",
+        body: { candidate_key: candidateKey, slot: "stem" },
+      });
+      applyQuestion(data);
+      if ($("viewerDialog").open) renderViewer();
+      toast(`已恢复第 ${q.number} 题被过滤的配图；请对照原卷确认后通过`, "success");
+      return true;
+    } catch (error) {
+      toast(error.message, "error");
+      return false;
+    }
+  }
+
+  async function retryFigureJob(q) {
+    try {
+      const data = await api(`/api/questions/${q.id}/retry-figure-job`, { method: "POST", body: {} });
+      applyQuestion(data);
+      toast(`第 ${q.number} 题已重新排队配图处理`);
+      scheduleFigureJobPoll(state.paperId);
+    } catch (error) {
+      toast(error.message || "重新排队失败", "error");
+    }
+  }
+
+  function figureJobNotice(q) {
+    if (figureJobPending(q)) {
+      const box = el("div", "figure-job-notice");
+      box.append(el("span", "figure-job-text", "配图正在后台筛选与绑定，你可以先修改题干/选项文字；也可直接接管："));
+      const actions = el("span", "figure-job-actions");
+      actions.append(
+        button("手动框图", "small", () => openFigureEditor(q), "取消后台任务并手动框选配图"),
+        button("确认无图", "small", () => confirmNoFigure(q), "确认本题确实无图并解除等待")
+      );
+      box.append(actions);
+      return box;
+    }
+    if (figureJobFailed(q)) {
+      const job = figureJob(q);
+      const box = el("div", "figure-job-notice is-failed");
+      box.append(el("span", "figure-job-text", `后台配图失败：${job?.error || "请重试或手动框图"}`));
+      const actions = el("span", "figure-job-actions");
+      actions.append(
+        button("重试配图", "small primary", () => { void retryFigureJob(q); }),
+        button("手动框图", "small", () => openFigureEditor(q)),
+        button("确认无图", "small", () => confirmNoFigure(q))
+      );
+      box.append(actions);
+      return box;
+    }
+    return null;
+  }
+
+  function inkAuditPanel(q) {
+    const excluded = excludedInkEntries(q);
+    if (!excluded.length) return null;
+    const details = el("details", "ink-audit-details");
+    const summary = el("summary", "ink-audit-summary", `已自动过滤 ${excluded.length} 张疑似手写候选 · 查看/恢复`);
+    const list = el("ul", "ink-audit-list");
+    excluded.forEach((entry) => {
+      const row = el("li", "ink-audit-item");
+      const label = entry.label ? `候选图 #${entry.label}` : "候选图";
+      const note = entry.slot_proposed === "stem" ? "（识读曾认领为题干，两次确认为纯手写）" : "（两次确认为纯手写）";
+      row.append(
+        el("span", "ink-audit-label", `${label} ${note}`),
+        button("恢复为配图", "small", () => { void restoreInkFigure(q, entry.candidate_key); },
+          "若原卷确实印了这张图，点此恢复到本题配图"),
+      );
+      list.append(row);
+    });
+    details.append(summary, list);
+    return details;
+  }
+
   // The type picker beside the number already asks for the type (and the button below it).
   const TYPE_REMINDER = /^题型没读出来/;
 
@@ -4442,6 +4619,12 @@ if (typeof window !== "undefined" && typeof document !== "undefined") {
   function stateChip(q) {
     if (q.body_mode === "source_image" && q.ocr_pending) return el("span", "chip yellow", "原图保留 · 正在识读");
     if (q.body_mode === "source_image" && !isApproved(q)) return el("span", "chip yellow", "原图题 · 待核对");
+    if (figureJobPending(q)) return el("span", "chip yellow", "配图处理中…");
+    if (figureJobFailed(q)) {
+      const chip = el("span", "chip red", "配图失败");
+      chip.title = figureJob(q)?.error || "后台配图处理失败";
+      return chip;
+    }
     const review = figureReview(q);
     if (review?.status === "blocked_missing") return el("span", "chip yellow", "可能漏图 · 待处理");
     if (review?.status === "conflict") return el("span", "chip yellow", "配图冲突 · 待确认");
@@ -4824,6 +5007,10 @@ if (typeof window !== "undefined" && typeof document !== "undefined") {
 
     const figurePanel = q.body_mode === "source_image" ? null : figureReviewPanel(q);
     if (figurePanel) body.append(figurePanel);
+    const jobPanel = q.body_mode === "source_image" ? null : figureJobNotice(q);
+    if (jobPanel) body.append(jobPanel);
+    const inkPanel = q.body_mode === "source_image" ? null : inkAuditPanel(q);
+    if (inkPanel) body.append(inkPanel);
     const flags = flagsNode(q);
     if (flags) body.append(flags);
     const disagreement = disagreementPanel(q);
@@ -7458,7 +7645,8 @@ if (typeof window !== "undefined" && typeof document !== "undefined") {
         ...(f.label_offset ? { label_offset: { ...f.label_offset } } : {}),
         ...(hasFigureCandidateKey(q, f.candidate_key)
           ? { candidate_key: f.candidate_key }
-          : exactCandidate ? { candidate_key: figureCandidateKey(exactCandidate) } : {})
+          : exactCandidate ? { candidate_key: figureCandidateKey(exactCandidate) } : {}),
+        ...(typeof f.caption === "string" && f.caption.trim() ? { caption: f.caption.trim() } : {})
       };
       // A stitched figure opens as its pieces; the lower ones stay joined.
       const joined = (Array.isArray(f.parts) ? f.parts : []).map((part) => ({
@@ -8082,6 +8270,37 @@ if (typeof window !== "undefined" && typeof document !== "undefined") {
     focusCropDialog({ preferSelection: true });
   }
 
+  function figureCaptionHost() {
+    if (dialog.mode !== "figures" || dialog.layoutWorkspace) return null;
+    const selected = Number.isInteger(dialog.selected) ? dialog.boxes[dialog.selected] : null;
+    if (!selected) return null;
+    return selected.join ? (joinHost(selected) || selected) : selected;
+  }
+
+  function syncFigureCaptionBar() {
+    const bar = $("pageFigureCaptionBar");
+    const input = $("pageFigureCaptionInput");
+    if (!bar || !input) return;
+    const show = dialog.mode === "figures" && !dialog.layoutWorkspace;
+    bar.hidden = !show;
+    if (!show) {
+      input.value = "";
+      input.disabled = true;
+      return;
+    }
+    const host = figureCaptionHost();
+    input.disabled = !host;
+    const nextValue = host && typeof host.caption === "string" ? host.caption : "";
+    if (input.value !== nextValue) input.value = nextValue;
+  }
+
+  $("pageFigureCaptionInput")?.addEventListener("input", (event) => {
+    const host = figureCaptionHost();
+    if (!host) return;
+    host.caption = event.target.value;
+    updateCropDraftAttention();
+  });
+
   function selectFigureBox(surface, index) {
     dialog.selected = index;
     surface.querySelectorAll(".edit-box.figure").forEach((item) => {
@@ -8091,6 +8310,7 @@ if (typeof window !== "undefined" && typeof document !== "undefined") {
       if (label) label.textContent = selected ? label.dataset.fullLabel : label.dataset.shortLabel;
     });
     if (surface.isConnected) autoPlaceFigureLabels(surface);
+    syncFigureCaptionBar();
   }
 
   function labelsOverlap(a, b) {
@@ -8249,6 +8469,7 @@ if (typeof window !== "undefined" && typeof document !== "undefined") {
     cancelFigureSketch();
     updateCropDraftAttention();
     renderRegionPieces();
+    if (typeof syncFigureCaptionBar === "function") syncFigureCaptionBar();
     const stage = $("pageStage");
     const scroll = { left: stage.scrollLeft, top: stage.scrollTop };
     stage.replaceChildren();

@@ -56,6 +56,30 @@ REVIEWABLE_STATES = {Question.State.GREEN, Question.State.YELLOW}
 # A figure may continue on the next page (a table cut by a page break): the
 # extra pieces are kept in ``parts`` and joined below the first one.
 MAX_FIGURE_PARTS = 4
+MAX_FIGURE_CAPTION_LENGTH = 80
+
+
+def clean_figure_caption(value) -> str:
+    """Normalize and validate optional per-figure caption text."""
+    if not isinstance(value, str) or any(
+        (ord(c) < 32 and c not in "\r\n\t") or 0xD800 <= ord(c) <= 0xDFFF for c in value
+    ):
+        raise ValueError(f"图下小字应为不超过 {MAX_FIGURE_CAPTION_LENGTH} 字的文字")
+    cleaned = re.sub(r"[\r\n\t]+", " ", value).strip()
+    if len(cleaned.encode("utf-16-le")) // 2 > MAX_FIGURE_CAPTION_LENGTH:
+        raise ValueError(f"图下小字应为不超过 {MAX_FIGURE_CAPTION_LENGTH} 字的文字")
+    return cleaned
+
+
+def _optional_figure_caption(figure: dict) -> str:
+    """Best-effort extraction of valid non-empty figure caption; returns '' otherwise."""
+    raw = figure.get("caption") if isinstance(figure, dict) else None
+    if not isinstance(raw, str):
+        return ""
+    try:
+        return clean_figure_caption(raw)
+    except ValueError:
+        return ""
 
 
 def figure_parts(figure: dict) -> list[dict]:
@@ -142,6 +166,9 @@ def _content_figure(figure: dict) -> dict:
     layout = figure.get("layout")
     if layout in {"auto", "block", "left", "right"}:
         item["layout"] = layout
+    caption = _optional_figure_caption(figure)
+    if caption:
+        item["caption"] = caption
     return item
 
 
@@ -216,6 +243,8 @@ def content_hash(content: dict) -> str:
         {k: f.get(k) for k in ("slot", "page_idx", "bbox", "source")}
         # Only a stitched figure carries parts, so every other hash is unchanged.
         | ({"parts": figure_parts(f)} if figure_parts(f) else {})
+        # Empty caption omits the key so existing/empty cards keep identical hashes.
+        | ({"caption": caption} if (caption := _optional_figure_caption(f)) else {})
         for f in content.get("figures", [])
     ]
     material["sources"] = [
@@ -305,8 +334,21 @@ def type_blocks_approval(question: Question) -> bool:
     return not qtypes.decided(question.question_type)
 
 
+def figure_job_blocks_approval(question: Question) -> bool:
+    qid = getattr(question, "pk", None)
+    if qid is None:
+        return False
+    from . import figure_jobs
+
+    return figure_jobs.has_active_job(qid)
+
+
 def approval_is_current(question: Question) -> bool:
-    if blocks_approval(source_images.review(question)) or type_blocks_approval(question):
+    if (
+        blocks_approval(source_images.review(question))
+        or type_blocks_approval(question)
+        or figure_job_blocks_approval(question)
+    ):
         return False
     return bool(
         question.approved
@@ -679,6 +721,8 @@ def publish(question: Question, *, queue_enrichment: bool = True) -> tuple[Publi
             raise ValueError(f"第 {question.number} 题当前状态不能入库，请先完成识读或人工修正")
         if not source_images.body_valid(question):
             raise ValueError(f"第 {question.number} 题没有有效正文或原卷裁片")
+        if figure_job_blocks_approval(question):
+            raise ValueError(f"第 {question.number} 题配图还在后台处理中，请稍候或先手动框图/确认无图，再入库")
         figure_review = source_images.review(question)
         if blocks_approval(figure_review):
             raise ValueError(f"第 {question.number} 题暂时不能入库：{blocking_message(figure_review)}")
@@ -1404,6 +1448,7 @@ def _history_value(content: dict, key: str):
         # slot and provenance instead, including all cross-page pieces.
         return [
             {name: figure.get(name) for name in ("slot", "page_idx", "bbox", "source", "parts")}
+            | ({"caption": caption} if (caption := _optional_figure_caption(figure)) else {})
             for figure in (value or [])
         ]
     if key == "sources":
@@ -1986,7 +2031,11 @@ def tidy_saved_cards() -> dict[str, int]:
 
 def approval_is_current_ignoring_hash(question: Question) -> bool:
     """Whether the card could carry an approval at all (figures settled, type chosen…)."""
-    if blocks_approval(source_images.review(question)) or type_blocks_approval(question):
+    if (
+        blocks_approval(source_images.review(question))
+        or type_blocks_approval(question)
+        or figure_job_blocks_approval(question)
+    ):
         return False
     return bool(question.approved and question.state in REVIEWABLE_STATES and source_images.body_valid(question))
 

@@ -186,6 +186,7 @@ urlpatterns = [
     path("api/demo/<uuid:paper_id>/preview", practice.output_view, {"preview": True}),
     path("api/demo/<uuid:paper_id>/export-pdf", practice.output_view),
     path("api/papers/<uuid:paper_id>", views.paper_detail),
+    path("api/papers/<uuid:paper_id>/figure-jobs", views.paper_figure_jobs),
     path("api/papers/<uuid:paper_id>/blocks", views.paper_blocks),
     path("api/papers/<uuid:paper_id>/agent-cut", views.paper_agent_cut),
     path("api/papers/<uuid:paper_id>/pages/<int:page>/preview", views.page_preview),

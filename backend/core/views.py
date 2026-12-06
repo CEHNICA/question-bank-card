@@ -39,6 +39,8 @@ from . import (
     cut_guard,
     demo,
     features,
+    figure_ink,
+    figure_jobs,
     imaging,
     import_planning,
     intake,
@@ -83,6 +85,7 @@ from .figure_policy import (
 )
 from .models import (
     Block,
+    FigureJob,
     ImportChunk,
     LibraryJob,
     Paper,
@@ -266,13 +269,23 @@ def _unclassified_candidate_details(
     }
     selected = _selected_candidate_keys(question, figures)
     ignored = set(ignored_candidates if isinstance(ignored_candidates, list) else _saved_ignored_candidates(question))
+    current_review = question.figure_review if isinstance(question.figure_review, dict) else {}
+    ink_excluded = figure_ink.excluded_keys(
+        current_review.get("ink_audit"), restored=current_review.get("restored_candidates") or []
+    )
     result = []
     for candidate in question.figure_candidates or []:
         if not isinstance(candidate, dict):
             continue
         label = str(candidate.get("label"))
         key = _candidate_key(candidate)
-        if key is None or label in resolved_elsewhere_labels or key in selected or key in ignored:
+        if (
+            key is None
+            or label in resolved_elsewhere_labels
+            or key in selected
+            or key in ignored
+            or key in ink_excluded
+        ):
             continue
         result.append(
             {"key": key, "label": label, "page_idx": candidate.get("page_idx"), "bbox": candidate.get("bbox")}
@@ -645,11 +658,15 @@ def _reading(value: dict) -> dict:
     }
 
 
+_NO_FIGURE_JOB = object()
+
+
 def question_json(
     question: Question,
     table_blocks: list[dict] | None = None,
     guard_reason: str | None = None,
     similarity_matches: list[dict] | None = None,
+    figure_job=_NO_FIGURE_JOB,
 ) -> dict:
     # Figure-policy upgrades deliberately adjust this instance for display
     # without persisting it. The mutation precondition must name saved evidence
@@ -715,6 +732,8 @@ def question_json(
         ]
     else:
         suggestion = {}
+    job = figure_jobs.latest_job_for_question(question.pk) if figure_job is _NO_FIGURE_JOB else figure_job
+    job_pending = bool(job is not None and job.status in figure_jobs.ACTIVE_STATUSES)
     return {
         "id": question.id,
         "source_key": str(question.source_key),
@@ -742,7 +761,9 @@ def question_json(
         "figure_candidates": question.figure_candidates,
         "figures": figures,
         "figure_review": figure_review,
-        "figure_blocked": blocks_approval(figure_review),
+        "figure_job": figure_jobs.job_summary(job),
+        "figure_job_pending": job_pending,
+        "figure_blocked": blocks_approval(figure_review) or job_pending,
         # 后台补图/切范围时前端据此继续轮询；不要再靠提示文字的写法判断。
         "parallel_figure_pending": FLAG_PARALLEL_FIGURE_PENDING in (question.flags or []),
         "split_range_pending": FLAG_SPLIT_RANGE_PENDING in (question.flags or []),
@@ -874,6 +895,8 @@ def _soft_delete_questions(paper: Paper, question_ids: list[int]) -> tuple[Quest
         batch = QuestionDeletionBatch.objects.create(paper=paper, question_ids=sorted(question_ids))
         deleted_at = timezone.now()
         Question.all_objects.filter(pk__in=question_ids).update(deleted_at=deleted_at, deletion_batch=batch)
+        for qid in question_ids:
+            figure_jobs.cancel_for_question(qid, reason="题目已删除")
         question_layout.bump(paper.pk)
         _sync_paper_question_counts(paper)
     return batch, len(rows)
@@ -1947,12 +1970,14 @@ def paper_detail(request, paper_id):
                 "updated_at",
             )
         )
+        job_sig = list(FigureJob.objects.filter(paper=paper).values_list("question_id", "status", "updated_at"))
         raw_sig = (
             str(paper.id),
             str(paper.updated_at.isoformat() if paper.updated_at else ""),
             str(paper.layout_revision),
             len(summary_tuples),
             summary_tuples,
+            job_sig,
             library_similarity.library_revision_token(),
         )
         fingerprint = hashlib.sha1(repr(raw_sig).encode("utf-8")).hexdigest()
@@ -1977,10 +2002,14 @@ def paper_detail(request, paper_id):
     question_layout.prepare_fingerprints(rows)
     # A textbook has 600+ cards: each card's figure review is derived once for
     # the card, its approval, its publication and the counts (1.10.3).
+    job_map = figure_jobs.latest_jobs_for_paper(paper.pk)
     with reusing_reviews():
         guards = cut_guard.reasons_for(rows)
         sim_matches = library_similarity.find_matches_for_paper(paper, rows=rows)
-        questions = [question_json(q, paper_tables, guards.get(q.pk), sim_matches.get(q.pk, [])) for q in rows]
+        questions = [
+            question_json(q, paper_tables, guards.get(q.pk), sim_matches.get(q.pk, []), figure_job=job_map.get(q.pk))
+            for q in rows
+        ]
         data = paper_json(paper, rows=rows)
 
     payload = {"paper": data, "questions": questions}
@@ -1994,6 +2023,24 @@ def paper_detail(request, paper_id):
         return response
 
     return JsonResponse(payload)
+
+
+def paper_figure_jobs(request, paper_id):
+    """Lightweight status endpoint for polling background FigureJobs without re-serializing all questions."""
+    if request.method != "GET":
+        return HttpResponseNotAllowed(["GET"])
+    paper = get_object_or_404(Paper, pk=paper_id)
+    jobs = figure_jobs.latest_jobs_for_paper(paper.pk)
+    active_count = sum(1 for job in jobs.values() if job.status in figure_jobs.ACTIVE_STATUSES)
+    failed_count = sum(1 for job in jobs.values() if job.status == FigureJob.Status.FAILED)
+    return JsonResponse(
+        {
+            "paper_id": str(paper.id),
+            "active_count": active_count,
+            "failed_count": failed_count,
+            "jobs": {str(qid): figure_jobs.job_summary(job) for qid, job in jobs.items()},
+        }
+    )
 
 
 @csrf_exempt
@@ -2341,6 +2388,7 @@ def paper_read_cut_questions(request, paper_id):
             question.ocr_suggestion = {}
             if question.error:
                 question.error = ""
+            figure_jobs.cancel_for_question(question.pk, reason="已发起重新识读")
             question.updated_at = now
             update_fields = [
                 "content_revision",
@@ -2535,6 +2583,7 @@ def paper_retry(request, paper_id):
         if plan.get("continue_preserve_existing") is True:
             retry_cards = retry_cards.exclude(pk__in=plan.get("continue_existing_question_ids") or [])
         retry_cards.update(state=Question.State.WAITING)
+        figure_jobs.cancel_for_paper(paper.pk, reason="试卷任务已重试")
     return JsonResponse(
         {
             "paper": paper_json(paper),
@@ -2661,8 +2710,19 @@ def approve_green(request, paper_id):
             .filter(state__in=[Question.State.GREEN, Question.State.YELLOW])
         )
         # Approving changes nothing the figure review reads, so each card's is worked out once.
+        active_job_ids = figure_jobs.active_question_ids(paper.pk)
         with reusing_reviews():
             for question in questions:
+                if question.pk in active_job_ids:
+                    skipped.append(
+                        {
+                            **_skip_locate(question),
+                            "category": "配图处理中",
+                            "detail": "配图还在后台处理，请稍候或先手动框图/确认无图",
+                            "reason": "配图还在后台处理中，请稍候或先手动框图/确认无图",
+                        }
+                    )
+                    continue
                 review = stored_or_derived_review(question)
                 _strip_obsolete_second_read_flags(question, review)
                 # ``stored_or_derived_review`` may rewrite question.state in
@@ -3365,6 +3425,7 @@ def question_action(request, question_id, action: str):
                 request_payload={"route": "legacy-regions", "question_id": question.pk, "payload": payload},
             )
             data = _layout_response(question.paper_id, operation, already_applied=repeated)
+            figure_jobs.cancel_for_question(question.pk, reason="题目范围已调整")
             question.refresh_from_db()
             data["question"] = question_json(question)
             return JsonResponse(data)
@@ -3392,6 +3453,8 @@ def question_action(request, question_id, action: str):
             if value and not source_images.body_valid(question):
                 return _error("缺少有效正文或原卷裁片，请先修正范围或编辑")
             review = source_images.review(question)
+            if value and figure_jobs.has_active_job(question.pk):
+                return _error("配图还在后台处理中，请稍候；也可先手动框图或确认无图。")
             if value and blocks_approval(review):
                 return _error(f"这道题暂时不能通过：{blocking_message(review)}。请先补配图，或确认本题确实无图")
             if value and library.type_blocks_approval(question):
@@ -3419,6 +3482,7 @@ def question_action(request, question_id, action: str):
             question.state = Question.State.YELLOW
             question.error = ""
             _clear_approval(question)
+            figure_jobs.cancel_for_question(question.pk, reason="已转为手工处理")
         elif action == "text":
             try:
                 _apply_text_edit(question, payload, actor)
@@ -3528,6 +3592,7 @@ def question_action(request, question_id, action: str):
             question.ocr_suggestion = {}
             if question.error:
                 question.error = ""
+            figure_jobs.cancel_for_question(question.pk, reason="已发起重新识读")
         elif action == "figure-table":
             # A crop MinerU read as a table becomes a text table in the stem.
             index = payload.get("figure")
@@ -3613,6 +3678,19 @@ def question_action(request, question_id, action: str):
             # 存之前统一成今天的写法：旧版本记下的身份（用的是上一套四舍五入）也认。
             ignored_candidates = sorted({canonical_candidate_key(value) for value in ignored_candidates})
             pages = {p["page_idx"] for p in question.paper.pages}
+            previous_figures = list(question.figures or [])
+            prev_caption_by_key = {}
+            prev_caption_by_identity = {}
+            for prev in previous_figures:
+                if not isinstance(prev, dict):
+                    continue
+                cap = library._optional_figure_caption(prev)
+                if not cap:
+                    continue
+                if isinstance(prev.get("candidate_key"), str) and prev["candidate_key"].strip():
+                    prev_caption_by_key[canonical_candidate_key(prev["candidate_key"])] = cap
+                if isinstance(prev.get("page_idx"), int) and isinstance(prev.get("bbox"), list):
+                    prev_caption_by_identity[library.figure_identity(prev)] = cap
             cleaned = []
             for item in figures:
                 bbox = _valid_bbox(item.get("bbox")) if isinstance(item, dict) else None
@@ -3657,6 +3735,24 @@ def question_action(request, question_id, action: str):
                         parts.append(part)
                     if parts:
                         cleaned_item["parts"] = parts
+                if "caption" in item:
+                    try:
+                        caption = library.clean_figure_caption(item.get("caption"))
+                    except ValueError as error:
+                        return _error(str(error))
+                else:
+                    ckey = (
+                        canonical_candidate_key(cleaned_item["candidate_key"])
+                        if "candidate_key" in cleaned_item
+                        else None
+                    )
+                    caption = (
+                        (prev_caption_by_key.get(ckey) if ckey else None)
+                        or prev_caption_by_identity.get(library.figure_identity(cleaned_item))
+                        or ""
+                    )
+                if caption:
+                    cleaned_item["caption"] = caption
                 cleaned.append(cleaned_item)
             selected_candidate_keys = {
                 canonical_candidate_key(piece["candidate_key"])
@@ -3684,7 +3780,6 @@ def question_action(request, question_id, action: str):
                         f"还有 {len(remaining)} 张候选图尚未处理{page_text}；"
                         "请逐张选择题干/选项/无关，或明确确认其余候选均无关"
                     )
-            previous_figures = list(question.figures or [])
             question.figures = cleaned
             if cleaned:
                 review = {
@@ -3712,6 +3807,7 @@ def question_action(request, question_id, action: str):
                 }
             _apply_figure_review(question, _decided_by(review, actor))
             _clear_approval(question)
+            figure_jobs.cancel_for_question(question.pk, reason="配图已人工保存")
         elif action == "figure-review":
             decision = payload.get("decision")
             if decision not in {"confirm_no_figure", "reset"}:
@@ -3740,6 +3836,7 @@ def question_action(request, question_id, action: str):
                         actor,
                     ),
                 )
+                figure_jobs.cancel_for_question(question.pk, reason="已确认无图")
             else:
                 current_review = stored_or_derived_review(question)
                 if current_review.get("status") != CONFIRMED_NO_FIGURE:
@@ -3771,6 +3868,7 @@ def question_action(request, question_id, action: str):
                                     and item["candidate_key"] in _candidate_keys(question)
                                     else {}
                                 ),
+                                **({"caption": caption} if (caption := library._optional_figure_caption(item)) else {}),
                             }
                         )
                 previous_ignored = _saved_ignored_candidates(
@@ -3789,14 +3887,97 @@ def question_action(request, question_id, action: str):
                 if question.state in library.REVIEWABLE_STATES:
                     question.state = Question.State.YELLOW if question.flags else Question.State.GREEN
             _clear_approval(question)
+        elif action == "restore-ink-figure":
+            raw_key = payload.get("candidate_key")
+            if not isinstance(raw_key, str) or not raw_key.strip():
+                return _error("请提供要恢复的候选图标识")
+            canonical_key = canonical_candidate_key(raw_key.strip())
+            slot = payload.get("slot") or "stem"
+            if not isinstance(slot, str) or slot not in SLOTS:
+                return _error("配图位置只能是题干或 A–H 选项")
+            candidate_keys = _candidate_keys(question)
+            matched_cand = next(
+                (
+                    item
+                    for item in (question.figure_candidates or [])
+                    if isinstance(item, dict)
+                    and (_candidate_key(item) == canonical_key or legacy_candidate_key(item) == raw_key.strip())
+                ),
+                None,
+            )
+            current_review = question.figure_review if isinstance(question.figure_review, dict) else {}
+            ink_audit = current_review.get("ink_audit") if isinstance(current_review.get("ink_audit"), dict) else None
+            pages = {page["page_idx"] for page in question.paper.pages}
+            if matched_cand is not None:
+                page_idx = matched_cand.get("page_idx")
+                bbox = _valid_bbox(matched_cand.get("bbox"))
+            elif canonical_key in figure_ink.audited_keys(ink_audit):
+                page_part, _, coords_part = canonical_key.partition(":")
+                try:
+                    page_idx = int(page_part)
+                    bbox = _valid_bbox([float(v) for v in coords_part.split(",")])
+                except (TypeError, ValueError):
+                    page_idx, bbox = None, None
+            else:
+                return _error("找不到对应的已过滤候选图", 404)
+            if page_idx not in pages or bbox is None:
+                return _error("候选图坐标或页码无效")
+            restored_entry = {"slot": slot, "page_idx": page_idx, "bbox": bbox, "source": "manual"}
+            if canonical_key in candidate_keys:
+                restored_entry["candidate_key"] = canonical_key
+            existing_figures = list(question.figures or [])
+            already_present = any(
+                isinstance(item, dict)
+                and (
+                    canonical_candidate_key(str(item.get("candidate_key") or "")) == canonical_key
+                    or _candidate_key(item) == canonical_key
+                )
+                for item in existing_figures
+            )
+            if not already_present:
+                existing_figures.append(restored_entry)
+            question.figures = existing_figures
+            previous_ignored = [key for key in _saved_ignored_candidates(question) if key != canonical_key]
+            raw_restored = current_review.get("restored_candidates")
+            restored_set = {
+                canonical_candidate_key(value)
+                for value in (raw_restored if isinstance(raw_restored, list) else [])
+                if isinstance(value, str) and value
+            }
+            restored_set.add(canonical_key)
+            review = {
+                "status": OK,
+                "source": "human",
+                "reason": "已人工恢复被过滤的配图",
+                "signals": ["manual_figure"],
+                "cue_matches": cue_matches(question.stem, question.options),
+                "excluded_count": len(previous_ignored),
+                "ignored_candidates": previous_ignored,
+                "confirmed_at": now.isoformat(),
+                "restored_candidates": sorted(restored_set),
+            }
+            if ink_audit:
+                review["ink_audit"] = deepcopy(ink_audit)
+            _apply_figure_review(question, _decided_by(review, actor))
+            _clear_approval(question)
+            figure_jobs.cancel_for_question(question.pk, reason="配图已人工保存")
+        elif action == "retry-figure-job":
+            try:
+                figure_jobs.retry_question(question)
+            except ValueError as error:
+                return _error(str(error))
+        elif action == "cancel-figure-job":
+            figure_jobs.cancel_for_question(question.pk, reason="已取消后台配图任务")
         else:
             raise Http404
-        if action != "approve":
+        if action not in {"approve", "retry-figure-job", "cancel-figure-job"}:
             question.content_revision += 1
             if action != "reread":
                 question.ocr_suggestion = {}
                 question.ocr_pending = False
         question.save()
+        if action in {"restore-ink-figure", "retry-figure-job", "cancel-figure-job"}:
+            invalidate_paper_detail_cache(question.paper_id)
         if action == "approve" and value and not demo.is_demo(question.paper):
             try:
                 library.publish(question)
