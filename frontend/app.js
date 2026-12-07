@@ -5125,6 +5125,13 @@ if (typeof window !== "undefined" && typeof document !== "undefined") {
       } else if (review.status === "blocked_missing") {
         actions.append(
           button("补选配图", "small primary", () => openFigureEditor(q), "从原卷中补选缺少的图片", { iconName: "image" }),
+        );
+        if (q.can_mineru_figure_followup && !figureJobPending(q) && !figureJobFailed(q)) {
+          actions.append(
+            button("自动补图 (MinerU)", "small", () => { void retryFigureJob(q); }, "在后台调用 MinerU 自动抠出原图中的配图，完成后自动刷新题卡"),
+          );
+        }
+        actions.append(
           button("调整题目范围", "small", () => adjustQuestionRegions(q), "题目范围不完整或切入别题时先调整范围"),
           button("原卷确实无图", "small", () => confirmNoFigure(q), "仅在对照原卷后确认本题确实没有正式配图时使用")
         );
@@ -5174,7 +5181,11 @@ if (typeof window !== "undefined" && typeof document !== "undefined") {
     try {
       const data = await api(`/api/questions/${q.id}/retry-figure-job`, { method: "POST", body: {} });
       applyQuestion(data);
-      toast(`第 ${q.number} 题已重新排队配图处理`);
+      const isMineru = data?.question?.figure_job?.kind === "mineru_followup";
+      toast(isMineru
+        ? `第 ${q.number} 题已提交后台 MinerU 自动抠图，完成后会自动刷新`
+        : `第 ${q.number} 题已重新排队配图处理`);
+      if ($("viewerDialog").open) renderViewer();
       scheduleFigureJobPoll(state.paperId);
     } catch (error) {
       toast(error.message || "重新排队失败", "error");
@@ -5183,10 +5194,14 @@ if (typeof window !== "undefined" && typeof document !== "undefined") {
 
   function figureJobNotice(q) {
     if (figureJobPending(q)) {
+      const isMineru = figureJob(q)?.kind === "mineru_followup";
       const box = el("div", "figure-job-notice");
-      box.append(el("span", "figure-job-text", "配图正在后台筛选与绑定，你可以先修改题干/选项文字；也可直接接管："));
+      box.append(el("span", "figure-job-text", isMineru
+        ? "MinerU 正在后台自动抠图，你可以先修改题干/选项文字；完成后会自动刷新："
+        : "配图正在后台筛选与绑定，你可以先修改题干/选项文字；也可直接接管："));
       const actions = el("span", "figure-job-actions");
       actions.append(
+        button("刷新题卡", "small", () => { void refreshPendingFigureCard(); }, "立即查看后台配图结果；完成后通常会自动刷新"),
         button("手动框图", "small", () => openFigureEditor(q), "取消后台任务并手动框选配图"),
         button("确认无图", "small", () => confirmNoFigure(q), "确认本题确实无图并解除等待")
       );
@@ -5253,6 +5268,7 @@ if (typeof window !== "undefined" && typeof document !== "undefined") {
   }
 
   function pendingFigureFlagItem(q) {
+    if (figureJobPending(q) && figureJob(q)?.kind === "mineru_followup") return null;
     const text = (q.flags || []).find((flag) => /后台抠图/.test(String(flag)));
     if (!text) return null;
     const item = el("li", "flag-pending");
@@ -5264,8 +5280,13 @@ if (typeof window !== "undefined" && typeof document !== "undefined") {
 
   async function refreshPendingFigureCard() {
     const refreshed = await refreshPaper();
-    if (refreshed && parallelFigurePending()) {
+    if (!refreshed) return refreshed;
+    const mineruWaiting = parallelFigurePending()
+      || (state.questions || []).some((q) => figureJobPending(q) && figureJob(q)?.kind === "mineru_followup");
+    if (mineruWaiting) {
       toast("MinerU 还在后台抠图，完成后会自动刷新到题卡上");
+    } else if (anyFigureJobPending()) {
+      toast("配图还在后台处理中，完成后会自动刷新到题卡上");
     }
     return refreshed;
   }

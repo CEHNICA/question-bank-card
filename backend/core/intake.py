@@ -634,6 +634,8 @@ def prepare_auto(
             # 先直接整图交由看图模型识读；没有配图的单题直接丢弃并行 MinerU，
             # 带图或多题时再由后台 MinerU 按需补图与收窄每题原图范围。
             plan.update(mode="vision_direct", revision=int(plan.get("revision", 0)) + 1)
+            plan.pop("mineru_stopped", None)
+            plan.pop("fallback_auto_manual", None)
             plan["figure_followup"] = bool(cloud_ready)
             plan["fallback_reason"] = (
                 "单张图片先整图识读；MinerU 后台补原图。" if cloud_ready else "未配 MinerU，先用整张图片识读。"
@@ -668,6 +670,8 @@ def prepare_auto(
             paper.progress = 0
         elif allow_cloud and cloud_ready:
             plan.update(mode="mineru", revision=int(plan.get("revision", 0)) + 1)
+            plan.pop("mineru_stopped", None)
+            plan.pop("fallback_auto_manual", None)
             plan["fallback_reason"] = "本地文字层没有可靠题卡，按本次授权尝试已配置的 MinerU。"
             paper.status = Paper.Status.QUEUED
         else:
@@ -722,7 +726,8 @@ def fallback_manual(paper: Paper, revision: int, reason: str) -> bool:
             if locked is None or int((locked.processing_plan or {}).get("revision", 0)) != revision + 1:
                 return False
             plan = deepcopy(locked.processing_plan or {})
-            plan.update(mode="manual", requested_mode="auto", fallback_reason=reason[:500])
+            plan.update(mode="manual", requested_mode="auto", fallback_reason=reason[:500], fallback_auto_manual=True)
+            plan.pop("mineru_stopped", None)
             locked.processing_plan = plan
             locked.save(update_fields=["processing_plan", "updated_at"])
         paper.refresh_from_db()
@@ -732,16 +737,17 @@ def fallback_manual(paper: Paper, revision: int, reason: str) -> bool:
         if locked is None or int((locked.processing_plan or {}).get("revision", 0)) != revision:
             return False
         pages = list(range(len(locked.pages)))
-        locked = _select_manual_locked(locked, pages, whole=True)
+        locked = _select_manual_locked(locked, pages, whole=True, user_stopped=False)
         plan = deepcopy(locked.processing_plan or {})
-        plan.update(mode="manual", requested_mode="auto", fallback_reason=reason[:500])
+        plan.update(mode="manual", requested_mode="auto", fallback_reason=reason[:500], fallback_auto_manual=True)
+        plan.pop("mineru_stopped", None)
         locked.processing_plan = plan
         locked.save(update_fields=["processing_plan", "updated_at"])
     paper.refresh_from_db()
     return True
 
 
-def _select_manual_locked(paper: Paper, pages: list[int], *, whole: bool) -> Paper:
+def _select_manual_locked(paper: Paper, pages: list[int], *, whole: bool, user_stopped: bool = False) -> Paper:
     """Invalidate an old generation under its paper lock; keep every result."""
     from . import figure_jobs
 
@@ -753,6 +759,9 @@ def _select_manual_locked(paper: Paper, pages: list[int], *, whole: bool) -> Pap
             "mode": "manual" if whole else plan.get("mode", "mineru"),
         }
     )
+    if whole and user_stopped:
+        plan["mineru_stopped"] = True
+        plan.pop("fallback_auto_manual", None)
     recorded = {item["page_idx"]: item for item in plan.get("pages", [])}
     for page in pages:
         recorded[page] = {**recorded.get(page, {}), "page_idx": page, "mode": "manual"}
@@ -818,7 +827,7 @@ def select_manual(paper: Paper, selected_pages: list[int] | None = None) -> Pape
         pages = list(range(len(paper.pages))) if selected_pages is None else selected_pages
         if not pages or any(type(p) is not int or not 0 <= p < len(paper.pages) for p in pages):
             raise ValueError("页面范围不正确")
-        return _select_manual_locked(paper, pages, whole=selected_pages is None)
+        return _select_manual_locked(paper, pages, whole=selected_pages is None, user_stopped=selected_pages is None)
 
 
 class ManualSwitchConflict(ValueError):
@@ -881,7 +890,7 @@ def switch_to_manual(paper: Paper, *, expected_revision: int | None = None) -> t
         revision = int(plan.get("revision", 0))
         if expected_revision is not None and expected_revision != revision:
             raise ManualSwitchConflict("原卷处理方式已发生变化，请刷新后再继续")
-        current = _select_manual_locked(current, list(range(len(current.pages))), whole=True)
+        current = _select_manual_locked(current, list(range(len(current.pages))), whole=True, user_stopped=True)
         revision = int(current.processing_plan["revision"])
         RegionRead.objects.filter(
             question__paper=current, status__in=[RegionRead.Status.QUEUED, RegionRead.Status.RUNNING]

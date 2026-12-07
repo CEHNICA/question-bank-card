@@ -288,8 +288,68 @@ def cancel_for_paper(paper_id, *, reason: str = "") -> int:
     return count
 
 
+def _mineru_followup_mode_blocked(paper: Paper, question: Question) -> bool:
+    from . import pipeline
+
+    plan = paper.processing_plan or {}
+    mode = plan.get("mode")
+    if mode == "native" or pipeline._mineru_user_stopped(paper):
+        return True
+    if mode == "manual":
+        return not (question.start_source == "single_image" and pipeline.is_auto_fallback_single_image(paper))
+    return False
+
+
+def can_mineru_figure_followup(
+    question: Question,
+    *,
+    figure_review: dict | None = None,
+    live_question_count: int | None = None,
+    has_active: bool | None = None,
+    is_published: bool | None = None,
+) -> bool:
+    """Whether a single-image card is eligible for an explicit async MinerU figure followup."""
+    from . import pipeline
+    from .figure_policy import BLOCKED_MISSING, stored_or_derived_review
+
+    if question.start_source != "single_image":
+        return False
+    if question.body_mode != "text" or question.approved or question.ocr_pending:
+        return False
+    if question.state in {Question.State.WAITING, Question.State.READING, Question.State.RED}:
+        return False
+    if question.figures or question.figure_candidates:
+        return False
+    if (question.figure_review or {}).get("source") == "human":
+        return False
+    paper = question.paper
+    if paper.status != Paper.Status.READY:
+        return False
+    if not pipeline.single_image_mineru_followup_allowed(paper, require_figure_followup=False):
+        return False
+    if question.processing_mode != "auto" and not pipeline.is_auto_fallback_single_image(paper):
+        return False
+    review = stored_or_derived_review(question) if figure_review is None else figure_review
+    if not isinstance(review, dict) or review.get("status") != BLOCKED_MISSING:
+        return False
+    if has_active is None:
+        has_active = has_active_job(question.pk)
+    if has_active:
+        return False
+    if is_published is None:
+        is_published = question.publications.filter(status=PublishedQuestion.Status.PUBLISHED).exists()
+    if is_published:
+        return False
+    if live_question_count is None:
+        live_question_count = paper.questions.filter(deleted_at__isnull=True).count()
+    if live_question_count != 1:
+        return False
+    return pipeline.single_image_mineru_ready(paper)
+
+
 def retry_question(question: Question) -> FigureJob:
     """Retry the most recent FigureJob for ``question`` without escalating cloud permissions."""
+    from . import pipeline
     from .figure_policy import CONFIRMED_NO_FIGURE, stored_or_derived_review
 
     if has_active_job(question.pk):
@@ -311,8 +371,12 @@ def retry_question(question: Question) -> FigureJob:
     plan = question.paper.processing_plan or {}
     revision = int(plan.get("revision", 0))
     if previous is not None:
-        if previous.kind == FigureJob.Kind.MINERU_FOLLOWUP and not previous.mineru_authorized:
-            raise ValueError("未授权云端解析，无法在后台调用 MinerU 抠图，请手动框图")
+        if previous.kind == FigureJob.Kind.MINERU_FOLLOWUP:
+            if not previous.mineru_authorized:
+                raise ValueError("未授权云端解析，无法在后台调用 MinerU 抠图，请手动框图")
+            if _mineru_followup_mode_blocked(question.paper, question):
+                raise ValueError("试卷已转为手工模式，请手动框图")
+            pipeline._mark_parallel_figure_pending(question.pk)
         return enqueue(
             question,
             kind=previous.kind,
@@ -328,6 +392,17 @@ def retry_question(question: Question) -> FigureJob:
             paper_revision=revision,
             mineru_authorized=False,
             vision_authorized=bool(plan.get("cloud_authorized")),
+            payload={},
+        )
+    if can_mineru_figure_followup(question, has_active=False, is_published=False):
+        cloud_authorized = bool(plan.get("cloud_authorized"))
+        pipeline._mark_parallel_figure_pending(question.pk)
+        return enqueue(
+            question,
+            kind=str(FigureJob.Kind.MINERU_FOLLOWUP),
+            paper_revision=revision,
+            mineru_authorized=cloud_authorized,
+            vision_authorized=cloud_authorized,
             payload={},
         )
     raise ValueError("这道题没有可重试的配图任务")
@@ -436,7 +511,7 @@ def _stale_reason(question: Question | None, paper: Paper | None, job: FigureJob
         return "题目已删除"
     if int((paper.processing_plan or {}).get("revision", 0)) != job.paper_revision:
         return "试卷处理任务已重新开始"
-    if job.kind == FigureJob.Kind.MINERU_FOLLOWUP and (paper.processing_plan or {}).get("mode") in {"manual", "native"}:
+    if job.kind == FigureJob.Kind.MINERU_FOLLOWUP and _mineru_followup_mode_blocked(paper, question):
         return "试卷已切换为手工模式"
     if regions_hash(question.regions) != job.expected_regions_hash:
         return "题目范围已修改"

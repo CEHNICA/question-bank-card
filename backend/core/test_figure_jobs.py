@@ -11,7 +11,7 @@ from unittest import mock
 
 from django.core.management import call_command
 from django.db import IntegrityError, transaction
-from django.test import Client, TestCase, override_settings
+from django.test import Client, TestCase, TransactionTestCase, override_settings
 from django.utils import timezone
 from PIL import Image, ImageDraw
 
@@ -466,3 +466,307 @@ class FigureJobTests(TestCase):
             resp = readers._post("http://127.0.0.1/chat", "key", {}, (5, 5))
         self.assertIs(resp, ok_resp)
         self.assertEqual(mock_post.call_count, 2)
+
+
+class SingleImageRereadFigureJobTests(TransactionTestCase):
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        self.root = Path(self.tmp.name)
+        override = override_settings(DATA_ROOT=self.root)
+        override.enable()
+        self.addCleanup(override.disable)
+        self.page_path = self.root / "page_0.png"
+        _make_page(self.page_path)
+
+    def _single_image_paper(self, **plan_overrides):
+        plan = {
+            "schema": 1,
+            "revision": 1,
+            "mode": "vision_direct",
+            "requested_mode": "auto",
+            "cloud_authorized": True,
+            "figure_followup": True,
+            "auto_fallback": True,
+            "fallback_reason": "单张图片先整图识读；MinerU 后台补原图。",
+            "pages": [{"page_idx": 0, "mode": "vision_direct"}],
+        }
+        plan.update(plan_overrides)
+        return Paper.objects.create(
+            filename="单图重读补图测试.png",
+            kind="image",
+            source_path=str(self.page_path),
+            render_path=str(self.page_path),
+            pages=[{"page_idx": 0, "width": 800, "height": 1000, "path": str(self.page_path)}],
+            status=Paper.Status.READY,
+            total=1,
+            progress=1,
+            processing_plan=plan,
+        )
+
+    def _single_image_question(self, paper, **overrides):
+        defaults = {
+            "paper": paper,
+            "number": 1,
+            "question_type": "free_response",
+            "regions": [{"page_idx": 0, "bbox": [0.0, 0.0, 1000.0, 1000.0]}],
+            "regions_auto": [{"page_idx": 0, "bbox": [0.0, 0.0, 1000.0, 1000.0]}],
+            "start_source": "single_image",
+            "body_mode": "text",
+            "processing_mode": "auto",
+            "state": Question.State.YELLOW,
+            "stem": "",
+        }
+        defaults.update(overrides)
+        return Question.objects.create(**defaults)
+
+    def test_reread_single_image_after_quota_fallback_queues_and_runs_mineru_followup(self):
+        paper = self._single_image_paper()
+        paper.status = Paper.Status.READING
+        paper.progress = 0
+        paper.save(update_fields=["status", "progress"])
+        q = self._single_image_question(paper, state=Question.State.WAITING)
+        engine = _engine()
+
+        with (
+            mock.patch.object(pipeline, "_start_mineru_ahead", return_value=None),
+            mock.patch.object(readers, "primary_engine", return_value=engine),
+            mock.patch.object(readers, "read_multi_question", side_effect=readers.ReaderQuotaExhausted("quota")),
+            mock.patch.object(readers, "read_question", side_effect=readers.ReaderQuotaExhausted("quota")),
+        ):
+            pipeline.process_paper(paper)
+
+        paper.refresh_from_db()
+        q.refresh_from_db()
+        self.assertEqual(paper.status, Paper.Status.READY)
+        self.assertEqual(paper.processing_plan["mode"], "manual")
+        self.assertTrue(paper.processing_plan.get("fallback_auto_manual"))
+        self.assertEqual(q.processing_mode, "manual")
+        self.assertEqual(q.body_mode, "source_image")
+
+        client = Client()
+        reading_payload = {
+            "type": "free_response",
+            "stem": "如图2，求阴影部分面积。",
+            "options": {},
+            "figures": {},
+            "missing_figure": True,
+            "number_seen": 1,
+        }
+        with (
+            mock.patch.object(readers, "configured", side_effect=lambda name: name in {"mineru", "siliconflow"}),
+            mock.patch.object(readers, "primary_engine", return_value=engine),
+            mock.patch.object(readers, "assistant_mode", return_value=False),
+            mock.patch("core.views._vision_ready", return_value=True),
+        ):
+            res = client.post(
+                f"/api/questions/{q.pk}/reread",
+                data=json.dumps({"revision": q.content_revision}),
+                content_type="application/json",
+                **HEADERS,
+            )
+            self.assertEqual(res.status_code, 200, res.content)
+
+            with (
+                figure_jobs.async_mode(True),
+                mock.patch.object(readers, "read_multi_question", return_value=[reading_payload]),
+                mock.patch.object(readers, "read_question", return_value=reading_payload),
+            ):
+                self.assertEqual(pipeline.process_rereads(), 1)
+
+        q.refresh_from_db()
+        self.assertEqual(q.body_mode, "text")
+        self.assertEqual(q.stem, "如图2，求阴影部分面积。")
+        self.assertIn(pipeline.FLAG_PARALLEL_FIGURE_PENDING, q.flags)
+        job = FigureJob.objects.get(question=q, kind=FigureJob.Kind.MINERU_FOLLOWUP)
+        self.assertEqual(job.status, FigureJob.Status.QUEUED)
+        self.assertTrue(job.mineru_authorized)
+        self.assertTrue(job.vision_authorized)
+
+        # Teacher edits text concurrently while MinerU runs
+        q.stem = "如图2，求阴影部分面积（已校对）。"
+        q.edited = True
+        q.save(update_fields=["stem", "edited", "updated_at"])
+
+        with (
+            mock.patch.object(
+                pipeline, "request_extract_file_from_pool", side_effect=lambda r, d, p, cancel=None: _mineru_zip(d)
+            ),
+            mock.patch.object(readers, "primary_engine", return_value=engine),
+            mock.patch("core.figure_ink.classify_candidates", return_value={}),
+        ):
+            self.assertEqual(figure_jobs.process_pending(), 1)
+
+        job.refresh_from_db()
+        q.refresh_from_db()
+        self.assertEqual(job.status, FigureJob.Status.DONE)
+        self.assertEqual(q.stem, "如图2，求阴影部分面积（已校对）。")
+        self.assertEqual(len(q.figures), 1)
+        self.assertEqual(q.figures[0]["source"], "mineru_parallel")
+        self.assertNotIn(pipeline.FLAG_PARALLEL_FIGURE_PENDING, q.flags)
+
+    def test_reread_single_image_vision_direct_queues_async_and_attaches_cached_inline(self):
+        paper = self._single_image_paper()
+        q = self._single_image_question(paper, state=Question.State.RED, reread_requested=True)
+        engine = _engine()
+        payload_a = {
+            "type": "free_response",
+            "stem": "如图，求角A。",
+            "options": {},
+            "figures": {},
+            "missing_figure": True,
+            "number_seen": 1,
+        }
+        with (
+            figure_jobs.async_mode(True),
+            mock.patch.object(readers, "configured", side_effect=lambda name: name == "mineru"),
+            mock.patch.object(readers, "primary_engine", return_value=engine),
+            mock.patch.object(readers, "read_multi_question", return_value=[payload_a]),
+            mock.patch.object(readers, "read_question", return_value=payload_a),
+        ):
+            self.assertEqual(pipeline.process_rereads(), 1)
+        job = FigureJob.objects.get(question=q, kind=FigureJob.Kind.MINERU_FOLLOWUP)
+        self.assertEqual(job.status, FigureJob.Status.QUEUED)
+
+        # Inline reread reuses cached mineru_result.zip immediately without remote call
+        paper2 = self._single_image_paper()
+        q2 = self._single_image_question(paper2, state=Question.State.RED, reread_requested=True)
+        _mineru_zip(pipeline.paper_dir(paper2) / "mineru_result.zip")
+        payload_b = {
+            "type": "free_response",
+            "stem": "如图，求面积。",
+            "options": {},
+            "figures": {},
+            "missing_figure": True,
+            "number_seen": 1,
+        }
+        with (
+            figure_jobs.async_mode(False),
+            mock.patch.object(readers, "configured", return_value=False),
+            mock.patch.object(readers, "primary_engine", return_value=engine),
+            mock.patch("core.figure_ink.classify_candidates", return_value={}),
+            mock.patch.object(
+                pipeline, "request_extract_file_from_pool", side_effect=AssertionError("should reuse archive")
+            ),
+            mock.patch.object(readers, "read_multi_question", return_value=[payload_b]),
+            mock.patch.object(readers, "read_question", return_value=payload_b),
+        ):
+            self.assertEqual(pipeline.process_rereads(), 1)
+        q2.refresh_from_db()
+        self.assertEqual(len(q2.figures), 1)
+
+    def test_reread_and_retry_respect_explicit_manual_stop_and_cloud_authorization(self):
+        from . import intake
+
+        engine = _engine()
+        payload = {
+            "type": "free_response",
+            "stem": "如图，求新值。",
+            "options": {},
+            "figures": {},
+            "missing_figure": True,
+            "number_seen": 1,
+        }
+        # 1. Explicit switch_to_manual stops MinerU permanently for this paper
+        paper_stopped = self._single_image_paper()
+        q_stopped = self._single_image_question(paper_stopped, stem="如图，求值。")
+        intake.switch_to_manual(paper_stopped)
+        q_stopped.refresh_from_db()
+        q_stopped.reread_requested = True
+        q_stopped.ocr_pending = True
+        q_stopped.save(update_fields=["reread_requested", "ocr_pending"])
+        with (
+            figure_jobs.async_mode(True),
+            mock.patch.object(readers, "configured", side_effect=lambda name: name == "mineru"),
+            mock.patch.object(readers, "primary_engine", return_value=engine),
+            mock.patch.object(readers, "read_multi_question", return_value=[payload]),
+            mock.patch.object(readers, "read_question", return_value=payload),
+        ):
+            pipeline.process_rereads()
+            self.assertFalse(FigureJob.objects.filter(question=q_stopped).exists())
+            q_stopped.refresh_from_db()
+            self.assertEqual(q_stopped.stem, "如图，求新值。")
+            self.assertFalse(figure_jobs.can_mineru_figure_followup(q_stopped))
+            with self.assertRaises(ValueError):
+                figure_jobs.retry_question(q_stopped)
+
+        # 2. Explicit select_manual (even without CANCEL_FILE) also sets mineru_stopped
+        paper_sel = self._single_image_paper()
+        q_sel = self._single_image_question(paper_sel, stem="如图，求值。")
+        intake.select_manual(paper_sel)
+        q_sel.refresh_from_db()
+        with mock.patch.object(readers, "configured", return_value=True):
+            self.assertFalse(figure_jobs.can_mineru_figure_followup(q_sel))
+
+        # 3. Unauthorized paper never escalates to MinerU
+        paper_unauth = self._single_image_paper(cloud_authorized=False)
+        q_unauth = self._single_image_question(
+            paper_unauth, stem="如图，求值。", reread_requested=True, state=Question.State.WAITING
+        )
+        with (
+            figure_jobs.async_mode(True),
+            mock.patch.object(readers, "configured", return_value=True),
+            mock.patch.object(readers, "primary_engine", return_value=engine),
+            mock.patch.object(readers, "read_multi_question", return_value=[payload]),
+            mock.patch.object(readers, "read_question", return_value=payload),
+        ):
+            pipeline.process_rereads()
+            self.assertFalse(FigureJob.objects.filter(question=q_unauth).exists())
+            q_unauth.refresh_from_db()
+            self.assertEqual(q_unauth.stem, "如图，求新值。")
+            self.assertFalse(figure_jobs.can_mineru_figure_followup(q_unauth))
+            with self.assertRaises(ValueError):
+                figure_jobs.retry_question(q_unauth)
+
+    def test_legacy_quota_fallback_card_exposes_can_mineru_followup_and_retry_endpoint(self):
+        paper = self._single_image_paper(
+            mode="manual",
+            revision=2,
+            fallback_reason="所选识读服务未完成，原页与已有成果已保留，可继续手工处理。",
+            pages=[{"page_idx": 0, "mode": "manual"}],
+        )
+        q = self._single_image_question(
+            paper,
+            processing_mode="manual",
+            body_mode="text",
+            stem="(3) 如图2，点F在第三象限，求t的值。",
+            state=Question.State.YELLOW,
+        )
+        client = Client()
+        engine = _engine()
+        with mock.patch.object(readers, "configured", side_effect=lambda name: name == "mineru"):
+            detail = client.get(f"/api/papers/{paper.pk}")
+            self.assertEqual(detail.status_code, 200)
+            q_data = detail.json()["questions"][0]
+            self.assertEqual(q_data["figure_review"]["status"], "blocked_missing")
+            self.assertTrue(q_data["can_mineru_figure_followup"])
+
+            rev_before = q.content_revision
+            res = client.post(
+                f"/api/questions/{q.pk}/retry-figure-job",
+                data=json.dumps({}),
+                content_type="application/json",
+                **HEADERS,
+            )
+            self.assertEqual(res.status_code, 200, res.content)
+            updated = res.json()["question"]
+            self.assertTrue(updated["figure_job_pending"])
+            self.assertTrue(updated["parallel_figure_pending"])
+            self.assertEqual(updated["figure_job"]["kind"], "mineru_followup")
+            self.assertFalse(updated["can_mineru_figure_followup"])
+
+        q.refresh_from_db()
+        self.assertEqual(q.content_revision, rev_before)
+
+        with (
+            mock.patch.object(
+                pipeline, "request_extract_file_from_pool", side_effect=lambda r, d, p, cancel=None: _mineru_zip(d)
+            ),
+            mock.patch.object(readers, "primary_engine", return_value=engine),
+            mock.patch("core.figure_ink.classify_candidates", return_value={}),
+        ):
+            self.assertEqual(figure_jobs.process_pending(), 1)
+
+        q.refresh_from_db()
+        self.assertEqual(len(q.figures), 1)
+        self.assertNotIn(pipeline.FLAG_PARALLEL_FIGURE_PENDING, q.flags)

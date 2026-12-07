@@ -726,6 +726,7 @@ def question_json(
     guard_reason: str | None = None,
     similarity_matches: list[dict] | None = None,
     figure_job=_NO_FIGURE_JOB,
+    live_question_count: int | None = None,
 ) -> dict:
     # Figure-policy upgrades deliberately adjust this instance for display
     # without persisting it. The mutation precondition must name saved evidence
@@ -793,6 +794,14 @@ def question_json(
         suggestion = {}
     job = figure_jobs.latest_job_for_question(question.pk) if figure_job is _NO_FIGURE_JOB else figure_job
     job_pending = bool(job is not None and job.status in figure_jobs.ACTIVE_STATUSES)
+    publication = library.publication_state(question)
+    can_mineru_followup = figure_jobs.can_mineru_figure_followup(
+        question,
+        figure_review=figure_review,
+        live_question_count=live_question_count,
+        has_active=job_pending,
+        is_published=publication is not None,
+    )
     return {
         "id": question.id,
         "source_key": str(question.source_key),
@@ -822,6 +831,7 @@ def question_json(
         "figure_review": figure_review,
         "figure_job": figure_jobs.job_summary(job),
         "figure_job_pending": job_pending,
+        "can_mineru_figure_followup": can_mineru_followup,
         "figure_blocked": blocks_approval(figure_review) or job_pending,
         # 后台补图/切范围时前端据此继续轮询；不要再靠提示文字的写法判断。
         "parallel_figure_pending": FLAG_PARALLEL_FIGURE_PENDING in (question.flags or []),
@@ -852,7 +862,7 @@ def question_json(
         "check_spots": check_spots(question),
         # 1.10.2: 框选识读 — the last region a person asked to read on its own.
         "region_read": region_reads.latest_json(question),
-        "publication": library.publication_state(question),
+        "publication": publication,
         # 1.26.47：这道题还能不能让 AI 识读。页面照着做，事前就把话说清楚，
         # 不用等点了之后弹一条红条说不行。
         "cut_reading_guard": cut_guard.guard_json(question, guard_reason),
@@ -2287,6 +2297,7 @@ def paper_detail(request, paper_id):
             len(summary_tuples),
             summary_tuples,
             job_sig,
+            bool(readers.configured("mineru")) if (paper.kind == "image" and len(paper.pages or []) == 1) else None,
             library_similarity.library_revision_token(),
         )
         fingerprint = hashlib.sha1(repr(raw_sig).encode("utf-8")).hexdigest()
@@ -2318,8 +2329,16 @@ def paper_detail(request, paper_id):
     with reusing_reviews(), figure_jobs.reusing_active_ids(paper.pk):
         guards = cut_guard.reasons_for(rows)
         sim_matches = library_similarity.find_matches_for_paper(paper, rows=rows)
+        row_count = len(rows)
         questions = [
-            question_json(q, paper_tables, guards.get(q.pk), sim_matches.get(q.pk, []), figure_job=job_map.get(q.pk))
+            question_json(
+                q,
+                paper_tables,
+                guards.get(q.pk),
+                sim_matches.get(q.pk, []),
+                figure_job=job_map.get(q.pk),
+                live_question_count=row_count,
+            )
             for q in rows
         ]
         data = paper_json(paper, rows=rows)
@@ -2846,6 +2865,8 @@ def paper_retry(request, paper_id):
         has_questions = paper.questions.exists()
         plan = deepcopy(paper.processing_plan or {})
         plan["revision"] = int(plan.get("revision", 0)) + 1
+        plan.pop("mineru_stopped", None)
+        plan.pop("fallback_auto_manual", None)
         if plan.get("continue_preserve_existing") is True:
             plan["continue_revision"] = plan["revision"]
         paper.processing_plan = plan

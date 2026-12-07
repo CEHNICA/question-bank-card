@@ -6908,12 +6908,17 @@ def assign_foreign_figures(paper: Paper, foreign: list[dict]) -> None:
         target.save()
 
 
-def _parallel_figure_protected(question: Question) -> bool:
+def _parallel_figure_protected(question: Question, *, allow_auto_fallback: bool = False) -> bool:
     """Protect human figure/approval decisions without letting text edits drop MinerU figures."""
+    mode_protected = question.processing_mode != "auto" and not (
+        allow_auto_fallback
+        and question.start_source == "single_image"
+        and is_auto_fallback_single_image(question.paper)
+    )
     return bool(
         question.approved
         or question.publications.filter(status=PublishedQuestion.Status.PUBLISHED).exists()
-        or question.processing_mode != "auto"
+        or mode_protected
         or question.body_mode != "text"
         or (question.figure_review or {}).get("source") == "human"
         or any(item.get("source") == "manual" for item in question.figures or [])
@@ -7630,6 +7635,62 @@ class _MineruAhead:
         return self.blocks
 
 
+_AUTO_FALLBACK_REASON_PREFIXES = ("所选识读服务未完成", "自动解析未完成")
+
+
+def _mineru_user_stopped(paper: Paper) -> bool:
+    plan = paper.processing_plan or {}
+    if plan.get("mineru_stopped"):
+        return True
+    try:
+        return (paper_dir(paper) / mineru.CANCEL_FILE).is_file()
+    except OSError:
+        return False
+
+
+def is_auto_fallback_single_image(paper: Paper | None) -> bool:
+    """Single-image vision_direct task that fell back to manual after a transient/quota failure."""
+    if paper is None or paper.kind != "image" or len(paper.pages or []) != 1:
+        return False
+    plan = paper.processing_plan or {}
+    if plan.get("mode") != "manual" or not plan.get("cloud_authorized"):
+        return False
+    if _mineru_user_stopped(paper):
+        return False
+    if plan.get("fallback_auto_manual"):
+        return bool(plan.get("figure_followup")) or plan.get("requested_mode") == "auto"
+    reason = str(plan.get("fallback_reason") or "")
+    return (
+        plan.get("requested_mode") == "auto"
+        and bool(plan.get("figure_followup"))
+        and reason.startswith(_AUTO_FALLBACK_REASON_PREFIXES)
+    )
+
+
+def single_image_mineru_followup_allowed(paper: Paper | None, *, require_figure_followup: bool = True) -> bool:
+    """Whether a single-image paper is authorized to run async MinerU figure followup."""
+    if paper is None or paper.archived or demo.is_demo(paper):
+        return False
+    if paper.kind != "image" or len(paper.pages or []) != 1:
+        return False
+    plan = paper.processing_plan or {}
+    if not plan.get("cloud_authorized") or _mineru_user_stopped(paper):
+        return False
+    if require_figure_followup and not plan.get("figure_followup"):
+        return False
+    return plan.get("mode") == "vision_direct" or is_auto_fallback_single_image(paper)
+
+
+def single_image_mineru_ready(paper: Paper) -> bool:
+    """Whether cached MinerU blocks exist locally or MinerU credentials are configured."""
+    try:
+        if (paper_dir(paper) / "mineru_result.zip").is_file():
+            return True
+    except OSError:
+        pass
+    return bool(readers.configured("mineru"))
+
+
 def _start_mineru_ahead(paper: Paper, run_revision: int) -> _MineruAhead | None:
     plan = paper.processing_plan or {}
     if plan.get("mode") != "vision_direct" or not plan.get("figure_followup"):
@@ -7770,7 +7831,7 @@ def _attach_parallel_blocks(question_id, blocks: list[dict] | None, *, vision_au
     if not boxes:
         return False
     probe = Question.objects.select_related("paper").filter(pk=question_id).first()
-    if probe is None or probe.figures or _parallel_figure_protected(probe):
+    if probe is None or probe.figures or _parallel_figure_protected(probe, allow_auto_fallback=True):
         return False
 
     ink_audit: dict = {}
@@ -7826,8 +7887,8 @@ def _attach_parallel_blocks(question_id, blocks: list[dict] | None, *, vision_au
     refined_region = _single_screenshot_content_region(probe.paper, probe, blocks, kept_boxes)
 
     with transaction.atomic():
-        question = Question.objects.select_for_update().filter(pk=question_id).first()
-        if question is None or question.figures or _parallel_figure_protected(question):
+        question = Question.objects.select_for_update().select_related("paper").filter(pk=question_id).first()
+        if question is None or question.figures or _parallel_figure_protected(question, allow_auto_fallback=True):
             return False
         question.figures = kept_boxes
         review = automatic_review(
@@ -7954,6 +8015,51 @@ def attach_parallel_figures(paper: Paper, ahead: _MineruAhead | None) -> bool:
         daemon=True,
     ).start()
     return False
+
+
+def _followup_reread_parallel_figures(paper: Paper, reread_questions: list[Question], run_revision: int) -> bool:
+    """Re-attach cached or async MinerU figures after rereading a single-image card."""
+    paper.refresh_from_db()
+    if not _run_current(paper.pk, run_revision):
+        return False
+    if not single_image_mineru_followup_allowed(paper, require_figure_followup=True):
+        return False
+    question = _parallel_figure_question(paper)
+    if question is None or question.pk not in {item.pk for item in reread_questions}:
+        return False
+    if question.start_source != "single_image":
+        return False
+    if (
+        question.ocr_pending
+        or question.reread_requested
+        or question.state in {Question.State.WAITING, Question.State.READING, Question.State.RED}
+    ):
+        return False
+    if _parallel_figure_protected(question, allow_auto_fallback=True) or figure_jobs.has_active_job(question.pk):
+        return False
+    if not single_image_mineru_ready(paper):
+        return False
+    cloud_authorized = bool((paper.processing_plan or {}).get("cloud_authorized"))
+    if figure_jobs.should_defer_inline():
+        from .models import FigureJob
+
+        _mark_parallel_figure_pending(question.pk)
+        figure_jobs.enqueue(
+            question,
+            kind=str(FigureJob.Kind.MINERU_FOLLOWUP),
+            paper_revision=run_revision,
+            mineru_authorized=cloud_authorized,
+            vision_authorized=cloud_authorized,
+        )
+        return True
+    blocks = _cached_mineru_blocks(paper)
+    if blocks:
+        return _attach_parallel_blocks(question.pk, blocks, vision_authorized=cloud_authorized)
+    if not readers.configured("mineru"):
+        return False
+    ahead = _MineruAhead(paper, run_revision)
+    ahead.start()
+    return attach_parallel_figures(paper, ahead)
 
 
 def _split_family_cards(paper: Paper) -> list[Question]:
@@ -9002,10 +9108,16 @@ def process_rereads(*, idle_papers_only: bool = False) -> int:
         questions = list(paper.questions.filter(reread_requested=True))
         try:
             read_questions(paper, questions, revision=run_revision)
+            split_ranges_handled = False
             try:
-                attach_mineru_split_regions(paper, None)
+                split_ranges_handled = attach_mineru_split_regions(paper, None)
             except Exception:  # noqa: BLE001 - 重读正文已经成功，切范围失败只影响原图
                 logger.exception("MinerU split range reread failed for paper %s", paper.pk)
+            try:
+                if not split_ranges_handled:
+                    _followup_reread_parallel_figures(paper, questions, run_revision)
+            except Exception:  # noqa: BLE001 - 补图失败不能拖垮已识读的文字题卡
+                logger.exception("parallel figure reread followup failed for paper %s", paper.pk)
         except readers.ReaderQuotaExhausted as error:
             logger.warning("reread paused because the configured vision plan is exhausted")
             _set_if_plan_current(paper, run_revision, status=Paper.Status.FAILED, error=str(error)[:500])
