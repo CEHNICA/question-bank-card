@@ -1126,14 +1126,14 @@ class FormalLibraryTaggingTests(TestCase):
         LibraryTagAssignment.objects.filter(publication_id=reachable.publication_id).update(needs_review=True)
         self.assertEqual(library_browse.tag_work_counts()["pending_review"], 2)
 
-        # 题目后来改过标签的，也不能算「现在就能采纳」，否则数字又变回骗人。
+        # 题目后来手动改过标签时，待核对 AI 建议依然有效，不应计入已过期。
         retagged = PublishedQuestion.objects.get(pk=reachable.publication_id)
         retagged.tag_revision += 1
         retagged.save(update_fields=["tag_revision"])
         work = library_browse.tag_work_counts()
         self.assertEqual(work["pending_review"], 2)
-        self.assertEqual(work["pending_actionable"], 0)
-        self.assertEqual(work["outdated_suggestions"], 2)
+        self.assertEqual(work["pending_actionable"], 1)
+        self.assertEqual(work["outdated_suggestions"], 1)
 
     def test_the_two_kinds_of_pending_review_are_counted_apart(self):
         # 1.26.46：AI 建议和旧标签是两种待办，处理方式不一样（一个是采纳，一个是确认）。
@@ -1524,3 +1524,223 @@ class FormalLibraryTaggingTests(TestCase):
         found = next(item for item in body["tags"] if item["id"] == str(tag.pk))
         self.assertEqual(found["aliases"], ["统计别名"])
         self.assertEqual(found["count"], 1)
+
+    def test_manual_tag_edits_do_not_stale_pending_suggestions(self):
+        publication = self.publication()
+        tag_a = self.tag("手动与建议重叠", "knowledge")
+        tag_b = self.tag("待采纳建议标签", "knowledge")
+        tag_c = self.tag("人工补贴方法", "method")
+        suggestion = self.suggestion(
+            publication,
+            [
+                {
+                    "kind": "knowledge",
+                    "tag_id": str(tag_a.pk),
+                    "name": tag_a.name,
+                    "rationale": "重叠理由",
+                    "evidence": "题干信息",
+                    "scope": {"whole": True},
+                },
+                {
+                    "kind": "knowledge",
+                    "tag_id": str(tag_b.pk),
+                    "name": tag_b.name,
+                    "rationale": "待采纳理由",
+                    "evidence": "题干信息",
+                    "scope": {"whole": True},
+                },
+            ],
+        )
+
+        # Manually add tag_c and tag_a while the suggestion is still pending.
+        res_manual = self.tag_request(publication, add=[tag_c, tag_a])
+        self.assertEqual(res_manual.status_code, 200)
+        publication.refresh_from_db()
+        suggestion.refresh_from_db()
+        self.assertEqual(suggestion.status, LibraryTagSuggestion.Status.PENDING)
+        self.assertEqual(suggestion.assignment_revision, publication.tag_revision)
+        counts = library_browse.tag_work_counts()
+        self.assertEqual(counts["pending_actionable"], 1)
+        self.assertEqual(counts["outdated_suggestions"], 0)
+
+        # Accepting tag_b succeeds cleanly instead of failing with 409/STALE.
+        res_b = self.post_json(
+            "/api/library/tag-suggestions/%s/resolve" % suggestion.pk,
+            {
+                "action": "accept",
+                "indices": [1],
+                "expected_revision": publication.tag_revision,
+                "request_id": str(uuid.uuid4()),
+            },
+        )
+        self.assertEqual(res_b.status_code, 200, res_b.content)
+        publication.refresh_from_db()
+        suggestion.refresh_from_db()
+        self.assertEqual(suggestion.status, LibraryTagSuggestion.Status.PENDING)
+
+        # Idempotently accepting tag_a (already manually added) also succeeds and finishes the batch.
+        res_a = self.post_json(
+            "/api/library/tag-suggestions/%s/resolve" % suggestion.pk,
+            {
+                "action": "accept",
+                "indices": [0],
+                "expected_revision": publication.tag_revision,
+                "request_id": str(uuid.uuid4()),
+            },
+        )
+        self.assertEqual(res_a.status_code, 200, res_a.content)
+        suggestion.refresh_from_db()
+        self.assertEqual(suggestion.status, LibraryTagSuggestion.Status.ACCEPTED)
+        self.assertEqual(LibraryTagAssignment.objects.filter(publication=publication, tag=tag_a).count(), 1)
+        self.assertTrue(LibraryTagAssignment.objects.filter(publication=publication, tag=tag_b).exists())
+        self.assertTrue(LibraryTagAssignment.objects.filter(publication=publication, tag=tag_c).exists())
+
+    def test_catalogue_deactivation_only_invalidates_affected_entry_in_mixed_batch(self):
+        state = library_tagging.catalogue_state()
+        kept = self.tag("仍有效的标签", "knowledge")
+        doomed = self.tag("即将停用的标签", "knowledge")
+        publication = self.publication()
+        suggestion = self.suggestion(
+            publication,
+            [
+                {
+                    "kind": "knowledge",
+                    "tag_id": str(kept.pk),
+                    "name": kept.name,
+                    "rationale": "保留项",
+                    "evidence": "题干",
+                    "scope": {"whole": True},
+                },
+                {
+                    "kind": "knowledge",
+                    "tag_id": str(doomed.pk),
+                    "name": doomed.name,
+                    "rationale": "停用项",
+                    "evidence": "题干",
+                    "scope": {"whole": True},
+                },
+            ],
+        )
+
+        library_tagging.catalogue_mutation(
+            {
+                "action": "deactivate_tag",
+                "tag_id": str(doomed.pk),
+                "revision": state.revision,
+                "request_id": str(uuid.uuid4()),
+            }
+        )
+        suggestion.refresh_from_db()
+        self.assertEqual(suggestion.status, LibraryTagSuggestion.Status.PENDING)
+        self.assertEqual(suggestion.taxonomy_revision, library_tagging.catalogue_state().revision)
+        self.assertNotIn("decision", suggestion.suggestions[0])
+        self.assertEqual(suggestion.suggestions[1].get("decision"), "stale")
+
+        res_kept = self.post_json(
+            "/api/library/tag-suggestions/%s/resolve" % suggestion.pk,
+            {
+                "action": "accept",
+                "indices": [0],
+                "expected_revision": publication.tag_revision,
+                "request_id": str(uuid.uuid4()),
+            },
+        )
+        self.assertEqual(res_kept.status_code, 200, res_kept.content)
+        suggestion.refresh_from_db()
+        self.assertEqual(suggestion.status, LibraryTagSuggestion.Status.ACCEPTED)
+        self.assertTrue(LibraryTagAssignment.objects.filter(publication=publication, tag=kept).exists())
+
+    def test_method_source_change_only_invalidates_method_entries_not_knowledge(self):
+        from core.models import LibrarySolution
+
+        publication = self.publication()
+        sol_v1 = LibrarySolution.objects.create(
+            publication=publication,
+            fingerprint=library.generation_fingerprint(publication.content, publication.pk),
+            answer="A",
+            analysis="第一版解析：判别式大于零。",
+            figures=[],
+        )
+        publication.extras = {"solution_id": str(sol_v1.pk)}
+        publication.save(update_fields=["extras"])
+
+        knowledge_tag = self.tag("知识点仍有效", "knowledge")
+        method_tag = self.tag("方法随解析失效", "method")
+        ctx_v1 = library_tagging.current_method_source(publication)
+        method_snapshot = {
+            key: ctx_v1[key]
+            for key in ("source", "solution_id", "publication_id", "analysis_hash", "image_hashes")
+            if key in ctx_v1
+        }
+        suggestion = LibraryTagSuggestion.objects.create(
+            publication=publication,
+            question_fingerprint=library.generation_fingerprint(publication.content, publication.pk),
+            taxonomy_revision=LibraryTagCatalogue.objects.get(pk=1).revision,
+            assignment_revision=publication.tag_revision,
+            method_source=method_snapshot,
+            suggestions=[
+                {
+                    "kind": "knowledge",
+                    "tag_id": str(knowledge_tag.pk),
+                    "name": knowledge_tag.name,
+                    "rationale": "知识点依据",
+                    "evidence": "题干",
+                    "scope": {"whole": True},
+                },
+                {
+                    "kind": "method",
+                    "tag_id": str(method_tag.pk),
+                    "name": method_tag.name,
+                    "rationale": "方法依据",
+                    "evidence": "解析",
+                    "scope": {"whole": True},
+                },
+            ],
+            status=LibraryTagSuggestion.Status.PENDING,
+            message="逐条核对 AI 候选。",
+            generation_source="隔离测试模型",
+        )
+
+        # Switch to a new solution version.
+        sol_v2 = LibrarySolution.objects.create(
+            publication=publication,
+            parent=sol_v1,
+            fingerprint=library.generation_fingerprint(publication.content, publication.pk),
+            answer="A",
+            analysis="第二版解析：改用图像单调性。",
+            figures=[],
+        )
+        publication.extras = {"solution_id": str(sol_v2.pk)}
+        publication.save(update_fields=["extras"])
+
+        # Accepting the method tag rejects with partial_stale=True without invalidating the knowledge tag.
+        res_method = self.post_json(
+            "/api/library/tag-suggestions/%s/resolve" % suggestion.pk,
+            {
+                "action": "accept",
+                "indices": [1],
+                "expected_revision": publication.tag_revision,
+                "request_id": str(uuid.uuid4()),
+            },
+        )
+        self.assertEqual(res_method.status_code, 409)
+        self.assertFalse(res_method.json()["stale"])
+        self.assertTrue(res_method.json()["partial_stale"])
+        suggestion.refresh_from_db()
+        self.assertEqual(suggestion.status, LibraryTagSuggestion.Status.PENDING)
+        self.assertEqual(suggestion.suggestions[1].get("decision"), "stale")
+
+        # Knowledge tag in the same batch is still acceptable.
+        res_knowledge = self.post_json(
+            "/api/library/tag-suggestions/%s/resolve" % suggestion.pk,
+            {
+                "action": "accept",
+                "indices": [0],
+                "expected_revision": publication.tag_revision,
+                "request_id": str(uuid.uuid4()),
+            },
+        )
+        self.assertEqual(res_knowledge.status_code, 200, res_knowledge.content)
+        suggestion.refresh_from_db()
+        self.assertEqual(suggestion.status, LibraryTagSuggestion.Status.ACCEPTED)
+        self.assertTrue(LibraryTagAssignment.objects.filter(publication=publication, tag=knowledge_tag).exists())

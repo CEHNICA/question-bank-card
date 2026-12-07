@@ -697,6 +697,28 @@
     border-color: #34d399 !important;
   }
 
+  .eagle-question-card .eagle-card-more-btn,
+  .compact-row .eagle-card-more-btn {
+    border-radius: 999px !important;
+    color: var(--tug-muted) !important;
+  }
+
+  .eagle-question-card .eagle-card-more-btn:hover,
+  .compact-row .eagle-card-more-btn:hover {
+    background: #f1f5f4 !important;
+    border-color: transparent !important;
+    color: var(--tug-ink) !important;
+  }
+
+  .eagle-question-card .eagle-card-more-btn.is-menu-open,
+  .eagle-question-card .eagle-card-more-btn[aria-expanded="true"],
+  .compact-row .eagle-card-more-btn.is-menu-open,
+  .compact-row .eagle-card-more-btn[aria-expanded="true"] {
+    background: var(--tug-mint-soft) !important;
+    border-color: var(--tug-mint-line) !important;
+    color: var(--tug-emerald-deep) !important;
+  }
+
   /* 右栏：纯净白检查器 */
   #rightInspectorPane {
     background: #ffffff !important;
@@ -3435,7 +3457,7 @@
     border-color: rgba(15, 23, 42, 0.09) !important;
     background: rgba(255, 255, 255, 0.98) !important;
     box-shadow: 0 18px 42px -18px rgba(15, 23, 42, 0.24), 0 1px 3px rgba(15, 23, 42, 0.05) !important;
-    animation: tugMenuPop 0.14s var(--tug-ease) both;
+    transition: none !important;
   }
 
   #eagleContextMenu [data-ctx-item="1"]:hover {
@@ -3544,6 +3566,8 @@
     #filterPillsPanel,
     #eagleAppMainMenu.eagle-menu-panel,
     #eagleContextMenu,
+    #eagleContextMenu.eagle-ctx-pop-down,
+    #eagleContextMenu.eagle-ctx-pop-up,
     #quickLookModal .ql-panel,
     #originalPaperModal > div,
     #basketExportModal > div,
@@ -3564,6 +3588,7 @@
     .tug-home-cta,
     .tug-home-enter-btn,
     .eagle-question-card,
+    .eagle-card-more-btn,
     .eagle-toolbar-row .eagle-search-slot,
     #btnOpenBasket,
     body.entry-page .drop-zone,

@@ -629,11 +629,7 @@ def tag_work_counts() -> dict:
         status=LibraryTagSuggestion.Status.PENDING, publication__status=published
     )
     waiting = set(pending.values_list("publication_id", flat=True))
-    reachable = set(
-        pending.filter(taxonomy_revision=revision, assignment_revision=F("publication__tag_revision")).values_list(
-            "publication_id", flat=True
-        )
-    )
+    reachable = set(pending.filter(taxonomy_revision=revision).values_list("publication_id", flat=True))
     flagged = set(
         LibraryTagAssignment.objects.filter(needs_review=True, publication__status=published).values_list(
             "publication_id", flat=True

@@ -1186,6 +1186,25 @@
     let isPaperSectionCollapsed = localStorage.getItem('paper_section_collapsed') === 'true';
     let activeContextMenuPaperId = null;
     let activeContextMenuSortTargetId = null;
+    let activeContextMenuTriggerEl = null;
+
+    function setActiveContextMenuTrigger(btn) {
+      if (activeContextMenuTriggerEl && activeContextMenuTriggerEl !== btn) {
+        if (activeContextMenuTriggerEl.classList) activeContextMenuTriggerEl.classList.remove('is-menu-open');
+        if (typeof activeContextMenuTriggerEl.setAttribute === 'function') {
+          activeContextMenuTriggerEl.setAttribute('aria-expanded', 'false');
+        }
+      }
+      if (btn) {
+        if (btn.classList) btn.classList.add('is-menu-open');
+        if (typeof btn.setAttribute === 'function') {
+          btn.setAttribute('aria-expanded', 'true');
+        }
+        activeContextMenuTriggerEl = btn;
+      } else {
+        activeContextMenuTriggerEl = null;
+      }
+    }
 
     // 审题状态
     let quickLookQuestionIndex = 0;
@@ -3539,7 +3558,11 @@
 
     function hideEagleContextMenu() {
       const menuEl = document.getElementById('eagleContextMenu');
-      if (menuEl) menuEl.classList.add('hidden');
+      if (menuEl) {
+        menuEl.classList.add('hidden');
+        menuEl.classList.remove('eagle-ctx-pop-down', 'eagle-ctx-pop-up');
+      }
+      setActiveContextMenuTrigger(null);
       activeContextMenuPaperId = null;
       activeContextMenuSortTargetId = null;
     }
@@ -4823,11 +4846,20 @@
       const q = questionsData.find(item => item.id === qid);
       if (!q) return;
 
-      currentActiveQuestionId = qid;
-      focusQuestion(qid, { trackRecent: false });
-
       const menuEl = document.getElementById('eagleContextMenu');
       if (!menuEl) return;
+
+      const triggerBtn = e && (
+        (e.currentTarget && e.currentTarget.tagName === 'BUTTON' && e.currentTarget)
+        || (e.target && typeof e.target.closest === 'function' && e.target.closest('button'))
+      );
+      if (e && e.type === 'click' && triggerBtn && !menuEl.classList.contains('hidden') && activeContextMenuTriggerEl === triggerBtn) {
+        hideEagleContextMenu();
+        return;
+      }
+
+      currentActiveQuestionId = qid;
+      focusQuestion(qid, { trackRecent: false });
 
       // 卡片/右侧栏已有按钮的动作不进右键：收藏、试题篮、查看解析、核验证据、
       // OneNote 打开、写名字、贴标签、加文件夹——避免和界面按钮重复。
@@ -4898,7 +4930,7 @@
             placeholder="🔍 搜索菜单动作..."
             oninput="filterEagleContextMenu(this.value)"
             onclick="event.stopPropagation()"
-            onkeydown="event.stopPropagation()"
+            onkeydown="if (event.key === 'Escape') { event.preventDefault(); hideEagleContextMenu(); } else { event.stopPropagation(); }"
             class="w-full px-2 py-1 text-[11px] rounded border border-slate-200 bg-slate-50 focus:bg-white focus:border-emerald-500 outline-none"
           >
         </div>
@@ -4919,6 +4951,14 @@
           >
             <span class="text-sm shrink-0">✂️</span>
             <span class="truncate">原卷重框与重新识别</span>
+          </div>
+          <div
+            data-ctx-item="1"
+            onclick="openSimilarQuestionsModal('${q.id}'); hideEagleContextMenu();"
+            class="flex items-center gap-2 px-2.5 py-1.5 rounded text-indigo-800 hover:bg-indigo-50 cursor-pointer transition-colors font-semibold"
+          >
+            <span class="text-sm shrink-0">🔍</span>
+            <span class="truncate">查找相似题</span>
           </div>
           ${q.isSourceImage ? `
           <div
@@ -7211,13 +7251,8 @@
             ${sanitizeMathHtml(q.content)}
           </div>
 
-          <!-- 展开的解析区 (内联 0ms 秒开) -->
-          <div id="analysis_box_${q.id}" class="${isAnalysisExpanded ? '' : 'hidden'} mt-3 pt-3 border-t border-slate-100 text-xs">
-            ${renderAnalysisContentHtml(q)}
-          </div>
-
-          <!-- 卡片底部标签与精简操作栏 (其余丰富操作收纳进右击菜单与···更多菜单) -->
-          <div class="mt-3 pt-2 flex items-center justify-between text-xs gap-2">
+          <!-- 卡片标签与精简操作栏（置于解析区上方，避免展开/收起时顶动按钮位置；其余操作收纳进右键与···菜单） -->
+          <div class="qc-card-footer mt-3 pt-2 flex items-center justify-between text-xs gap-2">
             <div class="flex flex-wrap gap-1 items-center">
               ${(q.tags || []).map(t => {
                 const tagName = typeof t === 'string' ? t : (t.name || '');
@@ -7246,6 +7281,7 @@
               <button 
                 id="btn_analysis_${q.id}"
                 onclick="event.stopPropagation(); toggleAnalysisInstant('${q.id}')" 
+                aria-expanded="${isAnalysisExpanded ? 'true' : 'false'}"
                 class="px-2.5 py-1 text-slate-600 hover:text-slate-900 hover:bg-slate-100 rounded font-medium transition-colors cursor-pointer shrink-0 whitespace-nowrap text-xs"
               >
                 ${isAnalysisExpanded ? '收起解析' : '查看解析'}
@@ -7266,13 +7302,25 @@
               </button>
 
               <button 
+                type="button"
                 onclick="event.stopPropagation(); openQuestionContextMenu(event, '${q.id}')" 
-                class="p-1 px-1.5 text-slate-400 hover:text-slate-700 hover:bg-slate-100 rounded transition-colors cursor-pointer shrink-0 whitespace-nowrap text-sm font-bold leading-none tracking-widest"
+                class="eagle-card-more-btn text-slate-400 hover:text-slate-700 hover:bg-slate-100 rounded-full transition-colors cursor-pointer shrink-0"
                 aria-label="更多操作"
+                aria-haspopup="menu"
+                aria-expanded="false"
               >
-                ···
+                <svg class="eagle-more-dots-icon" viewBox="0 0 16 16" fill="currentColor" aria-hidden="true">
+                  <circle cx="3.5" cy="8" r="1.25"/>
+                  <circle cx="8" cy="8" r="1.25"/>
+                  <circle cx="12.5" cy="8" r="1.25"/>
+                </svg>
               </button>
             </div>
+          </div>
+
+          <!-- 展开的解析区 (内联 0ms 秒开) -->
+          <div id="analysis_box_${q.id}" class="${isAnalysisExpanded ? '' : 'hidden'} mt-3 pt-3 border-t border-slate-100 text-xs">
+            ${renderAnalysisContentHtml(q)}
           </div>
         </div>
       `;
@@ -7335,11 +7383,18 @@
             ` : ''}
             <span class="text-[10px] text-slate-400 truncate max-w-[90px] hidden xl:inline-block font-mono" data-tip-title="${escapeHtml(q.source)}" data-tip-when-truncated="1">${escapeHtml(q.source)}</span>
             <button 
+              type="button"
               onclick="event.stopPropagation(); openQuestionContextMenu(event, '${q.id}')" 
-              class="p-1 px-1.5 text-slate-400 hover:text-slate-700 hover:bg-slate-100 rounded transition-colors cursor-pointer shrink-0 whitespace-nowrap text-xs font-bold leading-none tracking-widest"
+              class="eagle-card-more-btn text-slate-400 hover:text-slate-700 hover:bg-slate-100 rounded-full transition-colors cursor-pointer shrink-0"
               aria-label="更多操作"
+              aria-haspopup="menu"
+              aria-expanded="false"
             >
-              ···
+              <svg class="eagle-more-dots-icon" viewBox="0 0 16 16" fill="currentColor" aria-hidden="true">
+                <circle cx="3.5" cy="8" r="1.25"/>
+                <circle cx="8" cy="8" r="1.25"/>
+                <circle cx="12.5" cy="8" r="1.25"/>
+              </svg>
             </button>
             <button 
               id="compact_fav_btn_${q.id}"
@@ -7466,7 +7521,10 @@
       if (isHidden) {
         if (typeof markQuestionIntentionallyViewed === 'function') markQuestionIntentionallyViewed(qid);
         box.classList.remove('hidden');
-        if (btn) btn.innerText = '收起解析';
+        if (btn) {
+          btn.innerText = '收起解析';
+          btn.setAttribute('aria-expanded', 'true');
+        }
         expandedAnalysisQuestionIds.add(qid);
         if (!box.dataset.katexDone) {
           triggerKaTeX(box);
@@ -7477,7 +7535,10 @@
         else eagleVirtualList.measureMountedCards(false);
       } else {
         box.classList.add('hidden');
-        if (btn) btn.innerText = '查看解析';
+        if (btn) {
+          btn.innerText = '查看解析';
+          btn.setAttribute('aria-expanded', 'false');
+        }
         expandedAnalysisQuestionIds.delete(qid);
         eagleVirtualList.measureMountedCards(false);
       }
@@ -7936,7 +7997,10 @@
 
       box.classList.remove('hidden');
       const btn = document.getElementById(`btn_analysis_${qid}`);
-      if (btn) btn.innerText = '收起解析';
+      if (btn) {
+        btn.innerText = '收起解析';
+        btn.setAttribute('aria-expanded', 'true');
+      }
       box.innerHTML = aiBoxSpinner('正在检查服务配置并排队 AI 任务…');
 
       const cfg = await fetchLibraryAiStatusSafe();
@@ -9191,6 +9255,267 @@
       }
     }
 
+    // ================= 阶段 3d：单题右键查找题库最相似题目 =================
+    const similarModalState = {
+      targetId: '',
+      limit: 10,
+      loading: false,
+      data: null
+    };
+
+    function openSimilarQuestionsModal(pubId) {
+      const modal = document.getElementById('similarQuestionsModal');
+      if (!modal || !pubId) return;
+      similarModalState.targetId = String(pubId);
+      const sel = document.getElementById('similarLimitSelect');
+      if (sel) {
+        const parsed = parseInt(sel.value, 10);
+        similarModalState.limit = [10, 20, 30].includes(parsed) ? parsed : 10;
+      }
+      modal.classList.remove('hidden');
+      const body = document.getElementById('similarQuestionsBody');
+      if (body) body.scrollTop = 0;
+      loadSimilarQuestionsData();
+    }
+
+    function closeSimilarQuestionsModal() {
+      document.getElementById('similarQuestionsModal')?.classList.add('hidden');
+    }
+
+    function changeSimilarQuestionsLimit(val) {
+      const parsed = parseInt(val, 10);
+      similarModalState.limit = (parsed >= 1 && parsed <= 40) ? parsed : 10;
+      loadSimilarQuestionsData();
+    }
+
+    function formatSimilarOptionsPreview(options) {
+      if (!options || typeof options !== 'object') return '';
+      const keys = ['A', 'B', 'C', 'D', 'E', 'F', 'G', 'H'].filter(k => options[k]);
+      if (!keys.length) return '';
+      return keys.map(k => `<span class="inline-block mr-3"><strong class="text-slate-600">${escapeHtml(k)}.</strong> ${escapeHtml(String(options[k]))}</span>`).join('');
+    }
+
+    async function loadSimilarQuestionsData() {
+      const targetId = similarModalState.targetId;
+      if (!targetId) return;
+      const targetBox = document.getElementById('similarTargetBox');
+      const body = document.getElementById('similarQuestionsBody');
+      similarModalState.loading = true;
+      const localQ = questionsData.find(x => String(x.id) === targetId);
+      if (targetBox) {
+        if (localQ) {
+          targetBox.innerHTML = `
+            <div class="flex items-center justify-between gap-2 mb-1">
+              <span class="font-bold text-emerald-900">当前基准题 · ${escapeHtml(localQ.shortId || '')}</span>
+              <span class="text-[11px] text-slate-500">${escapeHtml(localQ.origin || '')}</span>
+            </div>
+            <div class="font-serif text-slate-800 leading-relaxed line-clamp-3">${escapeHtml(localQ.rawStem || '')}</div>
+          `;
+          triggerKaTeX(targetBox);
+        } else {
+          targetBox.innerHTML = '<div class="text-slate-400">正在加载当前题目信息……</div>';
+        }
+      }
+      if (body) {
+        body.innerHTML = '<div class="py-12 text-center text-slate-400">正在本机检索最相似题目……</div>';
+      }
+      try {
+        const res = await fetch(
+          `${API_BASE}/api/library/${encodeURIComponent(targetId)}/similar?limit=${similarModalState.limit}`,
+          { cache: 'no-store' }
+        );
+        const data = await res.json().catch(() => ({}));
+        if (!res.ok) throw new Error(data.error || `查找失败 (HTTP ${res.status})`);
+        similarModalState.data = data;
+        renderSimilarQuestionsModal();
+      } catch (e) {
+        if (body) {
+          body.innerHTML = `<div class="py-10 text-center text-rose-600">${escapeHtml(e?.message || '查找失败')}</div>`;
+        }
+      } finally {
+        similarModalState.loading = false;
+      }
+    }
+
+    function renderSimilarQuestionsModal() {
+      const targetBox = document.getElementById('similarTargetBox');
+      const body = document.getElementById('similarQuestionsBody');
+      const data = similarModalState.data;
+      if (!body || !data) return;
+      const target = data.target || {};
+      if (targetBox) {
+        const tTags = (target.tags || []).slice(0, 6).map(t => (
+          `<span class="px-1.5 py-0.5 rounded bg-white text-slate-600 border border-emerald-200/80 text-[10px]">${escapeHtml(t)}</span>`
+        )).join('');
+        const tOpts = formatSimilarOptionsPreview(target.options);
+        targetBox.innerHTML = `
+          <div class="flex flex-wrap items-center justify-between gap-2 mb-1">
+            <div class="flex items-center gap-2 min-w-0">
+              <span class="px-2 py-0.5 rounded bg-emerald-600 text-white font-semibold text-[11px]">当前基准题</span>
+              <span class="font-bold text-slate-900 font-mono truncate">${escapeHtml(target.short_id || '')} · 《${escapeHtml(target.source_filename || '资料')}》${target.number ? ' 第 ' + target.number + ' 题' : ''}</span>
+              <span class="px-1.5 py-0.5 rounded bg-white border border-slate-200 text-slate-600 text-[10px]">${escapeHtml(target.question_type_label || '')}</span>
+            </div>
+            <span class="text-[11px] ${target.has_answer ? 'text-emerald-700' : 'text-slate-400'}">${target.has_answer ? '有解析' : '无解析'}</span>
+          </div>
+          <div class="font-serif text-slate-800 leading-relaxed text-xs line-clamp-3">${escapeHtml(target.stem || (target.is_source_image ? '（原图题 · 暂无文字题干）' : ''))}</div>
+          ${tOpts ? `<div class="text-[11px] text-slate-700 mt-1 line-clamp-2">${tOpts}</div>` : ''}
+          ${tTags ? `<div class="flex flex-wrap gap-1 mt-1.5">${tTags}</div>` : ''}
+        `;
+        triggerKaTeX(targetBox);
+      }
+
+      const noticeHtml = data.notice
+        ? `<div class="p-3 rounded-lg bg-amber-50 border border-amber-200 text-amber-900 text-xs">${escapeHtml(data.notice)}</div>`
+        : '';
+      const items = Array.isArray(data.items) ? data.items : [];
+      if (!items.length) {
+        body.innerHTML = `${noticeHtml}<div class="py-12 text-center text-slate-500">当前题库里暂时没有找到明显相似的其他题目。</div>`;
+        return;
+      }
+
+      const kindBadge = (item) => {
+        const pct = Math.round((item.score || 0) * 100);
+        if (item.kind === 'duplicate') {
+          return `<span class="px-2 py-0.5 rounded bg-amber-100 text-amber-900 font-bold text-[11px]">疑似重复 · ${pct}%</span>`;
+        }
+        if (item.kind === 'variant') {
+          return `<span class="px-2 py-0.5 rounded bg-indigo-50 text-indigo-800 border border-indigo-200 font-semibold text-[11px]">疑似变式 · ${pct}%</span>`;
+        }
+        if (item.kind === 'tag_related') {
+          return `<span class="px-2 py-0.5 rounded bg-teal-50 text-teal-800 border border-teal-200 font-semibold text-[11px]">同标签相关 · ${pct}%</span>`;
+        }
+        return `<span class="px-2 py-0.5 rounded bg-sky-50 text-sky-800 border border-sky-200 font-semibold text-[11px]">相近题目 · ${pct}%</span>`;
+      };
+
+      const targetId = String(target.publication_id || similarModalState.targetId);
+      body.innerHTML = noticeHtml + items.map((item, idx) => {
+        const pid = String(item.publication_id || '');
+        const inBasket = basketQuestionIds.has(pid);
+        const reasonsHtml = (item.reasons || []).map(r => (
+          `<span class="px-1.5 py-0.5 rounded bg-slate-100 text-slate-600 text-[10px]">${escapeHtml(r)}</span>`
+        )).join('');
+        const tagsHtml = (item.tags || []).slice(0, 6).map(t => {
+          const shared = Array.isArray(item.same_tags) && item.same_tags.includes(t);
+          return `<span class="px-1.5 py-0.5 rounded text-[10px] ${shared ? 'bg-emerald-50 text-emerald-700 border border-emerald-200' : 'bg-slate-100 text-slate-600'}">${escapeHtml(t)}</span>`;
+        }).join('');
+        const optsHtml = formatSimilarOptionsPreview(item.options);
+        const statusChips = [
+          item.already_variant_peer ? '<span class="px-1.5 py-0.5 rounded bg-emerald-50 text-emerald-700 border border-emerald-200 text-[10px] font-semibold">✓ 已在同变式组</span>' : '',
+          item.dismissed ? '<span class="px-1.5 py-0.5 rounded bg-slate-100 text-slate-500 text-[10px]">曾标为独立题</span>' : ''
+        ].filter(Boolean).join('');
+
+        return `
+          <div class="p-3.5 rounded-xl border border-slate-200 bg-white shadow-2xs space-y-2">
+            <div class="flex flex-wrap items-center justify-between gap-2">
+              <div class="flex flex-wrap items-center gap-1.5 min-w-0">
+                <span class="text-[11px] font-mono text-slate-400">#${idx + 1}</span>
+                ${kindBadge(item)}
+                <span class="font-bold text-slate-900 font-mono truncate">${escapeHtml(item.short_id || '')} · 《${escapeHtml(item.source_filename || '资料')}》${item.number ? ' 第 ' + item.number + ' 题' : ''}</span>
+                <span class="px-1.5 py-0.5 rounded bg-slate-100 text-slate-600 text-[10px]">${escapeHtml(item.question_type_label || '')}</span>
+                <span class="px-1.5 py-0.5 rounded text-[10px] ${item.has_answer ? 'bg-emerald-50 text-emerald-700' : 'bg-slate-100 text-slate-500'}">${item.has_answer ? '有解析' : '无解析'}</span>
+                ${statusChips}
+              </div>
+              <div class="flex flex-wrap items-center gap-1.5 shrink-0">
+                <button type="button" onclick="mergeSimilarQuestionIntoTarget('${escapeInlineJsArg(targetId)}', '${escapeInlineJsArg(pid)}')" class="px-2.5 py-1 rounded-lg bg-emerald-600 hover:bg-emerald-700 text-white font-semibold cursor-pointer">🔗 合并到当前题</button>
+                ${item.already_variant_peer
+                  ? '<span class="px-2 py-1 rounded-lg bg-indigo-50 text-indigo-700 border border-indigo-200 font-medium">✓ 已互绑变式</span>'
+                  : `<button type="button" onclick="bindVariantFromSimilarModal('${escapeInlineJsArg(targetId)}', '${escapeInlineJsArg(pid)}')" class="px-2.5 py-1 rounded-lg bg-indigo-600 hover:bg-indigo-700 text-white font-semibold cursor-pointer">🔄 互绑变式组</button>`}
+                <button type="button" onclick="toggleBasketFromSimilarModal('${escapeInlineJsArg(pid)}')" class="px-2.5 py-1 rounded-lg border cursor-pointer ${inBasket ? 'bg-emerald-50 border-emerald-300 text-emerald-700 font-semibold' : 'bg-white border-slate-200 text-slate-700 hover:bg-slate-50'}">${inBasket ? '✓ 已在试题篮' : '+ 试题篮'}</button>
+                <button type="button" onclick="locateSimilarQuestionInEagle('${escapeInlineJsArg(pid)}')" class="px-2.5 py-1 rounded-lg border border-slate-200 bg-white hover:bg-slate-100 text-slate-700 cursor-pointer">📍 定位</button>
+              </div>
+            </div>
+            ${reasonsHtml ? `<div class="flex flex-wrap gap-1">${reasonsHtml}</div>` : ''}
+            <div class="font-serif text-slate-800 leading-relaxed text-xs">${escapeHtml(item.stem || '')}</div>
+            ${optsHtml ? `<div class="text-[11px] text-slate-700 leading-relaxed">${optsHtml}</div>` : ''}
+            ${tagsHtml ? `<div class="flex flex-wrap gap-1 pt-0.5">${tagsHtml}</div>` : ''}
+          </div>
+        `;
+      }).join('');
+      triggerKaTeX(body);
+    }
+
+    async function mergeSimilarQuestionIntoTarget(keepId, mergeId) {
+      if (!keepId || !mergeId) return;
+      try {
+        const res = await fetch(`${API_BASE}/api/library/dedup/merge`, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json', 'X-QB-Request': '1', 'Referer': window.location.href },
+          body: JSON.stringify({ keep_id: keepId, merge_ids: [mergeId] })
+        });
+        const data = await res.json().catch(() => ({}));
+        if (!res.ok) throw new Error(data.error || '合并失败');
+        const removed = new Set((data.merged_ids || [mergeId]).map(String));
+        for (let i = questionsData.length - 1; i >= 0; i -= 1) {
+          if (removed.has(String(questionsData[i].id))) {
+            questionsData.splice(i, 1);
+          }
+        }
+        removed.forEach(id => {
+          basketQuestionIds.delete(id);
+          selectedQuestionIds.delete(id);
+          eagleVirtualList.invalidateQuestion(id);
+        });
+        await refreshQuestionsInLibraryByIds([keepId]);
+        updateBasketBadges();
+        if (typeof refreshLibraryTrash === 'function') {
+          refreshLibraryTrash().then(() => {
+            if (typeof renderFolderTree === 'function') renderFolderTree();
+          }).catch(() => {});
+        }
+        showToast('已合并为 1 题，原卷证据与标签已保留', 'success');
+        await loadSimilarQuestionsData();
+      } catch (e) {
+        showToast(e?.message || '合并失败', 'error');
+      }
+    }
+
+    async function bindVariantFromSimilarModal(targetId, peerId) {
+      if (!targetId || !peerId) return;
+      try {
+        const res = await fetch(`${API_BASE}/api/library/variants/bind`, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json', 'X-QB-Request': '1', 'Referer': window.location.href },
+          body: JSON.stringify({ publication_ids: [targetId, peerId] })
+        });
+        const data = await res.json().catch(() => ({}));
+        if (!res.ok) throw new Error(data.error || '绑定失败');
+        await refreshQuestionsInLibraryByIds(data.publication_ids || [targetId, peerId]);
+        showToast('已互绑为同源变式题组', 'success');
+        await loadSimilarQuestionsData();
+      } catch (e) {
+        showToast(e?.message || '绑定失败', 'error');
+      }
+    }
+
+    function toggleBasketFromSimilarModal(pubId) {
+      if (!pubId) return;
+      toggleBasketItem(String(pubId));
+      renderSimilarQuestionsModal();
+    }
+
+    async function locateSimilarQuestionInEagle(pubId) {
+      const targetId = String(pubId || '');
+      if (!targetId) return;
+      closeSimilarQuestionsModal();
+      if (!questionsData.some(item => String(item.id) === targetId)) {
+        try {
+          const res = await fetch(`${API_BASE}/api/library?ids=${encodeURIComponent(targetId)}&slim=1`, {
+            headers: { 'X-QB-Request': '1', 'Referer': window.location.href },
+            cache: 'no-store'
+          });
+          if (res.ok) {
+            const data = await res.json();
+            const raw = (data.items && data.items[0]) || null;
+            if (raw) {
+              questionsData.push(convertLibraryListItem(raw, questionsData.length));
+              if (typeof applyFilters === 'function') applyFilters();
+            }
+          }
+        } catch (e) {}
+      }
+      locateQuestionById(targetId);
+    }
+
     // 从 OneNote 回跳时，等卷子补载完再把题目对齐一次。用户自己滚动后就不再改位置。
     let pendingLocateQuestionId = '';
     let locateScrollToken = 0;
@@ -9836,7 +10161,9 @@
         } else if (suggestion && (suggestion.status === 'queued' || suggestion.status === 'running') && (aiTagPollingPausedQuestions.has(activeQ.id) || isTagSuggestionStale(suggestion))) {
           parts.push(`<span class="eagle-ai-hint is-warn">上次排队没有出结果 · 可重新生成</span>`);
         } else if (suggestion && suggestion.status === 'stale') {
-          parts.push(`<span class="eagle-ai-hint is-warn">这批建议已过期 · 可重新生成</span>`);
+          const staleReason = String(suggestion.message || '').trim();
+          const staleText = staleReason ? `这批建议已失效：${staleReason}` : '这批建议已过期 · 可重新生成';
+          parts.push(`<span class="eagle-ai-hint is-warn">${escapeHtml(staleText)}</span>`);
         } else if (suggestion && suggestion.status === 'accepted') {
           parts.push(`<span class="eagle-ai-hint">这批建议已全部处理完</span>`);
         } else if (suggestion && suggestion.status === 'rejected') {
@@ -10023,6 +10350,11 @@
         if (!res.ok) {
           const msg = (body && body.error) || `HTTP ${res.status}`;
           await refreshQuestionFromServer(q);
+          if (body && (body.partial_stale || body.stale)) {
+            renderRightInspector();
+            showToast(msg, body.partial_stale ? 'info' : 'error');
+            return;
+          }
           const targetKind = sg.kind === 'method' ? 'method' : 'knowledge';
           let fallbackTag = null;
           if (sg.tag_id) {
@@ -16457,6 +16789,10 @@
       const qContainer = document.getElementById('questionListContainer');
       if (qContainer) {
         qContainer.addEventListener('scroll', () => {
+          const ctxMenuEl = document.getElementById('eagleContextMenu');
+          if (ctxMenuEl && !ctxMenuEl.classList.contains('hidden')) {
+            hideEagleContextMenu();
+          }
           eagleVirtualList.onScroll();
           const { scrollTop, scrollHeight, clientHeight } = qContainer;
           const nearBottom = scrollTop + clientHeight >= scrollHeight - 360;
@@ -16585,6 +16921,13 @@
         });
       }
 
+      window.addEventListener('resize', () => {
+        const ctxMenuEl = document.getElementById('eagleContextMenu');
+        if (ctxMenuEl && !ctxMenuEl.classList.contains('hidden')) {
+          hideEagleContextMenu();
+        }
+      });
+
       document.addEventListener('click', (e) => {
         const menuEl = document.getElementById('eagleContextMenu');
         if (menuEl && !menuEl.contains(e.target)) {
@@ -16687,6 +17030,7 @@
           closeShortcutsModal();
           closeEagleHelpModal();
           closeDedupCenterModal();
+          closeSimilarQuestionsModal();
           closeEaglePreferencesModal();
           closeCommunityUploadCenter();
           closeCommunityPublishModal();
@@ -17079,6 +17423,14 @@
     window.openDedupCenterModal = openDedupCenterModal;
     window.closeDedupCenterModal = closeDedupCenterModal;
     window.switchDedupTab = switchDedupTab;
+    window.openSimilarQuestionsModal = openSimilarQuestionsModal;
+    window.closeSimilarQuestionsModal = closeSimilarQuestionsModal;
+    window.loadSimilarQuestionsData = loadSimilarQuestionsData;
+    window.changeSimilarQuestionsLimit = changeSimilarQuestionsLimit;
+    window.mergeSimilarQuestionIntoTarget = mergeSimilarQuestionIntoTarget;
+    window.bindVariantFromSimilarModal = bindVariantFromSimilarModal;
+    window.toggleBasketFromSimilarModal = toggleBasketFromSimilarModal;
+    window.locateSimilarQuestionInEagle = locateSimilarQuestionInEagle;
     window.handleExcludeUsedChange = handleExcludeUsedChange;
     window.openUsageHistoryModal = openUsageHistoryModal;
     window.closeUsageHistoryModal = closeUsageHistoryModal;

@@ -125,4 +125,11 @@ describe("AI 建议失败提示", () => {
     assert.match(render, /&lt;script&gt;fixture&lt;\/script&gt;/);
     assert.doesNotMatch(render, /href=|<script>/);
   });
+
+  it("建议真正失效时显示具体原因，且局部失效时不兜底强行贴标", () => {
+    const inspector = extractFunctions("renderRightInspector");
+    assert.match(inspector, /suggestion\.status === 'stale'[\s\S]{0,240}这批建议已失效：/);
+    const acceptFn = extractFunctions("acceptAiTagSuggestion");
+    assert.match(acceptFn, /body\.partial_stale \|\| body\.stale/);
+  });
 });

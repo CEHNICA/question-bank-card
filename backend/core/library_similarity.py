@@ -34,19 +34,104 @@ from .pipeline import PageStore
 logger = logging.getLogger(__name__)
 
 OPTION_LETTERS = tuple("ABCDEFGH")
-DUPLICATE_THRESHOLD = 0.91
+DUPLICATE_THRESHOLD = 0.90
 VARIANT_SKELETON_THRESHOLD = 0.78
 MIN_COMPARE_LEN = 6
 MIN_VARIANT_LEN = 8
 MAX_REVIEW_MATCHES = 3
 MAX_VARIANT_SUGGESTIONS = 80
+MAX_SIMILAR_RESULTS = 40
+DEFAULT_SIMILAR_RESULTS = 10
 
 _PREFIX_TYPE_RE = re.compile(
-    r"^\s*(?:[（(\[【]\s*(?:多选题?|单选题?|不定项|填空题?|判断题?|解答题?|计算题?|证明题?)\s*[）)\]】]\s*)+"
+    r"^\s*(?:[（(\[【]\s*(?:多项?选择题?|单项?选择题?|多选题?|单选题?|不定项|填空题?|判断题?|解答题?|计算题?|证明题?)\s*[）)\]】]\s*)+"
 )
+_PREFIX_TEXTBOOK_RE = re.compile(
+    r"^\s*(?:[【\[]?\s*(?:拓展|变式|引申|思考|探究|练习|习题|巩固|强化|训练|迁移|改编|原题|典例|精练)\s*(?:\d{1,2}|[一二三四五六七八九十])?\s*[】\]]?\s*[:：.．、\s　]+)"
+)
+_EMPTY_PARENS_RE = re.compile(r"[(（]\s*(?:\\(?:quad|qquad|hspace\*?\{[^{}]{0,12}\}|,)|[~ \t　])*\s*[)）]")
 _OPT_LEAD_RE = re.compile(r"^\s*[A-H]\s*[\.．、:：\)]\s*")
 _NUM_RE = re.compile(r"(?<![A-Za-z_])\d+(?:\.\d+)?(?![A-Za-z_])")
-_TOKEN_KEEP_RE = re.compile(r"[\u4e00-\u9fffA-Za-z0-9+\-*/=<>≤≥≠≈≡^_]+")
+_CMD_RE = re.compile(r"\\([A-Za-z]+)")
+_NON_DECIMAL_DOT_RE = re.compile(r"(?<!\d)\.(?!\d)")
+_DEGREE_CARET_RE = re.compile(r"\^\s*°")
+_TOKEN_KEEP_RE = re.compile(r"[\u4e00-\u9fffA-Za-z0-9+\-*/=<>≤≥≠≈≡^_△∠⊥∥°√π∈∉⊂⊆⊃⊇∪∩∅∀∃±∓÷∞→⇒⇔∵∴⊙□α-ωΑ-Ω…≅∽]+")
+_MATH_SPAN_RE = re.compile(r"\$\$(.+?)\$\$|\$([^$\n]+?)\$|\\\((.+?)\\\)|\\\[(.+?)\\\]", re.S)
+_MATH_OP_RE = re.compile(r"[=+\-*/<>^≤≥≠√]|frac|sin|cos|tan|log|ln")
+
+_SIM_SYMBOLS: dict[str, str] = {
+    **textnorm.SYMBOLS,
+    "le": "<=",
+    "leq": "<=",
+    "leqslant": "<=",
+    "leqq": "<=",
+    "ge": ">=",
+    "geq": ">=",
+    "geqslant": ">=",
+    "geqq": ">=",
+    "ne": "!=",
+    "neq": "!=",
+    "cdot": "*",
+    "times": "*",
+    "dfrac": "frac",
+    "tfrac": "frac",
+    "cfrac": "frac",
+    "sqrt": "√",
+}
+
+_DELIM_TO_SPACE = str.maketrans(
+    {
+        "{": " ",
+        "}": " ",
+        ",": " ",
+        "，": " ",
+        ";": " ",
+        "；": " ",
+        "。": " ",
+        "．": " ",
+        "：": " ",
+        ":": " ",
+        "、": " ",
+        "(": " ",
+        ")": " ",
+        "（": " ",
+        "）": " ",
+        "[": " ",
+        "]": " ",
+        "【": " ",
+        "】": " ",
+        '"': " ",
+        "'": " ",
+        "“": " ",
+        "”": " ",
+        "‘": " ",
+        "’": " ",
+        "?": " ",
+        "!": " ",
+        "？": " ",
+        "！": " ",
+        "\n": " ",
+        "\r": " ",
+        "\t": " ",
+        "\u3000": " ",
+        "≤": "<=",
+        "⩽": "<=",
+        "≦": "<=",
+        "≥": ">=",
+        "⩾": ">=",
+        "≧": ">=",
+        "≠": "!=",
+        "·": "*",
+        "×": "*",
+        "−": "-",
+        "–": "-",
+        "—": "-",
+        "－": "-",
+        "≌": "≅",
+        "▱": "□",
+        "丄": "⊥",
+    }
+)
 
 _SIMILARITY_BUMP = 0
 _INDEX_LOCK = threading.Lock()
@@ -56,8 +141,14 @@ _DOC_CACHE: dict[tuple[str, str, str, str], _IndexedDoc | None] = {}
 @dataclass(slots=True)
 class _CandidateIndex:
     trigrams: dict[str, list[str]]
+    stem_trigrams: dict[str, list[str]]
     exact: dict[str, list[str]]
     skel_exacts: dict[str, list[str]]
+    math_atoms: dict[str, list[str]]
+    skel_math_atoms: dict[str, list[str]]
+    atom_doc_freq: dict[str, int]
+    skel_atom_doc_freq: dict[str, int]
+    by_tag: dict[str, list[str]]
 
 
 _INV_CACHE: tuple[tuple[tuple[str, str, str, str], ...], dict[str, _IndexedDoc], _CandidateIndex] | None = None
@@ -78,10 +169,16 @@ class _IndexedDoc:
     has_answer: bool
     tags: list[str]
     exact: str
+    stem_exact: str
+    has_options: bool
     skeleton: str
     numbers: tuple[str, ...]
     exact_trigrams: frozenset[str]
     skeleton_trigrams: frozenset[str]
+    exact_bigrams: frozenset[str]
+    skeleton_bigrams: frozenset[str]
+    math_atoms: frozenset[str]
+    skel_math_atoms: frozenset[str]
 
 
 def bump_similarity_revision() -> None:
@@ -102,73 +199,119 @@ def library_revision_token() -> tuple[Any, ...]:
     return (int(agg.get("count") or 0), latest_str, _SIMILARITY_BUMP)
 
 
-def _unify_latex_text(raw: str) -> str:
-    text = unicodedata.normalize("NFKC", raw)
-    text = text.replace("$", "")
-    # Canonicalize synonymous LaTeX commands before stripping remaining slashes.
-    replacements = (
-        (r"\dfrac", r"\frac"),
-        (r"\tfrac", r"\frac"),
-        (r"\cfrac", r"\frac"),
-        (r"\leqslant", "<="),
-        (r"\leqq", "<="),
-        (r"\leq", "<="),
-        (r"\le", "<="),
-        ("≤", "<="),
-        (r"\geqslant", ">="),
-        (r"\geqq", ">="),
-        (r"\geq", ">="),
-        (r"\ge", ">="),
-        ("≥", ">="),
-        (r"\neq", "!="),
-        (r"\ne", "!="),
-        ("≠", "!="),
-        (r"\approx", "≈"),
-        (r"\cdot", "*"),
-        (r"\times", "*"),
-        ("·", "*"),
-        ("×", "*"),
-        (r"\left", ""),
-        (r"\right", ""),
-        (r"\limits", ""),
-        (r"\mathrm", ""),
-        (r"\text", ""),
-        (r"\mathbf", ""),
-        (r"\textbf", ""),
-    )
-    for src, dst in replacements:
-        text = text.replace(src, dst)
-    text = re.sub(r"\\([A-Za-z]+)", lambda m: m.group(1).lower(), text)
+def _strip_stem_prefixes(stem: str) -> str:
+    """Strip leading origin notes, question-type tags, example labels, textbook headers, scores, and blanks."""
+    s = str(stem or "").strip()
+    for _ in range(3):
+        prev = s
+        s2, _ = textnorm.split_origin_note(s)
+        if s2.strip():
+            s = s2.strip()
+        s2 = _PREFIX_TYPE_RE.sub("", s).strip()
+        if s2:
+            s = s2
+        s2 = textnorm.strip_example_label(s).strip()
+        if s2:
+            s = s2
+        s2 = _PREFIX_TEXTBOOK_RE.sub("", s).strip()
+        if s2:
+            s = s2
+        if s == prev:
+            break
+    s = textnorm.SCORE.sub(" ", s)
+    s = textnorm.BLANK.sub(" ", s)
+    s = _EMPTY_PARENS_RE.sub(" ", s)
+    return s
+
+
+def _unify_spaced(raw: str) -> str:
+    """Normalize LaTeX/Unicode math while keeping token/number boundaries as spaces."""
+    text = unicodedata.normalize("NFKC", str(raw or "").translate(textnorm.SUPERSCRIPTS))
+    text = text.replace(r"\\", " ")
+    text = textnorm.SPACING.sub(" ", text)
+    text = text.replace("$", " ")
+    text = _CMD_RE.sub(lambda m: " " + _SIM_SYMBOLS.get(m.group(1), m.group(1).lower()) + " ", text)
+    text = _NON_DECIMAL_DOT_RE.sub(" ", text.translate(_DELIM_TO_SPACE))
+    text = _DEGREE_CARET_RE.sub("°", text.replace("//", "∥"))
     return text.lower()
 
 
-def normalize_exact(stem: str, options: dict[str, Any] | None = None) -> str:
-    """Normalize a question stem + options for duplicate detection (strips origin/type/punctuation/synonymous LaTeX)."""
+def _extract_math_atoms(cleaned_stem: str) -> tuple[frozenset[str], frozenset[str]]:
+    """Extract normalized formula clauses and their numeric-skeleton counterparts from math spans."""
+    exact_atoms: set[str] = set()
+    skel_atoms: set[str] = set()
+    for match in _MATH_SPAN_RE.finditer(cleaned_stem):
+        raw_math = match.group(1) or match.group(2) or match.group(3) or match.group(4) or ""
+        depth = 0
+        start = 0
+        parts: list[str] = []
+        for idx, ch in enumerate(raw_math):
+            if ch in "([{":
+                depth += 1
+            elif ch in ")]}":
+                depth = max(0, depth - 1)
+            elif ch in ",，;；" and depth == 0:
+                parts.append(raw_math[start:idx])
+                start = idx + 1
+        parts.append(raw_math[start:])
+        for part in parts:
+            spaced = _unify_spaced(part)
+            atom = "".join(_TOKEN_KEEP_RE.findall(spaced))
+            if len(atom) >= 4 and _MATH_OP_RE.search(atom):
+                exact_atoms.add(atom)
+                skel_atom = "".join(_TOKEN_KEEP_RE.findall(_NUM_RE.sub("N", spaced)))
+                if len(skel_atom) >= 4:
+                    skel_atoms.add(skel_atom)
+    return frozenset(exact_atoms), frozenset(skel_atoms)
+
+
+def _normalize_question_parts(
+    stem: str, options: dict[str, Any] | None = None
+) -> tuple[str, str, bool, str, tuple[str, ...], frozenset[str], frozenset[str]]:
+    """Return (exact, stem_exact, has_options, skeleton, numbers, math_atoms, skel_math_atoms)."""
     raw_stem = str(stem or "").strip()
     if not raw_stem:
-        return ""
-    stripped_stem, _origin = textnorm.split_origin(raw_stem)
-    if not stripped_stem:
-        stripped_stem = raw_stem
-    stripped_stem = _PREFIX_TYPE_RE.sub("", stripped_stem).strip()
-    core = _unify_latex_text(stripped_stem)
-    parts = ["".join(_TOKEN_KEEP_RE.findall(core))]
+        return "", "", False, "", (), frozenset(), frozenset()
+    cleaned_stem = _strip_stem_prefixes(raw_stem)
+    if not cleaned_stem.strip():
+        cleaned_stem = raw_stem
+    spaced_stem = _unify_spaced(cleaned_stem)
+    stem_exact = "".join(_TOKEN_KEEP_RE.findall(spaced_stem))
+    stem_skel = "".join(_TOKEN_KEEP_RE.findall(_NUM_RE.sub("N", spaced_stem)))
+    math_atoms, skel_math_atoms = _extract_math_atoms(cleaned_stem)
+
+    exact_parts = [stem_exact] if stem_exact else []
+    skel_parts = [stem_skel] if stem_skel else []
+    spaced_parts = [spaced_stem]
+    has_options = False
     if isinstance(options, dict) and options:
-        opt_parts: list[str] = []
         for key in OPTION_LETTERS:
             val = options.get(key)
             if val:
                 cleaned_val = _OPT_LEAD_RE.sub("", str(val))
-                norm_val = "".join(_TOKEN_KEEP_RE.findall(_unify_latex_text(cleaned_val)))
+                spaced_val = _unify_spaced(cleaned_val)
+                norm_val = "".join(_TOKEN_KEEP_RE.findall(spaced_val))
                 if norm_val:
-                    opt_parts.append(f"{key.lower()}:{norm_val}")
-        if opt_parts:
-            parts.extend(opt_parts)
-    return "|".join(p for p in parts if p)
+                    has_options = True
+                    exact_parts.append(f"{key.lower()}:{norm_val}")
+                    skel_val = "".join(_TOKEN_KEEP_RE.findall(_NUM_RE.sub("N", spaced_val)))
+                    if skel_val:
+                        skel_parts.append(f"{key.lower()}:{skel_val}")
+                    spaced_parts.append(spaced_val)
+
+    exact = "|".join(p for p in exact_parts if p)
+    skeleton = "|".join(p for p in skel_parts if p)
+    numbers = tuple(_NUM_RE.findall(" ".join(spaced_parts)))
+    return exact, stem_exact, has_options, skeleton, numbers, math_atoms, skel_math_atoms
+
+
+def normalize_exact(stem: str, options: dict[str, Any] | None = None) -> str:
+    """Normalize a question stem + options for duplicate detection (strips origin/type/punctuation/synonymous LaTeX)."""
+    return _normalize_question_parts(stem, options)[0]
 
 
 def normalize_skeleton(exact_text: str) -> str:
-    """Replace numeric constants with `<N>` so variant numbers map to the same skeleton."""
+    """Replace numeric constants with `N` so variant numbers map to the same skeleton."""
     if not exact_text:
         return ""
     return _NUM_RE.sub("N", exact_text)
@@ -176,6 +319,12 @@ def normalize_skeleton(exact_text: str) -> str:
 
 def _numeric_tokens(exact_text: str) -> tuple[str, ...]:
     return tuple(_NUM_RE.findall(exact_text))
+
+
+def _bigrams(text: str) -> frozenset[str]:
+    if len(text) < 2:
+        return frozenset({text}) if text else frozenset()
+    return frozenset(text[i : i + 2] for i in range(len(text) - 1))
 
 
 def _trigrams(text: str) -> frozenset[str]:
@@ -193,6 +342,21 @@ def _jaccard(a: frozenset[str], b: frozenset[str]) -> float:
     return inter / (len(a) + len(b) - inter)
 
 
+def _dice(a: frozenset[str], b: frozenset[str]) -> float:
+    if not a or not b:
+        return 0.0
+    inter = len(a & b)
+    if inter == 0:
+        return 0.0
+    return (2.0 * inter) / (len(a) + len(b))
+
+
+def _containment(a: frozenset[str], b: frozenset[str]) -> float:
+    if not a or not b:
+        return 0.0
+    return len(a & b) / min(len(a), len(b))
+
+
 def _classify_pair(
     exact_a: str,
     skel_a: str,
@@ -200,6 +364,13 @@ def _classify_pair(
     exact_tri_a: frozenset[str],
     skel_tri_a: frozenset[str],
     doc_b: _IndexedDoc,
+    *,
+    exact_bg_a: frozenset[str] | None = None,
+    math_atoms_a: frozenset[str] = frozenset(),
+    stem_exact_a: str = "",
+    has_options_a: bool = False,
+    atom_doc_freq: dict[str, int] | None = None,
+    total_docs: int = 0,
 ) -> tuple[str, float] | None:
     """Return ('duplicate'|'variant', score) or None if below similarity thresholds."""
     if len(exact_a) < MIN_COMPARE_LEN or len(doc_b.exact) < MIN_COMPARE_LEN:
@@ -214,21 +385,62 @@ def _classify_pair(
 
     exact_tri = _jaccard(exact_tri_a, doc_b.exact_trigrams)
     skel_tri = _jaccard(skel_tri_a, doc_b.skeleton_trigrams)
-    if max(exact_tri, skel_tri) < 0.38:
+
+    shared_atoms = (math_atoms_a & doc_b.math_atoms) if (math_atoms_a and doc_b.math_atoms) else frozenset()
+    max_atom_df = max(6, total_docs // 50)
+    shared_rare = (
+        {a for a in shared_atoms if (atom_doc_freq.get(a, 1) if atom_doc_freq is not None else 1) <= max_atom_df}
+        if shared_atoms
+        else frozenset()
+    )
+    diff_opt_mode = has_options_a != doc_b.has_options and len(stem_exact_a) >= 14 and len(doc_b.stem_exact) >= 14
+
+    if max(exact_tri, skel_tri) < 0.34 and not shared_rare and not diff_opt_mode:
         return None
 
-    exact_ratio = SequenceMatcher(None, exact_a, doc_b.exact).ratio()
-    if exact_ratio >= DUPLICATE_THRESHOLD and exact_tri >= 0.62:
-        if Counter(nums_a) == Counter(doc_b.numbers):
-            return ("duplicate", round(exact_ratio, 4))
+    exact_ratio = SequenceMatcher(None, exact_a, doc_b.exact, autojunk=False).ratio()
+    bg_a = exact_bg_a if exact_bg_a is not None else _bigrams(exact_a)
+    bg_dice = _dice(bg_a, doc_b.exact_bigrams)
+    if exact_ratio >= DUPLICATE_THRESHOLD and exact_tri >= 0.56 and Counter(nums_a) == Counter(doc_b.numbers):
+        return ("duplicate", round(exact_ratio, 4))
+
+    if (
+        math_atoms_a
+        and math_atoms_a == doc_b.math_atoms
+        and sum(len(a) for a in math_atoms_a) >= 10
+        and any("=" in a or len(a) >= 8 for a in math_atoms_a)
+        and Counter(nums_a) == Counter(doc_b.numbers)
+        and (exact_ratio >= 0.68 or bg_dice >= 0.68)
+    ):
+        return ("duplicate", round(max(exact_ratio, 0.91), 4))
 
     if len(skel_a) < MIN_VARIANT_LEN or len(doc_b.skeleton) < MIN_VARIANT_LEN:
         return None
 
-    skel_ratio = SequenceMatcher(None, skel_a, doc_b.skeleton).ratio()
-    if (skel_ratio >= VARIANT_SKELETON_THRESHOLD and skel_tri >= 0.44) or (exact_ratio >= 0.78 and exact_tri >= 0.48):
+    skel_ratio = SequenceMatcher(None, skel_a, doc_b.skeleton, autojunk=False).ratio()
+    if (skel_ratio >= VARIANT_SKELETON_THRESHOLD and skel_tri >= 0.42) or (exact_ratio >= 0.78 and exact_tri >= 0.46):
         score = round(max(skel_ratio, exact_ratio), 4)
         return ("variant", score)
+
+    if diff_opt_mode:
+        stem_ratio = SequenceMatcher(None, stem_exact_a, doc_b.stem_exact, autojunk=False).ratio()
+        if stem_ratio >= 0.90:
+            return ("variant", round(max(stem_ratio, 0.88), 4))
+
+    if shared_rare:
+        rare_chars = sum(len(a) for a in shared_rare)
+        long_eq = any(
+            len(a) >= 10 and ("=" in a or "<" in a or ">" in a or "frac" in a or "√" in a) for a in shared_rare
+        )
+        at_cov = len(shared_rare) / min(len(math_atoms_a), len(doc_b.math_atoms))
+        bg_cont = _containment(bg_a, doc_b.exact_bigrams)
+        if (
+            ((len(shared_rare) >= 2 and rare_chars >= 12) or (long_eq and at_cov >= 0.5))
+            and bg_cont >= 0.48
+            and bg_dice >= 0.40
+        ):
+            score = round(min(0.95, max(skel_ratio, exact_ratio, 0.45 + 0.5 * bg_dice)), 4)
+            return ("variant", score)
     return None
 
 
@@ -249,10 +461,11 @@ def _build_indexed_doc_from_parts(
         return None
     raw_opts = content.get("options")
     options: dict[str, Any] = raw_opts if isinstance(raw_opts, dict) else {}
-    exact = normalize_exact(stem, options)
+    exact, stem_exact, has_options, skeleton, numbers, math_atoms, skel_math_atoms = _normalize_question_parts(
+        stem, options
+    )
     if len(exact) < MIN_COMPARE_LEN:
         return None
-    skeleton = normalize_skeleton(exact)
     answer = str(content.get("answer") or "").strip()
     has_answer = bool(answer) or bool(str(extras.get("solution_id") or "").strip())
     return _IndexedDoc(
@@ -269,10 +482,16 @@ def _build_indexed_doc_from_parts(
         has_answer=has_answer,
         tags=list(library.tags_of(extras)),
         exact=exact,
+        stem_exact=stem_exact,
+        has_options=has_options,
         skeleton=skeleton,
-        numbers=_numeric_tokens(exact),
+        numbers=numbers,
         exact_trigrams=_trigrams(exact),
         skeleton_trigrams=_trigrams(skeleton),
+        exact_bigrams=_bigrams(exact),
+        skeleton_bigrams=_bigrams(skeleton),
+        math_atoms=math_atoms,
+        skel_math_atoms=skel_math_atoms,
     )
 
 
@@ -386,39 +605,75 @@ def _indexed_library() -> tuple[dict[str, _IndexedDoc], _CandidateIndex]:
                     docs[item.pub_id] = item
         signature = tuple(updated_sig)
 
-    inv = _CandidateIndex(defaultdict(list), defaultdict(list), defaultdict(list))
+    inv = _CandidateIndex(
+        trigrams=defaultdict(list),
+        stem_trigrams=defaultdict(list),
+        exact=defaultdict(list),
+        skel_exacts=defaultdict(list),
+        math_atoms=defaultdict(list),
+        skel_math_atoms=defaultdict(list),
+        atom_doc_freq=defaultdict(int),
+        skel_atom_doc_freq=defaultdict(int),
+        by_tag=defaultdict(list),
+    )
     for pid, doc in docs.items():
         inv.exact[doc.exact].append(pid)
+        for atom in doc.math_atoms:
+            inv.atom_doc_freq[atom] += 1
+        for satom in doc.skel_math_atoms:
+            inv.skel_atom_doc_freq[satom] += 1
+        for tag in doc.tags:
+            inv.by_tag[tag].append(pid)
     for exact, ids in inv.exact.items():
         if len(ids) > 1:
             ids.sort(key=lambda pid: (docs[pid].short_id, pid))
         rep = docs[ids[0]]
         inv.skel_exacts[rep.skeleton].append(exact)
     for skel, exacts in inv.skel_exacts.items():
-        for tri in docs[inv.exact[exacts[0]][0]].skeleton_trigrams:
+        rep = docs[inv.exact[exacts[0]][0]]
+        for tri in rep.skeleton_trigrams:
             inv.trigrams[tri].append(skel)
+        if rep.stem_exact:
+            for tri in _trigrams(rep.stem_exact):
+                inv.stem_trigrams[tri].append(skel)
+        seen_atoms: set[str] = set()
+        seen_satoms: set[str] = set()
+        for ex in exacts:
+            ex_rep = docs[inv.exact[ex][0]]
+            seen_atoms.update(ex_rep.math_atoms)
+            seen_satoms.update(ex_rep.skel_math_atoms)
+        for atom in seen_atoms:
+            inv.math_atoms[atom].append(skel)
+        for satom in seen_satoms:
+            inv.skel_math_atoms[satom].append(skel)
 
     with _INDEX_LOCK:
         _INV_CACHE = (signature, docs, inv)
     return docs, inv
 
 
-def _candidate_ids_for(skel_trigrams: frozenset[str], inv: dict[str, list[str]], total_docs: int) -> list[str]:
-    if not skel_trigrams or total_docs == 0:
+def _candidate_ids_for(
+    trigrams: frozenset[str], inv: dict[str, list[str]], total_docs: int, *, top_k: int = 40, min_ratio_div: int = 4
+) -> list[str]:
+    if not trigrams or total_docs == 0:
         return []
     hits: Counter[str] = Counter()
     max_df = max(20, total_docs // 3)
-    for tri in skel_trigrams:
+    active_tris = 0
+    for tri in trigrams:
         postings = inv.get(tri)
         if postings and len(postings) <= max_df:
+            active_tris += 1
             hits.update(postings)
     if not hits:
-        for tri in skel_trigrams:
+        for tri in trigrams:
             postings = inv.get(tri)
             if postings:
+                active_tris += 1
                 hits.update(postings)
-    min_shared = max(2, len(skel_trigrams) // 4)
-    return [pid for pid, cnt in hits.most_common(40) if cnt >= min_shared]
+    min_floor = 2 if min_ratio_div <= 4 else 1
+    min_shared = max(min_floor, active_tris // min_ratio_div)
+    return [pid for pid, cnt in hits.most_common(top_k) if cnt >= min_shared]
 
 
 def _doc_match_payload(doc: _IndexedDoc, kind: str, score: float) -> dict[str, Any]:
@@ -439,6 +694,35 @@ def _doc_match_payload(doc: _IndexedDoc, kind: str, score: float) -> dict[str, A
     }
 
 
+def _expand_candidate_skeletons(
+    skel: str,
+    stem_exact: str,
+    skel_tri: frozenset[str],
+    math_atoms: frozenset[str],
+    inv: _CandidateIndex,
+    total_docs: int,
+) -> list[str]:
+    total_skels = len(inv.skel_exacts)
+    cand_skels = _candidate_ids_for(skel_tri, inv.trigrams, total_skels)
+    seen: set[str] = set(cand_skels)
+    if skel and skel in inv.skel_exacts and skel not in seen:
+        cand_skels = [skel, *cand_skels]
+        seen.add(skel)
+    max_atom_df = max(6, total_docs // 50)
+    for atom in math_atoms:
+        if inv.atom_doc_freq.get(atom, 0) <= max_atom_df:
+            for cand_skel in inv.math_atoms.get(atom, ()):
+                if cand_skel not in seen:
+                    seen.add(cand_skel)
+                    cand_skels.append(cand_skel)
+    if stem_exact:
+        for cand_skel in _candidate_ids_for(_trigrams(stem_exact), inv.stem_trigrams, total_skels, top_k=20):
+            if cand_skel not in seen:
+                seen.add(cand_skel)
+                cand_skels.append(cand_skel)
+    return cand_skels
+
+
 def find_matches_for_paper(paper: Paper, rows: list[Question] | None = None) -> dict[int, list[dict[str, Any]]]:
     """Match every non-empty text card on a review paper against published library items locally."""
     if rows is not None and not any(str(q.stem or "").strip() for q in rows):
@@ -451,19 +735,20 @@ def find_matches_for_paper(paper: Paper, rows: list[Question] | None = None) -> 
         if rows is not None
         else list(paper.questions.prefetch_related(library.live_publications_prefetch()).order_by("number", "id"))
     )
-    total_skels = len(inv.skel_exacts)
+    total_docs = len(docs)
     result: dict[int, list[dict[str, Any]]] = {}
     for q in questions:
         stem = str(q.stem or "").strip()
         if not stem:
             continue
-        exact = normalize_exact(stem, q.options if isinstance(q.options, dict) else {})
+        exact, stem_exact, has_options, skel, nums, math_atoms, _skel_atoms = _normalize_question_parts(
+            stem, q.options if isinstance(q.options, dict) else {}
+        )
         if len(exact) < MIN_COMPARE_LEN:
             continue
-        skel = normalize_skeleton(exact)
-        nums = _numeric_tokens(exact)
         exact_tri = _trigrams(exact)
         skel_tri = _trigrams(skel)
+        exact_bg = _bigrams(exact)
         read_a = q.read_a if isinstance(q.read_a, dict) else {}
         dismissed = {str(x) for x in (read_a.get("dismissed_similarity_ids") or []) if x}
         own_live = {
@@ -480,9 +765,7 @@ def find_matches_for_paper(paper: Paper, rows: list[Question] | None = None) -> 
             result[q.pk] = [item[2] for item in matches]
             continue
 
-        cand_skels = _candidate_ids_for(skel_tri, inv.trigrams, total_skels)
-        if skel in inv.skel_exacts and skel not in cand_skels:
-            cand_skels = [skel, *cand_skels]
+        cand_skels = _expand_candidate_skeletons(skel, stem_exact, skel_tri, math_atoms, inv, total_docs)
         for cand_skel in cand_skels:
             for cand_exact in inv.skel_exacts.get(cand_skel, ()):
                 if cand_exact == exact:
@@ -495,7 +778,20 @@ def find_matches_for_paper(paper: Paper, rows: list[Question] | None = None) -> 
                 )
                 if not eligible:
                     continue
-                classified = _classify_pair(exact, skel, nums, exact_tri, skel_tri, docs[eligible[0]])
+                classified = _classify_pair(
+                    exact,
+                    skel,
+                    nums,
+                    exact_tri,
+                    skel_tri,
+                    docs[eligible[0]],
+                    exact_bg_a=exact_bg,
+                    math_atoms_a=math_atoms,
+                    stem_exact_a=stem_exact,
+                    has_options_a=has_options,
+                    atom_doc_freq=inv.atom_doc_freq,
+                    total_docs=total_docs,
+                )
                 if classified is None:
                     continue
                 kind, score = classified
@@ -542,7 +838,8 @@ def scan_library_clusters() -> dict[str, Any]:
                 group_members[vg].append(_doc_match_payload(doc, "variant", 1.0))
 
     dup_adj: dict[str, dict[str, float]] = defaultdict(dict)
-    variant_pairs: list[tuple[float, str, str]] = []
+    variant_pairs: list[tuple[float, str, str, tuple[str, str]]] = []
+    total_docs = len(docs)
 
     # Connect each exact-text bucket with only the edges needed for its components.
     # A dismissal in either direction rules out that edge, including during seeding.
@@ -582,7 +879,18 @@ def scan_library_clusters() -> dict[str, Any]:
         ids_1, ids_2 = inv.exact[exact_1], inv.exact[exact_2]
         rep_1, rep_2 = docs[ids_1[0]], docs[ids_2[0]]
         classified = _classify_pair(
-            rep_1.exact, rep_1.skeleton, rep_1.numbers, rep_1.exact_trigrams, rep_1.skeleton_trigrams, rep_2
+            rep_1.exact,
+            rep_1.skeleton,
+            rep_1.numbers,
+            rep_1.exact_trigrams,
+            rep_1.skeleton_trigrams,
+            rep_2,
+            exact_bg_a=rep_1.exact_bigrams,
+            math_atoms_a=rep_1.math_atoms,
+            stem_exact_a=rep_1.stem_exact,
+            has_options_a=rep_1.has_options,
+            atom_doc_freq=inv.atom_doc_freq,
+            total_docs=total_docs,
         )
         if classified is None:
             return
@@ -593,12 +901,15 @@ def scan_library_clusters() -> dict[str, Any]:
                     if _not_dismissed(pid_1, pid_2):
                         dup_adj[pid_1][pid_2] = dup_adj[pid_2][pid_1] = score
             return
+        skel_bucket = (
+            (rep_1.skeleton, rep_2.skeleton) if rep_1.skeleton <= rep_2.skeleton else (rep_2.skeleton, rep_1.skeleton)
+        )
         if len(ids_1) * len(ids_2) <= MAX_VARIANT_SUGGESTIONS:
             for pid_1 in ids_1:
                 for pid_2 in ids_2:
                     if _variant_pair_eligible(pid_1, pid_2):
                         lo, hi = (pid_1, pid_2) if pid_1 < pid_2 else (pid_2, pid_1)
-                        variant_pairs.append((score, lo, hi))
+                        variant_pairs.append((score, lo, hi, skel_bucket))
             return
         merged = sorted([(p, 1) for p in ids_1] + [(p, 2) for p in ids_2])
         emitted = 0
@@ -608,7 +919,7 @@ def scan_library_clusters() -> dict[str, Any]:
             for hi, side_hi in merged[idx + 1 :]:
                 if side_hi == side_lo or not _variant_pair_eligible(lo, hi):
                     continue
-                variant_pairs.append((score, lo, hi))
+                variant_pairs.append((score, lo, hi, skel_bucket))
                 emitted += 1
                 if emitted >= MAX_VARIANT_SUGGESTIONS:
                     break
@@ -632,6 +943,7 @@ def scan_library_clusters() -> dict[str, Any]:
             pid_multiset = {pid: tuple(sorted(docs[pid].numbers)) for ex in exacts for pid in inv.exact[ex]}
             sorted_pids = sorted(pid_multiset)
             emitted = 0
+            same_bucket = (skel, skel)
             for idx, lo in enumerate(sorted_pids):
                 if emitted >= MAX_VARIANT_SUGGESTIONS:
                     break
@@ -639,16 +951,27 @@ def scan_library_clusters() -> dict[str, Any]:
                 for hi in sorted_pids[idx + 1 :]:
                     if pid_multiset[hi] == m_lo or not _variant_pair_eligible(lo, hi):
                         continue
-                    variant_pairs.append((1.0, lo, hi))
+                    variant_pairs.append((1.0, lo, hi, same_bucket))
                     emitted += 1
                     if emitted >= MAX_VARIANT_SUGGESTIONS:
                         break
 
     seen_skel_pairs: set[tuple[str, str]] = set()
-    total_skels = len(inv.skel_exacts)
+    max_atom_df = max(6, total_docs // 50)
     for skel_a, exacts_a in inv.skel_exacts.items():
-        skel_tri_a = docs[inv.exact[exacts_a[0]][0]].skeleton_trigrams
-        for skel_b in _candidate_ids_for(skel_tri_a, inv.trigrams, total_skels):
+        rep_a = docs[inv.exact[exacts_a[0]][0]]
+        union_atoms: set[str] = set()
+        for ex in exacts_a:
+            union_atoms.update(docs[inv.exact[ex][0]].math_atoms)
+        cand_skels = _expand_candidate_skeletons(
+            skel_a,
+            rep_a.stem_exact,
+            rep_a.skeleton_trigrams,
+            frozenset(a for a in union_atoms if inv.atom_doc_freq.get(a, 0) <= max_atom_df),
+            inv,
+            total_docs,
+        )
+        for skel_b in cand_skels:
             if skel_b == skel_a:
                 continue
             skel_pair = (skel_a, skel_b) if skel_a < skel_b else (skel_b, skel_a)
@@ -694,13 +1017,28 @@ def scan_library_clusters() -> dict[str, Any]:
     duplicate_groups.sort(key=lambda g: (-g["score"], g["keep_suggested_id"]))
 
     variant_pairs.sort(key=lambda row: (-row[0], row[1], row[2]))
+    bucket_counts: Counter[tuple[str, str]] = Counter()
+    selected_variants: list[tuple[float, str, str]] = []
+    deferred_variants: list[tuple[float, str, str]] = []
+    max_per_bucket = 12
+    for score, pid_a, pid_b, skel_bucket in variant_pairs:
+        if len(selected_variants) < MAX_VARIANT_SUGGESTIONS and bucket_counts[skel_bucket] < max_per_bucket:
+            bucket_counts[skel_bucket] += 1
+            selected_variants.append((score, pid_a, pid_b))
+        elif len(selected_variants) + len(deferred_variants) < MAX_VARIANT_SUGGESTIONS * 2:
+            deferred_variants.append((score, pid_a, pid_b))
+    if len(selected_variants) < MAX_VARIANT_SUGGESTIONS and deferred_variants:
+        needed = MAX_VARIANT_SUGGESTIONS - len(selected_variants)
+        selected_variants.extend(deferred_variants[:needed])
+        selected_variants.sort(key=lambda row: (-row[0], row[1], row[2]))
+
     variant_suggestions = [
         {
             "score": score,
             "a": _doc_match_payload(docs[pid_a], "variant", score),
             "b": _doc_match_payload(docs[pid_b], "variant", score),
         }
-        for score, pid_a, pid_b in variant_pairs[:MAX_VARIANT_SUGGESTIONS]
+        for score, pid_a, pid_b in selected_variants
     ]
     variant_groups: list[dict[str, Any]] = [
         {"variant_group_id": vg, "items": sorted(items, key=lambda it: str(it.get("short_id") or ""))}
@@ -712,6 +1050,232 @@ def scan_library_clusters() -> dict[str, Any]:
         "variant_suggestions": variant_suggestions,
         "variant_groups": variant_groups,
     }
+
+
+def _publication_summary_payload(pub: PublishedQuestion) -> dict[str, Any]:
+    content = pub.content if isinstance(pub.content, dict) else {}
+    extras = pub.extras if isinstance(pub.extras, dict) else {}
+    raw_opts = content.get("options")
+    options = {str(k): str(v) for k, v in raw_opts.items() if v} if isinstance(raw_opts, dict) else {}
+    stem = str(content.get("stem") or "").strip()
+    answer = str(content.get("answer") or "").strip()
+    return {
+        "publication_id": str(pub.pk),
+        "short_id": library.short_id_for(pub.pk),
+        "source_filename": str(pub.source_filename or ""),
+        "number": pub.number,
+        "question_type": str(pub.question_type or "unknown"),
+        "question_type_label": qtypes.TYPE_LABELS.get(str(pub.question_type or "unknown"), "题型未定"),
+        "stem": stem,
+        "options": options,
+        "answer": answer[:240],
+        "has_answer": bool(answer) or bool(str(extras.get("solution_id") or "").strip()),
+        "tags": list(library.tags_of(extras)),
+        "variant_group_id": str(extras.get("variant_group_id") or "").strip(),
+        "is_source_image": content.get("body_mode") == "source_image" and not stem,
+    }
+
+
+def find_similar_for_publication(publication_id: str, *, limit: int = DEFAULT_SIMILAR_RESULTS) -> dict[str, Any]:
+    """Find the top-K most similar published questions in the library for a single target publication."""
+    try:
+        pub_uuid = uuid.UUID(str(publication_id))
+    except (ValueError, AttributeError):
+        raise SimilarityError("题目编号格式不正确") from None
+    try:
+        lim = max(1, min(MAX_SIMILAR_RESULTS, int(limit)))
+    except (TypeError, ValueError):
+        lim = DEFAULT_SIMILAR_RESULTS
+
+    target_pub = get_object_or_404(PublishedQuestion, pk=pub_uuid, status=PublishedQuestion.Status.PUBLISHED)
+    target_extras = target_pub.extras if isinstance(target_pub.extras, dict) else {}
+    target_id = str(target_pub.pk)
+    target_vg = str(target_extras.get("variant_group_id") or "").strip()
+    target_dismissed = {str(x) for x in (target_extras.get("dismissed_similarity_ids") or []) if x}
+    vg_peer_ids: set[str] = set()
+    if target_vg:
+        vg_peer_ids = {
+            str(pk)
+            for pk in PublishedQuestion.objects.filter(
+                status=PublishedQuestion.Status.PUBLISHED, extras__variant_group_id=target_vg
+            )
+            .exclude(pk=target_pub.pk)
+            .values_list("id", flat=True)
+        }
+
+    docs, inv = _indexed_library()
+    target_payload = _publication_summary_payload(target_pub)
+    target_doc = docs.get(target_id)
+
+    def _attach_peer_flags(rows: list[dict[str, Any]]) -> list[dict[str, Any]]:
+        if not rows:
+            return rows
+        row_ids = [item["publication_id"] for item in rows]
+        extras_by_id = {
+            str(pk): (ex if isinstance(ex, dict) else {})
+            for pk, ex in PublishedQuestion.objects.filter(pk__in=row_ids).values_list("id", "extras")
+        }
+        for item in rows:
+            pid = item["publication_id"]
+            peer_ex = extras_by_id.get(pid, {})
+            peer_dismissed = {str(x) for x in (peer_ex.get("dismissed_similarity_ids") or []) if x}
+            item["variant_group_id"] = str(peer_ex.get("variant_group_id") or "").strip()
+            item["already_variant_peer"] = pid in vg_peer_ids
+            item["dismissed"] = (pid in target_dismissed) or (target_id in peer_dismissed)
+        return rows
+
+    if target_doc is None:
+        t_tags = target_payload["tags"]
+        if t_tags:
+            tag_hits: Counter[str] = Counter()
+            for tag in t_tags:
+                for pid in inv.by_tag.get(tag, ()):
+                    if pid != target_id:
+                        tag_hits[pid] += 1
+            ranked_tag_ids = sorted(tag_hits, key=lambda pid: (-tag_hits[pid], docs[pid].short_id, pid))[:lim]
+            tag_items: list[dict[str, Any]] = []
+            for pid in ranked_tag_ids:
+                doc_b = docs[pid]
+                same_tags = [t for t in t_tags if t in doc_b.tags]
+                score = round(len(same_tags) / len(set(t_tags) | set(doc_b.tags)), 4)
+                payload = _doc_match_payload(doc_b, "tag_related", score)
+                payload["same_tags"] = same_tags
+                payload["reasons"] = [f"同标签({len(same_tags)})"]
+                tag_items.append(payload)
+            return {
+                "ok": True,
+                "mode": "tag_fallback",
+                "notice": "该题暂无文字题干，以下按相同标签列出相近题目（可先右键「AI 识别转文字」再按题面比对）。",
+                "target": target_payload,
+                "items": _attach_peer_flags(tag_items),
+            }
+        return {
+            "ok": True,
+            "mode": "no_text",
+            "notice": "该题为原图题且暂无文字题干或标签，可先右键「AI 识别转文字」后再查找相似题。",
+            "target": target_payload,
+            "items": [],
+        }
+
+    total_docs = len(docs)
+    total_skels = len(inv.skel_exacts)
+    max_atom_df_sim = max(20, total_docs // 20)
+    max_skel_atom_df_sim = max(25, total_docs // 15)
+
+    cand_pids: set[str] = set(inv.exact.get(target_doc.exact, ()))
+    for ex in inv.skel_exacts.get(target_doc.skeleton, ()):
+        cand_pids.update(inv.exact.get(ex, ()))
+    cand_pids.update(vg_peer_ids)
+
+    for sk in _candidate_ids_for(target_doc.skeleton_trigrams, inv.trigrams, total_skels, top_k=160, min_ratio_div=10):
+        for ex in inv.skel_exacts.get(sk, ()):
+            cand_pids.update(inv.exact.get(ex, ()))
+    if target_doc.stem_exact:
+        for sk in _candidate_ids_for(
+            _trigrams(target_doc.stem_exact), inv.stem_trigrams, total_skels, top_k=40, min_ratio_div=6
+        ):
+            for ex in inv.skel_exacts.get(sk, ()):
+                cand_pids.update(inv.exact.get(ex, ()))
+    for atom in target_doc.math_atoms:
+        if inv.atom_doc_freq.get(atom, 0) <= max_atom_df_sim:
+            for sk in inv.math_atoms.get(atom, ()):
+                for ex in inv.skel_exacts.get(sk, ()):
+                    cand_pids.update(inv.exact.get(ex, ()))
+    for satom in target_doc.skel_math_atoms:
+        if inv.skel_atom_doc_freq.get(satom, 0) <= max_skel_atom_df_sim:
+            for sk in inv.skel_math_atoms.get(satom, ()):
+                for ex in inv.skel_exacts.get(sk, ()):
+                    cand_pids.update(inv.exact.get(ex, ()))
+    if target_doc.tags:
+        tag_peer_hits: Counter[str] = Counter()
+        for tag in target_doc.tags:
+            for pid in inv.by_tag.get(tag, ()):
+                if pid != target_id:
+                    tag_peer_hits[pid] += 1
+        cand_pids.update(pid for pid, _cnt in tag_peer_hits.most_common(80))
+
+    cand_pids.discard(target_id)
+    target_tag_set = set(target_doc.tags)
+    scored: list[tuple[int, float, str, str, dict[str, Any]]] = []
+
+    for pid in cand_pids:
+        if pid not in docs:
+            continue
+        doc_b = docs[pid]
+        same_tags = [t for t in target_doc.tags if t in doc_b.tags]
+        tag_jacc = (len(same_tags) / len(target_tag_set | set(doc_b.tags))) if (target_tag_set and doc_b.tags) else 0.0
+        shared_rare_exact = {
+            a for a in (target_doc.math_atoms & doc_b.math_atoms) if inv.atom_doc_freq.get(a, 0) <= max_atom_df_sim
+        }
+        shared_rare_skel = {
+            sa
+            for sa in (target_doc.skel_math_atoms & doc_b.skel_math_atoms)
+            if inv.skel_atom_doc_freq.get(sa, 0) <= max_skel_atom_df_sim
+        }
+        classified = _classify_pair(
+            target_doc.exact,
+            target_doc.skeleton,
+            target_doc.numbers,
+            target_doc.exact_trigrams,
+            target_doc.skeleton_trigrams,
+            doc_b,
+            exact_bg_a=target_doc.exact_bigrams,
+            math_atoms_a=target_doc.math_atoms,
+            stem_exact_a=target_doc.stem_exact,
+            has_options_a=target_doc.has_options,
+            atom_doc_freq=inv.atom_doc_freq,
+            total_docs=total_docs,
+        )
+        reasons: list[str] = []
+        if classified is not None:
+            kind, score = classified
+            priority = 0 if kind == "duplicate" else 1
+            if kind == "duplicate":
+                reasons.append("原题高度一致" if score >= 0.96 else "核心算式与题干一致")
+            else:
+                reasons.append("共享核心算式 · 同题改问" if shared_rare_exact else "题干/骨架高度相似")
+        else:
+            skel_ratio = SequenceMatcher(None, target_doc.skeleton, doc_b.skeleton, autojunk=False).ratio()
+            bg_dice = _dice(target_doc.exact_bigrams, doc_b.exact_bigrams)
+            skel_bg_dice = _dice(target_doc.skeleton_bigrams, doc_b.skeleton_bigrams)
+            atom_score = 0.0
+            if target_doc.math_atoms and doc_b.math_atoms:
+                atom_score = max(
+                    atom_score,
+                    _containment(target_doc.math_atoms, doc_b.math_atoms) * 0.45 + (0.25 if shared_rare_exact else 0.0),
+                )
+            if target_doc.skel_math_atoms and doc_b.skel_math_atoms:
+                atom_score = max(
+                    atom_score,
+                    _containment(target_doc.skel_math_atoms, doc_b.skel_math_atoms) * 0.35
+                    + (0.15 if shared_rare_skel else 0.0),
+                )
+            base_score = max(
+                skel_ratio, 0.55 * bg_dice + 0.45 * skel_bg_dice, min(0.76, 0.30 * skel_bg_dice + atom_score)
+            )
+            score = round(min(0.77, base_score + 0.08 * tag_jacc), 4)
+            if score < 0.16 and not same_tags:
+                continue
+            kind = "similar"
+            priority = 2
+            if shared_rare_exact:
+                reasons.append("共享核心算式")
+            elif shared_rare_skel:
+                reasons.append("共享公式结构")
+            if max(skel_ratio, bg_dice, skel_bg_dice) >= 0.45:
+                reasons.append("题干表述相近")
+
+        if same_tags:
+            reasons.append(f"同标签({len(same_tags)})")
+
+        payload = _doc_match_payload(doc_b, kind, score)
+        payload["same_tags"] = same_tags
+        payload["reasons"] = reasons
+        scored.append((priority, -score, doc_b.short_id, doc_b.pub_id, payload))
+
+    scored.sort(key=lambda row: (row[0], row[1], row[2], row[3]))
+    top_items = _attach_peer_flags([row[4] for row in scored[:lim]])
+    return {"ok": True, "mode": "text", "notice": "", "target": target_payload, "items": top_items}
 
 
 class SimilarityError(ValueError):
@@ -1369,3 +1933,17 @@ def evidence_image_view(request, publication_id, evidence_id: str):
     if path.parent != base_dir or not path.is_file():
         raise Http404
     return _file(path, "image/png")
+
+
+def similar_questions_view(request, publication_id):
+    if request.method != "GET":
+        return HttpResponseNotAllowed(["GET"])
+    raw_limit = request.GET.get("limit", DEFAULT_SIMILAR_RESULTS)
+    try:
+        limit = int(raw_limit)
+    except (TypeError, ValueError):
+        limit = DEFAULT_SIMILAR_RESULTS
+    try:
+        return JsonResponse(find_similar_for_publication(str(publication_id), limit=limit))
+    except SimilarityError as error:
+        return _json_error(error)

@@ -3,6 +3,18 @@
 这里记录源码改动；可下载安装包的版本以 [Releases](https://github.com/CEHNICA/question-bank-card/releases) 为准。
 
 
+## 3.3.8
+
+**新增题库单题相似题查找与多维骨架匹配、修复人工改标误令 AI 标签建议整批失效、固定题卡「查看解析 / 收起解析」按钮位置并打磨三点更多菜单交互。**
+
+- 说明：[3.3.8 更新说明](docs/release-notes-v3.3.8.md)
+
+- **单题相似题查找与多维骨架匹配**：`library_similarity.py` 新增 `find_similar_for_publication()`、`similar_questions_view`（`GET /api/library/<publication_id>/similar`）以及题干前缀清洗、数学原子抽取与候选骨架扩展召回；`eagle/index.html`、`eagle/workbench.js`、`eagle/workbench.css` 新增「查找相似题」弹窗（支持返回前 10 / 20 / 30 题），可直接在弹窗中定位原题、加入试题篮、绑定同源变式或合并去重。
+- **AI 标签建议防误失效与局部过期**：`library_tagging.py` 新增 `_sync_active_suggestion_revisions()` 与 `StaleTagSuggestionError.partial_kind`，联动 `library_assistant.py`、`library_browse.py`、`library_jobs.py`，人工增删改或合并题目标签时同步推进在途/待核对建议的 `assignment_revision`，避免整批误判失效；任务落库时回写当前标签修订号；前端采纳遇 `partial_stale` / `stale` 时刷新题卡并提示具体失效原因。
+- **题卡解析按钮锚定与三点菜单交互**：`eagle/workbench.js` 与 `eagle/workbench.css` 将题卡操作与标签栏（`.qc-card-footer`）移至展开解析区（`#analysis_box_`）上方并同步 `aria-expanded`，点击「查看解析 / 收起解析」时按钮位置保持原地不动；题卡与紧凑行「更多操作」改用精致 SVG 三圆点（`.eagle-card-more-btn`），菜单支持按弹出方向原地微弹动画、再次点击同按钮收起、`Esc` 收起以及滚动/缩放自动收起。
+- **回归测试**：新增 `frontend/test_eagle_analysis_toggle_anchor.js`、`frontend/test_eagle_more_button_and_menu_ux.js`，并扩充 `test_library_similarity.py`、`test_library_tagging.py`、`test_eagle_dedup_and_variants.js` 与 `test_eagle_tag_suggest.js`。
+
+
 ## 3.3.7
 
 **补齐截图后台补图连续计时与 MinerU 实时阶段、升级配图冲突分级策略、修复 OneNote 盲按缩放并支持自动全屏与恢复「复制题目 ID」，以及修复题库工作台缩放下三点/右键菜单偏移裁切。**

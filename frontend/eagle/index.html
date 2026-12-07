@@ -1075,7 +1075,7 @@
   <!-- ================= Eagle 风格右键菜单 (文件夹与排序) ================= -->
   <div 
     id="eagleContextMenu" 
-    class="eagle-chrome fixed z-[9999] hidden min-w-[220px] max-w-[280px] rounded-lg border border-slate-200/90 bg-white/95 backdrop-blur-md shadow-2xl py-1 text-xs text-slate-700 select-none transition-all duration-75"
+    class="eagle-chrome fixed z-[9999] hidden min-w-[220px] max-w-[280px] rounded-lg border border-slate-200/90 bg-white/95 backdrop-blur-md shadow-2xl py-1 text-xs text-slate-700 select-none"
     onclick="event.stopPropagation()"
   >
     <!-- 内容由 renderEagleContextMenu() 动态挂载；overflow 必须可见，排序飞出子菜单才不会被裁掉 -->
@@ -2411,6 +2411,34 @@
       </div>
       <div id="dedupCenterBody" class="flex-1 min-h-0 overflow-y-auto p-5 bg-slate-50/40 space-y-4 text-xs">
         <div class="py-12 text-center text-slate-400">正在本机比对全部文字题干……</div>
+      </div>
+    </div>
+  </div>
+
+  <!-- ================= 3d. 单题右键查找最相似题目模态框 ================= -->
+  <div id="similarQuestionsModal" class="hidden fixed inset-0 z-[10009] flex items-center justify-center bg-slate-900/65 backdrop-blur-xs p-4" onclick="closeSimilarQuestionsModal()">
+    <div class="eagle-similar-dialog bg-white rounded-2xl shadow-2xl w-full max-w-4xl max-h-[88vh] flex flex-col overflow-hidden border border-slate-200" onclick="event.stopPropagation()">
+      <div class="flex flex-wrap items-center justify-between gap-2 px-5 py-3.5 border-b border-slate-100 bg-slate-50/90 shrink-0">
+        <div class="flex items-center gap-2.5 min-w-0">
+          <span class="text-sm font-bold text-slate-800">🔍 查找题库中最相似的题目</span>
+          <span class="text-[11px] px-2 py-0.5 rounded-full bg-indigo-50 text-indigo-700 border border-indigo-200 font-medium">按核心算式、题干骨架与标签综合排序</span>
+        </div>
+        <div class="flex items-center gap-2 shrink-0 text-xs">
+          <label class="flex items-center gap-1.5 text-slate-600">
+            <span>返回</span>
+            <select id="similarLimitSelect" onchange="changeSimilarQuestionsLimit(this.value)" class="px-2 py-1 rounded border border-slate-200 bg-white text-slate-700 text-xs outline-none focus:border-indigo-500">
+              <option value="10" selected>前 10 题</option>
+              <option value="20">前 20 题</option>
+              <option value="30">前 30 题</option>
+            </select>
+          </label>
+          <button type="button" onclick="loadSimilarQuestionsData()" class="px-2.5 py-1 rounded border border-slate-200 bg-white hover:bg-slate-100 text-xs text-slate-700 cursor-pointer">↻ 重新查找</button>
+          <button type="button" onclick="closeSimilarQuestionsModal()" class="text-slate-400 hover:text-slate-700 text-base cursor-pointer px-1.5 py-0.5 rounded hover:bg-slate-200/60" aria-label="关闭相似题查找">✕</button>
+        </div>
+      </div>
+      <div id="similarTargetBox" class="shrink-0 border-b border-slate-100 bg-emerald-50/40 px-5 py-3 text-xs"></div>
+      <div id="similarQuestionsBody" class="flex-1 min-h-0 overflow-y-auto p-5 bg-slate-50/40 space-y-3 text-xs">
+        <div class="py-12 text-center text-slate-400">正在本机检索最相似题目……</div>
       </div>
     </div>
   </div>

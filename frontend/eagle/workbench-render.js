@@ -337,6 +337,7 @@
 
     function positionEagleContextMenu(menuEl, e, fallbackWidth = 240, fallbackHeight = 420) {
       // 临时移除 hidden 并设 visibility 为 hidden，用于测量菜单真实 DOM 尺寸与当前 CSS zoom 比例
+      menuEl.classList.remove('eagle-ctx-pop-down', 'eagle-ctx-pop-up');
       menuEl.style.visibility = 'hidden';
       menuEl.style.left = '0px';
       menuEl.style.top = '0px';
@@ -369,17 +370,23 @@
 
       let posX;
       let posY;
+      let alignRight = false;
+      let openAbove = false;
       if (anchorToButton) {
         // 点击「···」等按钮时优先右对齐锚定在按钮正下方/正上方，避免挤进右侧栏或冲出屏幕
         const gap = 6;
-        posX = (btnRect.right - actualWidth >= margin) ? (btnRect.right - actualWidth) : btnRect.left;
+        alignRight = (btnRect.right - actualWidth >= margin);
+        posX = alignRight ? (btnRect.right - actualWidth) : btnRect.left;
         posX = Math.max(margin, Math.min(posX, Math.max(margin, vpW - actualWidth - margin)));
         if (btnRect.bottom + gap + actualHeight <= vpH - margin) {
           posY = btnRect.bottom + gap;
+          openAbove = false;
         } else if (btnRect.top - gap - actualHeight >= margin) {
           posY = btnRect.top - gap - actualHeight;
+          openAbove = true;
         } else {
           posY = Math.max(margin, vpH - actualHeight - margin);
+          openAbove = posY + actualHeight <= btnRect.top;
         }
       } else {
         const clickX = hasPointer ? e.clientX : 200;
@@ -389,6 +396,7 @@
         posX = clickX;
         if (posX + actualWidth > vpW - margin) {
           posX = Math.max(margin, vpW - actualWidth - margin);
+          alignRight = true;
         }
         posX = Math.max(margin, posX);
 
@@ -397,6 +405,7 @@
         if (posY + actualHeight > vpH - margin) {
           if (clickY - actualHeight >= margin) {
             posY = clickY - actualHeight;
+            openAbove = true;
           } else {
             posY = Math.max(margin, vpH - actualHeight - margin);
           }
@@ -405,7 +414,14 @@
 
       menuEl.style.left = `${Math.round(posX / scale)}px`;
       menuEl.style.top = `${Math.round(posY / scale)}px`;
+      menuEl.style.transformOrigin = `${openAbove ? 'bottom' : 'top'} ${alignRight ? 'right' : 'left'}`;
+      if (menuEl.dataset) menuEl.dataset.placement = openAbove ? 'above' : 'below';
       menuEl.style.visibility = 'visible';
+      void menuEl.offsetWidth;
+      menuEl.classList.add(openAbove ? 'eagle-ctx-pop-up' : 'eagle-ctx-pop-down');
+      if (typeof setActiveContextMenuTrigger === 'function') {
+        setActiveContextMenuTrigger(anchorToButton ? triggerBtn : null);
+      }
     }
 
     function renderOneNoteTimeline(data) {

@@ -309,7 +309,6 @@ def prepare(payload):
                 )
                 if (
                     proposal.question_fingerprint != fingerprint
-                    or proposal.assignment_revision != publication.tag_revision
                     or proposal.taxonomy_revision != library_tagging.catalogue_state().revision
                     or proposal.method_source != method_snapshot
                 ):
@@ -487,12 +486,8 @@ def complete(payload):
                 },
             )
             suggestion = LibraryTagSuggestion.objects.select_for_update().get(pk=suggestion.pk)
-            if (
-                suggestion.question_fingerprint != fingerprint
-                or suggestion.assignment_revision != publication.tag_revision
-                or suggestion.taxonomy_revision != catalogue_revision
-            ):
-                raise AssistantError("题目标签或目录在生成期间发生变化，请按当前内容重新建议。")
+            if suggestion.question_fingerprint != fingerprint or suggestion.taxonomy_revision != catalogue_revision:
+                raise AssistantError("题面或目录在生成期间发生变化，请按当前内容重新建议。")
             suggestion.publication = publication
             suggestion.question_fingerprint = fingerprint
             suggestion.assignment_revision = publication.tag_revision

@@ -49,6 +49,10 @@ class TaggingError(ValueError):
 class StaleTagSuggestionError(TaggingError):
     """A proposal can no longer be reviewed against the current question or catalogue."""
 
+    def __init__(self, message: str, status: int = 400, *, partial_kind: str = ""):
+        super().__init__(message, status)
+        self.partial_kind = partial_kind
+
 
 def catalogue_state() -> LibraryTagCatalogue:
     state, _ = LibraryTagCatalogue.objects.get_or_create(pk=1, defaults={"revision": 1, "initialized": False})
@@ -603,6 +607,41 @@ def _sync_projection(publication_id):
     transaction.on_commit(library_similarity.bump_similarity_revision)
 
 
+def _sync_active_suggestion_revisions(publication_ids, new_revisions: dict[str, int] | None = None) -> None:
+    """Keep active AI tag suggestions aligned when a question's formal tags are edited."""
+    if not publication_ids:
+        return
+    active_statuses = [
+        LibraryTagSuggestion.Status.QUEUED,
+        LibraryTagSuggestion.Status.RUNNING,
+        LibraryTagSuggestion.Status.PENDING,
+    ]
+    now = timezone.now()
+    if new_revisions and len(new_revisions) == 1:
+        pub_id, rev = next(iter(new_revisions.items()))
+        LibraryTagSuggestion.objects.filter(publication_id=pub_id, status__in=active_statuses).update(
+            assignment_revision=rev, updated_at=now
+        )
+        return
+    ids = [
+        str(pid)
+        for pid in (publication_ids if isinstance(publication_ids, (list, tuple, set, dict)) else [publication_ids])
+    ]
+    if not ids:
+        return
+    revs = new_revisions or {
+        str(pk): rev for pk, rev in PublishedQuestion.objects.filter(pk__in=ids).values_list("id", "tag_revision")
+    }
+    by_rev: dict[int, list[str]] = {}
+    for pid in ids:
+        if pid in revs:
+            by_rev.setdefault(int(revs[pid]), []).append(pid)
+    for rev, group_ids in by_rev.items():
+        LibraryTagSuggestion.objects.filter(publication_id__in=group_ids, status__in=active_statuses).update(
+            assignment_revision=rev, updated_at=now
+        )
+
+
 def _reindex_tag_name(tag):
     publication_ids = list(
         LibraryTagAssignment.objects.filter(tag=tag, publication__status=PublishedQuestion.Status.PUBLISHED)
@@ -617,6 +656,7 @@ def _reindex_tag_name(tag):
             )
             == 1
         ):
+            _sync_active_suggestion_revisions(publication_id, {str(publication_id): publication.tag_revision + 1})
             _sync_projection(publication_id)
 
 
@@ -661,6 +701,7 @@ def _bump_publication(publication, expected: int):
     ).update(tag_revision=F("tag_revision") + 1)
     if changed != 1:
         raise TaggingError("这道题的标签已在别处修改，请刷新后重试", 409)
+    _sync_active_suggestion_revisions(publication.pk, {str(publication.pk): expected + 1})
 
 
 def assign(payload: dict) -> dict:
@@ -1308,6 +1349,7 @@ def _merge_catalogue_tags(source_ids, target_id):
             ):
                 restore_assignment_timestamps(target_row, created_at=earliest_created)
         after_revisions[key] = publication.tag_revision + 1
+        _sync_active_suggestion_revisions(key, {key: publication.tag_revision + 1})
         _sync_projection(key)
     alias_candidates = [*(target.aliases or [])]
     for source in sources:
@@ -1589,6 +1631,9 @@ def catalogue_mutation(payload: dict) -> dict:
                 ).update(tag_revision=F("tag_revision") + 1)
                 if changed != 1:
                     raise TaggingError("合并期间题目标签版本发生变化，请刷新后重试", 409)
+                _sync_active_suggestion_revisions(
+                    assignment.publication_id, {str(assignment.publication_id): assignment.publication.tag_revision + 1}
+                )
                 _sync_projection(assignment.publication_id)
             target.aliases = _clean_aliases([*(target.aliases or []), source.name, *(source.aliases or [])])
             target.save(update_fields=["aliases", "updated_at"])
@@ -1801,6 +1846,7 @@ def catalogue_mutation(payload: dict) -> dict:
                     updated_at=timezone.now(),
                 )
             for publication_id in publications:
+                _sync_active_suggestion_revisions(publication_id, {publication_id: after_revisions[publication_id]})
                 _sync_projection(publication_id)
             after = {
                 "revisions": after_revisions,
@@ -1837,54 +1883,59 @@ def catalogue_mutation(payload: dict) -> dict:
 
 
 def _split_by_catalogue_damage(candidates):
-    """Split pending proposals into the ones a catalogue change broke and the ones it did not.
-
-    A proposal only points at labels through the identifiers stored on each of its own
-    entries: the label it wants to attach, and the label it wants to sit under. It goes
-    stale when one of those is gone or no longer in use. Everything else - adding a
-    label, renaming one, regrouping the tree - leaves it exactly as reviewable as before,
-    and retiring the whole queue for that is what made the review impossible to work
-    through: one new label threw away several hundred questions' worth of pending
-    decisions. Untouched proposals are re-stamped onto the new revision instead.
-    """
+    """Split pending proposals into broken (all entries damaged), partial (some damaged), and intact."""
     alive = {str(tag.pk): tag for tag in LibraryTag.objects.all()}
-    broken, intact = [], []
+    broken, partial, intact = [], [], []
     for pk, entries in candidates.values_list("id", "suggestions"):
-        damage = False
-        for entry in entries or []:
-            if not isinstance(entry, dict):
+        undecided_count = 0
+        damaged_indices: list[int] = []
+        for idx, entry in enumerate(entries or []):
+            if not isinstance(entry, dict) or entry.get("decision"):
                 continue
+            undecided_count += 1
             referenced = [entry.get("tag_id")] + list(entry.get("parent_ids") or [])
-            for tag_id in referenced:
-                if not tag_id:
-                    continue
-                tag = alive.get(str(tag_id))
-                if tag is None or not tag.active:
-                    damage = True
-        (broken if damage else intact).append(pk)
-    return broken, intact
+            if any(tag_id and ((tag := alive.get(str(tag_id))) is None or not tag.active) for tag_id in referenced):
+                damaged_indices.append(idx)
+        if not damaged_indices:
+            intact.append(pk)
+        elif len(damaged_indices) < undecided_count:
+            partial.append((pk, damaged_indices))
+        else:
+            broken.append(pk)
+    return broken, partial, intact
 
 
 def _rebase_after_catalogue_change(candidates, new_revision):
-    """Keep proposals that survive a catalogue change actionable; retire the ones it broke."""
-    broken, intact = _split_by_catalogue_damage(candidates)
+    """Keep proposals that survive a catalogue change actionable; retire only damaged entries or fully broken rows."""
+    broken, partial, intact = _split_by_catalogue_damage(candidates)
+    now = timezone.now()
     if broken:
         stale_rows = LibraryTagSuggestion.objects.filter(pk__in=broken)
         stale_job_ids = list(stale_rows.exclude(job_id=None).values_list("job_id", flat=True))
         stale_rows.update(
             status=LibraryTagSuggestion.Status.STALE,
-            resolved_at=timezone.now(),
-            message="标签目录已变化；旧建议保留在 AI 标签记录中。",
-            updated_at=timezone.now(),
+            resolved_at=now,
+            message="标签目录已变化（建议中的标签已停用或删除）；旧建议保留在 AI 标签记录中。",
+            updated_at=now,
         )
         LibraryJob.objects.filter(
             pk__in=stale_job_ids, status__in=[LibraryJob.Status.QUEUED, LibraryJob.Status.RUNNING]
-        ).update(status=LibraryJob.Status.FAILED, error="标签目录已变化，旧任务已取消。", updated_at=timezone.now())
+        ).update(status=LibraryJob.Status.FAILED, error="标签目录已变化，旧任务已取消。", updated_at=now)
+    if partial:
+        for pk, damaged_indices in partial:
+            row = LibraryTagSuggestion.objects.select_for_update().get(pk=pk)
+            entries = copy.deepcopy(row.suggestions or [])
+            for idx in damaged_indices:
+                if 0 <= idx < len(entries) and isinstance(entries[idx], dict) and not entries[idx].get("decision"):
+                    entries[idx]["decision"] = "stale"
+                    entries[idx]["stale_reason"] = "建议中的标签已停用或删除"
+            row.suggestions = entries
+            row.taxonomy_revision = new_revision
+            row.updated_at = now
+            row.save(update_fields=["suggestions", "taxonomy_revision", "updated_at"])
     if intact:
-        LibraryTagSuggestion.objects.filter(pk__in=intact).update(
-            taxonomy_revision=new_revision, updated_at=timezone.now()
-        )
-    return len(broken), len(intact)
+        LibraryTagSuggestion.objects.filter(pk__in=intact).update(taxonomy_revision=new_revision, updated_at=now)
+    return len(broken), len(intact) + len(partial)
 
 
 def assignments_view(request, publication_id):
@@ -2326,6 +2377,7 @@ def undo_catalogue_operation(operation):
                     != 1
                 ):
                     raise TaggingError("撤销期间题目标签版本发生变化，请重试", 409)
+                _sync_active_suggestion_revisions(publication_id, {str(publication_id): expected_revision + 1})
                 _sync_projection(publication_id)
         elif action == "create_group":
             group = LibraryTagGroup.objects.get(pk=after["group"]["id"])
@@ -2445,6 +2497,7 @@ def undo_catalogue_operation(operation):
                     != 1
                 ):
                     raise TaggingError("撤销期间题目标签版本发生变化，请重试", 409)
+                _sync_active_suggestion_revisions(publication_id, {str(publication_id): expected_revision + 1})
                 _sync_projection(publication_id)
             state = catalogue_state()
             state.initialized = before.get("initialized", True)
@@ -2588,13 +2641,48 @@ def resolve_suggestion_view(request, suggestion_id):
     except StaleTagSuggestionError as error:
         # resolve_suggestion runs atomically, so its stale marker is rolled back
         # with the rejected write. Persist the terminal state after that rollback.
+        partial_stale = False
         with transaction.atomic():
             suggestion = LibraryTagSuggestion.objects.select_for_update().filter(pk=suggestion_id).first()
             if suggestion and suggestion.status == LibraryTagSuggestion.Status.PENDING:
-                suggestion.status = LibraryTagSuggestion.Status.STALE
-                suggestion.message = str(error)
-                suggestion.resolved_at = timezone.now()
-                suggestion.save(update_fields=["status", "message", "resolved_at", "updated_at"])
+                if error.partial_kind == "method":
+                    entries = copy.deepcopy(suggestion.suggestions or [])
+                    changed = False
+                    for entry in entries:
+                        if (
+                            isinstance(entry, dict)
+                            and not entry.get("decision")
+                            and entry.get("kind") == LibraryTag.Kind.METHOD
+                        ):
+                            entry["decision"] = "stale"
+                            entry["stale_reason"] = "采用的解析版本或配图已变化"
+                            changed = True
+                    remaining = [entry for entry in entries if isinstance(entry, dict) and not entry.get("decision")]
+                    if changed and remaining:
+                        suggestion.suggestions = entries
+                        suggestion.save(update_fields=["suggestions", "updated_at"])
+                        partial_stale = True
+                    else:
+                        if changed:
+                            suggestion.suggestions = entries
+                        suggestion.status = LibraryTagSuggestion.Status.STALE
+                        suggestion.message = str(error)
+                        suggestion.resolved_at = timezone.now()
+                        suggestion.save(update_fields=["suggestions", "status", "message", "resolved_at", "updated_at"])
+                else:
+                    suggestion.status = LibraryTagSuggestion.Status.STALE
+                    suggestion.message = str(error)
+                    suggestion.resolved_at = timezone.now()
+                    suggestion.save(update_fields=["status", "message", "resolved_at", "updated_at"])
+        if partial_stale:
+            return JsonResponse(
+                {
+                    "error": "采用的解析版本或配图已变化，方法建议已失效；同批知识点建议仍可采纳。",
+                    "stale": False,
+                    "partial_stale": True,
+                },
+                status=error.status,
+            )
         return JsonResponse({"error": str(error), "stale": True}, status=error.status)
     except TaggingError as error:
         return JsonResponse({"error": str(error)}, status=error.status)
@@ -2637,8 +2725,8 @@ def resolve_suggestion(suggestion_id, payload):
         if publication.status != PublishedQuestion.Status.PUBLISHED:
             raise StaleTagSuggestionError("题目已被替换，建议保留供查看，不能采纳", 409)
         expected = _expected_revision(payload.get("expected_revision"))
-        if publication.tag_revision != expected or suggestion.assignment_revision != expected:
-            raise StaleTagSuggestionError("题目标签后来有过修改，这批建议已过期，请重新建议。", 409)
+        if publication.tag_revision != expected:
+            raise TaggingError("这道题的标签已在别处修改，请刷新后重试", 409)
         if catalogue_state().revision != suggestion.taxonomy_revision:
             raise StaleTagSuggestionError("标签目录已变化，请按新目录重新建议。", 409)
         if suggestion.question_fingerprint and suggestion.question_fingerprint != library.generation_fingerprint(
@@ -2669,7 +2757,9 @@ def resolve_suggestion(suggestion_id, payload):
                 else {}
             )
             if current_source != (suggestion.method_source or {}):
-                raise StaleTagSuggestionError("采用的解析版本或配图已变化，这批方法建议已过期，请重新建议。", 409)
+                raise StaleTagSuggestionError(
+                    "采用的解析版本或配图已变化，方法建议已失效，请重新建议。", 409, partial_kind="method"
+                )
         before = _snapshot_assignments(publication)
         suggestion_before = {
             "id": str(suggestion.pk),
