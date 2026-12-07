@@ -1110,14 +1110,16 @@
         document.body.appendChild(toastBox);
       }
 
-      const bgClass = type === 'error' 
-        ? 'bg-rose-600 text-white' 
+      const bgClass = type === 'error'
+        ? 'bg-rose-600 text-white'
         : (type === 'success' ? 'bg-slate-900 text-emerald-400 ring-1 ring-emerald-500/30' : 'bg-slate-800 text-white');
-      const icon = type === 'error' ? '❌' : (type === 'success' ? '✓' : 'ℹ️');
+      const icon = type === 'error' ? '!' : (type === 'success' ? '✓' : 'i');
+      const batchBar = document.getElementById('batchActionBar');
+      toastBox.classList.toggle('is-lifted', Boolean(batchBar && !batchBar.classList.contains('hidden')));
 
       toastBox.innerHTML = `
-        <div class="flex items-center gap-2 px-3.5 py-2 rounded-lg shadow-xl text-xs font-medium ${bgClass}">
-          <span>${icon}</span>
+        <div class="tug-toast-card flex items-center gap-2.5 px-3.5 py-2 rounded-xl shadow-xl text-xs font-medium ${bgClass}" data-toast-type="${escapeHtml(type)}">
+          <span class="tug-toast-badge" aria-hidden="true">${icon}</span>
           <span role="status">${escapeHtml(message)}</span>
         </div>
       `;

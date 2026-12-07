@@ -1,8 +1,8 @@
 import "katex/dist/katex.min.css";
 import "./style.css";
-import { api, loadSession, state } from "./api.js";
+import { api, loadSession, prefetchApi, state } from "./api.js";
 import { escapeHtml } from "./render.js";
-import { errorView, loading, toast } from "./ui.js";
+import { errorView, registerPendingSkeletonCancel, showSkeleton, toast, topProgressDone, topProgressStart } from "./ui.js";
 import { browseView, packDetailView, uploadView } from "./views/packs.js";
 import { newPostView, postDetailView, postsView } from "./views/posts.js";
 import { desktopAuthView, loginView, meView, registerView, userView } from "./views/account.js";
@@ -12,24 +12,28 @@ import { adminView } from "./views/admin.js";
 import { rulesView } from "./views/rules.js";
 
 const routes = [
-  [/^\/$/, browseView, "packs"],
-  [/^\/pack\/([\w-]+)$/, packDetailView, "packs"],
-  [/^\/upload$/, uploadView, "upload"],
-  [/^\/posts$/, postsView, "posts"],
-  [/^\/posts\/new$/, newPostView, "posts"],
-  [/^\/post\/(\d+)$/, postDetailView, "posts"],
-  [/^\/login$/, loginView, ""],
-  [/^\/register$/, registerView, ""],
-  [/^\/forgot-password$/, forgotPasswordView, ""],
-  [/^\/reset-password$/, resetPasswordView, ""],
-  [/^\/verify-email$/, verifyEmailView, ""],
-  [/^\/desktop-auth$/, desktopAuthView, ""],
-  [/^\/me$/, meView, ""],
-  [/^\/settings$/, accountSettingsView, ""],
-  [/^\/u\/([^/]+)$/, userView, ""],
-  [/^\/admin$/, adminView, ""],
-  [/^\/rules$/, rulesView, ""],
+  [/^\/$/, browseView, "discover", "browse"],
+  [/^\/pack\/([\w-]+)$/, packDetailView, "discover", "detail"],
+  [/^\/upload$/, uploadView, "upload", "detail"],
+  [/^\/posts$/, postsView, "posts", "browse"],
+  [/^\/posts\/new$/, newPostView, "posts", "detail"],
+  [/^\/post\/(\d+)$/, postDetailView, "posts", "detail"],
+  [/^\/login$/, loginView, "", ""],
+  [/^\/register$/, registerView, "", ""],
+  [/^\/forgot-password$/, forgotPasswordView, "", ""],
+  [/^\/reset-password$/, resetPasswordView, "", ""],
+  [/^\/verify-email$/, verifyEmailView, "", ""],
+  [/^\/desktop-auth$/, desktopAuthView, "", ""],
+  [/^\/me$/, meView, "", "detail"],
+  [/^\/settings$/, accountSettingsView, "", "detail"],
+  [/^\/u\/([^/]+)$/, userView, "", "browse"],
+  [/^\/admin$/, adminView, "", "detail"],
+  [/^\/rules$/, rulesView, "", ""],
 ];
+
+const scrollMemory = new Map();
+let activeHash = location.hash || "#/";
+let routeSeq = 0;
 
 export function renderUserBox() {
   const box = document.getElementById("userBox");
@@ -42,14 +46,15 @@ export function renderUserBox() {
   box.innerHTML = `
     ${user.role === "admin" ? '<a href="#/admin" class="nav-link">管理</a>' : ""}
     <details id="accountMenu" class="relative">
-      <summary class="account-menu-toggle flex min-h-[38px] cursor-pointer items-center gap-1.5 rounded-lg border border-slate-200 bg-white px-2 py-1 text-sm text-slate-800 hover:border-emerald-300 sm:gap-2 sm:px-2.5">
-        <span class="grid h-6 w-6 shrink-0 place-items-center rounded-full bg-emerald-100 text-xs font-semibold text-emerald-800" aria-hidden="true">${escapeHtml(name.slice(0, 1))}</span>
+      <summary class="account-menu-toggle flex min-h-[38px] cursor-pointer items-center gap-1.5 rounded-lg border border-slate-200 bg-white px-2 py-1 text-sm text-[#142638] hover:border-[#0e786f]/40 sm:gap-2 sm:px-2.5">
+        <span class="grid h-6 w-6 shrink-0 place-items-center rounded-full bg-[#ecf7f5] text-xs font-semibold text-[#0e786f]" aria-hidden="true">${escapeHtml(name.slice(0, 1))}</span>
         <span class="max-w-16 truncate sm:max-w-36">${escapeHtml(name)}</span>
-        ${user.pending_sales ? `<span class="chip bg-amber-100 px-1.5 text-amber-900" aria-label="${user.pending_sales} 条待核对付款通知">${user.pending_sales}</span>` : ""}
+        ${user.pending_sales ? `<span class="chip chip-amber px-1.5" aria-label="${user.pending_sales} 条待核对付款通知">${user.pending_sales}</span>` : ""}
       </summary>
-      <div class="absolute right-0 z-40 mt-2 w-40 rounded-xl border border-slate-200 bg-white p-1.5 shadow-lg">
-        <a href="#/settings" class="nav-link w-full font-medium text-slate-800">账号设置</a>
-        <a href="#/me" class="nav-link w-full">我的题包</a>
+      <div class="absolute right-0 z-40 mt-2 w-44 rounded-xl border border-slate-200/90 bg-white p-1.5 shadow-lg">
+        <a href="#/u/${encodeURIComponent(user.username)}" class="nav-link w-full">我的教研室</a>
+        <a href="#/me" class="nav-link w-full">题包与收藏</a>
+        <a href="#/settings" class="nav-link w-full">账号设置</a>
         <button type="button" class="nav-link w-full text-left" id="logoutBtn">退出登录</button>
       </div>
     </details>`;
@@ -70,25 +75,99 @@ export function renderUserBox() {
 }
 
 async function route() {
+  const prevHash = activeHash;
+  const nextHash = location.hash || "#/";
+  if (prevHash !== nextHash) {
+    scrollMemory.set(prevHash, window.scrollY);
+  }
+  activeHash = nextHash;
+
   const menu = document.getElementById("accountMenu");
   if (menu) menu.open = false;
-  const hash = location.hash.replace(/^#/, "") || "/";
-  const path = hash.split("?")[0] || "/";
-  for (const [pattern, view, nav] of routes) {
+  const hash = nextHash.replace(/^#/, "") || "/";
+  const [pathPart, queryPart = ""] = hash.split("?");
+  const path = pathPart || "/";
+  const sp = new URLSearchParams(queryPart);
+  if (path === "/") state.lastBrowseHash = nextHash;
+
+  const mySeq = ++routeSeq;
+  for (const [pattern, view, nav, skeletonKind] of routes) {
     const match = pattern.exec(path);
     if (!match) continue;
+    let activeNav = nav;
+    if (path === "/") {
+      const kind = sp.get("kind");
+      activeNav = kind === "single" ? "singles" : kind === "pack" ? "packs" : "discover";
+    }
     document.querySelectorAll("[data-nav]").forEach((link) => {
-      link.classList.toggle("is-active", link.dataset.nav === nav);
+      link.classList.toggle("is-active", link.dataset.nav === activeNav);
     });
-    loading();
+
+    // 命中缓存/预取时 0 闪烁切换；仅当请求超过 120ms 才温和展示瓷面骨架屏。
+    topProgressStart();
+    let skTimer = null;
+    if (skeletonKind) {
+      skTimer = setTimeout(() => {
+        if (mySeq === routeSeq) showSkeleton(skeletonKind);
+      }, 130);
+    }
+    registerPendingSkeletonCancel(() => clearTimeout(skTimer));
     try {
       await view(...match.slice(1).map(decodeURIComponent));
+      if (mySeq === routeSeq && (path === "/" || path === "/posts")) {
+        const savedY = scrollMemory.get(nextHash);
+        if (typeof savedY === "number" && savedY > 0 && prevHash !== nextHash) {
+          requestAnimationFrame(() => window.scrollTo({ top: savedY, behavior: "instant" }));
+        }
+      }
     } catch (error) {
-      errorView(error);
+      if (mySeq === routeSeq) errorView(error);
+    } finally {
+      clearTimeout(skTimer);
+      if (mySeq === routeSeq) topProgressDone();
     }
     return;
   }
   errorView(new Error("没有这个页面。"));
+}
+
+// 顶栏导航悬停/按下即预取，点开瞬间零延迟
+document.querySelectorAll("#mainNav [data-prefetch]").forEach((link) => {
+  const warm = () => prefetchApi(link.dataset.prefetch);
+  link.addEventListener("pointerenter", warm, { passive: true });
+  link.addEventListener("pointerdown", warm, { passive: true });
+});
+
+// 全局快捷键：按 `/` 快速聚焦搜索框（不在输入态或弹窗中时）
+document.addEventListener("keydown", (event) => {
+  if (event.key !== "/" || event.ctrlKey || event.metaKey || event.altKey) return;
+  const tag = document.activeElement?.tagName;
+  if (tag === "INPUT" || tag === "TEXTAREA" || tag === "SELECT" || document.activeElement?.isContentEditable) return;
+  if (document.querySelector("dialog[open]")) return;
+  const searchInput = document.getElementById("browseSearchInput") || document.querySelector("#postSearch input[name=q]");
+  if (!searchInput) return;
+  event.preventDefault();
+  searchInput.focus();
+  searchInput.select();
+});
+
+// 悬浮返回顶部按钮
+const backTopBtn = document.getElementById("tyjBackToTop");
+if (backTopBtn) {
+  let ticking = false;
+  window.addEventListener(
+    "scroll",
+    () => {
+      if (ticking) return;
+      ticking = true;
+      requestAnimationFrame(() => {
+        backTopBtn.classList.toggle("is-visible", window.scrollY > 420);
+        ticking = false;
+      });
+    },
+    { passive: true },
+  );
+  backTopBtn.addEventListener("click", () => window.scrollTo({ top: 0, behavior: "smooth" }));
 }
 
 window.addEventListener("hashchange", route);

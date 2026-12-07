@@ -17,8 +17,8 @@ import {
   text,
   timingSafeEqual,
 } from "./util.ts";
-import { pendingSalesCount } from "./sales.ts";
-import { adminMaxPackMb } from "./packs.ts";
+import { authorFulfillmentStats, pendingSalesCount } from "./sales.ts";
+import { adminMaxPackMb, extractCardPreview } from "./packs.ts";
 
 export const SESSION_COOKIE = "tyj_session";
 const SESSION_DAYS = 30;
@@ -97,7 +97,7 @@ export async function loadSessionUser(c: AppContext): Promise<SessionUser | null
   const token = getCookie(c, SESSION_COOKIE);
   if (!token) return null;
   const row = await c.env.DB.prepare(
-    `SELECT u.id, u.username, u.display_name, u.role, u.banned_at
+    `SELECT u.id, u.username, u.display_name, u.role, u.banned_at, u.trusted_author
        FROM sessions s JOIN users u ON u.id = s.user_id
       WHERE s.token_hash = ? AND s.expires_at > ?`,
   )
@@ -113,7 +113,7 @@ export async function loadBearerUser(c: AppContext): Promise<SessionUser | null>
   const token = match[1].trim();
   if (!token) return null;
   const row = await c.env.DB.prepare(
-    `SELECT u.id, u.username, u.display_name, u.role, u.banned_at, d.id AS token_id
+    `SELECT u.id, u.username, u.display_name, u.role, u.banned_at, u.trusted_author, d.id AS token_id
        FROM desktop_tokens d JOIN users u ON u.id = d.user_id
       WHERE d.token_hash = ? AND d.revoked_at IS NULL`,
   )
@@ -124,11 +124,24 @@ export async function loadBearerUser(c: AppContext): Promise<SessionUser | null>
     .bind(nowIso(), row.token_id)
     .run()
     .catch(() => null);
-  return { id: row.id, username: row.username, display_name: row.display_name, role: row.role, banned_at: row.banned_at };
+  return {
+    id: row.id,
+    username: row.username,
+    display_name: row.display_name,
+    role: row.role,
+    banned_at: row.banned_at,
+    trusted_author: row.trusted_author,
+  };
 }
 
 function publicUser(user: SessionUser) {
-  return { id: user.id, username: user.username, display_name: user.display_name || user.username, role: user.role };
+  return {
+    id: user.id,
+    username: user.username,
+    display_name: user.display_name || user.username,
+    role: user.role,
+    trusted_author: Boolean(user.trusted_author),
+  };
 }
 
 export const authRoutes = new Hono<AppBindings>();
@@ -182,7 +195,7 @@ authRoutes.post("/login", async (c) => {
   if (await rateLimited(c.env, limiterKey, 8, 15 * 60 * 1000)) fail(429, "密码错太多次了，15 分钟后再试。");
   await verifyTurnstile(c.env, body.turnstile_token, ip);
   const row = await c.env.DB.prepare(
-    "SELECT id, username, display_name, role, banned_at, password_hash FROM users WHERE username = ?",
+    "SELECT id, username, display_name, role, banned_at, trusted_author, password_hash FROM users WHERE username = ?",
   )
     .bind(username)
     .first<SessionUser & { password_hash: string }>();
@@ -211,8 +224,16 @@ authRoutes.post("/me/profile", async (c) => {
   const body = await readJson(c);
   const displayName = text(body.display_name, 30) || user.username;
   const bio = text(body.bio, 300);
-  await c.env.DB.prepare("UPDATE users SET bio = ?, display_name = ? WHERE id = ?").bind(bio, displayName, user.id).run();
-  return c.json({ ok: true });
+  const specialtyTags = text(body.specialty_tags, 120)
+    .split(/[,，、\s]+/)
+    .map((item) => item.trim().slice(0, 16))
+    .filter(Boolean)
+    .slice(0, 6)
+    .join(",");
+  await c.env.DB.prepare("UPDATE users SET bio = ?, display_name = ?, specialty_tags = ? WHERE id = ?")
+    .bind(bio, displayName, specialtyTags, user.id)
+    .run();
+  return c.json({ ok: true, specialty_tags: specialtyTags });
 });
 
 authRoutes.post("/me/password", async (c) => {
@@ -238,25 +259,139 @@ authRoutes.post("/me/password", async (c) => {
 });
 
 authRoutes.get("/users/:username", async (c) => {
+  const viewer = c.get("user");
   const row = await c.env.DB.prepare(
-    "SELECT id, username, display_name, bio, role, created_at FROM users WHERE username = ? AND banned_at IS NULL",
+    "SELECT id, username, display_name, bio, specialty_tags, trusted_author, role, created_at FROM users WHERE username = ? AND banned_at IS NULL",
   )
     .bind(c.req.param("username"))
     .first<Record<string, unknown>>();
   if (!row) fail(404, "没有这个用户。");
-  const packs = await c.env.DB.prepare(
-    `SELECT id, title, stage, subject, year, price_cents, originality, question_count, downloads, created_at
-       FROM packs WHERE author_id = ? AND status = 'approved' ORDER BY created_at DESC LIMIT 50`,
+  const authorId = Number(row.id);
+  const viewerId = viewer?.id ?? 0;
+  const [packsRaw, posts, followerRow, viewerFollow, fulfillment] = await Promise.all([
+    c.env.DB.prepare(
+      `SELECT p.id, p.title, p.stage, p.subject, p.year, p.tags_text, p.price_cents, p.originality,
+              p.question_count, p.paper_count, p.downloads, p.created_at, p.cover_key IS NOT NULL AS has_cover,
+              CASE WHEN v.preview_json LIKE '%"has_onenote_notes":true%' THEN 1 ELSE 0 END AS has_onenote_notes,
+              v.preview_json,
+              (SELECT COUNT(*) FROM pack_bookmarks b WHERE b.pack_id = p.id) AS bookmark_count,
+              (SELECT COUNT(*) FROM pack_comments cm WHERE cm.pack_id = p.id AND cm.status = 'visible') AS comment_count
+         FROM packs p LEFT JOIN pack_previews v ON v.pack_id = p.id
+        WHERE p.author_id = ? AND p.status = 'approved' ORDER BY p.created_at DESC LIMIT 60`,
+    )
+      .bind(authorId)
+      .all<Record<string, unknown>>(),
+    c.env.DB.prepare(
+      `SELECT id, title, like_count, comment_count, created_at
+         FROM posts WHERE author_id = ? AND status = 'visible' ORDER BY created_at DESC LIMIT 50`,
+    )
+      .bind(authorId)
+      .all(),
+    c.env.DB.prepare("SELECT COUNT(*) AS n FROM user_follows WHERE author_id = ?").bind(authorId).first<{ n: number }>(),
+    viewerId && viewerId !== authorId
+      ? c.env.DB.prepare("SELECT 1 AS ok FROM user_follows WHERE follower_id = ? AND author_id = ?")
+          .bind(viewerId, authorId)
+          .first()
+      : Promise.resolve(null),
+    authorFulfillmentStats(c.env, authorId),
+  ]);
+  const packs = (packsRaw.results ?? []).map((item) => {
+    const { preview_json: rawPreview, ...rest } = item;
+    return {
+      ...rest,
+      author_username: row.username,
+      author_name: row.display_name || row.username,
+      author_trusted: Boolean(row.trusted_author),
+      bookmark_count: Number(item.bookmark_count || 0),
+      comment_count: Number(item.comment_count || 0),
+      is_single: Number(item.question_count || 0) === 1,
+      card_preview: extractCardPreview(rawPreview, {
+        priceCents: Number(item.price_cents || 0),
+        questionCount: Number(item.question_count || 0),
+      }),
+    };
+  });
+  const totalDownloads = packs.reduce((sum, p) => sum + Number((p as Record<string, unknown>).downloads || 0), 0);
+  const singleCount = packs.filter((p) => p.is_single).length;
+  return c.json({
+    user: { ...row, trusted_author: Boolean(row.trusted_author) },
+    packs,
+    posts: posts.results ?? [],
+    stats: {
+      pack_count: packs.length - singleCount,
+      single_count: singleCount,
+      total_downloads: totalDownloads,
+      follower_count: Number(followerRow?.n ?? 0),
+      granted_count: fulfillment.granted_count,
+      avg_grant_minutes: fulfillment.avg_grant_minutes,
+    },
+    viewer: {
+      following: Boolean(viewerFollow),
+      is_self: viewerId === authorId,
+    },
+  });
+});
+
+authRoutes.post("/users/:username/follow", async (c) => {
+  const user = requireUser(c);
+  const target = await c.env.DB.prepare("SELECT id FROM users WHERE username = ? AND banned_at IS NULL")
+    .bind(c.req.param("username"))
+    .first<{ id: number }>();
+  if (!target) fail(404, "没有这个用户。");
+  if (target.id === user.id) fail(400, "不能关注自己。");
+  const existing = await c.env.DB.prepare("SELECT 1 AS ok FROM user_follows WHERE follower_id = ? AND author_id = ?")
+    .bind(user.id, target.id)
+    .first();
+  if (existing) {
+    await c.env.DB.prepare("DELETE FROM user_follows WHERE follower_id = ? AND author_id = ?")
+      .bind(user.id, target.id)
+      .run();
+  } else {
+    await c.env.DB.prepare("INSERT OR IGNORE INTO user_follows (follower_id, author_id) VALUES (?, ?)")
+      .bind(user.id, target.id)
+      .run();
+  }
+  const countRow = await c.env.DB.prepare("SELECT COUNT(*) AS n FROM user_follows WHERE author_id = ?")
+    .bind(target.id)
+    .first<{ n: number }>();
+  return c.json({ following: !existing, follower_count: Number(countRow?.n ?? 0) });
+});
+
+authRoutes.get("/me/bookmarks", async (c) => {
+  const user = requireUser(c);
+  const rows = await c.env.DB.prepare(
+    `SELECT p.id, p.title, p.stage, p.subject, p.year, p.tags_text, p.price_cents, p.originality,
+            p.question_count, p.paper_count, p.downloads, p.created_at, p.cover_key IS NOT NULL AS has_cover,
+            CASE WHEN v.preview_json LIKE '%"has_onenote_notes":true%' THEN 1 ELSE 0 END AS has_onenote_notes,
+            b.created_at AS bookmarked_at, u.username AS author_username, u.display_name AS author_name,
+            u.trusted_author AS author_trusted
+       FROM pack_bookmarks b
+       JOIN packs p ON p.id = b.pack_id
+       JOIN users u ON u.id = p.author_id
+       LEFT JOIN pack_previews v ON v.pack_id = p.id
+      WHERE b.user_id = ? AND p.status = 'approved'
+      ORDER BY b.created_at DESC LIMIT 100`,
   )
-    .bind(row.id)
+    .bind(user.id)
     .all();
-  const posts = await c.env.DB.prepare(
-    `SELECT id, title, like_count, comment_count, created_at
-       FROM posts WHERE author_id = ? AND status = 'visible' ORDER BY created_at DESC LIMIT 50`,
+  return c.json({ bookmarks: rows.results ?? [] });
+});
+
+authRoutes.get("/me/following", async (c) => {
+  const user = requireUser(c);
+  const rows = await c.env.DB.prepare(
+    `SELECT u.username, u.display_name, u.bio, u.specialty_tags, u.trusted_author, f.created_at AS followed_at,
+            (SELECT COUNT(*) FROM packs p WHERE p.author_id = u.id AND p.status = 'approved') AS pack_count,
+            (SELECT MAX(p.created_at) FROM packs p WHERE p.author_id = u.id AND p.status = 'approved') AS latest_pack_at
+       FROM user_follows f JOIN users u ON u.id = f.author_id
+      WHERE f.follower_id = ? AND u.banned_at IS NULL
+      ORDER BY COALESCE(latest_pack_at, f.created_at) DESC LIMIT 100`,
   )
-    .bind(row.id)
-    .all();
-  return c.json({ user: row, packs: packs.results, posts: posts.results });
+    .bind(user.id)
+    .all<Record<string, unknown>>();
+  return c.json({
+    following: (rows.results ?? []).map((row) => ({ ...row, trusted_author: Boolean(row.trusted_author) })),
+  });
 });
 
 authRoutes.get("/desktop-tokens", async (c) => {

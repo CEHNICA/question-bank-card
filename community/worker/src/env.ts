@@ -38,6 +38,7 @@ export type SessionUser = {
   display_name: string;
   role: "user" | "admin";
   banned_at: string | null;
+  trusted_author?: number;
 };
 
 export type AppBindings = {

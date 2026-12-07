@@ -180,13 +180,26 @@ adminRoutes.post("/reports/:id/resolve", async (c) => {
 adminRoutes.get("/users", async (c) => {
   const q = text(c.req.query("q"), 40);
   const rows = await c.env.DB.prepare(
-    `SELECT id, username, display_name, role, banned_at, created_at,
-            pay_note != '' OR pay_qr_key IS NOT NULL AS has_payment FROM users
+    `SELECT id, username, display_name, role, trusted_author, banned_at, created_at,
+            pay_note != '' OR pay_qr_key IS NOT NULL AS has_payment,
+            (SELECT COUNT(*) FROM packs p WHERE p.author_id = users.id AND p.status = 'approved') AS approved_packs
+       FROM users
       WHERE (? = '' OR username LIKE ?) ORDER BY created_at DESC LIMIT 100`,
   )
     .bind(q, `%${q}%`)
     .all();
   return c.json({ users: rows.results ?? [] });
+});
+
+adminRoutes.post("/users/:id/trust", async (c) => {
+  const id = intParam(c.req.param("id"), 0, 0, Number.MAX_SAFE_INTEGER);
+  const body = await readJson(c);
+  const trusted = Boolean(body.trusted);
+  const res = await c.env.DB.prepare("UPDATE users SET trusted_author = ? WHERE id = ? AND banned_at IS NULL")
+    .bind(trusted ? 1 : 0, id)
+    .run();
+  if (!Number(res.meta?.changes ?? 0)) fail(404, "没有这个用户或账号已停用。");
+  return c.json({ ok: true, trusted });
 });
 
 adminRoutes.post("/users/:id/ban", async (c) => {

@@ -2,7 +2,7 @@ import { Hono } from "hono";
 import type { AppBindings, Env } from "./env.ts";
 import { HttpError } from "./util.ts";
 import { authRoutes, loadBearerUser, loadSessionUser } from "./auth.ts";
-import { packRoutes, runPackMaintenance } from "./packs.ts";
+import { packRoutes, renderPackSharePage, runPackMaintenance } from "./packs.ts";
 import { postRoutes } from "./posts.ts";
 import { redeemRoutes } from "./redeem.ts";
 import { salesRoutes } from "./sales.ts";
@@ -60,6 +60,7 @@ export function createApp() {
   app.route("/api/admin", adminRoutes);
 
   app.all("/api/*", (c) => c.json({ error: "没有这个接口。" }, 404));
+  app.get("/p/:id", (c) => renderPackSharePage(c, c.req.param("id")));
   app.all("*", (c) => (c.env.ASSETS ? c.env.ASSETS.fetch(c.req.raw as never) : c.notFound()) as never);
 
   return app;

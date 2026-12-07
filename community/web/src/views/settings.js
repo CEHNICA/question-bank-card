@@ -55,14 +55,18 @@ export async function accountSettingsView() {
             </form>
           </section>
           <section class="card p-5" aria-labelledby="settingsProfileTitle">
-            <h2 id="settingsProfileTitle" class="font-semibold text-slate-900">个人资料</h2>
+            <h2 id="settingsProfileTitle" class="font-semibold text-[#142638]">个人教研室资料</h2>
             ${profile?.user ? `<form id="profileForm" class="mt-4 space-y-3" onsubmit="return false">
               <div><label class="label" for="settingsDisplayName">显示名</label>
                 <input id="settingsDisplayName" class="input" name="display_name" maxlength="30"
                   value="${escapeHtml(user.display_name)}"></div>
-              <div><label class="label" for="settingsBio">简介</label>
+              <div><label class="label" for="settingsSpecialty">擅长学段 / 专题标签（逗号分隔，最多 6 个）</label>
+                <input id="settingsSpecialty" class="input" name="specialty_tags" maxlength="120"
+                  placeholder="如：高中导数, 圆锥曲线, 一题多解"
+                  value="${escapeHtml(profile.user.specialty_tags || "")}"></div>
+              <div><label class="label" for="settingsBio">教研室简介</label>
                 <textarea id="settingsBio" class="input" name="bio" rows="3" maxlength="300">${escapeHtml(profile.user.bio || "")}</textarea></div>
-              <button class="btn" type="submit">保存资料</button>
+              <button class="btn btn-primary" type="submit">保存资料</button>
             </form>` : '<p class="mt-3 text-sm text-slate-600">个人资料暂时无法读取，请刷新后重试。</p>'}
           </section>
         </div>

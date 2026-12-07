@@ -3268,8 +3268,192 @@
   }
 
   /* ========================================================================
+   * E4. 瓷白轻量提示条、弹窗质感、右键菜单、页码直达与找题键盘高亮
+   * ======================================================================== */
+
+  /* Eagle 工作台提示条：告别暗黑方块，统一为瓷白微阴影浮动胶囊 */
+  #eagleToast.is-lifted {
+    bottom: 76px !important;
+  }
+
+  #eagleToast .tug-toast-card {
+    background: rgba(255, 255, 255, 0.97) !important;
+    color: var(--tug-ink) !important;
+    border: 1px solid rgba(15, 23, 42, 0.09) !important;
+    box-shadow: 0 14px 32px -14px rgba(15, 23, 42, 0.22), 0 1px 0 rgba(255, 255, 255, 0.96) inset !important;
+    border-radius: 999px !important;
+    padding: 8px 14px 8px 10px !important;
+    font-size: 12.5px !important;
+    font-weight: 550 !important;
+  }
+
+  #eagleToast .tug-toast-badge {
+    width: 20px;
+    height: 20px;
+    border-radius: 999px;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    font-size: 11px;
+    font-weight: 800;
+    flex: none;
+    background: #eef6f2;
+    color: var(--tug-emerald-deep);
+  }
+
+  #eagleToast .tug-toast-card[data-toast-type="success"] {
+    border-color: var(--tug-mint-line) !important;
+  }
+
+  #eagleToast .tug-toast-card[data-toast-type="success"] .tug-toast-badge {
+    background: var(--tug-emerald-vivid);
+    color: #ffffff;
+  }
+
+  #eagleToast .tug-toast-card[data-toast-type="error"] {
+    background: #fff8f8 !important;
+    border-color: #fecdd3 !important;
+    color: #9f1239 !important;
+  }
+
+  #eagleToast .tug-toast-card[data-toast-type="error"] .tug-toast-badge {
+    background: #e11d48;
+    color: #ffffff;
+  }
+
+  #eagleToast .tug-toast-card button {
+    border-radius: 999px !important;
+    background: var(--tug-mint-soft) !important;
+    color: var(--tug-emerald-deep) !important;
+    border: 1px solid var(--tug-mint-line) !important;
+    padding: 2px 10px !important;
+    font-size: 11.5px !important;
+    cursor: pointer;
+  }
+
+  #eagleToast .tug-toast-card button:hover {
+    background: #d9f3e7 !important;
+  }
+
+  /* 录题页 Toast 同系瓷白轻量胶囊 */
+  body.entry-page .toast {
+    background: rgba(255, 255, 255, 0.97) !important;
+    color: var(--tug-ink) !important;
+    border: 1px solid rgba(15, 23, 42, 0.09) !important;
+    border-radius: 999px !important;
+    box-shadow: 0 14px 32px -14px rgba(15, 23, 42, 0.22), 0 1px 0 rgba(255, 255, 255, 0.96) inset !important;
+  }
+
+  body.entry-page .toast::before {
+    background: var(--tug-emerald-vivid) !important;
+  }
+
+  body.entry-page .toast.error {
+    background: #fff8f8 !important;
+    color: #9f1239 !important;
+    border-color: #fecdd3 !important;
+  }
+
+  body.entry-page .toast.error::before {
+    background: #e11d48 !important;
+  }
+
+  body.entry-page .toast .toast-action {
+    background: var(--tug-mint-soft) !important;
+    color: var(--tug-emerald-deep) !important;
+    border: 1px solid var(--tug-mint-line) !important;
+    border-radius: 999px !important;
+  }
+
+  /* 快速审题、原卷核验、试题篮导出弹窗：更通透的轻薄遮罩与平滑入场 */
+  #quickLookModal,
+  #originalPaperModal,
+  #basketExportModal {
+    background-color: rgba(15, 23, 42, 0.36) !important;
+  }
+
+  #quickLookModal:not(.hidden) .ql-panel,
+  #originalPaperModal:not(.hidden) > div,
+  #basketExportModal:not(.hidden) > div {
+    border-radius: 18px !important;
+    border-color: rgba(15, 23, 42, 0.09) !important;
+    box-shadow: 0 28px 64px -24px rgba(15, 23, 42, 0.28), 0 0 0 1px rgba(255, 255, 255, 0.7) inset !important;
+    animation: tugModalPop 0.2s var(--tug-ease) both;
+  }
+
+  /* 右键菜单瓷白浮层质感 */
+  #eagleContextMenu {
+    border-radius: 12px !important;
+    border-color: rgba(15, 23, 42, 0.09) !important;
+    background: rgba(255, 255, 255, 0.98) !important;
+    box-shadow: 0 18px 42px -18px rgba(15, 23, 42, 0.24), 0 1px 3px rgba(15, 23, 42, 0.05) !important;
+    animation: tugMenuPop 0.14s var(--tug-ease) both;
+  }
+
+  #eagleContextMenu [data-ctx-item="1"]:hover {
+    background: #f1f8f5 !important;
+    color: var(--tug-emerald-deep) !important;
+  }
+
+  /* 右侧属性栏行内编辑悬停提示感 */
+  #inspectorEagleTopMeta .inspector-meta-row {
+    border-radius: 8px;
+    padding: 2px 6px;
+    margin: 0 -6px;
+    transition: background-color 0.15s var(--tug-ease);
+  }
+
+  #inspectorEagleTopMeta .inspector-meta-row:hover {
+    background: #f5f9f7;
+  }
+
+  #inspectorEagleTopMeta .inspector-meta-row:focus-within {
+    background: #eef8f3;
+  }
+
+  /* 录题页原卷页码直达跳转与找题面板键盘高亮 */
+  body.entry-page .split-page-indicator.is-jumpable {
+    cursor: pointer;
+    border-radius: 7px;
+    padding: 3px 8px;
+    transition: background-color 0.15s var(--tug-ease), color 0.15s var(--tug-ease);
+  }
+
+  body.entry-page .split-page-indicator.is-jumpable:hover {
+    background: #eef7f3;
+    color: var(--tug-emerald-deep);
+  }
+
+  body.entry-page .split-page-jump-input {
+    width: 54px;
+    height: 24px;
+    padding: 0 6px;
+    border-radius: 6px;
+    border: 1.5px solid var(--tug-emerald-vivid);
+    background: #ffffff;
+    color: var(--tug-ink);
+    font-size: 12px;
+    font-weight: 600;
+    text-align: center;
+    font-variant-numeric: tabular-nums;
+    outline: none;
+    box-shadow: 0 0 0 3px rgba(16, 185, 129, 0.14);
+  }
+
+  body.entry-page .review-finder-result.is-key-active {
+    background: #eff9f4 !important;
+    border-color: var(--tug-mint-line) !important;
+    box-shadow: 0 0 0 2px rgba(16, 185, 129, 0.14);
+  }
+
+  /* ========================================================================
    * F. 动效关键帧与减弱动效无障碍守卫
    * ======================================================================== */
+
+  @keyframes tugModalPop {
+    from { opacity: 0; transform: translateY(8px) scale(0.985); }
+    to { opacity: 1; transform: translateY(0) scale(1); }
+  }
 
   @keyframes tugBasketPop {
     0% { transform: scale(1); }
@@ -3311,6 +3495,10 @@
     .tug-home-bottom-wrap,
     #filterPillsPanel,
     #eagleAppMainMenu.eagle-menu-panel,
+    #eagleContextMenu,
+    #quickLookModal .ql-panel,
+    #originalPaperModal > div,
+    #basketExportModal > div,
     .dropdown-menu,
     .welcome-dialog,
     .tug-view-enter,

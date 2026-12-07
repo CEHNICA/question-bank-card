@@ -2190,6 +2190,73 @@
       color: var(--red);
       font-weight: 600;
     }
+    #eaglePreferencesModal .transfer-rp-create,
+    #eaglePreferencesModal .transfer-rp-cap-row {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      gap: 8px;
+    }
+    #eaglePreferencesModal .transfer-rp-input {
+      flex: 1 1 200px;
+      min-width: 150px;
+    }
+    #eaglePreferencesModal .transfer-rp-list {
+      display: grid;
+      gap: 6px;
+      margin-top: 6px;
+    }
+    #eaglePreferencesModal .transfer-rp-item {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      justify-content: space-between;
+      gap: 8px 12px;
+      padding: 9px 11px;
+      border: 1px solid var(--line);
+      border-radius: 10px;
+      background: var(--surface-2);
+    }
+    #eaglePreferencesModal .transfer-rp-info {
+      flex: 1 1 200px;
+      min-width: 0;
+      display: grid;
+      gap: 2px;
+    }
+    #eaglePreferencesModal .transfer-rp-title {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      gap: 6px;
+      font-size: 12.5px;
+      color: var(--ink);
+    }
+    #eaglePreferencesModal .transfer-rp-badge {
+      display: inline-flex;
+      align-items: center;
+      padding: 1px 7px;
+      border-radius: 999px;
+      font-size: 10.5px;
+      font-weight: 600;
+      background: var(--accent-soft);
+      color: var(--accent-dark);
+    }
+    #eaglePreferencesModal .transfer-rp-meta {
+      font-size: 11.5px;
+      color: var(--muted);
+    }
+    #eaglePreferencesModal .transfer-rp-actions {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      gap: 6px;
+      flex: none;
+    }
+    #eaglePreferencesModal .transfer-btn-danger {
+      border-color: #e5b4ae;
+      background: #fff5f4;
+      color: var(--red);
+    }
     #eaglePreferencesModal .provider-options {
       display: flex;
       flex-wrap: wrap;

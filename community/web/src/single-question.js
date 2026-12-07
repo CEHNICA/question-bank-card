@@ -34,7 +34,7 @@ export function singleQuestionHtml(preview) {
       ${!media.notes_locked && !notePages.length && !legacyNote.length ? '<p class="single-share-muted">笔记已随题附带，下载后查看。</p>' : ""}
     </section>` : ""}
     ${media.images_omitted ? '<p class="single-share-muted single-share-limit">部分图片未能生成网页预览，请下载后查看完整内容。</p>' : ""}
-    <footer class="single-share-footer"><span>题有据 · 单题分享</span><button type="button" id="singleQuestionCopyLink" class="btn">复制分享链接</button></footer>
+    <footer class="single-share-footer"><span>题有据 · 单题分享</span><div class="flex flex-wrap gap-2"><button type="button" id="singleQuestionPosterBtn" class="btn">生成分享图</button><button type="button" id="singleQuestionCopyLink" class="btn">复制分享链接</button></div></footer>
     <dialog id="singleShareImageDialog" class="single-share-image-dialog" aria-label="放大查看题目或笔记">
       <div class="single-share-image-tools"><span>可滚动查看完整图片</span><button type="button" class="btn" data-close-share-image>关闭</button></div>
       <div class="single-share-image-scroll"><img alt="" id="singleShareLargeImage"></div>

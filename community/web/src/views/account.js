@@ -1,6 +1,7 @@
-import { api, mountTurnstile, state } from "../api.js";
+import { api, apiCached, mountTurnstile, state } from "../api.js";
 import { escapeHtml, priceLabel, timeAgo } from "../render.js";
-import { busy, needLogin, queryParams, setView, toast } from "../ui.js";
+import { avatar, busy, formatResponseMinutes, needLogin, queryParams, setView, toast } from "../ui.js";
+import { bindQuickLookTriggers, packCard, singleFeedCard } from "./packs.js";
 
 const STATUS_NAMES = {
   pending: "待审核",
@@ -160,12 +161,16 @@ function paymentHtml(payment) {
 }
 
 export async function meView() {
-  if (!state.user) return needLogin("登录后才能看「我的」。");
-  const [data, payment, requests] = await Promise.all([
+  if (!state.user) return needLogin("登录后才能看「题包与收藏」。");
+  const [data, payment, requests, bookmarksRes, followingRes] = await Promise.all([
     api("/api/me/packs"),
     api("/api/me/payment"),
     api("/api/me/purchase-requests"),
+    api("/api/me/bookmarks").catch(() => ({ bookmarks: [] })),
+    api("/api/me/following").catch(() => ({ following: [] })),
   ]);
+  const bookmarks = bookmarksRes.bookmarks || [];
+  const following = followingRes.following || [];
   const pendingCount = requests.incoming.filter((r) => r.status === "pending").length;
   if (state.user.pending_sales !== pendingCount) {
     state.user.pending_sales = pendingCount;
@@ -176,7 +181,7 @@ export async function meView() {
   const packs = data.packs
     .map(
       (pack) => `<tr class="border-t border-slate-100">
-        <td class="py-2 pr-3"><a href="#/pack/${pack.id}" class="text-slate-800 hover:text-emerald-700">${escapeHtml(pack.title)}</a>
+        <td class="py-2 pr-3"><a href="#/pack/${pack.id}" class="text-[#142638] hover:text-[#0e786f]">${escapeHtml(pack.title)}</a>
           ${pack.review_note ? `<div class="text-xs text-slate-400">审核意见：${escapeHtml(pack.review_note)}</div>` : ""}</td>
         <td class="py-2 pr-3">${statusChip(pack.status)}</td>
         <td class="py-2 pr-3 text-slate-500">${priceLabel(pack.price_cents)}</td>
@@ -184,7 +189,7 @@ export async function meView() {
         <td class="py-2 text-right text-slate-500">${
           pack.price_cents > 0
             ? `${pack.buyers} 人购买 · 约 ${priceLabel(pack.estimated_cents)}${
-                pack.pending_requests ? ` <span class="chip bg-amber-50 text-amber-700">${pack.pending_requests} 条待核对</span>` : ""
+                pack.pending_requests ? ` <span class="chip chip-amber">${pack.pending_requests} 条待核对</span>` : ""
               }`
             : "—"
         }</td></tr>`,
@@ -194,7 +199,7 @@ export async function meView() {
     .map(
       (pack) => `<div class="border-t border-slate-100 py-3 text-sm">
         <div class="flex items-start justify-between gap-2">
-          <a href="#/pack/${pack.id}" class="font-medium text-slate-800 hover:text-emerald-700">${escapeHtml(pack.title)}</a>
+          <a href="#/pack/${pack.id}" class="font-medium text-[#142638] hover:text-[#0e786f]">${escapeHtml(pack.title)}</a>
           ${statusChip(pack.status)}
         </div>
         <div class="mt-1 flex flex-wrap gap-x-3 gap-y-1 text-xs text-slate-500">
@@ -203,7 +208,7 @@ export async function meView() {
           ${
             pack.price_cents > 0
               ? `<span>${pack.buyers} 人购买 · 约 ${priceLabel(pack.estimated_cents)}${
-                  pack.pending_requests ? ` <span class="chip bg-amber-50 text-amber-700">${pack.pending_requests} 条待核对</span>` : ""
+                  pack.pending_requests ? ` <span class="chip chip-amber">${pack.pending_requests} 条待核对</span>` : ""
                 }</span>`
               : ""
           }
@@ -215,35 +220,76 @@ export async function meView() {
   const owned = data.owned
     .map(
       (pack) => `<li class="flex flex-wrap items-center justify-between gap-2 border-t border-slate-100 py-2">
-        <a href="#/pack/${pack.id}" class="hover:text-emerald-700">${escapeHtml(pack.title)}</a>
+        <a href="#/pack/${pack.id}" class="hover:text-[#0e786f]">${escapeHtml(pack.title)}</a>
         <span class="text-xs text-slate-400">${escapeHtml(pack.author_name)} · ${timeAgo(pack.redeemed_at)}${pack.source === "redeem" ? "兑换" : "开通"}</span></li>`,
+    )
+    .join("");
+  const bookmarkRows = bookmarks
+    .map(
+      (pack) => `<li class="flex flex-wrap items-center justify-between gap-2 border-t border-slate-100 py-2">
+        <a href="#/pack/${pack.id}" class="font-medium text-[#142638] hover:text-[#0e786f]">${escapeHtml(pack.title)}</a>
+        <span class="text-xs text-slate-400">${escapeHtml(pack.author_name || pack.author_username)} · ${pack.question_count} 题 · ${priceLabel(pack.price_cents)}</span></li>`,
+    )
+    .join("");
+  const followingRows = following
+    .map(
+      (u) => `<li class="flex items-center justify-between gap-2.5 border-t border-slate-100 py-2.5">
+        <a href="#/u/${encodeURIComponent(u.username)}" class="flex min-w-0 items-center gap-2.5 hover:text-[#0e786f]">
+          ${avatar(u.display_name || u.username, "h-8 w-8 text-xs")}
+          <div class="min-w-0">
+            <div class="truncate text-sm font-medium text-[#142638]">${escapeHtml(u.display_name || u.username)}${u.trusted_author ? ' <span class="chip chip-teal">✓</span>' : ""}</div>
+            <div class="truncate text-xs text-slate-400">${u.pack_count} 份公开资源${u.latest_pack_at ? ` · 最近上新 ${timeAgo(u.latest_pack_at)}` : ""}</div>
+          </div>
+        </a>
+        <a href="#/u/${encodeURIComponent(u.username)}" class="btn btn-sm shrink-0">逛教研室</a>
+      </li>`,
     )
     .join("");
   setView(`
     <div class="mb-5 flex flex-wrap items-center justify-between gap-3">
-      <h1 class="text-2xl font-semibold text-slate-900">我的题包</h1>
-      <a class="btn" href="#/settings">账号设置</a>
+      <div>
+        <h1 class="editorial-title text-2xl font-bold text-[#142638]">题包与收藏</h1>
+        <p class="mt-0.5 text-xs text-slate-500">管理我发布的题包、核对付款通知、查看收藏和关注的老师</p>
+      </div>
+      <div class="flex flex-wrap gap-2">
+        <a class="btn btn-soft" href="#/u/${encodeURIComponent(state.user.username)}">我的教研室</a>
+        <a class="btn" href="#/settings">账号设置</a>
+      </div>
     </div>
     <div class="grid gap-5 md:grid-cols-[1fr_320px]">
       <div class="min-w-0 space-y-5">
         <section class="card p-4 sm:p-5">
-          <div class="flex flex-wrap items-center justify-between gap-2"><h2 class="font-semibold">我发布的题包</h2>
-            <a href="#/upload" class="btn btn-primary">发布题包</a></div>
+          <div class="flex flex-wrap items-center justify-between gap-2"><h2 class="font-semibold text-[#142638]">我发布的资源</h2>
+            <a href="#/upload" class="btn btn-primary btn-sm">发布题包</a></div>
           ${
             packs
               ? `<div class="mt-3 sm:hidden">${packCards}</div>
                  <div class="mt-3 hidden overflow-x-auto sm:block"><table class="w-full text-sm"><tbody>${packs}</tbody></table></div>`
-              : '<p class="mt-3 text-sm text-slate-400">还没有发布过题包。</p>'
+              : '<p class="mt-3 text-sm text-slate-400">还没有发布过题包或好题。</p>'
           }
           ${totalBuyers ? `<p class="mt-3 text-xs text-slate-400">合计 ${totalBuyers} 人购买，按开通时标价估算约 ${priceLabel(totalCents)}。兑换码可能是团购价，实际收入以你自己的收款记录为准。</p>` : ""}
         </section>
         <section class="card p-4 sm:p-5" id="sales">
-          <h2 class="font-semibold">付款通知 ${pendingCount ? `<span class="chip bg-amber-50 text-amber-700">${pendingCount} 条待核对</span>` : ""}</h2>
-          <p class="mt-1 text-xs text-slate-500">买家付款后点了「我已付款」。先在你的微信 / 支付宝里核对到账，再点开通；没收到就点「没收到」并写原因。</p>
+          <h2 class="font-semibold text-[#142638]">付款通知 ${pendingCount ? `<span class="chip chip-amber">${pendingCount} 条待核对</span>` : ""}</h2>
+          <p class="mt-1 text-xs text-slate-500">买家付款后点了「我已付款」。先在你的微信 / 支付宝里核对到账，再点开通；没收到就点「没收到」并写原因。绑定邮箱后会自动收到新付款邮件提醒。</p>
           ${incomingHtml(requests.incoming)}
         </section>
         <section class="card p-4 sm:p-5">
-          <h2 class="font-semibold">我购买的题包</h2>
+          <div class="flex items-center justify-between gap-2">
+            <h2 class="font-semibold text-[#142638]">★ 我的收藏 <span class="text-xs font-normal text-slate-400">${bookmarks.length}</span></h2>
+            ${bookmarks.length ? '<a href="#/?bookmarked=1" class="text-xs text-[#0e786f] hover:underline">在发现页浏览 →</a>' : ""}
+          </div>
+          ${bookmarkRows ? `<ul class="mt-2 text-sm">${bookmarkRows}</ul>` : '<p class="mt-3 text-sm text-slate-400">还没有收藏题包或好题。</p>'}
+        </section>
+        <section class="card p-4 sm:p-5">
+          <div class="flex items-center justify-between gap-2">
+            <h2 class="font-semibold text-[#142638]">我关注的老师 <span class="text-xs font-normal text-slate-400">${following.length}</span></h2>
+            ${following.length ? '<a href="#/?following=1" class="text-xs text-[#0e786f] hover:underline">看 TA 们的动态 →</a>' : ""}
+          </div>
+          ${followingRows ? `<ul class="mt-2 text-sm">${followingRows}</ul>` : '<p class="mt-3 text-sm text-slate-400">还没有关注其他老师，在任意教研室主页点「+ 关注老师」即可订阅上新。</p>'}
+        </section>
+        <section class="card p-4 sm:p-5">
+          <h2 class="font-semibold text-[#142638]">我购买的题包</h2>
           ${owned ? `<ul class="mt-2 text-sm">${owned}</ul>` : '<p class="mt-3 text-sm text-slate-400">还没有购买过付费题包。</p>'}
         </section>
         ${outgoingHtml(requests.outgoing)}
@@ -251,7 +297,7 @@ export async function meView() {
       <aside class="min-w-0 space-y-5">
         ${paymentHtml(payment)}
         <section class="card p-5">
-          <h2 class="font-semibold">输入兑换码</h2>
+          <h2 class="font-semibold text-[#142638]">输入兑换码</h2>
           <p class="mt-1 text-xs text-slate-500">向作者购买后拿到的 16 位兑换码。</p>
           <form id="redeemForm" class="mt-3 flex gap-2">
             <input class="input font-mono uppercase" name="code" placeholder="ABCD-EFGH-JKLM-NPQR" maxlength="24" required>
@@ -387,24 +433,106 @@ export function bindRedeemForm(form, onDone) {
 }
 
 export async function userView(username) {
-  const data = await api(`/api/users/${encodeURIComponent(username)}`);
-  const user = data.user;
+  const data = await apiCached(`/api/users/${encodeURIComponent(username)}`);
+  const { user, stats = {}, viewer = {} } = data;
+  const specialty = String(user.specialty_tags || "")
+    .split(",")
+    .filter(Boolean)
+    .map((tag) => `<span class="chip chip-teal">${escapeHtml(tag)}</span>`)
+    .join("");
+  const multiPacks = (data.packs || []).filter((p) => !p.is_single);
+  const singlePacks = (data.packs || []).filter((p) => p.is_single);
+  const tab = queryParams().get("tab") || (multiPacks.length ? "packs" : singlePacks.length ? "singles" : "packs");
+  const tabLink = (t) => `#/u/${encodeURIComponent(user.username)}?tab=${t}`;
+
+  let contentHtml = "";
+  if (tab === "singles") {
+    contentHtml = singlePacks.length
+      ? `<div class="grid grid-cols-1 gap-4 lg:grid-cols-2">${singlePacks.map(singleFeedCard).join("")}</div>`
+      : '<div class="card p-10 text-center text-sm text-slate-400">还没有公开的好题板书。</div>';
+  } else if (tab === "posts") {
+    contentHtml = (data.posts || []).length
+      ? `<div class="space-y-3">${data.posts
+          .map(
+            (p) => `<a href="#/post/${p.id}" class="card block p-4 transition hover:border-[#0e786f]/30 hover:shadow-sm">
+              <div class="font-medium text-[#142638]">${escapeHtml(p.title)}</div>
+              <div class="mt-1 text-xs text-slate-400">${p.like_count} 赞 · ${p.comment_count} 评论 · ${timeAgo(p.created_at)}</div>
+            </a>`,
+          )
+          .join("")}</div>`
+      : '<div class="card p-10 text-center text-sm text-slate-400">还没有发表教学心得。</div>';
+  } else {
+    contentHtml = multiPacks.length
+      ? `<div class="grid grid-cols-1 gap-4 sm:grid-cols-2 lg:grid-cols-3">${multiPacks.map(packCard).join("")}</div>`
+      : '<div class="card p-10 text-center text-sm text-slate-400">还没有公开的专题题包。</div>';
+  }
+
   setView(`
-    <div class="card p-4 sm:p-6">
-      <h1 class="text-xl font-semibold">${escapeHtml(user.display_name || user.username)}</h1>
-      <p class="text-sm text-slate-400">@${escapeHtml(user.username)} · ${timeAgo(user.created_at)}加入</p>
-      ${user.bio ? `<p class="mt-3 text-sm text-slate-600">${escapeHtml(user.bio)}</p>` : ""}
+    <div class="mb-3 text-xs text-slate-500">
+      <a href="${escapeHtml(state.lastBrowseHash || "#/")}" class="inline-flex items-center gap-1 rounded-lg px-2 py-1 hover:bg-white hover:text-[#0e786f]">← 返回社区发现</a>
     </div>
-    <div class="mt-5 grid gap-5 md:grid-cols-2">
-      <section class="card p-4 sm:p-5"><h2 class="font-semibold">题包</h2>
-        <ul class="mt-2 text-sm">${data.packs.map((p) => `<li class="flex flex-wrap justify-between gap-2 border-t border-slate-100 py-2">
-          <a href="#/pack/${p.id}" class="hover:text-emerald-700">${escapeHtml(p.title)}</a>
-          <span class="text-xs text-slate-400">${p.originality === "original" ? "原创 · " : ""}${priceLabel(p.price_cents)} · ${p.question_count} 题</span></li>`).join("") || '<li class="py-2 text-slate-400">暂无</li>'}</ul>
-      </section>
-      <section class="card p-4 sm:p-5"><h2 class="font-semibold">心得</h2>
-        <ul class="mt-2 text-sm">${data.posts.map((p) => `<li class="flex flex-wrap justify-between gap-2 border-t border-slate-100 py-2">
-          <a href="#/post/${p.id}" class="hover:text-emerald-700">${escapeHtml(p.title)}</a>
-          <span class="text-xs text-slate-400">${p.like_count} 赞 · ${timeAgo(p.created_at)}</span></li>`).join("") || '<li class="py-2 text-slate-400">暂无</li>'}</ul>
-      </section>
-    </div>`);
+    <section class="studio-banner p-5 sm:p-6">
+      <div class="flex flex-wrap items-start justify-between gap-4">
+        <div class="flex min-w-0 items-start gap-4">
+          ${avatar(user.display_name || user.username, "h-14 w-14 text-xl")}
+          <div class="min-w-0">
+            <div class="flex flex-wrap items-center gap-2">
+              <h1 class="editorial-title text-xl font-bold text-[#142638] sm:text-2xl">${escapeHtml(user.display_name || user.username)}</h1>
+              ${user.trusted_author ? '<span class="chip chip-teal font-medium">✓ 可信作者</span>' : ""}
+              ${user.role === "admin" ? '<span class="chip">管理员</span>' : ""}
+            </div>
+            <p class="mt-0.5 text-xs text-slate-400">@${escapeHtml(user.username)} · ${timeAgo(user.created_at)}加入个人教研室</p>
+            ${user.bio ? `<p class="mt-2.5 max-w-2xl text-sm leading-6 text-slate-600">${escapeHtml(user.bio)}</p>` : ""}
+            ${specialty ? `<div class="mt-2.5 flex flex-wrap gap-1.5">${specialty}</div>` : ""}
+          </div>
+        </div>
+        <div class="flex shrink-0 items-center gap-2">
+          ${
+            viewer.is_self
+              ? '<a href="#/settings" class="btn btn-sm">编辑教研室资料</a><a href="#/upload" class="btn btn-primary btn-sm">发布资源</a>'
+              : `<button type="button" class="btn ${viewer.following ? "btn-soft" : "btn-primary"}" id="studioFollowBtn">${viewer.following ? "已关注" : "+ 关注老师"}</button>`
+          }
+        </div>
+      </div>
+
+      <dl class="mt-5 grid grid-cols-2 gap-3 border-t border-slate-200/70 pt-4 text-xs sm:grid-cols-5">
+        <div><dt class="text-slate-400">精选专题</dt><dd class="mt-0.5 text-base font-bold text-[#142638] tabular-nums">${stats.pack_count || 0}</dd></div>
+        <div><dt class="text-slate-400">好题板书</dt><dd class="mt-0.5 text-base font-bold text-[#142638] tabular-nums">${stats.single_count || 0}</dd></div>
+        <div><dt class="text-slate-400">累计导入</dt><dd class="mt-0.5 text-base font-bold text-[#142638] tabular-nums">${stats.total_downloads || 0}</dd></div>
+        <div><dt class="text-slate-400">关注老师</dt><dd class="mt-0.5 text-base font-bold text-[#142638] tabular-nums" id="studioFollowerCount">${stats.follower_count || 0}</dd></div>
+        <div><dt class="text-slate-400">开通口碑</dt><dd class="mt-0.5 text-sm font-semibold text-[#0e786f] tabular-nums">${
+          stats.granted_count > 0
+            ? `${stats.granted_count} 次${stats.avg_grant_minutes ? ` · ${formatResponseMinutes(stats.avg_grant_minutes)}` : ""}`
+            : "免费共享为主"
+        }</dd></div>
+      </dl>
+    </section>
+
+    <div class="mt-5 flex flex-wrap items-center justify-between gap-3">
+      <div class="kind-segment" role="tablist">
+        <a href="${tabLink("packs")}" class="kind-segment-item ${tab === "packs" ? "is-active" : ""}">精选专题 <span class="kind-segment-count">${multiPacks.length}</span></a>
+        <a href="${tabLink("singles")}" class="kind-segment-item ${tab === "singles" ? "is-active" : ""}">好题板书 <span class="kind-segment-count">${singlePacks.length}</span></a>
+        <a href="${tabLink("posts")}" class="kind-segment-item ${tab === "posts" ? "is-active" : ""}">教学心得 <span class="kind-segment-count">${(data.posts || []).length}</span></a>
+      </div>
+    </div>
+
+    <div class="mt-4">${contentHtml}</div>`);
+
+  bindQuickLookTriggers();
+  document.getElementById("studioFollowBtn")?.addEventListener("click", (ev) => {
+    if (!state.user) {
+      location.hash = `#/login?next=${encodeURIComponent(location.hash)}`;
+      return;
+    }
+    const btn = ev.currentTarget;
+    busy(btn, async () => {
+      const res = await api(`/api/users/${encodeURIComponent(user.username)}/follow`, { method: "POST", body: {} });
+      btn.classList.toggle("btn-soft", res.following);
+      btn.classList.toggle("btn-primary", !res.following);
+      btn.textContent = res.following ? "已关注" : "+ 关注老师";
+      const fc = document.getElementById("studioFollowerCount");
+      if (fc) fc.textContent = String(res.follower_count);
+      toast(res.following ? `已关注 ${user.display_name || user.username}。` : "已取消关注。", "success");
+    });
+  });
 }

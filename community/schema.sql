@@ -8,6 +8,9 @@ CREATE TABLE IF NOT EXISTS users (
   password_hash TEXT NOT NULL,
   role TEXT NOT NULL DEFAULT 'user' CHECK (role IN ('user', 'admin')),
   bio TEXT NOT NULL DEFAULT '',
+  -- 个人教研室擅长领域标签（逗号分隔）与可信作者直发标记（仅管理员授予）。
+  specialty_tags TEXT NOT NULL DEFAULT '',
+  trusted_author INTEGER NOT NULL DEFAULT 0,
   -- 收款方式由作者自己填，只给登录用户在付费题包页看；平台不经手钱。
   pay_note TEXT NOT NULL DEFAULT '',
   pay_qr_key TEXT,
@@ -205,3 +208,34 @@ WHEN OLD.password_hash <> NEW.password_hash
 BEGIN
   DELETE FROM recovery_links WHERE user_id = NEW.id;
 END;
+
+-- 题包下方轻量留言与勘误反馈（支持按 kind 区分普通留言和勘误）。
+CREATE TABLE IF NOT EXISTS pack_comments (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  pack_id TEXT NOT NULL REFERENCES packs(id) ON DELETE CASCADE,
+  author_id INTEGER NOT NULL REFERENCES users(id),
+  kind TEXT NOT NULL DEFAULT 'comment' CHECK (kind IN ('comment', 'errata')),
+  body TEXT NOT NULL,
+  status TEXT NOT NULL DEFAULT 'visible' CHECK (status IN ('visible', 'hidden')),
+  created_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ', 'now'))
+);
+CREATE INDEX IF NOT EXISTS pack_comments_pack ON pack_comments(pack_id, created_at);
+
+-- 收藏题包 / 好题。
+CREATE TABLE IF NOT EXISTS pack_bookmarks (
+  user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+  pack_id TEXT NOT NULL REFERENCES packs(id) ON DELETE CASCADE,
+  created_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ', 'now')),
+  PRIMARY KEY (user_id, pack_id)
+);
+CREATE INDEX IF NOT EXISTS pack_bookmarks_pack ON pack_bookmarks(pack_id);
+
+-- 关注老师（个人教研室订阅）。
+CREATE TABLE IF NOT EXISTS user_follows (
+  follower_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+  author_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+  created_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ', 'now')),
+  PRIMARY KEY (follower_id, author_id),
+  CHECK (follower_id != author_id)
+);
+CREATE INDEX IF NOT EXISTS user_follows_author ON user_follows(author_id);

@@ -25,7 +25,7 @@ from django.http import HttpResponseNotAllowed, JsonResponse
 from django.utils import timezone
 from django.views.decorators.csrf import csrf_exempt
 
-from . import credential_settings, library_transfer
+from . import credential_settings, library_transfer, restore_points
 from .library_transfer import TransferError, UploadCancelledError
 from .version import APP_VERSION
 
@@ -1311,5 +1311,130 @@ def discard_staged_view(request):
         if entry and isinstance(entry.get("dir"), Path):
             shutil.rmtree(entry["dir"], ignore_errors=True)
     response = JsonResponse({"ok": True})
+    response["Cache-Control"] = "no-store"
+    return response
+
+
+# ---------------------------------------------------------------- 本机轻量还原点
+
+
+@csrf_exempt
+def restore_points_view(request):
+    """GET 列出本机还原点；POST 手动创建一个轻量数据库还原点。"""
+    if request.method == "GET":
+        if request.META.get("REMOTE_ADDR", "") not in {"127.0.0.1", "::1"}:
+            return _error("本机还原点只能在本机题库中查看", 403)
+        response = JsonResponse(restore_points.list_restore_points())
+        response["Cache-Control"] = "no-store"
+        return response
+    if request.method != "POST":
+        return HttpResponseNotAllowed(["GET", "POST"])
+    rejected = _guard(request)
+    if rejected:
+        return rejected
+    payload = _body(request, limit=10_000)
+    if payload is None:
+        return _error("请求格式不正确。")
+    label = str(payload.get("label") or "")
+    try:
+        result = restore_points.create_restore_point(label=label)
+    except TransferError as error:
+        return _error(str(error))
+    except (OSError, ValueError):
+        return _error("创建还原点失败，请稍后重试。", status=500)
+    response = JsonResponse(result)
+    response["Cache-Control"] = "no-store"
+    return response
+
+
+@csrf_exempt
+def restore_points_config_view(request):
+    """POST /api/backup/restore-points/config: 调整手动还原点最多保留份数。"""
+    if request.method != "POST":
+        return HttpResponseNotAllowed(["POST"])
+    rejected = _guard(request)
+    if rejected:
+        return rejected
+    payload = _body(request, limit=10_000)
+    if payload is None:
+        return _error("请求格式不正确。")
+    if "max_count" not in payload:
+        return _error("请提供最多保留份数。")
+    try:
+        result = restore_points.update_config(payload.get("max_count"))
+    except TransferError as error:
+        return _error(str(error))
+    except (OSError, ValueError):
+        return _error("保存还原点设置失败，请稍后重试。", status=500)
+    response = JsonResponse(result)
+    response["Cache-Control"] = "no-store"
+    return response
+
+
+@csrf_exempt
+def restore_points_inspect_view(request):
+    """POST /api/backup/restore-points/inspect: 恢复前核对还原点完整性、兼容性与数量差异。"""
+    if request.method != "POST":
+        return HttpResponseNotAllowed(["POST"])
+    rejected = _guard(request)
+    if rejected:
+        return rejected
+    payload = _body(request, limit=10_000)
+    if payload is None:
+        return _error("请求格式不正确。")
+    point_id = str(payload.get("id") or "").strip()
+    try:
+        result = restore_points.inspect_restore_point(point_id)
+    except TransferError as error:
+        return _error(str(error))
+    except (OSError, ValueError):
+        return _error("这个还原点读不出来，无法核对。", status=400)
+    response = JsonResponse(result)
+    response["Cache-Control"] = "no-store"
+    return response
+
+
+@csrf_exempt
+def restore_points_restore_view(request):
+    """POST /api/backup/restore-points/restore: 将题库回退到指定还原点（恢复前自动留 1 份保险档）。"""
+    if request.method != "POST":
+        return HttpResponseNotAllowed(["POST"])
+    rejected = _guard(request)
+    if rejected:
+        return rejected
+    payload = _body(request, limit=10_000)
+    if payload is None:
+        return _error("请求格式不正确。")
+    point_id = str(payload.get("id") or "").strip()
+    try:
+        result = restore_points.restore_from_point(point_id)
+    except TransferError as error:
+        return _error(str(error))
+    except (OSError, ValueError):
+        return _error("恢复没能完成，本机题库保持原样。", status=500)
+    response = JsonResponse(result)
+    response["Cache-Control"] = "no-store"
+    return response
+
+
+@csrf_exempt
+def restore_points_delete_view(request):
+    """POST /api/backup/restore-points/delete: 删除指定的本机还原点释放空间。"""
+    if request.method != "POST":
+        return HttpResponseNotAllowed(["POST"])
+    rejected = _guard(request)
+    if rejected:
+        return rejected
+    payload = _body(request, limit=10_000)
+    if payload is None:
+        return _error("请求格式不正确。")
+    point_id = str(payload.get("id") or "").strip()
+    try:
+        result = restore_points.delete_restore_point(point_id)
+    except TransferError as error:
+        return _error(str(error))
+    except (OSError, ValueError):
+        return _error("删除还原点失败，请稍后重试。", status=500)
+    response = JsonResponse(result)
     response["Cache-Control"] = "no-store"
     return response

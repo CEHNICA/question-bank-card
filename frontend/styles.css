@@ -1405,6 +1405,18 @@ dialog[open]:has(> .teach-panel:not([hidden]), > .tour:not([hidden])) { animatio
 .transfer-paper-option:hover { background: var(--surface); }
 .transfer-paper-name { flex: 1 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .transfer-paper-meta { flex: none; font-size: 12px; color: var(--muted); }
+.transfer-rp-create { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; margin: 8px 0 6px; }
+.transfer-rp-input { flex: 1 1 210px; min-width: 160px; min-height: 34px; padding: 6px 10px; border: 1px solid var(--line-strong); border-radius: 8px; background: var(--surface); color: var(--ink); font-size: 13px; }
+.transfer-rp-cap-row { display: flex; flex-wrap: wrap; gap: 6px; align-items: center; margin: 4px 0 8px; }
+.transfer-rp-list { display: grid; gap: 6px; margin: 8px 0 4px; }
+.transfer-rp-item { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 8px 12px; padding: 9px 11px; border: 1px solid var(--line); border-radius: 10px; background: var(--surface-2, #f7f9fc); }
+.transfer-rp-info { flex: 1 1 220px; min-width: 0; display: grid; gap: 2px; }
+.transfer-rp-title { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; font-size: 13px; color: var(--ink); }
+.transfer-rp-badge { display: inline-flex; align-items: center; padding: 1px 7px; border-radius: 999px; font-size: 11px; font-weight: 600; background: var(--accent-soft); color: var(--accent-dark, var(--accent)); }
+.transfer-rp-meta { font-size: 12px; color: var(--muted); line-height: 1.5; }
+.transfer-rp-actions { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; flex: none; }
+.transfer-btn-danger { border-color: #e5b4ae; background: #fff5f4; color: var(--danger, #b3261e); }
+.transfer-btn-danger:hover { background: #fde8e6; }
 
 /* 已保存密钥与新输入分开：默认星号，眼睛临时查看，输入永不预填。 */
 .credential-dialog { width: min(690px, 94vw); max-height: 92vh; padding: 0; overflow: hidden; }

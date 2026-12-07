@@ -1148,16 +1148,68 @@ def _options_preview(options) -> list[dict]:
 
 
 def _community_preview(snapshot: Path, manifest: dict, *, include_originals: bool) -> dict:
-    """从打进包里的那份快照算预览：题数、题型分布、标签、前几道题的题干。"""
+    """从打进包里的那份快照算预览：题数、题型分布、标签、含金量统计与前几道题的题干。"""
     with contextlib_closing(sqlite3.connect(snapshot)) as reader:
         rows = reader.execute(
             f'SELECT id, number, question_type, content FROM "{PUBLICATION_TABLE}" '
             "WHERE status = 'published' ORDER BY source_filename, number, id"
         ).fetchall()
         type_counts: dict[str, int] = {}
-        for _pid, _number, question_type, _content in rows:
+        solution_pub_ids: set[str] = set()
+        if _table_exists(reader, SOLUTION_TABLE):
+            solution_pub_ids = {
+                str(pid)
+                for (pid,) in reader.execute(
+                    f'SELECT DISTINCT publication_id FROM "{SOLUTION_TABLE}" '
+                    "WHERE trim(COALESCE(answer, '')) != '' "
+                    "   OR trim(COALESCE(analysis, '')) != '' "
+                    "   OR (figures IS NOT NULL AND trim(figures) NOT IN ('', '[]'))"
+                ).fetchall()
+            }
+        tagged_pub_ids: set[str] = set()
+        if _table_exists(reader, ASSIGNMENT_TABLE):
+            tagged_pub_ids = {
+                str(pid)
+                for (pid,) in reader.execute(f'SELECT DISTINCT publication_id FROM "{ASSIGNMENT_TABLE}"').fetchall()
+            }
+        answered_count = 0
+        with_figures_count = 0
+        tagged_count = 0
+        samples = []
+        for idx, (pid, number, question_type, raw) in enumerate(rows):
             key = str(question_type or "other")
             type_counts[key] = type_counts.get(key, 0) + 1
+            try:
+                content = json.loads(raw) if isinstance(raw, str) else (raw or {})
+            except json.JSONDecodeError:
+                content = {}
+            if not isinstance(content, dict):
+                content = {}
+            pid_str = str(pid)
+            has_answer = (
+                pid_str in solution_pub_ids
+                or bool(str(content.get("answer") or "").strip())
+                or bool(str(content.get("analysis") or "").strip())
+                or bool(content.get("analysis_figures"))
+            )
+            if has_answer:
+                answered_count += 1
+            figures_list = content.get("figures") or []
+            if figures_list:
+                with_figures_count += 1
+            if pid_str in tagged_pub_ids:
+                tagged_count += 1
+            if idx < COMMUNITY_PREVIEW_QUESTIONS:
+                samples.append(
+                    {
+                        "number": number,
+                        "question_type": str(question_type or ""),
+                        "stem": str(content.get("stem") or ""),
+                        "options": _options_preview(content.get("options")),
+                        "figures": len(figures_list),
+                        "_publication": _uuid_text(pid),
+                    }
+                )
         tags: list[dict] = []
         if _table_exists(reader, TAG_TABLE) and _table_exists(reader, ASSIGNMENT_TABLE):
             tags = [
@@ -1168,24 +1220,6 @@ def _community_preview(snapshot: Path, manifest: dict, *, include_originals: boo
                     "GROUP BY t.id ORDER BY COUNT(DISTINCT a.publication_id) DESC, t.name LIMIT 30"
                 ).fetchall()
             ]
-    samples = []
-    for pid, number, question_type, raw in rows[:COMMUNITY_PREVIEW_QUESTIONS]:
-        try:
-            content = json.loads(raw) if isinstance(raw, str) else (raw or {})
-        except json.JSONDecodeError:
-            content = {}
-        if not isinstance(content, dict):
-            content = {}
-        samples.append(
-            {
-                "number": number,
-                "question_type": str(question_type or ""),
-                "stem": str(content.get("stem") or ""),
-                "options": _options_preview(content.get("options")),
-                "figures": len(content.get("figures") or []),
-                "_publication": _uuid_text(pid),
-            }
-        )
     return {
         "format": COMMUNITY_PREVIEW_FORMAT,
         "app_version": manifest.get("app_version", ""),
@@ -1205,6 +1239,7 @@ def _community_preview(snapshot: Path, manifest: dict, *, include_originals: boo
             "questions": len(rows),
             "tags": len(tags),
         },
+        "stats": {"answered": answered_count, "with_figures": with_figures_count, "tagged": tagged_count},
         "question_types": type_counts,
         "tags": tags,
         "samples": samples,

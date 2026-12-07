@@ -3,35 +3,44 @@
   <head>
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-    <meta name="description" content="题有据社区：老师之间分享结构化数学题包和教学心得。" />
+    <meta name="description" content="题有据社区：结构化数学题包、单题 OneNote 讲题板书与教研心得，一键导入题有据即可组卷。" />
     <title>题有据社区</title>
     <link rel="icon" type="image/png" href="/app-icon.png?v=2" />
   </head>
-  <body class="bg-slate-50 text-slate-800 antialiased">
-    <header class="sticky top-0 z-30 border-b border-slate-200/80 bg-white/80 backdrop-blur">
-      <div class="mx-auto flex min-h-14 max-w-6xl flex-wrap items-center gap-x-4 gap-y-1.5 px-4 py-2 sm:h-14 sm:flex-nowrap sm:py-0">
-        <a href="#/" class="flex shrink-0 items-center gap-2 font-semibold text-slate-900">
-          <img src="/app-icon.png?v=2" alt="题有据" class="h-7 w-7 shrink-0 rounded-lg" />
-          <span id="siteName">题有据社区</span>
+  <body class="community-body antialiased">
+    <div id="tyjTopProgress" class="tyj-top-progress" aria-hidden="true"></div>
+    <header class="community-header sticky top-0 z-30">
+      <div class="mx-auto flex min-h-14 max-w-6xl flex-wrap items-center gap-x-4 gap-y-1.5 px-4 py-2 sm:h-15 sm:flex-nowrap sm:py-0">
+        <a href="#/" class="group flex shrink-0 items-center gap-2.5 font-semibold text-[#142638]">
+          <img src="/app-icon.png?v=2" alt="题有据" class="h-7 w-7 shrink-0 rounded-lg shadow-[0_1px_2px_rgba(15,23,42,0.08)]" />
+          <span id="siteName" class="tracking-tight text-[15px]">题有据社区</span>
         </a>
-        <nav class="order-3 flex w-full items-center gap-1 overflow-x-auto pb-0.5 text-sm sm:order-none sm:w-auto sm:pb-0" id="mainNav">
-          <a href="#/" data-nav="packs" class="nav-link">题包</a>
-          <a href="#/posts" data-nav="posts" class="nav-link">心得</a>
-          <a href="#/upload" data-nav="upload" class="nav-link">发布题包</a>
-          <a href="https://tiyouju.com/" class="nav-link" target="_blank" rel="noopener">官网下载</a>
+        <nav class="order-3 flex w-full items-center gap-1 overflow-x-auto pb-0.5 text-sm sm:order-none sm:w-auto sm:pb-0" id="mainNav" aria-label="主导航">
+          <a href="#/" data-nav="discover" data-prefetch="/api/packs?sort=new&page=1" class="nav-link">发现</a>
+          <a href="#/?kind=pack" data-nav="packs" data-prefetch="/api/packs?kind=pack&sort=new&page=1" class="nav-link">精选专题</a>
+          <a href="#/?kind=single" data-nav="singles" data-prefetch="/api/packs?kind=single&sort=new&page=1" class="nav-link">好题板书</a>
+          <a href="#/posts" data-nav="posts" data-prefetch="/api/posts?" class="nav-link">教学心得</a>
+          <a href="#/upload" data-nav="upload" class="nav-link">发布</a>
+          <a href="https://tiyouju.com/" class="nav-link text-slate-400" target="_blank" rel="noopener">下载软件</a>
         </nav>
         <div class="ml-auto flex shrink-0 items-center gap-2 text-sm" id="userBox"></div>
       </div>
     </header>
-    <main id="app" class="mx-auto max-w-6xl px-4 py-6"></main>
-    <footer class="mx-auto max-w-6xl px-4 pb-10 pt-4 text-xs text-slate-400">
-      <a href="https://tiyouju.com/" class="hover:text-slate-600" target="_blank" rel="noopener">题有据官网与下载</a>
-      <span class="mx-2">·</span>
-      <a href="#/rules" class="hover:text-slate-600">社区规则与版权说明</a>
-      <span class="mx-2">·</span>
-      <span>平台不代收任何款项；付费题包由作者站外自行收款并发放兑换码。</span>
+    <main id="app" class="mx-auto max-w-6xl px-4 py-6 sm:py-7"></main>
+    <footer class="mx-auto max-w-6xl border-t border-slate-200/70 px-4 pb-10 pt-5 text-xs text-slate-400">
+      <div class="flex flex-wrap items-center justify-between gap-2">
+        <div class="flex flex-wrap items-center gap-x-2 gap-y-1">
+          <a href="https://tiyouju.com/" class="hover:text-[#0e786f]" target="_blank" rel="noopener">题有据官网与下载</a>
+          <span>·</span>
+          <a href="#/rules" class="hover:text-[#0e786f]">社区规则与版权说明</a>
+          <span>·</span>
+          <span class="hidden sm:inline">快捷键：<kbd class="ql-kbd">/</kbd> 搜索</span>
+        </div>
+        <span>平台不经手任何款项 · 原创付费题包由作者站外收款并核对开通</span>
+      </div>
     </footer>
-    <div id="toast" class="pointer-events-none fixed bottom-5 right-5 z-50"></div>
+    <button type="button" id="tyjBackToTop" class="tyj-back-to-top" aria-label="回到顶部" title="回到顶部">↑ 顶部</button>
+    <div id="toast" class="pointer-events-none fixed bottom-5 right-5 z-50 flex flex-col items-end gap-2"></div>
     <script type="module" src="/src/main.js"></script>
   </body>
 </html>

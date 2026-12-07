@@ -2,6 +2,7 @@ import { Hono } from "hono";
 import type { AppBindings, Env } from "./env.ts";
 import { fail, hit, intParam, nowIso, randomBytes, bytesToBase64Url, rateLimited, readJson, requireUser, text } from "./util.ts";
 import { hasEntitlement, loadPack } from "./packs.ts";
+import { recoveryEnabled, sendRecoveryMail } from "./mail.ts";
 
 export const MIN_PAID_CENTS = 100;
 export const MAX_PRICE_CENTS = 99_900;
@@ -164,6 +165,41 @@ salesRoutes.post("/packs/:id/purchase", async (c) => {
   )
     .bind(pack.id, user.id, pack.author_id, pack.price_cents, note)
     .first<{ id: number }>();
+
+  // 若站点开启邮件且作者绑定了已验证邮箱，则实时推送一条付款提醒，减少买家干等时间。
+  if (recoveryEnabled(c.env)) {
+    const notifyTask = (async () => {
+      const emailRow = await c.env.DB.prepare("SELECT email FROM recovery_emails WHERE user_id = ?")
+        .bind(pack.author_id)
+        .first<{ email: string }>();
+      if (!emailRow?.email) return;
+      const origin = (c.env.RECOVERY_ORIGIN || new URL(c.req.url).origin).replace(/\/$/, "");
+      const yuanStr =
+        pack.price_cents % 100 === 0 ? String(pack.price_cents / 100) : (pack.price_cents / 100).toFixed(2);
+      const buyerLabel = user.display_name ? `${user.display_name} (@${user.username})` : `@${user.username}`;
+      const subject = `【题有据社区】新付款通知：《${pack.title.slice(0, 40)}》`;
+      const bodyText = [
+        `你好，买家 ${buyerLabel} 刚刚提交了付款通知：`,
+        "",
+        `题包：《${pack.title}》`,
+        `标价：¥${yuanStr}`,
+        `买家备注：${note}`,
+        "",
+        `请先在你的微信/支付宝账单确认已到账，再到「我的题包 → 付款通知」一键开通：`,
+        `${origin}/#/me`,
+        "",
+        "（本邮件仅作实时提醒，平台不经手款项；如未收到款请点「没收到」并说明原因。）",
+      ].join("\n");
+      await sendRecoveryMail(c.env, emailRow.email, subject, bodyText);
+    })().catch((err) => {
+      console.error("purchase notify email failed", err);
+    });
+    try {
+      c.executionCtx.waitUntil(notifyTask);
+    } catch {
+      await notifyTask;
+    }
+  }
   return c.json({ id: row!.id, status: "pending" }, 201);
 });
 
@@ -267,4 +303,35 @@ export async function pendingSalesCount(env: Env, authorId: number): Promise<num
     .bind(authorId)
     .first<{ n: number }>();
   return Number(row?.n ?? 0);
+}
+
+/** 作者近期的真实开通口碑（全部已开通笔数 + 近 90 天内平均响应分钟数），用于付费页建立买家信任。 */
+export async function authorFulfillmentStats(
+  env: Env,
+  authorId: number,
+): Promise<{ granted_count: number; avg_grant_minutes: number | null }> {
+  const [totalRow, recent] = await Promise.all([
+    env.DB.prepare("SELECT COUNT(*) AS n FROM purchase_requests WHERE author_id = ? AND status = 'granted'")
+      .bind(authorId)
+      .first<{ n: number }>(),
+    env.DB.prepare(
+      `SELECT created_at, decided_at FROM purchase_requests
+        WHERE author_id = ? AND status = 'granted' AND decided_at IS NOT NULL
+        ORDER BY decided_at DESC LIMIT 60`,
+    )
+      .bind(authorId)
+      .all<{ created_at: string; decided_at: string }>(),
+  ]);
+  const grantedCount = Number(totalRow?.n ?? 0);
+  const cutoff = Date.now() - 90 * 86400 * 1000;
+  const durations: number[] = [];
+  for (const row of recent.results ?? []) {
+    const start = Date.parse(row.created_at);
+    const end = Date.parse(row.decided_at);
+    if (!Number.isFinite(start) || !Number.isFinite(end) || end < start || end < cutoff) continue;
+    durations.push(Math.max(1, Math.round((end - start) / 60_000)));
+  }
+  const avgGrantMinutes =
+    durations.length > 0 ? Math.max(1, Math.round(durations.reduce((a, b) => a + b, 0) / durations.length)) : null;
+  return { granted_count: grantedCount, avg_grant_minutes: avgGrantMinutes };
 }

@@ -44,7 +44,14 @@ function boot({ inspect = {}, merge = {}, records = { records: [] }, exportBody 
   catalog = {
     papers: [{ id: "p-1", title: "高中数学思想导引", filename: "高中数学思想导引.pdf", questions: 512, publications: 500 }],
     folders: [{ id: "t-1", name: "函数与导数", kind: "knowledge", path_label: "知识点 · 函数与导数", questions: 48 }],
-  } } = {}) {
+  },
+  restorePoints = { items: [], max_count: 3, manual_count: 0, total_size: 0, current_db_size: 4 * 1024 * 1024 },
+  restoreCreate = null,
+  restoreConfig = null,
+  restoreInspect = null,
+  restoreRun = null,
+  restoreDelete = null,
+} = {}) {
   const dom = makeDom();
   const calls = [];
   const context = vm.createContext({
@@ -60,6 +67,12 @@ function boot({ inspect = {}, merge = {}, records = { records: [] }, exportBody 
       if (url === "/api/backup/import") return { ok: true, json: async () => merge };
       if (url === "/api/backup/records" && options.method === "POST") return { ok: true, json: async () => ({ removed: { papers: 1, questions: 2, solutions: 3 } }) };
       if (url === "/api/backup/records") return { ok: true, json: async () => records };
+      if (url === "/api/backup/restore-points" && options.method === "POST") return { ok: true, json: async () => (restoreCreate || restorePoints) };
+      if (url === "/api/backup/restore-points") return { ok: true, json: async () => restorePoints };
+      if (url === "/api/backup/restore-points/config") return { ok: true, json: async () => (restoreConfig || restorePoints) };
+      if (url === "/api/backup/restore-points/inspect") return { ok: true, json: async () => (restoreInspect || {}) };
+      if (url === "/api/backup/restore-points/restore") return { ok: true, json: async () => (restoreRun || restorePoints) };
+      if (url === "/api/backup/restore-points/delete") return { ok: true, json: async () => (restoreDelete || restorePoints) };
       return { ok: false, json: async () => ({ error: "不该到这里" }) };
     },
     setTimeout, clearTimeout, console,
@@ -269,6 +282,85 @@ assert.match(html, /<script src="\/static\/library-transfer\.js" defer><\/script
   assert.match(previewText, /包含文件夹：「函数与导数」/);
   assert.match(previewText, /包含：《高中数学思想导引》（48 道题）/);
   assert.match(text(dom.document.getElementById("transferRecords")), /「函数与导数」/);
+}
+
+// 11. 本机轻量还原点：手动创建、上限调整、恢复前核对再确认恢复、两步删除。
+{
+  const pt1 = {
+    id: "rp-20261207-091500-a1b2c3",
+    label: "高三一轮整理前",
+    kind: "manual",
+    created_at: new Date().toISOString(),
+    app_version: "3.3.1",
+    size: 4 * 1024 * 1024,
+    counts: { papers: 10, questions: 420, publications: 400, tags: 85 },
+  };
+  const { dom, calls, window } = boot({
+    restorePoints: { items: [], max_count: 3, manual_count: 0, total_size: 0, current_db_size: 4 * 1024 * 1024 },
+    restoreCreate: { point: pt1, pruned: 0, items: [pt1], max_count: 3, manual_count: 1, total_size: pt1.size, current_db_size: pt1.size },
+    restoreConfig: { pruned: 0, items: [pt1], max_count: 1, manual_count: 1, total_size: pt1.size, current_db_size: pt1.size },
+    restoreInspect: {
+      point: pt1,
+      current_counts: { papers: 11, questions: 450, publications: 420, tags: 90 },
+      schema_compatible: true,
+      incompatible_reason: "",
+    },
+    restoreRun: {
+      restored: pt1,
+      safety_point: { ...pt1, id: "rp-20261207-092000-ffffff", label: "恢复前自动留档", kind: "pre_restore" },
+      counts: pt1.counts,
+      items: [{ ...pt1, id: "rp-20261207-092000-ffffff", label: "恢复前自动留档", kind: "pre_restore" }, pt1],
+      max_count: 1,
+      manual_count: 1,
+      total_size: pt1.size * 2,
+      current_db_size: pt1.size,
+    },
+    restoreDelete: { deleted: pt1.id, freed_bytes: pt1.size, items: [], max_count: 1, manual_count: 0, total_size: 0, current_db_size: pt1.size },
+  });
+  window.LibraryTransfer.mount(dom.document.getElementById("transferSettingsMount"));
+  await new Promise((resolve) => setTimeout(resolve, 0));
+
+  const rpBox = dom.document.getElementById("transferRestorePoints");
+  assert.match(text(dom.document.getElementById("transferSettingsMount")), /本机还原点/, "应显示本机还原点区块");
+  const createRow = rpBox.children.find((child) => child.className === "transfer-rp-create");
+  const labelInput = createRow.children.find((child) => child.tagName === "INPUT");
+  labelInput.value = "高三一轮整理前";
+  labelInput.listeners.input[0]();
+  await find(rpBox, "创建还原点").listeners.click[0]();
+  const createCall = calls.find((call) => call.url === "/api/backup/restore-points" && call.options.method === "POST");
+  assert.deepEqual(JSON.parse(createCall.options.body), { label: "高三一轮整理前" });
+  assert.match(dom.document.getElementById("transferStatusrestore").textContent, /已创建还原点「高三一轮整理前」/);
+
+  // 调整保留上限为 1 份
+  await find(dom.document.getElementById("transferRestorePoints"), "最多 1 份").listeners.click[0]();
+  const cfgCall = calls.find((call) => call.url === "/api/backup/restore-points/config");
+  assert.deepEqual(JSON.parse(cfgCall.options.body), { max_count: 1 });
+  assert.match(dom.document.getElementById("transferStatusrestore").textContent, /最多保留 1 份/);
+
+  // 点击恢复到此点 → 先核对，不直接恢复
+  await find(dom.document.getElementById("transferRestorePoints"), "恢复到此点").listeners.click[0]();
+  assert.equal(calls.filter((call) => call.url === "/api/backup/restore-points/inspect").length, 1);
+  assert.equal(calls.filter((call) => call.url === "/api/backup/restore-points/restore").length, 0);
+  const rpPreview = dom.document.getElementById("transferRestorePreview");
+  const rpPreviewText = text(rpPreview);
+  assert.match(rpPreviewText, /恢复前请核对/);
+  assert.match(rpPreviewText, /恢复前自动留档/);
+  const confirmRestoreBtn = find(rpPreview, "恢复这个还原点");
+  assert.ok(confirmRestoreBtn, "确认按钮应以「恢复」开头并与界面桥人工门禁一致");
+
+  // 确认恢复
+  await confirmRestoreBtn.listeners.click[0]();
+  assert.equal(calls.filter((call) => call.url === "/api/backup/restore-points/restore").length, 1);
+  assert.match(dom.document.getElementById("transferStatusrestore").textContent, /已恢复到「高三一轮整理前」/);
+
+  // 两步删除
+  const delBtn = find(dom.document.getElementById("transferRestorePoints"), "删除");
+  await delBtn.listeners.click[0]();
+  const confirmDel = find(dom.document.getElementById("transferRestorePoints"), "删除此还原点");
+  assert.ok(confirmDel, "删除应先二次确认且按钮以「删除」开头");
+  await confirmDel.listeners.click[0]();
+  assert.equal(calls.filter((call) => call.url === "/api/backup/restore-points/delete").length, 1);
+  assert.match(dom.document.getElementById("transferStatusrestore").textContent, /已删除还原点/);
 }
 
 console.log("设置 → 数据备份与迁移：所有断言通过");

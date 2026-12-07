@@ -1323,6 +1323,10 @@
       currentActiveQuestionId = q.id;
 
       document.getElementById('qlTitleBadge').innerText = `${questionIdentity(q)} · 快速审题 (${quickLookQuestionIndex + 1}/${filteredQuestions.length})`;
+      const prevBtn = document.getElementById('qlPrevBtn');
+      const nextBtn = document.getElementById('qlNextBtn');
+      if (prevBtn) prevBtn.disabled = quickLookQuestionIndex <= 0;
+      if (nextBtn) nextBtn.disabled = quickLookQuestionIndex >= filteredQuestions.length - 1;
       const qlNameEl = document.getElementById('qlNameInput');
       if (qlNameEl) qlNameEl.value = getQuestionDisplayName(q);
       document.getElementById('qlTypeBadge').innerText = q.questionType;

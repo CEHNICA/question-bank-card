@@ -3287,15 +3287,69 @@ if (typeof window !== "undefined" && typeof document !== "undefined") {
     if (restoreFocus) $("reviewFindToggle").focus({ preventScroll: true });
   }
 
+  let reviewFinderKeyIdx = -1;
+  function syncReviewFinderKeyHighlight(nextIdx) {
+    const items = [...($("reviewFindResults")?.querySelectorAll("button[data-question-id]") || [])];
+    if (!items.length) { reviewFinderKeyIdx = -1; return null; }
+    const clamped = ((nextIdx % items.length) + items.length) % items.length;
+    reviewFinderKeyIdx = clamped;
+    items.forEach((btn, idx) => {
+      const active = idx === clamped;
+      btn.classList.toggle("is-key-active", active);
+      btn.setAttribute("aria-selected", active ? "true" : "false");
+    });
+    items[clamped].scrollIntoView({ block: "nearest" });
+    return items[clamped];
+  }
+
   $("reviewFindToggle")?.addEventListener("click", () => {
     if ($("reviewFinderPanel").hidden) openReviewFinder(); else closeReviewFinder(false);
   });
   $("reviewFindClose")?.addEventListener("click", () => closeReviewFinder());
-  $("reviewFindInput")?.addEventListener("input", () => { renderReviewFinder(); saveReviewState(); });
+  $("reviewFindInput")?.addEventListener("input", () => {
+    reviewFinderKeyIdx = -1;
+    renderReviewFinder();
+    saveReviewState();
+  });
   $("reviewFindInput")?.addEventListener("keydown", (event) => {
     if (event.isComposing || event.keyCode === 229) return;
-    if (event.key === "Escape") { event.preventDefault(); closeReviewFinder(); }
-    if (event.key === "Enter") { const first = $("reviewFindResults").querySelector("button[data-question-id]"); if (first) { event.preventDefault(); first.click(); } }
+    if (event.key === "Escape") {
+      event.preventDefault();
+      const input = $("reviewFindInput");
+      if (input?.value) {
+        input.value = "";
+        reviewFinderKeyIdx = -1;
+        renderReviewFinder();
+        saveReviewState();
+      } else {
+        closeReviewFinder();
+      }
+      return;
+    }
+    if (event.key === "ArrowDown") {
+      const hasItems = Boolean($("reviewFindResults")?.querySelector("button[data-question-id]"));
+      if (hasItems) {
+        event.preventDefault();
+        syncReviewFinderKeyHighlight(reviewFinderKeyIdx + 1);
+      }
+      return;
+    }
+    if (event.key === "ArrowUp") {
+      const hasItems = Boolean($("reviewFindResults")?.querySelector("button[data-question-id]"));
+      if (hasItems) {
+        event.preventDefault();
+        syncReviewFinderKeyHighlight(reviewFinderKeyIdx <= 0 ? -1 : reviewFinderKeyIdx - 1);
+      }
+      return;
+    }
+    if (event.key === "Enter") {
+      const items = [...($("reviewFindResults")?.querySelectorAll("button[data-question-id]") || [])];
+      const chosen = (reviewFinderKeyIdx >= 0 && items[reviewFinderKeyIdx]) || items[0] || null;
+      if (chosen) {
+        event.preventDefault();
+        chosen.click();
+      }
+    }
   });
   document.addEventListener("keydown", (event) => {
     if (!(event.ctrlKey || event.metaKey) || event.altKey || event.key.toLowerCase() !== "f"

@@ -17,7 +17,7 @@ import {
   text,
   timingSafeEqual,
 } from "./util.ts";
-import { assertCanSell, authorPayment, parsePriceYuan } from "./sales.ts";
+import { assertCanSell, authorFulfillmentStats, authorPayment, parsePriceYuan } from "./sales.ts";
 import {
   WEBDAV_PREFIX,
   archiveR2ObjectToWebDav,
@@ -69,6 +69,12 @@ type PackRow = {
   size: number;
 };
 
+export type PreviewStats = {
+  answered: number;
+  with_figures: number;
+  tagged: number;
+};
+
 export type CleanPreview = {
   counts: { papers: number; questions: number; tags: number };
   question_types: Record<string, number>;
@@ -76,6 +82,7 @@ export type CleanPreview = {
   samples: { number: unknown; question_type: string; stem: string; options: { key: string; text: string }[]; figures: number }[];
   papers: { title: string; questions: number }[];
   include_originals: boolean;
+  stats?: PreviewStats;
   has_onenote_notes?: boolean;
   onenote_count?: number;
   onenote_preview?: string;
@@ -86,6 +93,19 @@ export type CleanPreview = {
     images_omitted: number;
     notes_locked?: boolean;
   };
+};
+
+export type CardPreview = {
+  sample_stem: string;
+  sample_type: string;
+  sample_number: string;
+  sample_options: { key: string; text: string }[];
+  sample_figures: number;
+  has_onenote_notes: boolean;
+  onenote_count: number;
+  has_onenote_thumb: boolean;
+  tag_count: number;
+  stats: PreviewStats | null;
 };
 
 type ParsedPack = {
@@ -138,6 +158,15 @@ export function cleanPreview(raw: unknown): CleanPreview {
     papers,
     include_originals: Boolean(source.include_originals),
   };
+  if (source.stats && typeof source.stats === "object") {
+    const rawStats = source.stats as Record<string, unknown>;
+    const cap = Math.max(cleaned.counts.questions, 0);
+    cleaned.stats = {
+      answered: Math.min(cap, num(rawStats.answered)),
+      with_figures: Math.min(cap, num(rawStats.with_figures)),
+      tagged: Math.min(cap, num(rawStats.tagged)),
+    };
+  }
   if (Boolean(source.has_onenote_notes)) {
     cleaned.has_onenote_notes = true;
     const noteCount = num(source.onenote_count);
@@ -174,6 +203,78 @@ export function cleanPreview(raw: unknown): CleanPreview {
 export function previewForViewer(preview: CleanPreview | null, showNotes: boolean): CleanPreview | null {
   if (!preview?.single_question || showNotes) return preview;
   return { ...preview, single_question: { ...preview.single_question, onenote_pages: [], notes_locked: Boolean(preview.has_onenote_notes) } };
+}
+
+/** 截断题干摘要时尽量避开 LaTeX 公式内部，避免卡片封面露出半截 `$f(x)=`。 */
+export function trimMathExcerpt(raw: string, maxLen = 220): string {
+  const source = String(raw ?? "").replace(/\r\n/g, "\n").replace(/\n{3,}/g, "\n\n").trim();
+  if (source.length <= maxLen) return source;
+  const mathRe = /\$\$[\s\S]+?\$\$|\\\[[\s\S]+?\\\]|\\\([\s\S]+?\\\)|\$[^$\n]+?\$/g;
+  const spans: [number, number][] = [];
+  for (const match of source.matchAll(mathRe)) {
+    spans.push([match.index!, match.index! + match[0].length]);
+  }
+  let cut = maxLen;
+  for (const [start, end] of spans) {
+    if (start < cut && cut < end) {
+      cut = end <= maxLen + 48 ? end : start;
+      break;
+    }
+  }
+  const head = source.slice(0, Math.max(24, cut)).trimEnd();
+  return head.length < source.length ? `${head}…` : head;
+}
+
+const SAFE_DATA_IMAGE = /^data:image\/(png|jpeg|webp);base64,([A-Za-z0-9+/=]+)$/;
+
+export function pickPublicOneNoteDataUri(
+  preview: CleanPreview | null,
+  options: { priceCents: number; questionCount: number; allowPaidNotes?: boolean },
+): string | null {
+  if (!preview?.has_onenote_notes) return null;
+  const isPaidSingle = options.priceCents > 0 && options.questionCount === 1;
+  if (isPaidSingle && !options.allowPaidNotes) return null;
+  if (typeof preview.onenote_preview === "string" && SAFE_DATA_IMAGE.test(preview.onenote_preview)) {
+    return preview.onenote_preview;
+  }
+  const firstPage = preview.single_question?.onenote_pages?.[0];
+  if (typeof firstPage === "string" && SAFE_DATA_IMAGE.test(firstPage)) {
+    return firstPage;
+  }
+  return null;
+}
+
+/** 从 preview_json 提炼卡片轻量摘要（绝不含答案，付费单题不泄露笔记缩略图）。 */
+export function extractCardPreview(
+  rawPreviewJson: unknown,
+  options: { priceCents: number; questionCount: number },
+): CardPreview {
+  let preview: CleanPreview | null = null;
+  if (typeof rawPreviewJson === "string" && rawPreviewJson) {
+    try {
+      preview = JSON.parse(rawPreviewJson) as CleanPreview;
+    } catch {
+      preview = null;
+    }
+  }
+  const first = preview?.samples?.[0];
+  const isSingle = options.questionCount === 1;
+  const optionsPreview = isSingle && Array.isArray(first?.options)
+    ? first.options.slice(0, 4).map((o) => ({ key: String(o.key || ""), text: trimMathExcerpt(String(o.text || ""), 80) }))
+    : [];
+  const hasThumb = Boolean(pickPublicOneNoteDataUri(preview, options));
+  return {
+    sample_stem: trimMathExcerpt(String(first?.stem || ""), isSingle ? 320 : 210),
+    sample_type: String(first?.question_type || ""),
+    sample_number: first?.number !== undefined && first?.number !== null ? String(first.number) : "",
+    sample_options: optionsPreview,
+    sample_figures: Number(first?.figures || 0),
+    has_onenote_notes: Boolean(preview?.has_onenote_notes),
+    onenote_count: Number(preview?.onenote_count || (preview?.has_onenote_notes ? 1 : 0)),
+    has_onenote_thumb: hasThumb,
+    tag_count: Number(preview?.counts?.tags || preview?.tags?.length || 0),
+    stats: preview?.stats ?? null,
+  };
 }
 
 /** 认出这是题有据桌面版「导出社区题包」打出来的 zip，并取出预览和封面。 */
@@ -655,13 +756,25 @@ export async function verifyDownload(env: Env, token: string): Promise<{ packId:
 export const packRoutes = new Hono<AppBindings>();
 
 packRoutes.get("/packs", async (c) => {
+  const user = c.get("user");
   const q = text(c.req.query("q"), 60);
   const stage = text(c.req.query("stage"), 10);
   const subject = text(c.req.query("subject"), 20);
   const year = intParam(c.req.query("year"), 0, 0, 3000);
   const tag = text(c.req.query("tag"), 60);
   const price = c.req.query("price");
-  const sort = c.req.query("sort") === "popular" ? "p.downloads DESC, p.created_at DESC" : "p.created_at DESC";
+  const kind = c.req.query("kind"); // "single" | "pack" | ""
+  const onenote = c.req.query("onenote") === "1";
+  const original = c.req.query("original") === "1";
+  const following = c.req.query("following") === "1";
+  const bookmarked = c.req.query("bookmarked") === "1";
+  const sortParam = c.req.query("sort") || "new";
+  const sort =
+    sortParam === "popular"
+      ? "p.downloads DESC, p.created_at DESC"
+      : sortParam === "bookmarked"
+        ? "bookmark_count DESC, p.downloads DESC, p.created_at DESC"
+        : "p.created_at DESC";
   const page = intParam(c.req.query("page"), 1, 1, 1000);
   const pageSize = 24;
   const where = ["p.status = 'approved'"];
@@ -688,30 +801,105 @@ packRoutes.get("/packs", async (c) => {
   }
   if (price === "free") where.push("p.price_cents = 0");
   if (price === "paid") where.push("p.price_cents > 0");
+  if (kind === "single") where.push("p.question_count = 1");
+  if (kind === "pack") where.push("p.question_count != 1");
+  if (onenote) where.push(`v.preview_json LIKE '%"has_onenote_notes":true%'`);
+  if (original) where.push("p.originality = 'original'");
+  if (following) {
+    if (!user) {
+      where.push("1 = 0");
+    } else {
+      where.push("EXISTS (SELECT 1 FROM user_follows f WHERE f.follower_id = ? AND f.author_id = p.author_id)");
+      params.push(user.id);
+    }
+  }
+  if (bookmarked) {
+    if (!user) {
+      where.push("1 = 0");
+    } else {
+      where.push("EXISTS (SELECT 1 FROM pack_bookmarks b WHERE b.user_id = ? AND b.pack_id = p.id)");
+      params.push(user.id);
+    }
+  }
   const clause = where.join(" AND ");
+  const viewerId = user?.id ?? 0;
   const rows = await c.env.DB.prepare(
     `SELECT p.id, p.title, p.stage, p.subject, p.year, p.tags_text, p.price_cents, p.originality, p.question_count,
             p.paper_count, p.downloads, p.created_at, p.cover_key IS NOT NULL AS has_cover,
             CASE WHEN v.preview_json LIKE '%"has_onenote_notes":true%' THEN 1 ELSE 0 END AS has_onenote_notes,
-            u.username AS author_username, u.display_name AS author_name
+            v.preview_json,
+            u.username AS author_username, u.display_name AS author_name, u.trusted_author AS author_trusted,
+            (SELECT COUNT(*) FROM pack_bookmarks b WHERE b.pack_id = p.id) AS bookmark_count,
+            (SELECT COUNT(*) FROM pack_comments cm WHERE cm.pack_id = p.id AND cm.status = 'visible') AS comment_count,
+            CASE WHEN ? > 0 AND EXISTS (SELECT 1 FROM pack_bookmarks b2 WHERE b2.pack_id = p.id AND b2.user_id = ?) THEN 1 ELSE 0 END AS bookmarked
        FROM packs p
        JOIN users u ON u.id = p.author_id
        LEFT JOIN pack_previews v ON v.pack_id = p.id
       WHERE ${clause}
       ORDER BY ${sort} LIMIT ? OFFSET ?`,
   )
-    .bind(...params, pageSize + 1, (page - 1) * pageSize)
-    .all();
-  const results = rows.results ?? [];
-  const facets = await c.env.DB.prepare(
-    `SELECT stage, subject, year, COUNT(*) AS n FROM packs WHERE status = 'approved'
-      GROUP BY stage, subject, year`,
-  ).all();
+    .bind(viewerId, viewerId, ...params, pageSize + 1, (page - 1) * pageSize)
+    .all<Record<string, unknown>>();
+  const rawResults = rows.results ?? [];
+  const packs = rawResults.slice(0, pageSize).map((row) => {
+    const { preview_json: rawPreview, ...rest } = row;
+    const cardPreview = extractCardPreview(rawPreview, {
+      priceCents: Number(row.price_cents || 0),
+      questionCount: Number(row.question_count || 0),
+    });
+    return {
+      ...rest,
+      author_trusted: Boolean(row.author_trusted),
+      bookmarked: Boolean(row.bookmarked),
+      bookmark_count: Number(row.bookmark_count || 0),
+      comment_count: Number(row.comment_count || 0),
+      is_single: Number(row.question_count || 0) === 1,
+      card_preview: cardPreview,
+    };
+  });
+  const [facets, kindRow, tagRows] = await Promise.all([
+    c.env.DB.prepare(
+      `SELECT stage, subject, year, COUNT(*) AS n FROM packs WHERE status = 'approved'
+        GROUP BY stage, subject, year`,
+    ).all(),
+    c.env.DB.prepare(
+      `SELECT COUNT(*) AS all_count,
+              SUM(CASE WHEN p.question_count = 1 THEN 1 ELSE 0 END) AS single_count,
+              SUM(CASE WHEN p.question_count != 1 THEN 1 ELSE 0 END) AS pack_count,
+              SUM(CASE WHEN v.preview_json LIKE '%"has_onenote_notes":true%' THEN 1 ELSE 0 END) AS onenote_count,
+              SUM(CASE WHEN p.originality = 'original' THEN 1 ELSE 0 END) AS original_count
+         FROM packs p LEFT JOIN pack_previews v ON v.pack_id = p.id
+        WHERE p.status = 'approved'`,
+    ).first<Record<string, number | null>>(),
+    c.env.DB.prepare("SELECT tags_text FROM packs WHERE status = 'approved' AND tags_text != '' ORDER BY downloads DESC, created_at DESC LIMIT 300")
+      .all<{ tags_text: string }>(),
+  ]);
+  const tagCounts = new Map<string, number>();
+  for (const row of tagRows.results ?? []) {
+    for (const rawTag of String(row.tags_text || "").split(",")) {
+      const cleanedTag = rawTag.trim();
+      if (!cleanedTag) continue;
+      tagCounts.set(cleanedTag, (tagCounts.get(cleanedTag) || 0) + 1);
+    }
+  }
+  const hotTags = [...tagCounts.entries()]
+    .sort((a, b) => b[1] - a[1] || a[0].localeCompare(b[0], "zh-CN"))
+    .slice(0, 12)
+    .map(([name, count]) => ({ name, count }));
+
   return c.json({
-    packs: results.slice(0, pageSize),
-    has_more: results.length > pageSize,
+    packs,
+    has_more: rawResults.length > pageSize,
     page,
     facets: facets.results ?? [],
+    kind_counts: {
+      all: Number(kindRow?.all_count ?? 0),
+      single: Number(kindRow?.single_count ?? 0),
+      pack: Number(kindRow?.pack_count ?? 0),
+      onenote: Number(kindRow?.onenote_count ?? 0),
+      original: Number(kindRow?.original_count ?? 0),
+    },
+    hot_tags: hotTags,
   });
 });
 
@@ -725,17 +913,19 @@ async function insertPackRecord(
     r2Key: string;
     coverKey: string | null;
     size: number;
-    status: "uploading" | "pending";
+    status: "uploading" | "pending" | "approved";
+    reviewNote?: string;
+    reviewedAt?: string | null;
   },
 ) {
-  const { id, userId, meta, preview, r2Key, coverKey, size, status } = params;
+  const { id, userId, meta, preview, r2Key, coverKey, size, status, reviewNote = "", reviewedAt = null } = params;
   const tagNames = meta.tags.length ? meta.tags : preview.tags.slice(0, 8).map((tag) => tag.name);
   await env.DB.batch([
     env.DB.prepare(
       `INSERT INTO packs (id, author_id, title, description, stage, subject, year, tags_text, price_cents,
-                          originality, status, r2_key, cover_key, size, question_count, paper_count,
-                          include_originals, rights_confirmed_at)
-       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+                          originality, status, review_note, reviewed_at, r2_key, cover_key, size, question_count,
+                          paper_count, include_originals, rights_confirmed_at)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
     ).bind(
       id,
       userId,
@@ -748,6 +938,8 @@ async function insertPackRecord(
       meta.price,
       meta.originality,
       status,
+      reviewNote,
+      reviewedAt,
       r2Key,
       coverKey,
       size,
@@ -883,11 +1075,22 @@ packRoutes.put("/packs/:id/bundle", async (c) => {
     fail(400, "题包流式写入失败，请重新上传。");
   }
 
-  await c.env.DB.prepare("UPDATE packs SET status = 'pending', updated_at = ? WHERE id = ? AND status = 'uploading'")
-    .bind(nowIso(), pack.id)
-    .run();
+  const autoApprove = Boolean(user.trusted_author) && !pack.include_originals;
+  const nextStatus = autoApprove ? "approved" : "pending";
+  const now = nowIso();
+  if (autoApprove) {
+    await c.env.DB.prepare(
+      "UPDATE packs SET status = 'approved', review_note = '可信作者免审直发', reviewed_at = ?, updated_at = ? WHERE id = ? AND status = 'uploading'",
+    )
+      .bind(now, now, pack.id)
+      .run();
+  } else {
+    await c.env.DB.prepare("UPDATE packs SET status = 'pending', updated_at = ? WHERE id = ? AND status = 'uploading'")
+      .bind(now, pack.id)
+      .run();
+  }
   if (user.role !== "admin") await hit(c.env, uploadRateKey(user.id));
-  return c.json({ id: pack.id, status: "pending" });
+  return c.json({ id: pack.id, status: nextStatus });
 });
 
 packRoutes.post("/packs", async (c) => {
@@ -942,6 +1145,8 @@ packRoutes.post("/packs", async (c) => {
     coverKey = `covers/${id}.${parsed.cover.ext}`;
     await c.env.PACKS.put(coverKey, parsed.cover.bytes, { httpMetadata: { contentType: parsed.cover.contentType } });
   }
+  const autoApprove = Boolean(user.trusted_author) && !parsed.preview.include_originals;
+  const initialStatus = autoApprove ? "approved" : "pending";
   try {
     await insertPackRecord(c.env, {
       id,
@@ -951,20 +1156,24 @@ packRoutes.post("/packs", async (c) => {
       r2Key,
       coverKey,
       size: bytes.byteLength,
-      status: "pending",
+      status: initialStatus,
+      reviewNote: autoApprove ? "可信作者免审直发" : "",
+      reviewedAt: autoApprove ? nowIso() : null,
     });
   } catch (error) {
     await deleteStoredObjects(c.env, [r2Key, coverKey]).catch(() => null);
     throw error;
   }
   if (user.role !== "admin") await hit(c.env, uploadRateKey(user.id));
-  return c.json({ id, status: "pending" }, 201);
+  return c.json({ id, status: initialStatus }, 201);
 });
 
 packRoutes.get("/packs/:id", async (c) => {
   const user = c.get("user");
   const row = await c.env.DB.prepare(
-    `SELECT p.*, u.username AS author_username, u.display_name AS author_name, v.preview_json
+    `SELECT p.*, u.username AS author_username, u.display_name AS author_name,
+            u.bio AS author_bio, u.specialty_tags AS author_specialty_tags, u.trusted_author AS author_trusted,
+            v.preview_json
        FROM packs p JOIN users u ON u.id = p.author_id
        LEFT JOIN pack_previews v ON v.pack_id = p.id
       WHERE p.id = ?`,
@@ -976,14 +1185,35 @@ packRoutes.get("/packs/:id", async (c) => {
   if (row.status !== "approved" && !manage) fail(404, "没有这份题包。");
   const owned = user ? manage || (await hasEntitlement(c.env, user.id, row.id)) : false;
   const buyers = manage ? await packBuyerCount(c.env, row.id) : undefined;
-  const posts = await c.env.DB.prepare(
-    `SELECT p.id, p.title, p.like_count, p.comment_count, p.created_at, u.username AS author_username,
-            u.display_name AS author_name
-       FROM posts p JOIN users u ON u.id = p.author_id
-      WHERE p.pack_id = ? AND p.status = 'visible' ORDER BY p.created_at DESC LIMIT 20`,
-  )
-    .bind(row.id)
-    .all();
+  const [posts, packComments, bookmarkRow, viewerBookmark, followerRow, viewerFollow, fulfillment] = await Promise.all([
+    c.env.DB.prepare(
+      `SELECT p.id, p.title, p.like_count, p.comment_count, p.created_at, u.username AS author_username,
+              u.display_name AS author_name
+         FROM posts p JOIN users u ON u.id = p.author_id
+        WHERE p.pack_id = ? AND p.status = 'visible' ORDER BY p.created_at DESC LIMIT 20`,
+    )
+      .bind(row.id)
+      .all(),
+    c.env.DB.prepare(
+      `SELECT cm.id, cm.kind, cm.body, cm.created_at, cm.author_id,
+              u.username AS author_username, u.display_name AS author_name, u.trusted_author AS author_trusted
+         FROM pack_comments cm JOIN users u ON u.id = cm.author_id
+        WHERE cm.pack_id = ? AND cm.status = 'visible' ORDER BY cm.created_at DESC LIMIT 200`,
+    )
+      .bind(row.id)
+      .all(),
+    c.env.DB.prepare("SELECT COUNT(*) AS n FROM pack_bookmarks WHERE pack_id = ?").bind(row.id).first<{ n: number }>(),
+    user
+      ? c.env.DB.prepare("SELECT 1 AS ok FROM pack_bookmarks WHERE user_id = ? AND pack_id = ?").bind(user.id, row.id).first()
+      : Promise.resolve(null),
+    c.env.DB.prepare("SELECT COUNT(*) AS n FROM user_follows WHERE author_id = ?").bind(row.author_id).first<{ n: number }>(),
+    user && user.id !== row.author_id
+      ? c.env.DB.prepare("SELECT 1 AS ok FROM user_follows WHERE follower_id = ? AND author_id = ?")
+          .bind(user.id, row.author_id)
+          .first()
+      : Promise.resolve(null),
+    authorFulfillmentStats(c.env, row.author_id),
+  ]);
   const paid = row.price_cents > 0;
   let payment = null;
   let myRequest = null;
@@ -998,7 +1228,16 @@ packRoutes.get("/packs/:id", async (c) => {
         .bind(user.id, row.id)
         .first()) ?? null;
   }
-  const { preview_json: previewJson, r2_key: _r2, cold_key: _cold, rights_confirmed_at: _rights, ...rest } = row;
+  const {
+    preview_json: previewJson,
+    r2_key: _r2,
+    cold_key: _cold,
+    rights_confirmed_at: _rights,
+    author_bio: authorBio,
+    author_specialty_tags: authorSpecialtyTags,
+    author_trusted: authorTrusted,
+    ...rest
+  } = row;
   return c.json({
     pack: {
       ...rest,
@@ -1006,19 +1245,144 @@ packRoutes.get("/packs/:id", async (c) => {
       has_cover: Boolean(row.cover_key),
       r2_purged_at: row.r2_purged_at ?? null,
       buyers,
+      bookmark_count: Number(bookmarkRow?.n ?? 0),
       review_note: manage ? row.review_note : undefined,
       reviewed_by: undefined,
+    },
+    author: {
+      username: row.author_username,
+      display_name: row.author_name || row.author_username,
+      bio: String(authorBio || ""),
+      specialty_tags: String(authorSpecialtyTags || ""),
+      trusted_author: Boolean(authorTrusted),
+      follower_count: Number(followerRow?.n ?? 0),
+      granted_count: fulfillment.granted_count,
+      avg_grant_minutes: fulfillment.avg_grant_minutes,
     },
     preview: previewForViewer(previewJson ? JSON.parse(String(previewJson)) : null, !paid || owned),
     viewer: {
       can_manage: manage,
       owned,
       can_download: !row.r2_purged_at && row.status === "approved" && (!paid || owned),
+      bookmarked: Boolean(viewerBookmark),
+      following_author: Boolean(viewerFollow),
     },
     payment,
     my_request: myRequest,
     posts: posts.results ?? [],
+    comments: (packComments.results ?? []).map((cm) => ({
+      ...cm,
+      author_trusted: Boolean((cm as Record<string, unknown>).author_trusted),
+    })),
   });
+});
+
+packRoutes.get("/packs/:id/onenote-thumb", async (c) => {
+  const user = c.get("user");
+  const row = await c.env.DB.prepare(
+    `SELECT p.id, p.author_id, p.status, p.price_cents, p.question_count, v.preview_json
+       FROM packs p LEFT JOIN pack_previews v ON v.pack_id = p.id
+      WHERE p.id = ?`,
+  )
+    .bind(c.req.param("id"))
+    .first<{
+      id: string;
+      author_id: number;
+      status: string;
+      price_cents: number;
+      question_count: number;
+      preview_json: string | null;
+    }>();
+  if (!row || !row.preview_json) fail(404, "没有板书预览。");
+  const manage = Boolean(user && !user.banned_at && (user.role === "admin" || user.id === row.author_id));
+  if (row.status !== "approved" && !manage) fail(404, "没有板书预览。");
+  const owned = user ? manage || (await hasEntitlement(c.env, user.id, row.id)) : false;
+  let parsed: CleanPreview | null = null;
+  try {
+    parsed = JSON.parse(row.preview_json) as CleanPreview;
+  } catch {
+    parsed = null;
+  }
+  const uri = pickPublicOneNoteDataUri(parsed, {
+    priceCents: row.price_cents,
+    questionCount: row.question_count,
+    allowPaidNotes: owned,
+  });
+  if (!uri) fail(404, "没有板书预览。");
+  const match = SAFE_DATA_IMAGE.exec(uri);
+  if (!match) fail(404, "没有板书预览。");
+  const binary = atob(match[2]);
+  const bytes = new Uint8Array(binary.length);
+  for (let i = 0; i < binary.length; i++) bytes[i] = binary.charCodeAt(i);
+  const isPublic = row.status === "approved" && !(row.price_cents > 0 && row.question_count === 1);
+  return new Response(bytes, {
+    headers: {
+      "Content-Type": `image/${match[1]}`,
+      "Cache-Control": isPublic ? "public, max-age=3600" : "private, no-store",
+      "X-Content-Type-Options": "nosniff",
+    },
+  });
+});
+
+packRoutes.post("/packs/:id/bookmark", async (c) => {
+  const user = requireUser(c);
+  const pack = await loadPack(c.env, c.req.param("id"));
+  if (!pack || pack.status !== "approved") fail(404, "没有这份题包。");
+  const existing = await c.env.DB.prepare("SELECT 1 AS ok FROM pack_bookmarks WHERE user_id = ? AND pack_id = ?")
+    .bind(user.id, pack.id)
+    .first();
+  if (existing) {
+    await c.env.DB.prepare("DELETE FROM pack_bookmarks WHERE user_id = ? AND pack_id = ?")
+      .bind(user.id, pack.id)
+      .run();
+  } else {
+    await c.env.DB.prepare("INSERT OR IGNORE INTO pack_bookmarks (user_id, pack_id) VALUES (?, ?)")
+      .bind(user.id, pack.id)
+      .run();
+  }
+  const countRow = await c.env.DB.prepare("SELECT COUNT(*) AS n FROM pack_bookmarks WHERE pack_id = ?")
+    .bind(pack.id)
+    .first<{ n: number }>();
+  return c.json({ bookmarked: !existing, bookmark_count: Number(countRow?.n ?? 0) });
+});
+
+packRoutes.post("/packs/:id/comments", async (c) => {
+  const user = requireUser(c);
+  const pack = await loadPack(c.env, c.req.param("id"));
+  if (!pack || pack.status !== "approved") fail(404, "没有这份题包。");
+  const limiterKey = `pack-comment:${user.id}`;
+  if (await rateLimited(c.env, limiterKey, 30, 3600 * 1000)) {
+    fail(429, "留言发得太快了，休息一会儿再来。");
+  }
+  const body = await readJson(c);
+  const content = text(body.body, 2000);
+  if (content.length < 2) fail(400, "留言至少写 2 个字。");
+  const kind = body.kind === "errata" ? "errata" : "comment";
+  const row = await c.env.DB.prepare(
+    "INSERT INTO pack_comments (pack_id, author_id, kind, body) VALUES (?, ?, ?, ?) RETURNING id, created_at",
+  )
+    .bind(pack.id, user.id, kind, content)
+    .first<{ id: number; created_at: string }>();
+  await hit(c.env, limiterKey);
+  return c.json({ id: row!.id, kind, created_at: row!.created_at }, 201);
+});
+
+packRoutes.delete("/pack-comments/:id", async (c) => {
+  const user = requireUser(c);
+  const id = intParam(c.req.param("id"), 0, 0, Number.MAX_SAFE_INTEGER);
+  const row = await c.env.DB.prepare(
+    `SELECT cm.id, cm.author_id, p.author_id AS pack_author_id
+       FROM pack_comments cm JOIN packs p ON p.id = cm.pack_id
+      WHERE cm.id = ? AND cm.status = 'visible'`,
+  )
+    .bind(id)
+    .first<{ id: number; author_id: number; pack_author_id: number }>();
+  if (!row) fail(404, "没有这条留言。");
+  if (user.role !== "admin" && user.id !== row.author_id && user.id !== row.pack_author_id) {
+    fail(403, "只能删除自己发表的留言或自己题包下的留言。");
+  }
+  await c.env.DB.prepare("UPDATE pack_comments SET status = 'hidden' WHERE id = ?").bind(id).run();
+  return c.json({ ok: true });
 });
 
 packRoutes.get("/packs/:id/cover", async (c) => {
@@ -1222,3 +1586,94 @@ packRoutes.post("/packs/:id/report", async (c) => {
   if (!pack) fail(404, "没有这份题包。");
   return fileReport(c, "pack", pack.id);
 });
+
+function escapeHtmlAttr(value: string): string {
+  return String(value ?? "")
+    .replace(/&/g, "&amp;")
+    .replace(/</g, "&lt;")
+    .replace(/>/g, "&gt;")
+    .replace(/"/g, "&quot;")
+    .replace(/'/g, "&#39;");
+}
+
+/** 微信/QQ/搜索引擎友好的短链分享落地页（/p/:id），附带 OG 卡片元数据并无缝跳转到 SPA 详情页。 */
+export async function renderPackSharePage(c: AppContext, packId: string): Promise<Response> {
+  const siteName = c.env.SITE_NAME || "题有据社区";
+  const origin = new URL(c.req.url).origin;
+  const row = await c.env.DB.prepare(
+    `SELECT p.id, p.title, p.description, p.stage, p.subject, p.year, p.price_cents, p.originality,
+            p.question_count, p.cover_key IS NOT NULL AS has_cover, v.preview_json,
+            u.username AS author_username, u.display_name AS author_name
+       FROM packs p JOIN users u ON u.id = p.author_id
+       LEFT JOIN pack_previews v ON v.pack_id = p.id
+      WHERE p.id = ? AND p.status = 'approved'`,
+  )
+    .bind(packId)
+    .first<Record<string, unknown>>();
+  if (!row) {
+    return new Response(
+      `<!doctype html><html lang="zh-CN"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>内容不存在 · ${escapeHtmlAttr(siteName)}</title></head><body style="font-family:system-ui,sans-serif;max-width:560px;margin:64px auto;padding:0 20px;color:#334155"><h1>没有找到这份题包或好题</h1><p>它可能还在审核中，或已被作者撤回。</p><p><a href="/">回到${escapeHtmlAttr(siteName)}首页</a></p></body></html>`,
+      { status: 404, headers: { "Content-Type": "text/html; charset=utf-8", "Cache-Control": "no-store" } },
+    );
+  }
+  const id = String(row.id);
+  const title = String(row.title || "精选数学题包");
+  const author = String(row.author_name || row.author_username || "");
+  const qCount = Number(row.question_count || 0);
+  const priceCents = Number(row.price_cents || 0);
+  const card = extractCardPreview(row.preview_json, { priceCents, questionCount: qCount });
+  const badges = [
+    row.stage ? String(row.stage) : "",
+    qCount === 1 ? "精选单题" : `${qCount} 道结构化数学题`,
+    card.has_onenote_notes ? "含 OneNote 思路" : "",
+    row.originality === "original" ? "原创" : "",
+    priceCents > 0 ? `¥${priceCents % 100 === 0 ? priceCents / 100 : (priceCents / 100).toFixed(2)}` : "免费",
+  ].filter(Boolean);
+  const summaryBody = String(row.description || "").replace(/\s+/g, " ").trim() || card.sample_stem;
+  const desc = `${badges.join(" · ")}${author ? ` · ${author} 分享` : ""}${summaryBody ? ` — ${summaryBody.slice(0, 120)}` : ""}`;
+  const ogTitle = `${title} · ${siteName}`;
+  const ogUrl = `${origin}/p/${encodeURIComponent(id)}`;
+  const ogImage = row.has_cover
+    ? `${origin}/api/packs/${encodeURIComponent(id)}/cover`
+    : card.has_onenote_thumb
+      ? `${origin}/api/packs/${encodeURIComponent(id)}/onenote-thumb`
+      : `${origin}/app-icon.png?v=2`;
+  const targetHash = `/#/pack/${encodeURIComponent(id)}`;
+  const safeJsId = JSON.stringify(id).replace(/</g, "\\u003c");
+  const html = `<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>${escapeHtmlAttr(ogTitle)}</title>
+  <meta name="description" content="${escapeHtmlAttr(desc)}" />
+  <meta property="og:type" content="article" />
+  <meta property="og:site_name" content="${escapeHtmlAttr(siteName)}" />
+  <meta property="og:title" content="${escapeHtmlAttr(title)}" />
+  <meta property="og:description" content="${escapeHtmlAttr(desc)}" />
+  <meta property="og:url" content="${escapeHtmlAttr(ogUrl)}" />
+  <meta property="og:image" content="${escapeHtmlAttr(ogImage)}" />
+  <meta name="twitter:card" content="summary_large_image" />
+  <meta name="twitter:title" content="${escapeHtmlAttr(title)}" />
+  <meta name="twitter:description" content="${escapeHtmlAttr(desc)}" />
+  <meta name="twitter:image" content="${escapeHtmlAttr(ogImage)}" />
+  <noscript><meta http-equiv="refresh" content="0;url=${escapeHtmlAttr(targetHash)}" /></noscript>
+  <script>location.replace("/#/pack/" + encodeURIComponent(${safeJsId}));</script>
+</head>
+<body style="margin:0;background:#f5f7f9;font-family:system-ui,-apple-system,sans-serif;color:#1e293b">
+  <main style="max-width:600px;margin:48px auto;padding:24px;background:#fff;border-radius:16px;border:1px solid #e2e8f0">
+    <p style="font-size:12px;color:#0e786f;font-weight:600;margin:0 0 8px">${escapeHtmlAttr(siteName)} · ${escapeHtmlAttr(badges.join(" · "))}</p>
+    <h1 style="font-size:20px;margin:0 0 10px;line-height:1.45">${escapeHtmlAttr(title)}</h1>
+    <p style="font-size:14px;color:#475569;line-height:1.7;margin:0 0 18px">${escapeHtmlAttr(desc)}</p>
+    <a href="${escapeHtmlAttr(targetHash)}" style="display:inline-block;padding:10px 18px;border-radius:10px;background:#0e786f;color:#fff;text-decoration:none;font-size:14px;font-weight:500">正在打开详情页，如未跳转请点击这里</a>
+  </main>
+</body>
+</html>`;
+  return new Response(html, {
+    status: 200,
+    headers: {
+      "Content-Type": "text/html; charset=utf-8",
+      "Cache-Control": "public, max-age=300",
+    },
+  });
+}

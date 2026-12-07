@@ -4372,7 +4372,7 @@
     const EAGLE_PREF_LEADS = {
       general: '配置整卷自动切题、看图读题和生成答案所用的服务。',
       display: '控制默认导出目录和题面整理显示，改动只影响这台电脑。',
-      transfer: '备份打包到本机 data/backups/；导回只增不减，不删原有题库。',
+      transfer: '支持本机轻量还原点与手动导出到自选文件夹；合并恢复只增不减，不删原有题库。',
       help: '常用快捷键、工作台使用指南与完整练习入口。',
       about: '查看软件版本、开源代码地址和官网自动更新状态。'
     };
@@ -16945,7 +16945,7 @@
           }
         }
 
-        // 审题模式下的左右箭头切换
+        // 审题模式下的快捷键：左右箭头切题、B 切换试题篮、F 切换收藏
         const qlModal = document.getElementById('quickLookModal');
         if (qlModal && !qlModal.classList.contains('hidden')) {
           if (!e.shiftKey && !e.ctrlKey && !e.altKey && e.key === 'ArrowLeft') {
@@ -16957,6 +16957,19 @@
             e.preventDefault();
             navQuickLook(1);
             return;
+          }
+          if (!e.shiftKey && !e.ctrlKey && !e.altKey && !e.metaKey) {
+            const lower = String(e.key || '').toLowerCase();
+            if (lower === 'b' && typeof toggleBasketFromQuickLook === 'function') {
+              e.preventDefault();
+              toggleBasketFromQuickLook();
+              return;
+            }
+            if (lower === 'f' && typeof toggleFavoriteFromQuickLook === 'function') {
+              e.preventDefault();
+              toggleFavoriteFromQuickLook();
+              return;
+            }
           }
         }
 

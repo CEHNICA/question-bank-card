@@ -347,7 +347,11 @@
       const activePage = pages[pos] || pages[0];
       pageIdx = activePage.page_idx;
 
-      if (indicator) indicator.textContent = `第 ${pos + 1} / ${pages.length} 页`;
+      if (indicator) {
+        indicator.textContent = `第 ${pos + 1} / ${pages.length} 页`;
+        indicator.classList?.toggle?.("is-jumpable", pages.length > 1);
+        indicator.title = pages.length > 1 ? "点击输入页码快速跳转" : "";
+      }
       if (prevBtn) prevBtn.disabled = pos <= 0;
       if (nextBtn) nextBtn.disabled = pos >= pages.length - 1;
       if (cutBtn) cutBtn.disabled = false;
@@ -476,6 +480,46 @@
         const pos = pages.findIndex((p) => p.page_idx === pageIdx);
         if (pos >= 0 && pos < pages.length - 1) setPage(pos + 1);
       });
+      const indicatorEl = $("splitPageIndicator");
+      if (indicatorEl && typeof indicatorEl.addEventListener === "function") {
+        indicatorEl.addEventListener("click", () => {
+          const paper = getPaper();
+          const pages = Array.isArray(paper?.pages) ? paper.pages : [];
+          if (pages.length <= 1 || indicatorEl.querySelector?.("input")) return;
+          const curPos = Math.max(0, pages.findIndex((p) => p.page_idx === pageIdx));
+          const input = el("input", "split-page-jump-input");
+          input.type = "number";
+          input.min = "1";
+          input.max = String(pages.length);
+          input.value = String(curPos + 1);
+          input.setAttribute("aria-label", `跳转到第几页（共 ${pages.length} 页）`);
+          let committed = false;
+          const finish = (apply) => {
+            if (committed) return;
+            committed = true;
+            const raw = Number.parseInt(input.value, 10);
+            if (apply && Number.isFinite(raw)) {
+              setPage(Math.max(0, Math.min(pages.length - 1, raw - 1)));
+            } else {
+              renderCanvas();
+            }
+          };
+          input.addEventListener("keydown", (ev) => {
+            ev.stopPropagation();
+            if (ev.key === "Enter") {
+              ev.preventDefault();
+              finish(true);
+            } else if (ev.key === "Escape") {
+              ev.preventDefault();
+              finish(false);
+            }
+          });
+          input.addEventListener("blur", () => finish(true));
+          indicatorEl.replaceChildren(input);
+          input.focus();
+          input.select();
+        });
+      }
       $("splitZoomOut")?.addEventListener("click", () => {
         zoom = Math.max(0.6, Math.round((zoom - 0.15) * 100) / 100);
         renderCanvas();

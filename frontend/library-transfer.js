@@ -10,6 +10,8 @@
   let host = null, busy = false, chosen = "", pending = null;
   let exportMode = "all", catalogData = null, catalogLoading = false, catalogError = "";
   let selectedPapers = new Set(), selectedFolders = new Set();
+  let restoreData = null, restoreLoading = false, restoreError = "";
+  let restoreLabelDraft = "", pendingRestore = null, pendingDeleteId = "";
 
   function el(tag, className = "", text) {
     const node = document.createElement(tag);
@@ -66,6 +68,353 @@
     const year = date.getFullYear() === now.getFullYear() ? "" : `${date.getFullYear()} 年`;
     if (days < 30) return `${days} 天前 · ${year}${stamp}`;
     return `${year}${stamp}`;
+  }
+
+  // ---- 本机轻量还原点 -----------------------------------------------
+
+  function applyRestorePayload(body) {
+    if (!body || typeof body !== "object") return;
+    restoreData = {
+      items: Array.isArray(body.items) ? body.items : [],
+      max_count: Number(body.max_count) || 3,
+      manual_count: Number(body.manual_count) || 0,
+      total_size: Number(body.total_size) || 0,
+      current_db_size: Number(body.current_db_size) || 0,
+    };
+  }
+
+  async function loadRestorePoints() {
+    if (restoreLoading) return;
+    restoreLoading = true;
+    restoreError = "";
+    renderRestorePoints();
+    try {
+      const body = await json("/api/backup/restore-points");
+      applyRestorePayload(body);
+    } catch (error) {
+      restoreError = error.message || "本机还原点暂时读不出来。";
+    } finally {
+      restoreLoading = false;
+      renderRestorePoints();
+    }
+  }
+
+  function renderRestorePoints() {
+    const box = $("transferRestorePoints");
+    if (!box) return;
+    box.replaceChildren();
+
+    const createRow = el("div", "transfer-rp-create");
+    const input = el("input", "transfer-rp-input");
+    input.type = "text";
+    input.maxLength = 40;
+    input.placeholder = "备注（可选，如：高三一轮整理前）";
+    input.value = restoreLabelDraft;
+    input.disabled = busy;
+    input.setAttribute("aria-label", "还原点备注");
+    input.addEventListener("input", () => {
+      restoreLabelDraft = input.value || "";
+    });
+
+    const createBtn = el("button", "button button-primary button-small", "创建还原点");
+    createBtn.type = "button";
+    createBtn.disabled = busy;
+    createBtn.addEventListener("click", async () => {
+      if (busy) return;
+      busy = true;
+      renderRestorePoints();
+      status("restore", "正在创建轻量数据库还原点…", false);
+      try {
+        const body = await post("/api/backup/restore-points", { label: (restoreLabelDraft || "").trim() });
+        restoreLabelDraft = "";
+        pendingRestore = null;
+        pendingDeleteId = "";
+        applyRestorePayload(body);
+        renderRestorePreview();
+        const pt = body.point || {};
+        const cnt = pt.counts || {};
+        const prunedNote = body.pruned ? `，已自动清理 ${body.pruned} 个超出上限的旧点` : "";
+        status(
+          "restore",
+          `已创建还原点「${pt.label || "手动还原点"}」：${cnt.papers || 0} 套卷子、${cnt.questions || 0} 道题，${megabytes(pt.size)}${prunedNote}。`,
+          false,
+        );
+      } catch (error) {
+        status("restore", error.message, true);
+      } finally {
+        busy = false;
+        renderRestorePoints();
+      }
+    });
+    createRow.append(input, createBtn);
+    box.append(createRow);
+
+    const currentMax = restoreData?.max_count || 3;
+    const capRow = el("div", "transfer-rp-cap-row");
+    capRow.append(el("span", "settings-footnote", "手动还原点上限："));
+    [1, 2, 3].forEach((limit) => {
+      const btn = el("button", `button button-small transfer-scope-btn${currentMax === limit ? " is-active" : ""}`, `最多 ${limit} 份`);
+      btn.type = "button";
+      btn.disabled = busy;
+      btn.setAttribute("aria-pressed", String(currentMax === limit));
+      btn.addEventListener("click", async () => {
+        if (busy || currentMax === limit) return;
+        busy = true;
+        renderRestorePoints();
+        status("restore", `正在调整保留上限为最多 ${limit} 份…`, false);
+        try {
+          const body = await post("/api/backup/restore-points/config", { max_count: limit });
+          applyRestorePayload(body);
+          pendingDeleteId = "";
+          if (pendingRestore && !restoreData.items.some((item) => item.id === pendingRestore.point?.id)) {
+            pendingRestore = null;
+            renderRestorePreview();
+          }
+          const prunedNote = body.pruned ? `，已清理 ${body.pruned} 个超出上限的旧点` : "";
+          status("restore", `已设为最多保留 ${limit} 份手动还原点${prunedNote}。`, false);
+        } catch (error) {
+          status("restore", error.message, true);
+        } finally {
+          busy = false;
+          renderRestorePoints();
+        }
+      });
+      capRow.append(btn);
+    });
+    box.append(capRow);
+
+    if (restoreLoading && !restoreData) {
+      box.append(el("p", "settings-footnote", "正在读取本机还原点…"));
+      return;
+    }
+    if (restoreError && !restoreData) {
+      const retry = el("button", "button button-small button-quiet", "重新读取");
+      retry.type = "button";
+      retry.disabled = busy;
+      retry.addEventListener("click", () => { void loadRestorePoints(); });
+      const errRow = el("div", "transfer-picker-bar");
+      errRow.append(el("span", "transfer-status is-error", restoreError), retry);
+      box.append(errRow);
+      return;
+    }
+
+    const items = restoreData?.items || [];
+    const totalSize = restoreData?.total_size || 0;
+    const dbSize = restoreData?.current_db_size || 0;
+    const dbHint = dbSize > 0 ? `（当前数据库约 ${megabytes(dbSize)}）` : "";
+    if (!items.length) {
+      box.append(el("p", "settings-footnote", `还没有还原点${dbHint}。需要时再手动创建，不会在后台自动写入。`));
+      renderRestorePreview();
+      return;
+    }
+
+    const manualCount = restoreData?.manual_count ?? items.filter((item) => item.kind !== "pre_restore").length;
+    const preCount = items.filter((item) => item.kind === "pre_restore").length;
+    const preNote = preCount ? `，另含 ${preCount} 份恢复前自动留档` : "";
+    box.append(
+      el(
+        "p",
+        "settings-footnote",
+        `已保留 ${manualCount} / ${currentMax} 个手动还原点${preNote}，共占 ${megabytes(totalSize)}${dbHint}。超出上限时自动清理最旧的。`,
+      ),
+    );
+
+    const list = el("div", "transfer-rp-list");
+    items.forEach((item) => {
+      const row = el("div", "transfer-rp-item");
+      const info = el("div", "transfer-rp-info");
+      const titleLine = el("div", "transfer-rp-title");
+      titleLine.append(el("strong", "", item.label || "手动还原点"));
+      if (item.kind === "pre_restore") {
+        titleLine.append(el("span", "transfer-rp-badge", "自动留档"));
+      }
+      const cnt = item.counts || {};
+      const metaBits = [
+        when(item.created_at) || moment(item.created_at),
+        `${cnt.papers || 0} 套卷 · ${cnt.questions || 0} 题 · ${cnt.tags || 0} 标签`,
+        megabytes(item.size),
+      ].filter(Boolean);
+      info.append(titleLine, el("div", "transfer-rp-meta", metaBits.join(" · ")));
+
+      const actions = el("div", "transfer-rp-actions");
+      if (pendingDeleteId === item.id) {
+        const confirmDel = el("button", "button button-small transfer-btn-danger", "删除此还原点");
+        confirmDel.type = "button";
+        confirmDel.disabled = busy;
+        confirmDel.addEventListener("click", async () => {
+          if (busy) return;
+          busy = true;
+          renderRestorePoints();
+          try {
+            const body = await post("/api/backup/restore-points/delete", { id: item.id });
+            pendingDeleteId = "";
+            if (pendingRestore?.point?.id === item.id) {
+              pendingRestore = null;
+              renderRestorePreview();
+            }
+            applyRestorePayload(body);
+            status("restore", `已删除还原点「${item.label || item.id}」，释放 ${megabytes(body.freed_bytes || 0)}。`, false);
+          } catch (error) {
+            status("restore", error.message, true);
+          } finally {
+            busy = false;
+            renderRestorePoints();
+          }
+        });
+        const cancelDel = el("button", "button button-quiet button-small", "取消");
+        cancelDel.type = "button";
+        cancelDel.disabled = busy;
+        cancelDel.addEventListener("click", () => {
+          pendingDeleteId = "";
+          renderRestorePoints();
+        });
+        actions.append(confirmDel, cancelDel);
+      } else {
+        const inspectBtn = el("button", "button button-small", "恢复到此点");
+        inspectBtn.type = "button";
+        inspectBtn.disabled = busy;
+        inspectBtn.addEventListener("click", async () => {
+          if (busy) return;
+          busy = true;
+          pendingDeleteId = "";
+          renderRestorePoints();
+          status("restore", "正在核对还原点完整性与差异…", false);
+          try {
+            const body = await post("/api/backup/restore-points/inspect", { id: item.id });
+            pendingRestore = body;
+            renderRestorePreview();
+            status("restore", "", false);
+          } catch (error) {
+            pendingRestore = null;
+            renderRestorePreview();
+            status("restore", error.message, true);
+          } finally {
+            busy = false;
+            renderRestorePoints();
+          }
+        });
+        const delBtn = el("button", "button button-quiet button-small", "删除");
+        delBtn.type = "button";
+        delBtn.disabled = busy;
+        delBtn.addEventListener("click", () => {
+          pendingDeleteId = item.id;
+          renderRestorePoints();
+        });
+        actions.append(inspectBtn, delBtn);
+      }
+
+      row.append(info, actions);
+      list.append(row);
+    });
+    box.append(list);
+    renderRestorePreview();
+  }
+
+  function renderRestorePreview() {
+    const box = $("transferRestorePreview");
+    if (!box) return;
+    box.replaceChildren();
+    if (!pendingRestore || !pendingRestore.point) {
+      box.hidden = true;
+      return;
+    }
+    box.hidden = false;
+    const pt = pendingRestore.point;
+    const cur = pendingRestore.current_counts || {};
+    const target = pt.counts || {};
+    const compatible = pendingRestore.schema_compatible !== false;
+
+    const card = el("div", "transfer-preview");
+    card.append(el("h4", "", "恢复前请核对"));
+    const facts = el("ul", "transfer-facts");
+    facts.append(
+      el(
+        "li",
+        "",
+        `目标还原点：「${pt.label || "手动还原点"}」（${moment(pt.created_at) || when(pt.created_at)}，${megabytes(pt.size)}${pt.app_version ? `，题有据 ${pt.app_version}` : ""}）`,
+      ),
+    );
+    facts.append(
+      el(
+        "li",
+        "",
+        `当前题库：${cur.papers || 0} 套卷子、${cur.questions || 0} 道题（已入库 ${cur.publications || 0} 道）、${cur.tags || 0} 个标签`,
+      ),
+    );
+    facts.append(
+      el(
+        "li",
+        "",
+        `恢复后变为：${target.papers || 0} 套卷子、${target.questions || 0} 道题（已入库 ${target.publications || 0} 道）、${target.tags || 0} 个标签`,
+      ),
+    );
+    card.append(facts);
+
+    if (!compatible) {
+      card.append(
+        el(
+          "p",
+          "transfer-status is-error",
+          pendingRestore.incompatible_reason || "这个还原点与当前软件版本不兼容，不能直接回退。",
+        ),
+      );
+    } else {
+      card.append(
+        el(
+          "p",
+          "transfer-summary",
+          "恢复前会自动为当前题库留 1 份「恢复前自动留档」，若后悔可随时退回。本机原卷文件不会被删除。",
+        ),
+      );
+    }
+
+    const actions = el("div", "transfer-actions");
+    if (compatible) {
+      const go = el("button", "button button-primary button-small", "恢复这个还原点");
+      go.type = "button";
+      go.disabled = busy;
+      go.addEventListener("click", async () => {
+        if (busy || !pendingRestore?.point) return;
+        const targetPoint = pendingRestore.point;
+        busy = true;
+        renderRestorePoints();
+        status("restore", "正在保留当前保险档并恢复题库，请不要关掉题有据…", false);
+        try {
+          const body = await post("/api/backup/restore-points/restore", { id: targetPoint.id });
+          pendingRestore = null;
+          pendingDeleteId = "";
+          applyRestorePayload(body);
+          renderRestorePreview();
+          const after = body.counts || {};
+          status(
+            "restore",
+            `已恢复到「${targetPoint.label || "手动还原点"}」（当前 ${after.papers || 0} 套卷子、${after.questions || 0} 道题），恢复前状态已自动留档。刷新页面后将显示恢复后的题库。`,
+            false,
+          );
+          if (typeof window.dispatchEvent === "function" && typeof CustomEvent === "function") {
+            window.dispatchEvent(new CustomEvent("tiyouju:library-restored", { detail: body }));
+          }
+          void loadRecords();
+        } catch (error) {
+          status("restore", error.message, true);
+        } finally {
+          busy = false;
+          renderRestorePoints();
+        }
+      });
+      actions.append(go);
+    }
+    const cancel = el("button", "button button-quiet button-small", "先不恢复");
+    cancel.type = "button";
+    cancel.disabled = busy;
+    cancel.addEventListener("click", () => {
+      pendingRestore = null;
+      renderRestorePreview();
+      status("restore", "没有动本机题库。", false);
+    });
+    actions.append(cancel);
+    card.append(actions);
+    box.append(card);
   }
 
   // ---- 导出 --------------------------------------------------------
@@ -440,8 +789,31 @@
     catalogData = null;
     catalogLoading = false;
     catalogError = "";
+    restoreData = null;
+    restoreLoading = false;
+    restoreError = "";
+    pendingRestore = null;
+    pendingDeleteId = "";
     host.replaceChildren();
     // 1.26.16：这一区的引导改由页头统一给（每个区一句），这里不再重复一遍。
+    const restoreBox = el("section", "settings-section");
+    restoreBox.append(
+      el("h3", "", "本机还原点"),
+      el(
+        "p",
+        "settings-footnote",
+        "像系统还原点一样，在大改目录、批量操作前手动留一个轻量数据库快照（不复制原卷大图，通常仅几 MB）。防误改，不替代导出到 U 盘的完整备份。",
+      ),
+    );
+    const restoreInner = el("div");
+    restoreInner.id = "transferRestorePoints";
+    const restorePreview = el("div");
+    restorePreview.id = "transferRestorePreview";
+    restorePreview.hidden = true;
+    const restoreStatus = el("p", "transfer-status");
+    restoreStatus.id = "transferStatusrestore";
+    restoreBox.append(restoreInner, restorePreview, restoreStatus);
+
     const exportBox = el("section", "settings-section");
     exportBox.append(el("h3", "", "导出备份"), el("p", "settings-footnote", "把整库（含原卷照片）打成一个包，放到你自己选的文件夹里。"));
     const exportInner = el("div");
@@ -470,10 +842,18 @@
     recordsStatus.id = "transferStatusrecords";
     recordsBox.append(records, recordsStatus);
 
-    host.append(exportBox, mergeBox, recordsBox);
+    host.append(restoreBox, exportBox, mergeBox, recordsBox);
+    renderRestorePoints();
     renderExport(); renderMerge();
+    void loadRestorePoints();
     void loadRecords();
   }
 
-  window.LibraryTransfer = { mount, refresh: loadRecords };
+  window.LibraryTransfer = {
+    mount,
+    refresh() {
+      void loadRestorePoints();
+      void loadRecords();
+    },
+  };
 })();

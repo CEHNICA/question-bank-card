@@ -98,13 +98,15 @@ async function usersHtml() {
     <div class="card divide-y divide-slate-100">${users
       .map(
         (u) => `<div class="flex flex-wrap items-center gap-2 p-3 text-sm sm:gap-3">
-        <a href="#/u/${encodeURIComponent(u.username)}" class="font-medium">${escapeHtml(u.display_name || u.username)}</a>
-        <span class="text-xs text-slate-400">@${escapeHtml(u.username)} · ${timeAgo(u.created_at)}注册</span>
+        <a href="#/u/${encodeURIComponent(u.username)}" class="font-medium text-[#142638] hover:text-[#0e786f]">${escapeHtml(u.display_name || u.username)}</a>
+        <span class="text-xs text-slate-400">@${escapeHtml(u.username)} · ${timeAgo(u.created_at)}注册 · ${u.approved_packs || 0} 份已上架</span>
         ${u.role === "admin" ? '<span class="chip">管理员</span>' : ""}
+        ${u.trusted_author ? '<span class="chip chip-teal">✓ 可信作者</span>' : ""}
         ${u.banned_at ? '<span class="chip bg-rose-50 text-rose-600">已停用</span>' : ""}
         <div class="ml-auto flex flex-wrap gap-2">
-        ${u.has_payment ? `<button class="btn" data-clear-pay="${u.id}">清除收款信息</button>` : ""}
-        ${u.role !== "admin" ? `<button class="btn ${u.banned_at ? "" : "btn-danger"}" data-ban="${u.id}" data-banned="${u.banned_at ? "0" : "1"}">${u.banned_at ? "恢复" : "停用"}</button>` : ""}
+        ${!u.banned_at ? `<button class="btn btn-sm ${u.trusted_author ? "btn-soft" : ""}" data-trust="${u.id}" data-trusted="${u.trusted_author ? "0" : "1"}">${u.trusted_author ? "取消可信" : "设为可信作者"}</button>` : ""}
+        ${u.has_payment ? `<button class="btn btn-sm" data-clear-pay="${u.id}">清除收款信息</button>` : ""}
+        ${u.role !== "admin" ? `<button class="btn btn-sm ${u.banned_at ? "" : "btn-danger"}" data-ban="${u.id}" data-banned="${u.banned_at ? "0" : "1"}">${u.banned_at ? "恢复" : "停用"}</button>` : ""}
         </div></div>`,
       )
       .join("")}</div>`;
@@ -136,6 +138,16 @@ function bindActions() {
           body: { action: button.dataset.action, note },
         });
         toast("已处理。", "success");
+        adminView();
+      });
+    }),
+  );
+  document.querySelectorAll("[data-trust]").forEach((button) =>
+    button.addEventListener("click", () => {
+      const trusted = button.dataset.trusted === "1";
+      busy(button, async () => {
+        await api(`/api/admin/users/${button.dataset.trust}/trust`, { method: "POST", body: { trusted } });
+        toast(trusted ? "已设为可信作者（不含原卷题包免审直发）。" : "已取消可信作者。", "success");
         adminView();
       });
     }),

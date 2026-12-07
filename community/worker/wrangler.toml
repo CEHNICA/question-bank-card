@@ -8,12 +8,12 @@ routes = [
 ]
 
 # 一个 Worker 同时提供网页（Vite 打包结果）和 /api。
-# 同源才好用 HttpOnly 会话 cookie；/api/* 先进 Worker，其余路径交给静态资源。
+# 同源才好用 HttpOnly 会话 cookie；/api/* 与 /p/*（微信 OG 分享短链）先进 Worker，其余路径交给静态资源。
 [assets]
 directory = "../web/dist"
 binding = "ASSETS"
 not_found_handling = "single-page-application"
-run_worker_first = ["/api/*"]
+run_worker_first = ["/api/*", "/p/*"]
 
 [[d1_databases]]
 binding = "DB"

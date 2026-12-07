@@ -2115,10 +2115,10 @@
         </div>
         <div class="ql-head-actions flex items-center gap-1.5 sm:gap-2 shrink-0 ml-auto">
           <div class="flex items-center border border-slate-200 rounded-lg overflow-hidden bg-white shadow-2xs shrink-0">
-            <button type="button" onclick="navQuickLook(-1)" class="px-2.5 py-1.5 text-slate-700 hover:bg-slate-100 text-xs font-medium border-r border-slate-200 flex items-center gap-1 whitespace-nowrap shrink-0 cursor-pointer">
+            <button id="qlPrevBtn" type="button" onclick="navQuickLook(-1)" class="px-2.5 py-1.5 text-slate-700 hover:bg-slate-100 disabled:opacity-40 disabled:pointer-events-none text-xs font-medium border-r border-slate-200 flex items-center gap-1 whitespace-nowrap shrink-0 cursor-pointer">
               <span>←</span><span>上一题</span>
             </button>
-            <button type="button" onclick="navQuickLook(1)" class="px-2.5 py-1.5 text-slate-700 hover:bg-slate-100 text-xs font-medium flex items-center gap-1 whitespace-nowrap shrink-0 cursor-pointer">
+            <button id="qlNextBtn" type="button" onclick="navQuickLook(1)" class="px-2.5 py-1.5 text-slate-700 hover:bg-slate-100 disabled:opacity-40 disabled:pointer-events-none text-xs font-medium flex items-center gap-1 whitespace-nowrap shrink-0 cursor-pointer">
               <span>下一题</span><span>→</span>
             </button>
           </div>
@@ -2163,7 +2163,7 @@
       <div class="ql-chrome px-5 py-2.5 bg-slate-50 border-t border-slate-200/80 flex flex-wrap items-center justify-between gap-2 text-xs text-slate-500 shrink-0">
         <div class="flex items-center gap-3 min-w-0 flex-1">
           <span id="qlSourceText" class="truncate">出处：...</span>
-          <span class="hidden sm:inline text-[11px] text-slate-400 whitespace-nowrap shrink-0">Space/Esc 关闭 · ←→ 切题 · V 看解析</span>
+          <span class="hidden sm:inline text-[11px] text-slate-400 whitespace-nowrap shrink-0">Space/Esc 关闭 · ←→ 切题 · V 看解析 · B 试题篮 · F 收藏</span>
         </div>
         <div class="ql-foot-actions flex items-center gap-1.5 shrink-0">
           <button type="button" id="qlPaperBtn" onclick="openPaperFromQuickLook()" class="px-2.5 py-1 bg-white hover:bg-slate-100 text-slate-700 border border-slate-200 rounded-md text-xs font-medium transition-colors whitespace-nowrap shrink-0 cursor-pointer flex items-center gap-1">
