@@ -6,8 +6,10 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 
+import { createHash } from "node:crypto";
 import { injectVersion, extractVersion } from "./lib/version.mjs";
 import { inlineHomepageAssets } from "./lib/inline.mjs";
+import { md5Hex, buildPan123DirectUrl, getPan123Config, shouldPreferPan123 } from "./lib/pan123.mjs";
 
 const BADGE = '<span class="version-badge" id="versionBadge">v2.3.12</span>';
 const META = [
@@ -86,4 +88,77 @@ test("内联内容缺失时安全保留原始外链标签", () => {
   const { html, inlined } = inlineHomepageAssets(src, { css: "", js: "" });
   assert.deepEqual(inlined, []);
   assert.equal(html, src);
+});
+
+test("纯 JS MD5 与 Node crypto 一致，覆盖空串、ASCII、中文与多分组输入", () => {
+  const samples = [
+    "",
+    "a",
+    "abc",
+    "message digest",
+    "abcdefghijklmnopqrstuvwxyz",
+    "题有据-TiYouJu-直链鉴权测试-" + "x".repeat(200),
+    "/13/files/1.txt-1689220731-123-13-289ds32418bxdba",
+  ];
+  for (const text of samples) {
+    const expected = createHash("md5").update(text, "utf8").digest("hex");
+    assert.equal(md5Hex(text), expected);
+  }
+});
+
+test("123 云盘直链 auth_key 签名命中官方方式 A 向量", () => {
+  const res = buildPan123DirectUrl({
+    origin: "http://vip.123pan.cn",
+    uid: "13",
+    dir: "files",
+    fileName: "1.txt",
+    authKey: "289ds32418bxdba",
+    expireAt: 1689220731,
+    rand: "123",
+  });
+  assert.equal(res.signed, true);
+  assert.equal(res.path, "/13/files/1.txt");
+  assert.equal(
+    res.url,
+    "http://vip.123pan.cn/13/files/1.txt?auth_key=1689220731-123-13-3bdacc0e031fd67fe829152f37c8fbad",
+  );
+});
+
+test("123 云盘直链支持无鉴权模式与 versioned 目录布局", () => {
+  const flat = buildPan123DirectUrl({
+    origin: "vip.123pan.cn/",
+    uid: "18000001",
+    dir: "/tiyouju-releases/",
+    fileName: "TiYouJu-Setup-3.3.2.exe",
+    version: "v3.3.2",
+  });
+  assert.equal(flat.signed, false);
+  assert.equal(flat.url, "https://vip.123pan.cn/18000001/tiyouju-releases/TiYouJu-Setup-3.3.2.exe");
+
+  const ver = buildPan123DirectUrl({
+    origin: "https://vip.123pan.cn",
+    uid: "18000001",
+    dir: "tiyouju-releases",
+    fileName: "TiYouJu-Setup-3.3.2.exe",
+    version: "3.3.2",
+    layout: "versioned",
+  });
+  assert.equal(ver.url, "https://vip.123pan.cn/18000001/tiyouju-releases/v3.3.2/TiYouJu-Setup-3.3.2.exe");
+});
+
+test("123 云盘配置开关与分流策略：CN 自动优先，?source=cn/r2 可手动覆盖", () => {
+  assert.equal(getPan123Config({ PAN123_ENABLED: "0", PAN123_UID: "123" }), null);
+  assert.equal(getPan123Config({ PAN123_ENABLED: "1", PAN123_UID: "" }), null);
+
+  const cfg = getPan123Config({
+    PAN123_ENABLED: "1",
+    PAN123_UID: "18000001",
+    PAN123_DIR: "tiyouju-releases",
+    PAN123_AUTH_KEY: "demo-secret",
+  });
+  assert.ok(cfg);
+  assert.equal(shouldPreferPan123(cfg, { country: "CN" }), true);
+  assert.equal(shouldPreferPan123(cfg, { country: "US" }), false);
+  assert.equal(shouldPreferPan123(cfg, { country: "US", source: "cn" }), true);
+  assert.equal(shouldPreferPan123(cfg, { country: "CN", source: "r2" }), false);
 });

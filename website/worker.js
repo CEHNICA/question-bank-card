@@ -1,5 +1,6 @@
 import { injectVersion } from "./lib/version.mjs";
 import { inlineHomepageAssets } from "./lib/inline.mjs";
+import { buildPan123DirectUrl, getPan123Config, shouldPreferPan123 } from "./lib/pan123.mjs";
 
 const GITHUB_REPO = "CEHNICA/question-bank-card";
 const LATEST_RELEASE_PAGE = `https://github.com/${GITHUB_REPO}/releases/latest`;
@@ -349,6 +350,89 @@ function parseByteRange(rangeHeader, totalSize) {
   return { offset: start, length: end - start + 1, start, end };
 }
 
+const PAN123_TARGETS = new Set(["installer", "portable", "skill_pack"]);
+const PAN123_PROBE_HIT_TTL_SECONDS = 300;
+const PAN123_PROBE_MISS_TTL_SECONDS = 60;
+
+async function checkPan123Available(ctx, signedUrl, rawPath) {
+  const edgeCache = typeof caches !== "undefined" ? caches.default : null;
+  const cacheReq = edgeCache
+    ? new Request(`https://tiyouju.com/__pan123_probe/${encodeURIComponent(rawPath)}`)
+    : null;
+  if (edgeCache && cacheReq) {
+    const cached = await edgeCache.match(cacheReq).catch(() => null);
+    if (cached) {
+      return (await cached.text()) === "1";
+    }
+  }
+
+  let ok = false;
+  try {
+    const res = await fetch(signedUrl, {
+      method: "HEAD",
+      redirect: "follow",
+      headers: { "User-Agent": "tiyouju-site" },
+      signal: AbortSignal.timeout(2500),
+    });
+    const ct = (res.headers.get("Content-Type") || "").toLowerCase();
+    const len = Number(res.headers.get("Content-Length") || 0);
+    ok = (res.status === 200 || res.status === 206) && !ct.includes("text/html") && (len === 0 || len >= 1024);
+  } catch {
+    ok = false;
+  }
+
+  if (edgeCache && cacheReq) {
+    const ttl = ok ? PAN123_PROBE_HIT_TTL_SECONDS : PAN123_PROBE_MISS_TTL_SECONDS;
+    const marker = new Response(ok ? "1" : "0", {
+      headers: { "Cache-Control": `public, max-age=${ttl}` },
+    });
+    const putTask = edgeCache.put(cacheReq, marker).catch(() => {});
+    if (ctx?.waitUntil) ctx.waitUntil(putTask);
+    else await putTask;
+  }
+  return ok;
+}
+
+async function tryPan123Redirect(request, env, ctx, target, release, asset) {
+  if (!PAN123_TARGETS.has(target) || !asset?.name) return null;
+  const config = getPan123Config(env);
+  if (!config) return null;
+
+  const url = new URL(request.url);
+  const source = url.searchParams.get("source") || "";
+  const country = request.cf?.country || "";
+  if (!shouldPreferPan123(config, { source, country })) return null;
+
+  const signed = buildPan123DirectUrl({
+    origin: config.origin,
+    uid: config.uid,
+    dir: config.dir,
+    fileName: asset.name,
+    version: release.version,
+    layout: config.layout,
+    authKey: config.authKey,
+    ttlSeconds: config.ttlSeconds,
+  });
+
+  if (!config.skipProbe) {
+    const available = await checkPan123Available(ctx, signed.url, signed.path);
+    if (!available) return null;
+  }
+
+  return new Response(null, {
+    status: 302,
+    headers: {
+      Location: signed.url,
+      "Cache-Control": "no-store",
+      Vary: "CF-IPCountry",
+      "Referrer-Policy": "strict-origin-when-cross-origin",
+      "X-TiYouJu-Cache": "pan123-redirect",
+      "X-TiYouJu-Source": "pan123",
+      "X-TiYouJu-Signed": signed.signed ? "1" : "0",
+    },
+  });
+}
+
 async function handleDownload(request, env, ctx, target) {
   let release;
   try {
@@ -374,6 +458,11 @@ async function handleDownload(request, env, ctx, target) {
       headers: { "Content-Type": "text/plain; charset=utf-8", "Cache-Control": "no-store" },
     });
   }
+
+  // 0) 国内用户或显式 ?source=cn 时，优先 302 重定向到 123 云盘直链空间（不经 Worker 中转）；
+  //    文件未同步、鉴权失败或额度异常时自动无感回落到 Cloudflare R2。
+  const pan123Resp = await tryPan123Redirect(request, env, ctx, target, release, entry.asset);
+  if (pan123Resp) return pan123Resp;
 
   const isHead = request.method === "HEAD";
   const rangeHeader = request.headers.get("Range");
@@ -489,6 +578,12 @@ async function handleDownload(request, env, ctx, target) {
   }
 
   if (!upstream.ok && upstream.status !== 206) {
+    if (upstream.status === 404) {
+      return new Response("当前版本暂未提供该安装包文件，请前往首页下载安装版或访问 GitHub Releases。", {
+        status: 404,
+        headers: { "Content-Type": "text/plain; charset=utf-8", "Cache-Control": "no-store" },
+      });
+    }
     return new Response(`下载源暂时不可用（HTTP ${upstream.status}），请稍后重试。`, {
       status: 502,
       headers: { "Content-Type": "text/plain; charset=utf-8", "Cache-Control": "no-store" },
@@ -651,6 +746,9 @@ export default {
             skill_pack: release.skill_pack
               ? { name: release.skill_pack.name, size: release.skill_pack.size, path: "/download/skill" }
               : null,
+            mirrors: {
+              pan123: Boolean(getPan123Config(env)),
+            },
           },
           200,
           forceRefresh ? 0 : EDGE_CACHE_TTL_SECONDS,

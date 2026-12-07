@@ -11,5 +11,22 @@ routes = [
 bucket_name = "tiyouju-releases"
 binding = "RELEASES"
 
+[vars]
+# 123 云盘直链空间国内高速下载加速（默认关闭；填入 PAN123_UID 并将 PAN123_ENABLED 改为 "1" 即启用）。
+# 建议同时在 123 云盘「直链管理 → URL 鉴权」开启鉴权，并执行：
+#   npx wrangler secret put PAN123_AUTH_KEY
+PAN123_ENABLED = "0"
+PAN123_DIRECT_DOMAIN = "https://vip.123pan.cn"
+PAN123_UID = ""
+PAN123_DIR = "tiyouju-releases"
+# flat: /<uid>/<dir>/TiYouJu-Setup-3.3.2.exe（推荐，拖进文件夹即可）
+# versioned: /<uid>/<dir>/v3.3.2/TiYouJu-Setup-3.3.2.exe
+PAN123_LAYOUT = "flat"
+PAN123_AUTH_TTL_SECONDS = "600"
+# 设为 "1" 时所有地区默认优先走 123 直链；留 "0" 则仅中国大陆 IP 自动走 123，其余走免费 R2（仍可点 ?source=cn 手动切换）。
+PAN123_DEFAULT_ALL = "0"
+# 设为 "0"（推荐）时 Worker 会先 HEAD 校验 123 云盘是否已同步该版本（缓存 5 分钟），未同步自动回落 R2。
+PAN123_SKIP_PROBE = "0"
+
 [triggers]
 crons = ["*/5 * * * *"]

@@ -443,7 +443,40 @@
       const cardMeta = document.getElementById("downloadCardMeta");
       if (cardMeta) {
         const sizeNote = installerMb ? `安装包 ${installerMb}，` : "";
-        cardMeta.textContent = `当前已同步 ${release.tag}（${sizeNote}与 GitHub Releases 同步），点击即在当前网页直接下载。`;
+        if (release.mirrors?.pan123) {
+          cardMeta.textContent = "";
+          cardMeta.append("当前已同步 ");
+          const strongTag = document.createElement("strong");
+          strongTag.textContent = release.tag;
+          cardMeta.append(strongTag, `（${sizeNote}国内自动优先 123 云盘直链，未同步时自动回落 R2） · `);
+          const cnLink = document.createElement("a");
+          cnLink.className = "inline-link";
+          cnLink.href = "/download/installer?source=cn";
+          cnLink.textContent = "国内高速 (123云盘)";
+          const r2Link = document.createElement("a");
+          r2Link.className = "inline-link";
+          r2Link.href = "/download/installer?source=r2";
+          r2Link.textContent = "备用线路 (R2)";
+          cardMeta.append(cnLink, " · ", r2Link);
+        } else {
+          cardMeta.textContent = `当前已同步 ${release.tag}（${sizeNote}与 GitHub Releases 同步），点击即在当前网页直接下载。`;
+        }
+      }
+
+      if (release.mirrors?.pan123) {
+        const quickLinks = document.querySelector(".hero-quick-links");
+        if (quickLinks && !quickLinks.querySelector("[data-pan123-link]")) {
+          const link = document.createElement("a");
+          link.href = "/download/installer?source=cn";
+          link.textContent = "国内高速 (123云盘)";
+          link.setAttribute("data-pan123-link", "1");
+          const sep = document.createElement("span");
+          sep.className = "sep";
+          sep.setAttribute("aria-hidden", "true");
+          sep.textContent = "·";
+          quickLinks.prepend(sep);
+          quickLinks.prepend(link);
+        }
       }
     })
     .catch(() => {});
