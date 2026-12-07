@@ -3,6 +3,18 @@
 这里记录源码改动；可下载安装包的版本以 [Releases](https://github.com/CEHNICA/question-bank-card/releases) 为准。
 
 
+## 3.3.4
+
+**查重倒排索引与全库扫描修复提速、目录树与图片处理轻量化、全仓 Ruff 格式修复，以及官网手写过滤描述修正。**
+
+- 说明：[3.3.4 更新说明](docs/release-notes-v3.3.4.md)
+
+- **查重召回修复与增量索引**：`library_similarity.py` 按去重骨架建立三元组倒排索引并保留 `inv.exact`/`inv.skel_exacts`，消除多份完全相同副本对 40 条候选名额的挤占；`scan_library_clusters()` 使用无序骨架对 `seen_skel_pairs` 去重并按连通分量构图，解决单向候选取舍漏判与同骨架大批量变式退化；`_indexed_library()` 热校验与 `scan_library_clusters()` 改用 `json_extract` 避免加载/解析无关 `extras`/`content` 胖 JSON，并在索引变更时仅增量拉取缺失条目。
+- **目录树、部分索引与图片处理**：`library_folders.py` 仅提取教材 `content.section`、消除 `folder_question_ids()` 重复查询并加入环路安全的子树计数缓存；`library_tag_groups.py` 预取分组标签；`models.py`/`0038_pending_reread_index.py` 新增 `question_pending_reread` 条件索引；`imaging.py` 减少单段拼接拷贝与行扫描开销。
+- **工程门禁与官网修正**：统一修复 524 个 Python 文件的 Ruff 格式并通过全部静态检查；修正 `test_v1103_speed` 跨测试索引缓存隔离；同步更新 `website/public/index.html` 的纯手写草稿过滤文案。
+- 回归：`ruff check`/`ruff format --check`/`mypy`/`eslint` 零错误，后端全量 **3,429 项**、桌面与打包 **208 项**、前端 **766 项**、官网 **13 项**与社区 **60 项**及构建全部通过。
+
+
 ## 3.3.3
 
 **单图重读恢复异步 MinerU 补图与刷新按钮、配图裁剪自适应外扩与人工所见即所得、审核页题型选择器升级，以及 123 云盘直链加速与发版自动同步。**

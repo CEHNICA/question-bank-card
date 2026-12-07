@@ -5,7 +5,7 @@
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
     <meta
       name="description"
-      content="题有据（TiYouJu）：本地优先的数学题库与正规组卷工作台。Word / PDF / 拍照秒拆干净题卡，两步滤除手写，原卷永久留证，支持 A3 双栏密封线、OneNote 联动与 AI Agent 协同。"
+      content="题有据（TiYouJu）：本地优先的数学题库与正规组卷工作台。Word / PDF / 拍照秒拆干净题卡，两步过滤纯手写草稿，原卷永久留证，支持 A3 双栏密封线、OneNote 联动与 AI Agent 协同。"
     />
     <title>题有据 TiYouJu — 杂乱试卷，一秒成卡</title>
     <link rel="icon" type="image/png" href="assets/app-icon.png?v=2" />
@@ -52,7 +52,7 @@
         <a href="#" class="brand">
           <img src="assets/app-icon.png?v=2" alt="题有据图标" width="32" height="32" />
           <span class="brand-name">题有据</span>
-          <span class="version-badge" id="versionBadge">v3.3.3</span>
+          <span class="version-badge" id="versionBadge">v3.3.4</span>
         </a>
         <nav class="nav" aria-label="主导航">
           <a href="#showcase">界面</a>
@@ -128,7 +128,7 @@
                 </a>
               </div>
               <p class="release-meta" id="releaseMeta">
-                当前最新：<strong>v3.3.3</strong> · Windows 10 / 11 · 开源免费
+                当前最新：<strong>v3.3.4</strong> · Windows 10 / 11 · 开源免费
               </p>
               <div class="hero-quick-links">
                 <a id="downloadPortableBtn" href="/download/portable">便携版 (.zip)</a>
@@ -144,7 +144,7 @@
                 <div class="shot-toolbar">
                   <span class="shot-dots" aria-hidden="true"><i></i><i></i><i></i></span>
                   <span class="shot-toolbar-title">2026高三模拟卷 · 原卷抽卡</span>
-                  <span class="shot-toolbar-tip">✓ 手写已清 · 已入库</span>
+                  <span class="shot-toolbar-tip">✓ 草稿已滤 · 已入库</span>
                 </div>
 
                 <div class="hero-studio-body">
@@ -180,8 +180,6 @@
                               <text x="54" y="34">A₁</text><text x="20" y="78">B₁</text><text x="176" y="58">C₁</text>
                               <text x="58" y="136">A</text><text x="22" y="180">B</text><text x="176" y="150">C</text>
                             </g>
-                            <text x="128" y="36" fill="#d9483b" font-size="11.5" font-style="italic">B(1,0,0)</text>
-                            <text x="134" y="96" fill="#2563eb" font-size="11.5" font-style="italic">cosθ=1/2</text>
                           </svg>
                         </div>
                       </div>
@@ -189,11 +187,11 @@
                     </div>
                   </div>
 
-                  <!-- 右栏：自动过滤手写后的干净题卡 -->
+                  <!-- 右栏：忽略手写草稿并裁取原卷配图后的题卡 -->
                   <div class="studio-pane studio-pane--card">
                     <div class="studio-pane-head">
                       <span class="studio-card-title"><i></i>第 4 题 · 单选题 <code>Q-202604</code></span>
-                      <span class="studio-badge studio-badge--green">✓ 滤除手写</span>
+                      <span class="studio-badge studio-badge--green">✓ 已滤草稿</span>
                     </div>
                     <p class="studio-card-stem">
                       如图，在直三棱柱 <em>ABC</em> − <em>A</em><sub>1</sub><em>B</em><sub>1</sub><em>C</em><sub>1</sub> 中，∠<em>BAC</em> = <span class="frac"><span><i>π</i></span><span>2</span></span>，<em>AB</em> = <em>AC</em> = <em>AA</em><sub>1</sub>，则异面直线 <em>A</em><sub>1</sub><em>B</em> 与 <em>AC</em><sub>1</sub> 所成的角为（ &nbsp; ）
@@ -215,8 +213,8 @@
                         </g>
                       </svg>
                       <div class="studio-card-fig-note">
-                        <span>纯净矢量配图</span>
-                        <small>自动去除红笔与演算草稿</small>
+                        <span>原卷高清裁图</span>
+                        <small>保留原图 · 排除纯手写草稿框</small>
                       </div>
                     </div>
                     <div class="studio-card-opts">
@@ -463,7 +461,7 @@
                 <div class="spotlight-body">
                   <span class="spotlight-kicker">两步滤手写 · 原卷留证</span>
                   <h3>满页红笔草稿，抽出干净题卡</h3>
-                  <p>拍照、扫描卷与合订教辅自动过滤手写草稿，原卷整页出处与学生错解一秒回看。</p>
+                  <p>识读忽略手写批注、两步排除纯手写草稿框，配图保留原卷裁切，整页出处与学生错解一秒回看。</p>
                   <div class="spotlight-chips">
                     <span>过滤手写</span>
                     <span>原卷出处</span>
