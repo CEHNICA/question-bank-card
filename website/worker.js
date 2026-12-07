@@ -351,46 +351,60 @@ function parseByteRange(rangeHeader, totalSize) {
 }
 
 const PAN123_TARGETS = new Set(["installer", "portable", "skill_pack"]);
-const PAN123_PROBE_HIT_TTL_SECONDS = 300;
+const PAN123_PROBE_HIT_TTL_SECONDS = 1800;
 const PAN123_PROBE_MISS_TTL_SECONDS = 60;
+const PAN123_PROBE_TIMEOUT_TTL_SECONDS = 15;
 
+// 返回 "ok" | "missing" | "timeout"
 async function checkPan123Available(ctx, signedUrl, rawPath) {
   const edgeCache = typeof caches !== "undefined" ? caches.default : null;
   const cacheReq = edgeCache
-    ? new Request(`https://tiyouju.com/__pan123_probe/${encodeURIComponent(rawPath)}`)
+    ? new Request(`https://tiyouju.com/__pan123_probe_v2/${encodeURIComponent(rawPath)}`)
     : null;
   if (edgeCache && cacheReq) {
     const cached = await edgeCache.match(cacheReq).catch(() => null);
     if (cached) {
-      return (await cached.text()) === "1";
+      const val = await cached.text();
+      if (val === "ok" || val === "missing" || val === "timeout") return val;
     }
   }
 
-  let ok = false;
+  let status = "timeout";
   try {
     const res = await fetch(signedUrl, {
       method: "HEAD",
       redirect: "follow",
       headers: { "User-Agent": "tiyouju-site" },
-      signal: AbortSignal.timeout(2500),
+      signal: AbortSignal.timeout(4500),
     });
     const ct = (res.headers.get("Content-Type") || "").toLowerCase();
     const len = Number(res.headers.get("Content-Length") || 0);
-    ok = (res.status === 200 || res.status === 206) && !ct.includes("text/html") && (len === 0 || len >= 1024);
+    if ((res.status === 200 || res.status === 206) && !ct.includes("text/html") && (len === 0 || len >= 1024)) {
+      status = "ok";
+    } else if (res.status === 403 || res.status === 404 || res.status === 410) {
+      status = "missing";
+    } else {
+      status = "timeout";
+    }
   } catch {
-    ok = false;
+    status = "timeout";
   }
 
   if (edgeCache && cacheReq) {
-    const ttl = ok ? PAN123_PROBE_HIT_TTL_SECONDS : PAN123_PROBE_MISS_TTL_SECONDS;
-    const marker = new Response(ok ? "1" : "0", {
+    const ttl =
+      status === "ok"
+        ? PAN123_PROBE_HIT_TTL_SECONDS
+        : status === "missing"
+          ? PAN123_PROBE_MISS_TTL_SECONDS
+          : PAN123_PROBE_TIMEOUT_TTL_SECONDS;
+    const marker = new Response(status, {
       headers: { "Cache-Control": `public, max-age=${ttl}` },
     });
     const putTask = edgeCache.put(cacheReq, marker).catch(() => {});
     if (ctx?.waitUntil) ctx.waitUntil(putTask);
     else await putTask;
   }
-  return ok;
+  return status;
 }
 
 async function tryPan123Redirect(request, env, ctx, target, release, asset) {
@@ -399,9 +413,10 @@ async function tryPan123Redirect(request, env, ctx, target, release, asset) {
   if (!config) return null;
 
   const url = new URL(request.url);
-  const source = url.searchParams.get("source") || "";
+  const source = (url.searchParams.get("source") || "").trim().toLowerCase();
   const country = request.cf?.country || "";
   if (!shouldPreferPan123(config, { source, country })) return null;
+  const explicitCn = source === "cn" || source === "123" || source === "123pan";
 
   const signed = buildPan123DirectUrl({
     origin: config.origin,
@@ -415,8 +430,9 @@ async function tryPan123Redirect(request, env, ctx, target, release, asset) {
   });
 
   if (!config.skipProbe) {
-    const available = await checkPan123Available(ctx, signed.url, signed.path);
-    if (!available) return null;
+    const probe = await checkPan123Available(ctx, signed.url, signed.path);
+    // 明确 403/404 时始终回落 R2；仅在海外 Worker 跨洋探测超时且用户显式点「国内高速」时仍放行 302
+    if (probe === "missing" || (probe === "timeout" && !explicitCn)) return null;
   }
 
   return new Response(null, {
