@@ -1178,13 +1178,141 @@ if (typeof window !== "undefined" && typeof document !== "undefined") {
     return node;
   }
 
-  async function api(path, { method = "GET", body, form, headers, signal } = {}) {
-    if (window.QBApi?.request) {
-      return window.QBApi.request(path, { method, body, form, headers, signal });
+  const intentPaperPrefetch = new Map();
+  const BOOT_PREFETCH_TTL_MS = 8000;
+  const INTENT_PREFETCH_TTL_MS = 3500;
+  const PAPER_DETAIL_URL_RE = /^\/api\/papers\/[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+  let earlyBootApplied = null;
+
+  function invalidatePrefetchCaches() {
+    intentPaperPrefetch.clear();
+    if (window.__qbBootPrefetch?.requests) {
+      window.__qbBootPrefetch.requests = {};
     }
-    const options = { method, headers: Object.assign({}, headers || {}), cache: "no-store" };
+  }
+
+  function takePrefetchedRequest(path) {
+    const now = Date.now();
+    const boot = window.__qbBootPrefetch;
+    if (boot?.requests && now - (boot.createdAt || 0) < BOOT_PREFETCH_TTL_MS) {
+      const entry = boot.requests[path];
+      if (entry?.promise) {
+        entry.usesLeft = (entry.usesLeft || 1) - 1;
+        if (entry.usesLeft <= 0) delete boot.requests[path];
+        return entry.promise;
+      }
+    }
+    const intent = intentPaperPrefetch.get(path);
+    if (intent) {
+      intentPaperPrefetch.delete(path);
+      if (now - intent.createdAt < INTENT_PREFETCH_TTL_MS) return intent.promise;
+    }
+    return null;
+  }
+
+  function readBootPageHint(paperId) {
+    if (!paperId) return null;
+    try {
+      const raw = window.sessionStorage.getItem("qb-boot-page-hints");
+      const hints = raw ? JSON.parse(raw) : null;
+      const hint = hints && hints[paperId];
+      if (hint && typeof hint === "object") return hint;
+    } catch { /* ignore storage errors */ }
+    return null;
+  }
+
+  function preloadPaperPreviewImage(paperId, pagesVersion = "", fallbackPageIdx = 0) {
+    if (typeof Image !== "function" || !paperId) return;
+    const hint = readBootPageHint(paperId);
+    const pageIdx = Number.isInteger(hint?.pageIdx) && hint.pageIdx >= 0
+      ? hint.pageIdx
+      : (Number.isInteger(fallbackPageIdx) && fallbackPageIdx >= 0 ? fallbackPageIdx : 0);
+    const ver = String(pagesVersion || hint?.pagesVersion || "");
+    const url = `/api/papers/${paperId}/pages/${pageIdx}/preview${ver ? `?v=${encodeURIComponent(ver)}` : ""}`;
+    const img = new Image();
+    img.decoding = "async";
+    try { img.fetchPriority = "high"; } catch { /* optional hint */ }
+    img.src = url;
+  }
+
+  function prefetchPaperOnIntent(paper) {
+    if (!paper?.id || paper.id === state.paperId) return;
+    const path = `/api/papers/${paper.id}`;
+    const existing = intentPaperPrefetch.get(path);
+    if (existing && Date.now() - existing.createdAt < INTENT_PREFETCH_TTL_MS) return;
+    const firstPageIdx = Array.isArray(paper.pages) && paper.pages.length ? paper.pages[0]?.page_idx : 0;
+    preloadPaperPreviewImage(paper.id, paper.pages_version || "", firstPageIdx);
+    const promise = (window.QBApi?.request
+      ? window.QBApi.request(path, { method: "GET", cache: "no-cache" })
+      : fetch(path, { method: "GET", cache: "no-cache" }).then(async (resp) => {
+          let data = {};
+          try { data = await resp.json(); } catch { /* empty */ }
+          if (!resp.ok) {
+            const err = new Error(data.error || `请求失败（${resp.status}）`);
+            err.status = resp.status;
+            err.data = data;
+            throw err;
+          }
+          return data;
+        }));
+    promise.catch(() => {});
+    intentPaperPrefetch.set(path, { promise, createdAt: Date.now() });
+    if (intentPaperPrefetch.size > 6) {
+      intentPaperPrefetch.delete(intentPaperPrefetch.keys().next().value);
+    }
+  }
+
+  function clearBootGuard() {
+    document.documentElement?.classList?.remove("qb-boot-paper");
+  }
+
+  function showCardsSkeleton() {
+    const container = $("cards");
+    if (!container || container.querySelector(".card") || container.querySelector(".tug-card-skeleton")) return;
+    const frag = document.createDocumentFragment();
+    for (let i = 0; i < 3; i += 1) {
+      const skel = el("div", "tug-card-skeleton");
+      skel.setAttribute("aria-hidden", "true");
+      const head = el("div", "tug-skel-head");
+      head.append(el("span", "tug-skel-bar tug-skel-chip"), el("span", "tug-skel-bar tug-skel-tag"));
+      skel.append(
+        head,
+        el("span", "tug-skel-bar tug-skel-line"),
+        el("span", "tug-skel-bar tug-skel-line is-mid"),
+        el("span", "tug-skel-bar tug-skel-line is-short")
+      );
+      frag.append(skel);
+    }
+    container.append(frag);
+  }
+
+  function clearCardsSkeleton() {
+    const container = $("cards");
+    if (!container) return;
+    container.querySelectorAll(".tug-card-skeleton").forEach((node) => node.remove());
+  }
+
+  async function api(path, { method = "GET", body, form, headers, signal, cache } = {}) {
+    const normalizedMethod = String(method || "GET").toUpperCase();
+    if (normalizedMethod !== "GET") {
+      if (!String(path || "").startsWith("/api/update/") && !String(path || "").startsWith("/api/ui/")) {
+        invalidatePrefetchCaches();
+      }
+    } else if (!signal && !headers) {
+      const prefetched = takePrefetchedRequest(path);
+      if (prefetched) return prefetched;
+    }
+    const effectiveCache = cache ?? (
+      normalizedMethod === "GET" && (path === "/api/papers" || PAPER_DETAIL_URL_RE.test(path))
+        ? "no-cache"
+        : "no-store"
+    );
+    if (window.QBApi?.request) {
+      return window.QBApi.request(path, { method: normalizedMethod, body, form, headers, signal, cache: effectiveCache });
+    }
+    const options = { method: normalizedMethod, headers: Object.assign({}, headers || {}), cache: effectiveCache };
     if (signal) options.signal = signal;
-    if (method !== "GET") options.headers["X-QB-Request"] = "1";
+    if (normalizedMethod !== "GET") options.headers["X-QB-Request"] = "1";
     if (form) options.body = form;
     else if (body !== undefined) {
       options.headers["Content-Type"] = "application/json";
@@ -1595,6 +1723,17 @@ if (typeof window !== "undefined" && typeof document !== "undefined") {
       const bar = miniMeter(paper);
       if (bar) link.append(bar);
       if (isActive) link.setAttribute("aria-current", "true");
+      let hoverPrefetchTimer = null;
+      link.addEventListener("pointerenter", () => {
+        if (paper.id === state.paperId) return;
+        clearTimeout(hoverPrefetchTimer);
+        hoverPrefetchTimer = setTimeout(() => prefetchPaperOnIntent(paper), 45);
+      });
+      link.addEventListener("pointerleave", () => { clearTimeout(hoverPrefetchTimer); });
+      link.addEventListener("pointerdown", () => {
+        clearTimeout(hoverPrefetchTimer);
+        prefetchPaperOnIntent(paper);
+      });
       link.addEventListener("click", () => selectPaper(paper.id));
       link.addEventListener("contextmenu", (event) => {
         event.preventDefault();
@@ -1781,14 +1920,24 @@ if (typeof window !== "undefined" && typeof document !== "undefined") {
       } catch { /* 浏览器禁止存储时只在本页有效 */ }
     }
     renderPaperList();
+    const summary = state.papers.find((paper) => paper.id === id) || null;
+    if (summary) {
+      $("emptyState").hidden = true;
+      $("paperView").hidden = false;
+      $("paperName").textContent = paperDisplayName(summary);
+      const firstPageIdx = Array.isArray(summary.pages) && summary.pages.length ? summary.pages[0]?.page_idx : 0;
+      preloadPaperPreviewImage(id, summary.pages_version || "", firstPageIdx);
+    }
     // 旧题的卡先留在屏幕上（压暗、不接收点击），等新题到了再整批换掉。
     // 先清空会出现一屏空白，看着像卡住了。
     const cards = $("cards");
+    if (!cards.children.length) showCardsSkeleton();
     cards.classList.add("is-loading");
     cards.setAttribute("aria-busy", "true");
     try {
       await refreshPaper();
     } finally {
+      clearCardsSkeleton();
       cards.classList.remove("is-loading");
       cards.removeAttribute("aria-busy");
     }
@@ -1854,6 +2003,30 @@ if (typeof window !== "undefined" && typeof document !== "undefined") {
     notice.hidden = !splitRangePending();
   }
 
+  function applyBootPaperImmediately(paperId, data, fromUrl) {
+    if (!paperId || !data?.paper || state.paperId) return;
+    earlyBootApplied = { id: paperId, data };
+    state.paperId = paperId;
+    state.paper = data.paper;
+    $("archivedPaperNotice").hidden = !data.paper.archived;
+    state.questions = (data.questions || []).map(normalizeRegionRead);
+    const url = new URL(window.location.href);
+    url.searchParams.set("paper", paperId);
+    url.searchParams.delete("document");
+    history.replaceState(null, "", url);
+    try {
+      const stored = storedReviewContexts();
+      stored.activePaperId = paperId;
+      window.sessionStorage.setItem(REVIEW_STATE_KEY, JSON.stringify(stored));
+    } catch { /* ignore storage errors */ }
+    clearCardsSkeleton();
+    const saved = !fromUrl ? readReviewState(paperId) : null;
+    if (saved) restoreReviewState(saved);
+    else renderPaper();
+    clearBootGuard();
+    renderPaperList();
+  }
+
   let paperRefreshToken = 0;
   let deferredFigureRefresh = false;
   let lastViewerRenderKey = "";
@@ -1863,31 +2036,46 @@ if (typeof window !== "undefined" && typeof document !== "undefined") {
     if (!state.paperId) return false;
     const paperId = state.paperId;
     const refreshToken = ++paperRefreshToken;
-    let data;
-    try {
-      data = await api(`/api/papers/${paperId}`);
-    } catch (error) {
-      if (state.paperId !== paperId || refreshToken !== paperRefreshToken) return false;
-      if (error?.status === 404) {
-        clearStaleReviewPaper(paperId);
-        await clearPaperSelection();
-        void loadPapers();
-        toast("当前试卷已不存在或已被删除", "error");
+    const reusedEarlyBoot = typeof earlyBootApplied !== "undefined" && earlyBootApplied && earlyBootApplied.id === paperId;
+    let data = reusedEarlyBoot ? earlyBootApplied.data : null;
+    if (reusedEarlyBoot) {
+      earlyBootApplied = null;
+      if (typeof window !== "undefined" && window.__qbBootPrefetch?.requests) {
+        delete window.__qbBootPrefetch.requests[`/api/papers/${paperId}`];
+      }
+    } else {
+      try {
+        data = await api(`/api/papers/${paperId}`);
+      } catch (error) {
+        if (state.paperId !== paperId || refreshToken !== paperRefreshToken) return false;
+        if (error?.status === 404) {
+          clearStaleReviewPaper(paperId);
+          await clearPaperSelection();
+          void loadPapers();
+          toast("当前试卷已不存在或已被删除", "error");
+          return false;
+        }
+        toast(error.message, "error");
+        // 本机服务短暂重启或网页一次请求失败时，不能让进度永久停在旧画面。
+        if (state.paperId === paperId) state.pollTimer = setTimeout(refreshPaper, 5000);
         return false;
       }
-      toast(error.message, "error");
-      // 本机服务短暂重启或网页一次请求失败时，不能让进度永久停在旧画面。
-      if (state.paperId === paperId) state.pollTimer = setTimeout(refreshPaper, 5000);
-      return false;
+      if (state.paperId !== paperId || refreshToken !== paperRefreshToken) return false;
+      if (typeof window !== "undefined" && window.__qbBootPrefetch?.requests) {
+        delete window.__qbBootPrefetch.requests[`/api/papers/${paperId}`];
+      }
+      state.paper = data.paper;
+      $("archivedPaperNotice").hidden = !data.paper.archived;
+      state.questions = data.questions.map(normalizeRegionRead);
     }
-    if (state.paperId !== paperId || refreshToken !== paperRefreshToken) return false;
-    state.paper = data.paper;
-    $("archivedPaperNotice").hidden = !data.paper.archived;
-    state.questions = data.questions.map(normalizeRegionRead);
     autoCopyClipboardReads(state.questions);
     const index = state.papers.findIndex((paper) => paper.id === data.paper.id);
     if (index >= 0) { state.papers[index] = data.paper; renderPaperList(); }
-    renderPaper();
+    if (!reusedEarlyBoot) {
+      if (typeof clearCardsSkeleton === "function") clearCardsSkeleton();
+      renderPaper();
+      if (typeof clearBootGuard === "function") clearBootGuard();
+    }
     if ($("viewerDialog").open) {
       const viewed = questionById(viewer.id);
       const nextViewerKey = viewed ? JSON.stringify([viewed, state.paper?.pages_version]) : "";
@@ -2921,8 +3109,19 @@ if (typeof window !== "undefined" && typeof document !== "undefined") {
     cardOptionObserver.unobserve(card);
   }
 
+  const questionJsonCache = new WeakMap();
+  function questionSignature(q) {
+    let raw = questionJsonCache.get(q);
+    if (raw === undefined) {
+      raw = JSON.stringify(q);
+      questionJsonCache.set(q, raw);
+    }
+    return `${raw}|${state.expanded.has(q.id) ? 1 : 0}|${state.paper?.pages_version || ""}`;
+  }
+
   function renderCards() {
     const container = $("cards");
+    clearCardsSkeleton();
     const shown = state.questions.filter(visible);
     const keep = new Set(shown.map((q) => q.id));
     // Look each card up in a map: a selector search per card is slow for a 600-card book.
@@ -2937,6 +3136,7 @@ if (typeof window !== "undefined" && typeof document !== "undefined") {
     if (shown.length) container.querySelectorAll(".cards-empty").forEach((node) => node.remove());
     let previous = null;
     const finish = () => {
+      clearCardsSkeleton();
       if (!shown.length) {
       container.querySelectorAll(".cards-empty").forEach((node) => node.remove());
       const empty = el("div", "cards-empty");
@@ -2970,10 +3170,11 @@ if (typeof window !== "undefined" && typeof document !== "undefined") {
       }
     };
     // 分批画：一批画完就把主线程还给浏览器，下一批再接着画。
+    // 首屏先迅速绘出前 5 张可见题卡并排好选项列宽，让老师立刻看到题目，其余再分批补齐。
     // 分批的规矩（每批多大、每批之间让不让出主线程、新的一轮来了旧的怎么收手）
     // 在 qb-render.js 的 renderInBatches 里，那边有行为测试盯着。
     R.renderInBatches(shown, (q) => {
-      const signature = JSON.stringify([q, state.expanded.has(q.id), state.paper?.pages_version]);
+      const signature = questionSignature(q);
       let card = existing.get(q.id) || null;
       if (!card || (state.rendered.get(q.id) !== signature && !state.editing.has(q.id))) {
         const fresh = renderCard(q);
@@ -2986,7 +3187,12 @@ if (typeof window !== "undefined" && typeof document !== "undefined") {
       if (previous && previous.nextSibling !== card) previous.after(card);
       else if (!previous && container.firstChild !== card) container.prepend(card);
       previous = card;
-    }, { channel: "cards", onDone: finish });
+    }, {
+      channel: "cards",
+      firstBatchSize: 5,
+      onFirstBatch: () => R.fitOptions(container),
+      onDone: finish,
+    });
   }
 
   // ---------------------------------------------------------------- 当前题卡与键盘
@@ -3000,7 +3206,12 @@ if (typeof window !== "undefined" && typeof document !== "undefined") {
       const expanded = renderCard(q);
       stopWatchingCardOptions(card);
       card.replaceWith(expanded);
-      state.rendered.set(q.id, JSON.stringify([q, state.expanded.has(q.id), state.paper?.pages_version]));
+      state.rendered.set(
+        q.id,
+        typeof questionSignature === "function"
+          ? questionSignature(q)
+          : JSON.stringify([q, state.expanded.has(q.id), state.paper?.pages_version])
+      );
       watchCardOptions(expanded);
       return expanded;
     }
@@ -10891,8 +11102,8 @@ if (typeof window !== "undefined" && typeof document !== "undefined") {
   $("emptyLearn").addEventListener("click", () => startTeaching());
 
   async function start() {
-    await loadStatus();
     if (window.location.pathname === "/settings") {
+      await loadStatus();
       document.title = "题有据 · 共用设置";
       document.querySelector(".layout").hidden = true;
       $("settingsHome").hidden = false;
@@ -10913,6 +11124,22 @@ if (typeof window !== "undefined" && typeof document !== "undefined") {
       if (window.ExportSettings?.mount) await window.ExportSettings.mount($("exportSettingsMount"));
       if (window.LibraryTransfer?.mount) await window.LibraryTransfer.mount($("transferSettingsMount"));
       return;
+    }
+    // 首屏并行：状态探测与试卷列表、目标卷详情、原卷预览同时进行，不串行阻塞。
+    const statusPromise = loadStatus();
+    const bootPrefetch = window.__qbBootPrefetch;
+    const bootTargetId = bootPrefetch?.targetId || null;
+    if (bootTargetId) {
+      $("emptyState").hidden = true;
+      $("paperView").hidden = false;
+      showCardsSkeleton();
+      const earlyDetail = bootPrefetch.requests?.[`/api/papers/${bootTargetId}`]?.promise;
+      if (earlyDetail) {
+        void earlyDetail.then((data) => {
+          if (!data?.paper || state.paperId) return;
+          applyBootPaperImmediately(bootTargetId, data, Boolean(bootPrefetch.fromUrl));
+        }).catch(() => {});
+      }
     }
     await loadPapers();
     const params = new URLSearchParams(window.location.search);
@@ -10966,6 +11193,15 @@ if (typeof window !== "undefined" && typeof document !== "undefined") {
       }
       if (!opened && state.papers.length) await selectPaper(state.papers[0].id);
     }
+    clearCardsSkeleton();
+    clearBootGuard();
+    if (!state.paperId) {
+      $("paperView").hidden = true;
+      $("emptyState").hidden = false;
+    }
+    earlyBootApplied = null;
+    window.__qbBootPrefetch = null;
+    void statusPromise;
     loadTeaching();
     if (teaching.active && !state.papers.some((paper) => paper.id === teaching.paper)) exitTeaching();
     renderTeach();

@@ -1476,17 +1476,30 @@
   const batchRuns = new Map();
 
   function renderInBatches(items, renderOne, options = {}) {
-    const { batchSize = CARD_BATCH_SIZE, onDone, schedule, channel = "default" } = options;
+    const {
+      batchSize = CARD_BATCH_SIZE,
+      firstBatchSize = batchSize,
+      onFirstBatch,
+      onDone,
+      schedule,
+      channel = "default",
+    } = options;
     const list = items || [];
     const wait = schedule || ((fn) => setTimeout(fn, 0));
     const run = (batchRuns.get(channel) || 0) + 1;
     batchRuns.set(channel, run);
     let index = 0;
+    let isFirst = true;
     const step = () => {
       // 同一路（channel）上已经开始了新一轮 → 这一轮就此收手。
       if (batchRuns.get(channel) !== run) return;
-      const end = Math.min(index + batchSize, list.length);
+      const limit = isFirst ? Math.max(1, Number(firstBatchSize) || batchSize) : batchSize;
+      const end = Math.min(index + limit, list.length);
       for (; index < end; index += 1) renderOne(list[index], index);
+      if (isFirst) {
+        isFirst = false;
+        if (onFirstBatch && index > 0 && index < list.length) onFirstBatch();
+      }
       if (index < list.length) {
         // 把主线程还给浏览器：它要把这一批画出来，也要回应老师点的东西。
         wait(step);

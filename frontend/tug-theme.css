@@ -381,7 +381,7 @@
     font-size: 12px;
     font-weight: 600;
     box-shadow: var(--tug-shadow-xs);
-    transition: background-color  var(--tug-ease), border-color  var(--tug-ease), color  var(--tug-ease), box-shadow  var(--tug-ease), transform  var(--tug-ease);
+    transition: background-color 0.18s var(--tug-ease), border-color 0.18s var(--tug-ease), color 0.18s var(--tug-ease), box-shadow 0.18s var(--tug-ease), transform 0.18s var(--tug-ease);
   }
 
   #btnToggleFilterPanel:hover {
@@ -469,7 +469,7 @@
     font-weight: 600;
     font-variant-numeric: tabular-nums;
     box-shadow: var(--tug-shadow-xs);
-    transition: background-color  var(--tug-ease), border-color  var(--tug-ease), color  var(--tug-ease), box-shadow  var(--tug-ease), transform  var(--tug-ease);
+    transition: background-color 0.18s var(--tug-ease), border-color 0.18s var(--tug-ease), color 0.18s var(--tug-ease), box-shadow 0.18s var(--tug-ease), transform 0.18s var(--tug-ease);
   }
 
   #btnOpenBasket svg {
@@ -546,7 +546,7 @@
     color: var(--tug-ink-2) !important;
     padding: 4px 11px !important;
     box-shadow: var(--tug-shadow-xs);
-    transition: background-color  var(--tug-ease), border-color  var(--tug-ease), color  var(--tug-ease), box-shadow  var(--tug-ease), transform  var(--tug-ease);
+    transition: background-color 0.18s var(--tug-ease), border-color 0.18s var(--tug-ease), color 0.18s var(--tug-ease), box-shadow 0.18s var(--tug-ease), transform 0.18s var(--tug-ease);
   }
 
   #filterPillsPanel > div > .dropdown-parent > button:hover {
@@ -670,7 +670,7 @@
     border-radius: 999px !important;
     padding: 4px 13px !important;
     font-weight: 600 !important;
-    transition: background-color  var(--tug-ease), border-color  var(--tug-ease), color  var(--tug-ease), box-shadow  var(--tug-ease), transform  var(--tug-ease);
+    transition: background-color 0.18s var(--tug-ease), border-color 0.18s var(--tug-ease), color 0.18s var(--tug-ease), box-shadow 0.18s var(--tug-ease), transform 0.18s var(--tug-ease);
   }
 
   .eagle-question-card [id^="btn_basket_"].bg-emerald-50 {
@@ -824,7 +824,7 @@
     border-radius: 11px !important;
     border-color: var(--tug-line-soft) !important;
     background: #fafcfb !important;
-    transition: background-color  var(--tug-ease), border-color  var(--tug-ease), color  var(--tug-ease), box-shadow  var(--tug-ease), transform  var(--tug-ease);
+    transition: background-color 0.18s var(--tug-ease), border-color 0.18s var(--tug-ease), color 0.18s var(--tug-ease), box-shadow 0.18s var(--tug-ease), transform 0.18s var(--tug-ease);
   }
 
   #eagleAppMainMenu .eagle-menu-footer-link:hover {
@@ -866,7 +866,7 @@
     font-size: 12px;
     font-weight: 500;
     cursor: pointer;
-    transition: background-color  var(--tug-ease), border-color  var(--tug-ease), color  var(--tug-ease), box-shadow  var(--tug-ease), transform  var(--tug-ease);
+    transition: background-color 0.18s var(--tug-ease), border-color 0.18s var(--tug-ease), color 0.18s var(--tug-ease), box-shadow 0.18s var(--tug-ease), transform 0.18s var(--tug-ease);
   }
 
   .tug-pref-seg-grid button:hover {
@@ -910,7 +910,7 @@
     font-size: 12px;
     font-weight: 600;
     cursor: pointer;
-    transition: background-color  var(--tug-ease), border-color  var(--tug-ease), color  var(--tug-ease), box-shadow  var(--tug-ease), transform  var(--tug-ease);
+    transition: background-color 0.18s var(--tug-ease), border-color 0.18s var(--tug-ease), color 0.18s var(--tug-ease), box-shadow 0.18s var(--tug-ease), transform 0.18s var(--tug-ease);
   }
 
   .tug-pref-layout-btn:hover {
@@ -972,7 +972,7 @@
     border-radius: 999px !important;
     color: #334155 !important;
     font-weight: 550;
-    transition: background-color  var(--tug-ease), border-color  var(--tug-ease), color  var(--tug-ease), box-shadow  var(--tug-ease), transform  var(--tug-ease);
+    transition: background-color 0.18s var(--tug-ease), border-color 0.18s var(--tug-ease), color 0.18s var(--tug-ease), box-shadow 0.18s var(--tug-ease), transform 0.18s var(--tug-ease);
   }
 
   #batchActionBar .batch-dock-btn:hover {
@@ -1037,7 +1037,7 @@
   #basketPreviewModal .pvm-btn {
     border-radius: 999px;
     border-color: var(--tug-line-solid);
-    transition: background-color  var(--tug-ease), border-color  var(--tug-ease), color  var(--tug-ease), box-shadow  var(--tug-ease), transform  var(--tug-ease);
+    transition: background-color 0.18s var(--tug-ease), border-color 0.18s var(--tug-ease), color 0.18s var(--tug-ease), box-shadow 0.18s var(--tug-ease), transform 0.18s var(--tug-ease);
   }
 
   #basketExportModal .bkm-btn-primary,
@@ -1110,6 +1110,18 @@
    * B. 视频同款 · 晨光轻盈欢迎首页（#tugHomePanel on /eagle）
    * ======================================================================== */
 
+  /* 修复 html.style.zoom > 1 时 Tailwind h-screen (100vh) 被再次放大导致整页底部被任务栏/窗口底边裁切 */
+  html:has(> body.tug-eagle-body) {
+    height: 100%;
+    overflow: hidden;
+  }
+
+  body.tug-eagle-body {
+    height: calc(100dvh / var(--eagle-ui-scale, 1)) !important;
+    max-height: calc(100dvh / var(--eagle-ui-scale, 1)) !important;
+    width: 100%;
+  }
+
   body.tug-home-active #rightInspectorPane {
     display: none !important;
   }
@@ -1128,7 +1140,8 @@
     overflow-x: hidden;
     display: flex;
     flex-direction: column;
-    padding: clamp(24px, 3.8vh, 44px) clamp(20px, 4vw, 52px) clamp(20px, 3vh, 34px);
+    container-type: size;
+    padding: clamp(16px, 2.6vh, 36px) clamp(20px, 4vw, 52px) clamp(16px, 2.4vh, 28px);
     background:
       radial-gradient(54% 48% at 10% 8%, rgba(16, 185, 129, 0.085) 0%, transparent 66%),
       radial-gradient(48% 44% at 92% 92%, rgba(217, 155, 56, 0.1) 0%, transparent 66%),
@@ -1149,7 +1162,7 @@
     display: flex;
     flex-direction: column;
     justify-content: space-between;
-    gap: clamp(22px, 3.2vh, 36px);
+    gap: clamp(14px, 2.2vh, 30px);
   }
 
   .tug-home-head {
@@ -1242,7 +1255,7 @@
     font-weight: 600;
     cursor: pointer;
     box-shadow: var(--tug-shadow-xs);
-    transition: background-color  var(--tug-ease), border-color  var(--tug-ease), color  var(--tug-ease), box-shadow  var(--tug-ease), transform  var(--tug-ease);
+    transition: background-color 0.18s var(--tug-ease), border-color 0.18s var(--tug-ease), color 0.18s var(--tug-ease), box-shadow 0.18s var(--tug-ease), transform 0.18s var(--tug-ease);
   }
 
   .tug-home-enter-btn:hover {
@@ -1454,7 +1467,7 @@
     font-size: 12px;
     font-weight: 550;
     cursor: pointer;
-    transition: background-color  var(--tug-ease), border-color  var(--tug-ease), color  var(--tug-ease), box-shadow  var(--tug-ease), transform  var(--tug-ease);
+    transition: background-color 0.18s var(--tug-ease), border-color 0.18s var(--tug-ease), color 0.18s var(--tug-ease), box-shadow 0.18s var(--tug-ease), transform 0.18s var(--tug-ease);
   }
 
   .tug-home-chip svg {
@@ -1587,6 +1600,93 @@
     color: var(--tug-muted);
   }
 
+  /* 中矮屏或开启界面缩放后，根据首页容器自身高度自适应收紧垂直留白，保证底部搜索栏与页脚完整露出 */
+  @container (max-height: 640px) {
+    .tug-home-stage {
+      gap: 14px;
+    }
+    .tug-home-center {
+      gap: 14px;
+    }
+    .tug-home-greet h1 {
+      font-size: clamp(24px, 3vw, 34px);
+      line-height: 1.2;
+    }
+    .tug-home-greet p {
+      margin-top: 4px;
+      font-size: clamp(15px, 1.8vw, 22px);
+    }
+    .tug-home-card {
+      min-height: 144px;
+      padding: 15px 16px 13px;
+      border-radius: 17px;
+    }
+    .tug-home-card-kicker {
+      margin-bottom: 5px;
+    }
+    .tug-home-card-title {
+      font-size: 15.5px;
+      margin-bottom: 4px;
+    }
+    .tug-home-card-desc {
+      font-size: 12px;
+      line-height: 1.48;
+    }
+    .tug-home-card-foot {
+      margin-top: 10px;
+    }
+    .tug-home-card-icon {
+      width: 34px;
+      height: 34px;
+    }
+    .tug-home-bar {
+      min-height: 48px;
+      padding: 5px 7px 5px 16px;
+    }
+    .tug-home-cta {
+      height: 36px;
+      padding: 0 18px;
+    }
+    .tug-home-bottom-wrap {
+      gap: 7px;
+    }
+  }
+
+  @container (max-height: 540px) {
+    .tug-home-stage {
+      gap: 10px;
+    }
+    .tug-home-center {
+      gap: 10px;
+    }
+    .tug-home-logo {
+      width: 28px;
+      height: 28px;
+      border-radius: 8px;
+    }
+    .tug-home-greet h1 {
+      font-size: 24px;
+    }
+    .tug-home-greet p {
+      font-size: 15px;
+    }
+    .tug-home-card {
+      min-height: 124px;
+      padding: 12px 14px 10px;
+    }
+    .tug-home-chip {
+      height: 28px;
+      padding: 0 11px;
+      font-size: 11.5px;
+    }
+    .tug-home-bar {
+      min-height: 44px;
+    }
+    .tug-home-cta {
+      height: 34px;
+    }
+  }
+
   .tug-home-pref {
     display: inline-flex;
     align-items: center;
@@ -1705,7 +1805,7 @@
     border: 1px solid #d4ede1 !important;
     background: linear-gradient(180deg, #f8fdfb 0%, #eff9f4 100%) !important;
     box-shadow: 0 2px 10px -8px rgba(15, 23, 42, 0.12) !important;
-    transition: background-color  var(--tug-ease), border-color  var(--tug-ease), color  var(--tug-ease), box-shadow  var(--tug-ease), transform  var(--tug-ease);
+    transition: background-color 0.18s var(--tug-ease), border-color 0.18s var(--tug-ease), color 0.18s var(--tug-ease), box-shadow 0.18s var(--tug-ease), transform 0.18s var(--tug-ease);
   }
 
   body.entry-page .drop-zone .drop-icon {
@@ -1766,7 +1866,7 @@
     font-size: 12px !important;
     font-weight: 600 !important;
     box-shadow: 0 1px 2px rgba(15, 23, 42, 0.03);
-    transition: background-color  var(--tug-ease), border-color  var(--tug-ease), color  var(--tug-ease), box-shadow  var(--tug-ease), transform  var(--tug-ease);
+    transition: background-color 0.18s var(--tug-ease), border-color 0.18s var(--tug-ease), color 0.18s var(--tug-ease), box-shadow 0.18s var(--tug-ease), transform 0.18s var(--tug-ease);
   }
 
   body.entry-page .side-paste-button .icon {
@@ -1898,7 +1998,7 @@
     font-size: 12px !important;
     font-weight: 550 !important;
     box-shadow: 0 1px 2px rgba(15, 23, 42, 0.03) !important;
-    transition: background-color  var(--tug-ease), border-color  var(--tug-ease), color  var(--tug-ease), box-shadow  var(--tug-ease), transform  var(--tug-ease);
+    transition: background-color 0.18s var(--tug-ease), border-color 0.18s var(--tug-ease), color 0.18s var(--tug-ease), box-shadow 0.18s var(--tug-ease), transform 0.18s var(--tug-ease);
   }
 
   body.entry-page .paper-menu-trigger:hover {
@@ -2070,7 +2170,7 @@
     color: #526068 !important;
     font-size: 12.5px !important;
     font-weight: 550 !important;
-    transition: background-color  var(--tug-ease), border-color  var(--tug-ease), color  var(--tug-ease), box-shadow  var(--tug-ease), transform  var(--tug-ease);
+    transition: background-color 0.18s var(--tug-ease), border-color 0.18s var(--tug-ease), color 0.18s var(--tug-ease), box-shadow 0.18s var(--tug-ease), transform 0.18s var(--tug-ease);
   }
 
   body.entry-page .filter:hover {
@@ -2209,7 +2309,7 @@
     font-size: 11.5px !important;
     font-weight: 550 !important;
     white-space: nowrap;
-    transition: background-color  var(--tug-ease), border-color  var(--tug-ease), color  var(--tug-ease), box-shadow  var(--tug-ease), transform  var(--tug-ease);
+    transition: background-color 0.18s var(--tug-ease), border-color 0.18s var(--tug-ease), color 0.18s var(--tug-ease), box-shadow 0.18s var(--tug-ease), transform 0.18s var(--tug-ease);
   }
 
   @media (min-width: 1120px) {
@@ -2409,7 +2509,7 @@
     font-size: 12px !important;
     min-height: 29px;
     padding: 0 12px;
-    transition: background-color  var(--tug-ease), border-color  var(--tug-ease), color  var(--tug-ease), box-shadow  var(--tug-ease), transform  var(--tug-ease);
+    transition: background-color 0.18s var(--tug-ease), border-color 0.18s var(--tug-ease), color 0.18s var(--tug-ease), box-shadow 0.18s var(--tug-ease), transform 0.18s var(--tug-ease);
   }
 
   body.entry-page .figure-review-actions .button:not(.primary):hover {
@@ -2443,7 +2543,7 @@
     color: var(--tug-ink-2) !important;
     box-shadow: none !important;
     padding: 0 11px !important;
-    transition: background-color  var(--tug-ease), border-color  var(--tug-ease), color  var(--tug-ease), box-shadow  var(--tug-ease), transform  var(--tug-ease);
+    transition: background-color 0.18s var(--tug-ease), border-color 0.18s var(--tug-ease), color 0.18s var(--tug-ease), box-shadow 0.18s var(--tug-ease), transform 0.18s var(--tug-ease);
   }
 
   body.entry-page .card-actions .button:not(.primary):hover:not(:disabled) {
@@ -2459,7 +2559,7 @@
     border-color: transparent !important;
     color: #ffffff !important;
     box-shadow: 0 6px 16px -8px rgba(16, 185, 129, 0.55) !important;
-    transition: background-color  var(--tug-ease), border-color  var(--tug-ease), color  var(--tug-ease), box-shadow  var(--tug-ease), transform  var(--tug-ease);
+    transition: background-color 0.18s var(--tug-ease), border-color 0.18s var(--tug-ease), color 0.18s var(--tug-ease), box-shadow 0.18s var(--tug-ease), transform 0.18s var(--tug-ease);
   }
 
   body.entry-page .button.primary:hover:not(:disabled),
@@ -2689,7 +2789,7 @@
     font-size: 12.5px;
     font-weight: 600;
     box-shadow: var(--tug-shadow-xs);
-    transition: background-color  var(--tug-ease), border-color  var(--tug-ease), color  var(--tug-ease), box-shadow  var(--tug-ease), transform  var(--tug-ease);
+    transition: background-color 0.18s var(--tug-ease), border-color 0.18s var(--tug-ease), color 0.18s var(--tug-ease), box-shadow 0.18s var(--tug-ease), transform 0.18s var(--tug-ease);
   }
 
   .welcome-dialog .welcome-learn .button:hover {
@@ -2870,7 +2970,7 @@
     border-radius: 999px;
     background: var(--tug-surface-pill);
     border-color: transparent;
-    transition: background-color  var(--tug-ease), border-color  var(--tug-ease), color  var(--tug-ease), box-shadow  var(--tug-ease), transform  var(--tug-ease);
+    transition: background-color 0.18s var(--tug-ease), border-color 0.18s var(--tug-ease), color 0.18s var(--tug-ease), box-shadow 0.18s var(--tug-ease), transform 0.18s var(--tug-ease);
   }
 
   body.library-page .library-top-navigation .library-search input:focus {
@@ -2898,8 +2998,295 @@
   }
 
   /* ========================================================================
+   * E2. 录题首屏零闪烁守卫与瓷白加载骨架屏
+   * ======================================================================== */
+
+  html.qb-boot-paper #emptyState {
+    display: none !important;
+  }
+
+  body.entry-page .tug-card-skeleton {
+    display: flex;
+    flex-direction: column;
+    gap: 12px;
+    padding: 18px 20px;
+    border-radius: 16px;
+    border: 1px solid rgba(15, 23, 42, 0.06);
+    background: #ffffff;
+    box-shadow: var(--tug-shadow-card);
+    pointer-events: none;
+    user-select: none;
+  }
+
+  body.entry-page .tug-skel-bar {
+    display: block;
+    height: 12px;
+    border-radius: 6px;
+    background: linear-gradient(90deg, #f1f5f3 25%, #e6efe9 50%, #f1f5f3 75%);
+    background-size: 200% 100%;
+    animation: tugSkelShimmer 1.25s ease-in-out infinite;
+  }
+
+  body.entry-page .tug-skel-head {
+    display: flex;
+    align-items: center;
+    gap: 10px;
+  }
+
+  body.entry-page .tug-skel-chip {
+    width: 78px;
+    height: 22px;
+    border-radius: 999px;
+  }
+
+  body.entry-page .tug-skel-tag {
+    width: 62px;
+    height: 20px;
+    border-radius: 999px;
+  }
+
+  body.entry-page .tug-skel-line {
+    width: 100%;
+  }
+
+  body.entry-page .tug-skel-line.is-mid {
+    width: 78%;
+  }
+
+  body.entry-page .tug-skel-line.is-short {
+    width: 46%;
+  }
+
+  body.entry-page .split-canvas-sheet.is-loading {
+    min-height: 540px;
+    aspect-ratio: 210 / 297;
+    background: linear-gradient(90deg, #f6f9f7 25%, #edf4f0 50%, #f6f9f7 75%);
+    background-size: 200% 100%;
+    animation: tugSkelShimmer 1.35s ease-in-out infinite;
+  }
+
+  body.entry-page .split-canvas-sheet.is-loading .split-canvas-image {
+    opacity: 0;
+  }
+
+  body.entry-page .split-canvas-image {
+    transition: opacity 0.14s ease-out;
+  }
+
+  /* ========================================================================
+   * E3. 工作台与录题页高频交互抛光（清空搜索、回顶、篮子反馈、分屏拖拽、平移缩放）
+   * ======================================================================== */
+
+  .eagle-main {
+    position: relative;
+  }
+
+  .tug-search-clear {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    width: 18px;
+    height: 18px;
+    padding: 0;
+    border: 0;
+    border-radius: 999px;
+    background: rgba(15, 23, 42, 0.08);
+    color: var(--tug-muted);
+    cursor: pointer;
+    transition: background-color 0.15s var(--tug-ease), color 0.15s var(--tug-ease), transform 0.12s var(--tug-ease);
+  }
+
+  .tug-search-clear.hidden {
+    display: none !important;
+  }
+
+  .tug-search-clear:hover {
+    background: rgba(16, 185, 129, 0.16);
+    color: var(--tug-emerald-deep);
+  }
+
+  .tug-search-clear:active {
+    transform: translateY(-50%) scale(0.92);
+  }
+
+  /* 题库长列表悬浮回到顶部按钮 */
+  .tug-back-to-top {
+    position: absolute;
+    right: 22px;
+    bottom: 22px;
+    z-index: 35;
+    width: 38px;
+    height: 38px;
+    border-radius: 999px;
+    border: 1px solid rgba(15, 23, 42, 0.1);
+    background: rgba(255, 255, 255, 0.94);
+    color: var(--tug-ink-2);
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    cursor: pointer;
+    box-shadow: 0 10px 24px -10px rgba(15, 23, 42, 0.22), 0 1px 0 rgba(255, 255, 255, 0.9) inset;
+    opacity: 0;
+    transform: translateY(10px) scale(0.94);
+    pointer-events: none;
+    transition: opacity 0.2s var(--tug-ease), transform 0.22s var(--tug-ease), bottom 0.22s var(--tug-ease), border-color 0.18s var(--tug-ease), color 0.18s var(--tug-ease), background-color 0.18s var(--tug-ease);
+  }
+
+  .tug-back-to-top svg {
+    width: 17px;
+    height: 17px;
+  }
+
+  .tug-back-to-top.is-visible {
+    opacity: 1;
+    transform: translateY(0) scale(1);
+    pointer-events: auto;
+  }
+
+  .tug-back-to-top.is-lifted {
+    bottom: 78px;
+  }
+
+  .tug-back-to-top:hover {
+    background: #ffffff;
+    border-color: var(--tug-mint-line);
+    color: var(--tug-emerald-deep);
+    transform: translateY(-2px) scale(1.03);
+  }
+
+  .tug-back-to-top:active {
+    transform: translateY(0) scale(0.95);
+  }
+
+  /* 试题篮数量变化微弹确认 */
+  #btnOpenBasket.tug-basket-pop {
+    animation: tugBasketPop 0.28s var(--tug-ease);
+  }
+
+  /* 侧栏与右栏拖拽条悬停/拖拽态提示 */
+  #sidebarResizeHandle:hover::after,
+  #inspectorResizeHandle:hover::after,
+  #leftFolderSidebar.resizing #sidebarResizeHandle::after,
+  #rightInspectorPane.resizing #inspectorResizeHandle::after {
+    background: var(--tug-emerald-vivid) !important;
+    opacity: 0.85 !important;
+  }
+
+  /* 录题页分屏自由拖拽分隔条与画布缩放平移手感 */
+  body.entry-page .split-pane-resizer {
+    display: none;
+  }
+
+  @media (min-width: 1120px) {
+    body.entry-page .paper-workspace.split-open {
+      grid-template-columns: minmax(340px, var(--intake-split-ratio, 46%)) 12px minmax(0, 1fr) !important;
+      gap: 0 !important;
+    }
+
+    body.entry-page .paper-workspace.split-open > .split-pane-resizer:not([hidden]) {
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      align-self: stretch;
+      min-height: 260px;
+      cursor: col-resize;
+      position: relative;
+      user-select: none;
+      touch-action: none;
+      outline: none;
+    }
+
+    body.entry-page .paper-workspace.split-open > .split-pane-resizer::before {
+      content: "";
+      width: 3px;
+      height: 44px;
+      border-radius: 999px;
+      background: rgba(15, 23, 42, 0.14);
+      position: sticky;
+      top: 50vh;
+      transition: background-color 0.18s var(--tug-ease), height 0.18s var(--tug-ease), width 0.18s var(--tug-ease), box-shadow 0.18s var(--tug-ease);
+    }
+
+    body.entry-page .paper-workspace.split-open > .split-pane-resizer:hover::before,
+    body.entry-page .paper-workspace.split-open > .split-pane-resizer:focus-visible::before,
+    body.entry-page .paper-workspace.split-open > .split-pane-resizer.is-dragging::before {
+      width: 4px;
+      height: 68px;
+      background: var(--tug-emerald-vivid);
+      box-shadow: 0 0 0 3px rgba(16, 185, 129, 0.16);
+    }
+  }
+
+  body.entry-page .split-canvas-stage.is-pannable {
+    cursor: grab;
+  }
+
+  body.entry-page .split-canvas-stage.is-panning,
+  body.entry-page .split-canvas-stage.is-panning * {
+    cursor: grabbing !important;
+    user-select: none;
+  }
+
+  /* 题卡通过勾选与主按钮触感微反馈 */
+  body.entry-page .card-tick[aria-pressed="true"] {
+    animation: tugTickPop 0.24s var(--tug-ease);
+  }
+
+  body.entry-page .button:active:not(:disabled),
+  .tug-home-chip:active,
+  .tug-home-cta:active,
+  .tug-home-enter-btn:active,
+  #btnOpenBasket:active {
+    transform: scale(0.975);
+  }
+
+  /* 精致细滚动条（题库列表、目录栏、原卷画布） */
+  #questionListContainer::-webkit-scrollbar,
+  body.entry-page .split-canvas-stage::-webkit-scrollbar,
+  #leftFolderSidebar::-webkit-scrollbar {
+    width: 7px;
+    height: 7px;
+  }
+
+  #questionListContainer::-webkit-scrollbar-thumb,
+  body.entry-page .split-canvas-stage::-webkit-scrollbar-thumb,
+  #leftFolderSidebar::-webkit-scrollbar-thumb {
+    background: rgba(15, 23, 42, 0.14);
+    border-radius: 999px;
+  }
+
+  #questionListContainer::-webkit-scrollbar-thumb:hover,
+  body.entry-page .split-canvas-stage::-webkit-scrollbar-thumb:hover,
+  #leftFolderSidebar::-webkit-scrollbar-thumb:hover {
+    background: rgba(16, 185, 129, 0.42);
+  }
+
+  #questionListContainer::-webkit-scrollbar-track,
+  body.entry-page .split-canvas-stage::-webkit-scrollbar-track,
+  #leftFolderSidebar::-webkit-scrollbar-track {
+    background: transparent;
+  }
+
+  /* ========================================================================
    * F. 动效关键帧与减弱动效无障碍守卫
    * ======================================================================== */
+
+  @keyframes tugBasketPop {
+    0% { transform: scale(1); }
+    45% { transform: scale(1.07); }
+    100% { transform: scale(1); }
+  }
+
+  @keyframes tugTickPop {
+    0% { transform: scale(0.86); }
+    55% { transform: scale(1.1); }
+    100% { transform: scale(1); }
+  }
+
+  @keyframes tugSkelShimmer {
+    0% { background-position: 100% 0; }
+    100% { background-position: -100% 0; }
+  }
 
   @keyframes tugHomeRise {
     from { opacity: 0; transform: translateY(12px); }
@@ -2926,7 +3313,11 @@
     #eagleAppMainMenu.eagle-menu-panel,
     .dropdown-menu,
     .welcome-dialog,
-    .tug-view-enter {
+    .tug-view-enter,
+    #btnOpenBasket.tug-basket-pop,
+    body.entry-page .card-tick[aria-pressed="true"],
+    body.entry-page .tug-skel-bar,
+    body.entry-page .split-canvas-sheet.is-loading {
       animation: none !important;
     }
 

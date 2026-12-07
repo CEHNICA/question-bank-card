@@ -190,13 +190,53 @@
       return open;
     }
 
+    const SPLIT_RATIO_KEY = "qb-intake-split-ratio";
+    const SPLIT_RATIO_DEFAULT = 46;
+    const SPLIT_RATIO_MIN = 30;
+    const SPLIT_RATIO_MAX = 66;
+    let suppressNextBoxClick = false;
+
+    function clampSplitRatio(val) {
+      const n = Number(val);
+      if (!Number.isFinite(n)) return SPLIT_RATIO_DEFAULT;
+      return Math.max(SPLIT_RATIO_MIN, Math.min(SPLIT_RATIO_MAX, Math.round(n * 10) / 10));
+    }
+
+    function applySplitRatio(pct, { persist = false } = {}) {
+      const workspace = $("paperWorkspace");
+      const ratio = clampSplitRatio(pct);
+      if (workspace?.style?.setProperty) {
+        workspace.style.setProperty("--intake-split-ratio", `${ratio}%`);
+      }
+      if (persist) {
+        try {
+          if (typeof window !== "undefined" && window.localStorage) {
+            window.localStorage.setItem(SPLIT_RATIO_KEY, String(ratio));
+          }
+        } catch { /* ignore storage errors */ }
+      }
+      return ratio;
+    }
+
+    function readStoredSplitRatio() {
+      try {
+        if (typeof window !== "undefined" && window.localStorage) {
+          const raw = window.localStorage.getItem(SPLIT_RATIO_KEY);
+          if (raw != null && raw !== "") return clampSplitRatio(raw);
+        }
+      } catch { /* ignore storage errors */ }
+      return SPLIT_RATIO_DEFAULT;
+    }
+
     function setOpen(nextOpen, { render = true } = {}) {
       open = Boolean(nextOpen);
       const workspace = $("paperWorkspace");
       const pane = $("intakeSplitPane");
+      const resizer = $("splitPaneResizer");
       const toggle = $("splitCanvasToggle");
       if (workspace) workspace.classList.toggle("split-open", open);
       if (pane) pane.hidden = !open;
+      if (resizer) resizer.hidden = !open;
       if (toggle) {
         toggle.setAttribute("aria-pressed", String(open));
         const label = toggle.querySelector(".tool-label");
@@ -316,6 +356,18 @@
 
       const sheetKey = `${paper.id}:${pageIdx}:${paper.pages_version || ""}`;
       const reusingSheet = Boolean(renderedSheet && renderedSheetKey === sheetKey && renderedSheet.parentElement === stage);
+      try {
+        if (typeof window !== "undefined" && window.sessionStorage && paper.id) {
+          const rawHints = window.sessionStorage.getItem("qb-boot-page-hints");
+          const hints = rawHints ? JSON.parse(rawHints) : {};
+          if (hints && typeof hints === "object") {
+            hints[paper.id] = { pageIdx, pagesVersion: paper.pages_version || "" };
+            const keys = Object.keys(hints);
+            if (keys.length > 40) delete hints[keys[0]];
+            window.sessionStorage.setItem("qb-boot-page-hints", JSON.stringify(hints));
+          }
+        }
+      } catch { /* ignore storage errors */ }
       let sheet = renderedSheet;
       if (!reusingSheet) {
         sheet = el("div", "split-canvas-sheet");
@@ -324,8 +376,15 @@
         const ver = paper.pages_version ? `?v=${encodeURIComponent(paper.pages_version)}` : "";
         img.loading = "eager";
         img.decoding = "sync";
+        try { img.fetchPriority = "high"; } catch { /* optional hint */ }
         img.src = `/api/papers/${paper.id}/pages/${pageIdx}/preview${ver}`;
         img.draggable = false;
+        if (typeof img.addEventListener === "function" && (!img.complete || !img.naturalWidth)) {
+          sheet.classList.add("is-loading");
+          const clearSheetLoading = () => sheet.classList.remove("is-loading");
+          img.addEventListener("load", clearSheetLoading, { once: true });
+          img.addEventListener("error", clearSheetLoading, { once: true });
+        }
         sheet.append(img);
         renderedSheet = sheet;
         renderedSheetKey = sheetKey;
@@ -333,6 +392,7 @@
       }
       const nextWidth = `${Math.round(zoom * 100)}%`;
       if (sheet.style.width !== nextWidth) sheet.style.width = nextWidth;
+      stage.classList?.toggle?.("is-pannable", zoom > 1.02);
 
       let activeBoxNode = null;
       if (showBoxes) {
@@ -369,6 +429,10 @@
 
             btn.addEventListener("click", (event) => {
               event.stopPropagation();
+              if (suppressNextBoxClick) {
+                suppressNextBoxClick = false;
+                return;
+              }
               if (typeof onSelectQuestion === "function") onSelectQuestion(box.questionId);
             });
             btn.addEventListener("dblclick", (event) => {
@@ -431,6 +495,157 @@
       $("splitOpenCutDialog")?.addEventListener("click", () => {
         if (typeof onOpenCutDialog === "function") onOpenCutDialog(pageIdx);
       });
+
+      const stepPage = (delta) => {
+        const paper = getPaper();
+        const pages = paper?.pages || [];
+        const pos = pages.findIndex((p) => p.page_idx === pageIdx);
+        const target = pos + delta;
+        if (pos >= 0 && target >= 0 && target < pages.length) setPage(target);
+      };
+
+      const stage = $("splitCanvasStage");
+      if (stage && typeof stage.addEventListener === "function") {
+        // Ctrl + 滚轮：以鼠标光标为锚点平滑缩放原卷
+        stage.addEventListener(
+          "wheel",
+          (ev) => {
+            if (!ev.ctrlKey || ev.altKey || ev.metaKey) return;
+            ev.preventDefault();
+            const prevZoom = zoom;
+            const step = ev.deltaY < 0 ? 0.12 : -0.12;
+            const nextZoom = Math.max(0.6, Math.min(2.4, Math.round((prevZoom + step) * 100) / 100));
+            if (nextZoom === prevZoom) return;
+            const rect = stage.getBoundingClientRect();
+            const relX = ev.clientX - rect.left;
+            const relY = ev.clientY - rect.top;
+            const contentX = stage.scrollLeft + relX;
+            const contentY = stage.scrollTop + relY;
+            const scale = nextZoom / prevZoom;
+            zoom = nextZoom;
+            renderCanvas();
+            stage.scrollLeft = Math.max(0, contentX * scale - relX);
+            stage.scrollTop = Math.max(0, contentY * scale - relY);
+          },
+          { passive: false }
+        );
+
+        // 放大后左键拖动平移原卷画布（超过 5px 视为平移，不误触题框单击）
+        let panState = null;
+        const onPanMove = (ev) => {
+          if (!panState) return;
+          const dx = ev.clientX - panState.startX;
+          const dy = ev.clientY - panState.startY;
+          if (!panState.moved && Math.hypot(dx, dy) > 5) {
+            panState.moved = true;
+            stage.classList.add("is-panning");
+          }
+          if (panState.moved) {
+            stage.scrollLeft = panState.scrollLeft - dx;
+            stage.scrollTop = panState.scrollTop - dy;
+          }
+        };
+        const onPanEnd = () => {
+          if (!panState) return;
+          if (panState.moved) {
+            suppressNextBoxClick = true;
+            setTimeout(() => { suppressNextBoxClick = false; }, 120);
+          }
+          panState = null;
+          stage.classList.remove("is-panning");
+          window.removeEventListener("pointermove", onPanMove);
+          window.removeEventListener("pointerup", onPanEnd);
+          window.removeEventListener("pointercancel", onPanEnd);
+        };
+        stage.addEventListener("pointerdown", (ev) => {
+          if (zoom <= 1.02 || (ev.button != null && ev.button !== 0)) return;
+          panState = {
+            startX: ev.clientX,
+            startY: ev.clientY,
+            scrollLeft: stage.scrollLeft,
+            scrollTop: stage.scrollTop,
+            moved: false,
+          };
+          window.addEventListener("pointermove", onPanMove);
+          window.addEventListener("pointerup", onPanEnd);
+          window.addEventListener("pointercancel", onPanEnd);
+        });
+
+        // 画布聚焦时支持键盘翻页与缩放
+        stage.addEventListener("keydown", (ev) => {
+          if (ev.ctrlKey || ev.metaKey || ev.altKey) return;
+          if (ev.key === "ArrowLeft" || ev.key === "PageUp") {
+            ev.preventDefault();
+            stepPage(-1);
+          } else if (ev.key === "ArrowRight" || ev.key === "PageDown") {
+            ev.preventDefault();
+            stepPage(1);
+          } else if (ev.key === "+" || ev.key === "=") {
+            ev.preventDefault();
+            zoom = Math.min(2.4, Math.round((zoom + 0.15) * 100) / 100);
+            renderCanvas();
+          } else if (ev.key === "-" || ev.key === "_") {
+            ev.preventDefault();
+            zoom = Math.max(0.6, Math.round((zoom - 0.15) * 100) / 100);
+            renderCanvas();
+          } else if (ev.key === "0") {
+            ev.preventDefault();
+            zoom = 1;
+            renderCanvas();
+          }
+        });
+      }
+
+      // 左右分屏拖拽调宽（双击复位 46%）
+      applySplitRatio(readStoredSplitRatio(), { persist: false });
+      const resizer = $("splitPaneResizer");
+      const workspace = $("paperWorkspace");
+      if (resizer && workspace && typeof resizer.addEventListener === "function") {
+        let dragging = false;
+        let currentRatio = readStoredSplitRatio();
+        const onDragMove = (ev) => {
+          if (!dragging) return;
+          const rect = workspace.getBoundingClientRect();
+          if (!rect.width) return;
+          currentRatio = applySplitRatio(((ev.clientX - rect.left) / rect.width) * 100, { persist: false });
+        };
+        const onDragEnd = () => {
+          if (!dragging) return;
+          dragging = false;
+          workspace.classList.remove("is-resizing-split");
+          resizer.classList.remove("is-dragging");
+          document.body.style.cursor = "";
+          document.body.style.userSelect = "";
+          applySplitRatio(currentRatio, { persist: true });
+          window.removeEventListener("pointermove", onDragMove);
+          window.removeEventListener("pointerup", onDragEnd);
+          window.removeEventListener("pointercancel", onDragEnd);
+        };
+        resizer.addEventListener("pointerdown", (ev) => {
+          if (ev.button != null && ev.button !== 0) return;
+          ev.preventDefault();
+          dragging = true;
+          workspace.classList.add("is-resizing-split");
+          resizer.classList.add("is-dragging");
+          document.body.style.cursor = "col-resize";
+          document.body.style.userSelect = "none";
+          try { resizer.setPointerCapture(ev.pointerId); } catch { /* optional */ }
+          window.addEventListener("pointermove", onDragMove);
+          window.addEventListener("pointerup", onDragEnd);
+          window.addEventListener("pointercancel", onDragEnd);
+        });
+        resizer.addEventListener("dblclick", (ev) => {
+          ev.preventDefault();
+          currentRatio = applySplitRatio(SPLIT_RATIO_DEFAULT, { persist: true });
+        });
+        resizer.addEventListener("keydown", (ev) => {
+          if (ev.ctrlKey || ev.altKey || ev.metaKey) return;
+          if (ev.key !== "ArrowLeft" && ev.key !== "ArrowRight") return;
+          ev.preventDefault();
+          const delta = (ev.key === "ArrowRight" ? 1 : -1) * (ev.shiftKey ? 4 : 2);
+          currentRatio = applySplitRatio(currentRatio + delta, { persist: true });
+        });
+      }
     }
 
     return {

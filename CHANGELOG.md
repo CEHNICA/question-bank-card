@@ -3,6 +3,18 @@
 这里记录源码改动；可下载安装包的版本以 [Releases](https://github.com/CEHNICA/question-bank-card/releases) 为准。
 
 
+## 3.3.1
+
+**录题首屏并行秒开、弱 ETag 304 与试卷列表缓存加速、工作台缩放视口溢出修复，以及全站高频交互手感深度抛光。**
+
+- 说明：[3.3.1 更新说明](docs/release-notes-v3.3.1.md)
+
+- **录题页首屏并行秒开与后端缓存提速**：在 `frontend/index.html` 头部解析阶段同步并行发起 `/api/status`、`/api/papers`、目标卷详情与上次浏览页高优先级原卷图，彻底打破 4 级串行请求瀑布，并增加首屏瓷白骨架屏与空态零闪烁守卫；`frontend/app.js` 直接复用在途预取并支持目标卷先于侧栏列表渲染，侧栏试卷支持悬停/按下预取；修复 `paper_detail` 弱 ETag（`W/"..."`）304 协商失效与前端 `cache: "no-store"` 阻断 304 问题，为 `GET /api/papers` 增加 5 条聚合查询指纹缓存、每卷快照复用及 `?slim=1` 批量计数；`qb-render.js` 支持 `firstBatchSize: 5` 首屏首批 5 卡秒出画面并用 `WeakMap` 缓存题卡签名。
+- **工作台首页缩放与矮屏适配修复**：在 `eagle/index.html`、`eagle/workbench.js` 与 `tug-theme.css` 同步 `--eagle-ui-scale` 变量并将 `body.tug-eagle-body` 高度折算为 `calc(100dvh / var(--eagle-ui-scale, 1))`，彻底解决开启界面缩放（>100%）时底部搜索栏与页脚被窗口/任务栏遮挡的问题；首页容器启用 `container-type: size` 与两档高度自适应紧凑排版。
+- **全站高频交互深度抛光**：修复 `tug-theme.css` 中 21 处缺失时长的过渡规则；工作台搜索框新增内联 `×` 一键清空与 `Esc` 快捷清空，修复搜索框聚焦时 `Ctrl+V` 粘贴截图无响应问题，左右栏拖拽条支持双击复位默认宽度，题库长列表新增悬浮「回到顶部」按钮，试题篮计数变化新增轻弹反馈；录题页左侧原卷画布升级光标锚点 `Ctrl + 滚轮` 缩放、放大后拖拽平移与聚焦键盘翻页缩放，并在原卷与题卡间新增可拖拽记忆比例、双击复位的分屏分隔条。
+- 回归：`ruff check` / `ruff format` / `mypy` 零错误，桌面与打包 `unittest` 202 项、前端 `eslint` + `node --test` 760 项、后端关键回归、官网 7 项及社区 54 项与构建全部通过。
+
+
 ## 3.3.0
 
 **全站「清透晨光」视觉重塑、工作台快捷首页、单图直连看图快通道，以及从 SQLite / HTTP 缓存到 KaTeX / 虚拟列表 / GPU 合成层的全栈流畅度大提速。**

@@ -82,6 +82,64 @@
     if (search && !search.getAttribute("placeholder")) {
       search.setAttribute("placeholder", DEFAULT_SEARCH_HINT);
     }
+    if (typeof window.__syncEagleSearchClearUI === "function") {
+      window.__syncEagleSearchClearUI();
+    }
+  }
+
+  let lastBasketCount = null;
+  function pulseBasketChange() {
+    const btn = byId("btnOpenBasket");
+    const countEl = byId("headerBasketCount");
+    if (!btn || !countEl) return;
+    const count = parseCount(countEl) || 0;
+    const prev = lastBasketCount;
+    lastBasketCount = count;
+    if (prev === null || prev === count || prefersReducedMotion()) return;
+    btn.classList.remove("tug-basket-pop");
+    void btn.offsetWidth;
+    btn.classList.add("tug-basket-pop");
+  }
+
+  function initBackToTopButton() {
+    const list = byId("questionListContainer");
+    const main = list && list.parentElement;
+    if (!list || !main || byId("tugBackToTop")) return;
+    const btn = document.createElement("button");
+    btn.id = "tugBackToTop";
+    btn.type = "button";
+    btn.className = "tug-back-to-top";
+    btn.setAttribute("aria-label", "回到列表顶部");
+    btn.title = "回到顶部";
+    btn.innerHTML =
+      '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 19V5"/><path d="m6 11 6-6 6 6"/></svg>';
+    btn.addEventListener("click", () => {
+      list.scrollTo({ top: 0, behavior: prefersReducedMotion() ? "auto" : "smooth" });
+    });
+    main.appendChild(btn);
+
+    let rafId = 0;
+    const syncVisibility = () => {
+      rafId = 0;
+      const listVisible = !list.classList.contains("hidden") && !isHomeOpen;
+      const show = listVisible && list.scrollTop > 560;
+      const batchBar = byId("batchActionBar");
+      const batchOpen = Boolean(batchBar && !batchBar.classList.contains("hidden"));
+      btn.classList.toggle("is-visible", show);
+      btn.classList.toggle("is-lifted", batchOpen);
+    };
+    const schedule = () => {
+      if (rafId) return;
+      rafId = window.requestAnimationFrame(syncVisibility);
+    };
+    list.addEventListener("scroll", schedule, { passive: true });
+    if (typeof MutationObserver === "function") {
+      const obs = new MutationObserver(schedule);
+      obs.observe(list, { attributes: true, attributeFilter: ["class"] });
+      const batchBar = byId("batchActionBar");
+      if (batchBar) obs.observe(batchBar, { attributes: true, attributeFilter: ["class"] });
+    }
+    syncVisibility();
   }
 
   function findTotalLibraryCount() {
@@ -518,8 +576,10 @@
     if (typeof MutationObserver === "function") {
       const basketCount = byId("headerBasketCount");
       if (basketCount) {
+        lastBasketCount = parseCount(basketCount) || 0;
         const basketObserver = new MutationObserver(() => {
           syncToolbarHints();
+          pulseBasketChange();
           if (isHomeOpen) scheduleSync();
         });
         basketObserver.observe(basketCount, { childList: true, characterData: true, subtree: true });
@@ -583,6 +643,7 @@
 
     bindEvents();
     bindCardSheen();
+    initBackToTopButton();
     syncHomeStats();
 
     const params = new URLSearchParams(window.location.search || "");

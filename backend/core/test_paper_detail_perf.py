@@ -58,10 +58,44 @@ class PaperDetailPerfTests(TestCase):
         data2 = json.loads(resp2.content)
         self.assertEqual(data1, data2)
 
-        # 3. 带 If-None-Match：返回 304
+        # 3. 带 If-None-Match：返回 304（包括 GZipMiddleware 改写后的弱 ETag W/"..."）
         request3 = self.factory.get(f"/api/papers/{self.paper.id}", HTTP_IF_NONE_MATCH=etag)
         resp3 = views.paper_detail(request3, self.paper.id)
         self.assertEqual(resp3.status_code, 304)
+        self.assertEqual(resp3.headers.get("Cache-Control"), "no-cache")
+
+        request4 = self.factory.get(f"/api/papers/{self.paper.id}", HTTP_IF_NONE_MATCH=f"W/{etag}")
+        resp4 = views.paper_detail(request4, self.paper.id)
+        self.assertEqual(resp4.status_code, 304)
+        self.assertEqual(resp4.headers.get("Cache-Control"), "no-cache")
+
+    def test_papers_list_cache_and_weak_etag_304(self):
+        """测试 /api/papers 列表快照缓存、弱 ETag 304 协商及题卡变更后自动失效。"""
+        resp1 = views.papers(self.factory.get("/api/papers"))
+        self.assertEqual(resp1.status_code, 200)
+        self.assertIn("ETag", resp1.headers)
+        self.assertEqual(resp1.headers.get("Cache-Control"), "no-cache")
+        etag = resp1.headers["ETag"]
+
+        # 携带弱 ETag（GZipMiddleware 常见格式）直接返回 304
+        resp304 = views.papers(self.factory.get("/api/papers", HTTP_IF_NONE_MATCH=f"W/{etag}"))
+        self.assertEqual(resp304.status_code, 304)
+        self.assertEqual(resp304.headers.get("ETag"), etag)
+        self.assertEqual(resp304.headers.get("Cache-Control"), "no-cache")
+
+        # 题目状态变更后 ETag 自动更新，旧 ETag 不再命中 304
+        first_q = self.paper.questions.first()
+        first_q.state = Question.State.GREEN
+        first_q.save()
+        resp2 = views.papers(self.factory.get("/api/papers", HTTP_IF_NONE_MATCH=f"W/{etag}"))
+        self.assertEqual(resp2.status_code, 200)
+        self.assertNotEqual(resp2.headers["ETag"], etag)
+
+        # slim 模式也支持条件协商 304
+        slim1 = views.papers(self.factory.get("/api/papers?slim=1"))
+        self.assertEqual(slim1.status_code, 200)
+        slim304 = views.papers(self.factory.get("/api/papers?slim=1", HTTP_IF_NONE_MATCH=f"W/{slim1.headers['ETag']}"))
+        self.assertEqual(slim304.status_code, 304)
 
     def test_paper_detail_invalidation_on_question_change(self):
         """测试题目版本变更后，快照自动失效并生成新 ETag。"""

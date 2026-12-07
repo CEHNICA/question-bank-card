@@ -586,10 +586,13 @@ def card_verdicts(paper: Paper, rows: list[Question] | None = None) -> list[tupl
     return [(row[pk_at], *known[row[pk_at]]) for row in raw if row[pk_at] in known]
 
 
-def paper_json(paper: Paper, *, with_counts: bool = True, rows: list[Question] | None = None) -> dict:
+def paper_json(
+    paper: Paper, *, with_counts: bool = True, rows: list[Question] | None = None, skip_refresh: bool = False
+) -> dict:
     # Model/legacy writes advance the shared token independently of this
     # object's age. A response must expose the current token, not a stale one.
-    paper.refresh_from_db(fields=["layout_revision", "layout_page_epoch"])
+    if not skip_refresh:
+        paper.refresh_from_db(fields=["layout_revision", "layout_page_epoch"])
     info = paper.photos or {}
     quota_paused = paper.status == Paper.Status.FAILED and paper.error == readers.TOKEN_PLAN_EXHAUSTED_MESSAGE
     stopped = paper.status == Paper.Status.FAILED and paper.error == mineru.STOPPED_MESSAGE
@@ -1225,9 +1228,228 @@ def paper_slim_json(paper: Paper) -> dict:
     }
 
 
+_PAPER_JSON_CACHE: OrderedDict[str, tuple[str, dict]] = OrderedDict()
+_PAPER_JSON_CACHE_LIMIT = 256
+_PAPER_LIST_CACHE: OrderedDict[tuple, tuple[str, bytes]] = OrderedDict()
+_PAPER_LIST_CACHE_LIMIT = 16
+_PAPER_LIST_CACHE_LOCK = threading.Lock()
+
+
+def _paper_list_signatures(rows: list[Paper]) -> dict[uuid.UUID, str]:
+    """用 5 条按 paper_id 分组的聚合查询给一批静态试卷算出精确指纹。"""
+    static_rows = [paper for paper in rows if paper.status not in _ACTIVE_PAPER_STATUSES]
+    if not static_rows:
+        return {}
+    static_ids = [paper.id for paper in static_rows]
+    q_agg = {
+        row["paper_id"]: (
+            row["cnt"],
+            row["sum_id"] or 0,
+            row["max_upd"].isoformat() if row["max_upd"] else "",
+            row["sum_rev"] or 0,
+            row["approved"] or 0,
+            row["green"] or 0,
+            row["yellow"] or 0,
+            row["red"] or 0,
+            row["waiting"] or 0,
+            row["reading"] or 0,
+        )
+        for row in Question.objects.filter(paper_id__in=static_ids)
+        .values("paper_id")
+        .annotate(
+            cnt=models.Count("id"),
+            sum_id=models.Sum("id"),
+            max_upd=models.Max("updated_at"),
+            sum_rev=models.Sum("content_revision"),
+            approved=models.Count("id", filter=models.Q(approved=True)),
+            green=models.Count("id", filter=models.Q(state=Question.State.GREEN)),
+            yellow=models.Count("id", filter=models.Q(state=Question.State.YELLOW)),
+            red=models.Count("id", filter=models.Q(state=Question.State.RED)),
+            waiting=models.Count("id", filter=models.Q(state=Question.State.WAITING)),
+            reading=models.Count("id", filter=models.Q(state=Question.State.READING)),
+        )
+    }
+    del_agg = {
+        row["paper_id"]: (row["cnt"], row["max_del"].isoformat() if row["max_del"] else "")
+        for row in Question.all_objects.filter(paper_id__in=static_ids, deleted_at__isnull=False)
+        .values("paper_id")
+        .annotate(cnt=models.Count("id"), max_del=models.Max("deleted_at"))
+    }
+    grp_agg = {
+        row["paper_id"]: (row["cnt"], row["max_upd"].isoformat() if row["max_upd"] else "")
+        for row in QuestionGroup.objects.filter(paper_id__in=static_ids)
+        .values("paper_id")
+        .annotate(cnt=models.Count("id"), max_upd=models.Max("updated_at"))
+    }
+    pub_agg = {
+        row["paper_id"]: (
+            row["live_cnt"] or 0,
+            row["total_cnt"] or 0,
+            row["max_ver"] or 0,
+            row["max_pub"].isoformat() if row["max_pub"] else "",
+            row["max_withdrawn"].isoformat() if row["max_withdrawn"] else "",
+        )
+        for row in PublishedQuestion.objects.filter(paper_id__in=static_ids)
+        .values("paper_id")
+        .annotate(
+            live_cnt=models.Count("id", filter=models.Q(status=PublishedQuestion.Status.PUBLISHED)),
+            total_cnt=models.Count("id"),
+            max_ver=models.Max("version"),
+            max_pub=models.Max("published_at"),
+            max_withdrawn=models.Max("withdrawn_at"),
+        )
+    }
+    job_agg = {
+        row["paper_id"]: (row["cnt"] or 0, row["active_cnt"] or 0, row["max_upd"].isoformat() if row["max_upd"] else "")
+        for row in FigureJob.objects.filter(paper_id__in=static_ids)
+        .values("paper_id")
+        .annotate(
+            cnt=models.Count("id"),
+            active_cnt=models.Count("id", filter=models.Q(status__in=figure_jobs.ACTIVE_STATUSES)),
+            max_upd=models.Max("updated_at"),
+        )
+    }
+    sigs: dict[uuid.UUID, str] = {}
+    for paper in static_rows:
+        info = paper.photos or {}
+        raw = (
+            str(paper.id),
+            paper.updated_at.isoformat() if paper.updated_at else "",
+            paper.layout_revision,
+            paper.layout_page_epoch,
+            paper.status,
+            paper.progress,
+            paper.total,
+            paper.archived,
+            paper.task_name,
+            paper.filename,
+            paper.kind,
+            paper.material_type,
+            paper.error,
+            paper.imported_from,
+            paper.sha256,
+            len(paper.pages or []),
+            len(paper.notes or []),
+            photos.order_version(info),
+            q_agg.get(paper.id),
+            del_agg.get(paper.id),
+            grp_agg.get(paper.id),
+            pub_agg.get(paper.id),
+            job_agg.get(paper.id),
+        )
+        sigs[paper.id] = hashlib.sha1(repr(raw).encode("utf-8")).hexdigest()
+    return sigs
+
+
+def _build_slim_papers(rows: list[Paper]) -> list[dict]:
+    """批量统计题卡数与已入库数，避免侧栏列表逐卷发 N+1 查询。"""
+    if not rows:
+        return []
+    paper_ids = [paper.id for paper in rows]
+    q_counts = dict(
+        Question.objects.filter(paper_id__in=paper_ids).values_list("paper_id").annotate(cnt=models.Count("id"))
+    )
+    pub_counts: dict[uuid.UUID, int] = {}
+    for pid, _qid in (
+        PublishedQuestion.objects.filter(paper_id__in=paper_ids, status=PublishedQuestion.Status.PUBLISHED)
+        .values_list("paper_id", "question_id")
+        .distinct()
+    ):
+        pub_counts[pid] = pub_counts.get(pid, 0) + 1
+    return [
+        {
+            "id": str(paper.id),
+            "name": paper.display_name,
+            "filename": paper.filename,
+            "kind": paper.kind,
+            "status": paper.status,
+            "material_type": paper.material_type,
+            "archived": paper.archived,
+            "created_at": paper.created_at.isoformat(),
+            "counts": {"total": q_counts.get(paper.id, 0), "published": pub_counts.get(paper.id, 0)},
+        }
+        for paper in rows
+    ]
+
+
+def _papers_list_response(
+    request, rows: list[Paper], *, slim: bool, cache_key: tuple, extra: dict | None = None
+) -> HttpResponse:
+    if slim:
+        items = _build_slim_papers(rows)
+        payload = {"papers": items, **(extra or {})}
+        payload_bytes = json.dumps(payload, ensure_ascii=False, separators=(",", ":")).encode("utf-8")
+        etag = f'"{hashlib.sha1(payload_bytes).hexdigest()}"'
+        if _etag_matches(request, etag):
+            response = HttpResponseNotModified()
+            response["ETag"] = etag
+            response["Cache-Control"] = "no-cache"
+            return response
+        response = HttpResponse(payload_bytes, content_type="application/json")
+        response["ETag"] = etag
+        response["Cache-Control"] = "no-cache"
+        return response
+
+    has_active = any(paper.status in _ACTIVE_PAPER_STATUSES for paper in rows)
+    sigs = _paper_list_signatures(rows)
+    etag: str | None = None
+    if not has_active:
+        list_sig = (cache_key, extra, [(str(paper.id), sigs[paper.id]) for paper in rows])
+        etag = f'"{hashlib.sha1(repr(list_sig).encode("utf-8")).hexdigest()}"'
+        if _etag_matches(request, etag):
+            response = HttpResponseNotModified()
+            response["ETag"] = etag
+            response["Cache-Control"] = "no-cache"
+            return response
+        with _PAPER_LIST_CACHE_LOCK:
+            cached_list = _PAPER_LIST_CACHE.get(cache_key)
+            if cached_list is not None and cached_list[0] == etag:
+                _PAPER_LIST_CACHE.move_to_end(cache_key)
+                response = HttpResponse(cached_list[1], content_type="application/json")
+                response["ETag"] = etag
+                response["Cache-Control"] = "no-cache"
+                return response
+
+    items = []
+    for paper in rows:
+        if paper.status in _ACTIVE_PAPER_STATUSES:
+            items.append(paper_json(paper, skip_refresh=True))
+            continue
+        pid = str(paper.id)
+        paper_sig = sigs[paper.id]
+        cached_item: dict | None = None
+        with _PAPER_LIST_CACHE_LOCK:
+            held = _PAPER_JSON_CACHE.get(pid)
+            if held is not None and held[0] == paper_sig:
+                _PAPER_JSON_CACHE.move_to_end(pid)
+                cached_item = held[1]
+        if cached_item is None:
+            cached_item = paper_json(paper, skip_refresh=True)
+            with _PAPER_LIST_CACHE_LOCK:
+                _PAPER_JSON_CACHE[pid] = (paper_sig, cached_item)
+                _PAPER_JSON_CACHE.move_to_end(pid)
+                while len(_PAPER_JSON_CACHE) > _PAPER_JSON_CACHE_LIMIT:
+                    _PAPER_JSON_CACHE.popitem(last=False)
+        items.append(cached_item)
+
+    payload = {"papers": items, **(extra or {})}
+    if etag is not None:
+        payload_bytes = json.dumps(payload, ensure_ascii=False, separators=(",", ":")).encode("utf-8")
+        with _PAPER_LIST_CACHE_LOCK:
+            _PAPER_LIST_CACHE[cache_key] = (etag, payload_bytes)
+            _PAPER_LIST_CACHE.move_to_end(cache_key)
+            while len(_PAPER_LIST_CACHE) > _PAPER_LIST_CACHE_LIMIT:
+                _PAPER_LIST_CACHE.popitem(last=False)
+        response = HttpResponse(payload_bytes, content_type="application/json")
+        response["ETag"] = etag
+        response["Cache-Control"] = "no-cache"
+        return response
+    return JsonResponse(payload)
+
+
 def papers(request):
     if request.method == "GET":
-        build = paper_slim_json if request.GET.get("slim") == "1" else paper_json
+        slim = request.GET.get("slim") == "1"
         if request.GET.get("archived") == "only":
             try:
                 offset = int(request.GET.get("offset", "0"))
@@ -1236,14 +1458,20 @@ def papers(request):
             if not 0 <= offset <= 2_147_483_647:
                 return _error("归档列表的位置不正确")
             rows = list(Paper.objects.filter(archived=True).order_by("-created_at", "-id")[offset : offset + 201])
-            return JsonResponse(
-                {"papers": [build(p) for p in rows[:200]], "next_offset": offset + 200 if len(rows) > 200 else None}
+            return _papers_list_response(
+                request,
+                rows[:200],
+                slim=slim,
+                cache_key=("archived_only", offset),
+                extra={"next_offset": offset + 200 if len(rows) > 200 else None},
             )
         include_archived = request.GET.get("archived") == "1"
         queryset = Paper.objects.all() if include_archived else Paper.objects.filter(archived=False)
         # 题库侧栏按创建时间排序；列表接口也固定新→旧，避免前端缺 created_at 时顺序乱跳。
         queryset = queryset.order_by("-created_at", "-id")
-        return JsonResponse({"papers": [build(p) for p in queryset[:200]]})
+        return _papers_list_response(
+            request, list(queryset[:200]), slim=slim, cache_key=("all" if include_archived else "active", 0)
+        )
     if request.method != "POST":
         return HttpResponseNotAllowed(["GET", "POST"])
     rejected = _guard(request, json_body=False)
@@ -1916,11 +2144,17 @@ _PAPER_DETAIL_CACHE: dict[str, tuple[str, bytes]] = {}
 
 
 def invalidate_paper_detail_cache(paper_id: str | uuid.UUID | None = None) -> None:
-    """清理试卷详情快照缓存。"""
+    """清理试卷详情与列表快照缓存。"""
     if paper_id is None:
         _PAPER_DETAIL_CACHE.clear()
+        with _PAPER_LIST_CACHE_LOCK:
+            _PAPER_JSON_CACHE.clear()
+            _PAPER_LIST_CACHE.clear()
     else:
         _PAPER_DETAIL_CACHE.pop(str(paper_id), None)
+        with _PAPER_LIST_CACHE_LOCK:
+            _PAPER_JSON_CACHE.pop(str(paper_id), None)
+            _PAPER_LIST_CACHE.clear()
 
 
 @csrf_exempt
@@ -2049,6 +2283,7 @@ def paper_detail(request, paper_id):
             str(paper.id),
             str(paper.updated_at.isoformat() if paper.updated_at else ""),
             str(paper.layout_revision),
+            str(paper.layout_page_epoch),
             len(summary_tuples),
             summary_tuples,
             job_sig,
@@ -2057,14 +2292,17 @@ def paper_detail(request, paper_id):
         fingerprint = hashlib.sha1(repr(raw_sig).encode("utf-8")).hexdigest()
         etag = f'"{fingerprint}"'
 
-        if_none_match = request.headers.get("If-None-Match")
-        if if_none_match == etag:
-            return HttpResponseNotModified()
+        if _etag_matches(request, etag):
+            response = HttpResponseNotModified()
+            response["ETag"] = etag
+            response["Cache-Control"] = "no-cache"
+            return response
 
         cached = _PAPER_DETAIL_CACHE.get(str(paper.id))
         if cached is not None and cached[0] == etag:
             response = HttpResponse(cached[1], content_type="application/json")
             response["ETag"] = etag
+            response["Cache-Control"] = "no-cache"
             return response
 
     paper_tables = tables.table_blocks(paper)
@@ -2094,6 +2332,7 @@ def paper_detail(request, paper_id):
             _PAPER_DETAIL_CACHE.pop(next(iter(_PAPER_DETAIL_CACHE)), None)
         response = HttpResponse(payload_bytes, content_type="application/json")
         response["ETag"] = etag
+        response["Cache-Control"] = "no-cache"
         return response
 
     return JsonResponse(payload)
@@ -2225,7 +2464,7 @@ def page_preview(request, paper_id, page: int):
         if not preview_path.is_file():
             raise Http404
         return HttpResponse(imaging.render_grid_overlay(preview_path), content_type="image/jpeg")
-    cache_control = "private, max-age=86400, immutable" if request.GET.get("v") else "private, max-age=60"
+    cache_control = "private, max-age=86400, immutable" if request.GET.get("v") else "private, max-age=300"
     return _file(preview_path, "image/jpeg", request, cache_control=cache_control)
 
 

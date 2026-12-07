@@ -156,6 +156,9 @@
     function setEagleUiScale(value, { toast = false } = {}) {
       const next = clampEagleUiScale(value);
       document.documentElement.style.zoom = String(next);
+      if (typeof document.documentElement.style.setProperty === 'function') {
+        document.documentElement.style.setProperty('--eagle-ui-scale', String(next));
+      }
       document.documentElement.dataset.eagleUiScale = String(next);
       try {
         localStorage.setItem(EAGLE_UI_SCALE_KEY, String(next));
@@ -8785,6 +8788,13 @@
         window.addEventListener('pointercancel', onUp);
       });
 
+      handle.addEventListener('dblclick', (ev) => {
+        if (pane.classList.contains('collapsed')) return;
+        ev.preventDefault();
+        applyInspectorWidth(INSPECTOR_WIDTH_DEFAULT, { persist: true });
+        if (typeof showToast === 'function') showToast('右侧属性栏已恢复默认宽度', 'info');
+      });
+
       handle.addEventListener('keydown', (ev) => {
         if (ev.ctrlKey || ev.altKey || ev.metaKey) return;
         if (ev.key !== 'ArrowLeft' && ev.key !== 'ArrowRight') return;
@@ -8877,6 +8887,13 @@
         window.addEventListener('pointermove', onMove);
         window.addEventListener('pointerup', onUp);
         window.addEventListener('pointercancel', onUp);
+      });
+
+      handle.addEventListener('dblclick', (ev) => {
+        if (side.classList.contains('collapsed')) return;
+        ev.preventDefault();
+        applySidebarWidth(SIDEBAR_WIDTH_DEFAULT, { persist: true });
+        if (typeof showToast === 'function') showToast('左侧目录栏已恢复默认宽度', 'info');
       });
 
       handle.addEventListener('keydown', (ev) => {
@@ -16476,13 +16493,15 @@
 
       document.addEventListener('paste', (e) => {
         const t = e.target;
+        const imageFiles = extractEagleClipboardImages(e.clipboardData);
+        const isSearchBar = Boolean(t && (t.id === 'tugHomeSearchInput' || t.id === 'globalSearchInput'));
         if (t && typeof t.closest === 'function' && t.closest('input, textarea, select, [contenteditable]:not([contenteditable="false"]), [role="textbox"]')) {
-          return;
+          // 首页与顶栏搜索框均只接受纯文本；剪贴板里是图片时直接承接截图录题，兑现提示文案
+          if (!isSearchBar || !imageFiles.length) return;
         }
         if (document.querySelector('#unifiedEditModal:not(.hidden), #communityPublishModal:not(.hidden), #communityImportModal:not(.hidden), #basketExportModal:not(.hidden), #basketPreviewModal:not(.hidden), #eaglePreferencesModal:not(.hidden), dialog[open]')) {
           return;
         }
-        const imageFiles = extractEagleClipboardImages(e.clipboardData);
         if (!imageFiles.length) return;
         e.preventDefault();
         void handleEagleScreenshotUpload(imageFiles);
@@ -16490,9 +16509,20 @@
 
       const searchInput = document.getElementById('globalSearchInput');
       if (searchInput) {
+        const clearSearchBtn = document.getElementById('btnClearGlobalSearch');
+        const kbdSlashEl = document.getElementById('globalSearchKbdSlash');
+        const syncSearchClearUI = () => {
+          const hasText = Boolean(String(searchInput.value || '').trim());
+          if (clearSearchBtn) clearSearchBtn.classList.toggle('hidden', !hasText);
+          if (kbdSlashEl) kbdSlashEl.classList.toggle('hidden', hasText);
+        };
+        window.__syncEagleSearchClearUI = syncSearchClearUI;
+        syncSearchClearUI();
+
         let localSearchDebounceTimer = null;
         let searchComposing = false;
         const commitSearch = (val) => {
+          syncSearchClearUI();
           filterState.keyword = val;
           if (localSearchDebounceTimer) {
             clearTimeout(localSearchDebounceTimer);
@@ -16517,6 +16547,14 @@
             }, 180);
           }
         };
+        if (clearSearchBtn) {
+          clearSearchBtn.addEventListener('click', (ev) => {
+            ev.preventDefault();
+            searchInput.value = '';
+            commitSearch('');
+            searchInput.focus();
+          });
+        }
         searchInput.addEventListener('compositionstart', () => {
           searchComposing = true;
         });
@@ -16525,8 +16563,20 @@
           commitSearch(e.target.value.trim());
         });
         searchInput.addEventListener('input', (e) => {
+          syncSearchClearUI();
           if (searchComposing || e.isComposing) return;
           commitSearch(e.target.value.trim());
+        });
+        searchInput.addEventListener('keydown', (e) => {
+          if (e.key !== 'Escape' || e.isComposing) return;
+          e.preventDefault();
+          e.stopPropagation();
+          if (searchInput.value) {
+            searchInput.value = '';
+            commitSearch('');
+          } else {
+            searchInput.blur();
+          }
         });
       }
 
