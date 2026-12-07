@@ -4,9 +4,12 @@ from __future__ import annotations
 
 import json
 import tempfile
+import uuid
 from pathlib import Path
 
+from django.db import connection
 from django.test import TestCase, override_settings
+from django.test.utils import CaptureQueriesContext
 from django.utils import timezone
 from PIL import Image
 
@@ -72,6 +75,282 @@ class LibrarySimilarityTests(TestCase):
         library_similarity.bump_similarity_revision()
         self._override.disable()
         self._tmp.cleanup()
+
+    def test_warm_index_skips_bodies_and_detects_library_changes(self) -> None:
+        paper = _create_ready_paper_with_page(self.data_root)
+        pub = _create_published_question(paper, stem="这是一道虚构的相似题测试题")
+        docs, _ = library_similarity._indexed_library()
+        with CaptureQueriesContext(connection) as queries:
+            warm_docs, _ = library_similarity._indexed_library()
+        self.assertIs(warm_docs, docs)
+        self.assertEqual(len(queries), 1)
+        self.assertNotIn('"content"', queries[0]["sql"])
+        self.assertNotIn('"core_publishedquestion"."extras" AS', queries[0]["sql"])
+
+        row = PublishedQuestion.objects.filter(pk=pub.pk)
+        row.update(extras={"solution_id": "synthetic", "tags": ["示例"]}, tags_text="|示例|")
+        with CaptureQueriesContext(connection) as inc_queries:
+            updated, _ = library_similarity._indexed_library()
+        self.assertEqual(len(inc_queries), 2)
+        self.assertTrue(updated[str(pub.pk)].has_answer)
+        self.assertEqual(updated[str(pub.pk)].tags, ["示例"])
+        row.update(status=PublishedQuestion.Status.WITHDRAWN)
+        with CaptureQueriesContext(connection) as withdraw_queries:
+            after_withdraw, _ = library_similarity._indexed_library()
+        self.assertEqual(len(withdraw_queries), 1)
+        self.assertNotIn(str(pub.pk), after_withdraw)
+        with self.assertNumQueries(0):
+            image_card = Question(paper=paper, body_mode="source_image", stem="")
+            self.assertEqual(library_similarity.find_matches_for_paper(paper, [image_card]), {})
+
+    def test_exact_duplicate_beyond_fuzzy_shortlist_and_dismissal(self) -> None:
+        paper = Paper.objects.create(filename="模板.pdf")
+
+        def stem(n):
+            return f"求边长为{n}厘米的正方形的面积。"
+
+        pubs = PublishedQuestion.objects.bulk_create(
+            [
+                PublishedQuestion(
+                    id=uuid.UUID(int=n << 96),
+                    paper=paper,
+                    number=n,
+                    version=1,
+                    content={"stem": stem(n)},
+                    content_hash=library.content_hash({"stem": stem(n)}),
+                )
+                for n in range(1, 66)
+            ]
+        )
+        q = Question.objects.create(paper=paper, number=99, stem=stem(65))
+        matches = library_similarity.find_matches_for_paper(paper, [q])[q.pk]
+        self.assertEqual((matches[0]["kind"], matches[0]["publication_id"]), ("duplicate", str(pubs[-1].pk)))
+        self.assertEqual(matches[1]["kind"], "variant")
+        q.read_a = {"dismissed_similarity_ids": [str(pubs[-1].pk)]}
+        self.assertTrue(
+            all(m["kind"] == "variant" for m in library_similarity.find_matches_for_paper(paper, [q])[q.pk])
+        )
+
+    def test_exact_matches_fill_review_slots_after_excluding_own_and_dismissed(self) -> None:
+        paper = Paper.objects.create(filename="重复题.pdf")
+        stem = "计算一个半径为五厘米的圆的面积。"
+        q = Question.objects.create(paper=paper, number=1, stem=stem)
+        pubs = PublishedQuestion.objects.bulk_create(
+            [
+                PublishedQuestion(
+                    id=uuid.UUID(int=n << 96),
+                    question=q if n == 1 else None,
+                    paper=paper,
+                    number=n,
+                    version=1,
+                    content={"stem": stem},
+                    content_hash=library.content_hash({"stem": stem}),
+                )
+                for n in range(1, 7)
+            ]
+        )
+        q.read_a = {"dismissed_similarity_ids": [str(pubs[1].pk)]}
+        matches = library_similarity.find_matches_for_paper(paper, [q])[q.pk]
+        self.assertEqual([m["publication_id"] for m in matches], [str(p.pk) for p in pubs[2:5]])
+
+    def test_full_scan_groups_exact_copies_beyond_shortlist_with_one_sided_dismissals(self) -> None:
+        paper = Paper.objects.create(filename="全库查重.pdf")
+        stem = "求边长为十五厘米的正方形的面积。"
+        ids = [uuid.uuid4() for _ in range(70)]
+        # Two isolated copies have dismissed every peer. The last eligible copy has an answer.
+        pubs = []
+        for i, pid in enumerate(ids):
+            content = {"stem": stem, "answer": "225" if i == 69 else ""}
+            extras = {"dismissed_similarity_ids": [str(peer) for peer in ids if peer != pid]} if i < 2 else {}
+            pubs.append(
+                PublishedQuestion(
+                    id=pid,
+                    paper=paper,
+                    number=i + 1,
+                    version=1,
+                    content=content,
+                    content_hash=library.content_hash(content),
+                    extras=extras,
+                )
+            )
+        PublishedQuestion.objects.bulk_create(pubs)
+        groups = library_similarity.scan_library_clusters()["duplicate_groups"]
+        self.assertEqual(len(groups), 1)
+        self.assertEqual({m["publication_id"] for m in groups[0]["items"]}, set(map(str, ids[2:])))
+        self.assertEqual(groups[0]["keep_suggested_id"], str(ids[-1]))
+        self.assertEqual(groups[0]["score"], 1.0)
+
+    def test_exact_copies_do_not_crowd_out_near_duplicates_or_asymmetric_pairs(self) -> None:
+        paper = Paper.objects.create(filename="防挤占.pdf")
+        base_stem = "已知正实数 $x,y$ 满足 $x+2y=6$，求 $\\dfrac{1}{x}+\\dfrac{2}{y}$ 的最小值。"
+        near_stem = "已知正实数 $x,y$ 满足 $x+2y=6$，求 $\\dfrac{1}{x}+\\dfrac{2}{y}$ 的最小值是多少？"
+        var_stem = "已知正实数 $x,y$ 满足 $x+3y=12$，求 $\\dfrac{1}{x}+\\dfrac{3}{y}$ 的最小值。"
+
+        # 60 exact copies should only occupy 1 skeleton slot in the trigram index.
+        copies = [
+            PublishedQuestion(
+                id=uuid.UUID(int=n << 96),
+                paper=paper,
+                number=n,
+                version=1,
+                content={"stem": base_stem},
+                content_hash=library.content_hash({"stem": base_stem}),
+            )
+            for n in range(1, 61)
+        ]
+        near_pub = PublishedQuestion(
+            id=uuid.UUID(int=999 << 96),
+            paper=paper,
+            number=61,
+            version=1,
+            content={"stem": near_stem, "answer": "3/2"},
+            content_hash=library.content_hash({"stem": near_stem, "answer": "3/2"}),
+        )
+        var_pub = PublishedQuestion(
+            id=uuid.UUID(int=1000 << 96),
+            paper=paper,
+            number=62,
+            version=1,
+            content={"stem": var_stem},
+            content_hash=library.content_hash({"stem": var_stem}),
+        )
+        PublishedQuestion.objects.bulk_create([*copies, near_pub, var_pub])
+
+        # Review card matching var_pub (variant of the 60 copies, near-duplicate of var_pub)
+        # must still find var_pub at rank 0 instead of being crowded out by the 60 copies.
+        q_var = Question.objects.create(
+            paper=paper,
+            number=101,
+            stem="已知正实数 $x,y$ 满足 $x+3y=12$，求 $\\dfrac{1}{x}+\\dfrac{3}{y}$ 的最小值是多少？",
+        )
+        var_matches = library_similarity.find_matches_for_paper(paper, [q_var])[q_var.pk]
+        self.assertEqual(var_matches[0]["publication_id"], str(var_pub.pk))
+        self.assertEqual(var_matches[0]["kind"], "duplicate")
+
+        q_near_extra = Question.objects.create(
+            paper=paper,
+            number=102,
+            stem="已知正实数 $x,y$ 满足 $x+2y=6$，求 $\\dfrac{1}{x}+\\dfrac{2}{y}$ 的最小值是多少？请写出过程。",
+        )
+        near_matches = library_similarity.find_matches_for_paper(paper, [q_near_extra])[q_near_extra.pk]
+        self.assertEqual(near_matches[0]["publication_id"], str(near_pub.pk))
+        self.assertEqual(near_matches[0]["kind"], "duplicate")
+
+        # Asymmetric shortlist in full scan: 45 filler skeletons share P+S (58 trigrams)
+        # with asym_a while asym_b only shares S+T (53 trigrams) with asym_a, so asym_b falls
+        # outside asym_a's top-40 shortlist; meanwhile asym_a shares 53 trigrams with asym_b
+        # (#1, ahead of every filler's 33 trigrams). Add 110 distinct unrelated skeletons so
+        # P+S trigrams stay below max_df (total // 3), and give each filler unique text so
+        # fillers don't flood variant_suggestions[:80].
+        p_part = "甲乙丙丁戊己庚辛壬癸子丑寅卯辰巳午未申酉戌亥乾坤震"  # 25 chars
+        s_part = "在平面直角坐标系中已知椭圆的左右焦点与短轴端点构成等边三角形且离心率为定值"  # 37 chars
+        t_part = "求动点轨迹方程与弦长最值"  # 12 chars
+        # 2*49/(74+49) = 0.7967 >= 0.78; P+S=62 (60 hits > 47 hits for S+T)
+        asym_a_stem = p_part + s_part + t_part
+        asym_b_stem = s_part + t_part
+        vocab = "天地玄黄宇宙洪荒日月盈昃辰宿列张寒来暑往秋收冬藏闰余成岁律吕调阳云腾致雨露结为霜金生丽水玉出昆冈剑号巨阙珠称夜光"
+        filler = []
+        for i in range(45):
+            # Unique 90-char tail using distinct strides so fillers neither match asym_a nor each other.
+            tail = "".join(vocab[(i * 7 + j * (i + 1) + j) % len(vocab)] + str((i * 13 + j) % 97) for j in range(45))
+            filler_stem = f"{p_part}{s_part}{tail}"
+            filler.append(
+                PublishedQuestion(
+                    id=uuid.UUID(int=(10_000 + i) << 96),
+                    paper=paper,
+                    number=200 + i,
+                    version=1,
+                    content={"stem": filler_stem},
+                    content_hash=library.content_hash({"stem": filler_stem}),
+                )
+            )
+        unrelated = []
+        for i in range(110):
+            u_stem = "无关题干" + "".join(
+                vocab[(i * 11 + j * (i + 3)) % len(vocab)] + vocab[(i * 5 + j * 3 + 1) % len(vocab)] for j in range(18)
+            )
+            unrelated.append(
+                PublishedQuestion(
+                    id=uuid.UUID(int=(20_000 + i) << 96),
+                    paper=paper,
+                    number=400 + i,
+                    version=1,
+                    content={"stem": u_stem},
+                    content_hash=library.content_hash({"stem": u_stem}),
+                )
+            )
+        asym_a = PublishedQuestion(
+            id=uuid.UUID(int=1 << 90),  # sorts BEFORE all filler & asym_b
+            paper=paper,
+            number=300,
+            version=1,
+            content={"stem": asym_a_stem},
+            content_hash=library.content_hash({"stem": asym_a_stem}),
+        )
+        asym_b = PublishedQuestion(
+            id=uuid.UUID(int=999_999 << 96),  # sorts AFTER all filler & asym_a
+            paper=paper,
+            number=301,
+            version=1,
+            content={"stem": asym_b_stem},
+            content_hash=library.content_hash({"stem": asym_b_stem}),
+        )
+        PublishedQuestion.objects.bulk_create([*filler, *unrelated, asym_a, asym_b])
+        with CaptureQueriesContext(connection) as scan_queries:
+            scan = library_similarity.scan_library_clusters()
+        self.assertNotIn('"core_publishedquestion"."extras" AS', scan_queries[-1]["sql"])
+        self.assertTrue(
+            any(
+                g["score"] == 1.0
+                and str(near_pub.pk) in {it["publication_id"] for it in g["items"]}
+                and len(g["items"]) == 61
+                for g in scan["duplicate_groups"]
+            )
+        )
+        self.assertTrue(
+            any(
+                {str(asym_a.pk), str(asym_b.pk)} == {pair["a"]["publication_id"], pair["b"]["publication_id"]}
+                for pair in scan["variant_suggestions"]
+            )
+        )
+
+    def test_large_same_skeleton_template_caps_variants_and_keeps_duplicates(self) -> None:
+        paper = Paper.objects.create(filename="口算模板.pdf")
+        pubs = [
+            PublishedQuestion(
+                id=uuid.UUID(int=n << 96),
+                paper=paper,
+                number=n,
+                version=1,
+                content={"stem": f"计算正方形边长为{n}时的周长与面积之和是多少？"},
+                content_hash=library.content_hash({"stem": f"计算正方形边长为{n}时的周长与面积之和是多少？"}),
+            )
+            for n in range(1, 95)
+        ]
+        # Add a swapped-number same-multiset duplicate candidate using the exact same skeleton (90 vs 09? no, 12 vs 21).
+        dup_a = PublishedQuestion(
+            id=uuid.UUID(int=200 << 96),
+            paper=paper,
+            number=200,
+            version=1,
+            content={"stem": "计算边长为12厘米和34厘米的长方形周长与面积之和。"},
+            content_hash=library.content_hash({"stem": "计算边长为12厘米和34厘米的长方形周长与面积之和。"}),
+        )
+        dup_b = PublishedQuestion(
+            id=uuid.UUID(int=201 << 96),
+            paper=paper,
+            number=201,
+            version=1,
+            content={"stem": "计算边长为12厘米和34厘米的长方形周长与面积之和！"},
+            content_hash=library.content_hash({"stem": "计算边长为12厘米和34厘米的长方形周长与面积之和！"}),
+        )
+        PublishedQuestion.objects.bulk_create([*pubs, dup_a, dup_b])
+        scan = library_similarity.scan_library_clusters()
+        self.assertEqual(len(scan["variant_suggestions"]), 80)
+        self.assertEqual(len(scan["duplicate_groups"]), 1)
+        self.assertEqual(
+            {item["publication_id"] for item in scan["duplicate_groups"][0]["items"]}, {str(dup_a.pk), str(dup_b.pk)}
+        )
 
     def test_offline_duplicate_variant_classification_and_source_image_skip(self) -> None:
         paper_lib = _create_ready_paper_with_page(self.data_root, "期中真题.pdf")

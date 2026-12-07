@@ -11,6 +11,7 @@ import re
 import uuid
 
 from django.db import transaction
+from django.db.models import Prefetch
 from django.http import HttpResponseNotAllowed, JsonResponse
 from django.utils import timezone
 from django.views.decorators.csrf import csrf_exempt
@@ -43,8 +44,9 @@ def _clean_color(value) -> str:
     return color
 
 
-def _group_snapshot(group: LibraryTagGroup) -> dict:
-    tags = list(group.tags.order_by("name", "id"))
+def _group_snapshot(group: LibraryTagGroup, tags=None) -> dict:
+    if tags is None:
+        tags = list(group.tags.order_by("name", "id"))
     return {
         "id": str(group.pk),
         "name": group.name,
@@ -104,8 +106,9 @@ def _resolve_tags(refs) -> list[LibraryTag]:
 
 
 def list_groups_data() -> list[dict]:
-    groups = LibraryTagGroup.objects.prefetch_related("tags").order_by("position", "name", "id")
-    return [_group_snapshot(group) for group in groups]
+    tags = LibraryTag.objects.only("id", "name", "kind", "color").order_by("name", "id")
+    groups = LibraryTagGroup.objects.prefetch_related(Prefetch("tags", queryset=tags, to_attr="ordered_tags"))
+    return [_group_snapshot(group, group.ordered_tags) for group in groups.order_by("position", "name", "id")]
 
 
 def _operations_data() -> list[dict]:

@@ -320,6 +320,9 @@ class Question(models.Model):
         indexes = [
             models.Index(fields=["paper", "group", "number"], name="question_source_lookup"),
             models.Index(fields=["paper", "group", "source_kind", "source_anchor_seq"], name="question_source_anchor"),
+            models.Index(
+                fields=["deleted_at"], condition=models.Q(reread_requested=True), name="question_pending_reread"
+            ),
         ]
 
 

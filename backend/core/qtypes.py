@@ -50,9 +50,7 @@ TYPE_WORDS: tuple[tuple[str, str], ...] = (
 FLAG_TYPE_UNKNOWN = "题型没读出来，请在题卡上选一下题型（单选、多选、填空、判断或解答）"
 FLAG_FILL_NO_SLOT = "题型标成填空题，但题干里没有可填的空格；请对照原卷选一下题型"
 BLOCK_MESSAGE = "题型还没定，请先在题卡上选题型"
-SECTION_CONFLICT_FLAG_RE = re.compile(
-    r"^卷面的大题标题写着这一段是([^，]+)，卡上却是([^；]+)；请在题卡上选一下题型$"
-)
+SECTION_CONFLICT_FLAG_RE = re.compile(r"^卷面的大题标题写着这一段是([^，]+)，卡上却是([^；]+)；请在题卡上选一下题型$")
 
 # 小问标号只认行首的 (1)(2)…，“f(1)”“$x(2)$”不算。
 _SUBQUESTION_LINE = re.compile(r"(?:^|\n)[ \t　]*[（(]\s*(\d{1,2})\s*[)）]")

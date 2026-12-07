@@ -170,11 +170,7 @@ def _perimeter_ink_threshold(gray: Image.Image, box: tuple[int, int, int, int]) 
 
 
 def crop_figure(
-    page: Image.Image,
-    box: tuple[int, int, int, int],
-    slack: int | None = None,
-    *,
-    revert_unsettled: bool = False,
+    page: Image.Image, box: tuple[int, int, int, int], slack: int | None = None, *, revert_unsettled: bool = False
 ) -> Image.Image:
     """按框裁图，但把切到字的那几条边往外让开，让到边上干净为止。
 
@@ -283,7 +279,7 @@ def stack_regions(regions: list[dict], page_loader, marks: list[dict] | None = N
     for region in regions:
         page = page_loader(region["page_idx"])
         box = to_pixels(region["bbox"], page.size)
-        piece = page.crop(box).copy()
+        piece = page.crop(box)
         if marks:
             draw = ImageDraw.Draw(piece)
             font = _font(max(18, piece.width // 40))
@@ -303,6 +299,11 @@ def stack_regions(regions: list[dict], page_loader, marks: list[dict] | None = N
         layout.append({"page_idx": region["page_idx"], "bbox": region["bbox"], "pixels": box})
     if not pieces:
         raise ValueError("没有可拼接的范围")
+    if len(pieces) == 1 and pieces[0].mode == "RGB":
+        piece = pieces[0]
+        piece.info.clear()  # Match the fresh canvas, without carrying page metadata.
+        layout[0].update(offset=0, height=piece.height)
+        return piece, layout
     width = max(piece.width for piece in pieces)
     height = sum(piece.height for piece in pieces) + SEGMENT_GAP * (len(pieces) - 1)
     canvas = Image.new("RGB", (width, height), "white")
@@ -321,6 +322,8 @@ def stack_regions(regions: list[dict], page_loader, marks: list[dict] | None = N
 
 
 TRIM_MIN_BLANK = 30.0  # 页面坐标（0–1000）：底部空白至少这么高才裁掉
+_TRIM_INK_LUT = tuple(255 if value < 170 else 0 for value in range(256))
+_TRIM_MASK_LUT = tuple(255 if value > 40 else 0 for value in range(256))
 
 
 def trim_regions(regions: list[dict], page_loader) -> list[dict]:
@@ -334,16 +337,18 @@ def trim_regions(regions: list[dict], page_loader) -> list[dict]:
     for region in regions:
         page = page_loader(region["page_idx"])
         box = to_pixels(region["bbox"], page.size)
-        ink = page.crop(box).convert("L").point(lambda value: 255 if value < 170 else 0)
+        ink = page.crop(box).convert("L").point(_TRIM_INK_LUT)
         width, height = ink.size
         small = ink.resize((max(1, width // 4), max(1, height // 4)), Image.Resampling.BOX)
         sw, sh = small.size
-        pixels = small.load()
+        # Count thresholded pixels in native code; only rows below the last ink matter.
+        mask = small.point(_TRIM_MASK_LUT).tobytes()
+        minimum = max(2, sw // 300)
         last_ink = -1
-        for y in range(sh):
-            dark = sum(1 for x in range(sw) if pixels[x, y] > 40)
-            if dark >= max(2, sw // 300):
+        for y in reversed(range(sh)):
+            if mask.count(b"\xff", y * sw, (y + 1) * sw) >= minimum:
                 last_ink = y
+                break
         x0, y0, x1, y1 = region["bbox"]
         if last_ink < 0:
             continue  # 整段空白
@@ -384,9 +389,9 @@ def band_to_page(layout: list[dict], band: int | float, bands: int, total_height
 
 
 def jpeg_data_url(image: Image.Image, long_side: int = 2000, quality: int = 88) -> str:
+    # convert returns an independent image, including for an RGB source.
     image = image.convert("RGB")
     if max(image.size) > long_side:
-        image = image.copy()
         image.thumbnail((long_side, long_side), Image.Resampling.LANCZOS)
     buffer = io.BytesIO()
     image.save(buffer, format="JPEG", quality=quality, optimize=True)
