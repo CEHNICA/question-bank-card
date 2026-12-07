@@ -6,7 +6,9 @@ import json
 import tempfile
 from pathlib import Path
 
+from django.db import connection
 from django.test import TestCase, override_settings
+from django.test.utils import CaptureQueriesContext
 from django.utils import timezone
 from PIL import Image
 
@@ -72,6 +74,27 @@ class LibrarySimilarityTests(TestCase):
         library_similarity.bump_similarity_revision()
         self._override.disable()
         self._tmp.cleanup()
+
+    def test_warm_index_skips_bodies_and_detects_library_changes(self) -> None:
+        paper = _create_ready_paper_with_page(self.data_root)
+        pub = _create_published_question(paper, stem="这是一道虚构的相似题测试题")
+        docs, _ = library_similarity._indexed_library()
+        with CaptureQueriesContext(connection) as queries:
+            warm_docs, _ = library_similarity._indexed_library()
+        self.assertIs(warm_docs, docs)
+        self.assertEqual(len(queries), 1)
+        self.assertNotIn('"content"', queries[0]["sql"])
+
+        row = PublishedQuestion.objects.filter(pk=pub.pk)
+        row.update(extras={"solution_id": "synthetic", "tags": ["示例"]}, tags_text="|示例|")
+        updated, _ = library_similarity._indexed_library()
+        self.assertTrue(updated[str(pub.pk)].has_answer)
+        self.assertEqual(updated[str(pub.pk)].tags, ["示例"])
+        row.update(status=PublishedQuestion.Status.WITHDRAWN)
+        self.assertNotIn(str(pub.pk), library_similarity._indexed_library()[0])
+        with self.assertNumQueries(0):
+            image_card = Question(paper=paper, body_mode="source_image", stem="")
+            self.assertEqual(library_similarity.find_matches_for_paper(paper, [image_card]), {})
 
     def test_offline_duplicate_variant_classification_and_source_image_skip(self) -> None:
         paper_lib = _create_ready_paper_with_page(self.data_root, "期中真题.pdf")

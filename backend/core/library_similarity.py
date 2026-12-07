@@ -261,58 +261,47 @@ def _build_indexed_doc_from_parts(
 
 
 def _indexed_library() -> tuple[dict[str, _IndexedDoc], dict[str, list[str]]]:
-    """Build or reuse normalized docs and inverted trigram index with constant 1-query DB cost."""
+    """Reuse the index without fetching question bodies when its signature still matches."""
     global _INV_CACHE
-    rows = list(
-        PublishedQuestion.objects.filter(status=PublishedQuestion.Status.PUBLISHED)
-        .order_by("id")
-        .values_list(
-            "id",
-            "question_id",
-            "paper_id",
-            "source_filename",
-            "number",
-            "question_type",
-            "content_hash",
-            "tags_text",
-            "content",
-            "extras",
-        )
-    )
-    signature_items: list[tuple[str, str, str, str]] = []
-    for row in rows:
-        pub_id = str(row[0])
-        c_hash = str(row[6] or "")
-        t_text = str(row[7] or "")
-        ext = row[9] if isinstance(row[9], dict) else {}
-        sol_id = str(ext.get("solution_id") or "")
-        signature_items.append((pub_id, c_hash, t_text, sol_id))
-    signature = tuple(signature_items)
+    live = PublishedQuestion.objects.filter(status=PublishedQuestion.Status.PUBLISHED).order_by("id")
+    signature_fields = ("id", "content_hash", "tags_text", "extras")
+
+    def signature_item(pub_id, content_hash, tags_text, extras):
+        solution = extras.get("solution_id") if isinstance(extras, dict) else None
+        return str(pub_id), str(content_hash or ""), str(tags_text or ""), str(solution or "")
 
     with _INDEX_LOCK:
         cached = _INV_CACHE
-        if cached is not None and cached[0] == signature:
+    if cached is not None:
+        keys = live.values_list(*signature_fields).iterator(chunk_size=256)
+        if tuple(signature_item(*key) for key in keys) == cached[0]:
             return cached[1], cached[2]
 
+    # Derive the new signature and documents from the same SELECT snapshot.
+    rows = list(
+        live.values_list(
+            *signature_fields, "question_id", "paper_id", "source_filename", "number", "question_type", "content"
+        )
+    )
+    signature = tuple(signature_item(*row[:4]) for row in rows)
     docs: dict[str, _IndexedDoc] = {}
     with _INDEX_LOCK:
         if len(_DOC_CACHE) > 20_000:
             _DOC_CACHE.clear()
-        for row, cache_key in zip(rows, signature_items):
+        for row, cache_key in zip(rows, signature):
             if cache_key in _DOC_CACHE:
                 item = _DOC_CACHE[cache_key]
             else:
-                content = row[8] if isinstance(row[8], dict) else {}
-                extras = row[9] if isinstance(row[9], dict) else {}
+                _, _, _, extras, question_id, paper_id, source_filename, number, question_type, content = row
                 item = _build_indexed_doc_from_parts(
                     pub_id=cache_key[0],
-                    question_id=row[1],
-                    paper_id=str(row[2]) if row[2] else "",
-                    source_filename=str(row[3] or ""),
-                    number=row[4],
-                    question_type=str(row[5] or "unknown"),
-                    content=content,
-                    extras=extras,
+                    question_id=question_id,
+                    paper_id=str(paper_id) if paper_id else "",
+                    source_filename=str(source_filename or ""),
+                    number=number,
+                    question_type=str(question_type or "unknown"),
+                    content=content if isinstance(content, dict) else {},
+                    extras=extras if isinstance(extras, dict) else {},
                 )
                 _DOC_CACHE[cache_key] = item
             if item is not None:
@@ -366,6 +355,8 @@ def _doc_match_payload(doc: _IndexedDoc, kind: str, score: float) -> dict[str, A
 
 def find_matches_for_paper(paper: Paper, rows: list[Question] | None = None) -> dict[int, list[dict[str, Any]]]:
     """Match every non-empty text card on a review paper against published library items locally."""
+    if rows is not None and not any(str(q.stem or "").strip() for q in rows):
+        return {}
     docs, inv = _indexed_library()
     if not docs:
         return {}
@@ -378,8 +369,6 @@ def find_matches_for_paper(paper: Paper, rows: list[Question] | None = None) -> 
     result: dict[int, list[dict[str, Any]]] = {}
     for q in questions:
         stem = str(q.stem or "").strip()
-        if q.body_mode == "source_image" and not stem:
-            continue
         if not stem:
             continue
         exact = normalize_exact(stem, q.options if isinstance(q.options, dict) else {})
@@ -439,17 +428,12 @@ def scan_library_clusters() -> dict[str, Any]:
     dup_adj: dict[str, set[str]] = defaultdict(set)
     dup_scores: dict[tuple[str, str], float] = {}
     variant_pairs: list[tuple[float, str, str]] = []
-    seen_pairs: set[tuple[str, str]] = set()
     total_docs = len(docs)
 
     for pid_a, doc_a in docs.items():
         for pid_b in _candidate_ids_for(doc_a.skeleton_trigrams, inv, total_docs):
             if pid_b <= pid_a:
                 continue
-            pair = (pid_a, pid_b)
-            if pair in seen_pairs:
-                continue
-            seen_pairs.add(pair)
             if pid_b in dismissed_map.get(pid_a, set()) or pid_a in dismissed_map.get(pid_b, set()):
                 continue
             doc_b = docs.get(pid_b)
@@ -464,7 +448,7 @@ def scan_library_clusters() -> dict[str, Any]:
             if kind == "duplicate":
                 dup_adj[pid_a].add(pid_b)
                 dup_adj[pid_b].add(pid_a)
-                dup_scores[pair] = score
+                dup_scores[(pid_a, pid_b)] = score
             elif not (pub_group.get(pid_a) and pub_group.get(pid_a) == pub_group.get(pid_b)):
                 variant_pairs.append((score, pid_a, pid_b))
 
