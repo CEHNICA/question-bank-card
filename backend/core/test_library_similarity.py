@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import tempfile
+import uuid
 from pathlib import Path
 
 from django.db import connection
@@ -95,6 +96,56 @@ class LibrarySimilarityTests(TestCase):
         with self.assertNumQueries(0):
             image_card = Question(paper=paper, body_mode="source_image", stem="")
             self.assertEqual(library_similarity.find_matches_for_paper(paper, [image_card]), {})
+
+    def test_exact_duplicate_beyond_fuzzy_shortlist_and_dismissal(self) -> None:
+        paper = Paper.objects.create(filename="模板.pdf")
+
+        def stem(n):
+            return f"求边长为{n}厘米的正方形的面积。"
+
+        pubs = PublishedQuestion.objects.bulk_create(
+            [
+                PublishedQuestion(
+                    id=uuid.UUID(int=n << 96),
+                    paper=paper,
+                    number=n,
+                    version=1,
+                    content={"stem": stem(n)},
+                    content_hash=library.content_hash({"stem": stem(n)}),
+                )
+                for n in range(1, 66)
+            ]
+        )
+        q = Question.objects.create(paper=paper, number=99, stem=stem(65))
+        matches = library_similarity.find_matches_for_paper(paper, [q])[q.pk]
+        self.assertEqual((matches[0]["kind"], matches[0]["publication_id"]), ("duplicate", str(pubs[-1].pk)))
+        self.assertEqual(matches[1]["kind"], "variant")
+        q.read_a = {"dismissed_similarity_ids": [str(pubs[-1].pk)]}
+        self.assertTrue(
+            all(m["kind"] == "variant" for m in library_similarity.find_matches_for_paper(paper, [q])[q.pk])
+        )
+
+    def test_exact_matches_fill_review_slots_after_excluding_own_and_dismissed(self) -> None:
+        paper = Paper.objects.create(filename="重复题.pdf")
+        stem = "计算一个半径为五厘米的圆的面积。"
+        q = Question.objects.create(paper=paper, number=1, stem=stem)
+        pubs = PublishedQuestion.objects.bulk_create(
+            [
+                PublishedQuestion(
+                    id=uuid.UUID(int=n << 96),
+                    question=q if n == 1 else None,
+                    paper=paper,
+                    number=n,
+                    version=1,
+                    content={"stem": stem},
+                    content_hash=library.content_hash({"stem": stem}),
+                )
+                for n in range(1, 7)
+            ]
+        )
+        q.read_a = {"dismissed_similarity_ids": [str(pubs[1].pk)]}
+        matches = library_similarity.find_matches_for_paper(paper, [q])[q.pk]
+        self.assertEqual([m["publication_id"] for m in matches], [str(p.pk) for p in pubs[2:5]])
 
     def test_offline_duplicate_variant_classification_and_source_image_skip(self) -> None:
         paper_lib = _create_ready_paper_with_page(self.data_root, "期中真题.pdf")

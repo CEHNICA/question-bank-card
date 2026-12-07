@@ -16,6 +16,7 @@ from collections import Counter, defaultdict
 from copy import deepcopy
 from dataclasses import dataclass
 from difflib import SequenceMatcher
+from itertools import islice
 from pathlib import Path
 from typing import Any
 
@@ -49,7 +50,15 @@ _TOKEN_KEEP_RE = re.compile(r"[\u4e00-\u9fffA-Za-z0-9+\-*/=<>≤≥≠≈≡^_]+
 _SIMILARITY_BUMP = 0
 _INDEX_LOCK = threading.Lock()
 _DOC_CACHE: dict[tuple[str, str, str, str], _IndexedDoc | None] = {}
-_INV_CACHE: tuple[tuple[tuple[str, str, str, str], ...], dict[str, _IndexedDoc], dict[str, list[str]]] | None = None
+
+
+@dataclass(slots=True)
+class _CandidateIndex:
+    trigrams: dict[str, list[str]]
+    exact: dict[str, list[str]]
+
+
+_INV_CACHE: tuple[tuple[tuple[str, str, str, str], ...], dict[str, _IndexedDoc], _CandidateIndex] | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -196,6 +205,11 @@ def _classify_pair(
     if exact_a == doc_b.exact:
         return ("duplicate", 1.0)
 
+    # Equal skeletons score 1.0 as variants. Different numeric multisets
+    # exclude the duplicate branch, so neither sequence alignment is needed.
+    if skel_a == doc_b.skeleton and len(skel_a) >= MIN_VARIANT_LEN and Counter(nums_a) != Counter(doc_b.numbers):
+        return ("variant", 1.0)
+
     exact_tri = _jaccard(exact_tri_a, doc_b.exact_trigrams)
     skel_tri = _jaccard(skel_tri_a, doc_b.skeleton_trigrams)
     if max(exact_tri, skel_tri) < 0.38:
@@ -260,7 +274,7 @@ def _build_indexed_doc_from_parts(
     )
 
 
-def _indexed_library() -> tuple[dict[str, _IndexedDoc], dict[str, list[str]]]:
+def _indexed_library() -> tuple[dict[str, _IndexedDoc], _CandidateIndex]:
     """Reuse the index without fetching question bodies when its signature still matches."""
     global _INV_CACHE
     live = PublishedQuestion.objects.filter(status=PublishedQuestion.Status.PUBLISHED).order_by("id")
@@ -307,10 +321,15 @@ def _indexed_library() -> tuple[dict[str, _IndexedDoc], dict[str, list[str]]]:
             if item is not None:
                 docs[item.pub_id] = item
 
-    inv: dict[str, list[str]] = defaultdict(list)
+    inv = _CandidateIndex(defaultdict(list), defaultdict(list))
     for pid, doc in docs.items():
+        inv.exact[doc.exact].append(pid)
         for tri in doc.skeleton_trigrams:
-            inv[tri].append(pid)
+            inv.trigrams[tri].append(pid)
+
+    for ids in inv.exact.values():
+        if len(ids) > 1:
+            ids.sort(key=lambda pid: docs[pid].short_id)
 
     with _INDEX_LOCK:
         _INV_CACHE = (signature, docs, inv)
@@ -386,11 +405,18 @@ def find_matches_for_paper(paper: Paper, rows: list[Question] | None = None) -> 
             if getattr(pub, "status", None) == PublishedQuestion.Status.PUBLISHED
         }
         matches: list[tuple[int, float, dict[str, Any]]] = []
-        for pid in _candidate_ids_for(skel_tri, inv, total_docs):
-            if pid in dismissed or pid in own_live:
+        excluded = dismissed | own_live
+        exact_ids = (pid for pid in inv.exact.get(exact, ()) if pid not in excluded and docs[pid].question_id != q.pk)
+        for pid in islice(exact_ids, MAX_REVIEW_MATCHES):
+            matches.append((0, -1.0, _doc_match_payload(docs[pid], "duplicate", 1.0)))
+        if len(matches) == MAX_REVIEW_MATCHES:
+            result[q.pk] = [item[2] for item in matches]
+            continue
+        for pid in _candidate_ids_for(skel_tri, inv.trigrams, total_docs):
+            if pid in excluded:
                 continue
             doc_b = docs.get(pid)
-            if doc_b is None or doc_b.question_id == q.pk:
+            if doc_b is None or doc_b.question_id == q.pk or doc_b.exact == exact:
                 continue
             classified = _classify_pair(exact, skel, nums, exact_tri, skel_tri, doc_b)
             if classified is None:
@@ -431,7 +457,7 @@ def scan_library_clusters() -> dict[str, Any]:
     total_docs = len(docs)
 
     for pid_a, doc_a in docs.items():
-        for pid_b in _candidate_ids_for(doc_a.skeleton_trigrams, inv, total_docs):
+        for pid_b in _candidate_ids_for(doc_a.skeleton_trigrams, inv.trigrams, total_docs):
             if pid_b <= pid_a:
                 continue
             if pid_b in dismissed_map.get(pid_a, set()) or pid_a in dismissed_map.get(pid_b, set()):
