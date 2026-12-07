@@ -1,4 +1,5 @@
 import { injectVersion } from "./lib/version.mjs";
+import { inlineHomepageAssets } from "./lib/inline.mjs";
 
 const GITHUB_REPO = "CEHNICA/question-bank-card";
 const LATEST_RELEASE_PAGE = `https://github.com/${GITHUB_REPO}/releases/latest`;
@@ -7,17 +8,18 @@ const CACHE_KEY_URL = "https://tiyouju.com/__cache/github-latest-release-v4";
 const REFRESH_GUARD_URL = "https://tiyouju.com/__cache/github-refresh-cooldown-v1";
 const R2_LATEST_KEY = "latest-release.json";
 const R2_RELEASES_PREFIX = "releases/";
-const EDGE_CACHE_TTL_SECONDS = 60;
-const R2_FRESH_MS = 120 * 1000;
-const BINARY_CACHE_TTL_SECONDS = 3600;
+const EDGE_CACHE_TTL_SECONDS = 120;
+const R2_FRESH_MS = 300 * 1000;
+const BINARY_CACHE_TTL_SECONDS = 86400;
 const RELEASE_NOTES_LIMIT = 4000;
 const KEEP_R2_RELEASES = 3;
 // 首页由 worker 亲自吐出，好把真实最新版注入静态兜底位置。
 const HOMEPAGE_PATHS = new Set(["/", "/index.html"]);
 // 取版本号的等待上限：超时或失败就原样返回静态兜底，绝不拖慢首页。
 const VERSION_INJECT_TIMEOUT_MS = 1500;
-// 注入后的首页在边缘缓存的时长：版本号最多晚一分钟更新，但绝大多数请求不再打到 worker。
-const PAGE_CACHE_TTL_SECONDS = 60;
+// 注入后的首页在边缘缓存的时长（配合 stale-while-revalidate 降低慢节点回源等待）。
+const PAGE_CACHE_TTL_SECONDS = 300;
+const PAGE_CACHE_SWR_SECONDS = 600;
 
 function extractHighlights(markdown) {
   if (!markdown) return [];
@@ -536,10 +538,28 @@ function withTimeout(promise, ms) {
   });
 }
 
-// 首页由 worker 吐出：把 R2 里每 5 分钟刷新的真实最新版注入静态兜底位置。
-// 写死的版本号每次发版就过期，爬虫与不跑 JS 的分享卡片看到的必须是真版本。
+// 首页由 worker 吐出：
+// 1) 把 R2 里每 5 分钟刷新的真实最新版注入静态兜底位置；
+// 2) 把同源 styles.css 与 app.js 直接内联进单次 HTML 响应，避免代理/弱网下子请求丢样式或白屏。
+async function readAssetText(env, baseUrl, pathname, expectedType) {
+  try {
+    const res = await env.ASSETS.fetch(new Request(new URL(pathname, baseUrl), { method: "GET" }));
+    if (!res.ok) return "";
+    const ct = (res.headers.get("Content-Type") || "").toLowerCase();
+    if (expectedType && !ct.includes(expectedType)) return "";
+    return await res.text();
+  } catch {
+    return "";
+  }
+}
+
 async function serveHomepage(request, env, ctx) {
-  const assetResponse = await env.ASSETS.fetch(request);
+  const indexReq = new Request(new URL("/index.html", request.url), { method: "GET" });
+  const [assetResponse, cssText, jsText] = await Promise.all([
+    env.ASSETS.fetch(indexReq),
+    readAssetText(env, request.url, "/styles.css", "text/css"),
+    readAssetText(env, request.url, "/app.js", "javascript"),
+  ]);
   const contentType = assetResponse.headers.get("Content-Type") || "";
   const encoding = (assetResponse.headers.get("Content-Encoding") || "").toLowerCase();
   // 非 HTML / HEAD / 预压缩响应一律原样放行，不做注入。
@@ -557,19 +577,24 @@ async function serveHomepage(request, env, ctx) {
   const headers = new Headers(assetResponse.headers);
   headers.delete("Content-Encoding");
   headers.delete("ETag");
+  headers.set("Content-Type", "text/html; charset=utf-8");
 
-  let patched = html;
+  const inlinedResult = inlineHomepageAssets(html, { css: cssText, js: jsText });
+  let patched = inlinedResult.html;
+  if (inlinedResult.inlined.length) {
+    headers.set("X-TiYouJu-Inline", inlinedResult.inlined.join(","));
+  }
+
   let tag = "";
   try {
     const result = await withTimeout(getLatestRelease(ctx, env), VERSION_INJECT_TIMEOUT_MS);
     const release = result?.release || result;
     if (release?.tag) {
       tag = release.tag;
-      patched = injectVersion(html, release.tag);
+      patched = injectVersion(patched, release.tag);
     }
   } catch {
     // 取不到版本号就原样返回静态兜底 —— 版本号不值得让首页打不开。
-    patched = html;
   }
 
   if (tag) headers.set("X-TiYouJu-Version", tag);
@@ -581,7 +606,10 @@ async function serveHomepage(request, env, ctx) {
     .join("")}"`;
   headers.set("ETag", etag);
   headers.set("Content-Length", String(body.byteLength));
-  headers.set("Cache-Control", `public, max-age=${PAGE_CACHE_TTL_SECONDS}`);
+  headers.set(
+    "Cache-Control",
+    `public, max-age=${PAGE_CACHE_TTL_SECONDS}, stale-while-revalidate=${PAGE_CACHE_SWR_SECONDS}`,
+  );
 
   // 条件请求照常回 304，别让回头客每次都重下整页。
   const ifNoneMatch = request.headers.get("If-None-Match");

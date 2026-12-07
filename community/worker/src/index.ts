@@ -10,6 +10,40 @@ import { adminRoutes } from "./admin.ts";
 import { recoveryRoutes } from "./recovery.ts";
 import { recoveryEnabled } from "./mail.ts";
 
+const COMMUNITY_CSS_LINK_RE = /<link\b[^>]*\brel="stylesheet"[^>]*\bhref="(\/assets\/[^"]+\.css)"[^>]*>/i;
+
+async function serveCommunityIndex(request: Request, env: Env): Promise<Response> {
+  if (!env.ASSETS) return new Response("Not Found", { status: 404 });
+  const indexRes = await env.ASSETS.fetch(new Request(new URL("/index.html", request.url), { method: "GET" }) as never);
+  const ct = (indexRes.headers.get("Content-Type") || "").toLowerCase();
+  if (!indexRes.ok || !ct.includes("text/html")) return indexRes;
+
+  let html = await indexRes.text();
+  const headers = new Headers(indexRes.headers);
+  headers.delete("Content-Encoding");
+  headers.delete("ETag");
+  headers.delete("Content-Length");
+  headers.set("Content-Type", "text/html; charset=utf-8");
+  headers.set("Cache-Control", "public, max-age=60");
+
+  const cssMatch = COMMUNITY_CSS_LINK_RE.exec(html);
+  if (cssMatch?.[1]) {
+    try {
+      const cssRes = await env.ASSETS.fetch(new Request(new URL(cssMatch[1], request.url), { method: "GET" }) as never);
+      const cssCt = (cssRes.headers.get("Content-Type") || "").toLowerCase();
+      if (cssRes.ok && cssCt.includes("text/css")) {
+        const cssText = (await cssRes.text()).replace(/<\/(style)/gi, "<\\/$1");
+        html = html.replace(COMMUNITY_CSS_LINK_RE, () => `<style data-inlined="${cssMatch[1]}">\n${cssText}\n</style>`);
+        headers.set("X-TYJ-Inline", "css");
+      }
+    } catch {
+      // 内联失败时保留原外链，不影响正常打开
+    }
+  }
+
+  return new Response(html, { status: indexRes.status, headers });
+}
+
 export function createApp() {
   const app = new Hono<AppBindings>();
 
@@ -61,6 +95,8 @@ export function createApp() {
 
   app.all("/api/*", (c) => c.json({ error: "没有这个接口。" }, 404));
   app.get("/p/:id", (c) => renderPackSharePage(c, c.req.param("id")));
+  app.get("/", (c) => serveCommunityIndex(c.req.raw, c.env));
+  app.get("/index.html", (c) => serveCommunityIndex(c.req.raw, c.env));
   app.all("*", (c) => (c.env.ASSETS ? c.env.ASSETS.fetch(c.req.raw as never) : c.notFound()) as never);
 
   return app;

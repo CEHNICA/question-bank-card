@@ -1,5 +1,6 @@
 import "katex/dist/katex.min.css";
 import "./style.css";
+window.__TYJ_BOOTED__ = true;
 import { api, loadSession, prefetchApi, state } from "./api.js";
 import { escapeHtml } from "./render.js";
 import { errorView, registerPendingSkeletonCancel, showSkeleton, toast, topProgressDone, topProgressStart } from "./ui.js";

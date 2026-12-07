@@ -1,0 +1,10 @@
+/styles.css
+  Cache-Control: public, max-age=86400
+  Content-Type: text/css; charset=utf-8
+
+/app.js
+  Cache-Control: public, max-age=86400
+  Content-Type: text/javascript; charset=utf-8
+
+/assets/*
+  Cache-Control: public, max-age=604800

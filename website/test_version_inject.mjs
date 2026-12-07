@@ -7,6 +7,7 @@ import test from "node:test";
 import assert from "node:assert/strict";
 
 import { injectVersion, extractVersion } from "./lib/version.mjs";
+import { inlineHomepageAssets } from "./lib/inline.mjs";
 
 const BADGE = '<span class="version-badge" id="versionBadge">v2.3.12</span>';
 const META = [
@@ -57,4 +58,32 @@ test("能读回注入后的版本号", () => {
   assert.equal(extractVersion(out), "v2.3.16");
   assert.equal(extractVersion(PAGE), "v2.3.12");
   assert.equal(extractVersion("<html></html>"), "");
+});
+
+test("内联 styles.css 与 app.js 后不再依赖外部子请求，且转义闭合标签", () => {
+  const src = [
+    '<!doctype html><html><head><link rel="stylesheet" href="styles.css?v=9" /></head>',
+    `<body>${BADGE}${META}<script src="app.js?v=7"></script></body></html>`,
+  ].join("");
+  const { html, inlined } = inlineHomepageAssets(src, {
+    css: "body{color:#000}/*</style>*/",
+    js: 'const s="</script>";console.log(s);',
+  });
+  assert.deepEqual(inlined, ["css", "js"]);
+  assert.ok(html.includes('<style data-inlined="styles.css">'));
+  assert.ok(html.includes('<script data-inlined="app.js">'));
+  assert.ok(!html.includes('href="styles.css?v=9"'));
+  assert.ok(!html.includes('src="app.js?v=7"'));
+  assert.ok(html.includes("<\\/style>"));
+  assert.ok(html.includes("<\\/script>"));
+  // 内联后版本注入依然正常工作
+  const withVer = injectVersion(html, "v3.3.2");
+  assert.equal(extractVersion(withVer), "v3.3.2");
+});
+
+test("内联内容缺失时安全保留原始外链标签", () => {
+  const src = '<head><link rel="stylesheet" href="styles.css?v=9" /></head><script src="app.js?v=7"></script>';
+  const { html, inlined } = inlineHomepageAssets(src, { css: "", js: "" });
+  assert.deepEqual(inlined, []);
+  assert.equal(html, src);
 });
