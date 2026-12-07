@@ -2233,13 +2233,18 @@
       `;
       document.body.appendChild(popover);
       trigger.setAttribute('aria-expanded', 'true');
+      const scale = typeof getEagleViewportZoomScale === 'function' ? getEagleViewportZoomScale(popover) : 1;
       const rect = trigger.getBoundingClientRect();
       const size = popover.getBoundingClientRect();
-      const width = size.width || 236;
-      const height = size.height || 160;
-      const below = window.innerHeight - rect.bottom;
-      popover.style.top = `${below >= height + 8 ? rect.bottom + 6 : Math.max(8, rect.top - height - 6)}px`;
-      popover.style.left = `${Math.max(8, Math.min(rect.right - width, window.innerWidth - width - 8))}px`;
+      const width = size.width || 236 * scale;
+      const height = size.height || 160 * scale;
+      const rawVpH = window.innerHeight || 720;
+      const vpH = typeof getVisibleViewportHeight === 'function' ? getVisibleViewportHeight(rawVpH) : rawVpH;
+      const below = vpH - rect.bottom;
+      const topVisual = below >= height + 8 ? rect.bottom + 6 : Math.max(8, rect.top - height - 6);
+      const leftVisual = Math.max(8, Math.min(rect.right - width, window.innerWidth - width - 8));
+      popover.style.top = `${Math.round(topVisual / scale)}px`;
+      popover.style.left = `${Math.round(leftVisual / scale)}px`;
 
       const onDocClick = e => {
         if (!popover.contains(e.target)) closeOneNoteHistory();

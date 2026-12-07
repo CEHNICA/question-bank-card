@@ -3,6 +3,19 @@
 这里记录源码改动；可下载安装包的版本以 [Releases](https://github.com/CEHNICA/question-bank-card/releases) 为准。
 
 
+## 3.3.7
+
+**补齐截图后台补图连续计时与 MinerU 实时阶段、升级配图冲突分级策略、修复 OneNote 盲按缩放并支持自动全屏与恢复「复制题目 ID」，以及修复题库工作台缩放下三点/右键菜单偏移裁切。**
+
+- 说明：[3.3.7 更新说明](docs/release-notes-v3.3.7.md)
+
+- **截图后台连续计时与 MinerU 实时状态**：`pipeline.py`（`_MineruAhead._run`）与 `figure_jobs.py`（`_run_mineru_followup`）补传 `on_state` 写入并清理 `mineru_state.json`；`views.py` 新增 `background_processing`（有活跃补图/切框时绕过 304 缓存）并在 `vision_direct` 读题阶段透出 `vision_direct_followup`；`app.js` / `styles.css` 改用 4 步并行阶段条（`排队 → AI 读题 → MinerU 抠图 → 待审核`），文字出完后顶部持续每秒走表直到后台全部完成，同步区分侧栏摘要、`QBNotify` 提示与全屏横条。
+- **配图冲突分级策略（`FIGURE_REVIEW_POLICY_VERSION = 16`）**：`figure_policy.py` 扩充仅在已挂图且无主提示词时兜底生效的 `_BOUND_VISUAL_CUE`（覆盖阴影/涂色/彩色面积、数图形、网格/点阵/七巧板/钟面/三视图/展开图/数轴上）；新增 `is_verified_single_image_printed()`，单题截图（`single_image` + `mineru_parallel`）经墨迹初筛与结论直接确认为 `printed`/`mixed` 时解除 `conflict` 硬拦并保留黄卡提示；多题卷与存疑/手写/无审计配图继续硬拦；`app.js` 对无“如图”已挂图待确认卡改用温和标题「请确认配图是否属于本题」。
+- **OneNote 缩放、全屏与复制题目 ID**：`onenote_bridge.ps1` 移除 `Set-OneNoteZoomByKeyboard` 盲按快捷键以保留用户缩放比例；新增 `Find-OneNoteComWindow` / `Enable-OneNoteFullPageView` / `Enable-OneNoteFullScreen` 在打开时默认最大化并幂等进入原生 `FullPageView` 整页视图（不盲发 `F11`），覆盖 `navigate`、`navigateFirst` 与 `ensure_window`；`library_onenote.py` 在顶部链接行恢复 `复制题目 ID`（`tiyouju://copy/<id>`，点击不抢焦点，标题保持 `第 N 题`）。
+- **Eagle 工作台缩放下浮层定位修复**：`workbench-render.js` 新增 `getEagleViewportZoomScale(el)` 修复 `positionEagleContextMenu` 与悬停提示在 CSS `zoom` 下的二次放大偏移并支持点击 `···` 按钮右对齐锚定；同步修复 `workbench.js` 的 `openOneNoteHistory` 弹窗与 `workbench-utils.js` 的 `orientEagleMenuFlyout` 缩放宽度判定。
+- **回归测试**：新增 `frontend/test_eagle_context_menu_zoom.js`，并扩充 `test_stress_regressions.py`、`tests.py`、`test_processing_progress.js`、`test_library_onenote.py`、`test_onenote_attempt_bridge.py` 与 `test_onenote_copy_question_id.js`。
+
+
 ## 3.3.6
 
 **修复单图多题直读补图与 A3 双栏挂图、暗底/彩色截图误裁、并发上传 SQLite 锁死锁、KaTeX 平行符号公式隐身及审核页放大镜残留。**

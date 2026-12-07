@@ -275,7 +275,7 @@ class FigureJobTests(TestCase):
             q1, kind=FigureJob.Kind.MINERU_FOLLOWUP, paper_revision=1, mineru_authorized=True, vision_authorized=False
         )
 
-        def fake_extract(render, dest, page_count, cancel=None):
+        def fake_extract(render, dest, page_count, cancel=None, **_kwargs):
             _mineru_zip(dest)
 
         with (
@@ -590,7 +590,9 @@ class SingleImageRereadFigureJobTests(TransactionTestCase):
 
         with (
             mock.patch.object(
-                pipeline, "request_extract_file_from_pool", side_effect=lambda r, d, p, cancel=None: _mineru_zip(d)
+                pipeline,
+                "request_extract_file_from_pool",
+                side_effect=lambda r, d, p, cancel=None, **_kw: _mineru_zip(d),
             ),
             mock.patch.object(readers, "primary_engine", return_value=engine),
             mock.patch("core.figure_ink.classify_candidates", return_value={}),
@@ -760,7 +762,9 @@ class SingleImageRereadFigureJobTests(TransactionTestCase):
 
         with (
             mock.patch.object(
-                pipeline, "request_extract_file_from_pool", side_effect=lambda r, d, p, cancel=None: _mineru_zip(d)
+                pipeline,
+                "request_extract_file_from_pool",
+                side_effect=lambda r, d, p, cancel=None, **_kw: _mineru_zip(d),
             ),
             mock.patch.object(readers, "primary_engine", return_value=engine),
             mock.patch("core.figure_ink.classify_candidates", return_value={}),

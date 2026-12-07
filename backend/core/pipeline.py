@@ -7624,14 +7624,25 @@ class _MineruAhead:
 
     def _run(self) -> None:
         archive = self.folder / "mineru_result.zip"
+        state_file = self.folder / mineru.MINERU_STATE_FILE
         run_folder = self.folder / f".ahead-{self.revision}-{uuid.uuid4().hex}"
+        wrote_state = False
+
+        def on_state(info: dict) -> None:
+            nonlocal wrote_state
+            if not self.stop.is_set() and _run_current(self.paper_id, self.revision):
+                wrote_state = True
+                mineru.record_state(state_file, info)
+
         try:
             if archive.is_file():
                 self.blocks = load_blocks(archive, self.page_count)
                 return
             run_folder.mkdir(parents=True, exist_ok=True)
             download = run_folder / "mineru_result.zip"
-            request_extract_file_from_pool(self.render, download, self.page_count, cancel=self.stop.is_set)
+            request_extract_file_from_pool(
+                self.render, download, self.page_count, on_state=on_state, cancel=self.stop.is_set
+            )
             blocks = load_blocks(download, self.page_count)
             if not self.stop.is_set() and not archive.exists():
                 download.replace(archive)
@@ -7639,6 +7650,8 @@ class _MineruAhead:
         except Exception as error:  # noqa: BLE001 - 同步抠图失败只退回「请核对」，不影响识读
             self.error = error
         finally:
+            if wrote_state and _run_current(self.paper_id, self.revision):
+                state_file.unlink(missing_ok=True)
             shutil.rmtree(run_folder, ignore_errors=True)
             close_old_connections()
 
@@ -7936,6 +7949,9 @@ def _attach_parallel_blocks(question_id, blocks: list[dict] | None, *, vision_au
         }
         slotted_boxes = _assign_split_card_slots(question, kept_boxes, described_slots)
         question.figures = slotted_boxes
+        trusted_single = figure_policy.is_verified_single_image_printed(
+            slotted_boxes, ink_audit, start_source=str(question.start_source or ""), flags=question.flags or ()
+        )
         review = automatic_review(
             stem=question.stem,
             options=question.options,
@@ -7944,6 +7960,7 @@ def _attach_parallel_blocks(question_id, blocks: list[dict] | None, *, vision_au
             figures=slotted_boxes,
             reader_missing=reader_missing,
             described_slots=described_slots,
+            trusted_single_image_printed=trusted_single,
         )
         if ink_audit:
             review["ink_audit"] = ink_audit

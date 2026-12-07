@@ -753,7 +753,7 @@ def _run_classify_bind(job: FigureJob) -> str:
 
 
 def _run_mineru_followup(job: FigureJob) -> str:
-    from . import pipeline, readers
+    from . import mineru, pipeline, readers
 
     question = Question.all_objects.select_related("paper").filter(pk=job.question_id).first()
     paper = question.paper if question else None
@@ -806,14 +806,27 @@ def _run_mineru_followup(job: FigureJob) -> str:
         if blocks is None:
             render, _kind = pipeline.render_source(paper)
             run_folder = folder / f".figure-job-{job.pk}"
+            state_file = folder / mineru.MINERU_STATE_FILE
+            wrote_state = False
+
+            def _on_state(info: dict) -> None:
+                nonlocal wrote_state
+                if not _job_cancelled():
+                    wrote_state = True
+                    mineru.record_state(state_file, info)
+
             run_folder.mkdir(parents=True, exist_ok=True)
             try:
                 download = run_folder / "mineru_result.zip"
-                pipeline.request_extract_file_from_pool(render, download, page_count, cancel=_job_cancelled)
+                pipeline.request_extract_file_from_pool(
+                    render, download, page_count, on_state=_on_state, cancel=_job_cancelled
+                )
                 blocks = pipeline.load_blocks(download, page_count)
                 if not _job_cancelled() and not archive.exists():
                     download.replace(archive)
             finally:
+                if wrote_state:
+                    state_file.unlink(missing_ok=True)
                 shutil.rmtree(run_folder, ignore_errors=True)
 
     if _job_cancelled():

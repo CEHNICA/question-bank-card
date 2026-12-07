@@ -31,7 +31,7 @@ BLOCKING_STATUSES = {BLOCKED_MISSING, CONFLICT}
 # value lives inside the JSON review so existing databases do not need a schema
 # migration: old automatic decisions can be recognised and rebuilt from the
 # question data already on disk.
-FIGURE_REVIEW_POLICY_VERSION = 15
+FIGURE_REVIEW_POLICY_VERSION = 16
 
 # 「这张候选图印在别题里」的角色写法。严格匹配 q 后跟若干数字，避免把
 # q / qOtherQuestion / q1a 这种坏值也当合法 foreign。
@@ -248,7 +248,16 @@ _BOUND_VISUAL_CUE = re.compile(
     r"(?:下列|以下|如下|所给)\s*(?:的\s*)?(?:两|三|若干)?\s*(?:组\s*)?数据\s*[:：]|"
     # “……进行检验，数据如下：” / “填写如下列联表”: printed tables.
     r"(?:数据|结果|信息|情况|成绩)\s*如下\s*[:：]|"
-    r"(?:列联|频数分布|频率分布|分布|统计|数据)\s*表"
+    r"(?:列联|频数分布|频率分布|分布|统计|数据)\s*表|"
+    # 小学奥数与短视频几何题常见无“如图”视觉指代：仅在已实际绑定配图时生效，
+    # 不进 _CHINESE_CUE，因此绝不会给纯文字无图题误报漏图。
+    r"(?:阴影|涂色|着色|斜线|黑色|白色|灰色|红色|蓝色|绿色|黄色|橙色|紫色|空白)"
+    r"(?:部分|区域|三角形|正方形|长方形|圆|扇形|图形|块|面)?\s*(?:的\s*)?"
+    r"(?:面积|周长|长度|占|比|是|为|之和|之差|总)|"
+    r"(?:阴影|涂色|着色|斜线|空白)\s*(?:部分|区域)|"
+    r"数一数[^。；;\n]{0,16}?(?:有\s*(?:几|多少)|共\s*(?:有\s*)?(?:几|多少))\s*个?\s*"
+    r"(?:三角形|正方形|长方形|圆|线段|角|梯形|平行四边形|正方体|小正方体|长方体|立方体|图形)|"
+    r"(?:方格纸|方格中|网格中|点阵|数阵图|七巧板|钟面|三视图|展开图|数轴上)"
 )
 
 _ENGLISH_CUE = re.compile(
@@ -745,6 +754,46 @@ def missing_choice_figure_slots(
     return option_slots - bound
 
 
+def is_verified_single_image_printed(
+    figures: list[dict] | None, ink_audit: dict | None, *, start_source: str = "", flags: list | tuple = ()
+) -> bool:
+    """Return True when a single-question screenshot only has directly verified printed/mixed MinerU crops.
+
+    Multi-question exam pages and split screenshots stay strict so neighbouring
+    figures and hand-drawn student sketches still trigger explicit confirmation.
+    """
+    if start_source != "single_image" or not figures:
+        return False
+    if any("拆出" in str(flag) or "多道题" in str(flag) for flag in (flags or ())):
+        return False
+    if not isinstance(ink_audit, dict):
+        return False
+    raw_entries = ink_audit.get("candidates")
+    if not isinstance(raw_entries, dict) or not raw_entries:
+        return False
+    entries_by_key: dict[str, dict] = {}
+    for raw_key, entry in raw_entries.items():
+        if not isinstance(entry, dict) or not isinstance(raw_key, str):
+            continue
+        canonical = canonical_candidate_key(raw_key)
+        if canonical:
+            entries_by_key[canonical] = entry
+        entries_by_key[raw_key] = entry
+    for figure in figures:
+        if not isinstance(figure, dict) or figure.get("source") != "mineru_parallel":
+            return False
+        key = candidate_key(figure)
+        legacy = legacy_candidate_key(figure)
+        entry = entries_by_key.get(key or "") or entries_by_key.get(legacy or "")
+        if not isinstance(entry, dict) or entry.get("excluded") is True:
+            return False
+        if entry.get("stage1") not in {"printed", "mixed"}:
+            return False
+        if entry.get("verdict") not in {"printed", "mixed"}:
+            return False
+    return True
+
+
 def _automatic_input_hash(
     *,
     stem: str,
@@ -754,6 +803,7 @@ def _automatic_input_hash(
     figures: list[dict],
     reader_missing: bool,
     described_slots: set[str] | None,
+    trusted_single_image_printed: bool = False,
 ) -> str:
     """Identify the saved inputs behind an automatic decision.
 
@@ -768,6 +818,7 @@ def _automatic_input_hash(
         "figures": figures,
         "reader_missing": bool(reader_missing),
         "described_slots": sorted(str(value) for value in (described_slots or set())),
+        "trusted_single_image_printed": bool(trusted_single_image_printed),
     }
     encoded = json.dumps(payload, ensure_ascii=False, sort_keys=True, separators=(",", ":"), default=str).encode(
         "utf-8"
@@ -789,6 +840,7 @@ def automatic_review(
     reader_missing: bool = False,
     described_slots: set[str] | None = None,
     own_number: int | None = None,
+    trusted_single_image_printed: bool = False,
 ) -> dict:
     """Combine existing text/reader results without doing any additional recognition."""
     input_hash = _automatic_input_hash(
@@ -799,14 +851,16 @@ def automatic_review(
         figures=figures,
         reader_missing=reader_missing,
         described_slots=described_slots,
+        trusted_single_image_printed=trusted_single_image_printed,
     )
     cues = cue_matches(stem, options)
     if figures:
-        text = _question_text(stem, options)
-        for match in _BOUND_VISUAL_CUE.finditer(text):
-            value = match.group(0).strip()
-            if value and value.casefold() not in {item.casefold() for item in cues}:
-                cues.append(value)
+        if not cues:
+            text = _question_text(stem, options)
+            for match in _BOUND_VISUAL_CUE.finditer(text):
+                value = match.group(0).strip()
+                if value and value.casefold() not in {item.casefold() for item in cues}:
+                    cues.append(value)
         # Two or more printed option crops whose option text is empty *are* the
         # options: the paper itself supplies them, whatever the stem says.
         option_crops = {figure.get("slot") for figure in figures if figure.get("slot") in OPTION_SLOTS}
@@ -898,6 +952,17 @@ def automatic_review(
             input_hash=input_hash,
         )
     if figures and not cues:
+        if trusted_single_image_printed:
+            return _versioned_automatic_review(
+                {
+                    "status": OK,
+                    "reason": "题干未写“如图”，但单题截图配图已确认为印刷图形；请对照原图核对后通过",
+                    "signals": [*signals, "bound_figure_without_text_cue", "single_image_printed_figure"],
+                    "cue_matches": [],
+                    "excluded_count": excluded_count,
+                },
+                input_hash=input_hash,
+            )
         return _versioned_automatic_review(
             {
                 "status": CONFLICT,
@@ -931,7 +996,14 @@ def automatic_review(
     )
 
 
-def recheck_automatic_review(*, stem: str, options: dict | None, figures: list[dict], previous: dict | None) -> dict:
+def recheck_automatic_review(
+    *,
+    stem: str,
+    options: dict | None,
+    figures: list[dict],
+    previous: dict | None,
+    trusted_single_image_printed: bool = False,
+) -> dict:
     """Re-run local safeguards after a figure is borrowed or restored.
 
     The earlier read may contain evidence that is not reconstructible from the
@@ -964,6 +1036,7 @@ def recheck_automatic_review(*, stem: str, options: dict | None, figures: list[d
         figures=figures,
         reader_missing="reader_missing" in signals,
         described_slots=set(previous.get("missing_slots") or []),
+        trusted_single_image_printed=trusted_single_image_printed,
     )
 
 
@@ -1168,6 +1241,12 @@ def _stored_or_derived_review(question, *, ignored_candidates: list[str] | None 
             kind=kind, options=options, figures=review_figures, readings=readings
         )
         described_slots = {slot for reading in readings for slot in (reading.get("figure_descriptions") or [])}
+        trusted_single = is_verified_single_image_printed(
+            review_figures,
+            ink_audit,
+            start_source=str(getattr(question, "start_source", "") or ""),
+            flags=getattr(question, "flags", None) or (),
+        )
         derived = automatic_review(
             stem=question.stem,
             options=options,
@@ -1181,17 +1260,25 @@ def _stored_or_derived_review(question, *, ignored_candidates: list[str] | None 
             reader_missing=bool(primary.get("missing_figure") or missing_option_slots),
             described_slots=described_slots | missing_option_slots,
             own_number=getattr(question, "number", None),
+            trusted_single_image_printed=trusted_single,
         )
     else:
         # If the original raw reads have already been compacted away, retain
         # only concrete safety evidence that cannot be reconstructed from the
         # final boxes (for example, the names of still-unbound option images).
         # The cue decision itself is always rerun under the current policy.
+        trusted_single = is_verified_single_image_printed(
+            current_figures,
+            ink_audit,
+            start_source=str(getattr(question, "start_source", "") or ""),
+            flags=getattr(question, "flags", None) or (),
+        )
         derived = recheck_automatic_review(
             stem=getattr(question, "stem", ""),
             options=getattr(question, "options", None),
             figures=current_figures,
             previous=stored if stored.get("source") in {None, "automatic"} else {},
+            trusted_single_image_printed=trusted_single,
         )
 
     derived.update(_validated_layout_diagnostics(primary, candidates, stored))

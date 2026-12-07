@@ -251,3 +251,80 @@ assert.equal(meterContext.meter({ counts: { total: 0 } }), null, "没有题数�
 assert.equal(meterContext.meter({}), null, "没有题数的试卷不画条，也不报错");
 assert.doesNotMatch(meterSource, /--red\)/, "识读失败不再单独占一段颜色");
 assert.doesNotMatch(meterSource, /已通过 \$\{/, "绿色那段不是“已通过”：已入库但没打勾的题一道都没有");
+
+// 单图直读（vision_direct）并行阶段条与文字出完后的 MinerU 后台连续计时。
+const vdReading = Progress.processingPresentation({
+  status: "reading",
+  processing: {
+    stage: "reading", determinate: true, completed: 0, total: 1,
+    elapsed_seconds: 5, idle_seconds: 1,
+    vision_direct_followup: true,
+    mineru: { state: "pending", for_seconds: 4 }
+  }
+}, { extraSeconds: 2 });
+assert.deepEqual(vdReading.stages.map((s) => s.key), ["queued", "reading", "figure_followup", "ready"]);
+assert.equal(vdReading.stageIndex, 1);
+assert.equal(vdReading.parallelStageIndex, 2);
+assert.match(vdReading.detail, /MinerU 排队中 · 已等 6秒/);
+assert.match(vdReading.detail, /任务创建至今 7秒/);
+
+const bgMineru = Progress.backgroundProcessingPresentation({
+  status: "ready",
+  processing_plan: { mode: "vision_direct" },
+  background_processing: {
+    phase: "mineru_followup",
+    vision_direct: true,
+    parallel_figure_count: 1,
+    figure_job_count: 1,
+    mineru_job_count: 1,
+    elapsed_seconds: 12,
+    idle_seconds: 2,
+    mineru: { state: "running", for_seconds: 9, pages: 1, total_pages: 1 }
+  }
+}, [], { extraSeconds: 3 });
+assert.equal(bgMineru.showStages, true);
+assert.equal(bgMineru.stageIndex, 2);
+assert.equal(bgMineru.sidebarLabel, "文字已出 · MinerU 抠图中");
+assert.match(bgMineru.headline, /文字已读完 · MinerU 识别中 · 第 1\/1 页（12秒）/);
+assert.match(bgMineru.detail, /任务创建至今 15秒/);
+
+const bgSplit = Progress.backgroundProcessingPresentation({
+  status: "ready",
+  processing_plan: { mode: "vision_direct" },
+  background_processing: { phase: "split_range", vision_direct: true, split_range_count: 2, elapsed_seconds: 18 }
+});
+assert.equal(bgSplit.sidebarLabel, "文字已出 · MinerU 核对中");
+assert.match(bgSplit.headline, /核对题框与配图中/);
+
+const bgClassify = Progress.backgroundProcessingPresentation({
+  status: "ready",
+  background_processing: { phase: "classify_bind", figure_job_count: 4, classify_job_count: 4, elapsed_seconds: 30 }
+});
+assert.equal(bgClassify.showStages, false);
+assert.equal(bgClassify.sidebarLabel, "配图筛选中（剩 4 题）");
+
+assert.equal(Progress.backgroundProcessingPresentation({ status: "ready", background_processing: null }, []), null);
+
+assert.equal(
+  Progress.finishedMessage({ status: "ready", counts: { total: 1, todo: 1 }, background_processing: { phase: "mineru_followup" } }, "shot"),
+  "“shot”已读完：1 题，1 题待核对（配图仍在后台抠取）"
+);
+
+// 无“如图”提示词但已挂图的冲突卡片采用温和直白标题，未分类候选图保持冲突标题。
+const copyStart = appSource.indexOf("  function figureReviewCopy(");
+const copyEnd = appSource.indexOf("  async function confirmCurrentFigures(");
+assert.ok(copyStart >= 0 && copyEnd > copyStart, "could not slice figureReviewCopy");
+const copyCtx = {
+  R: { findTables: () => [] },
+  unclassifiedCandidates: () => [],
+  candidatePageLabel: () => ""
+};
+vm.runInNewContext(`${appSource.slice(copyStart, copyEnd)}\nthis.copy = figureReviewCopy;`, copyCtx);
+assert.equal(
+  copyCtx.copy({ status: "conflict", signals: ["bound_figure_without_text_cue"] }, { figures: [{ slot: "stem" }] }).title,
+  "请确认配图是否属于本题"
+);
+assert.equal(
+  copyCtx.copy({ status: "conflict", signals: ["candidate_unclassified"], unclassified_count: 1 }, { figures: [] }).title,
+  "配图判断有冲突，暂时不能通过"
+);

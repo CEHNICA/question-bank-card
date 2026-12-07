@@ -3,14 +3,16 @@
 from __future__ import annotations
 
 import io
+import json
+import zipfile
 from unittest import mock
 
 from django.db import OperationalError
 from django.test import TestCase
 from PIL import Image, ImageDraw
 
-from . import db_retry, intake, pipeline
-from .models import Paper, Question, QuestionGroup
+from . import db_retry, figure_jobs, figure_policy, intake, mineru, pipeline, views
+from .models import FigureJob, Paper, Question, QuestionGroup
 
 
 def _make_sample_png(size: tuple[int, int] = (800, 1000)) -> bytes:
@@ -466,3 +468,176 @@ class MultiQuestionSplitFigureAttachTests(TestCase):
         q19.refresh_from_db()
         self.assertEqual(len(q17.figures), 1)
         self.assertEqual(len(q19.figures), 1)
+
+
+class BackgroundTimerAndSingleImageFigurePolicyTests(TestCase):
+    def _single_image_paper(self, *, stem: str, status: str = Paper.Status.READY) -> tuple[Paper, Question]:
+        paper = Paper.objects.create(
+            filename="olympiad.png",
+            sha256=f"oly-{status}-{hash(stem) & 0xFFFFFFFF:08x}",
+            kind="image",
+            status=status,
+            progress=1 if status == Paper.Status.READY else 0,
+            total=1,
+            pages=[{"page_idx": 0, "width": 800, "height": 1000}],
+            processing_plan={"mode": "vision_direct", "revision": 1, "cloud_authorized": True, "figure_followup": True},
+        )
+        folder = pipeline.paper_dir(paper)
+        folder.mkdir(parents=True, exist_ok=True)
+        (folder / "original.png").write_bytes(_make_sample_png())
+        group = QuestionGroup.objects.create(paper=paper, sequence=0, title="默认")
+        question = Question.objects.create(
+            paper=paper,
+            group=group,
+            number=1,
+            start_source="single_image",
+            question_type="free_response",
+            state=Question.State.YELLOW,
+            stem=stem,
+            options={},
+            regions=[{"page_idx": 0, "bbox": [0, 0, 1000, 1000]}],
+            read_a={"stem": stem, "options": {}, "missing_figure": True, "type": "free_response"},
+        )
+        return paper, question
+
+    def test_mineru_ahead_records_and_cleans_mineru_state(self):
+        paper, _q = self._single_image_paper(stem="求阴影部分的面积。", status=Paper.Status.READING)
+        state_path = pipeline.paper_dir(paper) / mineru.MINERU_STATE_FILE
+        observed: list[dict | None] = []
+
+        def fake_extract(_source, target, _pages, on_state=None, cancel=None):
+            self.assertIsNotNone(on_state)
+            on_state({"state": "pending"})
+            observed.append(mineru.read_state(state_path))
+            on_state({"state": "running", "pages": 1, "total_pages": 1})
+            observed.append(mineru.read_state(state_path))
+            with zipfile.ZipFile(target, "w") as zf:
+                zf.writestr(
+                    "sample_content_list.json",
+                    json.dumps([{"type": "image", "page_idx": 0, "bbox": [200, 300, 700, 750]}]),
+                )
+            return target
+
+        with mock.patch.object(pipeline, "request_extract_file_from_pool", side_effect=fake_extract):
+            ahead = pipeline._MineruAhead(paper, 1)
+            ahead._run()
+            blocks = ahead.blocks
+
+        self.assertEqual(len(blocks or []), 1)
+        self.assertEqual([item["state"] for item in observed if item], ["pending", "running"])
+        self.assertFalse(state_path.exists(), "MinerU 结束后应清理 mineru_state.json")
+
+    def test_background_processing_api_exposes_live_mineru_state_and_bypasses_etag(self):
+        paper, q = self._single_image_paper(stem="已知 $AB=6$，$AC=8$，求 $DE$ 的长。")
+        q.flags = [pipeline.FLAG_PARALLEL_FIGURE_PENDING]
+        q.save(update_fields=["flags", "updated_at"])
+        job = figure_jobs.enqueue(
+            q,
+            kind=str(FigureJob.Kind.MINERU_FOLLOWUP),
+            paper_revision=1,
+            mineru_authorized=True,
+            vision_authorized=True,
+        )
+        state_path = pipeline.paper_dir(paper) / mineru.MINERU_STATE_FILE
+        mineru.record_state(state_path, {"state": "pending"})
+        try:
+            detail1 = self.client.get(f"/api/papers/{paper.id}")
+            self.assertEqual(detail1.status_code, 200)
+            self.assertNotIn(str(paper.id), views._PAPER_DETAIL_CACHE)
+            bg = detail1.json()["paper"]["background_processing"]
+            self.assertIsNotNone(bg)
+            self.assertEqual(bg["phase"], "mineru_followup")
+            self.assertTrue(bg["vision_direct"])
+            self.assertEqual(bg["mineru"]["state"], "pending")
+            self.assertIsNone(detail1.json()["paper"]["processing"])
+
+            jobs_resp = self.client.get(f"/api/papers/{paper.id}/figure-jobs")
+            self.assertEqual(jobs_resp.status_code, 200)
+            self.assertEqual(jobs_resp.json()["background_processing"]["mineru"]["state"], "pending")
+
+            mineru.record_state(state_path, {"state": "running", "pages": 1, "total_pages": 1})
+            detail2 = self.client.get(f"/api/papers/{paper.id}", HTTP_IF_NONE_MATCH=detail1.get("ETag", ""))
+            self.assertEqual(detail2.status_code, 200)
+            self.assertEqual(detail2.json()["paper"]["background_processing"]["mineru"]["state"], "running")
+
+            list_resp = self.client.get("/api/papers")
+            listed = next(item for item in list_resp.json()["papers"] if item["id"] == str(paper.id))
+            self.assertEqual(listed["background_processing"]["phase"], "mineru_followup")
+
+            # Once settled, background_processing returns None and detail cache + 304 ETag resume.
+            FigureJob.objects.filter(pk=job.pk).update(status=FigureJob.Status.DONE)
+            q.flags = []
+            q.save(update_fields=["flags", "updated_at"])
+            settled = self.client.get(f"/api/papers/{paper.id}")
+            self.assertEqual(settled.status_code, 200)
+            self.assertIsNone(settled.json()["paper"]["background_processing"])
+            self.assertIn(str(paper.id), views._PAPER_DETAIL_CACHE)
+            settled_304 = self.client.get(f"/api/papers/{paper.id}", HTTP_IF_NONE_MATCH=settled["ETag"])
+            self.assertEqual(settled_304.status_code, 304)
+        finally:
+            state_path.unlink(missing_ok=True)
+
+    def test_single_image_verified_printed_figure_without_text_cue_is_not_blocked(self):
+        stem = "已知 $AB=6$，$AC=8$，求 $DE$ 的长。"
+        fig = {"slot": "stem", "page_idx": 0, "bbox": [200.0, 300.0, 700.0, 750.0], "source": "mineru_parallel"}
+        key = figure_policy.candidate_key(fig)
+        assert key is not None
+
+        printed_audit = {
+            "version": 1,
+            "candidates": {key: {"stage1": "printed", "verdict": "printed", "excluded": False}},
+        }
+        mixed_audit = {"version": 1, "candidates": {key: {"stage1": "mixed", "verdict": "mixed", "excluded": False}}}
+        stage2_flipped_audit = {
+            "version": 1,
+            "candidates": {
+                key: {"stage1": "handwritten", "stage2": "has_printed", "verdict": "printed", "excluded": False}
+            },
+        }
+        uncertain_audit = {
+            "version": 1,
+            "candidates": {key: {"stage1": "uncertain", "verdict": "uncertain", "excluded": False}},
+        }
+
+        self.assertTrue(
+            figure_policy.is_verified_single_image_printed([fig], printed_audit, start_source="single_image")
+        )
+        self.assertTrue(figure_policy.is_verified_single_image_printed([fig], mixed_audit, start_source="single_image"))
+        self.assertFalse(
+            figure_policy.is_verified_single_image_printed([fig], stage2_flipped_audit, start_source="single_image")
+        )
+        self.assertFalse(
+            figure_policy.is_verified_single_image_printed([fig], uncertain_audit, start_source="single_image")
+        )
+        self.assertFalse(figure_policy.is_verified_single_image_printed([fig], {}, start_source="single_image"))
+        self.assertFalse(figure_policy.is_verified_single_image_printed([fig], printed_audit, start_source="split"))
+        self.assertFalse(figure_policy.is_verified_single_image_printed([fig], printed_audit, start_source="located"))
+
+        paper, q = self._single_image_paper(stem=stem)
+        blocks = [{"seq": 0, "page_idx": 0, "type": "image", "bbox": [200.0, 300.0, 700.0, 750.0], "text": ""}]
+        with (
+            mock.patch.object(pipeline.readers, "primary_engine", return_value=object()),
+            mock.patch.object(pipeline.figure_ink, "classify_candidates", return_value=printed_audit),
+        ):
+            self.assertTrue(pipeline._attach_parallel_blocks(q.pk, blocks, vision_authorized=True))
+
+        q.refresh_from_db()
+        self.assertEqual(q.figure_review["status"], figure_policy.OK)
+        self.assertIn("single_image_printed_figure", q.figure_review["signals"])
+        self.assertEqual(q.state, Question.State.YELLOW, "仍保持黄卡供人工一眼核对，只是不再硬拦截通过")
+        self.assertIn(pipeline.FLAG_PARALLEL_FIGURE, q.flags)
+
+        # Reload derivation via stored_or_derived_review stays OK instead of reverting to conflict.
+        derived = figure_policy.stored_or_derived_review(q)
+        self.assertEqual(derived["status"], figure_policy.OK)
+        self.assertIn("single_image_printed_figure", derived["signals"])
+
+        # Same question without verified ink_audit remains conflict (blocked).
+        _paper2, q2 = self._single_image_paper(stem="已知 $AB=7$，$AC=9$，求 $DE$ 的长。")
+        with (
+            mock.patch.object(pipeline.readers, "primary_engine", return_value=object()),
+            mock.patch.object(pipeline.figure_ink, "classify_candidates", return_value=uncertain_audit),
+        ):
+            self.assertTrue(pipeline._attach_parallel_blocks(q2.pk, blocks, vision_authorized=True))
+        q2.refresh_from_db()
+        self.assertEqual(q2.figure_review["status"], figure_policy.CONFLICT)

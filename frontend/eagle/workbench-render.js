@@ -283,8 +283,9 @@
         left = Math.max(8, Math.min(left, window.innerWidth - tipRect.width - 8));
       }
       tip.dataset.place = place;
-      tip.style.left = `${Math.round(left)}px`;
-      tip.style.top = `${Math.round(top)}px`;
+      const tipScale = getEagleViewportZoomScale(tip);
+      tip.style.left = `${Math.round(left / tipScale)}px`;
+      tip.style.top = `${Math.round(top / tipScale)}px`;
       return true;
     }
 
@@ -315,38 +316,95 @@
       return `${m}-${day}`;
     }
 
+    function getEagleViewportZoomScale(el) {
+      const rawZoom = Number((typeof readEagleUiScale === 'function' ? readEagleUiScale() : 1) || 1);
+      const fallback = (Number.isFinite(rawZoom) && rawZoom > 0.2) ? rawZoom : 1;
+      if (el && el.offsetWidth > 0 && typeof el.getBoundingClientRect === 'function') {
+        const rectW = el.getBoundingClientRect().width;
+        if (Number.isFinite(rectW) && rectW > 0) {
+          const ratio = rectW / el.offsetWidth;
+          if (Number.isFinite(ratio) && ratio > 0.2) return ratio;
+        }
+      }
+      const docZoom = Number(
+        typeof document !== 'undefined' && document.documentElement && document.documentElement.style
+          ? document.documentElement.style.zoom
+          : 0
+      );
+      if (Number.isFinite(docZoom) && docZoom > 0.2) return docZoom;
+      return fallback;
+    }
+
     function positionEagleContextMenu(menuEl, e, fallbackWidth = 240, fallbackHeight = 420) {
-      // 临时移除 hidden 并设 visibility 为 hidden，用于测量菜单真实 DOM 尺寸
+      // 临时移除 hidden 并设 visibility 为 hidden，用于测量菜单真实 DOM 尺寸与当前 CSS zoom 比例
       menuEl.style.visibility = 'hidden';
+      menuEl.style.left = '0px';
+      menuEl.style.top = '0px';
       menuEl.classList.remove('hidden');
 
-      const rect = menuEl.getBoundingClientRect();
-      const actualWidth = rect.width || fallbackWidth;
-      const actualHeight = rect.height || fallbackHeight;
+      const scale = getEagleViewportZoomScale(menuEl);
+      const rect = typeof menuEl.getBoundingClientRect === 'function'
+        ? menuEl.getBoundingClientRect()
+        : { width: 0, height: 0 };
+      const actualWidth = rect.width || (menuEl.offsetWidth > 0 ? menuEl.offsetWidth * scale : fallbackWidth * scale);
+      const actualHeight = rect.height || (menuEl.offsetHeight > 0 ? menuEl.offsetHeight * scale : fallbackHeight * scale);
 
-      const clickX = e ? e.clientX : 200;
-      const clickY = e ? e.clientY : 200;
+      const vpW = window.innerWidth || (document.documentElement && document.documentElement.clientWidth) || 1280;
+      const rawVpH = window.innerHeight || (document.documentElement && document.documentElement.clientHeight) || 720;
+      const vpH = typeof getVisibleViewportHeight === 'function' ? getVisibleViewportHeight(rawVpH) : rawVpH;
+      const margin = 12;
 
-      // 水平智能防溢出
-      let posX = clickX;
-      if (posX + actualWidth > window.innerWidth - 12) {
-        posX = Math.max(10, window.innerWidth - actualWidth - 12);
-      }
+      const triggerBtn = e && (
+        (e.currentTarget && e.currentTarget.tagName === 'BUTTON' && e.currentTarget)
+        || (e.target && typeof e.target.closest === 'function' && e.target.closest('button'))
+      );
+      const btnRect = triggerBtn && typeof triggerBtn.getBoundingClientRect === 'function'
+        ? triggerBtn.getBoundingClientRect()
+        : null;
+      const hasBtnRect = Boolean(btnRect && (btnRect.width > 0 || btnRect.height > 0));
+      const hasPointer = Boolean(
+        e && typeof e.clientX === 'number' && typeof e.clientY === 'number' && (e.clientX !== 0 || e.clientY !== 0)
+      );
+      const anchorToButton = hasBtnRect && ((e && e.type === 'click') || !hasPointer);
 
-      // 垂直智能防遮挡：当往下排会超出屏幕时，智能翻转到鼠标上方显示
-      let posY = clickY;
-      if (posY + actualHeight > window.innerHeight - 12) {
-        // 如果上方空间足够放置整个菜单，则向上翻转
-        if (clickY - actualHeight >= 10) {
-          posY = clickY - actualHeight;
+      let posX;
+      let posY;
+      if (anchorToButton) {
+        // 点击「···」等按钮时优先右对齐锚定在按钮正下方/正上方，避免挤进右侧栏或冲出屏幕
+        const gap = 6;
+        posX = (btnRect.right - actualWidth >= margin) ? (btnRect.right - actualWidth) : btnRect.left;
+        posX = Math.max(margin, Math.min(posX, Math.max(margin, vpW - actualWidth - margin)));
+        if (btnRect.bottom + gap + actualHeight <= vpH - margin) {
+          posY = btnRect.bottom + gap;
+        } else if (btnRect.top - gap - actualHeight >= margin) {
+          posY = btnRect.top - gap - actualHeight;
         } else {
-          // 上下都无法完全容纳时，贴紧底部（配合 max-h 和 overflow-y-auto 自由滚动）
-          posY = Math.max(10, window.innerHeight - actualHeight - 12);
+          posY = Math.max(margin, vpH - actualHeight - margin);
+        }
+      } else {
+        const clickX = hasPointer ? e.clientX : 200;
+        const clickY = hasPointer ? e.clientY : 200;
+
+        // 水平智能防溢出（在视觉视口坐标系内计算，最后换算回 CSS zoom 前坐标）
+        posX = clickX;
+        if (posX + actualWidth > vpW - margin) {
+          posX = Math.max(margin, vpW - actualWidth - margin);
+        }
+        posX = Math.max(margin, posX);
+
+        // 垂直智能防遮挡：当往下排会超出屏幕时，智能翻转到鼠标上方显示
+        posY = clickY;
+        if (posY + actualHeight > vpH - margin) {
+          if (clickY - actualHeight >= margin) {
+            posY = clickY - actualHeight;
+          } else {
+            posY = Math.max(margin, vpH - actualHeight - margin);
+          }
         }
       }
 
-      menuEl.style.left = `${posX}px`;
-      menuEl.style.top = `${posY}px`;
+      menuEl.style.left = `${Math.round(posX / scale)}px`;
+      menuEl.style.top = `${Math.round(posY / scale)}px`;
       menuEl.style.visibility = 'visible';
     }
 

@@ -467,7 +467,90 @@ def _processing_json(paper: Paper) -> dict | None:
             if span > 0:
                 pace = span / (finished["count"] - 1)
                 progress["eta_seconds"] = int(min(24 * 3600, remaining * pace))
+    if paper.status == Paper.Status.READING:
+        plan = paper.processing_plan or {}
+        if plan.get("mode") == "vision_direct" and plan.get("figure_followup"):
+            progress["vision_direct_followup"] = True
+            note = mineru.read_state(paper_dir(paper) / mineru.MINERU_STATE_FILE)
+            if note:
+                progress["mineru"] = note
     return progress
+
+
+def _is_single_image_paper(paper: Paper) -> bool:
+    return paper.kind == "image" and len(paper.pages or []) == 1
+
+
+def _flag_is_split_pending(flag: object) -> bool:
+    text = str(flag or "")
+    return text == FLAG_SPLIT_RANGE_PENDING or ("MinerU" in text and "后台" in text and "范围" in text)
+
+
+def _paper_pending_flag_counts(paper: Paper, *, rows: list[Question] | None = None) -> tuple[int, int]:
+    """Count ready-paper cards still awaiting background MinerU split-range or figure attach."""
+    if rows is not None:
+        flag_lists = [getattr(row, "flags", None) for row in rows]
+    elif _is_single_image_paper(paper):
+        flag_lists = list(paper.questions.values_list("flags", flat=True))
+    else:
+        return 0, 0
+    split_count = 0
+    parallel_count = 0
+    for flags in flag_lists:
+        if not flags:
+            continue
+        if any(_flag_is_split_pending(flag) for flag in flags):
+            split_count += 1
+        if FLAG_PARALLEL_FIGURE_PENDING in flags:
+            parallel_count += 1
+    return split_count, parallel_count
+
+
+def _background_processing_json(paper: Paper, *, rows: list[Question] | None = None) -> dict | None:
+    """Expose live progress while a ``ready`` paper still has background MinerU/FigureJob work."""
+    if paper.status != Paper.Status.READY:
+        return None
+    split_count, parallel_count = _paper_pending_flag_counts(paper, rows=rows)
+    active_jobs = list(
+        FigureJob.objects.filter(paper=paper, status__in=figure_jobs.ACTIVE_STATUSES).values(
+            "kind", "created_at", "updated_at"
+        )
+    )
+    if not split_count and not parallel_count and not active_jobs:
+        return None
+    mineru_jobs = sum(1 for item in active_jobs if item["kind"] == FigureJob.Kind.MINERU_FOLLOWUP)
+    classify_jobs = sum(1 for item in active_jobs if item["kind"] == FigureJob.Kind.CLASSIFY_BIND)
+    if split_count:
+        phase = "split_range"
+    elif mineru_jobs or parallel_count:
+        phase = "mineru_followup"
+    else:
+        phase = "classify_bind"
+    now = timezone.now()
+    job_starts = [item["created_at"] for item in active_jobs if item.get("created_at")]
+    job_updates = [item["updated_at"] for item in active_jobs if item.get("updated_at")]
+    stage_started = min(job_starts) if job_starts else (paper.updated_at or paper.created_at)
+    last_update = max([paper.updated_at or paper.created_at, *job_updates])
+    payload: dict = {
+        "phase": phase,
+        "vision_direct": (paper.processing_plan or {}).get("mode") == "vision_direct",
+        "split_range_count": split_count,
+        "parallel_figure_count": parallel_count,
+        "figure_job_count": len(active_jobs),
+        "mineru_job_count": mineru_jobs,
+        "classify_job_count": classify_jobs,
+        "task_created_at": paper.created_at.isoformat(),
+        "stage_started_at": stage_started.isoformat(),
+        "last_update_at": last_update.isoformat(),
+        "elapsed_seconds": max(0, int((now - paper.created_at).total_seconds())),
+        "stage_elapsed_seconds": max(0, int((now - stage_started).total_seconds())),
+        "idle_seconds": max(0, int((now - last_update).total_seconds())),
+    }
+    if split_count or parallel_count or mineru_jobs:
+        note = mineru.read_state(paper_dir(paper) / mineru.MINERU_STATE_FILE)
+        if note:
+            payload["mineru"] = note
+    return payload
 
 
 # Whether each card's approval still holds and whether its figures block it,
@@ -646,6 +729,7 @@ def paper_json(
         "imported_from_m3": bool(paper.imported_from),
         "created_at": paper.created_at.isoformat(),
         "processing": _processing_json(paper),
+        "background_processing": _background_processing_json(paper, rows=rows),
         "photos": {
             "count": len(info.get("files", [])),
             "names": [info["files"][index]["name"] for index in info.get("order", [])],
@@ -1401,7 +1485,26 @@ def _papers_list_response(
         response["Cache-Control"] = "no-cache"
         return response
 
-    has_active = any(paper.status in _ACTIVE_PAPER_STATUSES for paper in rows)
+    ready_ids = [paper.id for paper in rows if paper.status == Paper.Status.READY]
+    bg_active_ids: set[uuid.UUID] = set()
+    if ready_ids:
+        bg_active_ids.update(
+            FigureJob.objects.filter(paper_id__in=ready_ids, status__in=figure_jobs.ACTIVE_STATUSES)
+            .values_list("paper_id", flat=True)
+            .distinct()
+        )
+        single_img_ids = [
+            paper.id
+            for paper in rows
+            if paper.status == Paper.Status.READY and paper.id not in bg_active_ids and _is_single_image_paper(paper)
+        ]
+        if single_img_ids:
+            for pid, flags in Question.objects.filter(paper_id__in=single_img_ids).values_list("paper_id", "flags"):
+                if flags and (
+                    FLAG_PARALLEL_FIGURE_PENDING in flags or any(_flag_is_split_pending(flag) for flag in flags)
+                ):
+                    bg_active_ids.add(pid)
+    has_active = any(paper.status in _ACTIVE_PAPER_STATUSES or paper.id in bg_active_ids for paper in rows)
     sigs = _paper_list_signatures(rows)
     etag: str | None = None
     if not has_active:
@@ -1423,7 +1526,7 @@ def _papers_list_response(
 
     items = []
     for paper in rows:
-        if paper.status in _ACTIVE_PAPER_STATUSES:
+        if paper.status in _ACTIVE_PAPER_STATUSES or paper.id in bg_active_ids:
             items.append(paper_json(paper, skip_refresh=True))
             continue
         pid = str(paper.id)
@@ -2291,38 +2394,41 @@ def paper_detail(request, paper_id):
             failed=models.Count("id", filter=models.Q(status=FigureJob.Status.FAILED)),
             latest=models.Max("updated_at"),
         )
-        job_sig = (
-            job_stats["count"] or 0,
-            job_stats["active"] or 0,
-            job_stats["failed"] or 0,
-            job_stats["latest"].isoformat() if job_stats["latest"] else "",
-        )
-        raw_sig = (
-            str(paper.id),
-            str(paper.updated_at.isoformat() if paper.updated_at else ""),
-            str(paper.layout_revision),
-            str(paper.layout_page_epoch),
-            len(summary_tuples),
-            summary_tuples,
-            job_sig,
-            bool(readers.configured("mineru")) if (paper.kind == "image" and len(paper.pages or []) == 1) else None,
-            library_similarity.library_revision_token(),
-        )
-        fingerprint = hashlib.sha1(repr(raw_sig).encode("utf-8")).hexdigest()
-        etag = f'"{fingerprint}"'
+        split_pending_cnt, parallel_pending_cnt = _paper_pending_flag_counts(paper)
+        has_bg_pending = bool(job_stats["active"] or split_pending_cnt or parallel_pending_cnt)
+        if not has_bg_pending:
+            job_sig = (
+                job_stats["count"] or 0,
+                job_stats["active"] or 0,
+                job_stats["failed"] or 0,
+                job_stats["latest"].isoformat() if job_stats["latest"] else "",
+            )
+            raw_sig = (
+                str(paper.id),
+                str(paper.updated_at.isoformat() if paper.updated_at else ""),
+                str(paper.layout_revision),
+                str(paper.layout_page_epoch),
+                len(summary_tuples),
+                summary_tuples,
+                job_sig,
+                bool(readers.configured("mineru")) if _is_single_image_paper(paper) else None,
+                library_similarity.library_revision_token(),
+            )
+            fingerprint = hashlib.sha1(repr(raw_sig).encode("utf-8")).hexdigest()
+            etag = f'"{fingerprint}"'
 
-        if _etag_matches(request, etag):
-            response = HttpResponseNotModified()
-            response["ETag"] = etag
-            response["Cache-Control"] = "no-cache"
-            return response
+            if _etag_matches(request, etag):
+                response = HttpResponseNotModified()
+                response["ETag"] = etag
+                response["Cache-Control"] = "no-cache"
+                return response
 
-        cached = _PAPER_DETAIL_CACHE.get(str(paper.id))
-        if cached is not None and cached[0] == etag:
-            response = HttpResponse(cached[1], content_type="application/json")
-            response["ETag"] = etag
-            response["Cache-Control"] = "no-cache"
-            return response
+            cached = _PAPER_DETAIL_CACHE.get(str(paper.id))
+            if cached is not None and cached[0] == etag:
+                response = HttpResponse(cached[1], content_type="application/json")
+                response["ETag"] = etag
+                response["Cache-Control"] = "no-cache"
+                return response
 
     paper_tables = tables.table_blocks(paper)
     rows = list(
@@ -2378,6 +2484,7 @@ def paper_figure_jobs(request, paper_id):
             "paper_id": str(paper.id),
             "active_count": active_count,
             "failed_count": failed_count,
+            "background_processing": _background_processing_json(paper),
             "jobs": {str(qid): figure_jobs.job_summary(job) for qid, job in jobs.items()},
         }
     )

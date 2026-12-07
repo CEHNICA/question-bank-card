@@ -1078,7 +1078,8 @@
       if (!flyout) return;
       flyout.classList.remove('open-left');
       const rect = host.getBoundingClientRect();
-      const need = 220;
+      const scale = typeof getEagleViewportZoomScale === 'function' ? getEagleViewportZoomScale(host) : 1;
+      const need = (flyout.offsetWidth || 240) * scale;
       if (rect.right + need > window.innerWidth - 8) {
         flyout.classList.add('open-left');
       }

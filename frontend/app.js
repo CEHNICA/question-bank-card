@@ -143,6 +143,13 @@ const QBProgress = (() => {
     { key: "ready", label: "待审核" }
   ];
 
+  const VISION_DIRECT_STAGES = [
+    { key: "queued", label: "排队" },
+    { key: "reading", label: "AI 读题" },
+    { key: "figure_followup", label: "MinerU 抠图" },
+    { key: "ready", label: "待审核" }
+  ];
+
   function safeNumber(value, fallback = 0) {
     const number = Number(value);
     return Number.isFinite(number) && number >= 0 ? number : fallback;
@@ -172,16 +179,37 @@ const QBProgress = (() => {
     return shown.join("、");
   }
 
-  function processingPresentation(paper) {
+  function mineruBrief(mineru, extraSeconds = 0) {
+    if (!mineru || typeof mineru !== "object") return "";
+    const state = mineru.state || "";
+    const waited = formatDuration(safeNumber(mineru.for_seconds) + safeNumber(extraSeconds));
+    if (state === "uploading") return "正在上传到 MinerU";
+    if (["submitted", "waiting-file", "pending"].includes(state)) return `MinerU 排队中 · 已等 ${waited}`;
+    if (state === "running") {
+      const done = safeNumber(mineru.pages);
+      const total = safeNumber(mineru.total_pages);
+      return total ? `MinerU 识别中 · 第 ${done}/${total} 页（${waited}）` : `MinerU 识别中 · ${waited}`;
+    }
+    if (state === "converting") return "MinerU 识别完了，正在打包结果";
+    if (state === "downloading") return "正在取回 MinerU 结果";
+    return "";
+  }
+
+  function processingPresentation(paper, options = {}) {
     const raw = paper?.processing || {};
+    const extra = safeNumber(options?.extraSeconds);
     const stage = raw.stage || paper?.status || "";
-    const elapsed = safeNumber(raw.elapsed_seconds);
-    const idle = safeNumber(raw.idle_seconds);
+    const elapsed = safeNumber(raw.elapsed_seconds) + extra;
+    const idle = safeNumber(raw.idle_seconds) + extra;
     const completed = safeNumber(raw.completed, safeNumber(paper?.progress));
     const total = safeNumber(raw.total, safeNumber(paper?.total));
     const queueAhead = safeNumber(raw.queue_ahead);
     const parts = [];
     let headline = raw.stage_label || paper?.status_label || "处理中";
+    const visionDirectFollowup = Boolean(
+      raw.vision_direct_followup
+      || (stage === "reading" && paper?.processing_plan?.mode === "vision_direct" && paper?.processing_plan?.figure_followup)
+    );
 
     if (stage === "queued") {
       headline = queueAhead ? `排队中 · 前面还有 ${queueAhead} 项任务` : "排队中 · 即将开始";
@@ -201,7 +229,7 @@ const QBProgress = (() => {
         // 1.10.6: what MinerU itself reports, so a long wait says who is slow.
         const mineru = raw.mineru || null;
         const state = mineru?.state || "";
-        const waited = formatDuration(safeNumber(mineru?.for_seconds));
+        const waited = formatDuration(safeNumber(mineru?.for_seconds) + extra);
         if (state === "uploading") {
           headline = "正在把文件传给 MinerU";
           parts.push("传完后由 MinerU 识别版面和文字");
@@ -234,6 +262,10 @@ const QBProgress = (() => {
           parts.push(`按目前速度约还需 ${formatDuration(Math.max(5, safeNumber(raw.eta_seconds)))}`);
         }
       } else parts.push("题目总数尚未确定，完成的题卡会陆续出现");
+      if (visionDirectFollowup) {
+        const mText = mineruBrief(raw.mineru, extra);
+        parts.push(mText ? `同步${mText}` : "MinerU 同步后台抠图，文字出完后会继续计时直到配图送达");
+      }
     }
 
     parts.push(`任务创建至今 ${formatDuration(elapsed)}`);
@@ -249,10 +281,11 @@ const QBProgress = (() => {
     // heard nothing.  Not while MinerU says it is queueing (pending): sending
     // again only puts the file at the back of the queue (1.10.8).
     const mineruState = raw.mineru?.state || "";
-    const mineruWait = raw.mineru ? safeNumber(raw.mineru.for_seconds) : elapsed;
+    const mineruWait = raw.mineru ? safeNumber(raw.mineru.for_seconds) + extra : elapsed;
     const waitNeeded = { "": 90, submitted: 60, "waiting-file": 60, running: 300 }[mineruState];
     const canReparse = stage === "parsing" && !raw.chunks && !raw.parsed_ahead
       && waitNeeded !== undefined && mineruWait >= waitNeeded;
+    const stages = visionDirectFollowup ? VISION_DIRECT_STAGES : STAGES;
     return {
       stage,
       canReparse,
@@ -261,7 +294,81 @@ const QBProgress = (() => {
       stale,
       determinate,
       ratio: determinate ? Math.max(0, Math.min(1, completed / total)) : null,
-      stageIndex: STAGES.findIndex((item) => item.key === stage)
+      stages,
+      stageIndex: stages.findIndex((item) => item.key === stage),
+      parallelStageIndex: visionDirectFollowup ? stages.findIndex((item) => item.key === "figure_followup") : -1
+    };
+  }
+
+  function backgroundProcessingPresentation(paper, questions = [], options = {}) {
+    if (!paper || paper.status !== "ready") return null;
+    const raw = paper.background_processing && typeof paper.background_processing === "object"
+      ? paper.background_processing
+      : null;
+    const list = Array.isArray(questions) ? questions : [];
+    const splitFromQs = list.filter((q) => q?.split_range_pending || (q?.flags || []).some((f) => {
+      const text = String(f || "");
+      return text.includes("MinerU") && text.includes("后台") && text.includes("范围");
+    })).length;
+    const parallelFromQs = list.filter((q) => Boolean(q?.parallel_figure_pending)).length;
+    const activeJobsFromQs = list.filter((q) =>
+      Boolean(q?.figure_job_pending || ["queued", "running"].includes(q?.figure_job?.status))
+    );
+    const mineruJobsFromQs = activeJobsFromQs.filter((q) => q?.figure_job?.kind === "mineru_followup").length;
+    const classifyJobsFromQs = activeJobsFromQs.length - mineruJobsFromQs;
+
+    const splitCount = raw ? safeNumber(raw.split_range_count) : splitFromQs;
+    const parallelCount = raw ? safeNumber(raw.parallel_figure_count) : parallelFromQs;
+    const mineruJobs = raw ? safeNumber(raw.mineru_job_count) : mineruJobsFromQs;
+    const classifyJobs = raw ? safeNumber(raw.classify_job_count) : classifyJobsFromQs;
+    const totalJobs = raw ? safeNumber(raw.figure_job_count) : activeJobsFromQs.length;
+    if (!splitCount && !parallelCount && !totalJobs) return null;
+
+    const phase = raw?.phase
+      || (splitCount ? "split_range" : (mineruJobs || parallelCount) ? "mineru_followup" : "classify_bind");
+    const extra = safeNumber(options?.extraSeconds);
+    const createdMs = paper.created_at ? Date.parse(paper.created_at) : NaN;
+    const fallbackElapsed = Number.isFinite(createdMs) ? Math.max(0, Math.floor((Date.now() - createdMs) / 1000)) : 0;
+    const elapsed = raw && raw.elapsed_seconds !== undefined
+      ? safeNumber(raw.elapsed_seconds) + extra
+      : fallbackElapsed;
+    const idle = raw && raw.idle_seconds !== undefined ? safeNumber(raw.idle_seconds) + extra : 0;
+    const mineru = raw?.mineru || null;
+    const mText = mineruBrief(mineru, extra);
+
+    let headline = "";
+    let sidebarLabel = "";
+    let lead = "";
+    if (phase === "split_range") {
+      headline = mText ? `文字已读完 · ${mText}（核对题框与配图）` : "文字已读完 · MinerU 后台核对题框与配图中";
+      sidebarLabel = "文字已出 · MinerU 核对中";
+      lead = "你可以先阅读或修改文字，题框与配图送达后计时停止并自动刷新";
+    } else if (phase === "mineru_followup") {
+      headline = mText ? `文字已读完 · ${mText}` : "文字已读完 · MinerU 后台抠图中";
+      sidebarLabel = "文字已出 · MinerU 抠图中";
+      lead = "你可以先阅读或修改文字，配图送达后计时停止并自动刷新";
+    } else {
+      const remain = classifyJobs || totalJobs;
+      headline = remain ? `文字已读完 · 后台筛选配图中（剩余 ${remain} 题）` : "文字已读完 · 后台筛选配图中";
+      sidebarLabel = remain ? `配图筛选中（剩 ${remain} 题）` : "配图筛选中";
+      lead = "你可以先阅读或修改文字，配图筛选完成后计时停止并自动刷新";
+    }
+    const parts = [lead, `任务创建至今 ${formatDuration(elapsed)}`];
+    const stale = !mineru && idle >= 240
+      ? `后台补图已等待 ${formatDuration(idle)}，仍在等待${phase === "classify_bind" ? "配图筛选" : " MinerU 返回"}；你也可以在题卡上手动框图或确认无图。`
+      : "";
+    const showStages = Boolean(raw?.vision_direct || paper?.processing_plan?.mode === "vision_direct");
+    return {
+      phase,
+      headline,
+      sidebarLabel,
+      detail: `${parts.join(" · ")}。`,
+      elapsed,
+      stale,
+      showStages,
+      stages: VISION_DIRECT_STAGES,
+      stageIndex: VISION_DIRECT_STAGES.findIndex((item) => item.key === "figure_followup"),
+      parallelStageIndex: -1
     };
   }
 
@@ -314,7 +421,7 @@ const QBProgress = (() => {
     return `另有 ${pages} 页没切出题，可回原卷补。`;
   }
 
-  return { STAGES, formatDuration, formatAge, processingPresentation, paperProgress, canStopPaper, canSwitchMinerUToManual, canContinueAiCut, manualPagesNote };
+  return { STAGES, VISION_DIRECT_STAGES, formatDuration, formatAge, mineruBrief, processingPresentation, backgroundProcessingPresentation, paperProgress, canStopPaper, canSwitchMinerUToManual, canContinueAiCut, manualPagesNote };
 })();
 
 const QBReviewDiff = (() => {
@@ -452,7 +559,8 @@ const QBNotify = (() => {
     if (paper.status === "failed") return paper.stopped ? `“${name}”已停止` : `“${name}”处理失败`;
     if (paper.status === "needs_grouping") return `“${name}”需要确认资料结构`;
     // 数的是题，单位就写「题」：原来这里写「张」，一份卷 12 道题会说成「12 张要看」。
-    return `“${name}”已读完：${c.total || 0} 题${todo ? `，${todo} 题待核对` : "，全部识读完成"}`;
+    const bgSuffix = paper.background_processing ? "（配图仍在后台抠取）" : "";
+    return `“${name}”已读完：${c.total || 0} 题${todo ? `，${todo} 题待核对` : "，全部识读完成"}${bgSuffix}`;
   }
 
   function title(base, unseen) {
@@ -1608,6 +1716,10 @@ if (typeof window !== "undefined" && typeof document !== "undefined") {
     if (ACTIVE_STATUS.has(paper.status)) {
       return QBProgress.processingPresentation(paper).headline;
     }
+    if (paper.background_processing && typeof QBProgress.backgroundProcessingPresentation === "function") {
+      const bg = QBProgress.backgroundProcessingPresentation(paper);
+      if (bg?.sidebarLabel) return bg.sidebarLabel;
+    }
     if (paper.status === "failed") return paper.recoverable_pause
       ? (paper.status_label || "额度不足，已暂停") : paper.stopped ? "已停止" : "处理失败";
     if (paper.status === "needs_grouping") return "等待确认资料结构";
@@ -1714,7 +1826,7 @@ if (typeof window !== "undefined" && typeof document !== "undefined") {
       link.title = paperDisplayName(paper);
       link.append(el("span", "paper-file", paperDisplayName(paper)));
       const meta = el("span", "paper-meta", paperSummary(paper));
-      if (ACTIVE_STATUS.has(paper.status)) meta.classList.add("busy");
+      if (ACTIVE_STATUS.has(paper.status) || paper.background_processing) meta.classList.add("busy");
       if (finishedUnseen.has(paper.id)) {
         item.classList.add("fresh");
         link.append(el("span", "fresh-dot", "新"));
@@ -1808,7 +1920,7 @@ if (typeof window !== "undefined" && typeof document !== "undefined") {
       toast(error.message, "error");
     }
     clearTimeout(state.listTimer);
-    const busy = state.papers.some((paper) => ACTIVE_STATUS.has(paper.status));
+    const busy = state.papers.some((paper) => ACTIVE_STATUS.has(paper.status) || Boolean(paper.background_processing));
     // 1.26.36（性能）：/api/papers 每次都要把 12 份试卷的结构数据重新拼一遍
     // （那套 323 页的《高中数学思想方法导引》一家就占 174 KB），服务端是单线程的
     // dev server，15 秒一轮足以把它占死 —— 页面上任何操作都在排队等它。
@@ -1959,6 +2071,7 @@ if (typeof window !== "undefined" && typeof document !== "undefined") {
     if ($("pageDialog").open) closePageDialog();
     clearTimeout(state.pollTimer);
     clearTimeout(state.figureJobTimer);
+    if (typeof stopStatusTickTimer === "function") stopStatusTickTimer();
     if (typeof R?.renderInBatches === "function") R.renderInBatches([], () => {}, { channel: "cards" });
     state.paperId = null;
     state.paper = null;
@@ -2000,10 +2113,110 @@ if (typeof window !== "undefined" && typeof document !== "undefined") {
     return (state.questions || []).some((question) => question.parallel_figure_pending);
   }
 
+  let statusSnapshotAt = Date.now();
+  let statusTickTimer = null;
+  const activeBackgroundPapers = new Set();
+
+  function statusExtraSeconds() {
+    return Math.max(0, Math.floor((Date.now() - statusSnapshotAt) / 1000));
+  }
+
+  function currentBackgroundPresentation(paper = state.paper, questions = state.questions, extraSeconds = statusExtraSeconds()) {
+    if (!paper || typeof QBProgress?.backgroundProcessingPresentation !== "function") return null;
+    return QBProgress.backgroundProcessingPresentation(paper, questions, { extraSeconds });
+  }
+
+  function noteStatusSnapshot(paper, questions, { notifySettled = true } = {}) {
+    statusSnapshotAt = Date.now();
+    if (!paper?.id) return;
+    const isActive = ACTIVE_STATUS.has(paper.status);
+    const bg = !isActive ? currentBackgroundPresentation(paper, questions, 0) : null;
+    if (bg) {
+      activeBackgroundPapers.add(paper.id);
+      return;
+    }
+    if (!isActive && activeBackgroundPapers.has(paper.id)) {
+      activeBackgroundPapers.delete(paper.id);
+      if (notifySettled && paper.status === "ready" && typeof toast === "function") {
+        const createdMs = paper.created_at ? Date.parse(paper.created_at) : NaN;
+        const totalSec = Number.isFinite(createdMs) ? Math.max(0, Math.floor((Date.now() - createdMs) / 1000)) : -1;
+        const suffix = totalSec >= 0 && totalSec <= 3600 ? `（总用时 ${QBProgress.formatDuration(totalSec)}）` : "";
+        toast(`后台配图已全部完成${suffix}`, "success");
+      }
+    }
+  }
+
+  function stopStatusTickTimer() {
+    if (statusTickTimer !== null) {
+      clearInterval(statusTickTimer);
+      statusTickTimer = null;
+    }
+  }
+
   function renderSplitRangeNotice() {
     const notice = $("splitRangeNotice");
     if (!notice) return;
-    notice.hidden = !splitRangePending();
+    const bg = currentBackgroundPresentation();
+    const fullscreen = typeof document !== "undefined" && document.documentElement.classList.contains("review-fullscreen");
+    // 非全屏时顶部 #paperStatus 已持续显示阶段与总耗时；仅全屏或 #paperStatus 未显示时保留此横条，避免重复两条黄条。
+    if (bg && fullscreen) {
+      notice.hidden = false;
+      const textEl = $("splitRangeNoticeText");
+      if (textEl) textEl.textContent = `${bg.headline} · ${bg.detail}`;
+      return;
+    }
+    notice.hidden = !splitRangePending() || Boolean(bg);
+  }
+
+  function renderActiveStatusClock() {
+    const paper = state.paper;
+    const statusText = $("paperStatus");
+    if (!paper || !statusText) {
+      stopStatusTickTimer();
+      return;
+    }
+    const extra = statusExtraSeconds();
+    if (ACTIVE_STATUS.has(paper.status)) {
+      const processing = QBProgress.processingPresentation(paper, { extraSeconds: extra });
+      const headlineEl = statusText.querySelector?.(".processing-headline");
+      const detailEl = statusText.querySelector?.(".processing-detail");
+      if (headlineEl) headlineEl.textContent = processing.headline;
+      if (detailEl) detailEl.textContent = processing.detail;
+      return;
+    }
+    const bg = currentBackgroundPresentation(paper, state.questions, extra);
+    if (bg) {
+      const headlineEl = statusText.querySelector?.(".processing-headline");
+      const detailEl = statusText.querySelector?.(".processing-detail");
+      if (headlineEl) headlineEl.textContent = bg.headline;
+      if (detailEl) detailEl.textContent = bg.detail;
+      renderSplitRangeNotice();
+      return;
+    }
+    stopStatusTickTimer();
+  }
+
+  function syncStatusTickTimer() {
+    const paper = state.paper;
+    const hidden = typeof document !== "undefined" && document.hidden;
+    const needsClock = Boolean(paper && !hidden && (ACTIVE_STATUS.has(paper.status) || currentBackgroundPresentation(paper, state.questions, 0)));
+    if (!needsClock) {
+      stopStatusTickTimer();
+      return;
+    }
+    if (statusTickTimer === null && typeof setInterval === "function") {
+      statusTickTimer = setInterval(renderActiveStatusClock, 1000);
+    }
+  }
+
+  if (typeof document !== "undefined") {
+    document.addEventListener("visibilitychange", () => {
+      if (document.hidden) stopStatusTickTimer();
+      else {
+        renderActiveStatusClock();
+        syncStatusTickTimer();
+      }
+    });
   }
 
   function applyBootPaperImmediately(paperId, data, fromUrl) {
@@ -2013,6 +2226,7 @@ if (typeof window !== "undefined" && typeof document !== "undefined") {
     state.paper = data.paper;
     $("archivedPaperNotice").hidden = !data.paper.archived;
     state.questions = (data.questions || []).map(normalizeRegionRead);
+    if (typeof noteStatusSnapshot === "function") noteStatusSnapshot(state.paper, state.questions, { notifySettled: false });
     const url = new URL(window.location.href);
     url.searchParams.set("paper", paperId);
     url.searchParams.delete("document");
@@ -2070,6 +2284,7 @@ if (typeof window !== "undefined" && typeof document !== "undefined") {
       state.paper = data.paper;
       $("archivedPaperNotice").hidden = !data.paper.archived;
       state.questions = data.questions.map(normalizeRegionRead);
+      if (typeof noteStatusSnapshot === "function") noteStatusSnapshot(state.paper, state.questions, { notifySettled: true });
     }
     autoCopyClipboardReads(state.questions);
     const index = state.papers.findIndex((paper) => paper.id === data.paper.id);
@@ -2127,6 +2342,9 @@ if (typeof window !== "undefined" && typeof document !== "undefined") {
     }
     if (state.paperId !== paperId) return;
     const jobs = data?.jobs && typeof data.jobs === "object" ? data.jobs : {};
+    if (state.paper && Object.prototype.hasOwnProperty.call(data || {}, "background_processing")) {
+      state.paper.background_processing = data.background_processing ?? null;
+    }
     let settledAny = false;
     (state.questions || []).forEach((q) => {
       const next = jobs[String(q.id)] || null;
@@ -2142,6 +2360,7 @@ if (typeof window !== "undefined" && typeof document !== "undefined") {
           q.figure_job = next;
           q.figure_job_pending = Boolean(next && ["queued", "running"].includes(next.status));
         });
+        if (typeof noteStatusSnapshot === "function") noteStatusSnapshot(state.paper, state.questions, { notifySettled: false });
         renderPaper();
         toast("后台配图已更新，保存当前编辑后将显示最新配图");
         if (Number(data?.active_count || 0) > 0) scheduleFigureJobPoll(paperId);
@@ -2151,6 +2370,9 @@ if (typeof window !== "undefined" && typeof document !== "undefined") {
       await refreshPaper();
       return;
     }
+    if (typeof noteStatusSnapshot === "function") noteStatusSnapshot(state.paper, state.questions, { notifySettled: false });
+    if (typeof renderActiveStatusClock === "function") renderActiveStatusClock();
+    if (typeof syncStatusTickTimer === "function") syncStatusTickTimer();
     if (Number(data?.active_count || 0) > 0) scheduleFigureJobPoll(paperId);
   }
 
@@ -2267,8 +2489,13 @@ if (typeof window !== "undefined" && typeof document !== "undefined") {
     $("renameNudge").hidden = !looksLikeFileName(paperDisplayName(paper));
     const c = counts();
     const statusText = $("paperStatus");
+    const extraSeconds = typeof statusExtraSeconds === "function" ? statusExtraSeconds() : 0;
     const isProcessing = ACTIVE_STATUS.has(paper.status);
-    const processing = isProcessing ? QBProgress.processingPresentation(paper) : null;
+    const processing = isProcessing ? QBProgress.processingPresentation(paper, { extraSeconds }) : null;
+    const bgProcessing = !isProcessing && typeof currentBackgroundPresentation === "function"
+      ? currentBackgroundPresentation(paper, state.questions, extraSeconds)
+      : null;
+    statusText.classList?.toggle("is-background-busy", Boolean(bgProcessing));
     if (ACTIVE_STATUS.has(paper.status)) {
       statusText.replaceChildren(
         el("strong", "processing-headline", processing.headline),
@@ -2280,6 +2507,12 @@ if (typeof window !== "undefined" && typeof document !== "undefined") {
         again.classList.add("processing-reparse");
         statusText.append(again);
       }
+    } else if (bgProcessing) {
+      statusText.replaceChildren(
+        el("strong", "processing-headline", bgProcessing.headline),
+        el("span", "processing-detail", bgProcessing.detail)
+      );
+      if (bgProcessing.stale) statusText.append(el("span", "processing-stale", bgProcessing.stale));
     } else if (paper.status === "failed") {
       statusText.textContent = paper.recoverable_pause
         ? (paper.status_label || "额度不足，已暂停") : paper.stopped ? "已停止" : "处理失败";
@@ -2336,21 +2569,28 @@ if (typeof window !== "undefined" && typeof document !== "undefined") {
       details.forEach((line) => statusText.append(el("span", "processing-detail", line)));
     }
     const processingPanel = $("processingPanel");
-    processingPanel.hidden = !isProcessing;
+    const stageModel = isProcessing ? processing : (bgProcessing?.showStages ? bgProcessing : null);
+    processingPanel.hidden = !stageModel;
     const progress = $("progress");
-    if (isProcessing) {
+    if (stageModel) {
       const stages = $("processingStages");
-      stages.replaceChildren(...QBProgress.STAGES.map((stage, index) => {
+      const stageList = stageModel.stages || QBProgress.STAGES;
+      stages.classList?.toggle("is-four-step", stageList.length === 4);
+      stages.replaceChildren(...stageList.map((stage, index) => {
         const item = el("span", "processing-stage", stage.label);
-        if (index < processing.stageIndex) item.classList.add("done");
-        if (index === processing.stageIndex) {
+        if (index < stageModel.stageIndex) item.classList.add("done");
+        if (index === stageModel.stageIndex) {
           item.classList.add("current");
           item.setAttribute("aria-current", "step");
+        } else if (index === stageModel.parallelStageIndex) {
+          item.classList.add("parallel");
+          item.title = "与 AI 读题同步进行中";
         }
         return item;
       }));
-      progress.hidden = !processing.determinate;
-      if (processing.determinate) {
+      const determinate = Boolean(isProcessing && processing?.determinate);
+      progress.hidden = !determinate;
+      if (determinate) {
         const percent = Math.round(processing.ratio * 100);
         $("progressBar").style.width = `${percent}%`;
         progress.setAttribute("aria-valuenow", String(percent));
@@ -2359,6 +2599,7 @@ if (typeof window !== "undefined" && typeof document !== "undefined") {
         progress.removeAttribute("aria-valuenow");
       }
     }
+    if (typeof syncStatusTickTimer === "function") syncStatusTickTimer();
     const error = $("paperError");
     error.hidden = paper.status !== "failed";
     error.classList.toggle("paused", Boolean(paper.recoverable_pause));
@@ -3892,6 +4133,7 @@ if (typeof window !== "undefined" && typeof document !== "undefined") {
     if (typeof hideLens === "function") hideLens();
     const card = state.current !== null ? document.querySelector(`.card[data-id="${state.current}"]`) : null;
     root.classList.toggle("review-fullscreen", on);
+    if (typeof renderSplitRangeNotice === "function") renderSplitRangeNotice();
     $("fullscreenToggle").setAttribute("aria-pressed", String(on));
     $("fullscreenToggle").setAttribute("aria-label", on ? "退出全屏" : "全屏");
     $("fullscreenLabel").textContent = on ? "退出全屏" : "全屏";
@@ -4987,16 +5229,20 @@ if (typeof window !== "undefined" && typeof document !== "undefined") {
       title: "可能漏图，暂时不能通过",
       text: review.reason || "题目文字或现有识读结果表明这里应当有图，但当前没有配图。"
     };
-    if (review.status === "conflict") return {
-      title: "配图判断有冲突，暂时不能通过",
-      text: (review.signals || []).includes("candidate_unclassified")
-        ? `当前已选配图不一定有错；另有 ${unclassifiedCandidates(q).length || Number(review.unclassified_count) || 1} 张候选图尚未归类${candidatePageLabel(unclassifiedCandidates(q))}。请检查它们、修正过长的题目范围，或明确确认其余候选均与本题无关。`
-        : (review.signals || []).includes("bound_figure_without_text_cue")
-          ? ((q.figures || []).length
-            ? "题目文字没有提到图，但 AI 给本题配了图。是试卷上印的图就点“确认当前配图及归属”；是学生的草稿、答案或别题的图就点“这些图与本题无关”。"
-            : "题目文字没有提到图，但 AI 认为这里有本题的配图。需要配图就点“调整配图或归属”把它框出来；原卷没有就点“这些图与本题无关”。")
-          : (review.reason || "程序无法确定候选内容是正式配图还是手写痕迹，请对照原卷确认。")
-    };
+    if (review.status === "conflict") {
+      const signals = review.signals || [];
+      const uncuedWithFigure = signals.includes("bound_figure_without_text_cue") && (q.figures || []).length > 0;
+      return {
+        title: uncuedWithFigure ? "请确认配图是否属于本题" : "配图判断有冲突，暂时不能通过",
+        text: signals.includes("candidate_unclassified")
+          ? `当前已选配图不一定有错；另有 ${unclassifiedCandidates(q).length || Number(review.unclassified_count) || 1} 张候选图尚未归类${candidatePageLabel(unclassifiedCandidates(q))}。请检查它们、修正过长的题目范围，或明确确认其余候选均与本题无关。`
+          : signals.includes("bound_figure_without_text_cue")
+            ? (uncuedWithFigure
+              ? "题干文字没有写“如图”等提示词，系统无法单独区分它是本题印刷图、学生草图还是邻题配图。确认是本题印刷图就点“确认当前配图及归属”；否则点“这些图与本题无关”。"
+              : "题目文字没有提到图，但 AI 认为这里有本题的配图。需要配图就点“调整配图或归属”把它框出来；原卷没有就点“这些图与本题无关”。")
+            : (review.reason || "程序无法确定候选内容是正式配图还是手写痕迹，请对照原卷确认。")
+      };
+    }
     // A table crop turned into a text table leaves nothing to check here but the cells.
     if (review.status === "auto_excluded" && q?.stem && R.findTables(q.stem).length && !(q.figures || []).length) return {
       title: "表格已写成文字",
