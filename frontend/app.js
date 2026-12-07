@@ -3030,53 +3030,445 @@ if (typeof window !== "undefined" && typeof document !== "undefined") {
     return tick;
   }
 
-  // 题号旁边的题型：读完的题可以直接改（只改题型，改了要重新标记通过）。
-  function typePicker(q) {
-    if (!(q.state === "green" || q.state === "yellow")) return el("span", "qtype", TYPE_NAMES[q.question_type] || q.question_type);
-    const undecided = typeBlocksApproval(q);
-    const select = el("select", `qtype qtype-select${undecided ? " undecided" : ""}`);
-    select.setAttribute("aria-label", `第 ${q.number} 题的题型`);
-    select.title = undecided ? "题型没读出来：选一下题型才能通过" : "改题型（改了要重新标记通过）";
-    if (undecided) {
-      const placeholder = new Option("题型未定 · 请选", "unknown");
-      placeholder.disabled = true;
-      select.append(placeholder);
-    }
-    Object.entries(TYPE_NAMES).forEach(([value, label]) => {
-      if (value !== "unknown") select.append(new Option(label, value));
-    });
-    select.value = undecided ? "unknown" : q.question_type;
-    select.addEventListener("click", (event) => event.stopPropagation());
-    select.addEventListener("keydown", (event) => event.stopPropagation());
-    select.addEventListener("change", () => setQuestionType(q, select.value));
-    return select;
+  // 题型辅助：统一图标、说明、纠偏建议与单例浮层选择器（避免为几百张卡各挂 6 个 <option>）。
+  const FALLBACK_TYPE_META = [
+    { code: "single_choice", label: "单选题", short: "单选", key: "1", hint: "仅一项符合题意" },
+    { code: "multiple_choice", label: "多选题", short: "多选", key: "2", hint: "多项或不定项选择" },
+    { code: "fill_blank", label: "填空题", short: "填空", key: "3", hint: "含横线或括号空位" },
+    { code: "true_false", label: "判断题", short: "判断", key: "4", hint: "判断正误 / 对错" },
+    { code: "free_response", label: "解答题", short: "解答", key: "5", hint: "书写过程 · 自动留白" },
+  ];
+
+  function questionTypeMetaList() {
+    return window.QBEditorHelpers?.QUESTION_TYPE_META || FALLBACK_TYPE_META;
   }
 
-  async function setQuestionType(q, kind) {
+  function questionTypeMeta(code) {
+    if (window.QBEditorHelpers?.getQuestionTypeMeta) return window.QBEditorHelpers.getQuestionTypeMeta(code);
+    return FALLBACK_TYPE_META.find((item) => item.code === code)
+      || { code: "unknown", label: TYPE_NAMES[code] || "题型未定", short: "未定", key: "", hint: "请对照原卷选定题型" };
+  }
+
+  function questionTypeIcon(code) {
+    return window.QBEditorHelpers?.createTypeIcon?.(code, document) || null;
+  }
+
+  function questionTypeSuggestion(q) {
+    return window.QBEditorHelpers?.suggestQuestionType?.(q) || null;
+  }
+
+  function questionHasTypeWarning(q) {
+    const parse = window.QBEditorHelpers?.parseTypeFlag;
+    if (!parse || !Array.isArray(q?.flags)) return false;
+    return q.flags.some((flag) => Boolean(parse(flag)));
+  }
+
+  const typePopover = {
+    panel: null,
+    trigger: null,
+    questionId: null,
+    inViewer: false,
+    activeIndex: 0,
+    options: [],
+    bound: false,
+  };
+
+  function closeTypePopover({ restoreFocus = false } = {}) {
+    const prevTrigger = typePopover.trigger;
+    if (typePopover.panel) {
+      typePopover.panel.classList.remove("is-open");
+      typePopover.panel.remove();
+    }
+    if (prevTrigger) {
+      prevTrigger.setAttribute("aria-expanded", "false");
+      prevTrigger.classList.remove("is-open");
+    }
+    typePopover.trigger = null;
+    typePopover.questionId = null;
+    typePopover.inViewer = false;
+    typePopover.options = [];
+    if (restoreFocus && prevTrigger && prevTrigger.isConnected) {
+      prevTrigger.focus({ preventScroll: true });
+    }
+  }
+
+  function highlightTypePopoverIndex(index) {
+    const list = typePopover.options;
+    if (!list.length) return;
+    const next = (index + list.length) % list.length;
+    typePopover.activeIndex = next;
+    list.forEach((btn, i) => {
+      const active = i === next;
+      btn.classList.toggle("is-focused", active);
+      btn.tabIndex = active ? 0 : -1;
+    });
+    list[next].focus({ preventScroll: true });
+  }
+
+  function bindTypePopoverGlobals() {
+    if (typePopover.bound) return;
+    typePopover.bound = true;
+    document.addEventListener("pointerdown", (event) => {
+      if (!typePopover.trigger || !typePopover.panel?.isConnected) return;
+      if (typePopover.panel.contains(event.target) || typePopover.trigger.contains(event.target)) return;
+      closeTypePopover();
+    }, true);
+    document.addEventListener("keydown", (event) => {
+      if (!typePopover.trigger || !typePopover.panel?.isConnected) return;
+      if (event.isComposing || event.keyCode === 229 || event.ctrlKey || event.metaKey || event.altKey) return;
+      const key = event.key;
+      if (key === "Escape") {
+        event.preventDefault();
+        event.stopPropagation();
+        closeTypePopover({ restoreFocus: true });
+        return;
+      }
+      if (key === "Tab") {
+        closeTypePopover();
+        return;
+      }
+      if (key >= "1" && key <= "5") {
+        const idx = Number(key) - 1;
+        const targetBtn = typePopover.options[idx];
+        if (targetBtn) {
+          event.preventDefault();
+          event.stopPropagation();
+          targetBtn.click();
+        }
+        return;
+      }
+      if (key === "ArrowDown" || key === "ArrowRight") {
+        event.preventDefault();
+        event.stopPropagation();
+        highlightTypePopoverIndex(typePopover.activeIndex + 1);
+      } else if (key === "ArrowUp" || key === "ArrowLeft") {
+        event.preventDefault();
+        event.stopPropagation();
+        highlightTypePopoverIndex(typePopover.activeIndex - 1);
+      } else if (key === "Home") {
+        event.preventDefault();
+        event.stopPropagation();
+        highlightTypePopoverIndex(0);
+      } else if (key === "End") {
+        event.preventDefault();
+        event.stopPropagation();
+        highlightTypePopoverIndex(typePopover.options.length - 1);
+      } else if (key === "Enter" || key === " ") {
+        const targetBtn = typePopover.options[typePopover.activeIndex];
+        if (targetBtn) {
+          event.preventDefault();
+          event.stopPropagation();
+          targetBtn.click();
+        }
+      }
+    }, true);
+    window.addEventListener("resize", () => { if (typePopover.trigger) closeTypePopover(); }, { passive: true });
+    document.addEventListener("scroll", (event) => {
+      if (!typePopover.trigger || !typePopover.panel?.isConnected) return;
+      if (typePopover.panel.contains(event.target)) return;
+      closeTypePopover();
+    }, { capture: true, passive: true });
+  }
+
+  function positionTypePopover(panel, trigger) {
+    const rect = trigger.getBoundingClientRect();
+    const margin = 12;
+    const gap = 6;
+    const vw = window.innerWidth;
+    const vh = window.innerHeight;
+    const pw = panel.offsetWidth || 268;
+    const ph = panel.offsetHeight || 280;
+    const spaceBelow = vh - rect.bottom - margin;
+    const spaceAbove = rect.top - margin;
+    const openUp = spaceBelow < ph + gap && spaceAbove > spaceBelow;
+    const top = openUp
+      ? Math.max(margin, rect.top - ph - gap)
+      : Math.min(vh - ph - margin, rect.bottom + gap);
+    const left = Math.max(margin, Math.min(vw - pw - margin, rect.left));
+    panel.style.left = `${Math.round(left)}px`;
+    panel.style.top = `${Math.round(top)}px`;
+    panel.classList.toggle("is-above", openUp);
+  }
+
+  function openTypePopover(trigger, q, { inViewer = false, focusOption = true } = {}) {
+    if (!trigger || !q) return;
+    if (typePopover.trigger === trigger && typePopover.panel?.isConnected) {
+      closeTypePopover({ restoreFocus: true });
+      return;
+    }
+    bindTypePopoverGlobals();
+    closeTypePopover();
+    const latest = questionById(q.id) || q;
+    const current = typeBlocksApproval(latest) ? "unknown" : (latest.question_type || "unknown");
+    const hasWarning = questionHasTypeWarning(latest);
+    const suggestion = questionTypeSuggestion(latest);
+    const list = questionTypeMetaList();
+
+    const panel = el("div", "qtype-popover");
+    panel.setAttribute("role", "listbox");
+    panel.setAttribute("aria-label", `选择第 ${latest.number} 题的题型`);
+
+    const header = el("div", "qtype-popover-head");
+    header.append(
+      el("span", "qtype-popover-title", "选择题型"),
+      el("span", "qtype-popover-shortcut", "按 1–5 秒选")
+    );
+    panel.append(header);
+
+    if (suggestion && (hasWarning || current === "unknown")) {
+      const note = el("div", "qtype-popover-note");
+      note.append(
+        el("span", "qtype-popover-note-dot"),
+        el("span", "", `${suggestion.reason} · 推荐「${suggestion.label}」`)
+      );
+      panel.append(note);
+    }
+
+    const itemsWrap = el("div", "qtype-popover-list");
+    const optionButtons = [];
+    let initialFocusIdx = 0;
+    list.forEach((meta, idx) => {
+      const isCurrent = meta.code === current;
+      const isRecommended = Boolean(suggestion && suggestion.type === meta.code && !isCurrent);
+      if (isRecommended) initialFocusIdx = idx;
+      else if (isCurrent && !suggestion) initialFocusIdx = idx;
+
+      const opt = el(
+        "button",
+        `qtype-popover-item${isCurrent ? " is-current-type" : ""}${isRecommended ? " is-recommended" : ""}`
+      );
+      opt.type = "button";
+      opt.setAttribute("role", "option");
+      opt.setAttribute("aria-selected", String(isCurrent));
+      opt.dataset.qtype = meta.code;
+
+      const iconWell = el("span", "qtype-popover-icon");
+      iconWell.dataset.qtype = meta.code;
+      const svg = questionTypeIcon(meta.code);
+      if (svg) iconWell.append(svg);
+
+      const copy = el("span", "qtype-popover-copy");
+      const line = el("span", "qtype-popover-line");
+      line.append(el("strong", "qtype-popover-name", meta.label));
+      if (isRecommended) line.append(el("span", "qtype-badge-rec", "推荐"));
+      else if (isCurrent && hasWarning) line.append(el("span", "qtype-badge-cur warn", "待确认"));
+      else if (isCurrent) line.append(el("span", "qtype-badge-cur", "当前"));
+      const subText = isCurrent && hasWarning ? "点击确认保留并消除提醒" : meta.hint;
+      copy.append(line, el("small", "qtype-popover-hint", subText));
+
+      const tail = el("span", "qtype-popover-tail");
+      if (isCurrent) {
+        const chk = icon("check");
+        chk.classList.add("qtype-popover-check");
+        tail.append(chk);
+      }
+      tail.append(el("kbd", "qtype-popover-key", meta.key));
+
+      opt.append(iconWell, copy, tail);
+      opt.addEventListener("pointerenter", () => {
+        typePopover.activeIndex = idx;
+        optionButtons.forEach((node, i) => node.classList.toggle("is-focused", i === idx));
+      });
+      opt.addEventListener("click", (event) => {
+        event.preventDefault();
+        event.stopPropagation();
+        if (isCurrent && !hasWarning) {
+          closeTypePopover({ restoreFocus: true });
+          return;
+        }
+        void setQuestionType(latest, meta.code, {
+          confirm: isCurrent && hasWarning,
+          keepViewer: inViewer,
+        });
+      });
+      optionButtons.push(opt);
+      itemsWrap.append(opt);
+    });
+    panel.append(itemsWrap);
+
+    // 挂在当前顶层 <dialog>（如有）内，避免 showModal() 顶层遮罩挡住浮层。
+    const host = trigger.closest?.("dialog[open]") || document.body;
+    host.append(panel);
+    positionTypePopover(panel, trigger);
+
+    trigger.setAttribute("aria-expanded", "true");
+    trigger.classList.add("is-open");
+    typePopover.panel = panel;
+    typePopover.trigger = trigger;
+    typePopover.questionId = latest.id;
+    typePopover.inViewer = inViewer;
+    typePopover.options = optionButtons;
+    typePopover.activeIndex = initialFocusIdx;
+
+    requestAnimationFrame(() => {
+      if (typePopover.panel !== panel || !panel.isConnected) return;
+      panel.classList.add("is-open");
+      if (focusOption) highlightTypePopoverIndex(initialFocusIdx);
+    });
+  }
+
+  // 题号旁边的题型：读完的题可以直接改（只改题型，改了要重新标记通过）。
+  function typePicker(q, { inViewer = false } = {}) {
+    const code = q.question_type || "unknown";
+    const meta = questionTypeMeta(code);
+    if (!(q.state === "green" || q.state === "yellow")) {
+      const badge = el("span", "qtype qtype-static");
+      badge.dataset.qtype = code;
+      const svg = questionTypeIcon(code);
+      if (svg) badge.append(svg);
+      badge.append(el("span", "qtype-label", TYPE_NAMES[code] || code));
+      return badge;
+    }
+    const undecided = typeBlocksApproval(q);
+    const hasWarning = !undecided && questionHasTypeWarning(q);
+    const displayCode = undecided ? "unknown" : code;
+    const labelText = undecided ? "题型未定 · 请选" : (TYPE_NAMES[code] || meta.label);
+    const trigger = el(
+      "button",
+      `qtype qtype-select${undecided ? " undecided" : ""}${hasWarning ? " is-suspect" : ""}`
+    );
+    trigger.type = "button";
+    trigger.dataset.qtype = displayCode;
+    trigger.dataset.questionId = String(q.id);
+    trigger.setAttribute("aria-haspopup", "listbox");
+    trigger.setAttribute("aria-expanded", "false");
+    trigger.setAttribute("aria-label", `第 ${q.number} 题的题型：${undecided ? "题型未定" : labelText}`);
+    trigger.title = undecided
+      ? "题型没读出来：点击或按 T 选定题型（展开后按 1–5 秒选）"
+      : hasWarning
+        ? "题型待核对：点击或按 T 快速修改或确认（展开后按 1–5 秒选）"
+        : `当前为${labelText} · 点击或按 T 切换题型（1–5 秒选，改后需重新通过）`;
+
+    const svg = questionTypeIcon(displayCode);
+    if (svg) trigger.append(svg);
+    trigger.append(el("span", "qtype-label", labelText));
+    if (hasWarning) trigger.append(el("span", "qtype-suspect-dot"));
+    const caret = icon("chevron");
+    caret.classList.add("qtype-caret");
+    trigger.append(caret);
+
+    trigger.addEventListener("click", (event) => {
+      event.preventDefault();
+      event.stopPropagation();
+      openTypePopover(trigger, q, { inViewer, focusOption: true });
+    });
+    trigger.addEventListener("keydown", (event) => {
+      if (event.ctrlKey || event.metaKey || event.altKey || event.isComposing) return;
+      if (["ArrowDown", "ArrowUp", "Enter", " "].includes(event.key)) {
+        event.preventDefault();
+        event.stopPropagation();
+        openTypePopover(trigger, q, { inViewer, focusOption: true });
+      }
+    });
+    return trigger;
+  }
+
+  // 「题型未定」一键定型条：紧贴题干上方，零下拉 1 次点击直接选定。
+  function typeDecisionStrip(q, { inViewer = false } = {}) {
+    if (!typeBlocksApproval(q)) return null;
+    const suggestion = questionTypeSuggestion(q);
+    const bar = el("section", "type-decision-strip");
+    bar.setAttribute("aria-label", `第 ${q.number} 题快速选择题型`);
+
+    const head = el("div", "type-decision-head");
+    head.append(el("strong", "", "题型未定，点一下直接选定"));
+    if (suggestion) {
+      head.append(el("span", "type-decision-reason", `· ${suggestion.reason}`));
+    } else {
+      head.append(el("span", "type-decision-reason", "· 也可按 T 后用 1–5 秒选"));
+    }
+
+    const row = el("div", "type-decision-pills");
+    questionTypeMetaList().forEach((meta) => {
+      const isRec = Boolean(suggestion && suggestion.type === meta.code);
+      const pill = el("button", `type-decision-pill${isRec ? " is-recommended" : ""}`);
+      pill.type = "button";
+      pill.dataset.qtype = meta.code;
+      pill.title = `${meta.label} · ${meta.hint}`;
+      const svg = questionTypeIcon(meta.code);
+      if (svg) pill.append(svg);
+      pill.append(el("span", "", meta.label));
+      if (isRec) pill.append(el("span", "qtype-badge-rec", "推荐"));
+      pill.addEventListener("click", (event) => {
+        event.preventDefault();
+        event.stopPropagation();
+        void setQuestionType(q, meta.code, { keepViewer: inViewer });
+      });
+      row.append(pill);
+    });
+
+    bar.append(head, row);
+    return bar;
+  }
+
+  async function setQuestionType(q, kind, { confirm = false, keepViewer = false, isUndo = false } = {}) {
+    closeTypePopover();
+    const prevType = q.question_type || "unknown";
+    const prevDecided = Boolean(prevType && prevType !== "unknown" && prevType !== kind);
     const wasApproved = isApproved(q) || isAiApproved(q);
+    const triggers = document.querySelectorAll(`.qtype-select[data-question-id="${q.id}"]`);
+    triggers.forEach((node) => { node.disabled = true; node.classList.add("is-saving"); });
     try {
-      const data = await api(`/api/questions/${q.id}/type`, { method: "POST", body: { question_type: kind } });
+      const payload = confirm ? { question_type: kind, confirm: true } : { question_type: kind };
+      const data = await api(`/api/questions/${q.id}/type`, { method: "POST", body: payload });
       applyQuestion(data);
-      toast(wasApproved ? `第 ${q.number} 题改成了${TYPE_NAMES[kind]}；题目内容变了，请重新标记通过`
-        : `第 ${q.number} 题是${TYPE_NAMES[kind]}了，核对无误就可以打勾通过`, "success");
-      setCurrent(q.id, { focus: true });
+      const viewerOpen = $("viewerDialog").open && viewer.id === q.id;
+      if (viewerOpen) renderViewer();
+      const fresh = questionById(q.id) || data?.question || q;
+      const undoAction = !isUndo && !confirm && prevDecided
+        ? {
+          label: `撤销（改回${TYPE_NAMES[prevType] || prevType}）`,
+          onClick: () => { void setQuestionType(fresh, prevType, { keepViewer: viewerOpen, isUndo: true }); },
+        }
+        : null;
+      if (confirm && kind === prevType) {
+        toast(`第 ${q.number} 题已确认为${TYPE_NAMES[kind]}，提醒已消除`, "success");
+      } else if (wasApproved) {
+        toast(`第 ${q.number} 题改成了${TYPE_NAMES[kind]}；题目内容变了，请重新标记通过`, "success", undoAction);
+      } else {
+        toast(`第 ${q.number} 题是${TYPE_NAMES[kind]}了，核对无误可按 Enter 通过`, "success", undoAction);
+      }
+      if (keepViewer && viewerOpen) {
+        $("viewerSource")?.focus({ preventScroll: true });
+      } else {
+        setCurrent(q.id, { focus: true });
+      }
     } catch (error) {
+      triggers.forEach((node) => { node.disabled = false; node.classList.remove("is-saving"); });
       toast(error.message, "error");
       renderCards();
     }
   }
 
-  function focusTypePicker(q) {
+  function focusTypePicker(q, { open = true, silent = false } = {}) {
+    if (!q) return;
+    if ($("viewerDialog").open && viewer.id === q.id) {
+      const viewerTrigger = $("viewerTypeHost")?.querySelector(".qtype-select");
+      if (viewerTrigger) {
+        viewerTrigger.focus({ preventScroll: true });
+        viewerTrigger.classList.remove("attention");
+        requestAnimationFrame(() => viewerTrigger.classList.add("attention"));
+        window.setTimeout(() => viewerTrigger.classList.remove("attention"), 1400);
+        if (open) openTypePopover(viewerTrigger, q, { inViewer: true, focusOption: true });
+        return;
+      }
+    }
     if ($("viewerDialog").open) $("viewerDialog").close();
-    const select = document.querySelector(`.card[data-id="${q.id}"] .qtype-select`);
+    const freshCard = expandCompactCardSynchronously(q);
+    const select = (freshCard || document.querySelector(`.card[data-id="${q.id}"]`))?.querySelector(".qtype-select");
     if (!select) { toast("这道题读完以后才能选题型", "error"); return; }
     setCurrent(q.id);
-    select.scrollIntoView({ block: "center", behavior: "smooth" });
+    select.scrollIntoView({ block: "center", behavior: "auto" });
     select.focus({ preventScroll: true });
     select.classList.remove("attention");
-    requestAnimationFrame(() => select.classList.add("attention"));
+    requestAnimationFrame(() => {
+      select.classList.add("attention");
+      if (open && select.isConnected) openTypePopover(select, q, { inViewer: false, focusOption: true });
+    });
     window.setTimeout(() => select.classList.remove("attention"), 1400);
-    toast("题型没读出来：在题号旁边选一下题型（单选、多选、填空、判断或解答）");
+    if (!silent && typeBlocksApproval(q)) {
+      toast("题型没读出来：直接点击或按 1–5 选定题型");
+    }
   }
 
   // 1.26.36：几百道题的书（那本 762 道题的数学书）以前是一口气把卡片全画出来：
@@ -3173,10 +3565,14 @@ if (typeof window !== "undefined" && typeof document !== "undefined") {
     // 首屏先迅速绘出前 5 张可见题卡并排好选项列宽，让老师立刻看到题目，其余再分批补齐。
     // 分批的规矩（每批多大、每批之间让不让出主线程、新的一轮来了旧的怎么收手）
     // 在 qb-render.js 的 renderInBatches 里，那边有行为测试盯着。
+    if (typePopover.trigger && !typePopover.inViewer && (!typePopover.trigger.isConnected || !keep.has(typePopover.questionId))) {
+      closeTypePopover();
+    }
     R.renderInBatches(shown, (q) => {
       const signature = questionSignature(q);
       let card = existing.get(q.id) || null;
       if (!card || (state.rendered.get(q.id) !== signature && !state.editing.has(q.id))) {
+        if (typePopover.trigger && !typePopover.inViewer && typePopover.questionId === q.id) closeTypePopover();
         const fresh = renderCard(q);
         if (card) { stopWatchingCardOptions(card); card.replaceWith(fresh); } else container.append(fresh);
         card = fresh;
@@ -3705,6 +4101,12 @@ if (typeof window !== "undefined" && typeof document !== "undefined") {
           if (fresh) openEditor(fresh, q);
         }
         break;
+      case "t":
+        if (q && (q.state === "green" || q.state === "yellow") && !event.repeat) {
+          event.preventDefault();
+          focusTypePicker(q, { open: true, silent: true });
+        }
+        break;
       case "r": if (q) { event.preventDefault(); openPageDialog("regions", q); } break;
       case "f": if (q) { event.preventDefault(); openPageDialog(q.body_mode === "source_image" ? "regions" : "figures", q); } break;
       // 1.26.33：框选识读，抄到剪贴板。审核页、放大对照页、题库页都能按 C。
@@ -4178,7 +4580,10 @@ if (typeof window !== "undefined" && typeof document !== "undefined") {
     lastViewerRenderKey = JSON.stringify([q, state.paper?.pages_version]);
     const list = viewerList();
     const index = list.findIndex((item) => item.id === q.id);
+    if (typePopover.inViewer) closeTypePopover();
     $("viewerTitle").textContent = `${questionLabel(q)} · 原卷对照`;
+    const viewerTypeHost = $("viewerTypeHost");
+    if (viewerTypeHost) viewerTypeHost.replaceChildren(typePicker(q, { inViewer: true }));
     $("viewerChip").replaceChildren(stateChip(q));
     const crop = $("viewerCrop");
     const regions = q.regions || [];
@@ -4224,7 +4629,9 @@ if (typeof window !== "undefined" && typeof document !== "undefined") {
     if (jobPanel) text.append(jobPanel);
     const inkPanel = q.body_mode === "source_image" ? null : inkAuditPanel(q);
     if (inkPanel) text.append(inkPanel);
-    const flags = flagsNode(q);
+    const typeStrip = typeDecisionStrip(q, { inViewer: true });
+    if (typeStrip) text.append(typeStrip);
+    const flags = flagsNode(q, { inViewer: true });
     if (flags) text.append(flags);
     const disagreement = disagreementPanel(q);
     if (disagreement) text.append(disagreement);
@@ -4343,6 +4750,13 @@ if (typeof window !== "undefined" && typeof document !== "undefined") {
     else if (key === "0") { event.preventDefault(); requestViewerFit(); }
     else if (key.toLowerCase() === "w") { event.preventDefault(); setViewerWidth(); }
     else if (key.toLowerCase() === "e") { event.preventDefault(); editFromViewer(); }
+    else if (key.toLowerCase() === "t" && !event.repeat) {
+      const q = questionById(viewer.id);
+      if (q && (q.state === "green" || q.state === "yellow")) {
+        event.preventDefault();
+        focusTypePicker(q, { open: true, silent: true });
+      }
+    }
     else if (key.toLowerCase() === "c") {
       // 1.26.33：在这里也能框选识别，结果直接进剪贴板。
       event.preventDefault();
@@ -4452,9 +4866,12 @@ if (typeof window !== "undefined" && typeof document !== "undefined") {
   // 点过窗口里的按钮后把焦点还给原卷区域，之后按 Enter 仍然是“通过”。
   $("viewerDialog").addEventListener("click", (event) => {
     const clicked = event.target.closest("button");
-    if (clicked && !clicked.hasAttribute("data-close")) $("viewerSource").focus({ preventScroll: true });
+    if (clicked && !clicked.hasAttribute("data-close") && !clicked.closest(".qtype-popover, .qtype-select, .flag-type-btn.is-more")) {
+      $("viewerSource").focus({ preventScroll: true });
+    }
   });
   $("viewerDialog").addEventListener("close", () => {
+    if (typePopover.inViewer) closeTypePopover();
     if (stopViewerTextPan) stopViewerTextPan();
     if (viewer.fitFrame) cancelAnimationFrame(viewer.fitFrame);
     viewer.fitFrame = 0;
@@ -4853,7 +5270,7 @@ if (typeof window !== "undefined" && typeof document !== "undefined") {
     return refreshed;
   }
 
-  function flagsNode(q) {
+  function flagsNode(q, { inViewer = false } = {}) {
     const difference = reviewDiff(q);
     const flags = questionFlags(q).map((flag) => {
       const text = String(flag);
@@ -4881,7 +5298,7 @@ if (typeof window !== "undefined" && typeof document !== "undefined") {
     const list = el("ul", "flags");
     if (pendingFigure) list.append(pendingFigure);
     if (q.error && !owned) list.append(el("li", "", q.error));
-    flags.forEach((flag) => list.append(flagItem(flag)));
+    flags.forEach((flag) => list.append(flagItem(flag, q, { inViewer })));
     return list;
   }
 
@@ -4902,7 +5319,75 @@ if (typeof window !== "undefined" && typeof document !== "undefined") {
   // 1.10.2: the spots of “MinerU 读法不同” are numbered ①② like their boxes on the crop.
   const SPOT_FLAG = /^((?:AI 识读与 MinerU 原始文字有差异|两次识读一致|第三次识读裁决后)[^：]*：)([\s\S]*)$/;
 
-  function flagItem(flag) {
+  function flagItem(flag, q = null, { inViewer = false } = {}) {
+    const canFixType = Boolean(q && (q.state === "green" || q.state === "yellow"));
+    const parsedType = canFixType ? window.QBEditorHelpers?.parseTypeFlag?.(flag) : null;
+    if (parsedType) {
+      const item = el("li", "flag-type-action");
+      const currentCode = q.question_type || "unknown";
+      const currentLabel = TYPE_NAMES[currentCode] || currentCode;
+      const suggestion = questionTypeSuggestion(q);
+      const targetCode = parsedType.kind === "section_conflict"
+        ? parsedType.expectedType
+        : (suggestion?.type && suggestion.type !== currentCode ? suggestion.type : "free_response");
+      const targetLabel = TYPE_NAMES[targetCode] || "解答题";
+      const headline = parsedType.kind === "fill_no_slot"
+        ? "题型标成填空题，但题干里没有可填的空格"
+        : `卷面的大题标题写着这一段是${parsedType.expectedLabel}，卡上却是${parsedType.currentLabel}`;
+
+      const copy = el("span", "flag-type-copy", headline);
+      const actions = el("div", "flag-type-buttons");
+
+      if (targetCode !== currentCode) {
+        const fixBtn = el("button", "flag-type-btn is-primary");
+        fixBtn.type = "button";
+        fixBtn.dataset.qtype = targetCode;
+        fixBtn.title = `一键将第 ${q.number} 题改为${targetLabel}并消除此提醒`;
+        const svg = questionTypeIcon(targetCode);
+        if (svg) fixBtn.append(svg);
+        fixBtn.append(el("span", "", `改为${targetLabel}`));
+        fixBtn.addEventListener("click", (event) => {
+          event.preventDefault();
+          event.stopPropagation();
+          void setQuestionType(q, targetCode, { keepViewer: inViewer });
+        });
+        actions.append(fixBtn);
+      }
+
+      if (currentCode && currentCode !== "unknown") {
+        const keepLabel = parsedType.kind === "fill_no_slot" ? `仍是${currentLabel}` : `保持${currentLabel}`;
+        const keepBtn = el("button", "flag-type-btn is-quiet");
+        keepBtn.type = "button";
+        keepBtn.title = `对照原卷确认就是${currentLabel}，消除此提醒`;
+        keepBtn.textContent = keepLabel;
+        keepBtn.addEventListener("click", (event) => {
+          event.preventDefault();
+          event.stopPropagation();
+          void setQuestionType(q, currentCode, { confirm: true, keepViewer: inViewer });
+        });
+        actions.append(keepBtn);
+      }
+
+      const moreBtn = el("button", "flag-type-btn is-more");
+      moreBtn.type = "button";
+      moreBtn.setAttribute("aria-haspopup", "listbox");
+      moreBtn.setAttribute("aria-expanded", "false");
+      moreBtn.title = "选择其他题型（快捷键 T）";
+      moreBtn.append(el("span", "", "其他题型"));
+      const caret = icon("chevron");
+      caret.classList.add("qtype-caret");
+      moreBtn.append(caret);
+      moreBtn.addEventListener("click", (event) => {
+        event.preventDefault();
+        event.stopPropagation();
+        openTypePopover(moreBtn, q, { inViewer, focusOption: true });
+      });
+      actions.append(moreBtn);
+
+      item.append(copy, actions);
+      return item;
+    }
+
     const item = el("li");
     const appendMarked = (text) => String(text).split(/(【[^】]{1,40}】)/).forEach((part) => {
       if (!part) return;
@@ -5315,6 +5800,8 @@ if (typeof window !== "undefined" && typeof document !== "undefined") {
     if (jobPanel) body.append(jobPanel);
     const inkPanel = q.body_mode === "source_image" ? null : inkAuditPanel(q);
     if (inkPanel) body.append(inkPanel);
+    const typeStrip = typeDecisionStrip(q);
+    if (typeStrip) body.append(typeStrip);
     const flags = flagsNode(q);
     if (flags) body.append(flags);
     const disagreement = disagreementPanel(q);
@@ -5703,20 +6190,25 @@ if (typeof window !== "undefined" && typeof document !== "undefined") {
       );
 
       const bulkBar = el("div", "cut-type-bulk");
-      const bulkLabel = el("span", "", "未定题一键全部设为：");
-      const bulkSelect = el("select");
-      Object.entries(TYPE_NAMES).forEach(([code, name]) => {
-        if (code === "unknown") return;
-        const opt = el("option", "", name);
-        opt.value = code;
-        bulkSelect.append(opt);
-      });
-      bulkSelect.value = "free_response";
+      const bulkLabel = el("span", "cut-type-bulk-label", "未定题一键全设：");
+      const bulkPills = el("div", "cut-type-bulk-pills");
       const rows = new Map();
-      const applyAllBtn = button("应用到全部未定题", "small", () => {
-        for (const select of rows.values()) select.value = bulkSelect.value;
+      const rowSyncs = [];
+      questionTypeMetaList().forEach((meta) => {
+        const pill = el("button", "cut-type-bulk-btn");
+        pill.type = "button";
+        pill.dataset.qtype = meta.code;
+        pill.title = `把下面所有未定题一次设为${meta.label}`;
+        const svg = questionTypeIcon(meta.code);
+        if (svg) pill.append(svg);
+        pill.append(el("span", "", meta.label));
+        pill.addEventListener("click", () => {
+          for (const select of rows.values()) select.value = meta.code;
+          rowSyncs.forEach((fn) => fn());
+        });
+        bulkPills.append(pill);
       });
-      bulkBar.append(bulkLabel, bulkSelect, applyAllBtn);
+      bulkBar.append(bulkLabel, bulkPills);
 
       const list = el("div", "cut-type-list");
       undecided.forEach((card) => {
@@ -5735,7 +6227,21 @@ if (typeof window !== "undefined" && typeof document !== "undefined") {
         const select = buildTypeSelectElement(card.question_type);
         select.setAttribute("aria-label", `${questionLabel(card)} 题型`);
         rows.set(card.id, select);
-        item.append(meta, select);
+        if (typeof window.QBEditorHelpers?.buildTypeSegmentControl === "function") {
+          const seg = window.QBEditorHelpers.buildTypeSegmentControl(select, {
+            createEl: el,
+            compact: true,
+            showIcons: false,
+            allowUnknown: true,
+            alwaysShowUnknown: true,
+            unknownLabel: "暂定",
+            ariaLabel: `${questionLabel(card)} 题型`,
+          });
+          rowSyncs.push(seg.sync);
+          item.append(meta, seg.element, select);
+        } else {
+          item.append(meta, select);
+        }
         list.append(item);
       });
 
@@ -8016,10 +8522,24 @@ if (typeof window !== "undefined" && typeof document !== "undefined") {
     const groups = state.paper.question_groups || [];
     $("groupField").hidden = mode !== "new" || groups.length < 2;
     if (mode === "new") {
-      $("cropTypeSelect").replaceChildren(...Object.entries(TYPE_NAMES).map(([value, label]) => {
+      const cropTypeSel = $("cropTypeSelect");
+      cropTypeSel.replaceChildren(...Object.entries(TYPE_NAMES).map(([value, label]) => {
         const option = el("option", "", label); option.value = value; return option;
       }));
-      $("cropTypeSelect").value = "unknown";
+      cropTypeSel.value = "unknown";
+      if (!cropTypeSel._qbSeg && typeof window.QBEditorHelpers?.buildTypeSegmentControl === "function") {
+        cropTypeSel._qbSeg = window.QBEditorHelpers.buildTypeSegmentControl(cropTypeSel, {
+          createEl: el,
+          compact: true,
+          showIcons: false,
+          allowUnknown: true,
+          alwaysShowUnknown: true,
+          unknownLabel: "未定",
+          ariaLabel: "新题题型",
+        });
+        cropTypeSel.parentElement?.insertBefore(cropTypeSel._qbSeg.element, cropTypeSel);
+      }
+      cropTypeSel._qbSeg?.sync();
       $("groupSelect").replaceChildren(
         el("option", "", "自动（按所框页面判断）"),
         ...groups.map((group) => {

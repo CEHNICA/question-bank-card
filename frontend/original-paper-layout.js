@@ -642,9 +642,28 @@
         const type = el("select"); type.id = "pageLayoutType";
         Object.entries(host.TYPE_NAMES).forEach(([value, name]) => { const o = el("option", "", name); o.value = value; type.append(o); }); type.value = t.question_type;
         type.addEventListener("change", () => change(() => { t.question_type = type.value; rememberType(type.value); }));
-        panel.append(labeledField("题型", type));
-        if (draft.kind === "add") {
-          panel.append(el("p", "hint", "快捷键 1–5 秒选题型：1 单选 · 2 多选 · 3 填空 · 4 判断 · 5 解答"));
+        const typeHelpers = typeof window !== "undefined" ? window.QBEditorHelpers : null;
+        if (typeof typeHelpers?.buildTypeSegmentControl === "function") {
+          const field = el("div", "field layout-type-field");
+          const heading = el("span", "layout-type-label", draft.kind === "add" ? "题型（按 1–5 秒选）" : "题型");
+          const seg = typeHelpers.buildTypeSegmentControl(type, {
+            createEl: el,
+            compact: true,
+            showKeys: draft.kind === "add",
+            showIcons: false,
+            allowUnknown: true,
+            alwaysShowUnknown: true,
+            unknownLabel: "未定",
+            ariaLabel: "题型",
+            className: "layout-type-seg"
+          });
+          field.append(heading, seg.element, type);
+          panel.append(field);
+        } else {
+          panel.append(labeledField("题型", type));
+          if (draft.kind === "add") {
+            panel.append(el("p", "hint", "快捷键 1–5 秒选题型：1 单选 · 2 多选 · 3 填空 · 4 判断 · 5 解答"));
+          }
         }
       }
       const draw = button(dialog.tool === "draw" ? "取消框选" : t.regions.length ? "再加一块" : "画题框", "small", toggleDrawing);

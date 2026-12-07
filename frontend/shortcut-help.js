@@ -13,12 +13,13 @@
     const note = "输入时不触发导航和画框快捷键；当前编辑器的保存组合键仍可使用。";
     if (scene === "review" && options.comparison) return { scene, title: "放大对照", note,
       primary: [row("上一题 / 下一题", "←", "→"), row("通过并继续", "Enter"), row("返回题卡", "Esc")],
-      more: [row("下一题 / 上一题", "N", "J", "K"), row("撤销当前题通过", "U"), row("编辑", "E"), row("调整范围 / 配图", "R", "F"),
+      more: [row("下一题 / 上一题", "N", "J", "K"), row("快捷选题型（展开后按 1–5）", "T"), row("撤销当前题通过", "U"), row("编辑", "E"), row("调整范围 / 配图", "R", "F"),
         row("框选识读到剪贴板", "C"), row("返回题卡", "Space"), row("全题 / 适宽", "0", "W"), row("缩小 / 放大原卷", "−", "+"), row("鼠标所在位置缩放", "Ctrl+滚轮"), row("打开快捷键说明", "?")],
       extra: "Enter 不撤销已通过的题；继续看下一题。撤销使用 U 或返回题卡取消勾选。" };
     if (scene === "review") return { scene, title: TITLES[scene], note,
       primary: [row("下一道需要核查的题", "N"), row("通过并继续", "Enter"), row("上一题", "K")],
       more: [row("下一张 / 上一张题卡", "J", "K"), row("放大对照原卷 / 返回", "Space"),
+        row("快捷选题型（展开后按 1–5）", "T"),
         row("撤销当前题通过", "U"), row("编辑", "E"), row("框选识读到剪贴板", "C"), row("编辑中保存", "Ctrl+Enter", "Ctrl+S"), row("返回审核", "Esc"),
         row("调整范围 / 配图", "R", "F"), row("打开切题与校正", "V"), row("收起 / 展开待录侧栏", "["),
         row("展开 / 收起已通过题", "O"), row("已通过题全部展开 / 收起", "Shift+O"),

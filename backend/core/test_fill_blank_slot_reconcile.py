@@ -64,6 +64,7 @@ class FillBlankSlotReconcileTests(TestCase):
         for maker in (
             lambda: setattr(self.suspect, "edited", True),
             lambda: setattr(self.suspect, "approved", True),
+            lambda: setattr(self.suspect, "type_locked", True),
             lambda: setattr(self.suspect, "flags", ["别的题识读时有歧义，请核对"]),
         ):
             maker()

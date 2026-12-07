@@ -263,27 +263,30 @@
         </div>
       ` : '';
 
+      const basketTypeChoices = [
+        ['single_choice', '单选', '单选题'],
+        ['multiple_choice', '多选', '多选题'],
+        ['fill_blank', '填空', '填空题'],
+        ['true_false', '判断', '判断题'],
+        ['free_response', '解答', '解答题']
+      ];
       const alertBanner = undecided.length > 0 ? `
-        <div class="p-2.5 mb-2 rounded-lg border border-amber-200 bg-amber-50/90 text-amber-950 text-[11px] space-y-2">
+        <div class="p-2.5 mb-2 rounded-xl border border-amber-200/90 bg-amber-50/90 text-amber-950 text-[11px] space-y-2">
           <div class="leading-relaxed">
-            <strong>提醒：</strong>篮中有 <strong>${undecided.length}</strong> 题为「题型未定」。按题型归组时未定题会落入“其他”，且解答题不会自动留白。建议直接补选题型（自动保存回题库），或切换右侧为「按选题顺序混排」。
+            <strong>提醒：</strong>篮中有 <strong>${undecided.length}</strong> 题为「题型未定」。按题型归组时未定题会落入“其他”，且解答题不会自动留白。点一下即可补选题型（自动保存回题库），或切换右侧为「按选题顺序混排」。
           </div>
           <div class="flex flex-wrap items-center gap-1.5">
-            <select id="basketBulkTypeSelect" class="px-2 py-1 border border-amber-300 rounded bg-white text-[11px] text-slate-800 focus:outline-none">
-              <option value="single_choice">单选题</option>
-              <option value="multiple_choice">多选题</option>
-              <option value="fill_blank">填空题</option>
-              <option value="true_false">判断题</option>
-              <option value="free_response" selected>解答题</option>
-            </select>
-            <button type="button" onclick="applyBasketBulkQuestionType()" class="px-2.5 py-1 rounded bg-amber-600 hover:bg-amber-700 text-white font-semibold cursor-pointer">
-              未定题批量设为此题型
-            </button>
+            <span class="text-amber-900/80 font-medium">一键全设：</span>
+            <div class="inline-flex items-center p-0.5 rounded-lg bg-white/90 border border-amber-200 gap-0.5">
+              ${basketTypeChoices.map(([code, short, full]) => `
+                <button type="button" onclick="applyBasketBulkQuestionType('${code}')" title="把 ${undecided.length} 道未定题全部设为${full}" class="px-2 py-0.5 rounded-md text-[11px] font-semibold text-slate-700 hover:bg-emerald-50 hover:text-emerald-800 transition-colors cursor-pointer">${short}</button>
+              `).join('')}
+            </div>
             ${currentGroupMode !== 'basket_order' ? `
-              <button type="button" onclick="switchExportGroupMode('basket_order')" class="px-2 py-1 rounded border border-amber-300 bg-white hover:bg-amber-100 text-amber-900 font-medium cursor-pointer">
+              <button type="button" onclick="switchExportGroupMode('basket_order')" class="px-2 py-1 rounded-lg border border-amber-300 bg-white hover:bg-amber-100 text-amber-900 font-medium cursor-pointer ml-auto">
                 改用按选题顺序混排
               </button>
-            ` : '<span class="px-2 py-0.5 rounded bg-emerald-100 text-emerald-800 font-medium">已启用：按选题顺序混排</span>'}
+            ` : '<span class="px-2 py-0.5 rounded-full bg-emerald-100 text-emerald-800 font-medium ml-auto">已启用：按选题顺序混排</span>'}
           </div>
         </div>
       ` : '';
@@ -305,14 +308,12 @@
                 <span class="font-bold text-slate-900">${escapeHtml(questionIdentity(q))}</span>
                 ${qName ? `<span class="px-1.5 py-0.5 rounded bg-emerald-50 text-emerald-800 border border-emerald-200/80 font-bold text-[11px] shrink-0 max-w-[160px] truncate" data-tip-title="${escapeHtml(qName)}" data-tip-when-truncated="1">${escapeHtml(qName)}</span>` : ''}
                 ${isUnknown
-                  ? `<select aria-label="快捷设置题型" onchange="saveBasketQuestionType('${q.id}', this.value)" class="px-1.5 py-0.5 rounded border border-amber-400 bg-white text-amber-900 text-[11px] font-semibold focus:border-emerald-500 outline-none">
-                      <option value="unknown" selected>题型未定 · 请选</option>
-                      <option value="single_choice">单选题</option>
-                      <option value="multiple_choice">多选题</option>
-                      <option value="fill_blank">填空题</option>
-                      <option value="true_false">判断题</option>
-                      <option value="free_response">解答题</option>
-                    </select>`
+                  ? `<span role="group" aria-label="快捷设置题型" class="inline-flex items-center gap-0.5 p-0.5 rounded-lg border border-amber-300 bg-amber-50/90">
+                      <span class="px-1 text-[10px] font-semibold text-amber-800">未定</span>
+                      ${basketTypeChoices.map(([code, short, full]) => `
+                        <button type="button" onclick="saveBasketQuestionType('${q.id}', '${code}')" title="设为${full}并保存回题库" class="px-1.5 py-0.5 rounded-md bg-white/90 hover:bg-emerald-600 hover:text-white text-slate-700 text-[10.5px] font-semibold transition-colors cursor-pointer">${short}</button>
+                      `).join('')}
+                    </span>`
                   : `<span class="text-slate-400 font-medium">· ${escapeHtml(q.questionType)}</span>`
                 }
                 <span class="text-amber-500 font-bold">${q.difficultyStars > 0 ? '★'.repeat(q.difficultyStars) : ''}</span>
@@ -397,9 +398,9 @@
       }
     }
 
-    async function applyBasketBulkQuestionType() {
+    async function applyBasketBulkQuestionType(explicitType) {
       const sel = document.getElementById('basketBulkTypeSelect');
-      const newType = sel?.value;
+      const newType = explicitType || sel?.value;
       if (!newType || newType === 'unknown') return;
       const targets = Array.from(basketQuestionIds)
         .map(id => questionsData.find(q => String(q.id) === String(id)))

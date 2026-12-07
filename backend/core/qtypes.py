@@ -50,6 +50,9 @@ TYPE_WORDS: tuple[tuple[str, str], ...] = (
 FLAG_TYPE_UNKNOWN = "题型没读出来，请在题卡上选一下题型（单选、多选、填空、判断或解答）"
 FLAG_FILL_NO_SLOT = "题型标成填空题，但题干里没有可填的空格；请对照原卷选一下题型"
 BLOCK_MESSAGE = "题型还没定，请先在题卡上选题型"
+SECTION_CONFLICT_FLAG_RE = re.compile(
+    r"^卷面的大题标题写着这一段是([^，]+)，卡上却是([^；]+)；请在题卡上选一下题型$"
+)
 
 # 小问标号只认行首的 (1)(2)…，“f(1)”“$x(2)$”不算。
 _SUBQUESTION_LINE = re.compile(r"(?:^|\n)[ \t　]*[（(]\s*(\d{1,2})\s*[)）]")
@@ -195,16 +198,39 @@ def with_flag(flags, kind: str | None) -> list[str]:
     return kept
 
 
-def sync(flags, state: str, kind: str | None) -> tuple[list[str], str]:
-    """Flags and state after adding/removing the type reminder on a readable card.
+def resolved_flags(flags, kind: str | None, *, confirmed: bool = False) -> list[str]:
+    """Return flags after applying a question type decision or explicit confirmation.
 
-    Only a change of the reminder itself moves the state, so a card's other
+    - Always syncs ``FLAG_TYPE_UNKNOWN`` with ``decided(kind)``;
+    - Drops ``FLAG_FILL_NO_SLOT`` when the card is no longer ``fill_blank``, or when a person
+      explicitly confirmed/locked ``fill_blank``;
+    - Drops section-heading kind conflict notices when a person explicitly chose/confirmed the
+      type, or when ``kind`` now matches the printed heading type.
+    """
+    current = str(kind or "unknown")
+    current_label = label(current)
+    kept: list[str] = []
+    for flag in with_flag(flags, current):
+        text = str(flag or "")
+        if text == FLAG_FILL_NO_SLOT and (confirmed or current != "fill_blank"):
+            continue
+        match = SECTION_CONFLICT_FLAG_RE.match(text)
+        if match and (confirmed or (decided(current) and match.group(1) == current_label)):
+            continue
+        kept.append(flag)
+    return kept
+
+
+def sync(flags, state: str, kind: str | None, *, confirmed: bool = False) -> tuple[list[str], str]:
+    """Flags and state after adding/removing type reminders on a readable card.
+
+    Only a change of the reminders themselves moves the state, so a card's other
     flags keep deciding its colour exactly as before.
     """
     current = list(flags or [])
     if state not in {"green", "yellow"}:
         return current, state
-    updated = with_flag(current, kind)
+    updated = resolved_flags(current, kind, confirmed=confirmed)
     if updated == current:
         return current, state
     return updated, "yellow" if updated else "green"

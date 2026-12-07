@@ -36,12 +36,12 @@ assert.equal(review.needsGeneralReview(undecided), false);
 assert.equal(review.canApprove(undecided), false);
 assert.equal(review.needsGeneralReview({ ...undecided, type_blocked: false }), true);
 
-// The picker sits in the card head and saves only the type.
+// The picker sits in the card head, uses a custom listbox popover, and saves only the type.
 assert.match(js, /head\.append\(el\("span", "qnum", questionLabel\(q\)\), typePicker\(q\), stateChip\(q\)\);/);
-const picker = js.slice(js.indexOf("function typePicker(q)"), js.indexOf("function focusTypePicker(q)"));
-assert.match(picker, /new Option\("题型未定 · 请选", "unknown"\)/);
-assert.match(picker, /placeholder\.disabled = true;/);
-assert.match(picker, /api\(`\/api\/questions\/\$\{q\.id\}\/type`, \{ method: "POST", body: \{ question_type: kind \} \}\)/);
+const picker = js.slice(js.indexOf("function typePicker("), js.indexOf("function focusTypePicker("));
+assert.match(picker, /"题型未定 · 请选"/);
+assert.match(picker, /setAttribute\("aria-haspopup", "listbox"\)/);
+assert.match(picker, /api\(`\/api\/questions\/\$\{q\.id\}\/type`, \{ method: "POST", body: payload \}\)/);
 assert.match(css, /\.qtype-select\.undecided \{/);
 // Coming from the library with fix=type opens the picker.
 assert.match(js, /params\.get\("fix"\) === "type" && typeBlocksApproval\(questionById\(draft\)\)/);

@@ -162,6 +162,27 @@ class QuestionTypeRulesTests(SimpleTestCase):
         # Cards still reading are left alone.
         self.assertEqual(qtypes.sync([], "reading", "unknown"), ([], "reading"))
 
+    def test_sync_clears_fill_no_slot_and_section_conflict_flags(self):
+        conflict = "卷面的大题标题写着这一段是解答题，卡上却是填空题；请在题卡上选一下题型"
+        flags, state = qtypes.sync([qtypes.FLAG_FILL_NO_SLOT], "yellow", "free_response")
+        self.assertEqual((flags, state), ([], "green"))
+        # Preserves unrelated flags while dropping resolved type flags.
+        flags, state = qtypes.sync([qtypes.FLAG_FILL_NO_SLOT, "选项 B 没有读出来"], "yellow", "free_response")
+        self.assertEqual((flags, state), (["选项 B 没有读出来"], "yellow"))
+        # Unconfirmed fill_blank keeps the no-slot reminder; confirmed clears it.
+        flags, state = qtypes.sync([qtypes.FLAG_FILL_NO_SLOT], "yellow", "fill_blank")
+        self.assertEqual((flags, state), ([qtypes.FLAG_FILL_NO_SLOT], "yellow"))
+        flags, state = qtypes.sync([qtypes.FLAG_FILL_NO_SLOT], "yellow", "fill_blank", confirmed=True)
+        self.assertEqual((flags, state), ([], "green"))
+        # Section conflict clears when switching to the heading's type or when confirmed.
+        flags, state = qtypes.sync([conflict], "yellow", "free_response")
+        self.assertEqual((flags, state), ([], "green"))
+        flags, state = qtypes.sync([conflict], "yellow", "fill_blank", confirmed=True)
+        self.assertEqual((flags, state), ([], "green"))
+        # Vision reader prompts document the blank-slot vs free-response rule.
+        self.assertIn("一律标解答题", readers.TRANSCRIBE_RULES)
+        self.assertIn("明确填空位", readers.HANDWRITING_RULES)
+
 
 class ReadCardTypeTests(TempDataMixin, TestCase):
     def setUp(self):
@@ -281,8 +302,12 @@ class PersistTests(TempDataMixin, TestCase):
 
     def test_a_chosen_type_survives_a_reread_even_when_the_text_is_read_again(self):
         question = self.card(self.paper, question_type="free_response", type_locked=True, stem=TIDY_STEM)
-        question = self.persist(question, self.reading(question_type="single_choice"))
+        question = self.persist(
+            question,
+            self.reading(question_type="fill_blank", flags=[qtypes.FLAG_FILL_NO_SLOT], state=Question.State.YELLOW),
+        )
         self.assertEqual(question.question_type, "free_response")
+        self.assertEqual(question.flags, [])
         self.assertEqual(question.state, Question.State.GREEN)
 
 
@@ -346,6 +371,40 @@ class TypeGateApiTests(TempDataMixin, TestCase):
         Question.objects.filter(pk=self.q.pk).update(state=Question.State.READING)
         response = self.post(f"/api/questions/{self.q.id}/type", {"question_type": "fill_blank"})
         self.assertEqual(response.status_code, 400)
+
+    def test_type_action_clears_fill_no_slot_on_switch_and_confirm(self):
+        conflict = "卷面的大题标题写着这一段是解答题，卡上却是填空题；请在题卡上选一下题型"
+        self.q.question_type = "fill_blank"
+        self.q.stem = "已知 $a^2+b^2=1$，求 $(a+1)(b+2)$ 的最大值"
+        self.q.flags = [qtypes.FLAG_FILL_NO_SLOT, conflict]
+        self.q.state = Question.State.YELLOW
+        self.q.save()
+        # Switching to free_response clears both type flags and flips card to green.
+        response = self.post(f"/api/questions/{self.q.id}/type", {"question_type": "free_response"})
+        self.assertEqual(response.status_code, 200, response.content)
+        card = response.json()["question"]
+        self.assertEqual(card["question_type"], "free_response")
+        self.assertEqual(card["flags"], [])
+        self.assertEqual(card["state"], "green")
+
+        # Confirming an existing fill_blank keeps approval intact and clears the warning.
+        self.q.refresh_from_db()
+        self.q.question_type = "fill_blank"
+        self.q.flags = [qtypes.FLAG_FILL_NO_SLOT]
+        self.q.state = Question.State.YELLOW
+        self.q.approved = True
+        self.q.approved_at = timezone.now()
+        self.q.approved_content_hash = library.approval_hash(self.q)
+        self.q.save()
+        response = self.post(f"/api/questions/{self.q.id}/type", {"question_type": "fill_blank", "confirm": True})
+        self.assertEqual(response.status_code, 200, response.content)
+        card = response.json()["question"]
+        self.assertEqual(card["question_type"], "fill_blank")
+        self.assertEqual(card["flags"], [])
+        self.assertEqual(card["state"], "green")
+        self.assertTrue(card["approved"])
+        self.q.refresh_from_db()
+        self.assertTrue(self.q.type_locked)
 
     def test_publish_refuses_an_approved_card_whose_type_is_undecided(self):
         # An approval made before 1.10 (the hash matches) is no longer current.

@@ -12,6 +12,390 @@
 
   const OPTION_KEYS = ["A", "B", "C", "D", "E", "F", "G", "H"];
 
+  const QUESTION_TYPE_META = Object.freeze([
+    Object.freeze({ code: "single_choice", label: "单选题", short: "单选", key: "1", hint: "仅一项符合题意" }),
+    Object.freeze({ code: "multiple_choice", label: "多选题", short: "多选", key: "2", hint: "多项或不定项选择" }),
+    Object.freeze({ code: "fill_blank", label: "填空题", short: "填空", key: "3", hint: "含横线或括号空位" }),
+    Object.freeze({ code: "true_false", label: "判断题", short: "判断", key: "4", hint: "判断正误 / 对错" }),
+    Object.freeze({ code: "free_response", label: "解答题", short: "解答", key: "5", hint: "书写过程 · 自动留白" })
+  ]);
+
+  const QUESTION_TYPE_UNKNOWN = Object.freeze({
+    code: "unknown",
+    label: "题型未定",
+    short: "未定",
+    key: "",
+    hint: "请对照原卷选定题型"
+  });
+
+  const QUESTION_TYPE_BY_CODE = Object.freeze(
+    QUESTION_TYPE_META.reduce(
+      (acc, item) => {
+        acc[item.code] = item;
+        return acc;
+      },
+      { unknown: QUESTION_TYPE_UNKNOWN }
+    )
+  );
+
+  const LABEL_TO_TYPE = Object.freeze({
+    单选题: "single_choice",
+    多选题: "multiple_choice",
+    填空题: "fill_blank",
+    判断题: "true_false",
+    解答题: "free_response",
+    计算题: "free_response",
+    证明题: "free_response",
+    应用题: "free_response",
+    简答题: "free_response",
+    作图题: "free_response",
+    综合题: "free_response"
+  });
+
+  const FILL_NO_SLOT_RE = /^题型标成填空题，但题干里没有可填的空格/;
+  const SECTION_CONFLICT_RE = /^卷面的大题标题写着这一段是([^，]+)，卡上却是([^；]+)；请在题卡上选一下题型$/;
+  const TYPE_MULTIPLE_CUE_RE = /多选|多项选择|不定项|有多项符合|多个选项/;
+  const TYPE_TF_CUE_RE = /判断(?:正误|对错|下列)|正确(?:的)?[画打填]?[√对]|错误(?:的)?[画打填]?[×错]|是否(?:正确|成立)[？?]?$/;
+  const TYPE_BLANK_SLOT_RE =
+    /_{2,}|\\_+|＿+|[（(]\s*[）)]|　{2,}|\\underline|\\qquad|□|【\s*】|填空|填写|填入|填表|填在|填出|填上|横线上|答案处|括号内|\|[ \t]*\|/;
+  const TYPE_SUBQUESTION_LINE_RE = /(?:^|\n)[ \t　]*[（(]\s*(\d{1,2})\s*[)）]/g;
+  const TYPE_SOLVE_CUE_RE = /求证|证明|计算|化简|解方程|解不等式|解下列|作图|画出|说明理由|求(?:出|得|下列|[\s\S]{0,24}(?:的值|最大值|最小值|范围|取值范围|长|面积|体积|概率|通项|方程|解析式|周长|角|距离|坐标|解集))/;
+
+  const SVG_NS = "http://www.w3.org/2000/svg";
+  const TYPE_ICON_SHAPES = Object.freeze({
+    single_choice: [
+      ["circle", { cx: "8", cy: "8", r: "5.6" }],
+      ["circle", { cx: "8", cy: "8", r: "2.3", fill: "currentColor", stroke: "none" }]
+    ],
+    multiple_choice: [
+      ["rect", { x: "2.4", y: "2.4", width: "11.2", height: "11.2", rx: "2.6" }],
+      ["path", { d: "M5.1 8.1l1.95 2 3.85-4.1" }]
+    ],
+    fill_blank: [
+      ["path", { d: "M2.3 10.2V12h11.4v-1.8" }],
+      ["path", { d: "M8 4v4.6" }]
+    ],
+    true_false: [
+      ["path", { d: "M2.4 5.5l1.45 1.55 2.75-2.9" }],
+      ["path", { d: "M10.1 3.3L5.9 12.7" }],
+      ["path", { d: "M9.6 9.5l3.1 3.1M12.7 9.5l-3.1 3.1" }]
+    ],
+    free_response: [
+      ["path", { d: "M2.6 4.2h10.8M2.6 8h10.8M2.6 11.8h6.8" }]
+    ],
+    unknown: [
+      ["circle", { cx: "8", cy: "8", r: "5.6", "stroke-dasharray": "2.4 2.1" }],
+      ["path", { d: "M6.55 6.35a1.55 1.55 0 1 1 2.4 1.3c-.58.36-.95.75-.95 1.35" }],
+      ["circle", { cx: "8", cy: "11.45", r: "0.8", fill: "currentColor", stroke: "none" }]
+    ]
+  });
+
+  function getQuestionTypeMeta(code) {
+    return QUESTION_TYPE_BY_CODE[String(code || "unknown")] || QUESTION_TYPE_UNKNOWN;
+  }
+
+  function createTypeIcon(code, doc) {
+    const owner = doc || (typeof document !== "undefined" ? document : null);
+    if (!owner || typeof owner.createElementNS !== "function") return null;
+    const svg = owner.createElementNS(SVG_NS, "svg");
+    svg.setAttribute("viewBox", "0 0 16 16");
+    svg.setAttribute("fill", "none");
+    svg.setAttribute("stroke", "currentColor");
+    svg.setAttribute("stroke-width", "1.55");
+    svg.setAttribute("stroke-linecap", "round");
+    svg.setAttribute("stroke-linejoin", "round");
+    svg.setAttribute("aria-hidden", "true");
+    svg.setAttribute("class", "qb-qtype-icon");
+    const shapes = TYPE_ICON_SHAPES[String(code || "unknown")] || TYPE_ICON_SHAPES.unknown;
+    for (const [tag, attrs] of shapes) {
+      const node = owner.createElementNS(SVG_NS, tag);
+      for (const [k, v] of Object.entries(attrs)) node.setAttribute(k, v);
+      svg.appendChild(node);
+    }
+    return svg;
+  }
+
+  function parseTypeFlag(flag) {
+    const text = String(flag || "");
+    if (!text) return null;
+    if (FILL_NO_SLOT_RE.test(text)) {
+      return { kind: "fill_no_slot", text };
+    }
+    const match = SECTION_CONFLICT_RE.exec(text);
+    if (match) {
+      const expectedLabel = match[1].trim();
+      const currentLabel = match[2].trim();
+      const expectedType = LABEL_TO_TYPE[expectedLabel] || "";
+      const currentType = LABEL_TO_TYPE[currentLabel] || "";
+      if (expectedType) {
+        return { kind: "section_conflict", expectedType, expectedLabel, currentType, currentLabel, text };
+      }
+    }
+    return null;
+  }
+
+  function hasSequentialSubquestions(stem) {
+    let expected = 1;
+    let count = 0;
+    TYPE_SUBQUESTION_LINE_RE.lastIndex = 0;
+    let hit;
+    while ((hit = TYPE_SUBQUESTION_LINE_RE.exec(String(stem || ""))) !== null) {
+      if (Number(hit[1]) === expected) {
+        count = expected;
+        expected += 1;
+      }
+    }
+    return count >= 2;
+  }
+
+  function hasChoiceEvidence(q) {
+    const opts = q?.options && typeof q.options === "object" ? q.options : {};
+    if (OPTION_KEYS.some((k) => String(opts[k] || "").trim().length > 0)) return true;
+    const figs = Array.isArray(q?.figures) ? q.figures : [];
+    return figs.some((f) => f && !f.removed && OPTION_KEYS.includes(String(f.slot || "").toUpperCase()));
+  }
+
+  function sectionWordToType(section) {
+    const text = String(section || "");
+    if (!text) return "";
+    if (/多选|多项选择|不定项|有多项符合/.test(text)) return "multiple_choice";
+    if (/单选|单项选择|只有一[项个]/.test(text)) return "single_choice";
+    if (/填空/.test(text)) return "fill_blank";
+    if (/判断/.test(text)) return "true_false";
+    if (/解答|计算|证明|应用|简答|作图/.test(text)) return "free_response";
+    return "";
+  }
+
+  /**
+   * 依据题卡旗标、选项、题干与大题标题，给出题型纠偏/初选建议（纯函数，不改数据）。
+   * @param {object} q 题卡对象
+   * @returns {{ type: string, label: string, reason: string, kind: string, flagText?: string } | null}
+   */
+  function suggestQuestionType(q) {
+    if (!q || typeof q !== "object") return null;
+    const current = String(q.question_type || "unknown");
+    const stem = String(q.stem || "");
+    const section = String(q.section || "");
+    const flags = Array.isArray(q.flags) ? q.flags : [];
+    let fillNoSlotFlag = null;
+    for (const rawFlag of flags) {
+      const parsed = parseTypeFlag(rawFlag);
+      if (!parsed) continue;
+      if (parsed.kind === "section_conflict" && parsed.expectedType !== current) {
+        return {
+          type: parsed.expectedType,
+          label: getQuestionTypeMeta(parsed.expectedType).label,
+          reason: `卷面大题标题写着「${parsed.expectedLabel}」`,
+          kind: "section_conflict",
+          flagText: parsed.text
+        };
+      }
+      if (parsed.kind === "fill_no_slot") fillNoSlotFlag = parsed;
+    }
+
+    const withOptions = hasChoiceEvidence(q);
+    const isMulti = TYPE_MULTIPLE_CUE_RE.test(stem) || TYPE_MULTIPLE_CUE_RE.test(section);
+    if (fillNoSlotFlag && current === "fill_blank") {
+      if (withOptions) {
+        const picked = isMulti ? "multiple_choice" : "single_choice";
+        return {
+          type: picked,
+          label: getQuestionTypeMeta(picked).label,
+          reason: isMulti ? "检测到选项与多选提示" : "检测到 A–D 选项",
+          kind: "fill_no_slot",
+          flagText: fillNoSlotFlag.text
+        };
+      }
+      if (TYPE_TF_CUE_RE.test(stem) && !hasSequentialSubquestions(stem)) {
+        return {
+          type: "true_false",
+          label: "判断题",
+          reason: "题干要求判断正误",
+          kind: "fill_no_slot",
+          flagText: fillNoSlotFlag.text
+        };
+      }
+      return {
+        type: "free_response",
+        label: "解答题",
+        reason: "题干无填空位",
+        kind: "fill_no_slot",
+        flagText: fillNoSlotFlag.text
+      };
+    }
+
+    if (current === "unknown") {
+      if (withOptions) {
+        const picked = isMulti ? "multiple_choice" : "single_choice";
+        return {
+          type: picked,
+          label: getQuestionTypeMeta(picked).label,
+          reason: isMulti ? "检测到选项与多选提示" : "检测到选项内容",
+          kind: "undecided"
+        };
+      }
+      if (TYPE_BLANK_SLOT_RE.test(stem)) {
+        const picked = TYPE_TF_CUE_RE.test(stem) && !hasSequentialSubquestions(stem) ? "true_false" : "fill_blank";
+        return {
+          type: picked,
+          label: getQuestionTypeMeta(picked).label,
+          reason: picked === "true_false" ? "题干含判断正误提示" : "题干含可填空格",
+          kind: "undecided"
+        };
+      }
+      if (hasSequentialSubquestions(stem) || TYPE_SOLVE_CUE_RE.test(stem)) {
+        return {
+          type: "free_response",
+          label: "解答题",
+          reason: hasSequentialSubquestions(stem) ? "含连续小问，需书写过程" : "题干直接要求求解/证明",
+          kind: "undecided"
+        };
+      }
+      const fromSec = sectionWordToType(section);
+      if (fromSec) {
+        return {
+          type: fromSec,
+          label: getQuestionTypeMeta(fromSec).label,
+          reason: "参考大题标题",
+          kind: "undecided"
+        };
+      }
+    }
+
+    return null;
+  }
+
+  /**
+   * 把原生题型 <select> 包装成一键切换的分段胶囊条，并保持 <select>.value 与 change 事件完全同步。
+   */
+  function buildTypeSegmentControl(typeSelect, opts = {}) {
+    const createEl = opts.createEl || makeEl;
+    const compact = opts.compact !== false;
+    const showKeys = Boolean(opts.showKeys);
+    const allowUnknown = Boolean(opts.allowUnknown);
+    const unknownLabel = opts.unknownLabel || "未定";
+    const group = createEl(
+      "div",
+      `qb-type-seg${compact ? " is-compact" : ""}${opts.className ? ` ${opts.className}` : ""}`
+    );
+    group.setAttribute("role", "radiogroup");
+    group.setAttribute("aria-label", opts.ariaLabel || typeSelect?.getAttribute?.("aria-label") || "选择题型");
+
+    const ownerDoc = group.ownerDocument || (typeof document !== "undefined" ? document : null);
+    const buttons = new Map();
+
+    const readOptions = () => {
+      const list = typeSelect?.options || typeSelect?.children || [];
+      return Array.from(list);
+    };
+
+    const pick = (code, { fromUser = true } = {}) => {
+      if (!typeSelect || typeSelect.disabled) return;
+      const changed = typeSelect.value !== code;
+      typeSelect.value = code;
+      sync();
+      if (fromUser && changed) {
+        if (typeof Event === "function" && typeof typeSelect.dispatchEvent === "function") {
+          typeSelect.dispatchEvent(new Event("change", { bubbles: true }));
+        }
+        opts.onPick?.(code);
+      }
+    };
+
+    const addPill = (meta, labelText, isUnknown = false) => {
+      const btn = createEl("button", `qb-type-seg-btn${isUnknown ? " is-unknown" : ""}`);
+      btn.type = "button";
+      btn.setAttribute("role", "radio");
+      btn.setAttribute("aria-checked", "false");
+      btn.dataset.qtype = meta.code;
+      btn.title = showKeys && meta.key ? `${meta.label}（快捷键 ${meta.key}）· ${meta.hint}` : `${meta.label} · ${meta.hint}`;
+      if (!isUnknown && opts.showIcons !== false) {
+        const iconNode = createTypeIcon(meta.code, ownerDoc);
+        if (iconNode) btn.append(iconNode);
+      }
+      btn.append(createEl("span", "qb-type-seg-label", labelText));
+      if (showKeys && meta.key) btn.append(createEl("kbd", "qb-type-seg-key", meta.key));
+      btn.addEventListener("click", (event) => {
+        event.preventDefault();
+        event.stopPropagation();
+        pick(meta.code, { fromUser: true });
+      });
+      btn.addEventListener("keydown", (event) => {
+        const visibleButtons = Array.from(buttons.values()).filter((node) => !node.hidden && !node.disabled);
+        const idx = visibleButtons.indexOf(btn);
+        if (idx < 0 || !visibleButtons.length) return;
+        let nextIdx = -1;
+        if (event.key === "ArrowRight" || event.key === "ArrowDown") nextIdx = (idx + 1) % visibleButtons.length;
+        else if (event.key === "ArrowLeft" || event.key === "ArrowUp") nextIdx = (idx - 1 + visibleButtons.length) % visibleButtons.length;
+        else if (event.key === "Home") nextIdx = 0;
+        else if (event.key === "End") nextIdx = visibleButtons.length - 1;
+        if (nextIdx >= 0) {
+          event.preventDefault();
+          const target = visibleButtons[nextIdx];
+          target.focus();
+          pick(target.dataset.qtype, { fromUser: true });
+        }
+      });
+      buttons.set(meta.code, btn);
+      group.append(btn);
+    };
+
+    if (allowUnknown) {
+      addPill(QUESTION_TYPE_UNKNOWN, unknownLabel, true);
+    }
+    for (const meta of QUESTION_TYPE_META) {
+      addPill(meta, opts.fullLabel ? meta.label : meta.short, false);
+    }
+
+    const alwaysShowUnknown = Boolean(opts.alwaysShowUnknown);
+    const sync = () => {
+      const current = String(typeSelect?.value || "unknown");
+      const disabled = Boolean(typeSelect?.disabled);
+      const unknownOpt = readOptions().find((opt) => opt.value === "unknown");
+      const showUnknownBtn =
+        allowUnknown &&
+        Boolean(unknownOpt) &&
+        !unknownOpt.hidden &&
+        (alwaysShowUnknown || current === "unknown");
+      group.classList.toggle("is-disabled", disabled);
+      group.classList.toggle("is-undecided", current === "unknown");
+      let activeFound = false;
+      for (const [code, btn] of buttons.entries()) {
+        if (code === "unknown") btn.hidden = !showUnknownBtn;
+        const selected = code === current && !btn.hidden;
+        if (selected) activeFound = true;
+        btn.classList.toggle("is-active", selected);
+        btn.setAttribute("aria-checked", String(selected));
+        btn.disabled = disabled;
+        btn.tabIndex = selected ? 0 : -1;
+      }
+      if (!activeFound) {
+        const first = Array.from(buttons.values()).find((node) => !node.hidden && !node.disabled);
+        if (first) first.tabIndex = 0;
+      }
+    };
+
+    if (typeSelect) {
+      typeSelect.classList?.add?.("qb-type-native-hidden");
+      typeSelect.hidden = true;
+      typeSelect.tabIndex = -1;
+      typeSelect.setAttribute?.("aria-hidden", "true");
+      typeSelect.addEventListener?.("change", sync);
+    }
+    sync();
+
+    return {
+      element: group,
+      buttons,
+      sync,
+      focus: () => {
+        const target = Array.from(buttons.values()).find((b) => !b.hidden && b.tabIndex === 0)
+          || Array.from(buttons.values()).find((b) => !b.hidden);
+        target?.focus?.();
+      }
+    };
+  }
+
   const makeEl = (tag, className, text) => {
     const node = document.createElement(tag);
     if (className) node.className = className;
@@ -176,8 +560,17 @@
 
     const right = createEl("div", "editor-bar-right");
     const typeSelect = opts.typeSelect || createEl("select");
-    const typeField = createEl("label", "editor-bar-type");
-    typeField.append(createEl("span", "", "题型"), typeSelect);
+    const typeField = createEl("div", "editor-bar-type");
+    const typeLabel = createEl("span", "editor-bar-type-label", "题型");
+    const typeSegment = buildTypeSegmentControl(typeSelect, {
+      createEl,
+      compact: true,
+      allowUnknown: true,
+      unknownLabel: "未定",
+      ariaLabel: "题型",
+      showIcons: false
+    });
+    typeField.append(typeLabel, typeSegment.element, typeSelect);
 
     const saveButton = createEl("button", "button primary editor-bar-save", opts.saveLabel || "保存");
     saveButton.type = "button";
@@ -202,6 +595,8 @@
       setFolded,
       typeField,
       typeSelect,
+      typeSegment,
+      syncType: typeSegment.sync,
       saveButton
     };
   }
@@ -702,6 +1097,13 @@
 
   return Object.freeze({
     OPTION_KEYS,
+    QUESTION_TYPE_META,
+    QUESTION_TYPE_UNKNOWN,
+    getQuestionTypeMeta,
+    createTypeIcon,
+    parseTypeFlag,
+    suggestQuestionType,
+    buildTypeSegmentControl,
     QBTableText,
     insertStemBlank,
     fitAutoHeight,

@@ -3317,7 +3317,7 @@ def reconcile_fill_blank_slot_flags(paper: Paper, dry_run: bool = False) -> int:
     """
     changed = 0
     for question in paper.questions.filter(processing_mode="auto", body_mode="text").order_by("id"):
-        if _figure_decision_protected(question):
+        if _figure_decision_protected(question) or question.type_locked:
             continue
         if qtypes.FLAG_FILL_NO_SLOT in (question.flags or []):
             continue
@@ -5957,7 +5957,9 @@ def _apply_reading_fields(question: Question, fields: dict) -> None:
         fields["figure_review"] = stored_or_derived_review(question)
     if fields.get("state") in {Question.State.GREEN, Question.State.YELLOW}:
         kind = fields.get("question_type", question.question_type)
-        fields["flags"] = qtypes.with_flag(fields.get("flags", []), kind)
+        fields["flags"] = qtypes.resolved_flags(
+            fields.get("flags", []), kind, confirmed=bool(question.type_locked)
+        )
         fields["state"] = Question.State.YELLOW if fields["flags"] else Question.State.GREEN
     for key, value in fields.items():
         setattr(question, key, value)

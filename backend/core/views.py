@@ -3868,17 +3868,21 @@ def question_action(request, question_id, action: str):
                 if was_current:
                     question.approved_content_hash = library.approval_hash(question)
         elif action == "type":
-            # 只改题型（题卡头上的题型下拉、题库里“题型待核对”点进来）。改了题型，
-            # 题目内容就变了，和改字一样要重新标记通过。
+            # 只改题型（题卡头上的题型选择器、提醒条一键修正、题库里“题型待核对”点进来）。
+            # 改了题型，题目内容就变了，和改字一样要重新标记通过；显式 confirm=true 表示
+            # 人工对照原卷确认就是当前题型，仅消除题型提醒并锁定题型，不撤销既有通过。
             kind = payload.get("question_type")
             if kind not in qtypes.DECIDED_TYPES:
                 return _error("请选单选、多选、填空、判断或解答")
             if question.state in {Question.State.WAITING, Question.State.READING}:
                 return _error("这道题还在识读，读完再选题型")
+            confirm = bool(payload.get("confirm"))
             if kind != question.question_type:
                 question.question_type = kind
-                question.flags, question.state = qtypes.sync(question.flags, question.state, kind)
+                question.flags, question.state = qtypes.sync(question.flags, question.state, kind, confirmed=True)
                 _clear_approval(question)
+            elif confirm:
+                question.flags, question.state = qtypes.sync(question.flags, question.state, kind, confirmed=True)
             question.type_locked = True
         elif action == "reread":
             if demo.is_demo(question.paper):

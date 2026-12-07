@@ -194,6 +194,7 @@
       if (unknownOpt) {
         unknownOpt.hidden = !isSourceImage && controls.typeSelect.value !== "unknown";
       }
+      controls.barObj?.syncType?.();
 
       if (controls.figureManager) {
         controls.figureManager.hidden = !(record.questionFigures || []).length || isSourceImage;
@@ -948,6 +949,7 @@
       }
       controls.modeSelect.value = "text";
       controls.typeSelect.value = type;
+      controls.barObj?.syncType?.();
       controls.stemInput.value = stem;
       optionEditor.setValues(values, record.questionFigures.filter((figure) => !figure.removed));
       const savedRegions = record.sources.map(({ page_idx, bbox }) => ({ page_idx, bbox }));
@@ -1877,6 +1879,7 @@
     function applyRecordToControls(focusField = "stem", { focus = true } = {}) {
       if (!controls || !record) return;
       controls.typeSelect.value = record.questionType;
+      controls.barObj?.syncType?.();
       controls.modeSelect.value = record.bodyMode;
       controls.modeField.hidden = !record.questionImages?.length;
       controls.stemInput.value = record.originalStem;
@@ -2147,7 +2150,8 @@
         }
         if (qDraft.body_mode === "text" && qDraft.question_type === "unknown") {
           notify("文字题请选择具体题型（单选、多选、填空、判断或解答题）。", "error");
-          controls.typeSelect.focus();
+          if (controls.barObj?.typeSegment?.focus) controls.barObj.typeSegment.focus();
+          else controls.typeSelect.focus();
           return;
         }
       }
