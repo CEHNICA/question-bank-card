@@ -594,7 +594,7 @@ export async function browseView() {
 
       ${
         hotTags.length || filters.tag
-          ? `<div class="mt-3 flex items-center gap-1.5 overflow-x-auto pb-0.5 text-xs sm:flex-wrap sm:overflow-visible">
+          ? `<div class="mt-3 flex flex-wrap items-center gap-1.5 text-xs">
               <span class="shrink-0 text-slate-400">热门考点：</span>
               ${filters.tag && !hotTags.some((t) => t.name === filters.tag) ? `<a href="${link({ tag: "" })}" class="pill-filter is-active"># ${escapeHtml(filters.tag)} ✕</a>` : ""}
               ${hotTags
@@ -654,11 +654,11 @@ export async function browseView() {
 
       <section class="min-w-0">
         <div class="mb-4 space-y-2 md:hidden">
-          <div class="flex items-center gap-1.5 overflow-x-auto pb-0.5">
+          <div class="flex flex-wrap items-center gap-1.5">
             ${pillItem("全部学段", { stage: "" }, !filters.stage)}
             ${STAGES.map((s) => pillItem(s, { stage: s }, filters.stage === s)).join("")}
           </div>
-          <div class="flex items-center gap-1.5 overflow-x-auto pb-0.5">
+          <div class="flex flex-wrap items-center gap-1.5">
             ${pillItem("全部价格", { price: "" }, !filters.price)}
             ${pillItem("免费", { price: "free" }, filters.price === "free")}
             ${pillItem("付费", { price: "paid" }, filters.price === "paid")}

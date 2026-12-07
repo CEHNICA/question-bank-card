@@ -15,13 +15,13 @@
           <img src="/app-icon.png?v=2" alt="题有据" class="h-7 w-7 shrink-0 rounded-lg shadow-[0_1px_2px_rgba(15,23,42,0.08)]" />
           <span id="siteName" class="tracking-tight text-[15px]">题有据社区</span>
         </a>
-        <nav class="order-3 flex w-full items-center gap-1 overflow-x-auto pb-0.5 text-sm sm:order-none sm:w-auto sm:pb-0" id="mainNav" aria-label="主导航">
-          <a href="#/" data-nav="discover" data-prefetch="/api/packs?sort=new&page=1" class="nav-link">发现</a>
-          <a href="#/?kind=pack" data-nav="packs" data-prefetch="/api/packs?kind=pack&sort=new&page=1" class="nav-link">精选专题</a>
-          <a href="#/?kind=single" data-nav="singles" data-prefetch="/api/packs?kind=single&sort=new&page=1" class="nav-link">好题板书</a>
-          <a href="#/posts" data-nav="posts" data-prefetch="/api/posts?" class="nav-link">教学心得</a>
-          <a href="#/upload" data-nav="upload" class="nav-link">发布</a>
-          <a href="https://tiyouju.com/" class="nav-link text-slate-400" target="_blank" rel="noopener">下载软件</a>
+        <nav class="order-3 flex w-full flex-wrap items-center justify-between gap-0.5 pb-0.5 text-[13px] sm:order-none sm:w-auto sm:justify-start sm:gap-1 sm:pb-0 sm:text-sm" id="mainNav" aria-label="主导航">
+          <a href="#/" data-nav="discover" data-prefetch="/api/packs?sort=new&page=1" class="nav-link px-2 sm:px-2.5">发现</a>
+          <a href="#/?kind=pack" data-nav="packs" data-prefetch="/api/packs?kind=pack&sort=new&page=1" class="nav-link px-2 sm:px-2.5">精选专题</a>
+          <a href="#/?kind=single" data-nav="singles" data-prefetch="/api/packs?kind=single&sort=new&page=1" class="nav-link px-2 sm:px-2.5">好题板书</a>
+          <a href="#/posts" data-nav="posts" data-prefetch="/api/posts?" class="nav-link px-2 sm:px-2.5">教学心得</a>
+          <a href="#/upload" data-nav="upload" class="nav-link px-2 sm:px-2.5">发布</a>
+          <a href="https://tiyouju.com/" class="nav-link hidden text-slate-400 sm:inline-flex" target="_blank" rel="noopener">下载软件</a>
         </nav>
         <div class="ml-auto flex shrink-0 items-center gap-2 text-sm" id="userBox"></div>
       </div>
