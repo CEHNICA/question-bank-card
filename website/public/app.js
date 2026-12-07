@@ -429,7 +429,7 @@
       if (cardPortableBtn && release.portable?.name) {
         cardPortableBtn.textContent = portableMb
           ? `下载便携版 (${portableMb})`
-          : `下载 ${release.portable.name}`;
+          : `下载便携版 (${release.tag} · .zip)`;
       }
 
       const meta = document.getElementById("releaseMeta");

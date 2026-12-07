@@ -101,6 +101,10 @@ button {
   position: sticky;
   top: 0;
   z-index: 60;
+  width: 100%;
+  max-width: 100%;
+  overflow-x: clip;
+  padding-inline: env(safe-area-inset-left, 0px) env(safe-area-inset-right, 0px);
   background: rgba(251, 253, 251, 0.94);
   backdrop-filter: blur(18px) saturate(150%);
   -webkit-backdrop-filter: blur(18px) saturate(150%);
@@ -118,8 +122,10 @@ button {
 .header-inner {
   display: flex;
   align-items: center;
+  justify-content: space-between;
   gap: 20px;
   min-height: 68px;
+  min-width: 0;
 }
 
 .brand {
@@ -129,14 +135,20 @@ button {
   font-weight: 800;
   font-size: 18px;
   letter-spacing: -0.01em;
-  flex-shrink: 0;
+  min-width: 0;
+  flex: 0 1 auto;
 }
 
 .brand img {
   width: 32px;
   height: 32px;
   border-radius: 8px;
+  flex-shrink: 0;
   box-shadow: 0 4px 14px -3px rgba(16, 185, 129, 0.38);
+}
+
+.brand-name {
+  white-space: nowrap;
 }
 
 .version-badge {
@@ -150,6 +162,8 @@ button {
   font-family: var(--font-mono);
   font-size: 11.5px;
   font-weight: 700;
+  white-space: nowrap;
+  flex-shrink: 0;
   transition: background-color 0.3s ease, color 0.3s ease, border-color 0.3s ease;
 }
 
@@ -192,12 +206,15 @@ button {
   display: flex;
   align-items: center;
   gap: 10px;
+  flex-shrink: 0;
 }
 
 .menu-toggle {
   display: none;
   width: 40px;
   height: 40px;
+  padding: 0;
+  flex-shrink: 0;
   border-radius: 10px;
   border: 1px solid var(--light-line-strong);
   background: transparent;
@@ -205,6 +222,11 @@ button {
   align-items: center;
   justify-content: center;
   cursor: pointer;
+}
+
+.menu-toggle svg {
+  display: block;
+  flex-shrink: 0;
 }
 
 .site-header.is-dark .menu-toggle {
@@ -247,6 +269,7 @@ button {
   align-items: center;
   justify-content: center;
   gap: 8px;
+  max-width: 100%;
   padding: 11px 22px;
   border-radius: 12px;
   font-size: 15px;
@@ -255,6 +278,10 @@ button {
   border: 1px solid transparent;
   transition: transform 0.2s cubic-bezier(0.22, 1, 0.36, 1), box-shadow 0.2s ease, background-color 0.2s ease, border-color 0.2s ease;
   white-space: nowrap;
+}
+
+.btn svg {
+  flex-shrink: 0;
 }
 
 .btn:hover {
@@ -405,14 +432,19 @@ button {
 }
 
 .hero-copy {
-  max-width: 880px;
+  width: 100%;
+  max-width: min(880px, 100%);
+  min-width: 0;
   margin: 0 auto;
 }
 
 .hero-kicker {
   display: inline-flex;
   align-items: center;
+  justify-content: center;
+  flex-wrap: wrap;
   gap: 9px;
+  max-width: 100%;
   margin: 0 0 24px;
   padding: 7px 16px;
   border-radius: 999px;
@@ -479,6 +511,8 @@ button {
 }
 
 .hero-cta {
+  width: 100%;
+  max-width: 100%;
   display: flex;
   flex-wrap: wrap;
   justify-content: center;
@@ -551,9 +585,10 @@ button {
 
 .studio-pane-head {
   display: flex;
+  flex-wrap: wrap;
   align-items: center;
   justify-content: space-between;
-  gap: 10px;
+  gap: 6px 10px;
   padding-bottom: 10px;
   margin-bottom: 12px;
   border-bottom: 1px solid #edf3f0;
@@ -566,6 +601,8 @@ button {
   border-radius: 999px;
   font-size: 12px;
   font-weight: 700;
+  white-space: nowrap;
+  flex-shrink: 0;
 }
 
 .studio-badge--warm {
@@ -657,8 +694,10 @@ button {
 
 .studio-card-title {
   display: inline-flex;
+  flex-wrap: wrap;
   align-items: center;
-  gap: 8px;
+  gap: 6px 8px;
+  min-width: 0;
   font-size: 14.5px;
   font-weight: 700;
   color: var(--pine-800);
@@ -670,6 +709,7 @@ button {
   border-radius: 50%;
   background: var(--emerald-600);
   display: block;
+  flex-shrink: 0;
 }
 
 .studio-card-title code {
@@ -679,6 +719,7 @@ button {
   border-radius: 6px;
   background: #edf4f1;
   color: var(--light-ink-secondary);
+  white-space: nowrap;
 }
 
 .studio-card-stem {
@@ -760,9 +801,17 @@ button {
   padding-top: 12px;
   border-top: 1px solid #edf3f0;
   display: flex;
+  flex-wrap: wrap;
   align-items: center;
   justify-content: space-between;
-  gap: 10px;
+  gap: 8px 10px;
+}
+
+.studio-card-foot > div {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
 }
 
 .studio-chip {
@@ -773,7 +822,7 @@ button {
   color: #1d544b;
   font-size: 12px;
   font-weight: 600;
-  margin-right: 6px;
+  white-space: nowrap;
 }
 
 .studio-chip--gold {
@@ -788,6 +837,8 @@ button {
   color: var(--gold-soft);
   font-size: 12px;
   font-weight: 700;
+  white-space: nowrap;
+  flex-shrink: 0;
 }
 
 .hero-float-badges {
@@ -1921,6 +1972,7 @@ button {
 .halo-showcase {
   padding: 96px 0 48px;
   scroll-margin-top: 80px;
+  overflow: hidden;
 }
 
 .halo-center {
@@ -2314,8 +2366,23 @@ button {
   .container {
     width: calc(100% - 28px);
   }
+  .header-inner {
+    gap: 10px;
+    min-height: 62px;
+  }
   .header-community-btn {
     display: none;
+  }
+  .btn {
+    white-space: normal;
+    text-align: center;
+    line-height: 1.35;
+    overflow-wrap: anywhere;
+  }
+  .header-actions .btn-sm {
+    white-space: nowrap;
+    overflow-wrap: normal;
+    flex-shrink: 0;
   }
   .hero {
     padding: 42px 0 32px;
@@ -2325,18 +2392,27 @@ button {
     padding: 6px 12px;
   }
   .hero h1 {
-    font-size: clamp(28px, 7.6vw, 40px);
+    font-size: clamp(26px, 7.2vw, 40px);
     line-height: 1.28;
   }
   .hero-pill-mark {
     padding: 1px 12px 4px;
     border-radius: 10px;
+    max-width: 100%;
   }
   .hero-sub {
     font-size: 15.5px;
   }
   .hero-cta .btn {
     width: 100%;
+    padding: 13px 16px;
+    font-size: 15px;
+  }
+  .download-actions .btn,
+  .community-banner .btn {
+    width: 100%;
+    padding: 11px 16px;
+    font-size: 14.5px;
   }
   .shot-frame--hero {
     transform: none;
@@ -2389,11 +2465,11 @@ button {
     padding: 22px 18px;
   }
   .neon-halo-ring {
-    width: 268px;
-    height: 268px;
+    width: min(244px, 66vw);
+    height: min(244px, 66vw);
   }
   .halo-center {
-    min-height: 290px;
+    min-height: 270px;
   }
   .code-box-body {
     flex-direction: column;
@@ -2403,9 +2479,17 @@ button {
     height: 44px;
     border-radius: 26px 26px 0 0;
   }
+  .lightbox {
+    padding: 12px;
+  }
+  .lightbox-bar {
+    flex-wrap: wrap;
+    gap: 10px;
+    padding: 12px 14px;
+  }
 }
 
-@media (max-width: 420px) {
+@media (max-width: 480px) {
   .container {
     width: calc(100% - 24px);
   }
@@ -2416,6 +2500,7 @@ button {
   .brand {
     gap: 6px;
     font-size: 15px;
+    overflow: hidden;
   }
   .brand img {
     width: 26px;
@@ -2454,8 +2539,28 @@ button {
   .thumb-strip {
     grid-template-columns: repeat(2, 1fr);
   }
-  .download-actions .btn {
-    width: 100%;
+  .spotlight-card,
+  .feature-card {
+    padding: 22px 18px;
+  }
+  .connect-drawer-summary {
+    padding: 18px;
+  }
+  .connect-drawer-summary strong {
+    font-size: 16.5px;
+  }
+  .connect-drawer-body {
+    padding: 0 18px 20px;
+  }
+  .connect-action-card {
+    padding: 18px 16px;
+  }
+  .halo-brand {
+    font-size: clamp(32px, 9.5vw, 44px);
+  }
+  .halo-tagline {
+    font-size: 14.5px;
+    letter-spacing: 0.08em;
   }
   .bridge-pill {
     padding: 8px 12px;
