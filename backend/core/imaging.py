@@ -638,17 +638,26 @@ def figure_batch_sheets(page_loader, candidates: list[dict], *, batch_size: int 
 
 
 def is_dark_ui_box(crop: Image.Image | None) -> bool:
-    """识别手机相册黑边、暗色工具栏等明显不属于白底试题插图的暗色候选框。"""
+    """识别手机相册黑边、暗色工具栏等明显不属于试题插图的暗色候选框。
+
+    保留黑板、深色护眼模式或视频截图中的白线/彩色几何插图，交由看图分类器进一步判断。
+    """
     if crop is None:
         return False
-    gray = crop.convert("L")
+    rgb = crop.convert("RGB")
+    gray = rgb.convert("L")
+    orig_w, orig_h = gray.size
+    if orig_w <= 0 or orig_h <= 0:
+        return False
     if max(gray.size) > 160:
+        rgb = rgb.copy()
+        rgb.thumbnail((160, 160), Image.Resampling.BILINEAR)
         gray = gray.copy()
         gray.thumbnail((160, 160), Image.Resampling.BILINEAR)
     w, h = gray.size
     if w <= 0 or h <= 0:
         return False
-    pixels = list(gray.getdata())
+    pixels = gray.tobytes()
     total = len(pixels)
     if total == 0:
         return False
@@ -665,11 +674,48 @@ def is_dark_ui_box(crop: Image.Image | None) -> bool:
             if w > 2:
                 border_vals.extend(pixels[row_off + max(0, w - 2) : row_off + w])
     border_dark_ratio = sum(1 for v in border_vals if v < 100) / max(1, len(border_vals))
-    return (
+    looks_dark = (
         (mean_luma < 35 and white_ratio < 0.12)
         or (border_dark_ratio >= 0.78 and dark_ratio >= 0.65 and white_ratio < 0.15)
         or (dark_ratio >= 0.85 and white_ratio < 0.08 and mean_luma < 95)
     )
+    if not looks_dark:
+        return False
+    # 细长横向深色条（如手机顶部状态栏、底部导航/播放器控制条）直接判为暗色 UI。
+    if (orig_w / max(1, orig_h)) >= 3.2 and mean_luma < 55:
+        return True
+    rgb_bytes = rgb.tobytes()
+    chroma_count = 0
+    for offset in range(0, len(rgb_bytes), 3):
+        r, g, b = rgb_bytes[offset], rgb_bytes[offset + 1], rgb_bytes[offset + 2]
+        if max(r, g, b) - min(r, g, b) >= 35:
+            chroma_count += 1
+    chroma_ratio = chroma_count / total
+    y_lo, y_hi = max(1, int(h * 0.15)), max(2, min(h - 1, int(h * 0.85)))
+    x_lo, x_hi = max(1, int(w * 0.05)), max(2, min(w - 1, int(w * 0.95)))
+    if y_hi > y_lo and x_hi > x_lo:
+        interior_total = (y_hi - y_lo) * (x_hi - x_lo)
+        bright_thresh = max(155, int(mean_luma) + 70)
+        interior_bright = 0
+        interior_edges = 0
+        for y in range(y_lo, y_hi):
+            row = y * w
+            for x in range(x_lo, x_hi):
+                v = pixels[row + x]
+                if v >= bright_thresh:
+                    interior_bright += 1
+                if (
+                    abs(v - pixels[row + x - 1]) >= 55
+                    or abs(v - pixels[row + x + 1]) >= 55
+                    or abs(v - pixels[row - w + x]) >= 55
+                    or abs(v - pixels[row + w + x]) >= 55
+                ):
+                    interior_edges += 1
+        interior_bright_ratio = interior_bright / interior_total
+        interior_edge_ratio = interior_edges / interior_total
+        if interior_edge_ratio >= 0.025 and (interior_bright_ratio >= 0.010 or chroma_ratio >= 0.25):
+            return False
+    return True
 
 
 def _font(size: int):

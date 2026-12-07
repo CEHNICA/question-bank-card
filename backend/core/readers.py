@@ -466,10 +466,15 @@ FIGURE_RULES = """图中蓝色框和编号标出的是候选配图。请在【�
 编号=题干（属于本题题干的印刷图）、编号=A/B/C/D/E（某个选项的印刷图）、
 编号=第N题（印刷的图，但属于别的题，例如图下印着"第14题图"）、编号=无关（手写、草图、涂画）、
 编号=表格（这是一张只有文字和数字的表格，已经按上面的规则写进题干）。
-例如：1=题干, 2=第14题, 3=无关, 4=表格。没有蓝框就写"无"。
+例如：1=题干, 2=第14题, 3=无关, 4=表格。没有蓝框且本题确实没有任何配图时才写"无"。
 数轴、几何图、立体图、统计图等只在【配图】里标为题干或 A/B/C/D/E；纯图片选项的文字标签必须留空，不得描述或重排图片内容。
-如果原卷本题有印刷的图，却没有被任何蓝框框住，在【配图】末尾加上"缺图"。
+如果原卷本题有需要保留的配图（包括几何图、阴影/着色面积图、函数图象、坐标系、数轴、立体图、统计图、流程图、示意图，无论白底还是深色/黑板/视频背景，即使题干没有写“如图”），却没有被任何蓝框框住，必须在【配图】末尾加上"缺图"（没有蓝框时直接写"缺图"）。
 几张图并排时，逐张核对图中的字母、数字标注是否与本题题干提到的点、线、数据一致；对不上的图属于别的题，写“无关”。"""
+
+UNBOXED_FIGURE_RULES = """这张图没有预先画蓝色候选框。请直接观察图片，判断本题是否带有需要保留的配图，并在【配图】里作答：
+- 只要本题带有几何图形、阴影/着色面积图、函数图象、坐标系、数轴、立体图、统计图、流程图、示意图、实物图或纯图选项（无论白底、拍照还是深色/黑板/视频截图背景，即使题干没有写“如图”），都在【配图】里写：缺图
+- 只有当本题完全是纯文字、纯公式或已写成 Markdown 表格的纯文字表、确实没有任何需要保留的配图时，才在【配图】里写：无
+- 手机状态栏、播放器按钮、标题横幅或纯手写草稿不算配图。"""
 
 OUTPUT_FORMAT = """只按下面的格式输出，不要输出别的内容：
 【内容类型】例题/练习题/教材正文/标题/不确定
@@ -492,13 +497,15 @@ MULTI_QUESTION_RULES = """这张截图里可能只有一道题，也可能并排
 
 MULTI_OUTPUT_NOTE = """有几道互相独立的题就输出几段，每段以“==== 第N题 ====”单独一行开头，N 用原卷印的题号（例如第一段开头写“==== 第1题 ====”）；原卷没印题号时，并排的题从左到右、上下排的题从上到下写 1、2、3。
 每段内部仍按下面的格式誊录；段与段之间空一行。只输出这些段落，不要解释。
-每段的【配图】只判断属于这一段题目的蓝框；别的题的图写“无关”或“第N题”。"""
+每段的【配图】按上面的规则判断属于这一段题目的配图：有蓝框时只认领属于本题的蓝框（别的题的图写“无关”或“第N题”）；若这一段题目带有配图却没有蓝框框住，必须在【配图】里写“缺图”。"""
 
 
-def transcribe_prompt(number: int, with_figures: bool, source_kind: str = "unknown") -> str:
+def transcribe_prompt(
+    number: int, with_figures: bool, source_kind: str = "unknown", *, has_candidate_boxes: bool = True
+) -> str:
     parts = [TRANSCRIBE_RULES]
     if with_figures:
-        parts.append(FIGURE_RULES)
+        parts.append(FIGURE_RULES if has_candidate_boxes else UNBOXED_FIGURE_RULES)
     parts.append(OUTPUT_FORMAT if with_figures else re.sub(r"\n?【配图】[^\n]*", "", OUTPUT_FORMAT))
     expected = {
         "example": "本地版面规则检测到“例N/例题N”起点；请核对它是否确为例题。",
@@ -509,7 +516,9 @@ def transcribe_prompt(number: int, with_figures: bool, source_kind: str = "unkno
     return "\n\n".join(parts)
 
 
-def multi_transcribe_prompt(number: int, with_figures: bool, source_kind: str = "unknown") -> str:
+def multi_transcribe_prompt(
+    number: int, with_figures: bool, source_kind: str = "unknown", *, has_candidate_boxes: bool = False
+) -> str:
     """One call for a whole screenshot that may hold several independent questions.
 
     The model numbers the questions itself.  Keeping this to one request is what
@@ -518,7 +527,7 @@ def multi_transcribe_prompt(number: int, with_figures: bool, source_kind: str = 
     """
     parts = [TRANSCRIBE_RULES, MULTI_QUESTION_RULES]
     if with_figures:
-        parts.append(FIGURE_RULES)
+        parts.append(FIGURE_RULES if has_candidate_boxes else UNBOXED_FIGURE_RULES)
     parts.append(MULTI_OUTPUT_NOTE)
     parts.append(OUTPUT_FORMAT if with_figures else re.sub(r"\n?【配图】[^\n]*", "", OUTPUT_FORMAT))
     expected = {
@@ -700,6 +709,17 @@ def strip_markdown_tables(value: str) -> tuple[str, bool]:
     return cleaned, removed
 
 
+_AFFIRMATIVE_UNBOXED_FIGURE = re.compile(r"^(?:有|有图|有配图|带图|含图|需要配图|存在配图)[。．.!！]?$")
+
+
+def _unboxed_missing_figure(figure_text: str, figures: dict[str, str]) -> bool:
+    if "缺图" in figure_text:
+        return True
+    if figures:
+        return False
+    return bool(_AFFIRMATIVE_UNBOXED_FIGURE.fullmatch(figure_text.strip()))
+
+
 def parse_reading(text: str, number: int) -> dict:
     tags = split_tags(text)
     if "题干" not in tags:
@@ -762,7 +782,7 @@ def parse_reading(text: str, number: int) -> dict:
         # 那一张（202510 答案版第 18 题：同一张图隔一会儿重读就对）。
         "unreadable": kind == "unknown" and content_kind == "unknown",
         "figures": figures,
-        "missing_figure": "缺图" in figure_text,
+        "missing_figure": _unboxed_missing_figure(figure_text, figures),
         "number_seen": int(seen[0]) if seen else None,
         "figure_descriptions": figure_descriptions,
         "unclear": "[?]" in stem or any("[?]" in v for v in options.values()),
@@ -1281,9 +1301,15 @@ def _chat_once(
 
 
 def read_question(
-    engine: Engine, image_url: str, number: int, with_figures: bool, source_kind: str = "unknown"
+    engine: Engine,
+    image_url: str,
+    number: int,
+    with_figures: bool,
+    source_kind: str = "unknown",
+    *,
+    has_candidate_boxes: bool = True,
 ) -> dict:
-    prompt = transcribe_prompt(number, with_figures, source_kind)
+    prompt = transcribe_prompt(number, with_figures, source_kind, has_candidate_boxes=has_candidate_boxes)
     last_error = ""
     for attempt in range(2):
         raw = chat(
@@ -1314,7 +1340,13 @@ def read_question(
 
 
 def read_multi_question(
-    engine: Engine, image_url: str, with_figures: bool, source_kind: str = "unknown", fallback_number: int = 1
+    engine: Engine,
+    image_url: str,
+    with_figures: bool,
+    source_kind: str = "unknown",
+    fallback_number: int = 1,
+    *,
+    has_candidate_boxes: bool = False,
 ) -> list[dict]:
     """Read a whole screenshot once and return every independent question.
 
@@ -1322,7 +1354,9 @@ def read_multi_question(
     a single-question screenshot returns a one-item list and follows the same
     path as before.
     """
-    prompt = multi_transcribe_prompt(fallback_number, with_figures, source_kind)
+    prompt = multi_transcribe_prompt(
+        fallback_number, with_figures, source_kind, has_candidate_boxes=has_candidate_boxes
+    )
     last_error = ""
     for attempt in range(2):
         raw = chat(
@@ -1431,7 +1465,8 @@ def classify_candidate_ink_prompt(count: int) -> str:
     return (
         f"下面是从同一道题范围内裁下来的 {count} 张候选图。每张图上方灰白标题条里的「图 1」「图 2」等是程序标注，不算图片内容。\n"
         "请逐张只看图片本身，判断它是「印刷」「手写」「非配图」还是「不确定」：\n"
-        "- 印刷：包含任何正式印刷的几何图、函数图象、数轴、刻度、坐标网格、印刷字母或数字、表格边框、照片等。"
+        "- 印刷：包含任何正式印刷或电子课件绘制的几何图、阴影/着色面积图、函数图象、数轴、刻度、坐标网格、印刷字母或数字、表格边框、照片等。"
+        "黑板、深色护眼模式或视频截图里的白色/彩色几何图、坐标系与函数图也属于「印刷」；"
         "印刷图上被学生用铅笔/红笔写了答案、画了辅助线或批注，仍然算「印刷」。\n"
         "- 手写：整张图都是学生手写算式、演算草稿、涂画或随手画的草图，一笔印刷内容都没有。\n"
         "- 非配图：手机状态栏、相册黑边、播放/下载/关闭按钮栏、软件界面控件、纯黑或深色遮罩色块等明显不属于试题插图的元素。\n"

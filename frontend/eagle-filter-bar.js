@@ -1030,8 +1030,8 @@
                           ],
                           throwOnError: false,
                           macros: (window.QBRender && window.QBRender.KATEX_MACROS) || {
-                            '\\parallel': '\\mathrel{/\\mkern-6mu/}',
-                            '\\nparallel': '\\mathrel{/\\mkern-6mu/\\mkern-11mu\\backslash}',
+                            '\\parallel': '\\mkern5mu/\\mkern-6mu/\\mkern5mu',
+                            '\\nparallel': '\\mkern5mu/\\mkern-6mu/\\mkern-11mu\\backslash\\mkern5mu',
                             '\\wideparen': '\\overgroup',
                             '\\overparen': '\\overgroup'
                           }

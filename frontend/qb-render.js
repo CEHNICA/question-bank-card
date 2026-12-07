@@ -619,10 +619,13 @@
   }
 
   // 国内教材与试卷把平行号印成斜的“//”；排版视图照此显示，比对仍按 ∥ 处理；
+  // 不用 \mathrel{/\mkern-6mu/}：KaTeX 会把多节点 \mathrel 排成 <mo>...<mspace/>...</mo>，
+  // HTML5 解析 innerHTML 时 <mo> 内的 <mspace/> 不自闭合，会把后面的 .katex-html 整段吞进
+  // 隐藏的 1px .katex-mathml 里导致整条公式凭空消失。改用等宽的 \mkern5mu 包裹即可。
   // 圆弧 \wideparen / \overparen 兜底映射到内置可拉伸弧线 \overgroup。
   const KATEX_MACROS = {
-    "\\parallel": "\\mathrel{/\\mkern-6mu/}",
-    "\\nparallel": "\\mathrel{/\\mkern-6mu/\\mkern-11mu\\backslash}",
+    "\\parallel": "\\mkern5mu/\\mkern-6mu/\\mkern5mu",
+    "\\nparallel": "\\mkern5mu/\\mkern-6mu/\\mkern-11mu\\backslash\\mkern5mu",
     "\\wideparen": "\\overgroup",
     "\\overparen": "\\overgroup"
   };

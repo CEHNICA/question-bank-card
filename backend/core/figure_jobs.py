@@ -9,14 +9,14 @@ import logging
 import os
 import shutil
 import threading
-import time
 from contextlib import contextmanager
 from datetime import timedelta
 
-from django.db import OperationalError, transaction
+from django.db import transaction
 from django.db.models import Case, F, IntegerField, Q, Value, When
 from django.utils import timezone
 
+from . import db_retry
 from .models import FigureJob, Paper, PublishedQuestion, Question
 
 logger = logging.getLogger("core")
@@ -31,15 +31,8 @@ _ASYNC_OVERRIDE: bool | None = None
 _ACTIVE_IDS_CACHE: contextvars.ContextVar[dict | None] = contextvars.ContextVar("_figure_jobs_active_ids", default=None)
 
 
-def _with_sqlite_retry(fn, *, attempts: int = 3):
-    for attempt in range(attempts):
-        try:
-            return fn()
-        except OperationalError as error:
-            msg = str(error).lower()
-            if ("locked" not in msg and "busy" not in msg) or attempt >= attempts - 1:
-                raise
-            time.sleep(0.25 * (attempt + 1))
+def _with_sqlite_retry(fn, *, attempts: int = 8):
+    return db_retry.run_sqlite_write(fn, attempts=attempts, atomic=False, label="figure_jobs")
 
 
 @contextmanager

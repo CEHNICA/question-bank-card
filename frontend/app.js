@@ -1764,6 +1764,7 @@ if (typeof window !== "undefined" && typeof document !== "undefined") {
   }
 
   async function openPaperContextMenu(event, paperId = state.paperId) {
+    if (typeof hideLens === "function") hideLens();
     if (!paperId) return;
     if (paperId !== state.paperId) {
       if (!(await discardEdits())) return;
@@ -1896,6 +1897,7 @@ if (typeof window !== "undefined" && typeof document !== "undefined") {
     if (changedPaper) saveReviewState();
     if (finishedUnseen.delete(id)) document.title = QBNotify.title(BASE_TITLE, finishedUnseen.size);
     if (changedPaper) {
+      if (typeof hideLens === "function") hideLens();
       cancelPendingPageOpening();
       if ($("pageDialog").open) closePageDialog();
       state.paperId = id;
@@ -1951,6 +1953,7 @@ if (typeof window !== "undefined" && typeof document !== "undefined") {
 
   async function clearPaperSelection() {
     if (!(await discardEdits())) return false;
+    if (typeof hideLens === "function") hideLens();
     saveReviewState();
     cancelPendingPageOpening();
     if ($("pageDialog").open) closePageDialog();
@@ -2930,6 +2933,7 @@ if (typeof window !== "undefined" && typeof document !== "undefined") {
   function setFilter(key) {
     teach({ type: "filter", key });
     if (state.filter === key) return;
+    if (typeof hideLens === "function") hideLens();
     state.filter = key;
     renderPaper();
     saveReviewState();
@@ -3568,11 +3572,13 @@ if (typeof window !== "undefined" && typeof document !== "undefined") {
     if (typePopover.trigger && !typePopover.inViewer && (!typePopover.trigger.isConnected || !keep.has(typePopover.questionId))) {
       closeTypePopover();
     }
+    if (lensTarget && !lensTarget.isConnected) hideLens();
     R.renderInBatches(shown, (q) => {
       const signature = questionSignature(q);
       let card = existing.get(q.id) || null;
       if (!card || (state.rendered.get(q.id) !== signature && !state.editing.has(q.id))) {
         if (typePopover.trigger && !typePopover.inViewer && typePopover.questionId === q.id) closeTypePopover();
+        if (lensTarget && card && card.contains?.(lensTarget)) hideLens();
         const fresh = renderCard(q);
         if (card) { stopWatchingCardOptions(card); card.replaceWith(fresh); } else container.append(fresh);
         card = fresh;
@@ -3597,6 +3603,7 @@ if (typeof window !== "undefined" && typeof document !== "undefined") {
     if (!q) return null;
     const card = document.querySelector(`.card[data-id="${q.id}"]`);
     if (card?.classList.contains("compact")) {
+      if (typeof hideLens === "function" && typeof lensTarget !== "undefined" && lensTarget && card.contains?.(lensTarget)) hideLens();
       state.expanded.add(q.id);
       state.rendered.delete(q.id);
       const expanded = renderCard(q);
@@ -3882,6 +3889,7 @@ if (typeof window !== "undefined" && typeof document !== "undefined") {
   function setReviewFullscreen(on) {
     const root = document.documentElement;
     if (root.classList.contains("review-fullscreen") === on) return;
+    if (typeof hideLens === "function") hideLens();
     const card = state.current !== null ? document.querySelector(`.card[data-id="${state.current}"]`) : null;
     root.classList.toggle("review-fullscreen", on);
     $("fullscreenToggle").setAttribute("aria-pressed", String(on));
@@ -4316,8 +4324,11 @@ if (typeof window !== "undefined" && typeof document !== "undefined") {
 
   const lens = $("lens");
   const LENS_ZOOM = 2.2;
+  let lensTarget = null;
 
   function hideLens() {
+    lensTarget = null;
+    if (!lens) return;
     lens.classList.remove("on");
     lens.setAttribute("aria-hidden", "true");
   }
@@ -4393,15 +4404,33 @@ if (typeof window !== "undefined" && typeof document !== "undefined") {
 
   document.addEventListener("pointermove", (event) => {
     // 放大对照已有 Ctrl+滚轮缩放；放大镜只服务普通题卡，避免两套方式叠加。
-    if (!state.lens || event.pointerType !== "mouse" || $("viewerDialog").open) { hideLens(); return; }
-    const segment = event.target.closest?.("#cards .crop-seg");
+    if (
+      !state.lens
+      || event.pointerType !== "mouse"
+      || event.buttons
+      || anyDialogOpen()
+      || settingsOverlayOpen
+      || $("paperMenu")?.open
+    ) { hideLens(); return; }
+    const segment = event.target?.closest?.("#cards .crop-seg");
     const image = segment?.querySelector("img");
-    if (!segment || !image || !image.complete || !image.naturalWidth) { hideLens(); return; }
+    if (!segment || !segment.isConnected || !image || !image.complete || !image.naturalWidth) { hideLens(); return; }
+    const segRect = segment.getBoundingClientRect();
+    if (
+      segRect.width <= 0
+      || segRect.height <= 0
+      || event.clientX < segRect.left
+      || event.clientX > segRect.right
+      || event.clientY < segRect.top
+      || event.clientY > segRect.bottom
+    ) { hideLens(); return; }
     const rect = image.getBoundingClientRect();
+    if (rect.width <= 0 || rect.height <= 0) { hideLens(); return; }
     const relX = event.clientX - rect.left;
     const relY = event.clientY - rect.top;
     const width = lens.offsetWidth;
     const height = lens.offsetHeight;
+    lensTarget = segment;
     lens.style.backgroundImage = `url("${image.currentSrc || image.src}")`;
     lens.style.backgroundSize = `${rect.width * LENS_ZOOM}px ${rect.height * LENS_ZOOM}px`;
     lens.style.backgroundPosition = `${width / 2 - relX * LENS_ZOOM}px ${height / 2 - relY * LENS_ZOOM}px`;
@@ -4415,10 +4444,26 @@ if (typeof window !== "undefined" && typeof document !== "undefined") {
     lens.style.top = `${top}px`;
     lens.classList.add("on");
     lens.setAttribute("aria-hidden", "false");
-  }, { passive: true });
+  }, { capture: true, passive: true });
   document.documentElement.addEventListener("mouseleave", hideLens);
-  document.addEventListener("pointerdown", hideLens);
+  document.addEventListener("pointerout", (event) => {
+    if (!event.relatedTarget || (lensTarget && !lensTarget.contains?.(event.relatedTarget))) hideLens();
+  }, { capture: true });
+  document.addEventListener("pointercancel", hideLens);
+  document.addEventListener("pointerdown", hideLens, { capture: true });
+  document.addEventListener("contextmenu", hideLens, { capture: true });
+  document.addEventListener("dragstart", hideLens, { capture: true });
+  document.addEventListener("dragenter", hideLens, { capture: true });
+  document.addEventListener("focusin", (event) => {
+    if (event.target?.closest?.("dialog[open], #settingsHome.is-modal-overlay, #paperMenu[open]")) hideLens();
+  }, { capture: true });
+  document.addEventListener("scroll", hideLens, { capture: true, passive: true });
   window.addEventListener("scroll", hideLens, { passive: true });
+  window.addEventListener("wheel", hideLens, { passive: true });
+  window.addEventListener("blur", hideLens);
+  window.addEventListener("resize", hideLens, { passive: true });
+  document.addEventListener("visibilitychange", () => { if (document.hidden) hideLens(); });
+  document.addEventListener("keydown", (event) => { if (event.key === "Escape") hideLens(); }, { capture: true });
 
   // ---------------------------------------------------------------- 原卷对照（大图）
 
@@ -7119,6 +7164,7 @@ if (typeof window !== "undefined" && typeof document !== "undefined") {
   }
 
   function openSettings() {
+    if (typeof hideLens === "function") hideLens();
     if (window.location.pathname !== "/settings") { void leaveFor("/settings"); return; }
     void loadFeatureSwitches();
     $("settingsLens").checked = state.lens;
@@ -7134,6 +7180,7 @@ if (typeof window !== "undefined" && typeof document !== "undefined") {
   function openSettingsOverlay({ tab = "settingsGeneral", focusAiConnect = false } = {}) {
     const home = $("settingsHome");
     if (!home) return;
+    if (typeof hideLens === "function") hideLens();
     settingsOverlayOpen = true;
     home.classList.add("is-modal-overlay");
     home.hidden = false;
@@ -7521,6 +7568,7 @@ if (typeof window !== "undefined" && typeof document !== "undefined") {
 
   function openEditorPanel(card, q, { prefill = null, regionInsert = null } = {}) {
     // 1.26.34：老师正在编辑这道题，助手别来动它。
+    if (typeof hideLens === "function") hideLens();
     reportTeacherActivity(q.id, "editing");
     if (card.querySelector(".editor")) {
       if (prefill || regionInsert) toast("先保存或取消正在编辑的内容，再填入框选识读的结果", "error");
@@ -8582,7 +8630,7 @@ if (typeof window !== "undefined" && typeof document !== "undefined") {
     showCropGuide("");
     $("allPagesPicker").open = false;
     $("pageSearchInput").value = "";
-    lens.classList.remove("on");
+    if (typeof hideLens === "function") hideLens(); else lens.classList.remove("on");
     if (window.QBOriginalLayout && ["view", "regions"].includes(mode)) {
       if (mode === "view") newUploadReadContinuations.delete(state.paperId);
       originalLayout.open(mode, q, { page: dialog.page, initialNumber, questionType, autoAdd, focusRegionIndex });

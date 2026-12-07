@@ -3,6 +3,20 @@
 这里记录源码改动；可下载安装包的版本以 [Releases](https://github.com/CEHNICA/question-bank-card/releases) 为准。
 
 
+## 3.3.6
+
+**修复单图多题直读补图与 A3 双栏挂图、暗底/彩色截图误裁、并发上传 SQLite 锁死锁、KaTeX 平行符号公式隐身及审核页放大镜残留。**
+
+- 说明：[3.3.6 更新说明](docs/release-notes-v3.3.6.md)
+
+- **单图直读、多题拆分与 A3 双栏挂图**：`pipeline.py` 新增 `_attach_split_figures()`、`_question_expects_parallel_figure()`、`_sort_boxes_reading_order()` 与 `_assign_split_card_slots()`，为单图多题直读按卡唯一挂接第 0 页 MinerU 抠图并整卷复用暗色 UI/两阶段手写过滤，单/多题路径均支持 4 图选择题自动映射 `A/B/C/D` 槽位；补齐 `FLAG_PARALLEL_FIGURE_PENDING` 轮询衔接与 `ahead` 线程在视觉拆分期间完成的竞态处理；新增 `_split_single_two_column_item()` 与 `_is_unsplit_column_panel()` 防止 A3 双栏被横切或未拆分整栏题卡抢图；`readers.py` 新增 `UNBOXED_FIGURE_RULES` / `has_candidate_boxes` 与 `_unboxed_missing_figure()` 对齐无框提示词，扩展 `_PARALLEL_FIGURE_VISUAL_CUE` 并优化截图状态栏裁剪。
+- **暗底/低对比度图保护**：`photos.py` 的 `find_page_quad()` 新增亮度与内外对比度守卫防止误做透视裁剪；`imaging.py` 优化 `is_dark_ui_box()` 保留黑板/深色模式清晰数学配图同时继续过滤纯黑边与细长状态栏；`readers.py` 墨迹分类明确暗底数学图为 `印刷`。
+- **并发上传 SQLite 写重试**：新增 `backend/core/db_retry.py`（`is_sqlite_lock_error()`、`run_sqlite_write()` 抖动指数退避），覆盖 `intake.py`、`views.py`、`pipeline.py` 与 `figure_jobs.py` 写事务，且 `prepare_auto()` 不再吞掉 `OperationalError` 误降级手工模式。
+- **KaTeX `\parallel` / `\nparallel` 渲染修复**：`qb-render.js`、`eagle/workbench.js`、`eagle-filter-bar.js`、`library_export.py` 改用 `\mkern5mu/\mkern-6mu/\mkern5mu` 系列宏，规避 HTML5 `innerHTML` 解析 `<mo><mspace/>` 吞掉 `.katex-html` 导致整段公式隐身（`width: 0`）。
+- **审核页放大镜残留修复**：`frontend/app.js` 跟踪 `lensTarget` 并在页面/弹窗/筛选切换、卡片重渲染替换及滚动/滚轮/失焦/移出/`Escape` 等事件中统一 `hideLens()`；`frontend/styles.css` 为 `.lens` 补充 `visibility` 切换。
+- **新增回归测试**：新增 `test_stress_regressions.py`、`test_lens_dismiss.js`、`test_parallel_katex_render.js`，并扩充 `test_photos.py`、`test_figure_ink_classification.py`、`test_background_figure_refresh.js`。
+
+
 ## 3.3.5
 
 **修复应用内自动更新遭遇 123 云盘跳转报错「更新地址不是 tiyouju.com。」、重制全端透明圆角图标消除桌面白边，并完善发版流水线 UTF-8 输出与镜像预热。**

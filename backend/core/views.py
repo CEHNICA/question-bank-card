@@ -37,6 +37,7 @@ from . import (
     continue_ai_cut,
     credential_settings,
     cut_guard,
+    db_retry,
     demo,
     features,
     figure_ink,
@@ -1586,7 +1587,8 @@ def papers(request):
     try:
         staged.replace(folder)
         paper.source_path = str(folder / target.name)
-        with transaction.atomic():
+
+        def _persist_upload():
             paper.save()
             if (
                 mode == "mineru"
@@ -1600,6 +1602,8 @@ def papers(request):
                         for chunk in import_planning.plan_pdf_chunks(len(paper.pages), chunk_limit)
                     ]
                 )
+
+        db_retry.run_sqlite_write(_persist_upload, label="upload_paper")
     except Exception:
         if folder.exists() and not staged.exists():
             try:
@@ -1697,7 +1701,7 @@ def _upload_photos(
     order, basis = photos.initial_order(files)
     paper.photos = {"files": files, "enhance": enhance, "order": order, "basis": basis, "check": "", "notes": []}
     paper.source_path = str(folder / files[0]["file"])
-    paper.save()
+    db_retry.run_sqlite_write(lambda: paper.save(), atomic=False, label="upload_photos_create")
     if parse_mode != "mineru":
         try:
             if parse_mode == "auto":
@@ -1711,7 +1715,11 @@ def _upload_photos(
                 intake.prepare(paper, parse_mode)
         except Exception as exc:
             paper.status, paper.error = Paper.Status.FAILED, f"照片本地准备失败（{type(exc).__name__}），原照片已保留。"
-            paper.save(update_fields=["status", "error", "updated_at"])
+            db_retry.run_sqlite_write(
+                lambda: paper.save(update_fields=["status", "error", "updated_at"]),
+                atomic=False,
+                label="upload_photos_fail",
+            )
     return JsonResponse({"paper": paper_json(paper)}, status=201)
 
 

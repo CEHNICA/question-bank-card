@@ -8,11 +8,11 @@ from dataclasses import asdict, is_dataclass
 from pathlib import Path
 
 from django.conf import settings
-from django.db import transaction
+from django.db import OperationalError, transaction
 from django.utils import timezone
 from PIL import Image
 
-from . import cuts, features, figure_policy, imaging, native_pdf, qtypes, segment, source_images, tables, word
+from . import cuts, db_retry, features, figure_policy, imaging, native_pdf, qtypes, segment, source_images, tables, word
 from .models import Block, Paper, Question, QuestionGroup, RegionRead
 
 MODES = {"auto", "manual", "native", "mineru"}
@@ -477,13 +477,15 @@ def prepare(paper: Paper, mode: str) -> Paper:
                 fallback_reason=MULTI_PAPER_MANUAL_REASON,
             )
             plan["pages"] = [{**page, "mode": "manual"} for page in plan["pages"]]
-    with transaction.atomic():
+
+    def _commit_prepare() -> None:
         locked = Paper.objects.select_for_update().get(pk=paper.pk)
         # The intake path is for a new file. Re-preparing an existing task
         # must use select_manual below, never discard blocks or manual cards.
         if locked.questions.exists() or locked.blocks.exists():
             raise ValueError("已有题卡或解析结果，请选择转手工；现有成果不会重新覆盖。")
-        paper.processing_plan = plan
+        plan_copy = deepcopy(plan)
+        paper.processing_plan = plan_copy
         paper.status, paper.error = Paper.Status.READY, ""
         paper.save(update_fields=["processing_plan", "render_path", "pages", "status", "error", "updated_at"])
         group = QuestionGroup.objects.create(
@@ -497,17 +499,17 @@ def prepare(paper: Paper, mode: str) -> Paper:
         )
         if extracted["blocks"]:
             Block.objects.bulk_create([Block(paper=paper, **block) for block in extracted["blocks"]], batch_size=300)
-        if extracted["blocks"] and plan["mode"] == "native" and not plan.get("scan_only"):
+        if extracted["blocks"] and plan_copy["mode"] == "native" and not plan_copy.get("scan_only"):
             # Pure segmentation: gap location and cloud reading are deliberately
             # not called. A scan page remains available for manual completion.
-            usable = {p["page_idx"] for p in plan["pages"] if p["mode"] == "native"}
+            usable = {p["page_idx"] for p in plan_copy["pages"] if p["mode"] == "native"}
             result = segment.segment(paper.pages, [b for b in extracted["blocks"] if b["page_idx"] in usable])
             items = result.get("questions", [])
-            snap_note = _snap_native_cuts(paper, items, result.get("layout"), plan)
+            snap_note = _snap_native_cuts(paper, items, result.get("layout"), plan_copy)
             diagnostics, segmentation_flags, messages = _native_segmentation_review(result, extracted["blocks"])
             if snap_note is not None:
                 diagnostics.append(snap_note)
-            plan["warnings"] = list(dict.fromkeys([*(plan.get("warnings") or []), *messages]))
+            plan_copy["warnings"] = list(dict.fromkeys([*(plan_copy.get("warnings") or []), *messages]))
             created_numbers = set()
             for index, item in enumerate(items):
                 if Question.all_objects.filter(paper=paper, group=group, number=item["number"]).exists():
@@ -524,7 +526,7 @@ def prepare(paper: Paper, mode: str) -> Paper:
                     # checking its output regions cannot reveal a skipped scan
                     # continuation. A question before that boundary is manual.
                     warning = f"第 {item['number']} 题后方有无法读取的页面，未自动截成不完整题卡；请手工框出全部续页。"
-                    plan["warnings"].append(warning)
+                    plan_copy["warnings"].append(warning)
                     diagnostics.append(
                         {
                             "code": "unreadable_continuation",
@@ -539,7 +541,7 @@ def prepare(paper: Paper, mode: str) -> Paper:
                     warning = (
                         f"第 {item['number']} 题的范围包含无法读取的页面，未自动截成不完整题卡；请手工框出全部续页。"
                     )
-                    plan["warnings"].append(warning)
+                    plan_copy["warnings"].append(warning)
                     diagnostics.append(
                         {
                             "code": "unreadable_continuation",
@@ -573,12 +575,14 @@ def prepare(paper: Paper, mode: str) -> Paper:
                 created_numbers.add(item["number"])
             for diagnostic in diagnostics:
                 diagnostic["question_created"] = diagnostic.get("question_number") in created_numbers
-            plan["segmentation_diagnostics"] = diagnostics
-            plan["warnings"] = list(dict.fromkeys(plan["warnings"]))
+            plan_copy["segmentation_diagnostics"] = diagnostics
+            plan_copy["warnings"] = list(dict.fromkeys(plan_copy["warnings"]))
             paper.total = paper.questions.count()
             paper.progress = paper.total
-            paper.processing_plan = plan
+            paper.processing_plan = plan_copy
             paper.save(update_fields=["total", "progress", "processing_plan", "updated_at"])
+
+    db_retry.run_sqlite_write(_commit_prepare, label="intake_prepare")
     return paper
 
 
@@ -597,7 +601,7 @@ def prepare_auto(
 
     try:
         prepare(paper, "native")
-    except word.WordConversionError:
+    except (word.WordConversionError, OperationalError):
         raise
     except Exception:
         # A damaged text layer or failed segmentation must not make a valid
@@ -607,25 +611,26 @@ def prepare_auto(
             paper = select_manual(paper)
         else:
             prepare(paper, "manual")
-    with transaction.atomic():
-        paper = Paper.objects.select_for_update().get(pk=paper.pk)
-        plan = deepcopy(paper.processing_plan or {})
+
+    def _commit_auto() -> tuple[Paper, dict]:
+        locked = Paper.objects.select_for_update().get(pk=paper.pk)
+        plan = deepcopy(locked.processing_plan or {})
         plan.update(requested_mode="auto", cloud_authorized=bool(allow_cloud), auto_fallback=True)
         single_image = bool(
             allow_cloud
             and vision_ready
-            and paper.kind == "image"
-            and len(paper.pages or []) == 1
+            and locked.kind == "image"
+            and len(locked.pages or []) == 1
             and not plan.get("cut_only")
             and not plan.get("scan_only")
         )
-        if paper.questions.exists():
+        if locked.questions.exists():
             plan["fallback_reason"] = (
                 "已从 Word 原件直接提取题面、公式、配图与答案解析，请对照原卷核对。"
                 if plan.get("word_direct")
                 else "已从本地文字层准备题卡，请对照原卷核对；未切出的页面可手工补充。"
             )
-        elif plan.get("scan_only") and paper.blocks.exists():
+        elif plan.get("scan_only") and locked.blocks.exists():
             # scan_only 模式提取完本地版面块后直接停留 READY，由外部助手自主探查并切题。
             plan["mode"] = "native"
             plan["fallback_reason"] = "已提取本地文字与版面块（scan_only），等待助手探查与切题。"
@@ -640,19 +645,19 @@ def prepare_auto(
             plan["fallback_reason"] = (
                 "单张图片先整图识读；MinerU 后台补原图。" if cloud_ready else "未配 MinerU，先用整张图片识读。"
             )
-            group = paper.question_groups.order_by("sequence", "id").first()
+            group = locked.question_groups.order_by("sequence", "id").first()
             if group is None:
                 group = QuestionGroup.objects.create(
-                    paper=paper,
-                    title=paper.display_name,
-                    kind=QuestionGroup.Kind.EXAM if paper.material_type == "exam" else QuestionGroup.Kind.OTHER,
+                    paper=locked,
+                    title=locked.display_name,
+                    kind=QuestionGroup.Kind.EXAM if locked.material_type == "exam" else QuestionGroup.Kind.OTHER,
                     sequence=0,
                     page_start=1,
                     page_end=1,
                     metadata={"pages": [0], "source": "single_image"},
                 )
             Question.objects.create(
-                paper=paper,
+                paper=locked,
                 group=group,
                 number=1,
                 section="",
@@ -665,15 +670,15 @@ def prepare_auto(
                 state=Question.State.WAITING,
                 flags=["单张图片直连看图识读（未经过版面切题），请对照原图核对。"],
             )
-            paper.status = Paper.Status.READING
-            paper.total = 1
-            paper.progress = 0
+            locked.status = Paper.Status.READING
+            locked.total = 1
+            locked.progress = 0
         elif allow_cloud and cloud_ready:
             plan.update(mode="mineru", revision=int(plan.get("revision", 0)) + 1)
             plan.pop("mineru_stopped", None)
             plan.pop("fallback_auto_manual", None)
             plan["fallback_reason"] = "本地文字层没有可靠题卡，按本次授权尝试已配置的 MinerU。"
-            paper.status = Paper.Status.QUEUED
+            locked.status = Paper.Status.QUEUED
         else:
             plan["mode"] = "manual"
             if plan.get("native_book_fallback"):
@@ -683,7 +688,7 @@ def prepare_auto(
             else:
                 # 1.12.7：照片本来就没有文字层，说「本地文字层没有可靠题卡」像是在说
                 # 老师的材料坏了。材料性质（没文字层）和能力问题（本机切不出题）分开说。
-                if paper.kind == "image":
+                if locked.kind == "image":
                     plan["fallback_reason"] = (
                         "这份资料是照片，本机没有可用的文字层来切题，已保留原页供手工切题。"
                         if not allow_cloud
@@ -696,8 +701,11 @@ def prepare_auto(
                         else "当前自动解析服务未就绪，已保留原页供手工切题。"
                     )
             plan["pages"] = [{**page, "mode": "manual"} for page in plan.get("pages", [])]
-        paper.processing_plan = plan
-        paper.save(update_fields=["processing_plan", "status", "total", "progress", "updated_at"])
+        locked.processing_plan = plan
+        locked.save(update_fields=["processing_plan", "status", "total", "progress", "updated_at"])
+        return locked, plan
+
+    paper, plan = db_retry.run_sqlite_write(_commit_auto, label="intake_prepare_auto")
     # 1.25.36：书 / 讲义「保留原页、不自动切题」是预期结果，不该记成失败。
     # 它本来就等着人一题一题框；标成「处理失败」只会让人以为文件有问题。
     book_kept_manual = bool(plan.get("native_book_fallback"))
@@ -721,7 +729,8 @@ def fallback_manual(paper: Paper, revision: int, reason: str) -> bool:
         return False
     if not current.pages:
         prepare(current, "manual")
-        with transaction.atomic():
+
+        def _commit_after_manual() -> bool:
             locked = Paper.objects.select_for_update().filter(pk=paper.pk).first()
             if locked is None or int((locked.processing_plan or {}).get("revision", 0)) != revision + 1:
                 return False
@@ -730,9 +739,14 @@ def fallback_manual(paper: Paper, revision: int, reason: str) -> bool:
             plan.pop("mineru_stopped", None)
             locked.processing_plan = plan
             locked.save(update_fields=["processing_plan", "updated_at"])
+            return True
+
+        if not db_retry.run_sqlite_write(_commit_after_manual, label="fallback_manual_pages"):
+            return False
         paper.refresh_from_db()
         return True
-    with transaction.atomic():
+
+    def _commit_fallback() -> bool:
         locked = Paper.objects.select_for_update().filter(pk=paper.pk).first()
         if locked is None or int((locked.processing_plan or {}).get("revision", 0)) != revision:
             return False
@@ -743,6 +757,10 @@ def fallback_manual(paper: Paper, revision: int, reason: str) -> bool:
         plan.pop("mineru_stopped", None)
         locked.processing_plan = plan
         locked.save(update_fields=["processing_plan", "updated_at"])
+        return True
+
+    if not db_retry.run_sqlite_write(_commit_fallback, label="fallback_manual"):
+        return False
     paper.refresh_from_db()
     return True
 
@@ -822,12 +840,15 @@ def _ensure_manual_group(paper: Paper) -> None:
 
 def select_manual(paper: Paper, selected_pages: list[int] | None = None) -> Paper:
     """Stop automatic work for a page or task while retaining every draft."""
-    with transaction.atomic():
-        paper = Paper.objects.select_for_update().get(pk=paper.pk)
-        pages = list(range(len(paper.pages))) if selected_pages is None else selected_pages
-        if not pages or any(type(p) is not int or not 0 <= p < len(paper.pages) for p in pages):
+
+    def _commit() -> Paper:
+        locked = Paper.objects.select_for_update().get(pk=paper.pk)
+        pages = list(range(len(locked.pages))) if selected_pages is None else selected_pages
+        if not pages or any(type(p) is not int or not 0 <= p < len(locked.pages) for p in pages):
             raise ValueError("页面范围不正确")
-        return _select_manual_locked(paper, pages, whole=selected_pages is None, user_stopped=selected_pages is None)
+        return _select_manual_locked(locked, pages, whole=selected_pages is None, user_stopped=selected_pages is None)
+
+    return db_retry.run_sqlite_write(_commit, label="select_manual")
 
 
 class ManualSwitchConflict(ValueError):

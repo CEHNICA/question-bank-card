@@ -172,6 +172,17 @@ def find_page_quad(image: Image.Image) -> list[tuple[float, float]] | None:
     width, height = small.size
     if len(region) < 0.2 * width * height:
         return None
+    # 纸张必须真的比背景亮且本身接近浅色纸面；暗色视频/黑板截图的微弱光晕或浅灰界面底色不算纸张。
+    small_pixels = small.tobytes()
+    region_sum = sum(small_pixels[y * width + x] for x, y in region)
+    total_sum = sum(small_pixels)
+    outside_count = width * height - len(region)
+    if outside_count <= 0:
+        return None
+    region_mean = region_sum / len(region)
+    outside_mean = (total_sum - region_sum) / outside_count
+    if region_mean < 140.0 or (region_mean - outside_mean) < 45.0:
+        return None
     corners = [
         min(region, key=lambda p: p[0] + p[1]),  # 左上
         max(region, key=lambda p: p[0] - p[1]),  # 右上

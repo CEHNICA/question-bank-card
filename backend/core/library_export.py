@@ -1282,7 +1282,7 @@ window.__qbPictureStatus = {ready:false};
       katex.render(item.latex, node, {
         displayMode: false, throwOnError: true, strict: 'ignore', trust: false,
         maxSize: 10, maxExpand: 1000,
-        macros: {"\\parallel":"\\mathrel{/\\mkern-6mu/}","\\nparallel":"\\mathrel{/\\mkern-6mu/\\mkern-11mu\\backslash}","\\wideparen":"\\overgroup","\\overparen":"\\overgroup"}
+        macros: {"\\parallel":"\\mkern5mu/\\mkern-6mu/\\mkern5mu","\\nparallel":"\\mkern5mu/\\mkern-6mu/\\mkern-11mu\\backslash\\mkern5mu","\\wideparen":"\\overgroup","\\overparen":"\\overgroup"}
       });
       return node;
     }));

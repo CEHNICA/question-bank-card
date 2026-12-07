@@ -432,6 +432,17 @@ class ImageTests(SimpleTestCase):
         cut = on_desk(text_page(), [(200, -200), (1600, -150), (1650, 2100), (150, 2150)])
         self.assertIsNone(photos.find_page_quad(cut))
 
+    def test_not_straightened_on_dark_vignette_or_low_contrast_ui_screenshot(self):
+        # 深青绿视频截图中心略亮、四周略暗：不能误当成桌面上的白纸裁切拉正
+        dark_slide = Image.new("RGB", (660, 780), (22, 68, 66))
+        ImageDraw.Draw(dark_slide).rectangle((140, 90, 520, 690), fill=(35, 112, 108))
+        self.assertIsNone(photos.find_page_quad(dark_slide))
+
+        # 白卡片嵌在浅灰软件界面里：亮暗对比弱，也不应误触发透视裁切
+        light_ui = Image.new("RGB", (800, 1000), (235, 237, 240))
+        ImageDraw.Draw(light_ui).rectangle((60, 80, 740, 920), fill=(255, 255, 255))
+        self.assertIsNone(photos.find_page_quad(light_ui))
+
     def test_enhance_brightens_dark_uneven_paper_and_keeps_text(self):
         page = text_page().convert("L")
         shade = Image.linear_gradient("L").resize(page.size).point(lambda v: 90 + v // 3)  # 发暗且一边更暗
@@ -1312,3 +1323,122 @@ class PhotoPaperTests(TestCase):
         self.assertGreater(q.regions[0]["bbox"][1], 350.0)
         self.assertEqual(len(q.figure_candidates), 1)
         self.assertEqual(q.figure_candidates[0]["bbox"], [250.0, 540.0, 750.0, 820.0])
+
+    def test_unboxed_multi_prompt_and_parser_detect_figures_without_blue_boxes(self):
+        unboxed = readers.multi_transcribe_prompt(1, with_figures=True, has_candidate_boxes=False)
+        self.assertIn("没有预先画蓝色候选框", unboxed)
+        self.assertNotIn('没有蓝框就写"无"', unboxed)
+        self.assertIn("缺图", unboxed)
+
+        boxed = readers.multi_transcribe_prompt(1, with_figures=True, has_candidate_boxes=True)
+        self.assertIn("图中蓝色框和编号标出的是候选配图", boxed)
+        self.assertNotIn('没有蓝框就写"无"', boxed)
+
+        for tag_value, expected in [
+            ("缺图", True),
+            ("有图", True),
+            ("有配图", True),
+            ("无", False),
+            ("无配图", False),
+            ("没有图", False),
+        ]:
+            parsed = readers.parse_reading(
+                f"【内容类型】练习题\n【题号】1\n【题型】解答题\n【题干】\n求蓝色面积？\n【配图】{tag_value}", 1
+            )
+            self.assertEqual(parsed["missing_figure"], expected, tag_value)
+
+    def test_single_image_dark_bg_colored_area_keeps_async_mineru_and_refreshes_both_sides(self):
+        from . import figure_jobs
+        from .models import FigureJob
+
+        # 竖屏手机截图：顶部纯黑状态栏 + 深青绿背景奥数题（白线几何图 + 蓝色阴影），题干不含「如图」
+        img = Image.new("RGB", (1080, 2200), (15, 70, 68))
+        draw = ImageDraw.Draw(img)
+        draw.rectangle((0, 0, 1080, 220), fill=(10, 10, 12))
+        draw.text((40, 35), "17:38  5G", fill=(235, 235, 235))
+        draw.polygon([(220, 1650), (540, 1650), (540, 1220)], fill=(45, 138, 228), outline=(245, 245, 245), width=5)
+        draw.polygon([(220, 1650), (860, 1650), (540, 1020)], outline=(245, 245, 245), width=5)
+        buf = io.BytesIO()
+        img.save(buf, format="PNG")
+
+        with mock.patch.dict("os.environ", {"MINERU_TOKEN": "t", "MINIMAX_API_KEY": "k"}):
+            res = self.upload({"Screenshot_phone.png": buf.getvalue()}, enhance="0", parse_mode="auto", allow_cloud="1")
+        self.assertEqual(res.status_code, 201, res.content)
+        paper = Paper.objects.get(pk=res.json()["paper"]["id"])
+        self.assertEqual(paper.processing_plan["mode"], "vision_direct")
+
+        q = paper.questions.get()
+        q.stem = "小学奥数题\n\n$AB = AC$，$CD = 15$，$EC = 10$，求蓝色面积？\n\n已知三角形 $ABC$ 是等腰直角三角形"
+        q.state = Question.State.GREEN
+        q.read_a = {"stem": q.stem, "missing_figure": False, "figures": {}, "figure_descriptions": []}
+        q.save()
+
+        blocks = [
+            {"type": "text", "page_idx": 0, "bbox": [30.0, 15.0, 220.0, 48.0], "text": "17:38"},
+            {"type": "text", "page_idx": 0, "bbox": [780.0, 15.0, 960.0, 48.0], "text": "98%"},
+            {"type": "image", "page_idx": 0, "bbox": [0.0, 0.0, 1000.0, 95.0]},
+            {"type": "text", "page_idx": 0, "bbox": [60.0, 220.0, 940.0, 380.0], "text": "AB=AC, CD=15, 求蓝色面积？"},
+            {"type": "image", "page_idx": 0, "bbox": [160.0, 440.0, 840.0, 790.0]},
+        ]
+
+        class Ahead:
+            def __init__(self, rev):
+                self.revision = rev
+                self.cancelled = False
+                self.calls = 0
+                self.thread = type("Thread", (), {"is_alive": staticmethod(lambda: self.calls < 2)})()
+
+            def cancel(self):
+                self.cancelled = True
+
+            def wait(self, timeout=None, **kwargs):
+                self.calls += 1
+                return None if self.calls == 1 else blocks
+
+        ahead = Ahead(int((paper.processing_plan or {}).get("revision", 0)))
+        with figure_jobs.async_mode(True):
+            pipeline.attach_parallel_figures(paper, ahead)
+        self.assertFalse(ahead.cancelled, "含蓝色面积等视觉提示的单图不能提前取消后台 MinerU")
+        job = FigureJob.objects.get(paper=paper, kind=FigureJob.Kind.MINERU_FOLLOWUP)
+        self.assertEqual(job.status, FigureJob.Status.QUEUED)
+
+        with (
+            mock.patch.object(
+                pipeline, "request_extract_file_from_pool", side_effect=AssertionError("must reuse ahead")
+            ),
+            mock.patch.object(pipeline.readers, "primary_engine", return_value=None),
+        ):
+            figure_jobs.process_pending()
+
+        job.refresh_from_db()
+        self.assertEqual(job.status, FigureJob.Status.DONE)
+        q.refresh_from_db()
+        # 右侧：暗底几何图必须保留并挂上，顶部纯黑状态栏图块被滤掉
+        self.assertEqual(len(q.figures), 1)
+        self.assertEqual(q.figures[0]["bbox"], [160.0, 440.0, 840.0, 790.0])
+        # 左侧：收窄后的题目范围必须剔除顶部 17:38 / 98% 状态栏，只框出题干与几何图
+        self.assertEqual(len(q.regions), 1)
+        self.assertGreater(q.regions[0]["bbox"][1], 180.0)
+        self.assertLess(q.regions[0]["bbox"][3], 850.0)
+
+    def test_attach_parallel_blocks_preserves_blocked_missing_when_all_boxes_excluded(self):
+        img = Image.new("RGB", (900, 1200), "white")
+        draw = ImageDraw.Draw(img)
+        draw.rectangle((0, 0, 900, 320), fill=(10, 10, 12))
+        buf = io.BytesIO()
+        img.save(buf, format="PNG")
+        with mock.patch.dict("os.environ", {"MINERU_TOKEN": "t", "MINIMAX_API_KEY": "k"}):
+            res = self.upload({"phone_only_dark.png": buf.getvalue()}, enhance="0", parse_mode="auto", allow_cloud="1")
+        paper = Paper.objects.get(pk=res.json()["paper"]["id"])
+        q = paper.questions.get()
+        q.stem = "求蓝色面积？"
+        q.read_a = {"stem": q.stem, "missing_figure": True, "figures": {}, "figure_descriptions": []}
+        q.state = Question.State.YELLOW
+        q.save()
+
+        blocks = [{"type": "image", "page_idx": 0, "bbox": [0.0, 0.0, 1000.0, 240.0]}]
+        attached = pipeline._attach_parallel_blocks(q.pk, blocks, vision_authorized=False)
+        self.assertFalse(attached)
+        q.refresh_from_db()
+        self.assertEqual(q.figures, [])
+        self.assertEqual(q.figure_review.get("status"), "blocked_missing")

@@ -162,5 +162,29 @@ async function refreshWith(question) {
   assert.ok(!collectButtons(uiCtx.figureReviewPanel(unauthQ)).includes("自动补图 (MinerU)"));
   assert.ok(!collectButtons(uiCtx.figureReviewPanel(pendingMineruQ)).includes("自动补图 (MinerU)"));
 
+  // 3. 后台 MinerU 完成后同时更新左侧 regions 与右侧 figures 时，题卡签名必须变化并触发重绘。
+  const sigStart = app.indexOf("  const questionJsonCache = new WeakMap();");
+  const sigEnd = app.indexOf("  function renderCards(");
+  assert.ok(sigStart >= 0 && sigEnd > sigStart, "could not slice questionSignature");
+  const sigCtx = { state: { expanded: new Set(), paper: { pages_version: "v1" } } };
+  vm.runInNewContext(app.slice(sigStart, sigEnd), sigCtx);
+  const beforeCard = {
+    id: 21,
+    regions: [{ page_idx: 0, bbox: [0, 0, 1000, 1000] }],
+    figures: [],
+    parallel_figure_pending: true,
+  };
+  const afterBothSides = {
+    id: 21,
+    regions: [{ page_idx: 0, bbox: [40, 200, 960, 810] }],
+    figures: [{ slot: "stem", page_idx: 0, bbox: [160, 440, 840, 790], source: "mineru_parallel" }],
+    parallel_figure_pending: false,
+  };
+  assert.notEqual(
+    sigCtx.questionSignature(beforeCard),
+    sigCtx.questionSignature(afterBothSides),
+    "左侧范围收窄与右侧配图挂载后签名必须变化以刷新左右两侧"
+  );
+
   console.log("background figure refresh: OK");
 })().catch((error) => { console.error(error); process.exitCode = 1; });
