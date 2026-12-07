@@ -169,8 +169,7 @@ class FigureFileUsesTheRelaxedCropTests(TransactionTestCase):
         self.assertNotIn(f"v={auto_digest}", url)
         self.assertEqual(library.figure_identity({**saved_fig, "source": "auto"}), library.figure_identity(saved_fig))
         self.assertNotEqual(
-            library.figure_cache_digest({**saved_fig, "source": "auto"}, 10),
-            library.figure_cache_digest(saved_fig, 10),
+            library.figure_cache_digest({**saved_fig, "source": "auto"}, 10), library.figure_cache_digest(saved_fig, 10)
         )
 
         served = self.client.get(url)

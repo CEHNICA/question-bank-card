@@ -5957,9 +5957,7 @@ def _apply_reading_fields(question: Question, fields: dict) -> None:
         fields["figure_review"] = stored_or_derived_review(question)
     if fields.get("state") in {Question.State.GREEN, Question.State.YELLOW}:
         kind = fields.get("question_type", question.question_type)
-        fields["flags"] = qtypes.resolved_flags(
-            fields.get("flags", []), kind, confirmed=bool(question.type_locked)
-        )
+        fields["flags"] = qtypes.resolved_flags(fields.get("flags", []), kind, confirmed=bool(question.type_locked))
         fields["state"] = Question.State.YELLOW if fields["flags"] else Question.State.GREEN
     for key, value in fields.items():
         setattr(question, key, value)

@@ -1039,12 +1039,13 @@ def rename_paper(paper: Paper, name: str) -> tuple[Paper, bool]:
             publication.content_hash = new_hash
             publication.search_text = _search_text(content, publication.extras)
         if publications:
-            from . import library_fts
+            from . import library_fts, library_similarity
 
             PublishedQuestion.objects.bulk_update(
                 publications, ["source_filename", "content", "content_hash", "search_text"]
             )
             library_fts.upsert_publications(publications)
+            transaction.on_commit(library_similarity.bump_similarity_revision)
     return paper, True
 
 

@@ -16,7 +16,6 @@ from collections import Counter, defaultdict
 from copy import deepcopy
 from dataclasses import dataclass
 from difflib import SequenceMatcher
-from functools import lru_cache
 from itertools import islice
 from pathlib import Path
 from typing import Any
@@ -40,6 +39,7 @@ VARIANT_SKELETON_THRESHOLD = 0.78
 MIN_COMPARE_LEN = 6
 MIN_VARIANT_LEN = 8
 MAX_REVIEW_MATCHES = 3
+MAX_VARIANT_SUGGESTIONS = 80
 
 _PREFIX_TYPE_RE = re.compile(
     r"^\s*(?:[（(\[【]\s*(?:多选题?|单选题?|不定项|填空题?|判断题?|解答题?|计算题?|证明题?)\s*[）)\]】]\s*)+"
@@ -57,6 +57,7 @@ _DOC_CACHE: dict[tuple[str, str, str, str], _IndexedDoc | None] = {}
 class _CandidateIndex:
     trigrams: dict[str, list[str]]
     exact: dict[str, list[str]]
+    skel_exacts: dict[str, list[str]]
 
 
 _INV_CACHE: tuple[tuple[tuple[str, str, str, str], ...], dict[str, _IndexedDoc], _CandidateIndex] | None = None
@@ -279,58 +280,123 @@ def _indexed_library() -> tuple[dict[str, _IndexedDoc], _CandidateIndex]:
     """Reuse the index without fetching question bodies when its signature still matches."""
     global _INV_CACHE
     live = PublishedQuestion.objects.filter(status=PublishedQuestion.Status.PUBLISHED).order_by("id")
-    signature_fields = ("id", "content_hash", "tags_text", "extras")
+    row_fields = (
+        "id",
+        "content_hash",
+        "tags_text",
+        "extras",
+        "question_id",
+        "paper_id",
+        "source_filename",
+        "number",
+        "question_type",
+        "content",
+    )
 
-    def signature_item(pub_id, content_hash, tags_text, extras):
-        solution = extras.get("solution_id") if isinstance(extras, dict) else None
+    def key_from_parts(pub_id, content_hash, tags_text, solution) -> tuple[str, str, str, str]:
         return str(pub_id), str(content_hash or ""), str(tags_text or ""), str(solution or "")
+
+    def key_from_row(row) -> tuple[str, str, str, str]:
+        extras = row[3] if isinstance(row[3], dict) else {}
+        return key_from_parts(row[0], row[1], row[2], extras.get("solution_id"))
+
+    def build_doc(row, cache_key: tuple[str, str, str, str]) -> _IndexedDoc | None:
+        _, _, _, extras, question_id, paper_id, source_filename, number, question_type, content = row
+        return _build_indexed_doc_from_parts(
+            pub_id=cache_key[0],
+            question_id=question_id,
+            paper_id=str(paper_id) if paper_id else "",
+            source_filename=str(source_filename or ""),
+            number=number,
+            question_type=str(question_type or "unknown"),
+            content=content if isinstance(content, dict) else {},
+            extras=extras if isinstance(extras, dict) else {},
+        )
 
     with _INDEX_LOCK:
         cached = _INV_CACHE
+    signature_list: list[tuple[str, str, str, str]] | None = None
+    missing_ids: list[str] | None = None
     if cached is not None:
-        keys = live.values_list(*signature_fields).iterator(chunk_size=256)
-        if tuple(signature_item(*key) for key in keys) == cached[0]:
-            return cached[1], cached[2]
-
-    # Derive the new signature and documents from the same SELECT snapshot.
-    rows = list(
-        live.values_list(
-            *signature_fields, "question_id", "paper_id", "source_filename", "number", "question_type", "content"
-        )
-    )
-    signature = tuple(signature_item(*row[:4]) for row in rows)
-    docs: dict[str, _IndexedDoc] = {}
-    with _INDEX_LOCK:
-        if len(_DOC_CACHE) > 20_000:
-            _DOC_CACHE.clear()
-        for row, cache_key in zip(rows, signature):
-            if cache_key in _DOC_CACHE:
-                item = _DOC_CACHE[cache_key]
-            else:
-                _, _, _, extras, question_id, paper_id, source_filename, number, question_type, content = row
-                item = _build_indexed_doc_from_parts(
-                    pub_id=cache_key[0],
-                    question_id=question_id,
-                    paper_id=str(paper_id) if paper_id else "",
-                    source_filename=str(source_filename or ""),
-                    number=number,
-                    question_type=str(question_type or "unknown"),
-                    content=content if isinstance(content, dict) else {},
-                    extras=extras if isinstance(extras, dict) else {},
+        keys = (
+            live.annotate(
+                solution_id=models.Func(
+                    models.F("extras"),
+                    models.Value("$.solution_id"),
+                    function="json_extract",
+                    output_field=models.TextField(),
                 )
-                _DOC_CACHE[cache_key] = item
-            if item is not None:
-                docs[item.pub_id] = item
+            )
+            .values_list("id", "content_hash", "tags_text", "solution_id")
+            .iterator(chunk_size=256)
+        )
+        signature_list = [key_from_parts(*key) for key in keys]
+        signature = tuple(signature_list)
+        if signature == cached[0]:
+            return cached[1], cached[2]
+        with _INDEX_LOCK:
+            if len(_DOC_CACHE) > 20_000:
+                _DOC_CACHE.clear()
+            missing_ids = [key[0] for key in signature_list if key not in _DOC_CACHE]
 
-    inv = _CandidateIndex(defaultdict(list), defaultdict(list))
+    docs: dict[str, _IndexedDoc] = {}
+    if missing_ids is None or len(missing_ids) > 200:
+        # Derive the new signature and documents from the same SELECT snapshot.
+        rows = live.values_list(*row_fields).iterator(chunk_size=256)
+        new_sig: list[tuple[str, str, str, str]] = []
+        with _INDEX_LOCK:
+            if len(_DOC_CACHE) > 20_000:
+                _DOC_CACHE.clear()
+            for row in rows:
+                cache_key = key_from_row(row)
+                new_sig.append(cache_key)
+                if cache_key in _DOC_CACHE:
+                    item = _DOC_CACHE[cache_key]
+                else:
+                    item = build_doc(row, cache_key)
+                    _DOC_CACHE[cache_key] = item
+                if item is not None:
+                    docs[item.pub_id] = item
+        signature = tuple(new_sig)
+    else:
+        assert signature_list is not None
+        fetched_by_id: dict[str, tuple[tuple[str, str, str, str], _IndexedDoc | None]] = {}
+        if missing_ids:
+            fetched_rows = PublishedQuestion.objects.filter(
+                status=PublishedQuestion.Status.PUBLISHED, pk__in=missing_ids
+            ).values_list(*row_fields)
+            for row in fetched_rows:
+                cache_key = key_from_row(row)
+                fetched_by_id[cache_key[0]] = (cache_key, build_doc(row, cache_key))
+        updated_sig: list[tuple[str, str, str, str]] = []
+        missing_set = set(missing_ids)
+        with _INDEX_LOCK:
+            for cache_key in signature_list:
+                pub_id = cache_key[0]
+                if pub_id in fetched_by_id:
+                    fresh_key, item = fetched_by_id[pub_id]
+                    _DOC_CACHE[fresh_key] = item
+                    updated_sig.append(fresh_key)
+                elif pub_id in missing_set:
+                    continue
+                else:
+                    item = _DOC_CACHE.get(cache_key)
+                    updated_sig.append(cache_key)
+                if item is not None:
+                    docs[item.pub_id] = item
+        signature = tuple(updated_sig)
+
+    inv = _CandidateIndex(defaultdict(list), defaultdict(list), defaultdict(list))
     for pid, doc in docs.items():
         inv.exact[doc.exact].append(pid)
-        for tri in doc.skeleton_trigrams:
-            inv.trigrams[tri].append(pid)
-
-    for ids in inv.exact.values():
+    for exact, ids in inv.exact.items():
         if len(ids) > 1:
-            ids.sort(key=lambda pid: docs[pid].short_id)
+            ids.sort(key=lambda pid: (docs[pid].short_id, pid))
+        rep = docs[ids[0]]
+        inv.skel_exacts[rep.skeleton].append(exact)
+    for skel, exacts in inv.skel_exacts.items():
+        for tri in docs[inv.exact[exacts[0]][0]].skeleton_trigrams:
+            inv.trigrams[tri].append(skel)
 
     with _INDEX_LOCK:
         _INV_CACHE = (signature, docs, inv)
@@ -385,7 +451,7 @@ def find_matches_for_paper(paper: Paper, rows: list[Question] | None = None) -> 
         if rows is not None
         else list(paper.questions.prefetch_related(library.live_publications_prefetch()).order_by("number", "id"))
     )
-    total_docs = len(docs)
+    total_skels = len(inv.skel_exacts)
     result: dict[int, list[dict[str, Any]]] = {}
     for q in questions:
         stem = str(q.stem or "").strip()
@@ -413,20 +479,31 @@ def find_matches_for_paper(paper: Paper, rows: list[Question] | None = None) -> 
         if len(matches) == MAX_REVIEW_MATCHES:
             result[q.pk] = [item[2] for item in matches]
             continue
-        for pid in _candidate_ids_for(skel_tri, inv.trigrams, total_docs):
-            if pid in excluded:
-                continue
-            doc_b = docs.get(pid)
-            if doc_b is None or doc_b.question_id == q.pk or doc_b.exact == exact:
-                continue
-            classified = _classify_pair(exact, skel, nums, exact_tri, skel_tri, doc_b)
-            if classified is None:
-                continue
-            kind, score = classified
-            priority = 0 if kind == "duplicate" else 1
-            matches.append((priority, -score, _doc_match_payload(doc_b, kind, score)))
+
+        cand_skels = _candidate_ids_for(skel_tri, inv.trigrams, total_skels)
+        if skel in inv.skel_exacts and skel not in cand_skels:
+            cand_skels = [skel, *cand_skels]
+        for cand_skel in cand_skels:
+            for cand_exact in inv.skel_exacts.get(cand_skel, ()):
+                if cand_exact == exact:
+                    continue
+                eligible = list(
+                    islice(
+                        (p for p in inv.exact[cand_exact] if p not in excluded and docs[p].question_id != q.pk),
+                        MAX_REVIEW_MATCHES,
+                    )
+                )
+                if not eligible:
+                    continue
+                classified = _classify_pair(exact, skel, nums, exact_tri, skel_tri, docs[eligible[0]])
+                if classified is None:
+                    continue
+                kind, score = classified
+                priority = 0 if kind == "duplicate" else 1
+                for pid in eligible:
+                    matches.append((priority, -score, _doc_match_payload(docs[pid], kind, score)))
         if matches:
-            matches.sort(key=lambda item: (item[0], item[1], item[2]["short_id"]))
+            matches.sort(key=lambda item: (item[0], item[1], item[2]["short_id"], item[2]["publication_id"]))
             result[q.pk] = [item[2] for item in matches[:MAX_REVIEW_MATCHES]]
     return result
 
@@ -437,14 +514,27 @@ def scan_library_clusters() -> dict[str, Any]:
     dismissed_map: dict[str, set[str]] = {}
     group_members: dict[str, list[dict[str, Any]]] = defaultdict(list)
     pub_group: dict[str, str] = {}
-    live_meta = PublishedQuestion.objects.filter(status=PublishedQuestion.Status.PUBLISHED).values_list("id", "extras")
-    for pk, extras in live_meta.iterator(chunk_size=256):
-        if not isinstance(extras, dict):
-            continue
+    live_meta = (
+        PublishedQuestion.objects.filter(status=PublishedQuestion.Status.PUBLISHED)
+        .filter(models.Q(extras__has_key="dismissed_similarity_ids") | models.Q(extras__has_key="variant_group_id"))
+        .order_by()
+        .annotate(
+            variant_group=models.Func(
+                models.F("extras"),
+                models.Value("$.variant_group_id"),
+                function="json_extract",
+                output_field=models.TextField(),
+            )
+        )
+        .values_list("id", "extras__dismissed_similarity_ids", "variant_group")
+    )
+    for pk, dismissed, raw_vg in live_meta.iterator(chunk_size=256):
         pid = str(pk)
-        if extras.get("dismissed_similarity_ids"):
-            dismissed_map[pid] = {str(x) for x in extras["dismissed_similarity_ids"] if x}
-        vg = str(extras.get("variant_group_id") or "").strip()
+        if isinstance(dismissed, list):
+            cleaned = {str(x) for x in dismissed if x}
+            if cleaned:
+                dismissed_map[pid] = cleaned
+        vg = str(raw_vg or "").strip()
         if vg:
             pub_group[pid] = vg
             doc = docs.get(pid)
@@ -458,6 +548,11 @@ def scan_library_clusters() -> dict[str, Any]:
     # A dismissal in either direction rules out that edge, including during seeding.
     for ids in inv.exact.values():
         if len(ids) < 2:
+            continue
+        if not any(pid in dismissed_map for pid in ids):
+            root = ids[0]
+            for other in ids[1:]:
+                dup_adj[root][other] = dup_adj[other][root] = 1.0
             continue
         remaining = set(ids)
         while remaining:
@@ -474,29 +569,95 @@ def scan_library_clusters() -> dict[str, Any]:
                 remaining.difference_update(neighbors)
                 stack.extend(neighbors)
 
-    @lru_cache(maxsize=256)
-    def candidates(skeleton: str) -> list[str]:
-        return _candidate_ids_for(_trigrams(skeleton), inv.trigrams, len(docs))
+    def _not_dismissed(pid_a: str, pid_b: str) -> bool:
+        return pid_b not in dismissed_map.get(pid_a, ()) and pid_a not in dismissed_map.get(pid_b, ())
 
-    for pid_a, doc_a in docs.items():
-        for pid_b in candidates(doc_a.skeleton):
-            if pid_b <= pid_a:
+    def _variant_pair_eligible(pid_a: str, pid_b: str) -> bool:
+        g_a = pub_group.get(pid_a)
+        return _not_dismissed(pid_a, pid_b) and not (g_a and g_a == pub_group.get(pid_b))
+
+    def _record_classified_exact_pair(exact_1: str, exact_2: str) -> None:
+        if exact_2 < exact_1:
+            exact_1, exact_2 = exact_2, exact_1
+        ids_1, ids_2 = inv.exact[exact_1], inv.exact[exact_2]
+        rep_1, rep_2 = docs[ids_1[0]], docs[ids_2[0]]
+        classified = _classify_pair(
+            rep_1.exact, rep_1.skeleton, rep_1.numbers, rep_1.exact_trigrams, rep_1.skeleton_trigrams, rep_2
+        )
+        if classified is None:
+            return
+        kind, score = classified
+        if kind == "duplicate":
+            for pid_1 in ids_1:
+                for pid_2 in ids_2:
+                    if _not_dismissed(pid_1, pid_2):
+                        dup_adj[pid_1][pid_2] = dup_adj[pid_2][pid_1] = score
+            return
+        if len(ids_1) * len(ids_2) <= MAX_VARIANT_SUGGESTIONS:
+            for pid_1 in ids_1:
+                for pid_2 in ids_2:
+                    if _variant_pair_eligible(pid_1, pid_2):
+                        lo, hi = (pid_1, pid_2) if pid_1 < pid_2 else (pid_2, pid_1)
+                        variant_pairs.append((score, lo, hi))
+            return
+        merged = sorted([(p, 1) for p in ids_1] + [(p, 2) for p in ids_2])
+        emitted = 0
+        for idx, (lo, side_lo) in enumerate(merged):
+            if emitted >= MAX_VARIANT_SUGGESTIONS:
+                break
+            for hi, side_hi in merged[idx + 1 :]:
+                if side_hi == side_lo or not _variant_pair_eligible(lo, hi):
+                    continue
+                variant_pairs.append((score, lo, hi))
+                emitted += 1
+                if emitted >= MAX_VARIANT_SUGGESTIONS:
+                    break
+
+    for skel, exacts in inv.skel_exacts.items():
+        if len(exacts) < 2:
+            continue
+        if len(exacts) <= MAX_VARIANT_SUGGESTIONS:
+            for idx, ex_a in enumerate(exacts):
+                for ex_b in exacts[idx + 1 :]:
+                    _record_classified_exact_pair(ex_a, ex_b)
+            continue
+        by_multiset: dict[tuple[str, ...], list[str]] = defaultdict(list)
+        for ex in exacts:
+            by_multiset[tuple(sorted(docs[inv.exact[ex][0]].numbers))].append(ex)
+        for bucket in by_multiset.values():
+            for idx, ex_a in enumerate(bucket):
+                for ex_b in bucket[idx + 1 :]:
+                    _record_classified_exact_pair(ex_a, ex_b)
+        if len(skel) >= MIN_VARIANT_LEN:
+            pid_multiset = {pid: tuple(sorted(docs[pid].numbers)) for ex in exacts for pid in inv.exact[ex]}
+            sorted_pids = sorted(pid_multiset)
+            emitted = 0
+            for idx, lo in enumerate(sorted_pids):
+                if emitted >= MAX_VARIANT_SUGGESTIONS:
+                    break
+                m_lo = pid_multiset[lo]
+                for hi in sorted_pids[idx + 1 :]:
+                    if pid_multiset[hi] == m_lo or not _variant_pair_eligible(lo, hi):
+                        continue
+                    variant_pairs.append((1.0, lo, hi))
+                    emitted += 1
+                    if emitted >= MAX_VARIANT_SUGGESTIONS:
+                        break
+
+    seen_skel_pairs: set[tuple[str, str]] = set()
+    total_skels = len(inv.skel_exacts)
+    for skel_a, exacts_a in inv.skel_exacts.items():
+        skel_tri_a = docs[inv.exact[exacts_a[0]][0]].skeleton_trigrams
+        for skel_b in _candidate_ids_for(skel_tri_a, inv.trigrams, total_skels):
+            if skel_b == skel_a:
                 continue
-            doc_b = docs[pid_b]
-            if doc_a.exact == doc_b.exact:
+            skel_pair = (skel_a, skel_b) if skel_a < skel_b else (skel_b, skel_a)
+            if skel_pair in seen_skel_pairs:
                 continue
-            if pid_b in dismissed_map.get(pid_a, ()) or pid_a in dismissed_map.get(pid_b, ()):
-                continue
-            classified = _classify_pair(
-                doc_a.exact, doc_a.skeleton, doc_a.numbers, doc_a.exact_trigrams, doc_a.skeleton_trigrams, doc_b
-            )
-            if classified is None:
-                continue
-            kind, score = classified
-            if kind == "duplicate":
-                dup_adj[pid_a][pid_b] = dup_adj[pid_b][pid_a] = score
-            elif not (pub_group.get(pid_a) and pub_group.get(pid_a) == pub_group.get(pid_b)):
-                variant_pairs.append((score, pid_a, pid_b))
+            seen_skel_pairs.add(skel_pair)
+            for ex_a in exacts_a:
+                for ex_b in inv.skel_exacts[skel_b]:
+                    _record_classified_exact_pair(ex_a, ex_b)
 
     visited: set[str] = set()
     duplicate_groups: list[dict[str, Any]] = []
@@ -530,7 +691,7 @@ def scan_library_clusters() -> dict[str, Any]:
                 "items": [_doc_match_payload(docs[pid], "duplicate", best_score) for pid in comp],
             }
         )
-    duplicate_groups.sort(key=lambda g: -g["score"])
+    duplicate_groups.sort(key=lambda g: (-g["score"], g["keep_suggested_id"]))
 
     variant_pairs.sort(key=lambda row: (-row[0], row[1], row[2]))
     variant_suggestions = [
@@ -539,7 +700,7 @@ def scan_library_clusters() -> dict[str, Any]:
             "a": _doc_match_payload(docs[pid_a], "variant", score),
             "b": _doc_match_payload(docs[pid_b], "variant", score),
         }
-        for score, pid_a, pid_b in variant_pairs[:80]
+        for score, pid_a, pid_b in variant_pairs[:MAX_VARIANT_SUGGESTIONS]
     ]
     variant_groups: list[dict[str, Any]] = [
         {"variant_group_id": vg, "items": sorted(items, key=lambda it: str(it.get("short_id") or ""))}

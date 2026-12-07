@@ -609,3 +609,24 @@ class LibraryFoldersAndTagGroupsTests(LiveServerTestCase):
         self.assertEqual(res2["doc_placements"][str(self.book.pk)]["sortOrder"], 0)
         child_uf = [f for f in res2["user_folders"] if f["name"] == "必刷题"][0]
         self.assertEqual(child_uf["sortOrder"], 10)
+
+    def test_tree_extracts_only_book_section_and_folder_question_ids_queries_once(self):
+        from django.db import connection
+        from django.test.utils import CaptureQueriesContext
+
+        created = library_folders.mutate(
+            {"action": "create", "name": "合集", "question_ids": [str(self.q1.pk), str(self.q3.pk)]}
+        )
+        folder_id = created["user_folders"][0]["id"]
+        with CaptureQueriesContext(connection) as tree_queries:
+            overview = library_folders.overview()
+        sql = " ".join(q["sql"] for q in tree_queries)
+        self.assertNotIn('"core_publishedquestion"."content" AS', sql)
+        book_entry = next(b for b in overview["tree"]["books"] if b["id"] == str(self.book.pk))
+        self.assertEqual({s["name"] for s in book_entry["sections"]}, {"例1", "练习1"})
+
+        with CaptureQueriesContext(connection) as folder_queries:
+            ids = library_folders.folder_question_ids(folder_id)
+        pub_queries = [q for q in folder_queries if '"core_publishedquestion"' in q["sql"]]
+        self.assertEqual(len(pub_queries), 1)
+        self.assertEqual(set(ids), {str(self.q1.pk), str(self.q3.pk)})
