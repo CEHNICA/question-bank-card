@@ -125,48 +125,121 @@ def to_pixels(bbox: list[float], size: tuple[int, int]) -> tuple[int, int, int, 
     return box
 
 
-# 严格按识读给的框裁，一点余量都不留：框边一旦压在某行字上，裁出来那行字就只剩
+# 严格按自动识读给的框裁，一点余量都不留：框边一旦压在某行字上，裁出来那行字就只剩
 # 半截。教材里最常见的是压在图注上——图注「第 N 题」被切成上半行（八下 #1048、
 # #1034，九上第 205 题印出来那张反比例函数图，底部一整行坐标数字被切掉）。
 #
-# 所以裁之前把边往外让一点，让到边上没有墨为止。原页长边 3000 像素，一行正文
-# 约 40 像素，让 56 像素足够把一整行图注收进来，又不会碰到下一段正文。
+# 所以自动框裁之前把边往外让一点，让到边上没有墨为止。原页长边 3000 像素，一行正文
+# 约 40 像素，让 56 像素足够把一整行图注收进来；小分辨率截图按长边比例缩小余量。
+# 人工在「配图」里框选/调整的框不走外扩，严格所见即所得（见 library.figure_file）。
 FIGURE_CROP_SLACK_PX = 56
-INK_MAX = 200  # 亮度高于这个算「白」。浅蓝方格线约 147，也算有墨——
-# 方格线让进来只是几像素白边，无所谓；真正的目标是别把字切掉。
+FIGURE_CROP_REF_LONG_SIDE = 3000
+INK_MAX = 200  # 纯白扫描/PDF 页的默认墨迹上限；亮度高于这个算「白」。
+_WHITE_PAPER_MIN = 235  # 纸底亮度 >= 此值按纯白页处理，沿用 INK_MAX。
+_DARK_PAPER_MAX = 120  # 暗底照片/深色截图不做自动外扩。
+_ADAPTIVE_CONTRAST = 48  # 偏灰/偏黄拍照纸底时，至少比纸底暗此值才算墨迹。
 
 
-def _edge_has_ink(page: Image.Image, box: tuple[int, int, int, int]) -> bool:
-    """这条边上有没有墨。只看最外面一列/一行，不看里面。"""
-    return page.crop(box).convert("L").getextrema()[0] < INK_MAX
+def _default_figure_slack(size: tuple[int, int]) -> int:
+    long_side = max(size[0], size[1], 1)
+    return min(FIGURE_CROP_SLACK_PX, max(16, round(long_side * FIGURE_CROP_SLACK_PX / FIGURE_CROP_REF_LONG_SIDE)))
 
 
-def crop_figure(page: Image.Image, box: tuple[int, int, int, int], slack: int = FIGURE_CROP_SLACK_PX) -> Image.Image:
+def _perimeter_ink_threshold(gray: Image.Image, box: tuple[int, int, int, int]) -> int | None:
+    """估算框四周纸底亮度并返回相对墨迹阈值；暗底图返回 None 表示不外扩。"""
+    left, top, right, bottom = box
+    width, height = gray.size
+    left_c = max(0, min(width - 1, left))
+    top_c = max(0, min(height - 1, top))
+    right_c = max(left_c + 1, min(width, right))
+    bottom_c = max(top_c + 1, min(height, bottom))
+    samples = bytearray()
+    samples.extend(gray.crop((left_c, top_c, right_c, top_c + 1)).tobytes())
+    samples.extend(gray.crop((left_c, bottom_c - 1, right_c, bottom_c)).tobytes())
+    samples.extend(gray.crop((left_c, top_c, left_c + 1, bottom_c)).tobytes())
+    samples.extend(gray.crop((right_c - 1, top_c, right_c, bottom_c)).tobytes())
+    if not samples:
+        return INK_MAX
+    ordered = sorted(samples)
+    paper_luma = ordered[min(len(ordered) - 1, int(len(ordered) * 0.9))]
+    if paper_luma < _DARK_PAPER_MAX:
+        return None
+    if paper_luma >= _WHITE_PAPER_MIN:
+        return INK_MAX
+    return max(0, min(INK_MAX, paper_luma - _ADAPTIVE_CONTRAST))
+
+
+def crop_figure(
+    page: Image.Image,
+    box: tuple[int, int, int, int],
+    slack: int | None = None,
+    *,
+    revert_unsettled: bool = False,
+) -> Image.Image:
     """按框裁图，但把切到字的那几条边往外让开，让到边上干净为止。
 
     四条边各自独立判断：有墨的那条才让，别的边一动不动，所以整张图不会平白
-    胀一圈。让满 ``slack`` 像素仍有墨的（整版照片、坐标方格纸）就到头为止，
-    不无限往外长。
+    胀一圈。偏灰/带阴影的拍照图会先按框边纸底亮度自适应降阈值，避免把空白灰底
+    当成墨迹导致四边无故外扩。
+
+    当 ``revert_unsettled=True`` 时，若某条边让满余量后仍压着墨（例如延伸出框的
+    坐标轴、射线、整张照片或黑边），说明不是被切半行的图注，撤回该边回到原框。
     """
-    left, top, right, bottom = box
+    orig_left, orig_top, orig_right, orig_bottom = box
     width, height = page.size
-    for _ in range(max(0, slack)):
+    limit = _default_figure_slack(page.size) if slack is None else max(0, int(slack))
+    if limit <= 0:
+        return page.crop((orig_left, orig_top, orig_right, orig_bottom))
+
+    roi_left = max(0, orig_left - limit)
+    roi_top = max(0, orig_top - limit)
+    roi_right = min(width, orig_right + limit)
+    roi_bottom = min(height, orig_bottom + limit)
+    gray = page.crop((roi_left, roi_top, roi_right, roi_bottom)).convert("L")
+
+    left = orig_left - roi_left
+    top = orig_top - roi_top
+    right = orig_right - roi_left
+    bottom = orig_bottom - roi_top
+    rel_orig = (left, top, right, bottom)
+    roi_w, roi_h = gray.size
+
+    threshold = _perimeter_ink_threshold(gray, rel_orig)
+    if threshold is None:
+        return page.crop((orig_left, orig_top, orig_right, orig_bottom))
+
+    def has_ink(strip_box: tuple[int, int, int, int]) -> bool:
+        return gray.crop(strip_box).getextrema()[0] < threshold
+
+    for _ in range(limit):
         grew = False
-        if left > 0 and _edge_has_ink(page, (left, top, left + 1, bottom)):
+        if left > 0 and has_ink((left, top, left + 1, bottom)):
             left -= 1
             grew = True
-        if right < width and _edge_has_ink(page, (right - 1, top, right, bottom)):
+        if right < roi_w and has_ink((right - 1, top, right, bottom)):
             right += 1
             grew = True
-        if top > 0 and _edge_has_ink(page, (left, top, right, top + 1)):
+        if top > 0 and has_ink((left, top, right, top + 1)):
             top -= 1
             grew = True
-        if bottom < height and _edge_has_ink(page, (left, bottom - 1, right, bottom)):
+        if bottom < roi_h and has_ink((left, bottom - 1, right, bottom)):
             bottom += 1
             grew = True
         if not grew:
             break
-    return page.crop((left, top, right, bottom))
+
+    if revert_unsettled:
+        ro_l, ro_t, ro_r, ro_b = rel_orig
+        if top < ro_t and has_ink((ro_l, top, ro_r, top + 1)):
+            top = ro_t
+        if bottom > ro_b and has_ink((ro_l, bottom - 1, ro_r, bottom)):
+            bottom = ro_b
+        if left < ro_l and has_ink((left, ro_t, left + 1, ro_b)):
+            left = ro_l
+        if right > ro_r and has_ink((right - 1, ro_t, right, ro_b)):
+            right = ro_r
+
+    return page.crop((roi_left + left, roi_top + top, roi_left + right, roi_top + bottom))
 
 
 def stack_figure_pieces(pieces: list[tuple[Image.Image, tuple[int, int, int, int]]]) -> Image.Image:

@@ -107,12 +107,29 @@ def figure_identity(figure: dict) -> str:
     return json.dumps([[figure["page_idx"], figure["bbox"]]] + [[p["page_idx"], p["bbox"]] for p in parts])
 
 
-def figure_file(question: Question, index: int) -> Path:
-    """按题卡保存的配图坐标从高清原页裁图（缓存，坐标没变就不重裁）。
+FIGURE_CROP_CACHE_VERSION = "v2"
 
-    裁图用 :func:`imaging.crop_figure`：框边正好压在某行字上时（教材里最常见的是
-    图注「第 N 题」），严格照框裁会把那行字切成半截，印在卷子上看得见。让开一点
-    就不切了。已经裁好的图还在缓存里，不会被改动；重裁要删 ``<paper>/figures``。
+
+def figure_is_manual(figure: dict) -> bool:
+    """老师在「配图 / 重新裁配图」里人工框选或保存的配图，裁图必须严格所见即所得。"""
+    return isinstance(figure, dict) and (figure.get("source") in {"manual", "human"} or figure.get("manual") is True)
+
+
+def figure_cache_digest(figure: dict, length: int = 12) -> str:
+    """缓存文件名与浏览器 URL ``?v=`` 用的裁图指纹（不改历史 ``figure_identity`` / ``content_hash``）。"""
+    mode = "m" if figure_is_manual(figure) else "a"
+    raw = f"{FIGURE_CROP_CACHE_VERSION}:{mode}:{figure_identity(figure)}"
+    return hashlib.sha1(raw.encode()).hexdigest()[:length]
+
+
+def figure_file(question: Question, index: int) -> Path:
+    """按题卡保存的配图坐标从高清原页裁图（缓存，坐标或裁图模式变化时自动重裁）。
+
+    - 人工框选/保存的配图（``source == "manual"``）：严格按 ``bbox`` 原样裁剪，
+      避免悄悄外扩把邻近题干文字、黑边或水印拖进图里（所见即所得）。
+    - 自动识读给出的配图：用 :func:`imaging.crop_figure`（带纸底自适应阈值与
+      ``revert_unsettled=True``），仅在确实切到半行图注且能在余量内让出干净边时
+      外扩，既保住教材「（第 N 题）」图注，又不拖入灰底拍照纸或连续坐标轴外的杂物。
     """
     from .pipeline import PageStore, paper_dir
 
@@ -122,7 +139,7 @@ def figure_file(question: Question, index: int) -> Path:
         embedded = paper_dir(question.paper) / "word-figures" / word_asset
         if embedded.is_file():
             return embedded
-    digest = hashlib.sha1(figure_identity(figure).encode()).hexdigest()[:12]
+    digest = figure_cache_digest(figure, 12)
     target = paper_dir(question.paper) / "figures" / f"q{question.id}_{digest}.png"
     if not target.is_file():
         store = PageStore(question.paper)
@@ -138,9 +155,13 @@ def figure_file(question: Question, index: int) -> Path:
             image.save(target, format="PNG", optimize=True)
         else:
             page = store.load(figure["page_idx"])
-            imaging.crop_figure(page, imaging.to_pixels(figure["bbox"], page.size)).save(
-                target, format="PNG", optimize=True
+            pixel_box = imaging.to_pixels(figure["bbox"], page.size)
+            cropped = (
+                page.crop(pixel_box)
+                if figure_is_manual(figure)
+                else imaging.crop_figure(page, pixel_box, revert_unsettled=True)
             )
+            cropped.save(target, format="PNG", optimize=True)
     return target
 
 

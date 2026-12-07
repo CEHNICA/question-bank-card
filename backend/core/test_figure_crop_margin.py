@@ -84,6 +84,29 @@ class CropFigureTests(SimpleTestCase):
         cropped = imaging.crop_figure(page, box)
         self.assertEqual(cropped.width, 300)
 
+    def test_grey_shadowed_photo_background_is_not_mistaken_for_ink(self):
+        # 手机拍卷子/屏幕截图常见灰底（亮度 ~185 < INK_MAX=200），空白灰底不能四边外扩。
+        page = Image.new("RGB", (1000, 1000), (185, 185, 182))
+        box = (120, 120, 620, 520)
+        cropped = imaging.crop_figure(page, box)
+        self.assertEqual(cropped.size, (500, 400))
+
+    def test_dark_background_photo_is_left_exact(self):
+        page = Image.new("RGB", (1000, 1000), (60, 64, 70))
+        box = (120, 120, 620, 520)
+        self.assertEqual(imaging.crop_figure(page, box).size, (500, 400))
+
+    def test_revert_unsettled_drops_expansion_when_axis_crosses_edge_continuously(self):
+        # 坐标轴/射线连续穿出框边：扩满余量依然有墨，revert_unsettled=True 必须撤回原边。
+        page = page_with_bars(bars=((200, 10, 202, 400),))
+        box = (100, 100, 300, 300)
+        cropped = imaging.crop_figure(page, box, slack=20, revert_unsettled=True)
+        self.assertEqual(cropped.size, (200, 200))
+
+    def test_default_slack_scales_down_on_small_screenshots(self):
+        self.assertEqual(imaging._default_figure_slack((3000, 2000)), imaging.FIGURE_CROP_SLACK_PX)
+        self.assertLess(imaging._default_figure_slack((800, 600)), 25)
+
 
 class FigureFileUsesTheRelaxedCropTests(TransactionTestCase):
     """入库时的切图要走同一条路，不然卡上看图正常、印出来还是切了字的。"""
@@ -122,17 +145,35 @@ class FigureFileUsesTheRelaxedCropTests(TransactionTestCase):
             self.assertGreaterEqual(border_ink(cropped), imaging.INK_MAX)
             self.assertEqual(sum(1 for v in cropped.convert("L").tobytes() if v < 128), 101 * 16)
 
-    def test_the_served_figure_is_the_relaxed_crop(self):
-        self.question.figures = [{"page_idx": 0, "bbox": [100, 100, 300, 201], "slot": "stem", "source": "manual"}]
-        self.question.save()
+    def test_the_served_auto_figure_is_the_relaxed_crop(self):
+        detail = self.client.get(f"/api/papers/{self.paper.pk}").json()
+        url = detail["questions"][0]["figures"][0]["url"]
+        served = self.client.get(url)
+        with Image.open(__import__("io").BytesIO(b"".join(served.streaming_content))) as image:
+            self.assertGreater(image.size[1], 101)
+
+    def test_manual_saved_figure_matches_exact_box_and_busts_auto_cache(self):
+        auto_fig = dict(self.question.figures[0])
+        auto_path = library.figure_file(self.question, 0)
+        auto_digest = library.figure_cache_digest(auto_fig, 10)
+
         response = self.client.post(
             f"/api/questions/{self.question.pk}/figures",
-            data=json.dumps({"figures": [self.question.figures[0]], "ignored_candidates": []}),
+            data=json.dumps({"figures": [{**auto_fig, "source": "manual"}], "ignored_candidates": []}),
             content_type="application/json",
             HTTP_X_QB_REQUEST="1",
         )
         self.assertEqual(response.status_code, 200, response.content)
-        url = response.json()["question"]["figures"][0]["url"]
+        saved_fig = response.json()["question"]["figures"][0]
+        url = saved_fig["url"]
+        self.assertNotIn(f"v={auto_digest}", url)
+        self.assertEqual(library.figure_identity({**saved_fig, "source": "auto"}), library.figure_identity(saved_fig))
+        self.assertNotEqual(
+            library.figure_cache_digest({**saved_fig, "source": "auto"}, 10),
+            library.figure_cache_digest(saved_fig, 10),
+        )
+
         served = self.client.get(url)
         with Image.open(__import__("io").BytesIO(b"".join(served.streaming_content))) as image:
-            self.assertGreater(image.size[1], 101)
+            self.assertEqual(image.size, (200, 101))
+        self.assertNotEqual(auto_path, library.figure_file(Question.objects.get(pk=self.question.pk), 0))

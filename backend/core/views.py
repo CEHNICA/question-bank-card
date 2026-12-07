@@ -755,7 +755,7 @@ def question_json(
     approval_valid = library.approval_is_current(question)
     figures = []
     for index, figure in enumerate(question.figures):
-        digest = hashlib.sha1(library.figure_identity(figure).encode()).hexdigest()[:10]
+        digest = library.figure_cache_digest(figure, 10)
         shown_figure = {**figure}
         if shown_figure.get("candidate_key") not in valid_candidate_keys:
             shown_figure.pop("candidate_key", None)

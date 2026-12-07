@@ -8613,8 +8613,11 @@ if (typeof window !== "undefined" && typeof document !== "undefined") {
     const height = stage.clientHeight - parseFloat(style.paddingTop) - parseFloat(style.paddingBottom);
     if (!(width > 0) || !(height > 0)) return;
     const page = pageInfo(dialog.page);
+    const imgEl = surface.querySelector("img");
+    const pageW = imgEl?.naturalWidth > 0 ? imgEl.naturalWidth : page.width;
+    const pageH = imgEl?.naturalHeight > 0 ? imgEl.naturalHeight : page.height;
     if (dialog.zoomMode === "fit") {
-      dialog.zoom = Math.max(CANVAS_ZOOM_MIN, Math.min(1, height / (width * page.height / page.width)));
+      dialog.zoom = Math.max(CANVAS_ZOOM_MIN, Math.min(1, height / (width * pageH / pageW)));
     } else if (dialog.zoomMode === "width") dialog.zoom = 1;
     surface.style.maxWidth = "none";
     surface.style.width = `${width * dialog.zoom}px`;
@@ -9324,6 +9327,9 @@ if (typeof window !== "undefined" && typeof document !== "undefined") {
     image.draggable = false;
     image.addEventListener("load", () => {
       if (!currentImage()) return;
+      if (image.naturalWidth > 0 && image.naturalHeight > 0) {
+        surface.style.aspectRatio = `${image.naturalWidth} / ${image.naturalHeight}`;
+      }
       dialog.imageReady = true;
       $("pageImageState").hidden = true;
       applyPageZoom();
