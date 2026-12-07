@@ -1,4 +1,4 @@
-# 本机发版：校验已推送的标签 → 打包 → 上传并校验草稿附件 → 发布未签名版。
+﻿# 本机发版：校验已推送的标签 → 打包 → 上传并校验草稿附件 → 发布未签名版。
 #
 #   pwsh -NoProfile -File packaging/release-local.ps1                  # 用 version.py 里的版本
 #   pwsh -NoProfile -File packaging/release-local.ps1 -Version 2.3.34
@@ -15,7 +15,9 @@ param(
 
     [string]$NotesFile = '',
 
-    [switch]$Draft
+    [switch]$Draft,
+
+    [switch]$SkipPan123
 )
 
 $ErrorActionPreference = 'Stop'
@@ -103,6 +105,22 @@ if ($Draft) {
 }
 Say "发布完成：$url"
 Say "共 $($files.Count) 个附件，合计 $([math]::Round(($files | Measure-Object Length -Sum).Sum / 1MB, 1)) MB"
+
+# 自动同步大包到 123 云盘直链空间（未配 PAN123_WEBDAV_USER/PASS 时自动跳过；失败不阻断已完成的发布）。
+if (-not $SkipPan123) {
+    $uploadScript = Join-Path $Repo 'packaging\upload-123pan.py'
+    if (Test-Path $uploadScript) {
+        try {
+            Say '同步安装包到 123 云盘直链空间（如已配置 WebDAV 环境变量）'
+            & $EssentialsPython $uploadScript --release-dir $Assets --keep-versions 3 --retries 2 --skip-if-unconfigured
+            if ($LASTEXITCODE -ne 0) {
+                Say "123 云盘同步失败（退出码 $LASTEXITCODE，不影响发布，官网会自动回落 R2）。"
+            }
+        } catch {
+            Say "123 云盘同步异常（不影响发布，官网会自动回落 R2）：$($_.Exception.Message)"
+        }
+    }
+}
 
 # 官网镜像的缓存自己刷一下（CI 里那一步在签名分支后面，本机路径不会经过它）。
 try {

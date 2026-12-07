@@ -193,6 +193,21 @@ jobs:
           Publish-GitHubRelease -Repository $env:GITHUB_REPOSITORY -Version $version -Commit ($commit.Trim()) `
             -Title $title -NotesFile $notes -AssetDirectory "packaging/dist/releases/$version-public"
 
+      - name: Sync release binaries to 123pan direct-link space
+        env:
+          PAN123_WEBDAV_USER: ${{ secrets.PAN123_WEBDAV_USER }}
+          PAN123_WEBDAV_PASS: ${{ secrets.PAN123_WEBDAV_PASS }}
+          PAN123_DIR: ${{ vars.PAN123_DIR || 'tiyouju-releases' }}
+        shell: pwsh
+        continue-on-error: true
+        run: |
+          $version = '${{ steps.version.outputs.version }}'
+          python packaging/upload-123pan.py `
+            --release-dir "packaging/dist/releases/$version-public" `
+            --keep-versions 3 `
+            --retries 3 `
+            --skip-if-unconfigured
+
       - name: Warm website release mirror
         shell: pwsh
         continue-on-error: true
@@ -200,7 +215,8 @@ jobs:
           try {
             $meta = Invoke-RestMethod -Uri "https://tiyouju.com/api/latest-release?refresh=1" -TimeoutSec 20
             Write-Host "官网同步已触发: $($meta.tag)"
-            foreach ($path in @('/download/SHA256SUMS.txt', '/download/install.ps1', '/download/skill', '/download/installer', '/download/portable')) {
+            # 二进制包显式加 ?source=r2，只预热 Cloudflare R2 备份，不消耗 123 云盘直链流量。
+            foreach ($path in @('/download/SHA256SUMS.txt', '/download/install.ps1', '/download/skill?source=r2', '/download/installer?source=r2', '/download/portable?source=r2')) {
               try {
                 Invoke-WebRequest -Uri "https://tiyouju.com$path" -OutFile $null -TimeoutSec 60 -UseBasicParsing | Out-Null
                 Write-Host "已预热 $path"
