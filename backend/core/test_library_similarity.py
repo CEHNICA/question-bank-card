@@ -147,6 +147,33 @@ class LibrarySimilarityTests(TestCase):
         matches = library_similarity.find_matches_for_paper(paper, [q])[q.pk]
         self.assertEqual([m["publication_id"] for m in matches], [str(p.pk) for p in pubs[2:5]])
 
+    def test_full_scan_groups_exact_copies_beyond_shortlist_with_one_sided_dismissals(self) -> None:
+        paper = Paper.objects.create(filename="全库查重.pdf")
+        stem = "求边长为十五厘米的正方形的面积。"
+        ids = [uuid.uuid4() for _ in range(70)]
+        # Two isolated copies have dismissed every peer. The last eligible copy has an answer.
+        pubs = []
+        for i, pid in enumerate(ids):
+            content = {"stem": stem, "answer": "225" if i == 69 else ""}
+            extras = {"dismissed_similarity_ids": [str(peer) for peer in ids if peer != pid]} if i < 2 else {}
+            pubs.append(
+                PublishedQuestion(
+                    id=pid,
+                    paper=paper,
+                    number=i + 1,
+                    version=1,
+                    content=content,
+                    content_hash=library.content_hash(content),
+                    extras=extras,
+                )
+            )
+        PublishedQuestion.objects.bulk_create(pubs)
+        groups = library_similarity.scan_library_clusters()["duplicate_groups"]
+        self.assertEqual(len(groups), 1)
+        self.assertEqual({m["publication_id"] for m in groups[0]["items"]}, set(map(str, ids[2:])))
+        self.assertEqual(groups[0]["keep_suggested_id"], str(ids[-1]))
+        self.assertEqual(groups[0]["score"], 1.0)
+
     def test_offline_duplicate_variant_classification_and_source_image_skip(self) -> None:
         paper_lib = _create_ready_paper_with_page(self.data_root, "期中真题.pdf")
         pub_base = _create_published_question(

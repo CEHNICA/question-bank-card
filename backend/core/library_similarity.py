@@ -16,6 +16,7 @@ from collections import Counter, defaultdict
 from copy import deepcopy
 from dataclasses import dataclass
 from difflib import SequenceMatcher
+from functools import lru_cache
 from itertools import islice
 from pathlib import Path
 from typing import Any
@@ -433,17 +434,16 @@ def find_matches_for_paper(paper: Paper, rows: list[Question] | None = None) -> 
 def scan_library_clusters() -> dict[str, Any]:
     """Scan all active library items for unmerged duplicates, variant suggestions, and existing variant groups."""
     docs, inv = _indexed_library()
-    live_meta = {
-        str(pk): (extras if isinstance(extras, dict) else {})
-        for pk, extras in PublishedQuestion.objects.filter(status=PublishedQuestion.Status.PUBLISHED).values_list(
-            "id", "extras"
-        )
-    }
     dismissed_map: dict[str, set[str]] = {}
     group_members: dict[str, list[dict[str, Any]]] = defaultdict(list)
     pub_group: dict[str, str] = {}
-    for pid, extras in live_meta.items():
-        dismissed_map[pid] = {str(x) for x in (extras.get("dismissed_similarity_ids") or []) if x}
+    live_meta = PublishedQuestion.objects.filter(status=PublishedQuestion.Status.PUBLISHED).values_list("id", "extras")
+    for pk, extras in live_meta.iterator(chunk_size=256):
+        if not isinstance(extras, dict):
+            continue
+        pid = str(pk)
+        if extras.get("dismissed_similarity_ids"):
+            dismissed_map[pid] = {str(x) for x in extras["dismissed_similarity_ids"] if x}
         vg = str(extras.get("variant_group_id") or "").strip()
         if vg:
             pub_group[pid] = vg
@@ -451,19 +451,41 @@ def scan_library_clusters() -> dict[str, Any]:
             if doc is not None:
                 group_members[vg].append(_doc_match_payload(doc, "variant", 1.0))
 
-    dup_adj: dict[str, set[str]] = defaultdict(set)
-    dup_scores: dict[tuple[str, str], float] = {}
+    dup_adj: dict[str, dict[str, float]] = defaultdict(dict)
     variant_pairs: list[tuple[float, str, str]] = []
-    total_docs = len(docs)
+
+    # Connect each exact-text bucket with only the edges needed for its components.
+    # A dismissal in either direction rules out that edge, including during seeding.
+    for ids in inv.exact.values():
+        if len(ids) < 2:
+            continue
+        remaining = set(ids)
+        while remaining:
+            stack = [remaining.pop()]
+            while stack and remaining:
+                pid = stack.pop()
+                neighbors = [
+                    other
+                    for other in remaining
+                    if other not in dismissed_map.get(pid, ()) and pid not in dismissed_map.get(other, ())
+                ]
+                for other in neighbors:
+                    dup_adj[pid][other] = dup_adj[other][pid] = 1.0
+                remaining.difference_update(neighbors)
+                stack.extend(neighbors)
+
+    @lru_cache(maxsize=256)
+    def candidates(skeleton: str) -> list[str]:
+        return _candidate_ids_for(_trigrams(skeleton), inv.trigrams, len(docs))
 
     for pid_a, doc_a in docs.items():
-        for pid_b in _candidate_ids_for(doc_a.skeleton_trigrams, inv.trigrams, total_docs):
+        for pid_b in candidates(doc_a.skeleton):
             if pid_b <= pid_a:
                 continue
-            if pid_b in dismissed_map.get(pid_a, set()) or pid_a in dismissed_map.get(pid_b, set()):
+            doc_b = docs[pid_b]
+            if doc_a.exact == doc_b.exact:
                 continue
-            doc_b = docs.get(pid_b)
-            if doc_b is None:
+            if pid_b in dismissed_map.get(pid_a, ()) or pid_a in dismissed_map.get(pid_b, ()):
                 continue
             classified = _classify_pair(
                 doc_a.exact, doc_a.skeleton, doc_a.numbers, doc_a.exact_trigrams, doc_a.skeleton_trigrams, doc_b
@@ -472,9 +494,7 @@ def scan_library_clusters() -> dict[str, Any]:
                 continue
             kind, score = classified
             if kind == "duplicate":
-                dup_adj[pid_a].add(pid_b)
-                dup_adj[pid_b].add(pid_a)
-                dup_scores[(pid_a, pid_b)] = score
+                dup_adj[pid_a][pid_b] = dup_adj[pid_b][pid_a] = score
             elif not (pub_group.get(pid_a) and pub_group.get(pid_a) == pub_group.get(pid_b)):
                 variant_pairs.append((score, pid_a, pid_b))
 
@@ -486,20 +506,23 @@ def scan_library_clusters() -> dict[str, Any]:
         stack = [seed]
         comp: list[str] = []
         visited.add(seed)
+        best_score = 0.0
+        degree_sum = 0
         while stack:
             cur = stack.pop()
             comp.append(cur)
-            for nxt in dup_adj[cur]:
+            degree_sum += len(dup_adj[cur])
+            for nxt, score in dup_adj[cur].items():
+                best_score = max(best_score, score)
                 if nxt not in visited:
                     visited.add(nxt)
                     stack.append(nxt)
         if len(comp) < 2:
             continue
-        comp.sort(key=lambda pid: (not docs[pid].has_answer, -len(docs[pid].tags), docs[pid].short_id))
-        best_score = max(
-            (dup_scores.get((min(a, b), max(a, b)), 0.92) for idx, a in enumerate(comp) for b in comp[idx + 1 :]),
-            default=0.92,
-        )
+        comp.sort(key=lambda pid: (not docs[pid].has_answer, -len(docs[pid].tags), docs[pid].short_id, pid))
+        # Previously every unscored pair in a connected component contributed 0.92.
+        if degree_sum < len(comp) * (len(comp) - 1):
+            best_score = max(best_score, 0.92)
         duplicate_groups.append(
             {
                 "keep_suggested_id": comp[0],
