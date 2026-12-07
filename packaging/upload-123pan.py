@@ -396,6 +396,11 @@ def sync_files(
 
 
 def main(argv: list[str] | None = None) -> int:
+    for stream in (sys.stdout, sys.stderr):
+        reconfigure = getattr(stream, "reconfigure", None)
+        if callable(reconfigure):
+            reconfigure(encoding="utf-8", errors="replace")
+
     parser = argparse.ArgumentParser(description="上传题有据发布包到 123 云盘直链空间（WebDAV）")
     parser.add_argument("files", nargs="*", help="待上传的本地文件路径")
     parser.add_argument("--release-dir", default="", help="发布产物目录（自动挑选 .exe / portable.zip / tiyouju-skill.zip）")

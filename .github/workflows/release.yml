@@ -198,6 +198,8 @@ jobs:
           PAN123_WEBDAV_USER: ${{ secrets.PAN123_WEBDAV_USER }}
           PAN123_WEBDAV_PASS: ${{ secrets.PAN123_WEBDAV_PASS }}
           PAN123_DIR: ${{ vars.PAN123_DIR || 'tiyouju-releases' }}
+          PYTHONUTF8: "1"
+          PYTHONIOENCODING: "utf-8"
         shell: pwsh
         continue-on-error: true
         run: |
@@ -218,7 +220,7 @@ jobs:
             # 二进制包显式加 ?source=r2，只预热 Cloudflare R2 备份，不消耗 123 云盘直链流量。
             foreach ($path in @('/download/SHA256SUMS.txt', '/download/install.ps1', '/download/skill?source=r2', '/download/installer?source=r2', '/download/portable?source=r2')) {
               try {
-                Invoke-WebRequest -Uri "https://tiyouju.com$path" -OutFile $null -TimeoutSec 60 -UseBasicParsing | Out-Null
+                Invoke-WebRequest -Uri "https://tiyouju.com$path" -TimeoutSec 60 -UseBasicParsing | Out-Null
                 Write-Host "已预热 $path"
               } catch {
                 Write-Host "预热 $path 跳过: $($_.Exception.Message)"
