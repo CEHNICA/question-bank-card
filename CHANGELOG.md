@@ -3,6 +3,17 @@
 这里记录源码改动；可下载安装包的版本以 [Releases](https://github.com/CEHNICA/question-bank-card/releases) 为准。
 
 
+## 3.3.5
+
+**修复应用内自动更新遭遇 123 云盘跳转报错「更新地址不是 tiyouju.com。」、重制全端透明圆角图标消除桌面白边，并完善发版流水线 UTF-8 输出与镜像预热。**
+
+- 说明：[3.3.5 更新说明](docs/release-notes-v3.3.5.md)
+
+- **应用内更新与官网分流兼容**：`website/lib/pan123.mjs` 与 `website/worker.js` 对客户端更新器请求（`User-Agent: tiyouju-update`，未显式指定 `?source=cn` 时）保留在同源 `tiyouju.com` Cloudflare R2 直吐，彻底解决国内用户点击软件内「下载并安装」因 302 跳往 `123clouddisk.cn` 触发「更新地址不是 tiyouju.com。」的问题（浏览器正常下载与 `?source=cn` 仍走 123 云盘直链 302 加速）；`app_update.py` 的 `INSTALLER_URL` 显式附带 `?source=r2` 固定走同源 R2 并发分段下载。
+- **桌面与全端图标去白边**：重制 `assets/app-icon.png`（`256×256` RGBA）、`assets/app.ico`（16–256 全 7 档透明圆角帧）、`frontend/app-icon-256.png`、`frontend/favicon.png`、`website/public/assets/app-icon.png`、`community/web/public/app-icon.png`、`skills/tiyouju/assets/logo.png` 及分享封面 `og-cover.png`，清除四个圆角外的不透明白色三角与抗锯齿白边；在 `test_app_window.py` 新增四角透明像素回归检查。
+- **发版流水线修复**：为 `packaging/upload-123pan.py` 强制启用 UTF-8 标准输出/错误重配置并设置 `PYTHONUTF8`/`PYTHONIOENCODING`，移除 `.github/workflows/release.yml` 镜像预热的无效 `-OutFile $null` 参数。
+
+
 ## 3.3.4
 
 **查重倒排索引与全库扫描修复提速、目录树与图片处理轻量化、全仓 Ruff 格式修复，以及官网手写过滤描述修正。**

@@ -1422,6 +1422,38 @@ class BrowserCacheTests(unittest.TestCase):
         self.assertTrue(ico.is_file(), "仓库 assets/app.ico 必须存在，打包后任务栏才有 TUG")
         self.assertEqual(app_window._window_icon_path(), ico)
 
+    def test_brand_icons_have_transparent_corners(self):
+        import io
+        import struct
+
+        from PIL import Image
+
+        def _assert_transparent_corners(im: Image.Image, label: str) -> None:
+            rgba = im.convert("RGBA")
+            w, h = rgba.size
+            for x, y in ((0, 0), (w - 1, 0), (0, h - 1), (w - 1, h - 1)):
+                self.assertEqual(rgba.getpixel((x, y))[3], 0, f"{label} ({w}x{h}) 角落 ({x},{y}) 存在不透明白边")
+            self.assertEqual(rgba.getpixel((w // 2, h // 2))[3], 255, f"{label} 中心应为不透明")
+
+        ico_bytes = (app_window.ASSETS / "app.ico").read_bytes()
+        _, _, count = struct.unpack_from("<HHH", ico_bytes, 0)
+        self.assertGreaterEqual(count, 5)
+        for idx in range(count):
+            _, _, _, _, _, _, size, offset = struct.unpack_from("<BBBBHHII", ico_bytes, 6 + idx * 16)
+            with Image.open(io.BytesIO(ico_bytes[offset : offset + size])) as frame:
+                _assert_transparent_corners(frame, f"assets/app.ico[{idx}]")
+
+        for rel in (
+            "assets/app-icon.png",
+            "frontend/app-icon-256.png",
+            "frontend/favicon.png",
+            "website/public/assets/app-icon.png",
+            "community/web/public/app-icon.png",
+            "skills/tiyouju/assets/logo.png",
+        ):
+            with Image.open(app_window.ROOT / rel) as png:
+                _assert_transparent_corners(png, rel)
+
     def test_load_splash_icon_resamples_high_dpi_without_crude_subsample(self):
         captured = {}
 

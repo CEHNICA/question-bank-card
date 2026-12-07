@@ -1637,7 +1637,7 @@ export async function renderPackSharePage(c: AppContext, packId: string): Promis
     ? `${origin}/api/packs/${encodeURIComponent(id)}/cover`
     : card.has_onenote_thumb
       ? `${origin}/api/packs/${encodeURIComponent(id)}/onenote-thumb`
-      : `${origin}/app-icon.png?v=2`;
+      : `${origin}/app-icon.png?v=3`;
   const targetHash = `/#/pack/${encodeURIComponent(id)}`;
   const safeJsId = JSON.stringify(id).replace(/</g, "\\u003c");
   const html = `<!doctype html>

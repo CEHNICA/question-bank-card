@@ -33,7 +33,9 @@ from .version import APP_VERSION
 OFFICIAL_HOSTS = frozenset({"tiyouju.com", "www.tiyouju.com"})
 OFFICIAL_RELEASE_HOSTS = frozenset({"tiyouju.com", "www.tiyouju.com", "github.com"})
 LATEST_URL = "https://tiyouju.com/api/latest-release"
-INSTALLER_URL = "https://tiyouju.com/download/installer"
+# 显式 ?source=r2：应用内更新严格校验最终落地域名为 tiyouju.com，并通过同源 R2 分片加速；
+# 避免在国内被 302 重定向到 123 云盘外链域名。
+INSTALLER_URL = "https://tiyouju.com/download/installer?source=r2"
 CHECKSUM_URL = "https://tiyouju.com/download/SHA256SUMS.txt"
 MAX_INSTALLER_BYTES = 800 * 1024 * 1024
 _DOWNLOAD_WORKERS = 6

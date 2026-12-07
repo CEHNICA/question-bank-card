@@ -158,6 +158,13 @@ test("123 云盘配置开关与分流策略：CN 自动优先，?source=cn/r2 �
   });
   assert.ok(cfg);
   assert.equal(shouldPreferPan123(cfg, { country: "CN" }), true);
+  assert.equal(shouldPreferPan123(cfg, { country: "CN", userAgent: "Mozilla/5.0" }), true);
+  assert.equal(shouldPreferPan123(cfg, { country: "CN", userAgent: "tiyouju-update" }), false);
+  assert.equal(
+    shouldPreferPan123({ ...cfg, defaultAll: true }, { country: "US", userAgent: "tiyouju-update/3.3" }),
+    false,
+  );
+  assert.equal(shouldPreferPan123(cfg, { country: "CN", source: "cn", userAgent: "tiyouju-update" }), true);
   assert.equal(shouldPreferPan123(cfg, { country: "US" }), false);
   assert.equal(shouldPreferPan123(cfg, { country: "US", source: "cn" }), true);
   assert.equal(shouldPreferPan123(cfg, { country: "CN", source: "r2" }), false);

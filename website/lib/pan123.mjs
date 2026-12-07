@@ -131,13 +131,16 @@ export function getPan123Config(env) {
  * 判断本次下载请求是否应当优先走 123 云盘直链。
  * - ?source=r2：强制走 Cloudflare R2
  * - ?source=cn：显式请求国内高速直链（即使用户挂着海外代理也可手动触发直连分流）
+ * - 客户端应用内自动更新（User-Agent: tiyouju-update）：客户端严格校验最终响应域名必须留在
+ *   tiyouju.com（且通过同源 R2 进行 6 路并发 Range 下载），自动模式下固定直吐 R2，避免 302 跳转导致更新失败。
  * - 默认（auto）：中国大陆 IP（cf.country === "CN"）或 PAN123_DEFAULT_ALL=1 时优先走 123
  */
-export function shouldPreferPan123(config, { source = "", country = "" } = {}) {
+export function shouldPreferPan123(config, { source = "", country = "", userAgent = "" } = {}) {
   if (!config) return false;
   const mode = String(source || "").trim().toLowerCase();
   if (mode === "r2" || mode === "cf" || mode === "global") return false;
   if (mode === "cn" || mode === "123" || mode === "123pan") return true;
+  if (/^tiyouju-update\b/i.test(String(userAgent || "").trim())) return false;
   if (config.defaultAll) return true;
   return String(country || "").trim().toUpperCase() === "CN";
 }
