@@ -962,7 +962,10 @@
     }
 
 
-    let currentPaperSort = localStorage.getItem('paper_sort_mode') || 'time_desc';
+    let currentPaperSort = 'time_desc';
+    try {
+      currentPaperSort = localStorage.getItem('paper_sort_mode') || 'time_desc';
+    } catch (_) {}
     const FOLDER_SORT_MODES_STORAGE_KEY = 'folder_sort_modes_v1';
     const VALID_FOLDER_SORT_MODES = new Set(['time_desc', 'time_asc', 'name', 'count_desc', 'manual']);
 
@@ -1183,7 +1186,10 @@
       return VALID_FOLDER_SORT_MODES.has(fallbackMode) ? fallbackMode : currentPaperSort;
     }
 
-    let isPaperSectionCollapsed = localStorage.getItem('paper_section_collapsed') === 'true';
+    let isPaperSectionCollapsed = false;
+    try {
+      isPaperSectionCollapsed = localStorage.getItem('paper_section_collapsed') === 'true';
+    } catch (_) {}
     let activeContextMenuPaperId = null;
     let activeContextMenuSortTargetId = null;
     let activeContextMenuTriggerEl = null;
@@ -1866,6 +1872,9 @@
     }
 
     async function init() {
+      if (window.__eagleWorkbenchBooted) return;
+      window.__eagleWorkbenchBooted = true;
+      try {
       syncFilterPanelUI();
       syncQuestionMetaCardUI();
 
@@ -1939,6 +1948,19 @@
         }
       }
       startDeepLinkPolling();
+      } catch (err) {
+        console.error('Eagle workbench init failed:', err);
+        const msg = (err && err.message) ? String(err.message) : String(err || '未知初始化错误');
+        const sentinel = document.getElementById('chunkSentinel');
+        if (sentinel) {
+          sentinel.innerHTML = `<div class="max-w-lg mx-auto my-6 p-4 rounded-xl border border-rose-200 bg-rose-50/80 text-left text-xs text-rose-800 space-y-2">
+            <div class="font-semibold">题库界面初始化失败</div>
+            <div class="text-rose-700 break-all">错误详情：${escapeHtml(msg)}</div>
+            <div class="text-slate-600">可点击下方刷新重试；若多次出现，可关闭软件后删除 <code class="px-1 py-0.5 rounded bg-white/80">%LOCALAPPDATA%\\QuestionBankCard\\own-window</code> 缓存文件夹再重新打开。</div>
+            <button type="button" onclick="window.location.reload()" class="px-3 py-1.5 rounded-lg bg-rose-600 hover:bg-rose-700 text-white font-medium cursor-pointer">重新载入页面</button>
+          </div>`;
+        }
+      }
     }
 
     /**
@@ -3453,7 +3475,9 @@
 
     function togglePaperSectionCollapse() {
       isPaperSectionCollapsed = !isPaperSectionCollapsed;
-      localStorage.setItem('paper_section_collapsed', isPaperSectionCollapsed ? 'true' : 'false');
+      try {
+        localStorage.setItem('paper_section_collapsed', isPaperSectionCollapsed ? 'true' : 'false');
+      } catch (_) {}
       updatePaperSectionCollapseUI();
     }
 
@@ -17553,5 +17577,10 @@
         scale: document.documentElement.dataset.eagleUiScale || '',
       }),
     });
-    window.addEventListener('DOMContentLoaded', init);
+    window.__eagleWorkbenchLoaded = true;
+    if (document.readyState === 'loading') {
+      window.addEventListener('DOMContentLoaded', init, { once: true });
+    } else {
+      void init();
+    }
   

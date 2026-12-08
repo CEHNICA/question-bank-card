@@ -1617,3 +1617,105 @@ class BrowserCacheTests(unittest.TestCase):
                     release(ptr)
             finally:
                 root.destroy()
+
+
+class WebView2FallbackTests(unittest.TestCase):
+    def test_version_at_least_compares_numeric_segments(self):
+        self.assertTrue(app_window._version_at_least("131.0.2903.86"))
+        self.assertTrue(app_window._version_at_least("86.0.622.0"))
+        self.assertFalse(app_window._version_at_least("86.0.621.99"))
+        self.assertFalse(app_window._version_at_least("85.9.999.0"))
+        self.assertFalse(app_window._version_at_least("0"))
+        self.assertFalse(app_window._version_at_least(""))
+
+    def test_webview2_availability_rejects_old_dotnet_and_missing_runtime(self):
+        import winreg
+
+        class _FakeKey:
+            def __init__(self, value):
+                self._value = value
+
+            def __enter__(self):
+                return self
+
+            def __exit__(self, *args):
+                return False
+
+        def fake_open_old_dotnet(root, subkey):
+            if "NET Framework" in subkey:
+                return _FakeKey(379893)  # .NET 4.5.2 < 4.6.2
+            raise FileNotFoundError(subkey)
+
+        with (
+            patch.object(winreg, "OpenKey", side_effect=fake_open_old_dotnet),
+            patch.object(winreg, "QueryValueEx", side_effect=lambda k, name: (k._value, 1)),
+        ):
+            ok, detail = app_window._webview2_availability()
+        self.assertFalse(ok)
+        self.assertIn("dotnet-too-old", detail)
+
+        def fake_open_no_wv2(root, subkey):
+            if "NET Framework" in subkey:
+                return _FakeKey(533320)
+            raise FileNotFoundError(subkey)
+
+        with (
+            patch.object(winreg, "OpenKey", side_effect=fake_open_no_wv2),
+            patch.object(winreg, "QueryValueEx", side_effect=lambda k, name: (k._value, 1)),
+        ):
+            ok, detail = app_window._webview2_availability()
+        self.assertFalse(ok)
+        self.assertEqual(detail, "missing-webview2")
+
+        def fake_open_with_wv2(root, subkey):
+            if "NET Framework" in subkey:
+                return _FakeKey(533320)
+            if "{F3017226-FE2A-4295-8BDF-00C3A9A7E4C5}" in subkey:
+                return _FakeKey("131.0.2903.86")
+            raise FileNotFoundError(subkey)
+
+        with (
+            patch.object(winreg, "OpenKey", side_effect=fake_open_with_wv2),
+            patch.object(winreg, "QueryValueEx", side_effect=lambda k, name: (k._value, 1)),
+        ):
+            ok, detail = app_window._webview2_availability()
+        self.assertTrue(ok)
+        self.assertEqual(detail, "131.0.2903.86")
+
+    def test_run_own_window_falls_back_to_edge_or_chrome_when_webview2_missing(self):
+        fake_webview = types.ModuleType("webview")
+        fake_webview.create_window = Mock(side_effect=AssertionError("缺少 WebView2 时不能调用 pywebview 落进 IE11"))
+        fake_webview.start = Mock(side_effect=AssertionError("缺少 WebView2 时不能启动 pywebview"))
+        fake_browser_proc = Mock()
+        fake_web_proc = Mock()
+        with (
+            patch.dict(sys.modules, {"webview": fake_webview}),
+            patch.object(app_window, "_webview2_availability", return_value=(False, "missing-webview2")),
+            patch.object(app_window, "browser_candidates", return_value=[Path(r"C:\Edge\msedge.exe")]),
+            patch.object(app_window, "open_window", return_value=fake_browser_proc) as open_win,
+            patch.object(app_window, "wait_for_window", return_value="closed") as wait_win,
+            patch.object(app_window, "_message") as message,
+            patch.object(app_window, "OneNotePageHotkeys") as hotkeys,
+        ):
+            app_window.run_own_window("http://127.0.0.1:8768/eagle", web=fake_web_proc)
+        open_win.assert_called_once_with("http://127.0.0.1:8768/eagle")
+        wait_win.assert_called_once_with(fake_browser_proc, fake_web_proc)
+        message.assert_not_called()
+        hotkeys.return_value.start.assert_called_once_with()
+        hotkeys.return_value.stop.assert_called_once_with()
+
+    def test_run_own_window_warns_when_neither_webview2_nor_chromium_browser_exists(self):
+        fake_web_proc = Mock()
+        with (
+            patch.object(app_window, "_webview2_availability", return_value=(False, "missing-webview2")),
+            patch.object(app_window, "browser_candidates", return_value=[]),
+            patch.object(app_window, "open_window", return_value=None) as open_win,
+            patch.object(app_window, "wait_for_window", return_value="closed") as wait_win,
+            patch.object(app_window, "_message") as message,
+            patch.object(app_window, "OneNotePageHotkeys"),
+        ):
+            app_window.run_own_window("http://127.0.0.1:8768/eagle", web=fake_web_proc)
+        message.assert_called_once()
+        self.assertIn("WebView2", message.call_args.args[0])
+        open_win.assert_called_once_with("http://127.0.0.1:8768/eagle")
+        wait_win.assert_called_once_with(None, fake_web_proc)

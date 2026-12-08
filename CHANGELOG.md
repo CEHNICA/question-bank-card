@@ -3,6 +3,18 @@
 这里记录源码改动；可下载安装包的版本以 [Releases](https://github.com/CEHNICA/question-bank-card/releases) 为准。
 
 
+## 3.3.9
+
+**修复部分 Windows 电脑缺少 WebView2 运行环境或本地存储异常时，题库界面一直停在「正在载入试题数据...」且点击「设置」无反应的问题。**
+
+- 说明：[3.3.9 更新说明](docs/release-notes-v3.3.9.md)
+
+- **启动器 WebView2 环境检测与安全回退**：`app_window.py` 新增 `_webview2_availability()` 与 `_run_fallback_browser_window()`，启动窗口前核验 `.NET Framework >= 4.6.2` 及 Edge WebView2 Runtime `>= 86.0.622.0`，避免 `pywebview` 静默降级到 IE11（MSHTML）导致现代前端脚本全部无法解析；缺失 WebView2 时优先改用本机 Edge / Chrome `--app=` 独立窗口并保持双击图标焦点唤起，两者均缺失时明确弹窗提示安装并尝试默认浏览器打开。
+- **题库工作台初始化加固**：`frontend/eagle/workbench.js` 为剩余顶层 `localStorage` 读写补齐 `try/catch`，兼容 `document.readyState !== 'loading'` 时直接执行 `init()`，并为 `init()` 增加异常兜底提示与一键刷新。
+- **纯 ES5 启动看门狗与设置回退**：`frontend/eagle/index.html` 增加 ES5 早期错误采集与 4.5s 启动看门狗，即使被手动在 IE11 / 旧版内核中打开或主脚本未能载入，也会将「正在载入试题数据...」与「正在载入题库文件夹树...」替换为明确诊断提示与刷新按钮，并为缺失主脚本时的设置按钮提供原因提示。
+- **回归测试**：新增 `frontend/test_eagle_boot_resilience.js`，并在 `test_app_window.py` 新增 `WebView2FallbackTests`。
+
+
 ## 3.3.8
 
 **新增题库单题相似题查找与多维骨架匹配、修复人工改标误令 AI 标签建议整批失效、固定题卡「查看解析 / 收起解析」按钮位置并打磨三点更多菜单交互。**
