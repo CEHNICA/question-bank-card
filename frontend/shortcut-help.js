@@ -34,12 +34,24 @@
       const primary = layoutWorkspace
         ? [row("保存当前题", "S", "Enter", "Ctrl+S"), row("保存并框下一题", "Shift+Enter"), row("返回审核", "Ctrl+Enter"), row("取消未固定的新框", "Esc")]
         : mode === "new" ? [row("保存当前题", "S", "Enter", "Ctrl+S"), row("保存并框下一题", "Shift+Enter"), row("返回审核", "Ctrl+Enter"), row("取消新框", "Esc")]
-          : editing ? [...(!options.practiceRead ? [row(mode === "read" ? "识读并复制到剪贴板" : "保存当前修改", "Ctrl+Enter")] : []), row("移动选中框", "方向键"), row("取消新框 / 返回", "Esc")]
-            : [row("上一页 / 下一页", "PageUp", "PageDown"), row("适页 / 适宽", "0", "W"), row("返回", "Esc")];
+          : mode === "figures"
+            ? [...(!options.practiceRead ? [row("保存配图修改", "Ctrl+Enter")] : []), row("切换锁定图框", "方向键"), row("填写 / 确认图下小字", "Enter", "/", "F2"), row("取消新框 / 返回", "Esc")]
+            : editing ? [...(!options.practiceRead ? [row(mode === "read" ? "识读并复制到剪贴板" : "保存当前修改", "Ctrl+Enter")] : []), row("移动选中框", "方向键"), row("取消新框 / 返回", "Esc")]
+              : [row("上一页 / 下一页", "PageUp", "PageDown"), row("适页 / 适宽", "0", "W"), row("返回", "Esc")];
       return { scene, title: mode === "figures" ? "配图" : mode === "regions" ? "切题与校正" : mode === "read" ? "框选识读" : mode === "view" ? "切题与校正" : "手工切题", note: "切题与校正时，先单击题框再直接调整；输入框、中文输入法和其他弹窗中不会触发画布快捷键。",
         primary, more: [...(mode === "new" ? [row("保存并框下一题（兼容）", "Shift+Enter"), row("返回审核（兼容）", "Ctrl+Enter")] : []),
-          ...(editing ? [row("删除选中框", "Delete", "Backspace"), row("先选中框，再移动 / 大步移动", "方向键", "Shift+方向键")] : []),
-          ...(["new", "regions"].includes(mode) ? [row("撤销范围改动 / 重做", "Ctrl+Z", "Ctrl+Shift+Z")] : []),
+          ...(mode === "figures" ? [
+            row("小字框内连续切框标字", "Tab", "Shift+Tab"),
+            row("原地打开归属菜单", "M"),
+            row("移动选中图框", "Shift+方向键"),
+            row("推拉右/下边调大小", "Ctrl+方向键"),
+            row("推拉左/上边调大小", "Ctrl+Shift+方向键")
+          ] : editing ? [
+            row("先选中框，再移动 / 大步移动", "方向键", "Shift+方向键"),
+            row("推拉右/下边 / 左/上边调大小", "Ctrl+方向键", "Ctrl+Shift+方向键")
+          ] : []),
+          ...(editing ? [row("删除选中框", "Delete", "Backspace")] : []),
+          ...(["new", "regions", "figures"].includes(mode) ? [row("撤销改动 / 重做", "Ctrl+Z", "Ctrl+Shift+Z")] : []),
           row("上一页 / 下一页", "PageUp", "PageDown"), row("适页 / 适宽", "0", "W"), row("缩小 / 放大", "−", "+"), row("画布缩放", "Ctrl+滚轮"),
           ...(editing ? [row("平移画布", "Space+拖动", "中键拖动")] : [row("平移画布", "左键拖动")]),
           ...(mode === "figures" ? [row("归属菜单：题干 / 选项 / 无关 / 接上一图", "S", "A–H", "X", "J")] : [])],

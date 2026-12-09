@@ -3751,7 +3751,12 @@ def _apply_text_edit(question: Question, payload: dict, actor: tuple[str, str]) 
         origin=origin,
     )
     previous_type = question.question_type
+    previous_stem = question.stem or ""
     question.stem = tidied["stem"].strip()
+    if question.figures:
+        question.figures = library.rebind_figure_anchors_after_stem_edit(
+            previous_stem, question.stem, list(question.figures)
+        )
     question.options = tidied["options"]
     question.question_type = tidied.get("question_type", kind)
     question.answer = tidied["answer"]
@@ -4158,18 +4163,15 @@ def question_action(request, question_id, action: str):
             ignored_candidates = sorted({canonical_candidate_key(value) for value in ignored_candidates})
             pages = {p["page_idx"] for p in question.paper.pages}
             previous_figures = list(question.figures or [])
-            prev_caption_by_key = {}
-            prev_caption_by_identity = {}
+            prev_by_key = {}
+            prev_by_identity = {}
             for prev in previous_figures:
                 if not isinstance(prev, dict):
                     continue
-                cap = library._optional_figure_caption(prev)
-                if not cap:
-                    continue
                 if isinstance(prev.get("candidate_key"), str) and prev["candidate_key"].strip():
-                    prev_caption_by_key[canonical_candidate_key(prev["candidate_key"])] = cap
+                    prev_by_key[canonical_candidate_key(prev["candidate_key"])] = prev
                 if isinstance(prev.get("page_idx"), int) and isinstance(prev.get("bbox"), list):
-                    prev_caption_by_identity[library.figure_identity(prev)] = cap
+                    prev_by_identity[library.figure_identity(prev)] = prev
             cleaned = []
             for item in figures:
                 bbox = _valid_bbox(item.get("bbox")) if isinstance(item, dict) else None
@@ -4214,24 +4216,58 @@ def question_action(request, question_id, action: str):
                         parts.append(part)
                     if parts:
                         cleaned_item["parts"] = parts
+                ckey = (
+                    canonical_candidate_key(cleaned_item["candidate_key"]) if "candidate_key" in cleaned_item else None
+                )
+                previous = (prev_by_key.get(ckey) if ckey else None) or prev_by_identity.get(
+                    library.figure_identity(cleaned_item)
+                )
                 if "caption" in item:
                     try:
                         caption = library.clean_figure_caption(item.get("caption"))
                     except ValueError as error:
                         return _error(str(error))
                 else:
-                    ckey = (
-                        canonical_candidate_key(cleaned_item["candidate_key"])
-                        if "candidate_key" in cleaned_item
-                        else None
-                    )
-                    caption = (
-                        (prev_caption_by_key.get(ckey) if ckey else None)
-                        or prev_caption_by_identity.get(library.figure_identity(cleaned_item))
-                        or ""
-                    )
+                    caption = library._optional_figure_caption(previous) if previous else ""
                 if caption:
                     cleaned_item["caption"] = caption
+                if "layout" in item:
+                    raw_layout = item.get("layout")
+                    if raw_layout is not None and raw_layout != "":
+                        if raw_layout not in library.FIGURE_LAYOUTS:
+                            return _error("配图排法应为自动、整行、左上或右上")
+                        cleaned_item["layout"] = raw_layout
+                elif previous and previous.get("layout") in library.FIGURE_LAYOUTS:
+                    cleaned_item["layout"] = previous["layout"]
+                if cleaned_item["slot"] == "stem":
+                    if "anchor" in item:
+                        raw_anchor = item.get("anchor")
+                        if raw_anchor is not None:
+                            try:
+                                anchor = library.clean_figure_anchor(raw_anchor)
+                            except ValueError as error:
+                                return _error(str(error))
+                            if anchor:
+                                cleaned_item["anchor"] = anchor
+                                cleaned_item["anchor_host"] = (
+                                    "analysis" if item.get("anchor_host") == "analysis" else "stem"
+                                )
+                    elif previous and (prev_anchor := library._optional_figure_anchor(previous)):
+                        cleaned_item["anchor"] = prev_anchor
+                        cleaned_item["anchor_host"] = (
+                            "analysis" if previous.get("anchor_host") == "analysis" else "stem"
+                        )
+                    if "row_group" in item:
+                        raw_group = item.get("row_group")
+                        if raw_group is not None:
+                            try:
+                                row_group = library.clean_figure_row_group(raw_group)
+                            except ValueError as error:
+                                return _error(str(error))
+                            if row_group:
+                                cleaned_item["row_group"] = row_group
+                    elif previous and (prev_group := library._optional_figure_row_group(previous)):
+                        cleaned_item["row_group"] = prev_group
                 cleaned.append(cleaned_item)
             selected_candidate_keys = {
                 canonical_candidate_key(piece["candidate_key"])

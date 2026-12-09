@@ -353,7 +353,7 @@ test("快速审题：离开按钮 2 秒后外壳淡出，题卡留在原地", as
 
   await t.test("7. JS 挂 pointerenter/pointerleave 到白色卡片并切 is-idle", () => {
     const scriptMatches = [...html.matchAll(/<script>([\s\S]*?)<\/script>/g)];
-    const mainScript = scriptMatches[scriptMatches.length - 1][1];
+    const mainScript = scriptMatches.reduce((best, item) => (item[1].length > best[1].length ? item : best))[1];
 
     assert.ok(
       mainScript.includes("function installQuickLookIdleHover"),
@@ -416,7 +416,7 @@ test("快速审题：离开按钮 2 秒后外壳淡出，题卡留在原地", as
 
   await t.test("8. 打开与关闭都会清掉 is-idle（不残留压暗态）", () => {
     const scriptMatches = [...html.matchAll(/<script>([\s\S]*?)<\/script>/g)];
-    const mainScript = scriptMatches[scriptMatches.length - 1][1];
+    const mainScript = scriptMatches.reduce((best, item) => (item[1].length > best[1].length ? item : best))[1];
 
     const openStart = mainScript.indexOf("function openQuickLookModal");
     const openEnd = mainScript.indexOf("function closeQuickLookModal", openStart);
@@ -455,7 +455,7 @@ test("快速审题：离开按钮 2 秒后外壳淡出，题卡留在原地", as
 
   await t.test("9. 切题不重置压暗态（指针位置没变，与解析显隐无关）", () => {
     const scriptMatches = [...html.matchAll(/<script>([\s\S]*?)<\/script>/g)];
-    const mainScript = scriptMatches[scriptMatches.length - 1][1];
+    const mainScript = scriptMatches.reduce((best, item) => (item[1].length > best[1].length ? item : best))[1];
     const navStart = mainScript.indexOf("function navQuickLook");
     const navEnd = mainScript.indexOf("function toggleQuickLookAnalysis", navStart);
     const navBody = mainScript.slice(navStart, navEnd);
@@ -471,7 +471,7 @@ test("快速审题：离开按钮 2 秒后外壳淡出，题卡留在原地", as
 
   await t.test("10. 主内联脚本仍能通过语法编译", () => {
     const scriptMatches = [...html.matchAll(/<script>([\s\S]*?)<\/script>/g)];
-    const mainScript = scriptMatches[scriptMatches.length - 1][1];
+    const mainScript = scriptMatches.reduce((best, item) => (item[1].length > best[1].length ? item : best))[1];
     assert.doesNotThrow(
       () => new vm.Script(mainScript),
       "eagle/index.html 主内联脚本应无语法错误"

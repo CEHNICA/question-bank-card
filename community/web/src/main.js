@@ -39,20 +39,35 @@ let routeSeq = 0;
 export function renderUserBox() {
   const box = document.getElementById("userBox");
   const user = state.user;
+  const mobileMeTab = document.getElementById("mobileTabMe");
+  const mobileMeBadge = document.getElementById("mobileTabMeBadge");
+  const mobileMeLabel = document.getElementById("mobileTabMeLabel");
+
   if (!user) {
-    box.innerHTML = `<a href="#/login" class="btn">登录</a><a href="#/register" class="btn btn-primary">注册</a>`;
+    box.innerHTML = `<a href="#/login" class="btn btn-sm md:min-h-[36px] md:px-3 md:text-sm">登录</a><a href="#/register" class="btn btn-primary btn-sm md:min-h-[36px] md:px-3 md:text-sm">注册</a>`;
+    if (mobileMeTab) mobileMeTab.href = "#/login";
+    if (mobileMeLabel) mobileMeLabel.textContent = "登录";
+    if (mobileMeBadge) mobileMeBadge.classList.add("hidden");
     return;
   }
   const name = user.display_name || user.username;
+  if (mobileMeTab) mobileMeTab.href = "#/me";
+  if (mobileMeLabel) mobileMeLabel.textContent = "我的";
+  if (mobileMeBadge) {
+    mobileMeBadge.classList.toggle("hidden", !user.pending_sales);
+    mobileMeBadge.textContent = user.pending_sales > 9 ? "9+" : String(user.pending_sales || "");
+  }
   box.innerHTML = `
-    ${user.role === "admin" ? '<a href="#/admin" class="nav-link">管理</a>' : ""}
+    ${user.role === "admin" ? '<a href="#/admin" class="nav-link hidden md:inline-flex">管理</a>' : ""}
+    <a href="#/upload" class="btn btn-soft btn-sm md:hidden" aria-label="发布资源">+ 发布</a>
     <details id="accountMenu" class="relative">
-      <summary class="account-menu-toggle flex min-h-[38px] cursor-pointer items-center gap-1.5 rounded-lg border border-slate-200 bg-white px-2 py-1 text-sm text-[#142638] hover:border-[#0e786f]/40 sm:gap-2 sm:px-2.5">
+      <summary class="account-menu-toggle flex min-h-[34px] cursor-pointer items-center gap-1.5 rounded-lg border border-slate-200 bg-white px-2 py-1 text-sm text-[#142638] hover:border-[#0e786f]/40 md:min-h-[38px] md:gap-2 md:px-2.5">
         <span class="grid h-6 w-6 shrink-0 place-items-center rounded-full bg-[#ecf7f5] text-xs font-semibold text-[#0e786f]" aria-hidden="true">${escapeHtml(name.slice(0, 1))}</span>
-        <span class="max-w-16 truncate sm:max-w-36">${escapeHtml(name)}</span>
+        <span class="hidden max-w-20 truncate sm:inline md:max-w-36">${escapeHtml(name)}</span>
         ${user.pending_sales ? `<span class="chip chip-amber px-1.5" aria-label="${user.pending_sales} 条待核对付款通知">${user.pending_sales}</span>` : ""}
       </summary>
       <div class="absolute right-0 z-40 mt-2 w-44 rounded-xl border border-slate-200/90 bg-white p-1.5 shadow-lg">
+        ${user.role === "admin" ? '<a href="#/admin" class="nav-link w-full md:hidden">管理后台</a>' : ""}
         <a href="#/u/${encodeURIComponent(user.username)}" class="nav-link w-full">我的教研室</a>
         <a href="#/me" class="nav-link w-full">题包与收藏</a>
         <a href="#/settings" class="nav-link w-full">账号设置</a>
@@ -99,7 +114,17 @@ async function route() {
     if (path === "/") {
       const kind = sp.get("kind");
       activeNav = kind === "single" ? "singles" : kind === "pack" ? "packs" : "discover";
+    } else if (
+      path === "/me" ||
+      path === "/settings" ||
+      path === "/login" ||
+      path === "/register" ||
+      path === "/admin" ||
+      (path.startsWith("/u/") && state.user && decodeURIComponent(match[1] || "") === state.user.username)
+    ) {
+      activeNav = "me";
     }
+    document.body.classList.toggle("has-detail-dock", /^\/pack\/[\w-]+$/.test(path));
     document.querySelectorAll("[data-nav]").forEach((link) => {
       link.classList.toggle("is-active", link.dataset.nav === activeNav);
     });
@@ -132,8 +157,8 @@ async function route() {
   errorView(new Error("没有这个页面。"));
 }
 
-// 顶栏导航悬停/按下即预取，点开瞬间零延迟
-document.querySelectorAll("#mainNav [data-prefetch]").forEach((link) => {
+// 顶栏及移动底栏导航悬停/按下即预取，点开瞬间零延迟
+document.querySelectorAll("#mainNav [data-prefetch], #mobileTabBar [data-prefetch]").forEach((link) => {
   const warm = () => prefetchApi(link.dataset.prefetch);
   link.addEventListener("pointerenter", warm, { passive: true });
   link.addEventListener("pointerdown", warm, { passive: true });

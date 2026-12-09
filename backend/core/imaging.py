@@ -170,7 +170,13 @@ def _perimeter_ink_threshold(gray: Image.Image, box: tuple[int, int, int, int]) 
 
 
 def crop_figure(
-    page: Image.Image, box: tuple[int, int, int, int], slack: int | None = None, *, revert_unsettled: bool = False
+    page: Image.Image,
+    box: tuple[int, int, int, int],
+    slack: int | None = None,
+    *,
+    revert_unsettled: bool = False,
+    min_top_y: int | None = None,
+    max_bottom_y: int | None = None,
 ) -> Image.Image:
     """按框裁图，但把切到字的那几条边往外让开，让到边上干净为止。
 
@@ -180,6 +186,8 @@ def crop_figure(
 
     当 ``revert_unsettled=True`` 时，若某条边让满余量后仍压着墨（例如延伸出框的
     坐标轴、射线、整张照片或黑边），说明不是被切半行的图注，撤回该边回到原框。
+    当 ``min_top_y`` / ``max_bottom_y`` 给出时，顶边/底边外扩分别不超过对应像素
+    坐标（防止向上吞掉题干正文行或向下吞掉外部图注）。
     """
     orig_left, orig_top, orig_right, orig_bottom = box
     width, height = page.size
@@ -191,6 +199,10 @@ def crop_figure(
     roi_top = max(0, orig_top - limit)
     roi_right = min(width, orig_right + limit)
     roi_bottom = min(height, orig_bottom + limit)
+    if min_top_y is not None:
+        roi_top = min(orig_top, max(roi_top, int(min_top_y)))
+    if max_bottom_y is not None:
+        roi_bottom = max(orig_bottom, min(roi_bottom, int(max_bottom_y)))
     gray = page.crop((roi_left, roi_top, roi_right, roi_bottom)).convert("L")
 
     left = orig_left - roi_left

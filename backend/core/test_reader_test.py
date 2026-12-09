@@ -221,3 +221,54 @@ class ReaderConnectionCallTests(TestCase):
         self.assertFalse(result["ok"])
         self.assertIn("尚未完成邮箱验证", result["message"])
         self.assertNotIn("ms-secret-key", result["message"])
+
+    def test_accepts_equivalent_dot_count_formats_and_handles_unclosed_think(self):
+        for reply in (
+            "2",
+            "２",
+            "【2】",
+            "[2]",
+            "【答案】2",
+            "【答案】：2",
+            "答案: 2",
+            "2个",
+            "**2**",
+            "$2$",
+            "**【答案】2**",
+        ):
+            with (
+                self.subTest(reply=reply),
+                mock.patch.object(reader_test.credential_settings, "reveal_saved_key", return_value="ms-offline-key"),
+                mock.patch.object(reader_test, "_saved_model", return_value="Qwen/Qwen3.5-35B-A3B"),
+                mock.patch.object(
+                    reader_test.requests,
+                    "post",
+                    return_value=self._response(200, {"choices": [{"message": {"content": reply}}]}),
+                ),
+            ):
+                result = reader_test.test_reading_connection("modelscope")
+                self.assertTrue(result["ok"], result)
+
+        # 未闭合的 <think> 应报告为思考未输出正文，而非误报“看不懂图片”
+        unclosed = {"choices": [{"finish_reason": "length", "message": {"content": "<think>让我数一下图中圆点"}}]}
+        with (
+            mock.patch.object(reader_test.credential_settings, "reveal_saved_key", return_value="ms-offline-key"),
+            mock.patch.object(reader_test, "_saved_model", return_value="Qwen/Qwen3.5-35B-A3B"),
+            mock.patch.object(reader_test.requests, "post", return_value=self._response(200, unclosed)),
+        ):
+            result = reader_test.test_reading_connection("modelscope")
+        self.assertFalse(result["ok"])
+        self.assertIn("思考过程中未输出正文", result["message"])
+
+    def test_miscount_preview_is_included_and_redacts_secrets(self):
+        body = {"choices": [{"message": {"content": "无法看图 sk-secret-abc ms-my-secret-token"}}]}
+        with (
+            mock.patch.object(reader_test.credential_settings, "reveal_saved_key", return_value="ms-my-secret-token"),
+            mock.patch.object(reader_test, "_saved_model", return_value="Qwen/Qwen3.5-35B-A3B"),
+            mock.patch.object(reader_test.requests, "post", return_value=self._response(200, body)),
+        ):
+            result = reader_test.test_reading_connection("modelscope")
+        self.assertFalse(result["ok"])
+        self.assertIn("模型回复", result["message"])
+        self.assertNotIn("sk-secret-abc", result["message"])
+        self.assertNotIn("ms-my-secret-token", result["message"])

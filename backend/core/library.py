@@ -57,6 +57,14 @@ REVIEWABLE_STATES = {Question.State.GREEN, Question.State.YELLOW}
 # extra pieces are kept in ``parts`` and joined below the first one.
 MAX_FIGURE_PARTS = 4
 MAX_FIGURE_CAPTION_LENGTH = 80
+MAX_FIGURE_ANCHOR_LENGTH = 120
+FIGURE_ROW_GROUP_RE = re.compile(r"^[A-Za-z0-9_-]{1,24}$")
+FIGURE_LAYOUTS = {"auto", "block", "left", "right"}
+_EXPLICIT_MATH_RE = re.compile(r"\$\$[\s\S]+?\$\$|\$[^$\n]+?\$|\\\([\s\S]+?\\\)|\\\[[\s\S]+?\\\]")
+_HTML_TABLE_RE = re.compile(r"<table\b[^>]*>[\s\S]*?</table\s*>", re.IGNORECASE)
+_ANCHOR_TRIM_PUNCT_RE = re.compile(r"[。．.：:；;，,！？!?\s]+$")
+_ANCHOR_FOLLOW_PUNCT_RE = re.compile(r"^[。．.：:；;！？!?）)】」』\"']")
+_ANCHOR_WS_RE = re.compile(r"[ \t\u3000]")
 
 
 def clean_figure_caption(value) -> str:
@@ -80,6 +88,269 @@ def _optional_figure_caption(figure: dict) -> str:
         return clean_figure_caption(raw)
     except ValueError:
         return ""
+
+
+def clean_figure_anchor(value) -> str:
+    """Normalize and validate optional figure anchor text (display metadata)."""
+    if not isinstance(value, str) or any(
+        (ord(c) < 32 and c not in "\r\n\t") or 0xD800 <= ord(c) <= 0xDFFF for c in value
+    ):
+        raise ValueError(f"配图锚点应为不超过 {MAX_FIGURE_ANCHOR_LENGTH} 字的文字")
+    cleaned = re.sub(r"[\r\n\t]+", " ", value).strip()
+    if len(cleaned.encode("utf-16-le")) // 2 > MAX_FIGURE_ANCHOR_LENGTH:
+        raise ValueError(f"配图锚点应为不超过 {MAX_FIGURE_ANCHOR_LENGTH} 字的文字")
+    return cleaned
+
+
+def _optional_figure_anchor(figure: dict) -> str:
+    raw = figure.get("anchor") if isinstance(figure, dict) else None
+    if not isinstance(raw, str):
+        return ""
+    try:
+        return clean_figure_anchor(raw)
+    except ValueError:
+        return ""
+
+
+def clean_figure_row_group(value) -> str:
+    """Normalize and validate optional horizontal row-group tag (display metadata)."""
+    if not isinstance(value, str):
+        raise ValueError("配图同行分组标识格式不正确")
+    cleaned = value.strip()
+    if not cleaned:
+        return ""
+    if not FIGURE_ROW_GROUP_RE.fullmatch(cleaned):
+        raise ValueError("配图同行分组标识应为 1–24 位字母、数字、下划线或连字符")
+    return cleaned
+
+
+def _optional_figure_row_group(figure: dict) -> str:
+    raw = figure.get("row_group") if isinstance(figure, dict) else None
+    if not isinstance(raw, str):
+        return ""
+    try:
+        return clean_figure_row_group(raw)
+    except ValueError:
+        return ""
+
+
+def _protected_stem_spans(source: str) -> list[tuple[int, int]]:
+    spans: list[tuple[int, int]] = [(m.start(), m.end()) for m in _EXPLICIT_MATH_RE.finditer(source)]
+    for m in _HTML_TABLE_RE.finditer(source):
+        spans.append((m.start(), m.end()))
+    if "|" in source:
+        lines = source.split("\n")
+        offset = 0
+        starts = []
+        for line in lines:
+            starts.append(offset)
+            offset += len(line) + 1
+        index = 0
+        while index < len(lines):
+            stripped = lines[index].strip()
+            if stripped.startswith("|") and stripped.count("|") >= 2:
+                last = index
+                while last + 1 < len(lines):
+                    nxt = lines[last + 1].strip()
+                    if nxt.startswith("|") and nxt.count("|") >= 2:
+                        last += 1
+                    else:
+                        break
+                if last > index:
+                    spans.append((starts[index], starts[last] + len(lines[last])))
+                    index = last + 1
+                    continue
+            index += 1
+    return spans
+
+
+def _inside_any_span(pos: int, spans: list[tuple[int, int]]) -> bool:
+    return any(start < pos < finish for start, finish in spans)
+
+
+def _match_stem_anchor_end(source: str, anchor: str, spans: list[tuple[int, int]]) -> int | None:
+    """Find a unique, safe character offset right after ``anchor`` in ``source``."""
+    needle = anchor.strip()
+    if not needle or not source:
+        return None
+    end: int | None = None
+    first = source.find(needle)
+    if first >= 0:
+        if source.find(needle, first + 1) >= 0:
+            return None
+        end = first + len(needle)
+    else:
+        norm_needle = _ANCHOR_WS_RE.sub("", _ANCHOR_TRIM_PUNCT_RE.sub("", needle))
+        if len(norm_needle) < 4:
+            return None
+        norm_chars: list[str] = []
+        raw_indices: list[int] = []
+        for idx, ch in enumerate(source):
+            if ch in {" ", "\t", "\u3000"}:
+                continue
+            norm_chars.append(ch)
+            raw_indices.append(idx)
+        norm_source = "".join(norm_chars)
+        hit = norm_source.find(norm_needle)
+        if hit < 0 or norm_source.find(norm_needle, hit + 1) >= 0:
+            return None
+        end = raw_indices[hit + len(norm_needle) - 1] + 1
+        while end < len(source) and _ANCHOR_FOLLOW_PUNCT_RE.match(source[end:]):
+            if _inside_any_span(end, spans):
+                break
+            end += 1
+    if end is None or end <= 0 or end > len(source):
+        return None
+    if _inside_any_span(end, spans):
+        return None
+    return end
+
+
+def resolve_stem_figure_anchors(stem: str, stem_figures: list[dict]) -> list[dict]:
+    """Split ``stem`` into ordered ``{start, end, figures}`` chunks for interleaved stem figures.
+
+    Figures whose ``anchor`` matches uniquely before remaining non-whitespace stem text
+    are attached at that interior cut point (multiple figures sharing a cut point stay
+    together in original order). Unanchored or unmatched figures remain at the final chunk.
+    """
+    source = str(stem or "")
+    figures = list(stem_figures or [])
+    if not source or not figures:
+        return [{"start": 0, "end": len(source), "figures": figures}]
+    spans = _protected_stem_spans(source)
+    by_cut: dict[int, list[dict]] = {}
+    next_starts: dict[int, int] = {}
+    trailing: list[dict] = []
+    for figure in figures:
+        anchor = _optional_figure_anchor(figure)
+        host = figure.get("anchor_host") if isinstance(figure, dict) else None
+        if not anchor or host == "analysis":
+            trailing.append(figure)
+            continue
+        cut = _match_stem_anchor_end(source, anchor, spans)
+        if cut is None:
+            trailing.append(figure)
+            continue
+        cursor = cut
+        while cursor < len(source) and source[cursor] in {" ", "\t"}:
+            cursor += 1
+        while cursor < len(source) and source[cursor] in {"\r", "\n"}:
+            cursor += 1
+            while cursor < len(source) and source[cursor] in {" ", "\t"}:
+                cursor += 1
+        if not source[cursor:].strip():
+            trailing.append(figure)
+            continue
+        by_cut.setdefault(cut, []).append(figure)
+        next_starts[cut] = cursor
+    if not by_cut:
+        return [{"start": 0, "end": len(source), "figures": figures}]
+    chunks: list[dict] = []
+    cursor = 0
+    for cut in sorted(by_cut):
+        if cut < cursor:
+            trailing.extend(by_cut[cut])
+            continue
+        chunks.append({"start": cursor, "end": cut, "figures": by_cut[cut]})
+        cursor = next_starts[cut]
+    chunks.append({"start": cursor, "end": len(source), "figures": trailing})
+    return chunks
+
+
+def rebind_figure_anchors_after_stem_edit(old_stem: str, new_stem: str, figures: list[dict]) -> list[dict]:
+    """Keep mid-stem figure anchors attached when the teacher edits the anchored paragraph."""
+    old_src = str(old_stem or "")
+    new_src = str(new_stem or "")
+    if not figures or old_src == new_src or not new_src.strip():
+        return figures
+    old_spans = _protected_stem_spans(old_src)
+    new_spans = _protected_stem_spans(new_src)
+
+    def _nonempty_lines(src: str) -> list[tuple[int, int, str]]:
+        out = []
+        pos = 0
+        for raw_line in src.split("\n"):
+            end = pos + len(raw_line)
+            trimmed = raw_line.rstrip("\r")
+            if trimmed.strip():
+                out.append((pos, pos + len(trimmed), trimmed))
+            pos = end + 1
+        return out
+
+    old_lines = _nonempty_lines(old_src)
+    new_lines = _nonempty_lines(new_src)
+    if not old_lines or len(new_lines) < 2:
+        return figures
+    updated = deepcopy(figures)
+    changed = False
+    for fig in updated:
+        if not isinstance(fig, dict) or fig.get("slot") != "stem" or fig.get("anchor_host") == "analysis":
+            continue
+        anchor = _optional_figure_anchor(fig)
+        if not anchor:
+            continue
+        if _match_stem_anchor_end(new_src, anchor, new_spans) is not None:
+            continue
+        old_cut = _match_stem_anchor_end(old_src, anchor, old_spans)
+        if old_cut is None:
+            continue
+        line_idx = next((idx for idx, (a, b, _) in enumerate(old_lines) if a < old_cut <= b + 1), None)
+        if line_idx is None or line_idx >= len(new_lines) - 1:
+            continue
+        old_line_text = old_lines[line_idx][2].strip()
+        new_start, new_end, new_line_raw = new_lines[line_idx]
+        new_line_text = new_line_raw.rstrip()
+        if SequenceMatcher(None, old_line_text, new_line_text.strip()).ratio() < 0.45:
+            continue
+        actual_end = new_start + len(new_line_text)
+        replacement = ""
+        for width in (18, 28, 44, 80, len(new_line_text)):
+            piece = new_line_text[max(0, len(new_line_text) - width) :].strip()
+            if (
+                2 <= len(piece) <= MAX_FIGURE_ANCHOR_LENGTH
+                and _match_stem_anchor_end(new_src, piece, new_spans) == actual_end
+            ):
+                replacement = piece
+                break
+        if replacement:
+            fig["anchor"] = replacement
+            fig["anchor_host"] = "stem"
+            changed = True
+    return updated if changed else figures
+
+
+def apply_figure_layout_overrides(figures: list[dict], override: dict | None) -> list[dict]:
+    """Apply per-paper ``figure_overrides`` (``anchor``, ``same_row``) onto stem figures without mutating input."""
+    items = list(figures or ())
+    if not items or not isinstance(override, dict):
+        return items
+    has_anchor = "anchor" in override and isinstance(override.get("anchor"), str)
+    has_same_row = "same_row" in override and isinstance(override.get("same_row"), bool)
+    if not has_anchor and not has_same_row:
+        return items
+    stem_count = sum(1 for fig in items if isinstance(fig, dict) and fig.get("slot") == "stem")
+    anchor_val = clean_figure_anchor(override["anchor"]) if has_anchor else ""
+    same_row_val = bool(override["same_row"]) if has_same_row else False
+    out = []
+    for fig in items:
+        if not isinstance(fig, dict) or fig.get("slot") != "stem":
+            out.append(fig)
+            continue
+        cloned = dict(fig)
+        if has_anchor:
+            if anchor_val:
+                cloned["anchor"] = anchor_val
+                cloned["anchor_host"] = "stem"
+            else:
+                cloned.pop("anchor", None)
+                cloned.pop("anchor_host", None)
+        if has_same_row:
+            if same_row_val and stem_count >= 2:
+                cloned["row_group"] = "paper_r1"
+            else:
+                cloned.pop("row_group", None)
+        out.append(cloned)
+    return out
 
 
 def figure_parts(figure: dict) -> list[dict]:
@@ -119,6 +390,13 @@ def figure_cache_digest(figure: dict, length: int = 12) -> str:
     """缓存文件名与浏览器 URL ``?v=`` 用的裁图指纹（不改历史 ``figure_identity`` / ``content_hash``）。"""
     mode = "m" if figure_is_manual(figure) else "a"
     raw = f"{FIGURE_CROP_CACHE_VERSION}:{mode}:{figure_identity(figure)}"
+    if mode == "a" and isinstance(figure, dict):
+        cap_top = figure.get("caption_top_y")
+        if isinstance(cap_top, (int, float)) and not isinstance(cap_top, bool) and 0 < cap_top <= 1000:
+            raw += f":ct={round(float(cap_top), 1)}"
+        text_bot = figure.get("text_bottom_y")
+        if isinstance(text_bot, (int, float)) and not isinstance(text_bot, bool) and 0 <= text_bot < 1000:
+            raw += f":tb={round(float(text_bot), 1)}"
     return hashlib.sha1(raw.encode()).hexdigest()[:length]
 
 
@@ -156,10 +434,33 @@ def figure_file(question: Question, index: int) -> Path:
         else:
             page = store.load(figure["page_idx"])
             pixel_box = imaging.to_pixels(figure["bbox"], page.size)
+            guard_pad = max(4, int(round(page.height * 0.002)))
+            min_top_y = None
+            raw_text_bot = figure.get("text_bottom_y") if isinstance(figure, dict) else None
+            if (
+                isinstance(raw_text_bot, (int, float))
+                and not isinstance(raw_text_bot, bool)
+                and 0 <= raw_text_bot < 1000
+            ):
+                tb_px = int(round(float(raw_text_bot) * page.height / 1000.0)) + guard_pad
+                if tb_px <= pixel_box[1]:
+                    min_top_y = tb_px
+                elif tb_px <= pixel_box[1] + 16:
+                    min_top_y = pixel_box[1]
+            max_bottom_y = None
+            raw_cap_top = figure.get("caption_top_y") if isinstance(figure, dict) else None
+            if isinstance(raw_cap_top, (int, float)) and not isinstance(raw_cap_top, bool) and 0 < raw_cap_top <= 1000:
+                cap_px = int(round(float(raw_cap_top) * page.height / 1000.0)) - guard_pad
+                if cap_px >= pixel_box[3]:
+                    max_bottom_y = cap_px
+                elif cap_px >= pixel_box[3] - 16:
+                    max_bottom_y = pixel_box[3]
             cropped = (
                 page.crop(pixel_box)
                 if figure_is_manual(figure)
-                else imaging.crop_figure(page, pixel_box, revert_unsettled=True)
+                else imaging.crop_figure(
+                    page, pixel_box, revert_unsettled=True, min_top_y=min_top_y, max_bottom_y=max_bottom_y
+                )
             )
             cropped.save(target, format="PNG", optimize=True)
     return target
@@ -185,8 +486,12 @@ def _content_figure(figure: dict) -> dict:
     # 题目配图的排法也是显示元数据：right/left 让题干文字绕图，block 保持整行。
     # 它不参与 content_hash，也不改变裁图身份。
     layout = figure.get("layout")
-    if layout in {"auto", "block", "left", "right"}:
+    if layout in FIGURE_LAYOUTS:
         item["layout"] = layout
+    # 原卷同行排布分组也是显示元数据：同组题干图横向同行、共享统一缩放系数，不进 content_hash。
+    row_group = _optional_figure_row_group(figure)
+    if row_group:
+        item["row_group"] = row_group
     caption = _optional_figure_caption(figure)
     if caption:
         item["caption"] = caption
@@ -761,6 +1066,7 @@ def publish(question: Question, *, queue_enrichment: bool = True) -> tuple[Publi
             if latest.review_source == "ai" and source == "human":
                 latest.review_source, latest.review_agent = "human", ""
                 latest.save(update_fields=["review_source", "review_agent"])
+            sync_figure_display_metadata(latest, content)
             return latest, False
         publication_id = uuid.uuid4()
         folder = settings.DATA_ROOT / "library" / str(publication_id)
@@ -912,10 +1218,55 @@ def sync_figure_layouts(publication: PublishedQuestion, content: dict) -> bool:
         if not isinstance(figure, dict) or not isinstance(source, dict):
             continue
         layout = source.get("layout")
-        if layout in {"auto", "block", "left", "right"}:
+        if layout in FIGURE_LAYOUTS:
             figure["layout"] = layout
         else:
             figure.pop("layout", None)
+    publication.content = {**(publication.content or {}), "figures": figures}
+    publication.save(update_fields=["content"])
+    return True
+
+
+def sync_figure_display_metadata(publication: PublishedQuestion, content: dict) -> bool:
+    """将所有非内容哈希配图显示元数据（anchor / anchor_host / layout / row_group）就地同步进快照。"""
+    old_figures = (publication.content or {}).get("figures") or []
+    new_figures = content.get("figures") or []
+
+    def _signature(items):
+        out = []
+        for f in items:
+            if not isinstance(f, dict):
+                continue
+            anchor = _optional_figure_anchor(f)
+            host = ("analysis" if f.get("anchor_host") == "analysis" else "stem") if anchor else None
+            layout = f.get("layout") if f.get("layout") in FIGURE_LAYOUTS else None
+            row_group = _optional_figure_row_group(f) or None
+            out.append((anchor or None, host, layout, row_group))
+        return out
+
+    if _signature(old_figures) == _signature(new_figures):
+        return False
+    figures = deepcopy(old_figures)
+    for figure, source in zip(figures, new_figures):
+        if not isinstance(figure, dict) or not isinstance(source, dict):
+            continue
+        anchor = _optional_figure_anchor(source)
+        if anchor:
+            figure["anchor"] = anchor
+            figure["anchor_host"] = "analysis" if source.get("anchor_host") == "analysis" else "stem"
+        else:
+            figure.pop("anchor", None)
+            figure.pop("anchor_host", None)
+        layout = source.get("layout")
+        if layout in FIGURE_LAYOUTS:
+            figure["layout"] = layout
+        else:
+            figure.pop("layout", None)
+        row_group = _optional_figure_row_group(source)
+        if row_group:
+            figure["row_group"] = row_group
+        else:
+            figure.pop("row_group", None)
     publication.content = {**(publication.content or {}), "figures": figures}
     publication.save(update_fields=["content"])
     return True

@@ -704,7 +704,10 @@ const QBFigureJoin = (() => {
         page_idx: box.page_idx, bbox: [...box.bbox], slot: box.slot,
         ...(box.label_offset ? { label_offset: { ...box.label_offset } } : {}),
         ...(box.candidate_key ? { candidate_key: box.candidate_key } : {}),
-        ...(typeof box.caption === "string" ? { caption: box.caption } : {})
+        ...(typeof box.caption === "string" ? { caption: box.caption } : {}),
+        ...(typeof box.layout === "string" && box.layout ? { layout: box.layout } : {}),
+        ...(typeof box.anchor === "string" ? { anchor: box.anchor, ...(box.anchor_host ? { anchor_host: box.anchor_host } : {}) } : {}),
+        ...(typeof box.row_group === "string" ? { row_group: box.row_group } : {})
       };
       hosts.set(box, item);
       figures.push(item);
@@ -944,7 +947,10 @@ const QBManualCrop = (() => {
       page_idx: box.page_idx, bbox: [...box.bbox],
       ...(box.slot ? { slot: box.slot } : {}), ...(box.join ? { join: true } : {}),
       ...(box.label_offset ? { label_offset: { ...box.label_offset } } : {}),
-      ...(typeof box.caption === "string" && box.caption.trim() ? { caption: box.caption.trim() } : {})
+      ...(typeof box.caption === "string" && box.caption.trim() ? { caption: box.caption.trim() } : {}),
+      ...(typeof box.layout === "string" && box.layout ? { layout: box.layout } : {}),
+      ...(typeof box.anchor === "string" && box.anchor.trim() ? { anchor: box.anchor.trim() } : {}),
+      ...(typeof box.row_group === "string" && box.row_group.trim() ? { row_group: box.row_group.trim() } : {})
     })), ignored: [...ignored].sort() };
   }
   function moveCropBox(bbox, dx, dy) {
@@ -952,6 +958,91 @@ const QBManualCrop = (() => {
     const x = Math.max(-x0, Math.min(1000 - x1, dx));
     const y = Math.max(-y0, Math.min(1000 - y1, dy));
     return [x0 + x, y0 + y, x1 + x, y1 + y].map((value) => Math.round(value * 10) / 10);
+  }
+  function resizeCropBox(bbox, dLeft = 0, dTop = 0, dRight = 0, dBottom = 0, minSize = 12) {
+    let [x0, y0, x1, y1] = bbox;
+    const minW = Math.min(minSize, Math.max(1, x1 - x0));
+    const minH = Math.min(minSize, Math.max(1, y1 - y0));
+    if (dLeft) x0 = Math.max(0, Math.min(x1 - minW, x0 + dLeft));
+    if (dRight) x1 = Math.min(1000, Math.max(x0 + minW, x1 + dRight));
+    if (dTop) y0 = Math.max(0, Math.min(y1 - minH, y0 + dTop));
+    if (dBottom) y1 = Math.min(1000, Math.max(y0 + minH, y1 + dBottom));
+    return [x0, y0, x1, y1].map((value) => Math.round(value * 10) / 10);
+  }
+  function orderedFigureIndices(boxes, pageIdx = null) {
+    const entries = [];
+    (boxes || []).forEach((box, index) => {
+      if (!box || !Array.isArray(box.bbox) || box.bbox.length !== 4) return;
+      if (pageIdx !== null && pageIdx !== undefined && box.page_idx !== pageIdx) return;
+      const [x0, y0, x1, y1] = box.bbox;
+      entries.push({ index, x0, y0, x1, y1, cx: (x0 + x1) / 2, cy: (y0 + y1) / 2, h: Math.max(1, y1 - y0) });
+    });
+    entries.sort((a, b) => a.y0 - b.y0 || a.x0 - b.x0 || a.index - b.index);
+    const rows = [];
+    entries.forEach((item) => {
+      let placed = null;
+      for (const row of rows) {
+        const overlaps = row.items.some((other) => {
+          const ov = Math.min(item.y1, other.y1) - Math.max(item.y0, other.y0);
+          const minH = Math.min(item.h, other.h);
+          const maxH = Math.max(item.h, other.h);
+          return (minH > 0 && ov / minH >= 0.3) || Math.abs(item.cy - other.cy) <= 0.35 * maxH;
+        });
+        if (overlaps) { placed = row; break; }
+      }
+      if (placed) placed.items.push(item);
+      else rows.push({ items: [item] });
+    });
+    rows.forEach((row) => {
+      row.items.sort((a, b) => a.cx - b.cx || a.x0 - b.x0 || a.index - b.index);
+      row.top = Math.min(...row.items.map((item) => item.y0));
+    });
+    rows.sort((a, b) => a.top - b.top);
+    return rows.flatMap((row) => row.items.map((item) => item.index));
+  }
+  function pickSpatialNeighborBox(boxes, currentIndex, direction, pageIdx = null) {
+    const order = orderedFigureIndices(boxes, pageIdx);
+    if (!order.length) return null;
+    if (!order.includes(currentIndex)) return order[0];
+    if (order.length === 1) return null;
+    const curBox = boxes[currentIndex].bbox;
+    const curCx = (curBox[0] + curBox[2]) / 2;
+    const curCy = (curBox[1] + curBox[3]) / 2;
+    let best = null;
+    let bestScore = Infinity;
+    let bestDist = Infinity;
+    order.forEach((idx) => {
+      if (idx === currentIndex) return;
+      const b = boxes[idx].bbox;
+      const dx = (b[0] + b[2]) / 2 - curCx;
+      const dy = (b[1] + b[3]) / 2 - curCy;
+      let match = false;
+      let score = Infinity;
+      if (direction === "ArrowRight" && dx > 1) { match = true; score = dx + 2.5 * Math.abs(dy); }
+      else if (direction === "ArrowLeft" && dx < -1) { match = true; score = -dx + 2.5 * Math.abs(dy); }
+      else if (direction === "ArrowDown" && dy > 1) { match = true; score = dy + 2.5 * Math.abs(dx); }
+      else if (direction === "ArrowUp" && dy < -1) { match = true; score = -dy + 2.5 * Math.abs(dx); }
+      if (!match) return;
+      const dist = Math.hypot(dx, dy);
+      if (score < bestScore - 0.01 || (Math.abs(score - bestScore) <= 0.01 && dist < bestDist)) {
+        best = idx;
+        bestScore = score;
+        bestDist = dist;
+      }
+    });
+    return best;
+  }
+  function quickFillLabels(preset, count) {
+    const n = Math.max(0, Number(count) || 0);
+    if (preset === "tiangan") {
+      const seq = ["甲", "乙", "丙", "丁", "戊", "己", "庚", "辛", "壬", "癸"];
+      return Array.from({ length: n }, (_, i) => seq[i] || `图${i + 1}`);
+    }
+    if (preset === "alpha") {
+      const seq = ["(a)", "(b)", "(c)", "(d)", "(e)", "(f)", "(g)", "(h)"];
+      return Array.from({ length: n }, (_, i) => seq[i] || `(${i + 1})`);
+    }
+    return Array.from({ length: n }, (_, i) => `图${i + 1}`);
   }
   function cropShortcutAction(event, context = {}) {
     if (!context.open || context.saving || context.closing || context.otherDialog || context.menuOpen
@@ -965,10 +1056,32 @@ const QBManualCrop = (() => {
       if (key === "Enter" && !event.shiftKey && !event.repeat && !context.practiceRead && context.mode !== "view") {
         return context.mode === "new" ? "complete" : "save";
       }
-      if (!context.onControl && key === "z" && ["new", "regions"].includes(context.mode)) return event.shiftKey ? "redo" : "undo";
+      if (!context.onControl && key === "z" && ["new", "regions", "figures"].includes(context.mode)) return event.shiftKey ? "redo" : "undo";
+      if (!context.onControl && ["new", "regions", "figures"].includes(context.mode)
+        && ["ArrowLeft", "ArrowRight", "ArrowUp", "ArrowDown"].includes(key)) {
+        if (event.shiftKey) {
+          if (key === "ArrowLeft") return "resize-left-dec";
+          if (key === "ArrowRight") return "resize-left-inc";
+          if (key === "ArrowUp") return "resize-top-dec";
+          if (key === "ArrowDown") return "resize-top-inc";
+        } else {
+          if (key === "ArrowLeft") return "resize-right-dec";
+          if (key === "ArrowRight") return "resize-right-inc";
+          if (key === "ArrowUp") return "resize-bottom-dec";
+          if (key === "ArrowDown") return "resize-bottom-inc";
+        }
+      }
       return null;
     }
     if (context.onControl) return null;
+    if (context.mode === "figures") {
+      if ((key === "/" || key === "F2" || (key === "Enter" && !event.shiftKey)) && !event.repeat) return "edit-caption";
+      if (key === "m" && !event.shiftKey && !event.repeat) return "open-slot-menu";
+      if (["ArrowLeft", "ArrowRight", "ArrowUp", "ArrowDown"].includes(key)) {
+        const dir = key.slice(5).toLowerCase();
+        return event.shiftKey ? `move-${dir}` : `select-${dir}`;
+      }
+    }
     if (!event.shiftKey && (key === "Enter" || key === "s") && context.mode === "new"
       && context.canvasFocused && !event.repeat && !context.practiceRead) return "next";
     if (key === "PageUp") return "previous-page";
@@ -981,7 +1094,10 @@ const QBManualCrop = (() => {
     if (["Delete", "Backspace"].includes(key) && context.mode !== "view") return "delete";
     return null;
   }
-  return { nextCropNumber, cropDraftSnapshot, moveCropBox, cropShortcutAction };
+  return {
+    nextCropNumber, cropDraftSnapshot, moveCropBox, resizeCropBox,
+    orderedFigureIndices, pickSpatialNeighborBox, quickFillLabels, cropShortcutAction
+  };
 })();
 
 const QBReviewGuidance = (() => {
@@ -8715,13 +8831,25 @@ if (typeof window !== "undefined" && typeof document !== "undefined") {
       if (!host && old) { host = el("div", "page-shortcut-reference"); host.id = "pageShortcutReference"; old.replaceWith(host); }
       if (host) {
         const details = window.QBShortcutHelp.mountHint(host, "crop", { mode: dialog.mode, practiceRead: dialog.practiceRead });
-        details?.querySelector(".shortcut-hint-panel").append(toggle);
+        details?.querySelector(".shortcut-hint-panel")?.append(toggle);
+        const expandLabel = details?.querySelector(".shortcut-expand-label");
+        if (expandLabel && !details.classList.contains("shortcut-hint-off")) {
+          expandLabel.textContent = "快捷键";
+        }
       }
     }
   }
 
   $("pageDialog").addEventListener("cancel", (event) => {
     event.preventDefault();
+    if (document.activeElement === $("pageFigureCaptionInput")) {
+      cancelFigureCaptionEdit();
+      return;
+    }
+    const quickMenu = $("pageFigureQuickFill");
+    if (quickMenu?.open) { quickMenu.open = false; focusCropDialog({ preferSelection: true }); return; }
+    const shortcutDetails = $("pageShortcutReference")?.querySelector("details[open]");
+    if (shortcutDetails) { shortcutDetails.open = false; focusCropDialog({ preferSelection: true }); return; }
     if (dialog.sketch) { cancelFigureSketch(); return; }
     requestPageDialogClose();
   });
@@ -8756,13 +8884,15 @@ if (typeof window !== "undefined" && typeof document !== "undefined") {
     dialog.tool = mode === "view" ? "pan" : "draw";
     dialog.history = [];
     dialog.future = [];
+    dialog.lastNudge = null;
+    captionEditSession = null;
     dialog.zoom = 1;
     dialog.zoomMode = mode === "view" ? "fit" : "width";
     dialog.spacePan = false;
     $("pageStage").classList.toggle("read-only", mode === "view");
     $("pageStage").classList.toggle("pan-ready", dialog.tool === "pan");
     $("pageToolControls").hidden = mode === "view";
-    $("pageHistoryControls").hidden = !["new", "regions"].includes(mode);
+    $("pageHistoryControls").hidden = !["new", "regions", "figures"].includes(mode);
     $("pageManualCut").hidden = mode !== "view" || !["ready", "failed"].includes(state.paper.status);
     $("pageToolPan").setAttribute("aria-pressed", String(dialog.tool === "pan"));
     $("pageToolDraw").setAttribute("aria-pressed", String(dialog.tool === "draw"));
@@ -8780,7 +8910,11 @@ if (typeof window !== "undefined" && typeof document !== "undefined") {
         ...(hasFigureCandidateKey(q, f.candidate_key)
           ? { candidate_key: f.candidate_key }
           : exactCandidate ? { candidate_key: figureCandidateKey(exactCandidate) } : {}),
-        ...(typeof f.caption === "string" && f.caption.trim() ? { caption: f.caption.trim() } : {})
+        ...(typeof f.caption === "string" && f.caption.trim() ? { caption: f.caption.trim() } : {}),
+        ...(typeof f.layout === "string" && f.layout ? { layout: f.layout } : {}),
+        ...(typeof f.anchor === "string" && f.anchor.trim()
+          ? { anchor: f.anchor.trim(), anchor_host: f.anchor_host === "analysis" ? "analysis" : "stem" } : {}),
+        ...(typeof f.row_group === "string" && f.row_group.trim() ? { row_group: f.row_group.trim() } : {})
       };
       // A stitched figure opens as its pieces; the lower ones stay joined.
       const joined = (Array.isArray(f.parts) ? f.parts : []).map((part) => ({
@@ -9002,15 +9136,20 @@ if (typeof window !== "undefined" && typeof document !== "undefined") {
   };
   function updatePageCanvasHint() {
     if (dialog.layoutWorkspace) { originalLayout.configure(); return; }
-    $("pageCanvasHint").textContent = dialog.mode === "view"
+    const hint = $("pageCanvasHint");
+    if (dialog.mode === "figures") {
+      hint.textContent = "";
+      hint.hidden = true;
+      return;
+    }
+    hint.textContent = dialog.mode === "view"
       ? "Ctrl+滚轮缩放 · 按住鼠标左键拖动画布"
       : dialog.tool === "pan" ? "左键拖动画布 · Ctrl+滚轮缩放"
-        : dialog.mode === "figures"
-          ? "单击两角画框 · 双击下一图左上角复制框尺寸 · Esc 取消新框 · Ctrl+滚轮缩放"
-          : dialog.mode === "new"
-            ? "十字光标下点两角画框 · S 保存 · Shift+Enter 保存并框下一题 · Ctrl+Enter 返回审核 · 空格+拖动平移"
-            : dialog.mode === "regions" ? "单击两角画框 · Ctrl+Enter 保存 · 空格+拖动平移"
+        : dialog.mode === "new"
+          ? "十字光标下点两角画框 · S 保存 · Shift+Enter 保存并框下一题 · Ctrl+Enter 返回审核 · 空格+拖动平移"
+          : dialog.mode === "regions" ? "单击两角画框 · Ctrl+Enter 保存 · 空格+拖动平移"
             : "左键画框 · 空格+左键或中键拖画布 · Ctrl+滚轮缩放";
+    hint.hidden = !hint.textContent;
   }
   function selectPageTool(tool) {
     if (dialog.saving) return;
@@ -9034,12 +9173,35 @@ if (typeof window !== "undefined" && typeof document !== "undefined") {
       openPageDialog("view", null, { page });
     } else switchToManual(page);
   });
-  const copyDialogBoxes = () => dialog.boxes.map((box) => ({ ...box, bbox: [...box.bbox] }));
-  function rememberDialogBoxes(before) {
-    if (!["new", "regions"].includes(dialog.mode)) return;
+  const copyDialogBoxes = () => ({
+    boxes: dialog.boxes.map((box) => ({
+      ...box,
+      bbox: [...box.bbox],
+      ...(box.label_offset ? { label_offset: { ...box.label_offset } } : {})
+    })),
+    ignored: [...(dialog.ignoredCandidates || [])],
+    selected: dialog.selected
+  });
+  function syncDialogHistoryButtons() {
+    if (dialog.layoutWorkspace) return;
+    $("pageUndo").disabled = !dialog.history.length;
+    $("pageRedo").disabled = !dialog.future.length;
+    // 1.26.37：撤销/重做灰的时候说清为什么灰、能怎么办。
+    $("pageUndo").title = window.QBOriginalLayout.historyHint("undo", dialog.history.length > 0, false, false);
+    $("pageRedo").title = window.QBOriginalLayout.historyHint("redo", dialog.future.length > 0, false, false);
+  }
+  function rememberDialogBoxes(before, { coalesceKey = null } = {}) {
+    if (!["new", "regions", "figures"].includes(dialog.mode)) return;
+    const now = Date.now();
+    if (coalesceKey && dialog.lastNudge?.key === coalesceKey && now - dialog.lastNudge.at < 450 && dialog.history.length) {
+      dialog.lastNudge.at = now;
+      return;
+    }
     dialog.history.push(before || copyDialogBoxes());
     if (dialog.history.length > 50) dialog.history.shift();
     dialog.future = [];
+    dialog.lastNudge = coalesceKey ? { key: coalesceKey, at: now } : null;
+    syncDialogHistoryButtons();
   }
   function restoreDialogBoxes(redo) {
     if (dialog.layoutWorkspace) { originalLayout.restore(redo); return; }
@@ -9049,11 +9211,22 @@ if (typeof window !== "undefined" && typeof document !== "undefined") {
     const from = redo ? dialog.future : dialog.history;
     const to = redo ? dialog.history : dialog.future;
     if (!from.length) return;
+    captionEditSession = null;
+    dialog.lastNudge = null;
     to.push(copyDialogBoxes());
-    dialog.boxes = from.pop();
-    dialog.selected = null;
+    const snap = from.pop();
+    if (Array.isArray(snap)) {
+      dialog.boxes = snap;
+      dialog.selected = null;
+    } else {
+      dialog.boxes = snap.boxes || [];
+      if (Array.isArray(snap.ignored)) dialog.ignoredCandidates = new Set(snap.ignored);
+      dialog.selected = Number.isInteger(snap.selected) && dialog.boxes[snap.selected] ? snap.selected : null;
+    }
     renderPageTabs();
     renderStage();
+    syncDialogHistoryButtons();
+    focusCropDialog({ preferSelection: true });
   }
   $("pageUndo").addEventListener("click", () => restoreDialogBoxes(false));
   $("pageRedo").addEventListener("click", () => restoreDialogBoxes(true));
@@ -9373,6 +9546,7 @@ if (typeof window !== "undefined" && typeof document !== "undefined") {
       const box = dialog.boxes[target.index];
       closeFigureSlotMenu({ cancelPending: false, rerender: false, restoreFocus: false });
       if (!box) return;
+      rememberDialogBoxes();
       if (slot === "join") {
         box.join = true;
         box.slot = joinHost(box).slot;
@@ -9395,6 +9569,7 @@ if (typeof window !== "undefined" && typeof document !== "undefined") {
       const pending = target.box;
       closeFigureSlotMenu({ cancelPending: false, rerender: false, restoreFocus: false });
       dialog.pendingFigure = null;
+      rememberDialogBoxes();
       if (slot === "irrelevant") {
         if (target.candidateKey) dialog.ignoredCandidates.add(target.candidateKey);
         toast("这张候选图已标记为无关，本次不会加入题卡");
@@ -9421,35 +9596,341 @@ if (typeof window !== "undefined" && typeof document !== "undefined") {
     focusCropDialog({ preferSelection: true });
   }
 
-  function figureCaptionHost() {
+  let captionEditSession = null;
+  let suppressCaptionTriggerChar = null;
+
+  function figureCaptionHost(index = dialog.selected) {
     if (dialog.mode !== "figures" || dialog.layoutWorkspace) return null;
-    const selected = Number.isInteger(dialog.selected) ? dialog.boxes[dialog.selected] : null;
+    const selected = Number.isInteger(index) ? dialog.boxes[index] : null;
     if (!selected) return null;
     return selected.join ? (joinHost(selected) || selected) : selected;
   }
 
+  function syncBoxCaptionBadge(index) {
+    if (dialog.mode !== "figures") return;
+    const stage = $("pageStage");
+    if (!stage) return;
+    const targetBox = Number.isInteger(index) ? dialog.boxes[index] : null;
+    if (!targetBox) return;
+    const host = targetBox.join ? (joinHost(targetBox) || targetBox) : targetBox;
+    const hostIndex = dialog.boxes.indexOf(host);
+    if (hostIndex < 0) return;
+    const badge = stage.querySelector(`.edit-box.figure[data-box-index="${hostIndex}"] .box-caption-badge`);
+    if (!badge) return;
+    const text = typeof host.caption === "string" ? host.caption.trim() : "";
+    badge.textContent = text;
+    badge.hidden = !text;
+  }
+
   function syncFigureCaptionBar() {
     const bar = $("pageFigureCaptionBar");
+    const contextBadge = $("pageFigureContext");
     const input = $("pageFigureCaptionInput");
+    const anchorSelect = $("pageFigureAnchorSelect");
+    const rowToggle = $("pageFigureRowToggle");
+    const quickFill = $("pageFigureQuickFill");
     if (!bar || !input) return;
     const show = dialog.mode === "figures" && !dialog.layoutWorkspace;
     bar.hidden = !show;
     if (!show) {
       input.value = "";
       input.disabled = true;
+      if (anchorSelect) { anchorSelect.value = ""; anchorSelect.disabled = true; }
+      if (rowToggle) { rowToggle.checked = false; rowToggle.disabled = true; }
+      if (quickFill) quickFill.hidden = true;
       return;
     }
+    syncDialogHistoryButtons();
+    const pageOrder = QBManualCrop.orderedFigureIndices(dialog.boxes, dialog.page);
     const host = figureCaptionHost();
+    if (contextBadge) {
+      if (host && Number.isInteger(dialog.selected)) {
+        const pos = pageOrder.indexOf(dialog.selected);
+        const slotLabel = dialog.boxes[dialog.selected]?.join ? "接上图" : (SLOT_NAMES[host.slot] || host.slot);
+        contextBadge.textContent = pos >= 0
+          ? `${pos + 1}/${pageOrder.length} · ${slotLabel}`
+          : `${slotLabel}`;
+        contextBadge.classList.remove("is-idle");
+      } else if (pageOrder.length) {
+        contextBadge.textContent = `${pageOrder.length} 框`;
+        contextBadge.classList.add("is-idle");
+      } else {
+        contextBadge.textContent = "未框选";
+        contextBadge.classList.add("is-idle");
+      }
+    }
+    if (quickFill) {
+      const pageStemHosts = pageOrder.filter((idx) => {
+        const b = dialog.boxes[idx];
+        return b && !b.join && b.slot === "stem";
+      });
+      quickFill.hidden = pageStemHosts.length < 2;
+      if (quickFill.hidden) quickFill.open = false;
+    }
     input.disabled = !host;
     const nextValue = host && typeof host.caption === "string" ? host.caption : "";
-    if (input.value !== nextValue) input.value = nextValue;
+    if (document.activeElement !== input && input.value !== nextValue) input.value = nextValue;
+    const isStemHost = Boolean(host && host.slot === "stem");
+    if (anchorSelect) {
+      const stemText = String(dialog.question?.stem || "");
+      const choices = typeof window.QBRender?.stemParagraphAnchors === "function" ? window.QBRender.stemParagraphAnchors(stemText) : [];
+      const curAnchor = isStemHost && typeof host.anchor === "string" ? host.anchor.trim() : "";
+      anchorSelect.replaceChildren();
+      const tailOpt = document.createElement("option");
+      tailOpt.value = "";
+      tailOpt.textContent = "题干末尾";
+      anchorSelect.append(tailOpt);
+      let found = !curAnchor;
+      choices.forEach((choice) => {
+        const opt = document.createElement("option");
+        opt.value = choice.anchor;
+        opt.textContent = `第 ${choice.index + 1} 段后：${choice.preview}`;
+        if (choice.anchor === curAnchor) found = true;
+        anchorSelect.append(opt);
+      });
+      if (curAnchor && !found) {
+        const custom = document.createElement("option");
+        custom.value = curAnchor;
+        custom.textContent = `当前位置：${curAnchor.length > 18 ? `…${curAnchor.slice(-18)}` : curAnchor}`;
+        anchorSelect.append(custom);
+      }
+      anchorSelect.value = curAnchor;
+      anchorSelect.disabled = !isStemHost;
+    }
+    if (rowToggle) {
+      const stemHosts = dialog.boxes.filter((b) => !(b.join && joinHost(b)) && b.slot === "stem");
+      const curAnchor = isStemHost && typeof host.anchor === "string" ? host.anchor.trim() : "";
+      const peers = isStemHost
+        ? stemHosts.filter((b) => (typeof b.anchor === "string" ? b.anchor.trim() : "") === curAnchor)
+        : [];
+      const curGroup = isStemHost && typeof host.row_group === "string" ? host.row_group.trim() : "";
+      const grouped = Boolean(curGroup) && peers.some((b) => b !== host && (typeof b.row_group === "string" ? b.row_group.trim() : "") === curGroup);
+      rowToggle.checked = grouped;
+      rowToggle.disabled = !isStemHost || peers.length < 2 || host.layout === "left" || host.layout === "right";
+      rowToggle.title = !isStemHost || peers.length < 2
+        ? "同一位置至少有 2 张题干图才可设同行横排"
+        : "将同一位置的题干图横向排成一行并底对齐";
+    }
   }
 
+  function startCaptionSession(index = dialog.selected) {
+    const host = figureCaptionHost(index);
+    if (!host) { captionEditSession = null; return null; }
+    captionEditSession = {
+      boxIndex: index,
+      host,
+      beforeCaption: typeof host.caption === "string" ? host.caption : "",
+      beforeSnapshot: copyDialogBoxes()
+    };
+    return captionEditSession;
+  }
+
+  function commitFigureCaptionEdit() {
+    if (!captionEditSession) return;
+    const session = captionEditSession;
+    captionEditSession = null;
+    const afterCaption = typeof session.host.caption === "string" ? session.host.caption : "";
+    if (afterCaption !== session.beforeCaption) {
+      rememberDialogBoxes(session.beforeSnapshot);
+    }
+  }
+
+  function cancelFigureCaptionEdit() {
+    const input = $("pageFigureCaptionInput");
+    if (captionEditSession) {
+      const { host, boxIndex, beforeCaption } = captionEditSession;
+      captionEditSession = null;
+      host.caption = beforeCaption;
+      if (input) input.value = beforeCaption;
+      syncBoxCaptionBadge(boxIndex);
+      updateCropDraftAttention();
+    }
+    input?.blur();
+    focusCropDialog({ preferSelection: true });
+  }
+
+  function focusSelectedFigureOnStage(index, { focusNode = false } = {}) {
+    const surface = $("pageStage")?.querySelector(".stage-surface");
+    if (!surface || !Number.isInteger(index) || !dialog.boxes[index]) return null;
+    selectFigureBox(surface, index);
+    const node = surface.querySelector(`.edit-box.figure[data-box-index="${index}"]`);
+    node?.scrollIntoView?.({ block: "nearest", inline: "nearest" });
+    if (focusNode) node?.focus({ preventScroll: true });
+    return node;
+  }
+
+  function enterFigureCaptionEdit({ index = null, triggerKey = "" } = {}) {
+    if (dialog.mode !== "figures" || dialog.layoutWorkspace) return;
+    const pageOrder = QBManualCrop.orderedFigureIndices(dialog.boxes, dialog.page);
+    if (!pageOrder.length) {
+      toast("当前页还没有配图框，请先在原卷上两点框选");
+      return;
+    }
+    const targetIdx = Number.isInteger(index) && pageOrder.includes(index)
+      ? index
+      : (Number.isInteger(dialog.selected) && pageOrder.includes(dialog.selected) ? dialog.selected : pageOrder[0]);
+    focusSelectedFigureOnStage(targetIdx, { focusNode: false });
+    const input = $("pageFigureCaptionInput");
+    if (!input || input.disabled) return;
+    const host = figureCaptionHost(targetIdx);
+    input.value = host && typeof host.caption === "string" ? host.caption : "";
+    startCaptionSession(targetIdx);
+    suppressCaptionTriggerChar = triggerKey && triggerKey.length === 1
+      ? { char: triggerKey, until: Date.now() + 180 }
+      : null;
+    input.focus({ preventScroll: true });
+    input.select();
+  }
+
+  $("pageFigureCaptionInput")?.addEventListener("beforeinput", (event) => {
+    if (suppressCaptionTriggerChar && event.data === suppressCaptionTriggerChar.char
+      && Date.now() <= suppressCaptionTriggerChar.until) {
+      suppressCaptionTriggerChar = null;
+      event.preventDefault();
+      return;
+    }
+    suppressCaptionTriggerChar = null;
+  });
+
+  $("pageFigureCaptionInput")?.addEventListener("focus", () => {
+    if (!captionEditSession) startCaptionSession(dialog.selected);
+  });
+
+  $("pageFigureCaptionInput")?.addEventListener("blur", () => {
+    commitFigureCaptionEdit();
+  });
+
   $("pageFigureCaptionInput")?.addEventListener("input", (event) => {
-    const host = figureCaptionHost();
+    const host = captionEditSession?.host || figureCaptionHost();
     if (!host) return;
     host.caption = event.target.value;
+    syncBoxCaptionBadge(captionEditSession?.boxIndex ?? dialog.selected);
     updateCropDraftAttention();
+  });
+
+  $("pageFigureCaptionInput")?.addEventListener("keydown", (event) => {
+    if (event.isComposing || event.keyCode === 229) return;
+    if (event.key === "Enter" && !event.ctrlKey && !event.metaKey && !event.altKey) {
+      event.preventDefault();
+      event.stopPropagation();
+      commitFigureCaptionEdit();
+      event.target.blur();
+      focusCropDialog({ preferSelection: true });
+      return;
+    }
+    if (event.key === "Escape") {
+      event.preventDefault();
+      event.stopPropagation();
+      cancelFigureCaptionEdit();
+      return;
+    }
+    if (event.key === "Tab" && !event.ctrlKey && !event.metaKey && !event.altKey) {
+      const pageOrder = QBManualCrop.orderedFigureIndices(dialog.boxes, dialog.page);
+      if (pageOrder.length < 2) return;
+      event.preventDefault();
+      event.stopPropagation();
+      commitFigureCaptionEdit();
+      const curPos = pageOrder.indexOf(dialog.selected);
+      const step = event.shiftKey ? -1 : 1;
+      const nextPos = curPos >= 0 ? (curPos + step + pageOrder.length) % pageOrder.length : 0;
+      enterFigureCaptionEdit({ index: pageOrder[nextPos] });
+    }
+  });
+
+  $("pageFigureAnchorSelect")?.addEventListener("change", (event) => {
+    const host = figureCaptionHost();
+    if (!host || host.slot !== "stem") return;
+    const nextAnchor = String(event.target.value || "").trim();
+    const prevAnchor = typeof host.anchor === "string" ? host.anchor.trim() : "";
+    const prevGroup = typeof host.row_group === "string" ? host.row_group.trim() : "";
+    if (nextAnchor === prevAnchor) return;
+    rememberDialogBoxes();
+    const stemHosts = dialog.boxes.filter((b) => !(b.join && joinHost(b)) && b.slot === "stem");
+    // 同行组整组联动：若该图与同位置其他图已成同行组，切换位置时整组一起移动，不拆散原同行组。
+    const groupMembers = prevGroup
+      ? stemHosts.filter(
+        (b) => (typeof b.anchor === "string" ? b.anchor.trim() : "") === prevAnchor
+          && (typeof b.row_group === "string" ? b.row_group.trim() : "") === prevGroup
+      )
+      : [host];
+    const moving = groupMembers.length >= 2 ? groupMembers : [host];
+    const movingSet = new Set(moving);
+    const peersAtDest = stemHosts.filter((b) => !movingSet.has(b) && (typeof b.anchor === "string" ? b.anchor.trim() : "") === nextAnchor);
+    const destGroup = peersAtDest.find((b) => typeof b.row_group === "string" && b.row_group.trim())?.row_group?.trim() || "";
+    moving.forEach((b) => {
+      b.anchor = nextAnchor;
+      if (nextAnchor) b.anchor_host = "stem";
+      else delete b.anchor_host;
+      if (destGroup) b.row_group = destGroup;
+      else if (moving.length < 2 && prevGroup) b.row_group = "";
+    });
+    if (moving.length > 1) {
+      toast(`已将同行组 ${moving.length} 张图一起移至新位置（Ctrl+Z 可撤销）`);
+    }
+    syncFigureCaptionBar();
+    updateCropDraftAttention();
+  });
+
+  $("pageFigureRowToggle")?.addEventListener("change", (event) => {
+    const host = figureCaptionHost();
+    if (!host || host.slot !== "stem") return;
+    rememberDialogBoxes();
+    const stemHosts = dialog.boxes.filter((b) => !(b.join && joinHost(b)) && b.slot === "stem");
+    const curAnchor = typeof host.anchor === "string" ? host.anchor.trim() : "";
+    const peers = stemHosts.filter((b) => (typeof b.anchor === "string" ? b.anchor.trim() : "") === curAnchor);
+    if (event.target.checked) {
+      const used = new Set(stemHosts.map((b) => (typeof b.row_group === "string" ? b.row_group.trim() : "")).filter(Boolean));
+      let tag = peers.find((b) => typeof b.row_group === "string" && b.row_group.trim())?.row_group?.trim() || "";
+      if (!tag) {
+        let n = 1;
+        while (used.has(`r${n}`)) n += 1;
+        tag = `r${n}`;
+      }
+      peers.forEach((b) => {
+        if (b.layout !== "left" && b.layout !== "right") b.row_group = tag;
+      });
+    } else {
+      const oldTag = typeof host.row_group === "string" ? host.row_group.trim() : "";
+      host.row_group = "";
+      if (oldTag) {
+        const remain = peers.filter((b) => b !== host && (typeof b.row_group === "string" ? b.row_group.trim() : "") === oldTag);
+        if (remain.length < 2) remain.forEach((b) => { b.row_group = ""; });
+      }
+    }
+    syncFigureCaptionBar();
+    updateCropDraftAttention();
+  });
+
+  $("pageFigureQuickFill")?.addEventListener("click", (event) => {
+    const btn = event.target.closest?.("button[data-quick-fill]");
+    if (!btn || dialog.mode !== "figures" || dialog.layoutWorkspace) return;
+    const preset = btn.dataset.quickFill;
+    const pageOrder = QBManualCrop.orderedFigureIndices(dialog.boxes, dialog.page);
+    const stemIndices = pageOrder.filter((idx) => {
+      const b = dialog.boxes[idx];
+      return b && !b.join && b.slot === "stem";
+    });
+    if (stemIndices.length < 2) return;
+    const emptyIndices = stemIndices.filter((idx) => !(dialog.boxes[idx].caption || "").trim());
+    const targets = emptyIndices.length ? emptyIndices : stemIndices;
+    const labels = QBManualCrop.quickFillLabels(preset, targets.length);
+    rememberDialogBoxes();
+    targets.forEach((idx, i) => {
+      dialog.boxes[idx].caption = labels[i];
+      syncBoxCaptionBadge(idx);
+    });
+    syncFigureCaptionBar();
+    updateCropDraftAttention();
+    const quickMenu = $("pageFigureQuickFill");
+    if (quickMenu) quickMenu.open = false;
+    toast(`已按从左到右填入 ${labels.slice(0, 4).join("、")}${labels.length > 4 ? "…" : ""}（Ctrl+Z 可撤销）`);
+  });
+
+  document.addEventListener("pointerdown", (event) => {
+    const quickMenu = $("pageFigureQuickFill");
+    if (quickMenu?.open && !quickMenu.contains(event.target)) quickMenu.open = false;
+    const shortcutDetails = $("pageShortcutReference")?.querySelector("details[open]");
+    if (shortcutDetails && !shortcutDetails.contains(event.target)) shortcutDetails.open = false;
   });
 
   function selectFigureBox(surface, index) {
@@ -9766,6 +10247,12 @@ if (typeof window !== "undefined" && typeof document !== "undefined") {
         tab.style.transform = `translate(${Number(box.label_offset.x) || 0}px, ${Number(box.label_offset.y) || 0}px)`;
       }
       node.append(tab);
+      if (dialog.mode === "figures" && !joined) {
+        const capText = typeof box.caption === "string" ? box.caption.trim() : "";
+        const capBadge = el("span", "box-caption-badge", capText);
+        capBadge.hidden = !capText;
+        node.append(capBadge);
+      }
       ["nw", "ne", "sw", "se", "n", "s", "w", "e"].forEach((handle) => {
         const grip = el("span", `grip grip-${handle}`);
         grip.dataset.handle = handle;
@@ -9785,6 +10272,7 @@ if (typeof window !== "undefined" && typeof document !== "undefined") {
         }
       });
       node.addEventListener("keydown", (event) => {
+        if (dialog.mode === "figures") return;
         if (dialog.saving || dialog.closing || event.defaultPrevented || event.isComposing || event.keyCode === 229
           || event.ctrlKey || event.metaKey || event.altKey || menuIsOpen()
           || document.querySelector('dialog[open]:not(#pageDialog)')
@@ -9795,7 +10283,7 @@ if (typeof window !== "undefined" && typeof document !== "undefined") {
         const step = event.shiftKey ? 20 : 5;
         const dx = event.key === "ArrowLeft" ? -step : event.key === "ArrowRight" ? step : 0;
         const dy = event.key === "ArrowUp" ? -step : event.key === "ArrowDown" ? step : 0;
-        rememberDialogBoxes();
+        rememberDialogBoxes(null, { coalesceKey: `move:${index}` });
         box.bbox = QBManualCrop.moveCropBox(box.bbox, dx, dy);
         updateCropDraftAttention();
         placeBox(node, box.bbox);
@@ -10288,6 +10776,53 @@ if (typeof window !== "undefined" && typeof document !== "undefined") {
     else if (action === "zoom-out") zoomPageBy(0.8);
     else if (action === "fit" || action === "width") requestPageZoom(action);
     else if (action === "delete" && !dialog.sketch && dialog.selected !== null && dialog.selected !== undefined) removeBox(dialog.selected);
+    else if (action === "edit-caption") enterFigureCaptionEdit({ triggerKey: event.key });
+    else if (action === "open-slot-menu") {
+      if (dialog.sketch) return;
+      const pageOrder = QBManualCrop.orderedFigureIndices(dialog.boxes, dialog.page);
+      if (!pageOrder.length) return;
+      const idx = Number.isInteger(dialog.selected) && pageOrder.includes(dialog.selected) ? dialog.selected : pageOrder[0];
+      const boxNode = focusSelectedFigureOnStage(idx, { focusNode: false });
+      const anchor = boxNode?.querySelector(".box-label") || boxNode;
+      if (anchor) openFigureSlotMenu(anchor, { kind: "existing", index: idx });
+    } else if (action.startsWith("select-")) {
+      if (dialog.sketch) return;
+      const dirMap = { "select-left": "ArrowLeft", "select-right": "ArrowRight", "select-up": "ArrowUp", "select-down": "ArrowDown" };
+      const nextIdx = QBManualCrop.pickSpatialNeighborBox(dialog.boxes, dialog.selected, dirMap[action], dialog.page);
+      if (nextIdx !== null) focusSelectedFigureOnStage(nextIdx, { focusNode: true });
+    } else if (action.startsWith("move-") || action.startsWith("resize-")) {
+      if (dialog.sketch) return;
+      const pageOrder = QBManualCrop.orderedFigureIndices(dialog.boxes, dialog.page);
+      if (!pageOrder.length) return;
+      const idx = Number.isInteger(dialog.selected) && pageOrder.includes(dialog.selected) ? dialog.selected : pageOrder[0];
+      const box = dialog.boxes[idx];
+      const surface = $("pageStage")?.querySelector(".stage-surface");
+      const boxNode = surface?.querySelector(`[data-box-index="${idx}"]`);
+      if (!box || !boxNode) return;
+      if (dialog.selected !== idx) {
+        if (dialog.mode === "figures") selectFigureBox(surface, idx);
+        else dialog.selected = idx;
+      }
+      if (action.startsWith("move-")) {
+        const step = 8;
+        const dx = action === "move-left" ? -step : action === "move-right" ? step : 0;
+        const dy = action === "move-up" ? -step : action === "move-down" ? step : 0;
+        rememberDialogBoxes(null, { coalesceKey: `move:${idx}` });
+        box.bbox = QBManualCrop.moveCropBox(box.bbox, dx, dy);
+      } else {
+        const step = 6;
+        const dLeft = action === "resize-left-dec" ? -step : action === "resize-left-inc" ? step : 0;
+        const dRight = action === "resize-right-dec" ? -step : action === "resize-right-inc" ? step : 0;
+        const dTop = action === "resize-top-dec" ? -step : action === "resize-top-inc" ? step : 0;
+        const dBottom = action === "resize-bottom-dec" ? -step : action === "resize-bottom-inc" ? step : 0;
+        rememberDialogBoxes(null, { coalesceKey: `resize:${idx}` });
+        box.bbox = QBManualCrop.resizeCropBox(box.bbox, dLeft, dTop, dRight, dBottom);
+      }
+      placeBox(boxNode, box.bbox);
+      if (dialog.mode === "figures" && surface.isConnected) autoPlaceFigureLabels(surface);
+      renderRegionPieces();
+      updateCropDraftAttention();
+    }
   }, true);
 
   const manualSwitches = new Set();

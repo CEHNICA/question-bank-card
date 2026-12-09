@@ -95,14 +95,14 @@ def _figures(publication, question, payload):
         if (
             not isinstance(value, dict)
             or not {"file", "slot"} <= set(value)
-            or set(value) - {"file", "slot", "layout", "caption"}
+            or set(value) - {"file", "slot", "layout", "caption", "anchor", "anchor_host", "row_group"}
             or not isinstance(value["file"], str)
             or not isinstance(value["slot"], str)
             or value["slot"] not in {"stem", *library.OPTION_KEYS}
         ):
-            raise EditorError("配图应提供已有图片 file、题干或选项 slot，以及可选的排法和图下小字")
+            raise EditorError("配图应提供已有图片 file、题干或选项 slot，以及可选的排法、位置、同行分组和图下小字")
         layout = value.get("layout")
-        if layout is not None and layout not in {"auto", "block", "left", "right"}:
+        if layout is not None and layout not in library.FIGURE_LAYOUTS:
             raise EditorError("配图排法应为自动、整行、左上或右上")
         name = value["file"]
         if name not in files or name in seen:
@@ -125,6 +125,39 @@ def _figures(publication, question, payload):
                 figure["caption"] = caption
             else:
                 figure.pop("caption", None)
+        if value["slot"] != "stem":
+            figure.pop("anchor", None)
+            figure.pop("anchor_host", None)
+            figure.pop("row_group", None)
+        else:
+            if "anchor" in value:
+                raw_anchor = value.get("anchor")
+                if raw_anchor is None:
+                    anchor = ""
+                else:
+                    try:
+                        anchor = library.clean_figure_anchor(raw_anchor)
+                    except ValueError as error:
+                        raise EditorError(str(error)) from None
+                if anchor:
+                    figure["anchor"] = anchor
+                    figure["anchor_host"] = "analysis" if value.get("anchor_host") == "analysis" else "stem"
+                else:
+                    figure.pop("anchor", None)
+                    figure.pop("anchor_host", None)
+            if "row_group" in value:
+                raw_group = value.get("row_group")
+                if raw_group is None:
+                    row_group = ""
+                else:
+                    try:
+                        row_group = library.clean_figure_row_group(raw_group)
+                    except ValueError as error:
+                        raise EditorError(str(error)) from None
+                if row_group:
+                    figure["row_group"] = row_group
+                else:
+                    figure.pop("row_group", None)
         result.append(figure)
         indices.append(index)
     return result, indices
@@ -253,10 +286,13 @@ def save(publication, payload):
             },
             origin=question.origin,
         )
+        previous_stem = question.stem or ""
         question.stem, question.options = tidied["stem"].strip(), tidied["options"]
         # The explicitly selected type wins over a printed '(多选)' prefix.
         question.question_type = kind
         question.origin = tidied["origin"]
+        if mode == "text" and figures:
+            figures = library.rebind_figure_anchors_after_stem_edit(previous_stem, question.stem, figures)
         question.body_mode, question.figures = mode, figures
         if mode == "text" and not question.stem:
             raise EditorError("整理格式后的题干不能为空")
@@ -273,8 +309,8 @@ def save(publication, payload):
         library.approve(question, now=now, source="human")
         question.save()
         updated, created = library.publish(question)
-        # 只改配图排法时 content_hash 不变，publish 会沿用旧快照；把排法补进去。
-        library.sync_figure_layouts(updated, library.final_content(question))
+        # 只改配图排法/位置/同行分组时 content_hash 不变，publish 会沿用旧快照；把显示元数据补进去。
+        library.sync_figure_display_metadata(updated, library.final_content(question))
         return updated, created, question.content_revision
 
 

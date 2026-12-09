@@ -70,7 +70,7 @@ test('quickLook 脚本仅渲染已确认标签且保留完整结构化排版与�
   const html = eagleSource();
   const scriptMatches = [...html.matchAll(/<script>([\s\S]*?)<\/script>/g)];
   assert.ok(scriptMatches.length > 0, 'eagle/index.html 应包含内联脚本');
-  const mainScript = scriptMatches[scriptMatches.length - 1][1];
+  const mainScript = scriptMatches.reduce((best, item) => (item[1].length > best[1].length ? item : best))[1];
 
   // 验证脚本语法可被 JS 引擎无错编译
   assert.doesNotThrow(() => new vm.Script(mainScript), 'eagle/index.html 主内联脚本应无语法错误');

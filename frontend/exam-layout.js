@@ -48,6 +48,8 @@
       // 单题显式选了位置就留下（含居中）；缺省跟随全卷 figure_align。
       if (positions.has(setting.align)) entry.align = setting.align;
       if (breaks.length) entry.breaks = breaks;
+      if (typeof setting.anchor === "string") entry.anchor = setting.anchor.trim().slice(0, 120);
+      if (typeof setting.same_row === "boolean") entry.same_row = setting.same_row;
       if (Object.keys(entry).length) result[id] = entry;
     }
     return result;
@@ -190,7 +192,7 @@
       // （真实样本：九上第 227 题，六张图合起来 985px，页高 986px），二分找不到任何
       // 能放下的片段，整卷导出直接失败。组里每张图各自不许拆，组与组之间可以分页。
       // 选项反过来：一条选项列表被拆到两页比放不下更难读，所以仍按整块算。
-      const whole = child.matches(atomic) || (child.matches(".qb-options, .qb-option") && outerHeight(child) <= pageHeight);
+      const whole = child.matches(atomic) || (child.matches(".qb-options, .qb-option, .qb-figure-row-group") && outerHeight(child) <= pageHeight);
       if (whole) {
         const index = Array.prototype.indexOf.call(child.parentNode.childNodes, child);
         // 整块前面也要留一个可断点。一整块图表常常「自己放得下、跟着前面的文字就放不下」
@@ -303,31 +305,86 @@
     const defaultAlign = normalized.figure_align || "right";
     work.querySelectorAll(".print-question").forEach(question => {
       const setting = overrides[question.dataset.questionId] || {};
-      const row = question.querySelector(".qb-figures");
-      if (!row) return;
+      const rows = typeof question.querySelectorAll === "function"
+        ? Array.from(question.querySelectorAll(".qb-figures"))
+        : (question.querySelector?.(".qb-figures") ? [question.querySelector(".qb-figures")] : []);
+      if (!rows.length) return;
       const align = positions.has(setting.align) ? setting.align : defaultAlign;
-      // flex 要用 flex-start/flex-end；裸写 left/right 在部分引擎上不生效，预览会一直像居中。
-      row.style.justifyContent = align === "left" ? "flex-start" : align === "right" ? "flex-end" : "center";
-      const figures = Array.from(row.children).filter(child => child.classList.contains("qb-figure"));
-      figures.forEach((figure, index) => {
-        const millimetres = setting.width ? setting.width[index] : 0;
-        const image = figure.querySelector("img");
-        if (image && millimetres) image.dataset.figureWidth = String(millimetres);
-      });
-      const breaks = (setting.breaks || []).filter(index => index > 0 && index < figures.length).sort((a, b) => a - b);
-      if (!breaks.length) return;
-      // flex 只会自然换行，「这张图必须另起一行」只能用占满整宽的空隙表达：它自己独占
-      // 一行，后面的图自然落到下一行。行距得单独再给一份 —— 把 row-gap 归零、让这个
-      // 空隙自己长到 14px，否则空隙自己占的那一行会再吃两道 14px，行与行之间变成
-      // 28px，而 Word 那边只隔 3.70mm。预览和纸面就不一样了。
-      row.style.rowGap = "0";
-      breaks.forEach(index => {
-        const spacer = element(row.ownerDocument, "div", "qb-figure-break");
-        spacer.setAttribute("aria-hidden", "true");
-        spacer.style.flex = "0 0 100%";
-        spacer.style.alignSelf = "flex-start";
-        spacer.style.height = `${FIGURE_GAP_PX}px`;
-        figures[index].before(spacer);
+      const justify = align === "left" ? "flex-start" : align === "right" ? "flex-end" : "center";
+      const breakSet = new Set((setting.breaks || []).filter(index => index > 0));
+      let globalIndex = 0;
+      rows.forEach(row => {
+        // flex 要用 flex-start/flex-end；裸写 left/right 在部分引擎上不生效，预览会一直像居中。
+        row.style.justifyContent = justify;
+        const allFigures = typeof row.querySelectorAll === "function"
+          ? Array.from(row.querySelectorAll(".qb-figure"))
+          : Array.from(row.children || []).filter(child => child.classList?.contains("qb-figure"));
+        const localStart = globalIndex;
+        allFigures.forEach((figure, localIdx) => {
+          const idx = localStart + localIdx;
+          const millimetres = setting.width ? setting.width[idx] : 0;
+          const image = figure.querySelector("img");
+          if (image && millimetres) image.dataset.figureWidth = String(millimetres);
+          if (figure.dataset) figure.dataset.examFigIndex = String(idx);
+        });
+        globalIndex += allFigures.length;
+        const rowBreaks = allFigures
+          .map((figure, localIdx) => ({ figure, localIdx, idx: localStart + localIdx }))
+          .filter(item => item.localIdx > 0 && breakSet.has(item.idx));
+        if (!rowBreaks.length) return;
+        // flex 只会自然换行，「这张图必须另起一行」只能用占满整宽的空隙表达：它自己独占
+        // 一行，后面的图自然落到下一行。行距得单独再给一份 —— 把 row-gap 归零、让这个
+        // 空隙自己长到 14px，否则空隙自己占的那一行会再吃两道 14px，行与行之间变成
+        // 28px，而 Word 那边只隔 3.70mm。预览和纸面就不一样了。
+        row.style.rowGap = "0";
+        const makeSpacer = () => {
+          const spacer = element(row.ownerDocument, "div", "qb-figure-break");
+          spacer.setAttribute("aria-hidden", "true");
+          spacer.style.flex = "0 0 100%";
+          spacer.style.alignSelf = "flex-start";
+          spacer.style.height = `${FIGURE_GAP_PX}px`;
+          return spacer;
+        };
+        // 若断点落在同行组内部，先把该同行组在断点处拆成两段，再插换行空隙。
+        const groups = typeof row.querySelectorAll === "function" ? Array.from(row.querySelectorAll(".qb-figure-row-group")) : [];
+        groups.forEach(group => {
+          const members = Array.from(group.children).filter(child => child.classList.contains("qb-figure"));
+          const cuts = [];
+          members.forEach((fig, pos) => {
+            const idx = Number(fig.dataset.examFigIndex);
+            if (pos > 0 && breakSet.has(idx)) cuts.push(pos);
+          });
+          if (!cuts.length) return;
+          const slices = [];
+          let from = 0;
+          cuts.forEach(cut => { slices.push(members.slice(from, cut)); from = cut; });
+          slices.push(members.slice(from));
+          const fragment = row.ownerDocument.createDocumentFragment();
+          slices.forEach((slice, sliceIndex) => {
+            if (sliceIndex > 0) fragment.append(makeSpacer());
+            if (slice.length >= 2) {
+              const sub = element(row.ownerDocument, "div",
+                slice.some(fig => fig.querySelector(".qb-figure-caption"))
+                  ? "qb-figure-row-group has-captions" : "qb-figure-row-group");
+              if (group.dataset.rowGroup) sub.dataset.rowGroup = `${group.dataset.rowGroup}_${sliceIndex}`;
+              sub.dataset.count = String(slice.length);
+              slice.forEach(fig => sub.append(fig));
+              fragment.append(sub);
+            } else if (slice.length === 1) {
+              fragment.append(slice[0]);
+            }
+          });
+          group.replaceWith(fragment);
+        });
+        rowBreaks.forEach(({ figure }) => {
+          if (!figure.parentElement || figure.parentElement === row) figure.before(makeSpacer());
+          else if (figure.parentElement?.classList?.contains("qb-figure-row-group")
+            && figure.parentElement.firstElementChild === figure
+            && figure.parentElement.previousElementSibling
+            && !figure.parentElement.previousElementSibling.classList.contains("qb-figure-break")) {
+            figure.parentElement.before(makeSpacer());
+          }
+        });
       });
     });
   }
@@ -372,6 +429,31 @@
         image.style.width = `${image.naturalWidth * colScale}px`;
         image.style.height = `${Math.max(1, Math.round(image.naturalHeight * colScale))}px`;
       }));
+      // 原卷同行多图组：整行统一按同一系数收进栏宽，与 Word _write_figure_line 公式一致。
+      work.querySelectorAll(".qb-figure-row-group").forEach(group => {
+        const members = Array.from(group.children).filter(child => child.classList.contains("qb-figure"));
+        const images = members.map(fig => fig.querySelector("img")).filter(Boolean);
+        if (images.length < 2) return;
+        const widths = images.map(img => parseFloat(img.style.width) || 0);
+        const heights = images.map(img => parseFloat(img.style.height) || 0);
+        const sumW = widths.reduce((sum, v) => sum + v, 0);
+        const gapsTotal = (images.length - 1) * FIGURE_GAP_PX;
+        if (sumW <= 0 || sumW + gapsTotal <= colWidthPx + 0.5) return;
+        const available = Math.max(1, colWidthPx - gapsTotal);
+        const shrink = available / sumW;
+        const minShrunkMm = Math.min(...widths) * shrink / MM;
+        if (minShrunkMm >= 15) {
+          images.forEach((img, idx) => {
+            img.style.width = `${widths[idx] * shrink}px`;
+            img.style.height = `${Math.max(1, Math.round(heights[idx] * shrink))}px`;
+          });
+        } else {
+          // 极窄栏放不下同行（如 A3 双栏塞 4 图）：退回自然折行，避免图缩得看不清。
+          const frag = doc.createDocumentFragment();
+          members.forEach(fig => frag.append(fig));
+          group.replaceWith(frag);
+        }
+      });
       work.querySelectorAll(".print-question").forEach(question => {
         alignQuestionNumber(question);
         fitOptions(question, options, warnings);

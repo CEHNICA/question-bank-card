@@ -33,9 +33,9 @@ export async function adminView() {
         ${storage.recoverable_packs ? `<span class="text-amber-700">有 ${storage.recoverable_packs} 份未售出的已驳回/撤回/下架题包可清理（可释放 ${megabytes(storage.recoverable_bytes)}）</span>` : ""}
       </div>`
     : "";
-  setView(`<h1 class="text-xl font-semibold">管理</h1>
+  setView(`<h1 class="editorial-title text-xl font-bold text-[#142638]">管理后台</h1>
     ${storageBar}
-    <nav class="mt-3 flex gap-1 overflow-x-auto pb-1 text-sm sm:flex-wrap">${nav}</nav>
+    <nav class="h-scroll-rail mt-3 text-sm sm:flex-wrap">${nav}</nav>
     <div class="mt-4">${body}</div>`);
   bindActions();
 }

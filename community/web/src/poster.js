@@ -326,7 +326,8 @@ export async function openSharePosterModal({ pack, preview, author }) {
   }
   const shareUrl = shareUrlForPack(pack.id);
   dialog.innerHTML = `
-    <div class="flex items-center justify-between border-b border-slate-100 px-5 py-3.5">
+    <div class="mobile-sheet-handle" aria-hidden="true"></div>
+    <div class="flex items-center justify-between border-b border-slate-100 px-4 py-3 sm:px-5 sm:py-3.5">
       <div>
         <h3 class="font-semibold text-[#142638]">教研分享图</h3>
         <p class="text-xs text-slate-400">适合发微信教研群、朋友圈或小红书，附带短链</p>

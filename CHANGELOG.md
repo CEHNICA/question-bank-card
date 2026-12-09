@@ -3,6 +3,19 @@
 这里记录源码改动；可下载安装包的版本以 [Releases](https://github.com/CEHNICA/question-bank-card/releases) 为准。
 
 
+## 3.3.10
+
+**实现题干配图原卷级 1:1 排版还原（同行底对齐、段间插图、框外图注、左文右图与防吞字裁图）、组卷本卷临时排版微调，以及配图编辑极简顶栏与全键盘工作流（响应 #58）。**
+
+- 说明：[3.3.10 更新说明](docs/release-notes-v3.3.10.md)
+
+- **题干配图原卷级自动版面与全链路对齐**：新增 `backend/core/figure_layout_infer.py`，基于几何坐标自动聚类同行图组（`row_group`）、推断段间插图 `anchor`（带公式防截断与左文右图 `layout: "right" / "left"` 自动保留）、绑定严格框外子图标签 `caption`（`甲乙丙丁`、`图1~图10`、`图(a)`、`图Ⅰ`）并设置上下双向裁图防吞字护栏（`min_top_y` / `max_bottom_y`）；`anchor` / `row_group` / `layout` 豁免于 `content_hash`，改动自动就地同步不生成冗余版本；`qb-render.js`、`exam-layout.js`、`workbench-*`、`library_pdf.py`、`library_clipboard.py` 与 `library_export.py`（单行原子 `cantSplit` 无跨页孤行表）全链路 1:1 同步。
+- **组卷本卷临时排版微调**：扩展 `library_drafts.py` 与前后端同构 `apply_figure_layout_overrides` / `applyFigureLayoutOverrides`，正式题库 A4 侧栏（`library.html` / `library.js`）与 Eagle 组卷「调整」浮窗（`eagle-print-preview.js`）支持单题临时切换「插图位置 + 多图排布（默认 / 同行一行 / 自然折行）+ 恢复原样」，仅作用于当前草稿且 Word / PDF 导出完全一致。
+- **配图弹窗极简顶栏与全键盘闭环（#58）**：精简 `index.html` / `styles.css` 顶栏工具条与上下文条，将快填预设收纳为「快填 ▾」菜单并隐藏冗余多行快捷键条为右上角浮层按钮；`app.js` 新增框下实时小字徽章、方向键空间选框、`Enter`/`/`/`F2` 进小字框、`Esc` 仅回滚小字不关窗、`Tab` 连环打标、`M` 原地改归属、`Shift` 移框、`Ctrl` / `Ctrl+Shift` 四边独立缩放、同行组联动换位与 `figures` 模式完整撤销重做栈。
+- **连接测试与社区端同步**：`library_ai_settings.py` 与 `reader_test.py` 增强合成连接测试答复校验，同步更新 `community/web` 样式与题包浏览体验。
+- **回归测试**：新增 `backend/core/test_figure_layout_infer.py`、`frontend/test_stem_figure_layout.js` 与 `frontend/test_figure_keyboard_workflow.js`。
+
+
 ## 3.3.9
 
 **修复部分 Windows 电脑缺少 WebView2 运行环境或本地存储异常时，题库界面一直停在「正在载入试题数据...」且点击「设置」无反应的问题。**

@@ -26,7 +26,15 @@ const context = {
   cancelFigureSketch: () => { context.dialog.sketch = null; calls.push(["cancel-sketch"]); },
   zoomPageBy: (factor) => calls.push(["zoom", factor]),
   requestPageZoom: (mode) => calls.push(["zoom-mode", mode]),
-  removeBox: (index) => calls.push(["remove", index])
+  removeBox: (index) => calls.push(["remove", index]),
+  enterFigureCaptionEdit: () => {},
+  openFigureSlotMenu: () => {},
+  focusSelectedFigureOnStage: () => null,
+  rememberDialogBoxes: () => {},
+  placeBox: () => {},
+  autoPlaceFigureLabels: () => {},
+  renderRegionPieces: () => {},
+  updateCropDraftAttention: () => {}
 };
 vm.runInNewContext(source.slice(start, end), context);
 const target = (kind = "canvas") => ({ tagName: ["input", "textarea", "select", "button", "summary", "a"].includes(kind) ? kind.toUpperCase() : ["teachButton", "toolbarButton"].includes(kind) ? "BUTTON" : "DIV",

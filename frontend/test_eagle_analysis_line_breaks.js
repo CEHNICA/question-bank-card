@@ -71,7 +71,7 @@ test("Eagle 列表卡片与快速审题解析正文均保留换行并转义内�
 
   const scriptMatches = [...html.matchAll(/<script>([\s\S]*?)<\/script>/g)];
   assert.ok(scriptMatches.length > 0, "eagle/index.html 应包含内联脚本");
-  const mainScript = scriptMatches[scriptMatches.length - 1][1];
+  const mainScript = scriptMatches.reduce((best, item) => (item[1].length > best[1].length ? item : best))[1];
   assert.doesNotThrow(() => new vm.Script(mainScript), "内联脚本应无语法错误");
 
   const escapeMatch = mainScript.match(/function escapeHtml\(str\)\s*\{[\s\S]*?\n {4}\}/);

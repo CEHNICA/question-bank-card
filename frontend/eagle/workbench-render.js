@@ -35,12 +35,22 @@
       const used = new Set(kept.map(hit => hit.f));
       const parts = [];
       let cursor = 0;
-      for (const hit of kept) {
+      let idx = 0;
+      while (idx < kept.length) {
+        const hit = kept[idx];
+        let endIdx = idx + 1;
+        while (endIdx < kept.length && kept[endIdx].end === hit.end) endIdx += 1;
         parts.push(formatEagleStemBlocksHtml(src.slice(cursor, hit.end)));
-        const layout = layoutOf(hit.f);
-        const anchored = layout === 'auto' || layout === 'float' || layout === 'float-left';
-        parts.push(eagleFigureHtml(hit.f, qNum, { layout: layout === 'auto' ? 'anchor' : layout, anchored, figKey: keyOf(hit.f), docId, number }));
+        const batch = kept.slice(idx, endIdx).map(item => item.f);
+        if (batch.length >= 2) {
+          parts.push(eagleFigureGridHtml(batch, qNum, { multi, docId, number, figKeyOf: keyOf, layoutFor: layoutOf }));
+        } else {
+          const layout = layoutOf(hit.f);
+          const anchored = layout === 'auto' || layout === 'float' || layout === 'float-left';
+          parts.push(eagleFigureHtml(hit.f, qNum, { layout: layout === 'auto' ? 'anchor' : layout, anchored, figKey: keyOf(hit.f), docId, number }));
+        }
         cursor = hit.end;
+        idx = endIdx;
       }
       parts.push(formatEagleStemBlocksHtml(src.slice(cursor)));
       parts.push(eagleFigureGridHtml(figs.filter(f => !used.has(f)), qNum, { multi, docId, number, figKeyOf: keyOf, layoutFor: layoutOf }));

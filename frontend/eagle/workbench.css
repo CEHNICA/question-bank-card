@@ -765,6 +765,10 @@
     .eagle-q-figure-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 8px; margin: 12px 0; align-items: start; justify-items: center; }
     .eagle-q-figure-grid .eagle-q-figure { margin: 0; }
     .eagle-q-figure-grid .eagle-q-figure img { max-height: 250px; width: auto; }
+    /* 原卷同行多图：共享比例横排、图底对齐 */
+    .eagle-q-figure-row { display: grid; gap: 10px; margin: 12px 0; align-items: end; justify-items: center; width: 100%; }
+    .eagle-q-figure-row .eagle-q-figure { margin: 0; width: 100%; display: flex; flex-direction: column; align-items: center; justify-content: flex-end; min-width: 0; }
+    .eagle-q-figure-row .eagle-q-figure img { width: 100%; height: auto; max-height: 220px; object-fit: contain; }
     /* 多图竖排：一列往下排，靠右 */
     .eagle-q-figure-stack { display: flex; flex-direction: column; gap: 8px; align-items: flex-end; margin: 12px 0; }
     .eagle-q-figure-stack .eagle-q-figure { margin: 0; }

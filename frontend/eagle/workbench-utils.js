@@ -405,6 +405,30 @@
       if (multi === 'stack') {
         return `<div class="eagle-q-figure-stack">${rest.map(make).join('')}</div>` + floatedHtml;
       }
+      if (rest.some(f => f && typeof f.row_group === 'string' && f.row_group.trim())) {
+        const blocks = [];
+        let idx = 0;
+        while (idx < rest.length) {
+          const tag = rest[idx] && typeof rest[idx].row_group === 'string' ? rest[idx].row_group.trim() : '';
+          let end = idx + 1;
+          if (tag) {
+            while (end < rest.length && typeof rest[end]?.row_group === 'string' && rest[end].row_group.trim() === tag) end += 1;
+          }
+          if (tag && end - idx >= 2) {
+            const slice = rest.slice(idx, end);
+            const cols = slice.map(f => {
+              const b = Array.isArray(f.bbox) && f.bbox.length === 4 ? (Number(f.bbox[2]) - Number(f.bbox[0])) : 0;
+              return `minmax(0, ${(Number.isFinite(b) && b > 0 ? b : 1).toFixed(2)}fr)`;
+            }).join(' ');
+            blocks.push(`<div class="eagle-q-figure-row" style="grid-template-columns:${cols}">${slice.map(make).join('')}</div>`);
+            idx = end;
+          } else {
+            blocks.push(make(rest[idx]));
+            idx += 1;
+          }
+        }
+        return blocks.join('') + floatedHtml;
+      }
       return `<div class="eagle-q-figure-grid">${rest.map(make).join('')}</div>` + floatedHtml;
     }
 
@@ -440,7 +464,8 @@
       const kept = [];
       let guard = -1;
       for (const hit of hits) {
-        if (hit.at >= guard) { kept.push(hit); guard = hit.end; }
+        const sameAnchor = kept.length && kept[kept.length - 1].at === hit.at && kept[kept.length - 1].end === hit.end;
+        if (hit.at >= guard || sameAnchor) { kept.push(hit); guard = hit.end; }
       }
       return kept;
     }

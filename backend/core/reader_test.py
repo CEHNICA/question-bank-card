@@ -34,7 +34,7 @@ SERVICE_URLS = {
     "opencode_go": readers.OPENCODE_GO_URL,
 }
 
-PROMPT = "这是合成连接测试，不是用户试卷。图中一共有几个黑色圆点？只输出【答案】数字，不要解释。"
+PROMPT = "这是合成连接测试，不是用户试卷。图中一共有几个黑色圆点？请只输出一个阿拉伯数字，不要解释，不要其他文字。"
 
 
 class ReadingTestError(Exception):
@@ -75,10 +75,39 @@ def _extract_response_text(body: object) -> tuple[str, bool]:
         raw_text = ""
     else:
         raw_text = str(raw_content)
-    cleaned = re.sub(r"<think>.*?</think>", "", raw_text, flags=re.S).strip()
+    cleaned = re.sub(r"<think>.*?</think>", "", raw_text, flags=re.S)
+    cleaned = re.sub(r"<think>.*\Z", "", cleaned, flags=re.S).strip()
     has_reasoning = bool(str(message.get("reasoning_content") or "").strip()) or "<think>" in raw_text
     truncated = choice.get("finish_reason") == "length"
     return cleaned, (has_reasoning or truncated)
+
+
+def _matches_expected_dot_count(text: str) -> bool:
+    """判断连接测试正文是否明确回答了合成图里的 2 个黑点。"""
+
+    candidate = (text or "").strip()
+    while len(candidate) >= 2 and (
+        (candidate.startswith("**") and candidate.endswith("**") and len(candidate) > 4)
+        or (candidate.startswith("__") and candidate.endswith("__") and len(candidate) > 4)
+        or (candidate[0] == candidate[-1] and candidate[0] in ("`", "$", "*"))
+    ):
+        step = 2 if candidate.startswith(("**", "__")) else 1
+        candidate = candidate[step:-step].strip()
+    return bool(
+        re.fullmatch(
+            r"(?:(?:【答案】|答案)\s*[：:]?\s*)?(?:【\s*[2２]\s*】|\[\s*[2２]\s*\]|[2２])(?:\s*个)?\s*[。.]?", candidate
+        )
+    )
+
+
+def _safe_reply_preview(text: str, secret: str) -> str:
+    preview = re.sub(r"\s+", " ", (text or "")).strip()
+    if not preview:
+        return ""
+    if secret:
+        preview = preview.replace(secret, "***")
+    preview = library_ai_settings._SECRET_REDACT.sub("[已省略]", preview)
+    return preview[:40] + "…" if len(preview) > 40 else preview
 
 
 def test_reading_connection(service: str) -> dict:
@@ -184,14 +213,16 @@ def test_reading_connection(service: str) -> dict:
             "model": model,
             "message": "服务有回应，但模型在思考过程中未输出正文答案；请检查所选模型是否为纯思考模型或改选非思考版本。",
         }
-    if re.fullmatch(r"(?:(?:【答案】|答案[：:])\s*)?[2２]\s*[。.]?", text):
+    if _matches_expected_dot_count(text):
         return {
             "ok": True,
             "model": model,
             "message": f"连接成功：{VISION[service]['label']} 的 {model} 能用，也看得懂图片。",
         }
+    preview = _safe_reply_preview(text, key)
+    actual = f"（模型回复：「{preview}」）" if preview else "（模型返回了空内容）"
     return {
         "ok": False,
         "model": model,
-        "message": "服务有回应，但没数对图里的点：这个模型可能看不懂图片（纯文字模型），或者还没开通多模态。",
+        "message": f"服务有回应，但没数对图里的点{actual}：这个模型可能看不懂图片（纯文字模型），或者还没开通多模态。",
     }

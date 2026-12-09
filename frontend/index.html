@@ -600,9 +600,27 @@
     </nav>
     <div id="regionPieces" class="region-pieces" role="region" aria-label="题目片段顺序" hidden></div>
     <div id="pageFigureCaptionBar" class="page-figure-caption-bar" hidden>
-      <label for="pageFigureCaptionInput">图下小字（可选）
-        <input id="pageFigureCaptionInput" type="text" maxlength="80" placeholder="先点选原卷上的配图框，再填写（最多 80 字，留空不显示）">
+      <span id="pageFigureContext" class="page-figure-context" aria-live="polite">未选</span>
+      <label class="page-figure-caption-field" for="pageFigureCaptionInput"><span>小字</span>
+        <input id="pageFigureCaptionInput" type="text" maxlength="80" aria-label="图下小字" placeholder="Enter 或 /">
       </label>
+      <label class="page-figure-anchor-field" for="pageFigureAnchorSelect"><span>位置</span>
+        <select id="pageFigureAnchorSelect" disabled>
+          <option value="">题干末尾</option>
+        </select>
+      </label>
+      <label class="page-figure-row-field" for="pageFigureRowToggle">
+        <input id="pageFigureRowToggle" type="checkbox" disabled>
+        <span>同行横排</span>
+      </label>
+      <details id="pageFigureQuickFill" class="page-figure-quick-menu" hidden>
+        <summary>快填</summary>
+        <div class="page-figure-quick-popover" role="menu" aria-label="一键快填图下小字">
+          <button type="button" role="menuitem" data-quick-fill="tiangan" title="按从左到右顺序为空白题干图填入甲、乙、丙、丁…（可 Ctrl+Z 撤销）">甲、乙、丙、丁…</button>
+          <button type="button" role="menuitem" data-quick-fill="fig_num" title="按从左到右顺序为空白题干图填入图1、图2、图3…（可 Ctrl+Z 撤销）">图1、图2、图3…</button>
+          <button type="button" role="menuitem" data-quick-fill="alpha" title="按从左到右顺序为空白题干图填入(a)、(b)、(c)…（可 Ctrl+Z 撤销）">(a)、(b)、(c)…</button>
+        </div>
+      </details>
     </div>
     <div class="page-crop-workspace">
       <div class="page-crop-messages">

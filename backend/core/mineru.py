@@ -760,6 +760,14 @@ def load_blocks(archive_path: Path, page_count: int) -> list[dict]:
         body = raw.get("table_body")
         if block["type"] == "table" and isinstance(body, str) and body.strip():
             block["html"] = body[:20000]
+        if block["type"] == "image":
+            raw_caps = raw.get("img_caption") or raw.get("image_caption")
+            if isinstance(raw_caps, list):
+                joined_cap = " ".join(str(part).strip() for part in raw_caps if isinstance(part, str) and part.strip())
+                if joined_cap:
+                    block["image_caption"] = joined_cap[:200]
+            elif isinstance(raw_caps, str) and raw_caps.strip():
+                block["image_caption"] = raw_caps.strip()[:200]
         blocks.append(block)
     if not blocks:
         raise MineruError("MinerU 没有返回可用的内容块")

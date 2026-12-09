@@ -37,6 +37,7 @@ from . import (
     figure_claims,
     figure_ink,
     figure_jobs,
+    figure_layout_infer,
     figure_policy,
     imaging,
     import_planning,
@@ -4862,6 +4863,7 @@ def _resolve_figure_ink_and_assignments(
         elif role.startswith("q") and role[1:].isdigit():
             foreign.append({"number": int(role[1:]), "group_id": group_id, **box})
     figures = without_automatic_textbook_badges(figures)
+    figures = figure_layout_infer.enrich_stem_figure_layout(stem, figures, blocks=witness_blocks)
     return {
         "labels": labels,
         "ink_audit": ink_audit,
@@ -7948,6 +7950,7 @@ def _attach_parallel_blocks(question_id, blocks: list[dict] | None, *, vision_au
             slot for r in readings if isinstance(r, dict) for slot in (r.get("figure_descriptions") or [])
         }
         slotted_boxes = _assign_split_card_slots(question, kept_boxes, described_slots)
+        slotted_boxes = figure_layout_infer.enrich_stem_figure_layout(question.stem, slotted_boxes, blocks=blocks)
         question.figures = slotted_boxes
         trusted_single = figure_policy.is_verified_single_image_printed(
             slotted_boxes, ink_audit, start_source=str(question.start_source or ""), flags=question.flags or ()

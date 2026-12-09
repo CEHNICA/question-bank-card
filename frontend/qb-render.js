@@ -1293,12 +1293,13 @@
     const end = Math.max(start, selection.end);
     const collapsed = start === end;
     const doc = container.ownerDocument || document;
-    const scope = Array.from(container.querySelectorAll("[data-qb-field]")).find((node) => node.dataset.qbField === field);
+    const scopes = Array.from(container.querySelectorAll("[data-qb-field]")).filter((node) => node.dataset.qbField === field);
     // 1.25.38：预览里没有这一栏（多半是空着）时，不再在末尾补一行
     // 「答案：（当前为空）」——它排在解析后面，看起来像多出来的一道空答案。
     // 没有可对应的地方就不画光标。
-    if (!scope) return null;
-    const nodes = [scope, ...scope.querySelectorAll("[data-qb-source]")]
+    if (!scopes.length) return null;
+    const nodes = scopes
+      .flatMap((scope) => [scope, ...scope.querySelectorAll("[data-qb-source]")])
       .map((node) => ({ node, map: previewSourceRanges.get(node) })).filter((item) => item.map);
     const touches = (map) => collapsed ? start >= map.start && start <= map.end : end > map.start && start < map.end;
     const hits = nodes.filter(({ map }) => touches(map));
@@ -1513,9 +1514,206 @@
     step();
   }
 
-  function figureElement(figure, resolveUrl, action, ordinal) {
+  const ANCHOR_TRIM_PUNCT = /[。．.：:；;，,！？!?\s]+$/;
+  const ANCHOR_FOLLOW_PUNCT = /^[。．.：:；;！？!?）)】」』"']/;
+  const ANCHOR_WS = /[ \t\u3000]/g;
+
+  function protectedStemSpans(source) {
+    const spans = Array.from(source.matchAll(EXPLICIT_MATH), (m) => [m.index, m.index + m[0].length]);
+    if (source.includes("|") || /<table/i.test(source)) {
+      for (const table of findTables(source)) spans.push([table.start, table.end]);
+    }
+    return spans;
+  }
+
+  function insideProtectedSpan(pos, spans) {
+    return spans.some(([start, end]) => start < pos && pos < end);
+  }
+
+  function matchStemAnchorEnd(source, anchor, spans) {
+    const needle = String(anchor ?? "").trim();
+    if (!needle || !source) return null;
+    let end = null;
+    const first = source.indexOf(needle);
+    if (first >= 0) {
+      if (source.indexOf(needle, first + 1) >= 0) return null;
+      end = first + needle.length;
+    } else {
+      const normNeedle = needle.replace(ANCHOR_TRIM_PUNCT, "").replace(ANCHOR_WS, "");
+      if (normNeedle.length < 4) return null;
+      const normChars = [];
+      const rawIndices = [];
+      for (let i = 0; i < source.length; i += 1) {
+        const ch = source[i];
+        if (ch === " " || ch === "\t" || ch === "\u3000") continue;
+        normChars.push(ch);
+        rawIndices.push(i);
+      }
+      const normSource = normChars.join("");
+      const hit = normSource.indexOf(normNeedle);
+      if (hit < 0 || normSource.indexOf(normNeedle, hit + 1) >= 0) return null;
+      end = rawIndices[hit + normNeedle.length - 1] + 1;
+      while (end < source.length && ANCHOR_FOLLOW_PUNCT.test(source.slice(end))) {
+        if (insideProtectedSpan(end, spans)) break;
+        end += 1;
+      }
+    }
+    if (end === null || end <= 0 || end > source.length) return null;
+    if (insideProtectedSpan(end, spans)) return null;
+    return end;
+  }
+
+  function resolveStemFigureAnchors(stem, stemFigures) {
+    const source = String(stem ?? "");
+    const figures = Array.isArray(stemFigures) ? stemFigures : [];
+    if (!source || !figures.length) return [{ start: 0, end: source.length, figures }];
+    const spans = protectedStemSpans(source);
+    const byCut = new Map();
+    const nextStarts = new Map();
+    const trailing = [];
+    for (const figure of figures) {
+      const anchor = figure && typeof figure.anchor === "string" ? figure.anchor.trim() : "";
+      const host = figure && figure.anchor_host === "analysis" ? "analysis" : "stem";
+      if (!anchor || host === "analysis") { trailing.push(figure); continue; }
+      const cut = matchStemAnchorEnd(source, anchor, spans);
+      if (cut === null) { trailing.push(figure); continue; }
+      let cursor = cut;
+      while (cursor < source.length && (source[cursor] === " " || source[cursor] === "\t")) cursor += 1;
+      while (cursor < source.length && (source[cursor] === "\r" || source[cursor] === "\n")) {
+        cursor += 1;
+        while (cursor < source.length && (source[cursor] === " " || source[cursor] === "\t")) cursor += 1;
+      }
+      if (!source.slice(cursor).trim()) { trailing.push(figure); continue; }
+      if (!byCut.has(cut)) byCut.set(cut, []);
+      byCut.get(cut).push(figure);
+      nextStarts.set(cut, cursor);
+    }
+    if (!byCut.size) return [{ start: 0, end: source.length, figures }];
+    const cuts = [...byCut.keys()].sort((a, b) => a - b);
+    const chunks = [];
+    let cursor = 0;
+    for (const cut of cuts) {
+      if (cut < cursor) { trailing.push(...byCut.get(cut)); continue; }
+      chunks.push({ start: cursor, end: cut, figures: byCut.get(cut) });
+      cursor = nextStarts.get(cut);
+    }
+    chunks.push({ start: cursor, end: source.length, figures: trailing });
+    return chunks;
+  }
+
+  /* 列出题干中可供插图的段落边界（供「配图」和「修改题目」的位置下拉框使用）。 */
+  function stemParagraphAnchors(stem) {
+    const source = String(stem ?? "");
+    if (!source.trim()) return [];
+    const spans = protectedStemSpans(source);
+    const blocks = [];
+    let start = 0;
+    for (let i = 0; i <= source.length; i += 1) {
+      const atEnd = i === source.length;
+      const isBreak = !atEnd && source[i] === "\n" && !insideProtectedSpan(i, spans);
+      if (!atEnd && !isBreak) continue;
+      let end = i;
+      if (end > start && source[end - 1] === "\r") end -= 1;
+      if (source.slice(start, end).trim()) blocks.push({ start, end });
+      start = i + 1;
+    }
+    if (blocks.length < 2) return [];
+    const options = [];
+    // 最后一段后面就是「题干末尾」，不再重复列出。
+    for (let index = 0; index < blocks.length - 1; index += 1) {
+      const { start: bStart, end: bEnd } = blocks[index];
+      const text = source.slice(bStart, bEnd).trimEnd();
+      if (!text.trim()) continue;
+      const actualEnd = bStart + text.length;
+      let chosen = "";
+      for (const width of [18, 28, 44, 80, text.length]) {
+        const piece = text.slice(Math.max(0, text.length - width)).trim();
+        if (piece.length < 2 || piece.length > 120) continue;
+        if (matchStemAnchorEnd(source, piece, spans) === actualEnd) {
+          chosen = piece;
+          break;
+        }
+      }
+      if (!chosen) continue;
+      const clean = text.replace(/\s+/g, " ").trim();
+      const preview = clean.length > 18 ? `…${clean.slice(-18)}` : clean;
+      options.push({ index, anchor: chosen, preview, cut: actualEnd });
+    }
+    return options;
+  }
+
+  function applyFigureLayoutOverrides(figures, override) {
+    if (!Array.isArray(figures) || !override || typeof override !== "object") return figures;
+    const hasAnchor = typeof override.anchor === "string";
+    const hasSameRow = typeof override.same_row === "boolean";
+    if (!hasAnchor && !hasSameRow) return figures;
+    const stemCount = figures.filter((fig) => fig && fig.slot === "stem").length;
+    const anchorVal = hasAnchor ? override.anchor.trim() : "";
+    return figures.map((fig) => {
+      if (!fig || fig.slot !== "stem") return fig;
+      const next = { ...fig };
+      if (hasAnchor) {
+        if (anchorVal) {
+          next.anchor = anchorVal;
+          next.anchor_host = "stem";
+        } else {
+          delete next.anchor;
+          delete next.anchor_host;
+        }
+      }
+      if (hasSameRow) {
+        if (override.same_row && stemCount >= 2) next.row_group = "paper_r1";
+        else delete next.row_group;
+      }
+      return next;
+    });
+  }
+
+  function figureBboxMetrics(figure) {
+    const bbox = figure && Array.isArray(figure.bbox) && figure.bbox.length === 4 ? figure.bbox : null;
+    if (!bbox) return null;
+    const w = Number(bbox[2]) - Number(bbox[0]);
+    const h = Number(bbox[3]) - Number(bbox[1]);
+    return Number.isFinite(w) && Number.isFinite(h) && w > 0 && h > 0 ? { w, h, ratio: w / h } : null;
+  }
+
+  function updateRowGroupGeometry(groupEl) {
+    if (!groupEl || !groupEl.children) return;
+    const frames = Array.from(groupEl.children).filter((child) => child.classList?.contains("qb-figure"));
+    if (frames.length < 2) return;
+    const weights = frames.map((frame) => {
+      const img = frame.querySelector?.("img");
+      if (img && img.naturalWidth > 0) return img.naturalWidth;
+      const w = Number(frame.dataset?.figWeight);
+      return Number.isFinite(w) && w > 0 ? w : 1;
+    });
+    if (groupEl.style) {
+      groupEl.style.gridTemplateColumns = weights.map((w) => `minmax(0, ${w.toFixed(2)}fr)`).join(" ");
+    }
+    const imgs = frames.map((frame) => frame.querySelector?.("img"));
+    if (imgs.every((img) => img && img.naturalWidth > 0 && img.naturalHeight > 0)) {
+      const maxH = Math.max(...imgs.map((img) => img.naturalHeight));
+      const capH = 220;
+      const scale = Math.min(1, capH / maxH);
+      const gap = 12;
+      const naturalRowPx = imgs.reduce((sum, img) => sum + img.naturalWidth * scale, 0) + Math.max(0, imgs.length - 1) * gap;
+      if (groupEl.style && Number.isFinite(naturalRowPx) && naturalRowPx > 0) {
+        groupEl.style.setProperty("--row-max-w", `${Math.round(naturalRowPx)}px`);
+      }
+    }
+  }
+
+  function figureElement(figure, resolveUrl, action, ordinal, onImageLoad) {
     const frame = document.createElement("figure");
     frame.className = "qb-figure";
+    const metrics = figureBboxMetrics(figure);
+    if (metrics) {
+      if (frame.dataset) frame.dataset.figWeight = String(Math.round(metrics.w * 10) / 10);
+      if (metrics.ratio >= 2.2) frame.setAttribute("data-wide-figure", "1");
+    }
+    if (figure && typeof figure.row_group === "string" && figure.row_group.trim()) {
+      frame.setAttribute("data-row-group", figure.row_group.trim());
+    }
     // 这个函数不在 renderQuestion / answerRows 里，那两处的 make 是局部变量，
     // 这里够不着 —— 自己建，别拿一个取不到的名字。文档也从 frame 上拿，
     // 跟 renderQuestion 用 container.ownerDocument 是一个道理。
@@ -1541,6 +1739,12 @@
     image.loading = "lazy";
     image.alt = figure.slot === "stem" ? "题干配图" : `选项 ${figure.slot} 配图`;
     image.src = resolveUrl ? resolveUrl(figure) : figure.url;
+    image.addEventListener("load", () => {
+      if (image.naturalWidth > 0 && image.naturalHeight > 0 && image.naturalWidth / image.naturalHeight >= 2.2) {
+        frame.setAttribute("data-wide-figure", "1");
+      }
+      if (typeof onImageLoad === "function") onImageLoad();
+    }, { once: true });
     // 文件在列表里存在、真正取的时候又没了（比如刚被清理掉）：同样照实说，
     // 别只留一张裂图 —— 看上去像题目本身坏了，其实题面和答案都还在。
     image.addEventListener("error", () => {
@@ -1565,6 +1769,46 @@
       frame.append(caption);
     }
     return frame;
+  }
+
+  function appendStemFigureRow(doc, parent, figures, opts, startOrdinal) {
+    if (!figures.length) return startOrdinal;
+    const row = doc.createElement("div");
+    row.className = "qb-figures";
+    let ordinal = startOrdinal;
+    let index = 0;
+    while (index < figures.length) {
+      const tag = figures[index] && typeof figures[index].row_group === "string" ? figures[index].row_group.trim() : "";
+      let end = index + 1;
+      if (tag) {
+        while (end < figures.length && typeof figures[end]?.row_group === "string" && figures[end].row_group.trim() === tag) {
+          end += 1;
+        }
+      }
+      if (tag && end - index >= 2) {
+        const slice = figures.slice(index, end);
+        const groupEl = doc.createElement("div");
+        const hasCaptions = slice.some((fig) => typeof fig.caption === "string" && fig.caption.trim());
+        groupEl.className = hasCaptions ? "qb-figure-row-group has-captions" : "qb-figure-row-group";
+        groupEl.setAttribute("data-row-group", tag);
+        groupEl.setAttribute("data-count", String(slice.length));
+        row.classList.add("has-row-group");
+        const onLoad = () => updateRowGroupGeometry(groupEl);
+        slice.forEach((figure) => {
+          groupEl.append(figureElement(figure, opts.resolveUrl, opts.figureAction, ordinal, onLoad));
+          ordinal += 1;
+        });
+        updateRowGroupGeometry(groupEl);
+        row.append(groupEl);
+        index = end;
+      } else {
+        row.append(figureElement(figures[index], opts.resolveUrl, opts.figureAction, ordinal));
+        ordinal += 1;
+        index += 1;
+      }
+    }
+    parent.append(row);
+    return ordinal;
   }
 
   const TYPE_NAMES = {
@@ -1637,39 +1881,61 @@
       return container;
     }
     const figures = Array.isArray(content.figures) ? content.figures : [];
-    const stem = make("div", "qb-stem");
-    const stemNumber = opts.number ?? content.number;
-    if (opts.showNumber !== false && stemNumber !== null && stemNumber !== undefined && stemNumber !== "") {
-      stem.append(make("span", "qb-number", `${stemNumber}.`));
-    }
-    const stemBody = make("span", "qb-stem-body");
-    const marks = opts.marks || {};
-    if (opts.trackSource) stemBody.dataset.qbField = "stem";
-    view(stemBody, content.stem, { empty: "（题干为空）", marks: marks.stem || [], trackSource: opts.trackSource });
     const stemFigures = figures.filter((figure) => figure.slot === "stem");
     // 题干配图的右上/左上环绕：图放在题号之后、题干正文之前，正文自己绕过去。
     // 打印预览显式传 floatStemFigures:false，纸面仍按整行，分页器不用面对浮动图。
     const stemTextLength = String(content.stem || "").trim().length;
     const stemFloats = opts.floatStemFigures === false ? [] : stemFigures.filter((figure) => {
       if (figure.layout === "right" || figure.layout === "left") return true;
-      // 自动：题干够长（至少三四行）才让图浮到右上；短题干下面直接整行，
-      // 否则图会比题干还高，选项被推到一大片空白后面。
-      return figure.layout === "auto" && stemTextLength >= 120;
+      // 自动：题干够长（至少三四行）且图未锚定段间/未入同行组时，才浮到右上。
+      const hasAnchor = typeof figure.anchor === "string" && figure.anchor.trim() && figure.anchor_host !== "analysis";
+      const hasRowGroup = typeof figure.row_group === "string" && figure.row_group.trim();
+      return figure.layout === "auto" && !hasAnchor && !hasRowGroup && stemTextLength >= 120;
     });
-    stemFloats.forEach((figure, index) => {
-      const element = figureElement(figure, opts.resolveUrl, opts.figureAction, index + 1);
-      element.classList.add(`is-float-${figure.layout}`);
-      element.dataset.layout = figure.layout;
-      stem.append(element);
-    });
-    stem.append(stemBody);
-    container.append(stem);
     const stemRest = stemFigures.filter((figure) => !stemFloats.includes(figure));
-    if (stemRest.length) {
-      const row = make("div", "qb-figures");
-      stemRest.forEach((figure, index) => row.append(figureElement(figure, opts.resolveUrl, opts.figureAction, index + 1)));
-      container.append(row);
-    }
+    const rawStem = String(content.stem ?? "");
+    const marks = opts.marks || {};
+    const stemMarks = marks.stem || [];
+    const chunks = opts.literal ? [{ start: 0, end: rawStem.length, figures: stemRest }] : resolveStemFigureAnchors(rawStem, stemRest);
+    let figureOrdinal = 1;
+    chunks.forEach((chunk, chunkIndex) => {
+      const isFirst = chunkIndex === 0;
+      const stem = make("div", isFirst ? "qb-stem" : "qb-stem qb-stem-cont");
+      if (isFirst) {
+        const stemNumber = opts.number ?? content.number;
+        if (opts.showNumber !== false && stemNumber !== null && stemNumber !== undefined && stemNumber !== "") {
+          stem.append(make("span", "qb-number", `${stemNumber}.`));
+        }
+        stemFloats.forEach((figure) => {
+          const element = figureElement(figure, opts.resolveUrl, opts.figureAction, figureOrdinal);
+          figureOrdinal += 1;
+          element.classList.add(`is-float-${figure.layout}`);
+          if (element.dataset) element.dataset.layout = figure.layout;
+          stem.append(element);
+        });
+      }
+      const stemBody = make("span", "qb-stem-body");
+      if (opts.trackSource && stemBody.dataset) stemBody.dataset.qbField = "stem";
+      const chunkText = rawStem.slice(chunk.start, chunk.end);
+      const chunkMarks = stemMarks
+        .filter((mark) => mark.end > chunk.start && mark.start < chunk.end)
+        .map((mark) => ({
+          ...mark,
+          start: Math.max(0, mark.start - chunk.start),
+          end: Math.min(chunk.end - chunk.start, mark.end - chunk.start),
+        }));
+      view(stemBody, chunkText, {
+        empty: isFirst ? "（题干为空）" : "",
+        marks: chunkMarks,
+        trackSource: opts.trackSource,
+        sourceOffset: chunk.start,
+      });
+      stem.append(stemBody);
+      container.append(stem);
+      if (chunk.figures && chunk.figures.length) {
+        figureOrdinal = appendStemFigureRow(doc, container, chunk.figures, opts, figureOrdinal);
+      }
+    });
     const options = content.options && typeof content.options === "object" ? content.options : {};
     const hasOptions = OPTION_KEYS.some((key) => String(options[key] ?? "").trim() || figures.some((figure) => figure.slot === key));
     if (hasOptions) {
@@ -1814,6 +2080,7 @@
     comparisonUnits, compareTexts, comparisonHunks, stripQuestionNumber,
     detectRuns, runToLatex, explicitToLatex, normalizeArcInMathText, typesetSegments, colourLatex,
     renderTypeset, renderLiteral, renderQuestion, answerRows, previewSelection, previewTextOffsets, optionColumns, displayWidth, fitScale, fitOptions, findTables, tidyText,
-    tidiedMarks, subQuestionParts, renderInBatches, CARD_BATCH_SIZE
+    tidiedMarks, subQuestionParts, renderInBatches, CARD_BATCH_SIZE,
+    resolveStemFigureAnchors, stemParagraphAnchors, updateRowGroupGeometry, applyFigureLayoutOverrides
   };
 });

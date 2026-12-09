@@ -2,7 +2,9 @@
 <html lang="zh-CN">
   <head>
     <meta charset="UTF-8" />
-    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" />
+    <meta name="theme-color" content="#ffffff" />
+    <meta name="apple-mobile-web-app-capable" content="yes" />
     <meta name="description" content="题有据社区：结构化数学题包、单题 OneNote 讲题板书与教研心得，一键导入题有据即可组卷。" />
     <title>题有据社区</title>
     <link rel="icon" type="image/png" href="/app-icon.png?v=3" />
@@ -10,37 +12,62 @@
   <body class="community-body antialiased">
     <div id="tyjTopProgress" class="tyj-top-progress" aria-hidden="true"></div>
     <header class="community-header sticky top-0 z-30">
-      <div class="mx-auto flex min-h-14 max-w-6xl flex-wrap items-center gap-x-4 gap-y-1.5 px-4 py-2 sm:h-15 sm:flex-nowrap sm:py-0">
-        <a href="#/" class="group flex shrink-0 items-center gap-2.5 font-semibold text-[#142638]">
+      <div class="mx-auto flex h-13 max-w-6xl items-center gap-x-3 px-3.5 sm:px-4 md:h-15 md:gap-x-4">
+        <a href="#/" class="group flex shrink-0 items-center gap-2 font-semibold text-[#142638] sm:gap-2.5">
           <img src="/app-icon.png?v=3" alt="题有据" width="28" height="28" class="h-7 w-7 shrink-0 rounded-lg shadow-[0_1px_2px_rgba(15,23,42,0.08)]" />
           <span id="siteName" class="tracking-tight text-[15px]">题有据社区</span>
         </a>
-        <nav class="order-3 flex w-full flex-wrap items-center justify-between gap-0.5 pb-0.5 text-[13px] sm:order-none sm:w-auto sm:justify-start sm:gap-1 sm:pb-0 sm:text-sm" id="mainNav" aria-label="主导航">
-          <a href="#/" data-nav="discover" data-prefetch="/api/packs?sort=new&page=1" class="nav-link px-2 sm:px-2.5">发现</a>
-          <a href="#/?kind=pack" data-nav="packs" data-prefetch="/api/packs?kind=pack&sort=new&page=1" class="nav-link px-2 sm:px-2.5">精选专题</a>
-          <a href="#/?kind=single" data-nav="singles" data-prefetch="/api/packs?kind=single&sort=new&page=1" class="nav-link px-2 sm:px-2.5">好题板书</a>
-          <a href="#/posts" data-nav="posts" data-prefetch="/api/posts?" class="nav-link px-2 sm:px-2.5">教学心得</a>
-          <a href="#/upload" data-nav="upload" class="nav-link px-2 sm:px-2.5">发布</a>
-          <a href="https://tiyouju.com/" class="nav-link hidden text-slate-400 sm:inline-flex" target="_blank" rel="noopener">下载软件</a>
+        <nav class="hidden items-center gap-1 text-sm md:flex" id="mainNav" aria-label="主导航">
+          <a href="#/" data-nav="discover" data-prefetch="/api/packs?sort=new&page=1" class="nav-link px-2.5">发现</a>
+          <a href="#/?kind=pack" data-nav="packs" data-prefetch="/api/packs?kind=pack&sort=new&page=1" class="nav-link px-2.5">精选专题</a>
+          <a href="#/?kind=single" data-nav="singles" data-prefetch="/api/packs?kind=single&sort=new&page=1" class="nav-link px-2.5">好题板书</a>
+          <a href="#/posts" data-nav="posts" data-prefetch="/api/posts?" class="nav-link px-2.5">教学心得</a>
+          <a href="#/upload" data-nav="upload" class="nav-link px-2.5">发布</a>
+          <a href="https://tiyouju.com/" class="nav-link hidden text-slate-400 lg:inline-flex" target="_blank" rel="noopener">下载软件</a>
         </nav>
-        <div class="ml-auto flex shrink-0 items-center gap-2 text-sm" id="userBox"></div>
+        <div class="ml-auto flex shrink-0 items-center gap-1.5 text-sm sm:gap-2" id="userBox"></div>
       </div>
     </header>
-    <main id="app" class="mx-auto max-w-6xl px-4 py-6 sm:py-7"></main>
-    <footer class="mx-auto max-w-6xl border-t border-slate-200/70 px-4 pb-10 pt-5 text-xs text-slate-400">
+    <main id="app" class="mx-auto max-w-6xl px-3.5 py-4 sm:px-4 md:py-7"></main>
+    <footer class="community-footer mx-auto max-w-6xl border-t border-slate-200/70 px-3.5 pb-24 pt-5 text-xs text-slate-400 sm:px-4 md:pb-10">
       <div class="flex flex-wrap items-center justify-between gap-2">
         <div class="flex flex-wrap items-center gap-x-2 gap-y-1">
           <a href="https://tiyouju.com/" class="hover:text-[#0e786f]" target="_blank" rel="noopener">题有据官网与下载</a>
           <span>·</span>
           <a href="#/rules" class="hover:text-[#0e786f]">社区规则与版权说明</a>
           <span>·</span>
-          <span class="hidden sm:inline">快捷键：<kbd class="ql-kbd">/</kbd> 搜索</span>
+          <span class="hidden md:inline">快捷键：<kbd class="ql-kbd">/</kbd> 搜索</span>
         </div>
         <span>平台不经手任何款项 · 原创付费题包由作者站外收款并核对开通</span>
       </div>
     </footer>
+    <nav id="mobileTabBar" class="mobile-tabbar md:hidden" aria-label="移动端主导航">
+      <a href="#/" data-nav="discover" data-prefetch="/api/packs?sort=new&page=1" class="mobile-tab-item">
+        <svg class="mobile-tab-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.85" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="9"/><polygon points="16.24 7.76 14.12 14.12 7.76 16.24 9.88 9.88 16.24 7.76"/></svg>
+        <span>发现</span>
+      </a>
+      <a href="#/?kind=pack" data-nav="packs" data-prefetch="/api/packs?kind=pack&sort=new&page=1" class="mobile-tab-item">
+        <svg class="mobile-tab-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.85" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 2 2 7l10 5 10-5-10-5Z"/><path d="m2 12 10 5 10-5"/><path d="m2 17 10 5 10-5"/></svg>
+        <span>专题</span>
+      </a>
+      <a href="#/?kind=single" data-nav="singles" data-prefetch="/api/packs?kind=single&sort=new&page=1" class="mobile-tab-item">
+        <svg class="mobile-tab-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.85" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 20h9"/><path d="M16.5 3.5a2.12 2.12 0 0 1 3 3L7 19l-4 1 1-4Z"/></svg>
+        <span>板书</span>
+      </a>
+      <a href="#/posts" data-nav="posts" data-prefetch="/api/posts?" class="mobile-tab-item">
+        <svg class="mobile-tab-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.85" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 19.5v-15A2.5 2.5 0 0 1 6.5 2H20v20H6.5a2.5 2.5 0 0 1 0-5H20"/><path d="M8 7h8"/><path d="M8 11h6"/></svg>
+        <span>心得</span>
+      </a>
+      <a href="#/me" id="mobileTabMe" data-nav="me" class="mobile-tab-item">
+        <span class="relative inline-flex">
+          <svg class="mobile-tab-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.85" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M19 21v-2a4 4 0 0 0-4-4H9a4 4 0 0 0-4 4v2"/><circle cx="12" cy="7" r="4"/></svg>
+          <span id="mobileTabMeBadge" class="mobile-tab-badge hidden" aria-hidden="true"></span>
+        </span>
+        <span id="mobileTabMeLabel">我的</span>
+      </a>
+    </nav>
     <button type="button" id="tyjBackToTop" class="tyj-back-to-top" aria-label="回到顶部" title="回到顶部">↑ 顶部</button>
-    <div id="toast" class="pointer-events-none fixed bottom-5 right-5 z-50 flex flex-col items-end gap-2"></div>
+    <div id="toast" class="tyj-toast-stack pointer-events-none fixed bottom-5 right-5 z-50 flex flex-col items-end gap-2"></div>
     <script type="module" src="/src/main.js"></script>
     <script>
       window.setTimeout(function () {
