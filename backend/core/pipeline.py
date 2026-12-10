@@ -5264,6 +5264,8 @@ def read_card(snapshot: dict, store: PageStore, *, defer_figure_ink: bool = Fals
                             _panel_hint_is_safe(snapshot.get("witness_blocks") or [], cut) for cut in cuts
                         ):
                             panels = _read_panels(clean, marked, cuts)
+                            if not panels and clean.width >= clean.height * 1.15:
+                                panels = _read_panels_trusted(clean, marked, cuts)
                 if panels:
                     try:
                         multi_readings = _read_multi_panels(
@@ -8628,6 +8630,32 @@ def _read_panels(
     return panels
 
 
+def _read_panels_trusted(clean: Image.Image, marked: Image.Image, cuts: tuple[float, float]) -> list[dict]:
+    """Use a model-provided spread cut even when the pixel gutter is not clean.
+
+    A photographed two-page spread has a shadowed, slightly slanted fold; the
+    strict blank-corridor detector refuses it.  A strong reader can still read
+    each side through a little overlap; validate the cuts so a wild model
+    answer cannot turn into two meaningless crops.
+    """
+
+    try:
+        left, right = float(cuts[0]), float(cuts[1])
+    except (TypeError, ValueError, IndexError):
+        return []
+    if not (300 <= right < left <= 700) or not (10 <= left - right <= 150):
+        return []
+    width, height = clean.size
+    split = round((left + right) / 2 / 1000 * width)
+    boxes = [(0, 0, split, height), (split, 0, width, height)]
+    panels = []
+    for box in boxes:
+        clean_crop = clean.crop(box)
+        marked_crop = marked.crop(box) if marked is not clean else clean_crop
+        panels.append({"image": imaging.jpeg_data_url(marked_crop), "bbox": _normalized_page_bbox(box, clean.size)})
+    return panels
+
+
 _PANEL_UI_NOISE = ("查看解析", "试题篮", "OneNote", "填空题", "单选题", "多选题", "判断题", "解答题")
 
 
@@ -9501,6 +9529,33 @@ def _resume_split_mineru(paper: Paper, revision: int) -> None:
     _set_if_plan_current(paper, revision, status=Paper.Status.READY, error="", processing_plan=plan)
 
 
+def _paper_needs_strong_reader(paper: Paper) -> bool:
+    """A large single photo is likely a full page, not one small question.
+
+    Use the stronger configured reader without changing the teacher's global
+    choice.  Multi-photo papers and ordinary screenshots keep the normal reader.
+    """
+
+    if paper.kind != "image" or len(paper.pages or []) != 1:
+        return False
+    page = paper.pages[0] if isinstance(paper.pages[0], dict) else {}
+    try:
+        width = float(page.get("width") or 0)
+        height = float(page.get("height") or 0)
+    except (TypeError, ValueError):
+        return False
+    return max(width, height) >= 900
+
+
+def _read_questions_for_paper(paper: Paper, questions: list[Question], *, revision: int) -> None:
+    strong = readers.strong_engine() if _paper_needs_strong_reader(paper) else None
+    if strong is None:
+        read_questions(paper, questions, revision=revision)
+        return
+    with readers.using_engine(strong):
+        read_questions(paper, questions, revision=revision)
+
+
 def process_paper(paper: Paper) -> None:
     paper.refresh_from_db()
     if demo.is_demo(paper):
@@ -9540,7 +9595,7 @@ def process_paper(paper: Paper) -> None:
             )
             ahead = _start_mineru_ahead(paper, run_revision)
             try:
-                read_questions(paper, pending, revision=run_revision)
+                _read_questions_for_paper(paper, pending, revision=run_revision)
             except BaseException:
                 if ahead is not None:
                     ahead.cancel()
@@ -9738,7 +9793,7 @@ def process_rereads(*, idle_papers_only: bool = False) -> int:
         run_revision = int((paper.processing_plan or {}).get("revision", 0))
         questions = list(paper.questions.filter(reread_requested=True))
         try:
-            read_questions(paper, questions, revision=run_revision)
+            _read_questions_for_paper(paper, questions, revision=run_revision)
             split_ranges_handled = False
             try:
                 split_ranges_handled = attach_mineru_split_regions(paper, None)

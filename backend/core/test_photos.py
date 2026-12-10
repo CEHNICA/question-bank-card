@@ -144,6 +144,64 @@ def model_reading(number: int, stem: str, **extra) -> dict:
 
 
 class MultiQuestionParsingTests(SimpleTestCase):
+    def test_using_engine_overrides_the_primary_reader(self):
+        engine = readers.Engine("minimax", "MiniMax-M3")
+        with mock.patch.object(readers, "primary_readiness", return_value={"engine": None}):
+            self.assertIsNone(readers.primary_engine())
+            with readers.using_engine(engine):
+                self.assertIs(readers.primary_engine(), engine)
+            self.assertIsNone(readers.primary_engine())
+
+    def test_trusted_spread_cuts_keep_per_page_boxes(self):
+        image = Image.new("RGB", (1200, 800), "white")
+        panels = pipeline._read_panels_trusted(image, image, (520.0, 470.0))
+        self.assertEqual(len(panels), 2)
+        left = panels[0]["bbox"]["bbox"]
+        right = panels[1]["bbox"]["bbox"]
+        self.assertEqual(left[:2], [0.0, 0.0])
+        self.assertEqual(left[2], 495.0)
+        self.assertEqual(right[0], 495.0)
+        self.assertEqual(right[2], 1000.0)
+
+    def test_content_blocks_without_headings_are_not_collapsed_into_one_card(self):
+        raw = """【内容类型】练习题
+【题号】无
+【题型】填空题
+【选项数】3
+【题干】
+一个长方形，长是 10m，宽比长短 2m，它的周长是（　　）m。
+【A】24
+【B】44
+【C】36
+【配图】无
+
+【内容类型】练习题
+【题号】2
+【题型】单选题
+【选项数】3
+【题干】
+此时钟面上时针和分针的夹角是（　　）。
+【A】锐角
+【B】直角
+【C】平角
+【配图】无
+
+【内容类型】练习题
+【题号】3
+【题型】单选题
+【选项数】3
+【题干】
+这个角的度数是（　　）。
+【A】180°
+【B】30°
+【C】5°
+【配图】无"""
+        readings = readers.parse_multi_readings(raw, 1)
+        self.assertEqual(len(readings), 3)
+        self.assertEqual([reading["number_seen"] for reading in readings], [1, 2, 3])
+        self.assertIn("长方形", readings[0]["stem"])
+        self.assertIn("夹角", readings[1]["stem"])
+
     def test_parser_splits_independent_headers_but_keeps_subquestions(self):
         raw = """==== 第1题 ====
 【内容类型】练习题

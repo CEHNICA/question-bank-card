@@ -228,6 +228,33 @@ def _reported_pool_size(service: str) -> int:
 ENGINE_CHOICES = dict(provider_catalog.ENGINES)
 ASSISTANT = provider_catalog.ASSISTANT_ENGINE
 
+_FORCED_ENGINE: contextvars.ContextVar[Engine | None] = contextvars.ContextVar("qb_forced_reader", default=None)
+
+
+@contextmanager
+def using_engine(engine: Engine | None):
+    token = _FORCED_ENGINE.set(engine)
+    try:
+        yield
+    finally:
+        _FORCED_ENGINE.reset(token)
+
+
+def strong_engine(configuration: dict | None = None) -> Engine | None:
+    """The best configured vision reader, in provider preference order.
+
+    A photographed full page can contain 20+ questions; the normal primary may
+    be a fast model chosen for single cards.  This is used only for a large
+    single image, not for ordinary reads.
+    """
+
+    if assistant_mode(configuration):
+        return None
+    for provider in provider_catalog.PRIMARY_ORDER:
+        if configured(provider):
+            return Engine(provider, provider_model(provider, configuration))
+    return None
+
 
 def provider_model(provider: str, configuration: dict | None = None) -> str:
     """Read the current task snapshot from the environment with safe fallback."""
@@ -355,6 +382,9 @@ def primary_engine(configuration: dict | None = None) -> Engine | None:
     """The first reader.  When the chosen service has no key, the first one in
     provider_catalog.PRIMARY_ORDER that has a key reads instead, so a teacher
     who only filled the free 魔搭 key never meets “没有配置主读模型”."""
+    forced = _FORCED_ENGINE.get()
+    if forced is not None:
+        return forced
     return primary_readiness(configuration)["engine"]
 
 
@@ -797,6 +827,7 @@ def parse_reading(text: str, number: int) -> dict:
 _MULTI_HEADING = re.compile(
     r"^\s*(?:(?:={2,}|-{2,})\s*第\s*(\d{1,3})\s*题\s*(?:={2,}|-{2,})|【\s*第\s*(\d{1,3})\s*题\s*】)\s*$", re.M
 )
+_CONTENT_BLOCK = re.compile(r"(?m)^\s*【内容类型】")
 
 
 def parse_multi_readings(text: str, fallback_number: int = 1) -> list[dict]:
@@ -813,6 +844,28 @@ def parse_multi_readings(text: str, fallback_number: int = 1) -> list[dict]:
     raw = re.sub(r"^\s*```[a-zA-Z]*\s*$", "", raw, flags=re.M)
     matches = list(_MULTI_HEADING.finditer(raw))
     if not matches:
+        # Some vision models omit the ``==== 第N题 ====`` heading but still
+        # emit one complete ``【内容类型】…【题号】…【配图】`` block per question.
+        # Without this fallback the whole answer was parsed as one card: the
+        # first stem was kept and every other question silently disappeared.
+        starts = [match.start() for match in _CONTENT_BLOCK.finditer(raw)]
+        if len(starts) > 1:
+            readings = []
+            for index, start in enumerate(starts):
+                end = starts[index + 1] if index + 1 < len(starts) else len(raw)
+                block = raw[start:end].strip()
+                if not block:
+                    continue
+                number = fallback_number + index
+                reading = parse_reading(block, number)
+                if not str(reading.get("stem") or "").strip():
+                    continue
+                if not isinstance(reading.get("number_seen"), int) or reading["number_seen"] <= 0:
+                    reading["number_seen"] = number
+                reading["raw"] = block[:6000]
+                readings.append(reading)
+            if len(readings) > 1:
+                return readings
         reading = parse_reading(raw, fallback_number)
         reading["raw"] = raw[:6000]
         return [reading]
