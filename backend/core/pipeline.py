@@ -95,6 +95,7 @@ FLAG_RESEGMENT_RANGE_PROTECTED = (
 FLAG_MANUAL_FIGURE_OUTSIDE_RANGE = "重新切题后，原人工配图不在新的题目范围内；已保留记录并标黄，请重新确认配图"
 FLAG_AUTO_SPLIT = "自动拆分，请核对：这张卡是从一张多题截图里拆出来的，题号、分界和配图请对照原图确认"
 FLAG_AUTO_SPLIT_FIGURE = "自动拆分时没有单独挂上这道题的配图，请对照原图确认要不要补图"
+FLAG_TAIL_TEXT_REMAINS = "这一组末尾还有没切出的文字，可能漏了题；请对照原卷补题"
 
 # A textbook example is a question source, not a worked-solution archive.  Old
 # cards may already contain the printed ``分析/解`` because earlier segmenters
@@ -1877,6 +1878,43 @@ def merged_question_flag(number: int) -> str:
     return f"{MERGED_QUESTION_FLAG_PREFIX}{number} 题（没找到它的题号），请点“调整范围”把它分出来"
 
 
+def _flag_uncarded_tail(items: list[dict], blocks: list[dict]) -> None:
+    """最后一题之后还有成段文字没进任何题卡时，在最后一题上留一条待办。
+
+    题号在末尾没被 MinerU 读出来时，``missing_numbers`` 没有“下一题”可比，
+    补不到这几道题；切题不能悄悄把半页内容留在卡外。这里只标一条提醒，
+    不凭空生成题卡，也不猜题号。
+    """
+    if not items or not blocks:
+        return
+    anchors = [item.get("source_anchor_seq") for item in items]
+    numbered = [(anchor, item) for anchor, item in zip(anchors, items) if type(anchor) is int]
+    if not numbered:
+        return
+    last_seq, last_item = max(numbered, key=lambda pair: pair[0])
+    regions = last_item.get("regions") or []
+    if not regions:
+        return
+    tail = [
+        block
+        for block in blocks
+        if type(block.get("seq")) is int
+        and block["seq"] > last_seq
+        and block.get("type") not in segment.NON_CONTENT | segment.FIGURE_TYPES
+        and not segment.HEADING_RE.match(str(block.get("text") or "").strip())
+        and not segment.instruction_like(str(block.get("text") or ""))
+        and len(str(block.get("text") or "").strip()) >= 8
+        and block.get("bbox")
+    ]
+    if any(
+        not segment.center_in_regions(int(block["page_idx"]), block["bbox"], regions)
+        for block in tail
+    ):
+        flags = list(last_item.get("segmentation_flags") or [])
+        if FLAG_TAIL_TEXT_REMAINS not in flags:
+            last_item["segmentation_flags"] = [*flags, FLAG_TAIL_TEXT_REMAINS]
+
+
 def locate_missing(
     paper: Paper,
     layout,
@@ -2715,6 +2753,7 @@ def _collect_segmentation_items(
             holder = next((item for item in items if item.get("number") == previous_number), None)
             if holder is not None:
                 holder["segmentation_flags"] = [*(holder.get("segmentation_flags") or []), merged_question_flag(number)]
+        _flag_uncarded_tail(items, group_blocks)
         for item in items:
             regions = imaging.trim_regions(item.get("regions") or [], page_store.load)
             prepared = {

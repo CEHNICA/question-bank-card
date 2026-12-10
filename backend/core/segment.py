@@ -200,6 +200,11 @@ _LEADING_NON_QUESTION_RE = re.compile(
 )
 
 
+def instruction_like(text: str) -> bool:
+    """Whether a block opens like exam instructions instead of a question."""
+    return bool(_LEADING_NON_QUESTION_RE.match(str(text or "").strip()))
+
+
 @dataclass
 class Start:
     number: int
