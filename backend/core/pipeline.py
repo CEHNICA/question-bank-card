@@ -1058,6 +1058,16 @@ def _plan_structure(paper: Paper, blocks: list[dict]) -> tuple[dict, bool]:
         else segment.numbering_scopes(paper.pages, blocks)
     )
     scoped_restart = len(scopes) > 1
+    # 只有跨页的、前面没有大题标题的重启才值得停下来问人：同一页内从 1 重新
+    # 编号是“每个大题单独编号”，跨页但紧跟着“三、解答题”也是同一份卷子换了
+    # 大题。真正像合订卷的情形是翻到新的一页后题号又从 1 开始，且中间没有新
+    # 大题标题。旧逻辑只要出现多个题号段就拦，把常见的小学卷子全挡在门外。
+    unexplained_restarts = [
+        scope
+        for index, scope in enumerate(scopes)
+        if index and scope.get("start_page") != scopes[index - 1].get("start_page") and not scope.get("after_heading")
+    ]
+    section_numbering = bool(scopes[1:]) and not unexplained_restarts
     suggested_groups = (
         [scope["pages"] for scope in scopes]
         if scoped_restart
@@ -1069,6 +1079,7 @@ def _plan_structure(paper: Paper, blocks: list[dict]) -> tuple[dict, bool]:
             "page_ranges": [list(value) if value else None for value in ordered_ranges],
             "suggested_groups": suggested_groups,
             "suggested_scopes": scopes if scoped_restart else [],
+            "section_numbering": section_numbering,
             "signals": [
                 {
                     "kind": signal.kind,
@@ -1093,7 +1104,8 @@ def _plan_structure(paper: Paper, blocks: list[dict]) -> tuple[dict, bool]:
         ]
     confirmed = bool(structure.get("confirmed"))
     needs_confirmation = (
-        plan.needs_confirmation or (paper.material_type == Paper.MaterialType.EXAM and scoped_restart)
+        (plan.needs_confirmation and not section_numbering)
+        or (paper.material_type == Paper.MaterialType.EXAM and bool(unexplained_restarts))
     ) and not confirmed
     return structure, needs_confirmation
 

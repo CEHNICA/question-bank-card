@@ -141,12 +141,14 @@ def continue_ai_cut(request, paper_id):
                     }
                 )
             structure = paper.structure or {}
+            section_numbering = bool(structure.get("section_numbering"))
             if (
                 (
                     structure.get("signals")
                     or len(structure.get("suggested_groups") or []) > 1
                     or plan.get("native_numbering_fallback")
                 )
+                and not section_numbering
                 and not structure.get("confirmed")
                 and paper.material_type == Paper.MaterialType.EXAM
             ):
