@@ -1368,7 +1368,7 @@ def read_multi_question(
             engine,
             prompt if not last_error else prompt + f"\n\n（上次输出不合格式：{last_error}。请严格按格式重写。）",
             [image_url],
-            max_tokens=6000,
+            max_tokens=12000,
         )
         try:
             readings = parse_multi_readings(raw, fallback_number)
