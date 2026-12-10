@@ -253,6 +253,11 @@ const QBProgress = (() => {
     } else if (stage === "segmenting") {
       headline = "本机切题中";
       parts.push("正在本机整理题号、题目范围和配图候选；这个阶段没有可靠百分比");
+    } else if (stage === "reading" && paper?.processing_plan?.resume_split_mineru) {
+      headline = "正在继续补切单题原图";
+      const mText = mineruBrief(raw.mineru, extra);
+      if (mText) parts.push(mText);
+      parts.push("已有题卡可以继续查看");
     } else if (stage === "reading") {
       headline = total ? `AI 读题中 · 已完成 ${completed}/${total}` : "AI 读题中";
       if (total) {
@@ -407,6 +412,7 @@ const QBProgress = (() => {
   function canContinueAiCut(paper) {
     if (!paper || paper.archived || paper.demo) return false;
     return canSwitchMinerUToManual(paper)
+      || paper.can_resume_split_mineru === true
       || (["manual", "native"].includes(paper.parse_mode) && ["ready", "failed"].includes(paper.status))
       || (paper.parse_mode === "mineru" && paper.status === "failed");
   }
@@ -2599,6 +2605,7 @@ if (typeof window !== "undefined" && typeof document !== "undefined") {
 
   function renderPaper() {
     const paper = state.paper;
+    if ($("pageDialog").open) renderPageFallbackNotice(paper, dialog.mode);
     $("emptyState").hidden = true;
     $("paperView").hidden = false;
     $("paperName").textContent = paperDisplayName(paper);
@@ -2656,7 +2663,7 @@ if (typeof window !== "undefined" && typeof document !== "undefined") {
         ? []
         : (plan.pages || []).filter((page) => page.mode === "manual");
       const noTextLayer = !paper.parse_mode || paper.parse_mode !== "mineru";
-      const reason = String(plan.fallback_reason || "").trim();
+      const reason = String(plan.split_mineru_error || plan.fallback_reason || "").trim();
       const inErrorBar = Boolean(reason) && String(paper.error || "").includes(reason);
       const showReason = Boolean(reason) && !inErrorBar && !QBReviewGuidance.historicalParseReason(paper);
       const rawWarnings = Array.isArray(plan.warnings)
@@ -2683,6 +2690,9 @@ if (typeof window !== "undefined" && typeof document !== "undefined") {
         }
       }
       details.forEach((line) => statusText.append(el("span", "processing-detail", line)));
+      if (paper.can_resume_split_mineru && QBProgress.canContinueAiCut(paper)) {
+        statusText.append(button("继续补切原图", "small quiet", () => continueAiCut()));
+      }
     }
     const processingPanel = $("processingPanel");
     const stageModel = isProcessing ? processing : (bgProcessing?.showStages ? bgProcessing : null);
@@ -2726,7 +2736,9 @@ if (typeof window !== "undefined" && typeof document !== "undefined") {
       const cutProducedNothing = (paper.error || "").startsWith("自动切题没有切出");
       const actions = el("span", "error-actions");
       const recoverable = cutProducedNothing && QBProgress.canContinueAiCut(paper);
-      if (recoverable) {
+      if (paper.can_resume_split_mineru && QBProgress.canContinueAiCut(paper)) {
+        actions.append(button("继续补切原图", "small primary", () => continueAiCut()));
+      } else if (recoverable) {
         actions.append(button("继续 AI 切题", "small primary", () => continueAiCut()));
         actions.append(button("准备原卷并切题", "small", () => switchToManual()));
       } else {
@@ -3130,6 +3142,16 @@ if (typeof window !== "undefined" && typeof document !== "undefined") {
       newUploadReadContinuations.delete(state.paperId);
       openPageDialog("view");
     } else void switchToManual();
+  }
+
+  function renderPageFallbackNotice(paper, mode) {
+    const notice = $("pageFallbackNotice");
+    const plan = paper?.processing_plan;
+    const reason = ["view", "new"].includes(mode) && plan?.fallback_auto_manual
+      ? String(plan.fallback_reason || "").trim()
+      : "";
+    if (notice.textContent !== reason) notice.textContent = reason;
+    notice.hidden = !reason;
   }
 
   function focusCutReview(questionId = null) {
@@ -5702,6 +5724,9 @@ if (typeof window !== "undefined" && typeof document !== "undefined") {
     const difference = reviewDiff(q);
     const flags = questionFlags(q).map((flag) => {
       const text = String(flag);
+      if (text.startsWith("没有拿到 MinerU 的单题切分，")) {
+        return "未取得 MinerU 单题范围，无法生成原卷文字差分。原题卡暂用整张截图，请点“调整范围”框出本题";
+      }
       if (/^两次识读一致，但 MinerU/.test(text)) {
         return text.replace(/^两次识读一致，但 MinerU 在这里读法不同，再看一次也不能确定：/,
           "AI 识读与 MinerU 原始文字有差异，请对照原卷：");
@@ -6091,12 +6116,24 @@ if (typeof window !== "undefined" && typeof document !== "undefined") {
     dlg.showModal();
   }
 
+  function expectedOptionCount(q) {
+    if (q.edited || q.approved || !CHOICE.has(q.question_type)) return undefined;
+    const counts = new Set(Object.values(q.reads || {}).map((reading) => reading?.option_count)
+      .filter((count) => Number.isInteger(count) && count >= 1 && count <= OPTION_KEYS.length));
+    return counts.size === 1 ? counts.values().next().value : undefined;
+  }
+
   function content(q) {
+    const recordedOptionCount = q.edited || q.approved
+      ? OPTION_KEYS.findLastIndex((key) => String(q.options?.[key] ?? "").trim()
+        || (q.figures || []).some((figure) => figure.slot === key)) + 1
+      : 0;
     return {
       number: q.number,
       question_type: q.question_type,
       stem: q.stem,
       options: CHOICE.has(q.question_type) || Object.keys(q.options || {}).length ? q.options : {},
+      expected_option_count: recordedOptionCount || expectedOptionCount(q),
       answer: q.answer,
       analysis: q.analysis,
       figures: q.figures,
@@ -6396,6 +6433,7 @@ if (typeof window !== "undefined" && typeof document !== "undefined") {
           ? `原卷文字对照（${objections.length} 处差异待核对）`
           : `识读记录对照（${objections.length} 处差异）`;
       } else if (reading.witness) label = `旁证 · MinerU 自己识别的文字（${witnessNote}）`;
+      if (Number.isInteger(reading.option_count) && reading.option_count > 0) label += ` · AI 判断原图有 ${reading.option_count} 个选项`;
       item.append(el("p", "read-label", label));
       if (objections.length) {
         const verdicts = { reading: "核对记录：与识读相同", mineru: "核对记录：与原卷文字相同", null: "核对记录：不确定" };
@@ -7344,7 +7382,8 @@ if (typeof window !== "undefined" && typeof document !== "undefined") {
     $("paperContinueAi").hidden = !continuingAi && !canContinue;
     $("paperContinueAi").disabled = changingCutMode || (!cloudCutting && (paperReadSubmissionPending(paper.id)
       || state.questions.some(q => q.ocr_pending || q.reread_requested)));
-    $("paperContinueAi").textContent = continuingAi ? "正在继续 AI 切题…" : "继续 AI 切题";
+    $("paperContinueAi").textContent = continuingAi ? "正在继续 AI 切题…"
+      : paper.can_resume_split_mineru ? "继续补切原图" : "继续 AI 切题";
     $("paperContinueAi").title = cloudCutting ? "保留当前任务，继续等待，不重新提交"
       : "优先使用本机已有解析；需要重新提交原稿时会先说明";
     $("settingsManualFallback").title = switchingManual
@@ -7981,6 +8020,7 @@ if (typeof window !== "undefined" && typeof document !== "undefined") {
       optionKeys: OPTION_KEYS,
       initialOptions: q.options || {},
       initialFigures: q.figures || [],
+      expectedCount: expectedOptionCount(q),
       createEl: el,
       onAdd: (_key, input) => { cursorSync?.attachInput(input); update(); },
       onRemove: () => { update(); }
@@ -8949,6 +8989,7 @@ if (typeof window !== "undefined" && typeof document !== "undefined") {
     $("pageDialogTitle").textContent = mode === "regions" ? `第 ${q.number} 题 · 调整题目范围`
       : mode === "figures" ? `第 ${q.number} 题的配图` : mode === "read" ? `第 ${q.number} 题 · 框选识读`
         : mode === "view" ? "切题与校正" : "手工切题";
+    renderPageFallbackNotice(state.paper, mode);
     $("pageDialogHint").textContent = mode === "regions"
       ? "拖边角改大小、拖框内部移动；可跨页添加片段、调整顺序。这里只调整题目范围，保存后关闭窗口。"
       : mode === "figures"
@@ -10865,12 +10906,15 @@ if (typeof window !== "undefined" && typeof document !== "undefined") {
       return false;
     }
     const revision = Number(paper.processing_plan?.revision) || 0;
+    const splitResume = paper.can_resume_split_mineru === true;
     aiCutContinuations.add(id); renderManualEntryState();
     try {
       const confirmed = await confirmDialog({
-        title: "继续 AI 切题？",
-        text: "原卷、已保存的题目、手工范围和修改，以及已通过或入库的版本都会保留，只补充尚未切出的题目。\n\n有可用 MinerU 解析时，会优先在本机继续；否则将重新提交已上传的整份原稿给已配置的 MinerU，可能使用服务额度。已停止的远端旧任务不会被当作可续用的任务。",
-        ok: "继续 AI 切题", cancel: "继续手工切题", focusCancel: true
+        title: splitResume ? "继续补切原图？" : "继续 AI 切题？",
+        text: splitResume
+          ? "保留已有题卡和人工修订，继续补单题原图与差分。优先使用本机解析或接回原 MinerU 批次。没有可续的结果时，会重新提交原卷给 MinerU，可能使用额度。"
+          : "原卷、已保存的题目、手工范围和修改，以及已通过或入库的版本都会保留，只补充尚未切出的题目。\n\n有可用 MinerU 解析时，会优先在本机继续；否则将重新提交已上传的整份原稿给已配置的 MinerU，可能使用服务额度。已停止的远端旧任务不会被当作可续用的任务。",
+        ok: splitResume ? "继续补切原图" : "继续 AI 切题", cancel: "继续手工切题", focusCancel: true
       });
       if (!confirmed || state.paperId !== id) return false;
       if ((Number(state.paper?.processing_plan?.revision) || 0) !== revision) {
@@ -10881,7 +10925,7 @@ if (typeof window !== "undefined" && typeof document !== "undefined") {
         method: "POST", signal, body: { revision, allow_cloud: true }
       }), { timeoutMs: 30000 });
       if (state.paperId !== id) return false;
-      if (data.paper?.id !== id || data.paper.parse_mode !== "mineru"
+      if (data.paper?.id !== id || data.paper.parse_mode !== (splitResume ? "vision_direct" : "mineru")
         || !["queued", "parsing", "segmenting", "reading", "ready", "needs_grouping"].includes(data.paper.status)) {
         throw new Error("继续 AI 切题的结果尚未确认，请查看最新处理状态；已有成果保留。");
       }

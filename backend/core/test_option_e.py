@@ -53,8 +53,9 @@ class ParseTests(SimpleTestCase):
         )
 
     def test_prompt_mentions_e_and_type_notes(self):
-        self.assertIn("原卷印了 E 选项就再写【E】", TRANSCRIBE_RULES)
+        self.assertIn("只写真正存在的选项", TRANSCRIBE_RULES)
         self.assertIn("题型标注不要写进题干", TRANSCRIBE_RULES)
+        self.assertIn("【选项数】", TRANSCRIBE_RULES)
 
     def test_witness_ignores_the_type_note_and_reads_e(self):
         reading = parse_reading(RAW, 4)

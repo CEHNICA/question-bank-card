@@ -102,6 +102,7 @@ from .pipeline import (
     FLAG_SPLIT_RANGE_PENDING,
     TEXT_DRAFT_FLAGS,
     PageStore,
+    can_resume_split_mineru,
     check_spots,
     paper_dir,
     preview_resegment,
@@ -707,6 +708,9 @@ def paper_json(
         "structure": paper.structure or {},
         "processing_plan": paper.processing_plan or {},
         "parse_mode": (paper.processing_plan or {}).get("mode", "mineru"),
+        "can_resume_split_mineru": not skip_refresh
+        and paper.status in {Paper.Status.READY, Paper.Status.FAILED}
+        and can_resume_split_mineru(paper),
         "demo": demo.is_demo(paper),
         "structure_conflict": paper.status == Paper.Status.NEEDS_GROUPING,
         "suggested_groups": (paper.structure or {}).get("suggested_groups") or [],
@@ -797,7 +801,19 @@ def _reading(value: dict) -> dict:
     value = fix_reading_symbols(value)
     return {
         k: value.get(k)
-        for k in ("engine", "stem", "options", "error", "witness", "chosen", "objections", "answers", "spotwise")
+        for k in (
+            "engine",
+            "stem",
+            "options",
+            "option_count",
+            "error",
+            "witness",
+            "chosen",
+            "objections",
+            "answers",
+            "spotwise",
+            "unverified",
+        )
         if k in value
     }
 

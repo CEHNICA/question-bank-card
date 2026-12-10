@@ -158,6 +158,31 @@ class MultiQuestionSplitFigureAttachTests(TestCase):
         self.assertIn(pipeline.FLAG_PARALLEL_FIGURE, q19.flags)
         self.assertNotIn(pipeline.FLAG_AUTO_SPLIT_FIGURE, q19.flags)
 
+    def test_split_mineru_followup_records_a_unit_difference_without_rewriting_text(self):
+        paper, [card, second, _third] = self._paper_with_split_cards()
+        card.stem = "一根丝带长是 20cm，剪去 8cm，还剩多少？"
+        card.save(update_fields=["stem"])
+        items = [
+            {"number": card.number, "regions": [{"page_idx": 0, "bbox": [0, 0, 900, 400]}]},
+            {"number": second.number, "regions": [{"page_idx": 0, "bbox": [0, 400, 900, 550]}]},
+        ]
+        blocks = [
+            {"page_idx": 0, "type": "text", "bbox": [30, 40, 800, 90], "text": "一根丝带长是 20m，剪去 8m，还剩多少？"},
+            {"page_idx": 0, "type": "text", "bbox": [40, 600, 810, 680], "text": "这是下一道题。"},
+        ]
+        with mock.patch.object(pipeline, "_mineru_split_items", return_value=items):
+            self.assertEqual(pipeline._assign_split_regions(paper, blocks), 2)
+            self.assertEqual(pipeline._assign_split_regions(paper, blocks), 0)
+        card.refresh_from_db()
+        self.assertIn("20cm", card.stem)
+        self.assertTrue(card.read_c["unverified"])
+        self.assertNotIn("下一道题", card.read_c["witness"])
+        self.assertEqual(
+            [(spot["reading"], spot["mineru"]) for spot in card.read_c["objections"]], [("cm", "m"), ("cm", "m")]
+        )
+        self.assertTrue(any(flag.startswith(pipeline.WITNESS_FLAG_PREFIX) for flag in card.flags))
+        self.assertTrue(all(spot["field"] == "stem" for spot in pipeline.check_spots(card)))
+
     def test_choice_question_with_four_option_graphs_maps_slots_a_to_d(self):
         paper = Paper.objects.create(
             filename="mcq_opts.png",
@@ -505,8 +530,9 @@ class BackgroundTimerAndSingleImageFigurePolicyTests(TestCase):
         state_path = pipeline.paper_dir(paper) / mineru.MINERU_STATE_FILE
         observed: list[dict | None] = []
 
-        def fake_extract(_source, target, _pages, on_state=None, cancel=None):
+        def fake_extract(_source, target, _pages, on_state=None, cancel=None, heartbeat=None, checkpoint=None):
             self.assertIsNotNone(on_state)
+            self.assertEqual(checkpoint, pipeline.paper_dir(paper) / mineru.MINERU_BATCH_FILE)
             on_state({"state": "pending"})
             observed.append(mineru.read_state(state_path))
             on_state({"state": "running", "pages": 1, "total_pages": 1})

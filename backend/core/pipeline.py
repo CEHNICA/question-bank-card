@@ -12,7 +12,7 @@ import sqlite3
 import threading
 import time
 import uuid
-from collections import OrderedDict, defaultdict
+from collections import Counter, OrderedDict, defaultdict
 from concurrent.futures import FIRST_COMPLETED, ThreadPoolExecutor, wait
 from copy import deepcopy
 from itertools import combinations
@@ -1492,7 +1492,15 @@ def parse(paper: Paper, *, revision: int | None = None) -> None:
         if current is None or int((current.processing_plan or {}).get("revision", 0)) != plan_revision:
             return  # A person transferred this task while cloud parsing ran.
         paper.blocks.all().delete()
-        Block.objects.bulk_create([Block(paper=paper, **block) for block in blocks], batch_size=300)
+        # Only persist the columns the Block model owns.  MinerU adds fields
+        # (for example an image's ``img_caption``) that are useful while the
+        # blocks are in memory but have no column here; passing one through
+        # used to abort the whole parse after a successful download.
+        fields = ("seq", "type", "page_idx", "bbox", "text", "html")
+        Block.objects.bulk_create(
+            [Block(paper=paper, **{key: block[key] for key in fields if key in block}) for block in blocks],
+            batch_size=300,
+        )
         # 云端读出内容之后，页面的“手工/云端”标记要按真实结果翻过来，否则
         # 下一步切题会把这一轮刚读出来的题整批当成手工页跳过。
         plan = deepcopy(current.processing_plan or {})
@@ -4347,16 +4355,20 @@ _OPTION_LETTERS = "ABCDEFGH"
 _CHOICE_SECTION = re.compile(r"选择题|单选题|多选题")
 
 
+def _option_letters(options: dict, figures: list[dict]) -> set[str]:
+    letters = {key for key, value in (options or {}).items() if key in _OPTION_LETTERS and str(value or "").strip()}
+    return letters | {
+        slot for figure in figures or [] if isinstance(slot := figure.get("slot"), str) and slot in _OPTION_LETTERS
+    }
+
+
 def _option_gaps(options: dict, figures: list[dict]) -> list[str]:
     """Letters missing before the last option (“A、C、D” lacks B).
 
     A student's tick or cross over an option label made a reader skip that
     option, and the card still went green.  Option images count as present.
     """
-    letters = {key for key, value in (options or {}).items() if key in _OPTION_LETTERS and str(value or "").strip()}
-    letters |= {
-        slot for figure in figures or [] if isinstance(slot := figure.get("slot"), str) and slot in _OPTION_LETTERS
-    }
+    letters = _option_letters(options, figures)
     if not letters:
         return []
     last = _OPTION_LETTERS.index(max(letters))
@@ -4372,11 +4384,7 @@ def _surplus_options(options: dict, figures: list[dict]) -> list[str]:
     options as E, turning a four-option question into a five-option one nobody
     can answer correctly.  Option images count as present, like ``_option_gaps``.
     """
-    letters = {key for key, value in (options or {}).items() if key in _OPTION_LETTERS and str(value or "").strip()}
-    letters |= {
-        slot for figure in figures or [] if isinstance(slot := figure.get("slot"), str) and slot in _OPTION_LETTERS
-    }
-    return sorted(letter for letter in letters if letter > "D")
+    return sorted(letter for letter in _option_letters(options, figures) if letter > "D")
 
 
 def _section_choice_without_options(section: str, options: dict, figures: list[dict]) -> bool:
@@ -4915,6 +4923,17 @@ def _build_figure_review_and_flags(
         flags.append(table_flag)
     if gaps := _option_gaps(options, figures):
         flags.append(f"选项 {'、'.join(gaps)} 没有读出来，请对照原卷补上")
+    if kind in {"single_choice", "multiple_choice"}:
+        reported_counts = {
+            count
+            for reading in readings_for_slots
+            if type(count := reading.get("option_count")) is int and 1 <= count <= len(_OPTION_LETTERS)
+        }
+        if len(reported_counts) == 1:
+            reported = next(iter(reported_counts))
+            recorded = len(_option_letters(options, figures))
+            if reported != recorded:
+                flags.append(f"AI 判断原图有 {reported} 个选项，题卡有 {recorded} 个，请对照原卷核对")
     if surplus := _surplus_options(options, figures):
         flags.append(
             f"这张卡读出了 {'、'.join(surplus)} 这样的第 5 个及以后的选项；"
@@ -7571,7 +7590,7 @@ FLAG_PARALLEL_FIGURE = "截图配图由 MinerU 与看图识读同步抠出，请
 FLAG_PARALLEL_FIGURE_PENDING = "截图配图还在后台抠图，稍后刷新题卡查看。"
 PARALLEL_FIGURE_GRACE_SECONDS = 2.0
 FLAG_SPLIT_RANGE_MINERU = "原题卡范围按 MinerU 版面切到本题；题号没有完全对上，请核对左边是否正好是这道题"
-FLAG_SPLIT_RANGE_FALLBACK = "没有拿到 MinerU 的单题切分，原题卡暂用整张截图；请点“调整范围”框出本题"
+FLAG_SPLIT_RANGE_FALLBACK = "未取得 MinerU 单题范围，无法生成原卷文字差分。原题卡暂用整张截图，请点“调整范围”框出本题"
 FLAG_SPLIT_RANGE_PENDING = "MinerU 正在后台核对原题卡分界，稍后刷新查看更准确的范围"
 FLAG_SPLIT_RANGE_VISUAL = "没有印刷题号，已按截图版面分成上下/左右块；请核对左边是否正好是这道题"
 SPLIT_REGION_GRACE_SECONDS = 2.0
@@ -7627,8 +7646,12 @@ class _MineruAhead:
     def _run(self) -> None:
         archive = self.folder / "mineru_result.zip"
         state_file = self.folder / mineru.MINERU_STATE_FILE
+        checkpoint = self.folder / mineru.MINERU_BATCH_FILE
         run_folder = self.folder / f".ahead-{self.revision}-{uuid.uuid4().hex}"
         wrote_state = False
+
+        def cancelled() -> bool:
+            return self.stop.is_set() or not _run_current(self.paper_id, self.revision)
 
         def on_state(info: dict) -> None:
             nonlocal wrote_state
@@ -7638,17 +7661,42 @@ class _MineruAhead:
 
         try:
             if archive.is_file():
-                self.blocks = load_blocks(archive, self.page_count)
-                return
+                try:
+                    self.blocks = load_blocks(archive, self.page_count)
+                    # The archive already answers this run; a checkpoint from a
+                    # half-finished upload would only keep us polling a batch we
+                    # no longer need.
+                    if _run_current(self.paper_id, self.revision):
+                        checkpoint.unlink(missing_ok=True)
+                    return
+                except MineruError:
+                    if cancelled():
+                        return
+                    archive.unlink(missing_ok=True)
             run_folder.mkdir(parents=True, exist_ok=True)
             download = run_folder / "mineru_result.zip"
             request_extract_file_from_pool(
-                self.render, download, self.page_count, on_state=on_state, cancel=self.stop.is_set
+                self.render,
+                download,
+                self.page_count,
+                on_state=on_state,
+                cancel=cancelled,
+                checkpoint=checkpoint,
+                heartbeat=lambda: _paper_heartbeat(self.paper_id, revision=self.revision),
             )
             blocks = load_blocks(download, self.page_count)
-            if not self.stop.is_set() and not archive.exists():
-                download.replace(archive)
-            self.blocks = blocks
+            with transaction.atomic():
+                paper = Paper.objects.select_for_update().filter(pk=self.paper_id).first()
+                if (
+                    paper is None
+                    or self.stop.is_set()
+                    or (paper.processing_plan or {}).get("revision", 0) != self.revision
+                ):
+                    return
+                if not archive.exists():
+                    download.replace(archive)
+                checkpoint.unlink(missing_ok=True)
+                self.blocks = blocks
         except Exception as error:  # noqa: BLE001 - 同步抠图失败只退回「请核对」，不影响识读
             self.error = error
         finally:
@@ -8141,6 +8189,21 @@ def _split_family_cards(paper: Paper) -> list[Question]:
         paper.questions.filter(deleted_at__isnull=True, start_source__in=["single_image", "split"]).order_by("id")
     )
     return cards if len(cards) > 1 else []
+
+
+def _needs_split_mineru_range(card: Question) -> bool:
+    pending_flags = {FLAG_SPLIT_RANGE_PENDING, FLAG_SPLIT_RANGE_FALLBACK, FLAG_SPLIT_RANGE_VISUAL}
+    return _split_range_editable(card) and (
+        not card.regions or _regions_cover_page(card.regions) or bool(pending_flags.intersection(card.flags or []))
+    )
+
+
+def can_resume_split_mineru(paper: Paper) -> bool:
+    return (
+        paper.kind == "image"
+        and (paper.processing_plan or {}).get("mode") == "vision_direct"
+        and any(_needs_split_mineru_range(card) for card in _split_family_cards(paper))
+    )
 
 
 def _split_range_editable(card: Question) -> bool:
@@ -8663,7 +8726,7 @@ def _mark_split_pending(card: Question) -> None:
     )
 
 
-def _set_split_range(card: Question, item: dict, *, low_confidence: bool) -> bool:
+def _set_split_range(card: Question, item: dict, *, low_confidence: bool, blocks: list[dict] | None = None) -> bool:
     regions = deepcopy(item.get("regions") or [])
     if not regions:
         return False
@@ -8690,6 +8753,20 @@ def _set_split_range(card: Question, item: dict, *, low_confidence: bool) -> boo
                 flags.append(FLAG_SPLIT_RANGE_MINERU)
             section = str(item.get("section") or locked.section or "")[:120]
             anchor = item.get("source_anchor_seq")
+            read_c = locked.read_c or {}
+            if (
+                blocks
+                and not locked.edited
+                and (not read_c or (read_c.get("engine") == "MinerU" and read_c.get("unverified")))
+            ):
+                witness = _mineru_item_text(blocks, item)
+                if _split_text_score(locked.stem, witness) >= 0.35:
+                    flags = [flag for flag in flags if not str(flag).startswith(WITNESS_FLAG_PREFIX)]
+                    update: dict = {}
+                    final = {"stem": locked.stem, "options": locked.options or {}}
+                    _record_unverified_witness_differences(final, update, flags, witness=witness, blocks=blocks)
+                    _mark_spot_text(update, locked.stem, locked.options or {})
+                    read_c = update.get("read_c") or {"engine": "MinerU", "witness": witness[:4000], "unverified": True}
 
             # Keep only the candidates that lie in this question's own crop.  This is
             # what stops another question's picture from blocking approval on the
@@ -8715,6 +8792,7 @@ def _set_split_range(card: Question, item: dict, *, low_confidence: bool) -> boo
                 or locked.section != section
                 or (isinstance(anchor, int) and locked.source_anchor_seq != anchor)
                 or locked.flags != flags
+                or locked.read_c != read_c
             )
             if not changed:
                 return False
@@ -8730,6 +8808,7 @@ def _set_split_range(card: Question, item: dict, *, low_confidence: bool) -> boo
             if isinstance(anchor, int):
                 locked.source_anchor_seq = anchor
             locked.flags = flags
+            locked.read_c = read_c
             locked.state = Question.State.YELLOW
             _invalidate_approval(locked)
             locked.save(
@@ -8741,6 +8820,7 @@ def _set_split_range(card: Question, item: dict, *, low_confidence: bool) -> boo
                     "start_source",
                     "source_anchor_seq",
                     "flags",
+                    "read_c",
                     "state",
                     "approved",
                     "approved_at",
@@ -8758,6 +8838,7 @@ def _set_split_range(card: Question, item: dict, *, low_confidence: bool) -> boo
                 "start_source",
                 "source_anchor_seq",
                 "flags",
+                "read_c",
                 "state",
                 "approved",
                 "approved_at",
@@ -9119,10 +9200,11 @@ def _apply_visual_split(paper: Paper, cards: list[Question], *, provisional: boo
     return True
 
 
-def _assign_split_regions(paper: Paper, blocks: list[dict]) -> int:
+def _assign_split_regions(paper: Paper, blocks: list[dict], *, missing_only: bool = False) -> int:
     cards = _split_family_cards(paper)
     if not cards:
         return 0
+    eligible = _needs_split_mineru_range if missing_only else _split_range_editable
     has_figure_blocks = bool(_parallel_figure_boxes(blocks))
     figure_pending_ids = (
         [
@@ -9144,7 +9226,7 @@ def _assign_split_regions(paper: Paper, blocks: list[dict]) -> int:
         items = _mineru_split_items(paper, blocks)
         if len(cards) == 2 and len(items) == 1:
             items = _split_single_two_column_item(items)
-        if len(cards) > 1 and len(items) < 2:
+        if not missing_only and len(cards) > 1 and len(items) < 2:
             # MinerU found at most one question: a screenshot made of question
             # cards has no printed number for it to split on.  Preserve existing
             # distinct left/right A3 panel boxes before trying a visual cut.
@@ -9159,24 +9241,30 @@ def _assign_split_regions(paper: Paper, blocks: list[dict]) -> int:
             items = []
         if not items:
             for card in cards:
-                if not _split_range_editable(card):
+                if not eligible(card):
                     continue
                 _mark_split_unmatched(card)
             _attach_split_figures(paper, cards, blocks)
             return 0
         pairs, quality = _match_split_items(cards, items, blocks)
+        printed_numbers = Counter(item["number"] for item in items if isinstance(item.get("number"), int))
         matched_items: dict[int, dict] = {}
         assigned = 0
         for card in cards:
-            if not _split_range_editable(card):
+            if not eligible(card):
                 continue
             index = pairs.get(card.pk)
             if index is None:
                 _mark_split_unmatched(card)
                 continue
-            matched_items[card.pk] = items[index]
+            item = items[index]
             low_confidence = quality != "exact"
-            if _set_split_range(card, items[index], low_confidence=low_confidence):
+            exact_number = item.get("number") == card.number and printed_numbers[card.number] == 1
+            if missing_only and not exact_number:
+                _mark_split_unmatched(card)
+                continue
+            matched_items[card.pk] = item
+            if _set_split_range(card, item, low_confidence=low_confidence, blocks=blocks if exact_number else None):
                 assigned += 1
             else:
                 _update_split_range_flag(
@@ -9213,18 +9301,20 @@ def _finish_split_regions(paper_id, revision: int, ahead: _MineruAhead, expected
     """Wait for MinerU in the background, then give each card its own crop."""
     try:
         blocks = ahead.wait()
-        if not blocks:
-            _mark_split_fallback_by_ids(expected)
-            return
         paper = Paper.objects.filter(pk=paper_id).first()
         if paper is None or not _run_current(paper_id, revision):
+            return
+        if not blocks:
+            _mark_split_fallback_by_ids(expected)
             return
         _assign_split_regions(paper, blocks)
     except Exception:  # noqa: BLE001 - 后台切范围失败不能影响文字题卡
         logger.exception("MinerU split range followup failed for paper %s", paper_id)
-        _mark_split_fallback_by_ids(expected)
+        if _run_current(paper_id, revision):
+            _mark_split_fallback_by_ids(expected)
     finally:
-        _clear_split_pending_by_ids(expected)
+        if _run_current(paper_id, revision):
+            _clear_split_pending_by_ids(expected)
         close_old_connections()
 
 
@@ -9315,12 +9405,60 @@ def attach_mineru_split_regions(paper: Paper, ahead: _MineruAhead | None) -> boo
     return True
 
 
+def _automatic_parse_fallback_reason(error: Exception) -> str:
+    fallback = "原页与已有成果已保留，请继续手工切题。"
+    if isinstance(error, MineruError) and error.account_unusable:
+        return f"{error}。请在题有据「设置 → API 配置」核对 MinerU Token。{fallback}"
+    return f"自动解析未完成，{fallback}"
+
+
+def _resume_split_mineru(paper: Paper, revision: int) -> None:
+    plan = deepcopy(paper.processing_plan or {})
+    try:
+        _check_run(paper.pk, revision)
+        if plan.get("split_mineru_render_sha256") != source_images.source_identity(paper)[2]:
+            raise MineruError("原卷内容在补切开始前已改变，请恢复原件")
+        blocks: list[dict] | None = _cached_mineru_blocks(paper) or _block_dicts(paper)
+        if not blocks and plan.get("cloud_authorized"):
+            ahead = _MineruAhead(paper, revision)
+            ahead.start()
+            blocks = ahead.wait()
+            if not blocks and ahead.error:
+                raise ahead.error
+        _check_run(paper.pk, revision)
+        if not blocks:
+            raise MineruError("没有取得 MinerU 解析结果，请继续补切")
+        _assign_split_regions(paper, blocks, missing_only=True)
+        if can_resume_split_mineru(paper):
+            plan["split_mineru_error"] = "部分题目仍未匹配到可靠的单题范围，请在原卷中核对。"
+    except mineru.MineruCancelled:
+        return
+    except Exception as error:
+        if isinstance(error, MineruError) and error.account_unusable:
+            plan["split_mineru_error"] = f"{error}。更新 MinerU Token 后可继续补切。"
+        elif isinstance(error, MineruError):
+            plan["split_mineru_error"] = f"{error}。可在试卷操作中继续补切。"
+        else:
+            logger.exception("MinerU split continuation failed for paper %s", paper.pk)
+            plan["split_mineru_error"] = "补切中断，可在试卷操作中继续。"
+        if _run_current(paper.pk, revision):
+            _mark_split_fallback_by_ids(
+                {card.pk for card in _split_family_cards(paper) if _needs_split_mineru_range(card)}
+            )
+    plan.pop("resume_split_mineru", None)
+    plan.pop("split_mineru_render_sha256", None)
+    _set_if_plan_current(paper, revision, status=Paper.Status.READY, error="", processing_plan=plan)
+
+
 def process_paper(paper: Paper) -> None:
     paper.refresh_from_db()
     if demo.is_demo(paper):
         return
     run_revision = int((paper.processing_plan or {}).get("revision", 0))
     try:
+        if (paper.processing_plan or {}).get("resume_split_mineru") == run_revision:
+            _resume_split_mineru(paper, run_revision)
+            return
         if (paper.processing_plan or {}).get("mode") in {"manual", "native"}:
             from . import intake
 
@@ -9409,7 +9547,7 @@ def process_paper(paper: Paper) -> None:
         from . import intake
 
         if (paper.processing_plan or {}).get("auto_fallback") and intake.fallback_manual(
-            paper, run_revision, "自动解析未完成，原页与已有成果已保留，请继续手工切题。"
+            paper, run_revision, _automatic_parse_fallback_reason(error)
         ):
             return
         _set_if_plan_current(paper, run_revision, status=Paper.Status.FAILED, error=message[:500])
@@ -9447,7 +9585,7 @@ def parse_ahead(paper: Paper) -> bool:
         from . import intake
 
         if (paper.processing_plan or {}).get("auto_fallback") and intake.fallback_manual(
-            paper, run_revision, "自动解析未完成，原页与已有成果已保留，请继续手工切题。"
+            paper, run_revision, _automatic_parse_fallback_reason(error)
         ):
             return False
         _set_if_plan_current(paper, run_revision, status=Paper.Status.FAILED, error=message[:500])

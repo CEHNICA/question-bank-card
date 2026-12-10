@@ -356,13 +356,13 @@
     if (!cred) return { configured: false, count: 0, label: "未配置", pending: false };
     const newAccounts = parseAccountsInput(cred.input);
     if (newAccounts.length > 0) {
-      return { configured: true, count: newAccounts.length, label: isMineru ? "Token 待保存" : `待保存 · ${newAccounts.length} 个新账号`, pending: true };
+      return { configured: true, count: newAccounts.length, label: `待保存 · ${newAccounts.length} 个${isMineru ? " Token" : "密钥"}`, pending: true };
     }
     if (cred.clear) {
-      return { configured: false, count: 0, label: isMineru ? "Token 待清除" : "待清除", pending: true };
+      return { configured: false, count: 0, label: "密钥池待清空", pending: true };
     }
     if (cred.configured && cred.count > 0) {
-      return { configured: true, count: cred.count, label: isMineru ? "Token 已保存" : `已保存 · ${cred.count} 个账号`, pending: false };
+      return { configured: true, count: cred.count, label: `已保存 · ${cred.count} 个${isMineru ? " Token" : "密钥"}`, pending: false };
     }
     return { configured: false, count: 0, label: "未配置", pending: false };
   }
@@ -680,12 +680,17 @@
 
   function renderCredentialCard(spec, draft, refs, { inline = false } = {}) {
     const cred = draft.credentials[spec.key];
+    const keyLabel = spec.key === "mineru" ? "Token" : "密钥";
+    const poolLabel = keyLabel + "池";
     const card = createEl("article", inline ? "api-inline-key" : "credential-service api-service-card");
     card.dataset.service = spec.key;
     const head = createEl("div", "credential-service-head api-key-head");
-    const title = createEl("label", "api-key-label", inline ? (spec.key === "mineru" ? "Token" : "密钥") : spec.label);
+    const title = createEl("label", "api-key-label", inline ? poolLabel : `${spec.label} ${poolLabel}`);
     title.htmlFor = "apiKeyInput-" + spec.key;
     head.append(title);
+    if (inline && spec.key !== "mineru") {
+      head.append(createEl("span", "api-key-help", cred.count ? `已保存 ${cred.count} 个` : "尚未保存"));
+    }
     if (!inline) {
       const badge = createEl("span", "api-state");
       head.append(badge);
@@ -703,13 +708,13 @@
     // 已保存密钥行（按 count 渲染 0..N 行；子节点顺序受 test_credential_saved_keys.js 契约保护）
     if (cred.configured && cred.count > 0 && !cred.clear) {
       const ul = createEl("ul", "credential-saved-list");
-      ul.setAttribute("aria-label", `已保存的 ${spec.label} 密钥`);
+      ul.setAttribute("aria-label", `${spec.label} 已保存的 ${keyLabel}`);
       for (let idx = 0; idx < cred.count; idx++) {
         const li = createEl("li", "credential-saved-row");
         li.dataset.secretRow = `${spec.key}:${idx}`;
         const entryKey = `${spec.key}:${idx}`;
         const revealed = state.revealedKeys.get(entryKey);
-        const idxLabel = createEl("span", "credential-saved-index", cred.count > 1 ? `账号 #${idx + 1}` : "已存密钥");
+        const idxLabel = createEl("span", "credential-saved-index", `${keyLabel} #${idx + 1}`);
         const code = createEl("code", "credential-secret-text", revealed ? revealed.value : CREDENTIAL_MASK);
         const toggleBtn = createEl("button", "button small credential-reveal-btn", revealed ? "隐藏" : "查看");
         toggleBtn.type = "button";
@@ -735,8 +740,7 @@
     input.spellcheck = false;
     input.dataset.lpignore = "true";
     input.dataset["1pIgnore"] = "true";
-    const keyLabel = spec.key === "mineru" ? "Token" : "密钥";
-    input.placeholder = cred.configured && !cred.clear ? "粘贴新的 " + keyLabel + " 以替换" : "粘贴 " + spec.label + " " + keyLabel;
+    input.placeholder = cred.configured && !cred.clear ? "填写要保留的全部 " + keyLabel : "粘贴一个或多个 " + keyLabel;
     input.value = cred.input;
     input.disabled = isMutating();
     input.addEventListener("input", () => {
@@ -763,11 +767,16 @@
     inputWrap.append(input, visToggleBtn);
     refs.inputRows.set(spec.key, { input, toggleBtn: visToggleBtn, label: spec.label });
     card.append(inputWrap);
-    if (spec.key !== "mineru") card.append(createEl("span", "api-key-help", "多个账号用英文分号隔开"));
+    const help = createEl("span", "api-key-help", cred.configured
+      ? `多条用英文分号（;）隔开。填写后保存会替换整个 ${poolLabel}。`
+      : `多条用英文分号（;）隔开。保存后可自动切换备用${keyLabel}。`);
+    help.id = `${inputId}-help`;
+    input.setAttribute("aria-describedby", help.id);
+    card.append(help);
 
     if (cred.configured) {
       const actions = createEl("div", "credential-service-actions");
-      const clearBtn = createEl("button", "button small credential-delete", cred.clear ? "撤销清除（保留原密钥）" : "清除已存密钥");
+      const clearBtn = createEl("button", "button small credential-delete", cred.clear ? "撤销清空" : `清空${poolLabel}`);
       clearBtn.type = "button";
       clearBtn.disabled = isMutating();
       clearBtn.addEventListener("click", () => {
@@ -934,7 +943,7 @@
       }));
       if (activeSpec && refs.inputRows.has(activeSpec.key)) {
         const sharedRow = createEl("div", "api-shared-key");
-        const edit = createEl("button", "button small quiet", "管理密钥");
+        const edit = createEl("button", "button small quiet", "查看密钥池");
         edit.type = "button";
         edit.disabled = isMutating();
         edit.addEventListener("click", () => {
@@ -942,7 +951,7 @@
           input.scrollIntoView?.({ block: "nearest" });
           input.focus?.({ preventScroll: true });
         });
-        sharedRow.append(createEl("span", "", "与看图读题共用 " + activeSpec.label + " 密钥"), edit);
+        sharedRow.append(createEl("span", "", "与看图读题共用 " + activeSpec.label + " 密钥池"), edit);
         panel.append(sharedRow);
       } else if (activeSpec) {
         panel.append(renderCredentialCard(activeSpec, draft, refs, { inline: true }));

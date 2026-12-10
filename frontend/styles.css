@@ -1115,6 +1115,16 @@ dialog[open]:has(> .teach-panel:not([hidden]), > .tour:not([hidden])) { animatio
 .page-dialog { width: min(1400px, 96vw); height: 94vh; height: 94dvh; max-height: 94vh; max-height: 94dvh; }
 .page-dialog[open] { display: flex; flex-direction: column; }
 .page-dialog > .dialog-head { flex: none; }
+.page-fallback-notice {
+  flex: none;
+  margin: 0;
+  padding: 8px 14px;
+  border-block: 1px solid var(--amber-line);
+  background: var(--amber-soft);
+  color: var(--amber);
+  font-size: 13px;
+  overflow-wrap: anywhere;
+}
 .page-crop-help { margin-top: 5px; color: var(--muted); font-size: 12px; }
 .page-crop-help > summary { cursor: pointer; }
 .page-crop-help .hint { max-width: 65em; margin-top: 6px; }

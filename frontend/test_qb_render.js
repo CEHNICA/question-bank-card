@@ -232,6 +232,34 @@ console.log("missing figure notes: OK");
   const previousDocument = global.document;
   global.document = mkDoc();
   try {
+    const reading = {
+      stem: "选择正确的答案。",
+      question_type: "single_choice",
+      options: { A: "1", B: "2", C: "3" },
+    };
+    const review = global.document.createElement("div");
+    QB.renderQuestion(review, { ...reading, expected_option_count: 3 });
+    assert.deepEqual(review.querySelectorAll(".qb-option-label").map((label) => label.textContent), ["A.", "B.", "C."]);
+    QB.renderQuestion(review, { ...reading, expected_option_count: 4 });
+    assert.equal(review.querySelectorAll(".qb-option-label").at(-1).textContent, "D.");
+    const optionBodyText = () => review.querySelectorAll(".qb-option-body").at(-1).children.map((node) => node.textContent).join("");
+    assert.equal(optionBodyText(), "（未识读）");
+    QB.renderQuestion(review, {
+      ...reading,
+      expected_option_count: 4,
+      figures: [{ slot: "D", url: "/media/option-d.png" }],
+    });
+    assert.equal(optionBodyText(), "");
+    assert.equal(review.querySelectorAll(".qb-option").at(-1).querySelector("img").src, "/media/option-d.png");
+
+    const editor = require("./qb-editor-helpers.js").buildDynamicOptionEditor;
+    const threeOptions = editor({ initialOptions: reading.options, expectedCount: 3 });
+    assert.deepEqual(threeOptions.getVisibleKeys(), ["A", "B", "C"]);
+    const fourOptions = editor({ initialOptions: reading.options, expectedCount: 4 });
+    assert.deepEqual(fourOptions.getVisibleKeys(), ["A", "B", "C", "D"]);
+    assert.equal(fourOptions.inputs.D.placeholder, "未识读，请对照原卷补充");
+    assert.equal(fourOptions.inputs.D.value, "");
+
     const box6 = global.document.createElement("div");
     QB.renderQuestion(box6, {
       stem: "六选多选题",

@@ -97,6 +97,47 @@ class ContinueAICutTests(TestCase):
             self.client.post(path, "[]", content_type="application/json", HTTP_X_QB_REQUEST="1").status_code, 400
         )
 
+    def test_existing_photo_cards_continue_only_mineru_ranges_and_keep_saved_text(self):
+        paper = self.paper(mode="vision_direct", data=review_tests.original_pdf(pages=1))
+        paper.kind = "image"
+        paper.save(update_fields=["kind"])
+        full = [{"page_idx": 0, "bbox": [0, 0, 1000, 1000]}]
+        cards = [
+            self.card(
+                paper,
+                number,
+                processing_mode="auto",
+                edited=False,
+                start_source="split",
+                regions=full,
+                regions_auto=full,
+                stem=f"题目 {number}：长是 10cm，宽比长短 2cm。",
+            )
+            for number in (1, 2)
+        ]
+        self.assertEqual(self.post(paper).json()["reason"], "cloud_authorization")
+        self.block(paper)
+        response = self.post(paper)
+        self.assertEqual(response.status_code, 200, response.content)
+        self.assertEqual(response.json()["action"], "resume_split_mineru")
+        self.assertTrue(response.json()["reuses_saved_parse"])
+        paper.refresh_from_db()
+        self.assertEqual(paper.status, Paper.Status.READING)
+        self.assertEqual(self.post(paper, {"revision": 1}).json()["action"], "already_running")
+        with (
+            mock.patch.object(pipeline, "read_questions") as read,
+            mock.patch.object(pipeline, "_assign_split_regions", return_value=0) as assign,
+        ):
+            pipeline.process_paper(paper)
+        read.assert_not_called()
+        assign.assert_called_once()
+        paper.refresh_from_db()
+        self.assertEqual(paper.status, Paper.Status.READY)
+        self.assertNotIn("resume_split_mineru", paper.processing_plan)
+        self.assertEqual(
+            list(paper.questions.order_by("number").values_list("pk", "stem")), [(card.pk, card.stem) for card in cards]
+        )
+
     def test_existing_blocks_continue_without_token_and_leave_every_saved_row(self):
         for mode, status in (("manual", "ready"), ("native", "failed"), ("mineru", "failed")):
             with self.subTest(mode=mode, status=status):

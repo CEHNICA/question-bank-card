@@ -674,10 +674,13 @@
     const keys = Array.isArray(opts.optionKeys) && opts.optionKeys.length ? opts.optionKeys : OPTION_KEYS;
     const initialOptions = opts.initialOptions && typeof opts.initialOptions === "object" ? opts.initialOptions : {};
     const initialFigures = Array.isArray(opts.initialFigures) ? opts.initialFigures : [];
+    const expectedCount = Number.isInteger(opts.expectedCount) && opts.expectedCount >= 1 && opts.expectedCount <= keys.length
+      ? opts.expectedCount : undefined;
+    const minimumCount = expectedCount ?? Math.min(4, keys.length);
 
     const computeVisibleCount = (optsObj, figsList) => {
-      let count = Math.min(4, keys.length);
-      for (let index = keys.length - 1; index >= 4; index -= 1) {
+      let count = minimumCount;
+      for (let index = keys.length - 1; index >= minimumCount; index -= 1) {
         const key = keys[index];
         const hasText = String(optsObj?.[key] ?? "").trim().length > 0;
         const hasFigure = (Array.isArray(figsList) ? figsList : []).some((figure) => !figure?.removed && figure?.slot === key);
@@ -689,7 +692,7 @@
       return count;
     };
 
-    // 初始展示范围：至少 A–D，有已有内容或配图占位的则延伸到最高出现的那一项
+    // 默认展示 A–D，有识读数量时按该数量起排，已有内容或配图始终可见。
     let visibleCount = computeVisibleCount(initialOptions, initialFigures);
 
     const container = createEl("div", "option-inputs");
@@ -697,7 +700,9 @@
     const addRow = createEl("div", "option-add-row");
     const addButton = createEl("button", "button small option-add-btn", "+ 添加选项");
     addButton.type = "button";
-    const addHint = createEl("small", "hint", "默认显示 A–D，按需补充 E–H");
+    const addHint = createEl("small", "hint", expectedCount
+      ? `AI 判断原图有 ${expectedCount} 个选项，请按原卷核对`
+      : "默认显示 A–D，按需补充 E–H");
     addRow.append(addButton, addHint);
     container.append(list, addRow);
 
@@ -744,6 +749,9 @@
       input.spellcheck = false;
       if (opts.maxLength) input.maxLength = opts.maxLength;
       if (index >= 4) input.placeholder = `填写 ${key} 选项内容（不需要时留空或移除）`;
+      if (index < expectedCount && !initialFigures.some((figure) => !figure?.removed && figure?.slot === key)) {
+        input.placeholder = "未识读，请对照原卷补充";
+      }
       inputs[key] = input;
       rows[key] = row;
 

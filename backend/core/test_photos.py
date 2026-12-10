@@ -15,7 +15,7 @@ from unittest import mock
 from django.test import Client, SimpleTestCase, TestCase, override_settings
 from PIL import Image, ImageDraw, ImageStat
 
-from . import cuts, photos, pipeline, readers
+from . import cuts, mineru, photos, pipeline, readers
 from .models import Paper, Question, QuestionGroup
 
 
@@ -1170,20 +1170,24 @@ class PhotoPaperTests(TestCase):
             pipeline.process_paper(paper)
         self.assertEqual(events, ["start", "read", "cancel"])
 
-    def test_mineru_ahead_thread_returns_blocks_and_caches_archive(self):
+    def test_mineru_ahead_job_returns_blocks_and_caches_archive(self):
         paper = self._vision_direct_paper("如图，求角A。")
         blocks = [{"type": "image", "page_idx": 0, "bbox": [300, 210, 600, 380]}]
+        checkpoint = pipeline.paper_dir(paper) / mineru.MINERU_BATCH_FILE
+        checkpoint.write_text('{"batch_id": "stale"}', encoding="utf-8")
 
         def fake_extract(_source, target, _pages, **_kwargs):
             mineru_zip(target, blocks)
             return target
 
         with mock.patch.object(pipeline, "request_extract_file_from_pool", side_effect=fake_extract):
-            ahead = pipeline._MineruAhead(paper, 1)
-            ahead.start()
-            result = ahead.wait(10)
+            ahead = pipeline._MineruAhead(paper, paper.processing_plan["revision"])
+            ahead._run()
+            result = ahead.blocks
+        self.assertIsNone(ahead.error)
         self.assertEqual([b["type"] for b in result], ["image"])
         self.assertTrue((pipeline.paper_dir(paper) / "mineru_result.zip").is_file())
+        self.assertFalse(checkpoint.exists())
 
     def test_mineru_ahead_thread_failure_returns_none(self):
         paper = self._vision_direct_paper("如图，求角A。")

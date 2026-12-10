@@ -481,7 +481,7 @@ def _is_own_number(value: str, number: int | None) -> bool:
 
 # 行首的印刷题号：``2.`` ``3．`` ``*5.`` ``※3.``。教材用星号和 ※ 标难题与拓展题，
 # 那些也是独立的一道题。
-_OTHER_QUESTION_NUMBER = re.compile(r"^\s*[*※＊▲]?\s*(\d{1,3})\s*[.．、]")
+_OTHER_QUESTION_NUMBER = re.compile(r"^\s*[*※＊▲]?\s*(\d{1,3})\s*[.．、](?!\d)")
 
 
 def merged_question_number(stem: str, number: int | None = None) -> int | None:
@@ -1170,6 +1170,31 @@ def _disagreement_spans(reading_key: str, paper_key: str) -> list[tuple[int, int
     return spans
 
 
+_LENGTH_MEASUREMENT = re.compile(r"(?P<value>\d+(?:\.\d+)?|\(\))(?P<unit>km|dm|cm|mm|m)(?![A-Za-z0-9_^])")
+
+
+def _length_unit_disagreements(ka: str, kw: str, context: int) -> list[tuple[int, int, int, int]]:
+    """Keep the complete units when a prefix changes, such as cm versus m."""
+
+    def indexed(key: str) -> dict[tuple[str, str, str], tuple[int, int] | None]:
+        matches: dict[tuple[str, str, str], tuple[int, int] | None] = {}
+        for match in _LENGTH_MEASUREMENT.finditer(key):
+            start, end = match.span("unit")
+            before = _clean_before(key, start, context)
+            after = _clean_after(key, end, context)
+            if len(before) == context:
+                anchor = (match["value"], before, after)
+                matches[anchor] = (start, end) if anchor not in matches else None
+        return matches
+
+    other = indexed(kw)
+    return [
+        (*first, *second)
+        for anchor, first in indexed(ka).items()
+        if first and (second := other.get(anchor)) and ka[slice(*first)] != kw[slice(*second)]
+    ]
+
+
 def witness_objections(reading: dict | None, witness: str, *, context: int = 3) -> list[dict]:
     if not reading or not reading.get("stem") or not witness:
         return []
@@ -1188,6 +1213,13 @@ def witness_objections(reading: dict | None, witness: str, *, context: int = 3) 
     for span in _disagreement_spans(ka, kw):
         if span not in spans:
             spans.append(span)
+    unit_spans = _length_unit_disagreements(ka, kw, context)
+    if unit_spans:
+        spans = [
+            (i1, i2, j1, j2)
+            for i1, i2, j1, j2 in spans
+            if not any(a <= i1 <= i2 <= b and c <= j1 <= j2 <= d for a, b, c, d in unit_spans)
+        ] + unit_spans
     spots = []
     for i1, i2, j1, j2 in spans:
         read, seen = ka[i1:i2], kw[j1:j2]
@@ -1214,7 +1246,7 @@ def witness_objections(reading: dict | None, witness: str, *, context: int = 3) 
             and _clean_before(kw, j1, context) == clean_left
             and _clean_after(kw, j2, context) == clean_right
         )
-        if not (raw or clean):
+        if not (raw or clean) and (i1, i2, j1, j2) not in unit_spans:
             continue
         # Report the context that anchored the spot, raw whenever it could:
         # that is the text the card searches to mark the spot, and the clean

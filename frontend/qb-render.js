@@ -16,9 +16,9 @@
 
   const OPTION_KEYS = ["A", "B", "C", "D", "E", "F", "G", "H"];
   // 默认至少展示 A–D（符合常规四选题习惯）；若题目包含或配图绑定了 E–H，则顺延展到最高出现项。
-  function shownOptionKeys(options, figures = []) {
-    let last = 3;
-    for (let index = OPTION_KEYS.length - 1; index >= 4; index -= 1) {
+  function shownOptionKeys(options, figures = [], expectedCount = 4) {
+    let last = expectedCount - 1;
+    for (let index = OPTION_KEYS.length - 1; index > last; index -= 1) {
       const key = OPTION_KEYS[index];
       if (String(options?.[key] ?? "").trim() || figures.some((figure) => figure.slot === key)) {
         last = index;
@@ -1404,8 +1404,8 @@
   }
 
   // 仿照纸质试卷：选项短就一行排完（4–5 项排一行，6–8 项按 3/4 列排两行），中等两列，长则一行一个。
-  function optionColumns(options, figures = []) {
-    const keys = shownOptionKeys(options, figures);
+  function optionColumns(options, figures = [], expectedCount) {
+    const keys = shownOptionKeys(options, figures, expectedCount);
     const values = keys.map((key) => options?.[key] ?? "");
     const optionFigures = figures.filter((figure) => OPTION_KEYS.includes(figure.slot));
     if (optionFigures.length >= 3) return keys.length >= 6 ? Math.min(4, Math.ceil(keys.length / 2)) : keys.length;
@@ -1937,23 +1937,28 @@
       }
     });
     const options = content.options && typeof content.options === "object" ? content.options : {};
+    const reported = content.expected_option_count;
+    const expectedCount = ["single_choice", "multiple_choice"].includes(content.question_type)
+      && Number.isInteger(reported) && reported >= 1 && reported <= OPTION_KEYS.length ? reported : undefined;
     const hasOptions = OPTION_KEYS.some((key) => String(options[key] ?? "").trim() || figures.some((figure) => figure.slot === key));
-    if (hasOptions) {
-      const keys = shownOptionKeys(options, figures);
-      const columns = optionColumns(options, figures);
+    if (hasOptions || expectedCount) {
+      const keys = shownOptionKeys(options, figures, expectedCount);
+      const columns = optionColumns(options, figures, expectedCount);
       const list = make("ol", `qb-options cols-${columns}`);
       if (!figures.some((figure) => OPTION_KEYS.includes(figure.slot))) {
         list.dataset.cols = String(columns);
         list.dataset.widest = String(Math.max(0, ...keys.map((key) => displayWidth(options[key] ?? ""))));
       }
-      keys.forEach((key) => {
+      keys.forEach((key, index) => {
         const item = make("li", "qb-option");
         item.append(make("span", "qb-option-label", `${key}.`));
         const body = make("span", "qb-option-body");
         if (opts.trackSource) body.dataset.qbField = key;
-        view(body, options[key], { empty: figures.some((figure) => figure.slot === key) ? "" : "（空）", marks: marks[key] || [], trackSource: opts.trackSource });
+        const slotFigures = figures.filter((figure) => figure.slot === key);
+        const empty = slotFigures.length ? "" : index < expectedCount ? "（未识读）" : "（空）";
+        view(body, options[key], { empty, marks: marks[key] || [], trackSource: opts.trackSource });
         item.append(body);
-        figures.filter((figure) => figure.slot === key).forEach((figure) => item.append(figureElement(figure, opts.resolveUrl, opts.figureAction)));
+        slotFigures.forEach((figure) => item.append(figureElement(figure, opts.resolveUrl, opts.figureAction)));
         list.append(item);
       });
       container.append(list);

@@ -112,8 +112,7 @@ def check(url, fixture):
             return page.locator(f'.card[data-id="{fixture["first"]}"]')
 
         def open_paper():
-            page.locator("#paperMenu>summary").click()
-            page.locator("#viewOriginalPaper").click()
+            page.locator("#intakeStepper .intake-step-btn").first.click()
             settle_modal(page, "#pageDialog")
             page.wait_for_function(
                 "(()=>{const i=document.querySelector('#pageStage .stage-surface img');return i&&i.complete&&i.naturalWidth>0})()"
@@ -403,6 +402,29 @@ def check(url, fixture):
                 {"case": "image_failure_retry", "error": str(e), "traceback": traceback.format_exc()}
             )
             page.screenshot(path=str(OUTPUT / "failure-image-retry.png"))
+        try:
+            failed_pages.clear()
+            page.set_viewport_size({"width": 650, "height": 900})
+            paper_url = f"{url}/api/papers/{fixture['paper']}"
+            data = page.request.get(paper_url).json()
+            notice = page.locator("#pageDialog #pageFallbackNotice")
+            load()
+            open_paper()
+            expect(notice).to_be_hidden()
+            reason = "MinerU Token 已过期。请在题有据「设置 → API 配置」更新。原页与已有成果已保留，请继续手工切题。"
+            data["paper"]["processing_plan"].update(mode="manual", fallback_auto_manual=True, fallback_reason=reason)
+            page.route(paper_url, lambda route: route.fulfill(json=data))
+            load()
+            open_paper()
+            expect(notice).to_be_visible()
+            expect(notice).to_have_text(reason)
+            expect(page.locator("#pageStage img")).to_be_visible()
+            page.screenshot(path=str(OUTPUT / "mineru-fallback-650.png"))
+            report["passed"].append("An automatic fallback shows the expired Token inside the open cutting dialog")
+        except Exception as e:
+            report["failures"].append(
+                {"case": "mineru_fallback_notice", "error": str(e), "traceback": traceback.format_exc()}
+            )
         context.close()
         browser.close()
     report["saved_records_identical"] = before == seed_helper.question_snapshot()
