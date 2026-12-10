@@ -2766,7 +2766,7 @@ if (typeof window !== "undefined" && typeof document !== "undefined") {
     // 处理记录集中放在设置中；需要立即处理的失败和结构问题仍保留主界面提示。
     $("notesBox").hidden = true;
     $("notesList").replaceChildren(...notes.map((note) => el("li", "", note)));
-    $("resegment").hidden = !["ready", "failed"].includes(paper.status);
+    $("resegment").hidden = !["ready", "failed"].includes(paper.status) || paper.has_mineru_blocks === false;
     const canReorder = Boolean(paper.photos) && (paper.pages || []).length > 1 && ["ready", "failed", "needs_grouping"].includes(paper.status);
     $("pageOrder").hidden = !canReorder;
     syncTrashControls();

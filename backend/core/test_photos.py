@@ -813,6 +813,94 @@ class PhotoPaperTests(TestCase):
         self.assertEqual(len(panels), 2)
         self.assertLess(panels[1]["bbox"]["bbox"][0], panels[0]["bbox"]["bbox"][2], "两块应保留中缝重叠")
 
+    def test_unmatched_mineru_items_become_yellow_draft_cards(self):
+        paper = self._vision_direct_paper("占位")
+        first = paper.questions.get()
+        readings = [model_reading(1, "第一道题的题干"), model_reading(2, "第二道题的题干")]
+        with mock.patch.object(pipeline.readers, "read_multi_question", return_value=readings):
+            pipeline.read_questions(paper, [first])
+        blocks = [
+            {"seq": 1, "type": "text", "page_idx": 0, "bbox": [100, 80, 460, 170], "text": "1. 第一道题的题干"},
+            {"seq": 2, "type": "text", "page_idx": 0, "bbox": [100, 180, 460, 270], "text": "2. 第二道题的题干"},
+            {"seq": 3, "type": "text", "page_idx": 0, "bbox": [100, 280, 460, 380], "text": "3. 第三道题的题干"},
+        ]
+        items = [
+            {
+                "number": 1,
+                "section": "一、填空题",
+                "question_type": "fill_blank",
+                "regions": [{"page_idx": 0, "bbox": [100, 80, 460, 170]}],
+                "figure_candidates": [],
+                "source_anchor_seq": 1,
+            },
+            {
+                "number": 2,
+                "section": "一、填空题",
+                "question_type": "fill_blank",
+                "regions": [{"page_idx": 0, "bbox": [100, 180, 460, 270]}],
+                "figure_candidates": [],
+                "source_anchor_seq": 2,
+            },
+            {
+                "number": 3,
+                "section": "一、填空题",
+                "question_type": "fill_blank",
+                "regions": [{"page_idx": 0, "bbox": [100, 280, 460, 380]}],
+                "figure_candidates": [],
+                "source_anchor_seq": 3,
+            },
+        ]
+        with mock.patch.object(pipeline, "_mineru_split_items", return_value=items):
+            pipeline._assign_split_regions(paper, blocks)
+        cards = list(paper.questions.filter(deleted_at__isnull=True).order_by("number", "id"))
+        self.assertEqual(len(cards), 3)
+        self.assertEqual([card.number for card in cards], [1, 2, 3])
+        supplement = cards[-1]
+        self.assertEqual(supplement.stem, "第三道题的题干")
+        self.assertIn(pipeline.FLAG_MINERU_SUPPLEMENT, supplement.flags)
+        paper.refresh_from_db()
+        self.assertEqual(paper.processing_plan["completeness"]["cards"], 3)
+        self.assertEqual(paper.processing_plan["completeness"]["supplemented"], 1)
+
+    def test_single_card_paper_is_supplemented_from_cached_mineru(self):
+        paper = self._vision_direct_paper("第一道题")
+        content = [
+            {"page_idx": 0, "type": "text", "bbox": [50, 40, 850, 140], "text": "1. 第一道题"},
+            {"page_idx": 0, "type": "text", "bbox": [50, 160, 850, 260], "text": "2. 第二道题"},
+        ]
+        archive = pipeline.paper_dir(paper) / "mineru_result.zip"
+        archive.parent.mkdir(parents=True, exist_ok=True)
+        with zipfile.ZipFile(archive, "w") as zf:
+            zf.writestr("doc_content_list.json", json.dumps(content, ensure_ascii=False))
+        self.assertTrue(pipeline._supplement_single_card_paper(paper, None))
+        cards = list(paper.questions.filter(deleted_at__isnull=True).order_by("number", "id"))
+        self.assertEqual([card.number for card in cards], [1, 2])
+        self.assertEqual(cards[1].stem, "第二道题")
+        self.assertIn(pipeline.FLAG_MINERU_SUPPLEMENT, cards[1].flags)
+
+    def test_resegment_preview_reads_cached_mineru_without_block_rows(self):
+        paper = self._vision_direct_paper("第一道题")
+        content = [
+            {"page_idx": 0, "type": "text", "bbox": [50, 40, 850, 140], "text": "1. 第一道题"},
+            {"page_idx": 0, "type": "text", "bbox": [50, 160, 850, 260], "text": "2. 第二道题"},
+        ]
+        archive = pipeline.paper_dir(paper) / "mineru_result.zip"
+        archive.parent.mkdir(parents=True, exist_ok=True)
+        with zipfile.ZipFile(archive, "w") as zf:
+            zf.writestr("doc_content_list.json", json.dumps(content, ensure_ascii=False))
+        self.assertFalse(paper.blocks.exists())
+        paper.status = Paper.Status.READY
+        paper.save(update_fields=["status", "updated_at"])
+        response = self.client.post(
+            f"/api/papers/{paper.pk}/resegment/preview",
+            data=json.dumps({}),
+            content_type="application/json",
+            HTTP_X_QB_REQUEST="1",
+        )
+        self.assertEqual(response.status_code, 200, response.content)
+        report = response.json()["report"]
+        self.assertGreaterEqual(report["summary"]["added"], 1)
+
     def test_single_question_multi_reader_keeps_one_card(self):
         paper = self._vision_direct_paper("占位")
         first = paper.questions.get()

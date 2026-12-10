@@ -104,6 +104,7 @@ from .pipeline import (
     PageStore,
     can_resume_split_mineru,
     check_spots,
+    has_mineru_source,
     paper_dir,
     preview_resegment,
     promote_saved_readings,
@@ -681,6 +682,17 @@ def paper_json(
     info = paper.photos or {}
     quota_paused = paper.status == Paper.Status.FAILED and paper.error == readers.TOKEN_PLAN_EXHAUSTED_MESSAGE
     stopped = paper.status == Paper.Status.FAILED and paper.error == mineru.STOPPED_MESSAGE
+    plan = dict(paper.processing_plan or {})
+    completeness = plan.get("completeness")
+    if not skip_refresh and isinstance(completeness, dict):
+        estimated = completeness.get("estimated_total")
+        live_cards = len(rows) if rows is not None else paper.questions.filter(deleted_at__isnull=True).count()
+        if isinstance(estimated, int) and live_cards >= estimated:
+            # The gap may have been filled by hand after the last auto run; the
+            # old “可能漏题” line must not outlive the cards it complained about.
+            plan["warnings"] = [
+                warning for warning in (plan.get("warnings") or []) if not str(warning).startswith("按题号推断")
+            ]
     data = {
         "id": str(paper.id),
         "name": paper.display_name,
@@ -706,11 +718,12 @@ def paper_json(
         "notes": [*(info.get("notes") or []), *paper.notes],
         "pages": paper.pages,
         "structure": paper.structure or {},
-        "processing_plan": paper.processing_plan or {},
-        "parse_mode": (paper.processing_plan or {}).get("mode", "mineru"),
+        "processing_plan": plan,
+        "parse_mode": plan.get("mode", "mineru"),
         "can_resume_split_mineru": not skip_refresh
         and paper.status in {Paper.Status.READY, Paper.Status.FAILED}
         and can_resume_split_mineru(paper),
+        "has_mineru_blocks": has_mineru_source(paper) if not skip_refresh else None,
         "demo": demo.is_demo(paper),
         "structure_conflict": paper.status == Paper.Status.NEEDS_GROUPING,
         "suggested_groups": (paper.structure or {}).get("suggested_groups") or [],
@@ -3086,7 +3099,7 @@ def _resegment_safety_error(paper: Paper) -> str:
         return "示例练习不重新自动切题，请用手工切题继续练习。"
     if paper.status != Paper.Status.READY:
         return "只有已经完成识读、处于待终审状态的任务可以重新切题"
-    if not paper.blocks.exists():
+    if not has_mineru_source(paper):
         return "这项任务没有 MinerU 解析结果，不能重新切题"
     if question_layout.ordinary_deleted(paper).exists():
         return "回收站里还有题卡；请先恢复这些题卡，再重新切题"
