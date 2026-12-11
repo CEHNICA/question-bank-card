@@ -64,6 +64,12 @@ assert.match(js, /onSave:\s*\(\)\s*=>\s*editor\.requestSubmit\(\)/);
 assert.match(js, /H\.buildStemToolbar\(/);
 assert.match(js, /H\.buildDynamicOptionEditor\(/);
 assert.match(js, /H\.createAiRecommendWidget\(/);
+assert.match(js, /checkApiReady: async \(\) => \{/);
+assert.match(helpers, /const CONFIG_LABEL = "去配置答题 API";/);
+assert.match(helpers, /尚未配置并测试答题 API/);
+assert.match(helpers, /AI 推荐超时（90 秒）/);
+assert.match(helpers, /已生成 AI 推荐答案，请核对后保存/);
+assert.match(helpers, /opts\.onToast\?\.\(`AI 推荐答案失败：\$\{message\}`, "error"\)/);
 assert.match(js, /extra\.open = true;/);
 // Closing the editor takes the whole workspace with it, body class included.
 assert.match(js, /window\.removeEventListener\("resize", handleResize\);\s*previewBox\.remove\(\);\s*bar\.remove\(\);\s*editor\.remove\(\);\s*document\.body\.classList\.remove\("qb-editing"\);/);

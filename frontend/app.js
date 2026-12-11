@@ -8093,6 +8093,14 @@ if (typeof window !== "undefined" && typeof document !== "undefined") {
       QB: R,
       createEl: el,
       onToast: toast,
+      checkApiReady: async () => {
+        try {
+          const data = await api("/api/settings/library-ai");
+          return data?.api_ready === true;
+        } catch {
+          return null;
+        }
+      },
       getEndpoint: () => `/api/questions/${q.id}/recommend-answer`,
       getPayload: () => {
         const draft = collect();

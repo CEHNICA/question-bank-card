@@ -975,16 +975,31 @@
     let controller = null;
     let busy = false;
     let pendingDraft = null;
+    let apiReady = typeof opts.apiReady === "boolean" ? opts.apiReady : null;
+    let noticeKind = "";
+    let checkingApi = false;
+
+    const IDLE_LABEL = "✨ AI 推荐答案";
+    const CONFIG_LABEL = "去配置答题 API";
+
+    const openSettings = () => {
+      const url = "/settings#ai";
+      if (typeof opts.onOpenSettings === "function") opts.onOpenSettings(url);
+      else if (typeof window !== "undefined") window.location.assign(url);
+    };
 
     const clearFeedback = () => {
       status.replaceChildren();
       status.hidden = true;
+      status.className = "ai-recommend-status";
       previewBox.replaceChildren();
       previewBox.hidden = true;
       pendingDraft = null;
+      noticeKind = "";
     };
 
-    const showNotice = (message, { settingsUrl = "/settings#ai", isError = true } = {}) => {
+    const showNotice = (message, { settingsUrl = "/settings#ai", isError = true, kind = "error" } = {}) => {
+      noticeKind = kind;
       status.replaceChildren();
       status.hidden = false;
       status.className = isError ? "ai-recommend-status is-error" : "ai-recommend-status";
@@ -992,14 +1007,52 @@
       if (settingsUrl) {
         const link = createEl("a", "button quiet small", "去设置 → API 配置");
         link.href = settingsUrl;
-        if (typeof opts.onOpenSettings === "function") {
-          link.addEventListener("click", (event) => {
-            event.preventDefault();
-            opts.onOpenSettings(settingsUrl);
-          });
-        }
+        link.addEventListener("click", (event) => {
+          event.preventDefault();
+          openSettings();
+        });
         status.append(link);
       }
+    };
+
+    const renderIdle = () => {
+      if (busy) return;
+      button.disabled = false;
+      if (apiReady === false) {
+        button.textContent = CONFIG_LABEL;
+        button.title = "尚未配置并测试答题 API；点击进入设置 → API 配置";
+        button.classList.add("is-config");
+        if (!["error", "timeout", "success"].includes(noticeKind)) {
+          showNotice("尚未配置并测试答题 API。配置并测试通过后，才能生成参考答案。", { kind: "config" });
+        }
+      } else {
+        button.textContent = IDLE_LABEL;
+        button.title = "仅本次按当前题面与配图调用已配置的答题模型，不自动保存、不更改全局开关";
+        button.classList.remove("is-config");
+        if (noticeKind === "config") clearFeedback();
+      }
+    };
+
+    const setApiReady = (ready) => {
+      if (ready !== true && ready !== false) return;
+      apiReady = ready;
+      if (!busy) renderIdle();
+    };
+
+    const refreshApiReady = async () => {
+      if (typeof opts.checkApiReady !== "function") return apiReady;
+      if (checkingApi) return apiReady;
+      checkingApi = true;
+      try {
+        const ready = await opts.checkApiReady();
+        if (ready === true || ready === false) apiReady = ready;
+      } catch {
+        // Keep the button usable; the request itself will report a real failure.
+      } finally {
+        checkingApi = false;
+      }
+      if (!busy) renderIdle();
+      return apiReady;
     };
 
     const showOverwritePreview = (result) => {
@@ -1016,6 +1069,7 @@
         opts.applyResult?.(pendingDraft, { overwrite: true });
         opts.markAiDraft?.(true);
         clearFeedback();
+        showNotice("已填入 AI 推荐答案，请核对后保存。", { isError: false, settingsUrl: null, kind: "success" });
         opts.onToast?.("已填入 AI 推荐答案（请核对后保存）", "success");
       });
       const dismissBtn = createEl("button", "button quiet small", "忽略");
@@ -1053,11 +1107,14 @@
       clearFeedback();
       busy = true;
       button.disabled = true;
-      const previousLabel = button.textContent;
       button.textContent = "AI 正在推导…";
       controller?.abort();
       controller = new AbortController();
-      const timeout = setTimeout(() => controller.abort(), 90000);
+      let timedOut = false;
+      const timeout = setTimeout(() => {
+        timedOut = true;
+        controller.abort();
+      }, 90000);
       try {
         const payload = opts.getPayload ? opts.getPayload() : {};
         const response = await fetch(endpoint, {
@@ -1069,36 +1126,79 @@
         const data = await response.json().catch(() => ({}));
         if (!response.ok) {
           if (response.status === 409 && data.code === "api_not_configured") {
-            showNotice(data.error || "尚未配置答题 API，请先前往配置。");
+            apiReady = false;
+            showNotice(data.error || "尚未配置答题 API，请先前往配置。", { kind: "config" });
+            opts.onToast?.("尚未配置答题 API，请到设置 → API 配置配置并测试。", "error");
             return;
           }
           throw new Error(data.error || `推荐失败（HTTP ${response.status}）`);
         }
         if (opts.hasExistingContent?.()) {
           showOverwritePreview(data);
+          showNotice("已生成 AI 推荐答案，请确认后填入。", { isError: false, settingsUrl: null, kind: "success" });
         } else {
           opts.applyResult?.(data, { overwrite: false });
           opts.markAiDraft?.(true);
+          showNotice("已生成 AI 推荐答案，请核对后保存。", { isError: false, settingsUrl: null, kind: "success" });
           opts.onToast?.("已生成 AI 推荐答案，请核对后保存", "success");
         }
       } catch (error) {
-        if (error?.name === "AbortError") return;
-        showNotice(error?.message || "AI 推荐答案失败，请重试", { settingsUrl: null });
+        if (error?.name === "AbortError") {
+          if (timedOut) {
+            showNotice("AI 推荐超时（90 秒）。请检查网络或答题 API 配置后重试。", { kind: "timeout" });
+            opts.onToast?.("AI 推荐超时，请检查网络或 API 配置后重试", "error");
+          }
+          return;
+        }
+        const message = error?.message || "AI 推荐答案失败，请重试";
+        showNotice(message, { kind: "error" });
+        opts.onToast?.(`AI 推荐答案失败：${message}`, "error");
       } finally {
         clearTimeout(timeout);
         busy = false;
-        button.disabled = false;
-        button.textContent = previousLabel;
+        renderIdle();
       }
     };
 
-    button.addEventListener("click", () => { void run(); });
+    button.addEventListener("click", async () => {
+      if (busy) return;
+      if (apiReady === false) {
+        openSettings();
+        return;
+      }
+      if (apiReady === null && typeof opts.checkApiReady === "function") {
+        const ready = await refreshApiReady();
+        if (ready === false) {
+          openSettings();
+          return;
+        }
+      }
+      void run();
+    });
+
+    if (apiReady === false) renderIdle();
+    else void refreshApiReady();
+
+    const onSettingsSaved = () => {
+      if (!button.isConnected) {
+        document.removeEventListener("library-ai-settings-saved", onSettingsSaved);
+        document.removeEventListener("api-config-saved", onSettingsSaved);
+        return;
+      }
+      void refreshApiReady();
+    };
+    if (typeof document !== "undefined") {
+      document.addEventListener("library-ai-settings-saved", onSettingsSaved);
+      document.addEventListener("api-config-saved", onSettingsSaved);
+    }
 
     return {
       button,
       status,
       previewBox,
       clearFeedback,
+      setApiReady,
+      refreshApiReady,
       abort: () => controller?.abort()
     };
   }

@@ -1437,6 +1437,14 @@
         QB,
         createEl: node,
         onToast: notify,
+        checkApiReady: async () => {
+          try {
+            const data = await api("/api/settings/library-ai");
+            return data?.api_ready === true;
+          } catch {
+            return null;
+          }
+        },
         getEndpoint: () => (record ? `/api/library/${encodeURIComponent(record.id)}/recommend-answer` : ""),
         getPayload: () => {
           const draft = collectQuestionDraft();
