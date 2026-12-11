@@ -60,7 +60,160 @@ _SYM_CHAR_MAP: dict[str, str] = {
     "F071": "θ",
     "F06C": "λ",
     "F077": "ω",
+    # The rest of the Adobe Symbol encoding.  Word stores these as F0xx;
+    # without them a square root, sum, integral or arrow silently vanished
+    # from the imported stem.
+    "F022": "∀",
+    "F024": "∃",
+    "F027": "∋",
+    "F02A": "∗",
+    "F02D": "−",
+    "F040": "≅",
+    "F05C": "∴",
+    "F07E": "∼",
+    "F0A0": "€",
+    "F0A1": "ϒ",
+    "F0A2": "′",
+    "F0A4": "⁄",
+    "F0A6": "ƒ",
+    "F0A7": "♣",
+    "F0A8": "♦",
+    "F0A9": "♥",
+    "F0AA": "♠",
+    "F0AB": "↔",
+    "F0AC": "←",
+    "F0AD": "↑",
+    "F0AF": "↓",
+    "F0B2": "″",
+    "F0B5": "∝",
+    "F0B6": "∂",
+    "F0B7": "•",
+    "F0BC": "…",
+    "F0BF": "↵",
+    "F0C0": "ℵ",
+    "F0C1": "ℑ",
+    "F0C2": "ℜ",
+    "F0C3": "℘",
+    "F0C4": "⊗",
+    "F0C5": "⊕",
+    "F0C9": "⊃",
+    "F0CA": "⊇",
+    "F0CB": "⊄",
+    "F0D1": "∇",
+    "F0D2": "®",
+    "F0D3": "©",
+    "F0D4": "™",
+    "F0D5": "∏",
+    "F0D6": "√",
+    "F0D7": "⋅",
+    "F0D8": "¬",
+    "F0D9": "∧",
+    "F0DA": "∨",
+    "F0DC": "⇐",
+    "F0DD": "⇑",
+    "F0DF": "⇓",
+    "F0E0": "◊",
+    "F0E1": "⟨",
+    "F0E2": "®",
+    "F0E3": "©",
+    "F0E4": "™",
+    "F0E5": "∑",
+    "F0F1": "⟩",
+    "F0F2": "∫",
+    "F0F3": "⌠",
+    "F0F5": "⌡",
+    "F041": "Α",
+    "F042": "Β",
+    "F043": "Χ",
+    "F045": "Ε",
+    "F046": "Φ",
+    "F047": "Γ",
+    "F048": "Η",
+    "F049": "Ι",
+    "F04A": "ϑ",
+    "F04B": "Κ",
+    "F04C": "Λ",
+    "F04D": "Μ",
+    "F04E": "Ν",
+    "F04F": "Ο",
+    "F050": "Π",
+    "F051": "Θ",
+    "F052": "Ρ",
+    "F053": "Σ",
+    "F054": "Τ",
+    "F055": "Υ",
+    "F056": "ς",
+    "F057": "Ω",
+    "F058": "Ξ",
+    "F059": "Ψ",
+    "F05A": "Ζ",
+    "F063": "χ",
+    "F064": "δ",
+    "F065": "ε",
+    "F066": "φ",
+    "F068": "η",
+    "F069": "ι",
+    "F06A": "ϕ",
+    "F06B": "κ",
+    "F06D": "µ",
+    "F06E": "ν",
+    "F06F": "ο",
+    "F072": "ρ",
+    "F073": "σ",
+    "F074": "τ",
+    "F075": "υ",
+    "F076": "ϖ",
+    "F078": "ξ",
+    "F079": "ψ",
+    "F07A": "ζ",
 }
+
+# Common non-math Word symbol fonts.  They are not exhaustive; the important
+# part is that a known glyph is kept instead of silently disappearing.
+_WINGDINGS3_CHAR_MAP: dict[str, str] = {"F07C": "◂", "F07D": "▸", "F07E": "◃"}
+_WINGDINGS2_CHAR_MAP: dict[str, str] = {"F050": "✓", "F052": "☑", "F053": "☒", "F054": "☒"}
+_WINGDINGS_CHAR_MAP: dict[str, str] = {"F0FC": "✔", "F0FD": "☒", "F0FE": "☑"}
+_WEBDINGS_CHAR_MAP: dict[str, str] = {"F061": "✔", "F063": "□", "F067": "■", "F078": "⊖"}
+
+
+def _symbol_char(font: str, code: str, warnings: list[str]) -> str:
+    """Decode a ``w:sym`` run, keeping the font's real glyph.
+
+    The old code always used the Symbol table and ignored ``w:font``, so a
+    Wingdings 3 arrow or a Wingdings 2 check mark was dropped.  Unknown codes
+    are recorded instead of vanishing without a trace.
+    """
+    code = (code or "").upper()
+    if len(code) == 2 and all(character in "0123456789ABCDEF" for character in code):
+        code = f"F0{code}"
+    normalized = re.sub(r"[\s_-]+", "", font or "").lower()
+    table = _SYM_CHAR_MAP
+    if normalized in {"wingdings3", "wingdingsiii"}:
+        table = _WINGDINGS3_CHAR_MAP
+    elif normalized in {"wingdings2", "wingdingsii"}:
+        table = _WINGDINGS2_CHAR_MAP
+    elif normalized in {"wingdings", "wingdings1", "wingdingsi"}:
+        table = _WINGDINGS_CHAR_MAP
+    elif normalized == "webdings":
+        table = _WEBDINGS_CHAR_MAP
+    value = table.get(code)
+    if value is not None:
+        return value
+    # Some producers put a plain Unicode code point in w:char (for example
+    # 221A for a square root) instead of the font's F0xx slot.  Keep it when
+    # it is a real character; private-use F0xx values are not.
+    try:
+        point = int(code, 16)
+    except ValueError:
+        point = -1
+    # The ASCII slots of Adobe Symbol are the ASCII characters themselves.
+    if table is _SYM_CHAR_MAP and 0xF020 <= point <= 0xF07E:
+        return chr(point - 0xF000)
+    if 0x20 <= point <= 0x10FFFF and not (0xE000 <= point <= 0xF8FF) and not (0xD800 <= point <= 0xDFFF):
+        return chr(point)
+    warnings.append(f"{font or 'Symbol'} {code}")
+    return ""
+
 
 _CN_DIGITS = ("零", "一", "二", "三", "四", "五", "六", "七", "八", "九", "十")
 _NOTICE_HEADER_RE = re.compile(r"^\s*(?:注意事项|考生须知|答题须知|考试须知|答卷须知)\s*[：:]?")
@@ -234,6 +387,8 @@ class _DocxContentReader:
         self.rels = rels
         self.num = num_resolver
         self._media_cache: dict[str, dict[str, Any] | None] = {}
+        self.sym_warnings: list[str] = []
+        self.omml_warnings: list[str] = []
 
     def _read_rel_bytes(self, r_id: str) -> tuple[str, bytes] | None:
         target = self.rels.get(r_id)
@@ -401,8 +556,9 @@ class _DocxContentReader:
                 else:
                     chunks.append("\n")
             elif ctag == "sym":
-                code = _w_attr(child, "char").upper()
-                chunks.append(_SYM_CHAR_MAP.get(code, ""))
+                code = _w_attr(child, "char")
+                font = _w_attr(child, "font")
+                chunks.append(_symbol_char(font, code, state["sym_warnings"]))
             elif ctag in {"drawing", "pict", "object", "AlternateContent", "contentPart"}:
                 piece = self._inspect_visual_container(child, state)
                 if piece:
@@ -457,11 +613,14 @@ class _DocxContentReader:
             "ole_fallback": False,
             "unreadable_meta": False,
             "omml_warnings": [],
+            "sym_warnings": [],
             "page_break": False,
         }
         prefix = self.num.prefix_for_paragraph(p_el) if allow_numbering else ""
         tokens: list[tuple[str, str]] = []
         self._walk_inline(p_el, tokens, state)
+        self.sym_warnings.extend(state["sym_warnings"])
+        self.omml_warnings.extend(state["omml_warnings"])
 
         # Merge adjacent superscript/subscript runs into clean LaTeX
         assembled: list[str] = []
@@ -944,6 +1103,15 @@ def extract_docx(source: Path) -> dict[str, Any]:
     if answer_chapter_blocks:
         chapter_entries = printed_answers.parse_answer_chapter(answer_chapter_blocks)
         _align_chapter_answers(parsed_questions, chapter_entries, warnings)
+    if reader.sym_warnings:
+        unique = sorted(set(reader.sym_warnings))
+        warnings.append(
+            f"Word 中有 {len(unique)} 种符号未能识别（{'、'.join(unique[:8])}），请对照原卷核对；"
+            "如为数学符号，请手动补全。"
+        )
+    if reader.omml_warnings:
+        unique = sorted(set(reader.omml_warnings))
+        warnings.append(f"Word 公式中有 {len(unique)} 处结构未能完全转换（{'、'.join(unique[:6])}），请对照原卷核对。")
 
     return {
         "questions": parsed_questions,
