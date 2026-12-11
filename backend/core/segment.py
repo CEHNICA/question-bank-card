@@ -218,8 +218,11 @@ class Start:
     seq: int | None = None  # 来源文字框；None 表示由视觉模型定位
     at_start: bool = True
     score: float = 1.0
-    source: str = "mineru"  # mineru | repaired | inferred | located | manual
+    source: str = "mineru"  # mineru | repaired | inferred | located | layout_plan | manual
     col: int = 0
+    # Some located starts are already snapped to a real line (the layout scout
+    # split a shared MinerU block); they must not get the coarse-locator pad.
+    pad: float | None = None
     source_kind: str = "question"  # question | example | exercise
     anchor_seq: int | None = None
     marker_text: str = ""
@@ -2238,9 +2241,16 @@ def question_regions(layout: Layout, start: Start, stop: tuple | None) -> list[d
         slot_key = (slot["page"], slot["col"])
         if stop is not None and slot_key > (stop[0], stop[1]):
             break
-        pad = START_PAD + (
+        pad: float = START_PAD + (
             LOCATED_EXTRA_PAD if start.source == "located" else MID_BLOCK_EXTRA_PAD if not start.at_start else 0
         )
+        if start.pad is not None:
+            pad = max(0.0, float(start.pad))
+        elif start.source == "layout_plan":
+            # The scout's y has already been snapped to a line; only a small
+            # margin is needed, and a larger one would pull the previous
+            # question's last line into this crop.
+            pad = START_PAD
         top = max(slot["top"], start.y - pad, _heading_floor(layout, start)) if index == begin else slot["top"]
         bottom = slot["bottom"]
         if stop is not None and slot_key == (stop[0], stop[1]):

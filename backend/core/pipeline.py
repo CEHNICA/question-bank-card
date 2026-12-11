@@ -2734,7 +2734,7 @@ def _collect_segmentation_items(
             )
         items = segment.build_questions(layout, starts, group_blocks)
         for item in items:
-            if (item.get("start") or {}).get("source") == "located":
+            if (item.get("start") or {}).get("source") in {"located", "layout_plan"}:
                 item["segmentation_flags"] = [*(item.get("segmentation_flags") or []), FLAG_LAYOUT_PLAN]
         if not items and len(groups) == 1:
             manual_pages = {
@@ -7876,6 +7876,51 @@ def _layout_plan_items(paper: Paper) -> dict[int, list[dict]]:
     return result
 
 
+def _leading_printed_number(text: object) -> int | None:
+    stripped = str(text or "").strip()
+    year = segment.LEADING_YEAR_NUMBER_RE.match(stripped)
+    if year is not None:
+        return int(year.group(1))
+    match = segment.NUMBER_RE.match(stripped)
+    return int(match.group(1)) if match is not None else None
+
+
+def _layout_plan_block_y(
+    layout: segment.Layout, blocks: list[dict], page_idx: int, col: int, y: float, number: int
+) -> tuple[float, float | None]:
+    """Split a shared MinerU block when the scout points inside its untexted part.
+
+    MinerU sometimes returns one text block for the previous question plus a
+    figure and the next question line (for example ``7. …`` followed by the
+    picture and ``8. 图中有…``).  The block's text ends well above its bbox
+    bottom, so a planner item landing in that lower part is a new question, not
+    a duplicate.  Put the boundary at the untexted part and give the new start
+    a small pad so the figure is not cut in half.
+    """
+    splits = layout.splits.get(page_idx, [])
+    for block in blocks:
+        bbox = block.get("bbox")
+        if not bbox or int(block.get("page_idx", -1)) != page_idx or block.get("type") not in {"text", "title"}:
+            continue
+        if segment.column_of(splits, (bbox[0] + bbox[2]) / 2) != col:
+            continue
+        top, bottom = float(bbox[1]), float(bbox[3])
+        if bottom - top < 20 or not (top + 12 < y < bottom - 6):
+            continue
+        if _leading_printed_number(block.get("text")) == number:
+            continue
+        if any(
+            _leading_printed_number(part) == number for part in _split_block_question_segments(block.get("text") or "")
+        ):
+            # MinerU already divided this block at that number; its own start
+            # exists, so the planner row is a duplicate, not a missing one.
+            continue
+        boundary = top + (bottom - top) * 0.56
+        if boundary < y - 6:
+            return boundary, 4.0
+    return y, None
+
+
 def _layout_plan_starts(
     paper: Paper,
     layout: segment.Layout,
@@ -7939,6 +7984,9 @@ def _layout_plan_starts(
                     y = row / max(1, image.height) * 1000
             except (OSError, ValueError, RuntimeError):
                 continue
+            pad = None
+            if blocks:
+                y, pad = _layout_plan_block_y(layout, blocks, page_idx, col, y, number)
             same_column = [start for start in [*starts, *extra] if start.page == page_idx and start.col == col]
             if any(abs(start.y - y) < 28 for start in same_column):
                 continue
@@ -7953,8 +8001,9 @@ def _layout_plan_starts(
                     seq=None,
                     at_start=True,
                     score=0.8,
-                    source="located",
+                    source="layout_plan",
                     col=col,
+                    pad=pad,
                 )
             )
     return sorted([*starts, *extra], key=segment.Start.key)
@@ -9098,14 +9147,115 @@ def _infer_card_sections(cards: list[Question], items: list[dict]) -> dict[int, 
     return sections
 
 
+def _split_block_question_segments(text: str) -> list[str]:
+    """Cut one MinerU block's text at lines that start a new printed number.
+
+    MinerU sometimes merges several short questions into one block.  The
+    region of each question then only contains the block centre once, so
+    ``_text_in_regions`` cannot tell which sentence belongs to which card.
+    Keeping the line-level labels here lets the matching use content instead
+    of the unreliable section copied onto split cards.
+    """
+    segments: list[str] = []
+    current: str | None = None
+    for line in str(text or "").splitlines():
+        stripped = line.strip()
+        if not stripped:
+            if current is not None:
+                current += "\n"
+            continue
+        if segment.NUMBER_RE.match(stripped) or segment.LEADING_YEAR_NUMBER_RE.match(stripped):
+            if current is not None:
+                segments.append(current.strip())
+            current = stripped
+        elif current is not None:
+            current += "\n" + line
+    if current is not None:
+        segments.append(current.strip())
+    return [segment for segment in segments if segment]
+
+
+def _mineru_item_texts(blocks: list[dict], items: list[dict]) -> list[str]:
+    """Per-item text, splitting MinerU blocks that hold several questions."""
+    texts = [_mineru_item_text(blocks, item) for item in items]
+    for block in blocks:
+        bbox = block.get("bbox")
+        text = str(block.get("text") or "")
+        if not bbox or not text.strip() or block.get("type") not in {"text", "title"}:
+            continue
+        top, bottom = float(bbox[1]), float(bbox[3])
+        centre_x = (float(bbox[0]) + float(bbox[2])) / 2
+        page_idx = block.get("page_idx")
+        owners: list[int] = []
+        for index, item in enumerate(items):
+            start = item.get("start") or {}
+            if start.get("page") != page_idx:
+                continue
+            y = float(start.get("y", -1))
+            # ``bottom - 4`` keeps the next question's start (which can sit a
+            # few units past the block's soft bbox) from claiming this block.
+            if not (top - 2 <= y <= bottom - 4):
+                continue
+            if any(
+                region.get("page_idx") == page_idx and float(region["bbox"][0]) <= centre_x <= float(region["bbox"][2])
+                for region in item.get("regions") or []
+                if isinstance(region, dict) and isinstance(region.get("bbox"), list)
+            ):
+                owners.append(index)
+        if len(owners) < 2:
+            continue
+        segments = _split_block_question_segments(text)
+        if len(segments) != len(owners):
+            continue
+        owners.sort(key=lambda index: float(items[index]["start"]["y"]))
+        for index, value in zip(owners, segments):
+            texts[index] = value
+    return texts
+
+
 def _match_split_items(cards: list[Question], items: list[dict], blocks: list[dict]) -> tuple[dict[int, int], str]:
-    """Match vision cards to MinerU segments by printed number, then order/text."""
+    """Match vision cards to MinerU segments by content first, then number.
+
+    The vision reader delivers the text correct but the split card is created
+    before MinerU has a range.  Copying the section onto every sibling used to
+    make ``section + printed number`` prefer the wrong item when two sections
+    restart at 1 (one photo of a two-page spread).  The card's own text is the
+    reliable signal; printed number/section and reading order stay as fallbacks
+    for figure-only or unreadable cards.
+    """
     pairs: dict[int, int] = {}
     used: set[int] = set()
-    item_texts = [_mineru_item_text(blocks, item) for item in items]
+    item_texts = _mineru_item_texts(blocks, items)
     sections = _infer_card_sections(cards, items)
     printed = {card.pk: _card_printed_number(card) for card in cards}
+
+    # 1. Content.  A correct reading contains almost the whole MinerU segment
+    # (score ~1.0); unrelated questions only share stray characters.  Greedy
+    # global order lets the strongest pairs claim their items first.
+    text_pairs: set[int] = set()
+    scored: list[tuple[float, int, int]] = []
     for card in cards:
+        stem = str(card.stem or "").strip()
+        if not stem:
+            continue
+        for index, text in enumerate(item_texts):
+            if not text:
+                continue
+            score = _split_text_score(stem, text)
+            if score >= 0.70:
+                scored.append((score, card.pk, index))
+    scored.sort(key=lambda entry: (-entry[0], entry[1], entry[2]))
+    for _score, card_pk, index in scored:
+        if card_pk in pairs or index in used:
+            continue
+        pairs[card_pk] = index
+        used.add(index)
+        text_pairs.add(card_pk)
+
+    # 2. Printed number inside the same section for the remaining cards.
+    for card in cards:
+        if card.pk in pairs:
+            continue
         hits = [
             index
             for index, item in enumerate(items)
@@ -9116,6 +9266,7 @@ def _match_split_items(cards: list[Question], items: list[dict], blocks: list[di
         if len(hits) == 1:
             pairs[card.pk] = hits[0]
             used.add(hits[0])
+
     rest_cards = [card for card in cards if card.pk not in pairs]
     rest_items = [index for index in range(len(items)) if index not in used]
     if not rest_cards:
@@ -9125,9 +9276,9 @@ def _match_split_items(cards: list[Question], items: list[dict], blocks: list[di
             for card, index in zip(rest_cards, rest_items):
                 pairs[card.pk] = index
                 used.add(index)
-            return pairs, "exact" if not rest_cards else "order"
+            return pairs, "text" if text_pairs else "order"
         return pairs, "partial"
-    scored: list[tuple[float, int, int]] = []
+    scored = []
     for card in rest_cards:
         for index in rest_items:
             score = _split_text_score(card.stem or "", item_texts[index])
@@ -9144,7 +9295,7 @@ def _match_split_items(cards: list[Question], items: list[dict], blocks: list[di
         for card, index in zip(rest_cards, rest_items):
             pairs[card.pk] = index
             used.add(index)
-        return pairs, "text" if scored else "order"
+        return pairs, "text" if text_pairs else "order"
     return pairs, "partial"
 
 
@@ -9704,13 +9855,37 @@ def _mineru_completeness(items: list[dict]) -> tuple[int | None, list]:
 
 
 def _write_completeness(
-    paper: Paper, items: list[dict], *, cards: int, supplemented: int, planner_added: int = 0, planner_total: int = 0
+    paper: Paper,
+    items: list[dict],
+    *,
+    cards: int,
+    supplemented: int,
+    planner_added: int = 0,
+    planner_total: int = 0,
+    planner_items: list[dict] | None = None,
 ) -> None:
     revision = int((paper.processing_plan or {}).get("revision", 0))
     total, missing = _mineru_completeness(items)
     if planner_total > (total or 0):
         total = planner_total
         missing = []
+    if planner_items:
+        # The scout filled questions MinerU missed.  They are proposals awaiting
+        # review, but they still count as covered in the “possibly missing”
+        # banner; otherwise the page would forever claim Q8 is absent while a
+        # yellow Q8 card sits right there.
+        covered = {(str(item.get("section") or ""), item.get("number")) for item in planner_items}
+        covered_numbers = {number for _section, number in covered if isinstance(number, int)}
+        kept: list = []
+        for entry in missing:
+            if isinstance(entry, int):
+                if entry not in covered_numbers:
+                    kept.append(entry)
+                continue
+            if any(entry == f"{section or '本页'} {number}" for section, number in covered):
+                continue
+            kept.append(entry)
+        missing = kept
     if total is None:
         return
     payload = {
@@ -10059,6 +10234,94 @@ def _create_layout_plan_cards(paper: Paper, cards: list[Question], blocks: list[
     return created
 
 
+def _layout_plan_split_items(paper: Paper, blocks: list[dict]) -> list[dict]:
+    """Build the planner-only slices so an existing vision card can claim one.
+
+    ``_mineru_split_items`` only knows MinerU's own starts, so a question that
+    MinerU missed entirely (often a figure-only line) has no range to pair
+    with.  The scout's start is a proposal, not an approval: it is used only
+    for a card that already has vision text and no MinerU match, and the card
+    stays yellow.
+    """
+    if not _layout_plan_items(paper) or not paper.pages or not blocks:
+        return []
+    try:
+        layout, starts = segment.analyse(paper.pages, blocks)
+        page_ids = {int(page.get("page_idx", 0)) for page in paper.pages}
+        starts = _merge_layout_plan_starts(
+            paper, layout, starts, blocks, page_ids=page_ids, page_loader=PageStore(paper).load
+        )
+        desired = segment.build_questions(layout, starts, blocks)
+    except Exception:  # noqa: BLE001 - planner is advisory only
+        logger.exception("could not build planner slices for paper %s", paper.pk)
+        return []
+    return [
+        item for item in desired if (item.get("start") or {}).get("source") == "layout_plan" and item.get("regions")
+    ]
+
+
+def _claim_planner_item(
+    card: Question, planner_items: list[dict], used: set[int], sections: dict[int, str]
+) -> int | None:
+    """Pick one unmatched planner slice for a card by printed number and section."""
+    number = _card_printed_number(card)
+    section = str(sections.get(card.pk) or card.section or "")
+    candidates = [
+        index
+        for index, item in enumerate(planner_items)
+        if index not in used
+        and item.get("number") == number
+        and (not section or not item.get("section") or item.get("section") == section)
+    ]
+    if len(candidates) == 1:
+        return candidates[0]
+    if not candidates:
+        return None
+    position = _region_position(card.regions)
+    return min(candidates, key=lambda index: abs(_region_position(planner_items[index].get("regions")) - position))
+
+
+def _trim_item_before_planner(item: dict, planner_items: list[dict]) -> dict:
+    """Shorten a MinerU range when a planner slice starts inside it.
+
+    MinerU often gives the previous question a block that runs through the
+    next question's figure (it has no text line to stop on).  The scout found
+    the missing number; the previous card must stop before it, otherwise the
+    same figure appears in both crops.
+    """
+    start = item.get("start") or {}
+    start_y = float(start.get("y", 0.0))
+    start_number = item.get("number")
+    regions = deepcopy(item.get("regions") or [])
+    changed = False
+    for planner in planner_items:
+        planned = planner.get("start") or {}
+        if planned.get("page") != start.get("page") or planned.get("col") != start.get("col"):
+            continue
+        if not isinstance(start_number, int) or planner.get("number") != start_number + 1:
+            # Only cut for the very next printed number; a stray planner row
+            # inside a paragraph must never shorten the card that owns it.
+            continue
+        planned_y = float(planned.get("y", 0.0))
+        if planned_y <= start_y + 2:
+            continue
+        for region in regions:
+            bbox = region.get("bbox") if isinstance(region, dict) else None
+            if not isinstance(bbox, list) or len(bbox) != 4:
+                continue
+            if region.get("page_idx") != planned.get("page"):
+                continue
+            if float(bbox[1]) < planned_y < float(bbox[3]):
+                bbox[3] = round(planned_y - 2, 1)
+                changed = True
+    if not changed:
+        return item
+    trimmed = [region for region in regions if float(region["bbox"][3]) - float(region["bbox"][1]) >= 8]
+    if not trimmed:
+        return item
+    return {**item, "regions": trimmed}
+
+
 def _assign_split_regions(
     paper: Paper, blocks: list[dict], *, missing_only: bool = False, cards: list[Question] | None = None
 ) -> int:
@@ -10108,6 +10371,18 @@ def _assign_split_regions(
             _attach_split_figures(paper, cards, blocks)
             return 0
         pairs, quality = _match_split_items(cards, items, blocks)
+        unpaired = [card for card in cards if card.pk not in pairs and eligible(card)]
+        planner_items = _layout_plan_split_items(paper, blocks) if unpaired else []
+        sections = _infer_card_sections(cards, items) if planner_items else {}
+        planner_used: set[int] = set()
+        planner_claims: dict[int, int] = {}
+        for card in unpaired:
+            planner_index = _claim_planner_item(card, planner_items, planner_used, sections)
+            if planner_index is None:
+                continue
+            planner_used.add(planner_index)
+            planner_claims[card.pk] = planner_index
+        claimed_planner = [planner_items[index] for index in sorted(planner_used)]
         printed_numbers = Counter(item["number"] for item in items if isinstance(item.get("number"), int))
         matched_items: dict[int, dict] = {}
         assigned = 0
@@ -10115,18 +10390,26 @@ def _assign_split_regions(
             if not eligible(card):
                 continue
             index = pairs.get(card.pk)
-            if index is None:
+            item = items[index] if index is not None else None
+            planner_range = False
+            if item is None and card.pk in planner_claims:
+                item = planner_items[planner_claims[card.pk]]
+                planner_range = True
+            if item is None:
                 _mark_split_unmatched(card)
                 continue
-            item = items[index]
-            low_confidence = quality != "exact"
+            if not planner_range and claimed_planner:
+                item = _trim_item_before_planner(item, claimed_planner)
+            low_confidence = quality != "exact" and not planner_range
             card_number = _card_printed_number(card)
             exact_number = item.get("number") == card_number and printed_numbers[card_number] == 1
-            if missing_only and not exact_number:
+            if missing_only and not exact_number and not planner_range:
                 _mark_split_unmatched(card)
                 continue
             matched_items[card.pk] = item
             if _set_split_range(card, item, low_confidence=low_confidence, blocks=blocks if exact_number else None):
+                if planner_range:
+                    _update_split_range_flag(card, add=[FLAG_LAYOUT_PLAN])
                 assigned += 1
             else:
                 _update_split_range_flag(
@@ -10154,6 +10437,7 @@ def _assign_split_regions(
             supplemented=sum(1 for card in all_cards if FLAG_MINERU_SUPPLEMENT in (card.flags or [])),
             planner_added=sum(1 for card in all_cards if FLAG_LAYOUT_PLAN in (card.flags or [])),
             planner_total=_layout_plan_total(paper),
+            planner_items=claimed_planner,
         )
         return assigned
     finally:
