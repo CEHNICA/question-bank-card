@@ -10411,6 +10411,14 @@ def _assign_split_regions(
             _attach_split_figures(paper, cards, blocks)
             return 0
         pairs, quality = _match_split_items(cards, items, blocks)
+        item_texts = _mineru_item_texts(blocks, items)
+        content_matched: set[int] = set()
+        for card in cards:
+            index = pairs.get(card.pk)
+            if index is None or index >= len(item_texts):
+                continue
+            if _split_text_score(card.stem or "", item_texts[index]) >= 0.70:
+                content_matched.add(card.pk)
         unpaired = [card for card in cards if card.pk not in pairs and eligible(card)]
         planner_items = _layout_plan_split_items(paper, blocks) if unpaired else []
         sections = _infer_card_sections(cards, items) if planner_items else {}
@@ -10443,7 +10451,7 @@ def _assign_split_regions(
             low_confidence = quality != "exact" and not planner_range
             card_number = _card_printed_number(card)
             exact_number = item.get("number") == card_number and printed_numbers[card_number] == 1
-            if missing_only and not exact_number and not planner_range:
+            if missing_only and not exact_number and not planner_range and card.pk not in content_matched:
                 _mark_split_unmatched(card)
                 continue
             matched_items[card.pk] = item

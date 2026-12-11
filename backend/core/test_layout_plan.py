@@ -119,6 +119,21 @@ class LayoutPlanMergeTests(SimpleTestCase):
         self.assertEqual([(start.number, start.source) for start in merged], [(1, "mineru"), (2, "mineru")])
 
 
+class TallSharedBlockTests(SimpleTestCase):
+    def test_wrapped_questions_in_one_tall_block_get_their_own_slices(self):
+        text = "1. " + "甲" * 70 + "\n2. " + "乙" * 70 + "\n3. " + "丙" * 40
+        blocks = [block(0, text, [100, 780, 900, 911])]
+        layout, starts = segment.analyse(PAGES, blocks)
+        self.assertEqual([start.number for start in starts], [1, 2, 3])
+        self.assertGreater(starts[1].y - starts[0].y, 35)
+        self.assertGreater(starts[2].y - starts[1].y, 35)
+        self.assertEqual(starts[1].pad, 4.0)
+        items = segment.build_questions(layout, starts, blocks)
+        for item in items:
+            height = item["regions"][0]["bbox"][3] - item["regions"][0]["bbox"][1]
+            self.assertGreater(height, 30)
+
+
 class SplitItemTextTests(SimpleTestCase):
     def test_a_shared_mineru_block_is_split_between_its_items(self):
         text = (

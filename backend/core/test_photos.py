@@ -862,6 +862,56 @@ class PhotoPaperTests(TestCase):
         self.assertEqual(paper.processing_plan["completeness"]["cards"], 3)
         self.assertEqual(paper.processing_plan["completeness"]["supplemented"], 1)
 
+    def test_missing_only_assigns_all_cards_even_when_two_sections_repeat_numbers(self):
+        paper = self._vision_direct_paper("占位")
+        group = paper.question_groups.first()
+        paper.questions.all().delete()
+        left = {"page_idx": 0, "bbox": [0.0, 0.0, 500.0, 1000.0]}
+        right = {"page_idx": 0, "bbox": [500.0, 0.0, 1000.0, 1000.0]}
+        specs = [
+            (1, "一、填空题", "甲一题", left, [0, 100, 500, 200]),
+            (2, "一、填空题", "甲二题", left, [0, 210, 500, 300]),
+            (1, "二、填空题", "乙一题", right, [500, 100, 1000, 200]),
+            (2, "二、填空题", "乙二题", right, [500, 210, 1000, 300]),
+        ]
+        for number, section, stem, panel, _bbox in specs:
+            Question.objects.create(
+                paper=paper,
+                group=group,
+                number=number,
+                section=section,
+                stem=stem,
+                read_a={"number_seen": number},
+                regions=[panel],
+                regions_auto=[panel],
+                start_source="split",
+                state=Question.State.YELLOW,
+                flags=[pipeline.FLAG_SPLIT_RANGE_PENDING],
+                body_mode="text",
+                processing_mode="auto",
+            )
+        blocks = [
+            {"seq": index, "type": "text", "page_idx": 0, "bbox": bbox, "text": f"{number}. {stem}"}
+            for index, (number, _section, stem, _panel, bbox) in enumerate(specs)
+        ]
+        items = [
+            {
+                "number": number,
+                "section": section,
+                "question_type": "fill_blank",
+                "regions": [{"page_idx": 0, "bbox": bbox}],
+                "figure_candidates": [],
+                "source_anchor_seq": index,
+            }
+            for index, (number, section, _stem, _panel, bbox) in enumerate(specs)
+        ]
+        with mock.patch.object(pipeline, "_mineru_split_items", return_value=items):
+            pipeline._assign_split_regions(paper, blocks, missing_only=True)
+        cards = list(paper.questions.filter(deleted_at__isnull=True).order_by("id"))
+        self.assertEqual(len(cards), 4)
+        self.assertEqual([card.regions[0]["bbox"] for card in cards], [spec[4] for spec in specs])
+        self.assertFalse(any(pipeline.FLAG_SPLIT_RANGE_PENDING in (card.flags or []) for card in cards))
+
     def test_single_card_paper_is_supplemented_from_cached_mineru(self):
         paper = self._vision_direct_paper("第一道题")
         content = [
