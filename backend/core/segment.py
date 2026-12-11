@@ -759,8 +759,68 @@ def _repair_gaps(
     return sorted(result, key=Start.key)
 
 
+def _number_runs(items: list[Start]) -> list[list[Start]]:
+    """Split reading-ordered starts wherever the printed numbering really restarts.
+
+    Two columns of the same page, two exercises stacked on one page, or a new
+    section whose heading MinerU missed all produce ``1, 2, 3, 1, 2, 3``.  A
+    single increasing chain would keep only the first run and silently drop the
+    rest.  This keeps every genuine run, while still skipping a stray repeated
+    number inside a still-increasing run (for example ``17. … 2. … 18. …``).
+    """
+    ordered = sorted((item for item in items if item.number > 0), key=Start.key)
+    deduped: list[Start] = []
+    for item in ordered:
+        previous = deduped[-1] if deduped else None
+        if (
+            previous is not None
+            and previous.number == item.number
+            and previous.page == item.page
+            and previous.col == item.col
+            and abs(item.y - previous.y) < 60
+        ):
+            continue
+        deduped.append(item)
+
+    runs: list[list[Start]] = [[]]
+    seen: set[int] = set()
+    maximum: int | None = None
+    for index, current in enumerate(deduped):
+        restart = bool(
+            runs[-1]
+            and maximum is not None
+            and current.number <= maximum
+            and current.at_start
+            and current.score >= 3
+            and max(item.score for item in runs[-1]) >= 3
+            and (current.number in seen or current.number <= 3)
+        )
+        following = deduped[index + 1] if index + 1 < len(deduped) else None
+        if restart and maximum is not None and following is not None and maximum < following.number <= maximum + 3:
+            # A sub-question that lost its parentheses while the numbering
+            # carries straight on; not the start of a new run.
+            continue
+        if restart:
+            runs.append([])
+            seen = set()
+            maximum = None
+        runs[-1].append(current)
+        seen.add(current.number)
+        maximum = current.number if maximum is None else max(maximum, current.number)
+
+    # A genuine restart begins at 1, 2 or 3.  A lone high number in the middle
+    # of a paper is more likely noise than a new exercise.
+    merged: list[list[Start]] = []
+    for run in runs:
+        if merged and len(run) == 1 and run[0].number > 3:
+            merged[-1].extend(run)
+            continue
+        merged.append(run)
+    return merged
+
+
 def _section_chain(candidates: list[Start], headings: list[dict]) -> list[Start]:
-    """Pick one number chain per big section.
+    """Pick one number chain per big section and per genuine numbering restart.
 
     Exam papers usually restart printed numbers at every “一、二、三、” heading.
     A single page-wide increasing chain would treat the second section's “1.”
@@ -770,6 +830,10 @@ def _section_chain(candidates: list[Start], headings: list[dict]) -> list[Start]
     Papers whose numbering continues across headings (1…10, then 11…20) still
     work: each section keeps its own increasing chain and the combined result
     is ordered by page/column/line.
+
+    A heading is not always present: two columns can each print ``1..5`` under
+    one title, and a photograph can hide the “二、” line.  Those runs are kept
+    as separate chains instead of being treated as duplicates.
     """
     ordered = sorted(
         ((int(heading["page"]), int(heading.get("col", 0)), float(heading["y"])), heading) for heading in headings
@@ -781,7 +845,8 @@ def _section_chain(candidates: list[Start], headings: list[dict]) -> list[Start]
         groups.setdefault(keys[index] if index >= 0 else None, []).append(item)
     chain: list[Start] = []
     for key in sorted(groups, key=lambda value: (value is None, value or (0, 0, 0.0))):
-        chain.extend(_chain(groups[key]))
+        for run in _number_runs(groups[key]):
+            chain.extend(_chain(run))
     return sorted(chain, key=Start.key)
 
 

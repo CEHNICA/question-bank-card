@@ -69,3 +69,44 @@ class SectionRestartTest(SimpleTestCase):
         _layout, starts = segment.analyse(PAGES, blocks)
         self.assertEqual([start.number for start in starts], [1, 2, 3, 4, 5, 6, 7])
         self.assertEqual(segment.missing_numbers(starts), [])
+
+    def test_two_columns_may_repeat_the_same_numbers(self):
+        """A spread with two independently numbered columns must keep both."""
+        blocks = [
+            block(0, "期中数学试题", [300, 30, 700, 60]),
+            *[block(n, f"{n}. 左第{n}题……", [100, 60 + n * 90, 460, 60 + n * 90 + 70]) for n in range(1, 6)],
+            *[block(5 + n, f"{n}. 右第{n}题……", [540, 60 + n * 90, 900, 60 + n * 90 + 70]) for n in range(1, 6)],
+        ]
+        _layout, starts = segment.analyse(PAGES, blocks)
+        self.assertEqual(
+            [(start.number, start.col) for start in starts],
+            [(1, 0), (2, 0), (3, 0), (4, 0), (5, 0)] + [(1, 1), (2, 1), (3, 1), (4, 1), (5, 1)],
+        )
+        result = segment.segment(PAGES, blocks)
+        self.assertEqual([item["number"] for item in result["questions"]], [1, 2, 3, 4, 5, 1, 2, 3, 4, 5])
+        self.assertEqual(result["missing"], [])
+
+    def test_stacked_exercises_may_repeat_the_same_numbers(self):
+        """Two exercises on one page without a recognised heading must both survive."""
+        blocks = [
+            block(0, "练习一", [100, 30, 460, 60]),
+            block(1, "1. 第一组第一题……", [100, 100, 460, 170]),
+            block(2, "2. 第一组第二题……", [100, 180, 460, 250]),
+            block(3, "3. 第一组第三题……", [100, 260, 460, 330]),
+            block(4, "练习二", [100, 360, 460, 390]),
+            block(5, "1. 第二组第一题……", [100, 420, 460, 490]),
+            block(6, "2. 第二组第二题……", [100, 500, 460, 570]),
+            block(7, "3. 第二组第三题……", [100, 580, 460, 650]),
+        ]
+        result = segment.segment(PAGES, blocks)
+        self.assertEqual([item["number"] for item in result["questions"]], [1, 2, 3, 1, 2, 3])
+        self.assertEqual(result["missing"], [])
+
+    def test_a_stray_repeated_number_does_not_split_the_run(self):
+        blocks = [
+            block(0, "17. 第十七题……", [100, 60, 460, 130]),
+            block(1, "2. 这是上一题的小问丢失括号", [100, 180, 460, 230]),
+            block(2, "18. 第十八题……", [100, 240, 460, 310]),
+        ]
+        _layout, starts = segment.analyse(PAGES, blocks)
+        self.assertEqual([start.number for start in starts], [17, 18])
