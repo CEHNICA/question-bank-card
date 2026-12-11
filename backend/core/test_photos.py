@@ -909,6 +909,23 @@ class PhotoPaperTests(TestCase):
         self.assertNotIn("stem", plan["pages"][0]["items"][0])
         self.assertNotIn("options", plan["pages"][0]["items"][0])
 
+    def test_a_truncated_page_cache_is_rebuilt_instead_of_failing_the_read(self):
+        paper = self._vision_direct_paper("占位")
+        store = pipeline.PageStore(paper)
+        target = store.path(0)
+        target.parent.mkdir(parents=True, exist_ok=True)
+        target.write_bytes(b"\x89PNG\r\n\x1a\n" + b"broken")
+        image = store.load(0)
+        self.assertGreater(max(image.size), 0)
+        with Image.open(target) as opened:
+            opened.load()
+            self.assertEqual(opened.size, image.size)
+        preview = store.preview_path(0)
+        preview.write_bytes(b"\xff\xd8\xff\xe0" + b"broken")
+        self.assertTrue(store.preview(0).is_file())
+        with Image.open(store.preview(0)) as opened:
+            opened.load()
+
     def test_resegment_preview_reads_cached_mineru_without_block_rows(self):
         paper = self._vision_direct_paper("第一道题")
         content = [

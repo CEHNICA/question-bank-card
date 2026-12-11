@@ -541,21 +541,56 @@ class PageStore:
     def preview_path(self, page_idx: int) -> Path:
         return self.folder / f"preview_{page_idx}.jpg"
 
+    def _save_atomically(self, target: Path, image: Image.Image, **options: Any) -> None:
+        """Write a cache file so no reader can ever see half of it.
+
+        The page cache is shared by the server process (page preview) and the
+        worker process (reading/cropping).  ``Image.save`` creates the target
+        before all bytes are written, so a plain save let the other process
+        open a half-written PNG and fail the whole card with
+        ``image file is truncated``.  A same-directory temp file plus
+        ``os.replace`` makes the switch atomic.
+        """
+        target.parent.mkdir(parents=True, exist_ok=True)
+        temp = target.with_name(f".{target.name}.{os.getpid()}.{threading.get_ident()}.{uuid.uuid4().hex}.tmp")
+        try:
+            image.save(temp, **options)
+            try:
+                os.replace(temp, target)
+            except OSError:
+                # Windows may briefly refuse to replace a cache file another
+                # process has open.  The caller already has a complete image in
+                # memory, so leave the old file for a later attempt rather than
+                # failing the read.
+                if not target.is_file():
+                    raise
+        finally:
+            try:
+                temp.unlink()
+            except FileNotFoundError:
+                pass
+
     def load(self, page_idx: int) -> Image.Image:
         with self._lock:
             if page_idx in self.memory:
                 self.memory.move_to_end(page_idx)
                 return self.memory[page_idx]
             target = self.path(page_idx)
+            image: Image.Image | None = None
             if target.is_file():
-                opened = Image.open(target)
-                opened.load()
-                image: Image.Image = opened.convert("RGB")
-            else:
+                try:
+                    with Image.open(target) as opened:
+                        opened.load()
+                        image = opened.convert("RGB")
+                except (OSError, ValueError):
+                    # Another process may have been writing this cache when we
+                    # opened it (or a previous run was interrupted mid-write).
+                    # Re-render from the original instead of failing the card.
+                    image = None
+            if image is None:
                 source, kind = render_source(self.paper)
                 image = imaging.render_source_page(source, kind, page_idx)
-                self.folder.mkdir(parents=True, exist_ok=True)
-                image.save(target, format="PNG", optimize=False, compress_level=3)
+                self._save_atomically(target, image, format="PNG", optimize=False, compress_level=3)
             self.memory[page_idx] = image
             while len(self.memory) > self.MAX_MEMORY_PAGES:
                 # 只移除缓存引用，不主动 close：并行识读线程可能正在裁剪这一页。
@@ -565,11 +600,16 @@ class PageStore:
 
     def preview(self, page_idx: int) -> Path:
         target = self.preview_path(page_idx)
-        if not target.is_file():
-            image = self.load(page_idx).copy()
-            image.thumbnail((imaging.PREVIEW_LONG_SIDE, imaging.PREVIEW_LONG_SIDE), Image.Resampling.LANCZOS)
-            target.parent.mkdir(parents=True, exist_ok=True)
-            image.save(target, format="JPEG", quality=85, optimize=True)
+        if target.is_file():
+            try:
+                with Image.open(target) as opened:
+                    opened.load()
+                return target
+            except (OSError, ValueError):
+                pass
+        image = self.load(page_idx).copy()
+        image.thumbnail((imaging.PREVIEW_LONG_SIDE, imaging.PREVIEW_LONG_SIDE), Image.Resampling.LANCZOS)
+        self._save_atomically(target, image, format="JPEG", quality=85, optimize=True)
         return target
 
 
