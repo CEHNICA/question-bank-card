@@ -976,11 +976,14 @@
     let busy = false;
     let pendingDraft = null;
     let apiReady = typeof opts.apiReady === "boolean" ? opts.apiReady : null;
+    let apiConfigured = typeof opts.apiConfigured === "boolean" ? opts.apiConfigured : null;
+    let apiMessage = "";
     let noticeKind = "";
     let checkingApi = false;
 
     const IDLE_LABEL = "✨ AI 推荐答案";
     const CONFIG_LABEL = "去配置答题 API";
+    const TEST_LABEL = "测试并生成答案";
 
     const openSettings = () => {
       const url = "/settings#ai";
@@ -1018,41 +1021,71 @@
     const renderIdle = () => {
       if (busy) return;
       button.disabled = false;
-      if (apiReady === false) {
-        button.textContent = CONFIG_LABEL;
-        button.title = "尚未配置并测试答题 API；点击进入设置 → API 配置";
-        button.classList.add("is-config");
-        if (!["error", "timeout", "success"].includes(noticeKind)) {
-          showNotice("尚未配置并测试答题 API。配置并测试通过后，才能生成参考答案。", { kind: "config" });
-        }
-      } else {
+      button.classList.remove("is-config", "is-test");
+      if (apiReady === null && apiConfigured === null) {
         button.textContent = IDLE_LABEL;
         button.title = "仅本次按当前题面与配图调用已配置的答题模型，不自动保存、不更改全局开关";
-        button.classList.remove("is-config");
-        if (noticeKind === "config") clearFeedback();
+        return;
       }
+      if (apiReady === true) {
+        button.textContent = IDLE_LABEL;
+        button.title = "仅本次按当前题面与配图调用已配置的答题模型，不自动保存、不更改全局开关";
+        if (noticeKind === "config" || noticeKind === "test") clearFeedback();
+        return;
+      }
+      if (apiConfigured === false || (apiConfigured === null && apiReady === false)) {
+        button.textContent = CONFIG_LABEL;
+        button.title = "尚未配置答题 API；点击进入设置 → API 配置";
+        button.classList.add("is-config");
+        if (!["error", "timeout", "success", "testing"].includes(noticeKind)) {
+          showNotice("尚未配置并测试答题 API。配置并测试通过后，才能生成参考答案。", { kind: "config" });
+        }
+        return;
+      }
+      button.textContent = TEST_LABEL;
+      button.title = "答题 API 已保存，但还没有测试通过；点击会先发一道合成题测试，可能消耗少量额度";
+      button.classList.add("is-test");
+      if (!["error", "timeout", "success", "testing"].includes(noticeKind)) {
+        showNotice(
+          apiMessage
+            || "答题 API 已保存，但还没有测试通过。点“测试并生成答案”会先测试连接，通过后自动生成答案。",
+          { kind: "test" }
+        );
+      }
+    };
+
+    const setApiState = (state = {}) => {
+      if (state.ready === true || state.ready === false) apiReady = state.ready;
+      if (state.configured === true || state.configured === false) apiConfigured = state.configured;
+      if (typeof state.message === "string") apiMessage = state.message;
+      if (!busy) renderIdle();
     };
 
     const setApiReady = (ready) => {
       if (ready !== true && ready !== false) return;
-      apiReady = ready;
-      if (!busy) renderIdle();
+      setApiState({ ready, ...(ready ? { configured: true } : {}) });
     };
 
     const refreshApiReady = async () => {
-      if (typeof opts.checkApiReady !== "function") return apiReady;
-      if (checkingApi) return apiReady;
+      if (typeof opts.checkApiReady !== "function") {
+        return { ready: apiReady, configured: apiConfigured, message: apiMessage };
+      }
+      if (checkingApi) return { ready: apiReady, configured: apiConfigured, message: apiMessage };
       checkingApi = true;
       try {
-        const ready = await opts.checkApiReady();
-        if (ready === true || ready === false) apiReady = ready;
+        const result = await opts.checkApiReady();
+        if (typeof result === "boolean") {
+          setApiState({ ready: result, ...(result ? { configured: true } : {}) });
+        } else if (result && typeof result === "object") {
+          setApiState(result);
+        }
       } catch {
         // Keep the button usable; the request itself will report a real failure.
       } finally {
         checkingApi = false;
       }
       if (!busy) renderIdle();
-      return apiReady;
+      return { ready: apiReady, configured: apiConfigured, message: apiMessage };
     };
 
     const showOverwritePreview = (result) => {
@@ -1127,6 +1160,7 @@
         if (!response.ok) {
           if (response.status === 409 && data.code === "api_not_configured") {
             apiReady = false;
+            apiConfigured = false;
             showNotice(data.error || "尚未配置答题 API，请先前往配置。", { kind: "config" });
             opts.onToast?.("尚未配置答题 API，请到设置 → API 配置配置并测试。", "error");
             return;
@@ -1160,23 +1194,74 @@
       }
     };
 
-    button.addEventListener("click", async () => {
+    const testAndRun = async () => {
       if (busy) return;
-      if (apiReady === false) {
+      if (typeof opts.testApi !== "function") {
         openSettings();
         return;
       }
-      if (apiReady === null && typeof opts.checkApiReady === "function") {
-        const ready = await refreshApiReady();
-        if (ready === false) {
-          openSettings();
-          return;
-        }
+      clearFeedback();
+      busy = true;
+      button.disabled = true;
+      button.textContent = "正在测试答题 API…";
+      showNotice("正在测试答题 API（会发一道合成题，可能消耗少量额度）…", {
+        isError: false,
+        settingsUrl: null,
+        kind: "testing"
+      });
+      let passed = false;
+      try {
+        const result = await opts.testApi();
+        passed = result?.api_ready === true || result?.ready === true;
+        if (!passed) throw new Error(result?.message || result?.error || "答题 API 测试没有通过");
+        apiReady = true;
+        apiConfigured = true;
+        apiMessage = "";
+      } catch (error) {
+        apiReady = false;
+        apiConfigured = true;
+        const message = error?.message || "答题 API 测试没有通过";
+        showNotice(`${message}。请检查密钥、模型和网络后重试，或去设置里测试。`, { kind: "error" });
+        opts.onToast?.(`答题 API 测试失败：${message}`, "error");
+      } finally {
+        busy = false;
+        button.disabled = false;
       }
-      void run();
+      if (passed) await run();
+      else renderIdle();
+    };
+
+    button.addEventListener("click", async () => {
+      if (busy) return;
+      if (apiReady === true) {
+        void run();
+        return;
+      }
+      if (apiConfigured === false) {
+        openSettings();
+        return;
+      }
+      if (apiConfigured === true) {
+        void testAndRun();
+        return;
+      }
+      const state = await refreshApiReady();
+      if (state.ready === true) {
+        void run();
+        return;
+      }
+      if (state.configured === false) {
+        openSettings();
+        return;
+      }
+      if (state.configured === true) {
+        void testAndRun();
+        return;
+      }
+      openSettings();
     });
 
-    if (apiReady === false) renderIdle();
+    if (apiReady === false || apiConfigured === false) renderIdle();
     else void refreshApiReady();
 
     const onSettingsSaved = () => {

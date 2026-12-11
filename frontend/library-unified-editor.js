@@ -1440,11 +1440,16 @@
         checkApiReady: async () => {
           try {
             const data = await api("/api/settings/library-ai");
-            return data?.api_ready === true;
+            return {
+              ready: data?.api_ready === true,
+              configured: data?.configured === true,
+              message: data?.api_ready === true ? "" : data?.unverified_reason || data?.message || ""
+            };
           } catch {
             return null;
           }
         },
+        testApi: () => api("/api/settings/library-ai/test", { method: "POST", body: { confirm: true } }),
         getEndpoint: () => (record ? `/api/library/${encodeURIComponent(record.id)}/recommend-answer` : ""),
         getPayload: () => {
           const draft = collectQuestionDraft();
