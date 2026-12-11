@@ -2310,7 +2310,7 @@ if (typeof window !== "undefined" && typeof document !== "undefined") {
     notice.hidden = false;
     const textEl = $("splitBatchNoticeText");
     if (textEl) {
-      textEl.textContent = `本次有 ${count} 张卡是从一张多题截图里自动拆出来的；题号、分界和配图请对照左侧原卷核对，逐张通过后提示会自动减少。`;
+      textEl.textContent = `本次有 ${count} 张自动拆分卡还没读到完整题文；请对照左侧原卷补读或调整范围，其余已读到完整题文的卡不再重复提示。`;
     }
   }
 
@@ -5729,9 +5729,21 @@ if (typeof window !== "undefined" && typeof document !== "undefined") {
     return BATCH_SPLIT_FLAG_PREFIXES.some((prefix) => String(text || "").startsWith(prefix));
   }
 
+  function aiReadLooksComplete(q) {
+    if (!q || q.body_mode === "source_image" || q.ocr_pending) return false;
+    if (["waiting", "reading", "red"].includes(String(q.state || ""))) return false;
+    if (String(q.error || "").trim()) return false;
+    if (!String(q.stem || "").trim()) return false;
+    const type = String(q.question_type || "");
+    if (["single_choice", "multiple_choice"].includes(type) && !Object.keys(q.options || {}).length) return false;
+    if (q.edited || q.text_source === "human") return true;
+    const read = q.reads && typeof q.reads === "object" ? q.reads.a : null;
+    return Boolean(read && typeof read === "object" && !read.error && !read.unreadable);
+  }
+
   function splitBatchWarningCount() {
     return (state.questions || []).filter((q) => {
-      if (!q || (isApproved(q) && q.approved_by !== "ai")) return false;
+      if (!q || (isApproved(q) && q.approved_by !== "ai") || aiReadLooksComplete(q)) return false;
       return (q.flags || []).some((flag) => isBatchSplitFlag(flag));
     }).length;
   }
@@ -5741,6 +5753,14 @@ if (typeof window !== "undefined" && typeof document !== "undefined") {
     const batchSplitCount = typeof splitBatchWarningCount === "function" ? splitBatchWarningCount() : 0;
     return (q.flags || []).filter((flag) => {
       const text = String(flag || "");
+      if (
+        typeof isBatchSplitFlag === "function"
+        && typeof aiReadLooksComplete === "function"
+        && isBatchSplitFlag(text)
+        && aiReadLooksComplete(q)
+      ) {
+        return false;
+      }
       if (!inViewer && batchSplitCount > 0 && typeof isBatchSplitFlag === "function" && isBatchSplitFlag(text)) {
         return false;
       }

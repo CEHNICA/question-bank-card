@@ -255,14 +255,30 @@ test("renderEntryChapterNav uses isDone and expandCompactCardSynchronously expan
 
 test("batch split warnings collapse to one paper-level notice", () => {
   const source = sliceBetween(appSource, "  const BATCH_SPLIT_FLAG_PREFIXES = [", "  function pendingFigureFlagItem(");
+  const flags = [
+    "自动拆分，请核对：这张卡是从一张多题截图里拆出来的",
+    "原题卡范围按 MinerU 版面切到本题；题号没有完全对上",
+  ];
   const q1 = {
     approved: false,
-    flags: [
-      "自动拆分，请核对：这张卡是从一张多题截图里拆出来的",
-      "原题卡范围按 MinerU 版面切到本题；题号没有完全对上",
-    ],
+    state: "yellow",
+    body_mode: "text",
+    question_type: "single_choice",
+    options: { A: "1" },
+    stem: "已知……",
+    reads: { a: {} },
+    flags,
   };
-  const q2 = { approved: false, flags: ["自动拆分，请核对：这张卡是从一张多题截图里拆出来的"] };
+  const q2 = {
+    approved: false,
+    state: "yellow",
+    body_mode: "text",
+    question_type: "single_choice",
+    options: {},
+    stem: "",
+    reads: { a: {} },
+    flags: [flags[0]],
+  };
   const ctx = {
     state: { questions: [q1, q2] },
     isApproved: (q) => Boolean(q?.approved),
@@ -272,11 +288,10 @@ test("batch split warnings collapse to one paper-level notice", () => {
     TYPE_REMINDER: /^题目没有定类型/,
   };
   vm.runInNewContext(source, ctx);
-  assert.equal(ctx.questionFlags(q1).length, 0, "多张自动拆分卡在卡片上不再重复提示");
-  assert.equal(ctx.questionFlags(q1, { inViewer: true }).length, q1.flags.length, "全屏看单题时仍保留提示");
-  q2.approved = true;
-  assert.equal(ctx.questionFlags(q1).length, 0, "只剩一张待核对时也由卷面提示统一说明");
-  assert.equal(ctx.questionFlags(q1, { inViewer: true }).length, q1.flags.length, "全屏看单题时仍保留提示");
+  assert.equal(ctx.questionFlags(q1).length, 0, "AI 已读完整的卡不再显示自动拆分提示");
+  assert.equal(ctx.questionFlags(q1, { inViewer: true }).length, 0, "全屏看单题时，AI 已读完整的卡也不再重复");
+  assert.equal(ctx.questionFlags(q2).length, 0, "未读完整的卡由卷面提示统一说明");
+  assert.equal(ctx.questionFlags(q2, { inViewer: true }).length, q2.flags.length, "全屏查看未读完整的卡仍保留提示");
 
   const noticeSource = sliceBetween(appSource, "  function renderSplitBatchNotice() {", "  function renderActiveStatusClock() {");
   const notice = { hidden: true };
@@ -291,9 +306,7 @@ test("batch split warnings collapse to one paper-level notice", () => {
   noticeCtx.renderSplitBatchNotice();
   assert.equal(notice.hidden, false);
   assert.match(text.textContent, /2 张/);
-  count = 1;
-  noticeCtx.renderSplitBatchNotice();
-  assert.equal(notice.hidden, false, "只剩一张时仍只保留卷面提示");
+  assert.match(text.textContent, /还没读到完整题文/);
   count = 0;
   noticeCtx.renderSplitBatchNotice();
   assert.equal(notice.hidden, true);
