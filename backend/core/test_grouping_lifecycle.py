@@ -440,9 +440,7 @@ class TailCoverageTests(TestCase):
 
     def test_text_after_the_last_card_outside_its_range_is_flagged(self):
         item = self._item(10, [40, 40, 500, 500])
-        blocks = [
-            self._block(11, "李伯伯用篱笆靠墙围了一块长18米、宽12米的长方形菜地。", [560, 80, 900, 140]),
-        ]
+        blocks = [self._block(11, "李伯伯用篱笆靠墙围了一块长18米、宽12米的长方形菜地。", [560, 80, 900, 140])]
 
         pipeline._flag_uncarded_tail([item], blocks)
 
