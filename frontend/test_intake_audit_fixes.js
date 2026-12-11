@@ -301,6 +301,28 @@ test("MinerU witness and the doubt filter only use concrete doubts", () => {
   );
 });
 
+test("read history says whether the enlarged recheck used the same or another model", () => {
+  const source = sliceBetween(appSource, "  function readsNode(", "  function toggleReadsNear(");
+  const el = (tag, cls, text) => {
+    const node = makeFakeElement(tag);
+    node.className = cls || "";
+    if (text !== undefined) node.textContent = String(text);
+    return node;
+  };
+  const ctx = { el, R: { renderLiteral() {} }, OPTION_KEYS: ["A", "B"] };
+  vm.runInNewContext(`${source}\nfunction runReads(q) { return readsNode(q); }`, ctx);
+  const labelsFor = (mode) => {
+    const q = {
+      id: 1,
+      reads: { a: { stem: "首次" }, b: { stem: "复核", recheck: true, mode, engine: "same-model" } },
+      doubt_recheck: { status: "confirmed" },
+    };
+    return ctx.runReads(q).children.map((item) => item.children[0]?.textContent || "");
+  };
+  assert.ok(labelsFor("same_model").some((label) => label.includes("放大复核（同模型）")));
+  assert.ok(labelsFor("cross_model").some((label) => label.includes("放大复核（换模型）")));
+});
+
 test("batch split warnings collapse to one paper-level notice", () => {
   const source = sliceBetween(appSource, "  const BATCH_SPLIT_FLAG_PREFIXES = [", "  function pendingFigureFlagItem(");
   const flags = [

@@ -6549,7 +6549,9 @@ if (typeof window !== "undefined" && typeof document !== "undefined") {
       const witnessNote = key === "c" ? `原卷文字用来辅助查看${chosen}`
         : "原卷文字作为辅助对照";
       const objections = Array.isArray(reading.objections) ? reading.objections : [];
-      const labelName = reading.recheck ? "放大复核" : labels[key];
+      const recheckMode = reading.mode === "same_model" ? "（同模型）"
+        : reading.mode === "cross_model" ? "（换模型）" : "";
+      const labelName = reading.recheck ? `放大复核${recheckMode}` : labels[key];
       let label = `${labelName}${reading.engine ? ` · ${reading.engine}` : ""}`;
       if (objections.length) {
         label = reading.unverified
