@@ -5493,7 +5493,13 @@ def read_card(snapshot: dict, store: PageStore, *, defer_figure_ink: bool = Fals
     update: dict = {
         "read_a": results.get("a", {"error": errors.get("a", "")}),
         "read_b": (results.get("b", {"error": errors.get("b", "")}) if double_read else {"skipped": "disabled"}),
-        "read_c": {},
+        "read_c": (
+            dict(snapshot["read_c"])
+            if isinstance(snapshot.get("read_c"), dict)
+            and snapshot["read_c"].get("engine") == "MinerU"
+            and snapshot["read_c"].get("witness")
+            else {}
+        ),
     }
     if not results and quota_errors:
         raise quota_errors[0]
@@ -5959,6 +5965,7 @@ def _snapshot(question: Question) -> dict:
         "body_mode": question.body_mode,
         "processing_mode": question.processing_mode,
         "ocr_pending": question.ocr_pending,
+        "read_c": dict(question.read_c or {}),
         "stem": "" if unconfirmed_candidate else question.stem,
         "options": {} if unconfirmed_candidate else question.options,
         "edited": False if unconfirmed_candidate else question.edited,
@@ -9402,20 +9409,47 @@ def _set_split_range(card: Question, item: dict, *, low_confidence: bool, blocks
                 flags.append(FLAG_SPLIT_RANGE_MINERU)
             section = str(item.get("section") or locked.section or "")[:120]
             anchor = item.get("source_anchor_seq")
-            read_c = locked.read_c or {}
-            if (
-                blocks
-                and not locked.edited
-                and (not read_c or (read_c.get("engine") == "MinerU" and read_c.get("unverified")))
-            ):
+            read_c = dict(locked.read_c or {})
+            if blocks and not locked.edited and not read_c.get("stem"):
                 witness = _mineru_item_text(blocks, item)
-                if _split_text_score(locked.stem, witness) >= 0.35:
-                    flags = [flag for flag in flags if not str(flag).startswith(WITNESS_FLAG_PREFIX)]
+                if witness:
+                    score = round(_split_text_score(locked.stem, witness), 3)
                     update: dict = {}
                     final = {"stem": locked.stem, "options": locked.options or {}}
-                    _record_unverified_witness_differences(final, update, flags, witness=witness, blocks=blocks)
-                    _mark_spot_text(update, locked.stem, locked.options or {})
-                    read_c = update.get("read_c") or {"engine": "MinerU", "witness": witness[:4000], "unverified": True}
+                    objections = textnorm.witness_objections(final, witness) if locked.stem else []
+                    if score >= 0.35 and objections:
+                        flags = [flag for flag in flags if not str(flag).startswith(WITNESS_FLAG_PREFIX)]
+                        _record_unverified_witness_differences(final, update, flags, witness=witness, blocks=blocks)
+                        _mark_spot_text(update, locked.stem, locked.options or {})
+                        read_c = update.get("read_c") or {
+                            "engine": "MinerU",
+                            "witness": witness[:4000],
+                            "unverified": True,
+                        }
+                        read_c = {**read_c, "agrees": False, "witness_score": score}
+                    elif score >= 0.35:
+                        flags = [flag for flag in flags if not str(flag).startswith(WITNESS_FLAG_PREFIX)]
+                        flags = [flag for flag in flags if flag != FLAG_SPLIT_RANGE_MINERU]
+                        _mark_spot_text(update, locked.stem, locked.options or {})
+                        read_c = {
+                            **read_c,
+                            "engine": "MinerU",
+                            "witness": witness[:4000],
+                            "unverified": True,
+                            "agrees": True,
+                            "witness_score": score,
+                        }
+                    else:
+                        # A low-similarity witness is kept for audit, but it is not
+                        # allowed to invent differences for a different question.
+                        read_c = {
+                            **read_c,
+                            "engine": "MinerU",
+                            "witness": witness[:4000],
+                            "unverified": True,
+                            "agrees": None,
+                            "witness_score": score,
+                        }
 
             # Keep only the candidates that lie in this question's own crop.  This is
             # what stops another question's picture from blocking approval on the

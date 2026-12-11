@@ -1221,6 +1221,7 @@ if (typeof window !== "undefined" && typeof document !== "undefined") {
   const FILTERS = [
     { key: "all", label: "全部" },
     { key: "todo", label: "需要核查" },
+    { key: "doubt", label: "存疑", title: "只看 AI 读题不完整、读取报错、配图阻塞或 MinerU 旁证有差异的题卡" },
     { key: "approved", label: "已入库", title: "题库里已经有这道题的记录（打了勾的，或原来就放着的）" },
     // AI 助手（tiyouju 命令行）打的勾：只在有这样的题时出现，方便人抽查。
     { key: "ai", label: "AI 通过", optional: true }
@@ -2545,10 +2546,11 @@ if (typeof window !== "undefined" && typeof document !== "undefined") {
   function counts() {
     // NOTE: 大教辅（500+题）下单次单循环统计，避免 8 轮 filter 数组分配与遍历
     const qs = state.questions;
-    let todo = 0, attention = 0, green = 0, approved = 0, ai = 0, waiting = 0, red = 0, unpublished = 0;
+    let todo = 0, attention = 0, green = 0, approved = 0, ai = 0, waiting = 0, red = 0, unpublished = 0, doubt = 0;
     for (let i = 0; i < qs.length; i++) {
       const q = qs[i];
       if (needsReview(q)) todo++;
+      if (typeof needsDoubt === "function" && needsDoubt(q)) doubt++;
       if (needsCheck(q)) attention++;
       if (needsGeneralReview(q)) green++;
       if (isDone(q)) approved++;
@@ -2558,7 +2560,7 @@ if (typeof window !== "undefined" && typeof document !== "undefined") {
       if (draft?.red ?? (!isApproved(q) && q.state === "red")) red++;
       if (draft?.unpublished ?? (isApproved(q) && !(q.publication && q.publication.up_to_date))) unpublished++;
     }
-    return { all: qs.length, todo, attention, green, approved, ai, waiting, red, unpublished };
+    return { all: qs.length, todo, doubt, attention, green, approved, ai, waiting, red, unpublished };
   }
 
   // 这份资料是不是已经全部处理完。进度条、绿色完成条、卷名下面那句话以前各算各的，
@@ -3349,7 +3351,7 @@ if (typeof window !== "undefined" && typeof document !== "undefined") {
     FILTERS.forEach((filter, index) => {
       const active = state.filter === filter.key;
       if (filter.optional && !c[filter.key] && !active) return;
-      const tab = el("button", `filter${active ? " active" : ""}${filter.key === "todo" && c.todo ? " attention" : ""}`);
+      const tab = el("button", `filter${active ? " active" : ""}${(filter.key === "todo" && c.todo) || (filter.key === "doubt" && c.doubt) ? " attention" : ""}`);
       tab.type = "button";
       tab.setAttribute("role", "tab");
       tab.id = `filter-${filter.key}`;
@@ -3386,6 +3388,7 @@ if (typeof window !== "undefined" && typeof document !== "undefined") {
 
   function visible(q) {
     if (state.filter === "todo" || state.filter === "green") return needsReview(q);
+    if (state.filter === "doubt") return typeof needsDoubt === "function" ? needsDoubt(q) : false;
     // 「已入库」就是上面两段里的“不用再看”：打了勾的，和题库里已经原样放着的。
     if (state.filter === "approved") return isDone(q);
     if (state.filter === "ai") return isAiApproved(q);
@@ -5739,6 +5742,32 @@ if (typeof window !== "undefined" && typeof document !== "undefined") {
     if (q.edited || q.text_source === "human") return true;
     const read = q.reads && typeof q.reads === "object" ? q.reads.a : null;
     return Boolean(read && typeof read === "object" && !read.error && !read.unreadable);
+  }
+
+  function mineruWitness(q) {
+    const record = q?.reads?.c;
+    if (!record || typeof record !== "object" || !String(record.witness || "").trim()) {
+      return { state: "missing", count: 0 };
+    }
+    const objections = Array.isArray(record.objections) ? record.objections : [];
+    if (objections.length) return { state: "diff", count: objections.length };
+    if (record.agrees === true) return { state: "agree", count: 0 };
+    if (record.agrees === false) return { state: "diff", count: 0 };
+    return { state: "unknown", count: 0 };
+  }
+
+  function needsDoubt(q) {
+    if (!q) return false;
+    if (typeof isHumanApproved === "function" && isHumanApproved(q)) return false;
+    if (!aiReadLooksComplete(q)) return true;
+    if (String(q.error || "").trim()) return true;
+    const read = q.reads && typeof q.reads === "object" ? q.reads.a : null;
+    if (read && typeof read === "object" && read.error) return true;
+    if (typeof figureBlocksApproval === "function" && figureBlocksApproval(q)) return true;
+    if (typeof typeBlocksApproval === "function" && typeBlocksApproval(q)) return true;
+    const flags = Array.isArray(q.flags) ? q.flags : [];
+    if (flags.some((flag) => /未取得 MinerU|没有拿到 MinerU|没有印刷题号，已按截图版面/.test(String(flag)))) return true;
+    return mineruWitness(q).state === "diff";
   }
 
   function splitBatchWarningCount() {

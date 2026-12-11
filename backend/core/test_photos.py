@@ -1161,6 +1161,21 @@ class PhotoPaperTests(TestCase):
         self.assertEqual(card.regions, item["regions"])
         self.assertEqual([candidate["bbox"] for candidate in card.figure_candidates], [[100, 70, 180, 110]])
 
+    def test_setting_a_mineru_range_keeps_witness_agreement(self):
+        paper = self._vision_direct_paper("已知集合 $A$，求 $A$ 的值。")
+        card = paper.questions.get()
+        card.read_c = {}
+        card.save(update_fields=["read_c", "updated_at"])
+        item = {"regions": [{"page_idx": 0, "bbox": [40, 56, 870, 258]}], "figure_candidates": [], "section": ""}
+        blocks = [{"page_idx": 0, "bbox": [40, 56, 870, 258], "text": card.stem, "type": "text", "seq": 1}]
+        self.assertTrue(pipeline._set_split_range(card, item, low_confidence=True, blocks=blocks))
+        card.refresh_from_db()
+        self.assertEqual(card.read_c.get("engine"), "MinerU")
+        self.assertTrue(card.read_c.get("witness"))
+        self.assertTrue(card.read_c.get("agrees"))
+        self.assertGreaterEqual(card.read_c.get("witness_score", 0), 0.35)
+        self.assertNotIn(pipeline.FLAG_SPLIT_RANGE_MINERU, card.flags)
+
     def test_multi_question_without_mineru_keeps_full_screenshot_and_flags_review(self):
         paper = self._vision_direct_paper("占位")
         placeholder = paper.questions.get()

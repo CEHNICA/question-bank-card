@@ -170,6 +170,21 @@ class SingleCardTests(IsolatedData, SimpleTestCase):
         self.assertIn("没有配置任何看图读题服务", result["error"])
         chat.assert_not_called()
 
+    def test_single_read_preserves_a_saved_mineru_witness(self):
+        self.snapshot["stem"] = STEM
+        self.snapshot["read_c"] = {
+            "engine": "MinerU",
+            "witness": STEM,
+            "agrees": True,
+            "witness_score": 0.98,
+            "unverified": True,
+        }
+        result, chat, *_ = self.run_card(raw=tagged(STEM))
+        self.assertEqual(chat.call_count, 1)
+        self.assertEqual(result["read_c"]["engine"], "MinerU")
+        self.assertEqual(result["read_c"]["witness"], STEM)
+        self.assertTrue(result["read_c"]["agrees"])
+
     def test_saved_old_switch_cannot_trigger_a_second_read(self):
         features.path().write_text('{"double_read": true}', encoding="utf-8")
         result, chat, arbiter, spot, _ = self.run_card()

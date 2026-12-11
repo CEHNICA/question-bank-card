@@ -253,6 +253,38 @@ test("renderEntryChapterNav uses isDone and expandCompactCardSynchronously expan
   assert.equal(parent.children[0], expandedCard);
 });
 
+test("MinerU witness and the doubt filter only use concrete doubts", () => {
+  const source = sliceBetween(appSource, "  function aiReadLooksComplete(", "  function splitBatchWarningCount(");
+  const ctx = { figureBlocksApproval: () => false, typeBlocksApproval: () => false };
+  vm.runInNewContext(source, ctx);
+  assert.equal(ctx.mineruWitness({ reads: { c: { witness: "题", agrees: true } } }).state, "agree");
+  assert.equal(ctx.mineruWitness({ reads: { c: { witness: "题", objections: [{ reading: "甲" }] } } }).state, "diff");
+  assert.equal(ctx.mineruWitness({ reads: { c: { witness: "题" } } }).state, "unknown");
+  assert.equal(ctx.mineruWitness({ reads: { c: {} } }).state, "missing");
+  const base = {
+    body_mode: "text",
+    state: "yellow",
+    stem: "题",
+    question_type: "fill_blank",
+    options: {},
+    reads: { a: {} },
+    error: "",
+  };
+  assert.equal(ctx.needsDoubt(base), false);
+  assert.equal(
+    ctx.needsDoubt({ ...base, reads: { a: {}, c: { witness: "题", agrees: true } } }),
+    false
+  );
+  assert.equal(
+    ctx.needsDoubt({ ...base, reads: { a: {}, c: { witness: "题", objections: [{ reading: "甲" }] } } }),
+    true
+  );
+  assert.equal(ctx.needsDoubt({ ...base, reads: { a: { error: "读取失败" } } }), true);
+  assert.equal(ctx.needsDoubt({ ...base, stem: "" }), true);
+  assert.equal(ctx.needsDoubt({ ...base, flags: ["未取得 MinerU 单题范围，无法按原卷整页裁切"] }), true);
+  assert.equal(ctx.needsDoubt({ ...base, flags: ["原题卡范围按 MinerU 版面切到本题；题号没有完全对上"] }), false);
+});
+
 test("batch split warnings collapse to one paper-level notice", () => {
   const source = sliceBetween(appSource, "  const BATCH_SPLIT_FLAG_PREFIXES = [", "  function pendingFigureFlagItem(");
   const flags = [

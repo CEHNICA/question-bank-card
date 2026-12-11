@@ -823,6 +823,8 @@ def _reading(value: dict) -> dict:
             "witness",
             "chosen",
             "objections",
+            "agrees",
+            "witness_score",
             "answers",
             "spotwise",
             "unverified",

@@ -158,6 +158,9 @@ test("左侧原卷画布提供全屏查看细节的入口", () => {
   assert.match(appJs, /function renderSplitBatchNotice\(/);
   assert.match(appJs, /function splitBatchWarningCount\(/);
   assert.match(appJs, /function aiReadLooksComplete\(/);
+  assert.match(appJs, /function mineruWitness\(/);
+  assert.match(appJs, /function needsDoubt\(/);
+  assert.match(appJs, /key:\s*"doubt"/);
   assert.match(stylesCss, /\.intake-split-pane\.split-canvas-fullscreen/);
   assert.match(stylesCss, /\.intake-split-pane:fullscreen/);
 });
