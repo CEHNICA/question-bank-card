@@ -11,7 +11,15 @@ from django.conf import settings
 from django.core.management.base import BaseCommand
 from django.db import close_old_connections
 
-from core import credential_settings, figure_jobs, library_job_control, library_jobs, preferences, region_reads
+from core import (
+    credential_settings,
+    doubt_recheck,
+    figure_jobs,
+    library_job_control,
+    library_jobs,
+    preferences,
+    region_reads,
+)
 from core.account_pool import lease_priority, reset_account_pools
 from core.models import Paper, Question
 from core.pipeline import parse_ahead, process_paper, process_rereads, reading_tail, recover_interrupted_readings
@@ -41,6 +49,9 @@ def reread_lane(stop: threading.Event, interval: float = 1.5) -> None:
             # 框选识读：人在题卡前等着，不等主线上的长任务。
             if region_reads.pending():
                 region_reads.process_pending()
+            # 存疑卡的放大复核不抢主线，等这张卷读完再做。
+            if doubt_recheck.pending():
+                doubt_recheck.process_pending(limit=1, idle_papers_only=True)
         except Exception:  # the lane must never take the worker down
             logger.exception("reread lane error")
         finally:
@@ -403,6 +414,10 @@ class Command(BaseCommand):
                     if region_reads.pending():
                         apply_saved_settings()
                         if region_reads.process_pending():
+                            worked = True
+                    if doubt_recheck.pending():
+                        apply_saved_settings()
+                        if doubt_recheck.process_pending(limit=1):
                             worked = True
                     if once and figure_jobs.pending():
                         apply_saved_settings()

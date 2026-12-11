@@ -283,6 +283,22 @@ test("MinerU witness and the doubt filter only use concrete doubts", () => {
   assert.equal(ctx.needsDoubt({ ...base, stem: "" }), true);
   assert.equal(ctx.needsDoubt({ ...base, flags: ["未取得 MinerU 单题范围，无法按原卷整页裁切"] }), true);
   assert.equal(ctx.needsDoubt({ ...base, flags: ["原题卡范围按 MinerU 版面切到本题；题号没有完全对上"] }), false);
+  assert.equal(ctx.needsDoubt({ ...base, doubt_recheck: { status: "queued" } }), true);
+  assert.equal(ctx.needsDoubt({ ...base, doubt_recheck: { status: "running" } }), true);
+  assert.equal(ctx.needsDoubt({ ...base, doubt_recheck: { status: "diff" } }), true);
+  assert.equal(ctx.needsDoubt({ ...base, doubt_recheck: { status: "incomplete" } }), true);
+  assert.equal(ctx.needsDoubt({ ...base, doubt_recheck: { status: "failed" } }), true);
+  assert.equal(ctx.needsDoubt({ ...base, doubt_recheck: { status: "cancelled" } }), true);
+  assert.equal(ctx.needsDoubt({ ...base, doubt_recheck: { status: "confirmed" } }), false);
+  assert.equal(ctx.needsDoubt({ ...base, doubt_recheck: { status: "corrected" } }), false);
+  assert.equal(
+    ctx.aiReadLooksComplete({ ...base, reads: { a: { error: "读取失败" } }, doubt_recheck: { status: "confirmed" } }),
+    true
+  );
+  assert.equal(
+    ctx.needsDoubt({ ...base, reads: { a: { error: "读取失败" } }, doubt_recheck: { status: "confirmed" } }),
+    false
+  );
 });
 
 test("batch split warnings collapse to one paper-level notice", () => {

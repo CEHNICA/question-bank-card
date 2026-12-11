@@ -5739,7 +5739,9 @@ if (typeof window !== "undefined" && typeof document !== "undefined") {
     if (!String(q.stem || "").trim()) return false;
     const type = String(q.question_type || "");
     if (["single_choice", "multiple_choice"].includes(type) && !Object.keys(q.options || {}).length) return false;
-    if (q.edited || q.text_source === "human") return true;
+    const recheckOk = q.doubt_recheck
+      && ["confirmed", "corrected"].includes(String(q.doubt_recheck.status || ""));
+    if (q.edited || q.text_source === "human" || recheckOk) return true;
     const read = q.reads && typeof q.reads === "object" ? q.reads.a : null;
     return Boolean(read && typeof read === "object" && !read.error && !read.unreadable);
   }
@@ -5759,10 +5761,18 @@ if (typeof window !== "undefined" && typeof document !== "undefined") {
   function needsDoubt(q) {
     if (!q) return false;
     if (typeof isHumanApproved === "function" && isHumanApproved(q)) return false;
+    const recheck = q.doubt_recheck && typeof q.doubt_recheck === "object" ? q.doubt_recheck : null;
+    if (
+      recheck
+      && ["queued", "running", "diff", "incomplete", "failed", "cancelled"].includes(String(recheck.status || ""))
+    ) {
+      return true;
+    }
     if (!aiReadLooksComplete(q)) return true;
     if (String(q.error || "").trim()) return true;
+    const recheckOk = recheck && ["confirmed", "corrected"].includes(String(recheck.status || ""));
     const read = q.reads && typeof q.reads === "object" ? q.reads.a : null;
-    if (read && typeof read === "object" && read.error) return true;
+    if (!recheckOk && read && typeof read === "object" && read.error) return true;
     if (typeof figureBlocksApproval === "function" && figureBlocksApproval(q)) return true;
     if (typeof typeBlocksApproval === "function" && typeBlocksApproval(q)) return true;
     const flags = Array.isArray(q.flags) ? q.flags : [];
@@ -6539,7 +6549,8 @@ if (typeof window !== "undefined" && typeof document !== "undefined") {
       const witnessNote = key === "c" ? `原卷文字用来辅助查看${chosen}`
         : "原卷文字作为辅助对照";
       const objections = Array.isArray(reading.objections) ? reading.objections : [];
-      let label = `${labels[key]}${reading.engine ? ` · ${reading.engine}` : ""}`;
+      const labelName = reading.recheck ? "放大复核" : labels[key];
+      let label = `${labelName}${reading.engine ? ` · ${reading.engine}` : ""}`;
       if (objections.length) {
         label = reading.unverified
           ? `原卷文字对照（${objections.length} 处差异待核对）`
@@ -6572,6 +6583,15 @@ if (typeof window !== "undefined" && typeof document !== "undefined") {
       }
       box.append(item);
     });
+    const recheck = q.doubt_recheck && typeof q.doubt_recheck === "object" ? q.doubt_recheck : null;
+    const recheckStatus = String(recheck?.status || "");
+    if (recheckStatus === "queued" || recheckStatus === "running") {
+      box.append(el("p", "hint", recheckStatus === "running"
+        ? "正在从原卷放大复核这张卡，完成后会显示对比结果。"
+        : "已排队从原卷放大复核这张卡，完成后会显示对比结果。"));
+    } else if (recheckStatus === "failed" || recheckStatus === "cancelled") {
+      box.append(el("p", "hint", `放大复核没有完成${recheck.error ? `：${recheck.error}` : "，请对照原卷确认"}。`));
+    }
     if (!box.children.length) box.append(el("p", "hint", "没有识读记录"));
     return box;
   }

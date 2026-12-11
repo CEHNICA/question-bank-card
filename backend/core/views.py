@@ -39,6 +39,7 @@ from . import (
     cut_guard,
     db_retry,
     demo,
+    doubt_recheck,
     features,
     figure_ink,
     figure_jobs,
@@ -828,6 +829,8 @@ def _reading(value: dict) -> dict:
             "answers",
             "spotwise",
             "unverified",
+            "recheck",
+            "mode",
         )
         if k in value
     }
@@ -980,6 +983,7 @@ def question_json(
         "origin": question.origin,
         "type_blocked": library.type_blocks_approval(question),
         "reads": {"a": _reading(question.read_a), "b": _reading(question.read_b), "c": _reading(question.read_c)},
+        "doubt_recheck": doubt_recheck.latest_json(question),
         # 1.10.2: the spots “MinerU 读法不同” names — boxed on the crop, marked in the text.
         "check_spots": check_spots(question),
         # 1.10.2: 框选识读 — the last region a person asked to read on its own.

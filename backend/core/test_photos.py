@@ -15,7 +15,7 @@ from unittest import mock
 from django.test import Client, SimpleTestCase, TestCase, override_settings
 from PIL import Image, ImageDraw, ImageStat
 
-from . import cuts, mineru, photos, pipeline, readers
+from . import account_pool, cuts, mineru, photos, pipeline, readers
 from .models import Block, Paper, Question, QuestionGroup
 
 
@@ -544,6 +544,11 @@ class PhotoPaperTests(TestCase):
         offline = mock.patch.object(readers, "_post", side_effect=readers.ReaderUnavailable("offline test"))
         offline.start()
         self.addCleanup(offline.stop)
+        # A failed offline probe marks the provider as resting for minutes.
+        # That is process-global state; leaving it behind makes the next test
+        # see "offline test" before it ever reaches its own mock.
+        self.addCleanup(readers._REST_ERRORS.clear)
+        self.addCleanup(account_pool.reset_account_pools)
         self.client = Client()
 
     def upload(self, files: dict[str, bytes], **extra):

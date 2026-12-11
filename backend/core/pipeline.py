@@ -31,6 +31,7 @@ from . import (
     cuts,
     db_retry,
     demo,
+    doubt_recheck,
     features,
     figure_assignment,
     figure_candidate_repair,
@@ -6215,6 +6216,8 @@ def _cut_to_text(question: Question, fields: dict) -> None:
     question.edited = False
     _invalidate_approval(question)
     _apply_reading_fields(question, fields)
+    if not upgrade_pub_id:
+        doubt_recheck.enqueue_if_needed(question)
     if upgrade_pub_id:
         from . import library
 
@@ -6805,6 +6808,10 @@ def read_questions(paper: Paper, questions: list[Question], *, revision: int | N
                 _create_split_cards(question, split_readings)
             except Exception:  # noqa: BLE001 - 拆卡失败不能回滚已经识读好的第一张卡
                 logger.exception("could not split screenshot cards for question %s", question.pk)
+        else:
+            # A complete read leaves no job; a concrete doubt gets exactly one
+            # enlarged recheck later, without another request on the main lane.
+            doubt_recheck.enqueue_if_needed(question)
 
     def persist(question_id: int, fields: dict) -> None:
         _write_reading_result(lambda: _persist_locked(question_id, fields))
@@ -9532,7 +9539,12 @@ def _set_split_range(card: Question, item: dict, *, low_confidence: bool, blocks
                 setattr(card, field, getattr(locked, field))
             return True
 
-    return db_retry.run_sqlite_write(_write, atomic=False, label="set_split_range")
+    changed = db_retry.run_sqlite_write(_write, atomic=False, label="set_split_range")
+    if changed:
+        # Only after MinerU narrowed this card to its own block is a second
+        # read meaningful; the whole multi-question screenshot is not.
+        doubt_recheck.enqueue_if_needed(card, source="split_range")
+    return changed
 
 
 def _sort_boxes_reading_order(boxes: list[dict]) -> list[dict]:

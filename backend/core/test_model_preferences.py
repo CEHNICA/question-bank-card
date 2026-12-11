@@ -24,7 +24,7 @@ class ModelPreferenceTests(SimpleTestCase):
         # The worker loop also checks the library job queue (1.10); these
         # database-free tests must not reach it, or each run logs an error
         # and sleeps five seconds.
-        for queue in (run_worker.library_jobs, run_worker.region_reads):
+        for queue in (run_worker.library_jobs, run_worker.region_reads, run_worker.doubt_recheck):
             patcher = mock.patch.object(queue, "pending", return_value=False)
             patcher.start()
             self.addCleanup(patcher.stop)
@@ -121,6 +121,7 @@ class ModelPreferenceTests(SimpleTestCase):
                 mock.patch.object(run_worker.region_reads, "recover_interrupted"),
                 mock.patch.object(run_worker.library_jobs, "pending", return_value=False),
                 mock.patch.object(run_worker.region_reads, "pending", return_value=False),
+                mock.patch.object(run_worker.doubt_recheck, "pending", return_value=False),
                 mock.patch.object(run_worker.Paper.objects, "filter", return_value=empty_query),
                 mock.patch.object(run_worker, "rereads_pending", return_value=False),
                 mock.patch.object(run_worker, "process_paper"),

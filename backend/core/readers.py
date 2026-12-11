@@ -1449,6 +1449,54 @@ def read_question(
     raise ReaderError(f"{engine.label} 两次输出都不合格式")
 
 
+def recheck_prompt(number: int) -> str:
+    """An independent close read of one enlarged card, with no first draft shown.
+
+    The normal prompt is reused for the transcription rules and output shape;
+    the extra paragraph explains why the image is larger and tells the model
+    not to "help" by copying a remembered or expected question.
+    """
+    return "\n\n".join(
+        [
+            TRANSCRIBE_RULES,
+            "这是一次独立复核：原图已按本题范围裁出并放大。不要参考任何已有的识读结果，也不要为了迎合显示编号而补写题号；"
+            "逐字核对小号印刷体、上下标、分数线和选项中容易混淆的字。看不清的仍写 [?]，不要猜。",
+            re.sub(r"\n?【配图】[^\n]*", "", OUTPUT_FORMAT),
+            f"本图显示编号为 {number}，仅作兜底。请按原图独立判断题目性质，不要虚构印刷题号。",
+        ]
+    )
+
+
+def recheck_question(engine: Engine, image_url: str, number: int) -> dict:
+    """Read an enlarged card once for a doubtful card.
+
+    This is evidence, not a replacement decision: the caller compares it with
+    the first reading and MinerU's witness before anything is written back.
+    """
+    prompt = recheck_prompt(number)
+    last_error = ""
+    for attempt in range(2):
+        raw = chat(
+            engine,
+            prompt if not last_error else prompt + f"\n\n（上次输出不合格式：{last_error}。请严格按格式重写。）",
+            [image_url],
+            max_tokens=6000,
+        )
+        try:
+            reading = parse_reading(raw, number)
+        except ValueError as error:
+            last_error = str(error)
+            continue
+        if reading["unreadable"] and attempt == 0:
+            last_error = "没能读出这道题的内容，只回了「无法识别」之类的话"
+            continue
+        reading["engine"] = answered_by(engine).label
+        reading["raw"] = raw[:6000]
+        reading["recheck"] = True
+        return reading
+    raise ReaderError(f"{engine.label} 两次输出都不合格式")
+
+
 def read_multi_question(
     engine: Engine,
     image_url: str,
