@@ -142,3 +142,16 @@ test("2.1.0 前后端集成契约：三步条、分屏原卷、回收站安全�
   assert.match(stylesCss, /\.error-actions \{[^}]*flex-wrap:\s*wrap/);
   assert.match(appJs, /开始切题与校正/);
 });
+
+test("左侧原卷画布提供全屏查看细节的入口", () => {
+  const indexHtml = fs.readFileSync(path.join(__dirname, "index.html"), "utf8");
+  const splitJs = fs.readFileSync(path.join(__dirname, "intake-split-canvas.js"), "utf8");
+  const stylesCss = fs.readFileSync(path.join(__dirname, "styles.css"), "utf8");
+  assert.match(indexHtml, /id="splitFullscreen"/);
+  assert.match(indexHtml, /id="splitFullscreenLabel"/);
+  assert.match(splitJs, /splitFullscreen/);
+  assert.match(splitJs, /function setFullscreen\(/);
+  assert.match(splitJs, /fullscreenchange/);
+  assert.match(stylesCss, /\.intake-split-pane\.split-canvas-fullscreen/);
+  assert.match(stylesCss, /\.intake-split-pane:fullscreen/);
+});

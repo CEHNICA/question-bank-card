@@ -53,6 +53,9 @@ function makeFakeElement(tag = "div") {
       if (!listeners.has(type)) listeners.set(type, []);
       listeners.get(type).push(fn);
     },
+    click() {
+      (listeners.get("click") || []).forEach((fn) => fn({ preventDefault() {}, stopPropagation() {} }));
+    },
     append(...items) {
       for (const item of items) {
         if (item && typeof item === "object") item.parentElement = node;
@@ -248,6 +251,46 @@ test("renderEntryChapterNav uses isDone and expandCompactCardSynchronously expan
   assert.equal(stopped, 1);
   assert.equal(watched, 1);
   assert.equal(parent.children[0], expandedCard);
+});
+
+test("split canvas fullscreen button expands the original pane and toggles back", () => {
+  const nodes = {
+    paperWorkspace: makeFakeElement("div"),
+    intakeSplitPane: makeFakeElement("section"),
+    splitCanvasToggle: makeFakeElement("button"),
+    splitCanvasStage: makeFakeElement("div"),
+    splitPageIndicator: makeFakeElement("span"),
+    splitPagePrev: makeFakeElement("button"),
+    splitPageNext: makeFakeElement("button"),
+    splitZoomLabel: makeFakeElement("span"),
+    splitOpenCutDialog: makeFakeElement("button"),
+    splitBoxesToggle: makeFakeElement("button"),
+    splitFullscreen: makeFakeElement("button"),
+    splitFullscreenLabel: makeFakeElement("span"),
+  };
+  const paper = { id: "paper-1", name: "试卷", pages_version: "v1", pages: [{ page_idx: 0 }] };
+  const questions = [{ id: 1, number: 1, state: "green", regions: [{ page_idx: 0, bbox: [100, 100, 900, 300] }] }];
+  const controller = splitCanvasModule.createController({
+    $: (id) => nodes[id] || null,
+    el: (tag, cls, text) => {
+      const n = makeFakeElement(tag);
+      if (cls) cls.split(/\s+/).filter(Boolean).forEach((c) => n.classList.add(c));
+      if (text !== undefined) n.textContent = text;
+      return n;
+    },
+    getPaper: () => paper,
+    getQuestions: () => questions,
+    getCurrentId: () => 1,
+  });
+
+  controller.bindEvents();
+  nodes.splitFullscreen.click();
+  assert.equal(nodes.intakeSplitPane.classList.contains("split-canvas-fullscreen"), true);
+  assert.equal(nodes.splitFullscreenLabel.textContent, "退出全屏");
+
+  nodes.splitFullscreen.click();
+  assert.equal(nodes.intakeSplitPane.classList.contains("split-canvas-fullscreen"), false);
+  assert.equal(nodes.splitFullscreenLabel.textContent, "全屏");
 });
 
 test("intake-split-canvas reuses sheet & image DOM across same page selection changes", () => {

@@ -4105,6 +4105,42 @@ kbd {
 .intake-split-pane[hidden] {
   display: none;
 }
+.intake-split-pane.split-canvas-fullscreen,
+.intake-split-pane:fullscreen {
+  position: fixed;
+  inset: 0;
+  z-index: 9990;
+  width: 100vw;
+  height: 100dvh;
+  max-height: none;
+  border: 0;
+  border-radius: 0;
+  box-shadow: none;
+  background: #ffffff;
+}
+body.entry-page .intake-split-pane.split-canvas-fullscreen,
+body.entry-page .intake-split-pane:fullscreen {
+  border: 0;
+  border-radius: 0;
+  box-shadow: none;
+}
+.intake-split-pane.split-canvas-fullscreen .split-canvas-head,
+.intake-split-pane:fullscreen .split-canvas-head {
+  flex: none;
+}
+.intake-split-pane.split-canvas-fullscreen .split-canvas-stage,
+.intake-split-pane:fullscreen .split-canvas-stage {
+  flex: 1 1 auto;
+  min-height: 0;
+  max-height: none;
+}
+body.split-canvas-fullscreen-open {
+  overflow: hidden;
+}
+.split-canvas-head .button.small .icon {
+  width: 13px;
+  height: 13px;
+}
 .split-canvas-head {
   display: flex;
   flex-wrap: wrap;

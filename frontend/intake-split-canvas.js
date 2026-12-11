@@ -163,6 +163,7 @@
     let pageIdx = 0;
     let zoom = 1;
     let paperId = null;
+    let fullscreenRequested = false;
     let renderedSheetKey = "";
     let renderedSheet = null;
     let renderedOverlaySig = "";
@@ -230,6 +231,7 @@
 
     function setOpen(nextOpen, { render = true } = {}) {
       open = Boolean(nextOpen);
+      if (!open && isFullscreen()) setFullscreen(false);
       const workspace = $("paperWorkspace");
       const pane = $("intakeSplitPane");
       const resizer = $("splitPaneResizer");
@@ -252,6 +254,70 @@
             }
           });
         }
+      }
+    }
+
+    function isFullscreen() {
+      const pane = $("intakeSplitPane");
+      return Boolean(pane?.classList?.contains?.("split-canvas-fullscreen"));
+    }
+
+    function updateFullscreenButton(on) {
+      const btn = $("splitFullscreen");
+      if (!btn) return;
+      btn.setAttribute("aria-pressed", String(on));
+      btn.setAttribute("aria-label", on ? "退出原卷全屏" : "全屏查看原卷");
+      btn.title = on ? "退出全屏（Esc）" : "全屏查看原卷细节（Esc 退出）";
+      const label = $("splitFullscreenLabel");
+      if (label) label.textContent = on ? "退出全屏" : "全屏";
+    }
+
+    function setFullscreen(on) {
+      const pane = $("intakeSplitPane");
+      if (!pane) return;
+      fullscreenRequested = Boolean(on);
+      pane.classList.toggle("split-canvas-fullscreen", Boolean(on));
+      if (typeof document !== "undefined" && document.body?.classList) {
+        document.body.classList.toggle("split-canvas-fullscreen-open", Boolean(on));
+      }
+      updateFullscreenButton(Boolean(on));
+      if (on) {
+        renderCanvas();
+        if (
+          typeof pane.requestFullscreen === "function"
+          && (typeof document === "undefined" || document.fullscreenElement !== pane)
+        ) {
+          const request = pane.requestFullscreen({ navigationUI: "hide" });
+          if (request && typeof request.catch === "function") request.catch(() => {});
+        }
+      } else if (
+        typeof document !== "undefined"
+        && document.fullscreenElement === pane
+        && typeof document.exitFullscreen === "function"
+      ) {
+        const exit = document.exitFullscreen();
+        if (exit && typeof exit.catch === "function") exit.catch(() => {});
+      }
+      if (typeof requestAnimationFrame === "function") requestAnimationFrame(() => renderCanvas());
+    }
+
+    function syncFullscreenFromDocument() {
+      const pane = $("intakeSplitPane");
+      if (!pane) return;
+      if (document.fullscreenElement === pane) {
+        fullscreenRequested = true;
+        pane.classList.add("split-canvas-fullscreen");
+        if (document.body?.classList) document.body.classList.add("split-canvas-fullscreen-open");
+        updateFullscreenButton(true);
+        if (typeof requestAnimationFrame === "function") requestAnimationFrame(() => renderCanvas());
+        return;
+      }
+      if (!document.fullscreenElement && fullscreenRequested) {
+        fullscreenRequested = false;
+        pane.classList.remove("split-canvas-fullscreen");
+        if (document.body?.classList) document.body.classList.remove("split-canvas-fullscreen-open");
+        updateFullscreenButton(false);
+        if (typeof requestAnimationFrame === "function") requestAnimationFrame(() => renderCanvas());
       }
     }
 
@@ -441,6 +507,7 @@
             });
             btn.addEventListener("dblclick", (event) => {
               event.stopPropagation();
+              if (isFullscreen()) setFullscreen(false);
               if (typeof onEditRegions === "function") onEditRegions(box.questionId, pageIdx, box.regionIndex);
             });
             if (box.tone === "active") activeBoxNode = btn;
@@ -537,8 +604,26 @@
         renderCanvas();
       });
       $("splitOpenCutDialog")?.addEventListener("click", () => {
+        if (isFullscreen()) setFullscreen(false);
         if (typeof onOpenCutDialog === "function") onOpenCutDialog(pageIdx);
       });
+      $("splitFullscreen")?.addEventListener("click", () => setFullscreen(!isFullscreen()));
+      if (typeof document !== "undefined" && typeof document.addEventListener === "function") {
+        document.addEventListener("fullscreenchange", syncFullscreenFromDocument);
+        document.addEventListener(
+          "keydown",
+          (ev) => {
+            if (ev.key !== "Escape" || document.fullscreenElement) return;
+            const tag = ev.target?.tagName;
+            if (tag === "INPUT" || tag === "TEXTAREA" || ev.target?.isContentEditable) return;
+            if (!isFullscreen()) return;
+            ev.preventDefault();
+            ev.stopPropagation();
+            setFullscreen(false);
+          },
+          true
+        );
+      }
 
       const stepPage = (delta) => {
         const paper = getPaper();
