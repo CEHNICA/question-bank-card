@@ -1449,7 +1449,7 @@
             return null;
           }
         },
-        testApi: () => api("/api/settings/library-ai/test", { method: "POST", body: { confirm: true } }),
+        testApi: () => post("/api/settings/library-ai/test", { confirm: true }),
         getEndpoint: () => (record ? `/api/library/${encodeURIComponent(record.id)}/recommend-answer` : ""),
         getPayload: () => {
           const draft = collectQuestionDraft();

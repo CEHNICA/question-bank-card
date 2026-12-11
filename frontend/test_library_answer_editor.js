@@ -7,6 +7,9 @@ const fs = require("node:fs"); const vm = require("node:vm"); const path = requi
 // 100vw 会再乘一次 zoom —— 125% 时对话框宽 1.25 个屏幕，保存按钮和右侧预览直接出屏。
 // 铺满视口必须用 inset:0 + auto，不能回到 100vw/100dvh。
 const editorShellCss = fs.readFileSync(path.join(__dirname, "question-editor.css"), "utf8");
+const unifiedEditorJs = fs.readFileSync(path.join(__dirname, "library-unified-editor.js"), "utf8");
+assert.match(unifiedEditorJs, /testApi: \(\) => post\("\/api\/settings\/library-ai\/test"/,
+  "统一编辑器里的 API 测试必须走 JSON POST，不能把对象直接塞给 fetch");
 const editorShellRule = (editorShellCss.match(/dialog\.qb-editor-shell\s*\{[^}]*\}/) || [""])[0];
 assert.ok(editorShellRule, "应能取到 dialog.qb-editor-shell 的铺满规则");
 assert.match(editorShellRule, /inset:\s*0;/, "编辑工作台要铺满视口");
