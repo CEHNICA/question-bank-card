@@ -1715,7 +1715,16 @@ if (typeof window !== "undefined" && typeof document !== "undefined") {
   }
 
   function figureJobFailed(q) {
-    return figureJob(q)?.status === "failed";
+    const job = figureJob(q);
+    if (job?.status !== "failed") return false;
+    // A failed background job is history once the card already has figures,
+    // or the teacher settled the figure review.  Keep the red “配图失败”
+    // banner off those cards; the figures themselves are the result.
+    if (Array.isArray(q?.figures) && q.figures.length) return false;
+    if (q?.approved) return false;
+    const review = q?.figure_review;
+    if (review && typeof review === "object" && ["ok", "confirmed_no_figure"].includes(review.status)) return false;
+    return true;
   }
 
   function anyFigureJobPending() {

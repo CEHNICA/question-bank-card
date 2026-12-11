@@ -112,7 +112,10 @@ async function refreshWith(question) {
     figureReviewCopy: (r) => r.status === "blocked_missing" ? { title: "可能漏图", text: "缺少配图" } : null,
     figureJob: (q) => q.figure_job || null,
     figureJobPending: (q) => Boolean(q?.figure_job_pending || ["queued", "running"].includes(q?.figure_job?.status)),
-    figureJobFailed: (q) => q?.figure_job?.status === "failed",
+    figureJobFailed: (q) => q?.figure_job?.status === "failed"
+      && !(Array.isArray(q?.figures) && q.figures.length)
+      && !q?.approved
+      && !["ok", "confirmed_no_figure"].includes(q?.figure_review?.status),
     openFigureEditor() {},
     adjustQuestionRegions() {},
     confirmNoFigure() {},
@@ -143,6 +146,32 @@ async function refreshWith(question) {
   notice.children[1].children[0].onClick();
   assert.equal(refreshedCount, 1);
   assert.equal(uiCtx.pendingFigureFlagItem(pendingMineruQ), null, "已有 mineru_followup 提示条时不重复渲染第二条刷新旗标");
+
+  // 已经配上图（或老师已确认过配图）后，旧的失败任务不再显示红色横幅。
+  const completedQ = {
+    id: 14,
+    number: 1,
+    figure_job: { kind: "mineru_followup", status: "failed", error: "MinerU 账号池中没有可用账号" },
+    figures: [{ slot: "stem", page_idx: 0, bbox: [100, 100, 400, 260], source: "manual" }],
+    figure_review: { status: "ok", source: "human" },
+  };
+  assert.equal(uiCtx.figureJobNotice(completedQ), null, "已有配图时不再显示后台配图失败");
+  assert.equal(uiCtx.figureJobFailed(completedQ), false);
+
+  // 直接跑 app.js 里的真实函数，防止测试夹具和页面逻辑分叉。
+  const failedStart = app.indexOf("  function figureJobFailed(");
+  const failedEnd = app.indexOf("  function anyFigureJobPending(");
+  assert.ok(failedStart >= 0 && failedEnd > failedStart, "could not slice figureJobFailed");
+  const failedCtx = {
+    figureJob: (q) => (q && typeof q.figure_job === "object" ? q.figure_job : null),
+  };
+  vm.runInNewContext(app.slice(failedStart, failedEnd), failedCtx);
+  assert.equal(failedCtx.figureJobFailed(completedQ), false);
+  assert.equal(
+    failedCtx.figureJobFailed({ figure_job: { status: "failed" }, figures: [], figure_review: { status: "ok" } }),
+    false
+  );
+  assert.equal(failedCtx.figureJobFailed({ figure_job: { status: "failed" }, figures: [] }), true);
 
   const stuckQ = {
     id: 12,

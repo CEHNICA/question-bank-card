@@ -907,6 +907,12 @@ def question_json(
     else:
         suggestion = {}
     job = figure_jobs.latest_job_for_question(question.pk) if figure_job is _NO_FIGURE_JOB else figure_job
+    if (
+        job is not None
+        and job.status == FigureJob.Status.FAILED
+        and not figure_jobs.failed_job_is_actionable(question, job)
+    ):
+        job = None
     job_pending = bool(job is not None and job.status in figure_jobs.ACTIVE_STATUSES)
     publication = library.publication_state(question)
     can_mineru_followup = figure_jobs.can_mineru_figure_followup(
