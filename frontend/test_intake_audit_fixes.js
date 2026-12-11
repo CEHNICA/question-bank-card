@@ -253,6 +253,52 @@ test("renderEntryChapterNav uses isDone and expandCompactCardSynchronously expan
   assert.equal(parent.children[0], expandedCard);
 });
 
+test("batch split warnings collapse to one paper-level notice", () => {
+  const source = sliceBetween(appSource, "  const BATCH_SPLIT_FLAG_PREFIXES = [", "  function pendingFigureFlagItem(");
+  const q1 = {
+    approved: false,
+    flags: [
+      "自动拆分，请核对：这张卡是从一张多题截图里拆出来的",
+      "原题卡范围按 MinerU 版面切到本题；题号没有完全对上",
+    ],
+  };
+  const q2 = { approved: false, flags: ["自动拆分，请核对：这张卡是从一张多题截图里拆出来的"] };
+  const ctx = {
+    state: { questions: [q1, q2] },
+    isApproved: (q) => Boolean(q?.approved),
+    figureReview: () => null,
+    typeBlocksApproval: () => false,
+    FIGURE_REVIEW_BLOCKS: new Set(),
+    TYPE_REMINDER: /^题目没有定类型/,
+  };
+  vm.runInNewContext(source, ctx);
+  assert.equal(ctx.questionFlags(q1).length, 0, "多张自动拆分卡在卡片上不再重复提示");
+  assert.equal(ctx.questionFlags(q1, { inViewer: true }).length, q1.flags.length, "全屏看单题时仍保留提示");
+  q2.approved = true;
+  assert.equal(ctx.questionFlags(q1).length, 0, "只剩一张待核对时也由卷面提示统一说明");
+  assert.equal(ctx.questionFlags(q1, { inViewer: true }).length, q1.flags.length, "全屏看单题时仍保留提示");
+
+  const noticeSource = sliceBetween(appSource, "  function renderSplitBatchNotice() {", "  function renderActiveStatusClock() {");
+  const notice = { hidden: true };
+  const text = { textContent: "" };
+  let count = 2;
+  const noticeCtx = {
+    $: (id) => (id === "splitBatchNotice" ? notice : id === "splitBatchNoticeText" ? text : null),
+    splitBatchWarningCount: () => count,
+    splitRangePending: () => false,
+  };
+  vm.runInNewContext(noticeSource, noticeCtx);
+  noticeCtx.renderSplitBatchNotice();
+  assert.equal(notice.hidden, false);
+  assert.match(text.textContent, /2 张/);
+  count = 1;
+  noticeCtx.renderSplitBatchNotice();
+  assert.equal(notice.hidden, false, "只剩一张时仍只保留卷面提示");
+  count = 0;
+  noticeCtx.renderSplitBatchNotice();
+  assert.equal(notice.hidden, true);
+});
+
 test("split canvas fullscreen button expands the original pane and toggles back", () => {
   const nodes = {
     paperWorkspace: makeFakeElement("div"),

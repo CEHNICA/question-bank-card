@@ -404,6 +404,7 @@ body.drawer-open { overflow: hidden; }
 .archived-paper-notice { display: flex; justify-content: space-between; align-items: center; flex-wrap: wrap; gap: 10px; padding: 12px 14px; margin-bottom: 16px; border: 1px solid var(--line); border-radius: 10px; background: var(--accent-soft); font-size: 13px; }
 .split-range-notice { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; padding: 11px 14px; margin-bottom: 14px; border: 1px solid #ecd39d; border-radius: 10px; background: #fff8e8; color: #8a5a00; font-size: 13px; font-weight: 600; }
 .split-range-notice[hidden] { display: none; }
+.split-batch-notice { font-weight: 500; }
 .split-range-spinner { flex: none; width: 15px; height: 15px; border: 2px solid #e7c77e; border-top-color: #b77900; border-radius: 50%; animation: split-range-spin .85s linear infinite; }
 @keyframes split-range-spin { to { transform: rotate(360deg); } }
 @media (prefers-reduced-motion: reduce) { .split-range-spinner { animation: none; } }

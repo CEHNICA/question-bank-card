@@ -2299,6 +2299,21 @@ if (typeof window !== "undefined" && typeof document !== "undefined") {
     notice.hidden = !splitRangePending() || Boolean(bg);
   }
 
+  function renderSplitBatchNotice() {
+    const notice = $("splitBatchNotice");
+    if (!notice) return;
+    const count = splitBatchWarningCount();
+    if (count < 1 || splitRangePending()) {
+      notice.hidden = true;
+      return;
+    }
+    notice.hidden = false;
+    const textEl = $("splitBatchNoticeText");
+    if (textEl) {
+      textEl.textContent = `本次有 ${count} 张卡是从一张多题截图里自动拆出来的；题号、分界和配图请对照左侧原卷核对，逐张通过后提示会自动减少。`;
+    }
+  }
+
   function renderActiveStatusClock() {
     const paper = state.paper;
     const statusText = $("paperStatus");
@@ -2806,6 +2821,7 @@ if (typeof window !== "undefined" && typeof document !== "undefined") {
     }
     splitCanvas?.syncPaper(paper);
     renderSplitRangeNotice();
+    renderSplitBatchNotice();
     renderCards();
   }
 
@@ -3904,6 +3920,7 @@ if (typeof window !== "undefined" && typeof document !== "undefined") {
   }
 
   function renderCards() {
+    renderSplitBatchNotice();
     const container = $("cards");
     clearCardsSkeleton();
     const shown = state.questions.filter(visible);
@@ -4296,6 +4313,7 @@ if (typeof window !== "undefined" && typeof document !== "undefined") {
     const card = state.current !== null ? document.querySelector(`.card[data-id="${state.current}"]`) : null;
     root.classList.toggle("review-fullscreen", on);
     if (typeof renderSplitRangeNotice === "function") renderSplitRangeNotice();
+    if (typeof renderSplitBatchNotice === "function") renderSplitBatchNotice();
     $("fullscreenToggle").setAttribute("aria-pressed", String(on));
     $("fullscreenToggle").setAttribute("aria-label", on ? "退出全屏" : "全屏");
     $("fullscreenLabel").textContent = on ? "退出全屏" : "全屏";
@@ -5701,10 +5719,31 @@ if (typeof window !== "undefined" && typeof document !== "undefined") {
   // The type picker beside the number already asks for the type (and the button below it).
   const TYPE_REMINDER = /^题型没读出来/;
 
-  function questionFlags(q) {
+  const BATCH_SPLIT_FLAG_PREFIXES = [
+    "自动拆分，请核对",
+    "原题卡范围按 MinerU 版面切到本题",
+    "没有印刷题号，已按截图版面分成",
+  ];
+
+  function isBatchSplitFlag(text) {
+    return BATCH_SPLIT_FLAG_PREFIXES.some((prefix) => String(text || "").startsWith(prefix));
+  }
+
+  function splitBatchWarningCount() {
+    return (state.questions || []).filter((q) => {
+      if (!q || (isApproved(q) && q.approved_by !== "ai")) return false;
+      return (q.flags || []).some((flag) => isBatchSplitFlag(flag));
+    }).length;
+  }
+
+  function questionFlags(q, { inViewer = false } = {}) {
     const review = figureReview(q);
+    const batchSplitCount = typeof splitBatchWarningCount === "function" ? splitBatchWarningCount() : 0;
     return (q.flags || []).filter((flag) => {
       const text = String(flag || "");
+      if (!inViewer && batchSplitCount > 0 && typeof isBatchSplitFlag === "function" && isBatchSplitFlag(text)) {
+        return false;
+      }
       if (q.parallel_figure_pending && /后台抠图/.test(text)) return false;
       if (/^只有一次识读成功（另一次：/.test(text)) return false;
       if (/^AI 看到的题号是 .+，请确认$/.test(text)) return false;
@@ -5746,7 +5785,7 @@ if (typeof window !== "undefined" && typeof document !== "undefined") {
 
   function flagsNode(q, { inViewer = false } = {}) {
     const difference = reviewDiff(q);
-    const flags = questionFlags(q).map((flag) => {
+    const flags = questionFlags(q, { inViewer }).map((flag) => {
       const text = String(flag);
       if (text.startsWith("没有拿到 MinerU 的单题切分，")) {
         return "未取得 MinerU 单题范围，无法生成原卷文字差分。原题卡暂用整张截图，请点“调整范围”框出本题";
