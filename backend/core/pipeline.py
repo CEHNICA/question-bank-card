@@ -1921,10 +1921,7 @@ def _flag_uncarded_tail(items: list[dict], blocks: list[dict]) -> None:
         and len(str(block.get("text") or "").strip()) >= 8
         and block.get("bbox")
     ]
-    if any(
-        not segment.center_in_regions(int(block["page_idx"]), block["bbox"], regions)
-        for block in tail
-    ):
+    if any(not segment.center_in_regions(int(block["page_idx"]), block["bbox"], regions) for block in tail):
         flags = list(last_item.get("segmentation_flags") or [])
         if FLAG_TAIL_TEXT_REMAINS not in flags:
             last_item["segmentation_flags"] = [*flags, FLAG_TAIL_TEXT_REMAINS]
@@ -2709,6 +2706,9 @@ def _collect_segmentation_items(
             continue
         layout, starts = segment.analyse(group_pages, group_blocks)
         starts, leading = segment.repair_leading_question(layout, starts, group_blocks)
+        starts = _merge_layout_plan_starts(
+            paper, layout, starts, group_blocks, page_ids=page_ids, page_loader=page_store.load
+        )
         # 一份讲义或课堂笔记，行首的印刷编号全是小节标题。把小节当题切出来，
         # 用户只会拿到一批看不懂的“题卡”，而且没有任何地方说明这份材料没有题。
         # 判据只在整组编号都不像题时才动手，试卷不会命中。
@@ -2733,6 +2733,9 @@ def _collect_segmentation_items(
                 }
             )
         items = segment.build_questions(layout, starts, group_blocks)
+        for item in items:
+            if (item.get("start") or {}).get("source") == "located":
+                item["segmentation_flags"] = [*(item.get("segmentation_flags") or []), FLAG_LAYOUT_PLAN]
         if not items and len(groups) == 1:
             manual_pages = {
                 int(p["page_idx"])
@@ -7687,6 +7690,9 @@ FLAG_SPLIT_RANGE_FALLBACK = "未取得 MinerU 单题范围，无法生成原卷�
 FLAG_SPLIT_RANGE_PENDING = "MinerU 正在后台核对原题卡分界，稍后刷新查看更准确的范围"
 FLAG_SPLIT_RANGE_VISUAL = "没有印刷题号，已按截图版面分成上下/左右块；请核对左边是否正好是这道题"
 FLAG_MINERU_SUPPLEMENT = "MinerU 补出的题：题号和题面取自 MinerU 版面；题号或开头可能被裁掉，请对照原卷核对并调整范围"
+FLAG_LAYOUT_PLAN = "AI 切法提案：题号和位置由整页视觉定位补出，请对照原卷核对范围；文字需另读或核对"
+LAYOUT_PLAN_GRACE_SECONDS = 12.0
+LAYOUT_PLAN_MAX_PAGES = 4
 SPLIT_REGION_GRACE_SECONDS = 2.0
 
 
@@ -7711,6 +7717,263 @@ def cancel_mineru_ahead(paper_id) -> None:
         aheads = [_ACTIVE_MINERU_AHEAD.pop(key) for key in keys]
     for ahead in aheads:
         ahead.cancel()
+
+
+class _LayoutPlanAhead:
+    """Whole-page cut-plan scout running beside MinerU and vision reading.
+
+    It returns only ``{col, section, number, y}``; no stem or options.  The
+    worker waits a short grace period at the merge point and otherwise carries
+    on without it, so a slow/failed planner never blocks the paper.
+    """
+
+    def __init__(self, paper: Paper, revision: int) -> None:
+        self.paper_id = paper.pk
+        self.paper = paper
+        self.revision = revision
+        self.plan: dict | None = None
+        self.pages: list[dict] = []
+        self.engine_label = ""
+        self.error: Exception | None = None
+        self.stop = threading.Event()
+        self.thread = threading.Thread(target=self._run, name=f"layout-plan-{paper.pk}", daemon=True)
+
+    def start(self) -> None:
+        self.thread.start()
+
+    def cancel(self) -> None:
+        self.stop.set()
+
+    def _run(self) -> None:
+        try:
+            engine = readers.strong_engine() or readers.primary_engine()
+            if engine is None:
+                self.error = readers.ReaderError("没有配置看图服务")
+                return
+            self.engine_label = f"{engine.provider}/{engine.model}"
+            store = PageStore(self.paper)
+            pages: list[dict] = []
+            for page in (store.paper.pages or [])[:LAYOUT_PLAN_MAX_PAGES]:
+                if self.stop.is_set():
+                    return
+                page_idx = int(page.get("page_idx", 0))
+                image = store.load(page_idx)
+                url = imaging.jpeg_data_url(image, long_side=2200)
+                try:
+                    items = readers.plan_cut_layout(engine, url)
+                except readers.ReaderQuotaExhausted:
+                    raise
+                except readers.ReaderError:
+                    items = []
+                pages.append({"page_idx": page_idx, "items": items})
+                self.pages = list(pages)
+            self.plan = {"schema": 1, "engine": self.engine_label, "pages": pages}
+            try:
+                _source, _kind, digest = source_images.source_identity(self.paper)
+                self.plan["source_sha256"] = digest
+            except (OSError, ValueError, RuntimeError):
+                pass
+        except readers.ReaderQuotaExhausted as error:
+            self.error = error
+        except Exception as error:  # noqa: BLE001 - planner is advisory only
+            logger.exception("layout planner failed for paper %s", self.paper_id)
+            self.error = error
+        finally:
+            close_old_connections()
+
+    def wait(self, timeout: float | None = None, *, cancel_on_timeout: bool = True) -> dict | None:
+        if timeout is None:
+            self.thread.join()
+            return self.plan
+        self.thread.join(timeout)
+        if self.thread.is_alive():
+            if cancel_on_timeout:
+                self.stop.set()
+            return None
+        return self.plan
+
+
+def _layout_plan_applicable(paper: Paper) -> bool:
+    if getattr(settings, "TESTING", False):
+        # Unit tests exercise the planner directly; never let process_paper
+        # start a real vision call just because a fixture looks like a photo.
+        return False
+    pages = paper.pages or []
+    plan = paper.processing_plan or {}
+    if plan.get("mode") in {"manual", "native"}:
+        return False
+    if not (
+        not demo.is_demo(paper)
+        and paper.kind == "image"
+        and 1 <= len(pages) <= LAYOUT_PLAN_MAX_PAGES
+        and not paper.archived
+    ):
+        return False
+    try:
+        return any(max(float(page.get("width") or 0), float(page.get("height") or 0)) >= 1000 for page in pages)
+    except (TypeError, ValueError):
+        return False
+
+
+def _start_layout_plan_ahead(paper: Paper, revision: int) -> _LayoutPlanAhead | None:
+    if not _layout_plan_applicable(paper):
+        return None
+    existing = (paper.processing_plan or {}).get("layout_plan")
+    if isinstance(existing, dict):
+        try:
+            _source, _kind, digest = source_images.source_identity(paper)
+        except (OSError, ValueError, RuntimeError):
+            digest = ""
+        if existing.get("source_sha256") == digest:
+            return None
+    try:
+        ahead = _LayoutPlanAhead(paper, revision)
+        ahead.start()
+        return ahead
+    except Exception:  # noqa: BLE001 - planner is advisory only
+        logger.exception("paper %s could not start layout planner", paper.pk)
+        return None
+
+
+def _write_layout_plan(paper: Paper, revision: int, payload: dict) -> bool:
+    def _write() -> bool:
+        with transaction.atomic():
+            current = Paper.objects.select_for_update().filter(pk=paper.pk).first()
+            if current is None or int((current.processing_plan or {}).get("revision", 0)) != revision:
+                return False
+            plan = deepcopy(current.processing_plan or {})
+            plan["layout_plan"] = payload
+            current.processing_plan = plan
+            current.save(update_fields=["processing_plan", "updated_at"])
+            paper.processing_plan = plan
+            return True
+
+    return db_retry.run_sqlite_write(_write, atomic=False, label="write_layout_plan")
+
+
+def _wait_layout_plan(
+    paper: Paper, ahead: _LayoutPlanAhead | None, revision: int, *, timeout: float = LAYOUT_PLAN_GRACE_SECONDS
+) -> dict | None:
+    plan = ahead.wait(timeout, cancel_on_timeout=False) if ahead is not None else None
+    if plan is None and ahead is not None and ahead.pages:
+        # Keep the pages that did finish; a slow later page must not throw away
+        # the usable proposals already in hand.
+        plan = {"schema": 1, "engine": ahead.engine_label, "pages": list(ahead.pages), "partial": True}
+    if plan:
+        _write_layout_plan(paper, revision, plan)
+    return plan or (paper.processing_plan or {}).get("layout_plan")
+
+
+def _layout_plan_items(paper: Paper) -> dict[int, list[dict]]:
+    payload = (paper.processing_plan or {}).get("layout_plan") or {}
+    result: dict[int, list[dict]] = {}
+    for page in payload.get("pages") or []:
+        if not isinstance(page, dict) or type(page.get("page_idx")) is not int:
+            continue
+        items = page.get("items")
+        if isinstance(items, list):
+            result[int(page["page_idx"])] = [item for item in items if isinstance(item, dict)]
+    return result
+
+
+def _layout_plan_starts(
+    paper: Paper,
+    layout: segment.Layout,
+    starts: list[segment.Start],
+    blocks: list[dict],
+    *,
+    page_ids: set[int],
+    page_loader,
+) -> list[segment.Start]:
+    """Turn the planner's rough ``col/number/y`` into snapped located starts.
+
+    The planner is only a scout: its y is slightly low, it cannot see every
+    faint number, and its section title can be misread.  So we keep only starts
+    that do not duplicate an existing MinerU/vision start, snap them onto a real
+    text line, and leave the number (not the section text) as the card's label.
+    """
+    scheduled = _layout_plan_items(paper)
+    if not scheduled:
+        return starts
+    extra: list[segment.Start] = []
+    for page_idx in sorted(set(page_ids) & set(scheduled)):
+        items = sorted(scheduled[page_idx], key=lambda item: float(item.get("y") or 0))
+        if not items:
+            continue
+        if len(items) > max(60, len(starts) * 3):
+            logger.warning("layout plan for paper %s page %s has %s items; ignored", paper.pk, page_idx, len(items))
+            continue
+        splits = list(layout.splits.get(page_idx, []))
+        if not splits and any(int(item.get("col", 1)) == 2 for item in items):
+            # The planner saw two columns; MinerU may not have found the right
+            # one.  One center split is enough to crop the located card, but a
+            # single-column page must not be cut on a model hallucination.
+            if not blocks or segment._valid_split(page_idx, 500.0, blocks):
+                splits = [500.0]
+                layout.splits[page_idx] = splits
+                if blocks:
+                    layout.slots = segment._slots(paper.pages, blocks, layout.splits)
+        edges = [0.0, *splits, 1000.0]
+        for item in items:
+            try:
+                number = int(item.get("number") or 0)
+                planner_col = int(item.get("col") or 0)
+                y = float(item.get("y") or 0)
+            except (TypeError, ValueError):
+                continue
+            if number <= 0 or planner_col not in (1, 2):
+                continue
+            col = 1 if planner_col == 2 and len(splits) >= 1 else 0
+            if col >= len(edges) - 1:
+                col = 0
+            x = edges[col] + 5
+            # Measured bias: the model points 0–20‰ below the printed number.
+            y = min(1000.0, max(0.0, y - 18.0))
+            try:
+                if blocks:
+                    y = _snap_located_start(blocks, layout, page_idx, col, y)
+                else:
+                    image = page_loader(page_idx)
+                    row = int(y / 1000 * image.height)
+                    row = _snap_to_gap(image, row, max(12.0, image.height / 90.0))
+                    y = row / max(1, image.height) * 1000
+            except (OSError, ValueError, RuntimeError):
+                continue
+            same_column = [start for start in [*starts, *extra] if start.page == page_idx and start.col == col]
+            if any(abs(start.y - y) < 28 for start in same_column):
+                continue
+            if any(start.number == number and abs(start.y - y) < 140 for start in same_column):
+                continue
+            extra.append(
+                segment.Start(
+                    number=number,
+                    page=page_idx,
+                    x=x,
+                    y=y,
+                    seq=None,
+                    at_start=True,
+                    score=0.8,
+                    source="located",
+                    col=col,
+                )
+            )
+    return sorted([*starts, *extra], key=segment.Start.key)
+
+
+def _merge_layout_plan_starts(
+    paper: Paper,
+    layout: segment.Layout,
+    starts: list[segment.Start],
+    blocks: list[dict],
+    *,
+    page_ids: set[int],
+    page_loader,
+) -> list[segment.Start]:
+    return _layout_plan_starts(paper, layout, starts, blocks, page_ids=page_ids, page_loader=page_loader)
+
+
+def _layout_plan_total(paper: Paper) -> int:
+    return sum(len(items) for items in _layout_plan_items(paper).values())
 
 
 class _MineruAhead:
@@ -9440,9 +9703,14 @@ def _mineru_completeness(items: list[dict]) -> tuple[int | None, list]:
     return total, missing
 
 
-def _write_completeness(paper: Paper, items: list[dict], *, cards: int, supplemented: int) -> None:
+def _write_completeness(
+    paper: Paper, items: list[dict], *, cards: int, supplemented: int, planner_added: int = 0, planner_total: int = 0
+) -> None:
     revision = int((paper.processing_plan or {}).get("revision", 0))
     total, missing = _mineru_completeness(items)
+    if planner_total > (total or 0):
+        total = planner_total
+        missing = []
     if total is None:
         return
     payload = {
@@ -9450,6 +9718,7 @@ def _write_completeness(paper: Paper, items: list[dict], *, cards: int, suppleme
         "segmented": len(items),
         "cards": cards,
         "supplemented": supplemented,
+        "planner_added": planner_added,
         "missing_numbers": missing,
     }
     if cards < total:
@@ -9459,10 +9728,13 @@ def _write_completeness(paper: Paper, items: list[dict], *, cards: int, suppleme
             + (f"（{shown}）" if shown else "")
             + "；请从原卷补题或调整范围。"
         )
-    elif supplemented:
-        message = f"MinerU 补出 {supplemented} 道题（已标黄），请对照原卷核对题号和范围。"
     else:
-        message = ""
+        parts = []
+        if supplemented:
+            parts.append(f"MinerU 补出 {supplemented} 道题")
+        if planner_added:
+            parts.append(f"AI 切法补出 {planner_added} 道题")
+        message = ("；".join(parts) + "（已标黄），请对照原卷核对题号和范围。") if parts else ""
 
     def _write() -> None:
         with transaction.atomic():
@@ -9487,7 +9759,12 @@ def _write_completeness(paper: Paper, items: list[dict], *, cards: int, suppleme
 
 def _split_family_can_renumber(cards: list[Question]) -> bool:
     for card in cards:
-        if card.approved or card.edited or card.body_mode != "text" or card.processing_mode != "auto":
+        planner_card = FLAG_LAYOUT_PLAN in (card.flags or [])
+        if card.approved or card.edited:
+            return False
+        if card.body_mode != "text" and not planner_card:
+            return False
+        if card.processing_mode != "auto" and not planner_card:
             return False
         if (card.figure_review or {}).get("source") == "human":
             return False
@@ -9618,6 +9895,7 @@ def _create_mineru_supplement_cards(
     created: list[Question] = []
     existing_text = [card.stem for card in cards if card.stem]
     group_id = cards[0].group_id if cards else None
+    next_number = max([card.number for card in cards], default=0) + 1
     for index, item in enumerate(items):
         if index in used:
             continue
@@ -9640,7 +9918,7 @@ def _create_mineru_supplement_cards(
                 card = Question.objects.create(
                     paper_id=paper.pk,
                     group_id=group_id,
-                    number=0,
+                    number=next_number,
                     section=str(item.get("section") or "")[:120],
                     question_type=str(fields.get("question_type") or item.get("question_type") or "unknown"),
                     regions=deepcopy(regions),
@@ -9661,7 +9939,123 @@ def _create_mineru_supplement_cards(
             logger.exception("could not create MinerU supplement card for paper %s", paper.pk)
             continue
         created.append(card)
+        next_number += 1
         existing_text.append(card.stem)
+    return created
+
+
+def _regions_overlap(left: list[dict], right: list[dict]) -> bool:
+    for first in left or []:
+        if not isinstance(first, dict) or not isinstance(first.get("bbox"), list):
+            continue
+        for second in right or []:
+            if not isinstance(second, dict) or first.get("page_idx") != second.get("page_idx"):
+                continue
+            box = second.get("bbox")
+            if not isinstance(box, list) or len(box) != 4:
+                continue
+            ax0, ay0, ax1, ay1 = (float(v) for v in first["bbox"])
+            bx0, by0, bx1, by1 = (float(v) for v in box)
+            width = min(ax1, bx1) - max(ax0, bx0)
+            height = min(ay1, by1) - max(ay0, by0)
+            if width <= 1 or height <= 1:
+                continue
+            smaller = min(max(1.0, (ax1 - ax0) * (ay1 - ay0)), max(1.0, (bx1 - bx0) * (by1 - by0)))
+            if width * height / smaller >= 0.35:
+                # A shared fold strip must not make a left-panel card claim a
+                # right-panel question with the same printed number.
+                return True
+    return False
+
+
+def _card_claims_item(card: Question, item: dict) -> bool:
+    if _card_printed_number(card) != item.get("number"):
+        return False
+    card_section = str(card.section or "")
+    item_section = str(item.get("section") or "")
+    if card_section and item_section and card_section == item_section:
+        return True
+    if not _regions_overlap(card.regions or [], item.get("regions") or []):
+        return False
+    if _regions_cover_page(card.regions or []):
+        # A whole-page placeholder would otherwise swallow every same-numbered
+        # proposal; keep it as the existing card and let the user adjust range.
+        return True
+    return True
+
+
+def _create_layout_plan_cards(paper: Paper, cards: list[Question], blocks: list[dict]) -> list[Question]:
+    """Materialise planner-only questions that neither MinerU nor vision carded.
+
+    A planner card with MinerU text is seeded yellow.  One without any MinerU
+    block is created as an image-card with the proposed crop, so it is visible
+    and reviewable instead of silently missing; the teacher can read it later.
+    """
+    if not _layout_plan_items(paper) or not paper.pages:
+        return []
+    try:
+        layout, starts = segment.analyse(paper.pages, blocks)
+        page_ids = {int(page.get("page_idx", 0)) for page in paper.pages}
+        starts = _merge_layout_plan_starts(
+            paper, layout, starts, blocks, page_ids=page_ids, page_loader=PageStore(paper).load
+        )
+        desired = segment.build_questions(layout, starts, blocks)
+    except Exception:  # noqa: BLE001 - planner is advisory only
+        logger.exception("could not build planner cards for paper %s", paper.pk)
+        return []
+    group_id = cards[0].group_id if cards else None
+    created: list[Question] = []
+    next_number = max([card.number for card in cards], default=0) + 1
+    for item in desired:
+        if not item.get("regions") or _regions_cover_page(item.get("regions") or []):
+            continue
+        if any(_card_claims_item(card, item) for card in [*cards, *created]):
+            continue
+        text = _mineru_item_text(blocks, item)
+        fields: dict = {}
+        candidates: list[dict] = []
+        if text.strip():
+            try:
+                fields, candidates = _mineru_draft_fields(item, blocks)
+            except Exception:  # noqa: BLE001
+                logger.exception("could not build planner draft for paper %s", paper.pk)
+                continue
+            fields["flags"] = [*(fields.get("flags") or []), FLAG_LAYOUT_PLAN]
+        try:
+            with transaction.atomic():
+                card = Question.objects.create(
+                    paper_id=paper.pk,
+                    group_id=group_id,
+                    number=next_number,
+                    section=str(item.get("section") or "")[:120],
+                    question_type=str((fields or {}).get("question_type") or item.get("question_type") or "unknown"),
+                    regions=deepcopy(item.get("regions") or []),
+                    regions_auto=deepcopy(item.get("regions") or []),
+                    figure_candidates=candidates,
+                    start_source="split",
+                    source_kind=str(item.get("source_kind") or "unknown")[:16],
+                    source_anchor_seq=item.get("source_anchor_seq")
+                    if isinstance(item.get("source_anchor_seq"), int)
+                    else None,
+                    body_mode="text" if fields else "source_image",
+                    processing_mode="auto" if fields else "manual",
+                    read_a=(
+                        fields.get("read_a") if fields else {"engine": "layout_plan", "number_seen": item["number"]}
+                    ),
+                    state=Question.State.YELLOW,
+                    flags=(
+                        list(fields.get("flags") or [])
+                        if fields
+                        else [FLAG_LAYOUT_PLAN, "AI 切法找到题号，但 MinerU 没有这题的文字；请点“识读”或直接核对原图"]
+                    ),
+                )
+                if fields:
+                    _apply_reading_fields(card, fields)
+        except Exception:  # noqa: BLE001
+            logger.exception("could not create planner card for paper %s", paper.pk)
+            continue
+        created.append(card)
+        next_number += 1
     return created
 
 
@@ -9746,7 +10140,10 @@ def _assign_split_regions(
 
             if not question_layout.ordinary_deleted(paper).exists():
                 created = _create_mineru_supplement_cards(paper, cards, items, pairs, blocks)
-        all_cards = [*cards, *created]
+        created_planner: list[Question] = []
+        if paper.status == Paper.Status.READING and _layout_plan_items(paper):
+            created_planner = _create_layout_plan_cards(paper, [*cards, *created], blocks)
+        all_cards = [*cards, *created, *created_planner]
         _attach_split_figures(paper, all_cards, blocks, matched_items=matched_items)
         if len(all_cards) > 1:
             _renumber_split_family(paper, all_cards, items)
@@ -9755,6 +10152,8 @@ def _assign_split_regions(
             items,
             cards=len(all_cards),
             supplemented=sum(1 for card in all_cards if FLAG_MINERU_SUPPLEMENT in (card.flags or [])),
+            planner_added=sum(1 for card in all_cards if FLAG_LAYOUT_PLAN in (card.flags or [])),
+            planner_total=_layout_plan_total(paper),
         )
         return assigned
     finally:
@@ -9776,7 +10175,7 @@ def _supplement_single_card_paper(paper: Paper, ahead: _MineruAhead | None) -> b
         return False
     blocks = _cached_mineru_blocks(paper)
     if not blocks and ahead is not None:
-        blocks = ahead.wait(1.0, cancel_on_timeout=False)
+        blocks = ahead.blocks or None
     if not blocks:
         return False
     if len(_mineru_split_items(paper, blocks)) < 2:
@@ -9994,6 +10393,9 @@ def process_paper(paper: Paper) -> None:
     if demo.is_demo(paper):
         return
     run_revision = int((paper.processing_plan or {}).get("revision", 0))
+    layout_ahead = None
+    if paper.status in (Paper.Status.QUEUED, Paper.Status.PARSING, Paper.Status.SEGMENTING, Paper.Status.READING):
+        layout_ahead = _start_layout_plan_ahead(paper, run_revision)
     try:
         if (paper.processing_plan or {}).get("resume_split_mineru") == run_revision:
             _resume_split_mineru(paper, run_revision)
@@ -10011,6 +10413,7 @@ def process_paper(paper: Paper) -> None:
         if (paper.processing_plan or {}).get("scan_only") and paper.status == Paper.Status.READY:
             return
         if paper.status == Paper.Status.SEGMENTING:
+            _wait_layout_plan(paper, layout_ahead, run_revision)
             segment_paper(paper)
             paper.refresh_from_db()
             # 一张题卡都没有的卷子没有东西可识读，早点停下才不会在“待你终审”
@@ -10037,6 +10440,9 @@ def process_paper(paper: Paper) -> None:
                 if ahead is not None:
                     ahead.cancel()
                 return
+            if layout_ahead is not None:
+                _wait_layout_plan(paper, layout_ahead, run_revision)
+                paper.refresh_from_db()
             split_ranges_handled = False
             try:
                 split_ranges_handled = attach_mineru_split_regions(paper, ahead)
@@ -10058,6 +10464,8 @@ def process_paper(paper: Paper) -> None:
                 if ahead is not None:
                     ahead.cancel()
             _set_if_plan_current(paper, run_revision, status=Paper.Status.READY)
+            if layout_ahead is not None:
+                layout_ahead.cancel()
             from .models import FigureJob
 
             paper.refresh_from_db()

@@ -16,7 +16,7 @@ from django.test import Client, SimpleTestCase, TestCase, override_settings
 from PIL import Image, ImageDraw, ImageStat
 
 from . import cuts, mineru, photos, pipeline, readers
-from .models import Paper, Question, QuestionGroup
+from .models import Block, Paper, Question, QuestionGroup
 
 
 def jpeg_bytes(image: Image.Image) -> bytes:
@@ -877,6 +877,37 @@ class PhotoPaperTests(TestCase):
         self.assertEqual([card.number for card in cards], [1, 2])
         self.assertEqual(cards[1].stem, "第二道题")
         self.assertIn(pipeline.FLAG_MINERU_SUPPLEMENT, cards[1].flags)
+
+    def test_segment_paper_adds_a_planner_start_that_mineru_missed(self):
+        paper = self._vision_direct_paper("第一题")
+        plan = dict(paper.processing_plan)
+        plan["layout_plan"] = {"schema": 1, "pages": [{"page_idx": 0, "items": [{"col": 1, "number": 2, "y": 500}]}]}
+        paper.processing_plan = plan
+        paper.status = Paper.Status.SEGMENTING
+        paper.save(update_fields=["processing_plan", "status", "updated_at"])
+        Block.objects.create(paper=paper, seq=0, type="text", page_idx=0, bbox=[50, 100, 900, 200], text="1. 第一题")
+        Block.objects.create(paper=paper, seq=1, type="text", page_idx=0, bbox=[50, 400, 900, 500], text="2. 第二题")
+        pipeline.segment_paper(paper)
+        cards = list(paper.questions.filter(deleted_at__isnull=True).order_by("number", "id"))
+        self.assertEqual([card.number for card in cards], [1, 2])
+        self.assertEqual(cards[1].stem, "第二题")
+
+    def test_layout_plan_thread_returns_structure_only(self):
+        paper = self._vision_direct_paper("占位")
+        engine = SimpleNamespace(provider="mock", model="mock-vl")
+        proposal = [{"col": 1, "section": "一、填空题", "number": 1, "y": 120}]
+        with (
+            mock.patch.object(pipeline.readers, "strong_engine", return_value=engine),
+            mock.patch.object(pipeline.readers, "plan_cut_layout", return_value=proposal) as planner,
+        ):
+            ahead = pipeline._LayoutPlanAhead(paper, int(paper.processing_plan["revision"]))
+            ahead.start()
+            plan = ahead.wait(10)
+        self.assertIsNotNone(plan)
+        self.assertEqual(plan["pages"][0]["items"], proposal)
+        self.assertEqual(planner.call_count, 1)
+        self.assertNotIn("stem", plan["pages"][0]["items"][0])
+        self.assertNotIn("options", plan["pages"][0]["items"][0])
 
     def test_resegment_preview_reads_cached_mineru_without_block_rows(self):
         paper = self._vision_direct_paper("第一道题")

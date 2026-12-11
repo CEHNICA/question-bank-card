@@ -7,6 +7,7 @@
 from __future__ import annotations
 
 import contextvars
+import json
 import os
 import random
 import re
@@ -642,6 +643,57 @@ def locate_prompt(number: int) -> str:
         f'这张图里有几道印刷题目。请找出第 {number} 题的印刷题号（"{number}."）所在的横带编号。'
         "手写的数字不算。\n只输出一行：【刻度】编号。找不到就输出：【刻度】无"
     )
+
+
+LAYOUT_PLAN_PROMPT = (
+    "这是一页试卷照片，可能分左右两栏。请按阅读顺序（先左栏自上而下，再右栏自上而下）"
+    "列出页面上所有印刷题目，手写不算。只回位置和结构，不要抄题干、选项或答案。"
+    '只输出一个 JSON 数组，每项格式 {"col": 1或2(1左2右), "section": 大题标题原文, '
+    '"number": 印刷题号整数, "y": 题号上边缘在整页高度的千分比(0-1000整数)}。'
+    "找不到印刷题号的题不要列。不要输出 JSON 以外的任何文字。"
+)
+
+
+def parse_cut_layout(raw: object) -> list[dict]:
+    """Parse the layout planner's JSON; invalid rows are dropped, never guessed."""
+    text = re.sub(r"think.*?</think>", "", str(raw or ""), flags=re.S)
+    text = re.sub(r"^```[a-zA-Z]*\s*|\s*```$", "", text.strip())
+    text = re.sub(r"^.*?(\[|\{)", r"\1", text, count=1, flags=re.S)
+    start, end = text.find("["), text.rfind("]")
+    if start < 0 or end <= start:
+        return []
+    try:
+        data = json.loads(text[start : end + 1])
+    except (ValueError, TypeError):
+        return []
+    if isinstance(data, dict):
+        data = data.get("items") or data.get("questions") or []
+    if not isinstance(data, list):
+        return []
+    found: list[dict] = []
+    seen: set[tuple[int, int, int]] = set()
+    for entry in data:
+        if not isinstance(entry, dict):
+            continue
+        try:
+            col = int(entry.get("col"))
+            number = int(entry.get("number"))
+            y = float(entry.get("y"))
+        except (TypeError, ValueError):
+            continue
+        if col not in (1, 2) or number <= 0 or not 0 <= y <= 1000:
+            continue
+        key = (col, number, round(y / 20))
+        if key in seen:
+            continue
+        seen.add(key)
+        found.append({"col": col, "number": number, "y": round(y, 1), "section": str(entry.get("section") or "")[:120]})
+    return found[:200]
+
+
+def plan_cut_layout(engine: Engine, image_url: str, max_tokens: int = 2500) -> list[dict]:
+    """Whole page in, a small structure-only cut plan out."""
+    return parse_cut_layout(chat(engine, LAYOUT_PLAN_PROMPT, [image_url], max_tokens=max_tokens))
 
 
 # ---------------------------------------------------------------- 解析
