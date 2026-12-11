@@ -10395,7 +10395,8 @@ def process_paper(paper: Paper) -> None:
     run_revision = int((paper.processing_plan or {}).get("revision", 0))
     layout_ahead = None
     if paper.status in (Paper.Status.QUEUED, Paper.Status.PARSING, Paper.Status.SEGMENTING, Paper.Status.READING):
-        layout_ahead = _start_layout_plan_ahead(paper, run_revision)
+        if (paper.processing_plan or {}).get("resume_split_mineru") != run_revision:
+            layout_ahead = _start_layout_plan_ahead(paper, run_revision)
     try:
         if (paper.processing_plan or {}).get("resume_split_mineru") == run_revision:
             _resume_split_mineru(paper, run_revision)
