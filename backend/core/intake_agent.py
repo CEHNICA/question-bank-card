@@ -643,6 +643,22 @@ def _local_page_cards(paper, blocks, plan, idx):
         return None
     if len(cards) != len(items):
         return None
+    # Accuracy guardrails: the shortcut makes MinerU the only witness, so
+    # bail to vision when its text looks garbled or figures went unassigned.
+    if any("�" in str(card.get("stem") or "") for card in cards):
+        return None
+    figure_blocks = [
+        b
+        for b in blocks
+        if b.get("type") in segment.FIGURE_TYPES
+        and b.get("bbox")
+        and b["page_idx"] == idx
+        and any(segment.center_in_regions(idx, b["bbox"], [r]) for c in cards for r in c.get("regions", []))
+    ]
+    if figure_blocks and not any(card.get("figures") for card in cards):
+        return None
+    if any("如图" in str(card.get("stem") or "") and not card.get("figures") for card in cards):
+        return None
     return cards, [f"第 {idx + 1} 页直接采用 MinerU 版面块建卡（未调用看图模型），请核对公式。"]
 
 

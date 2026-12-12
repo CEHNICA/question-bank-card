@@ -267,6 +267,13 @@ class IntakeAgentTests(TestCase):
         cards, _notes = result
         self.assertTrue(cards)
         self.assertTrue(any("Calculate" in c["stem"] for c in cards))
+        # Garbled MinerU text must fall back to vision, not ship as-is.
+        garbled = [dict(b) for b in blocks]
+        for block in garbled:
+            if block.get("text"):
+                block["text"] = "�" + block["text"]
+                break
+        self.assertIsNone(agent._local_page_cards(self.paper, garbled, plan, 0))
 
     def test_manual_change_before_commit(self):
         def change(*args, **kwargs):
