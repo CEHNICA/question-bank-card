@@ -638,6 +638,9 @@ body.library-basket-has-items:not(.library-basket-open):not(.library-basket-seen
 .library-card.compact .paper { padding-top: 10px; padding-bottom: 8px; }
 .library-card.compact .qb-figures { justify-content: flex-start; margin: 10px 0 0; }
 .library-card.compact .qb-figures img { max-height: 108px; max-width: 200px; width: auto; object-fit: contain; }
+.library-card.compact .qb-figure-row-group { display: flex; flex-wrap: wrap; gap: 8px; width: auto; margin-inline: 0; align-items: flex-end; }
+.library-card.compact .qb-figure-row-group > .qb-figure { display: flex; width: auto; grid-row: auto; }
+.library-card.compact .qb-figure-row-group .qb-figure img { width: auto; max-height: 108px; max-width: 200px; }
 .library-card.compact .qb-question-image img { max-height: 220px; width: auto; object-position: left top; }
 .library-preview-note { font: 12px/1.5 var(--ui-font); color: var(--muted); margin: 9px 0 0; }
 .library-card-actions { border-radius: 0 0 var(--radius-lg) var(--radius-lg); }
@@ -856,6 +859,58 @@ body.library-basket-has-items:not(.library-basket-open):not(.library-basket-seen
    滑块和毫米数是同一个数的两种看法，拖滑块时毫米数跟着走，直接填毫米数时滑块也跟着走。 */
 .print-figure-box { grid-column: 1 / -1; margin-top: 14px; padding-top: 12px; border-top: 1px dashed var(--line); }
 .print-figure-box .print-field, .print-figure-box .print-options-note { grid-column: 1 / -1; }
+.print-figure-head { display: flex; align-items: center; justify-content: space-between; gap: 8px; margin-bottom: 8px; }
+.print-figure-head .print-field-title { margin: 0; }
+.print-figure-reset-all { padding: 2px 8px; font-size: 12px; min-height: 24px; }
+.print-figure-layout-card {
+  display: grid;
+  gap: 8px;
+  padding: 9px 10px;
+  margin-bottom: 10px;
+  border: 1px solid #e4e9e6;
+  border-radius: 9px;
+  background: #f9fbfa;
+}
+.print-figure-layout-card .print-field { margin: 0; font-size: 12.5px; }
+.print-figure-layout-card select { width: 100%; min-width: 0; font-size: 12.5px; }
+.print-figure-seg {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 3px;
+  padding: 2px;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  background: #eff3f1;
+}
+.print-figure-seg button {
+  appearance: none;
+  border: 0;
+  border-radius: 6px;
+  padding: 5px 4px;
+  background: transparent;
+  color: var(--ink-2, #46554d);
+  font: inherit;
+  font-size: 12px;
+  font-weight: 500;
+  cursor: pointer;
+  white-space: nowrap;
+}
+.print-figure-seg button[aria-pressed="true"] {
+  background: #fff;
+  color: var(--accent, #1f6b5f);
+  font-weight: 650;
+  box-shadow: 0 1px 2px rgba(15, 23, 42, .08);
+}
+.print-figure-seg button:disabled { opacity: .55; cursor: not-allowed; }
+.print-figure-quick {
+  display: grid;
+  gap: 6px;
+  padding-top: 6px;
+  margin-top: 4px;
+  border-top: 1px dashed var(--line);
+}
+.print-figure-quick-title { font-size: 11.5px; font-weight: 600; color: var(--muted); }
+.print-figure-quick select { width: 100%; min-width: 0; font-size: 12px; padding: 4px 6px; border: 1px solid var(--line); border-radius: 6px; background: #fff; }
 .print-field-title { margin: 0 0 8px; font-size: 13px; font-weight: 600; }
 .print-figure-list { grid-column: 1 / -1; display: grid; gap: 12px; margin-bottom: 10px; }
 .print-figure-row { display: grid; gap: 4px; }
@@ -927,6 +982,25 @@ body.library-basket-has-items:not(.library-basket-open):not(.library-basket-seen
 .print-flow .print-answer-row, .exam-page .print-answer-row,
 .print-flow .qb-analysis, .exam-page .qb-analysis { line-height: 1.35; }
 .print-flow .qb-figure img, .exam-page .qb-figure img { max-width: 100%; max-height: none; height: auto; }
+.print-flow .qb-figure-row-group, .exam-page .qb-figure-row-group {
+  display: grid;
+  grid-auto-flow: column;
+  grid-template-columns: none !important;
+  grid-auto-columns: max-content;
+  column-gap: 14px;
+  row-gap: 3px;
+  width: auto;
+  max-width: 100%;
+  flex: 0 0 auto;
+  margin-inline: 0;
+}
+.print-flow .qb-figure-row-group > .qb-figure, .exam-page .qb-figure-row-group > .qb-figure { width: auto; }
+.print-flow .qb-figure-row-group .qb-figure img, .exam-page .qb-figure-row-group .qb-figure img {
+  width: auto;
+  max-width: 100%;
+  max-height: none;
+}
+.print-flow .qb-stem-cont, .exam-page .qb-stem-cont { margin-top: .25em; }
 .print-flow .katex, .print-flow .katex-html, .print-flow .qb-math-display-group { white-space: normal; }
 /* 卷子上的表格：格子必须能换行。
    卡片预览保持 nowrap（能横向拖着看），但纸上没有横向拖动：一张宽表把
@@ -983,6 +1057,12 @@ body.library-basket-has-items:not(.library-basket-open):not(.library-basket-seen
 .print-space-presets button { min-width: 0; min-height: 30px; padding: 2px 2px; font-size: 12px; }
 .print-space-presets button[aria-pressed="true"] { border-color: var(--accent); color: var(--accent); background: #eef6f1; font-weight: 600; }
 .print-question-tools .print-full { grid-column: 1 / -1; width: 100%; }
+.print-question-tools .print-figure-quick { grid-column: 1 / -1; width: 100%; }
+.print-question-tools .print-figure-quick-head { display: flex; align-items: center; justify-content: space-between; gap: 6px; }
+.print-question-tools .print-figure-quick-reset { min-width: 0; min-height: 22px; padding: 1px 6px; border: 0; background: transparent; color: var(--accent); font-size: 11px; }
+.print-question-tools .print-figure-quick-reset:hover:not(:disabled) { border-color: transparent; text-decoration: underline; }
+.print-question-tools .print-figure-seg button { min-width: 0; min-height: 28px; padding: 3px 2px; border: 0; border-radius: 6px; background: transparent; color: var(--ink-2, #46554d); font-size: 11.5px; }
+.print-question-tools .print-figure-seg button[aria-pressed="true"] { background: #fff; color: var(--accent, #1f6b5f); font-weight: 650; box-shadow: 0 1px 2px rgba(15, 23, 42, .08); }
 .print-space-hint { margin: 0; font-size: 11px; line-height: 1.45; color: #6b7a72; }
 .print-space-hint[data-tone="warn"] { color: #a8621c; }
 .print-question.qb-question { font-size: var(--exam-font-size, 12pt); color: #111; }

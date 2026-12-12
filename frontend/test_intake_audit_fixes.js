@@ -53,6 +53,9 @@ function makeFakeElement(tag = "div") {
       if (!listeners.has(type)) listeners.set(type, []);
       listeners.get(type).push(fn);
     },
+    click() {
+      (listeners.get("click") || []).forEach((fn) => fn({ preventDefault() {}, stopPropagation() {} }));
+    },
     append(...items) {
       for (const item of items) {
         if (item && typeof item === "object") item.parentElement = node;
@@ -248,6 +251,175 @@ test("renderEntryChapterNav uses isDone and expandCompactCardSynchronously expan
   assert.equal(stopped, 1);
   assert.equal(watched, 1);
   assert.equal(parent.children[0], expandedCard);
+});
+
+test("MinerU witness and the doubt filter only use concrete doubts", () => {
+  const source = sliceBetween(appSource, "  function aiReadLooksComplete(", "  function splitBatchWarningCount(");
+  const ctx = { figureBlocksApproval: () => false, typeBlocksApproval: () => false };
+  vm.runInNewContext(source, ctx);
+  assert.equal(ctx.mineruWitness({ reads: { c: { witness: "题", agrees: true } } }).state, "agree");
+  assert.equal(ctx.mineruWitness({ reads: { c: { witness: "题", objections: [{ reading: "甲" }] } } }).state, "diff");
+  assert.equal(ctx.mineruWitness({ reads: { c: { witness: "题" } } }).state, "unknown");
+  assert.equal(ctx.mineruWitness({ reads: { c: {} } }).state, "missing");
+  const base = {
+    body_mode: "text",
+    state: "yellow",
+    stem: "题",
+    question_type: "fill_blank",
+    options: {},
+    reads: { a: {} },
+    error: "",
+  };
+  assert.equal(ctx.needsDoubt(base), false);
+  assert.equal(
+    ctx.needsDoubt({ ...base, reads: { a: {}, c: { witness: "题", agrees: true } } }),
+    false
+  );
+  assert.equal(
+    ctx.needsDoubt({ ...base, reads: { a: {}, c: { witness: "题", objections: [{ reading: "甲" }] } } }),
+    true
+  );
+  assert.equal(ctx.needsDoubt({ ...base, reads: { a: { error: "读取失败" } } }), true);
+  assert.equal(ctx.needsDoubt({ ...base, stem: "" }), true);
+  assert.equal(ctx.needsDoubt({ ...base, flags: ["未取得 MinerU 单题范围，无法按原卷整页裁切"] }), true);
+  assert.equal(ctx.needsDoubt({ ...base, flags: ["原题卡范围按 MinerU 版面切到本题；题号没有完全对上"] }), false);
+  assert.equal(ctx.needsDoubt({ ...base, doubt_recheck: { status: "queued" } }), true);
+  assert.equal(ctx.needsDoubt({ ...base, doubt_recheck: { status: "running" } }), true);
+  assert.equal(ctx.needsDoubt({ ...base, doubt_recheck: { status: "diff" } }), true);
+  assert.equal(ctx.needsDoubt({ ...base, doubt_recheck: { status: "incomplete" } }), true);
+  assert.equal(ctx.needsDoubt({ ...base, doubt_recheck: { status: "failed" } }), true);
+  assert.equal(ctx.needsDoubt({ ...base, doubt_recheck: { status: "cancelled" } }), true);
+  assert.equal(ctx.needsDoubt({ ...base, doubt_recheck: { status: "confirmed" } }), false);
+  assert.equal(ctx.needsDoubt({ ...base, doubt_recheck: { status: "corrected" } }), false);
+  assert.equal(
+    ctx.aiReadLooksComplete({ ...base, reads: { a: { error: "读取失败" } }, doubt_recheck: { status: "confirmed" } }),
+    true
+  );
+  assert.equal(
+    ctx.needsDoubt({ ...base, reads: { a: { error: "读取失败" } }, doubt_recheck: { status: "confirmed" } }),
+    false
+  );
+});
+
+test("read history says whether the enlarged recheck used the same or another model", () => {
+  const source = sliceBetween(appSource, "  function readsNode(", "  function toggleReadsNear(");
+  const el = (tag, cls, text) => {
+    const node = makeFakeElement(tag);
+    node.className = cls || "";
+    if (text !== undefined) node.textContent = String(text);
+    return node;
+  };
+  const ctx = { el, R: { renderLiteral() {} }, OPTION_KEYS: ["A", "B"] };
+  vm.runInNewContext(`${source}\nfunction runReads(q) { return readsNode(q); }`, ctx);
+  const labelsFor = (mode) => {
+    const q = {
+      id: 1,
+      reads: { a: { stem: "首次" }, b: { stem: "复核", recheck: true, mode, engine: "same-model" } },
+      doubt_recheck: { status: "confirmed" },
+    };
+    return ctx.runReads(q).children.map((item) => item.children[0]?.textContent || "");
+  };
+  assert.ok(labelsFor("same_model").some((label) => label.includes("放大复核（同模型）")));
+  assert.ok(labelsFor("cross_model").some((label) => label.includes("放大复核（换模型）")));
+});
+
+test("batch split warnings collapse to one paper-level notice", () => {
+  const source = sliceBetween(appSource, "  const BATCH_SPLIT_FLAG_PREFIXES = [", "  function pendingFigureFlagItem(");
+  const flags = [
+    "自动拆分，请核对：这张卡是从一张多题截图里拆出来的",
+    "原题卡范围按 MinerU 版面切到本题；题号没有完全对上",
+  ];
+  const q1 = {
+    approved: false,
+    state: "yellow",
+    body_mode: "text",
+    question_type: "single_choice",
+    options: { A: "1" },
+    stem: "已知……",
+    reads: { a: {} },
+    flags,
+  };
+  const q2 = {
+    approved: false,
+    state: "yellow",
+    body_mode: "text",
+    question_type: "single_choice",
+    options: {},
+    stem: "",
+    reads: { a: {} },
+    flags: [flags[0]],
+  };
+  const ctx = {
+    state: { questions: [q1, q2] },
+    isApproved: (q) => Boolean(q?.approved),
+    figureReview: () => null,
+    typeBlocksApproval: () => false,
+    FIGURE_REVIEW_BLOCKS: new Set(),
+    TYPE_REMINDER: /^题目没有定类型/,
+  };
+  vm.runInNewContext(source, ctx);
+  assert.equal(ctx.questionFlags(q1).length, 0, "AI 已读完整的卡不再显示自动拆分提示");
+  assert.equal(ctx.questionFlags(q1, { inViewer: true }).length, 0, "全屏看单题时，AI 已读完整的卡也不再重复");
+  assert.equal(ctx.questionFlags(q2).length, 0, "未读完整的卡由卷面提示统一说明");
+  assert.equal(ctx.questionFlags(q2, { inViewer: true }).length, q2.flags.length, "全屏查看未读完整的卡仍保留提示");
+
+  const noticeSource = sliceBetween(appSource, "  function renderSplitBatchNotice() {", "  function renderActiveStatusClock() {");
+  const notice = { hidden: true };
+  const text = { textContent: "" };
+  let count = 2;
+  const noticeCtx = {
+    $: (id) => (id === "splitBatchNotice" ? notice : id === "splitBatchNoticeText" ? text : null),
+    splitBatchWarningCount: () => count,
+    splitRangePending: () => false,
+  };
+  vm.runInNewContext(noticeSource, noticeCtx);
+  noticeCtx.renderSplitBatchNotice();
+  assert.equal(notice.hidden, false);
+  assert.match(text.textContent, /2 张/);
+  assert.match(text.textContent, /还没读到完整题文/);
+  count = 0;
+  noticeCtx.renderSplitBatchNotice();
+  assert.equal(notice.hidden, true);
+});
+
+test("split canvas fullscreen button expands the original pane and toggles back", () => {
+  const nodes = {
+    paperWorkspace: makeFakeElement("div"),
+    intakeSplitPane: makeFakeElement("section"),
+    splitCanvasToggle: makeFakeElement("button"),
+    splitCanvasStage: makeFakeElement("div"),
+    splitPageIndicator: makeFakeElement("span"),
+    splitPagePrev: makeFakeElement("button"),
+    splitPageNext: makeFakeElement("button"),
+    splitZoomLabel: makeFakeElement("span"),
+    splitOpenCutDialog: makeFakeElement("button"),
+    splitBoxesToggle: makeFakeElement("button"),
+    splitFullscreen: makeFakeElement("button"),
+    splitFullscreenLabel: makeFakeElement("span"),
+  };
+  const paper = { id: "paper-1", name: "试卷", pages_version: "v1", pages: [{ page_idx: 0 }] };
+  const questions = [{ id: 1, number: 1, state: "green", regions: [{ page_idx: 0, bbox: [100, 100, 900, 300] }] }];
+  const controller = splitCanvasModule.createController({
+    $: (id) => nodes[id] || null,
+    el: (tag, cls, text) => {
+      const n = makeFakeElement(tag);
+      if (cls) cls.split(/\s+/).filter(Boolean).forEach((c) => n.classList.add(c));
+      if (text !== undefined) n.textContent = text;
+      return n;
+    },
+    getPaper: () => paper,
+    getQuestions: () => questions,
+    getCurrentId: () => 1,
+  });
+
+  controller.bindEvents();
+  nodes.splitFullscreen.click();
+  assert.equal(nodes.intakeSplitPane.classList.contains("split-canvas-fullscreen"), true);
+  assert.equal(nodes.splitFullscreenLabel.textContent, "退出全屏");
+
+  nodes.splitFullscreen.click();
+  assert.equal(nodes.intakeSplitPane.classList.contains("split-canvas-fullscreen"), false);
+  assert.equal(nodes.splitFullscreenLabel.textContent, "全屏");
 });
 
 test("intake-split-canvas reuses sheet & image DOM across same page selection changes", () => {

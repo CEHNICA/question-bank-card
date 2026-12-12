@@ -990,11 +990,25 @@ class PipelineTests(TestCase):
         )
 
     def test_printed_figure_without_text_reference_is_a_review_conflict(self):
-        result, _, _ = self.read_policy_card("求阴影部分的面积。", figure_role="1=题干")
+        result, _, _ = self.read_policy_card("已知三角形 ABC 中 AB=5，AC=6，求 BC 的取值范围。", figure_role="1=题干")
         self.assertEqual([figure["slot"] for figure in result["figures"]], ["stem"])
         self.assertEqual(result["state"], Question.State.YELLOW)
         self.assertEqual(result["figure_review"]["status"], "conflict")
         self.assertEqual(result["figure_review"]["source"], "automatic")
+
+    def test_bound_visual_cue_accepts_attached_figure_without_demanding_one_when_absent(self):
+        # 仅在已实际挂图时认可“阴影部分/蓝色面积”等视觉指代，绝不给无图纯文字题误报漏图。
+        self.assertEqual(figure_policy.cue_matches("求阴影部分的面积。", {}), [])
+        self.assertEqual(figure_policy.cue_matches("AB=AC，CD=15，EC=10，求蓝色面积？", {}), [])
+        for stem in (
+            "求阴影部分的面积。",
+            "AB=AC，CD=15，EC=10，求蓝色面积？",
+            "数一数，一共有多少个三角形？",
+            "已知大正方形边长 10，求涂色部分周长。",
+        ):
+            with self.subTest(stem=stem):
+                result, _, _ = self.read_policy_card(stem, figure_role="1=题干")
+                self.assertEqual(result["figure_review"]["status"], "ok")
 
     def test_missing_checker_key_does_not_affect_primary_reading(self):
         primary = readers.Engine("minimax", readers.MINIMAX_MODEL)

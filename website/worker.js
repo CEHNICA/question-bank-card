@@ -415,7 +415,8 @@ async function tryPan123Redirect(request, env, ctx, target, release, asset) {
   const url = new URL(request.url);
   const source = (url.searchParams.get("source") || "").trim().toLowerCase();
   const country = request.cf?.country || "";
-  if (!shouldPreferPan123(config, { source, country })) return null;
+  const userAgent = request.headers.get("User-Agent") || "";
+  if (!shouldPreferPan123(config, { source, country, userAgent })) return null;
   const explicitCn = source === "cn" || source === "123" || source === "123pan";
 
   const signed = buildPan123DirectUrl({
@@ -440,7 +441,7 @@ async function tryPan123Redirect(request, env, ctx, target, release, asset) {
     headers: {
       Location: signed.url,
       "Cache-Control": "no-store",
-      Vary: "CF-IPCountry",
+      Vary: "CF-IPCountry, User-Agent",
       "Referrer-Policy": "strict-origin-when-cross-origin",
       "X-TiYouJu-Cache": "pan123-redirect",
       "X-TiYouJu-Source": "pan123",
@@ -494,6 +495,9 @@ async function handleDownload(request, env, ctx, target) {
         "Cache-Control": `public, max-age=${BINARY_CACHE_TTL_SECONDS}`,
         "X-TiYouJu-Cache": "r2-hit",
       });
+      if (PAN123_TARGETS.has(target)) {
+        headers.set("Vary", "CF-IPCountry, User-Agent");
+      }
 
       if (isHead) {
         const meta = await env.RELEASES.head(r2Key);

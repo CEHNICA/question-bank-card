@@ -38,7 +38,7 @@
     title: "练习",
     token: 0,
     // 预览里逐题调整的结果。父页面是权威持有者，这里先改先看，再回传。
-    overrides: { option_overrides: {}, answer_space_overrides: {}, question_breaks: [] },
+    overrides: { option_overrides: {}, answer_space_overrides: {}, figure_overrides: {}, question_breaks: [] },
     // 展开着的「调整」面板：重排版后要还开着，不然改一个数面板就自己合上了。
     openTools: new Set(),
     // 被系统夹过的提示（解答题留白下限），跨重排版保留。
@@ -61,6 +61,7 @@
     return {
       option_overrides: Object.assign({}, overrides.option_overrides || {}),
       answer_space_overrides: Object.assign({}, overrides.answer_space_overrides || {}),
+      figure_overrides: Object.assign({}, overrides.figure_overrides || {}),
       question_breaks: Array.isArray(overrides.question_breaks) ? overrides.question_breaks.slice() : []
     };
   }
@@ -72,6 +73,7 @@
     return Object.assign({}, base, {
       option_overrides: Object.assign({}, base.option_overrides || {}, mine.option_overrides),
       answer_space_overrides: Object.assign({}, base.answer_space_overrides || {}, mine.answer_space_overrides),
+      figure_overrides: Object.assign({}, base.figure_overrides || {}, mine.figure_overrides),
       question_breaks: Array.from(new Set([...(base.question_breaks || []), ...mine.question_breaks]))
     });
   }
@@ -239,7 +241,120 @@
       render();
     });
 
+    const stemFigures = (item.content && item.content.body_mode) === "source_image"
+      ? []
+      : figures.filter(figure => figure && figure.slot === "stem");
+    let figurePanel = null;
+    if (stemFigures.length) {
+      figurePanel = node("div", "print-figure-quick");
+      const curSetting = Object.assign({}, (options.figure_overrides && options.figure_overrides[item.id]) || {});
+      const updateFig = (mutate) => {
+        const next = mutate(Object.assign({}, state.overrides.figure_overrides[item.id] || {}));
+        if (next && Object.keys(next).length) state.overrides.figure_overrides[item.id] = next;
+        else delete state.overrides.figure_overrides[item.id];
+        pushOverrides();
+        render();
+      };
+      const head = node("div", "print-figure-quick-head");
+      head.append(node("span", "print-figure-quick-title", "配图排布（仅本卷）"));
+      if (Object.keys(curSetting).length) {
+        const resetBtn = node("button", "print-figure-quick-reset", "恢复原样");
+        resetBtn.type = "button";
+        resetBtn.addEventListener("click", () => updateFig(() => ({})));
+        head.append(resetBtn);
+      }
+      figurePanel.append(head);
+
+      const anchorSel = node("select");
+      anchorSel.setAttribute("aria-label", `第 ${number} 题插图位置`);
+      const distinctAnchors = new Set(
+        stemFigures
+          .filter(f => typeof f.anchor === "string" && f.anchor.trim() && f.anchor_host !== "analysis")
+          .map(f => f.anchor.trim())
+      );
+      const choices = typeof QB?.stemParagraphAnchors === "function"
+        ? QB.stemParagraphAnchors(String((item.content && item.content.stem) || ""))
+        : [];
+      const hasAnchor = typeof curSetting.anchor === "string";
+      const curAnchorVal = hasAnchor ? curSetting.anchor : "__inherit__";
+      const inheritLabel = distinctAnchors.size > 1
+        ? "位置：跟随原题（多处段间）"
+        : distinctAnchors.size === 1
+          ? "位置：跟随原题（段间）"
+          : "位置：跟随原题（末尾）";
+      [
+        ["__inherit__", inheritLabel],
+        ["", "位置：统一放题干末尾"],
+        ...choices.map(c => [c.anchor, `第 ${c.index + 1} 段后：${c.preview}`])
+      ].forEach(([val, text]) => {
+        const opt = node("option", "", text);
+        opt.value = val;
+        anchorSel.append(opt);
+      });
+      if (hasAnchor && curAnchorVal && !choices.some(c => c.anchor === curAnchorVal)) {
+        const custom = node("option", "", `当前段位：${curAnchorVal.slice(-16)}`);
+        custom.value = curAnchorVal;
+        anchorSel.append(custom);
+      }
+      anchorSel.value = curAnchorVal;
+      anchorSel.addEventListener("change", () => {
+        const val = anchorSel.value;
+        updateFig(setting => {
+          if (val === "__inherit__") { delete setting.anchor; return setting; }
+          setting.anchor = val;
+          return setting;
+        });
+      });
+      figurePanel.append(anchorSel);
+
+      if (stemFigures.length >= 2) {
+        const seg = node("div", "print-figure-seg");
+        seg.setAttribute("role", "group");
+        seg.setAttribute("aria-label", `第 ${number} 题多图排布`);
+        const activeMode = curSetting.same_row === true ? "row" : curSetting.same_row === false ? "wrap" : "inherit";
+        const origGrouped = stemFigures.some(f => typeof f.row_group === "string" && f.row_group.trim());
+        [
+          ["inherit", "默认"],
+          ["row", "同行一行"],
+          ["wrap", "自然折行"]
+        ].forEach(([mode, text]) => {
+          const btn = node("button", "", text);
+          btn.type = "button";
+          if (mode === "inherit") btn.title = origGrouped ? "沿用原题库（当前已设为同行横排）" : "沿用原题库默认排布";
+          btn.setAttribute("aria-pressed", String(mode === activeMode));
+          btn.addEventListener("click", () => {
+            updateFig(setting => {
+              if (mode === "inherit") delete setting.same_row;
+              else setting.same_row = mode === "row";
+              return setting;
+            });
+          });
+          seg.append(btn);
+        });
+        figurePanel.append(seg);
+      }
+
+      const alignSel = node("select");
+      alignSel.setAttribute("aria-label", `第 ${number} 题配图对齐`);
+      [["", "对齐：跟随全卷"], ["right", "对齐：靠右"], ["center", "对齐：居中"], ["left", "对齐：靠左"]].forEach(([val, text]) => {
+        const opt = node("option", "", text);
+        opt.value = val;
+        alignSel.append(opt);
+      });
+      alignSel.value = curSetting.align || "";
+      alignSel.addEventListener("change", () => {
+        const val = alignSel.value;
+        updateFig(setting => {
+          if (val) setting.align = val;
+          else delete setting.align;
+          return setting;
+        });
+      });
+      figurePanel.append(alignSel);
+    }
+
     actions.append(layout, space, pageBreak);
+    if (figurePanel) actions.append(figurePanel);
     tools.append(actions);
     // 改完重排版，面板别自己合上。
     if (state.openTools.has(item.id)) tools.open = true;
@@ -255,6 +370,7 @@
       type: CHANNEL_OVERRIDES,
       option_overrides: state.overrides.option_overrides,
       answer_space_overrides: state.overrides.answer_space_overrides,
+      figure_overrides: state.overrides.figure_overrides,
       question_breaks: state.overrides.question_breaks
     });
   }
@@ -336,7 +452,11 @@
         number += 1;
         if (options.document !== "answers") {
           const block = node("div", "print-question");
-          QB.renderQuestion(block, item.content, { number, showAnswer: "none", floatStemFigures: false });
+          const figOverride = options.figure_overrides && options.figure_overrides[item.id];
+          const printContent = figOverride && typeof QB.applyFigureLayoutOverrides === "function" && (!item.content || item.content.body_mode !== "source_image")
+            ? Object.assign({}, item.content, { figures: QB.applyFigureLayoutOverrides((item.content && item.content.figures) || [], figOverride) })
+            : item.content;
+          QB.renderQuestion(block, printContent, { number, showAnswer: "none", floatStemFigures: false });
           const scorePrefix = window.ExamExport?.questionScorePrefix
             ? window.ExamExport.questionScorePrefix(item, group, options)
             : "";

@@ -37,7 +37,9 @@ from . import (
     continue_ai_cut,
     credential_settings,
     cut_guard,
+    db_retry,
     demo,
+    doubt_recheck,
     features,
     figure_ink,
     figure_jobs,
@@ -101,7 +103,9 @@ from .pipeline import (
     FLAG_SPLIT_RANGE_PENDING,
     TEXT_DRAFT_FLAGS,
     PageStore,
+    can_resume_split_mineru,
     check_spots,
+    has_mineru_source,
     paper_dir,
     preview_resegment,
     promote_saved_readings,
@@ -466,7 +470,90 @@ def _processing_json(paper: Paper) -> dict | None:
             if span > 0:
                 pace = span / (finished["count"] - 1)
                 progress["eta_seconds"] = int(min(24 * 3600, remaining * pace))
+    if paper.status == Paper.Status.READING:
+        plan = paper.processing_plan or {}
+        if plan.get("mode") == "vision_direct" and plan.get("figure_followup"):
+            progress["vision_direct_followup"] = True
+            note = mineru.read_state(paper_dir(paper) / mineru.MINERU_STATE_FILE)
+            if note:
+                progress["mineru"] = note
     return progress
+
+
+def _is_single_image_paper(paper: Paper) -> bool:
+    return paper.kind == "image" and len(paper.pages or []) == 1
+
+
+def _flag_is_split_pending(flag: object) -> bool:
+    text = str(flag or "")
+    return text == FLAG_SPLIT_RANGE_PENDING or ("MinerU" in text and "后台" in text and "范围" in text)
+
+
+def _paper_pending_flag_counts(paper: Paper, *, rows: list[Question] | None = None) -> tuple[int, int]:
+    """Count ready-paper cards still awaiting background MinerU split-range or figure attach."""
+    if rows is not None:
+        flag_lists = [getattr(row, "flags", None) for row in rows]
+    elif _is_single_image_paper(paper):
+        flag_lists = list(paper.questions.values_list("flags", flat=True))
+    else:
+        return 0, 0
+    split_count = 0
+    parallel_count = 0
+    for flags in flag_lists:
+        if not flags:
+            continue
+        if any(_flag_is_split_pending(flag) for flag in flags):
+            split_count += 1
+        if FLAG_PARALLEL_FIGURE_PENDING in flags:
+            parallel_count += 1
+    return split_count, parallel_count
+
+
+def _background_processing_json(paper: Paper, *, rows: list[Question] | None = None) -> dict | None:
+    """Expose live progress while a ``ready`` paper still has background MinerU/FigureJob work."""
+    if paper.status != Paper.Status.READY:
+        return None
+    split_count, parallel_count = _paper_pending_flag_counts(paper, rows=rows)
+    active_jobs = list(
+        FigureJob.objects.filter(paper=paper, status__in=figure_jobs.ACTIVE_STATUSES).values(
+            "kind", "created_at", "updated_at"
+        )
+    )
+    if not split_count and not parallel_count and not active_jobs:
+        return None
+    mineru_jobs = sum(1 for item in active_jobs if item["kind"] == FigureJob.Kind.MINERU_FOLLOWUP)
+    classify_jobs = sum(1 for item in active_jobs if item["kind"] == FigureJob.Kind.CLASSIFY_BIND)
+    if split_count:
+        phase = "split_range"
+    elif mineru_jobs or parallel_count:
+        phase = "mineru_followup"
+    else:
+        phase = "classify_bind"
+    now = timezone.now()
+    job_starts = [item["created_at"] for item in active_jobs if item.get("created_at")]
+    job_updates = [item["updated_at"] for item in active_jobs if item.get("updated_at")]
+    stage_started = min(job_starts) if job_starts else (paper.updated_at or paper.created_at)
+    last_update = max([paper.updated_at or paper.created_at, *job_updates])
+    payload: dict = {
+        "phase": phase,
+        "vision_direct": (paper.processing_plan or {}).get("mode") == "vision_direct",
+        "split_range_count": split_count,
+        "parallel_figure_count": parallel_count,
+        "figure_job_count": len(active_jobs),
+        "mineru_job_count": mineru_jobs,
+        "classify_job_count": classify_jobs,
+        "task_created_at": paper.created_at.isoformat(),
+        "stage_started_at": stage_started.isoformat(),
+        "last_update_at": last_update.isoformat(),
+        "elapsed_seconds": max(0, int((now - paper.created_at).total_seconds())),
+        "stage_elapsed_seconds": max(0, int((now - stage_started).total_seconds())),
+        "idle_seconds": max(0, int((now - last_update).total_seconds())),
+    }
+    if split_count or parallel_count or mineru_jobs:
+        note = mineru.read_state(paper_dir(paper) / mineru.MINERU_STATE_FILE)
+        if note:
+            payload["mineru"] = note
+    return payload
 
 
 # Whether each card's approval still holds and whether its figures block it,
@@ -596,6 +683,17 @@ def paper_json(
     info = paper.photos or {}
     quota_paused = paper.status == Paper.Status.FAILED and paper.error == readers.TOKEN_PLAN_EXHAUSTED_MESSAGE
     stopped = paper.status == Paper.Status.FAILED and paper.error == mineru.STOPPED_MESSAGE
+    plan = dict(paper.processing_plan or {})
+    completeness = plan.get("completeness")
+    if not skip_refresh and isinstance(completeness, dict):
+        estimated = completeness.get("estimated_total")
+        live_cards = len(rows) if rows is not None else paper.questions.filter(deleted_at__isnull=True).count()
+        if isinstance(estimated, int) and live_cards >= estimated:
+            # The gap may have been filled by hand after the last auto run; the
+            # old “可能漏题” line must not outlive the cards it complained about.
+            plan["warnings"] = [
+                warning for warning in (plan.get("warnings") or []) if not str(warning).startswith("按题号推断")
+            ]
     data = {
         "id": str(paper.id),
         "name": paper.display_name,
@@ -621,8 +719,12 @@ def paper_json(
         "notes": [*(info.get("notes") or []), *paper.notes],
         "pages": paper.pages,
         "structure": paper.structure or {},
-        "processing_plan": paper.processing_plan or {},
-        "parse_mode": (paper.processing_plan or {}).get("mode", "mineru"),
+        "processing_plan": plan,
+        "parse_mode": plan.get("mode", "mineru"),
+        "can_resume_split_mineru": not skip_refresh
+        and paper.status in {Paper.Status.READY, Paper.Status.FAILED}
+        and can_resume_split_mineru(paper),
+        "has_mineru_blocks": has_mineru_source(paper) if not skip_refresh else None,
         "demo": demo.is_demo(paper),
         "structure_conflict": paper.status == Paper.Status.NEEDS_GROUPING,
         "suggested_groups": (paper.structure or {}).get("suggested_groups") or [],
@@ -645,6 +747,7 @@ def paper_json(
         "imported_from_m3": bool(paper.imported_from),
         "created_at": paper.created_at.isoformat(),
         "processing": _processing_json(paper),
+        "background_processing": _background_processing_json(paper, rows=rows),
         "photos": {
             "count": len(info.get("files", [])),
             "names": [info["files"][index]["name"] for index in info.get("order", [])],
@@ -712,7 +815,23 @@ def _reading(value: dict) -> dict:
     value = fix_reading_symbols(value)
     return {
         k: value.get(k)
-        for k in ("engine", "stem", "options", "error", "witness", "chosen", "objections", "answers", "spotwise")
+        for k in (
+            "engine",
+            "stem",
+            "options",
+            "option_count",
+            "error",
+            "witness",
+            "chosen",
+            "objections",
+            "agrees",
+            "witness_score",
+            "answers",
+            "spotwise",
+            "unverified",
+            "recheck",
+            "mode",
+        )
         if k in value
     }
 
@@ -793,6 +912,12 @@ def question_json(
     else:
         suggestion = {}
     job = figure_jobs.latest_job_for_question(question.pk) if figure_job is _NO_FIGURE_JOB else figure_job
+    if (
+        job is not None
+        and job.status == FigureJob.Status.FAILED
+        and not figure_jobs.failed_job_is_actionable(question, job)
+    ):
+        job = None
     job_pending = bool(job is not None and job.status in figure_jobs.ACTIVE_STATUSES)
     publication = library.publication_state(question)
     can_mineru_followup = figure_jobs.can_mineru_figure_followup(
@@ -858,6 +983,7 @@ def question_json(
         "origin": question.origin,
         "type_blocked": library.type_blocks_approval(question),
         "reads": {"a": _reading(question.read_a), "b": _reading(question.read_b), "c": _reading(question.read_c)},
+        "doubt_recheck": doubt_recheck.latest_json(question),
         # 1.10.2: the spots “MinerU 读法不同” names — boxed on the crop, marked in the text.
         "check_spots": check_spots(question),
         # 1.10.2: 框选识读 — the last region a person asked to read on its own.
@@ -1400,7 +1526,26 @@ def _papers_list_response(
         response["Cache-Control"] = "no-cache"
         return response
 
-    has_active = any(paper.status in _ACTIVE_PAPER_STATUSES for paper in rows)
+    ready_ids = [paper.id for paper in rows if paper.status == Paper.Status.READY]
+    bg_active_ids: set[uuid.UUID] = set()
+    if ready_ids:
+        bg_active_ids.update(
+            FigureJob.objects.filter(paper_id__in=ready_ids, status__in=figure_jobs.ACTIVE_STATUSES)
+            .values_list("paper_id", flat=True)
+            .distinct()
+        )
+        single_img_ids = [
+            paper.id
+            for paper in rows
+            if paper.status == Paper.Status.READY and paper.id not in bg_active_ids and _is_single_image_paper(paper)
+        ]
+        if single_img_ids:
+            for pid, flags in Question.objects.filter(paper_id__in=single_img_ids).values_list("paper_id", "flags"):
+                if flags and (
+                    FLAG_PARALLEL_FIGURE_PENDING in flags or any(_flag_is_split_pending(flag) for flag in flags)
+                ):
+                    bg_active_ids.add(pid)
+    has_active = any(paper.status in _ACTIVE_PAPER_STATUSES or paper.id in bg_active_ids for paper in rows)
     sigs = _paper_list_signatures(rows)
     etag: str | None = None
     if not has_active:
@@ -1422,7 +1567,7 @@ def _papers_list_response(
 
     items = []
     for paper in rows:
-        if paper.status in _ACTIVE_PAPER_STATUSES:
+        if paper.status in _ACTIVE_PAPER_STATUSES or paper.id in bg_active_ids:
             items.append(paper_json(paper, skip_refresh=True))
             continue
         pid = str(paper.id)
@@ -1586,7 +1731,8 @@ def papers(request):
     try:
         staged.replace(folder)
         paper.source_path = str(folder / target.name)
-        with transaction.atomic():
+
+        def _persist_upload():
             paper.save()
             if (
                 mode == "mineru"
@@ -1600,6 +1746,8 @@ def papers(request):
                         for chunk in import_planning.plan_pdf_chunks(len(paper.pages), chunk_limit)
                     ]
                 )
+
+        db_retry.run_sqlite_write(_persist_upload, label="upload_paper")
     except Exception:
         if folder.exists() and not staged.exists():
             try:
@@ -1697,7 +1845,7 @@ def _upload_photos(
     order, basis = photos.initial_order(files)
     paper.photos = {"files": files, "enhance": enhance, "order": order, "basis": basis, "check": "", "notes": []}
     paper.source_path = str(folder / files[0]["file"])
-    paper.save()
+    db_retry.run_sqlite_write(lambda: paper.save(), atomic=False, label="upload_photos_create")
     if parse_mode != "mineru":
         try:
             if parse_mode == "auto":
@@ -1711,7 +1859,11 @@ def _upload_photos(
                 intake.prepare(paper, parse_mode)
         except Exception as exc:
             paper.status, paper.error = Paper.Status.FAILED, f"照片本地准备失败（{type(exc).__name__}），原照片已保留。"
-            paper.save(update_fields=["status", "error", "updated_at"])
+            db_retry.run_sqlite_write(
+                lambda: paper.save(update_fields=["status", "error", "updated_at"]),
+                atomic=False,
+                label="upload_photos_fail",
+            )
     return JsonResponse({"paper": paper_json(paper)}, status=201)
 
 
@@ -2283,38 +2435,41 @@ def paper_detail(request, paper_id):
             failed=models.Count("id", filter=models.Q(status=FigureJob.Status.FAILED)),
             latest=models.Max("updated_at"),
         )
-        job_sig = (
-            job_stats["count"] or 0,
-            job_stats["active"] or 0,
-            job_stats["failed"] or 0,
-            job_stats["latest"].isoformat() if job_stats["latest"] else "",
-        )
-        raw_sig = (
-            str(paper.id),
-            str(paper.updated_at.isoformat() if paper.updated_at else ""),
-            str(paper.layout_revision),
-            str(paper.layout_page_epoch),
-            len(summary_tuples),
-            summary_tuples,
-            job_sig,
-            bool(readers.configured("mineru")) if (paper.kind == "image" and len(paper.pages or []) == 1) else None,
-            library_similarity.library_revision_token(),
-        )
-        fingerprint = hashlib.sha1(repr(raw_sig).encode("utf-8")).hexdigest()
-        etag = f'"{fingerprint}"'
+        split_pending_cnt, parallel_pending_cnt = _paper_pending_flag_counts(paper)
+        has_bg_pending = bool(job_stats["active"] or split_pending_cnt or parallel_pending_cnt)
+        if not has_bg_pending:
+            job_sig = (
+                job_stats["count"] or 0,
+                job_stats["active"] or 0,
+                job_stats["failed"] or 0,
+                job_stats["latest"].isoformat() if job_stats["latest"] else "",
+            )
+            raw_sig = (
+                str(paper.id),
+                str(paper.updated_at.isoformat() if paper.updated_at else ""),
+                str(paper.layout_revision),
+                str(paper.layout_page_epoch),
+                len(summary_tuples),
+                summary_tuples,
+                job_sig,
+                bool(readers.configured("mineru")) if _is_single_image_paper(paper) else None,
+                library_similarity.library_revision_token(),
+            )
+            fingerprint = hashlib.sha1(repr(raw_sig).encode("utf-8")).hexdigest()
+            etag = f'"{fingerprint}"'
 
-        if _etag_matches(request, etag):
-            response = HttpResponseNotModified()
-            response["ETag"] = etag
-            response["Cache-Control"] = "no-cache"
-            return response
+            if _etag_matches(request, etag):
+                response = HttpResponseNotModified()
+                response["ETag"] = etag
+                response["Cache-Control"] = "no-cache"
+                return response
 
-        cached = _PAPER_DETAIL_CACHE.get(str(paper.id))
-        if cached is not None and cached[0] == etag:
-            response = HttpResponse(cached[1], content_type="application/json")
-            response["ETag"] = etag
-            response["Cache-Control"] = "no-cache"
-            return response
+            cached = _PAPER_DETAIL_CACHE.get(str(paper.id))
+            if cached is not None and cached[0] == etag:
+                response = HttpResponse(cached[1], content_type="application/json")
+                response["ETag"] = etag
+                response["Cache-Control"] = "no-cache"
+                return response
 
     paper_tables = tables.table_blocks(paper)
     rows = list(
@@ -2370,6 +2525,7 @@ def paper_figure_jobs(request, paper_id):
             "paper_id": str(paper.id),
             "active_count": active_count,
             "failed_count": failed_count,
+            "background_processing": _background_processing_json(paper),
             "jobs": {str(qid): figure_jobs.job_summary(job) for qid, job in jobs.items()},
         }
     )
@@ -2987,7 +3143,7 @@ def _resegment_safety_error(paper: Paper) -> str:
         return "示例练习不重新自动切题，请用手工切题继续练习。"
     if paper.status != Paper.Status.READY:
         return "只有已经完成识读、处于待终审状态的任务可以重新切题"
-    if not paper.blocks.exists():
+    if not has_mineru_source(paper):
         return "这项任务没有 MinerU 解析结果，不能重新切题"
     if question_layout.ordinary_deleted(paper).exists():
         return "回收站里还有题卡；请先恢复这些题卡，再重新切题"
@@ -3668,7 +3824,12 @@ def _apply_text_edit(question: Question, payload: dict, actor: tuple[str, str]) 
         origin=origin,
     )
     previous_type = question.question_type
+    previous_stem = question.stem or ""
     question.stem = tidied["stem"].strip()
+    if question.figures:
+        question.figures = library.rebind_figure_anchors_after_stem_edit(
+            previous_stem, question.stem, list(question.figures)
+        )
     question.options = tidied["options"]
     question.question_type = tidied.get("question_type", kind)
     question.answer = tidied["answer"]
@@ -4075,18 +4236,15 @@ def question_action(request, question_id, action: str):
             ignored_candidates = sorted({canonical_candidate_key(value) for value in ignored_candidates})
             pages = {p["page_idx"] for p in question.paper.pages}
             previous_figures = list(question.figures or [])
-            prev_caption_by_key = {}
-            prev_caption_by_identity = {}
+            prev_by_key = {}
+            prev_by_identity = {}
             for prev in previous_figures:
                 if not isinstance(prev, dict):
                     continue
-                cap = library._optional_figure_caption(prev)
-                if not cap:
-                    continue
                 if isinstance(prev.get("candidate_key"), str) and prev["candidate_key"].strip():
-                    prev_caption_by_key[canonical_candidate_key(prev["candidate_key"])] = cap
+                    prev_by_key[canonical_candidate_key(prev["candidate_key"])] = prev
                 if isinstance(prev.get("page_idx"), int) and isinstance(prev.get("bbox"), list):
-                    prev_caption_by_identity[library.figure_identity(prev)] = cap
+                    prev_by_identity[library.figure_identity(prev)] = prev
             cleaned = []
             for item in figures:
                 bbox = _valid_bbox(item.get("bbox")) if isinstance(item, dict) else None
@@ -4131,24 +4289,58 @@ def question_action(request, question_id, action: str):
                         parts.append(part)
                     if parts:
                         cleaned_item["parts"] = parts
+                ckey = (
+                    canonical_candidate_key(cleaned_item["candidate_key"]) if "candidate_key" in cleaned_item else None
+                )
+                previous = (prev_by_key.get(ckey) if ckey else None) or prev_by_identity.get(
+                    library.figure_identity(cleaned_item)
+                )
                 if "caption" in item:
                     try:
                         caption = library.clean_figure_caption(item.get("caption"))
                     except ValueError as error:
                         return _error(str(error))
                 else:
-                    ckey = (
-                        canonical_candidate_key(cleaned_item["candidate_key"])
-                        if "candidate_key" in cleaned_item
-                        else None
-                    )
-                    caption = (
-                        (prev_caption_by_key.get(ckey) if ckey else None)
-                        or prev_caption_by_identity.get(library.figure_identity(cleaned_item))
-                        or ""
-                    )
+                    caption = library._optional_figure_caption(previous) if previous else ""
                 if caption:
                     cleaned_item["caption"] = caption
+                if "layout" in item:
+                    raw_layout = item.get("layout")
+                    if raw_layout is not None and raw_layout != "":
+                        if raw_layout not in library.FIGURE_LAYOUTS:
+                            return _error("配图排法应为自动、整行、左上或右上")
+                        cleaned_item["layout"] = raw_layout
+                elif previous and previous.get("layout") in library.FIGURE_LAYOUTS:
+                    cleaned_item["layout"] = previous["layout"]
+                if cleaned_item["slot"] == "stem":
+                    if "anchor" in item:
+                        raw_anchor = item.get("anchor")
+                        if raw_anchor is not None:
+                            try:
+                                anchor = library.clean_figure_anchor(raw_anchor)
+                            except ValueError as error:
+                                return _error(str(error))
+                            if anchor:
+                                cleaned_item["anchor"] = anchor
+                                cleaned_item["anchor_host"] = (
+                                    "analysis" if item.get("anchor_host") == "analysis" else "stem"
+                                )
+                    elif previous and (prev_anchor := library._optional_figure_anchor(previous)):
+                        cleaned_item["anchor"] = prev_anchor
+                        cleaned_item["anchor_host"] = (
+                            "analysis" if previous.get("anchor_host") == "analysis" else "stem"
+                        )
+                    if "row_group" in item:
+                        raw_group = item.get("row_group")
+                        if raw_group is not None:
+                            try:
+                                row_group = library.clean_figure_row_group(raw_group)
+                            except ValueError as error:
+                                return _error(str(error))
+                            if row_group:
+                                cleaned_item["row_group"] = row_group
+                    elif previous and (prev_group := library._optional_figure_row_group(previous)):
+                        cleaned_item["row_group"] = prev_group
                 cleaned.append(cleaned_item)
             selected_candidate_keys = {
                 canonical_candidate_key(piece["candidate_key"])

@@ -1939,3 +1939,30 @@ class PerServiceKeyTests(IndependentAISettingsTests):
         with self.assertRaises(service.ServiceError):
             service.test_connection({"confirm": True})
         self.assertFalse(service.public_status()["api_ready"])
+
+    def test_probe_accepts_equivalent_bracketed_formats_and_rejects_ambiguous_digits(self):
+        for reply in (
+            "【答案】2【图示】2",
+            "【答案】：2\n【图示】：2",
+            "【答案】$2$【图示】$2$",
+            "【2】2",
+            "【2】【2】",
+        ):
+            with self.subTest(image_ok=reply):
+                self.assertTrue(service._matches_probe_answer(reply, with_image=True))
+        for reply in (
+            "【答案】2【图示】3",
+            "【答案】2【图示】20",
+            "【答案】20【图示】2",
+            "【2】3",
+            "可能是 2 和 2",
+            "",
+        ):
+            with self.subTest(image_bad=reply):
+                self.assertFalse(service._matches_probe_answer(reply, with_image=True))
+        for reply in ("【答案】2", "【答案】：2", "【答案】$2$", "【2】", "2", "**2**"):
+            with self.subTest(text_ok=reply):
+                self.assertTrue(service._matches_probe_answer(reply, with_image=False))
+        for reply in ("【答案】5", "【答案】12", "【答案】20", "可能是 2", ""):
+            with self.subTest(text_bad=reply):
+                self.assertFalse(service._matches_probe_answer(reply, with_image=False))

@@ -23,6 +23,33 @@
   <!-- 晨光松翠浅色主题层：独立文件，删掉这一行即回退原样式。 -->
   <link rel="stylesheet" href="/tug-theme.css">
   <script>
+    // ES5 早期启动报错采集：即使处于旧版 IE/过旧内核或主脚本加载失败，也能记录原因而不是永远停在「正在载入」。
+    (function () {
+      window.__eagleBootErrors = window.__eagleBootErrors || [];
+      function pushBootError(msg) {
+        if (!msg) return;
+        if (window.__eagleBootErrors.length < 8) {
+          window.__eagleBootErrors.push(String(msg));
+        }
+      }
+      var prevOnError = window.onerror;
+      window.onerror = function (message, source, lineno, colno) {
+        var file = source ? String(source).split('/').pop().split('?')[0] : '';
+        pushBootError((file ? file + ':' + (lineno || 0) + ' ' : '') + String(message || '脚本执行异常'));
+        if (typeof prevOnError === 'function') {
+          return prevOnError.apply(this, arguments);
+        }
+        return false;
+      };
+      if (window.addEventListener) {
+        window.addEventListener('error', function (ev) {
+          var t = ev && ev.target;
+          if (t && t.tagName === 'SCRIPT' && t.src) {
+            pushBootError('脚本加载失败：' + String(t.src).split('?')[0]);
+          }
+        }, true);
+      }
+    })();
     // 尽早套上上次的界面缩放，避免先出小字再猛跳一下。
     (function () {
       try {
@@ -1075,7 +1102,7 @@
   <!-- ================= Eagle 风格右键菜单 (文件夹与排序) ================= -->
   <div 
     id="eagleContextMenu" 
-    class="eagle-chrome fixed z-[9999] hidden min-w-[220px] max-w-[280px] rounded-lg border border-slate-200/90 bg-white/95 backdrop-blur-md shadow-2xl py-1 text-xs text-slate-700 select-none transition-all duration-75"
+    class="eagle-chrome fixed z-[9999] hidden min-w-[220px] max-w-[280px] rounded-lg border border-slate-200/90 bg-white/95 backdrop-blur-md shadow-2xl py-1 text-xs text-slate-700 select-none"
     onclick="event.stopPropagation()"
   >
     <!-- 内容由 renderEagleContextMenu() 动态挂载；overflow 必须可见，排序飞出子菜单才不会被裁掉 -->
@@ -2415,6 +2442,34 @@
     </div>
   </div>
 
+  <!-- ================= 3d. 单题右键查找最相似题目模态框 ================= -->
+  <div id="similarQuestionsModal" class="hidden fixed inset-0 z-[10009] flex items-center justify-center bg-slate-900/65 backdrop-blur-xs p-4" onclick="closeSimilarQuestionsModal()">
+    <div class="eagle-similar-dialog bg-white rounded-2xl shadow-2xl w-full max-w-4xl max-h-[88vh] flex flex-col overflow-hidden border border-slate-200" onclick="event.stopPropagation()">
+      <div class="flex flex-wrap items-center justify-between gap-2 px-5 py-3.5 border-b border-slate-100 bg-slate-50/90 shrink-0">
+        <div class="flex items-center gap-2.5 min-w-0">
+          <span class="text-sm font-bold text-slate-800">🔍 查找题库中最相似的题目</span>
+          <span class="text-[11px] px-2 py-0.5 rounded-full bg-indigo-50 text-indigo-700 border border-indigo-200 font-medium">按核心算式、题干骨架与标签综合排序</span>
+        </div>
+        <div class="flex items-center gap-2 shrink-0 text-xs">
+          <label class="flex items-center gap-1.5 text-slate-600">
+            <span>返回</span>
+            <select id="similarLimitSelect" onchange="changeSimilarQuestionsLimit(this.value)" class="px-2 py-1 rounded border border-slate-200 bg-white text-slate-700 text-xs outline-none focus:border-indigo-500">
+              <option value="10" selected>前 10 题</option>
+              <option value="20">前 20 题</option>
+              <option value="30">前 30 题</option>
+            </select>
+          </label>
+          <button type="button" onclick="loadSimilarQuestionsData()" class="px-2.5 py-1 rounded border border-slate-200 bg-white hover:bg-slate-100 text-xs text-slate-700 cursor-pointer">↻ 重新查找</button>
+          <button type="button" onclick="closeSimilarQuestionsModal()" class="text-slate-400 hover:text-slate-700 text-base cursor-pointer px-1.5 py-0.5 rounded hover:bg-slate-200/60" aria-label="关闭相似题查找">✕</button>
+        </div>
+      </div>
+      <div id="similarTargetBox" class="shrink-0 border-b border-slate-100 bg-emerald-50/40 px-5 py-3 text-xs"></div>
+      <div id="similarQuestionsBody" class="flex-1 min-h-0 overflow-y-auto p-5 bg-slate-50/40 space-y-3 text-xs">
+        <div class="py-12 text-center text-slate-400">正在本机检索最相似题目……</div>
+      </div>
+    </div>
+  </div>
+
   <!-- ================= 3b. 工作台使用指南模态框 (Eagle Help Guide) ================= -->
   <div id="eagleHelpModal" class="hidden fixed inset-0 z-[10007] flex items-center justify-center bg-slate-900/60 backdrop-blur-xs p-4" onclick="closeEagleHelpModal()">
     <div class="bg-white rounded-2xl shadow-2xl w-full max-w-2xl max-h-[82vh] flex flex-col overflow-hidden border border-slate-200" onclick="event.stopPropagation()">
@@ -2484,5 +2539,75 @@
   <script src="/static/assistant-connect.js" defer></script>
   <script src="/browser-interactions.js" defer></script>
   <script src="/tug-home.js" defer></script>
+  <script>
+    // ES5 启动看门狗：主脚本未加载或浏览器内核过旧（如 MSHTML/IE11、旧版 Chromium）时给出明确诊断，
+    // 不再让用户对着「正在载入试题数据...」和无反应的设置按钮干等。
+    (function () {
+      function escapeBasic(s) {
+        return String(s || '')
+          .replace(/&/g, '&amp;')
+          .replace(/</g, '&lt;')
+          .replace(/>/g, '&gt;')
+          .replace(/"/g, '&quot;');
+      }
+      function supportsModernSyntax() {
+        try {
+          // 检验核心脚本依赖的 ES2020 语法（?. 与 ??）
+          new Function('var o={a:1}; return (o?.a ?? 0);');
+          return true;
+        } catch (e) {
+          return false;
+        }
+      }
+      function buildDiagInfo() {
+        var isIE = Boolean(document.documentMode) || (navigator.userAgent && navigator.userAgent.indexOf('Trident/') !== -1);
+        var modernOk = !isIE && supportsModernSyntax();
+        var errs = window.__eagleBootErrors || [];
+        var title = !modernOk
+          ? '当前窗口浏览器内核过旧，无法载入题库工作台'
+          : '题库工作台脚本未能正常启动';
+        var advice = !modernOk
+          ? '检测到当前运行在旧版 IE 或过旧浏览器内核中。请安装微软官方 Microsoft Edge WebView2 Runtime 后重启题有据，或把当前地址复制到最新版 Edge / Chrome 中打开。'
+          : '主脚本未能完成初始化（可能是窗口缓存损坏、代理拦截了本机 127.0.0.1 资源，或脚本加载异常）。可先点击下方刷新；若仍无效，请关闭软件后删除 %LOCALAPPDATA%\\QuestionBankCard\\own-window 缓存目录再重试。';
+        var detail = errs.length ? errs[0] : '';
+        return { title: title, advice: advice, detail: detail, modernOk: modernOk };
+      }
+      function renderBootFailure() {
+        if (window.__eagleWorkbenchBooted) return;
+        var info = buildDiagInfo();
+        var sentinel = document.getElementById('chunkSentinel');
+        if (sentinel) {
+          sentinel.innerHTML =
+            '<div style="max-width:520px;margin:24px auto;padding:16px 18px;border:1px solid #fecdd3;border-radius:12px;background:#fff1f2;color:#881337;text-align:left;font-size:12.5px;line-height:1.6;">' +
+              '<div style="font-weight:700;font-size:13.5px;margin-bottom:6px;">' + escapeBasic(info.title) + '</div>' +
+              '<div style="color:#475569;margin-bottom:8px;">' + escapeBasic(info.advice) + '</div>' +
+              (info.detail
+                ? '<div style="margin-bottom:10px;padding:6px 8px;border-radius:6px;background:#ffffff;border:1px solid #ffe4e6;color:#9f1239;word-break:break-all;">诊断信息：' + escapeBasic(info.detail) + '</div>'
+                : '') +
+              '<div style="margin-top:8px;">' +
+                '<button type="button" onclick="window.location.reload()" style="padding:6px 12px;border:none;border-radius:8px;background:#0f9668;color:#ffffff;font-size:12px;font-weight:600;cursor:pointer;">重新载入页面</button>' +
+              '</div>' +
+            '</div>';
+        }
+        var tree = document.getElementById('folderTreeContainer');
+        if (tree && tree.innerText && tree.innerText.indexOf('正在载入') !== -1) {
+          tree.innerHTML =
+            '<div style="padding:10px 8px;color:#be123c;font-size:11.5px;line-height:1.5;text-align:center;">' +
+              escapeBasic(info.modernOk ? '工作台脚本未就绪，请查看右侧提示' : '浏览器内核过旧（缺 WebView2），请查看右侧提示') +
+            '</div>';
+        }
+      }
+      if (typeof window.openEaglePreferencesModal !== 'function') {
+        window.openEaglePreferencesModal = function () {
+          renderBootFailure();
+          var info = buildDiagInfo();
+          if (typeof window.alert === 'function') {
+            window.alert(info.title + '\n\n' + info.advice + (info.detail ? '\n\n诊断信息：' + info.detail : ''));
+          }
+        };
+      }
+      window.setTimeout(renderBootFailure, 4500);
+    })();
+  </script>
 </body>
 </html>

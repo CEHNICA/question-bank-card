@@ -412,6 +412,66 @@ Remove-Item -LiteralPath $target -Recurse -Force -ErrorAction SilentlyContinue
         self.assertEqual(unfiled["result"]["fallback"], "unfiled")
         self.assertEqual(unfiled["result"]["section"]["id"], "{unfiled-sec}")
 
+    def test_full_page_view_is_idempotent_and_handles_null_current_window(self):
+        functions = ("Invoke-OneNoteCom", "Find-OneNoteComWindow", "Enable-OneNoteFullPageView")
+        body = r"""
+function New-FakeWindow([long]$handle, [string]$pageId, [bool]$initial) {
+  $state = @{ full = $initial; sets = 0 }
+  $w = New-Object PSObject
+  $w | Add-Member NoteProperty WindowHandle $handle
+  $w | Add-Member NoteProperty CurrentPageId $pageId
+  $w | Add-Member NoteProperty _state $state
+  $w | Add-Member ScriptProperty FullPageView { return $this._state.full } {
+    param($v)
+    $this._state.sets++
+    $this._state.full = [bool]$v
+  }
+  return $w
+}
+
+# 1. CurrentWindow is null -> falls back to matching WindowHandle in Windows collection, flips false -> true.
+$wOther = New-FakeWindow 111 '{other}' $false
+$wTarget = New-FakeWindow 222 '{page-a}' $false
+$col1 = New-Object System.Collections.ArrayList
+[void]$col1.Add($wOther)
+[void]$col1.Add($wTarget)
+$col1 | Add-Member NoteProperty CurrentWindow $null
+$one1 = [pscustomobject]@{ Windows = $col1 }
+$ok1 = Enable-OneNoteFullPageView $one1 ([IntPtr]222) '{page-a}'
+
+# 2. Already FullPageView = true -> stays true with ZERO writes (never toggles off).
+$wAlready = New-FakeWindow 333 '{page-b}' $true
+$col2 = New-Object System.Collections.ArrayList
+[void]$col2.Add($wAlready)
+$col2 | Add-Member NoteProperty CurrentWindow $wAlready
+$one2 = [pscustomobject]@{ Windows = $col2 }
+$ok2 = Enable-OneNoteFullPageView $one2 ([IntPtr]333) '{page-b}'
+
+# 3. Missing/null Windows collection -> safely returns false without throwing.
+$one3 = [pscustomobject]@{ Windows = $null }
+$ok3 = Enable-OneNoteFullPageView $one3 ([IntPtr]444) '{page-c}'
+
+@{
+  ok1 = [bool]$ok1
+  target_full = [bool]$wTarget.FullPageView
+  target_sets = [int]$wTarget._state.sets
+  other_full = [bool]$wOther.FullPageView
+  ok2 = [bool]$ok2
+  already_full = [bool]$wAlready.FullPageView
+  already_sets = [int]$wAlready._state.sets
+  ok3 = [bool]$ok3
+} | ConvertTo-Json -Compress
+"""
+        res = self._run_ps_functions(functions, body)
+        self.assertTrue(res["ok1"])
+        self.assertTrue(res["target_full"])
+        self.assertEqual(res["target_sets"], 1)
+        self.assertFalse(res["other_full"])
+        self.assertTrue(res["ok2"])
+        self.assertTrue(res["already_full"])
+        self.assertEqual(res["already_sets"], 0)
+        self.assertFalse(res["ok3"])
+
     def _run_ps_functions_with_env(self, fn_names, body_script, **env):
         previous = {key: os.environ.get(key) for key in env}
         try:

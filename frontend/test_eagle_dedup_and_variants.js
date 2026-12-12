@@ -116,4 +116,32 @@ describe("Stage 3: 查重提示、一题多源证据与变式题组前端集成"
     assert.ok(tw.includes("bg-slate-900\\/65"), "tailwind.css 需包含 bg-slate-900/65");
     assert.ok(tw.includes("backdrop-blur-xs"), "tailwind.css 需包含 backdrop-blur-xs");
   });
+
+  it("6. 题卡右键菜单支持「查找相似题」并弹出单题 Top-K 相似结果模态框", () => {
+    assert.ok(eagleHtml.includes('id="similarQuestionsModal"'), "需包含 #similarQuestionsModal");
+    assert.ok(eagleHtml.includes("eagle-similar-dialog"), "内层白卡片需有 eagle-similar-dialog 钩子");
+    assert.match(
+      eagleHtml,
+      /#similarQuestionsModal\s*\{[^}]*background-color:\s*rgba\(15,\s*23,\s*42,\s*0\.65\)/s,
+      "需内联兜底遮罩色，防止遮罩失效"
+    );
+    assert.match(
+      eagleHtml,
+      /#similarQuestionsModal\s*>\s*\.eagle-similar-dialog\s*\{[^}]*max-height:\s*88vh/s,
+      "需内联兜底 max-height:88vh"
+    );
+    assert.match(
+      eagleHtml,
+      /function openQuestionContextMenu[\s\S]*openSimilarQuestionsModal\([\s\S]*查找相似题/,
+      "openQuestionContextMenu 需包含查找相似题入口"
+    );
+    assert.ok(eagleHtml.includes("function openSimilarQuestionsModal("), "需实现 openSimilarQuestionsModal");
+    assert.ok(eagleHtml.includes("function closeSimilarQuestionsModal("), "需实现 closeSimilarQuestionsModal");
+    assert.ok(eagleHtml.includes("/similar?limit="), "需调用单题相似检索接口");
+    assert.match(
+      eagleHtml,
+      /closeDedupCenterModal\(\);\s*closeSimilarQuestionsModal\(\);/,
+      "Escape 快捷键需能关闭相似题查找弹窗"
+    );
+  });
 });

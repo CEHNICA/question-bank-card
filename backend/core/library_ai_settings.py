@@ -1558,6 +1558,33 @@ def intake_request(prompt: str, images: list[str], token: str, *, max_tokens: in
     return text
 
 
+def _matches_probe_answer(text: str, *, with_image: bool) -> bool:
+    """校验合成连接测试正文是否答对 1+1=2（及图中 2 个黑点）。"""
+
+    candidate = (text or "").strip()
+    while len(candidate) >= 2 and (
+        (candidate.startswith("**") and candidate.endswith("**") and len(candidate) > 4)
+        or (candidate.startswith("__") and candidate.endswith("__") and len(candidate) > 4)
+        or (candidate[0] == candidate[-1] and candidate[0] in ("`", "$", "*"))
+    ):
+        step = 2 if candidate.startswith(("**", "__")) else 1
+        candidate = candidate[step:-step].strip()
+    if with_image:
+        if re.search(
+            r"【答案】\s*[：:]?\s*\$?[2２]\$?(?![0-9０-９])[\s，,；;。]*【图示】\s*[：:]?\s*\$?[2２]\$?(?![0-9０-９])",
+            candidate,
+        ):
+            return True
+        return bool(
+            re.fullmatch(
+                r"(?:【\s*\$?[2２]\$?\s*】\s*(?:【\s*\$?[2２]\$?\s*】|\$?[2２]\$?)(?:\s*个)?)\s*[。.]?", candidate
+            )
+        )
+    if re.search(r"【答案】\s*[：:]?\s*\$?[2２]\$?(?![0-9０-９])", candidate):
+        return True
+    return bool(re.fullmatch(r"(?:答案\s*[：:]?\s*)?(?:【\s*\$?[2２]\$?\s*】|\$?[2２]\$?)\s*[。.]?", candidate))
+
+
 def test_connection(payload: dict) -> dict:
     if not isinstance(payload, dict) or payload != {"confirm": True}:
         raise SettingsError("请明确确认运行一次连接测试；这可能产生 API 费用。")
@@ -1565,7 +1592,9 @@ def test_connection(payload: dict) -> dict:
     if config["mode"] != "api" or not public_status()["configured"]:
         raise ServiceError(UNAVAILABLE)
     urls = []
-    prompt = "这是合成连接测试，不是用户试卷。计算 1+1，只输出【答案】2。"
+    prompt = (
+        "这是合成连接测试，不是用户试卷。计算 1+1，严格按“【答案】数字”格式只输出最终结果（例如【答案】5），不要解释。"
+    )
     if config["supports_images"]:
         image = Image.new("RGB", (120, 70), "white")
         drawing = ImageDraw.Draw(image)
@@ -1574,12 +1603,28 @@ def test_connection(payload: dict) -> dict:
         buffer = io.BytesIO()
         image.save(buffer, format="PNG")
         urls = ["data:image/png;base64," + base64.b64encode(buffer.getvalue()).decode("ascii")]
-        prompt = "这是合成连接测试，不是用户试卷。计算1+1，并数图中黑色圆点。只输出【答案】数值【图示】圆点个数。"
+        prompt = (
+            "这是合成连接测试，不是用户试卷。计算 1+1，并数清图中黑色圆点个数。"
+            "严格按“【答案】数值【图示】圆点个数”格式输出（例如【答案】5【图示】3），不要省略标签，不要解释。"
+        )
     try:
         text, evidence = _request(config, prompt, urls, 12000)
-        expected = r"【答案】\s*\$?2\$?\s*【图示】\s*\$?2\$?" if urls else r"【答案】\s*\$?2\$?"
-        if not re.search(expected, text) or (_needs_reasoning_evidence(config) and not evidence["thinking"]):
-            raise ServiceError("API 未通过所选合成数学/图像与思考响应测试，API 生成保持暂停；这不是答案质量评估。")
+        answer_ok = _matches_probe_answer(text, with_image=bool(urls))
+        thinking_ok = not _needs_reasoning_evidence(config) or bool(evidence["thinking"])
+        if not answer_ok or not thinking_ok:
+            reasons = []
+            if not answer_ok:
+                preview = re.sub(r"\s+", " ", (text or "")).strip()
+                preview = _SECRET_REDACT.sub("[已省略]", preview)
+                if len(preview) > 40:
+                    preview = preview[:40] + "…"
+                reasons.append(f"模型回复：「{preview}」" if preview else "模型返回了空内容")
+            if not thinking_ok:
+                reasons.append("未返回思考过程")
+            detail = f"（{'；'.join(reasons)}）" if reasons else ""
+            raise ServiceError(
+                f"API 未通过所选合成数学/图像与思考响应测试{detail}，API 生成保持暂停；这不是答案质量评估。"
+            )
     except ServiceError as error:
         probe_reason = str(error).replace("，已保留已测通状态；该题未保存", "，连接测试未通过")
         _mark_unverified(config, reason=probe_reason)

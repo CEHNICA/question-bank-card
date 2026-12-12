@@ -629,9 +629,9 @@ class OneNoteLinkTests(TestCase):
         self.assertNotIn("我的解答", xml_with_img)
         self.assertIn(page_title, xml_with_img)
         self.assertIn("在题有据中打开此题", xml_with_img)
-        self.assertNotIn("题目 ID", xml_with_img)
-        self.assertNotIn("复制题目 ID", xml_with_img)
-        self.assertNotIn(f"tiyouju://copy/{self.item.pk}", xml_with_img)
+        self.assertNotIn("题目 ID：", xml_with_img)
+        self.assertIn("复制题目 ID", xml_with_img)
+        self.assertIn(f"tiyouju://copy/{self.item.pk}", xml_with_img)
         ET.fromstring(xml_with_img)
 
         self.item.source_filename = "微信图片_2025-10-10_000922_951 等 4 张照片"
@@ -672,12 +672,22 @@ class OneNoteLinkTests(TestCase):
             with self.subTest(document=document):
                 ET.fromstring(document)
                 self.assertIn(backlink, document)
-                self.assertNotIn(f"tiyouju://copy/{self.item.pk}", document)
-                self.assertNotIn("复制题目 ID", document)
-                self.assertNotIn("题目 ID", document)
+                self.assertIn(f"tiyouju://copy/{self.item.pk}", document)
+                self.assertIn("复制题目 ID", document)
+                self.assertNotIn("题目 ID：", document)
                 self.assertNotIn("tiyouju://ai-correct", document)
                 self.assertNotIn("AI 订正答案（OpenCode）", document)
         self.assertIn(f"tiyouju://practice/{practice_id}", practice)
+
+    def test_onenote_bridge_does_not_force_zoom_by_sendkeys(self):
+        bridge_text = (Path(__file__).with_name("onenote_bridge.ps1")).read_text(encoding="utf-8-sig")
+        self.assertIn("function Set-OneNoteQuestionViewport(", bridge_text)
+        self.assertNotIn("Set-OneNoteZoomByKeyboard", bridge_text)
+        self.assertNotIn("SendKeys", bridge_text)
+        self.assertNotIn("{SUBTRACT}", bridge_text)
+        self.assertNotIn("{ADD}", bridge_text)
+        self.assertNotIn("{F11}", bridge_text)
+        self.assertIn("function Enable-OneNoteFullScreen(", bridge_text)
 
     def test_legacy_opencode_links_do_not_dispatch(self):
         uri = f"tiyouju://ai-correct?question={self.item.pk}"

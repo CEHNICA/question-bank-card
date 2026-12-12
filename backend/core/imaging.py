@@ -175,6 +175,8 @@ def crop_figure(
     slack: int | None = None,
     *,
     revert_unsettled: bool = False,
+    min_top_y: int | None = None,
+    max_bottom_y: int | None = None,
 ) -> Image.Image:
     """按框裁图，但把切到字的那几条边往外让开，让到边上干净为止。
 
@@ -184,6 +186,8 @@ def crop_figure(
 
     当 ``revert_unsettled=True`` 时，若某条边让满余量后仍压着墨（例如延伸出框的
     坐标轴、射线、整张照片或黑边），说明不是被切半行的图注，撤回该边回到原框。
+    当 ``min_top_y`` / ``max_bottom_y`` 给出时，顶边/底边外扩分别不超过对应像素
+    坐标（防止向上吞掉题干正文行或向下吞掉外部图注）。
     """
     orig_left, orig_top, orig_right, orig_bottom = box
     width, height = page.size
@@ -195,6 +199,10 @@ def crop_figure(
     roi_top = max(0, orig_top - limit)
     roi_right = min(width, orig_right + limit)
     roi_bottom = min(height, orig_bottom + limit)
+    if min_top_y is not None:
+        roi_top = min(orig_top, max(roi_top, int(min_top_y)))
+    if max_bottom_y is not None:
+        roi_bottom = max(orig_bottom, min(roi_bottom, int(max_bottom_y)))
     gray = page.crop((roi_left, roi_top, roi_right, roi_bottom)).convert("L")
 
     left = orig_left - roi_left
@@ -326,6 +334,8 @@ def stack_regions(regions: list[dict], page_loader, marks: list[dict] | None = N
 
 
 TRIM_MIN_BLANK = 30.0  # 页面坐标（0–1000）：底部空白至少这么高才裁掉
+_TRIM_INK_LUT = tuple(255 if value < 170 else 0 for value in range(256))
+_TRIM_MASK_LUT = tuple(255 if value > 40 else 0 for value in range(256))
 
 
 def trim_regions(regions: list[dict], page_loader) -> list[dict]:
@@ -339,12 +349,12 @@ def trim_regions(regions: list[dict], page_loader) -> list[dict]:
     for region in regions:
         page = page_loader(region["page_idx"])
         box = to_pixels(region["bbox"], page.size)
-        ink = page.crop(box).convert("L").point(lambda value: 255 if value < 170 else 0)
+        ink = page.crop(box).convert("L").point(_TRIM_INK_LUT)
         width, height = ink.size
         small = ink.resize((max(1, width // 4), max(1, height // 4)), Image.Resampling.BOX)
         sw, sh = small.size
         # Count thresholded pixels in native code; only rows below the last ink matter.
-        mask = small.point(lambda value: 255 if value > 40 else 0).tobytes()
+        mask = small.point(_TRIM_MASK_LUT).tobytes()
         minimum = max(2, sw // 300)
         last_ink = -1
         for y in reversed(range(sh)):
@@ -640,17 +650,26 @@ def figure_batch_sheets(page_loader, candidates: list[dict], *, batch_size: int 
 
 
 def is_dark_ui_box(crop: Image.Image | None) -> bool:
-    """识别手机相册黑边、暗色工具栏等明显不属于白底试题插图的暗色候选框。"""
+    """识别手机相册黑边、暗色工具栏等明显不属于试题插图的暗色候选框。
+
+    保留黑板、深色护眼模式或视频截图中的白线/彩色几何插图，交由看图分类器进一步判断。
+    """
     if crop is None:
         return False
-    gray = crop.convert("L")
+    rgb = crop.convert("RGB")
+    gray = rgb.convert("L")
+    orig_w, orig_h = gray.size
+    if orig_w <= 0 or orig_h <= 0:
+        return False
     if max(gray.size) > 160:
+        rgb = rgb.copy()
+        rgb.thumbnail((160, 160), Image.Resampling.BILINEAR)
         gray = gray.copy()
         gray.thumbnail((160, 160), Image.Resampling.BILINEAR)
     w, h = gray.size
     if w <= 0 or h <= 0:
         return False
-    pixels = list(gray.getdata())
+    pixels = gray.tobytes()
     total = len(pixels)
     if total == 0:
         return False
@@ -667,11 +686,48 @@ def is_dark_ui_box(crop: Image.Image | None) -> bool:
             if w > 2:
                 border_vals.extend(pixels[row_off + max(0, w - 2) : row_off + w])
     border_dark_ratio = sum(1 for v in border_vals if v < 100) / max(1, len(border_vals))
-    return (
+    looks_dark = (
         (mean_luma < 35 and white_ratio < 0.12)
         or (border_dark_ratio >= 0.78 and dark_ratio >= 0.65 and white_ratio < 0.15)
         or (dark_ratio >= 0.85 and white_ratio < 0.08 and mean_luma < 95)
     )
+    if not looks_dark:
+        return False
+    # 细长横向深色条（如手机顶部状态栏、底部导航/播放器控制条）直接判为暗色 UI。
+    if (orig_w / max(1, orig_h)) >= 3.2 and mean_luma < 55:
+        return True
+    rgb_bytes = rgb.tobytes()
+    chroma_count = 0
+    for offset in range(0, len(rgb_bytes), 3):
+        r, g, b = rgb_bytes[offset], rgb_bytes[offset + 1], rgb_bytes[offset + 2]
+        if max(r, g, b) - min(r, g, b) >= 35:
+            chroma_count += 1
+    chroma_ratio = chroma_count / total
+    y_lo, y_hi = max(1, int(h * 0.15)), max(2, min(h - 1, int(h * 0.85)))
+    x_lo, x_hi = max(1, int(w * 0.05)), max(2, min(w - 1, int(w * 0.95)))
+    if y_hi > y_lo and x_hi > x_lo:
+        interior_total = (y_hi - y_lo) * (x_hi - x_lo)
+        bright_thresh = max(155, int(mean_luma) + 70)
+        interior_bright = 0
+        interior_edges = 0
+        for y in range(y_lo, y_hi):
+            row = y * w
+            for x in range(x_lo, x_hi):
+                v = pixels[row + x]
+                if v >= bright_thresh:
+                    interior_bright += 1
+                if (
+                    abs(v - pixels[row + x - 1]) >= 55
+                    or abs(v - pixels[row + x + 1]) >= 55
+                    or abs(v - pixels[row - w + x]) >= 55
+                    or abs(v - pixels[row + w + x]) >= 55
+                ):
+                    interior_edges += 1
+        interior_bright_ratio = interior_bright / interior_total
+        interior_edge_ratio = interior_edges / interior_total
+        if interior_edge_ratio >= 0.025 and (interior_bright_ratio >= 0.010 or chroma_ratio >= 0.25):
+            return False
+    return True
 
 
 def _font(size: int):

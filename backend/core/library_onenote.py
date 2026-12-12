@@ -899,6 +899,15 @@ def backlink_url(publication: PublishedQuestion) -> str:
     return f"{BACKLINK_SCHEME}://question/{publication.pk}"
 
 
+def copy_locator_url(publication: PublishedQuestion) -> str:
+    """OneNote 页面里「复制题目 ID」的链接。
+
+    点击后由协议处理进程直接把短码 ``Q-xxxxxxxx`` 写进 Windows 剪贴板，
+    不把题有据窗口拉到前台，也不打断 OneNote 当前页与滚动位置。
+    """
+    return f"{BACKLINK_SCHEME}://copy/{publication.pk}"
+
+
 def _span(text: str, *, size: str = "11.0pt", color: str = "#1E293B", bold: bool = False) -> str:
     """OneNote 文本节点里实际生效的是这一小段 HTML。"""
     weight = "font-weight:bold;" if bold else ""
@@ -906,19 +915,26 @@ def _span(text: str, *, size: str = "11.0pt", color: str = "#1E293B", bold: bool
 
 
 def _question_rows(publication: PublishedQuestion, png: bytes | None, *, header_label: str = "") -> list[str]:
-    """构造一组 OneNote Outline 内部的行（回跳链接、可选刷次标头与题面图/文字兜底）。"""
+    """构造一组 OneNote Outline 内部的行（回跳链接、复制题目 ID、可选刷次标头与题面图/文字兜底）。"""
     content = publication.content or {}
     link = html.escape(backlink_url(publication), quote=True)
+    copy_link = html.escape(copy_locator_url(publication), quote=True)
+    copy_action = (
+        f'&nbsp;&nbsp;·&nbsp;&nbsp;<a href="{copy_link}">{_span("复制题目 ID", size="10.0pt", color="#047857")}</a>'
+    )
     rows: list[str] = []
     if header_label:
         rows.append(
             _text_oe(
                 f"{_span(header_label, size='11.0pt', color='#047857', bold=True)}"
                 f'&nbsp;&nbsp;<a href="{link}">{_span("在题有据中打开此题", size="10.0pt", color="#4B5563")}</a>'
+                f"{copy_action}"
             )
         )
     else:
-        rows.append(_text_oe(f'<a href="{link}">{_span("在题有据中打开此题", size="10.0pt", color="#4B5563")}</a>'))
+        rows.append(
+            _text_oe(f'<a href="{link}">{_span("在题有据中打开此题", size="10.0pt", color="#4B5563")}</a>{copy_action}')
+        )
 
     if png:
         rows.append(_image_oe(png))

@@ -18,7 +18,7 @@ from copy import deepcopy
 from pathlib import Path
 
 from django.conf import settings
-from django.db.models import Case, Count, When
+from django.db.models import Case, Count, F, Func, TextField, Value, When
 from django.http import HttpResponseNotAllowed, JsonResponse
 from django.utils import timezone
 from django.views.decorators.csrf import csrf_exempt
@@ -656,33 +656,49 @@ def _build_tree(state: dict, *, select_folder_id: str | None = None) -> dict:
     doc_placements = state.get("doc_placements") or {}
     custom_tree_set = set(state.get("custom_tree_docs") or [])
 
-    all_papers = list(
-        Paper.objects.only("id", "material_type", "task_name", "filename", "status").order_by("-created_at")
-    )
-    doc_types: dict[str, str] = {str(p.pk): str(p.material_type) for p in all_papers}
-    paper_by_id: dict[str, Paper] = {str(p.pk): p for p in all_papers}
+    known_uf_ids = {item["id"] for item in user_folders}
+    uf_by_id = {item["id"]: item for item in user_folders}
+    if select_folder_id is not None and select_folder_id not in uf_by_id:
+        raise FolderError("找不到指定文件夹", 404)
+
+    if select_folder_id is not None:
+        all_papers = []
+        paper_by_id = {}
+        doc_types = {str(pid): str(mtype) for pid, mtype in Paper.objects.order_by().values_list("id", "material_type")}
+    else:
+        all_papers = list(
+            Paper.objects.only("id", "material_type", "task_name", "filename", "status").order_by("-created_at")
+        )
+        doc_types = {str(p.pk): str(p.material_type) for p in all_papers}
+        paper_by_id = {str(p.pk): p for p in all_papers}
 
     # Published questions per paper for counts & book chapter trees
     publications = PublishedQuestion.objects.filter(status=PublishedQuestion.Status.PUBLISHED)
     fields = ["id", "paper_id", "number"]
     if select_folder_id is None:
         publications = publications.annotate(
-            book_content=Case(When(paper__material_type=Paper.MaterialType.BOOK, then="content"))
+            book_section=Case(
+                When(
+                    paper__material_type=Paper.MaterialType.BOOK,
+                    then=Func(F("content"), Value("$.section"), function="json_extract", output_field=TextField()),
+                ),
+                output_field=TextField(),
+            )
         )
-        fields.append("book_content")
-    pub_rows = publications.values(*fields)
-    rows = pub_rows if select_folder_id is not None else pub_rows.iterator(chunk_size=128)
+        fields.append("book_section")
+        pub_rows: list[dict] = []
+        rows_iter = publications.values(*fields).iterator(chunk_size=128)
+    else:
+        pub_rows = list(publications.order_by().values(*fields))
+        rows_iter = pub_rows
     pubs_by_paper: dict[str, list[dict]] = {}
-    for row in rows:
+    for row in rows_iter:
         pid = str(row["paper_id"]) if row["paper_id"] else ""
         if pid:
-            content = row.pop("book_content", None)
-            if isinstance(content, dict):
-                row["section"] = content.get("section")
+            if select_folder_id is None:
+                row["section"] = row.pop("book_section", None)
             pubs_by_paper.setdefault(pid, []).append(row)
 
-    known_uf_ids = {item["id"] for item in user_folders}
-    uf_by_id = {item["id"]: item for item in user_folders}
     by_parent: dict[str, list[dict]] = {}
     for item in user_folders:
         eff_pid = _effective_uf_parent(item, known_uf_ids, doc_types)
@@ -703,22 +719,35 @@ def _build_tree(state: dict, *, select_folder_id: str | None = None) -> dict:
         base_ids.difference_update(str(x) for x in (ov.get("removed") or []))
         return base_ids
 
-    def subtree_qids(node_id: str, *, document: bool = False, visited: set[str] | None = None) -> set[str]:
-        seen = set() if visited is None else visited
+    subtree_cache: dict[str, set[str]] = {}
+
+    def _subtree_qids(node_id: str, *, document: bool, visiting: set[str]) -> tuple[set[str], bool]:
         key = _doc_node_id(node_id, doc_types) if document else node_id
-        if key in seen:
-            return set()
-        seen.add(key)
+        cached = subtree_cache.get(key)
+        if cached is not None:
+            return cached, True
+        if key in visiting:
+            return set(), False
+        visiting.add(key)
+        clean = True
         qids = direct_doc_qids(node_id) if document else set(uf_by_id[node_id].get("questionIds") or [])
         for child in by_parent.get(key, []):
-            qids.update(subtree_qids(child["id"], visited=seen))
+            child_qids, child_clean = _subtree_qids(child["id"], document=False, visiting=visiting)
+            qids.update(child_qids)
+            clean = clean and child_clean
         for child_doc in placed_docs_by_parent.get(key, []):
-            qids.update(subtree_qids(child_doc, document=True, visited=seen))
-        return qids
+            child_qids, child_clean = _subtree_qids(child_doc, document=True, visiting=visiting)
+            qids.update(child_qids)
+            clean = clean and child_clean
+        visiting.remove(key)
+        if clean:
+            subtree_cache[key] = qids
+        return qids, clean
+
+    def subtree_qids(node_id: str, *, document: bool = False) -> set[str]:
+        return _subtree_qids(node_id, document=document, visiting=set())[0]
 
     if select_folder_id is not None:
-        if select_folder_id not in uf_by_id:
-            raise FolderError("找不到指定文件夹", 404)
         selected = subtree_qids(select_folder_id)
         rows = sorted(
             (row for row in pub_rows if str(row["id"]) in selected), key=lambda row: (row["number"], str(row["id"]))

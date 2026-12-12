@@ -25,16 +25,17 @@ export async function postsView() {
   setView(`
     <div class="mx-auto max-w-3xl">
       <div class="flex flex-wrap items-center gap-2">
-        <h1 class="editorial-title text-2xl font-bold text-[#142638]">教学心得</h1>
+        <h1 class="editorial-title text-xl font-bold text-[#142638] sm:text-2xl">教学心得</h1>
         <div class="flex gap-1 text-sm sm:ml-3">
           <a href="${link({ sort: "" })}" class="nav-link ${sort !== "hot" ? "is-active" : ""}">最新</a>
           <a href="${link({ sort: "hot" })}" class="nav-link ${sort === "hot" ? "is-active" : ""}">最多赞</a>
         </div>
-        <a href="#/posts/new" class="btn btn-primary ml-auto">写心得</a>
+        <a href="#/posts/new" class="btn btn-primary btn-sm ml-auto sm:min-h-[36px] sm:px-3 sm:text-sm">写心得</a>
       </div>
-      <form id="postSearch" class="relative mt-4">
-        <input class="input pr-12" name="q" value="${escapeHtml(q)}" placeholder="搜索心得（按 / 聚焦）">
-        ${q ? '<button type="button" id="clearPostSearch" class="absolute right-3 top-1/2 -translate-y-1/2 text-sm text-slate-400 hover:text-slate-700" aria-label="清空搜索">×</button>' : '<kbd class="ql-kbd pointer-events-none absolute right-3 top-1/2 hidden -translate-y-1/2 sm:inline-flex" aria-hidden="true">/</kbd>'}
+      <form id="postSearch" class="relative mt-3.5">
+        <svg class="pointer-events-none absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-slate-400" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="11" cy="11" r="8"/><path d="m21 21-4.3-4.3"/></svg>
+        <input class="input rounded-xl pl-9 pr-11" name="q" type="search" enterkeyhint="search" value="${escapeHtml(q)}" placeholder="搜索教学心得…">
+        ${q ? '<button type="button" id="clearPostSearch" class="absolute right-2.5 top-1/2 -translate-y-1/2 rounded-full p-1 text-base leading-none text-slate-400 hover:text-slate-700" aria-label="清空搜索">×</button>' : '<kbd class="ql-kbd pointer-events-none absolute right-3 top-1/2 hidden -translate-y-1/2 md:inline-flex" aria-hidden="true">/</kbd>'}
       </form>
       <div class="mt-4 space-y-3">
         ${
@@ -53,8 +54,8 @@ export async function postsView() {
         }
       </div>
       <div class="mt-6 flex justify-center gap-2">
-        ${page > 1 ? `<a class="btn" href="${link({ page: String(page - 1) })}">上一页</a>` : ""}
-        ${data.has_more ? `<a class="btn" href="${link({ page: String(page + 1) })}">下一页</a>` : ""}
+        ${page > 1 ? `<a class="btn flex-1 sm:flex-none" href="${link({ page: String(page - 1) })}">上一页</a>` : ""}
+        ${data.has_more ? `<a class="btn flex-1 sm:flex-none" href="${link({ page: String(page + 1) })}">下一页</a>` : ""}
       </div>
     </div>`);
   const postSearchForm = document.getElementById("postSearch");
@@ -87,22 +88,41 @@ function editorHtml({ title = "", body = "", packId = "", packTitle = "", submit
       <div><label class="label">标题</label><input class="input" name="title" maxlength="100" required value="${escapeHtml(title)}"></div>
       ${packId ? `<input type="hidden" name="pack_id" value="${escapeHtml(packId)}">
         <p class="text-sm text-slate-500">关联题包：<span class="chip bg-emerald-50 text-emerald-700">📦 ${escapeHtml(packTitle)}</span></p>` : ""}
-      <div class="grid gap-4 md:grid-cols-2">
-        <div><label class="label">正文（Markdown，公式用 $…$ 或 $$…$$）</label>
-          <textarea class="input min-h-[200px] font-mono text-[13px] sm:min-h-[320px]" name="body" required maxlength="20000">${escapeHtml(body)}</textarea></div>
-        <div><div class="label">预览</div><div id="postPreview" class="prose-lite min-h-[200px] rounded-lg border border-dashed border-slate-200 p-3 sm:min-h-[320px]"></div></div>
+      <div class="kind-segment md:hidden" role="tablist" aria-label="编辑与预览切换">
+        <button type="button" class="kind-segment-item is-active" data-editor-tab="write" role="tab" aria-selected="true">编辑正文</button>
+        <button type="button" class="kind-segment-item" data-editor-tab="preview" role="tab" aria-selected="false">实时预览</button>
       </div>
-      <button class="btn btn-primary" type="submit">${submit}</button>
+      <div class="grid gap-4 md:grid-cols-2">
+        <div id="postWritePane"><label class="label">正文（Markdown，公式用 $…$ 或 $$…$$）</label>
+          <textarea class="input min-h-[260px] font-mono text-[14px] md:min-h-[320px] md:text-[13px]" name="body" required maxlength="20000">${escapeHtml(body)}</textarea></div>
+        <div id="postPreviewPane" class="hidden md:block"><div class="label">预览</div><div id="postPreview" class="prose-lite min-h-[260px] rounded-lg border border-dashed border-slate-200 p-3 md:min-h-[320px]"></div></div>
+      </div>
+      <button class="btn btn-primary w-full sm:w-auto" type="submit">${submit}</button>
     </form>`;
 }
 
 function bindEditor(onSubmit) {
   const form = document.getElementById("postForm");
   const preview = document.getElementById("postPreview");
+  const writePane = document.getElementById("postWritePane");
+  const previewPane = document.getElementById("postPreviewPane");
   let timer = null;
   const refresh = () => {
-    preview.innerHTML = renderMarkdown(form.body.value) || '<span class="text-slate-400">在左边写，这里实时预览。</span>';
+    preview.innerHTML = renderMarkdown(form.body.value) || '<span class="text-slate-400">输入文字或 $公式$ 即可实时预览。</span>';
   };
+  form.querySelectorAll("[data-editor-tab]").forEach((tabBtn) => {
+    tabBtn.addEventListener("click", () => {
+      const isPreview = tabBtn.dataset.editorTab === "preview";
+      form.querySelectorAll("[data-editor-tab]").forEach((b) => {
+        const active = b === tabBtn;
+        b.classList.toggle("is-active", active);
+        b.setAttribute("aria-selected", String(active));
+      });
+      writePane?.classList.toggle("hidden", isPreview);
+      previewPane?.classList.toggle("hidden", !isPreview);
+      if (isPreview) refresh();
+    });
+  });
   form.body.addEventListener("input", () => {
     clearTimeout(timer);
     timer = setTimeout(refresh, 200);

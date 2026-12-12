@@ -15,7 +15,7 @@ from django.test import Client, TestCase, TransactionTestCase, override_settings
 from django.utils import timezone
 from PIL import Image, ImageDraw
 
-from . import figure_jobs, library, pipeline, readers
+from . import figure_jobs, library, pipeline, readers, views
 from .figure_policy import CONFIRMED_NO_FIGURE
 from .models import FigureJob, Paper, Question
 
@@ -202,6 +202,42 @@ class FigureJobTests(TestCase):
         job2.refresh_from_db()
         self.assertEqual(job2.status, FigureJob.Status.CANCELLED)
 
+    def test_failed_job_is_hidden_once_figures_are_attached_or_review_is_settled(self):
+        q = self._question(state=Question.State.GREEN)
+        job = figure_jobs.enqueue(q, kind=FigureJob.Kind.MINERU_FOLLOWUP, paper_revision=1, mineru_authorized=False)
+        FigureJob.objects.filter(pk=job.pk).update(status=FigureJob.Status.FAILED, error="MinerU 账号池中没有可用账号")
+        q.refresh_from_db()
+        data = views.question_json(q)
+        self.assertEqual(data["figure_job"]["status"], "failed")
+        self.assertFalse(data["figure_job_pending"])
+
+        # Once the card has figures, the failed background job is history.
+        q.figures = [{"slot": "stem", "page_idx": 0, "bbox": [100, 100, 400, 260], "source": "manual"}]
+        q.save(update_fields=["figures"])
+        data = views.question_json(q)
+        self.assertIsNone(data["figure_job"])
+        self.assertFalse(data["figure_job_pending"])
+
+        q.figure_review = {"status": "ok", "source": "human"}
+        q.save(update_fields=["figure_review"])
+        data = views.question_json(q)
+        self.assertIsNone(data["figure_job"])
+        self.assertFalse(data["figure_job_pending"])
+        self.assertNotIn(q.pk, figure_jobs.latest_jobs_for_paper(self.paper.pk))
+        response = Client().get(f"/api/papers/{self.paper.pk}/figure-jobs", **HEADERS)
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(response.json()["failed_count"], 0)
+        self.assertNotIn(str(q.pk), response.json()["jobs"])
+
+    def test_failed_job_is_hidden_after_question_range_changes(self):
+        q = self._question(state=Question.State.GREEN)
+        job = figure_jobs.enqueue(q, kind=FigureJob.Kind.MINERU_FOLLOWUP, paper_revision=1, mineru_authorized=False)
+        FigureJob.objects.filter(pk=job.pk).update(status=FigureJob.Status.FAILED, error="MinerU 账号池中没有可用账号")
+        q.regions = [{"page_idx": 0, "bbox": [60, 60, 920, 460]}]
+        q.save(update_fields=["regions"])
+        data = views.question_json(q)
+        self.assertIsNone(data["figure_job"])
+
     def test_approve_and_publish_blocked_while_figure_job_active_and_unblocked_when_cancelled(self):
         q = self._question(
             candidates=[{"label": "1", "page_idx": 0, "bbox": [100, 100, 400, 260]}], state=Question.State.GREEN
@@ -275,7 +311,7 @@ class FigureJobTests(TestCase):
             q1, kind=FigureJob.Kind.MINERU_FOLLOWUP, paper_revision=1, mineru_authorized=True, vision_authorized=False
         )
 
-        def fake_extract(render, dest, page_count, cancel=None):
+        def fake_extract(render, dest, page_count, cancel=None, **_kwargs):
             _mineru_zip(dest)
 
         with (
@@ -590,7 +626,9 @@ class SingleImageRereadFigureJobTests(TransactionTestCase):
 
         with (
             mock.patch.object(
-                pipeline, "request_extract_file_from_pool", side_effect=lambda r, d, p, cancel=None: _mineru_zip(d)
+                pipeline,
+                "request_extract_file_from_pool",
+                side_effect=lambda r, d, p, cancel=None, **_kw: _mineru_zip(d),
             ),
             mock.patch.object(readers, "primary_engine", return_value=engine),
             mock.patch("core.figure_ink.classify_candidates", return_value={}),
@@ -760,7 +798,9 @@ class SingleImageRereadFigureJobTests(TransactionTestCase):
 
         with (
             mock.patch.object(
-                pipeline, "request_extract_file_from_pool", side_effect=lambda r, d, p, cancel=None: _mineru_zip(d)
+                pipeline,
+                "request_extract_file_from_pool",
+                side_effect=lambda r, d, p, cancel=None, **_kw: _mineru_zip(d),
             ),
             mock.patch.object(readers, "primary_engine", return_value=engine),
             mock.patch("core.figure_ink.classify_candidates", return_value={}),

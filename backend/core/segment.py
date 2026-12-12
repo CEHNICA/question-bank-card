@@ -14,6 +14,7 @@
 
 from __future__ import annotations
 
+import bisect
 import re
 from dataclasses import dataclass, field
 from typing import Any
@@ -21,6 +22,9 @@ from typing import Any
 from . import qtypes
 
 NUMBER_RE = re.compile(r"(?<![\d.．A-Za-z\\^_{])(\d{1,2})\s*[.．、]{1,2}(?!\d)")
+# “2.2025年9月3日…”：题号后面的正文以年份开头，NUMBER_RE 的 (?!\d) 会把它
+# 当成小数拒掉。只在块首、且点号后正好是“四位数字+年”时认作题号。
+LEADING_YEAR_NUMBER_RE = re.compile(r"^\s*(\d{1,2})\s*[.．、]\s*(?=\d{4}\s*年)")
 HEADING_RE = re.compile(
     r"^\s*(?:[一二三四五六七八九十]{1,3}\s*[、.．]|第[一二三四五六七八九十]+部分|[ⅠⅡⅢⅣ]+\s*[、.．])"
 )
@@ -200,6 +204,11 @@ _LEADING_NON_QUESTION_RE = re.compile(
 )
 
 
+def instruction_like(text: str) -> bool:
+    """Whether a block opens like exam instructions instead of a question."""
+    return bool(_LEADING_NON_QUESTION_RE.match(str(text or "").strip()))
+
+
 @dataclass
 class Start:
     number: int
@@ -209,8 +218,11 @@ class Start:
     seq: int | None = None  # 来源文字框；None 表示由视觉模型定位
     at_start: bool = True
     score: float = 1.0
-    source: str = "mineru"  # mineru | repaired | inferred | located | manual
+    source: str = "mineru"  # mineru | repaired | inferred | located | layout_plan | manual
     col: int = 0
+    # Some located starts are already snapped to a real line (the layout scout
+    # split a shared MinerU block); they must not get the coarse-locator pad.
+    pad: float | None = None
     source_kind: str = "question"  # question | example | exercise
     anchor_seq: int | None = None
     marker_text: str = ""
@@ -292,6 +304,21 @@ def _candidates(blocks: list[dict]) -> list[Start]:
             continue
         stripped = text.lstrip(" $　")
         lead = len(text) - len(stripped)
+        year_match = LEADING_YEAR_NUMBER_RE.match(text)
+        if year_match is not None and NUMBER_RE.match(text) is None:
+            number = int(year_match.group(1))
+            if number > 0:
+                found.append(
+                    Start(
+                        number=number,
+                        page=int(block["page_idx"]),
+                        x=float(bbox[0]),
+                        y=float(bbox[1]),
+                        seq=block.get("seq"),
+                        at_start=True,
+                        score=3.0,
+                    )
+                )
         for match in NUMBER_RE.finditer(text):
             number = int(match.group(1))
             at_start = match.start() <= lead
@@ -326,14 +353,22 @@ def _candidates(blocks: list[dict]) -> list[Start]:
                 score -= 1.5
             height = bbox[3] - bbox[1]
             y = bbox[1]
+            pad = None
             before = text[: match.start()]
             if not at_start and "\n" in before and not before[before.rfind("\n") + 1 :].strip(" $　"):
                 # 题号在框内某一行的行首（“D. 3\n10. 如图…”：上一题的选项和本题挤在
                 # 一个框里）：按行估算。短行也占一整行，按字符比例会把本题起点估得太高，
                 # 切掉上一题的最后一个选项。
                 lines = text.count("\n") + 1
-                line_height = min(24.0, max(14.0, height / lines))
-                y = min(bbox[3] - line_height, bbox[1] + before.count("\n") * line_height)
+                if height > lines * 30:
+                    # 反过来，MinerU 也常把每道短题挤成一行文字，但它们在纸上
+                    # 各占两三行：框高远大于“行数 × 一行”。这时按字符位置分，
+                    # 否则三道路题的起点会全挤在框顶，后两题的裁片只剩一行。
+                    y = bbox[1] + height * match.start() / max(1, len(text))
+                    pad = 4.0
+                else:
+                    line_height = min(24.0, max(14.0, height / lines))
+                    y = min(bbox[3] - line_height, bbox[1] + before.count("\n") * line_height)
             elif not at_start and height > 40 and len(text) > 0:
                 # 题号在框中间（常见于手写与题号挤在同一框）：按字符位置估算所在行。
                 y = bbox[1] + height * match.start() / max(1, len(text))
@@ -347,6 +382,7 @@ def _candidates(blocks: list[dict]) -> list[Start]:
                     seq=block.get("seq"),
                     at_start=at_start,
                     score=score,
+                    pad=pad,
                 )
             )
     return found
@@ -382,7 +418,7 @@ _BARE_NUMBER_START_RE = re.compile(
     r"^\s*(\d{1,2})(?:\s+(?=[\u4e00-\u9fff])"
     # “9如图，在△ABC中…”: no dot and no space.  Only words that open a
     # question qualify, so “3个数中” or “8米长” never become a number.
-    r"|(?=如图|如下|已知|若|设|在|计算|化简|求|解|下列|某|用|把|将|当|对于|阅读|观察|先|"
+    r"|(?=如图|如下|下图|下题|下表|已知|若|设|在|计算|化简|求|解|下列|某|用|把|将|当|对于|阅读|观察|先|"
     r"有|甲|抛物线|函数|直线|点|[△▱⊙]))"
 )
 
@@ -412,6 +448,49 @@ def _bare_number_starts(blocks: list[dict]) -> list[Start]:
                     source="bare",
                 )
             )
+    return found
+
+
+def _loose_block_starts(blocks: list[dict], starts: list[Start], headings: list[dict]) -> list[Start]:
+    """Question-shaped blocks whose printed number was lost entirely.
+
+    These are only offered to :func:`_repair_gaps`, and only when the number of
+    such blocks in a gap exactly equals the number of missing printed numbers.
+    A wrong guess is therefore much less likely than pairing by position alone.
+    """
+    used_seq = {start.seq for start in starts if isinstance(start.seq, int)}
+    used_seq |= {heading["seq"] for heading in headings if isinstance(heading.get("seq"), int)}
+    found: list[Start] = []
+    for block in blocks:
+        seq = block.get("seq")
+        bbox = block.get("bbox")
+        text = _plain_block_text(block.get("text")).strip()
+        if (
+            not bbox
+            or not text
+            or not isinstance(seq, int)
+            or seq in used_seq
+            or block.get("type") in NON_CONTENT | FIGURE_TYPES | {"equation"}
+        ):
+            continue
+        # An option line, a sub-question or pure punctuation continuation is not
+        # a question opening; only consider the rest.
+        if re.match(r"^\s*(?:[A-HＡ-Ｈ]\s*[.．、:：]|[（(]\s*\d{1,2}\s*[)）])", text):
+            continue
+        if len(text) < 6:
+            continue
+        found.append(
+            Start(
+                number=0,
+                page=int(block["page_idx"]),
+                x=float(bbox[0]),
+                y=float(bbox[1]),
+                seq=seq,
+                at_start=True,
+                score=0.4,
+                source="loose",
+            )
+        )
     return found
 
 
@@ -569,13 +648,17 @@ def _chain(candidates: list[Start]) -> list[Start]:
     return list(reversed(chain))
 
 
-def _repair_gaps(chain: list[Start], candidates: list[Start], unnumbered: list[Start] | None = None) -> list[Start]:
+def _repair_gaps(
+    chain: list[Start], candidates: list[Start], unnumbered: list[Start] | None = None, loose: list[Start] | None = None
+) -> list[Start]:
     """补缺号。
 
     1. 两题之间恰有一个候选、其数字是缺号的末位（把“23.”读成“3.”，或扫描裁掉
        装订边把“20.”读成“0.”），按缺号采用。
     2. 仍缺的号，若两题之间恰好有同样数量的“（本题满分 N 分）”开头、题号被整个
        裁掉的块，并且按阅读顺序排进去题号仍递增，就依次补上。
+    3. 题号被 MinerU 整块漏掉、但块本身仍像一道题的开头：只有缺号数与块数完全
+       相等时才按阅读顺序补，避免把续行当成新题。
     """
     result: list[Start] = []
     for index, start in enumerate(chain):
@@ -635,12 +718,12 @@ def _repair_gaps(chain: list[Start], candidates: list[Start], unnumbered: list[S
                 used.add(item.seq)
                 remaining.remove(number)
         repaired.sort(key=Start.key)
-        loose = [
+        unnumbered_loose = [
             item
             for item in (unnumbered or [])
             if item.source == "unnumbered" and start.key() < item.key() < following.key() and item.seq not in used
         ]
-        if remaining and len(loose) == len(remaining):
+        if remaining and len(unnumbered_loose) == len(remaining):
             trial = sorted(
                 repaired
                 + [
@@ -655,14 +738,128 @@ def _repair_gaps(chain: list[Start], candidates: list[Start], unnumbered: list[S
                         source="repaired",
                         col=item.col,
                     )
-                    for number, item in zip(remaining, sorted(loose, key=Start.key))
+                    for number, item in zip(remaining, sorted(unnumbered_loose, key=Start.key))
                 ],
                 key=Start.key,
             )
             if all(a.number < b.number for a, b in zip(trial, trial[1:])):
                 repaired = trial
+                remaining = []
+        repaired.sort(key=Start.key)
+        loose_blocks = [
+            item for item in (loose or []) if start.key() < item.key() < following.key() and item.seq not in used
+        ]
+        if remaining and len(loose_blocks) == len(remaining):
+            # A washed-out number can leave the whole block unnumbered.  The
+            # count must match the gap exactly; otherwise this gap is left
+            # visibly missing instead of turning a continuation line into a card.
+            repaired.extend(
+                Start(
+                    number=number,
+                    page=item.page,
+                    x=item.x,
+                    y=item.y,
+                    seq=item.seq,
+                    at_start=True,
+                    score=item.score,
+                    source="repaired",
+                    col=item.col,
+                )
+                for number, item in zip(remaining, sorted(loose_blocks, key=Start.key))
+            )
         result.extend(repaired)
     return sorted(result, key=Start.key)
+
+
+def _number_runs(items: list[Start]) -> list[list[Start]]:
+    """Split reading-ordered starts wherever the printed numbering really restarts.
+
+    Two columns of the same page, two exercises stacked on one page, or a new
+    section whose heading MinerU missed all produce ``1, 2, 3, 1, 2, 3``.  A
+    single increasing chain would keep only the first run and silently drop the
+    rest.  This keeps every genuine run, while still skipping a stray repeated
+    number inside a still-increasing run (for example ``17. … 2. … 18. …``).
+    """
+    ordered = sorted((item for item in items if item.number > 0), key=Start.key)
+    deduped: list[Start] = []
+    for item in ordered:
+        previous = deduped[-1] if deduped else None
+        if (
+            previous is not None
+            and previous.number == item.number
+            and previous.page == item.page
+            and previous.col == item.col
+            and abs(item.y - previous.y) < 60
+        ):
+            continue
+        deduped.append(item)
+
+    runs: list[list[Start]] = [[]]
+    seen: set[int] = set()
+    maximum: int | None = None
+    for index, current in enumerate(deduped):
+        restart = bool(
+            runs[-1]
+            and maximum is not None
+            and current.number <= maximum
+            and current.at_start
+            and current.score >= 3
+            and max(item.score for item in runs[-1]) >= 3
+            and (current.number in seen or current.number <= 3)
+        )
+        following = deduped[index + 1] if index + 1 < len(deduped) else None
+        if restart and maximum is not None and following is not None and maximum < following.number <= maximum + 3:
+            # A sub-question that lost its parentheses while the numbering
+            # carries straight on; not the start of a new run.
+            continue
+        if restart:
+            runs.append([])
+            seen = set()
+            maximum = None
+        runs[-1].append(current)
+        seen.add(current.number)
+        maximum = current.number if maximum is None else max(maximum, current.number)
+
+    # A genuine restart begins at 1, 2 or 3.  A lone high number in the middle
+    # of a paper is more likely noise than a new exercise.
+    merged: list[list[Start]] = []
+    for run in runs:
+        if merged and len(run) == 1 and run[0].number > 3:
+            merged[-1].extend(run)
+            continue
+        merged.append(run)
+    return merged
+
+
+def _section_chain(candidates: list[Start], headings: list[dict]) -> list[Start]:
+    """Pick one number chain per big section and per genuine numbering restart.
+
+    Exam papers usually restart printed numbers at every “一、二、三、” heading.
+    A single page-wide increasing chain would treat the second section's “1.”
+    as a duplicate and silently drop those questions.  Group in reading order by
+    the last heading before each candidate, then chain each group separately.
+
+    Papers whose numbering continues across headings (1…10, then 11…20) still
+    work: each section keeps its own increasing chain and the combined result
+    is ordered by page/column/line.
+
+    A heading is not always present: two columns can each print ``1..5`` under
+    one title, and a photograph can hide the “二、” line.  Those runs are kept
+    as separate chains instead of being treated as duplicates.
+    """
+    ordered = sorted(
+        ((int(heading["page"]), int(heading.get("col", 0)), float(heading["y"])), heading) for heading in headings
+    )
+    keys = [key for key, _heading in ordered]
+    groups: dict[tuple[int, int, float] | None, list[Start]] = {}
+    for item in candidates:
+        index = bisect.bisect_right(keys, item.key()) - 1
+        groups.setdefault(keys[index] if index >= 0 else None, []).append(item)
+    chain: list[Start] = []
+    for key in sorted(groups, key=lambda value: (value is None, value or (0, 0, 0.0))):
+        for run in _number_runs(groups[key]):
+            chain.extend(_chain(run))
+    return sorted(chain, key=Start.key)
 
 
 def analyse(pages: list[dict], blocks: list[dict]) -> tuple[Layout, list[Start]]:
@@ -670,6 +867,7 @@ def analyse(pages: list[dict], blocks: list[dict]) -> tuple[Layout, list[Start]]
     candidates = _drop_instruction_candidates(_candidates(blocks), blocks)
     unnumbered = _unnumbered_starts(blocks) + _bare_number_starts(blocks)
     headings = _headings(blocks)
+    loose_blocks = _loose_block_starts(blocks, [*candidates, *unnumbered], headings)
     strong = [c for c in candidates if c.at_start and c.score >= 3]
     splits = _splits_from(strong or candidates, pages, blocks)
 
@@ -688,16 +886,17 @@ def analyse(pages: list[dict], blocks: list[dict]) -> tuple[Layout, list[Start]]
         section_key = (first_section["page"], first_section["col"], first_section["y"])
         if any(c.number == 1 and c.key() > section_key for c in candidates):
             candidates = [c for c in candidates if c.key() > section_key]
-    chain = _chain(candidates)
+    chain = _section_chain(candidates, headings)
     # 用选中的题号重新估计分栏，再选一次（手写数字可能在第一次估计时混入）。
     if len(chain) >= 3:
         splits = _splits_from(chain, pages, blocks)
         assign(candidates)
         for heading in headings:
             heading["col"] = column_of(splits.get(heading["page"], []), heading["x"] + 1)
-        chain = _chain(candidates)
+        chain = _section_chain(candidates, headings)
     assign(unnumbered)
-    chain = _repair_gaps(chain, candidates, unnumbered)
+    assign(loose_blocks)
+    chain = _repair_gaps(chain, candidates, unnumbered, loose_blocks)
     boundaries = [
         {
             "page": int(block["page_idx"]),
@@ -2051,9 +2250,16 @@ def question_regions(layout: Layout, start: Start, stop: tuple | None) -> list[d
         slot_key = (slot["page"], slot["col"])
         if stop is not None and slot_key > (stop[0], stop[1]):
             break
-        pad = START_PAD + (
+        pad: float = START_PAD + (
             LOCATED_EXTRA_PAD if start.source == "located" else MID_BLOCK_EXTRA_PAD if not start.at_start else 0
         )
+        if start.pad is not None:
+            pad = max(0.0, float(start.pad))
+        elif start.source == "layout_plan":
+            # The scout's y has already been snapped to a line; only a small
+            # margin is needed, and a larger one would pull the previous
+            # question's last line into this crop.
+            pad = START_PAD
         top = max(slot["top"], start.y - pad, _heading_floor(layout, start)) if index == begin else slot["top"]
         bottom = slot["bottom"]
         if stop is not None and slot_key == (stop[0], stop[1]):

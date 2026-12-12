@@ -615,11 +615,47 @@ dialog.qb-editor-shell .editor-figure-row.is-removed {
 }
 
 dialog.qb-editor-shell .editor-figure-row img {
-  grid-row: 1 / span 2;
+  grid-row: 1 / span 3;
   width: 80px;
   max-height: 68px;
   object-fit: contain;
   border-radius: 4px;
+}
+
+dialog.qb-editor-shell .editor-figure-placement {
+  grid-column: 2 / -1;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+}
+
+dialog.qb-editor-shell .editor-figure-anchor {
+  flex: 1 1 180px;
+  min-width: 0;
+  height: 30px;
+  padding: 2px 8px;
+  border: 1px solid var(--qe-line);
+  border-radius: 6px;
+  background: #fff;
+  font-size: 12.5px;
+}
+
+dialog.qb-editor-shell .editor-figure-row-toggle {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  font-size: 12.5px;
+  color: var(--qe-ink);
+  white-space: nowrap;
+  cursor: pointer;
+}
+
+dialog.qb-editor-shell .editor-figure-row-toggle input {
+  width: 14px;
+  height: 14px;
+  margin: 0;
 }
 
 dialog.qb-editor-shell .editor-figure-caption {

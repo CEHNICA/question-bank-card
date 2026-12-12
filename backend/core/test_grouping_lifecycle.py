@@ -422,6 +422,51 @@ class ExamSectionNumberingTests(TestCase):
         self.assertTrue(needs_confirmation, "翻页后从 1 重新开始、又没有大题标题，仍要问是不是同一份")
 
 
+class TailCoverageTests(TestCase):
+    """最后一题之后还有成段文字时，要留一条可核对的提醒。"""
+
+    @staticmethod
+    def _item(anchor: int, region: list[float]):
+        return {
+            "number": 2,
+            "source_anchor_seq": anchor,
+            "regions": [{"page_idx": 0, "bbox": region}],
+            "segmentation_flags": [],
+        }
+
+    @staticmethod
+    def _block(seq: int, text: str, bbox: list[float], *, kind: str = "text"):
+        return {"seq": seq, "type": kind, "page_idx": 0, "bbox": bbox, "text": text}
+
+    def test_text_after_the_last_card_outside_its_range_is_flagged(self):
+        item = self._item(10, [40, 40, 500, 500])
+        blocks = [self._block(11, "李伯伯用篱笆靠墙围了一块长18米、宽12米的长方形菜地。", [560, 80, 900, 140])]
+
+        pipeline._flag_uncarded_tail([item], blocks)
+
+        self.assertIn(pipeline.FLAG_TAIL_TEXT_REMAINS, item["segmentation_flags"])
+
+    def test_covered_tail_or_footer_or_short_text_is_not_flagged(self):
+        item = self._item(10, [40, 40, 900, 900])
+        blocks = [
+            self._block(11, "这段话完整落在最后一题的范围内，不是漏题。", [100, 100, 500, 160]),
+            self._block(12, "三年级数学第2页（共2页）", [560, 950, 900, 980], kind="footer"),
+            self._block(13, "短句", [560, 80, 900, 140]),
+        ]
+
+        pipeline._flag_uncarded_tail([item], blocks)
+
+        self.assertNotIn(pipeline.FLAG_TAIL_TEXT_REMAINS, item["segmentation_flags"])
+
+    def test_next_section_heading_is_not_mistaken_for_an_uncarded_question(self):
+        item = self._item(10, [40, 40, 500, 500])
+        blocks = [self._block(11, "三、计算能力我最强", [560, 80, 900, 140])]
+
+        pipeline._flag_uncarded_tail([item], blocks)
+
+        self.assertNotIn(pipeline.FLAG_TAIL_TEXT_REMAINS, item["segmentation_flags"])
+
+
 class TaskLifecycleTests(TestCase):
     def setUp(self):
         self.temp = Path(tempfile.mkdtemp())

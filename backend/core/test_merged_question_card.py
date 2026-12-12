@@ -72,6 +72,15 @@ class MergedQuestionNumberTests(SimpleTestCase):
     def test_a_decimal_is_not_a_question_number(self):
         self.assertIsNone(textnorm.merged_question_number("已知 x 的值为 3.14，再求 y。", 1))
 
+    def test_measurement_values_at_line_starts_are_not_question_numbers(self):
+        stem = (
+            "质检员抽取 10 个工件检测质量，得到的数据如下：\n"
+            "50.03  49.98  50.00  49.99  50.02\n"
+            "49.99  50.01  49.97  50.00  50.02\n"
+            "根据以上数据估计一等品的个数。"
+        )
+        self.assertIsNone(textnorm.merged_question_number(stem, 13))
+
     def test_the_cards_own_number_again_is_not_another_question(self):
         # 切线把题号重复印了一遍，不是两道题
         self.assertIsNone(textnorm.merged_question_number("1. 甲乙两地相距 300 千米。\n求平均速度。", 1))

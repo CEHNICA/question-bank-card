@@ -60,6 +60,7 @@ function harness(options = {}) {
     hasRegionReadSubmission: () => false, cancelRegionReadSubmission() {},
     showCropResult() {}, showCropGuide() {}, configureCropActions() {}, updatePageCanvasHint() {},
     renderPageTabs() {}, renderRegionPieces() {}, renderCards() { throw Error("Clean closing must not rebuild cards"); },
+    renderPageFallbackNotice() {},
     renderStage() { stageRenders++; }, renderSettingsTask() {}, renderCutReadingStage() { entryRenders++; },
     applyPageZoom() { zooms++; }, readTargetGuess: () => "stem", pageInfo: () => pages[0], previewUrl: () => "/local-page.png",
     toast: message => notices.push(message),

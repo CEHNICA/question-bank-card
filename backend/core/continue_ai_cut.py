@@ -11,10 +11,11 @@ from django.db import models, transaction
 from django.http import HttpResponseNotAllowed, JsonResponse
 from django.shortcuts import get_object_or_404
 
-from . import demo, imaging, intake, mineru, readers, source_images
+from . import demo, imaging, intake, mineru, pipeline, readers, source_images
 from .models import Paper, Question, RegionRead
 
 ACTIVE = {Paper.Status.QUEUED, Paper.Status.PARSING, Paper.Status.SEGMENTING, Paper.Status.READING}
+CONTINUATION_MODES = intake.MODES | {"vision_direct"}
 
 
 class ContinueCutConflict(ValueError):
@@ -84,7 +85,7 @@ def continue_ai_cut(request, paper_id):
     if "allow_cloud" in payload and type(payload["allow_cloud"]) is not bool:
         return JsonResponse({"error": "自动解析授权格式不正确"}, status=400)
     expected_mode = payload.get("expected_mode")
-    if "expected_mode" in payload and (type(expected_mode) is not str or expected_mode not in intake.MODES):
+    if "expected_mode" in payload and (type(expected_mode) is not str or expected_mode not in CONTINUATION_MODES):
         return JsonResponse({"error": "原卷处理方式格式不正确"}, status=400)
 
     cancel = None
@@ -100,7 +101,7 @@ def continue_ai_cut(request, paper_id):
                 type(current_revision) is not int
                 or current_revision < 0
                 or type(mode) is not str
-                or mode not in intake.MODES
+                or mode not in CONTINUATION_MODES
             ):
                 raise ContinueCutConflict("原卷处理记录不完整，请刷新或恢复原件后再继续。", "invalid_plan")
             if revision != current_revision or (expected_mode is not None and expected_mode != mode):
@@ -109,7 +110,8 @@ def continue_ai_cut(request, paper_id):
                 raise ContinueCutConflict("请先恢复已归档的资料，再继续自动切题。", "archived")
             if demo.is_demo(paper):
                 raise ContinueCutConflict("示例资料用于练习审核；请使用自己的原卷继续自动切题。", "demo")
-            if mode == "mineru" and paper.status in ACTIVE:
+            split_resume = mode == "vision_direct" and pipeline.can_resume_split_mineru(paper)
+            if paper.status in ACTIVE and (mode == "mineru" or plan.get("resume_split_mineru") == current_revision):
                 return JsonResponse(
                     {
                         "paper": paper_json(paper),
@@ -122,6 +124,22 @@ def continue_ai_cut(request, paper_id):
                 )
             if paper.status not in {Paper.Status.READY, Paper.Status.FAILED}:
                 raise ContinueCutConflict("请先停止当前处理并确认资料结构，再继续自动切题。", "active_or_ambiguous")
+            if mode == "vision_direct" and not split_resume:
+                raise ContinueCutConflict("没有需要继续补切的单题范围。", "no_split_to_resume")
+            if (
+                split_resume
+                and paper.status == Paper.Status.READY
+                and mineru.read_state(pipeline.paper_dir(paper) / mineru.MINERU_STATE_FILE)
+            ):
+                return JsonResponse(
+                    {
+                        "paper": paper_json(paper),
+                        "changed": False,
+                        "action": "already_running",
+                        "requires_cloud": False,
+                        "message": "单题原图仍在后台补切，可查看当前进度。",
+                    }
+                )
             structure = paper.structure or {}
             section_numbering = bool(structure.get("section_numbering"))
             if (
@@ -168,6 +186,8 @@ def continue_ai_cut(request, paper_id):
                 )
             original_digest = _check_original(paper)
             has_blocks = paper.blocks.exists()
+            if split_resume:
+                has_blocks = has_blocks or bool(pipeline._cached_mineru_blocks(paper))
             if not has_blocks:
                 # A ZIP's mere presence cannot prove the worker will avoid an
                 # upload. Keep the explicit authorization even when it may reuse
@@ -184,6 +204,31 @@ def continue_ai_cut(request, paper_id):
             existing_ids = list(Question.all_objects.filter(paper=paper).values_list("pk", flat=True))
             cancel = _cancellation_file(paper)
             previous_cancel = cancel.read_bytes() if cancel.exists() else None
+            if split_resume:
+                plan.pop("split_mineru_error", None)
+                plan.pop("mineru_stopped", None)
+                plan.update(
+                    revision=current_revision + 1,
+                    resume_split_mineru=current_revision + 1,
+                    split_mineru_render_sha256=original_digest,
+                    cloud_authorized=not has_blocks,
+                    figure_followup=True,
+                )
+                paper.processing_plan = plan
+                paper.status, paper.error = Paper.Status.READING, ""
+                paper.save(update_fields=["processing_plan", "status", "error", "updated_at"])
+                cancel.unlink(missing_ok=True)
+                cancellation_removed = previous_cancel is not None
+                return JsonResponse(
+                    {
+                        "paper": paper_json(paper),
+                        "changed": True,
+                        "action": "resume_split_mineru",
+                        "reuses_saved_parse": has_blocks,
+                        "requires_cloud": not has_blocks,
+                        "message": "已继续补切单题原图。已有题卡保留。",
+                    }
+                )
             plan.update(
                 schema=1,
                 mode="mineru",

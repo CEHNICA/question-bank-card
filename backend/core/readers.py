@@ -7,6 +7,7 @@
 from __future__ import annotations
 
 import contextvars
+import json
 import os
 import random
 import re
@@ -53,7 +54,7 @@ RATE_LIMIT_ROUNDS = 3
 PATIENT_RATE_LIMIT_ROUNDS = 8
 MAX_RESPONSE_BYTES = 200_000
 OPTION_KEYS = ("A", "B", "C", "D", "E", "F", "G", "H")
-TAG = re.compile(r"【\s*(内容类型|题号|题型|题干|A|B|C|D|E|F|G|H|配图|刻度)\s*】")
+TAG = re.compile(r"【\s*(内容类型|题号|题型|选项数|题干|A|B|C|D|E|F|G|H|配图|刻度)\s*】")
 
 
 MAX_PARALLEL_CARDS = 16
@@ -246,11 +247,9 @@ def using_engine(engine: Engine | None):
 def strong_engine(configuration: dict | None = None) -> Engine | None:
     """The best configured vision reader, in provider preference order.
 
-    Multi-question photos need a reader that can carry a whole page; the
-    teacher's normal primary may be a fast/cheap model chosen for single
-    questions.  The import plan sets ``strong_reader`` only when JEV finds a
-    dense multi-question image, so this does not silently change ordinary
-    reads.
+    A photographed full page can contain 20+ questions; the normal primary may
+    be a fast model chosen for single cards.  This is used only for a large
+    single image, not for ordinary reads.
     """
     if assistant_mode(configuration):
         return None
@@ -488,10 +487,10 @@ TRANSCRIBE_RULES = """你是数学资料誊录员。图片是从数学试卷或�
 - 原卷印的是平行四边形符号时写成 ▱（例如 ▱ABCD），不要写成 \\square、\\Box 或 □；原卷印的是汉字“平行四边形”就照写汉字。
 - 题号不要写进题干，教材里“例1”“例题2”这类例题标号也不要写进题干；分值（如"（15分）"）不要写。
 - 小问 (1)(2)… 各起一行。
-- 选择题把选项分别写在【A】【B】【C】【D】后面，原卷印了 E 选项就再写【E】；不是选择题就不要写这些标记。
-- 选项数以原卷实际印出的字母为准：原卷只有 A、B、C 三个选项就只写到【C】，不要补出原卷没有的【D】或【E】；原卷有 D 才写【D】，有 E 才写【E】。不要把题干里的数字、上一题的选项或别的题内容补成新选项。
+- 选择题先按本题原图独立数一遍实际选项，在【选项数】写整数。纯图选项和能确认存在但看不清内容的选项都算一个，不按已誊出的条数倒推；看不全、无法确认总数时写“不确定”，非选择题写“无”。
+- 逐个按原卷字母写【A】【B】等选项。只写真正存在的选项，非选择题省略选项行。
 - 题干开头印的“（多项选择题）”“（多选）”“（单选题）”这类题型标注不要写进题干，写在【题型】里。
-- 【题型】按作答形式判断：有 A–E 选项标单选题/多选题；题干含明确填空位（横线 ____、空括号（ ）或“填表/填入/填在…上”）才标填空题；要求判断正误/对错的标判断题；没有选项也没有填空位、直接要求求值/计算/化简/证明/解方程/作图/比较/说明的题目（即使只有一句话，如“已知…，求…的最大值”）一律标解答题。
+- 【题型】先检查本题是否列出了答案选项。只列 A、B、C 也是选择题；即使题干有空括号或横线，只要题后列出供作答的选项，就标单选题或多选题。没有选项时，有明确填空位（横线 ____、空括号（ ）或“填表/填入/填在…上”）才标填空题；要求判断正误/对错的标判断题；没有选项也没有填空位、直接要求求值/计算/化简/证明/解方程/作图/比较/说明的题目一律标解答题。
 - 看不清、无法确定的字写成 [?]，不要猜。
 - 若图里还露出了别的题目的印刷内容（例如上一题的末尾或下一题的开头），不要誊录它。
 - 独立判断候选内容的性质，不要因为程序提供了候选编号就把教材小标题或讲解正文硬说成题目：
@@ -501,15 +500,21 @@ FIGURE_RULES = """图中蓝色框和编号标出的是候选配图。请在【�
 编号=题干（属于本题题干的印刷图）、编号=A/B/C/D/E（某个选项的印刷图）、
 编号=第N题（印刷的图，但属于别的题，例如图下印着"第14题图"）、编号=无关（手写、草图、涂画）、
 编号=表格（这是一张只有文字和数字的表格，已经按上面的规则写进题干）。
-例如：1=题干, 2=第14题, 3=无关, 4=表格。没有蓝框就写"无"。
-数轴、几何图、立体图、统计图等只在【配图】里标为题干或原卷实际选项字母；纯图片选项的文字标签必须留空，不得描述或重排图片内容。
-如果原卷本题有印刷的图，却没有被任何蓝框框住，在【配图】末尾加上"缺图"。
+例如：1=题干, 2=第14题, 3=无关, 4=表格。没有蓝框且本题确实没有任何配图时才写"无"。
+数轴、几何图、立体图、统计图等只在【配图】里标为题干或 A/B/C/D/E；纯图片选项的文字标签必须留空，不得描述或重排图片内容。
+如果原卷本题有需要保留的配图（包括几何图、阴影/着色面积图、函数图象、坐标系、数轴、立体图、统计图、流程图、示意图，无论白底还是深色/黑板/视频背景，即使题干没有写“如图”），却没有被任何蓝框框住，必须在【配图】末尾加上"缺图"（没有蓝框时直接写"缺图"）。
 几张图并排时，逐张核对图中的字母、数字标注是否与本题题干提到的点、线、数据一致；对不上的图属于别的题，写“无关”。"""
+
+UNBOXED_FIGURE_RULES = """这张图没有预先画蓝色候选框。请直接观察图片，判断本题是否带有需要保留的配图，并在【配图】里作答：
+- 只要本题带有几何图形、阴影/着色面积图、函数图象、坐标系、数轴、立体图、统计图、流程图、示意图、实物图或纯图选项（无论白底、拍照还是深色/黑板/视频截图背景，即使题干没有写“如图”），都在【配图】里写：缺图
+- 只有当本题完全是纯文字、纯公式或已写成 Markdown 表格的纯文字表、确实没有任何需要保留的配图时，才在【配图】里写：无
+- 手机状态栏、播放器按钮、标题横幅或纯手写草稿不算配图。"""
 
 OUTPUT_FORMAT = """只按下面的格式输出，不要输出别的内容：
 【内容类型】例题/练习题/教材正文/标题/不确定
 【题号】印刷题号
 【题型】单选题/多选题/填空题/判断题/解答题
+【选项数】原图中的选项总数/不确定/无
 【题干】
 题干文字
 【A】…
@@ -528,13 +533,15 @@ MULTI_QUESTION_RULES = """这张截图里可能只有一道题，也可能并排
 
 MULTI_OUTPUT_NOTE = """有几道互相独立的题就输出几段，每段以“==== 第N题 ====”单独一行开头，N 用原卷印的题号（例如第一段开头写“==== 第1题 ====”）；原卷没印题号时，并排的题从左到右、上下排的题从上到下写 1、2、3。
 每段内部仍按下面的格式誊录；段与段之间空一行。只输出这些段落，不要解释。
-每段的【配图】只判断属于这一段题目的蓝框；别的题的图写“无关”或“第N题”。"""
+每段的【配图】按上面的规则判断属于这一段题目的配图：有蓝框时只认领属于本题的蓝框（别的题的图写“无关”或“第N题”）；若这一段题目带有配图却没有蓝框框住，必须在【配图】里写“缺图”。"""
 
 
-def transcribe_prompt(number: int, with_figures: bool, source_kind: str = "unknown") -> str:
+def transcribe_prompt(
+    number: int, with_figures: bool, source_kind: str = "unknown", *, has_candidate_boxes: bool = True
+) -> str:
     parts = [TRANSCRIBE_RULES]
     if with_figures:
-        parts.append(FIGURE_RULES)
+        parts.append(FIGURE_RULES if has_candidate_boxes else UNBOXED_FIGURE_RULES)
     parts.append(OUTPUT_FORMAT if with_figures else re.sub(r"\n?【配图】[^\n]*", "", OUTPUT_FORMAT))
     expected = {
         "example": "本地版面规则检测到“例N/例题N”起点；请核对它是否确为例题。",
@@ -545,7 +552,9 @@ def transcribe_prompt(number: int, with_figures: bool, source_kind: str = "unkno
     return "\n\n".join(parts)
 
 
-def multi_transcribe_prompt(number: int, with_figures: bool, source_kind: str = "unknown") -> str:
+def multi_transcribe_prompt(
+    number: int, with_figures: bool, source_kind: str = "unknown", *, has_candidate_boxes: bool = False
+) -> str:
     """One call for a whole screenshot that may hold several independent questions.
 
     The model numbers the questions itself.  Keeping this to one request is what
@@ -554,7 +563,7 @@ def multi_transcribe_prompt(number: int, with_figures: bool, source_kind: str = 
     """
     parts = [TRANSCRIBE_RULES, MULTI_QUESTION_RULES]
     if with_figures:
-        parts.append(FIGURE_RULES)
+        parts.append(FIGURE_RULES if has_candidate_boxes else UNBOXED_FIGURE_RULES)
     parts.append(MULTI_OUTPUT_NOTE)
     parts.append(OUTPUT_FORMAT if with_figures else re.sub(r"\n?【配图】[^\n]*", "", OUTPUT_FORMAT))
     expected = {
@@ -590,7 +599,8 @@ def arbiter_prompt(number: int, first: dict, second: dict, witness: str = "") ->
                 else []
             ),
             "只按下面的格式输出正确结果，不要解释：\n【内容类型】例题/练习题/教材正文/标题/不确定"
-            "\n【题干】\n…\n【A】…\n【B】…\n【C】…\n【D】…\n【E】…（原卷有 E 选项才写；不是选择题就不写选项）",
+            "\n【选项数】原图中的选项总数/不确定/无"
+            "\n【题干】\n…\n【A】…\n【B】…\n【C】…\n【D】…\n【E】…（只写原卷有的选项）",
         ]
     )
 
@@ -636,6 +646,57 @@ def locate_prompt(number: int) -> str:
         f'这张图里有几道印刷题目。请找出第 {number} 题的印刷题号（"{number}."）所在的横带编号。'
         "手写的数字不算。\n只输出一行：【刻度】编号。找不到就输出：【刻度】无"
     )
+
+
+LAYOUT_PLAN_PROMPT = (
+    "这是一页试卷照片，可能分左右两栏。请按阅读顺序（先左栏自上而下，再右栏自上而下）"
+    "列出页面上所有印刷题目，手写不算。只回位置和结构，不要抄题干、选项或答案。"
+    '只输出一个 JSON 数组，每项格式 {"col": 1或2(1左2右), "section": 大题标题原文, '
+    '"number": 印刷题号整数, "y": 题号上边缘在整页高度的千分比(0-1000整数)}。'
+    "找不到印刷题号的题不要列。不要输出 JSON 以外的任何文字。"
+)
+
+
+def parse_cut_layout(raw: object) -> list[dict]:
+    """Parse the layout planner's JSON; invalid rows are dropped, never guessed."""
+    text = re.sub(r"think.*?</think>", "", str(raw or ""), flags=re.S)
+    text = re.sub(r"^```[a-zA-Z]*\s*|\s*```$", "", text.strip())
+    text = re.sub(r"^.*?(\[|\{)", r"\1", text, count=1, flags=re.S)
+    start, end = text.find("["), text.rfind("]")
+    if start < 0 or end <= start:
+        return []
+    try:
+        data = json.loads(text[start : end + 1])
+    except (ValueError, TypeError):
+        return []
+    if isinstance(data, dict):
+        data = data.get("items") or data.get("questions") or []
+    if not isinstance(data, list):
+        return []
+    found: list[dict] = []
+    seen: set[tuple[int, int, int]] = set()
+    for entry in data:
+        if not isinstance(entry, dict):
+            continue
+        try:
+            col = int(entry.get("col"))
+            number = int(entry.get("number"))
+            y = float(entry.get("y"))
+        except (TypeError, ValueError):
+            continue
+        if col not in (1, 2) or number <= 0 or not 0 <= y <= 1000:
+            continue
+        key = (col, number, round(y / 20))
+        if key in seen:
+            continue
+        seen.add(key)
+        found.append({"col": col, "number": number, "y": round(y, 1), "section": str(entry.get("section") or "")[:120]})
+    return found[:200]
+
+
+def plan_cut_layout(engine: Engine, image_url: str, max_tokens: int = 2500) -> list[dict]:
+    """Whole page in, a small structure-only cut plan out."""
+    return parse_cut_layout(chat(engine, LAYOUT_PLAN_PROMPT, [image_url], max_tokens=max_tokens))
 
 
 # ---------------------------------------------------------------- 解析
@@ -736,6 +797,17 @@ def strip_markdown_tables(value: str) -> tuple[str, bool]:
     return cleaned, removed
 
 
+_AFFIRMATIVE_UNBOXED_FIGURE = re.compile(r"^(?:有|有图|有配图|带图|含图|需要配图|存在配图)[。．.!！]?$")
+
+
+def _unboxed_missing_figure(figure_text: str, figures: dict[str, str]) -> bool:
+    if "缺图" in figure_text:
+        return True
+    if figures:
+        return False
+    return bool(_AFFIRMATIVE_UNBOXED_FIGURE.fullmatch(figure_text.strip()))
+
+
 def parse_reading(text: str, number: int) -> dict:
     tags = split_tags(text)
     if "题干" not in tags:
@@ -786,9 +858,11 @@ def parse_reading(text: str, number: int) -> dict:
         # 【A】–【D】为空。拆出来，否则两次识读只因写法不同而“不一致”。
         stem, options = split_inline_options(stem)
     stem = drop_filled_choice(stem)
+    count_match = re.fullmatch(r"([1-8１-８])(?:\s*[个项])?", tags.get("选项数", ""))
     return {
         "stem": stem,
         "options": options,
+        "option_count": int(count_match[1]) if count_match else None,
         "type": kind,
         "content_kind": content_kind,
         # 题型与内容类型同时是“未知”，是识读自己在说「我没读出来」：它会照着
@@ -798,7 +872,7 @@ def parse_reading(text: str, number: int) -> dict:
         # 那一张（202510 答案版第 18 题：同一张图隔一会儿重读就对）。
         "unreadable": kind == "unknown" and content_kind == "unknown",
         "figures": figures,
-        "missing_figure": "缺图" in figure_text,
+        "missing_figure": _unboxed_missing_figure(figure_text, figures),
         "number_seen": int(seen[0]) if seen else None,
         "figure_descriptions": figure_descriptions,
         "unclear": "[?]" in stem or any("[?]" in v for v in options.values()),
@@ -808,6 +882,7 @@ def parse_reading(text: str, number: int) -> dict:
 _MULTI_HEADING = re.compile(
     r"^\s*(?:(?:={2,}|-{2,})\s*第\s*(\d{1,3})\s*题\s*(?:={2,}|-{2,})|【\s*第\s*(\d{1,3})\s*题\s*】)\s*$", re.M
 )
+_CONTENT_BLOCK = re.compile(r"(?m)^\s*【内容类型】")
 
 
 def parse_multi_readings(text: str, fallback_number: int = 1) -> list[dict]:
@@ -824,6 +899,28 @@ def parse_multi_readings(text: str, fallback_number: int = 1) -> list[dict]:
     raw = re.sub(r"^\s*```[a-zA-Z]*\s*$", "", raw, flags=re.M)
     matches = list(_MULTI_HEADING.finditer(raw))
     if not matches:
+        # Some vision models omit the ``==== 第N题 ====`` heading but still
+        # emit one complete ``【内容类型】…【题号】…【配图】`` block per question.
+        # Without this fallback the whole answer was parsed as one card: the
+        # first stem was kept and every other question silently disappeared.
+        starts = [match.start() for match in _CONTENT_BLOCK.finditer(raw)]
+        if len(starts) > 1:
+            readings = []
+            for index, start in enumerate(starts):
+                end = starts[index + 1] if index + 1 < len(starts) else len(raw)
+                block = raw[start:end].strip()
+                if not block:
+                    continue
+                number = fallback_number + index
+                reading = parse_reading(block, number)
+                if not str(reading.get("stem") or "").strip():
+                    continue
+                if not isinstance(reading.get("number_seen"), int) or reading["number_seen"] <= 0:
+                    reading["number_seen"] = number
+                reading["raw"] = block[:6000]
+                readings.append(reading)
+            if len(readings) > 1:
+                return readings
         reading = parse_reading(raw, fallback_number)
         reading["raw"] = raw[:6000]
         return [reading]
@@ -1317,9 +1414,15 @@ def _chat_once(
 
 
 def read_question(
-    engine: Engine, image_url: str, number: int, with_figures: bool, source_kind: str = "unknown"
+    engine: Engine,
+    image_url: str,
+    number: int,
+    with_figures: bool,
+    source_kind: str = "unknown",
+    *,
+    has_candidate_boxes: bool = True,
 ) -> dict:
-    prompt = transcribe_prompt(number, with_figures, source_kind)
+    prompt = transcribe_prompt(number, with_figures, source_kind, has_candidate_boxes=has_candidate_boxes)
     last_error = ""
     for attempt in range(2):
         raw = chat(
@@ -1349,6 +1452,57 @@ def read_question(
     raise ReaderError(f"{engine.label} 两次输出都不合格式")
 
 
+def recheck_prompt(number: int) -> str:
+    """An independent close read of one enlarged card, with no first draft shown.
+
+    The normal prompt is reused for the transcription rules and output shape;
+    the extra paragraph explains why the image is larger and tells the model
+    not to "help" by copying a remembered or expected question.
+    """
+    return "\n\n".join(
+        [
+            TRANSCRIBE_RULES,
+            "这是一次独立复核：原图已按本题范围裁出并放大。不要参考任何已有的识读结果，也不要为了迎合显示编号而补写题号；"
+            "逐字核对小号印刷体、上下标、分数线和选项中容易混淆的字。看不清的仍写 [?]，不要猜。",
+            re.sub(r"\n?【配图】[^\n]*", "", OUTPUT_FORMAT),
+            f"本图显示编号为 {number}，仅作兜底。请按原图独立判断题目性质，不要虚构印刷题号。",
+        ]
+    )
+
+
+def recheck_question(engine: Engine, image_url: str, number: int) -> dict:
+    """Read an enlarged card once for a doubtful card.
+
+    This is evidence, not a replacement decision: the caller compares it with
+    the first reading and MinerU's witness before anything is written back.
+    """
+    prompt = recheck_prompt(number)
+    last_error = ""
+    for attempt in range(2):
+        raw = chat(
+            engine,
+            prompt if not last_error else prompt + f"\n\n（上次输出不合格式：{last_error}。请严格按格式重写。）",
+            [image_url],
+            # A full primary-school page can hold 20+ questions and each reading
+            # includes the stem and every option.  6000 tokens truncated MiniMax
+            # on a two-page spread; the caller then fell back to a single card.
+            max_tokens=12000,
+        )
+        try:
+            reading = parse_reading(raw, number)
+        except ValueError as error:
+            last_error = str(error)
+            continue
+        if reading["unreadable"] and attempt == 0:
+            last_error = "没能读出这道题的内容，只回了「无法识别」之类的话"
+            continue
+        reading["engine"] = answered_by(engine).label
+        reading["raw"] = raw[:6000]
+        reading["recheck"] = True
+        return reading
+    raise ReaderError(f"{engine.label} 两次输出都不合格式")
+
+
 def read_multi_question(
     engine: Engine,
     image_url: str,
@@ -1356,6 +1510,7 @@ def read_multi_question(
     source_kind: str = "unknown",
     fallback_number: int = 1,
     *,
+    has_candidate_boxes: bool = False,
     force_multi: bool = False,
 ) -> list[dict]:
     """Read a whole screenshot once and return every independent question.
@@ -1365,7 +1520,9 @@ def read_multi_question(
     path as before.  ``force_multi`` is used only for a deliberate retry after
     the first answer collapsed a known multi-question image into one block.
     """
-    prompt = multi_transcribe_prompt(fallback_number, with_figures, source_kind)
+    prompt = multi_transcribe_prompt(
+        fallback_number, with_figures, source_kind, has_candidate_boxes=has_candidate_boxes
+    )
     if force_multi:
         prompt += (
             "\n\n这张图已经确认包含多道互相独立的题目。"
@@ -1377,9 +1534,6 @@ def read_multi_question(
             engine,
             prompt if not last_error else prompt + f"\n\n（上次输出不合格式：{last_error}。请严格按格式重写。）",
             [image_url],
-            # A full primary-school page can hold 20+ questions and each reading
-            # includes the stem and every option.  6000 tokens truncated MiniMax
-            # on a two-page spread; the caller then fell back to a single card.
             max_tokens=12000,
         )
         try:
@@ -1482,7 +1636,8 @@ def classify_candidate_ink_prompt(count: int) -> str:
     return (
         f"下面是从同一道题范围内裁下来的 {count} 张候选图。每张图上方灰白标题条里的「图 1」「图 2」等是程序标注，不算图片内容。\n"
         "请逐张只看图片本身，判断它是「印刷」「手写」「非配图」还是「不确定」：\n"
-        "- 印刷：包含任何正式印刷的几何图、函数图象、数轴、刻度、坐标网格、印刷字母或数字、表格边框、照片等。"
+        "- 印刷：包含任何正式印刷或电子课件绘制的几何图、阴影/着色面积图、函数图象、数轴、刻度、坐标网格、印刷字母或数字、表格边框、照片等。"
+        "黑板、深色护眼模式或视频截图里的白色/彩色几何图、坐标系与函数图也属于「印刷」；"
         "印刷图上被学生用铅笔/红笔写了答案、画了辅助线或批注，仍然算「印刷」。\n"
         "- 手写：整张图都是学生手写算式、演算草稿、涂画或随手画的草图，一笔印刷内容都没有。\n"
         "- 非配图：手机状态栏、相册黑边、播放/下载/关闭按钮栏、软件界面控件、纯黑或深色遮罩色块等明显不属于试题插图的元素。\n"
@@ -1536,12 +1691,14 @@ HANDWRITING_RULES = """你是数学资料誊录员。这块内容整块都是手
 - 看不清、拿不准的字写成 [?]，不要猜、不要补。
 - 题号不要写进题干；小问 (1)(2)… 各起一行。
 - 【题型】按作答形式判断：有选项标单选题/多选题；含明确填空位（横线 ____、空括号（ ））才标填空题；要求判断对错标判断题；没有选项也没有填空位、直接求值/计算/化简/证明/解方程的题目（即使只有一句话）标解答题。
+- 【选项数】按原图数本题实际选项，纯图选项也计数。总数无法确认写“不确定”，非选择题写“无”。
 - 逐字照抄：老师写错的地方也照抄，不要改正。"""
 
 HANDWRITING_FORMAT = """只按下面的格式输出，不要输出别的内容：
 【内容类型】手写
 【题号】手写题号（没有就留空）
 【题型】单选题/多选题/填空题/判断题/解答题
+【选项数】原图中的选项总数/不确定/无
 【题干】
 题干文字
 【A】…

@@ -1,5 +1,6 @@
 "use strict";
-// OneNote 页面不再显示题目 ID；旧页面留下的 tiyouju://copy 深链仍只写剪贴板。
+// OneNote 答题页顶部链接行保留「复制题目 ID」，页面标题保持简洁为「第 N 题」；
+// 点击 tiyouju://copy 深链只写剪贴板，不把题有据窗口拉到前台。
 const test = require("node:test");
 const assert = require("node:assert/strict");
 const fs = require("node:fs");
@@ -11,11 +12,13 @@ const backendDir = path.join(__dirname, "..", "backend", "core");
 const onenote = fs.readFileSync(path.join(backendDir, "library_onenote.py"), "utf8");
 const protocol = fs.readFileSync(path.join(backendDir, "tiyouju_protocol.py"), "utf8");
 
-test("OneNote 页面不再显示题目 ID", async (t) => {
-  await t.test("1. 页面 XML 不带短码与复制链接", () => {
-    assert.doesNotMatch(onenote, /def copy_locator_url\(/);
-    assert.doesNotMatch(onenote, /复制题目 ID/);
-    assert.doesNotMatch(onenote, /short_id_for\(publication\.pk\)/);
+test("OneNote 页面顶部链接行提供复制题目 ID（标题保持简洁）", async (t) => {
+  await t.test("1. 页面 XML 带上复制链接，且不往页面正文/标题堆砌明文短码", () => {
+    assert.match(onenote, /def copy_locator_url\(/);
+    assert.match(onenote, /f"\{BACKLINK_SCHEME\}:\/\/copy\/\{publication\.pk\}"/);
+    assert.match(onenote, /复制题目 ID/);
+    assert.doesNotMatch(onenote, /题目 ID：/);
+    assert.match(onenote, /title = f"第 \{publication\.number\} 题"/);
   });
 
   await t.test("2. 协议解析 copy 并直接写剪贴板", () => {

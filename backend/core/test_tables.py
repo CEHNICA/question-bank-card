@@ -146,6 +146,17 @@ class TableBlockTests(TestCase):
         self.assertEqual(blocks[1]["html"], MINERU_DATA)
         self.assertEqual(blocks[1]["text"], "")
 
+    def test_an_image_caption_field_does_not_break_block_storage(self):
+        # MinerU 3.3.10 returned ``img_caption`` on an image block.  It is useful
+        # while reading the page but has no Block column; passing it through
+        # aborted the whole parse after the download had already succeeded.
+        path = self.archive(
+            [{"type": "image", "img_caption": ["图 1  水杯示意图"], "bbox": [80, 200, 900, 600], "page_idx": 0}]
+        )
+        blocks = load_blocks(path, 1)
+        self.assertNotIn("image_caption", blocks[0])
+        Block.objects.create(paper=self.paper, **blocks[0])
+
     def make_card(self):
         entries = [
             {"type": "text", "text": "17. 某工厂检验，数据如下：", "bbox": [80, 580, 900, 600], "page_idx": 2},

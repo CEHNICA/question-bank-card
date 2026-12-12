@@ -15,8 +15,8 @@ from unittest import mock
 from django.test import Client, SimpleTestCase, TestCase, override_settings
 from PIL import Image, ImageDraw, ImageStat
 
-from . import cuts, photos, pipeline, readers
-from .models import Paper, Question, QuestionGroup
+from . import account_pool, cuts, mineru, photos, pipeline, readers
+from .models import Block, Paper, Question, QuestionGroup
 
 
 def jpeg_bytes(image: Image.Image) -> bytes:
@@ -144,6 +144,14 @@ def model_reading(number: int, stem: str, **extra) -> dict:
 
 
 class MultiQuestionParsingTests(SimpleTestCase):
+    def test_using_engine_overrides_the_primary_reader(self):
+        engine = readers.Engine("minimax", "MiniMax-M3")
+        with mock.patch.object(readers, "primary_readiness", return_value={"engine": None}):
+            self.assertIsNone(readers.primary_engine())
+            with readers.using_engine(engine):
+                self.assertIs(readers.primary_engine(), engine)
+            self.assertIsNone(readers.primary_engine())
+
     def test_trusted_spread_cuts_keep_per_page_boxes(self):
         image = Image.new("RGB", (1200, 800), "white")
         panels = pipeline._read_panels_trusted(image, image, (520.0, 470.0))
@@ -151,10 +159,9 @@ class MultiQuestionParsingTests(SimpleTestCase):
         left = panels[0]["bbox"]["bbox"]
         right = panels[1]["bbox"]["bbox"]
         self.assertEqual(left[:2], [0.0, 0.0])
-        self.assertEqual(left[2], 520.0)
-        self.assertEqual(right[0], 470.0)
+        self.assertEqual(left[2], 495.0)
+        self.assertEqual(right[0], 495.0)
         self.assertEqual(right[2], 1000.0)
-        self.assertLess(right[0], left[2], "两块应保留中缝重叠")
 
     def test_trusted_spread_cuts_reject_wild_answers(self):
         image = Image.new("RGB", (1200, 800), "white")
@@ -168,15 +175,54 @@ class MultiQuestionParsingTests(SimpleTestCase):
         plain = pipeline._split_reading_fields(source, model_reading(1, "计算 $2+2$。"))
         self.assertNotIn(pipeline.FLAG_FIGURE_CUE_MISSING, plain["flags"])
 
-    def test_multi_prompt_does_not_force_a_fourth_option(self):
+    def test_multi_prompt_limits_options_to_printed_letters(self):
         prompt = readers.multi_transcribe_prompt(1, True)
-        self.assertIn("原卷只有 A、B、C 三个选项就只写到【C】", prompt)
-        self.assertIn("原卷有 D 才写【D】", prompt)
+        self.assertIn("【选项数】", prompt)
+        self.assertIn("只写真正存在的选项", prompt)
         self.assertIn("【D】…（原卷有 D 才写这一行）", prompt)
 
     def test_multi_prompt_keeps_the_first_question_under_a_section_heading(self):
         prompt = readers.multi_transcribe_prompt(1, True)
         self.assertIn("页面最上面、紧挨着大题标题的那道题也是完整题目", prompt)
+
+    def test_content_blocks_without_headings_are_not_collapsed_into_one_card(self):
+        raw = """【内容类型】练习题
+【题号】无
+【题型】填空题
+【选项数】3
+【题干】
+一个长方形，长是 10m，宽比长短 2m，它的周长是（　　）m。
+【A】24
+【B】44
+【C】36
+【配图】无
+
+【内容类型】练习题
+【题号】2
+【题型】单选题
+【选项数】3
+【题干】
+此时钟面上时针和分针的夹角是（　　）。
+【A】锐角
+【B】直角
+【C】平角
+【配图】无
+
+【内容类型】练习题
+【题号】3
+【题型】单选题
+【选项数】3
+【题干】
+这个角的度数是（　　）。
+【A】180°
+【B】30°
+【C】5°
+【配图】无"""
+        readings = readers.parse_multi_readings(raw, 1)
+        self.assertEqual(len(readings), 3)
+        self.assertEqual([reading["number_seen"] for reading in readings], [1, 2, 3])
+        self.assertIn("长方形", readings[0]["stem"])
+        self.assertIn("夹角", readings[1]["stem"])
 
     def test_parser_splits_independent_headers_but_keeps_subquestions(self):
         raw = """==== 第1题 ====
@@ -466,6 +512,17 @@ class ImageTests(SimpleTestCase):
         cut = on_desk(text_page(), [(200, -200), (1600, -150), (1650, 2100), (150, 2150)])
         self.assertIsNone(photos.find_page_quad(cut))
 
+    def test_not_straightened_on_dark_vignette_or_low_contrast_ui_screenshot(self):
+        # 深青绿视频截图中心略亮、四周略暗：不能误当成桌面上的白纸裁切拉正
+        dark_slide = Image.new("RGB", (660, 780), (22, 68, 66))
+        ImageDraw.Draw(dark_slide).rectangle((140, 90, 520, 690), fill=(35, 112, 108))
+        self.assertIsNone(photos.find_page_quad(dark_slide))
+
+        # 白卡片嵌在浅灰软件界面里：亮暗对比弱，也不应误触发透视裁切
+        light_ui = Image.new("RGB", (800, 1000), (235, 237, 240))
+        ImageDraw.Draw(light_ui).rectangle((60, 80, 740, 920), fill=(255, 255, 255))
+        self.assertIsNone(photos.find_page_quad(light_ui))
+
     def test_enhance_brightens_dark_uneven_paper_and_keeps_text(self):
         page = text_page().convert("L")
         shade = Image.linear_gradient("L").resize(page.size).point(lambda v: 90 + v // 3)  # 发暗且一边更暗
@@ -509,6 +566,11 @@ class PhotoPaperTests(TestCase):
         offline = mock.patch.object(readers, "_post", side_effect=readers.ReaderUnavailable("offline test"))
         offline.start()
         self.addCleanup(offline.stop)
+        # A failed offline probe marks the provider as resting for minutes.
+        # That is process-global state; leaving it behind makes the next test
+        # see "offline test" before it ever reaches its own mock.
+        self.addCleanup(readers._REST_ERRORS.clear)
+        self.addCleanup(account_pool.reset_account_pools)
         self.client = Client()
 
     def upload(self, files: dict[str, bytes], **extra):
@@ -928,6 +990,192 @@ class PhotoPaperTests(TestCase):
         self.assertEqual(len(panels), 2)
         self.assertLess(panels[1]["bbox"]["bbox"][0], panels[0]["bbox"]["bbox"][2], "两块应保留中缝重叠")
 
+    def test_unmatched_mineru_items_become_yellow_draft_cards(self):
+        paper = self._vision_direct_paper("占位")
+        first = paper.questions.get()
+        readings = [model_reading(1, "第一道题的题干"), model_reading(2, "第二道题的题干")]
+        with mock.patch.object(pipeline.readers, "read_multi_question", return_value=readings):
+            pipeline.read_questions(paper, [first])
+        blocks = [
+            {"seq": 1, "type": "text", "page_idx": 0, "bbox": [100, 80, 460, 170], "text": "1. 第一道题的题干"},
+            {"seq": 2, "type": "text", "page_idx": 0, "bbox": [100, 180, 460, 270], "text": "2. 第二道题的题干"},
+            {"seq": 3, "type": "text", "page_idx": 0, "bbox": [100, 280, 460, 380], "text": "3. 第三道题的题干"},
+        ]
+        items = [
+            {
+                "number": 1,
+                "section": "一、填空题",
+                "question_type": "fill_blank",
+                "regions": [{"page_idx": 0, "bbox": [100, 80, 460, 170]}],
+                "figure_candidates": [],
+                "source_anchor_seq": 1,
+            },
+            {
+                "number": 2,
+                "section": "一、填空题",
+                "question_type": "fill_blank",
+                "regions": [{"page_idx": 0, "bbox": [100, 180, 460, 270]}],
+                "figure_candidates": [],
+                "source_anchor_seq": 2,
+            },
+            {
+                "number": 3,
+                "section": "一、填空题",
+                "question_type": "fill_blank",
+                "regions": [{"page_idx": 0, "bbox": [100, 280, 460, 380]}],
+                "figure_candidates": [],
+                "source_anchor_seq": 3,
+            },
+        ]
+        with mock.patch.object(pipeline, "_mineru_split_items", return_value=items):
+            pipeline._assign_split_regions(paper, blocks)
+        cards = list(paper.questions.filter(deleted_at__isnull=True).order_by("number", "id"))
+        self.assertEqual(len(cards), 3)
+        self.assertEqual([card.number for card in cards], [1, 2, 3])
+        supplement = cards[-1]
+        self.assertEqual(supplement.stem, "第三道题的题干")
+        self.assertIn(pipeline.FLAG_MINERU_SUPPLEMENT, supplement.flags)
+        paper.refresh_from_db()
+        self.assertEqual(paper.processing_plan["completeness"]["cards"], 3)
+        self.assertEqual(paper.processing_plan["completeness"]["supplemented"], 1)
+
+    def test_missing_only_assigns_all_cards_even_when_two_sections_repeat_numbers(self):
+        paper = self._vision_direct_paper("占位")
+        group = paper.question_groups.first()
+        paper.questions.all().delete()
+        left = {"page_idx": 0, "bbox": [0.0, 0.0, 500.0, 1000.0]}
+        right = {"page_idx": 0, "bbox": [500.0, 0.0, 1000.0, 1000.0]}
+        specs = [
+            (1, "一、填空题", "甲一题", left, [0, 100, 500, 200]),
+            (2, "一、填空题", "甲二题", left, [0, 210, 500, 300]),
+            (1, "二、填空题", "乙一题", right, [500, 100, 1000, 200]),
+            (2, "二、填空题", "乙二题", right, [500, 210, 1000, 300]),
+        ]
+        for number, section, stem, panel, _bbox in specs:
+            Question.objects.create(
+                paper=paper,
+                group=group,
+                number=number,
+                section=section,
+                stem=stem,
+                read_a={"number_seen": number},
+                regions=[panel],
+                regions_auto=[panel],
+                start_source="split",
+                state=Question.State.YELLOW,
+                flags=[pipeline.FLAG_SPLIT_RANGE_PENDING],
+                body_mode="text",
+                processing_mode="auto",
+            )
+        blocks = [
+            {"seq": index, "type": "text", "page_idx": 0, "bbox": bbox, "text": f"{number}. {stem}"}
+            for index, (number, _section, stem, _panel, bbox) in enumerate(specs)
+        ]
+        items = [
+            {
+                "number": number,
+                "section": section,
+                "question_type": "fill_blank",
+                "regions": [{"page_idx": 0, "bbox": bbox}],
+                "figure_candidates": [],
+                "source_anchor_seq": index,
+            }
+            for index, (number, section, _stem, _panel, bbox) in enumerate(specs)
+        ]
+        with mock.patch.object(pipeline, "_mineru_split_items", return_value=items):
+            pipeline._assign_split_regions(paper, blocks, missing_only=True)
+        cards = list(paper.questions.filter(deleted_at__isnull=True).order_by("id"))
+        self.assertEqual(len(cards), 4)
+        self.assertEqual([card.regions[0]["bbox"] for card in cards], [spec[4] for spec in specs])
+        self.assertFalse(any(pipeline.FLAG_SPLIT_RANGE_PENDING in (card.flags or []) for card in cards))
+
+    def test_single_card_paper_is_supplemented_from_cached_mineru(self):
+        paper = self._vision_direct_paper("第一道题")
+        content = [
+            {"page_idx": 0, "type": "text", "bbox": [50, 40, 850, 140], "text": "1. 第一道题"},
+            {"page_idx": 0, "type": "text", "bbox": [50, 160, 850, 260], "text": "2. 第二道题"},
+        ]
+        archive = pipeline.paper_dir(paper) / "mineru_result.zip"
+        archive.parent.mkdir(parents=True, exist_ok=True)
+        with zipfile.ZipFile(archive, "w") as zf:
+            zf.writestr("doc_content_list.json", json.dumps(content, ensure_ascii=False))
+        self.assertTrue(pipeline._supplement_single_card_paper(paper, None))
+        cards = list(paper.questions.filter(deleted_at__isnull=True).order_by("number", "id"))
+        self.assertEqual([card.number for card in cards], [1, 2])
+        self.assertEqual(cards[1].stem, "第二道题")
+        self.assertIn(pipeline.FLAG_MINERU_SUPPLEMENT, cards[1].flags)
+
+    def test_segment_paper_adds_a_planner_start_that_mineru_missed(self):
+        paper = self._vision_direct_paper("第一题")
+        plan = dict(paper.processing_plan)
+        plan["layout_plan"] = {"schema": 1, "pages": [{"page_idx": 0, "items": [{"col": 1, "number": 2, "y": 500}]}]}
+        paper.processing_plan = plan
+        paper.status = Paper.Status.SEGMENTING
+        paper.save(update_fields=["processing_plan", "status", "updated_at"])
+        Block.objects.create(paper=paper, seq=0, type="text", page_idx=0, bbox=[50, 100, 900, 200], text="1. 第一题")
+        Block.objects.create(paper=paper, seq=1, type="text", page_idx=0, bbox=[50, 400, 900, 500], text="2. 第二题")
+        pipeline.segment_paper(paper)
+        cards = list(paper.questions.filter(deleted_at__isnull=True).order_by("number", "id"))
+        self.assertEqual([card.number for card in cards], [1, 2])
+        self.assertEqual(cards[1].stem, "第二题")
+
+    def test_layout_plan_thread_returns_structure_only(self):
+        paper = self._vision_direct_paper("占位")
+        engine = SimpleNamespace(provider="mock", model="mock-vl")
+        proposal = [{"col": 1, "section": "一、填空题", "number": 1, "y": 120}]
+        with (
+            mock.patch.object(pipeline.readers, "strong_engine", return_value=engine),
+            mock.patch.object(pipeline.readers, "plan_cut_layout", return_value=proposal) as planner,
+        ):
+            ahead = pipeline._LayoutPlanAhead(paper, int(paper.processing_plan["revision"]))
+            ahead.start()
+            plan = ahead.wait(10)
+        self.assertIsNotNone(plan)
+        self.assertEqual(plan["pages"][0]["items"], proposal)
+        self.assertEqual(planner.call_count, 1)
+        self.assertNotIn("stem", plan["pages"][0]["items"][0])
+        self.assertNotIn("options", plan["pages"][0]["items"][0])
+
+    def test_a_truncated_page_cache_is_rebuilt_instead_of_failing_the_read(self):
+        paper = self._vision_direct_paper("占位")
+        store = pipeline.PageStore(paper)
+        target = store.path(0)
+        target.parent.mkdir(parents=True, exist_ok=True)
+        target.write_bytes(b"\x89PNG\r\n\x1a\n" + b"broken")
+        image = store.load(0)
+        self.assertGreater(max(image.size), 0)
+        with Image.open(target) as opened:
+            opened.load()
+            self.assertEqual(opened.size, image.size)
+        preview = store.preview_path(0)
+        preview.write_bytes(b"\xff\xd8\xff\xe0" + b"broken")
+        self.assertTrue(store.preview(0).is_file())
+        with Image.open(store.preview(0)) as opened:
+            opened.load()
+
+    def test_resegment_preview_reads_cached_mineru_without_block_rows(self):
+        paper = self._vision_direct_paper("第一道题")
+        content = [
+            {"page_idx": 0, "type": "text", "bbox": [50, 40, 850, 140], "text": "1. 第一道题"},
+            {"page_idx": 0, "type": "text", "bbox": [50, 160, 850, 260], "text": "2. 第二道题"},
+        ]
+        archive = pipeline.paper_dir(paper) / "mineru_result.zip"
+        archive.parent.mkdir(parents=True, exist_ok=True)
+        with zipfile.ZipFile(archive, "w") as zf:
+            zf.writestr("doc_content_list.json", json.dumps(content, ensure_ascii=False))
+        self.assertFalse(paper.blocks.exists())
+        paper.status = Paper.Status.READY
+        paper.save(update_fields=["status", "updated_at"])
+        response = self.client.post(
+            f"/api/papers/{paper.pk}/resegment/preview",
+            data=json.dumps({}),
+            content_type="application/json",
+            HTTP_X_QB_REQUEST="1",
+        )
+        self.assertEqual(response.status_code, 200, response.content)
+        report = response.json()["report"]
+        self.assertGreaterEqual(report["summary"]["added"], 1)
+
     def test_single_question_multi_reader_keeps_one_card(self):
         paper = self._vision_direct_paper("占位")
         first = paper.questions.get()
@@ -1089,6 +1337,21 @@ class PhotoPaperTests(TestCase):
         card.refresh_from_db()
         self.assertEqual(card.regions, item["regions"])
         self.assertEqual([candidate["bbox"] for candidate in card.figure_candidates], [[100, 70, 180, 110]])
+
+    def test_setting_a_mineru_range_keeps_witness_agreement(self):
+        paper = self._vision_direct_paper("已知集合 $A$，求 $A$ 的值。")
+        card = paper.questions.get()
+        card.read_c = {}
+        card.save(update_fields=["read_c", "updated_at"])
+        item = {"regions": [{"page_idx": 0, "bbox": [40, 56, 870, 258]}], "figure_candidates": [], "section": ""}
+        blocks = [{"page_idx": 0, "bbox": [40, 56, 870, 258], "text": card.stem, "type": "text", "seq": 1}]
+        self.assertTrue(pipeline._set_split_range(card, item, low_confidence=True, blocks=blocks))
+        card.refresh_from_db()
+        self.assertEqual(card.read_c.get("engine"), "MinerU")
+        self.assertTrue(card.read_c.get("witness"))
+        self.assertTrue(card.read_c.get("agrees"))
+        self.assertGreaterEqual(card.read_c.get("witness_score", 0), 0.35)
+        self.assertNotIn(pipeline.FLAG_SPLIT_RANGE_MINERU, card.flags)
 
     def test_multi_question_without_mineru_keeps_full_screenshot_and_flags_review(self):
         paper = self._vision_direct_paper("占位")
@@ -1343,20 +1606,24 @@ class PhotoPaperTests(TestCase):
             pipeline.process_paper(paper)
         self.assertEqual(events, ["start", "read", "cancel"])
 
-    def test_mineru_ahead_thread_returns_blocks_and_caches_archive(self):
+    def test_mineru_ahead_job_returns_blocks_and_caches_archive(self):
         paper = self._vision_direct_paper("如图，求角A。")
         blocks = [{"type": "image", "page_idx": 0, "bbox": [300, 210, 600, 380]}]
+        checkpoint = pipeline.paper_dir(paper) / mineru.MINERU_BATCH_FILE
+        checkpoint.write_text('{"batch_id": "stale"}', encoding="utf-8")
 
         def fake_extract(_source, target, _pages, **_kwargs):
             mineru_zip(target, blocks)
             return target
 
         with mock.patch.object(pipeline, "request_extract_file_from_pool", side_effect=fake_extract):
-            ahead = pipeline._MineruAhead(paper, 1)
-            ahead.start()
-            result = ahead.wait(10)
+            ahead = pipeline._MineruAhead(paper, paper.processing_plan["revision"])
+            ahead._run()
+            result = ahead.blocks
+        self.assertIsNone(ahead.error)
         self.assertEqual([b["type"] for b in result], ["image"])
         self.assertTrue((pipeline.paper_dir(paper) / "mineru_result.zip").is_file())
+        self.assertFalse(checkpoint.exists())
 
     def test_mineru_ahead_thread_failure_returns_none(self):
         paper = self._vision_direct_paper("如图，求角A。")
@@ -1496,3 +1763,122 @@ class PhotoPaperTests(TestCase):
         self.assertGreater(q.regions[0]["bbox"][1], 350.0)
         self.assertEqual(len(q.figure_candidates), 1)
         self.assertEqual(q.figure_candidates[0]["bbox"], [250.0, 540.0, 750.0, 820.0])
+
+    def test_unboxed_multi_prompt_and_parser_detect_figures_without_blue_boxes(self):
+        unboxed = readers.multi_transcribe_prompt(1, with_figures=True, has_candidate_boxes=False)
+        self.assertIn("没有预先画蓝色候选框", unboxed)
+        self.assertNotIn('没有蓝框就写"无"', unboxed)
+        self.assertIn("缺图", unboxed)
+
+        boxed = readers.multi_transcribe_prompt(1, with_figures=True, has_candidate_boxes=True)
+        self.assertIn("图中蓝色框和编号标出的是候选配图", boxed)
+        self.assertNotIn('没有蓝框就写"无"', boxed)
+
+        for tag_value, expected in [
+            ("缺图", True),
+            ("有图", True),
+            ("有配图", True),
+            ("无", False),
+            ("无配图", False),
+            ("没有图", False),
+        ]:
+            parsed = readers.parse_reading(
+                f"【内容类型】练习题\n【题号】1\n【题型】解答题\n【题干】\n求蓝色面积？\n【配图】{tag_value}", 1
+            )
+            self.assertEqual(parsed["missing_figure"], expected, tag_value)
+
+    def test_single_image_dark_bg_colored_area_keeps_async_mineru_and_refreshes_both_sides(self):
+        from . import figure_jobs
+        from .models import FigureJob
+
+        # 竖屏手机截图：顶部纯黑状态栏 + 深青绿背景奥数题（白线几何图 + 蓝色阴影），题干不含「如图」
+        img = Image.new("RGB", (1080, 2200), (15, 70, 68))
+        draw = ImageDraw.Draw(img)
+        draw.rectangle((0, 0, 1080, 220), fill=(10, 10, 12))
+        draw.text((40, 35), "17:38  5G", fill=(235, 235, 235))
+        draw.polygon([(220, 1650), (540, 1650), (540, 1220)], fill=(45, 138, 228), outline=(245, 245, 245), width=5)
+        draw.polygon([(220, 1650), (860, 1650), (540, 1020)], outline=(245, 245, 245), width=5)
+        buf = io.BytesIO()
+        img.save(buf, format="PNG")
+
+        with mock.patch.dict("os.environ", {"MINERU_TOKEN": "t", "MINIMAX_API_KEY": "k"}):
+            res = self.upload({"Screenshot_phone.png": buf.getvalue()}, enhance="0", parse_mode="auto", allow_cloud="1")
+        self.assertEqual(res.status_code, 201, res.content)
+        paper = Paper.objects.get(pk=res.json()["paper"]["id"])
+        self.assertEqual(paper.processing_plan["mode"], "vision_direct")
+
+        q = paper.questions.get()
+        q.stem = "小学奥数题\n\n$AB = AC$，$CD = 15$，$EC = 10$，求蓝色面积？\n\n已知三角形 $ABC$ 是等腰直角三角形"
+        q.state = Question.State.GREEN
+        q.read_a = {"stem": q.stem, "missing_figure": False, "figures": {}, "figure_descriptions": []}
+        q.save()
+
+        blocks = [
+            {"type": "text", "page_idx": 0, "bbox": [30.0, 15.0, 220.0, 48.0], "text": "17:38"},
+            {"type": "text", "page_idx": 0, "bbox": [780.0, 15.0, 960.0, 48.0], "text": "98%"},
+            {"type": "image", "page_idx": 0, "bbox": [0.0, 0.0, 1000.0, 95.0]},
+            {"type": "text", "page_idx": 0, "bbox": [60.0, 220.0, 940.0, 380.0], "text": "AB=AC, CD=15, 求蓝色面积？"},
+            {"type": "image", "page_idx": 0, "bbox": [160.0, 440.0, 840.0, 790.0]},
+        ]
+
+        class Ahead:
+            def __init__(self, rev):
+                self.revision = rev
+                self.cancelled = False
+                self.calls = 0
+                self.thread = type("Thread", (), {"is_alive": staticmethod(lambda: self.calls < 2)})()
+
+            def cancel(self):
+                self.cancelled = True
+
+            def wait(self, timeout=None, **kwargs):
+                self.calls += 1
+                return None if self.calls == 1 else blocks
+
+        ahead = Ahead(int((paper.processing_plan or {}).get("revision", 0)))
+        with figure_jobs.async_mode(True):
+            pipeline.attach_parallel_figures(paper, ahead)
+        self.assertFalse(ahead.cancelled, "含蓝色面积等视觉提示的单图不能提前取消后台 MinerU")
+        job = FigureJob.objects.get(paper=paper, kind=FigureJob.Kind.MINERU_FOLLOWUP)
+        self.assertEqual(job.status, FigureJob.Status.QUEUED)
+
+        with (
+            mock.patch.object(
+                pipeline, "request_extract_file_from_pool", side_effect=AssertionError("must reuse ahead")
+            ),
+            mock.patch.object(pipeline.readers, "primary_engine", return_value=None),
+        ):
+            figure_jobs.process_pending()
+
+        job.refresh_from_db()
+        self.assertEqual(job.status, FigureJob.Status.DONE)
+        q.refresh_from_db()
+        # 右侧：暗底几何图必须保留并挂上，顶部纯黑状态栏图块被滤掉
+        self.assertEqual(len(q.figures), 1)
+        self.assertEqual(q.figures[0]["bbox"], [160.0, 440.0, 840.0, 790.0])
+        # 左侧：收窄后的题目范围必须剔除顶部 17:38 / 98% 状态栏，只框出题干与几何图
+        self.assertEqual(len(q.regions), 1)
+        self.assertGreater(q.regions[0]["bbox"][1], 180.0)
+        self.assertLess(q.regions[0]["bbox"][3], 850.0)
+
+    def test_attach_parallel_blocks_preserves_blocked_missing_when_all_boxes_excluded(self):
+        img = Image.new("RGB", (900, 1200), "white")
+        draw = ImageDraw.Draw(img)
+        draw.rectangle((0, 0, 900, 320), fill=(10, 10, 12))
+        buf = io.BytesIO()
+        img.save(buf, format="PNG")
+        with mock.patch.dict("os.environ", {"MINERU_TOKEN": "t", "MINIMAX_API_KEY": "k"}):
+            res = self.upload({"phone_only_dark.png": buf.getvalue()}, enhance="0", parse_mode="auto", allow_cloud="1")
+        paper = Paper.objects.get(pk=res.json()["paper"]["id"])
+        q = paper.questions.get()
+        q.stem = "求蓝色面积？"
+        q.read_a = {"stem": q.stem, "missing_figure": True, "figures": {}, "figure_descriptions": []}
+        q.state = Question.State.YELLOW
+        q.save()
+
+        blocks = [{"type": "image", "page_idx": 0, "bbox": [0.0, 0.0, 1000.0, 240.0]}]
+        attached = pipeline._attach_parallel_blocks(q.pk, blocks, vision_authorized=False)
+        self.assertFalse(attached)
+        q.refresh_from_db()
+        self.assertEqual(q.figures, [])
+        self.assertEqual(q.figure_review.get("status"), "blocked_missing")

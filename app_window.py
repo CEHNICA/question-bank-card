@@ -1414,11 +1414,132 @@ def _clamp_own_window_to_work_area(user32, hwnd: int, *, ignore_zoomed: bool = F
         pass
 
 
-def run_own_window(url: str) -> None:
+_WEBVIEW2_MIN_VERSION = (86, 0, 622, 0)
+_MIN_DOTNET_RELEASE = 394802  # .NET Framework 4.6.2（pywebview edgechromium 最低要求）
+_WEBVIEW2_CLIENT_GUIDS = (
+    "{F3017226-FE2A-4295-8BDF-00C3A9A7E4C5}",  # Microsoft Edge WebView2 Runtime
+    "{2CD8A007-E189-409D-A2C8-9AF4EF3C72AA}",  # Microsoft Edge WebView2 Beta
+    "{0D50BFEC-CD6A-4F9A-964C-C7416E3ACB10}",  # Microsoft Edge WebView2 Dev
+    "{65C35B14-6C1D-4122-AC46-7148CC9D6497}",  # Microsoft Edge WebView2 Canary
+)
+
+
+def _parse_version_tuple(raw: str) -> tuple[int, ...]:
+    parts: list[int] = []
+    for chunk in str(raw or "").strip().split("."):
+        if not chunk.isdigit():
+            return ()
+        parts.append(int(chunk))
+    return tuple(parts)
+
+
+def _version_at_least(current: str, minimum: tuple[int, ...] = _WEBVIEW2_MIN_VERSION) -> bool:
+    parsed = _parse_version_tuple(current)
+    if not parsed:
+        return False
+    width = max(len(parsed), len(minimum))
+    return parsed + (0,) * (width - len(parsed)) >= minimum + (0,) * (width - len(minimum))
+
+
+def _webview2_availability() -> tuple[bool, str]:
+    """检查本机是否具备 pywebview 使用 WebView2（edgechromium）的条件。
+
+    pywebview 在缺少 WebView2 Runtime 或 .NET 4.6.2 时不会报错，而是静默回退到
+    MSHTML（IE11 内核）；前端现代脚本在 IE11 下全部无法解析，页面会永远停在
+    「正在载入试题数据...」且点击设置毫无反应。启动前先核验，绝不静默落进 IE11。
+    """
+    if os.name != "nt":
+        return (True, "")
+    try:
+        import platform
+        import winreg
+    except ImportError:
+        return (False, "no-winreg")
+
+    try:
+        with winreg.OpenKey(
+            winreg.HKEY_LOCAL_MACHINE,
+            r"SOFTWARE\Microsoft\NET Framework Setup\NDP\v4\Full",
+        ) as net_key:
+            release, _ = winreg.QueryValueEx(net_key, "Release")
+        if int(release) < _MIN_DOTNET_RELEASE:
+            return (False, f"dotnet-too-old:{release}")
+    except OSError:
+        return (False, "missing-dotnet")
+    except (TypeError, ValueError):
+        return (False, "invalid-dotnet")
+
+    is_x86 = platform.machine().lower() == "x86"
+    hklm_prefix = r"SOFTWARE\Microsoft\EdgeUpdate\Clients" if is_x86 else r"SOFTWARE\WOW6432Node\Microsoft\EdgeUpdate\Clients"
+    for guid in _WEBVIEW2_CLIENT_GUIDS:
+        for root_key, subkey in (
+            (winreg.HKEY_CURRENT_USER, rf"SOFTWARE\Microsoft\EdgeUpdate\Clients\{guid}"),
+            (winreg.HKEY_LOCAL_MACHINE, rf"{hklm_prefix}\{guid}"),
+        ):
+            try:
+                with winreg.OpenKey(root_key, subkey) as key:
+                    version, _ = winreg.QueryValueEx(key, "pv")
+                version_text = str(version or "").strip()
+                if _version_at_least(version_text):
+                    return (True, version_text)
+            except OSError:
+                continue
+    return (False, "missing-webview2")
+
+
+def _run_fallback_browser_window(
+    url: str,
+    *,
+    reason: str,
+    web: subprocess.Popen | None = None,
+) -> None:
+    """缺少 WebView2 时跳过 IE11（MSHTML），改用本机 Edge/Chrome 独立窗口或默认浏览器。"""
+    print(
+        f"未检测到可用的 Microsoft Edge WebView2 运行环境（{reason}），"
+        "跳过内置窗口以避免静默退回 IE11 内核导致页面卡在「正在载入」。",
+        flush=True,
+    )
+    browsers = browser_candidates()
+    if browsers:
+        print(f"已改用本机浏览器独立窗口打开：{browsers[0]}", flush=True)
+    else:
+        _message(
+            "未检测到 Microsoft Edge WebView2 运行环境，且未找到新版 Edge 或 Chrome 浏览器。\n\n"
+            "题有据无法在旧版 IE 内核中正常运行（会一直停在「正在载入」且按钮无反应）。\n"
+            "接下来会在系统默认浏览器中尝试打开；如页面仍无法加载，请安装微软官方 "
+            "Microsoft Edge WebView2 Runtime 或新版 Edge / Chrome 后重试。",
+            error=False,
+        )
+    hotkeys = OneNotePageHotkeys()
+    if hotkeys.start():
+        _boot_stamp("OneNote 翻页快捷键已启用")
+    else:
+        _boot_stamp("OneNote 翻页快捷键未启用")
+    try:
+        browser_window = open_window(url)
+        _boot_stamp("回退浏览器窗口已打开")
+        if web is not None:
+            wait_for_window(browser_window, web)
+        else:
+            wait_for_reattached_window(browser_window)
+    finally:
+        hotkeys.stop()
+
+
+def run_own_window(url: str, *, web: subprocess.Popen | None = None) -> None:
     """打开题有据自己的窗口，直到用户关掉它才返回。
 
     窗口属于本进程。WebView2 只在这扇窗口里面画页面，不再另开一个 Edge。
+    若本机缺少 WebView2 运行环境，则改用 Edge/Chrome 独立窗口或默认浏览器，
+    不再让 pywebview 静默降级为 IE11（MSHTML）。
     """
+    wv2_ok, wv2_detail = _webview2_availability()
+    if not wv2_ok:
+        _run_fallback_browser_window(url, reason=wv2_detail, web=web)
+        return
+    if wv2_detail:
+        print(f"WebView2 运行环境就绪：{wv2_detail}", flush=True)
+
     import webview
 
     from exit_dialog import ExitConfirmation
@@ -1556,6 +1677,10 @@ def focus_existing_window() -> bool:
     if user32 is None:
         return False
     hwnd = _own_window_hwnd(user32)
+    if not hwnd:
+        profile = window_profile()
+        if profile.is_dir():
+            hwnd = _app_window(user32, profile, require_title=True)
     if not hwnd:
         return False
     apply_window_icon(user32, hwnd)
@@ -2143,7 +2268,11 @@ def _main(arguments: list[str] | None = None) -> int:
             return 0
         url = value
         print(f"服务就绪：{url}", flush=True)
-        run_own_window(url)
+        web_process = processes[0] if processes else None
+        if web_process is not None:
+            run_own_window(url, web=web_process)
+        else:
+            run_own_window(url)
         print("窗口已关闭，停止服务", flush=True)
         return 0
     finally:

@@ -765,6 +765,10 @@
     .eagle-q-figure-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 8px; margin: 12px 0; align-items: start; justify-items: center; }
     .eagle-q-figure-grid .eagle-q-figure { margin: 0; }
     .eagle-q-figure-grid .eagle-q-figure img { max-height: 250px; width: auto; }
+    /* 原卷同行多图：共享比例横排、图底对齐 */
+    .eagle-q-figure-row { display: grid; gap: 10px; margin: 12px 0; align-items: end; justify-items: center; width: 100%; }
+    .eagle-q-figure-row .eagle-q-figure { margin: 0; width: 100%; display: flex; flex-direction: column; align-items: center; justify-content: flex-end; min-width: 0; }
+    .eagle-q-figure-row .eagle-q-figure img { width: 100%; height: auto; max-height: 220px; object-fit: contain; }
     /* 多图竖排：一列往下排，靠右 */
     .eagle-q-figure-stack { display: flex; flex-direction: column; gap: 8px; align-items: flex-end; margin: 12px 0; }
     .eagle-q-figure-stack .eagle-q-figure { margin: 0; }
@@ -1246,6 +1250,15 @@
       backdrop-filter: blur(2px);
     }
     #dedupCenterModal > .eagle-dedup-dialog {
+      max-height: 88vh;
+    }
+    #similarQuestionsModal {
+      z-index: 10009;
+      background-color: rgba(15, 23, 42, 0.65);
+      -webkit-backdrop-filter: blur(2px);
+      backdrop-filter: blur(2px);
+    }
+    #similarQuestionsModal > .eagle-similar-dialog {
       max-height: 88vh;
     }
     /* 右侧「考题属性」：对齐 Eagle「基本信息」可折叠区块 */
@@ -3395,7 +3408,7 @@
       background-color: #f7fcfa;
       box-shadow: none;
     }
-    .eagle-question-card > div:last-child {
+    .eagle-question-card > .qc-card-footer {
       margin-top: 9px;
       padding-top: 8px;
       border-top: 1px solid rgba(15, 23, 42, 0.055);
@@ -3428,6 +3441,46 @@
     }
     .eagle-question-card button[id^="btn_basket_"]:active {
       transform: scale(0.97);
+    }
+    .eagle-card-more-btn {
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      width: 27px;
+      height: 27px;
+      padding: 0;
+      border-radius: 999px;
+      border: 1px solid transparent;
+      color: #64748b;
+      transition: background-color 140ms ease, border-color 140ms ease, color 140ms ease, transform 90ms ease;
+    }
+    .eagle-card-more-btn .eagle-more-dots-icon {
+      width: 15px;
+      height: 15px;
+      display: block;
+      pointer-events: none;
+    }
+    .compact-row .eagle-card-more-btn {
+      width: 24px;
+      height: 24px;
+    }
+    .compact-row .eagle-card-more-btn .eagle-more-dots-icon {
+      width: 14px;
+      height: 14px;
+    }
+    .eagle-card-more-btn:hover {
+      background-color: var(--studio-surface-soft);
+      border-color: rgba(15, 23, 42, 0.1);
+      color: var(--studio-ink);
+    }
+    .eagle-card-more-btn:active {
+      transform: scale(0.95);
+    }
+    .eagle-card-more-btn.is-menu-open,
+    .eagle-card-more-btn[aria-expanded="true"] {
+      background-color: #eef5f2;
+      border-color: rgba(4, 120, 87, 0.22);
+      color: #047857;
     }
 
     /* 6. 右侧属性检查器：42px 齐平顶栏 + 轻分割线平铺分组（彻底告别套娃白盒） */
@@ -3606,6 +3659,21 @@
       background: rgba(255, 255, 255, 0.98);
       box-shadow: var(--studio-shadow-pop);
       padding: 5px;
+      transition: none;
+    }
+    #eagleContextMenu.eagle-ctx-pop-down {
+      animation: eagleCtxPopDown 130ms cubic-bezier(0.16, 1, 0.3, 1) both;
+    }
+    #eagleContextMenu.eagle-ctx-pop-up {
+      animation: eagleCtxPopUp 130ms cubic-bezier(0.16, 1, 0.3, 1) both;
+    }
+    @keyframes eagleCtxPopDown {
+      from { opacity: 0; transform: translateY(-4px) scale(0.96); }
+      to { opacity: 1; transform: translateY(0) scale(1); }
+    }
+    @keyframes eagleCtxPopUp {
+      from { opacity: 0; transform: translateY(4px) scale(0.96); }
+      to { opacity: 1; transform: translateY(0) scale(1); }
     }
     #folderPickerModal > div,
     #deleteConfirmModal > div,
@@ -3625,12 +3693,18 @@
       #filterPillsPanel .dropdown-parent > button,
       #folderTreeContainer [id^="ftree-"],
       #leftSidebarHead button,
-      .eagle-question-card button[id^="btn_basket_"] {
+      .eagle-question-card button[id^="btn_basket_"],
+      .eagle-card-more-btn {
         transition: none;
       }
       .eagle-question-card button[id^="btn_basket_"]:active,
+      .eagle-card-more-btn:active,
       #leftSidebarHead button:active {
         transform: none;
+      }
+      #eagleContextMenu.eagle-ctx-pop-down,
+      #eagleContextMenu.eagle-ctx-pop-up {
+        animation: none;
       }
     }
   

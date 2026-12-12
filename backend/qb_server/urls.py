@@ -257,6 +257,7 @@ urlpatterns = [
     path("api/library/dedup/dismiss", library_similarity.dedup_dismiss_view),
     path("api/library/variants/bind", library_similarity.variants_bind_view),
     path("api/library/variants/unbind", library_similarity.variants_unbind_view),
+    path("api/library/<uuid:publication_id>/similar", library_similarity.similar_questions_view),
     path("api/library/usage", library_usage.usage_view),
     path("api/library/usage/<str:batch_id>", library_usage.usage_detail_view),
     path("api/library/<uuid:publication_id>/evidence/<str:evidence_id>.png", library_similarity.evidence_image_view),

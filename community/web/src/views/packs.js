@@ -94,6 +94,64 @@ function triggerDesktopImport(packId, packTitle, hintEl) {
   };
 }
 
+function openMobileGetPackSheet({ pack }) {
+  let dialog = document.getElementById("mobileGetPackDialog");
+  if (!dialog) {
+    dialog = document.createElement("dialog");
+    dialog.id = "mobileGetPackDialog";
+    dialog.className = "tyj-dialog";
+    dialog.setAttribute("aria-label", "获取或下载题包");
+    document.body.append(dialog);
+  }
+  const url = shareUrlForPack(pack.id);
+  dialog.innerHTML = `
+    <div class="mobile-sheet-handle" aria-hidden="true"></div>
+    <header class="flex items-center justify-between border-b border-slate-100 px-4 py-3">
+      <div>
+        <h3 class="text-base font-semibold text-[#142638]">获取这份题包</h3>
+        <p class="mt-0.5 text-xs text-slate-400">${pack.question_count} 道题 · ${megabytes(pack.size)} · 只增不减可撤销</p>
+      </div>
+      <button type="button" class="btn btn-sm" data-close-get>关闭</button>
+    </header>
+    <div class="space-y-3 px-4 py-4">
+      <div class="rounded-xl border border-[#0e786f]/20 bg-[#ecf7f5]/70 p-3.5">
+        <div class="text-sm font-semibold text-[#0a625b]">推荐：发到电脑一键导入题有据</div>
+        <p class="mt-1 text-xs leading-5 text-[#2d5a55]">题有据目前为 Windows 桌面软件。复制短链发到微信「文件传输助手」，在电脑上打开即可一键导入题库。</p>
+        <button type="button" class="btn btn-primary mt-3 w-full" id="mobileSheetCopyPcBtn">复制短链发到电脑</button>
+      </div>
+      <button type="button" class="btn w-full justify-between px-4" id="mobileSheetDownloadBtn">
+        <span>直接下载题包文件 (.zip)</span>
+        <span class="text-xs text-slate-400 tabular-nums">${megabytes(pack.size)}</span>
+      </button>
+      <button type="button" class="w-full py-1.5 text-center text-xs text-slate-400 hover:text-[#0e786f]" id="mobileSheetDesktopBtn">
+        当前是 Windows 平板？尝试直接唤起题有据桌面端
+      </button>
+    </div>`;
+  dialog.querySelector("[data-close-get]")?.addEventListener("click", () => dialog.close());
+  dialog.onclick = (ev) => { if (ev.target === dialog) dialog.close(); };
+  dialog.querySelector("#mobileSheetCopyPcBtn")?.addEventListener("click", (ev) =>
+    busy(ev.currentTarget, async () => {
+      await navigator.clipboard.writeText(url);
+      flashButtonLabel(ev.currentTarget, "已复制短链 ✓");
+      toast("已复制短链，发到电脑打开即可一键导入。", "success");
+    }),
+  );
+  dialog.querySelector("#mobileSheetDownloadBtn")?.addEventListener("click", (ev) =>
+    busy(ev.currentTarget, async () => {
+      const result = await api(`/api/packs/${pack.id}/download`, { method: "POST", body: {} });
+      dialog.close();
+      location.href = result.url;
+    }),
+  );
+  dialog.querySelector("#mobileSheetDesktopBtn")?.addEventListener("click", (ev) =>
+    busy(ev.currentTarget, async () => {
+      await triggerDesktopImport(pack.id, pack.title, null)();
+      dialog.close();
+    }),
+  );
+  dialog.showModal();
+}
+
 function qualityBadgesHtml(pack, cp) {
   const badges = [];
   if (pack.originality === "original") {
@@ -215,7 +273,7 @@ export function singleFeedCard(pack) {
   const saved = Boolean(pack.bookmarked);
 
   return `<article class="single-feed-card" data-pack-id="${pack.id}">
-    <header class="flex flex-wrap items-center justify-between gap-2 border-b border-slate-100 px-5 py-3">
+    <header class="flex flex-wrap items-center justify-between gap-2 border-b border-slate-100 px-4 py-2.5 sm:px-5 sm:py-3">
       <div class="flex flex-wrap items-center gap-1.5 text-xs">
         <span class="font-semibold text-[#0e786f]">精选单题</span>
         ${pack.stage ? `<span class="chip">${escapeHtml(pack.stage)}</span>` : ""}
@@ -223,9 +281,9 @@ export function singleFeedCard(pack) {
         ${pack.originality === "original" ? '<span class="chip chip-teal">原创</span>' : ""}
         <span class="chip ${pack.price_cents > 0 ? "chip-amber font-medium" : ""}">${priceLabel(pack.price_cents)}</span>
       </div>
-      <div class="flex items-center gap-1.5">
+      <div class="flex shrink-0 items-center gap-1.5">
         <button type="button" class="btn btn-sm" data-quicklook="${pack.id}">快看</button>
-        <a href="#/pack/${pack.id}" class="btn btn-soft btn-sm">看全文</a>
+        <a href="#/pack/${pack.id}" class="btn btn-soft btn-sm hidden sm:inline-flex">看全文</a>
       </div>
     </header>
     <a href="#/pack/${pack.id}" class="single-feed-paper block">
@@ -241,11 +299,11 @@ export function singleFeedCard(pack) {
               <div class="text-xs font-semibold text-[#51406c]">随题附带作者 OneNote 手写讲题思路</div>
               <div class="mt-0.5 text-[11px] text-[#7a6c8e]">${pack.price_cents > 0 ? "付费原创单题 · 获取后解锁完整高清步骤" : "点开直接按原顺序阅读全部手写步骤"}</div>
             </div>
-            <span class="text-xs font-medium text-[#6e50a3]">阅读 →</span>
+            <span class="shrink-0 text-xs font-medium text-[#6e50a3]">阅读 →</span>
           </a>`
         : ""
     }
-    <footer class="mt-auto flex flex-wrap items-center justify-between gap-2 border-t border-slate-100 bg-white px-5 py-2.5 text-xs text-slate-400">
+    <footer class="mt-auto flex flex-wrap items-center justify-between gap-2 border-t border-slate-100 bg-white px-4 py-2.5 text-xs text-slate-400 sm:px-5">
       <div class="flex flex-wrap items-center gap-1.5">
         <a href="#/u/${encodeURIComponent(pack.author_username)}" class="inline-flex items-center gap-1 font-medium text-slate-600 hover:text-[#0e786f]">${escapeHtml(pack.author_name || pack.author_username)}${trustedMark}</a>
         <span>· ${timeAgo(pack.created_at)}</span>
@@ -364,46 +422,77 @@ export async function openPackQuickLook(packId, queueIds = null) {
         : "";
 
     dialog.innerHTML = `
-      <header class="flex items-start justify-between gap-3 border-b border-slate-100 px-5 py-4">
+      <div class="mobile-sheet-handle" aria-hidden="true"></div>
+      <header class="flex items-start justify-between gap-2.5 border-b border-slate-100 px-4 py-3 sm:px-5 sm:py-4">
         <div class="min-w-0">
           <div class="flex flex-wrap items-center gap-1.5 text-xs">
             ${pack.stage ? `<span class="chip">${escapeHtml(pack.stage)}</span>` : ""}
             <span class="chip ${paid ? "chip-amber font-semibold" : "chip-teal font-semibold"}">${priceLabel(pack.price_cents)}</span>
             ${pack.originality === "original" ? '<span class="chip chip-teal">原创</span>' : ""}
-            <span class="text-slate-400">${escapeHtml(author?.display_name || pack.author_name)}</span>
+            <span class="truncate text-slate-400">${escapeHtml(author?.display_name || pack.author_name)}</span>
           </div>
-          <h3 class="editorial-title mt-1.5 text-lg font-semibold text-[#142638]">${escapeHtml(pack.title)}</h3>
-          <div class="mt-1 flex flex-wrap gap-2 text-xs text-slate-500">${statItems.map((t) => `<span>${escapeHtml(t)}</span>`).join('<span class="text-slate-300">·</span>')}</div>
+          <h3 class="editorial-title mt-1.5 text-base font-semibold leading-snug text-[#142638] sm:text-lg">${escapeHtml(pack.title)}</h3>
+          <div class="mt-1 flex flex-wrap gap-x-2 gap-y-0.5 text-xs text-slate-500">${statItems.map((t) => `<span>${escapeHtml(t)}</span>`).join('<span class="text-slate-300">·</span>')}</div>
         </div>
         <div class="flex shrink-0 items-center gap-1.5">
-          ${navControls}
-          <button type="button" class="btn btn-sm" data-ql-close>关闭</button>
+          <div class="hidden sm:flex">${navControls}</div>
+          <button type="button" class="btn btn-sm" data-ql-close aria-label="关闭">✕</button>
         </div>
       </header>
-      <div class="max-h-[58dvh] overflow-y-auto px-5 py-3">
+      <div id="qlScrollBody" class="max-h-[56dvh] overflow-y-auto px-4 py-3 sm:max-h-[58dvh] sm:px-5">
         ${samplesHtml}
         ${noteBlock}
       </div>
-      <footer class="flex flex-wrap items-center justify-between gap-2 border-t border-slate-100 bg-[#fafcfd] px-5 py-3">
-        <div class="flex flex-wrap items-center gap-2">
+      <footer class="flex flex-wrap items-center justify-between gap-2 border-t border-slate-100 bg-[#fafcfd] px-4 py-2.5 sm:px-5 sm:py-3">
+        <div class="flex items-center gap-1.5 sm:gap-2">
+          ${qlQueue.length > 1 && idx >= 0 ? `<div class="flex items-center gap-1 sm:hidden">
+            <button type="button" class="btn btn-sm" id="qlPrevBtnMobile" ${prevId ? "" : "disabled"} aria-label="上一份">←</button>
+            <button type="button" class="btn btn-sm" id="qlNextBtnMobile" ${nextId ? "" : "disabled"} aria-label="下一份">→</button>
+          </div>` : ""}
           <button type="button" class="btn btn-sm ${viewer.bookmarked ? "btn-soft" : ""}" id="qlBookmarkBtn">${viewer.bookmarked ? "★ 已收藏" : "☆ 收藏"} (${pack.bookmark_count || 0})</button>
-          <a href="#/pack/${pack.id}" class="btn btn-sm" id="qlOpenDetail">查看完整页${isSingle ? "与板书" : ""} →</a>
+          <a href="#/pack/${pack.id}" class="btn btn-sm hidden sm:inline-flex" id="qlOpenDetail">查看完整页${isSingle ? "与板书" : ""} →</a>
           <span class="hidden items-center gap-1 text-[11px] text-slate-400 md:inline-flex">
             ${qlQueue.length > 1 ? '<kbd class="ql-kbd">←</kbd><kbd class="ql-kbd">→</kbd> 切换 · ' : ""}<kbd class="ql-kbd">B</kbd> 收藏 · <kbd class="ql-kbd">Enter</kbd> 全文
           </span>
         </div>
-        ${
-          viewer.can_download
-            ? '<button type="button" class="btn btn-primary btn-sm" id="qlImportBtn">⚡ 下载并导入题有据</button>'
-            : `<a href="#/pack/${pack.id}" class="btn btn-primary btn-sm" id="qlActionLink">${paid ? "去购买解锁" : "登录后导入"}</a>`
-        }
+        <div class="flex items-center gap-1.5">
+          <a href="#/pack/${pack.id}" class="btn btn-primary btn-sm sm:hidden" id="qlOpenDetailMobile">看全文${isSingle ? "与板书" : ""} →</a>
+          ${
+            viewer.can_download
+              ? '<button type="button" class="btn btn-primary btn-sm hidden sm:inline-flex" id="qlImportBtn">⚡ 下载并导入题有据</button>'
+              : `<a href="#/pack/${pack.id}" class="btn btn-primary btn-sm hidden sm:inline-flex" id="qlActionLink">${paid ? "去购买解锁" : "登录后导入"}</a>`
+          }
+        </div>
       </footer>`;
 
     dialog.querySelector("[data-ql-close]").addEventListener("click", () => dialog.close());
     dialog.querySelector("#qlPrevBtn")?.addEventListener("click", () => prevId && openPackQuickLook(prevId));
     dialog.querySelector("#qlNextBtn")?.addEventListener("click", () => nextId && openPackQuickLook(nextId));
+    dialog.querySelector("#qlPrevBtnMobile")?.addEventListener("click", () => prevId && openPackQuickLook(prevId));
+    dialog.querySelector("#qlNextBtnMobile")?.addEventListener("click", () => nextId && openPackQuickLook(nextId));
     dialog.querySelector("#qlOpenDetail")?.addEventListener("click", () => dialog.close());
+    dialog.querySelector("#qlOpenDetailMobile")?.addEventListener("click", () => dialog.close());
     dialog.querySelector("#qlActionLink")?.addEventListener("click", () => dialog.close());
+
+    // 移动端左右滑动切换上一份 / 下一份
+    const qlBody = dialog.querySelector("#qlScrollBody");
+    if (qlBody && (prevId || nextId)) {
+      let sx = 0;
+      let sy = 0;
+      qlBody.addEventListener("touchstart", (ev) => {
+        if (ev.touches.length !== 1) return;
+        sx = ev.touches[0].clientX;
+        sy = ev.touches[0].clientY;
+      }, { passive: true });
+      qlBody.addEventListener("touchend", (ev) => {
+        if (!ev.changedTouches.length) return;
+        const dx = ev.changedTouches[0].clientX - sx;
+        const dy = ev.changedTouches[0].clientY - sy;
+        if (Math.abs(dx) < 64 || Math.abs(dx) < Math.abs(dy) * 1.4) return;
+        if (dx < 0 && nextId) openPackQuickLook(nextId);
+        else if (dx > 0 && prevId) openPackQuickLook(prevId);
+      }, { passive: true });
+    }
     dialog.querySelector("#qlNoteZoomBtn")?.addEventListener("click", () => openImageZoomModal(noteImgSrc, "作者 OneNote 思路试看"));
     dialog.querySelector("#qlImportBtn")?.addEventListener("click", (ev) =>
       busy(ev.currentTarget, triggerDesktopImport(pack.id, pack.title, null)),
@@ -551,20 +640,71 @@ export async function browseView() {
     emptyMessage = state.user ? "你还没有收藏题包或好题，点卡片右下角 ☆ 或「快看」即可收藏。" : "登录后可查看我的收藏。";
   }
 
+  const mobileFilterCount =
+    (filters.stage ? 1 : 0) +
+    (filters.price ? 1 : 0) +
+    (filters.year ? 1 : 0) +
+    (filters.tag ? 1 : 0) +
+    (filters.onenote === "1" ? 1 : 0) +
+    (filters.original === "1" ? 1 : 0) +
+    (filters.following === "1" ? 1 : 0) +
+    (filters.bookmarked === "1" ? 1 : 0) +
+    (filters.sort && filters.sort !== "new" ? 1 : 0);
+
   setView(`
-    <section class="discovery-band mb-6 p-4 sm:p-5">
+    <!-- 移动端精简发现条：一屏直达真实题目，所有复杂筛选收入底部抽屉 -->
+    <section class="mb-3.5 space-y-2.5 md:hidden">
+      <div class="flex items-center gap-2">
+        <form id="mobileSearchForm" class="relative min-w-0 flex-1">
+          <svg class="pointer-events-none absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-slate-400" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="11" cy="11" r="8"/><path d="m21 21-4.3-4.3"/></svg>
+          <input class="input rounded-xl pl-9 pr-8" id="mobileBrowseSearchInput" name="q" type="search" enterkeyhint="search" value="${escapeHtml(filters.q)}" placeholder="搜知识点、专题、题干…">
+          ${filters.q ? '<button type="button" id="clearMobileBrowseSearch" class="absolute right-2 top-1/2 -translate-y-1/2 rounded-full p-1 text-base leading-none text-slate-400 active:bg-slate-100" aria-label="清空搜索">×</button>' : ""}
+        </form>
+        <button type="button" id="openMobileFilterBtn" class="mobile-filter-btn ${mobileFilterCount ? "has-active" : ""}" aria-label="打开筛选与排序">
+          <svg class="h-4 w-4" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><line x1="4" x2="20" y1="6" y2="6"/><line x1="7" x2="17" y1="12" y2="12"/><line x1="10" x2="14" y1="18" y2="18"/></svg>
+          <span>筛选</span>
+          ${mobileFilterCount ? `<span class="mobile-filter-count">${mobileFilterCount}</span>` : ""}
+        </button>
+      </div>
+
+      <div class="h-scroll-rail" aria-label="快捷筛选">
+        ${pillItem("最新", { sort: "" }, filters.sort === "new")}
+        ${pillItem("最多下载", { sort: "popular" }, filters.sort === "popular")}
+        ${pillItem("✎ 含板书", { onenote: filters.onenote === "1" ? "" : "1" }, filters.onenote === "1")}
+        ${pillItem("✦ 原创", { original: filters.original === "1" ? "" : "1" }, filters.original === "1")}
+        ${pillItem("免费", { price: filters.price === "free" ? "" : "free" }, filters.price === "free")}
+        ${STAGES.slice(0, 3).map((s) => pillItem(s, { stage: filters.stage === s ? "" : s }, filters.stage === s)).join("")}
+        ${state.user ? pillItem("★ 收藏", { bookmarked: filters.bookmarked === "1" ? "" : "1", following: "" }, filters.bookmarked === "1") : ""}
+        ${state.user ? pillItem("关注", { following: filters.following === "1" ? "" : "1", bookmarked: "" }, filters.following === "1") : ""}
+        ${hotTags.slice(0, 6).map((t) => pillItem(`# ${t.name}`, { tag: filters.tag === t.name ? "" : t.name }, filters.tag === t.name)).join("")}
+      </div>
+
+      ${
+        activeFilterPills.length
+          ? `<div class="h-scroll-rail text-xs">
+              ${activeFilterPills
+                .map((p) => `<a href="${link(p.clear)}" class="chip chip-teal shrink-0 py-1">${escapeHtml(p.label)} ✕</a>`)
+                .join("")}
+              <a href="${filters.kind ? `#/?kind=${encodeURIComponent(filters.kind)}` : "#/"}" class="shrink-0 px-1.5 py-1 text-xs font-medium text-slate-500 underline">重置</a>
+            </div>`
+          : ""
+      }
+    </section>
+
+    <!-- 桌面端教研室案头发现区 -->
+    <section class="discovery-band mb-6 hidden p-5 md:block">
       <div class="flex flex-wrap items-end justify-between gap-4">
         <div class="min-w-0">
-          <h1 class="editorial-title text-xl font-bold text-[#142638] sm:text-2xl">${headingTitle}</h1>
-          <p class="mt-1 text-xs text-slate-500 sm:text-sm">${headingSub}</p>
+          <h1 class="editorial-title text-2xl font-bold text-[#142638]">${headingTitle}</h1>
+          <p class="mt-1 text-sm text-slate-500">${headingSub}</p>
         </div>
-        <form id="searchForm" class="flex w-full items-center gap-2 sm:w-auto">
-          <div class="relative flex-1 sm:w-72">
+        <form id="searchForm" class="flex w-auto items-center gap-2">
+          <div class="relative w-72">
             <input class="input pr-12" id="browseSearchInput" name="q" value="${escapeHtml(filters.q)}" placeholder="搜知识点、专题、题干关键词…">
             ${
               filters.q
                 ? '<button type="button" id="clearBrowseSearch" class="absolute right-2.5 top-1/2 -translate-y-1/2 rounded px-1 text-sm text-slate-400 hover:text-slate-700" aria-label="清空搜索">×</button>'
-                : '<kbd class="ql-kbd pointer-events-none absolute right-2.5 top-1/2 hidden -translate-y-1/2 sm:inline-flex" aria-hidden="true">/</kbd>'
+                : '<kbd class="ql-kbd pointer-events-none absolute right-2.5 top-1/2 inline-flex -translate-y-1/2" aria-hidden="true">/</kbd>'
             }
           </div>
           <button class="btn btn-primary shrink-0" type="submit">搜索</button>
@@ -653,24 +793,12 @@ export async function browseView() {
       </aside>
 
       <section class="min-w-0">
-        <div class="mb-4 space-y-2 md:hidden">
-          <div class="flex flex-wrap items-center gap-1.5">
-            ${pillItem("全部学段", { stage: "" }, !filters.stage)}
-            ${STAGES.map((s) => pillItem(s, { stage: s }, filters.stage === s)).join("")}
-          </div>
-          <div class="flex flex-wrap items-center gap-1.5">
-            ${pillItem("全部价格", { price: "" }, !filters.price)}
-            ${pillItem("免费", { price: "free" }, filters.price === "free")}
-            ${pillItem("付费", { price: "paid" }, filters.price === "paid")}
-            ${years.map((y) => pillItem(`${y} 年`, { year: filters.year === y ? "" : y }, filters.year === y)).join("")}
-          </div>
-        </div>
         ${
           data.packs.length
             ? isSingleFeed
-              ? `<div class="grid grid-cols-1 gap-4 lg:grid-cols-2">${data.packs.map(singleFeedCard).join("")}</div>`
-              : `<div class="grid grid-cols-1 gap-4 sm:grid-cols-2 lg:grid-cols-3">${data.packs.map(packCard).join("")}</div>`
-            : `<div class="card p-10 text-center text-sm text-slate-500">
+              ? `<div class="grid grid-cols-1 gap-3.5 sm:gap-4 lg:grid-cols-2">${data.packs.map(singleFeedCard).join("")}</div>`
+              : `<div class="grid grid-cols-1 gap-3.5 sm:grid-cols-2 sm:gap-4 lg:grid-cols-3">${data.packs.map(packCard).join("")}</div>`
+            : `<div class="card p-8 text-center text-sm text-slate-500 sm:p-10">
                 <p>${escapeHtml(emptyMessage)}</p>
                 <div class="mt-4 flex flex-wrap justify-center gap-2">
                   ${activeFilterPills.length ? '<a href="#/" class="btn">查看全部资源</a>' : ""}
@@ -679,13 +807,17 @@ export async function browseView() {
               </div>`
         }
         <div class="mt-6 flex justify-center gap-2">
-          ${data.page > 1 ? `<a class="btn" href="${link({ page: String(data.page - 1) })}">上一页</a>` : ""}
-          ${data.has_more ? `<a class="btn" href="${link({ page: String(data.page + 1) })}">下一页</a>` : ""}
+          ${data.page > 1 ? `<a class="btn flex-1 sm:flex-none" href="${link({ page: String(data.page - 1) })}">上一页</a>` : ""}
+          ${data.has_more ? `<a class="btn flex-1 sm:flex-none" href="${link({ page: String(data.page + 1) })}">下一页</a>` : ""}
         </div>
       </section>
     </div>`);
 
-  document.getElementById("searchForm").addEventListener("submit", (event) => {
+  document.getElementById("searchForm")?.addEventListener("submit", (event) => {
+    event.preventDefault();
+    location.hash = link({ q: new FormData(event.target).get("q").trim() });
+  });
+  document.getElementById("mobileSearchForm")?.addEventListener("submit", (event) => {
     event.preventDefault();
     location.hash = link({ q: new FormData(event.target).get("q").trim() });
   });
@@ -702,7 +834,129 @@ export async function browseView() {
   document.getElementById("clearBrowseSearch")?.addEventListener("click", () => {
     location.hash = link({ q: "" });
   });
+  document.getElementById("clearMobileBrowseSearch")?.addEventListener("click", () => {
+    location.hash = link({ q: "" });
+  });
+  document.getElementById("openMobileFilterBtn")?.addEventListener("click", () => {
+    openMobileFilterSheet({ filters, stageCounts, yearCounts, years, hotTags, kc, link });
+  });
   bindQuickLookTriggers();
+}
+
+function openMobileFilterSheet({ filters, stageCounts, yearCounts, years, hotTags, kc, link }) {
+  let dialog = document.getElementById("mobileFilterDialog");
+  if (!dialog) {
+    dialog = document.createElement("dialog");
+    dialog.id = "mobileFilterDialog";
+    dialog.className = "tyj-dialog";
+    dialog.setAttribute("aria-label", "筛选与排序");
+    document.body.append(dialog);
+  }
+  const draft = { ...filters };
+  const chip = (group, val, label, active) =>
+    `<button type="button" class="filter-sheet-chip ${active ? "is-active" : ""}" data-fg="${group}" data-fv="${escapeHtml(val)}">${escapeHtml(label)}</button>`;
+
+  const renderSheet = () => {
+    dialog.innerHTML = `
+      <div class="mobile-sheet-handle" aria-hidden="true"></div>
+      <header class="flex items-center justify-between border-b border-slate-100 px-4 py-3">
+        <h3 class="text-base font-semibold text-[#142638]">筛选与排序</h3>
+        <button type="button" class="btn btn-sm" data-close-filter>关闭</button>
+      </header>
+      <div class="max-h-[64dvh] space-y-5 overflow-y-auto px-4 py-4">
+        <div>
+          <div class="filter-sheet-group-title">排序方式</div>
+          <div class="filter-sheet-grid">
+            ${chip("sort", "new", "最新发布", draft.sort === "new" || !draft.sort)}
+            ${chip("sort", "popular", "最多下载", draft.sort === "popular")}
+            ${chip("sort", "bookmarked", "最多收藏", draft.sort === "bookmarked")}
+          </div>
+        </div>
+        <div>
+          <div class="filter-sheet-group-title">学段</div>
+          <div class="filter-sheet-grid">
+            ${chip("stage", "", "全部学段", !draft.stage)}
+            ${STAGES.map((s) => chip("stage", s, `${s}${stageCounts[s] ? ` (${stageCounts[s]})` : ""}`, draft.stage === s)).join("")}
+          </div>
+        </div>
+        <div>
+          <div class="filter-sheet-group-title">价格</div>
+          <div class="filter-sheet-grid">
+            ${chip("price", "", "全部价格", !draft.price)}
+            ${chip("price", "free", "免费共享", draft.price === "free")}
+            ${chip("price", "paid", "原创付费", draft.price === "paid")}
+          </div>
+        </div>
+        <div>
+          <div class="filter-sheet-group-title">内容特色</div>
+          <div class="filter-sheet-grid">
+            ${chip("onenote", draft.onenote === "1" ? "" : "1", `✎ 含 OneNote${kc.onenote ? ` (${kc.onenote})` : ""}`, draft.onenote === "1")}
+            ${chip("original", draft.original === "1" ? "" : "1", `✦ 作者原创${kc.original ? ` (${kc.original})` : ""}`, draft.original === "1")}
+            ${state.user ? chip("following", draft.following === "1" ? "" : "1", "我关注的老师", draft.following === "1") : ""}
+            ${state.user ? chip("bookmarked", draft.bookmarked === "1" ? "" : "1", "★ 我的收藏", draft.bookmarked === "1") : ""}
+          </div>
+        </div>
+        ${
+          years.length
+            ? `<div>
+                <div class="filter-sheet-group-title">年份</div>
+                <div class="filter-sheet-grid">
+                  ${chip("year", "", "全部年份", !draft.year)}
+                  ${years.map((y) => chip("year", y, `${y} 年 (${yearCounts[y]})`, draft.year === y)).join("")}
+                </div>
+              </div>`
+            : ""
+        }
+        ${
+          hotTags.length
+            ? `<div>
+                <div class="filter-sheet-group-title">热门考点</div>
+                <div class="filter-sheet-grid">
+                  ${hotTags.map((t) => chip("tag", draft.tag === t.name ? "" : t.name, `# ${t.name}`, draft.tag === t.name)).join("")}
+                </div>
+              </div>`
+            : ""
+        }
+      </div>
+      <footer class="flex items-center gap-2.5 border-t border-slate-100 bg-white px-4 py-3">
+        <button type="button" class="btn flex-1" id="resetMobileFilterBtn">重置条件</button>
+        <button type="button" class="btn btn-primary flex-[2]" id="applyMobileFilterBtn">查看结果</button>
+      </footer>`;
+
+    dialog.querySelector("[data-close-filter]")?.addEventListener("click", () => dialog.close());
+    dialog.querySelectorAll("[data-fg]").forEach((btn) => {
+      btn.addEventListener("click", () => {
+        const g = btn.dataset.fg;
+        const v = btn.dataset.fv;
+        draft[g] = v;
+        if (g === "following" && v === "1") draft.bookmarked = "";
+        if (g === "bookmarked" && v === "1") draft.following = "";
+        renderSheet();
+      });
+    });
+    dialog.querySelector("#resetMobileFilterBtn")?.addEventListener("click", () => {
+      dialog.close();
+      location.hash = filters.kind ? `#/?kind=${encodeURIComponent(filters.kind)}` : "#/";
+    });
+    dialog.querySelector("#applyMobileFilterBtn")?.addEventListener("click", () => {
+      dialog.close();
+      location.hash = link({
+        sort: draft.sort === "new" ? "" : draft.sort,
+        stage: draft.stage,
+        price: draft.price,
+        year: draft.year,
+        tag: draft.tag,
+        onenote: draft.onenote,
+        original: draft.original,
+        following: draft.following,
+        bookmarked: draft.bookmarked,
+      });
+    });
+  };
+
+  renderSheet();
+  dialog.onclick = (ev) => { if (ev.target === dialog) dialog.close(); };
+  dialog.showModal();
 }
 
 function sampleHtml(sample, index) {
@@ -874,13 +1128,6 @@ export async function packDetailView(id, { preserveScroll = false } = {}) {
             }
           </div>
           ${qualityBar}
-          <div class="mt-4 flex items-center justify-between gap-3 rounded-xl border border-slate-200/80 bg-[#fafcfd] px-3.5 py-2.5 lg:hidden">
-            <div>
-              <div class="text-lg font-semibold ${paid ? "text-[#b4690e]" : "text-[#0e786f]"}">${priceLabel(pack.price_cents)}</div>
-              <div class="text-xs text-slate-500">${pack.question_count} 题 · ${megabytes(pack.size)}</div>
-            </div>
-            <button type="button" class="btn btn-primary shrink-0" id="jumpActionBtn">${paid ? "去购买 / 导入 ↓" : "去导入 ↓"}</button>
-          </div>
           ${pack.description ? `<div class="prose-lite mt-4">${renderMarkdown(pack.description)}</div>` : ""}
           ${tags ? `<div class="mt-4 flex flex-wrap gap-1.5">${tags}</div>` : ""}
         </section>
@@ -966,12 +1213,41 @@ export async function packDetailView(id, { preserveScroll = false } = {}) {
         ${viewer.can_manage ? manageHtml(pack) : ""}
         ${state.user && !viewer.can_manage ? `<button class="btn btn-danger w-full" id="reportBtn">举报这份题包</button>` : ""}
       </aside>
-    </div>`,
+    </div>
+    ${
+      pack.status === "approved" && !pack.r2_purged_at
+        ? `<div class="mobile-detail-dock lg:hidden" id="mobileDetailDock" role="region" aria-label="快捷操作栏">
+            <button type="button" class="mobile-dock-icon-btn ${viewer.bookmarked ? "is-saved" : ""}" id="mobileDockBookmarkBtn" aria-pressed="${Boolean(viewer.bookmarked)}">
+              <span class="text-base leading-none">${viewer.bookmarked ? "★" : "☆"}</span>
+              <span id="mobileDockBookmarkLabel">${viewer.bookmarked ? "已收藏" : "收藏"}</span>
+            </button>
+            <button type="button" class="mobile-dock-icon-btn" id="mobileDockShareBtn">
+              <svg class="h-[18px] w-[18px]" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="18" cy="5" r="3"/><circle cx="6" cy="12" r="3"/><circle cx="18" cy="19" r="3"/><line x1="8.59" x2="15.42" y1="13.51" y2="17.49"/><line x1="15.41" x2="8.59" y1="6.51" y2="10.49"/></svg>
+              <span>分享</span>
+            </button>
+            <div class="mx-0.5 flex flex-col items-end justify-center pr-1 text-right">
+              <span class="text-sm font-bold leading-tight ${paid ? "text-[#b4690e]" : "text-[#0e786f]"}">${priceLabel(pack.price_cents)}</span>
+              <span class="text-[10.5px] leading-tight text-slate-400 tabular-nums">${pack.question_count} 题</span>
+            </div>
+            ${
+              viewer.can_download
+                ? '<button type="button" class="btn btn-primary flex-1 font-semibold" id="mobileDockPrimaryBtn">获取 / 下载题包</button>'
+                : !state.user
+                  ? `<a class="btn btn-primary flex-1 font-semibold" href="#/login?next=${encodeURIComponent(location.hash)}">登录后${paid ? "购买" : "下载"}</a>`
+                  : '<button type="button" class="btn btn-primary flex-1 font-semibold" id="mobileDockBuyBtn">去购买解锁</button>'
+            }
+          </div>`
+        : ""
+    }`,
     { preserveScroll },
   );
 
-  document.getElementById("jumpActionBtn")?.addEventListener("click", () => {
+  document.getElementById("mobileDockBuyBtn")?.addEventListener("click", () => {
     document.getElementById("packActionCard")?.scrollIntoView({ behavior: "smooth", block: "start" });
+  });
+  document.getElementById("mobileDockShareBtn")?.addEventListener("click", () => openSharePosterModal({ pack, preview, author }));
+  document.getElementById("mobileDockPrimaryBtn")?.addEventListener("click", () => {
+    openMobileGetPackSheet({ pack });
   });
   document.getElementById("packOneNoteZoomBtn")?.addEventListener("click", () => {
     if (preview?.onenote_preview) openImageZoomModal(preview.onenote_preview, "作者 OneNote 思路试看");
@@ -996,19 +1272,29 @@ export async function packDetailView(id, { preserveScroll = false } = {}) {
   document.getElementById("packPosterBtn")?.addEventListener("click", openPoster);
   document.getElementById("singleQuestionPosterBtn")?.addEventListener("click", openPoster);
 
-  document.getElementById("packBookmarkBtn")?.addEventListener("click", (ev) => {
+  const toggleDetailBookmark = (btn) => {
     if (!state.user) {
       location.hash = `#/login?next=${encodeURIComponent(location.hash)}`;
       return;
     }
-    const btn = ev.currentTarget;
     busy(btn, async () => {
       const res = await api(`/api/packs/${pack.id}/bookmark`, { method: "POST", body: {} });
-      btn.classList.toggle("btn-soft", res.bookmarked);
-      btn.innerHTML = `${res.bookmarked ? "★ 已收藏" : "☆ 收藏"} <span id="packBookmarkCount">${res.bookmark_count}</span>`;
+      const topBtn = document.getElementById("packBookmarkBtn");
+      if (topBtn) {
+        topBtn.classList.toggle("btn-soft", res.bookmarked);
+        topBtn.innerHTML = `${res.bookmarked ? "★ 已收藏" : "☆ 收藏"} <span id="packBookmarkCount">${res.bookmark_count}</span>`;
+      }
+      const dockBtn = document.getElementById("mobileDockBookmarkBtn");
+      if (dockBtn) {
+        dockBtn.classList.toggle("is-saved", res.bookmarked);
+        dockBtn.setAttribute("aria-pressed", String(res.bookmarked));
+        dockBtn.innerHTML = `<span class="text-base leading-none">${res.bookmarked ? "★" : "☆"}</span><span id="mobileDockBookmarkLabel">${res.bookmarked ? "已收藏" : "收藏"}</span>`;
+      }
       toast(res.bookmarked ? "已收藏到「题包与收藏」。" : "已取消收藏。", "success");
     });
-  });
+  };
+  document.getElementById("packBookmarkBtn")?.addEventListener("click", (ev) => toggleDetailBookmark(ev.currentTarget));
+  document.getElementById("mobileDockBookmarkBtn")?.addEventListener("click", (ev) => toggleDetailBookmark(ev.currentTarget));
 
   document.getElementById("followAuthorBtn")?.addEventListener("click", (ev) => {
     if (!state.user) {
@@ -1186,6 +1472,7 @@ export async function reportPrompt(button, path) {
     document.body.append(dialog);
   }
   dialog.innerHTML = `
+    <div class="mobile-sheet-handle" aria-hidden="true"></div>
     <header class="flex items-center justify-between border-b border-slate-100 px-5 py-3.5">
       <h3 class="font-semibold text-[#142638]">举报这条内容</h3>
       <button type="button" class="btn btn-sm" data-close-report>取消</button>

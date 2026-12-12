@@ -12,7 +12,8 @@ from unittest import mock
 
 from django.test import RequestFactory, SimpleTestCase, TestCase, override_settings
 from docx import Document
-from docx.oxml import parse_xml
+from docx.oxml import OxmlElement, parse_xml
+from docx.oxml.ns import qn
 from PIL import Image
 
 from . import library, library_solutions, views, word, word_extract, word_mtef, word_omml
@@ -102,6 +103,22 @@ class OmmlAndMtefUnitTests(SimpleTestCase):
         self.assertIn(r"\frac{x^{2}}{\sqrt{\alpha+1}}", latex)
         self.assertIn(r"\leqslant", latex)
         self.assertIn(r"\overrightarrow{AB}", latex)
+
+    def test_omml_script_follows_the_trailing_variable_not_the_whole_base(self):
+        ns = f'xmlns:m="{word_omml.OMML_NS}"'
+        xml = (
+            f"<m:oMath {ns}>"
+            "<m:sSup><m:e><m:r><m:t>(x) e</m:t></m:r></m:e><m:sup><m:r><m:t>-2</m:t></m:r></m:sup></m:sSup>"
+            "<m:sSup><m:e><m:r><m:t>) r</m:t></m:r></m:e><m:sup><m:r><m:t>2</m:t></m:r></m:sup></m:sSup>"
+            "<m:sSup><m:e><m:r><m:t>1+t</m:t></m:r></m:e><m:sup><m:r><m:t>2</m:t></m:r></m:sup></m:sSup>"
+            "</m:oMath>"
+        )
+        latex, warns = word_omml.omml_xml_to_latex(xml)
+        self.assertEqual(warns, [])
+        self.assertIn(r"(x) e^{-2}", latex)
+        self.assertIn(r") r^{2}", latex)
+        self.assertIn(r"1+t^{2}", latex)
+        self.assertNotIn(r"{(x) e}^{-2}", latex)
 
     def test_omml_converts_piecewise_cases_and_arc_groupchr(self):
         ns = f'xmlns:m="{word_omml.OMML_NS}"'
@@ -197,6 +214,57 @@ class WordDirectIntakeTests(TestCase):
 
         doc.save(path)
         return q2_fig, sol_fig
+
+    def test_symbol_font_runs_keep_math_glyphs_and_warn_unknown(self):
+        path = self.folder / "symbols.docx"
+        doc = Document()
+        p = doc.add_paragraph("1. 符号：")
+        for code in ("F0D6", "F0E5", "F0F2", "F0D0", "F05E", "F0C9", "F0A0", "F0A6", "F0A7", "F0FF"):
+            run = p.add_run(" ")
+            sym = OxmlElement("w:sym")
+            sym.set(qn("w:font"), "Symbol")
+            sym.set(qn("w:char"), code)
+            run._r.append(sym)
+        for code in ("222E", "224C"):
+            run = p.add_run(" ")
+            sym = OxmlElement("w:sym")
+            sym.set(qn("w:font"), "Cambria Math")
+            sym.set(qn("w:char"), code)
+            run._r.append(sym)
+        p.add_run(" 请核对。")
+        doc.save(path)
+        result = word_extract.extract_docx(path)
+        stem = result["questions"][0]["stem"]
+        for glyph in ("√", "∑", "∫", "∠", "⊥", "⊃", "€", "ƒ", "♣", "∮", "≌"):
+            self.assertIn(glyph, stem)
+        self.assertTrue(any("Symbol F0FF" in warning for warning in result["warnings"]))
+
+    def test_unsupported_omml_element_surfaces_a_warning(self):
+        path = self.folder / "omml-warning.docx"
+        doc = Document()
+        p = doc.add_paragraph("1. 已知 ")
+        p._p.append(parse_xml(f'<m:oMath xmlns:m="{word_omml.OMML_NS}"><m:unknown/></m:oMath>'))
+        p.add_run(" 求值。")
+        doc.save(path)
+        result = word_extract.extract_docx(path)
+        self.assertTrue(any("公式" in warning for warning in result["warnings"]))
+
+    def test_wingdings_arrow_is_not_silently_dropped(self):
+        path = self.folder / "wingdings.docx"
+        doc = Document()
+        p = doc.add_paragraph("1. 菜单：Home")
+        run = p.add_run(" ")
+        sym = OxmlElement("w:sym")
+        sym.set(qn("w:font"), "Wingdings 3")
+        sym.set(qn("w:char"), "F07D")
+        run._r.append(sym)
+        p.add_run(" Paragraph")
+        doc.save(path)
+        result = word_extract.extract_docx(path)
+        stem = result["questions"][0]["stem"]
+        self.assertIn("▸", stem)
+        self.assertIn("Home", stem)
+        self.assertIn("Paragraph", stem)
 
     def test_docx_direct_intake_zero_office_fallback_and_publish_with_solution_figure(self):
         docx_path = self.folder / "exam.docx"

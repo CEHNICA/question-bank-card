@@ -13,6 +13,7 @@ from django.db import close_old_connections
 
 from core import (
     credential_settings,
+    doubt_recheck,
     figure_jobs,
     intake_agent,
     library_job_control,
@@ -49,6 +50,9 @@ def reread_lane(stop: threading.Event, interval: float = 1.5) -> None:
             # 框选识读：人在题卡前等着，不等主线上的长任务。
             if region_reads.pending():
                 region_reads.process_pending()
+            # 存疑卡的放大复核不抢主线，等这张卷读完再做。
+            if doubt_recheck.pending():
+                doubt_recheck.process_pending(limit=1, idle_papers_only=True)
         except Exception:  # the lane must never take the worker down
             logger.exception("reread lane error")
         finally:
@@ -431,6 +435,10 @@ class Command(BaseCommand):
                             worked = True
                     if once and intake_agent.process_next():
                         worked = True
+                    if doubt_recheck.pending():
+                        apply_saved_settings()
+                        if doubt_recheck.process_pending(limit=1):
+                            worked = True
                     if once and figure_jobs.pending():
                         apply_saved_settings()
                         if figure_jobs.process_pending():

@@ -662,12 +662,8 @@ def _bound_target(
 
         proposal = LibraryTagSuggestion.objects.filter(job=current_job).first()
         catalogue = library_tagging.catalogue_state()
-        if (
-            proposal is None
-            or current.tag_revision != proposal.assignment_revision
-            or catalogue.revision != proposal.taxonomy_revision
-        ):
-            raise JobError("题目标签或标签目录在生成期间发生变化，旧建议未保存；请重新请求。")
+        if proposal is None or catalogue.revision != proposal.taxonomy_revision:
+            raise JobError("标签目录在生成期间发生变化，旧建议未保存；请重新请求。")
         context = library_tagging.current_method_source(current)
         source = (
             {
@@ -859,11 +855,12 @@ def _execute_claimed_job(job: LibraryJob) -> None:
 
             def _save_suggestion():
                 with transaction.atomic():
-                    _bound_target(job, publication, fingerprint, initial_hash)
+                    bound = _bound_target(job, publication, fingerprint, initial_hash)
                     current_suggestion = LibraryTagSuggestion.objects.select_for_update().get(pk=suggestion.pk)
                     current_suggestion.suggestions = result.get("suggestions", [])
                     current_suggestion.message = result.get("message", "")
                     current_suggestion.generation_source = engine
+                    current_suggestion.assignment_revision = bound.tag_revision
                     if not current_suggestion.catalogue_snapshot:
                         current_suggestion.catalogue_snapshot = snapshot_payload
                     current_suggestion.status = {
@@ -876,6 +873,7 @@ def _execute_claimed_job(job: LibraryJob) -> None:
                             "suggestions",
                             "message",
                             "generation_source",
+                            "assignment_revision",
                             "catalogue_snapshot",
                             "status",
                             "updated_at",

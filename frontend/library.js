@@ -5439,6 +5439,8 @@ $("selectedViewCount").textContent = String(state.basket.length);
       const breaks = [...new Set((Array.isArray(setting.breaks) ? setting.breaks : [])
         .map(Number).filter(index => Number.isInteger(index) && index > 0))].sort((a, b) => a - b);
       if (breaks.length) entry.breaks = breaks;
+      if (typeof setting.anchor === "string") entry.anchor = setting.anchor.trim().slice(0, 120);
+      if (typeof setting.same_row === "boolean") entry.same_row = setting.same_row;
       if (Object.keys(entry).length) result[id] = entry;
     });
     return result;
@@ -6078,7 +6080,11 @@ $("selectedViewCount").textContent = String(state.basket.length);
         number += 1;
         if (options.document !== "answers") {
           const block = node("div", "print-question");
-          QB.renderQuestion(block, item.content, { number, showAnswer: "none", floatStemFigures: false });
+          const figOverride = options.figure_overrides?.[item.id];
+          const printContent = figOverride && typeof QB.applyFigureLayoutOverrides === "function" && item.content?.body_mode !== "source_image"
+            ? { ...item.content, figures: QB.applyFigureLayoutOverrides(item.content?.figures || [], figOverride) }
+            : item.content;
+          QB.renderQuestion(block, printContent, { number, showAnswer: "none", floatStemFigures: false });
           const origin = item.origin || item.content?.origin;
           // 原图题只建 .qb-stem，没有 .qb-stem-body。两边的插入点必须一样，
 // 否则这类题在屏幕上没题源、导出的卷子上有，老师照着屏幕核对会找不到。
@@ -6171,10 +6177,12 @@ if (ui.printOrigin.checked && origin) (block.querySelector(".qb-stem-body") || b
     return (item.content?.figures || []).filter(figure => figure.slot === "stem");
   }
 
-  function figureRow(index, count) {
+  function figureRow(index, count, caption = "") {
     const row = node("div", "print-figure-row");
     const line = node("div", "print-figure-line");
-    line.append(node("span", "print-figure-name", `第 ${index + 1} 张图`));
+    const cleanCap = typeof caption === "string" ? caption.trim() : "";
+    const labelText = cleanCap ? `第 ${index + 1} 张 · ${cleanCap.slice(0, 8)}` : `第 ${index + 1} 张图`;
+    line.append(node("span", "print-figure-name", labelText));
     const slider = node("input", "print-figure-slider");
     slider.type = "range";
     Object.assign(slider, { min: FIGURE_WIDTH_MIN, max: FIGURE_WIDTH_MAX, step: 1 });
@@ -6225,18 +6233,21 @@ if (ui.printOrigin.checked && origin) (block.querySelector(".qb-stem-body") || b
     });
   }
 
+  const PRINT_FIGURE_INHERIT = "__inherit__";
+
   function renderFigureControls(id = $("printIndividualQuestion").value) {
     const figures = stemFiguresOf(id);
     const box = $("printFigureBox"), list = $("printFigureList");
     box.hidden = !figures.length;
     if (!figures.length) { list.replaceChildren(); return; }
+    const item = printState.items.find(entry => entry.id === id);
     const setting = printState.figureOverrides[id] || {};
     const printed = printedFigureWidths(id);
     // 切到另一道题才重建。同一道题重排时只改数值 —— 重建会把老师正按着的滑块换掉，
     // 拖到一半手一松，滑块就跳回原处。
     if (list.dataset.questionId !== id || list.children.length !== figures.length) {
       list.dataset.questionId = id;
-      list.replaceChildren(...figures.map((figure, index) => figureRow(index, figures.length)));
+      list.replaceChildren(...figures.map((figure, index) => figureRow(index, figures.length, figure.caption)));
     }
     figures.forEach((figure, index) => {
       const row = list.children[index];
@@ -6255,6 +6266,64 @@ if (ui.printOrigin.checked && origin) (block.querySelector(".qb-stem-body") || b
       reset.hidden = chosen === undefined;
       breaker.checked = (setting.breaks || []).includes(index);
     });
+    const anchorSelect = $("printFigureAnchor");
+    if (anchorSelect) {
+      const stemText = String(item?.content?.stem || "");
+      const choices = typeof QB.stemParagraphAnchors === "function" ? QB.stemParagraphAnchors(stemText) : [];
+      const hasOverrideAnchor = typeof setting.anchor === "string";
+      const currentVal = hasOverrideAnchor ? setting.anchor : PRINT_FIGURE_INHERIT;
+      const distinctAnchors = new Set(
+        figures
+          .filter(f => typeof f.anchor === "string" && f.anchor.trim() && f.anchor_host !== "analysis")
+          .map(f => f.anchor.trim())
+      );
+      anchorSelect.replaceChildren();
+      const inheritLabel = distinctAnchors.size > 1
+        ? "跟随题库原样（多处段间）"
+        : distinctAnchors.size === 1
+          ? "跟随题库原样（段间）"
+          : "跟随题库原样（末尾）";
+      const inheritOpt = node("option", "", inheritLabel);
+      inheritOpt.value = PRINT_FIGURE_INHERIT;
+      const tailOpt = node("option", "", "统一放题干末尾");
+      tailOpt.value = "";
+      anchorSelect.append(inheritOpt, tailOpt);
+      let matched = currentVal === PRINT_FIGURE_INHERIT || currentVal === "";
+      choices.forEach(choice => {
+        const opt = node("option", "", `第 ${choice.index + 1} 段后：${choice.preview}`);
+        opt.value = choice.anchor;
+        if (choice.anchor === currentVal) matched = true;
+        anchorSelect.append(opt);
+      });
+      if (hasOverrideAnchor && currentVal && !matched) {
+        const custom = node("option", "", `当前段位：${currentVal.length > 18 ? `…${currentVal.slice(-18)}` : currentVal}`);
+        custom.value = currentVal;
+        anchorSelect.append(custom);
+      }
+      anchorSelect.value = currentVal;
+      anchorSelect.disabled = printState.exporting;
+    }
+    const rowField = $("printFigureRowModeField");
+    const rowSeg = $("printFigureRowMode");
+    if (rowField && rowSeg) {
+      rowField.hidden = figures.length < 2;
+      const activeMode = setting.same_row === true ? "row" : setting.same_row === false ? "wrap" : "inherit";
+      const origGrouped = figures.some(f => typeof f.row_group === "string" && f.row_group.trim());
+      rowSeg.querySelectorAll("button[data-row-mode]").forEach(btn => {
+        const mode = btn.dataset.rowMode;
+        btn.setAttribute("aria-pressed", String(mode === activeMode));
+        btn.disabled = printState.exporting;
+        if (mode === "inherit") {
+          btn.textContent = "默认";
+          btn.title = origGrouped ? "沿用原题库（当前已设为同行横排）" : "沿用原题库默认排布";
+        }
+      });
+    }
+    const resetAll = $("printFigureResetAll");
+    if (resetAll) {
+      resetAll.hidden = !Object.keys(setting).length;
+      resetAll.disabled = printState.exporting;
+    }
     $("printFigureAlign").value = setting.align || "";
     $("printFigureAlign").disabled = printState.exporting;
   }
@@ -6955,6 +7024,26 @@ if (ui.printOrigin.checked && origin) (block.querySelector(".qb-stem-body") || b
   $("printFigureAlign").addEventListener("change", () => {
     const id = $("printIndividualQuestion").value, align = $("printFigureAlign").value;
     changeFigureOverride(id, setting => (align ? { ...setting, align } : without(setting, "align")));
+  });
+  $("printFigureAnchor")?.addEventListener("change", () => {
+    const id = $("printIndividualQuestion").value;
+    const value = $("printFigureAnchor").value;
+    changeFigureOverride(id, setting => (value === PRINT_FIGURE_INHERIT ? without(setting, "anchor") : { ...setting, anchor: value }));
+  });
+  $("printFigureRowMode")?.addEventListener("click", (event) => {
+    const btn = event.target.closest("button[data-row-mode]");
+    if (!btn || btn.disabled) return;
+    const id = $("printIndividualQuestion").value;
+    const mode = btn.dataset.rowMode;
+    changeFigureOverride(id, setting => {
+      if (mode === "inherit") return without(setting, "same_row");
+      return { ...setting, same_row: mode === "row" };
+    });
+  });
+  $("printFigureResetAll")?.addEventListener("click", () => {
+    const id = $("printIndividualQuestion").value;
+    if (!id) return;
+    changeFigureOverride(id, () => ({}));
   });
   $("printFigureList").addEventListener("input", (event) => {
     const slider = event.target.closest(".print-figure-slider");

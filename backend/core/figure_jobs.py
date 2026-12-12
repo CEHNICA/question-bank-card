@@ -9,14 +9,14 @@ import logging
 import os
 import shutil
 import threading
-import time
 from contextlib import contextmanager
 from datetime import timedelta
 
-from django.db import OperationalError, transaction
+from django.db import transaction
 from django.db.models import Case, F, IntegerField, Q, Value, When
 from django.utils import timezone
 
+from . import db_retry
 from .models import FigureJob, Paper, PublishedQuestion, Question
 
 logger = logging.getLogger("core")
@@ -31,15 +31,8 @@ _ASYNC_OVERRIDE: bool | None = None
 _ACTIVE_IDS_CACHE: contextvars.ContextVar[dict | None] = contextvars.ContextVar("_figure_jobs_active_ids", default=None)
 
 
-def _with_sqlite_retry(fn, *, attempts: int = 3):
-    for attempt in range(attempts):
-        try:
-            return fn()
-        except OperationalError as error:
-            msg = str(error).lower()
-            if ("locked" not in msg and "busy" not in msg) or attempt >= attempts - 1:
-                raise
-            time.sleep(0.25 * (attempt + 1))
+def _with_sqlite_retry(fn, *, attempts: int = 8):
+    return db_retry.run_sqlite_write(fn, attempts=attempts, atomic=False, label="figure_jobs")
 
 
 @contextmanager
@@ -138,14 +131,54 @@ def active_question_ids(paper_id) -> set[int]:
     return set(ids)
 
 
+def failed_job_is_actionable(question: Question | None, job: FigureJob) -> bool:
+    """Whether a failed job still describes work the card actually needs.
+
+    Once figures are attached (by vision, MinerU or the teacher) or the
+    teacher has settled the figure review, a previous background failure is
+    history, not a current error.  Keep the row for audit but stop showing
+    “配图失败” on a card that already has its figures.
+    """
+    from . import figure_policy
+
+    if job.status != FigureJob.Status.FAILED:
+        return True
+    if question is None or question.deleted_at is not None:
+        return False
+    if question.figures or question.approved:
+        return False
+    review = question.figure_review if isinstance(question.figure_review, dict) else {}
+    if review.get("status") in {figure_policy.OK, figure_policy.CONFIRMED_NO_FIGURE}:
+        return False
+    if review.get("source") == "human" and review.get("status") in figure_policy.VALID_STATUSES:
+        return False
+    paper = question.paper
+    if paper is None:
+        return False
+    if int((paper.processing_plan or {}).get("revision", 0)) != job.paper_revision:
+        return False
+    if regions_hash(question.regions) != job.expected_regions_hash:
+        return False
+    return not (job.kind == FigureJob.Kind.MINERU_FOLLOWUP and _mineru_followup_mode_blocked(paper, question))
+
+
 def latest_jobs_for_paper(paper_id) -> dict[int, FigureJob]:
-    """Return one representative FigureJob per question (active preferred, else most recent failed)."""
+    """Return one representative FigureJob per question (active preferred, else an actionable failure)."""
     if paper_id is None:
         return {}
     selected: dict[int, FigureJob] = {}
-    for job in FigureJob.objects.filter(
-        paper_id=paper_id, status__in=(*ACTIVE_STATUSES, FigureJob.Status.FAILED)
-    ).order_by("-created_at", "-id"):
+    hidden: set[int] = set()
+    for job in (
+        FigureJob.objects.filter(paper_id=paper_id, status__in=(*ACTIVE_STATUSES, FigureJob.Status.FAILED))
+        .select_related("question__paper")
+        .order_by("-created_at", "-id")
+    ):
+        if job.status == FigureJob.Status.FAILED:
+            if job.question_id in hidden:
+                continue
+            if not failed_job_is_actionable(job.question, job):
+                hidden.add(job.question_id)
+                continue
         existing = selected.get(job.question_id)
         if existing is None or (job.status in ACTIVE_STATUSES and existing.status not in ACTIVE_STATUSES):
             selected[job.question_id] = job
@@ -162,11 +195,15 @@ def latest_job_for_question(question_id: int | None) -> FigureJob | None:
     )
     if active is not None:
         return active
-    return (
+    failed = (
         FigureJob.objects.filter(question_id=question_id, status=FigureJob.Status.FAILED)
+        .select_related("question__paper")
         .order_by("-created_at", "-id")
         .first()
     )
+    if failed is not None and failed_job_is_actionable(failed.question, failed):
+        return failed
+    return None
 
 
 def job_summary(job: FigureJob | None) -> dict | None:
@@ -760,7 +797,7 @@ def _run_classify_bind(job: FigureJob) -> str:
 
 
 def _run_mineru_followup(job: FigureJob) -> str:
-    from . import pipeline, readers
+    from . import mineru, pipeline, readers
 
     question = Question.all_objects.select_related("paper").filter(pk=job.question_id).first()
     paper = question.paper if question else None
@@ -813,14 +850,27 @@ def _run_mineru_followup(job: FigureJob) -> str:
         if blocks is None:
             render, _kind = pipeline.render_source(paper)
             run_folder = folder / f".figure-job-{job.pk}"
+            state_file = folder / mineru.MINERU_STATE_FILE
+            wrote_state = False
+
+            def _on_state(info: dict) -> None:
+                nonlocal wrote_state
+                if not _job_cancelled():
+                    wrote_state = True
+                    mineru.record_state(state_file, info)
+
             run_folder.mkdir(parents=True, exist_ok=True)
             try:
                 download = run_folder / "mineru_result.zip"
-                pipeline.request_extract_file_from_pool(render, download, page_count, cancel=_job_cancelled)
+                pipeline.request_extract_file_from_pool(
+                    render, download, page_count, on_state=_on_state, cancel=_job_cancelled
+                )
                 blocks = pipeline.load_blocks(download, page_count)
                 if not _job_cancelled() and not archive.exists():
                     download.replace(archive)
             finally:
+                if wrote_state:
+                    state_file.unlink(missing_ok=True)
                 shutil.rmtree(run_folder, ignore_errors=True)
 
     if _job_cancelled():

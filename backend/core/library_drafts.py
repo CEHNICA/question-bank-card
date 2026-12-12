@@ -18,6 +18,7 @@ from django.http import HttpResponseNotAllowed, JsonResponse
 from django.utils import timezone
 from django.views.decorators.csrf import csrf_exempt
 
+from . import library
 from .library_browse import BrowseError, normalize_ids, resolve_ids
 
 MAX_DRAFTS = 100
@@ -349,8 +350,8 @@ def _figure_overrides(value):
         raise DraftError("配图调整最多 500 题")
     checked = {}
     for question, setting in value.items():
-        if not isinstance(setting, dict) or set(setting) - {"width", "align", "breaks"}:
-            raise DraftError("配图调整只能包含图的大小、整行位置和从哪张图换行")
+        if not isinstance(setting, dict) or set(setting) - {"width", "align", "breaks", "anchor", "same_row"}:
+            raise DraftError("配图调整只能包含图的大小、整行位置、换行点、插图段位和同行横排")
         align = setting.get("align")
         if align is not None and align not in FIGURE_ALIGNMENTS:
             raise DraftError("配图整行位置只能选靠左、居中或靠右")
@@ -371,6 +372,17 @@ def _figure_overrides(value):
         if not isinstance(breaks, list) or len(breaks) > FIGURE_MAX_PER_QUESTION:
             raise DraftError(f"每题最多指定 {FIGURE_MAX_PER_QUESTION} 处换行")
         clean_breaks = sorted({_figure_index(index) for index in breaks})
+        has_anchor = "anchor" in setting and setting["anchor"] is not None
+        clean_anchor = ""
+        if has_anchor:
+            try:
+                clean_anchor = library.clean_figure_anchor(setting["anchor"])
+            except ValueError as error:
+                raise DraftError(str(error)) from None
+        has_same_row = "same_row" in setting and setting["same_row"] is not None
+        same_row = setting.get("same_row")
+        if has_same_row and type(same_row) is not bool:
+            raise DraftError("配图同行横排开关只能是开或关")
         entry = {}
         if clean_widths:
             entry["width"] = dict(sorted(clean_widths.items()))
@@ -378,6 +390,10 @@ def _figure_overrides(value):
             entry["align"] = align
         if clean_breaks:
             entry["breaks"] = clean_breaks
+        if has_anchor:
+            entry["anchor"] = clean_anchor
+        if has_same_row:
+            entry["same_row"] = same_row
         if entry:
             checked[question] = entry
     return checked

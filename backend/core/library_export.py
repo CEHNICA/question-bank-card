@@ -801,7 +801,13 @@ def _segments(source, segments, start, end, where, offsets=None, *, word_math=Tr
             # 规定的写法，不会被上面那条 HTML 检查挡住。
             _fail(where, "表格尚未转换，不能把表格源码当作成功结果")
         omml = _math(segment, where, word_math=word_math) if kind == "math" else None
-        entry = {**segment, "raw": raw, "omml": None if omml is _UNSUPPORTED else omml}
+        entry = {
+            **segment,
+            "raw": raw,
+            "py_start": offsets[a],
+            "py_end": offsets[b],
+            "omml": None if omml is _UNSUPPORTED else omml,
+        }
         if omml is _UNSUPPORTED:
             # Remember where it is; the picture is filled in once for the whole
             # paper, after every question has been checked.
@@ -905,6 +911,8 @@ def _field(value, official, where, *, word_math=True):
             result.append(
                 {
                     "type": "text",
+                    "py_start": offsets[a],
+                    "py_end": offsets[b],
                     "segments": _segments(official, block["segments"], a, b, where, offsets, word_math=word_math),
                 }
             )
@@ -944,7 +952,7 @@ def _field(value, official, where, *, word_math=True):
                         }
                     )
                 converted.append(cells)
-            result.append({"type": "table", "rows": converted})
+            result.append({"type": "table", "py_start": offsets[a], "py_end": offsets[b], "rows": converted})
         else:
             _fail(where, "排版块含不支持的字段或类型")
         cursor = b
@@ -1044,6 +1052,24 @@ def _images(publication, where):
                     **(
                         {"caption": caption}
                         if (not image_body and (caption := library._optional_figure_caption(figure)))
+                        else {}
+                    ),
+                    **(
+                        {
+                            "anchor": anchor,
+                            "anchor_host": "analysis" if figure.get("anchor_host") == "analysis" else "stem",
+                        }
+                        if (not image_body and (anchor := library._optional_figure_anchor(figure)))
+                        else {}
+                    ),
+                    **(
+                        {"row_group": row_group}
+                        if (not image_body and (row_group := library._optional_figure_row_group(figure)))
+                        else {}
+                    ),
+                    **(
+                        {"bbox": list(figure["bbox"])}
+                        if (not image_body and isinstance(figure.get("bbox"), list) and len(figure["bbox"]) == 4)
                         else {}
                     ),
                 }
@@ -1282,7 +1308,7 @@ window.__qbPictureStatus = {ready:false};
       katex.render(item.latex, node, {
         displayMode: false, throwOnError: true, strict: 'ignore', trust: false,
         maxSize: 10, maxExpand: 1000,
-        macros: {"\\parallel":"\\mathrel{/\\mkern-6mu/}","\\nparallel":"\\mathrel{/\\mkern-6mu/\\mkern-11mu\\backslash}","\\wideparen":"\\overgroup","\\overparen":"\\overgroup"}
+        macros: {"\\parallel":"\\mkern5mu/\\mkern-6mu/\\mkern5mu","\\nparallel":"\\mkern5mu/\\mkern-6mu/\\mkern-11mu\\backslash\\mkern5mu","\\wideparen":"\\overgroup","\\overparen":"\\overgroup"}
       });
       return node;
     }));
@@ -2855,12 +2881,17 @@ def _figure_settings(options, item):
         for slot, values in measured.items()
         if isinstance(values, list)
     }
-    return {
+    result = {
         "width": widths,
         "breaks": breaks,
         "align": align if align in ("left", "center", "right") else default_align,
         "measured": measured,
     }
+    if "anchor" in settings and isinstance(settings.get("anchor"), str):
+        result["anchor"] = settings["anchor"]
+    if "same_row" in settings and isinstance(settings.get("same_row"), bool):
+        result["same_row"] = settings["same_row"]
+    return result
 
 
 def _figure_widths(images, text_width_mm=PREVIEW_TEXT_WIDTH_MM, settings=None):
@@ -2910,9 +2941,55 @@ def _figure_row_lines(images, text_width_mm=PREVIEW_TEXT_WIDTH_MM, settings=None
 
     ``widths`` passes in the widths already resolved (teacher's millimetres or
     the preview's measured ones) so the packing matches what the screen did.
+    Contiguous ``row_group`` peers stay on one line unless split by a teacher
+    ``break`` or shrunk below 15mm (matching ``exam-layout.js``).
     """
     resolved = list(widths) if widths is not None else _figure_widths(images, text_width_mm, settings)
-    return _pack_lines(resolved, text_width_mm, (settings or {}).get("breaks"))
+    forced = set((settings or {}).get("breaks") or ())
+    has_groups = any(isinstance(img, dict) and library._optional_figure_row_group(img) for img in (images or ()))
+    if not has_groups:
+        return _pack_lines(resolved, text_width_mm, forced)
+    gap = PREVIEW_FIGURE_GAP_PX * 25.4 / PREVIEW_PX_PER_INCH
+    lines: list[int] = []
+    index = 0
+    total = len(resolved)
+    while index < total:
+        tag = library._optional_figure_row_group(images[index]) if index < len(images) else ""
+        if tag:
+            end = index + 1
+            while (
+                end < total
+                and end < len(images)
+                and end not in forced
+                and library._optional_figure_row_group(images[end]) == tag
+            ):
+                end += 1
+            group_widths = resolved[index:end]
+            if len(group_widths) >= 2:
+                gaps_total = gap * (len(group_widths) - 1)
+                sum_w = sum(group_widths)
+                if sum_w + gaps_total <= text_width_mm + 0.01:
+                    lines.append(len(group_widths))
+                    index = end
+                    continue
+                if sum_w > 0 and text_width_mm > gaps_total + 1.0:
+                    shrink = (text_width_mm - gaps_total) / sum_w
+                    if min(group_widths) * shrink >= 15.0:
+                        lines.append(len(group_widths))
+                        index = end
+                        continue
+            # Single figure or too narrow to keep on one line -> fall back to standard packing.
+            sub_forced = {b - index for b in forced if index < b < end}
+            lines.extend(_pack_lines(group_widths, text_width_mm, sub_forced))
+            index = end
+            continue
+        end = index + 1
+        while end < total and not (end < len(images) and library._optional_figure_row_group(images[end])):
+            end += 1
+        sub_forced = {b - index for b in forced if index < b < end}
+        lines.extend(_pack_lines(resolved[index:end], text_width_mm, sub_forced))
+        index = end
+    return lines or [1]
 
 
 def _figure_widths_for_slot(pictures, slot, settings=None, measured=None, text_width_mm=PREVIEW_TEXT_WIDTH_MM):
@@ -2996,11 +3073,13 @@ def _option_cell_usable_mm(columns, text_width_mm=PREVIEW_TEXT_WIDTH_MM, size=12
     return _option_column_width_mm(columns, text_width_mm) - _option_label_indent_mm(letter, size)
 
 
-def _write_figure_caption(container, caption: str, alignment=None, *, indent_mm=None, space_after_pt: int = 2):
+def _write_figure_caption(
+    container, caption: str, alignment=None, *, indent_mm=None, space_after_pt: int = 2, paragraph=None
+):
     """在单张配图紧下方写入可选小字（空字符串绝不调用此函数）。"""
     from docx.shared import Mm, Pt
 
-    paragraph = container.add_paragraph()
+    paragraph = paragraph if paragraph is not None else container.add_paragraph()
     if indent_mm is not None:
         paragraph.paragraph_format.left_indent = Mm(indent_mm)
     if alignment is not None:
@@ -3155,7 +3234,7 @@ def _write_figure_line(document, pictures, text_width_mm=PREVIEW_TEXT_WIDTH_MM, 
       last, which is what leaves the same space before the first diagram as
       after the last.
     """
-    from docx.enum.table import WD_TABLE_ALIGNMENT
+    from docx.enum.table import WD_ALIGN_VERTICAL, WD_TABLE_ALIGNMENT
     from docx.oxml import OxmlElement
     from docx.oxml.ns import qn
     from docx.shared import Mm
@@ -3170,12 +3249,18 @@ def _write_figure_line(document, pictures, text_width_mm=PREVIEW_TEXT_WIDTH_MM, 
     # the columns add at each end is allowed to spill into the A4 margins rather
     # than shrink the diagrams by a percent and put them back out of step with
     # the preview.
-    row_mm = sum(widths) + gap_mm * max(len(widths) - 1, 0)
+    gaps_total = gap_mm * max(len(widths) - 1, 0)
+    row_mm = sum(widths) + gaps_total
     if row_mm > text_width_mm:
-        shrink = text_width_mm / row_mm
-        widths = [width * shrink for width in widths]
-        heights = [height * shrink for height in heights]
-        gap_mm *= shrink
+        if sum(widths) > 0 and text_width_mm > gaps_total + 1.0:
+            shrink = (text_width_mm - gaps_total) / sum(widths)
+            widths = [width * shrink for width in widths]
+            heights = [height * shrink for height in heights]
+        else:
+            shrink = text_width_mm / row_mm
+            widths = [width * shrink for width in widths]
+            heights = [height * shrink for height in heights]
+            gap_mm *= shrink
     # The gap belongs *between* two diagrams. A centred row therefore carries
     # half of it at each end (flex's `justify-content: center` leaves a gap
     # outside the first and last picture only because both ends are equally
@@ -3189,6 +3274,7 @@ def _write_figure_line(document, pictures, text_width_mm=PREVIEW_TEXT_WIDTH_MM, 
         column_widths = [width + (gap_mm if position else 0.0) for position, width in enumerate(widths)]
     else:
         column_widths = [width + gap_mm for width in widths]
+    captions = [str(image.get("caption") or "").strip() for image in pictures]
     table = document.add_table(rows=1, cols=len(pictures))
     table.autofit = False
     table.alignment = {"left": WD_TABLE_ALIGNMENT.LEFT, "right": WD_TABLE_ALIGNMENT.RIGHT}.get(
@@ -3251,6 +3337,7 @@ def _write_figure_line(document, pictures, text_width_mm=PREVIEW_TEXT_WIDTH_MM, 
         fit = min(1.0, cell_width / width_mm, 210 / height_mm)
         cell = table.cell(0, index)
         cell.width = Mm(cell_width)
+        cell.vertical_alignment = WD_ALIGN_VERTICAL.BOTTOM
         paragraph = cell.paragraphs[0]
         # .qb-figures places each row with justify-content; the grid cells do
         # the same job inside the table, and a lone figure in a one-picture
@@ -3260,12 +3347,46 @@ def _write_figure_line(document, pictures, text_width_mm=PREVIEW_TEXT_WIDTH_MM, 
             io.BytesIO(image["bytes"]), width=Mm(width_mm * fit), height=Mm(height_mm * fit)
         )
         paragraph.paragraph_format.keep_together = True
-        caption = str(image.get("caption") or "").strip()
-        if caption:
+        if captions[index]:
             paragraph.paragraph_format.keep_with_next = True
-            _write_figure_caption(cell, caption, paragraph.alignment, space_after_pt=0)
+            _write_figure_caption(cell, captions[index], paragraph.alignment, space_after_pt=0)
     for row in table.rows:
         row._tr.get_or_add_trPr().append(OxmlElement("w:cantSplit"))
+
+
+def _slice_rendered_blocks(blocks, start: int, end: int):
+    """Slice validated rendered field blocks to Python character range ``[start, end)``."""
+    sliced = []
+    for block in blocks or ():
+        b_start = block.get("py_start")
+        b_end = block.get("py_end")
+        if b_start is None or b_end is None:
+            continue
+        if b_end <= start or b_start >= end:
+            continue
+        if block.get("type") == "table":
+            if b_start >= start and b_end <= end:
+                sliced.append(block)
+            continue
+        if block.get("type") == "text":
+            segs = []
+            for seg in block.get("segments") or ():
+                s_start = seg.get("py_start")
+                s_end = seg.get("py_end")
+                if s_start is None or s_end is None:
+                    continue
+                if s_end <= start or s_start >= end:
+                    continue
+                if s_start >= start and s_end <= end:
+                    segs.append(seg)
+                elif seg.get("type") == "text":
+                    raw = seg.get("raw") or ""
+                    piece = raw[max(0, start - s_start) : min(len(raw), end - s_start)]
+                    if piece:
+                        segs.append({**seg, "raw": piece})
+            if segs:
+                sliced.append({"type": "text", "segments": segs})
+    return sliced
 
 
 def _analysis_parts(blocks):
@@ -4813,52 +4934,146 @@ def _document(captured, title, options, mode):
             image_body = item["content"].get("body_mode", "text") == "source_image"
             stem_column = (stem_left, text_width_mm - stem_left)
             table_lefts = measured_tables.get(item["id"]) or {}
-            _write_field(
-                document,
-                [] if image_body else item["fields"]["stem"],
-                size,
-                where=item["where"],
-                lead_segments=lead_segments,
-                table_lefts=table_lefts.get("stem"),
-                table_column=stem_column,
-                # 题干正文列是 flex item：正文比表窄时整列缩到表宽，表于是贴左。
-                table_column_shrinks=True,
-                # 题干正文列的左缘（版心左缘起算）——预览的正文列，
-                # 折行也折回这一列。
-                indent_mm=stem_left,
-                text_width_mm=text_width_mm,
-                # 首行顶上挂着题号：题号落在版心左缘，正文从正文列起。
-                first_paragraph=number_paragraph,
-                first_paragraph_tab_mm=stem_left,
-                first_paragraph_keep=True,
-            )
             # 老师在预览里改过的图宽、整行位置和换行点，跟预览走同一套算法，
             # 而不是在这里再猜一次。预览和 PDF 共用 exam-layout.js 的排版，
             # 只有 Word 是这份代码，所以两边最容易分家 —— 数字先统一到这里。
             figures = _figure_settings(options, item)
-            # 原图题在预览里就是一张一张竖排（.qb-question-images 是 column 方向），
-            # 只有排版文字的题干配图跟着 .qb-figures 的换行走。
-            if image_body:
-                _write_images(document, item, "body", text_width_mm=text_width_mm)
-            else:
-                stem_figures = [image for image in item["images"] if image["slot"] == "stem"]
-                stem_measured = figures["measured"].get("stem")
-                _write_images(
-                    document,
-                    item,
-                    "stem",
-                    _figure_row_lines(
-                        stem_figures,
-                        text_width_mm=text_width_mm,
-                        settings=figures,
-                        widths=_figure_widths_for_slot(
-                            stem_figures, "stem", figures, stem_measured, text_width_mm=text_width_mm
-                        ),
-                    ),
-                    settings=figures,
-                    measured=stem_measured,
-                    text_width_mm=text_width_mm,
+            stem_figures = (
+                []
+                if image_body
+                else library.apply_figure_layout_overrides(
+                    [image for image in item["images"] if image["slot"] == "stem"], figures
                 )
+            )
+            stem_chunks = (
+                []
+                if image_body
+                else library.resolve_stem_figure_anchors(item["content"].get("stem") or "", stem_figures)
+            )
+            if image_body or len(stem_chunks) <= 1:
+                _write_field(
+                    document,
+                    [] if image_body else item["fields"]["stem"],
+                    size,
+                    where=item["where"],
+                    lead_segments=lead_segments,
+                    table_lefts=table_lefts.get("stem"),
+                    table_column=stem_column,
+                    # 题干正文列是 flex item：正文比表窄时整列缩到表宽，表于是贴左。
+                    table_column_shrinks=True,
+                    # 题干正文列的左缘（版心左缘起算）——预览的正文列，
+                    # 折行也折回这一列。
+                    indent_mm=stem_left,
+                    text_width_mm=text_width_mm,
+                    # 首行顶上挂着题号：题号落在版心左缘，正文从正文列起。
+                    first_paragraph=number_paragraph,
+                    first_paragraph_tab_mm=stem_left,
+                    first_paragraph_keep=True,
+                )
+                # 原图题在预览里就是一张一张竖排（.qb-question-images 是 column 方向），
+                # 只有排版文字的题干配图跟着 .qb-figures 的换行走。
+                if image_body:
+                    _write_images(document, item, "body", text_width_mm=text_width_mm)
+                else:
+                    stem_measured = figures["measured"].get("stem")
+                    _write_images(
+                        document,
+                        {**item, "images": stem_figures},
+                        "stem",
+                        _figure_row_lines(
+                            stem_figures,
+                            text_width_mm=text_width_mm,
+                            settings=figures,
+                            widths=_figure_widths_for_slot(
+                                stem_figures, "stem", figures, stem_measured, text_width_mm=text_width_mm
+                            ),
+                        ),
+                        settings=figures,
+                        measured=stem_measured,
+                        text_width_mm=text_width_mm,
+                    )
+            else:
+                stem_blocks = item["fields"]["stem"]
+                all_stem_table_lefts = table_lefts.get("stem")
+                table_cursor = 0
+                fig_cursor = 0
+                stem_measured_all = list(figures["measured"].get("stem") or ())
+                for chunk_index, chunk in enumerate(stem_chunks):
+                    chunk_blocks = _slice_rendered_blocks(stem_blocks, chunk["start"], chunk["end"])
+                    chunk_table_count = sum(1 for blk in chunk_blocks if blk.get("type") == "table")
+                    chunk_table_lefts = (
+                        all_stem_table_lefts[table_cursor : table_cursor + chunk_table_count]
+                        if isinstance(all_stem_table_lefts, list)
+                        else None
+                    )
+                    table_cursor += chunk_table_count
+                    if chunk_index == 0:
+                        _write_field(
+                            document,
+                            chunk_blocks,
+                            size,
+                            where=item["where"],
+                            lead_segments=lead_segments,
+                            table_lefts=chunk_table_lefts,
+                            table_column=stem_column,
+                            table_column_shrinks=True,
+                            indent_mm=stem_left,
+                            text_width_mm=text_width_mm,
+                            first_paragraph=number_paragraph,
+                            first_paragraph_tab_mm=stem_left,
+                            first_paragraph_keep=True,
+                        )
+                    elif chunk_blocks:
+                        _write_field(
+                            document,
+                            chunk_blocks,
+                            size,
+                            where=item["where"],
+                            table_lefts=chunk_table_lefts,
+                            table_column=stem_column,
+                            table_column_shrinks=True,
+                            indent_mm=stem_left,
+                            text_width_mm=text_width_mm,
+                        )
+                    chunk_figs = list(chunk.get("figures") or ())
+                    if chunk_figs:
+                        count = len(chunk_figs)
+                        local_widths_override = {
+                            idx - fig_cursor: width
+                            for idx, width in (figures.get("width") or {}).items()
+                            if fig_cursor <= idx < fig_cursor + count
+                        }
+                        local_breaks = [
+                            idx - fig_cursor
+                            for idx in (figures.get("breaks") or ())
+                            if fig_cursor < idx < fig_cursor + count
+                        ]
+                        local_measured = (
+                            stem_measured_all[fig_cursor : fig_cursor + count]
+                            if len(stem_measured_all) >= fig_cursor + count
+                            else None
+                        )
+                        local_settings = {
+                            "width": local_widths_override,
+                            "breaks": local_breaks,
+                            "align": figures["align"],
+                            "measured": {"stem": local_measured} if local_measured else {},
+                        }
+                        resolved_widths = _figure_widths_for_slot(
+                            chunk_figs, "stem", local_settings, local_measured, text_width_mm=text_width_mm
+                        )
+                        _write_images(
+                            document,
+                            {**item, "images": chunk_figs},
+                            "stem",
+                            _figure_row_lines(
+                                chunk_figs, text_width_mm=text_width_mm, settings=local_settings, widths=resolved_widths
+                            ),
+                            settings=local_settings,
+                            measured=local_measured,
+                            text_width_mm=text_width_mm,
+                        )
+                        fig_cursor += count
             columns = _option_columns(item, options, text_width_mm=text_width_mm) if not image_body else 1
             if columns > 1:
                 _write_compact_options(document, item, size, columns, text_width_mm=text_width_mm, figures=figures)

@@ -12,7 +12,7 @@ import sqlite3
 import threading
 import time
 import uuid
-from collections import OrderedDict, defaultdict
+from collections import Counter, OrderedDict, defaultdict
 from concurrent.futures import FIRST_COMPLETED, ThreadPoolExecutor, wait
 from copy import deepcopy
 from itertools import combinations
@@ -29,13 +29,16 @@ from PIL import Image
 from . import (
     cut_guard,
     cuts,
+    db_retry,
     demo,
+    doubt_recheck,
     features,
     figure_assignment,
     figure_candidate_repair,
     figure_claims,
     figure_ink,
     figure_jobs,
+    figure_layout_infer,
     figure_policy,
     imaging,
     import_planning,
@@ -94,6 +97,7 @@ FLAG_RESEGMENT_RANGE_PROTECTED = (
 FLAG_MANUAL_FIGURE_OUTSIDE_RANGE = "重新切题后，原人工配图不在新的题目范围内；已保留记录并标黄，请重新确认配图"
 FLAG_AUTO_SPLIT = "自动拆分，请核对：这张卡是从一张多题截图里拆出来的，题号、分界和配图请对照原图确认"
 FLAG_AUTO_SPLIT_FIGURE = "自动拆分时没有单独挂上这道题的配图，请对照原图确认要不要补图"
+FLAG_TAIL_TEXT_REMAINS = "这一组末尾还有没切出的文字，可能漏了题；请对照原卷补题"
 
 # A textbook example is a question source, not a worked-solution archive.  Old
 # cards may already contain the printed ``分析/解`` because earlier segmenters
@@ -539,21 +543,56 @@ class PageStore:
     def preview_path(self, page_idx: int) -> Path:
         return self.folder / f"preview_{page_idx}.jpg"
 
+    def _save_atomically(self, target: Path, image: Image.Image, **options: Any) -> None:
+        """Write a cache file so no reader can ever see half of it.
+
+        The page cache is shared by the server process (page preview) and the
+        worker process (reading/cropping).  ``Image.save`` creates the target
+        before all bytes are written, so a plain save let the other process
+        open a half-written PNG and fail the whole card with
+        ``image file is truncated``.  A same-directory temp file plus
+        ``os.replace`` makes the switch atomic.
+        """
+        target.parent.mkdir(parents=True, exist_ok=True)
+        temp = target.with_name(f".{target.name}.{os.getpid()}.{threading.get_ident()}.{uuid.uuid4().hex}.tmp")
+        try:
+            image.save(temp, **options)
+            try:
+                os.replace(temp, target)
+            except OSError:
+                # Windows may briefly refuse to replace a cache file another
+                # process has open.  The caller already has a complete image in
+                # memory, so leave the old file for a later attempt rather than
+                # failing the read.
+                if not target.is_file():
+                    raise
+        finally:
+            try:
+                temp.unlink()
+            except FileNotFoundError:
+                pass
+
     def load(self, page_idx: int) -> Image.Image:
         with self._lock:
             if page_idx in self.memory:
                 self.memory.move_to_end(page_idx)
                 return self.memory[page_idx]
             target = self.path(page_idx)
+            image: Image.Image | None = None
             if target.is_file():
-                opened = Image.open(target)
-                opened.load()
-                image: Image.Image = opened.convert("RGB")
-            else:
+                try:
+                    with Image.open(target) as opened:
+                        opened.load()
+                        image = opened.convert("RGB")
+                except (OSError, ValueError):
+                    # Another process may have been writing this cache when we
+                    # opened it (or a previous run was interrupted mid-write).
+                    # Re-render from the original instead of failing the card.
+                    image = None
+            if image is None:
                 source, kind = render_source(self.paper)
                 image = imaging.render_source_page(source, kind, page_idx)
-                self.folder.mkdir(parents=True, exist_ok=True)
-                image.save(target, format="PNG", optimize=False, compress_level=3)
+                self._save_atomically(target, image, format="PNG", optimize=False, compress_level=3)
             self.memory[page_idx] = image
             while len(self.memory) > self.MAX_MEMORY_PAGES:
                 # 只移除缓存引用，不主动 close：并行识读线程可能正在裁剪这一页。
@@ -563,11 +602,16 @@ class PageStore:
 
     def preview(self, page_idx: int) -> Path:
         target = self.preview_path(page_idx)
-        if not target.is_file():
-            image = self.load(page_idx).copy()
-            image.thumbnail((imaging.PREVIEW_LONG_SIDE, imaging.PREVIEW_LONG_SIDE), Image.Resampling.LANCZOS)
-            target.parent.mkdir(parents=True, exist_ok=True)
-            image.save(target, format="JPEG", quality=85, optimize=True)
+        if target.is_file():
+            try:
+                with Image.open(target) as opened:
+                    opened.load()
+                return target
+            except (OSError, ValueError):
+                pass
+        image = self.load(page_idx).copy()
+        image.thumbnail((imaging.PREVIEW_LONG_SIDE, imaging.PREVIEW_LONG_SIDE), Image.Resampling.LANCZOS)
+        self._save_atomically(target, image, format="JPEG", quality=85, optimize=True)
         return target
 
 
@@ -636,7 +680,9 @@ def _cloud_page_modes(plan: dict, blocks: list[dict], page_count: int) -> list[d
 def _set(paper: Paper, **fields) -> None:
     for key, value in fields.items():
         setattr(paper, key, value)
-    paper.save(update_fields=[*fields, "updated_at"])
+    db_retry.run_sqlite_write(
+        lambda: paper.save(update_fields=[*fields, "updated_at"]), atomic=False, label="paper_set"
+    )
 
 
 def _run_current(paper_id, revision: int) -> bool:
@@ -1501,7 +1547,15 @@ def parse(paper: Paper, *, revision: int | None = None) -> None:
         if current is None or int((current.processing_plan or {}).get("revision", 0)) != plan_revision:
             return  # A person transferred this task while cloud parsing ran.
         paper.blocks.all().delete()
-        Block.objects.bulk_create([Block(paper=paper, **block) for block in blocks], batch_size=300)
+        # Only persist the columns the Block model owns.  MinerU adds fields
+        # (for example an image's ``img_caption``) that are useful while the
+        # blocks are in memory but have no column here; passing one through
+        # used to abort the whole parse after a successful download.
+        fields = ("seq", "type", "page_idx", "bbox", "text", "html")
+        Block.objects.bulk_create(
+            [Block(paper=paper, **{key: block[key] for key in fields if key in block}) for block in blocks],
+            batch_size=300,
+        )
         # 云端读出内容之后，页面的“手工/云端”标记要按真实结果翻过来，否则
         # 下一步切题会把这一轮刚读出来的题整批当成手工页跳过。
         plan = deepcopy(current.processing_plan or {})
@@ -1767,6 +1821,21 @@ def _block_dicts(paper: Paper) -> list[dict]:
     ]
 
 
+def _segmentation_block_dicts(paper: Paper) -> list[dict]:
+    """Blocks for resegmentation: the DB first, then the cached MinerU archive.
+
+    Vision-direct papers keep ``mineru_result.zip`` but no Block rows.  Reading
+    code must not silently start using that archive (it changes witness/figure
+    work), but resegmentation explicitly needs it.
+    """
+    return _block_dicts(paper) or _cached_mineru_blocks(paper) or []
+
+
+def has_mineru_source(paper: Paper) -> bool:
+    """Whether segmentation can use MinerU blocks, from the DB or the cache."""
+    return paper.blocks.exists() or _cached_mineru_blocks(paper) is not None
+
+
 def _snap_to_gap(image: Image.Image, row: int, band_height: float) -> int:
     """把 AI 给出的横带位置吸附到附近最空的一行（两行字之间的空隙）。"""
     gray = image.convert("L")
@@ -1864,6 +1933,40 @@ MERGED_QUESTION_FLAG_PREFIX = "这张卡里可能还有第 "
 
 def merged_question_flag(number: int) -> str:
     return f"{MERGED_QUESTION_FLAG_PREFIX}{number} 题（没找到它的题号），请点“调整范围”把它分出来"
+
+
+def _flag_uncarded_tail(items: list[dict], blocks: list[dict]) -> None:
+    """最后一题之后还有成段文字没进任何题卡时，在最后一题上留一条待办。
+
+    题号在末尾没被 MinerU 读出来时，``missing_numbers`` 没有“下一题”可比，
+    补不到这几道题；切题不能悄悄把半页内容留在卡外。这里只标一条提醒，
+    不凭空生成题卡，也不猜题号。
+    """
+    if not items or not blocks:
+        return
+    anchors = [item.get("source_anchor_seq") for item in items]
+    numbered = [(anchor, item) for anchor, item in zip(anchors, items) if type(anchor) is int]
+    if not numbered:
+        return
+    last_seq, last_item = max(numbered, key=lambda pair: pair[0])
+    regions = last_item.get("regions") or []
+    if not regions:
+        return
+    tail = [
+        block
+        for block in blocks
+        if type(block.get("seq")) is int
+        and block["seq"] > last_seq
+        and block.get("type") not in segment.NON_CONTENT | segment.FIGURE_TYPES
+        and not segment.HEADING_RE.match(str(block.get("text") or "").strip())
+        and not segment.instruction_like(str(block.get("text") or ""))
+        and len(str(block.get("text") or "").strip()) >= 8
+        and block.get("bbox")
+    ]
+    if any(not segment.center_in_regions(int(block["page_idx"]), block["bbox"], regions) for block in tail):
+        flags = list(last_item.get("segmentation_flags") or [])
+        if FLAG_TAIL_TEXT_REMAINS not in flags:
+            last_item["segmentation_flags"] = [*flags, FLAG_TAIL_TEXT_REMAINS]
 
 
 def locate_missing(
@@ -2511,12 +2614,15 @@ def _single_image_fallback_item(paper: Paper, group_blocks: list[dict], *, page_
     if not raw_blocks:
         return None
     content_blocks: list[dict] = []
-    lower_y0 = [
-        float(b["bbox"][1])
-        for b in raw_blocks
-        if b.get("type") not in segment.FIGURE_TYPES and float(b["bbox"][1]) >= 120
-    ]
+    lower_y0 = [float(b["bbox"][1]) for b in raw_blocks if float(b["bbox"][1]) >= 120]
     body_top = min(lower_y0) if lower_y0 else None
+    has_status_bar = body_top is not None and any(
+        b.get("type") not in segment.FIGURE_TYPES
+        and float(b["bbox"][3]) <= 90
+        and body_top - float(b["bbox"][3]) >= 60
+        and _STATUS_BAR_NOISE_RE.search(str(b.get("text") or "").strip())
+        for b in raw_blocks
+    )
     for b in raw_blocks:
         if b.get("type") in segment.FIGURE_TYPES:
             if page_loader is not None:
@@ -2528,12 +2634,11 @@ def _single_image_fallback_item(paper: Paper, group_blocks: list[dict], *, page_
                     pass
             content_blocks.append(b)
             continue
-        text = str(b.get("text") or "").strip()
         if (
-            body_top is not None
+            has_status_bar
+            and body_top is not None
             and float(b["bbox"][3]) <= 90
-            and body_top - float(b["bbox"][3]) >= 80
-            and _STATUS_BAR_NOISE_RE.search(text)
+            and body_top - float(b["bbox"][3]) >= 60
         ):
             continue
         content_blocks.append(b)
@@ -2572,7 +2677,7 @@ def _collect_segmentation_items(
     it never invokes a model and the supplied ReadOnlyPageStore never writes a
     page cache.  The returned diagnostics make that limitation visible.
     """
-    blocks = _block_dicts(paper)
+    blocks = _segmentation_block_dicts(paper)
     notes: list[str] = []
     diagnostics: list[dict] = []
     questions: list[dict] = []
@@ -2643,6 +2748,9 @@ def _collect_segmentation_items(
             continue
         layout, starts = segment.analyse(group_pages, group_blocks)
         starts, leading = segment.repair_leading_question(layout, starts, group_blocks)
+        starts = _merge_layout_plan_starts(
+            paper, layout, starts, group_blocks, page_ids=page_ids, page_loader=page_store.load
+        )
         # 一份讲义或课堂笔记，行首的印刷编号全是小节标题。把小节当题切出来，
         # 用户只会拿到一批看不懂的“题卡”，而且没有任何地方说明这份材料没有题。
         # 判据只在整组编号都不像题时才动手，试卷不会命中。
@@ -2667,6 +2775,9 @@ def _collect_segmentation_items(
                 }
             )
         items = segment.build_questions(layout, starts, group_blocks)
+        for item in items:
+            if (item.get("start") or {}).get("source") in {"located", "layout_plan"}:
+                item["segmentation_flags"] = [*(item.get("segmentation_flags") or []), FLAG_LAYOUT_PLAN]
         if not items and len(groups) == 1:
             manual_pages = {
                 int(p["page_idx"])
@@ -2702,6 +2813,7 @@ def _collect_segmentation_items(
             holder = next((item for item in items if item.get("number") == previous_number), None)
             if holder is not None:
                 holder["segmentation_flags"] = [*(holder.get("segmentation_flags") or []), merged_question_flag(number)]
+        _flag_uncarded_tail(items, group_blocks)
         for item in items:
             regions = imaging.trim_regions(item.get("regions") or [], page_store.load)
             prepared = {
@@ -2726,9 +2838,13 @@ def _match_segmentation_items(
     """
     default_group_id = groups[0].pk if len(groups) == 1 else None
     used: set[int] = set()
+    inferred_sections = _infer_card_sections(existing_questions, desired)
 
     def group_id(question: Question):
         return question.group_id or default_group_id
+
+    def card_section(question: Question) -> str:
+        return str(question.section or inferred_sections.get(question.pk) or "")
 
     def pick(item: dict, candidates: list[Question]) -> Question | None:
         available = [question for question in candidates if question.pk not in used]
@@ -2769,12 +2885,18 @@ def _match_segmentation_items(
                 ]
                 question = pick(item, anchored)
         if question is None and (anchor is None or kind in {Question.SourceKind.UNKNOWN, Question.SourceKind.MANUAL}):
+            item_section = str(item.get("section") or "")
             numbered = [
                 candidate
                 for candidate in existing_questions
-                if group_id(candidate) == wanted_group and candidate.number == item["number"]
+                if group_id(candidate) == wanted_group and _card_printed_number(candidate) == item["number"]
             ]
-            question = pick(item, numbered)
+            same_section = [
+                candidate for candidate in numbered if item_section and card_section(candidate) == item_section
+            ]
+            # Prefer the same section; fall back to position when the section
+            # label itself changed between runs (e.g. “第一处”→“第一处更新”).
+            question = pick(item, same_section or numbered)
         if question is not None:
             used.add(question.pk)
         pairs.append((item, question))
@@ -2805,7 +2927,7 @@ def _resegment_item_json(item: dict, question: Question | None = None, *, reason
 def preview_resegment(paper: Paper) -> dict:
     """Return an exact, database-read-only segmentation comparison."""
     if paper.material_type == Paper.MaterialType.BOOK:
-        groups, _planned_structure = _prospective_book_groups(paper, _block_dicts(paper))
+        groups, _planned_structure = _prospective_book_groups(paper, _segmentation_block_dicts(paper))
     else:
         groups = list(paper.question_groups.order_by("sequence", "id"))
         if not groups:
@@ -2979,7 +3101,7 @@ def segment_paper(paper: Paper) -> None:
             # operation, never this explicitly additive continuation.
             groups = list(current.question_groups.order_by("sequence", "id")) or _ensure_question_groups(current)
     elif paper.material_type == Paper.MaterialType.BOOK:
-        groups, planned_structure = _prospective_book_groups(paper, _block_dicts(paper))
+        groups, planned_structure = _prospective_book_groups(paper, _segmentation_block_dicts(paper))
     else:
         with transaction.atomic():
             current = Paper.objects.select_for_update().filter(pk=paper.pk).first()
@@ -3004,6 +3126,11 @@ def segment_paper(paper: Paper) -> None:
         manual_pages = {
             p["page_idx"] for p in (current.processing_plan or {}).get("pages", []) if p.get("mode") == "manual"
         }
+        if (current.processing_plan or {}).get("mode") == "vision_direct":
+            # A photo page is marked “manual” only because it has no text layer;
+            # the parallel MinerU layout is still the segmentation source.  Do
+            # not drop every new card on such a page.
+            manual_pages = set()
         if planned_structure is not None:
             # Plan, group reconciliation, card migration and final status form
             # one transaction.  If any later safeguard fails, the old 99-style
@@ -3035,24 +3162,32 @@ def segment_paper(paper: Paper) -> None:
                 continue
             if question is None:
                 cut_only = bool((paper.processing_plan or {}).get("cut_only"))
+                seed_draft = (
+                    not cut_only
+                    and (paper.processing_plan or {}).get("mode") == "vision_direct"
+                    and bool(_mineru_item_text(blocks, item).strip())
+                )
+                draft_fields, draft_candidates = _mineru_draft_fields(item, blocks) if seed_draft else (None, [])
                 extra_flags = ["MinerU 切题原图卡，可直接审核入库，或按需 AI 识读为文字。"] if cut_only else []
-                Question.objects.create(
+                card = Question.objects.create(
                     paper=paper,
                     group=group,
                     number=item["number"],
                     section=item["section"][:120],
-                    question_type=item["question_type"],
+                    question_type=(draft_fields or {}).get("question_type") or item["question_type"],
                     regions=regions,
                     regions_auto=regions,
-                    start_source=item["start"]["source"],
-                    figure_candidates=candidates,
+                    start_source="split" if seed_draft else item["start"]["source"],
+                    figure_candidates=draft_candidates if seed_draft else candidates,
                     source_kind=item["source_kind"],
                     source_anchor_seq=item["source_anchor_seq"],
                     body_mode="source_image" if cut_only else "text",
                     processing_mode="manual" if cut_only else "auto",
-                    state=Question.State.YELLOW if cut_only else Question.State.WAITING,
+                    state=Question.State.YELLOW if (cut_only or seed_draft) else Question.State.WAITING,
                     flags=list(dict.fromkeys([*(item.get("segmentation_flags") or []), *extra_flags])),
                 )
+                if draft_fields:
+                    _apply_reading_fields(card, draft_fields)
                 continue
             if question.deleted_at is not None:
                 continue
@@ -3294,6 +3429,8 @@ def segment_paper(paper: Paper) -> None:
                 f"第 {'、'.join(str(number) for number in dropped_on_manual_pages)} 题因此没有切出。"
                 "原卷和已保存的题卡都保留；可以在“试卷操作 → 继续 AI 切题”重试，或直接在原卷上手工框题。"
             )
+        live_cards = list(Question.objects.filter(paper=paper, deleted_at__isnull=True).order_by("number", "id"))
+        _renumber_split_family(paper, live_cards, questions)
         _set(paper, status=Paper.Status.READING, notes=notes, progress=0, total=paper.questions.count())
         # 几何挂图（同行排图、别的题的识读指过来的）必然带一句「请核对」。那条兜底
         # 原先只挂在整份重读末尾，于是老师点一次「重新切题」——几分钟、零模型调用
@@ -4354,16 +4491,20 @@ _OPTION_LETTERS = "ABCDEFGH"
 _CHOICE_SECTION = re.compile(r"选择题|单选题|多选题")
 
 
+def _option_letters(options: dict, figures: list[dict]) -> set[str]:
+    letters = {key for key, value in (options or {}).items() if key in _OPTION_LETTERS and str(value or "").strip()}
+    return letters | {
+        slot for figure in figures or [] if isinstance(slot := figure.get("slot"), str) and slot in _OPTION_LETTERS
+    }
+
+
 def _option_gaps(options: dict, figures: list[dict]) -> list[str]:
     """Letters missing before the last option (“A、C、D” lacks B).
 
     A student's tick or cross over an option label made a reader skip that
     option, and the card still went green.  Option images count as present.
     """
-    letters = {key for key, value in (options or {}).items() if key in _OPTION_LETTERS and str(value or "").strip()}
-    letters |= {
-        slot for figure in figures or [] if isinstance(slot := figure.get("slot"), str) and slot in _OPTION_LETTERS
-    }
+    letters = _option_letters(options, figures)
     if not letters:
         return []
     last = _OPTION_LETTERS.index(max(letters))
@@ -4379,11 +4520,7 @@ def _surplus_options(options: dict, figures: list[dict]) -> list[str]:
     options as E, turning a four-option question into a five-option one nobody
     can answer correctly.  Option images count as present, like ``_option_gaps``.
     """
-    letters = {key for key, value in (options or {}).items() if key in _OPTION_LETTERS and str(value or "").strip()}
-    letters |= {
-        slot for figure in figures or [] if isinstance(slot := figure.get("slot"), str) and slot in _OPTION_LETTERS
-    }
-    return sorted(letter for letter in letters if letter > "D")
+    return sorted(letter for letter in _option_letters(options, figures) if letter > "D")
 
 
 def _section_choice_without_options(section: str, options: dict, figures: list[dict]) -> bool:
@@ -4886,6 +5023,7 @@ def _resolve_figure_ink_and_assignments(
         elif role.startswith("q") and role[1:].isdigit():
             foreign.append({"number": int(role[1:]), "group_id": group_id, **box})
     figures = without_automatic_textbook_badges(figures)
+    figures = figure_layout_infer.enrich_stem_figure_layout(stem, figures, blocks=witness_blocks)
     return {
         "labels": labels,
         "ink_audit": ink_audit,
@@ -4937,6 +5075,17 @@ def _build_figure_review_and_flags(
         flags.append(table_flag)
     if gaps := _option_gaps(options, figures):
         flags.append(f"选项 {'、'.join(gaps)} 没有读出来，请对照原卷补上")
+    if kind in {"single_choice", "multiple_choice"}:
+        reported_counts = {
+            count
+            for reading in readings_for_slots
+            if type(count := reading.get("option_count")) is int and 1 <= count <= len(_OPTION_LETTERS)
+        }
+        if len(reported_counts) == 1:
+            reported = next(iter(reported_counts))
+            recorded = len(_option_letters(options, figures))
+            if reported != recorded:
+                flags.append(f"AI 判断原图有 {reported} 个选项，题卡有 {recorded} 个，请对照原卷核对")
     if surplus := _surplus_options(options, figures):
         flags.append(
             f"这张卡读出了 {'、'.join(surplus)} 这样的第 5 个及以后的选项；"
@@ -5216,15 +5365,18 @@ def read_card(snapshot: dict, store: PageStore, *, defer_figure_ink: bool = Fals
                             _panel_hint_is_safe(snapshot.get("witness_blocks") or [], cut) for cut in cuts
                         ):
                             panels = _read_panels(clean, marked, cuts)
-                            if not panels and float(snapshot.get("router_spread") or 0) >= 0.65:
-                                # JEV says this is a two-page spread and the
-                                # strong reader can read through a small overlap;
-                                # don't lose the per-page boxes just because the
-                                # photographed fold has no clean vertical corridor.
+                            if not panels and (
+                                float(snapshot.get("router_spread") or 0) >= 0.65 or clean.width >= clean.height * 1.15
+                            ):
+                                # JEV says this is a two-page spread and a wide
+                                # photo may have a dirty fold; the strong reader
+                                # can read through a small overlap.
                                 panels = _read_panels_trusted(clean, marked, cuts)
                 if panels:
                     try:
-                        multi_readings = _read_multi_panels(primary, panels, source_kind, number)
+                        multi_readings = _read_multi_panels(
+                            primary, panels, source_kind, number, has_candidate_boxes=bool(marks)
+                        )
                     except (readers.ReaderQuotaExhausted, readers.ReaderRequestStopped):
                         raise
                     except readers.ReaderError as error:
@@ -5232,11 +5384,21 @@ def read_card(snapshot: dict, store: PageStore, *, defer_figure_ink: bool = Fals
                         # fallback and may return the other half's questions.
                         logger.info("panel read failed, retrying the whole screenshot: %s", error)
                         multi_readings = readers.read_multi_question(
-                            primary, marked_url, with_figures=True, source_kind=source_kind, fallback_number=number
+                            primary,
+                            marked_url,
+                            with_figures=True,
+                            source_kind=source_kind,
+                            fallback_number=number,
+                            has_candidate_boxes=bool(marks),
                         )
                 else:
                     multi_readings = readers.read_multi_question(
-                        primary, marked_url, with_figures=True, source_kind=source_kind, fallback_number=number
+                        primary,
+                        marked_url,
+                        with_figures=True,
+                        source_kind=source_kind,
+                        fallback_number=number,
+                        has_candidate_boxes=bool(marks),
                     )
         except (readers.ReaderQuotaExhausted, readers.ReaderRequestStopped):
             # A whole-paper pause or a local stop must not be retried as a
@@ -5254,7 +5416,9 @@ def read_card(snapshot: dict, store: PageStore, *, defer_figure_ink: bool = Fals
             # then reads all 23 questions on a second pass.  One deliberate
             # retry is much cheaper than sending the teacher back to re-import.
             try:
-                retried = readers.read_multi_question(primary, marked_url, True, source_kind, number, force_multi=True)
+                retried = readers.read_multi_question(
+                    primary, marked_url, True, source_kind, number, has_candidate_boxes=bool(marks), force_multi=True
+                )
             except (readers.ReaderQuotaExhausted, readers.ReaderRequestStopped):
                 raise
             except readers.ReaderError as error:
@@ -5371,7 +5535,13 @@ def read_card(snapshot: dict, store: PageStore, *, defer_figure_ink: bool = Fals
     update: dict = {
         "read_a": results.get("a", {"error": errors.get("a", "")}),
         "read_b": (results.get("b", {"error": errors.get("b", "")}) if double_read else {"skipped": "disabled"}),
-        "read_c": {},
+        "read_c": (
+            dict(snapshot["read_c"])
+            if isinstance(snapshot.get("read_c"), dict)
+            and snapshot["read_c"].get("engine") == "MinerU"
+            and snapshot["read_c"].get("witness")
+            else {}
+        ),
     }
     if not results and quota_errors:
         raise quota_errors[0]
@@ -5839,6 +6009,7 @@ def _snapshot(question: Question) -> dict:
         "body_mode": question.body_mode,
         "processing_mode": question.processing_mode,
         "ocr_pending": question.ocr_pending,
+        "read_c": dict(question.read_c or {}),
         "stem": "" if unconfirmed_candidate else question.stem,
         "options": {} if unconfirmed_candidate else question.options,
         "edited": False if unconfirmed_candidate else question.edited,
@@ -6088,6 +6259,8 @@ def _cut_to_text(question: Question, fields: dict) -> None:
     question.edited = False
     _invalidate_approval(question)
     _apply_reading_fields(question, fields)
+    if not upgrade_pub_id:
+        doubt_recheck.enqueue_if_needed(question)
     if upgrade_pub_id:
         from . import library
 
@@ -6688,6 +6861,10 @@ def read_questions(paper: Paper, questions: list[Question], *, revision: int | N
                 _create_split_cards(question, split_readings)
             except Exception:  # noqa: BLE001 - 拆卡失败不能回滚已经识读好的第一张卡
                 logger.exception("could not split screenshot cards for question %s", question.pk)
+        else:
+            # A complete read leaves no job; a concrete doubt gets exactly one
+            # enlarged recheck later, without another request on the main lane.
+            doubt_recheck.enqueue_if_needed(question)
 
     def persist(question_id: int, fields: dict) -> None:
         _write_reading_result(lambda: _persist_locked(question_id, fields))
@@ -7598,23 +7775,31 @@ def _settle_doubtful_figures(question: Question, dropped: set[str]) -> bool:
 
 
 def _set_if_plan_current(paper: Paper, revision: int, **fields) -> bool:
-    with transaction.atomic():
+    def _write() -> bool:
         current = Paper.objects.select_for_update().filter(pk=paper.pk).first()
         if current is None or int((current.processing_plan or {}).get("revision", 0)) != revision:
             return False
-        _set(current, **fields)
+        for key, value in fields.items():
+            setattr(current, key, value)
+        current.save(update_fields=[*fields, "updated_at"])
         for key, value in fields.items():
             setattr(paper, key, value)
         return True
+
+    return db_retry.run_sqlite_write(_write, label="set_if_plan_current")
 
 
 FLAG_PARALLEL_FIGURE = "截图配图由 MinerU 与看图识读同步抠出，请对照原图核对配图。"
 FLAG_PARALLEL_FIGURE_PENDING = "截图配图还在后台抠图，稍后刷新题卡查看。"
 PARALLEL_FIGURE_GRACE_SECONDS = 2.0
 FLAG_SPLIT_RANGE_MINERU = "原题卡范围按 MinerU 版面切到本题；题号没有完全对上，请核对左边是否正好是这道题"
-FLAG_SPLIT_RANGE_FALLBACK = "没有拿到 MinerU 的单题切分，原题卡暂用整张截图；请点“调整范围”框出本题"
+FLAG_SPLIT_RANGE_FALLBACK = "未取得 MinerU 单题范围，无法生成原卷文字差分。原题卡暂用整张截图，请点“调整范围”框出本题"
 FLAG_SPLIT_RANGE_PENDING = "MinerU 正在后台核对原题卡分界，稍后刷新查看更准确的范围"
 FLAG_SPLIT_RANGE_VISUAL = "没有印刷题号，已按截图版面分成上下/左右块；请核对左边是否正好是这道题"
+FLAG_MINERU_SUPPLEMENT = "MinerU 补出的题：题号和题面取自 MinerU 版面；题号或开头可能被裁掉，请对照原卷核对并调整范围"
+FLAG_LAYOUT_PLAN = "AI 切法提案：题号和位置由整页视觉定位补出，请对照原卷核对范围；文字需另读或核对"
+LAYOUT_PLAN_GRACE_SECONDS = 12.0
+LAYOUT_PLAN_MAX_PAGES = 4
 SPLIT_REGION_GRACE_SECONDS = 2.0
 
 
@@ -7639,6 +7824,312 @@ def cancel_mineru_ahead(paper_id) -> None:
         aheads = [_ACTIVE_MINERU_AHEAD.pop(key) for key in keys]
     for ahead in aheads:
         ahead.cancel()
+
+
+class _LayoutPlanAhead:
+    """Whole-page cut-plan scout running beside MinerU and vision reading.
+
+    It returns only ``{col, section, number, y}``; no stem or options.  The
+    worker waits a short grace period at the merge point and otherwise carries
+    on without it, so a slow/failed planner never blocks the paper.
+    """
+
+    def __init__(self, paper: Paper, revision: int) -> None:
+        self.paper_id = paper.pk
+        self.paper = paper
+        self.revision = revision
+        self.plan: dict | None = None
+        self.pages: list[dict] = []
+        self.engine_label = ""
+        self.error: Exception | None = None
+        self.stop = threading.Event()
+        self.thread = threading.Thread(target=self._run, name=f"layout-plan-{paper.pk}", daemon=True)
+
+    def start(self) -> None:
+        self.thread.start()
+
+    def cancel(self) -> None:
+        self.stop.set()
+
+    def _run(self) -> None:
+        try:
+            engine = readers.strong_engine() or readers.primary_engine()
+            if engine is None:
+                self.error = readers.ReaderError("没有配置看图服务")
+                return
+            self.engine_label = f"{engine.provider}/{engine.model}"
+            store = PageStore(self.paper)
+            pages: list[dict] = []
+            for page in (store.paper.pages or [])[:LAYOUT_PLAN_MAX_PAGES]:
+                if self.stop.is_set():
+                    return
+                page_idx = int(page.get("page_idx", 0))
+                image = store.load(page_idx)
+                url = imaging.jpeg_data_url(image, long_side=2200)
+                try:
+                    items = readers.plan_cut_layout(engine, url)
+                except readers.ReaderQuotaExhausted:
+                    raise
+                except readers.ReaderError:
+                    items = []
+                pages.append({"page_idx": page_idx, "items": items})
+                self.pages = list(pages)
+            self.plan = {"schema": 1, "engine": self.engine_label, "pages": pages}
+            try:
+                _source, _kind, digest = source_images.source_identity(self.paper)
+                self.plan["source_sha256"] = digest
+            except (OSError, ValueError, RuntimeError):
+                pass
+        except readers.ReaderQuotaExhausted as error:
+            self.error = error
+        except Exception as error:  # noqa: BLE001 - planner is advisory only
+            logger.exception("layout planner failed for paper %s", self.paper_id)
+            self.error = error
+        finally:
+            close_old_connections()
+
+    def wait(self, timeout: float | None = None, *, cancel_on_timeout: bool = True) -> dict | None:
+        if timeout is None:
+            self.thread.join()
+            return self.plan
+        self.thread.join(timeout)
+        if self.thread.is_alive():
+            if cancel_on_timeout:
+                self.stop.set()
+            return None
+        return self.plan
+
+
+def _layout_plan_applicable(paper: Paper) -> bool:
+    if getattr(settings, "TESTING", False):
+        # Unit tests exercise the planner directly; never let process_paper
+        # start a real vision call just because a fixture looks like a photo.
+        return False
+    pages = paper.pages or []
+    plan = paper.processing_plan or {}
+    if plan.get("mode") in {"manual", "native"}:
+        return False
+    if not (
+        not demo.is_demo(paper)
+        and paper.kind == "image"
+        and 1 <= len(pages) <= LAYOUT_PLAN_MAX_PAGES
+        and not paper.archived
+    ):
+        return False
+    try:
+        return any(max(float(page.get("width") or 0), float(page.get("height") or 0)) >= 1000 for page in pages)
+    except (TypeError, ValueError):
+        return False
+
+
+def _start_layout_plan_ahead(paper: Paper, revision: int) -> _LayoutPlanAhead | None:
+    if not _layout_plan_applicable(paper):
+        return None
+    existing = (paper.processing_plan or {}).get("layout_plan")
+    if isinstance(existing, dict):
+        try:
+            _source, _kind, digest = source_images.source_identity(paper)
+        except (OSError, ValueError, RuntimeError):
+            digest = ""
+        if existing.get("source_sha256") == digest:
+            return None
+    try:
+        ahead = _LayoutPlanAhead(paper, revision)
+        ahead.start()
+        return ahead
+    except Exception:  # noqa: BLE001 - planner is advisory only
+        logger.exception("paper %s could not start layout planner", paper.pk)
+        return None
+
+
+def _write_layout_plan(paper: Paper, revision: int, payload: dict) -> bool:
+    def _write() -> bool:
+        with transaction.atomic():
+            current = Paper.objects.select_for_update().filter(pk=paper.pk).first()
+            if current is None or int((current.processing_plan or {}).get("revision", 0)) != revision:
+                return False
+            plan = deepcopy(current.processing_plan or {})
+            plan["layout_plan"] = payload
+            current.processing_plan = plan
+            current.save(update_fields=["processing_plan", "updated_at"])
+            paper.processing_plan = plan
+            return True
+
+    return db_retry.run_sqlite_write(_write, atomic=False, label="write_layout_plan")
+
+
+def _wait_layout_plan(
+    paper: Paper, ahead: _LayoutPlanAhead | None, revision: int, *, timeout: float = LAYOUT_PLAN_GRACE_SECONDS
+) -> dict | None:
+    plan = ahead.wait(timeout, cancel_on_timeout=False) if ahead is not None else None
+    if plan is None and ahead is not None and ahead.pages:
+        # Keep the pages that did finish; a slow later page must not throw away
+        # the usable proposals already in hand.
+        plan = {"schema": 1, "engine": ahead.engine_label, "pages": list(ahead.pages), "partial": True}
+    if plan:
+        _write_layout_plan(paper, revision, plan)
+    return plan or (paper.processing_plan or {}).get("layout_plan")
+
+
+def _layout_plan_items(paper: Paper) -> dict[int, list[dict]]:
+    payload = (paper.processing_plan or {}).get("layout_plan") or {}
+    result: dict[int, list[dict]] = {}
+    for page in payload.get("pages") or []:
+        if not isinstance(page, dict) or type(page.get("page_idx")) is not int:
+            continue
+        items = page.get("items")
+        if isinstance(items, list):
+            result[int(page["page_idx"])] = [item for item in items if isinstance(item, dict)]
+    return result
+
+
+def _leading_printed_number(text: object) -> int | None:
+    stripped = str(text or "").strip()
+    year = segment.LEADING_YEAR_NUMBER_RE.match(stripped)
+    if year is not None:
+        return int(year.group(1))
+    match = segment.NUMBER_RE.match(stripped)
+    return int(match.group(1)) if match is not None else None
+
+
+def _layout_plan_block_y(
+    layout: segment.Layout, blocks: list[dict], page_idx: int, col: int, y: float, number: int
+) -> tuple[float, float | None]:
+    """Split a shared MinerU block when the scout points inside its untexted part.
+
+    MinerU sometimes returns one text block for the previous question plus a
+    figure and the next question line (for example ``7. …`` followed by the
+    picture and ``8. 图中有…``).  The block's text ends well above its bbox
+    bottom, so a planner item landing in that lower part is a new question, not
+    a duplicate.  Put the boundary at the untexted part and give the new start
+    a small pad so the figure is not cut in half.
+    """
+    splits = layout.splits.get(page_idx, [])
+    for block in blocks:
+        bbox = block.get("bbox")
+        if not bbox or int(block.get("page_idx", -1)) != page_idx or block.get("type") not in {"text", "title"}:
+            continue
+        if segment.column_of(splits, (bbox[0] + bbox[2]) / 2) != col:
+            continue
+        top, bottom = float(bbox[1]), float(bbox[3])
+        if bottom - top < 20 or not (top + 12 < y < bottom - 6):
+            continue
+        if _leading_printed_number(block.get("text")) == number:
+            continue
+        if any(
+            _leading_printed_number(part) == number for part in _split_block_question_segments(block.get("text") or "")
+        ):
+            # MinerU already divided this block at that number; its own start
+            # exists, so the planner row is a duplicate, not a missing one.
+            continue
+        boundary = top + (bottom - top) * 0.56
+        if boundary < y - 6:
+            return boundary, 4.0
+    return y, None
+
+
+def _layout_plan_starts(
+    paper: Paper,
+    layout: segment.Layout,
+    starts: list[segment.Start],
+    blocks: list[dict],
+    *,
+    page_ids: set[int],
+    page_loader,
+) -> list[segment.Start]:
+    """Turn the planner's rough ``col/number/y`` into snapped located starts.
+
+    The planner is only a scout: its y is slightly low, it cannot see every
+    faint number, and its section title can be misread.  So we keep only starts
+    that do not duplicate an existing MinerU/vision start, snap them onto a real
+    text line, and leave the number (not the section text) as the card's label.
+    """
+    scheduled = _layout_plan_items(paper)
+    if not scheduled:
+        return starts
+    extra: list[segment.Start] = []
+    for page_idx in sorted(set(page_ids) & set(scheduled)):
+        items = sorted(scheduled[page_idx], key=lambda item: float(item.get("y") or 0))
+        if not items:
+            continue
+        if len(items) > max(60, len(starts) * 3):
+            logger.warning("layout plan for paper %s page %s has %s items; ignored", paper.pk, page_idx, len(items))
+            continue
+        splits = list(layout.splits.get(page_idx, []))
+        if not splits and any(int(item.get("col", 1)) == 2 for item in items):
+            # The planner saw two columns; MinerU may not have found the right
+            # one.  One center split is enough to crop the located card, but a
+            # single-column page must not be cut on a model hallucination.
+            if not blocks or segment._valid_split(page_idx, 500.0, blocks):
+                splits = [500.0]
+                layout.splits[page_idx] = splits
+                if blocks:
+                    layout.slots = segment._slots(paper.pages, blocks, layout.splits)
+        edges = [0.0, *splits, 1000.0]
+        for item in items:
+            try:
+                number = int(item.get("number") or 0)
+                planner_col = int(item.get("col") or 0)
+                y = float(item.get("y") or 0)
+            except (TypeError, ValueError):
+                continue
+            if number <= 0 or planner_col not in (1, 2):
+                continue
+            col = 1 if planner_col == 2 and len(splits) >= 1 else 0
+            if col >= len(edges) - 1:
+                col = 0
+            x = edges[col] + 5
+            # Measured bias: the model points 0–20‰ below the printed number.
+            y = min(1000.0, max(0.0, y - 18.0))
+            try:
+                if blocks:
+                    y = _snap_located_start(blocks, layout, page_idx, col, y)
+                else:
+                    image = page_loader(page_idx)
+                    row = int(y / 1000 * image.height)
+                    row = _snap_to_gap(image, row, max(12.0, image.height / 90.0))
+                    y = row / max(1, image.height) * 1000
+            except (OSError, ValueError, RuntimeError):
+                continue
+            pad = None
+            if blocks:
+                y, pad = _layout_plan_block_y(layout, blocks, page_idx, col, y, number)
+            same_column = [start for start in [*starts, *extra] if start.page == page_idx and start.col == col]
+            if any(abs(start.y - y) < 28 for start in same_column):
+                continue
+            if any(start.number == number and abs(start.y - y) < 140 for start in same_column):
+                continue
+            extra.append(
+                segment.Start(
+                    number=number,
+                    page=page_idx,
+                    x=x,
+                    y=y,
+                    seq=None,
+                    at_start=True,
+                    score=0.8,
+                    source="layout_plan",
+                    col=col,
+                    pad=pad,
+                )
+            )
+    return sorted([*starts, *extra], key=segment.Start.key)
+
+
+def _merge_layout_plan_starts(
+    paper: Paper,
+    layout: segment.Layout,
+    starts: list[segment.Start],
+    blocks: list[dict],
+    *,
+    page_ids: set[int],
+    page_loader,
+) -> list[segment.Start]:
+    return _layout_plan_starts(paper, layout, starts, blocks, page_ids=page_ids, page_loader=page_loader)
+
+
+def _layout_plan_total(paper: Paper) -> int:
+    return sum(len(items) for items in _layout_plan_items(paper).values())
 
 
 class _MineruAhead:
@@ -7667,21 +8158,63 @@ class _MineruAhead:
 
     def _run(self) -> None:
         archive = self.folder / "mineru_result.zip"
+        state_file = self.folder / mineru.MINERU_STATE_FILE
+        checkpoint = self.folder / mineru.MINERU_BATCH_FILE
         run_folder = self.folder / f".ahead-{self.revision}-{uuid.uuid4().hex}"
+        wrote_state = False
+
+        def cancelled() -> bool:
+            return self.stop.is_set() or not _run_current(self.paper_id, self.revision)
+
+        def on_state(info: dict) -> None:
+            nonlocal wrote_state
+            if not self.stop.is_set() and _run_current(self.paper_id, self.revision):
+                wrote_state = True
+                mineru.record_state(state_file, info)
+
         try:
             if archive.is_file():
-                self.blocks = load_blocks(archive, self.page_count)
-                return
+                try:
+                    self.blocks = load_blocks(archive, self.page_count)
+                    # The archive already answers this run; a checkpoint from a
+                    # half-finished upload would only keep us polling a batch we
+                    # no longer need.
+                    if _run_current(self.paper_id, self.revision):
+                        checkpoint.unlink(missing_ok=True)
+                    return
+                except MineruError:
+                    if cancelled():
+                        return
+                    archive.unlink(missing_ok=True)
             run_folder.mkdir(parents=True, exist_ok=True)
             download = run_folder / "mineru_result.zip"
-            request_extract_file_from_pool(self.render, download, self.page_count, cancel=self.stop.is_set)
+            request_extract_file_from_pool(
+                self.render,
+                download,
+                self.page_count,
+                on_state=on_state,
+                cancel=cancelled,
+                checkpoint=checkpoint,
+                heartbeat=lambda: _paper_heartbeat(self.paper_id, revision=self.revision),
+            )
             blocks = load_blocks(download, self.page_count)
-            if not self.stop.is_set() and not archive.exists():
-                download.replace(archive)
-            self.blocks = blocks
+            with transaction.atomic():
+                paper = Paper.objects.select_for_update().filter(pk=self.paper_id).first()
+                if (
+                    paper is None
+                    or self.stop.is_set()
+                    or (paper.processing_plan or {}).get("revision", 0) != self.revision
+                ):
+                    return
+                if not archive.exists():
+                    download.replace(archive)
+                checkpoint.unlink(missing_ok=True)
+                self.blocks = blocks
         except Exception as error:  # noqa: BLE001 - 同步抠图失败只退回「请核对」，不影响识读
             self.error = error
         finally:
+            if wrote_state and _run_current(self.paper_id, self.revision):
+                state_file.unlink(missing_ok=True)
             shutil.rmtree(run_folder, ignore_errors=True)
             close_old_connections()
 
@@ -7766,25 +8299,39 @@ def _start_mineru_ahead(paper: Paper, run_revision: int) -> _MineruAhead | None:
         return None
 
 
+_PARALLEL_FIGURE_VISUAL_CUE = re.compile(
+    r"(?:阴影\s*(?:部分|区域|面积|的面积)|"
+    r"(?:涂色|着色|空白)\s*(?:部分|区域|面积|的面积)|"
+    r"(?:蓝色|红色|绿色|黄色|橙色|紫色|黑色|白色|灰色|粉色|浅色|深色)\s*(?:部分|区域)?\s*(?:的)?\s*(?:面积|周长))"
+)
+
+
+def _question_expects_parallel_figure(question: Question) -> bool:
+    """Return True when a vision-direct card is expected to own one or more figures."""
+    if question.figures:
+        return False
+    readings = (question.read_a, question.read_b)
+    reader_missing = any(isinstance(reader, dict) and bool(reader.get("missing_figure")) for reader in readings)
+    reader_described = any(isinstance(reader, dict) and bool(reader.get("figure_descriptions")) for reader in readings)
+    stem_text = str(question.stem or "")
+    options_text = " ".join(str(v or "") for v in (question.options or {}).values())
+    visual_cue = bool(_PARALLEL_FIGURE_VISUAL_CUE.search(f"{stem_text}\n{options_text}"))
+    return bool(reader_missing or reader_described or visual_cue or has_figure_cue(stem_text, question.options or {}))
+
+
 def _parallel_figure_question(paper: Paper) -> Question | None:
     """Pick the single card that a small screenshot was read into.
 
-    A screenshot can contain more than one question. MinerU only gives figure
-    boxes on the page, not which card owns each box, so attaching them to the
-    first card would put another question's picture on the wrong card. Skip
-    the parallel attach unless there is exactly one live card.
+    A screenshot can contain more than one question. Multi-question screenshots
+    attach figures per split crop in ``_assign_split_regions``; this helper
+    remains strictly for single-card papers so unsplit cards never steal
+    another question's picture.
     """
     questions = list(paper.questions.filter(deleted_at__isnull=True).order_by("id"))
     if len(questions) != 1:
         return None
     question = questions[0]
-    if question.figures:
-        return None
-    readers = (question.read_a, question.read_b)
-    reader_missing = any(isinstance(reader, dict) and bool(reader.get("missing_figure")) for reader in readers)
-    if not reader_missing and not has_figure_cue(question.stem or "", question.options or {}):
-        return None
-    return question
+    return question if _question_expects_parallel_figure(question) else None
 
 
 def _parallel_figure_boxes(blocks: list[dict] | None) -> list[dict]:
@@ -7803,7 +8350,9 @@ def _parallel_figure_boxes(blocks: list[dict] | None) -> list[dict]:
     return boxes
 
 
-_STATUS_BAR_NOISE_RE = re.compile(r"\b\d{1,2}:\d{2}\b|KB/s|MB/s|5G|4G|Wi-?Fi", re.I)
+_STATUS_BAR_NOISE_RE = re.compile(
+    r"\b\d{1,2}:\d{2}\b|KB/s|MB/s|[BKM]/s|5G|4G|Wi-?Fi|VoLTE|\bHD\b|\bNFC\b|\b\d{1,3}%|中国移动|中国联通|中国电信", re.I
+)
 
 
 def _single_screenshot_content_region(
@@ -7860,14 +8409,18 @@ def _single_screenshot_content_region(
         if not text_blocks:
             return None
         lower_y0 = [coords[1] for coords, _ in text_blocks if coords[1] >= 120]
+        for fig in kept_boxes:
+            bbox = fig.get("bbox") if isinstance(fig, dict) else None
+            if int(fig.get("page_idx", -1)) == 0 and isinstance(bbox, list) and len(bbox) == 4:
+                if float(bbox[1]) >= 120:
+                    lower_y0.append(float(bbox[1]))
         body_top = min(lower_y0) if lower_y0 else None
-        for coords, text in text_blocks:
-            if (
-                body_top is not None
-                and coords[3] <= 90
-                and body_top - coords[3] >= 80
-                and _STATUS_BAR_NOISE_RE.search(text)
-            ):
+        has_status_bar = body_top is not None and any(
+            coords[3] <= 90 and body_top - coords[3] >= 60 and _STATUS_BAR_NOISE_RE.search(text)
+            for coords, text in text_blocks
+        )
+        for coords, _text in text_blocks:
+            if has_status_bar and body_top is not None and coords[3] <= 90 and body_top - coords[3] >= 60:
                 continue
             bboxes.append(coords)
 
@@ -7883,7 +8436,7 @@ def _single_screenshot_content_region(
     x1 = min(1000.0, max(b[2] for b in bboxes) + 18.0)
     y1 = min(1000.0, max(b[3] for b in bboxes) + 18.0)
     width, height = x1 - x0, y1 - y0
-    if width < 120.0 or height < 60.0 or (width * height) >= 880_000.0:
+    if width < 120.0 or height < 60.0 or (width * height) >= 895_000.0:
         return None
     return {"page_idx": 0, "bbox": [round(x0, 2), round(y0, 2), round(x1, 2), round(y1, 2)]}
 
@@ -7948,13 +8501,30 @@ def _attach_parallel_blocks(question_id, blocks: list[dict] | None, *, vision_au
 
     refined_region = _single_screenshot_content_region(probe.paper, probe, blocks, kept_boxes)
 
-    with transaction.atomic():
+    def _commit_parallel() -> bool:
         question = Question.objects.select_for_update().select_related("paper").filter(pk=question_id).first()
         if question is None or question.figures or _parallel_figure_protected(question, allow_auto_fallback=True):
             return False
-        question.figures = kept_boxes
+        readings = (question.read_a, question.read_b)
+        reader_missing = any(isinstance(r, dict) and bool(r.get("missing_figure")) for r in readings)
+        described_slots = {
+            slot for r in readings if isinstance(r, dict) for slot in (r.get("figure_descriptions") or [])
+        }
+        slotted_boxes = _assign_split_card_slots(question, kept_boxes, described_slots)
+        slotted_boxes = figure_layout_infer.enrich_stem_figure_layout(question.stem, slotted_boxes, blocks=blocks)
+        question.figures = slotted_boxes
+        trusted_single = figure_policy.is_verified_single_image_printed(
+            slotted_boxes, ink_audit, start_source=str(question.start_source or ""), flags=question.flags or ()
+        )
         review = automatic_review(
-            stem=question.stem, options=question.options, candidate_labels=set(), assignments={}, figures=kept_boxes
+            stem=question.stem,
+            options=question.options,
+            candidate_labels=set(),
+            assignments={},
+            figures=slotted_boxes,
+            reader_missing=reader_missing,
+            described_slots=described_slots,
+            trusted_single_image_printed=trusted_single,
         )
         if ink_audit:
             review["ink_audit"] = ink_audit
@@ -7962,12 +8532,12 @@ def _attach_parallel_blocks(question_id, blocks: list[dict] | None, *, vision_au
         flags = [
             flag for flag in (question.flags or []) if not figure_flag(flag) and flag != FLAG_PARALLEL_FIGURE_PENDING
         ]
-        flags = _flags_after_figure_review(flags, review, kept_boxes)
-        if kept_boxes:
+        flags = _flags_after_figure_review(flags, review, slotted_boxes)
+        if slotted_boxes:
             flags.append(FLAG_PARALLEL_FIGURE)
         if excluded_any and figure_policy.FLAG_AUTO_EXCLUDED_HANDWRITTEN not in flags:
             flags.append(figure_policy.FLAG_AUTO_EXCLUDED_HANDWRITTEN)
-        kept_keys = {candidate_key(box) for box in kept_boxes}
+        kept_keys = {candidate_key(box) for box in slotted_boxes}
         if ink_audit and (kept_keys & figure_ink.uncertain_keys(ink_audit)):
             if figure_policy.FLAG_UNCERTAIN_FIGURE_INK not in flags:
                 flags.append(figure_policy.FLAG_UNCERTAIN_FIGURE_INK)
@@ -7985,12 +8555,14 @@ def _attach_parallel_blocks(question_id, blocks: list[dict] | None, *, vision_au
             question.regions_auto = [deepcopy(refined_region)]
             update_fields.extend(["regions", "regions_auto"])
         if question.state in {Question.State.GREEN, Question.State.YELLOW}:
-            question.state = Question.State.YELLOW if (kept_boxes or flags) else Question.State.GREEN
+            question.state = Question.State.YELLOW if (slotted_boxes or flags) else Question.State.GREEN
         _invalidate_approval(question)
         if not question.approved:
             update_fields.append("approved")
         question.save(update_fields=list(dict.fromkeys(update_fields)))
-    return bool(kept_boxes)
+        return bool(slotted_boxes)
+
+    return db_retry.run_sqlite_write(_commit_parallel, label="attach_parallel_blocks")
 
 
 def _mark_parallel_figure_pending(question_id) -> None:
@@ -8130,6 +8702,21 @@ def _split_family_cards(paper: Paper) -> list[Question]:
         paper.questions.filter(deleted_at__isnull=True, start_source__in=["single_image", "split"]).order_by("id")
     )
     return cards if len(cards) > 1 else []
+
+
+def _needs_split_mineru_range(card: Question) -> bool:
+    pending_flags = {FLAG_SPLIT_RANGE_PENDING, FLAG_SPLIT_RANGE_FALLBACK, FLAG_SPLIT_RANGE_VISUAL}
+    return _split_range_editable(card) and (
+        not card.regions or _regions_cover_page(card.regions) or bool(pending_flags.intersection(card.flags or []))
+    )
+
+
+def can_resume_split_mineru(paper: Paper) -> bool:
+    return (
+        paper.kind == "image"
+        and (paper.processing_plan or {}).get("mode") == "vision_direct"
+        and any(_needs_split_mineru_range(card) for card in _split_family_cards(paper))
+    )
 
 
 def _split_range_editable(card: Question) -> bool:
@@ -8507,10 +9094,9 @@ def _read_panels_trusted(clean: Image.Image, marked: Image.Image, cuts: tuple[fl
     """Use a model-provided spread cut even when the pixel gutter is not clean.
 
     A photographed two-page spread has a shadowed, slightly slanted fold; the
-    strict blank-corridor detector refuses it.  JEV can say the image is a
-    spread, and a strong reader can still read each side through a little
-    overlap.  Validate the cuts so a wild model answer cannot turn into two
-    meaningless crops.
+    strict blank-corridor detector refuses it.  A strong reader can still read
+    each side through a little overlap; validate the cuts so a wild model
+    answer cannot turn into two meaningless crops.
     """
 
     try:
@@ -8520,7 +9106,8 @@ def _read_panels_trusted(clean: Image.Image, marked: Image.Image, cuts: tuple[fl
     if not (300 <= right < left <= 700) or not (10 <= left - right <= 150):
         return []
     width, height = clean.size
-    boxes = [(0, 0, round(left / 1000 * width), height), (round(right / 1000 * width), 0, width, height)]
+    split = round((left + right) / 2 / 1000 * width)
+    boxes = [(0, 0, split, height), (split, 0, width, height)]
     panels = []
     for box in boxes:
         clean_crop = clean.crop(box)
@@ -8547,13 +9134,20 @@ def _panel_reading_is_fragment(reading: dict) -> bool:
     return any(noise in stem for noise in _PANEL_UI_NOISE)
 
 
-def _read_multi_panels(primary, panels: list[dict], source_kind: str, fallback_number: int) -> list[dict]:
+def _read_multi_panels(
+    primary, panels: list[dict], source_kind: str, fallback_number: int, *, has_candidate_boxes: bool = False
+) -> list[dict]:
     """Read each half separately, in panel order, and tag its page box."""
 
     def read(panel: dict) -> list[dict]:
         with readers.without_speculative_duplicates():
             return readers.read_multi_question(
-                primary, panel["image"], with_figures=True, source_kind=source_kind, fallback_number=fallback_number
+                primary,
+                panel["image"],
+                with_figures=True,
+                source_kind=source_kind,
+                fallback_number=fallback_number,
+                has_candidate_boxes=has_candidate_boxes,
             )
 
     if len(panels) == 2:
@@ -8593,16 +9187,193 @@ def _split_text_score(left: str, right: str) -> float:
     return len(first & second) / min(len(first), len(second))
 
 
+def _card_printed_number(card: Question) -> int:
+    """The number printed on the paper, not the card's position in the list.
+
+    Exam papers restart at 1 in every big section, so a card numbered 11 on
+    screen may be printed “二、1”.  Matching must use the printed number.
+    """
+    for name in ("read_a", "read_b", "read_c"):
+        data = getattr(card, name, None)
+        if isinstance(data, dict):
+            number = data.get("number_seen")
+            if isinstance(number, int) and number > 0:
+                return number
+    return int(getattr(card, "number", 0) or 0)
+
+
+def _region_contains_card(regions: list[dict], inner: dict) -> bool:
+    if not isinstance(inner, dict) or not isinstance(inner.get("bbox"), list) or len(inner["bbox"]) != 4:
+        return False
+    page = int(inner.get("page_idx", -1))
+    x0, y0, x1, y1 = (float(value) for value in inner["bbox"])
+    for region in regions or []:
+        if not isinstance(region, dict) or int(region.get("page_idx", -2)) != page:
+            continue
+        bbox = region.get("bbox")
+        if not isinstance(bbox, list) or len(bbox) != 4:
+            continue
+        rx0, ry0, rx1, ry1 = (float(value) for value in bbox)
+        if rx0 - 2 <= x0 and ry0 - 2 <= y0 and x1 <= rx1 + 2 and y1 <= ry1 + 2:
+            return True
+    return False
+
+
+def _infer_card_section(card: Question, items: list[dict], printed: int) -> str:
+    """For a card whose section was left blank, use the MinerU item inside its crop."""
+    candidates = [
+        item
+        for item in items
+        if item.get("number") == printed
+        and item.get("section")
+        and all(_region_contains_card(card.regions or [], region) for region in item.get("regions") or [])
+    ]
+    return str(candidates[0].get("section") or "") if len(candidates) == 1 else ""
+
+
+def _infer_card_sections(cards: list[Question], items: list[dict]) -> dict[int, str]:
+    """Cards are created in reading order; carry the last known section forward.
+
+    A vision card's saved section is sometimes blank even though it sits between
+    two cards whose section is known.  Its printed number is only unique inside
+    a section, so matching needs that section before it can pick the right item.
+    """
+    sections: dict[int, str] = {}
+    last = ""
+    for card in cards:
+        section = str(getattr(card, "section", "") or "")
+        if not section:
+            # A whole-panel card may sit between two sections; its own printed
+            # number plus the items fully inside its crop can identify the
+            # section even when the saved section is blank.
+            inferred = _infer_card_section(card, items, _card_printed_number(card))
+            section = inferred or last
+        sections[card.pk] = section
+        if section:
+            last = section
+    return sections
+
+
+def _split_block_question_segments(text: str) -> list[str]:
+    """Cut one MinerU block's text at lines that start a new printed number.
+
+    MinerU sometimes merges several short questions into one block.  The
+    region of each question then only contains the block centre once, so
+    ``_text_in_regions`` cannot tell which sentence belongs to which card.
+    Keeping the line-level labels here lets the matching use content instead
+    of the unreliable section copied onto split cards.
+    """
+    segments: list[str] = []
+    current: str | None = None
+    for line in str(text or "").splitlines():
+        stripped = line.strip()
+        if not stripped:
+            if current is not None:
+                current += "\n"
+            continue
+        if segment.NUMBER_RE.match(stripped) or segment.LEADING_YEAR_NUMBER_RE.match(stripped):
+            if current is not None:
+                segments.append(current.strip())
+            current = stripped
+        elif current is not None:
+            current += "\n" + line
+    if current is not None:
+        segments.append(current.strip())
+    return [segment for segment in segments if segment]
+
+
+def _mineru_item_texts(blocks: list[dict], items: list[dict]) -> list[str]:
+    """Per-item text, splitting MinerU blocks that hold several questions."""
+    texts = [_mineru_item_text(blocks, item) for item in items]
+    for block in blocks:
+        bbox = block.get("bbox")
+        text = str(block.get("text") or "")
+        if not bbox or not text.strip() or block.get("type") not in {"text", "title"}:
+            continue
+        top, bottom = float(bbox[1]), float(bbox[3])
+        centre_x = (float(bbox[0]) + float(bbox[2])) / 2
+        page_idx = block.get("page_idx")
+        owners: list[int] = []
+        for index, item in enumerate(items):
+            start = item.get("start") or {}
+            if start.get("page") != page_idx:
+                continue
+            y = float(start.get("y", -1))
+            # ``bottom - 4`` keeps the next question's start (which can sit a
+            # few units past the block's soft bbox) from claiming this block.
+            if not (top - 2 <= y <= bottom - 4):
+                continue
+            if any(
+                region.get("page_idx") == page_idx and float(region["bbox"][0]) <= centre_x <= float(region["bbox"][2])
+                for region in item.get("regions") or []
+                if isinstance(region, dict) and isinstance(region.get("bbox"), list)
+            ):
+                owners.append(index)
+        if len(owners) < 2:
+            continue
+        segments = _split_block_question_segments(text)
+        if len(segments) != len(owners):
+            continue
+        owners.sort(key=lambda index: float(items[index]["start"]["y"]))
+        for index, value in zip(owners, segments):
+            texts[index] = value
+    return texts
+
+
 def _match_split_items(cards: list[Question], items: list[dict], blocks: list[dict]) -> tuple[dict[int, int], str]:
-    """Match vision cards to MinerU segments by printed number, then order/text."""
+    """Match vision cards to MinerU segments by content first, then number.
+
+    The vision reader delivers the text correct but the split card is created
+    before MinerU has a range.  Copying the section onto every sibling used to
+    make ``section + printed number`` prefer the wrong item when two sections
+    restart at 1 (one photo of a two-page spread).  The card's own text is the
+    reliable signal; printed number/section and reading order stay as fallbacks
+    for figure-only or unreadable cards.
+    """
     pairs: dict[int, int] = {}
     used: set[int] = set()
-    item_texts = [_mineru_item_text(blocks, item) for item in items]
+    item_texts = _mineru_item_texts(blocks, items)
+    sections = _infer_card_sections(cards, items)
+    printed = {card.pk: _card_printed_number(card) for card in cards}
+
+    # 1. Content.  A correct reading contains almost the whole MinerU segment
+    # (score ~1.0); unrelated questions only share stray characters.  Greedy
+    # global order lets the strongest pairs claim their items first.
+    text_pairs: set[int] = set()
+    scored: list[tuple[float, int, int]] = []
     for card in cards:
-        hits = [index for index, item in enumerate(items) if index not in used and item.get("number") == card.number]
+        stem = str(card.stem or "").strip()
+        if not stem:
+            continue
+        for index, text in enumerate(item_texts):
+            if not text:
+                continue
+            score = _split_text_score(stem, text)
+            if score >= 0.70:
+                scored.append((score, card.pk, index))
+    scored.sort(key=lambda entry: (-entry[0], entry[1], entry[2]))
+    for _score, card_pk, index in scored:
+        if card_pk in pairs or index in used:
+            continue
+        pairs[card_pk] = index
+        used.add(index)
+        text_pairs.add(card_pk)
+
+    # 2. Printed number inside the same section for the remaining cards.
+    for card in cards:
+        if card.pk in pairs:
+            continue
+        hits = [
+            index
+            for index, item in enumerate(items)
+            if index not in used
+            and item.get("number") == printed[card.pk]
+            and (not sections[card.pk] or not item.get("section") or item.get("section") == sections[card.pk])
+        ]
         if len(hits) == 1:
             pairs[card.pk] = hits[0]
             used.add(hits[0])
+
     rest_cards = [card for card in cards if card.pk not in pairs]
     rest_items = [index for index in range(len(items)) if index not in used]
     if not rest_cards:
@@ -8612,9 +9383,9 @@ def _match_split_items(cards: list[Question], items: list[dict], blocks: list[di
             for card, index in zip(rest_cards, rest_items):
                 pairs[card.pk] = index
                 used.add(index)
-            return pairs, "exact" if not rest_cards else "order"
+            return pairs, "text" if text_pairs else "order"
         return pairs, "partial"
-    scored: list[tuple[float, int, int]] = []
+    scored = []
     for card in rest_cards:
         for index in rest_items:
             score = _split_text_score(card.stem or "", item_texts[index])
@@ -8631,7 +9402,7 @@ def _match_split_items(cards: list[Question], items: list[dict], blocks: list[di
         for card, index in zip(rest_cards, rest_items):
             pairs[card.pk] = index
             used.add(index)
-        return pairs, "text" if scored else "order"
+        return pairs, "text" if text_pairs else "order"
     return pairs, "partial"
 
 
@@ -8671,7 +9442,7 @@ def _mark_split_pending(card: Question) -> None:
     )
 
 
-def _set_split_range(card: Question, item: dict, *, low_confidence: bool) -> bool:
+def _set_split_range(card: Question, item: dict, *, low_confidence: bool, blocks: list[dict] | None = None) -> bool:
     regions = deepcopy(item.get("regions") or [])
     if not regions:
         return False
@@ -8698,6 +9469,47 @@ def _set_split_range(card: Question, item: dict, *, low_confidence: bool) -> boo
                 flags.append(FLAG_SPLIT_RANGE_MINERU)
             section = str(item.get("section") or locked.section or "")[:120]
             anchor = item.get("source_anchor_seq")
+            read_c = dict(locked.read_c or {})
+            if blocks and not locked.edited and not read_c.get("stem"):
+                witness = _mineru_item_text(blocks, item)
+                if witness:
+                    score = round(_split_text_score(locked.stem, witness), 3)
+                    update: dict = {}
+                    final = {"stem": locked.stem, "options": locked.options or {}}
+                    objections = textnorm.witness_objections(final, witness) if locked.stem else []
+                    if score >= 0.35 and objections:
+                        flags = [flag for flag in flags if not str(flag).startswith(WITNESS_FLAG_PREFIX)]
+                        _record_unverified_witness_differences(final, update, flags, witness=witness, blocks=blocks)
+                        _mark_spot_text(update, locked.stem, locked.options or {})
+                        read_c = update.get("read_c") or {
+                            "engine": "MinerU",
+                            "witness": witness[:4000],
+                            "unverified": True,
+                        }
+                        read_c = {**read_c, "agrees": False, "witness_score": score}
+                    elif score >= 0.35:
+                        flags = [flag for flag in flags if not str(flag).startswith(WITNESS_FLAG_PREFIX)]
+                        flags = [flag for flag in flags if flag != FLAG_SPLIT_RANGE_MINERU]
+                        _mark_spot_text(update, locked.stem, locked.options or {})
+                        read_c = {
+                            **read_c,
+                            "engine": "MinerU",
+                            "witness": witness[:4000],
+                            "unverified": True,
+                            "agrees": True,
+                            "witness_score": score,
+                        }
+                    else:
+                        # A low-similarity witness is kept for audit, but it is not
+                        # allowed to invent differences for a different question.
+                        read_c = {
+                            **read_c,
+                            "engine": "MinerU",
+                            "witness": witness[:4000],
+                            "unverified": True,
+                            "agrees": None,
+                            "witness_score": score,
+                        }
 
             # Keep only the candidates that lie in this question's own crop.  This is
             # what stops another question's picture from blocking approval on the
@@ -8723,6 +9535,7 @@ def _set_split_range(card: Question, item: dict, *, low_confidence: bool) -> boo
                 or locked.section != section
                 or (isinstance(anchor, int) and locked.source_anchor_seq != anchor)
                 or locked.flags != flags
+                or locked.read_c != read_c
             )
             if not changed:
                 return False
@@ -8738,6 +9551,7 @@ def _set_split_range(card: Question, item: dict, *, low_confidence: bool) -> boo
             if isinstance(anchor, int):
                 locked.source_anchor_seq = anchor
             locked.flags = flags
+            locked.read_c = read_c
             locked.state = Question.State.YELLOW
             _invalidate_approval(locked)
             locked.save(
@@ -8749,6 +9563,7 @@ def _set_split_range(card: Question, item: dict, *, low_confidence: bool) -> boo
                     "start_source",
                     "source_anchor_seq",
                     "flags",
+                    "read_c",
                     "state",
                     "approved",
                     "approved_at",
@@ -8766,6 +9581,7 @@ def _set_split_range(card: Question, item: dict, *, low_confidence: bool) -> boo
                 "start_source",
                 "source_anchor_seq",
                 "flags",
+                "read_c",
                 "state",
                 "approved",
                 "approved_at",
@@ -8776,16 +9592,343 @@ def _set_split_range(card: Question, item: dict, *, low_confidence: bool) -> boo
                 setattr(card, field, getattr(locked, field))
             return True
 
-    result: list[bool] = []
-    for attempt in range(3):
+    changed = db_retry.run_sqlite_write(_write, atomic=False, label="set_split_range")
+    if changed:
+        # Only after MinerU narrowed this card to its own block is a second
+        # read meaningful; the whole multi-question screenshot is not.
+        doubt_recheck.enqueue_if_needed(card, source="split_range")
+    return changed
+
+
+def _sort_boxes_reading_order(boxes: list[dict]) -> list[dict]:
+    """Order page-0 figure boxes top-to-bottom by row band, then left-to-right."""
+    if len(boxes) <= 1:
+        return list(boxes)
+    ordered = sorted(boxes, key=lambda b: ((b["bbox"][1] + b["bbox"][3]) / 2.0, b["bbox"][0]))
+    rows: list[list[dict]] = []
+    for box in ordered:
+        cy = (box["bbox"][1] + box["bbox"][3]) / 2.0
+        h = max(1.0, box["bbox"][3] - box["bbox"][1])
+        placed = False
+        for row in rows:
+            ref = row[0]["bbox"]
+            ref_cy = (ref[1] + ref[3]) / 2.0
+            ref_h = max(1.0, ref[3] - ref[1])
+            if abs(cy - ref_cy) <= 0.55 * min(h, ref_h):
+                row.append(box)
+                placed = True
+                break
+        if not placed:
+            rows.append([box])
+    result: list[dict] = []
+    for row in rows:
+        result.extend(sorted(row, key=lambda b: b["bbox"][0]))
+    return result
+
+
+def _assign_split_card_slots(card: Question, boxes: list[dict], described_slots: set[str]) -> list[dict]:
+    """Keep stem slots by default; map 4 option graphs on choice questions to option_a..d."""
+    sorted_boxes = [deepcopy(box) for box in _sort_boxes_reading_order(boxes)]
+    if len(sorted_boxes) == 4 and card.question_type in {"single_choice", "multiple_choice"}:
+        opts = card.options if isinstance(card.options, dict) else {}
+        option_keys = ("A", "B", "C", "D")
+        bare_options = all(
+            not str(opts.get(k) or "").strip() or str(opts.get(k) or "").strip().strip(".、。()（）") in {"", k}
+            for k in option_keys
+        )
+        option_slots_hinted = bool(described_slots & set(option_keys))
+        if bare_options or option_slots_hinted:
+            for box, slot in zip(sorted_boxes, option_keys):
+                box["slot"] = slot
+    return sorted_boxes
+
+
+def _page0_bboxes(regions: list[dict] | None) -> list[tuple[float, float, float, float]]:
+    out: list[tuple[float, float, float, float]] = []
+    for region in regions or []:
+        if not isinstance(region, dict) or int(region.get("page_idx", -1)) != 0:
+            continue
+        rb = region.get("bbox")
+        if not isinstance(rb, list) or len(rb) != 4:
+            continue
         try:
-            result.append(_write())
-            break
-        except OperationalError as error:
-            if not _is_sqlite_lock_conflict(error) or attempt == 2:
-                raise
-            time.sleep(0.25 * (attempt + 1))
-    return bool(result and result[0])
+            x0, y0, x1, y1 = (float(v) for v in rb)
+        except (TypeError, ValueError):
+            continue
+        if x1 > x0 and y1 > y0:
+            out.append((x0, y0, x1, y1))
+    return out
+
+
+def _is_unsplit_column_panel(card: Question, all_cards: list[Question]) -> bool:
+    """Return True when ``card`` still holds a whole-column A3 panel shared by sibling cards."""
+    boxes = _page0_bboxes(card.regions)
+    if len(boxes) != 1:
+        return False
+    x0, y0, x1, y1 = boxes[0]
+    if y0 > 25.0 or y1 < 975.0:
+        return False
+    for other in all_cards:
+        if other.pk == card.pk or not other.regions or _regions_cover_page(other.regions):
+            continue
+        for ox0, _oy0, ox1, _oy1 in _page0_bboxes(other.regions):
+            if x0 <= (ox0 + ox1) / 2.0 <= x1:
+                return True
+    return False
+
+
+def _split_single_two_column_item(items: list[dict]) -> list[dict]:
+    """Turn one MinerU item spanning left+right A3 columns into two single-column items."""
+    if len(items) != 1:
+        return items
+    item = items[0]
+    page0 = [r for r in (item.get("regions") or []) if isinstance(r, dict) and int(r.get("page_idx", -1)) == 0]
+    if len(page0) != 2 or len(page0) != len(item.get("regions") or []):
+        return items
+    ordered = sorted(page0, key=lambda r: float(r["bbox"][0]))
+    left = [float(v) for v in ordered[0]["bbox"]]
+    right = [float(v) for v in ordered[1]["bbox"]]
+    if (left[2] - left[0]) < 180.0 or (right[2] - right[0]) < 180.0 or left[2] > right[0] + 25.0:
+        return items
+    cands = item.get("figure_candidates") or []
+    result: list[dict] = []
+    for idx, region in enumerate(ordered):
+        reg_list = [deepcopy(region)]
+        reg_cands = [
+            deepcopy(c)
+            for c in cands
+            if isinstance(c, dict)
+            and isinstance(c.get("bbox"), list)
+            and len(c["bbox"]) == 4
+            and segment.figure_in_regions(int(c.get("page_idx", 0)), c["bbox"], reg_list)
+        ]
+        result.append(
+            {
+                "number": item.get("number") if idx == 0 else None,
+                "section": item.get("section", ""),
+                "source_anchor_seq": item.get("source_anchor_seq") if idx == 0 else None,
+                "regions": reg_list,
+                "figure_candidates": reg_cands,
+            }
+        )
+    return result
+
+
+def _attach_split_figures(
+    paper: Paper,
+    cards: list[Question],
+    blocks: list[dict] | None,
+    *,
+    matched_items: dict[int, dict] | None = None,
+    vision_authorized: bool | None = None,
+) -> int:
+    """Attach MinerU figure boxes to each split card whose own crop owns the box."""
+    boxes = _parallel_figure_boxes(blocks)
+    if not boxes or not cards:
+        return 0
+
+    fresh_cards = list(
+        paper.questions.filter(pk__in=[card.pk for card in cards], deleted_at__isnull=True).order_by("id")
+    )
+    scoped_cards = [
+        card
+        for card in fresh_cards
+        if card.regions and not _regions_cover_page(card.regions) and not _is_unsplit_column_panel(card, fresh_cards)
+    ]
+    if not scoped_cards:
+        return 0
+
+    eligible_by_id = {
+        card.pk: card
+        for card in scoped_cards
+        if not card.figures
+        and not _parallel_figure_protected(card, allow_auto_fallback=True)
+        and _question_expects_parallel_figure(card)
+    }
+    if not eligible_by_id:
+        return 0
+
+    item_cand_keys: dict[int, set[str]] = {}
+    for card_pk, item in (matched_items or {}).items():
+        keys: set[str] = set()
+        for cand in item.get("figure_candidates") or []:
+            if isinstance(cand, dict) and isinstance(cand.get("bbox"), list) and len(cand["bbox"]) == 4:
+                key = candidate_key(cand)
+                if key:
+                    keys.add(key)
+        if keys:
+            item_cand_keys[card_pk] = keys
+
+    assigned_by_card: dict[int, list[dict]] = defaultdict(list)
+    for box in boxes:
+        fx0, fy0, fx1, fy1 = box["bbox"]
+        cx, cy = (fx0 + fx1) / 2.0, (fy0 + fy1) / 2.0
+        box_area = max(1.0, (fx1 - fx0) * (fy1 - fy0))
+        box_key = candidate_key(box)
+        best_owner: tuple[tuple[int, float, int], int] | None = None
+        for card in scoped_cards:
+            overlap = 0.0
+            center_in = False
+            for region in card.regions or []:
+                if int(region.get("page_idx", -1)) != 0:
+                    continue
+                rb = region.get("bbox")
+                if not isinstance(rb, list) or len(rb) != 4:
+                    continue
+                rx0, ry0, rx1, ry1 = (float(v) for v in rb)
+                if rx0 <= cx <= rx1 and ry0 <= cy <= ry1:
+                    center_in = True
+                ix0, iy0 = max(fx0, rx0), max(fy0, ry0)
+                ix1, iy1 = min(fx1, rx1), min(fy1, ry1)
+                if ix1 > ix0 and iy1 > iy0:
+                    overlap += (ix1 - ix0) * (iy1 - iy0)
+            overlap_ratio = min(1.0, overlap / box_area)
+            if not center_in and overlap_ratio < 0.45:
+                continue
+            in_cands = 1 if box_key in item_cand_keys.get(card.pk, set()) else 0
+            rank = (1 if center_in else 0, overlap_ratio, in_cands)
+            if best_owner is None or rank > best_owner[0]:
+                best_owner = (rank, card.pk)
+        if best_owner is not None and best_owner[1] in eligible_by_id:
+            assigned_by_card[best_owner[1]].append(box)
+
+    if not assigned_by_card:
+        return 0
+
+    all_matched_boxes = [box for card_boxes in assigned_by_card.values() for box in card_boxes]
+    temp_candidates = [
+        {"label": str(index), "page_idx": box["page_idx"], "bbox": list(box["bbox"])}
+        for index, box in enumerate(all_matched_boxes, 1)
+    ]
+    ink_audit: dict = {}
+    dark_entries: dict[str, dict] = {}
+    loader = None
+    try:
+        loader = PageStore(paper).load
+        dark_entries = figure_ink.dark_ui_entries(
+            loader, temp_candidates, proposed_roles={item["label"]: "stem" for item in temp_candidates}
+        )
+    except (OSError, ValueError, RuntimeError):
+        loader = None
+        dark_entries = {}
+
+    non_dark_candidates = [item for item in temp_candidates if candidate_key(item) not in dark_entries]
+    plan = paper.processing_plan or {}
+    allow_vision = bool(plan.get("cloud_authorized")) if vision_authorized is None else bool(vision_authorized)
+    if non_dark_candidates and loader is not None and allow_vision and (engine := readers.primary_engine()) is not None:
+        try:
+            ink_audit = figure_ink.classify_candidates(
+                engine,
+                loader,
+                non_dark_candidates,
+                proposed_roles={item["label"]: "stem" for item in non_dark_candidates},
+            )
+        except readers.ReaderQuotaExhausted:
+            raise
+        except (OSError, ValueError, readers.ReaderError):
+            ink_audit = {}
+
+    excluded_keys = set(dark_entries)
+    if ink_audit:
+        excluded_keys |= figure_ink.excluded_keys(ink_audit)
+
+    if dark_entries:
+        merged_candidates = dict((ink_audit.get("candidates") if isinstance(ink_audit, dict) else {}) or {})
+        merged_candidates.update(dark_entries)
+        ink_audit = {
+            "version": 1,
+            "classifier": (ink_audit.get("classifier") if isinstance(ink_audit, dict) else None)
+            or figure_ink.CLASSIFIER_VERSION,
+            **({"model": ink_audit["model"]} if isinstance(ink_audit, dict) and ink_audit.get("model") else {}),
+            "candidates": merged_candidates,
+        }
+
+    attached_cards = 0
+    for card_pk, card_boxes in assigned_by_card.items():
+        raw_kept = [box for box in card_boxes if candidate_key(box) not in excluded_keys]
+        excluded_any = len(raw_kept) < len(card_boxes)
+        if not raw_kept and not excluded_any:
+            continue
+        card_keys = {candidate_key(box) for box in card_boxes}
+        card_audit = None
+        if isinstance(ink_audit, dict) and ink_audit.get("candidates"):
+            sub_candidates = {k: v for k, v in ink_audit["candidates"].items() if k in card_keys}
+            if sub_candidates:
+                card_audit = {**ink_audit, "candidates": sub_candidates}
+
+        def _commit_card(
+            target_pk=card_pk, boxes_for_card=raw_kept, had_excluded=excluded_any, audit_for_card=card_audit
+        ) -> bool:
+            locked = Question.objects.select_for_update().select_related("paper").filter(pk=target_pk).first()
+            if locked is None or locked.figures or _parallel_figure_protected(locked, allow_auto_fallback=True):
+                return False
+            readings = (locked.read_a, locked.read_b)
+            reader_missing = any(isinstance(r, dict) and bool(r.get("missing_figure")) for r in readings)
+            described_slots = {
+                slot for r in readings if isinstance(r, dict) for slot in (r.get("figure_descriptions") or [])
+            }
+            kept_boxes = _assign_split_card_slots(locked, boxes_for_card, described_slots)
+            locked.figures = kept_boxes
+            review = automatic_review(
+                stem=locked.stem,
+                options=locked.options,
+                candidate_labels=set(),
+                assignments={},
+                figures=kept_boxes,
+                reader_missing=reader_missing,
+                described_slots=described_slots,
+            )
+            if audit_for_card:
+                review["ink_audit"] = audit_for_card
+            locked.figure_review = review
+            flags = [
+                flag
+                for flag in (locked.flags or [])
+                if not figure_flag(flag) and flag not in {FLAG_PARALLEL_FIGURE_PENDING, FLAG_AUTO_SPLIT_FIGURE}
+            ]
+            flags = _flags_after_figure_review(flags, review, kept_boxes)
+            if FLAG_AUTO_SPLIT not in flags:
+                flags.append(FLAG_AUTO_SPLIT)
+            if kept_boxes and FLAG_PARALLEL_FIGURE not in flags:
+                flags.append(FLAG_PARALLEL_FIGURE)
+            if had_excluded and figure_policy.FLAG_AUTO_EXCLUDED_HANDWRITTEN not in flags:
+                flags.append(figure_policy.FLAG_AUTO_EXCLUDED_HANDWRITTEN)
+            kept_keys = {candidate_key(box) for box in kept_boxes}
+            if audit_for_card and (kept_keys & figure_ink.uncertain_keys(audit_for_card)):
+                if figure_policy.FLAG_UNCERTAIN_FIGURE_INK not in flags:
+                    flags.append(figure_policy.FLAG_UNCERTAIN_FIGURE_INK)
+            if audit_for_card and (kept_keys & figure_ink.doubtful_kept_keys(audit_for_card)):
+                if figure_policy.FLAG_DOUBTFUL_FIGURE not in flags:
+                    flags.append(figure_policy.FLAG_DOUBTFUL_FIGURE)
+            locked.flags = flags
+            if locked.state in {Question.State.GREEN, Question.State.YELLOW}:
+                locked.state = Question.State.YELLOW
+            _invalidate_approval(locked)
+            locked.save(
+                update_fields=[
+                    "figures",
+                    "figure_review",
+                    "flags",
+                    "state",
+                    "approved",
+                    "approved_at",
+                    "approved_content_hash",
+                    "approval_source",
+                    "approval_agent",
+                    "updated_at",
+                ]
+            )
+            return bool(kept_boxes)
+
+        if db_retry.run_sqlite_write(_commit_card, label="attach_split_figures"):
+            attached_cards += 1
+
+    if attached_cards:
+        try:
+            audit_figure_claims(paper)
+        except Exception:  # noqa: BLE001
+            logger.exception("figure claim audit failed after split figure attach for paper %s", paper.pk)
+    return attached_cards
 
 
 def _apply_visual_split(paper: Paper, cards: list[Question], *, provisional: bool = False) -> bool:
@@ -8805,43 +9948,671 @@ def _apply_visual_split(paper: Paper, cards: list[Question], *, provisional: boo
     return True
 
 
-def _assign_split_regions(paper: Paper, blocks: list[dict]) -> int:
-    cards = _split_family_cards(paper)
+def _mineru_completeness(items: list[dict]) -> tuple[int | None, list]:
+    """Estimate the paper's printed question count from MinerU's numbers.
+
+    Sections restart at 1 on most exam papers (一、1–10, 二、1–11, 三、1–2).
+    When every later section starts at or below the previous maximum, sum each
+    section's maximum.  When numbering runs continuously across headings, use
+    the global maximum.  This is an estimate for a visible warning, never a gate.
+    """
+    groups: list[str] = []
+    numbers: dict[str, list[int]] = {}
+    for item in items:
+        section = str(item.get("section") or "")
+        if section not in numbers:
+            groups.append(section)
+            numbers[section] = []
+        number = item.get("number")
+        if isinstance(number, int) and number > 0:
+            numbers[section].append(number)
+    values = [nums for nums in numbers.values() if nums]
+    if not values:
+        return None, []
+    restarting = True
+    if len(values) > 1:
+        previous_max = max(values[0])
+        for nums in values[1:]:
+            if min(nums) > previous_max:
+                restarting = False
+                break
+            previous_max = max(previous_max, max(nums))
+    missing: list = []
+    if restarting:
+        total = sum(max(nums) for nums in values)
+        for section in groups:
+            nums = numbers[section]
+            if not nums:
+                continue
+            seen = set(nums)
+            missing.extend(f"{section or '本页'} {number}" for number in range(1, max(nums) + 1) if number not in seen)
+    else:
+        total = max(max(nums) for nums in values)
+        seen = {number for nums in values for number in nums}
+        missing.extend(number for number in range(1, total + 1) if number not in seen)
+    return total, missing
+
+
+def _write_completeness(
+    paper: Paper,
+    items: list[dict],
+    *,
+    cards: int,
+    supplemented: int,
+    planner_added: int = 0,
+    planner_total: int = 0,
+    planner_items: list[dict] | None = None,
+) -> None:
+    revision = int((paper.processing_plan or {}).get("revision", 0))
+    total, missing = _mineru_completeness(items)
+    if planner_total > (total or 0):
+        total = planner_total
+        missing = []
+    if planner_items:
+        # The scout filled questions MinerU missed.  They are proposals awaiting
+        # review, but they still count as covered in the “possibly missing”
+        # banner; otherwise the page would forever claim Q8 is absent while a
+        # yellow Q8 card sits right there.
+        covered = {(str(item.get("section") or ""), item.get("number")) for item in planner_items}
+        covered_numbers = {number for _section, number in covered if isinstance(number, int)}
+        kept: list = []
+        for entry in missing:
+            if isinstance(entry, int):
+                if entry not in covered_numbers:
+                    kept.append(entry)
+                continue
+            if any(entry == f"{section or '本页'} {number}" for section, number in covered):
+                continue
+            kept.append(entry)
+        missing = kept
+    if total is None:
+        return
+    payload = {
+        "estimated_total": total,
+        "segmented": len(items),
+        "cards": cards,
+        "supplemented": supplemented,
+        "planner_added": planner_added,
+        "missing_numbers": missing,
+    }
+    if cards < total:
+        shown = "、".join(str(item) for item in missing[:10])
+        message = (
+            f"按题号推断本页共 {total} 题，当前 {cards} 张卡，可能漏题"
+            + (f"（{shown}）" if shown else "")
+            + "；请从原卷补题或调整范围。"
+        )
+    else:
+        parts = []
+        if supplemented:
+            parts.append(f"MinerU 补出 {supplemented} 道题")
+        if planner_added:
+            parts.append(f"AI 切法补出 {planner_added} 道题")
+        message = ("；".join(parts) + "（已标黄），请对照原卷核对题号和范围。") if parts else ""
+
+    def _write() -> None:
+        with transaction.atomic():
+            current = Paper.objects.select_for_update().filter(pk=paper.pk).first()
+            if current is None or int((current.processing_plan or {}).get("revision", 0)) != revision:
+                return
+            plan = deepcopy(current.processing_plan or {})
+            plan["completeness"] = payload
+            warnings = [
+                warning
+                for warning in (plan.get("warnings") or [])
+                if not str(warning).startswith(("按题号推断", "MinerU 补出"))
+            ]
+            if message:
+                warnings.append(message)
+            plan["warnings"] = warnings
+            current.processing_plan = plan
+            current.save(update_fields=["processing_plan", "updated_at"])
+
+    db_retry.run_sqlite_write(_write, atomic=False, label="write_completeness")
+
+
+def _split_family_can_renumber(cards: list[Question]) -> bool:
+    for card in cards:
+        planner_card = FLAG_LAYOUT_PLAN in (card.flags or [])
+        if card.approved or card.edited:
+            return False
+        if card.body_mode != "text" and not planner_card:
+            return False
+        if card.processing_mode != "auto" and not planner_card:
+            return False
+        if (card.figure_review or {}).get("source") == "human":
+            return False
+        if any(isinstance(figure, dict) and figure.get("source") == "manual" for figure in (card.figures or [])):
+            return False
+    return True
+
+
+def _renumber_split_family(paper: Paper, cards: list[Question], items: list[dict]) -> None:
+    """Number auto split cards by section and printed number (presentation only)."""
+    if not cards or not _split_family_can_renumber(cards):
+        return
+    if paper.kind != "image" or len(paper.pages or []) != 1:
+        # Exam PDFs deliberately keep printed numbers (two sections may both
+        # have “第 1 题”); their stable source anchors, not this display field,
+        # identify a card.  Only a single photographed page needs one clean
+        # 1…N order across its restarting sections.
+        return
+    if paper.material_type == Paper.MaterialType.BOOK:
+        # Books have hundreds of pages and their own anchor-based identities;
+        # rewriting every display number there would be pure churn.
+        return
+    section_order: dict[str, int] = {}
+    for item in items:
+        section = str(item.get("section") or "")
+        if section and section not in section_order:
+            section_order[section] = len(section_order)
+    inferred = _infer_card_sections(cards, items)
+
+    def rank(card: Question) -> tuple[int, int, int]:
+        section = str(card.section or inferred.get(card.pk) or "")
+        return (section_order.get(section, len(section_order)), _card_printed_number(card), card.pk)
+
+    ordered = sorted(cards, key=rank)
+    counts = Counter(card.number for card in cards)
+    by_number = sorted(cards, key=lambda card: (card.number, card.pk))
+    if len(counts) == len(cards) and [card.pk for card in ordered] == [card.pk for card in by_number]:
+        return
+    changed = False
+    for number, card in enumerate(ordered, 1):
+        if card.number == number:
+            continue
+        card.number = number
+        Question.objects.filter(pk=card.pk).update(number=number, updated_at=timezone.now())
+        changed = True
+    if changed:
+        from .question_layout import bump
+
+        bump(paper.pk)
+    live = Question.objects.filter(paper_id=paper.pk, deleted_at__isnull=True)
+    Paper.objects.filter(pk=paper.pk).update(
+        total=live.count(),
+        progress=live.exclude(state__in=[Question.State.WAITING, Question.State.READING]).count(),
+        updated_at=timezone.now(),
+    )
+
+
+def _same_question_text(left: str, right: str) -> bool:
+    """True only when two texts are near-identical, not merely the same topic."""
+    from difflib import SequenceMatcher
+
+    first = re.sub(r"\s+", "", textnorm.fix_symbols(str(left or "")))
+    second = re.sub(r"\s+", "", textnorm.fix_symbols(str(right or "")))
+    if not first or not second:
+        return False
+    return SequenceMatcher(None, first, second).ratio() >= 0.8
+
+
+def _supplement_stem_text(text: str, number: int | None = None) -> str:
+    """Remove a leading fragment that belongs to the previous question."""
+    cleaned = str(text or "").strip()
+    lines = cleaned.splitlines()
+    if len(lines) > 1 and re.match(r"^[①-⑳]\s*\d", lines[0]) and lines[1].strip():
+        cleaned = "\n".join(lines[1:]).strip()
+    cleaned = re.sub(r"^[，。、；：,.;:]+\s*", "", cleaned)
+    if isinstance(number, int) and number > 0:
+        # MinerU dropped the dot: “9下图…” is printed question 9, not “9 米”.
+        cleaned = re.sub(
+            rf"^\s*{number}\s*(?=下图|如图|如下|已知|若|设|在|计算|化简|求|解|下列|某|用|把|将|当)",
+            "",
+            cleaned,
+            count=1,
+        )
+    return cleaned
+
+
+def _mineru_draft_fields(item: dict, blocks: list[dict]) -> tuple[dict, list[dict]]:
+    """Build a yellow draft card from one MinerU segment, without a model call."""
+    number = item.get("number")
+    regions = item.get("regions") or []
+    text = _supplement_stem_text(_mineru_item_text(blocks, item), number)
+    candidates = [
+        {
+            "label": str(label),
+            "page_idx": int(candidate.get("page_idx", 0)),
+            "bbox": list(candidate["bbox"]),
+            "seq": candidate.get("seq"),
+        }
+        for label, candidate in enumerate(item.get("figure_candidates") or [], 1)
+        if isinstance(candidate, dict)
+        and isinstance(candidate.get("bbox"), list)
+        and len(candidate["bbox"]) == 4
+        and segment.figure_in_regions(int(candidate.get("page_idx", 0)), candidate["bbox"], regions)
+    ]
+    snapshot = {
+        "number": number,
+        "section": str(item.get("section") or "")[:120],
+        "question_type": str(item.get("question_type") or "unknown"),
+        "draft": text,
+        "candidates": candidates,
+    }
+    fields = assistant_draft(snapshot)
+    fields["read_a"] = {**fields.get("read_a", {}), "number_seen": number, "engine": "MinerU"}
+    fields["flags"] = [*(fields.get("flags") or []), FLAG_MINERU_SUPPLEMENT]
+    return fields, candidates
+
+
+def _create_mineru_supplement_cards(
+    paper: Paper, cards: list[Question], items: list[dict], pairs: dict[int, int], blocks: list[dict]
+) -> list[Question]:
+    """Turn MinerU segments that no vision card matched into visible draft cards.
+
+    The vision read may miss a whole column; MinerU still has each question's
+    text and crop.  Every new card stays yellow and says its number/text came
+    from MinerU, so nothing is silently approved.
+    """
+    used = set(pairs.values())
+    created: list[Question] = []
+    existing_text = [card.stem for card in cards if card.stem]
+    group_id = cards[0].group_id if cards else None
+    next_number = max([card.number for card in cards], default=0) + 1
+    for index, item in enumerate(items):
+        if index in used:
+            continue
+        number = item.get("number")
+        regions = item.get("regions") or []
+        text = _supplement_stem_text(_mineru_item_text(blocks, item), number)
+        if not isinstance(number, int) or number <= 0 or not regions or not text.strip():
+            continue
+        if _regions_cover_page(regions):
+            continue
+        if any(_same_question_text(existing, text) for existing in existing_text):
+            continue
+        try:
+            fields, candidates = _mineru_draft_fields(item, blocks)
+        except Exception:  # noqa: BLE001 - one odd MinerU block must not abort the rest
+            logger.exception("could not build MinerU supplement card for paper %s", paper.pk)
+            continue
+        try:
+            with transaction.atomic():
+                card = Question.objects.create(
+                    paper_id=paper.pk,
+                    group_id=group_id,
+                    number=next_number,
+                    section=str(item.get("section") or "")[:120],
+                    question_type=str(fields.get("question_type") or item.get("question_type") or "unknown"),
+                    regions=deepcopy(regions),
+                    regions_auto=deepcopy(regions),
+                    figure_candidates=candidates,
+                    start_source="split",
+                    source_kind=str(item.get("source_kind") or "unknown")[:16],
+                    source_anchor_seq=item.get("source_anchor_seq")
+                    if isinstance(item.get("source_anchor_seq"), int)
+                    else None,
+                    body_mode="text",
+                    processing_mode="auto",
+                    state=Question.State.YELLOW,
+                    flags=list(fields.get("flags") or []),
+                )
+                _apply_reading_fields(card, fields)
+        except Exception:  # noqa: BLE001
+            logger.exception("could not create MinerU supplement card for paper %s", paper.pk)
+            continue
+        created.append(card)
+        next_number += 1
+        existing_text.append(card.stem)
+    return created
+
+
+def _regions_overlap(left: list[dict], right: list[dict]) -> bool:
+    for first in left or []:
+        if not isinstance(first, dict) or not isinstance(first.get("bbox"), list):
+            continue
+        for second in right or []:
+            if not isinstance(second, dict) or first.get("page_idx") != second.get("page_idx"):
+                continue
+            box = second.get("bbox")
+            if not isinstance(box, list) or len(box) != 4:
+                continue
+            ax0, ay0, ax1, ay1 = (float(v) for v in first["bbox"])
+            bx0, by0, bx1, by1 = (float(v) for v in box)
+            width = min(ax1, bx1) - max(ax0, bx0)
+            height = min(ay1, by1) - max(ay0, by0)
+            if width <= 1 or height <= 1:
+                continue
+            smaller = min(max(1.0, (ax1 - ax0) * (ay1 - ay0)), max(1.0, (bx1 - bx0) * (by1 - by0)))
+            if width * height / smaller >= 0.35:
+                # A shared fold strip must not make a left-panel card claim a
+                # right-panel question with the same printed number.
+                return True
+    return False
+
+
+def _card_claims_item(card: Question, item: dict) -> bool:
+    if _card_printed_number(card) != item.get("number"):
+        return False
+    card_section = str(card.section or "")
+    item_section = str(item.get("section") or "")
+    if card_section and item_section and card_section == item_section:
+        return True
+    if not _regions_overlap(card.regions or [], item.get("regions") or []):
+        return False
+    if _regions_cover_page(card.regions or []):
+        # A whole-page placeholder would otherwise swallow every same-numbered
+        # proposal; keep it as the existing card and let the user adjust range.
+        return True
+    return True
+
+
+def _create_layout_plan_cards(paper: Paper, cards: list[Question], blocks: list[dict]) -> list[Question]:
+    """Materialise planner-only questions that neither MinerU nor vision carded.
+
+    A planner card with MinerU text is seeded yellow.  One without any MinerU
+    block is created as an image-card with the proposed crop, so it is visible
+    and reviewable instead of silently missing; the teacher can read it later.
+    """
+    if not _layout_plan_items(paper) or not paper.pages:
+        return []
+    try:
+        layout, starts = segment.analyse(paper.pages, blocks)
+        page_ids = {int(page.get("page_idx", 0)) for page in paper.pages}
+        starts = _merge_layout_plan_starts(
+            paper, layout, starts, blocks, page_ids=page_ids, page_loader=PageStore(paper).load
+        )
+        desired = segment.build_questions(layout, starts, blocks)
+    except Exception:  # noqa: BLE001 - planner is advisory only
+        logger.exception("could not build planner cards for paper %s", paper.pk)
+        return []
+    group_id = cards[0].group_id if cards else None
+    created: list[Question] = []
+    next_number = max([card.number for card in cards], default=0) + 1
+    for item in desired:
+        if not item.get("regions") or _regions_cover_page(item.get("regions") or []):
+            continue
+        if any(_card_claims_item(card, item) for card in [*cards, *created]):
+            continue
+        text = _mineru_item_text(blocks, item)
+        fields: dict = {}
+        candidates: list[dict] = []
+        if text.strip():
+            try:
+                fields, candidates = _mineru_draft_fields(item, blocks)
+            except Exception:  # noqa: BLE001
+                logger.exception("could not build planner draft for paper %s", paper.pk)
+                continue
+            fields["flags"] = [*(fields.get("flags") or []), FLAG_LAYOUT_PLAN]
+        try:
+            with transaction.atomic():
+                card = Question.objects.create(
+                    paper_id=paper.pk,
+                    group_id=group_id,
+                    number=next_number,
+                    section=str(item.get("section") or "")[:120],
+                    question_type=str((fields or {}).get("question_type") or item.get("question_type") or "unknown"),
+                    regions=deepcopy(item.get("regions") or []),
+                    regions_auto=deepcopy(item.get("regions") or []),
+                    figure_candidates=candidates,
+                    start_source="split",
+                    source_kind=str(item.get("source_kind") or "unknown")[:16],
+                    source_anchor_seq=item.get("source_anchor_seq")
+                    if isinstance(item.get("source_anchor_seq"), int)
+                    else None,
+                    body_mode="text" if fields else "source_image",
+                    processing_mode="auto" if fields else "manual",
+                    read_a=(
+                        fields.get("read_a") if fields else {"engine": "layout_plan", "number_seen": item["number"]}
+                    ),
+                    state=Question.State.YELLOW,
+                    flags=(
+                        list(fields.get("flags") or [])
+                        if fields
+                        else [FLAG_LAYOUT_PLAN, "AI 切法找到题号，但 MinerU 没有这题的文字；请点“识读”或直接核对原图"]
+                    ),
+                )
+                if fields:
+                    _apply_reading_fields(card, fields)
+        except Exception:  # noqa: BLE001
+            logger.exception("could not create planner card for paper %s", paper.pk)
+            continue
+        created.append(card)
+        next_number += 1
+    return created
+
+
+def _layout_plan_split_items(paper: Paper, blocks: list[dict]) -> list[dict]:
+    """Build the planner-only slices so an existing vision card can claim one.
+
+    ``_mineru_split_items`` only knows MinerU's own starts, so a question that
+    MinerU missed entirely (often a figure-only line) has no range to pair
+    with.  The scout's start is a proposal, not an approval: it is used only
+    for a card that already has vision text and no MinerU match, and the card
+    stays yellow.
+    """
+    if not _layout_plan_items(paper) or not paper.pages or not blocks:
+        return []
+    try:
+        layout, starts = segment.analyse(paper.pages, blocks)
+        page_ids = {int(page.get("page_idx", 0)) for page in paper.pages}
+        starts = _merge_layout_plan_starts(
+            paper, layout, starts, blocks, page_ids=page_ids, page_loader=PageStore(paper).load
+        )
+        desired = segment.build_questions(layout, starts, blocks)
+    except Exception:  # noqa: BLE001 - planner is advisory only
+        logger.exception("could not build planner slices for paper %s", paper.pk)
+        return []
+    return [
+        item for item in desired if (item.get("start") or {}).get("source") == "layout_plan" and item.get("regions")
+    ]
+
+
+def _claim_planner_item(
+    card: Question, planner_items: list[dict], used: set[int], sections: dict[int, str]
+) -> int | None:
+    """Pick one unmatched planner slice for a card by printed number and section."""
+    number = _card_printed_number(card)
+    section = str(sections.get(card.pk) or card.section or "")
+    candidates = [
+        index
+        for index, item in enumerate(planner_items)
+        if index not in used
+        and item.get("number") == number
+        and (not section or not item.get("section") or item.get("section") == section)
+    ]
+    if len(candidates) == 1:
+        return candidates[0]
+    if not candidates:
+        return None
+    position = _region_position(card.regions)
+    return min(candidates, key=lambda index: abs(_region_position(planner_items[index].get("regions")) - position))
+
+
+def _trim_item_before_planner(item: dict, planner_items: list[dict]) -> dict:
+    """Shorten a MinerU range when a planner slice starts inside it.
+
+    MinerU often gives the previous question a block that runs through the
+    next question's figure (it has no text line to stop on).  The scout found
+    the missing number; the previous card must stop before it, otherwise the
+    same figure appears in both crops.
+    """
+    start = item.get("start") or {}
+    start_y = float(start.get("y", 0.0))
+    start_number = item.get("number")
+    regions = deepcopy(item.get("regions") or [])
+    changed = False
+    for planner in planner_items:
+        planned = planner.get("start") or {}
+        if planned.get("page") != start.get("page") or planned.get("col") != start.get("col"):
+            continue
+        if not isinstance(start_number, int) or planner.get("number") != start_number + 1:
+            # Only cut for the very next printed number; a stray planner row
+            # inside a paragraph must never shorten the card that owns it.
+            continue
+        planned_y = float(planned.get("y", 0.0))
+        if planned_y <= start_y + 2:
+            continue
+        for region in regions:
+            bbox = region.get("bbox") if isinstance(region, dict) else None
+            if not isinstance(bbox, list) or len(bbox) != 4:
+                continue
+            if region.get("page_idx") != planned.get("page"):
+                continue
+            if float(bbox[1]) < planned_y < float(bbox[3]):
+                bbox[3] = round(planned_y - 2, 1)
+                changed = True
+    if not changed:
+        return item
+    trimmed = [region for region in regions if float(region["bbox"][3]) - float(region["bbox"][1]) >= 8]
+    if not trimmed:
+        return item
+    return {**item, "regions": trimmed}
+
+
+def _assign_split_regions(
+    paper: Paper, blocks: list[dict], *, missing_only: bool = False, cards: list[Question] | None = None
+) -> int:
+    cards = _split_family_cards(paper) if cards is None else cards
     if not cards:
         return 0
-    items = _mineru_split_items(paper, blocks)
-    if len(cards) > 1 and len(items) < 2:
-        # MinerU found at most one question: a screenshot made of question
-        # cards has no printed number for it to split on.  Use the visible
-        # card gaps before falling back to the whole image.
-        if _apply_visual_split(paper, cards):
-            return len(cards)
-        items = []
-    if not items:
-        for card in cards:
-            if not _split_range_editable(card):
-                continue
-            _mark_split_unmatched(card)
-        return 0
-    pairs, quality = _match_split_items(cards, items, blocks)
-    assigned = 0
-    for card in cards:
-        if not _split_range_editable(card):
-            continue
-        index = pairs.get(card.pk)
-        if index is None:
-            _mark_split_unmatched(card)
-            continue
-        low_confidence = quality != "exact"
-        if _set_split_range(card, items[index], low_confidence=low_confidence):
-            assigned += 1
-        else:
-            _update_split_range_flag(
-                card,
-                add=[FLAG_SPLIT_RANGE_MINERU] if low_confidence else [],
-                remove=[FLAG_SPLIT_RANGE_PENDING, FLAG_SPLIT_RANGE_FALLBACK],
+    eligible = _needs_split_mineru_range if missing_only else _split_range_editable
+    has_figure_blocks = bool(_parallel_figure_boxes(blocks))
+    figure_pending_ids = (
+        [
+            card.pk
+            for card in cards
+            if not card.figures
+            and not _parallel_figure_protected(card, allow_auto_fallback=True)
+            and _question_expects_parallel_figure(card)
+        ]
+        if has_figure_blocks
+        else []
+    )
+    # Keep frontend polling alive across the gap between clearing
+    # FLAG_SPLIT_RANGE_PENDING (left crops done) and committing figures after
+    # ink classification (right figures done).
+    for pk in figure_pending_ids:
+        _mark_parallel_figure_pending(pk)
+    try:
+        items = _mineru_split_items(paper, blocks)
+        if len(cards) == 2 and len(items) == 1:
+            items = _split_single_two_column_item(items)
+        if not missing_only and len(cards) > 1 and len(items) < 2:
+            # MinerU found at most one question: a screenshot made of question
+            # cards has no printed number for it to split on.  Preserve existing
+            # distinct left/right A3 panel boxes before trying a visual cut.
+            distinct_panels = (
+                len(cards) == 2
+                and all(card.regions and not _regions_cover_page(card.regions) for card in cards)
+                and cards[0].regions != cards[1].regions
             )
-    return assigned
+            if not distinct_panels and _apply_visual_split(paper, cards):
+                _attach_split_figures(paper, cards, blocks)
+                return len(cards)
+            items = []
+        if not items:
+            for card in cards:
+                if not eligible(card):
+                    continue
+                _mark_split_unmatched(card)
+            _attach_split_figures(paper, cards, blocks)
+            return 0
+        pairs, quality = _match_split_items(cards, items, blocks)
+        item_texts = _mineru_item_texts(blocks, items)
+        content_matched: set[int] = set()
+        for card in cards:
+            index = pairs.get(card.pk)
+            if index is None or index >= len(item_texts):
+                continue
+            if _split_text_score(card.stem or "", item_texts[index]) >= 0.70:
+                content_matched.add(card.pk)
+        unpaired = [card for card in cards if card.pk not in pairs and eligible(card)]
+        planner_items = _layout_plan_split_items(paper, blocks) if unpaired else []
+        sections = _infer_card_sections(cards, items) if planner_items else {}
+        planner_used: set[int] = set()
+        planner_claims: dict[int, int] = {}
+        for card in unpaired:
+            planner_index = _claim_planner_item(card, planner_items, planner_used, sections)
+            if planner_index is None:
+                continue
+            planner_used.add(planner_index)
+            planner_claims[card.pk] = planner_index
+        claimed_planner = [planner_items[index] for index in sorted(planner_used)]
+        printed_numbers = Counter(item["number"] for item in items if isinstance(item.get("number"), int))
+        matched_items: dict[int, dict] = {}
+        assigned = 0
+        for card in cards:
+            if not eligible(card):
+                continue
+            index = pairs.get(card.pk)
+            item = items[index] if index is not None else None
+            planner_range = False
+            if item is None and card.pk in planner_claims:
+                item = planner_items[planner_claims[card.pk]]
+                planner_range = True
+            if item is None:
+                _mark_split_unmatched(card)
+                continue
+            if not planner_range and claimed_planner:
+                item = _trim_item_before_planner(item, claimed_planner)
+            low_confidence = quality != "exact" and not planner_range
+            card_number = _card_printed_number(card)
+            exact_number = item.get("number") == card_number and printed_numbers[card_number] == 1
+            if missing_only and not exact_number and not planner_range and card.pk not in content_matched:
+                _mark_split_unmatched(card)
+                continue
+            matched_items[card.pk] = item
+            if _set_split_range(card, item, low_confidence=low_confidence, blocks=blocks if exact_number else None):
+                if planner_range:
+                    _update_split_range_flag(card, add=[FLAG_LAYOUT_PLAN])
+                assigned += 1
+            else:
+                _update_split_range_flag(
+                    card,
+                    add=[FLAG_SPLIT_RANGE_MINERU] if low_confidence else [],
+                    remove=[FLAG_SPLIT_RANGE_PENDING, FLAG_SPLIT_RANGE_FALLBACK],
+                )
+        created: list[Question] = []
+        if not (paper.processing_plan or {}).get("continue_preserve_existing"):
+            from . import question_layout
+
+            if not question_layout.ordinary_deleted(paper).exists():
+                created = _create_mineru_supplement_cards(paper, cards, items, pairs, blocks)
+        created_planner: list[Question] = []
+        if paper.status == Paper.Status.READING and _layout_plan_items(paper):
+            created_planner = _create_layout_plan_cards(paper, [*cards, *created], blocks)
+        all_cards = [*cards, *created, *created_planner]
+        _attach_split_figures(paper, all_cards, blocks, matched_items=matched_items)
+        if len(all_cards) > 1:
+            _renumber_split_family(paper, all_cards, items)
+        _write_completeness(
+            paper,
+            items,
+            cards=len(all_cards),
+            supplemented=sum(1 for card in all_cards if FLAG_MINERU_SUPPLEMENT in (card.flags or [])),
+            planner_added=sum(1 for card in all_cards if FLAG_LAYOUT_PLAN in (card.flags or [])),
+            planner_total=_layout_plan_total(paper),
+            planner_items=claimed_planner,
+        )
+        return assigned
+    finally:
+        for pk in figure_pending_ids:
+            _clear_parallel_figure_pending(pk)
+
+
+def _supplement_single_card_paper(paper: Paper, ahead: _MineruAhead | None) -> bool:
+    """A single placeholder card can still hide a whole multi-question page.
+
+    Vision returned one card, but MinerU found several numbered questions.  Turn
+    that into the same split family without asking the model to guess again.
+    """
+    plan = paper.processing_plan or {}
+    if plan.get("mode") != "vision_direct":
+        return False
+    cards = list(paper.questions.filter(deleted_at__isnull=True, start_source="single_image"))
+    if len(cards) != 1:
+        return False
+    blocks = _cached_mineru_blocks(paper)
+    if not blocks and ahead is not None:
+        blocks = ahead.blocks or None
+    if not blocks:
+        return False
+    if len(_mineru_split_items(paper, blocks)) < 2:
+        return False
+    _assign_split_regions(paper, blocks, cards=cards)
+    return True
 
 
 def _mark_split_fallback_by_ids(expected: set[int]) -> None:
@@ -8866,18 +10637,20 @@ def _finish_split_regions(paper_id, revision: int, ahead: _MineruAhead, expected
     """Wait for MinerU in the background, then give each card its own crop."""
     try:
         blocks = ahead.wait()
-        if not blocks:
-            _mark_split_fallback_by_ids(expected)
-            return
         paper = Paper.objects.filter(pk=paper_id).first()
         if paper is None or not _run_current(paper_id, revision):
+            return
+        if not blocks:
+            _mark_split_fallback_by_ids(expected)
             return
         _assign_split_regions(paper, blocks)
     except Exception:  # noqa: BLE001 - 后台切范围失败不能影响文字题卡
         logger.exception("MinerU split range followup failed for paper %s", paper_id)
-        _mark_split_fallback_by_ids(expected)
+        if _run_current(paper_id, revision):
+            _mark_split_fallback_by_ids(expected)
     finally:
-        _clear_split_pending_by_ids(expected)
+        if _run_current(paper_id, revision):
+            _clear_split_pending_by_ids(expected)
         close_old_connections()
 
 
@@ -8927,14 +10700,21 @@ def attach_mineru_split_regions(paper: Paper, ahead: _MineruAhead | None) -> boo
     # never refresh.  If MinerU is still running, keep the pending flag and let
     # the background result refine these ranges later.
     visual_applied = _apply_visual_split(paper, cards)
-    if visual_applied and len(cards) == 2:
-        # Two cards, two visible halves: the visual split already is the answer.
-        # Waiting for MinerU only leaves a “后台核对” banner over a screenshot
-        # that has no printed question starts; multi-card screenshots also skip
-        # the parallel figure attach, so there is nothing left to fetch.
+    needs_figures = any(_question_expects_parallel_figure(card) for card in cards)
+    if visual_applied and len(cards) == 2 and not needs_figures:
+        # Two cards, two visible halves, neither expecting a figure: the visual
+        # split already is the answer, so don't keep MinerU waiting.
         if ahead is not None:
             ahead.cancel()
         return True
+    if ahead is not None and not ahead.thread.is_alive():
+        late_blocks = ahead.blocks or _cached_mineru_blocks(paper)
+        if late_blocks:
+            try:
+                _assign_split_regions(paper, late_blocks)
+            except Exception:  # noqa: BLE001
+                logger.exception("MinerU split range attach failed for paper %s", paper.pk)
+            return True
     if ahead is not None and ahead.thread.is_alive():
         for card in cards:
             if not _split_range_editable(card):
@@ -8961,16 +10741,90 @@ def attach_mineru_split_regions(paper: Paper, ahead: _MineruAhead | None) -> boo
     return True
 
 
+def _automatic_parse_fallback_reason(error: Exception) -> str:
+    fallback = "原页与已有成果已保留，请继续手工切题。"
+    if isinstance(error, MineruError) and error.account_unusable:
+        return f"{error}。请在题有据「设置 → API 配置」核对 MinerU Token。{fallback}"
+    return f"自动解析未完成，{fallback}"
+
+
+def _resume_split_mineru(paper: Paper, revision: int) -> None:
+    plan = deepcopy(paper.processing_plan or {})
+    try:
+        _check_run(paper.pk, revision)
+        if plan.get("split_mineru_render_sha256") != source_images.source_identity(paper)[2]:
+            raise MineruError("原卷内容在补切开始前已改变，请恢复原件")
+        blocks: list[dict] | None = _cached_mineru_blocks(paper) or _block_dicts(paper)
+        if not blocks and plan.get("cloud_authorized"):
+            ahead = _MineruAhead(paper, revision)
+            ahead.start()
+            blocks = ahead.wait()
+            if not blocks and ahead.error:
+                raise ahead.error
+        _check_run(paper.pk, revision)
+        if not blocks:
+            raise MineruError("没有取得 MinerU 解析结果，请继续补切")
+        _assign_split_regions(paper, blocks, missing_only=True)
+        if can_resume_split_mineru(paper):
+            plan["split_mineru_error"] = "部分题目仍未匹配到可靠的单题范围，请在原卷中核对。"
+    except mineru.MineruCancelled:
+        return
+    except Exception as error:
+        if isinstance(error, MineruError) and error.account_unusable:
+            plan["split_mineru_error"] = f"{error}。更新 MinerU Token 后可继续补切。"
+        elif isinstance(error, MineruError):
+            plan["split_mineru_error"] = f"{error}。可在试卷操作中继续补切。"
+        else:
+            logger.exception("MinerU split continuation failed for paper %s", paper.pk)
+            plan["split_mineru_error"] = "补切中断，可在试卷操作中继续。"
+        if _run_current(paper.pk, revision):
+            _mark_split_fallback_by_ids(
+                {card.pk for card in _split_family_cards(paper) if _needs_split_mineru_range(card)}
+            )
+    plan.pop("resume_split_mineru", None)
+    plan.pop("split_mineru_render_sha256", None)
+    latest = Paper.objects.filter(pk=paper.pk).values_list("processing_plan", flat=True).first() or {}
+    if latest.get("completeness"):
+        plan["completeness"] = latest["completeness"]
+    for warning in latest.get("warnings") or []:
+        if str(warning).startswith(("按题号推断", "MinerU 补出")) and warning not in (plan.get("warnings") or []):
+            plan.setdefault("warnings", []).append(warning)
+    _set_if_plan_current(paper, revision, status=Paper.Status.READY, error="", processing_plan=plan)
+
+
+def _paper_needs_strong_reader(paper: Paper) -> bool:
+    """A large single photo is likely a full page, not one small question.
+
+    Use the stronger configured reader without changing the teacher's global
+    choice.  Multi-photo papers and ordinary screenshots keep the normal reader.
+    """
+
+    if paper.kind != "image" or len(paper.pages or []) != 1:
+        return False
+    page = paper.pages[0] if isinstance(paper.pages[0], dict) else {}
+    try:
+        width = float(page.get("width") or 0)
+        height = float(page.get("height") or 0)
+    except (TypeError, ValueError):
+        return False
+    return max(width, height) >= 900
+
+
 def _read_questions_for_paper(paper: Paper, questions: list[Question], *, revision: int) -> None:
     """Read with the paper's planned reader, without changing the global choice.
 
-    JEV sets ``strong_reader`` only for dense multi-question photos.  The
+    JEV can set ``strong_reader`` for a dense multi-question photo, and main's
+    size check catches a large single image even when JEV is unavailable.  The
     ContextVar override follows the panel ThreadPoolExecutor, so both halves
     use the same engine.  If no stronger engine is configured, keep the
     teacher's normal reader instead of failing the import.
     """
 
-    strong = readers.strong_engine() if (paper.processing_plan or {}).get("strong_reader") else None
+    strong = (
+        readers.strong_engine()
+        if (paper.processing_plan or {}).get("strong_reader") or _paper_needs_strong_reader(paper)
+        else None
+    )
     if strong is None:
         read_questions(paper, questions, revision=revision)
         return
@@ -9069,7 +10923,14 @@ def process_paper(paper: Paper) -> None:
     if demo.is_demo(paper):
         return
     run_revision = int((paper.processing_plan or {}).get("revision", 0))
+    layout_ahead = None
+    if paper.status in (Paper.Status.QUEUED, Paper.Status.PARSING, Paper.Status.SEGMENTING, Paper.Status.READING):
+        if (paper.processing_plan or {}).get("resume_split_mineru") != run_revision:
+            layout_ahead = _start_layout_plan_ahead(paper, run_revision)
     try:
+        if (paper.processing_plan or {}).get("resume_split_mineru") == run_revision:
+            _resume_split_mineru(paper, run_revision)
+            return
         if (paper.processing_plan or {}).get("mode") in {"manual", "native"}:
             from . import intake
 
@@ -9083,6 +10944,7 @@ def process_paper(paper: Paper) -> None:
         if (paper.processing_plan or {}).get("scan_only") and paper.status == Paper.Status.READY:
             return
         if paper.status == Paper.Status.SEGMENTING:
+            _wait_layout_plan(paper, layout_ahead, run_revision)
             segment_paper(paper)
             paper.refresh_from_db()
             # 一张题卡都没有的卷子没有东西可识读，早点停下才不会在“待你终审”
@@ -9111,6 +10973,9 @@ def process_paper(paper: Paper) -> None:
                 if ahead is not None:
                     ahead.cancel()
                 return
+            if layout_ahead is not None:
+                _wait_layout_plan(paper, layout_ahead, run_revision)
+                paper.refresh_from_db()
             split_ranges_handled = False
             try:
                 split_ranges_handled = attach_mineru_split_regions(paper, ahead)
@@ -9121,12 +10986,19 @@ def process_paper(paper: Paper) -> None:
                         _mark_split_unmatched(card)
             try:
                 if not split_ranges_handled:
+                    split_ranges_handled = _supplement_single_card_paper(paper, ahead)
+            except Exception:  # noqa: BLE001 - 补题失败不能拖垮已识读的文字题卡
+                logger.exception("single-card MinerU supplement failed for paper %s", paper.pk)
+            try:
+                if not split_ranges_handled:
                     attach_parallel_figures(paper, ahead)
             except Exception:  # noqa: BLE001 - 补图失败不能拖垮已识读的文字题卡
                 logger.exception("parallel figure attach failed for paper %s", paper.pk)
                 if ahead is not None:
                     ahead.cancel()
             _set_if_plan_current(paper, run_revision, status=Paper.Status.READY)
+            if layout_ahead is not None:
+                layout_ahead.cancel()
             from .models import FigureJob
 
             paper.refresh_from_db()
@@ -9160,7 +11032,7 @@ def process_paper(paper: Paper) -> None:
         from . import intake
 
         if (paper.processing_plan or {}).get("auto_fallback") and intake.fallback_manual(
-            paper, run_revision, "自动解析未完成，原页与已有成果已保留，请继续手工切题。"
+            paper, run_revision, _automatic_parse_fallback_reason(error)
         ):
             return
         _set_if_plan_current(paper, run_revision, status=Paper.Status.FAILED, error=message[:500])
@@ -9198,7 +11070,7 @@ def parse_ahead(paper: Paper) -> bool:
         from . import intake
 
         if (paper.processing_plan or {}).get("auto_fallback") and intake.fallback_manual(
-            paper, run_revision, "自动解析未完成，原页与已有成果已保留，请继续手工切题。"
+            paper, run_revision, _automatic_parse_fallback_reason(error)
         ):
             return False
         _set_if_plan_current(paper, run_revision, status=Paper.Status.FAILED, error=message[:500])

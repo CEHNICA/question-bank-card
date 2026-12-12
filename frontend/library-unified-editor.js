@@ -87,12 +87,20 @@
         ? []
         : (record.questionFigures || [])
           .filter((item) => !item.removed)
-          .map((item) => ({
-            file: item.file,
-            slot: item.slot,
-            layout: item.layout || "auto",
-            caption: String(item.caption || "").trim()
-          }));
+          .map((item) => {
+            const out = {
+              file: item.file,
+              slot: item.slot,
+              layout: item.layout || "auto",
+              caption: String(item.caption || "").trim()
+            };
+            if (item.slot === "stem") {
+              out.anchor = String(item.anchor || "").trim();
+              out.anchor_host = item.anchor_host === "analysis" ? "analysis" : "stem";
+              out.row_group = String(item.row_group || "").trim();
+            }
+            return out;
+          });
       return {
         body_mode: bodyMode,
         question_type: qType,
@@ -264,9 +272,20 @@
         .filter((fig) => !fig.removed)
         .map((fig) => {
           const cap = String(fig.caption || "").trim();
+          const anchor = fig.slot === "stem" ? String(fig.anchor || "").trim() : "";
+          const rowGroup = fig.slot === "stem" ? String(fig.row_group || "").trim() : "";
           const next = { ...fig.raw, slot: fig.slot, layout: fig.layout || "auto" };
           if (cap) next.caption = cap;
           else delete next.caption;
+          if (anchor) {
+            next.anchor = anchor;
+            next.anchor_host = fig.anchor_host === "analysis" ? "analysis" : "stem";
+          } else {
+            delete next.anchor;
+            delete next.anchor_host;
+          }
+          if (rowGroup) next.row_group = rowGroup;
+          else delete next.row_group;
           return next;
         });
       const previewContent = {
@@ -334,6 +353,9 @@
       }
       box.hidden = controls.modeSelect.value === "source_image";
       box.append(node("strong", "", "题目配图位置"));
+      const stemText = controls.stemInput ? controls.stemInput.value : (record.originalStem || "");
+      const anchorChoices = typeof QB?.stemParagraphAnchors === "function" ? QB.stemParagraphAnchors(stemText) : [];
+      const activeStemFigs = list.filter((item) => !item.removed && item.slot === "stem");
       list.forEach((fig, index) => {
         const row = node("div", `editor-figure-row${fig.removed ? " is-removed" : ""}`);
         const img = node("img");
@@ -350,8 +372,13 @@
         select.value = fig.slot || "stem";
         select.addEventListener("change", () => {
           fig.slot = select.value;
+          if (fig.slot !== "stem") {
+            fig.anchor = "";
+            fig.row_group = "";
+          }
           if (OPTION_KEYS.includes(fig.slot)) optionEditor?.ensureKeyVisible(fig.slot);
           optionEditor?.updateFigures((record.questionFigures || []).filter((item) => !item.removed));
+          renderQuestionFigures();
           refreshAllSync();
         });
 
@@ -366,6 +393,8 @@
         layout.title = "只影响题干配图：右上/左上让文字绕图；选项配图仍按原位置。纸面导出暂按整行。";
         layout.addEventListener("change", () => {
           fig.layout = layout.value;
+          if (fig.layout === "left" || fig.layout === "right") fig.row_group = "";
+          renderQuestionFigures();
           refreshAllSync();
         });
 
@@ -376,6 +405,7 @@
           toggleBtn.textContent = fig.removed ? "恢复" : "移除";
           row.classList?.toggle("is-removed", fig.removed);
           optionEditor?.updateFigures((record.questionFigures || []).filter((item) => !item.removed));
+          renderQuestionFigures();
           refreshAllSync();
         });
 
@@ -391,6 +421,73 @@
         });
 
         row.append(img, select, layout, toggleBtn, captionInput);
+
+        if (fig.slot === "stem") {
+          const placement = node("div", "editor-figure-placement");
+          const anchorSelect = node("select", "editor-figure-anchor");
+          anchorSelect.setAttribute("aria-label", `题目配图 ${index + 1} 题干段位`);
+          const tailOpt = node("option", "", "题干末尾");
+          tailOpt.value = "";
+          anchorSelect.append(tailOpt);
+          const curAnchor = String(fig.anchor || "").trim();
+          let matchedExisting = !curAnchor;
+          anchorChoices.forEach((choice) => {
+            const opt = node("option", "", `第 ${choice.index + 1} 段后：${choice.preview}`);
+            opt.value = choice.anchor;
+            if (choice.anchor === curAnchor) matchedExisting = true;
+            anchorSelect.append(opt);
+          });
+          if (curAnchor && !matchedExisting) {
+            const custom = node("option", "", `当前位置：${curAnchor.length > 18 ? `…${curAnchor.slice(-18)}` : curAnchor}`);
+            custom.value = curAnchor;
+            anchorSelect.append(custom);
+          }
+          anchorSelect.value = curAnchor;
+          anchorSelect.addEventListener("change", () => {
+            const nextAnchor = anchorSelect.value;
+            fig.anchor = nextAnchor;
+            fig.anchor_host = "stem";
+            const peersAtDest = (record.questionFigures || []).filter(
+              (other) => other !== fig && !other.removed && other.slot === "stem" && String(other.anchor || "").trim() === nextAnchor
+            );
+            const destGroup = peersAtDest.find((other) => String(other.row_group || "").trim())?.row_group || "";
+            if (destGroup) fig.row_group = destGroup;
+            else if (fig.row_group) fig.row_group = "";
+            renderQuestionFigures();
+            refreshAllSync();
+          });
+
+          const peers = activeStemFigs.filter((other) => String(other.anchor || "").trim() === curAnchor);
+          const rowLabel = node("label", "editor-figure-row-toggle");
+          const rowCheck = node("input");
+          rowCheck.type = "checkbox";
+          const curGroup = String(fig.row_group || "").trim();
+          const hasGroupedPeer = Boolean(curGroup) && peers.some((other) => other !== fig && String(other.row_group || "").trim() === curGroup);
+          rowCheck.checked = hasGroupedPeer;
+          rowCheck.disabled = peers.length < 2 || fig.layout === "left" || fig.layout === "right";
+          rowCheck.title = peers.length < 2 ? "同一位置至少有 2 张题干图才可设同行横排" : "将同一位置的题干图横向排成一行并底对齐";
+          rowCheck.addEventListener("change", () => {
+            if (rowCheck.checked) {
+              const existingTag = peers.find((other) => String(other.row_group || "").trim())?.row_group || `r${index + 1}`;
+              peers.forEach((other) => {
+                if (other.layout !== "left" && other.layout !== "right") other.row_group = existingTag;
+              });
+            } else {
+              const oldTag = String(fig.row_group || "").trim();
+              fig.row_group = "";
+              if (oldTag) {
+                const remain = peers.filter((other) => other !== fig && String(other.row_group || "").trim() === oldTag);
+                if (remain.length < 2) remain.forEach((other) => { other.row_group = ""; });
+              }
+            }
+            renderQuestionFigures();
+            refreshAllSync();
+          });
+          rowLabel.append(rowCheck, node("span", "", "同行横排"));
+          placement.append(anchorSelect, rowLabel);
+          row.append(placement);
+        }
+
         box.append(row);
       });
     }
@@ -1340,6 +1437,19 @@
         QB,
         createEl: node,
         onToast: notify,
+        checkApiReady: async () => {
+          try {
+            const data = await api("/api/settings/library-ai");
+            return {
+              ready: data?.api_ready === true,
+              configured: data?.configured === true,
+              message: data?.api_ready === true ? "" : data?.unverified_reason || data?.message || ""
+            };
+          } catch {
+            return null;
+          }
+        },
+        testApi: () => post("/api/settings/library-ai/test", { confirm: true }),
         getEndpoint: () => (record ? `/api/library/${encodeURIComponent(record.id)}/recommend-answer` : ""),
         getPayload: () => {
           const draft = collectQuestionDraft();
@@ -2017,6 +2127,9 @@
         slot: fig.slot || "stem",
         layout: fig.layout || "auto",
         caption: typeof fig.caption === "string" ? fig.caption : "",
+        anchor: typeof fig.anchor === "string" ? fig.anchor : "",
+        anchor_host: fig.anchor_host === "analysis" ? "analysis" : "stem",
+        row_group: typeof fig.row_group === "string" ? fig.row_group : "",
         removed: false,
         raw: fig
       }));
@@ -2035,12 +2148,20 @@
         ),
         figures: bodyMode === "source_image"
           ? []
-          : questionFigures.map((f) => ({
-            file: f.file,
-            slot: f.slot,
-            layout: f.layout || "auto",
-            caption: String(f.caption || "").trim()
-          }))
+          : questionFigures.map((f) => {
+            const out = {
+              file: f.file,
+              slot: f.slot,
+              layout: f.layout || "auto",
+              caption: String(f.caption || "").trim()
+            };
+            if (f.slot === "stem") {
+              out.anchor = String(f.anchor || "").trim();
+              out.anchor_host = f.anchor_host === "analysis" ? "analysis" : "stem";
+              out.row_group = String(f.row_group || "").trim();
+            }
+            return out;
+          })
       };
 
       const solResponse = solBody || {};
@@ -2253,6 +2374,9 @@
               slot: fig.slot || "stem",
               layout: fig.layout || "auto",
               caption: typeof fig.caption === "string" ? fig.caption : "",
+              anchor: typeof fig.anchor === "string" ? fig.anchor : "",
+              anchor_host: fig.anchor_host === "analysis" ? "analysis" : "stem",
+              row_group: typeof fig.row_group === "string" ? fig.row_group : "",
               removed: false,
               raw: fig
             }));
@@ -2268,12 +2392,20 @@
               : Object.fromEntries(OPTION_KEYS.map((k) => [k, String(targetRecord.originalOptions[k] ?? "")]).filter(([, v]) => v.trim())),
             figures: targetRecord.bodyMode === "source_image"
               ? []
-              : targetRecord.questionFigures.map((f) => ({
-                file: f.file,
-                slot: f.slot,
-                layout: f.layout || "auto",
-                caption: String(f.caption || "").trim()
-              }))
+              : targetRecord.questionFigures.map((f) => {
+                const out = {
+                  file: f.file,
+                  slot: f.slot,
+                  layout: f.layout || "auto",
+                  caption: String(f.caption || "").trim()
+                };
+                if (f.slot === "stem") {
+                  out.anchor = String(f.anchor || "").trim();
+                  out.anchor_host = f.anchor_host === "analysis" ? "analysis" : "stem";
+                  out.row_group = String(f.row_group || "").trim();
+                }
+                return out;
+              })
           });
 
           addSavedField("figures", beforeQuestion.figures, JSON.parse(targetRecord.questionBaseline).figures);

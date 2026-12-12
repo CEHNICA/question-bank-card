@@ -299,6 +299,10 @@ class Question(models.Model):
     # 题型是人（或 AI 助手）选定的：重新识读不改它。调整原卷范围时清掉。
     type_locked = models.BooleanField(default=False)
     reread_requested = models.BooleanField(default=False)
+    # The latest automatic zoomed recheck of a doubtful card.  The record is
+    # display-only audit evidence: the first reading, MinerU witness and text
+    # remain separate, and no recheck can approve or publish a card.
+    doubt_recheck = models.JSONField(default=dict, blank=True)
     # Review-time deletion is deliberately reversible.  The card itself stays
     # intact so manual edits, approval evidence and publication links survive
     # deletion and undo byte-for-byte.
@@ -804,3 +808,45 @@ class FigureJob(models.Model):
             )
         ]
         indexes = [models.Index(fields=["paper", "status", "next_retry_at"], name="figurejob_paper_status_retry")]
+
+
+class DoubtRecheckJob(models.Model):
+    """One automatic zoomed re-read for one doubtful card range.
+
+    The fingerprint binds the job to the exact range/version it was queued
+    for.  A card may change while the job waits; the old job then cancels
+    instead of writing text back to a different range.  The unique constraint
+    enforces the promise that a doubtful range is automatically re-read once,
+    not in a loop.
+    """
+
+    class Status(models.TextChoices):
+        QUEUED = "queued", "等待复核"
+        RUNNING = "running", "复核中"
+        DONE = "done", "复核完成"
+        FAILED = "failed", "复核失败"
+        CANCELLED = "cancelled", "已取消"
+
+    id = models.UUIDField(primary_key=True, default=uuid.uuid4, editable=False)
+    paper = models.ForeignKey(Paper, on_delete=models.CASCADE, related_name="doubt_recheck_jobs")
+    question = models.ForeignKey(Question, on_delete=models.CASCADE, related_name="doubt_recheck_jobs")
+    status = models.CharField(max_length=16, choices=Status.choices, default=Status.QUEUED, db_index=True)
+    fingerprint = models.CharField(max_length=64)
+    content_revision = models.PositiveIntegerField(default=0)
+    result = models.JSONField(default=dict, blank=True)
+    error = models.CharField(max_length=300, blank=True, default="")
+    attempts = models.PositiveIntegerField(default=0)
+    max_attempts = models.PositiveIntegerField(default=2)
+    leased_until = models.DateTimeField(null=True, blank=True, db_index=True)
+    created_at = models.DateTimeField(auto_now_add=True)
+    updated_at = models.DateTimeField(auto_now=True)
+
+    class Meta:
+        ordering = ["created_at", "id"]
+        constraints = [
+            models.UniqueConstraint(fields=["question", "fingerprint"], name="unique_doubt_recheck_per_range")
+        ]
+        indexes = [
+            models.Index(fields=["status", "leased_until"], name="doubt_recheck_claim"),
+            models.Index(fields=["paper", "status"], name="doubt_recheck_paper"),
+        ]

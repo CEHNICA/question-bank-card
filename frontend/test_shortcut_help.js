@@ -8,9 +8,12 @@ assert.deepEqual(help.reference("review", { comparison: true }).primary.flatMap(
 assert(keys(help.reference("review")).includes("V") && keys(help.reference("review")).includes("["));
 assert(help.reference("review").extra.includes("原卷画布"));
 assert(!keys(help.reference("review", { comparison: true })).some(key => ["Q", "O", "1", "Delete"].includes(key)), "A modal only describes keys usable inside that modal");
-assert(!keys(help.reference("review")).includes("4")); assert(keys(help.reference("review", { aiFilter: true })).includes("4"));
+assert(!keys(help.reference("review")).includes("5")); assert(keys(help.reference("review", { aiFilter: true })).includes("5"));
+assert(keys(help.reference("review")).includes("4"), "已入库筛选仍保留数字键 4");
 assert(keys(help.reference("crop")).includes("S") && keys(help.reference("crop")).includes("Ctrl+S"));
-assert(!keys(help.reference("crop", { mode: "figures" })).includes("Ctrl+Z"), "Figure editing must not advertise range-only undo");
+assert(keys(help.reference("crop", { mode: "figures" })).includes("Ctrl+Z"), "Figure editing now has full undo/redo");
+assert(!keys(help.reference("crop", { mode: "read" })).includes("Ctrl+Z"), "Read-only selection must not advertise undo");
+assert(keys(help.reference("crop", { mode: "figures" })).includes("M") && keys(help.reference("crop", { mode: "figures" })).includes("/"));
 assert(keys(help.reference("crop", { mode: "regions" })).includes("Ctrl+Z"));
 assert(keys(help.reference("crop", { mode: "regions" })).includes("Ctrl+Enter"));
 assert(keys(help.reference("crop", { mode: "view" })).includes("Ctrl+Enter"));

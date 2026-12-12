@@ -3,6 +3,212 @@
 这里记录源码改动；可下载安装包的版本以 [Releases](https://github.com/CEHNICA/question-bank-card/releases) 为准。
 
 
+## 3.3.23
+
+**存疑卡会自动从原卷放大复核一次：优先换一家模型；只有一家时用同模型独立复核，并以 MinerU 旁证决定是否更新题面。复核结果只作证据，仍须人工通过；同一范围不会循环重读。**
+
+- **自动入队**：读取报错、题干为空、选择题缺选项、题型未定、MinerU 旁证有明确差异的卡，自动进入持久化复核队列；已通过、人工改过、手动切题、停止识读、只缺配图或范围问题的卡不进入。
+- **原卷放大**：按题目范围从原页重裁，留约 0.6% 边距，长边放大到约 2200 px；原图过小最多放大 4 倍，避免只放大出模糊图。
+- **换模型或同模型复核**：优先使用与首次不同的已配置读图服务；只有一家时用同模型、独立提示重读，识读记录明确标注“换模型/同模型”。
+- **三方对照**：第二次与 MinerU 旁证一致才更新题面；MinerU 支持第一次时保留第一次；没有旁证或三方不一致时保留第一次并标“放大复核与第一次识读不一致”。任何情况都不自动通过或入库。
+- **异常不空转**：额度用尽或服务暂时不可用会暂停队列并稍后重试一次；第二次仍读不完整则保留第一次并给出提示。
+- **界面与筛选**：“存疑”筛选包含排队中、复核中、仍有差异和复核失败的卡；成功复核后，第一次读取的历史报错不会再让卡一直挂在“存疑”。识读记录显示“放大复核（同模型/换模型）”。
+- **其他收尾**：原卷左栏支持全屏；有图后不再显示旧的“配图失败”；自动拆分提示改为卷面一次，AI 读完整的卡不再重复提示。
+- **验证**：后端全量 3530 项通过、12 项跳过；前端全量 808 项通过；ruff、eslint、迁移检查通过。
+
+## 3.3.22
+
+**Word 直读不再把公式符号读丢：Symbol 字体里的 √、∑、∫、∠、⊥ 等按 Adobe 编码完整保留，Wingdings/Webdings 图标按字体分别识别；认不出的符号会明确提醒，而不是悄悄消失。顺带修正 Word 公式上下标常挂错位置的问题。**
+
+- **符号表补全**：`w:sym` 的 Symbol 字体映射从常用的十几个扩到整张 Adobe Symbol 编码表，根号、求和、积分、箭头、希腊大写字母等不再被丢掉；`w:char` 直接写 Unicode（如 `221A`）时也能保留原字符。
+- **按字体识别**：Wingdings 3 的 `▸`、Wingdings 2 的勾选框、Wingdings/Webdings 的常用图标按各自字体的编码表解码，不再一律套 Symbol 表；`Home ▸ Paragraph` 这类菜单路径能完整读出来。
+- **认不出就提醒**：遇到未知符号或未能完全转换的 Word 公式，导入结果会给出“请对照原卷核对”的提示，并列出字体与编码，方便手工补全。
+- **上下标归位**：Word 把 `f(x) e`、`) r`、`1+t` 存成上下标的底数时，只把角标挂到最后一个变量上，得到 `f(x) e^{-2πixξ}`、`r^{2}`、`1+t^{2}`，不再整体加括号改变含义。
+- **实卷验证**：用 OfficeCLI 的 `MsWord.docx` 复现并验证 Wingdings 3 箭头，用 `formulas.docx` 的 77 道公式核对积分、傅里叶变换、双曲函数等输出；新增 4 项回归测试。
+
+## 3.3.21
+
+**答题 API 不用再先去设置页“显性测试”：已保存密钥但还没测试通过时，答案区按钮直接变成“测试并生成答案”，点一次先测连接，通过后自动生成；不通过就在原地说明原因。**
+
+- **一次点击**：`api_ready` 为 false 但 `configured` 为 true 时，按钮显示“测试并生成答案”；点击先调用 `/api/settings/library-ai/test`（会发一道合成题，可能消耗少量额度），通过后立刻生成当前题的答案，不再要求先离开编辑器去设置页。
+- **不通过就地说清楚**：测试失败会在答案区显示具体原因和“去设置 → API 配置”入口，并弹错误提示；不会继续生成，也不会把失败藏起来。
+- **没密钥仍去配置**：`configured` 为 false 时按钮仍是“去配置答题 API”，直接进设置页；测试通过后已打开的编辑器会自动恢复为“✨ AI 推荐答案”。
+- **回归测试**：前端 803 项全过；测试覆盖 `checkApiReady`、`testApi`、配置按钮和超时/失败文案。
+
+## 3.3.20
+
+**答案与解析的 AI 推荐不再“没配置也转圈”：未配置或未测试答题 API 时，按钮直接变成“去配置答题 API”，并给出去设置的按钮；生成成功、失败、超时都有明确提示。**
+
+- **先看配置**：编辑器的 AI 推荐组件打开时读取 `/api/settings/library-ai`；`api_ready` 不为 true 时，按钮改为“去配置答题 API”，答案区显示“尚未配置并测试答题 API……”和“去设置 → API 配置”按钮，不再发请求、不再转圈。
+- **配置改变会跟上**：在设置里保存或测试后，已打开的编辑器会重新读取状态，按钮从“去配置”恢复为“AI 推荐答案”。
+- **生成反馈**：成功在答案区留下“已生成，请核对后保存”并弹提示；失败弹错误提示并在答案区给出原因和设置入口；90 秒超时明确说“超时”，不再静默恢复按钮。
+- **两处入口**：录题审核页和题库统一编辑工作台共用同一个组件；回归测试覆盖 `checkApiReady`、配置按钮和超时文案。
+
+## 3.3.19
+
+**两栏试卷“二、1–3”的裁片不再只剩一行：MinerU 把一个框里的几道短题各压成一行文字时，按字符比例分框高；补切 MinerU 时按题面内容配对，不再因为两栏同号只补出少数几张。**
+
+- **分框修正**：`core/segment.py` 的 `_candidates` 遇到“框高远大于行数 × 一行”的合并文字框，改按题号在整段文字中的字符位置估算起点，并给行首题号 4 个单位的上留白；二、1–3 这类被压成一个文字框的短题现在各自拿到完整的两三行裁片。
+- **补切配对**：`_assign_split_regions(missing_only=True)` 不再只认全卷唯一的印刷题号；题面文字与 MinerU 分块相似度达到 0.70 的题卡也允许补范围。两栏各从 1 编号时，不会因为题号重复而只补出 3 张。
+- **实测**：`2ed181bc…` 照片 23 张卡全部拿到单题范围，二、1–3 的裁片覆盖完整题干，第 8 题由 AI 切法补出并标黄，完整性 23/23。
+- **回归测试**：`test_layout_plan.py` 新增“高合并文字框按字符分题”用例；后端全量通过。
+
+## 3.3.18
+
+**修复“识读出错：image file is truncated”：页面缓存改为原子写入，读到半写文件时自动从原图重建，不再因为预览和识读同时生成同一张页面图而让整张题卡失败。**
+
+- **原因**：`PageStore.load` 先看 `pages/page_0.png` 在不在，再打开；服务端预览和后台识读是两个进程，预览刚创建文件、还没写完时，识读打开的就是半张 PNG，Pillow 报 `image file is truncated`，题卡直接标红。
+- **原子写入**：页面图和预览图先写到同目录的唯一临时文件，写完再用 `os.replace` 一次换名；任何进程看到的都是完整文件或还没有文件。
+- **坏缓存自愈**：如果已有的缓存文件本身打不开（上次写到一半、断电、旧版本留下），`PageStore.load` 会从原始照片重新渲染并替换，不再把错误抛到题卡上；Windows 暂时不允许替换时，本次先用内存里的完整图，下次再换。
+- **回归测试**：`test_photos.py` 新增“截断的页面缓存会被重建”；后端全量通过。
+
+## 3.3.17
+
+**修好“一张照片两栏、两栏都从 1 编号”时题文与裁片错位：题文按内容对回自己的 MinerU 分块，AI 切法补出的漏题也能落到现有题卡上。**
+
+- **内容优先配对**：`core/pipeline.py` 的 `_match_split_items` 先用题卡文字与 MinerU 分块文字的相似度配对，再退回“大题+印刷题号/阅读顺序”；两栏各从 1 编号、拆分卡沿用占位卡大题时，不会再出现“一、1”的题文配到“二、1”的裁片。
+- **合并块按行拆读**：新增 `_mineru_item_texts` 与 `_split_block_question_segments`，MinerU 把 2–3 道短题并进一个文字块时，按行首题号把文字分给各题，内容配对不再因为 `_text_in_regions` 只拿到整块而失效。
+- **AI 切法补漏落到原卡**：`_layout_plan_split_items` / `_claim_planner_item` 把只有 AI 切法找到的题（如两栏中的第 8 题）配给已存在的识读卡并标黄；`_layout_plan_block_y` 在 MinerU 合并块里按块内比例切出新起点，`_trim_item_before_planner` 同时把上一题的裁片收回到新题起点之前，避免同一幅图出现在两张卡里。
+- **完整性不再误报**：AI 切法补出的题从“可能漏题”清单中扣除；23 张卡、22 个 MinerU 分块、1 个 AI 补题时显示 23/23，而不是永久提示漏第 8 题。
+- **实测**：`ee086f61…` 两栏照片 23 题全部配对正确；一、1–10，二、1–11，三、1–2 的题文与裁片一一对应，第 8 题由 AI 切法补出并标黄，无整栏/整页兜底卡。
+- **回归测试**：`test_layout_plan.py` 新增两栏同号错位、共享文字块按行拆分、AI 补题认领与上一题裁片回退、合并块不重复切题四项；后端全量通过。
+
+## 3.3.16
+
+**允许同一份资料里出现重复题号：两栏各从 1 编号、同一页叠着两组练习、或大题标题没被 MinerU 认出来时，后面的题不再被当成“重复”丢掉。**
+
+- **按真实断点分链**：`core/segment.py` 新增 `_number_runs`，在阅读顺序里遇到真正的题号回退（例如 1…5 之后又出现 1）就另起一条链；两条链都保留，不会只留第一条。
+- **不误伤小问**：`17. … 2. … 18. …` 这种丢了括号的小问、以及同一行被 MinerU 重复输出的题号，仍按原来的规则跳过；只有行首、高置信度的题号才触发新链。
+- **两栏同号**：左栏 1…5、右栏 1…5 的整页照片，现在两栏都会切出来；之前第二次估计分栏时只拿第一条链，右栏会被并成同一栏后整栏丢失。
+- **大字标题缺失也能救**：同一页叠着“练习一 1…3、练习二 1…3”时，即使“练习二”不是“一、二、”格式的大题标题，也会按题号回退分成两组。
+- **单图仍然顺序编号**：单张照片切完后仍由 `_renumber_split_family` 按大题和印刷题号重排成 1…N，列表不会出现两个“第 1 题”交错；试卷 PDF 继续保留原印刷题号。
+- **回归测试**：`test_section_restart.py` 新增两栏同号、同页叠两组练习、以及小问重复号不拆链三项；后端全量通过。
+
+## 3.3.15
+
+**新增第三条异步“切法提案”线：AI 整页只看结构，和 MinerU、内容识读并行；用来补 MinerU 和视觉都漏掉的题。**
+
+- **只回结构**：`core/readers.py` 新增 `plan_cut_layout` 与 `LAYOUT_PLAN_PROMPT`，整页只回 `{col, section, number, y}`，不抄题干、不抄选项；解析器丢弃无效行，同题号不同大题保留。
+- **异步并行**：`core/pipeline.py` 新增 `_LayoutPlanAhead`，在 worker 里与 MinerU、内容识读同时跑；合并点等最多 12 秒，晚到保留已完成页，失败/超时不影响原流程。
+- **合并切法**：提案转成 `located` 起点，吸附到真实文字行，再与 MinerU 起点按栏+题号合并；MinerU 漏号、视觉也没读到的题由提案补出。
+- **补卡策略**：MinerU 有文字的补成黄色文字草稿；连文字块都没有的补成黄色原图卡，标明“AI 切法找到题号，请识读或核对原图”。
+- **完整性与提示**：三方对账（AI 切法数 / MinerU 数 / 卡数），卷面显示“AI 切法补出 N 题”；旧“可能漏题”提示在有新卡后自动撤下。
+- **实测**：`a2e8…` 单页 23 题连续两次 23/23、栏位题号顺序全对，位置中位误差 1.8%–2.0% 页高；`7fc9…` 10 题 10/10，且找回了 MinerU 本机切题漏掉的第 5、7 题（原 8 题）。
+- **回归测试**：新增 `test_layout_plan.py`（解析器、提案合并、去重），并补单卡补题/切法线程/`segment_paper` 提案补卡测试；后端 3,499 项通过。
+
+## 3.3.14
+
+**修复单张整卷照片的“重新切题”：按大题分别排题号、补回 MinerU 漏掉的题号块、把未匹配的 MinerU 题补成黄色草稿卡，并在卷面显示识别完整性。**
+
+- **按大题分链**：`core/segment.py` 不再用一条全页递增题号链。每个“一、二、三”大题各自排链，题号从 1 重新开始不会被当成重复或漏题；`2.2025年…` 这类年份开头的题号、`9下图…` 这类丢了点号的题号也能识别。
+- **漏号块补回**：题号被照片阴影/扫描裁掉、但块本身仍是题目的，只有“缺号数=块数”时才按阅读顺序补，避免把续行当新题。
+- **单图重新切题可用**：`vision_direct` 单图卷的 MinerU 结果留在 `mineru_result.zip`，重新切题和只读预演改为读取这份缓存，不再报“没有 MinerU 解析结果”。照片页即使标成 manual，也不再整页丢弃新题卡。
+- **MinerU 补题**：视觉模型漏掉的整栏题，由 MinerU 的题号、单题范围和文字直接补成黄色草稿卡，标注“MinerU 补出的题”，不自动通过、不静默入库。
+- **完整性提示**：按大题最大题号估算本页题数，卷面显示“共 23 题 / 当前 23 张卡”；不足时明确提示可能漏哪几题。
+- **单图卡号**：单张照片的题卡按大题和印刷题号重排为 1…N，避免“第 4 题”在不同大题重复导致列表错序；试卷 PDF 仍保留原印刷题号。
+- **重新切题按钮**：只有确实有 MinerU 来源（数据库或缓存）才显示；没有来源的卷不再给出必然失败的入口。
+- **回归测试**：新增 `test_section_restart.py`，覆盖大题重编号、年份题号、裸题号和漏号块；后端 3,490 项、前端 803 项通过。
+
+## 3.3.11
+
+**MinerU 上传中断后可接回原批次继续切题，单题原图补切与选项数核对；修复 3.3.10 带图题下载成功后因 `img_caption` 整卷失败，以及统计题行首小数被误判成新题号。**
+
+- 说明：[3.3.11 更新说明](docs/release-notes-v3.3.11.md)
+
+- **MinerU 中断续接**：`core/mineru.py` 在上传成功后写入 `mineru_batch.json`（批次号、原文件 SHA-256、账号摘要，不存 Token）；中断后优先轮询原批次，只有原文件与账号都匹配才复用。批次不存在/无权限/下载地址失效（`-60012` / `-60013` / HTTP 404 / 410）时删除检查点，下一次可重新提交；已有有效 `mineru_result.zip` 时直接复用并清理遗留检查点。
+- **单题原图补切**：单张图片已有多张题卡时，“继续补切原图”只补 MinerU 单题范围与差分旁证，不重新识读、不改已保存题面；题号不完全对上的题仍可手工调整范围。
+- **选项数与差分**：识读新增【选项数】，纯图选项也计数；题卡少读/多读时明确提示；编辑器按数量展开 A–H 并标注“未识读”。`cm` / `m` 等单位前缀差异整段报出；行首 `50.03` 不再被当成第 50 题的题号。
+- **带图题解析修复（3.3.10 回归）**：MinerU 内容块带 `img_caption` 时不再把未知字段传给 `Block`，下载成功后不会整卷退手工。
+- **回归测试**：补充中断批次失效清理、有效缓存清检查点、真实样式选项数、长度单位差分、测量数据题号与带图题块入库测试；后端 3,477 项、前端 803 项通过。
+
+
+## 3.3.10
+
+**实现题干配图原卷级 1:1 排版还原（同行底对齐、段间插图、框外图注、左文右图与防吞字裁图）、组卷本卷临时排版微调，以及配图编辑极简顶栏与全键盘工作流（响应 #58）。**
+
+- 说明：[3.3.10 更新说明](docs/release-notes-v3.3.10.md)
+
+- **题干配图原卷级自动版面与全链路对齐**：新增 `backend/core/figure_layout_infer.py`，基于几何坐标自动聚类同行图组（`row_group`）、推断段间插图 `anchor`（带公式防截断与左文右图 `layout: "right" / "left"` 自动保留）、绑定严格框外子图标签 `caption`（`甲乙丙丁`、`图1~图10`、`图(a)`、`图Ⅰ`）并设置上下双向裁图防吞字护栏（`min_top_y` / `max_bottom_y`）；`anchor` / `row_group` / `layout` 豁免于 `content_hash`，改动自动就地同步不生成冗余版本；`qb-render.js`、`exam-layout.js`、`workbench-*`、`library_pdf.py`、`library_clipboard.py` 与 `library_export.py`（单行原子 `cantSplit` 无跨页孤行表）全链路 1:1 同步。
+- **组卷本卷临时排版微调**：扩展 `library_drafts.py` 与前后端同构 `apply_figure_layout_overrides` / `applyFigureLayoutOverrides`，正式题库 A4 侧栏（`library.html` / `library.js`）与 Eagle 组卷「调整」浮窗（`eagle-print-preview.js`）支持单题临时切换「插图位置 + 多图排布（默认 / 同行一行 / 自然折行）+ 恢复原样」，仅作用于当前草稿且 Word / PDF 导出完全一致。
+- **配图弹窗极简顶栏与全键盘闭环（#58）**：精简 `index.html` / `styles.css` 顶栏工具条与上下文条，将快填预设收纳为「快填 ▾」菜单并隐藏冗余多行快捷键条为右上角浮层按钮；`app.js` 新增框下实时小字徽章、方向键空间选框、`Enter`/`/`/`F2` 进小字框、`Esc` 仅回滚小字不关窗、`Tab` 连环打标、`M` 原地改归属、`Shift` 移框、`Ctrl` / `Ctrl+Shift` 四边独立缩放、同行组联动换位与 `figures` 模式完整撤销重做栈。
+- **连接测试与社区端同步**：`library_ai_settings.py` 与 `reader_test.py` 增强合成连接测试答复校验，同步更新 `community/web` 样式与题包浏览体验。
+- **回归测试**：新增 `backend/core/test_figure_layout_infer.py`、`frontend/test_stem_figure_layout.js` 与 `frontend/test_figure_keyboard_workflow.js`。
+
+
+## 3.3.9
+
+**修复部分 Windows 电脑缺少 WebView2 运行环境或本地存储异常时，题库界面一直停在「正在载入试题数据...」且点击「设置」无反应的问题。**
+
+- 说明：[3.3.9 更新说明](docs/release-notes-v3.3.9.md)
+
+- **启动器 WebView2 环境检测与安全回退**：`app_window.py` 新增 `_webview2_availability()` 与 `_run_fallback_browser_window()`，启动窗口前核验 `.NET Framework >= 4.6.2` 及 Edge WebView2 Runtime `>= 86.0.622.0`，避免 `pywebview` 静默降级到 IE11（MSHTML）导致现代前端脚本全部无法解析；缺失 WebView2 时优先改用本机 Edge / Chrome `--app=` 独立窗口并保持双击图标焦点唤起，两者均缺失时明确弹窗提示安装并尝试默认浏览器打开。
+- **题库工作台初始化加固**：`frontend/eagle/workbench.js` 为剩余顶层 `localStorage` 读写补齐 `try/catch`，兼容 `document.readyState !== 'loading'` 时直接执行 `init()`，并为 `init()` 增加异常兜底提示与一键刷新。
+- **纯 ES5 启动看门狗与设置回退**：`frontend/eagle/index.html` 增加 ES5 早期错误采集与 4.5s 启动看门狗，即使被手动在 IE11 / 旧版内核中打开或主脚本未能载入，也会将「正在载入试题数据...」与「正在载入题库文件夹树...」替换为明确诊断提示与刷新按钮，并为缺失主脚本时的设置按钮提供原因提示。
+- **回归测试**：新增 `frontend/test_eagle_boot_resilience.js`，并在 `test_app_window.py` 新增 `WebView2FallbackTests`。
+
+
+## 3.3.8
+
+**新增题库单题相似题查找与多维骨架匹配、修复人工改标误令 AI 标签建议整批失效、固定题卡「查看解析 / 收起解析」按钮位置并打磨三点更多菜单交互。**
+
+- 说明：[3.3.8 更新说明](docs/release-notes-v3.3.8.md)
+
+- **单题相似题查找与多维骨架匹配**：`library_similarity.py` 新增 `find_similar_for_publication()`、`similar_questions_view`（`GET /api/library/<publication_id>/similar`）以及题干前缀清洗、数学原子抽取与候选骨架扩展召回；`eagle/index.html`、`eagle/workbench.js`、`eagle/workbench.css` 新增「查找相似题」弹窗（支持返回前 10 / 20 / 30 题），可直接在弹窗中定位原题、加入试题篮、绑定同源变式或合并去重。
+- **AI 标签建议防误失效与局部过期**：`library_tagging.py` 新增 `_sync_active_suggestion_revisions()` 与 `StaleTagSuggestionError.partial_kind`，联动 `library_assistant.py`、`library_browse.py`、`library_jobs.py`，人工增删改或合并题目标签时同步推进在途/待核对建议的 `assignment_revision`，避免整批误判失效；任务落库时回写当前标签修订号；前端采纳遇 `partial_stale` / `stale` 时刷新题卡并提示具体失效原因。
+- **题卡解析按钮锚定与三点菜单交互**：`eagle/workbench.js` 与 `eagle/workbench.css` 将题卡操作与标签栏（`.qc-card-footer`）移至展开解析区（`#analysis_box_`）上方并同步 `aria-expanded`，点击「查看解析 / 收起解析」时按钮位置保持原地不动；题卡与紧凑行「更多操作」改用精致 SVG 三圆点（`.eagle-card-more-btn`），菜单支持按弹出方向原地微弹动画、再次点击同按钮收起、`Esc` 收起以及滚动/缩放自动收起。
+- **回归测试**：新增 `frontend/test_eagle_analysis_toggle_anchor.js`、`frontend/test_eagle_more_button_and_menu_ux.js`，并扩充 `test_library_similarity.py`、`test_library_tagging.py`、`test_eagle_dedup_and_variants.js` 与 `test_eagle_tag_suggest.js`。
+
+
+## 3.3.7
+
+**补齐截图后台补图连续计时与 MinerU 实时阶段、升级配图冲突分级策略、修复 OneNote 盲按缩放并支持自动全屏与恢复「复制题目 ID」，以及修复题库工作台缩放下三点/右键菜单偏移裁切。**
+
+- 说明：[3.3.7 更新说明](docs/release-notes-v3.3.7.md)
+
+- **截图后台连续计时与 MinerU 实时状态**：`pipeline.py`（`_MineruAhead._run`）与 `figure_jobs.py`（`_run_mineru_followup`）补传 `on_state` 写入并清理 `mineru_state.json`；`views.py` 新增 `background_processing`（有活跃补图/切框时绕过 304 缓存）并在 `vision_direct` 读题阶段透出 `vision_direct_followup`；`app.js` / `styles.css` 改用 4 步并行阶段条（`排队 → AI 读题 → MinerU 抠图 → 待审核`），文字出完后顶部持续每秒走表直到后台全部完成，同步区分侧栏摘要、`QBNotify` 提示与全屏横条。
+- **配图冲突分级策略（`FIGURE_REVIEW_POLICY_VERSION = 16`）**：`figure_policy.py` 扩充仅在已挂图且无主提示词时兜底生效的 `_BOUND_VISUAL_CUE`（覆盖阴影/涂色/彩色面积、数图形、网格/点阵/七巧板/钟面/三视图/展开图/数轴上）；新增 `is_verified_single_image_printed()`，单题截图（`single_image` + `mineru_parallel`）经墨迹初筛与结论直接确认为 `printed`/`mixed` 时解除 `conflict` 硬拦并保留黄卡提示；多题卷与存疑/手写/无审计配图继续硬拦；`app.js` 对无“如图”已挂图待确认卡改用温和标题「请确认配图是否属于本题」。
+- **OneNote 缩放、全屏与复制题目 ID**：`onenote_bridge.ps1` 移除 `Set-OneNoteZoomByKeyboard` 盲按快捷键以保留用户缩放比例；新增 `Find-OneNoteComWindow` / `Enable-OneNoteFullPageView` / `Enable-OneNoteFullScreen` 在打开时默认最大化并幂等进入原生 `FullPageView` 整页视图（不盲发 `F11`），覆盖 `navigate`、`navigateFirst` 与 `ensure_window`；`library_onenote.py` 在顶部链接行恢复 `复制题目 ID`（`tiyouju://copy/<id>`，点击不抢焦点，标题保持 `第 N 题`）。
+- **Eagle 工作台缩放下浮层定位修复**：`workbench-render.js` 新增 `getEagleViewportZoomScale(el)` 修复 `positionEagleContextMenu` 与悬停提示在 CSS `zoom` 下的二次放大偏移并支持点击 `···` 按钮右对齐锚定；同步修复 `workbench.js` 的 `openOneNoteHistory` 弹窗与 `workbench-utils.js` 的 `orientEagleMenuFlyout` 缩放宽度判定。
+- **回归测试**：新增 `frontend/test_eagle_context_menu_zoom.js`，并扩充 `test_stress_regressions.py`、`tests.py`、`test_processing_progress.js`、`test_library_onenote.py`、`test_onenote_attempt_bridge.py` 与 `test_onenote_copy_question_id.js`。
+
+
+## 3.3.6
+
+**修复单图多题直读补图与 A3 双栏挂图、暗底/彩色截图误裁、并发上传 SQLite 锁死锁、KaTeX 平行符号公式隐身及审核页放大镜残留。**
+
+- 说明：[3.3.6 更新说明](docs/release-notes-v3.3.6.md)
+
+- **单图直读、多题拆分与 A3 双栏挂图**：`pipeline.py` 新增 `_attach_split_figures()`、`_question_expects_parallel_figure()`、`_sort_boxes_reading_order()` 与 `_assign_split_card_slots()`，为单图多题直读按卡唯一挂接第 0 页 MinerU 抠图并整卷复用暗色 UI/两阶段手写过滤，单/多题路径均支持 4 图选择题自动映射 `A/B/C/D` 槽位；补齐 `FLAG_PARALLEL_FIGURE_PENDING` 轮询衔接与 `ahead` 线程在视觉拆分期间完成的竞态处理；新增 `_split_single_two_column_item()` 与 `_is_unsplit_column_panel()` 防止 A3 双栏被横切或未拆分整栏题卡抢图；`readers.py` 新增 `UNBOXED_FIGURE_RULES` / `has_candidate_boxes` 与 `_unboxed_missing_figure()` 对齐无框提示词，扩展 `_PARALLEL_FIGURE_VISUAL_CUE` 并优化截图状态栏裁剪。
+- **暗底/低对比度图保护**：`photos.py` 的 `find_page_quad()` 新增亮度与内外对比度守卫防止误做透视裁剪；`imaging.py` 优化 `is_dark_ui_box()` 保留黑板/深色模式清晰数学配图同时继续过滤纯黑边与细长状态栏；`readers.py` 墨迹分类明确暗底数学图为 `印刷`。
+- **并发上传 SQLite 写重试**：新增 `backend/core/db_retry.py`（`is_sqlite_lock_error()`、`run_sqlite_write()` 抖动指数退避），覆盖 `intake.py`、`views.py`、`pipeline.py` 与 `figure_jobs.py` 写事务，且 `prepare_auto()` 不再吞掉 `OperationalError` 误降级手工模式。
+- **KaTeX `\parallel` / `\nparallel` 渲染修复**：`qb-render.js`、`eagle/workbench.js`、`eagle-filter-bar.js`、`library_export.py` 改用 `\mkern5mu/\mkern-6mu/\mkern5mu` 系列宏，规避 HTML5 `innerHTML` 解析 `<mo><mspace/>` 吞掉 `.katex-html` 导致整段公式隐身（`width: 0`）。
+- **审核页放大镜残留修复**：`frontend/app.js` 跟踪 `lensTarget` 并在页面/弹窗/筛选切换、卡片重渲染替换及滚动/滚轮/失焦/移出/`Escape` 等事件中统一 `hideLens()`；`frontend/styles.css` 为 `.lens` 补充 `visibility` 切换。
+- **新增回归测试**：新增 `test_stress_regressions.py`、`test_lens_dismiss.js`、`test_parallel_katex_render.js`，并扩充 `test_photos.py`、`test_figure_ink_classification.py`、`test_background_figure_refresh.js`。
+
+
+## 3.3.5
+
+**修复应用内自动更新遭遇 123 云盘跳转报错「更新地址不是 tiyouju.com。」、重制全端透明圆角图标消除桌面白边，并完善发版流水线 UTF-8 输出与镜像预热。**
+
+- 说明：[3.3.5 更新说明](docs/release-notes-v3.3.5.md)
+
+- **应用内更新与官网分流兼容**：`website/lib/pan123.mjs` 与 `website/worker.js` 对客户端更新器请求（`User-Agent: tiyouju-update`，未显式指定 `?source=cn` 时）保留在同源 `tiyouju.com` Cloudflare R2 直吐，彻底解决国内用户点击软件内「下载并安装」因 302 跳往 `123clouddisk.cn` 触发「更新地址不是 tiyouju.com。」的问题（浏览器正常下载与 `?source=cn` 仍走 123 云盘直链 302 加速）；`app_update.py` 的 `INSTALLER_URL` 显式附带 `?source=r2` 固定走同源 R2 并发分段下载。
+- **桌面与全端图标去白边**：重制 `assets/app-icon.png`（`256×256` RGBA）、`assets/app.ico`（16–256 全 7 档透明圆角帧）、`frontend/app-icon-256.png`、`frontend/favicon.png`、`website/public/assets/app-icon.png`、`community/web/public/app-icon.png`、`skills/tiyouju/assets/logo.png` 及分享封面 `og-cover.png`，清除四个圆角外的不透明白色三角与抗锯齿白边；在 `test_app_window.py` 新增四角透明像素回归检查。
+- **发版流水线修复**：为 `packaging/upload-123pan.py` 强制启用 UTF-8 标准输出/错误重配置并设置 `PYTHONUTF8`/`PYTHONIOENCODING`，移除 `.github/workflows/release.yml` 镜像预热的无效 `-OutFile $null` 参数。
+
+
+## 3.3.4
+
+**查重倒排索引与全库扫描修复提速、目录树与图片处理轻量化、全仓 Ruff 格式修复，以及官网手写过滤描述修正。**
+
+- 说明：[3.3.4 更新说明](docs/release-notes-v3.3.4.md)
+
+- **查重召回修复与增量索引**：`library_similarity.py` 按去重骨架建立三元组倒排索引并保留 `inv.exact`/`inv.skel_exacts`，消除多份完全相同副本对 40 条候选名额的挤占；`scan_library_clusters()` 使用无序骨架对 `seen_skel_pairs` 去重并按连通分量构图，解决单向候选取舍漏判与同骨架大批量变式退化；`_indexed_library()` 热校验与 `scan_library_clusters()` 改用 `json_extract` 避免加载/解析无关 `extras`/`content` 胖 JSON，并在索引变更时仅增量拉取缺失条目。
+- **目录树、部分索引与图片处理**：`library_folders.py` 仅提取教材 `content.section`、消除 `folder_question_ids()` 重复查询并加入环路安全的子树计数缓存；`library_tag_groups.py` 预取分组标签；`models.py`/`0038_pending_reread_index.py` 新增 `question_pending_reread` 条件索引；`imaging.py` 减少单段拼接拷贝与行扫描开销。
+- **工程门禁与官网修正**：统一修复 524 个 Python 文件的 Ruff 格式并通过全部静态检查；修正 `test_v1103_speed` 跨测试索引缓存隔离；同步更新 `website/public/index.html` 的纯手写草稿过滤文案。
+- 回归：`ruff check`/`ruff format --check`/`mypy`/`eslint` 零错误，后端全量 **3,429 项**、桌面与打包 **208 项**、前端 **766 项**、官网 **13 项**与社区 **60 项**及构建全部通过。
+
+
 ## 3.3.3
 
 **单图重读恢复异步 MinerU 补图与刷新按钮、配图裁剪自适应外扩与人工所见即所得、审核页题型选择器升级，以及 123 云盘直链加速与发版自动同步。**

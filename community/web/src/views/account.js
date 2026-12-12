@@ -246,19 +246,27 @@ export async function meView() {
     )
     .join("");
   setView(`
-    <div class="mb-5 flex flex-wrap items-center justify-between gap-3">
+    <div class="mb-4 flex flex-wrap items-center justify-between gap-3 sm:mb-5">
       <div>
-        <h1 class="editorial-title text-2xl font-bold text-[#142638]">题包与收藏</h1>
+        <h1 class="editorial-title text-xl font-bold text-[#142638] sm:text-2xl">题包与收藏</h1>
         <p class="mt-0.5 text-xs text-slate-500">管理我发布的题包、核对付款通知、查看收藏和关注的老师</p>
       </div>
-      <div class="flex flex-wrap gap-2">
-        <a class="btn btn-soft" href="#/u/${encodeURIComponent(state.user.username)}">我的教研室</a>
-        <a class="btn" href="#/settings">账号设置</a>
+      <div class="flex w-full gap-2 sm:w-auto">
+        <a class="btn btn-soft flex-1 sm:flex-none" href="#/u/${encodeURIComponent(state.user.username)}">我的教研室</a>
+        <a class="btn flex-1 sm:flex-none" href="#/settings">账号设置</a>
       </div>
+    </div>
+    <div class="h-scroll-rail mb-4 md:hidden" aria-label="快捷跳转">
+      <button type="button" class="pill-filter" data-scroll-to="me-packs">已发布 (${data.packs.length})</button>
+      <button type="button" class="pill-filter ${pendingCount ? "is-active" : ""}" data-scroll-to="sales">付款通知${pendingCount ? ` (${pendingCount})` : ""}</button>
+      <button type="button" class="pill-filter" data-scroll-to="me-bookmarks">★ 收藏 (${bookmarks.length})</button>
+      <button type="button" class="pill-filter" data-scroll-to="me-following">关注 (${following.length})</button>
+      <button type="button" class="pill-filter" data-scroll-to="me-owned">已购 (${data.owned.length})</button>
+      <button type="button" class="pill-filter" data-scroll-to="payment">收款与兑换</button>
     </div>
     <div class="grid gap-5 md:grid-cols-[1fr_320px]">
       <div class="min-w-0 space-y-5">
-        <section class="card p-4 sm:p-5">
+        <section class="card p-4 sm:p-5" id="me-packs">
           <div class="flex flex-wrap items-center justify-between gap-2"><h2 class="font-semibold text-[#142638]">我发布的资源</h2>
             <a href="#/upload" class="btn btn-primary btn-sm">发布题包</a></div>
           ${
@@ -274,21 +282,21 @@ export async function meView() {
           <p class="mt-1 text-xs text-slate-500">买家付款后点了「我已付款」。先在你的微信 / 支付宝里核对到账，再点开通；没收到就点「没收到」并写原因。绑定邮箱后会自动收到新付款邮件提醒。</p>
           ${incomingHtml(requests.incoming)}
         </section>
-        <section class="card p-4 sm:p-5">
+        <section class="card p-4 sm:p-5" id="me-bookmarks">
           <div class="flex items-center justify-between gap-2">
             <h2 class="font-semibold text-[#142638]">★ 我的收藏 <span class="text-xs font-normal text-slate-400">${bookmarks.length}</span></h2>
             ${bookmarks.length ? '<a href="#/?bookmarked=1" class="text-xs text-[#0e786f] hover:underline">在发现页浏览 →</a>' : ""}
           </div>
           ${bookmarkRows ? `<ul class="mt-2 text-sm">${bookmarkRows}</ul>` : '<p class="mt-3 text-sm text-slate-400">还没有收藏题包或好题。</p>'}
         </section>
-        <section class="card p-4 sm:p-5">
+        <section class="card p-4 sm:p-5" id="me-following">
           <div class="flex items-center justify-between gap-2">
             <h2 class="font-semibold text-[#142638]">我关注的老师 <span class="text-xs font-normal text-slate-400">${following.length}</span></h2>
             ${following.length ? '<a href="#/?following=1" class="text-xs text-[#0e786f] hover:underline">看 TA 们的动态 →</a>' : ""}
           </div>
           ${followingRows ? `<ul class="mt-2 text-sm">${followingRows}</ul>` : '<p class="mt-3 text-sm text-slate-400">还没有关注其他老师，在任意教研室主页点「+ 关注老师」即可订阅上新。</p>'}
         </section>
-        <section class="card p-4 sm:p-5">
+        <section class="card p-4 sm:p-5" id="me-owned">
           <h2 class="font-semibold text-[#142638]">我购买的题包</h2>
           ${owned ? `<ul class="mt-2 text-sm">${owned}</ul>` : '<p class="mt-3 text-sm text-slate-400">还没有购买过付费题包。</p>'}
         </section>
@@ -306,6 +314,11 @@ export async function meView() {
         </section>
       </aside>
     </div>`);
+  document.querySelectorAll("[data-scroll-to]").forEach((btn) => {
+    btn.addEventListener("click", () => {
+      document.getElementById(btn.dataset.scrollTo)?.scrollIntoView({ behavior: "smooth", block: "start" });
+    });
+  });
   bindRedeemForm(document.getElementById("redeemForm"));
   bindSales();
   bindPayment();
@@ -486,21 +499,21 @@ export async function userView(username) {
             ${specialty ? `<div class="mt-2.5 flex flex-wrap gap-1.5">${specialty}</div>` : ""}
           </div>
         </div>
-        <div class="flex shrink-0 items-center gap-2">
+        <div class="flex w-full shrink-0 items-center gap-2 sm:w-auto">
           ${
             viewer.is_self
-              ? '<a href="#/settings" class="btn btn-sm">编辑教研室资料</a><a href="#/upload" class="btn btn-primary btn-sm">发布资源</a>'
-              : `<button type="button" class="btn ${viewer.following ? "btn-soft" : "btn-primary"}" id="studioFollowBtn">${viewer.following ? "已关注" : "+ 关注老师"}</button>`
+              ? '<a href="#/settings" class="btn btn-sm flex-1 sm:flex-none">编辑教研室资料</a><a href="#/upload" class="btn btn-primary btn-sm flex-1 sm:flex-none">发布资源</a>'
+              : `<button type="button" class="btn w-full sm:w-auto ${viewer.following ? "btn-soft" : "btn-primary"}" id="studioFollowBtn">${viewer.following ? "已关注" : "+ 关注老师"}</button>`
           }
         </div>
       </div>
 
-      <dl class="mt-5 grid grid-cols-2 gap-3 border-t border-slate-200/70 pt-4 text-xs sm:grid-cols-5">
+      <dl class="mt-4 grid grid-cols-2 gap-3 border-t border-slate-200/70 pt-4 text-xs sm:mt-5 sm:grid-cols-5">
         <div><dt class="text-slate-400">精选专题</dt><dd class="mt-0.5 text-base font-bold text-[#142638] tabular-nums">${stats.pack_count || 0}</dd></div>
         <div><dt class="text-slate-400">好题板书</dt><dd class="mt-0.5 text-base font-bold text-[#142638] tabular-nums">${stats.single_count || 0}</dd></div>
         <div><dt class="text-slate-400">累计导入</dt><dd class="mt-0.5 text-base font-bold text-[#142638] tabular-nums">${stats.total_downloads || 0}</dd></div>
         <div><dt class="text-slate-400">关注老师</dt><dd class="mt-0.5 text-base font-bold text-[#142638] tabular-nums" id="studioFollowerCount">${stats.follower_count || 0}</dd></div>
-        <div><dt class="text-slate-400">开通口碑</dt><dd class="mt-0.5 text-sm font-semibold text-[#0e786f] tabular-nums">${
+        <div class="col-span-2 sm:col-span-1"><dt class="text-slate-400">开通口碑</dt><dd class="mt-0.5 text-sm font-semibold text-[#0e786f] tabular-nums">${
           stats.granted_count > 0
             ? `${stats.granted_count} 次${stats.avg_grant_minutes ? ` · ${formatResponseMinutes(stats.avg_grant_minutes)}` : ""}`
             : "免费共享为主"

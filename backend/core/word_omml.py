@@ -169,6 +169,36 @@ _FUNCTIONS = (
     "lcm",
 )
 _FUNC_RE = re.compile(r"(?<!\\)\b(" + "|".join(_FUNCTIONS) + r")\b")
+_SCRIPT_ATOM_RE = re.compile(r"(\\(?:[A-Za-z]+)|[A-Za-z\u0370-\u03ff0-9])$")
+
+
+def _script_base(base: str) -> str:
+    """Attach a script to the last atom of a Word math base.
+
+    Word often stores ``f(x) e`` as the base of ``e^{-...}`` and ``) r`` as
+    the base of ``r^2``.  Wrapping the whole base changes the meaning to
+    ``(f(x)e)^{-...}`` or ``) r)^2``.  Balanced groups and function names
+    stay whole; otherwise the script follows the trailing variable.
+    """
+    base = base.strip()
+    if not base:
+        return base
+    if base.startswith("\\") or len(base) == 1:
+        return base
+    if base.lstrip("\\") in _FUNCTIONS:
+        return base
+    if base.endswith((")", "]", "}")):
+        return f"{{{base}}}"
+    match = _SCRIPT_ATOM_RE.search(base)
+    if match is None:
+        return f"{{{base}}}"
+    atom = match.group(1)
+    prefix = base[: match.start()].rstrip()
+    if not prefix:
+        return atom
+    separator = "" if prefix.endswith((" ", "(", "[", "{", "+", "-", "=", ",", "·", "/")) else " "
+    return f"{prefix}{separator}{atom}"
+
 
 _NARY_MAP = {
     "∑": r"\sum",
@@ -442,18 +472,18 @@ def _convert_node(element: Any, warnings: list[str], *, in_eqarr: bool = False) 
     if tag == "sSup":
         base = _convert_children(_child_by_name(element, "e"), warnings).strip()
         sup = _convert_children(_child_by_name(element, "sup"), warnings).strip()
-        base_wrapped = f"{{{base}}}" if len(base) > 1 and not base.startswith("\\") else base
+        base_wrapped = _script_base(base)
         return f"{base_wrapped}^{{{sup}}}" if sup else base
     if tag == "sSub":
         base = _convert_children(_child_by_name(element, "e"), warnings).strip()
         sub = _convert_children(_child_by_name(element, "sub"), warnings).strip()
-        base_wrapped = f"{{{base}}}" if len(base) > 1 and not base.startswith("\\") else base
+        base_wrapped = _script_base(base)
         return f"{base_wrapped}_{{{sub}}}" if sub else base
     if tag == "sSubSup":
         base = _convert_children(_child_by_name(element, "e"), warnings).strip()
         sub = _convert_children(_child_by_name(element, "sub"), warnings).strip()
         sup = _convert_children(_child_by_name(element, "sup"), warnings).strip()
-        base_wrapped = f"{{{base}}}" if len(base) > 1 and not base.startswith("\\") else base
+        base_wrapped = _script_base(base)
         return f"{base_wrapped}_{{{sub}}}^{{{sup}}}"
     if tag == "sPre":
         sub = _convert_children(_child_by_name(element, "sub"), warnings).strip()

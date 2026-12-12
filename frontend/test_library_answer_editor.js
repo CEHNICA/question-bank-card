@@ -7,6 +7,9 @@ const fs = require("node:fs"); const vm = require("node:vm"); const path = requi
 // 100vw 会再乘一次 zoom —— 125% 时对话框宽 1.25 个屏幕，保存按钮和右侧预览直接出屏。
 // 铺满视口必须用 inset:0 + auto，不能回到 100vw/100dvh。
 const editorShellCss = fs.readFileSync(path.join(__dirname, "question-editor.css"), "utf8");
+const unifiedEditorJs = fs.readFileSync(path.join(__dirname, "library-unified-editor.js"), "utf8");
+assert.match(unifiedEditorJs, /testApi: \(\) => post\("\/api\/settings\/library-ai\/test"/,
+  "统一编辑器里的 API 测试必须走 JSON POST，不能把对象直接塞给 fetch");
 const editorShellRule = (editorShellCss.match(/dialog\.qb-editor-shell\s*\{[^}]*\}/) || [""])[0];
 assert.ok(editorShellRule, "应能取到 dialog.qb-editor-shell 的铺满规则");
 assert.match(editorShellRule, /inset:\s*0;/, "编辑工作台要铺满视口");
@@ -52,7 +55,7 @@ const root = { LibrarySolutions: require("./library-solutions.js"), QBControlWor
   navigator: { clipboard: { writeText: async value => clipboardWrites.push(value) } },
   fetch: async (url, opts = {}) => {
     requests.push({ url, opts }); let body;
-    if (url === "/api/settings/library-ai") { assert(!opts.method, "The answer editor must never alter shared model/tag settings"); const configured = apiConfigured; if (settingsGate) await settingsGate; body = { mode: "assistant", configured, api_ready: configured, features: { knowledge_tags: false, ai_answer: false } }; }
+    if (url === "/api/settings/library-ai") { assert(!opts.method || opts.method === "GET", "The answer editor must never alter shared model/tag settings"); const configured = apiConfigured; if (settingsGate) await settingsGate; body = { mode: "assistant", configured, api_ready: configured, features: { knowledge_tags: false, ai_answer: false } }; }
     else if (opts.method === "POST" && url === "/api/library/jobs") { const payload = JSON.parse(opts.body); assert.deepEqual(payload.ids, ["pub-1"]); assert.equal(payload.solution_scope, true); assert.equal(payload.executor, "api"); assert(apiConfigured, "No job without a configured API"); jobResult = { id: `job-${++jobNumber}`, publication_id: "pub-1", executor: "api", status: jobMode === "done" ? "done" : jobMode === "api_running" ? "running" : "queued", ...(jobMode === "done" ? { result: { answer: "AI结果", analysis: "AI详细步骤" } } : {}) }; body = { queued: 1, executor: "api", jobs: [jobResult] }; }
     else if (opts.method === "POST" && url === "/api/library/jobs/cancel") { const payload = JSON.parse(opts.body); assert.deepEqual(payload.ids, [jobResult.id]); assert.equal(payload.solution_scope, true); jobResult = { ...jobResult, status: "failed", terminal_reason: "cancelled", cancelled: true }; body = { jobs: [jobResult], cancelled: 1 }; }
     else if (url.startsWith("/api/library/jobs?")) { body = { jobs: jobResult ? [jobResult] : [], assistant_handoff: { text: handoffText, publication_ids: ["pub-1"] } }; if (pollGate) await pollGate; }
@@ -436,6 +439,7 @@ const settle = async () => { for (let index = 0; index < 10; index++) await Prom
  * 统一编辑工作台（allowQuestionEdit: true -> LibraryUnifiedEditor）行为回归测试
  */
 async function runUnifiedWorkbenchTests() {
+  apiConfigured = true;
   const mkClassList = (el) => ({
     _set() {
       return new Set(String(el.className || "").split(/\s+/).filter(Boolean));
@@ -640,6 +644,17 @@ async function runUnifiedWorkbenchTests() {
       if (url === "/api/papers/doc-u1") {
         return { ok: true, json: async () => ({ paper: { pages: [{ page_idx: 0 }, { page_idx: 1 }] } }) };
       }
+      if (url === "/api/settings/library-ai") {
+        return {
+          ok: true,
+          json: async () => ({
+            mode: "assistant",
+            configured: apiConfigured,
+            api_ready: apiConfigured,
+            features: { knowledge_tags: false, ai_answer: false }
+          })
+        };
+      }
       if (url === "/api/library/pub-u1/recrop" && opts.method === "POST") {
         const { action, regions } = JSON.parse(opts.body);
         if (action === "ocr_preview") {
@@ -780,6 +795,7 @@ async function runUnifiedWorkbenchTests() {
   };
   const uCtx = {
     window: uRoot, document: uDoc, fetch: uRoot.fetch, AbortController, FormData, Event: MockEvent,
+    console,
     requestAnimationFrame: (cb) => setTimeout(cb, 0), cancelAnimationFrame: clearTimeout, setTimeout, clearTimeout
   };
   vm.createContext(uCtx);

@@ -8,7 +8,7 @@ from unittest import mock
 
 from django.test import SimpleTestCase
 
-from . import mineru, provider_catalog
+from . import account_pool, mineru, provider_catalog
 from .test_resilience import _ApiSession
 
 
@@ -67,6 +67,81 @@ class MineruContractTests(SimpleTestCase):
         self.assertEqual(calls[0].kwargs["headers"]["Authorization"], "Bearer PRIVATE_TOKEN")
         session.put.assert_called_once()
         self.assertNotIn("headers", session.put.call_args.kwargs)
+        download.assert_called_once()
+
+    def test_resume_polls_saved_batch_after_interruption_without_a_second_upload(self):
+        checkpoint = self.folder / mineru.MINERU_BATCH_FILE
+        interrupted = self.session([self.submission()])
+        resumed = self.session([self.done()])
+
+        first_request = interrupted.request
+
+        def interrupt_after_upload(method, url, **kwargs):
+            if method == "GET":
+                raise mineru.MineruError("模拟中断", stage="查询解析结果")
+            return first_request(method, url, **kwargs)
+
+        interrupted.request = mock.Mock(side_effect=interrupt_after_upload)
+        env = {"MINERU_TOKENS_JSON": '["PRIVATE_TOKEN"]'}
+        self.addCleanup(account_pool.reset_account_pools)
+        with (
+            mock.patch.dict("os.environ", env),
+            mock.patch.object(mineru.requests, "Session", side_effect=[interrupted, resumed]),
+            mock.patch.object(mineru, "_download_zip") as download,
+        ):
+            with self.assertRaisesRegex(mineru.MineruError, "模拟中断"):
+                mineru.request_extract_file_from_pool(self.source, self.target, 1, checkpoint=checkpoint)
+            self.assertNotIn("PRIVATE_TOKEN", checkpoint.read_text(encoding="utf-8"))
+            account_pool.reset_account_pools()
+            self.assertEqual(
+                mineru.request_extract_file_from_pool(self.source, self.target, 1, checkpoint=checkpoint), self.target
+            )
+        interrupted.put.assert_called_once()
+        resumed.put.assert_not_called()
+        resumed.request.assert_called_once()
+        self.assertEqual(
+            resumed.request.call_args.args[:2], ("GET", "https://mineru.net/api/v4/extract-results/batch/test-batch")
+        )
+        download.assert_called_once()
+
+    def test_dead_saved_batch_is_forgotten_so_the_next_attempt_can_upload_again(self):
+        checkpoint = self.folder / mineru.MINERU_BATCH_FILE
+        interrupted = self.session([self.submission()])
+        dead = self.session([{"code": -60012, "text": "task not found"}])
+        fresh = self.session([self.submission(batch_id="fresh-batch"), self.done()])
+
+        first_request = interrupted.request
+
+        def interrupt_after_upload(method, url, **kwargs):
+            if method == "GET":
+                raise mineru.MineruError("模拟中断", stage="查询解析结果")
+            return first_request(method, url, **kwargs)
+
+        interrupted.request = mock.Mock(side_effect=interrupt_after_upload)
+        env = {"MINERU_TOKENS_JSON": '["PRIVATE_TOKEN"]'}
+        self.addCleanup(account_pool.reset_account_pools)
+        with (
+            mock.patch.dict("os.environ", env),
+            mock.patch.object(mineru.requests, "Session", side_effect=[interrupted, dead, fresh]),
+            mock.patch.object(mineru, "_download_zip") as download,
+        ):
+            with self.assertRaisesRegex(mineru.MineruError, "模拟中断"):
+                mineru.request_extract_file_from_pool(self.source, self.target, 1, checkpoint=checkpoint)
+            self.assertTrue(checkpoint.is_file())
+            account_pool.reset_account_pools()
+            with self.assertRaisesRegex(mineru.MineruError, "找不到解析任务"):
+                mineru.request_extract_file_from_pool(self.source, self.target, 1, checkpoint=checkpoint)
+            # The dead batch must not be retried again: the next click submits
+            # a fresh copy instead of polling the saved id forever.
+            self.assertFalse(checkpoint.exists())
+            account_pool.reset_account_pools()
+            self.assertEqual(
+                mineru.request_extract_file_from_pool(self.source, self.target, 1, checkpoint=checkpoint), self.target
+            )
+        interrupted.put.assert_called_once()
+        dead.put.assert_not_called()
+        fresh.put.assert_called_once()
+        self.assertEqual([call.args[0] for call in fresh.request.call_args_list], ["POST", "GET"])
         download.assert_called_once()
 
     def test_201_pages_and_invalid_page_counts_are_rejected_before_any_request(self):

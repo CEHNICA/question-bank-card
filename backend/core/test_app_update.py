@@ -103,6 +103,7 @@ class OfficialUpdateTests(SimpleTestCase):
         self.assertIn("悬浮更新弹窗", info["notes"])
         self.assertEqual(info["release_url"], "https://github.com/CEHNICA/question-bank-card/releases/tag/v9.9.9")
         self.assertEqual(app_update._safe_release_url("https://evil.example/payload"), "https://tiyouju.com/")
+        self.assertEqual(urlparse(app_update.INSTALLER_URL).query, "source=r2")
 
     def test_auto_check_can_be_turned_off_and_skips_the_network(self):
         app_update.set_auto_check(False)

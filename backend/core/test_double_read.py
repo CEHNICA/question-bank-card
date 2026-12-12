@@ -170,6 +170,21 @@ class SingleCardTests(IsolatedData, SimpleTestCase):
         self.assertIn("没有配置任何看图读题服务", result["error"])
         chat.assert_not_called()
 
+    def test_single_read_preserves_a_saved_mineru_witness(self):
+        self.snapshot["stem"] = STEM
+        self.snapshot["read_c"] = {
+            "engine": "MinerU",
+            "witness": STEM,
+            "agrees": True,
+            "witness_score": 0.98,
+            "unverified": True,
+        }
+        result, chat, *_ = self.run_card(raw=tagged(STEM))
+        self.assertEqual(chat.call_count, 1)
+        self.assertEqual(result["read_c"]["engine"], "MinerU")
+        self.assertEqual(result["read_c"]["witness"], STEM)
+        self.assertTrue(result["read_c"]["agrees"])
+
     def test_saved_old_switch_cannot_trigger_a_second_read(self):
         features.path().write_text('{"double_read": true}', encoding="utf-8")
         result, chat, arbiter, spot, _ = self.run_card()
@@ -210,6 +225,20 @@ class SingleCardTests(IsolatedData, SimpleTestCase):
         self.assertEqual((chat.call_count, result["text_source"]), (1, "single"))
         self.assertEqual(result["read_b"], {"skipped": "disabled"})
         self.checker_engine.assert_not_called()
+
+    def test_reported_option_count_flags_a_missing_last_option_in_one_read(self):
+        raw = tagged("求计算结果。", options={"A": "1", "B": "2", "C": "3"})
+        result, chat, *_ = self.run_card(raw=raw + "\n【选项数】４个")
+        self.assertEqual(chat.call_count, 1)
+        self.assertEqual(result["read_a"]["option_count"], 4)
+        self.assertIn("AI 判断原图有 4 个选项，题卡有 3 个，请对照原卷核对", result["flags"])
+
+    def test_reported_option_count_includes_a_picture_only_option(self):
+        self.snapshot["candidates"] = [{"label": "1", "seq": 1, "page_idx": 0, "bbox": [50, 80, 100, 120]}]
+        raw = tagged("下列哪个图形符合条件？", options={"A": "甲", "B": "乙", "C": "丙"}, figures="1=D")
+        result, _, *_ = self.run_card(raw=raw + "\n【选项数】4")
+        self.assertEqual(result["figures"][0]["slot"], "D")
+        self.assertFalse(any(flag.startswith("AI 判断原图有") for flag in result["flags"]))
 
 
 class SingleReadingWorkflowTests(IsolatedData, TestCase):

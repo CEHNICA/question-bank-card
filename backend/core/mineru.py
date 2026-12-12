@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import hashlib
 import json
 import logging
 import os
@@ -33,6 +34,7 @@ logger = logging.getLogger(__name__)
 # running with pages done, converting…), written by the worker next to the
 # paper so the page can show whether MinerU is queueing or reading.
 MINERU_STATE_FILE = "mineru_state.json"
+MINERU_BATCH_FILE = "mineru_batch.json"
 STATE_MAX_AGE = 120  # seconds; an older note is from a run that has stopped
 QUEUE_STATES = {"submitted", "waiting-file", "pending"}
 ALIVE_STATES = {"pending", "running", "converting"}
@@ -103,7 +105,7 @@ def read_state(path: Path, *, raw: bool = False) -> dict | None:
 
 ERROR_HINTS = {
     "A0202": "Token 不正确，请在 MinerU API 管理页核对或更换 Token",
-    "A0211": "Token 已过期：请到 mineru.net 的 API 管理页生成新 Token，在“设置 → 服务与密钥”里换上；有效期以管理页为准",
+    "A0211": "Token 已过期，请到 MinerU API 管理页生成新 Token",
     "-500": "请求参数不正确，请检查文件类型与接口设置",
     "-10001": "MinerU 服务暂时异常，请稍后重试",
     "-10002": "请求参数格式不正确，请检查接口设置",
@@ -482,6 +484,8 @@ def request_extract_file(
     on_state: Callable[[dict], None] | None = None,
     restart: Callable[[], bool] | None = None,
     cancel: Callable[[], bool] | None = None,
+    resume_batch: str | None = None,
+    on_submitted: Callable[[str], None] | None = None,
 ) -> Path:
     """解析一个已经满足页数限制的文件。
 
@@ -512,47 +516,51 @@ def request_extract_file(
                 logger.debug("mineru state callback failed", exc_info=True)
 
     with requests.Session() as session:
-        report("uploading")
-        batch, submit_trace_id = _api_json(
-            session,
-            token,
-            "file-urls/batch",
-            {"files": [{"name": source.name}], "model_version": "vlm"},
-            **({"cancel": cancel} if cancel is not None else {}),
-        )
-        _check_cancel(cancel)
-        batch_id = batch.get("batch_id")
-        if (
-            not isinstance(batch_id, str)
-            or not batch_id.strip()
-            or any(character.isspace() or ord(character) < 32 for character in batch_id)
-        ):
-            raise MineruError(
-                "MinerU 申请上传地址返回的批次编号格式不正确，未上传文件",
-                stage="申请上传地址",
-                trace_id=submit_trace_id,
+        batch_id = resume_batch
+        if batch_id is None:
+            report("uploading")
+            batch, submit_trace_id = _api_json(
+                session,
+                token,
+                "file-urls/batch",
+                {"files": [{"name": source.name}], "model_version": "vlm"},
+                **({"cancel": cancel} if cancel is not None else {}),
             )
-        upload_urls = batch.get("file_urls")
-        if not isinstance(upload_urls, list) or len(upload_urls) != 1:
-            raise MineruError(
-                "MinerU 申请上传地址没有返回单个文件所需的上传地址列表，未上传文件",
-                stage="申请上传地址",
-                trace_id=submit_trace_id,
-            )
-        upload_url = _https_url(upload_urls[0], "申请上传地址", trace_id=submit_trace_id)
+            _check_cancel(cancel)
+            batch_id = batch.get("batch_id")
+            if (
+                not isinstance(batch_id, str)
+                or not batch_id.strip()
+                or any(character.isspace() or ord(character) < 32 for character in batch_id)
+            ):
+                raise MineruError(
+                    "MinerU 申请上传地址返回的批次编号格式不正确，未上传文件",
+                    stage="申请上传地址",
+                    trace_id=submit_trace_id,
+                )
+            upload_urls = batch.get("file_urls")
+            if not isinstance(upload_urls, list) or len(upload_urls) != 1:
+                raise MineruError(
+                    "MinerU 申请上传地址没有返回单个文件所需的上传地址列表，未上传文件",
+                    stage="申请上传地址",
+                    trace_id=submit_trace_id,
+                )
+            upload_url = _https_url(upload_urls[0], "申请上传地址", trace_id=submit_trace_id)
 
-        def upload() -> requests.Response:
-            # Reopen the file for every attempt: a retried PUT must send the
-            # whole body again, not the remainder of a half-read stream.
-            with source.open("rb") as stream:
-                return session.put(upload_url, data=stream, timeout=(10, 180))
+            def upload() -> requests.Response:
+                # Reopen the file for every attempt: a retried PUT must send the
+                # whole body again, not the remainder of a half-read stream.
+                with source.open("rb") as stream:
+                    return session.put(upload_url, data=stream, timeout=(10, 180))
 
-        try:
-            response = _with_network_retries(upload, cancel=cancel)
-            if not response.ok:
-                raise MineruError(f"MinerU 文件上传失败（HTTP {response.status_code}）")
-        except requests.RequestException as exc:
-            raise MineruError(f"MinerU 文件上传失败（{type(exc).__name__}）") from None
+            try:
+                response = _with_network_retries(upload, cancel=cancel)
+                if not response.ok:
+                    raise MineruError(f"MinerU 文件上传失败（HTTP {response.status_code}）")
+            except requests.RequestException as exc:
+                raise MineruError(f"MinerU 文件上传失败（{type(exc).__name__}）") from None
+            if on_submitted is not None:
+                on_submitted(batch_id)
         report("submitted")
         started = time.monotonic()
         state = None
@@ -628,6 +636,7 @@ def request_extract_file_from_pool(
     on_state: Callable[[dict], None] | None = None,
     restart: Callable[[], bool] | None = None,
     cancel: Callable[[], bool] | None = None,
+    checkpoint: Path | None = None,
 ) -> Path:
     """Run one complete MinerU task with one leased account.
 
@@ -641,12 +650,61 @@ def request_extract_file_from_pool(
         pool = account_pool("mineru")
     except AccountPoolError as exc:
         raise MineruError(str(exc)) from None
+    source_digest = ""
+    saved_batch = None
+    if checkpoint is not None:
+        with source.open("rb") as stream:
+            source_digest = hashlib.file_digest(stream, "sha256").hexdigest()
+        try:
+            saved = json.loads(checkpoint.read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            saved = None
+        if isinstance(saved, dict) and saved.get("source_sha256") == source_digest:
+            batch_id = saved.get("batch_id")
+            if isinstance(batch_id, str) and re.fullmatch(r"[A-Za-z0-9_-]{1,128}", batch_id):
+                saved_batch = (batch_id, saved.get("account"))
+
+    def account_id(secret: str) -> str:
+        return hashlib.sha256(secret.encode("utf-8")).hexdigest()
+
+    def submitted(batch_id: str, secret: str) -> None:
+        if checkpoint is None:
+            return
+        _check_cancel(cancel)
+        temp = checkpoint.with_suffix(f".{uuid.uuid4().hex}.part")
+        try:
+            temp.write_text(
+                json.dumps({"batch_id": batch_id, "source_sha256": source_digest, "account": account_id(secret)}),
+                encoding="utf-8",
+            )
+            _check_cancel(cancel)
+            temp.replace(checkpoint)
+        except OSError:
+            logger.warning("Could not save the MinerU batch checkpoint")
+        finally:
+            temp.unlink(missing_ok=True)
+
     attempted: set[int] = set()
     last_error: MineruError | None = None
+    resume_slots = {
+        i
+        for i, token in enumerate(mineru_tokens_from_environment())
+        if saved_batch and account_id(token) == saved_batch[1]
+    }
+    if resume_slots:
+        attempted.update(set(range(pool.size)) - resume_slots)
     while len(attempted) < max(1, pool.size):
         try:
             _check_cancel(cancel)
             with pool.lease(exclude=attempted, **({"cancel": cancel} if cancel is not None else {})) as lease:
+                submitted_here = False
+                resume = saved_batch[0] if saved_batch and account_id(lease.secret) == saved_batch[1] else None
+
+                def remember(batch_id: str) -> None:
+                    nonlocal submitted_here
+                    submitted_here = True
+                    submitted(batch_id, lease.secret)
+
                 try:
                     return request_extract_file(
                         lease.secret,
@@ -657,9 +715,25 @@ def request_extract_file_from_pool(
                         **({"on_state": on_state} if on_state is not None else {}),
                         **({"restart": restart} if restart is not None else {}),
                         **({"cancel": cancel} if cancel is not None else {}),
+                        **({"resume_batch": resume} if resume is not None else {}),
+                        **({"on_submitted": remember} if checkpoint is not None else {}),
                     )
                 except MineruError as error:
                     last_error = error
+                    if resume_slots or submitted_here:
+                        if error.account_unusable:
+                            lease.disable()
+                        elif error.rate_limited:
+                            lease.cooldown(12)
+                        # A batch that no longer exists must not trap every later
+                        # attempt on the same dead id.  The API says “重新提交”
+                        # for both -60012 (not found) and -60013 (no permission);
+                        # dropping the checkpoint lets the next click upload a
+                        # fresh copy instead of polling the dead batch forever.
+                        batch_gone = error.effective_code in {"-60012", "-60013"} or error.http_status in {404, 410}
+                        if checkpoint is not None and (error.stage == "解析" or batch_gone):
+                            checkpoint.unlink(missing_ok=True)
+                        raise
                     if error.account_unusable:
                         attempted.add(lease.slot)
                         lease.disable()

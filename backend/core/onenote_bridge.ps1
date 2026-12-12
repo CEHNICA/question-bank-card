@@ -1,4 +1,4 @@
-<#
+﻿<#
   on.ps1 - OneNote COM core (ASCII-only source on purpose).
 
   Why PowerShell: OneNote.Application is exposed through the .NET PIA
@@ -57,6 +57,7 @@ namespace TiYouJuOneNote {
     [DllImport("user32.dll")] public static extern bool SetForegroundWindow(IntPtr hWnd);
     [DllImport("user32.dll")] public static extern bool ShowWindowAsync(IntPtr hWnd, int nCmdShow);
     [DllImport("user32.dll")] public static extern bool IsIconic(IntPtr hWnd);
+    [DllImport("user32.dll")] public static extern bool IsZoomed(IntPtr hWnd);
     [DllImport("user32.dll")] public static extern bool IsWindowVisible(IntPtr hWnd);
     [DllImport("user32.dll")] public static extern IntPtr GetForegroundWindow();
     [DllImport("user32.dll")] public static extern uint GetWindowThreadProcessId(IntPtr hWnd, out uint pid);
@@ -286,8 +287,9 @@ function Get-OneNoteReady {
 }
 
 function Show-OneNoteForeground {
+  param([switch]$Maximize)
   # NavigateTo alone often only flashes the taskbar: the bridge process has no
-  # foreground rights. Restore + AttachThreadInput + SetForegroundWindow.
+  # foreground rights. Restore/Maximize + AttachThreadInput + SetForegroundWindow.
   $hwnd = Get-OneNoteWindowHwnd
   if ($hwnd -eq [IntPtr]::Zero) {
     $targets = @(Get-Process -Name 'ONENOTE','OneNote' -ErrorAction SilentlyContinue |
@@ -297,9 +299,15 @@ function Show-OneNoteForeground {
   }
   if ($hwnd -eq [IntPtr]::Zero) { return $false }
 
+  $SW_MAXIMIZE = 3
   $SW_RESTORE = 9
   try {
-    if ([TiYouJuOneNote.Native]::IsIconic($hwnd)) {
+    if ($Maximize) {
+      if ([TiYouJuOneNote.Native]::IsIconic($hwnd) -or -not [TiYouJuOneNote.Native]::IsZoomed($hwnd)) {
+        [void][TiYouJuOneNote.Native]::ShowWindowAsync($hwnd, $SW_MAXIMIZE)
+        Start-Sleep -Milliseconds 60
+      }
+    } elseif ([TiYouJuOneNote.Native]::IsIconic($hwnd)) {
       [void][TiYouJuOneNote.Native]::ShowWindowAsync($hwnd, $SW_RESTORE)
       Start-Sleep -Milliseconds 60
     }
@@ -345,54 +353,139 @@ function Find-OneNoteControl($root, $property, $value) {
   return $root.FindFirst([Windows.Automation.TreeScope]::Descendants, $condition)
 }
 
-function Set-OneNoteZoomByKeyboard {
-  # OneNote 2016/2019 does not expose ZoomClassic to UI Automation on every
-  # build (the frame can have an empty accessibility tree).  The View-tab
-  # shortcuts work anyway: go to the minimum, then step up to about 160%.
+function Find-OneNoteComWindow($one, [IntPtr]$hwnd, [string]$pageId = '') {
+  if ($null -eq $one) { return $null }
   try {
-    if (-not (Show-OneNoteForeground)) { return $false }
-    Start-Sleep -Milliseconds 150
-    for ($i = 0; $i -lt 30; $i++) {
-      [Windows.Forms.SendKeys]::SendWait('^%{SUBTRACT}')
-      Start-Sleep -Milliseconds 30
-    }
-    for ($i = 0; $i -lt 14; $i++) {
-      [Windows.Forms.SendKeys]::SendWait('^%{ADD}')
-      Start-Sleep -Milliseconds 40
-    }
-    return $true
+    $windows = $one.Windows
   } catch {
-    return $false
+    return $null
   }
+  if ($null -eq $windows) { return $null }
+  $targetHandle = $hwnd.ToInt64()
+  try {
+    $cur = $windows.CurrentWindow
+    if ($null -ne $cur) {
+      $curHandle = [long]0
+      try { $curHandle = [long]$cur.WindowHandle } catch {}
+      if ($targetHandle -eq 0 -or $curHandle -eq $targetHandle) { return $cur }
+    }
+  } catch {}
+  $byPage = $null
+  $fallback = $null
+  try {
+    foreach ($w in $windows) {
+      if ($null -eq $w) { continue }
+      if ($null -eq $fallback) { $fallback = $w }
+      if ($targetHandle -ne 0) {
+        try {
+          if ([long]$w.WindowHandle -eq $targetHandle) { return $w }
+        } catch {}
+      }
+      if ($pageId -and $null -eq $byPage) {
+        try {
+          if ([string]$w.CurrentPageId -eq $pageId) { $byPage = $w }
+        } catch {}
+      }
+    }
+  } catch {}
+  if ($null -ne $byPage) { return $byPage }
+  return $fallback
+}
+
+function Enable-OneNoteFullPageView($one, [IntPtr]$hwnd, [string]$pageId = '', $root = $null) {
+  # Idempotent full-page canvas toggle: uses OneNote COM FullPageView first,
+  # then a checked UIA TogglePattern (Off -> On only). Never sends blind F11.
+  $comWin = Find-OneNoteComWindow $one $hwnd $pageId
+  if ($null -ne $comWin) {
+    try {
+      $already = $false
+      try { $already = [bool]$comWin.FullPageView } catch {}
+      if ($already) { return $true }
+      $setOk = Invoke-OneNoteCom {
+        $comWin.FullPageView = $true
+        try { return [bool]$comWin.FullPageView } catch { return $true }
+      }
+      if ($setOk) { return $true }
+    } catch {}
+  }
+  if ($null -ne $root) {
+    try {
+      $btn = Find-OneNoteControl $root ([Windows.Automation.AutomationElement]::AutomationIdProperty) 'FullPageView'
+      if ($null -ne $btn) {
+        $toggle = $btn.GetCurrentPattern([Windows.Automation.TogglePattern]::Pattern)
+        if ($toggle.Current.ToggleState -eq [Windows.Automation.ToggleState]::On) { return $true }
+        if ($toggle.Current.ToggleState -eq [Windows.Automation.ToggleState]::Off) {
+          $toggle.Toggle()
+          return $true
+        }
+      }
+    } catch {}
+  }
+  return $false
+}
+
+function Enable-OneNoteFullScreen($one, [IntPtr]$hwnd, [string]$pageId = '', $root = $null) {
+  if ($hwnd -eq [IntPtr]::Zero) { return $false }
+  $SW_MAXIMIZE = 3
+  $SW_RESTORE = 9
+  $comWin = Find-OneNoteComWindow $one $hwnd $pageId
+  $alreadyFullPage = $false
+  if ($null -ne $comWin) {
+    try { $alreadyFullPage = [bool]$comWin.FullPageView } catch {}
+  }
+  if ($alreadyFullPage) {
+    try {
+      if ([TiYouJuOneNote.Native]::IsIconic($hwnd)) {
+        [void][TiYouJuOneNote.Native]::ShowWindowAsync($hwnd, $SW_RESTORE)
+        Start-Sleep -Milliseconds 60
+      }
+    } catch {}
+    return $true
+  }
+  $maximized = $false
+  try {
+    if ([TiYouJuOneNote.Native]::IsIconic($hwnd) -or -not [TiYouJuOneNote.Native]::IsZoomed($hwnd)) {
+      [void][TiYouJuOneNote.Native]::ShowWindowAsync($hwnd, $SW_MAXIMIZE)
+      Start-Sleep -Milliseconds 60
+    }
+    $maximized = $true
+  } catch {}
+  $fullPage = Enable-OneNoteFullPageView $one $hwnd $pageId $root
+  return ($fullPage -or $maximized)
 }
 
 function Set-OneNoteQuestionViewport($one, [string]$pageId, [switch]$KeepScroll) {
-  # The desktop COM API navigates to the page; use the View-tab shortcuts for
-  # zoom.  UI Automation's ZoomClassic is missing on some OneNote builds.
-  Add-Type -AssemblyName UIAutomationClient, UIAutomationTypes, System.Windows.Forms
+  # Maximize and enter idempotent Full Page View while leaving OneNote's current
+  # zoom level untouched (no synthetic Ctrl+Alt+-/+ or F11 keystrokes).
+  # Object jumps already place the attempt; keep that scroll position too.
   $hwnd = Get-OneNoteFrameHwnd
   if ($hwnd -eq [IntPtr]::Zero) { return $false }
-  if (-not (Set-OneNoteZoomByKeyboard)) { return $false }
-  $root = [Windows.Automation.AutomationElement]::FromHandle($hwnd)
-
-  # Object jumps already place the attempt; keep that scroll position.
+  $root = $null
+  try {
+    Add-Type -AssemblyName UIAutomationClient, UIAutomationTypes
+    $root = [Windows.Automation.AutomationElement]::FromHandle($hwnd)
+  } catch {}
+  $fullscreen = $false
+  try { $fullscreen = [bool](Enable-OneNoteFullScreen $one $hwnd $pageId $root) } catch {}
   if ($KeepScroll) { return $true }
+  if ($null -eq $root) { return $fullscreen }
   # Ignore the separate scrollbars in the notebook and page lists.
   $pagePane = $null
   foreach ($name in @('OneNote Page', ('OneNote ' + [char]0x9875))) {
     $pagePane = Find-OneNoteControl $root ([Windows.Automation.AutomationElement]::NameProperty) $name
     if ($pagePane) { break }
   }
-  if (-not $pagePane) { return $false }
+  if (-not $pagePane) { return $fullscreen }
   $condition = [Windows.Automation.PropertyCondition]::new(
     [Windows.Automation.AutomationElement]::ControlTypeProperty, [Windows.Automation.ControlType]::ScrollBar
   )
+  $scrolled = $true
   foreach ($bar in $pagePane.FindAll([Windows.Automation.TreeScope]::Descendants, $condition)) {
     $range = $bar.GetCurrentPattern([Windows.Automation.RangeValuePattern]::Pattern)
     if ($range.Current.Value -ne $range.Current.Minimum) { $range.SetValue($range.Current.Minimum) }
-    if ($range.Current.Value -ne $range.Current.Minimum) { return $false }
+    if ($range.Current.Value -ne $range.Current.Minimum) { $scrolled = $false }
   }
-  return $true
+  return ($scrolled -or $fullscreen)
 }
 
 function Get-Hierarchy([object]$one, [string]$hid, [int]$scope) {
@@ -1093,7 +1186,12 @@ function Open-PracticePages($one, $params) {
           Start-Sleep -Milliseconds 180
           try { $focused = [bool](Show-OneNoteForeground) } catch { $focused = $false }
         }
-        $navigation = [ordered]@{ navigated = $true; focused = $focused; has_window = [bool](Has-VisibleOneNoteFrame) }
+        $hasWindow = [bool](Has-VisibleOneNoteFrame)
+        $viewportApplied = $false
+        if ($hasWindow) {
+          try { $viewportApplied = [bool](Set-OneNoteQuestionViewport $one $firstPage) } catch {}
+        }
+        $navigation = [ordered]@{ navigated = $true; focused = $focused; has_window = $hasWindow; viewport_applied = $viewportApplied }
       } catch {
         $navigation = [ordered]@{
           navigated = $false
@@ -1411,7 +1509,7 @@ try {
     $ready = Ensure-OneNoteWindow -TimeoutSeconds 15
     $focused = $false
     if ($ready) {
-      try { $focused = [bool](Show-OneNoteForeground) } catch { $focused = $false }
+      try { $focused = [bool](Show-OneNoteForeground -Maximize) } catch { $focused = $false }
     }
     $data = [ordered]@{ ready = [bool]$ready; focused = $focused }
   }

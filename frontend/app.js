@@ -143,6 +143,13 @@ const QBProgress = (() => {
     { key: "ready", label: "待审核" }
   ];
 
+  const VISION_DIRECT_STAGES = [
+    { key: "queued", label: "排队" },
+    { key: "reading", label: "AI 读题" },
+    { key: "figure_followup", label: "MinerU 抠图" },
+    { key: "ready", label: "待审核" }
+  ];
+
   function safeNumber(value, fallback = 0) {
     const number = Number(value);
     return Number.isFinite(number) && number >= 0 ? number : fallback;
@@ -172,16 +179,37 @@ const QBProgress = (() => {
     return shown.join("、");
   }
 
-  function processingPresentation(paper) {
+  function mineruBrief(mineru, extraSeconds = 0) {
+    if (!mineru || typeof mineru !== "object") return "";
+    const state = mineru.state || "";
+    const waited = formatDuration(safeNumber(mineru.for_seconds) + safeNumber(extraSeconds));
+    if (state === "uploading") return "正在上传到 MinerU";
+    if (["submitted", "waiting-file", "pending"].includes(state)) return `MinerU 排队中 · 已等 ${waited}`;
+    if (state === "running") {
+      const done = safeNumber(mineru.pages);
+      const total = safeNumber(mineru.total_pages);
+      return total ? `MinerU 识别中 · 第 ${done}/${total} 页（${waited}）` : `MinerU 识别中 · ${waited}`;
+    }
+    if (state === "converting") return "MinerU 识别完了，正在打包结果";
+    if (state === "downloading") return "正在取回 MinerU 结果";
+    return "";
+  }
+
+  function processingPresentation(paper, options = {}) {
     const raw = paper?.processing || {};
+    const extra = safeNumber(options?.extraSeconds);
     const stage = raw.stage || paper?.status || "";
-    const elapsed = safeNumber(raw.elapsed_seconds);
-    const idle = safeNumber(raw.idle_seconds);
+    const elapsed = safeNumber(raw.elapsed_seconds) + extra;
+    const idle = safeNumber(raw.idle_seconds) + extra;
     const completed = safeNumber(raw.completed, safeNumber(paper?.progress));
     const total = safeNumber(raw.total, safeNumber(paper?.total));
     const queueAhead = safeNumber(raw.queue_ahead);
     const parts = [];
     let headline = raw.stage_label || paper?.status_label || "处理中";
+    const visionDirectFollowup = Boolean(
+      raw.vision_direct_followup
+      || (stage === "reading" && paper?.processing_plan?.mode === "vision_direct" && paper?.processing_plan?.figure_followup)
+    );
 
     if (stage === "queued") {
       headline = queueAhead ? `排队中 · 前面还有 ${queueAhead} 项任务` : "排队中 · 即将开始";
@@ -201,7 +229,7 @@ const QBProgress = (() => {
         // 1.10.6: what MinerU itself reports, so a long wait says who is slow.
         const mineru = raw.mineru || null;
         const state = mineru?.state || "";
-        const waited = formatDuration(safeNumber(mineru?.for_seconds));
+        const waited = formatDuration(safeNumber(mineru?.for_seconds) + extra);
         if (state === "uploading") {
           headline = "正在把文件传给 MinerU";
           parts.push("传完后由 MinerU 识别版面和文字");
@@ -225,6 +253,11 @@ const QBProgress = (() => {
     } else if (stage === "segmenting") {
       headline = "本机切题中";
       parts.push("正在本机整理题号、题目范围和配图候选；这个阶段没有可靠百分比");
+    } else if (stage === "reading" && paper?.processing_plan?.resume_split_mineru) {
+      headline = "正在继续补切单题原图";
+      const mText = mineruBrief(raw.mineru, extra);
+      if (mText) parts.push(mText);
+      parts.push("已有题卡可以继续查看");
     } else if (stage === "reading") {
       headline = total ? `AI 读题中 · 已完成 ${completed}/${total}` : "AI 读题中";
       if (total) {
@@ -234,6 +267,10 @@ const QBProgress = (() => {
           parts.push(`按目前速度约还需 ${formatDuration(Math.max(5, safeNumber(raw.eta_seconds)))}`);
         }
       } else parts.push("题目总数尚未确定，完成的题卡会陆续出现");
+      if (visionDirectFollowup) {
+        const mText = mineruBrief(raw.mineru, extra);
+        parts.push(mText ? `同步${mText}` : "MinerU 同步后台抠图，文字出完后会继续计时直到配图送达");
+      }
     }
 
     parts.push(`任务创建至今 ${formatDuration(elapsed)}`);
@@ -249,10 +286,11 @@ const QBProgress = (() => {
     // heard nothing.  Not while MinerU says it is queueing (pending): sending
     // again only puts the file at the back of the queue (1.10.8).
     const mineruState = raw.mineru?.state || "";
-    const mineruWait = raw.mineru ? safeNumber(raw.mineru.for_seconds) : elapsed;
+    const mineruWait = raw.mineru ? safeNumber(raw.mineru.for_seconds) + extra : elapsed;
     const waitNeeded = { "": 90, submitted: 60, "waiting-file": 60, running: 300 }[mineruState];
     const canReparse = stage === "parsing" && !raw.chunks && !raw.parsed_ahead
       && waitNeeded !== undefined && mineruWait >= waitNeeded;
+    const stages = visionDirectFollowup ? VISION_DIRECT_STAGES : STAGES;
     return {
       stage,
       canReparse,
@@ -261,7 +299,81 @@ const QBProgress = (() => {
       stale,
       determinate,
       ratio: determinate ? Math.max(0, Math.min(1, completed / total)) : null,
-      stageIndex: STAGES.findIndex((item) => item.key === stage)
+      stages,
+      stageIndex: stages.findIndex((item) => item.key === stage),
+      parallelStageIndex: visionDirectFollowup ? stages.findIndex((item) => item.key === "figure_followup") : -1
+    };
+  }
+
+  function backgroundProcessingPresentation(paper, questions = [], options = {}) {
+    if (!paper || paper.status !== "ready") return null;
+    const raw = paper.background_processing && typeof paper.background_processing === "object"
+      ? paper.background_processing
+      : null;
+    const list = Array.isArray(questions) ? questions : [];
+    const splitFromQs = list.filter((q) => q?.split_range_pending || (q?.flags || []).some((f) => {
+      const text = String(f || "");
+      return text.includes("MinerU") && text.includes("后台") && text.includes("范围");
+    })).length;
+    const parallelFromQs = list.filter((q) => Boolean(q?.parallel_figure_pending)).length;
+    const activeJobsFromQs = list.filter((q) =>
+      Boolean(q?.figure_job_pending || ["queued", "running"].includes(q?.figure_job?.status))
+    );
+    const mineruJobsFromQs = activeJobsFromQs.filter((q) => q?.figure_job?.kind === "mineru_followup").length;
+    const classifyJobsFromQs = activeJobsFromQs.length - mineruJobsFromQs;
+
+    const splitCount = raw ? safeNumber(raw.split_range_count) : splitFromQs;
+    const parallelCount = raw ? safeNumber(raw.parallel_figure_count) : parallelFromQs;
+    const mineruJobs = raw ? safeNumber(raw.mineru_job_count) : mineruJobsFromQs;
+    const classifyJobs = raw ? safeNumber(raw.classify_job_count) : classifyJobsFromQs;
+    const totalJobs = raw ? safeNumber(raw.figure_job_count) : activeJobsFromQs.length;
+    if (!splitCount && !parallelCount && !totalJobs) return null;
+
+    const phase = raw?.phase
+      || (splitCount ? "split_range" : (mineruJobs || parallelCount) ? "mineru_followup" : "classify_bind");
+    const extra = safeNumber(options?.extraSeconds);
+    const createdMs = paper.created_at ? Date.parse(paper.created_at) : NaN;
+    const fallbackElapsed = Number.isFinite(createdMs) ? Math.max(0, Math.floor((Date.now() - createdMs) / 1000)) : 0;
+    const elapsed = raw && raw.elapsed_seconds !== undefined
+      ? safeNumber(raw.elapsed_seconds) + extra
+      : fallbackElapsed;
+    const idle = raw && raw.idle_seconds !== undefined ? safeNumber(raw.idle_seconds) + extra : 0;
+    const mineru = raw?.mineru || null;
+    const mText = mineruBrief(mineru, extra);
+
+    let headline = "";
+    let sidebarLabel = "";
+    let lead = "";
+    if (phase === "split_range") {
+      headline = mText ? `文字已读完 · ${mText}（核对题框与配图）` : "文字已读完 · MinerU 后台核对题框与配图中";
+      sidebarLabel = "文字已出 · MinerU 核对中";
+      lead = "你可以先阅读或修改文字，题框与配图送达后计时停止并自动刷新";
+    } else if (phase === "mineru_followup") {
+      headline = mText ? `文字已读完 · ${mText}` : "文字已读完 · MinerU 后台抠图中";
+      sidebarLabel = "文字已出 · MinerU 抠图中";
+      lead = "你可以先阅读或修改文字，配图送达后计时停止并自动刷新";
+    } else {
+      const remain = classifyJobs || totalJobs;
+      headline = remain ? `文字已读完 · 后台筛选配图中（剩余 ${remain} 题）` : "文字已读完 · 后台筛选配图中";
+      sidebarLabel = remain ? `配图筛选中（剩 ${remain} 题）` : "配图筛选中";
+      lead = "你可以先阅读或修改文字，配图筛选完成后计时停止并自动刷新";
+    }
+    const parts = [lead, `任务创建至今 ${formatDuration(elapsed)}`];
+    const stale = !mineru && idle >= 240
+      ? `后台补图已等待 ${formatDuration(idle)}，仍在等待${phase === "classify_bind" ? "配图筛选" : " MinerU 返回"}；你也可以在题卡上手动框图或确认无图。`
+      : "";
+    const showStages = Boolean(raw?.vision_direct || paper?.processing_plan?.mode === "vision_direct");
+    return {
+      phase,
+      headline,
+      sidebarLabel,
+      detail: `${parts.join(" · ")}。`,
+      elapsed,
+      stale,
+      showStages,
+      stages: VISION_DIRECT_STAGES,
+      stageIndex: VISION_DIRECT_STAGES.findIndex((item) => item.key === "figure_followup"),
+      parallelStageIndex: -1
     };
   }
 
@@ -300,6 +412,7 @@ const QBProgress = (() => {
   function canContinueAiCut(paper) {
     if (!paper || paper.archived || paper.demo) return false;
     return canSwitchMinerUToManual(paper)
+      || paper.can_resume_split_mineru === true
       || (["manual", "native"].includes(paper.parse_mode) && ["ready", "failed"].includes(paper.status))
       || (paper.parse_mode === "mineru" && paper.status === "failed");
   }
@@ -314,7 +427,7 @@ const QBProgress = (() => {
     return `另有 ${pages} 页没切出题，可回原卷补。`;
   }
 
-  return { STAGES, formatDuration, formatAge, processingPresentation, paperProgress, canStopPaper, canSwitchMinerUToManual, canContinueAiCut, manualPagesNote };
+  return { STAGES, VISION_DIRECT_STAGES, formatDuration, formatAge, mineruBrief, processingPresentation, backgroundProcessingPresentation, paperProgress, canStopPaper, canSwitchMinerUToManual, canContinueAiCut, manualPagesNote };
 })();
 
 const QBReviewDiff = (() => {
@@ -452,7 +565,8 @@ const QBNotify = (() => {
     if (paper.status === "failed") return paper.stopped ? `“${name}”已停止` : `“${name}”处理失败`;
     if (paper.status === "needs_grouping") return `“${name}”需要确认资料结构`;
     // 数的是题，单位就写「题」：原来这里写「张」，一份卷 12 道题会说成「12 张要看」。
-    return `“${name}”已读完：${c.total || 0} 题${todo ? `，${todo} 题待核对` : "，全部识读完成"}`;
+    const bgSuffix = paper.background_processing ? "（配图仍在后台抠取）" : "";
+    return `“${name}”已读完：${c.total || 0} 题${todo ? `，${todo} 题待核对` : "，全部识读完成"}${bgSuffix}`;
   }
 
   function title(base, unseen) {
@@ -596,7 +710,10 @@ const QBFigureJoin = (() => {
         page_idx: box.page_idx, bbox: [...box.bbox], slot: box.slot,
         ...(box.label_offset ? { label_offset: { ...box.label_offset } } : {}),
         ...(box.candidate_key ? { candidate_key: box.candidate_key } : {}),
-        ...(typeof box.caption === "string" ? { caption: box.caption } : {})
+        ...(typeof box.caption === "string" ? { caption: box.caption } : {}),
+        ...(typeof box.layout === "string" && box.layout ? { layout: box.layout } : {}),
+        ...(typeof box.anchor === "string" ? { anchor: box.anchor, ...(box.anchor_host ? { anchor_host: box.anchor_host } : {}) } : {}),
+        ...(typeof box.row_group === "string" ? { row_group: box.row_group } : {})
       };
       hosts.set(box, item);
       figures.push(item);
@@ -836,7 +953,10 @@ const QBManualCrop = (() => {
       page_idx: box.page_idx, bbox: [...box.bbox],
       ...(box.slot ? { slot: box.slot } : {}), ...(box.join ? { join: true } : {}),
       ...(box.label_offset ? { label_offset: { ...box.label_offset } } : {}),
-      ...(typeof box.caption === "string" && box.caption.trim() ? { caption: box.caption.trim() } : {})
+      ...(typeof box.caption === "string" && box.caption.trim() ? { caption: box.caption.trim() } : {}),
+      ...(typeof box.layout === "string" && box.layout ? { layout: box.layout } : {}),
+      ...(typeof box.anchor === "string" && box.anchor.trim() ? { anchor: box.anchor.trim() } : {}),
+      ...(typeof box.row_group === "string" && box.row_group.trim() ? { row_group: box.row_group.trim() } : {})
     })), ignored: [...ignored].sort() };
   }
   function moveCropBox(bbox, dx, dy) {
@@ -844,6 +964,91 @@ const QBManualCrop = (() => {
     const x = Math.max(-x0, Math.min(1000 - x1, dx));
     const y = Math.max(-y0, Math.min(1000 - y1, dy));
     return [x0 + x, y0 + y, x1 + x, y1 + y].map((value) => Math.round(value * 10) / 10);
+  }
+  function resizeCropBox(bbox, dLeft = 0, dTop = 0, dRight = 0, dBottom = 0, minSize = 12) {
+    let [x0, y0, x1, y1] = bbox;
+    const minW = Math.min(minSize, Math.max(1, x1 - x0));
+    const minH = Math.min(minSize, Math.max(1, y1 - y0));
+    if (dLeft) x0 = Math.max(0, Math.min(x1 - minW, x0 + dLeft));
+    if (dRight) x1 = Math.min(1000, Math.max(x0 + minW, x1 + dRight));
+    if (dTop) y0 = Math.max(0, Math.min(y1 - minH, y0 + dTop));
+    if (dBottom) y1 = Math.min(1000, Math.max(y0 + minH, y1 + dBottom));
+    return [x0, y0, x1, y1].map((value) => Math.round(value * 10) / 10);
+  }
+  function orderedFigureIndices(boxes, pageIdx = null) {
+    const entries = [];
+    (boxes || []).forEach((box, index) => {
+      if (!box || !Array.isArray(box.bbox) || box.bbox.length !== 4) return;
+      if (pageIdx !== null && pageIdx !== undefined && box.page_idx !== pageIdx) return;
+      const [x0, y0, x1, y1] = box.bbox;
+      entries.push({ index, x0, y0, x1, y1, cx: (x0 + x1) / 2, cy: (y0 + y1) / 2, h: Math.max(1, y1 - y0) });
+    });
+    entries.sort((a, b) => a.y0 - b.y0 || a.x0 - b.x0 || a.index - b.index);
+    const rows = [];
+    entries.forEach((item) => {
+      let placed = null;
+      for (const row of rows) {
+        const overlaps = row.items.some((other) => {
+          const ov = Math.min(item.y1, other.y1) - Math.max(item.y0, other.y0);
+          const minH = Math.min(item.h, other.h);
+          const maxH = Math.max(item.h, other.h);
+          return (minH > 0 && ov / minH >= 0.3) || Math.abs(item.cy - other.cy) <= 0.35 * maxH;
+        });
+        if (overlaps) { placed = row; break; }
+      }
+      if (placed) placed.items.push(item);
+      else rows.push({ items: [item] });
+    });
+    rows.forEach((row) => {
+      row.items.sort((a, b) => a.cx - b.cx || a.x0 - b.x0 || a.index - b.index);
+      row.top = Math.min(...row.items.map((item) => item.y0));
+    });
+    rows.sort((a, b) => a.top - b.top);
+    return rows.flatMap((row) => row.items.map((item) => item.index));
+  }
+  function pickSpatialNeighborBox(boxes, currentIndex, direction, pageIdx = null) {
+    const order = orderedFigureIndices(boxes, pageIdx);
+    if (!order.length) return null;
+    if (!order.includes(currentIndex)) return order[0];
+    if (order.length === 1) return null;
+    const curBox = boxes[currentIndex].bbox;
+    const curCx = (curBox[0] + curBox[2]) / 2;
+    const curCy = (curBox[1] + curBox[3]) / 2;
+    let best = null;
+    let bestScore = Infinity;
+    let bestDist = Infinity;
+    order.forEach((idx) => {
+      if (idx === currentIndex) return;
+      const b = boxes[idx].bbox;
+      const dx = (b[0] + b[2]) / 2 - curCx;
+      const dy = (b[1] + b[3]) / 2 - curCy;
+      let match = false;
+      let score = Infinity;
+      if (direction === "ArrowRight" && dx > 1) { match = true; score = dx + 2.5 * Math.abs(dy); }
+      else if (direction === "ArrowLeft" && dx < -1) { match = true; score = -dx + 2.5 * Math.abs(dy); }
+      else if (direction === "ArrowDown" && dy > 1) { match = true; score = dy + 2.5 * Math.abs(dx); }
+      else if (direction === "ArrowUp" && dy < -1) { match = true; score = -dy + 2.5 * Math.abs(dx); }
+      if (!match) return;
+      const dist = Math.hypot(dx, dy);
+      if (score < bestScore - 0.01 || (Math.abs(score - bestScore) <= 0.01 && dist < bestDist)) {
+        best = idx;
+        bestScore = score;
+        bestDist = dist;
+      }
+    });
+    return best;
+  }
+  function quickFillLabels(preset, count) {
+    const n = Math.max(0, Number(count) || 0);
+    if (preset === "tiangan") {
+      const seq = ["甲", "乙", "丙", "丁", "戊", "己", "庚", "辛", "壬", "癸"];
+      return Array.from({ length: n }, (_, i) => seq[i] || `图${i + 1}`);
+    }
+    if (preset === "alpha") {
+      const seq = ["(a)", "(b)", "(c)", "(d)", "(e)", "(f)", "(g)", "(h)"];
+      return Array.from({ length: n }, (_, i) => seq[i] || `(${i + 1})`);
+    }
+    return Array.from({ length: n }, (_, i) => `图${i + 1}`);
   }
   function cropShortcutAction(event, context = {}) {
     if (!context.open || context.saving || context.closing || context.otherDialog || context.menuOpen
@@ -857,10 +1062,32 @@ const QBManualCrop = (() => {
       if (key === "Enter" && !event.shiftKey && !event.repeat && !context.practiceRead && context.mode !== "view") {
         return context.mode === "new" ? "complete" : "save";
       }
-      if (!context.onControl && key === "z" && ["new", "regions"].includes(context.mode)) return event.shiftKey ? "redo" : "undo";
+      if (!context.onControl && key === "z" && ["new", "regions", "figures"].includes(context.mode)) return event.shiftKey ? "redo" : "undo";
+      if (!context.onControl && ["new", "regions", "figures"].includes(context.mode)
+        && ["ArrowLeft", "ArrowRight", "ArrowUp", "ArrowDown"].includes(key)) {
+        if (event.shiftKey) {
+          if (key === "ArrowLeft") return "resize-left-dec";
+          if (key === "ArrowRight") return "resize-left-inc";
+          if (key === "ArrowUp") return "resize-top-dec";
+          if (key === "ArrowDown") return "resize-top-inc";
+        } else {
+          if (key === "ArrowLeft") return "resize-right-dec";
+          if (key === "ArrowRight") return "resize-right-inc";
+          if (key === "ArrowUp") return "resize-bottom-dec";
+          if (key === "ArrowDown") return "resize-bottom-inc";
+        }
+      }
       return null;
     }
     if (context.onControl) return null;
+    if (context.mode === "figures") {
+      if ((key === "/" || key === "F2" || (key === "Enter" && !event.shiftKey)) && !event.repeat) return "edit-caption";
+      if (key === "m" && !event.shiftKey && !event.repeat) return "open-slot-menu";
+      if (["ArrowLeft", "ArrowRight", "ArrowUp", "ArrowDown"].includes(key)) {
+        const dir = key.slice(5).toLowerCase();
+        return event.shiftKey ? `move-${dir}` : `select-${dir}`;
+      }
+    }
     if (!event.shiftKey && (key === "Enter" || key === "s") && context.mode === "new"
       && context.canvasFocused && !event.repeat && !context.practiceRead) return "next";
     if (key === "PageUp") return "previous-page";
@@ -873,7 +1100,10 @@ const QBManualCrop = (() => {
     if (["Delete", "Backspace"].includes(key) && context.mode !== "view") return "delete";
     return null;
   }
-  return { nextCropNumber, cropDraftSnapshot, moveCropBox, cropShortcutAction };
+  return {
+    nextCropNumber, cropDraftSnapshot, moveCropBox, resizeCropBox,
+    orderedFigureIndices, pickSpatialNeighborBox, quickFillLabels, cropShortcutAction
+  };
 })();
 
 const QBReviewGuidance = (() => {
@@ -991,6 +1221,7 @@ if (typeof window !== "undefined" && typeof document !== "undefined") {
   const FILTERS = [
     { key: "all", label: "全部" },
     { key: "todo", label: "需要核查" },
+    { key: "doubt", label: "存疑", title: "只看 AI 读题不完整、读取报错、配图阻塞或 MinerU 旁证有差异的题卡" },
     { key: "approved", label: "已入库", title: "题库里已经有这道题的记录（打了勾的，或原来就放着的）" },
     // AI 助手（tiyouju 命令行）打的勾：只在有这样的题时出现，方便人抽查。
     { key: "ai", label: "AI 通过", optional: true }
@@ -1485,7 +1716,16 @@ if (typeof window !== "undefined" && typeof document !== "undefined") {
   }
 
   function figureJobFailed(q) {
-    return figureJob(q)?.status === "failed";
+    const job = figureJob(q);
+    if (job?.status !== "failed") return false;
+    // A failed background job is history once the card already has figures,
+    // or the teacher settled the figure review.  Keep the red “配图失败”
+    // banner off those cards; the figures themselves are the result.
+    if (Array.isArray(q?.figures) && q.figures.length) return false;
+    if (q?.approved) return false;
+    const review = q?.figure_review;
+    if (review && typeof review === "object" && ["ok", "confirmed_no_figure"].includes(review.status)) return false;
+    return true;
   }
 
   function anyFigureJobPending() {
@@ -1608,6 +1848,10 @@ if (typeof window !== "undefined" && typeof document !== "undefined") {
     if (ACTIVE_STATUS.has(paper.status)) {
       return QBProgress.processingPresentation(paper).headline;
     }
+    if (paper.background_processing && typeof QBProgress.backgroundProcessingPresentation === "function") {
+      const bg = QBProgress.backgroundProcessingPresentation(paper);
+      if (bg?.sidebarLabel) return bg.sidebarLabel;
+    }
     if (paper.status === "failed") return paper.recoverable_pause
       ? (paper.status_label || "额度不足，已暂停") : paper.stopped ? "已停止" : "处理失败";
     if (paper.status === "needs_grouping") return "等待确认资料结构";
@@ -1714,7 +1958,7 @@ if (typeof window !== "undefined" && typeof document !== "undefined") {
       link.title = paperDisplayName(paper);
       link.append(el("span", "paper-file", paperDisplayName(paper)));
       const meta = el("span", "paper-meta", paperSummary(paper));
-      if (ACTIVE_STATUS.has(paper.status)) meta.classList.add("busy");
+      if (ACTIVE_STATUS.has(paper.status) || paper.background_processing) meta.classList.add("busy");
       if (finishedUnseen.has(paper.id)) {
         item.classList.add("fresh");
         link.append(el("span", "fresh-dot", "新"));
@@ -1764,6 +2008,7 @@ if (typeof window !== "undefined" && typeof document !== "undefined") {
   }
 
   async function openPaperContextMenu(event, paperId = state.paperId) {
+    if (typeof hideLens === "function") hideLens();
     if (!paperId) return;
     if (paperId !== state.paperId) {
       if (!(await discardEdits())) return;
@@ -1807,7 +2052,7 @@ if (typeof window !== "undefined" && typeof document !== "undefined") {
       toast(error.message, "error");
     }
     clearTimeout(state.listTimer);
-    const busy = state.papers.some((paper) => ACTIVE_STATUS.has(paper.status));
+    const busy = state.papers.some((paper) => ACTIVE_STATUS.has(paper.status) || Boolean(paper.background_processing));
     // 1.26.36（性能）：/api/papers 每次都要把 12 份试卷的结构数据重新拼一遍
     // （那套 323 页的《高中数学思想方法导引》一家就占 174 KB），服务端是单线程的
     // dev server，15 秒一轮足以把它占死 —— 页面上任何操作都在排队等它。
@@ -1896,6 +2141,7 @@ if (typeof window !== "undefined" && typeof document !== "undefined") {
     if (changedPaper) saveReviewState();
     if (finishedUnseen.delete(id)) document.title = QBNotify.title(BASE_TITLE, finishedUnseen.size);
     if (changedPaper) {
+      if (typeof hideLens === "function") hideLens();
       cancelPendingPageOpening();
       if ($("pageDialog").open) closePageDialog();
       state.paperId = id;
@@ -1951,11 +2197,13 @@ if (typeof window !== "undefined" && typeof document !== "undefined") {
 
   async function clearPaperSelection() {
     if (!(await discardEdits())) return false;
+    if (typeof hideLens === "function") hideLens();
     saveReviewState();
     cancelPendingPageOpening();
     if ($("pageDialog").open) closePageDialog();
     clearTimeout(state.pollTimer);
     clearTimeout(state.figureJobTimer);
+    if (typeof stopStatusTickTimer === "function") stopStatusTickTimer();
     if (typeof R?.renderInBatches === "function") R.renderInBatches([], () => {}, { channel: "cards" });
     state.paperId = null;
     state.paper = null;
@@ -1997,10 +2245,125 @@ if (typeof window !== "undefined" && typeof document !== "undefined") {
     return (state.questions || []).some((question) => question.parallel_figure_pending);
   }
 
+  let statusSnapshotAt = Date.now();
+  let statusTickTimer = null;
+  const activeBackgroundPapers = new Set();
+
+  function statusExtraSeconds() {
+    return Math.max(0, Math.floor((Date.now() - statusSnapshotAt) / 1000));
+  }
+
+  function currentBackgroundPresentation(paper = state.paper, questions = state.questions, extraSeconds = statusExtraSeconds()) {
+    if (!paper || typeof QBProgress?.backgroundProcessingPresentation !== "function") return null;
+    return QBProgress.backgroundProcessingPresentation(paper, questions, { extraSeconds });
+  }
+
+  function noteStatusSnapshot(paper, questions, { notifySettled = true } = {}) {
+    statusSnapshotAt = Date.now();
+    if (!paper?.id) return;
+    const isActive = ACTIVE_STATUS.has(paper.status);
+    const bg = !isActive ? currentBackgroundPresentation(paper, questions, 0) : null;
+    if (bg) {
+      activeBackgroundPapers.add(paper.id);
+      return;
+    }
+    if (!isActive && activeBackgroundPapers.has(paper.id)) {
+      activeBackgroundPapers.delete(paper.id);
+      if (notifySettled && paper.status === "ready" && typeof toast === "function") {
+        const createdMs = paper.created_at ? Date.parse(paper.created_at) : NaN;
+        const totalSec = Number.isFinite(createdMs) ? Math.max(0, Math.floor((Date.now() - createdMs) / 1000)) : -1;
+        const suffix = totalSec >= 0 && totalSec <= 3600 ? `（总用时 ${QBProgress.formatDuration(totalSec)}）` : "";
+        toast(`后台配图已全部完成${suffix}`, "success");
+      }
+    }
+  }
+
+  function stopStatusTickTimer() {
+    if (statusTickTimer !== null) {
+      clearInterval(statusTickTimer);
+      statusTickTimer = null;
+    }
+  }
+
   function renderSplitRangeNotice() {
     const notice = $("splitRangeNotice");
     if (!notice) return;
-    notice.hidden = !splitRangePending();
+    const bg = currentBackgroundPresentation();
+    const fullscreen = typeof document !== "undefined" && document.documentElement.classList.contains("review-fullscreen");
+    // 非全屏时顶部 #paperStatus 已持续显示阶段与总耗时；仅全屏或 #paperStatus 未显示时保留此横条，避免重复两条黄条。
+    if (bg && fullscreen) {
+      notice.hidden = false;
+      const textEl = $("splitRangeNoticeText");
+      if (textEl) textEl.textContent = `${bg.headline} · ${bg.detail}`;
+      return;
+    }
+    notice.hidden = !splitRangePending() || Boolean(bg);
+  }
+
+  function renderSplitBatchNotice() {
+    const notice = $("splitBatchNotice");
+    if (!notice) return;
+    const count = splitBatchWarningCount();
+    if (count < 1 || splitRangePending()) {
+      notice.hidden = true;
+      return;
+    }
+    notice.hidden = false;
+    const textEl = $("splitBatchNoticeText");
+    if (textEl) {
+      textEl.textContent = `本次有 ${count} 张自动拆分卡还没读到完整题文；请对照左侧原卷补读或调整范围，其余已读到完整题文的卡不再重复提示。`;
+    }
+  }
+
+  function renderActiveStatusClock() {
+    const paper = state.paper;
+    const statusText = $("paperStatus");
+    if (!paper || !statusText) {
+      stopStatusTickTimer();
+      return;
+    }
+    const extra = statusExtraSeconds();
+    if (ACTIVE_STATUS.has(paper.status)) {
+      const processing = QBProgress.processingPresentation(paper, { extraSeconds: extra });
+      const headlineEl = statusText.querySelector?.(".processing-headline");
+      const detailEl = statusText.querySelector?.(".processing-detail");
+      if (headlineEl) headlineEl.textContent = processing.headline;
+      if (detailEl) detailEl.textContent = processing.detail;
+      return;
+    }
+    const bg = currentBackgroundPresentation(paper, state.questions, extra);
+    if (bg) {
+      const headlineEl = statusText.querySelector?.(".processing-headline");
+      const detailEl = statusText.querySelector?.(".processing-detail");
+      if (headlineEl) headlineEl.textContent = bg.headline;
+      if (detailEl) detailEl.textContent = bg.detail;
+      renderSplitRangeNotice();
+      return;
+    }
+    stopStatusTickTimer();
+  }
+
+  function syncStatusTickTimer() {
+    const paper = state.paper;
+    const hidden = typeof document !== "undefined" && document.hidden;
+    const needsClock = Boolean(paper && !hidden && (ACTIVE_STATUS.has(paper.status) || currentBackgroundPresentation(paper, state.questions, 0)));
+    if (!needsClock) {
+      stopStatusTickTimer();
+      return;
+    }
+    if (statusTickTimer === null && typeof setInterval === "function") {
+      statusTickTimer = setInterval(renderActiveStatusClock, 1000);
+    }
+  }
+
+  if (typeof document !== "undefined") {
+    document.addEventListener("visibilitychange", () => {
+      if (document.hidden) stopStatusTickTimer();
+      else {
+        renderActiveStatusClock();
+        syncStatusTickTimer();
+      }
+    });
   }
 
   function applyBootPaperImmediately(paperId, data, fromUrl) {
@@ -2010,6 +2373,7 @@ if (typeof window !== "undefined" && typeof document !== "undefined") {
     state.paper = data.paper;
     $("archivedPaperNotice").hidden = !data.paper.archived;
     state.questions = (data.questions || []).map(normalizeRegionRead);
+    if (typeof noteStatusSnapshot === "function") noteStatusSnapshot(state.paper, state.questions, { notifySettled: false });
     const url = new URL(window.location.href);
     url.searchParams.set("paper", paperId);
     url.searchParams.delete("document");
@@ -2067,6 +2431,7 @@ if (typeof window !== "undefined" && typeof document !== "undefined") {
       state.paper = data.paper;
       $("archivedPaperNotice").hidden = !data.paper.archived;
       state.questions = data.questions.map(normalizeRegionRead);
+      if (typeof noteStatusSnapshot === "function") noteStatusSnapshot(state.paper, state.questions, { notifySettled: true });
     }
     autoCopyClipboardReads(state.questions);
     const index = state.papers.findIndex((paper) => paper.id === data.paper.id);
@@ -2124,6 +2489,9 @@ if (typeof window !== "undefined" && typeof document !== "undefined") {
     }
     if (state.paperId !== paperId) return;
     const jobs = data?.jobs && typeof data.jobs === "object" ? data.jobs : {};
+    if (state.paper && Object.prototype.hasOwnProperty.call(data || {}, "background_processing")) {
+      state.paper.background_processing = data.background_processing ?? null;
+    }
     let settledAny = false;
     (state.questions || []).forEach((q) => {
       const next = jobs[String(q.id)] || null;
@@ -2139,6 +2507,7 @@ if (typeof window !== "undefined" && typeof document !== "undefined") {
           q.figure_job = next;
           q.figure_job_pending = Boolean(next && ["queued", "running"].includes(next.status));
         });
+        if (typeof noteStatusSnapshot === "function") noteStatusSnapshot(state.paper, state.questions, { notifySettled: false });
         renderPaper();
         toast("后台配图已更新，保存当前编辑后将显示最新配图");
         if (Number(data?.active_count || 0) > 0) scheduleFigureJobPoll(paperId);
@@ -2148,6 +2517,9 @@ if (typeof window !== "undefined" && typeof document !== "undefined") {
       await refreshPaper();
       return;
     }
+    if (typeof noteStatusSnapshot === "function") noteStatusSnapshot(state.paper, state.questions, { notifySettled: false });
+    if (typeof renderActiveStatusClock === "function") renderActiveStatusClock();
+    if (typeof syncStatusTickTimer === "function") syncStatusTickTimer();
     if (Number(data?.active_count || 0) > 0) scheduleFigureJobPoll(paperId);
   }
 
@@ -2174,10 +2546,11 @@ if (typeof window !== "undefined" && typeof document !== "undefined") {
   function counts() {
     // NOTE: 大教辅（500+题）下单次单循环统计，避免 8 轮 filter 数组分配与遍历
     const qs = state.questions;
-    let todo = 0, attention = 0, green = 0, approved = 0, ai = 0, waiting = 0, red = 0, unpublished = 0;
+    let todo = 0, attention = 0, green = 0, approved = 0, ai = 0, waiting = 0, red = 0, unpublished = 0, doubt = 0;
     for (let i = 0; i < qs.length; i++) {
       const q = qs[i];
       if (needsReview(q)) todo++;
+      if (typeof needsDoubt === "function" && needsDoubt(q)) doubt++;
       if (needsCheck(q)) attention++;
       if (needsGeneralReview(q)) green++;
       if (isDone(q)) approved++;
@@ -2187,7 +2560,7 @@ if (typeof window !== "undefined" && typeof document !== "undefined") {
       if (draft?.red ?? (!isApproved(q) && q.state === "red")) red++;
       if (draft?.unpublished ?? (isApproved(q) && !(q.publication && q.publication.up_to_date))) unpublished++;
     }
-    return { all: qs.length, todo, attention, green, approved, ai, waiting, red, unpublished };
+    return { all: qs.length, todo, doubt, attention, green, approved, ai, waiting, red, unpublished };
   }
 
   // 这份资料是不是已经全部处理完。进度条、绿色完成条、卷名下面那句话以前各算各的，
@@ -2258,14 +2631,20 @@ if (typeof window !== "undefined" && typeof document !== "undefined") {
 
   function renderPaper() {
     const paper = state.paper;
+    if ($("pageDialog").open) renderPageFallbackNotice(paper, dialog.mode);
     $("emptyState").hidden = true;
     $("paperView").hidden = false;
     $("paperName").textContent = paperDisplayName(paper);
     $("renameNudge").hidden = !looksLikeFileName(paperDisplayName(paper));
     const c = counts();
     const statusText = $("paperStatus");
+    const extraSeconds = typeof statusExtraSeconds === "function" ? statusExtraSeconds() : 0;
     const isProcessing = ACTIVE_STATUS.has(paper.status);
-    const processing = isProcessing ? QBProgress.processingPresentation(paper) : null;
+    const processing = isProcessing ? QBProgress.processingPresentation(paper, { extraSeconds }) : null;
+    const bgProcessing = !isProcessing && typeof currentBackgroundPresentation === "function"
+      ? currentBackgroundPresentation(paper, state.questions, extraSeconds)
+      : null;
+    statusText.classList?.toggle("is-background-busy", Boolean(bgProcessing));
     if (ACTIVE_STATUS.has(paper.status)) {
       statusText.replaceChildren(
         el("strong", "processing-headline", processing.headline),
@@ -2277,6 +2656,12 @@ if (typeof window !== "undefined" && typeof document !== "undefined") {
         again.classList.add("processing-reparse");
         statusText.append(again);
       }
+    } else if (bgProcessing) {
+      statusText.replaceChildren(
+        el("strong", "processing-headline", bgProcessing.headline),
+        el("span", "processing-detail", bgProcessing.detail)
+      );
+      if (bgProcessing.stale) statusText.append(el("span", "processing-stale", bgProcessing.stale));
     } else if (paper.status === "failed") {
       statusText.textContent = paper.recoverable_pause
         ? (paper.status_label || "额度不足，已暂停") : paper.stopped ? "已停止" : "处理失败";
@@ -2304,7 +2689,7 @@ if (typeof window !== "undefined" && typeof document !== "undefined") {
         ? []
         : (plan.pages || []).filter((page) => page.mode === "manual");
       const noTextLayer = !paper.parse_mode || paper.parse_mode !== "mineru";
-      const reason = String(plan.fallback_reason || "").trim();
+      const reason = String(plan.split_mineru_error || plan.fallback_reason || "").trim();
       const inErrorBar = Boolean(reason) && String(paper.error || "").includes(reason);
       const showReason = Boolean(reason) && !inErrorBar && !QBReviewGuidance.historicalParseReason(paper);
       const rawWarnings = Array.isArray(plan.warnings)
@@ -2331,23 +2716,33 @@ if (typeof window !== "undefined" && typeof document !== "undefined") {
         }
       }
       details.forEach((line) => statusText.append(el("span", "processing-detail", line)));
+      if (paper.can_resume_split_mineru && QBProgress.canContinueAiCut(paper)) {
+        statusText.append(button("继续补切原图", "small quiet", () => continueAiCut()));
+      }
     }
     const processingPanel = $("processingPanel");
-    processingPanel.hidden = !isProcessing;
+    const stageModel = isProcessing ? processing : (bgProcessing?.showStages ? bgProcessing : null);
+    processingPanel.hidden = !stageModel;
     const progress = $("progress");
-    if (isProcessing) {
+    if (stageModel) {
       const stages = $("processingStages");
-      stages.replaceChildren(...QBProgress.STAGES.map((stage, index) => {
+      const stageList = stageModel.stages || QBProgress.STAGES;
+      stages.classList?.toggle("is-four-step", stageList.length === 4);
+      stages.replaceChildren(...stageList.map((stage, index) => {
         const item = el("span", "processing-stage", stage.label);
-        if (index < processing.stageIndex) item.classList.add("done");
-        if (index === processing.stageIndex) {
+        if (index < stageModel.stageIndex) item.classList.add("done");
+        if (index === stageModel.stageIndex) {
           item.classList.add("current");
           item.setAttribute("aria-current", "step");
+        } else if (index === stageModel.parallelStageIndex) {
+          item.classList.add("parallel");
+          item.title = "与 AI 读题同步进行中";
         }
         return item;
       }));
-      progress.hidden = !processing.determinate;
-      if (processing.determinate) {
+      const determinate = Boolean(isProcessing && processing?.determinate);
+      progress.hidden = !determinate;
+      if (determinate) {
         const percent = Math.round(processing.ratio * 100);
         $("progressBar").style.width = `${percent}%`;
         progress.setAttribute("aria-valuenow", String(percent));
@@ -2356,6 +2751,7 @@ if (typeof window !== "undefined" && typeof document !== "undefined") {
         progress.removeAttribute("aria-valuenow");
       }
     }
+    if (typeof syncStatusTickTimer === "function") syncStatusTickTimer();
     const error = $("paperError");
     error.hidden = paper.status !== "failed";
     error.classList.toggle("paused", Boolean(paper.recoverable_pause));
@@ -2366,7 +2762,9 @@ if (typeof window !== "undefined" && typeof document !== "undefined") {
       const cutProducedNothing = (paper.error || "").startsWith("自动切题没有切出");
       const actions = el("span", "error-actions");
       const recoverable = cutProducedNothing && QBProgress.canContinueAiCut(paper);
-      if (recoverable) {
+      if (paper.can_resume_split_mineru && QBProgress.canContinueAiCut(paper)) {
+        actions.append(button("继续补切原图", "small primary", () => continueAiCut()));
+      } else if (recoverable) {
         actions.append(button("继续 AI 切题", "small primary", () => continueAiCut()));
         actions.append(button("准备原卷并切题", "small", () => switchToManual()));
       } else {
@@ -2394,7 +2792,7 @@ if (typeof window !== "undefined" && typeof document !== "undefined") {
     // 处理记录集中放在设置中；需要立即处理的失败和结构问题仍保留主界面提示。
     $("notesBox").hidden = true;
     $("notesList").replaceChildren(...notes.map((note) => el("li", "", note)));
-    $("resegment").hidden = !["ready", "failed"].includes(paper.status);
+    $("resegment").hidden = !["ready", "failed"].includes(paper.status) || paper.has_mineru_blocks === false;
     const canReorder = Boolean(paper.photos) && (paper.pages || []).length > 1 && ["ready", "failed", "needs_grouping"].includes(paper.status);
     $("pageOrder").hidden = !canReorder;
     syncTrashControls();
@@ -2425,6 +2823,7 @@ if (typeof window !== "undefined" && typeof document !== "undefined") {
     }
     splitCanvas?.syncPaper(paper);
     renderSplitRangeNotice();
+    renderSplitBatchNotice();
     renderCards();
   }
 
@@ -2772,6 +3171,16 @@ if (typeof window !== "undefined" && typeof document !== "undefined") {
     } else void switchToManual();
   }
 
+  function renderPageFallbackNotice(paper, mode) {
+    const notice = $("pageFallbackNotice");
+    const plan = paper?.processing_plan;
+    const reason = ["view", "new"].includes(mode) && plan?.fallback_auto_manual
+      ? String(plan.fallback_reason || "").trim()
+      : "";
+    if (notice.textContent !== reason) notice.textContent = reason;
+    notice.hidden = !reason;
+  }
+
   function focusCutReview(questionId = null) {
     state.filter = "all";
     const q = questionById(questionId) || state.questions.find((item) => !isApproved(item)) || state.questions[0];
@@ -2930,6 +3339,7 @@ if (typeof window !== "undefined" && typeof document !== "undefined") {
   function setFilter(key) {
     teach({ type: "filter", key });
     if (state.filter === key) return;
+    if (typeof hideLens === "function") hideLens();
     state.filter = key;
     renderPaper();
     saveReviewState();
@@ -2941,7 +3351,7 @@ if (typeof window !== "undefined" && typeof document !== "undefined") {
     FILTERS.forEach((filter, index) => {
       const active = state.filter === filter.key;
       if (filter.optional && !c[filter.key] && !active) return;
-      const tab = el("button", `filter${active ? " active" : ""}${filter.key === "todo" && c.todo ? " attention" : ""}`);
+      const tab = el("button", `filter${active ? " active" : ""}${(filter.key === "todo" && c.todo) || (filter.key === "doubt" && c.doubt) ? " attention" : ""}`);
       tab.type = "button";
       tab.setAttribute("role", "tab");
       tab.id = `filter-${filter.key}`;
@@ -2978,6 +3388,7 @@ if (typeof window !== "undefined" && typeof document !== "undefined") {
 
   function visible(q) {
     if (state.filter === "todo" || state.filter === "green") return needsReview(q);
+    if (state.filter === "doubt") return typeof needsDoubt === "function" ? needsDoubt(q) : false;
     // 「已入库」就是上面两段里的“不用再看”：打了勾的，和题库里已经原样放着的。
     if (state.filter === "approved") return isDone(q);
     if (state.filter === "ai") return isAiApproved(q);
@@ -3512,6 +3923,7 @@ if (typeof window !== "undefined" && typeof document !== "undefined") {
   }
 
   function renderCards() {
+    renderSplitBatchNotice();
     const container = $("cards");
     clearCardsSkeleton();
     const shown = state.questions.filter(visible);
@@ -3583,11 +3995,13 @@ if (typeof window !== "undefined" && typeof document !== "undefined") {
     if (typePopover.trigger && !typePopover.inViewer && (!typePopover.trigger.isConnected || !keep.has(typePopover.questionId))) {
       closeTypePopover();
     }
+    if (lensTarget && !lensTarget.isConnected) hideLens();
     R.renderInBatches(shown, (q) => {
       const signature = questionSignature(q);
       let card = existing.get(q.id) || null;
       if (!card || (state.rendered.get(q.id) !== signature && !state.editing.has(q.id))) {
         if (typePopover.trigger && !typePopover.inViewer && typePopover.questionId === q.id) closeTypePopover();
+        if (lensTarget && card && card.contains?.(lensTarget)) hideLens();
         const fresh = renderCard(q);
         if (card) { stopWatchingCardOptions(card); card.replaceWith(fresh); } else container.append(fresh);
         card = fresh;
@@ -3612,6 +4026,7 @@ if (typeof window !== "undefined" && typeof document !== "undefined") {
     if (!q) return null;
     const card = document.querySelector(`.card[data-id="${q.id}"]`);
     if (card?.classList.contains("compact")) {
+      if (typeof hideLens === "function" && typeof lensTarget !== "undefined" && lensTarget && card.contains?.(lensTarget)) hideLens();
       state.expanded.add(q.id);
       state.rendered.delete(q.id);
       const expanded = renderCard(q);
@@ -3897,8 +4312,11 @@ if (typeof window !== "undefined" && typeof document !== "undefined") {
   function setReviewFullscreen(on) {
     const root = document.documentElement;
     if (root.classList.contains("review-fullscreen") === on) return;
+    if (typeof hideLens === "function") hideLens();
     const card = state.current !== null ? document.querySelector(`.card[data-id="${state.current}"]`) : null;
     root.classList.toggle("review-fullscreen", on);
+    if (typeof renderSplitRangeNotice === "function") renderSplitRangeNotice();
+    if (typeof renderSplitBatchNotice === "function") renderSplitBatchNotice();
     $("fullscreenToggle").setAttribute("aria-pressed", String(on));
     $("fullscreenToggle").setAttribute("aria-label", on ? "退出全屏" : "全屏");
     $("fullscreenLabel").textContent = on ? "退出全屏" : "全屏";
@@ -4331,8 +4749,11 @@ if (typeof window !== "undefined" && typeof document !== "undefined") {
 
   const lens = $("lens");
   const LENS_ZOOM = 2.2;
+  let lensTarget = null;
 
   function hideLens() {
+    lensTarget = null;
+    if (!lens) return;
     lens.classList.remove("on");
     lens.setAttribute("aria-hidden", "true");
   }
@@ -4408,15 +4829,33 @@ if (typeof window !== "undefined" && typeof document !== "undefined") {
 
   document.addEventListener("pointermove", (event) => {
     // 放大对照已有 Ctrl+滚轮缩放；放大镜只服务普通题卡，避免两套方式叠加。
-    if (!state.lens || event.pointerType !== "mouse" || $("viewerDialog").open) { hideLens(); return; }
-    const segment = event.target.closest?.("#cards .crop-seg");
+    if (
+      !state.lens
+      || event.pointerType !== "mouse"
+      || event.buttons
+      || anyDialogOpen()
+      || settingsOverlayOpen
+      || $("paperMenu")?.open
+    ) { hideLens(); return; }
+    const segment = event.target?.closest?.("#cards .crop-seg");
     const image = segment?.querySelector("img");
-    if (!segment || !image || !image.complete || !image.naturalWidth) { hideLens(); return; }
+    if (!segment || !segment.isConnected || !image || !image.complete || !image.naturalWidth) { hideLens(); return; }
+    const segRect = segment.getBoundingClientRect();
+    if (
+      segRect.width <= 0
+      || segRect.height <= 0
+      || event.clientX < segRect.left
+      || event.clientX > segRect.right
+      || event.clientY < segRect.top
+      || event.clientY > segRect.bottom
+    ) { hideLens(); return; }
     const rect = image.getBoundingClientRect();
+    if (rect.width <= 0 || rect.height <= 0) { hideLens(); return; }
     const relX = event.clientX - rect.left;
     const relY = event.clientY - rect.top;
     const width = lens.offsetWidth;
     const height = lens.offsetHeight;
+    lensTarget = segment;
     lens.style.backgroundImage = `url("${image.currentSrc || image.src}")`;
     lens.style.backgroundSize = `${rect.width * LENS_ZOOM}px ${rect.height * LENS_ZOOM}px`;
     lens.style.backgroundPosition = `${width / 2 - relX * LENS_ZOOM}px ${height / 2 - relY * LENS_ZOOM}px`;
@@ -4430,10 +4869,26 @@ if (typeof window !== "undefined" && typeof document !== "undefined") {
     lens.style.top = `${top}px`;
     lens.classList.add("on");
     lens.setAttribute("aria-hidden", "false");
-  }, { passive: true });
+  }, { capture: true, passive: true });
   document.documentElement.addEventListener("mouseleave", hideLens);
-  document.addEventListener("pointerdown", hideLens);
+  document.addEventListener("pointerout", (event) => {
+    if (!event.relatedTarget || (lensTarget && !lensTarget.contains?.(event.relatedTarget))) hideLens();
+  }, { capture: true });
+  document.addEventListener("pointercancel", hideLens);
+  document.addEventListener("pointerdown", hideLens, { capture: true });
+  document.addEventListener("contextmenu", hideLens, { capture: true });
+  document.addEventListener("dragstart", hideLens, { capture: true });
+  document.addEventListener("dragenter", hideLens, { capture: true });
+  document.addEventListener("focusin", (event) => {
+    if (event.target?.closest?.("dialog[open], #settingsHome.is-modal-overlay, #paperMenu[open]")) hideLens();
+  }, { capture: true });
+  document.addEventListener("scroll", hideLens, { capture: true, passive: true });
   window.addEventListener("scroll", hideLens, { passive: true });
+  window.addEventListener("wheel", hideLens, { passive: true });
+  window.addEventListener("blur", hideLens);
+  window.addEventListener("resize", hideLens, { passive: true });
+  document.addEventListener("visibilitychange", () => { if (document.hidden) hideLens(); });
+  document.addEventListener("keydown", (event) => { if (event.key === "Escape") hideLens(); }, { capture: true });
 
   // ---------------------------------------------------------------- 原卷对照（大图）
 
@@ -4957,16 +5412,20 @@ if (typeof window !== "undefined" && typeof document !== "undefined") {
       title: "可能漏图，暂时不能通过",
       text: review.reason || "题目文字或现有识读结果表明这里应当有图，但当前没有配图。"
     };
-    if (review.status === "conflict") return {
-      title: "配图判断有冲突，暂时不能通过",
-      text: (review.signals || []).includes("candidate_unclassified")
-        ? `当前已选配图不一定有错；另有 ${unclassifiedCandidates(q).length || Number(review.unclassified_count) || 1} 张候选图尚未归类${candidatePageLabel(unclassifiedCandidates(q))}。请检查它们、修正过长的题目范围，或明确确认其余候选均与本题无关。`
-        : (review.signals || []).includes("bound_figure_without_text_cue")
-          ? ((q.figures || []).length
-            ? "题目文字没有提到图，但 AI 给本题配了图。是试卷上印的图就点“确认当前配图及归属”；是学生的草稿、答案或别题的图就点“这些图与本题无关”。"
-            : "题目文字没有提到图，但 AI 认为这里有本题的配图。需要配图就点“调整配图或归属”把它框出来；原卷没有就点“这些图与本题无关”。")
-          : (review.reason || "程序无法确定候选内容是正式配图还是手写痕迹，请对照原卷确认。")
-    };
+    if (review.status === "conflict") {
+      const signals = review.signals || [];
+      const uncuedWithFigure = signals.includes("bound_figure_without_text_cue") && (q.figures || []).length > 0;
+      return {
+        title: uncuedWithFigure ? "请确认配图是否属于本题" : "配图判断有冲突，暂时不能通过",
+        text: signals.includes("candidate_unclassified")
+          ? `当前已选配图不一定有错；另有 ${unclassifiedCandidates(q).length || Number(review.unclassified_count) || 1} 张候选图尚未归类${candidatePageLabel(unclassifiedCandidates(q))}。请检查它们、修正过长的题目范围，或明确确认其余候选均与本题无关。`
+          : signals.includes("bound_figure_without_text_cue")
+            ? (uncuedWithFigure
+              ? "题干文字没有写“如图”等提示词，系统无法单独区分它是本题印刷图、学生草图还是邻题配图。确认是本题印刷图就点“确认当前配图及归属”；否则点“这些图与本题无关”。"
+              : "题目文字没有提到图，但 AI 认为这里有本题的配图。需要配图就点“调整配图或归属”把它框出来；原卷没有就点“这些图与本题无关”。")
+            : (review.reason || "程序无法确定候选内容是正式配图还是手写痕迹，请对照原卷确认。")
+      };
+    }
     // A table crop turned into a text table leaves nothing to check here but the cells.
     if (review.status === "auto_excluded" && q?.stem && R.findTables(q.stem).length && !(q.figures || []).length) return {
       title: "表格已写成文字",
@@ -5263,10 +5722,87 @@ if (typeof window !== "undefined" && typeof document !== "undefined") {
   // The type picker beside the number already asks for the type (and the button below it).
   const TYPE_REMINDER = /^题型没读出来/;
 
-  function questionFlags(q) {
+  const BATCH_SPLIT_FLAG_PREFIXES = [
+    "自动拆分，请核对",
+    "原题卡范围按 MinerU 版面切到本题",
+    "没有印刷题号，已按截图版面分成",
+  ];
+
+  function isBatchSplitFlag(text) {
+    return BATCH_SPLIT_FLAG_PREFIXES.some((prefix) => String(text || "").startsWith(prefix));
+  }
+
+  function aiReadLooksComplete(q) {
+    if (!q || q.body_mode === "source_image" || q.ocr_pending) return false;
+    if (["waiting", "reading", "red"].includes(String(q.state || ""))) return false;
+    if (String(q.error || "").trim()) return false;
+    if (!String(q.stem || "").trim()) return false;
+    const type = String(q.question_type || "");
+    if (["single_choice", "multiple_choice"].includes(type) && !Object.keys(q.options || {}).length) return false;
+    const recheckOk = q.doubt_recheck
+      && ["confirmed", "corrected"].includes(String(q.doubt_recheck.status || ""));
+    if (q.edited || q.text_source === "human" || recheckOk) return true;
+    const read = q.reads && typeof q.reads === "object" ? q.reads.a : null;
+    return Boolean(read && typeof read === "object" && !read.error && !read.unreadable);
+  }
+
+  function mineruWitness(q) {
+    const record = q?.reads?.c;
+    if (!record || typeof record !== "object" || !String(record.witness || "").trim()) {
+      return { state: "missing", count: 0 };
+    }
+    const objections = Array.isArray(record.objections) ? record.objections : [];
+    if (objections.length) return { state: "diff", count: objections.length };
+    if (record.agrees === true) return { state: "agree", count: 0 };
+    if (record.agrees === false) return { state: "diff", count: 0 };
+    return { state: "unknown", count: 0 };
+  }
+
+  function needsDoubt(q) {
+    if (!q) return false;
+    if (typeof isHumanApproved === "function" && isHumanApproved(q)) return false;
+    const recheck = q.doubt_recheck && typeof q.doubt_recheck === "object" ? q.doubt_recheck : null;
+    if (
+      recheck
+      && ["queued", "running", "diff", "incomplete", "failed", "cancelled"].includes(String(recheck.status || ""))
+    ) {
+      return true;
+    }
+    if (!aiReadLooksComplete(q)) return true;
+    if (String(q.error || "").trim()) return true;
+    const recheckOk = recheck && ["confirmed", "corrected"].includes(String(recheck.status || ""));
+    const read = q.reads && typeof q.reads === "object" ? q.reads.a : null;
+    if (!recheckOk && read && typeof read === "object" && read.error) return true;
+    if (typeof figureBlocksApproval === "function" && figureBlocksApproval(q)) return true;
+    if (typeof typeBlocksApproval === "function" && typeBlocksApproval(q)) return true;
+    const flags = Array.isArray(q.flags) ? q.flags : [];
+    if (flags.some((flag) => /未取得 MinerU|没有拿到 MinerU|没有印刷题号，已按截图版面/.test(String(flag)))) return true;
+    return mineruWitness(q).state === "diff";
+  }
+
+  function splitBatchWarningCount() {
+    return (state.questions || []).filter((q) => {
+      if (!q || (isApproved(q) && q.approved_by !== "ai") || aiReadLooksComplete(q)) return false;
+      return (q.flags || []).some((flag) => isBatchSplitFlag(flag));
+    }).length;
+  }
+
+  function questionFlags(q, { inViewer = false } = {}) {
     const review = figureReview(q);
+    const batchSplitCount = typeof splitBatchWarningCount === "function" ? splitBatchWarningCount() : 0;
     return (q.flags || []).filter((flag) => {
       const text = String(flag || "");
+      if (
+        typeof isBatchSplitFlag === "function"
+        && typeof aiReadLooksComplete === "function"
+        && isBatchSplitFlag(text)
+        && aiReadLooksComplete(q)
+      ) {
+        return false;
+      }
+      if (!inViewer && batchSplitCount > 0 && typeof isBatchSplitFlag === "function" && isBatchSplitFlag(text)) {
+        return false;
+      }
       if (q.parallel_figure_pending && /后台抠图/.test(text)) return false;
       if (/^只有一次识读成功（另一次：/.test(text)) return false;
       if (/^AI 看到的题号是 .+，请确认$/.test(text)) return false;
@@ -5308,8 +5844,11 @@ if (typeof window !== "undefined" && typeof document !== "undefined") {
 
   function flagsNode(q, { inViewer = false } = {}) {
     const difference = reviewDiff(q);
-    const flags = questionFlags(q).map((flag) => {
+    const flags = questionFlags(q, { inViewer }).map((flag) => {
       const text = String(flag);
+      if (text.startsWith("没有拿到 MinerU 的单题切分，")) {
+        return "未取得 MinerU 单题范围，无法生成原卷文字差分。原题卡暂用整张截图，请点“调整范围”框出本题";
+      }
       if (/^两次识读一致，但 MinerU/.test(text)) {
         return text.replace(/^两次识读一致，但 MinerU 在这里读法不同，再看一次也不能确定：/,
           "AI 识读与 MinerU 原始文字有差异，请对照原卷：");
@@ -5699,12 +6238,24 @@ if (typeof window !== "undefined" && typeof document !== "undefined") {
     dlg.showModal();
   }
 
+  function expectedOptionCount(q) {
+    if (q.edited || q.approved || !CHOICE.has(q.question_type)) return undefined;
+    const counts = new Set(Object.values(q.reads || {}).map((reading) => reading?.option_count)
+      .filter((count) => Number.isInteger(count) && count >= 1 && count <= OPTION_KEYS.length));
+    return counts.size === 1 ? counts.values().next().value : undefined;
+  }
+
   function content(q) {
+    const recordedOptionCount = q.edited || q.approved
+      ? OPTION_KEYS.findLastIndex((key) => String(q.options?.[key] ?? "").trim()
+        || (q.figures || []).some((figure) => figure.slot === key)) + 1
+      : 0;
     return {
       number: q.number,
       question_type: q.question_type,
       stem: q.stem,
       options: CHOICE.has(q.question_type) || Object.keys(q.options || {}).length ? q.options : {},
+      expected_option_count: recordedOptionCount || expectedOptionCount(q),
       answer: q.answer,
       analysis: q.analysis,
       figures: q.figures,
@@ -5998,12 +6549,16 @@ if (typeof window !== "undefined" && typeof document !== "undefined") {
       const witnessNote = key === "c" ? `原卷文字用来辅助查看${chosen}`
         : "原卷文字作为辅助对照";
       const objections = Array.isArray(reading.objections) ? reading.objections : [];
-      let label = `${labels[key]}${reading.engine ? ` · ${reading.engine}` : ""}`;
+      const recheckMode = reading.mode === "same_model" ? "（同模型）"
+        : reading.mode === "cross_model" ? "（换模型）" : "";
+      const labelName = reading.recheck ? `放大复核${recheckMode}` : labels[key];
+      let label = `${labelName}${reading.engine ? ` · ${reading.engine}` : ""}`;
       if (objections.length) {
         label = reading.unverified
           ? `原卷文字对照（${objections.length} 处差异待核对）`
           : `识读记录对照（${objections.length} 处差异）`;
       } else if (reading.witness) label = `旁证 · MinerU 自己识别的文字（${witnessNote}）`;
+      if (Number.isInteger(reading.option_count) && reading.option_count > 0) label += ` · AI 判断原图有 ${reading.option_count} 个选项`;
       item.append(el("p", "read-label", label));
       if (objections.length) {
         const verdicts = { reading: "核对记录：与识读相同", mineru: "核对记录：与原卷文字相同", null: "核对记录：不确定" };
@@ -6030,6 +6585,15 @@ if (typeof window !== "undefined" && typeof document !== "undefined") {
       }
       box.append(item);
     });
+    const recheck = q.doubt_recheck && typeof q.doubt_recheck === "object" ? q.doubt_recheck : null;
+    const recheckStatus = String(recheck?.status || "");
+    if (recheckStatus === "queued" || recheckStatus === "running") {
+      box.append(el("p", "hint", recheckStatus === "running"
+        ? "正在从原卷放大复核这张卡，完成后会显示对比结果。"
+        : "已排队从原卷放大复核这张卡，完成后会显示对比结果。"));
+    } else if (recheckStatus === "failed" || recheckStatus === "cancelled") {
+      box.append(el("p", "hint", `放大复核没有完成${recheck.error ? `：${recheck.error}` : "，请对照原卷确认"}。`));
+    }
     if (!box.children.length) box.append(el("p", "hint", "没有识读记录"));
     return box;
   }
@@ -6952,7 +7516,8 @@ if (typeof window !== "undefined" && typeof document !== "undefined") {
     $("paperContinueAi").hidden = !continuingAi && !canContinue;
     $("paperContinueAi").disabled = changingCutMode || (!cloudCutting && (paperReadSubmissionPending(paper.id)
       || state.questions.some(q => q.ocr_pending || q.reread_requested)));
-    $("paperContinueAi").textContent = continuingAi ? "正在继续 AI 切题…" : "继续 AI 切题";
+    $("paperContinueAi").textContent = continuingAi ? "正在继续 AI 切题…"
+      : paper.can_resume_split_mineru ? "继续补切原图" : "继续 AI 切题";
     $("paperContinueAi").title = cloudCutting ? "保留当前任务，继续等待，不重新提交"
       : "优先使用本机已有解析；需要重新提交原稿时会先说明";
     $("settingsManualFallback").title = switchingManual
@@ -7134,6 +7699,7 @@ if (typeof window !== "undefined" && typeof document !== "undefined") {
   }
 
   function openSettings() {
+    if (typeof hideLens === "function") hideLens();
     if (window.location.pathname !== "/settings") { void leaveFor("/settings"); return; }
     void loadFeatureSwitches();
     $("settingsLens").checked = state.lens;
@@ -7149,6 +7715,7 @@ if (typeof window !== "undefined" && typeof document !== "undefined") {
   function openSettingsOverlay({ tab = "settingsGeneral", focusAiConnect = false } = {}) {
     const home = $("settingsHome");
     if (!home) return;
+    if (typeof hideLens === "function") hideLens();
     settingsOverlayOpen = true;
     home.classList.add("is-modal-overlay");
     home.hidden = false;
@@ -7537,6 +8104,7 @@ if (typeof window !== "undefined" && typeof document !== "undefined") {
 
   function openEditorPanel(card, q, { prefill = null, regionInsert = null } = {}) {
     // 1.26.34：老师正在编辑这道题，助手别来动它。
+    if (typeof hideLens === "function") hideLens();
     reportTeacherActivity(q.id, "editing");
     if (card.querySelector(".editor")) {
       if (prefill || regionInsert) toast("先保存或取消正在编辑的内容，再填入框选识读的结果", "error");
@@ -7587,6 +8155,7 @@ if (typeof window !== "undefined" && typeof document !== "undefined") {
       optionKeys: OPTION_KEYS,
       initialOptions: q.options || {},
       initialFigures: q.figures || [],
+      expectedCount: expectedOptionCount(q),
       createEl: el,
       onAdd: (_key, input) => { cursorSync?.attachInput(input); update(); },
       onRemove: () => { update(); }
@@ -7644,6 +8213,19 @@ if (typeof window !== "undefined" && typeof document !== "undefined") {
       QB: R,
       createEl: el,
       onToast: toast,
+      checkApiReady: async () => {
+        try {
+          const data = await api("/api/settings/library-ai");
+          return {
+            ready: data?.api_ready === true,
+            configured: data?.configured === true,
+            message: data?.api_ready === true ? "" : data?.unverified_reason || data?.message || ""
+          };
+        } catch {
+          return null;
+        }
+      },
+      testApi: () => api("/api/settings/library-ai/test", { method: "POST", body: { confirm: true } }),
       getEndpoint: () => `/api/questions/${q.id}/recommend-answer`,
       getPayload: () => {
         const draft = collect();
@@ -8437,13 +9019,25 @@ if (typeof window !== "undefined" && typeof document !== "undefined") {
       if (!host && old) { host = el("div", "page-shortcut-reference"); host.id = "pageShortcutReference"; old.replaceWith(host); }
       if (host) {
         const details = window.QBShortcutHelp.mountHint(host, "crop", { mode: dialog.mode, practiceRead: dialog.practiceRead });
-        details?.querySelector(".shortcut-hint-panel").append(toggle);
+        details?.querySelector(".shortcut-hint-panel")?.append(toggle);
+        const expandLabel = details?.querySelector(".shortcut-expand-label");
+        if (expandLabel && !details.classList.contains("shortcut-hint-off")) {
+          expandLabel.textContent = "快捷键";
+        }
       }
     }
   }
 
   $("pageDialog").addEventListener("cancel", (event) => {
     event.preventDefault();
+    if (document.activeElement === $("pageFigureCaptionInput")) {
+      cancelFigureCaptionEdit();
+      return;
+    }
+    const quickMenu = $("pageFigureQuickFill");
+    if (quickMenu?.open) { quickMenu.open = false; focusCropDialog({ preferSelection: true }); return; }
+    const shortcutDetails = $("pageShortcutReference")?.querySelector("details[open]");
+    if (shortcutDetails) { shortcutDetails.open = false; focusCropDialog({ preferSelection: true }); return; }
     if (dialog.sketch) { cancelFigureSketch(); return; }
     requestPageDialogClose();
   });
@@ -8478,13 +9072,15 @@ if (typeof window !== "undefined" && typeof document !== "undefined") {
     dialog.tool = mode === "view" ? "pan" : "draw";
     dialog.history = [];
     dialog.future = [];
+    dialog.lastNudge = null;
+    captionEditSession = null;
     dialog.zoom = 1;
     dialog.zoomMode = mode === "view" ? "fit" : "width";
     dialog.spacePan = false;
     $("pageStage").classList.toggle("read-only", mode === "view");
     $("pageStage").classList.toggle("pan-ready", dialog.tool === "pan");
     $("pageToolControls").hidden = mode === "view";
-    $("pageHistoryControls").hidden = !["new", "regions"].includes(mode);
+    $("pageHistoryControls").hidden = !["new", "regions", "figures"].includes(mode);
     $("pageManualCut").hidden = mode !== "view" || !["ready", "failed"].includes(state.paper.status);
     $("pageToolPan").setAttribute("aria-pressed", String(dialog.tool === "pan"));
     $("pageToolDraw").setAttribute("aria-pressed", String(dialog.tool === "draw"));
@@ -8502,7 +9098,11 @@ if (typeof window !== "undefined" && typeof document !== "undefined") {
         ...(hasFigureCandidateKey(q, f.candidate_key)
           ? { candidate_key: f.candidate_key }
           : exactCandidate ? { candidate_key: figureCandidateKey(exactCandidate) } : {}),
-        ...(typeof f.caption === "string" && f.caption.trim() ? { caption: f.caption.trim() } : {})
+        ...(typeof f.caption === "string" && f.caption.trim() ? { caption: f.caption.trim() } : {}),
+        ...(typeof f.layout === "string" && f.layout ? { layout: f.layout } : {}),
+        ...(typeof f.anchor === "string" && f.anchor.trim()
+          ? { anchor: f.anchor.trim(), anchor_host: f.anchor_host === "analysis" ? "analysis" : "stem" } : {}),
+        ...(typeof f.row_group === "string" && f.row_group.trim() ? { row_group: f.row_group.trim() } : {})
       };
       // A stitched figure opens as its pieces; the lower ones stay joined.
       const joined = (Array.isArray(f.parts) ? f.parts : []).map((part) => ({
@@ -8537,6 +9137,7 @@ if (typeof window !== "undefined" && typeof document !== "undefined") {
     $("pageDialogTitle").textContent = mode === "regions" ? `第 ${q.number} 题 · 调整题目范围`
       : mode === "figures" ? `第 ${q.number} 题的配图` : mode === "read" ? `第 ${q.number} 题 · 框选识读`
         : mode === "view" ? "切题与校正" : "手工切题";
+    renderPageFallbackNotice(state.paper, mode);
     $("pageDialogHint").textContent = mode === "regions"
       ? "拖边角改大小、拖框内部移动；可跨页添加片段、调整顺序。这里只调整题目范围，保存后关闭窗口。"
       : mode === "figures"
@@ -8598,7 +9199,7 @@ if (typeof window !== "undefined" && typeof document !== "undefined") {
     showCropGuide("");
     $("allPagesPicker").open = false;
     $("pageSearchInput").value = "";
-    lens.classList.remove("on");
+    if (typeof hideLens === "function") hideLens(); else lens.classList.remove("on");
     if (window.QBOriginalLayout && ["view", "regions"].includes(mode)) {
       if (mode === "view") newUploadReadContinuations.delete(state.paperId);
       originalLayout.open(mode, q, { page: dialog.page, initialNumber, questionType, autoAdd, focusRegionIndex });
@@ -8724,15 +9325,20 @@ if (typeof window !== "undefined" && typeof document !== "undefined") {
   };
   function updatePageCanvasHint() {
     if (dialog.layoutWorkspace) { originalLayout.configure(); return; }
-    $("pageCanvasHint").textContent = dialog.mode === "view"
+    const hint = $("pageCanvasHint");
+    if (dialog.mode === "figures") {
+      hint.textContent = "";
+      hint.hidden = true;
+      return;
+    }
+    hint.textContent = dialog.mode === "view"
       ? "Ctrl+滚轮缩放 · 按住鼠标左键拖动画布"
       : dialog.tool === "pan" ? "左键拖动画布 · Ctrl+滚轮缩放"
-        : dialog.mode === "figures"
-          ? "单击两角画框 · 双击下一图左上角复制框尺寸 · Esc 取消新框 · Ctrl+滚轮缩放"
-          : dialog.mode === "new"
-            ? "十字光标下点两角画框 · S 保存 · Shift+Enter 保存并框下一题 · Ctrl+Enter 返回审核 · 空格+拖动平移"
-            : dialog.mode === "regions" ? "单击两角画框 · Ctrl+Enter 保存 · 空格+拖动平移"
+        : dialog.mode === "new"
+          ? "十字光标下点两角画框 · S 保存 · Shift+Enter 保存并框下一题 · Ctrl+Enter 返回审核 · 空格+拖动平移"
+          : dialog.mode === "regions" ? "单击两角画框 · Ctrl+Enter 保存 · 空格+拖动平移"
             : "左键画框 · 空格+左键或中键拖画布 · Ctrl+滚轮缩放";
+    hint.hidden = !hint.textContent;
   }
   function selectPageTool(tool) {
     if (dialog.saving) return;
@@ -8756,12 +9362,35 @@ if (typeof window !== "undefined" && typeof document !== "undefined") {
       openPageDialog("view", null, { page });
     } else switchToManual(page);
   });
-  const copyDialogBoxes = () => dialog.boxes.map((box) => ({ ...box, bbox: [...box.bbox] }));
-  function rememberDialogBoxes(before) {
-    if (!["new", "regions"].includes(dialog.mode)) return;
+  const copyDialogBoxes = () => ({
+    boxes: dialog.boxes.map((box) => ({
+      ...box,
+      bbox: [...box.bbox],
+      ...(box.label_offset ? { label_offset: { ...box.label_offset } } : {})
+    })),
+    ignored: [...(dialog.ignoredCandidates || [])],
+    selected: dialog.selected
+  });
+  function syncDialogHistoryButtons() {
+    if (dialog.layoutWorkspace) return;
+    $("pageUndo").disabled = !dialog.history.length;
+    $("pageRedo").disabled = !dialog.future.length;
+    // 1.26.37：撤销/重做灰的时候说清为什么灰、能怎么办。
+    $("pageUndo").title = window.QBOriginalLayout.historyHint("undo", dialog.history.length > 0, false, false);
+    $("pageRedo").title = window.QBOriginalLayout.historyHint("redo", dialog.future.length > 0, false, false);
+  }
+  function rememberDialogBoxes(before, { coalesceKey = null } = {}) {
+    if (!["new", "regions", "figures"].includes(dialog.mode)) return;
+    const now = Date.now();
+    if (coalesceKey && dialog.lastNudge?.key === coalesceKey && now - dialog.lastNudge.at < 450 && dialog.history.length) {
+      dialog.lastNudge.at = now;
+      return;
+    }
     dialog.history.push(before || copyDialogBoxes());
     if (dialog.history.length > 50) dialog.history.shift();
     dialog.future = [];
+    dialog.lastNudge = coalesceKey ? { key: coalesceKey, at: now } : null;
+    syncDialogHistoryButtons();
   }
   function restoreDialogBoxes(redo) {
     if (dialog.layoutWorkspace) { originalLayout.restore(redo); return; }
@@ -8771,11 +9400,22 @@ if (typeof window !== "undefined" && typeof document !== "undefined") {
     const from = redo ? dialog.future : dialog.history;
     const to = redo ? dialog.history : dialog.future;
     if (!from.length) return;
+    captionEditSession = null;
+    dialog.lastNudge = null;
     to.push(copyDialogBoxes());
-    dialog.boxes = from.pop();
-    dialog.selected = null;
+    const snap = from.pop();
+    if (Array.isArray(snap)) {
+      dialog.boxes = snap;
+      dialog.selected = null;
+    } else {
+      dialog.boxes = snap.boxes || [];
+      if (Array.isArray(snap.ignored)) dialog.ignoredCandidates = new Set(snap.ignored);
+      dialog.selected = Number.isInteger(snap.selected) && dialog.boxes[snap.selected] ? snap.selected : null;
+    }
     renderPageTabs();
     renderStage();
+    syncDialogHistoryButtons();
+    focusCropDialog({ preferSelection: true });
   }
   $("pageUndo").addEventListener("click", () => restoreDialogBoxes(false));
   $("pageRedo").addEventListener("click", () => restoreDialogBoxes(true));
@@ -9095,6 +9735,7 @@ if (typeof window !== "undefined" && typeof document !== "undefined") {
       const box = dialog.boxes[target.index];
       closeFigureSlotMenu({ cancelPending: false, rerender: false, restoreFocus: false });
       if (!box) return;
+      rememberDialogBoxes();
       if (slot === "join") {
         box.join = true;
         box.slot = joinHost(box).slot;
@@ -9117,6 +9758,7 @@ if (typeof window !== "undefined" && typeof document !== "undefined") {
       const pending = target.box;
       closeFigureSlotMenu({ cancelPending: false, rerender: false, restoreFocus: false });
       dialog.pendingFigure = null;
+      rememberDialogBoxes();
       if (slot === "irrelevant") {
         if (target.candidateKey) dialog.ignoredCandidates.add(target.candidateKey);
         toast("这张候选图已标记为无关，本次不会加入题卡");
@@ -9143,35 +9785,341 @@ if (typeof window !== "undefined" && typeof document !== "undefined") {
     focusCropDialog({ preferSelection: true });
   }
 
-  function figureCaptionHost() {
+  let captionEditSession = null;
+  let suppressCaptionTriggerChar = null;
+
+  function figureCaptionHost(index = dialog.selected) {
     if (dialog.mode !== "figures" || dialog.layoutWorkspace) return null;
-    const selected = Number.isInteger(dialog.selected) ? dialog.boxes[dialog.selected] : null;
+    const selected = Number.isInteger(index) ? dialog.boxes[index] : null;
     if (!selected) return null;
     return selected.join ? (joinHost(selected) || selected) : selected;
   }
 
+  function syncBoxCaptionBadge(index) {
+    if (dialog.mode !== "figures") return;
+    const stage = $("pageStage");
+    if (!stage) return;
+    const targetBox = Number.isInteger(index) ? dialog.boxes[index] : null;
+    if (!targetBox) return;
+    const host = targetBox.join ? (joinHost(targetBox) || targetBox) : targetBox;
+    const hostIndex = dialog.boxes.indexOf(host);
+    if (hostIndex < 0) return;
+    const badge = stage.querySelector(`.edit-box.figure[data-box-index="${hostIndex}"] .box-caption-badge`);
+    if (!badge) return;
+    const text = typeof host.caption === "string" ? host.caption.trim() : "";
+    badge.textContent = text;
+    badge.hidden = !text;
+  }
+
   function syncFigureCaptionBar() {
     const bar = $("pageFigureCaptionBar");
+    const contextBadge = $("pageFigureContext");
     const input = $("pageFigureCaptionInput");
+    const anchorSelect = $("pageFigureAnchorSelect");
+    const rowToggle = $("pageFigureRowToggle");
+    const quickFill = $("pageFigureQuickFill");
     if (!bar || !input) return;
     const show = dialog.mode === "figures" && !dialog.layoutWorkspace;
     bar.hidden = !show;
     if (!show) {
       input.value = "";
       input.disabled = true;
+      if (anchorSelect) { anchorSelect.value = ""; anchorSelect.disabled = true; }
+      if (rowToggle) { rowToggle.checked = false; rowToggle.disabled = true; }
+      if (quickFill) quickFill.hidden = true;
       return;
     }
+    syncDialogHistoryButtons();
+    const pageOrder = QBManualCrop.orderedFigureIndices(dialog.boxes, dialog.page);
     const host = figureCaptionHost();
+    if (contextBadge) {
+      if (host && Number.isInteger(dialog.selected)) {
+        const pos = pageOrder.indexOf(dialog.selected);
+        const slotLabel = dialog.boxes[dialog.selected]?.join ? "接上图" : (SLOT_NAMES[host.slot] || host.slot);
+        contextBadge.textContent = pos >= 0
+          ? `${pos + 1}/${pageOrder.length} · ${slotLabel}`
+          : `${slotLabel}`;
+        contextBadge.classList.remove("is-idle");
+      } else if (pageOrder.length) {
+        contextBadge.textContent = `${pageOrder.length} 框`;
+        contextBadge.classList.add("is-idle");
+      } else {
+        contextBadge.textContent = "未框选";
+        contextBadge.classList.add("is-idle");
+      }
+    }
+    if (quickFill) {
+      const pageStemHosts = pageOrder.filter((idx) => {
+        const b = dialog.boxes[idx];
+        return b && !b.join && b.slot === "stem";
+      });
+      quickFill.hidden = pageStemHosts.length < 2;
+      if (quickFill.hidden) quickFill.open = false;
+    }
     input.disabled = !host;
     const nextValue = host && typeof host.caption === "string" ? host.caption : "";
-    if (input.value !== nextValue) input.value = nextValue;
+    if (document.activeElement !== input && input.value !== nextValue) input.value = nextValue;
+    const isStemHost = Boolean(host && host.slot === "stem");
+    if (anchorSelect) {
+      const stemText = String(dialog.question?.stem || "");
+      const choices = typeof window.QBRender?.stemParagraphAnchors === "function" ? window.QBRender.stemParagraphAnchors(stemText) : [];
+      const curAnchor = isStemHost && typeof host.anchor === "string" ? host.anchor.trim() : "";
+      anchorSelect.replaceChildren();
+      const tailOpt = document.createElement("option");
+      tailOpt.value = "";
+      tailOpt.textContent = "题干末尾";
+      anchorSelect.append(tailOpt);
+      let found = !curAnchor;
+      choices.forEach((choice) => {
+        const opt = document.createElement("option");
+        opt.value = choice.anchor;
+        opt.textContent = `第 ${choice.index + 1} 段后：${choice.preview}`;
+        if (choice.anchor === curAnchor) found = true;
+        anchorSelect.append(opt);
+      });
+      if (curAnchor && !found) {
+        const custom = document.createElement("option");
+        custom.value = curAnchor;
+        custom.textContent = `当前位置：${curAnchor.length > 18 ? `…${curAnchor.slice(-18)}` : curAnchor}`;
+        anchorSelect.append(custom);
+      }
+      anchorSelect.value = curAnchor;
+      anchorSelect.disabled = !isStemHost;
+    }
+    if (rowToggle) {
+      const stemHosts = dialog.boxes.filter((b) => !(b.join && joinHost(b)) && b.slot === "stem");
+      const curAnchor = isStemHost && typeof host.anchor === "string" ? host.anchor.trim() : "";
+      const peers = isStemHost
+        ? stemHosts.filter((b) => (typeof b.anchor === "string" ? b.anchor.trim() : "") === curAnchor)
+        : [];
+      const curGroup = isStemHost && typeof host.row_group === "string" ? host.row_group.trim() : "";
+      const grouped = Boolean(curGroup) && peers.some((b) => b !== host && (typeof b.row_group === "string" ? b.row_group.trim() : "") === curGroup);
+      rowToggle.checked = grouped;
+      rowToggle.disabled = !isStemHost || peers.length < 2 || host.layout === "left" || host.layout === "right";
+      rowToggle.title = !isStemHost || peers.length < 2
+        ? "同一位置至少有 2 张题干图才可设同行横排"
+        : "将同一位置的题干图横向排成一行并底对齐";
+    }
   }
 
+  function startCaptionSession(index = dialog.selected) {
+    const host = figureCaptionHost(index);
+    if (!host) { captionEditSession = null; return null; }
+    captionEditSession = {
+      boxIndex: index,
+      host,
+      beforeCaption: typeof host.caption === "string" ? host.caption : "",
+      beforeSnapshot: copyDialogBoxes()
+    };
+    return captionEditSession;
+  }
+
+  function commitFigureCaptionEdit() {
+    if (!captionEditSession) return;
+    const session = captionEditSession;
+    captionEditSession = null;
+    const afterCaption = typeof session.host.caption === "string" ? session.host.caption : "";
+    if (afterCaption !== session.beforeCaption) {
+      rememberDialogBoxes(session.beforeSnapshot);
+    }
+  }
+
+  function cancelFigureCaptionEdit() {
+    const input = $("pageFigureCaptionInput");
+    if (captionEditSession) {
+      const { host, boxIndex, beforeCaption } = captionEditSession;
+      captionEditSession = null;
+      host.caption = beforeCaption;
+      if (input) input.value = beforeCaption;
+      syncBoxCaptionBadge(boxIndex);
+      updateCropDraftAttention();
+    }
+    input?.blur();
+    focusCropDialog({ preferSelection: true });
+  }
+
+  function focusSelectedFigureOnStage(index, { focusNode = false } = {}) {
+    const surface = $("pageStage")?.querySelector(".stage-surface");
+    if (!surface || !Number.isInteger(index) || !dialog.boxes[index]) return null;
+    selectFigureBox(surface, index);
+    const node = surface.querySelector(`.edit-box.figure[data-box-index="${index}"]`);
+    node?.scrollIntoView?.({ block: "nearest", inline: "nearest" });
+    if (focusNode) node?.focus({ preventScroll: true });
+    return node;
+  }
+
+  function enterFigureCaptionEdit({ index = null, triggerKey = "" } = {}) {
+    if (dialog.mode !== "figures" || dialog.layoutWorkspace) return;
+    const pageOrder = QBManualCrop.orderedFigureIndices(dialog.boxes, dialog.page);
+    if (!pageOrder.length) {
+      toast("当前页还没有配图框，请先在原卷上两点框选");
+      return;
+    }
+    const targetIdx = Number.isInteger(index) && pageOrder.includes(index)
+      ? index
+      : (Number.isInteger(dialog.selected) && pageOrder.includes(dialog.selected) ? dialog.selected : pageOrder[0]);
+    focusSelectedFigureOnStage(targetIdx, { focusNode: false });
+    const input = $("pageFigureCaptionInput");
+    if (!input || input.disabled) return;
+    const host = figureCaptionHost(targetIdx);
+    input.value = host && typeof host.caption === "string" ? host.caption : "";
+    startCaptionSession(targetIdx);
+    suppressCaptionTriggerChar = triggerKey && triggerKey.length === 1
+      ? { char: triggerKey, until: Date.now() + 180 }
+      : null;
+    input.focus({ preventScroll: true });
+    input.select();
+  }
+
+  $("pageFigureCaptionInput")?.addEventListener("beforeinput", (event) => {
+    if (suppressCaptionTriggerChar && event.data === suppressCaptionTriggerChar.char
+      && Date.now() <= suppressCaptionTriggerChar.until) {
+      suppressCaptionTriggerChar = null;
+      event.preventDefault();
+      return;
+    }
+    suppressCaptionTriggerChar = null;
+  });
+
+  $("pageFigureCaptionInput")?.addEventListener("focus", () => {
+    if (!captionEditSession) startCaptionSession(dialog.selected);
+  });
+
+  $("pageFigureCaptionInput")?.addEventListener("blur", () => {
+    commitFigureCaptionEdit();
+  });
+
   $("pageFigureCaptionInput")?.addEventListener("input", (event) => {
-    const host = figureCaptionHost();
+    const host = captionEditSession?.host || figureCaptionHost();
     if (!host) return;
     host.caption = event.target.value;
+    syncBoxCaptionBadge(captionEditSession?.boxIndex ?? dialog.selected);
     updateCropDraftAttention();
+  });
+
+  $("pageFigureCaptionInput")?.addEventListener("keydown", (event) => {
+    if (event.isComposing || event.keyCode === 229) return;
+    if (event.key === "Enter" && !event.ctrlKey && !event.metaKey && !event.altKey) {
+      event.preventDefault();
+      event.stopPropagation();
+      commitFigureCaptionEdit();
+      event.target.blur();
+      focusCropDialog({ preferSelection: true });
+      return;
+    }
+    if (event.key === "Escape") {
+      event.preventDefault();
+      event.stopPropagation();
+      cancelFigureCaptionEdit();
+      return;
+    }
+    if (event.key === "Tab" && !event.ctrlKey && !event.metaKey && !event.altKey) {
+      const pageOrder = QBManualCrop.orderedFigureIndices(dialog.boxes, dialog.page);
+      if (pageOrder.length < 2) return;
+      event.preventDefault();
+      event.stopPropagation();
+      commitFigureCaptionEdit();
+      const curPos = pageOrder.indexOf(dialog.selected);
+      const step = event.shiftKey ? -1 : 1;
+      const nextPos = curPos >= 0 ? (curPos + step + pageOrder.length) % pageOrder.length : 0;
+      enterFigureCaptionEdit({ index: pageOrder[nextPos] });
+    }
+  });
+
+  $("pageFigureAnchorSelect")?.addEventListener("change", (event) => {
+    const host = figureCaptionHost();
+    if (!host || host.slot !== "stem") return;
+    const nextAnchor = String(event.target.value || "").trim();
+    const prevAnchor = typeof host.anchor === "string" ? host.anchor.trim() : "";
+    const prevGroup = typeof host.row_group === "string" ? host.row_group.trim() : "";
+    if (nextAnchor === prevAnchor) return;
+    rememberDialogBoxes();
+    const stemHosts = dialog.boxes.filter((b) => !(b.join && joinHost(b)) && b.slot === "stem");
+    // 同行组整组联动：若该图与同位置其他图已成同行组，切换位置时整组一起移动，不拆散原同行组。
+    const groupMembers = prevGroup
+      ? stemHosts.filter(
+        (b) => (typeof b.anchor === "string" ? b.anchor.trim() : "") === prevAnchor
+          && (typeof b.row_group === "string" ? b.row_group.trim() : "") === prevGroup
+      )
+      : [host];
+    const moving = groupMembers.length >= 2 ? groupMembers : [host];
+    const movingSet = new Set(moving);
+    const peersAtDest = stemHosts.filter((b) => !movingSet.has(b) && (typeof b.anchor === "string" ? b.anchor.trim() : "") === nextAnchor);
+    const destGroup = peersAtDest.find((b) => typeof b.row_group === "string" && b.row_group.trim())?.row_group?.trim() || "";
+    moving.forEach((b) => {
+      b.anchor = nextAnchor;
+      if (nextAnchor) b.anchor_host = "stem";
+      else delete b.anchor_host;
+      if (destGroup) b.row_group = destGroup;
+      else if (moving.length < 2 && prevGroup) b.row_group = "";
+    });
+    if (moving.length > 1) {
+      toast(`已将同行组 ${moving.length} 张图一起移至新位置（Ctrl+Z 可撤销）`);
+    }
+    syncFigureCaptionBar();
+    updateCropDraftAttention();
+  });
+
+  $("pageFigureRowToggle")?.addEventListener("change", (event) => {
+    const host = figureCaptionHost();
+    if (!host || host.slot !== "stem") return;
+    rememberDialogBoxes();
+    const stemHosts = dialog.boxes.filter((b) => !(b.join && joinHost(b)) && b.slot === "stem");
+    const curAnchor = typeof host.anchor === "string" ? host.anchor.trim() : "";
+    const peers = stemHosts.filter((b) => (typeof b.anchor === "string" ? b.anchor.trim() : "") === curAnchor);
+    if (event.target.checked) {
+      const used = new Set(stemHosts.map((b) => (typeof b.row_group === "string" ? b.row_group.trim() : "")).filter(Boolean));
+      let tag = peers.find((b) => typeof b.row_group === "string" && b.row_group.trim())?.row_group?.trim() || "";
+      if (!tag) {
+        let n = 1;
+        while (used.has(`r${n}`)) n += 1;
+        tag = `r${n}`;
+      }
+      peers.forEach((b) => {
+        if (b.layout !== "left" && b.layout !== "right") b.row_group = tag;
+      });
+    } else {
+      const oldTag = typeof host.row_group === "string" ? host.row_group.trim() : "";
+      host.row_group = "";
+      if (oldTag) {
+        const remain = peers.filter((b) => b !== host && (typeof b.row_group === "string" ? b.row_group.trim() : "") === oldTag);
+        if (remain.length < 2) remain.forEach((b) => { b.row_group = ""; });
+      }
+    }
+    syncFigureCaptionBar();
+    updateCropDraftAttention();
+  });
+
+  $("pageFigureQuickFill")?.addEventListener("click", (event) => {
+    const btn = event.target.closest?.("button[data-quick-fill]");
+    if (!btn || dialog.mode !== "figures" || dialog.layoutWorkspace) return;
+    const preset = btn.dataset.quickFill;
+    const pageOrder = QBManualCrop.orderedFigureIndices(dialog.boxes, dialog.page);
+    const stemIndices = pageOrder.filter((idx) => {
+      const b = dialog.boxes[idx];
+      return b && !b.join && b.slot === "stem";
+    });
+    if (stemIndices.length < 2) return;
+    const emptyIndices = stemIndices.filter((idx) => !(dialog.boxes[idx].caption || "").trim());
+    const targets = emptyIndices.length ? emptyIndices : stemIndices;
+    const labels = QBManualCrop.quickFillLabels(preset, targets.length);
+    rememberDialogBoxes();
+    targets.forEach((idx, i) => {
+      dialog.boxes[idx].caption = labels[i];
+      syncBoxCaptionBadge(idx);
+    });
+    syncFigureCaptionBar();
+    updateCropDraftAttention();
+    const quickMenu = $("pageFigureQuickFill");
+    if (quickMenu) quickMenu.open = false;
+    toast(`已按从左到右填入 ${labels.slice(0, 4).join("、")}${labels.length > 4 ? "…" : ""}（Ctrl+Z 可撤销）`);
+  });
+
+  document.addEventListener("pointerdown", (event) => {
+    const quickMenu = $("pageFigureQuickFill");
+    if (quickMenu?.open && !quickMenu.contains(event.target)) quickMenu.open = false;
+    const shortcutDetails = $("pageShortcutReference")?.querySelector("details[open]");
+    if (shortcutDetails && !shortcutDetails.contains(event.target)) shortcutDetails.open = false;
   });
 
   function selectFigureBox(surface, index) {
@@ -9488,6 +10436,12 @@ if (typeof window !== "undefined" && typeof document !== "undefined") {
         tab.style.transform = `translate(${Number(box.label_offset.x) || 0}px, ${Number(box.label_offset.y) || 0}px)`;
       }
       node.append(tab);
+      if (dialog.mode === "figures" && !joined) {
+        const capText = typeof box.caption === "string" ? box.caption.trim() : "";
+        const capBadge = el("span", "box-caption-badge", capText);
+        capBadge.hidden = !capText;
+        node.append(capBadge);
+      }
       ["nw", "ne", "sw", "se", "n", "s", "w", "e"].forEach((handle) => {
         const grip = el("span", `grip grip-${handle}`);
         grip.dataset.handle = handle;
@@ -9507,6 +10461,7 @@ if (typeof window !== "undefined" && typeof document !== "undefined") {
         }
       });
       node.addEventListener("keydown", (event) => {
+        if (dialog.mode === "figures") return;
         if (dialog.saving || dialog.closing || event.defaultPrevented || event.isComposing || event.keyCode === 229
           || event.ctrlKey || event.metaKey || event.altKey || menuIsOpen()
           || document.querySelector('dialog[open]:not(#pageDialog)')
@@ -9517,7 +10472,7 @@ if (typeof window !== "undefined" && typeof document !== "undefined") {
         const step = event.shiftKey ? 20 : 5;
         const dx = event.key === "ArrowLeft" ? -step : event.key === "ArrowRight" ? step : 0;
         const dy = event.key === "ArrowUp" ? -step : event.key === "ArrowDown" ? step : 0;
-        rememberDialogBoxes();
+        rememberDialogBoxes(null, { coalesceKey: `move:${index}` });
         box.bbox = QBManualCrop.moveCropBox(box.bbox, dx, dy);
         updateCropDraftAttention();
         placeBox(node, box.bbox);
@@ -10010,6 +10965,53 @@ if (typeof window !== "undefined" && typeof document !== "undefined") {
     else if (action === "zoom-out") zoomPageBy(0.8);
     else if (action === "fit" || action === "width") requestPageZoom(action);
     else if (action === "delete" && !dialog.sketch && dialog.selected !== null && dialog.selected !== undefined) removeBox(dialog.selected);
+    else if (action === "edit-caption") enterFigureCaptionEdit({ triggerKey: event.key });
+    else if (action === "open-slot-menu") {
+      if (dialog.sketch) return;
+      const pageOrder = QBManualCrop.orderedFigureIndices(dialog.boxes, dialog.page);
+      if (!pageOrder.length) return;
+      const idx = Number.isInteger(dialog.selected) && pageOrder.includes(dialog.selected) ? dialog.selected : pageOrder[0];
+      const boxNode = focusSelectedFigureOnStage(idx, { focusNode: false });
+      const anchor = boxNode?.querySelector(".box-label") || boxNode;
+      if (anchor) openFigureSlotMenu(anchor, { kind: "existing", index: idx });
+    } else if (action.startsWith("select-")) {
+      if (dialog.sketch) return;
+      const dirMap = { "select-left": "ArrowLeft", "select-right": "ArrowRight", "select-up": "ArrowUp", "select-down": "ArrowDown" };
+      const nextIdx = QBManualCrop.pickSpatialNeighborBox(dialog.boxes, dialog.selected, dirMap[action], dialog.page);
+      if (nextIdx !== null) focusSelectedFigureOnStage(nextIdx, { focusNode: true });
+    } else if (action.startsWith("move-") || action.startsWith("resize-")) {
+      if (dialog.sketch) return;
+      const pageOrder = QBManualCrop.orderedFigureIndices(dialog.boxes, dialog.page);
+      if (!pageOrder.length) return;
+      const idx = Number.isInteger(dialog.selected) && pageOrder.includes(dialog.selected) ? dialog.selected : pageOrder[0];
+      const box = dialog.boxes[idx];
+      const surface = $("pageStage")?.querySelector(".stage-surface");
+      const boxNode = surface?.querySelector(`[data-box-index="${idx}"]`);
+      if (!box || !boxNode) return;
+      if (dialog.selected !== idx) {
+        if (dialog.mode === "figures") selectFigureBox(surface, idx);
+        else dialog.selected = idx;
+      }
+      if (action.startsWith("move-")) {
+        const step = 8;
+        const dx = action === "move-left" ? -step : action === "move-right" ? step : 0;
+        const dy = action === "move-up" ? -step : action === "move-down" ? step : 0;
+        rememberDialogBoxes(null, { coalesceKey: `move:${idx}` });
+        box.bbox = QBManualCrop.moveCropBox(box.bbox, dx, dy);
+      } else {
+        const step = 6;
+        const dLeft = action === "resize-left-dec" ? -step : action === "resize-left-inc" ? step : 0;
+        const dRight = action === "resize-right-dec" ? -step : action === "resize-right-inc" ? step : 0;
+        const dTop = action === "resize-top-dec" ? -step : action === "resize-top-inc" ? step : 0;
+        const dBottom = action === "resize-bottom-dec" ? -step : action === "resize-bottom-inc" ? step : 0;
+        rememberDialogBoxes(null, { coalesceKey: `resize:${idx}` });
+        box.bbox = QBManualCrop.resizeCropBox(box.bbox, dLeft, dTop, dRight, dBottom);
+      }
+      placeBox(boxNode, box.bbox);
+      if (dialog.mode === "figures" && surface.isConnected) autoPlaceFigureLabels(surface);
+      renderRegionPieces();
+      updateCropDraftAttention();
+    }
   }, true);
 
   const manualSwitches = new Set();
@@ -10052,12 +11054,15 @@ if (typeof window !== "undefined" && typeof document !== "undefined") {
       return false;
     }
     const revision = Number(paper.processing_plan?.revision) || 0;
+    const splitResume = paper.can_resume_split_mineru === true;
     aiCutContinuations.add(id); renderManualEntryState();
     try {
       const confirmed = await confirmDialog({
-        title: "继续 AI 切题？",
-        text: "原卷、已保存的题目、手工范围和修改，以及已通过或入库的版本都会保留，只补充尚未切出的题目。\n\n有可用 MinerU 解析时，会优先在本机继续；否则将重新提交已上传的整份原稿给已配置的 MinerU，可能使用服务额度。已停止的远端旧任务不会被当作可续用的任务。",
-        ok: "继续 AI 切题", cancel: "继续手工切题", focusCancel: true
+        title: splitResume ? "继续补切原图？" : "继续 AI 切题？",
+        text: splitResume
+          ? "保留已有题卡和人工修订，继续补单题原图与差分。优先使用本机解析或接回原 MinerU 批次。没有可续的结果时，会重新提交原卷给 MinerU，可能使用额度。"
+          : "原卷、已保存的题目、手工范围和修改，以及已通过或入库的版本都会保留，只补充尚未切出的题目。\n\n有可用 MinerU 解析时，会优先在本机继续；否则将重新提交已上传的整份原稿给已配置的 MinerU，可能使用服务额度。已停止的远端旧任务不会被当作可续用的任务。",
+        ok: splitResume ? "继续补切原图" : "继续 AI 切题", cancel: "继续手工切题", focusCancel: true
       });
       if (!confirmed || state.paperId !== id) return false;
       if ((Number(state.paper?.processing_plan?.revision) || 0) !== revision) {
@@ -10068,7 +11073,7 @@ if (typeof window !== "undefined" && typeof document !== "undefined") {
         method: "POST", signal, body: { revision, allow_cloud: true }
       }), { timeoutMs: 30000 });
       if (state.paperId !== id) return false;
-      if (data.paper?.id !== id || data.paper.parse_mode !== "mineru"
+      if (data.paper?.id !== id || data.paper.parse_mode !== (splitResume ? "vision_direct" : "mineru")
         || !["queued", "parsing", "segmenting", "reading", "ready", "needs_grouping"].includes(data.paper.status)) {
         throw new Error("继续 AI 切题的结果尚未确认，请查看最新处理状态；已有成果保留。");
       }

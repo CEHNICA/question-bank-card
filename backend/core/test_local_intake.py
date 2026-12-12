@@ -15,7 +15,7 @@ from django.test import RequestFactory, TestCase, override_settings
 from django.utils import timezone
 from PIL import Image
 
-from . import imaging, intake, library, native_pdf, pipeline, segment, source_images, views
+from . import imaging, intake, library, mineru, native_pdf, pipeline, segment, source_images, views
 from .models import Block, Paper, PublishedQuestion, Question, QuestionGroup
 
 
@@ -691,6 +691,29 @@ class LocalIntakeTests(TestCase):
         self.assertEqual(question.processing_mode, "manual")
         cloud.assert_not_called()
         vision.assert_not_called()
+
+    def test_mineru_auth_failure_keeps_original_and_surfaces_diagnostic(self):
+        cases = (
+            (pipeline.process_paper, None, 401, "HTTP 401"),
+            (pipeline.parse_ahead, {"code": "A0211"}, 200, "Token 已过期"),
+        )
+        for run, result, status, diagnostic in cases:
+            with self.subTest(run=run.__name__):
+                message, metadata = mineru._error_details("申请上传地址", result, status)
+                error = mineru.MineruError(message, **metadata)
+                paper = self.paper(name=f"{run.__name__}.pdf", scan=True)
+                paper.status = Paper.Status.QUEUED
+                paper.processing_plan = {"mode": "mineru", "revision": 1, "auto_fallback": True}
+                paper.save(update_fields=["status", "processing_plan"])
+                with mock.patch("core.pipeline.parse", side_effect=error):
+                    run(paper)
+                paper.refresh_from_db()
+                self.assertEqual(paper.status, Paper.Status.READY)
+                self.assertEqual(len(paper.pages), 1)
+                self.assertEqual(paper.processing_plan["mode"], "manual")
+                self.assertIn(diagnostic, paper.processing_plan["fallback_reason"])
+                self.assertIn("设置 → API 配置", paper.processing_plan["fallback_reason"])
+                self.assertIn(error.diagnostic_id, paper.processing_plan["fallback_reason"])
 
     def test_manual_card_is_not_automatically_read(self):
         question = self.question(self.paper())

@@ -376,8 +376,25 @@ class DarkUiAndNonFigureInkTests(SimpleTestCase):
         dark_box = Image.new("RGB", (300, 180), (22, 22, 26))
         self.assertTrue(imaging.is_dark_ui_box(dark_box))
 
+        status_bar = Image.new("RGB", (900, 80), (12, 12, 14))
+        ImageDraw.Draw(status_bar).text((30, 25), "17:38 5G", fill=(235, 235, 235))
+        self.assertTrue(imaging.is_dark_ui_box(status_bar))
+
         white_page = _synthetic_page((400, 300))
         self.assertFalse(imaging.is_dark_ui_box(white_page))
+
+        # 黑板白线几何图与深色视频课件几何图不得在像素层被误杀为暗色 UI
+        blackboard = Image.new("RGB", (400, 320), (20, 24, 24))
+        draw_bb = ImageDraw.Draw(blackboard)
+        draw_bb.polygon([(80, 260), (320, 260), (200, 50)], outline=(245, 245, 245), width=3)
+        draw_bb.line([(200, 50), (200, 260)], fill=(245, 245, 245), width=2)
+        self.assertFalse(imaging.is_dark_ui_box(blackboard))
+
+        video_diagram = Image.new("RGB", (400, 320), (15, 70, 68))
+        draw_vd = ImageDraw.Draw(video_diagram)
+        draw_vd.polygon([(80, 260), (200, 260), (200, 120)], fill=(40, 140, 230), outline=(245, 245, 245), width=3)
+        draw_vd.polygon([(80, 260), (320, 260), (200, 50)], outline=(245, 245, 245), width=3)
+        self.assertFalse(imaging.is_dark_ui_box(video_diagram))
 
     def test_non_figure_verdict_error_audited_keys_and_duplicate_labels(self):
         parsed = readers.parse_candidate_ink("1=印刷\n2=非配图\n3=手写", 3)

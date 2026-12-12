@@ -10,9 +10,7 @@ class Migration(migrations.Migration):
         migrations.AddIndex(
             model_name="question",
             index=models.Index(
-                condition=models.Q(("reread_requested", True)),
-                fields=["deleted_at"],
-                name="question_pending_reread",
+                condition=models.Q(("reread_requested", True)), fields=["deleted_at"], name="question_pending_reread"
             ),
         )
     ]

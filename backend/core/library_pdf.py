@@ -32,6 +32,7 @@ from django.http import HttpResponse, HttpResponseNotAllowed, JsonResponse
 from django.views.decorators.csrf import csrf_exempt
 
 from . import library_export as word
+from .library import apply_figure_layout_overrides
 from .library_browse import BrowseError, normalize_ids
 from .library_drafts import (
     DraftError,
@@ -620,13 +621,22 @@ def _html_document(captured, title, options):
             ]
             content["figures"] = []
         else:
+            fig_override = (options.get("figure_overrides") or {}).get(item["id"])
+            resolved_images = apply_figure_layout_overrides(item["images"], fig_override)
             content["figures"] = [
                 {
                     "slot": image["slot"],
                     "file": "data:image/png;base64," + base64.b64encode(image["bytes"]).decode("ascii"),
                     **({"caption": image["caption"]} if image.get("caption") else {}),
+                    **(
+                        {"anchor": image["anchor"], "anchor_host": image.get("anchor_host") or "stem"}
+                        if image.get("anchor")
+                        else {}
+                    ),
+                    **({"row_group": image["row_group"]} if image.get("row_group") else {}),
+                    **({"bbox": image["bbox"]} if image.get("bbox") else {}),
                 }
-                for image in item["images"]
+                for image in resolved_images
             ]
         items.append(
             {

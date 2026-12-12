@@ -55,7 +55,6 @@ assert.match(html, /aria-label="存为智能视图"/);
 assert.doesNotMatch(html, /存视图<\/span>/);
 
 // 5) 搜索框聚焦时不能再改宽度：否则一进一出焦点，搜索框与「筛选」按钮左右跳。
-//    宽度只由版本宽度决定（窄屏媒体查询另算），不能有 :focus-within 加宽或宽度过渡。
 const themeCss = fs.readFileSync(path.join(__dirname, "tug-theme.css"), "utf8");
 const searchSlotRule = themeCss.match(/\.eagle-toolbar-row \.eagle-search-slot \{([^}]*)\}/);
 assert.ok(searchSlotRule, "找得到顶栏搜索框胶囊的宽度规则");

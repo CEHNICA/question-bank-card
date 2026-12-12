@@ -12,7 +12,7 @@ from django.test import Client, TestCase
 from django.test.utils import CaptureQueriesContext
 from django.utils import timezone
 
-from . import library, test_v110_types_origin as v110, views
+from . import library, library_similarity, test_v110_types_origin as v110, views
 from .figure_policy import reusing_reviews, stored_or_derived_review
 from .models import Question
 
@@ -22,6 +22,10 @@ STEM = "如图，已知 $AB=AC$，求 $\\angle B$ 的度数"
 class ReviewMemoTests(v110.TempDataMixin, TestCase):
     def setUp(self):
         self.use_temp_data()
+        views.invalidate_paper_detail_cache()
+        library_similarity.bump_similarity_revision()
+        self.addCleanup(library_similarity.bump_similarity_revision)
+        self.addCleanup(views.invalidate_paper_detail_cache)
         self.paper = self.make_paper()
 
     def test_inside_the_memo_each_card_is_derived_once_and_gets_its_own_copy(self):
@@ -45,6 +49,10 @@ class ReviewMemoTests(v110.TempDataMixin, TestCase):
 class PaperSpeedTests(v110.TempDataMixin, TestCase):
     def setUp(self):
         self.use_temp_data()
+        views.invalidate_paper_detail_cache()
+        library_similarity.bump_similarity_revision()
+        self.addCleanup(library_similarity.bump_similarity_revision)
+        self.addCleanup(views.invalidate_paper_detail_cache)
         self.paper = self.make_paper()
         now = timezone.now()
         self.cards = []
