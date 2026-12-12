@@ -7991,6 +7991,7 @@ if (typeof window !== "undefined" && typeof document !== "undefined") {
       if (state.paperId === paperId) void switchToManual(null, { stopMinerU: true });
     });
   });
+  if (typeof window !== "undefined") window.QBIntakeAgent?.mount({ api, loadPapers, selectPaper, current: () => state.paperId, toast });
   $("paperContinueAi").addEventListener("click", () => {
     $("paperMenu").open = false;
     void continueAiCut();
@@ -12840,6 +12841,11 @@ if (typeof window !== "undefined" && typeof document !== "undefined") {
       return;
     }
     if (params.get("tour") === "1") { startTour(); return; }
+    if (window.location.hash === "#intake-agent") {
+      history.replaceState(null, "", location.pathname + location.search);
+      $("intakeOpen")?.click();
+      return;
+    }
     if (window.location.hash === "#dropZone") {
       $("dropZone").focus({ preventScroll: true });
       $("dropZone").scrollIntoView({ block: "nearest" });

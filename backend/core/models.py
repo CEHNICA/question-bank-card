@@ -192,6 +192,25 @@ class ImportChunk(models.Model):
         ]
 
 
+class IntakeAgentJob(models.Model):
+    """Single-flight, resumable intake. Never store a credential or raw response."""
+
+    paper = models.OneToOneField(Paper, on_delete=models.CASCADE, primary_key=True)
+    run = models.UUIDField(default=uuid.uuid4)
+    state = models.CharField(max_length=16, db_index=True, default="queued")
+    mode = models.CharField(max_length=12)
+    source = models.CharField(max_length=64)
+    provider_token = models.CharField(max_length=64, blank=True)
+    model = models.CharField(max_length=180, blank=True)
+    calls = models.PositiveIntegerField(default=0)
+    budget = models.PositiveIntegerField(default=0)
+    progress = models.PositiveIntegerField(default=0)
+    drafts = models.JSONField(default=list)
+    report = models.JSONField(default=dict)
+    message = models.CharField(max_length=300, blank=True)
+    updated_at = models.DateTimeField(auto_now=True)
+
+
 class Block(models.Model):
     """MinerU 的原始内容块。只用于找题号、大题标题和候选配图，不作为归题单位。"""
 

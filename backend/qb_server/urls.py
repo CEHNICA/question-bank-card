@@ -84,6 +84,11 @@ urlpatterns = [
     path("intake-split-canvas.js", views._frontend("intake-split-canvas.js", "application/javascript; charset=utf-8")),
     path("clipboard-image.js", views._frontend("clipboard-image.js", "application/javascript; charset=utf-8")),
     path("app.js", views.app_script),
+    path("intake-agent.js", views._frontend("intake-agent.js", "application/javascript; charset=utf-8")),
+    path("intake-agent.css", views._frontend("intake-agent.css", "text/css; charset=utf-8")),
+    path("api/intake-agent", views.agent_status),
+    path("api/intake-agent/config", views.agent_config),
+    path("api/papers/<uuid:paper_id>/intake-agent", views.agent_status),
     path(
         "original-paper-layout.js", views._frontend("original-paper-layout.js", "application/javascript; charset=utf-8")
     ),

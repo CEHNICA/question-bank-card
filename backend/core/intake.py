@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import logging
 from collections import OrderedDict
 from copy import deepcopy
 from dataclasses import asdict, is_dataclass
@@ -12,8 +13,23 @@ from django.db import OperationalError, transaction
 from django.utils import timezone
 from PIL import Image
 
-from . import cuts, db_retry, features, figure_policy, imaging, native_pdf, qtypes, segment, source_images, tables, word
+from . import (
+    cuts,
+    db_retry,
+    features,
+    figure_policy,
+    imaging,
+    native_pdf,
+    qtypes,
+    segment,
+    source_images,
+    tables,
+    task_router,
+    word,
+)
 from .models import Block, Paper, Question, QuestionGroup, RegionRead
+
+logger = logging.getLogger(__name__)
 
 MODES = {"auto", "manual", "native", "mineru"}
 BOOK_MANUAL_REASON = (
@@ -611,6 +627,44 @@ def prepare_auto(
             paper = select_manual(paper)
         else:
             prepare(paper, "manual")
+    paper.refresh_from_db()
+    pre_plan = deepcopy(paper.processing_plan or {})
+    single_image_ahead = bool(
+        allow_cloud
+        and vision_ready
+        and paper.kind == "image"
+        and len(paper.pages or []) == 1
+        and not pre_plan.get("cut_only")
+        and not pre_plan.get("scan_only")
+        and not paper.questions.exists()
+    )
+    router_decision = None
+    router_plan: dict = {}
+    if single_image_ahead:
+        # JEV is a routing hint, never a gate.  Call it outside the transaction:
+        # a 1-2 second HTTP request must not hold the paper row lock.
+        try:
+            preview = pipeline.PageStore(paper).load(0)
+            if task_router.is_routing_candidate(preview):
+                router_decision = task_router.decide(
+                    preview, note="用户上传的一份数学资料预览图，可能是截图、照片或整页试卷。"
+                )
+                router_plan = task_router.route_plan(
+                    router_decision, single_image=True, allow_cloud=allow_cloud, cloud_ready=cloud_ready
+                )
+        except Exception:
+            logger.info("task router skipped for paper %s", paper.pk, exc_info=True)
+            router_decision = None
+            router_plan = {}
+        if router_decision:
+            logger.info(
+                "task router paper=%s route=%s confidence=%.2f multiple=%.2f strong=%.2f",
+                paper.pk,
+                router_decision.get("route"),
+                float(router_decision.get("confidence") or 0),
+                float(router_decision.get("multiple_questions") or 0),
+                float(router_decision.get("needs_strong_reader") or 0),
+            )
 
     def _commit_auto() -> tuple[Paper, dict]:
         locked = Paper.objects.select_for_update().get(pk=paper.pk)
@@ -624,6 +678,11 @@ def prepare_auto(
             and not plan.get("cut_only")
             and not plan.get("scan_only")
         )
+        if router_decision:
+            plan["router"] = router_decision
+        if router_plan:
+            plan["router_plan"] = router_plan
+            plan["router_reason"] = str(router_plan.get("why") or "")
         if locked.questions.exists():
             plan["fallback_reason"] = (
                 "已从 Word 原件直接提取题面、公式、配图与答案解析，请对照原卷核对。"
@@ -634,6 +693,18 @@ def prepare_auto(
             # scan_only 模式提取完本地版面块后直接停留 READY，由外部助手自主探查并切题。
             plan["mode"] = "native"
             plan["fallback_reason"] = "已提取本地文字与版面块（scan_only），等待助手探查与切题。"
+        elif single_image and router_plan.get("mode") == "manual":
+            plan.update(mode="manual", revision=int(plan.get("revision", 0)) + 1)
+            plan.pop("mineru_stopped", None)
+            plan.pop("fallback_auto_manual", None)
+            plan["fallback_reason"] = str(router_plan.get("why") or "自动判断不适合整图识读，保留原页手工框题。")
+            plan["pages"] = [{**page, "mode": "manual"} for page in plan.get("pages", [])]
+        elif single_image and router_plan.get("mode") == "mineru":
+            plan.update(mode="mineru", revision=int(plan.get("revision", 0)) + 1)
+            plan.pop("mineru_stopped", None)
+            plan.pop("fallback_auto_manual", None)
+            plan["fallback_reason"] = str(router_plan.get("why") or "自动判断这是整页扫描，改走 MinerU。")
+            locked.status = Paper.Status.QUEUED
         elif single_image:
             # 单张图片（无论电脑截图、手机截图还是复制/拖入的图片文件）统一跳过 MinerU 排队，
             # 先直接整图交由看图模型识读；没有配图的单题直接丢弃并行 MinerU，
@@ -645,6 +716,11 @@ def prepare_auto(
             plan["fallback_reason"] = (
                 "单张图片先整图识读；MinerU 后台补原图。" if cloud_ready else "未配 MinerU，先用整张图片识读。"
             )
+            if router_plan.get("strong_reader"):
+                plan["strong_reader"] = True
+                plan["fallback_reason"] = "JEV 判断这张图有多道题，已用更强的读图模型拆题；请核对拆分结果。" + (
+                    "MinerU 后台补原图。" if cloud_ready else ""
+                )
             group = locked.question_groups.order_by("sequence", "id").first()
             if group is None:
                 group = QuestionGroup.objects.create(

@@ -163,6 +163,28 @@ class MultiQuestionParsingTests(SimpleTestCase):
         self.assertEqual(right[0], 495.0)
         self.assertEqual(right[2], 1000.0)
 
+    def test_trusted_spread_cuts_reject_wild_answers(self):
+        image = Image.new("RGB", (1200, 800), "white")
+        self.assertEqual(pipeline._read_panels_trusted(image, image, (900.0, 100.0)), [])
+        self.assertEqual(pipeline._read_panels_trusted(image, image, (520.0, 520.0)), [])
+
+    def test_figure_cue_without_a_crop_adds_a_review_flag(self):
+        source = SimpleNamespace(figure_candidates=[], regions=[])
+        fields = pipeline._split_reading_fields(source, model_reading(1, "图中有（　　）条射线。"))
+        self.assertIn(pipeline.FLAG_FIGURE_CUE_MISSING, fields["flags"])
+        plain = pipeline._split_reading_fields(source, model_reading(1, "计算 $2+2$。"))
+        self.assertNotIn(pipeline.FLAG_FIGURE_CUE_MISSING, plain["flags"])
+
+    def test_multi_prompt_limits_options_to_printed_letters(self):
+        prompt = readers.multi_transcribe_prompt(1, True)
+        self.assertIn("【选项数】", prompt)
+        self.assertIn("只写真正存在的选项", prompt)
+        self.assertIn("【D】…（原卷有 D 才写这一行）", prompt)
+
+    def test_multi_prompt_keeps_the_first_question_under_a_section_heading(self):
+        prompt = readers.multi_transcribe_prompt(1, True)
+        self.assertIn("页面最上面、紧挨着大题标题的那道题也是完整题目", prompt)
+
     def test_content_blocks_without_headings_are_not_collapsed_into_one_card(self):
         raw = """【内容类型】练习题
 【题号】无
@@ -764,6 +786,144 @@ class PhotoPaperTests(TestCase):
         self.assertEqual((q.number, q.start_source, q.processing_mode), (1, "single_image", "auto"))
         self.assertEqual(q.regions, [{"page_idx": 0, "bbox": [0.0, 0.0, 1000.0, 1000.0]}])
 
+    def test_router_marks_multi_question_screenshot_for_strong_reader(self):
+        buf = io.BytesIO()
+        marked_page(1, size=(1400, 800)).save(buf, format="PNG")
+        decision = {
+            "model": "jev-1.14",
+            "route": "vision_multi",
+            "confidence": 0.47,
+            "probabilities": {"vision_single": 0.0, "vision_multi": 0.6, "mineru": 0.39, "manual": 0.01},
+            "multiple_questions": 1.0,
+            "two_page_spread": 0.86,
+            "needs_strong_reader": 0.92,
+            "input_tokens": 4177,
+            "elapsed_ms": 1800,
+        }
+        with (
+            mock.patch.dict("os.environ", {"MINERU_TOKEN": "", "MINIMAX_API_KEY": "k"}),
+            mock.patch("core.task_router.decide", return_value=decision),
+        ):
+            response = self.upload({"shot.png": buf.getvalue()}, enhance="0", parse_mode="auto", allow_cloud="1")
+        self.assertEqual(response.status_code, 201, response.content)
+        paper = Paper.objects.get(pk=response.json()["paper"]["id"])
+        self.assertEqual(paper.processing_plan["mode"], "vision_direct")
+        self.assertTrue(paper.processing_plan["strong_reader"])
+        self.assertEqual(paper.processing_plan["router"]["route"], "vision_multi")
+        self.assertIn("多道题", paper.processing_plan["router_reason"])
+        self.assertIn("JEV", paper.processing_plan["fallback_reason"])
+        self.assertEqual(paper.status, Paper.Status.READING)
+        self.assertEqual(paper.questions.count(), 1)
+
+    def test_router_keeps_a_single_spread_on_vision_even_when_mineru_is_ready(self):
+        buf = io.BytesIO()
+        marked_page(1, size=(1400, 800)).save(buf, format="PNG")
+        decision = {
+            "model": "jev-1.14",
+            "route": "vision_multi",
+            "confidence": 0.47,
+            "probabilities": {"vision_single": 0.0, "vision_multi": 0.6, "mineru": 0.39, "manual": 0.01},
+            "multiple_questions": 1.0,
+            "two_page_spread": 0.86,
+            "needs_strong_reader": 0.92,
+            "input_tokens": 4177,
+            "elapsed_ms": 1800,
+        }
+        with (
+            mock.patch.dict("os.environ", {"MINERU_TOKEN": "t", "MINIMAX_API_KEY": "k"}),
+            mock.patch("core.task_router.decide", return_value=decision),
+        ):
+            response = self.upload({"spread.png": buf.getvalue()}, enhance="0", parse_mode="auto", allow_cloud="1")
+        self.assertEqual(response.status_code, 201, response.content)
+        paper = Paper.objects.get(pk=response.json()["paper"]["id"])
+        self.assertEqual(paper.processing_plan["mode"], "vision_direct")
+        self.assertTrue(paper.processing_plan["strong_reader"])
+        self.assertEqual(paper.status, Paper.Status.READING)
+        self.assertEqual(paper.questions.count(), 1)
+
+    def test_router_can_choose_mineru_for_a_full_page_photo(self):
+        buf = io.BytesIO()
+        marked_page(1, size=(1400, 800)).save(buf, format="PNG")
+        decision = {
+            "model": "jev-1.14",
+            "route": "mineru",
+            "confidence": 0.81,
+            "probabilities": {"vision_single": 0.02, "vision_multi": 0.17, "mineru": 0.81, "manual": 0.0},
+            "multiple_questions": 0.9,
+            "two_page_spread": 0.2,
+            "needs_strong_reader": 0.4,
+            "input_tokens": 4000,
+            "elapsed_ms": 1200,
+        }
+        with (
+            mock.patch.dict("os.environ", {"MINERU_TOKEN": "t", "MINIMAX_API_KEY": "k"}),
+            mock.patch("core.task_router.decide", return_value=decision),
+        ):
+            response = self.upload({"shot.png": buf.getvalue()}, enhance="0", parse_mode="auto", allow_cloud="1")
+        self.assertEqual(response.status_code, 201, response.content)
+        paper = Paper.objects.get(pk=response.json()["paper"]["id"])
+        self.assertEqual(paper.processing_plan["mode"], "mineru")
+        self.assertEqual(paper.status, Paper.Status.QUEUED)
+        self.assertEqual(paper.questions.count(), 0)
+        self.assertIn("MinerU", paper.processing_plan["router_reason"])
+
+    def test_known_multi_question_image_is_retried_when_the_first_read_merges_it(self):
+        paper = self._vision_direct_paper("占位")
+        first = paper.questions.get()
+        paper.processing_plan = {
+            **paper.processing_plan,
+            "router": {"multiple_questions": 1.0, "route": "vision_multi"},
+        }
+        paper.save(update_fields=["processing_plan", "updated_at"])
+        readings = [model_reading(1, "第一道题"), model_reading(2, "第二道题")]
+        with mock.patch.object(
+            pipeline.readers, "read_multi_question", side_effect=[[model_reading(1, "合并成一道题")], readings]
+        ) as multi:
+            pipeline.read_questions(paper, [first])
+        self.assertEqual(multi.call_count, 2)
+        self.assertEqual(paper.questions.filter(deleted_at__isnull=True).count(), 2)
+        self.assertTrue(multi.call_args.kwargs.get("force_multi"))
+
+    def test_option_audit_flags_a_padded_fourth_option(self):
+        paper = self._vision_direct_paper("占位")
+        card = paper.questions.get()
+        Question.objects.filter(pk=card.pk).update(
+            question_type="single_choice",
+            stem="第1题：一个长方形，长是10m，宽比长短2m，它的周长是（ ）m。",
+            options={"A": "24", "B": "44", "C": "36", "D": "2"},
+            state=Question.State.GREEN,
+        )
+        paper.processing_plan = {
+            **paper.processing_plan,
+            "router": {"multiple_questions": 1.0, "route": "vision_multi"},
+        }
+        paper.save(update_fields=["processing_plan", "updated_at"])
+        with (
+            mock.patch.object(pipeline.PageStore, "load", return_value=Image.new("RGB", (1200, 800), "white")),
+            mock.patch.object(
+                pipeline.task_router,
+                "audit_options",
+                return_value={str(card.pk): {"choice": "three", "probability": 0.91}},
+            ),
+        ):
+            pipeline._audit_choice_options(paper)
+        card.refresh_from_db()
+        self.assertEqual(card.state, Question.State.YELLOW)
+        self.assertIn(pipeline.FLAG_OPTION_THREE_PADDED, card.flags)
+
+    def test_router_guard_keeps_a_missed_multi_question_card_from_looking_green(self):
+        paper = self._vision_direct_paper("占位")
+        question = paper.questions.get()
+        paper.processing_plan = {
+            **paper.processing_plan,
+            "router": {"multiple_questions": 1.0, "route": "vision_multi"},
+        }
+        paper.save(update_fields=["processing_plan", "updated_at"])
+        pipeline._guard_router_missed_split(paper)
+        question.refresh_from_db()
+        self.assertEqual(question.state, Question.State.YELLOW)
+        self.assertIn(pipeline.ROUTER_MISSED_SPLIT_FLAG, question.flags)
+
     def test_small_screenshot_reads_first_even_when_mineru_is_ready(self):
         buf = io.BytesIO()
         marked_page(1, size=(800, 360)).save(buf, format="PNG")
@@ -792,6 +952,18 @@ class PhotoPaperTests(TestCase):
         paper.refresh_from_db()
         self.assertEqual((paper.total, paper.progress), (2, 2))
         multi.assert_called_once()
+
+    def test_split_card_with_duplicate_options_gets_a_review_flag(self):
+        paper = self._vision_direct_paper("占位")
+        first = paper.questions.get()
+        readings = [
+            model_reading(1, "第一道题的题干", options={"A": "1", "B": "2", "C": "3"}),
+            model_reading(2, "第二道题的题干", options={"A": "4", "B": "5", "C": "6", "D": "6"}),
+        ]
+        with mock.patch.object(pipeline.readers, "read_multi_question", return_value=readings):
+            pipeline.read_questions(paper, [first])
+        card = paper.questions.get(number=2)
+        self.assertTrue(any("一模一样" in flag for flag in card.flags), card.flags)
 
     def test_spread_screenshot_reads_each_half_and_keeps_its_box(self):
         buf = io.BytesIO()

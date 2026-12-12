@@ -229,6 +229,9 @@ def _reported_pool_size(service: str) -> int:
 ENGINE_CHOICES = dict(provider_catalog.ENGINES)
 ASSISTANT = provider_catalog.ASSISTANT_ENGINE
 
+# A paper's import can ask for the stronger reader without changing the global
+# model choice.  The override is a ContextVar so it follows the read through
+# the panel ThreadPoolExecutor without affecting any other paper's request.
 _FORCED_ENGINE: contextvars.ContextVar[Engine | None] = contextvars.ContextVar("qb_forced_reader", default=None)
 
 
@@ -248,7 +251,6 @@ def strong_engine(configuration: dict | None = None) -> Engine | None:
     be a fast model chosen for single cards.  This is used only for a large
     single image, not for ordinary reads.
     """
-
     if assistant_mode(configuration):
         return None
     for provider in provider_catalog.PRIMARY_ORDER:
@@ -480,7 +482,7 @@ TRANSCRIBE_RULES = """你是数学资料誊录员。图片是从数学试卷或�
 - 数学式用 LaTeX，行内公式用 $...$ 包住；中文和中文标点照原卷。
 - 数轴、函数图象、平面/立体几何图（包括棱柱）、统计图、流程图等视觉内容不得改写成“[图：……]”“图片中……”或其他文字说明，也不要重排成字符图或项目列表。只誊录图外真正印刷的题干文字。
 - 格子里只有文字、数字和公式的表格（数据表、列联表、分布列、填空用的空表等）是题目文字：在题干里它印的位置，按 Markdown 表格逐格照抄。每行一行，格子用 | 隔开，第一行后面加一行 |---|---|；空格子就空着，不要填；格子里的公式照样用 $...$。被分页或拼接处切成两截的同一张表，接起来写成一张表。有合并单元格的表写成 HTML：<table><tr><td rowspan="2">…</td>…</tr></table>。表格里画着图形的，仍当作配图。
-- 某个选项只有图时，对应的【A】【B】【C】【D】（或【E】）留空；图内的数字、字母和刻度仍属于配图，不要另抄成选项文字。
+- 某个选项只有图时，对应的原卷选项字母（【A】【B】【C】【D】或【E】）留空；图内的数字、字母和刻度仍属于配图，不要另抄成选项文字。
 - 逐字照抄印刷内容：原卷有错字、漏字、语句不通、字母顺序或大小写特别（如 FE、边长为 C）、人名书名与常识不符时也原样照抄，不要改正、补字、删字或调换顺序。
 - 原卷印的是平行四边形符号时写成 ▱（例如 ▱ABCD），不要写成 \\square、\\Box 或 □；原卷印的是汉字“平行四边形”就照写汉字。
 - 题号不要写进题干，教材里“例1”“例题2”这类例题标号也不要写进题干；分值（如"（15分）"）不要写。
@@ -517,14 +519,15 @@ OUTPUT_FORMAT = """只按下面的格式输出，不要输出别的内容：
 题干文字
 【A】…
 【B】…
-【C】…
-【D】…
-【E】…（原卷没有 E 选项就不写这一行）
+【C】…（原卷只有两个选项就只写到【B】）
+【D】…（原卷有 D 才写这一行）
+【E】…（原卷有 E 才写这一行）
 【配图】…"""
 
 MULTI_QUESTION_RULES = """这张截图里可能只有一道题，也可能并排或上下排了几道互相独立的题。
 先看题号：只有出现同一级的印刷题号（例如 1. 2. 3.，或 1、2、3），并且每个题号各自领起一道完整题目时，才算多道题。
 “一、二、三、”这种大题标题不是题号；一道题内部的 (1)(2)(3)、①②③、A/B/C/D 选项、解答步骤里的编号也不算新题；同一道题的小问必须留在同一段里。
+页面最上面、紧挨着大题标题的那道题也是完整题目，必须单独成段；不要因为标题、页边距或它排在页面最上方就把它当成导语/标题漏掉。
 分不清是两道题还是一道题时，按一道题输出，不要猜；不要为了凑数硬拆。
 上面“若图里还露出了别的题目的印刷内容……不要誊录它”这一条，在多题截图里改为：每一道完整题目都要分别誊录到各自的段落；只忽略被截断的半道题（例如上一题只剩末尾，或下一题只露出开头）。"""
 
@@ -1480,7 +1483,10 @@ def recheck_question(engine: Engine, image_url: str, number: int) -> dict:
             engine,
             prompt if not last_error else prompt + f"\n\n（上次输出不合格式：{last_error}。请严格按格式重写。）",
             [image_url],
-            max_tokens=6000,
+            # A full primary-school page can hold 20+ questions and each reading
+            # includes the stem and every option.  6000 tokens truncated MiniMax
+            # on a two-page spread; the caller then fell back to a single card.
+            max_tokens=12000,
         )
         try:
             reading = parse_reading(raw, number)
@@ -1505,16 +1511,23 @@ def read_multi_question(
     fallback_number: int = 1,
     *,
     has_candidate_boxes: bool = False,
+    force_multi: bool = False,
 ) -> list[dict]:
     """Read a whole screenshot once and return every independent question.
 
     One request, one image.  The model is asked to number the questions itself;
     a single-question screenshot returns a one-item list and follows the same
-    path as before.
+    path as before.  ``force_multi`` is used only for a deliberate retry after
+    the first answer collapsed a known multi-question image into one block.
     """
     prompt = multi_transcribe_prompt(
         fallback_number, with_figures, source_kind, has_candidate_boxes=has_candidate_boxes
     )
+    if force_multi:
+        prompt += (
+            "\n\n这张图已经确认包含多道互相独立的题目。"
+            "请务必让每一道完整题目单独成段，以“==== 第N题 ====”开头；不要把两道题合成一段。"
+        )
     last_error = ""
     for attempt in range(2):
         raw = chat(

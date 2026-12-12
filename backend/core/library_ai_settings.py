@@ -1253,12 +1253,14 @@ def _request(
     kind=None,
     explicit_api=False,
     live_snapshot: dict | None = None,
+    standalone: bool = False,
 ) -> tuple[str, dict]:
     if image_urls and not config["supports_images"]:
         raise ServiceError("这道题有配图，所选 API 未声明支持图片；已暂停，改用当前助手或明确支持图文的模型。")
     expected = live_snapshot if live_snapshot is not None else config
-    if not _same_configuration(expected, _load()) or (
-        not explicit_api and (expected["mode"] != "api" or _load()["mode"] != "api")
+    if not standalone and (
+        not _same_configuration(expected, _load())
+        or (not explicit_api and (expected["mode"] != "api" or _load()["mode"] != "api"))
     ):
         raise ServiceError("请求前执行方式或 API 设置已变化，旧任务未发起。")
     if kind:
@@ -1532,6 +1534,62 @@ def chat(
         raise ServiceError("生成期间执行方式或 API 设置已变化，旧结果未保存。")
     ensure_api_ready() if explicit_api or manual_tag else ensure_ready(kind)
     return text, f"{chosen_provider} API · {evidence['model']}"
+
+
+def intake_request(
+    prompt: str,
+    images: list[str],
+    token: str,
+    *,
+    max_tokens: int = 16000,
+    config: dict | None = None,
+    fast: bool = False,
+) -> str:
+    """One metered request to the explicitly approved provider. No fallback or hidden retries.
+
+    The page inventory returns every question number and box in one JSON object.
+    Thinking models spend part of the completion budget on reasoning, so 10k
+    tokens truncated a dense two-page spread before any answer was written.
+    The caller still counts this as one metered call; a larger ceiling only
+    costs more when the model actually uses it.
+
+    ``config`` is the intake agent's own engine/model choice. It is independent
+    of the answer API, so changing one does not silently change the other.
+    ``fast`` drops high reasoning for a quick whole-page read; the caller can
+    fall back to the slower panel read when the result is incomplete.
+    """
+    from .question_layout import digest
+
+    if config is not None:
+        snapshot = {
+            key: config.get(key)
+            for key in ("provider", "model", "base_url", "supports_images", "thinking", "reasoning_effort")
+        }
+        if digest(snapshot) != token:
+            raise ServiceError("录题模型已改变。")
+        request_config = config
+        no_generic_thinking = config.get("model") in {"gemini-4-argon"}
+        if (fast or no_generic_thinking) and not (
+            config.get("provider") == "minimax" and config.get("model") == MINIMAX_MODEL
+        ):
+            request_config = {**config, "thinking": False}
+        with _provider_gate(request_config):
+            text, evidence = _request(request_config, prompt, images, max_tokens, explicit_api=True, standalone=True)
+        if not fast and not no_generic_thinking and _needs_reasoning_evidence(config) and not evidence["thinking"]:
+            raise ResponseFormatError("模型未按要求启用思考。")
+        return text
+
+    ensure_api_ready()
+    config = _load()
+    snapshot = execution_snapshot(explicit_api=True)
+    if not config["thinking"] or digest(snapshot) != token or not _same_configuration(config, snapshot):
+        raise ServiceError("录题模型已改变。")
+    with _provider_gate(config):
+        text, evidence = _request(config, prompt, images, max_tokens, explicit_api=True)
+    require_snapshot(snapshot)
+    if _needs_reasoning_evidence(config) and not evidence["thinking"]:
+        raise ResponseFormatError("模型未按要求启用思考。")
+    return text
 
 
 def _matches_probe_answer(text: str, *, with_image: bool) -> bool:

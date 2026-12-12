@@ -1,0 +1,237 @@
+#intakeDialog {
+  width: min(510px, 94vw);
+  max-height: 90vh;
+  overflow: auto;
+  color: var(--ink);
+  font-size: 14px;
+  line-height: 1.6;
+}
+#intakeDialog[open] {
+  display: flex;
+  flex-direction: column;
+}
+#intakeDialog :is(header, footer) {
+  display: flex;
+  flex: none;
+  align-items: center;
+  gap: 10px;
+  padding: 14px 22px;
+}
+#intakeDialog header {
+  justify-content: space-between;
+  border-bottom: 1px solid var(--line);
+}
+#intakeDialog h2 {
+  margin: 0;
+  font-size: 18px;
+}
+#intakeClose {
+  font-size: 21px;
+  padding: 0 9px;
+}
+#intakeDialog footer {
+  justify-content: flex-end;
+  flex-wrap: wrap;
+  border-top: 1px solid var(--line);
+}
+#intakeDialog footer:not(:has(button:not([hidden]))) {
+  display: none;
+}
+#intakeDialog .intake-content {
+  padding: 18px 22px;
+  overflow-y: auto;
+  overflow-wrap: anywhere;
+}
+#intakeDialog .intake-links {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+#intakeDialog .intake-links .button {
+  margin-top: 12px;
+  color: var(--accent);
+  padding: 4px 8px;
+}
+#intakeDialog .intake-engine {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) minmax(0, 1.3fr) auto;
+  gap: 8px;
+  align-items: end;
+  margin: 12px 0 4px;
+  padding: 10px;
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  background: var(--surface-2, #fafafa);
+}
+#intakeDialog .intake-engine label {
+  display: grid;
+  gap: 3px;
+  min-width: 0;
+  color: var(--ink-2);
+  font-size: 12px;
+}
+#intakeDialog .intake-engine :is(select, input) {
+  width: 100%;
+  min-width: 0;
+  padding: 5px 7px;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  background: var(--surface);
+  color: var(--ink);
+  font: inherit;
+}
+#intakeDialog .intake-engine .button {
+  padding: 5px 9px;
+  white-space: nowrap;
+}
+#intakeDialog #intakeModelStatus {
+  grid-column: 1 / -1;
+  color: var(--ink-2);
+  font-size: 12px;
+}
+#intakeDialog #intakeModelStatus[data-state="error"] {
+  color: var(--danger, #b42318);
+}
+#intakeDialog #intakeModelStatus[data-state="ok"] {
+  color: var(--accent);
+}
+@media (max-width: 640px) {
+  #intakeDialog .intake-engine {
+    grid-template-columns: 1fr;
+  }
+}
+#intakeName {
+  display: block;
+  font-size: 15px;
+}
+#intakeProgress {
+  margin: 14px 0 10px;
+}
+#intakeDialog .intake-progress-line {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px;
+  justify-content: space-between;
+  color: var(--ink-2);
+  font-size: 13px;
+  font-variant-numeric: tabular-nums;
+}
+#intakeStage {
+  color: var(--accent);
+  font-weight: 600;
+}
+#intakeDialog #intakeStatus {
+  margin: 4px 0 10px;
+  color: var(--ink-2);
+}
+#intakeDialog p {
+  margin: 0 0 9px;
+}
+#intakeDialog small,
+#intakeMeta {
+  display: block;
+  color: var(--muted);
+  font-size: 13px;
+  line-height: 1.6;
+}
+#intakeDialog .intake-source {
+  display: block;
+  text-align: center;
+  padding: 25px 8px;
+  margin: 14px 0;
+  background: rgba(44, 142, 114, 0.055);
+  border: 1px dashed #68a89b;
+  border-radius: 12px;
+  cursor: pointer;
+  font-weight: 600;
+}
+#intakeDialog .intake-source:is(:hover, :focus-within) {
+  outline: 2px solid #68a89b;
+}
+#intakeDialog :is(.intake-check, .intake-choice) {
+  display: flex;
+  align-items: flex-start;
+  gap: 9px;
+  cursor: pointer;
+}
+#intakeDialog input {
+  accent-color: #237c66;
+}
+#intakeDialog input[type="radio"],
+#intakeDialog input[type="checkbox"] {
+  margin: 5px 0;
+  width: 15px;
+  height: 15px;
+  flex: none;
+}
+#intakeDialog .intake-choice {
+  padding: 12px 14px;
+  border: 1px solid var(--line);
+  border-radius: 12px;
+  margin: 9px 0;
+}
+#intakeDialog .intake-choice:has(:checked) {
+  background: rgba(44, 142, 114, 0.06);
+  border-color: #68a89b;
+}
+#intakeDialog .intake-choice:has(:disabled) {
+  opacity: 0.67;
+  cursor: default;
+}
+#intakeDialog #intakeBudget {
+  width: 75px;
+  padding: 4px 7px;
+  margin: 4px 0;
+  font: inherit;
+  background: var(--surface);
+  color: var(--ink);
+  border: 1px solid var(--line-strong);
+  border-radius: 7px;
+}
+#intakeDialog #intakeBudget:invalid {
+  border-color: #bb503c;
+}
+#intakeBudgetInfo {
+  margin: 1px 0 5px;
+}
+#intakeFindings {
+  margin-top: 12px;
+  background: rgba(196, 148, 44, 0.1);
+  border-radius: 10px;
+}
+#intakeNotesTitle {
+  cursor: pointer;
+  padding: 9px 12px;
+  font-weight: 600;
+  color: var(--ink-2);
+}
+#intakeNotes {
+  margin: 0;
+  padding: 0 16px 10px 32px;
+  max-height: 28vh;
+  overflow: auto;
+  font-size: 13px;
+}
+#intakeNotes li + li {
+  margin-top: 6px;
+}
+#intakeNotes li::marker {
+  color: #ba852c;
+}
+#intakeDialog #intakeError {
+  color: #bb503c;
+  margin-top: 10px;
+}
+#intakeBar {
+  display: block;
+  width: 100%;
+  margin-top: 5px;
+  height: 10px;
+  accent-color: var(--accent);
+}
+#intakeHint {
+  margin-top: 14px;
+}
+#intakeDialog [hidden] {
+  display: none !important;
+}
