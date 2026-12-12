@@ -114,7 +114,7 @@ def public() -> dict:
         if not configured and provider != config["provider"]:
             continue
         suggested = list(provider_catalog.VISION.get(provider, {}).get("suggested") or [])
-        choices = list(dict.fromkeys([defaults["model"], *suggested]))
+        choices: list[str] = [str(item) for item in dict.fromkeys([defaults["model"], *suggested])]
         models[provider] = choices
         engines.append(
             {

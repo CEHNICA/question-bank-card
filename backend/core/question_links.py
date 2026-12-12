@@ -81,7 +81,7 @@ def normalize_links(value) -> list[dict]:
         if isinstance(raw, str):
             url, label, published_at = raw, "", ""
         elif isinstance(raw, dict):
-            url = raw.get("url")
+            url = str(raw.get("url") or "")
             label = raw.get("label") or ""
             published_at = raw.get("published_at") or ""
             timestamps = link_timestamps(raw)
