@@ -51,7 +51,7 @@ window.QBIntakeAgent = {
     }
 
     function suggestedLimit() {
-      const perPage = info.kind === "image" ? 12 : 4;
+      const perPage = info.kind === "image" ? 20 : 4;
       return Math.min(200, perPage * Math.max(1, info.pages));
     }
 

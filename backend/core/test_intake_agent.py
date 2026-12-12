@@ -5,8 +5,9 @@ from unittest.mock import patch
 
 from django.core.files.uploadedfile import SimpleUploadedFile
 from django.test import TestCase
+from PIL import Image
 
-from . import intake_agent as agent
+from . import intake_agent as agent, intake_panels as panels
 from .models import Paper, PublishedQuestion, Question
 from .test_agent_cutting import _make_pdf_bytes
 
@@ -180,3 +181,141 @@ class IntakeAgentTests(TestCase):
         cards = finish.call_args.args[1]
         self.assertEqual(cards[0]["stem"], "题干")
         self.assertTrue(any("整页识读" in note for note in finish.call_args.args[2]["notes"]))
+
+    def test_scout_keeps_two_sheets_and_skips_a_narrow_strip(self):
+        raw = json.dumps(
+            {
+                "pages": [
+                    {"bbox": [0, 0, 48, 590], "rotate": 0, "section": "手写"},
+                    {"bbox": [48, 18, 510, 950], "rotate": 0, "section": "左页"},
+                    {"bbox": [512, 15, 915, 940], "rotate": 0, "section": "填一填；三、计算能力我最强"},
+                ]
+            }
+        )
+        regions = panels.make_regions(raw, None)
+        self.assertEqual(
+            [region["bbox"] for region in regions], [[48.0, 18.0, 510.0, 950.0], [512.0, 15.0, 915.0, 940.0]]
+        )
+        self.assertEqual(regions[1]["section"], "填一填")
+
+    def test_region_boxes_map_back_from_a_rotated_page(self):
+        region = {"bbox": [100.0, 100.0, 900.0, 900.0], "rotate": 0}
+        self.assertEqual(panels.map_box([0, 0, 500, 500], region), [100.0, 100.0, 500.0, 500.0])
+        self.assertEqual(panels.map_box([0, 0, 500, 500], {**region, "rotate": 90}), [100.0, 500.0, 500.0, 900.0])
+        self.assertEqual(panels.map_box([0, 0, 500, 500], {**region, "rotate": 180}), [500.0, 500.0, 900.0, 900.0])
+        self.assertEqual(panels.map_box([0, 0, 500, 500], {**region, "rotate": 270}), [500.0, 100.0, 900.0, 500.0])
+
+    def test_tidy_cards_merges_a_stem_only_fragment(self):
+        cards = [
+            {
+                "number": 7,
+                "section": "一、选择题",
+                "group_title": "一、选择题",
+                "stem": "乐乐每天晚上9:00睡觉，用24时计时法表示为（ ）。",
+                "options": {},
+                "question_type": "single_choice",
+                "regions": [{"page_idx": 0, "bbox": [100, 100, 400, 150]}],
+            },
+            {
+                "number": 8,
+                "section": "一、选择题",
+                "group_title": "一、选择题",
+                "stem": "乐乐每天晚上9：00睡觉，用24时计时法表示为（ ）。",
+                "options": {"A": "10:00", "B": "21:00", "C": "19:00"},
+                "question_type": "single_choice",
+                "regions": [{"page_idx": 0, "bbox": [100, 152, 400, 220]}],
+            },
+            {
+                "number": 9,
+                "section": "一、选择题",
+                "group_title": "一、选择题",
+                "stem": "下一题",
+                "options": {"A": "1", "B": "2", "C": "3"},
+                "question_type": "single_choice",
+                "regions": [{"page_idx": 0, "bbox": [100, 260, 400, 320]}],
+            },
+        ]
+        notes = agent.tidy_cards(cards)
+        self.assertEqual(len(cards), 2)
+        self.assertEqual(cards[0]["number"], 7)
+        self.assertEqual(cards[0]["options"]["B"], "21:00")
+        self.assertEqual(cards[1]["number"], 8)
+        self.assertTrue(any("合并" in note for note in notes))
+
+    def test_tidy_cards_restores_a_boundary_choice_question(self):
+        cards = [
+            {
+                "number": number,
+                "section": "一、选择题",
+                "group_title": "一、选择题",
+                "stem": f"选择题 {number}",
+                "options": {"A": "1", "B": "2", "C": "3"},
+                "question_type": "single_choice",
+                "regions": [{"page_idx": 0, "bbox": [100, 100 + number * 20, 400, 115 + number * 20]}],
+            }
+            for number in (1, 2, 3)
+        ]
+        cards.append(
+            {
+                "number": 1,
+                "section": "二、填空题",
+                "group_title": "二、填空题",
+                "stem": "放错大题的选择题",
+                "options": {"A": "1", "B": "2", "C": "3"},
+                "question_type": "single_choice",
+                "regions": [{"page_idx": 0, "bbox": [100, 500, 400, 550]}],
+            }
+        )
+        for number in (2, 3):
+            cards.append(
+                {
+                    "number": number,
+                    "section": "二、填空题",
+                    "group_title": "二、填空题",
+                    "stem": f"填空题 {number}",
+                    "options": {},
+                    "question_type": "fill_blank",
+                    "regions": [{"page_idx": 0, "bbox": [100, 550 + number * 40, 400, 580 + number * 40]}],
+                }
+            )
+        notes = agent.tidy_cards(cards)
+        self.assertEqual([card["number"] for card in cards[:4]], [1, 2, 3, 4])
+        self.assertEqual([card["number"] for card in cards[4:]], [1, 2])
+        self.assertEqual(cards[3]["group_title"], "一、选择题")
+        self.assertTrue(any("归回上一大题" in note for note in notes))
+
+    def test_photo_page_reads_each_sheet_in_its_own_frame(self):
+        self.assertEqual(self.post(**self.start).status_code, 200)
+        agent.Job.objects.filter(pk=self.paper.pk).update(state="running")
+        job = agent.Job.objects.get(pk=self.paper.pk)
+        store = type("Store", (), {"load": lambda self, _: Image.new("RGB", (1200, 800), "white")})()
+        regions = [
+            {"bbox": [0.0, 0.0, 500.0, 1000.0], "rotate": 0, "section": "左"},
+            {"bbox": [500.0, 0.0, 1000.0, 1000.0], "rotate": 0, "section": "右"},
+        ]
+
+        def read(*_args, **_kwargs):
+            return (
+                [
+                    {
+                        "number": 1,
+                        "section": "",
+                        "stem": "题干",
+                        "options": {},
+                        "figures": [],
+                        "question_type": "free_response",
+                        "regions": [{"page_idx": 0, "bbox": [0, 0, 1000, 1000]}],
+                    }
+                ],
+                ["note"],
+            )
+
+        with (
+            patch.object(agent, "scout_regions", return_value=regions),
+            patch.object(agent, "photo_region", side_effect=read) as photo,
+        ):
+            cards, notes = agent.photo_page(job, 0, store)
+        self.assertEqual(photo.call_count, 2)
+        self.assertEqual(cards[0]["regions"][0]["bbox"], [0.0, 0.0, 500.0, 1000.0])
+        self.assertEqual(cards[1]["regions"][0]["bbox"], [500.0, 0.0, 1000.0, 1000.0])
+        self.assertEqual(notes, ["note", "note"])

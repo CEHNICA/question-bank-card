@@ -452,7 +452,7 @@ def execute(job):
         notes = job.report.get("notes", [])
         for idx in pages[job.progress :]:
             page_blocks = [b for b in blocks if b["page_idx"] == idx]
-            if config["vision"] and (paper.kind == "image" or "_page" in job.report):
+            if config["vision"] and (paper.kind == "image" or "_regions" in job.report):
                 try:
                     page, warnings = photo_page(job, idx, store)
                 except Invalid as error:
@@ -478,6 +478,7 @@ def execute(job):
             notes.append(f"本机参考范围中另有题号 {sorted(missing)}，请核查。")
     if job.mode == "ai":
         assign_groups(cards)
+        notes.extend(tidy_cards(cards))
     include_point_labels(cards, blocks)
     notes = list(dict.fromkeys(notes + audit(cards, blocks, pages)))
     finish(
@@ -530,10 +531,14 @@ def assign_groups(cards):
     titles = {}
     title = ""
     for card in cards:
-        text = card.get("section", "")
+        text = (card.get("section") or "").strip()
         prefix = re.match(r"^([一二三四五六七八九十百]+)\s*[、.．]", text)
         if prefix:
             title = titles.setdefault(prefix[1], text)
+        elif text and text != title and len(text) <= 40 and not re.match(r"^[（(]?\d", text):
+            # A page may start its own section without a Chinese numeral
+            # ("填一填"); it must not inherit the previous page's 大题.
+            title = text
         if title:
             card["group_title"] = title
     if titles:
@@ -546,15 +551,123 @@ def assign_groups(cards):
             card["number"] = n
 
 
-def checkpoint(job, parts):
-    done = [part for part in parts if "cards" in part]
-    report = {
-        **job.report,
-        "_page": parts,
-        "total_parts": len(parts),
-        "parts": len(done),
-        "count": len(job.drafts) + sum(len(p["cards"]) for p in done),
-    }
+def _norm_stem(text):
+    return re.sub(r"[\s，。、；：:（）()?？!！$\\{}]", "", text or "")
+
+
+def _choice_card(card):
+    return card.get("question_type") in qtypes.CHOICE_TYPES or len(card.get("options") or {}) >= 3
+
+
+def _can_merge(a, b):
+    if (a.get("group_title") or "") != (b.get("group_title") or ""):
+        return False
+    if len(a.get("regions") or []) != 1 or len(b.get("regions") or []) != 1:
+        return False
+    ra, rb = a["regions"][0], b["regions"][0]
+    if ra["page_idx"] != rb["page_idx"]:
+        return False
+    ax, ay, ar, ab = ra["bbox"]
+    bx, by, br, bb = rb["bbox"]
+    width = min(ar - ax, br - bx)
+    if width <= 0 or min(ar, br) - max(ax, bx) < 0.8 * width:
+        return False
+    if by > ab + 25 or ay > bb + 25:
+        return False
+    if bool(a.get("options")) == bool(b.get("options")):
+        return False
+    left, right = _norm_stem(a.get("stem")), _norm_stem(b.get("stem"))
+    if not left or not right:
+        return False
+    if left == right:
+        return True
+    if left.startswith(right) and len(right) / len(left) >= 0.8:
+        return True
+    return right.startswith(left) and len(left) / len(right) >= 0.8
+
+
+def _merge_card(a, b):
+    if not a.get("options"):
+        a["options"] = dict(b.get("options") or {})
+    if not a.get("figures"):
+        a["figures"] = list(b.get("figures") or [])
+    if len(_norm_stem(b.get("stem"))) > len(_norm_stem(a.get("stem"))):
+        a["stem"] = b.get("stem") or a.get("stem")
+    if a.get("question_type") == "unknown" and b.get("question_type") != "unknown":
+        a["question_type"] = b["question_type"]
+    for region in b.get("regions") or []:
+        if region not in a["regions"]:
+            a["regions"].append(region)
+    a["regions"].sort(key=lambda region: (region["page_idx"], region["bbox"][1]))
+
+
+def tidy_cards(cards):
+    """Merge a stem-only fragment into its options, and restore a boundary choice card."""
+    notes = []
+    merged = []
+    changed = set()
+    for card in cards:
+        previous = merged[-1] if merged else None
+        if previous and _can_merge(previous, card):
+            _merge_card(previous, card)
+            changed.add(previous.get("group_title") or "")
+            notes.append(f"第 {previous['number']} 题与下一张题干重复，已合并为一张，请核对。")
+            continue
+        merged.append(card)
+    cards[:] = merged
+
+    groups: list[tuple[str, list[dict]]] = []
+    moved_out = set()
+    for card in cards:
+        title = card.get("group_title") or ""
+        if not groups or groups[-1][0] != title:
+            groups.append((title, [card]))
+        else:
+            groups[-1][1].append(card)
+    for index in range(1, len(groups)):
+        title, current = groups[index]
+        previous_title, previous = groups[index - 1]
+        if not current or not previous:
+            continue
+        first, rest = current[0], current[1:]
+        if not _choice_card(first):
+            continue
+        if rest and any(_choice_card(card) for card in rest):
+            continue
+        if not all(_choice_card(card) for card in previous):
+            continue
+        first["group_title"] = previous_title
+        first["section"] = previous[0].get("section") or previous_title
+        previous.append(first)
+        current.pop(0)
+        moved_out.add(title)
+        changed.update({title, previous_title})
+        notes.append(f"第 {first['number']} 题按题型归回上一大题「{previous_title or '卷首'}」，请核对。")
+
+    if changed:
+        groups = []
+        for card in cards:
+            title = card.get("group_title") or ""
+            if not groups or groups[-1][0] != title:
+                groups.append((title, [card]))
+            else:
+                groups[-1][1].append(card)
+        for title, items in groups:
+            if title not in changed or not items:
+                continue
+            start = items[0]["number"]
+            if title in moved_out and start > 1:
+                start -= 1
+            for number, card in enumerate(items, start):
+                card["number"] = number
+    return notes
+
+
+def checkpoint_regions(job, regions):
+    done = sum(1 for region in regions for part in region.get("parts", []) if "cards" in part)
+    total = sum(len(region.get("parts", [])) for region in regions)
+    count = sum(len(region.get("cards", [])) for region in regions)
+    report = {**job.report, "_regions": regions, "total_parts": total, "parts": done, "count": len(job.drafts) + count}
     update(job, report=report)
 
 
@@ -583,9 +696,25 @@ def split_part(parts, part, idx):
     parts[pos : pos + 1] = [{**part, "items": half} for half in (items[:mid], items[mid:])]
 
 
-def photo_page(job, idx, store):
-    image = store.load(idx)
-    parts = job.report.get("_page")
+def scout_regions(job, idx, image):
+    """Find independent sheets before reading. A wide photo may hold two pages."""
+    if image.width <= image.height * 1.05:
+        return [{"bbox": [0.0, 0.0, 1000.0, 1000.0], "rotate": 0, "section": ""}]
+    prompt = panels.SCOUT_PROMPT
+    for attempt in range(2):
+        try:
+            raw = ask(job, prompt, [panels.overview(image)], f"第 {idx + 1} 页 · 判断纸页与方向", limit=4000)
+            return panels.make_regions(raw, image)
+        except (panels.PanelError, ai.TruncationError, ai.ResponseFormatError):
+            if attempt:
+                return [{"bbox": [0.0, 0.0, 1000.0, 1000.0], "rotate": 0, "section": ""}]
+            prompt += "\n只列独立纸页，不拆同一页的栏；每页五个数字，不输出其他内容。"
+    raise AssertionError("unreachable")
+
+
+def photo_region(job, idx, image, region, previous, regions):
+    """Read one upright sheet and keep its own parts for a resumable retry."""
+    parts = region.get("parts")
     if not parts:
         prompt = panels.INDEX_PROMPT
         for attempt in range(2):
@@ -597,9 +726,8 @@ def photo_page(job, idx, store):
                 if attempt:
                     raise Invalid(f"第 {idx + 1} 页无法可靠定位，请检查照片是否拍全。") from exc
                 prompt += "\n仅列清单，注意每题五个数字，不输出其他内容。"
-        checkpoint(job, parts)
-    detail = panels.aligned_photo(job.paper, idx, image)
-    previous = job.drafts[-1] if job.drafts and job.drafts[-1]["regions"][-1]["page_idx"] == idx - 1 else None
+        region["parts"] = parts
+        checkpoint_regions(job, regions)
     # Only HTTP calls leave the coordinator thread. Reserve budget and persist each
     # completed part on the coordinator; the original reading order never changes.
     with ThreadPoolExecutor(max_workers=2) as pool:
@@ -608,7 +736,7 @@ def photo_page(job, idx, store):
             error = None
             for part in pending[: max(1, min(2, job.budget - job.calls))]:
                 prior = previous if part is parts[0] else None
-                prompt, images = panels.part_request(detail, part, prior)
+                prompt, images = panels.part_request(image, part, prior)
                 reserve(job, f"第 {idx + 1} 页 · 识读第 {parts.index(part) + 1}/{len(parts)} 区")
                 futures[pool.submit(ai.intake_request, prompt, images, job.provider_token)] = (part, prior)
             for future in as_completed(futures):
@@ -620,10 +748,39 @@ def photo_page(job, idx, store):
                     split_part(parts, part, idx)
                 except ai.ServiceError as exc:
                     error = exc
-                checkpoint(job, parts)
+                checkpoint_regions(job, regions)
             if error:
                 raise error
     cards = [c for p in parts for c in p["cards"]]
     notes = [n for p in parts for n in p["notes"]]
     notes.extend(intake_geometry.refine_page(image, cards, idx, bounds=[p["column"] for p in parts]))
+    return cards, notes
+
+
+def photo_page(job, idx, store):
+    image = store.load(idx)
+    regions = job.report.get("_regions")
+    if not regions:
+        regions = scout_regions(job, idx, image)
+        checkpoint_regions(job, regions)
+    cards = []
+    notes = []
+    previous = job.drafts[-1] if job.drafts and job.drafts[-1]["regions"][-1]["page_idx"] == idx - 1 else None
+    for region in regions:
+        if "cards" not in region:
+            if len(regions) == 1 and region["rotate"] == 0 and region["bbox"] == [0, 0, 1000, 1000]:
+                page_image = panels.aligned_photo(job.paper, idx, image)
+            else:
+                page_image = panels.normalize_region(image, region)
+            region["cards"], region["notes"] = photo_region(job, idx, page_image, region, previous, regions)
+            region["cards"] = [panels.map_card(card, region) for card in region["cards"]]
+            for card in region["cards"]:
+                if not card.get("section"):
+                    card["section"] = region.get("section", "")
+                card["stem"] = panels.strip_section_prefix(card.get("stem", ""), card.get("section", ""))
+            checkpoint_regions(job, regions)
+        cards.extend(region["cards"])
+        notes.extend(region["notes"])
+        if cards:
+            previous = cards[-1]
     return cards, notes
