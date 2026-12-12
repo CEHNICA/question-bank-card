@@ -197,6 +197,8 @@ class IntakeAgentTests(TestCase):
             [region["bbox"] for region in regions], [[48.0, 18.0, 510.0, 950.0], [512.0, 15.0, 915.0, 940.0]]
         )
         self.assertEqual(regions[1]["section"], "填一填")
+        self.assertEqual(panels.clean_section("大题标题：4. 填一填"), "4. 填一填")
+        self.assertEqual(panels.clean_section("数学 第1页（共4页）"), "")
 
     def test_region_boxes_map_back_from_a_rotated_page(self):
         region = {"bbox": [100.0, 100.0, 900.0, 900.0], "rotate": 0}

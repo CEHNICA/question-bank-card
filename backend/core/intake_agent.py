@@ -709,7 +709,7 @@ def scout_regions(job, idx, image):
     prompt = panels.SCOUT_PROMPT
     for attempt in range(2):
         try:
-            raw = ask(job, prompt, [panels.overview(image)], f"第 {idx + 1} 页 · 判断纸页与方向", limit=4000)
+            raw = ask(job, prompt, [panels.overview(image)], f"第 {idx + 1} 页 · 判断纸页与方向", limit=12000)
             return panels.make_regions(raw, image)
         except (panels.PanelError, ai.TruncationError, ai.ResponseFormatError):
             if attempt:

@@ -51,6 +51,8 @@ def clean_section(text):
     """Keep the printed heading, not the model's label around it."""
     value = (text or "").strip()
     value = re.sub(r"^(?:大题标题|页眉|标题|section)\s*[：:]\s*", "", value, flags=re.I)
+    if re.search(r"第\s*\d+\s*页|共\s*\d+\s*页", value):
+        return ""
     return re.split(r"[；;。\n]", value, maxsplit=1)[0].strip()[:40]
 
 
