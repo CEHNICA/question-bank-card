@@ -21,6 +21,9 @@ from .question_layout import digest
 
 VERSION = 1
 SNAPSHOT_FIELDS = ("provider", "model", "base_url", "supports_images", "thinking", "reasoning_effort")
+# These OpenCode Go models reject the generic {"type":"enabled"} flag but work
+# without it. They are useful when speed matters more than visible reasoning.
+NO_GENERIC_THINKING = {"gemini-4-argon"}
 
 
 def path() -> Path:
@@ -75,6 +78,8 @@ def load() -> dict:
     base_url = str(config.get("base_url") or defaults["base_url"]).rstrip("/")
     supports_images = bool(config.get("supports_images", defaults.get("supports_images", True)))
     thinking = bool(config.get("thinking", defaults.get("thinking", True)))
+    if model in NO_GENERIC_THINKING:
+        thinking = False
     key_status = ai.saved_key_status().get(provider, {})
     key_configured = key_status.get("configured") is True
     result = {
@@ -92,7 +97,9 @@ def load() -> dict:
         "source": "agent" if _read() else "answer",
         "key_configured": key_configured,
     }
-    result["ready"] = bool(result["verified"] and key_configured and model and base_url and thinking)
+    result["ready"] = bool(
+        result["verified"] and key_configured and model and base_url and (thinking or model in NO_GENERIC_THINKING)
+    )
     result["token"] = digest(_snapshot(result))
     return result
 
@@ -138,13 +145,16 @@ def save(payload: dict) -> dict:
     supports_images = bool(defaults.get("supports_images", True))
     if provider == "minimax" and model in ai.MINIMAX_TEXT_MODELS:
         supports_images = False
+    thinking = bool(defaults.get("thinking", True))
+    if model in NO_GENERIC_THINKING:
+        thinking = False
     config = {
         "version": VERSION,
         "provider": provider,
         "model": model,
         "base_url": defaults["base_url"],
         "supports_images": supports_images,
-        "thinking": bool(defaults.get("thinking", True)),
+        "thinking": thinking,
         "reasoning_effort": "high",
         "verified": previous.get("verified") is True if same else False,
         "verified_at": str(previous.get("verified_at") or "") if same else "",

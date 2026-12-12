@@ -45,7 +45,7 @@ class Stopped(Exception):
 def settings_info():
     config = agent_settings.load()
     return {
-        "ready": bool(config["ready"] and config["thinking"]),
+        "ready": bool(config["ready"]),
         "provider": config["provider"],
         "model": config["model"],
         "vision": config["supports_images"],
@@ -75,6 +75,7 @@ def describe(job):
         k: getattr(job, k)
         for k in ("run", "state", "mode", "model", "calls", "budget", "progress", "report", "message")
     }
+    result["fast"] = bool(job.report.get("_fast"))
     result["report"] = {k: v for k, v in job.report.items() if not k.startswith("_")}
     return result
 
@@ -341,15 +342,21 @@ def reserve(job, message):
     update(job, calls=job.calls + 1, message=message)
 
 
-def ask(job, prompt, images, message, *, limit=16000):
-    reserve(job, message)
+def ask(job, prompt, images, message, *, limit=16000, fast=False, counted=False):
+    if not counted:
+        reserve(job, message)
     config = agent_settings.load()
-    return ai.intake_request(prompt, images, job.provider_token, max_tokens=limit, config=config)
+    return ai.intake_request(prompt, images, job.provider_token, max_tokens=limit, config=config, fast=fast)
 
 
-def reason_page(job, idx, blocks, plan, store, vision):
+def reason_page(
+    job, idx, blocks, plan, store, vision, *, image=None, fast=False, previous=None, quick=False, counted=False
+):
     paper = job.paper
-    previous = job.drafts[-1] if job.drafts and job.drafts[-1]["regions"][-1]["page_idx"] == idx - 1 else None
+    if previous is None:
+        previous = job.drafts[-1] if job.drafts and job.drafts[-1]["regions"][-1]["page_idx"] == idx - 1 else None
+    if image is None:
+        image = store.load(idx)
     hints = [
         {"number": p["number"], "boxes": [r["bbox"] for r in p["regions"] if r["page_idx"] == idx]}
         for p in plan
@@ -369,11 +376,15 @@ def reason_page(job, idx, blocks, plan, store, vision):
     )
     if len(context) > 32000:
         raise Invalid(f"第 {idx + 1} 页内容过长，请拆分资料。")
-    images = [imaging.jpeg_data_url(store.load(idx), long_side=1900)] if vision else []
+    images = [imaging.jpeg_data_url(image, long_side=1900)] if vision else []
     prompt = RULES + "\n" + context
-    if vision:
+    if vision and not quick:
         prompt += '\n需要放大难辨区域时，可仅返回 {"zoom":[左,上,右,下]}，本页限一次。'
-    raw = ask(job, prompt, images, f"第 {idx + 1} 页 · 切题与识读")
+    raw = ask(job, prompt, images, f"第 {idx + 1} 页 · 切题与识读", limit=24000, fast=fast, counted=counted)
+    if quick:
+        draft, notes = parse_page(raw, paper, idx, previous)
+        notes.extend(audit(draft, blocks, [idx]))
+        return draft, notes
     if vision:
         prompt += "\n接下来必须返回整页 questions，不能再请求放大。"
         try:
@@ -382,12 +393,11 @@ def reason_page(job, idx, blocks, plan, store, vision):
             action = None
         if isinstance(action, dict) and "zoom" in action:
             box = layout._regions(paper, [{"page_idx": idx, "bbox": action["zoom"]}])[0]["bbox"]
-            image = store.load(idx)
             crop = image.crop(tuple(round(v * image.size[i % 2] / 1000) for i, v in enumerate(box)))
             if min(crop.size) >= 2:
                 images.append(imaging.jpeg_data_url(crop, long_side=1300))
                 prompt += f"第二张是原页 {box} 的局部，仅用于核对，所有坐标仍按整页。"
-                raw = ask(job, prompt, images, f"第 {idx + 1} 页 · 放大疑难区域")
+                raw = ask(job, prompt, images, f"第 {idx + 1} 页 · 放大疑难区域", limit=24000, fast=fast)
     draft = []
     try:
         draft, _ = parse_page(raw, paper, idx, previous)
@@ -396,7 +406,7 @@ def reason_page(job, idx, blocks, plan, store, vision):
         review += "\n检查提示：" + json.dumps(issues, ensure_ascii=False) + "\n待核查初稿：" + raw[:24000]
     except Invalid as exc:
         review = "上次未通过格式校验。" + str(exc) + "请重新识读本页并返回完整 JSON。"
-    raw2 = ask(job, prompt + "\n" + review, images, f"第 {idx + 1} 页 · 对照原卷复核")
+    raw2 = ask(job, prompt + "\n" + review, images, f"第 {idx + 1} 页 · 对照原卷复核", limit=24000, fast=fast)
     page, notes = parse_page(raw2, paper, idx, previous)
     if draft:
         lost = {c["number"] for c in draft} - {c["number"] for c in page}
@@ -723,6 +733,17 @@ def scout_regions(job, idx, image):
     raise AssertionError("unreachable")
 
 
+def quick_region(job, idx, image, previous, *, counted=False):
+    """One whole-sheet read first; only fall back to panels when it is incomplete."""
+    cards, notes = reason_page(
+        job, idx, [], [], None, True, image=image, fast=True, previous=previous, quick=True, counted=counted
+    )
+    if len(cards) <= 1:
+        raise Invalid("整页识读只生成一张卡")
+    notes.extend(intake_geometry.refine_page(image, cards, idx))
+    return cards, notes
+
+
 def photo_region(job, idx, image, region, previous, regions):
     """Read one upright sheet and keep its own parts for a resumable retry."""
     parts = region.get("parts")
@@ -739,6 +760,7 @@ def photo_region(job, idx, image, region, previous, regions):
                 prompt += "\n仅列清单，注意每题五个数字，不输出其他内容。"
         region["parts"] = parts
         checkpoint_regions(job, regions)
+    agent_config = agent_settings.load()
     # Only HTTP calls leave the coordinator thread. Reserve budget and persist each
     # completed part on the coordinator; the original reading order never changes.
     with ThreadPoolExecutor(max_workers=2) as pool:
@@ -749,7 +771,11 @@ def photo_region(job, idx, image, region, previous, regions):
                 prior = previous if part is parts[0] else None
                 prompt, images = panels.part_request(image, part, prior)
                 reserve(job, f"第 {idx + 1} 页 · 识读第 {parts.index(part) + 1}/{len(parts)} 区")
-                futures[pool.submit(ai.intake_request, prompt, images, job.provider_token)] = (part, prior)
+                futures[
+                    pool.submit(
+                        ai.intake_request, prompt, images, job.provider_token, max_tokens=16000, config=agent_config
+                    )
+                ] = (part, prior)
             for future in as_completed(futures):
                 part, prior = futures[future]
                 try:
@@ -774,22 +800,57 @@ def photo_page(job, idx, store):
     if not regions:
         regions = scout_regions(job, idx, image)
         checkpoint_regions(job, regions)
+
+    def page_image(region):
+        if len(regions) == 1 and region["rotate"] == 0 and region["bbox"] == [0, 0, 1000, 1000]:
+            return panels.aligned_photo(job.paper, idx, image)
+        return panels.normalize_region(image, region)
+
+    def accept(region):
+        region["cards"] = [panels.map_card(card, region) for card in region["cards"]]
+        for card in region["cards"]:
+            if not card.get("section"):
+                card["section"] = region.get("section", "")
+            card["stem"] = panels.strip_section_prefix(card.get("stem", ""), card.get("section", ""))
+        checkpoint_regions(job, regions)
+
+    # Two sheets can be read at the same time. Reserve in the coordinator
+    # thread, then let the provider gate keep the actual model calls bounded.
+    pending = [region for region in regions if "cards" not in region]
+    capacity = max(0, min(2, job.budget - job.calls))
+    if len(pending) > 1 and capacity:
+        batch = pending[:capacity]
+        futures = {}
+        with ThreadPoolExecutor(max_workers=2) as pool:
+            for region in batch:
+                reserve(job, f"第 {idx + 1} 页 · 整页识读")
+                futures[pool.submit(quick_region, job, idx, page_image(region), None, counted=True)] = region
+            for future in as_completed(futures):
+                region = futures[future]
+                try:
+                    region["cards"], region["notes"] = future.result()
+                except (Invalid, ai.TruncationError, ai.ResponseFormatError) as error:
+                    region["quick_error"] = str(error)
+                    continue
+                accept(region)
+
     cards = []
     notes = []
     previous = job.drafts[-1] if job.drafts and job.drafts[-1]["regions"][-1]["page_idx"] == idx - 1 else None
     for region in regions:
         if "cards" not in region:
-            if len(regions) == 1 and region["rotate"] == 0 and region["bbox"] == [0, 0, 1000, 1000]:
-                page_image = panels.aligned_photo(job.paper, idx, image)
+            if region.get("quick_error"):
+                region["cards"], region["notes"] = photo_region(job, idx, page_image(region), region, previous, regions)
+                region["notes"].append(f"整页识读未完成，已改为分区识读：{region['quick_error']}")
             else:
-                page_image = panels.normalize_region(image, region)
-            region["cards"], region["notes"] = photo_region(job, idx, page_image, region, previous, regions)
-            region["cards"] = [panels.map_card(card, region) for card in region["cards"]]
-            for card in region["cards"]:
-                if not card.get("section"):
-                    card["section"] = region.get("section", "")
-                card["stem"] = panels.strip_section_prefix(card.get("stem", ""), card.get("section", ""))
-            checkpoint_regions(job, regions)
+                try:
+                    region["cards"], region["notes"] = quick_region(job, idx, page_image(region), previous)
+                except (Invalid, ai.TruncationError, ai.ResponseFormatError) as error:
+                    region["cards"], region["notes"] = photo_region(
+                        job, idx, page_image(region), region, previous, regions
+                    )
+                    region["notes"].append(f"整页识读未完成，已改为分区识读：{error}")
+            accept(region)
         cards.extend(region["cards"])
         notes.extend(region["notes"])
         if cards:

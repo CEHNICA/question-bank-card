@@ -27,6 +27,20 @@ class IntakeAgentTests(TestCase):
         self.url = f"/api/papers/{self.paper.pk}/intake-agent"
         self.config = {"ready": True, "token": "cfg", "vision": True, "model": "test"}
         self.enterContext(patch.object(agent, "settings_info", return_value=self.config))
+        self.enterContext(
+            patch.object(
+                agent.agent_settings,
+                "load",
+                return_value={
+                    "provider": "test",
+                    "model": "test",
+                    "base_url": "",
+                    "supports_images": True,
+                    "thinking": True,
+                    "reasoning_effort": "high",
+                },
+            )
+        )
         self.request = self.enterContext(patch.object(agent.ai, "intake_request"))
         self.start = {"action": "start", "mode": "ai", "allow_cloud": True, "token": "cfg", "budget": 6}
 
@@ -330,10 +344,38 @@ class IntakeAgentTests(TestCase):
 
         with (
             patch.object(agent, "scout_regions", return_value=regions),
-            patch.object(agent, "photo_region", side_effect=read) as photo,
+            patch.object(agent, "quick_region", side_effect=read) as quick,
+            patch.object(agent, "photo_region") as photo,
         ):
             cards, notes = agent.photo_page(job, 0, store)
-        self.assertEqual(photo.call_count, 2)
+        self.assertEqual(quick.call_count, 2)
+        photo.assert_not_called()
         self.assertEqual(cards[0]["regions"][0]["bbox"], [0.0, 0.0, 500.0, 1000.0])
         self.assertEqual(cards[1]["regions"][0]["bbox"], [500.0, 0.0, 1000.0, 1000.0])
         self.assertEqual(notes, ["note", "note"])
+
+    def test_quick_read_falls_back_to_panels_when_it_is_incomplete(self):
+        self.assertEqual(self.post(**self.start).status_code, 200)
+        agent.Job.objects.filter(pk=self.paper.pk).update(state="running")
+        job = agent.Job.objects.get(pk=self.paper.pk)
+        store = type("Store", (), {"load": lambda self, _: Image.new("RGB", (1200, 800), "white")})()
+        region = {"bbox": [0.0, 0.0, 1000.0, 1000.0], "rotate": 0, "section": ""}
+        card = {
+            "number": 1,
+            "section": "",
+            "stem": "题干",
+            "options": {},
+            "figures": [],
+            "question_type": "free_response",
+            "regions": [{"page_idx": 0, "bbox": [0, 0, 1000, 1000]}],
+        }
+        with (
+            patch.object(agent, "scout_regions", return_value=[region]),
+            patch.object(agent, "quick_region", side_effect=agent.Invalid("只有一张卡")) as quick,
+            patch.object(agent, "photo_region", return_value=([card], ["panel"])) as photo,
+        ):
+            cards, notes = agent.photo_page(job, 0, store)
+        self.assertEqual(quick.call_count, 1)
+        self.assertEqual(photo.call_count, 1)
+        self.assertEqual(cards[0]["regions"][0]["bbox"], [0.0, 0.0, 1000.0, 1000.0])
+        self.assertTrue(any("整页识读未完成" in note for note in notes))

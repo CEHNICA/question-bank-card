@@ -1537,7 +1537,13 @@ def chat(
 
 
 def intake_request(
-    prompt: str, images: list[str], token: str, *, max_tokens: int = 16000, config: dict | None = None
+    prompt: str,
+    images: list[str],
+    token: str,
+    *,
+    max_tokens: int = 16000,
+    config: dict | None = None,
+    fast: bool = False,
 ) -> str:
     """One metered request to the explicitly approved provider. No fallback or hidden retries.
 
@@ -1549,6 +1555,8 @@ def intake_request(
 
     ``config`` is the intake agent's own engine/model choice. It is independent
     of the answer API, so changing one does not silently change the other.
+    ``fast`` drops high reasoning for a quick whole-page read; the caller can
+    fall back to the slower panel read when the result is incomplete.
     """
     from .question_layout import digest
 
@@ -1557,11 +1565,17 @@ def intake_request(
             key: config.get(key)
             for key in ("provider", "model", "base_url", "supports_images", "thinking", "reasoning_effort")
         }
-        if not config.get("thinking") or digest(snapshot) != token:
+        if digest(snapshot) != token:
             raise ServiceError("录题模型已改变。")
-        with _provider_gate(config):
-            text, evidence = _request(config, prompt, images, max_tokens, explicit_api=True, standalone=True)
-        if _needs_reasoning_evidence(config) and not evidence["thinking"]:
+        request_config = config
+        no_generic_thinking = config.get("model") in {"gemini-4-argon"}
+        if (fast or no_generic_thinking) and not (
+            config.get("provider") == "minimax" and config.get("model") == MINIMAX_MODEL
+        ):
+            request_config = {**config, "thinking": False}
+        with _provider_gate(request_config):
+            text, evidence = _request(request_config, prompt, images, max_tokens, explicit_api=True, standalone=True)
+        if not fast and not no_generic_thinking and _needs_reasoning_evidence(config) and not evidence["thinking"]:
             raise ResponseFormatError("模型未按要求启用思考。")
         return text
 
