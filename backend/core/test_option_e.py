@@ -72,6 +72,25 @@ class ParseTests(SimpleTestCase):
             set(missing_choice_figure_slots(kind="single_choice", options={}, figures=figures, readings=[])), set()
         )
 
+    def test_split_text_option_card_does_not_invent_picture_options(self):
+        figures = [{"slot": "stem"}]
+        readings = [
+            {"type": "multiple_choice", "options": {}, "figure_descriptions": []},
+            {"type": "single_choice", "options": {}},
+        ]
+        self.assertEqual(
+            missing_choice_figure_slots(
+                kind="multiple_choice", options={}, figures=figures, readings=readings, start_source="split"
+            ),
+            set(),
+        )
+        self.assertEqual(
+            missing_choice_figure_slots(
+                kind="multiple_choice", options={}, figures=figures, readings=readings, start_source="single_image"
+            ),
+            {"A", "B", "C", "D"},
+        )
+
 
 class TidySavedCardsTests(TestCase):
     def setUp(self):
