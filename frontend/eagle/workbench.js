@@ -5344,7 +5344,7 @@
 
     // ================= Eagle 风格：单题注释 + http:// 链接窗口 + 上次文件夹 / 标签剪贴板 =================
     const EAGLE_ANNOTATIONS_STORAGE_KEY = 'eagle_question_annotations_v1';
-    const EAGLE_ANNOTATIONS_MIGRATED_KEY = 'eagle_question_annotations_migrated_v2';
+    const EAGLE_ANNOTATIONS_MIGRATED_KEY = 'eagle_question_annotations_migrated_v3';
     const PUBLICATION_ID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
     let randomShuffleSeed = Date.now();
 
@@ -5504,14 +5504,16 @@
       });
     }
 
-    // 浏览器旧注释一次性搬到题库。成功才清本机字段，失败下次打开再试。
+    // 只清理能够从题库读回且在请求期间未被改动的旧注释。
     async function migrateLocalQuestionAnnotations() {
       if (localStorage.getItem(EAGLE_ANNOTATIONS_MIGRATED_KEY) === '1') return;
+      const needsMigration = (key, entry) => entry && isPublicationId(key)
+        && ['url', 'name', 'note'].some(field => typeof entry[field] === 'string' && entry[field].trim());
       const map = readQuestionAnnotations();
       const items = [];
       Object.keys(map).forEach(key => {
         const entry = map[key];
-        if (!entry || !isPublicationId(key)) return;
+        if (!needsMigration(key, entry)) return;
         const url = typeof entry.url === 'string' ? entry.url.trim() : '';
         const name = typeof entry.name === 'string' ? entry.name.trim() : '';
         const note = typeof entry.note === 'string' ? entry.note : '';
@@ -5534,7 +5536,6 @@
         if (!res.ok) return;
         const data = await res.json();
         const updated = (data && data.updated) || {};
-        const known = Array.isArray(data && data.known) ? data.known : [];
         Object.keys(updated).forEach(id => {
           const q = questionsData.find(x => String(x.id) === String(id));
           if (!q) return;
@@ -5544,16 +5545,24 @@
           q.links = Array.isArray(value.links) ? value.links : [];
         });
         const next = readQuestionAnnotations();
-        known.forEach(id => {
+        items.forEach(({ id, url, name, note }) => {
           const entry = next[id];
-          if (!entry) return;
-          delete entry.url;
-          delete entry.name;
-          delete entry.note;
-          if (!entry.url && !entry.name && !entry.note) delete next[id];
+          const saved = updated[id];
+          if (!entry || !saved) return;
+          const unchanged = (field, original) => original && typeof entry[field] === 'string'
+            && entry[field].trim() === original.trim();
+          if (unchanged('url', url) && Array.isArray(saved.links)
+              && saved.links.some(link => link && link.url === url && link.t == null && link.t_end == null)) {
+            delete entry.url;
+          }
+          if (unchanged('name', name) && saved.name === name) delete entry.name;
+          if (unchanged('note', note) && saved.note === note.trim()) delete entry.note;
+          if (!Object.keys(entry).length) delete next[id];
         });
         writeQuestionAnnotations(next);
-        localStorage.setItem(EAGLE_ANNOTATIONS_MIGRATED_KEY, '1');
+        if (!Object.entries(next).some(([id, entry]) => needsMigration(id, entry))) {
+          localStorage.setItem(EAGLE_ANNOTATIONS_MIGRATED_KEY, '1');
+        }
       } catch (e) {
         // 本地注释还在，下次载入题库时再搬。
       }

@@ -4982,13 +4982,12 @@ def library_links_migrate(request):
         if publication is None:
             skipped += 1
             continue
-        known.add(str(publication.id))
         try:
             new_links = question_links.normalize_links([item])
-        except question_links.LinkError:
+            merged = question_links.normalize_links([*(publication.links or []), *new_links])
+        except ValueError:
             skipped += 1
             continue
-        merged = question_links.normalize_links([*(publication.links or []), *new_links])
         if merged != list(publication.links or []):
             publication.links = merged
             publication.save(update_fields=["links"])
@@ -4998,6 +4997,7 @@ def library_links_migrate(request):
             migrated += 1
         else:
             skipped += 1
+        known.add(str(publication.id))
     return JsonResponse({"migrated": migrated, "skipped": skipped, "updated": updated, "known": sorted(known)})
 
 
@@ -5064,19 +5064,18 @@ def library_annotations_migrate(request):
         if publication is None:
             skipped += 1
             continue
-        known.add(str(publication.id))
         try:
             incoming_name = question_annotations.clean_name(item.get("name")) if item.get("name") else ""
             incoming_note = question_annotations.clean_note(item.get("note")) if item.get("note") else ""
             new_links = question_links.normalize_links([item] if item.get("url") else [])
-        except (question_annotations.AnnotationError, question_links.LinkError):
+            links = question_links.normalize_links([*(publication.links or []), *new_links])
+        except ValueError:
             skipped += 1
             continue
         existing = question_annotations.fields(publication)
         # One-time browser migration fills empty fields only: a name another
         # machine already saved is newer than this browser's copy.
         question_annotations.merge(existing, {"name": incoming_name, "note": incoming_note})
-        links = question_links.normalize_links([*(publication.links or []), *new_links])
         fields = []
         if existing["name"] != str(publication.display_name or ""):
             publication.display_name = existing["name"]
@@ -5096,7 +5095,12 @@ def library_annotations_migrate(request):
             migrated += 1
         else:
             skipped += 1
-        updated[str(publication.id)] = _annotation_payload(publication)
+        saved = _annotation_payload(publication)
+        updated[str(publication.id)] = saved
+        if (not incoming_name or saved["name"] == incoming_name) and (
+            not incoming_note or saved["note"] == incoming_note
+        ):
+            known.add(str(publication.id))
     return JsonResponse({"migrated": migrated, "skipped": skipped, "updated": updated, "known": sorted(known)})
 
 
