@@ -65,8 +65,13 @@ def request(method, path, body=None, form=None, timeout=120):
 
 
 def witness(text):
-    text = re.sub(r"[\s$\\{}()（）\[\]【】,，.。;；:：、·\-—_]+", "", str(text or ""))
-    return text
+    text = str(text or "")
+    # LaTeX dressing must not defeat the comparison (\mathrm{ABC} -> ABC).
+    text = re.sub(r"\\mathrm\{([^}]*)\}", r"\1", text)
+    for cmd, repl in (("\\times", "×"), ("\\cdot", "·"), ("\\pi", "π"), ("\\angle", "∠"), ("\\perp", "⊥")):
+        text = text.replace(cmd, repl)
+    text = re.sub(r"\\[a-zA-Z]+", "", text)
+    return re.sub(r"[\s$\\{}()（）\[\]【】,，.。;；:：、·\-—_]+", "", text)
 
 
 def iou(a, b):
@@ -117,24 +122,24 @@ def score_case(expected, questions):
     return passed, rows
 
 
-def run_case(folder: Path, use_mineru: bool):
-    page = folder / "page.png"
-    expected = json.loads((folder / "expected.json").read_text(encoding="utf-8"))
-    started = time.monotonic()
-    # Unique bytes per run: re-uploading identical bytes would return the
-    # previous completed paper and the agent start would be rejected.
+def _unique_png(page: Path) -> Path:
     import tempfile
 
     from PIL import Image, PngImagePlugin
 
-    upload_copy = Path(tempfile.gettempdir()) / f"{folder.name}-{uuid.uuid4().hex}.png"
+    copy = Path(tempfile.gettempdir()) / f"{page.parent.name}-{uuid.uuid4().hex}.png"
     info = PngImagePlugin.PngInfo()
     info.add_text("tiyouju-corpus-run", uuid.uuid4().hex)
-    Image.open(page).save(upload_copy, "PNG", pnginfo=info)
+    Image.open(page).save(copy, "PNG", pnginfo=info)
+    return copy
+
+
+def _upload_and_run(upload_file: Path, use_mineru: bool, started: float):
+    """Upload one paper (scan_only), wait ready, run the intake agent once."""
     uploaded = request(
         "POST",
         "/api/papers",
-        form={"file": upload_copy, "scan_only": "1", "parse_mode": "mineru" if use_mineru else "native"},
+        form={"file": upload_file, "scan_only": "1", "parse_mode": "mineru" if use_mineru else "native"},
     )
     paper_id = uploaded["paper"]["id"]
     # MinerU scanning is async: wait until the paper is ready and (with
@@ -160,13 +165,23 @@ def run_case(folder: Path, use_mineru: bool):
             "budget": 40,
         },
     )["job"]
-    deadline = started + TIMEOUT
+    deadline = started + TIMEOUT * 5
     while job["state"] in ("queued", "running") and time.monotonic() < deadline:
         time.sleep(2)
         job = request("GET", f"/api/papers/{paper_id}/intake-agent")["job"]
-    elapsed = round(time.monotonic() - started, 1)
     detail = request("GET", f"/api/papers/{paper_id}")
-    questions = detail.get("questions") or []
+    return paper_id, job, detail.get("questions") or []
+
+
+def run_case(folder: Path, use_mineru: bool):
+    page = folder / "page.png"
+    expected = json.loads((folder / "expected.json").read_text(encoding="utf-8"))
+    started = time.monotonic()
+    # Unique bytes per run: re-uploading identical bytes would return the
+    # previous completed paper and the agent start would be rejected.
+    upload_copy = _unique_png(page)
+    paper_id, job, questions = _upload_and_run(upload_copy, use_mineru, started)
+    elapsed = round(time.monotonic() - started, 1)
     passed, rows = score_case(expected, questions)
     return {
         "case": folder.name,
@@ -182,9 +197,46 @@ def run_case(folder: Path, use_mineru: bool):
     }
 
 
+def run_combined(folders, use_mineru: bool):
+    """Merge all case pages into one PDF: one upload, one MinerU scan, one agent run."""
+    import tempfile
+
+    from PIL import Image
+
+    started = time.monotonic()
+    pages = [Image.open(_unique_png(f / "page.png")).convert("RGB") for f in folders]
+    pdf_copy = Path(tempfile.gettempdir()) / f"combined-{uuid.uuid4().hex}.pdf"
+    pages[0].save(pdf_copy, "PDF", save_all=True, append_images=pages[1:], resolution=150.0)
+    paper_id, job, questions = _upload_and_run(pdf_copy, use_mineru, started)
+    elapsed = round(time.monotonic() - started, 1)
+    results = []
+    for index, folder in enumerate(folders):
+        expected = json.loads((folder / "expected.json").read_text(encoding="utf-8"))
+        on_page = [q for q in questions if any(r.get("page_idx") == index for r in (q.get("regions") or []))]
+        passed, rows = score_case(expected, on_page)
+        results.append(
+            {
+                "case": folder.name,
+                "paper_id": paper_id,
+                "state": job["state"],
+                "seconds": elapsed,
+                "calls": job.get("calls"),
+                "cards": len(on_page),
+                "expected_cards": len(expected["questions"]),
+                "passed": bool(passed and job["state"] == "done"),
+                "rows": rows,
+                "message": job.get("message"),
+            }
+        )
+    return results
+
+
 def main():
     parser = argparse.ArgumentParser()
     parser.add_argument("--mineru", action="store_true", help="upload with MinerU scan (blocks aligned hints)")
+    parser.add_argument(
+        "--combined", action="store_true", help="merge all case pages into one PDF: one upload, one MinerU scan"
+    )
     parser.add_argument("--only", help="comma-separated case names")
     parser.add_argument("--out", help="results JSON path")
     args = parser.parse_args()
@@ -195,6 +247,25 @@ def main():
     if not folders:
         raise SystemExit("no cases found — run generate.py first")
     results = []
+    if args.combined:
+        print(f"== combined ({len(folders)} pages, one upload) ...", flush=True)
+        try:
+            results = run_combined(folders, use_mineru=args.mineru)
+        except Exception as error:
+            results = [{"case": "combined", "passed": False, "error": f"{type(error).__name__}: {error}"}]
+        for result in results:
+            mark = "PASS" if result.get("passed") else "FAIL"
+            print(
+                f"   {mark} {result['case']} cards={result.get('cards')}/{result.get('expected_cards')} {result.get('error', '')}",
+                flush=True,
+            )
+            for row in result.get("rows") or []:
+                if not row.get("ok"):
+                    print(f"   ! #{row.get('number')} {row.get('why') or row}", flush=True)
+        out = Path(args.out) if args.out else HERE / f"results-{int(time.time())}.json"
+        out.write_text(json.dumps(results, ensure_ascii=False, indent=2), encoding="utf-8")
+        print(f"results written to {out}")
+        raise SystemExit(0 if all(r.get("passed") for r in results) else 1)
     for folder in folders:
         print(f"== {folder.name} ...", flush=True)
         try:
