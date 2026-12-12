@@ -206,6 +206,7 @@ jobs:
           $version = '${{ steps.version.outputs.version }}'
           python packaging/upload-123pan.py `
             --release-dir "packaging/dist/releases/$version-public" `
+            --installer-only `
             --keep-versions 3 `
             --retries 3 `
             --skip-if-unconfigured

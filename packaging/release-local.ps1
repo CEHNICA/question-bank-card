@@ -112,7 +112,7 @@ if (-not $SkipPan123) {
     if (Test-Path $uploadScript) {
         try {
             Say '同步安装包到 123 云盘直链空间（如已配置 WebDAV 环境变量）'
-            & $EssentialsPython $uploadScript --release-dir $Assets --keep-versions 3 --retries 2 --skip-if-unconfigured
+            & $EssentialsPython $uploadScript --release-dir $Assets --installer-only --keep-versions 3 --retries 2 --skip-if-unconfigured
             if ($LASTEXITCODE -ne 0) {
                 Say "123 云盘同步失败（退出码 $LASTEXITCODE，不影响发布，官网会自动回落 R2）。"
             }

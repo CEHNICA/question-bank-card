@@ -62,8 +62,13 @@ def is_versioned_release_asset(file_name: str) -> bool:
     return extract_asset_version(file_name) is not None
 
 
-def select_release_assets(release_dir: Path) -> list[Path]:
-    """从发布目录挑选需同步到 123 云盘直链空间的二进制包。"""
+def select_release_assets(release_dir: Path, *, installer_only: bool = False) -> list[Path]:
+    """从发布目录挑选需同步到 123 云盘直链空间的二进制包。
+
+    installer_only 时跳过便携版：GitHub 海外 runner 单线程 PUT 到国内
+    WebDAV 实测仅约 0.02 MB/s（71MB 便携版约需 58 分钟），便携版改走
+    R2/GitHub，只同步主下载的安装包（约 19 分钟）和技能包。
+    """
     if not release_dir.is_dir():
         raise FileNotFoundError(f"找不到发布目录：{release_dir}")
     selected: list[Path] = []
@@ -71,6 +76,8 @@ def select_release_assets(release_dir: Path) -> list[Path]:
         if not path.is_file():
             continue
         name = path.name
+        if installer_only and PORTABLE_RE.match(name):
+            continue
         if is_versioned_release_asset(name) or name.lower() in UNVERSIONED_ASSET_NAMES:
             selected.append(path)
     return selected
@@ -102,9 +109,7 @@ def parse_propfind_names(xml_bytes: bytes, dir_rel_path: str) -> list[str]:
 
 
 def plan_prune_targets(
-    remote_names: list[str],
-    keep_versions: int,
-    protected_versions: set[str] | None = None,
+    remote_names: list[str], keep_versions: int, protected_versions: set[str] | None = None
 ) -> list[str]:
     """按版本号自然降序保留最新 keep_versions 个版本，返回应删除的旧文件名列表。"""
     if keep_versions <= 0:
@@ -206,12 +211,7 @@ def ensure_dirs(
 
 
 def head_remote_size(
-    opener: urllib.request.OpenerDirector,
-    url: str,
-    auth: str,
-    *,
-    retries: int = 1,
-    retry_delay: float = 1.5,
+    opener: urllib.request.OpenerDirector, url: str, auth: str, *, retries: int = 1, retry_delay: float = 1.5
 ) -> tuple[bool, int | None]:
     status, headers, _ = _open_with_retry(
         opener,
@@ -245,21 +245,11 @@ def upload_file(
             url,
             data=fp,
             method="PUT",
-            headers={
-                "Authorization": auth,
-                "Content-Type": "application/octet-stream",
-                "Content-Length": str(total),
-            },
+            headers={"Authorization": auth, "Content-Type": "application/octet-stream", "Content-Length": str(total)},
         )
         return req, fp.close
 
-    status, _, _ = _open_with_retry(
-        opener,
-        build_put,
-        timeout=600,
-        retries=retries,
-        retry_delay=retry_delay,
-    )
+    status, _, _ = _open_with_retry(opener, build_put, timeout=600, retries=retries, retry_delay=retry_delay)
     if status not in (200, 201, 204):
         raise RuntimeError(f"上传返回异常状态码 HTTP {status}。")
     elapsed = max(time.monotonic() - start, 0.01)
@@ -284,11 +274,7 @@ def prune_old_versions(
     status, _, body = _open_with_retry(
         opener,
         lambda: (
-            urllib.request.Request(
-                dir_url,
-                method="PROPFIND",
-                headers={"Authorization": auth, "Depth": "1"},
-            ),
+            urllib.request.Request(dir_url, method="PROPFIND", headers={"Authorization": auth, "Depth": "1"}),
             None,
         ),
         timeout=25,
@@ -349,11 +335,7 @@ def sync_files(
 
         if not force and is_versioned_release_asset(path.name):
             exists, remote_size = head_remote_size(
-                opener,
-                target_url,
-                auth,
-                retries=min(retries, 1),
-                retry_delay=retry_delay,
+                opener, target_url, auth, retries=min(retries, 1), retry_delay=retry_delay
             )
             if exists and remote_size == local_size:
                 print(f"跳过 {path.name}（远端已存在且大小一致：{local_size} bytes）")
@@ -363,11 +345,7 @@ def sync_files(
         print(f"上传 {path.name} -> /{rel}")
         upload_file(opener, target_url, path, auth, retries=retries, retry_delay=retry_delay)
         exists, remote_size = head_remote_size(
-            opener,
-            target_url,
-            auth,
-            retries=min(retries, 1),
-            retry_delay=retry_delay,
+            opener, target_url, auth, retries=min(retries, 1), retry_delay=retry_delay
         )
         if not exists:
             raise RuntimeError(f"远端校验失败：上传后 HEAD 未找到 {path.name}")
@@ -403,14 +381,25 @@ def main(argv: list[str] | None = None) -> int:
 
     parser = argparse.ArgumentParser(description="上传题有据发布包到 123 云盘直链空间（WebDAV）")
     parser.add_argument("files", nargs="*", help="待上传的本地文件路径")
-    parser.add_argument("--release-dir", default="", help="发布产物目录（自动挑选 .exe / portable.zip / tiyouju-skill.zip）")
-    parser.add_argument("--dir", default=os.environ.get("PAN123_DIR", DEFAULT_DIR), help=f"直链空间目录（默认 {DEFAULT_DIR}）")
+    parser.add_argument(
+        "--release-dir", default="", help="发布产物目录（自动挑选 .exe / portable.zip / tiyouju-skill.zip）"
+    )
+    parser.add_argument(
+        "--dir", default=os.environ.get("PAN123_DIR", DEFAULT_DIR), help=f"直链空间目录（默认 {DEFAULT_DIR}）"
+    )
     parser.add_argument("--subdir", default="", help="可选子目录，如 v3.3.2（flat 布局留空）")
     parser.add_argument("--base-url", default=os.environ.get("PAN123_WEBDAV_URL", DEFAULT_BASE_URL))
     parser.add_argument("--retries", type=int, default=3, help="429/5xx/网络抖动重试次数（默认 3）")
-    parser.add_argument("--keep-versions", type=int, default=0, help="滚动保留最新 N 个历史版本，0 表示不清理（默认 0）")
+    parser.add_argument(
+        "--keep-versions", type=int, default=0, help="滚动保留最新 N 个历史版本，0 表示不清理（默认 0）"
+    )
+    parser.add_argument(
+        "--installer-only", action="store_true", help="只同步安装包与技能包，跳过便携版（便携版走 R2/GitHub）"
+    )
     parser.add_argument("--force", action="store_true", help="忽略远端同名同大小文件，强制重新上传")
-    parser.add_argument("--skip-if-unconfigured", action="store_true", help="未配置 WebDAV 凭据时跳过并返回 0（适合 CI/自动脚本）")
+    parser.add_argument(
+        "--skip-if-unconfigured", action="store_true", help="未配置 WebDAV 凭据时跳过并返回 0（适合 CI/自动脚本）"
+    )
     parser.add_argument("--use-proxy", action="store_true", help="走系统代理（默认直连国内）")
     parser.add_argument("--dry-run", action="store_true", help="仅检查参数与路径，不执行上传")
     args = parser.parse_args(argv)
@@ -419,7 +408,7 @@ def main(argv: list[str] | None = None) -> int:
     seen_resolved: set[Path] = set()
     if args.release_dir:
         try:
-            for item in select_release_assets(Path(args.release_dir)):
+            for item in select_release_assets(Path(args.release_dir), installer_only=args.installer_only):
                 resolved = item.resolve()
                 if resolved not in seen_resolved:
                     seen_resolved.add(resolved)

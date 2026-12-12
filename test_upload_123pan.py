@@ -110,13 +110,16 @@ class Upload123PanTests(unittest.TestCase):
                 (root / name).write_bytes(b"demo")
             picked = [p.name for p in mod.select_release_assets(root)]
             self.assertEqual(
-                picked,
-                [
-                    "QuestionBankCard-3.3.3-portable.zip",
-                    "TiYouJu-Setup-3.3.3.exe",
-                    "tiyouju-skill.zip",
-                ],
+                picked, ["QuestionBankCard-3.3.3-portable.zip", "TiYouJu-Setup-3.3.3.exe", "tiyouju-skill.zip"]
             )
+
+    def test_select_release_assets_installer_only_skips_portable(self):
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            for name in ["TiYouJu-Setup-3.3.3.exe", "QuestionBankCard-3.3.3-portable.zip", "tiyouju-skill.zip"]:
+                (root / name).write_bytes(b"demo")
+            picked = [p.name for p in mod.select_release_assets(root, installer_only=True)]
+            self.assertEqual(picked, ["TiYouJu-Setup-3.3.3.exe", "tiyouju-skill.zip"])
 
     def test_plan_prune_targets_uses_natural_version_order_and_protects_active(self):
         remote = [
@@ -131,10 +134,7 @@ class Upload123PanTests(unittest.TestCase):
         ]
         stale = mod.plan_prune_targets(remote, keep_versions=3, protected_versions={"3.2.9"})
         # Top 3 are 3.10.0, 3.3.2, 3.3.1; 3.2.9 is protected -> only 3.2.10 assets pruned
-        self.assertEqual(
-            stale,
-            ["QuestionBankCard-3.2.10-portable.zip", "TiYouJu-Setup-3.2.10.exe"],
-        )
+        self.assertEqual(stale, ["QuestionBankCard-3.2.10-portable.zip", "TiYouJu-Setup-3.2.10.exe"])
 
     def test_parse_propfind_names_decodes_and_skips_dir(self):
         xml = (
@@ -147,8 +147,7 @@ class Upload123PanTests(unittest.TestCase):
             b"</d:multistatus>"
         )
         self.assertEqual(
-            mod.parse_propfind_names(xml, "tiyouju-releases"),
-            ["TiYouJu-Setup-3.3.2.exe", "tiyouju-skill.zip"],
+            mod.parse_propfind_names(xml, "tiyouju-releases"), ["TiYouJu-Setup-3.3.2.exe", "tiyouju-skill.zip"]
         )
 
     def test_sync_files_skips_identical_versioned_retries_put_overwrites_skill_and_prunes(self):
