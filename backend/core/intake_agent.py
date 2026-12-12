@@ -514,7 +514,7 @@ def _assign_card_groups(paper, cards) -> None:
     the card number (falling back to the first covering group).
     """
     groups = list(paper.question_groups.order_by("sequence", "id"))
-    if len(groups) <= 1:
+    if not groups:
         return
 
     def covers(group, pages):
@@ -529,8 +529,24 @@ def _assign_card_groups(paper, cards) -> None:
             continue
         pages = {r["page_idx"] for r in card.get("regions", []) if isinstance(r, dict) and "page_idx" in r}
         covering = [g for g in groups if covers(g, pages)]
-        if len(covering) <= 1:
+        if not covering:
+            # Cross-page card: no single group covers every page — fall back
+            # to the first group touching any of its pages so the cut service
+            # has an unambiguous home instead of failing the whole job.
+            def _intersects(group, _pages=pages):
+                meta = group.metadata or {}
+                group_pages = meta.get("pages")
+                if not isinstance(group_pages, list):
+                    group_pages = list(range((group.page_start or 1) - 1, group.page_end or len(paper.pages)))
+                return bool(_pages & {p for p in group_pages if type(p) is int})
+
+            touching = [g for g in groups if _intersects(g)]
+            if touching:
+                card["group_title"] = touching[0].title
             continue
+        # Always pin an explicit title: resolving an earlier card can widen a
+        # group's pages (same-title expansion in the cut service), which would
+        # otherwise turn a later single-cover card ambiguous mid-batch.
         number = card.get("number")
         chosen = None
         for group in covering:
@@ -603,6 +619,33 @@ def finish(job, cards, report):
     )
 
 
+def _local_page_cards(paper, blocks, plan, idx):
+    """Build this page's cards straight from MinerU blocks, or None.
+
+    When a MinerU scan has already produced text for every planned question
+    on the page, a vision re-read adds nothing but latency — the block text
+    (with $...$ equations and Markdown tables) becomes the draft, exactly as
+    in local mode.  Pages with any uncovered question fall through to vision.
+    """
+    if (paper.processing_plan or {}).get("mode") != "mineru" or not blocks:
+        return None
+    items = [p for p in plan if p.get("regions") and min(r["page_idx"] for r in p["regions"]) == idx]
+    if not items:
+        return None
+    html = {b["seq"]: b["html"] for b in blocks if b.get("html")}
+    try:
+        for item in items:
+            regions = layout._regions(paper, item["regions"])
+            if not pipeline.mineru_draft(blocks, html, regions).strip():
+                return None
+        cards = local_cards(paper, blocks, items)
+    except Invalid:
+        return None
+    if len(cards) != len(items):
+        return None
+    return cards, [f"第 {idx + 1} 页直接采用 MinerU 版面块建卡（未调用看图模型），请核对公式。"]
+
+
 def execute(job):
     paper = job.paper
     if paper.archived:
@@ -624,8 +667,15 @@ def execute(job):
         cards = job.drafts
         notes = job.report.get("notes", [])
         for idx in pages[job.progress :]:
+            if not blocks:
+                # MinerU may have landed after the job started (progressive flow).
+                blocks = blocks_for(paper)
+                plan = local_plan(paper, blocks)
             page_blocks = [b for b in blocks if b["page_idx"] == idx]
-            if config["vision"] and (paper.kind == "image" or "_regions" in job.report):
+            local = _local_page_cards(paper, blocks, plan, idx)
+            if local is not None:
+                page, warnings = local
+            elif config["vision"] and (paper.kind == "image" or "_regions" in job.report):
                 try:
                     page, warnings = photo_page(job, idx, store, plan)
                 except Invalid as error:

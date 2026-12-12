@@ -254,6 +254,20 @@ class IntakeAgentTests(TestCase):
         Paper.objects.filter(pk=self.paper.pk).update(status=Paper.Status.PARSING)
         self.assertEqual(self.post(**self.start).status_code, 200)
 
+    def test_mineru_complete_page_skips_vision(self):
+        blocks = agent.blocks_for(self.paper)
+        plan = agent.local_plan(self.paper, blocks)
+        self.assertIsNone(agent._local_page_cards(self.paper, blocks, plan, 0))
+        Paper.objects.filter(pk=self.paper.pk).update(
+            processing_plan={**(self.paper.processing_plan or {}), "mode": "mineru"}
+        )
+        self.paper.refresh_from_db()
+        result = agent._local_page_cards(self.paper, blocks, plan, 0)
+        self.assertIsNotNone(result)
+        cards, _notes = result
+        self.assertTrue(cards)
+        self.assertTrue(any("Calculate" in c["stem"] for c in cards))
+
     def test_manual_change_before_commit(self):
         def change(*args, **kwargs):
             if self.request.call_count == 4:
