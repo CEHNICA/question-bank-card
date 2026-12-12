@@ -831,7 +831,11 @@ def quick_region(job, idx, image, previous, *, counted=False, blocks=None, plan=
         quick=True,
         counted=counted,
     )
-    if len(cards) <= 1:
+    expected = len({p["number"] for p in (plan or []) if any(r["page_idx"] == idx for r in p["regions"])})
+    # A parsed single card with a real stem is a genuine one-question page
+    # (e.g. picture options); only reject it when the plan knows there are
+    # more questions on this page, or when nothing usable came back.
+    if not cards or (len(cards) <= 1 and expected > 1) or (len(cards) == 1 and not cards[0].get("stem")):
         raise Invalid("整页识读只生成一张卡")
     notes.extend(intake_geometry.refine_page(image, cards, idx))
     return cards, notes

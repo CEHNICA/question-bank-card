@@ -1,0 +1,36 @@
+{
+  "questions": [
+    {
+      "number": 1,
+      "stem": "三角形 ABC 中",
+      "options": {},
+      "figures": [
+        {
+          "slot": "stem",
+          "bbox": [
+            237.5,
+            195.5,
+            650.0,
+            404.5
+          ]
+        }
+      ]
+    },
+    {
+      "number": 2,
+      "stem": "长方形 ABCD 的长为 12",
+      "options": {},
+      "figures": [
+        {
+          "slot": "stem",
+          "bbox": [
+            250.0,
+            545.5,
+            687.5,
+            750.0
+          ]
+        }
+      ]
+    }
+  ]
+}

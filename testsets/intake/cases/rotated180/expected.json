@@ -1,0 +1,27 @@
+{
+  "questions": [
+    {
+      "number": 1,
+      "stem": "计算 12 + 34 × 2 的结果是",
+      "options": {},
+      "figures": []
+    },
+    {
+      "number": 2,
+      "stem": "下列各数中，是质数的是",
+      "options": {
+        "A": "21",
+        "B": "29",
+        "C": "33",
+        "D": "39"
+      },
+      "figures": []
+    },
+    {
+      "number": 3,
+      "stem": "长方形的长是 10 厘米，宽是 6 厘米",
+      "options": {},
+      "figures": []
+    }
+  ]
+}
