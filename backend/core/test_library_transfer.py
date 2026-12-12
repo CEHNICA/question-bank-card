@@ -30,6 +30,9 @@ from django.test import Client, TestCase, TransactionTestCase, override_settings
 from core import library_transfer
 from core.models import (
     Block,
+    DoubtRecheckJob,
+    FigureJob,
+    IntakeAgentJob,
     LibrarySolution,
     LibraryTag,
     LibraryTagAssignment,
@@ -621,6 +624,25 @@ class SelectiveExportTests(TransferFixture):
             self.assertEqual(snap.execute("SELECT COUNT(*) FROM core_librarytagrelation").fetchone()[0], 1)
             self.assertEqual(snap.execute("SELECT COUNT(*) FROM core_librarytaggroup").fetchone()[0], 1)
             self.assertEqual(snap.execute("PRAGMA foreign_key_check").fetchall(), [])
+        finally:
+            snap.close()
+
+    def test_bundle_prunes_run_state_job_tables(self):
+        # 摄入/复核/配图任务表也带 paper/question 外键；打包时必须清干净，
+        # 否则选一份资料打包、另一份资料的任务行会变成悬空引用。
+        IntakeAgentJob.objects.create(paper=self.paper, mode="ai", source="测试")
+        FigureJob.objects.create(paper=self.paper, question=self.questions[0], kind=FigureJob.Kind.CLASSIFY_BIND)
+        DoubtRecheckJob.objects.create(paper=self.paper, question=self.questions[0], fingerprint="f" * 64)
+        out_dir = self.work / "share_jobs"
+        out_dir.mkdir(parents=True, exist_ok=True)
+        result = library_transfer.export_bundle(out_dir, paper_ids=[str(self.paper.pk)])
+        snap = self._inspect_snapshot(Path(result["file"]))
+        try:
+            self.assertEqual(snap.execute("PRAGMA foreign_key_check").fetchall(), [])
+            for table in ("core_intakeagentjob", "core_doubtrecheckjob", "core_figurejob"):
+                self.assertEqual(
+                    snap.execute(f'SELECT COUNT(*) FROM "{table}"').fetchone()[0], 0, f"{table} 不该进打包快照"
+                )
         finally:
             snap.close()
 

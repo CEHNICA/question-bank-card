@@ -560,6 +560,11 @@ def _prune_snapshot_database(
         "core_assistantproposal",
         "core_teacheractivity",
         "core_questionlayoutoperation",
+        # Run-state queues for other papers must not ride along in a bundle:
+        # their paper/question rows are pruned above, leaving dangling FKs.
+        "core_intakeagentjob",
+        "core_doubtrecheckjob",
+        "core_figurejob",
     ):
         if _table_exists(writer, transient_table):
             writer.execute(f'DELETE FROM "{transient_table}"')
