@@ -533,7 +533,7 @@ def execute(job):
             page_blocks = [b for b in blocks if b["page_idx"] == idx]
             if config["vision"] and (paper.kind == "image" or "_regions" in job.report):
                 try:
-                    page, warnings = photo_page(job, idx, store)
+                    page, warnings = photo_page(job, idx, store, plan)
                 except Invalid as error:
                     # A dense spread can still exceed the inventory ceiling.
                     # One whole-page read is better than handing back no cards.
@@ -545,7 +545,7 @@ def execute(job):
                 except ai.TruncationError:
                     if not config["vision"]:
                         raise
-                    page, warnings = photo_page(job, idx, store)
+                    page, warnings = photo_page(job, idx, store, plan)
             merge(cards, page)
             notes.extend(warnings)
             if len(cards) > 500:
@@ -797,10 +797,20 @@ def scout_regions(job, idx, image):
     raise AssertionError("unreachable")
 
 
-def quick_region(job, idx, image, previous, *, counted=False):
+def quick_region(job, idx, image, previous, *, counted=False, blocks=None, plan=None):
     """One whole-sheet read first; only fall back to panels when it is incomplete."""
     cards, notes = reason_page(
-        job, idx, [], [], None, True, image=image, fast=True, previous=previous, quick=True, counted=counted
+        job,
+        idx,
+        blocks or [],
+        plan or [],
+        None,
+        True,
+        image=image,
+        fast=True,
+        previous=previous,
+        quick=True,
+        counted=counted,
     )
     if len(cards) <= 1:
         raise Invalid("整页识读只生成一张卡")
@@ -858,12 +868,20 @@ def photo_region(job, idx, image, region, previous, regions):
     return cards, notes
 
 
-def photo_page(job, idx, store):
+def photo_page(job, idx, store, plan=None):
     image = store.load(idx)
     regions = job.report.get("_regions")
     if not regions:
         regions = scout_regions(job, idx, image)
         checkpoint_regions(job, regions)
+
+    # MinerU blocks/plan are full-page coordinates: only useful as hints when
+    # the sheet is read whole (single full-page region, no crop/rotation).
+    whole_sheet = (
+        len(regions) == 1 and regions[0].get("rotate", 0) == 0 and regions[0].get("bbox") == [0.0, 0.0, 1000.0, 1000.0]
+    )
+    hint_blocks = [b for b in blocks_for(job.paper) if b["page_idx"] == idx][:120] if whole_sheet and plan else []
+    hint_plan = plan if whole_sheet else []
 
     def page_image(region):
         if len(regions) == 1 and region["rotate"] == 0 and region["bbox"] == [0, 0, 1000, 1000]:
@@ -908,7 +926,9 @@ def photo_page(job, idx, store):
                 region["notes"].append(f"整页识读未完成，已改为分区识读：{region['quick_error']}")
             else:
                 try:
-                    region["cards"], region["notes"] = quick_region(job, idx, page_image(region), previous)
+                    region["cards"], region["notes"] = quick_region(
+                        job, idx, page_image(region), previous, blocks=hint_blocks, plan=hint_plan
+                    )
                 except (Invalid, ai.TruncationError, ai.ResponseFormatError) as error:
                     region["cards"], region["notes"] = photo_region(
                         job, idx, page_image(region), region, previous, regions

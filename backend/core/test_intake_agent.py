@@ -431,3 +431,31 @@ class IntakeAgentTests(TestCase):
         self.assertEqual(photo.call_count, 1)
         self.assertEqual(cards[0]["regions"][0]["bbox"], [0.0, 0.0, 1000.0, 1000.0])
         self.assertTrue(any("整页识读未完成" in note for note in notes))
+
+    def test_whole_sheet_quick_read_gets_mineru_hints(self):
+        self.assertEqual(self.post(**self.start).status_code, 200)
+        agent.Job.objects.filter(pk=self.paper.pk).update(state="running")
+        job = agent.Job.objects.get(pk=self.paper.pk)
+        Block.objects.create(
+            paper=self.paper, seq=910, type="text", page_idx=0, bbox=[100, 100, 800, 200], text="1. Calculate 6 + 9."
+        )
+        store = type("Store", (), {"load": lambda self, _: Image.new("RGB", (1200, 1600), "white")})()
+        region = {"bbox": [0.0, 0.0, 1000.0, 1000.0], "rotate": 0, "section": ""}
+        card = {
+            "number": 1,
+            "section": "",
+            "stem": "题干",
+            "options": {},
+            "figures": [],
+            "question_type": "free_response",
+            "regions": [{"page_idx": 0, "bbox": [0, 0, 1000, 1000]}],
+        }
+        plan = [{"number": 1, "regions": [{"page_idx": 0, "bbox": [100, 100, 800, 200]}]}]
+        with (
+            patch.object(agent, "scout_regions", return_value=[region]),
+            patch.object(agent, "quick_region", return_value=([card], [])) as quick,
+        ):
+            agent.photo_page(job, 0, store, plan)
+        _args, kwargs = quick.call_args
+        self.assertTrue(any(b.get("text") == "1. Calculate 6 + 9." for b in (kwargs.get("blocks") or [])))
+        self.assertEqual((kwargs.get("plan") or [])[0]["number"], 1)
