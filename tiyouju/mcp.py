@@ -231,6 +231,17 @@ MCP_TOOLS = [
         ),
     ),
     (
+        "approve_text_direct_cards",
+        "只批量通过纯文字直切题（助手切题并直接录入文字，无图、无候选图、无其他疑点）。默认只预览，apply=true 才通过并入库；记为 AI 审核，不冒充人工。",
+        _schema(
+            {
+                "paper": PAPER,
+                "apply": {"type": "boolean", "description": "false/不传只预览；true 才真正通过并入库"},
+            },
+            ["paper"],
+        ),
+    ),
+    (
         "unapprove_card",
         "撤销自己（AI）打的勾。人工通过的不能撤。",
         _schema({"paper": PAPER, "card": CARD}, ["paper", "card"]),
@@ -1011,7 +1022,25 @@ def mcp_call(client: Client, name: str, arguments: dict) -> tuple[dict | list, l
         ), []
     if name == "approve_cards":
         return cmd_approve(
-            client, _ns(paper=a.get("paper", ""), cards=a.get("cards") or [], green=bool(a.get("green")))
+            client,
+            _ns(
+                paper=a.get("paper", ""),
+                cards=a.get("cards") or [],
+                green=bool(a.get("green")),
+                text_only=False,
+                apply=False,
+            ),
+        ), []
+    if name == "approve_text_direct_cards":
+        return cmd_approve(
+            client,
+            _ns(
+                paper=a.get("paper", ""),
+                cards=[],
+                green=False,
+                text_only=True,
+                apply=bool(a.get("apply")),
+            ),
         ), []
     if name == "unapprove_card":
         return cmd_unapprove(client, _ns(paper=a.get("paper", ""), card=a.get("card", ""))), []

@@ -219,6 +219,7 @@ urlpatterns = [
     path("api/papers/<uuid:paper_id>/confirm-structure", views.paper_confirm_structure),
     path("api/papers/<uuid:paper_id>/page-order", views.paper_page_order),
     path("api/papers/<uuid:paper_id>/approve-green", views.approve_green),
+    path("api/papers/<uuid:paper_id>/approve-text-direct", views.approve_text_direct),
     path("api/papers/<uuid:paper_id>/publish", views.publish_paper),
     path("api/papers/<uuid:paper_id>/publish-cut-images", views.publish_cut_images),
     path("api/papers/<uuid:paper_id>/questions", views.add_question),

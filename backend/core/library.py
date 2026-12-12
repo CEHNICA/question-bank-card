@@ -17,7 +17,7 @@ from django.db import transaction
 from django.utils import timezone
 
 from . import demo, features, imaging, prose, qtypes, question_annotations, question_links, source_images
-from .figure_policy import CONFIRMED_NO_FIGURE, DECISION_FLAGS, blocking_message, blocks_approval
+from .figure_policy import CONFIRMED_NO_FIGURE, DECISION_FLAGS, blocking_message, blocks_approval, reusing_reviews
 from .models import LibrarySolution, Paper, PublishedQuestion, Question, QuestionGroup
 from .textnorm import strip_example_label, strip_type_label
 
@@ -26,6 +26,7 @@ OPTION_KEYS = ("A", "B", "C", "D", "E", "F", "G", "H")
 # 每道选择题固定保留 A–D 以保持既有四选题哈希完全兼容；E–H 按需仅在非空时写入。
 BASE_OPTION_KEYS = ("A", "B", "C", "D")
 EXTRA_OPTION_KEYS = ("E", "F", "G", "H")
+TEXT_DIRECT_FLAG = "由 AI 助手切题并直接录入文字，请对照原卷核对。"
 
 
 def question_image_paths(publication: PublishedQuestion) -> list[str]:
@@ -639,6 +640,127 @@ def approve(question: Question, *, now, source: str = "human", agent: str = "") 
     question.approval_source = source
     question.approval_agent = agent_name(agent) if source == "ai" else ""
     return True
+
+
+def text_direct_block_reason(question: Question) -> str:
+    """Why a direct-cut text card may not be batch AI-approved ("" = eligible)."""
+    if question.deleted_at:
+        return "已删除"
+    if question.approved:
+        return "已经通过"
+    if question.body_mode != "text" or source_images.is_image(question):
+        return "不是纯文字题"
+    if question.start_source != "assistant":
+        return "不是助手直切题"
+    if question.state not in REVIEWABLE_STATES:
+        return "还在识读或已失败"
+    if not str(question.stem or "").strip():
+        return "还没读出题干"
+    if question.figures:
+        return "已经配有图片"
+    if question.figure_candidates:
+        return "还有候选图没处理"
+    if question.reread_requested or question.ocr_pending:
+        return "还在等待重读"
+    extra = [str(flag) for flag in (question.flags or []) if str(flag) != TEXT_DIRECT_FLAG]
+    if extra:
+        return "还有待核查提醒：" + "；".join(extra[:3])
+    if not source_images.body_valid(question):
+        return "缺少有效正文或原卷裁片"
+    if figure_job_blocks_approval(question):
+        return "配图还在后台处理"
+    review = source_images.review(question)
+    if blocks_approval(review):
+        return blocking_message(review)
+    if type_blocks_approval(question):
+        return qtypes.BLOCK_MESSAGE
+    if not question.regions:
+        return "没有原卷范围"
+    return ""
+
+
+def approve_text_direct(paper, *, dry_run: bool = True, agent: str = "") -> dict:
+    """Batch AI-approve assistant direct-cut text cards, never artwork cards.
+
+    A dry run only reports which cards qualify.  Applying marks them as AI
+    reviewed and publishes the same version, matching the existing single-card
+    approval flow.  Any card with figures, candidates, extra warnings or an
+    undecided type is left untouched.
+    """
+    if demo.is_demo(paper):
+        raise ValueError(demo.PUBLISH_REFUSED)
+    questions = list(
+        paper.questions.select_related("paper", "group")
+        .filter(deleted_at__isnull=True, approved=False)
+        .order_by("number", "id")
+    )
+    eligible: list[Question] = []
+    skipped = []
+    with reusing_reviews():
+        for question in questions:
+            reason = text_direct_block_reason(question)
+            if reason:
+                skipped.append({"id": question.pk, "number": question.number, "reason": reason})
+            else:
+                eligible.append(question)
+    result = {
+        "dry_run": dry_run,
+        "eligible": [{"id": question.pk, "number": question.number} for question in eligible],
+        "skipped": skipped,
+        "approved": 0,
+        "published": 0,
+        "problems": [],
+    }
+    if dry_run or not eligible:
+        return result
+    now = timezone.now()
+    for question in eligible:
+        previous_state = question.state
+        previous_flags = list(question.flags or [])
+        if not approve(question, now=now, source="ai", agent=agent):
+            continue
+        question.flags = [flag for flag in previous_flags if str(flag) != TEXT_DIRECT_FLAG]
+        if question.state == Question.State.YELLOW:
+            question.state = Question.State.GREEN
+        question.updated_at = now
+        question.save(
+            update_fields=[
+                "approved",
+                "approved_at",
+                "approved_content_hash",
+                "approval_source",
+                "approval_agent",
+                "flags",
+                "state",
+                "updated_at",
+            ]
+        )
+        try:
+            publish(question)
+        except (ValueError, OSError) as error:
+            question.approved = False
+            question.approved_at = None
+            question.approved_content_hash = ""
+            question.approval_source = ""
+            question.approval_agent = ""
+            question.state = previous_state
+            question.flags = previous_flags
+            question.save(
+                update_fields=[
+                    "approved",
+                    "approved_at",
+                    "approved_content_hash",
+                    "approval_source",
+                    "approval_agent",
+                    "state",
+                    "flags",
+                ]
+            )
+            result["problems"].append(f"第 {question.number} 题：{error}")
+        else:
+            result["approved"] += 1
+            result["published"] += 1
+    return result
 
 
 def confirm_published_review(question: Question) -> int:

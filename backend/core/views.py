@@ -3382,6 +3382,35 @@ def approve_green(request, paper_id):
 
 
 @csrf_exempt
+def approve_text_direct(request, paper_id):
+    if request.method != "POST":
+        return HttpResponseNotAllowed(["POST"])
+    rejected = _guard(request)
+    if rejected:
+        return rejected
+    paper = get_object_or_404(Paper, pk=paper_id)
+    if paper.status == Paper.Status.NEEDS_GROUPING:
+        return _error("请先确认资料结构或拆分任务，再批量通过题卡")
+    payload = _body(request)
+    if payload is None:
+        return _error("请求内容不正确")
+    approver = _approver(payload)
+    if approver is None:
+        return _error("by 只能是 human 或 ai")
+    if approver[0] != "ai":
+        return _error("批量直切通过只按 AI 审核记录，不能记成人工通过")
+    dry_run = payload.get("dry_run", True)
+    if type(dry_run) is not bool:
+        return _error("dry_run 必须是 true 或 false")
+    try:
+        result = library.approve_text_direct(paper, dry_run=dry_run, agent=approver[1])
+    except ValueError as error:
+        return _error(str(error), 409)
+    result["paper"] = paper_json(paper)
+    return JsonResponse(result)
+
+
+@csrf_exempt
 def publish_paper(request, paper_id):
     if request.method != "POST":
         return HttpResponseNotAllowed(["POST"])

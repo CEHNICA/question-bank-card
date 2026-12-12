@@ -41,6 +41,7 @@ OneNote 步骤批改与同页追加建议见 [专项技能](onenote-review/SKILL
 | `fix <试卷> <题号> [--stem 文字 \| --stem-file 文件] [--option A=内容]… [--clear-option E]… [--type T] [--origin 题源] [--section 章节] [--answer 文字] [--analysis 文字] [--force]` | 改字。没写的部分保持原样。`--stem -` 从标准输入读。只写 `--type` 时只改题型；只写 `--section` 时只改章节目录 |
 | `figures <试卷> <题号> (--use 1[:slot],… \| --keep \| --none) [--caption 1=甲图]… [--force]` | 配图。slot 是 `stem` 或 `A`–`E`，不写就是 `stem`；`--caption` 设图下小字（`--keep` 按 1 起算配图序号，`1=` 清空） |
 | `approve <试卷> <题号>…` / `approve <试卷> --green` | 打勾，记为 AI 通过。`--green` 一起通过识读完成的绿卡；仍须逐题对照原卷 |
+| `approve <试卷> --text-only [--apply]` | 只批量通过助手直切的纯文字题（无图、无候选图、无其他疑点）；默认只预览，`--apply` 才记为 AI 通过并入库 |
 | `unapprove <试卷> <题号>` | 撤销 AI 打的勾。人工通过的不能撤 |
 | `reread <试卷> <题号> [--force]` | 让软件的读题模型重读一道题 |
 | `publish <试卷>` | 把通过的题入库，并列出还没通过、没入库的题 |
@@ -295,7 +296,7 @@ tiyouju folders undo --json
 - `set_question_annotation(ref, name, note, clear_name, clear_note)`：查看或设置已入库题的名称与备注；不改题面、不生成新版本
 - `export_question_annotations(path)`、`import_question_annotations(path, overwrite=false, dry_run=true)`：轻量导出/导入名称、备注和链接；默认只预览导入
 - `set_figures(paper, card, use | keep | none, captions)`：`captions` 可选，为编号到图下小字的映射，如 `{"1": "甲图"}`
-- `approve_cards(paper, cards | green)`、`unapprove_card(paper, card)`、`reread_card(paper, card)`
+- `approve_cards(paper, cards | green)`、`approve_text_direct_cards(paper, apply=false)`、`unapprove_card(paper, card)`、`reread_card(paper, card)`：后者默认只预览纯文字直切题的批量 AI 通过，`apply=true` 才通过并入库
 - `publish_paper(paper)`、`library_stats(paper)`、`search_library(keywords, paper, type, review, answer, tag, sort, offset, exclude_used_days, has_analysis, untagged, limit)`
 - `locate_question(ref)`、`get_question_detail(ref)`、`list_tags(kind)`、`scan_duplicates()`、`bind_variants(question_ids)`、`unbind_variant(question_id)`
 - `list_onenote_notes(paper, q, limit)`、`read_onenote_note(ref, include_images=true, max_pages=3)`、`open_onenote_note(ref)`、`create_onenote_note(ref)`：完整覆盖 OneNote 笔记只读总结与跳页/建页（不删不改原笔记）

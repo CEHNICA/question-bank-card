@@ -610,6 +610,25 @@ def show_figures(result: dict) -> str:
 def cmd_approve(client: Client, args) -> dict:
     paper = find_paper(client, args.paper)
     tag = {"by": "ai", "agent": client.agent}
+    if getattr(args, "text_only", False):
+        if args.green or args.cards:
+            raise CliError("--text-only 只按整卷批量处理，不能再写题号或和 --green 一起用")
+        result = client.post(
+            f"/api/papers/{paper['id']}/approve-text-direct",
+            {"dry_run": not bool(getattr(args, "apply", False)), **tag},
+        )
+        return {
+            "text_only": True,
+            "dry_run": bool(result.get("dry_run")),
+            "eligible": result.get("eligible") or [],
+            "skipped": result.get("skipped") or [],
+            "approved": int(result.get("approved") or 0),
+            "published": int(result.get("published") or 0),
+            "problems": result.get("problems") or [],
+            "paper": paper_summary(result.get("paper") or paper),
+        }
+    if getattr(args, "apply", False):
+        raise CliError("--apply 只和 --text-only 一起用")
     if args.green:
         result = client.post(f"/api/papers/{paper['id']}/approve-green", tag)
         return {"paper": paper_summary(result["paper"]), "approved": result.get("approved", 0), "results": []}
@@ -632,6 +651,27 @@ def cmd_approve(client: Client, args) -> dict:
 
 
 def show_approve(result: dict) -> str:
+    if result.get("text_only"):
+        if result.get("dry_run"):
+            lines = [
+                f"预览：{len(result.get('eligible') or [])} 道纯文字直切题可以批量 AI 通过，"
+                f"{len(result.get('skipped') or [])} 道被跳过。"
+            ]
+            for item in (result.get("eligible") or [])[:20]:
+                lines.append(f"  第 {item.get('number')} 题")
+            for item in (result.get("skipped") or [])[:10]:
+                lines.append(f"  第 {item.get('number')} 题跳过：{item.get('reason')}")
+            lines.append("确认后加 --apply 才会真正通过并入库；不会冒充人工通过。")
+            return "\n".join(lines)
+        lines = [
+            f"批量 AI 通过 {result.get('approved', 0)} 道，入库 {result.get('published', 0)} 道；"
+            f"跳过 {len(result.get('skipped') or [])} 道。"
+        ]
+        for problem in result.get("problems") or []:
+            lines.append(f"  {problem}")
+        for item in (result.get("skipped") or [])[:10]:
+            lines.append(f"  第 {item.get('number')} 题：{item.get('reason')}")
+        return "\n".join(lines)
     lines = [f"通过了 {result['approved']} 道（记为 AI 通过，使用者会在题卡上看到并核对）。"]
     for item in result["results"]:
         if not item["ok"]:

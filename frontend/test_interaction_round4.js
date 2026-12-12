@@ -48,9 +48,9 @@ assert.match(css, /\.toast \{ position: fixed; right: 24px; bottom: 78px;/);
 // After a mouse click on a filter tab the review keys work straight away.
 assert.match(js, /if \(event\.detail > 0\) \{\s*const first = state\.questions\.find\(visible\)/);
 
-// Files can be dropped anywhere in the window.
+// Files can be dropped anywhere in the window (single PDF/image goes to the intake agent, the rest to classic upload).
 assert.match(html, /id="dropOverlay"/);
-assert.match(js, /window\.addEventListener\("drop", \(event\) => \{[\s\S]*handleFiles\(event\.dataTransfer\.files\)/);
+assert.match(js, /window\.addEventListener\("drop", \(event\) => \{[\s\S]*const files = Array\.from\(event\.dataTransfer\.files \|\| \[\]\);[\s\S]*if \(!openIntakeAgent\(files\)\) handleFiles\(files\);/);
 assert.match(js, /const carriesFiles = \(event\) =>/);
 // 1.25.36：上传前不再让人选资料类型，拖进来的东西由后端按页数判断。
 assert.doesNotMatch(html, /class="material-options"/, "资料类型选择已撤掉");

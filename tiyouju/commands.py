@@ -394,6 +394,8 @@ def build_parser() -> argparse.ArgumentParser:
     approve.add_argument("paper")
     approve.add_argument("cards", nargs="*")
     approve.add_argument("--green", action="store_true", help="一起通过已逐题对照原卷核对的绿卡")
+    approve.add_argument("--text-only", action="store_true", help="只批量通过纯文字直切题（助手切题并直接录入文字）")
+    approve.add_argument("--apply", action="store_true", help="配合 --text-only：真正通过并入库；默认只预览")
 
     unapprove = sub.add_parser("unapprove", parents=[common], help="撤销 AI 打的勾")
     unapprove.add_argument("paper")

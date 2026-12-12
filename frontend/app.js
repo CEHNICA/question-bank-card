@@ -6960,6 +6960,50 @@ if (typeof window !== "undefined" && typeof document !== "undefined") {
     }
   }
 
+  async function approveTextDirect() {
+    const paperId = state.paperId;
+    if (!paperId || state.approveAllBusy) return;
+    const url = `/api/papers/${paperId}/approve-text-direct`;
+    const tag = { by: "ai", agent: "题有据网页" };
+    $("paperMenu").open = false;
+    state.approveAllBusy = true;
+    syncTrashControls();
+    try {
+      const preview = await api(url, { method: "POST", body: { ...tag, dry_run: true } });
+      const eligible = preview.eligible || [];
+      if (!eligible.length) {
+        toast(`没有符合条件的纯文字直切题（其余 ${preview.skipped?.length || 0} 道已跳过，结果见下方说明）`, "error");
+        showApproveResult({ approved: 0, problems: [], skipped: preview.skipped || [] });
+        return;
+      }
+      const numbers = eligible.slice(0, 20).map((item) => `第 ${item.number} 题`).join("、");
+      const more = eligible.length > 20 ? ` 等 ${eligible.length} 道` : "";
+      if (!(await confirmDialog({
+        title: "批量通过纯文字直切题？",
+        text: `${numbers}${more} 符合条件（助手直切、无图、无候选图、无其他疑点）。确认后会记为 AI 通过并入库，不会记成人工通过；其余题目不会处理。`,
+        ok: "批量通过并入库"
+      }))) return;
+      const data = await api(url, { method: "POST", body: { ...tag, dry_run: false } });
+      if (state.paperId === paperId) {
+        updatePaperFromResponse(data.paper);
+        await refreshPaper();
+      } else {
+        await loadPapers();
+      }
+      showApproveResult({
+        approved: Number(data.approved) || 0,
+        problems: data.problems || [],
+        skipped: data.skipped || []
+      });
+      toast(`已通过并入库 ${Number(data.approved) || 0} 道（AI 通过）`, "success");
+    } catch (error) {
+      toast(error.message, "error");
+    } finally {
+      state.approveAllBusy = false;
+      syncTrashControls();
+    }
+  }
+
   async function rereadQuestion(q) {
     if (state.paper?.demo || q.ocr_pending || questionReadingRequests.has(q.id) || cutReadingRequests.has(state.paperId) || cutReadingStops.has(state.paperId)) return;
     if (q.body_mode === "source_image" && (QBCutReading.cutReadingGuard(q).blocked || q.approved || q.publication || !q.regions.length || state.paper?.status !== "ready")) return;
@@ -7090,6 +7134,19 @@ if (typeof window !== "undefined" && typeof document !== "undefined") {
       $("approveAllGreen").title = ready
         ? (waiting ? `把这一卷里能通过的题一次入库（还有 ${waiting} 题待核对）；过不了的会按原因归类说明` : "这一卷没有待通过的题")
         : "任务处理完成后才能标记通过";
+    }
+    if ($("approveTextDirect")) {
+      const candidates = state.questions.filter(
+        (question) => !isDone(question) && question.start_source === "assistant" && question.body_mode === "text"
+      ).length;
+      $("approveTextDirect").hidden = !state.paper || !candidates;
+      $("approveTextDirect").disabled = !ready || !candidates || state.approveAllBusy;
+      $("approveTextDirect").textContent = candidates
+        ? `批量通过纯文字直切题（AI，${candidates} 道待筛）…`
+        : "批量通过纯文字直切题（AI）…";
+      $("approveTextDirect").title = ready
+        ? (candidates ? "先预览助手直切的纯文字题里哪些符合条件，确认后记为 AI 通过并入库；配图题和有疑点的题不会处理" : "这一卷没有助手直切的纯文字题")
+        : "任务处理完成后才能批量通过";
     }
     if ($("publishCutImages")) {
       const cutWaiting = eligibleCutImageCards().length;
@@ -8004,6 +8061,7 @@ if (typeof window !== "undefined" && typeof document !== "undefined") {
   $("settingsDelete").addEventListener("click", () => closeSettingsThen(deletePaper));
   $("questionTrash").addEventListener("click", openQuestionTrash);
   $("approveAllGreen").addEventListener("click", approveAllGreen);
+  $("approveTextDirect")?.addEventListener("click", approveTextDirect);
   $("publishCutImages")?.addEventListener("click", publishCutImages);
 
   function renderPublishButton(c = counts(), structureBlocked = state.paper?.status === "needs_grouping") {
