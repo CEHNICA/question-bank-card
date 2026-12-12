@@ -15,6 +15,7 @@ from django.utils import timezone
 from . import (
     agent_cutting,
     imaging,
+    intake_agent_settings as agent_settings,
     intake_geometry,
     intake_panels as panels,
     library_ai_settings as ai,
@@ -42,13 +43,16 @@ class Stopped(Exception):
 
 
 def settings_info():
-    status = ai.public_status()
+    config = agent_settings.load()
     return {
-        "ready": bool(status["api_ready"] and status["thinking"]),
-        "provider": status["provider"],
-        "model": status["model"],
-        "vision": status["supports_images"],
-        "token": layout.digest(ai.execution_snapshot(explicit_api=True)),
+        "ready": bool(config["ready"] and config["thinking"]),
+        "provider": config["provider"],
+        "model": config["model"],
+        "vision": config["supports_images"],
+        "token": config["token"],
+        "source": config["source"],
+        "key_configured": config["key_configured"],
+        "verified": config["verified"],
     }
 
 
@@ -339,7 +343,8 @@ def reserve(job, message):
 
 def ask(job, prompt, images, message, *, limit=16000):
     reserve(job, message)
-    return ai.intake_request(prompt, images, job.provider_token, max_tokens=limit)
+    config = agent_settings.load()
+    return ai.intake_request(prompt, images, job.provider_token, max_tokens=limit, config=config)
 
 
 def reason_page(job, idx, blocks, plan, store, vision):

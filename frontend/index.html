@@ -1118,8 +1118,19 @@
         <label class="intake-choice"><input type="radio" name="intakeMode" value="local" checked>
           <span><strong>本机提取</strong><small id="intakeLocalInfo"></small></span></label>
         <label class="intake-choice"><input type="radio" name="intakeMode" value="ai">
-          <span><strong>推理录题</strong><small id="intakeModel"></small></span></label>
-        <a href="/settings#ai" id="intakeSettings" hidden>配置答案模型并测试连接</a>
+          <span><strong>推理录题</strong><small id="intakeModelHint"></small></span></label>
+        <div id="intakeEngineFields" class="intake-engine" hidden>
+          <label>推理引擎
+            <select id="intakeEngine"></select>
+          </label>
+          <label>模型
+            <input id="intakeModel" type="text" list="intakeModels" autocomplete="off" spellcheck="false">
+            <datalist id="intakeModels"></datalist>
+          </label>
+          <button id="intakeSaveModel" class="button quiet" type="button">保存并测试</button>
+          <small id="intakeModelStatus" role="status" aria-live="polite"></small>
+        </div>
+        <a href="/settings#ai" id="intakeSettings" hidden>管理 Key / API 配置</a>
         <div id="intakeCost" hidden>
           <label>总调用上限 <input id="intakeBudget" type="number" min="1" max="200" step="1" required aria-describedby="intakeBudgetInfo"> 次</label>
           <small id="intakeBudgetInfo"></small>

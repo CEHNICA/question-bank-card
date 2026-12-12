@@ -200,6 +200,22 @@ class IntakeAgentTests(TestCase):
         self.assertEqual(panels.clean_section("大题标题：4. 填一填"), "4. 填一填")
         self.assertEqual(panels.clean_section("数学 第1页（共4页）"), "")
 
+    def test_agent_config_endpoint_saves_the_engine(self):
+        public = {"config": {"provider": "opencode_go", "model": "deepseek-v4.1-flash"}, "engines": [], "models": {}}
+        with (
+            patch("core.intake_agent_settings.save", return_value=public["config"]) as save,
+            patch("core.intake_agent_settings.public", return_value=public),
+        ):
+            response = self.client.post(
+                "/api/intake-agent/config",
+                {"action": "save", "provider": "opencode_go", "model": "deepseek-v4.1-flash"},
+                content_type="application/json",
+                **self.headers,
+            )
+        self.assertEqual(response.status_code, 200, response.content)
+        save.assert_called_once()
+        self.assertEqual(response.json()["config"]["provider"], "opencode_go")
+
     def test_region_boxes_map_back_from_a_rotated_page(self):
         region = {"bbox": [100.0, 100.0, 900.0, 900.0], "rotate": 0}
         self.assertEqual(panels.map_box([0, 0, 500, 500], region), [100.0, 100.0, 500.0, 500.0])

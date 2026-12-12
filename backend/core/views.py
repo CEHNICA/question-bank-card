@@ -2695,6 +2695,31 @@ def agent_status(request, paper_id=None):
     )
 
 
+def agent_config(request):
+    from . import intake_agent_settings
+
+    if request.method not in ("GET", "POST"):
+        return HttpResponseNotAllowed(["GET", "POST"])
+    if request.META.get("REMOTE_ADDR", "") not in {"127.0.0.1", "::1"}:
+        return _error("录题模型只在本机设置。", 403)
+    if request.method == "GET":
+        return JsonResponse(intake_agent_settings.public())
+    rejected = _guard(request)
+    if rejected:
+        return rejected
+    payload = _body(request) or {}
+    try:
+        if payload.get("action") == "test":
+            intake_agent_settings.test(payload)
+        elif payload.get("action") == "save":
+            intake_agent_settings.save(payload)
+        else:
+            return _error("请选择保存或测试。", 400)
+    except intake_agent_settings.ai.SettingsError as error:
+        return _error(str(error), 409)
+    return JsonResponse(intake_agent_settings.public())
+
+
 def paper_blocks(request, paper_id):
     """返回文档的版面块（MinerU 或本地文字层解析结果）及页/结构元信息，供外部助手探查切题方式。"""
     if request.method != "GET":

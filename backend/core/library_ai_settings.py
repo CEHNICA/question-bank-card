@@ -1253,12 +1253,14 @@ def _request(
     kind=None,
     explicit_api=False,
     live_snapshot: dict | None = None,
+    standalone: bool = False,
 ) -> tuple[str, dict]:
     if image_urls and not config["supports_images"]:
         raise ServiceError("这道题有配图，所选 API 未声明支持图片；已暂停，改用当前助手或明确支持图文的模型。")
     expected = live_snapshot if live_snapshot is not None else config
-    if not _same_configuration(expected, _load()) or (
-        not explicit_api and (expected["mode"] != "api" or _load()["mode"] != "api")
+    if not standalone and (
+        not _same_configuration(expected, _load())
+        or (not explicit_api and (expected["mode"] != "api" or _load()["mode"] != "api"))
     ):
         raise ServiceError("请求前执行方式或 API 设置已变化，旧任务未发起。")
     if kind:
@@ -1534,7 +1536,9 @@ def chat(
     return text, f"{chosen_provider} API · {evidence['model']}"
 
 
-def intake_request(prompt: str, images: list[str], token: str, *, max_tokens: int = 16000) -> str:
+def intake_request(
+    prompt: str, images: list[str], token: str, *, max_tokens: int = 16000, config: dict | None = None
+) -> str:
     """One metered request to the explicitly approved provider. No fallback or hidden retries.
 
     The page inventory returns every question number and box in one JSON object.
@@ -1542,8 +1546,24 @@ def intake_request(prompt: str, images: list[str], token: str, *, max_tokens: in
     tokens truncated a dense two-page spread before any answer was written.
     The caller still counts this as one metered call; a larger ceiling only
     costs more when the model actually uses it.
+
+    ``config`` is the intake agent's own engine/model choice. It is independent
+    of the answer API, so changing one does not silently change the other.
     """
     from .question_layout import digest
+
+    if config is not None:
+        snapshot = {
+            key: config.get(key)
+            for key in ("provider", "model", "base_url", "supports_images", "thinking", "reasoning_effort")
+        }
+        if not config.get("thinking") or digest(snapshot) != token:
+            raise ServiceError("录题模型已改变。")
+        with _provider_gate(config):
+            text, evidence = _request(config, prompt, images, max_tokens, explicit_api=True, standalone=True)
+        if _needs_reasoning_evidence(config) and not evidence["thinking"]:
+            raise ResponseFormatError("模型未按要求启用思考。")
+        return text
 
     ensure_api_ready()
     config = _load()

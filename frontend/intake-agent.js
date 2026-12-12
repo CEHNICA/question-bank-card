@@ -41,13 +41,70 @@ window.QBIntakeAgent = {
       timer,
       maxPages = 40,
       epoch = 0,
-      busy = false;
+      busy = false,
+      engines = [],
+      modelChoices = {};
     const mode = () => (radio("ai").checked ? "ai" : "local");
     const suspended = () => ["paused", "failed"].includes(info?.job?.state);
     const budget = el("Budget");
+    const modelInput = el("Model");
+    const engineSelect = el("Engine");
     function setBusy(value) {
       busy = value;
-      for (const key of ["Pause", "Stop", "Start", "Review"]) el(key).disabled = busy;
+      for (const key of ["Pause", "Stop", "Start", "Review", "SaveModel"]) el(key).disabled = busy;
+    }
+
+    function engineEntry(provider) {
+      return engines.find((engine) => engine.provider === provider);
+    }
+
+    function fillModels(provider) {
+      const list = el("Models");
+      list.replaceChildren(
+        ...(modelChoices[provider] || []).map((name) => {
+          const option = document.createElement("option");
+          option.value = name;
+          return option;
+        }),
+      );
+    }
+
+    function syncModelStatus() {
+      const status = el("ModelStatus");
+      if (!config) {
+        text("ModelHint", "");
+        text("ModelStatus", "");
+        return;
+      }
+      text("ModelHint", config.provider + " · " + config.model + (config.ready ? " · 已测试" : " · 未测试"));
+      status.dataset.state = config.key_configured ? (config.ready ? "ok" : "") : "error";
+      if (!config.key_configured) text("ModelStatus", "这个引擎还没有可用的 Key，请先在「API 配置」里填写。");
+      else if (!config.ready) text("ModelStatus", "模型已填写，尚未测试。点「保存并测试」。");
+      else text("ModelStatus", "已测试 · " + (config.resolved_model || config.model));
+    }
+
+    function fillEngines() {
+      if (!config) return;
+      const current = config.provider;
+      const options = engines.filter((engine) => engine.available || engine.provider === current);
+      engineSelect.replaceChildren(
+        ...options.map((engine) => {
+          const option = document.createElement("option");
+          option.value = engine.provider;
+          option.textContent = engine.label + (engine.available ? "" : "（缺少 Key）");
+          return option;
+        }),
+      );
+      if (!options.some((engine) => engine.provider === current)) {
+        const option = document.createElement("option");
+        option.value = current;
+        option.textContent = current;
+        engineSelect.append(option);
+      }
+      engineSelect.value = current;
+      fillModels(current);
+      modelInput.value = config.model;
+      syncModelStatus();
     }
 
     function suggestedLimit() {
@@ -61,6 +118,8 @@ window.QBIntakeAgent = {
       const calls = resume && cloud ? info.job.calls : 0;
       const limitReached = calls >= 200;
       show("Cost", cloud);
+      show("EngineFields", cloud && Boolean(config));
+      show("Settings", !config?.key_configured);
       text("Start", (cloud ? "允许发送并" : "") + (resume ? "继续录题" : "开始录题"));
       el("Start").disabled = busy || limitReached || radio(mode()).disabled;
       budget.min = Math.min(200, calls + 1);
@@ -73,12 +132,14 @@ window.QBIntakeAgent = {
             ? "上限包括已用的 " + calls + " 次，继续录题需至少 " + (calls + 1) + " 次。最多 200 次。"
             : "按实际调用次数计，最多 200 次。达到上限后可调整并继续。",
       );
+      const engine = config ? config.provider + " / " + config.model : "上方模型";
       text(
         "Privacy",
-        (config.vision ? "原页、局部图片和版面文字" : "版面文字和坐标") +
-          "会发送至上方模型，可能计费。原卷中的个人信息会一同发送。" +
-          (config.vision ? "密集页面可分区识读、放大复核。" : ""),
+        (config?.vision ? "原页、局部图片和版面文字" : "版面文字和坐标") +
+          "会发送至 " + engine + "，可能计费。原卷中的个人信息会一同发送。" +
+          (config?.vision ? "密集页面可分区识读、放大复核。" : ""),
       );
+      syncModelStatus();
     }
 
     function renderProgress(data) {
@@ -193,14 +254,14 @@ window.QBIntakeAgent = {
         const needsVision = !config.vision && !data.has_text;
         radio("ai").disabled = !config.ready || needsVision;
         text(
-          "Model",
+          "ModelHint",
           config.provider +
             " · " +
             config.model +
             (config.vision ? " · 图文" : " · 文字") +
-            (needsVision ? " · 请切换到图文模型" : config.ready ? "" : " · 需开启思考并测试连接"),
+            (needsVision ? " · 请切换到图文模型" : config.ready ? "" : " · 需测试连接"),
         );
-        show("Settings", radio("ai").disabled);
+        syncModelStatus();
         if (initial || previous?.run !== job?.run || active(previous) || budget.value === "") {
           radio(suspended() ? job.mode : !radio("ai").disabled || !data.has_text ? "ai" : "local").checked = true;
           budget.value = suspended() && job.mode === "ai" ? job.budget : suggestedLimit();
@@ -234,19 +295,24 @@ window.QBIntakeAgent = {
       info = null;
       setBusy(false);
       clearTimeout(timer);
-      for (const key of ["Pick", "Paper", "Error", "Setup", "Pause", "Stop", "Start", "Review"]) show(key, false);
+      for (const key of ["Pick", "Paper", "Error", "Setup", "Pause", "Stop", "Start", "Review", "EngineFields"])
+        show(key, false);
       el("Mineru").checked = false;
       budget.value = "";
       el("Findings").open = false;
       el("File").value = "";
       el("File").disabled = false;
+      text("ModelStatus", "");
       text("Hint", "正在读取配置…");
       if (!dialog.open) dialog.showModal();
       try {
-        const result = await api("/api/intake-agent");
+        const [result, engineConfig] = await Promise.all([api("/api/intake-agent"), api("/api/intake-agent/config")]);
         if (turn !== epoch) return;
         config = result.config;
+        engines = engineConfig.engines || [];
+        modelChoices = engineConfig.models || {};
         maxPages = result.max_pages || 40;
+        fillEngines();
         text("Limit", "每次选择一份资料，最多 " + maxPages + " 页。");
         text("Hint", "只生成待核对题卡，不会自动通过或入库。");
         if (id) await refresh(true);
@@ -364,6 +430,51 @@ window.QBIntakeAgent = {
     };
     el("Existing").onclick = () => open(current());
     el("Recent").onclick = () => open(recent);
+    engineSelect.onchange = () => {
+      const entry = engineEntry(engineSelect.value);
+      fillModels(engineSelect.value);
+      modelInput.value = entry?.default_model || "";
+      if (config) {
+        config = { ...config, provider: engineSelect.value, model: modelInput.value, verified: false, ready: false };
+      }
+      const status = el("ModelStatus");
+      status.dataset.state = entry?.available ? "" : "error";
+      text("ModelStatus", entry?.available ? "模型已切换，尚未测试。点「保存并测试」。" : "这个引擎还没有可用的 Key，请先去「API 配置」填写。");
+      syncModelStatus();
+      pricing();
+    };
+    el("SaveModel").onclick = async () => {
+      if (busy) return;
+      setBusy(true);
+      const status = el("ModelStatus");
+      status.dataset.state = "";
+      text("ModelStatus", "正在测试连接…");
+      try {
+        const result = await api("/api/intake-agent/config", {
+          method: "POST",
+          body: { action: "test", provider: engineSelect.value, model: modelInput.value.trim() },
+        });
+        config = result.config;
+        engines = result.engines || engines;
+        modelChoices = result.models || modelChoices;
+        fillEngines();
+        if (info) radio("ai").disabled = !config.ready || (!config.vision && !info.has_text);
+        pricing();
+        toast("录题模型已测试通过", "success");
+      } catch (err) {
+        try {
+          const latest = await api("/api/intake-agent");
+          config = latest.config;
+          pricing();
+        } catch {
+          /* keep the visible error */
+        }
+        status.dataset.state = "error";
+        text("ModelStatus", err.message);
+      } finally {
+        setBusy(false);
+      }
+    };
     el("Start").onclick = () => act("start");
     el("Stop").onclick = () => act("stop");
     el("Pause").onclick = () => act("pause");
