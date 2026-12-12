@@ -407,6 +407,9 @@ window.QBIntakeAgent = {
           if (dialog.open && id === target) return;
           if (!active(data.job)) {
             await loadPapers();
+            // If the teacher is already looking at this paper, load the fresh
+            // cards right away instead of making them reopen it manually.
+            if (current() === target) await selectPaper(target);
             if (dialog.open && id === target) return;
             toast(
               data.name + " · " + (data.job?.message || "请查看录题助手"),

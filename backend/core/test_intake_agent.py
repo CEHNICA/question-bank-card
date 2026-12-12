@@ -158,6 +158,19 @@ class IntakeAgentTests(TestCase):
         agent.include_point_labels(cards, labels)
         self.assertEqual(fig["bbox"], [96, 267, 438, 424])
 
+    def test_paper_detail_carries_intake_summary(self):
+        def fake(*args, **kwargs):
+            return self.row(1) if self.request.call_count <= 2 else self.row(3)
+
+        self.request.side_effect = fake
+        status = self.run_job()
+        self.assertEqual(status["state"], "done", status)
+        detail = self.client.get(f"/api/papers/{self.paper.pk}", **self.headers)
+        self.assertEqual(detail.status_code, 200)
+        intake = detail.json()["paper"]["intake"]
+        self.assertEqual(intake["state"], "done")
+        self.assertEqual(intake["run"], status["run"])
+
     def test_manual_change_before_commit(self):
         def change(*args, **kwargs):
             if self.request.call_count == 4:

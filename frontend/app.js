@@ -2247,6 +2247,7 @@ if (typeof window !== "undefined" && typeof document !== "undefined") {
 
   let statusSnapshotAt = Date.now();
   let statusTickTimer = null;
+  let intakePollTimer = null;
   const activeBackgroundPapers = new Set();
 
   function statusExtraSeconds() {
@@ -2645,7 +2646,40 @@ if (typeof window !== "undefined" && typeof document !== "undefined") {
       ? currentBackgroundPresentation(paper, state.questions, extraSeconds)
       : null;
     statusText.classList?.toggle("is-background-busy", Boolean(bgProcessing));
-    if (ACTIVE_STATUS.has(paper.status)) {
+    const intake = paper.intake || null;
+    const intakeActive = Boolean(intake && ["queued", "running"].includes(intake.state));
+    const intakeAttention = Boolean(intake && ["paused", "failed"].includes(intake.state));
+    if (intakePollTimer !== null) { clearTimeout(intakePollTimer); intakePollTimer = null; }
+    if (intakeActive) {
+      const paperId = paper.id;
+      const schedulePoll = () => {
+        intakePollTimer = setTimeout(() => {
+          intakePollTimer = null;
+          if (state.paperId !== paperId) return;
+          if (document.hidden) { schedulePoll(); return; }
+          void refreshPaper();
+        }, 3000);
+      };
+      schedulePoll();
+    }
+    if (intakeActive || intakeAttention) {
+      // 录题助手在后台干活时，试卷页必须说清楚，不然看起来像“什么也没发生”、
+      // 还在催手工框题。弹窗关掉只是收起界面，任务不跟着停（见 intake-agent watch）。
+      const pagesTotal = paper.pages?.length || 0;
+      const progressText = pagesTotal > 1 && intake.progress != null
+        ? `已完成 ${intake.progress}/${pagesTotal} 页 · `
+        : "";
+      statusText.replaceChildren(
+        el("strong", "processing-headline", intakeActive ? "录题助手中…" : intake.state === "paused" ? "录题助手已暂停" : "录题助手未完成"),
+        el("span", "processing-detail", `${progressText}${intake.message || ""}`.trim())
+      );
+      statusText.append(button(
+        intakeActive ? "查看进度" : "查看并继续",
+        "small",
+        () => window.QBIntakeAgent?.open?.(paper.id),
+        "打开录题助手查看进度（关闭弹窗不会停止后台任务）"
+      ));
+    } else if (ACTIVE_STATUS.has(paper.status)) {
       statusText.replaceChildren(
         el("strong", "processing-headline", processing.headline),
         el("span", "processing-detail", processing.detail)
@@ -2706,7 +2740,7 @@ if (typeof window !== "undefined" && typeof document !== "undefined") {
       };
       if (showReason) pushDetail(reason);
       rawWarnings.forEach(pushDetail);
-      if (manualPages.length && noTextLayer) {
+      if (manualPages.length && noTextLayer && !intakeActive) {
         const note = QBProgress.manualPagesNote(manualPages.length, c.all);
         if (!c.all && details.length && paper.pages?.length && paper.status === "ready") {
           statusText.textContent = `共 ${paper.pages.length} 页，请从原卷手工选取题目。`;

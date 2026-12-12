@@ -385,6 +385,18 @@ def _valid_paper_name(value) -> str | None:
 _ACTIVE_PAPER_STATUSES = (Paper.Status.QUEUED, Paper.Status.PARSING, Paper.Status.SEGMENTING, Paper.Status.READING)
 
 
+def _intake_json(paper: Paper) -> dict | None:
+    """录题助手任务摘要；从没跑过录题助手的试卷返回 None。"""
+    from . import intake_agent as agent
+
+    job = agent.Job.objects.filter(pk=paper.pk).first()
+    if job is None:
+        return None
+    # describe() 的 run 是 UUID 对象，agent_status 走 JsonResponse 能序列化，
+    # 但 paper_detail 用的是裸 json.dumps，这里必须先转成字符串。
+    return {**agent.describe(job), "run": str(job.run)}
+
+
 def _processing_json(paper: Paper) -> dict | None:
     """Expose only progress that the worker has actually persisted.
 
@@ -750,6 +762,9 @@ def paper_json(
         "created_at": paper.created_at.isoformat(),
         "processing": _processing_json(paper),
         "background_processing": _background_processing_json(paper, rows=rows),
+        # 录题助手任务（没有跑过就为 null）：试卷页要据此提示「工作中/已暂停/失败」，
+        # 否则后台在跑、页面却在催手工框题，老师会以为助手没在干活。
+        "intake": _intake_json(paper),
         "photos": {
             "count": len(info.get("files", [])),
             "names": [info["files"][index]["name"] for index in info.get("order", [])],

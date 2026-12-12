@@ -111,8 +111,8 @@ def public() -> dict:
     engines = []
     for provider, defaults in provider_catalog.ANSWER_DEFAULTS.items():
         configured = status.get(provider, {}).get("configured") is True
-        if not configured and provider != config["provider"]:
-            continue
+        # List every answering-capable provider (settings page shows all with
+        # a missing-key label); the intake dialog filters to usable ones.
         suggested = list(provider_catalog.VISION.get(provider, {}).get("suggested") or [])
         choices: list[str] = [str(item) for item in dict.fromkeys([defaults["model"], *suggested])]
         models[provider] = choices
