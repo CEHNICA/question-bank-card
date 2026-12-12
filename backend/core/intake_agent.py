@@ -491,6 +491,43 @@ def _align_figures_to_blocks(paper, cards) -> list[str]:
     return notes
 
 
+def _assign_card_groups(paper, cards) -> None:
+    """Fill missing group_title when several source groups cover the same page.
+
+    MinerU segmentation can create column groups that all cover page 0 with
+    disjoint question-number ranges (metadata seq_start/seq_end).  The cut
+    service refuses ambiguous cards, so pick the group whose range contains
+    the card number (falling back to the first covering group).
+    """
+    groups = list(paper.question_groups.order_by("sequence", "id"))
+    if len(groups) <= 1:
+        return
+
+    def covers(group, pages):
+        meta = group.metadata or {}
+        group_pages = meta.get("pages")
+        if not isinstance(group_pages, list):
+            group_pages = list(range((group.page_start or 1) - 1, group.page_end or len(paper.pages)))
+        return set(pages).issubset({p for p in group_pages if type(p) is int})
+
+    for card in cards:
+        if card.get("group_title") or card.get("group_id"):
+            continue
+        pages = {r["page_idx"] for r in card.get("regions", []) if isinstance(r, dict) and "page_idx" in r}
+        covering = [g for g in groups if covers(g, pages)]
+        if len(covering) <= 1:
+            continue
+        number = card.get("number")
+        chosen = None
+        for group in covering:
+            meta = group.metadata or {}
+            start, end = meta.get("seq_start"), meta.get("seq_end")
+            if isinstance(number, int) and (start is None or number >= start) and (end is None or number <= end):
+                chosen = group
+                break
+        card["group_title"] = (chosen or covering[0]).title
+
+
 @transaction.atomic
 def finish(job, cards, report):
     update(job, message="检查全卷并生成待核对题卡")
@@ -505,6 +542,7 @@ def finish(job, cards, report):
     aligned = _align_figures_to_blocks(paper, cards)
     if aligned:
         report.setdefault("notes", []).extend(aligned)
+    _assign_card_groups(paper, cards)
     if job.mode == "ai":
         config = settings_info()
         if not config["ready"] or job.provider_token != config["token"]:

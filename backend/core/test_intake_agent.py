@@ -187,6 +187,26 @@ class IntakeAgentTests(TestCase):
         self.assertEqual(cards[0]["figures"][1]["bbox"], [60, 60, 180, 160])
         self.assertTrue(any("对齐 MinerU" in note for note in notes))
 
+    def test_assign_card_groups_uses_number_ranges(self):
+        from .models import QuestionGroup
+
+        QuestionGroup.objects.filter(paper=self.paper).delete()
+        QuestionGroup.objects.create(
+            paper=self.paper, title="左栏组", sequence=0, metadata={"pages": [0], "seq_end": 2}
+        )
+        QuestionGroup.objects.create(
+            paper=self.paper, title="右栏组", sequence=1, metadata={"pages": [0], "seq_start": 3}
+        )
+        cards = [
+            {"number": 1, "regions": [{"page_idx": 0, "bbox": [0, 0, 400, 200]}]},
+            {"number": 4, "regions": [{"page_idx": 0, "bbox": [500, 0, 1000, 200]}]},
+            {"number": 2, "group_title": "已定组", "regions": [{"page_idx": 0, "bbox": [0, 0, 400, 200]}]},
+        ]
+        agent._assign_card_groups(self.paper, cards)
+        self.assertEqual(cards[0]["group_title"], "左栏组")
+        self.assertEqual(cards[1]["group_title"], "右栏组")
+        self.assertEqual(cards[2]["group_title"], "已定组")
+
     def test_audit_flags_stem_disagreeing_with_mineru_text(self):
         card = {
             "number": 1,
