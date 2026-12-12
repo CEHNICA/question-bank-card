@@ -670,6 +670,30 @@ class LibraryTagOperation(models.Model):
         ordering = ["-created_at", "-id"]
 
 
+class MetadataUndoBatch(models.Model):
+    """One reversible library-metadata edit (clear AI answers / regroup).
+
+    ``items`` stores the exact before-values so Undo can put them back.  The
+    batch itself is the audit record: who ran it, what scope, and when it was
+    undone.
+    """
+
+    class Kind(models.TextChoices):
+        CLEAR_AI_ANSWER = "clear_ai_answer", "清除 AI 参考答案"
+        REGROUP = "regroup", "变更题组归属"
+
+    id = models.UUIDField(primary_key=True, default=uuid.uuid4, editable=False)
+    kind = models.CharField(max_length=24, choices=Kind.choices, db_index=True)
+    agent = models.CharField(max_length=120, blank=True, default="")
+    scope = models.JSONField(default=dict, blank=True)
+    items = models.JSONField(default=list, blank=True)
+    undone_at = models.DateTimeField(null=True, blank=True)
+    created_at = models.DateTimeField(auto_now_add=True)
+
+    class Meta:
+        ordering = ["-created_at", "-id"]
+
+
 class AssistantProposal(models.Model):
     """助手交上来的题面改动，等人点头。
 

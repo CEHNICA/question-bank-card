@@ -9,7 +9,7 @@ import urllib.request
 import uuid
 from pathlib import Path
 
-from .core import OPTION_KEYS, TYPES, Client, CliError, find_paper, first_line
+from .core import OPTION_KEYS, TYPES, Client, CliError, find_paper, first_line, link_payload_from_values, link_suffix
 from .ingest import paper_summary
 
 
@@ -103,32 +103,7 @@ def resolve_publication_id(client: Client, ref: str) -> str:
 
 
 def _link_payload(values) -> list[dict]:
-    parsed = []
-    for raw in values or []:
-        if isinstance(raw, dict):
-            url = str(raw.get("url") or "").strip()
-            if not url:
-                raise CliError("链接里没有网址")
-            parsed.append(
-                {
-                    "url": url,
-                    "label": str(raw.get("label") or "").strip(),
-                    "published_at": str(raw.get("published_at") or "").strip(),
-                }
-            )
-            continue
-        parts = str(raw).split("|")
-        url = parts[0].strip()
-        if not url:
-            raise CliError("--link 里没有网址")
-        parsed.append(
-            {
-                "url": url,
-                "label": parts[1].strip() if len(parts) > 1 else "",
-                "published_at": parts[2].strip() if len(parts) > 2 else "",
-            }
-        )
-    return parsed
+    return link_payload_from_values(values)
 
 
 def cmd_links(client: Client, args) -> dict:
@@ -159,9 +134,77 @@ def show_links(result: dict) -> str:
     for link in links:
         if not isinstance(link, dict) or not link.get("url"):
             continue
-        extra = " · ".join(str(part) for part in (link.get("label"), link.get("published_at")) if part)
+        extra = link_suffix(link)
         lines.append(f"  {link['url']}" + (f"（{extra}）" if extra else ""))
     return "\n".join(lines)
+
+
+def cmd_clear_ai_answers(client: Client, args) -> dict:
+    """批量清除已入库题的 AI 参考答案（extras.ai_answer），默认只预览，--apply 才清。"""
+    undo = getattr(args, "undo", None)
+    if undo:
+        return client.post("/api/library/metadata/undo", {"batch_id": undo})
+    body: dict = {"dry_run": not bool(getattr(args, "apply", False)), "agent": client.agent}
+    refs = list(getattr(args, "questions", None) or [])
+    paper = getattr(args, "paper", None)
+    group_id = getattr(args, "group_id", None)
+    clear_all = bool(getattr(args, "all", False))
+    scopes = sum(1 for item in (refs, paper, group_id) if item not in (None, "", [])) + (1 if clear_all else 0)
+    if scopes != 1:
+        raise CliError("请只给一种范围：题目编号、--paper、--group-id 或 --all。")
+    if refs:
+        body["ids"] = [resolve_publication_id(client, str(ref)) for ref in refs]
+    elif paper:
+        body["paper"] = find_paper(client, paper)["id"]
+    elif group_id is not None:
+        body["group_id"] = int(group_id)
+    elif clear_all:
+        body["all"] = True
+    return client.post("/api/library/ai-answers/clear", body)
+
+
+def show_clear_ai_answers(result: dict) -> str:
+    if "kind" in result and "restored" in result:
+        return f"撤销完成：恢复 {result.get('restored', 0)} 道（批次 {result.get('batch_id')}）。"
+    if result.get("dry_run"):
+        return f"预览：{result.get('count', 0)} 道题带着 AI 参考答案，加 --apply 才会清除（会留撤销批次）。"
+    return (
+        f"已清除 {result.get('count', 0)} 道题的 AI 参考答案。"
+        f"撤销批次：{result.get('batch_id')}（可用 clear-ai-answers --undo <批次> 恢复）。"
+    )
+
+
+def cmd_regroup(client: Client, args) -> dict:
+    """把已入库题目挪到另一题组（保留审核状态），可用 --undo 撤销整批。"""
+    undo = getattr(args, "undo", None)
+    if undo:
+        return client.post("/api/library/metadata/undo", {"batch_id": undo})
+    refs = list(getattr(args, "refs", None) or [])
+    if not refs:
+        raise CliError("请给出要变更题组的题目编号（Q-xxxxxxxx 或 UUID）。")
+    body: dict = {
+        "ids": [resolve_publication_id(client, str(ref)) for ref in refs],
+        "dry_run": bool(getattr(args, "dry_run", False)),
+        "agent": client.agent,
+    }
+    if getattr(args, "group_id", None) is not None:
+        body["group_id"] = int(args.group_id)
+    elif getattr(args, "group_title", None):
+        body["group_title"] = args.group_title
+    else:
+        raise CliError("请给出 --group-id 或 --group-title。")
+    return client.post("/api/library/regroup", body)
+
+
+def show_regroup(result: dict) -> str:
+    if "kind" in result and "restored" in result:
+        return f"撤销完成：恢复 {result.get('restored', 0)} 道（批次 {result.get('batch_id')}）。"
+    if result.get("dry_run"):
+        return f"预览：{result.get('count', 0)} 道题会变更题组；去掉 --dry-run 即执行（会留撤销批次）。"
+    return (
+        f"已变更 {result.get('count', 0)} 道题的题组。"
+        f"撤销批次：{result.get('batch_id')}（可用 regroup --undo <批次> 恢复）。"
+    )
 
 
 def cmd_annotate(client: Client, args) -> dict:
@@ -480,7 +523,7 @@ def show_detail(result: dict) -> str:
     for link in pub.get("links") or []:
         if not isinstance(link, dict) or not link.get("url"):
             continue
-        extra = " · ".join(str(part) for part in (link.get("label"), link.get("published_at")) if part)
+        extra = link_suffix(link)
         lines.append(f"参考链接：{link['url']}" + (f"（{extra}）" if extra else ""))
     sources = result.get("sources") or []
     history = result.get("history") or []

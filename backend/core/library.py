@@ -18,7 +18,7 @@ from django.utils import timezone
 
 from . import demo, features, imaging, prose, qtypes, question_annotations, question_links, source_images
 from .figure_policy import CONFIRMED_NO_FIGURE, DECISION_FLAGS, blocking_message, blocks_approval, reusing_reviews
-from .models import LibrarySolution, Paper, PublishedQuestion, Question, QuestionGroup
+from .models import LibrarySolution, MetadataUndoBatch, Paper, PublishedQuestion, Question, QuestionGroup
 from .textnorm import strip_example_label, strip_type_label
 
 CHOICE_TYPES = set(qtypes.CHOICE_TYPES)
@@ -1609,6 +1609,199 @@ def update_published_sections(section_by_pub_id: dict[str, str]) -> tuple[int, d
             PublishedQuestion.objects.bulk_update(updated_publications, ["content", "content_hash", "search_text"])
             library_fts.upsert_publications(updated_publications)
     return len(updated_publications), before_sections
+
+
+def _has_ai_answer(publication: PublishedQuestion) -> bool:
+    extras = publication.extras if isinstance(publication.extras, dict) else {}
+    value = extras.get("ai_answer")
+    return bool(value)
+
+
+def clear_published_ai_answers(publications, *, agent: str = "", scope: dict | None = None) -> MetadataUndoBatch:
+    """Remove ``extras.ai_answer`` from the given publications as one undoable batch."""
+    targets = [pub for pub in publications if _has_ai_answer(pub)]
+    items = []
+    with transaction.atomic():
+        locked = {
+            pub.pk: pub
+            for pub in PublishedQuestion.objects.select_for_update().filter(
+                pk__in=[pub.pk for pub in targets], status=PublishedQuestion.Status.PUBLISHED
+            )
+        }
+        for pk, pub in locked.items():
+            if not _has_ai_answer(pub):
+                continue
+            extras = deepcopy(pub.extras) if isinstance(pub.extras, dict) else {}
+            items.append({"id": str(pk), "ai_answer": deepcopy(extras.pop("ai_answer"))})
+            pub.extras = extras
+            pub.save(update_fields=["extras"])
+    batch = MetadataUndoBatch.objects.create(
+        kind=MetadataUndoBatch.Kind.CLEAR_AI_ANSWER,
+        agent=agent_name(agent),
+        scope=scope or {},
+        items=items,
+    )
+    return batch
+
+
+def _group_payload(group: QuestionGroup | None) -> dict | None:
+    if group is None:
+        return None
+    return {"id": group.pk, "title": group.display_title(), "sequence": group.sequence}
+
+
+def regroup_published(
+    publications,
+    *,
+    group_id: int | None = None,
+    group_title: str | None = None,
+    agent: str = "",
+) -> MetadataUndoBatch:
+    """Move published questions to another source group, as one undoable batch.
+
+    The group is stamped into each publication's ``content.source_group`` at
+    publish time, so both the source card and the published snapshot change.
+    The question text hash does not cover the group, so approval state is kept.
+    """
+    publications = list(publications)
+    if not publications:
+        raise ValueError("没有找到要变更题组的已入库题目。")
+    if (group_id is None) == (group_title is None):
+        raise ValueError("请给出目标题组：--group-id 或 --group-title 二选一。")
+    title = str(group_title or "").strip()
+    if group_title is not None and not title:
+        raise ValueError("目标题组标题不能为空。")
+    items = []
+    with transaction.atomic():
+        locked = list(
+            PublishedQuestion.objects.select_for_update()
+            .select_related("question", "question__group")
+            .filter(pk__in=[pub.pk for pub in publications], status=PublishedQuestion.Status.PUBLISHED)
+            .order_by("source_filename", "number", "id")
+        )
+        if len(locked) != len({pub.pk for pub in publications}):
+            raise ValueError("有题目不是已入库版本，无法变更题组。")
+        target_by_paper: dict = {}
+        if group_id is not None:
+            group = QuestionGroup.objects.filter(pk=group_id).first()
+            if group is None:
+                raise ValueError(f"找不到题组 #{group_id}。")
+            papers = {pub.paper_id for pub in locked}
+            if papers != {group.paper_id}:
+                raise ValueError("题组属于另一份资料；跨资料移动请用 --group-title 按标题分别落组。")
+            target_by_paper[group.paper_id] = group
+        else:
+            for paper_id in sorted({pub.paper_id for pub in locked}):
+                group = QuestionGroup.objects.filter(paper_id=paper_id, title=title).order_by("sequence", "id").first()
+                if group is None:
+                    sequence = (QuestionGroup.objects.filter(paper_id=paper_id).order_by("-sequence").values_list("sequence", flat=True).first() or 0) + 1
+                    group = QuestionGroup.objects.create(paper_id=paper_id, title=title, sequence=sequence)
+                target_by_paper[paper_id] = group
+        questions_by_id = {
+            q.pk: q
+            for q in Question.all_objects.select_for_update()
+            .select_related("paper", "group")
+            .filter(pk__in=[pub.question_id for pub in locked if pub.question_id])
+        }
+        updated_questions = []
+        for pub in locked:
+            target = target_by_paper[pub.paper_id]
+            content = deepcopy(pub.content) if isinstance(pub.content, dict) else {}
+            before_group = content.get("source_group") if isinstance(content.get("source_group"), dict) else None
+            question = questions_by_id.get(pub.question_id) if pub.question_id else None
+            items.append(
+                {
+                    "id": str(pub.pk),
+                    "question_id": question.pk if question else None,
+                    "before_group": deepcopy(before_group),
+                    "before_group_id": question.group_id if question else (before_group or {}).get("id"),
+                }
+            )
+            content["source_group"] = _group_payload(target)
+            pub.content = content
+            pub.content_hash = content_hash(content)
+            pub.search_text = _search_text(content, pub.extras)
+            pub.save(update_fields=["content", "content_hash", "search_text"])
+            if question is not None and question.group_id != target.pk:
+                question.group = target
+                updated_questions.append(question)
+        if updated_questions:
+            Question.all_objects.bulk_update(updated_questions, ["group"])
+        if locked:
+            from . import library_fts
+
+            library_fts.upsert_publications(locked)
+    return MetadataUndoBatch.objects.create(
+        kind=MetadataUndoBatch.Kind.REGROUP,
+        agent=agent_name(agent),
+        scope={"group_id": group_id, "group_title": title or None},
+        items=items,
+    )
+
+
+def undo_metadata_batch(batch_id) -> dict:
+    """Reverse one clear/regroup batch.  Already-undone batches are idempotent."""
+    with transaction.atomic():
+        try:
+            batch = MetadataUndoBatch.objects.select_for_update().get(pk=batch_id)
+        except (MetadataUndoBatch.DoesNotExist, ValueError, TypeError):
+            raise ValueError("找不到这个撤销批次。") from None
+        already = batch.undone_at is not None
+        restored = 0
+        if not already:
+            if batch.kind == MetadataUndoBatch.Kind.CLEAR_AI_ANSWER:
+                pubs = {
+                    str(pub.pk): pub
+                    for pub in PublishedQuestion.objects.select_for_update().filter(
+                        pk__in=[item.get("id") for item in batch.items]
+                    )
+                }
+                for item in batch.items:
+                    pub = pubs.get(str(item.get("id")))
+                    if pub is None:
+                        continue
+                    extras = deepcopy(pub.extras) if isinstance(pub.extras, dict) else {}
+                    extras["ai_answer"] = deepcopy(item.get("ai_answer"))
+                    pub.extras = extras
+                    pub.save(update_fields=["extras"])
+                    restored += 1
+            elif batch.kind == MetadataUndoBatch.Kind.REGROUP:
+                pubs = {
+                    str(pub.pk): pub
+                    for pub in PublishedQuestion.objects.select_for_update().filter(
+                        pk__in=[item.get("id") for item in batch.items]
+                    )
+                }
+                questions = {
+                    q.pk: q
+                    for q in Question.all_objects.select_for_update().filter(
+                        pk__in=[item.get("question_id") for item in batch.items if item.get("question_id")]
+                    )
+                }
+                for item in batch.items:
+                    pub = pubs.get(str(item.get("id")))
+                    if pub is None:
+                        continue
+                    content = deepcopy(pub.content) if isinstance(pub.content, dict) else {}
+                    content["source_group"] = deepcopy(item.get("before_group"))
+                    pub.content = content
+                    pub.content_hash = content_hash(content)
+                    pub.search_text = _search_text(content, pub.extras)
+                    pub.save(update_fields=["content", "content_hash", "search_text"])
+                    question = questions.get(item.get("question_id"))
+                    if question is not None:
+                        question.group_id = item.get("before_group_id")
+                        question.save(update_fields=["group"])
+                    restored += 1
+                if pubs:
+                    from . import library_fts
+
+                    library_fts.upsert_publications(list(pubs.values()))
+            else:
+                raise ValueError("这个批次不能撤销。")
+            batch.undone_at = timezone.now()
+            batch.save(update_fields=["undone_at"])
+    return {"batch_id": str(batch.id), "kind": batch.kind, "restored": restored, "already_undone": already}
 
 
 LIVE_PUBLICATION_FIELDS = ("id", "question_id", "version", "content_hash", "status")

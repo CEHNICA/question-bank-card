@@ -44,6 +44,7 @@ from .ingest import (
 from .library import (
     cmd_annotate,
     cmd_annotations,
+    cmd_clear_ai_answers,
     cmd_dedup,
     cmd_detail,
     cmd_drafts,
@@ -51,6 +52,7 @@ from .library import (
     cmd_links,
     cmd_locate,
     cmd_onenote,
+    cmd_regroup,
     cmd_stats,
     cmd_tags,
     cmd_usage,
@@ -194,6 +196,8 @@ MCP_TOOLS = [
                             "url": {"type": "string"},
                             "label": {"type": "string"},
                             "published_at": {"type": "string"},
+                            "t": {"type": "integer", "description": "视频秒点（秒），如 270 表示 04:30"},
+                            "t_end": {"type": "integer", "description": "视频结束秒点（秒），可选"},
                         },
                         "required": ["url"],
                     },
@@ -310,6 +314,8 @@ MCP_TOOLS = [
                             "url": {"type": "string"},
                             "label": {"type": "string"},
                             "published_at": {"type": "string"},
+                            "t": {"type": "integer", "description": "视频秒点（秒），如 270 表示 04:30"},
+                            "t_end": {"type": "integer", "description": "视频结束秒点（秒），可选"},
                         },
                         "required": ["url"],
                     },
@@ -332,6 +338,37 @@ MCP_TOOLS = [
             },
             ["ref"],
         ),
+    ),
+    (
+        "clear_ai_answers",
+        "批量清除已入库题的 AI 参考答案（extras.ai_answer）。范围四选一：questions（Q短码/UUID列表）、paper（试卷）、group_id（题组编号）、all（全库）。默认只预览，apply=true 才清除并留下可撤销批次。",
+        _schema(
+            {
+                "questions": {"type": "array", "items": {"type": "string"}, "description": "题目编号列表"},
+                "paper": PAPER,
+                "group_id": {"type": "integer", "description": "题组编号（入库时的来源题组 id）"},
+                "all": {"type": "boolean", "description": "清除全库"},
+                "apply": {"type": "boolean", "description": "true 才真正清除；默认只预览"},
+            }
+        ),
+    ),
+    (
+        "regroup_questions",
+        "把已入库题目挪到另一题组，保留审核状态、不生成新版本。给 refs（Q短码/UUID列表）加 group_id 或 group_title（二选一）；dry_run=true 只预览。执行后留撤销批次，用 undo_metadata_batch 恢复。",
+        _schema(
+            {
+                "refs": {"type": "array", "items": {"type": "string"}},
+                "group_id": {"type": "integer", "description": "目标题组编号（须属于同一份资料）"},
+                "group_title": {"type": "string", "description": "目标题组标题（找不到就在该资料里新建）"},
+                "dry_run": {"type": "boolean", "description": "true 只预览不写库"},
+            },
+            ["refs"],
+        ),
+    ),
+    (
+        "undo_metadata_batch",
+        "撤销一次批量清除 AI 答案或变更题组（按 batch_id 整批恢复）。",
+        _schema({"batch_id": {"type": "string", "description": "批次号"}}, ["batch_id"]),
     ),
     (
         "export_question_annotations",
@@ -1086,6 +1123,43 @@ def mcp_call(client: Client, name: str, arguments: dict) -> tuple[dict | list, l
             ),
         )
         return result, []
+    if name == "clear_ai_answers":
+        return (
+            cmd_clear_ai_answers(
+                client,
+                _ns(
+                    questions=list(a.get("questions") or []),
+                    paper=a.get("paper"),
+                    group_id=a.get("group_id"),
+                    all=bool(a.get("all")),
+                    apply=bool(a.get("apply")),
+                    undo=None,
+                ),
+            ),
+            [],
+        )
+    if name == "regroup_questions":
+        return (
+            cmd_regroup(
+                client,
+                _ns(
+                    refs=list(a.get("refs") or []),
+                    group_id=a.get("group_id"),
+                    group_title=a.get("group_title"),
+                    dry_run=bool(a.get("dry_run")),
+                    undo=None,
+                ),
+            ),
+            [],
+        )
+    if name == "undo_metadata_batch":
+        return (
+            cmd_clear_ai_answers(
+                client,
+                _ns(questions=[], paper=None, group_id=None, all=False, apply=False, undo=str(a.get("batch_id") or "")),
+            ),
+            [],
+        )
     if name == "set_question_annotation":
         result = cmd_annotate(
             client,

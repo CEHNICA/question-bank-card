@@ -5207,6 +5207,158 @@ def library_annotations_import(request):
     )
 
 
+def _resolve_published_ids(values) -> list:
+    resolved = []
+    for value in values or []:
+        pub = library.resolve_publication_ref(str(value))
+        if pub.pk not in resolved:
+            resolved.append(pub.pk)
+    return resolved
+
+
+def _scope_publications(payload: dict):
+    """Resolve a clear-AI-answer scope to published rows (error as ValueError)."""
+    ids = payload.get("ids")
+    paper_id = payload.get("paper")
+    group_id = payload.get("group_id")
+    clear_all = payload.get("all")
+    chosen = sum(1 for item in (ids, paper_id, group_id) if item not in (None, "", [])) + (1 if clear_all else 0)
+    if chosen != 1:
+        raise ValueError("请只给一种范围：ids、paper、group_id 或 all=true。")
+    base = PublishedQuestion.objects.filter(status=PublishedQuestion.Status.PUBLISHED)
+    if ids:
+        if not isinstance(ids, list) or len(ids) > 5000:
+            raise ValueError("题目清单格式不正确或太多。")
+        resolved = _resolve_published_ids(ids)
+        base = base.filter(pk__in=resolved)
+        missing = len(resolved) - base.count()
+        if missing:
+            raise ValueError("有题目不是已入库版本或找不到。")
+    elif paper_id:
+        try:
+            paper_uuid = uuid.UUID(str(paper_id))
+        except (TypeError, ValueError):
+            raise ValueError("试卷编号不正确。") from None
+        base = base.filter(paper_id=paper_uuid)
+    elif group_id is not None:
+        if type(group_id) is not int:
+            raise ValueError("题组编号不正确。")
+        base = base.filter(content__source_group__id=group_id)
+    return list(base.order_by("source_filename", "number", "id"))
+
+
+def library_clear_ai_answers(request):
+    if request.method != "POST":
+        return HttpResponseNotAllowed(["POST"])
+    rejected = _guard(request)
+    if rejected:
+        return rejected
+    payload = _body(request)
+    if payload is None:
+        return _error("请求内容不正确")
+    dry_run = payload.get("dry_run", True)
+    if type(dry_run) is not bool:
+        return _error("dry_run 必须是 true 或 false")
+    try:
+        publications = _scope_publications(payload)
+    except ValueError as error:
+        return _error(str(error))
+    targets = [pub for pub in publications if library._has_ai_answer(pub)]
+    preview = [
+        {"id": str(pub.id), "short_id": library.short_id_for(pub.pk), "number": pub.number}
+        for pub in targets[:200]
+    ]
+    if dry_run:
+        return JsonResponse({"dry_run": True, "count": len(targets), "items": preview})
+    scope = {
+        key: payload.get(key)
+        for key in ("paper", "group_id", "all")
+        if payload.get(key) not in (None, "", False)
+    }
+    if payload.get("ids"):
+        scope["ids"] = [str(item) for item in payload["ids"]]
+    batch = library.clear_published_ai_answers(targets, agent=str(payload.get("agent") or ""), scope=scope)
+    return JsonResponse(
+        {"dry_run": False, "count": len(batch.items), "batch_id": str(batch.id), "items": preview}
+    )
+
+
+def library_regroup(request):
+    if request.method != "POST":
+        return HttpResponseNotAllowed(["POST"])
+    rejected = _guard(request)
+    if rejected:
+        return rejected
+    payload = _body(request)
+    if payload is None:
+        return _error("请求内容不正确")
+    dry_run = payload.get("dry_run", False)
+    if type(dry_run) is not bool:
+        return _error("dry_run 必须是 true 或 false")
+    ids = payload.get("ids")
+    if not isinstance(ids, list) or not ids or len(ids) > 5000:
+        return _error("请给出要变更题组的题目清单（ids）。")
+    group_id = payload.get("group_id")
+    group_title = payload.get("group_title")
+    if (group_id is None) == (group_title is None):
+        return _error("请给出目标题组：group_id 或 group_title 二选一。")
+    if group_id is not None and type(group_id) is not int:
+        return _error("题组编号不正确。")
+    try:
+        resolved = _resolve_published_ids(ids)
+    except ValueError as error:
+        return _error(str(error))
+    publications = list(
+        PublishedQuestion.objects.filter(pk__in=resolved, status=PublishedQuestion.Status.PUBLISHED)
+    )
+    if len(publications) != len(set(resolved)):
+        return _error("有题目不是已入库版本或找不到。")
+    if dry_run:
+        preview = [
+            {
+                "id": str(pub.id),
+                "short_id": library.short_id_for(pub.pk),
+                "number": pub.number,
+                "from_group": (pub.content or {}).get("source_group") if isinstance(pub.content, dict) else None,
+            }
+            for pub in publications[:200]
+        ]
+        return JsonResponse({"dry_run": True, "count": len(publications), "items": preview})
+    try:
+        batch = library.regroup_published(
+            publications,
+            group_id=group_id,
+            group_title=str(group_title) if group_title is not None else None,
+            agent=str(payload.get("agent") or ""),
+        )
+    except ValueError as error:
+        return _error(str(error), 409)
+    return JsonResponse(
+        {
+            "dry_run": False,
+            "count": len(batch.items),
+            "batch_id": str(batch.id),
+            "items": [{"id": item["id"], "question_id": item["question_id"]} for item in batch.items[:200]],
+        }
+    )
+
+
+def library_metadata_undo(request):
+    if request.method != "POST":
+        return HttpResponseNotAllowed(["POST"])
+    rejected = _guard(request)
+    if rejected:
+        return rejected
+    payload = _body(request)
+    if payload is None:
+        return _error("请求内容不正确")
+    try:
+        result = library.undo_metadata_batch(payload.get("batch_id"))
+    except ValueError as error:
+        return _error(str(error), 404)
+    return JsonResponse(result)
+
+
 def library_figure(request, publication_id, name):
     get_object_or_404(PublishedQuestion, pk=publication_id)
     if not re.fullmatch(r"figure-\d{1,3}\.png", name):

@@ -5398,7 +5398,10 @@
       let links;
       if (url) {
         const first = existing[0] || {};
-        links = [{ url, label: first.label || '', published_at: first.published_at || '' }, ...existing.slice(1)];
+        const stamped = { url, label: first.label || '', published_at: first.published_at || '' };
+        if (first.t != null) stamped.t = first.t;
+        if (first.t_end != null) stamped.t_end = first.t_end;
+        links = [stamped, ...existing.slice(1)];
       } else {
         links = existing.slice(1);
       }

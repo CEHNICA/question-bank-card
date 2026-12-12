@@ -40,6 +40,28 @@ class NormalizeLinksTests(SimpleTestCase):
         with self.assertRaises(question_links.LinkError):
             question_links.normalize_links([f"https://example.com/{i}" for i in range(question_links.MAX_LINKS + 1)])
 
+    def test_video_timestamps_in_seconds_and_ranges(self):
+        links = question_links.normalize_links(
+            [
+                {"url": "https://example.com/v", "t": 270},
+                {"url": "https://example.com/v", "t": "04:30", "t_end": "05:00"},
+                {"url": "https://example.com/w", "t_start": 90, "end_sec": 120},
+            ]
+        )
+        self.assertEqual(links[0]["t"], 270)
+        self.assertEqual((links[1]["t"], links[1]["t_end"]), (270, 300))
+        self.assertEqual((links[2]["t"], links[2]["t_end"]), (90, 120))
+
+    def test_bad_timestamps_are_rejected(self):
+        for value in ({"url": "https://example.com", "t": -1}, {"url": "https://example.com", "t": "soon"}):
+            with self.subTest(value=value):
+                with self.assertRaises(question_links.LinkError):
+                    question_links.normalize_links([value])
+        with self.assertRaises(question_links.LinkError):
+            question_links.normalize_links([{"url": "https://example.com", "t": 300, "t_end": 270}])
+        with self.assertRaises(question_links.LinkError):
+            question_links.normalize_links([{"url": "https://example.com", "t_end": 270}])
+
 
 class QuestionLinksTests(TestCase):
     def setUp(self):

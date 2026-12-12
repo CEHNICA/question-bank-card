@@ -23,6 +23,8 @@ from .core import (
     find_card,
     find_paper,
     first_line,
+    link_payload_from_values,
+    link_suffix,
     matches_filter,
     paper_detail,
     papers,
@@ -329,7 +331,7 @@ def show_card(result: dict) -> str:
     for link in result.get("links") or []:
         if not isinstance(link, dict) or not link.get("url"):
             continue
-        extra = " · ".join(str(part) for part in (link.get("label"), link.get("published_at")) if part)
+        extra = link_suffix(link)
         lines.append(f"链接：{link['url']}" + (f"（{extra}）" if extra else ""))
     if result.get("display_name"):
         lines.append(f"名称：{result['display_name']}")
@@ -417,32 +419,7 @@ def cmd_fix(client: Client, args) -> dict:
     links_given = bool(link_values or clear_links)
 
     def link_payload():
-        parsed = []
-        for raw in link_values:
-            if isinstance(raw, dict):
-                url = str(raw.get("url") or "").strip()
-                if not url:
-                    raise CliError("链接里没有网址")
-                parsed.append(
-                    {
-                        "url": url,
-                        "label": str(raw.get("label") or "").strip(),
-                        "published_at": str(raw.get("published_at") or "").strip(),
-                    }
-                )
-                continue
-            parts = str(raw).split("|")
-            url = parts[0].strip()
-            if not url:
-                raise CliError("--link 里没有网址")
-            parsed.append(
-                {
-                    "url": url,
-                    "label": parts[1].strip() if len(parts) > 1 else "",
-                    "published_at": parts[2].strip() if len(parts) > 2 else "",
-                }
-            )
-        return parsed
+        return link_payload_from_values(link_values)
 
     def save_links():
         return client.post(
