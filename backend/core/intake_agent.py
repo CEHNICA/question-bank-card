@@ -506,7 +506,12 @@ def process_next():
     except (Invalid, layout.LayoutError) as exc:
         message = str(exc)
     except ai.ServiceError as exc:
-        message = f"推理服务未完成本页（{type(exc).__name__}），请检查 API 或稍后继续。"
+        if isinstance(exc, ai.RateLimitError):
+            message = "推理服务当前限流或额度不足（RateLimitError），请稍后继续或检查账户额度。"
+        elif isinstance(exc, ai.TruncationError):
+            message = "本页输出超过模型长度上限（TruncationError），请稍后重试或用 MinerU 扫描版面。"
+        else:
+            message = f"推理服务未完成本页（{type(exc).__name__}），请检查 API 或稍后继续。"
     except Exception as exc:
         logger.exception("intake agent failed for paper %s", job.pk)
         message = f"处理未完成（{type(exc).__name__}），原卷保留，请重试。"

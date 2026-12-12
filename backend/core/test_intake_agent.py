@@ -152,3 +152,31 @@ class IntakeAgentTests(TestCase):
         self.request.side_effect = change
         self.assertEqual(self.run_job()["state"], "failed")
         self.assertFalse(self.paper.questions.exists())
+
+    def test_dense_photo_falls_back_to_a_whole_page_read(self):
+        Paper.objects.filter(pk=self.paper.pk).update(
+            kind="image", pages=[{"page_idx": 0, "width": 1000, "height": 1400}]
+        )
+        self.paper.refresh_from_db()
+        self.assertEqual(self.post(**self.start).status_code, 200)
+        job = agent.Job.objects.get(pk=self.paper.pk)
+        agent.Job.objects.filter(pk=self.paper.pk).update(state="running")
+        job.refresh_from_db()
+        card = {
+            "number": 1,
+            "stem": "题干",
+            "options": {},
+            "figures": [],
+            "question_type": "free_response",
+            "regions": [{"page_idx": 0, "bbox": [10, 10, 900, 900]}],
+            "section": "",
+        }
+        with (
+            patch.object(agent, "photo_page", side_effect=agent.Invalid("无法定位")),
+            patch.object(agent, "reason_page", return_value=([card], ["整页"])),
+            patch.object(agent, "finish") as finish,
+        ):
+            agent.execute(job)
+        cards = finish.call_args.args[1]
+        self.assertEqual(cards[0]["stem"], "题干")
+        self.assertTrue(any("整页识读" in note for note in finish.call_args.args[2]["notes"]))
