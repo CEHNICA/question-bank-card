@@ -7,7 +7,7 @@ from django.db import migrations, models
 
 
 class Migration(migrations.Migration):
-    dependencies = [("core", "0039_doubt_recheck")]
+    dependencies = [("core", "0040_publishedquestion_links_question_links")]
 
     operations = [
         migrations.CreateModel(
