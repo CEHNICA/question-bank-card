@@ -728,7 +728,7 @@ def _validated_layout_diagnostics(primary: dict, candidates: list[dict], stored:
 
 
 def missing_choice_figure_slots(
-    *, kind: str, options: dict | None, figures: list[dict], readings: list[dict] | None = None
+    *, kind: str, options: dict | None, figures: list[dict], readings: list[dict] | None = None, start_source: str = ""
 ) -> set[str]:
     """Return image-option slots that still need a bound crop.
 
@@ -738,6 +738,11 @@ def missing_choice_figure_slots(
     image options creates a false missing-figure warning.  Suppress only that
     narrow conflict; a single reader, reader consensus, or any bound option
     figure still keeps the existing A-D completeness safeguard.
+
+    A card split out of a multi-question screenshot may simply have its text
+    options below the crop.  Without any reading that describes image options,
+    do not invent A-D crops for it; the missing option text belongs in the
+    option editor, not in the figure cropper.
     """
     option_slots = REQUIRED_OPTION_SLOTS
     if kind not in {"single_choice", "multiple_choice"} or options:
@@ -750,6 +755,12 @@ def missing_choice_figure_slots(
     choice_types = {"single_choice", "multiple_choice"}
     non_choice_types = {"fill_blank", "true_false", "free_response"}
     if has_stem_figure and not bound and declared & choice_types and declared & non_choice_types:
+        return set()
+    if (
+        start_source == "split"
+        and not bound
+        and not any(reading.get("figure_descriptions") for reading in (readings or []) if isinstance(reading, dict))
+    ):
         return set()
     return option_slots - bound
 
@@ -1238,7 +1249,11 @@ def _stored_or_derived_review(question, *, ignored_candidates: list[str] | None 
             figures=base_figures, candidates=candidates, assignments=assignments
         )
         missing_option_slots = missing_choice_figure_slots(
-            kind=kind, options=options, figures=review_figures, readings=readings
+            kind=kind,
+            options=options,
+            figures=review_figures,
+            readings=readings,
+            start_source=str(getattr(question, "start_source", "") or ""),
         )
         described_slots = {slot for reading in readings for slot in (reading.get("figure_descriptions") or [])}
         trusted_single = is_verified_single_image_printed(
