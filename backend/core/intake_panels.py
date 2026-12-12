@@ -47,6 +47,13 @@ def box_ok(box):
     )
 
 
+def clean_section(text):
+    """Keep the printed heading, not the model's label around it."""
+    value = (text or "").strip()
+    value = re.sub(r"^(?:大题标题|页眉|标题|section)\s*[：:]\s*", "", value, flags=re.I)
+    return re.split(r"[；;。\n]", value, maxsplit=1)[0].strip()[:40]
+
+
 def make_regions(raw, image):
     """One physical page per region; ignore the narrow handwriting strip beside a sheet."""
     try:
@@ -69,13 +76,9 @@ def make_regions(raw, image):
         # a keyboard or a narrow strip of the next page.
         if width < 120 or height < 120 or not 0.25 <= width / height <= 3.0:
             continue
-        section = page.get("section", "")
-        if not isinstance(section, str):
-            section = ""
-        # A scout may return "填一填；三、计算能力我最强"; the first heading is
-        # the page/section this sheet starts with.
-        section = re.split(r"[；;。\n]", section, maxsplit=1)[0].strip()[:40]
-        result.append({"bbox": [float(v) for v in box], "rotate": rotate, "section": section})
+        result.append(
+            {"bbox": [float(v) for v in box], "rotate": rotate, "section": clean_section(page.get("section", ""))}
+        )
     if not result:
         raise PanelError("没有找到可用的纸页")
     return result
@@ -121,12 +124,17 @@ def map_card(card, region):
 def strip_section_prefix(stem, section):
     """Remove a section heading that the model copied into the first question."""
     text = (stem or "").lstrip()
-    title = (section or "").strip().rstrip("。：:")
+    title = clean_section(section).rstrip("。：:")
     if not title:
         return stem
-    for prefix in (title + "。", title + "：", title + ":", title):
-        if text.startswith(prefix):
-            return text[len(prefix) :].lstrip(" 。：:，,")
+    titles = [title]
+    without_number = re.sub(r"^\s*\d+\s*[.．、]\s*", "", title).strip()
+    if without_number and without_number != title:
+        titles.append(without_number)
+    for candidate in titles:
+        for prefix in (candidate + "。", candidate + "：", candidate + ":", candidate):
+            if text.startswith(prefix):
+                return text[len(prefix) :].lstrip(" \n\t。：:，,")
     return stem
 
 

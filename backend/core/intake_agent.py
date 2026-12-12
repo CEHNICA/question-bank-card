@@ -531,13 +531,16 @@ def assign_groups(cards):
     titles = {}
     title = ""
     for card in cards:
-        text = (card.get("section") or "").strip()
+        text = panels.clean_section(card.get("section", ""))
+        if text:
+            card["section"] = text
+        card["stem"] = panels.strip_section_prefix(card.get("stem", ""), text)
         prefix = re.match(r"^([一二三四五六七八九十百]+)\s*[、.．]", text)
         if prefix:
             title = titles.setdefault(prefix[1], text)
-        elif text and text != title and len(text) <= 40 and not re.match(r"^[（(]?\d", text):
+        elif text and text != title and len(text) <= 40 and not re.match(r"^[（(]?\s*\d+\s*[)）]", text):
             # A page may start its own section without a Chinese numeral
-            # ("填一填"); it must not inherit the previous page's 大题.
+            # ("4. 填一填" or "填一填"); it must not inherit the previous page's 大题.
             title = text
         if title:
             card["group_title"] = title
@@ -618,6 +621,7 @@ def tidy_cards(cards):
 
     groups: list[tuple[str, list[dict]]] = []
     moved_out = set()
+    moves: list[tuple[dict, str]] = []
     for card in cards:
         title = card.get("group_title") or ""
         if not groups or groups[-1][0] != title:
@@ -642,7 +646,7 @@ def tidy_cards(cards):
         current.pop(0)
         moved_out.add(title)
         changed.update({title, previous_title})
-        notes.append(f"第 {first['number']} 题按题型归回上一大题「{previous_title or '卷首'}」，请核对。")
+        moves.append((first, previous_title))
 
     if changed:
         groups = []
@@ -660,6 +664,8 @@ def tidy_cards(cards):
                 start -= 1
             for number, card in enumerate(items, start):
                 card["number"] = number
+    for first, previous_title in moves:
+        notes.append(f"第 {first['number']} 题按题型归回上一大题「{previous_title or '卷首'}」，请核对。")
     return notes
 
 
