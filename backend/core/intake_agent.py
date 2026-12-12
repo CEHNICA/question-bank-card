@@ -57,10 +57,12 @@ def settings_info():
 
 
 def source(paper):
+    # layout_revision is deliberately excluded: opening the paper or making a
+    # manual draft bumps it without changing the page images/blocks the job's
+    # drafts were derived from, and must not invalidate a resumable job.
     return layout.digest(
         [
             layout.source_epoch(paper),
-            paper.layout_revision,
             paper.material_type,
             paper.processing_plan.get("revision"),
             list(paper.blocks.values_list("seq", "page_idx", "bbox", "type", "text", "html")),
@@ -80,13 +82,17 @@ def describe(job):
     return result
 
 
-def check_paper(paper):
-    if paper.archived or paper.status != Paper.Status.READY or paper.questions.exists():
-        raise Invalid("仅可处理准备完成、还没有题卡的原卷。已有题卡不会被替换。")
+def _check_pages(paper):
     if not 1 <= len(paper.pages) <= MAX_PAGES:
         raise Invalid(f"每次支持 1–{MAX_PAGES} 页，请分卷处理。")
     if [p["page_idx"] for p in paper.pages] != list(range(len(paper.pages))):
         raise Invalid("原卷页序异常，请先核对页序。")
+
+
+def check_paper(paper):
+    if paper.archived or paper.status != Paper.Status.READY or paper.questions.exists():
+        raise Invalid("仅可处理准备完成、还没有题卡的原卷。已有题卡不会被替换。")
+    _check_pages(paper)
 
 
 def current(job):
@@ -124,13 +130,16 @@ def command(paper_id, data):
         return job
     if action not in ("start", "resume") or job and job.state in ACTIVE:
         raise Invalid("请先查看当前任务状态。")
-    check_paper(paper)
     stamp = source(paper)
     if action == "resume":
         if not job or job.state not in ("paused", "failed") or job.source != stamp:
             raise Invalid("无法继续旧任务，请重新开始。")
+        if paper.archived:
+            raise Invalid("无法继续旧任务，请重新开始。")
+        _check_pages(paper)
         mode = job.mode
     else:
+        check_paper(paper)
         mode = data.get("mode")
         job = Job(paper=paper, mode=mode, source=stamp)
     if mode == "ai":
@@ -336,9 +345,12 @@ def reserve(job, message):
     if not current(job).exists():
         raise Stopped
     paper = Paper.objects.get(pk=job.pk)
-    check_paper(paper)
-    if source(paper) != job.source:
-        raise Invalid("原卷已变化，旧任务已停止。")
+    # Mid-run the teacher may open the paper or start a manual draft; that
+    # must not abort the whole job and lose completed pages.  Only the page
+    # set itself is load-bearing for the drafts already produced.
+    if paper.archived:
+        raise Invalid("原卷已归档，旧任务已停止。")
+    _check_pages(paper)
     update(job, calls=job.calls + 1, message=message)
 
 
@@ -419,11 +431,13 @@ def reason_page(
 def finish(job, cards, report):
     update(job, message="检查全卷并生成待核对题卡")
     paper = Paper.objects.get(pk=job.pk)
-    check_paper(paper)
-    if source(paper) != job.source:
-        raise Invalid("原卷已变化，未写入任何题卡。")
+    if paper.archived:
+        raise Invalid("原卷已归档，未写入任何题卡。")
+    _check_pages(paper)
     if not cards or len(cards) > 500:
         raise Invalid("没有找到可录入的题目，或题量超过 500 道。请检查原页或拆分资料。")
+    if paper.questions.exists():
+        report.setdefault("notes", []).append("录题期间已新增题卡，本次为追加生成，请核对是否重复。")
     if job.mode == "ai":
         config = settings_info()
         if not config["ready"] or job.provider_token != config["token"]:
@@ -449,7 +463,9 @@ def finish(job, cards, report):
 
 def execute(job):
     paper = job.paper
-    check_paper(paper)
+    if paper.archived:
+        raise Invalid("原卷已归档，请重新开始。")
+    _check_pages(paper)
     if job.source != source(paper):
         raise Invalid("原卷已变化，请重新开始。")
     blocks = blocks_for(paper)

@@ -165,8 +165,31 @@ class IntakeAgentTests(TestCase):
             return self.row(1)
 
         self.request.side_effect = change
-        self.assertEqual(self.run_job()["state"], "failed")
-        self.assertFalse(self.paper.questions.exists())
+        # A layout bump mid-run (opening the paper / manual drafts) must not
+        # discard completed pages; the job finishes and appends its cards.
+        self.assertEqual(self.run_job()["state"], "done")
+        self.assertTrue(self.paper.questions.exists())
+
+    def test_resume_after_manual_draft_created(self):
+        self.start["budget"] = 2
+        self.request.side_effect = [self.row(1)] * 2 + [self.row(3)] * 2
+        status = self.run_job()
+        self.assertEqual((status["state"], status["progress"]), ("failed", 1))
+        # The teacher opens the paper and starts a manual draft meanwhile.
+        Question.objects.create(
+            paper=self.paper,
+            number=99,
+            regions=[{"page_idx": 0, "bbox": [20, 20, 400, 200]}],
+            state=Question.State.WAITING,
+        )
+        Paper.objects.filter(pk=self.paper.pk).update(layout_revision=42)
+        self.assertEqual(
+            self.post(**(self.start | {"action": "resume", "run": status["run"], "budget": 4})).status_code, 200
+        )
+        agent.process_next()
+        final = self.status()
+        self.assertEqual(final["state"], "done", final)
+        self.assertTrue(any("追加生成" in n for n in final["report"]["notes"]))
 
     def test_dense_photo_falls_back_to_a_whole_page_read(self):
         Paper.objects.filter(pk=self.paper.pk).update(
