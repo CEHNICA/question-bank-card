@@ -137,9 +137,41 @@ class QuestionAnnotationTests(TestCase):
         body = response.json()
         self.assertEqual(body["migrated"], 1)
         self.assertEqual(body["skipped"], 1)
+        self.assertNotIn(str(publication.id), body["known"])
+        self.assertEqual(body["updated"][str(publication.id)]["note"], "本机备注")
         publication.refresh_from_db()
         self.assertEqual(publication.display_name, "已有名称")
         self.assertEqual(publication.note, "本机备注")
+
+    def test_migration_does_not_acknowledge_rejected_and_keeps_processing_batch(self):
+        bad_question = self.approved_card()
+        bad, _ = library.publish(bad_question)
+        full_question = self.approved_card(
+            number=2, stem="第二题", links=[{"url": f"https://example.org/{i}"} for i in range(20)]
+        )
+        full, _ = library.publish(full_question)
+        good_question = self.approved_card(number=3, stem="第三题")
+        good, _ = library.publish(good_question)
+        good_url = "https://example.org/watch?v=1&t=37"
+        items = [
+            {"id": str(bad.id), "url": "http://[malformed"},
+            {"id": str(full.id), "url": "https://example.org/one-more"},
+            {"id": str(good.id), "url": good_url},
+        ]
+        for endpoint in ("/api/library/annotations/migrate", "/api/library/links/migrate"):
+            with self.subTest(endpoint=endpoint):
+                response = self.client.post(
+                    endpoint, data=json.dumps({"items": items}), content_type="application/json", HTTP_X_QB_REQUEST="1"
+                )
+                self.assertEqual(response.status_code, 200)
+                self.assertEqual(response.json()["known"], [str(good.id)])
+                for publication in (bad, full, good):
+                    publication.refresh_from_db()
+                good_question.refresh_from_db()
+                self.assertEqual(bad.links, [])
+                self.assertEqual(len(full.links), 20)
+                self.assertEqual([link["url"] for link in good.links], [good_url])
+                self.assertEqual(good_question.links, good.links)
 
     def test_export_and_import_annotations(self):
         question = self.approved_card(display_name="导出名称", note="导出备注")
