@@ -137,6 +137,35 @@ def rotated180():
     return image.rotate(180), expected
 
 
+def dense():
+    # Small dense print: low effective resolution per glyph on a whole-page
+    # read — the case where silent misreads are most likely.
+    image, draw = new_page("测试卷五（密排小字）")
+    f = font(30)
+    lines = [
+        "1. 已知函数 f(x) = 2x^3 - 3x^2 + 1，求它在 x = 2 处的切线方程，",
+        "并说明单调区间；其中切线斜率 k = f'(2) = 24 - 12 = 12。",
+        "2. 设集合 A = {x | x^2 - 5x + 6 < 0}，B = {x | 2x + 1 > 0}，",
+        "求 A ∩ B，并写出 A ∪ B 的补集（在实数范围内）。",
+        "3. 在坐标系中，直线 l: 3x + 4y - 12 = 0 与圆 (x-1)^2 + (y-2)^2 = 25",
+        "相交于 P、Q 两点，求弦长 |PQ| 及圆心到直线的距离。",
+        "4. 数列 {an} 满足 a1 = 2，a(n+1) = 3an + 1，求通项公式 an，",
+        "并证明它等于 (3^n - 1) + 2·3^(n-1) 对一切正整数 n 成立。",
+    ]
+    y = 240
+    for line in lines:
+        draw.text((100, y), line, fill="black", font=f)
+        y += 52
+    return image, {
+        "questions": [
+            {"number": 1, "stem": "已知函数 f(x)", "options": {}, "figures": []},
+            {"number": 2, "stem": "设集合 A", "options": {}, "figures": []},
+            {"number": 3, "stem": "在坐标系中，直线 l", "options": {}, "figures": []},
+            {"number": 4, "stem": "数列", "options": {}, "figures": []},
+        ]
+    }
+
+
 def imageoptions():
     image, draw = new_page("测试卷四")
     f = font(46)
@@ -167,6 +196,7 @@ def main():
         "twocolumn": twocolumn,
         "rotated180": rotated180,
         "imageoptions": imageoptions,
+        "dense": dense,
     }
     # Fix the accidental walrus-style tuple above in geometry2 by rebuilding cleanly.
     for name, build in builders.items():
