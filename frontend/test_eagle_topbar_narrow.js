@@ -20,6 +20,8 @@
 //      「全选」旁不再常驻「已勾选 N 题」，改悬停提示。
 
 const assert = require("node:assert/strict");
+const fs = require("node:fs");
+const path = require("node:path");
 const { eagleSource } = require("./test_eagle_source");
 
 const html = eagleSource();
@@ -51,5 +53,21 @@ assert.match(html, /function syncSelectAllCountTip\(/);
 // 4) 存视图只留图标，汉字在悬停提示里
 assert.match(html, /aria-label="存为智能视图"/);
 assert.doesNotMatch(html, /存视图<\/span>/);
+
+// 5) 搜索框聚焦时不能再改宽度：否则一进一出焦点，搜索框与「筛选」按钮左右跳。
+//    宽度只由版本宽度决定（窄屏媒体查询另算），不能有 :focus-within 加宽或宽度过渡。
+const themeCss = fs.readFileSync(path.join(__dirname, "tug-theme.css"), "utf8");
+const searchSlotRule = themeCss.match(/\.eagle-toolbar-row \.eagle-search-slot \{([^}]*)\}/);
+assert.ok(searchSlotRule, "找得到顶栏搜索框胶囊的宽度规则");
+assert.doesNotMatch(
+  themeCss,
+  /\.eagle-toolbar-row \.eagle-search-slot:focus-within/,
+  "搜索框不能因为聚焦而改宽度（会让「筛选」按钮跟着跳）",
+);
+assert.doesNotMatch(
+  searchSlotRule[1],
+  /transition:[^;]*flex-basis/,
+  "搜索框宽度不能做过渡动画（聚焦时仍会左右滑）",
+);
 
 console.log("Eagle 顶栏窄屏不再压住「筛选」按钮：OK");

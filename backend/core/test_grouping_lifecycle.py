@@ -363,6 +363,65 @@ class BookScopeDetectionTests(TestCase):
         self.assertEqual(recovered.group_id, groups[1].pk)
 
 
+class ExamSectionNumberingTests(TestCase):
+    """卷子按大题重新编号，不能当成合订卷拦下来等确认。"""
+
+    def _paper(self, pages: int = 2):
+        return Paper.objects.create(
+            filename="按大题编号.pdf",
+            kind="pdf",
+            material_type=Paper.MaterialType.EXAM,
+            sha256="e" * 64,
+            pages=[{"page_idx": index, "width": 1000, "height": 1400} for index in range(pages)],
+            status=Paper.Status.SEGMENTING,
+        )
+
+    @staticmethod
+    def _blocks(rows):
+        return [
+            {"seq": seq, "type": "text", "page_idx": page, "bbox": [60, top, 940, top + 40], "text": text}
+            for seq, (page, top, text) in enumerate(rows)
+        ]
+
+    def test_heading_before_the_restart_means_one_paper_with_separate_sections(self):
+        paper = self._paper()
+        blocks = self._blocks(
+            [
+                (0, 60, "一、选择题"),
+                (0, 120, "1. 已知条件，求结果"),
+                (0, 220, "2. 已知条件，求结果"),
+                (0, 320, "二、填空题"),
+                (0, 380, "1. 已知条件，求结果"),
+                (0, 480, "2. 已知条件，求结果"),
+                (1, 60, "三、解答题"),
+                (1, 120, "1. 已知条件，求结果"),
+                (1, 220, "2. 已知条件，求结果"),
+            ]
+        )
+
+        scopes = segment.numbering_scopes(paper.pages, blocks)
+        self.assertEqual(len(scopes), 3)
+        self.assertEqual([scope["after_heading"] for scope in scopes], [False, True, True])
+
+        structure, needs_confirmation = pipeline._plan_structure(paper, blocks)
+        self.assertFalse(needs_confirmation, "各小题号段应直接按题组切，不该停下来等人确认")
+        self.assertEqual(len(structure["suggested_scopes"]), 3)
+
+    def test_restart_on_a_new_page_without_a_heading_still_asks(self):
+        paper = self._paper()
+        blocks = self._blocks(
+            [
+                (0, 120, "1. 已知条件，求结果"),
+                (0, 220, "2. 已知条件，求结果"),
+                (1, 120, "1. 已知条件，求结果"),
+                (1, 220, "2. 已知条件，求结果"),
+            ]
+        )
+
+        structure, needs_confirmation = pipeline._plan_structure(paper, blocks)
+        self.assertTrue(needs_confirmation, "翻页后从 1 重新开始、又没有大题标题，仍要问是不是同一份")
+
+
 class TaskLifecycleTests(TestCase):
     def setUp(self):
         self.temp = Path(tempfile.mkdtemp())

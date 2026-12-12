@@ -105,4 +105,17 @@ const photoRead = callText('button(label, "primary", () => rereadQuestion(q)');
 assert.ok(argCount(photoRead) >= 4, "the photo-paper re-read button keeps its hover text");
 assert.match(photoRead, /识读文字会显示在原图旁供你审核/, "and it still says where the result shows up");
 
+// --- 4. 题号重启先给“继续/拆开”的决定，而不是手工框题 -------------------------
+// 真实事故：卷子每个大题从 1 编号，界面只说“调整页序或拆分任务后才会继续”，
+// 右侧却只给“开始切题与校正”，真正的“确认属于同一份资料并继续”藏在试卷操作菜单里。
+const blockingPanel = js.indexOf('state.paper?.status === "needs_grouping"');
+const manualFallback = js.indexOf('const hasStageCard = QBCutReading.showCutReadingStage');
+assert.ok(blockingPanel !== -1 && manualFallback !== -1 && blockingPanel < manualFallback,
+  "needs_grouping 的分支必须先于“原卷已保存”的手工框题分支");
+assert.ok(js.includes('button("确认属于同一份资料并继续", "primary", confirmStructure)'),
+  "卡在题号重启时，主按钮就是确认同一份并继续");
+assert.ok(js.includes('`按建议拆成 ${groups.length} 份`'), "能拆的时候同时给出拆分入口");
+assert.match(css, /\.cards-empty-actions\s*\{[^}]*display:\s*flex/,
+  "这两个按钮要横向并排，不能挤成上下两行");
+
 console.log("review counts and re-read wording checks: OK");

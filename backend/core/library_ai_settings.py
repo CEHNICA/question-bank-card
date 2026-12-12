@@ -1534,6 +1534,30 @@ def chat(
     return text, f"{chosen_provider} API · {evidence['model']}"
 
 
+def intake_request(prompt: str, images: list[str], token: str, *, max_tokens: int = 16000) -> str:
+    """One metered request to the explicitly approved provider. No fallback or hidden retries.
+
+    The page inventory returns every question number and box in one JSON object.
+    Thinking models spend part of the completion budget on reasoning, so 10k
+    tokens truncated a dense two-page spread before any answer was written.
+    The caller still counts this as one metered call; a larger ceiling only
+    costs more when the model actually uses it.
+    """
+    from .question_layout import digest
+
+    ensure_api_ready()
+    config = _load()
+    snapshot = execution_snapshot(explicit_api=True)
+    if not config["thinking"] or digest(snapshot) != token or not _same_configuration(config, snapshot):
+        raise ServiceError("录题模型已改变。")
+    with _provider_gate(config):
+        text, evidence = _request(config, prompt, images, max_tokens, explicit_api=True)
+    require_snapshot(snapshot)
+    if _needs_reasoning_evidence(config) and not evidence["thinking"]:
+        raise ResponseFormatError("模型未按要求启用思考。")
+    return text
+
+
 def test_connection(payload: dict) -> dict:
     if not isinstance(payload, dict) or payload != {"confirm": True}:
         raise SettingsError("请明确确认运行一次连接测试；这可能产生 API 费用。")

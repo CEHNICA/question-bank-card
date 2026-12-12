@@ -44,6 +44,9 @@ BACKEND = RESOURCE_ROOT / "backend"
 FRONTEND = RESOURCE_ROOT / "frontend"
 _local_app_data = Path(os.environ.get("LOCALAPPDATA", Path.home() / "AppData" / "Local"))
 USER_ROOT = Path(os.environ.get("QB_USER_ROOT", _local_app_data / "QuestionBankCard" if FROZEN else BACKEND)).resolve()
+INTAKE_PREVIEW = not FROZEN and "--intake-preview" in sys.argv
+if INTAKE_PREVIEW:
+    USER_ROOT = _local_app_data / "TiYouJuIntakePreview"
 DATABASE = USER_ROOT / "db.sqlite3"
 DATA_ROOT = USER_ROOT / "data"
 VENV = BACKEND / ".venv"
@@ -55,7 +58,7 @@ RUNTIME = USER_ROOT / "runtime"
 INSTANCE_FILE = RUNTIME / "instance.json"
 MIGRATION_MARKER = RUNTIME / ".migration-schema.sha256"
 BACKUPS = USER_ROOT / "backups"
-PREFERRED_PORT = 8768
+PREFERRED_PORT = 8876 if INTAKE_PREVIEW else 8768
 # service -> (singular secret, JSON pool secret, configured flag, pool size), for
 # MinerU and every reading service in backend/core/provider_catalog.py.
 POOL_ENVIRONMENT_NAMES = {
@@ -561,6 +564,8 @@ def _running_instance() -> str | None:
             return url
     if INSTANCE_FILE.is_file():
         INSTANCE_FILE.unlink(missing_ok=True)
+    if INTAKE_PREVIEW:
+        return None
     preferred = f"http://127.0.0.1:{PREFERRED_PORT}"
     return preferred if _answer_is_ours(preferred) else None
 
@@ -845,7 +850,7 @@ def main() -> int:
         return 1
     existing = _running_instance()
     if existing:
-        home = f"{existing.rstrip('/')}/eagle"
+        home = f"{existing.rstrip('/')}/eagle" if not INTAKE_PREVIEW else existing.rstrip("/") + "/#intake-agent"
         print(f"题有据已经在运行：{home}（已为你打开）。")
         webbrowser.open_new_tab(home)
         return 0
@@ -921,7 +926,7 @@ def main() -> int:
         if worker.poll() is not None:
             print("注意：后台工作者没有启动成功（可能已有另一个题有据在运行），新卷暂时不会被处理。"
                   "详情见 backend/runtime/worker.log")
-        home = f"{url.rstrip('/')}/eagle"
+        home = f"{url.rstrip('/')}/eagle" if not INTAKE_PREVIEW else url.rstrip("/") + "/#intake-agent"
         print(f"\n题有据题库工作台已就绪：{home}")
         print(f"切题核对：{url.rstrip('/')}/")
         webbrowser.open_new_tab(home)

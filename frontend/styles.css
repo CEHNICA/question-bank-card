@@ -581,6 +581,7 @@ body.drawer-open { overflow: hidden; }
 @media (prefers-reduced-motion: reduce) { .cards.focus-mode .card { transition: none; } }
 .cards-empty { display: grid; justify-items: center; gap: 6px; color: var(--muted); padding: 48px 0; text-align: center; }
 .cards-empty strong { color: var(--ink); font-size: 15px; }
+.cards-empty-actions { display: flex; flex-wrap: wrap; justify-content: center; gap: 8px; margin-top: 6px; }
 .card { position: relative; display: grid; width: 100%; min-width: 0; grid-template-columns: minmax(0, 23fr) minmax(0, 20fr);
   background: var(--surface); border: 1px solid var(--line); border-radius: var(--radius-lg); box-shadow: var(--shadow-sm);
   overflow: clip; transition: box-shadow .18s, border-color .18s;

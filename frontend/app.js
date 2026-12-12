@@ -2281,7 +2281,7 @@ if (typeof window !== "undefined" && typeof document !== "undefined") {
       statusText.textContent = paper.recoverable_pause
         ? (paper.status_label || "额度不足，已暂停") : paper.stopped ? "已停止" : "处理失败";
     } else if (paper.status === "needs_grouping") {
-      statusText.textContent = "检测到题号重新开始或页面可能来自不同资料；确认调整页序或拆分任务后才会继续识读。";
+      statusText.textContent = "检测到题号重新开始或页面可能来自不同资料；请在右侧确认这是同一份资料，或按建议拆开后再继续识读。";
     } else if (!c.all) {
       statusText.textContent = paper.pages?.length
         ? "原卷已保存，可以从原卷选取题目。" : "没有题卡";
@@ -3532,7 +3532,22 @@ if (typeof window !== "undefined" && typeof document !== "undefined") {
       if (!shown.length) {
       container.querySelectorAll(".cards-empty").forEach((node) => node.remove());
       const empty = el("div", "cards-empty");
-      if (!state.questions.length && state.paper?.pages?.length && !ACTIVE_STATUS.has(state.paper.status)) {
+      if (!state.questions.length && state.paper?.status === "needs_grouping") {
+        // 题号重新开始不是失败：先让老师决定“同一份”还是“拆开”，
+        // 不要把人直接丢进手工框题（真正的继续入口以前只藏在试卷操作菜单里）。
+        const groups = suggestedSplitGroups(state.paper);
+        empty.append(
+          el("strong", "", "先确认这份资料是不是同一份"),
+          el("span", "", "检测到题号重新开始。很多卷子每个大题都从 1 编号，这很常见；确认后会按题组继续自动切题，重复题号不会互相覆盖。如果其实是几份卷子，就按建议拆开。")
+        );
+        const actions = el("div", "cards-empty-actions");
+        const confirm = button("确认属于同一份资料并继续", "primary", confirmStructure);
+        confirm.disabled = manualSwitches.has(state.paperId) || aiCutContinuations.has(state.paperId);
+        actions.append(confirm);
+        if (groups.length > 1) actions.append(button(`按建议拆成 ${groups.length} 份`, "", openSplitDialog));
+        actions.append(button("调整页序", "", openOrderDialog));
+        empty.append(actions);
+      } else if (!state.questions.length && state.paper?.pages?.length && !ACTIVE_STATUS.has(state.paper.status)) {
         const hasStageCard = QBCutReading.showCutReadingStage(state.paper, QBCutReading.cutReadingSummary(state.questions));
         empty.append(
           el("strong", "", hasStageCard ? "左侧可直接翻页浏览原卷" : "原卷已保存"),
@@ -7409,6 +7424,7 @@ if (typeof window !== "undefined" && typeof document !== "undefined") {
       if (state.paperId === paperId) void switchToManual(null, { stopMinerU: true });
     });
   });
+  if (typeof window !== "undefined") window.QBIntakeAgent?.mount({ api, loadPapers, selectPaper, current: () => state.paperId, toast });
   $("paperContinueAi").addEventListener("click", () => {
     $("paperMenu").open = false;
     void continueAiCut();
@@ -11820,6 +11836,11 @@ if (typeof window !== "undefined" && typeof document !== "undefined") {
       return;
     }
     if (params.get("tour") === "1") { startTour(); return; }
+    if (window.location.hash === "#intake-agent") {
+      history.replaceState(null, "", location.pathname + location.search);
+      $("intakeOpen")?.click();
+      return;
+    }
     if (window.location.hash === "#dropZone") {
       $("dropZone").focus({ preventScroll: true });
       $("dropZone").scrollIntoView({ block: "nearest" });

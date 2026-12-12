@@ -228,6 +228,37 @@ def _reported_pool_size(service: str) -> int:
 ENGINE_CHOICES = dict(provider_catalog.ENGINES)
 ASSISTANT = provider_catalog.ASSISTANT_ENGINE
 
+# A paper's import can ask for the stronger reader without changing the global
+# model choice.  The override is a ContextVar so it follows the read through
+# the panel ThreadPoolExecutor without affecting any other paper's request.
+_FORCED_ENGINE: contextvars.ContextVar[Engine | None] = contextvars.ContextVar("qb_forced_reader", default=None)
+
+
+@contextmanager
+def using_engine(engine: Engine | None):
+    token = _FORCED_ENGINE.set(engine)
+    try:
+        yield
+    finally:
+        _FORCED_ENGINE.reset(token)
+
+
+def strong_engine(configuration: dict | None = None) -> Engine | None:
+    """The best configured vision reader, in provider preference order.
+
+    Multi-question photos need a reader that can carry a whole page; the
+    teacher's normal primary may be a fast/cheap model chosen for single
+    questions.  The import plan sets ``strong_reader`` only when JEV finds a
+    dense multi-question image, so this does not silently change ordinary
+    reads.
+    """
+    if assistant_mode(configuration):
+        return None
+    for provider in provider_catalog.PRIMARY_ORDER:
+        if configured(provider):
+            return Engine(provider, provider_model(provider, configuration))
+    return None
+
 
 def provider_model(provider: str, configuration: dict | None = None) -> str:
     """Read the current task snapshot from the environment with safe fallback."""
@@ -355,6 +386,9 @@ def primary_engine(configuration: dict | None = None) -> Engine | None:
     """The first reader.  When the chosen service has no key, the first one in
     provider_catalog.PRIMARY_ORDER that has a key reads instead, so a teacher
     who only filled the free 魔搭 key never meets “没有配置主读模型”."""
+    forced = _FORCED_ENGINE.get()
+    if forced is not None:
+        return forced
     return primary_readiness(configuration)["engine"]
 
 
@@ -449,12 +483,13 @@ TRANSCRIBE_RULES = """你是数学资料誊录员。图片是从数学试卷或�
 - 数学式用 LaTeX，行内公式用 $...$ 包住；中文和中文标点照原卷。
 - 数轴、函数图象、平面/立体几何图（包括棱柱）、统计图、流程图等视觉内容不得改写成“[图：……]”“图片中……”或其他文字说明，也不要重排成字符图或项目列表。只誊录图外真正印刷的题干文字。
 - 格子里只有文字、数字和公式的表格（数据表、列联表、分布列、填空用的空表等）是题目文字：在题干里它印的位置，按 Markdown 表格逐格照抄。每行一行，格子用 | 隔开，第一行后面加一行 |---|---|；空格子就空着，不要填；格子里的公式照样用 $...$。被分页或拼接处切成两截的同一张表，接起来写成一张表。有合并单元格的表写成 HTML：<table><tr><td rowspan="2">…</td>…</tr></table>。表格里画着图形的，仍当作配图。
-- 某个选项只有图时，对应的【A】【B】【C】【D】（或【E】）留空；图内的数字、字母和刻度仍属于配图，不要另抄成选项文字。
+- 某个选项只有图时，对应的原卷选项字母（【A】【B】【C】【D】或【E】）留空；图内的数字、字母和刻度仍属于配图，不要另抄成选项文字。
 - 逐字照抄印刷内容：原卷有错字、漏字、语句不通、字母顺序或大小写特别（如 FE、边长为 C）、人名书名与常识不符时也原样照抄，不要改正、补字、删字或调换顺序。
 - 原卷印的是平行四边形符号时写成 ▱（例如 ▱ABCD），不要写成 \\square、\\Box 或 □；原卷印的是汉字“平行四边形”就照写汉字。
 - 题号不要写进题干，教材里“例1”“例题2”这类例题标号也不要写进题干；分值（如"（15分）"）不要写。
 - 小问 (1)(2)… 各起一行。
 - 选择题把选项分别写在【A】【B】【C】【D】后面，原卷印了 E 选项就再写【E】；不是选择题就不要写这些标记。
+- 选项数以原卷实际印出的字母为准：原卷只有 A、B、C 三个选项就只写到【C】，不要补出原卷没有的【D】或【E】；原卷有 D 才写【D】，有 E 才写【E】。不要把题干里的数字、上一题的选项或别的题内容补成新选项。
 - 题干开头印的“（多项选择题）”“（多选）”“（单选题）”这类题型标注不要写进题干，写在【题型】里。
 - 【题型】按作答形式判断：有 A–E 选项标单选题/多选题；题干含明确填空位（横线 ____、空括号（ ）或“填表/填入/填在…上”）才标填空题；要求判断正误/对错的标判断题；没有选项也没有填空位、直接要求求值/计算/化简/证明/解方程/作图/比较/说明的题目（即使只有一句话，如“已知…，求…的最大值”）一律标解答题。
 - 看不清、无法确定的字写成 [?]，不要猜。
@@ -467,7 +502,7 @@ FIGURE_RULES = """图中蓝色框和编号标出的是候选配图。请在【�
 编号=第N题（印刷的图，但属于别的题，例如图下印着"第14题图"）、编号=无关（手写、草图、涂画）、
 编号=表格（这是一张只有文字和数字的表格，已经按上面的规则写进题干）。
 例如：1=题干, 2=第14题, 3=无关, 4=表格。没有蓝框就写"无"。
-数轴、几何图、立体图、统计图等只在【配图】里标为题干或 A/B/C/D/E；纯图片选项的文字标签必须留空，不得描述或重排图片内容。
+数轴、几何图、立体图、统计图等只在【配图】里标为题干或原卷实际选项字母；纯图片选项的文字标签必须留空，不得描述或重排图片内容。
 如果原卷本题有印刷的图，却没有被任何蓝框框住，在【配图】末尾加上"缺图"。
 几张图并排时，逐张核对图中的字母、数字标注是否与本题题干提到的点、线、数据一致；对不上的图属于别的题，写“无关”。"""
 
@@ -479,14 +514,15 @@ OUTPUT_FORMAT = """只按下面的格式输出，不要输出别的内容：
 题干文字
 【A】…
 【B】…
-【C】…
-【D】…
-【E】…（原卷没有 E 选项就不写这一行）
+【C】…（原卷只有两个选项就只写到【B】）
+【D】…（原卷有 D 才写这一行）
+【E】…（原卷有 E 才写这一行）
 【配图】…"""
 
 MULTI_QUESTION_RULES = """这张截图里可能只有一道题，也可能并排或上下排了几道互相独立的题。
 先看题号：只有出现同一级的印刷题号（例如 1. 2. 3.，或 1、2、3），并且每个题号各自领起一道完整题目时，才算多道题。
 “一、二、三、”这种大题标题不是题号；一道题内部的 (1)(2)(3)、①②③、A/B/C/D 选项、解答步骤里的编号也不算新题；同一道题的小问必须留在同一段里。
+页面最上面、紧挨着大题标题的那道题也是完整题目，必须单独成段；不要因为标题、页边距或它排在页面最上方就把它当成导语/标题漏掉。
 分不清是两道题还是一道题时，按一道题输出，不要猜；不要为了凑数硬拆。
 上面“若图里还露出了别的题目的印刷内容……不要誊录它”这一条，在多题截图里改为：每一道完整题目都要分别誊录到各自的段落；只忽略被截断的半道题（例如上一题只剩末尾，或下一题只露出开头）。"""
 
@@ -1314,22 +1350,37 @@ def read_question(
 
 
 def read_multi_question(
-    engine: Engine, image_url: str, with_figures: bool, source_kind: str = "unknown", fallback_number: int = 1
+    engine: Engine,
+    image_url: str,
+    with_figures: bool,
+    source_kind: str = "unknown",
+    fallback_number: int = 1,
+    *,
+    force_multi: bool = False,
 ) -> list[dict]:
     """Read a whole screenshot once and return every independent question.
 
     One request, one image.  The model is asked to number the questions itself;
     a single-question screenshot returns a one-item list and follows the same
-    path as before.
+    path as before.  ``force_multi`` is used only for a deliberate retry after
+    the first answer collapsed a known multi-question image into one block.
     """
     prompt = multi_transcribe_prompt(fallback_number, with_figures, source_kind)
+    if force_multi:
+        prompt += (
+            "\n\n这张图已经确认包含多道互相独立的题目。"
+            "请务必让每一道完整题目单独成段，以“==== 第N题 ====”开头；不要把两道题合成一段。"
+        )
     last_error = ""
     for attempt in range(2):
         raw = chat(
             engine,
             prompt if not last_error else prompt + f"\n\n（上次输出不合格式：{last_error}。请严格按格式重写。）",
             [image_url],
-            max_tokens=6000,
+            # A full primary-school page can hold 20+ questions and each reading
+            # includes the stem and every option.  6000 tokens truncated MiniMax
+            # on a two-page spread; the caller then fell back to a single card.
+            max_tokens=12000,
         )
         try:
             readings = parse_multi_readings(raw, fallback_number)

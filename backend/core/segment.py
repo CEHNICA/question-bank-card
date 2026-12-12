@@ -1707,10 +1707,12 @@ def numbering_scopes(pages: list[dict], blocks: list[dict]) -> list[dict]:
 
     first_page = min(int(page["page_idx"]) for page in pages)
     last_page = max(int(page["page_idx"]) for page in pages)
+    headings = [heading for heading in layout.headings if isinstance(heading.get("seq"), int)]
     scopes: list[dict] = []
     for index, run in enumerate(runs):
         first = run[0]
         following = runs[index + 1][0] if index + 1 < len(runs) else None
+        previous_first = runs[index - 1][0] if index else None
         page_start = first_page if index == 0 else first.page
         # A restart on a later page is a clean page boundary. Only a restart on
         # the same physical page needs that page to belong to both source scopes.
@@ -1720,6 +1722,18 @@ def numbering_scopes(pages: list[dict], blocks: list[dict]) -> list[dict]:
             else following.page - 1
             if following is not None
             else last_page
+        )
+        # A printed 大题 heading between the previous run and this restart says
+        # the numbering restarted because a new section began (“二、填空题”),
+        # not because a second paper was bundled in.  Primary-school papers
+        # restart at 1 in every section, so this evidence keeps those papers
+        # from stopping at a false “题号重新开始” confirmation.
+        after_heading = bool(
+            index
+            and previous_first is not None
+            and isinstance(first.seq, int)
+            and isinstance(previous_first.seq, int)
+            and any(previous_first.seq < heading["seq"] < first.seq for heading in headings)
         )
         scopes.append(
             {
@@ -1731,6 +1745,7 @@ def numbering_scopes(pages: list[dict], blocks: list[dict]) -> list[dict]:
                 "seq_end": (following.seq - 1) if following is not None and isinstance(following.seq, int) else None,
                 "first_number": first.number,
                 "start_page": first.page,
+                "after_heading": after_heading,
             }
         )
     return scopes

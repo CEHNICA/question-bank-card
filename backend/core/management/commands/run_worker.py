@@ -11,7 +11,15 @@ from django.conf import settings
 from django.core.management.base import BaseCommand
 from django.db import close_old_connections
 
-from core import credential_settings, figure_jobs, library_job_control, library_jobs, preferences, region_reads
+from core import (
+    credential_settings,
+    figure_jobs,
+    intake_agent,
+    library_job_control,
+    library_jobs,
+    preferences,
+    region_reads,
+)
 from core.account_pool import lease_priority, reset_account_pools
 from core.models import Paper, Question
 from core.pipeline import parse_ahead, process_paper, process_rereads, reading_tail, recover_interrupted_readings
@@ -338,6 +346,21 @@ def clean_saved_example_labels(out=None) -> None:
         )
 
 
+def intake_lane(stop):
+    while not stop.is_set():
+        try:
+            close_old_connections()
+            if intake_agent.Job.objects.filter(state="queued").exists():
+                if settings_pending():
+                    apply_saved_settings()
+                if intake_agent.process_next():
+                    continue
+        except Exception:
+            logging.getLogger("core").exception("intake worker interrupted")
+            intake_agent.recover()
+        stop.wait(1.5)
+
+
 class Command(BaseCommand):
     help = "处理排队的试卷和重读请求"
 
@@ -352,6 +375,7 @@ class Command(BaseCommand):
         apply_saved_settings()
         clean_saved_example_labels(self.stdout)
         try:
+            intake_agent.recover()
             library_jobs.recover_interrupted()
             figure_jobs.recover_interrupted()
             region_reads.recover_interrupted()
@@ -363,6 +387,7 @@ class Command(BaseCommand):
         figure_jobs.set_worker_lane_running(True)
         stop = threading.Event()
         if not once:
+            threading.Thread(target=intake_lane, args=(stop,), name="intake-agent", daemon=True).start()
             threading.Thread(target=reread_lane, args=(stop,), name="reread-lane", daemon=True).start()
             threading.Thread(target=parse_lane, args=(stop,), name="parse-lane", daemon=True).start()
             threading.Thread(target=overlap_lane, args=(stop,), name="overlap-lane", daemon=True).start()
@@ -404,6 +429,8 @@ class Command(BaseCommand):
                         apply_saved_settings()
                         if region_reads.process_pending():
                             worked = True
+                    if once and intake_agent.process_next():
+                        worked = True
                     if once and figure_jobs.pending():
                         apply_saved_settings()
                         if figure_jobs.process_pending():

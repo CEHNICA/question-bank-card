@@ -315,23 +315,27 @@
     }
   }
 
-  /* 顶栏搜索胶囊：弹性收缩，窄屏零挤压 */
+  /* 顶栏搜索胶囊：常态固定宽度，不再随焦点变化。
+     原来聚焦时从 280 加宽到 340，一进一出焦点就变宽变窄，
+     「筛选」按钮和右侧工具跟着左右跳，正在输入时很晃眼。
+     宽屏直接用 340 常驻；768–819 仍用 280，避免列表右侧 48px 属性栏
+     出现时把搜索框挤窄，再次产生跳动。 */
   .eagle-toolbar-row .eagle-search-slot {
     flex: 0 1 280px !important;
     width: auto !important;
     max-width: 300px;
     min-width: 0 !important;
-    transition: flex-basis 0.22s var(--tug-ease), max-width 0.22s var(--tug-ease);
   }
 
-  .eagle-toolbar-row .eagle-search-slot:focus-within {
-    flex-basis: 340px !important;
-    max-width: 360px;
+  @media (min-width: 820px) {
+    .eagle-toolbar-row .eagle-search-slot {
+      flex-basis: 340px !important;
+      max-width: 340px;
+    }
   }
 
   @media (max-width: 767px) {
-    .eagle-toolbar-row .eagle-search-slot,
-    .eagle-toolbar-row .eagle-search-slot:focus-within {
+    .eagle-toolbar-row .eagle-search-slot {
       flex: 1 0 100% !important;
       width: 100% !important;
       max-width: none;

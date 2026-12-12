@@ -1,0 +1,154 @@
+"""Offline acceptance tests. No original papers, keys or remote services."""
+
+import json
+from unittest.mock import patch
+
+from django.core.files.uploadedfile import SimpleUploadedFile
+from django.test import TestCase
+
+from . import intake_agent as agent
+from .models import Paper, PublishedQuestion, Question
+from .test_agent_cutting import _make_pdf_bytes
+
+
+class IntakeAgentTests(TestCase):
+    def setUp(self):
+        self.headers = {"HTTP_X_QB_REQUEST": "1"}
+        doc = _make_pdf_bytes(
+            [["1. Calculate 6 + 9.", "2. Solve x - 2 = 0."], ["3. Find the even number.", "A. 3 B. 4 C. 5 D. 7"]]
+        )
+        response = self.client.post(
+            "/api/papers",
+            {"parse_mode": "native", "scan_only": "1", "file": SimpleUploadedFile("math.pdf", doc)},
+            **self.headers,
+        )
+        self.paper = Paper.objects.get(pk=response.json()["paper"]["id"])
+        self.url = f"/api/papers/{self.paper.pk}/intake-agent"
+        self.config = {"ready": True, "token": "cfg", "vision": True, "model": "test"}
+        self.enterContext(patch.object(agent, "settings_info", return_value=self.config))
+        self.request = self.enterContext(patch.object(agent.ai, "intake_request"))
+        self.start = {"action": "start", "mode": "ai", "allow_cloud": True, "token": "cfg", "budget": 6}
+
+    def post(self, **data):
+        return self.client.post(self.url, data, content_type="application/json", **self.headers)
+
+    def status(self):
+        return self.client.get(self.url).json()["job"]
+
+    def run_job(self):
+        self.assertEqual(self.post(**self.start).status_code, 200)
+        self.assertTrue(agent.process_next())
+        return self.status()
+
+    def row(self, n, **extra):
+        return json.dumps(
+            {
+                "questions": [
+                    {
+                        "number": n,
+                        "boxes": [[10, 30, 900, 300]],
+                        "stem": "题干",
+                        "answer": "不应写入",
+                        "approved": True,
+                        "replace_scope": "paper",
+                        **extra,
+                    }
+                ]
+            }
+        )
+
+    def test_local_offline(self):
+        self.start = {"action": "start", "mode": "local"}
+        self.assertEqual(self.run_job()["state"], "done")
+        self.request.assert_not_called()
+        self.assertEqual(list(self.paper.questions.values_list("number", flat=True)), [1, 2, 3])
+        self.assertFalse(PublishedQuestion.objects.exists())
+        self.assertFalse(self.paper.questions.exclude(state=Question.State.YELLOW).exists())
+        self.assertEqual(self.post(action="start", mode="local", run=self.status()["run"]).status_code, 409)
+
+    def test_cloud_opt_in_and_request_guard(self):
+        self.assertEqual(self.client.post(self.url, self.start, content_type="application/json").status_code, 403)
+        for invalid in [{"allow_cloud": 1}, {"token": "other"}, {"budget": 201}, {"mode": "bad"}]:
+            self.assertEqual(self.post(**(self.start | invalid)).status_code, 409)
+        self.assertFalse(agent.process_next())
+        self.request.assert_not_called()
+
+    def test_zoom_repair_and_continue_across_pages(self):
+        first = self.row(1)
+        second = self.row(1, continued=True, stem="第二问", figures=[{"bbox": [120, 80, 200, 180]}])
+        self.request.side_effect = ['{"zoom":[10,10,400,400]}', "bad json", first, second, second]
+        status = self.run_job()
+        self.assertEqual(status["state"], "done", status)
+        self.assertEqual(status["calls"], 5)
+        self.assertEqual(status["report"]["cross"], 1)
+        q = self.paper.questions.get()
+        self.assertEqual(len(q.regions), 2)
+        self.assertIn("第二问", q.stem)
+        self.assertFalse(q.approved or q.answer or PublishedQuestion.objects.exists())
+        self.assertEqual(q.figures[0]["page_idx"], 1)
+        self.assertEqual(len(self.request.call_args_list[1].args[1]), 2)
+
+    def test_budget_then_resume_from_checkpoint(self):
+        self.start["budget"] = 2
+        self.request.side_effect = [self.row(1)] * 2 + [self.row(3)] * 2
+        status = self.run_job()
+        self.assertEqual((status["state"], status["progress"]), ("failed", 1))
+        self.assertFalse(self.paper.questions.exists())
+        self.assertEqual(
+            self.post(**(self.start | {"action": "resume", "run": status["run"], "budget": 4})).status_code, 200
+        )
+        agent.process_next()
+        self.assertEqual(self.status()["state"], "done")
+        self.assertTrue(any("跳号" in n for n in self.status()["report"]["notes"]))
+        self.assertEqual(self.request.call_count, 4)
+
+    def test_stop_discards_inflight_result(self):
+        def stop(*args, **kwargs):
+            self.post(action="stop", run=self.status()["run"])
+            return self.row(1)
+
+        self.request.side_effect = stop
+        self.assertEqual(self.run_job()["state"], "stopped")
+        self.assertEqual(self.request.call_count, 1)
+        self.assertFalse(self.paper.questions.exists())
+
+    def test_recovery_and_stale_run(self):
+        self.post(**self.start)
+        old = self.status()["run"]
+        agent.Job.objects.update(state="running")
+        agent.recover()
+        self.assertEqual(self.status()["state"], "paused")
+        self.assertEqual(self.post(action="stop", run=old).status_code, 409)
+        self.paper.blocks.update(text="changed")
+        self.assertEqual(self.post(**(self.start | {"action": "resume", "run": self.status()["run"]})).status_code, 409)
+
+    def test_reject_invalid_second_page_atomically(self):
+        self.request.side_effect = [self.row(1)] * 2 + [self.row(2, boxes=[[1, 2, 3, 4000]])] * 2
+        self.assertEqual(self.run_job()["state"], "failed")
+        self.assertFalse(self.paper.questions.exists())
+        self.assertFalse(PublishedQuestion.objects.exists())
+
+    def test_point_labels_must_stay_in_the_figure(self):
+        fig = {"slot": "stem", "page_idx": 0, "bbox": [125, 296, 405, 405]}
+        cards = [{"regions": [{"page_idx": 0, "bbox": [74, 190, 657, 424]}], "figures": [fig]}]
+        labels = [
+            {"text": t, "bbox": box, "page_idx": 0}
+            for t, box in [
+                ("A", [216, 271, 234, 296]),
+                ("B", [100, 395, 118, 420]),
+                ("C", [415, 395, 434, 420]),
+                ("D", [90, 110, 100, 122]),
+            ]
+        ]
+        agent.include_point_labels(cards, labels)
+        self.assertEqual(fig["bbox"], [96, 267, 438, 424])
+
+    def test_manual_change_before_commit(self):
+        def change(*args, **kwargs):
+            if self.request.call_count == 4:
+                Paper.objects.filter(pk=self.paper.pk).update(layout_revision=17)
+            return self.row(1)
+
+        self.request.side_effect = change
+        self.assertEqual(self.run_job()["state"], "failed")
+        self.assertFalse(self.paper.questions.exists())

@@ -48,6 +48,7 @@ from . import (
     segment,
     source_images,
     tables,
+    task_router,
     textnorm,
 )
 from .account_pool import AccountPoolError, account_pool
@@ -1054,6 +1055,16 @@ def _plan_structure(paper: Paper, blocks: list[dict]) -> tuple[dict, bool]:
         else segment.numbering_scopes(paper.pages, blocks)
     )
     scoped_restart = len(scopes) > 1
+    # 只有跨页的、前面没有大题标题的重启才值得停下来问人：同一页内从 1 重新
+    # 编号是“每个大题单独编号”，跨页但紧跟着“三、解答题”也是同一份卷子换了
+    # 大题。真正像合订卷的情形是翻到新的一页后题号又从 1 开始，且中间没有新
+    # 大题标题。旧逻辑只要出现多个题号段就拦，把常见的小学卷子全挡在门外。
+    unexplained_restarts = [
+        scope
+        for index, scope in enumerate(scopes)
+        if index and scope.get("start_page") != scopes[index - 1].get("start_page") and not scope.get("after_heading")
+    ]
+    section_numbering = bool(scopes[1:]) and not unexplained_restarts
     suggested_groups = (
         [scope["pages"] for scope in scopes]
         if scoped_restart
@@ -1065,6 +1076,7 @@ def _plan_structure(paper: Paper, blocks: list[dict]) -> tuple[dict, bool]:
             "page_ranges": [list(value) if value else None for value in ordered_ranges],
             "suggested_groups": suggested_groups,
             "suggested_scopes": scopes if scoped_restart else [],
+            "section_numbering": section_numbering,
             "signals": [
                 {
                     "kind": signal.kind,
@@ -1089,7 +1101,8 @@ def _plan_structure(paper: Paper, blocks: list[dict]) -> tuple[dict, bool]:
         ]
     confirmed = bool(structure.get("confirmed"))
     needs_confirmation = (
-        plan.needs_confirmation or (paper.material_type == Paper.MaterialType.EXAM and scoped_restart)
+        (plan.needs_confirmation and not section_numbering)
+        or (paper.material_type == Paper.MaterialType.EXAM and bool(unexplained_restarts))
     ) and not confirmed
     return structure, needs_confirmation
 
@@ -4574,6 +4587,22 @@ def _broken_coordinate(text: str) -> str:
     return ""
 
 
+_FIGURE_CUE = re.compile(r"(如图|下图|上图|右图|左图|图中|图里|图示|示意图|统计图|几何图|数轴|线段图|图案)")
+FLAG_FIGURE_CUE_MISSING = "题干提到图（如图/下图/图中），但这张卡没有配图；请对照原卷补上，或确认该图属于别的题"
+
+
+def _figure_cue_without_figure(stem: object, figures: list[dict], missing_figure: bool) -> bool:
+    """A printed figure is mentioned but no crop is attached.
+
+    Direct-vision reads have no MinerU blue boxes, so a geometry diagram can be
+    silently absent from an otherwise plausible card.  The cue is only a
+    warning: an empty crop may still be correct when the figure belongs to a
+    neighbouring question.
+    """
+
+    return bool(str(stem or "").strip() and not figures and not missing_figure and _FIGURE_CUE.search(str(stem)))
+
+
 def _identical_options(options: dict) -> list[str]:
     """The first pair of options with the same text (B and C both "-1/2024").
 
@@ -5187,6 +5216,12 @@ def read_card(snapshot: dict, store: PageStore, *, defer_figure_ink: bool = Fals
                             _panel_hint_is_safe(snapshot.get("witness_blocks") or [], cut) for cut in cuts
                         ):
                             panels = _read_panels(clean, marked, cuts)
+                            if not panels and float(snapshot.get("router_spread") or 0) >= 0.65:
+                                # JEV says this is a two-page spread and the
+                                # strong reader can read through a small overlap;
+                                # don't lose the per-page boxes just because the
+                                # photographed fold has no clean vertical corridor.
+                                panels = _read_panels_trusted(clean, marked, cuts)
                 if panels:
                     try:
                         multi_readings = _read_multi_panels(primary, panels, source_kind, number)
@@ -5210,6 +5245,23 @@ def read_card(snapshot: dict, store: PageStore, *, defer_figure_ink: bool = Fals
         except readers.ReaderError as error:
             logger.info("multi-question read failed, falling back to one card: %s", error)
             multi_readings = []
+        if (
+            snapshot.get("multi_split")
+            and len(multi_readings or []) <= 1
+            and float(snapshot.get("router_multiple") or 0) >= 0.7
+        ):
+            # MiniMax occasionally returns one merged block for a known spread,
+            # then reads all 23 questions on a second pass.  One deliberate
+            # retry is much cheaper than sending the teacher back to re-import.
+            try:
+                retried = readers.read_multi_question(primary, marked_url, True, source_kind, number, force_multi=True)
+            except (readers.ReaderQuotaExhausted, readers.ReaderRequestStopped):
+                raise
+            except readers.ReaderError as error:
+                logger.info("multi-question retry failed: %s", error)
+                retried = []
+            if retried and len(retried) > len(multi_readings or []):
+                multi_readings = retried
         if multi_readings:
             if snapshot.get("multi_split"):
                 multi_choice = multi_readings[0]
@@ -5634,6 +5686,8 @@ def read_card(snapshot: dict, store: PageStore, *, defer_figure_ink: bool = Fals
                 if isinstance(update.get(name), dict) and ("stem" in update[name] or "figures" in update[name]):
                     update[name] = {**update[name], "figure_layout": layout_diag}
                     break
+    if _figure_cue_without_figure(final.get("stem"), figures, bool(figure_source.get("missing_figure"))):
+        flags.append(FLAG_FIGURE_CUE_MISSING)
     if final.get("unclear"):
         flags.append("有看不清的字（[?]），请对照原卷补上")
     # 1.12.5：删掉"截图里还露出了第 N 题"。这条实际上从没成立过——双读被
@@ -5957,9 +6011,7 @@ def _apply_reading_fields(question: Question, fields: dict) -> None:
         fields["figure_review"] = stored_or_derived_review(question)
     if fields.get("state") in {Question.State.GREEN, Question.State.YELLOW}:
         kind = fields.get("question_type", question.question_type)
-        fields["flags"] = qtypes.resolved_flags(
-            fields.get("flags", []), kind, confirmed=bool(question.type_locked)
-        )
+        fields["flags"] = qtypes.resolved_flags(fields.get("flags", []), kind, confirmed=bool(question.type_locked))
         fields["state"] = Question.State.YELLOW if fields["flags"] else Question.State.GREEN
     for key, value in fields.items():
         setattr(question, key, value)
@@ -6243,6 +6295,10 @@ def _split_reading_fields(source: Question, reading: dict) -> dict:
     kind = tidied.get("question_type", kind)
     figures = _split_figure_boxes(source, reading)
     flags = [FLAG_AUTO_SPLIT]
+    if duplicates := _identical_options(options):
+        flags.append(f"选项 {'和'.join(duplicates)} 读成了一模一样的内容，请对照原卷核对")
+    if _figure_cue_without_figure(stem, figures, bool(reading.get("missing_figure"))):
+        flags.append(FLAG_FIGURE_CUE_MISSING)
     if reading.get("unreadable"):
         flags.append(FLAG_UNREADABLE_STEM)
     claimed = reading.get("missing_figure") or any(
@@ -6403,6 +6459,12 @@ def read_questions(paper: Paper, questions: list[Question], *, revision: int | N
         if multi_split and single_image is not None and snapshot["id"] == single_image.pk:
             snapshot["multi_split"] = True
             snapshot["panel_split"] = panel_split
+            snapshot["router_spread"] = float(
+                ((paper.processing_plan or {}).get("router") or {}).get("two_page_spread") or 0
+            )
+            snapshot["router_multiple"] = float(
+                ((paper.processing_plan or {}).get("router") or {}).get("multiple_questions") or 0
+            )
         if snapshot["id"] in split_family_ids:
             snapshot["split_family"] = split_family_ids
             snapshot["split_position"] = split_family_ids.index(snapshot["id"])
@@ -8441,6 +8503,32 @@ def _read_panels(
     return panels
 
 
+def _read_panels_trusted(clean: Image.Image, marked: Image.Image, cuts: tuple[float, float]) -> list[dict]:
+    """Use a model-provided spread cut even when the pixel gutter is not clean.
+
+    A photographed two-page spread has a shadowed, slightly slanted fold; the
+    strict blank-corridor detector refuses it.  JEV can say the image is a
+    spread, and a strong reader can still read each side through a little
+    overlap.  Validate the cuts so a wild model answer cannot turn into two
+    meaningless crops.
+    """
+
+    try:
+        left, right = float(cuts[0]), float(cuts[1])
+    except (TypeError, ValueError, IndexError):
+        return []
+    if not (300 <= right < left <= 700) or not (10 <= left - right <= 150):
+        return []
+    width, height = clean.size
+    boxes = [(0, 0, round(left / 1000 * width), height), (round(right / 1000 * width), 0, width, height)]
+    panels = []
+    for box in boxes:
+        clean_crop = clean.crop(box)
+        marked_crop = marked.crop(box) if marked is not clean else clean_crop
+        panels.append({"image": imaging.jpeg_data_url(marked_crop), "bbox": _normalized_page_bbox(box, clean.size)})
+    return panels
+
+
 _PANEL_UI_NOISE = ("查看解析", "试题篮", "OneNote", "填空题", "单选题", "多选题", "判断题", "解答题")
 
 
@@ -8873,6 +8961,109 @@ def attach_mineru_split_regions(paper: Paper, ahead: _MineruAhead | None) -> boo
     return True
 
 
+def _read_questions_for_paper(paper: Paper, questions: list[Question], *, revision: int) -> None:
+    """Read with the paper's planned reader, without changing the global choice.
+
+    JEV sets ``strong_reader`` only for dense multi-question photos.  The
+    ContextVar override follows the panel ThreadPoolExecutor, so both halves
+    use the same engine.  If no stronger engine is configured, keep the
+    teacher's normal reader instead of failing the import.
+    """
+
+    strong = readers.strong_engine() if (paper.processing_plan or {}).get("strong_reader") else None
+    if strong is None:
+        read_questions(paper, questions, revision=revision)
+        return
+    with readers.using_engine(strong):
+        read_questions(paper, questions, revision=revision)
+
+
+ROUTER_MISSED_SPLIT_FLAG = (
+    "JEV 判断这张图有多道题，但主读只读出 1 道；请换一个更擅长整页的读图模型或手工拆题，不要把它当成完整卷子。"
+)
+FLAG_OPTION_THREE_PADDED = "JEV 判断原卷只有 A/B/C 三项，但卡上有第四项；第四项可能是读题时补出来的，请对照原卷删掉"
+FLAG_OPTION_THREE_MISSING = "JEV 判断本题原卷有 A/B/C 选项，但卡上没读到选项；请对照原卷补上"
+FLAG_OPTION_FOUR_MISSING = "JEV 判断原卷有 A/B/C/D 四项，但卡上只有三项；请对照原卷补上 D"
+
+
+def _audit_choice_options(paper: Paper) -> None:
+    """Flag choice cards whose option count disagrees with the printed page.
+
+    The direct-vision reader sometimes pads a third option into a fourth (a
+    primary-school paper has A/B/C only).  JEV answers a cheap “how many printed
+    letters?” question for each card; this function never edits the options, it
+    only makes the discrepancy visible and keeps the card yellow.
+    """
+
+    plan = paper.processing_plan or {}
+    router = plan.get("router") or {}
+    if float(router.get("multiple_questions") or 0) < 0.7 and not plan.get("strong_reader"):
+        return
+    cards = [
+        card
+        for card in paper.questions.filter(
+            deleted_at__isnull=True, question_type__in=["single_choice", "multiple_choice"]
+        ).order_by("number", "id")[:40]
+        if any(int(region.get("page_idx", -1)) == 0 for region in (card.regions or []))
+    ]
+    if not cards:
+        return
+    try:
+        preview = PageStore(paper).load(0)
+        answers = task_router.audit_options(
+            preview,
+            [{"key": str(card.pk), "stem": card.stem or "", "option_count": len(card.options or {})} for card in cards],
+        )
+    except Exception:
+        logger.info("option audit skipped for paper %s", paper.pk, exc_info=True)
+        return
+    for card in cards:
+        answer = answers.get(str(card.pk)) or {}
+        if float(answer.get("probability") or 0) < 0.75:
+            continue
+        choice = answer.get("choice")
+        options = card.options or {}
+        flag = ""
+        if choice == "three" and len(options) >= 4:
+            flag = FLAG_OPTION_THREE_PADDED
+        elif choice == "three" and not options:
+            flag = FLAG_OPTION_THREE_MISSING
+        elif choice == "four" and len(options) <= 3:
+            flag = FLAG_OPTION_FOUR_MISSING
+        if not flag:
+            continue
+        flags = list(card.flags or [])
+        if flag not in flags:
+            flags.append(flag)
+        Question.objects.filter(pk=card.pk).update(flags=flags, state=Question.State.YELLOW, updated_at=timezone.now())
+
+
+def _guard_router_missed_split(paper: Paper) -> None:
+    """Keep a suspected multi-question image from looking like a complete card.
+
+    A JEV answer is a hint, not proof.  But when it says the image contains
+    multiple independent questions and the read still produced one card, a
+    green “passed” card is the dangerous outcome: the teacher may publish it
+    and lose the other questions.  Force that one card to yellow with a visible
+    reason; a genuine single-question image is unaffected unless JEV was very
+    confident.
+    """
+
+    router = (paper.processing_plan or {}).get("router") or {}
+    if float(router.get("multiple_questions") or 0) < 0.7:
+        return
+    live = list(paper.questions.filter(deleted_at__isnull=True))
+    if len(live) != 1:
+        return
+    question = live[0]
+    if question.start_source != "single_image" or question.approved:
+        return
+    flags = list(question.flags or [])
+    if ROUTER_MISSED_SPLIT_FLAG not in flags:
+        flags.append(ROUTER_MISSED_SPLIT_FLAG)
+    Question.objects.filter(pk=question.pk).update(flags=flags, state=Question.State.YELLOW, updated_at=timezone.now())
+
+
 def process_paper(paper: Paper) -> None:
     paper.refresh_from_db()
     if demo.is_demo(paper):
@@ -8909,11 +9100,13 @@ def process_paper(paper: Paper) -> None:
             )
             ahead = _start_mineru_ahead(paper, run_revision)
             try:
-                read_questions(paper, pending, revision=run_revision)
+                _read_questions_for_paper(paper, pending, revision=run_revision)
             except BaseException:
                 if ahead is not None:
                     ahead.cancel()
                 raise
+            _guard_router_missed_split(paper)
+            _audit_choice_options(paper)
             if not _run_current(paper.pk, run_revision):
                 if ahead is not None:
                     ahead.cancel()
@@ -9107,7 +9300,8 @@ def process_rereads(*, idle_papers_only: bool = False) -> int:
         run_revision = int((paper.processing_plan or {}).get("revision", 0))
         questions = list(paper.questions.filter(reread_requested=True))
         try:
-            read_questions(paper, questions, revision=run_revision)
+            _read_questions_for_paper(paper, questions, revision=run_revision)
+            _guard_router_missed_split(paper)
             split_ranges_handled = False
             try:
                 split_ranges_handled = attach_mineru_split_regions(paper, None)
