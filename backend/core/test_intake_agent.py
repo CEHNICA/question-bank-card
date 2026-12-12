@@ -187,6 +187,22 @@ class IntakeAgentTests(TestCase):
         self.assertEqual(cards[0]["figures"][1]["bbox"], [60, 60, 180, 160])
         self.assertTrue(any("对齐 MinerU" in note for note in notes))
 
+    def test_audit_flags_stem_disagreeing_with_mineru_text(self):
+        card = {
+            "number": 1,
+            "stem": "已知函数 $f(x)=x^2$，求 $f(1)$ 的值。",
+            "options": {},
+            "figures": [],
+            "question_type": "free_response",
+            "regions": [{"page_idx": 0, "bbox": [0, 0, 1000, 500]}],
+        }
+        mismatch = [{"page_idx": 0, "bbox": [100, 100, 900, 200], "text": "完全无关的另一道物理题干内容"}]
+        notes = agent.audit([card], mismatch, [0])
+        self.assertTrue(any("与 MinerU 文字不一致" in note for note in notes))
+        matching = [{"page_idx": 0, "bbox": [100, 100, 900, 200], "text": "已知函数 f(x)=x^2，求 f(1) 的值。A. 1"}]
+        notes = agent.audit([card], matching, [0])
+        self.assertFalse(any("与 MinerU 文字不一致" in note for note in notes))
+
     def test_manual_change_before_commit(self):
         def change(*args, **kwargs):
             if self.request.call_count == 4:

@@ -8,6 +8,7 @@ import re
 import uuid
 from collections import Counter
 from concurrent.futures import ThreadPoolExecutor, as_completed
+from difflib import SequenceMatcher
 
 from django.db import transaction
 from django.utils import timezone
@@ -24,6 +25,7 @@ from . import (
     question_layout as layout,
     segment,
     tables,
+    textnorm,
 )
 from .models import IntakeAgentJob as Job, Paper
 
@@ -247,6 +249,23 @@ def audit(cards, blocks, pages):
         n = card["number"]
         if not card.get("stem"):
             notes.append(f"第 {n} 题仅保留原图。")
+        # MinerU 文字旁证：同一区域内 MinerU 的文字与识读题干对不上时只提醒，
+        # 不自动改字（MinerU 自己也可能读错，照片上手写更不作准）。
+        covered = "".join(
+            str(block.get("text") or "")
+            for region in card.get("regions", [])
+            for block in blocks
+            if block.get("bbox")
+            and block["page_idx"] == region["page_idx"]
+            and segment.center_in_regions(region["page_idx"], block["bbox"], [region])
+        )
+        if covered and card.get("stem"):
+            read_key = textnorm.witness_key(textnorm.strip_type_label(card["stem"])[0])
+            mineru_key = textnorm.witness_key(covered)
+            if read_key and mineru_key and read_key not in mineru_key and mineru_key not in read_key:
+                ratio = SequenceMatcher(None, read_key, mineru_key).ratio()
+                if ratio < 0.62:
+                    notes.append(f"第 {n} 题与 MinerU 文字不一致（相似度 {ratio:.0%}），请对照原卷核对。")
         if card.get("question_type") == "fill_blank" and not re.search(
             r"[_＿]{2}|\\underline|\\blank|[（(]\s*[）)]", card.get("stem", "")
         ):
