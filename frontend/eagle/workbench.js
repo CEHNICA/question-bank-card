@@ -2628,6 +2628,8 @@
         tagRevision,
         publicationId: String(item.id || ''),
         links: Array.isArray(item.links) ? item.links : [],
+        userName: String(item.display_name || ''),
+        userNote: String(item.note || ''),
         evidenceSources: Array.isArray(item.evidence_sources) ? item.evidence_sources : [],
         variantGroupId: item.variant_group_id || null,
         variantPeers: Array.isArray(item.variant_peers) ? item.variant_peers : [],
@@ -2872,7 +2874,7 @@
 
           questionsData.push(...realItems);
           currentActiveQuestionId = questionsData[0]?.id || null;
-          void migrateLocalQuestionLinks();
+          void migrateLocalQuestionAnnotations();
 
           // 把后台跑完的答案任务结果（job.result）回填成 AI 初稿，
           // 这样刷新页面也能看到「⚡ AI 解析」草稿，而不是一片空白。
@@ -5342,7 +5344,7 @@
 
     // ================= Eagle 风格：单题注释 + http:// 链接窗口 + 上次文件夹 / 标签剪贴板 =================
     const EAGLE_ANNOTATIONS_STORAGE_KEY = 'eagle_question_annotations_v1';
-    const EAGLE_LINKS_MIGRATED_KEY = 'eagle_question_links_migrated_v1';
+    const EAGLE_ANNOTATIONS_MIGRATED_KEY = 'eagle_question_annotations_migrated_v2';
     const PUBLICATION_ID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
     let randomShuffleSeed = Date.now();
 
@@ -5446,23 +5448,78 @@
       });
     }
 
-    // 浏览器旧链接一次性搬到题库。成功才清本机链接，失败下次打开再试。
-    async function migrateLocalQuestionLinks() {
-      if (localStorage.getItem(EAGLE_LINKS_MIGRATED_KEY) === '1') return;
+    // 名称/备注进题库：只提交这次真正改动的字段，避免用本机旧值覆盖服务器。
+    function persistQuestionAnnotations(qid, changes) {
+      if (!isPublicationId(qid)) return;
+      const key = String(qid);
+      const q = questionsData.find(x => String(x.id) === key);
+      const patch = {};
+      if (Object.prototype.hasOwnProperty.call(changes, "name")) patch.name = String(changes.name || "");
+      if (Object.prototype.hasOwnProperty.call(changes, "note")) patch.note = String(changes.note || "");
+      if (!Object.keys(patch).length) return;
+      const previous = {
+        name: String((q && q.userName) || ""),
+        note: String((q && q.userNote) || "")
+      };
+      if (q) {
+        if ("name" in patch) q.userName = patch.name;
+        if ("note" in patch) q.userNote = patch.note;
+      }
+      fetch(`${API_BASE}/api/library/${encodeURIComponent(key)}/annotations`, {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          'X-QB-Request': '1',
+          'Referer': window.location.href
+        },
+        body: JSON.stringify(patch)
+      }).then(res => {
+        if (!res.ok) throw new Error(`HTTP ${res.status}`);
+        return res.json();
+      }).then(data => {
+        if (q) {
+          q.userName = String(data.name || "");
+          q.userNote = String(data.note || "");
+        }
+        const map = readQuestionAnnotations();
+        const entry = map[key];
+        if (entry) {
+          if ("name" in patch && entry.name === patch.name) delete entry.name;
+          if ("note" in patch && entry.note === patch.note) delete entry.note;
+          if (!entry.url && !entry.name && !entry.note) delete map[key];
+          writeQuestionAnnotations(map);
+        }
+      }).catch(() => {
+        if (q) {
+          q.userName = previous.name;
+          q.userNote = previous.note;
+        }
+        const map = readQuestionAnnotations();
+        map[key] = { ...(map[key] || {}), ...patch };
+        writeQuestionAnnotations(map);
+        showToast('名称/备注没有写进题库，已先留在本机；确认后台可用后再保存一次', 'error');
+      });
+    }
+
+    // 浏览器旧注释一次性搬到题库。成功才清本机字段，失败下次打开再试。
+    async function migrateLocalQuestionAnnotations() {
+      if (localStorage.getItem(EAGLE_ANNOTATIONS_MIGRATED_KEY) === '1') return;
       const map = readQuestionAnnotations();
       const items = [];
       Object.keys(map).forEach(key => {
         const entry = map[key];
         if (!entry || !isPublicationId(key)) return;
         const url = typeof entry.url === 'string' ? entry.url.trim() : '';
-        if (url) items.push({ id: key, url });
+        const name = typeof entry.name === 'string' ? entry.name.trim() : '';
+        const note = typeof entry.note === 'string' ? entry.note : '';
+        if (url || name || note) items.push({ id: key, url, name, note });
       });
       if (!items.length) {
-        try { localStorage.setItem(EAGLE_LINKS_MIGRATED_KEY, '1'); } catch (e) {}
+        try { localStorage.setItem(EAGLE_ANNOTATIONS_MIGRATED_KEY, '1'); } catch (e) {}
         return;
       }
       try {
-        const res = await fetch(`${API_BASE}/api/library/links/migrate`, {
+        const res = await fetch(`${API_BASE}/api/library/annotations/migrate`, {
           method: 'POST',
           headers: {
             'Content-Type': 'application/json',
@@ -5477,19 +5534,25 @@
         const known = Array.isArray(data && data.known) ? data.known : [];
         Object.keys(updated).forEach(id => {
           const q = questionsData.find(x => String(x.id) === String(id));
-          if (q) q.links = Array.isArray(updated[id]) ? updated[id] : [];
+          if (!q) return;
+          const value = updated[id] || {};
+          q.userName = String(value.name || '');
+          q.userNote = String(value.note || '');
+          q.links = Array.isArray(value.links) ? value.links : [];
         });
         const next = readQuestionAnnotations();
         known.forEach(id => {
           const entry = next[id];
           if (!entry) return;
           delete entry.url;
-          if (!entry.name && !entry.note) delete next[id];
+          delete entry.name;
+          delete entry.note;
+          if (!entry.url && !entry.name && !entry.note) delete next[id];
         });
         writeQuestionAnnotations(next);
-        localStorage.setItem(EAGLE_LINKS_MIGRATED_KEY, '1');
+        localStorage.setItem(EAGLE_ANNOTATIONS_MIGRATED_KEY, '1');
       } catch (e) {
-        // 本地链接还在，下次载入题库时再搬。
+        // 本地注释还在，下次载入题库时再搬。
       }
     }
 
@@ -5508,6 +5571,8 @@
       const url = data && data.url !== undefined ? String(data.url).trim() : prev.url;
       const q = questionsData.find(x => String(x.id) === key);
       const serverBacked = isPublicationId(key);
+      const nameChanged = Boolean(data && data.name !== undefined) && name !== prev.name;
+      const noteChanged = Boolean(data && data.note !== undefined) && note !== prev.note;
       const localSavedUrl = map[key] && map[key].url !== undefined ? String(map[key].url) : '';
       // 题库题的链接以服务器为准，别让旧的本机值一直盖着它。
       // 只改名称/备注时保留本机原有的链接字段（如果还没迁移），不要把服务器链接抄回本机。
@@ -5528,6 +5593,12 @@
         if (changed || (!changed && localSavedUrl && !serverQuestionUrl(q))) {
           persistQuestionLinks(key, url);
         }
+      }
+      if (serverBacked && (nameChanged || noteChanged)) {
+        const changes = {};
+        if (nameChanged) changes.name = name;
+        if (noteChanged) changes.note = note;
+        persistQuestionAnnotations(key, changes);
       }
     }
 

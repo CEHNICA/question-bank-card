@@ -48,6 +48,8 @@ from .ingest import (
     show_wait,
 )
 from .library import (
+    cmd_annotate,
+    cmd_annotations,
     cmd_dedup,
     cmd_detail,
     cmd_drafts,
@@ -59,6 +61,8 @@ from .library import (
     cmd_tags,
     cmd_usage,
     cmd_variants,
+    show_annotate,
+    show_annotations,
     show_dedup,
     show_detail,
     show_drafts,
@@ -135,6 +139,8 @@ SHOWERS = {
     "stats": show_stats,
     "detail": show_detail,
     "links": show_links,
+    "annotate": show_annotate,
+    "annotations": show_annotations,
     "tags": show_tags,
     "usage": show_usage,
     "drafts": show_drafts,
@@ -428,6 +434,20 @@ def build_parser() -> argparse.ArgumentParser:
     links_p.add_argument("ref", nargs="+", help="Q-xxxxxxxx、UUID 或完整定位文本")
     links_p.add_argument("--link", action="append", help="参考链接，可写多次；URL，或 URL|说明|YYYY-MM-DD")
     links_p.add_argument("--clear", action="store_true", help="清空本题全部参考链接")
+    annotate_p = sub.add_parser("annotate", parents=[common], help="查看或设置已入库题的名称与备注（不改题面，不生成新版本）")
+    annotate_p.add_argument("ref", nargs="+", help="Q-xxxxxxxx、UUID 或完整定位文本")
+    annotate_p.add_argument("--name", help="题目名称（最多 80 字）")
+    annotate_p.add_argument("--note", help="备注（最多 4000 字）")
+    annotate_p.add_argument("--clear-name", action="store_true", help="清空题目名称")
+    annotate_p.add_argument("--clear-note", action="store_true", help="清空备注")
+    annotations_p = sub.add_parser("annotations", parents=[common], help="导出/导入题卡名称、备注与参考链接（轻量 JSON）")
+    annotations_sub = annotations_p.add_subparsers(dest="annotations_command", metavar="动作")
+    a_export = annotations_sub.add_parser("export", parents=[common], help="把注释导出成 JSON 文件")
+    a_export.add_argument("file", help="导出的 UTF-8 JSON 文件路径")
+    a_import = annotations_sub.add_parser("import", parents=[common], help="从 JSON 文件导入注释")
+    a_import.add_argument("file", help="要导入的 UTF-8 JSON 文件路径")
+    a_import.add_argument("--overwrite", action="store_true", help="覆盖已有名称/备注（默认只补空）")
+    a_import.add_argument("--dry-run", action="store_true", help="只预览会改哪些题，不写库")
     tags_p = sub.add_parser("tags", parents=[common], help="只读查看当前用户的知识点与方法标签目录")
     tags_p.add_argument("--kind", choices=["knowledge", "method"], help="筛选知识点或方法标签")
     usage_p = sub.add_parser("usage", parents=[common], help="只读查看近期组卷出题记录（防撞车）")
@@ -709,6 +729,8 @@ COMMANDS = {
     "locate": cmd_locate,
     "detail": cmd_detail,
     "links": cmd_links,
+    "annotate": cmd_annotate,
+    "annotations": cmd_annotations,
     "tags": cmd_tags,
     "usage": cmd_usage,
     "drafts": cmd_drafts,

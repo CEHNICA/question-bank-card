@@ -327,8 +327,7 @@ window.QBIntakeAgent = {
       }
     }
 
-    el("File").onchange = async () => {
-      const file = el("File").files[0];
+    async function upload(file) {
       if (!file) return;
       const turn = ++epoch;
       const form = new FormData();
@@ -353,6 +352,12 @@ window.QBIntakeAgent = {
         text("Hint", "请检查文件后重试。");
         fail(err);
       }
+    }
+
+    el("File").onchange = async () => {
+      const file = el("File").files[0];
+      if (!file) return;
+      await upload(file);
     };
 
     async function act(action) {
@@ -484,6 +489,16 @@ window.QBIntakeAgent = {
       dialog.close();
       await loadPapers();
       await selectPaper(target);
+    };
+
+    // 侧栏「上传资料」现在是统一入口：有文件就直接进录题助手，没有文件就
+    // 打开选择面板。普通上传仍可通过「普通上传」链接走老流程（Word、多张照片）。
+    window.QBIntakeAgent.open = open;
+    window.QBIntakeAgent.openFiles = async (files) => {
+      const file = files && files[0];
+      if (!file) return open(null);
+      await open(null);
+      await upload(file);
     };
   },
 };

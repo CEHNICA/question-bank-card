@@ -299,6 +299,9 @@ class Question(models.Model):
     # 参考讲解链接；属于题卡元数据，不进题面审批哈希。结构见 question_links.py。
     # null=True 只为兼容旧备份包直接插行：老库没有 links 列，导入后先读成空列表。
     links = models.JSONField(default=list, blank=True, null=True)
+    # 老师自己起的名称和备注；属于题卡注释，不进题面审批哈希，也不生成新版本。
+    display_name = models.CharField(max_length=80, blank=True, default="", null=True)
+    note = models.TextField(blank=True, default="", null=True)
     # 题型是人（或 AI 助手）选定的：重新识读不改它。调整原卷范围时清掉。
     type_locked = models.BooleanField(default=False)
     reread_requested = models.BooleanField(default=False)
@@ -430,6 +433,8 @@ class PublishedQuestion(models.Model):
     extras = models.JSONField(default=dict, blank=True)
     # 参考讲解链接；随题库快照和备份走，不改变题面版本。
     links = models.JSONField(default=list, blank=True, null=True)
+    display_name = models.CharField(max_length=80, blank=True, default="", null=True)
+    note = models.TextField(blank=True, default="", null=True)
     # “|集合间的基本关系|全称量词与存在量词|”：按知识点筛选用。
     tags_text = models.TextField(blank=True, default="")
     # Compare-and-swap revision for tag assignments only.

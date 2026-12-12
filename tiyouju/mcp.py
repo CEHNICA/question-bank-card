@@ -42,6 +42,8 @@ from .ingest import (
     wait_for,
 )
 from .library import (
+    cmd_annotate,
+    cmd_annotations,
     cmd_dedup,
     cmd_detail,
     cmd_drafts,
@@ -304,6 +306,37 @@ MCP_TOOLS = [
                 "clear_links": {"type": "boolean", "description": "清空本题全部参考链接"},
             },
             ["ref"],
+        ),
+    ),
+    (
+        "set_question_annotation",
+        "查看或设置已入库题的名称与备注。注释不改题面、不生成新版本；clear_name/clear_note 可清空。",
+        _schema(
+            {
+                "ref": {"type": "string", "description": "Q-xxxxxxxx 短码、UUID 或粘贴的位置文本"},
+                "name": {"type": "string", "description": "题目名称（最多 80 字）"},
+                "note": {"type": "string", "description": "备注（最多 4000 字）"},
+                "clear_name": {"type": "boolean", "description": "清空题目名称"},
+                "clear_note": {"type": "boolean", "description": "清空备注"},
+            },
+            ["ref"],
+        ),
+    ),
+    (
+        "export_question_annotations",
+        "把题卡名称、备注和参考链接导出成轻量 JSON 文件，不搬整库。",
+        _schema({"path": {"type": "string", "description": "导出的 JSON 文件路径"}}, ["path"]),
+    ),
+    (
+        "import_question_annotations",
+        "从轻量 JSON 文件导入题卡注释。默认只预览（dry_run=true），明确写 apply 时才落库；默认只补空，overwrite=true 才覆盖。",
+        _schema(
+            {
+                "path": {"type": "string", "description": "要导入的 JSON 文件路径"},
+                "overwrite": {"type": "boolean", "description": "覆盖已有名称/备注（默认只补空）"},
+                "dry_run": {"type": "boolean", "description": "只预览不写库，默认 true"},
+            },
+            ["path"],
         ),
     ),
     (
@@ -1024,6 +1057,39 @@ def mcp_call(client: Client, name: str, arguments: dict) -> tuple[dict | list, l
             ),
         )
         return result, []
+    if name == "set_question_annotation":
+        result = cmd_annotate(
+            client,
+            _ns(
+                ref=[str(a.get("ref") or "")],
+                name=a.get("name"),
+                note=a.get("note"),
+                clear_name=bool(a.get("clear_name")),
+                clear_note=bool(a.get("clear_note")),
+            ),
+        )
+        return result, []
+    if name == "export_question_annotations":
+        return (
+            cmd_annotations(
+                client,
+                _ns(annotations_command="export", file=str(a.get("path") or "")),
+            ),
+            [],
+        )
+    if name == "import_question_annotations":
+        return (
+            cmd_annotations(
+                client,
+                _ns(
+                    annotations_command="import",
+                    file=str(a.get("path") or ""),
+                    overwrite=bool(a.get("overwrite")),
+                    dry_run=True if a.get("dry_run") is None else bool(a.get("dry_run")),
+                ),
+            ),
+            [],
+        )
     if name == "list_tags":
         return cmd_tags(client, _ns(kind=a.get("kind"))), []
     if name == "scan_duplicates":

@@ -56,6 +56,7 @@ from . import (
     preferences,
     prose,
     qtypes,
+    question_annotations,
     question_layout,
     question_links,
     readers,
@@ -983,6 +984,8 @@ def question_json(
         else 0,
         "origin": question.origin,
         "links": question_links.normalize_links(question.links),
+        "display_name": str(question.display_name or ""),
+        "note": str(question.note or ""),
         "type_blocked": library.type_blocks_approval(question),
         "reads": {"a": _reading(question.read_a), "b": _reading(question.read_b), "c": _reading(question.read_c)},
         "doubt_recheck": doubt_recheck.latest_json(question),
@@ -4027,6 +4030,24 @@ def question_action(request, question_id, action: str):
             question.links = links
             question.save(update_fields=["links", "updated_at"])
             return JsonResponse({"question": question_json(question)})
+        if action == "annotations":
+            try:
+                name = (
+                    question_annotations.clean_name(payload.get("name"))
+                    if "name" in payload
+                    else str(question.display_name or "")
+                )
+                note = (
+                    question_annotations.clean_note(payload.get("note"))
+                    if "note" in payload
+                    else str(question.note or "")
+                )
+            except question_annotations.AnnotationError as error:
+                return _error(str(error))
+            question.display_name = name
+            question.note = note
+            question.save(update_fields=["display_name", "note", "updated_at"])
+            return JsonResponse({"question": question_json(question)})
         if action == "approve":
             if question.paper.status == Paper.Status.NEEDS_GROUPING:
                 return _error("请先确认资料结构或拆分任务，再标记题卡通过")
@@ -4934,6 +4955,227 @@ def library_links_migrate(request):
         else:
             skipped += 1
     return JsonResponse({"migrated": migrated, "skipped": skipped, "updated": updated, "known": sorted(known)})
+
+
+def _annotation_payload(publication) -> dict:
+    return {
+        **question_annotations.fields(publication),
+        "links": question_links.normalize_links(publication.links),
+    }
+
+
+def library_annotations(request, publication_id):
+    if request.method != "POST":
+        return HttpResponseNotAllowed(["POST"])
+    rejected = _guard(request)
+    if rejected:
+        return rejected
+    publication = get_object_or_404(PublishedQuestion, pk=publication_id)
+    payload = _body(request)
+    if payload is None:
+        return _error("请求内容不正确")
+    try:
+        name = (
+            question_annotations.clean_name(payload.get("name"))
+            if "name" in payload
+            else str(publication.display_name or "")
+        )
+        note = (
+            question_annotations.clean_note(payload.get("note"))
+            if "note" in payload
+            else str(publication.note or "")
+        )
+    except question_annotations.AnnotationError as error:
+        return _error(str(error))
+    publication.display_name = name
+    publication.note = note
+    publication.save(update_fields=["display_name", "note"])
+    if publication.question_id:
+        Question.objects.filter(pk=publication.question_id).update(display_name=name, note=note)
+    return JsonResponse(_annotation_payload(publication))
+
+
+def library_annotations_migrate(request):
+    """One-time import of browser-local names, notes and links into the library."""
+    if request.method != "POST":
+        return HttpResponseNotAllowed(["POST"])
+    rejected = _guard(request)
+    if rejected:
+        return rejected
+    payload = _body(request)
+    if payload is None:
+        return _error("请求内容不正确")
+    items = payload.get("items")
+    if not isinstance(items, list) or len(items) > 1000:
+        return _error("迁移清单格式不正确")
+    migrated = 0
+    skipped = 0
+    updated = {}
+    known = set()
+    for item in items:
+        if not isinstance(item, dict):
+            skipped += 1
+            continue
+        try:
+            publication_id = uuid.UUID(str(item.get("id") or ""))
+        except (TypeError, ValueError):
+            skipped += 1
+            continue
+        publication = PublishedQuestion.objects.filter(pk=publication_id).first()
+        if publication is None:
+            skipped += 1
+            continue
+        known.add(str(publication.id))
+        try:
+            incoming_name = question_annotations.clean_name(item.get("name")) if item.get("name") else ""
+            incoming_note = question_annotations.clean_note(item.get("note")) if item.get("note") else ""
+            new_links = question_links.normalize_links([item] if item.get("url") else [])
+        except (question_annotations.AnnotationError, question_links.LinkError):
+            skipped += 1
+            continue
+        existing = question_annotations.fields(publication)
+        # One-time browser migration fills empty fields only: a name another
+        # machine already saved is newer than this browser's copy.
+        question_annotations.merge(existing, {"name": incoming_name, "note": incoming_note})
+        links = question_links.normalize_links([*(publication.links or []), *new_links])
+        fields = []
+        if existing["name"] != str(publication.display_name or ""):
+            publication.display_name = existing["name"]
+            fields.append("display_name")
+        if existing["note"] != str(publication.note or ""):
+            publication.note = existing["note"]
+            fields.append("note")
+        if links != list(publication.links or []):
+            publication.links = links
+            fields.append("links")
+        if fields:
+            publication.save(update_fields=fields)
+            if publication.question_id:
+                Question.objects.filter(pk=publication.question_id).update(
+                    display_name=publication.display_name,
+                    note=publication.note,
+                    links=publication.links,
+                )
+            migrated += 1
+        else:
+            skipped += 1
+        updated[str(publication.id)] = _annotation_payload(publication)
+    return JsonResponse({"migrated": migrated, "skipped": skipped, "updated": updated, "known": sorted(known)})
+
+
+def library_annotations_export(request):
+    if request.method != "GET":
+        return HttpResponseNotAllowed(["GET"])
+    items = []
+    publications = PublishedQuestion.objects.filter(status=PublishedQuestion.Status.PUBLISHED).order_by(
+        "source_filename", "number", "id"
+    )
+    for publication in publications.iterator():
+        annotation = _annotation_payload(publication)
+        if not annotation["name"] and not annotation["note"] and not annotation["links"]:
+            continue
+        items.append(
+            {
+                "id": str(publication.id),
+                "short_id": library.short_id_for(publication.pk),
+                "source": str(publication.source_filename or ""),
+                "number": publication.number,
+                **annotation,
+            }
+        )
+    return JsonResponse(
+        {
+            "format": "tiyouju-question-annotations",
+            "version": 1,
+            "exported_at": timezone.now().isoformat(),
+            "items": items,
+        }
+    )
+
+
+def library_annotations_import(request):
+    if request.method != "POST":
+        return HttpResponseNotAllowed(["POST"])
+    rejected = _guard(request)
+    if rejected:
+        return rejected
+    payload = _body(request)
+    if payload is None:
+        return _error("请求内容不正确")
+    items = payload.get("items")
+    if not isinstance(items, list) or len(items) > 5000:
+        return _error("导入清单格式不正确")
+    overwrite = bool(payload.get("overwrite"))
+    dry_run = bool(payload.get("dry_run"))
+    updated = 0
+    skipped = 0
+    preview = []
+    for item in items:
+        if not isinstance(item, dict):
+            skipped += 1
+            continue
+        try:
+            publication_id = uuid.UUID(str(item.get("id") or ""))
+        except (TypeError, ValueError):
+            skipped += 1
+            continue
+        publication = PublishedQuestion.objects.filter(
+            pk=publication_id, status=PublishedQuestion.Status.PUBLISHED
+        ).first()
+        if publication is None:
+            skipped += 1
+            continue
+        try:
+            incoming = {
+                "name": question_annotations.clean_name(item.get("name")),
+                "note": question_annotations.clean_note(item.get("note")),
+            }
+            raw_links = item.get("links")
+            if not isinstance(raw_links, list):
+                raw_links = [item] if item.get("url") else []
+        except question_annotations.AnnotationError:
+            skipped += 1
+            continue
+        try:
+            new_links = question_links.normalize_links(raw_links)
+        except question_links.LinkError:
+            skipped += 1
+            continue
+        existing = question_annotations.fields(publication)
+        changed = question_annotations.merge(existing, incoming, overwrite=overwrite)
+        links = question_links.normalize_links([*(publication.links or []), *new_links])
+        if links != list(publication.links or []):
+            changed = True
+        if changed:
+            updated += 1
+            preview.append(
+                {
+                    "id": str(publication.id),
+                    "short_id": library.short_id_for(publication.pk),
+                    "name": existing["name"],
+                    "note": existing["note"],
+                    "links": links,
+                }
+            )
+            if not dry_run:
+                publication.display_name = existing["name"]
+                publication.note = existing["note"]
+                publication.links = links
+                publication.save(update_fields=["display_name", "note", "links"])
+                if publication.question_id:
+                    Question.objects.filter(pk=publication.question_id).update(
+                        display_name=existing["name"], note=existing["note"], links=links
+                    )
+        else:
+            skipped += 1
+    return JsonResponse(
+        {
+            "dry_run": dry_run,
+            "updated": updated,
+            "skipped": skipped,
+            "items": preview[:200],
+        }
+    )
 
 
 def library_figure(request, publication_id, name):

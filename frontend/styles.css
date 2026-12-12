@@ -3709,6 +3709,31 @@ kbd {
   font-weight: 500;
 }
 
+.side-classic-upload {
+  display: inline-block;
+  margin: 4px 2px 0;
+  padding: 0;
+  border: 0;
+  background: transparent;
+  color: #94a3b8;
+  font-size: 11px;
+  line-height: 1.6;
+  text-align: left;
+  cursor: pointer;
+  text-decoration: underline;
+  text-decoration-color: #e2e8f0;
+  text-underline-offset: 3px;
+}
+.side-classic-upload:hover {
+  color: #047857;
+  text-decoration-color: currentColor;
+}
+.side-classic-upload:focus-visible {
+  outline: 2px solid #059669;
+  outline-offset: 2px;
+  border-radius: 3px;
+}
+
 /* 挂载在对应试卷项下方的树形章节/小节目录 */
 .paper-item.has-chapters {
   padding-bottom: 4px;

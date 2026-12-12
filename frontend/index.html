@@ -306,20 +306,21 @@
         <span class="drop-icon" aria-hidden="true"><svg class="icon"><use href="#i-upload"/></svg></span>
         <span class="drop-text">
           <strong>上传资料</strong>
-          <span>拖拽文件或 Ctrl+V 粘贴截图</span>
+          <span>PDF / 图片 · 整卷核查</span>
         </span>
       </label>
+      <input id="classicFileInput" class="visually-hidden" type="file" accept=".pdf,.jpg,.jpeg,.png,.webp,.docx,.doc" multiple>
       <button id="sidePasteButton" class="side-paste-button" type="button"
               title="直接读取剪贴板里的截图并上传；也可以按 Ctrl+V 粘贴">
         <svg class="icon" aria-hidden="true"><use href="#i-clipboard"/></svg>
         <span>粘贴截图</span>
         <span class="side-paste-hint">Ctrl+V</span>
       </button>
-      <button id="intakeOpen" class="side-paste-button" type="button">
-        <svg class="icon" aria-hidden="true"><use href="#i-review"/></svg>
-        <span>录题助手</span><span class="side-paste-hint">整卷核查</span>
+      <button id="uploadClassic" class="side-classic-upload" type="button" title="用原来的上传流程处理 Word、多张照片或需要手动排序的资料">
+        普通上传（Word / 多张照片）
       </button>
-      <label id="uploadCutOnlyWrap" class="side-cut-only" hidden title="上传后只按题切出原图卡片，不自动转文字；省额度，可以直接原图入库，之后也可以再转文字">
+      <button id="intakeOpen" type="button" hidden aria-hidden="true" tabindex="-1"></button>
+      <label id="uploadCutOnlyWrap" class="side-cut-only" hidden title="普通上传时只按题切出原图卡片，不自动转文字；省额度，可以直接原图入库，之后也可以再转文字">
         <input id="uploadCutOnly" type="checkbox">
         <span>只切图，不转文字</span>
       </label>

@@ -331,6 +331,10 @@ def show_card(result: dict) -> str:
             continue
         extra = " · ".join(str(part) for part in (link.get("label"), link.get("published_at")) if part)
         lines.append(f"链接：{link['url']}" + (f"（{extra}）" if extra else ""))
+    if result.get("display_name"):
+        lines.append(f"名称：{result['display_name']}")
+    if result.get("note"):
+        lines.append(f"备注：{result['note']}")
     if result.get("body_mode") == "source_image":
         lines.append("题面：原卷图片题，按下列片段顺序核对；可以后补识读文字。")
     else:

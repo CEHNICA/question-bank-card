@@ -49,6 +49,8 @@ def cmd_library(client: Client, args) -> dict:
             "review": (item.get("review") or {}).get("source", "human"),
             "origin": item.get("origin") or "",
             "links": item.get("links") or [],
+            "display_name": item.get("display_name") or "",
+            "note": item.get("note") or "",
             "section": (item.get("content") or {}).get("section", ""),
             "stem": (item.get("content") or {}).get("stem", ""),
             "options": (item.get("content") or {}).get("options") or {},
@@ -160,6 +162,93 @@ def show_links(result: dict) -> str:
         extra = " · ".join(str(part) for part in (link.get("label"), link.get("published_at")) if part)
         lines.append(f"  {link['url']}" + (f"（{extra}）" if extra else ""))
     return "\n".join(lines)
+
+
+def cmd_annotate(client: Client, args) -> dict:
+    """查看或设置已入库题的名称和备注；它们只是题卡注释，不改题面版本。"""
+    raw_ref = " ".join(getattr(args, "ref", None) or []).strip()
+    if not raw_ref:
+        raise CliError("请给出题目编号（Q-xxxxxxxx）、UUID 或定位文本")
+    pub_id = resolve_publication_id(client, raw_ref)
+    clear_name = bool(getattr(args, "clear_name", False))
+    clear_note = bool(getattr(args, "clear_note", False))
+    if clear_name and getattr(args, "name", None) is not None:
+        raise CliError("--clear-name 和 --name 不能同时用")
+    if clear_note and getattr(args, "note", None) is not None:
+        raise CliError("--clear-note 和 --note 不能同时用")
+    body = {}
+    if clear_name:
+        body["name"] = ""
+    elif getattr(args, "name", None) is not None:
+        body["name"] = args.name
+    if clear_note:
+        body["note"] = ""
+    elif getattr(args, "note", None) is not None:
+        body["note"] = args.note
+    if not body:
+        detail = client.get(f"/api/library/{pub_id}")
+        pub = detail.get("publication") or {}
+        return {
+            "publication_id": pub_id,
+            "name": str(pub.get("display_name") or ""),
+            "note": str(pub.get("note") or ""),
+        }
+    payload = client.post(f"/api/library/{pub_id}/annotations", body)
+    return {
+        "publication_id": pub_id,
+        "name": str(payload.get("name") or ""),
+        "note": str(payload.get("note") or ""),
+    }
+
+
+def show_annotate(result: dict) -> str:
+    lines = []
+    if result.get("name"):
+        lines.append(f"名称：{result['name']}")
+    if result.get("note"):
+        lines.append(f"备注：{result['note']}")
+    if not lines:
+        return "这道题还没有名称或备注。"
+    return "\n".join(lines)
+
+
+def cmd_annotations(client: Client, args) -> dict:
+    """导出/导入题卡的名称、备注与参考链接（轻量 JSON，不搬整库）。"""
+    action = str(getattr(args, "annotations_command", "") or "")
+    if action == "export":
+        payload = client.get("/api/library/annotations/export")
+        target = Path(str(args.file)).expanduser()
+        target.parent.mkdir(parents=True, exist_ok=True)
+        target.write_text(json.dumps(payload, ensure_ascii=False, indent=2), encoding="utf-8")
+        return {"file": str(target.resolve()), "count": len(payload.get("items") or [])}
+    if action == "import":
+        source = Path(str(args.file)).expanduser()
+        try:
+            payload = json.loads(source.read_text(encoding="utf-8"))
+        except OSError as error:
+            raise CliError(f"读不了这个注释文件：{error}") from None
+        except ValueError:
+            raise CliError("注释文件不是有效的 JSON") from None
+        items = payload.get("items") if isinstance(payload, dict) else payload
+        if not isinstance(items, list):
+            raise CliError("注释文件里没有 items 列表")
+        result = client.post(
+            "/api/library/annotations/import",
+            {
+                "items": items,
+                "overwrite": bool(getattr(args, "overwrite", False)),
+                "dry_run": bool(getattr(args, "dry_run", False)),
+            },
+        )
+        return {**result, "file": str(source.resolve())}
+    raise CliError("请用 annotations export <文件> 或 annotations import <文件>")
+
+
+def show_annotations(result: dict) -> str:
+    if "count" in result:
+        return f"已导出 {result['count']} 道题的注释：{result['file']}"
+    prefix = "预览（未写入）" if result.get("dry_run") else "已导入"
+    return f"{prefix}：会更新 {result.get('updated', 0)} 道题，跳过 {result.get('skipped', 0)} 道。"
 
 
 def cmd_locate(client: Client, args) -> dict:
@@ -384,6 +473,10 @@ def show_detail(result: dict) -> str:
     tags = [t.get("name") for t in (pub.get("tags") or []) if isinstance(t, dict) and t.get("name")]
     if tags:
         lines.append(f"已贴标签：{'、'.join(tags)}")
+    if pub.get("display_name"):
+        lines.append(f"名称：{pub['display_name']}")
+    if pub.get("note"):
+        lines.append(f"备注：{pub['note']}")
     for link in pub.get("links") or []:
         if not isinstance(link, dict) or not link.get("url"):
             continue

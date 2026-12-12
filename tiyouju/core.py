@@ -338,6 +338,8 @@ def card_summary(question: dict) -> dict:
         "text_source": question.get("text_source") or "",
         "stem": question.get("stem") or "",
         "links": question.get("links") or [],
+        "display_name": question.get("display_name") or "",
+        "note": question.get("note") or "",
         "body_mode": question.get("body_mode", "text"),
         "processing_mode": question.get("processing_mode", "auto"),
         "question_images": question.get("question_images") or [],

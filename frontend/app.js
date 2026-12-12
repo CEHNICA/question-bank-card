@@ -11451,6 +11451,27 @@ if (typeof window !== "undefined" && typeof document !== "undefined") {
     return data.paper;
   }
 
+  const AGENT_FILE_RE = /\.(pdf|jpe?g|png|webp)$/i;
+  const AGENT_MIME_RE = /^(application\/pdf|image\/(jpeg|png|webp))$/i;
+
+  function intakeAgentReady() {
+    return Boolean(window.QBIntakeAgent && typeof window.QBIntakeAgent.open === "function"
+      && typeof window.QBIntakeAgent.openFiles === "function");
+  }
+
+  function canUseIntakeAgent(files) {
+    const list = Array.from(files || []);
+    if (!intakeAgentReady() || list.length !== 1) return false;
+    const file = list[0];
+    return AGENT_FILE_RE.test(String(file.name || "")) || AGENT_MIME_RE.test(String(file.type || ""));
+  }
+
+  function openIntakeAgent(files) {
+    if (!canUseIntakeAgent(files)) return false;
+    void window.QBIntakeAgent.openFiles(files);
+    return true;
+  }
+
   async function handleFiles(fileList, { direct = false } = {}) {
     const routed = QBUpload.routeFiles(fileList);
     if (!routed.files.length) return;
@@ -11744,15 +11765,39 @@ if (typeof window !== "undefined" && typeof document !== "undefined") {
   });
 
   $("fileInput").addEventListener("change", (event) => {
-    handleFiles(event.target.files);
+    const files = Array.from(event.target.files || []);
     event.target.value = "";
+    if (openIntakeAgent(files)) return;
+    handleFiles(files);
+  });
+  $("classicFileInput")?.addEventListener("change", (event) => {
+    const files = Array.from(event.target.files || []);
+    event.target.value = "";
+    handleFiles(files);
+  });
+  $("uploadClassic")?.addEventListener("click", () => {
+    if ($("fileInput").disabled) {
+      toast(state.status?.ready_reason || "当前暂不能上传资料", "error");
+      return;
+    }
+    $("classicFileInput")?.click();
   });
   const zone = $("dropZone");
+  zone.addEventListener("click", (event) => {
+    if (event.target.closest?.("#fileInput") || !intakeAgentReady()) return;
+    event.preventDefault();
+    if ($("fileInput").disabled) {
+      toast(state.status?.ready_reason || "当前暂不能上传资料", "error");
+      return;
+    }
+    void window.QBIntakeAgent.open(null);
+  });
   ["dragenter", "dragover"].forEach((name) => zone.addEventListener(name, (event) => { event.preventDefault(); zone.classList.add("over"); }));
   ["dragleave", "drop"].forEach((name) => zone.addEventListener(name, () => zone.classList.remove("over")));
   zone.addEventListener("drop", (event) => {
     event.preventDefault();
-    handleFiles(event.dataTransfer.files);
+    const files = Array.from(event.dataTransfer.files || []);
+    if (!openIntakeAgent(files)) handleFiles(files);
   });
   // Files dropped anywhere in the window are uploaded, not only on the small
   // box in the sidebar; an overlay says so while they are dragged over.
@@ -11781,7 +11826,8 @@ if (typeof window !== "undefined" && typeof document !== "undefined") {
     if (event.target.closest?.("#dropZone")) return;
     event.preventDefault();
     if (!carriesFiles(event) || anyDialogOpen()) return;
-    handleFiles(event.dataTransfer.files);
+    const files = Array.from(event.dataTransfer.files || []);
+    if (!openIntakeAgent(files)) handleFiles(files);
   });
 
   let clipboardPasteReading = false;
