@@ -160,7 +160,10 @@ class El {
   const ds0 = findRow("deepseek", 0);
   assert.equal(m0.children[1].textContent, "****************");
   assert.equal(ds0.children[1].textContent, "****************");
-  assert.equal(calls.length, 1, "only initial config load fired");
+  // 初始配置加载 + 录题推理配置读取各一次；绝不能有 reveal 请求
+  assert.equal(calls.length, 2, "only initial config load + intake config fired");
+  assert.equal(calls[1].url, "/api/intake-agent/config");
+  assert.equal(calls.some((call) => call.url.includes("/key/reveal")), false);
 
   const flush = async () => { for (let i = 0; i < 8; i += 1) await Promise.resolve(); };
 

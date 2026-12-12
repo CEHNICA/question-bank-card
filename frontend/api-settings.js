@@ -807,6 +807,151 @@
     return section;
   }
 
+  function buildIntakeSection(refs) {
+    const section = createEl("section", "credential-service api-unified-section api-intake-card");
+    section.setAttribute("aria-labelledby", "apiIntakeTitle");
+    const heading = createEl("div", "credential-service-head");
+    const title = createEl("h3", "", "录题推理引擎");
+    title.id = "apiIntakeTitle";
+    const badge = createEl("span", "api-state", "正在查看…");
+    badge.id = "intakeEngineBadge";
+    heading.append(title, badge);
+    section.append(heading,
+      createEl("p", "credential-purpose", "录题助手整卷录入时用的推理模型，与读题、答题分开配置；密钥在下方统一填写，同一家服务共用。"));
+
+    const engineRow = createEl("label", "model-id-field");
+    engineRow.append(createEl("span", "", "推理引擎"));
+    const select = createEl("select");
+    select.id = "intakeEngineSelect";
+    engineRow.append(select);
+
+    const modelRow = createEl("label", "model-id-field");
+    modelRow.append(createEl("span", "", "模型"));
+    const datalist = createEl("datalist");
+    datalist.id = "intakeModelList";
+    const modelInput = createEl("input");
+    modelInput.id = "intakeModelInput";
+    modelInput.setAttribute("list", "intakeModelList");
+    modelInput.setAttribute("autocomplete", "off");
+    modelRow.append(modelInput, datalist);
+
+    const testBtn = createEl("button", "button small", "保存并测试");
+    testBtn.type = "button";
+    testBtn.id = "intakeEngineTest";
+    const status = createEl("span", "settings-save-result", "");
+    status.id = "intakeEngineStatus";
+    status.setAttribute("role", "status");
+    const actions = createEl("div", "credential-actions");
+    actions.append(testBtn, status);
+
+    section.append(engineRow, modelRow, actions);
+    refs.intake = { select, modelInput, datalist, testBtn, badge, status };
+
+    select.addEventListener("change", () => {
+      const entry = (state.intakeEngines || []).find((item) => item.provider === select.value);
+      if (entry) modelInput.value = entry.default_model || "";
+      fillIntakeModelList(select.value);
+      updateIntakeStatus();
+    });
+    testBtn.addEventListener("click", () => { void testIntakeEngine(); });
+    if (state.intakeConfig && state.intakeEngines) fillIntakeSection(refs.intake);
+    else void loadIntakeConfig();
+    return section;
+  }
+
+  function fillIntakeModelList(provider, refs = state.dom?.intake) {
+    if (!refs) return;
+    const models = state.intakeModels?.[provider] || [];
+    refs.datalist.replaceChildren(...models.map((name) => {
+      const option = createEl("option");
+      option.value = name;
+      return option;
+    }));
+  }
+
+  function fillIntakeSection(refs = state.dom?.intake) {
+    if (!refs || !state.intakeConfig) return;
+    refs.select.replaceChildren(...(state.intakeEngines || []).map((engine) => {
+      const option = createEl("option");
+      option.value = engine.provider;
+      option.textContent = engine.label + (engine.available || engine.provider === state.intakeConfig.provider ? "" : "（缺少 Key）");
+      return option;
+    }));
+    refs.select.value = state.intakeConfig.provider;
+    refs.modelInput.value = state.intakeConfig.model || "";
+    fillIntakeModelList(state.intakeConfig.provider, refs);
+    updateIntakeStatus(refs);
+  }
+
+  function updateIntakeStatus(refs = state.dom?.intake, message = "", tone = "") {
+    if (!refs) return;
+    const config = state.intakeConfig;
+    if (message) {
+      refs.status.textContent = message;
+      refs.status.className = `settings-save-result ${tone}`;
+    } else if (!config) {
+      refs.status.textContent = "";
+    } else if (!config.key_configured) {
+      refs.status.textContent = "这个引擎还没有可用的 Key，请在下方填写。";
+      refs.status.className = "settings-save-result is-error";
+    } else if (!config.ready) {
+      refs.status.textContent = "模型已填写，尚未测试。点「保存并测试」。";
+      refs.status.className = "settings-save-result";
+    } else {
+      refs.status.textContent = `已测试 · ${config.resolved_model || config.model}`;
+      refs.status.className = "settings-save-result is-ok";
+    }
+    if (refs.badge) {
+      refs.badge.textContent = !config ? "正在查看…" : config.ready ? "已测试" : config.key_configured ? "未测试" : "缺 Key";
+      refs.badge.className = `api-state ${config?.ready ? "is-ok" : config && !config.key_configured ? "is-error" : ""}`.trim();
+    }
+  }
+
+  async function loadIntakeConfig() {
+    if (state.intakeConfig && state.intakeEngines) {
+      fillIntakeSection(state.dom?.intake);
+      return;
+    }
+    try {
+      const payload = await requestJson("/api/intake-agent/config");
+      state.intakeConfig = payload.config || null;
+      state.intakeEngines = payload.engines || [];
+      state.intakeModels = payload.models || {};
+      fillIntakeSection(state.dom?.intake);
+    } catch (error) {
+      updateIntakeStatus(state.dom?.intake, error.message || "读取录题推理配置失败", "is-error");
+    }
+  }
+
+  async function testIntakeEngine() {
+    const refs = state.dom?.intake;
+    if (!refs || isMutating()) return;
+    state.testingTarget = "intake";
+    refs.testBtn.disabled = true;
+    refs.select.disabled = true;
+    refs.modelInput.disabled = true;
+    updateIntakeStatus(refs, "正在测试连接…");
+    try {
+      const payload = await requestJson("/api/intake-agent/config", {
+        method: "POST",
+        body: { action: "test", provider: refs.select.value, model: refs.modelInput.value.trim() },
+        timeoutMs: 120000,
+      });
+      state.intakeConfig = payload.config || null;
+      state.intakeEngines = payload.engines || state.intakeEngines;
+      state.intakeModels = payload.models || state.intakeModels;
+      fillIntakeSection(refs);
+      showToast("录题推理模型已测试通过");
+    } catch (error) {
+      updateIntakeStatus(refs, error.message || "测试失败", "is-error");
+    } finally {
+      state.testingTarget = "";
+      refs.testBtn.disabled = false;
+      refs.select.disabled = false;
+      refs.modelInput.disabled = false;
+    }
+  }
+
   function buildCredentialsSection(data, draft, refs) {
     const section = createEl("section", "credential-service api-unified-section api-extra-services");
     section.id = "apiSettingsCredentialPanel";
@@ -1269,7 +1414,7 @@
     body.append(intro);
     const mineru = state.serverData.catalog?.services?.find((spec) => spec.key === "mineru");
     if (mineru) body.append(buildMineruSection(mineru, state.draft, refs));
-    body.append(main, buildCredentialsSection(state.serverData, state.draft, refs));
+    body.append(main, buildIntakeSection(refs), buildCredentialsSection(state.serverData, state.draft, refs));
 
     const footer = createEl("footer", "credential-actions");
     const statusMsg = createEl("span", `settings-save-result ${state.lastStatusTone || ""}`, state.lastStatusMessage || "");

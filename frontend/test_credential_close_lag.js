@@ -75,6 +75,10 @@ const sample = {
     fetch: async (url, opts = {}) => {
       requests.push({ url, method: opts.method || "GET" });
       if (opts.method === "POST") return postGate.promise;
+      if (url === "/api/intake-agent/config") {
+        const intake = { config: { provider: "minimax", model: "MiniMax-M3", ready: true, key_configured: true }, engines: [], models: {} };
+        return { ok: true, status: 200, text: async () => JSON.stringify(intake) };
+      }
       return { ok: true, status: 200, text: async () => JSON.stringify(sample) };
     },
   };
