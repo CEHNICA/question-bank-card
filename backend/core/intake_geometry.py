@@ -116,6 +116,54 @@ def _text_edges(ink, box, card, bounds):
     return (max(left, min(x0, x)), max(top, start), min(right, max(x1, r)), min(bottom, end)), h
 
 
+def _snap_figure(ink, box):
+    """Snap one predicted figure box to the ink cluster it was aiming at.
+
+    Figures arrive as model estimates from a downscaled overview, so they are
+    routinely off by a few percent while the transcription (read from the full
+    page) stays correct.  Projection bands find the drawing's own ink extent;
+    anything ambiguous (merged into a text block, barely overlapping the
+    prediction) keeps the predicted box untouched.
+    """
+    x, y, r, b = box
+    width, height = r - x, b - y
+    if width < 8 or height < 8:
+        return box
+    unit = max(1, round(max(ink.size) / 1000))
+    padx = max(round(width * 0.35), 12 * unit)
+    pady = max(round(height * 0.35), 12 * unit)
+    x0, y0 = max(0, x - padx), max(0, y - pady)
+    x1, y1 = min(ink.width, r + padx), min(ink.height, b + pady)
+    window = ink.crop((x0, y0, x1, y1))
+    gap = max(3, 4 * unit)
+    rows = _bands(_rows(window), 1, y0, gap)
+    cy = (y + b) // 2
+    band = next((candidate for candidate in rows if candidate[0] <= cy < candidate[1]), None)
+    if band is None:
+        band = next((candidate for candidate in rows if candidate[0] < b and candidate[1] > y), None)
+    if band is None or band[1] - band[0] > max(3 * height, height + 40 * unit):
+        return box
+    columns_src = window.crop((0, band[0] - y0, window.width, band[1] - y0))
+    columns = _bands(_rows(columns_src.transpose(Image.Transpose.TRANSPOSE)), 1, x0, gap)
+    cx = (x + r) // 2
+    cband = next((candidate for candidate in columns if candidate[0] <= cx < candidate[1]), None)
+    if cband is None:
+        cband = next((candidate for candidate in columns if candidate[0] < r and candidate[1] > x), None)
+    if cband is None or cband[1] - cband[0] > max(3 * width, width + 40 * unit):
+        return box
+    snapped = (
+        max(0, cband[0] - unit),
+        max(0, band[0] - unit),
+        min(ink.width, cband[1] + unit),
+        min(ink.height, band[1] + unit),
+    )
+    overlap_x = max(0, min(r, snapped[2]) - max(x, snapped[0]))
+    overlap_y = max(0, min(b, snapped[3]) - max(y, snapped[1]))
+    if overlap_x < 0.3 * width or overlap_y < 0.3 * height:
+        return box
+    return snapped
+
+
 def _overlap(a, b):
     return max(0, min(a[2], b[2]) - max(a[0], b[0]))
 
@@ -176,6 +224,11 @@ def refine_page(image: Image.Image, cards: list[dict], page_idx: int, *, bounds=
             if fig["page_idx"] != page_idx:
                 continue
             fx, fy, fr, fb = to_pixels(fig["bbox"], image.size)
+            snapped = _snap_figure(ink, (fx, fy, fr, fb))
+            if snapped != (fx, fy, fr, fb):
+                fig["bbox"] = [round(v * 1000 / image.size[i % 2], 1) for i, v in enumerate(snapped)]
+                notes.append(f"第 {page_idx + 1} 页第 {card['number']} 题的配图框已按原图墨迹校正，请核对。")
+                fx, fy, fr, fb = snapped
             if box[0] <= (fx + fr) / 2 <= box[2] and box[1] <= (fy + fb) / 2 <= box[3]:
                 new[:] = min(new[0], fx), min(new[1], fy), max(new[2], fr), max(new[3], fb)
         result = [round(v * 1000 / image.size[i % 2], 1) for i, v in enumerate(new)]
