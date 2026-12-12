@@ -119,10 +119,7 @@ class QuestionLinksTests(TestCase):
         publication, created = library.publish(question)
         self.assertTrue(created)
         publication.refresh_from_db()
-        self.assertEqual(
-            publication.links,
-            [{"url": "https://example.com/one", "label": "", "published_at": ""}],
-        )
+        self.assertEqual(publication.links, [{"url": "https://example.com/one", "label": "", "published_at": ""}])
         self.assertEqual(library.publication_json(publication)["links"], publication.links)
 
         question.links = ["https://example.com/two"]

@@ -13,7 +13,9 @@ from .models import Paper, PublishedQuestion, Question, QuestionGroup
 
 class AnnotationRulesTests(SimpleTestCase):
     def test_name_and_note_are_trimmed_and_limited(self):
-        self.assertEqual(question_annotations.normalize("  好题  ", "  先看条件  "), {"name": "好题", "note": "先看条件"})
+        self.assertEqual(
+            question_annotations.normalize("  好题  ", "  先看条件  "), {"name": "好题", "note": "先看条件"}
+        )
         with self.assertRaises(question_annotations.AnnotationError):
             question_annotations.clean_name("x" * (question_annotations.MAX_NAME + 1))
         with self.assertRaises(question_annotations.AnnotationError):

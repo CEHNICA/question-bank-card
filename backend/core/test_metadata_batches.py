@@ -116,8 +116,7 @@ class MetadataBatchTests(TestCase):
         pub.refresh_from_db()
         self.assertEqual(question.group_id, self.group_b.pk)
         self.assertEqual(
-            pub.content["source_group"],
-            {"id": self.group_b.pk, "title": self.group_b.display_title(), "sequence": 1},
+            pub.content["source_group"], {"id": self.group_b.pk, "title": self.group_b.display_title(), "sequence": 1}
         )
 
         created = library.regroup_published([pub], group_title="填空", agent="测试助手")

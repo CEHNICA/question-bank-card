@@ -4,30 +4,23 @@ from django.db import migrations, models
 
 
 class Migration(migrations.Migration):
-
-    dependencies = [
-        ('core', '0041_intake_agent'),
-    ]
+    dependencies = [("core", "0041_intake_agent")]
 
     operations = [
         migrations.AddField(
-            model_name='publishedquestion',
-            name='display_name',
-            field=models.CharField(blank=True, default='', max_length=80, null=True),
+            model_name="publishedquestion",
+            name="display_name",
+            field=models.CharField(blank=True, default="", max_length=80, null=True),
         ),
         migrations.AddField(
-            model_name='publishedquestion',
-            name='note',
-            field=models.TextField(blank=True, default='', null=True),
+            model_name="publishedquestion", name="note", field=models.TextField(blank=True, default="", null=True)
         ),
         migrations.AddField(
-            model_name='question',
-            name='display_name',
-            field=models.CharField(blank=True, default='', max_length=80, null=True),
+            model_name="question",
+            name="display_name",
+            field=models.CharField(blank=True, default="", max_length=80, null=True),
         ),
         migrations.AddField(
-            model_name='question',
-            name='note',
-            field=models.TextField(blank=True, default='', null=True),
+            model_name="question", name="note", field=models.TextField(blank=True, default="", null=True)
         ),
     ]

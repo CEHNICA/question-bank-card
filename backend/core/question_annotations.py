@@ -35,10 +35,7 @@ def normalize(name=None, note=None) -> dict:
 
 def fields(obj) -> dict:
     """Read annotations from a Question or PublishedQuestion without raising."""
-    return {
-        "name": str(getattr(obj, "display_name", None) or ""),
-        "note": str(getattr(obj, "note", None) or ""),
-    }
+    return {"name": str(getattr(obj, "display_name", None) or ""), "note": str(getattr(obj, "note", None) or "")}
 
 
 def merge(existing: dict, incoming: dict, *, overwrite: bool = False) -> bool:

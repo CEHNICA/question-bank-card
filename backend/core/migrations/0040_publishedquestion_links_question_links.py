@@ -4,20 +4,13 @@ from django.db import migrations, models
 
 
 class Migration(migrations.Migration):
-
-    dependencies = [
-        ('core', '0039_doubt_recheck'),
-    ]
+    dependencies = [("core", "0039_doubt_recheck")]
 
     operations = [
         migrations.AddField(
-            model_name='publishedquestion',
-            name='links',
-            field=models.JSONField(blank=True, default=list, null=True),
+            model_name="publishedquestion", name="links", field=models.JSONField(blank=True, default=list, null=True)
         ),
         migrations.AddField(
-            model_name='question',
-            name='links',
-            field=models.JSONField(blank=True, default=list, null=True),
+            model_name="question", name="links", field=models.JSONField(blank=True, default=list, null=True)
         ),
     ]

@@ -53,8 +53,7 @@ def link_timestamps(raw: dict) -> dict:
     """Normalized ``t`` / ``t_end`` keys for one link object (omitted when absent)."""
     start = _seconds(raw, "时间戳")
     end = _seconds(
-        {"t": raw.get("t_end", raw.get("end", raw.get("end_sec")))} if isinstance(raw, dict) else None,
-        "结束时间戳",
+        {"t": raw.get("t_end", raw.get("end", raw.get("end_sec")))} if isinstance(raw, dict) else None, "结束时间戳"
     )
     if end is not None and start is None:
         raise LinkError("结束时间戳需要先给开始时间戳。")

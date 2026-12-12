@@ -4987,10 +4987,7 @@ def library_links_migrate(request):
 
 
 def _annotation_payload(publication) -> dict:
-    return {
-        **question_annotations.fields(publication),
-        "links": question_links.normalize_links(publication.links),
-    }
+    return {**question_annotations.fields(publication), "links": question_links.normalize_links(publication.links)}
 
 
 def library_annotations(request, publication_id):
@@ -5010,9 +5007,7 @@ def library_annotations(request, publication_id):
             else str(publication.display_name or "")
         )
         note = (
-            question_annotations.clean_note(payload.get("note"))
-            if "note" in payload
-            else str(publication.note or "")
+            question_annotations.clean_note(payload.get("note")) if "note" in payload else str(publication.note or "")
         )
     except question_annotations.AnnotationError as error:
         return _error(str(error))
@@ -5081,9 +5076,7 @@ def library_annotations_migrate(request):
             publication.save(update_fields=fields)
             if publication.question_id:
                 Question.objects.filter(pk=publication.question_id).update(
-                    display_name=publication.display_name,
-                    note=publication.note,
-                    links=publication.links,
+                    display_name=publication.display_name, note=publication.note, links=publication.links
                 )
             migrated += 1
         else:
@@ -5197,14 +5190,7 @@ def library_annotations_import(request):
                     )
         else:
             skipped += 1
-    return JsonResponse(
-        {
-            "dry_run": dry_run,
-            "updated": updated,
-            "skipped": skipped,
-            "items": preview[:200],
-        }
-    )
+    return JsonResponse({"dry_run": dry_run, "updated": updated, "skipped": skipped, "items": preview[:200]})
 
 
 def _resolve_published_ids(values) -> list:
@@ -5265,22 +5251,15 @@ def library_clear_ai_answers(request):
         return _error(str(error))
     targets = [pub for pub in publications if library._has_ai_answer(pub)]
     preview = [
-        {"id": str(pub.id), "short_id": library.short_id_for(pub.pk), "number": pub.number}
-        for pub in targets[:200]
+        {"id": str(pub.id), "short_id": library.short_id_for(pub.pk), "number": pub.number} for pub in targets[:200]
     ]
     if dry_run:
         return JsonResponse({"dry_run": True, "count": len(targets), "items": preview})
-    scope = {
-        key: payload.get(key)
-        for key in ("paper", "group_id", "all")
-        if payload.get(key) not in (None, "", False)
-    }
+    scope = {key: payload.get(key) for key in ("paper", "group_id", "all") if payload.get(key) not in (None, "", False)}
     if payload.get("ids"):
         scope["ids"] = [str(item) for item in payload["ids"]]
     batch = library.clear_published_ai_answers(targets, agent=str(payload.get("agent") or ""), scope=scope)
-    return JsonResponse(
-        {"dry_run": False, "count": len(batch.items), "batch_id": str(batch.id), "items": preview}
-    )
+    return JsonResponse({"dry_run": False, "count": len(batch.items), "batch_id": str(batch.id), "items": preview})
 
 
 def library_regroup(request):
@@ -5308,9 +5287,7 @@ def library_regroup(request):
         resolved = _resolve_published_ids(ids)
     except ValueError as error:
         return _error(str(error))
-    publications = list(
-        PublishedQuestion.objects.filter(pk__in=resolved, status=PublishedQuestion.Status.PUBLISHED)
-    )
+    publications = list(PublishedQuestion.objects.filter(pk__in=resolved, status=PublishedQuestion.Status.PUBLISHED))
     if len(publications) != len(set(resolved)):
         return _error("有题目不是已入库版本或找不到。")
     if dry_run:

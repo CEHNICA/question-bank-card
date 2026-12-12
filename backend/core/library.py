@@ -1636,10 +1636,7 @@ def clear_published_ai_answers(publications, *, agent: str = "", scope: dict | N
             pub.extras = extras
             pub.save(update_fields=["extras"])
     batch = MetadataUndoBatch.objects.create(
-        kind=MetadataUndoBatch.Kind.CLEAR_AI_ANSWER,
-        agent=agent_name(agent),
-        scope=scope or {},
-        items=items,
+        kind=MetadataUndoBatch.Kind.CLEAR_AI_ANSWER, agent=agent_name(agent), scope=scope or {}, items=items
     )
     return batch
 
@@ -1651,11 +1648,7 @@ def _group_payload(group: QuestionGroup | None) -> dict | None:
 
 
 def regroup_published(
-    publications,
-    *,
-    group_id: int | None = None,
-    group_title: str | None = None,
-    agent: str = "",
+    publications, *, group_id: int | None = None, group_title: str | None = None, agent: str = ""
 ) -> MetadataUndoBatch:
     """Move published questions to another source group, as one undoable batch.
 
@@ -1694,7 +1687,13 @@ def regroup_published(
             for paper_id in sorted({pub.paper_id for pub in locked}):
                 group = QuestionGroup.objects.filter(paper_id=paper_id, title=title).order_by("sequence", "id").first()
                 if group is None:
-                    sequence = (QuestionGroup.objects.filter(paper_id=paper_id).order_by("-sequence").values_list("sequence", flat=True).first() or 0) + 1
+                    sequence = (
+                        QuestionGroup.objects.filter(paper_id=paper_id)
+                        .order_by("-sequence")
+                        .values_list("sequence", flat=True)
+                        .first()
+                        or 0
+                    ) + 1
                     group = QuestionGroup.objects.create(paper_id=paper_id, title=title, sequence=sequence)
                 target_by_paper[paper_id] = group
         questions_by_id = {
