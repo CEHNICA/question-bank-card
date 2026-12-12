@@ -297,7 +297,7 @@ window.QBIntakeAgent = {
       clearTimeout(timer);
       for (const key of ["Pick", "Paper", "Error", "Setup", "Pause", "Stop", "Start", "Review", "EngineFields"])
         show(key, false);
-      el("Mineru").checked = false;
+      el("Mineru").checked = true;
       budget.value = "";
       el("Findings").open = false;
       el("File").value = "";

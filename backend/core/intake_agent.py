@@ -427,6 +427,51 @@ def reason_page(
     return page, notes
 
 
+def _align_figures_to_blocks(paper, cards) -> list[str]:
+    """Snap model-estimated figure boxes to MinerU image blocks when present.
+
+    MinerU's layout boxes come from a dedicated detection model (and from the
+    PDF layer for born-digital files), so they are tighter than a vision
+    model's coordinate guesses.  Only confident matches snap: the predicted
+    centre inside the block (expanded 20%) or a substantial area overlap.
+    """
+    blocks = [
+        block
+        for block in paper.blocks.filter(type__in=segment.FIGURE_TYPES).order_by("seq")
+        if isinstance(block.bbox, list) and len(block.bbox) == 4
+    ]
+    if not blocks:
+        return []
+    by_page: dict[int, list] = {}
+    for block in blocks:
+        by_page.setdefault(block.page_idx, []).append([float(v) for v in block.bbox])
+    notes = []
+    for card in cards:
+        for fig in card.get("figures", []) or []:
+            pred = fig.get("bbox")
+            if not (isinstance(pred, list) and len(pred) == 4):
+                continue
+            px0, py0, px1, py1 = (float(v) for v in pred)
+            parea = max(1.0, (px1 - px0) * (py1 - py0))
+            pcx, pcy = (px0 + px1) / 2, (py0 + py1) / 2
+            best = None
+            best_score = 0.0
+            for bx0, by0, bx1, by1 in by_page.get(fig.get("page_idx"), []):
+                inter = max(0.0, min(px1, bx1) - max(px0, bx0)) * max(0.0, min(py1, by1) - max(py0, by0))
+                overlap = inter / min(parea, max(1.0, (bx1 - bx0) * (by1 - by0)))
+                pad_x = 0.2 * (bx1 - bx0)
+                pad_y = 0.2 * (by1 - by0)
+                centre_in = bx0 - pad_x <= pcx <= bx1 + pad_x and by0 - pad_y <= pcy <= by1 + pad_y
+                if centre_in or overlap >= 0.35:
+                    score = overlap + (0.5 if centre_in else 0.0)
+                    if score > best_score:
+                        best, best_score = [bx0, by0, bx1, by1], score
+            if best is not None:
+                fig["bbox"] = [round(float(v), 1) for v in best]
+                notes.append(f"第 {card.get('number')} 题配图框已对齐 MinerU 图片块，请核对。")
+    return notes
+
+
 @transaction.atomic
 def finish(job, cards, report):
     update(job, message="检查全卷并生成待核对题卡")
@@ -438,6 +483,9 @@ def finish(job, cards, report):
         raise Invalid("没有找到可录入的题目，或题量超过 500 道。请检查原页或拆分资料。")
     if paper.questions.exists():
         report.setdefault("notes", []).append("录题期间已新增题卡，本次为追加生成，请核对是否重复。")
+    aligned = _align_figures_to_blocks(paper, cards)
+    if aligned:
+        report.setdefault("notes", []).extend(aligned)
     if job.mode == "ai":
         config = settings_info()
         if not config["ready"] or job.provider_token != config["token"]:

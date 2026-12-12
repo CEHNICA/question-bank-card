@@ -8,7 +8,7 @@ from django.test import TestCase
 from PIL import Image
 
 from . import intake_agent as agent, intake_panels as panels
-from .models import Paper, PublishedQuestion, Question
+from .models import Block, Paper, PublishedQuestion, Question
 from .test_agent_cutting import _make_pdf_bytes
 
 
@@ -170,6 +170,22 @@ class IntakeAgentTests(TestCase):
         intake = detail.json()["paper"]["intake"]
         self.assertEqual(intake["state"], "done")
         self.assertEqual(intake["run"], status["run"])
+
+    def test_figures_align_to_mineru_image_blocks(self):
+        Block.objects.create(paper=self.paper, seq=901, type="image", page_idx=0, bbox=[300, 300, 500, 500])
+        cards = [
+            {
+                "number": 1,
+                "figures": [
+                    {"slot": "stem", "page_idx": 0, "bbox": [420, 380, 560, 520]},
+                    {"slot": "stem", "page_idx": 0, "bbox": [60, 60, 180, 160]},
+                ],
+            }
+        ]
+        notes = agent._align_figures_to_blocks(self.paper, cards)
+        self.assertEqual(cards[0]["figures"][0]["bbox"], [300.0, 300.0, 500.0, 500.0])
+        self.assertEqual(cards[0]["figures"][1]["bbox"], [60, 60, 180, 160])
+        self.assertTrue(any("对齐 MinerU" in note for note in notes))
 
     def test_manual_change_before_commit(self):
         def change(*args, **kwargs):
