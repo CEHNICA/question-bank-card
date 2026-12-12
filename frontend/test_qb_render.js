@@ -327,3 +327,70 @@ console.log("missing figure notes: OK");
   }
 }
 console.log("options A-H and solution figure preview checks: OK");
+
+// A 2x2 set of source subfigures must stay 2x2 in the card even when an older
+// card has no row_group metadata.  A plain 3+1 flex wrap is exactly what made
+// the review card disagree with the original paper.
+{
+  const sourceFigures = [
+    { slot: "stem", page_idx: 0, bbox: [40, 40, 440, 240], caption: "甲", url: "/media/1.png" },
+    { slot: "stem", page_idx: 0, bbox: [540, 40, 940, 240], caption: "乙", url: "/media/2.png" },
+    { slot: "stem", page_idx: 0, bbox: [40, 300, 440, 500], caption: "丙", url: "/media/3.png" },
+    { slot: "stem", page_idx: 0, bbox: [540, 300, 940, 500], caption: "丁", url: "/media/4.png" },
+  ];
+  const rows = QB.inferFigureRows(sourceFigures);
+  assert.deepEqual(rows.map((row) => row.map((fig) => fig.caption)), [["甲", "乙"], ["丙", "丁"]]);
+  assert.equal(
+    QB.inferFigureRows(sourceFigures.map((figure) => ({ ...figure, row_group: "paper_r1" }))),
+    null,
+    "explicit row metadata must win"
+  );
+  assert.deepEqual(
+    QB.inferFigureRows(sourceFigures.slice(0, 3).map((figure, index) => ({
+      ...figure, bbox: [40 + index * 320, 40, 360 + index * 320, 240],
+    }))).map((row) => row.length),
+    [3]
+  );
+  assert.deepEqual(
+    QB.inferFigureRows(sourceFigures.map(({ bbox, ...figure }) => figure)).map((row) => row.length),
+    [2, 2],
+    "four captioned subfigures without boxes default to 2x2"
+  );
+
+  const document = {
+    createElement(tag) {
+      const node = {
+        tagName: String(tag).toUpperCase(), children: [], dataset: {}, style: {}, className: "", textContent: "",
+        ownerDocument: document,
+        classList: { add() {}, remove() {}, toggle() {}, contains() { return false; } },
+        append(...kids) { kids.forEach((kid) => node.children.push(kid)); },
+        appendChild(kid) { node.children.push(kid); return kid; },
+        prepend(kid) { node.children.unshift(kid); },
+        replaceChildren(...kids) { node.children = kids; },
+        remove() {}, setAttribute() {}, getAttribute() { return null; },
+        querySelectorAll() { return []; }, querySelector() { return null; }, addEventListener() {},
+      };
+      return node;
+    },
+    createTextNode(text) { return { nodeType: 3, textContent: String(text) }; },
+  };
+  const previousDocument = global.document;
+  global.document = document;
+  try {
+    const root = document.createElement("div");
+    QB.renderQuestion(root, { stem: "如图，在下列各小题中。", figures: sourceFigures }, {
+      showNumber: false, showAnswer: "none",
+    });
+    const find = (node, cls, found = []) => {
+      if (String(node.className || "").split(/\s+/).includes(cls)) found.push(node);
+      (node.children || []).forEach((child) => find(child, cls, found));
+      return found;
+    };
+    const groups = find(root, "qb-figure-row-group");
+    assert.deepEqual(groups.map((group) => group.children.length), [2, 2]);
+    assert.ok(groups.every((group) => group.dataset.inferred === "1"));
+  } finally {
+    global.document = previousDocument;
+  }
+}
+console.log("source 2x2 figure rows: OK");

@@ -16,9 +16,9 @@ from django.conf import settings
 from django.db import transaction
 from django.utils import timezone
 
-from . import demo, features, imaging, prose, qtypes, source_images
-from .figure_policy import CONFIRMED_NO_FIGURE, DECISION_FLAGS, blocking_message, blocks_approval
-from .models import LibrarySolution, Paper, PublishedQuestion, Question, QuestionGroup
+from . import demo, features, imaging, prose, qtypes, question_annotations, question_links, source_images
+from .figure_policy import CONFIRMED_NO_FIGURE, DECISION_FLAGS, blocking_message, blocks_approval, reusing_reviews
+from .models import LibrarySolution, MetadataUndoBatch, Paper, PublishedQuestion, Question, QuestionGroup
 from .textnorm import strip_example_label, strip_type_label
 
 CHOICE_TYPES = set(qtypes.CHOICE_TYPES)
@@ -26,6 +26,7 @@ OPTION_KEYS = ("A", "B", "C", "D", "E", "F", "G", "H")
 # 每道选择题固定保留 A–D 以保持既有四选题哈希完全兼容；E–H 按需仅在非空时写入。
 BASE_OPTION_KEYS = ("A", "B", "C", "D")
 EXTRA_OPTION_KEYS = ("E", "F", "G", "H")
+TEXT_DIRECT_FLAG = "由 AI 助手切题并直接录入文字，请对照原卷核对。"
 
 
 def question_image_paths(publication: PublishedQuestion) -> list[str]:
@@ -641,6 +642,127 @@ def approve(question: Question, *, now, source: str = "human", agent: str = "") 
     return True
 
 
+def text_direct_block_reason(question: Question) -> str:
+    """Why a direct-cut text card may not be batch AI-approved ("" = eligible)."""
+    if question.deleted_at:
+        return "已删除"
+    if question.approved:
+        return "已经通过"
+    if question.body_mode != "text" or source_images.is_image(question):
+        return "不是纯文字题"
+    if question.start_source != "assistant":
+        return "不是助手直切题"
+    if question.state not in REVIEWABLE_STATES:
+        return "还在识读或已失败"
+    if not str(question.stem or "").strip():
+        return "还没读出题干"
+    if question.figures:
+        return "已经配有图片"
+    if question.figure_candidates:
+        return "还有候选图没处理"
+    if question.reread_requested or question.ocr_pending:
+        return "还在等待重读"
+    extra = [str(flag) for flag in (question.flags or []) if str(flag) != TEXT_DIRECT_FLAG]
+    if extra:
+        return "还有待核查提醒：" + "；".join(extra[:3])
+    if not source_images.body_valid(question):
+        return "缺少有效正文或原卷裁片"
+    if figure_job_blocks_approval(question):
+        return "配图还在后台处理"
+    review = source_images.review(question)
+    if blocks_approval(review):
+        return blocking_message(review)
+    if type_blocks_approval(question):
+        return qtypes.BLOCK_MESSAGE
+    if not question.regions:
+        return "没有原卷范围"
+    return ""
+
+
+def approve_text_direct(paper, *, dry_run: bool = True, agent: str = "") -> dict:
+    """Batch AI-approve assistant direct-cut text cards, never artwork cards.
+
+    A dry run only reports which cards qualify.  Applying marks them as AI
+    reviewed and publishes the same version, matching the existing single-card
+    approval flow.  Any card with figures, candidates, extra warnings or an
+    undecided type is left untouched.
+    """
+    if demo.is_demo(paper):
+        raise ValueError(demo.PUBLISH_REFUSED)
+    questions = list(
+        paper.questions.select_related("paper", "group")
+        .filter(deleted_at__isnull=True, approved=False)
+        .order_by("number", "id")
+    )
+    eligible: list[Question] = []
+    skipped = []
+    with reusing_reviews():
+        for question in questions:
+            reason = text_direct_block_reason(question)
+            if reason:
+                skipped.append({"id": question.pk, "number": question.number, "reason": reason})
+            else:
+                eligible.append(question)
+    result = {
+        "dry_run": dry_run,
+        "eligible": [{"id": question.pk, "number": question.number} for question in eligible],
+        "skipped": skipped,
+        "approved": 0,
+        "published": 0,
+        "problems": [],
+    }
+    if dry_run or not eligible:
+        return result
+    now = timezone.now()
+    for question in eligible:
+        previous_state = question.state
+        previous_flags = list(question.flags or [])
+        if not approve(question, now=now, source="ai", agent=agent):
+            continue
+        question.flags = [flag for flag in previous_flags if str(flag) != TEXT_DIRECT_FLAG]
+        if question.state == Question.State.YELLOW:
+            question.state = Question.State.GREEN
+        question.updated_at = now
+        question.save(
+            update_fields=[
+                "approved",
+                "approved_at",
+                "approved_content_hash",
+                "approval_source",
+                "approval_agent",
+                "flags",
+                "state",
+                "updated_at",
+            ]
+        )
+        try:
+            publish(question)
+        except (ValueError, OSError) as error:
+            question.approved = False
+            question.approved_at = None
+            question.approved_content_hash = ""
+            question.approval_source = ""
+            question.approval_agent = ""
+            question.state = previous_state
+            question.flags = previous_flags
+            question.save(
+                update_fields=[
+                    "approved",
+                    "approved_at",
+                    "approved_content_hash",
+                    "approval_source",
+                    "approval_agent",
+                    "state",
+                    "flags",
+                ]
+            )
+            result["problems"].append(f"第 {question.number} 题：{error}")
+        else:
+            result["approved"] += 1
+            result["published"] += 1
+    return result
+
+
 def confirm_published_review(question: Question) -> int:
     """A person confirmed a card an AI had passed and published: the library
     copy of that same version now counts as human-reviewed (no new version)."""
@@ -1055,6 +1177,8 @@ def publish(question: Question, *, queue_enrichment: bool = True) -> tuple[Publi
         if type_blocks_approval(question):
             raise ValueError(f"第 {question.number} 题{qtypes.BLOCK_MESSAGE}，再入库")
         content = final_content(question)
+        links = question_links.normalize_links(question.links)
+        annotations = question_annotations.fields(question)
         digest = content_hash(content)
         if not question.approved_content_hash or question.approved_content_hash != digest:
             raise ValueError(f"第 {question.number} 题通过后内容已变化，请重新终审")
@@ -1066,6 +1190,13 @@ def publish(question: Question, *, queue_enrichment: bool = True) -> tuple[Publi
             if latest.review_source == "ai" and source == "human":
                 latest.review_source, latest.review_agent = "human", ""
                 latest.save(update_fields=["review_source", "review_agent"])
+            if links != list(latest.links or []):
+                latest.links = links
+                latest.save(update_fields=["links"])
+            if annotations["name"] != str(latest.display_name or "") or annotations["note"] != str(latest.note or ""):
+                latest.display_name = annotations["name"]
+                latest.note = annotations["note"]
+                latest.save(update_fields=["display_name", "note"])
             sync_figure_display_metadata(latest, content)
             return latest, False
         publication_id = uuid.uuid4()
@@ -1119,6 +1250,9 @@ def publish(question: Question, *, queue_enrichment: bool = True) -> tuple[Publi
                 review_source=source,
                 review_agent=agent,
                 extras=extras,
+                links=links,
+                display_name=annotations["name"],
+                note=annotations["note"],
                 tags_text=tags_text(tags_of(extras)),
                 last_viewed_at=latest.last_viewed_at if latest else None,
                 view_count=(latest.view_count or 0) if latest else 0,
@@ -1477,6 +1611,199 @@ def update_published_sections(section_by_pub_id: dict[str, str]) -> tuple[int, d
     return len(updated_publications), before_sections
 
 
+def _has_ai_answer(publication: PublishedQuestion) -> bool:
+    extras = publication.extras if isinstance(publication.extras, dict) else {}
+    value = extras.get("ai_answer")
+    return bool(value)
+
+
+def clear_published_ai_answers(publications, *, agent: str = "", scope: dict | None = None) -> MetadataUndoBatch:
+    """Remove ``extras.ai_answer`` from the given publications as one undoable batch."""
+    targets = [pub for pub in publications if _has_ai_answer(pub)]
+    items = []
+    with transaction.atomic():
+        locked = {
+            pub.pk: pub
+            for pub in PublishedQuestion.objects.select_for_update().filter(
+                pk__in=[pub.pk for pub in targets], status=PublishedQuestion.Status.PUBLISHED
+            )
+        }
+        for pk, pub in locked.items():
+            if not _has_ai_answer(pub):
+                continue
+            extras = deepcopy(pub.extras) if isinstance(pub.extras, dict) else {}
+            items.append({"id": str(pk), "ai_answer": deepcopy(extras.pop("ai_answer"))})
+            pub.extras = extras
+            pub.save(update_fields=["extras"])
+    batch = MetadataUndoBatch.objects.create(
+        kind=MetadataUndoBatch.Kind.CLEAR_AI_ANSWER,
+        agent=agent_name(agent),
+        scope=scope or {},
+        items=items,
+    )
+    return batch
+
+
+def _group_payload(group: QuestionGroup | None) -> dict | None:
+    if group is None:
+        return None
+    return {"id": group.pk, "title": group.display_title(), "sequence": group.sequence}
+
+
+def regroup_published(
+    publications,
+    *,
+    group_id: int | None = None,
+    group_title: str | None = None,
+    agent: str = "",
+) -> MetadataUndoBatch:
+    """Move published questions to another source group, as one undoable batch.
+
+    The group is stamped into each publication's ``content.source_group`` at
+    publish time, so both the source card and the published snapshot change.
+    The question text hash does not cover the group, so approval state is kept.
+    """
+    publications = list(publications)
+    if not publications:
+        raise ValueError("没有找到要变更题组的已入库题目。")
+    if (group_id is None) == (group_title is None):
+        raise ValueError("请给出目标题组：--group-id 或 --group-title 二选一。")
+    title = str(group_title or "").strip()
+    if group_title is not None and not title:
+        raise ValueError("目标题组标题不能为空。")
+    items = []
+    with transaction.atomic():
+        locked = list(
+            PublishedQuestion.objects.select_for_update()
+            .select_related("question", "question__group")
+            .filter(pk__in=[pub.pk for pub in publications], status=PublishedQuestion.Status.PUBLISHED)
+            .order_by("source_filename", "number", "id")
+        )
+        if len(locked) != len({pub.pk for pub in publications}):
+            raise ValueError("有题目不是已入库版本，无法变更题组。")
+        target_by_paper: dict = {}
+        if group_id is not None:
+            group = QuestionGroup.objects.filter(pk=group_id).first()
+            if group is None:
+                raise ValueError(f"找不到题组 #{group_id}。")
+            papers = {pub.paper_id for pub in locked}
+            if papers != {group.paper_id}:
+                raise ValueError("题组属于另一份资料；跨资料移动请用 --group-title 按标题分别落组。")
+            target_by_paper[group.paper_id] = group
+        else:
+            for paper_id in sorted({pub.paper_id for pub in locked}):
+                group = QuestionGroup.objects.filter(paper_id=paper_id, title=title).order_by("sequence", "id").first()
+                if group is None:
+                    sequence = (QuestionGroup.objects.filter(paper_id=paper_id).order_by("-sequence").values_list("sequence", flat=True).first() or 0) + 1
+                    group = QuestionGroup.objects.create(paper_id=paper_id, title=title, sequence=sequence)
+                target_by_paper[paper_id] = group
+        questions_by_id = {
+            q.pk: q
+            for q in Question.all_objects.select_for_update()
+            .select_related("paper", "group")
+            .filter(pk__in=[pub.question_id for pub in locked if pub.question_id])
+        }
+        updated_questions = []
+        for pub in locked:
+            target = target_by_paper[pub.paper_id]
+            content = deepcopy(pub.content) if isinstance(pub.content, dict) else {}
+            before_group = content.get("source_group") if isinstance(content.get("source_group"), dict) else None
+            question = questions_by_id.get(pub.question_id) if pub.question_id else None
+            items.append(
+                {
+                    "id": str(pub.pk),
+                    "question_id": question.pk if question else None,
+                    "before_group": deepcopy(before_group),
+                    "before_group_id": question.group_id if question else (before_group or {}).get("id"),
+                }
+            )
+            content["source_group"] = _group_payload(target)
+            pub.content = content
+            pub.content_hash = content_hash(content)
+            pub.search_text = _search_text(content, pub.extras)
+            pub.save(update_fields=["content", "content_hash", "search_text"])
+            if question is not None and question.group_id != target.pk:
+                question.group = target
+                updated_questions.append(question)
+        if updated_questions:
+            Question.all_objects.bulk_update(updated_questions, ["group"])
+        if locked:
+            from . import library_fts
+
+            library_fts.upsert_publications(locked)
+    return MetadataUndoBatch.objects.create(
+        kind=MetadataUndoBatch.Kind.REGROUP,
+        agent=agent_name(agent),
+        scope={"group_id": group_id, "group_title": title or None},
+        items=items,
+    )
+
+
+def undo_metadata_batch(batch_id) -> dict:
+    """Reverse one clear/regroup batch.  Already-undone batches are idempotent."""
+    with transaction.atomic():
+        try:
+            batch = MetadataUndoBatch.objects.select_for_update().get(pk=batch_id)
+        except (MetadataUndoBatch.DoesNotExist, ValueError, TypeError):
+            raise ValueError("找不到这个撤销批次。") from None
+        already = batch.undone_at is not None
+        restored = 0
+        if not already:
+            if batch.kind == MetadataUndoBatch.Kind.CLEAR_AI_ANSWER:
+                pubs = {
+                    str(pub.pk): pub
+                    for pub in PublishedQuestion.objects.select_for_update().filter(
+                        pk__in=[item.get("id") for item in batch.items]
+                    )
+                }
+                for item in batch.items:
+                    pub = pubs.get(str(item.get("id")))
+                    if pub is None:
+                        continue
+                    extras = deepcopy(pub.extras) if isinstance(pub.extras, dict) else {}
+                    extras["ai_answer"] = deepcopy(item.get("ai_answer"))
+                    pub.extras = extras
+                    pub.save(update_fields=["extras"])
+                    restored += 1
+            elif batch.kind == MetadataUndoBatch.Kind.REGROUP:
+                pubs = {
+                    str(pub.pk): pub
+                    for pub in PublishedQuestion.objects.select_for_update().filter(
+                        pk__in=[item.get("id") for item in batch.items]
+                    )
+                }
+                questions = {
+                    q.pk: q
+                    for q in Question.all_objects.select_for_update().filter(
+                        pk__in=[item.get("question_id") for item in batch.items if item.get("question_id")]
+                    )
+                }
+                for item in batch.items:
+                    pub = pubs.get(str(item.get("id")))
+                    if pub is None:
+                        continue
+                    content = deepcopy(pub.content) if isinstance(pub.content, dict) else {}
+                    content["source_group"] = deepcopy(item.get("before_group"))
+                    pub.content = content
+                    pub.content_hash = content_hash(content)
+                    pub.search_text = _search_text(content, pub.extras)
+                    pub.save(update_fields=["content", "content_hash", "search_text"])
+                    question = questions.get(item.get("question_id"))
+                    if question is not None:
+                        question.group_id = item.get("before_group_id")
+                        question.save(update_fields=["group"])
+                    restored += 1
+                if pubs:
+                    from . import library_fts
+
+                    library_fts.upsert_publications(list(pubs.values()))
+            else:
+                raise ValueError("这个批次不能撤销。")
+            batch.undone_at = timezone.now()
+            batch.save(update_fields=["undone_at"])
+    return {"batch_id": str(batch.id), "kind": batch.kind, "restored": restored, "already_undone": already}
+
+
 LIVE_PUBLICATION_FIELDS = ("id", "question_id", "version", "content_hash", "status")
 
 
@@ -1731,6 +2058,9 @@ def publication_json(
         "last_viewed_at": publication.last_viewed_at.isoformat() if publication.last_viewed_at else None,
         "view_count": int(publication.view_count or 0),
         "content": content,
+        "links": question_links.normalize_links(publication.links),
+        "display_name": str(publication.display_name or ""),
+        "note": str(publication.note or ""),
         "page": first_page(content.get("sources")),
         "origin": str((publication.content or {}).get("origin") or ""),
         "has_answer": bool(str((publication.content or {}).get("answer") or "").strip()) or bool(solution),

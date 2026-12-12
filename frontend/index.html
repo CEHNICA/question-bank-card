@@ -84,6 +84,7 @@
   };
 })();
 </script>
+  <link rel="stylesheet" href="/intake-agent.css">
 </head>
 <body class="entry-page">
   <svg width="0" height="0" style="position:absolute" aria-hidden="true">
@@ -305,16 +306,21 @@
         <span class="drop-icon" aria-hidden="true"><svg class="icon"><use href="#i-upload"/></svg></span>
         <span class="drop-text">
           <strong>上传资料</strong>
-          <span>拖拽文件或 Ctrl+V 粘贴截图</span>
+          <span>PDF / 图片 · 整卷核查</span>
         </span>
       </label>
+      <input id="classicFileInput" class="visually-hidden" type="file" accept=".pdf,.jpg,.jpeg,.png,.webp,.docx,.doc" multiple>
       <button id="sidePasteButton" class="side-paste-button" type="button"
               title="直接读取剪贴板里的截图并上传；也可以按 Ctrl+V 粘贴">
         <svg class="icon" aria-hidden="true"><use href="#i-clipboard"/></svg>
         <span>粘贴截图</span>
         <span class="side-paste-hint">Ctrl+V</span>
       </button>
-      <label id="uploadCutOnlyWrap" class="side-cut-only" hidden title="上传后只按题切出原图卡片，不自动转文字；省额度，可以直接原图入库，之后也可以再转文字">
+      <button id="uploadClassic" class="side-classic-upload" type="button" title="用原来的上传流程处理 Word、多张照片或需要手动排序的资料">
+        普通上传（Word / 多张照片）
+      </button>
+      <button id="intakeOpen" type="button" hidden aria-hidden="true" tabindex="-1"></button>
+      <label id="uploadCutOnlyWrap" class="side-cut-only" hidden title="普通上传时只按题切出原图卡片，不自动转文字；省额度，可以直接原图入库，之后也可以再转文字">
         <input id="uploadCutOnly" type="checkbox">
         <span>只切图，不转文字</span>
       </label>
@@ -417,6 +423,7 @@
                   <p class="paper-menu-group-label" aria-hidden="true">基础与切题</p>
                   <button id="settingsRename" class="link-button" type="button">修改名称</button>
                   <button id="settingsReparse" class="link-button" type="button" hidden title="MinerU 久久没有结果时用：不再等这一次，把文件重新上传给 MinerU">重新交给 MinerU 解析</button>
+                  <button id="intakeCurrent" class="link-button" type="button">录题助手与报告</button>
                   <button id="paperContinueAi" class="link-button" type="button" hidden>继续 AI 切题</button>
                   <button id="settingsManualFallback" class="link-button" type="button" hidden title="停止等待 MinerU，保留原卷和已有题卡，打开切题与校正；这一步不调用 AI 识读">停止 MinerU，打开切题与校正</button>
                   <button id="settingsStop" class="link-button" type="button" hidden title="停止本机处理，保留原卷和已有题卡">停止处理</button>
@@ -428,6 +435,7 @@
                   <button id="pageOrder" class="link-button" type="button" hidden>调整页序</button>
                   <button id="questionTrash" class="link-button" type="button"><svg class="icon" aria-hidden="true"><use href="#i-trash"/></svg><span id="questionTrashLabel">题卡回收站</span></button>
                   <button id="approveAllGreen" class="link-button" type="button" hidden>批量通过可入库题目…</button>
+                  <button id="approveTextDirect" class="link-button" type="button" hidden title="只处理助手直切的纯文字题：先预览符合条件的题，确认后记为 AI 通过并入库；配图题、原图题和有疑点的题不会处理，也不会记成人工通过">批量通过纯文字直切题（AI）…</button>
                   <button id="publishCutImages" class="link-button" type="button" hidden>原图批量入库…</button>
                   <hr class="menu-divider">
                   <p class="paper-menu-group-label" aria-hidden="true">记录与归档</p>
@@ -1080,6 +1088,68 @@
   <!-- 1.26.50：列表还在准备时，在那一栏里说清楚，别让老师对着空白。 -->
   <script src="/startup-hint.js" defer></script>
   <script src="/qb-editor-helpers.js" defer></script>
+  <dialog id="intakeDialog" aria-labelledby="intakeTitle">
+    <header><h2 id="intakeTitle">录题助手</h2><button id="intakeClose" type="button" aria-label="关闭" class="button quiet">×</button></header>
+    <div class="intake-content">
+      <div id="intakePick">
+        <p id="intakeLimit">每次选择一份资料，最多 40 页。</p>
+        <label class="intake-source">选择 PDF 或图片
+          <input id="intakeFile" class="visually-hidden" type="file" accept=".pdf,.jpg,.jpeg,.png,.webp">
+        </label>
+        <label class="intake-check"><input id="intakeMineru" type="checkbox"> 使用 MinerU 扫描版面</label>
+        <small>默认在本机准备原卷。勾选后，选择文件会把原件发送至 MinerU，可能计费。</small>
+        <div class="intake-links">
+          <button id="intakeRecent" class="button quiet" type="button" hidden>最近任务</button>
+          <button id="intakeExisting" class="button quiet" type="button" hidden>查看当前试卷</button>
+        </div>
+      </div>
+      <section id="intakePaper" hidden>
+        <strong id="intakeName"></strong>
+        <p id="intakeMeta"></p>
+        <div id="intakeProgress" hidden>
+          <div class="intake-progress-line"><span id="intakeStage"></span><span id="intakeProgressLabel"></span></div>
+          <progress id="intakeBar" aria-labelledby="intakeProgressLabel"></progress>
+        </div>
+        <p id="intakeStatus" role="status" aria-live="polite"></p>
+        <details id="intakeFindings" hidden>
+          <summary id="intakeNotesTitle"></summary>
+          <ul id="intakeNotes" tabindex="0" aria-labelledby="intakeNotesTitle"></ul>
+        </details>
+      </section>
+      <section id="intakeSetup" hidden>
+        <label class="intake-choice"><input type="radio" name="intakeMode" value="local" checked>
+          <span><strong>本机提取</strong><small id="intakeLocalInfo"></small></span></label>
+        <label class="intake-choice"><input type="radio" name="intakeMode" value="ai">
+          <span><strong>推理录题</strong><small id="intakeModelHint"></small></span></label>
+        <div id="intakeEngineFields" class="intake-engine" hidden>
+          <label>推理引擎
+            <select id="intakeEngine"></select>
+          </label>
+          <label>模型
+            <input id="intakeModel" type="text" list="intakeModels" autocomplete="off" spellcheck="false">
+            <datalist id="intakeModels"></datalist>
+          </label>
+          <button id="intakeSaveModel" class="button quiet" type="button">保存并测试</button>
+          <small id="intakeModelStatus" role="status" aria-live="polite"></small>
+        </div>
+        <a href="/settings#ai" id="intakeSettings" hidden>管理 Key / API 配置</a>
+        <div id="intakeCost" hidden>
+          <label>总调用上限 <input id="intakeBudget" type="number" min="1" max="200" step="1" required aria-describedby="intakeBudgetInfo"> 次</label>
+          <small id="intakeBudgetInfo"></small>
+          <small id="intakePrivacy"></small>
+        </div>
+      </section>
+      <p id="intakeError" role="alert" hidden></p>
+      <small id="intakeHint">只生成待核对题卡，不会自动通过或入库。</small>
+    </div>
+    <footer>
+      <button id="intakeStop" class="button quiet" type="button" hidden>停止并丢弃草稿</button>
+      <button id="intakePause" class="button" type="button" hidden>暂停</button>
+      <button id="intakeStart" class="button primary" type="button" hidden>开始录题</button>
+      <button id="intakeReview" class="button primary" type="button" hidden>查看题卡</button>
+    </footer>
+  </dialog>
+  <script src="/intake-agent.js" defer></script>
   <script src="/app.js" defer></script>
 </body>
 </html>

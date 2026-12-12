@@ -6960,6 +6960,50 @@ if (typeof window !== "undefined" && typeof document !== "undefined") {
     }
   }
 
+  async function approveTextDirect() {
+    const paperId = state.paperId;
+    if (!paperId || state.approveAllBusy) return;
+    const url = `/api/papers/${paperId}/approve-text-direct`;
+    const tag = { by: "ai", agent: "题有据网页" };
+    $("paperMenu").open = false;
+    state.approveAllBusy = true;
+    syncTrashControls();
+    try {
+      const preview = await api(url, { method: "POST", body: { ...tag, dry_run: true } });
+      const eligible = preview.eligible || [];
+      if (!eligible.length) {
+        toast(`没有符合条件的纯文字直切题（其余 ${preview.skipped?.length || 0} 道已跳过，结果见下方说明）`, "error");
+        showApproveResult({ approved: 0, problems: [], skipped: preview.skipped || [] });
+        return;
+      }
+      const numbers = eligible.slice(0, 20).map((item) => `第 ${item.number} 题`).join("、");
+      const more = eligible.length > 20 ? ` 等 ${eligible.length} 道` : "";
+      if (!(await confirmDialog({
+        title: "批量通过纯文字直切题？",
+        text: `${numbers}${more} 符合条件（助手直切、无图、无候选图、无其他疑点）。确认后会记为 AI 通过并入库，不会记成人工通过；其余题目不会处理。`,
+        ok: "批量通过并入库"
+      }))) return;
+      const data = await api(url, { method: "POST", body: { ...tag, dry_run: false } });
+      if (state.paperId === paperId) {
+        updatePaperFromResponse(data.paper);
+        await refreshPaper();
+      } else {
+        await loadPapers();
+      }
+      showApproveResult({
+        approved: Number(data.approved) || 0,
+        problems: data.problems || [],
+        skipped: data.skipped || []
+      });
+      toast(`已通过并入库 ${Number(data.approved) || 0} 道（AI 通过）`, "success");
+    } catch (error) {
+      toast(error.message, "error");
+    } finally {
+      state.approveAllBusy = false;
+      syncTrashControls();
+    }
+  }
+
   async function rereadQuestion(q) {
     if (state.paper?.demo || q.ocr_pending || questionReadingRequests.has(q.id) || cutReadingRequests.has(state.paperId) || cutReadingStops.has(state.paperId)) return;
     if (q.body_mode === "source_image" && (QBCutReading.cutReadingGuard(q).blocked || q.approved || q.publication || !q.regions.length || state.paper?.status !== "ready")) return;
@@ -7090,6 +7134,19 @@ if (typeof window !== "undefined" && typeof document !== "undefined") {
       $("approveAllGreen").title = ready
         ? (waiting ? `把这一卷里能通过的题一次入库（还有 ${waiting} 题待核对）；过不了的会按原因归类说明` : "这一卷没有待通过的题")
         : "任务处理完成后才能标记通过";
+    }
+    if ($("approveTextDirect")) {
+      const candidates = state.questions.filter(
+        (question) => !isDone(question) && question.start_source === "assistant" && question.body_mode === "text"
+      ).length;
+      $("approveTextDirect").hidden = !state.paper || !candidates;
+      $("approveTextDirect").disabled = !ready || !candidates || state.approveAllBusy;
+      $("approveTextDirect").textContent = candidates
+        ? `批量通过纯文字直切题（AI，${candidates} 道待筛）…`
+        : "批量通过纯文字直切题（AI）…";
+      $("approveTextDirect").title = ready
+        ? (candidates ? "先预览助手直切的纯文字题里哪些符合条件，确认后记为 AI 通过并入库；配图题和有疑点的题不会处理" : "这一卷没有助手直切的纯文字题")
+        : "任务处理完成后才能批量通过";
     }
     if ($("publishCutImages")) {
       const cutWaiting = eligibleCutImageCards().length;
@@ -7991,6 +8048,7 @@ if (typeof window !== "undefined" && typeof document !== "undefined") {
       if (state.paperId === paperId) void switchToManual(null, { stopMinerU: true });
     });
   });
+  if (typeof window !== "undefined") window.QBIntakeAgent?.mount({ api, loadPapers, selectPaper, current: () => state.paperId, toast });
   $("paperContinueAi").addEventListener("click", () => {
     $("paperMenu").open = false;
     void continueAiCut();
@@ -8003,6 +8061,7 @@ if (typeof window !== "undefined" && typeof document !== "undefined") {
   $("settingsDelete").addEventListener("click", () => closeSettingsThen(deletePaper));
   $("questionTrash").addEventListener("click", openQuestionTrash);
   $("approveAllGreen").addEventListener("click", approveAllGreen);
+  $("approveTextDirect")?.addEventListener("click", approveTextDirect);
   $("publishCutImages")?.addEventListener("click", publishCutImages);
 
   function renderPublishButton(c = counts(), structureBlocked = state.paper?.status === "needs_grouping") {
@@ -11450,6 +11509,27 @@ if (typeof window !== "undefined" && typeof document !== "undefined") {
     return data.paper;
   }
 
+  const AGENT_FILE_RE = /\.(pdf|jpe?g|png|webp)$/i;
+  const AGENT_MIME_RE = /^(application\/pdf|image\/(jpeg|png|webp))$/i;
+
+  function intakeAgentReady() {
+    return Boolean(window.QBIntakeAgent && typeof window.QBIntakeAgent.open === "function"
+      && typeof window.QBIntakeAgent.openFiles === "function");
+  }
+
+  function canUseIntakeAgent(files) {
+    const list = Array.from(files || []);
+    if (!intakeAgentReady() || list.length !== 1) return false;
+    const file = list[0];
+    return AGENT_FILE_RE.test(String(file.name || "")) || AGENT_MIME_RE.test(String(file.type || ""));
+  }
+
+  function openIntakeAgent(files) {
+    if (!canUseIntakeAgent(files)) return false;
+    void window.QBIntakeAgent.openFiles(files);
+    return true;
+  }
+
   async function handleFiles(fileList, { direct = false } = {}) {
     const routed = QBUpload.routeFiles(fileList);
     if (!routed.files.length) return;
@@ -11743,15 +11823,39 @@ if (typeof window !== "undefined" && typeof document !== "undefined") {
   });
 
   $("fileInput").addEventListener("change", (event) => {
-    handleFiles(event.target.files);
+    const files = Array.from(event.target.files || []);
     event.target.value = "";
+    if (openIntakeAgent(files)) return;
+    handleFiles(files);
+  });
+  $("classicFileInput")?.addEventListener("change", (event) => {
+    const files = Array.from(event.target.files || []);
+    event.target.value = "";
+    handleFiles(files);
+  });
+  $("uploadClassic")?.addEventListener("click", () => {
+    if ($("fileInput").disabled) {
+      toast(state.status?.ready_reason || "当前暂不能上传资料", "error");
+      return;
+    }
+    $("classicFileInput")?.click();
   });
   const zone = $("dropZone");
+  zone.addEventListener("click", (event) => {
+    if (event.target.closest?.("#fileInput") || !intakeAgentReady()) return;
+    event.preventDefault();
+    if ($("fileInput").disabled) {
+      toast(state.status?.ready_reason || "当前暂不能上传资料", "error");
+      return;
+    }
+    void window.QBIntakeAgent.open(null);
+  });
   ["dragenter", "dragover"].forEach((name) => zone.addEventListener(name, (event) => { event.preventDefault(); zone.classList.add("over"); }));
   ["dragleave", "drop"].forEach((name) => zone.addEventListener(name, () => zone.classList.remove("over")));
   zone.addEventListener("drop", (event) => {
     event.preventDefault();
-    handleFiles(event.dataTransfer.files);
+    const files = Array.from(event.dataTransfer.files || []);
+    if (!openIntakeAgent(files)) handleFiles(files);
   });
   // Files dropped anywhere in the window are uploaded, not only on the small
   // box in the sidebar; an overlay says so while they are dragged over.
@@ -11780,7 +11884,8 @@ if (typeof window !== "undefined" && typeof document !== "undefined") {
     if (event.target.closest?.("#dropZone")) return;
     event.preventDefault();
     if (!carriesFiles(event) || anyDialogOpen()) return;
-    handleFiles(event.dataTransfer.files);
+    const files = Array.from(event.dataTransfer.files || []);
+    if (!openIntakeAgent(files)) handleFiles(files);
   });
 
   let clipboardPasteReading = false;
@@ -12840,6 +12945,11 @@ if (typeof window !== "undefined" && typeof document !== "undefined") {
       return;
     }
     if (params.get("tour") === "1") { startTour(); return; }
+    if (window.location.hash === "#intake-agent") {
+      history.replaceState(null, "", location.pathname + location.search);
+      $("intakeOpen")?.click();
+      return;
+    }
     if (window.location.hash === "#dropZone") {
       $("dropZone").focus({ preventScroll: true });
       $("dropZone").scrollIntoView({ block: "nearest" });

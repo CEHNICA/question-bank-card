@@ -1679,6 +1679,14 @@
 
   function updateRowGroupGeometry(groupEl) {
     if (!groupEl || !groupEl.children) return;
+    // A row inferred from the original page uses equal columns.  The legacy
+    // row group keeps its image-width weighting so a genuinely wide diagram
+    // still gets more width.
+    if (groupEl.dataset?.inferred === "1") {
+      const columns = Math.max(2, groupEl.children.length);
+      if (groupEl.style) groupEl.style.gridTemplateColumns = `repeat(${columns}, minmax(0, 1fr))`;
+      return;
+    }
     const frames = Array.from(groupEl.children).filter((child) => child.classList?.contains("qb-figure"));
     if (frames.length < 2) return;
     const weights = frames.map((frame) => {
@@ -1771,11 +1779,99 @@
     return frame;
   }
 
+  function stemFigureBox(figure) {
+    const raw = figure && Array.isArray(figure.bbox) && figure.bbox.length === 4 ? figure.bbox : null;
+    if (!raw) return null;
+    const box = raw.map(Number);
+    if (!box.every(Number.isFinite) || box[2] <= box[0] || box[3] <= box[1]) return null;
+    return {
+      x0: box[0], y0: box[1], x1: box[2], y1: box[3],
+      page: Number.isInteger(figure.page_idx) ? figure.page_idx : 0,
+    };
+  }
+
+  function sameFigureRow(a, b) {
+    const overlap = Math.max(0, Math.min(a.y1, b.y1) - Math.max(a.y0, b.y0));
+    const shorter = Math.max(1, Math.min(a.y1 - a.y0, b.y1 - b.y0));
+    if (overlap / shorter >= 0.4) return true;
+    return Math.abs((a.y0 + a.y1) / 2 - (b.y0 + b.y1) / 2) <= 0.35 * shorter;
+  }
+
+  /*
+   * Older cards can have several stem figures without `row_group` metadata.
+   * Their source bboxes still say where they sat on the page; use those rows
+   * so a 2x2 original stays 2x2 instead of wrapping 3+1 in the card.
+   *
+   * Only complete rows (two or more figures) are returned.  A lone row would
+   * otherwise be stretched by the row-group width.  When the card has no
+   * usable boxes, four captioned subfigures fall back to the conventional 2x2.
+   */
+  function inferFigureRows(figures) {
+    if (!Array.isArray(figures) || figures.length < 2) return null;
+    if (figures.some((figure) => figure && typeof figure.row_group === "string" && figure.row_group.trim())) {
+      return null;
+    }
+    const entries = figures.map((figure) => {
+      const box = stemFigureBox(figure);
+      return box ? { figure, box } : null;
+    });
+    if (entries.every(Boolean)) {
+      const byPage = new Map();
+      entries.forEach((entry) => {
+        if (!byPage.has(entry.box.page)) byPage.set(entry.box.page, []);
+        byPage.get(entry.box.page).push(entry);
+      });
+      const rows = [];
+      [...byPage.keys()].sort((a, b) => a - b).forEach((page) => {
+        const ordered = [...byPage.get(page)].sort(
+          (a, b) => (a.box.y0 + a.box.y1) - (b.box.y0 + b.box.y1) || a.box.x0 - b.box.x0
+        );
+        const pageRows = [];
+        ordered.forEach((entry) => {
+          const row = pageRows.find((candidate) => candidate.some((other) => sameFigureRow(entry.box, other.box)));
+          if (row) row.push(entry);
+          else pageRows.push([entry]);
+        });
+        pageRows.forEach((row) => {
+          row.sort((a, b) => a.box.x0 - b.box.x0);
+          rows.push(row.map((entry) => entry.figure));
+        });
+      });
+      if (rows.length && rows.every((row) => row.length >= 2)) return rows;
+    }
+    const captioned = figures.length === 4
+      && figures.every((figure) => typeof figure.caption === "string" && figure.caption.trim());
+    if (captioned) return [figures.slice(0, 2), figures.slice(2)];
+    return null;
+  }
+
   function appendStemFigureRow(doc, parent, figures, opts, startOrdinal) {
     if (!figures.length) return startOrdinal;
     const row = doc.createElement("div");
     row.className = "qb-figures";
     let ordinal = startOrdinal;
+    const inferredRows = inferFigureRows(figures);
+    if (inferredRows) {
+      inferredRows.forEach((slice, rowIndex) => {
+        const groupEl = doc.createElement("div");
+        const hasCaptions = slice.some((fig) => typeof fig.caption === "string" && fig.caption.trim());
+        groupEl.className = hasCaptions ? "qb-figure-row-group has-captions" : "qb-figure-row-group";
+        if (groupEl.dataset) groupEl.dataset.inferred = "1";
+        groupEl.setAttribute("data-row-group", `inferred-${rowIndex + 1}`);
+        groupEl.setAttribute("data-count", String(slice.length));
+        groupEl.setAttribute("data-inferred", "1");
+        row.classList.add("has-row-group");
+        const onLoad = () => updateRowGroupGeometry(groupEl);
+        slice.forEach((figure) => {
+          groupEl.append(figureElement(figure, opts.resolveUrl, opts.figureAction, ordinal, onLoad));
+          ordinal += 1;
+        });
+        updateRowGroupGeometry(groupEl);
+        row.append(groupEl);
+      });
+      parent.append(row);
+      return ordinal;
+    }
     let index = 0;
     while (index < figures.length) {
       const tag = figures[index] && typeof figures[index].row_group === "string" ? figures[index].row_group.trim() : "";
@@ -2086,6 +2182,6 @@
     detectRuns, runToLatex, explicitToLatex, normalizeArcInMathText, typesetSegments, colourLatex,
     renderTypeset, renderLiteral, renderQuestion, answerRows, previewSelection, previewTextOffsets, optionColumns, displayWidth, fitScale, fitOptions, findTables, tidyText,
     tidiedMarks, subQuestionParts, renderInBatches, CARD_BATCH_SIZE,
-    resolveStemFigureAnchors, stemParagraphAnchors, updateRowGroupGeometry, applyFigureLayoutOverrides
+    resolveStemFigureAnchors, stemParagraphAnchors, updateRowGroupGeometry, applyFigureLayoutOverrides, inferFigureRows
   };
 });

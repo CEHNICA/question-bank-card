@@ -23,6 +23,8 @@ from .core import (
     find_card,
     find_paper,
     first_line,
+    link_payload_from_values,
+    link_suffix,
     matches_filter,
     paper_detail,
     papers,
@@ -326,6 +328,15 @@ def show_card(result: dict) -> str:
     ]
     if result.get("origin"):
         lines.append(f"题源：{result['origin']}（题干前印的出处，单独存放）")
+    for link in result.get("links") or []:
+        if not isinstance(link, dict) or not link.get("url"):
+            continue
+        extra = link_suffix(link)
+        lines.append(f"链接：{link['url']}" + (f"（{extra}）" if extra else ""))
+    if result.get("display_name"):
+        lines.append(f"名称：{result['display_name']}")
+    if result.get("note"):
+        lines.append(f"备注：{result['note']}")
     if result.get("body_mode") == "source_image":
         lines.append("题面：原卷图片题，按下列片段顺序核对；可以后补识读文字。")
     else:
@@ -386,7 +397,6 @@ def cmd_fix(client: Client, args) -> dict:
     paper = find_paper(client, args.paper)
     detail = paper_detail(client, paper)
     question = find_card(detail, args.card)
-    guard_human(question, args.force)
     stem = read_text_arg(args.stem, args.stem_file)
     options = dict(question.get("options") or {})
     for item in args.option or []:
@@ -402,9 +412,30 @@ def cmd_fix(client: Client, args) -> dict:
         raise CliError("--type 只能是 " + "、".join(TYPES))
     origin = getattr(args, "origin", None)
     section = getattr(args, "section", None)
+    link_values = getattr(args, "link", None) or []
+    clear_links = bool(getattr(args, "clear_links", False))
+    if clear_links and link_values:
+        raise CliError("--clear-links 和 --link 不能同时用")
+    links_given = bool(link_values or clear_links)
+
+    def link_payload():
+        return link_payload_from_values(link_values)
+
+    def save_links():
+        return client.post(
+            f"/api/questions/{question['id']}/links",
+            {"links": [] if clear_links else link_payload(), "by": "ai", "agent": client.agent},
+        )["question"]
+
     text_given = any(value is not None for value in (stem, args.answer, args.analysis, origin)) or bool(
         args.option or args.clear_option
     )
+    links_only = links_given and not text_given and not args.type and section is None
+    # 链接是题卡元数据，改它不动题面；人工通过的题也不必为换链接加 --force。
+    guard_human(question, bool(args.force) or links_only)
+    if links_only:
+        saved = save_links()
+        return {"saved": True, **card_summary(saved), "options": saved.get("options") or {}}
     if args.type and not text_given and section is None:
         # Only the type: keep the text, its reading record and the other reminders.
         if args.type == "unknown":
@@ -412,12 +443,16 @@ def cmd_fix(client: Client, args) -> dict:
         saved = client.post(
             f"/api/questions/{question['id']}/type", {"question_type": args.type, "by": "ai", "agent": client.agent}
         )["question"]
+        if links_given:
+            saved = save_links()
         return {"saved": True, **card_summary(saved), "options": saved.get("options") or {}}
     if section is not None and not text_given and not args.type:
         saved = client.post(
             f"/api/questions/{question['id']}/section",
             {"section": section, "by": "ai", "agent": client.agent, "force": bool(args.force)},
         )["question"]
+        if links_given:
+            saved = save_links()
         return {"saved": True, **card_summary(saved), "options": saved.get("options") or {}}
     body = {
         "stem": stem if stem is not None else question.get("stem", ""),
@@ -434,6 +469,8 @@ def cmd_fix(client: Client, args) -> dict:
     if section is not None:
         body["section"] = section
     saved = client.post(f"/api/questions/{question['id']}/text", body)["question"]
+    if links_given:
+        saved = save_links()
     return {"saved": True, **card_summary(saved), "options": saved.get("options") or {}}
 
 
@@ -550,6 +587,25 @@ def show_figures(result: dict) -> str:
 def cmd_approve(client: Client, args) -> dict:
     paper = find_paper(client, args.paper)
     tag = {"by": "ai", "agent": client.agent}
+    if getattr(args, "text_only", False):
+        if args.green or args.cards:
+            raise CliError("--text-only 只按整卷批量处理，不能再写题号或和 --green 一起用")
+        result = client.post(
+            f"/api/papers/{paper['id']}/approve-text-direct",
+            {"dry_run": not bool(getattr(args, "apply", False)), **tag},
+        )
+        return {
+            "text_only": True,
+            "dry_run": bool(result.get("dry_run")),
+            "eligible": result.get("eligible") or [],
+            "skipped": result.get("skipped") or [],
+            "approved": int(result.get("approved") or 0),
+            "published": int(result.get("published") or 0),
+            "problems": result.get("problems") or [],
+            "paper": paper_summary(result.get("paper") or paper),
+        }
+    if getattr(args, "apply", False):
+        raise CliError("--apply 只和 --text-only 一起用")
     if args.green:
         result = client.post(f"/api/papers/{paper['id']}/approve-green", tag)
         return {"paper": paper_summary(result["paper"]), "approved": result.get("approved", 0), "results": []}
@@ -572,6 +628,27 @@ def cmd_approve(client: Client, args) -> dict:
 
 
 def show_approve(result: dict) -> str:
+    if result.get("text_only"):
+        if result.get("dry_run"):
+            lines = [
+                f"预览：{len(result.get('eligible') or [])} 道纯文字直切题可以批量 AI 通过，"
+                f"{len(result.get('skipped') or [])} 道被跳过。"
+            ]
+            for item in (result.get("eligible") or [])[:20]:
+                lines.append(f"  第 {item.get('number')} 题")
+            for item in (result.get("skipped") or [])[:10]:
+                lines.append(f"  第 {item.get('number')} 题跳过：{item.get('reason')}")
+            lines.append("确认后加 --apply 才会真正通过并入库；不会冒充人工通过。")
+            return "\n".join(lines)
+        lines = [
+            f"批量 AI 通过 {result.get('approved', 0)} 道，入库 {result.get('published', 0)} 道；"
+            f"跳过 {len(result.get('skipped') or [])} 道。"
+        ]
+        for problem in result.get("problems") or []:
+            lines.append(f"  {problem}")
+        for item in (result.get("skipped") or [])[:10]:
+            lines.append(f"  第 {item.get('number')} 题：{item.get('reason')}")
+        return "\n".join(lines)
     lines = [f"通过了 {result['approved']} 道（记为 AI 通过，使用者会在题卡上看到并核对）。"]
     for item in result["results"]:
         if not item["ok"]:

@@ -42,12 +42,17 @@ from .ingest import (
     wait_for,
 )
 from .library import (
+    cmd_annotate,
+    cmd_annotations,
+    cmd_clear_ai_answers,
     cmd_dedup,
     cmd_detail,
     cmd_drafts,
     cmd_library,
+    cmd_links,
     cmd_locate,
     cmd_onenote,
+    cmd_regroup,
     cmd_stats,
     cmd_tags,
     cmd_usage,
@@ -182,6 +187,22 @@ MCP_TOOLS = [
                 "analysis": {"type": "string"},
                 "origin": {"type": "string", "description": "题源：题干前印的出处，如“2026××中学月考”"},
                 "section": {"type": "string", "description": "章节小节目录（如 第1章 / 1.1 或 第1节 公式法 · 例题）"},
+                "links": {
+                    "type": "array",
+                    "description": "参考讲解链接；每条含 url，可选 label 与 published_at（YYYY-MM-DD）",
+                    "items": {
+                        "type": "object",
+                        "properties": {
+                            "url": {"type": "string"},
+                            "label": {"type": "string"},
+                            "published_at": {"type": "string"},
+                            "t": {"type": "integer", "description": "视频秒点（秒），如 270 表示 04:30"},
+                            "t_end": {"type": "integer", "description": "视频结束秒点（秒），可选"},
+                        },
+                        "required": ["url"],
+                    },
+                },
+                "clear_links": {"type": "boolean", "description": "清空本题参考链接"},
             },
             ["paper", "card"],
         ),
@@ -210,6 +231,17 @@ MCP_TOOLS = [
         "逐题对照原卷无误后打勾（记为 AI 通过）。cards 写题号；green=true 一起通过已核对的绿卡。",
         _schema(
             {"paper": PAPER, "cards": {"type": "array", "items": {"type": "string"}}, "green": {"type": "boolean"}},
+            ["paper"],
+        ),
+    ),
+    (
+        "approve_text_direct_cards",
+        "只批量通过纯文字直切题（助手切题并直接录入文字，无图、无候选图、无其他疑点）。默认只预览，apply=true 才通过并入库；记为 AI 审核，不冒充人工。",
+        _schema(
+            {
+                "paper": PAPER,
+                "apply": {"type": "boolean", "description": "false/不传只预览；true 才真正通过并入库"},
+            },
             ["paper"],
         ),
     ),
@@ -266,6 +298,94 @@ MCP_TOOLS = [
         "get_question_detail",
         "获取已入库题目的完整详情：版本历史、一题多源证据、已保存答案解析与本机原卷图。",
         _schema({"ref": {"type": "string", "description": "Q-xxxxxxxx 短码、UUID 或粘贴的位置文本"}}, ["ref"]),
+    ),
+    (
+        "set_question_links",
+        "查看或设置已入库题的参考讲解链接。链接是题卡元数据，不改题面、不生成新版本；传 links 覆盖，clear_links=true 清空，都不传只读取。",
+        _schema(
+            {
+                "ref": {"type": "string", "description": "Q-xxxxxxxx 短码、UUID 或粘贴的位置文本"},
+                "links": {
+                    "type": "array",
+                    "description": "参考链接；每条含 url，可选 label 与 published_at（YYYY-MM-DD）",
+                    "items": {
+                        "type": "object",
+                        "properties": {
+                            "url": {"type": "string"},
+                            "label": {"type": "string"},
+                            "published_at": {"type": "string"},
+                            "t": {"type": "integer", "description": "视频秒点（秒），如 270 表示 04:30"},
+                            "t_end": {"type": "integer", "description": "视频结束秒点（秒），可选"},
+                        },
+                        "required": ["url"],
+                    },
+                },
+                "clear_links": {"type": "boolean", "description": "清空本题全部参考链接"},
+            },
+            ["ref"],
+        ),
+    ),
+    (
+        "set_question_annotation",
+        "查看或设置已入库题的名称与备注。注释不改题面、不生成新版本；clear_name/clear_note 可清空。",
+        _schema(
+            {
+                "ref": {"type": "string", "description": "Q-xxxxxxxx 短码、UUID 或粘贴的位置文本"},
+                "name": {"type": "string", "description": "题目名称（最多 80 字）"},
+                "note": {"type": "string", "description": "备注（最多 4000 字）"},
+                "clear_name": {"type": "boolean", "description": "清空题目名称"},
+                "clear_note": {"type": "boolean", "description": "清空备注"},
+            },
+            ["ref"],
+        ),
+    ),
+    (
+        "clear_ai_answers",
+        "批量清除已入库题的 AI 参考答案（extras.ai_answer）。范围四选一：questions（Q短码/UUID列表）、paper（试卷）、group_id（题组编号）、all（全库）。默认只预览，apply=true 才清除并留下可撤销批次。",
+        _schema(
+            {
+                "questions": {"type": "array", "items": {"type": "string"}, "description": "题目编号列表"},
+                "paper": PAPER,
+                "group_id": {"type": "integer", "description": "题组编号（入库时的来源题组 id）"},
+                "all": {"type": "boolean", "description": "清除全库"},
+                "apply": {"type": "boolean", "description": "true 才真正清除；默认只预览"},
+            }
+        ),
+    ),
+    (
+        "regroup_questions",
+        "把已入库题目挪到另一题组，保留审核状态、不生成新版本。给 refs（Q短码/UUID列表）加 group_id 或 group_title（二选一）；dry_run=true 只预览。执行后留撤销批次，用 undo_metadata_batch 恢复。",
+        _schema(
+            {
+                "refs": {"type": "array", "items": {"type": "string"}},
+                "group_id": {"type": "integer", "description": "目标题组编号（须属于同一份资料）"},
+                "group_title": {"type": "string", "description": "目标题组标题（找不到就在该资料里新建）"},
+                "dry_run": {"type": "boolean", "description": "true 只预览不写库"},
+            },
+            ["refs"],
+        ),
+    ),
+    (
+        "undo_metadata_batch",
+        "撤销一次批量清除 AI 答案或变更题组（按 batch_id 整批恢复）。",
+        _schema({"batch_id": {"type": "string", "description": "批次号"}}, ["batch_id"]),
+    ),
+    (
+        "export_question_annotations",
+        "把题卡名称、备注和参考链接导出成轻量 JSON 文件，不搬整库。",
+        _schema({"path": {"type": "string", "description": "导出的 JSON 文件路径"}}, ["path"]),
+    ),
+    (
+        "import_question_annotations",
+        "从轻量 JSON 文件导入题卡注释。默认只预览（dry_run=true），明确写 apply 时才落库；默认只补空，overwrite=true 才覆盖。",
+        _schema(
+            {
+                "path": {"type": "string", "description": "要导入的 JSON 文件路径"},
+                "overwrite": {"type": "boolean", "description": "覆盖已有名称/备注（默认只补空）"},
+                "dry_run": {"type": "boolean", "description": "只预览不写库，默认 true"},
+            },
+            ["path"],
+        ),
     ),
     (
         "list_tags",
@@ -913,6 +1033,8 @@ def mcp_call(client: Client, name: str, arguments: dict) -> tuple[dict | list, l
                 analysis=a.get("analysis"),
                 origin=a.get("origin"),
                 section=a.get("section"),
+                link=a.get("links") or [],
+                clear_links=bool(a.get("clear_links")),
             ),
         ), []
     if name == "set_figures":
@@ -937,7 +1059,25 @@ def mcp_call(client: Client, name: str, arguments: dict) -> tuple[dict | list, l
         ), []
     if name == "approve_cards":
         return cmd_approve(
-            client, _ns(paper=a.get("paper", ""), cards=a.get("cards") or [], green=bool(a.get("green")))
+            client,
+            _ns(
+                paper=a.get("paper", ""),
+                cards=a.get("cards") or [],
+                green=bool(a.get("green")),
+                text_only=False,
+                apply=False,
+            ),
+        ), []
+    if name == "approve_text_direct_cards":
+        return cmd_approve(
+            client,
+            _ns(
+                paper=a.get("paper", ""),
+                cards=[],
+                green=False,
+                text_only=True,
+                apply=bool(a.get("apply")),
+            ),
         ), []
     if name == "unapprove_card":
         return cmd_unapprove(client, _ns(paper=a.get("paper", ""), card=a.get("card", ""))), []
@@ -973,6 +1113,86 @@ def mcp_call(client: Client, name: str, arguments: dict) -> tuple[dict | list, l
         result = cmd_detail(client, _ns(ref=[str(a.get("ref") or "")]))
         paths = [str(p) for p in (result.get("local_images") or []) if p]
         return result, paths
+    if name == "set_question_links":
+        result = cmd_links(
+            client,
+            _ns(
+                ref=[str(a.get("ref") or "")],
+                link=a.get("links") or [],
+                clear=bool(a.get("clear_links")),
+            ),
+        )
+        return result, []
+    if name == "clear_ai_answers":
+        return (
+            cmd_clear_ai_answers(
+                client,
+                _ns(
+                    questions=list(a.get("questions") or []),
+                    paper=a.get("paper"),
+                    group_id=a.get("group_id"),
+                    all=bool(a.get("all")),
+                    apply=bool(a.get("apply")),
+                    undo=None,
+                ),
+            ),
+            [],
+        )
+    if name == "regroup_questions":
+        return (
+            cmd_regroup(
+                client,
+                _ns(
+                    refs=list(a.get("refs") or []),
+                    group_id=a.get("group_id"),
+                    group_title=a.get("group_title"),
+                    dry_run=bool(a.get("dry_run")),
+                    undo=None,
+                ),
+            ),
+            [],
+        )
+    if name == "undo_metadata_batch":
+        return (
+            cmd_clear_ai_answers(
+                client,
+                _ns(questions=[], paper=None, group_id=None, all=False, apply=False, undo=str(a.get("batch_id") or "")),
+            ),
+            [],
+        )
+    if name == "set_question_annotation":
+        result = cmd_annotate(
+            client,
+            _ns(
+                ref=[str(a.get("ref") or "")],
+                name=a.get("name"),
+                note=a.get("note"),
+                clear_name=bool(a.get("clear_name")),
+                clear_note=bool(a.get("clear_note")),
+            ),
+        )
+        return result, []
+    if name == "export_question_annotations":
+        return (
+            cmd_annotations(
+                client,
+                _ns(annotations_command="export", file=str(a.get("path") or "")),
+            ),
+            [],
+        )
+    if name == "import_question_annotations":
+        return (
+            cmd_annotations(
+                client,
+                _ns(
+                    annotations_command="import",
+                    file=str(a.get("path") or ""),
+                    overwrite=bool(a.get("overwrite")),
+                    dry_run=True if a.get("dry_run") is None else bool(a.get("dry_run")),
+                ),
+            ),
+            [],
+        )
     if name == "list_tags":
         return cmd_tags(client, _ns(kind=a.get("kind"))), []
     if name == "scan_duplicates":

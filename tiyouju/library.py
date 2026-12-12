@@ -9,7 +9,7 @@ import urllib.request
 import uuid
 from pathlib import Path
 
-from .core import OPTION_KEYS, TYPES, Client, CliError, find_paper, first_line
+from .core import OPTION_KEYS, TYPES, Client, CliError, find_paper, first_line, link_payload_from_values, link_suffix
 from .ingest import paper_summary
 
 
@@ -48,6 +48,9 @@ def cmd_library(client: Client, args) -> dict:
             "version": item.get("version"),
             "review": (item.get("review") or {}).get("source", "human"),
             "origin": item.get("origin") or "",
+            "links": item.get("links") or [],
+            "display_name": item.get("display_name") or "",
+            "note": item.get("note") or "",
             "section": (item.get("content") or {}).get("section", ""),
             "stem": (item.get("content") or {}).get("stem", ""),
             "options": (item.get("content") or {}).get("options") or {},
@@ -97,6 +100,198 @@ def resolve_publication_id(client: Client, ref: str) -> str:
     if not pub_id:
         raise CliError(f"未能定位到题目：{text}")
     return pub_id
+
+
+def _link_payload(values) -> list[dict]:
+    return link_payload_from_values(values)
+
+
+def cmd_links(client: Client, args) -> dict:
+    """查看或设置已入库题的参考链接。链接只是题卡元数据，不改题面版本。"""
+    raw_ref = " ".join(getattr(args, "ref", None) or []).strip()
+    if not raw_ref:
+        raise CliError("请给出题目编号（Q-xxxxxxxx）、UUID 或定位文本")
+    pub_id = resolve_publication_id(client, raw_ref)
+    link_values = getattr(args, "link", None) or []
+    clear = bool(getattr(args, "clear", False))
+    if clear and link_values:
+        raise CliError("--clear 和 --link 不能同时用")
+    if not link_values and not clear:
+        detail = client.get(f"/api/library/{pub_id}")
+        return {"publication_id": pub_id, "links": (detail.get("publication") or {}).get("links") or []}
+    result = client.post(
+        f"/api/library/{pub_id}/links",
+        {"links": [] if clear else _link_payload(link_values)},
+    )
+    return {"publication_id": pub_id, "links": result.get("links") or []}
+
+
+def show_links(result: dict) -> str:
+    links = result.get("links") or []
+    if not links:
+        return "这道题还没有参考链接。"
+    lines = ["参考链接："]
+    for link in links:
+        if not isinstance(link, dict) or not link.get("url"):
+            continue
+        extra = link_suffix(link)
+        lines.append(f"  {link['url']}" + (f"（{extra}）" if extra else ""))
+    return "\n".join(lines)
+
+
+def cmd_clear_ai_answers(client: Client, args) -> dict:
+    """批量清除已入库题的 AI 参考答案（extras.ai_answer），默认只预览，--apply 才清。"""
+    undo = getattr(args, "undo", None)
+    if undo:
+        return client.post("/api/library/metadata/undo", {"batch_id": undo})
+    body: dict = {"dry_run": not bool(getattr(args, "apply", False)), "agent": client.agent}
+    refs = list(getattr(args, "questions", None) or [])
+    paper = getattr(args, "paper", None)
+    group_id = getattr(args, "group_id", None)
+    clear_all = bool(getattr(args, "all", False))
+    scopes = sum(1 for item in (refs, paper, group_id) if item not in (None, "", [])) + (1 if clear_all else 0)
+    if scopes != 1:
+        raise CliError("请只给一种范围：题目编号、--paper、--group-id 或 --all。")
+    if refs:
+        body["ids"] = [resolve_publication_id(client, str(ref)) for ref in refs]
+    elif paper:
+        body["paper"] = find_paper(client, paper)["id"]
+    elif group_id is not None:
+        body["group_id"] = int(group_id)
+    elif clear_all:
+        body["all"] = True
+    return client.post("/api/library/ai-answers/clear", body)
+
+
+def show_clear_ai_answers(result: dict) -> str:
+    if "kind" in result and "restored" in result:
+        return f"撤销完成：恢复 {result.get('restored', 0)} 道（批次 {result.get('batch_id')}）。"
+    if result.get("dry_run"):
+        return f"预览：{result.get('count', 0)} 道题带着 AI 参考答案，加 --apply 才会清除（会留撤销批次）。"
+    return (
+        f"已清除 {result.get('count', 0)} 道题的 AI 参考答案。"
+        f"撤销批次：{result.get('batch_id')}（可用 clear-ai-answers --undo <批次> 恢复）。"
+    )
+
+
+def cmd_regroup(client: Client, args) -> dict:
+    """把已入库题目挪到另一题组（保留审核状态），可用 --undo 撤销整批。"""
+    undo = getattr(args, "undo", None)
+    if undo:
+        return client.post("/api/library/metadata/undo", {"batch_id": undo})
+    refs = list(getattr(args, "refs", None) or [])
+    if not refs:
+        raise CliError("请给出要变更题组的题目编号（Q-xxxxxxxx 或 UUID）。")
+    body: dict = {
+        "ids": [resolve_publication_id(client, str(ref)) for ref in refs],
+        "dry_run": bool(getattr(args, "dry_run", False)),
+        "agent": client.agent,
+    }
+    if getattr(args, "group_id", None) is not None:
+        body["group_id"] = int(args.group_id)
+    elif getattr(args, "group_title", None):
+        body["group_title"] = args.group_title
+    else:
+        raise CliError("请给出 --group-id 或 --group-title。")
+    return client.post("/api/library/regroup", body)
+
+
+def show_regroup(result: dict) -> str:
+    if "kind" in result and "restored" in result:
+        return f"撤销完成：恢复 {result.get('restored', 0)} 道（批次 {result.get('batch_id')}）。"
+    if result.get("dry_run"):
+        return f"预览：{result.get('count', 0)} 道题会变更题组；去掉 --dry-run 即执行（会留撤销批次）。"
+    return (
+        f"已变更 {result.get('count', 0)} 道题的题组。"
+        f"撤销批次：{result.get('batch_id')}（可用 regroup --undo <批次> 恢复）。"
+    )
+
+
+def cmd_annotate(client: Client, args) -> dict:
+    """查看或设置已入库题的名称和备注；它们只是题卡注释，不改题面版本。"""
+    raw_ref = " ".join(getattr(args, "ref", None) or []).strip()
+    if not raw_ref:
+        raise CliError("请给出题目编号（Q-xxxxxxxx）、UUID 或定位文本")
+    pub_id = resolve_publication_id(client, raw_ref)
+    clear_name = bool(getattr(args, "clear_name", False))
+    clear_note = bool(getattr(args, "clear_note", False))
+    if clear_name and getattr(args, "name", None) is not None:
+        raise CliError("--clear-name 和 --name 不能同时用")
+    if clear_note and getattr(args, "note", None) is not None:
+        raise CliError("--clear-note 和 --note 不能同时用")
+    body = {}
+    if clear_name:
+        body["name"] = ""
+    elif getattr(args, "name", None) is not None:
+        body["name"] = args.name
+    if clear_note:
+        body["note"] = ""
+    elif getattr(args, "note", None) is not None:
+        body["note"] = args.note
+    if not body:
+        detail = client.get(f"/api/library/{pub_id}")
+        pub = detail.get("publication") or {}
+        return {
+            "publication_id": pub_id,
+            "name": str(pub.get("display_name") or ""),
+            "note": str(pub.get("note") or ""),
+        }
+    payload = client.post(f"/api/library/{pub_id}/annotations", body)
+    return {
+        "publication_id": pub_id,
+        "name": str(payload.get("name") or ""),
+        "note": str(payload.get("note") or ""),
+    }
+
+
+def show_annotate(result: dict) -> str:
+    lines = []
+    if result.get("name"):
+        lines.append(f"名称：{result['name']}")
+    if result.get("note"):
+        lines.append(f"备注：{result['note']}")
+    if not lines:
+        return "这道题还没有名称或备注。"
+    return "\n".join(lines)
+
+
+def cmd_annotations(client: Client, args) -> dict:
+    """导出/导入题卡的名称、备注与参考链接（轻量 JSON，不搬整库）。"""
+    action = str(getattr(args, "annotations_command", "") or "")
+    if action == "export":
+        payload = client.get("/api/library/annotations/export")
+        target = Path(str(args.file)).expanduser()
+        target.parent.mkdir(parents=True, exist_ok=True)
+        target.write_text(json.dumps(payload, ensure_ascii=False, indent=2), encoding="utf-8")
+        return {"file": str(target.resolve()), "count": len(payload.get("items") or [])}
+    if action == "import":
+        source = Path(str(args.file)).expanduser()
+        try:
+            payload = json.loads(source.read_text(encoding="utf-8"))
+        except OSError as error:
+            raise CliError(f"读不了这个注释文件：{error}") from None
+        except ValueError:
+            raise CliError("注释文件不是有效的 JSON") from None
+        items = payload.get("items") if isinstance(payload, dict) else payload
+        if not isinstance(items, list):
+            raise CliError("注释文件里没有 items 列表")
+        result = client.post(
+            "/api/library/annotations/import",
+            {
+                "items": items,
+                "overwrite": bool(getattr(args, "overwrite", False)),
+                "dry_run": bool(getattr(args, "dry_run", False)),
+            },
+        )
+        return {**result, "file": str(source.resolve())}
+    raise CliError("请用 annotations export <文件> 或 annotations import <文件>")
+
+
+def show_annotations(result: dict) -> str:
+    if "count" in result:
+        return f"已导出 {result['count']} 道题的注释：{result['file']}"
+    prefix = "预览（未写入）" if result.get("dry_run") else "已导入"
+    return f"{prefix}：会更新 {result.get('updated', 0)} 道题，跳过 {result.get('skipped', 0)} 道。"
 
 
 def cmd_locate(client: Client, args) -> dict:
@@ -321,6 +516,15 @@ def show_detail(result: dict) -> str:
     tags = [t.get("name") for t in (pub.get("tags") or []) if isinstance(t, dict) and t.get("name")]
     if tags:
         lines.append(f"已贴标签：{'、'.join(tags)}")
+    if pub.get("display_name"):
+        lines.append(f"名称：{pub['display_name']}")
+    if pub.get("note"):
+        lines.append(f"备注：{pub['note']}")
+    for link in pub.get("links") or []:
+        if not isinstance(link, dict) or not link.get("url"):
+            continue
+        extra = link_suffix(link)
+        lines.append(f"参考链接：{link['url']}" + (f"（{extra}）" if extra else ""))
     sources = result.get("sources") or []
     history = result.get("history") or []
     lines.append(f"溯源与版本：{len(sources)} 份原卷证据 · 共 {len(history)} 个版本")

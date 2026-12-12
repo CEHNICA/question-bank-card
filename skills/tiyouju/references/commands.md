@@ -41,13 +41,20 @@ OneNote 步骤批改与同页追加建议见 [专项技能](onenote-review/SKILL
 | `fix <试卷> <题号> [--stem 文字 \| --stem-file 文件] [--option A=内容]… [--clear-option E]… [--type T] [--origin 题源] [--section 章节] [--answer 文字] [--analysis 文字] [--force]` | 改字。没写的部分保持原样。`--stem -` 从标准输入读。只写 `--type` 时只改题型；只写 `--section` 时只改章节目录 |
 | `figures <试卷> <题号> (--use 1[:slot],… \| --keep \| --none) [--caption 1=甲图]… [--force]` | 配图。slot 是 `stem` 或 `A`–`E`，不写就是 `stem`；`--caption` 设图下小字（`--keep` 按 1 起算配图序号，`1=` 清空） |
 | `approve <试卷> <题号>…` / `approve <试卷> --green` | 打勾，记为 AI 通过。`--green` 一起通过识读完成的绿卡；仍须逐题对照原卷 |
+| `approve <试卷> --text-only [--apply]` | 只批量通过助手直切的纯文字题（无图、无候选图、无其他疑点）；默认只预览，`--apply` 才记为 AI 通过并入库 |
 | `unapprove <试卷> <题号>` | 撤销 AI 打的勾。人工通过的不能撤 |
 | `reread <试卷> <题号> [--force]` | 让软件的读题模型重读一道题 |
 | `publish <试卷>` | 把通过的题入库，并列出还没通过、没入库的题 |
 | `library [关键词…] [--paper P] [--type T] [--review human\|ai] [--answer yes\|no] [--tag 知识点] [--sort S] [--offset N] [--exclude-used-days D] [--has-analysis] [--untagged] [--limit N]` | 在正式题库里分面搜题、翻页、排除近期已用题或查缺答案/未贴标题目 |
 | `stats [--paper P]` | 只读统计全库或指定试卷的题型、审核、答案、OneNote 笔记与草稿全景 |
 | `locate <Q-xxxxxxxx \| UUID \| 定位文本>` | 通过短码或复制定位文本秒级调出已入库题干、答案、标签与本机原卷图 |
-| `detail <Q-xxxxxxxx \| UUID \| 定位文本>` | 读取单题完整版本历史、一题多源证据、已保存答案解析与本机原卷图 |
+| `detail <Q-xxxxxxxx \| UUID \| 定位文本>` | 读取单题完整版本历史、一题多源证据、名称备注、已保存答案解析与本机原卷图 |
+| `links <Q-xxxxxxxx \| UUID \| 定位文本> [--link URL[|说明|YYYY-MM-DD[|秒点]] …] [--clear]` | 查看或设置已入库题的参考链接；秒点写 `270`、`04:30` 或区间 `04:30-05:00`；不带参数只读 |
+| `annotate <Q-xxxxxxxx \| UUID \| 定位文本> [--name 名称] [--note 备注] [--clear-name] [--clear-note]` | 查看或设置已入库题的名称与备注；不改题面、不生成新版本 |
+| `annotations export <文件>` | 把名称、备注和参考链接导出成轻量 JSON，不搬整库 |
+| `annotations import <文件> [--overwrite] [--dry-run]` | 导入注释；默认只补空，`--overwrite` 覆盖已有名称/备注，`--dry-run` 只预览 |
+| `clear-ai-answers [Q-xxxxxxxx…] [--paper 试卷 \| --group-id N \| --all] [--apply] [--undo 批次]` | 批量清除已入库题的 AI 参考答案；四种范围选一，默认只预览，`--apply` 留撤销批次 |
+| `regroup <Q-xxxxxxxx…> (--group-id N \| --group-title 标题) [--dry-run] [--undo 批次]` | 把已入库题目挪到另一题组（保留审核状态）；按标题找不到时在该资料新建 |
 | `tags [--kind knowledge\|method]` | 只读查看当前用户的知识点与解题方法标签树（含题目计数） |
 | `dedup scan` | 只读扫描潜在重题簇、相似变式建议与已有变式题组（不自动合并或删题） |
 | `variants <bind \| unbind> …` | 绑定 2 道及以上同类题为变式题组，或解除一道题的绑定 |
@@ -286,9 +293,14 @@ tiyouju folders undo --json
 - `edit_question_layout(paper, action="regions"|"renumber"|"split"|"merge"|"undo", ...)`：微调原卷范围、改号、拆合或撤销布局/批量切题操作。
 - `read_cut_questions(paper, cards, wait=false)`：把原图题卡提交给软件内置看图模型进行识读。
 - `list_cards(paper, filter, summary)`、`show_card(paper, card)`：返回文字，以及原卷截图（有候选图时是编号截图）和配图；`summary=true` 只返回统计摘要
-- `fix_card(paper, card, stem, options, type, answer, analysis, origin, section)`：`options` 里值为空字符串，表示删掉这个选项；`section` 设置章节小节目录
+- `fix_card(paper, card, stem, options, type, answer, analysis, origin, section, links, clear_links)`：`options` 里值为空字符串，表示删掉这个选项；`section` 设置章节小节目录；`links` 设置参考链接，`clear_links=true` 清空
+- `set_question_links(ref, links, clear_links)`：查看或设置已入库题的参考链接；不改题面、不生成新版本
+- `set_question_annotation(ref, name, note, clear_name, clear_note)`：查看或设置已入库题的名称与备注；不改题面、不生成新版本
+- `export_question_annotations(path)`、`import_question_annotations(path, overwrite=false, dry_run=true)`：轻量导出/导入名称、备注和链接；默认只预览导入
+- `clear_ai_answers(questions | paper | group_id | all, apply=false)`：批量清除 AI 参考答案，默认只预览；执行留批次
+- `regroup_questions(refs, group_id | group_title, dry_run=false)`、`undo_metadata_batch(batch_id)`：变更已入库题的题组归属（保留审核状态），或整批撤销清除/改组
 - `set_figures(paper, card, use | keep | none, captions)`：`captions` 可选，为编号到图下小字的映射，如 `{"1": "甲图"}`
-- `approve_cards(paper, cards | green)`、`unapprove_card(paper, card)`、`reread_card(paper, card)`
+- `approve_cards(paper, cards | green)`、`approve_text_direct_cards(paper, apply=false)`、`unapprove_card(paper, card)`、`reread_card(paper, card)`：后者默认只预览纯文字直切题的批量 AI 通过，`apply=true` 才通过并入库
 - `publish_paper(paper)`、`library_stats(paper)`、`search_library(keywords, paper, type, review, answer, tag, sort, offset, exclude_used_days, has_analysis, untagged, limit)`
 - `locate_question(ref)`、`get_question_detail(ref)`、`list_tags(kind)`、`scan_duplicates()`、`bind_variants(question_ids)`、`unbind_variant(question_id)`
 - `list_onenote_notes(paper, q, limit)`、`read_onenote_note(ref, include_images=true, max_pages=3)`、`open_onenote_note(ref)`、`create_onenote_note(ref)`：完整覆盖 OneNote 笔记只读总结与跳页/建页（不删不改原笔记）

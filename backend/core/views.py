@@ -56,7 +56,9 @@ from . import (
     preferences,
     prose,
     qtypes,
+    question_annotations,
     question_layout,
+    question_links,
     readers,
     region_reads,
     source_images,
@@ -981,6 +983,9 @@ def question_json(
         if isinstance(question.read_a, dict)
         else 0,
         "origin": question.origin,
+        "links": question_links.normalize_links(question.links),
+        "display_name": str(question.display_name or ""),
+        "note": str(question.note or ""),
         "type_blocked": library.type_blocks_approval(question),
         "reads": {"a": _reading(question.read_a), "b": _reading(question.read_b), "c": _reading(question.read_c)},
         "doubt_recheck": doubt_recheck.latest_json(question),
@@ -2663,6 +2668,63 @@ def paper_page_index(request, paper_id):
     return JsonResponse({"paper_id": str(paper.id), "name": paper.display_name, "pages": pages, "count": len(pages)})
 
 
+def agent_status(request, paper_id=None):
+    from . import intake_agent as agent
+
+    if request.method not in ("GET", "POST") or not paper_id and request.method != "GET":
+        return HttpResponseNotAllowed(["GET", "POST"] if paper_id else ["GET"])
+    if not paper_id:
+        return JsonResponse({"config": agent.settings_info(), "max_pages": agent.MAX_PAGES})
+    paper = get_object_or_404(Paper, pk=paper_id)
+    if request.method == "POST":
+        rejected = _guard(request)
+        if rejected:
+            return rejected
+        try:
+            job = agent.command(paper_id, _body(request) or {})
+        except agent.Invalid as error:
+            return _error(str(error), 409)
+    else:
+        job = agent.Job.objects.filter(pk=paper_id).first()
+    return JsonResponse(
+        {
+            "job": agent.describe(job),
+            "pages": len(paper.pages),
+            "status": paper.status,
+            "name": paper.display_name,
+            "kind": paper.kind,
+            "count": paper.questions.count(),
+            "archived": paper.archived,
+            "has_text": paper.blocks.exclude(text="").exists(),
+        }
+    )
+
+
+def agent_config(request):
+    from . import intake_agent_settings
+
+    if request.method not in ("GET", "POST"):
+        return HttpResponseNotAllowed(["GET", "POST"])
+    if request.META.get("REMOTE_ADDR", "") not in {"127.0.0.1", "::1"}:
+        return _error("录题模型只在本机设置。", 403)
+    if request.method == "GET":
+        return JsonResponse(intake_agent_settings.public())
+    rejected = _guard(request)
+    if rejected:
+        return rejected
+    payload = _body(request) or {}
+    try:
+        if payload.get("action") == "test":
+            intake_agent_settings.test(payload)
+        elif payload.get("action") == "save":
+            intake_agent_settings.save(payload)
+        else:
+            return _error("请选择保存或测试。", 400)
+    except intake_agent_settings.ai.SettingsError as error:
+        return _error(str(error), 409)
+    return JsonResponse(intake_agent_settings.public())
+
+
 def paper_blocks(request, paper_id):
     """返回文档的版面块（MinerU 或本地文字层解析结果）及页/结构元信息，供外部助手探查切题方式。"""
     if request.method != "GET":
@@ -3320,6 +3382,35 @@ def approve_green(request, paper_id):
 
 
 @csrf_exempt
+def approve_text_direct(request, paper_id):
+    if request.method != "POST":
+        return HttpResponseNotAllowed(["POST"])
+    rejected = _guard(request)
+    if rejected:
+        return rejected
+    paper = get_object_or_404(Paper, pk=paper_id)
+    if paper.status == Paper.Status.NEEDS_GROUPING:
+        return _error("请先确认资料结构或拆分任务，再批量通过题卡")
+    payload = _body(request)
+    if payload is None:
+        return _error("请求内容不正确")
+    approver = _approver(payload)
+    if approver is None:
+        return _error("by 只能是 human 或 ai")
+    if approver[0] != "ai":
+        return _error("批量直切通过只按 AI 审核记录，不能记成人工通过")
+    dry_run = payload.get("dry_run", True)
+    if type(dry_run) is not bool:
+        return _error("dry_run 必须是 true 或 false")
+    try:
+        result = library.approve_text_direct(paper, dry_run=dry_run, agent=approver[1])
+    except ValueError as error:
+        return _error(str(error), 409)
+    result["paper"] = paper_json(paper)
+    return JsonResponse(result)
+
+
+@csrf_exempt
 def publish_paper(request, paper_id):
     if request.method != "POST":
         return HttpResponseNotAllowed(["POST"])
@@ -3960,6 +4051,32 @@ def question_action(request, question_id, action: str):
             type(payload["revision"]) is not int or payload["revision"] != question.content_revision
         ):
             return _error("题目已发生变化，请刷新后再操作", 409)
+        if action == "links":
+            try:
+                links = question_links.normalize_links(payload.get("links"))
+            except question_links.LinkError as error:
+                return _error(str(error))
+            question.links = links
+            question.save(update_fields=["links", "updated_at"])
+            return JsonResponse({"question": question_json(question)})
+        if action == "annotations":
+            try:
+                name = (
+                    question_annotations.clean_name(payload.get("name"))
+                    if "name" in payload
+                    else str(question.display_name or "")
+                )
+                note = (
+                    question_annotations.clean_note(payload.get("note"))
+                    if "note" in payload
+                    else str(question.note or "")
+                )
+            except question_annotations.AnnotationError as error:
+                return _error(str(error))
+            question.display_name = name
+            question.note = note
+            question.save(update_fields=["display_name", "note", "updated_at"])
+            return JsonResponse({"question": question_json(question)})
         if action == "approve":
             if question.paper.status == Paper.Status.NEEDS_GROUPING:
                 return _error("请先确认资料结构或拆分任务，再标记题卡通过")
@@ -4797,6 +4914,449 @@ def library_detail(request, publication_id):
         snapshot["content"] = before.content or {}
         body["comparison"] = {"publication": snapshot, "changes": library.publication_changes(before, publication)}
     return JsonResponse(body)
+
+
+def library_links(request, publication_id):
+    if request.method != "POST":
+        return HttpResponseNotAllowed(["POST"])
+    rejected = _guard(request)
+    if rejected:
+        return rejected
+    publication = get_object_or_404(PublishedQuestion, pk=publication_id)
+    payload = _body(request)
+    if payload is None:
+        return _error("请求内容不正确")
+    try:
+        links = question_links.normalize_links(payload.get("links"))
+    except question_links.LinkError as error:
+        return _error(str(error))
+    publication.links = links
+    publication.save(update_fields=["links"])
+    if publication.question_id:
+        Question.objects.filter(pk=publication.question_id).update(links=links)
+    return JsonResponse({"links": links})
+
+
+def library_links_migrate(request):
+    """One-time import of the browser-local URL annotations into the library."""
+    if request.method != "POST":
+        return HttpResponseNotAllowed(["POST"])
+    rejected = _guard(request)
+    if rejected:
+        return rejected
+    payload = _body(request)
+    if payload is None:
+        return _error("请求内容不正确")
+    items = payload.get("items")
+    if not isinstance(items, list) or len(items) > 1000:
+        return _error("迁移清单格式不正确")
+    migrated = 0
+    skipped = 0
+    updated = {}
+    known = set()
+    for item in items:
+        if not isinstance(item, dict):
+            skipped += 1
+            continue
+        try:
+            publication_id = uuid.UUID(str(item.get("id") or ""))
+        except (TypeError, ValueError):
+            skipped += 1
+            continue
+        publication = PublishedQuestion.objects.filter(pk=publication_id).first()
+        if publication is None:
+            skipped += 1
+            continue
+        known.add(str(publication.id))
+        try:
+            new_links = question_links.normalize_links([item])
+        except question_links.LinkError:
+            skipped += 1
+            continue
+        merged = question_links.normalize_links([*(publication.links or []), *new_links])
+        if merged != list(publication.links or []):
+            publication.links = merged
+            publication.save(update_fields=["links"])
+            if publication.question_id:
+                Question.objects.filter(pk=publication.question_id).update(links=merged)
+            updated[str(publication.id)] = merged
+            migrated += 1
+        else:
+            skipped += 1
+    return JsonResponse({"migrated": migrated, "skipped": skipped, "updated": updated, "known": sorted(known)})
+
+
+def _annotation_payload(publication) -> dict:
+    return {
+        **question_annotations.fields(publication),
+        "links": question_links.normalize_links(publication.links),
+    }
+
+
+def library_annotations(request, publication_id):
+    if request.method != "POST":
+        return HttpResponseNotAllowed(["POST"])
+    rejected = _guard(request)
+    if rejected:
+        return rejected
+    publication = get_object_or_404(PublishedQuestion, pk=publication_id)
+    payload = _body(request)
+    if payload is None:
+        return _error("请求内容不正确")
+    try:
+        name = (
+            question_annotations.clean_name(payload.get("name"))
+            if "name" in payload
+            else str(publication.display_name or "")
+        )
+        note = (
+            question_annotations.clean_note(payload.get("note"))
+            if "note" in payload
+            else str(publication.note or "")
+        )
+    except question_annotations.AnnotationError as error:
+        return _error(str(error))
+    publication.display_name = name
+    publication.note = note
+    publication.save(update_fields=["display_name", "note"])
+    if publication.question_id:
+        Question.objects.filter(pk=publication.question_id).update(display_name=name, note=note)
+    return JsonResponse(_annotation_payload(publication))
+
+
+def library_annotations_migrate(request):
+    """One-time import of browser-local names, notes and links into the library."""
+    if request.method != "POST":
+        return HttpResponseNotAllowed(["POST"])
+    rejected = _guard(request)
+    if rejected:
+        return rejected
+    payload = _body(request)
+    if payload is None:
+        return _error("请求内容不正确")
+    items = payload.get("items")
+    if not isinstance(items, list) or len(items) > 1000:
+        return _error("迁移清单格式不正确")
+    migrated = 0
+    skipped = 0
+    updated = {}
+    known = set()
+    for item in items:
+        if not isinstance(item, dict):
+            skipped += 1
+            continue
+        try:
+            publication_id = uuid.UUID(str(item.get("id") or ""))
+        except (TypeError, ValueError):
+            skipped += 1
+            continue
+        publication = PublishedQuestion.objects.filter(pk=publication_id).first()
+        if publication is None:
+            skipped += 1
+            continue
+        known.add(str(publication.id))
+        try:
+            incoming_name = question_annotations.clean_name(item.get("name")) if item.get("name") else ""
+            incoming_note = question_annotations.clean_note(item.get("note")) if item.get("note") else ""
+            new_links = question_links.normalize_links([item] if item.get("url") else [])
+        except (question_annotations.AnnotationError, question_links.LinkError):
+            skipped += 1
+            continue
+        existing = question_annotations.fields(publication)
+        # One-time browser migration fills empty fields only: a name another
+        # machine already saved is newer than this browser's copy.
+        question_annotations.merge(existing, {"name": incoming_name, "note": incoming_note})
+        links = question_links.normalize_links([*(publication.links or []), *new_links])
+        fields = []
+        if existing["name"] != str(publication.display_name or ""):
+            publication.display_name = existing["name"]
+            fields.append("display_name")
+        if existing["note"] != str(publication.note or ""):
+            publication.note = existing["note"]
+            fields.append("note")
+        if links != list(publication.links or []):
+            publication.links = links
+            fields.append("links")
+        if fields:
+            publication.save(update_fields=fields)
+            if publication.question_id:
+                Question.objects.filter(pk=publication.question_id).update(
+                    display_name=publication.display_name,
+                    note=publication.note,
+                    links=publication.links,
+                )
+            migrated += 1
+        else:
+            skipped += 1
+        updated[str(publication.id)] = _annotation_payload(publication)
+    return JsonResponse({"migrated": migrated, "skipped": skipped, "updated": updated, "known": sorted(known)})
+
+
+def library_annotations_export(request):
+    if request.method != "GET":
+        return HttpResponseNotAllowed(["GET"])
+    items = []
+    publications = PublishedQuestion.objects.filter(status=PublishedQuestion.Status.PUBLISHED).order_by(
+        "source_filename", "number", "id"
+    )
+    for publication in publications.iterator():
+        annotation = _annotation_payload(publication)
+        if not annotation["name"] and not annotation["note"] and not annotation["links"]:
+            continue
+        items.append(
+            {
+                "id": str(publication.id),
+                "short_id": library.short_id_for(publication.pk),
+                "source": str(publication.source_filename or ""),
+                "number": publication.number,
+                **annotation,
+            }
+        )
+    return JsonResponse(
+        {
+            "format": "tiyouju-question-annotations",
+            "version": 1,
+            "exported_at": timezone.now().isoformat(),
+            "items": items,
+        }
+    )
+
+
+def library_annotations_import(request):
+    if request.method != "POST":
+        return HttpResponseNotAllowed(["POST"])
+    rejected = _guard(request)
+    if rejected:
+        return rejected
+    payload = _body(request)
+    if payload is None:
+        return _error("请求内容不正确")
+    items = payload.get("items")
+    if not isinstance(items, list) or len(items) > 5000:
+        return _error("导入清单格式不正确")
+    overwrite = bool(payload.get("overwrite"))
+    dry_run = bool(payload.get("dry_run"))
+    updated = 0
+    skipped = 0
+    preview = []
+    for item in items:
+        if not isinstance(item, dict):
+            skipped += 1
+            continue
+        try:
+            publication_id = uuid.UUID(str(item.get("id") or ""))
+        except (TypeError, ValueError):
+            skipped += 1
+            continue
+        publication = PublishedQuestion.objects.filter(
+            pk=publication_id, status=PublishedQuestion.Status.PUBLISHED
+        ).first()
+        if publication is None:
+            skipped += 1
+            continue
+        try:
+            incoming = {
+                "name": question_annotations.clean_name(item.get("name")),
+                "note": question_annotations.clean_note(item.get("note")),
+            }
+            raw_links = item.get("links")
+            if not isinstance(raw_links, list):
+                raw_links = [item] if item.get("url") else []
+        except question_annotations.AnnotationError:
+            skipped += 1
+            continue
+        try:
+            new_links = question_links.normalize_links(raw_links)
+        except question_links.LinkError:
+            skipped += 1
+            continue
+        existing = question_annotations.fields(publication)
+        changed = question_annotations.merge(existing, incoming, overwrite=overwrite)
+        links = question_links.normalize_links([*(publication.links or []), *new_links])
+        if links != list(publication.links or []):
+            changed = True
+        if changed:
+            updated += 1
+            preview.append(
+                {
+                    "id": str(publication.id),
+                    "short_id": library.short_id_for(publication.pk),
+                    "name": existing["name"],
+                    "note": existing["note"],
+                    "links": links,
+                }
+            )
+            if not dry_run:
+                publication.display_name = existing["name"]
+                publication.note = existing["note"]
+                publication.links = links
+                publication.save(update_fields=["display_name", "note", "links"])
+                if publication.question_id:
+                    Question.objects.filter(pk=publication.question_id).update(
+                        display_name=existing["name"], note=existing["note"], links=links
+                    )
+        else:
+            skipped += 1
+    return JsonResponse(
+        {
+            "dry_run": dry_run,
+            "updated": updated,
+            "skipped": skipped,
+            "items": preview[:200],
+        }
+    )
+
+
+def _resolve_published_ids(values) -> list:
+    resolved = []
+    for value in values or []:
+        pub = library.resolve_publication_ref(str(value))
+        if pub.pk not in resolved:
+            resolved.append(pub.pk)
+    return resolved
+
+
+def _scope_publications(payload: dict):
+    """Resolve a clear-AI-answer scope to published rows (error as ValueError)."""
+    ids = payload.get("ids")
+    paper_id = payload.get("paper")
+    group_id = payload.get("group_id")
+    clear_all = payload.get("all")
+    chosen = sum(1 for item in (ids, paper_id, group_id) if item not in (None, "", [])) + (1 if clear_all else 0)
+    if chosen != 1:
+        raise ValueError("请只给一种范围：ids、paper、group_id 或 all=true。")
+    base = PublishedQuestion.objects.filter(status=PublishedQuestion.Status.PUBLISHED)
+    if ids:
+        if not isinstance(ids, list) or len(ids) > 5000:
+            raise ValueError("题目清单格式不正确或太多。")
+        resolved = _resolve_published_ids(ids)
+        base = base.filter(pk__in=resolved)
+        missing = len(resolved) - base.count()
+        if missing:
+            raise ValueError("有题目不是已入库版本或找不到。")
+    elif paper_id:
+        try:
+            paper_uuid = uuid.UUID(str(paper_id))
+        except (TypeError, ValueError):
+            raise ValueError("试卷编号不正确。") from None
+        base = base.filter(paper_id=paper_uuid)
+    elif group_id is not None:
+        if type(group_id) is not int:
+            raise ValueError("题组编号不正确。")
+        base = base.filter(content__source_group__id=group_id)
+    return list(base.order_by("source_filename", "number", "id"))
+
+
+def library_clear_ai_answers(request):
+    if request.method != "POST":
+        return HttpResponseNotAllowed(["POST"])
+    rejected = _guard(request)
+    if rejected:
+        return rejected
+    payload = _body(request)
+    if payload is None:
+        return _error("请求内容不正确")
+    dry_run = payload.get("dry_run", True)
+    if type(dry_run) is not bool:
+        return _error("dry_run 必须是 true 或 false")
+    try:
+        publications = _scope_publications(payload)
+    except ValueError as error:
+        return _error(str(error))
+    targets = [pub for pub in publications if library._has_ai_answer(pub)]
+    preview = [
+        {"id": str(pub.id), "short_id": library.short_id_for(pub.pk), "number": pub.number}
+        for pub in targets[:200]
+    ]
+    if dry_run:
+        return JsonResponse({"dry_run": True, "count": len(targets), "items": preview})
+    scope = {
+        key: payload.get(key)
+        for key in ("paper", "group_id", "all")
+        if payload.get(key) not in (None, "", False)
+    }
+    if payload.get("ids"):
+        scope["ids"] = [str(item) for item in payload["ids"]]
+    batch = library.clear_published_ai_answers(targets, agent=str(payload.get("agent") or ""), scope=scope)
+    return JsonResponse(
+        {"dry_run": False, "count": len(batch.items), "batch_id": str(batch.id), "items": preview}
+    )
+
+
+def library_regroup(request):
+    if request.method != "POST":
+        return HttpResponseNotAllowed(["POST"])
+    rejected = _guard(request)
+    if rejected:
+        return rejected
+    payload = _body(request)
+    if payload is None:
+        return _error("请求内容不正确")
+    dry_run = payload.get("dry_run", False)
+    if type(dry_run) is not bool:
+        return _error("dry_run 必须是 true 或 false")
+    ids = payload.get("ids")
+    if not isinstance(ids, list) or not ids or len(ids) > 5000:
+        return _error("请给出要变更题组的题目清单（ids）。")
+    group_id = payload.get("group_id")
+    group_title = payload.get("group_title")
+    if (group_id is None) == (group_title is None):
+        return _error("请给出目标题组：group_id 或 group_title 二选一。")
+    if group_id is not None and type(group_id) is not int:
+        return _error("题组编号不正确。")
+    try:
+        resolved = _resolve_published_ids(ids)
+    except ValueError as error:
+        return _error(str(error))
+    publications = list(
+        PublishedQuestion.objects.filter(pk__in=resolved, status=PublishedQuestion.Status.PUBLISHED)
+    )
+    if len(publications) != len(set(resolved)):
+        return _error("有题目不是已入库版本或找不到。")
+    if dry_run:
+        preview = [
+            {
+                "id": str(pub.id),
+                "short_id": library.short_id_for(pub.pk),
+                "number": pub.number,
+                "from_group": (pub.content or {}).get("source_group") if isinstance(pub.content, dict) else None,
+            }
+            for pub in publications[:200]
+        ]
+        return JsonResponse({"dry_run": True, "count": len(publications), "items": preview})
+    try:
+        batch = library.regroup_published(
+            publications,
+            group_id=group_id,
+            group_title=str(group_title) if group_title is not None else None,
+            agent=str(payload.get("agent") or ""),
+        )
+    except ValueError as error:
+        return _error(str(error), 409)
+    return JsonResponse(
+        {
+            "dry_run": False,
+            "count": len(batch.items),
+            "batch_id": str(batch.id),
+            "items": [{"id": item["id"], "question_id": item["question_id"]} for item in batch.items[:200]],
+        }
+    )
+
+
+def library_metadata_undo(request):
+    if request.method != "POST":
+        return HttpResponseNotAllowed(["POST"])
+    rejected = _guard(request)
+    if rejected:
+        return rejected
+    payload = _body(request)
+    if payload is None:
+        return _error("请求内容不正确")
+    try:
+        result = library.undo_metadata_batch(payload.get("batch_id"))
+    except ValueError as error:
+        return _error(str(error), 404)
+    return JsonResponse(result)
 
 
 def library_figure(request, publication_id, name):

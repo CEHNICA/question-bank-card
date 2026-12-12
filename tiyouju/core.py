@@ -337,6 +337,9 @@ def card_summary(question: dict) -> dict:
         # mineru: MinerU's draft nobody has checked against the page yet (AI 助手读题).
         "text_source": question.get("text_source") or "",
         "stem": question.get("stem") or "",
+        "links": question.get("links") or [],
+        "display_name": question.get("display_name") or "",
+        "note": question.get("note") or "",
         "body_mode": question.get("body_mode", "text"),
         "processing_mode": question.get("processing_mode", "auto"),
         "question_images": question.get("question_images") or [],
@@ -346,6 +349,92 @@ def card_summary(question: dict) -> dict:
 def first_line(text: str, limit: int = 60) -> str:
     line = " ".join(str(text or "").split())
     return line if len(line) <= limit else line[: limit - 1] + "…"
+
+
+def _parse_timestamp_part(text: str) -> int:
+    text = str(text or "").strip()
+    if text.isdigit():
+        return int(text)
+    parts = text.split(":")
+    if not parts or len(parts) > 3 or not all(part.isdigit() for part in parts):
+        raise CliError("时间戳请写秒数（如 270）或时分秒（如 04:30）")
+    total = 0
+    for part in parts:
+        total = total * 60 + int(part)
+    return total
+
+
+def link_payload_from_values(values) -> list[dict]:
+    """--link values -> API link objects.
+
+    ``URL`` / ``URL|说明|YYYY-MM-DD`` / ``URL|说明|YYYY-MM-DD|270`` /
+    ``URL|说明|YYYY-MM-DD|04:30-05:00`` (video second / range).
+    """
+    parsed = []
+    for raw in values or []:
+        if isinstance(raw, dict):
+            url = str(raw.get("url") or "").strip()
+            if not url:
+                raise CliError("链接里没有网址")
+            item = {
+                "url": url,
+                "label": str(raw.get("label") or "").strip(),
+                "published_at": str(raw.get("published_at") or "").strip(),
+            }
+            for key in ("t", "t_end"):
+                if raw.get(key) is not None:
+                    item[key] = raw[key]
+            parsed.append(item)
+            continue
+        parts = str(raw).split("|")
+        url = parts[0].strip()
+        if not url:
+            raise CliError("--link 里没有网址")
+        item = {
+            "url": url,
+            "label": parts[1].strip() if len(parts) > 1 else "",
+            "published_at": parts[2].strip() if len(parts) > 2 else "",
+        }
+        stamp = parts[3].strip() if len(parts) > 3 else ""
+        if stamp:
+            # A range like 04:30-05:00 has the dash between the two stamps;
+            # a plain stamp has no dash.
+            if "-" in stamp and not stamp.startswith("-"):
+                start_text, _, end_text = stamp.partition("-")
+                item["t"] = _parse_timestamp_part(start_text)
+                if end_text.strip():
+                    item["t_end"] = _parse_timestamp_part(end_text)
+            else:
+                item["t"] = _parse_timestamp_part(stamp)
+        extra_end = parts[4].strip() if len(parts) > 4 else ""
+        if extra_end:
+            item["t_end"] = _parse_timestamp_part(extra_end)
+        parsed.append(item)
+    return parsed
+
+
+def format_link_timestamp(link: dict) -> str:
+    def fmt(seconds) -> str:
+        total = int(seconds)
+        hours, rem = divmod(total, 3600)
+        minutes, secs = divmod(rem, 60)
+        if hours:
+            return f"{hours}:{minutes:02d}:{secs:02d}"
+        return f"{minutes:02d}:{secs:02d}"
+
+    start = link.get("t")
+    if start is None:
+        return ""
+    end = link.get("t_end")
+    return f"{fmt(start)}–{fmt(end)}" if end is not None else fmt(start)
+
+
+def link_suffix(link: dict) -> str:
+    parts = [str(part) for part in (link.get("label"), link.get("published_at")) if part]
+    stamp = format_link_timestamp(link)
+    if stamp:
+        parts.append(stamp)
+    return " · ".join(parts)
 
 
 def candidate_key(item: dict) -> str | None:

@@ -192,6 +192,25 @@ class ImportChunk(models.Model):
         ]
 
 
+class IntakeAgentJob(models.Model):
+    """Single-flight, resumable intake. Never store a credential or raw response."""
+
+    paper = models.OneToOneField(Paper, on_delete=models.CASCADE, primary_key=True)
+    run = models.UUIDField(default=uuid.uuid4)
+    state = models.CharField(max_length=16, db_index=True, default="queued")
+    mode = models.CharField(max_length=12)
+    source = models.CharField(max_length=64)
+    provider_token = models.CharField(max_length=64, blank=True)
+    model = models.CharField(max_length=180, blank=True)
+    calls = models.PositiveIntegerField(default=0)
+    budget = models.PositiveIntegerField(default=0)
+    progress = models.PositiveIntegerField(default=0)
+    drafts = models.JSONField(default=list)
+    report = models.JSONField(default=dict)
+    message = models.CharField(max_length=300, blank=True)
+    updated_at = models.DateTimeField(auto_now=True)
+
+
 class Block(models.Model):
     """MinerU 的原始内容块。只用于找题号、大题标题和候选配图，不作为归题单位。"""
 
@@ -277,6 +296,12 @@ class Question(models.Model):
     # 题源：教辅里印在题前的出处（“2026山东枣庄滕州二中月考”）。不是题目文字，
     # 组卷打印时不印；为空时不参与审批校验，老题的审批因此不受影响。
     origin = models.CharField(max_length=120, blank=True, default="")
+    # 参考讲解链接；属于题卡元数据，不进题面审批哈希。结构见 question_links.py。
+    # null=True 只为兼容旧备份包直接插行：老库没有 links 列，导入后先读成空列表。
+    links = models.JSONField(default=list, blank=True, null=True)
+    # 老师自己起的名称和备注；属于题卡注释，不进题面审批哈希，也不生成新版本。
+    display_name = models.CharField(max_length=80, blank=True, default="", null=True)
+    note = models.TextField(blank=True, default="", null=True)
     # 题型是人（或 AI 助手）选定的：重新识读不改它。调整原卷范围时清掉。
     type_locked = models.BooleanField(default=False)
     reread_requested = models.BooleanField(default=False)
@@ -406,6 +431,10 @@ class PublishedQuestion(models.Model):
     # 题面以外、可以随时补的东西：知识点标签、AI 参考答案。它们不属于快照，
     # 改了不出新版本；仅在题面和配图指纹一致时继承，AI 结果仍须人工核对。
     extras = models.JSONField(default=dict, blank=True)
+    # 参考讲解链接；随题库快照和备份走，不改变题面版本。
+    links = models.JSONField(default=list, blank=True, null=True)
+    display_name = models.CharField(max_length=80, blank=True, default="", null=True)
+    note = models.TextField(blank=True, default="", null=True)
     # “|集合间的基本关系|全称量词与存在量词|”：按知识点筛选用。
     tags_text = models.TextField(blank=True, default="")
     # Compare-and-swap revision for tag assignments only.
@@ -635,6 +664,30 @@ class LibraryTagOperation(models.Model):
     catalogue_revision = models.PositiveIntegerField(default=1)
     undone_at = models.DateTimeField(null=True, blank=True)
     blocked_reason = models.CharField(max_length=300, blank=True, default="")
+    created_at = models.DateTimeField(auto_now_add=True)
+
+    class Meta:
+        ordering = ["-created_at", "-id"]
+
+
+class MetadataUndoBatch(models.Model):
+    """One reversible library-metadata edit (clear AI answers / regroup).
+
+    ``items`` stores the exact before-values so Undo can put them back.  The
+    batch itself is the audit record: who ran it, what scope, and when it was
+    undone.
+    """
+
+    class Kind(models.TextChoices):
+        CLEAR_AI_ANSWER = "clear_ai_answer", "清除 AI 参考答案"
+        REGROUP = "regroup", "变更题组归属"
+
+    id = models.UUIDField(primary_key=True, default=uuid.uuid4, editable=False)
+    kind = models.CharField(max_length=24, choices=Kind.choices, db_index=True)
+    agent = models.CharField(max_length=120, blank=True, default="")
+    scope = models.JSONField(default=dict, blank=True)
+    items = models.JSONField(default=list, blank=True)
+    undone_at = models.DateTimeField(null=True, blank=True)
     created_at = models.DateTimeField(auto_now_add=True)
 
     class Meta:

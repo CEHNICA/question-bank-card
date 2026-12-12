@@ -2627,6 +2627,9 @@
         tagSuggestion,
         tagRevision,
         publicationId: String(item.id || ''),
+        links: Array.isArray(item.links) ? item.links : [],
+        userName: String(item.display_name || ''),
+        userNote: String(item.note || ''),
         evidenceSources: Array.isArray(item.evidence_sources) ? item.evidence_sources : [],
         variantGroupId: item.variant_group_id || null,
         variantPeers: Array.isArray(item.variant_peers) ? item.variant_peers : [],
@@ -2871,6 +2874,7 @@
 
           questionsData.push(...realItems);
           currentActiveQuestionId = questionsData[0]?.id || null;
+          void migrateLocalQuestionAnnotations();
 
           // 把后台跑完的答案任务结果（job.result）回填成 AI 初稿，
           // 这样刷新页面也能看到「⚡ AI 解析」草稿，而不是一片空白。
@@ -5340,7 +5344,19 @@
 
     // ================= Eagle 风格：单题注释 + http:// 链接窗口 + 上次文件夹 / 标签剪贴板 =================
     const EAGLE_ANNOTATIONS_STORAGE_KEY = 'eagle_question_annotations_v1';
+    const EAGLE_ANNOTATIONS_MIGRATED_KEY = 'eagle_question_annotations_migrated_v2';
+    const PUBLICATION_ID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
     let randomShuffleSeed = Date.now();
+
+    function isPublicationId(value) {
+      return PUBLICATION_ID_RE.test(String(value || ''));
+    }
+
+    function serverQuestionUrl(q) {
+      if (!q || !Array.isArray(q.links)) return '';
+      const first = q.links.find(item => item && typeof item.url === 'string' && item.url.trim());
+      return first ? String(first.url).trim() : '';
+    }
 
     function readQuestionAnnotations() {
       try {
@@ -5361,11 +5377,186 @@
       const map = readQuestionAnnotations();
       const saved = map[String(qid)] || {};
       const q = questionsData.find(x => String(x.id) === String(qid));
+      const localUrl = saved.url !== undefined ? String(saved.url) : '';
       return {
         name: saved.name !== undefined ? String(saved.name) : String((q && q.userName) || ''),
         note: saved.note !== undefined ? String(saved.note) : String((q && q.userNote) || ''),
-        url: saved.url !== undefined ? String(saved.url) : String((q && q.userUrl) || '')
+        // 旧版本把链接存在本机；迁移成功后这里清空，改读题库的 links，
+        // 换浏览器或换电脑也还能看到。本机链接优先，是为了保存失败时不留假成功。
+        url: localUrl || serverQuestionUrl(q) || String((q && q.userUrl) || '')
       };
+    }
+
+    // 链接进题库：先更新界面，再写服务器；失败就留在本机，下次保存再试。
+    // 界面只显示第一条；改/清第一条时保留其他链接，避免静默丢掉 CLI 加的多条。
+    function persistQuestionLinks(qid, url) {
+      if (!isPublicationId(qid)) return;
+      const key = String(qid);
+      const q = questionsData.find(x => String(x.id) === key);
+      const previous = (q && Array.isArray(q.links)) ? q.links.slice() : [];
+      const existing = previous.filter(item => item && item.url);
+      let links;
+      if (url) {
+        const first = existing[0] || {};
+        const stamped = { url, label: first.label || '', published_at: first.published_at || '' };
+        if (first.t != null) stamped.t = first.t;
+        if (first.t_end != null) stamped.t_end = first.t_end;
+        links = [stamped, ...existing.slice(1)];
+      } else {
+        links = existing.slice(1);
+      }
+      // 先让界面看到新顺序（清掉第一条时立刻露出下一条），服务器失败再退回。
+      if (q) q.links = links;
+      fetch(`${API_BASE}/api/library/${encodeURIComponent(key)}/links`, {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          'X-QB-Request': '1',
+          'Referer': window.location.href
+        },
+        body: JSON.stringify({ links })
+      }).then(res => {
+        if (!res.ok) throw new Error(`HTTP ${res.status}`);
+        return res.json();
+      }).then(data => {
+        if (q) {
+          q.links = Array.isArray(data.links) ? data.links : links;
+          q.userUrl = url;
+        }
+        const map = readQuestionAnnotations();
+        const entry = map[key];
+        if (entry && entry.url === url) {
+          delete entry.url;
+          if (!entry.name && !entry.note) delete map[key];
+          writeQuestionAnnotations(map);
+        }
+      }).catch(() => {
+        if (q) q.links = previous;
+        const map = readQuestionAnnotations();
+        if (url) {
+          map[key] = { ...(map[key] || {}), url };
+        } else {
+          const entry = map[key];
+          if (entry) {
+            delete entry.url;
+            if (!entry.name && !entry.note) delete map[key];
+          }
+        }
+        writeQuestionAnnotations(map);
+        if (!url && q && String(currentActiveQuestionId) === key) {
+          const input = document.getElementById('inspectorUrlInput');
+          if (input) input.value = serverQuestionUrl(q);
+        }
+        showToast('链接没有写进题库，已先留在本机；确认后台可用后再保存一次', 'error');
+      });
+    }
+
+    // 名称/备注进题库：只提交这次真正改动的字段，避免用本机旧值覆盖服务器。
+    function persistQuestionAnnotations(qid, changes) {
+      if (!isPublicationId(qid)) return;
+      const key = String(qid);
+      const q = questionsData.find(x => String(x.id) === key);
+      const patch = {};
+      if (Object.prototype.hasOwnProperty.call(changes, "name")) patch.name = String(changes.name || "");
+      if (Object.prototype.hasOwnProperty.call(changes, "note")) patch.note = String(changes.note || "");
+      if (!Object.keys(patch).length) return;
+      const previous = {
+        name: String((q && q.userName) || ""),
+        note: String((q && q.userNote) || "")
+      };
+      if (q) {
+        if ("name" in patch) q.userName = patch.name;
+        if ("note" in patch) q.userNote = patch.note;
+      }
+      fetch(`${API_BASE}/api/library/${encodeURIComponent(key)}/annotations`, {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          'X-QB-Request': '1',
+          'Referer': window.location.href
+        },
+        body: JSON.stringify(patch)
+      }).then(res => {
+        if (!res.ok) throw new Error(`HTTP ${res.status}`);
+        return res.json();
+      }).then(data => {
+        if (q) {
+          q.userName = String(data.name || "");
+          q.userNote = String(data.note || "");
+        }
+        const map = readQuestionAnnotations();
+        const entry = map[key];
+        if (entry) {
+          if ("name" in patch && entry.name === patch.name) delete entry.name;
+          if ("note" in patch && entry.note === patch.note) delete entry.note;
+          if (!entry.url && !entry.name && !entry.note) delete map[key];
+          writeQuestionAnnotations(map);
+        }
+      }).catch(() => {
+        if (q) {
+          q.userName = previous.name;
+          q.userNote = previous.note;
+        }
+        const map = readQuestionAnnotations();
+        map[key] = { ...(map[key] || {}), ...patch };
+        writeQuestionAnnotations(map);
+        showToast('名称/备注没有写进题库，已先留在本机；确认后台可用后再保存一次', 'error');
+      });
+    }
+
+    // 浏览器旧注释一次性搬到题库。成功才清本机字段，失败下次打开再试。
+    async function migrateLocalQuestionAnnotations() {
+      if (localStorage.getItem(EAGLE_ANNOTATIONS_MIGRATED_KEY) === '1') return;
+      const map = readQuestionAnnotations();
+      const items = [];
+      Object.keys(map).forEach(key => {
+        const entry = map[key];
+        if (!entry || !isPublicationId(key)) return;
+        const url = typeof entry.url === 'string' ? entry.url.trim() : '';
+        const name = typeof entry.name === 'string' ? entry.name.trim() : '';
+        const note = typeof entry.note === 'string' ? entry.note : '';
+        if (url || name || note) items.push({ id: key, url, name, note });
+      });
+      if (!items.length) {
+        try { localStorage.setItem(EAGLE_ANNOTATIONS_MIGRATED_KEY, '1'); } catch (e) {}
+        return;
+      }
+      try {
+        const res = await fetch(`${API_BASE}/api/library/annotations/migrate`, {
+          method: 'POST',
+          headers: {
+            'Content-Type': 'application/json',
+            'X-QB-Request': '1',
+            'Referer': window.location.href
+          },
+          body: JSON.stringify({ items })
+        });
+        if (!res.ok) return;
+        const data = await res.json();
+        const updated = (data && data.updated) || {};
+        const known = Array.isArray(data && data.known) ? data.known : [];
+        Object.keys(updated).forEach(id => {
+          const q = questionsData.find(x => String(x.id) === String(id));
+          if (!q) return;
+          const value = updated[id] || {};
+          q.userName = String(value.name || '');
+          q.userNote = String(value.note || '');
+          q.links = Array.isArray(value.links) ? value.links : [];
+        });
+        const next = readQuestionAnnotations();
+        known.forEach(id => {
+          const entry = next[id];
+          if (!entry) return;
+          delete entry.url;
+          delete entry.name;
+          delete entry.note;
+          if (!entry.url && !entry.name && !entry.note) delete next[id];
+        });
+        writeQuestionAnnotations(next);
+        localStorage.setItem(EAGLE_ANNOTATIONS_MIGRATED_KEY, '1');
+      } catch (e) {
+        // 本地注释还在，下次载入题库时再搬。
+      }
     }
 
     /**
@@ -5381,14 +5572,36 @@
       const name = data && data.name !== undefined ? String(data.name).trim() : prev.name;
       const note = data && data.note !== undefined ? String(data.note) : prev.note;
       const url = data && data.url !== undefined ? String(data.url).trim() : prev.url;
-      if (!name && !note && !url) delete map[key];
-      else map[key] = { name, note, url };
-      writeQuestionAnnotations(map);
       const q = questionsData.find(x => String(x.id) === key);
+      const serverBacked = isPublicationId(key);
+      const nameChanged = Boolean(data && data.name !== undefined) && name !== prev.name;
+      const noteChanged = Boolean(data && data.note !== undefined) && note !== prev.note;
+      const localSavedUrl = map[key] && map[key].url !== undefined ? String(map[key].url) : '';
+      // 题库题的链接以服务器为准，别让旧的本机值一直盖着它。
+      // 只改名称/备注时保留本机原有的链接字段（如果还没迁移），不要把服务器链接抄回本机。
+      const storedUrl = (data && data.url !== undefined)
+        ? (serverBacked ? '' : url)
+        : localSavedUrl;
+      if (!name && !note && !storedUrl) delete map[key];
+      else map[key] = { name, note, url: storedUrl };
+      writeQuestionAnnotations(map);
       if (q) {
         q.userName = name;
         q.userNote = note;
         q.userUrl = url;
+      }
+      if (data && data.url !== undefined && serverBacked) {
+        const changed = url !== prev.url;
+        // 本机有旧链接、服务器还没有时，顺手补传一次。
+        if (changed || (!changed && localSavedUrl && !serverQuestionUrl(q))) {
+          persistQuestionLinks(key, url);
+        }
+      }
+      if (serverBacked && (nameChanged || noteChanged)) {
+        const changes = {};
+        if (nameChanged) changes.name = name;
+        if (noteChanged) changes.note = note;
+        persistQuestionAnnotations(key, changes);
       }
     }
 
@@ -5427,10 +5640,25 @@
       const prev = getQuestionAnnotation(qid);
       const nextName = nameEl ? String(nameEl.value || '').trim() : prev.name;
       const nextNote = String(noteEl.value || '');
-      const nextUrl = String(urlEl.value || '').trim();
+      const rawUrl = String(urlEl.value || '').trim();
+      if (/^(javascript|data|file|vbscript):/i.test(rawUrl)) {
+        showToast('链接必须以 http:// 或 https:// 开头', 'error');
+        return;
+      }
+      const nextUrl = normalizeHttpUrl(rawUrl);
+      if (nextUrl && !/^https?:\/\//i.test(nextUrl)) {
+        showToast('链接必须以 http:// 或 https:// 开头', 'error');
+        return;
+      }
+      if (urlEl.value !== nextUrl) urlEl.value = nextUrl;
       if (prev.name === nextName && prev.note === nextNote && prev.url === nextUrl) return;
       setQuestionAnnotation(qid, { name: nextName, note: nextNote, url: nextUrl });
       if (nameEl && nameEl.value !== nextName) nameEl.value = nextName;
+      if (!nextUrl && prev.url) {
+        // 清掉第一条后，把还在的下一条链接显示出来，别留一个空框。
+        const remaining = getQuestionAnnotation(qid).url;
+        if (remaining) urlEl.value = remaining;
+      }
       if (prev.name !== nextName) {
         const titleEl = document.getElementById('inspectorTitle');
         if (titleEl) {
