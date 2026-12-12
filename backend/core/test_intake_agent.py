@@ -223,6 +223,37 @@ class IntakeAgentTests(TestCase):
         notes = agent.audit([card], matching, [0])
         self.assertFalse(any("与 MinerU 文字不一致" in note for note in notes))
 
+    def test_align_existing_figures_only_touches_unapproved(self):
+        group = self.paper.question_groups.first()
+        draft = Question.objects.create(
+            paper=self.paper,
+            group=group,
+            number=7,
+            regions=[{"page_idx": 0, "bbox": [0, 0, 1000, 500]}],
+            state=Question.State.YELLOW,
+            figures=[{"slot": "stem", "page_idx": 0, "bbox": [420, 380, 560, 520]}],
+        )
+        approved = Question.objects.create(
+            paper=self.paper,
+            group=group,
+            number=8,
+            regions=[{"page_idx": 0, "bbox": [0, 0, 1000, 500]}],
+            state=Question.State.GREEN,
+            approved=True,
+            figures=[{"slot": "stem", "page_idx": 0, "bbox": [420, 380, 560, 520]}],
+        )
+        Block.objects.create(paper=self.paper, seq=902, type="image", page_idx=0, bbox=[300, 300, 500, 500])
+        changed = agent.align_existing_figures(self.paper)
+        self.assertEqual(changed, 1)
+        draft.refresh_from_db()
+        approved.refresh_from_db()
+        self.assertEqual(draft.figures[0]["bbox"], [300.0, 300.0, 500.0, 500.0])
+        self.assertEqual(approved.figures[0]["bbox"], [420, 380, 560, 520])
+
+    def test_start_allowed_while_mineru_still_scanning(self):
+        Paper.objects.filter(pk=self.paper.pk).update(status=Paper.Status.PARSING)
+        self.assertEqual(self.post(**self.start).status_code, 200)
+
     def test_manual_change_before_commit(self):
         def change(*args, **kwargs):
             if self.request.call_count == 4:

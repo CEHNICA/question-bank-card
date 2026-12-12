@@ -1556,6 +1556,19 @@ def parse(paper: Paper, *, revision: int | None = None) -> None:
             [Block(paper=paper, **{key: block[key] for key in fields if key in block}) for block in blocks],
             batch_size=300,
         )
+
+        # 录题助手可能已经先用看图模型的估算框生成了题卡；MinerU 块落库后
+        # 把未通过题卡的图框换成检测框（渐进式刷新，不动已通过/已入库）。
+        def _refresh_agent_figures(pk=paper.pk):
+            from . import intake_agent
+
+            try:
+                fresh = Paper.objects.get(pk=pk)
+            except Paper.DoesNotExist:
+                return
+            intake_agent.align_existing_figures(fresh)
+
+        transaction.on_commit(_refresh_agent_figures)
         # 云端读出内容之后，页面的“手工/云端”标记要按真实结果翻过来，否则
         # 下一步切题会把这一轮刚读出来的题整批当成手工页跳过。
         plan = deepcopy(current.processing_plan or {})

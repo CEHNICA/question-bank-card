@@ -97,6 +97,20 @@ def check_paper(paper):
     _check_pages(paper)
 
 
+def _check_startable(paper):
+    """Start gate for a fresh job: pages rendered and no cards yet.
+
+    A MinerU scan may still be running (paper queued/parsing): the agent can
+    read the page images right away and MinerU blocks landing later re-align
+    the figure boxes via align_existing_figures().
+    """
+    if paper.archived or paper.questions.exists():
+        raise Invalid("仅可处理还没有题卡的原卷。已有题卡不会被替换。")
+    if paper.status in (Paper.Status.FAILED, Paper.Status.NEEDS_GROUPING):
+        raise Invalid("原卷还没准备好，请先在试卷页处理。")
+    _check_pages(paper)
+
+
 def current(job):
     return Job.objects.filter(pk=job.pk, run=job.run, state="running")
 
@@ -141,7 +155,7 @@ def command(paper_id, data):
         _check_pages(paper)
         mode = job.mode
     else:
-        check_paper(paper)
+        _check_startable(paper)
         mode = data.get("mode")
         job = Job(paper=paper, mode=mode, source=stamp)
     if mode == "ai":
@@ -526,6 +540,29 @@ def _assign_card_groups(paper, cards) -> None:
                 chosen = group
                 break
         card["group_title"] = (chosen or covering[0]).title
+
+
+def align_existing_figures(paper) -> int:
+    """Re-align figure boxes on existing unapproved cards to MinerU blocks.
+
+    Progressive enhancement: the intake agent starts on the vision model's
+    boxes while a MinerU scan may still be running; when its blocks land,
+    this swaps each figure box for the detected image block.  Approved or
+    published cards are never touched.
+    """
+    from copy import deepcopy
+
+    changed = 0
+    questions = [q for q in paper.questions.filter(deleted_at__isnull=True, approved=False) if q.figures]
+    for question in questions:
+        cards = [{"number": question.number, "figures": deepcopy(question.figures)}]
+        before = deepcopy(question.figures)
+        _align_figures_to_blocks(paper, cards)
+        if cards[0]["figures"] != before:
+            question.figures = cards[0]["figures"]
+            question.save(update_fields=["figures"])
+            changed += 1
+    return changed
 
 
 @transaction.atomic

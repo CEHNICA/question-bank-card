@@ -198,7 +198,7 @@ window.QBIntakeAgent = {
       const running = active(job);
       const scanning = preparing(data);
       const oversized = data.pages > maxPages;
-      const setup = !data.archived && !data.count && data.status === "ready" && !running && !oversized;
+      const setup = !data.archived && !data.count && ["ready", "queued", "parsing", "segmenting"].includes(data.status) && !running && !oversized;
       if (active(previous) && job?.state === "done") void loadPapers();
       show("Pick", false);
       show("Paper", true);
@@ -213,7 +213,7 @@ window.QBIntakeAgent = {
       renderProgress(data);
       let status = job?.message || "";
       if (data.archived) status = "这份资料已归档，请先恢复。";
-      else if (scanning) status = "完成后可选择录题方式。";
+      else if (scanning) status = "MinerU 正在扫描版面（可直接开始录题，图框稍后会自动对齐刷新）。";
       else if (data.status !== "ready") status = "原卷尚未就绪，请在试卷页查看处理状态。";
       else if (data.count && !running && job?.state !== "done") status = "已有题卡，助手不会覆盖。";
       else if (oversized && !data.count) status = "请将原卷分成每份 " + maxPages + " 页以内的文件再录题。";
