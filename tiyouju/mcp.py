@@ -46,6 +46,7 @@ from .library import (
     cmd_detail,
     cmd_drafts,
     cmd_library,
+    cmd_links,
     cmd_locate,
     cmd_onenote,
     cmd_stats,
@@ -182,6 +183,20 @@ MCP_TOOLS = [
                 "analysis": {"type": "string"},
                 "origin": {"type": "string", "description": "题源：题干前印的出处，如“2026××中学月考”"},
                 "section": {"type": "string", "description": "章节小节目录（如 第1章 / 1.1 或 第1节 公式法 · 例题）"},
+                "links": {
+                    "type": "array",
+                    "description": "参考讲解链接；每条含 url，可选 label 与 published_at（YYYY-MM-DD）",
+                    "items": {
+                        "type": "object",
+                        "properties": {
+                            "url": {"type": "string"},
+                            "label": {"type": "string"},
+                            "published_at": {"type": "string"},
+                        },
+                        "required": ["url"],
+                    },
+                },
+                "clear_links": {"type": "boolean", "description": "清空本题参考链接"},
             },
             ["paper", "card"],
         ),
@@ -266,6 +281,30 @@ MCP_TOOLS = [
         "get_question_detail",
         "获取已入库题目的完整详情：版本历史、一题多源证据、已保存答案解析与本机原卷图。",
         _schema({"ref": {"type": "string", "description": "Q-xxxxxxxx 短码、UUID 或粘贴的位置文本"}}, ["ref"]),
+    ),
+    (
+        "set_question_links",
+        "查看或设置已入库题的参考讲解链接。链接是题卡元数据，不改题面、不生成新版本；传 links 覆盖，clear_links=true 清空，都不传只读取。",
+        _schema(
+            {
+                "ref": {"type": "string", "description": "Q-xxxxxxxx 短码、UUID 或粘贴的位置文本"},
+                "links": {
+                    "type": "array",
+                    "description": "参考链接；每条含 url，可选 label 与 published_at（YYYY-MM-DD）",
+                    "items": {
+                        "type": "object",
+                        "properties": {
+                            "url": {"type": "string"},
+                            "label": {"type": "string"},
+                            "published_at": {"type": "string"},
+                        },
+                        "required": ["url"],
+                    },
+                },
+                "clear_links": {"type": "boolean", "description": "清空本题全部参考链接"},
+            },
+            ["ref"],
+        ),
     ),
     (
         "list_tags",
@@ -913,6 +952,8 @@ def mcp_call(client: Client, name: str, arguments: dict) -> tuple[dict | list, l
                 analysis=a.get("analysis"),
                 origin=a.get("origin"),
                 section=a.get("section"),
+                link=a.get("links") or [],
+                clear_links=bool(a.get("clear_links")),
             ),
         ), []
     if name == "set_figures":
@@ -973,6 +1014,16 @@ def mcp_call(client: Client, name: str, arguments: dict) -> tuple[dict | list, l
         result = cmd_detail(client, _ns(ref=[str(a.get("ref") or "")]))
         paths = [str(p) for p in (result.get("local_images") or []) if p]
         return result, paths
+    if name == "set_question_links":
+        result = cmd_links(
+            client,
+            _ns(
+                ref=[str(a.get("ref") or "")],
+                link=a.get("links") or [],
+                clear=bool(a.get("clear_links")),
+            ),
+        )
+        return result, []
     if name == "list_tags":
         return cmd_tags(client, _ns(kind=a.get("kind"))), []
     if name == "scan_duplicates":

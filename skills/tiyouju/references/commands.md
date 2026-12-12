@@ -48,6 +48,7 @@ OneNote 步骤批改与同页追加建议见 [专项技能](onenote-review/SKILL
 | `stats [--paper P]` | 只读统计全库或指定试卷的题型、审核、答案、OneNote 笔记与草稿全景 |
 | `locate <Q-xxxxxxxx \| UUID \| 定位文本>` | 通过短码或复制定位文本秒级调出已入库题干、答案、标签与本机原卷图 |
 | `detail <Q-xxxxxxxx \| UUID \| 定位文本>` | 读取单题完整版本历史、一题多源证据、已保存答案解析与本机原卷图 |
+| `links <Q-xxxxxxxx \| UUID \| 定位文本> [--link URL[|说明|YYYY-MM-DD] …] [--clear]` | 查看或设置已入库题的参考链接；不改题面、不生成新版本，不带参数只读 |
 | `tags [--kind knowledge\|method]` | 只读查看当前用户的知识点与解题方法标签树（含题目计数） |
 | `dedup scan` | 只读扫描潜在重题簇、相似变式建议与已有变式题组（不自动合并或删题） |
 | `variants <bind \| unbind> …` | 绑定 2 道及以上同类题为变式题组，或解除一道题的绑定 |
@@ -286,7 +287,8 @@ tiyouju folders undo --json
 - `edit_question_layout(paper, action="regions"|"renumber"|"split"|"merge"|"undo", ...)`：微调原卷范围、改号、拆合或撤销布局/批量切题操作。
 - `read_cut_questions(paper, cards, wait=false)`：把原图题卡提交给软件内置看图模型进行识读。
 - `list_cards(paper, filter, summary)`、`show_card(paper, card)`：返回文字，以及原卷截图（有候选图时是编号截图）和配图；`summary=true` 只返回统计摘要
-- `fix_card(paper, card, stem, options, type, answer, analysis, origin, section)`：`options` 里值为空字符串，表示删掉这个选项；`section` 设置章节小节目录
+- `fix_card(paper, card, stem, options, type, answer, analysis, origin, section, links, clear_links)`：`options` 里值为空字符串，表示删掉这个选项；`section` 设置章节小节目录；`links` 设置参考链接，`clear_links=true` 清空
+- `set_question_links(ref, links, clear_links)`：查看或设置已入库题的参考链接；不改题面、不生成新版本
 - `set_figures(paper, card, use | keep | none, captions)`：`captions` 可选，为编号到图下小字的映射，如 `{"1": "甲图"}`
 - `approve_cards(paper, cards | green)`、`unapprove_card(paper, card)`、`reread_card(paper, card)`
 - `publish_paper(paper)`、`library_stats(paper)`、`search_library(keywords, paper, type, review, answer, tag, sort, offset, exclude_used_days, has_analysis, untagged, limit)`

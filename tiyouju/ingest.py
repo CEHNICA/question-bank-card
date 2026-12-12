@@ -326,6 +326,11 @@ def show_card(result: dict) -> str:
     ]
     if result.get("origin"):
         lines.append(f"题源：{result['origin']}（题干前印的出处，单独存放）")
+    for link in result.get("links") or []:
+        if not isinstance(link, dict) or not link.get("url"):
+            continue
+        extra = " · ".join(str(part) for part in (link.get("label"), link.get("published_at")) if part)
+        lines.append(f"链接：{link['url']}" + (f"（{extra}）" if extra else ""))
     if result.get("body_mode") == "source_image":
         lines.append("题面：原卷图片题，按下列片段顺序核对；可以后补识读文字。")
     else:
@@ -386,7 +391,6 @@ def cmd_fix(client: Client, args) -> dict:
     paper = find_paper(client, args.paper)
     detail = paper_detail(client, paper)
     question = find_card(detail, args.card)
-    guard_human(question, args.force)
     stem = read_text_arg(args.stem, args.stem_file)
     options = dict(question.get("options") or {})
     for item in args.option or []:
@@ -402,9 +406,55 @@ def cmd_fix(client: Client, args) -> dict:
         raise CliError("--type 只能是 " + "、".join(TYPES))
     origin = getattr(args, "origin", None)
     section = getattr(args, "section", None)
+    link_values = getattr(args, "link", None) or []
+    clear_links = bool(getattr(args, "clear_links", False))
+    if clear_links and link_values:
+        raise CliError("--clear-links 和 --link 不能同时用")
+    links_given = bool(link_values or clear_links)
+
+    def link_payload():
+        parsed = []
+        for raw in link_values:
+            if isinstance(raw, dict):
+                url = str(raw.get("url") or "").strip()
+                if not url:
+                    raise CliError("链接里没有网址")
+                parsed.append(
+                    {
+                        "url": url,
+                        "label": str(raw.get("label") or "").strip(),
+                        "published_at": str(raw.get("published_at") or "").strip(),
+                    }
+                )
+                continue
+            parts = str(raw).split("|")
+            url = parts[0].strip()
+            if not url:
+                raise CliError("--link 里没有网址")
+            parsed.append(
+                {
+                    "url": url,
+                    "label": parts[1].strip() if len(parts) > 1 else "",
+                    "published_at": parts[2].strip() if len(parts) > 2 else "",
+                }
+            )
+        return parsed
+
+    def save_links():
+        return client.post(
+            f"/api/questions/{question['id']}/links",
+            {"links": [] if clear_links else link_payload(), "by": "ai", "agent": client.agent},
+        )["question"]
+
     text_given = any(value is not None for value in (stem, args.answer, args.analysis, origin)) or bool(
         args.option or args.clear_option
     )
+    links_only = links_given and not text_given and not args.type and section is None
+    # 链接是题卡元数据，改它不动题面；人工通过的题也不必为换链接加 --force。
+    guard_human(question, bool(args.force) or links_only)
+    if links_only:
+        saved = save_links()
+        return {"saved": True, **card_summary(saved), "options": saved.get("options") or {}}
     if args.type and not text_given and section is None:
         # Only the type: keep the text, its reading record and the other reminders.
         if args.type == "unknown":
@@ -412,12 +462,16 @@ def cmd_fix(client: Client, args) -> dict:
         saved = client.post(
             f"/api/questions/{question['id']}/type", {"question_type": args.type, "by": "ai", "agent": client.agent}
         )["question"]
+        if links_given:
+            saved = save_links()
         return {"saved": True, **card_summary(saved), "options": saved.get("options") or {}}
     if section is not None and not text_given and not args.type:
         saved = client.post(
             f"/api/questions/{question['id']}/section",
             {"section": section, "by": "ai", "agent": client.agent, "force": bool(args.force)},
         )["question"]
+        if links_given:
+            saved = save_links()
         return {"saved": True, **card_summary(saved), "options": saved.get("options") or {}}
     body = {
         "stem": stem if stem is not None else question.get("stem", ""),
@@ -434,6 +488,8 @@ def cmd_fix(client: Client, args) -> dict:
     if section is not None:
         body["section"] = section
     saved = client.post(f"/api/questions/{question['id']}/text", body)["question"]
+    if links_given:
+        saved = save_links()
     return {"saved": True, **card_summary(saved), "options": saved.get("options") or {}}
 
 

@@ -277,6 +277,9 @@ class Question(models.Model):
     # 题源：教辅里印在题前的出处（“2026山东枣庄滕州二中月考”）。不是题目文字，
     # 组卷打印时不印；为空时不参与审批校验，老题的审批因此不受影响。
     origin = models.CharField(max_length=120, blank=True, default="")
+    # 参考讲解链接；属于题卡元数据，不进题面审批哈希。结构见 question_links.py。
+    # null=True 只为兼容旧备份包直接插行：老库没有 links 列，导入后先读成空列表。
+    links = models.JSONField(default=list, blank=True, null=True)
     # 题型是人（或 AI 助手）选定的：重新识读不改它。调整原卷范围时清掉。
     type_locked = models.BooleanField(default=False)
     reread_requested = models.BooleanField(default=False)
@@ -406,6 +409,8 @@ class PublishedQuestion(models.Model):
     # 题面以外、可以随时补的东西：知识点标签、AI 参考答案。它们不属于快照，
     # 改了不出新版本；仅在题面和配图指纹一致时继承，AI 结果仍须人工核对。
     extras = models.JSONField(default=dict, blank=True)
+    # 参考讲解链接；随题库快照和备份走，不改变题面版本。
+    links = models.JSONField(default=list, blank=True, null=True)
     # “|集合间的基本关系|全称量词与存在量词|”：按知识点筛选用。
     tags_text = models.TextField(blank=True, default="")
     # Compare-and-swap revision for tag assignments only.

@@ -57,6 +57,7 @@ from . import (
     prose,
     qtypes,
     question_layout,
+    question_links,
     readers,
     region_reads,
     source_images,
@@ -981,6 +982,7 @@ def question_json(
         if isinstance(question.read_a, dict)
         else 0,
         "origin": question.origin,
+        "links": question_links.normalize_links(question.links),
         "type_blocked": library.type_blocks_approval(question),
         "reads": {"a": _reading(question.read_a), "b": _reading(question.read_b), "c": _reading(question.read_c)},
         "doubt_recheck": doubt_recheck.latest_json(question),
@@ -3960,6 +3962,14 @@ def question_action(request, question_id, action: str):
             type(payload["revision"]) is not int or payload["revision"] != question.content_revision
         ):
             return _error("题目已发生变化，请刷新后再操作", 409)
+        if action == "links":
+            try:
+                links = question_links.normalize_links(payload.get("links"))
+            except question_links.LinkError as error:
+                return _error(str(error))
+            question.links = links
+            question.save(update_fields=["links", "updated_at"])
+            return JsonResponse({"question": question_json(question)})
         if action == "approve":
             if question.paper.status == Paper.Status.NEEDS_GROUPING:
                 return _error("请先确认资料结构或拆分任务，再标记题卡通过")
@@ -4797,6 +4807,76 @@ def library_detail(request, publication_id):
         snapshot["content"] = before.content or {}
         body["comparison"] = {"publication": snapshot, "changes": library.publication_changes(before, publication)}
     return JsonResponse(body)
+
+
+def library_links(request, publication_id):
+    if request.method != "POST":
+        return HttpResponseNotAllowed(["POST"])
+    rejected = _guard(request)
+    if rejected:
+        return rejected
+    publication = get_object_or_404(PublishedQuestion, pk=publication_id)
+    payload = _body(request)
+    if payload is None:
+        return _error("请求内容不正确")
+    try:
+        links = question_links.normalize_links(payload.get("links"))
+    except question_links.LinkError as error:
+        return _error(str(error))
+    publication.links = links
+    publication.save(update_fields=["links"])
+    if publication.question_id:
+        Question.objects.filter(pk=publication.question_id).update(links=links)
+    return JsonResponse({"links": links})
+
+
+def library_links_migrate(request):
+    """One-time import of the browser-local URL annotations into the library."""
+    if request.method != "POST":
+        return HttpResponseNotAllowed(["POST"])
+    rejected = _guard(request)
+    if rejected:
+        return rejected
+    payload = _body(request)
+    if payload is None:
+        return _error("请求内容不正确")
+    items = payload.get("items")
+    if not isinstance(items, list) or len(items) > 1000:
+        return _error("迁移清单格式不正确")
+    migrated = 0
+    skipped = 0
+    updated = {}
+    known = set()
+    for item in items:
+        if not isinstance(item, dict):
+            skipped += 1
+            continue
+        try:
+            publication_id = uuid.UUID(str(item.get("id") or ""))
+        except (TypeError, ValueError):
+            skipped += 1
+            continue
+        publication = PublishedQuestion.objects.filter(pk=publication_id).first()
+        if publication is None:
+            skipped += 1
+            continue
+        known.add(str(publication.id))
+        try:
+            new_links = question_links.normalize_links([item])
+        except question_links.LinkError:
+            skipped += 1
+            continue
+        merged = question_links.normalize_links([*(publication.links or []), *new_links])
+        if merged != list(publication.links or []):
+            publication.links = merged
+            publication.save(update_fields=["links"])
+            if publication.question_id:
+                Question.objects.filter(pk=publication.question_id).update(links=merged)
+            updated[str(publication.id)] = merged
+            migrated += 1
+        else:
+            skipped += 1
+    return JsonResponse({"migrated": migrated, "skipped": skipped, "updated": updated, "known": sorted(known)})
 
 
 def library_figure(request, publication_id, name):

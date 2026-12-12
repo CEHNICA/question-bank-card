@@ -48,6 +48,7 @@ def cmd_library(client: Client, args) -> dict:
             "version": item.get("version"),
             "review": (item.get("review") or {}).get("source", "human"),
             "origin": item.get("origin") or "",
+            "links": item.get("links") or [],
             "section": (item.get("content") or {}).get("section", ""),
             "stem": (item.get("content") or {}).get("stem", ""),
             "options": (item.get("content") or {}).get("options") or {},
@@ -97,6 +98,68 @@ def resolve_publication_id(client: Client, ref: str) -> str:
     if not pub_id:
         raise CliError(f"未能定位到题目：{text}")
     return pub_id
+
+
+def _link_payload(values) -> list[dict]:
+    parsed = []
+    for raw in values or []:
+        if isinstance(raw, dict):
+            url = str(raw.get("url") or "").strip()
+            if not url:
+                raise CliError("链接里没有网址")
+            parsed.append(
+                {
+                    "url": url,
+                    "label": str(raw.get("label") or "").strip(),
+                    "published_at": str(raw.get("published_at") or "").strip(),
+                }
+            )
+            continue
+        parts = str(raw).split("|")
+        url = parts[0].strip()
+        if not url:
+            raise CliError("--link 里没有网址")
+        parsed.append(
+            {
+                "url": url,
+                "label": parts[1].strip() if len(parts) > 1 else "",
+                "published_at": parts[2].strip() if len(parts) > 2 else "",
+            }
+        )
+    return parsed
+
+
+def cmd_links(client: Client, args) -> dict:
+    """查看或设置已入库题的参考链接。链接只是题卡元数据，不改题面版本。"""
+    raw_ref = " ".join(getattr(args, "ref", None) or []).strip()
+    if not raw_ref:
+        raise CliError("请给出题目编号（Q-xxxxxxxx）、UUID 或定位文本")
+    pub_id = resolve_publication_id(client, raw_ref)
+    link_values = getattr(args, "link", None) or []
+    clear = bool(getattr(args, "clear", False))
+    if clear and link_values:
+        raise CliError("--clear 和 --link 不能同时用")
+    if not link_values and not clear:
+        detail = client.get(f"/api/library/{pub_id}")
+        return {"publication_id": pub_id, "links": (detail.get("publication") or {}).get("links") or []}
+    result = client.post(
+        f"/api/library/{pub_id}/links",
+        {"links": [] if clear else _link_payload(link_values)},
+    )
+    return {"publication_id": pub_id, "links": result.get("links") or []}
+
+
+def show_links(result: dict) -> str:
+    links = result.get("links") or []
+    if not links:
+        return "这道题还没有参考链接。"
+    lines = ["参考链接："]
+    for link in links:
+        if not isinstance(link, dict) or not link.get("url"):
+            continue
+        extra = " · ".join(str(part) for part in (link.get("label"), link.get("published_at")) if part)
+        lines.append(f"  {link['url']}" + (f"（{extra}）" if extra else ""))
+    return "\n".join(lines)
 
 
 def cmd_locate(client: Client, args) -> dict:
@@ -321,6 +384,11 @@ def show_detail(result: dict) -> str:
     tags = [t.get("name") for t in (pub.get("tags") or []) if isinstance(t, dict) and t.get("name")]
     if tags:
         lines.append(f"已贴标签：{'、'.join(tags)}")
+    for link in pub.get("links") or []:
+        if not isinstance(link, dict) or not link.get("url"):
+            continue
+        extra = " · ".join(str(part) for part in (link.get("label"), link.get("published_at")) if part)
+        lines.append(f"参考链接：{link['url']}" + (f"（{extra}）" if extra else ""))
     sources = result.get("sources") or []
     history = result.get("history") or []
     lines.append(f"溯源与版本：{len(sources)} 份原卷证据 · 共 {len(history)} 个版本")

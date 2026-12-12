@@ -52,6 +52,7 @@ from .library import (
     cmd_detail,
     cmd_drafts,
     cmd_library,
+    cmd_links,
     cmd_locate,
     cmd_onenote,
     cmd_stats,
@@ -62,6 +63,7 @@ from .library import (
     show_detail,
     show_drafts,
     show_library,
+    show_links,
     show_locate,
     show_onenote,
     show_stats,
@@ -132,6 +134,7 @@ SHOWERS = {
     "onenote": show_onenote,
     "stats": show_stats,
     "detail": show_detail,
+    "links": show_links,
     "tags": show_tags,
     "usage": show_usage,
     "drafts": show_drafts,
@@ -365,6 +368,8 @@ def build_parser() -> argparse.ArgumentParser:
     fix.add_argument("--section", help="章节小节目录（如 第1章 / 1.1 或 第1节 公式法 · 例题）")
     fix.add_argument("--answer")
     fix.add_argument("--analysis")
+    fix.add_argument("--link", action="append", help="参考链接，可重复；写 URL，或 URL|说明|YYYY-MM-DD")
+    fix.add_argument("--clear-links", action="store_true", help="清空本题参考链接")
     fix.add_argument("--force", action="store_true", help="使用者已人工通过的题也改（只在使用者要求时用）")
 
     figures = sub.add_parser("figures", parents=[common], help="处理配图")
@@ -419,6 +424,10 @@ def build_parser() -> argparse.ArgumentParser:
         "detail", parents=[common], help="读取单题完整版本历史、多源证据、已保存答案解析与本机原图"
     )
     detail_p.add_argument("ref", nargs="+", help="Q-xxxxxxxx、UUID 或完整定位文本")
+    links_p = sub.add_parser("links", parents=[common], help="查看或设置已入库题的参考链接（不改题面，不生成新版本）")
+    links_p.add_argument("ref", nargs="+", help="Q-xxxxxxxx、UUID 或完整定位文本")
+    links_p.add_argument("--link", action="append", help="参考链接，可写多次；URL，或 URL|说明|YYYY-MM-DD")
+    links_p.add_argument("--clear", action="store_true", help="清空本题全部参考链接")
     tags_p = sub.add_parser("tags", parents=[common], help="只读查看当前用户的知识点与方法标签目录")
     tags_p.add_argument("--kind", choices=["knowledge", "method"], help="筛选知识点或方法标签")
     usage_p = sub.add_parser("usage", parents=[common], help="只读查看近期组卷出题记录（防撞车）")
@@ -699,6 +708,7 @@ COMMANDS = {
     "stats": cmd_stats,
     "locate": cmd_locate,
     "detail": cmd_detail,
+    "links": cmd_links,
     "tags": cmd_tags,
     "usage": cmd_usage,
     "drafts": cmd_drafts,

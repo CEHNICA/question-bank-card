@@ -337,6 +337,7 @@ def card_summary(question: dict) -> dict:
         # mineru: MinerU's draft nobody has checked against the page yet (AI 助手读题).
         "text_source": question.get("text_source") or "",
         "stem": question.get("stem") or "",
+        "links": question.get("links") or [],
         "body_mode": question.get("body_mode", "text"),
         "processing_mode": question.get("processing_mode", "auto"),
         "question_images": question.get("question_images") or [],

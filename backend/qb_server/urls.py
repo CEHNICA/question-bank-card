@@ -308,6 +308,8 @@ urlpatterns = [
     path("api/library/tag-suggestions/<uuid:suggestion_id>/resolve", library_tagging.resolve_suggestion_view),
     path("api/library/<uuid:publication_id>/solution-images", library_solutions.image_upload),
     path("api/library/<uuid:publication_id>/solution-images/<uuid:asset_id>", library_solutions.image_view),
+    path("api/library/links/migrate", views.library_links_migrate),
+    path("api/library/<uuid:publication_id>/links", views.library_links),
     path("api/library/<uuid:publication_id>", views.library_detail),
     path("api/library/<uuid:publication_id>/figures/<str:name>", views.library_figure),
     path("api/library/<uuid:publication_id>/question-images/<str:name>", views.library_question_image),

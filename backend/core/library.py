@@ -16,7 +16,7 @@ from django.conf import settings
 from django.db import transaction
 from django.utils import timezone
 
-from . import demo, features, imaging, prose, qtypes, source_images
+from . import demo, features, imaging, prose, qtypes, question_links, source_images
 from .figure_policy import CONFIRMED_NO_FIGURE, DECISION_FLAGS, blocking_message, blocks_approval
 from .models import LibrarySolution, Paper, PublishedQuestion, Question, QuestionGroup
 from .textnorm import strip_example_label, strip_type_label
@@ -1055,6 +1055,7 @@ def publish(question: Question, *, queue_enrichment: bool = True) -> tuple[Publi
         if type_blocks_approval(question):
             raise ValueError(f"第 {question.number} 题{qtypes.BLOCK_MESSAGE}，再入库")
         content = final_content(question)
+        links = question_links.normalize_links(question.links)
         digest = content_hash(content)
         if not question.approved_content_hash or question.approved_content_hash != digest:
             raise ValueError(f"第 {question.number} 题通过后内容已变化，请重新终审")
@@ -1066,6 +1067,9 @@ def publish(question: Question, *, queue_enrichment: bool = True) -> tuple[Publi
             if latest.review_source == "ai" and source == "human":
                 latest.review_source, latest.review_agent = "human", ""
                 latest.save(update_fields=["review_source", "review_agent"])
+            if links != list(latest.links or []):
+                latest.links = links
+                latest.save(update_fields=["links"])
             sync_figure_display_metadata(latest, content)
             return latest, False
         publication_id = uuid.uuid4()
@@ -1119,6 +1123,7 @@ def publish(question: Question, *, queue_enrichment: bool = True) -> tuple[Publi
                 review_source=source,
                 review_agent=agent,
                 extras=extras,
+                links=links,
                 tags_text=tags_text(tags_of(extras)),
                 last_viewed_at=latest.last_viewed_at if latest else None,
                 view_count=(latest.view_count or 0) if latest else 0,
@@ -1731,6 +1736,7 @@ def publication_json(
         "last_viewed_at": publication.last_viewed_at.isoformat() if publication.last_viewed_at else None,
         "view_count": int(publication.view_count or 0),
         "content": content,
+        "links": question_links.normalize_links(publication.links),
         "page": first_page(content.get("sources")),
         "origin": str((publication.content or {}).get("origin") or ""),
         "has_answer": bool(str((publication.content or {}).get("answer") or "").strip()) or bool(solution),
