@@ -4639,10 +4639,12 @@ if (typeof window !== "undefined" && typeof document !== "undefined") {
     return marks;
   }
 
-  function cropView(regions, { figures = [], spots = [], fallbackImages = [], onZoom, capToNatural = false, questionId = null } = {}) {
+  function cropView(regions, { figures = [], spots = [], fallbackImages = [], onZoom, capToNatural = false, questionId = null, noSource = false } = {}) {
     const wrap = el("div", "crop");
     if (!regions.length) {
-      wrap.append(el("p", "crop-missing", "这道题还没有原卷范围。点“调整范围”框出题目范围并保存；需要 AI 读字时，再点题卡上的“AI 识读这题”。保存范围不会自动识读。"));
+      wrap.append(el("p", "crop-missing", noSource
+        ? "这道题来自外部来源，没有原卷范围，请直接核对题面文字。"
+        : "这道题还没有原卷范围。点“调整范围”框出题目范围并保存；需要 AI 读字时，再点题卡上的“AI 识读这题”。保存范围不会自动识读。"));
       return wrap;
     }
     const widest = Math.max(...regions.map((r) => r.bbox[2] - r.bbox[0]));
@@ -5093,7 +5095,7 @@ if (typeof window !== "undefined" && typeof document !== "undefined") {
     const regions = q.regions || [];
     if (!regions.length && viewer.mode === "fit") viewer.zoom = 1;
     viewer.imageReady = false;
-    crop.replaceChildren(cropView(regions, { figures: q.figures || [], spots: q.check_spots, fallbackImages: q.body_mode === "source_image" ? q.question_images || [] : [], questionId: q.id }));
+    crop.replaceChildren(cropView(regions, { figures: q.figures || [], spots: q.check_spots, fallbackImages: q.body_mode === "source_image" ? q.question_images || [] : [], questionId: q.id, noSource: (q.flags || []).some((f) => String(f).startsWith("本题无原卷位置")) }));
     const images = [...crop.querySelectorAll("img")];
     const imageStates = new Map(images.map((image) => [image, "pending"]));
     const syncImages = () => {
@@ -6385,7 +6387,7 @@ if (typeof window !== "undefined" && typeof document !== "undefined") {
     const source = el("div", "card-source");
     const sticky = el("div", "source-sticky");
     // 1.10.1：每张卡都是左图右文（以前宽的截图会改成上图下文，版式和打勾位置跟着变）。
-    sticky.append(cropView(q.regions, { figures: q.figures, spots: q.check_spots, fallbackImages: q.body_mode === "source_image" ? q.question_images || [] : [], onZoom: () => openViewer(q), capToNatural: true, questionId: q.id }));
+    sticky.append(cropView(q.regions, { figures: q.figures, spots: q.check_spots, fallbackImages: q.body_mode === "source_image" ? q.question_images || [] : [], onZoom: () => openViewer(q), capToNatural: true, questionId: q.id, noSource: (q.flags || []).some((f) => String(f).startsWith("本题无原卷位置")) }));
     // 说明文字也能点：写着“点击放大对照”，点它就该打开放大对照。
     const sourceNote = el("button", "source-note");
     sourceNote.type = "button";

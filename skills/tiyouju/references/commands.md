@@ -32,7 +32,7 @@ OneNote 步骤批改与同页追加建议见 [专项技能](onenote-review/SKILL
 | `wait <试卷> [--timeout 秒]` | 等试卷读完，打印进度。读完后告诉你有几道需要逐题核对 |
 | `pages <试卷> [--pages 0,1 \| 0-3] [--grid] [--out 目录]` | 导出原页高清图；加 `--grid` 在导出副本上叠加 `0–1000` 坐标网格便于视觉精确定位切题坐标（不改动本机原页缓存） |
 | `blocks <试卷> [--pages 0,1]` | 读取资料已提取的 MinerU / 本地文字层版面块（`seq`、`type`、`bbox`、`text`、`table_markdown`）及 `suggested_scopes` 结构 |
-| `cut <试卷> (--file JSON \| --region p:x0,y0,x1,y1…) [--replace-scope none\|page\|group\|paper\|question_ids]` | 助手批量切题：传入 `stem` 走直录轨跳过内置 OCR；不传 `stem` 存为 `source_image` 原图题卡。`--replace-scope` 仅替换未审核/未入库/未编辑草稿，支持 `layout undo` 整批撤销 |
+| `cut <试卷> (--file JSON \| --region p:x0,y0,x1,y1…) [--replace-scope none\|page\|group\|paper\|question_ids]` | 助手批量切题：传入 `stem` 走直录轨跳过内置 OCR；不传 `stem` 存为 `source_image` 原图题卡。`--replace-scope` 仅替换未审核/未入库/未编辑草稿，支持 `layout undo` 整批撤销。题目来自外部来源（视频链接等）、原卷上没有位置时，直录轨可省略 `regions`（留空）并指定已有题组（`group_id` 或已有 `group_title`），卡片标记「无原卷位置」；**不得编造占位坐标**。原图轨必须给真实范围 |
 | `layout <regions\|renumber\|split\|merge\|undo> <试卷> …` | 调整已切题卡的原卷范围、改题号、拆题、合题或撤销最近一次原卷切题/布局操作 |
 | `confirm-structure <试卷> [--wait]` | 任务因题号重启/疑似合订卷停在 `needs_grouping` 时，确认属于同一份资料（先看 `structure.suggested_scopes`），按建议分组继续切题；重复题号分属不同题组；确实是多份资料交用户拆分 |
 | `read-cuts <试卷> [题号…] [--wait]` | 将已切好但仍是原图状态（`source_image`）的题卡提交给内置看图模型队列识读；**普通试卷默认不传题号一次转全部，不要中途问使用者**；`--wait` 可能提前返回，转完用 `cards --summary` 看 `source_image_mode=0` 确认 |

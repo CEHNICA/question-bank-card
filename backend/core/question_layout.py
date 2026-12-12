@@ -217,7 +217,11 @@ def ordinary_deleted(paper):
     )
 
 
-def _regions(paper, value):
+def _regions(paper, value, *, allow_empty=False):
+    if allow_empty and (value is None or value == []):
+        # External-source text questions have no position on the paper; the
+        # caller must still validate that only direct-text cards use this.
+        return []
     if not isinstance(value, list) or not 1 <= len(value) <= 12:
         raise LayoutError("每道题需要 1–12 个原卷片段。")
     pages = {page["page_idx"] for page in paper.pages}

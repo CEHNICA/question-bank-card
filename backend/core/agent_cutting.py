@@ -98,6 +98,8 @@ def _resolve_group(paper: Paper, item: dict, regions: list[dict], groups_cache: 
             raise question_layout.LayoutError("题组标题格式不正确（1–255 字）。")
         title = raw_title.strip()
         same_title = next((group for group in groups_cache if group.title == title), None)
+        if same_title is None and not region_pages:
+            raise question_layout.LayoutError("不带原卷范围的题目请指定已有的题组（group_id 或已有 group_title）。")
         if same_title is not None:
             # 若已有同名题组且未覆盖当前跨页范围，扩充其页码集合，保持章节归属一致
             if not covers(same_title):
@@ -151,6 +153,8 @@ def _resolve_group(paper: Paper, item: dict, regions: list[dict], groups_cache: 
         )
         groups_cache.append(created_group)
         return created_group
+    if not region_pages:
+        raise question_layout.LayoutError("不带原卷范围的题目请指定题组（group_id 或 group_title）。")
     raise question_layout.LayoutError("当前存在多个覆盖该页的题组，请提供 group_id 或 group_title。")
 
 
@@ -347,7 +351,7 @@ def apply_cuts(paper_id: Any, payload: Any) -> tuple[Any, bool, list[int], list[
             for item in raw_items:
                 if not isinstance(item, dict):
                     raise question_layout.LayoutError("每道题目必须是对象。")
-                regions = question_layout._regions(paper, item.get("regions"))
+                regions = question_layout._regions(paper, item.get("regions"), allow_empty=True)
                 incoming_pages.update(region["page_idx"] for region in regions)
                 figures = _normalize_figures(paper, item.get("figures"))
                 confirm_no_figure = bool(item.get("confirm_no_figure"))
@@ -361,6 +365,10 @@ def apply_cuts(paper_id: Any, payload: Any) -> tuple[Any, bool, list[int], list[
                 if raw_number is not None and (type(raw_number) is not int or raw_number < 1):
                     raise question_layout.LayoutError("number 题号必须是大于等于 1 的整数。")
                 text_fields = _prepare_text_fields(item)
+                if not regions and text_fields is None:
+                    raise question_layout.LayoutError(
+                        "原图题需要提供原卷范围；只有直接录入文字的外部题目可以省略范围（regions 留空），请勿编造占位坐标。"
+                    )
                 raw_type = item.get("question_type") or "unknown"
                 if raw_type not in TYPES:
                     raise question_layout.LayoutError("question_type 题型不正确。")
@@ -499,7 +507,7 @@ def apply_cuts(paper_id: Any, payload: Any) -> tuple[Any, bool, list[int], list[
                     approved=False,
                     color_index=question_layout.choose_color(paper.pk, spec["regions"]),
                     flags=(
-                        ["由 AI 助手切题并直接录入文字，请对照原卷核对。"]
+                        ([library.TEXT_DIRECT_FLAG] + ([] if spec["regions"] else [library.NO_REGION_FLAG]))
                         if is_direct_text
                         else ["原图题范围已由助手切分保存，请对照原卷核对；如需识读可提交识读队列。"]
                     ),

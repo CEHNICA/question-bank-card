@@ -83,6 +83,18 @@ class TextDirectApprovalTests(TestCase):
         self.assertEqual(result["eligible"], [])
         self.assertEqual(len(result["skipped"]), 5)
 
+    def test_no_region_external_card_skips_batch_but_publishes_manually(self):
+        question = self.card(regions=[], flags=[library.TEXT_DIRECT_FLAG, library.NO_REGION_FLAG])
+        result = library.approve_text_direct(self.paper, dry_run=True, agent="测试助手")
+        self.assertEqual(result["eligible"], [])
+        self.assertIn("无原卷位置", result["skipped"][0]["reason"])
+
+        library.approve(question, now=timezone.now(), source="human")
+        question.save()
+        publication, created = library.publish(question)
+        self.assertTrue(created)
+        self.assertEqual(publication.content["sources"], [])
+
     def test_endpoint_defaults_to_preview_and_rejects_human_approval_source(self):
         question = self.card()
         human = self.client.post(

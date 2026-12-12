@@ -266,6 +266,61 @@ class AgentCuttingBackendTests(TestCase):
         self.assertTrue(q2.ocr_pending)
         self.assertTrue(q2.reread_requested)
 
+    def test_external_text_question_may_omit_regions_but_image_track_may_not(self):
+        paper = self._create_ready_paper(pages_count=1)
+        group = QuestionGroup.objects.create(
+            paper=paper, title="默认组", kind="exam", sequence=0, page_start=1, page_end=1, metadata={"pages": [0]}
+        )
+
+        def post(questions):
+            return self.client.post(
+                f"/api/papers/{paper.pk}/agent-cut",
+                data=json.dumps({"client_request_id": str(uuid.uuid4()), "agent": "外部助手", "questions": questions}),
+                content_type="application/json",
+                **self.headers,
+            )
+
+        # 外部来源直录文字题：省略 regions、显式指定已有题组，不编造占位坐标。
+        resp = post(
+            [
+                {
+                    "number": 1,
+                    "group_id": group.pk,
+                    "question_type": "single_choice",
+                    "stem": "来自视频讲解的题目：已知 $f(x)=x^2$，则 $f(2)=$（ ）。",
+                    "options": {"A": "2", "B": "4", "C": "8", "D": "1"},
+                    "answer": "B",
+                    "origin": "https://example.com/video/1",
+                }
+            ]
+        )
+        self.assertEqual(resp.status_code, 200, resp.content)
+        created = Question.objects.get(pk=resp.json()["created_ids"][0])
+        self.assertEqual(created.regions, [])
+        self.assertEqual(created.regions_auto, [])
+        self.assertEqual(created.body_mode, "text")
+        self.assertIn(library.NO_REGION_FLAG, created.flags)
+
+        # 原图轨没有范围、没有文字：必须拒绝，不能落成空框原图题。
+        resp = post([{"number": 2, "group_id": group.pk}])
+        self.assertEqual(resp.status_code, 400)
+        self.assertIn("原图题需要提供原卷范围", resp.json()["error"])
+        self.assertEqual(paper.questions.count(), 1)
+
+        # 多个题组时空框题必须显式指定题组；新题组标题也不能凭空创建。
+        QuestionGroup.objects.create(
+            paper=paper, title="第二组", kind="exam", sequence=1, page_start=1, page_end=1, metadata={"pages": [0]}
+        )
+        resp = post([{"number": 3, "question_type": "unknown", "stem": "又一道外部题，求值。"}])
+        self.assertEqual(resp.status_code, 400)
+        self.assertIn("请指定题组", resp.json()["error"])
+        resp = post(
+            [{"number": 3, "group_title": "不存在的新组", "question_type": "unknown", "stem": "又一道外部题，求值。"}]
+        )
+        self.assertEqual(resp.status_code, 400)
+        self.assertIn("指定已有的题组", resp.json()["error"])
+        self.assertEqual(paper.questions.count(), 1)
+
     def test_replace_scope_protects_approved_edited_published_and_supports_undo(self):
         paper = self._create_ready_paper(pages_count=2)
         group = QuestionGroup.objects.create(

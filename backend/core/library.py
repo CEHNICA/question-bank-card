@@ -27,6 +27,7 @@ OPTION_KEYS = ("A", "B", "C", "D", "E", "F", "G", "H")
 BASE_OPTION_KEYS = ("A", "B", "C", "D")
 EXTRA_OPTION_KEYS = ("E", "F", "G", "H")
 TEXT_DIRECT_FLAG = "由 AI 助手切题并直接录入文字，请对照原卷核对。"
+NO_REGION_FLAG = "本题无原卷位置（外部来源），请核对题面。"
 
 
 def question_image_paths(publication: PublishedQuestion) -> list[str]:
@@ -674,8 +675,9 @@ def text_direct_block_reason(question: Question) -> str:
         return blocking_message(review)
     if type_blocks_approval(question):
         return qtypes.BLOCK_MESSAGE
-    if not question.regions:
-        return "没有原卷范围"
+    # Empty regions are allowed for direct text cards: external-source
+    # questions carry NO_REGION_FLAG and are skipped above as an extra flag,
+    # so only in-paper text cards reach here.
     return ""
 
 
