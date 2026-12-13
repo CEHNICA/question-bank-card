@@ -1516,6 +1516,8 @@ body {
   flex-direction: column;
   gap: 7px;
   flex-shrink: 0;
+  max-height: min(440px, 64vh);
+  overflow-y: auto;
   animation: wbPopIn 0.14s var(--wb-ease);
 }
 .wb-persona-drawer[hidden] {
@@ -1577,6 +1579,53 @@ body {
 .wb-persona-opt-desc {
   font-size: 10.5px;
   line-height: 1.38;
+  color: var(--wb-muted);
+}
+.wb-custom-persona-box {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding: 8px;
+  border-radius: 9px;
+  background: #f5f9f7;
+  border: 1px solid rgba(21, 122, 94, 0.16);
+}
+.wb-custom-persona-box[hidden] {
+  display: none;
+}
+.wb-custom-persona-input,
+.wb-custom-persona-textarea {
+  width: 100%;
+  box-sizing: border-box;
+  padding: 6px 8px;
+  border-radius: 7px;
+  border: 1px solid var(--wb-border-strong);
+  background: var(--wb-surface);
+  color: var(--wb-ink);
+  font-family: inherit;
+  font-size: 11.5px;
+  line-height: 1.45;
+  outline: none;
+  transition: border-color 0.14s ease, box-shadow 0.14s ease;
+}
+.wb-custom-persona-textarea {
+  resize: vertical;
+  min-height: 46px;
+  max-height: 112px;
+}
+.wb-custom-persona-input:focus,
+.wb-custom-persona-textarea:focus {
+  border-color: var(--wb-pine);
+  box-shadow: 0 0 0 2px rgba(21, 122, 94, 0.12);
+}
+.wb-custom-persona-foot {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+.wb-custom-persona-hint {
+  font-size: 10.5px;
   color: var(--wb-muted);
 }
 

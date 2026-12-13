@@ -211,6 +211,8 @@
           fast_provider: compSettings.fast_provider || "",
           fast_model: compSettings.fast_model || "",
           persona: compSettings.persona || "lively",
+          custom_persona_name: compSettings.custom_persona_name || "",
+          custom_persona_prompt: compSettings.custom_persona_prompt || "",
         }
       : null;
 
@@ -279,6 +281,8 @@
             fast_provider: draft.companion.fast_mode === "custom" ? draft.companion.fast_provider : "",
             fast_model: draft.companion.fast_mode === "custom" ? draft.companion.fast_model : "",
             persona: draft.companion.persona,
+            custom_persona_name: draft.companion.custom_persona_name || "",
+            custom_persona_prompt: draft.companion.custom_persona_prompt || "",
           }
         : null,
     });
@@ -1016,7 +1020,11 @@
       personaRow.append(createEl("span", "api-brain-label", "伴学性格"));
       const personaSeg = createEl("div", "api-seg-pills");
       personaSeg.id = "apiCompanionPersona";
-      for (const p of personas) {
+      const personaOptions = [
+        ...personas,
+        { key: "custom", label: "自定义" },
+      ];
+      for (const p of personaOptions) {
         const btn = createEl("button", `api-seg-pill${comp.persona === p.key ? " is-active" : ""}`, p.label);
         btn.type = "button";
         btn.disabled = isMutating();
@@ -1028,6 +1036,46 @@
       }
       personaRow.append(personaSeg);
       fastCol.append(personaRow);
+
+      if (comp.persona === "custom") {
+        const customPersonaFields = createEl("div", "api-compact-fields");
+        const nameRow = createEl("label", "model-id-field");
+        nameRow.append(createEl("span", "", "称呼"));
+        const nameInput = createEl("input");
+        nameInput.id = "apiCustomPersonaName";
+        nameInput.type = "text";
+        nameInput.maxLength = 16;
+        nameInput.autocomplete = "off";
+        nameInput.placeholder = "如：毒舌学长、高冷猫娘";
+        nameInput.value = comp.custom_persona_name || "";
+        nameInput.disabled = isMutating();
+        nameInput.addEventListener("input", () => {
+          comp.custom_persona_name = nameInput.value;
+          syncDirtyIndicator();
+        });
+        bindEnterToSave(nameInput);
+        nameRow.append(nameInput);
+
+        const promptRow = createEl("label", "model-id-field");
+        promptRow.append(createEl("span", "", "性格描述"));
+        const promptInput = createEl("input");
+        promptInput.id = "apiCustomPersonaPrompt";
+        promptInput.type = "text";
+        promptInput.maxLength = 240;
+        promptInput.autocomplete = "off";
+        promptInput.placeholder = "一句话描述性格和说话风格";
+        promptInput.value = comp.custom_persona_prompt || "";
+        promptInput.disabled = isMutating();
+        promptInput.addEventListener("input", () => {
+          comp.custom_persona_prompt = promptInput.value;
+          syncDirtyIndicator();
+        });
+        bindEnterToSave(promptInput);
+        promptRow.append(promptInput);
+
+        customPersonaFields.append(nameRow, promptRow);
+        fastCol.append(customPersonaFields);
+      }
 
       grid.append(fastCol);
     }
@@ -1721,6 +1769,8 @@
         fast_provider: draft.companion.fast_mode === "custom" ? (draft.companion.fast_provider || "") : "",
         fast_model: draft.companion.fast_mode === "custom" ? (draft.companion.fast_model || "") : "",
         persona: draft.companion.persona || "lively",
+        custom_persona_name: draft.companion.custom_persona_name || "",
+        custom_persona_prompt: draft.companion.custom_persona_prompt || "",
       };
     }
     return payload;

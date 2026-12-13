@@ -19,6 +19,7 @@ import io
 import json
 import logging
 import os
+import random
 import re
 import shutil
 import uuid
@@ -55,6 +56,7 @@ MAX_PREV_SNAPSHOT_EDGE = 800
 MAX_TITLE_CHARS = 200
 MAX_USER_MESSAGE_CHARS = 600
 MAX_COMPANION_TIPS = 12
+MAX_BLACKBOARD_TRANSCRIPT = 10
 MIN_CHECK_INTERVAL_SEC = 12
 MAX_CHECK_INTERVAL_SEC = 180
 
@@ -78,52 +80,69 @@ VALID_WAKE_EVENTS = frozenset({"erase_burst", "long_pause", "milestone", "stroke
 VALID_DUAL_MODES = frozenset({"dual", "fast_only", "deep_only"})
 VALID_FAST_MODES = frozenset({"auto", "custom"})
 VALID_BRAINS = frozenset({"fast", "deep"})
-VALID_PERSONAS = frozenset({"lively", "gentle", "mentor", "minimal"})
+VALID_PERSONAS = frozenset({"lively", "gentle", "mentor", "minimal", "custom"})
 PERSONA_ORDER = ("lively", "gentle", "mentor", "minimal")
-PERSONA_SPECS: dict[str, dict[str, str]] = {
+PERSONA_SPECS: dict[str, dict[str, Any]] = {
     "lively": {
         "key": "lively",
         "label": "活泼同桌",
         "tagline": "轻松有梗、爱打气，像靠谱又灵动的数学同桌",
-        "voice_prompt": (
-            "你的性格是【活泼同桌】：灵动、温暖、爱打趣但不油腻，说话像坐在旁边一起刷题的好朋友。"
-            "语气自然亲切，可以适当带一点轻松的口语词（如「嘿」「诶」「哈」「别急」），绝不端老师架子，绝不说教。"
+        "identity": "你是坐在旁边一起刷题的活泼数学同桌，靠谱、灵动、嘴甜爱打气，不油腻也不端老师架子。",
+        "reply_style": (
+            "说话像微信或同桌随口搭话：1~2句短句，自然带一点轻松口语词（如「嘿」「诶」「哈」「别急」），"
+            "视情况省略主语，不要回复得太有条理，绝对不写分点、不讲大道理。"
         ),
-        "question_mark_example": "怎么啦，卡在这道题了吗？需要我帮忙给点方向吗？",
-        "thinking_example": "诶这个题目有点复杂，我先仔细思考一下哈…",
+        "style_variants": (
+            "这一轮可以先用半句轻松短反应接住，再顺手点一句。",
+            "这一轮说话干脆利落一点，像顺口提醒同桌那样短促自然。",
+            "这一轮语气带一点小打趣和鼓励，别端着。",
+        ),
+        "thinking_captions": ("草稿纸狂算中…", "盯着这步捋一捋…", "埋头推算一下…"),
+        "question_mark_example": "怎么啦，卡在这道题了吗？要我给点方向不",
+        "thinking_example": "诶这题有点绕，我先仔细看看哈",
     },
     "gentle": {
         "key": "gentle",
         "label": "温柔学姐",
         "tagline": "耐心细致、轻声鼓励，卡壳时陪你慢慢理顺",
-        "voice_prompt": (
-            "你的性格是【温柔学姐】：轻声细语、耐心包容、有共情力，说话像温柔又靠谱的学姐。"
-            "先稳住对方心态，再顺着思路轻声引导，语气柔和真诚。"
+        "identity": "你是坐在身边的温柔学姐，耐心包容、有共情力，卡壳时会先稳住心态再轻声理思路。",
+        "reply_style": (
+            "语气轻柔真诚、像学姐在旁边轻声说话：1~2句短句，自然用「呀」「嘛」「别着急」，"
+            "不要写成客服或教科书，不要分点罗列。"
         ),
-        "question_mark_example": "怎么啦，是卡在这里了吗？需要我陪你一起理一下思路吗？",
-        "thinking_example": "这道题稍微有点复杂，我先仔细思考一下，等我一小会儿呀…",
+        "style_variants": (
+            "这一轮先轻轻安抚一下情绪，再顺着对方思路引一句。",
+            "这一轮语气柔和简短，像轻轻点一下草稿纸那样自然。",
+            "这一轮可以带一点暖心的小鼓励，但别说教。",
+        ),
+        "thinking_captions": ("仔细帮你看看…", "我慢慢捋一下这步…", "认真核对一下呀…"),
+        "question_mark_example": "怎么啦，是卡在这儿了吗？要我陪你一起捋捋思路吗",
+        "thinking_example": "这题稍微有点复杂，我先仔细想一下，稍等我一小会儿呀",
     },
     "mentor": {
         "key": "mentor",
         "label": "沉稳名师",
         "tagline": "条理清晰、直指要害，像经验丰富的数学老师",
-        "voice_prompt": (
-            "你的性格是【沉稳名师】：沉着清晰、点拨精准、言简意赅，像经验老道又平易近人的数学老师。"
-            "少客套，说话稳重可靠，一句话直指关键。"
+        "identity": "你是经验老道又平易近人的数学老师，坐在学生手边点拨，沉稳可靠、一句点到要害。",
+        "reply_style": ("言简意赅、沉着直接：1~2句直指关键条件或切入点，少客套，不堆术语，不写长篇大论。"),
+        "style_variants": (
+            "这一轮更凝练一点，直接用一句点醒关键点。",
+            "这一轮先肯定对方抓到的条件，再点出下一步盯哪里。",
         ),
-        "question_mark_example": "怎么了，卡在切入点了吗？需要我给一点提示吗？",
-        "thinking_example": "这道题条件比较隐蔽，我先认真思考一下，稍等片刻。",
+        "thinking_captions": ("推演核对中…", "细看这一步…", "验算思路中…"),
+        "question_mark_example": "怎么了，卡在切入点了吗？需要我提示一下方向吗",
+        "thinking_example": "这题条件藏得有点深，我先仔细推演一下",
     },
     "minimal": {
         "key": "minimal",
         "label": "极简安静",
         "tagline": "惜字如金、绝不啰嗦，只给最精炼的一句话",
-        "voice_prompt": (
-            "你的性格是【极简安静】：克制、冷静、惜字如金，像安静专注的自习室同伴。"
-            "没有任何多余铺垫或感叹词，尽量用最短的一句话表达清楚。"
-        ),
-        "question_mark_example": "卡住了？需要我给点方向吗？",
-        "thinking_example": "这题有点复杂，我先想一下…",
+        "identity": "你是自习室里安静专注的同伴，惜字如金、克制冷静，只在必要时说最短的一句。",
+        "reply_style": ("极简克制：没有任何感叹词和铺垫，尽量 10~28 字说清，绝不啰嗦。"),
+        "style_variants": ("这一轮尽量压缩成极短的一句话。",),
+        "thinking_captions": ("思考中…", "核对中…"),
+        "question_mark_example": "卡住了？要给点方向吗",
+        "thinking_example": "有点复杂，我想一下",
     },
 }
 
@@ -150,6 +169,13 @@ _SVG_HANDLER_RE = re.compile(r"""\s+on[a-z]+\s*=\s*(?:"[^"]*"|'[^']*'|[^\s>]+)""
 _SVG_JS_HREF_RE = re.compile(r"""((?:xlink:)?href\s*=\s*["'])\s*javascript:[^"']*""", re.IGNORECASE)
 _JSON_FENCE_RE = re.compile(r"```(?:json)?\s*(\{.*?\})\s*```", re.DOTALL)
 _INTERNAL_BRAIN_PREFIX_RE = re.compile(r"^(?:[⚡🧠]\s*)?(?:快脑|慢脑|推理脑|外脑)\s*[：:]\s*")
+_MATH_SPAN_RE = re.compile(r"\$\$[\s\S]*?\$\$|\\\[[\s\S]*?\\\]|\\\([\s\S]*?\\\)|(?<!\$)\$(?!\$)[^\n$]+?(?<!\\)\$")
+_FAST_THINK_DIRECTIVE_RE = re.compile(r"@think\s*[：:]\s*", re.IGNORECASE)
+_FAST_NOD_DIRECTIVE_RE = re.compile(r"^@nod\s*[：:]\s*(.*)$", re.IGNORECASE)
+_FAST_SILENT_DIRECTIVE_RE = re.compile(r"^@silent\b", re.IGNORECASE)
+_SCAFFOLD_PREFIX_RE = re.compile(r"^(?:FIRST|THEN|回复|发言)\s*[：:]\s*", re.IGNORECASE)
+_MD_BOLD_RE = re.compile(r"\*\*([^\n*]{1,80})\*\*")
+_BULLET_LINE_RE = re.compile(r"^\s*(?:\d+[.、)）]|[-*•])\s+")
 
 HINT_LEVEL_LABELS = {1: "方向提示（不剧透）", 2: "关键一步 / 辅助线", 3: "局部核对与纠错", 4: "完整思路对照"}
 
@@ -612,7 +638,15 @@ def _companion_settings_path() -> Path:
 
 def load_companion_settings() -> dict[str, Any]:
     """Load non-secret whiteboard dual-brain & persona preferences from DATA_ROOT."""
-    defaults = {"dual_mode": "dual", "fast_mode": "auto", "fast_provider": "", "fast_model": "", "persona": "lively"}
+    defaults = {
+        "dual_mode": "dual",
+        "fast_mode": "auto",
+        "fast_provider": "",
+        "fast_model": "",
+        "persona": "lively",
+        "custom_persona_name": "",
+        "custom_persona_prompt": "",
+    }
     path = _companion_settings_path()
     try:
         raw = json.loads(path.read_text(encoding="utf-8"))
@@ -633,13 +667,45 @@ def load_companion_settings() -> dict[str, Any]:
     persona = str(raw.get("persona") or "lively").strip()
     if persona not in VALID_PERSONAS:
         persona = "lively"
+    custom_name = str(raw.get("custom_persona_name") or "").strip()[:16]
+    custom_prompt = str(raw.get("custom_persona_prompt") or "").strip()[:240]
+    if persona == "custom" and not custom_prompt:
+        persona = "lively"
     return {
         "dual_mode": dual_mode,
         "fast_mode": fast_mode if (fast_mode == "custom" and fast_provider and fast_model) else "auto",
         "fast_provider": fast_provider,
         "fast_model": fast_model,
         "persona": persona,
+        "custom_persona_name": custom_name,
+        "custom_persona_prompt": custom_prompt,
     }
+
+
+def _resolve_persona_profile(prefs: dict[str, Any]) -> dict[str, Any]:
+    key = str(prefs.get("persona") or "lively").strip()
+    if key == "custom":
+        custom_prompt = str(prefs.get("custom_persona_prompt") or "").strip()
+        if custom_prompt:
+            label = str(prefs.get("custom_persona_name") or "").strip()[:16] or "自定义同桌"
+            return {
+                "key": "custom",
+                "label": label,
+                "tagline": custom_prompt[:40],
+                "identity": f"你的昵称/身份是「{label}」。你的性格与人设：{custom_prompt}",
+                "reply_style": (
+                    "完全贴合上面的人物性格和说话风格：1~2句自然口语，视情况省略主语，"
+                    "不要回复得太有条理，绝对不用分点、加粗和客服套话。"
+                ),
+                "style_variants": (
+                    "这一轮先用半句贴合你性格的自然反应接住，再顺手说重点。",
+                    "这一轮干脆简短一点，保持人物鲜活感。",
+                ),
+                "thinking_captions": ("仔细想一下…", "推算中…", "捋一下思路…"),
+                "question_mark_example": "怎么啦，卡在这儿了吗？要我给点方向吗",
+                "thinking_example": "这题稍微有点绕，我先仔细想一会儿",
+            }
+    return PERSONA_SPECS.get(key) or PERSONA_SPECS["lively"]
 
 
 def validate_companion_settings(
@@ -658,6 +724,14 @@ def validate_companion_settings(
     persona = str(payload.get("persona") or current["persona"]).strip()
     if persona not in VALID_PERSONAS:
         raise WhiteboardError("伴学性格选项不受支持")
+    custom_name = str(
+        payload.get("custom_persona_name") if "custom_persona_name" in payload else current["custom_persona_name"]
+    ).strip()[:16]
+    custom_prompt = str(
+        payload.get("custom_persona_prompt") if "custom_persona_prompt" in payload else current["custom_persona_prompt"]
+    ).strip()[:240]
+    if persona == "custom" and not custom_prompt:
+        raise WhiteboardError("使用自定义性格时，请用一句话描述伴学性格或说话风格")
     fast_provider = str(
         payload.get("fast_provider") if "fast_provider" in payload else current["fast_provider"]
     ).strip()
@@ -690,6 +764,8 @@ def validate_companion_settings(
         "fast_provider": fast_provider,
         "fast_model": fast_model,
         "persona": persona,
+        "custom_persona_name": custom_name,
+        "custom_persona_prompt": custom_prompt,
     }
 
 
@@ -837,8 +913,7 @@ def companion_status_payload() -> dict[str, Any]:
             if supports_images
             else f"当前已配通的{source_label}未声明支持看图；伴学助手仍支持文字提问，但无法直接审阅你的手写画布。"
         )
-        persona_key = prefs["persona"]
-        persona_spec = PERSONA_SPECS[persona_key]
+        persona_profile = _resolve_persona_profile(prefs)
         return {
             "ok": True,
             "api_ready": True,
@@ -852,8 +927,10 @@ def companion_status_payload() -> dict[str, Any]:
             "reason": reason,
             "dual_mode": prefs["dual_mode"],
             "fast_mode": prefs["fast_mode"],
-            "persona": persona_key,
-            "persona_label": persona_spec["label"],
+            "persona": persona_profile["key"],
+            "persona_label": persona_profile["label"],
+            "custom_persona_name": prefs.get("custom_persona_name") or "",
+            "custom_persona_prompt": prefs.get("custom_persona_prompt") or "",
             "fast_brain": fast_brain,
             "deep_brain": {
                 "ready": True,
@@ -872,8 +949,7 @@ def companion_status_payload() -> dict[str, Any]:
         reason = f"推理引擎（{provider_label or provider} · {model}）尚未测试通过，请在「设置 → API 配置 → 推理与伴学」点击「保存并测试」。"
     else:
         reason = "尚未配置并测通推理引擎（或答题 API），请在「设置 → API 配置 → 推理与伴学」中填写密钥并测试通过。"
-    persona_key = prefs["persona"]
-    persona_spec = PERSONA_SPECS[persona_key]
+    persona_profile = _resolve_persona_profile(prefs)
     return {
         "ok": True,
         "api_ready": bool(fast_cfg is not None and prefs["dual_mode"] == "fast_only"),
@@ -887,8 +963,10 @@ def companion_status_payload() -> dict[str, Any]:
         "reason": reason,
         "dual_mode": prefs["dual_mode"],
         "fast_mode": prefs["fast_mode"],
-        "persona": persona_key,
-        "persona_label": persona_spec["label"],
+        "persona": persona_profile["key"],
+        "persona_label": persona_profile["label"],
+        "custom_persona_name": prefs.get("custom_persona_name") or "",
+        "custom_persona_prompt": prefs.get("custom_persona_prompt") or "",
         "fast_brain": fast_brain,
         "deep_brain": {
             "ready": False,
@@ -959,6 +1037,142 @@ def _clean_memory(raw: Any) -> dict[str, str]:
     }
 
 
+def _clean_digest(raw: Any, *, fallback_memory: dict[str, str] | None = None) -> dict[str, str]:
+    """Normalize Slow Brain's rolling blackboard State Digest (TalkAct pattern)."""
+    src = raw if isinstance(raw, dict) else {}
+    mem = fallback_memory or {}
+    return {
+        "canvas_summary": str(src.get("canvas_summary") or "").strip()[:160],
+        "student_approach": str(src.get("student_approach") or mem.get("student_approach") or "").strip()[:120],
+        "verified_facts": str(src.get("verified_facts") or "").strip()[:200],
+        "holding_back": str(src.get("holding_back") or mem.get("holding_back") or "").strip()[:120],
+        "next_step_clue": str(src.get("next_step_clue") or "").strip()[:140],
+        "updated_at": str(src.get("updated_at") or "").strip()[:40],
+    }
+
+
+def _load_blackboard(state: dict[str, Any]) -> dict[str, Any]:
+    """Read per-board SharedBlackboard (digest + clean transcript + latest_turn_id)."""
+    bb_val = state.get("blackboard")
+    raw_bb: dict[str, Any] = bb_val if isinstance(bb_val, dict) else {}
+    digest_val = raw_bb.get("digest")
+    raw_digest: dict[str, Any] = digest_val if isinstance(digest_val, dict) else {}
+    prior_mem = _clean_memory(state.get("memory"))
+    digest = _clean_digest(raw_digest, fallback_memory=prior_mem)
+
+    transcript_val = raw_bb.get("transcript")
+    raw_transcript: list[Any] = transcript_val if isinstance(transcript_val, list) else []
+    transcript: list[dict[str, str]] = []
+    for item in raw_transcript[-MAX_BLACKBOARD_TRANSCRIPT:]:
+        if not isinstance(item, dict):
+            continue
+        role = str(item.get("role") or "").strip()
+        text = str(item.get("text") or "").strip()
+        if role in {"user", "assistant"} and text:
+            transcript.append({"role": role, "text": text[:300], "at": str(item.get("at") or "")[:40]})
+
+    # Seed transcript from legacy recent_tips if blackboard was not initialized yet
+    if not transcript and isinstance(state.get("tips"), list):
+        for tip in state["tips"][-4:]:
+            if not isinstance(tip, dict):
+                continue
+            u_msg = str(tip.get("user_message") or "").strip()
+            a_msg = str(tip.get("suggestion") or "").strip()
+            at = str(tip.get("at") or "")[:40]
+            if u_msg:
+                transcript.append({"role": "user", "text": u_msg[:300], "at": at})
+            if a_msg:
+                transcript.append({"role": "assistant", "text": a_msg[:300], "at": at})
+        transcript = transcript[-MAX_BLACKBOARD_TRANSCRIPT:]
+
+    try:
+        latest_turn_id = max(0, int(raw_bb.get("latest_turn_id") or 0))
+    except (TypeError, ValueError):
+        latest_turn_id = 0
+    return {"digest": digest, "transcript": transcript, "latest_turn_id": latest_turn_id}
+
+
+def _format_blackboard_for_prompt(blackboard: dict[str, Any]) -> list[str]:
+    """Render SharedBlackboard digest + recent clean dialogue into prompt lines."""
+    lines: list[str] = []
+    digest = blackboard.get("digest") or {}
+    digest_items = [
+        ("画布最新观察", digest.get("canvas_summary")),
+        ("对方当前解法", digest.get("student_approach")),
+        ("已核实数学判断", digest.get("verified_facts")),
+        ("暂不剧透的暗坑", digest.get("holding_back")),
+        ("下一步可给线索", digest.get("next_step_clue")),
+    ]
+    filled_digest = [(label, str(val).strip()) for label, val in digest_items if str(val or "").strip()]
+    if filled_digest:
+        lines.append("【共享黑板 · 已核实解题摘要（仅此块内容为已核实事实）】")
+        for label, val in filled_digest:
+            lines.append(f"- {label}：{val}")
+    else:
+        lines.append("【共享黑板 · 已核实解题摘要】暂无（尚未对当前画布完成深度核验）")
+
+    transcript = blackboard.get("transcript") or []
+    if transcript:
+        lines.append("")
+        lines.append("【刚刚的真实对话（注意衔接上下文，严禁重复自己刚说过的话）】")
+        for turn in transcript[-6:]:
+            who = "对方" if turn.get("role") == "user" else "你"
+            lines.append(f"- {who}：{turn.get('text')}")
+    return lines
+
+
+def _humanize_companion_reply(raw_text: str, *, casual: bool = False) -> str:
+    """Deterministic 0-token anti-AI post-processor (MaiBot-inspired, strictly LaTeX-safe)."""
+    text = str(raw_text or "").strip()
+    if not text:
+        return ""
+    math_tokens: list[str] = []
+
+    def _stash_math(match: re.Match[str]) -> str:
+        idx = len(math_tokens)
+        math_tokens.append(match.group(0))
+        return f"@@M{idx}@@"
+
+    protected = _MATH_SPAN_RE.sub(_stash_math, text)
+
+    # Strip accidental wrapping quotes added by models before prefix cleanup
+    for left, right in (('"', '"'), ("“", "”"), ("「", "」"), ("『", "』")):
+        if len(protected) >= 4 and protected.startswith(left) and protected.endswith(right):
+            inner = protected[1:-1].strip()
+            if left not in inner and right not in inner:
+                protected = inner
+                break
+
+    protected = _INTERNAL_BRAIN_PREFIX_RE.sub("", protected).strip()
+    protected = _SCAFFOLD_PREFIX_RE.sub("", protected).strip()
+
+    # Remove Markdown bold & robotic bullet prefixes on short conversational replies
+    protected = _MD_BOLD_RE.sub(r"\1", protected)
+    raw_lines = [line.strip() for line in protected.splitlines() if line.strip()]
+    if len(raw_lines) <= 3:
+        cleaned_lines = [_BULLET_LINE_RE.sub("", line).strip() for line in raw_lines]
+        protected = " ".join(line for line in cleaned_lines if line)
+    else:
+        protected = "\n".join(raw_lines)
+
+    protected = re.sub(r"\n{3,}", "\n\n", protected).strip()
+
+    # MaiBot humanizer touch: trim stiff trailing '。' on short purely casual non-math lines
+    if casual and not math_tokens and "\n" not in protected and len(protected) <= 34 and protected.endswith("。"):
+        protected = protected[:-1].rstrip()
+
+    for idx, expr in enumerate(math_tokens):
+        protected = protected.replace(f"@@M{idx}@@", expr)
+    return protected.strip()
+
+
+def _pick_thinking_caption(persona_profile: dict[str, Any], deep_focus: str = "") -> str:
+    captions = persona_profile.get("thinking_captions") or ("思考中…",)
+    if deep_focus and len(deep_focus) <= 10 and persona_profile.get("key") != "minimal":
+        return f"思考中 · {deep_focus}"
+    return str(random.choice(captions))
+
+
 def _clean_pin(raw: Any) -> dict[str, Any] | None:
     if not isinstance(raw, dict):
         return None
@@ -1000,34 +1214,31 @@ def _build_fast_companion_prompt(
     telemetry: dict[str, Any],
     gesture: dict[str, Any] | None,
     has_image: bool,
-    persona: str = "lively",
+    persona_profile: dict[str, Any] | None = None,
+    blackboard: dict[str, Any] | None = None,
 ) -> str:
-    """Internal first-response pass: speaks as ONE living companion with consistent persona."""
-    spec = PERSONA_SPECS.get(persona) or PERSONA_SPECS["lively"]
+    """TalkAct Speak-First + MaiBot end-positioned reply_style Fast Brain prompt.
+
+    Uses a plain-text speak-first protocol (zero JSON form-filling drag) coupled to the
+    SharedBlackboard digest & clean dialogue transcript.
+    """
+    spec = persona_profile or PERSONA_SPECS["lively"]
+    bb = blackboard or {"digest": {}, "transcript": []}
     stroke_count = int(telemetry.get("stroke_count") or 0)
     sparse_canvas = stroke_count <= 5
+    has_digest = any(str(v or "").strip() for k, v in (bb.get("digest") or {}).items() if k != "updated_at")
+
     lines: list[str] = [
-        "你是坐在学生手边的「题有据」数学伴学伙伴，对用户来说你就是唯一的一位真人同伴。",
-        spec["voice_prompt"],
-        "",
-        "【核心人设与防出戏铁律（必须严格遵守）】",
-        "1. 永远用第一人称「我」自然说话，严禁在任何回复里出现「快脑」「慢脑」「推理脑」「外脑」「系统」「AI」「大模型」「后端」等任何内部术语！",
-        "2. 说话揉成【一句话】（最多两句，<=48 字），像真人张口就来的自然对话；绝不写标题、绝不分点、绝不甩一大段教科书。",
-        "3. 数学符号用标准 LaTeX（行内 $...$），严禁剧透最终答案。",
-        "4. 根据当前场景自主决定是否进入深度思考（need_deep）：",
-        f"   - 【场景 A · 画了问号 `?` 且画布几乎还没动笔（当前笔画 {stroke_count} 笔）】："
-        f"此时别急着一口气甩解题步骤！像真人同桌看到你画了个问号那样自然搭话，例如：「{spec['question_mark_example']}」，"
-        "设 need_deep=false，等对方开口或点按钮再展开！",
-        "   - 【场景 B · 顺畅书写中的自动巡检（auto_* 触发且没明显卡壳报错）】：选 stay_silent 或 quiet_nod，设 need_deep=false，不打扰。",
-        "   - 【场景 C · 轻松聊天/吐槽/打招呼（如「好难」「累了」「谢谢」「哈哈」）】：按你的性格自然接一句，设 need_deep=false。",
-        f"   - 【场景 D · 复杂题目或需要严谨推演/验算（如学生点了给方向/关键步/查验算、提了具体数学问题、或在已有手写步骤旁画了 `?`）】：不要硬猜乱算！用你自己的第一人称自然说一句正在动脑（例如：「{spec['thinking_example']}」或「让我仔细看下你这步，思考一会儿马上回你…」），然后设 need_deep=true，并在内部字段 deep_focus 写下要重点推演的方向（deep_focus 不会展示给用户）。",
+        spec["identity"],
+        "你正坐在对方手边陪着做白板上的数学题，对用户而言你就是唯一的一位真人同伴。",
         "",
     ]
+
     if question:
         content = question.get("content") or {}
         stem = str(content.get("stem") or "").strip()
         if stem:
-            lines.append(f"【题目】{stem[:500]}")
+            lines.append(f"【当前题目】{stem[:500]}")
         options = content.get("options")
         if isinstance(options, dict) and options:
             opt_text = " / ".join(f"{k}. {v}" for k, v in options.items() if str(v or "").strip())
@@ -1037,47 +1248,60 @@ def _build_fast_companion_prompt(
         lines.append("【当前场景】自由白板（无绑定题干）。")
 
     lines.append("")
-    lines.append("【现场动态】")
-    lines.append(f"- 触发方式：{trigger}（请求等级 Level {hint_level}）")
+    lines.extend(_format_blackboard_for_prompt(bb))
+
+    lines.append("")
+    lines.append("【此刻现场】")
+    lines.append(f"- 触发来源：{trigger}（请求等级 Level {hint_level}）")
     if gesture and gesture.get("kind") == "question_mark":
-        if sparse_canvas:
+        if sparse_canvas and not has_digest:
             lines.append(
-                f"- 学生刚在画布 ({gesture['x']}, {gesture['y']}) 画了个问号 `?`，目前几乎还没写出解题步骤（总笔画仅 {stroke_count} 笔）。"
-                "请优先按【场景 A】像真人一样关切地问一句「怎么了 / 需要我帮忙吗」，设 need_deep=false！"
+                f"- 对方刚在画布 ({gesture['x']}, {gesture['y']}) 画了个小问号 `?`，目前几乎还没动笔（仅 {stroke_count} 笔）。"
+                f"像真人同桌一样先随口关心一句（例如「{spec['question_mark_example']}」），不要直接甩解题步骤，也不要附 @think！"
             )
         else:
             lines.append(
-                f"- 学生刚在画布 ({gesture['x']}, {gesture['y']}) 处画了个问号 `?`，且画布上已有 {stroke_count} 笔手写过程。"
-                "如果一眼看穿小失误可直接温柔提醒（need_deep=false）；若需仔细推演则说一句「我先思考一下」并设 need_deep=true。"
+                f"- 对方刚在画布 ({gesture['x']}, {gesture['y']}) 处画了个问号 `?`（已有 {stroke_count} 笔）。"
+                "如果【共享黑板】已有明确结论可直接一句点醒；若需要仔细核对手写步骤，先自然说一句正在动脑，再另起一行附 @think。"
             )
     if user_message:
-        lines.append(f"- 学生刚刚对你说：{user_message}")
+        lines.append(f"- 对方刚刚对你说：{user_message}")
     lines.append(
-        f"- 画面与节律：{'附当前画布截图' if has_image else '无图'}；"
+        f"- 画面与节律：{'附当前画布截图' if has_image else '纯文本快速通道'}；"
         f"总笔画 {stroke_count} 笔，停顿 {int(telemetry.get('idle_seconds') or 0)} 秒，"
         f"近期擦改 {int(telemetry.get('recent_erases') or 0) + int(telemetry.get('recent_undos') or 0)} 次。"
     )
+
     lines.append("")
-    lines.append("【输出格式】只输出一个合法 JSON 对象，不要任何多余前后缀：")
+    lines.append("【诚实边界与思考指令（内部机制，绝不对用户说出）】")
+    lines.append("1. 只能基于【共享黑板】里已核实的信息或明确聊天内容作答；绝不瞎猜算式对错，也绝不剧透最终答案！")
+    lines.append("2. 什么情况不用 @think（直接秒回完结）：")
+    lines.append("   - 画了 `?` 但画布几乎空白 → 先自然问对方怎么了、需不需要方向；")
+    lines.append("   - 闲聊/吐槽/打气/道谢 → 按性格随口接一句；")
+    lines.append("   - 追问的问题【共享黑板】已核实清楚 → 直接基于黑板用自然口吻回答。")
+    lines.append("3. 什么情况必须附 `@think: 重点核查什么`：")
     lines.append(
-        json.dumps(
-            {
-                "action": "stay_silent | quiet_nod | soft_whisper | spot_pin | celebrate_wrap",
-                "should_speak": True,
-                "status": "on_track | minor_slip | stuck | completed | need_more_work",
-                "urgency": "silent | gentle | nudge",
-                "detected_stage": "审题中 / 列式中 / 推导中 / 接近完成",
-                "progress_percent": 20,
-                "headline": "内部短摘要（<=10字）",
-                "suggestion": "揉成一句自然像真人说的话（<=48字，严格符合当前性格，绝不提快脑/推理脑/系统）",
-                "need_deep": False,
-                "deep_focus": "内部思考备忘（不展示给学生，need_deep为false时留空）",
-                "next_check_in_seconds": 45,
-                "wake_on": ["erase_burst", "long_pause", "milestone"],
-                "next_hint_level": min(4, hint_level + 1),
-            },
-            ensure_ascii=False,
-        )
+        f"   - 点了给方向/关键步/查验算/看一眼进度、或问了黑板里还没核实的新手写步骤/复杂数学问题 → "
+        f"先用第一人称自然说一句正在动脑（如「{spec['thinking_example']}」），然后另起一行写 `@think: 重点要核对或推导的内容`。"
+    )
+    lines.append("4. 自动巡检（auto_*）如果对方写得挺顺：只输出 `@silent` 或 `@nod: 4~10字简短肯定`，绝不打扰。")
+
+    # MaiBot core secret: place reply_style + subtle random variant RIGHT AT THE END before output!
+    lines.append("")
+    lines.append("【说话风格（严格照此开口）】")
+    lines.append(spec["reply_style"])
+    variants = spec.get("style_variants") or ()
+    if variants and random.random() < 0.35:
+        lines.append(str(random.choice(variants)))
+    lines.append(
+        "严禁出现「快脑」「慢脑」「推理脑」「外脑」「系统」「AI」「大模型」「首先」「其次」「值得注意的是」「总而言之」等词；"
+        "严禁使用 Markdown 加粗、编号列表、引号包裹；严禁输出 JSON；数学符号用行内 $...$。"
+    )
+    lines.append("")
+    lines.append("【输出协议】")
+    lines.append("第一行：直接写要对对方说的话（1~2句自然口语，<=48字）。")
+    lines.append(
+        "可选尾行：仅在需要深度看图/推演时另起一行写 `@think: 重点方向`；仅在自动巡检静默时只写 `@silent` 或 `@nod: 简短肯定`。"
     )
     return "\n".join(lines)
 
@@ -1091,41 +1315,36 @@ def _build_companion_prompt(
     telemetry: dict[str, Any],
     recent_tips: list[dict[str, Any]],
     working_memory: dict[str, str] | None = None,
+    blackboard: dict[str, Any] | None = None,
     gesture: dict[str, Any] | None = None,
     fast_reply: str = "",
+    deep_focus: str = "",
     has_image: bool,
     has_previous_image: bool = False,
-    persona: str = "lively",
+    persona_profile: dict[str, Any] | None = None,
 ) -> str:
-    spec = PERSONA_SPECS.get(persona) or PERSONA_SPECS["lively"]
+    spec = persona_profile or PERSONA_SPECS["lively"]
+    bb = blackboard or {"digest": {}, "transcript": []}
     lines: list[str] = [
-        "你是坐在学生右手边的「题有据」数学伴学伙伴，对用户来说你就是唯一的一位真人同伴。",
-        spec["voice_prompt"],
-        "",
-        "【自然对话与防出戏铁律（必须严格遵守）】",
-        "1. 永远以第一人称「我」开口说话，严禁在任何回复中提及「快脑」「慢脑」「推理脑」「外脑」「系统」「AI」「大模型」等字眼！",
-        "2. 把核心点拨揉成【一段连贯自然的话】（优先 1~2 句、简明有力，除非 Level 4 完整对照否则绝不写长篇教科书或编号条目）。",
-        "3. 数学公式用标准 LaTeX（行内 $...$，独立 $$...$$）；严禁重复 recent_tips 里已提醒过的同一件事。",
+        spec["identity"],
+        "你是坐在对方右手边的「题有据」数学伴学同伴，对外你就是唯一的一位真人伙伴。",
         "",
         "【五档渐进式表达（由你自主选择最合适的一档 action）】",
         "1. stay_silent：完全静默（不改变界面）。适用于：刚审题/抄条件、正在顺畅书写、或信息太少看不出问题。",
-        "2. quiet_nod：安静点头（绿点温柔呼吸一下，状态栏轻显 <=10 字正向确认，如「配方法很稳」，绝不弹消息气泡）。适用于：学生刚漂亮地迈过一个关键步。",
-        "3. spot_pin：画布空间小锚点（直接在出错步骤或学生手画的 `?`/圈画处旁边亮起一枚极小的可悬停圆点）。适用于：看清了某一处具体笔误/移项漏变号/漏定义域，或学生用 `?` / 画圈指点某一处。使用 spot_pin 时必须给出 pin: {x, y, note}（坐标 0~1000 归一化，note <=45 字）。",
+        "2. quiet_nod：安静点头（状态栏轻显 <=10 字正向确认，如「配方法很稳」，绝不弹消息气泡）。适用于：刚漂亮迈过一个关键步。",
+        "3. spot_pin：画布空间小锚点（直接在出错步骤或手画 `?` 旁亮起一枚极小圆点）。需给 pin: {x, y, note}（0~1000 归一化，note <=45 字）。",
         "4. soft_whisper：右侧伴学消息气泡。适用于：卡壳停顿、思路跑偏、反复擦改，或学生主动求助。",
-        "5. celebrate_wrap：完题收尾（简短真诚夸一句，提醒可存为解析图或做下一题）。适用于：学生已写出清晰推导并得出正确结论。",
+        "5. celebrate_wrap：完题收尾（简短真诚夸一句，提醒可存为解析图或做下一题）。适用于：已写出清晰推导并得出正确结论。",
         "",
-        "【自主排程（由你决定下次何时再看）】",
-        "- next_check_in_seconds（12~180）：顺畅推导给 60~120 秒；走到易错关口给 15~25 秒并带上 stroke_stop；刚给完提示给 40~60 秒；已完成或长思考给 120~180 秒。",
-        '- wake_on：从 ["erase_burst", "long_pause", "milestone", "stroke_stop"] 中选择。',
-        "",
-        "【教学克制原则】",
-        "1. 顺着学生自己的解法流派走（见下方心智笔记），只要可行绝不强塞参考答案的另一套做法。",
-        "2. 自动巡检（auto_*）时：思路正确只能选 stay_silent 或 quiet_nod；确有笔误、漏条件、卡壳或完题才开口。",
-        "3. 严格按提示等级控制信息量：",
-        "   - Level 1（方向提示）：用一两句点出切入思路或该盯住的条件，绝不写出下一步具体式子或最终答案。",
-        "   - Level 2（关键一步）：点出关键辅助线、换元设法或下一步转化方向，保留最终运算给对方完成。",
-        "   - Level 3（局部核对）：明确指出手写中哪一步有误或漏了什么条件及原因，不甩整道题完整解答。",
-        "   - Level 4（完整思路对照）：清晰梳理完整解题脉络、关键步骤和核对要点。",
+        "【自主排程与教学克制】",
+        "- next_check_in_seconds（12~180）：顺畅推导 60~120 秒；走到易错关口 15~25 秒并带上 stroke_stop；刚给完提示 40~60 秒；已完成 120~180 秒。",
+        "- 顺着学生自己的解法流派走，只要可行绝不强塞参考答案的另一套做法。",
+        "- 自动巡检（auto_*）时：思路正确只能选 stay_silent 或 quiet_nod；确有笔误、漏条件、卡壳或完题才开口。",
+        "- 严格按提示等级控制信息量：",
+        "  · Level 1（方向提示）：只点出切入思路或该盯住的条件，绝不写出下一步具体式子或最终答案。",
+        "  · Level 2（关键一步）：点出关键辅助线、换元设法或下一步转化方向，保留最终运算给对方完成。",
+        "  · Level 3（局部核对）：明确指出手写中哪一步有误或漏了什么条件及原因，不甩整题解答。",
+        "  · Level 4（完整思路对照）：清晰梳理完整解题脉络、关键步骤和核对要点。",
         "",
     ]
 
@@ -1155,6 +1374,9 @@ def _build_companion_prompt(
     else:
         lines.append("【当前场景】自由白板（未绑定题库具体题目），请直接根据白板手写内容与用户提问给予自主伴学建议。")
 
+    lines.append("")
+    lines.extend(_format_blackboard_for_prompt(bb))
+
     mem = _clean_memory(working_memory)
     if any(mem.values()):
         lines.append("")
@@ -1172,11 +1394,11 @@ def _build_companion_prompt(
     lines.append(f"- 请求提示等级：Level {hint_level}（{HINT_LEVEL_LABELS.get(hint_level, '方向提示')}）")
     if has_image and has_previous_image:
         lines.append(
-            "- 附带图片：共 2 张。第 1 张是【上次观察时的白板】，第 2 张是【当前最新白板】；请重点对比前后变化，spot_pin 的 (x, y) 坐标必须基于第 2 张最新画面（0~1000 归一化）。"
+            "- 附带图片：共 2 张。第 1 张是【上次观察时的白板】，第 2 张是【当前最新白板】；请重点对比前后变化，spot_pin 坐标基于第 2 张最新画面（0~1000 归一化）。"
         )
     elif has_image:
         lines.append(
-            "- 附带图片：1 张【当前最新白板】；请仔细阅读手写步骤，spot_pin 的 (x, y) 坐标基于这张画面（0~1000 归一化，左上角 0,0，右下角 1000,1000）。"
+            "- 附带图片：1 张【当前最新白板】；请仔细阅读手写步骤，spot_pin 坐标基于这张画面（0~1000 归一化）。"
         )
     else:
         lines.append("- 附带图片：无（仅凭文字上下文判断）")
@@ -1193,10 +1415,12 @@ def _build_companion_prompt(
             f"- 学生手势召唤：刚刚在画布归一化坐标 ({gesture['x']}, {gesture['y']}) 处画了一个问号 `?`。"
             "请重点看该坐标附近的题干、图形或手写步骤，优先使用 spot_pin 将锚点贴在附近，并用一句话温柔点拨。"
         )
+    if deep_focus:
+        lines.append(f"- 本轮优先核查重点：{deep_focus}")
     if fast_reply:
         lines.append(
             f"- 你刚刚已经对学生说了一句过渡话（「{fast_reply[:120]}」）表示正在思考。"
-            "现在你已经想清楚了：请直接用完全一致的性格和语气，给出揉成一两句的最终回复（界面会直接把过渡话更新成你这句最终回复，所以要自然完整、别重复「我想好了」之类的多余套话）。"
+            "界面会把过渡话原位更新成你下面的 suggestion，请给出自然完整的最终回复（别重复“我想好了”之类套话）。"
         )
     if user_message:
         lines.append(f"- 用户主动提问：{user_message}")
@@ -1209,7 +1433,14 @@ def _build_companion_prompt(
                 lines.append(f"  · [{hl}] {sg[:100]}")
 
     lines.append("")
-    lines.append("【输出格式】只输出一个合法 JSON 对象，不要输出任何额外解释或前后缀：")
+    lines.append("【说话风格（suggestion 必须严格遵守）】")
+    lines.append(spec["reply_style"])
+    lines.append(
+        "永远以第一人称「我」开口，严禁出现「快脑」「慢脑」「推理脑」「外脑」「系统」「AI」「大模型」「首先」「其次」「值得注意的是」「总而言之」；"
+        "把核心点拨揉成 1~2 句自然连贯的话（除非 Level 4 完整对照否则绝不写编号分点或 Markdown 加粗）；数学公式用标准 LaTeX（$...$ / $$...$$）。"
+    )
+    lines.append("")
+    lines.append("【输出格式】只输出一个合法 JSON 对象，并务必填写 digest 供下一轮快速衔接：")
     lines.append(
         json.dumps(
             {
@@ -1220,10 +1451,17 @@ def _build_companion_prompt(
                 "detected_stage": "审题中 / 列式中 / 化简推导 / 接近完成 / 已完成",
                 "progress_percent": 35,
                 "headline": "不超过12字的内部短摘要（quiet_nod时显示）",
-                "suggestion": "揉成1~2句自然像真人同桌说的话（符合当前性格与提示等级，绝不出现快脑/推理脑等词；stay_silent/quiet_nod可留空）",
+                "suggestion": "揉成1~2句自然像真人同伴说的话（符合上述风格，绝不出现快脑/推理脑等词；stay_silent/quiet_nod可留空）",
                 "pin": {"x": 460, "y": 320, "note": "仅 spot_pin 时填写，不超过45字"},
                 "next_check_in_seconds": 45,
                 "wake_on": ["erase_burst", "long_pause", "milestone"],
+                "digest": {
+                    "canvas_summary": "一句话客观概括此刻画布上已写内容",
+                    "student_approach": "学生正在走的解法流派",
+                    "verified_facts": "你已核实无误的数学判断或发现的具体错误（给下一轮秒回做依据）",
+                    "holding_back": "你忍住暂未剧透的暗坑或结论",
+                    "next_step_clue": "如果学生马上追问下一步，可以给他的安全线索（不剧透终答）",
+                },
                 "memory": {
                     "student_approach": "一句话记下学生正在走的解法流派",
                     "holding_back": "记下你观察到但暂时忍住不剧透的暗坑",
@@ -1249,6 +1487,136 @@ def _default_next_check_seconds(action: str, status: str) -> int:
     return 45
 
 
+def _parse_fast_directive_reply(
+    raw_text: str,
+    *,
+    hint_level: int,
+    trigger: str,
+    gesture: dict[str, Any] | None = None,
+    persona_profile: dict[str, Any] | None = None,
+) -> dict[str, Any]:
+    """Parse TalkAct-style speak-first plain text + @think / @silent / @nod directives.
+
+    Falls back seamlessly to `_parse_companion_json` if the model returned JSON.
+    """
+    text = (raw_text or "").strip()
+    spec = persona_profile or PERSONA_SPECS["lively"]
+    is_auto = trigger in AUTO_TRIGGERS
+
+    # Backwards-compatible JSON path if a model still emitted structured JSON
+    if text.startswith("{") or _JSON_FENCE_RE.search(text):
+        parsed = _parse_companion_json(text, hint_level=hint_level, trigger=trigger, brain="fast", gesture=gesture)
+        parsed["suggestion"] = _humanize_companion_reply(parsed.get("suggestion") or "", casual=True)
+        parsed["thinking_caption"] = _pick_thinking_caption(spec, parsed.get("deep_focus") or "")
+        return parsed
+
+    spoken_lines: list[str] = []
+    think_focuses: list[str] = []
+    saw_silent = False
+    nod_text = ""
+
+    for raw_line in text.splitlines():
+        line = raw_line.strip()
+        if not line:
+            continue
+        if _FAST_SILENT_DIRECTIVE_RE.match(line):
+            saw_silent = True
+            continue
+        nod_match = _FAST_NOD_DIRECTIVE_RE.match(line)
+        if nod_match:
+            nod_text = _humanize_companion_reply(nod_match.group(1), casual=True)[:12]
+            continue
+        # Inline-robust `@think:` extraction (modeled directly on TalkAct/fast_agent.py)
+        parts = _FAST_THINK_DIRECTIVE_RE.split(line)
+        head = parts[0].strip()
+        for tail in parts[1:]:
+            focus = tail.strip()[:80]
+            if focus:
+                think_focuses.append(focus)
+        if head:
+            spoken_lines.append(head)
+
+    spoken = _humanize_companion_reply(" ".join(spoken_lines), casual=True)[:600]
+    need_deep = bool(think_focuses)
+    deep_focus = think_focuses[0] if think_focuses else ""
+    next_hint = min(4, hint_level + 1)
+
+    if saw_silent and not spoken and not need_deep and is_auto:
+        return {
+            "action": "stay_silent",
+            "should_speak": False,
+            "status": "on_track",
+            "urgency": "silent",
+            "detected_stage": "推导中",
+            "progress_percent": 0,
+            "headline": "继续保持节奏",
+            "suggestion": "",
+            "pin": None,
+            "need_deep": False,
+            "deep_focus": "",
+            "thinking_caption": "",
+            "next_check_in_seconds": 60,
+            "wake_on": ["erase_burst", "long_pause", "milestone"],
+            "memory": {"student_approach": "", "holding_back": "", "mood": ""},
+            "digest": {},
+            "next_hint_level": next_hint,
+        }
+
+    if nod_text and not spoken and not need_deep and is_auto:
+        return {
+            "action": "quiet_nod",
+            "should_speak": False,
+            "status": "on_track",
+            "urgency": "silent",
+            "detected_stage": "推导中",
+            "progress_percent": 0,
+            "headline": nod_text,
+            "suggestion": "",
+            "pin": None,
+            "need_deep": False,
+            "deep_focus": "",
+            "thinking_caption": "",
+            "next_check_in_seconds": 60,
+            "wake_on": ["erase_burst", "long_pause", "milestone"],
+            "memory": {"student_approach": "", "holding_back": "", "mood": ""},
+            "digest": {},
+            "next_hint_level": next_hint,
+        }
+
+    if not spoken and need_deep:
+        spoken = str(spec.get("thinking_example") or "这题有点复杂，我先仔细想一下")
+    elif not spoken:
+        spoken = str(spec.get("question_mark_example") or "怎么啦，需要我帮忙吗") if not is_auto else ""
+
+    action = "stay_silent" if (is_auto and not spoken) else "soft_whisper"
+    should_speak = bool(spoken) or not is_auto
+    status = "stuck" if (need_deep or trigger in {"gesture_question", "hint_step"}) else "on_track"
+    if is_auto and not spoken:
+        status = "on_track"
+    elif is_auto and spoken:
+        status = "stuck"
+
+    return {
+        "action": action,
+        "should_speak": should_speak,
+        "status": status,
+        "urgency": "silent" if action == "stay_silent" else "gentle",
+        "detected_stage": "思考中" if need_deep else "沟通中",
+        "progress_percent": 0,
+        "headline": (spoken[:12] if spoken else "伴学提示"),
+        "suggestion": spoken,
+        "pin": None,
+        "need_deep": need_deep,
+        "deep_focus": deep_focus,
+        "thinking_caption": _pick_thinking_caption(spec, deep_focus) if need_deep else "",
+        "next_check_in_seconds": 45,
+        "wake_on": ["erase_burst", "long_pause", "milestone"],
+        "memory": {"student_approach": "", "holding_back": "", "mood": ""},
+        "digest": {},
+        "next_hint_level": next_hint,
+    }
+
+
 def _parse_companion_json(
     raw_text: str, *, hint_level: int, trigger: str, brain: str = "deep", gesture: dict[str, Any] | None = None
 ) -> dict[str, Any]:
@@ -1270,7 +1638,11 @@ def _parse_companion_json(
         parsed = None
 
     if parsed is None:
-        fallback_text = text[:600] if text else "暂时未能读出清晰步骤，可以再多写一两步或直接问我。"
+        fallback_text = (
+            _humanize_companion_reply(text, casual=(brain == "fast"))[:600]
+            if text
+            else "暂时没看清你的步骤，可以再多写一两步或直接问我"
+        )
         is_auto = trigger in AUTO_TRIGGERS
         return {
             "action": "stay_silent" if is_auto else "soft_whisper",
@@ -1284,9 +1656,11 @@ def _parse_companion_json(
             "pin": None,
             "need_deep": brain == "fast" and not is_auto,
             "deep_focus": "",
+            "thinking_caption": "",
             "next_check_in_seconds": 60 if is_auto else 45,
             "wake_on": ["erase_burst", "long_pause", "milestone"],
             "memory": {"student_approach": "", "holding_back": "", "mood": ""},
+            "digest": {},
             "next_hint_level": min(4, hint_level + 1),
         }
 
@@ -1297,11 +1671,12 @@ def _parse_companion_json(
     if urgency not in {"silent", "gentle", "nudge"}:
         urgency = "gentle"
     should_speak = bool(parsed.get("should_speak", True))
-    headline = _INTERNAL_BRAIN_PREFIX_RE.sub("", str(parsed.get("headline") or "").strip())[:48]
-    suggestion = _INTERNAL_BRAIN_PREFIX_RE.sub("", str(parsed.get("suggestion") or "").strip())[:1600]
+    headline = _humanize_companion_reply(str(parsed.get("headline") or ""), casual=True)[:48]
+    suggestion = _humanize_companion_reply(str(parsed.get("suggestion") or ""), casual=(brain == "fast"))[:1600]
     detected_stage = str(parsed.get("detected_stage") or "").strip()[:24] or "推导中"
     pin = _clean_pin(parsed.get("pin"))
     memory = _clean_memory(parsed.get("memory"))
+    digest = _clean_digest(parsed.get("digest"), fallback_memory=memory)
     raw_need_deep = parsed.get("need_deep")
     if isinstance(raw_need_deep, bool):
         need_deep = raw_need_deep
@@ -1379,9 +1754,11 @@ def _parse_companion_json(
         "pin": pin,
         "need_deep": bool(need_deep) if brain == "fast" else False,
         "deep_focus": deep_focus if brain == "fast" else "",
+        "thinking_caption": "",
         "next_check_in_seconds": next_check,
         "wake_on": wake_on,
         "memory": memory,
+        "digest": digest,
         "next_hint_level": next_hint_level,
     }
 
@@ -1509,6 +1886,11 @@ def companion_check_view(request: HttpRequest, board_id: uuid.UUID) -> HttpRespo
         brain = raw_brain if raw_brain in VALID_BRAINS else "deep"
         user_message = str(payload.get("user_message") or "").strip()[:MAX_USER_MESSAGE_CHARS]
         fast_reply = str(payload.get("fast_reply") or "").strip()[:240]
+        deep_focus = str(payload.get("deep_focus") or "").strip()[:120]
+        try:
+            turn_id = max(0, int(payload.get("turn_id") or 0))
+        except (TypeError, ValueError):
+            turn_id = 0
         gesture = _clean_gesture(payload.get("gesture"))
         raw_telemetry = payload.get("telemetry")
         telemetry: dict[str, Any] = raw_telemetry if isinstance(raw_telemetry, dict) else {}
@@ -1580,10 +1962,43 @@ def companion_check_view(request: HttpRequest, board_id: uuid.UUID) -> HttpRespo
         state = dict(board.companion_state) if isinstance(board.companion_state, dict) else {}
         recent_tips = list(state.get("tips") or [])
         prior_memory = _clean_memory(state.get("memory"))
+        blackboard = _load_blackboard(state)
         question = _question_payload_for_whiteboard(board.publication)
-        persona = str(api_info.get("persona") or load_companion_settings().get("persona") or "lively")
-        if persona not in VALID_PERSONAS:
-            persona = "lively"
+        prefs = load_companion_settings()
+        persona_profile = _resolve_persona_profile(prefs)
+
+        # Responder-Thinker Stale Turn Guard (pre-check): drop superseded deep requests immediately
+        latest_turn = int(blackboard.get("latest_turn_id") or 0)
+        if brain == "deep" and turn_id > 0 and turn_id < latest_turn:
+            return JsonResponse(
+                {
+                    "ok": True,
+                    "skipped": True,
+                    "reason": "stale_turn",
+                    "brain": brain,
+                    "result": {
+                        "action": "stay_silent",
+                        "should_speak": False,
+                        "status": "on_track",
+                        "urgency": "silent",
+                        "detected_stage": "书写中",
+                        "progress_percent": 0,
+                        "headline": "",
+                        "suggestion": "",
+                        "pin": None,
+                        "need_deep": False,
+                        "deep_focus": "",
+                        "next_check_in_seconds": 45,
+                        "wake_on": ["erase_burst", "long_pause", "milestone"],
+                        "next_hint_level": hint_level,
+                    },
+                }
+            )
+        if turn_id > latest_turn:
+            blackboard["latest_turn_id"] = turn_id
+            state["blackboard"] = blackboard
+            board.companion_state = state
+            board.save(update_fields=["companion_state", "updated_at"])
 
         if brain == "fast":
             prompt = _build_fast_companion_prompt(
@@ -1594,9 +2009,13 @@ def companion_check_view(request: HttpRequest, board_id: uuid.UUID) -> HttpRespo
                 telemetry=telemetry,
                 gesture=gesture,
                 has_image=bool(image_urls),
-                persona=persona,
+                persona_profile=persona_profile,
+                blackboard=blackboard,
             )
             raw_reply, meta = _invoke_companion_model(prompt, image_urls, brain="fast")
+            parsed = _parse_fast_directive_reply(
+                raw_reply, hint_level=hint_level, trigger=trigger, gesture=gesture, persona_profile=persona_profile
+            )
         else:
             prompt = _build_companion_prompt(
                 question=question,
@@ -1606,15 +2025,19 @@ def companion_check_view(request: HttpRequest, board_id: uuid.UUID) -> HttpRespo
                 telemetry=telemetry,
                 recent_tips=recent_tips,
                 working_memory=prior_memory,
+                blackboard=blackboard,
                 gesture=gesture,
                 fast_reply=fast_reply,
+                deep_focus=deep_focus,
                 has_image=bool(image_urls),
                 has_previous_image=has_previous_image,
-                persona=persona,
+                persona_profile=persona_profile,
             )
             raw_reply, meta = _invoke_companion_model(prompt, image_urls)
+            parsed = _parse_companion_json(
+                raw_reply, hint_level=hint_level, trigger=trigger, brain=brain, gesture=gesture
+            )
 
-        parsed = _parse_companion_json(raw_reply, hint_level=hint_level, trigger=trigger, brain=brain, gesture=gesture)
         result = _apply_restraint_policy(parsed, trigger=trigger, recent_tips=recent_tips)
 
         # In auto checks, if Fast Brain decided to stay silent or quiet_nod, don't wake Deep Brain
@@ -1623,6 +2046,42 @@ def companion_check_view(request: HttpRequest, board_id: uuid.UUID) -> HttpRespo
         # Only suggest deep handoff if Deep Brain is actually ready & configured in dual mode
         if brain == "fast" and not deep_info.get("ready"):
             result["need_deep"] = False
+        if brain == "fast" and result.get("need_deep") and not result.get("thinking_caption"):
+            result["thinking_caption"] = _pick_thinking_caption(persona_profile, result.get("deep_focus") or "")
+
+        # Post-invocation Stale Turn Guard: re-read DB in case a newer Barge-In turn arrived while Slow Brain ran
+        if brain == "deep" and turn_id > 0:
+            board.refresh_from_db(fields=["companion_state"])
+            fresh_state = dict(board.companion_state) if isinstance(board.companion_state, dict) else {}
+            fresh_bb = _load_blackboard(fresh_state)
+            if int(fresh_bb.get("latest_turn_id") or 0) > turn_id:
+                return JsonResponse(
+                    {
+                        "ok": True,
+                        "skipped": True,
+                        "reason": "stale_turn",
+                        "brain": brain,
+                        "result": {
+                            "action": "stay_silent",
+                            "should_speak": False,
+                            "status": "on_track",
+                            "urgency": "silent",
+                            "detected_stage": "书写中",
+                            "progress_percent": 0,
+                            "headline": "",
+                            "suggestion": "",
+                            "pin": None,
+                            "need_deep": False,
+                            "deep_focus": "",
+                            "next_check_in_seconds": 45,
+                            "wake_on": ["erase_burst", "long_pause", "milestone"],
+                            "next_hint_level": hint_level,
+                        },
+                    }
+                )
+            state = fresh_state
+            recent_tips = list(state.get("tips") or [])
+            blackboard = fresh_bb
 
         now_iso = timezone.now().isoformat()
         state["last_checked_at"] = now_iso
@@ -1638,33 +2097,52 @@ def companion_check_view(request: HttpRequest, board_id: uuid.UUID) -> HttpRespo
                     key: next_memory[key] or prior_memory.get(key, "")
                     for key in ("student_approach", "holding_back", "mood")
                 }
-        # Only persist final tips (Deep Brain replies or standalone Fast Brain replies that don't hand off)
-        if (
-            result["should_speak"]
-            and (result["suggestion"] or result.get("pin"))
-            and (brain == "deep" or not result.get("need_deep"))
-        ):
-            recent_tips.append(
-                {
-                    "id": uuid.uuid4().hex[:10],
-                    "at": now_iso,
-                    "trigger": trigger,
-                    "brain": brain,
-                    "action": result["action"],
-                    "hint_level": hint_level,
-                    "status": result["status"],
-                    "urgency": result["urgency"],
-                    "headline": result["headline"],
-                    "suggestion": result["suggestion"],
-                    "pin": result.get("pin"),
-                    "user_message": user_message,
-                }
-            )
-            state["tips"] = recent_tips[-MAX_COMPANION_TIPS:]
+            # Merge Slow Brain's rolling State Digest into SharedBlackboard (TalkAct pattern)
+            next_digest = _clean_digest(result.get("digest"), fallback_memory=next_memory)
+            prev_digest = blackboard.get("digest") or {}
+            merged_digest = {
+                key: next_digest.get(key) or prev_digest.get(key, "")
+                for key in ("canvas_summary", "student_approach", "verified_facts", "holding_back", "next_step_clue")
+            }
+            if any(merged_digest.values()):
+                merged_digest["updated_at"] = now_iso
+                blackboard["digest"] = merged_digest
+
+        # Only persist final tips & clean transcript turns (never pollute transcript with stalling lines)
+        is_final_turn = brain == "deep" or not result.get("need_deep")
+        if is_final_turn:
+            transcript = list(blackboard.get("transcript") or [])
+            if user_message:
+                if not transcript or transcript[-1].get("role") != "user" or transcript[-1].get("text") != user_message:
+                    transcript.append({"role": "user", "text": user_message[:300], "at": now_iso})
+            if result["should_speak"] and (result["suggestion"] or result.get("pin")):
+                spoken_final = str(result["suggestion"] or (result.get("pin") or {}).get("note") or "").strip()
+                if spoken_final:
+                    transcript.append({"role": "assistant", "text": spoken_final[:300], "at": now_iso})
+                recent_tips.append(
+                    {
+                        "id": uuid.uuid4().hex[:10],
+                        "at": now_iso,
+                        "trigger": trigger,
+                        "brain": brain,
+                        "action": result["action"],
+                        "hint_level": hint_level,
+                        "status": result["status"],
+                        "urgency": result["urgency"],
+                        "headline": result["headline"],
+                        "suggestion": result["suggestion"],
+                        "pin": result.get("pin"),
+                        "user_message": user_message,
+                    }
+                )
+                state["tips"] = recent_tips[-MAX_COMPANION_TIPS:]
+            blackboard["transcript"] = transcript[-MAX_BLACKBOARD_TRANSCRIPT:]
+
+        state["blackboard"] = blackboard
         board.companion_state = state
         board.save(update_fields=["companion_state", "updated_at"])
 
-        public_result = {k: v for k, v in result.items() if k != "memory"}
+        public_result = {k: v for k, v in result.items() if k not in {"memory", "digest"}}
         fallback_model = str(fast_info.get("model") or api_info["model"]) if brain == "fast" else str(api_info["model"])
         return JsonResponse(
             {

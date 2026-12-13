@@ -406,6 +406,27 @@ class UnifiedApiConfigTests(TestCase):
             self.assertEqual(saved["settings"]["persona"], "gentle")
             self.assertEqual(saved["status"]["persona_label"], "温柔学姐")
 
+            # Custom persona persists name & prompt cleanly through unified API config
+            custom_resp = self.client.post(
+                "/api/settings/api-config",
+                data=json.dumps(
+                    {
+                        "companion": {
+                            "persona": "custom",
+                            "custom_persona_name": "毒舌学长",
+                            "custom_persona_prompt": "数学满分的傲娇学长，嘴硬心软爱吐槽",
+                        }
+                    }
+                ),
+                content_type="application/json",
+                **self._same_origin_headers(),
+            )
+            self.assertEqual(custom_resp.status_code, 200, custom_resp.content)
+            custom_saved = custom_resp.json()["companion"]
+            self.assertEqual(custom_saved["settings"]["persona"], "custom")
+            self.assertEqual(custom_saved["settings"]["custom_persona_name"], "毒舌学长")
+            self.assertEqual(custom_saved["status"]["persona_label"], "毒舌学长")
+
             # Invalid companion payload rejects atomically before mutating credentials
             bad = self.client.post(
                 "/api/settings/api-config",

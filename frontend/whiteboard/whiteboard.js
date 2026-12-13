@@ -37,6 +37,12 @@
       calmAuto: '静默伴学 · 画 ? 呼唤',
       calmManual: '画 ? 或点下方按钮',
     },
+    custom: {
+      label: '自定义伙伴',
+      calmTitle: '随时都在，放心算你的',
+      calmAuto: '写顺了我不出声 · 卡住就画个 ? 叫我',
+      calmManual: '卡住了就画个 ?，或者直接戳我聊天',
+    },
   };
 
   const INK_SWATCHES = [
@@ -101,12 +107,19 @@
       fast_mode: 'auto',
       persona: 'lively',
       persona_label: '活泼同桌',
+      custom_persona_name: '',
+      custom_persona_prompt: '',
       fast_brain: { ready: false, model: '', provider: '', provider_label: '', mode_label: '' },
       deep_brain: { ready: false, model: '', provider: '', provider_label: '', source_label: '' },
     },
     companionBusy: false,
     companionBusyBrain: '',
     companionSeq: 0,
+    companionTurnId: 0,
+    deepAbortController: null,
+    deepStartedStrokeCount: 0,
+    activeThinkingCaption: '',
+    customPersonaEditing: false,
     companionTips: [],
     spatialPins: [],
     gestureTracker: {
@@ -657,6 +670,13 @@
       if (state.monitor) {
         if (isErase) state.monitor.recordErase();
         else state.monitor.recordStroke();
+      }
+      // Barge-In 打断：慢脑推演期间学生又连续落了 4 笔以上，说明自己有思路了，立刻取消过期推演
+      if (!isErase && state.companionBusy && state.companionBusyBrain === 'deep' && state.monitor) {
+        const curStrokes = Number(state.monitor.telemetry(Date.now()).stroke_count || 0);
+        if (curStrokes - state.deepStartedStrokeCount >= 4) {
+          abortPendingDeepThink({ removeStallTip: true });
+        }
       }
       updateRhythmUI();
       scheduleAutoSave();
@@ -1524,9 +1544,10 @@
 
   async function hydrateBoard(boardData) {
     state.autoPlaceToken += 1;
-    state.companionSeq += 1;
+    abortPendingDeepThink({ removeStallTip: false, silent: true });
     clearGesturePending();
     state.board = boardData;
+    state.companionTurnId = Number(boardData.companion_state?.blackboard?.latest_turn_id || 0);
     state.siblings = Array.isArray(boardData.siblings) ? boardData.siblings : [boardData];
     state.dirty = false;
     state.solutionRevealed = false;
@@ -1665,7 +1686,7 @@
     if (els.rhythmPhase) {
       if (state.companionBusy) {
         if (state.companionBusyBrain === 'deep') {
-          els.rhythmPhase.textContent = '正在仔细思考…';
+          els.rhythmPhase.textContent = state.activeThinkingCaption || '正在仔细思考…';
         } else {
           els.rhythmPhase.textContent = '正在看一眼画布…';
         }
@@ -1711,6 +1732,33 @@
     }
   }
 
+  function abortPendingDeepThink({ removeStallTip = true, silent = false } = {}) {
+    if (state.deepAbortController) {
+      try {
+        state.deepAbortController.abort();
+      } catch (_) {
+        /* ignore abort errors */
+      }
+      state.deepAbortController = null;
+    }
+    state.companionSeq += 1;
+    if (removeStallTip) {
+      state.companionTips = state.companionTips.filter((t) => !t.deepPending);
+    } else {
+      state.companionTips.forEach((t) => {
+        if (t.deepPending) t.deepPending = false;
+      });
+    }
+    state.companionBusy = false;
+    state.companionBusyBrain = '';
+    state.activeThinkingCaption = '';
+    if (state.monitor) state.monitor.setInFlight(false);
+    if (!silent) {
+      renderCompanionFeed();
+      updateRhythmUI();
+    }
+  }
+
   function activePersonaKey() {
     const raw = String(state.companionApi?.persona || 'lively');
     return PERSONA_COPY[raw] ? raw : 'lively';
@@ -1719,15 +1767,40 @@
   function syncPersonaUI() {
     const key = activePersonaKey();
     const copy = PERSONA_COPY[key] || PERSONA_COPY.lively;
+    const customName = String(state.companionApi?.custom_persona_name || '').trim();
+    const customPrompt = String(state.companionApi?.custom_persona_prompt || '').trim();
     if (els.personaPillText) {
-      els.personaPillText.textContent = state.companionApi?.persona_label || copy.label;
+      els.personaPillText.textContent = key === 'custom'
+        ? (customName || state.companionApi?.persona_label || copy.label)
+        : (state.companionApi?.persona_label || copy.label);
     }
+    if (els.customPersonaPreview) {
+      if (customPrompt) {
+        const snippet = customPrompt.length > 24 ? `${customPrompt.slice(0, 24)}…` : customPrompt;
+        els.customPersonaPreview.textContent = customName ? `${customName} · ${snippet}` : snippet;
+      } else {
+        els.customPersonaPreview.textContent = '写一句话，定制专属称呼和说话风格';
+      }
+    }
+    const highlightKey = state.customPersonaEditing ? 'custom' : key;
     if (els.personaOptions) {
       els.personaOptions.querySelectorAll('button[data-persona]').forEach((btn) => {
-        const active = btn.dataset.persona === key;
+        const active = btn.dataset.persona === highlightKey;
         btn.classList.toggle('is-active', active);
         btn.setAttribute('aria-checked', String(active));
       });
+    }
+    if (els.customPersonaBox) {
+      const showBox = state.customPersonaEditing || key === 'custom';
+      els.customPersonaBox.hidden = !showBox;
+      if (showBox && document.activeElement !== els.customPersonaName && document.activeElement !== els.customPersonaPrompt) {
+        if (els.customPersonaName && !els.customPersonaName.value && customName) {
+          els.customPersonaName.value = customName;
+        }
+        if (els.customPersonaPrompt && !els.customPersonaPrompt.value && customPrompt) {
+          els.customPersonaPrompt.value = customPrompt;
+        }
+      }
     }
   }
 
@@ -1757,14 +1830,70 @@
   function togglePersonaDrawer(forceOpen) {
     if (!els.personaPopover || !els.personaPill) return;
     const willOpen = typeof forceOpen === 'boolean' ? forceOpen : els.personaPopover.hidden;
+    if (!willOpen) {
+      state.customPersonaEditing = false;
+    } else {
+      if (els.customPersonaName) {
+        els.customPersonaName.value = String(state.companionApi?.custom_persona_name || '');
+      }
+      if (els.customPersonaPrompt) {
+        els.customPersonaPrompt.value = String(state.companionApi?.custom_persona_prompt || '');
+      }
+    }
     els.personaPopover.hidden = !willOpen;
     els.personaPill.setAttribute('aria-expanded', String(willOpen));
     if (willOpen) syncPersonaUI();
   }
 
+  async function saveCustomPersona() {
+    const name = String(els.customPersonaName?.value || '').trim();
+    const prompt = String(els.customPersonaPrompt?.value || '').trim();
+    if (!prompt) {
+      showToast('请先用一句话描述想要的伴学性格或说话风格', 'info', 2600);
+      if (els.customPersonaPrompt) els.customPersonaPrompt.focus();
+      return;
+    }
+    if (els.saveCustomPersonaBtn) els.saveCustomPersonaBtn.disabled = true;
+    try {
+      const data = await apiJson('/api/whiteboards/companion/settings', {
+        method: 'PUT',
+        body: JSON.stringify({
+          persona: 'custom',
+          custom_persona_name: name,
+          custom_persona_prompt: prompt,
+        }),
+      });
+      state.customPersonaEditing = false;
+      if (data.status) applyCompanionStatusUI(data.status);
+      togglePersonaDrawer(false);
+      renderCompanionFeed();
+      showToast(`已切换伴学性格：${data.status?.persona_label || name || '自定义伙伴'}`, 'success', 2200);
+    } catch (err) {
+      showToast(err.message || '保存自定义性格失败', 'error', 3000);
+    } finally {
+      if (els.saveCustomPersonaBtn) els.saveCustomPersonaBtn.disabled = false;
+    }
+  }
+
   async function selectCompanionPersona(personaKey) {
     if (!PERSONA_COPY[personaKey]) return;
+    if (personaKey === 'custom') {
+      state.customPersonaEditing = true;
+      if (els.customPersonaName && !els.customPersonaName.value) {
+        els.customPersonaName.value = String(state.companionApi?.custom_persona_name || '');
+      }
+      if (els.customPersonaPrompt && !els.customPersonaPrompt.value) {
+        els.customPersonaPrompt.value = String(state.companionApi?.custom_persona_prompt || '');
+      }
+      syncPersonaUI();
+      if (els.customPersonaPrompt) {
+        (els.customPersonaName && !els.customPersonaName.value ? els.customPersonaName : els.customPersonaPrompt).focus();
+      }
+      return;
+    }
+    state.customPersonaEditing = false;
     const prev = activePersonaKey();
+    const prevLabel = state.companionApi.persona_label;
     state.companionApi.persona = personaKey;
     state.companionApi.persona_label = PERSONA_COPY[personaKey].label;
     syncPersonaUI();
@@ -1779,7 +1908,7 @@
       showToast(`已切换伴学性格：${PERSONA_COPY[personaKey].label}`, 'success', 2000);
     } catch (err) {
       state.companionApi.persona = prev;
-      state.companionApi.persona_label = PERSONA_COPY[prev].label;
+      state.companionApi.persona_label = prevLabel || PERSONA_COPY[prev].label;
       syncPersonaUI();
       renderCompanionFeed();
       showToast(err.message || '切换伴学性格失败', 'error', 3000);
@@ -2014,7 +2143,7 @@
       if (tip.deepPending) {
         const waitBar = document.createElement('div');
         waitBar.className = 'wb-thinking-indicator';
-        waitBar.innerHTML = '<span class="wb-thinking-dots" aria-hidden="true"><i></i><i></i><i></i></span><span>思考中…</span>';
+        waitBar.innerHTML = `<span class="wb-thinking-dots" aria-hidden="true"><i></i><i></i><i></i></span><span>${escapeHtml(tip.thinkingCaption || '思考中…')}</span>`;
         body.appendChild(waitBar);
       }
 
@@ -2152,13 +2281,19 @@
     const deepReady = Boolean(state.companionApi.deep_brain?.ready);
     if (isAuto && !state.companionApi.api_ready && !fastReady) return;
     if (!isAuto && state.companionBusy && state.companionBusyBrain === 'fast') return;
+    // Barge-In：慢脑思考中用户主动发新提问/点按钮，立刻中断旧推演并清掉临时过渡气泡
+    if (!isAuto && state.companionBusy && state.companionBusyBrain === 'deep') {
+      abortPendingDeepThink({ removeStallTip: true });
+    }
 
     const seq = ++state.companionSeq;
+    const turnId = ++state.companionTurnId;
     const boardId = state.board.id;
     const firstBrain = (dualMode === 'deep_only' || !fastReady) ? 'deep' : 'fast';
 
     state.companionBusy = true;
     state.companionBusyBrain = firstBrain;
+    state.activeThinkingCaption = '';
     if (state.monitor) state.monitor.setInFlight(true);
     if (!isAuto && state.monitor && typeof state.monitor.extendBudget === 'function') {
       const b = state.monitor.budgetInfo ? state.monitor.budgetInfo() : null;
@@ -2179,6 +2314,7 @@
           trigger,
           hint_level: hintLevel,
           brain: firstBrain,
+          turn_id: turnId,
           user_message: userMessage,
           gesture,
           snapshot_data_url: snapshot,
@@ -2201,6 +2337,7 @@
         !data.skipped &&
         res.need_deep === true,
       );
+      const thinkingCaption = String(res.thinking_caption || '').trim() || '思考中…';
 
       if (!shouldHandoff && snapshot) {
         state.lastCheckedSnapshot = await downscaleDataUrl(snapshot, 720);
@@ -2251,6 +2388,7 @@
           headline: res.headline || '',
           suggestion: res.suggestion || (res.pin && res.pin.note) || res.headline || '',
           deepPending: shouldHandoff,
+          thinkingCaption: shouldHandoff ? thinkingCaption : '',
           isGreetingCheck: Boolean(trigger === 'gesture_question' && firstBrain === 'fast' && !shouldHandoff),
           wasGreeting: Boolean(trigger === 'gesture_question' && firstBrain === 'fast' && !shouldHandoff),
           next_hint_level: Math.min(4, Math.max(hintLevel + 1, Number(res.next_hint_level || hintLevel + 1))),
@@ -2269,20 +2407,30 @@
       }
       updateRhythmUI();
 
-      // Stage 2：快脑判断需要认真推演时，后台无缝接力推理脑并原位升级卡片
+      // Stage 2：快脑判断需要认真推演时，后台无缝接力推理脑并原位升级卡片（支持 Barge-In 打断与过期丢弃）
       if (shouldHandoff) {
         handoffStarted = true;
         state.companionBusyBrain = 'deep';
+        state.activeThinkingCaption = thinkingCaption;
+        state.deepStartedStrokeCount = Number(
+          state.monitor ? state.monitor.telemetry(Date.now()).stroke_count : telemetry.stroke_count || 0,
+        );
+        const deepController = new AbortController();
+        state.deepAbortController = deepController;
         updateRhythmUI();
         const fastSummary = String(res.suggestion || res.headline || '').trim();
+        const deepFocus = String(res.deep_focus || '').trim();
         void (async () => {
           try {
             const deepData = await apiJson(`/api/whiteboards/${encodeURIComponent(boardId)}/companion/check`, {
               method: 'POST',
+              signal: deepController.signal,
               body: JSON.stringify({
                 trigger,
                 hint_level: hintLevel,
                 brain: 'deep',
+                turn_id: turnId,
+                deep_focus: deepFocus,
                 user_message: userMessage,
                 fast_reply: fastSummary,
                 gesture,
@@ -2291,7 +2439,15 @@
                 telemetry,
               }),
             });
+            if (state.deepAbortController === deepController) state.deepAbortController = null;
             if (seq !== state.companionSeq || !state.board || state.board.id !== boardId) return;
+            if (deepData.skipped) {
+              if (tip) {
+                tip.deepPending = false;
+                renderCompanionFeed();
+              }
+              return;
+            }
             if (snapshot) {
               state.lastCheckedSnapshot = await downscaleDataUrl(snapshot, 720);
             }
@@ -2312,6 +2468,7 @@
             const deepAction = String(deepRes.action || 'soft_whisper');
             if (tip) {
               tip.deepPending = false;
+              tip.thinkingCaption = '';
               tip.isGreetingCheck = false;
               if (deepRes.should_speak && (deepRes.suggestion || deepRes.headline)) {
                 tip.brain = 'deep';
@@ -2341,6 +2498,7 @@
                 headline: deepRes.headline || '',
                 suggestion: deepRes.suggestion || (deepRes.pin && deepRes.pin.note) || deepRes.headline || '',
                 deepPending: false,
+                thinkingCaption: '',
                 isGreetingCheck: false,
                 next_hint_level: Math.min(
                   4,
@@ -2355,15 +2513,19 @@
             if (deepRes.pin && deepRes.pin.note) {
               addSpatialPin(deepRes.pin, captureInfo, tip ? tip.id : '');
             }
-          } catch (_) {
-            if (tip) {
+          } catch (err) {
+            if (err && err.name === 'AbortError') return;
+            if (tip && seq === state.companionSeq) {
               tip.deepPending = false;
+              tip.thinkingCaption = '';
               renderCompanionFeed();
             }
           } finally {
+            if (state.deepAbortController === deepController) state.deepAbortController = null;
             if (seq === state.companionSeq) {
               state.companionBusy = false;
               state.companionBusyBrain = '';
+              state.activeThinkingCaption = '';
               if (state.monitor) state.monitor.setInFlight(false);
               updateRhythmUI();
             }
@@ -2371,14 +2533,16 @@
         })();
       }
     } catch (err) {
+      if (err && err.name === 'AbortError') return;
       if (!isAuto) {
         showToast(err.message || '伴学助手暂时不可用', 'error', 3600);
       }
       if (state.monitor) state.monitor.markChecked(Date.now(), { countAsBlankPrompt: blankPrompt, isAuto });
     } finally {
-      if (!handoffStarted) {
+      if (!handoffStarted && seq === state.companionSeq) {
         state.companionBusy = false;
         state.companionBusyBrain = '';
+        state.activeThinkingCaption = '';
         if (state.monitor) state.monitor.setInFlight(false);
         updateRhythmUI();
       }
@@ -2889,6 +3053,33 @@
         void selectCompanionPersona(btn.dataset.persona);
       });
     }
+    if (els.saveCustomPersonaBtn) {
+      els.saveCustomPersonaBtn.addEventListener('click', () => {
+        void saveCustomPersona();
+      });
+    }
+    if (els.customPersonaName) {
+      els.customPersonaName.addEventListener('keydown', (evt) => {
+        if (evt.isComposing || evt.keyCode === 229) return;
+        if (evt.key === 'Enter') {
+          evt.preventDefault();
+          if (els.customPersonaPrompt && !String(els.customPersonaPrompt.value || '').trim()) {
+            els.customPersonaPrompt.focus();
+          } else {
+            void saveCustomPersona();
+          }
+        }
+      });
+    }
+    if (els.customPersonaPrompt) {
+      els.customPersonaPrompt.addEventListener('keydown', (evt) => {
+        if (evt.isComposing || evt.keyCode === 229) return;
+        if (evt.key === 'Enter' && (evt.ctrlKey || evt.metaKey)) {
+          evt.preventDefault();
+          void saveCustomPersona();
+        }
+      });
+    }
 
     els.revealSolutionBtn.addEventListener('click', () => {
       const q = state.board && state.board.question;
@@ -3043,6 +3234,11 @@
     els.personaPillText = $('wbPersonaPillText');
     els.personaPopover = $('wbPersonaPopover');
     els.personaOptions = $('wbPersonaOptions');
+    els.customPersonaPreview = $('wbCustomPersonaPreview');
+    els.customPersonaBox = $('wbCustomPersonaBox');
+    els.customPersonaName = $('wbCustomPersonaName');
+    els.customPersonaPrompt = $('wbCustomPersonaPrompt');
+    els.saveCustomPersonaBtn = $('wbSaveCustomPersonaBtn');
     els.progressFill = $('wbProgressFill');
     els.apiNotice = $('wbApiNotice');
     els.apiNoticeText = $('wbApiNoticeText');

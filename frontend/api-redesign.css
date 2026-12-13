@@ -639,6 +639,16 @@ body.settings-overlay-open {
   white-space: nowrap;
   transition: background-color 0.12s ease, color 0.12s ease;
 }
+#apiCompanionPersona {
+  width: 100%;
+  justify-content: space-between;
+  gap: 2px;
+}
+#apiCompanionPersona .api-seg-pill {
+  flex: 1 1 auto;
+  padding: 0 6px;
+  text-align: center;
+}
 .api-seg-pill:hover:not(:disabled) {
   color: var(--ink);
   background: var(--bg-sunken);

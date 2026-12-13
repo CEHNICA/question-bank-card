@@ -412,6 +412,18 @@
               <span class="wb-persona-opt-title">极简安静</span>
               <span class="wb-persona-opt-desc">惜字如金，只给最精炼的一句话</span>
             </button>
+            <button type="button" class="wb-persona-option" data-persona="custom" role="radio" aria-checked="false">
+              <span class="wb-persona-opt-title">自定义性格</span>
+              <span id="wbCustomPersonaPreview" class="wb-persona-opt-desc">写一句话，定制专属称呼和说话风格</span>
+            </button>
+          </div>
+          <div id="wbCustomPersonaBox" class="wb-custom-persona-box" hidden>
+            <input id="wbCustomPersonaName" type="text" class="wb-custom-persona-input" maxlength="16" placeholder="称呼（如：毒舌学长、高冷猫娘）" aria-label="自定义性格称呼">
+            <textarea id="wbCustomPersonaPrompt" class="wb-custom-persona-textarea" rows="2" maxlength="240" placeholder="一句话性格和说话风格（如：数学满分的傲娇学长，嘴硬心软爱吐槽）" aria-label="自定义性格描述"></textarea>
+            <div class="wb-custom-persona-foot">
+              <span class="wb-custom-persona-hint">只调整伴学语气</span>
+              <button id="wbSaveCustomPersonaBtn" type="button" class="wb-btn is-xs is-active">应用</button>
+            </div>
           </div>
         </div>
 

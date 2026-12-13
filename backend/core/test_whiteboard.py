@@ -687,9 +687,9 @@ class WhiteboardTests(TestCase):
             # Accidental internal prefix is stripped before reaching UI
             self.assertEqual(body_fast["result"]["suggestion"], "诶这题有点复杂，我先仔细思考一下哈…")
             sent_fast_prompt = fast_mock.call_args[0][0]
-            self.assertIn("活泼同桌", sent_fast_prompt)
-            self.assertIn("严禁在任何回复里出现「快脑」「慢脑」「推理脑」「外脑」", sent_fast_prompt)
-            self.assertIn("几乎还没写出解题步骤", sent_fast_prompt)
+            self.assertIn("活泼数学同桌", sent_fast_prompt)
+            self.assertIn("严禁出现「快脑」「慢脑」「推理脑」「外脑」", sent_fast_prompt)
+            self.assertIn("几乎还没动笔", sent_fast_prompt)
             self.assertIn("(360.0, 420.0)", sent_fast_prompt)
             self.assertEqual(fast_mock.call_args.kwargs.get("brain"), "fast")
 
@@ -746,6 +746,218 @@ class WhiteboardTests(TestCase):
             self.assertEqual(body_deep["result"]["pin"]["y"], 420.0)
             self.assertEqual(body_deep["result"]["next_hint_level"], 2)
             sent_deep_prompt = deep_mock.call_args[0][0]
-            self.assertIn("活泼同桌", sent_deep_prompt)
+            self.assertIn("活泼数学同桌", sent_deep_prompt)
             self.assertIn("过渡话", sent_deep_prompt)
             self.assertIn("(360.0, 420.0)", sent_deep_prompt)
+
+    def test_talkact_blackboard_speak_first_stale_guard_and_custom_persona(self) -> None:
+        board = WhiteboardBoard.objects.create(publication=self.pub, title="专业双脑黑板测试")
+
+        # 1. Humanizer preserves LaTeX while stripping bold, bullets, quotes, internal prefixes & casual trailing '。'
+        raw = "「⚡ 快脑：**先别慌**，把 $+3$ 移过去变成 $2x = 7 - 3$ 哦。」"
+        cleaned = library_whiteboard._humanize_companion_reply(raw, casual=True)
+        self.assertEqual(cleaned, "先别慌，把 $+3$ 移过去变成 $2x = 7 - 3$ 哦。")
+        casual_clean = library_whiteboard._humanize_companion_reply("“怎么啦，卡在这儿了吗。”", casual=True)
+        self.assertEqual(casual_clean, "怎么啦，卡在这儿了吗")
+
+        # 2. Custom persona validation & persistence
+        bad_custom = self.client.put(
+            "/api/whiteboards/companion/settings",
+            data=json.dumps({"persona": "custom", "custom_persona_name": "毒舌学长", "custom_persona_prompt": ""}),
+            content_type="application/json",
+            **self.hdr,
+        )
+        self.assertEqual(bad_custom.status_code, 400)
+        ok_custom = self.client.put(
+            "/api/whiteboards/companion/settings",
+            data=json.dumps(
+                {
+                    "persona": "custom",
+                    "custom_persona_name": "毒舌学长",
+                    "custom_persona_prompt": "高数满分的傲娇学长，嘴硬心软，爱吐槽但每次都精准点醒。",
+                }
+            ),
+            content_type="application/json",
+            **self.hdr,
+        )
+        self.assertEqual(ok_custom.status_code, 200)
+        self.assertEqual(ok_custom.json()["status"]["persona"], "custom")
+        self.assertEqual(ok_custom.json()["status"]["persona_label"], "毒舌学长")
+
+        ready_status = {
+            "ok": True,
+            "api_ready": True,
+            "vision_ready": True,
+            "supports_images": True,
+            "provider": "minimax",
+            "provider_label": "MiniMax",
+            "model": "MiniMax-M3.1-Flash",
+            "reason": "",
+            "dual_mode": "dual",
+            "fast_mode": "auto",
+            "persona": "custom",
+            "persona_label": "毒舌学长",
+            "fast_brain": {
+                "ready": True,
+                "provider": "minimax",
+                "provider_label": "MiniMax",
+                "model": "MiniMax-M3",
+                "supports_images": True,
+                "mode_label": "自动快脑",
+            },
+            "deep_brain": {
+                "ready": True,
+                "provider": "minimax",
+                "provider_label": "MiniMax",
+                "model": "MiniMax-M3.1-Flash",
+                "source_label": "推理引擎",
+                "supports_images": True,
+            },
+        }
+        img = _sample_png_data_url(300, 200, (255, 255, 255))
+
+        # 3. TalkAct Speak-First plain-text `@think:` protocol (zero JSON form drag!)
+        speak_first_raw = "这方程还要我出马？行吧，我先瞄一眼你写到哪儿了。\n@think: 检查移项符号是否出错"
+        with (
+            mock.patch.object(library_whiteboard, "companion_status_payload", return_value=ready_status),
+            mock.patch.object(
+                library_whiteboard, "_invoke_companion_model", return_value=(speak_first_raw, {"model": "MiniMax-M3"})
+            ) as fast_mock,
+        ):
+            r1 = self.client.post(
+                f"/api/whiteboards/{board.pk}/companion/check",
+                data=json.dumps(
+                    {
+                        "trigger": "hint_step",
+                        "hint_level": 1,
+                        "brain": "fast",
+                        "turn_id": 5,
+                        "snapshot_data_url": img,
+                        "telemetry": {"stroke_count": 6, "stroke_delta": 6, "idle_seconds": 3},
+                    }
+                ),
+                content_type="application/json",
+                **self.hdr,
+            )
+            self.assertEqual(r1.status_code, 200)
+            res1 = r1.json()["result"]
+            self.assertEqual(res1["suggestion"], "这方程还要我出马？行吧，我先瞄一眼你写到哪儿了")
+            self.assertTrue(res1["need_deep"])
+            self.assertEqual(res1["deep_focus"], "检查移项符号是否出错")
+            self.assertTrue(res1["thinking_caption"])
+            self.assertIn("毒舌学长", fast_mock.call_args[0][0])
+
+        # 4. Deep Brain writes State Digest + clean transcript into SharedBlackboard
+        deep_digest_json = json.dumps(
+            {
+                "action": "soft_whisper",
+                "should_speak": True,
+                "status": "minor_slip",
+                "urgency": "gentle",
+                "detected_stage": "移项",
+                "progress_percent": 40,
+                "headline": "移项忘了变号",
+                "suggestion": "喂，把 $+3$ 移到右边怎么还写着加号呀，赶紧改成 $7 - 3$ 算算看。",
+                "digest": {
+                    "canvas_summary": "学生写了 2x = 7 + 3",
+                    "student_approach": "直接移项求解一元一次方程",
+                    "verified_facts": "移项时 +3 漏了变号，应为 2x = 7 - 3 = 4",
+                    "holding_back": "暂不直接说出最终答案 x = 2",
+                    "next_step_clue": "算出 7 - 3 后两边同除以 2",
+                },
+                "next_check_in_seconds": 30,
+                "wake_on": ["stroke_stop"],
+                "next_hint_level": 2,
+            },
+            ensure_ascii=False,
+        )
+        with (
+            mock.patch.object(library_whiteboard, "companion_status_payload", return_value=ready_status),
+            mock.patch.object(
+                library_whiteboard,
+                "_invoke_companion_model",
+                return_value=(deep_digest_json, {"model": "MiniMax-M3.1-Flash"}),
+            ) as deep_mock,
+        ):
+            r2 = self.client.post(
+                f"/api/whiteboards/{board.pk}/companion/check",
+                data=json.dumps(
+                    {
+                        "trigger": "hint_step",
+                        "hint_level": 1,
+                        "brain": "deep",
+                        "turn_id": 5,
+                        "deep_focus": "检查移项符号是否出错",
+                        "fast_reply": res1["suggestion"],
+                        "snapshot_data_url": img,
+                        "telemetry": {"stroke_count": 6, "stroke_delta": 0, "idle_seconds": 4},
+                    }
+                ),
+                content_type="application/json",
+                **self.hdr,
+            )
+            self.assertEqual(r2.status_code, 200)
+            self.assertIn("检查移项符号是否出错", deep_mock.call_args[0][0])
+            self.assertNotIn("digest", r2.json()["result"])
+
+        # 5. Next Fast Brain turn automatically receives BOTH Slow Brain's digest AND clean transcript (zero stalling lines!)
+        board.refresh_from_db()
+        bb = board.companion_state["blackboard"]
+        self.assertEqual(bb["digest"]["verified_facts"], "移项时 +3 漏了变号，应为 2x = 7 - 3 = 4")
+        self.assertEqual(len(bb["transcript"]), 1)
+        self.assertNotIn("先瞄一眼", bb["transcript"][0]["text"])
+
+        with (
+            mock.patch.object(library_whiteboard, "companion_status_payload", return_value=ready_status),
+            mock.patch.object(
+                library_whiteboard,
+                "_invoke_companion_model",
+                return_value=("对喽，两边再同除以 $2$ 就出来了！", {"model": "MiniMax-M3"}),
+            ) as fast_followup_mock,
+        ):
+            r3 = self.client.post(
+                f"/api/whiteboards/{board.pk}/companion/check",
+                data=json.dumps(
+                    {
+                        "trigger": "user_question",
+                        "hint_level": 2,
+                        "brain": "fast",
+                        "turn_id": 6,
+                        "user_message": "改完变成 2x = 4 了，下一步直接除 2 对吧？",
+                        "snapshot_data_url": img,
+                        "telemetry": {"stroke_count": 9, "stroke_delta": 3, "idle_seconds": 1},
+                    }
+                ),
+                content_type="application/json",
+                **self.hdr,
+            )
+            self.assertEqual(r3.status_code, 200)
+            self.assertFalse(r3.json()["result"]["need_deep"])
+            followup_prompt = fast_followup_mock.call_args[0][0]
+            self.assertIn("移项时 +3 漏了变号", followup_prompt)
+            self.assertIn("把 $+3$ 移到右边怎么还写着加号呀", followup_prompt)
+
+        # 6. Stale Turn Guard: an older deep pass (turn_id=5 < latest_turn_id=6) is dropped without touching model or DB
+        with (
+            mock.patch.object(library_whiteboard, "companion_status_payload", return_value=ready_status),
+            mock.patch.object(library_whiteboard, "_invoke_companion_model") as stale_mock,
+        ):
+            r_stale = self.client.post(
+                f"/api/whiteboards/{board.pk}/companion/check",
+                data=json.dumps(
+                    {
+                        "trigger": "hint_step",
+                        "hint_level": 1,
+                        "brain": "deep",
+                        "turn_id": 5,
+                        "snapshot_data_url": img,
+                        "telemetry": {"stroke_count": 6, "stroke_delta": 0, "idle_seconds": 2},
+                    }
+                ),
+                content_type="application/json",
+                **self.hdr,
+            )
+            self.assertEqual(r_stale.status_code, 200)
+            self.assertTrue(r_stale.json()["skipped"])
+            self.assertEqual(r_stale.json()["reason"], "stale_turn")
+            stale_mock.assert_not_called()
