@@ -4301,3 +4301,8 @@
 #communityFieldsDialog button { padding: 7px 15px; border: 1px solid #dce5e2; border-radius: 8px; cursor: pointer; }
 #communityFieldsDialog [value="share"] { color: white; background: #047857; border-color: #047857; }
 #communityFieldsDialog button:disabled { opacity: .45; cursor: default; }
+#communityFieldsDialog input[type="checkbox"]:checked,
+#communityPublishModal input[type="checkbox"]:checked {
+  background-color: var(--tug-emerald, #047857);
+  border-color: var(--tug-emerald, #047857);
+}
