@@ -32,7 +32,15 @@ from django.utils import timezone
 from django.views.decorators.csrf import csrf_exempt
 from PIL import Image, ImageOps, UnidentifiedImageError
 
-from . import intake_agent_settings, library, library_ai_settings, library_solutions, provider_catalog, qtypes
+from . import (
+    intake_agent_settings,
+    library,
+    library_ai_settings,
+    library_solutions,
+    preferences,
+    provider_catalog,
+    qtypes,
+)
 from .models import PublishedQuestion, WhiteboardBoard
 
 logger = logging.getLogger("core.whiteboard")
@@ -42,6 +50,7 @@ MAX_PREVIEW_BYTES = 12 * 1024 * 1024
 MAX_PREVIEW_PIXELS = 24_000_000
 MAX_VLM_SNAPSHOT_EDGE = 1600
 MAX_AUTO_SNAPSHOT_EDGE = 1280
+MAX_FAST_SNAPSHOT_EDGE = 960
 MAX_PREV_SNAPSHOT_EDGE = 800
 MAX_TITLE_CHARS = 200
 MAX_USER_MESSAGE_CHARS = 600
@@ -57,6 +66,7 @@ VALID_TRIGGERS = frozenset(
         "auto_erase",
         "auto_milestone",
         "auto_blank",
+        "gesture_question",
         "manual_check",
         "hint_step",
         "user_question",
@@ -65,6 +75,26 @@ VALID_TRIGGERS = frozenset(
 AUTO_TRIGGERS = frozenset({"auto_watch", "auto_pause", "auto_erase", "auto_milestone", "auto_blank"})
 VALID_ACTIONS = frozenset({"stay_silent", "quiet_nod", "spot_pin", "soft_whisper", "celebrate_wrap"})
 VALID_WAKE_EVENTS = frozenset({"erase_burst", "long_pause", "milestone", "stroke_stop"})
+VALID_DUAL_MODES = frozenset({"dual", "fast_only", "deep_only"})
+VALID_FAST_MODES = frozenset({"auto", "custom"})
+VALID_BRAINS = frozenset({"fast", "deep"})
+
+_VISION_ENGINE_TO_PROVIDER = {
+    str(spec.get("engine") or ""): provider for provider, spec in provider_catalog.VISION.items()
+}
+
+FAST_MODEL_SUGGESTIONS: dict[str, list[str]] = {
+    "minimax": ["MiniMax-M3", provider_catalog.MINIMAX_ANSWER_MODEL],
+    "modelscope": ["Qwen/Qwen3.5-35B-A3B", "Qwen/Qwen3.5-27B"],
+    "siliconflow": ["Qwen/Qwen3-VL-30B-A3B-Instruct", "Qwen/Qwen3-VL-32B-Instruct"],
+    "gemini": ["gemini-2.5-flash-lite", "gemini-2.5-flash"],
+    "zhipu": ["glm-4.6v-flash"],
+    "opencode_go": ["minimax-m3", "qwen3.8-flash", "glm-5.3-flash", "gemini-4-argon", "deepseek-v4.1-flash"],
+    "nvidia": ["nvidia/nemotron-3-nano-omni-30b-a3b-reasoning", provider_catalog.NVIDIA_ANSWER_MODEL],
+    "doubao": [str(provider_catalog.ANSWER_DEFAULTS["doubao"]["model"])],
+    "deepseek": [str(provider_catalog.ANSWER_DEFAULTS["deepseek"]["model"])],
+    "openrouter": [str(provider_catalog.ANSWER_DEFAULTS["openrouter"]["model"])],
+}
 
 _DATA_URL_PNG_RE = re.compile(r"^data:image/(?:png|jpeg|webp);base64,([A-Za-z0-9+/=\s]+)$", re.IGNORECASE)
 _SVG_SCRIPT_RE = re.compile(r"<script\b[^>]*>.*?</script>", re.IGNORECASE | re.DOTALL)
@@ -527,15 +557,93 @@ def save_as_solution_image_view(request: HttpRequest, board_id: uuid.UUID) -> Ht
 # ---------------------------------------------------------------------------
 
 
-def _resolve_companion_config() -> tuple[dict[str, Any] | None, str, dict[str, Any]]:
-    """Resolve the active AI engine for the Companion Learning Agent.
+def _companion_settings_path() -> Path:
+    return Path(settings.DATA_ROOT) / "whiteboard-companion-settings.json"
 
-    Priority:
-      1. The dedicated reasoning engine configured in Settings (``intake_agent_settings``),
-         which already falls back to the answer API when no separate reasoning engine is saved.
-      2. Explicit fallback to the verified answer API (``library_ai_settings``) if the user
-         switched the reasoning engine without testing it yet while the answer API is verified.
-    """
+
+def load_companion_settings() -> dict[str, Any]:
+    """Load non-secret whiteboard dual-brain preferences from DATA_ROOT."""
+    defaults = {"dual_mode": "dual", "fast_mode": "auto", "fast_provider": "", "fast_model": ""}
+    path = _companion_settings_path()
+    try:
+        raw = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return dict(defaults)
+    if not isinstance(raw, dict):
+        return dict(defaults)
+    dual_mode = str(raw.get("dual_mode") or "dual").strip()
+    if dual_mode not in VALID_DUAL_MODES:
+        dual_mode = "dual"
+    fast_mode = str(raw.get("fast_mode") or "auto").strip()
+    if fast_mode not in VALID_FAST_MODES:
+        fast_mode = "auto"
+    fast_provider = str(raw.get("fast_provider") or "").strip()
+    if fast_provider not in provider_catalog.ANSWER_DEFAULTS:
+        fast_provider = ""
+    fast_model = str(raw.get("fast_model") or "").strip()[:180]
+    return {
+        "dual_mode": dual_mode,
+        "fast_mode": fast_mode if (fast_mode == "custom" and fast_provider and fast_model) else "auto",
+        "fast_provider": fast_provider,
+        "fast_model": fast_model,
+    }
+
+
+def save_companion_settings(payload: dict[str, Any]) -> dict[str, Any]:
+    current = load_companion_settings()
+    dual_mode = str(payload.get("dual_mode") or current["dual_mode"]).strip()
+    if dual_mode not in VALID_DUAL_MODES:
+        raise WhiteboardError("双脑模式只能是 dual、fast_only 或 deep_only")
+    fast_mode = str(payload.get("fast_mode") or current["fast_mode"]).strip()
+    if fast_mode not in VALID_FAST_MODES:
+        raise WhiteboardError("快脑配置模式只能是 auto 或 custom")
+    fast_provider = str(
+        payload.get("fast_provider") if "fast_provider" in payload else current["fast_provider"]
+    ).strip()
+    fast_model = str(payload.get("fast_model") if "fast_model" in payload else current["fast_model"]).strip()[:180]
+    if fast_mode == "custom":
+        if fast_provider not in provider_catalog.ANSWER_DEFAULTS:
+            raise WhiteboardError("请选择有效的快脑服务商")
+        if not fast_model or any(ord(ch) < 32 for ch in fast_model):
+            raise WhiteboardError("请填写有效的快脑模型名称")
+        key_status = library_ai_settings.saved_key_status().get(fast_provider, {})
+        if key_status.get("configured") is not True:
+            pname = provider_catalog.PROVIDER_NAMES.get(fast_provider, fast_provider)
+            raise WhiteboardError(f"尚未在设置中保存 {pname} 密钥，请先前往「设置 → API 配置」填写密钥")
+    else:
+        fast_provider = ""
+        fast_model = ""
+    next_cfg = {
+        "dual_mode": dual_mode,
+        "fast_mode": fast_mode,
+        "fast_provider": fast_provider,
+        "fast_model": fast_model,
+    }
+    _atomic_write(_companion_settings_path(), json.dumps(next_cfg, ensure_ascii=False, indent=2).encode("utf-8"))
+    return next_cfg
+
+
+def _build_fast_request_config(
+    provider: str, model: str, *, base_url: str = "", supports_images: bool | None = None
+) -> dict[str, Any]:
+    defaults = provider_catalog.ANSWER_DEFAULTS[provider]
+    resolved_base = (base_url or str(defaults["base_url"])).rstrip("/")
+    can_see = bool(defaults.get("supports_images", True)) if supports_images is None else bool(supports_images)
+    if provider == "minimax" and model in library_ai_settings.MINIMAX_TEXT_MODELS:
+        can_see = False
+    is_forced_minimax_thinking = provider == "minimax" and model == library_ai_settings.MINIMAX_MODEL
+    return {
+        "provider": provider,
+        "model": model,
+        "base_url": resolved_base,
+        "supports_images": can_see,
+        "thinking": bool(is_forced_minimax_thinking),
+        "reasoning_effort": "low",
+    }
+
+
+def _resolve_companion_config() -> tuple[dict[str, Any] | None, str, dict[str, Any]]:
+    """Resolve the active Deep Brain (推理脑) for the Companion Learning Agent."""
     intake_cfg = intake_agent_settings.load()
     if intake_cfg.get("ready") is True:
         source_kind = "reasoning" if intake_cfg.get("source") == "agent" else "answer"
@@ -548,9 +656,72 @@ def _resolve_companion_config() -> tuple[dict[str, Any] | None, str, dict[str, A
     return None, "", intake_cfg
 
 
+def _resolve_fast_brain_config(deep_config: dict[str, Any] | None) -> tuple[dict[str, Any] | None, str]:
+    """Resolve the active Fast Brain (快脑) with zero extra setup required.
+
+    Priority:
+      1. Explicit user custom Fast Brain choice (reusing saved provider keys).
+      2. User's configured fast Vision Reading provider/model (e.g. MiniMax-M3 / glm-4.6v-flash /
+         Qwen3.5-35B / gemini-2.5-flash) with thinking disabled, when its key is already saved.
+      3. Same engine as Deep Brain running in fast low-latency mode (thinking=False or effort=low).
+    """
+    prefs = load_companion_settings()
+    key_states = library_ai_settings.saved_key_status()
+
+    if prefs["fast_mode"] == "custom" and prefs["fast_provider"] and prefs["fast_model"]:
+        prov = prefs["fast_provider"]
+        if key_states.get(prov, {}).get("configured") is True:
+            return _build_fast_request_config(prov, prefs["fast_model"]), "自定义快脑"
+
+    # Auto mode: prefer the user's configured Vision Reading model when it's a fast non-forced-thinking model
+    try:
+        model_prefs = preferences.load_configuration()
+        primary_engine = str((model_prefs.get("roles") or {}).get("primary") or "")
+        vision_provider = _VISION_ENGINE_TO_PROVIDER.get(primary_engine, "")
+        if vision_provider and vision_provider in provider_catalog.ANSWER_DEFAULTS:
+            if key_states.get(vision_provider, {}).get("configured") is True:
+                vision_model = str(
+                    (model_prefs.get("models") or {}).get(vision_provider)
+                    or provider_catalog.VISION[vision_provider]["default_model"]
+                ).strip()
+                if vision_model and vision_model != library_ai_settings.MINIMAX_MODEL:
+                    return _build_fast_request_config(vision_provider, vision_model), "自动快脑（看图模型极速档）"
+    except Exception:  # noqa: BLE001
+        pass
+
+    if deep_config is not None:
+        prov = str(deep_config.get("provider") or "")
+        model = str(deep_config.get("resolved_model") or deep_config.get("model") or "")
+        if prov in provider_catalog.ANSWER_DEFAULTS and model:
+            return (
+                _build_fast_request_config(
+                    prov,
+                    model,
+                    base_url=str(deep_config.get("base_url") or ""),
+                    supports_images=bool(deep_config.get("supports_images", True)),
+                ),
+                "自动快脑（同引擎极速档）",
+            )
+    return None, ""
+
+
 def companion_status_payload() -> dict[str, Any]:
-    """Read-only API readiness summary for the Companion Learning Agent."""
+    """Read-only API readiness summary for the Dual-Brain Companion Learning Agent."""
+    prefs = load_companion_settings()
     config, source_kind, fallback_meta = _resolve_companion_config()
+    fast_cfg, fast_mode_label = _resolve_fast_brain_config(config)
+
+    fast_brain = {
+        "ready": fast_cfg is not None,
+        "provider": str(fast_cfg.get("provider") or "") if fast_cfg else "",
+        "provider_label": provider_catalog.PROVIDER_NAMES.get(str(fast_cfg.get("provider") or ""), "")
+        if fast_cfg
+        else "",
+        "model": str(fast_cfg.get("model") or "") if fast_cfg else "",
+        "supports_images": bool(fast_cfg.get("supports_images", True)) if fast_cfg else False,
+        "mode_label": fast_mode_label,
+    }
+
     if config is not None:
         provider = str(config.get("provider") or "")
         provider_label = provider_catalog.PROVIDER_NAMES.get(provider, provider)
@@ -573,6 +744,17 @@ def companion_status_payload() -> dict[str, Any]:
             "provider_label": provider_label,
             "model": model,
             "reason": reason,
+            "dual_mode": prefs["dual_mode"],
+            "fast_mode": prefs["fast_mode"],
+            "fast_brain": fast_brain,
+            "deep_brain": {
+                "ready": True,
+                "provider": provider,
+                "provider_label": provider_label,
+                "model": model,
+                "source_label": source_label,
+                "supports_images": supports_images,
+            },
         }
 
     provider = str(fallback_meta.get("provider") or "")
@@ -584,15 +766,26 @@ def companion_status_payload() -> dict[str, Any]:
         reason = "尚未配置并测通推理引擎（或答题 API），请在「设置 → API 配置 → 推理引擎」中填写密钥并测试通过。"
     return {
         "ok": True,
-        "api_ready": False,
-        "vision_ready": False,
-        "supports_images": False,
+        "api_ready": bool(fast_cfg is not None and prefs["dual_mode"] == "fast_only"),
+        "vision_ready": bool(fast_brain["supports_images"] and prefs["dual_mode"] == "fast_only"),
+        "supports_images": bool(fast_brain["supports_images"] and prefs["dual_mode"] == "fast_only"),
         "source": "",
         "source_label": "",
         "provider": provider,
         "provider_label": provider_label,
         "model": model,
         "reason": reason,
+        "dual_mode": prefs["dual_mode"],
+        "fast_mode": prefs["fast_mode"],
+        "fast_brain": fast_brain,
+        "deep_brain": {
+            "ready": False,
+            "provider": provider,
+            "provider_label": provider_label,
+            "model": model,
+            "source_label": "",
+            "supports_images": False,
+        },
     }
 
 
@@ -600,6 +793,43 @@ def companion_status_view(request: HttpRequest) -> HttpResponse:
     if request.method != "GET":
         return HttpResponseNotAllowed(["GET"])
     return JsonResponse(companion_status_payload())
+
+
+@csrf_exempt
+def companion_settings_view(request: HttpRequest) -> HttpResponse:
+    """GET/PUT whiteboard dual-brain settings (no secrets stored or returned)."""
+    if request.method == "GET":
+        prefs = load_companion_settings()
+        key_states = library_ai_settings.saved_key_status()
+        engines = []
+        for prov in provider_catalog.ANSWER_ORDER:
+            configured = key_states.get(prov, {}).get("configured") is True
+            suggestions = list(FAST_MODEL_SUGGESTIONS.get(prov) or [])
+            default_m = str(provider_catalog.ANSWER_DEFAULTS[prov]["model"])
+            models = list(dict.fromkeys([*suggestions, default_m]))
+            engines.append(
+                {
+                    "provider": prov,
+                    "label": provider_catalog.PROVIDER_NAMES.get(prov, prov),
+                    "configured": configured,
+                    "models": models,
+                }
+            )
+        engines.sort(key=lambda item: (not item["configured"], item["label"]))
+        return JsonResponse({"ok": True, "settings": prefs, "status": companion_status_payload(), "engines": engines})
+
+    if request.method in {"PUT", "POST"}:
+        rejected = _guard(request)
+        if rejected:
+            return rejected
+        try:
+            payload = _json_body(request)
+            saved = save_companion_settings(payload)
+            return JsonResponse({"ok": True, "settings": saved, "status": companion_status_payload()})
+        except WhiteboardError as exc:
+            return JsonResponse({"ok": False, "error": str(exc)}, status=exc.status)
+
+    return HttpResponseNotAllowed(["GET", "PUT", "POST"])
 
 
 def _shrink_snapshot_for_vlm(data_url: str, *, max_edge: int = MAX_VLM_SNAPSHOT_EDGE) -> str:
@@ -650,6 +880,100 @@ def _clean_pin(raw: Any) -> dict[str, Any] | None:
     return {"x": round(max(24.0, min(976.0, x)), 1), "y": round(max(24.0, min(976.0, y)), 1), "note": note}
 
 
+def _clean_gesture(raw: Any) -> dict[str, Any] | None:
+    if not isinstance(raw, dict):
+        return None
+    kind = str(raw.get("kind") or "").strip()
+    if kind not in {"question_mark"}:
+        return None
+    try:
+        x = float(raw.get("x"))  # type: ignore[arg-type]
+        y = float(raw.get("y"))  # type: ignore[arg-type]
+    except (TypeError, ValueError):
+        return None
+    if not (0.0 <= x <= 1000.0 and 0.0 <= y <= 1000.0):
+        return None
+    return {"kind": kind, "x": round(max(24.0, min(976.0, x)), 1), "y": round(max(24.0, min(976.0, y)), 1)}
+
+
+def _build_fast_companion_prompt(
+    *,
+    question: dict[str, Any] | None,
+    trigger: str,
+    hint_level: int,
+    user_message: str,
+    telemetry: dict[str, Any],
+    gesture: dict[str, Any] | None,
+    has_image: bool,
+) -> str:
+    """System 1 (快脑): ultra-fast, warm, lightly playful conversational first responder."""
+    lines: list[str] = [
+        "你是「题有据」白板右侧的【快脑伴学小同桌】（System 1）。",
+        "你的职责分工很清晰：",
+        "- 你负责【秒回接话、轻松互动、带一点自然小打趣和情绪陪伴】，顺手给第一眼直觉方向；",
+        "- 你背后还有一位严肃认真的【推理脑】（System 2）随时待命，复杂推导、严谨验算和精准纠错交给它——你绝不装懂乱编算式！",
+        "",
+        "【快脑表达风格】",
+        "1. 像靠谱又幽默的同桌或年轻助教：轻快、真诚、自然（可适当俏皮打趣，别油腻也别说教），全文严格控制在 1~2 句（<=65 字）！",
+        "2. 数学符号用标准 LaTeX（行内 $...$），严禁剧透最终答案。",
+        "3. 准确判断是否需要后台呼叫【推理脑】（need_deep）：",
+        "   - 若学生只是顺畅书写（auto_* 触发且没卡壳没报错）：选 stay_silent 或 quiet_nod，设 need_deep=false（省算力不打扰）。",
+        "   - 若只是纯寒暄、打趣、放松吐槽（如「累了」「哈哈」「休息会儿」）：你幽默接话即可，设 need_deep=false。",
+        "   - 若学生画了问号 `?`（gesture_question）、请求「给方向/关键步/查验算」、卡壳停顿、疑似算错，或问了需要严密推演的数学问题：你先秒回安抚并点出第一眼看到的关注点（可说一句「我让推理脑马上细推/复核一下」），并设 need_deep=true，在 deep_focus 里用 <=30 字告诉推理脑重点盯哪一步！",
+        "",
+    ]
+    if question:
+        content = question.get("content") or {}
+        stem = str(content.get("stem") or "").strip()
+        if stem:
+            lines.append(f"【题目】{stem[:500]}")
+        options = content.get("options")
+        if isinstance(options, dict) and options:
+            opt_text = " / ".join(f"{k}. {v}" for k, v in options.items() if str(v or "").strip())
+            if opt_text:
+                lines.append(f"【选项】{opt_text[:300]}")
+    else:
+        lines.append("【当前场景】自由白板（无绑定题干）。")
+
+    lines.append("")
+    lines.append("【现场动态】")
+    lines.append(f"- 触发方式：{trigger}（请求等级 Level {hint_level}）")
+    if gesture and gesture.get("kind") == "question_mark":
+        lines.append(
+            f"- 刚捕获到手绘问号 `?`：位于画布归一化坐标 ({gesture['x']}, {gesture['y']})，学生在无声召唤你指点那里！"
+        )
+    if user_message:
+        lines.append(f"- 学生刚刚对你说：{user_message}")
+    lines.append(
+        f"- 画面与节律：{'附当前画布截图' if has_image else '无图'}；"
+        f"总笔画 {int(telemetry.get('stroke_count') or 0)} 笔，停顿 {int(telemetry.get('idle_seconds') or 0)} 秒，"
+        f"近期擦改 {int(telemetry.get('recent_erases') or 0) + int(telemetry.get('recent_undos') or 0)} 次。"
+    )
+    lines.append("")
+    lines.append("【输出格式】只输出一个合法 JSON 对象，不要任何多余前后缀：")
+    lines.append(
+        json.dumps(
+            {
+                "action": "stay_silent | quiet_nod | soft_whisper | spot_pin | celebrate_wrap",
+                "should_speak": True,
+                "status": "on_track | minor_slip | stuck | completed | need_more_work",
+                "urgency": "silent | gentle | nudge",
+                "detected_stage": "审题中 / 列式中 / 推导中 / 接近完成",
+                "progress_percent": 30,
+                "headline": "不超过14字的轻快标题",
+                "suggestion": "1~2句轻松自然、有温度且不剧透的快脑回应（<=65字）",
+                "need_deep": True,
+                "deep_focus": "交给推理脑重点验证/推导的一句话任务（need_deep为false时留空）",
+                "next_check_in_seconds": 45,
+                "wake_on": ["erase_burst", "long_pause", "milestone"],
+                "next_hint_level": min(4, hint_level + 1),
+            },
+            ensure_ascii=False,
+        )
+    )
+    return "\n".join(lines)
+
+
 def _build_companion_prompt(
     *,
     question: dict[str, Any] | None,
@@ -659,6 +983,8 @@ def _build_companion_prompt(
     telemetry: dict[str, Any],
     recent_tips: list[dict[str, Any]],
     working_memory: dict[str, str] | None = None,
+    gesture: dict[str, Any] | None = None,
+    fast_reply: str = "",
     has_image: bool,
     has_previous_image: bool = False,
 ) -> str:
@@ -753,6 +1079,16 @@ def _build_companion_prompt(
         f"近期擦除/撤销 {int(telemetry.get('recent_erases') or 0) + int(telemetry.get('recent_undos') or 0)} 次，"
         f"累计用时 {int(telemetry.get('elapsed_seconds') or 0)} 秒。"
     )
+    if gesture and gesture.get("kind") == "question_mark":
+        lines.append(
+            f"- 学生手势召唤：刚刚在画布归一化坐标 ({gesture['x']}, {gesture['y']}) 处画了一个问号 `?`。"
+            "请重点看该坐标附近的题干、图形或手写步骤，优先使用 spot_pin 将锚点精准贴在问号旁（或出错步旁）温和点拨！"
+        )
+    if fast_reply:
+        lines.append(
+            f"- 快脑刚刚已先用一句话接住学生：「{fast_reply[:160]}」。"
+            "现在由你（推理脑）给出严谨核验后的扎实指导与精准锚点，不要重复快脑的客套话。"
+        )
     if user_message:
         lines.append(f"- 用户主动提问：{user_message}")
     if recent_tips:
@@ -804,7 +1140,9 @@ def _default_next_check_seconds(action: str, status: str) -> int:
     return 45
 
 
-def _parse_companion_json(raw_text: str, *, hint_level: int, trigger: str) -> dict[str, Any]:
+def _parse_companion_json(
+    raw_text: str, *, hint_level: int, trigger: str, brain: str = "deep", gesture: dict[str, Any] | None = None
+) -> dict[str, Any]:
     text = (raw_text or "").strip()
     candidate = text
     fence = _JSON_FENCE_RE.search(text)
@@ -835,6 +1173,8 @@ def _parse_companion_json(raw_text: str, *, hint_level: int, trigger: str) -> di
             "headline": "伴学提示" if not is_auto else "继续保持节奏",
             "suggestion": fallback_text if not is_auto else "",
             "pin": None,
+            "need_deep": brain == "fast" and not is_auto,
+            "deep_focus": "",
             "next_check_in_seconds": 60 if is_auto else 45,
             "wake_on": ["erase_burst", "long_pause", "milestone"],
             "memory": {"student_approach": "", "holding_back": "", "mood": ""},
@@ -853,6 +1193,14 @@ def _parse_companion_json(raw_text: str, *, hint_level: int, trigger: str) -> di
     detected_stage = str(parsed.get("detected_stage") or "").strip()[:24] or "推导中"
     pin = _clean_pin(parsed.get("pin"))
     memory = _clean_memory(parsed.get("memory"))
+    raw_need_deep = parsed.get("need_deep")
+    if isinstance(raw_need_deep, bool):
+        need_deep = raw_need_deep
+    else:
+        need_deep = brain == "fast" and (
+            trigger in {"gesture_question", "hint_step"} or status in {"minor_slip", "stuck"}
+        )
+    deep_focus = str(parsed.get("deep_focus") or "").strip()[:80]
 
     raw_action = str(parsed.get("action") or "").strip()
     if raw_action in VALID_ACTIONS:
@@ -867,18 +1215,26 @@ def _parse_companion_json(raw_text: str, *, hint_level: int, trigger: str) -> di
         action = "soft_whisper"
 
     if action != "spot_pin":
-        # Manual checks may optionally carry a pin alongside soft_whisper; silent/nod never carry a pin.
         if action in {"stay_silent", "quiet_nod", "celebrate_wrap"}:
             pin = None
+
+    if trigger == "gesture_question" and gesture and pin is None and brain == "deep":
+        pin_note = (suggestion or headline or "从这里入手再核对一下").split("\n")[0][:48]
+        if pin_note:
+            pin = {"x": gesture["x"], "y": gesture["y"], "note": pin_note}
+            if action in {"stay_silent", "quiet_nod", "soft_whisper"}:
+                action = "spot_pin"
 
     try:
         progress_percent = max(0, min(100, int(parsed.get("progress_percent") or 0)))
     except (TypeError, ValueError):
         progress_percent = 0
     try:
-        next_hint_level = max(1, min(4, int(parsed.get("next_hint_level") or min(4, hint_level + 1))))
+        raw_next_hint = int(parsed.get("next_hint_level") or min(4, hint_level + 1))
     except (TypeError, ValueError):
-        next_hint_level = min(4, hint_level + 1)
+        raw_next_hint = min(4, hint_level + 1)
+    min_next_hint = min(4, hint_level + 1) if hint_level < 4 else 4
+    next_hint_level = max(min_next_hint, min(4, raw_next_hint))
 
     raw_next = parsed.get("next_check_in_seconds")
     try:
@@ -912,6 +1268,8 @@ def _parse_companion_json(raw_text: str, *, hint_level: int, trigger: str) -> di
         "headline": headline,
         "suggestion": suggestion,
         "pin": pin,
+        "need_deep": bool(need_deep) if brain == "fast" else False,
+        "deep_focus": deep_focus if brain == "fast" else "",
         "next_check_in_seconds": next_check,
         "wake_on": wake_on,
         "memory": memory,
@@ -971,10 +1329,16 @@ def _apply_restraint_policy(
     return out
 
 
-def _invoke_companion_model(prompt: str, image_urls: list[str]) -> tuple[str, dict[str, Any]]:
+def _invoke_companion_model(prompt: str, image_urls: list[str], *, brain: str = "deep") -> tuple[str, dict[str, Any]]:
     import time as _time
 
-    config, _source_kind, _meta = _resolve_companion_config()
+    deep_config, _source_kind, _meta = _resolve_companion_config()
+    if brain == "fast":
+        fast_config, _mode_label = _resolve_fast_brain_config(deep_config)
+        config = fast_config or deep_config
+    else:
+        config = deep_config
+
     if config is None:
         raise library_ai_settings.ServiceError(companion_status_payload()["reason"])
 
@@ -984,9 +1348,12 @@ def _invoke_companion_model(prompt: str, image_urls: list[str]) -> tuple[str, di
     if image_urls and not request_config.get("supports_images"):
         image_urls = []
 
-    # Reasoning/thinking models spend tokens on hidden CoT before writing JSON;
-    # give thinking models ample headroom so they never truncate mid-thought.
-    max_tokens = 8000 if request_config.get("thinking") else 2400
+    if brain == "fast":
+        # Fast Brain aims for ~1-3s conversational speed; only keep light headroom if forced-thinking model
+        max_tokens = 1200 if request_config.get("thinking") else 640
+    else:
+        # Deep Brain gets ample CoT headroom so rigorous math verification never truncates
+        max_tokens = 8000 if request_config.get("thinking") else 2400
 
     total_attempts = len(library_ai_settings.RATE_LIMIT_BACKOFF) + 1
     with library_ai_settings._provider_gate(request_config):
@@ -1012,7 +1379,7 @@ def _invoke_companion_model(prompt: str, image_urls: list[str]) -> tuple[str, di
 
 @csrf_exempt
 def companion_check_view(request: HttpRequest, board_id: uuid.UUID) -> HttpResponse:
-    """Evaluate whiteboard progress and return a restrained Socratic suggestion."""
+    """Evaluate whiteboard progress using Fast Brain (System 1) or Deep Brain (System 2)."""
     if request.method != "POST":
         return HttpResponseNotAllowed(["POST"])
     rejected = _guard(request)
@@ -1029,7 +1396,11 @@ def companion_check_view(request: HttpRequest, board_id: uuid.UUID) -> HttpRespo
             hint_level = max(1, min(4, int(payload.get("hint_level") or 1)))
         except (TypeError, ValueError) as exc:
             raise WhiteboardError("提示等级必须是 1 到 4 的整数") from exc
+        raw_brain = str(payload.get("brain") or "deep").strip().lower()
+        brain = raw_brain if raw_brain in VALID_BRAINS else "deep"
         user_message = str(payload.get("user_message") or "").strip()[:MAX_USER_MESSAGE_CHARS]
+        fast_reply = str(payload.get("fast_reply") or "").strip()[:240]
+        gesture = _clean_gesture(payload.get("gesture"))
         raw_telemetry = payload.get("telemetry")
         telemetry: dict[str, Any] = raw_telemetry if isinstance(raw_telemetry, dict) else {}
         snapshot_raw = str(payload.get("snapshot_data_url") or "").strip()
@@ -1044,6 +1415,8 @@ def companion_check_view(request: HttpRequest, board_id: uuid.UUID) -> HttpRespo
                     "ok": True,
                     "skipped": True,
                     "reason": "no_new_signal",
+                    "brain": brain,
+                    "brain_label": "快脑" if brain == "fast" else "推理脑",
                     "result": {
                         "action": "stay_silent",
                         "should_speak": False,
@@ -1054,6 +1427,8 @@ def companion_check_view(request: HttpRequest, board_id: uuid.UUID) -> HttpRespo
                         "headline": "继续按你的节奏推进",
                         "suggestion": "",
                         "pin": None,
+                        "need_deep": False,
+                        "deep_focus": "",
                         "next_check_in_seconds": 45,
                         "wake_on": ["erase_burst", "long_pause", "milestone"],
                         "next_hint_level": hint_level,
@@ -1062,15 +1437,28 @@ def companion_check_view(request: HttpRequest, board_id: uuid.UUID) -> HttpRespo
             )
 
         api_info = companion_status_payload()
-        if not api_info["api_ready"]:
+        fast_info = api_info.get("fast_brain") or {}
+        deep_info = api_info.get("deep_brain") or {}
+        selected_ready = bool(fast_info.get("ready")) if brain == "fast" else bool(api_info.get("api_ready"))
+        if not selected_ready and not api_info["api_ready"]:
             return JsonResponse({"ok": False, "api_ready": False, "error": api_info["reason"]}, status=503)
 
+        can_send_images = (
+            bool(fast_info.get("supports_images", api_info["supports_images"]))
+            if brain == "fast"
+            else bool(deep_info.get("supports_images", api_info["supports_images"]))
+        )
         image_urls: list[str] = []
         has_previous_image = False
-        if snapshot_raw and api_info["supports_images"]:
-            curr_edge = MAX_AUTO_SNAPSHOT_EDGE if trigger in AUTO_TRIGGERS else MAX_VLM_SNAPSHOT_EDGE
+        if snapshot_raw and can_send_images:
+            if brain == "fast":
+                curr_edge = MAX_FAST_SNAPSHOT_EDGE
+            elif trigger in AUTO_TRIGGERS:
+                curr_edge = MAX_AUTO_SNAPSHOT_EDGE
+            else:
+                curr_edge = MAX_VLM_SNAPSHOT_EDGE
             curr_img = _shrink_snapshot_for_vlm(snapshot_raw, max_edge=curr_edge)
-            if prev_snapshot_raw and prev_snapshot_raw != snapshot_raw:
+            if brain == "deep" and prev_snapshot_raw and prev_snapshot_raw != snapshot_raw:
                 try:
                     prev_img = _shrink_snapshot_for_vlm(prev_snapshot_raw, max_edge=MAX_PREV_SNAPSHOT_EDGE)
                     if prev_img != curr_img:
@@ -1085,39 +1473,69 @@ def companion_check_view(request: HttpRequest, board_id: uuid.UUID) -> HttpRespo
         prior_memory = _clean_memory(state.get("memory"))
         question = _question_payload_for_whiteboard(board.publication)
 
-        prompt = _build_companion_prompt(
-            question=question,
-            trigger=trigger,
-            hint_level=hint_level,
-            user_message=user_message,
-            telemetry=telemetry,
-            recent_tips=recent_tips,
-            working_memory=prior_memory,
-            has_image=bool(image_urls),
-            has_previous_image=has_previous_image,
-        )
-        raw_reply, meta = _invoke_companion_model(prompt, image_urls)
-        parsed = _parse_companion_json(raw_reply, hint_level=hint_level, trigger=trigger)
+        if brain == "fast":
+            prompt = _build_fast_companion_prompt(
+                question=question,
+                trigger=trigger,
+                hint_level=hint_level,
+                user_message=user_message,
+                telemetry=telemetry,
+                gesture=gesture,
+                has_image=bool(image_urls),
+            )
+            raw_reply, meta = _invoke_companion_model(prompt, image_urls, brain="fast")
+        else:
+            prompt = _build_companion_prompt(
+                question=question,
+                trigger=trigger,
+                hint_level=hint_level,
+                user_message=user_message,
+                telemetry=telemetry,
+                recent_tips=recent_tips,
+                working_memory=prior_memory,
+                gesture=gesture,
+                fast_reply=fast_reply,
+                has_image=bool(image_urls),
+                has_previous_image=has_previous_image,
+            )
+            raw_reply, meta = _invoke_companion_model(prompt, image_urls)
+
+        parsed = _parse_companion_json(raw_reply, hint_level=hint_level, trigger=trigger, brain=brain, gesture=gesture)
         result = _apply_restraint_policy(parsed, trigger=trigger, recent_tips=recent_tips)
+
+        # In auto checks, if Fast Brain decided to stay silent or quiet_nod, don't wake Deep Brain
+        if brain == "fast" and trigger in AUTO_TRIGGERS and result["action"] in {"stay_silent", "quiet_nod"}:
+            result["need_deep"] = False
+        # Only suggest deep handoff if Deep Brain is actually ready & configured in dual mode
+        if brain == "fast" and not deep_info.get("ready"):
+            result["need_deep"] = False
 
         now_iso = timezone.now().isoformat()
         state["last_checked_at"] = now_iso
         state["last_stage"] = result["detected_stage"]
-        state["last_progress"] = result["progress_percent"]
+        if result["progress_percent"] > 0:
+            state["last_progress"] = result["progress_percent"]
         state["last_status"] = result["status"]
         state["last_action"] = result["action"]
-        next_memory = _clean_memory(result.get("memory"))
-        if any(next_memory.values()):
-            state["memory"] = {
-                key: next_memory[key] or prior_memory.get(key, "")
-                for key in ("student_approach", "holding_back", "mood")
-            }
-        if result["should_speak"] and (result["suggestion"] or result.get("pin")):
+        if brain == "deep":
+            next_memory = _clean_memory(result.get("memory"))
+            if any(next_memory.values()):
+                state["memory"] = {
+                    key: next_memory[key] or prior_memory.get(key, "")
+                    for key in ("student_approach", "holding_back", "mood")
+                }
+        # Only persist final tips (Deep Brain replies or standalone Fast Brain replies that don't hand off)
+        if (
+            result["should_speak"]
+            and (result["suggestion"] or result.get("pin"))
+            and (brain == "deep" or not result.get("need_deep"))
+        ):
             recent_tips.append(
                 {
                     "id": uuid.uuid4().hex[:10],
                     "at": now_iso,
                     "trigger": trigger,
+                    "brain": brain,
                     "action": result["action"],
                     "hint_level": hint_level,
                     "status": result["status"],
@@ -1132,15 +1550,17 @@ def companion_check_view(request: HttpRequest, board_id: uuid.UUID) -> HttpRespo
         board.companion_state = state
         board.save(update_fields=["companion_state", "updated_at"])
 
-        # Do not leak internal scratchpad memory in public UI payload unless needed; keep response crisp.
         public_result = {k: v for k, v in result.items() if k != "memory"}
+        fallback_model = str(fast_info.get("model") or api_info["model"]) if brain == "fast" else str(api_info["model"])
         return JsonResponse(
             {
                 "ok": True,
                 "skipped": False,
+                "brain": brain,
+                "brain_label": "快脑" if brain == "fast" else "推理脑",
                 "used_vision": bool(image_urls),
                 "used_diff": has_previous_image,
-                "model": str(meta.get("model") or api_info["model"]),
+                "model": str(meta.get("model") or fallback_model),
                 "result": public_result,
             }
         )

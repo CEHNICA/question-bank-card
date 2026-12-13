@@ -368,6 +368,7 @@ urlpatterns = [
     path("api/library/onenote/timeline", library_onenote.onenote_timeline_view),
     path("api/whiteboards", library_whiteboard.boards_view),
     path("api/whiteboards/companion/status", library_whiteboard.companion_status_view),
+    path("api/whiteboards/companion/settings", library_whiteboard.companion_settings_view),
     path("api/whiteboards/<uuid:board_id>", library_whiteboard.board_detail_view),
     path("api/whiteboards/<uuid:board_id>/preview.png", library_whiteboard.board_preview_view),
     path("api/whiteboards/<uuid:board_id>/save-solution-image", library_whiteboard.save_as_solution_image_view),

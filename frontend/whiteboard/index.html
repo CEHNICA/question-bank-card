@@ -375,9 +375,52 @@
               <span id="wbTimerMetric">00:00</span>
             </span>
           </div>
-          <div id="wbEnginePill" class="wb-engine-pill" hidden></div>
+          <button id="wbEnginePill" type="button" class="wb-brain-bar" hidden aria-expanded="false" data-tip="点击调整快脑与推理脑配置">
+            <span id="wbEnginePillText" class="wb-brain-bar-text"></span>
+            <svg viewBox="0 0 12 12" width="10" height="10" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+              <path d="M3 4.5 6 7.5l3-3"/>
+            </svg>
+          </button>
           <div class="wb-progress-track" aria-hidden="true">
             <div id="wbProgressFill" class="wb-progress-fill"></div>
+          </div>
+        </div>
+
+        <!-- 双脑协作轻量设置抽屉 -->
+        <div id="wbBrainPopover" class="wb-brain-drawer" hidden>
+          <div class="wb-brain-section">
+            <div class="wb-brain-label">响应方式</div>
+            <div id="wbDualModeSeg" class="wb-segmented is-full" role="group" aria-label="双脑协作模式">
+              <button type="button" data-dual-mode="dual" class="is-active" data-tip="快脑秒接话，需要深算时后台接力推理脑">双脑</button>
+              <button type="button" data-dual-mode="fast_only" data-tip="只用快脑轻快聊天，不触发长思考">仅快脑</button>
+              <button type="button" data-dual-mode="deep_only" data-tip="直接等推理脑严谨推导，不先打趣">仅推理</button>
+            </div>
+          </div>
+          <div class="wb-brain-section">
+            <div class="wb-brain-label-row">
+              <span class="wb-brain-label">⚡ 快脑（秒回搭话）</span>
+              <div id="wbFastModeSeg" class="wb-segmented is-xs" role="group" aria-label="快脑模型来源">
+                <button type="button" data-fast-mode="auto" class="is-active">自动</button>
+                <button type="button" data-fast-mode="custom">自选</button>
+              </div>
+            </div>
+            <div id="wbFastAutoHint" class="wb-brain-note">自动选用已配看图模型或同引擎低思考档</div>
+            <div id="wbFastCustomFields" class="wb-brain-custom" hidden>
+              <select id="wbFastProviderSelect" class="wb-board-select" aria-label="快脑服务商"></select>
+              <input id="wbFastModelInput" type="text" class="wb-brain-input" list="wbFastModelList" placeholder="快脑模型 ID（如 MiniMax-M3）" aria-label="快脑模型">
+              <datalist id="wbFastModelList"></datalist>
+            </div>
+          </div>
+          <div class="wb-brain-section">
+            <div class="wb-brain-label-row">
+              <span class="wb-brain-label">🧠 推理脑（严谨细算）</span>
+              <a class="wb-brain-link" href="/settings#apiIntakeTitle">去设置 →</a>
+            </div>
+            <div id="wbDeepBrainSummary" class="wb-brain-note">复用设置中的推理引擎</div>
+          </div>
+          <div class="wb-brain-foot">
+            <button id="wbBrainSaveBtn" type="button" class="wb-btn is-xs is-active">应用配置</button>
+            <button id="wbBrainCloseBtn" type="button" class="wb-btn is-xs is-ghost">收起</button>
           </div>
         </div>
 

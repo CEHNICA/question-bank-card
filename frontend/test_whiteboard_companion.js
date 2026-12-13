@@ -133,4 +133,56 @@ describe("内置白板右侧克制型伴学 Agent 节律引擎", () => {
     assert.equal(mon.budgetInfo().exhausted, false);
     assert.equal(companion.shouldStartCollapsed({ trigger: "auto_watch", action: "celebrate_wrap" }), false);
   });
+
+  it("7. 0-Token 手绘问号 `?` 识别：精准命中弯钩+下点，不误判叹号 `!`、字母 `i` 与小数点 `2.`", () => {
+    const t0 = 5_000_000;
+    // 典型两笔 `?`：上弯钩 + 下方小点
+    const qHook = companion.analyzeStroke(
+      [
+        { x: 200, y: 120 },
+        { x: 214, y: 102 },
+        { x: 236, y: 105 },
+        { x: 238, y: 124 },
+        { x: 218, y: 142 },
+        { x: 218, y: 162 },
+      ],
+      t0,
+    );
+    const qDot = companion.analyzeStroke(
+      [
+        { x: 217, y: 176 },
+        { x: 220, y: 179 },
+      ],
+      t0 + 450,
+    );
+    const hit = companion.detectQuestionMarkGesture(qHook, qDot);
+    assert.ok(hit, "标准手绘问号应立刻命中");
+    assert.equal(hit.kind, "question_mark");
+    assert.ok(hit.centerX > 200 && hit.centerX < 240);
+    assert.ok(hit.centerY > 120 && hit.centerY < 165);
+
+    // 叹号 `!`（直竖线 + 下方点）：不应误触发
+    const bangStem = companion.analyzeStroke(
+      [
+        { x: 300, y: 100 },
+        { x: 301, y: 130 },
+        { x: 300, y: 160 },
+      ],
+      t0 + 1000,
+    );
+    const bangDot = companion.analyzeStroke([{ x: 300, y: 174 }, { x: 302, y: 176 }], t0 + 1300);
+    assert.equal(companion.detectQuestionMarkGesture(bangStem, bangDot), null, "叹号不应误判为问号");
+
+    // 字母 `i`（点在上方）：不应误触发
+    const iDot = companion.analyzeStroke([{ x: 218, y: 85 }, { x: 220, y: 87 }], t0 + 400);
+    assert.equal(companion.detectQuestionMarkGesture(qHook, iDot), null, "上方点不应误判为问号");
+
+    // 小数点 `2.`（点在右侧）：不应误触发
+    const decDot = companion.analyzeStroke([{ x: 262, y: 162 }, { x: 264, y: 164 }], t0 + 400);
+    assert.equal(companion.detectQuestionMarkGesture(qHook, decDot), null, "右侧小数点不应误判为问号");
+
+    // 隔了 5 秒再点一个点：超时不应误触发
+    const lateDot = companion.analyzeStroke([{ x: 218, y: 176 }], t0 + 5000);
+    assert.equal(companion.detectQuestionMarkGesture(qHook, lateDot), null, "间隔过长不应误判为问号");
+  });
 });
