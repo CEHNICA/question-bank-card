@@ -384,11 +384,123 @@
     return false;
   }
 
+  /**
+   * 0-Token 本地笔迹几何特征提取（用于实时识别手绘问号 `?` 召唤手势）。
+   * points: [{ x, y }, ...]（画布屏幕相对坐标）
+   */
+  function analyzeStroke(points, endedAt = Date.now()) {
+    if (!Array.isArray(points) || points.length === 0) return null;
+    let minX = Infinity;
+    let maxX = -Infinity;
+    let minY = Infinity;
+    let maxY = -Infinity;
+    let pathLen = 0;
+    for (let i = 0; i < points.length; i += 1) {
+      const p = points[i];
+      if (!p || !Number.isFinite(p.x) || !Number.isFinite(p.y)) continue;
+      if (p.x < minX) minX = p.x;
+      if (p.x > maxX) maxX = p.x;
+      if (p.y < minY) minY = p.y;
+      if (p.y > maxY) maxY = p.y;
+      if (i > 0) {
+        const prev = points[i - 1];
+        if (prev && Number.isFinite(prev.x) && Number.isFinite(prev.y)) {
+          pathLen += Math.hypot(p.x - prev.x, p.y - prev.y);
+        }
+      }
+    }
+    if (!Number.isFinite(minX)) return null;
+    const first = points[0];
+    const last = points[points.length - 1];
+    const width = maxX - minX;
+    const height = maxY - minY;
+    const upperCutY = minY + height * 0.68;
+    let upperMaxX = -Infinity;
+    let upperMinY = Infinity;
+    points.forEach((p) => {
+      if (p.y <= upperCutY && p.x > upperMaxX) upperMaxX = p.x;
+      if (p.y < upperMinY) upperMinY = p.y;
+    });
+    return {
+      minX,
+      maxX,
+      minY,
+      maxY,
+      width,
+      height,
+      centerX: (minX + maxX) / 2,
+      centerY: (minY + maxY) / 2,
+      startX: first.x,
+      startY: first.y,
+      endX: last.x,
+      endY: last.y,
+      upperMaxX: Number.isFinite(upperMaxX) ? upperMaxX : maxX,
+      pathLen,
+      pointCount: points.length,
+      endedAt: Number(endedAt) || Date.now(),
+    };
+  }
+
+  /**
+   * 检测「上弯钩 + 下方小点」两笔手绘问号 `?`，严格过滤 `!`、`i`、`j`、小数点 `2.` 等常见数学写法。
+   * 命中后返回 { kind: 'question_mark', centerX, centerY, bbox }；未命中返回 null。
+   */
+  function detectQuestionMarkGesture(prevStroke, currStroke, maxGapMs = 3800) {
+    if (!prevStroke || !currStroke) return null;
+    const gap = currStroke.endedAt - prevStroke.endedAt;
+    if (gap < 0 || gap > maxGapMs) return null;
+
+    const hook = prevStroke;
+    const dot = currStroke;
+
+    // 1. 钩部尺寸与纵横比（排除噪点、巨幅曲线和水平短横）
+    if (hook.height < 16 || hook.height > 340) return null;
+    if (hook.width < Math.max(7, hook.height * 0.22) || hook.width > hook.height * 1.55) return null;
+    if (hook.pathLen < hook.height * 1.12) return null;
+
+    // 2. 钩部必须具有「上半段向右拱出 + 下半段折回向下收笔」的特征（过滤竖直叹号 `!` 和斜杠 `/`）
+    const startsInUpper = hook.startY <= hook.minY + hook.height * 0.65;
+    const archesRight = hook.upperMaxX >= hook.startX + Math.max(4, hook.width * 0.14);
+    const endsInLower = hook.endY >= hook.minY + hook.height * 0.55;
+    const curvesBackFromRight = hook.endX <= hook.maxX - Math.max(3, hook.width * 0.08);
+    if (!startsInUpper || !archesRight || !endsInLower || !curvesBackFromRight) return null;
+
+    // 3. 点部必须足够小（允许鼠标轻点、短顿笔或小圆圈点）
+    const dotMaxSpan = Math.max(dot.width, dot.height);
+    if (dotMaxSpan > Math.max(20, hook.height * 0.42)) return null;
+    if (dot.pathLen > Math.max(60, hook.height * 1.45)) return null;
+
+    // 4. 点部必须位于钩部收笔正下方（排除 `i/j` 上方点，也排除 `2.` 右侧小数点）
+    const minDotY = hook.endY - Math.max(4, hook.height * 0.1);
+    const maxDotY = hook.maxY + Math.max(38, hook.height * 0.98);
+    if (dot.centerY < minDotY || dot.centerY > maxDotY) return null;
+
+    const horizTolerance = Math.max(24, hook.width * 0.85);
+    const alignedToEnd = Math.abs(dot.centerX - hook.endX) <= horizTolerance;
+    const withinHookX = dot.centerX >= hook.minX - 10 && dot.centerX <= hook.maxX + 10;
+    // 排除小数点：点部不能明显落在钩部最右侧之外
+    if (dot.centerX > hook.maxX + Math.max(10, hook.width * 0.22)) return null;
+    if (!alignedToEnd && !withinHookX) return null;
+
+    const minX = Math.min(hook.minX, dot.minX);
+    const maxX = Math.max(hook.maxX, dot.maxX);
+    const minY = Math.min(hook.minY, dot.minY);
+    const maxY = Math.max(hook.maxY, dot.maxY);
+    return {
+      kind: 'question_mark',
+      centerX: (minX + maxX) / 2,
+      centerY: (minY + maxY) / 2,
+      bbox: { minX, minY, maxX, maxY, width: maxX - minX, height: maxY - minY },
+    };
+  }
+
   const api = Object.freeze({
     DEFAULT_OPTIONS,
     formatDuration,
     createCompanionMonitor,
     shouldStartCollapsed,
+    analyzeStroke,
+    detectQuestionMarkGesture,
   });
 
   if (typeof module !== 'undefined' && module.exports) {
