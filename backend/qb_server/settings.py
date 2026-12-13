@@ -20,7 +20,7 @@ INSTALLED_APPS = ["django.contrib.contenttypes", "core"]
 MIDDLEWARE = [
     "qb_server.cors.LocalCorsMiddleware",
     "django.middleware.security.SecurityMiddleware",
-    "qb_server.cors.SseSafeGZipMiddleware",
+    "django.middleware.gzip.GZipMiddleware",
     "django.middleware.common.CommonMiddleware",
     "django.middleware.http.ConditionalGetMiddleware",
 ]

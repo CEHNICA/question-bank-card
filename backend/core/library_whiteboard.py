@@ -3004,6 +3004,8 @@ def companion_check_view(request: HttpRequest, board_id: uuid.UUID) -> HttpRespo
                 )
                 yield _format_sse("done", final_payload)
 
+            # Prevent GZipMiddleware from compressing/buffering SSE event streams while keeping stock GZipMiddleware intact
+            request.META["HTTP_ACCEPT_ENCODING"] = ""
             stream_resp = StreamingHttpResponse(_sse_stream(), content_type="text/event-stream; charset=utf-8")
             stream_resp["Cache-Control"] = "no-cache, no-transform"
             stream_resp["X-Accel-Buffering"] = "no"

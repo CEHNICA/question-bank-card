@@ -1293,6 +1293,7 @@ class WhiteboardTests(TestCase):
                     }
                 ),
                 content_type="application/json",
+                HTTP_ACCEPT_ENCODING="gzip",
                 **self.hdr,
             )
             self.assertEqual(resp.status_code, 200)
