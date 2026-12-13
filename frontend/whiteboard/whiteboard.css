@@ -120,6 +120,15 @@ body {
   width: 100%;
   height: 100%;
   position: relative;
+  touch-action: none;
+  -webkit-user-select: none;
+  user-select: none;
+}
+
+.wb-canvas-host .imageEditorRenderArea {
+  touch-action: none;
+  -webkit-user-select: none;
+  user-select: none;
 }
 
 /* 画布空间微锚点层（不阻挡书写，绝不写入 SVG） */
@@ -536,6 +545,9 @@ body {
   display: flex;
   flex-direction: column;
   gap: 12px;
+  max-height: calc(100vh - 96px);
+  overflow-y: auto;
+  scrollbar-width: thin;
 }
 .wb-pop-pane[hidden] {
   display: none;
@@ -760,6 +772,77 @@ body {
   border-color: var(--wb-pine-line);
   color: var(--wb-pine-deep);
   font-weight: 600;
+}
+
+/* 数位板压感实时自检条（高漫 M6 / Wacom 等） */
+.wb-stylus-status {
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+  margin-top: 2px;
+  padding: 7px 9px;
+  border-radius: 9px;
+  background: var(--wb-surface-soft);
+  border: 1px solid var(--wb-border);
+  font-size: 10.5px;
+  line-height: 1.45;
+  color: var(--wb-muted);
+}
+.wb-stylus-status[hidden] {
+  display: none;
+}
+.wb-stylus-status.is-ready {
+  background: rgba(21, 122, 94, 0.07);
+  border-color: rgba(21, 122, 94, 0.24);
+  color: var(--wb-pine-deep);
+}
+.wb-stylus-status.is-warn {
+  background: rgba(217, 119, 6, 0.08);
+  border-color: rgba(217, 119, 6, 0.28);
+  color: #92400e;
+}
+.wb-stylus-status-row {
+  display: flex;
+  align-items: flex-start;
+  gap: 6px;
+}
+.wb-stylus-dot {
+  width: 6px;
+  height: 6px;
+  border-radius: 999px;
+  margin-top: 4px;
+  flex-shrink: 0;
+  background: #94a3b8;
+}
+.wb-stylus-status.is-ready .wb-stylus-dot {
+  background: #157a5e;
+  box-shadow: 0 0 0 2.5px rgba(21, 122, 94, 0.18);
+}
+.wb-stylus-status.is-warn .wb-stylus-dot {
+  background: #d97706;
+  box-shadow: 0 0 0 2.5px rgba(217, 119, 6, 0.18);
+}
+.wb-stylus-status-text {
+  flex: 1;
+  min-width: 0;
+  word-break: break-word;
+}
+.wb-stylus-meter {
+  width: 100%;
+  height: 4px;
+  border-radius: 999px;
+  background: rgba(22, 27, 34, 0.08);
+  overflow: hidden;
+}
+.wb-stylus-meter-fill {
+  width: 0%;
+  height: 100%;
+  border-radius: 999px;
+  background: var(--wb-pine);
+  transition: width 0.05s linear;
+}
+.wb-stylus-status.is-warn .wb-stylus-meter-fill {
+  background: #d97706;
 }
 
 /* =========================== 左右角落胶囊内部元素 =========================== */

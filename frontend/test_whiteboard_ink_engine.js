@@ -589,4 +589,81 @@ describe("题有据白板智能几何与 OneNote 手势引擎单测", () => {
     liveElems.push(curveLb.build());
     assert.equal(ctx.findSnappedShapeAtScreenPoint({ x: 100, y: 680 }), null, "半圆曲线不应被误判为直线");
   });
+
+  it("12. 高漫 M6 等数位板低延迟管线、非线性压感曲线与 Windows Ink 实时诊断", () => {
+    // 1. 压感曲线：轻压区间（0.05..0.30）不再被 0.3 下限拉平，重压具备明显粗细动态范围
+    const light = engine.computeStylusWidthFactor(0.05, { curve: "standard" });
+    const midLight = engine.computeStylusWidthFactor(0.25, { curve: "standard" });
+    const mid = engine.computeStylusWidthFactor(0.5, { curve: "standard" });
+    const heavy = engine.computeStylusWidthFactor(0.95, { curve: "standard" });
+    assert.ok(light < midLight && midLight < mid && mid < heavy, "标准压感曲线应严格单调递增");
+    assert.ok(midLight - light > 0.25, "轻压区 0.05..0.25 应有清晰粗细区分而非拉平");
+    assert.ok(heavy / light > 4.5, "轻重压动态范围应足够明显（> 4.5x）");
+
+    // 轻柔/锋利两档区分明显
+    const softMid = engine.computeStylusWidthFactor(0.35, { curve: "soft" });
+    const firmMid = engine.computeStylusWidthFactor(0.35, { curve: "firm" });
+    assert.ok(softMid > firmMid, "轻柔曲线在中等力度下应比锋利曲线更容易出粗笔锋");
+    const firmLight = engine.computeStylusWidthFactor(0.02, { curve: "firm" });
+    const firmHeavy = engine.computeStylusWidthFactor(1.0, { curve: "firm" });
+    assert.ok(firmHeavy / firmLight > 10, "锋利曲线应具备 > 10x 笔锋反差");
+
+    // 关闭压感（如荧光笔）保持 0.5 兼容既有粗细
+    assert.equal(engine.computeStylusWidthFactor(0.9, { pressureEnabled: false }), 0.5);
+
+    // 笔速模拟模式：慢写粗、快扫细
+    const slowFactor = engine.computeStylusWidthFactor(0.5, { useVelocity: true, velocityPxPerMs: 0.08 });
+    const fastFactor = engine.computeStylusWidthFactor(0.5, { useVelocity: true, velocityPxPerMs: 2.2 });
+    assert.ok(slowFactor > fastFactor * 2, "笔速模拟模式下慢写应明显粗于快扫收锋");
+
+    // 2. 数位笔遥测：真 250Hz 压感识别 + 恒定 0.5 Windows Ink 异常诊断
+    const tracker = engine.createStylusTelemetryTracker();
+    assert.equal(tracker.getState().statusKind, "idle");
+    tracker.record({ pointerType: "pen", pressure: 0.12, timeStamp: 1000, isDown: true });
+    for (let i = 1; i <= 10; i += 1) {
+      tracker.record({
+        pointerType: "pen",
+        pressure: 0.12 + i * 0.07,
+        timeStamp: 1000 + i * 4, // 250Hz (~高漫 M6 266 PPS)
+        isMove: true,
+      });
+    }
+    const readyState = tracker.getState();
+    assert.equal(readyState.hasRealPressure, true);
+    assert.equal(readyState.windowsInkSuspectedOff, false);
+    assert.equal(readyState.statusKind, "ready");
+    assert.ok(readyState.estimatedHz >= 200 && readyState.estimatedHz <= 280, `应正确估算约 250Hz，实际=${readyState.estimatedHz}`);
+    assert.ok(readyState.statusText.includes("Hz"));
+
+    // 模拟高漫 M6 未勾选「启用 Windows Ink」：始终恒定 0.5 压感
+    tracker.reset();
+    for (let s = 0; s < 2; s += 1) {
+      tracker.record({ pointerType: "mouse", pressure: 0.5, timeStamp: 2000 + s * 500, isDown: true });
+      for (let i = 1; i <= 14; i += 1) {
+        tracker.record({ pointerType: "mouse", pressure: 0.5, timeStamp: 2000 + s * 500 + i * 16, isMove: true });
+      }
+    }
+    const warnState = tracker.getState();
+    assert.equal(warnState.hasRealPressure, false);
+    assert.equal(warnState.windowsInkSuspectedOff, true);
+    assert.equal(warnState.statusKind, "warn");
+    assert.ok(warnState.statusText.includes("Windows Ink"), "恒定 0.5 时应明确提示检查 Windows Ink");
+
+    // 3. 源码接线契约：默认关闭高延迟防抖、高刚度可选防抖、coalesced 266Hz 合批、延迟锚点与 UI 控件
+    const html = fs.readFileSync(path.join(__dirname, "whiteboard", "index.html"), "utf8");
+    const css = fs.readFileSync(path.join(__dirname, "whiteboard", "whiteboard.css"), "utf8");
+    const wbJs = fs.readFileSync(path.join(__dirname, "whiteboard", "whiteboard.js"), "utf8");
+
+    const defaultsIdx = wbJs.indexOf("const PEN_DEFAULTS =");
+    const defaultsBlock = wbJs.slice(defaultsIdx, defaultsIdx + 1200);
+    assert.ok(!defaultsBlock.includes("stabilization: true"), "所有默认画笔应关闭弹簧防抖以实现低延迟跟手");
+    assert.ok(wbJs.includes("attachCoalescedPenPipeline"), "应挂载 getCoalescedEvents 高频点合批管线");
+    assert.ok(wbJs.includes("tool.toStrokePoint = function"), "应覆盖 toStrokePoint 应用非线性压感曲线");
+    assert.ok(wbJs.includes("LOW_LAG_STABILIZER_OPTIONS"), "可选开启防抖时应调优弹簧参数降低拖尾");
+    assert.ok(wbJs.includes("ensureSessionAnchors"), "普通自由书写落笔不应同步全量扫描锚点");
+    assert.ok(css.includes("touch-action: none"), "画布容器应声明 touch-action: none 避免浏览器手势等待延迟");
+    for (const id of ["wbPopVelocityPressureBtn", "wbPopPressureCurve", "wbStylusStatusBar", "wbStylusMeterFill"]) {
+      assert.ok(html.includes(`id="${id}"`), `白板画笔浮卡应包含 #${id}`);
+    }
+  });
 });

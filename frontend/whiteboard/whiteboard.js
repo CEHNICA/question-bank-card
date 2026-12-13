@@ -1621,6 +1621,160 @@ if (typeof window !== 'undefined' && !window.WhiteboardInkEngine) {
     return null;
   }
 
+  // =========================== 数位板低延迟与压感曲线（高漫 / Wacom / 绘王等） ===========================
+
+  const STYLUS_PRESSURE_PRESETS = Object.freeze({
+    soft: Object.freeze({ label: '轻柔', minScale: 0.22, maxScale: 1.38, gamma: 0.68 }),
+    standard: Object.freeze({ label: '标准', minScale: 0.16, maxScale: 1.48, gamma: 0.88 }),
+    firm: Object.freeze({ label: '锋利', minScale: 0.10, maxScale: 1.72, gamma: 1.18 }),
+  });
+
+  // 即使开启防抖，也用高刚度低惯量弹簧，避免高漫等 266Hz 数位板出现橡皮筋拖尾延迟
+  const LOW_LAG_STABILIZER_OPTIONS = Object.freeze({
+    mass: 0.14,
+    springConstant: 420,
+    frictionCoefficient: 0.55,
+    maxPointDist: 6,
+    inertiaFraction: 0.35,
+    velocityDecayFactor: 0.22,
+  });
+
+  /**
+   * 将数位笔硬件压感（0..1）或可选笔速（px/ms）映射为 js-draw 笔触宽度系数。
+   * 规避 js-draw 内置 Math.max(pressure, 0.3) 把轻压 30% 区间拉平、正常书写粗细变化不足 1px 的问题。
+   */
+  function computeStylusWidthFactor(rawPressure, opts = {}) {
+    const {
+      curve = 'standard',
+      useVelocity = false,
+      velocityPxPerMs = 0,
+      pressureEnabled = true,
+    } = opts;
+    if (!pressureEnabled) return 0.5;
+    const preset = STYLUS_PRESSURE_PRESETS[curve] || STYLUS_PRESSURE_PRESETS.standard;
+    let effectivePressure;
+    if (useVelocity) {
+      const v = Math.max(0, Math.min(3.5, Number(velocityPxPerMs) || 0));
+      effectivePressure = Math.max(0.08, Math.min(0.9, 0.82 * Math.exp(-v * 0.95) + 0.08));
+    } else {
+      const num = Number(rawPressure);
+      effectivePressure = Number.isFinite(num) ? Math.max(0, Math.min(1, num)) : 0.5;
+    }
+    return preset.minScale + Math.pow(effectivePressure, preset.gamma) * (preset.maxScale - preset.minScale);
+  }
+
+  /**
+   * 实时追踪数位笔事件类型、压感范围与采样率（Hz），用于：
+   *  - 识别真硬件压感是否生效；
+   *  - 检测高漫 M6 等驱动未勾选「启用 Windows Ink」时始终回报恒定 0.5 压感的情况并给出针对性提示。
+   */
+  function createStylusTelemetryTracker() {
+    let pointerType = '';
+    let samples = 0;
+    let penSamples = 0;
+    let mouseSamples = 0;
+    let strokeCount = 0;
+    let minPressure = Infinity;
+    let maxPressure = -Infinity;
+    let lastPressure = 0;
+    let varyingSamples = 0;
+    let hasRealPressure = false;
+    let lastMoveTime = 0;
+    let intervalEmaMs = 0;
+
+    function getState() {
+      const windowsInkSuspectedOff = !hasRealPressure && (
+        penSamples >= 12 || (samples >= 24 && strokeCount >= 2)
+      );
+      const estimatedHz = intervalEmaMs > 0 ? Math.round(1000 / intervalEmaMs) : 0;
+      let statusKind = 'idle';
+      let statusText = '落笔自动检测数位笔压感与采样率';
+      if (hasRealPressure) {
+        statusKind = 'ready';
+        statusText = estimatedHz >= 80
+          ? `数位笔压感已就绪 · 约 ${estimatedHz}Hz`
+          : '数位笔压感已就绪';
+      } else if (windowsInkSuspectedOff) {
+        statusKind = 'warn';
+        statusText = '未收到系统压感（恒定 0.5）· 高漫等数位板请在驱动「工作区域」勾选「启用 Windows Ink」，或开启笔速模拟';
+      }
+      return {
+        pointerType,
+        samples,
+        penSamples,
+        mouseSamples,
+        strokeCount,
+        hasRealPressure,
+        windowsInkSuspectedOff,
+        estimatedHz,
+        lastPressure,
+        minPressure: Number.isFinite(minPressure) ? minPressure : 0,
+        maxPressure: Number.isFinite(maxPressure) ? maxPressure : 0,
+        statusKind,
+        statusText,
+      };
+    }
+
+    function record({
+      pointerType: pt = '',
+      pressure = 0.5,
+      timeStamp = 0,
+      isDown = false,
+      isMove = false,
+    } = {}) {
+      const pType = String(pt || '');
+      if (pType) pointerType = pType;
+      const numP = Number(pressure);
+      const p = Number.isFinite(numP) ? Math.max(0, Math.min(1, numP)) : 0.5;
+      if (isDown) {
+        strokeCount += 1;
+        lastMoveTime = Number(timeStamp) || 0;
+      }
+      if (isDown || isMove) {
+        samples += 1;
+        if (pType === 'pen') penSamples += 1;
+        else if (pType === 'mouse') mouseSamples += 1;
+        lastPressure = p;
+        if (p < minPressure) minPressure = p;
+        if (p > maxPressure) maxPressure = p;
+        if (pType === 'pen' && Math.abs(p - 0.5) > 0.008) {
+          varyingSamples += 1;
+        }
+        if (pType === 'pen' && ((maxPressure - minPressure) >= 0.03 || varyingSamples >= 2)) {
+          hasRealPressure = true;
+        }
+      }
+      if (isMove && Number.isFinite(Number(timeStamp)) && Number(timeStamp) > 0) {
+        const ts = Number(timeStamp);
+        if (lastMoveTime > 0) {
+          const dt = ts - lastMoveTime;
+          if (dt >= 1 && dt <= 60) {
+            intervalEmaMs = intervalEmaMs > 0 ? (intervalEmaMs * 0.82 + dt * 0.18) : dt;
+          }
+        }
+        lastMoveTime = ts;
+      }
+      return getState();
+    }
+
+    function reset() {
+      pointerType = '';
+      samples = 0;
+      penSamples = 0;
+      mouseSamples = 0;
+      strokeCount = 0;
+      minPressure = Infinity;
+      maxPressure = -Infinity;
+      lastPressure = 0;
+      varyingSamples = 0;
+      hasRealPressure = false;
+      lastMoveTime = 0;
+      intervalEmaMs = 0;
+    }
+
+    return { record, getState, reset };
+  }
+
   return {
     dist,
     polylineLength,
@@ -1643,6 +1797,10 @@ if (typeof window !== 'undefined' && !window.WhiteboardInkEngine) {
     buildDirectShape,
     recomputeAnchors,
     cloneShape,
+    STYLUS_PRESSURE_PRESETS,
+    LOW_LAG_STABILIZER_OPTIONS,
+    computeStylusWidthFactor,
+    createStylusTelemetryTracker,
   };
 }));
 }
@@ -1661,6 +1819,9 @@ if (typeof window !== 'undefined' && !window.WhiteboardInkEngine) {
     laserConfig: 'tiyouju_wb_laser_config_v1',
     holdDelayMs: 'tiyouju_wb_hold_delay_ms_v1',
     avatarPreset: 'tiyouju_wb_avatar_preset_v1',
+    pressureCurve: 'tiyouju_wb_pressure_curve_v1',
+    velocityPressure: 'tiyouju_wb_velocity_pressure_v1',
+    stylusLowLatencyMigrated: 'tiyouju_wb_stylus_low_latency_v1',
   };
 
   const PRESET_AVATAR_META = {
@@ -1739,11 +1900,11 @@ if (typeof window !== 'undefined' && !window.WhiteboardInkEngine) {
   ];
 
   const PEN_DEFAULTS = [
-    { color: '#1c242b', alpha: 1, thickness: 3.5, shape: 'freehand', dashed: false, stabilization: true, autocorrect: true, scratchErase: true, snapAnchors: true, pressure: true, isHighlighter: false, presets: { small: 2, medium: 3.5, large: 7 }, max: 24 },
-    { color: '#c93b2b', alpha: 1, thickness: 2.6, shape: 'freehand', dashed: false, stabilization: true, autocorrect: true, scratchErase: true, snapAnchors: true, pressure: true, isHighlighter: false, presets: { small: 1.6, medium: 2.6, large: 5.5 }, max: 24 },
-    { color: '#2255cc', alpha: 1, thickness: 2.6, shape: 'freehand', dashed: false, stabilization: true, autocorrect: true, scratchErase: true, snapAnchors: true, pressure: true, isHighlighter: false, presets: { small: 1.6, medium: 2.6, large: 5.5 }, max: 24 },
-    { color: '#157a5e', alpha: 1, thickness: 2.8, shape: 'freehand', dashed: false, stabilization: true, autocorrect: true, scratchErase: true, snapAnchors: true, pressure: true, isHighlighter: false, presets: { small: 1.6, medium: 2.8, large: 5.5 }, max: 24 },
-    { color: '#eab308', alpha: 0.36, thickness: 24, shape: 'freehand', dashed: false, stabilization: true, autocorrect: true, scratchErase: false, snapAnchors: false, pressure: false, isHighlighter: true, presets: { small: 14, medium: 24, large: 38 }, max: 52 },
+    { color: '#1c242b', alpha: 1, thickness: 3.5, shape: 'freehand', dashed: false, stabilization: false, autocorrect: true, scratchErase: true, snapAnchors: true, pressure: true, isHighlighter: false, presets: { small: 2, medium: 3.5, large: 7 }, max: 24 },
+    { color: '#c93b2b', alpha: 1, thickness: 2.6, shape: 'freehand', dashed: false, stabilization: false, autocorrect: true, scratchErase: true, snapAnchors: true, pressure: true, isHighlighter: false, presets: { small: 1.6, medium: 2.6, large: 5.5 }, max: 24 },
+    { color: '#2255cc', alpha: 1, thickness: 2.6, shape: 'freehand', dashed: false, stabilization: false, autocorrect: true, scratchErase: true, snapAnchors: true, pressure: true, isHighlighter: false, presets: { small: 1.6, medium: 2.6, large: 5.5 }, max: 24 },
+    { color: '#157a5e', alpha: 1, thickness: 2.8, shape: 'freehand', dashed: false, stabilization: false, autocorrect: true, scratchErase: true, snapAnchors: true, pressure: true, isHighlighter: false, presets: { small: 1.6, medium: 2.8, large: 5.5 }, max: 24 },
+    { color: '#eab308', alpha: 0.36, thickness: 24, shape: 'freehand', dashed: false, stabilization: false, autocorrect: true, scratchErase: false, snapAnchors: false, pressure: false, isHighlighter: true, presets: { small: 14, medium: 24, large: 38 }, max: 52 },
   ];
 
   const state = {
@@ -1759,6 +1920,10 @@ if (typeof window !== 'undefined' && !window.WhiteboardInkEngine) {
     activeTool: 'pen-0',
     openPopoverTool: null,
     penConfigs: PEN_DEFAULTS.map((cfg) => ({ ...cfg, presets: { ...cfg.presets } })),
+    pressureCurve: 'standard',
+    velocityPressure: false,
+    stylusTelemetry: null,
+    stylusUiUpdateAt: 0,
     laserConfig: { mode: 'trail', color: '#ef4444' },
     eraserConfig: { mode: 'full-stroke', thickness: 14 },
     selectConfig: { mode: 'lasso' },
@@ -1912,6 +2077,8 @@ if (typeof window !== 'undefined' && !window.WhiteboardInkEngine) {
     toastTimer: null,
     embeddedKatexCssPromise: null,
     autoPlaceToken: 0,
+    autoPlaceSaveTimer: null,
+    boardLoadToken: 0,
     lastStageWidth: 0,
     lastAutoScale: 1,
     resizingPanel: false,
@@ -2200,6 +2367,123 @@ if (typeof window !== 'undefined' && !window.WhiteboardInkEngine) {
     }
   }
 
+  function getStylusTelemetry() {
+    if (!state.stylusTelemetry && window.WhiteboardInkEngine && typeof window.WhiteboardInkEngine.createStylusTelemetryTracker === 'function') {
+      state.stylusTelemetry = window.WhiteboardInkEngine.createStylusTelemetryTracker();
+    }
+    return state.stylusTelemetry;
+  }
+
+  function hexToCssRgba(hex, alpha = 1) {
+    const clean = String(hex || '#1c242b').replace('#', '').trim();
+    const valid = /^[0-9a-f]{6}$/i.test(clean) ? clean : '1c242b';
+    const r = parseInt(valid.slice(0, 2), 16);
+    const g = parseInt(valid.slice(2, 4), 16);
+    const b = parseInt(valid.slice(4, 6), 16);
+    const a = Math.max(0.05, Math.min(1, Number.isFinite(Number(alpha)) ? Number(alpha) : 1));
+    return `rgba(${r}, ${g}, ${b}, ${a})`;
+  }
+
+  function getActivePenSlot() {
+    if (!state.activeTool || !state.activeTool.startsWith('pen-')) return null;
+    const idx = Number(state.activeTool.slice(4));
+    const tool = state.tools.pens[idx];
+    const cfg = state.penConfigs[idx];
+    if (!tool || !cfg) return null;
+    return { idx, tool, cfg };
+  }
+
+  function updateStylusStatusUi({ force = false } = {}) {
+    if (!els.stylusStatusBar || !els.stylusStatusText) return;
+    if (!force && (!els.toolPopover || els.toolPopover.hidden || !els.popPen || els.popPen.hidden)) return;
+    const now = performance.now();
+    if (!force && now - state.stylusUiUpdateAt < 40) return;
+    state.stylusUiUpdateAt = now;
+
+    const tracker = getStylusTelemetry();
+    const info = tracker ? tracker.getState() : null;
+    const kind = info ? info.statusKind : 'idle';
+    els.stylusStatusBar.classList.toggle('is-ready', kind === 'ready');
+    els.stylusStatusBar.classList.toggle('is-warn', kind === 'warn');
+    els.stylusStatusText.textContent = info ? info.statusText : '落笔自动检测数位笔压感与采样率';
+    if (els.stylusMeterFill) {
+      const pct = info && info.samples > 0 ? Math.max(4, Math.min(100, Math.round(info.lastPressure * 100))) : 0;
+      els.stylusMeterFill.style.width = `${pct}%`;
+    }
+  }
+
+  function attachCoalescedPenPipeline(editor) {
+    if (!editor || typeof editor.handleHTMLPointerEvent !== 'function' || editor.__wbCoalescedPatched) return;
+    editor.__wbCoalescedPatched = true;
+    const origHandle = editor.handleHTMLPointerEvent.bind(editor);
+
+    editor.handleHTMLPointerEvent = function (kind, evt) {
+      const tracker = getStylusTelemetry();
+      const isPen = evt && evt.pointerType === 'pen';
+      const isDown = kind === 'pointerdown';
+      const isMove = kind === 'pointermove' && evt && evt.buttons !== 0;
+
+      if (tracker && evt && (isDown || isMove)) {
+        const coalescedForTel = isMove && typeof evt.getCoalescedEvents === 'function'
+          ? evt.getCoalescedEvents()
+          : null;
+        if (coalescedForTel && coalescedForTel.length > 0) {
+          for (let i = 0; i < coalescedForTel.length; i += 1) {
+            const ce = coalescedForTel[i];
+            tracker.record({
+              pointerType: ce.pointerType || evt.pointerType,
+              pressure: ce.pressure,
+              timeStamp: ce.timeStamp,
+              isDown: false,
+              isMove: true,
+            });
+          }
+        } else {
+          tracker.record({
+            pointerType: evt.pointerType,
+            pressure: evt.pressure,
+            timeStamp: evt.timeStamp,
+            isDown,
+            isMove,
+          });
+        }
+        updateStylusStatusUi();
+      }
+
+      if (isMove && isPen && window.jsdraw && window.jsdraw.Pointer && typeof window.jsdraw.Pointer.ofEvent === 'function') {
+        const activeSlot = getActivePenSlot();
+        const activePen = activeSlot ? activeSlot.tool : null;
+        if (activePen && typeof activePen.__wbCanAcceptCoalesced === 'function' && activePen.__wbCanAcceptCoalesced(evt.pointerId)) {
+          const coalesced = typeof evt.getCoalescedEvents === 'function' ? evt.getCoalescedEvents() : [];
+          let pushedIntermediate = false;
+          if (coalesced.length > 1) {
+            for (let i = 0; i < coalesced.length - 1; i += 1) {
+              const ptr = window.jsdraw.Pointer.ofEvent(coalesced[i], true, editor.viewport, editor.renderingRegion);
+              if (activePen.__wbPushCoalescedPointer(ptr)) {
+                pushedIntermediate = true;
+              }
+            }
+          }
+          const handled = origHandle(kind, evt);
+          if (!handled) {
+            // js-draw 内置 2px 位移截断会吞掉高漫 266Hz 写小字时的细微笔画，这里补回 >= 0.75px 细节并仅重绘一次
+            const finalPtr = window.jsdraw.Pointer.ofEvent(evt, true, editor.viewport, editor.renderingRegion);
+            const pushedFinal = activePen.__wbPushCoalescedPointer(finalPtr);
+            if (pushedIntermediate || pushedFinal) {
+              if (editor.pointers) editor.pointers[evt.pointerId] = finalPtr;
+              if (typeof activePen.previewStroke === 'function') activePen.previewStroke();
+              if (typeof evt.preventDefault === 'function') evt.preventDefault();
+              return true;
+            }
+          }
+          return handled;
+        }
+      }
+
+      return origHandle(kind, evt);
+    };
+  }
+
   function attachWebViewInkBoost(editor) {
     if (typeof state.inkCleanup === 'function') {
       state.inkCleanup();
@@ -2223,12 +2507,22 @@ if (typeof window !== 'undefined' && !window.WhiteboardInkEngine) {
 
     const onPointerMove = (evt) => {
       if (!presenter || evt.pointerType !== 'pen' || evt.buttons === 0) return;
+      if (state.keyHold.shift || state.ruler.visible) return;
+      const slot = getActivePenSlot();
+      if (!slot) return;
+      const { cfg } = slot;
+      if (!cfg || cfg.shape !== 'freehand' || cfg.dashed || cfg.isHighlighter) return;
       try {
         const events = typeof evt.getCoalescedEvents === 'function' ? evt.getCoalescedEvents() : [evt];
         const last = events.length ? events[events.length - 1] : evt;
-        const diameter = Math.max(2, Math.min(12, (evt.pressure || 0.45) * 7));
+        const engine = window.WhiteboardInkEngine;
+        const p = Number.isFinite(last.pressure) ? last.pressure : (evt.pressure || 0.5);
+        const factor = (cfg.pressure && engine && typeof engine.computeStylusWidthFactor === 'function')
+          ? engine.computeStylusWidthFactor(p, { curve: state.pressureCurve, pressureEnabled: true })
+          : 0.5;
+        const diameter = Math.max(1.2, Math.min(28, (cfg.thickness || 3.5) * factor));
         presenter.updateInkTrailStartPoint(last, {
-          color: 'rgba(17, 24, 39, 0.85)',
+          color: hexToCssRgba(cfg.color, cfg.alpha ?? 1),
           diameter,
         });
       } catch (_) {
@@ -2271,10 +2565,24 @@ if (typeof window !== 'undefined' && !window.WhiteboardInkEngine) {
         if (typeof saved.snapAnchors === 'boolean') cfg.snapAnchors = saved.snapAnchors;
         if (typeof saved.pressure === 'boolean') cfg.pressure = saved.pressure;
       }
+      // 一次性低延迟迁移：旧版默认开启弹簧防抖（造成数位板明显跟手滞后），升级后默认切换为直出低延迟，此后仍尊重用户手动开启
+      if (readPref(STORAGE_KEYS.stylusLowLatencyMigrated, '') !== '1') {
+        state.penConfigs.forEach((cfg) => { cfg.stabilization = false; });
+        writePref(STORAGE_KEYS.stylusLowLatencyMigrated, '1');
+        savePenConfigs();
+      }
     } catch (_) {
       /* ignore corrupted pen prefs */
     }
     try {
+      if (readPref(STORAGE_KEYS.stylusLowLatencyMigrated, '') !== '1') {
+        writePref(STORAGE_KEYS.stylusLowLatencyMigrated, '1');
+      }
+      const savedCurve = readPref(STORAGE_KEYS.pressureCurve, 'standard');
+      if (['soft', 'standard', 'firm'].includes(savedCurve)) {
+        state.pressureCurve = savedCurve;
+      }
+      state.velocityPressure = readPref(STORAGE_KEYS.velocityPressure, '0') === '1';
       const rawLaser = readPref(STORAGE_KEYS.laserConfig, '');
       if (rawLaser) {
         const parsedLaser = JSON.parse(rawLaser);
@@ -2470,6 +2778,13 @@ if (typeof window !== 'undefined' && !window.WhiteboardInkEngine) {
     if (typeof tool.setThickness === 'function') tool.setThickness(cfg.thickness);
     if (typeof tool.setPressureSensitivityEnabled === 'function') tool.setPressureSensitivityEnabled(Boolean(cfg.pressure));
     if (typeof tool.setHasStabilization === 'function') tool.setHasStabilization(Boolean(cfg.stabilization));
+    if (cfg.stabilization && typeof tool.getInputMapper === 'function') {
+      const mapper = tool.getInputMapper();
+      const lowLagOpts = window.WhiteboardInkEngine && window.WhiteboardInkEngine.LOW_LAG_STABILIZER_OPTIONS;
+      if (mapper && mapper.options && lowLagOpts) {
+        Object.assign(mapper.options, lowLagOpts);
+      }
+    }
     // 由我们自定义的智能停顿图形引擎接管 Draw & Hold，关闭 js-draw 内置的简易矩形纠偏以免冲突
     if (typeof tool.setStrokeAutocorrectEnabled === 'function') tool.setStrokeAutocorrectEnabled(false);
     const factory = resolveStrokeFactory(cfg.shape, cfg.pressure, cfg);
@@ -2599,6 +2914,22 @@ if (typeof window !== 'undefined' && !window.WhiteboardInkEngine) {
       if (els.popScratchBtn) els.popScratchBtn.setAttribute('aria-pressed', String(Boolean(cfg.scratchErase)));
       if (els.popSnapBtn) els.popSnapBtn.setAttribute('aria-pressed', String(Boolean(cfg.snapAnchors)));
       if (els.popPressureBtn) els.popPressureBtn.setAttribute('aria-pressed', String(Boolean(cfg.pressure)));
+      if (els.popVelocityPressureBtn) {
+        els.popVelocityPressureBtn.hidden = Boolean(cfg.isHighlighter);
+        els.popVelocityPressureBtn.setAttribute('aria-pressed', String(Boolean(state.velocityPressure)));
+      }
+      if (els.popPressureCurveRow) {
+        els.popPressureCurveRow.hidden = Boolean(cfg.isHighlighter || !cfg.pressure);
+      }
+      if (els.popPressureCurve) {
+        els.popPressureCurve.querySelectorAll('button[data-pressure-curve]').forEach((btn) => {
+          btn.classList.toggle('is-active', btn.dataset.pressureCurve === state.pressureCurve);
+        });
+      }
+      if (els.stylusStatusBar) {
+        els.stylusStatusBar.hidden = Boolean(cfg.isHighlighter || !cfg.pressure);
+        if (!els.stylusStatusBar.hidden) updateStylusStatusUi({ force: true });
+      }
       if (els.popHoldDelayRow) els.popHoldDelayRow.hidden = !cfg.autocorrect;
       if (els.popHoldDelay) {
         els.popHoldDelay.querySelectorAll('button[data-hold-ms]').forEach((btn) => {
@@ -3540,6 +3871,127 @@ if (typeof window !== 'undefined' && !window.WhiteboardInkEngine) {
     const origCleanup = tool.postGestureCleanup.bind(tool);
 
     let session = null;
+    let smoothedPressure = null;
+    let lastRawScreenPt = null;
+    let lastRawTime = 0;
+    let velocityEma = 0;
+
+    const resetPressureSmoothing = () => {
+      smoothedPressure = null;
+      lastRawScreenPt = null;
+      lastRawTime = 0;
+      velocityEma = 0;
+    };
+
+    // 覆盖 js-draw 内置 toStrokePoint：消除 0.3 轻压死区，使用针对高漫/Wacom 等 8192 级数位板校准的非线性压感曲线
+    tool.toStrokePoint = function (pointer) {
+      const cfg = state.penConfigs[penIndex];
+      const engine = window.WhiteboardInkEngine;
+      const pressureOn = typeof tool.getPressureSensitivityEnabled === 'function'
+        ? tool.getPressureSensitivityEnabled()
+        : Boolean(cfg?.pressure);
+      const multiplier = typeof tool.getPressureMultiplier === 'function'
+        ? tool.getPressureMultiplier()
+        : ((cfg?.thickness || 3) / Math.max(0.05, tool.editor?.viewport?.getScaleFactor?.() || 1));
+      const color = (tool.style && tool.style.color) || hexToColor4(cfg?.color || '#1c242b', cfg?.alpha ?? 1);
+
+      if (!pressureOn || cfg?.isHighlighter || !engine || typeof engine.computeStylusWidthFactor !== 'function') {
+        return {
+          pos: pointer.canvasPos,
+          width: 0.5 * multiplier,
+          color,
+          time: pointer.timeStamp,
+        };
+      }
+
+      const rawP = Number.isFinite(Number(pointer.pressure)) ? Number(pointer.pressure) : 0.5;
+      const isPen = pointer.device === 0;
+      const curScreen = pointer.screenPos ? { x: pointer.screenPos.x, y: pointer.screenPos.y } : null;
+      const curTime = Number(pointer.timeStamp) || 0;
+      if (curScreen && lastRawScreenPt && curTime > lastRawTime) {
+        const dt = curTime - lastRawTime;
+        if (dt >= 0.5 && dt <= 200) {
+          const speed = engine.dist(lastRawScreenPt, curScreen) / dt;
+          velocityEma = velocityEma > 0 ? (velocityEma * 0.55 + speed * 0.45) : speed;
+        }
+      }
+      if (curScreen) lastRawScreenPt = curScreen;
+      if (curTime > 0) lastRawTime = curTime;
+
+      const tracker = getStylusTelemetry();
+      const telState = tracker ? tracker.getState() : null;
+      const hardwareLive = isPen && (Boolean(telState?.hasRealPressure) || Math.abs(rawP - 0.5) > 0.004);
+
+      let factor;
+      if (hardwareLive) {
+        smoothedPressure = smoothedPressure === null ? rawP : (smoothedPressure * 0.42 + rawP * 0.58);
+        factor = engine.computeStylusWidthFactor(smoothedPressure, {
+          curve: state.pressureCurve,
+          pressureEnabled: true,
+        });
+      } else if (state.velocityPressure) {
+        factor = engine.computeStylusWidthFactor(0.5, {
+          curve: state.pressureCurve,
+          useVelocity: true,
+          velocityPxPerMs: velocityEma,
+          pressureEnabled: true,
+        });
+      } else {
+        factor = 0.5;
+      }
+
+      return {
+        pos: pointer.canvasPos,
+        width: factor * multiplier,
+        color,
+        time: pointer.timeStamp,
+      };
+    };
+
+    const ensureSessionAnchors = () => {
+      if (!session) return [];
+      if (Array.isArray(session.anchors)) return session.anchors;
+      const cfg = state.penConfigs[penIndex];
+      session.anchors = (cfg && cfg.snapAnchors) ? collectCanvasAnchorsInScreenSpace() : [];
+      return session.anchors;
+    };
+
+    tool.__wbCanAcceptCoalesced = (pointerId) => {
+      const cfg = state.penConfigs[penIndex];
+      return Boolean(
+        session
+        && session.pointerId === pointerId
+        && !session.rulerMode
+        && !session.shiftLine
+        && !session.snapped
+        && cfg
+        && cfg.shape === 'freehand'
+        && !cfg.dashed
+        && tool.builder
+        && !(typeof tool.getInputMapper === 'function' && tool.getInputMapper())
+      );
+    };
+
+    tool.__wbPushCoalescedPointer = (pointer) => {
+      if (!tool.builder || !session || !pointer) return false;
+      const engine = window.WhiteboardInkEngine;
+      const pt = { x: pointer.screenPos.x, y: pointer.screenPos.y };
+      const prev = session.lastCoalescedScreenPt || session.lastScreenPt;
+      if (prev && engine && engine.dist(prev, pt) < 0.75) return false;
+      session.lastCoalescedScreenPt = pt;
+      session.lastScreenPt = pt;
+      const rawPrev = session.rawScreenPts[session.rawScreenPts.length - 1];
+      if (!rawPrev || (engine && engine.dist(rawPrev, pt) >= 2.2)) {
+        session.rawScreenPts.push(pt);
+        if (session.rawScreenPts.length > 600 && engine) {
+          session.rawScreenPts = engine.resamplePolyline(session.rawScreenPts, 4);
+        }
+      }
+      const strokePt = tool.toStrokePoint(pointer);
+      tool.builder.addPoint(strokePt);
+      tool.lastPoint = strokePt;
+      return true;
+    };
 
     const clearSessionTimers = () => {
       if (session && session.holdTimer) {
@@ -3590,15 +4042,18 @@ if (typeof window !== 'undefined' && !window.WhiteboardInkEngine) {
       recognized.dashed = Boolean(cfg.dashed);
 
       // 直线/箭头起止端点磁吸
-      if (cfg.snapAnchors && (recognized.kind === 'line' || recognized.kind === 'arrow') && session.anchors.length) {
-        const sSnap = engine.findNearestAnchor(recognized.start, session.anchors, 14);
-        const eSnap = engine.findNearestAnchor(recognized.end, session.anchors, 14);
-        if (sSnap) recognized.start = { x: sSnap.x, y: sSnap.y };
-        if (eSnap) {
-          recognized.end = { x: eSnap.x, y: eSnap.y };
-          showActiveSnapRing(eSnap);
+      if (cfg.snapAnchors && (recognized.kind === 'line' || recognized.kind === 'arrow')) {
+        const anchors = ensureSessionAnchors();
+        if (anchors.length) {
+          const sSnap = engine.findNearestAnchor(recognized.start, anchors, 14);
+          const eSnap = engine.findNearestAnchor(recognized.end, anchors, 14);
+          if (sSnap) recognized.start = { x: sSnap.x, y: sSnap.y };
+          if (eSnap) {
+            recognized.end = { x: eSnap.x, y: eSnap.y };
+            showActiveSnapRing(eSnap);
+          }
+          engine.recomputeAnchors(recognized);
         }
-        engine.recomputeAnchors(recognized);
       }
 
       const stroke = buildStrokeForScreenShape(recognized, cfg, session.color, session.widthCanvas, vp);
@@ -3674,16 +4129,20 @@ if (typeof window !== 'undefined' && !window.WhiteboardInkEngine) {
         }
       }
 
-      const accepted = origDown(evt);
+      const accepted = (() => {
+        resetPressureSmoothing();
+        return origDown(evt);
+      })();
       if (!accepted || !cur || !vp || !jd) return accepted;
 
       const scale = Math.max(0.05, vp.getScaleFactor ? vp.getScaleFactor() : 1);
       const startScreen = rulerSnap
         ? { x: rulerSnap.x, y: rulerSnap.y }
         : { x: cur.screenPos.x, y: cur.screenPos.y };
-      const anchors = (cfg && cfg.snapAnchors) ? collectCanvasAnchorsInScreenSpace() : [];
+      const needEagerAnchors = Boolean(cfg && cfg.snapAnchors && (state.keyHold.shift || cfg.shape === 'line' || cfg.shape === 'arrow'));
+      const anchors = needEagerAnchors ? collectCanvasAnchorsInScreenSpace() : null;
       let snappedStart = startScreen;
-      if (cfg && cfg.snapAnchors && (state.keyHold.shift || cfg.shape === 'line' || cfg.shape === 'arrow') && anchors.length) {
+      if (needEagerAnchors && anchors && anchors.length) {
         const hit = engine?.findNearestAnchor(startScreen, anchors, 14);
         if (hit) {
           snappedStart = { x: hit.x, y: hit.y };
@@ -3696,6 +4155,7 @@ if (typeof window !== 'undefined' && !window.WhiteboardInkEngine) {
         startedAt: Date.now(),
         startScreenPt: snappedStart,
         lastScreenPt: snappedStart,
+        lastCoalescedScreenPt: snappedStart,
         rawScreenPts: [snappedStart],
         holdOrigin: snappedStart,
         holdTimer: null,
@@ -3756,9 +4216,12 @@ if (typeof window !== 'undefined' && !window.WhiteboardInkEngine) {
       if (session.shiftLine) {
         let targetPt = pt;
         let snapHit = null;
-        if (cfg?.snapAnchors && session.anchors.length) {
-          snapHit = engine.findNearestAnchor(pt, session.anchors, 14);
-          if (snapHit) targetPt = { x: snapHit.x, y: snapHit.y };
+        if (cfg?.snapAnchors) {
+          const anchors = ensureSessionAnchors();
+          if (anchors.length) {
+            snapHit = engine.findNearestAnchor(pt, anchors, 14);
+            if (snapHit) targetPt = { x: snapHit.x, y: snapHit.y };
+          }
         }
         const snapped = snapHit
           ? { start: session.startScreenPt, end: targetPt }
@@ -3786,9 +4249,12 @@ if (typeof window !== 'undefined' && !window.WhiteboardInkEngine) {
       if (session.snapped && session.baseShape) {
         let dragPt = pt;
         let snapHit = null;
-        if (cfg?.snapAnchors && (session.baseShape.kind === 'line' || session.baseShape.kind === 'arrow') && session.anchors.length) {
-          snapHit = engine.findNearestAnchor(pt, session.anchors, 14);
-          if (snapHit) dragPt = { x: snapHit.x, y: snapHit.y };
+        if (cfg?.snapAnchors && (session.baseShape.kind === 'line' || session.baseShape.kind === 'arrow')) {
+          const anchors = ensureSessionAnchors();
+          if (anchors.length) {
+            snapHit = engine.findNearestAnchor(pt, anchors, 14);
+            if (snapHit) dragPt = { x: snapHit.x, y: snapHit.y };
+          }
         }
         showActiveSnapRing(snapHit);
         const adjusted = engine.adjustShapeWithPointer(
@@ -3937,6 +4403,7 @@ if (typeof window !== 'undefined' && !window.WhiteboardInkEngine) {
 
     tool.postGestureCleanup = function () {
       clearSessionTimers();
+      resetPressureSmoothing();
       session = null;
       return origCleanup();
     };
@@ -5030,6 +5497,7 @@ if (typeof window !== 'undefined' && !window.WhiteboardInkEngine) {
     state.editor = editor;
     selectTool(state.activeTool || 'pen-0');
     applyPalmRejection(state.palmReject);
+    attachCoalescedPenPipeline(editor);
     attachWebViewInkBoost(editor);
     syncUndoRedoButtons();
     resizeLaserCanvas();
@@ -7487,6 +7955,20 @@ if (typeof window !== 'undefined' && !window.WhiteboardInkEngine) {
   async function getEmbeddedKatexCss() {
     if (state.embeddedKatexCssPromise) return state.embeddedKatexCssPromise;
     state.embeddedKatexCssPromise = (async () => {
+      const CACHE_NAME = 'tiyouju-wb-katex-css-v1';
+      const CACHE_KEY = '/__wb_cache__/embedded-katex.css';
+      try {
+        if (typeof caches !== 'undefined' && typeof caches.open === 'function') {
+          const cache = await caches.open(CACHE_NAME);
+          const cached = await cache.match(CACHE_KEY);
+          if (cached) {
+            const txt = await cached.text();
+            if (txt && txt.length > 200) return txt;
+          }
+        }
+      } catch (_) {
+        /* ignore Cache API unavailable */
+      }
       try {
         const resp = await fetch('/vendor/katex/katex.min.css');
         if (!resp.ok) return '';
@@ -7508,12 +7990,21 @@ if (typeof window !== 'undefined' && !window.WhiteboardInkEngine) {
           }),
         );
         // 内联 woff2 字体，并清理未内联的 woff/ttf 相对路径，防止 SVG foreignObject 产生外部资源拦截
-        return rawCss
+        const compiled = rawCss
           .replace(/url\(([^)]+)\)\s*format\(["']?(?:woff|truetype)["']?\)\s*,?\s*/gi, '')
           .replace(/url\(([^)]+)\)/g, (full, inner) => {
             const key = inner.replace(/['"]/g, '').trim();
             return fontDataMap[key] ? `url("${fontDataMap[key]}")` : full;
           });
+        try {
+          if (compiled && typeof caches !== 'undefined' && typeof caches.open === 'function' && typeof Response !== 'undefined') {
+            const cache = await caches.open(CACHE_NAME);
+            void cache.put(CACHE_KEY, new Response(compiled, { headers: { 'Content-Type': 'text/css; charset=utf-8' } })).catch(() => {});
+          }
+        } catch (_) {
+          /* ignore cache write failure */
+        }
+        return compiled;
       } catch (_) {
         return '';
       }
@@ -7888,24 +8379,27 @@ if (typeof window !== 'undefined' && !window.WhiteboardInkEngine) {
 
   async function renderQuestionCardImage(question, maxCssWidth = 680) {
     const mediaList = extractVisibleQuestionMedia(question).slice(0, 3);
-    const [katexCss, embeddedMedia] = await Promise.all([
-      getEmbeddedKatexCss(),
-      Promise.all(mediaList.map(async (m) => ({
+    const embeddedMedia = await Promise.all(
+      mediaList.map(async (m) => ({
         ...m,
         dataUrl: await fetchAsDataUrl(m.url),
-      }))),
-    ]);
+      })),
+    );
     const validMedia = embeddedMedia.filter((m) => Boolean(m.dataUrl));
     const { host, card } = buildQuestionCardDomTree(question, maxCssWidth, validMedia);
     document.body.appendChild(host);
 
     try {
-      // 等待内嵌图片尺寸稳定后再读取精确高度
-      await Promise.all(
-        [...card.querySelectorAll('img')].map((imgEl) => (
-          imgEl.complete ? Promise.resolve() : new Promise((res) => { imgEl.onload = res; imgEl.onerror = res; })
-        )),
-      );
+      const hasMath = Boolean(card.querySelector('.katex'));
+      const [katexCss] = await Promise.all([
+        hasMath ? getEmbeddedKatexCss() : Promise.resolve(''),
+        // 等待内嵌图片尺寸稳定后再读取精确高度
+        Promise.all(
+          [...card.querySelectorAll('img')].map((imgEl) => (
+            imgEl.complete ? Promise.resolve() : new Promise((res) => { imgEl.onload = res; imgEl.onerror = res; })
+          )),
+        ),
+      ]);
       const cardW = maxCssWidth;
       const cardH = Math.max(84, Math.ceil(card.getBoundingClientRect().height));
       const regions = extractCardRegionsFromDom(card, cardW, cardH);
@@ -8190,8 +8684,14 @@ if (typeof window !== 'undefined' && !window.WhiteboardInkEngine) {
           state.suppressCommandEvents = false;
         }
         if (els.stampQuestionBtn) els.stampQuestionBtn.textContent = '再贴一份';
-        // 静默持久化初始题卡布局并记为已放置，保持「无未保存红点」与「0 笔书写计数」
-        void saveCurrentBoard({ silent: true, markQuestionPlaced: true });
+        // 延迟 500ms 静默落盘初始题卡，避免刚打开/重开白板瞬间做 2x PNG 合成阻塞主线程导致卡顿
+        clearTimeout(state.autoPlaceSaveTimer);
+        const expectedBoardId = state.board?.id || '';
+        state.autoPlaceSaveTimer = setTimeout(() => {
+          state.autoPlaceSaveTimer = null;
+          if (!state.board || state.board.id !== expectedBoardId || state.autoPlaceToken !== token) return;
+          void saveCurrentBoard({ silent: true, markQuestionPlaced: true });
+        }, 500);
       } else {
         state.editor.dispatch(addCmd);
         if (els.stampQuestionBtn) els.stampQuestionBtn.textContent = '再贴一份';
@@ -8217,6 +8717,8 @@ if (typeof window !== 'undefined' && !window.WhiteboardInkEngine) {
     if (!state.board || !state.editor) return false;
     if (state.saving) return false;
     clearTimeout(state.saveTimer);
+    clearTimeout(state.autoPlaceSaveTimer);
+    state.autoPlaceSaveTimer = null;
     state.saving = true;
     setSaveBadge('正在保存…', 'dirty');
     try {
@@ -8367,20 +8869,29 @@ if (typeof window !== 'undefined' && !window.WhiteboardInkEngine) {
   }
 
   async function loadBoardById(boardId) {
+    const loadToken = (state.boardLoadToken += 1);
+    clearTimeout(state.autoPlaceSaveTimer);
+    state.autoPlaceSaveTimer = null;
     if (state.board?.id && state.board.id !== boardId) {
       triggerSilentDream('switch_board', state.board.id);
     }
     if (state.dirty) await saveCurrentBoard({ silent: true });
+    if (loadToken !== state.boardLoadToken) return;
     setSaveBadge('正在载入…');
     const data = await apiJson(`/api/whiteboards/${encodeURIComponent(boardId)}`);
+    if (loadToken !== state.boardLoadToken) return;
     await hydrateBoard(data.board);
   }
 
   async function openOrCreateForQuestion(publicationId, { forceNew = false } = {}) {
+    const loadToken = (state.boardLoadToken += 1);
+    clearTimeout(state.autoPlaceSaveTimer);
+    state.autoPlaceSaveTimer = null;
     if (state.board?.id) {
       triggerSilentDream('switch_board', state.board.id);
     }
     if (state.dirty) await saveCurrentBoard({ silent: true });
+    if (loadToken !== state.boardLoadToken) return;
     setSaveBadge('正在打开…');
     const data = await apiJson('/api/whiteboards', {
       method: 'POST',
@@ -8390,6 +8901,7 @@ if (typeof window !== 'undefined' && !window.WhiteboardInkEngine) {
         paper_style: readPref(STORAGE_KEYS.paperStyle, 'blank'),
       }),
     });
+    if (loadToken !== state.boardLoadToken) return;
     await hydrateBoard(data.board);
   }
 
@@ -8473,7 +8985,7 @@ if (typeof window !== 'undefined' && !window.WhiteboardInkEngine) {
     if (!state.companionApi?.api_ready || state.companionApi?.dual_mode === 'fast_only') return;
 
     const targetBoardId = boardData.id;
-    // 2.5s 停留防抖：快速切题时不白耗慢脑额度；停下来审题时慢脑静默在后台做透存黑板，绝不主动开口
+    // 600ms 轻防抖：快速连翻多题时不浪费慢脑额度，停下看题的瞬间潜意识慢脑立刻启动后台推演与验算答案
     state.prethinkTimer = setTimeout(() => {
       state.prethinkTimer = null;
       if (!state.board || state.board.id !== targetBoardId) return;
@@ -8498,11 +9010,13 @@ if (typeof window !== 'undefined' && !window.WhiteboardInkEngine) {
         .catch(() => {
           if (state.prethinkAbortController === controller) state.prethinkAbortController = null;
         });
-    }, 2500);
+    }, 600);
   }
 
   async function hydrateBoard(boardData) {
     state.autoPlaceToken += 1;
+    clearTimeout(state.autoPlaceSaveTimer);
+    state.autoPlaceSaveTimer = null;
     cancelPendingPrethink();
     cancelPendingGreeting();
     abortPendingDeepThink({ removeStallTip: false, silent: true });
@@ -8582,7 +9096,17 @@ if (typeof window !== 'undefined' && !window.WhiteboardInkEngine) {
     }) || null;
     if (existingCard) {
       state.questionCardElement = existingCard;
-      void ensureQuestionCardRegions();
+      const regionBoardId = boardData.id;
+      const scheduleRegions = () => {
+        if (state.board && state.board.id === regionBoardId) {
+          void ensureQuestionCardRegions();
+        }
+      };
+      if (typeof window.requestIdleCallback === 'function') {
+        window.requestIdleCallback(scheduleRegions, { timeout: 600 });
+      } else {
+        setTimeout(scheduleRegions, 300);
+      }
     }
     syncStrokeTimeline({
       now: Date.now(),
@@ -9504,6 +10028,10 @@ if (typeof window !== 'undefined' && !window.WhiteboardInkEngine) {
       }
       const data = await apiJson('/api/whiteboards/companion/status');
       applyCompanionStatusUI(data);
+      if (state.board && state.companionPluginActive) {
+        scheduleSilentPrethink(state.board);
+        scheduleBoardGreeting(state.board);
+      }
     } catch (_) {
       applyCompanionPluginAvailability(false);
     }
@@ -11374,6 +11902,24 @@ if (typeof window !== 'undefined' && !window.WhiteboardInkEngine) {
       applyPenConfig(idx, { persist: true });
       syncPopoverContents(state.openPopoverTool);
     });
+    if (els.popVelocityPressureBtn) {
+      els.popVelocityPressureBtn.addEventListener('click', () => {
+        state.velocityPressure = !state.velocityPressure;
+        writePref(STORAGE_KEYS.velocityPressure, state.velocityPressure ? '1' : '0');
+        if (state.openPopoverTool) syncPopoverContents(state.openPopoverTool);
+      });
+    }
+    if (els.popPressureCurve) {
+      els.popPressureCurve.addEventListener('click', (evt) => {
+        const btn = evt.target.closest('button[data-pressure-curve]');
+        if (!btn) return;
+        const curve = btn.dataset.pressureCurve;
+        if (!['soft', 'standard', 'firm'].includes(curve)) return;
+        state.pressureCurve = curve;
+        writePref(STORAGE_KEYS.pressureCurve, curve);
+        if (state.openPopoverTool) syncPopoverContents(state.openPopoverTool);
+      });
+    }
     if (els.popHoldDelay) {
       els.popHoldDelay.addEventListener('click', (evt) => {
         const btn = evt.target.closest('button[data-hold-ms]');
@@ -12260,19 +12806,28 @@ if (typeof window !== 'undefined' && !window.WhiteboardInkEngine) {
         }
       }
       const isPrevQuestionKey =
-        ((evt.ctrlKey || evt.metaKey) && !evt.altKey && !evt.shiftKey && evt.key === 'PageUp') ||
+        ((evt.ctrlKey || evt.metaKey) && !evt.altKey && !evt.shiftKey && (evt.key === 'PageUp' || evt.key === 'ArrowLeft' || evt.key === ',')) ||
+        (!evt.ctrlKey && !evt.metaKey && evt.altKey && !evt.shiftKey && (evt.key === 'ArrowLeft' || evt.key === 'ArrowUp')) ||
         ((evt.ctrlKey || evt.metaKey) && evt.altKey && !evt.shiftKey && evt.key === 'ArrowUp');
       const isNextQuestionKey =
-        ((evt.ctrlKey || evt.metaKey) && !evt.altKey && !evt.shiftKey && evt.key === 'PageDown') ||
+        ((evt.ctrlKey || evt.metaKey) && !evt.altKey && !evt.shiftKey && (evt.key === 'PageDown' || evt.key === 'ArrowRight' || evt.key === '.')) ||
+        (!evt.ctrlKey && !evt.metaKey && evt.altKey && !evt.shiftKey && (evt.key === 'ArrowRight' || evt.key === 'ArrowDown')) ||
         ((evt.ctrlKey || evt.metaKey) && evt.altKey && !evt.shiftKey && evt.key === 'ArrowDown');
-      if (isPrevQuestionKey && state.questionIndex > 0) {
+      if (state.questionQueue.length > 1 && (isPrevQuestionKey || isNextQuestionKey)) {
         consume();
-        state.questionIndex -= 1;
-        void openOrCreateForQuestion(state.questionQueue[state.questionIndex]);
-      } else if (isNextQuestionKey && state.questionIndex < state.questionQueue.length - 1) {
-        consume();
-        state.questionIndex += 1;
-        void openOrCreateForQuestion(state.questionQueue[state.questionIndex]);
+        if (isPrevQuestionKey) {
+          if (state.questionIndex > 0) {
+            state.questionIndex -= 1;
+            void openOrCreateForQuestion(state.questionQueue[state.questionIndex]);
+          } else {
+            showToast('已经是本组第 1 题', 'info', 1400);
+          }
+        } else if (state.questionIndex < state.questionQueue.length - 1) {
+          state.questionIndex += 1;
+          void openOrCreateForQuestion(state.questionQueue[state.questionIndex]);
+        } else {
+          showToast('已经是本组最后 1 题', 'info', 1400);
+        }
       }
     }, true);
 
@@ -12330,6 +12885,12 @@ if (typeof window !== 'undefined' && !window.WhiteboardInkEngine) {
     els.popScratchBtn = $('wbPopScratchBtn');
     els.popSnapBtn = $('wbPopSnapBtn');
     els.popPressureBtn = $('wbPopPressureBtn');
+    els.popVelocityPressureBtn = $('wbPopVelocityPressureBtn');
+    els.popPressureCurveRow = $('wbPopPressureCurveRow');
+    els.popPressureCurve = $('wbPopPressureCurve');
+    els.stylusStatusBar = $('wbStylusStatusBar');
+    els.stylusStatusText = $('wbStylusStatusText');
+    els.stylusMeterFill = $('wbStylusMeterFill');
     els.popHoldDelayRow = $('wbPopHoldDelayRow');
     els.popHoldDelay = $('wbPopHoldDelay');
     els.popLaser = $('wbPopLaser');
@@ -12507,18 +13068,37 @@ if (typeof window !== 'undefined' && !window.WhiteboardInkEngine) {
     setupQuestionMarkGestureTracker();
     bindEvents();
     startCompanionTicker();
-    await refreshCompanionApiStatus();
+    // 伴学插件状态检测与画布首屏载入并行执行，避免进入/重开白板时被伴学健康探测串联阻塞卡顿
+    void refreshCompanionApiStatus();
 
     const params = new URLSearchParams(window.location.search);
     const boardId = (params.get('board') || '').trim();
     const qidsRaw = (params.get('qids') || '').trim();
     const qid = (params.get('qid') || '').trim();
+    const qqueueMode = (params.get('qqueue') || '').trim();
     const forceNew = params.get('new') === '1';
 
-    if (qidsRaw) {
-      state.questionQueue = qidsRaw.split(',').map((s) => s.trim()).filter(Boolean);
-    } else if (qid) {
-      state.questionQueue = [qid];
+    if (qqueueMode === 'session') {
+      try {
+        const rawQueue = sessionStorage.getItem('tiyouju_wb_pending_queue_v1') || '';
+        const parsedQueue = rawQueue ? JSON.parse(rawQueue) : [];
+        if (Array.isArray(parsedQueue) && parsedQueue.length > 0) {
+          state.questionQueue = parsedQueue.map((s) => String(s || '').trim()).filter(Boolean);
+        }
+      } catch (_) {
+        /* ignore corrupted session queue */
+      }
+    }
+    if (state.questionQueue.length === 0) {
+      if (qidsRaw) {
+        state.questionQueue = qidsRaw.split(',').map((s) => s.trim()).filter(Boolean);
+      } else if (qid) {
+        state.questionQueue = [qid];
+      }
+    }
+    if (qid && state.questionQueue.length > 0) {
+      const idx = state.questionQueue.indexOf(qid);
+      if (idx >= 0) state.questionIndex = idx;
     }
 
     try {

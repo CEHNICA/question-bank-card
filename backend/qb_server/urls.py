@@ -441,6 +441,8 @@ urlpatterns = [
     path("api/plugins/<str:plugin_id>/toggle", plugin_views.plugin_toggle_view),
     path("api/plugins/<str:plugin_id>/install", plugin_views.plugin_install_view),
     path("api/plugins/<str:plugin_id>/install-archive", plugin_views.plugin_install_archive_view),
+    path("api/plugins/<str:plugin_id>/check-update", plugin_views.plugin_check_update_view),
+    path("api/plugins/<str:plugin_id>/update", plugin_views.plugin_update_view),
     path("api/plugins/<str:plugin_id>/uninstall", plugin_views.plugin_uninstall_view),
     path("api/plugins/<str:plugin_id>/dismiss-prompt", plugin_views.plugin_dismiss_prompt_view),
 ]

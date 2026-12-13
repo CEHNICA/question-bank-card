@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import hashlib
 import io
 import json
 import tempfile
@@ -215,3 +216,111 @@ class PluginSystemTests(TestCase):
             for item in body["engines"]:
                 self.assertNotIn("api_key", item)
                 self.assertNotIn("api_keys", item)
+
+    def test_online_check_update_and_in_place_upgrade_preserves_user_data(self) -> None:
+        with override_settings(DATA_ROOT=self.data_root, PLUGINS_ROOT=self.plugins_root):
+            # 1) Install v3.5.0 via archive first
+            old_zip = _make_zip_bytes(
+                {
+                    "tiyouju-companion/tiyouju-companion.exe": b"stub-v350",
+                    "tiyouju-companion/manifest.json": json.dumps({"version": "3.5.0"}).encode("utf-8"),
+                }
+            )
+            with mock.patch.object(plugins, "ensure_companion_running", return_value=True):
+                resp_init = self.client.post(
+                    f"/api/plugins/{plugins.PLUGIN_COMPANION}/install-archive",
+                    data={"archive": SimpleUploadedFile("v350.tugplugin", old_zip, content_type="application/zip")},
+                    **self._headers(),
+                )
+            self.assertEqual(resp_init.status_code, 200)
+            self.assertEqual(resp_init.json()["plugin"]["version"], "3.5.0")
+
+            # Seed user companion data that must survive online upgrade untouched
+            mem_file = self.data_root / "plugins" / plugins.PLUGIN_COMPANION / "data" / "companion-memory.json"
+            mem_file.parent.mkdir(parents=True, exist_ok=True)
+            mem_file.write_text('{"items":["user-precious-memory"]}', encoding="utf-8")
+
+            # 2) Build v3.5.1 archive & mock online catalog pointing to it
+            new_zip = _make_zip_bytes(
+                {
+                    "tiyouju-companion/tiyouju-companion.exe": b"stub-v351-upgraded",
+                    "tiyouju-companion/manifest.json": json.dumps({"version": "3.5.1"}).encode("utf-8"),
+                }
+            )
+            new_sha = hashlib.sha256(new_zip).hexdigest()
+            catalog_payload = {
+                "plugins": [
+                    {
+                        "id": plugins.PLUGIN_COMPANION,
+                        "version": "3.5.1",
+                        "download_url": "https://downloads.tiyouju.com/plugins/tiyouju-companion-3.5.1.tugplugin",
+                        "sha256": new_sha,
+                    }
+                ]
+            }
+
+            with mock.patch.object(plugins, "_fetch_online_plugin_catalog", return_value=catalog_payload):
+                chk_resp = self.client.get(f"/api/plugins/{plugins.PLUGIN_COMPANION}/check-update")
+            self.assertEqual(chk_resp.status_code, 200)
+            chk_body = chk_resp.json()
+            self.assertTrue(chk_body["ok"])
+            self.assertTrue(chk_body["has_update"])
+            self.assertEqual(chk_body["current_version"], "3.5.0")
+            self.assertEqual(chk_body["latest_version"], "3.5.1")
+
+            # Builtin plugin check-update returns has_update=False cleanly
+            builtin_chk = self.client.get(f"/api/plugins/{plugins.PLUGIN_WHITEBOARD}/check-update")
+            self.assertEqual(builtin_chk.status_code, 200)
+            self.assertFalse(builtin_chk.json()["has_update"])
+
+            # 3) Tampered SHA-256 download must be rejected without clobbering existing v3.5.0 runtime
+            tampered_catalog = {
+                "plugins": [
+                    {
+                        "id": plugins.PLUGIN_COMPANION,
+                        "version": "3.5.1",
+                        "download_url": "https://downloads.tiyouju.com/plugins/tiyouju-companion-3.5.1.tugplugin",
+                        "sha256": "0" * 64,
+                    }
+                ]
+            }
+            fake_resp = mock.MagicMock()
+            fake_resp.__enter__.return_value = fake_resp
+            fake_resp.read.return_value = new_zip
+            with (
+                mock.patch.object(plugins, "_fetch_online_plugin_catalog", return_value=tampered_catalog),
+                mock.patch.object(plugins.urllib.request, "urlopen", return_value=fake_resp),
+            ):
+                bad_upd = self.client.post(f"/api/plugins/{plugins.PLUGIN_COMPANION}/update", **self._headers())
+            self.assertEqual(bad_upd.status_code, 502)
+            self.assertEqual(
+                (self.plugins_root / plugins.PLUGIN_COMPANION / "runtime" / "tiyouju-companion.exe").read_bytes(),
+                b"stub-v350",
+            )
+
+            # 4) Valid online upgrade swaps runtime atomically, bumps version to 3.5.1, preserves user data
+            with (
+                mock.patch.object(plugins, "_fetch_online_plugin_catalog", return_value=catalog_payload),
+                mock.patch.object(plugins.urllib.request, "urlopen", return_value=fake_resp),
+                mock.patch.object(plugins, "ensure_companion_running", return_value=True),
+            ):
+                ok_upd = self.client.post(f"/api/plugins/{plugins.PLUGIN_COMPANION}/update", **self._headers())
+            self.assertEqual(ok_upd.status_code, 200)
+            upd_body = ok_upd.json()
+            self.assertTrue(upd_body["ok"])
+            self.assertTrue(upd_body["updated"])
+            self.assertEqual(upd_body["previous_version"], "3.5.0")
+            self.assertEqual(upd_body["version"], "3.5.1")
+            self.assertEqual(upd_body["plugin"]["version"], "3.5.1")
+            self.assertTrue(upd_body["data_preserved"])
+            self.assertEqual(
+                (self.plugins_root / plugins.PLUGIN_COMPANION / "runtime" / "tiyouju-companion.exe").read_bytes(),
+                b"stub-v351-upgraded",
+            )
+            self.assertEqual(mem_file.read_text(encoding="utf-8"), '{"items":["user-precious-memory"]}')
+
+            # 5) Re-checking update after upgrade reports up to date
+            with mock.patch.object(plugins, "_fetch_online_plugin_catalog", return_value=catalog_payload):
+                after_chk = self.client.get(f"/api/plugins/{plugins.PLUGIN_COMPANION}/check-update")
+            self.assertEqual(after_chk.status_code, 200)
+            self.assertFalse(after_chk.json()["has_update"])

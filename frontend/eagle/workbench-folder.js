@@ -60,6 +60,7 @@
       const svgBase = '<svg width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">';
       const svgMap = {
         basket: svgBase + '<path d="M2.5 6.5h11l-1 6.5h-9l-1-6.5zM5.5 6.5L7 3M10.5 6.5L9 3"/></svg>',
+        whiteboard: svgBase + '<rect x="2" y="2.5" width="12" height="9" rx="1.4"/><path d="M5 13.5h6M8 11.5v2M5.2 8.2c1.2-2.2 2.4-2.2 3.3 0s1.7 1.4 2.5-1.5"/></svg>',
         onenote: svgBase + '<path d="M3.5 2.5h9a1 1 0 0 1 1 1v9a1 1 0 0 1-1 1h-9v-11zM6 5.5v5l4-5v5M2 5.5h1.5M2 8h1.5M2 10.5h1.5"/></svg>',
         rename: svgBase + '<path d="M11.5 2.5l2 2L5 13H3v-2l8.5-8.5zM9.5 4.5l2 2"/></svg>',
         eye: svgBase + '<path d="M1.5 8s2.5-4 6.5-4 6.5 4 6.5 4-2.5 4-6.5 4-6.5-4-6.5-4z"/><circle cx="8" cy="8" r="1.8"/></svg>',

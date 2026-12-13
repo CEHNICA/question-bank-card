@@ -108,6 +108,30 @@ def plugin_uninstall_view(request: HttpRequest, plugin_id: str) -> HttpResponse:
         return JsonResponse({"ok": False, "error": str(exc)}, status=exc.status)
 
 
+def plugin_check_update_view(request: HttpRequest, plugin_id: str) -> HttpResponse:
+    if request.method != "GET":
+        return HttpResponseNotAllowed(["GET"])
+    try:
+        result = plugins.check_plugin_update(plugin_id)
+        return JsonResponse(result)
+    except plugins.PluginError as exc:
+        return JsonResponse({"ok": False, "error": str(exc)}, status=exc.status)
+
+
+@csrf_exempt
+def plugin_update_view(request: HttpRequest, plugin_id: str) -> HttpResponse:
+    if request.method != "POST":
+        return HttpResponseNotAllowed(["POST"])
+    rejected = views._guard(request, json_body=False)
+    if rejected:
+        return rejected
+    try:
+        result = plugins.update_plugin(plugin_id)
+        return JsonResponse(result)
+    except plugins.PluginError as exc:
+        return JsonResponse({"ok": False, "error": str(exc)}, status=exc.status)
+
+
 @csrf_exempt
 def plugin_dismiss_prompt_view(request: HttpRequest, plugin_id: str) -> HttpResponse:
     if request.method != "POST":

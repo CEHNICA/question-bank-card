@@ -14,13 +14,13 @@
   <script defer src="/vendor/js-draw/js-draw.bundle.js"></script>
   <link rel="stylesheet" href="/tug-theme.css">
   <link rel="stylesheet" href="/api-redesign.css?v=8">
-  <link rel="stylesheet" href="/static/plugins.css?v=2">
-  <link rel="stylesheet" href="/whiteboard.css?v=4">
+  <link rel="stylesheet" href="/static/plugins.css?v=3">
+  <link rel="stylesheet" href="/whiteboard.css?v=5">
   <script defer src="/static/companion-plugin-settings.js?v=2"></script>
-  <script defer src="/static/plugins.js"></script>
+  <script defer src="/static/plugins.js?v=2"></script>
   <script defer src="/whiteboard-companion.js?v=4"></script>
   <script defer src="/whiteboard-stickers.js"></script>
-  <script defer src="/whiteboard.js?v=7"></script>
+  <script defer src="/whiteboard.js?v=8"></script>
 </head>
 <body>
   <div class="wb-app">
@@ -114,11 +114,11 @@
             </button>
             <div id="wbQuestionNav" class="wb-nav-pill" hidden>
               <span class="wb-divider" aria-hidden="true"></span>
-              <button id="wbPrevQuestionBtn" type="button" class="wb-icon-btn is-xs" data-tip="上一题 · Ctrl+PgUp" aria-label="上一题">
+              <button id="wbPrevQuestionBtn" type="button" class="wb-icon-btn is-xs" data-tip="上一题 · Ctrl+← / Alt+← / Ctrl+PgUp" aria-label="上一题">
                 <svg viewBox="0 0 16 16" width="13" height="13" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M10 3.5 5.5 8l4.5 4.5"/></svg>
               </button>
               <span id="wbQuestionCounter" class="wb-nav-counter">1/1</span>
-              <button id="wbNextQuestionBtn" type="button" class="wb-icon-btn is-xs" data-tip="下一题 · Ctrl+PgDn" aria-label="下一题">
+              <button id="wbNextQuestionBtn" type="button" class="wb-icon-btn is-xs" data-tip="下一题 · Ctrl+→ / Alt+→ / Ctrl+PgDn" aria-label="下一题">
                 <svg viewBox="0 0 16 16" width="13" height="13" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m6 3.5 4.5 4.5L6 12.5"/></svg>
               </button>
             </div>
@@ -363,8 +363,29 @@
                   <button id="wbPopAutoShapeBtn" type="button" class="wb-pill-toggle" aria-pressed="true" data-tip="画完停顿自动规整直线、圆/椭圆、三角形、四边形等，不抬笔可微调">停顿规整</button>
                   <button id="wbPopScratchBtn" type="button" class="wb-pill-toggle" aria-pressed="true" data-tip="像 OneNote 一样来回乱划涂抹即可擦除笔迹（Ctrl+Z 可撤）">划拉擦除</button>
                   <button id="wbPopSnapBtn" type="button" class="wb-pill-toggle" aria-pressed="true" data-tip="画线时靠近已有顶点、端点或圆心自动磁吸">端点磁吸</button>
-                  <button id="wbPopStabBtn" type="button" class="wb-pill-toggle" aria-pressed="true" data-tip="平滑手抖轨迹">防抖</button>
-                  <button id="wbPopPressureBtn" type="button" class="wb-pill-toggle" aria-pressed="true" data-tip="随笔压变化粗细">笔压</button>
+                  <button id="wbPopStabBtn" type="button" class="wb-pill-toggle" aria-pressed="false" data-tip="低延迟平滑防抖（数位板默认关闭以保持最快跟手）">防抖</button>
+                  <button id="wbPopPressureBtn" type="button" class="wb-pill-toggle" aria-pressed="true" data-tip="随数位笔压感变化粗细（已针对高漫/Wacom 等 8192 级压感校准）">笔压</button>
+                  <button id="wbPopVelocityPressureBtn" type="button" class="wb-pill-toggle" aria-pressed="false" data-tip="无硬件压感时按行笔快慢模拟笔锋（收到真压感时自动让位）">笔速模拟</button>
+                </div>
+                <div id="wbPopPressureCurveRow" class="wb-pop-section" style="margin-top:4px">
+                  <div class="wb-pop-label-row">
+                    <span class="wb-pop-label">压感手感</span>
+                    <span class="wb-pop-kbd-hint">数位板曲线</span>
+                  </div>
+                  <div id="wbPopPressureCurve" class="wb-segmented is-full" role="group" aria-label="数位笔压感手感">
+                    <button type="button" data-pressure-curve="soft">轻柔</button>
+                    <button type="button" data-pressure-curve="standard" class="is-active">标准</button>
+                    <button type="button" data-pressure-curve="firm">锋利</button>
+                  </div>
+                </div>
+                <div id="wbStylusStatusBar" class="wb-stylus-status" aria-live="polite">
+                  <div class="wb-stylus-status-row">
+                    <span class="wb-stylus-dot" aria-hidden="true"></span>
+                    <span id="wbStylusStatusText" class="wb-stylus-status-text">落笔自动检测数位笔压感与采样率</span>
+                  </div>
+                  <div class="wb-stylus-meter" aria-hidden="true">
+                    <div id="wbStylusMeterFill" class="wb-stylus-meter-fill"></div>
+                  </div>
                 </div>
                 <div id="wbPopHoldDelayRow" class="wb-pop-section" style="margin-top:4px">
                   <div class="wb-pop-label-row">
@@ -951,6 +972,7 @@
           <div class="wb-kbd-row"><span>按住直拉直线（锁 15° 角度）</span><span class="wb-kbd-group"><kbd>Shift</kbd></span></div>
           <div class="wb-kbd-row"><span>按住临时拖动画布</span><span class="wb-kbd-group"><kbd>Space</kbd></span></div>
           <div class="wb-kbd-row"><span>开关数学直尺 / 讲课遮罩帘</span><span class="wb-kbd-group"><kbd>R</kbd><span class="wb-kbd-sep">/</span><kbd>M</kbd></span></div>
+          <div class="wb-kbd-row"><span>多题切换（兼容无 PgUp 键盘，也支持 Alt+←/→、Ctrl+,/.）</span><span class="wb-kbd-group"><kbd>Ctrl</kbd><span class="wb-kbd-sep">+</span><kbd>←</kbd><span class="wb-kbd-sep">/</span><kbd>→</kbd></span></div>
           <div class="wb-kbd-row"><span>适应全页 / 速查表</span><span class="wb-kbd-group"><kbd>0</kbd><span class="wb-kbd-sep">/</span><kbd>?</kbd></span></div>
         </section>
         <section class="wb-shortcuts-sec is-full">

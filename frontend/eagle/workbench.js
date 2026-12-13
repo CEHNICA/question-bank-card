@@ -4087,9 +4087,13 @@
       const canMoveUnified = (ufIds.length + docIds.length) === ids.length && (ufIds.length + docIds.length) > 0;
       const canMoveCustom = csIds.length === ids.length && csIds.length > 0;
 
+      const wbMenuEnabled = typeof isEaglePluginEnabled !== 'function' || isEaglePluginEnabled('tiyouju-whiteboard', true);
       let menuHtml = treeMenuHeader(`已选 ${ids.length} 项`);
       menuHtml += '<div class="space-y-0.5">';
       menuHtml += treeMenuItem('basket', '加入试题篮', 'addFolderNodesToBasket(getSelectedFolderNodeIds()); hideEagleContextMenu();');
+      if (wbMenuEnabled) {
+        menuHtml += treeMenuItem('whiteboard', '去白板做题', 'hideEagleContextMenu(); openFolderNodesWhiteboard(getSelectedFolderNodeIds());');
+      }
       if (canMoveUnified || canMoveCustom) {
         menuHtml += treeMenuItem('move', '移动到...', 'openFolderPickerForMultiMove();');
       }
@@ -4149,9 +4153,13 @@
           title: '更多',
           itemsHtml: moreItems.join('')
         });
+        const wbMenuEnabled = typeof isEaglePluginEnabled !== 'function' || isEaglePluginEnabled('tiyouju-whiteboard', true);
         menuHtml += treeMenuHeader(escapeHtml(targetPaper.name));
         menuHtml += '<div class="space-y-0.5">';
         menuHtml += treeMenuItem('basket', '加入试题篮', `addFolderNodesToBasket(['${safeParentKey}']); hideEagleContextMenu();`);
+        if (wbMenuEnabled) {
+          menuHtml += treeMenuItem('whiteboard', '去白板做题', `hideEagleContextMenu(); openFolderNodesWhiteboard(['${safeParentKey}']);`);
+        }
         menuHtml += treeMenuItem('onenote', '去 OneNote 做题', `hideEagleContextMenu(); openFolderNodeOneNote('${safeParentKey}');`);
         menuHtml += treeMenuItem('eye', '查看原卷', `openOriginalPaperModal('${safePaperId}', 0, '${escapeInlineJsArg(escapeHtml(targetPaper.name))}'); hideEagleContextMenu();`);
         menuHtml += treeMenuItem('edit', '去录题页', `openPaperInIntake('${safePaperId}'); hideEagleContextMenu();`);
@@ -5964,6 +5972,7 @@
 
       let html = '';
       const safeNodeId = escapeInlineJsArg(nodeId);
+      const wbMenuEnabled = typeof isEaglePluginEnabled !== 'function' || isEaglePluginEnabled('tiyouju-whiteboard', true);
       if (node.type === 'trash') {
         html += treeMenuHeader('回收站');
         html += '<div class="space-y-0.5">';
@@ -5996,6 +6005,9 @@
         html += treeMenuHeader(escapeHtml(node.label));
         html += '<div class="space-y-0.5">';
         html += treeMenuItem('basket', '加入试题篮', "addFolderNodesToBasket(['" + safeNodeId + "']); hideEagleContextMenu();");
+        if (wbMenuEnabled) {
+          html += treeMenuItem('whiteboard', '去白板做题', "hideEagleContextMenu(); openFolderNodesWhiteboard(['" + safeNodeId + "']);");
+        }
         html += treeMenuItem('onenote', '去 OneNote 做题', "hideEagleContextMenu(); openFolderNodeOneNote('" + safeNodeId + "');");
         html += treeMenuItem('plus', '新建子标签', "promptCreateTreeTag('" + safeTagId + "', '" + escapeInlineJsArg(node.tagKind || '') + "')");
         html += treeMenuItem('rename', '重命名', "beginInlineTreeRename('" + safeNodeId + "')", { kbd: 'F2' });
@@ -6026,6 +6038,9 @@
         html += treeMenuHeader(escapeHtml(node.label));
         html += '<div class="space-y-0.5">';
         html += treeMenuItem('basket', '加入试题篮', "addFolderNodesToBasket(['" + safeNodeId + "']); hideEagleContextMenu();");
+        if (wbMenuEnabled) {
+          html += treeMenuItem('whiteboard', '去白板做题', "hideEagleContextMenu(); openFolderNodesWhiteboard(['" + safeNodeId + "']);");
+        }
         html += treeMenuItem('onenote', '去 OneNote 做题', "hideEagleContextMenu(); openFolderNodeOneNote('" + safeNodeId + "');");
         if (ufDepth < MAX_FOLDER_DEPTH) {
           html += treeMenuItem('plus', '新建子夹', "createUserFolder('" + safeUfId + "')");
@@ -6057,6 +6072,9 @@
         html += treeMenuHeader(escapeHtml(node.label));
         html += '<div class="space-y-0.5">';
         html += treeMenuItem('basket', '加入试题篮', "addFolderNodesToBasket(['" + safeNodeId + "']); hideEagleContextMenu();");
+        if (wbMenuEnabled) {
+          html += treeMenuItem('whiteboard', '去白板做题', "hideEagleContextMenu(); openFolderNodesWhiteboard(['" + safeNodeId + "']);");
+        }
         html += treeMenuItem('onenote', '去 OneNote 做题', "hideEagleContextMenu(); openFolderNodeOneNote('" + safeNodeId + "');");
         html += treeMenuItem('rename', '重命名', "renameCustomSmartFolder('" + safeCsfId + "')", { kbd: 'F2' });
         if (csfDepth >= MAX_FOLDER_DEPTH) {
@@ -6096,6 +6114,9 @@
         html += treeMenuHeader(escapeHtml(node.label));
         html += '<div class="space-y-0.5">';
         html += treeMenuItem('basket', '加入试题篮', "addFolderNodesToBasket(['" + safeNodeId + "']); hideEagleContextMenu();");
+        if (wbMenuEnabled) {
+          html += treeMenuItem('whiteboard', '去白板做题', "hideEagleContextMenu(); openFolderNodesWhiteboard(['" + safeNodeId + "']);");
+        }
         html += treeMenuItem('onenote', '去 OneNote 做题', "hideEagleContextMenu(); openFolderNodeOneNote('" + safeNodeId + "');");
         html += '</div>';
       } else if (node.type === 'bookchapter') {
@@ -6103,6 +6124,9 @@
         html += treeMenuHeader(escapeHtml(node.label));
         html += '<div class="space-y-0.5">';
         html += treeMenuItem('basket', '加入试题篮', "addFolderNodesToBasket(['" + safeNodeArg + "']); hideEagleContextMenu();");
+        if (wbMenuEnabled) {
+          html += treeMenuItem('whiteboard', '去白板做题', "hideEagleContextMenu(); openFolderNodesWhiteboard(['" + safeNodeArg + "']);");
+        }
         html += treeMenuItem('onenote', '去 OneNote 做题', "hideEagleContextMenu(); openFolderNodeOneNote('" + safeNodeArg + "');");
         html += folderDescendantMenu(nodeId);
         html += '</div>';
@@ -6113,6 +6137,9 @@
         html += treeMenuHeader(escapeHtml(node.label));
         html += '<div class="space-y-0.5">';
         html += treeMenuItem('basket', '加入试题篮', "addFolderNodesToBasket(['" + safeNodeArg + "']); hideEagleContextMenu();");
+        if (wbMenuEnabled) {
+          html += treeMenuItem('whiteboard', '去白板做题', "hideEagleContextMenu(); openFolderNodesWhiteboard(['" + safeNodeArg + "']);");
+        }
         html += treeMenuItem('onenote', '去 OneNote 做题', "hideEagleContextMenu(); openFolderNodeOneNote('" + safeNodeArg + "');");
         html += '</div>';
         html += treeMenuDivider();
@@ -6134,6 +6161,9 @@
         html += '<div class="space-y-0.5">';
         if (node.type === 'all' || node.type === 'group') {
           html += treeMenuItem('basket', '加入试题篮', "addFolderNodesToBasket(['" + safeNodeId + "']); hideEagleContextMenu();");
+          if (wbMenuEnabled) {
+            html += treeMenuItem('whiteboard', '去白板做题', "hideEagleContextMenu(); openFolderNodesWhiteboard(['" + safeNodeId + "']);");
+          }
           html += treeMenuItem('onenote', '去 OneNote 做题', "hideEagleContextMenu(); openFolderNodeOneNote('" + safeNodeId + "');");
         }
         if (node.id === 'group:papers' || node.id === 'group:books') {
@@ -10088,6 +10118,67 @@
         added > 0 ? 'success' : 'info'
       );
       return added;
+    }
+
+    async function openFolderNodesWhiteboard(rawNodeIds) {
+      if (typeof isEaglePluginEnabled === 'function' && !isEaglePluginEnabled('tiyouju-whiteboard', true)) {
+        showToast('手写白板插件已停用，请在「设置 → 扩展」中开启', 'info');
+        return false;
+      }
+      const nodeIds = Array.from(
+        new Set((Array.isArray(rawNodeIds) ? rawNodeIds : [rawNodeIds]).map(String).filter(Boolean))
+      );
+      if (!nodeIds.length) return false;
+      const seenQ = new Set();
+      const collected = [];
+      for (const nid of nodeIds) {
+        const node = (typeof resolveFolderTreeNode === 'function' ? resolveFolderTreeNode(nid) : null)
+          || folderNodeRegistry.get(nid);
+        if (!node || node.type === 'hint' || node.type === 'trash' || node.type === 'section' || node.type === 'action') {
+          continue;
+        }
+        if ((node.type === 'bookchapter' || node.type === 'booksection') && typeof assignTextbookChapters === 'function') {
+          assignTextbookChapters();
+        }
+        const spec = typeof buildFolderNodeFilterSpec === 'function' ? buildFolderNodeFilterSpec(node) : null;
+        if (!spec) continue;
+        if (typeof ensureFolderNodeQuestionsLoaded === 'function') {
+          const loadedOk = await ensureFolderNodeQuestionsLoaded(node, spec);
+          if (!loadedOk) return false;
+        }
+        if ((node.type === 'bookchapter' || node.type === 'booksection') && typeof assignTextbookChapters === 'function') {
+          assignTextbookChapters();
+        }
+        const qs = typeof resolveFolderNodeQuestions === 'function' ? resolveFolderNodeQuestions(node, spec) : [];
+        for (const q of qs) {
+          const qid = q && q.id ? String(q.id) : '';
+          if (qid && !seenQ.has(qid)) {
+            seenQ.add(qid);
+            collected.push(qid);
+          }
+        }
+      }
+      if (!collected.length) {
+        showToast('所选文件夹内暂无可做题的已入库题目', 'info');
+        return false;
+      }
+      if (collected.length === 1) {
+        window.location.href = `/whiteboard?qid=${encodeURIComponent(collected[0])}`;
+        return true;
+      }
+      if (collected.length <= 50) {
+        window.location.href = `/whiteboard?qids=${collected.map(id => encodeURIComponent(id)).join(',')}`;
+        return true;
+      }
+      try {
+        sessionStorage.setItem('tiyouju_wb_pending_queue_v1', JSON.stringify(collected));
+        window.location.href = `/whiteboard?qid=${encodeURIComponent(collected[0])}&qqueue=session`;
+        return true;
+      } catch (_) {
+        const subset = collected.slice(0, 50);
+        window.location.href = `/whiteboard?qids=${subset.map(id => encodeURIComponent(id)).join(',')}`;
+        return true;
+      }
     }
 
     function moveMultipleUnifiedFolderNodes(sourceNodeIds, targetParentRaw) {
@@ -16683,6 +16774,7 @@
     window.batchOpenOneNote = batchOpenOneNote;
     window.openQuestionWhiteboard = openQuestionWhiteboard;
     window.batchOpenWhiteboard = batchOpenWhiteboard;
+    window.openFolderNodesWhiteboard = openFolderNodesWhiteboard;
     window.toggleWhiteboardHistory = toggleWhiteboardHistory;
     window.openWhiteboardHistoryPage = openWhiteboardHistoryPage;
     window.closeWhiteboardHistory = closeWhiteboardHistory;

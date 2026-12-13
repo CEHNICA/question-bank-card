@@ -47,5 +47,15 @@ assert.match(eagleHtml, /data-plugin-slot="tiyouju-whiteboard"/, "Eagle 白板�
 assert.match(eagleJs, /applyEaglePluginVisibility/, "workbench.js 应动态按插件开关控制 UI 显隐");
 assert.match(pluginsJs, /以后不再提示/, "借机提示必须提供「以后不再提示」永久静默按钮");
 assert.match(pluginsJs, /\/dismiss-prompt/, "plugins.js 必须持久化「以后不再提示」状态");
+assert.match(pluginsJs, /checkPluginUpdate/, "plugins.js 应提供插件在线检查更新能力");
+assert.match(pluginsJs, /updatePluginOnline/, "plugins.js 应提供插件一键在线升级能力");
+assert.match(pluginsJs, /\/check-update/, "plugins.js 应调用 /api/plugins/<id>/check-update");
+assert.match(pluginsJs, /\/update`/, "plugins.js 应调用 /api/plugins/<id>/update");
+
+// 5. 伴学设置弹窗防窄屏右侧裁切（长模型名、分段胶囊、性格卡片均应自适应换行不溢出）
+const pluginsCss = fs.readFileSync(path.join(__dirname, "plugins.css"), "utf8");
+assert.match(pluginsCss, /\.tug-companion-dialog\s+\.tug-companion-main[\s\S]*?overflow-x:\s*hidden/, "伴学弹窗主区域应阻止横向溢出");
+assert.match(pluginsCss, /\.tug-route-model[\s\S]*?overflow-wrap:\s*anywhere/, "路由条长模型名必须允许换行");
+assert.match(pluginsCss, /#apiCompanionPersona\.tug-persona-grid[\s\S]*?auto-fit,\s*minmax\(/, "性格卡片网格应在窄屏下自适应折行");
 
 console.log("test_plugins_system.js passed");

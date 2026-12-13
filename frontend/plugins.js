@@ -7,6 +7,8 @@
     activeSnapshot: null,
     activePromise: null,
     busyId: "",
+    busyAction: "",
+    updateInfoById: {},
     statusText: "",
     statusTone: "",
     infoDialog: null,
@@ -190,6 +192,73 @@
       throw error;
     } finally {
       state.busyId = "";
+      state.busyAction = "";
+      renderAllMounts();
+    }
+  }
+
+  async function checkPluginUpdate(pluginId, pluginName = "") {
+    if (state.busyId) return null;
+    state.busyId = pluginId;
+    state.busyAction = "check-update";
+    state.statusText = `正在检查「${pluginName || pluginId}」是否有新版本…`;
+    state.statusTone = "";
+    renderAllMounts();
+    try {
+      const res = await requestJson(`/api/plugins/${encodeURIComponent(pluginId)}/check-update`);
+      state.updateInfoById[pluginId] = res;
+      if (res.has_update && res.latest_version) {
+        state.statusText = `${pluginName || pluginId} 发现新版 v${res.latest_version}，点击「更新至 v${res.latest_version}」即可在线升级（数据自动保留）`;
+        state.statusTone = "is-success";
+      } else if (!res.download_available) {
+        state.statusText = "官方云端暂未提供该插件的在线更新包，可通过「导入更新包」手动升级";
+        state.statusTone = "";
+      } else {
+        const verLabel = res.latest_version || res.current_version;
+        state.statusText = `${pluginName || pluginId} 已是最新版本${verLabel ? `（v${verLabel}）` : ""}`;
+        state.statusTone = "is-success";
+      }
+      notify(state.statusText, "info");
+      return res;
+    } catch (error) {
+      state.statusText = error.message || "检查插件更新失败";
+      state.statusTone = "is-error";
+      notify(state.statusText, "error");
+      throw error;
+    } finally {
+      state.busyId = "";
+      state.busyAction = "";
+      renderAllMounts();
+    }
+  }
+
+  async function updatePluginOnline(pluginId, pluginName = "") {
+    if (state.busyId) return null;
+    state.busyId = pluginId;
+    state.busyAction = "update";
+    state.statusText = `正在在线下载并更新「${pluginName || pluginId}」（个人数据将安全保留）…`;
+    state.statusTone = "";
+    renderAllMounts();
+    try {
+      const res = await requestJson(`/api/plugins/${encodeURIComponent(pluginId)}/update`, {
+        method: "POST",
+      });
+      delete state.updateInfoById[pluginId];
+      await refreshAll();
+      const verLabel = res.version || res.plugin?.version || "";
+      state.statusText = `${res.plugin?.name || pluginName || pluginId} 已更新至${verLabel ? ` v${verLabel}` : "最新版"}（用户数据已保留）`;
+      state.statusTone = "is-success";
+      notify(state.statusText, "success");
+      broadcastChange({ pluginId, action: "update", enabled: Boolean(res.plugin?.enabled), active: state.activeSnapshot });
+      return res;
+    } catch (error) {
+      state.statusText = error.message || "在线更新插件失败";
+      state.statusTone = "is-error";
+      notify(state.statusText, "error");
+      throw error;
+    } finally {
+      state.busyId = "";
+      state.busyAction = "";
       renderAllMounts();
     }
   }
@@ -296,7 +365,7 @@
         plugin.onenote_detected
           ? "已检测到本机安装了桌面版 OneNote，开启插件后即可在题卡和工作台菜单中一键发送到 OneNote 手写做题，并查看按天刷题时间轴。"
           : "暂未在注册表中检测到桌面版 OneNote（Office/OneNote 2016 桌面版）。如已安装仍可直接使用，网页版与微软商店 UWP 版暂不支持 COM 自动建页。",
-        "快捷键提示：在 OneNote 练习页中可使用 Ctrl + PageUp / PageDown 快速翻题；关闭插件仅隐藏界面入口，绝不删除已关联的 OneNote 笔记。",
+        "快捷键提示：在 OneNote 练习页中可使用 Ctrl + Alt + ↑ / ↓（或 Ctrl + PageUp / PageDown）快速翻题；关闭插件仅隐藏界面入口，绝不删除已关联的 OneNote 笔记。",
       ]);
     }
   }
@@ -329,6 +398,10 @@
       );
     } else {
       badges.append(createEl("span", "tug-plugin-badge is-off", "已停用"));
+    }
+    const updateInfo = state.updateInfoById[plugin.id];
+    if (plugin.kind === "sidecar" && plugin.installed && updateInfo?.has_update && updateInfo?.latest_version) {
+      badges.append(createEl("span", "tug-plugin-badge is-update", `新版 v${updateInfo.latest_version}`));
     }
     titleWrap.append(badges);
     top.append(titleWrap);
@@ -395,6 +468,31 @@
           cfgBtn.disabled = busy;
           cfgBtn.addEventListener("click", () => openPluginSettings(plugin));
           actions.append(cfgBtn);
+        }
+        if (updateInfo?.has_update && updateInfo?.latest_version) {
+          const onlineUpgradeBtn = createEl(
+            "button",
+            "button small primary",
+            busy && state.busyAction === "update" ? "更新中…" : `更新至 v${updateInfo.latest_version}`
+          );
+          onlineUpgradeBtn.type = "button";
+          onlineUpgradeBtn.disabled = busy;
+          onlineUpgradeBtn.addEventListener("click", () => {
+            void updatePluginOnline(plugin.id, plugin.name).catch(() => {});
+          });
+          actions.append(onlineUpgradeBtn);
+        } else {
+          const checkUpdateBtn = createEl(
+            "button",
+            "button small quiet",
+            busy && state.busyAction === "check-update" ? "检查中…" : "检查更新"
+          );
+          checkUpdateBtn.type = "button";
+          checkUpdateBtn.disabled = busy;
+          checkUpdateBtn.addEventListener("click", () => {
+            void checkPluginUpdate(plugin.id, plugin.name).catch(() => {});
+          });
+          actions.append(checkUpdateBtn);
         }
         const updateBtn = createEl("button", "button small quiet", "导入更新包");
         updateBtn.type = "button";
@@ -561,6 +659,8 @@
     togglePlugin,
     installPlugin,
     installPluginArchive,
+    checkPluginUpdate,
+    updatePluginOnline,
     uninstallPlugin,
     dismissPrompt,
     renderDiscoveryPrompt,

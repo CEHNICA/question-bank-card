@@ -20,6 +20,7 @@ import io
 import json
 import logging
 import os
+import re
 import secrets
 import shutil
 import socket
@@ -668,6 +669,175 @@ def _fetch_online_plugin_catalog() -> dict[str, Any]:
     return body
 
 
+def _parse_version_tuple(raw: str) -> tuple[int, ...] | None:
+    clean = str(raw or "").strip().lstrip("vV")
+    match = re.match(r"^(\d+(?:\.\d+)*)", clean)
+    if not match:
+        return None
+    return tuple(int(part) for part in match.group(1).split("."))
+
+
+def _compare_versions(current: str, latest: str) -> int | None:
+    cur_t = _parse_version_tuple(current)
+    lat_t = _parse_version_tuple(latest)
+    if cur_t is None or lat_t is None:
+        return None
+    width = max(len(cur_t), len(lat_t))
+    cur_pad = cur_t + (0,) * (width - len(cur_t))
+    lat_pad = lat_t + (0,) * (width - len(lat_t))
+    if lat_pad > cur_pad:
+        return 1
+    if lat_pad < cur_pad:
+        return -1
+    return 0
+
+
+def _find_online_plugin_entry(plugin_id: str) -> dict[str, Any] | None:
+    catalog = _fetch_online_plugin_catalog()
+    plugins_raw = catalog.get("plugins")
+    plugins_list: list[Any] = plugins_raw if isinstance(plugins_raw, list) else []
+    return next((item for item in plugins_list if isinstance(item, dict) and item.get("id") == plugin_id), None)
+
+
+def _download_online_plugin_archive(entry: dict[str, Any]) -> bytes:
+    download_url = str(entry.get("download_url") or "").strip()
+    expected_sha = str(entry.get("sha256") or "").strip().lower()
+    parsed_dl = urllib.parse.urlsplit(download_url)
+    if parsed_dl.scheme not in {"https", "http"}:
+        raise PluginError("插件下载地址协议无效。", status=502)
+
+    req = urllib.request.Request(download_url, headers={"User-Agent": "TiYouJu-PluginManager/1"})
+    try:
+        with urllib.request.urlopen(req, timeout=120.0) as resp:
+            archive_bytes = resp.read(MAX_PLUGIN_ARCHIVE_BYTES + 1)
+    except Exception as exc:  # noqa: BLE001
+        raise PluginError(f"下载插件安装包失败：{exc}", status=502) from exc
+    if len(archive_bytes) > MAX_PLUGIN_ARCHIVE_BYTES:
+        raise PluginError("下载的插件安装包体积超过安全上限。", status=413)
+    if expected_sha:
+        actual_sha = hashlib.sha256(archive_bytes).hexdigest().lower()
+        if actual_sha != expected_sha:
+            raise PluginError("插件安装包校验失败（SHA-256 不一致），已取消安装。", status=502)
+    return archive_bytes
+
+
+def check_plugin_update(plugin_id: str) -> dict[str, Any]:
+    """Check whether a newer online build exists for an installed sidecar plugin."""
+    spec = PLUGIN_BY_ID.get(plugin_id)
+    if spec is None:
+        raise PluginError("未找到该插件。", status=404)
+    if spec["kind"] == "builtin":
+        return {
+            "ok": True,
+            "plugin_id": plugin_id,
+            "installed": True,
+            "builtin": True,
+            "current_version": "",
+            "latest_version": "",
+            "has_update": False,
+            "download_available": False,
+            "source": "builtin",
+            "notes": "",
+        }
+
+    state = load_state()
+    installed = is_plugin_installed(plugin_id)
+    installed_meta = state.get("installed", {}).get(plugin_id)
+    current_version = str(installed_meta.get("version") or "").strip() if isinstance(installed_meta, dict) else ""
+    current_sha = str(installed_meta.get("sha256") or "").strip().lower() if isinstance(installed_meta, dict) else ""
+    current_source = str(installed_meta.get("source") or "").strip() if isinstance(installed_meta, dict) else ""
+
+    entry = _find_online_plugin_entry(plugin_id)
+    if not entry or not entry.get("download_url"):
+        return {
+            "ok": True,
+            "plugin_id": plugin_id,
+            "installed": installed,
+            "builtin": False,
+            "current_version": current_version,
+            "latest_version": "",
+            "has_update": False,
+            "download_available": False,
+            "source": current_source,
+            "notes": "",
+        }
+
+    latest_version = str(entry.get("version") or "").strip()
+    latest_sha = str(entry.get("sha256") or "").strip().lower()
+    notes = str(entry.get("notes") or entry.get("release_notes") or "").strip()
+
+    has_update = False
+    if installed:
+        cmp_ver = _compare_versions(current_version, latest_version)
+        if cmp_ver is not None:
+            has_update = cmp_ver > 0 or bool(cmp_ver == 0 and latest_sha and current_sha and latest_sha != current_sha)
+        elif latest_sha and current_sha:
+            has_update = latest_sha != current_sha
+        elif latest_version and latest_version != current_version:
+            has_update = True
+
+    return {
+        "ok": True,
+        "plugin_id": plugin_id,
+        "installed": installed,
+        "builtin": False,
+        "current_version": current_version,
+        "latest_version": latest_version,
+        "has_update": has_update,
+        "download_available": True,
+        "source": current_source,
+        "notes": notes,
+    }
+
+
+def update_plugin(plugin_id: str) -> dict[str, Any]:
+    """Download, verify, and atomically upgrade a sidecar plugin in place while preserving user data."""
+    spec = PLUGIN_BY_ID.get(plugin_id)
+    if spec is None:
+        raise PluginError("未找到该插件。", status=404)
+    if spec["kind"] == "builtin":
+        raise PluginError("内置插件随主程序一同更新，无需单独升级。", status=400)
+
+    with _LOCK:
+        entitlement = check_entitlement(plugin_id)
+        if not entitlement.get("granted"):
+            raise PluginError("当前账号尚未获得该插件的使用授权。", status=403)
+
+        state = load_state(persist_if_missing=True)
+        was_enabled = is_plugin_enabled(plugin_id)
+        installed_meta = state.get("installed", {}).get(plugin_id)
+        previous_version = str(installed_meta.get("version") or "").strip() if isinstance(installed_meta, dict) else ""
+
+        entry = _find_online_plugin_entry(plugin_id)
+        if not entry or not entry.get("download_url"):
+            raise PluginError("官方云端暂未发布该插件的在线更新包，你可以通过「导入更新包」手动升级。", status=404)
+        archive_bytes = _download_online_plugin_archive(entry)
+        meta = _extract_companion_archive(archive_bytes)
+        meta["source"] = "online"
+        if entry.get("version"):
+            meta["version"] = str(entry["version"])
+
+        state = load_state(persist_if_missing=True)
+        state["installed"][PLUGIN_COMPANION] = meta
+        if was_enabled or not previous_version:
+            state["enabled"][PLUGIN_WHITEBOARD] = True
+            state["enabled"][PLUGIN_COMPANION] = True
+        save_state(state)
+
+        started = (
+            ensure_companion_running(raise_on_fail=True) if state["enabled"].get(PLUGIN_COMPANION, False) else False
+        )
+        return {
+            "ok": True,
+            "updated": True,
+            "previous_version": previous_version,
+            "version": str(meta.get("version") or ""),
+            "plugin": get_plugin_payload(PLUGIN_COMPANION),
+            "started": started,
+            "data_preserved": True,
+        }
+
+
 def install_plugin(plugin_id: str) -> dict[str, Any]:
     """Install (if needed) and immediately enable a plugin."""
     spec = PLUGIN_BY_ID.get(plugin_id)
@@ -723,32 +893,12 @@ def install_plugin(plugin_id: str) -> dict[str, Any]:
             return {"ok": True, "plugin": get_plugin_payload(PLUGIN_COMPANION), "started": started}
 
         # 3) Online free download from official Cloudflare R2 plugin catalog
-        catalog = _fetch_online_plugin_catalog()
-        plugins_raw = catalog.get("plugins")
-        plugins_list: list[Any] = plugins_raw if isinstance(plugins_raw, list) else []
-        entry = next((item for item in plugins_list if isinstance(item, dict) and item.get("id") == plugin_id), None)
+        entry = _find_online_plugin_entry(plugin_id)
         if not entry or not entry.get("download_url"):
             raise PluginError(
                 "官方云端暂未发布该插件的在线下载包，你可以通过「导入本地插件包（.tugplugin）」离线安装。", status=404
             )
-        download_url = str(entry["download_url"]).strip()
-        expected_sha = str(entry.get("sha256") or "").strip().lower()
-        parsed_dl = urllib.parse.urlsplit(download_url)
-        if parsed_dl.scheme not in {"https", "http"}:
-            raise PluginError("插件下载地址协议无效。", status=502)
-
-        req = urllib.request.Request(download_url, headers={"User-Agent": "TiYouJu-PluginManager/1"})
-        try:
-            with urllib.request.urlopen(req, timeout=120.0) as resp:
-                archive_bytes = resp.read(MAX_PLUGIN_ARCHIVE_BYTES + 1)
-        except Exception as exc:  # noqa: BLE001
-            raise PluginError(f"下载插件安装包失败：{exc}", status=502) from exc
-        if len(archive_bytes) > MAX_PLUGIN_ARCHIVE_BYTES:
-            raise PluginError("下载的插件安装包体积超过安全上限。", status=413)
-        if expected_sha:
-            actual_sha = hashlib.sha256(archive_bytes).hexdigest().lower()
-            if actual_sha != expected_sha:
-                raise PluginError("插件安装包校验失败（SHA-256 不一致），已取消安装。", status=502)
+        archive_bytes = _download_online_plugin_archive(entry)
 
         meta = _extract_companion_archive(archive_bytes)
         meta["source"] = "online"

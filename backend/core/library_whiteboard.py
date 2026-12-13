@@ -171,7 +171,7 @@ def _write_preview_png(board: WhiteboardBoard, data_url: str) -> str:
     img = decode_image_data_url(data_url)
     rgba_or_rgb = img.convert("RGBA" if "A" in img.getbands() else "RGB")
     buf = io.BytesIO()
-    rgba_or_rgb.save(buf, format="PNG", optimize=True)
+    rgba_or_rgb.save(buf, format="PNG", compress_level=3)
     raw = buf.getvalue()
     if len(raw) > MAX_PREVIEW_BYTES:
         raise WhiteboardError("压缩后的白板预览图仍超过 12 MiB", 413)

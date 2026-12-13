@@ -442,4 +442,38 @@ describe("内置白板前端壳层与 Sidecar 伴学协议对接测试", () => {
     assert.equal(info.presetKey, null);
     assert.equal(info.url, "/api/whiteboards/companion/avatar/file?v=9");
   });
+
+  it("13. 文件夹右键支持「去白板做题」，白板兼容无 PageUp 键盘翻题并优化重开流畅度", () => {
+    const eagle = eagleSource();
+    const folderJs = fs.readFileSync(path.join(__dirname, "eagle", "workbench-folder.js"), "utf8");
+    const wbHtml = fs.readFileSync(path.join(__dirname, "whiteboard", "index.html"), "utf8");
+    const wbJs = fs.readFileSync(path.join(__dirname, "whiteboard", "whiteboard.js"), "utf8");
+
+    // 1. 文件夹右键菜单（单选/多选/试卷/用户文件夹/智能夹/标签/章节）均提供「去白板做题」
+    assert.ok(folderJs.includes("whiteboard:"), "treeMenuItem 应包含 whiteboard 图标");
+    assert.match(eagle, /async function openFolderNodesWhiteboard\(/, "workbench.js 应实现 openFolderNodesWhiteboard");
+    assert.match(eagle, /window\.openFolderNodesWhiteboard\s*=\s*openFolderNodesWhiteboard/, "应导出 window.openFolderNodesWhiteboard");
+    const multiMenu = functionSource(eagle, "openMultiFolderContextMenu");
+    const paperMenu = functionSource(eagle, "openEagleContextMenu");
+    const treeMenu = functionSource(eagle, "handleFolderTreeContextMenu");
+    assert.match(multiMenu, /openFolderNodesWhiteboard/, "多选文件夹右键菜单应包含去白板做题");
+    assert.match(paperMenu, /openFolderNodesWhiteboard/, "试卷/教材右键菜单应包含去白板做题");
+    assert.ok((treeMenu.match(/openFolderNodesWhiteboard/g) || []).length >= 6, "用户文件夹/标签/智能夹/章节右键菜单均应包含去白板做题");
+
+    // 2. 紧凑键盘无 PageUp/PageDown 时支持 Ctrl+←/→、Alt+←/→、Ctrl+,/. 切题
+    assert.match(wbJs, /evt\.key === 'PageUp' \|\| evt\.key === 'ArrowLeft' \|\| evt\.key === ','/, "上一题应兼容 Ctrl+← 与 Ctrl+,");
+    assert.match(wbJs, /evt\.key === 'PageDown' \|\| evt\.key === 'ArrowRight' \|\| evt\.key === '\.'/, "下一题应兼容 Ctrl+→ 与 Ctrl+.");
+    assert.match(wbJs, /evt\.altKey && !evt\.shiftKey && \(evt\.key === 'ArrowLeft' \|\| evt\.key === 'ArrowUp'\)/, "上一题应兼容 Alt+← 与 Alt+↑");
+    assert.match(wbJs, /evt\.altKey && !evt\.shiftKey && \(evt\.key === 'ArrowRight' \|\| evt\.key === 'ArrowDown'\)/, "下一题应兼容 Alt+→ 与 Alt+↓");
+    assert.match(wbHtml, /id="wbPrevQuestionBtn"[^>]*Ctrl\+←/, "上一题按钮提示应展示 Ctrl+←");
+    assert.match(wbHtml, /id="wbNextQuestionBtn"[^>]*Ctrl\+→/, "下一题按钮提示应展示 Ctrl+→");
+    assert.match(wbHtml, /多题切换（兼容无 PgUp 键盘/, "白板快捷键速查弹窗应说明无 PgUp 切题快捷键");
+
+    // 3. 消除重开/切题卡顿：伴学状态探测不阻塞首屏画布载入、KaTeX CSS 跨页缓存、潜意识预思考 600ms 轻防抖
+    assert.match(wbJs, /void refreshCompanionApiStatus\(\);/, "init 不应串行 await refreshCompanionApiStatus 阻塞画布首屏");
+    assert.match(wbJs, /tiyouju-wb-katex-css-v1/, "KaTeX 内联字体 CSS 应使用 Cache API 跨页缓存");
+    assert.match(wbJs, /const hasMath = Boolean\(card\.querySelector\('\.katex'\)\)/, "无数学公式题卡应跳过内联 700KB KaTeX 字体");
+    assert.match(wbJs, /boardLoadToken/, "快速切题应具备过期请求令牌防并发覆盖");
+    assert.match(wbJs, /tiyouju_wb_pending_queue_v1/, "超过 50 题大文件夹应通过 sessionStorage 队列平滑接入白板");
+  });
 });

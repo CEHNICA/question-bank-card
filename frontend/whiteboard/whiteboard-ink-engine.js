@@ -1616,6 +1616,160 @@
     return null;
   }
 
+  // =========================== 数位板低延迟与压感曲线（高漫 / Wacom / 绘王等） ===========================
+
+  const STYLUS_PRESSURE_PRESETS = Object.freeze({
+    soft: Object.freeze({ label: '轻柔', minScale: 0.22, maxScale: 1.38, gamma: 0.68 }),
+    standard: Object.freeze({ label: '标准', minScale: 0.16, maxScale: 1.48, gamma: 0.88 }),
+    firm: Object.freeze({ label: '锋利', minScale: 0.10, maxScale: 1.72, gamma: 1.18 }),
+  });
+
+  // 即使开启防抖，也用高刚度低惯量弹簧，避免高漫等 266Hz 数位板出现橡皮筋拖尾延迟
+  const LOW_LAG_STABILIZER_OPTIONS = Object.freeze({
+    mass: 0.14,
+    springConstant: 420,
+    frictionCoefficient: 0.55,
+    maxPointDist: 6,
+    inertiaFraction: 0.35,
+    velocityDecayFactor: 0.22,
+  });
+
+  /**
+   * 将数位笔硬件压感（0..1）或可选笔速（px/ms）映射为 js-draw 笔触宽度系数。
+   * 规避 js-draw 内置 Math.max(pressure, 0.3) 把轻压 30% 区间拉平、正常书写粗细变化不足 1px 的问题。
+   */
+  function computeStylusWidthFactor(rawPressure, opts = {}) {
+    const {
+      curve = 'standard',
+      useVelocity = false,
+      velocityPxPerMs = 0,
+      pressureEnabled = true,
+    } = opts;
+    if (!pressureEnabled) return 0.5;
+    const preset = STYLUS_PRESSURE_PRESETS[curve] || STYLUS_PRESSURE_PRESETS.standard;
+    let effectivePressure;
+    if (useVelocity) {
+      const v = Math.max(0, Math.min(3.5, Number(velocityPxPerMs) || 0));
+      effectivePressure = Math.max(0.08, Math.min(0.9, 0.82 * Math.exp(-v * 0.95) + 0.08));
+    } else {
+      const num = Number(rawPressure);
+      effectivePressure = Number.isFinite(num) ? Math.max(0, Math.min(1, num)) : 0.5;
+    }
+    return preset.minScale + Math.pow(effectivePressure, preset.gamma) * (preset.maxScale - preset.minScale);
+  }
+
+  /**
+   * 实时追踪数位笔事件类型、压感范围与采样率（Hz），用于：
+   *  - 识别真硬件压感是否生效；
+   *  - 检测高漫 M6 等驱动未勾选「启用 Windows Ink」时始终回报恒定 0.5 压感的情况并给出针对性提示。
+   */
+  function createStylusTelemetryTracker() {
+    let pointerType = '';
+    let samples = 0;
+    let penSamples = 0;
+    let mouseSamples = 0;
+    let strokeCount = 0;
+    let minPressure = Infinity;
+    let maxPressure = -Infinity;
+    let lastPressure = 0;
+    let varyingSamples = 0;
+    let hasRealPressure = false;
+    let lastMoveTime = 0;
+    let intervalEmaMs = 0;
+
+    function getState() {
+      const windowsInkSuspectedOff = !hasRealPressure && (
+        penSamples >= 12 || (samples >= 24 && strokeCount >= 2)
+      );
+      const estimatedHz = intervalEmaMs > 0 ? Math.round(1000 / intervalEmaMs) : 0;
+      let statusKind = 'idle';
+      let statusText = '落笔自动检测数位笔压感与采样率';
+      if (hasRealPressure) {
+        statusKind = 'ready';
+        statusText = estimatedHz >= 80
+          ? `数位笔压感已就绪 · 约 ${estimatedHz}Hz`
+          : '数位笔压感已就绪';
+      } else if (windowsInkSuspectedOff) {
+        statusKind = 'warn';
+        statusText = '未收到系统压感（恒定 0.5）· 高漫等数位板请在驱动「工作区域」勾选「启用 Windows Ink」，或开启笔速模拟';
+      }
+      return {
+        pointerType,
+        samples,
+        penSamples,
+        mouseSamples,
+        strokeCount,
+        hasRealPressure,
+        windowsInkSuspectedOff,
+        estimatedHz,
+        lastPressure,
+        minPressure: Number.isFinite(minPressure) ? minPressure : 0,
+        maxPressure: Number.isFinite(maxPressure) ? maxPressure : 0,
+        statusKind,
+        statusText,
+      };
+    }
+
+    function record({
+      pointerType: pt = '',
+      pressure = 0.5,
+      timeStamp = 0,
+      isDown = false,
+      isMove = false,
+    } = {}) {
+      const pType = String(pt || '');
+      if (pType) pointerType = pType;
+      const numP = Number(pressure);
+      const p = Number.isFinite(numP) ? Math.max(0, Math.min(1, numP)) : 0.5;
+      if (isDown) {
+        strokeCount += 1;
+        lastMoveTime = Number(timeStamp) || 0;
+      }
+      if (isDown || isMove) {
+        samples += 1;
+        if (pType === 'pen') penSamples += 1;
+        else if (pType === 'mouse') mouseSamples += 1;
+        lastPressure = p;
+        if (p < minPressure) minPressure = p;
+        if (p > maxPressure) maxPressure = p;
+        if (pType === 'pen' && Math.abs(p - 0.5) > 0.008) {
+          varyingSamples += 1;
+        }
+        if (pType === 'pen' && ((maxPressure - minPressure) >= 0.03 || varyingSamples >= 2)) {
+          hasRealPressure = true;
+        }
+      }
+      if (isMove && Number.isFinite(Number(timeStamp)) && Number(timeStamp) > 0) {
+        const ts = Number(timeStamp);
+        if (lastMoveTime > 0) {
+          const dt = ts - lastMoveTime;
+          if (dt >= 1 && dt <= 60) {
+            intervalEmaMs = intervalEmaMs > 0 ? (intervalEmaMs * 0.82 + dt * 0.18) : dt;
+          }
+        }
+        lastMoveTime = ts;
+      }
+      return getState();
+    }
+
+    function reset() {
+      pointerType = '';
+      samples = 0;
+      penSamples = 0;
+      mouseSamples = 0;
+      strokeCount = 0;
+      minPressure = Infinity;
+      maxPressure = -Infinity;
+      lastPressure = 0;
+      varyingSamples = 0;
+      hasRealPressure = false;
+      lastMoveTime = 0;
+      intervalEmaMs = 0;
+    }
+
+    return { record, getState, reset };
+  }
+
   return {
     dist,
     polylineLength,
@@ -1638,5 +1792,9 @@
     buildDirectShape,
     recomputeAnchors,
     cloneShape,
+    STYLUS_PRESSURE_PRESETS,
+    LOW_LAG_STABILIZER_OPTIONS,
+    computeStylusWidthFactor,
+    createStylusTelemetryTracker,
   };
 }));
