@@ -59,6 +59,7 @@ from .library import (
     cmd_locate,
     cmd_onenote,
     cmd_regroup,
+    cmd_relation,
     cmd_stats,
     cmd_tags,
     cmd_usage,
@@ -74,6 +75,7 @@ from .library import (
     show_locate,
     show_onenote,
     show_regroup,
+    show_relation,
     show_stats,
     show_tags,
     show_usage,
@@ -146,6 +148,7 @@ SHOWERS = {
     "annotate": show_annotate,
     "annotations": show_annotations,
     "clear-ai-answers": show_clear_ai_answers,
+    "relation": show_relation,
     "regroup": show_regroup,
     "tags": show_tags,
     "usage": show_usage,
@@ -380,7 +383,11 @@ def build_parser() -> argparse.ArgumentParser:
     fix.add_argument("--section", help="章节小节目录（如 第1章 / 1.1 或 第1节 公式法 · 例题）")
     fix.add_argument("--answer")
     fix.add_argument("--analysis")
-    fix.add_argument("--link", action="append", help="参考链接，可重复；URL，或 URL|说明|YYYY-MM-DD|秒点（如270或04:30，可带04:30-05:00区间）")
+    fix.add_argument(
+        "--link",
+        action="append",
+        help="参考链接，可重复；URL，或 URL|说明|YYYY-MM-DD|秒点（如270或04:30，可带04:30-05:00区间）",
+    )
     fix.add_argument("--clear-links", action="store_true", help="清空本题参考链接")
     fix.add_argument("--force", action="store_true", help="使用者已人工通过的题也改（只在使用者要求时用）")
 
@@ -440,15 +447,23 @@ def build_parser() -> argparse.ArgumentParser:
     detail_p.add_argument("ref", nargs="+", help="Q-xxxxxxxx、UUID 或完整定位文本")
     links_p = sub.add_parser("links", parents=[common], help="查看或设置已入库题的参考链接（不改题面，不生成新版本）")
     links_p.add_argument("ref", nargs="+", help="Q-xxxxxxxx、UUID 或完整定位文本")
-    links_p.add_argument("--link", action="append", help="参考链接，可写多次；URL，或 URL|说明|YYYY-MM-DD|秒点（如270或04:30，可带04:30-05:00区间）")
+    links_p.add_argument(
+        "--link",
+        action="append",
+        help="参考链接，可写多次；URL，或 URL|说明|YYYY-MM-DD|秒点（如270或04:30，可带04:30-05:00区间）",
+    )
     links_p.add_argument("--clear", action="store_true", help="清空本题全部参考链接")
-    annotate_p = sub.add_parser("annotate", parents=[common], help="查看或设置已入库题的名称与备注（不改题面，不生成新版本）")
+    annotate_p = sub.add_parser(
+        "annotate", parents=[common], help="查看或设置已入库题的名称与备注（不改题面，不生成新版本）"
+    )
     annotate_p.add_argument("ref", nargs="+", help="Q-xxxxxxxx、UUID 或完整定位文本")
     annotate_p.add_argument("--name", help="题目名称（最多 80 字）")
     annotate_p.add_argument("--note", help="备注（最多 4000 字）")
     annotate_p.add_argument("--clear-name", action="store_true", help="清空题目名称")
     annotate_p.add_argument("--clear-note", action="store_true", help="清空备注")
-    annotations_p = sub.add_parser("annotations", parents=[common], help="导出/导入题卡名称、备注与参考链接（轻量 JSON）")
+    annotations_p = sub.add_parser(
+        "annotations", parents=[common], help="导出/导入题卡名称、备注与参考链接（轻量 JSON）"
+    )
     annotations_sub = annotations_p.add_subparsers(dest="annotations_command", metavar="动作")
     a_export = annotations_sub.add_parser("export", parents=[common], help="把注释导出成 JSON 文件")
     a_export.add_argument("file", help="导出的 UTF-8 JSON 文件路径")
@@ -456,13 +471,25 @@ def build_parser() -> argparse.ArgumentParser:
     a_import.add_argument("file", help="要导入的 UTF-8 JSON 文件路径")
     a_import.add_argument("--overwrite", action="store_true", help="覆盖已有名称/备注（默认只补空）")
     a_import.add_argument("--dry-run", action="store_true", help="只预览会改哪些题，不写库")
-    clear_p = sub.add_parser("clear-ai-answers", parents=[common], help="批量清除已入库题的 AI 参考答案（默认预览，--apply 清除，可撤销）")
+    clear_p = sub.add_parser(
+        "clear-ai-answers", parents=[common], help="批量清除已入库题的 AI 参考答案（默认预览，--apply 清除，可撤销）"
+    )
     clear_p.add_argument("questions", nargs="*", help="题目编号（Q-xxxxxxxx 或 UUID），可多个")
     clear_p.add_argument("--paper", help="按整份试卷清除")
     clear_p.add_argument("--group-id", type=int, help="按题组编号清除")
     clear_p.add_argument("--all", action="store_true", help="清除全库（先 --dry-run 看清数量）")
     clear_p.add_argument("--apply", action="store_true", help="真正清除；默认只预览")
     clear_p.add_argument("--undo", metavar="批次", help="按批次号撤销一次清除")
+    relation = sub.add_parser("relation", parents=[common], help="添加、移除或查看问题脉络")
+    relation.add_argument("action", choices=["add", "remove", "tree"])
+    relation.add_argument("parent_id")
+    relation.add_argument("child_id", nargs="?")
+    relation.add_argument(
+        "--type", dest="relation_type", choices=["guiding", "subproblem", "variant", "prerequisite"], default="guiding"
+    )
+    relation.add_argument("--order", dest="sort_order", type=int, default=0)
+    relation.add_argument("--note", default="")
+
     regroup_p = sub.add_parser("regroup", parents=[common], help="把已入库题目挪到另一题组（保留审核状态，可撤销）")
     regroup_p.add_argument("refs", nargs="*", help="题目编号（Q-xxxxxxxx 或 UUID），可多个")
     regroup_p.add_argument("--group-id", type=int, help="目标题组编号（须属于同一份资料）")
@@ -753,6 +780,7 @@ COMMANDS = {
     "annotate": cmd_annotate,
     "annotations": cmd_annotations,
     "clear-ai-answers": cmd_clear_ai_answers,
+    "relation": cmd_relation,
     "regroup": cmd_regroup,
     "tags": cmd_tags,
     "usage": cmd_usage,

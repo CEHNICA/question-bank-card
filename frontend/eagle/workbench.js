@@ -10252,6 +10252,7 @@
     }
 
     function renderRightInspector() {
+
       const isBatch = selectedQuestionIds.size > 1;
       const titleEl = document.getElementById('inspectorTitle');
       const badgeEl = document.getElementById('inspectorBadge');
@@ -10274,6 +10275,7 @@
       }
 
       if (isBatch) {
+        window.renderQuestionRelations?.(null);
         idleCardEl?.classList.add('hidden');
         tagSectionEl?.classList.remove('hidden');
         aiSectionEl?.classList.remove('hidden');
@@ -10289,6 +10291,7 @@
         renderInspectorOneNoteBox(null);
       } else {
         const curr = questionsData.find(q => q.id === currentActiveQuestionId) || questionsData[0];
+        window.renderQuestionRelations?.(curr?.id, API_BASE, locateSimilarQuestionInEagle);
         if (curr) {
           idleCardEl?.classList.add('hidden');
           tagSectionEl?.classList.remove('hidden');

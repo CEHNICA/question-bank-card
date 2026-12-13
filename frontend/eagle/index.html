@@ -790,6 +790,20 @@
           </div>
         </div>
 
+        <details id="questionRelations" hidden>
+          <summary>问题脉络</summary>
+          <section></section>
+          <p role="status"></p>
+          <form>
+            <select name="kind" aria-label="关系类型">
+              <option value="guiding">引导子问</option><option value="subproblem">分解子题</option>
+              <option value="prerequisite">前置铺垫</option><option value="variant">变式延伸</option>
+            </select>
+            <input name="child" placeholder="粘贴题目编号" aria-label="子题编号" required>
+            <button type="submit">关联</button>
+          </form>
+        </details>
+
         <!-- 1. 打标核心区（对齐 Eagle：安静「标签」+ 胶囊行 + 末尾「+」，平时不挂大输入框） -->
         <div id="inspectorTagSection" class="space-y-1.5">
           <div class="text-[11px] font-medium text-slate-500">标签</div>
@@ -2521,6 +2535,7 @@
   <script src="/eagle/workbench-utils.js"></script>
   <script src="/eagle/workbench-onenote.js"></script>
   <script src="/eagle/workbench-quicklook.js"></script>
+  <script src="/eagle/workbench-relations.js"></script>
   <script src="/eagle/workbench-export.js"></script>
   <script src="/eagle/workbench-recycle.js"></script>
   <script src="/eagle/workbench.js"></script>

@@ -53,6 +53,7 @@ from .library import (
     cmd_locate,
     cmd_onenote,
     cmd_regroup,
+    cmd_relation,
     cmd_stats,
     cmd_tags,
     cmd_usage,
@@ -238,10 +239,7 @@ MCP_TOOLS = [
         "approve_text_direct_cards",
         "只批量通过纯文字直切题（助手切题并直接录入文字，无图、无候选图、无其他疑点）。默认只预览，apply=true 才通过并入库；记为 AI 审核，不冒充人工。",
         _schema(
-            {
-                "paper": PAPER,
-                "apply": {"type": "boolean", "description": "false/不传只预览；true 才真正通过并入库"},
-            },
+            {"paper": PAPER, "apply": {"type": "boolean", "description": "false/不传只预览；true 才真正通过并入库"}},
             ["paper"],
         ),
     ),
@@ -351,6 +349,33 @@ MCP_TOOLS = [
                 "apply": {"type": "boolean", "description": "true 才真正清除；默认只预览"},
             }
         ),
+    ),
+    (
+        "link_questions",
+        "关联已入库的主线题和子题。同类型再次添加会更新顺序和说明。",
+        _schema(
+            {
+                "parent_id": {"type": "string"},
+                "child_id": {"type": "string"},
+                "relation_type": {"type": "string", "enum": ["guiding", "subproblem", "variant", "prerequisite"]},
+                "sort_order": {"type": "integer", "minimum": 0},
+                "note": {"type": "string", "maxLength": 200},
+            },
+            ["parent_id", "child_id"],
+        ),
+    ),
+    (
+        "unlink_questions",
+        "移除一条题目关联，默认引导子问。",
+        _schema(
+            {"parent_id": {"type": "string"}, "child_id": {"type": "string"}, "relation_type": {"type": "string"}},
+            ["parent_id", "child_id"],
+        ),
+    ),
+    (
+        "get_question_tree",
+        "查看问题脉络、上级、顺序和视频时间点。",
+        _schema({"publication_id": {"type": "string"}}, ["publication_id"]),
     ),
     (
         "regroup_questions",
@@ -1070,14 +1095,7 @@ def mcp_call(client: Client, name: str, arguments: dict) -> tuple[dict | list, l
         ), []
     if name == "approve_text_direct_cards":
         return cmd_approve(
-            client,
-            _ns(
-                paper=a.get("paper", ""),
-                cards=[],
-                green=False,
-                text_only=True,
-                apply=bool(a.get("apply")),
-            ),
+            client, _ns(paper=a.get("paper", ""), cards=[], green=False, text_only=True, apply=bool(a.get("apply")))
         ), []
     if name == "unapprove_card":
         return cmd_unapprove(client, _ns(paper=a.get("paper", ""), card=a.get("card", ""))), []
@@ -1115,12 +1133,7 @@ def mcp_call(client: Client, name: str, arguments: dict) -> tuple[dict | list, l
         return result, paths
     if name == "set_question_links":
         result = cmd_links(
-            client,
-            _ns(
-                ref=[str(a.get("ref") or "")],
-                link=a.get("links") or [],
-                clear=bool(a.get("clear_links")),
-            ),
+            client, _ns(ref=[str(a.get("ref") or "")], link=a.get("links") or [], clear=bool(a.get("clear_links")))
         )
         return result, []
     if name == "clear_ai_answers":
@@ -1138,6 +1151,19 @@ def mcp_call(client: Client, name: str, arguments: dict) -> tuple[dict | list, l
             ),
             [],
         )
+    if name in ("link_questions", "unlink_questions", "get_question_tree"):
+        action = {"link_questions": "add", "unlink_questions": "remove", "get_question_tree": "tree"}[name]
+        return cmd_relation(
+            client,
+            _ns(
+                action=action,
+                parent_id=a.get("publication_id") if action == "tree" else a.get("parent_id"),
+                child_id=a.get("child_id"),
+                relation_type=a.get("relation_type", "guiding"),
+                sort_order=a.get("sort_order", 0),
+                note=a.get("note", ""),
+            ),
+        ), []
     if name == "regroup_questions":
         return (
             cmd_regroup(
@@ -1173,13 +1199,7 @@ def mcp_call(client: Client, name: str, arguments: dict) -> tuple[dict | list, l
         )
         return result, []
     if name == "export_question_annotations":
-        return (
-            cmd_annotations(
-                client,
-                _ns(annotations_command="export", file=str(a.get("path") or "")),
-            ),
-            [],
-        )
+        return (cmd_annotations(client, _ns(annotations_command="export", file=str(a.get("path") or ""))), [])
     if name == "import_question_annotations":
         return (
             cmd_annotations(

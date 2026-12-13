@@ -268,6 +268,21 @@ class TiyoujuCliTests(LiveServerTestCase):
         self.assertEqual(code, 0)
         self.assertFalse(where["teacher"]["here"])
 
+    def test_question_relation_cli_and_mcp(self):
+        run_json("approve", "期中", "1", "3", "--agent", "测试")
+        run_json("publish", "期中")
+        parent, child = (str(PublishedQuestion.objects.get(number=n).pk) for n in (1, 3))
+        code, result = run_json("relation", "add", parent, child, "--order", "7")
+        self.assertEqual(code, 0, result)
+        client = cli.Client(self.live_server_url, agent="mcp-test")
+        tree, _ = cli.mcp_call(client, "get_question_tree", {"publication_id": parent})
+        self.assertEqual(tree["edges"][0]["sort_order"], 7)
+        ids = {"parent_id": parent, "child_id": child}
+        cli.mcp_call(client, "unlink_questions", ids)
+        self.assertEqual(run_json("relation", "tree", parent)[1]["edges"], [])
+        cli.mcp_call(client, "link_questions", {**ids, "note": "引导"})
+        self.assertEqual(run_json("relation", "tree", parent)[1]["edges"][0]["note"], "引导")
+
     def test_solutions_batch_import_undo_and_workbench_clear_cli_and_mcp(self):
         from . import library_solutions
 

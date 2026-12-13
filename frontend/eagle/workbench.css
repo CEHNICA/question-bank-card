@@ -4259,3 +4259,15 @@
       }
       #basketPreviewModal #previewStatusBadge { white-space: normal; }
     }
+
+#questionRelations { font-size: 12px; color: var(--eagle-text, #475569); }
+#questionRelations summary { cursor: pointer; font-weight: 600; }
+#questionRelations section > div, #questionRelations form { display: flex; align-items: center; gap: 4px; margin-top: 6px; }
+#questionRelations button { cursor: pointer; padding: 4px; border-radius: 5px; }
+#questionRelations button:hover { background: #05966918; }
+#questionRelations button:disabled { opacity: .35; cursor: default; }
+#questionRelations section button:first-child { flex: 1; text-align: left; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+#questionRelations input { min-width: 0; flex: 1; }
+#questionRelations input, #questionRelations select { background: transparent; border: 1px solid #94a3b866; padding: 4px; border-radius: 5px; }
+#questionRelations form button { color: #047857; font-weight: 600; }
+#questionRelations p { margin-top: 5px; }

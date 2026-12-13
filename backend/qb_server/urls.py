@@ -57,6 +57,10 @@ urlpatterns = [
         views._frontend("eagle/workbench-quicklook.js", "application/javascript; charset=utf-8"),
     ),
     path(
+        "eagle/workbench-relations.js",
+        views._frontend("eagle/workbench-relations.js", "application/javascript; charset=utf-8"),
+    ),
+    path(
         "eagle/workbench-export.js",
         views._frontend("eagle/workbench-export.js", "application/javascript; charset=utf-8"),
     ),
@@ -316,6 +320,7 @@ urlpatterns = [
     path("api/library/<uuid:publication_id>/solution-images/<uuid:asset_id>", library_solutions.image_view),
     path("api/library/ai-answers/clear", views.library_clear_ai_answers),
     path("api/library/metadata/undo", views.library_metadata_undo),
+    path("api/library/relations", views.library_relations),
     path("api/library/regroup", views.library_regroup),
     path("api/library/links/migrate", views.library_links_migrate),
     path("api/library/annotations/export", views.library_annotations_export),

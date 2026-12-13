@@ -542,6 +542,11 @@ def _prune_snapshot_database(
             "INSERT OR IGNORE INTO _keep_publications (id) VALUES (?)", [(str(pid),) for pid in keep_publication_hexes]
         )
         writer.execute(f'DELETE FROM "{PUBLICATION_TABLE}" WHERE id NOT IN (SELECT id FROM _keep_publications)')
+    if _table_exists(writer, "core_questionrelation"):
+        writer.execute(
+            f'DELETE FROM core_questionrelation WHERE parent_id NOT IN (SELECT id FROM "{PUBLICATION_TABLE}") '
+            f'OR child_id NOT IN (SELECT id FROM "{PUBLICATION_TABLE}")'
+        )
     if _table_exists(writer, SOLUTION_TABLE):
         writer.execute(
             f'DELETE FROM "{SOLUTION_TABLE}" WHERE publication_id NOT IN (SELECT id FROM "{PUBLICATION_TABLE}")'
@@ -1529,6 +1534,8 @@ def _export_bundle(
                 # 本机路径里有 Windows 用户名，发到网上之前抹掉；合并时会按本机重新指过去。
                 with contextlib_closing(sqlite3.connect(snapshot)) as scrub:
                     scrub.execute(f"UPDATE \"{PAPER_TABLE}\" SET source_path = '', render_path = '', zip_path = ''")
+                    if _table_exists(scrub, "core_questionrelation"):
+                        scrub.execute("UPDATE core_questionrelation SET note = ''")
                     scrub.commit()
                 preview = _community_preview(snapshot, manifest, include_originals=include_originals)
                 if (
@@ -1747,6 +1754,7 @@ class _Merge:
             "tags": [],
             "groups": [],
             "relations": [],
+            "question_relations": [],
             "assignments": [],
             "filled": [],
             "question_groups": [],
@@ -1832,6 +1840,7 @@ class _Merge:
         try:
             self._merge_tags()
             self._merge_papers()
+            self._merge_question_relations()
             # 文件最后还原：这时候"对方编号 → 本机编号"的对照才全了，
             # 卷子换了新编号、入库快照换了新编号，图片才知道该放哪。
             self._restore_originals()
@@ -1847,6 +1856,43 @@ class _Merge:
         if self.notes:
             self.report["说明"] = list(self.notes)
         return self.report
+
+    def _merge_question_relations(self):
+        from .models import QuestionRelation
+        from .question_relations import validate
+
+        if not _table_exists(self.incoming, "core_questionrelation"):
+            return
+        incoming = _rows(self.incoming, "core_questionrelation")
+        if not incoming:
+            return
+        keys = {
+            (p.hex, c.hex, k)
+            for p, c, k in QuestionRelation.objects.values_list("parent_id", "child_id", "relation_type")
+        }
+        additions = []
+        for row in incoming:
+            p = self.publication_map.get(str(row.get("parent_id")))
+            c = self.publication_map.get(str(row.get("child_id")))
+            if not p or not c:
+                continue
+            kind = row.get("relation_type")
+            order = row.get("sort_order")
+            note = row.get("note")
+            if type(order) is not int or not 0 <= order <= 2147483647 or not isinstance(note, str) or len(note) > 200:
+                raise TransferError("题目关联字段无效。")
+            if (p, c, kind) in keys:
+                continue
+            keys.add((p, c, kind))
+            additions.append(QuestionRelation(parent_id=p, child_id=c, relation_type=kind, sort_order=order, note=note))
+        try:
+            validate(keys)
+        except ValueError as error:
+            raise TransferError(str(error)) from error
+        self.report["新增题目关联"] = len(additions)
+        if not self.dry_run:
+            QuestionRelation.objects.bulk_create(additions)
+            self.added["question_relations"].extend(item.id.hex for item in additions)
 
     def _merge_tags(self) -> None:
         group_map = self.tag_group_map
@@ -2779,6 +2825,8 @@ def undo_last_merge() -> dict:
         raise TransferError("这次合并的记录读不出来，没法撤销。") from None
     removed = {"questions": 0, "papers": 0, "solutions": 0, "tags": 0, "filled": 0}
     with transaction.atomic():
+        for edge_id in record.get("question_relations") or []:
+            _delete("core_questionrelation", edge_id)
         for item in record.get("publication_extras") or []:
             with connection.cursor() as cursor:
                 row = cursor.execute('SELECT extras FROM "core_publishedquestion" WHERE id=?', (item["id"],)).fetchone()

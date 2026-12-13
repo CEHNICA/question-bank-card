@@ -119,10 +119,7 @@ def cmd_links(client: Client, args) -> dict:
     if not link_values and not clear:
         detail = client.get(f"/api/library/{pub_id}")
         return {"publication_id": pub_id, "links": (detail.get("publication") or {}).get("links") or []}
-    result = client.post(
-        f"/api/library/{pub_id}/links",
-        {"links": [] if clear else _link_payload(link_values)},
-    )
+    result = client.post(f"/api/library/{pub_id}/links", {"links": [] if clear else _link_payload(link_values)})
     return {"publication_id": pub_id, "links": result.get("links") or []}
 
 
@@ -172,6 +169,47 @@ def show_clear_ai_answers(result: dict) -> str:
         f"已清除 {result.get('count', 0)} 道题的 AI 参考答案。"
         f"撤销批次：{result.get('batch_id')}（可用 clear-ai-answers --undo <批次> 恢复）。"
     )
+
+
+def cmd_relation(client: Client, args) -> dict:
+    body = {"action": args.action, "parent_id": args.parent_id}
+    if args.action != "tree":
+        if not args.child_id:
+            raise CliError("请指定子题。")
+        body.update(
+            child_id=args.child_id, relation_type=args.relation_type, sort_order=args.sort_order, note=args.note
+        )
+    elif args.child_id:
+        raise CliError("查看问题脉络只需要一个题目编号。")
+    return client.post("/api/library/relations", body)
+
+
+def show_relation(result: dict) -> str:
+    if "root" not in result:
+        return json.dumps(result, ensure_ascii=False)
+
+    def label(pk):
+        item = result["nodes"][pk]
+        return f"{item['short_id']} {item['stem']}"
+
+    lines = [label(result["root"])]
+    for edge in result["parents"]:
+        lines.append("上级 " + label(edge["parent_id"]))
+    children = {}
+    for edge in result["edges"]:
+        children.setdefault(edge["parent_id"], []).append(edge)
+    seen = set()
+    stack = [(result["root"], 0, "")]
+    while stack:
+        pk, level, kind = stack.pop()
+        if level:
+            lines.append("  " * level + kind + " " + label(pk))
+        if pk in seen or kind == "variant":
+            continue
+        seen.add(pk)
+        for e in reversed(children.get(pk, [])):
+            stack.append((e["child_id"], level + 1, e["relation_type"]))
+    return "\n".join(lines)
 
 
 def cmd_regroup(client: Client, args) -> dict:
@@ -237,11 +275,7 @@ def cmd_annotate(client: Client, args) -> dict:
             "note": str(pub.get("note") or ""),
         }
     payload = client.post(f"/api/library/{pub_id}/annotations", body)
-    return {
-        "publication_id": pub_id,
-        "name": str(payload.get("name") or ""),
-        "note": str(payload.get("note") or ""),
-    }
+    return {"publication_id": pub_id, "name": str(payload.get("name") or ""), "note": str(payload.get("note") or "")}
 
 
 def show_annotate(result: dict) -> str:
