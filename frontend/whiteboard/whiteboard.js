@@ -12,11 +12,31 @@
     paperStyle: 'tiyouju_wb_paper_style_v1',
   };
 
-  const LEVEL_BADGES = {
-    1: 'Lv.1 方向',
-    2: 'Lv.2 关键步',
-    3: 'Lv.3 核对',
-    4: 'Lv.4 完整思路',
+  const PERSONA_COPY = {
+    lively: {
+      label: '活泼同桌',
+      calmTitle: '随时都在，放心算你的',
+      calmAuto: '写顺了我不出声 · 卡住就画个 ? 叫我',
+      calmManual: '卡住了就画个 ?，或者直接戳我聊天',
+    },
+    gentle: {
+      label: '温柔学姐',
+      calmTitle: '安心演算，我就在旁边',
+      calmAuto: '顺畅书写时安静陪着 · 画 ? 随时喊我',
+      calmManual: '遇到卡壳可以画个 ?，慢慢来不着急',
+    },
+    mentor: {
+      label: '沉稳名师',
+      calmTitle: '专注演算，静候召唤',
+      calmAuto: '推演顺畅时静默观察 · 画 ? 或停顿再点拨',
+      calmManual: '需要方向时点「看一眼进度」或画个 ?',
+    },
+    minimal: {
+      label: '极简安静',
+      calmTitle: '伴学在侧',
+      calmAuto: '静默伴学 · 画 ? 呼唤',
+      calmManual: '画 ? 或点下方按钮',
+    },
   };
 
   const INK_SWATCHES = [
@@ -79,14 +99,14 @@
       reason: '',
       dual_mode: 'dual',
       fast_mode: 'auto',
+      persona: 'lively',
+      persona_label: '活泼同桌',
       fast_brain: { ready: false, model: '', provider: '', provider_label: '', mode_label: '' },
       deep_brain: { ready: false, model: '', provider: '', provider_label: '', source_label: '' },
     },
     companionBusy: false,
     companionBusyBrain: '',
     companionSeq: 0,
-    brainDrawerData: null,
-    brainDraft: { dual_mode: 'dual', fast_mode: 'auto', fast_provider: '', fast_model: '' },
     companionTips: [],
     spatialPins: [],
     gestureTracker: {
@@ -121,17 +141,32 @@
     ));
   }
 
+  const QB_TYPESET_CARD_CSS = [
+    '.qb-typeset{white-space:pre-wrap;overflow-wrap:anywhere;}',
+    '.qb-text-run{display:block;}',
+    '.qb-blank{display:inline-block;width:3.8em;height:1.05em;margin:0 .2em;border-bottom:1px solid currentColor;vertical-align:baseline;}',
+    '.qb-math{margin:0 .12em;}',
+    '.qb-math.is-display{display:block;margin:.38em 0;text-align:center;}',
+    '.qb-math-display-group{display:block;margin:.38em 0;text-align:center;}',
+    '.qb-parallelogram-symbol{display:inline-block;margin:0 .08em;font-family:"Segoe UI Symbol","Noto Sans Symbols 2",sans-serif;font-size:1.05em;line-height:1;}',
+    '.qb-table-wrap{display:block;max-width:100%;margin:.45em 0 .55em;}',
+    '.qb-table{border-collapse:collapse;margin:0 auto;white-space:normal;line-height:1.55;font-size:13.5px;}',
+    '.qb-table td,.qb-table th{min-width:2.2em;height:1.9em;padding:.2em .6em;border:1px solid #161b22;text-align:center;vertical-align:middle;font-weight:400;}',
+  ].join('');
+
   function renderMathText(container, rawText) {
     if (!container) return;
     const text = String(rawText || '').trim();
     if (!text) {
-      container.innerHTML = '';
+      container.replaceChildren();
       return;
     }
-    const paragraphs = text.split(/\n{2,}/).map((block) => (
-      `<p>${escapeHtml(block).replace(/\n/g, '<br>')}</p>`
-    ));
-    container.innerHTML = paragraphs.join('');
+    if (window.QBRender && typeof window.QBRender.renderTypeset === 'function') {
+      window.QBRender.renderTypeset(container, text, { empty: '' });
+      return;
+    }
+    container.textContent = text;
+    container.style.whiteSpace = 'pre-wrap';
     if (typeof window.renderMathInElement === 'function') {
       try {
         window.renderMathInElement(container, {
@@ -144,7 +179,7 @@
           throwOnError: false,
         });
       } catch (_) {
-        /* KaTeX fallback to plain escaped text */
+        /* KaTeX fallback to plain text */
       }
     }
   }
@@ -1222,7 +1257,7 @@
       const svgMarkup = `<svg xmlns="http://www.w3.org/2000/svg" width="${cardW}" height="${cardH}">
         <foreignObject width="100%" height="100%">
           <div xmlns="http://www.w3.org/1999/xhtml" style="margin:0;padding:0;">
-            <style>${katexCss}</style>
+            <style>${katexCss}\n${QB_TYPESET_CARD_CSS}</style>
             ${cardXhtml}
           </div>
         </foreignObject>
@@ -1602,9 +1637,9 @@
     renderCompanionFeed();
     if (normalized === 'restrained') {
       if (!state.companionApi.api_ready) {
-        showToast('已开启本地观察；请先配置推理引擎以启用自主伴学', 'info', 3400);
+        showToast('已开启本地观察；请先在设置里配置伴学模型', 'info', 3400);
       } else {
-        showToast('已开启自主伴学：由大模型自己判断何时静默、点头、落锚点与回看', 'success', 3200);
+        showToast('已开启自主伴学：你写顺时我保持静默，卡住或画 ? 时轻声提醒', 'success', 3200);
       }
     }
   }
@@ -1629,12 +1664,10 @@
     const nodActive = Boolean(state.quietNodText && state.quietNodUntil > now);
     if (els.rhythmPhase) {
       if (state.companionBusy) {
-        if (state.companionBusyBrain === 'fast') {
-          els.rhythmPhase.textContent = '⚡ 快脑秒看中…';
-        } else if (state.companionBusyBrain === 'deep') {
-          els.rhythmPhase.textContent = '🧠 推理脑细推中…';
+        if (state.companionBusyBrain === 'deep') {
+          els.rhythmPhase.textContent = '正在仔细思考…';
         } else {
-          els.rhythmPhase.textContent = '正在安静看一眼画布…';
+          els.rhythmPhase.textContent = '正在看一眼画布…';
         }
       } else if (nodActive) {
         els.rhythmPhase.textContent = `✓ ${state.quietNodText}`;
@@ -1678,49 +1711,37 @@
     }
   }
 
-  function shortModelName(raw) {
-    const text = String(raw || '').trim();
-    if (!text) return '';
-    const slash = text.lastIndexOf('/');
-    const base = slash >= 0 ? text.slice(slash + 1) : text;
-    return base.length > 22 ? `${base.slice(0, 20)}…` : base;
+  function activePersonaKey() {
+    const raw = String(state.companionApi?.persona || 'lively');
+    return PERSONA_COPY[raw] ? raw : 'lively';
+  }
+
+  function syncPersonaUI() {
+    const key = activePersonaKey();
+    const copy = PERSONA_COPY[key] || PERSONA_COPY.lively;
+    if (els.personaPillText) {
+      els.personaPillText.textContent = state.companionApi?.persona_label || copy.label;
+    }
+    if (els.personaOptions) {
+      els.personaOptions.querySelectorAll('button[data-persona]').forEach((btn) => {
+        const active = btn.dataset.persona === key;
+        btn.classList.toggle('is-active', active);
+        btn.setAttribute('aria-checked', String(active));
+      });
+    }
   }
 
   function applyCompanionStatusUI(data) {
     state.companionApi = data || state.companionApi;
-    const dualMode = data?.dual_mode || 'dual';
-    const fast = data?.fast_brain || {};
-    const deep = data?.deep_brain || {};
-    const fastName = shortModelName(fast.model || fast.provider_label);
-    const deepName = shortModelName(deep.model || data?.model || data?.provider_label);
-
-    if (els.enginePill && els.enginePillText) {
-      if (data?.api_ready || fast.ready) {
-        let label = '';
-        if (dualMode === 'fast_only') {
-          label = `⚡ ${fastName || '快脑'}（仅快脑）`;
-        } else if (dualMode === 'deep_only') {
-          label = `🧠 ${deepName || '推理脑'}（仅推理）`;
-        } else {
-          label = `⚡ ${fastName || '快脑'} · 🧠 ${deepName || '推理脑'}`;
-        }
-        els.enginePillText.textContent = label;
-        els.enginePill.setAttribute(
-          'data-tip',
-          `快脑：${fast.model || '未配'}（${fast.mode_label || '极速'}）｜推理脑：${deep.model || '未配'}（点此切换）`,
-        );
-        els.enginePill.hidden = false;
-      } else {
-        els.enginePill.hidden = true;
-      }
-    }
+    syncPersonaUI();
     if (!data?.api_ready || !data?.vision_ready) {
       els.apiNotice.hidden = false;
-      els.apiNoticeText.textContent = data?.api_ready ? '当前模型不支持看图' : '未配推理引擎';
-      els.apiNotice.title = data?.reason || '请在「设置 → API 配置 → 推理引擎」中填写密钥并测试通过';
+      els.apiNoticeText.textContent = data?.api_ready ? '当前模型不支持看图' : '未配伴学模型';
+      els.apiNotice.title = data?.reason || '请在「设置 → API 配置」中配置推理与伴学模型';
     } else {
       els.apiNotice.hidden = true;
     }
+    renderCompanionFeed();
   }
 
   async function refreshCompanionApiStatus() {
@@ -1728,113 +1749,40 @@
       const data = await apiJson('/api/whiteboards/companion/status');
       applyCompanionStatusUI(data);
     } catch (_) {
-      if (els.enginePill) els.enginePill.hidden = true;
+      syncPersonaUI();
       els.apiNotice.hidden = true;
     }
   }
 
-  function syncBrainDrawerUI() {
-    const draft = state.brainDraft;
-    if (els.dualModeSeg) {
-      els.dualModeSeg.querySelectorAll('button[data-dual-mode]').forEach((btn) => {
-        btn.classList.toggle('is-active', btn.dataset.dualMode === draft.dual_mode);
-      });
-    }
-    if (els.fastModeSeg) {
-      els.fastModeSeg.querySelectorAll('button[data-fast-mode]').forEach((btn) => {
-        btn.classList.toggle('is-active', btn.dataset.fastMode === draft.fast_mode);
-      });
-    }
-    const isCustom = draft.fast_mode === 'custom';
-    if (els.fastAutoHint) {
-      const fb = state.companionApi?.fast_brain || {};
-      els.fastAutoHint.hidden = isCustom;
-      els.fastAutoHint.textContent = fb.model
-        ? `当前自动选用：${fb.model}（${fb.mode_label || '极速档'}）`
-        : '自动选用已配看图模型或同引擎低思考档';
-    }
-    if (els.fastCustomFields) els.fastCustomFields.hidden = !isCustom;
-    if (els.deepBrainSummary) {
-      const db = state.companionApi?.deep_brain || {};
-      els.deepBrainSummary.textContent = db.ready
-        ? `${db.provider_label || db.provider || ''} · ${db.model || ''}`
-        : '尚未测通推理引擎，请点击右侧「去设置」配置';
-    }
-    if (isCustom && els.fastProviderSelect && state.brainDrawerData?.engines) {
-      const engines = state.brainDrawerData.engines;
-      const selectedProv = draft.fast_provider || (engines.find((e) => e.configured)?.provider || engines[0]?.provider || '');
-      draft.fast_provider = selectedProv;
-      els.fastProviderSelect.value = selectedProv;
-      const eng = engines.find((e) => e.provider === selectedProv);
-      if (els.fastModelList) {
-        els.fastModelList.innerHTML = '';
-        (eng?.models || []).forEach((m) => {
-          const opt = document.createElement('option');
-          opt.value = m;
-          els.fastModelList.appendChild(opt);
-        });
-      }
-      if (els.fastModelInput && !draft.fast_model && eng?.models?.length) {
-        draft.fast_model = eng.models[0];
-      }
-      if (els.fastModelInput) els.fastModelInput.value = draft.fast_model || '';
-    }
+  function togglePersonaDrawer(forceOpen) {
+    if (!els.personaPopover || !els.personaPill) return;
+    const willOpen = typeof forceOpen === 'boolean' ? forceOpen : els.personaPopover.hidden;
+    els.personaPopover.hidden = !willOpen;
+    els.personaPill.setAttribute('aria-expanded', String(willOpen));
+    if (willOpen) syncPersonaUI();
   }
 
-  async function toggleBrainDrawer(forceOpen) {
-    if (!els.brainPopover || !els.enginePill) return;
-    const willOpen = typeof forceOpen === 'boolean' ? forceOpen : els.brainPopover.hidden;
-    if (!willOpen) {
-      els.brainPopover.hidden = true;
-      els.enginePill.setAttribute('aria-expanded', 'false');
-      return;
-    }
-    els.brainPopover.hidden = false;
-    els.enginePill.setAttribute('aria-expanded', 'true');
-    try {
-      const data = await apiJson('/api/whiteboards/companion/settings');
-      state.brainDrawerData = data;
-      if (data.status) applyCompanionStatusUI(data.status);
-      state.brainDraft = {
-        dual_mode: data.settings?.dual_mode || 'dual',
-        fast_mode: data.settings?.fast_mode || 'auto',
-        fast_provider: data.settings?.fast_provider || '',
-        fast_model: data.settings?.fast_model || '',
-      };
-      if (els.fastProviderSelect) {
-        els.fastProviderSelect.innerHTML = '';
-        (data.engines || []).forEach((eng) => {
-          const opt = document.createElement('option');
-          opt.value = eng.provider;
-          opt.textContent = `${eng.label}${eng.configured ? '' : '（未填密钥）'}`;
-          els.fastProviderSelect.appendChild(opt);
-        });
-      }
-      syncBrainDrawerUI();
-    } catch (err) {
-      showToast(err.message || '读取双脑配置失败', 'error');
-    }
-  }
-
-  async function saveBrainDrawerSettings() {
-    const draft = state.brainDraft;
-    const payload = {
-      dual_mode: draft.dual_mode,
-      fast_mode: draft.fast_mode,
-      fast_provider: draft.fast_mode === 'custom' ? (els.fastProviderSelect?.value || draft.fast_provider) : '',
-      fast_model: draft.fast_mode === 'custom' ? String(els.fastModelInput?.value || draft.fast_model || '').trim() : '',
-    };
+  async function selectCompanionPersona(personaKey) {
+    if (!PERSONA_COPY[personaKey]) return;
+    const prev = activePersonaKey();
+    state.companionApi.persona = personaKey;
+    state.companionApi.persona_label = PERSONA_COPY[personaKey].label;
+    syncPersonaUI();
+    togglePersonaDrawer(false);
+    renderCompanionFeed();
     try {
       const data = await apiJson('/api/whiteboards/companion/settings', {
         method: 'PUT',
-        body: JSON.stringify(payload),
+        body: JSON.stringify({ persona: personaKey }),
       });
       if (data.status) applyCompanionStatusUI(data.status);
-      void toggleBrainDrawer(false);
-      const modeName = { dual: '双脑协作（快脑秒回 + 推理脑细算）', fast_only: '仅快脑模式', deep_only: '仅推理脑模式' }[payload.dual_mode] || '双脑协作';
-      showToast(`已切换为：${modeName}`, 'success', 2400);
+      showToast(`已切换伴学性格：${PERSONA_COPY[personaKey].label}`, 'success', 2000);
     } catch (err) {
-      showToast(err.message || '保存双脑配置失败', 'error', 3400);
+      state.companionApi.persona = prev;
+      state.companionApi.persona_label = PERSONA_COPY[prev].label;
+      syncPersonaUI();
+      renderCompanionFeed();
+      showToast(err.message || '切换伴学性格失败', 'error', 3000);
     }
   }
 
@@ -1950,7 +1898,7 @@
         const isAutoMode = Boolean(state.monitor && state.monitor.getMode() === 'restrained');
         const hasAnyBrain = Boolean(state.companionApi.api_ready || state.companionApi.fast_brain?.ready);
         if (isAutoMode && hasAnyBrain && now - tracker.lastTriggeredAt >= 4000) {
-          if (els.rhythmPhase) els.rhythmPhase.textContent = '收到问号 · 马上看这里…';
+          if (els.rhythmPhase) els.rhythmPhase.textContent = '收到你的小问号…';
           clearTimeout(tracker.pendingTimer);
           tracker.pendingTimer = setTimeout(() => {
             tracker.pendingTimer = null;
@@ -1984,9 +1932,8 @@
       card.id = 'wbCalmEmpty';
       card.className = 'wb-calm-card';
       const isAutoMode = Boolean(state.monitor && state.monitor.getMode() === 'restrained');
-      const subText = isAutoMode
-        ? '书写时保持静默 · 画 ? 或停顿时轻声点拨'
-        : '需要时点「看一眼进度」或直接提问';
+      const pCopy = PERSONA_COPY[activePersonaKey()] || PERSONA_COPY.lively;
+      const subText = isAutoMode ? pCopy.calmAuto : pCopy.calmManual;
       card.innerHTML = [
         '<div class="wb-calm-glyph" aria-hidden="true">',
         '  <svg viewBox="0 0 24 24" width="21" height="21" fill="none" stroke="currentColor" stroke-width="1.45" stroke-linecap="round" stroke-linejoin="round">',
@@ -1994,14 +1941,22 @@
         '    <path d="M16.5 3.5a2.12 2.12 0 1 1 3 3L7 19l-4 1 1-4Z"/>',
         '  </svg>',
         '</div>',
-        '<div class="wb-calm-title">专心演算，伴学在侧</div>',
+        `<div class="wb-calm-title">${escapeHtml(pCopy.calmTitle)}</div>`,
         `<div id="wbCalmSub" class="wb-calm-sub">${escapeHtml(subText)}</div>`,
       ].join('');
       feed.appendChild(card);
       return;
     }
 
-    visibleTips.forEach((tip) => {
+    visibleTips.forEach((tip, tipIdx) => {
+      const isLatestTip = tipIdx === visibleTips.length - 1;
+      if (tip.user_message) {
+        const userBubble = document.createElement('div');
+        userBubble.className = 'wb-msg-user';
+        userBubble.textContent = tip.user_message;
+        feed.appendChild(userBubble);
+      }
+
       const card = document.createElement('article');
       const isCelebrate = tip.action === 'celebrate_wrap' || tip.status === 'completed';
       const statusCls = isCelebrate
@@ -2011,82 +1966,32 @@
           : tip.urgency === 'nudge'
             ? 'is-nudge'
             : '';
-      card.className = `wb-tip-card ${statusCls}${tip.collapsed ? ' is-collapsed' : ''}`;
+      card.className = `wb-tip-card ${statusCls}${tip.collapsed ? ' is-collapsed' : ''}${tip.deepPending ? ' is-thinking' : ''}`;
 
-      const head = document.createElement('div');
-      head.className = 'wb-tip-head';
-
-      const titleWrap = document.createElement('div');
-      const headline = document.createElement('div');
-      headline.className = 'wb-tip-headline';
-      headline.textContent = tip.headline || '伴学小提示';
-
-      const meta = document.createElement('div');
-      meta.className = 'wb-tip-meta';
-      const lv = Number(tip.hint_level || 1);
-      const isAuto = String(tip.trigger || '').startsWith('auto_');
-      const isFastCard = tip.brain === 'fast';
-      const brainTagHtml = isFastCard
-        ? '<span class="wb-level-tag is-fast">⚡ 快脑</span>'
-        : '<span class="wb-level-tag">🧠 推理脑</span>';
-      const tagText = isCelebrate
-        ? '完成收尾'
-        : tip.trigger === 'gesture_question'
-          ? '问号召唤'
-          : tip.action === 'spot_pin'
-            ? '画布标注'
-            : isAuto
-              ? '自主伴学'
-              : (LEVEL_BADGES[lv] || '伴学提示');
-      meta.innerHTML = `${brainTagHtml}<span class="wb-level-tag${statusCls && !isCelebrate ? ' is-gold' : ''}">${escapeHtml(
-        tagText,
-      )}</span><span>${escapeHtml(tip.detected_stage || '')}</span>`;
-      titleWrap.append(headline, meta);
-      head.appendChild(titleWrap);
-
-      const body = document.createElement('div');
-      body.className = 'wb-tip-body';
-      if (tip.user_message) {
-        const qLine = document.createElement('div');
-        qLine.style.cssText = 'font-size:11.5px;color:#526068;margin-bottom:6px;';
-        qLine.textContent = `你的提问：${tip.user_message}`;
-        body.appendChild(qLine);
-      }
-      if (tip.fastWhisper && tip.brain === 'deep') {
-        const fw = document.createElement('div');
-        fw.className = 'wb-fast-whisper';
-        renderMathText(fw, `⚡ 快脑：${tip.fastWhisper}`);
-        body.appendChild(fw);
-      }
-      const sg = document.createElement('div');
-      renderMathText(sg, tip.suggestion || '');
-      body.appendChild(sg);
-      if (tip.deepPending) {
-        const waitBar = document.createElement('div');
-        waitBar.className = 'wb-deep-thinking-bar';
-        waitBar.innerHTML = `<span class="wb-deep-pulse" aria-hidden="true"></span><span>${escapeHtml(
-          tip.deepFocus ? `推理脑细算中：${tip.deepFocus}` : '推理脑正在认真细算…',
-        )}</span>`;
-        body.appendChild(waitBar);
-      }
-
-      const actions = document.createElement('div');
-      actions.className = 'wb-tip-actions';
       if (tip.collapsed) {
+        const row = document.createElement('div');
+        row.className = 'wb-tip-collapsed-row';
+        const preview = document.createElement('span');
+        preview.className = 'wb-tip-collapsed-text';
+        preview.textContent = tip.headline || '有个小想法，要听听吗？';
+        row.appendChild(preview);
+        card.appendChild(row);
+
+        const actions = document.createElement('div');
+        actions.className = 'wb-tip-actions';
         const expandBtn = document.createElement('button');
         expandBtn.type = 'button';
-        expandBtn.className = 'wb-btn is-sm is-active';
-        expandBtn.textContent = '展开建议';
+        expandBtn.className = 'wb-inline-chip is-primary';
+        expandBtn.textContent = '听听看';
         expandBtn.addEventListener('click', () => {
           tip.collapsed = false;
           renderCompanionFeed();
           updateRhythmUI();
         });
-
         const dismissBtn = document.createElement('button');
         dismissBtn.type = 'button';
-        dismissBtn.className = 'wb-btn is-sm is-ghost';
-        dismissBtn.textContent = '我自己再想想';
+        dismissBtn.className = 'wb-inline-chip is-quiet';
+        dismissBtn.textContent = '我再想想';
         dismissBtn.addEventListener('click', () => {
           tip.dismissed = true;
           if (state.monitor) state.monitor.snooze(5 * 60_000);
@@ -2094,11 +1999,51 @@
           updateRhythmUI();
         });
         actions.append(expandBtn, dismissBtn);
+        card.appendChild(actions);
+        feed.appendChild(card);
+        return;
+      }
+
+      const body = document.createElement('div');
+      body.className = 'wb-tip-body';
+      const msgText = String(tip.suggestion || tip.headline || '').trim();
+      const sg = document.createElement('div');
+      renderMathText(sg, msgText);
+      body.appendChild(sg);
+
+      if (tip.deepPending) {
+        const waitBar = document.createElement('div');
+        waitBar.className = 'wb-thinking-indicator';
+        waitBar.innerHTML = '<span class="wb-thinking-dots" aria-hidden="true"><i></i><i></i><i></i></span><span>思考中…</span>';
+        body.appendChild(waitBar);
+      }
+
+      const lv = Number(tip.hint_level || 1);
+      const actions = document.createElement('div');
+      actions.className = 'wb-tip-actions';
+      if (tip.isGreetingCheck && !tip.deepPending) {
+        const helpBtn = document.createElement('button');
+        helpBtn.type = 'button';
+        helpBtn.className = 'wb-inline-chip is-primary';
+        helpBtn.textContent = '给点方向';
+        helpBtn.addEventListener('click', () => {
+          tip.isGreetingCheck = false;
+          void requestCompanionCheck({ trigger: 'hint_step', hintLevel: 1 });
+        });
+        const laterBtn = document.createElement('button');
+        laterBtn.type = 'button';
+        laterBtn.className = 'wb-inline-chip is-quiet';
+        laterBtn.textContent = '我再想想';
+        laterBtn.addEventListener('click', () => {
+          tip.isGreetingCheck = false;
+          renderCompanionFeed();
+        });
+        actions.append(helpBtn, laterBtn);
       } else if (isCelebrate) {
         if (state.board && state.board.publication_id) {
           const saveImgBtn = document.createElement('button');
           saveImgBtn.type = 'button';
-          saveImgBtn.className = 'wb-btn is-sm is-active';
+          saveImgBtn.className = 'wb-inline-chip is-primary';
           saveImgBtn.textContent = '存为解析图';
           saveImgBtn.addEventListener('click', () => { void saveAsSolutionImage(); });
           actions.appendChild(saveImgBtn);
@@ -2106,7 +2051,7 @@
         if (state.questionIndex < state.questionQueue.length - 1) {
           const nextBtn = document.createElement('button');
           nextBtn.type = 'button';
-          nextBtn.className = 'wb-btn is-sm';
+          nextBtn.className = 'wb-inline-chip';
           nextBtn.textContent = '下一题 ›';
           nextBtn.addEventListener('click', () => {
             state.questionIndex += 1;
@@ -2114,19 +2059,19 @@
           });
           actions.appendChild(nextBtn);
         }
-      } else if (lv < 4 && !tip.isLocalSystem && !tip.deepPending) {
+      } else if (isLatestTip && lv < 4 && !tip.isLocalSystem && !tip.deepPending && !tip.wasGreeting) {
         const nextLv = Math.min(4, Math.max(lv + 1, Number(tip.next_hint_level || lv + 1)));
         const deeperBtn = document.createElement('button');
         deeperBtn.type = 'button';
-        deeperBtn.className = 'wb-btn is-sm is-ghost';
-        deeperBtn.textContent = `再进一层（${LEVEL_BADGES[nextLv]}）`;
+        deeperBtn.className = 'wb-inline-chip is-quiet';
+        deeperBtn.textContent = '再点拨一步 ›';
         deeperBtn.addEventListener('click', () => {
           void requestCompanionCheck({ trigger: 'hint_step', hintLevel: nextLv });
         });
         actions.appendChild(deeperBtn);
       }
 
-      card.append(head, body);
+      card.appendChild(body);
       if (actions.childElementCount > 0) card.appendChild(actions);
       feed.appendChild(card);
     });
@@ -2303,11 +2248,11 @@
           status: res.status || 'on_track',
           urgency: res.urgency || 'gentle',
           detected_stage: res.detected_stage || '',
-          headline: res.headline || (firstBrain === 'fast' ? '快脑收到' : '伴学建议'),
-          suggestion: res.suggestion || (res.pin && res.pin.note) || '',
-          fastWhisper: '',
+          headline: res.headline || '',
+          suggestion: res.suggestion || (res.pin && res.pin.note) || res.headline || '',
           deepPending: shouldHandoff,
-          deepFocus: String(res.deep_focus || '').trim(),
+          isGreetingCheck: Boolean(trigger === 'gesture_question' && firstBrain === 'fast' && !shouldHandoff),
+          wasGreeting: Boolean(trigger === 'gesture_question' && firstBrain === 'fast' && !shouldHandoff),
           next_hint_level: Math.min(4, Math.max(hintLevel + 1, Number(res.next_hint_level || hintLevel + 1))),
           user_message: userMessage,
           collapsed: shouldHandoff
@@ -2367,11 +2312,8 @@
             const deepAction = String(deepRes.action || 'soft_whisper');
             if (tip) {
               tip.deepPending = false;
-              tip.deepFocus = '';
+              tip.isGreetingCheck = false;
               if (deepRes.should_speak && (deepRes.suggestion || deepRes.headline)) {
-                if (fastSummary && fastSummary !== deepRes.suggestion) {
-                  tip.fastWhisper = fastSummary;
-                }
                 tip.brain = 'deep';
                 tip.action = deepAction;
                 tip.status = deepRes.status || tip.status;
@@ -2396,11 +2338,10 @@
                 status: deepRes.status || 'on_track',
                 urgency: deepRes.urgency || 'gentle',
                 detected_stage: deepRes.detected_stage || '',
-                headline: deepRes.headline || '推理脑建议',
-                suggestion: deepRes.suggestion || (deepRes.pin && deepRes.pin.note) || '',
-                fastWhisper: '',
+                headline: deepRes.headline || '',
+                suggestion: deepRes.suggestion || (deepRes.pin && deepRes.pin.note) || deepRes.headline || '',
                 deepPending: false,
-                deepFocus: '',
+                isGreetingCheck: false,
                 next_hint_level: Math.min(
                   4,
                   Math.max(hintLevel + 1, Number(deepRes.next_hint_level || hintLevel + 1)),
@@ -2417,7 +2358,6 @@
           } catch (_) {
             if (tip) {
               tip.deepPending = false;
-              tip.deepFocus = '';
               renderCompanionFeed();
             }
           } finally {
@@ -2553,7 +2493,7 @@
         hide();
         return;
       }
-      if (els.brainPopover && !els.brainPopover.hidden && els.enginePill && els.enginePill.contains(target)) {
+      if (els.personaPopover && !els.personaPopover.hidden && els.personaPill && els.personaPill.contains(target)) {
         hide();
         return;
       }
@@ -2801,6 +2741,7 @@
         els.exportMenuBtn.setAttribute('aria-expanded', 'false');
         els.exportMenuBtn.closest('.wb-dropdown-wrap')?.classList.remove('is-open');
       }
+      togglePersonaDrawer(false);
     });
 
     els.boardSelect.addEventListener('change', () => {
@@ -2850,6 +2791,7 @@
         els.exportMenuBtn.setAttribute('aria-expanded', 'false');
         els.exportMenuBtn.closest('.wb-dropdown-wrap')?.classList.remove('is-open');
       }
+      togglePersonaDrawer(false);
     });
     els.exportPngBtn.addEventListener('click', () => {
       els.exportMenu.hidden = true;
@@ -2931,44 +2873,20 @@
       });
     });
 
-    if (els.enginePill) {
-      els.enginePill.addEventListener('click', (evt) => {
+    if (els.personaPill) {
+      els.personaPill.addEventListener('click', (evt) => {
         evt.stopPropagation();
-        void toggleBrainDrawer();
+        togglePersonaDrawer();
       });
     }
-    if (els.brainCloseBtn) {
-      els.brainCloseBtn.addEventListener('click', () => void toggleBrainDrawer(false));
+    if (els.personaPopover) {
+      els.personaPopover.addEventListener('click', (evt) => evt.stopPropagation());
     }
-    if (els.brainSaveBtn) {
-      els.brainSaveBtn.addEventListener('click', () => void saveBrainDrawerSettings());
-    }
-    if (els.dualModeSeg) {
-      els.dualModeSeg.addEventListener('click', (evt) => {
-        const btn = evt.target.closest('button[data-dual-mode]');
+    if (els.personaOptions) {
+      els.personaOptions.addEventListener('click', (evt) => {
+        const btn = evt.target.closest('button[data-persona]');
         if (!btn) return;
-        state.brainDraft.dual_mode = btn.dataset.dualMode;
-        syncBrainDrawerUI();
-      });
-    }
-    if (els.fastModeSeg) {
-      els.fastModeSeg.addEventListener('click', (evt) => {
-        const btn = evt.target.closest('button[data-fast-mode]');
-        if (!btn) return;
-        state.brainDraft.fast_mode = btn.dataset.fastMode;
-        syncBrainDrawerUI();
-      });
-    }
-    if (els.fastProviderSelect) {
-      els.fastProviderSelect.addEventListener('change', () => {
-        state.brainDraft.fast_provider = els.fastProviderSelect.value;
-        state.brainDraft.fast_model = '';
-        syncBrainDrawerUI();
-      });
-    }
-    if (els.fastModelInput) {
-      els.fastModelInput.addEventListener('input', () => {
-        state.brainDraft.fast_model = els.fastModelInput.value;
+        void selectCompanionPersona(btn.dataset.persona);
       });
     }
 
@@ -3006,6 +2924,7 @@
       }
       if (evt.key === 'Escape') {
         closeToolPopover();
+        togglePersonaDrawer(false);
         if (!els.exportMenu.hidden) {
           els.exportMenu.hidden = true;
           els.exportMenuBtn.setAttribute('aria-expanded', 'false');
@@ -3120,19 +3039,10 @@
     els.rhythmPhase = $('wbRhythmPhase');
     els.strokeMetric = $('wbStrokeMetric');
     els.timerMetric = $('wbTimerMetric');
-    els.enginePill = $('wbEnginePill');
-    els.enginePillText = $('wbEnginePillText');
-    els.brainPopover = $('wbBrainPopover');
-    els.dualModeSeg = $('wbDualModeSeg');
-    els.fastModeSeg = $('wbFastModeSeg');
-    els.fastAutoHint = $('wbFastAutoHint');
-    els.fastCustomFields = $('wbFastCustomFields');
-    els.fastProviderSelect = $('wbFastProviderSelect');
-    els.fastModelInput = $('wbFastModelInput');
-    els.fastModelList = $('wbFastModelList');
-    els.deepBrainSummary = $('wbDeepBrainSummary');
-    els.brainSaveBtn = $('wbBrainSaveBtn');
-    els.brainCloseBtn = $('wbBrainCloseBtn');
+    els.personaPill = $('wbPersonaPill');
+    els.personaPillText = $('wbPersonaPillText');
+    els.personaPopover = $('wbPersonaPopover');
+    els.personaOptions = $('wbPersonaOptions');
     els.progressFill = $('wbProgressFill');
     els.apiNotice = $('wbApiNotice');
     els.apiNoticeText = $('wbApiNoticeText');

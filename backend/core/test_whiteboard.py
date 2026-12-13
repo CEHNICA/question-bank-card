@@ -580,21 +580,35 @@ class WhiteboardTests(TestCase):
     def test_dual_brain_settings_and_question_mark_gesture_relay(self) -> None:
         board = WhiteboardBoard.objects.create(publication=self.pub, title="双脑问号页")
 
-        # 1. Dual-brain settings GET & PUT (auto mode works cleanly without exposing keys)
+        # 1. Companion settings GET & PUT (default lively persona, partial persona switch without wiping dual_mode)
         get_resp = self.client.get("/api/whiteboards/companion/settings")
         self.assertEqual(get_resp.status_code, 200)
-        self.assertEqual(get_resp.json()["settings"]["dual_mode"], "dual")
+        get_body = get_resp.json()
+        self.assertEqual(get_body["settings"]["dual_mode"], "dual")
+        self.assertEqual(get_body["settings"]["persona"], "lively")
+        self.assertEqual([p["key"] for p in get_body["personas"]], ["lively", "gentle", "mentor", "minimal"])
 
         put_resp = self.client.put(
             "/api/whiteboards/companion/settings",
-            data=json.dumps({"dual_mode": "dual", "fast_mode": "auto"}),
+            data=json.dumps({"persona": "gentle"}),
             content_type="application/json",
             **self.hdr,
         )
         self.assertEqual(put_resp.status_code, 200)
+        self.assertEqual(put_resp.json()["settings"]["persona"], "gentle")
         self.assertEqual(put_resp.json()["settings"]["dual_mode"], "dual")
+        self.assertEqual(put_resp.json()["status"]["persona"], "gentle")
+        self.assertEqual(put_resp.json()["status"]["persona_label"], "温柔学姐")
 
-        # 2. Fast Brain responds quickly to drawn `?` gesture and hands off to Deep Brain
+        # Reset back to default lively for the gesture test below
+        self.client.put(
+            "/api/whiteboards/companion/settings",
+            data=json.dumps({"dual_mode": "dual", "fast_mode": "auto", "persona": "lively"}),
+            content_type="application/json",
+            **self.hdr,
+        )
+
+        # 2. Fast Brain responds quickly to drawn `?` gesture (and strips any accidental internal prefix)
         ready_status = {
             "ok": True,
             "api_ready": True,
@@ -606,6 +620,8 @@ class WhiteboardTests(TestCase):
             "reason": "",
             "dual_mode": "dual",
             "fast_mode": "auto",
+            "persona": "lively",
+            "persona_label": "活泼同桌",
             "fast_brain": {
                 "ready": True,
                 "provider": "minimax",
@@ -631,8 +647,8 @@ class WhiteboardTests(TestCase):
                 "urgency": "gentle",
                 "detected_stage": "审题中",
                 "progress_percent": 15,
-                "headline": "收到你的大问号啦",
-                "suggestion": "看到你在这里画了问号！先别急，我喊推理脑帮你细推一遍移项。",
+                "headline": "收到问号",
+                "suggestion": "⚡ 快脑：诶这题有点复杂，我先仔细思考一下哈…",
                 "need_deep": True,
                 "deep_focus": "核对移项变号并给第一步方向",
                 "next_check_in_seconds": 45,
@@ -668,15 +684,20 @@ class WhiteboardTests(TestCase):
             self.assertEqual(body_fast["brain"], "fast")
             self.assertTrue(body_fast["result"]["need_deep"])
             self.assertEqual(body_fast["result"]["next_hint_level"], 2)
-            self.assertIn("快脑", fast_mock.call_args[0][0])
-            self.assertIn("(360.0, 420.0)", fast_mock.call_args[0][0])
+            # Accidental internal prefix is stripped before reaching UI
+            self.assertEqual(body_fast["result"]["suggestion"], "诶这题有点复杂，我先仔细思考一下哈…")
+            sent_fast_prompt = fast_mock.call_args[0][0]
+            self.assertIn("活泼同桌", sent_fast_prompt)
+            self.assertIn("严禁在任何回复里出现「快脑」「慢脑」「推理脑」「外脑」", sent_fast_prompt)
+            self.assertIn("几乎还没写出解题步骤", sent_fast_prompt)
+            self.assertIn("(360.0, 420.0)", sent_fast_prompt)
             self.assertEqual(fast_mock.call_args.kwargs.get("brain"), "fast")
 
         # Fast handoff must not pollute persisted tips before Deep Brain completes
         board.refresh_from_db()
         self.assertEqual(len(board.companion_state.get("tips") or []), 0)
 
-        # 3. Deep Brain receives fast_reply + gesture coords and auto-anchors pin near `?` even if pin omitted
+        # 3. Deep Brain receives persona + holding line + gesture coords and auto-anchors pin near `?`
         deep_reply_json = json.dumps(
             {
                 "action": "soft_whisper",
@@ -708,7 +729,7 @@ class WhiteboardTests(TestCase):
                         "trigger": "gesture_question",
                         "hint_level": 1,
                         "brain": "deep",
-                        "fast_reply": "看到你在这里画了问号！",
+                        "fast_reply": "诶这题有点复杂，我先仔细思考一下哈…",
                         "gesture": {"kind": "question_mark", "x": 360, "y": 420},
                         "snapshot_data_url": img,
                         "telemetry": {"stroke_count": 2, "stroke_delta": 2, "idle_seconds": 2},
@@ -724,5 +745,7 @@ class WhiteboardTests(TestCase):
             self.assertEqual(body_deep["result"]["pin"]["x"], 360.0)
             self.assertEqual(body_deep["result"]["pin"]["y"], 420.0)
             self.assertEqual(body_deep["result"]["next_hint_level"], 2)
-            self.assertIn("快脑刚刚已先用一句话接住学生", deep_mock.call_args[0][0])
-            self.assertIn("(360.0, 420.0)", deep_mock.call_args[0][0])
+            sent_deep_prompt = deep_mock.call_args[0][0]
+            self.assertIn("活泼同桌", sent_deep_prompt)
+            self.assertIn("过渡话", sent_deep_prompt)
+            self.assertIn("(360.0, 420.0)", sent_deep_prompt)

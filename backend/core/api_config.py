@@ -17,6 +17,7 @@ from . import (
     features,
     library,
     library_ai_settings,
+    library_whiteboard,
     preferences,
     provider_catalog,
     reader_test,
@@ -87,6 +88,7 @@ def public_payload(*, include_backlog: bool = True) -> dict[str, Any]:
         "credentials": credentials,
         "reading": _reading_snapshot(),
         "answering": answering,
+        "companion": library_whiteboard.companion_settings_payload(),
         "features": features.describe(),
     }
 
@@ -117,15 +119,16 @@ def _validate_reading_section(raw: object) -> tuple[dict[str, str], dict[str, st
 
 
 def save_payload(payload: object) -> dict[str, Any]:
-    """在单次提交中原子校验并保存凭据池、读题偏好与解题 AI 设置。"""
+    """在单次提交中原子校验并保存凭据池、读题偏好、解题 AI 与伴学双脑设置。"""
 
-    if not isinstance(payload, dict) or set(payload) - {"credentials", "reading", "answering"}:
+    if not isinstance(payload, dict) or set(payload) - {"credentials", "reading", "answering", "companion"}:
         raise ApiConfigError("API 配置提交格式不正确")
 
     has_credentials = "credentials" in payload
     has_reading = "reading" in payload
     has_answering = "answering" in payload
-    if not (has_credentials or has_reading or has_answering):
+    has_companion = "companion" in payload
+    if not (has_credentials or has_reading or has_answering or has_companion):
         raise ApiConfigError("请至少包含一项要保存的 API 配置")
 
     cred_ops = payload.get("credentials") if has_credentials else None
@@ -141,6 +144,15 @@ def save_payload(payload: object) -> dict[str, Any]:
             library_ai_settings.validate_unified_payload(answering_raw)
         except library_ai_settings.SettingsError as exc:
             raise ApiConfigError(str(exc), status_code=400) from None
+
+    if has_companion:
+        companion_raw = payload["companion"]
+        if not isinstance(companion_raw, dict):
+            raise ApiConfigError("伴学双脑配置格式不正确")
+        try:
+            library_whiteboard.validate_companion_settings(companion_raw, pending_cred_ops=cred_ops)
+        except library_whiteboard.WhiteboardError as exc:
+            raise ApiConfigError(str(exc), status_code=exc.status) from None
 
     mineru_verification = "not_requested"
     changed_services: set[str] = set()
@@ -182,6 +194,12 @@ def save_payload(payload: object) -> dict[str, Any]:
             raise ApiConfigError(str(exc), status_code=400) from None
     elif changed_services:
         library_ai_settings.sync_credential_change(changed_services, cred_status)
+
+    if has_companion:
+        try:
+            library_whiteboard.save_companion_settings(payload["companion"])
+        except library_whiteboard.WhiteboardError as exc:
+            raise ApiConfigError(str(exc), status_code=exc.status) from None
 
     if mineru_verification == "verified":
         message = "API 配置已加密保存，MinerU Token 已通过官网验证；新任务立即生效。"

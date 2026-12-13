@@ -9,7 +9,7 @@ import tempfile
 from pathlib import Path
 from unittest import mock
 
-from django.test import Client, TestCase
+from django.test import Client, TestCase, override_settings
 
 from . import api_config, credential_settings, library_ai_settings, provider_catalog, reader_test
 
@@ -371,3 +371,54 @@ class UnifiedApiConfigTests(TestCase):
         self.assertTrue(body["answering"]["supports_images"])
         self.assertTrue(body["answering"]["thinking"])
         self.assertNotIn("ocgo-synthetic", resp.content.decode("utf-8"))
+
+    def test_unified_save_supports_companion_dual_brain_and_persona(self) -> None:
+        with override_settings(DATA_ROOT=self.root):
+            initial = self.client.get("/api/settings/api-config")
+            self.assertEqual(initial.status_code, 200)
+            init_body = initial.json()
+            self.assertEqual(init_body["companion"]["settings"]["dual_mode"], "dual")
+            self.assertEqual(init_body["companion"]["settings"]["persona"], "lively")
+            self.assertEqual(len(init_body["companion"]["personas"]), 4)
+
+            resp = self.client.post(
+                "/api/settings/api-config",
+                data=json.dumps(
+                    {
+                        "credentials": {"minimax": {"action": "replace", "accounts": ["sk-mm-fast-1"]}},
+                        "companion": {
+                            "dual_mode": "dual",
+                            "fast_mode": "custom",
+                            "fast_provider": "minimax",
+                            "fast_model": "MiniMax-M3",
+                            "persona": "gentle",
+                        },
+                    }
+                ),
+                content_type="application/json",
+                **self._same_origin_headers(),
+            )
+            self.assertEqual(resp.status_code, 200, resp.content)
+            saved = resp.json()["companion"]
+            self.assertEqual(saved["settings"]["fast_mode"], "custom")
+            self.assertEqual(saved["settings"]["fast_provider"], "minimax")
+            self.assertEqual(saved["settings"]["fast_model"], "MiniMax-M3")
+            self.assertEqual(saved["settings"]["persona"], "gentle")
+            self.assertEqual(saved["status"]["persona_label"], "温柔学姐")
+
+            # Invalid companion payload rejects atomically before mutating credentials
+            bad = self.client.post(
+                "/api/settings/api-config",
+                data=json.dumps(
+                    {
+                        "credentials": {"deepseek": {"action": "replace", "accounts": ["sk-should-not-write"]}},
+                        "companion": {"persona": "robot_unknown"},
+                    }
+                ),
+                content_type="application/json",
+                **self._same_origin_headers(),
+            )
+            self.assertEqual(bad.status_code, 400)
+            self.assertFalse(
+                self.client.get("/api/settings/api-config").json()["credentials"]["deepseek"]["configured"]
+            )

@@ -253,18 +253,18 @@ body.settings-overlay-open {
 .api-unified-root {
   display: flex;
   flex-direction: column;
-  gap: 16px;
+  gap: 12px;
 }
 
 .api-unified-root .api-unified-section {
   display: flex;
   flex-direction: column;
-  gap: 12px;
+  gap: 9px;
   border-radius: 14px;
   border-color: var(--line);
   background: var(--surface);
   box-shadow: 0 1px 2px rgba(31, 35, 32, .04);
-  padding: 16px 18px;
+  padding: 13px 16px;
 }
 
 .api-unified-root .credential-service-head {
@@ -353,23 +353,23 @@ body.settings-overlay-open {
   line-height: 1.4;
 }
 
-.api-settings-intro h2 { font-size: 22px; }
-.api-unified-root .credential-service-head h3 { font-size: 16px; }
+.api-settings-intro h2 { font-size: 19px; }
+.api-unified-root .credential-service-head h3 { font-size: 15px; }
 
 .api-settings-intro p,
 .api-unified-root .credential-purpose,
 .api-unified-root .settings-footnote {
-  margin: 2px 0 0;
+  margin: 1px 0 0;
   color: var(--ink-2);
-  font-size: 12.5px;
-  line-height: 1.55;
+  font-size: 12px;
+  line-height: 1.5;
 }
 
 .api-purpose-grid,
 .api-credential-grid {
   display: grid;
   grid-template-columns: repeat(auto-fit, minmax(min(100%, 290px), 1fr));
-  gap: 14px;
+  gap: 12px;
   align-items: stretch;
 }
 
@@ -380,16 +380,16 @@ body.settings-overlay-open {
 
 .api-unified-root .api-mineru-card {
   display: grid;
-  grid-template-columns: repeat(auto-fit, minmax(min(100%, 260px), 1fr));
-  align-items: start;
-  gap: 14px 20px;
+  grid-template-columns: minmax(210px, 0.95fr) minmax(260px, 1.25fr);
+  align-items: center;
+  gap: 10px 18px;
   border-color: var(--accent-ring);
   background: var(--accent-soft);
 }
 
 .api-mineru-card .api-mineru-copy { min-width: 0; }
-.api-mineru-card .api-mineru-copy h3 { font-size: 17px; }
-.api-mineru-card .credential-purpose { margin-top: 5px; }
+.api-mineru-card .api-mineru-copy h3 { font-size: 15.5px; }
+.api-mineru-card .credential-purpose { margin-top: 4px; }
 .api-mineru-card .api-state { background: var(--surface); }
 
 
@@ -411,7 +411,7 @@ body.settings-overlay-open {
   list-style: none;
 }
 
-.api-provider-summary { padding: 9px 10px; min-height: 40px; }
+.api-provider-summary { padding: 7px 10px; min-height: 34px; }
 .api-provider-summary::-webkit-details-marker,
 .api-extra-services summary::-webkit-details-marker { display: none; }
 
@@ -474,19 +474,189 @@ body.settings-overlay-open {
 }
 
 .api-unified-root .api-key-head { justify-content: flex-start; gap: 4px 8px; }
-.api-key-label { font-size: 13px; font-weight: 650; color: var(--ink-2); }
-.api-unified-root .api-signup-link { margin-inline-start: auto; color: var(--accent-dark); font-weight: 600; text-decoration: underline; text-underline-offset: 2px; }
+.api-key-label { font-size: 12.5px; font-weight: 650; color: var(--ink-2); }
+.api-unified-root .api-signup-link { margin-inline-start: auto; color: var(--accent-dark); font-size: 11.5px; font-weight: 600; text-decoration: none; }
+.api-unified-root .api-signup-link:hover { text-decoration: underline; text-underline-offset: 2px; }
 
 .api-unified-root .credential-saved-list { display: grid; gap: 4px; margin: 0; padding: 0; }
 .api-unified-root .credential-saved-row {
   display: flex;
-  flex-wrap: wrap;
+  flex-wrap: nowrap;
   align-items: center;
   gap: 6px;
-  padding: 5px 7px;
+  padding: 3px 7px;
   border-radius: 8px;
   border: 1px solid var(--line);
   background: var(--surface-2);
+}
+
+.api-key-foot {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  min-height: 18px;
+}
+.api-key-foot .api-key-help {
+  font-size: 11.5px;
+  line-height: 1.35;
+}
+.api-inline-clear {
+  flex: none;
+  padding: 1px 6px;
+  border: 0;
+  border-radius: 6px;
+  background: transparent;
+  color: var(--red, #b3412e);
+  font-family: inherit;
+  font-size: 11.5px;
+  font-weight: 600;
+  cursor: pointer;
+}
+.api-inline-clear:hover:not(:disabled) {
+  background: rgba(179, 65, 46, 0.08);
+}
+.api-inline-clear:disabled {
+  opacity: 0.45;
+  cursor: not-allowed;
+}
+
+/* — 推理与伴学（慢脑 · 快脑）双栏卡片 — */
+.api-dual-brain-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 12px;
+  align-items: stretch;
+}
+.api-dual-brain-grid.is-single {
+  grid-template-columns: 1fr;
+}
+.api-brain-pane {
+  min-width: 0;
+  padding: 11px 12px;
+  border-radius: 11px;
+  border: 1px solid var(--line);
+  background: var(--surface-2);
+  display: flex;
+  flex-direction: column;
+  gap: 9px;
+}
+.api-brain-pane-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+.api-brain-pane-head strong {
+  font-size: 13px;
+  font-weight: 700;
+  color: var(--ink);
+}
+.api-brain-pane-tag {
+  font-size: 11px;
+  color: var(--muted);
+  background: var(--surface);
+  border: 1px solid var(--line);
+  padding: 1px 7px;
+  border-radius: 999px;
+  white-space: nowrap;
+}
+.api-compact-fields {
+  display: grid;
+  grid-template-columns: 1fr;
+  gap: 7px;
+}
+.api-brain-pane .model-id-field {
+  margin-top: 0;
+  display: grid;
+  grid-template-columns: 68px minmax(0, 1fr);
+  align-items: center;
+  gap: 8px;
+  font-size: 12px;
+  color: var(--ink-2);
+}
+.api-brain-pane .model-id-field > span {
+  white-space: nowrap;
+  font-weight: 500;
+}
+.api-brain-pane .model-id-field :is(input, select) {
+  min-height: 32px;
+  padding: 5px 9px;
+  font-size: 12.5px;
+  border-radius: 8px;
+  background: var(--surface);
+}
+.api-intake-actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+  margin-top: auto;
+  padding-top: 2px;
+}
+.api-intake-actions .settings-save-result {
+  font-size: 12px;
+  color: var(--ink-2);
+}
+.api-intake-actions .settings-save-result.is-ok {
+  color: var(--green, #1e7e34);
+  font-weight: 600;
+}
+.api-brain-control-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px 8px;
+}
+.api-brain-label {
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--ink-2);
+  white-space: nowrap;
+}
+.api-seg-pills {
+  display: inline-flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 3px;
+  padding: 2px;
+  border-radius: 9px;
+  border: 1px solid var(--line);
+  background: var(--surface);
+}
+.api-seg-pill {
+  height: 24px;
+  padding: 0 9px;
+  border: 0;
+  border-radius: 7px;
+  background: transparent;
+  color: var(--muted);
+  font-family: inherit;
+  font-size: 11.5px;
+  font-weight: 500;
+  cursor: pointer;
+  white-space: nowrap;
+  transition: background-color 0.12s ease, color 0.12s ease;
+}
+.api-seg-pill:hover:not(:disabled) {
+  color: var(--ink);
+  background: var(--bg-sunken);
+}
+.api-seg-pill.is-active {
+  background: var(--accent-soft);
+  color: var(--accent-dark);
+  font-weight: 650;
+}
+.api-seg-pill:disabled {
+  opacity: 0.45;
+  cursor: not-allowed;
+}
+.api-brain-auto-note {
+  margin: -2px 0 0;
+  font-size: 11.5px;
+  line-height: 1.45;
+  color: var(--muted);
 }
 
 .api-unified-root .api-quick-reuse { align-self: flex-start; }
@@ -533,13 +703,14 @@ body.settings-overlay-open {
 .api-secret-input-wrap input {
   flex: 1;
   min-width: 0;
-  min-height: 38px;
-  padding: 7px 10px;
+  min-height: 33px;
+  padding: 5px 9px;
   border: 1px solid var(--line-strong);
-  border-radius: 9px;
+  border-radius: 8px;
   background: #fff;
   color: var(--ink);
   font-family: var(--mono);
+  font-size: 12.5px;
 }
 .api-secret-input-wrap input:disabled {
   background: var(--surface-2);
@@ -662,6 +833,11 @@ body.settings-overlay-open {
   }
   .api-unified-root .credential-connection-actions {
     flex-wrap: wrap;
+  }
+  .api-unified-root .api-mineru-card,
+  .api-dual-brain-grid,
+  .api-compact-fields {
+    grid-template-columns: 1fr;
   }
 }
 
