@@ -7,6 +7,7 @@
   const STORAGE_KEYS = {
     companionMode: 'tiyouju_wb_companion_mode_v1',
     companionWidth: 'tiyouju_wb_companion_width_v1',
+    companionOpen: 'tiyouju_wb_companion_open_v1',
     palmReject: 'tiyouju_wb_palm_reject_v1',
     paperStyle: 'tiyouju_wb_paper_style_v1',
   };
@@ -127,8 +128,9 @@
 
   function setSaveBadge(text, mode = 'clean') {
     if (!els.saveBadge) return;
-    els.saveBadge.textContent = text;
-    els.saveBadge.className = `wb-save-badge${mode === 'dirty' ? ' is-dirty' : mode === 'error' ? ' is-error' : ''}`;
+    els.saveBadge.title = text;
+    els.saveBadge.setAttribute('aria-label', text);
+    els.saveBadge.className = `wb-save-dot${mode === 'dirty' ? ' is-dirty' : mode === 'error' ? ' is-error' : ''}`;
   }
 
   function isEditableTarget(target) {
@@ -190,7 +192,9 @@
     if (els.palmRejectBtn) {
       els.palmRejectBtn.setAttribute('aria-pressed', String(state.palmReject));
       els.palmRejectBtn.classList.toggle('is-active', state.palmReject);
-      els.palmRejectBtn.textContent = state.palmReject ? '防误触：开' : '防误触：关';
+    }
+    if (els.palmRejectState) {
+      els.palmRejectState.textContent = state.palmReject ? '开' : '关';
     }
     if (state.editor && window.jsdraw) {
       const panTools = state.editor.toolController.getMatchingTools(window.jsdraw.PanZoomTool);
@@ -477,21 +481,42 @@
     }
   }
 
+  function setQuestionPopoverOpen(open) {
+    const hasQuestion = Boolean(state.board && state.board.question);
+    const show = hasQuestion && Boolean(open);
+    if (els.questionBar) {
+      els.questionBar.hidden = !show;
+      els.questionBar.classList.toggle('is-collapsed', !show);
+    }
+    if (els.questionToggleBtn) {
+      els.questionToggleBtn.setAttribute('aria-expanded', String(show));
+    }
+    if (els.questionCaret) {
+      els.questionCaret.hidden = !hasQuestion;
+      els.questionCaret.textContent = show ? '▴' : '▾';
+    }
+  }
+
   function renderQuestionHeader(question) {
     if (!question) {
-      els.questionBar.hidden = true;
+      setQuestionPopoverOpen(false);
       els.saveSolutionImgBtn.disabled = true;
-      els.headerTitle.textContent = (state.board && state.board.title) || '自由白板';
+      els.headerTitle.textContent = (state.board && state.board.title) || '白板';
       return;
     }
-    els.questionBar.hidden = false;
     els.saveSolutionImgBtn.disabled = false;
     const numText = question.number ? `第 ${question.number} 题` : (question.display_name || '题目');
-    els.headerTitle.textContent = `${numText} · 白板`;
+    els.headerTitle.textContent = numText;
     els.questionNumberChip.textContent = numText;
-    els.questionTypeChip.textContent = question.question_type_label || '题型';
+    const rawType = String(question.question_type || '').toLowerCase();
+    const typeLabel = String(question.question_type_label || '').trim();
+    const showType = Boolean(typeLabel) && rawType !== 'other' && rawType !== 'unknown' && typeLabel.toLowerCase() !== 'other';
+    els.questionTypeChip.hidden = !showType;
+    els.questionTypeChip.textContent = showType ? typeLabel : '';
     els.questionSource.textContent = question.source_filename || question.origin || '';
     els.questionSource.title = els.questionSource.textContent;
+    // 默认收起浮卡，留出最大书写空白；点击左上角题号随时展开或贴入画布
+    setQuestionPopoverOpen(false);
 
     const content = question.content || {};
     renderMathText(els.stemContent, content.stem || '（本题为原图题或暂无文字题干，可点击下方原图贴入画布）');
@@ -557,7 +582,7 @@
       return;
     }
     els.questionNav.hidden = false;
-    els.questionCounter.textContent = `${state.questionIndex + 1} / ${total}`;
+    els.questionCounter.textContent = `${state.questionIndex + 1}/${total}`;
     els.prevQuestionBtn.disabled = state.questionIndex <= 0;
     els.nextQuestionBtn.disabled = state.questionIndex >= total - 1;
   }
@@ -681,7 +706,10 @@
     if (els.timerMetric) els.timerMetric.textContent = window.WhiteboardCompanion.formatDuration(info.telemetry.elapsed_seconds);
 
     if (els.snoozeBtn) {
-      els.snoozeBtn.textContent = info.code === 'snoozed' ? '取消免打扰' : '免打扰 5 分钟';
+      const snoozed = info.code === 'snoozed';
+      els.snoozeBtn.classList.toggle('is-active', snoozed);
+      els.snoozeBtn.title = snoozed ? '免打扰中（点击恢复）' : '免打扰 5 分钟';
+      els.snoozeBtn.setAttribute('aria-label', els.snoozeBtn.title);
     }
 
     const hasUnreadCollapsed = state.companionTips.some((item) => item.collapsed && !item.dismissed);
@@ -702,19 +730,18 @@
       state.companionApi = data;
       if (els.enginePill) {
         if (data.api_ready) {
-          const srcLabel = data.source_label || '推理引擎';
           const modelLabel = data.model || data.provider_label || '';
-          const visionSuffix = data.supports_images ? ' · 支持看图' : ' · 仅文字';
-          els.enginePill.textContent = `当前${srcLabel}：${modelLabel}${visionSuffix}`;
-          els.enginePill.title = `${srcLabel}（${data.provider_label || data.provider || ''} / ${modelLabel}）`;
-          els.enginePill.hidden = false;
+          els.enginePill.textContent = modelLabel;
+          els.enginePill.title = `${data.source_label || '推理引擎'}（${data.provider_label || data.provider || ''} / ${modelLabel}）`;
+          els.enginePill.hidden = !modelLabel;
         } else {
           els.enginePill.hidden = true;
         }
       }
       if (!data.api_ready || !data.vision_ready) {
         els.apiNotice.hidden = false;
-        els.apiNoticeText.textContent = `${data.reason || '尚未配置支持看图的推理引擎。'} `;
+        els.apiNoticeText.textContent = data.api_ready ? '当前模型不支持看图' : '未配推理引擎';
+        els.apiNotice.title = data.reason || '请在「设置 → API 配置 → 推理引擎」中填写密钥并测试通过';
       } else {
         els.apiNotice.hidden = true;
       }
@@ -733,9 +760,7 @@
     if (visibleTips.length === 0 && !state.solutionRevealed) {
       const empty = document.createElement('div');
       empty.className = 'wb-calm-empty';
-      empty.innerHTML =
-        '<strong>安静陪伴，不抢戏、不剧透</strong>' +
-        '你顺畅书写时我保持静默。开启「克制自动伴学」后，仅在停顿卡壳或反复涂改时静静放一条折叠小提示；也可以随时点下方按钮按阶梯要提示。';
+      empty.textContent = '写题时保持安静';
       feed.appendChild(empty);
       return;
     }
@@ -1029,8 +1054,8 @@
   // ------------------------- 布局与事件绑定 -------------------------
 
   function setupResizer() {
-    const savedWidth = Number(readPref(STORAGE_KEYS.companionWidth, '344'));
-    if (Number.isFinite(savedWidth) && savedWidth >= 270 && savedWidth <= 520) {
+    const savedWidth = Number(readPref(STORAGE_KEYS.companionWidth, '252'));
+    if (Number.isFinite(savedWidth) && savedWidth >= 220 && savedWidth <= 440) {
       els.companionPanel.style.width = `${savedWidth}px`;
     }
     let dragging = false;
@@ -1041,26 +1066,27 @@
     });
     els.resizer.addEventListener('pointermove', (evt) => {
       if (!dragging) return;
-      const next = Math.max(270, Math.min(520, window.innerWidth - evt.clientX));
+      const next = Math.max(220, Math.min(440, window.innerWidth - evt.clientX));
       els.companionPanel.style.width = `${Math.round(next)}px`;
     });
     const finish = () => {
       if (!dragging) return;
       dragging = false;
       els.resizer.classList.remove('is-dragging');
-      writePref(STORAGE_KEYS.companionWidth, parseInt(els.companionPanel.style.width, 10) || 344);
+      writePref(STORAGE_KEYS.companionWidth, parseInt(els.companionPanel.style.width, 10) || 252);
     };
     els.resizer.addEventListener('pointerup', finish);
     els.resizer.addEventListener('pointercancel', finish);
   }
 
-  function toggleCompanionPanel(forceOpen) {
+  function toggleCompanionPanel(forceOpen, { persist = true } = {}) {
     const next = typeof forceOpen === 'boolean' ? forceOpen : !state.companionOpen;
     state.companionOpen = next;
     els.companionPanel.hidden = !next;
     els.resizer.hidden = !next;
     els.toggleCompanionBtn.classList.toggle('is-active', next);
     els.toggleCompanionBtn.setAttribute('aria-expanded', String(next));
+    if (persist) writePref(STORAGE_KEYS.companionOpen, next ? '1' : '0');
   }
 
   function bindEvents() {
@@ -1088,9 +1114,14 @@
     });
 
     els.saveBtn.addEventListener('click', () => {
+      els.exportMenu.hidden = true;
+      els.exportMenuBtn.setAttribute('aria-expanded', 'false');
       void saveCurrentBoard({ silent: false });
     });
 
+    els.exportMenu.addEventListener('click', (evt) => {
+      evt.stopPropagation();
+    });
     els.exportMenuBtn.addEventListener('click', (evt) => {
       evt.stopPropagation();
       const willOpen = els.exportMenu.hidden;
@@ -1121,14 +1152,23 @@
     });
 
     els.toggleCompanionBtn.addEventListener('click', () => toggleCompanionPanel());
+    if (els.closeCompanionBtn) {
+      els.closeCompanionBtn.addEventListener('click', () => toggleCompanionPanel(false));
+    }
+
+    if (els.questionToggleBtn) {
+      els.questionToggleBtn.addEventListener('click', () => {
+        if (!state.board || !state.board.question) return;
+        setQuestionPopoverOpen(els.questionBar.hidden);
+      });
+    }
 
     els.collapseQuestionBtn.addEventListener('click', () => {
-      const collapsed = els.questionBar.classList.toggle('is-collapsed');
-      els.collapseQuestionBtn.textContent = collapsed ? '展开题面' : '收起题面';
-      els.collapseQuestionBtn.setAttribute('aria-expanded', String(!collapsed));
+      setQuestionPopoverOpen(false);
     });
 
     els.stampQuestionBtn.addEventListener('click', () => {
+      setQuestionPopoverOpen(false);
       void stampQuestionTextOntoCanvas();
     });
 
@@ -1232,6 +1272,8 @@
 
   async function init() {
     els.headerTitle = $('wbHeaderTitle');
+    els.questionToggleBtn = $('wbQuestionToggleBtn');
+    els.questionCaret = $('wbQuestionCaret');
     els.questionNav = $('wbQuestionNav');
     els.prevQuestionBtn = $('wbPrevQuestionBtn');
     els.nextQuestionBtn = $('wbNextQuestionBtn');
@@ -1240,6 +1282,7 @@
     els.newBoardBtn = $('wbNewBoardBtn');
     els.paperSegmented = $('wbPaperSegmented');
     els.palmRejectBtn = $('wbPalmRejectBtn');
+    els.palmRejectState = $('wbPalmRejectState');
     els.saveBadge = $('wbSaveBadge');
     els.saveBtn = $('wbSaveBtn');
     els.exportMenuBtn = $('wbExportMenuBtn');
@@ -1249,6 +1292,7 @@
     els.saveSolutionImgBtn = $('wbSaveSolutionImgBtn');
     els.deleteBoardBtn = $('wbDeleteBoardBtn');
     els.toggleCompanionBtn = $('wbToggleCompanionBtn');
+    els.closeCompanionBtn = $('wbCloseCompanionBtn');
     els.topCompanionDot = $('wbTopCompanionDot');
     els.questionBar = $('wbQuestionBar');
     els.questionNumberChip = $('wbQuestionNumberChip');
@@ -1282,8 +1326,9 @@
 
     state.monitor = window.WhiteboardCompanion.createCompanionMonitor();
     state.palmReject = readPref(STORAGE_KEYS.palmReject, '0') === '1';
-    state.paperStyle = readPref(STORAGE_KEYS.paperStyle, 'grid');
+    state.paperStyle = readPref(STORAGE_KEYS.paperStyle, 'blank');
     setCompanionMode(readPref(STORAGE_KEYS.companionMode, 'manual'));
+    toggleCompanionPanel(readPref(STORAGE_KEYS.companionOpen, '1') !== '0', { persist: false });
 
     setupResizer();
     bindEvents();

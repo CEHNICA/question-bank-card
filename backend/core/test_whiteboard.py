@@ -370,3 +370,18 @@ class WhiteboardTests(TestCase):
         ):
             library_whiteboard._invoke_companion_model("hello", [])
             self.assertEqual(req_mock.call_args[0][3], 8000)
+
+    def test_standalone_whiteboard_serializes_siblings_without_circular_reference(self):
+        res = self.client.post(
+            "/api/whiteboards",
+            data=json.dumps({"publication_id": None, "ensure_latest": False, "paper_style": "blank"}),
+            content_type="application/json",
+            **self.hdr,
+        )
+        self.assertEqual(res.status_code, 201, res.content)
+        payload = res.json()
+        self.assertTrue(payload["ok"])
+        board = payload["board"]
+        self.assertIsNone(board["publication_id"])
+        self.assertEqual(len(board["siblings"]), 1)
+        self.assertEqual(board["siblings"][0]["id"], board["id"])

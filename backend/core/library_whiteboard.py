@@ -290,7 +290,10 @@ def _board_detail_json(board: WhiteboardBoard, *, include_question: bool = True)
             siblings = WhiteboardBoard.objects.filter(publication_id=pub.pk).order_by("created_at", "id")
             data["siblings"] = [_board_summary_json(row) for row in siblings]
         else:
-            data["siblings"] = [data]
+            standalone_siblings = WhiteboardBoard.objects.filter(publication__isnull=True).order_by(
+                "-updated_at", "-created_at"
+            )[:30]
+            data["siblings"] = [_board_summary_json(row) for row in standalone_siblings] or [_board_summary_json(board)]
     return data
 
 
