@@ -4249,6 +4249,26 @@
       #basketPreviewModal .pvm-caret { animation: none; transition: none; }
     }
 
+/* 题目属性栏 · 问题脉络 */
+#questionRelations { font-size: 12px; color: var(--eagle-text, #475569); }
+#questionRelations summary { cursor: pointer; font-weight: 600; }
+#questionRelations section > div, #questionRelations form { display: flex; align-items: center; gap: 4px; margin-top: 6px; }
+#questionRelations button { cursor: pointer; padding: 4px; border-radius: 5px; }
+#questionRelations button:hover { background: #05966918; }
+#questionRelations button:disabled { opacity: .35; cursor: default; }
+#questionRelations section > div { display: grid; grid-template-columns: 1fr auto auto auto; gap: 0; border-top: 1px solid #94a3b833; padding-top: 4px; }
+#questionRelations section span { font-size: 11px; color: #64748b; }
+#questionRelations section .relation-jump {
+  grid-column: 1 / -1; grid-row: 2; text-align: left; line-height: 1.55;
+  padding: 1px 0; white-space: normal; overflow-wrap: anywhere;
+  display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 3; overflow: hidden;
+}
+#questionRelations .relation-basket { width: 100%; color: #047857; background: #05966912; margin-top: 8px; }
+#questionRelations input { min-width: 0; flex: 1; }
+#questionRelations input, #questionRelations select { background: transparent; border: 1px solid #94a3b866; padding: 4px; border-radius: 5px; }
+#questionRelations form button { color: #047857; font-weight: 600; }
+#questionRelations p { margin-top: 5px; }
+
     @media (max-width: 640px) {
       /* A4 试卷预览：窄屏下说明文字原来被 truncate 削剩「预览与导…」，
          徽章也被削成「A4 · 共 1…」→ 都改成完整显示（说明最多两行）。 */
@@ -4259,15 +4279,3 @@
       }
       #basketPreviewModal #previewStatusBadge { white-space: normal; }
     }
-
-#questionRelations { font-size: 12px; color: var(--eagle-text, #475569); }
-#questionRelations summary { cursor: pointer; font-weight: 600; }
-#questionRelations section > div, #questionRelations form { display: flex; align-items: center; gap: 4px; margin-top: 6px; }
-#questionRelations button { cursor: pointer; padding: 4px; border-radius: 5px; }
-#questionRelations button:hover { background: #05966918; }
-#questionRelations button:disabled { opacity: .35; cursor: default; }
-#questionRelations section button:first-child { flex: 1; text-align: left; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
-#questionRelations input { min-width: 0; flex: 1; }
-#questionRelations input, #questionRelations select { background: transparent; border: 1px solid #94a3b866; padding: 4px; border-radius: 5px; }
-#questionRelations form button { color: #047857; font-weight: 600; }
-#questionRelations p { margin-top: 5px; }

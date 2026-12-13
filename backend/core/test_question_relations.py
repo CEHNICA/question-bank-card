@@ -51,6 +51,16 @@ class RelationTests(transfer_tests.TransferFixture):
         with self.assertRaises(ValueError):
             relations.handle({**request, "previous": ids[::-1], "ids": ids[:1]})
 
+    def test_atomic_import(self):
+        first = {"parent_id": str(self.a.pk), "child_id": str(self.b.pk)}
+        second = {"parent_id": str(self.b.pk), "child_id": str(self.a.pk)}
+        with self.assertRaises(ValueError):
+            relations.handle({"action": "import", "items": [first, second]})
+        self.assertFalse(QuestionRelation.objects.exists())
+        second["child_id"] = str(self.c.pk)
+        relations.handle({"action": "import", "items": [first, second]})
+        self.assertEqual(len(relations.tree(self.a)["edges"]), 2)
+
     def test_carry(self):
         self.add(self.a, self.b)
         self.add(self.b, self.c)

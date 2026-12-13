@@ -172,6 +172,12 @@ def show_clear_ai_answers(result: dict) -> str:
 
 
 def cmd_relation(client: Client, args) -> dict:
+    if args.action == "import":
+        try:
+            items = json.loads(Path(args.parent_id).read_text(encoding="utf-8-sig"))
+        except (OSError, ValueError) as error:
+            raise CliError(f"无法读取问题关联 JSON 文件。{error}") from error
+        return client.post("/api/library/relations", {"action": "import", "items": items})
     body = {"action": args.action, "parent_id": args.parent_id}
     if args.action != "tree":
         if not args.child_id:

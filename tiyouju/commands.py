@@ -481,8 +481,8 @@ def build_parser() -> argparse.ArgumentParser:
     clear_p.add_argument("--apply", action="store_true", help="真正清除；默认只预览")
     clear_p.add_argument("--undo", metavar="批次", help="按批次号撤销一次清除")
     relation = sub.add_parser("relation", parents=[common], help="添加、移除或查看问题脉络")
-    relation.add_argument("action", choices=["add", "remove", "tree"])
-    relation.add_argument("parent_id")
+    relation.add_argument("action", choices=["add", "remove", "tree", "import"])
+    relation.add_argument("parent_id", help="题目编号，import 时填写 JSON 文件路径")
     relation.add_argument("child_id", nargs="?")
     relation.add_argument(
         "--type", dest="relation_type", choices=["guiding", "subproblem", "variant", "prerequisite"], default="guiding"

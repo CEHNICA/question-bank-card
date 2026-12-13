@@ -2,7 +2,7 @@
 window.renderQuestionRelations = (() => {
   let revision = 0;
   const names = {guiding:'引导子问', subproblem:'分解子题', prerequisite:'前置铺垫', variant:'变式延伸'};
-  return function render(id, api, locate) {
+  return function render(id, api, locate, addChain) {
     const panel = document.getElementById('questionRelations');
     if (!panel) return;
     const turn = ++revision;
@@ -62,7 +62,11 @@ window.renderQuestionRelations = (() => {
           }
           const label = (parent ? '上级 · ' : (index + 1) + ' · ') + names[edge.relation_type];
           const text = item.stem || item.short_id;
-          button(label + '　' + text, [label,text,edge.note].filter(Boolean).join(' · '), () => locate(target));
+          const heading = document.createElement('span');
+          heading.textContent = label;
+          line.append(heading);
+          const jump = button(text, [label,text,edge.note].filter(Boolean).join(' · '), () => locate(target));
+          jump.className = 'relation-jump';
           if (!parent) {
             line.draggable = true;
             line.ondragstart = e => e.dataTransfer.setData('application/x-question-edge', edge.id);
@@ -83,6 +87,39 @@ window.renderQuestionRelations = (() => {
         }
         data.parents.forEach(edge => row(edge,-1));
         data.edges.forEach(row);
+        if (data.edges.some(edge => edge.relation_type === 'guiding')) {
+          const basket = document.createElement('button');
+          basket.type = 'button';
+          basket.textContent = '主线与引导子问加入试题篮';
+          basket.className = 'relation-basket';
+          basket.onclick = async () => {
+            basket.disabled = true;
+            try {
+              const tree = await request('tree');
+              if (turn !== revision) return;
+              const children = new Map();
+              for (const edge of tree.edges) {
+                if (edge.relation_type !== 'guiding') continue;
+                if (!children.has(edge.parent_id)) children.set(edge.parent_id, []);
+                children.get(edge.parent_id).push(edge.child_id);
+              }
+              const ids = new Set();
+              const stack = [tree.root];
+              while (stack.length) {
+                const current = stack.pop();
+                if (ids.has(current)) continue;
+                ids.add(current);
+                stack.push(...(children.get(current) || []).slice().reverse());
+              }
+              addChain([...ids]);
+            } catch (err) {
+              if (turn === revision) status.textContent = err.message;
+            } finally {
+              basket.disabled = false;
+            }
+          };
+          body.append(basket);
+        }
         status.textContent = body.childElementCount ? '' : '尚未关联其他题目';
       } catch (err) {
         if (turn === revision) status.textContent = err.message;

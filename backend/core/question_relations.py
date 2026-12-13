@@ -50,6 +50,18 @@ def carry(old_ids, new):
 @transaction.atomic
 def handle(data):
     action = data.get("action")
+    if action == "import":
+        items = data.get("items")
+        if not isinstance(items, list) or not 1 <= len(items) <= 200:
+            raise ValueError("一次提交 1 到 200 条关联。")
+        for index, item in enumerate(items, 1):
+            if not isinstance(item, dict):
+                raise ValueError(f"第 {index} 条关联不是对象。")
+            try:
+                handle({**item, "action": "add"})
+            except ValueError as error:
+                raise ValueError(f"第 {index} 条关联处理失败，整批未保存。{error}") from error
+        return {"processed": len(items)}
     root = resolve(data.get("parent_id"))
     if action == "tree":
         return tree(root, data.get("direct") is True)
