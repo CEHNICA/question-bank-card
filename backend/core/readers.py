@@ -856,10 +856,7 @@ def parse_reading(text: str, number: int) -> dict:
     elif kind in {"single_choice", "multiple_choice", "unknown"}:
         # 另一种写法：选项全写在【题干】里（“…（ ）A. √23 B. √5 C. √26 D. √11”
         # 或小学三选题 “…（ ）\nA. …\nB. …\nC. …”），【A】–【D】为空。拆出来，否则两次识读只因写法不同而“不一致”。
-        split_stem, split_options = split_inline_options(
-            stem,
-            allow_two=kind in {"single_choice", "multiple_choice"},
-        )
+        split_stem, split_options = split_inline_options(stem, allow_two=kind in {"single_choice", "multiple_choice"})
         if split_options:
             stem, options = split_stem, split_options
             if kind == "unknown" and len(options) >= 3:

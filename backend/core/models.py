@@ -925,11 +925,7 @@ class WhiteboardBoard(models.Model):
 
     id = models.UUIDField(primary_key=True, default=uuid.uuid4, editable=False)
     publication = models.ForeignKey(
-        PublishedQuestion,
-        on_delete=models.CASCADE,
-        null=True,
-        blank=True,
-        related_name="whiteboard_boards",
+        PublishedQuestion, on_delete=models.CASCADE, null=True, blank=True, related_name="whiteboard_boards"
     )
     title = models.CharField(max_length=200, blank=True, default="")
     paper_style = models.CharField(max_length=24, choices=PaperStyle.choices, default=PaperStyle.GRID)
@@ -941,7 +937,4 @@ class WhiteboardBoard(models.Model):
 
     class Meta:
         ordering = ["-updated_at", "-created_at", "id"]
-        indexes = [
-            models.Index(fields=["publication", "-updated_at"], name="whiteboard_pub_updated"),
-        ]
-
+        indexes = [models.Index(fields=["publication", "-updated_at"], name="whiteboard_pub_updated")]

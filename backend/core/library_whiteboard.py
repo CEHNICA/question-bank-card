@@ -72,12 +72,7 @@ _SVG_HANDLER_RE = re.compile(r"""\s+on[a-z]+\s*=\s*(?:"[^"]*"|'[^']*'|[^\s>]+)""
 _SVG_JS_HREF_RE = re.compile(r"""((?:xlink:)?href\s*=\s*["'])\s*javascript:[^"']*""", re.IGNORECASE)
 _JSON_FENCE_RE = re.compile(r"```(?:json)?\s*(\{.*?\})\s*```", re.DOTALL)
 
-HINT_LEVEL_LABELS = {
-    1: "方向提示（不剧透）",
-    2: "关键一步 / 辅助线",
-    3: "局部核对与纠错",
-    4: "完整思路对照",
-}
+HINT_LEVEL_LABELS = {1: "方向提示（不剧透）", 2: "关键一步 / 辅助线", 3: "局部核对与纠错", 4: "完整思路对照"}
 
 
 class WhiteboardError(ValueError):
@@ -279,9 +274,7 @@ def _question_payload_for_whiteboard(publication: PublishedQuestion | None) -> d
         "content": visible_content,
         "tags": pub.get("tags") or [],
         "note": pub.get("note") or "",
-        "has_reference_solution": bool(
-            ref_solution["answer"] or ref_solution["analysis"] or ref_solution["figures"]
-        ),
+        "has_reference_solution": bool(ref_solution["answer"] or ref_solution["analysis"] or ref_solution["figures"]),
         "reference_solution": ref_solution,
     }
 
@@ -382,11 +375,7 @@ def boards_view(request: HttpRequest) -> HttpResponse:
                 )
                 if existing is not None:
                     return JsonResponse({"ok": True, "created": False, "board": _board_detail_json(existing)})
-            board = WhiteboardBoard.objects.create(
-                publication=publication,
-                title=title,
-                paper_style=paper_style,
-            )
+            board = WhiteboardBoard.objects.create(publication=publication, title=title, paper_style=paper_style)
             if payload.get("svg"):
                 _write_svg(board, str(payload["svg"]))
             return JsonResponse({"ok": True, "created": True, "board": _board_detail_json(board)}, status=201)
@@ -628,8 +617,7 @@ def _shrink_snapshot_for_vlm(data_url: str, *, max_edge: int = MAX_VLM_SNAPSHOT_
     if longest > limit:
         ratio = limit / float(longest)
         img = img.resize(
-            (max(1, int(round(img.width * ratio))), max(1, int(round(img.height * ratio)))),
-            Image.Resampling.LANCZOS,
+            (max(1, int(round(img.width * ratio))), max(1, int(round(img.height * ratio)))), Image.Resampling.LANCZOS
         )
     buf = io.BytesIO()
     img.save(buf, format="PNG", optimize=True)
@@ -659,11 +647,7 @@ def _clean_pin(raw: Any) -> dict[str, Any] | None:
     note = str(raw.get("note") or "").strip()[:80]
     if not note:
         return None
-    return {
-        "x": round(max(24.0, min(976.0, x)), 1),
-        "y": round(max(24.0, min(976.0, y)), 1),
-        "note": note,
-    }
+    return {"x": round(max(24.0, min(976.0, x)), 1), "y": round(max(24.0, min(976.0, y)), 1), "note": note}
 
 
 def _build_companion_prompt(
@@ -692,10 +676,10 @@ def _build_companion_prompt(
         "【自主排程（由你决定下次何时再看）】",
         "- next_check_in_seconds（12~180）：",
         "  · 学生正在顺畅推导、刚起步：给 60~120 秒（让他专心算，别频繁打扰）。",
-        "  · 学生刚走到易错关口（去分母、分类讨论、移项变号、隐含定义域、求导极值等）：给 15~25 秒，并在 wake_on 中包含 \"stroke_stop\" 以便盯紧下一步。",
+        '  · 学生刚走到易错关口（去分母、分类讨论、移项变号、隐含定义域、求导极值等）：给 15~25 秒，并在 wake_on 中包含 "stroke_stop" 以便盯紧下一步。',
         "  · 刚给完一次提示：给 40~60 秒留足独立消化时间。",
         "  · 已经完成或卡住待思考：给 120~180 秒。",
-        "- wake_on：从 [\"erase_burst\", \"long_pause\", \"milestone\", \"stroke_stop\"] 中选择需要提前唤醒你的行为信号。",
+        '- wake_on：从 ["erase_burst", "long_pause", "milestone", "stroke_stop"] 中选择需要提前唤醒你的行为信号。',
         "",
         "【严格遵守的教学克制原则】",
         "1. 顺着学生自己的解法流派走（见下方心智笔记），只要学生的方法可行，绝不强行把参考答案的另一种解法塞给他。",
@@ -936,10 +920,7 @@ def _parse_companion_json(raw_text: str, *, hint_level: int, trigger: str) -> di
 
 
 def _apply_restraint_policy(
-    result: dict[str, Any],
-    *,
-    trigger: str,
-    recent_tips: list[dict[str, Any]],
+    result: dict[str, Any], *, trigger: str, recent_tips: list[dict[str, Any]]
 ) -> dict[str, Any]:
     """Code-level guarantee that auto-checks stay genuinely restrained and non-repetitive."""
     out = dict(result)
@@ -949,9 +930,8 @@ def _apply_restraint_policy(
             action = "soft_whisper"
         if out["status"] == "on_track" and action not in {"stay_silent", "quiet_nod"}:
             action = "quiet_nod" if out.get("headline") else "stay_silent"
-        elif (
-            (out["status"] == "need_more_work" and action != "spot_pin")
-            or ((not out["should_speak"] or out["urgency"] == "silent") and action not in {"stay_silent", "quiet_nod"})
+        elif (out["status"] == "need_more_work" and action != "spot_pin") or (
+            (not out["should_speak"] or out["urgency"] == "silent") and action not in {"stay_silent", "quiet_nod"}
         ):
             action = "stay_silent"
 
@@ -1013,12 +993,7 @@ def _invoke_companion_model(prompt: str, image_urls: list[str]) -> tuple[str, di
         for attempt in range(total_attempts):
             try:
                 return library_ai_settings._request(
-                    request_config,
-                    prompt,
-                    image_urls,
-                    max_tokens,
-                    explicit_api=True,
-                    standalone=True,
+                    request_config, prompt, image_urls, max_tokens, explicit_api=True, standalone=True
                 )
             except library_ai_settings.RateLimitError as error:
                 if attempt >= total_attempts - 1:
@@ -1088,14 +1063,7 @@ def companion_check_view(request: HttpRequest, board_id: uuid.UUID) -> HttpRespo
 
         api_info = companion_status_payload()
         if not api_info["api_ready"]:
-            return JsonResponse(
-                {
-                    "ok": False,
-                    "api_ready": False,
-                    "error": api_info["reason"],
-                },
-                status=503,
-            )
+            return JsonResponse({"ok": False, "api_ready": False, "error": api_info["reason"]}, status=503)
 
         image_urls: list[str] = []
         has_previous_image = False

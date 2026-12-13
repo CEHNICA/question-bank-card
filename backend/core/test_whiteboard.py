@@ -33,11 +33,7 @@ class WhiteboardTests(TestCase):
 
         self.paper = Paper.objects.create(filename="测试数学卷.pdf", status="done")
         self.question = Question.objects.create(
-            paper=self.paper,
-            number=1,
-            stem="解方程：$2x + 3 = 7$。",
-            question_type="free_response",
-            state="approved",
+            paper=self.paper, number=1, stem="解方程：$2x + 3 = 7$。", question_type="free_response", state="approved"
         )
         self.pub = PublishedQuestion.objects.create(
             paper=self.paper,
@@ -82,9 +78,7 @@ class WhiteboardTests(TestCase):
     def test_board_crud_svg_sanitization_and_anti_spoiler_payload(self) -> None:
         # Missing guard header is rejected
         blocked = self.client.post(
-            "/api/whiteboards",
-            data=json.dumps({"publication_id": str(self.pub.pk)}),
-            content_type="application/json",
+            "/api/whiteboards", data=json.dumps({"publication_id": str(self.pub.pk)}), content_type="application/json"
         )
         self.assertEqual(blocked.status_code, 403)
 
@@ -327,12 +321,7 @@ class WhiteboardTests(TestCase):
             "key_configured": True,
             "ready": True,
         }
-        answer_unready = {
-            "api_ready": False,
-            "supports_images": False,
-            "provider": "modelscope",
-            "model": "",
-        }
+        answer_unready = {"api_ready": False, "supports_images": False, "provider": "modelscope", "model": ""}
         with (
             mock.patch.object(library_whiteboard.intake_agent_settings, "load", return_value=reasoning_cfg),
             mock.patch.object(library_whiteboard.library_ai_settings, "public_status", return_value=answer_unready),

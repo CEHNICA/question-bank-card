@@ -2120,22 +2120,31 @@
     };
     const answer = make("div", "qb-answer-row");
     answer.append(make("strong", "", "答案"));
-    const answerBody = make("div", "qb-answer-body");
-    if (trackSource) answerBody.dataset.qbField = "answer";
-    // 选择题答案“B”“ACDF”是选项标号，按正体显示，不当作数学变量排成斜体。
-    if (!literal && /^\s*[A-H]{1,8}\s*$/.test(String(content.answer ?? ""))) {
+    // 选择题答案“B”“ACDF”是选项标号，按正体显示，不当作数学变量排成斜体；无答案配图时保持直挂子节点以兼容现有选择器契约。
+    if (!literal && !answerFigs.length && /^\s*[A-H]{1,8}\s*$/.test(String(content.answer ?? ""))) {
       const choiceSpan = make("span", "qb-choice-answer", String(content.answer).trim());
-      if (trackSource) previewSource(choiceSpan, 0, String(content.answer).length, "text", previewTextOffsets(String(content.answer), choiceSpan.textContent));
-      answerBody.append(choiceSpan);
-    } else if (String(content.answer ?? "").trim() || !answerFigs.length || literal) {
-      const textSpan = make("span");
-      view(textSpan, content.answer, { empty, trackSource });
-      answerBody.append(textSpan);
+      if (trackSource) {
+        choiceSpan.dataset.qbField = "answer";
+        previewSource(choiceSpan, 0, String(content.answer).length, "text", previewTextOffsets(String(content.answer), choiceSpan.textContent));
+      }
+      answer.append(choiceSpan);
+    } else {
+      const answerBody = make("div", "qb-answer-body");
+      if (trackSource) answerBody.dataset.qbField = "answer";
+      if (!literal && /^\s*[A-H]{1,8}\s*$/.test(String(content.answer ?? ""))) {
+        const choiceSpan = make("span", "qb-choice-answer", String(content.answer).trim());
+        if (trackSource) previewSource(choiceSpan, 0, String(content.answer).length, "text", previewTextOffsets(String(content.answer), choiceSpan.textContent));
+        answerBody.append(choiceSpan);
+      } else if (String(content.answer ?? "").trim() || !answerFigs.length || literal) {
+        const textSpan = make("span");
+        view(textSpan, content.answer, { empty, trackSource });
+        answerBody.append(textSpan);
+      }
+      if (answerFigs.length && !literal) {
+        answerFigs.forEach((fig) => answerBody.append(buildSolFig(fig, "答案配图")));
+      }
+      answer.append(answerBody);
     }
-    if (answerFigs.length && !literal) {
-      answerFigs.forEach((fig) => answerBody.append(buildSolFig(fig, "答案配图")));
-    }
-    answer.append(answerBody);
     const analysis = make("div", "qb-answer-row");
     analysis.append(make("strong", "", "解析"));
     const analysisBody = make("div", "qb-analysis");

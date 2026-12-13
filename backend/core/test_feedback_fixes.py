@@ -49,11 +49,7 @@ class ChoiceOptionExtractionTests(TestCase):
                 "计算 $1+2$ 等于（ ）",
                 {"A": "2", "B": "3", "C": "4", "D": "5"},
             ),
-            (
-                "选出正确的数（ ）\nＡ．10\nＢ．20\nＣ．30",
-                "选出正确的数（ ）",
-                {"A": "10", "B": "20", "C": "30"},
-            ),
+            ("选出正确的数（ ）\nＡ．10\nＢ．20\nＣ．30", "选出正确的数（ ）", {"A": "10", "B": "20", "C": "30"}),
         ]
         for raw, expected_stem, expected_opts in cases:
             with self.subTest(raw=raw[:30]):
@@ -157,17 +153,13 @@ class PasteAndAnswerImageBackendTests(TestCase):
         ana_upload = SimpleUploadedFile("ana.png", _png_bytes(260, 160, (180, 70, 50)), content_type="image/png")
 
         res1 = self.client.post(
-            f"/api/library/{self.pub.pk}/solution-images",
-            {"image": ans_upload},
-            HTTP_X_QB_REQUEST="1",
+            f"/api/library/{self.pub.pk}/solution-images", {"image": ans_upload}, HTTP_X_QB_REQUEST="1"
         )
         self.assertEqual(res1.status_code, 201, res1.content)
         ans_fig_id = res1.json()["figure"]["id"]
 
         res2 = self.client.post(
-            f"/api/library/{self.pub.pk}/solution-images",
-            {"image": ana_upload},
-            HTTP_X_QB_REQUEST="1",
+            f"/api/library/{self.pub.pk}/solution-images", {"image": ana_upload}, HTTP_X_QB_REQUEST="1"
         )
         self.assertEqual(res2.status_code, 201, res2.content)
         ana_fig_id = res2.json()["figure"]["id"]
@@ -195,7 +187,13 @@ class PasteAndAnswerImageBackendTests(TestCase):
                     "answer": "",
                     "analysis": "画图步骤说明。",
                     "figures": [
-                        {"id": ans_fig_id, "display_width": 60, "layout": "block", "position": "answer", "paragraph": 0},
+                        {
+                            "id": ans_fig_id,
+                            "display_width": 60,
+                            "layout": "block",
+                            "position": "answer",
+                            "paragraph": 0,
+                        },
                         {"id": ana_fig_id, "display_width": 70, "layout": "block", "position": "after", "paragraph": 0},
                     ],
                     "base_revision": None,
@@ -270,9 +268,7 @@ class PasteAndAnswerImageBackendTests(TestCase):
         opt_png = SimpleUploadedFile("opt.png", _png_bytes(100, 100, (200, 80, 40)), content_type="image/png")
 
         r1 = self.client.post(
-            f"/api/library/{self.pub.pk}/question-figures",
-            {"image": stem_png, "slot": "stem"},
-            HTTP_X_QB_REQUEST="1",
+            f"/api/library/{self.pub.pk}/question-figures", {"image": stem_png, "slot": "stem"}, HTTP_X_QB_REQUEST="1"
         )
         self.assertEqual(r1.status_code, 201, r1.content)
         fig1 = r1.json()["figure"]
@@ -288,9 +284,7 @@ class PasteAndAnswerImageBackendTests(TestCase):
         self.assertEqual(bad_preview.status_code, 404)
 
         r2 = self.client.post(
-            f"/api/library/{self.pub.pk}/question-figures",
-            {"image": opt_png, "slot": "B"},
-            HTTP_X_QB_REQUEST="1",
+            f"/api/library/{self.pub.pk}/question-figures", {"image": opt_png, "slot": "B"}, HTTP_X_QB_REQUEST="1"
         )
         self.assertEqual(r2.status_code, 201, r2.content)
         fig2 = r2.json()["figure"]
@@ -361,9 +355,7 @@ class PasteAndAnswerImageBackendTests(TestCase):
         before_rev = self.question.content_revision
         upload = SimpleUploadedFile("clip.png", _png_bytes(140, 100, (120, 40, 180)), content_type="image/png")
         res = self.client.post(
-            f"/api/questions/{self.question.pk}/figures/upload",
-            {"image": upload, "slot": "C"},
-            HTTP_X_QB_REQUEST="1",
+            f"/api/questions/{self.question.pk}/figures/upload", {"image": upload, "slot": "C"}, HTTP_X_QB_REQUEST="1"
         )
         self.assertEqual(res.status_code, 201, res.content)
         self.question.refresh_from_db()

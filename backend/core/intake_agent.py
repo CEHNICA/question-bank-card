@@ -361,8 +361,7 @@ def parse_page(raw, paper, idx, previous):
                     card["stem"] = card["stem"][: cut.start()].rstrip()
             elif card["stem"].strip():
                 split_stem, split_options = readers.split_inline_options(
-                    card["stem"],
-                    allow_two=card["question_type"] in qtypes.CHOICE_TYPES,
+                    card["stem"], allow_two=card["question_type"] in qtypes.CHOICE_TYPES
                 )
                 if split_options:
                     card["stem"] = split_stem
