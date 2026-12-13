@@ -570,6 +570,7 @@ def _prune_snapshot_database(
         "core_intakeagentjob",
         "core_doubtrecheckjob",
         "core_figurejob",
+        "core_whiteboardboard",
     ):
         if _table_exists(writer, transient_table):
             writer.execute(f'DELETE FROM "{transient_table}"')

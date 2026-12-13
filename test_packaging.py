@@ -190,6 +190,7 @@ class DistributionLicenseTests(unittest.TestCase):
             "pywin32-312",
             "requests-2.34.2",
             "KaTeX-0.18.9",
+            "js-draw-1.33.0",
             "PyInstaller-6.22.3",
             "Inno-Setup-7.1.0",
             "packaging-26.3",

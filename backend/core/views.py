@@ -1136,6 +1136,7 @@ from .system_views import (  # noqa: F401
     favicon_ico,
     health,
     index_page,
+    js_draw_asset,
     katex_asset,
     library_ai_script,
     library_answer_editor_script,

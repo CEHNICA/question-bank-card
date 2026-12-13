@@ -56,6 +56,9 @@ packaging/requirements-build.lock.txt 锁定。
 - KaTeX（前端内置版本）— MIT
   https://github.com/KaTeX/KaTeX
   完整 MIT 文本随程序保留在 frontend/vendor/katex/LICENSE。
+- js-draw 1.33.0（前端内置离线白板引擎，含 @js-draw/math、@melloware/coloris）— MIT
+  https://github.com/personalizedrefrigerator/js-draw
+  完整 MIT 文本随程序保留在 frontend/vendor/js-draw/LICENSE 及 THIRD_PARTY_LICENSES/js-draw-1.33.0。
 - packaging 26.3 — Apache-2.0 或 BSD-2-Clause
   https://github.com/pypa/packaging
 - setuptools 84.0.0 及其内嵌组件 — MIT 等宽松许可证

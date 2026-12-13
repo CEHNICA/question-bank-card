@@ -24,6 +24,7 @@
 | typing_extensions | 4.16.0 | `typing_extensions-4.16.0/` |
 | urllib3 | 2.8.0 | `urllib3-2.8.0/` |
 | KaTeX | 0.18.9 | `KaTeX-0.18.9/` |
+| js-draw（含 @js-draw/math、@melloware/coloris） | 1.33.0 | `js-draw-1.33.0/` |
 | packaging | 26.3 | `packaging-26.3/` |
 | setuptools 及其内嵌组件 | 84.0.0 | `setuptools-84.0.0/` |
 

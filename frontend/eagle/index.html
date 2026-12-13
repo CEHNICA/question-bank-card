@@ -913,6 +913,8 @@
             </div>
             <!-- OneNote 联动卡片 -->
             <div id="metaOneNoteBox" class="pt-1.5 border-t border-slate-200/50"></div>
+            <!-- 内置白板与伴学入口 -->
+            <div id="metaWhiteboardBox" class="pt-1.5 border-t border-slate-200/50 hidden"></div>
           </div>
         </div>
 
@@ -1207,6 +1209,9 @@
     <div class="eagle-menu-section">
       <div class="eagle-menu-section-title">题库管理</div>
       <div class="eagle-menu-list">
+        <a href="/whiteboard" class="eagle-menu-item" title="打开离线内置手写白板与右侧伴学助手">
+          <span class="eagle-menu-item-left"><span class="eagle-menu-icon" aria-hidden="true"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="4" width="18" height="14" rx="2"/><path d="M8 21h8M12 18v3"/><path d="m8.5 13 2.5-2.5 2 2 3-3.5"/></svg></span><span class="truncate">内置白板（伴学刷题）</span></span>
+        </a>
         <button type="button" onclick="openTagManagerModal(); hideEagleAppMainMenu();" class="eagle-menu-item">
           <span class="eagle-menu-item-left"><span class="eagle-menu-icon" aria-hidden="true"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="M20.59 13.41 13.42 20.58a2 2 0 0 1-2.83 0L2 12V2h10l8.59 8.59a2 2 0 0 1 0 2.82Z"/><line x1="7" y1="7" x2="7.01" y2="7"/></svg></span><span class="truncate">标签管理中心</span></span>
           <span id="menuBadgeTagCount" class="eagle-menu-pill">0</span>
@@ -2081,6 +2086,10 @@
       <button type="button" onclick="batchOpenOneNote()" class="batch-dock-btn is-onenote">
         <svg class="batch-dock-icon is-violet" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 5.5A2.5 2.5 0 0 1 6.5 3H19a1 1 0 0 1 1 1v16a1 1 0 0 1-1 1H6.5A2.5 2.5 0 0 1 4 18.5v-13Z"/><path d="M8 7h7M8 11h7M8 15h4"/></svg>
         <span>OneNote 连续做题</span>
+      </button>
+      <button type="button" onclick="batchOpenWhiteboard()" class="batch-dock-btn">
+        <svg class="batch-dock-icon is-emerald" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="3" y="4" width="18" height="14" rx="2"/><path d="M8 21h8M12 18v3"/><path d="m8.5 13 2.5-2.5 2 2 3-3.5"/></svg>
+        <span>白板连续做题</span>
       </button>
       <button type="button" onclick="batchAssignToFolder()" class="batch-dock-btn">
         <svg class="batch-dock-icon is-amber" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 7a2 2 0 0 1 2-2h4.6a2 2 0 0 1 1.56.75l1.18 1.5A2 2 0 0 0 13.9 8H19a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V7Z"/></svg>

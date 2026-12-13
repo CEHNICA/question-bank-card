@@ -2157,6 +2157,7 @@
       if (!q) {
         box.innerHTML = '';
         box.classList.add('hidden');
+        renderInspectorWhiteboardBox(null);
         closeOneNoteHistory();
         return;
       }
@@ -2210,6 +2211,94 @@
           </div>
         </div>
       `;
+      renderInspectorWhiteboardBox(q);
+    }
+
+    const whiteboardCountCache = new Map();
+
+    function openQuestionWhiteboard(qid, forceNew = false) {
+      const id = String(qid || '').trim();
+      if (!id) {
+        window.location.href = '/whiteboard';
+        return;
+      }
+      if (typeof markQuestionIntentionallyViewed === 'function') markQuestionIntentionallyViewed(id);
+      const url = `/whiteboard?qid=${encodeURIComponent(id)}${forceNew ? '&new=1' : ''}`;
+      window.location.href = url;
+    }
+
+    function batchOpenWhiteboard() {
+      const ids = [];
+      const seen = new Set();
+      (filteredQuestions || []).forEach(q => {
+        if (q && selectedQuestionIds.has(q.id) && !seen.has(q.id)) {
+          seen.add(q.id);
+          ids.push(q.id);
+        }
+      });
+      selectedQuestionIds.forEach(id => {
+        if (id && !seen.has(id)) {
+          seen.add(id);
+          ids.push(id);
+        }
+      });
+      if (!ids.length) {
+        showToast('请先勾选至少一道题目', 'info');
+        return;
+      }
+      const query = ids.length === 1
+        ? `qid=${encodeURIComponent(ids[0])}`
+        : `qids=${ids.map(id => encodeURIComponent(id)).join(',')}`;
+      window.location.href = `/whiteboard?${query}`;
+    }
+
+    function renderInspectorWhiteboardBox(q) {
+      const box = document.getElementById('metaWhiteboardBox');
+      if (!box) return;
+      if (!q) {
+        box.innerHTML = '';
+        box.classList.add('hidden');
+        return;
+      }
+      box.classList.remove('hidden');
+      const qid = String(q.id);
+      const cachedCount = whiteboardCountCache.get(qid);
+      const paint = (count) => {
+        if (!box || String(currentActiveQuestionId || '') !== qid) return;
+        const n = Number(count || 0);
+        const label = n > 0 ? `打开 (${n})` : '打开白板';
+        box.innerHTML = `
+          <div class="onenote-inspector-row">
+            <span class="onenote-inspector-label">内置白板:</span>
+            <div class="onenote-inspector-actions">
+              <button
+                type="button"
+                onclick="openQuestionWhiteboard('${escapeInlineJsArg(qid)}')"
+                class="px-2.5 py-0.5 rounded text-xs font-medium bg-emerald-50 text-emerald-700 border border-emerald-200 hover:bg-emerald-100 transition-colors cursor-pointer"
+                title="在内置离线白板中手写做题，右侧提供克制型伴学助手"
+              >${label}</button>
+              <button
+                type="button"
+                onclick="openQuestionWhiteboard('${escapeInlineJsArg(qid)}', true)"
+                class="px-2 py-0.5 rounded text-xs font-medium bg-white text-slate-600 border border-slate-200 hover:bg-slate-50 transition-colors cursor-pointer"
+                title="为本题新建一张空白白板重做页"
+                aria-label="新建白板重做页"
+              >+</button>
+            </div>
+          </div>
+        `;
+      };
+      paint(cachedCount || 0);
+      if (cachedCount === undefined && typeof fetch === 'function') {
+        fetch(`${API_BASE}/api/whiteboards?publication_id=${encodeURIComponent(qid)}`)
+          .then(resp => (resp.ok ? resp.json() : null))
+          .then(data => {
+            if (!data || typeof data.count !== 'number') return;
+            whiteboardCountCache.set(qid, data.count);
+            paint(data.count);
+          })
+          .catch(() => {});
+      }
     }
 
     function closeOneNoteHistory() {
@@ -5005,6 +5094,17 @@
           </div>
           ` : ''}
           <div data-ctx-sep="1" class="my-1 border-t border-slate-100"></div>
+          <div
+            data-ctx-item="1"
+            onclick="openQuestionWhiteboard('${q.id}'); hideEagleContextMenu();"
+            class="flex items-center justify-between px-2.5 py-1.5 rounded text-emerald-900 bg-emerald-50 hover:bg-emerald-100 cursor-pointer transition-colors group font-semibold mb-1"
+          >
+            <div class="flex items-center gap-2">
+              <span class="text-sm">✏️</span>
+              <span>在内置白板中做题</span>
+            </div>
+            <span class="text-[10px] text-emerald-700 font-mono">含伴学</span>
+          </div>
           ${!hasOneNote ? `
           <div 
             data-ctx-item="1"
@@ -17728,6 +17828,8 @@
     window.closeEditQuestionModal = closeEditQuestionModal;
     window.startOneNoteAttempt = startOneNoteAttempt;
     window.batchOpenOneNote = batchOpenOneNote;
+    window.openQuestionWhiteboard = openQuestionWhiteboard;
+    window.batchOpenWhiteboard = batchOpenWhiteboard;
     window.openFolderNodeOneNote = openFolderNodeOneNote;
     window.openFolderOneNotePractice = openFolderOneNotePractice;
     window.openOneNoteAttempt = openOneNoteAttempt;

@@ -1,0 +1,1314 @@
+/* ==========================================================================
+ * 题有据 · 内置开源白板（js-draw MIT）与右侧克制型伴学 Agent 控制器
+ * ========================================================================== */
+(() => {
+  'use strict';
+
+  const STORAGE_KEYS = {
+    companionMode: 'tiyouju_wb_companion_mode_v1',
+    companionWidth: 'tiyouju_wb_companion_width_v1',
+    palmReject: 'tiyouju_wb_palm_reject_v1',
+    paperStyle: 'tiyouju_wb_paper_style_v1',
+  };
+
+  const LEVEL_BADGES = {
+    1: 'Lv.1 方向',
+    2: 'Lv.2 关键步',
+    3: 'Lv.3 核对',
+    4: 'Lv.4 完整思路',
+  };
+
+  const state = {
+    editor: null,
+    inkCleanup: null,
+    questionQueue: [],
+    questionIndex: 0,
+    board: null,
+    siblings: [],
+    paperStyle: 'grid',
+    palmReject: false,
+    dirty: false,
+    saving: false,
+    saveTimer: null,
+    suppressCommandEvents: false,
+    companionOpen: true,
+    companionApi: { api_ready: false, vision_ready: false, supports_images: false, reason: '' },
+    companionBusy: false,
+    companionTips: [],
+    solutionRevealed: false,
+    monitor: null,
+    tickTimer: null,
+    toastTimer: null,
+  };
+
+  const els = {};
+
+  function $(id) {
+    return document.getElementById(id);
+  }
+
+  function escapeHtml(value) {
+    return String(value ?? '').replace(/[&<>"']/g, (ch) => (
+      { '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[ch]
+    ));
+  }
+
+  function renderMathText(container, rawText) {
+    if (!container) return;
+    const text = String(rawText || '').trim();
+    if (!text) {
+      container.innerHTML = '';
+      return;
+    }
+    const paragraphs = text.split(/\n{2,}/).map((block) => (
+      `<p>${escapeHtml(block).replace(/\n/g, '<br>')}</p>`
+    ));
+    container.innerHTML = paragraphs.join('');
+    if (typeof window.renderMathInElement === 'function') {
+      try {
+        window.renderMathInElement(container, {
+          delimiters: [
+            { left: '$$', right: '$$', display: true },
+            { left: '\\[', right: '\\]', display: true },
+            { left: '$', right: '$', display: false },
+            { left: '\\(', right: '\\)', display: false },
+          ],
+          throwOnError: false,
+        });
+      } catch (_) {
+        /* KaTeX fallback to plain escaped text */
+      }
+    }
+  }
+
+  function showToast(message, kind = 'info', durationMs = 2600) {
+    const el = els.toast;
+    if (!el) return;
+    el.textContent = String(message || '');
+    el.className = `wb-toast is-visible${kind === 'error' ? ' is-error' : kind === 'success' ? ' is-success' : ''}`;
+    clearTimeout(state.toastTimer);
+    state.toastTimer = setTimeout(() => {
+      el.classList.remove('is-visible');
+    }, durationMs);
+  }
+
+  function readPref(key, fallback) {
+    try {
+      const raw = localStorage.getItem(key);
+      return raw === null ? fallback : raw;
+    } catch (_) {
+      return fallback;
+    }
+  }
+
+  function writePref(key, value) {
+    try {
+      localStorage.setItem(key, String(value));
+    } catch (_) {
+      /* ignore storage errors */
+    }
+  }
+
+  async function apiJson(url, options = {}) {
+    const headers = Object.assign({ 'X-QB-Request': '1' }, options.headers || {});
+    if (options.body && !headers['Content-Type']) {
+      headers['Content-Type'] = 'application/json';
+    }
+    const resp = await fetch(url, { ...options, headers });
+    const data = await resp.json().catch(() => ({}));
+    if (!resp.ok || data.ok === false) {
+      const err = new Error(data.error || `请求失败（HTTP ${resp.status}）`);
+      err.status = resp.status;
+      err.payload = data;
+      throw err;
+    }
+    return data;
+  }
+
+  function setSaveBadge(text, mode = 'clean') {
+    if (!els.saveBadge) return;
+    els.saveBadge.textContent = text;
+    els.saveBadge.className = `wb-save-badge${mode === 'dirty' ? ' is-dirty' : mode === 'error' ? ' is-error' : ''}`;
+  }
+
+  function isEditableTarget(target) {
+    if (!target || typeof target !== 'object') return false;
+    const tag = String(target.tagName || '').toUpperCase();
+    return tag === 'TEXTAREA' || tag === 'INPUT' || tag === 'SELECT' || Boolean(target.isContentEditable);
+  }
+
+  // ------------------------- js-draw 画布适配层 -------------------------
+
+  function applyPaperStyle(style, { persist = true, applyToEditor = true } = {}) {
+    const valid = ['blank', 'grid', 'dot', 'ruled'];
+    const next = valid.includes(style) ? style : 'grid';
+    state.paperStyle = next;
+    writePref(STORAGE_KEYS.paperStyle, next);
+
+    if (els.canvasStage) {
+      els.canvasStage.classList.remove('paper-blank', 'paper-grid', 'paper-dot', 'paper-ruled');
+      els.canvasStage.classList.add(`paper-${next}`);
+    }
+    if (els.paperSegmented) {
+      els.paperSegmented.querySelectorAll('button[data-paper]').forEach((btn) => {
+        btn.classList.toggle('is-active', btn.dataset.paper === next);
+      });
+    }
+
+    if (applyToEditor && state.editor && window.jsdraw) {
+      const { BackgroundComponentBackgroundType, Color4 } = window.jsdraw;
+      const bgType =
+        next === 'grid'
+          ? BackgroundComponentBackgroundType.Grid
+          : next === 'blank'
+            ? BackgroundComponentBackgroundType.SolidColor
+            : BackgroundComponentBackgroundType.None;
+      const bgColor =
+        next === 'grid' || next === 'blank'
+          ? Color4.ofRGBA(0.992, 0.996, 0.994, 1)
+          : Color4.transparent;
+      state.suppressCommandEvents = true;
+      try {
+        state.editor.dispatchNoAnnounce(
+          state.editor.setBackgroundStyle({
+            color: bgColor,
+            type: bgType,
+            autoresize: true,
+          }),
+          false,
+        );
+      } finally {
+        state.suppressCommandEvents = false;
+      }
+      if (persist && state.board) scheduleAutoSave();
+    }
+  }
+
+  function applyPalmRejection(enabled) {
+    state.palmReject = Boolean(enabled);
+    writePref(STORAGE_KEYS.palmReject, state.palmReject ? '1' : '0');
+    if (els.palmRejectBtn) {
+      els.palmRejectBtn.setAttribute('aria-pressed', String(state.palmReject));
+      els.palmRejectBtn.classList.toggle('is-active', state.palmReject);
+      els.palmRejectBtn.textContent = state.palmReject ? '防误触：开' : '防误触：关';
+    }
+    if (state.editor && window.jsdraw) {
+      const panTools = state.editor.toolController.getMatchingTools(window.jsdraw.PanZoomTool);
+      panTools.forEach((tool) => {
+        if (typeof tool.setModeEnabled === 'function') {
+          tool.setModeEnabled(window.jsdraw.PanZoomMode.OneFingerTouchGestures, state.palmReject);
+        }
+      });
+    }
+  }
+
+  function attachWebViewInkBoost(editor) {
+    if (typeof state.inkCleanup === 'function') {
+      state.inkCleanup();
+      state.inkCleanup = null;
+    }
+    if (!navigator.ink || typeof navigator.ink.requestPresenter !== 'function') return;
+    const root = editor.getRootElement();
+    const renderArea = root ? root.querySelector('.imageEditorRenderArea') : null;
+    if (!renderArea) return;
+
+    let presenter = null;
+    let disposed = false;
+    navigator.ink
+      .requestPresenter({ presentationArea: renderArea })
+      .then((p) => {
+        if (!disposed) presenter = p;
+      })
+      .catch(() => {
+        /* Delegated Ink Trails unavailable on this OS/driver; silently fall back */
+      });
+
+    const onPointerMove = (evt) => {
+      if (!presenter || evt.pointerType !== 'pen' || evt.buttons === 0) return;
+      try {
+        const events = typeof evt.getCoalescedEvents === 'function' ? evt.getCoalescedEvents() : [evt];
+        const last = events.length ? events[events.length - 1] : evt;
+        const diameter = Math.max(2, Math.min(12, (evt.pressure || 0.45) * 7));
+        presenter.updateInkTrailStartPoint(last, {
+          color: 'rgba(17, 24, 39, 0.85)',
+          diameter,
+        });
+      } catch (_) {
+        /* ignore presenter transient errors */
+      }
+    };
+    renderArea.addEventListener('pointermove', onPointerMove, { passive: true });
+    state.inkCleanup = () => {
+      disposed = true;
+      presenter = null;
+      renderArea.removeEventListener('pointermove', onPointerMove);
+    };
+  }
+
+  function mountEditor() {
+    if (!window.jsdraw || !window.jsdraw.Editor) {
+      showToast('未能加载 js-draw 白板引擎，请刷新重试', 'error', 5000);
+      return null;
+    }
+    if (state.editor) {
+      if (typeof state.inkCleanup === 'function') {
+        state.inkCleanup();
+        state.inkCleanup = null;
+      }
+      try {
+        state.editor.remove();
+      } catch (_) {
+        /* ignore cleanup errors */
+      }
+      state.editor = null;
+    }
+    els.canvasHost.innerHTML = '';
+
+    const { Editor, EditorEventType, PenTool, Color4, Erase, getLocalizationTable } = window.jsdraw;
+    const editor = new Editor(els.canvasHost, {
+      localization: getLocalizationTable(['zh', 'zh-CN']),
+      wheelEventsEnabled: true,
+      minZoom: 0.15,
+      maxZoom: 8,
+      appInfo: {
+        name: '题有据 · 内置白板',
+        description: '离线数学手写白板（基于 MIT 开源引擎 js-draw）',
+      },
+    });
+    editor.addToolbar(true);
+
+    // 默认调整主画笔为深灰墨水，开启压感与轻度防抖
+    const penTools = editor.toolController.getMatchingTools(PenTool);
+    if (penTools.length > 0) {
+      const mainPen = penTools[0];
+      if (typeof mainPen.setColor === 'function') mainPen.setColor(Color4.fromHex('#1e293b'));
+      if (typeof mainPen.setPressureSensitivityEnabled === 'function') mainPen.setPressureSensitivityEnabled(true);
+      if (typeof mainPen.setHasStabilization === 'function') mainPen.setHasStabilization(true);
+    }
+
+    editor.notifier.on(EditorEventType.CommandDone, (evt) => {
+      if (state.suppressCommandEvents) return;
+      state.dirty = true;
+      setSaveBadge('未保存…', 'dirty');
+      const cmd = evt && evt.command;
+      const isErase = Boolean(Erase && cmd instanceof Erase);
+      if (state.monitor) {
+        if (isErase) state.monitor.recordErase();
+        else state.monitor.recordStroke();
+      }
+      updateRhythmUI();
+      scheduleAutoSave();
+    });
+
+    editor.notifier.on(EditorEventType.CommandUndone, () => {
+      if (state.suppressCommandEvents) return;
+      state.dirty = true;
+      setSaveBadge('未保存…', 'dirty');
+      if (state.monitor) state.monitor.recordUndo();
+      updateRhythmUI();
+      scheduleAutoSave();
+    });
+
+    state.editor = editor;
+    applyPalmRejection(state.palmReject);
+    attachWebViewInkBoost(editor);
+    return editor;
+  }
+
+  async function exportCompositedPngDataUrl() {
+    if (!state.editor) return '';
+    const raw = state.editor.toDataURL('image/png');
+    if (!raw) return '';
+    return await new Promise((resolve) => {
+      const img = new Image();
+      img.onload = () => {
+        try {
+          const canvas = document.createElement('canvas');
+          canvas.width = Math.max(1, img.naturalWidth || img.width);
+          canvas.height = Math.max(1, img.naturalHeight || img.height);
+          const ctx = canvas.getContext('2d');
+          ctx.fillStyle = '#ffffff';
+          ctx.fillRect(0, 0, canvas.width, canvas.height);
+          ctx.drawImage(img, 0, 0);
+          resolve(canvas.toDataURL('image/png'));
+        } catch (_) {
+          resolve(raw);
+        }
+      };
+      img.onerror = () => resolve(raw);
+      img.src = raw;
+    });
+  }
+
+  function exportSvgText() {
+    if (!state.editor) return '';
+    const svgEl = state.editor.toSVG({ minDimension: 600 });
+    return svgEl ? svgEl.outerHTML : '';
+  }
+
+  async function insertImageUrlOntoCanvas(url, label = '插入题目配图') {
+    if (!state.editor || !window.jsdraw) return;
+    try {
+      const img = await new Promise((resolve, reject) => {
+        const el = new Image();
+        el.crossOrigin = 'anonymous';
+        el.onload = () => resolve(el);
+        el.onerror = () => reject(new Error('图片加载失败'));
+        el.src = url;
+      });
+      const comp = await window.jsdraw.ImageComponent.fromImage(img, window.jsdraw.Mat33.identity);
+      await state.editor.addAndCenterComponents([comp], true, label);
+      showToast('已贴入白板，可用套索拖动或直接在图上作辅助线', 'success');
+    } catch (err) {
+      showToast(err.message || '图片贴入白板失败', 'error');
+    }
+  }
+
+  async function stampQuestionTextOntoCanvas() {
+    const q = state.board && state.board.question;
+    if (!q || !state.editor) return;
+    const content = q.content || {};
+    const stem = String(content.stem || '').trim();
+    const options = content.options && typeof content.options === 'object' ? content.options : {};
+    const lines = [];
+    const header = [q.number ? `第 ${q.number} 题` : '题目', q.question_type_label || '', q.source_filename || '']
+      .filter(Boolean)
+      .join(' · ');
+    lines.push(header);
+    if (stem) lines.push(stem);
+    Object.keys(options).forEach((key) => {
+      const val = String(options[key] || '').trim();
+      if (val) lines.push(`${key}. ${val}`);
+    });
+
+    const width = 920;
+    const padX = 28;
+    const padY = 24;
+    const lineHeight = 30;
+    const measureCanvas = document.createElement('canvas');
+    const mctx = measureCanvas.getContext('2d');
+    mctx.font = '18px "Microsoft YaHei UI", "Noto Sans SC", sans-serif';
+
+    const wrapped = [];
+    lines.forEach((rawLine, idx) => {
+      const font = idx === 0
+        ? 'bold 16px "Microsoft YaHei UI", "Noto Sans SC", sans-serif'
+        : '18px "Microsoft YaHei UI", "Noto Sans SC", sans-serif';
+      mctx.font = font;
+      rawLine.split('\n').forEach((segment) => {
+        let cur = '';
+        for (const ch of segment) {
+          if (mctx.measureText(cur + ch).width > width - padX * 2) {
+            wrapped.push({ text: cur, header: idx === 0 });
+            cur = ch;
+          } else {
+            cur += ch;
+          }
+        }
+        wrapped.push({ text: cur, header: idx === 0 });
+      });
+    });
+
+    const height = Math.max(120, padY * 2 + wrapped.length * lineHeight + 12);
+    const canvas = document.createElement('canvas');
+    canvas.width = width;
+    canvas.height = height;
+    const ctx = canvas.getContext('2d');
+    ctx.fillStyle = '#ffffff';
+    ctx.fillRect(0, 0, width, height);
+    ctx.strokeStyle = '#cbd6d1';
+    ctx.lineWidth = 2;
+    ctx.strokeRect(1, 1, width - 2, height - 2);
+    ctx.fillStyle = '#0f9668';
+    ctx.fillRect(0, 0, 6, height);
+
+    let y = padY + 18;
+    wrapped.forEach((row) => {
+      ctx.font = row.header
+        ? 'bold 15px "Microsoft YaHei UI", "Noto Sans SC", sans-serif'
+        : '18px "Microsoft YaHei UI", "Noto Sans SC", sans-serif';
+      ctx.fillStyle = row.header ? '#047857' : '#111827';
+      ctx.fillText(row.text, padX, y);
+      y += lineHeight;
+    });
+
+    await insertImageUrlOntoCanvas(canvas.toDataURL('image/png'), '贴入题干卡片');
+  }
+
+  // ------------------------- 保存与载入 -------------------------
+
+  function scheduleAutoSave() {
+    clearTimeout(state.saveTimer);
+    state.saveTimer = setTimeout(() => {
+      void saveCurrentBoard({ silent: true });
+    }, 1800);
+  }
+
+  async function saveCurrentBoard({ silent = false } = {}) {
+    if (!state.board || !state.editor) return false;
+    if (state.saving) return false;
+    clearTimeout(state.saveTimer);
+    state.saving = true;
+    setSaveBadge('正在保存…', 'dirty');
+    try {
+      const svg = exportSvgText();
+      const previewDataUrl = await exportCompositedPngDataUrl();
+      const strokeCount = state.monitor ? state.monitor.telemetry().stroke_count : (state.board.stroke_count || 0);
+      const data = await apiJson(`/api/whiteboards/${encodeURIComponent(state.board.id)}`, {
+        method: 'PUT',
+        body: JSON.stringify({
+          svg,
+          preview_data_url: previewDataUrl,
+          paper_style: state.paperStyle,
+          stroke_count: strokeCount,
+        }),
+      });
+      state.board = { ...state.board, ...data.board };
+      state.dirty = false;
+      setSaveBadge('已自动保存', 'clean');
+      if (!silent) showToast('白板已保存', 'success');
+      return true;
+    } catch (err) {
+      setSaveBadge('保存失败', 'error');
+      if (!silent) showToast(err.message || '保存白板失败', 'error');
+      return false;
+    } finally {
+      state.saving = false;
+    }
+  }
+
+  function renderQuestionHeader(question) {
+    if (!question) {
+      els.questionBar.hidden = true;
+      els.saveSolutionImgBtn.disabled = true;
+      els.headerTitle.textContent = (state.board && state.board.title) || '自由白板';
+      return;
+    }
+    els.questionBar.hidden = false;
+    els.saveSolutionImgBtn.disabled = false;
+    const numText = question.number ? `第 ${question.number} 题` : (question.display_name || '题目');
+    els.headerTitle.textContent = `${numText} · 白板`;
+    els.questionNumberChip.textContent = numText;
+    els.questionTypeChip.textContent = question.question_type_label || '题型';
+    els.questionSource.textContent = question.source_filename || question.origin || '';
+    els.questionSource.title = els.questionSource.textContent;
+
+    const content = question.content || {};
+    renderMathText(els.stemContent, content.stem || '（本题为原图题或暂无文字题干，可点击下方原图贴入画布）');
+
+    const opts = content.options && typeof content.options === 'object' ? content.options : {};
+    const optKeys = Object.keys(opts).filter((k) => String(opts[k] || '').trim());
+    els.optionsGrid.innerHTML = '';
+    optKeys.forEach((key) => {
+      const row = document.createElement('div');
+      row.className = 'wb-option-item';
+      const kSpan = document.createElement('span');
+      kSpan.className = 'wb-option-key';
+      kSpan.textContent = `${key}.`;
+      const vSpan = document.createElement('span');
+      renderMathText(vSpan, opts[key]);
+      row.append(kSpan, vSpan);
+      els.optionsGrid.appendChild(row);
+    });
+
+    els.figuresStrip.innerHTML = '';
+    const figures = Array.isArray(content.figures) ? content.figures : [];
+    const sourceImages = Array.isArray(content.question_images) ? content.question_images : [];
+    const allMedia = [];
+    figures.forEach((fig, idx) => {
+      const url = typeof fig === 'string' ? fig : (fig && (fig.url || (fig.name ? `/api/library/${question.id}/figures/${encodeURIComponent(fig.name)}` : '')));
+      if (url) allMedia.push({ url, label: `贴入配图 ${idx + 1}` });
+    });
+    sourceImages.forEach((img, idx) => {
+      const url = typeof img === 'string' ? img : (img && (img.url || (img.name ? `/api/library/${question.id}/question-images/${encodeURIComponent(img.name)}` : '')));
+      if (url) allMedia.push({ url, label: `贴入原图 ${idx + 1}` });
+    });
+
+    allMedia.forEach((item) => {
+      const btn = document.createElement('button');
+      btn.type = 'button';
+      btn.className = 'wb-figure-chip';
+      btn.title = '点击贴入白板，可直接在图上画辅助线';
+      btn.innerHTML = `<img src="${escapeHtml(item.url)}" alt="${escapeHtml(item.label)}"><span>+ ${escapeHtml(item.label)}</span>`;
+      btn.addEventListener('click', () => {
+        void insertImageUrlOntoCanvas(item.url, item.label);
+      });
+      els.figuresStrip.appendChild(btn);
+    });
+  }
+
+  function renderBoardSelector() {
+    const sel = els.boardSelect;
+    sel.innerHTML = '';
+    const list = state.siblings.length ? state.siblings : (state.board ? [state.board] : []);
+    list.forEach((item) => {
+      const opt = document.createElement('option');
+      opt.value = item.id;
+      opt.textContent = item.title || '白板草稿';
+      if (state.board && item.id === state.board.id) opt.selected = true;
+      sel.appendChild(opt);
+    });
+  }
+
+  function updateQuestionNavUI() {
+    const total = state.questionQueue.length;
+    if (total <= 1) {
+      els.questionNav.hidden = true;
+      return;
+    }
+    els.questionNav.hidden = false;
+    els.questionCounter.textContent = `${state.questionIndex + 1} / ${total}`;
+    els.prevQuestionBtn.disabled = state.questionIndex <= 0;
+    els.nextQuestionBtn.disabled = state.questionIndex >= total - 1;
+  }
+
+  async function loadBoardById(boardId) {
+    if (state.dirty) await saveCurrentBoard({ silent: true });
+    setSaveBadge('正在载入…');
+    const data = await apiJson(`/api/whiteboards/${encodeURIComponent(boardId)}`);
+    await hydrateBoard(data.board);
+  }
+
+  async function openOrCreateForQuestion(publicationId, { forceNew = false } = {}) {
+    if (state.dirty) await saveCurrentBoard({ silent: true });
+    setSaveBadge('正在打开…');
+    const data = await apiJson('/api/whiteboards', {
+      method: 'POST',
+      body: JSON.stringify({
+        publication_id: publicationId || null,
+        ensure_latest: !forceNew,
+        paper_style: readPref(STORAGE_KEYS.paperStyle, 'grid'),
+      }),
+    });
+    await hydrateBoard(data.board);
+  }
+
+  async function hydrateBoard(boardData) {
+    state.board = boardData;
+    state.siblings = Array.isArray(boardData.siblings) ? boardData.siblings : [boardData];
+    state.dirty = false;
+    state.solutionRevealed = false;
+    state.companionTips = Array.isArray(boardData.companion_state?.tips)
+      ? boardData.companion_state.tips.map((tip) => ({ ...tip, collapsed: false }))
+      : [];
+
+    const editor = mountEditor();
+    if (!editor) return;
+
+    state.suppressCommandEvents = true;
+    try {
+      applyPaperStyle(boardData.paper_style || 'grid', { persist: false, applyToEditor: true });
+      if (boardData.svg && boardData.svg.trim()) {
+        if (window.jsdraw && window.jsdraw.SVGLoader && typeof window.jsdraw.SVGLoader.fromString === 'function') {
+          const loader = window.jsdraw.SVGLoader.fromString(boardData.svg, {
+            sanitize: true,
+            loadMethod: 'domparser',
+          });
+          await editor.loadFrom(loader);
+        } else {
+          await editor.loadFromSVG(boardData.svg, true);
+        }
+      }
+    } catch (err) {
+      showToast(`载入旧笔迹时遇到格式异常：${err.message || ''}`, 'error');
+    } finally {
+      state.suppressCommandEvents = false;
+    }
+
+    if (state.monitor) {
+      state.monitor.reset(Date.now(), Number(boardData.stroke_count || 0));
+    }
+
+    renderQuestionHeader(boardData.question || null);
+    renderBoardSelector();
+    updateQuestionNavUI();
+    renderCompanionFeed();
+    updateRhythmUI();
+    setProgressPercent(Number(boardData.companion_state?.last_progress || 0));
+    setSaveBadge('已就绪', 'clean');
+
+    // 更新浏览器地址栏，刷新不丢当前白板
+    try {
+      const url = new URL(window.location.href);
+      url.searchParams.set('board', boardData.id);
+      window.history.replaceState({}, '', url.toString());
+    } catch (_) {
+      /* ignore history update errors */
+    }
+  }
+
+  // ------------------------- 右侧伴学 Agent 逻辑 -------------------------
+
+  function setCompanionMode(mode) {
+    const normalized = state.monitor ? state.monitor.setMode(mode) : 'manual';
+    writePref(STORAGE_KEYS.companionMode, normalized);
+    els.companionModeSeg.querySelectorAll('button[data-mode]').forEach((btn) => {
+      btn.classList.toggle('is-active', btn.dataset.mode === normalized);
+    });
+    updateRhythmUI();
+    if (normalized === 'restrained') {
+      if (!state.companionApi.api_ready) {
+        showToast('已开启本地节奏观察；请先在设置页配置 API 以启用 AI 轻巡检', 'info', 3600);
+      } else {
+        showToast('已开启克制自动伴学：顺畅时不打扰，卡壳或连擦时安静给轻提示', 'success', 3200);
+      }
+    }
+  }
+
+  function setProgressPercent(percent) {
+    const clamped = Math.max(0, Math.min(100, Number(percent) || 0));
+    if (els.progressFill) els.progressFill.style.width = `${clamped}%`;
+  }
+
+  function setCompanionDots(stateClass) {
+    [els.companionDot, els.topCompanionDot].forEach((dot) => {
+      if (!dot) return;
+      dot.className = `wb-status-dot ${stateClass}`;
+    });
+  }
+
+  function updateRhythmUI() {
+    if (!state.monitor) return;
+    const info = state.monitor.describePhase(Date.now());
+    if (els.rhythmPhase) {
+      if (state.companionBusy) {
+        els.rhythmPhase.textContent = '正在安静看一眼画布…';
+      } else {
+        els.rhythmPhase.textContent = info.label;
+      }
+    }
+    if (els.strokeMetric) els.strokeMetric.textContent = `${info.telemetry.stroke_count} 笔`;
+    if (els.timerMetric) els.timerMetric.textContent = window.WhiteboardCompanion.formatDuration(info.telemetry.elapsed_seconds);
+
+    if (els.snoozeBtn) {
+      els.snoozeBtn.textContent = info.code === 'snoozed' ? '取消免打扰' : '免打扰 5 分钟';
+    }
+
+    const hasUnreadCollapsed = state.companionTips.some((item) => item.collapsed && !item.dismissed);
+    if (info.code === 'snoozed') {
+      setCompanionDots('is-snoozed');
+    } else if (state.companionBusy) {
+      setCompanionDots('is-watching');
+    } else if (hasUnreadCollapsed) {
+      setCompanionDots('is-tip');
+    } else {
+      setCompanionDots('is-calm');
+    }
+  }
+
+  async function refreshCompanionApiStatus() {
+    try {
+      const data = await apiJson('/api/whiteboards/companion/status');
+      state.companionApi = data;
+      if (!data.api_ready || !data.vision_ready) {
+        els.apiNotice.hidden = false;
+        els.apiNoticeText.textContent = `${data.reason || '尚未配置支持看图的 AI 接口。'} `;
+      } else {
+        els.apiNotice.hidden = true;
+      }
+    } catch (_) {
+      els.apiNotice.hidden = true;
+    }
+  }
+
+  function renderCompanionFeed() {
+    const feed = els.companionFeed;
+    if (!feed) return;
+    const visibleTips = state.companionTips.filter((t) => !t.dismissed);
+    feed.innerHTML = '';
+
+    if (visibleTips.length === 0 && !state.solutionRevealed) {
+      const empty = document.createElement('div');
+      empty.className = 'wb-calm-empty';
+      empty.innerHTML =
+        '<strong>安静陪伴，不抢戏、不剧透</strong>' +
+        '你顺畅书写时我保持静默。开启「克制自动伴学」后，仅在停顿卡壳或反复涂改时静静放一条折叠小提示；也可以随时点下方按钮按阶梯要提示。';
+      feed.appendChild(empty);
+      return;
+    }
+
+    visibleTips.forEach((tip) => {
+      const card = document.createElement('article');
+      const statusCls = tip.status === 'minor_slip' ? 'is-minor_slip' : tip.urgency === 'nudge' ? 'is-nudge' : '';
+      card.className = `wb-tip-card ${statusCls}${tip.collapsed ? ' is-collapsed' : ''}`;
+
+      const head = document.createElement('div');
+      head.className = 'wb-tip-head';
+
+      const titleWrap = document.createElement('div');
+      const headline = document.createElement('div');
+      headline.className = 'wb-tip-headline';
+      headline.textContent = tip.headline || '伴学小提示';
+
+      const meta = document.createElement('div');
+      meta.className = 'wb-tip-meta';
+      const lv = Number(tip.hint_level || 1);
+      const isAuto = String(tip.trigger || '').startsWith('auto_');
+      meta.innerHTML = `<span class="wb-level-tag${statusCls ? ' is-gold' : ''}">${escapeHtml(
+        isAuto ? '轻巡检' : (LEVEL_BADGES[lv] || '伴学提示'),
+      )}</span><span>${escapeHtml(tip.detected_stage || '')}</span>`;
+      titleWrap.append(headline, meta);
+      head.appendChild(titleWrap);
+
+      const body = document.createElement('div');
+      body.className = 'wb-tip-body';
+      if (tip.user_message) {
+        const qLine = document.createElement('div');
+        qLine.style.cssText = 'font-size:11.5px;color:#526068;margin-bottom:6px;';
+        qLine.textContent = `你的提问：${tip.user_message}`;
+        body.appendChild(qLine);
+      }
+      const sg = document.createElement('div');
+      renderMathText(sg, tip.suggestion || '');
+      body.appendChild(sg);
+
+      const actions = document.createElement('div');
+      actions.className = 'wb-tip-actions';
+      if (tip.collapsed) {
+        const expandBtn = document.createElement('button');
+        expandBtn.type = 'button';
+        expandBtn.className = 'wb-btn is-sm is-active';
+        expandBtn.textContent = '展开建议';
+        expandBtn.addEventListener('click', () => {
+          tip.collapsed = false;
+          renderCompanionFeed();
+          updateRhythmUI();
+        });
+
+        const dismissBtn = document.createElement('button');
+        dismissBtn.type = 'button';
+        dismissBtn.className = 'wb-btn is-sm is-ghost';
+        dismissBtn.textContent = '我自己再想想';
+        dismissBtn.addEventListener('click', () => {
+          tip.dismissed = true;
+          if (state.monitor) state.monitor.snooze(5 * 60_000);
+          renderCompanionFeed();
+          updateRhythmUI();
+        });
+        actions.append(expandBtn, dismissBtn);
+      } else if (lv < 4 && !tip.isLocalSystem) {
+        const nextLv = Math.min(4, Number(tip.next_hint_level || lv + 1));
+        const deeperBtn = document.createElement('button');
+        deeperBtn.type = 'button';
+        deeperBtn.className = 'wb-btn is-sm is-ghost';
+        deeperBtn.textContent = `再进一层（${LEVEL_BADGES[nextLv]}）`;
+        deeperBtn.addEventListener('click', () => {
+          void requestCompanionCheck({ trigger: 'hint_step', hintLevel: nextLv });
+        });
+        actions.appendChild(deeperBtn);
+      }
+
+      card.append(head, body);
+      if (actions.childElementCount > 0) card.appendChild(actions);
+      feed.appendChild(card);
+    });
+
+    if (state.solutionRevealed) {
+      renderReferenceSolutionCard(feed);
+    }
+
+    feed.scrollTop = feed.scrollHeight;
+  }
+
+  function renderReferenceSolutionCard(feed) {
+    const q = state.board && state.board.question;
+    const ref = q && q.reference_solution;
+    const box = document.createElement('section');
+    box.className = 'wb-ref-card';
+    const title = document.createElement('div');
+    title.className = 'wb-ref-title';
+    title.innerHTML = `<span>${escapeHtml((ref && ref.source_label) || '参考解析')}</span>`;
+    const hideBtn = document.createElement('button');
+    hideBtn.type = 'button';
+    hideBtn.className = 'wb-btn is-sm is-ghost';
+    hideBtn.textContent = '收起';
+    hideBtn.addEventListener('click', () => {
+      state.solutionRevealed = false;
+      renderCompanionFeed();
+    });
+    title.appendChild(hideBtn);
+    box.appendChild(title);
+
+    if (ref && (ref.answer || ref.analysis || (ref.figures && ref.figures.length))) {
+      if (ref.answer) {
+        const ans = document.createElement('div');
+        ans.className = 'wb-ref-section';
+        renderMathText(ans, `答案：${ref.answer}`);
+        box.appendChild(ans);
+      }
+      if (ref.analysis) {
+        const ana = document.createElement('div');
+        ana.className = 'wb-ref-section';
+        renderMathText(ana, ref.analysis);
+        box.appendChild(ana);
+      }
+      if (Array.isArray(ref.figures) && ref.figures.length) {
+        const figs = document.createElement('div');
+        figs.className = 'wb-ref-figures';
+        ref.figures.forEach((fig) => {
+          if (fig && fig.url) {
+            const img = document.createElement('img');
+            img.src = fig.url;
+            img.alt = '参考解析配图';
+            figs.appendChild(img);
+          }
+        });
+        box.appendChild(figs);
+      }
+    } else {
+      const emptyRef = document.createElement('div');
+      emptyRef.className = 'wb-ref-section';
+      emptyRef.textContent = '这道题目前还没有保存参考解析。可以点击下方「Lv.3 验算」或直接向伴学助手提问。';
+      box.appendChild(emptyRef);
+    }
+    feed.appendChild(box);
+  }
+
+  async function requestCompanionCheck({
+    trigger = 'manual_check',
+    hintLevel = 1,
+    userMessage = '',
+    blankPrompt = false,
+  } = {}) {
+    if (!state.board || state.companionBusy) return;
+    const isAuto = trigger.startsWith('auto_');
+    if (isAuto && !state.companionApi.api_ready) return;
+
+    state.companionBusy = true;
+    if (state.monitor) state.monitor.setInFlight(true);
+    updateRhythmUI();
+
+    try {
+      const snapshot = await exportCompositedPngDataUrl();
+      const telemetry = state.monitor ? state.monitor.telemetry(Date.now()) : {};
+      const data = await apiJson(`/api/whiteboards/${encodeURIComponent(state.board.id)}/companion/check`, {
+        method: 'POST',
+        body: JSON.stringify({
+          trigger,
+          hint_level: hintLevel,
+          user_message: userMessage,
+          snapshot_data_url: snapshot,
+          telemetry,
+        }),
+      });
+      if (state.monitor) state.monitor.markChecked(Date.now(), { countAsBlankPrompt: blankPrompt });
+      if (data.skipped) return;
+
+      const res = data.result || {};
+      if (typeof res.progress_percent === 'number' && res.progress_percent > 0) {
+        setProgressPercent(res.progress_percent);
+      }
+
+      if (!res.should_speak) {
+        // 克制静默：方向顺畅时不弹卡片，仅温和更新顶部阶段字样
+        if (els.rhythmPhase && res.headline) {
+          els.rhythmPhase.textContent = res.headline;
+        }
+        return;
+      }
+
+      const tip = {
+        id: String(Date.now()),
+        trigger,
+        hint_level: hintLevel,
+        status: res.status || 'on_track',
+        urgency: res.urgency || 'gentle',
+        detected_stage: res.detected_stage || '',
+        headline: res.headline || '伴学建议',
+        suggestion: res.suggestion || '',
+        next_hint_level: res.next_hint_level || Math.min(4, hintLevel + 1),
+        user_message: userMessage,
+        collapsed: window.WhiteboardCompanion.shouldStartCollapsed({ trigger }),
+        dismissed: false,
+      };
+      state.companionTips.push(tip);
+      renderCompanionFeed();
+      updateRhythmUI();
+    } catch (err) {
+      if (!isAuto) {
+        showToast(err.message || '伴学助手暂时不可用', 'error', 3600);
+      }
+      if (state.monitor) state.monitor.markChecked(Date.now(), { countAsBlankPrompt: blankPrompt });
+    } finally {
+      state.companionBusy = false;
+      if (state.monitor) state.monitor.setInFlight(false);
+      updateRhythmUI();
+    }
+  }
+
+  function startCompanionTicker() {
+    clearInterval(state.tickTimer);
+    state.tickTimer = setInterval(() => {
+      updateRhythmUI();
+      if (!state.monitor || state.companionBusy || !state.board) return;
+      const decision = state.monitor.evaluateTick(Date.now());
+      if (decision) {
+        void requestCompanionCheck({
+          trigger: decision.trigger,
+          hintLevel: decision.hintLevel,
+          blankPrompt: Boolean(decision.blankPrompt),
+        });
+      }
+    }, 1000);
+  }
+
+  // ------------------------- 导出与题库回写 -------------------------
+
+  async function downloadPng() {
+    const url = await exportCompositedPngDataUrl();
+    if (!url) return;
+    const link = document.createElement('a');
+    link.href = url;
+    link.download = `${(state.board?.title || '白板笔记').replace(/[\\/:*?"<>|]/g, '_')}.png`;
+    link.click();
+    showToast('已导出 PNG 图片', 'success');
+  }
+
+  function downloadSvg() {
+    const svg = exportSvgText();
+    if (!svg) return;
+    const blob = new Blob([svg], { type: 'image/svg+xml;charset=utf-8' });
+    const url = URL.createObjectURL(blob);
+    const link = document.createElement('a');
+    link.href = url;
+    link.download = `${(state.board?.title || '白板笔记').replace(/[\\/:*?"<>|]/g, '_')}.svg`;
+    link.click();
+    setTimeout(() => URL.revokeObjectURL(url), 1000);
+    showToast('已导出矢量 SVG', 'success');
+  }
+
+  async function saveAsSolutionImage() {
+    if (!state.board || !state.board.publication_id) {
+      showToast('自由白板未绑定题目，请直接下载 PNG/SVG', 'info');
+      return;
+    }
+    const snapshot = await exportCompositedPngDataUrl();
+    try {
+      const data = await apiJson(`/api/whiteboards/${encodeURIComponent(state.board.id)}/save-solution-image`, {
+        method: 'POST',
+        body: JSON.stringify({ snapshot_data_url: snapshot }),
+      });
+      showToast(data.message || '已存为本题解析配图', 'success', 3400);
+    } catch (err) {
+      showToast(err.message || '保存解析配图失败', 'error', 3600);
+    }
+  }
+
+  async function deleteCurrentBoard() {
+    if (!state.board) return;
+    const label = state.board.title || '当前草稿页';
+    if (!window.confirm(`确定要删除「${label}」吗？删除后无法恢复。`)) return;
+    const pubId = state.board.publication_id;
+    try {
+      await apiJson(`/api/whiteboards/${encodeURIComponent(state.board.id)}`, { method: 'DELETE' });
+      state.dirty = false;
+      showToast('已删除当前草稿页', 'success');
+      if (pubId) {
+        await openOrCreateForQuestion(pubId, { forceNew: false });
+      } else {
+        await openOrCreateForQuestion(null, { forceNew: true });
+      }
+    } catch (err) {
+      showToast(err.message || '删除草稿页失败', 'error');
+    }
+  }
+
+  // ------------------------- 布局与事件绑定 -------------------------
+
+  function setupResizer() {
+    const savedWidth = Number(readPref(STORAGE_KEYS.companionWidth, '344'));
+    if (Number.isFinite(savedWidth) && savedWidth >= 270 && savedWidth <= 520) {
+      els.companionPanel.style.width = `${savedWidth}px`;
+    }
+    let dragging = false;
+    els.resizer.addEventListener('pointerdown', (evt) => {
+      dragging = true;
+      els.resizer.classList.add('is-dragging');
+      els.resizer.setPointerCapture(evt.pointerId);
+    });
+    els.resizer.addEventListener('pointermove', (evt) => {
+      if (!dragging) return;
+      const next = Math.max(270, Math.min(520, window.innerWidth - evt.clientX));
+      els.companionPanel.style.width = `${Math.round(next)}px`;
+    });
+    const finish = () => {
+      if (!dragging) return;
+      dragging = false;
+      els.resizer.classList.remove('is-dragging');
+      writePref(STORAGE_KEYS.companionWidth, parseInt(els.companionPanel.style.width, 10) || 344);
+    };
+    els.resizer.addEventListener('pointerup', finish);
+    els.resizer.addEventListener('pointercancel', finish);
+  }
+
+  function toggleCompanionPanel(forceOpen) {
+    const next = typeof forceOpen === 'boolean' ? forceOpen : !state.companionOpen;
+    state.companionOpen = next;
+    els.companionPanel.hidden = !next;
+    els.resizer.hidden = !next;
+    els.toggleCompanionBtn.classList.toggle('is-active', next);
+    els.toggleCompanionBtn.setAttribute('aria-expanded', String(next));
+  }
+
+  function bindEvents() {
+    els.boardSelect.addEventListener('change', () => {
+      const nextId = els.boardSelect.value;
+      if (nextId && (!state.board || nextId !== state.board.id)) {
+        void loadBoardById(nextId);
+      }
+    });
+
+    els.newBoardBtn.addEventListener('click', () => {
+      const pubId = state.board ? state.board.publication_id : (state.questionQueue[state.questionIndex] || null);
+      void openOrCreateForQuestion(pubId, { forceNew: true });
+    });
+
+    els.paperSegmented.addEventListener('click', (evt) => {
+      const btn = evt.target.closest('button[data-paper]');
+      if (!btn) return;
+      applyPaperStyle(btn.dataset.paper, { persist: true, applyToEditor: true });
+    });
+
+    els.palmRejectBtn.addEventListener('click', () => {
+      applyPalmRejection(!state.palmReject);
+      showToast(state.palmReject ? '防误触已开启：单指仅平移，笔/鼠标书写' : '已关闭防误触', 'info', 2000);
+    });
+
+    els.saveBtn.addEventListener('click', () => {
+      void saveCurrentBoard({ silent: false });
+    });
+
+    els.exportMenuBtn.addEventListener('click', (evt) => {
+      evt.stopPropagation();
+      const willOpen = els.exportMenu.hidden;
+      els.exportMenu.hidden = !willOpen;
+      els.exportMenuBtn.setAttribute('aria-expanded', String(willOpen));
+    });
+    document.addEventListener('click', () => {
+      if (!els.exportMenu.hidden) {
+        els.exportMenu.hidden = true;
+        els.exportMenuBtn.setAttribute('aria-expanded', 'false');
+      }
+    });
+    els.exportPngBtn.addEventListener('click', () => {
+      els.exportMenu.hidden = true;
+      void downloadPng();
+    });
+    els.exportSvgBtn.addEventListener('click', () => {
+      els.exportMenu.hidden = true;
+      downloadSvg();
+    });
+    els.saveSolutionImgBtn.addEventListener('click', () => {
+      els.exportMenu.hidden = true;
+      void saveAsSolutionImage();
+    });
+    els.deleteBoardBtn.addEventListener('click', () => {
+      els.exportMenu.hidden = true;
+      void deleteCurrentBoard();
+    });
+
+    els.toggleCompanionBtn.addEventListener('click', () => toggleCompanionPanel());
+
+    els.collapseQuestionBtn.addEventListener('click', () => {
+      const collapsed = els.questionBar.classList.toggle('is-collapsed');
+      els.collapseQuestionBtn.textContent = collapsed ? '展开题面' : '收起题面';
+      els.collapseQuestionBtn.setAttribute('aria-expanded', String(!collapsed));
+    });
+
+    els.stampQuestionBtn.addEventListener('click', () => {
+      void stampQuestionTextOntoCanvas();
+    });
+
+    els.prevQuestionBtn.addEventListener('click', () => {
+      if (state.questionIndex > 0) {
+        state.questionIndex -= 1;
+        void openOrCreateForQuestion(state.questionQueue[state.questionIndex]);
+      }
+    });
+    els.nextQuestionBtn.addEventListener('click', () => {
+      if (state.questionIndex < state.questionQueue.length - 1) {
+        state.questionIndex += 1;
+        void openOrCreateForQuestion(state.questionQueue[state.questionIndex]);
+      }
+    });
+
+    els.companionModeSeg.addEventListener('click', (evt) => {
+      const btn = evt.target.closest('button[data-mode]');
+      if (!btn) return;
+      setCompanionMode(btn.dataset.mode);
+    });
+
+    els.snoozeBtn.addEventListener('click', () => {
+      if (!state.monitor) return;
+      if (state.monitor.isSnoozed()) {
+        state.monitor.clearSnooze();
+        showToast('已恢复伴学轻巡检', 'info', 1800);
+      } else {
+        state.monitor.snooze(5 * 60_000);
+        showToast('已开启免打扰 5 分钟，专心做题吧', 'info', 2200);
+      }
+      updateRhythmUI();
+    });
+
+    els.manualCheckBtn.addEventListener('click', () => {
+      void requestCompanionCheck({ trigger: 'manual_check', hintLevel: 1 });
+    });
+
+    document.querySelectorAll('.wb-ladder-btn[data-hint-level]').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        const level = Number(btn.dataset.hintLevel || 1);
+        void requestCompanionCheck({ trigger: 'hint_step', hintLevel: level });
+      });
+    });
+
+    els.revealSolutionBtn.addEventListener('click', () => {
+      const q = state.board && state.board.question;
+      if (q && q.has_reference_solution) {
+        state.solutionRevealed = true;
+        renderCompanionFeed();
+      } else {
+        void requestCompanionCheck({ trigger: 'hint_step', hintLevel: 4 });
+      }
+    });
+
+    const sendQuestion = () => {
+      const text = String(els.askInput.value || '').trim();
+      if (!text) return;
+      els.askInput.value = '';
+      void requestCompanionCheck({ trigger: 'user_question', hintLevel: 2, userMessage: text });
+    };
+    els.askSendBtn.addEventListener('click', sendQuestion);
+    els.askInput.addEventListener('keydown', (evt) => {
+      if (evt.isComposing || evt.keyCode === 229) return;
+      if (evt.key === 'Enter' && !evt.shiftKey) {
+        evt.preventDefault();
+        sendQuestion();
+      }
+    });
+
+    document.addEventListener('keydown', (evt) => {
+      if (evt.isComposing || evt.keyCode === 229) return;
+      if ((evt.ctrlKey || evt.metaKey) && evt.key.toLowerCase() === 's') {
+        evt.preventDefault();
+        void saveCurrentBoard({ silent: false });
+        return;
+      }
+      if (isEditableTarget(document.activeElement)) return;
+      if ((evt.ctrlKey || evt.metaKey) && evt.key === 'PageUp' && state.questionIndex > 0) {
+        evt.preventDefault();
+        state.questionIndex -= 1;
+        void openOrCreateForQuestion(state.questionQueue[state.questionIndex]);
+      } else if (
+        (evt.ctrlKey || evt.metaKey) &&
+        evt.key === 'PageDown' &&
+        state.questionIndex < state.questionQueue.length - 1
+      ) {
+        evt.preventDefault();
+        state.questionIndex += 1;
+        void openOrCreateForQuestion(state.questionQueue[state.questionIndex]);
+      }
+    });
+
+    window.addEventListener('beforeunload', (evt) => {
+      if (state.dirty) {
+        evt.preventDefault();
+        evt.returnValue = '';
+      }
+    });
+  }
+
+  async function init() {
+    els.headerTitle = $('wbHeaderTitle');
+    els.questionNav = $('wbQuestionNav');
+    els.prevQuestionBtn = $('wbPrevQuestionBtn');
+    els.nextQuestionBtn = $('wbNextQuestionBtn');
+    els.questionCounter = $('wbQuestionCounter');
+    els.boardSelect = $('wbBoardSelect');
+    els.newBoardBtn = $('wbNewBoardBtn');
+    els.paperSegmented = $('wbPaperSegmented');
+    els.palmRejectBtn = $('wbPalmRejectBtn');
+    els.saveBadge = $('wbSaveBadge');
+    els.saveBtn = $('wbSaveBtn');
+    els.exportMenuBtn = $('wbExportMenuBtn');
+    els.exportMenu = $('wbExportMenu');
+    els.exportPngBtn = $('wbExportPngBtn');
+    els.exportSvgBtn = $('wbExportSvgBtn');
+    els.saveSolutionImgBtn = $('wbSaveSolutionImgBtn');
+    els.deleteBoardBtn = $('wbDeleteBoardBtn');
+    els.toggleCompanionBtn = $('wbToggleCompanionBtn');
+    els.topCompanionDot = $('wbTopCompanionDot');
+    els.questionBar = $('wbQuestionBar');
+    els.questionNumberChip = $('wbQuestionNumberChip');
+    els.questionTypeChip = $('wbQuestionTypeChip');
+    els.questionSource = $('wbQuestionSource');
+    els.stampQuestionBtn = $('wbStampQuestionBtn');
+    els.collapseQuestionBtn = $('wbCollapseQuestionBtn');
+    els.stemContent = $('wbStemContent');
+    els.optionsGrid = $('wbOptionsGrid');
+    els.figuresStrip = $('wbFiguresStrip');
+    els.canvasStage = $('wbCanvasStage');
+    els.canvasHost = $('wbCanvasHost');
+    els.resizer = $('wbResizer');
+    els.companionPanel = $('wbCompanionPanel');
+    els.companionDot = $('wbCompanionDot');
+    els.snoozeBtn = $('wbSnoozeBtn');
+    els.companionModeSeg = $('wbCompanionModeSeg');
+    els.manualCheckBtn = $('wbManualCheckBtn');
+    els.rhythmPhase = $('wbRhythmPhase');
+    els.strokeMetric = $('wbStrokeMetric');
+    els.timerMetric = $('wbTimerMetric');
+    els.progressFill = $('wbProgressFill');
+    els.apiNotice = $('wbApiNotice');
+    els.apiNoticeText = $('wbApiNoticeText');
+    els.companionFeed = $('wbCompanionFeed');
+    els.revealSolutionBtn = $('wbRevealSolutionBtn');
+    els.askInput = $('wbAskInput');
+    els.askSendBtn = $('wbAskSendBtn');
+    els.toast = $('wbToast');
+
+    state.monitor = window.WhiteboardCompanion.createCompanionMonitor();
+    state.palmReject = readPref(STORAGE_KEYS.palmReject, '0') === '1';
+    state.paperStyle = readPref(STORAGE_KEYS.paperStyle, 'grid');
+    setCompanionMode(readPref(STORAGE_KEYS.companionMode, 'manual'));
+
+    setupResizer();
+    bindEvents();
+    startCompanionTicker();
+    await refreshCompanionApiStatus();
+
+    const params = new URLSearchParams(window.location.search);
+    const boardId = (params.get('board') || '').trim();
+    const qidsRaw = (params.get('qids') || '').trim();
+    const qid = (params.get('qid') || '').trim();
+    const forceNew = params.get('new') === '1';
+
+    if (qidsRaw) {
+      state.questionQueue = qidsRaw.split(',').map((s) => s.trim()).filter(Boolean);
+    } else if (qid) {
+      state.questionQueue = [qid];
+    }
+
+    try {
+      if (boardId) {
+        await loadBoardById(boardId);
+      } else if (state.questionQueue.length > 0) {
+        await openOrCreateForQuestion(state.questionQueue[0], { forceNew });
+      } else {
+        // 打开最近的自由白板，如果没有则新建一张
+        const list = await apiJson('/api/whiteboards?standalone=1');
+        if (Array.isArray(list.boards) && list.boards.length > 0 && !forceNew) {
+          await loadBoardById(list.boards[0].id);
+        } else {
+          await openOrCreateForQuestion(null, { forceNew: true });
+        }
+      }
+    } catch (err) {
+      setSaveBadge('载入失败', 'error');
+      showToast(err.message || '打开白板失败', 'error', 4000);
+    }
+  }
+
+  document.addEventListener('DOMContentLoaded', () => {
+    void init();
+  });
+})();

@@ -1,0 +1,169 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>题有据 · 内置白板</title>
+  <link rel="icon" type="image/x-icon" href="/favicon.ico">
+  <link rel="icon" type="image/png" href="/favicon.png">
+  <link rel="stylesheet" href="/vendor/katex/katex.min.css">
+  <script defer src="/vendor/katex/katex.min.js"></script>
+  <script defer src="/vendor/katex/contrib/auto-render.min.js"></script>
+  <script defer src="/qb-render.js"></script>
+  <link rel="stylesheet" href="/vendor/js-draw/Editor.css">
+  <script defer src="/vendor/js-draw/js-draw.bundle.js"></script>
+  <link rel="stylesheet" href="/tug-theme.css">
+  <link rel="stylesheet" href="/whiteboard.css">
+  <script defer src="/whiteboard-companion.js"></script>
+  <script defer src="/whiteboard.js"></script>
+</head>
+<body>
+  <div class="wb-app">
+    <!-- ================= 顶栏 ================= -->
+    <header class="wb-topbar">
+      <div class="wb-topbar-group">
+        <a id="wbBackLink" class="wb-brand-back" href="/eagle" title="返回题库工作台">
+          <span>← 题库</span>
+        </a>
+        <div class="wb-title-pill">
+          <span class="wb-title-dot" aria-hidden="true"></span>
+          <span id="wbHeaderTitle">内置白板</span>
+        </div>
+        <div id="wbQuestionNav" class="wb-nav-pill" hidden>
+          <span class="wb-divider" aria-hidden="true"></span>
+          <button id="wbPrevQuestionBtn" type="button" class="wb-btn is-sm" title="上一题 (Ctrl+PageUp)">上一题</button>
+          <span id="wbQuestionCounter" class="wb-nav-counter">1 / 1</span>
+          <button id="wbNextQuestionBtn" type="button" class="wb-btn is-sm" title="下一题 (Ctrl+PageDown)">下一题</button>
+        </div>
+      </div>
+
+      <div class="wb-topbar-group wb-topbar-center">
+        <select id="wbBoardSelect" class="wb-board-select" aria-label="切换草稿或重做页" title="切换本题草稿/重做页"></select>
+        <button id="wbNewBoardBtn" type="button" class="wb-btn is-sm" title="新建一张空白草稿/重做页">+ 重做页</button>
+        <span class="wb-divider" aria-hidden="true"></span>
+        <div id="wbPaperSegmented" class="wb-segmented" role="group" aria-label="纸张底纹">
+          <button type="button" data-paper="grid" class="is-active">方格</button>
+          <button type="button" data-paper="dot">点阵</button>
+          <button type="button" data-paper="ruled">横线</button>
+          <button type="button" data-paper="blank">空白</button>
+        </div>
+        <button id="wbPalmRejectBtn" type="button" class="wb-btn is-sm" aria-pressed="false" title="开启后单指触摸仅用于平移缩放，触控笔和鼠标正常书写">
+          防误触：关
+        </button>
+      </div>
+
+      <div class="wb-topbar-group">
+        <span id="wbSaveBadge" class="wb-save-badge">准备就绪</span>
+        <button id="wbSaveBtn" type="button" class="wb-btn is-sm" title="立即保存 (Ctrl+S)">保存</button>
+        <div class="wb-dropdown-wrap">
+          <button id="wbExportMenuBtn" type="button" class="wb-btn is-sm" aria-expanded="false" aria-haspopup="menu">导出 ▾</button>
+          <div id="wbExportMenu" class="wb-dropdown-menu" role="menu" hidden>
+            <button id="wbExportPngBtn" type="button" class="wb-dropdown-item" role="menuitem"><span>下载高清 PNG</span></button>
+            <button id="wbExportSvgBtn" type="button" class="wb-dropdown-item" role="menuitem"><span>下载矢量 SVG</span></button>
+            <button id="wbSaveSolutionImgBtn" type="button" class="wb-dropdown-item" role="menuitem"><span>存为本题解析配图</span></button>
+            <button id="wbDeleteBoardBtn" type="button" class="wb-dropdown-item is-danger" role="menuitem"><span>删除当前草稿页</span></button>
+          </div>
+        </div>
+        <button id="wbToggleCompanionBtn" type="button" class="wb-btn is-sm is-active" aria-expanded="true" title="展开或收起右侧伴学助手">
+          <span id="wbTopCompanionDot" class="wb-status-dot is-calm" aria-hidden="true"></span>
+          <span>伴学助手</span>
+        </button>
+      </div>
+    </header>
+
+    <!-- ================= 主工作区 ================= -->
+    <main class="wb-workspace">
+      <!-- 左侧：题面条 + js-draw 无限画布 -->
+      <section class="wb-left-stage" aria-label="白板画布区域">
+        <div id="wbQuestionBar" class="wb-question-bar" hidden>
+          <div class="wb-question-bar-head">
+            <div class="wb-question-meta">
+              <span id="wbQuestionNumberChip" class="wb-chip">题目</span>
+              <span id="wbQuestionTypeChip" class="wb-chip is-neutral">题型</span>
+              <span id="wbQuestionSource" class="wb-question-source"></span>
+            </div>
+            <div class="wb-topbar-group">
+              <button id="wbStampQuestionBtn" type="button" class="wb-btn is-sm" title="将题干文字贴进画布，便于直接在题面上圈画批注">贴入画布</button>
+              <button id="wbCollapseQuestionBtn" type="button" class="wb-btn is-sm is-ghost" aria-expanded="true">收起题面</button>
+            </div>
+          </div>
+          <div id="wbQuestionBody" class="wb-question-body">
+            <div id="wbStemContent" class="wb-stem-content"></div>
+            <div id="wbOptionsGrid" class="wb-options-grid"></div>
+            <div id="wbFiguresStrip" class="wb-figures-strip"></div>
+          </div>
+        </div>
+
+        <div id="wbCanvasStage" class="wb-canvas-stage paper-grid">
+          <div id="wbCanvasHost" class="wb-canvas-host" aria-label="手写白板画布"></div>
+          <div class="wb-canvas-hint">双指/滚轮缩放 · 右键拖动画布 · Ctrl+Z 撤销 · Ctrl+S 保存</div>
+        </div>
+      </section>
+
+      <!-- 宽度拖拽分隔条 -->
+      <div id="wbResizer" class="wb-resizer" role="separator" aria-orientation="vertical" aria-label="拖动调整伴学助手宽度"></div>
+
+      <!-- 右侧：克制型伴学 Agent -->
+      <aside id="wbCompanionPanel" class="wb-companion" aria-label="右侧伴学助手">
+        <div class="wb-companion-head">
+          <div class="wb-companion-head-top">
+            <div class="wb-companion-title">
+              <span id="wbCompanionDot" class="wb-status-dot is-calm" aria-hidden="true"></span>
+              <span>伴学助手</span>
+            </div>
+            <button id="wbSnoozeBtn" type="button" class="wb-btn is-sm is-ghost" title="5 分钟内不主动弹出任何轻提醒">免打扰 5 分钟</button>
+          </div>
+          <div class="wb-companion-controls">
+            <div id="wbCompanionModeSeg" class="wb-segmented" role="group" aria-label="伴学监控模式">
+              <button type="button" data-mode="manual" class="is-active" title="仅在你主动点击或提问时查看白板">仅手动</button>
+              <button type="button" data-mode="restrained" title="本地观察书写节奏；仅停顿卡壳或反复涂改时克制给一条折叠小提示">克制自动伴学</button>
+            </div>
+            <button id="wbManualCheckBtn" type="button" class="wb-btn is-sm is-primary" title="立即让伴学助手看一眼当前白板进度">看一眼进度</button>
+          </div>
+        </div>
+
+        <div class="wb-rhythm-bar">
+          <div class="wb-rhythm-row">
+            <span id="wbRhythmPhase" class="wb-rhythm-phase">审题中</span>
+            <span class="wb-rhythm-metrics">
+              <span id="wbStrokeMetric">0 笔</span>
+              <span>·</span>
+              <span id="wbTimerMetric">00:00</span>
+            </span>
+          </div>
+          <div class="wb-progress-track" aria-hidden="true">
+            <div id="wbProgressFill" class="wb-progress-fill"></div>
+          </div>
+        </div>
+
+        <div id="wbApiNotice" class="wb-api-notice" hidden>
+          <span id="wbApiNoticeText"></span>
+          <a href="/settings#api">前往设置 → API 配置</a>
+        </div>
+
+        <div id="wbCompanionFeed" class="wb-companion-feed" aria-live="polite">
+          <div id="wbCalmEmpty" class="wb-calm-empty">
+            <strong>安静陪伴，不抢戏、不剧透</strong>
+            你顺畅书写时我保持静默。开启「克制自动伴学」后，仅在停顿卡壳或反复涂改时静静放一条折叠小提示；也可以随时点下方按钮按阶梯要提示。
+          </div>
+        </div>
+
+        <div class="wb-companion-foot">
+          <div class="wb-ladder-grid" role="group" aria-label="四级苏格拉底提示">
+            <button type="button" class="wb-ladder-btn" data-hint-level="1" title="只给切入方向，绝不剧透式子">Lv.1 方向</button>
+            <button type="button" class="wb-ladder-btn" data-hint-level="2" title="点出关键一步或辅助线">Lv.2 关键步</button>
+            <button type="button" class="wb-ladder-btn" data-hint-level="3" title="核对你当前手写中哪一步有误">Lv.3 验算</button>
+            <button id="wbRevealSolutionBtn" type="button" class="wb-ladder-btn" title="核对题库保存的参考解析或完整思路">核对解析</button>
+          </div>
+          <div class="wb-composer">
+            <textarea id="wbAskInput" rows="1" placeholder="问伴学助手一句话（自动附带当前画布）…"></textarea>
+            <button id="wbAskSendBtn" type="button" class="wb-btn is-primary">发送</button>
+          </div>
+        </div>
+      </aside>
+    </main>
+  </div>
+
+  <div id="wbToast" class="wb-toast" role="status" aria-live="polite"></div>
+</body>
+</html>

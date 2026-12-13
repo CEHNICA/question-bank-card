@@ -194,5 +194,20 @@ def katex_asset(request, asset: str):
     )
 
 
+def js_draw_asset(request, asset: str):
+    if asset == "js-draw.bundle.js":
+        content_type = "application/javascript; charset=utf-8"
+    elif asset == "Editor.css":
+        content_type = "text/css; charset=utf-8"
+    else:
+        raise Http404
+    return _file(
+        FRONTEND / "vendor" / "js-draw" / asset,
+        content_type,
+        request,
+        cache_control="public, max-age=31536000, immutable",
+    )
+
+
 def health(request):
     return JsonResponse({"ok": True, "app": "question-bank-card"})

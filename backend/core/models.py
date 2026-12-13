@@ -908,3 +908,40 @@ class DoubtRecheckJob(models.Model):
             models.Index(fields=["status", "leased_until"], name="doubt_recheck_claim"),
             models.Index(fields=["paper", "status"], name="doubt_recheck_paper"),
         ]
+
+
+class WhiteboardBoard(models.Model):
+    """Built-in offline whiteboard canvas bound to a question (or standalone scratchpad).
+
+    Vector SVG and optional PNG preview live on disk under
+    ``<DATA_ROOT>/whiteboards/<id>/`` so the SQLite database stays fast and compact.
+    """
+
+    class PaperStyle(models.TextChoices):
+        BLANK = "blank", "空白纸"
+        GRID = "grid", "方格纸"
+        DOT = "dot", "点阵纸"
+        RULED = "ruled", "横线纸"
+
+    id = models.UUIDField(primary_key=True, default=uuid.uuid4, editable=False)
+    publication = models.ForeignKey(
+        PublishedQuestion,
+        on_delete=models.CASCADE,
+        null=True,
+        blank=True,
+        related_name="whiteboard_boards",
+    )
+    title = models.CharField(max_length=200, blank=True, default="")
+    paper_style = models.CharField(max_length=24, choices=PaperStyle.choices, default=PaperStyle.GRID)
+    stroke_count = models.PositiveIntegerField(default=0)
+    has_preview = models.BooleanField(default=False)
+    companion_state = models.JSONField(default=dict, blank=True)
+    created_at = models.DateTimeField(auto_now_add=True)
+    updated_at = models.DateTimeField(auto_now=True, db_index=True)
+
+    class Meta:
+        ordering = ["-updated_at", "-created_at", "id"]
+        indexes = [
+            models.Index(fields=["publication", "-updated_at"], name="whiteboard_pub_updated"),
+        ]
+
