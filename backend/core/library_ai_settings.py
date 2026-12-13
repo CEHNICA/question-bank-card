@@ -36,6 +36,14 @@ MINIMAX_MODEL = provider_catalog.MINIMAX_ANSWER_MODEL
 MODELSCOPE_BASE = provider_catalog.MODELSCOPE_BASE
 SILICONFLOW_BASE = provider_catalog.SILICONFLOW_BASE
 MINIMAX_TEXT_MODELS = set(provider_catalog.MINIMAX_TEXT_MODELS)
+
+
+def _is_minimax_m31(model: object) -> bool:
+    """MiniMax M3.1 aliases (Preview & GA resolved ID) require adaptive thinking."""
+    text = str(model or "").strip()
+    return text == MINIMAX_MODEL or text.startswith("MiniMax-M3.1")
+
+
 # 各解题服务商的默认端点/模型目录统一由 provider_catalog 提供
 DEFAULTS = {key: dict(value) for key, value in provider_catalog.ANSWER_DEFAULTS.items()}
 ENDPOINT_ID = re.compile(r"ep-[A-Za-z0-9][A-Za-z0-9_-]{3,150}\Z")
@@ -1281,7 +1289,7 @@ def _request(
         # unsupported reasoning parameters. Never retry a different service.
         payload["max_completion_tokens"] = payload.pop("max_tokens")
         payload["reasoning_split"] = True
-        if config["model"] == MINIMAX_MODEL:
+        if _is_minimax_m31(config["model"]):
             if not config["thinking"]:
                 raise ServiceError("MiniMax M3.1 的思考不能关闭，请重新保存模型设置。")
             payload["thinking"] = {"type": "adaptive"}

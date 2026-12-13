@@ -811,7 +811,7 @@ def _build_fast_request_config(
     can_see = bool(defaults.get("supports_images", True)) if supports_images is None else bool(supports_images)
     if provider == "minimax" and model in library_ai_settings.MINIMAX_TEXT_MODELS:
         can_see = False
-    is_forced_minimax_thinking = provider == "minimax" and model == library_ai_settings.MINIMAX_MODEL
+    is_forced_minimax_thinking = provider == "minimax" and library_ai_settings._is_minimax_m31(model)
     return {
         "provider": provider,
         "model": model,
@@ -864,7 +864,7 @@ def _resolve_fast_brain_config(deep_config: dict[str, Any] | None) -> tuple[dict
                     (model_prefs.get("models") or {}).get(vision_provider)
                     or provider_catalog.VISION[vision_provider]["default_model"]
                 ).strip()
-                if vision_model and vision_model != library_ai_settings.MINIMAX_MODEL:
+                if vision_model and not library_ai_settings._is_minimax_m31(vision_model):
                     return _build_fast_request_config(vision_provider, vision_model), "自动快脑（看图模型极速档）"
     except Exception:  # noqa: BLE001
         pass
@@ -873,6 +873,14 @@ def _resolve_fast_brain_config(deep_config: dict[str, Any] | None) -> tuple[dict
         prov = str(deep_config.get("provider") or "")
         model = str(deep_config.get("resolved_model") or deep_config.get("model") or "")
         if prov in provider_catalog.ANSWER_DEFAULTS and model:
+            # MiniMax M3.1 forces adaptive thinking; pair it with zero-thinking MiniMax-M3 on the same key for ~1.5s fast replies
+            if prov == "minimax" and library_ai_settings._is_minimax_m31(model):
+                return (
+                    _build_fast_request_config(
+                        prov, "MiniMax-M3", base_url=str(deep_config.get("base_url") or ""), supports_images=True
+                    ),
+                    "自动快脑（MiniMax-M3 极速档）",
+                )
             return (
                 _build_fast_request_config(
                     prov,
@@ -1266,6 +1274,12 @@ def _build_fast_companion_prompt(
             )
     if user_message:
         lines.append(f"- 对方刚刚对你说：{user_message}")
+    if trigger == "hint_step" and (not has_digest or hint_level >= 2):
+        lines.append(
+            f"- 对方刚主动点击了「Level {hint_level} 分阶点拨」，且【共享黑板】尚无完整核实解法："
+            f"不要自己现场硬推完整道数学题！直接用 1 句符合你性格的自然过渡话接住（如「{spec['thinking_example']}」），"
+            f"然后另起一行立刻输出 `@think: 结合题目与当前画布核查并给出 Level {hint_level} 清晰点拨`。"
+        )
     lines.append(
         f"- 画面与节律：{'附当前画布截图' if has_image else '纯文本快速通道'}；"
         f"总笔画 {stroke_count} 笔，停顿 {int(telemetry.get('idle_seconds') or 0)} 秒，"
@@ -1835,8 +1849,8 @@ def _invoke_companion_model(prompt: str, image_urls: list[str], *, brain: str = 
         image_urls = []
 
     if brain == "fast":
-        # Fast Brain aims for ~1-3s conversational speed; only keep light headroom if forced-thinking model
-        max_tokens = 1200 if request_config.get("thinking") else 640
+        # Fast Brain aims for ~1-2s conversational speed; forced-thinking models still need enough CoT headroom
+        max_tokens = 2048 if request_config.get("thinking") else 768
     else:
         # Deep Brain gets ample CoT headroom so rigorous math verification never truncates
         max_tokens = 8000 if request_config.get("thinking") else 2400
@@ -2012,10 +2026,38 @@ def companion_check_view(request: HttpRequest, board_id: uuid.UUID) -> HttpRespo
                 persona_profile=persona_profile,
                 blackboard=blackboard,
             )
-            raw_reply, meta = _invoke_companion_model(prompt, image_urls, brain="fast")
-            parsed = _parse_fast_directive_reply(
-                raw_reply, hint_level=hint_level, trigger=trigger, gesture=gesture, persona_profile=persona_profile
-            )
+            try:
+                raw_reply, meta = _invoke_companion_model(prompt, image_urls, brain="fast")
+                parsed = _parse_fast_directive_reply(
+                    raw_reply, hint_level=hint_level, trigger=trigger, gesture=gesture, persona_profile=persona_profile
+                )
+            except library_ai_settings.TruncationError:
+                if prefs["dual_mode"] == "dual" and deep_info.get("ready"):
+                    # Graceful degradation: if a reasoning fast model hits its short token budget,
+                    # hand off seamlessly to Slow Brain with a natural buffer line instead of 503.
+                    meta = {"model": str(fast_info.get("model") or "")}
+                    fallback_focus = f"完成 Level {hint_level} 核查与数学点拨"
+                    parsed = {
+                        "action": "soft_whisper",
+                        "should_speak": True,
+                        "status": "stuck" if trigger in {"hint_step", "gesture_question"} else "on_track",
+                        "urgency": "gentle",
+                        "detected_stage": "思考中",
+                        "progress_percent": 0,
+                        "headline": "让我仔细看看",
+                        "suggestion": persona_profile["thinking_example"],
+                        "pin": None,
+                        "need_deep": True,
+                        "deep_focus": fallback_focus,
+                        "thinking_caption": _pick_thinking_caption(persona_profile, fallback_focus),
+                        "next_check_in_seconds": 45,
+                        "wake_on": ["erase_burst", "long_pause", "milestone"],
+                        "memory": {},
+                        "digest": {},
+                        "next_hint_level": min(4, hint_level + 1),
+                    }
+                else:
+                    raise
         else:
             prompt = _build_companion_prompt(
                 question=question,

@@ -12,7 +12,7 @@ from unittest import mock
 from django.test import TestCase, override_settings
 from PIL import Image
 
-from . import library_whiteboard
+from . import library_ai_settings, library_whiteboard
 from .models import Paper, PublishedQuestion, Question, WhiteboardBoard
 
 
@@ -961,3 +961,52 @@ class WhiteboardTests(TestCase):
             self.assertTrue(r_stale.json()["skipped"])
             self.assertEqual(r_stale.json()["reason"], "stale_turn")
             stale_mock.assert_not_called()
+
+        # 7. MiniMax M3.1 auto fast brain pairs with zero-thinking MiniMax-M3 & truncation hands off cleanly
+        self.assertTrue(library_ai_settings._is_minimax_m31("MiniMax-M3.1-Flash-Preview"))
+        self.assertTrue(library_ai_settings._is_minimax_m31("MiniMax-M3.1-Flash"))
+        self.assertFalse(library_ai_settings._is_minimax_m31("MiniMax-M3"))
+
+        fast_cfg, mode_label = library_whiteboard._resolve_fast_brain_config(
+            {
+                "provider": "minimax",
+                "model": "MiniMax-M3.1-Flash-Preview",
+                "resolved_model": "MiniMax-M3.1-Flash",
+                "base_url": "https://api.minimax.cn/v1",
+                "supports_images": True,
+            }
+        )
+        self.assertIsNotNone(fast_cfg)
+        assert fast_cfg is not None
+        self.assertEqual(fast_cfg["model"], "MiniMax-M3")
+        self.assertFalse(fast_cfg["thinking"])
+        self.assertIn("MiniMax-M3", mode_label)
+
+        with (
+            mock.patch.object(library_whiteboard, "companion_status_payload", return_value=ready_status),
+            mock.patch.object(
+                library_whiteboard,
+                "_invoke_companion_model",
+                side_effect=library_ai_settings.TruncationError("答案超过本次长度限制"),
+            ),
+        ):
+            r_trunc = self.client.post(
+                f"/api/whiteboards/{board.pk}/companion/check",
+                data=json.dumps(
+                    {
+                        "trigger": "hint_step",
+                        "hint_level": 1,
+                        "brain": "fast",
+                        "turn_id": 7,
+                        "snapshot_data_url": img,
+                        "telemetry": {"stroke_count": 3},
+                    }
+                ),
+                content_type="application/json",
+                **self.hdr,
+            )
+        self.assertEqual(r_trunc.status_code, 200, r_trunc.content)
+        trunc_res = r_trunc.json()["result"]
+        self.assertTrue(trunc_res["need_deep"])
+        self.assertTrue(trunc_res["thinking_caption"])
+        self.assertTrue(trunc_res["suggestion"])
