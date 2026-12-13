@@ -77,6 +77,28 @@
       }
     }
 
+    function serializeQuestionFigure(item) {
+      const out = item.uploaded_asset
+        ? {
+          uploaded_asset: item.uploaded_asset,
+          slot: item.slot,
+          layout: item.layout || "auto",
+          caption: String(item.caption || "").trim()
+        }
+        : {
+          file: item.file,
+          slot: item.slot,
+          layout: item.layout || "auto",
+          caption: String(item.caption || "").trim()
+        };
+      if (item.slot === "stem") {
+        out.anchor = String(item.anchor || "").trim();
+        out.anchor_host = item.anchor_host === "analysis" ? "analysis" : "stem";
+        out.row_group = String(item.row_group || "").trim();
+      }
+      return out;
+    }
+
     function collectQuestionDraft() {
       if (!controls || !record) return null;
       const bodyMode = controls.modeSelect ? controls.modeSelect.value : record.bodyMode;
@@ -87,20 +109,7 @@
         ? []
         : (record.questionFigures || [])
           .filter((item) => !item.removed)
-          .map((item) => {
-            const out = {
-              file: item.file,
-              slot: item.slot,
-              layout: item.layout || "auto",
-              caption: String(item.caption || "").trim()
-            };
-            if (item.slot === "stem") {
-              out.anchor = String(item.anchor || "").trim();
-              out.anchor_host = item.anchor_host === "analysis" ? "analysis" : "stem";
-              out.row_group = String(item.row_group || "").trim();
-            }
-            return out;
-          });
+          .map(serializeQuestionFigure);
       return {
         body_mode: bodyMode,
         question_type: qType,
@@ -205,7 +214,7 @@
       controls.barObj?.syncType?.();
 
       if (controls.figureManager) {
-        controls.figureManager.hidden = !(record.questionFigures || []).length || isSourceImage;
+        controls.figureManager.hidden = isSourceImage || (!record.questionEditable && !(record.questionFigures || []).length);
         for (const el of controls.figureManager.querySelectorAll?.("select, button, input") || []) {
           el.disabled = busy || !record.questionEditable;
         }
@@ -216,6 +225,7 @@
 
       controls.answerInput.disabled = busy;
       controls.analysisInput.disabled = busy;
+      if (controls.answerUploadInput) controls.answerUploadInput.disabled = busy;
       controls.uploadInput.disabled = busy;
       controls.cropToggle.disabled = busy || !record.item?.document_id;
       controls.sourceOcrBtn.hidden = !record.questionEditable || !record.item?.document_id;
@@ -347,12 +357,32 @@
       const box = controls.figureManager;
       box.replaceChildren();
       const list = record.questionFigures || [];
-      if (!list.length) {
+      const isSourceImage = controls.modeSelect.value === "source_image";
+      if (isSourceImage || (!record.questionEditable && !list.length)) {
         box.hidden = true;
         return;
       }
-      box.hidden = controls.modeSelect.value === "source_image";
-      box.append(node("strong", "", "题目配图位置"));
+      box.hidden = false;
+      const head = node("div", "editor-figure-head");
+      head.append(node("strong", "", list.length ? "题目配图位置" : "题目配图"));
+      if (record.questionEditable) {
+        const qUploadLabel = node("label", "button quiet small", "上传题图");
+        qUploadLabel.title = "上传图片作为题干配图；在题干或选项框内按 Ctrl+V 也可直接粘贴图片";
+        const qUploadInput = node("input");
+        qUploadInput.type = "file";
+        qUploadInput.accept = "image/png,image/jpeg,image/webp";
+        qUploadInput.multiple = true;
+        qUploadInput.hidden = true;
+        qUploadInput.disabled = loading || saving || uploading;
+        qUploadInput.addEventListener("change", async () => {
+          await uploadQuestionFigureFiles(Array.from(qUploadInput.files || []), "stem");
+          qUploadInput.value = "";
+        });
+        qUploadLabel.append(qUploadInput);
+        head.append(qUploadLabel, node("span", "hint", "在题干或选项框内按 Ctrl+V 可直接粘贴图片"));
+      }
+      box.append(head);
+      if (!list.length) return;
       const stemText = controls.stemInput ? controls.stemInput.value : (record.originalStem || "");
       const anchorChoices = typeof QB?.stemParagraphAnchors === "function" ? QB.stemParagraphAnchors(stemText) : [];
       const activeStemFigs = list.filter((item) => !item.removed && item.slot === "stem");
@@ -521,7 +551,7 @@
         const heightHint = node("span", "answer-image-height");
         const capHint = node("span", "answer-image-cap");
         capHint.hidden = true;
-        const besideNow = () => figure.layout === "left" || figure.layout === "right";
+        const besideNow = () => figure.position !== "answer" && (figure.layout === "left" || figure.layout === "right");
         const updateHeight = () => {
           const pxWidth = Number(figure.width), pxHeight = Number(figure.height);
           heightHint.textContent = pxWidth > 0 && pxHeight > 0
@@ -538,11 +568,15 @@
           if (preview) schedulePreview();
         };
         const syncLayoutHints = () => {
+          const inAnswer = figure.position === "answer";
           const beside = besideNow();
           width.max = beside ? "75" : "178";
           slider.max = beside ? "75" : "178";
           capHint.hidden = !beside;
           capHint.textContent = beside ? "环绕最多 75mm；要更大请选「整行」" : "";
+          layoutLabel.hidden = inAnswer;
+          layout.hidden = inAnswer;
+          fit.hidden = inAnswer;
         };
         width.addEventListener("input", () => {
           const val = Number(width.value);
@@ -592,9 +626,10 @@
         layout.title = "自动：竖图放右上让文字绕排，横图照旧整行。左上/右上：图和正文并排。";
         const syncPositionLabels = () => {
           const beside = layout.value === "left" || layout.value === "right";
-          position.children[0].textContent = beside ? "解析开头" : "解析前";
-          position.children[1].textContent = beside ? "解析末尾" : "解析后";
-          position.children[2].textContent = beside ? "指定段落旁" : "指定段落后";
+          position.children[0].textContent = "答案内";
+          position.children[1].textContent = beside ? "解析开头" : "解析前";
+          position.children[2].textContent = beside ? "解析末尾" : "解析后";
+          position.children[3].textContent = beside ? "指定段落旁" : "指定段落后";
         };
         layout.addEventListener("change", () => {
           figure.layout = layout.value;
@@ -617,7 +652,7 @@
 
         const position = node("select");
         position.setAttribute("aria-label", `解析图 ${index + 1} 插入位置`);
-        [["before", "解析前"], ["after", "解析后"], ["paragraph", "指定段落后"]].forEach(([value, label]) => {
+        [["answer", "答案内"], ["before", "解析前"], ["after", "解析后"], ["paragraph", "指定段落后"]].forEach(([value, label]) => {
           const opt = node("option", "", label);
           opt.value = value;
           position.append(opt);
@@ -636,7 +671,13 @@
 
         position.addEventListener("change", () => {
           figure.position = position.value;
+          if (figure.position === "answer") {
+            figure.layout = "block";
+            layout.value = "block";
+          }
           paragraph.hidden = figure.position !== "paragraph";
+          syncLayoutHints();
+          syncPositionLabels();
           refreshAllSync();
         });
         paragraph.addEventListener("input", () => {
@@ -1194,28 +1235,87 @@
       }
     }
 
-    async function uploadFiles(files) {
-      if (!record || saving || uploading || loading || !files.length) return;
+    async function uploadQuestionFigureFiles(files, slot = "stem") {
+      if (!record || !record.questionEditable || controls?.modeSelect?.value === "source_image"
+        || saving || uploading || loading || !files.length) return;
       const targetRecord = record;
       const requestToken = token;
       const requestEpoch = epoch;
+      const targetSlot = slot === "stem" || OPTION_KEYS.includes(slot) ? slot : "stem";
       uploading = true;
       syncQuestionEditability();
       try {
         for (const file of files) {
           if (!/image\/(png|jpeg|webp)/.test(file.type)) throw new Error("请选择 PNG、JPEG 或 WebP 图片");
-          if (file.size > 12 * 1024 * 1024) throw new Error("解析图较大，请压缩到 12 MB 以内再上传");
+          if (file.size > 12 * 1024 * 1024) throw new Error("题目配图较大，请压缩到 12 MB 以内再上传");
           const form = new FormData();
-          form.append("image", file, file.name || "解析图.png");
+          form.append("image", file, file.name || "题目配图.png");
+          form.append("slot", targetSlot);
+          const body = await api(`/api/library/${encodeURIComponent(targetRecord.id)}/question-figures`, {
+            method: "POST",
+            headers: { "X-QB-Request": "1" },
+            body: form
+          });
+          if (requestToken !== token || !dialog?.open || record !== targetRecord) return;
+          const fig = body.figure || {};
+          targetRecord.questionFigures.push({
+            file: fig.file || "",
+            uploaded_asset: fig.uploaded_asset || "",
+            url: fig.url || "",
+            slot: fig.slot || targetSlot,
+            layout: fig.layout || "auto",
+            caption: "",
+            anchor: "",
+            anchor_host: "stem",
+            row_group: "",
+            removed: false,
+            raw: fig
+          });
+          if (OPTION_KEYS.includes(fig.slot || targetSlot)) optionEditor?.ensureKeyVisible(fig.slot || targetSlot);
+          optionEditor?.updateFigures((targetRecord.questionFigures || []).filter((item) => !item.removed));
+          renderQuestionFigures();
+          refreshAllSync();
+          notify((fig.slot || targetSlot) === "stem" ? "已添加为题干配图，点保存后生效。" : `已添加为选项 ${fig.slot || targetSlot} 配图，点保存后生效。`, "success");
+        }
+      } catch (error) {
+        if (requestEpoch === epoch && dialog?.open) notify(error.message, "error");
+      } finally {
+        if (requestEpoch === epoch) {
+          uploading = false;
+          syncQuestionEditability();
+        }
+      }
+    }
+
+    async function uploadFiles(files, { targetPosition = "after" } = {}) {
+      if (!record || saving || uploading || loading || !files.length) return;
+      const targetRecord = record;
+      const requestToken = token;
+      const requestEpoch = epoch;
+      const nextPos = ["answer", "before", "after", "paragraph"].includes(targetPosition) ? targetPosition : "after";
+      uploading = true;
+      syncQuestionEditability();
+      try {
+        for (const file of files) {
+          if (!/image\/(png|jpeg|webp)/.test(file.type)) throw new Error("请选择 PNG、JPEG 或 WebP 图片");
+          if (file.size > 12 * 1024 * 1024) throw new Error("图片较大，请压缩到 12 MB 以内再上传");
+          const form = new FormData();
+          form.append("image", file, file.name || (nextPos === "answer" ? "答案图.png" : "解析图.png"));
           const body = await api(`/api/library/${encodeURIComponent(targetRecord.id)}/solution-images`, {
             method: "POST",
             headers: { "X-QB-Request": "1" },
             body: form
           });
           if (requestToken !== token || !dialog?.open || record !== targetRecord) return;
-          targetRecord.solutionValue.figures.push(...S.figuresOf({ figures: [body.figure] }));
+          const added = S.figuresOf({ figures: [body.figure] }).map((fig) => ({
+            ...fig,
+            position: nextPos,
+            ...(nextPos === "answer" ? { layout: "block" } : {})
+          }));
+          targetRecord.solutionValue.figures.push(...added);
           renderSolutionFigures();
           refreshAllSync();
+          notify(nextPos === "answer" ? "已添加为答案配图，点保存后生效。" : "已添加为解析配图，点保存后生效。", "success");
         }
       } catch (error) {
         if (requestEpoch === epoch && dialog?.open) notify(error.message, "error");
@@ -1415,7 +1515,7 @@
       answerInput.rows = 2;
       answerInput.maxLength = 8000;
       answerInput.spellcheck = false;
-      answerInput.placeholder = "如 B，或 x = 3";
+      answerInput.placeholder = "如 B，或 x = 3（可按 Ctrl+V 直接粘贴答案图）";
       answerInput.setAttribute("aria-label", "答案");
       const answerWrap = node("div", "editor-answer-field-wrap");
       answerWrap.append(answerInput);
@@ -1426,7 +1526,7 @@
       analysisInput.rows = 4;
       analysisInput.maxLength = 100000;
       analysisInput.spellcheck = false;
-      analysisInput.placeholder = "写出解题步骤。公式可写 $\\frac{1}{2}$；空一行分段。";
+      analysisInput.placeholder = "写出解题步骤。公式可写 $\\frac{1}{2}$；空一行分段。（可按 Ctrl+V 粘贴解析图）";
       analysisInput.setAttribute("aria-label", "解析");
       const analysisWrap = node("div", "editor-answer-field-wrap");
       analysisWrap.append(analysisInput);
@@ -1458,7 +1558,7 @@
             options: draft?.options || {},
             question_type: draft?.question_type || "free_response",
             body_mode: draft?.body_mode || "text",
-            figures: (draft?.figures || []).map((f) => ({ file: f.file, slot: f.slot }))
+            figures: (draft?.figures || []).filter((f) => f.file).map((f) => ({ file: f.file, slot: f.slot }))
           };
         },
         hasExistingContent: () => Boolean(answerInput.value.trim() || analysisInput.value.trim()),
@@ -1492,15 +1592,28 @@
       answerHead.append(aiWidget.button);
 
       const imageTools = node("div", "answer-image-tools");
-      const uploadLabel = node("label", "button quiet small", "上传图");
-      uploadLabel.title = "也可直接 Ctrl+V 粘贴剪贴板截图作为解析图";
+      const answerUploadLabel = node("label", "button quiet small", "上传答案图");
+      answerUploadLabel.title = "上传图片显示在答案处；光标在答案框时按 Ctrl+V 也可直接粘贴";
+      const answerUploadInput = node("input");
+      answerUploadInput.type = "file";
+      answerUploadInput.accept = "image/png,image/jpeg,image/webp";
+      answerUploadInput.multiple = true;
+      answerUploadInput.hidden = true;
+      answerUploadInput.addEventListener("change", async () => {
+        await uploadFiles(Array.from(answerUploadInput.files || []), { targetPosition: "answer" });
+        answerUploadInput.value = "";
+      });
+      answerUploadLabel.append(answerUploadInput);
+
+      const uploadLabel = node("label", "button quiet small", "上传解析图");
+      uploadLabel.title = "上传图片显示在解析处；光标在解析框时按 Ctrl+V 也可直接粘贴";
       const uploadInput = node("input");
       uploadInput.type = "file";
       uploadInput.accept = "image/png,image/jpeg,image/webp";
       uploadInput.multiple = true;
       uploadInput.hidden = true;
       uploadInput.addEventListener("change", async () => {
-        await uploadFiles(Array.from(uploadInput.files || []));
+        await uploadFiles(Array.from(uploadInput.files || []), { targetPosition: "after" });
         uploadInput.value = "";
       });
       uploadLabel.append(uploadInput);
@@ -1520,7 +1633,7 @@
       cropToggle.type = "button";
       cropToggle.title = "从原卷框选解析配图；也可直接粘贴图片";
       cropToggle.addEventListener("click", () => { void openCrop(); });
-      imageTools.append(uploadLabel, cropToggle);
+      imageTools.append(answerUploadLabel, uploadLabel, cropToggle);
 
       const solutionFiguresList = node("div", "answer-image-list");
 
@@ -1846,6 +1959,7 @@
         answerInput,
         analysisWrap,
         analysisInput,
+        answerUploadInput,
         uploadInput,
         cropToggle,
         solutionFiguresList,
@@ -1931,14 +2045,34 @@
       });
 
       dialog.addEventListener("paste", (event) => {
-        const files = Array.from(event.clipboardData?.items || [])
+        let files = Array.from(event.clipboardData?.items || [])
           .filter((item) => item.kind === "file" && item.type.startsWith("image/"))
           .map((item) => item.getAsFile())
           .filter(Boolean);
-        if (files.length) {
-          event.preventDefault();
-          void uploadFiles(files);
+        if (!files.length) {
+          files = Array.from(event.clipboardData?.files || [])
+            .filter((file) => String(file?.type || "").startsWith("image/"));
         }
+        if (!files.length) return;
+        event.preventDefault();
+        const active = root.document?.activeElement;
+        const canPasteQuestion = Boolean(record?.questionEditable && controls?.modeSelect?.value !== "source_image");
+        if (canPasteQuestion && active === controls.stemInput) {
+          void uploadQuestionFigureFiles(files, "stem");
+          return;
+        }
+        if (canPasteQuestion && optionEditor?.inputs) {
+          const optKey = OPTION_KEYS.find((k) => optionEditor.inputs[k] === active);
+          if (optKey) {
+            void uploadQuestionFigureFiles(files, optKey);
+            return;
+          }
+        }
+        if (active === controls.answerInput) {
+          void uploadFiles(files, { targetPosition: "answer" });
+          return;
+        }
+        void uploadFiles(files, { targetPosition: "after" });
       });
 
       dialog.addEventListener("cancel", (event) => {
@@ -2123,6 +2257,7 @@
 
       const questionFigures = rawFigures.map((fig) => ({
         file: fig.file,
+        uploaded_asset: fig.uploaded_asset || "",
         url: fig.url || "",
         slot: fig.slot || "stem",
         layout: fig.layout || "auto",
@@ -2148,20 +2283,7 @@
         ),
         figures: bodyMode === "source_image"
           ? []
-          : questionFigures.map((f) => {
-            const out = {
-              file: f.file,
-              slot: f.slot,
-              layout: f.layout || "auto",
-              caption: String(f.caption || "").trim()
-            };
-            if (f.slot === "stem") {
-              out.anchor = String(f.anchor || "").trim();
-              out.anchor_host = f.anchor_host === "analysis" ? "analysis" : "stem";
-              out.row_group = String(f.row_group || "").trim();
-            }
-            return out;
-          })
+          : questionFigures.map(serializeQuestionFigure)
       };
 
       const solResponse = solBody || {};
@@ -2370,6 +2492,7 @@
           if (Array.isArray(newPubFigs)) {
             targetRecord.questionFigures = newPubFigs.map((fig) => ({
               file: fig.file,
+              uploaded_asset: fig.uploaded_asset || "",
               url: fig.url || "",
               slot: fig.slot || "stem",
               layout: fig.layout || "auto",
@@ -2392,20 +2515,7 @@
               : Object.fromEntries(OPTION_KEYS.map((k) => [k, String(targetRecord.originalOptions[k] ?? "")]).filter(([, v]) => v.trim())),
             figures: targetRecord.bodyMode === "source_image"
               ? []
-              : targetRecord.questionFigures.map((f) => {
-                const out = {
-                  file: f.file,
-                  slot: f.slot,
-                  layout: f.layout || "auto",
-                  caption: String(f.caption || "").trim()
-                };
-                if (f.slot === "stem") {
-                  out.anchor = String(f.anchor || "").trim();
-                  out.anchor_host = f.anchor_host === "analysis" ? "analysis" : "stem";
-                  out.row_group = String(f.row_group || "").trim();
-                }
-                return out;
-              })
+              : targetRecord.questionFigures.map(serializeQuestionFigure)
           });
 
           addSavedField("figures", beforeQuestion.figures, JSON.parse(targetRecord.questionBaseline).figures);

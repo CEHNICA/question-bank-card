@@ -3724,12 +3724,14 @@ def _write_solution(
     # 跟预览里 .print-answer-row 的结构一一对应。
     has_answer = bool(str(selected.get("answer") or "").strip())
     has_analysis = bool(str(selected.get("analysis") or "").strip())
+    answer_images = [image for image in images if image.get("position") == "answer"]
+    analysis_images = [image for image in images if image.get("position") != "answer"]
     if not has_answer and not has_analysis and not images:
         _paragraph(head_runs + [(EMPTY_SOLUTION_TEXT, False)], hanging=bool(number), first=True)
         _close_block()
         return
     parts = _analysis_parts(item["fields"].get("analysis", []))
-    panel = _solution_panel_choice(parts, images, size, column)
+    panel = _solution_panel_choice(parts, analysis_images, size, column)
     panel_image = panel[0] if panel else None
     panel_start = panel[1] if panel else -1
     panel_end = panel_start + panel[2] if panel else -1
@@ -3741,6 +3743,7 @@ def _write_solution(
     analysis_offsets = (
         list(analysis_lefts) if analysis_lefts is not None and len(analysis_lefts) == sum(part_tables) else None
     )
+    has_answer_block = has_answer or bool(answer_images)
     if has_answer:
         written = _write_field(
             document,
@@ -3760,10 +3763,16 @@ def _write_solution(
         if written:
             last[0] = written[-1]
         pending[0] = 0.0
+        for image in answer_images:
+            _image(image)
+    elif answer_images:
+        _paragraph(head_runs + [("答案：", True)], hanging=bool(number), first=True)
+        for image in answer_images:
+            _image(image)
     elif not parts:
-        # 只有答案配图、没有解析正文时，题号不能丢；预览里这一行只有题号和图。
+        # 只有解析配图、没有解析正文时，题号不能丢；预览里这一行只有题号和图。
         _paragraph(head_runs, hanging=bool(number), first=True)
-    for image in images:
+    for image in analysis_images:
         if image["position"] == "before" and image is not panel_image:
             _image(image)
     for index, blocks in enumerate(parts):
@@ -3771,7 +3780,7 @@ def _write_solution(
         # 容器上（不是塞进正文段里）。Word 当年把它写进正文段的前缀，纸上就挤成
         # 一行了 —— 结构就不一样，段前段后也没法照抄。
         if index == 0:
-            if has_answer:
+            if has_answer_block:
                 _paragraph([("解析：", True)])
             else:
                 _paragraph(head_runs + [("解析：", True)], hanging=bool(number))
@@ -3785,7 +3794,7 @@ def _write_solution(
             )
             pending[0] = PREVIEW_SOLUTION_PARAGRAPH_MARGIN_PT
             for cursor in range(panel_start, panel_end):
-                for picture in images:
+                for picture in analysis_images:
                     if (
                         picture is not panel_image
                         and picture["position"] == "paragraph"

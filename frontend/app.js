@@ -8245,6 +8245,56 @@ if (typeof window !== "undefined" && typeof document !== "undefined") {
     });
     const tableTools = stemToolbar.element;
 
+    let draftFigureUploading = false;
+    async function uploadDraftFigureFiles(files, slot = "stem") {
+      if (!files.length || draftFigureUploading) return;
+      const targetSlot = slot === "stem" || OPTION_KEYS.includes(slot) ? slot : "stem";
+      draftFigureUploading = true;
+      try {
+        for (const file of files) {
+          if (!/image\/(png|jpeg|webp)/.test(file.type)) throw new Error("请选择 PNG、JPEG 或 WebP 图片");
+          if (file.size > 12 * 1024 * 1024) throw new Error("题目配图较大，请压缩到 12 MB 以内再上传");
+          const form = new FormData();
+          form.append("image", file, file.name || "题目配图.png");
+          form.append("slot", targetSlot);
+          const result = await api(`/api/questions/${q.id}/figures/upload`, { method: "POST", form });
+          const updated = result?.question;
+          if (updated) {
+            q.figures = updated.figures || [];
+            q.figure_review = updated.figure_review;
+            q.flags = updated.flags;
+            q.state = updated.state;
+            q.approved = updated.approved;
+            q.content_revision = updated.content_revision;
+            const idx = state.questions.findIndex((item) => item.id === q.id);
+            if (idx >= 0) state.questions[idx] = { ...state.questions[idx], ...updated };
+          }
+          if (OPTION_KEYS.includes(targetSlot)) optionEditor.ensureKeyVisible(targetSlot);
+          optionEditor.updateFigures(q.figures || []);
+          update();
+          toast(targetSlot === "stem" ? "已添加为题干配图" : `已添加为选项 ${targetSlot} 配图`, "success");
+        }
+      } catch (error) {
+        toast(error.message || "上传题目配图失败", "error");
+      } finally {
+        draftFigureUploading = false;
+      }
+    }
+
+    const draftFigUploadLabel = el("label", "button quiet small", "上传题图");
+    draftFigUploadLabel.title = "上传图片作为本题配图；在题干或选项框内按 Ctrl+V 也可直接粘贴截图";
+    const draftFigUploadInput = el("input");
+    draftFigUploadInput.type = "file";
+    draftFigUploadInput.accept = "image/png,image/jpeg,image/webp";
+    draftFigUploadInput.multiple = true;
+    draftFigUploadInput.hidden = true;
+    draftFigUploadInput.addEventListener("change", async () => {
+      await uploadDraftFigureFiles(Array.from(draftFigUploadInput.files || []), "stem");
+      draftFigUploadInput.value = "";
+    });
+    draftFigUploadLabel.append(draftFigUploadInput);
+    tableTools.append(draftFigUploadLabel);
+
     const optionEditor = H.buildDynamicOptionEditor({
       optionKeys: OPTION_KEYS,
       initialOptions: q.options || {},
@@ -8447,6 +8497,26 @@ if (typeof window !== "undefined" && typeof document !== "undefined") {
     editor.addEventListener("change", update);
     stem.addEventListener("input", fitStem);
     window.addEventListener("resize", handleResize);
+    editor.addEventListener("paste", (event) => {
+      let files = Array.from(event.clipboardData?.items || [])
+        .filter((item) => item.kind === "file" && item.type.startsWith("image/"))
+        .map((item) => item.getAsFile())
+        .filter(Boolean);
+      if (!files.length) {
+        files = Array.from(event.clipboardData?.files || [])
+          .filter((file) => String(file?.type || "").startsWith("image/"));
+      }
+      if (!files.length) return;
+      event.preventDefault();
+      event.stopPropagation();
+      const active = document.activeElement;
+      if (active === answer || active === analysis) {
+        toast("答案与解析配图请先保存并通过入库，在题库编辑页中直接粘贴或上传", "info");
+        return;
+      }
+      const optKey = OPTION_KEYS.find((k) => optionInputs[k] === active);
+      void uploadDraftFigureFiles(files, optKey || "stem");
+    });
     editor.addEventListener("keydown", (event) => {
       if (event.defaultPrevented || event.isComposing || event.keyCode === 229 || event.altKey) return;
       if (event.key === "Escape" && !event.ctrlKey && !event.metaKey && !event.shiftKey) {

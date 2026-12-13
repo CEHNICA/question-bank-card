@@ -159,9 +159,9 @@ let lastField = "analysis", positionFrame = 0, positionArmed = false;
       const versionsBody = node("div", "answer-version-list");
       versions.append(versionsSummary, versionsBody);
       const answerLabel = node("label", "", "答案");
-      const answer = node("textarea"); answer.id = "answerEditorResult"; answer.rows = 2; answer.placeholder = "如 B，或 x＝3"; answerLabel.append(answer);
+      const answer = node("textarea"); answer.id = "answerEditorResult"; answer.rows = 2; answer.placeholder = "如 B，或 x＝3（可按 Ctrl+V 直接粘贴答案图）"; answerLabel.append(answer);
       const analysisLabel = node("label", "", "解析");
-      const analysis = node("textarea"); analysis.id = "answerEditorAnalysis"; analysis.rows = 10; analysis.placeholder = "写出解题步骤。公式可写 $\\frac{1}{2}$；空一行分段。"; analysisLabel.append(analysis);
+      const analysis = node("textarea"); analysis.id = "answerEditorAnalysis"; analysis.rows = 10; analysis.placeholder = "写出解题步骤。公式可写 $\\frac{1}{2}$；空一行分段。（可按 Ctrl+V 粘贴解析图）"; analysisLabel.append(analysis);
       // 1.25.40：照「录题 → 改字」那一页 —— 左边源码、右边它印出来的样子，一行一对。
       // 答案对答案、解析对解析，同一行顶部对齐；宽屏不再是一个大预览配两个滚动条。
       // 原先那句「右边是印出来的样子」常驻占一整行，改成预览区 title。
@@ -170,13 +170,17 @@ let lastField = "analysis", positionFrame = 0, positionArmed = false;
       const answerPreviewCell = node("div", "answer-editor-preview-cell"); answerPreviewCell.title = "打印预览；绿线是当前输入位置"; answerPreviewCell.append(answerPreviewBody);
       const analysisPreviewCell = node("div", "answer-editor-preview-cell"); analysisPreviewCell.title = "打印预览；选中文字时会标出对应范围"; analysisPreviewCell.append(analysisPreviewBody);
       const imageTools = node("div", "answer-image-tools");
-      const uploadLabel = node("label", "button button-quiet button-small", "上传图");
+      const answerUploadLabel = node("label", "button button-quiet button-small", "上传答案图");
+      const answerUpload = node("input"); answerUpload.type = "file"; answerUpload.accept = "image/png,image/jpeg,image/webp"; answerUpload.multiple = true; answerUpload.hidden = true;
+      answerUpload.addEventListener("change", async () => { await uploadFiles(Array.from(answerUpload.files || []), { targetPosition: "answer" }); answerUpload.value = ""; }); answerUploadLabel.append(answerUpload);
+      answerUploadLabel.title = "上传图片显示在答案处；光标在答案框时按 Ctrl+V 也可直接粘贴";
+      const uploadLabel = node("label", "button button-quiet button-small", "上传解析图");
       const upload = node("input"); upload.type = "file"; upload.accept = "image/png,image/jpeg,image/webp"; upload.multiple = true; upload.hidden = true;
-      upload.addEventListener("change", async () => { await uploadFiles(Array.from(upload.files || [])); upload.value = ""; }); uploadLabel.append(upload);
-      uploadLabel.title = "也可直接粘贴图片";
+      upload.addEventListener("change", async () => { await uploadFiles(Array.from(upload.files || []), { targetPosition: "after" }); upload.value = ""; }); uploadLabel.append(upload);
+      uploadLabel.title = "上传图片显示在解析处；光标在解析框时按 Ctrl+V 也可直接粘贴";
       const cropToggle = node("button", "button button-quiet button-small", "原卷裁图"); cropToggle.type = "button"; cropToggle.addEventListener("click", openCrop);
       cropToggle.title = "从原卷框选解析图；也可直接粘贴图片";
-      imageTools.append(uploadLabel, cropToggle);
+      imageTools.append(answerUploadLabel, uploadLabel, cropToggle);
       const figures = node("div", "answer-image-list");
       const crop = node("section", "answer-crop", null); crop.hidden = true;
       const cropBar = node("div", "answer-image-tools");
@@ -211,7 +215,7 @@ let lastField = "analysis", positionFrame = 0, positionArmed = false;
       workspace.append(sourceArea, answerLabel, answerPreviewCell,
         analysisLabel, analysisPreviewCell, toolsCell);
       dialog.append(bar, strip, workspace); document.body.append(dialog);
-      controls = { syncLabel, syncNote, place, list, strip, barAi, aiRow, pickMissing, ai, aiTools, aiStatus, checkAi, cancelAi, apiNote, status, question, questionBody, answer, analysis, figures, previewAnswer: answerPreviewBody, previewAnalysis: analysisPreviewBody, origin, originBody, sync, save, upload, cropToggle, crop, pages, cropSave, cropImage, cropBox, cropSurface, cropScroll, cropHint, hintToggle, aiDraft, aiPreview, setAside, setAsideTitle, setAsideBody, restore, versions, versionsSummary, versionsBody };
+      controls = { syncLabel, syncNote, place, list, strip, barAi, aiRow, pickMissing, ai, aiTools, aiStatus, checkAi, cancelAi, apiNote, status, question, questionBody, answer, analysis, figures, previewAnswer: answerPreviewBody, previewAnalysis: analysisPreviewBody, origin, originBody, sync, save, answerUpload, upload, cropToggle, crop, pages, cropSave, cropImage, cropBox, cropSurface, cropScroll, cropHint, hintToggle, aiDraft, aiPreview, setAside, setAsideTitle, setAsideBody, restore, versions, versionsSummary, versionsBody };
       for (const input of [answer, analysis]) input.addEventListener("input", () => { if (!current) return; current.value.answer = answer.value; current.value.analysis = analysis.value; current.dirty = true; fitFields(); paintAiFieldHint(); schedulePreview(); });
       root.addEventListener?.("resize", () => { if (dialog.open) fitFields(); });
       // Display caret and selection, the same idea as the review 改字 editor.
@@ -230,8 +234,13 @@ let lastField = "analysis", positionFrame = 0, positionArmed = false;
       // resumes the moment the caret moves again.
       // 输入和预览在同一行，不再需要跟踪预览栏的滚动。
       dialog.addEventListener("paste", event => {
-        const files = Array.from(event.clipboardData?.items || []).filter(item => item.kind === "file" && item.type.startsWith("image/")).map(item => item.getAsFile()).filter(Boolean);
-        if (files.length) { event.preventDefault(); void uploadFiles(files); }
+        let files = Array.from(event.clipboardData?.items || []).filter(item => item.kind === "file" && item.type.startsWith("image/")).map(item => item.getAsFile()).filter(Boolean);
+        if (!files.length) files = Array.from(event.clipboardData?.files || []).filter(file => String(file?.type || "").startsWith("image/"));
+        if (files.length) {
+          event.preventDefault();
+          const inAnswer = document.activeElement === controls.answer;
+          void uploadFiles(files, { targetPosition: inAnswer ? "answer" : "after" });
+        }
       });
       dialog.addEventListener("cancel", event => { event.preventDefault(); if (cropStart) { clearCrop(); return; } void closeEditor(); });
       dialog.addEventListener("keydown", event => {
@@ -275,7 +284,7 @@ let lastField = "analysis", positionFrame = 0, positionArmed = false;
     function setBusy() {
       const busy = loading || saving || uploading;
       controls.save.disabled = busy || !current || pendingSaves.has(current?.item.id); controls.answer.disabled = busy; controls.analysis.disabled = busy;
-      controls.sync.disabled = busy || scope === "library"; controls.upload.disabled = busy; controls.cropToggle.disabled = busy || !current?.item.document_id;
+      controls.sync.disabled = busy || scope === "library"; if (controls.answerUpload) controls.answerUpload.disabled = busy; controls.upload.disabled = busy; controls.cropToggle.disabled = busy || !current?.item.document_id;
       controls.restore.disabled = busy || !current?.setAside;
       const ready = apiSettings?.api_ready === true;
       const hasJobs = jobs.size > 0 || polling || queueing || selectedActiveJobs().length > 0;
@@ -502,9 +511,11 @@ let lastField = "analysis", positionFrame = 0, positionArmed = false;
     function renderPreview() {
       if (!current) return;
       // 1.25.40：答案和解析各渲染各的，分别放在自己输入框的右边。
-      S.render(controls.previewAnswer, { answer: current.value.answer, analysis: "", figures: [] },
+      const answerFigures = (current.value.figures || []).filter(fig => fig.position === "answer");
+      const analysisFigures = (current.value.figures || []).filter(fig => fig.position !== "answer");
+      S.render(controls.previewAnswer, { answer: current.value.answer, analysis: "", figures: answerFigures },
         { node, QB, subQuestions: true, trackSource: true });
-      S.render(controls.previewAnalysis, { answer: "", analysis: current.value.analysis, figures: current.value.figures },
+      S.render(controls.previewAnalysis, { answer: "", analysis: current.value.analysis, figures: analysisFigures },
         { node, QB, trackSource: true });
       updateEditStatus();
       if (positionArmed) showPosition();
@@ -563,7 +574,7 @@ let lastField = "analysis", positionFrame = 0, positionArmed = false;
         slider.setAttribute("aria-label", `解析图 ${index + 1} 宽度滑杆`);
         const heightHint = node("span", "answer-image-height");
         const capHint = node("span", "answer-image-cap"); capHint.hidden = true;
-        const besideNow = () => figure.layout === "left" || figure.layout === "right";
+        const besideNow = () => figure.position !== "answer" && (figure.layout === "left" || figure.layout === "right");
         const updateHeight = () => {
           const pxWidth = Number(figure.width), pxHeight = Number(figure.height);
           heightHint.textContent = pxWidth > 0 && pxHeight > 0
@@ -581,11 +592,15 @@ let lastField = "analysis", positionFrame = 0, positionArmed = false;
           if (preview) schedulePreview();
         };
         const syncLayoutHints = () => {
+          const inAnswer = figure.position === "answer";
           const beside = besideNow();
           width.max = beside ? "75" : "178";
           slider.max = beside ? "75" : "178";
           capHint.hidden = !beside;
           capHint.textContent = beside ? "环绕最多 75mm；要更大请选「整行」" : "";
+          layoutLabel.hidden = inAnswer;
+          layout.hidden = inAnswer;
+          fit.hidden = inAnswer;
         };
         width.addEventListener("input", () => {
           const value = Number(width.value);
@@ -624,9 +639,10 @@ let lastField = "analysis", positionFrame = 0, positionArmed = false;
         layout.title = "自动：竖图放右上让文字绕排，横图照旧整行。左上/右上：图和正文并排。";
         const syncPositionLabels = () => {
           const beside = layout.value === "left" || layout.value === "right";
-          position.children[0].textContent = beside ? "解析开头" : "解析前";
-          position.children[1].textContent = beside ? "解析末尾" : "解析后";
-          position.children[2].textContent = beside ? "指定段落旁" : "指定段落后";
+          position.children[0].textContent = "答案内";
+          position.children[1].textContent = beside ? "解析开头" : "解析前";
+          position.children[2].textContent = beside ? "解析末尾" : "解析后";
+          position.children[3].textContent = beside ? "指定段落旁" : "指定段落后";
         };
         layout.addEventListener("change", () => {
           figure.layout = layout.value;
@@ -649,9 +665,17 @@ let lastField = "analysis", positionFrame = 0, positionArmed = false;
           renderPreview();
         });
         const position = node("select"); position.setAttribute("aria-label", `解析图 ${index + 1} 插入位置`);
-        [["before", "解析前"], ["after", "解析后"], ["paragraph", "指定段落后"]].forEach(([value, label]) => { const option = node("option", "", label); option.value = value; position.append(option); }); position.value = figure.position; syncPositionLabels(); syncLayoutHints();
+        [["answer", "答案内"], ["before", "解析前"], ["after", "解析后"], ["paragraph", "指定段落后"]].forEach(([value, label]) => { const option = node("option", "", label); option.value = value; position.append(option); }); position.value = figure.position; syncPositionLabels(); syncLayoutHints();
         const paragraph = node("input"); paragraph.type = "number"; paragraph.min = "1"; paragraph.max = "1001"; paragraph.value = (figure.paragraph || 0) + 1; paragraph.setAttribute("aria-label", "插入到第几段后"); paragraph.hidden = figure.position !== "paragraph";
-        position.addEventListener("change", () => { figure.position = position.value; paragraph.hidden = figure.position !== "paragraph"; current.dirty = true; renderPreview(); });
+        position.addEventListener("change", () => {
+          figure.position = position.value;
+          if (figure.position === "answer") { figure.layout = "block"; layout.value = "block"; }
+          paragraph.hidden = figure.position !== "paragraph";
+          syncLayoutHints();
+          syncPositionLabels();
+          current.dirty = true;
+          renderPreview();
+        });
         paragraph.addEventListener("input", () => {
           const value = Number(paragraph.value);
           current.dirty = true;
@@ -715,17 +739,25 @@ let lastField = "analysis", positionFrame = 0, positionArmed = false;
       }
       finally { pendingSaves.delete(record.item.id); if (requestEpoch === epoch) saving = false; if (dialog.open) { setBusy(); if (requestEpoch !== epoch && current?.item.id === record.item.id) updateEditStatus(); } }
     }
-    async function uploadFiles(files) {
+    async function uploadFiles(files, { targetPosition = "after" } = {}) {
       if (!current || saving || uploading || loading || !files.length) return;
-      const record = current, requestToken = token, requestEpoch = epoch; uploading = true; setBusy();
+      const record = current, requestToken = token, requestEpoch = epoch;
+      const nextPos = ["answer", "before", "after", "paragraph"].includes(targetPosition) ? targetPosition : "after";
+      uploading = true; setBusy();
       try {
         for (const file of files) {
           if (!/image\/(png|jpeg|webp)/.test(file.type)) throw new Error("请选择 PNG、JPEG 或 WebP 图片");
-          if (file.size > 12 * 1024 * 1024) throw new Error("解析图较大，请压缩到 12 MB 以内再上传");
-          const form = new FormData(); form.append("image", file, file.name || "解析图.png");
+          if (file.size > 12 * 1024 * 1024) throw new Error("图片较大，请压缩到 12 MB 以内再上传");
+          const form = new FormData(); form.append("image", file, file.name || (nextPos === "answer" ? "答案图.png" : "解析图.png"));
           const body = await api(`/api/library/${encodeURIComponent(record.item.id)}/solution-images`, { method: "POST", headers: { "X-QB-Request": "1" }, body: form });
           if (requestToken !== token || !dialog.open || current !== record) return;
-          record.value.figures.push(...S.figuresOf({ figures: [body.figure] })); record.dirty = true; renderFigures(); renderPreview();
+          const added = S.figuresOf({ figures: [body.figure] }).map(fig => ({
+            ...fig,
+            position: nextPos,
+            ...(nextPos === "answer" ? { layout: "block" } : {})
+          }));
+          record.value.figures.push(...added); record.dirty = true; renderFigures(); renderPreview();
+          notify(nextPos === "answer" ? "已添加为答案配图，点保存后生效。" : "已添加为解析配图，点保存后生效。", "success");
         }
       } catch (error) { if (requestEpoch === epoch && dialog.open) notify(error.message, "error"); }
       finally { if (requestEpoch === epoch) { uploading = false; setBusy(); } }

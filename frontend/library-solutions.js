@@ -41,7 +41,7 @@
         display_width,
         display_height: sourceWidth > 0 && sourceHeight > 0 ? display_width * sourceHeight / sourceWidth : null,
         layout,
-        position: ["before", "after", "paragraph"].includes(figure.position) ? figure.position : "after",
+        position: ["answer", "before", "after", "paragraph"].includes(figure.position) ? figure.position : "after",
         paragraph: Math.max(0, Math.min(1000, Math.floor(Number(figure.paragraph) || 0))) };
     });
   }
@@ -162,50 +162,14 @@
     subQuestions = false, trackSource = false, allowFloats = true, paperPanel = false, fontSize = 12 } = {}) {
     container.replaceChildren();
     if (!hasContent(value)) { container.append(node("p", "helper", empty)); return; }
-    if (text(value.answer).trim()) {
-      const answer = node("div", "solution-result");
-      if (label) answer.append(node("strong", "solution-label", "答案："));
-      const parts = subQuestions ? QB.subQuestionParts?.(value.answer) : null;
-      if (parts && parts.length) {
-        const list = node("div", "qb-subquestions");
-        // 1.25.38：分成小问显示时，这一层也要带上 data-qb-field，并把每一问的
-        // 源偏移交给 renderTypeset。原来只有「没有小问」那条分支带标记，于是
-        // 答案里有 (1)(2) 时，编辑器根本找不到答案区，还多画一行「答案：（当前为空）」。
-        if (trackSource) list.dataset.qbField = "answer";
-        parts.forEach((part) => {
-          const item = node("div", "qb-subquestion");
-          if (part.lead) { const lead = node("span", "qb-subquestion-lead"); QB.renderTypeset(lead, part.lead, trackSource ? { trackSource: true, sourceOffset: 0 } : undefined); item.append(lead); }
-          item.append(node("span", "qb-subquestion-label", part.label));
-          const body = node("span", "qb-subquestion-body");
-          QB.renderTypeset(body, part.body, trackSource ? { trackSource: true, sourceOffset: part.offset } : undefined);
-          item.append(body);
-          list.append(item);
-        });
-        answer.append(list);
-      } else if (trackSource) {
-        // One owner element for the whole field: previewSelection resolves the
-        // scope with the first match, so per-paragraph ownership would break
-        // everything after the first paragraph.
-        const body = node("span");
-        body.dataset.qbField = "answer";
-        QB.renderTypeset(body, value.answer, { trackSource: true, sourceOffset: 0 });
-        answer.append(body);
-      } else {
-        // 选择题的答案就是一串字母（"A" / "AB" / "ABFG"），不是公式。项目里早就有这条规矩：
-        // exam-export.js 导出时对 /^\s*[A-H]{1,8}\s*$/ 的答案走 literal 分支
-        // （"choice answers stay upright text"），Word 里的答案因此是正体。
-        const source = text(value.answer).trim();
-        if (/^[A-H]{1,8}$/.test(source)) answer.append(node("span", "", source));
-        else { const body = node("span"); QB.renderTypeset(body, value.answer); answer.append(body); }
-      }
-      container.append(answer);
-    }
-    const figures = figuresOf(value);
+    const allFigures = figuresOf(value);
+    const answerFigures = allFigures.filter(figure => figure.position === "answer");
+    const figures = allFigures.filter(figure => figure.position !== "answer");
     const makeFigure = (figure, layout) => {
       const box = node("figure", `solution-figure${layout === "left" || layout === "right" ? ` is-float-${layout}` : ""}`);
       box.dataset.layout = layout;
       if (Number.isFinite(figure.display_height)) box.dataset.height = String(Math.round(figure.display_height * 10) / 10);
-      const image = node("img"); image.src = figure.url; image.alt = "答案解析配图";
+      const image = node("img"); image.src = figure.url; image.alt = figure.position === "answer" ? "答案配图" : "答案解析配图";
       image.loading = "eager"; image.dataset.solutionWidth = String(figure.display_width);
       if (layout === "left" || layout === "right") {
         // 浮动图最多占正文的 46%，剩下的留给文字；老师填的毫米数在此以内照用。
@@ -218,6 +182,51 @@
       box.append(image);
       return box;
     };
+    if (text(value.answer).trim() || answerFigures.length) {
+      const answer = node("div", "solution-result");
+      if (label) answer.append(node("strong", "solution-label", "答案："));
+      if (text(value.answer).trim()) {
+        const parts = subQuestions ? QB.subQuestionParts?.(value.answer) : null;
+        if (parts && parts.length) {
+          const list = node("div", "qb-subquestions");
+          // 1.25.38：分成小问显示时，这一层也要带上 data-qb-field，并把每一问的
+          // 源偏移交给 renderTypeset。原来只有「没有小问」那条分支带标记，于是
+          // 答案里有 (1)(2) 时，编辑器根本找不到答案区，还多画一行「答案：（当前为空）」。
+          if (trackSource) list.dataset.qbField = "answer";
+          parts.forEach((part) => {
+            const item = node("div", "qb-subquestion");
+            if (part.lead) { const lead = node("span", "qb-subquestion-lead"); QB.renderTypeset(lead, part.lead, trackSource ? { trackSource: true, sourceOffset: 0 } : undefined); item.append(lead); }
+            item.append(node("span", "qb-subquestion-label", part.label));
+            const body = node("span", "qb-subquestion-body");
+            QB.renderTypeset(body, part.body, trackSource ? { trackSource: true, sourceOffset: part.offset } : undefined);
+            item.append(body);
+            list.append(item);
+          });
+          answer.append(list);
+        } else if (trackSource) {
+          // One owner element for the whole field: previewSelection resolves the
+          // scope with the first match, so per-paragraph ownership would break
+          // everything after the first paragraph.
+          const body = node("span");
+          body.dataset.qbField = "answer";
+          QB.renderTypeset(body, value.answer, { trackSource: true, sourceOffset: 0 });
+          answer.append(body);
+        } else {
+          // 选择题的答案就是一串字母（"A" / "AB" / "ABFG"），不是公式。项目里早就有这条规矩：
+          // exam-export.js 导出时对 /^\s*[A-H]{1,8}\s*$/ 的答案走 literal 分支
+          // （"choice answers stay upright text"），Word 里的答案因此是正体。
+          const source = text(value.answer).trim();
+          if (/^[A-H]{1,8}$/.test(source)) answer.append(node("span", "", source));
+          else { const body = node("span"); QB.renderTypeset(body, value.answer); answer.append(body); }
+        }
+      } else if (trackSource) {
+        const body = node("span");
+        body.dataset.qbField = "answer";
+        answer.append(body);
+      }
+      answerFigures.forEach(figure => answer.append(makeFigure(figure, "block")));
+      container.append(answer);
+    }
     const parts = analysisParagraphs(value.analysis);
     // 纸面只选一张图做「左文右图」面板；其余图仍整行。屏幕不进入这个分支。
     const panel = paperPanel && !allowFloats ? paperPanelChoice(figures, parts, value, QB, fontSize) : null;
@@ -298,7 +307,8 @@
       blocksAfter(index).forEach(figure => analysisHost.append(makeFigure(figure, "block")));
     });
     const tail = blockFigures.filter(figure => figure.position === "after" || (figure.position === "paragraph" && figure.paragraph >= parts.length));
-    tail.forEach(figure => analysisHost.append(makeFigure(figure, "block")));
+    const tailHost = parts.length ? analysisHost : container;
+    tail.forEach(figure => tailHost.append(makeFigure(figure, "block")));
     if (floatFigures.length) analysisHost.append(node("div", "solution-figure-clear"));
   }
   return Object.freeze({ hasContent, selected, completeness, fixedSelections, draftSelections, figuresOf, resolvedLayout, editable, payload, signature, editorInitial, jobLabel, render });

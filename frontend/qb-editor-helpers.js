@@ -676,23 +676,29 @@
     const initialFigures = Array.isArray(opts.initialFigures) ? opts.initialFigures : [];
     const expectedCount = Number.isInteger(opts.expectedCount) && opts.expectedCount >= 1 && opts.expectedCount <= keys.length
       ? opts.expectedCount : undefined;
-    const minimumCount = expectedCount ?? Math.min(4, keys.length);
+    const minKeepCount = Math.min(2, keys.length);
 
     const computeVisibleCount = (optsObj, figsList) => {
-      let count = minimumCount;
-      for (let index = keys.length - 1; index >= minimumCount; index -= 1) {
+      let highest = -1;
+      for (let index = keys.length - 1; index >= 0; index -= 1) {
         const key = keys[index];
         const hasText = String(optsObj?.[key] ?? "").trim().length > 0;
         const hasFigure = (Array.isArray(figsList) ? figsList : []).some((figure) => !figure?.removed && figure?.slot === key);
         if (hasText || hasFigure) {
-          count = index + 1;
+          highest = index;
           break;
         }
       }
-      return count;
+      if (expectedCount !== undefined) {
+        return Math.max(expectedCount, highest + 1);
+      }
+      if (highest >= 0) {
+        return Math.max(minKeepCount, highest + 1);
+      }
+      return Math.min(4, keys.length);
     };
 
-    // 默认展示 A–D，有识读数量时按该数量起排，已有内容或配图始终可见。
+    // 已有选项按实际最高选项起排（如三选题只展 A–C，不硬挂空 D）；全新空白选择题默认展 A–D。
     let visibleCount = computeVisibleCount(initialOptions, initialFigures);
 
     const container = createEl("div", "option-inputs");
@@ -702,7 +708,7 @@
     addButton.type = "button";
     const addHint = createEl("small", "hint", expectedCount
       ? `AI 判断原图有 ${expectedCount} 个选项，请按原卷核对`
-      : "默认显示 A–D，按需补充 E–H");
+      : "可按需增删选项（C–H 均可点 × 移除）");
     addRow.append(addButton, addHint);
     container.append(list, addRow);
 
@@ -732,7 +738,7 @@
         row.hidden = !shown;
         const removeBtn = row.querySelector(".option-remove-btn");
         if (removeBtn) {
-          removeBtn.hidden = index < 4 || isSlotLockedByFigure(key) || isDisabled;
+          removeBtn.hidden = index < minKeepCount || isSlotLockedByFigure(key) || isDisabled;
         }
       });
       syncAddButton();
@@ -748,7 +754,7 @@
       input.value = String(initialOptions[key] ?? "");
       input.spellcheck = false;
       if (opts.maxLength) input.maxLength = opts.maxLength;
-      if (index >= 4) input.placeholder = `填写 ${key} 选项内容（不需要时留空或移除）`;
+      if (index >= minKeepCount) input.placeholder = `填写 ${key} 选项内容（不需要时留空或点 × 移除）`;
       if (index < expectedCount && !initialFigures.some((figure) => !figure?.removed && figure?.slot === key)) {
         input.placeholder = "未识读，请对照原卷补充";
       }
@@ -756,20 +762,19 @@
       rows[key] = row;
 
       row.append(createEl("span", "option-key-label", key), input);
-      if (index >= 4) {
+      if (index >= minKeepCount) {
         const removeBtn = createEl("button", "button quiet small option-remove-btn", "×");
         removeBtn.type = "button";
-        removeBtn.title = `清空并收起选项 ${key}`;
+        removeBtn.title = `清空并删除选项 ${key}`;
+        removeBtn.setAttribute("aria-label", `删除选项 ${key}`);
         removeBtn.addEventListener("click", (event) => {
           event.preventDefault();
           if (isDisabled) return;
           input.value = "";
-          if (index + 1 === visibleCount) {
-            while (visibleCount > 4) {
-              const lastKey = keys[visibleCount - 1];
-              if (String(inputs[lastKey].value || "").trim() || isSlotLockedByFigure(lastKey)) break;
-              visibleCount -= 1;
-            }
+          while (visibleCount > minKeepCount) {
+            const lastKey = keys[visibleCount - 1];
+            if (String(inputs[lastKey].value || "").trim() || isSlotLockedByFigure(lastKey)) break;
+            visibleCount -= 1;
           }
           syncRows();
           input.dispatchEvent(new Event("input", { bubbles: true }));
@@ -806,7 +811,7 @@
 
     const updateFigures = (figures) => {
       lockedFigures = Array.isArray(figures) ? figures : [];
-      for (let i = keys.length - 1; i >= 4; i -= 1) {
+      for (let i = keys.length - 1; i >= minKeepCount; i -= 1) {
         if (isSlotLockedByFigure(keys[i]) && visibleCount < i + 1) {
           visibleCount = i + 1;
         }

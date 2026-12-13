@@ -7795,6 +7795,15 @@
       const hasAi = Boolean(q.aiAnswer && (q.aiAnswer.analysis || q.aiAnswer.answer));
 
       if (savedSol) {
+        const allSolFigs = Array.isArray(savedSol.figures) ? savedSol.figures : [];
+        const answerFigs = allSolFigs.filter(f => f && f.position === 'answer');
+        const analysisFigs = allSolFigs.filter(f => f && f.position !== 'answer');
+        const answerFigHtml = answerFigs.length && typeof SharedOneNote !== 'undefined'
+          ? SharedOneNote.figuresHtml({ figures: answerFigs }, API_BASE)
+          : '';
+        const analysisFigHtml = analysisFigs.length && typeof SharedOneNote !== 'undefined'
+          ? SharedOneNote.figuresHtml({ figures: analysisFigs }, API_BASE)
+          : '';
         return `
           <div class="space-y-2 bg-emerald-50/45 p-3.5 rounded-lg border border-emerald-200">
             <div class="flex items-center justify-between gap-2">
@@ -7803,9 +7812,9 @@
                 <span>✎ 编辑正式解析</span>
               </button>
             </div>
-            ${savedSol.answer ? `<div class="font-semibold text-emerald-900 text-xs">【答案】${escapeHtml(savedSol.answer)}</div>` : ''}
+            ${savedSol.answer || answerFigHtml ? `<div class="font-semibold text-emerald-900 text-xs">【答案】${savedSol.answer ? escapeHtml(savedSol.answer) : ''}${answerFigHtml}</div>` : ''}
             ${savedSol.analysis ? `<div class="eagle-analysis-body text-slate-800 leading-relaxed font-serif text-xs">${renderEagleAnalysisWithFiguresHtml(savedSol.analysis, q.rawFigures, q.number || q.questionNumber || 1, { docId: q.documentId || '', number: q.number || q.questionNumber || 1, multi: figureMultiOf(q.documentId || '', q.number || q.questionNumber || 1) })}</div>` : ''}
-            ${typeof SharedOneNote !== 'undefined' ? SharedOneNote.figuresHtml(savedSol, API_BASE) : ''}
+            ${analysisFigHtml}
           </div>
         `;
       }

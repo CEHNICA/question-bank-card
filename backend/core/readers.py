@@ -849,14 +849,21 @@ def parse_reading(text: str, number: int) -> dict:
     if stem_described:
         figure_descriptions.append("stem")
     if options:
-        # 模型偶尔把选项也写进题干末尾：从独占一行的"A."起截掉。
-        cut = re.search(r"\n\s*A\s*[.．、:：]", stem)
+        # 模型偶尔把选项也写进题干末尾：从独占一行的 "A." / "（A）" / "A)" 起截掉。
+        cut = re.search(r"\n\s*(?:[（(]\s*[AＡ]\s*[)）]|[AＡ]\s*[.．、:：)）])", stem)
         if cut:
             stem = stem[: cut.start()].rstrip()
-    elif kind in {"single_choice", "multiple_choice"}:
-        # 另一种写法：选项全写在【题干】里（“…（ ）A. √23 B. √5 C. √26 D. √11”），
-        # 【A】–【D】为空。拆出来，否则两次识读只因写法不同而“不一致”。
-        stem, options = split_inline_options(stem)
+    elif kind in {"single_choice", "multiple_choice", "unknown"}:
+        # 另一种写法：选项全写在【题干】里（“…（ ）A. √23 B. √5 C. √26 D. √11”
+        # 或小学三选题 “…（ ）\nA. …\nB. …\nC. …”），【A】–【D】为空。拆出来，否则两次识读只因写法不同而“不一致”。
+        split_stem, split_options = split_inline_options(
+            stem,
+            allow_two=kind in {"single_choice", "multiple_choice"},
+        )
+        if split_options:
+            stem, options = split_stem, split_options
+            if kind == "unknown" and len(options) >= 3:
+                kind = "multiple_choice" if "多选" in stem else "single_choice"
     stem = drop_filled_choice(stem)
     count_match = re.fullmatch(r"([1-8１-８])(?:\s*[个项])?", tags.get("选项数", ""))
     return {
@@ -943,27 +950,100 @@ def parse_multi_readings(text: str, fallback_number: int = 1) -> list[dict]:
     return readings
 
 
-_INLINE_OPTIONS = re.compile(
-    r"(?:(?<=[\s)）　])|^)A\s*[.．、]\s*(?P<A>.+?)\s+B\s*[.．、]\s*(?P<B>.+?)\s+"
-    r"C\s*[.．、]\s*(?P<C>.+?)\s+D\s*[.．、]\s*(?P<D>.+?)"
-    r"(?:\s+E\s*[.．、]\s*(?P<E>.+?))?(?:\s+F\s*[.．、]\s*(?P<F>.+?))?"
-    r"(?:\s+G\s*[.．、]\s*(?P<G>.+?))?(?:\s+H\s*[.．、]\s*(?P<H>.+?))?\s*$",
-    re.S,
+_FULLWIDTH_OPTION_TRANS = str.maketrans("ＡＢＣＤＥＦＧＨ", "ABCDEFGH")
+_INLINE_OPT_MARKER = re.compile(
+    r"(?:^|(?<=[\s)）　。．？！?!：:；;]))"
+    r"(?:(?P<open>[（(])\s*(?P<l1>[A-HＡ-Ｈ])\s*[)）]|(?P<l2>[A-HＡ-Ｈ])\s*(?P<sep>[.．、:：)）]))"
 )
 
 
-def split_inline_options(stem: str) -> tuple[str, dict[str, str]]:
-    """“…（ ）A. 2 B. 3 C. 4 D. 5” → (“…（ ）”, {A: 2, …}); unchanged when not all four are there."""
-    match = _INLINE_OPTIONS.search(stem)
-    if not match or not match.start():
-        return stem, {}
-    options = {key: fix_symbols(match.group(key).strip()) for key in ("A", "B", "C", "D")}
-    if not all(options.values()):
-        return stem, {}
-    for extra_key in ("E", "F", "G", "H"):
-        if match.group(extra_key):
-            options[extra_key] = fix_symbols(match.group(extra_key).strip())
-    return stem[: match.start()].rstrip(), options
+def split_inline_options(stem: str, *, allow_two: bool = False) -> tuple[str, dict[str, str]]:
+    """Split trailing choice options from a stem into ``(stem, options)``.
+
+    Supports 3-option (A–C) and 4–8 option (A–H) choices written inline or across
+    lines with ``A.`` / ``A．`` / ``A、`` / ``A:`` / ``A：`` / ``A)`` / ``A）`` /
+    ``(A)`` / ``（A）``.  When ``allow_two`` is True and options start on separate
+    lines, 2-option (A–B) choices are also split.  Leaves geometry prose such as
+    ``点A. B两点间的距离`` and bare picture placeholders ``A. B. C. D.`` untouched.
+    """
+    text = str(stem or "")
+    if not text:
+        return text, {}
+    markers = list(_INLINE_OPT_MARKER.finditer(text))
+    if len(markers) < (2 if allow_two else 3):
+        return text, {}
+
+    def _marker_letter(match: re.Match[str]) -> str:
+        raw = match.group("l1") or match.group("l2") or ""
+        return raw.translate(_FULLWIDTH_OPTION_TRANS)
+
+    def _marker_style(match: re.Match[str]) -> str:
+        if match.group("open"):
+            return "paren"
+        sep = match.group("sep") or ""
+        if sep in {".", "．"}:
+            return "dot"
+        if sep in {":", "："}:
+            return "colon"
+        if sep in {")", "）"}:
+            return "rparen"
+        return sep
+
+    # Search from the last A marker backward so an earlier "(A)" in prose does not shadow real options.
+    for start_idx in range(len(markers) - 1, -1, -1):
+        first = markers[start_idx]
+        if _marker_letter(first) != "A":
+            continue
+        if first.start() == 0:
+            continue
+        style = _marker_style(first)
+        chain: list[tuple[str, re.Match[str]]] = [("A", first)]
+        next_expected_idx = 1
+        for candidate in markers[start_idx + 1 :]:
+            if next_expected_idx >= len(OPTION_KEYS):
+                break
+            letter = _marker_letter(candidate)
+            expected = OPTION_KEYS[next_expected_idx]
+            if letter != expected:
+                continue
+            # Non-A options must be preceded by whitespace so prose like "点B." never splits mid-option.
+            prev_char = text[candidate.start() - 1]
+            if not (prev_char.isspace() or prev_char == "\u3000"):
+                continue
+            cand_style = _marker_style(candidate)
+            if cand_style != style and not (cand_style in {"dot", "、"} and style in {"dot", "、"}):
+                continue
+            chain.append((letter, candidate))
+            next_expected_idx += 1
+
+        min_needed = 3
+        if allow_two and len(chain) == 2:
+            # For 2-option splits, require both A and B to start their own lines.
+            a_pos = chain[0][1].start()
+            b_pos = chain[1][1].start()
+            if "\n" in text[max(0, a_pos - 4) : a_pos] and "\n" in text[max(0, b_pos - 4) : b_pos]:
+                min_needed = 2
+        if len(chain) < min_needed:
+            continue
+
+        options: dict[str, str] = {}
+        valid = True
+        for idx, (letter, match) in enumerate(chain):
+            val_start = match.end()
+            val_end = chain[idx + 1][1].start() if idx + 1 < len(chain) else len(text)
+            value = fix_symbols(text[val_start:val_end].strip())
+            if not value:
+                valid = False
+                break
+            options[letter] = value
+        if not valid:
+            continue
+        new_stem = text[: first.start()].rstrip()
+        if not new_stem:
+            continue
+        return new_stem, options
+
+    return text, {}
 
 
 FILLED_CHOICE = re.compile(r"(?<=[\u4e00-\u9fff\s，,。：:$=＝])([（(])\s*[A-HＡ-Ｈ]{1,8}\s*([)）])(?=\s*[。．.]?\s*$)")

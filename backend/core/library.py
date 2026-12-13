@@ -471,10 +471,13 @@ def figure_file(question: Question, index: int) -> Path:
 def _content_figure(figure: dict) -> dict:
     item = {
         "slot": figure["slot"],
-        "page_idx": figure["page_idx"],
-        "bbox": figure["bbox"],
+        "page_idx": figure.get("page_idx", 0),
+        "bbox": figure.get("bbox", [0, 0, 0, 0]),
         "source": figure.get("source", "unknown"),
     }
+    word_asset = figure.get("word_asset")
+    if isinstance(word_asset, str) and word_asset:
+        item["word_asset"] = word_asset
     parts = figure_parts(figure)
     if parts:
         item["parts"] = parts

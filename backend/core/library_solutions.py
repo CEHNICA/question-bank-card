@@ -291,7 +291,7 @@ def save(publication, payload):
             or not math.isfinite(width)
             or not 5 <= width <= 178
             or layout not in FIGURE_LAYOUTS
-            or position not in {"before", "after", "paragraph"}
+            or position not in {"answer", "before", "after", "paragraph"}
             or type(paragraph) is not int
             or not 0 <= paragraph <= 1000
         ):

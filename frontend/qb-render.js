@@ -16,8 +16,10 @@
 
   const OPTION_KEYS = ["A", "B", "C", "D", "E", "F", "G", "H"];
   // 默认至少展示 A–D（符合常规四选题习惯）；若题目包含或配图绑定了 E–H，则顺延展到最高出现项。
-  function shownOptionKeys(options, figures = [], expectedCount = 4) {
-    let last = expectedCount - 1;
+  function shownOptionKeys(options, figures = [], expectedCount) {
+    let last = Number.isInteger(expectedCount) && expectedCount >= 1
+      ? Math.min(expectedCount, OPTION_KEYS.length) - 1
+      : -1;
     for (let index = OPTION_KEYS.length - 1; index > last; index -= 1) {
       const key = OPTION_KEYS[index];
       if (String(options?.[key] ?? "").trim() || figures.some((figure) => figure.slot === key)) {
@@ -25,6 +27,7 @@
         break;
       }
     }
+    if (last < 0) last = Math.min(4, OPTION_KEYS.length) - 1;
     return OPTION_KEYS.slice(0, last + 1);
   }
   const EXPLICIT_MATH = /\$\$[\s\S]+?\$\$|\$[^$\n]+?\$|\\\([\s\S]+?\\\)|\\\[[\s\S]+?\\\]/g;
@@ -2099,35 +2102,47 @@
       return element;
     };
     const view = literal ? renderLiteral : renderTypeset;
-    const answer = make("p", "qb-answer-row");
+    const allFigs = Array.isArray(solutionFigures) ? solutionFigures.filter((item) => item && (item.url || resolveSolutionUrl)) : [];
+    const answerFigs = allFigs.filter((fig) => fig.position === "answer");
+    const figs = allFigs.filter((fig) => fig.position !== "answer");
+    const buildSolFig = (fig, altText = "答案解析配图") => {
+      const box = make("figure", "solution-figure qb-solution-figure");
+      const image = doc.createElement("img");
+      image.src = resolveSolutionUrl ? resolveSolutionUrl(fig) : fig.url;
+      image.alt = altText;
+      image.loading = "eager";
+      const width = Math.max(5, Math.min(178, Number(fig.display_width) || 40));
+      image.style.width = `${width}mm`;
+      image.style.maxWidth = "100%";
+      image.style.height = "auto";
+      box.append(image);
+      return box;
+    };
+    const answer = make("div", "qb-answer-row");
     answer.append(make("strong", "", "答案"));
-    const answerBody = make("span");
+    const answerBody = make("div", "qb-answer-body");
     if (trackSource) answerBody.dataset.qbField = "answer";
     // 选择题答案“B”“ACDF”是选项标号，按正体显示，不当作数学变量排成斜体。
     if (!literal && /^\s*[A-H]{1,8}\s*$/.test(String(content.answer ?? ""))) {
-      answerBody.className = "qb-choice-answer";
-      answerBody.textContent = String(content.answer).trim();
-      if (trackSource) previewSource(answerBody, 0, String(content.answer).length, "text", previewTextOffsets(String(content.answer), answerBody.textContent));
-    } else view(answerBody, content.answer, { empty, trackSource });
+      const choiceSpan = make("span", "qb-choice-answer", String(content.answer).trim());
+      if (trackSource) previewSource(choiceSpan, 0, String(content.answer).length, "text", previewTextOffsets(String(content.answer), choiceSpan.textContent));
+      answerBody.append(choiceSpan);
+    } else if (String(content.answer ?? "").trim() || !answerFigs.length || literal) {
+      const textSpan = make("span");
+      view(textSpan, content.answer, { empty, trackSource });
+      answerBody.append(textSpan);
+    }
+    if (answerFigs.length && !literal) {
+      answerFigs.forEach((fig) => answerBody.append(buildSolFig(fig, "答案配图")));
+    }
     answer.append(answerBody);
     const analysis = make("div", "qb-answer-row");
     analysis.append(make("strong", "", "解析"));
     const analysisBody = make("div", "qb-analysis");
     if (trackSource) analysisBody.dataset.qbField = "analysis";
-    const figs = Array.isArray(solutionFigures) ? solutionFigures.filter((item) => item && (item.url || resolveSolutionUrl)) : [];
     if (figs.length && !literal) {
       const addFig = (fig) => {
-        const box = make("figure", "solution-figure qb-solution-figure");
-        const image = doc.createElement("img");
-        image.src = resolveSolutionUrl ? resolveSolutionUrl(fig) : fig.url;
-        image.alt = "答案解析配图";
-        image.loading = "eager";
-        const width = Math.max(5, Math.min(178, Number(fig.display_width) || 40));
-        image.style.width = `${width}mm`;
-        image.style.maxWidth = "100%";
-        image.style.height = "auto";
-        box.append(image);
-        analysisBody.append(box);
+        analysisBody.append(buildSolFig(fig, "答案解析配图"));
       };
       figs.filter((fig) => fig.position === "before").forEach(addFig);
       const parts = splitAnalysisParagraphs(content.analysis);

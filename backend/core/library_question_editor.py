@@ -8,21 +8,28 @@ in the same transaction. Existing solution overlays remain on their versions.
 from __future__ import annotations
 
 import hashlib
+import io
+import os
 import re
+import uuid
 from copy import deepcopy
 from pathlib import Path
 
 from django.conf import settings
 from django.db import OperationalError, transaction
-from django.http import HttpResponseNotAllowed, JsonResponse
+from django.http import HttpResponse, HttpResponseNotAllowed, JsonResponse
 from django.shortcuts import get_object_or_404
 from django.utils import timezone
 from django.views.decorators.csrf import csrf_exempt
+from PIL import Image, ImageOps, UnidentifiedImageError
 
-from . import library, prose, qtypes, source_images
+from . import library, library_solutions, prose, qtypes, source_images
 from .figure_policy import CONFIRMED_NO_FIGURE, OK, candidate_key, cue_matches, figure_flag
 from .models import Paper, PublishedQuestion, Question
 from .textnorm import fix_symbols
+
+MAX_QUESTION_FIGURES = 24
+_PASTED_ASSET_RE = re.compile(r"^pasted-[0-9a-f]{16}\.png$")
 
 
 class EditorError(ValueError):
@@ -78,6 +85,53 @@ def editor_data(publication):
     }
 
 
+def _word_figures_dir(paper: Paper) -> Path:
+    from .pipeline import paper_dir
+
+    root = Path(settings.DATA_ROOT).resolve()
+    folder = paper_dir(paper) / "word-figures"
+    if any(part.is_symlink() for part in (folder.parent, folder)) or not folder.resolve().is_relative_to(root):
+        raise EditorError("配图目录异常，未写入文件", 409)
+    return folder
+
+
+def _store_pasted_question_figure(paper: Paper, raw_bytes: bytes) -> str:
+    if not raw_bytes:
+        raise EditorError("图片文件为空")
+    if len(raw_bytes) > library_solutions.MAX_UPLOAD_BYTES:
+        raise EditorError("题目配图超过 16 MiB，请压缩后重试", 413)
+    try:
+        opened = Image.open(io.BytesIO(raw_bytes))
+        opened.load()
+    except (UnidentifiedImageError, OSError, ValueError):
+        raise EditorError("请上传或粘贴有效的 PNG、JPEG 或 WebP 图片") from None
+    if opened.width < 1 or opened.height < 1 or opened.width * opened.height > library_solutions.MAX_PIXELS:
+        raise EditorError("图片尺寸过大或为空")
+    image: Image.Image = ImageOps.exif_transpose(opened).convert(
+        "RGBA" if "A" in opened.getbands() or "transparency" in opened.info else "RGB"
+    )
+    image = library_solutions._trim_white_border(image)
+    out = io.BytesIO()
+    image.save(out, format="PNG", optimize=True)
+    data = out.getvalue()
+    if len(data) > library_solutions.MAX_UPLOAD_BYTES:
+        raise EditorError("题目配图超过 16 MiB，请压缩后重试", 413)
+    folder = _word_figures_dir(paper)
+    folder.mkdir(parents=True, exist_ok=True)
+    name = f"pasted-{uuid.uuid4().hex[:16]}.png"
+    target = folder / name
+    temporary = folder / f".{name}.tmp"
+    try:
+        with temporary.open("xb") as stream:
+            stream.write(data)
+            stream.flush()
+            os.fsync(stream.fileno())
+        os.replace(temporary, target)
+    finally:
+        temporary.unlink(missing_ok=True)
+    return name
+
+
 def _figures(publication, question, payload):
     originals = publication.content.get("figures") or []
     if "figures" not in payload:
@@ -87,33 +141,50 @@ def _figures(publication, question, payload):
             return [], []
         return deepcopy(question.figures), list(range(len(originals)))
     requested = payload["figures"]
-    if not isinstance(requested, list) or len(requested) > len(originals):
-        raise EditorError("配图只能选择这道入库题已有的图片")
+    max_allowed = max(len(originals), MAX_QUESTION_FIGURES)
+    if not isinstance(requested, list) or len(requested) > max_allowed:
+        raise EditorError(f"题目配图最多 {max_allowed} 张")
     files = {figure.get("file"): index for index, figure in enumerate(originals)}
-    seen, result, indices = set(), [], []
+    allowed_keys = {"file", "uploaded_asset", "slot", "layout", "caption", "anchor", "anchor_host", "row_group"}
+    seen_files, seen_uploaded, result, indices = set(), set(), [], []
     for value in requested:
         if (
             not isinstance(value, dict)
-            or not {"file", "slot"} <= set(value)
-            or set(value) - {"file", "slot", "layout", "caption", "anchor", "anchor_host", "row_group"}
-            or not isinstance(value["file"], str)
-            or not isinstance(value["slot"], str)
+            or set(value) - allowed_keys
+            or not isinstance(value.get("slot"), str)
             or value["slot"] not in {"stem", *library.OPTION_KEYS}
         ):
-            raise EditorError("配图应提供已有图片 file、题干或选项 slot，以及可选的排法、位置、同行分组和图下小字")
+            raise EditorError("配图应提供已有图片 file 或新上传 uploaded_asset、位置 slot 及可选排法")
         layout = value.get("layout")
         if layout is not None and layout not in library.FIGURE_LAYOUTS:
             raise EditorError("配图排法应为自动、整行、左上或右上")
-        name = value["file"]
-        if name not in files or name in seen:
-            raise EditorError("配图不属于这道题，或同一张图片被重复添加")
-        seen.add(name)
-        index = files[name]
-        if index >= len(question.figures):
-            raise EditorError("来源配图已变化，请重新打开后修改", 409)
-        figure = deepcopy(question.figures[index])
-        # Geometry, provenance, cross-page pieces and label offsets stay intact.
-        figure["slot"] = value["slot"]
+        uploaded_asset = value.get("uploaded_asset")
+        name = value.get("file")
+        if isinstance(uploaded_asset, str) and uploaded_asset:
+            if not _PASTED_ASSET_RE.fullmatch(uploaded_asset) or uploaded_asset in seen_uploaded:
+                raise EditorError("新上传的题目配图无效或被重复添加")
+            asset_path = _word_figures_dir(question.paper) / uploaded_asset
+            if asset_path.is_symlink() or not asset_path.is_file():
+                raise EditorError("新上传的题目配图已失效，请重新粘贴或上传", 409)
+            seen_uploaded.add(uploaded_asset)
+            figure = {
+                "word_asset": uploaded_asset,
+                "slot": value["slot"],
+                "page_idx": 0,
+                "bbox": [0, 0, 0, 0],
+                "source": "manual",
+            }
+        else:
+            if not isinstance(name, str) or name not in files or name in seen_files:
+                raise EditorError("配图不属于这道题，或同一张图片被重复添加")
+            seen_files.add(name)
+            index = files[name]
+            if index >= len(question.figures):
+                raise EditorError("来源配图已变化，请重新打开后修改", 409)
+            figure = deepcopy(question.figures[index])
+            # Geometry, provenance, cross-page pieces and label offsets stay intact.
+            figure["slot"] = value["slot"]
+            indices.append(index)
         if layout is not None:
             figure["layout"] = layout
         if "caption" in value:
@@ -159,7 +230,6 @@ def _figures(publication, question, payload):
                 else:
                     figure.pop("row_group", None)
         result.append(figure)
-        indices.append(index)
     return result, indices
 
 
@@ -345,3 +415,132 @@ def question_editor(request, publication_id):
         # Do not expose paths, and do not partially save a card if publishing
         # its assets fails. The exception leaves save's atomic block first.
         return JsonResponse({"error": "保存未完成，原题和历史版本均保留；请重新载入或修复来源图片后再试"}, status=409)
+
+
+@csrf_exempt
+def question_figure_upload(request, publication_id):
+    """Upload or paste a new figure staged for a published question edit."""
+    if request.method != "POST":
+        return HttpResponseNotAllowed(["POST"])
+    from .views import _guard
+
+    rejected = _guard(request, json_body=False)
+    if rejected is not None:
+        return rejected
+    publication = get_object_or_404(PublishedQuestion, pk=publication_id)
+    question = Question.objects.select_related("paper").filter(pk=publication.question_id).first()
+    reason = _current_reason(publication, question)
+    if reason or question is None:
+        return JsonResponse({"error": reason or "来源题卡不可用，无法添加配图"}, status=409)
+    upload = request.FILES.get("image")
+    if upload is None:
+        return JsonResponse({"error": "请选择或粘贴一张图片"}, status=400)
+    raw_slot = str(request.POST.get("slot") or "stem").strip()
+    slot = raw_slot if raw_slot in {"stem", *library.OPTION_KEYS} else "stem"
+    try:
+        name = _store_pasted_question_figure(question.paper, upload.read())
+    except EditorError as error:
+        return JsonResponse({"error": str(error)}, status=error.status)
+    return JsonResponse(
+        {
+            "ok": True,
+            "figure": {
+                "file": "",
+                "uploaded_asset": name,
+                "slot": slot,
+                "layout": "auto",
+                "caption": "",
+                "anchor": "",
+                "anchor_host": "stem",
+                "row_group": "",
+                "url": f"/api/library/{publication.pk}/staged-question-figures/{name}",
+            },
+        },
+        status=201,
+    )
+
+
+def staged_question_figure(request, publication_id, name: str):
+    """Serve a newly staged pasted/uploaded question figure for live preview."""
+    if request.method != "GET":
+        return HttpResponseNotAllowed(["GET"])
+    if not _PASTED_ASSET_RE.fullmatch(str(name or "")):
+        return JsonResponse({"error": "配图名称不正确"}, status=404)
+    publication = get_object_or_404(PublishedQuestion, pk=publication_id)
+    question = Question.objects.select_related("paper").filter(pk=publication.question_id).first()
+    if question is None:
+        return JsonResponse({"error": "题目不存在"}, status=404)
+    try:
+        target = _word_figures_dir(question.paper) / name
+    except EditorError as error:
+        return JsonResponse({"error": str(error)}, status=error.status)
+    if target.is_symlink() or not target.is_file():
+        return JsonResponse({"error": "配图不存在"}, status=404)
+    response = HttpResponse(target.read_bytes(), content_type="image/png")
+    response["Cache-Control"] = "no-store"
+    return response
+
+
+@csrf_exempt
+def draft_question_figure_upload(request, question_id):
+    """Upload or paste a new figure directly onto a draft review question card."""
+    if request.method != "POST":
+        return HttpResponseNotAllowed(["POST"])
+    from . import views
+
+    rejected = views._guard(request, json_body=False)
+    if rejected is not None:
+        return rejected
+    question = get_object_or_404(Question.objects.select_related("paper", "group"), pk=question_id)
+    upload = request.FILES.get("image")
+    if upload is None:
+        return JsonResponse({"error": "请选择或粘贴一张图片"}, status=400)
+    raw_slot = str(request.POST.get("slot") or "stem").strip()
+    slot = raw_slot if raw_slot in {"stem", *library.OPTION_KEYS} else "stem"
+    try:
+        if len(question.figures or []) >= MAX_QUESTION_FIGURES:
+            raise EditorError(f"题目配图最多 {MAX_QUESTION_FIGURES} 张")
+        name = _store_pasted_question_figure(question.paper, upload.read())
+    except EditorError as error:
+        return JsonResponse({"error": str(error)}, status=error.status)
+    with transaction.atomic():
+        question = Question.objects.select_for_update().select_related("paper", "group").get(pk=question.pk)
+        previous_figures = deepcopy(question.figures or [])
+        figures = list(previous_figures)
+        figures.append(
+            {
+                "word_asset": name,
+                "slot": slot,
+                "page_idx": 0,
+                "bbox": [0, 0, 0, 0],
+                "source": "manual",
+                "layout": "auto",
+            }
+        )
+        question.figures = figures
+        now = timezone.now()
+        _review_figures(question, previous_figures, now)
+        question.flags = [flag for flag in question.flags or [] if not figure_flag(flag)]
+        if question.approved:
+            views._clear_approval(question)
+        if question.state in {Question.State.YELLOW, Question.State.RED}:
+            question.state = Question.State.YELLOW if question.flags else Question.State.GREEN
+        question.edited = True
+        question.content_revision += 1
+        question.save(
+            update_fields=[
+                "figures",
+                "figure_review",
+                "flags",
+                "state",
+                "approved",
+                "approved_at",
+                "approved_content_hash",
+                "approval_source",
+                "approval_agent",
+                "edited",
+                "content_revision",
+                "updated_at",
+            ]
+        )
+    return JsonResponse({"ok": True, "question": views.question_json(question)}, status=201)
