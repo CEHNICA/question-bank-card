@@ -9,6 +9,7 @@ import hashlib
 import json
 import os
 import re
+import secrets
 import shutil
 import socket
 import sqlite3
@@ -49,6 +50,7 @@ if INTAKE_PREVIEW:
     USER_ROOT = _local_app_data / "TiYouJuIntakePreview"
 DATABASE = USER_ROOT / "db.sqlite3"
 DATA_ROOT = USER_ROOT / "data"
+PLUGINS_ROOT = USER_ROOT / "plugins"
 VENV = BACKEND / ".venv"
 PYTHON = Path(sys.executable) if FROZEN else VENV / "Scripts" / "python.exe"
 REQUIREMENTS = BACKEND / "requirements.txt"
@@ -597,6 +599,153 @@ def _available_port() -> int:
     raise RuntimeError("没有可用的本机端口")
 
 
+def _ephemeral_port() -> int:
+    with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as listener:
+        listener.bind(("127.0.0.1", 0))
+        return int(listener.getsockname()[1])
+
+
+def _is_companion_plugin_enabled() -> bool:
+    """Only auto-start the Companion Sidecar at boot when enabled in plugins/state.json."""
+    state_file = DATA_ROOT / "plugins" / "state.json"
+    if not state_file.is_file():
+        return False
+    try:
+        parsed = json.loads(state_file.read_text(encoding="utf-8"))
+        if isinstance(parsed, dict):
+            enabled = parsed.get("enabled")
+            if isinstance(enabled, dict):
+                return bool(enabled.get("tiyouju-companion", False)) and bool(
+                    enabled.get("tiyouju-whiteboard", True)
+                )
+    except (OSError, ValueError):
+        return False
+    return False
+
+
+def _find_companion_sidecar() -> tuple[str, list[str], Path] | None:
+    """Locate the optional closed-source Companion Sidecar binary or sibling dev checkout.
+
+    Returns ``(mode, base_command, cwd)`` or ``None`` when running pure open-source mode.
+    """
+    explicit_exe = str(os.environ.get("TIYOUJU_COMPANION_EXE") or "").strip()
+    if explicit_exe:
+        exe_path = Path(explicit_exe).resolve()
+        if exe_path.is_file():
+            return ("binary", [str(exe_path)], exe_path.parent)
+
+    user_plugin_exe = PLUGINS_ROOT / "tiyouju-companion" / "runtime" / "tiyouju-companion.exe"
+    if user_plugin_exe.is_file():
+        return ("binary", [str(user_plugin_exe)], user_plugin_exe.parent)
+
+    bundled_exe = PROGRAM_ROOT / "companion" / "tiyouju-companion.exe"
+    if bundled_exe.is_file():
+        return ("binary", [str(bundled_exe)], bundled_exe.parent)
+
+    if FROZEN:
+        return None
+
+    use_binary = str(os.environ.get("TIYOUJU_COMPANION_USE_BINARY") or "").strip().lower() in {"1", "true", "yes"}
+    explicit_dir = str(os.environ.get("TIYOUJU_COMPANION_DIR") or "").strip()
+    candidates = [Path(explicit_dir).resolve()] if explicit_dir else [ROOT.parent / "tiyouju-companion"]
+    for repo in candidates:
+        if use_binary:
+            dev_exe = repo / "dist" / "tiyouju-companion" / "tiyouju-companion.exe"
+            if dev_exe.is_file():
+                return ("binary", [str(dev_exe)], dev_exe.parent)
+        if (repo / "tiyouju_companion" / "__main__.py").is_file() and PYTHON.is_file():
+            return ("source", [str(PYTHON), "-m", "tiyouju_companion"], repo)
+    return None
+
+
+def _wait_companion_health(url: str, process: subprocess.Popen, timeout: float = 6.0) -> bool:
+    deadline = time.monotonic() + timeout
+    while time.monotonic() < deadline:
+        if process.poll() is not None:
+            return False
+        try:
+            with urllib.request.urlopen(url + "/health", timeout=0.6) as resp:
+                data = json.loads(resp.read(2048))
+                if isinstance(data, dict) and data.get("ok"):
+                    return True
+        except (urllib.error.URLError, TimeoutError, ValueError, OSError):
+            pass
+        time.sleep(0.1)
+    return False
+
+
+def _start_companion_sidecar(
+    base_env: dict[str, str],
+    job: ChildJob | None,
+    processes: list[subprocess.Popen],
+    logs: list[object],
+) -> dict[str, str]:
+    """Start optional Companion Sidecar (when enabled in plugin state) and return web_env additions."""
+    env_additions: dict[str, str] = {"QB_PLUGINS_ROOT": str(PLUGINS_ROOT)}
+    external_url = str(os.environ.get("QB_COMPANION_URL") or "").strip().rstrip("/")
+    if external_url:
+        env_additions["QB_COMPANION_URL"] = external_url
+        external_token = str(os.environ.get("QB_COMPANION_TOKEN") or "").strip()
+        if external_token:
+            env_additions["QB_COMPANION_TOKEN"] = external_token
+        return env_additions
+
+    if not _is_companion_plugin_enabled():
+        return env_additions
+
+    found = _find_companion_sidecar()
+    if found is None:
+        return env_additions
+
+    mode, base_cmd, cwd = found
+    comp_port = _ephemeral_port()
+    token = secrets.token_urlsafe(32)
+    comp_data_root = DATA_ROOT / "plugins" / "tiyouju-companion" / "data"
+    comp_data_root.mkdir(parents=True, exist_ok=True)
+    cmd = [*base_cmd, "--host", "127.0.0.1", "--port", str(comp_port), "--data-root", str(comp_data_root)]
+    dev_monitor = str(os.environ.get("TIYOUJU_COMPANION_DEV_MONITOR") or "").strip().lower() in {"1", "true", "yes"}
+    if mode == "source" and dev_monitor:
+        cmd.append("--dev-monitor")
+
+    RUNTIME.mkdir(parents=True, exist_ok=True)
+    log_path = RUNTIME / "companion.log"
+    log_stream = log_path.open("ab", buffering=0)
+    child_env = {
+        k: v
+        for k, v in base_env.items()
+        if k.upper() not in SECRET_NAMES
+    }
+    child_env["TIYOUJU_COMPANION_TOKEN"] = token
+    child_env["QB_DATA_ROOT"] = str(comp_data_root)
+    child_env["TIYOUJU_COMPANION_DATA_ROOT"] = str(comp_data_root)
+    try:
+        proc = subprocess.Popen(
+            cmd,
+            cwd=cwd,
+            env=child_env,
+            stdin=subprocess.DEVNULL,
+            stdout=log_stream,
+            stderr=subprocess.STDOUT,
+            creationflags=subprocess.CREATE_NO_WINDOW,
+        )
+    except Exception:  # noqa: BLE001 - 伴学引擎启动失败不得阻断主题库运行
+        log_stream.close()
+        return env_additions
+
+    processes.append(proc)
+    logs.append(log_stream)
+    if job is not None:
+        job.add(proc)
+
+    comp_url = f"http://127.0.0.1:{comp_port}"
+    if not _wait_companion_health(comp_url, proc):
+        print("注意：独立伴学引擎未能按时就绪，白板画布仍可正常使用；详见 runtime/companion.log", flush=True)
+        return env_additions
+    env_additions["QB_COMPANION_URL"] = comp_url
+    env_additions["QB_COMPANION_TOKEN"] = token
+    return env_additions
+
+
 def _start(args: list[str], environment: dict[str, str], log_name: str) -> tuple[subprocess.Popen, object]:
     RUNTIME.mkdir(parents=True, exist_ok=True)
     log_path = RUNTIME / log_name
@@ -911,6 +1060,7 @@ def main() -> int:
         port = _available_port()
         url = f"http://127.0.0.1:{port}"
         job = ChildJob()
+        web_env.update(_start_companion_sidecar(base_env, job, processes, logs))
         web, log = _start(_runserver_command(port), web_env, "web.log")
         processes.append(web)
         logs.append(log)

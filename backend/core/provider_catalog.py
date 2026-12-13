@@ -258,7 +258,7 @@ MODEL_ROLE_CHOICES = {
     "checker_engine": frozenset(("auto", *ENGINES)),
     "arbiter_engine": frozenset(("primary", "checker", *ENGINES)),
 }
-DEFAULT_VISION_MODELS = {key: spec["default_model"] for key, spec in VISION.items()}
+DEFAULT_VISION_MODELS: dict[str, str] = {key: str(spec["default_model"]) for key, spec in VISION.items()}
 MODEL_ID = re.compile(r"[A-Za-z0-9][A-Za-z0-9._:/+\-]{0,159}")
 
 
@@ -267,14 +267,19 @@ def is_valid_model_id(value: object) -> bool:
     return isinstance(value, str) and MODEL_ID.fullmatch(value) is not None and "://" not in value
 
 
+def _pair(value: object) -> tuple[str, str]:
+    items = tuple(value) if isinstance(value, (tuple, list)) else ()
+    return (str(items[0]), str(items[1]))
+
+
 def credential_fields() -> dict[str, tuple[str, str]]:
     """仅返回切题 + 看图读题 4 家服务的凭据字段映射（保持既有契约）。"""
-    return {"mineru": MINERU["credential"], **{key: spec["credential"] for key, spec in VISION.items()}}
+    return {"mineru": _pair(MINERU["credential"]), **{key: _pair(spec["credential"]) for key, spec in VISION.items()}}
 
 
 def all_credential_fields() -> dict[str, tuple[str, str]]:
     """返回全平台 7 家服务的统一凭据字段映射（同一家在统一加密文件中只存一份池）。"""
-    return {**credential_fields(), **{key: spec["credential"] for key, spec in ANSWER_ONLY_SERVICES.items()}}
+    return {**credential_fields(), **{key: _pair(spec["credential"]) for key, spec in ANSWER_ONLY_SERVICES.items()}}
 
 
 def environment_names() -> dict[str, tuple[str, str]]:
@@ -331,18 +336,18 @@ def catalog_payload() -> dict[str, object]:
             }
         )
     for key in ("deepseek", "openrouter", "doubao", "custom"):
-        spec = ANSWER_ONLY_SERVICES[key]
+        ans_spec = ANSWER_ONLY_SERVICES[key]
         services.append(
             {
                 "key": key,
-                "label": spec["label"],
+                "label": ans_spec["label"],
                 "roles": ["answering"],
                 "recommended": False,
                 "free": key == "openrouter",
-                "signup": spec["signup"],
-                "note": spec["note"],
+                "signup": ans_spec["signup"],
+                "note": ans_spec["note"],
                 "input_label": "新的 API Key（留空就不改）",
-                "placeholder": f"粘贴 {spec['label']} 的 API Key（多账号用 ; 隔开）",
+                "placeholder": f"粘贴 {ans_spec['label']} 的 API Key（多账号用 ; 隔开）",
                 "answer_defaults": dict(ANSWER_DEFAULTS[key]),
                 "supports_test": True,
             }

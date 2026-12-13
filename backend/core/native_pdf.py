@@ -71,7 +71,7 @@ def classify_page_text(text: str, *, full_page_image: bool = False) -> list[str]
 
 def normalized_bbox(page, bbox) -> list[float] | None:
     rect = fitz.Rect(bbox)
-    if any(not math.isfinite(value) for value in rect):
+    if any(not math.isfinite(value) for value in (rect.x0, rect.y0, rect.x1, rect.y1)):
         return None
     rect = (rect * page.rotation_matrix) & page.rect
     bounds = page.rect
@@ -86,7 +86,8 @@ def normalized_bbox(page, bbox) -> list[float] | None:
 
 
 def extract(source: Path, selected_pages: list[int] | None = None) -> dict:
-    blocks, pages = [], []
+    blocks: list[dict] = []
+    pages: list[dict] = []
     with fitz.open(source) as pdf:
         selected = selected_pages if selected_pages is not None else list(range(len(pdf)))
         if any(type(index) is not int or not 0 <= index < len(pdf) for index in selected):
@@ -111,7 +112,10 @@ def extract(source: Path, selected_pages: list[int] | None = None) -> dict:
                 drawings = []
                 for drawing in page.get_drawings():
                     rect = fitz.Rect(drawing["rect"])
-                    if not all(math.isfinite(value) for value in rect) or rect.get_area() >= page.rect.get_area() * 0.8:
+                    if (
+                        not all(math.isfinite(value) for value in (rect.x0, rect.y0, rect.x1, rect.y1))
+                        or rect.get_area() >= page.rect.get_area() * 0.8
+                    ):
                         continue
                     # Stroked horizontal/vertical lines have zero area in the
                     # PDF path bounds, but occupy their actual stroke width.

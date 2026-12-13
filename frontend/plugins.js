@@ -1,0 +1,569 @@
+(() => {
+  "use strict";
+
+  const state = {
+    mounts: new Set(),
+    plugins: [],
+    activeSnapshot: null,
+    activePromise: null,
+    busyId: "",
+    statusText: "",
+    statusTone: "",
+    infoDialog: null,
+  };
+
+  function createEl(tag, className, text) {
+    const el = document.createElement(tag);
+    if (className) el.className = className;
+    if (text != null) el.textContent = text;
+    return el;
+  }
+
+  function notify(message, type = "info") {
+    if (typeof window !== "undefined" && typeof window.showToast === "function") {
+      window.showToast(message, type);
+    }
+  }
+
+  async function requestJson(url, { method = "GET", body } = {}) {
+    const headers = { Accept: "application/json", "X-QB-Request": "1" };
+    const init = { method, headers, cache: "no-store" };
+    if (body !== undefined) {
+      headers["Content-Type"] = "application/json";
+      init.body = JSON.stringify(body);
+    }
+    const resp = await fetch(url, init);
+    const text = await resp.text();
+    let data = {};
+    if (text) {
+      try {
+        data = JSON.parse(text);
+      } catch (_) {
+        data = { error: text };
+      }
+    }
+    if (!resp.ok || data.ok === false) {
+      throw new Error(data.error || `操作失败（HTTP ${resp.status}）`);
+    }
+    return data;
+  }
+
+  async function loadActive({ force = false } = {}) {
+    if (!force && state.activeSnapshot) return state.activeSnapshot;
+    if (!force && state.activePromise) return state.activePromise;
+    state.activePromise = requestJson("/api/plugins/active")
+      .then((data) => {
+        state.activeSnapshot = data;
+        return data;
+      })
+      .finally(() => {
+        state.activePromise = null;
+      });
+    return state.activePromise;
+  }
+
+  function isEnabled(pluginId) {
+    return Boolean(state.activeSnapshot?.plugins?.[pluginId]?.enabled);
+  }
+
+  function isRunning(pluginId) {
+    return Boolean(state.activeSnapshot?.plugins?.[pluginId]?.running);
+  }
+
+  function isPromptDismissed(pluginId) {
+    return Boolean(state.activeSnapshot?.plugins?.[pluginId]?.prompt_dismissed);
+  }
+
+  function broadcastChange(detail = {}) {
+    if (typeof window !== "undefined") {
+      window.dispatchEvent(new CustomEvent("tug:plugins-changed", { detail }));
+    }
+  }
+
+  async function refreshAll() {
+    try {
+      const [listData, activeData] = await Promise.all([
+        requestJson("/api/plugins"),
+        requestJson("/api/plugins/active"),
+      ]);
+      state.plugins = Array.isArray(listData.plugins) ? listData.plugins : [];
+      state.activeSnapshot = activeData;
+      renderAllMounts();
+      return listData;
+    } catch (error) {
+      state.statusText = error.message || "未能读取扩展列表";
+      state.statusTone = "is-error";
+      renderAllMounts();
+      return null;
+    }
+  }
+
+  async function togglePlugin(pluginId, enabled) {
+    if (state.busyId) return;
+    state.busyId = pluginId;
+    state.statusText = enabled ? "正在启用插件…" : "正在停用插件…";
+    state.statusTone = "";
+    renderAllMounts();
+    try {
+      const res = await requestJson(`/api/plugins/${encodeURIComponent(pluginId)}/toggle`, {
+        method: "POST",
+        body: { enabled: Boolean(enabled) },
+      });
+      await refreshAll();
+      const extra =
+        Array.isArray(res.cascade_disabled) && res.cascade_disabled.length
+          ? "（已联动停用依赖插件）"
+          : Array.isArray(res.cascade_enabled) && res.cascade_enabled.length
+            ? "（已联动开启前置插件）"
+            : "";
+      state.statusText = `${res.plugin?.name || pluginId}${enabled ? "已启用" : "已停用"}${extra}`;
+      state.statusTone = "is-success";
+      notify(state.statusText, "success");
+      broadcastChange({ pluginId, action: "toggle", enabled: Boolean(enabled), active: state.activeSnapshot });
+    } catch (error) {
+      state.statusText = error.message || "切换插件状态失败";
+      state.statusTone = "is-error";
+      notify(state.statusText, "error");
+    } finally {
+      state.busyId = "";
+      renderAllMounts();
+    }
+  }
+
+  async function installPlugin(pluginId) {
+    if (state.busyId) return null;
+    state.busyId = pluginId;
+    state.statusText = "正在免费安装并启动插件…";
+    state.statusTone = "";
+    renderAllMounts();
+    try {
+      const res = await requestJson(`/api/plugins/${encodeURIComponent(pluginId)}/install`, {
+        method: "POST",
+      });
+      await refreshAll();
+      state.statusText = `${res.plugin?.name || pluginId} 已安装并启用`;
+      state.statusTone = "is-success";
+      notify(state.statusText, "success");
+      broadcastChange({ pluginId, action: "install", enabled: true, active: state.activeSnapshot });
+      return res;
+    } catch (error) {
+      state.statusText = error.message || "安装插件失败";
+      state.statusTone = "is-error";
+      notify(state.statusText, "error");
+      throw error;
+    } finally {
+      state.busyId = "";
+      renderAllMounts();
+    }
+  }
+
+  async function installPluginArchive(pluginId, file) {
+    if (!file || state.busyId) return null;
+    state.busyId = pluginId;
+    state.statusText = `正在导入离线插件包 ${file.name}…`;
+    state.statusTone = "";
+    renderAllMounts();
+    try {
+      const form = new FormData();
+      form.append("archive", file);
+      const resp = await fetch(`/api/plugins/${encodeURIComponent(pluginId)}/install-archive`, {
+        method: "POST",
+        headers: { Accept: "application/json", "X-QB-Request": "1" },
+        body: form,
+        cache: "no-store",
+      });
+      const text = await resp.text();
+      const data = text ? JSON.parse(text) : {};
+      if (!resp.ok || data.ok === false) {
+        throw new Error(data.error || `导入失败（HTTP ${resp.status}）`);
+      }
+      await refreshAll();
+      state.statusText = `${data.plugin?.name || pluginId} 已从离线包安装并启用`;
+      state.statusTone = "is-success";
+      notify(state.statusText, "success");
+      broadcastChange({ pluginId, action: "install-archive", enabled: true, active: state.activeSnapshot });
+      return data;
+    } catch (error) {
+      state.statusText = error.message || "导入插件包失败";
+      state.statusTone = "is-error";
+      notify(state.statusText, "error");
+      throw error;
+    } finally {
+      state.busyId = "";
+      renderAllMounts();
+    }
+  }
+
+  async function uninstallPlugin(pluginId, pluginName) {
+    if (state.busyId) return;
+    if (typeof window !== "undefined" && typeof window.confirm === "function") {
+      const ok = window.confirm(
+        `确定卸载「${pluginName || pluginId}」程序文件？\n\n你的伴学记忆、个人设置和白板草稿都会安全保留，随时可免费重新安装。`
+      );
+      if (!ok) return;
+    }
+    state.busyId = pluginId;
+    state.statusText = "正在卸载插件程序（保留用户数据）…";
+    state.statusTone = "";
+    renderAllMounts();
+    try {
+      await requestJson(`/api/plugins/${encodeURIComponent(pluginId)}/uninstall`, { method: "POST" });
+      await refreshAll();
+      state.statusText = `${pluginName || pluginId} 已卸载（用户数据已保留）`;
+      state.statusTone = "is-success";
+      notify(state.statusText, "success");
+      broadcastChange({ pluginId, action: "uninstall", enabled: false, active: state.activeSnapshot });
+    } catch (error) {
+      state.statusText = error.message || "卸载失败";
+      state.statusTone = "is-error";
+      notify(state.statusText, "error");
+    } finally {
+      state.busyId = "";
+      renderAllMounts();
+    }
+  }
+
+  async function dismissPrompt(pluginId) {
+    const res = await requestJson(`/api/plugins/${encodeURIComponent(pluginId)}/dismiss-prompt`, {
+      method: "POST",
+    });
+    if (state.activeSnapshot?.plugins?.[pluginId]) {
+      state.activeSnapshot.plugins[pluginId].prompt_dismissed = true;
+    }
+    if (state.activeSnapshot && Array.isArray(res.dismissed_prompts)) {
+      state.activeSnapshot.dismissed_prompts = res.dismissed_prompts;
+    }
+    broadcastChange({ pluginId, action: "dismiss-prompt", active: state.activeSnapshot });
+    return res;
+  }
+
+  function openSimpleInfoDialog(title, lines) {
+    if (!state.infoDialog || !state.infoDialog.isConnected) {
+      const dlg = createEl("dialog", "tug-plugin-dialog");
+      dlg.id = "tugPluginInfoDialog";
+      dlg.style.width = "min(520px, calc(100vw - 28px))";
+      dlg.addEventListener("click", (e) => {
+        if (e.target === dlg && typeof dlg.close === "function") dlg.close();
+      });
+      document.body.append(dlg);
+      state.infoDialog = dlg;
+    }
+    const dlg = state.infoDialog;
+    const head = createEl("header", "tug-plugin-dialog-head");
+    const tw = createEl("div", "tug-plugin-dialog-title-wrap");
+    tw.append(createEl("h2", "tug-plugin-dialog-title", title));
+    const closeBtn = createEl("button", "tug-plugin-dialog-close", "✕");
+    closeBtn.type = "button";
+    closeBtn.addEventListener("click", () => {
+      if (typeof dlg.close === "function") dlg.close();
+      else dlg.removeAttribute("open");
+    });
+    head.append(tw, closeBtn);
+    const body = createEl("div", "tug-plugin-dialog-body");
+    for (const line of lines) {
+      body.append(createEl("p", "tug-plugin-summary", line));
+    }
+    dlg.replaceChildren(head, body);
+    if (typeof dlg.showModal === "function") {
+      if (!dlg.open) dlg.showModal();
+    } else {
+      dlg.setAttribute("open", "open");
+    }
+  }
+
+  function openPluginSettings(plugin) {
+    if (plugin.id === "tiyouju-companion") {
+      if (window.CompanionPluginSettings?.openModal) {
+        window.CompanionPluginSettings.openModal();
+      } else {
+        notify("伴学插件设置模块尚未加载", "error");
+      }
+      return;
+    }
+    if (plugin.id === "tiyouju-assistant-bridge") {
+      if (window.AssistantConnect?.openModal) {
+        window.AssistantConnect.openModal();
+      } else {
+        openSimpleInfoDialog("外部 AI 助手 / MCP 设置", [
+          "通过本机 tiyouju.exe CLI 或 MCP 协议接入 Codex、Claude、Antigravity 等外部 AI 助手。",
+          "你可以在「设置 → 关于」或工作台右上角 AI 连接入口打开一键接入向导与技能包导出。",
+        ]);
+      }
+      return;
+    }
+    if (plugin.id === "tiyouju-onenote") {
+      openSimpleInfoDialog("OneNote 联动插件说明", [
+        plugin.onenote_detected
+          ? "已检测到本机安装了桌面版 OneNote，开启插件后即可在题卡和工作台菜单中一键发送到 OneNote 手写做题，并查看按天刷题时间轴。"
+          : "暂未在注册表中检测到桌面版 OneNote（Office/OneNote 2016 桌面版）。如已安装仍可直接使用，网页版与微软商店 UWP 版暂不支持 COM 自动建页。",
+        "快捷键提示：在 OneNote 练习页中可使用 Ctrl + PageUp / PageDown 快速翻题；关闭插件仅隐藏界面入口，绝不删除已关联的 OneNote 笔记。",
+      ]);
+    }
+  }
+
+  function renderPluginCard(plugin) {
+    const card = createEl("article", `tug-plugin-card${plugin.enabled ? " is-enabled" : ""}`);
+    card.dataset.pluginId = plugin.id;
+
+    const top = createEl("div", "tug-plugin-card-top");
+    const titleWrap = createEl("div", "tug-plugin-title-wrap");
+    titleWrap.append(createEl("h4", "tug-plugin-name", plugin.name));
+
+    const badges = createEl("div", "tug-plugin-badges");
+    badges.append(
+      createEl(
+        "span",
+        `tug-plugin-badge ${plugin.open_source ? "is-free" : "is-official"}`,
+        plugin.open_source ? "开源免费" : plugin.entitlement?.label || "官方免费开放"
+      )
+    );
+    if (plugin.kind === "sidecar" && !plugin.installed) {
+      badges.append(createEl("span", "tug-plugin-badge is-off", "未安装"));
+    } else if (plugin.enabled) {
+      badges.append(
+        createEl(
+          "span",
+          "tug-plugin-badge is-on",
+          plugin.kind === "sidecar" && !plugin.running ? "已启用（待启动）" : "已启用"
+        )
+      );
+    } else {
+      badges.append(createEl("span", "tug-plugin-badge is-off", "已停用"));
+    }
+    titleWrap.append(badges);
+    top.append(titleWrap);
+
+    if (plugin.kind === "builtin" || plugin.installed) {
+      const swLabel = createEl("label", "tug-plugin-switch");
+      const sw = createEl("input");
+      sw.type = "checkbox";
+      sw.setAttribute("role", "switch");
+      sw.setAttribute("aria-label", `开关 ${plugin.name}`);
+      sw.checked = Boolean(plugin.enabled);
+      sw.disabled = state.busyId === plugin.id;
+      sw.addEventListener("change", () => {
+        void togglePlugin(plugin.id, sw.checked);
+      });
+      swLabel.append(sw);
+      top.append(swLabel);
+    }
+
+    const summary = createEl("p", "tug-plugin-summary", plugin.summary || "");
+    const meta = createEl("div", "tug-plugin-meta");
+    if (Array.isArray(plugin.depends_on) && plugin.depends_on.length) {
+      meta.append(createEl("span", "", "前置依赖：手写白板"));
+    }
+    if (plugin.version) {
+      meta.append(createEl("span", "", `版本：${plugin.version}`));
+    }
+    if (plugin.id === "tiyouju-onenote") {
+      meta.append(createEl("span", "", plugin.onenote_detected ? "本机已检测到桌面版 OneNote" : "需要桌面版 OneNote"));
+    }
+
+    const actions = createEl("div", "tug-plugin-actions");
+    const busy = state.busyId === plugin.id;
+
+    if (plugin.kind === "sidecar") {
+      const archiveInput = createEl("input");
+      archiveInput.type = "file";
+      archiveInput.accept = ".tugplugin,.zip";
+      archiveInput.hidden = true;
+      archiveInput.addEventListener("change", () => {
+        if (archiveInput.files?.[0]) {
+          void installPluginArchive(plugin.id, archiveInput.files[0]);
+          archiveInput.value = "";
+        }
+      });
+      actions.append(archiveInput);
+
+      if (!plugin.installed) {
+        const installBtn = createEl("button", "button small primary", busy ? "安装中…" : "免费安装");
+        installBtn.type = "button";
+        installBtn.disabled = busy;
+        installBtn.addEventListener("click", () => {
+          void installPlugin(plugin.id).catch(() => {});
+        });
+        const importBtn = createEl("button", "button small quiet", "导入本地包 (.tugplugin)");
+        importBtn.type = "button";
+        importBtn.disabled = busy;
+        importBtn.addEventListener("click", () => archiveInput.click());
+        actions.append(installBtn, importBtn);
+      } else {
+        if (plugin.has_settings && plugin.enabled) {
+          const cfgBtn = createEl("button", "button small", "设置");
+          cfgBtn.type = "button";
+          cfgBtn.disabled = busy;
+          cfgBtn.addEventListener("click", () => openPluginSettings(plugin));
+          actions.append(cfgBtn);
+        }
+        const updateBtn = createEl("button", "button small quiet", "导入更新包");
+        updateBtn.type = "button";
+        updateBtn.disabled = busy;
+        updateBtn.addEventListener("click", () => archiveInput.click());
+        const uninstallBtn = createEl("button", "button small quiet", "卸载程序");
+        uninstallBtn.type = "button";
+        uninstallBtn.disabled = busy;
+        uninstallBtn.addEventListener("click", () => {
+          void uninstallPlugin(plugin.id, plugin.name);
+        });
+        actions.append(updateBtn, uninstallBtn);
+      }
+    } else if (plugin.has_settings && plugin.enabled) {
+      const cfgBtn = createEl("button", "button small quiet", "设置与说明");
+      cfgBtn.type = "button";
+      cfgBtn.disabled = busy;
+      cfgBtn.addEventListener("click", () => openPluginSettings(plugin));
+      actions.append(cfgBtn);
+    }
+
+    const body = createEl("div");
+    body.style.display = "flex";
+    body.style.flexDirection = "column";
+    body.style.gap = "8px";
+    body.append(top, summary);
+    if (meta.childNodes.length) body.append(meta);
+    card.append(body);
+    if (actions.childNodes.length) card.append(actions);
+    return card;
+  }
+
+  function renderInto(container) {
+    const root = createEl("div", "tug-plugins-root");
+    const head = createEl("section", "settings-section");
+    const headRow = createEl("div", "tug-plugins-head");
+    const headCopy = createEl("div");
+    headCopy.append(
+      createEl("h3", "", "扩展中心"),
+      createEl(
+        "p",
+        "tug-plugins-lead",
+        "按需开启或安装扩展模块。未启用的插件不占用主界面空间；停用或卸载均保留你的本地笔记、草稿与记忆数据。"
+      )
+    );
+    const refreshBtn = createEl("button", "button small quiet", "刷新状态");
+    refreshBtn.type = "button";
+    refreshBtn.addEventListener("click", () => {
+      void refreshAll();
+    });
+    headRow.append(headCopy, refreshBtn);
+    head.append(headRow);
+
+    const statusLine = createEl("p", `tug-plugin-status ${state.statusTone || ""}`, state.statusText || "");
+    statusLine.setAttribute("role", "status");
+    if (state.statusText) head.append(statusLine);
+    root.append(head);
+
+    const grid = createEl("div", "tug-plugins-grid");
+    if (!state.plugins.length) {
+      grid.append(createEl("p", "settings-footnote", "正在读取扩展列表…"));
+    } else {
+      for (const plugin of state.plugins) {
+        grid.append(renderPluginCard(plugin));
+      }
+    }
+    root.append(grid);
+    container.replaceChildren(root);
+  }
+
+  function renderAllMounts() {
+    for (const mountEl of state.mounts) {
+      if (!mountEl || !mountEl.isConnected) {
+        state.mounts.delete(mountEl);
+        continue;
+      }
+      renderInto(mountEl);
+    }
+  }
+
+  function mount(container) {
+    if (!container) return;
+    state.mounts.add(container);
+    renderInto(container);
+    void refreshAll();
+  }
+
+  /**
+   * 渲染一个克制的场景化借机轻提示，带「立即免费安装/开启」与「以后不再提示」。
+   */
+  function renderDiscoveryPrompt({ pluginId, container, inline = false, onInstalled } = {}) {
+    if (!container) return null;
+    const info = state.activeSnapshot?.plugins?.[pluginId];
+    if (!info || info.enabled || info.prompt_dismissed || !info.discovery_prompt) {
+      container.replaceChildren();
+      container.hidden = true;
+      return null;
+    }
+
+    const prompt = info.discovery_prompt;
+    const card = createEl("div", `tug-discovery-card${inline ? " is-inline" : ""}`);
+    card.dataset.discoveryPlugin = pluginId;
+    const copy = createEl("div", "tug-discovery-copy");
+    copy.append(
+      createEl("div", "tug-discovery-title", prompt.title || "推荐扩展"),
+      createEl("div", "tug-discovery-body", prompt.body || "")
+    );
+
+    const status = createEl("div", "tug-discovery-status", "");
+    status.hidden = true;
+
+    const actions = createEl("div", "tug-discovery-actions");
+    const installBtn = createEl("button", "tug-discovery-btn is-primary", prompt.cta || "立即免费安装");
+    installBtn.type = "button";
+    const dismissBtn = createEl("button", "tug-discovery-btn is-quiet", "以后不再提示");
+    dismissBtn.type = "button";
+
+    installBtn.addEventListener("click", async () => {
+      installBtn.disabled = true;
+      dismissBtn.disabled = true;
+      status.hidden = false;
+      status.className = "tug-discovery-status";
+      status.textContent = pluginId === "tiyouju-companion" ? "正在免费安装并启动伴学插件…" : "正在开启插件…";
+      try {
+        const res = await installPlugin(pluginId);
+        container.replaceChildren();
+        container.hidden = true;
+        if (typeof onInstalled === "function") onInstalled(res);
+      } catch (error) {
+        installBtn.disabled = false;
+        dismissBtn.disabled = false;
+        status.hidden = false;
+        status.className = "tug-discovery-status is-error";
+        status.textContent = error.message || "安装失败，可前往「设置 → 扩展」重试或导入本地包";
+      }
+    });
+
+    dismissBtn.addEventListener("click", async () => {
+      dismissBtn.disabled = true;
+      try {
+        await dismissPrompt(pluginId);
+      } catch (_) {
+        /* ignore */
+      }
+      container.replaceChildren();
+      container.hidden = true;
+    });
+
+    actions.append(installBtn, dismissBtn);
+    copy.append(actions, status);
+    card.append(copy);
+    container.replaceChildren(card);
+    container.hidden = false;
+    return card;
+  }
+
+  window.TugPlugins = {
+    mount,
+    refresh: refreshAll,
+    loadActive,
+    isEnabled,
+    isRunning,
+    isPromptDismissed,
+    togglePlugin,
+    installPlugin,
+    installPluginArchive,
+    uninstallPlugin,
+    dismissPrompt,
+    renderDiscoveryPrompt,
+    openCompanionSettings: () => window.CompanionPluginSettings?.openModal?.(),
+  };
+})();

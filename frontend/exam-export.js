@@ -311,11 +311,121 @@
   // 指向卷面上的另一道题，老师按着找会找错。
   const PAPER_GROUPS = [["single_choice", "选择题"], ["multiple_choice", "多选题"],
     ["fill_blank", "填空题"], ["true_false", "判断题"], ["free_response", "解答题"]];
+  const HANDOUT_INDENT_STEP_MM = 8.0;
+  const HANDOUT_MAX_DEPTH = 3;
+
+  function handoutEntries(items, options = {}) {
+    const list = (Array.isArray(items) ? items : []).filter((item) => item && typeof item === "object" && item.id);
+    const orderedIds = [];
+    const byId = new Map();
+    for (const item of list) {
+      const id = String(item.id);
+      if (byId.has(id)) continue;
+      byId.set(id, item);
+      orderedIds.push(id);
+    }
+    if (!orderedIds.length) return [];
+    const rank = new Map(orderedIds.map((id, index) => [id, index]));
+    const rawEdges = Array.isArray(options?.guiding_edges) ? options.guiding_edges : [];
+    const childrenByParent = new Map();
+    const incoming = new Set();
+    const seenPairs = new Set();
+    for (const edge of rawEdges) {
+      if (!edge || typeof edge !== "object") continue;
+      if ((edge.relation_type || "guiding") !== "guiding") continue;
+      const parentId = String(edge.parent_id || "");
+      const childId = String(edge.child_id || "");
+      if (!parentId || !childId || parentId === childId) continue;
+      if (!byId.has(parentId) || !byId.has(childId)) continue;
+      const pairKey = `${parentId}\0${childId}`;
+      if (seenPairs.has(pairKey)) continue;
+      seenPairs.add(pairKey);
+      if (!childrenByParent.has(parentId)) childrenByParent.set(parentId, []);
+      childrenByParent.get(parentId).push({
+        child_id: childId,
+        sort_order: Number(edge.sort_order) || 0,
+        note: String(edge.note || "").trim(),
+      });
+      incoming.add(childId);
+    }
+    for (const children of childrenByParent.values()) {
+      children.sort((a, b) => (a.sort_order - b.sort_order)
+        || ((rank.get(a.child_id) ?? 0) - (rank.get(b.child_id) ?? 0))
+        || (a.child_id < b.child_id ? -1 : a.child_id > b.child_id ? 1 : 0));
+    }
+    const roots = orderedIds.filter((id) => !incoming.has(id));
+    const result = [];
+    const emitted = new Set();
+    let rootCounter = 0;
+
+    const walkChildren = (parentId, parentLabel, depth) => {
+      let childOrdinal = 0;
+      for (const edge of (childrenByParent.get(parentId) || [])) {
+        const childId = edge.child_id;
+        if (emitted.has(childId)) continue;
+        childOrdinal += 1;
+        const label = `${parentLabel}.${childOrdinal}`;
+        const displayDepth = Math.min(depth, HANDOUT_MAX_DEPTH);
+        emitted.add(childId);
+        result.push({
+          id: childId,
+          item: byId.get(childId),
+          depth,
+          display_depth: displayDepth,
+          label,
+          indent_mm: displayDepth * HANDOUT_INDENT_STEP_MM,
+          parent_id: parentId,
+          note: edge.note,
+        });
+        walkChildren(childId, label, depth + 1);
+      }
+    };
+
+    for (const rootId of roots) {
+      if (emitted.has(rootId)) continue;
+      rootCounter += 1;
+      const label = String(rootCounter);
+      emitted.add(rootId);
+      result.push({
+        id: rootId,
+        item: byId.get(rootId),
+        depth: 0,
+        display_depth: 0,
+        label,
+        indent_mm: 0,
+        parent_id: null,
+        note: "",
+      });
+      walkChildren(rootId, label, 1);
+    }
+    for (const qid of orderedIds) {
+      if (emitted.has(qid)) continue;
+      rootCounter += 1;
+      const label = String(rootCounter);
+      emitted.add(qid);
+      result.push({
+        id: qid,
+        item: byId.get(qid),
+        depth: 0,
+        display_depth: 0,
+        label,
+        indent_mm: 0,
+        parent_id: null,
+        note: "",
+      });
+      walkChildren(qid, label, 1);
+    }
+    return result;
+  }
 
   function paperGroups(items, options = {}) {
     const list = (Array.isArray(items) ? items : []).filter((item) => item && typeof item === "object");
     if (options && options.group_mode === "basket_order") {
       return list.length ? [[null, list]] : [];
+    }
+    if (options && options.group_mode === "handout_tree") {
+      const entries = handoutEntries(list, options);
+      return entries.length ? [[null, entries.map((entry) => entry.item)]] : [];
     }
     const known = new Set(PAPER_GROUPS.map(([key]) => key));
     const groups = [];
@@ -436,7 +546,7 @@
     if (!options?.scoring_enabled) return "";
     const score = questionScore(item, options);
     const qType = String(item?.question_type || item?.type || "other");
-    if (options.group_mode === "basket_order" || qType === "free_response") return `（${formatScore(score)} 分）`;
+    if (options.group_mode === "basket_order" || options.group_mode === "handout_tree" || qType === "free_response") return `（${formatScore(score)} 分）`;
     const distinct = new Set((group || []).map(g => questionScore(g, options)));
     return distinct.size > 1 ? `（${formatScore(score)} 分）` : "";
   }
@@ -446,6 +556,8 @@
     if (!Array.isArray(items) || !items.length) throw new Error("请先选题，再导出试卷。");
     if (!["docx", "split", "pdf"].includes(format)) throw new Error("请选择 PDF、Word 或分卷 Word。");
     const options = JSON.parse(JSON.stringify(print_options || {}));
+    const guidingEdges = Array.isArray(options.guiding_edges) ? options.guiding_edges : [];
+    delete options.guiding_edges;
     if (!["questions", "answers", "combined"].includes(options.document)) options.document = options.answers === false ? "questions" : "combined";
     if ((options.document === "answers" || format === "split") && !items.some((item) => selectedAnswer(item, options))) throw new Error("所选题目没有可附的答案或解析，请先导出题目卷。");
     downloading = true;
@@ -459,7 +571,7 @@
       // 按卷面顺序发，不是按试题篮顺序。后端报的「第 N 题」是 ids 里的位置，
       // 篮里的顺序跟卷面（按题型重排）不是一回事时，老师按那个号去卷子上找会找错。
       // 排出来的文件本身不受影响：后端还会按题型再分一次组，组内顺序不变。
-      const rank = new Map(paperOrder(items, options).map((id, index) => [id, index]));
+      const rank = new Map(paperOrder(items, { ...options, guiding_edges: guidingEdges }).map((id, index) => [id, index]));
       const ordered = [...items].sort((a, b) => (rank.get(a.id) ?? items.length) - (rank.get(b.id) ?? items.length));
       const rendered_fields = {};
       for (let index = 0; index < ordered.length; index++) {
@@ -581,6 +693,7 @@
   }
 
   return Object.freeze({ serializeField, serializeFields, selectedAnswer, fileName, paperGroups, paperOrder,
+    HANDOUT_INDENT_STEP_MM, HANDOUT_MAX_DEPTH, handoutEntries,
     shortSectionLabel, sectionHeading, DEFAULT_TYPE_SCORES, formatScore, questionScore, totalExamScore,
     studentHeaderText, questionScorePrefix, download, previewPaper, fillMeasured, measureOptionColumns, measureFigureWidths });
 });

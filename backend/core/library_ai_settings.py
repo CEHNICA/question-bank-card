@@ -1057,6 +1057,35 @@ def _mark_unverified(config: dict, *, reason: str = "") -> None:
             )
 
 
+def _extract_reasoning_text(message: dict) -> str:
+    """Best-effort extract plain CoT reasoning text from a non-streaming completion message."""
+    if not isinstance(message, dict):
+        return ""
+    parts: list[str] = []
+    reasoning = message.get("reasoning_content")
+    if isinstance(reasoning, str) and reasoning.strip():
+        parts.append(reasoning.strip())
+    else:
+        alt = message.get("reasoning")
+        if isinstance(alt, str) and alt.strip():
+            parts.append(alt.strip())
+    details = message.get("reasoning_details")
+    if isinstance(details, list):
+        for item in details:
+            if isinstance(item, dict) and isinstance(item.get("text"), str) and item["text"].strip():
+                parts.append(item["text"].strip())
+    raw_content = message.get("content")
+    if isinstance(raw_content, str):
+        for blk in re.findall(r"<(?:think|thought)>(.*?)</(?:think|thought)>", raw_content, flags=re.S):
+            if blk.strip():
+                parts.append(blk.strip())
+        if "<think>" not in raw_content and "<thought>" not in raw_content:
+            orphan = re.match(r"^(.*?)</(?:think|thought)>\s*.+$", raw_content, flags=re.S)
+            if orphan and orphan.group(1).strip():
+                parts.append(orphan.group(1).strip())
+    return "\n".join(parts).strip()
+
+
 def _response_content(message: dict) -> tuple[str, bool]:
     """Compatible reasoning may be separate or wrapped; only return the answer."""
     if not isinstance(message, dict):
@@ -1450,7 +1479,12 @@ def _request(
             raise TruncationError("答案超过本次长度限制，未保存不完整结果。")
         message = choice["message"]
         text, thinking = _response_content(message)
-        return text, {"model": str(body.get("model") or config["model"]), "thinking": thinking}
+        reasoning_text = _extract_reasoning_text(message)
+        return text, {
+            "model": str(body.get("model") or config["model"]),
+            "thinking": thinking,
+            "reasoning_text": reasoning_text,
+        }
     except ServiceError:
         raise
     except requests.Timeout:

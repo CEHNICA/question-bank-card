@@ -273,7 +273,9 @@
       }
       renderInlineActiveChips();
       if (filterState.folderType === 'trash') renderRecycleBinPanel();
-      showToast(toastMessage || `已将文件夹「${roots[0].name}」移入回收站（Ctrl+Z 撤销）`, 'info');
+      if (toastMessage !== null) {
+        showToast(toastMessage || `已将文件夹「${roots[0].name}」移入回收站（Ctrl+Z 撤销）`, 'info');
+      }
       return roots.length;
     }
 
@@ -339,6 +341,273 @@
       renderInlineActiveChips();
       if (filterState.folderType === 'trash') renderRecycleBinPanel();
       showToast(`已将智能文件夹「${rootItem.name}」移入回收站`, 'info');
+    }
+
+    function moveLocalFoldersAndSmartsToTrash(userFolderIds, smartFolderIds, undoLabel, toastMessage) {
+      const ufList = readUserFolders();
+      const csfList = readCustomSmartFolders();
+      const ufRoots = Array.from(new Set((userFolderIds || []).map(String).filter(Boolean)))
+        .map(id => ufList.find(x => x.id === id))
+        .filter(Boolean);
+      const csfRoots = Array.from(new Set((smartFolderIds || []).map(String).filter(Boolean)))
+        .map(id => csfList.find(x => x.id === id))
+        .filter(Boolean);
+      if (!ufRoots.length && !csfRoots.length) return { folders: 0, smarts: 0 };
+
+      const undoToken = beginFolderUndo(undoLabel || '批量删除文件夹');
+      const trash = readLocalTrash();
+      const nowIso = new Date().toISOString();
+      const removedUf = new Set();
+      const removedCsf = new Set();
+
+      ufRoots.forEach(rootItem => {
+        if (removedUf.has(rootItem.id)) return;
+        const subtree = collectFolderSubtreeIds(ufList, rootItem.id);
+        const itemsToTrash = ufList.filter(x => subtree.has(x.id));
+        subtree.forEach(id => removedUf.add(id));
+        trash.folders.unshift({
+          trashId: 'tr_uf_' + Date.now() + '_' + Math.random().toString(36).slice(2, 6),
+          deletedAt: nowIso,
+          rootId: rootItem.id,
+          rootName: rootItem.name,
+          originalParentId: rootItem.parentId || null,
+          items: itemsToTrash
+        });
+      });
+
+      csfRoots.forEach(rootItem => {
+        if (removedCsf.has(rootItem.id)) return;
+        const subtree = collectFolderSubtreeIds(csfList, rootItem.id);
+        const itemsToTrash = csfList.filter(x => subtree.has(x.id));
+        subtree.forEach(id => removedCsf.add(id));
+        trash.smartFolders.unshift({
+          trashId: 'tr_csf_' + Date.now() + '_' + Math.random().toString(36).slice(2, 6),
+          deletedAt: nowIso,
+          rootId: rootItem.id,
+          rootName: rootItem.name,
+          originalParentId: rootItem.parentId || null,
+          items: itemsToTrash
+        });
+      });
+
+      writeLocalTrash(trash);
+      if (removedUf.size && typeof readDocPlacements === 'function' && typeof writeDocPlacements === 'function') {
+        const placements = readDocPlacements();
+        let placementChanged = false;
+        Object.keys(placements).forEach(docId => {
+          const pid = placements[docId] && placements[docId].parentId;
+          if (pid && removedUf.has(pid)) {
+            delete placements[docId];
+            placementChanged = true;
+          }
+        });
+        if (placementChanged) writeDocPlacements(placements);
+      }
+      if (removedUf.size) writeUserFolders(ufList.filter(x => !removedUf.has(x.id)));
+      if (removedCsf.size) writeCustomSmartFolders(csfList.filter(x => !removedCsf.has(x.id)));
+      commitFolderUndo(undoToken, true);
+
+      const activeRemovedUf = filterState.userFolderId && removedUf.has(filterState.userFolderId);
+      const activeCustomId = folderTreeState.activeId && folderTreeState.activeId.startsWith('custom:')
+        ? folderTreeState.activeId.slice('custom:'.length)
+        : '';
+      const activeRemovedCsf = activeCustomId && removedCsf.has(activeCustomId);
+      if (activeRemovedUf || activeRemovedCsf) {
+        filterState.smartFilter = '';
+        filterState.folderType = 'all';
+        filterState.userFolderId = '';
+        filterState.folderPaperIds = [];
+        filterState.folderTagIds = [];
+        filterState.folderSections = [];
+        folderTreeState.activeId = 'all';
+        applyFilters({ preserveQuestionPosition: true });
+      } else {
+        renderFolderTree();
+      }
+      renderInlineActiveChips();
+      if (filterState.folderType === 'trash') renderRecycleBinPanel();
+      if (toastMessage) {
+        showToast(toastMessage, 'info', {
+          label: '撤销',
+          run: () => { if (typeof undoLastFolderOrganizeAction === 'function') undoLastFolderOrganizeAction(); }
+        });
+      }
+      return { folders: ufRoots.length, smarts: csfRoots.length };
+    }
+
+    function dedupeAncestorRoots(list, candidateIds) {
+      const selected = new Set((candidateIds || []).map(String).filter(Boolean));
+      const byId = new Map((list || []).map(item => [String(item.id), item]));
+      const roots = [];
+      selected.forEach(id => {
+        const item = byId.get(id);
+        if (!item) return;
+        let curPid = item.parentId ? String(item.parentId) : '';
+        const seen = new Set([id]);
+        let hasSelectedAncestor = false;
+        while (curPid && !seen.has(curPid)) {
+          seen.add(curPid);
+          if (selected.has(curPid)) {
+            hasSelectedAncestor = true;
+            break;
+          }
+          const parent = byId.get(curPid);
+          curPid = parent && parent.parentId ? String(parent.parentId) : '';
+        }
+        if (!hasSelectedAncestor) roots.push(item);
+      });
+      return roots;
+    }
+
+    async function executeBatchFolderTrash({ userFolderIds = [], smartFolderIds = [], paperIds = [] } = {}) {
+      if (userFolderIds.length || smartFolderIds.length) {
+        moveLocalFoldersAndSmartsToTrash(
+          userFolderIds,
+          smartFolderIds,
+          `批量删除 ${userFolderIds.length + smartFolderIds.length} 个文件夹`,
+          ''
+        );
+      }
+      let movedPapers = 0;
+      const failedPapers = [];
+      for (const paperId of paperIds) {
+        try {
+          await eagleApiPost(`/api/papers/${paperId}/archive`, {}, '归档试卷失败', { 'Content-Type': 'application/json', 'X-QB-Request': '1' });
+          let wData;
+          try {
+            wData = await eagleApiPost('/api/library/withdraw-batch', { document_id: paperId }, '下架试卷题目失败', { 'Content-Type': 'application/json', 'X-QB-Request': '1' });
+          } catch (withdrawError) {
+            await eagleApiPost(`/api/papers/${paperId}/restore`, {}, '恢复归档失败').catch(() => {});
+            throw withdrawError;
+          }
+          const withdrawnIds = Array.isArray(wData.withdrawn) ? wData.withdrawn.map(String) : [];
+          if (withdrawnIds.length) {
+            const qMap = readPaperTrashQidsMap();
+            qMap[paperId] = withdrawnIds;
+            writePaperTrashQidsMap(qMap);
+          }
+          if (filterState.folderPaperIds.includes(paperId) || filterState.paperId === paperId) {
+            filterState.folderPaperIds = [];
+            filterState.paperId = '';
+            filterState.paperName = '';
+            filterState.folderType = 'all';
+            folderTreeState.activeId = 'all';
+          }
+          movedPapers += 1;
+        } catch (err) {
+          const p = papersData.find(x => String(x.id) === String(paperId));
+          failedPapers.push((p ? p.name : paperId) + (err && err.message ? `（${err.message}）` : ''));
+        }
+      }
+      if (typeof clearFolderMultiSelection === 'function') clearFolderMultiSelection({ rerender: false });
+      if (paperIds.length) {
+        await loadInitialLibraryData();
+        await refreshLibraryTrash();
+        renderFolderTree();
+        renderInlineActiveChips();
+        applyFilters({ preserveQuestionPosition: true });
+      }
+      const totalDone = userFolderIds.length + smartFolderIds.length + movedPapers;
+      if (failedPapers.length) {
+        showToast(`已移入回收站 ${totalDone} 项；${failedPapers.length} 份失败：${failedPapers[0]}`, 'error');
+      } else {
+        showToast(`已将所选 ${totalDone} 项移入回收站`, 'info');
+      }
+    }
+
+    function confirmDeleteFolderNodes(rawNodeIds) {
+      const ids = Array.from(new Set((Array.isArray(rawNodeIds) ? rawNodeIds : [rawNodeIds]).map(String).filter(Boolean)));
+      if (!ids.length) return;
+      const rawUfIds = [];
+      const rawCsfIds = [];
+      const rawPaperIds = [];
+      ids.forEach(nid => {
+        if (nid.startsWith('userfolder:')) rawUfIds.push(nid.slice('userfolder:'.length));
+        else if (nid.startsWith('custom:')) rawCsfIds.push(nid.slice('custom:'.length));
+        else if (nid.startsWith('paper:')) rawPaperIds.push(nid.slice('paper:'.length));
+        else if (nid.startsWith('book:')) rawPaperIds.push(nid.slice('book:'.length));
+      });
+
+      const ufList = readUserFolders();
+      const csfList = readCustomSmartFolders();
+      const ufRoots = dedupeAncestorRoots(ufList, rawUfIds);
+      const csfRoots = dedupeAncestorRoots(csfList, rawCsfIds);
+      const paperIds = Array.from(new Set(rawPaperIds)).filter(pid => papersData.some(p => String(p.id) === String(pid)));
+      const totalItems = ufRoots.length + csfRoots.length + paperIds.length;
+      if (!totalItems) return;
+
+      const placements = typeof readDocPlacements === 'function' ? readDocPlacements() : {};
+      const allUfSubtreeIds = new Set();
+      ufRoots.forEach(r => collectFolderSubtreeIds(ufList, r.id).forEach(id => allUfSubtreeIds.add(id)));
+      const ufQuestionIds = new Set();
+      ufList.forEach(f => {
+        if (allUfSubtreeIds.has(f.id) && Array.isArray(f.questionIds)) {
+          f.questionIds.forEach(qid => {
+            const s = String(qid || '').trim();
+            if (s) ufQuestionIds.add(s);
+          });
+        }
+      });
+      const hasPlacedDocs = Object.values(placements).some(entry => entry && allUfSubtreeIds.has(entry.parentId));
+
+      // 空自建夹 / 空智能夹：免弹窗直进回收站并附撤销入口
+      if (paperIds.length === 0 && ufQuestionIds.size === 0 && !hasPlacedDocs) {
+        const ufIds = ufRoots.map(r => r.id);
+        const csfIds = csfRoots.map(r => r.id);
+        const undoLabel = totalItems === 1
+          ? `删除「${(ufRoots[0] || csfRoots[0]).name}」`
+          : `清理 ${totalItems} 个空文件夹`;
+        const toastMsg = totalItems === 1
+          ? `已将「${(ufRoots[0] || csfRoots[0]).name}」移入回收站（Ctrl+Z 撤销）`
+          : `已将 ${totalItems} 个空文件夹移入回收站（Ctrl+Z 撤销）`;
+        moveLocalFoldersAndSmartsToTrash(ufIds, csfIds, undoLabel, toastMsg);
+        if (typeof clearFolderMultiSelection === 'function') clearFolderMultiSelection({ rerender: false });
+        return;
+      }
+
+      if (totalItems === 1) {
+        if (paperIds.length === 1) {
+          confirmDeletePaper(paperIds[0]);
+          return;
+        }
+        if (ufRoots.length === 1) {
+          confirmDeleteUserFolder(ufRoots[0].id);
+          return;
+        }
+      }
+
+      const impacts = [];
+      if (ufRoots.length) {
+        impacts.push(
+          `自建文件夹 ${ufRoots.length} 个（共 ${allUfSubtreeIds.size} 个目录，含 ${ufQuestionIds.size} 道题目引用，不会删除正式题库原题）`
+        );
+      }
+      if (csfRoots.length) {
+        impacts.push(`智能文件夹 ${csfRoots.length} 个（仅删除筛选条件，不影响题库试题）`);
+      }
+      if (paperIds.length) {
+        const totalPub = paperIds.reduce((sum, pid) => {
+          const doc = papersData.find(p => String(p.id) === String(pid));
+          return sum + Math.max(0, Number(doc && doc.published) || 0);
+        }, 0);
+        impacts.push(
+          totalPub > 0
+            ? `试卷/教材 ${paperIds.length} 份（将归档并下架 ${totalPub} 道已入库题目至回收站，可随时恢复）`
+            : `试卷/教材 ${paperIds.length} 份（将归档隐藏，当前无已入库题目）`
+        );
+      }
+      openDeleteConfirmModal({
+        tone: 'warning',
+        title: `确认将所选 ${totalItems} 项移入回收站`,
+        summary: '以下项目将统一移入回收站，后续可在回收站恢复：',
+        impacts,
+        confirmLabel: '移入回收站',
+        onConfirm: async () => executeBatchFolderTrash({
+          userFolderIds: ufRoots.map(r => r.id),
+          smartFolderIds: csfRoots.map(r => r.id),
+          paperIds
+        })
+      });
     }
 
     async function movePaperToTrash(paperId) {

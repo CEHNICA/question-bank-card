@@ -5,7 +5,9 @@ param(
 
     [switch]$SkipInstaller,
     [switch]$SkipDependencyInstall,
-    [switch]$InstallerOnly
+    [switch]$InstallerOnly,
+    [switch]$IncludeCompanion,
+    [string]$CompanionBinaryDir = ''
 )
 
 $ErrorActionPreference = 'Stop'
@@ -261,6 +263,26 @@ if (-not $InstallerOnly) {
     $cliVersion = (& $cliExe --version) -join ''
     if ($LASTEXITCODE -ne 0 -or $cliVersion.Trim() -ne "tiyouju $Version") {
         throw "tiyouju.exe --version reported '$cliVersion' instead of 'tiyouju $Version'."
+    }
+
+    if ($IncludeCompanion -or $CompanionBinaryDir) {
+        $resolvedCompDir = if ($CompanionBinaryDir) {
+            [System.IO.Path]::GetFullPath($CompanionBinaryDir)
+        }
+        else {
+            Join-Path (Split-Path -Parent $ProjectRoot) 'tiyouju-companion\dist\tiyouju-companion'
+        }
+        $compExeSrc = Join-Path $resolvedCompDir 'tiyouju-companion.exe'
+        if (-not (Test-Path -LiteralPath $compExeSrc -PathType Leaf)) {
+            throw "Proprietary Companion Sidecar binary not found at $compExeSrc. Run build_nuitka.ps1 in tiyouju-companion first."
+        }
+        $compDest = Join-Path $BundleRoot 'companion'
+        Copy-Item -LiteralPath $resolvedCompDir -Destination $compDest -Recurse -Force
+        $compVer = (& (Join-Path $compDest 'tiyouju-companion.exe') --version) -join ''
+        if ($LASTEXITCODE -ne 0 -or $compVer -notmatch '^tiyouju-companion\s+') {
+            throw "Bundled tiyouju-companion.exe failed version check: '$compVer'"
+        }
+        Write-Host "Included closed-source Companion Sidecar: $($compVer.Trim())"
     }
 
     Write-Host "[4/6] Auditing the bundle for private data and runtime files..."

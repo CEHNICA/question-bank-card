@@ -20,7 +20,7 @@ from urllib.parse import urlsplit
 
 import requests
 
-from . import features, preferences, provider_catalog, qtypes
+from . import features, preferences, printed_answers, provider_catalog, qtypes
 from .account_pool import (
     MINIMAX_PLANS,
     AccountPoolCancelled,
@@ -54,7 +54,7 @@ RATE_LIMIT_ROUNDS = 3
 PATIENT_RATE_LIMIT_ROUNDS = 8
 MAX_RESPONSE_BYTES = 200_000
 OPTION_KEYS = ("A", "B", "C", "D", "E", "F", "G", "H")
-TAG = re.compile(r"【\s*(内容类型|题号|题型|选项数|题干|A|B|C|D|E|F|G|H|配图|刻度)\s*】")
+TAG = re.compile(r"【\s*(内容类型|题号|题型|选项数|题干|A|B|C|D|E|F|G|H|答案|解析|配图|刻度)\s*】")
 
 
 MAX_PARALLEL_CARDS = 16
@@ -493,6 +493,10 @@ TRANSCRIBE_RULES = """你是数学资料誊录员。图片是从数学试卷或�
 - 【题型】先检查本题是否列出了答案选项。只列 A、B、C 也是选择题；即使题干有空括号或横线，只要题后列出供作答的选项，就标单选题或多选题。没有选项时，有明确填空位（横线 ____、空括号（ ）或“填表/填入/填在…上”）才标填空题；要求判断正误/对错的标判断题；没有选项也没有填空位、直接要求求值/计算/化简/证明/解方程/作图/比较/说明的题目一律标解答题。
 - 看不清、无法确定的字写成 [?]，不要猜。
 - 若图里还露出了别的题目的印刷内容（例如上一题的末尾或下一题的开头），不要誊录它。
+- 原卷印刷答案与解析（例如菁优网、学科网或解析版试卷截图）：
+  1. **只有当图中明确印有印刷体的答案或解析栏目**（如【答案】/答案：、【解析】/解析：、【分析】/分析：、【解答】/解答：、【详解】、【考点】、【专题】、【点评】、解：等）时，才把这些内容从题干中剥离，分别原样誊录到【答案】（只写最终答案或选项字母）和【解析】（按原图顺序保留考点/分析/解答/点评等，数学式照样用 $...$）；绝不要把答案或解析混写进【题干】或选项里。
+  2. **严禁自己解题**：如果原图没有印答案或解析（普通空白试卷、或只有学生手写答案/草稿），【答案】和【解析】必须留空或直接省略，绝不允许自行计算、推导、补写答案或抄录学生手写答案。
+  3. 网页截图里的站点水印、版权声明（如“菁优网”“著作权属…所有”）、按钮栏（收藏/下载/组卷/纠错/查看解析）一律忽略。
 - 独立判断候选内容的性质，不要因为程序提供了候选编号就把教材小标题或讲解正文硬说成题目：
   “例1/例题2”开头的是例题；练习、习题中的作答任务是练习题；概念说明、性质讲解等是教材正文；只有章节或小节名称的是标题；确实无法确定才写不确定。"""
 
@@ -502,13 +506,13 @@ FIGURE_RULES = """图中蓝色框和编号标出的是候选配图。请在【�
 编号=表格（这是一张只有文字和数字的表格，已经按上面的规则写进题干）。
 例如：1=题干, 2=第14题, 3=无关, 4=表格。没有蓝框且本题确实没有任何配图时才写"无"。
 数轴、几何图、立体图、统计图等只在【配图】里标为题干或 A/B/C/D/E；纯图片选项的文字标签必须留空，不得描述或重排图片内容。
-如果原卷本题有需要保留的配图（包括几何图、阴影/着色面积图、函数图象、坐标系、数轴、立体图、统计图、流程图、示意图，无论白底还是深色/黑板/视频背景，即使题干没有写“如图”），却没有被任何蓝框框住，必须在【配图】末尾加上"缺图"（没有蓝框时直接写"缺图"）。
+如果原卷本题有需要保留的配图（包括几何图、阴影/着色面积图、函数图象、坐标系、数轴、立体图、统计图、流程图、示意图，无论白底还是深色/黑板/视频背景，即使题干没有写“如图”），却没有被任何蓝框框住，必须在【配图】末尾加上"缺图"（没有蓝框时直接写"缺图"）。注意：仅印在【答案】/【解析】/【解答】区域里的解答配图不算题干配图，蓝框标为“无关”。
 几张图并排时，逐张核对图中的字母、数字标注是否与本题题干提到的点、线、数据一致；对不上的图属于别的题，写“无关”。"""
 
 UNBOXED_FIGURE_RULES = """这张图没有预先画蓝色候选框。请直接观察图片，判断本题是否带有需要保留的配图，并在【配图】里作答：
-- 只要本题带有几何图形、阴影/着色面积图、函数图象、坐标系、数轴、立体图、统计图、流程图、示意图、实物图或纯图选项（无论白底、拍照还是深色/黑板/视频截图背景，即使题干没有写“如图”），都在【配图】里写：缺图
-- 只有当本题完全是纯文字、纯公式或已写成 Markdown 表格的纯文字表、确实没有任何需要保留的配图时，才在【配图】里写：无
-- 手机状态栏、播放器按钮、标题横幅或纯手写草稿不算配图。"""
+- 只要本题题干或选项带有几何图形、阴影/着色面积图、函数图象、坐标系、数轴、立体图、统计图、流程图、示意图、实物图或纯图选项（无论白底、拍照还是深色/黑板/视频截图背景，即使题干没有写“如图”），都在【配图】里写：缺图
+- 只有当本题题干与选项完全是纯文字、纯公式或已写成 Markdown 表格的纯文字表、确实没有任何需要保留的配图时（仅解答/解析区有辅助图而题干本身无图也不算题干配图），才在【配图】里写：无
+- 手机状态栏、播放器按钮、标题横幅、网页操作栏或纯手写草稿不算配图。"""
 
 OUTPUT_FORMAT = """只按下面的格式输出，不要输出别的内容：
 【内容类型】例题/练习题/教材正文/标题/不确定
@@ -522,6 +526,8 @@ OUTPUT_FORMAT = """只按下面的格式输出，不要输出别的内容：
 【C】…（原卷只有两个选项就只写到【B】）
 【D】…（原卷有 D 才写这一行）
 【E】…（原卷有 E 才写这一行）
+【答案】…（仅原图明确印有印刷答案时填写，否则省略此行）
+【解析】…（仅原图明确印有印刷分析/解答/解析/考点/点评时填写，否则省略此行）
 【配图】…"""
 
 MULTI_QUESTION_RULES = """这张截图里可能只有一道题，也可能并排或上下排了几道互相独立的题。
@@ -713,6 +719,8 @@ def split_tags(text: str) -> dict[str, str]:
         value = re.sub(r"^[：:]\s*", "", value).strip()
         if key not in result:
             result[key] = value
+        elif key == "解析" and value:
+            result[key] = f"{result[key]}\n【解析】{value}".strip()
     return result
 
 
@@ -862,8 +870,29 @@ def parse_reading(text: str, number: int) -> dict:
             if kind == "unknown" and len(options) >= 3:
                 kind = "multiple_choice" if "多选" in stem else "single_choice"
     stem = drop_filled_choice(stem)
+    answer = printed_answers.clean_web_solution_noise(fix_symbols(tags.get("答案", "")))
+    analysis = printed_answers.clean_web_solution_noise(fix_symbols(tags.get("解析", "")))
+    # 兜底：若视觉模型仍把【分析】/【解答】/【答案】混写在了题干末尾，自动剥离归位
+    stripped_stem, leaked_ans, leaked_ana, leaked = printed_answers.split_printed_solution_from_stem(stem)
+    if leaked:
+        stem = stripped_stem
+        if leaked_ans and not answer:
+            answer = leaked_ans
+        if leaked_ana:
+            analysis = (
+                f"{leaked_ana}\n{analysis}".strip()
+                if analysis and leaked_ana not in analysis
+                else (analysis or leaked_ana)
+            )
+    else:
+        stem = stripped_stem
+    # 菁优网选择题常只在【解答】末尾写「故选：B。」而不单列【答案】行：从印刷原文确定性提取
+    if not answer and analysis:
+        inferred_choice = printed_answers.extract_choice_conclusion(analysis, kind, options)
+        if inferred_choice:
+            answer = inferred_choice
     count_match = re.fullmatch(r"([1-8１-８])(?:\s*[个项])?", tags.get("选项数", ""))
-    return {
+    result: dict = {
         "stem": stem,
         "options": options,
         "option_count": int(count_match[1]) if count_match else None,
@@ -881,6 +910,11 @@ def parse_reading(text: str, number: int) -> dict:
         "figure_descriptions": figure_descriptions,
         "unclear": "[?]" in stem or any("[?]" in v for v in options.values()),
     }
+    if answer:
+        result["answer"] = answer
+    if analysis:
+        result["analysis"] = analysis
+    return result
 
 
 _MULTI_HEADING = re.compile(

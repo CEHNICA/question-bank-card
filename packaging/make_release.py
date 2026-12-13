@@ -61,8 +61,11 @@ def assemble(version, reports):
         if not matches:
             raise ValueError("Missing or mismatched dependency source: " + name)
         shutil.copy2(matches[0], output / name)
+    notes_doc = ROOT / "docs" / "releases" / f"release-notes-v{version}.md"
+    if not notes_doc.is_file():
+        notes_doc = ROOT / "docs" / f"release-notes-v{version}.md"
     for source, name in [
-        (ROOT / "docs" / f"release-notes-v{version}.md", f"release-notes-v{version}.md"),
+        (notes_doc, f"release-notes-v{version}.md"),
         (ROOT / "docs" / f"验收记录-v{version}.md", f"Acceptance-Record-v{version}.md"),
         (bundle / "CORRESPONDING_SOURCE.txt", "CORRESPONDING_SOURCE.txt"),
         (ROOT / "install.ps1", "install.ps1"),

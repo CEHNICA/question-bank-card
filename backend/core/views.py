@@ -92,6 +92,11 @@ from .models import (
     FigureJob,
     ImportChunk,
     LibraryJob,
+    LibrarySolution,
+    LibraryTag,
+    LibraryTagAssignment,
+    LibraryTagCatalogue,
+    LibraryTagRelation,
     Paper,
     PublishedQuestion,
     Question,
@@ -760,6 +765,15 @@ def paper_json(
         "pages_version": photos.order_version(info),
         "imported_from_m3": bool(paper.imported_from),
         "created_at": paper.created_at.isoformat(),
+        "latest_published_at": (
+            latest_pub.isoformat()
+            if (
+                latest_pub := PublishedQuestion.objects.filter(paper=paper, status=PublishedQuestion.Status.PUBLISHED)
+                .aggregate(latest=models.Max("published_at"))
+                .get("latest")
+            )
+            else None
+        ),
         "processing": _processing_json(paper),
         "background_processing": _background_processing_json(paper, rows=rows),
         # 录题助手任务（没有跑过就为 null）：试卷页要据此提示「工作中/已暂停/失败」，
@@ -1161,9 +1175,99 @@ from .system_views import (  # noqa: F401
     startup_hint_styles,
     styles,
     ui_bridge_script,
+    whiteboard_avatar_asset,
 )
 
 # ---------------------------------------------------------------- 状态
+
+
+def _short_sig(raw: object) -> str:
+    return hashlib.sha1(repr(raw).encode("utf-8")).hexdigest()[:16]
+
+
+def sync_revision(request):
+    """返回轻量级全局变更签名，供工作台与录题页检测外部写入。"""
+    if request.method != "GET":
+        return HttpResponseNotAllowed(["GET"])
+    from . import library_folders
+
+    p_agg = Paper.objects.aggregate(
+        cnt=models.Count("id"),
+        active=models.Count("id", filter=models.Q(archived=False)),
+        ready=models.Count("id", filter=models.Q(status=Paper.Status.READY)),
+        failed=models.Count("id", filter=models.Q(status=Paper.Status.FAILED)),
+        max_upd=models.Max("updated_at"),
+        sum_rev=models.Sum("layout_revision"),
+        sum_prog=models.Sum("progress"),
+        sum_tot=models.Sum("total"),
+    )
+    q_agg = Question.all_objects.aggregate(
+        cnt=models.Count("id"),
+        active=models.Count("id", filter=models.Q(deleted_at__isnull=True)),
+        max_upd=models.Max("updated_at"),
+        sum_rev=models.Sum("content_revision"),
+    )
+    fj_agg = FigureJob.objects.aggregate(
+        cnt=models.Count("id"),
+        active=models.Count("id", filter=models.Q(status__in=figure_jobs.ACTIVE_STATUSES)),
+        max_upd=models.Max("updated_at"),
+    )
+    pub_agg = PublishedQuestion.objects.aggregate(
+        live=models.Count("id", filter=models.Q(status=PublishedQuestion.Status.PUBLISHED)),
+        withdrawn=models.Count("id", filter=models.Q(status=PublishedQuestion.Status.WITHDRAWN)),
+        superseded=models.Count("id", filter=models.Q(status=PublishedQuestion.Status.SUPERSEDED)),
+        max_pub=models.Max("published_at"),
+        max_w=models.Max("withdrawn_at"),
+        sum_ver=models.Sum("version"),
+        sum_tag_rev=models.Sum("tag_revision"),
+    )
+    assign_agg = LibraryTagAssignment.objects.aggregate(cnt=models.Count("id"), max_upd=models.Max("updated_at"))
+    sol_agg = LibrarySolution.objects.aggregate(cnt=models.Count("id"))
+    cat_rev = LibraryTagCatalogue.objects.filter(pk=1).values_list("revision", flat=True).first() or 1
+    tag_agg = LibraryTag.objects.aggregate(cnt=models.Count("id"), max_upd=models.Max("updated_at"))
+    rel_cnt = LibraryTagRelation.objects.count()
+
+    p_sig = _short_sig(
+        (
+            p_agg["cnt"] or 0,
+            p_agg["active"] or 0,
+            p_agg["ready"] or 0,
+            p_agg["failed"] or 0,
+            p_agg["max_upd"].isoformat() if p_agg["max_upd"] else "",
+            p_agg["sum_rev"] or 0,
+            p_agg["sum_prog"] or 0,
+            p_agg["sum_tot"] or 0,
+            q_agg["cnt"] or 0,
+            q_agg["active"] or 0,
+            q_agg["max_upd"].isoformat() if q_agg["max_upd"] else "",
+            q_agg["sum_rev"] or 0,
+            fj_agg["cnt"] or 0,
+            fj_agg["active"] or 0,
+            fj_agg["max_upd"].isoformat() if fj_agg["max_upd"] else "",
+        )
+    )
+    l_sig = _short_sig(
+        (
+            pub_agg["live"] or 0,
+            pub_agg["withdrawn"] or 0,
+            pub_agg["superseded"] or 0,
+            pub_agg["max_pub"].isoformat() if pub_agg["max_pub"] else "",
+            pub_agg["max_w"].isoformat() if pub_agg["max_w"] else "",
+            pub_agg["sum_ver"] or 0,
+            pub_agg["sum_tag_rev"] or 0,
+            assign_agg["cnt"] or 0,
+            assign_agg["max_upd"].isoformat() if assign_agg["max_upd"] else "",
+            sol_agg["cnt"] or 0,
+        )
+    )
+    f_sig = _short_sig(library_folders.revision_signature())
+    t_sig = _short_sig(
+        (cat_rev, tag_agg["cnt"] or 0, tag_agg["max_upd"].isoformat() if tag_agg["max_upd"] else "", rel_cnt)
+    )
+    combined = _short_sig((p_sig, l_sig, f_sig, t_sig))
+    response = JsonResponse({"papers": p_sig, "library": l_sig, "folders": f_sig, "tags": t_sig, "combined": combined})
+    response["Cache-Control"] = "no-store"
+    return response
 
 
 def status(request):
@@ -1367,6 +1471,11 @@ def paper_slim_json(paper: Paper) -> dict:
         .distinct()
         .count()
     )
+    latest_pub = (
+        PublishedQuestion.objects.filter(paper=paper, status=PublishedQuestion.Status.PUBLISHED)
+        .aggregate(latest=models.Max("published_at"))
+        .get("latest")
+    )
     return {
         "id": str(paper.id),
         "name": paper.display_name,
@@ -1376,6 +1485,7 @@ def paper_slim_json(paper: Paper) -> dict:
         "material_type": paper.material_type,
         "archived": paper.archived,
         "created_at": paper.created_at.isoformat(),
+        "latest_published_at": latest_pub.isoformat() if latest_pub else None,
         "counts": {
             # 完整模式里 total = len(card_verdicts(paper))，而 card_verdicts 对
             # 该资料的每一张题卡给一条判定，所以这里就是题卡总数。
@@ -1513,6 +1623,11 @@ def _build_slim_papers(rows: list[Paper]) -> list[dict]:
         .distinct()
     ):
         pub_counts[pid] = pub_counts.get(pid, 0) + 1
+    latest_pub = dict(
+        PublishedQuestion.objects.filter(paper_id__in=paper_ids, status=PublishedQuestion.Status.PUBLISHED)
+        .values_list("paper_id")
+        .annotate(latest=models.Max("published_at"))
+    )
     return [
         {
             "id": str(paper.id),
@@ -1523,6 +1638,7 @@ def _build_slim_papers(rows: list[Paper]) -> list[dict]:
             "material_type": paper.material_type,
             "archived": paper.archived,
             "created_at": paper.created_at.isoformat(),
+            "latest_published_at": latest_pub[paper.id].isoformat() if latest_pub.get(paper.id) else None,
             "counts": {"total": q_counts.get(paper.id, 0), "published": pub_counts.get(paper.id, 0)},
         }
         for paper in rows

@@ -129,8 +129,9 @@ def concurrency_range(service: str) -> tuple[int, int]:
     spec = provider_catalog.VISION.get(service)
     if spec is not None:
         # Free tiers publish no fixed numbers: start low, climb while calls succeed.
-        return spec["concurrency"]
-    value = DEFAULT_ACCOUNT_CONCURRENCY.get(service, 1)
+        low, high = spec["concurrency"]
+        return int(low), int(high)
+    value = int(DEFAULT_ACCOUNT_CONCURRENCY.get(service, 1))
     return value, value
 
 

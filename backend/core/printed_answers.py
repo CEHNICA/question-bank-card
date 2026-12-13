@@ -12,7 +12,9 @@ from typing import Any
 # 【答案】/【参考答案】/［答案］/(答案)：，中英文括号都收。
 MARK = re.compile(r"[【\[（(]\s*(?:参考|标准)?答案\s*[】\]）)]\s*[:：]?\s*")
 # 紧接着的下一个标记，用来把「【答案】A【分析】…」切干净。
-NEXT = re.compile(r"[【\[（(]\s*(?:参考|标准)?(?:答案|解析|解答|详解|分析|点评|点睛|方法点拨|解题思路)\s*[】\]）)]")
+NEXT = re.compile(
+    r"[【\[（(]\s*(?:参考|标准)?(?:答案|解析|解答|详解|分析|思路分析|考点|专题|点评|点睛|方法点拨|解题思路)\s*[】\]）)]"
+)
 LETTER = re.compile(r"^([A-Ha-h])$")
 MAX_VALUE = 300
 
@@ -27,14 +29,35 @@ ANSWER_CHAPTER_HEADING_RE = re.compile(
     r"(?:\s*[-—―=＝*★☆·•]+)?\s*[:：]?\s*$"
 )
 
-# 行内或段首的答案/解析标记
+# 行内或段首的答案/解析标记（覆盖试卷答案版与菁优网/学科网常见栏目）
 INLINE_TAG_RE = re.compile(
     r"(?P<tag>"
-    r"[【\[（(]\s*(?P<bkind>(?:参考|标准)?答案|解析|详解|分析|解答|证明|点睛|点评|方法点拨|解题思路)\s*[】\]）)]\s*[:：]?|"
-    r"(?:^|(?<=\n))[ \t　]*(?P<lkind>(?:参考|标准)?答案|解析|详解|解答|证明)[ \t　]*[:：]"
+    r"[【\[（(]\s*(?P<bkind>(?:参考|标准)?答案|解析|详解|分析|思路分析|解答|证明|考点|专题|点睛|点评|方法点拨|解题思路)\s*[】\]）)]\s*[:：]?|"
+    r"(?:^|(?<=\n))[ \t　]*(?P<lkind>(?:参考|标准)?答案|解析|详解|分析|思路分析|解答|证明|考点|专题|点评)[ \t　]*[:：]"
     r")",
     re.M,
 )
+
+# 菁优网等题库网页截图常见的非题面/非解析噪音行（按钮、版权、元数据栏）
+_WEB_NOISE_LINE_RE = re.compile(
+    r"^\s*(?:"
+    r"(?:声明\s*[:：]\s*)?本试题(?:解析)?著作权属菁优网所有.*|"
+    r"(?:菁优网|学科网|组卷网)\s*版权所有.*|"
+    r"(?:来自|来源\s*[:：])?\s*(?:菁优网|学科网|组卷网|猿题库|作业帮)\s*(?:https?://)?(?:www\.)?(?:jyeoo|zxxk)\.com.*|"
+    r"(?:https?://)?(?:www\.)?jyeoo\.com\S*|"
+    r"(?:查看解析|收起解析|展开解析|隐藏解析|收藏|已收藏|详情|下载|下载组卷|组卷|加入试题篮|纠错|挑错|分享|点赞|复制|同类型题|举一反三|视频讲解|VIP专享)(?:\s*[|｜/·•\s]\s*(?:查看解析|收起解析|展开解析|隐藏解析|收藏|已收藏|详情|下载|下载组卷|组卷|加入试题篮|纠错|挑错|分享|点赞|复制|同类型题|举一反三|视频讲解|VIP专享))*|"
+    r"(?:难度|真题|组卷|浏览|更新)\s*[:：]\s*[^\n]{1,24}(?:\s+(?:难度|真题|组卷|浏览|更新)\s*[:：]\s*[^\n]{1,24})+"
+    r")\s*$",
+    re.I,
+)
+
+# 菁优网选择题常见写法：解答末尾印有「故选：B。」/「故答案选 BD」/「所以选 C」
+_CHOICE_CONCLUSION_RE = re.compile(
+    r"(?:故(?:答案)?选|所以(?:答案)?选|因此(?:答案)?选|答案(?:为|是|选)|应选|选择)\s*[:：]?\s*"
+    r"[（(【\[]?\s*([A-Ha-hＡ-Ｈ]{1,8})\s*[）)】\]]?\s*[。．.!！]?\s*$"
+)
+_FULLWIDTH_LETTERS = str.maketrans("ＡＢＣＤＥＦＧＨａｂｃｄｅｆｇｈ", "ABCDEFGHabcdefgh")
+_PLACEHOLDER_ANSWER_RE = re.compile(r"^(?:无|空|略|暂无|无答案|无解析|未提供|—+|-+|…+|\.{3})$")
 
 STANDALONE_WORKED_START_RE = re.compile(r"^\s*(?:解|证明|解答|答)\s*[:：]\s*")
 SECTION_HEADING_RE = re.compile(
@@ -89,6 +112,70 @@ def is_answer_chapter_heading(text: str) -> bool:
 def _classify_tag(raw_kind: str) -> str:
     label = raw_kind.strip()
     return "answer" if label.endswith("答案") else "analysis"
+
+
+def clean_web_solution_noise(text: str) -> str:
+    """移除菁优网等网页截图中混入的版权声明、按钮栏等非题目/非解析噪音行。"""
+    source = str(text or "").strip()
+    if not source:
+        return ""
+    kept: list[str] = []
+    for raw_line in source.splitlines():
+        if _WEB_NOISE_LINE_RE.match(raw_line):
+            continue
+        kept.append(raw_line)
+    cleaned = re.sub(r"\n{3,}", "\n\n", "\n".join(kept)).strip()
+    if _PLACEHOLDER_ANSWER_RE.fullmatch(cleaned):
+        return ""
+    return cleaned
+
+
+def extract_choice_conclusion(analysis: str, question_type: str = "", options: dict | None = None) -> str:
+    """从印刷解析末尾确定性提取选择题结论字母（如菁优网「故选：B。」）。
+
+    仅做纯印刷结论句提取，绝不自行推理作答。
+    """
+    text = clean_web_solution_noise(analysis)
+    if not text:
+        return ""
+    is_choice = question_type in {"single_choice", "multiple_choice"} or (
+        question_type in {"", "unknown"} and isinstance(options, dict) and len(options) >= 2
+    )
+    if not is_choice:
+        return ""
+    lines = [line.strip() for line in text.splitlines() if line.strip()]
+    # 从末段向前看最多 3 行（因为「故选：B」之后常跟着【点评】一段）
+    candidates = list(reversed(lines))
+    for line in candidates:
+        # 去掉末尾紧跟的标点或行内【点评】前的部分
+        head = re.split(r"[【\[]\s*(?:点评|点睛|考点|专题)\s*[】\]]", line, maxsplit=1)[0].strip()
+        if not head:
+            continue
+        hit = _CHOICE_CONCLUSION_RE.search(head)
+        if not hit:
+            continue
+        letters = hit.group(1).translate(_FULLWIDTH_LETTERS).upper()
+        deduped = "".join(dict.fromkeys(letters))
+        if question_type == "single_choice" and len(deduped) > 1:
+            continue
+        if isinstance(options, dict) and options and not set(deduped).issubset(set(options) | set("ABCDEFGH")):
+            continue
+        return deduped
+    return ""
+
+
+def split_printed_solution_from_stem(stem: str) -> tuple[str, str, str, bool]:
+    """兜底剥离视觉模型不小心混写入题干末尾的印刷答案/解析段（如菁优网截图）。
+
+    只有当剥离后仍保留非空题干时才生效，防止把本就是解析的片段误判为空题干。
+    """
+    source = clean_web_solution_noise(stem)
+    if not source:
+        return "", "", "", False
+    kept_stem, ans, ana, matched = split_tagged_text(source)
+    if not matched or not kept_stem.strip():
+        return source, "", "", False
+    return kept_stem.strip(), clean_web_solution_noise(ans), clean_web_solution_noise(ana), True
 
 
 def split_tagged_text(text: str) -> tuple[str, str, str, bool]:

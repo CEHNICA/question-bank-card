@@ -500,9 +500,12 @@ window.__qbPdfStatus = {ready:false};
   if(o.student_info && o.document!=='answers')source.append(node('p','print-info',input.headerInfoText||'姓名 ____________　班级 ____________　得分 ________'));
   let number=0;const numbered=[];
   const inline=o.document==='combined' && o.answer_layout==='inline';
-  const solutionRow=(n,item,isInline)=>{
+  const formatNum=n=>{const s=String(n);return s.includes('.')?s:s+'.';};
+  const solutionRow=(n,item,isInline,displayDepth)=>{
     const row=node('div','print-answer-row'+(isInline?' print-answer-inline':'')),body=node('div','');
-    row.dataset.questionId=item.id;row.append(node('strong','',isInline?'':n+'.'));
+    row.dataset.questionId=item.id;
+    if(displayDepth>0)row.dataset.handoutDepth=String(displayDepth);
+    row.append(node('strong','',isInline?'':formatNum(n)));
     LibrarySolutions.render(body,{...(item.selected||{}),figures:(item.solution_images||[]).map(f=>({...f,url:f.file}))},
       {node,QB:QBRender,empty:'（原卷未提供答案解析）',allowFloats:false,paperPanel:true,fontSize:o.font_size||12});
     if(item.ai)body.prepend(node('span','print-ai-note','（AI 参考，未核对）'));
@@ -511,16 +514,36 @@ window.__qbPdfStatus = {ready:false};
   const types=[['single_choice','选择题'],['multiple_choice','多选题'],['fill_blank','填空题'],['true_false','判断题'],['free_response','解答题']];
   const known=new Set(types.map(x=>x[0]));types.push(['other','其他']);
   const printed=input.sectionHeadings||{},scorePrefixes=input.scorePrefixes||{};
+  const handoutMode=o.group_mode==='handout_tree';
   const basketOrder=o.group_mode==='basket_order';
-  const grouped=basketOrder?[['basket_order',null,input.items]]:types.map(([key,name])=>[key,name,input.items.filter(x=>key==='other'?!known.has(x.type):x.type===key)]);
+  const handoutById=new Map((Array.isArray(input.handoutLayout)?input.handoutLayout:[]).map(e=>[e.id,e]));
+  let grouped;
+  if(handoutMode){
+    const itemMap=new Map(input.items.map(x=>[x.id,x]));
+    const ordered=Array.isArray(input.handoutLayout)&&input.handoutLayout.length
+      ?input.handoutLayout.map(e=>itemMap.get(e.id)).filter(Boolean)
+      :input.items;
+    grouped=[['handout_tree',null,ordered]];
+  }else if(basketOrder){
+    grouped=[['basket_order',null,input.items]];
+  }else{
+    grouped=types.map(([key,name])=>[key,name,input.items.filter(x=>key==='other'?!known.has(x.type):x.type===key)]);
+  }
   let section=0;
   for(const [key,name,items] of grouped){
     if(!items.length)continue;
     if(name&&o.document!=='answers'){source.append(node('h3','print-section',printed[key]||('一二三四五六'[section]+'、'+name)));section++;}
     for(const item of items){
-      number++;numbered.push([number,item]);if(o.document==='answers')continue;
+      number++;
+      const hEntry=handoutMode?handoutById.get(item.id):null;
+      const displayLabel=hEntry&&hEntry.label?hEntry.label:number;
+      const displayDepth=hEntry&&hEntry.display_depth?Number(hEntry.display_depth):0;
+      const hNote=hEntry&&hEntry.note?String(hEntry.note).trim():'';
+      numbered.push([displayLabel,item,displayDepth]);if(o.document==='answers')continue;
       const block=node('div','print-question');
-      QBRender.renderQuestion(block,item.content,{number,showAnswer:'none',resolveUrl:x=>x.file,resolveQuestionImageUrl:x=>x.file,floatStemFigures:false});
+      QBRender.renderQuestion(block,item.content,{number:displayLabel,showAnswer:'none',resolveUrl:x=>x.file,resolveQuestionImageUrl:x=>x.file,floatStemFigures:false});
+      if(displayDepth>0)block.dataset.handoutDepth=String(displayDepth);
+      if(displayDepth>0&&hNote)block.prepend(node('div','print-handout-note',hNote));
       block.dataset.questionId=item.id;
       const stemHead=block.querySelector('.qb-stem-body')||block.querySelector('.qb-stem');
       if(o.origin && item.content.origin && stemHead)stemHead.prepend(node('span','print-origin','（'+item.content.origin+'）'));
@@ -534,14 +557,14 @@ window.__qbPdfStatus = {ready:false};
         blank.style.height=mm+'mm';block.append(blank);
       }
       source.append(block);
-      if(inline && (String(item.selected?.answer||'').trim() || String(item.selected?.analysis||'').trim() || (item.solution_images||[]).length))source.append(solutionRow(number,item,true));
+      if(inline && (String(item.selected?.answer||'').trim() || String(item.selected?.analysis||'').trim() || (item.solution_images||[]).length))source.append(solutionRow(displayLabel,item,true,displayDepth));
     }
   }
   if(o.document!=='questions'&&!inline){
     const key=node('section','print-answers');if(o.document==='answers')key.classList.add('print-answers-only');
     key.append(node('h3','print-section','参考答案与解析'));
-    for(const [n,item] of numbered){
-      key.append(solutionRow(n,item,false));
+    for(const [n,item,displayDepth] of numbered){
+      key.append(solutionRow(n,item,false,displayDepth));
     }
     source.append(key);
   }
@@ -565,7 +588,7 @@ def _section_headings(captured, group_mode: str = "by_type", options: dict | Non
     （见 word._section_heading），两处各写一遍迟早会对不上。
     枚举方式和 word._ordered 完全一致，空组跳过，所以序号也一致。
     """
-    if group_mode == "basket_order":
+    if group_mode in ("basket_order", "handout_tree"):
         return {}
     known = {key for key, _ in word.GROUPS}
     groups = [(key, name, [item for item in captured if item["type"] == key]) for key, name in word.GROUPS]
@@ -582,7 +605,7 @@ def _section_headings(captured, group_mode: str = "by_type", options: dict | Non
 def _score_prefixes(captured, group_mode: str = "by_type", options: dict | None = None) -> dict[str, str]:
     if not options or not options.get("scoring_enabled"):
         return {}
-    if group_mode == "basket_order":
+    if group_mode in ("basket_order", "handout_tree"):
         groups = [captured]
     else:
         known = {key for key, _ in word.GROUPS}
@@ -660,6 +683,11 @@ def _html_document(captured, title, options):
                 "ai": item["ai"] if options["document"] != "questions" else False,
             }
         )
+    handout_layout_entries = []
+    if options.get("group_mode") == "handout_tree":
+        from . import question_relations
+
+        handout_layout_entries = question_relations.handout_layout([item["id"] for item in captured])
     data = json.dumps(
         {
             "items": items,
@@ -668,6 +696,7 @@ def _html_document(captured, title, options):
             "headerInfoText": student_header_line(captured, options),
             "sectionHeadings": _section_headings(captured, options.get("group_mode", "by_type"), options),
             "scorePrefixes": _score_prefixes(captured, options.get("group_mode", "by_type"), options),
+            **({"handoutLayout": handout_layout_entries} if handout_layout_entries else {}),
         },
         ensure_ascii=False,
     )

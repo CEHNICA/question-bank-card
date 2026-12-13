@@ -2653,7 +2653,8 @@ def _write_field(
         if indent_mm:
             fmt.left_indent = Mm(indent_mm)
             if hanging:
-                fmt.first_line_indent = Mm(-indent_mm)
+                hang = max(0.0, float(indent_mm) - float(list_indent_mm or 0.0))
+                fmt.first_line_indent = Mm(-hang)
                 fmt.tab_stops.add_tab_stop(Mm(indent_mm))
         if right_indent_mm:
             fmt.right_indent = Mm(right_indent_mm)
@@ -2811,6 +2812,73 @@ def _stem_column_left_mm(size, digits):
     """
     font_mm = size * 25.4 / 72
     return (PREVIEW_NUMBER_DIGIT_EM * digits + PREVIEW_NUMBER_DOT_EM + PREVIEW_STEM_COLUMN_GAP_EM) * font_mm
+
+
+def _stem_label_left_mm(size, display_label: str) -> float:
+    """支持普通题号 '12.' 与讲义层级题号 '1.1' 的题干正文列相对起点的偏移（毫米）。"""
+    text = str(display_label or "")
+    if text.endswith(".") and text[:-1].isdigit():
+        return _stem_column_left_mm(size, len(text[:-1]))
+    font_mm = size * 25.4 / 72
+    digits = sum(1 for ch in text if ch.isdigit())
+    dots = text.count(".")
+    others = max(0, len(text) - digits - dots)
+    return (
+        PREVIEW_NUMBER_DIGIT_EM * (digits + others) + PREVIEW_NUMBER_DOT_EM * dots + PREVIEW_STEM_COLUMN_GAP_EM
+    ) * font_mm
+
+
+def _apply_handout_left_border(document, unit_start: int) -> None:
+    """为讲义模式下缩进的引导子问段落添加极淡左侧引导竖线（#CBD5E1），与预览/PDF 呼应。"""
+    from docx.oxml import OxmlElement
+    from docx.oxml.ns import qn
+
+    body = document._element.body
+    children = list(body)
+    for element in children[unit_start + 1 :]:
+        if element.tag != qn("w:p"):
+            continue
+        p_pr = element.get_or_add_pPr()
+        existing = p_pr.find(qn("w:pBdr"))
+        if existing is not None:
+            continue
+        p_bdr = OxmlElement("w:pBdr")
+        left = OxmlElement("w:left")
+        left.set(qn("w:val"), "single")
+        left.set(qn("w:sz"), "8")
+        left.set(qn("w:space"), "6")
+        left.set(qn("w:color"), "CBD5E1")
+        p_bdr.append(left)
+        p_pr.insert_element_before(
+            p_bdr,
+            "w:shd",
+            "w:tabs",
+            "w:suppressAutoHyphens",
+            "w:kinsoku",
+            "w:wordWrap",
+            "w:overflowPunct",
+            "w:topLinePunct",
+            "w:autoSpaceDE",
+            "w:autoSpaceDN",
+            "w:bidi",
+            "w:adjustRightInd",
+            "w:snapToGrid",
+            "w:spacing",
+            "w:ind",
+            "w:contextualSpacing",
+            "w:mirrorIndents",
+            "w:suppressOverlap",
+            "w:jc",
+            "w:textDirection",
+            "w:textAlignment",
+            "w:textboxTightWrap",
+            "w:outlineLvl",
+            "w:divId",
+            "w:cnfStyle",
+            "w:rPr",
+            "w:sectPr",
+            "w:pPrChange",
+        )
 
 
 def _figure_paper_size(
@@ -3636,7 +3704,14 @@ def _write_solution_panel(document, item, size, blocks_list, image, width_mm, he
 
 
 def _write_solution(
-    document, item, size, label, lead_space_pt=0.0, table_lefts=None, text_width_mm=PREVIEW_TEXT_WIDTH_MM
+    document,
+    item,
+    size,
+    label,
+    lead_space_pt=0.0,
+    table_lefts=None,
+    text_width_mm=PREVIEW_TEXT_WIDTH_MM,
+    base_indent_mm=0.0,
 ):
     """把一道题的答案块写进 Word。
 
@@ -3661,9 +3736,13 @@ def _write_solution(
     # 缩在右边那一列（实测缩进 11.22mm、净宽 166.78mm）。Word 当年把
     # 「1. 答案：……」整句顶格写 —— 纸上和屏幕上对不上。
     # 这里照抄那两栏：题号用悬挂缩进顶格，正文用制表符接到右边那一列。
-    indent = _answer_block_indent_mm(size)
-    column = _answer_block_text_width_mm(size, text_width_mm=text_width_mm)
+    base_indent = float(base_indent_mm or 0.0)
+    num_col = _answer_block_indent_mm(size)
     number = label.strip()
+    if base_indent > 0.0 and number:
+        num_col = max(num_col, _stem_label_left_mm(size, number))
+    indent = base_indent + num_col
+    column = text_width_mm - indent
     note = AI_REFERENCE_NOTE if item.get("ai") else ""
     # 题号只出现一次：要么顶格单独占一段，要么跟在正文前面（用制表符接到右列）。
     # 预览里题号是 <strong>（粗），AI 备注是 .print-ai-note（常规），所以拆成
@@ -3700,7 +3779,7 @@ def _write_solution(
             fmt = paragraph.paragraph_format
             fmt.left_indent = Mm(indent)
             if hanging:
-                fmt.first_line_indent = Mm(-indent)
+                fmt.first_line_indent = Mm(-num_col)
                 fmt.tab_stops.add_tab_stop(Mm(indent))
         _write_prefix(paragraph, text, size)
         _line_spacing(paragraph, size * LINE_SPACING)
@@ -3754,6 +3833,7 @@ def _write_solution(
             where=item["where"],
             indent_mm=indent,
             hanging=bool(number),
+            list_indent_mm=base_indent if base_indent > 0.0 else None,
             text_width_mm=column,
             space_before_pt=_space_before(0.0, first=True),
             space_after_pt=0.0,
@@ -3954,7 +4034,7 @@ def _option_columns(item, options, *, text_width_mm=178):
     return 1
 
 
-def _write_compact_options(document, item, size, columns, *, text_width_mm=178, figures=None):
+def _write_compact_options(document, item, size, columns, *, text_width_mm=178, figures=None, base_indent_mm=0.0):
     from docx.oxml import OxmlElement
     from docx.oxml.ns import qn
     from docx.shared import Mm
@@ -3965,11 +4045,13 @@ def _write_compact_options(document, item, size, columns, *, text_width_mm=178, 
         if f"options.{key}" in item["fields"] or any(image["slot"] == key for image in item["images"])
     ]
     columns = max(1, int(columns or 1))
+    base_indent = float(base_indent_mm or 0.0)
+    avail_text_width_mm = text_width_mm - base_indent
     # 预览里栏与栏之间有 2em 的间隙，Word 的表格没有列间距这一说。
     # 把那一段间隙算进左边那一栏的宽度，再用段落的右缩进把它让出来：
     # 这样每栏的文字区宽度还是预览里的栏宽（80.53 毫米），折行位置才对得上，
     # 而第二栏的左缘正好落在 97.47 毫米 —— 跟预览一模一样。
-    column_mm = _option_column_width_mm(columns, text_width_mm)
+    column_mm = _option_column_width_mm(columns, avail_text_width_mm)
     widths = [column_mm + OPTION_COLUMN_GAP_MM] * (columns - 1) + [column_mm]
     table = document.add_table(rows=(len(letters) + columns - 1) // columns, cols=columns)
     table.autofit = False
@@ -3979,8 +4061,8 @@ def _write_compact_options(document, item, size, columns, *, text_width_mm=178, 
     # 会自己重排成等宽（第四十二轮实测：写成 30/20/15 毫米的表，Word 认成
     # 50.8×3）。tblW 和 tcW 都要写，Word 才认我们写的列宽。
     _set_table_widths(table, widths)
-    # 选项区整体离版心左缘 2em（预览的 .qb-options padding-left）。
-    _set_table_text_indent(table, OPTION_LIST_INDENT_MM)
+    # 选项区整体离版心左缘 2em（预览的 .qb-options padding-left），讲义模式再叠加上级缩进。
+    _set_table_text_indent(table, base_indent + OPTION_LIST_INDENT_MM)
     borders = OxmlElement("w:tblBorders")
     for side in ("top", "left", "bottom", "right", "insideH", "insideV"):
         border = OxmlElement("w:" + side)
@@ -4004,7 +4086,7 @@ def _write_compact_options(document, item, size, columns, *, text_width_mm=178, 
         # 选项里的图最多只能占满正文那一列：Word 不会缩图，画超了就压到隔壁列上。
         # 正文列的宽按这一格的标签算（预览里标签列是 auto，各行自己算宽：
         # 「A.」比「B.」宽，A 那一行的正文列就比 B 窄）。
-        usable_mm = _option_cell_usable_mm(columns, text_width_mm, size, letter)
+        usable_mm = _option_cell_usable_mm(columns, avail_text_width_mm, size, letter)
         # 正文列离栏左缘多远 = 标签宽 + 标签与正文之间的间隙（预览的 .qb-option
         # 两列网格）。选项里的图和表都要落在这条线上。
         label_offset_mm = _option_label_indent_mm(letter, size)
@@ -4096,6 +4178,15 @@ def _set_option_row_spacing(table, size, columns, letter_count):
 def _ordered(captured, group_mode: str = "by_type"):
     if group_mode == "basket_order":
         return [(None, list(captured))] if captured else []
+    if group_mode == "handout_tree":
+        if not captured:
+            return []
+        from . import question_relations
+
+        layout = question_relations.handout_layout([item["id"] for item in captured])
+        by_id = {item["id"]: item for item in captured}
+        ordered = [by_id[entry["id"]] for entry in layout if entry["id"] in by_id]
+        return [(None, ordered or list(captured))]
     known = {key for key, _ in GROUPS}
     result = [(name, [item for item in captured if item["type"] == key]) for key, name in GROUPS]
     result.append(("其他", [item for item in captured if item["type"] not in known]))
@@ -4842,6 +4933,13 @@ def _document(captured, title, options, mode):
     # Word 排版是静态的，只能照量好的位置摆。
     measured_tables = options.get("measured_table_offsets") or {}
     group_mode = options.get("group_mode", "by_type")
+    handout_map: dict[str, dict] = {}
+    if group_mode == "handout_tree" and captured:
+        from . import question_relations
+
+        handout_map = {
+            entry["id"]: entry for entry in question_relations.handout_layout([item["id"] for item in captured])
+        }
     for index, (name, group) in enumerate(_ordered(captured, group_mode)):
         section_title = None
         # 这一组的第一题被设成「每题分页」时，预览里**整组的大题标题跟着它**
@@ -4890,10 +4988,22 @@ def _document(captured, title, options, mode):
             section_title.paragraph_format.space_after = Pt(PREVIEW_ANSWER_ROW_MARGIN_PT)
         for item in group:
             number += 1
-            numbered.append((number, item))
+            h_entry = handout_map.get(item["id"]) if group_mode == "handout_tree" else None
+            base_indent_mm = float(h_entry["indent_mm"]) if h_entry else 0.0
+            eff_text_width_mm = text_width_mm - base_indent_mm
+            raw_label = str(h_entry["label"]) if h_entry and h_entry.get("label") else str(number)
+            display_label = raw_label if "." in raw_label else f"{raw_label}."
+            numbered.append((display_label, item, base_indent_mm))
             if mode == "answers":
                 continue
             unit_start = len(document._element.body) - 1
+            if base_indent_mm > 0.0 and h_entry and str(h_entry.get("note") or "").strip():
+                note_para = document.add_paragraph()
+                note_para.paragraph_format.left_indent = Mm(base_indent_mm)
+                note_para.paragraph_format.keep_with_next = True
+                note_para.paragraph_format.space_after = Pt(2)
+                _line_spacing(note_para, max(9.0, (size - 1.5) * LINE_SPACING))
+                _font(note_para.add_run(str(h_entry["note"]).strip()), max(9.0, size - 1.5), color="64748B")
             # 题号在预览里是粗的（.qb-number { font-weight: 700 }），Word 这边
             # 原来写成一个普通 run，纸上就是常规 —— 一眼能看出粗细不一样。
             #
@@ -4907,11 +5017,14 @@ def _document(captured, title, options, mode):
             #     实测 _probe167.py：Word 16.10 毫米 vs 预览 20.65 毫米）。
             # 现在照抄预览：题号写成「N.」+ tab，段落悬挂缩进 = 正文列左缘，
             # 第一行从版心左缘起（题号列），正文从正文列起，折行也折回这一列。
-            stem_left = _stem_column_left_mm(size, len(str(number)))
+            stem_offset = _stem_label_left_mm(size, display_label)
+            stem_left = base_indent_mm + stem_offset
             number_paragraph = document.add_paragraph()
+            if base_indent_mm > 0.0:
+                number_paragraph.paragraph_format.left_indent = Mm(base_indent_mm)
             if number == 1 and name is None and has_student_info:
                 number_paragraph.paragraph_format.space_before = Pt(PREVIEW_INFO_SPACE_AFTER_PT)
-            _font(number_paragraph.add_run(f"{number}."), size, True)
+            _font(number_paragraph.add_run(display_label), size, True)
             _line_spacing(number_paragraph, size * LINE_SPACING)
             score_prefix = question_score_prefix(item["id"], item["type"], group, options)
             lead_segments = None
@@ -4933,7 +5046,8 @@ def _document(captured, title, options, mode):
                         prefix=([(score_prefix, False)] if score_prefix else []) + [("（题源）", False)],
                         where=item["where"],
                         first_paragraph=number_paragraph,
-                        first_paragraph_tab_mm=stem_left,
+                        first_paragraph_tab_mm=stem_offset,
+                        list_indent_mm=base_indent_mm if base_indent_mm > 0.0 else None,
                         first_paragraph_keep=True,
                     )
                     # 题号那一段已经被题源用掉了，题干接着从正文列起。
@@ -4973,16 +5087,24 @@ def _document(captured, title, options, mode):
                     # 题干正文列的左缘（版心左缘起算）——预览的正文列，
                     # 折行也折回这一列。
                     indent_mm=stem_left,
-                    text_width_mm=text_width_mm,
-                    # 首行顶上挂着题号：题号落在版心左缘，正文从正文列起。
+                    text_width_mm=eff_text_width_mm,
+                    # 首行顶上挂着题号：题号落在版心左缘（讲义子问则落在缩进线），正文从正文列起。
                     first_paragraph=number_paragraph,
-                    first_paragraph_tab_mm=stem_left,
+                    first_paragraph_tab_mm=stem_offset,
+                    list_indent_mm=base_indent_mm if base_indent_mm > 0.0 else None,
                     first_paragraph_keep=True,
                 )
                 # 原图题在预览里就是一张一张竖排（.qb-question-images 是 column 方向），
                 # 只有排版文字的题干配图跟着 .qb-figures 的换行走。
                 if image_body:
-                    _write_images(document, item, "body", text_width_mm=text_width_mm)
+                    _write_images(
+                        document,
+                        item,
+                        "body",
+                        indent_mm=base_indent_mm if base_indent_mm > 0.0 else None,
+                        max_width_mm=eff_text_width_mm if base_indent_mm > 0.0 else None,
+                        text_width_mm=eff_text_width_mm,
+                    )
                 else:
                     stem_measured = figures["measured"].get("stem")
                     _write_images(
@@ -4991,15 +5113,17 @@ def _document(captured, title, options, mode):
                         "stem",
                         _figure_row_lines(
                             stem_figures,
-                            text_width_mm=text_width_mm,
+                            text_width_mm=eff_text_width_mm,
                             settings=figures,
                             widths=_figure_widths_for_slot(
-                                stem_figures, "stem", figures, stem_measured, text_width_mm=text_width_mm
+                                stem_figures, "stem", figures, stem_measured, text_width_mm=eff_text_width_mm
                             ),
                         ),
                         settings=figures,
                         measured=stem_measured,
-                        text_width_mm=text_width_mm,
+                        indent_mm=base_indent_mm if base_indent_mm > 0.0 else None,
+                        max_width_mm=eff_text_width_mm if base_indent_mm > 0.0 else None,
+                        text_width_mm=eff_text_width_mm,
                     )
             else:
                 stem_blocks = item["fields"]["stem"]
@@ -5027,9 +5151,10 @@ def _document(captured, title, options, mode):
                             table_column=stem_column,
                             table_column_shrinks=True,
                             indent_mm=stem_left,
-                            text_width_mm=text_width_mm,
+                            text_width_mm=eff_text_width_mm,
                             first_paragraph=number_paragraph,
-                            first_paragraph_tab_mm=stem_left,
+                            first_paragraph_tab_mm=stem_offset,
+                            list_indent_mm=base_indent_mm if base_indent_mm > 0.0 else None,
                             first_paragraph_keep=True,
                         )
                     elif chunk_blocks:
@@ -5042,7 +5167,7 @@ def _document(captured, title, options, mode):
                             table_column=stem_column,
                             table_column_shrinks=True,
                             indent_mm=stem_left,
-                            text_width_mm=text_width_mm,
+                            text_width_mm=eff_text_width_mm,
                         )
                     chunk_figs = list(chunk.get("figures") or ())
                     if chunk_figs:
@@ -5069,23 +5194,36 @@ def _document(captured, title, options, mode):
                             "measured": {"stem": local_measured} if local_measured else {},
                         }
                         resolved_widths = _figure_widths_for_slot(
-                            chunk_figs, "stem", local_settings, local_measured, text_width_mm=text_width_mm
+                            chunk_figs, "stem", local_settings, local_measured, text_width_mm=eff_text_width_mm
                         )
                         _write_images(
                             document,
                             {**item, "images": chunk_figs},
                             "stem",
                             _figure_row_lines(
-                                chunk_figs, text_width_mm=text_width_mm, settings=local_settings, widths=resolved_widths
+                                chunk_figs,
+                                text_width_mm=eff_text_width_mm,
+                                settings=local_settings,
+                                widths=resolved_widths,
                             ),
                             settings=local_settings,
                             measured=local_measured,
-                            text_width_mm=text_width_mm,
+                            indent_mm=base_indent_mm if base_indent_mm > 0.0 else None,
+                            max_width_mm=eff_text_width_mm if base_indent_mm > 0.0 else None,
+                            text_width_mm=eff_text_width_mm,
                         )
                         fig_cursor += count
-            columns = _option_columns(item, options, text_width_mm=text_width_mm) if not image_body else 1
+            columns = _option_columns(item, options, text_width_mm=eff_text_width_mm) if not image_body else 1
             if columns > 1:
-                _write_compact_options(document, item, size, columns, text_width_mm=text_width_mm, figures=figures)
+                _write_compact_options(
+                    document,
+                    item,
+                    size,
+                    columns,
+                    text_width_mm=text_width_mm,
+                    figures=figures,
+                    base_indent_mm=base_indent_mm,
+                )
             else:
                 # 单栏路径：预览里选项照样是「选项区缩进 2em + 标签列 + 正文列」
                 # 两列网格（.qb-options padding-left 2em，.qb-option 两列 grid），
@@ -5107,7 +5245,8 @@ def _document(captured, title, options, mode):
                     # 标签列是 auto 宽，各行自己算：「A.」比「B.」宽，
                     # 所以 A 那一行的正文列比 B 窄（Chrome 实测 13.853 / 13.618）。
                     label_offset_mm = _option_label_indent_mm(letter, size)
-                    body_left_mm = OPTION_LIST_INDENT_MM + label_offset_mm
+                    list_left_mm = base_indent_mm + OPTION_LIST_INDENT_MM
+                    body_left_mm = list_left_mm + label_offset_mm
                     body_width_mm = text_width_mm - body_left_mm
                     if has_field:
                         paragraph = document.add_paragraph()
@@ -5128,8 +5267,8 @@ def _document(captured, title, options, mode):
                             first_paragraph=paragraph,
                             # 标签 → 正文：正文从悬挂缩进那一列开始。
                             first_paragraph_tab_mm=label_offset_mm,
-                            # 选项区自己的 2em 缩进。
-                            list_indent_mm=OPTION_LIST_INDENT_MM,
+                            # 选项区自己的 2em 缩进（讲义模式叠加上级缩进）。
+                            list_indent_mm=list_left_mm,
                             # 选项里的表在预览里是在**正文列**里居中，不是整栏居中。
                             table_column=(body_left_mm, body_width_mm),
                             table_column_shrinks=False,
@@ -5157,6 +5296,8 @@ def _document(captured, title, options, mode):
                         indent_mm=body_left_mm,
                         align_override="left",
                     )
+            if base_indent_mm > 0.0:
+                _apply_handout_left_border(document, unit_start)
             answer_space = options.get("answer_space_overrides", {}).get(item["id"], options["answer_space"])
             # 每道题都能有留白；解答题有 8 毫米下限。口径与预览、PDF 一致。
             millimetres = _answer_space_millimetres(answer_space, item["type"])
@@ -5175,7 +5316,7 @@ def _document(captured, title, options, mode):
             if inline_answers and _has_selected_answers([item]):
                 # A long solution may cross pages; never keep it with the entire
                 # question or add student writing space to a teacher copy.
-                _write_solution(document, item, size, "", text_width_mm=text_width_mm)
+                _write_solution(document, item, size, "", text_width_mm=text_width_mm, base_indent_mm=base_indent_mm)
                 _question_gap(document)
             if number > 1 and item["id"] in options["question_breaks"]:
                 if item is group[0] and section_title is not None:
@@ -5208,11 +5349,11 @@ def _document(captured, title, options, mode):
         # 预览的 margin-top 照算，这边就照写。
         answer_heading.paragraph_format.space_before = Pt(0 if mode == "combined" else PREVIEW_SECTION_SPACE_BEFORE_PT)
         answer_heading.paragraph_format.space_after = Pt(PREVIEW_ANSWER_ROW_MARGIN_PT)
-        for index, (number, item) in enumerate(numbered):
+        for index, (display_label, item, base_indent_mm) in enumerate(numbered):
             unit_start = len(document._element.body) - 1
             # 题号后面留一个空格：预览里题号和正文是分开的两栏，Word 是同一段，
             # 挤在一起读起来像「2.答案：」。
-            label = f"{number}. "
+            label = f"{display_label} "
             # 第一个答案块紧跟在小标题后面：预览里那一行的上外边距（6px = 4.5 磅）
             # 就是这一块自己的。之后的块靠 _question_gap 隔开（上下各 6px = 9 磅）。
             _write_solution(
@@ -5232,6 +5373,7 @@ def _document(captured, title, options, mode):
                     "analysis": (measured_tables.get(item["id"]) or {}).get("analysis"),
                 },
                 text_width_mm=text_width_mm,
+                base_indent_mm=base_indent_mm,
             )
             _question_gap(document)
             # Even keep-whole-question mode must allow a long solution to flow.

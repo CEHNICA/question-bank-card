@@ -1,0 +1,68 @@
+{
+  "step_mm": 8.0,
+  "max_depth": 3,
+  "cases": [
+    {
+      "name": "single_chain_with_note",
+      "ids": ["q1", "q2", "q3"],
+      "edges": [
+        { "parent_id": "q1", "child_id": "q2", "relation_type": "guiding", "sort_order": 1, "note": "先判断单调性" },
+        { "parent_id": "q2", "child_id": "q3", "relation_type": "guiding", "sort_order": 1, "note": "" }
+      ],
+      "expected": [
+        { "id": "q1", "depth": 0, "display_depth": 0, "label": "1", "indent_mm": 0.0, "parent_id": null, "note": "" },
+        { "id": "q2", "depth": 1, "display_depth": 1, "label": "1.1", "indent_mm": 8.0, "parent_id": "q1", "note": "先判断单调性" },
+        { "id": "q3", "depth": 2, "display_depth": 2, "label": "1.1.1", "indent_mm": 16.0, "parent_id": "q2", "note": "" }
+      ]
+    },
+    {
+      "name": "depth_capped_at_three",
+      "ids": ["a", "b", "c", "d", "e"],
+      "edges": [
+        { "parent_id": "a", "child_id": "b", "relation_type": "guiding", "sort_order": 1, "note": "" },
+        { "parent_id": "b", "child_id": "c", "relation_type": "guiding", "sort_order": 1, "note": "" },
+        { "parent_id": "c", "child_id": "d", "relation_type": "guiding", "sort_order": 1, "note": "" },
+        { "parent_id": "d", "child_id": "e", "relation_type": "guiding", "sort_order": 1, "note": "超过三级仍封顶24mm" }
+      ],
+      "expected": [
+        { "id": "a", "depth": 0, "display_depth": 0, "label": "1", "indent_mm": 0.0, "parent_id": null, "note": "" },
+        { "id": "b", "depth": 1, "display_depth": 1, "label": "1.1", "indent_mm": 8.0, "parent_id": "a", "note": "" },
+        { "id": "c", "depth": 2, "display_depth": 2, "label": "1.1.1", "indent_mm": 16.0, "parent_id": "b", "note": "" },
+        { "id": "d", "depth": 3, "display_depth": 3, "label": "1.1.1.1", "indent_mm": 24.0, "parent_id": "c", "note": "" },
+        { "id": "e", "depth": 4, "display_depth": 3, "label": "1.1.1.1.1", "indent_mm": 24.0, "parent_id": "d", "note": "超过三级仍封顶24mm" }
+      ]
+    },
+    {
+      "name": "shared_subproblem_dag_dedup",
+      "ids": ["m1", "s1", "m2", "s2"],
+      "edges": [
+        { "parent_id": "m1", "child_id": "s1", "relation_type": "guiding", "sort_order": 1, "note": "公共引导" },
+        { "parent_id": "m2", "child_id": "s1", "relation_type": "guiding", "sort_order": 1, "note": "不重复输出" },
+        { "parent_id": "m2", "child_id": "s2", "relation_type": "guiding", "sort_order": 2, "note": "第二引导" }
+      ],
+      "expected": [
+        { "id": "m1", "depth": 0, "display_depth": 0, "label": "1", "indent_mm": 0.0, "parent_id": null, "note": "" },
+        { "id": "s1", "depth": 1, "display_depth": 1, "label": "1.1", "indent_mm": 8.0, "parent_id": "m1", "note": "公共引导" },
+        { "id": "m2", "depth": 0, "display_depth": 0, "label": "2", "indent_mm": 0.0, "parent_id": null, "note": "" },
+        { "id": "s2", "depth": 1, "display_depth": 1, "label": "2.1", "indent_mm": 8.0, "parent_id": "m2", "note": "第二引导" }
+      ]
+    },
+    {
+      "name": "sort_order_and_isolated_and_non_guiding_ignored",
+      "ids": ["iso1", "c2", "r1", "c1", "iso2"],
+      "edges": [
+        { "parent_id": "r1", "child_id": "c2", "relation_type": "guiding", "sort_order": 2, "note": "第二步" },
+        { "parent_id": "r1", "child_id": "c1", "relation_type": "guiding", "sort_order": 1, "note": "第一步" },
+        { "parent_id": "r1", "child_id": "iso1", "relation_type": "variant", "sort_order": 1, "note": "变式不缩进" },
+        { "parent_id": "r1", "child_id": "outside", "relation_type": "guiding", "sort_order": 0, "note": "不在篮中" }
+      ],
+      "expected": [
+        { "id": "iso1", "depth": 0, "display_depth": 0, "label": "1", "indent_mm": 0.0, "parent_id": null, "note": "" },
+        { "id": "r1", "depth": 0, "display_depth": 0, "label": "2", "indent_mm": 0.0, "parent_id": null, "note": "" },
+        { "id": "c1", "depth": 1, "display_depth": 1, "label": "2.1", "indent_mm": 8.0, "parent_id": "r1", "note": "第一步" },
+        { "id": "c2", "depth": 1, "display_depth": 1, "label": "2.2", "indent_mm": 8.0, "parent_id": "r1", "note": "第二步" },
+        { "id": "iso2", "depth": 0, "display_depth": 0, "label": "3", "indent_mm": 0.0, "parent_id": null, "note": "" }
+      ]
+    }
+  ]
+}

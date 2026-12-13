@@ -130,14 +130,19 @@ test("extractQuestionYear, formatTagRelativeAndExactTime, tag-age filtering, and
   assert.equal(sandbox.extractQuestionYear({ source_filename: "基础练习.pdf" }, {}, "真题资料"), 0);
 
   // 2. Relative & exact tag timestamps
+  const expectedLocalDatePrefix = (iso) => {
+    const d = new Date(iso);
+    const pad = (n) => String(n).padStart(2, "0");
+    return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())} `;
+  };
   const nowMs = Date.parse("2026-11-25T20:30:00+08:00");
   const t14d = sandbox.formatTagRelativeAndExactTime("2026-11-11T19:20:00+08:00", nowMs);
   assert.equal(t14d.relative, "14 天前");
-  assert.ok(t14d.exact.startsWith("2026-11-11 "));
+  assert.ok(t14d.exact.startsWith(expectedLocalDatePrefix("2026-11-11T19:20:00+08:00")));
 
   const t2y = sandbox.formatTagRelativeAndExactTime("2024-08-18T14:05:00+08:00", nowMs);
   assert.equal(t2y.relative, "2 年 3 个月前");
-  assert.ok(t2y.exact.startsWith("2024-08-18 "));
+  assert.ok(t2y.exact.startsWith(expectedLocalDatePrefix("2024-08-18T14:05:00+08:00")));
 
   const tEmpty = sandbox.formatTagRelativeAndExactTime("", nowMs);
   assert.equal(tEmpty.relative, "打标时间未记录");

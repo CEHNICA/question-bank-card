@@ -61,7 +61,7 @@ PRINT_DEFAULTS = {
     # 全卷配图整行默认位置；单题 figure_overrides.align 可覆盖。靠右更贴卷面习惯。
     "figure_align": "right",
     "figure_overrides": {},
-    # 大题组织方式："by_type" 按题型自动归组；"basket_order" 按当前选题顺序混排（不拆大题）。
+    # 大题组织方式："by_type" 按题型自动归组；"basket_order" 按当前选题顺序混排；"handout_tree" 讲义模式（按主线缩进附带引导子问）。
     "group_mode": "by_type",
     # 纸张规格："a4"（竖排单栏 210×297mm）| "a3_2col"（A3 横向双栏 420×297mm）
     "paper_spec": "a4",
@@ -219,7 +219,7 @@ def question_score_prefix(
     if not opts.get("scoring_enabled"):
         return ""
     score = question_score(item_id, question_type, opts)
-    if opts.get("group_mode") == "basket_order" or question_type == "free_response":
+    if opts.get("group_mode") in ("basket_order", "handout_tree") or question_type == "free_response":
         return f"（{format_score(score)} 分）"
     distinct = {
         question_score(str(g.get("id") or ""), str(g.get("question_type") or g.get("type") or "other"), opts)
@@ -431,12 +431,12 @@ def _print_options(value, defaults=None, *, ids=None) -> dict:
         raise DraftError("答案位置只能选 inline 或 appendix")
     if "figure_align" in value and value["figure_align"] not in FIGURE_ALIGNMENTS:
         raise DraftError("配图整行位置只能选靠左、居中或靠右")
-    if "group_mode" in value and value["group_mode"] not in ("by_type", "basket_order"):
-        raise DraftError("大题组织方式只能选按题型归组或按选题顺序混排")
+    if "group_mode" in value and value["group_mode"] not in ("by_type", "basket_order", "handout_tree"):
+        raise DraftError("大题组织方式只能选按题型归组、按选题顺序混排或讲义模式")
     result = {**deepcopy(PRINT_DEFAULTS), **deepcopy(defaults or {}), **deepcopy(value)}
     if result.get("figure_align") not in FIGURE_ALIGNMENTS:
         result["figure_align"] = "right"
-    if result.get("group_mode") not in ("by_type", "basket_order"):
+    if result.get("group_mode") not in ("by_type", "basket_order", "handout_tree"):
         result["group_mode"] = "by_type"
     if result.get("paper_spec") not in PAPER_SPECS:
         result["paper_spec"] = "a4"

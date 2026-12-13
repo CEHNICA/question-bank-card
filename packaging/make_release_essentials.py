@@ -58,8 +58,11 @@ def main() -> None:
     common.archive(output / "tiyouju-skill.zip",
                    [(path.relative_to(skill_root).as_posix(), path) for path in skill_files(skill_root)],
                    "tiyouju/")
+    notes_doc = ROOT / "docs" / "releases" / f"release-notes-v{VERSION}.md"
+    if not notes_doc.is_file():
+        notes_doc = ROOT / "docs" / f"release-notes-v{VERSION}.md"
     for source, name in [
-        (ROOT / "docs" / f"release-notes-v{VERSION}.md", f"release-notes-v{VERSION}.md"),
+        (notes_doc, f"release-notes-v{VERSION}.md"),
         (bundle / "CORRESPONDING_SOURCE.txt", "CORRESPONDING_SOURCE.txt"),
         (ROOT / "install.ps1", "install.ps1"),
         (ROOT / "LICENSE", "LICENSE"),

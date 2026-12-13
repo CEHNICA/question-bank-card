@@ -1243,7 +1243,10 @@ if (typeof window !== "undefined" && typeof document !== "undefined") {
     deleteBusy: false, trashBusy: false, approveAllBusy: false,
     cropDraftAttention: new Map(),
     // 入库进行中：{ paperId, done, total }，按钮上显示进度。
-    publishing: null
+    publishing: null,
+    multiPaperIds: new Set(),
+    paperAnchorId: "",
+    batchPaperTargets: []
   };
   const editGuard = QBEdits.createEditGuard();
   const splitCanvas = window.QBIntakeSplitCanvas?.createController?.({
@@ -1936,6 +1939,101 @@ if (typeof window !== "undefined" && typeof document !== "undefined") {
     return papers;
   }
 
+  function closePaperBatchMenu() {
+    const menu = $("paperBatchMenu");
+    if (menu) menu.hidden = true;
+    state.batchPaperTargets = [];
+  }
+
+  function syncPaperMultiSelectVisuals() {
+    const list = $("paperList");
+    if (list) {
+      list.querySelectorAll(".paper-item[data-paper-id]").forEach((item) => {
+        item.classList.toggle("selected", state.multiPaperIds.has(item.dataset.paperId));
+      });
+    }
+    const bar = $("paperBatchBar");
+    const countEl = $("paperBatchCount");
+    const count = state.multiPaperIds.size;
+    if (bar && countEl) {
+      bar.hidden = count < 1;
+      countEl.textContent = `已选 ${count} 份`;
+    }
+  }
+
+  function clearPaperMultiSelection() {
+    const hadAny = state.multiPaperIds.size > 0 || Boolean(state.paperAnchorId);
+    state.multiPaperIds.clear();
+    state.paperAnchorId = "";
+    closePaperBatchMenu();
+    if (hadAny) syncPaperMultiSelectVisuals();
+    return hadAny;
+  }
+
+  function placePaperBatchMenu(clientX, clientY) {
+    const menu = $("paperBatchMenu");
+    if (!menu) return;
+    const pad = 8;
+    const width = menu.offsetWidth || 210;
+    const height = menu.offsetHeight || 160;
+    const x = Math.max(pad, Math.min(clientX, window.innerWidth - width - pad));
+    const y = Math.max(pad, Math.min(clientY, window.innerHeight - height - pad));
+    menu.style.setProperty("--batch-menu-x", `${x}px`);
+    menu.style.setProperty("--batch-menu-y", `${y}px`);
+  }
+
+  function openPaperBatchMenu(event, ids) {
+    if (typeof hideLens === "function") hideLens();
+    closePaperContextMenu();
+    const list = Array.isArray(ids) ? ids.filter(Boolean) : [];
+    if (!list.length) return;
+    state.batchPaperTargets = list;
+    const head = $("paperBatchMenuHead");
+    if (head) head.textContent = `已选 ${list.length} 份试卷`;
+    const menu = $("paperBatchMenu");
+    if (!menu) return;
+    menu.hidden = false;
+    placePaperBatchMenu(event?.clientX || 16, event?.clientY || 16);
+    requestAnimationFrame(() => placePaperBatchMenu(event?.clientX || 16, event?.clientY || 16));
+  }
+
+  function handlePaperItemClick(event, paperId) {
+    const visible = entryPaperList();
+    const ids = visible.map((p) => p.id);
+    const isToggle = Boolean(event && (event.ctrlKey || event.metaKey));
+    const isRange = Boolean(event && event.shiftKey);
+    if (isRange) {
+      event.preventDefault();
+      const anchorId = (state.paperAnchorId && ids.includes(state.paperAnchorId))
+        ? state.paperAnchorId
+        : (state.paperId && ids.includes(state.paperId) ? state.paperId : paperId);
+      const from = ids.indexOf(anchorId);
+      const to = ids.indexOf(paperId);
+      if (from >= 0 && to >= 0) {
+        if (!isToggle) state.multiPaperIds.clear();
+        const [start, end] = from <= to ? [from, to] : [to, from];
+        for (let i = start; i <= end; i += 1) state.multiPaperIds.add(ids[i]);
+        state.paperAnchorId = anchorId;
+        syncPaperMultiSelectVisuals();
+        return;
+      }
+    }
+    if (isToggle) {
+      event.preventDefault();
+      if (!state.multiPaperIds.size && state.paperId && state.paperId !== paperId && ids.includes(state.paperId)) {
+        state.multiPaperIds.add(state.paperId);
+      }
+      if (state.multiPaperIds.has(paperId)) state.multiPaperIds.delete(paperId);
+      else state.multiPaperIds.add(paperId);
+      state.paperAnchorId = paperId;
+      syncPaperMultiSelectVisuals();
+      return;
+    }
+    clearPaperMultiSelection();
+    state.paperAnchorId = paperId;
+    void selectPaper(paperId);
+  }
+
   function renderPaperList() {
     const list = $("paperList");
     const chapterNav = typeof $ === "function" ? $("entryChapterNav") : null;
@@ -1943,16 +2041,23 @@ if (typeof window !== "undefined" && typeof document !== "undefined") {
     if (chapterNav && list.contains(chapterNav)) list.after(chapterNav);
     list.replaceChildren();
     const visible = entryPaperList();
+    const visibleIds = new Set(visible.map((p) => p.id));
+    [...state.multiPaperIds].forEach((id) => {
+      if (!visibleIds.has(id)) state.multiPaperIds.delete(id);
+    });
     $("paperCount").textContent = visible.length ? String(visible.length) : "";
     if (!visible.length) {
       if (chapterNav) chapterNav.hidden = true;
       list.append(el("li", "side-empty", "没有未归档的试卷"));
+      syncPaperMultiSelectVisuals();
       return;
     }
     let mountedNav = false;
     visible.forEach((paper) => {
       const isActive = paper.id === state.paperId;
-      const item = el("li", `paper-item${isActive ? " active" : ""}${paper.status === "failed" ? " failed" : ""}`);
+      const isSelected = state.multiPaperIds.has(paper.id);
+      const item = el("li", `paper-item${isActive ? " active" : ""}${isSelected ? " selected" : ""}${paper.status === "failed" ? " failed" : ""}`);
+      item.dataset.paperId = paper.id;
       const link = el("button", "paper-link");
       link.type = "button";
       link.title = paperDisplayName(paper);
@@ -1978,9 +2083,15 @@ if (typeof window !== "undefined" && typeof document !== "undefined") {
         clearTimeout(hoverPrefetchTimer);
         prefetchPaperOnIntent(paper);
       });
-      link.addEventListener("click", () => selectPaper(paper.id));
+      link.addEventListener("click", (event) => handlePaperItemClick(event, paper.id));
       link.addEventListener("contextmenu", (event) => {
         event.preventDefault();
+        event.stopPropagation();
+        if (state.multiPaperIds.size >= 2 && state.multiPaperIds.has(paper.id)) {
+          openPaperBatchMenu(event, [...state.multiPaperIds]);
+          return;
+        }
+        clearPaperMultiSelection();
         void openPaperContextMenu(event, paper.id);
       });
       item.append(link);
@@ -1993,6 +2104,7 @@ if (typeof window !== "undefined" && typeof document !== "undefined") {
       list.append(item);
     });
     if (chapterNav && !mountedNav) chapterNav.hidden = true;
+    syncPaperMultiSelectVisuals();
   }
 
   function placePaperContextMenu(clientX, clientY) {
@@ -2038,6 +2150,50 @@ if (typeof window !== "undefined" && typeof document !== "undefined") {
     document.title = QBNotify.title(BASE_TITLE, finishedUnseen.size);
   }
 
+  let lastEntryPapersRevision = "";
+  let entrySyncInFlight = false;
+  let entrySyncTimer = 0;
+  const ENTRY_SYNC_POLL_MS = 12000;
+
+  function isEntryEditingBusy() {
+    if (state.editing.size > 0) return true;
+    if (editGuard?.hasPendingWork?.()) return true;
+    if (typeof anyDialogOpen === "function" && anyDialogOpen()) return true;
+    if (document.activeElement?.closest?.(".editor")) return true;
+    return false;
+  }
+
+  async function captureEntrySyncBaseline() {
+    try {
+      const snap = await api("/api/sync/revision");
+      if (snap && typeof snap.papers === "string") lastEntryPapersRevision = snap.papers;
+    } catch { /* 下次轮询补采 */ }
+  }
+
+  async function checkEntryPapersSync({ force = false } = {}) {
+    if (entrySyncInFlight) return false;
+    if (!force && document.hidden) return false;
+    entrySyncInFlight = true;
+    try {
+      const snap = await api("/api/sync/revision");
+      const nextRev = snap && typeof snap.papers === "string" ? snap.papers : "";
+      if (!nextRev) return false;
+      if (!lastEntryPapersRevision) {
+        lastEntryPapersRevision = nextRev;
+        return false;
+      }
+      if (nextRev === lastEntryPapersRevision) return false;
+      if (isEntryEditingBusy()) return false;
+      await loadPapers();
+      lastEntryPapersRevision = nextRev;
+      return true;
+    } catch {
+      return false;
+    } finally {
+      entrySyncInFlight = false;
+    }
+  }
+
   async function loadPapers() {
     try {
       const data = await api("/api/papers");
@@ -2047,7 +2203,10 @@ if (typeof window !== "undefined" && typeof document !== "undefined") {
         state.papers.push(state.paper);
       }
       noteFinishedPapers(previous, state.papers);
+      const scroller = $("paperList")?.closest?.(".sidebar-scroll");
+      const prevScrollTop = scroller ? scroller.scrollTop : 0;
       renderPaperList();
+      if (scroller) scroller.scrollTop = prevScrollTop;
     } catch (error) {
       toast(error.message, "error");
     }
@@ -2065,11 +2224,13 @@ if (typeof window !== "undefined" && typeof document !== "undefined") {
     return busy ? 12000 : 60000;
   }
 
-  // 窗口从后台回到前台，立刻补一次列表刷新，别让用户对着旧数据发呆。
+  // 窗口从后台回到前台或重新聚焦，立刻轻量检查变更指纹。
   document.addEventListener("visibilitychange", () => {
     if (document.visibilityState !== "visible") return;
-    clearTimeout(state.listTimer);
-    state.listTimer = setTimeout(loadPapers, 300);
+    void checkEntryPapersSync({ force: true });
+  });
+  window.addEventListener("focus", () => {
+    void checkEntryPapersSync({ force: true });
   });
 
   function renderArchivedPapers() {
@@ -5146,7 +5307,12 @@ if (typeof window !== "undefined" && typeof document !== "undefined") {
       else text.append(el("p", "hint", q.ocr_pending ? "AI 正在读取左侧原图……" : "原图已保留在左侧。需要文字时，可在题卡上开始 AI 识读。"));
     } else if (q.stem || q.body_mode === "source_image") {
       const body = el("div");
-      R.renderQuestion(body, content(q), { showNumber: false, marks: reviewMarks(q), showAnswer: "collapsed" });
+      R.renderQuestion(body, content(q), {
+        showNumber: false,
+        marks: reviewMarks(q),
+        showAnswer: "collapsed",
+        answerSummary: (q.answer || q.analysis) ? "原卷答案与解析（已识别）" : "答案与解析",
+      });
       text.append(body);
       requestAnimationFrame(() => R.fitOptions(body));
     } else text.append(el("p", "hint", q.state === "waiting" || q.state === "reading" ? "AI 正在读这道题……" : "还没有题面"));
@@ -6447,8 +6613,13 @@ if (typeof window !== "undefined" && typeof document !== "undefined") {
         rendered.hidden = false;
         rendered.append(el("p", "hint", q.ocr_pending ? "AI 正在读取左侧原图……" : "原图题已保留在左侧，可直接审核，也可识读为文字。"));
       }
-    } else if (q.stem || q.body_mode === "source_image") R.renderQuestion(rendered, content(q), { showNumber: false, marks: reviewMarks(q), showAnswer: "collapsed",
-      figureAction: (figure) => tableAction(q, figure) });
+    } else if (q.stem || q.body_mode === "source_image") R.renderQuestion(rendered, content(q), {
+      showNumber: false,
+      marks: reviewMarks(q),
+      showAnswer: "collapsed",
+      answerSummary: (q.answer || q.analysis) ? "原卷答案与解析（已识别）" : "答案与解析",
+      figureAction: (figure) => tableAction(q, figure)
+    });
     else rendered.append(el("p", "hint", "还没有题面"));
     body.append(rendered);
     if (q.body_mode === "source_image" && q.ocr_suggestion && Object.keys(q.ocr_suggestion).length) body.append(readingSuggestionPanel(q));
@@ -7500,7 +7671,144 @@ if (typeof window !== "undefined" && typeof document !== "undefined") {
       if (next) await selectPaper(next.id);
       toast(`已归档任务“${displayName}”；可从“已归档的试卷”找回`, "success",
         { label: "撤销归档", onClick: () => restoreArchivedPaper(paperId) });
+      void captureEntrySyncBaseline();
     } catch (error) { toast(error.message, "error"); }
+  }
+
+  async function batchArchivePapers(rawIds) {
+    closePaperBatchMenu();
+    const idSet = new Set((Array.isArray(rawIds) ? rawIds : []).filter(Boolean));
+    const selected = entryPaperList().filter((p) => idSet.has(p.id));
+    if (!selected.length) return 0;
+    const eligible = selected.filter((p) => !ACTIVE_STATUS.has(p.status) && !p.background_processing);
+    const skippedActive = selected.length - eligible.length;
+    if (!eligible.length) {
+      toast("所选试卷正在后台处理中，请完成后再归档", "error");
+      return 0;
+    }
+    if (eligible.some((p) => p.id === state.paperId) && !(await discardEdits())) return 0;
+    const ok = await confirmDialog({
+      title: `归档所选 ${eligible.length} 份试卷？`,
+      text: "仅从左侧「待录入」列表收起，不删除题库内容，可随时在「已归档的试卷」恢复。"
+        + (skippedActive > 0 ? `（另有 ${skippedActive} 份正在后台处理中，将自动跳过）` : ""),
+      ok: "全部归档"
+    });
+    if (!ok) return 0;
+
+    const currentOldIndex = state.paperId ? state.papers.findIndex((item) => item.id === state.paperId) : -1;
+    const succeededIds = [];
+    let failedCount = 0;
+    for (const paper of eligible) {
+      try {
+        await enqueuePaperMutation(paper.id, () => api(`/api/papers/${paper.id}/archive`, { method: "POST", body: {} }));
+        succeededIds.push(paper.id);
+      } catch {
+        failedCount += 1;
+      }
+    }
+    if (!succeededIds.length) {
+      toast("归档失败，请稍后重试", "error");
+      return 0;
+    }
+    const succeededSet = new Set(succeededIds);
+    state.papers = state.papers.filter((item) => !succeededSet.has(item.id));
+    succeededIds.forEach((id) => state.multiPaperIds.delete(id));
+    if (state.paperId && succeededSet.has(state.paperId)) {
+      const next = state.papers[Math.min(Math.max(currentOldIndex, 0), state.papers.length - 1)];
+      await clearPaperSelection();
+      if (next) await selectPaper(next.id);
+    } else {
+      renderPaperList();
+    }
+    void captureEntrySyncBaseline();
+    const skippedMsg = skippedActive > 0 ? `（已跳过 ${skippedActive} 份处理中）` : "";
+    const failedMsg = failedCount > 0 ? `，${failedCount} 份失败` : "";
+    toast(`已归档 ${succeededIds.length} 份试卷${skippedMsg}${failedMsg}`, failedCount > 0 ? "info" : "success", {
+      label: "撤销归档",
+      onClick: async () => {
+        for (const pid of succeededIds) {
+          try { await api(`/api/papers/${pid}/restore`, { method: "POST", body: {} }); } catch { /* 尽力恢复 */ }
+        }
+        await loadPapers();
+        void captureEntrySyncBaseline();
+      }
+    });
+    return succeededIds.length;
+  }
+
+  async function batchMovePapersToTrash(rawIds) {
+    closePaperBatchMenu();
+    const idSet = new Set((Array.isArray(rawIds) ? rawIds : []).filter(Boolean));
+    const selected = entryPaperList().filter((p) => idSet.has(p.id));
+    if (!selected.length) return 0;
+    const eligible = selected.filter((p) => !ACTIVE_STATUS.has(p.status) && !p.background_processing);
+    const skippedActive = selected.length - eligible.length;
+    if (!eligible.length) {
+      toast("所选试卷正在后台处理中，请先停止或等待完成后再移入回收站", "error");
+      return 0;
+    }
+    if (eligible.some((p) => p.id === state.paperId) && !(await discardEdits())) return 0;
+    const totalPublished = eligible.reduce((sum, p) => sum + Number(p.counts?.published || 0), 0);
+    const ok = await confirmDialog({
+      title: `将所选 ${eligible.length} 份试卷移入回收站？`,
+      text: (totalPublished > 0
+        ? `会将这 ${eligible.length} 份试卷归档收起，并同步从正式题库撤回已入库的 ${totalPublished} 道题。操作可随时在题库回收站恢复，原卷与笔记不丢失。`
+        : `会将这 ${eligible.length} 份试卷归档收起；原文件和草稿题卡保留，可随时恢复。`)
+        + (skippedActive > 0 ? `（另有 ${skippedActive} 份正在后台处理中，将自动跳过）` : ""),
+      ok: "移入回收站",
+      danger: true
+    });
+    if (!ok) return 0;
+
+    const currentOldIndex = state.paperId ? state.papers.findIndex((item) => item.id === state.paperId) : -1;
+    const succeededIds = [];
+    let withdrawnCount = 0;
+    let failedCount = 0;
+    for (const paper of eligible) {
+      const published = Number(paper.counts?.published || 0);
+      try {
+        await enqueuePaperMutation(paper.id, async () => {
+          await api(`/api/papers/${paper.id}/archive`, { method: "POST", body: {} });
+          if (published > 0) {
+            try {
+              await api("/api/library/withdraw-batch", { method: "POST", body: { document_id: paper.id } });
+            } catch (withdrawError) {
+              try { await api(`/api/papers/${paper.id}/restore`, { method: "POST", body: {} }); } catch { /* 尽力回滚 */ }
+              throw withdrawError;
+            }
+          }
+        });
+        succeededIds.push(paper.id);
+        withdrawnCount += published;
+      } catch {
+        failedCount += 1;
+      }
+    }
+    if (!succeededIds.length) {
+      toast("移入回收站失败，请稍后重试", "error");
+      return 0;
+    }
+    const succeededSet = new Set(succeededIds);
+    state.papers = state.papers.filter((item) => !succeededSet.has(item.id));
+    succeededIds.forEach((id) => state.multiPaperIds.delete(id));
+    if (state.paperId && succeededSet.has(state.paperId)) {
+      const next = state.papers[Math.min(Math.max(currentOldIndex, 0), state.papers.length - 1)];
+      await clearPaperSelection();
+      if (next) await selectPaper(next.id);
+    } else {
+      renderPaperList();
+    }
+    void captureEntrySyncBaseline();
+    const skippedMsg = skippedActive > 0 ? `（已跳过 ${skippedActive} 份处理中）` : "";
+    const failedMsg = failedCount > 0 ? `，${failedCount} 份失败` : "";
+    toast(
+      withdrawnCount > 0
+        ? `已将 ${succeededIds.length} 份试卷及 ${withdrawnCount} 道已入库题目移入回收站${skippedMsg}${failedMsg}`
+        : `已将 ${succeededIds.length} 份试卷移入回收站${skippedMsg}${failedMsg}`,
+      failedCount > 0 ? "info" : "success",
+      { label: "去题库回收站", onClick: () => leaveFor("/eagle") }
+    );
+    return succeededIds.length;
   }
 
   async function restoreArchivedPaper(paperId) {
@@ -7562,7 +7870,7 @@ if (typeof window !== "undefined" && typeof document !== "undefined") {
       ...apiSettingsOptions("inline"),
       preserveDraftIfDirty: true,
     });
-    if (["#ai", "#api"].includes(window.location.hash)) scrollToCredentialAnswers();
+    scrollToSettingsHash();
   }
 
   async function prepareSettingsLeave() {
@@ -7669,7 +7977,7 @@ if (typeof window !== "undefined" && typeof document !== "undefined") {
     requestAnimationFrame(action);
   }
 
-  const SETTINGS_HASHES = { settingsGeneral: "services", settingsDisplay: "display", settingsTransfer: "transfer", settingsReview: "help", settingsAbout: "about" };
+  const SETTINGS_HASHES = { settingsGeneral: "services", settingsDisplay: "display", settingsTransfer: "transfer", settingsPlugins: "plugins", settingsReview: "help", settingsAbout: "about" };
   function settingsTabFromHash() {
     const hash = window.location.hash.slice(1);
     return Object.keys(SETTINGS_HASHES).find((id) => SETTINGS_HASHES[id] === hash) || "settingsGeneral";
@@ -7680,6 +7988,7 @@ if (typeof window !== "undefined" && typeof document !== "undefined") {
     settingsGeneral: "配置整卷自动切题、看图读题和生成答案所用的服务。",
     settingsDisplay: "只改这台电脑上的显示和导出，不改题库里的题。",
     settingsTransfer: "换电脑、备份，或者把两台电脑的题库并到一起，都在这里。备份不联网，也不上传。",
+    settingsPlugins: "按需开启或免费安装官方扩展模块；未启用的插件不占用界面空间。",
     settingsReview: "先挑一种切题方式，别的随时能换。",
     settingsAbout: "题有据在这一台电脑上运行，数据不出这台电脑。"
   };
@@ -7695,8 +8004,21 @@ if (typeof window !== "undefined" && typeof document !== "undefined") {
     document.querySelectorAll("#settingsDialog .settings-page").forEach((page) => { page.hidden = page.id !== id; });
     const lead = $("settingsPageLead");
     if (lead) lead.textContent = SETTINGS_AREA_LEADS[id] || SETTINGS_AREA_LEADS.settingsGeneral;
-    if (id === "settingsDisplay") void window.ExportSettings?.refresh?.();
+    if (id === "settingsDisplay") {
+      void window.ExportSettings?.refresh?.();
+      const onenoteMount = $("onenoteDiscoveryDisplayMount");
+      if (onenoteMount && window.TugPlugins?.loadActive) {
+        void window.TugPlugins.loadActive().then(() => {
+          window.TugPlugins.renderDiscoveryPrompt({
+            pluginId: "tiyouju-onenote",
+            container: onenoteMount,
+            inline: true,
+          });
+        });
+      }
+    }
     if (id === "settingsTransfer") void window.LibraryTransfer?.refresh?.();
+    if (id === "settingsPlugins") window.TugPlugins?.mount?.($("pluginsSettingsMount"));
     if (id === "settingsReview") void window.AssistantConnect?.mount?.($("settingsAiConnectMount"));
     const scroller = document.querySelector("#settingsDialog .settings-scroll");
     if (scroller) scroller.scrollTop = 0;
@@ -7704,21 +8026,55 @@ if (typeof window !== "undefined" && typeof document !== "undefined") {
       window.history.replaceState(null, "", `${window.location.pathname}${window.location.search}#${SETTINGS_HASHES[id]}`);
     }
   }
+  const SETTINGS_API_ANCHORS = {
+    ai: { id: "credentialAnswerPanel", openDetailsKey: "" },
+    api: { id: "credentialAnswerPanel", openDetailsKey: "" },
+    apiMineruTitle: { id: "apiMineruTitle", openDetailsKey: "" },
+    apiSettingsReadingPanel: { id: "apiSettingsReadingPanel", openDetailsKey: "" },
+    credentialAnswerPanel: { id: "credentialAnswerPanel", openDetailsKey: "" },
+    apiIntakeTitle: { id: "apiIntakeTitle", openDetailsKey: "" },
+    apiSettingsCredentialPanel: { id: "apiSettingsCredentialPanel", openDetailsKey: "more-credentials" },
+    apiCompanionMemoryPanel: { id: "apiCompanionMemoryPanel", openDetailsKey: "" },
+    apiCompanionStickerPanel: { id: "apiCompanionStickerPanel", openDetailsKey: "" },
+  };
   function syncSettingsRoute() {
     showSettingsTab(settingsTabFromHash(), { updateHash: false });
     // Existing answer-setting links keep opening the answer section of the one
     // API window, without bringing back a second settings page or entry point.
-    // 1.26.9：配置已经直接摆在设置页上了，这两个旧链接就滚到"生成标签和答案"
-    // 那一段去 —— 不用再弹一个窗口。滚动要等配置块挂上来之后才做，否则滚的是空气。
-    if (["#ai", "#api"].includes(window.location.hash)) scrollToCredentialAnswers();
+    // 1.26.9：配置已经直接摆在设置页上了，旧链接与慢脑/密钥锚点都在挂好后滚到对应段。
+    scrollToSettingsHash();
+  }
+  function scrollToSettingsHash(attempt = 0) {
+    const key = String(window.location.hash || "").replace(/^#/, "").trim();
+    const target = SETTINGS_API_ANCHORS[key];
+    if (!target) return;
+    if (window.APISettings?.scrollToTarget) {
+      if (window.APISettings.scrollToTarget(target.id, { openDetailsKey: target.openDetailsKey })) return;
+    }
+    const node = $(target.id);
+    if (!node) {
+      if (attempt < 10 && typeof setTimeout === "function") {
+        setTimeout(() => { scrollToSettingsHash(attempt + 1); }, 120);
+      }
+      return;
+    }
+    const laid = typeof node.getClientRects === "function" ? node.getClientRects().length : 1;
+    if (!laid) {
+      if (attempt < 10 && typeof setTimeout === "function") {
+        setTimeout(() => { scrollToSettingsHash(attempt + 1); }, 120);
+      }
+      return;
+    }
+    if (typeof node.scrollIntoView === "function") node.scrollIntoView({ block: "start" });
   }
   function scrollToCredentialAnswers() {
+    if (window.APISettings?.scrollToTarget?.("credentialAnswerPanel")) return;
     const answers = $("credentialAnswerPanel");
     if (!answers) return;
     // 1.26.9：块还没挂上来时，等它挂好再滚（第一次打开页面时就是这个顺序）。
     const laid = typeof answers.getClientRects === "function" ? answers.getClientRects().length : 1;
     if (!laid) {
-      setTimeout(() => { scrollToCredentialAnswers(); }, 120);
+      if (typeof setTimeout === "function") setTimeout(() => { scrollToCredentialAnswers(); }, 120);
       return;
     }
     if (typeof answers.scrollIntoView === "function") answers.scrollIntoView({ block: "start" });
@@ -12535,6 +12891,45 @@ if (typeof window !== "undefined" && typeof document !== "undefined") {
       }
     }
   });
+  // 左侧试卷列表多选的 Esc 取消与 Delete 移入回收站
+  document.addEventListener("keydown", (event) => {
+    if (event.defaultPrevented || event.isComposing || event.keyCode === 229) return;
+    if (event.ctrlKey || event.metaKey || event.altKey) return;
+    const target = event.target;
+    if (QBUpload.isEditingTarget(target) || target?.closest?.(".editor") || anyDialogOpen()) return;
+    const batchMenu = $("paperBatchMenu");
+    if (event.key === "Escape") {
+      if (batchMenu && !batchMenu.hidden) {
+        event.preventDefault();
+        closePaperBatchMenu();
+        return;
+      }
+      if (state.multiPaperIds.size > 0) {
+        event.preventDefault();
+        clearPaperMultiSelection();
+      }
+      return;
+    }
+    if (event.key === "Delete") {
+      const inSidebar = Boolean(target?.closest?.("#paperList, #paperBatchBar, .sidebar"));
+      if (state.multiPaperIds.size >= 2 || (state.multiPaperIds.size >= 1 && inSidebar)) {
+        event.preventDefault();
+        void batchMovePapersToTrash([...state.multiPaperIds]);
+      }
+    }
+  });
+  document.addEventListener("pointerdown", (event) => {
+    const batchMenu = $("paperBatchMenu");
+    if (!batchMenu || batchMenu.hidden) return;
+    if (batchMenu.contains(event.target)) return;
+    closePaperBatchMenu();
+  }, true);
+  $("paperBatchArchive")?.addEventListener("click", () => { void batchArchivePapers([...state.multiPaperIds]); });
+  $("paperBatchTrash")?.addEventListener("click", () => { void batchMovePapersToTrash([...state.multiPaperIds]); });
+  $("paperBatchClear")?.addEventListener("click", () => { clearPaperMultiSelection(); });
+  $("paperBatchMenuArchive")?.addEventListener("click", () => { void batchArchivePapers(state.batchPaperTargets); });
+  $("paperBatchMenuTrash")?.addEventListener("click", () => { void batchMovePapersToTrash(state.batchPaperTargets); });
+  $("paperBatchMenuClear")?.addEventListener("click", () => { clearPaperMultiSelection(); });
   // While the tour is open its keys come first and the review shortcuts wait.
   document.addEventListener("keydown", (event) => {
     const tourNode = $("tour");
@@ -12973,8 +13368,11 @@ if (typeof window !== "undefined" && typeof document !== "undefined") {
         }).catch(() => {});
       }
     }
+    clearInterval(entrySyncTimer);
+    entrySyncTimer = setInterval(() => { void checkEntryPapersSync(); }, ENTRY_SYNC_POLL_MS);
     await loadPapers();
     const params = new URLSearchParams(window.location.search);
+    void captureEntrySyncBaseline();
     const wanted = params.get("paper") || params.get("document");
     let wantedAvailable = Boolean(wanted && state.papers.some((paper) => paper.id === wanted));
     // An archived paper stays reachable from its source link and after a refresh.

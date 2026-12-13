@@ -144,9 +144,13 @@ def apply_public_environment(status: Mapping[str, Mapping[str, object]]) -> None
         if service not in status:
             continue
         item = status.get(service, {})
-        count = item.get("count", 0) if isinstance(item, Mapping) else 0
+        raw_count = item.get("count", 0) if isinstance(item, Mapping) else 0
         try:
-            count = max(0, min(MAX_ACCOUNT_POOL_SIZE, int(count)))
+            count = (
+                max(0, min(MAX_ACCOUNT_POOL_SIZE, int(raw_count)))
+                if isinstance(raw_count, (int, str)) and not isinstance(raw_count, bool)
+                else 0
+            )
         except (TypeError, ValueError):
             count = 0
         os.environ[f"QB_{service.upper()}_CONFIGURED"] = "1" if count else "0"

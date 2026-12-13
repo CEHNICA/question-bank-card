@@ -8,6 +8,7 @@ import { redeemRoutes } from "./redeem.ts";
 import { salesRoutes } from "./sales.ts";
 import { adminRoutes } from "./admin.ts";
 import { recoveryRoutes } from "./recovery.ts";
+import { pluginRoutes } from "./plugins.ts";
 import { recoveryEnabled } from "./mail.ts";
 
 const COMMUNITY_CSS_LINK_RE = /<link\b[^>]*\brel="stylesheet"[^>]*\bhref="(\/assets\/[^"]+\.css)"[^>]*>/i;
@@ -81,6 +82,7 @@ export function createApp() {
       max_pack_mb: Number(c.env.MAX_PACK_MB || 50),
       admin_max_pack_mb: Number(c.env.ADMIN_MAX_PACK_MB || 95),
       user_storage_quota_mb: Number(c.env.USER_STORAGE_QUOTA_MB || 500),
+      invite_only: String(c.env.INVITE_ONLY || "").trim().toLowerCase() === "true",
       storage_mode: c.env.PACK_STORAGE_MODE || "r2",
     }),
   );
@@ -91,6 +93,7 @@ export function createApp() {
   app.route("/api", postRoutes);
   app.route("/api", redeemRoutes);
   app.route("/api", salesRoutes);
+  app.route("/api", pluginRoutes);
   app.route("/api/admin", adminRoutes);
 
   app.all("/api/*", (c) => c.json({ error: "没有这个接口。" }, 404));

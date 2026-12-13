@@ -52,10 +52,13 @@ datas.append((str(docx_root / "templates" / "default.docx"), "docx/templates"))
 for source in sorted(FRONTEND_ROOT.rglob("*")):
     if not source.is_file():
         continue
+    rel_parts = source.relative_to(FRONTEND_ROOT).parts
+    if any(part in {"testdata", "types"} for part in rel_parts):
+        continue
     if source.name.startswith("test_"):
         continue
     if source.name != "LICENSE" and source.suffix.lower() not in {
-        ".css", ".html", ".js", ".map", ".png", ".svg", ".ttf", ".woff", ".woff2"
+        ".css", ".html", ".js", ".map", ".png", ".svg", ".ttf", ".webp", ".woff", ".woff2"
     }:
         continue
     datas.append((str(source), destination_for(FRONTEND_ROOT, source, "frontend")))

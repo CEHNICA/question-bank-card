@@ -1212,10 +1212,7 @@
       }
     }
 
-    // 审题状态
-    let quickLookQuestionIndex = 0;
-    let recentEagleSave = null;
-    let recentEagleSaveTimer = 0;
+    // 审题状态（quickLookQuestionIndex 在 workbench-quicklook.js，recentEagleSave* 在 workbench-ai.js）
 
     // KaTeX 标准配置与宏定义
     const KATEX_OPTIONS = {
@@ -1879,6 +1876,7 @@
       syncQuestionMetaCardUI();
 
       setupEventListeners();
+      initEaglePluginsBridge();
       initInspectorResize();
       initSidebarResize();
       // 窄屏先把左栏收起来，别让中栏被挤成一条缝（宽度变了也跟着走）
@@ -1892,11 +1890,15 @@
         }, 120);
       });
       document.addEventListener('visibilitychange', () => {
-        if (!document.hidden) armDeepLinkPollingFromFocus();
+        if (!document.hidden) {
+          armDeepLinkPollingFromFocus();
+          void checkEagleExternalSync({ force: true });
+        }
       });
       window.addEventListener('focus', () => {
         armDeepLinkPollingFromFocus();
         if (typeof loadFoldersFromServer === 'function') void loadFoldersFromServer();
+        void checkEagleExternalSync({ force: true });
       });
       bindTagAutocomplete();
       bindListBottomBounce(document.getElementById('questionListContainer'));
@@ -1913,6 +1915,12 @@
       void loadEagleAppVersion();
       void loadAutoTagBackgroundState();
       await loadRealData();
+      void captureSyncRevisionBaseline();
+      if (!externalSyncTimer) {
+        externalSyncTimer = setInterval(() => {
+          if (!document.hidden) void checkEagleExternalSync();
+        }, EXTERNAL_SYNC_POLL_MS);
+      }
       const urlParams = new URLSearchParams(window.location.search);
       const saved = performance.getEntriesByType('navigation')[0]?.type === 'back_forward' && history.state?.eagleReading;
       if (saved) {
@@ -2151,15 +2159,88 @@
       return { record, practices, mainPageId, mainIsPractice };
     }
 
+    let eaglePluginSnapshot = null;
+
+    function isEaglePluginEnabled(pluginId, fallback = true) {
+      const info = eaglePluginSnapshot?.plugins?.[pluginId];
+      if (info && typeof info.enabled === 'boolean') return info.enabled;
+      if (window.TugPlugins && typeof window.TugPlugins.isEnabled === 'function' && eaglePluginSnapshot) {
+        return window.TugPlugins.isEnabled(pluginId);
+      }
+      return fallback;
+    }
+
+    function applyEaglePluginVisibility(snapshot) {
+      if (snapshot && snapshot.plugins) eaglePluginSnapshot = snapshot;
+      document.querySelectorAll('[data-plugin-slot]').forEach((el) => {
+        const pid = el.getAttribute('data-plugin-slot');
+        if (!pid) return;
+        const defaultOn = pid === 'tiyouju-whiteboard' || pid === 'tiyouju-assistant-bridge';
+        const on = isEaglePluginEnabled(pid, defaultOn);
+        el.classList.toggle('hidden', !on);
+        el.hidden = !on;
+      });
+      if (typeof questionsData !== 'undefined' && Array.isArray(questionsData) && currentActiveQuestionId) {
+        const curr = questionsData.find((item) => String(item.id) === String(currentActiveQuestionId));
+        if (curr) renderInspectorOneNoteBox(curr);
+      }
+    }
+
+    function initEaglePluginsBridge() {
+      if (!window.TugPlugins || typeof window.TugPlugins.loadActive !== 'function') return;
+      void window.TugPlugins.loadActive().then((snap) => {
+        applyEaglePluginVisibility(snap);
+      }).catch(() => {});
+      window.addEventListener('tug:plugins-changed', (event) => {
+        const snap = event?.detail?.active || null;
+        if (snap) {
+          applyEaglePluginVisibility(snap);
+        } else {
+          void window.TugPlugins.loadActive({ force: true }).then((nextSnap) => {
+            applyEaglePluginVisibility(nextSnap);
+          }).catch(() => {});
+        }
+      });
+    }
+
     function renderInspectorOneNoteBox(q) {
       const box = document.getElementById('metaOneNoteBox');
+      const discoveryMount = document.getElementById('metaOneNoteDiscoveryMount');
       if (!box) return;
       if (!q) {
         box.innerHTML = '';
         box.classList.add('hidden');
+        if (discoveryMount) {
+          discoveryMount.replaceChildren();
+          discoveryMount.hidden = true;
+        }
         renderInspectorWhiteboardBox(null);
         closeOneNoteHistory();
         return;
+      }
+      if (!isEaglePluginEnabled('tiyouju-onenote', false)) {
+        box.innerHTML = '';
+        box.classList.add('hidden');
+        closeOneNoteHistory();
+        if (discoveryMount && window.TugPlugins && eaglePluginSnapshot && eaglePluginSnapshot.onenote_detected) {
+          window.TugPlugins.renderDiscoveryPrompt({
+            pluginId: 'tiyouju-onenote',
+            container: discoveryMount,
+            inline: true,
+            onInstalled: () => {
+              void window.TugPlugins.loadActive({ force: true }).then((snap) => applyEaglePluginVisibility(snap));
+            },
+          });
+        } else if (discoveryMount) {
+          discoveryMount.replaceChildren();
+          discoveryMount.hidden = true;
+        }
+        renderInspectorWhiteboardBox(q);
+        return;
+      }
+      if (discoveryMount) {
+        discoveryMount.replaceChildren();
+        discoveryMount.hidden = true;
       }
       box.classList.remove('hidden');
       const openPopover = document.getElementById('onenoteHistoryPopover');
@@ -2214,15 +2295,64 @@
       renderInspectorWhiteboardBox(q);
     }
 
-    const whiteboardCountCache = new Map();
+    const whiteboardBoardsCache = new Map();
+    let whiteboardHistoryCleanup = null;
+    if (typeof window !== 'undefined' && typeof window.addEventListener === 'function') {
+      window.addEventListener('pageshow', (ev) => {
+        if (!ev || !ev.persisted) return;
+        whiteboardBoardsCache.clear();
+        if (typeof questionsData !== 'undefined' && Array.isArray(questionsData) && currentActiveQuestionId) {
+          const curr = questionsData.find((item) => String(item.id) === String(currentActiveQuestionId));
+          if (curr) renderInspectorWhiteboardBox(curr);
+        }
+      });
+    }
 
-    function openQuestionWhiteboard(qid, forceNew = false) {
+    function sortWhiteboardsLatestFirst(boards) {
+      if (!Array.isArray(boards) || !boards.length) return [];
+      return boards
+        .filter(item => item && item.id)
+        .map((item, idx) => ({ item, idx }))
+        .sort((a, b) => {
+          const ta = String(a.item.updated_at || a.item.created_at || '');
+          const tb = String(b.item.updated_at || b.item.created_at || '');
+          if (ta !== tb) return tb.localeCompare(ta);
+          return b.idx - a.idx;
+        })
+        .map(entry => entry.item);
+    }
+
+    function formatWhiteboardDateLabel(isoText, todayKey) {
+      const raw = String(isoText || '').trim();
+      if (!raw) return '';
+      const d = new Date(raw);
+      if (Number.isNaN(d.getTime())) {
+        return raw.length >= 10 ? raw.slice(5, 10) : '';
+      }
+      const key = [
+        d.getFullYear(),
+        String(d.getMonth() + 1).padStart(2, '0'),
+        String(d.getDate()).padStart(2, '0'),
+      ].join('-');
+      if (key === todayKey) return '今天';
+      return `${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
+    }
+
+    function openQuestionWhiteboard(qid, forceNew = false, boardId = '') {
       const id = String(qid || '').trim();
-      if (!id) {
+      const targetBoardId = String(boardId || '').trim();
+      if (!id && !targetBoardId) {
         window.location.href = '/whiteboard';
         return;
       }
-      if (typeof markQuestionIntentionallyViewed === 'function') markQuestionIntentionallyViewed(id);
+      if (id && typeof markQuestionIntentionallyViewed === 'function') markQuestionIntentionallyViewed(id);
+      if (targetBoardId) {
+        const query = id
+          ? `qid=${encodeURIComponent(id)}&board=${encodeURIComponent(targetBoardId)}`
+          : `board=${encodeURIComponent(targetBoardId)}`;
+        window.location.href = `/whiteboard?${query}`;
+        return;
+      }
       const url = `/whiteboard?qid=${encodeURIComponent(id)}${forceNew ? '&new=1' : ''}`;
       window.location.href = url;
     }
@@ -2252,50 +2382,173 @@
       window.location.href = `/whiteboard?${query}`;
     }
 
+    function closeWhiteboardHistory() {
+      document.getElementById('whiteboardHistoryPopover')?.remove();
+      document.querySelectorAll('[data-whiteboard-history-toggle]').forEach(button => {
+        button.setAttribute('aria-expanded', 'false');
+      });
+      if (whiteboardHistoryCleanup) {
+        whiteboardHistoryCleanup();
+        whiteboardHistoryCleanup = null;
+      }
+    }
+
+    function openWhiteboardHistoryPage(qid, boardId) {
+      closeWhiteboardHistory();
+      openQuestionWhiteboard(qid, false, boardId);
+    }
+
+    function toggleWhiteboardHistory(qid, event) {
+      if (event) {
+        event.preventDefault();
+        event.stopPropagation();
+      }
+      const trigger = event && event.currentTarget;
+      const existing = document.getElementById('whiteboardHistoryPopover');
+      if (existing && existing.dataset.qid === String(qid)) {
+        closeWhiteboardHistory();
+        return;
+      }
+      closeOneNoteHistory();
+      closeWhiteboardHistory();
+      const boards = whiteboardBoardsCache.get(String(qid)) || [];
+      if (!boards.length || !trigger) return;
+      const today = localDateKey();
+      const rows = boards.map((item, index) => {
+        const number = boards.length - index;
+        const title = String(item.title || '').trim() || `草稿 ${number}`;
+        const dayLabel = formatWhiteboardDateLabel(item.updated_at || item.created_at, today);
+        const strokes = Number(item.stroke_count || 0);
+        let meta = '';
+        if (dayLabel === '今天') {
+          meta = strokes > 0 ? `今天 · ${strokes} 笔` : '今天';
+        } else if (dayLabel && !title.includes(dayLabel)) {
+          meta = strokes > 0 ? `${dayLabel} · ${strokes} 笔` : dayLabel;
+        } else if (strokes > 0) {
+          meta = `${strokes} 笔`;
+        } else {
+          meta = `第 ${number} 页`;
+        }
+        const current = index === 0 ? ' is-current' : '';
+        return `
+          <button
+            type="button"
+            class="onenote-history-row${current}"
+            onclick="openWhiteboardHistoryPage('${escapeInlineJsArg(qid)}', '${escapeInlineJsArg(item.id)}')"
+          >
+            <span class="onenote-history-date">${escapeHtml(title)}</span>
+            <span class="onenote-history-meta">${escapeHtml(meta)}</span>
+          </button>`;
+      }).join('');
+      const popover = document.createElement('div');
+      popover.id = 'whiteboardHistoryPopover';
+      popover.className = 'onenote-history-popover';
+      popover.dataset.qid = String(qid);
+      popover.innerHTML = `
+        <div class="onenote-history-title">白板草稿 · 共 ${boards.length} 页</div>
+        <div class="onenote-history-list">${rows}</div>
+        <button type="button" class="onenote-history-all" onclick="closeWhiteboardHistory(); openQuestionWhiteboard('${escapeInlineJsArg(qid)}', true)">+ 新建空白重做页</button>
+      `;
+      document.body.appendChild(popover);
+      trigger.setAttribute('aria-expanded', 'true');
+      const scale = typeof getEagleViewportZoomScale === 'function' ? getEagleViewportZoomScale(popover) : 1;
+      const rect = trigger.getBoundingClientRect();
+      const size = popover.getBoundingClientRect();
+      const width = size.width || 236 * scale;
+      const height = size.height || 160 * scale;
+      const rawVpH = window.innerHeight || 720;
+      const vpH = typeof getVisibleViewportHeight === 'function' ? getVisibleViewportHeight(rawVpH) : rawVpH;
+      const below = vpH - rect.bottom;
+      const topVisual = below >= height + 8 ? rect.bottom + 6 : Math.max(8, rect.top - height - 6);
+      const leftVisual = Math.max(8, Math.min(rect.right - width, window.innerWidth - width - 8));
+      popover.style.top = `${Math.round(topVisual / scale)}px`;
+      popover.style.left = `${Math.round(leftVisual / scale)}px`;
+
+      const onDocClick = e => {
+        if (!popover.contains(e.target)) closeWhiteboardHistory();
+      };
+      const onKey = e => {
+        if (e.key === 'Escape') closeWhiteboardHistory();
+      };
+      setTimeout(() => document.addEventListener('click', onDocClick), 0);
+      document.addEventListener('keydown', onKey);
+      window.addEventListener('scroll', closeWhiteboardHistory, true);
+      whiteboardHistoryCleanup = () => {
+        document.removeEventListener('click', onDocClick);
+        document.removeEventListener('keydown', onKey);
+        window.removeEventListener('scroll', closeWhiteboardHistory, true);
+      };
+    }
+
     function renderInspectorWhiteboardBox(q) {
       const box = document.getElementById('metaWhiteboardBox');
       if (!box) return;
-      if (!q) {
+      if (!q || !isEaglePluginEnabled('tiyouju-whiteboard', true)) {
         box.innerHTML = '';
         box.classList.add('hidden');
+        closeWhiteboardHistory();
         return;
       }
       box.classList.remove('hidden');
       const qid = String(q.id);
-      const cachedCount = whiteboardCountCache.get(qid);
-      const paint = (count) => {
+      const openPopover = document.getElementById('whiteboardHistoryPopover');
+      if (openPopover && openPopover.dataset.qid !== qid) closeWhiteboardHistory();
+      const cachedBoards = whiteboardBoardsCache.get(qid);
+      const paint = (boards) => {
         if (!box || String(currentActiveQuestionId || '') !== qid) return;
-        const n = Number(count || 0);
-        const label = n > 0 ? `打开 (${n})` : '打开白板';
+        const list = Array.isArray(boards) ? boards : [];
+        const hasBoard = list.length > 0;
+        const showHistory = list.length > 1;
+        const primaryLabel = hasBoard ? '打开' : '打开白板';
+        const primaryTitle = hasBoard
+          ? '继续上次手写白板演草 (Ctrl+H)'
+          : '在离线手写白板中做题并演草 (Ctrl+H)';
         box.innerHTML = `
           <div class="onenote-inspector-row">
-            <span class="onenote-inspector-label">内置白板:</span>
+            <span class="onenote-inspector-label">手写白板:</span>
             <div class="onenote-inspector-actions">
-              <button
-                type="button"
-                onclick="openQuestionWhiteboard('${escapeInlineJsArg(qid)}')"
-                class="px-2.5 py-0.5 rounded text-xs font-medium bg-emerald-50 text-emerald-700 border border-emerald-200 hover:bg-emerald-100 transition-colors cursor-pointer"
-                title="在内置离线白板中手写做题，右侧提供克制型伴学助手"
-              >${label}</button>
+              <span class="onenote-open-split">
+                <button
+                  type="button"
+                  onclick="openQuestionWhiteboard('${escapeInlineJsArg(qid)}')"
+                  class="onenote-open-main"
+                  title="${primaryTitle}"
+                >
+                  <span>${primaryLabel}</span>
+                </button>
+                ${showHistory ? `
+                <button
+                  type="button"
+                  class="onenote-open-toggle"
+                  data-whiteboard-history-toggle
+                  onclick="toggleWhiteboardHistory('${escapeInlineJsArg(qid)}', event)"
+                  aria-label="选择历史白板草稿"
+                  aria-expanded="false"
+                >${ONENOTE_HISTORY_CHEVRON}</button>
+                ` : ''}
+              </span>
+              ${hasBoard ? `
               <button
                 type="button"
                 onclick="openQuestionWhiteboard('${escapeInlineJsArg(qid)}', true)"
-                class="px-2 py-0.5 rounded text-xs font-medium bg-white text-slate-600 border border-slate-200 hover:bg-slate-50 transition-colors cursor-pointer"
-                title="为本题新建一张空白白板重做页"
+                class="onenote-open-add"
+                title="为本题新建一张空白白板重做页 (Ctrl+Shift+H)"
                 aria-label="新建白板重做页"
-              >+</button>
+              ><svg viewBox="0 0 12 12" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" aria-hidden="true"><path d="M6 2.5v7M2.5 6h7"/></svg></button>
+              ` : ''}
             </div>
           </div>
         `;
       };
-      paint(cachedCount || 0);
-      if (cachedCount === undefined && typeof fetch === 'function') {
+      paint(cachedBoards || []);
+      if (cachedBoards === undefined && typeof fetch === 'function') {
         fetch(`${API_BASE}/api/whiteboards?publication_id=${encodeURIComponent(qid)}`)
           .then(resp => (resp.ok ? resp.json() : null))
           .then(data => {
-            if (!data || typeof data.count !== 'number') return;
-            whiteboardCountCache.set(qid, data.count);
-            paint(data.count);
+            if (!data || !data.ok) return;
+            const list = sortWhiteboardsLatestFirst(Array.isArray(data.boards) ? data.boards : []);
+            whiteboardBoardsCache.set(qid, list);
+            paint(list);
           })
           .catch(() => {});
       }
@@ -2328,6 +2581,7 @@
         closeOneNoteHistory();
         return;
       }
+      closeWhiteboardHistory();
       closeOneNoteHistory();
       const q = questionsData.find(item => String(item.id) === String(qid));
       if (!q || !trigger) return;
@@ -2825,6 +3079,220 @@
       try { return await job; } finally { _documentLoadInFlight.delete(key); }
     }
 
+    function mapPaperApiItemToModel(p) {
+      const displayName = p.name || p.task_name || p.filename || '未命名项目';
+      return {
+        id: p.id,
+        name: displayName,
+        filename: p.filename,
+        total: (p.counts && p.counts.total) || p.total || 0,
+        // published = 已入库（终审发布）题数：题库只显这部分，未入库仍在核验中
+        published: (p.counts && p.counts.published) || 0,
+        // material_type: exam（试卷/照片）| book（教材教辅）—— 教材版本树靠它分流
+        materialType: p.material_type || 'exam',
+        // 录入归档只影响录入列表；题库文件夹仍要能点开已入库题
+        entryArchived: Boolean(p.archived),
+        createdAt: new Date(p.created_at || Date.now()),
+        latestPublishedAt: p.latest_published_at || null,
+        createdStr: (p.created_at || '').slice(0, 10),
+        counts: p.counts || {}
+      };
+    }
+
+    let lastSyncedRevisions = null;
+    let externalSyncInFlight = false;
+    let externalSyncTimer = 0;
+    const EXTERNAL_SYNC_POLL_MS = 12000;
+
+    function isEagleEditingBusy() {
+      if (typeof document === 'undefined') return false;
+      if (document.getElementById('unifiedEditorDialog')?.open || document.getElementById('answerEditorDialog')?.open) {
+        return true;
+      }
+      if (document.querySelector('#folderTreeContainer input')) return true;
+      if (typeof window !== 'undefined' && window.__eagleDragPayload) return true;
+      return false;
+    }
+
+    async function fetchSyncRevision() {
+      if (typeof fetch !== 'function') return null;
+      const res = await fetch(`${API_BASE}/api/sync/revision`, {
+        headers: { 'X-QB-Request': '1', 'Referer': window.location.href },
+        cache: 'no-store'
+      });
+      if (!res.ok) return null;
+      const data = await res.json().catch(() => null);
+      return (data && typeof data === 'object' && data.combined) ? data : null;
+    }
+
+    async function captureSyncRevisionBaseline() {
+      try {
+        const snap = await fetchSyncRevision();
+        if (snap) lastSyncedRevisions = snap;
+      } catch (_) {}
+    }
+
+    async function reloadEagleDataSilently({
+      reloadPapers = true,
+      reloadLibrary = true,
+      reloadTags = false,
+      reloadFolders = false
+    } = {}) {
+      if (typeof fetch !== 'function') return false;
+      const headers = { 'X-QB-Request': '1', 'Referer': window.location.href };
+      try {
+        const [foldersDone, papersRes, libSilentRes, tagsDone] = await Promise.all([
+          (reloadFolders && (typeof foldersHaveUnsyncedLocalEdits !== 'function' || !foldersHaveUnsyncedLocalEdits()))
+            ? loadFoldersFromServer({ rerender: false })
+            : Promise.resolve(false),
+          reloadPapers
+            ? fetch(`${API_BASE}/api/papers?archived=1&slim=1`, { headers, cache: 'no-store' })
+            : Promise.resolve(null),
+          reloadLibrary
+            ? fetch(`${API_BASE}/api/library?bulk=1&limit=${LIBRARY_FIRST_BATCH}&offset=0&slim=1&sort=display`, { headers, cache: 'no-store' })
+            : Promise.resolve(null),
+          reloadTags ? reloadTagCatalogue() : Promise.resolve(null)
+        ]);
+        void foldersDone;
+        void tagsDone;
+
+        if (papersRes) {
+          if (!papersRes.ok) return false;
+          const papersJson = await papersRes.json().catch(() => null);
+          if (papersJson && Array.isArray(papersJson.papers)) {
+            papersData = papersJson.papers.map(mapPaperApiItemToModel);
+          }
+        }
+
+        const position = typeof readQuestionPosition === 'function' ? readQuestionPosition() : null;
+        if (libSilentRes) {
+          if (!libSilentRes.ok) return false;
+          const firstData = await libSilentRes.json().catch(() => null);
+          if (!firstData || !Array.isArray(firstData.items)) return false;
+          const firstRawItems = [...firstData.items];
+          const totalCount = firstData.total || firstRawItems.length;
+          const realItems = firstRawItems.map((item, idx) => convertLibraryListItem(item, idx));
+          await backfillAiAnswersFromJobs(realItems);
+
+          libraryLoadGeneration += 1;
+          const gen = libraryLoadGeneration;
+          libraryTotalCount = totalCount;
+          libraryBackgroundPending = totalCount > firstRawItems.length;
+          libraryLoadIncomplete = null;
+          libraryBackgroundOffset = firstRawItems.length;
+          libraryOnDemandMode = false;
+          libraryOnDemandLoading = false;
+          resetServerLibrarySearchState();
+
+          questionsData.length = 0;
+          loadedSourceQuestionIds.clear();
+          firstRawItems.forEach(it => {
+            if (it.draft_id) loadedSourceQuestionIds.add(String(it.draft_id));
+          });
+          questionsData.push(...realItems);
+
+          if (!libraryBackgroundPending) {
+            const validIds = new Set(questionsData.map(q => String(q.id)));
+            for (const sid of Array.from(selectedQuestionIds)) {
+              if (!validIds.has(String(sid))) selectedQuestionIds.delete(sid);
+            }
+            if (!currentActiveQuestionId || !validIds.has(String(currentActiveQuestionId))) {
+              currentActiveQuestionId = questionsData[0]?.id || null;
+            }
+          }
+
+          if (position && libraryBackgroundPending && typeof fetchMissingLibraryQuestionsByIds === 'function') {
+            await fetchMissingLibraryQuestionsByIds([
+              position.active,
+              position.anchor?.questionId,
+              position.next,
+              position.previous
+            ].filter(Boolean));
+          }
+          if (totalCount > firstRawItems.length && gen === libraryLoadGeneration) {
+            loadRemainingLibraryItems(gen, totalCount, firstRawItems.length);
+          }
+        }
+
+        updateSmartFolderCounts();
+        updateFavoritesBadge();
+        if (typeof refreshLibraryTrashSummary === 'function') {
+          await refreshLibraryTrashSummary();
+        }
+        sortAndRenderPapers(currentPaperSort);
+        libraryFilterSignature = JSON.stringify(filterState);
+        if (filterState.folderType === 'trash' && typeof renderRecycleBinPanel === 'function') {
+          if (typeof refreshLibraryTrash === 'function') await refreshLibraryTrash();
+          renderRecycleBinPanel();
+        } else {
+          applyFilters({ preserveQuestionPosition: true });
+        }
+        if (reloadLibrary && filterState.keyword && filterState.keyword.trim() && typeof runServerLibrarySearch === 'function') {
+          void runServerLibrarySearch(filterState.keyword);
+        }
+        if (reloadLibrary && Array.isArray(filterState.folderPaperIds) && filterState.folderPaperIds.length === 1 && typeof ensurePaperFolderQuestionsLoaded === 'function') {
+          ensurePaperFolderQuestionsLoaded(filterState.folderPaperIds[0]);
+        }
+        renderInlineActiveChips();
+        syncFilterDropdownStates();
+        renderRightInspector();
+        renderFolderTree();
+        if (position && typeof resumeQuestionPosition === 'function') {
+          resumeQuestionPosition(position);
+        }
+        return true;
+      } catch (err) {
+        console.warn('Silent reload failed:', err);
+        return false;
+      }
+    }
+
+    async function checkEagleExternalSync({ force = false } = {}) {
+      if (externalSyncInFlight) return false;
+      if (!force && typeof document !== 'undefined' && document.hidden) return false;
+      if (typeof fetch !== 'function') return false;
+      externalSyncInFlight = true;
+      try {
+        const next = await fetchSyncRevision();
+        if (!next) return false;
+        if (!lastSyncedRevisions) {
+          lastSyncedRevisions = next;
+          return false;
+        }
+        const papersChanged = next.papers !== lastSyncedRevisions.papers;
+        const libraryChanged = next.library !== lastSyncedRevisions.library;
+        const foldersChanged = next.folders !== lastSyncedRevisions.folders;
+        const tagsChanged = next.tags !== lastSyncedRevisions.tags;
+        if (!papersChanged && !libraryChanged && !foldersChanged && !tagsChanged) {
+          return false;
+        }
+        if (isEagleEditingBusy()) return false;
+        const canReloadFolders = foldersChanged
+          && (typeof foldersHaveUnsyncedLocalEdits !== 'function' || !foldersHaveUnsyncedLocalEdits());
+        if (!papersChanged && !libraryChanged && !tagsChanged && !canReloadFolders) {
+          return false;
+        }
+        const ok = await reloadEagleDataSilently({
+          reloadPapers: papersChanged || libraryChanged,
+          reloadLibrary: libraryChanged,
+          reloadTags: tagsChanged,
+          reloadFolders: canReloadFolders
+        });
+        if (ok) {
+          lastSyncedRevisions = {
+            ...next,
+            folders: canReloadFolders ? next.folders : lastSyncedRevisions.folders
+          };
+          return true;
+        }
+        return false;
+      } catch (_) {
+        return false;
+      } finally {
+        externalSyncInFlight = false;
+      }
+    }
+
     async function loadRealData() {
       const sentinel = document.getElementById('chunkSentinel');
       if (sentinel) sentinel.innerText = '正在载入题库数据与入库项目...';
@@ -2835,10 +3303,12 @@
           // slim=1：侧栏只要 id/名称/总题数/已入库数，别把每份资料的结构、页表和
           // 逐卡判定算一遍传过来（509 题的教材一份就够首屏卡半秒）。
           fetch(`${API_BASE}/api/papers?archived=1&slim=1`, {
-            headers: { 'X-QB-Request': '1', 'Referer': window.location.href }
+            headers: { 'X-QB-Request': '1', 'Referer': window.location.href },
+            cache: 'no-store'
           }),
           fetch(`${API_BASE}/api/library/tags`, {
-            headers: { 'X-QB-Request': '1', 'Referer': window.location.href }
+            headers: { 'X-QB-Request': '1', 'Referer': window.location.href },
+            cache: 'no-store'
           }),
           // 首屏只取一批（LIBRARY_FIRST_BATCH 道），先把卡片画出来；
           // 剩下的题目在后台补拉，用户不用等整库到齐。
@@ -2850,7 +3320,8 @@
           // （真库 810 道题合计 37 万字节）和标签上的 AI 理由列表一个字节都不读，
           // 展开一道题时按 publication_id 另拉详情补齐。
           fetch(`${API_BASE}/api/library?bulk=1&limit=${LIBRARY_FIRST_BATCH}&offset=0&slim=1&sort=display`, {
-            headers: { 'X-QB-Request': '1', 'Referer': window.location.href }
+            headers: { 'X-QB-Request': '1', 'Referer': window.location.href },
+            cache: 'no-store'
           })
         ]);
         await loadFoldersFromServer({ rerender: false });
@@ -2860,24 +3331,7 @@
         if (papersRes.ok) {
           const papersJson = await papersRes.json();
           if (papersJson && Array.isArray(papersJson.papers)) {
-            papersData = papersJson.papers.map(p => {
-              const displayName = p.name || p.task_name || p.filename || '未命名项目';
-              return {
-                id: p.id,
-                name: displayName,
-                filename: p.filename,
-                total: (p.counts && p.counts.total) || p.total || 0,
-                // published = 已入库（终审发布）题数：题库只显这部分，未入库仍在核验中
-                published: (p.counts && p.counts.published) || 0,
-                // material_type: exam（试卷/照片）| book（教材教辅）—— 教材版本树靠它分流
-                materialType: p.material_type || 'exam',
-                // 录入归档只影响录入列表；题库文件夹仍要能点开已入库题
-                entryArchived: Boolean(p.archived),
-                createdAt: new Date(p.created_at || Date.now()),
-                createdStr: (p.created_at || '').slice(0, 10),
-                counts: p.counts || {}
-              };
-            });
+            papersData = papersJson.papers.map(mapPaperApiItemToModel);
             sortAndRenderPapers(currentPaperSort);
           }
         }
@@ -3458,6 +3912,12 @@
       libraryOnDemandLoading = false;
       resetServerLibrarySearchState();
       await loadRealData();
+      void captureSyncRevisionBaseline();
+      if (!externalSyncTimer) {
+        externalSyncTimer = setInterval(() => {
+          if (!document.hidden) void checkEagleExternalSync();
+        }, EXTERNAL_SYNC_POLL_MS);
+      }
       if (position && folder === folderTreeState.activeId) {
         if (libraryBackgroundPending || libraryOnDemandMode) {
           await fetchMissingLibraryQuestionsByIds([position.active, position.anchor.questionId, position.next, position.previous]);
@@ -3606,6 +4066,44 @@
     }
     window.exportCommunityPack = exportCommunityPack;
 
+    function openMultiFolderContextMenu(e, selectedIds) {
+      if (e) {
+        e.preventDefault();
+        e.stopPropagation();
+      }
+      const ids = Array.from(new Set((Array.isArray(selectedIds) ? selectedIds : []).map(String).filter(Boolean)));
+      if (!ids.length) return;
+      const menuEl = document.getElementById('eagleContextMenu');
+      if (!menuEl) return;
+
+      const ufIds = [];
+      const csIds = [];
+      const docIds = [];
+      ids.forEach(id => {
+        if (id.startsWith('userfolder:')) ufIds.push(id.slice('userfolder:'.length));
+        else if (id.startsWith('custom:')) csIds.push(id.slice('custom:'.length));
+        else if (id.startsWith('paper:') || id.startsWith('book:')) docIds.push(id);
+      });
+      const canMoveUnified = (ufIds.length + docIds.length) === ids.length && (ufIds.length + docIds.length) > 0;
+      const canMoveCustom = csIds.length === ids.length && csIds.length > 0;
+
+      let menuHtml = treeMenuHeader(`已选 ${ids.length} 项`);
+      menuHtml += '<div class="space-y-0.5">';
+      menuHtml += treeMenuItem('basket', '加入试题篮', 'addFolderNodesToBasket(getSelectedFolderNodeIds()); hideEagleContextMenu();');
+      if (canMoveUnified || canMoveCustom) {
+        menuHtml += treeMenuItem('move', '移动到...', 'openFolderPickerForMultiMove();');
+      }
+      if (ufIds.length >= 2 && ufIds.length === ids.length) {
+        menuHtml += treeMenuItem('merge', '合并文件夹', 'mergeSelectedUserFolders(getSelectedFolderNodeIds()); hideEagleContextMenu();');
+      }
+      menuHtml += '</div>';
+      menuHtml += treeMenuDivider();
+      menuHtml += treeMenuItem('trash', '删除', 'confirmDeleteFolderNodes(getSelectedFolderNodeIds()); hideEagleContextMenu();', { danger: true, kbd: 'Del' });
+
+      menuEl.innerHTML = menuHtml;
+      positionEagleContextMenu(menuEl, e, 240, 260);
+    }
+
     function openEagleContextMenu(e, source, paperId = null) {
       if (e) {
         e.preventDefault();
@@ -3622,49 +4120,56 @@
         : null;
       activeContextMenuSortTargetId = treeNodeId ? resolveContextSortTargetId(treeNodeId) : null;
 
-      // 排序与次要动作收进悬停飞出，主菜单只留高频项。
-      let menuHtml = treeSortMenuBlock();
-
+      let menuHtml = '';
       if (targetPaper) {
         const parentKey = (targetPaper.materialType === 'book' ? 'book:' : 'paper:') + targetPaper.id;
         const safeParentKey = escapeInlineJsArg(parentKey);
+        const safePaperId = escapeInlineJsArg(targetPaper.id);
         const isCustomBook = targetPaper.materialType === 'book' && typeof isCustomTreeDoc === 'function' && isCustomTreeDoc(targetPaper.id);
         const moreItems = [
-          treeMenuItem('📋', '复制项目完整名称', `copyPaperNameToClipboard('${targetPaper.id}'); hideEagleContextMenu();`),
-          treeMenuItem('🔍', `仅查看该项目的试题 (${targetPaper.total} 题)`, `filterByPaper('${targetPaper.id}'); hideEagleContextMenu();`),
-          treeMenuItem('📦', '移动到...', `openFolderPickerForMove('doc', '${safeParentKey}')`),
-          treeMenuItem('🔄', targetPaper.materialType === 'book' ? '转为「试卷」文件夹' : '转为「教材版本」文件夹', `togglePaperMaterialType('${targetPaper.id}'); hideEagleContextMenu();`),
-          treeMenuItem('➕', '在此文件夹下新建子文件夹', `createUserFolder('${safeParentKey}')`),
-          treeMenuItem('🌐', '导出为社区题包…', `exportCommunityPack('${escapeInlineJsArg(targetPaper.id)}'); hideEagleContextMenu();`)
+          treeMenuItem('plus', '新建子夹', `createUserFolder('${safeParentKey}')`),
+          treeMenuItem('move', '移动到...', `openFolderPickerForMove('doc', '${safeParentKey}')`),
+          treeMenuItem('convert', targetPaper.materialType === 'book' ? '转为试卷' : '转为教材', `togglePaperMaterialType('${safePaperId}'); hideEagleContextMenu();`)
         ];
         if (targetPaper.materialType === 'book') {
           moreItems.push(treeMenuItem(
-            isCustomBook ? '🔄' : '🌲',
-            isCustomBook ? '恢复自动章节目录' : '启用自定义自由目录',
-            `toggleDocCustomTree('${escapeInlineJsArg(targetPaper.id)}'); hideEagleContextMenu();`
+            'tree',
+            isCustomBook ? '自动章节' : '自定义目录',
+            `toggleDocCustomTree('${safePaperId}'); hideEagleContextMenu();`
           ));
         }
+        moreItems.push(
+          treeMenuItem('cloud', '上传社区', `openCommunityPublishModal('${escapeInlineJsArg(targetPaper.id)}'); hideEagleContextMenu();`),
+          treeMenuItem('export', '导出题包', `exportCommunityPack('${safePaperId}'); hideEagleContextMenu();`),
+          treeMenuItem('copy', '复制名称', `copyPaperNameToClipboard('${safePaperId}'); hideEagleContextMenu();`),
+          treeMenuItem('refresh', '刷新', 'refreshPapersData(); hideEagleContextMenu();')
+        );
         const moreFlyout = eagleMenuFlyout({
-          icon: '⋯',
+          icon: 'more',
           title: '更多',
           itemsHtml: moreItems.join('')
         });
-        menuHtml += treeMenuDivider();
-        menuHtml += treeMenuHeader('项目: ' + escapeHtml(targetPaper.name));
+        menuHtml += treeMenuHeader(escapeHtml(targetPaper.name));
         menuHtml += '<div class="space-y-0.5">';
-        menuHtml += treeMenuItem('📓', '去 OneNote 做题', `hideEagleContextMenu(); openFolderNodeOneNote('${safeParentKey}');`);
-        menuHtml += treeMenuItem('☁️', '上传到资源社区…', `openCommunityPublishModal('${escapeInlineJsArg(targetPaper.id)}'); hideEagleContextMenu();`);
-        menuHtml += treeMenuItem('✏️', '重命名此入库项目 (F2)', `startRenamePaper('${targetPaper.id}'); hideEagleContextMenu();`);
-        menuHtml += treeMenuItem('📄', '查看原卷扫描核验件', `openOriginalPaperModal('${targetPaper.id}', 0, '${escapeHtml(targetPaper.name)}'); hideEagleContextMenu();`);
+        menuHtml += treeMenuItem('basket', '加入试题篮', `addFolderNodesToBasket(['${safeParentKey}']); hideEagleContextMenu();`);
+        menuHtml += treeMenuItem('onenote', '去 OneNote 做题', `hideEagleContextMenu(); openFolderNodeOneNote('${safeParentKey}');`);
+        menuHtml += treeMenuItem('eye', '查看原卷', `openOriginalPaperModal('${safePaperId}', 0, '${escapeInlineJsArg(escapeHtml(targetPaper.name))}'); hideEagleContextMenu();`);
+        menuHtml += treeMenuItem('edit', '去录题页', `openPaperInIntake('${safePaperId}'); hideEagleContextMenu();`);
+        menuHtml += treeMenuItem('rename', '重命名', `startRenamePaper('${safePaperId}'); hideEagleContextMenu();`, { kbd: 'F2' });
         menuHtml += folderDescendantMenu(parentKey);
-        menuHtml += moreFlyout;
-        menuHtml += treeMenuDivider();
-        menuHtml += '<div data-ctx-item="1" onclick="confirmDeletePaper(\'' + targetPaper.id + '\'); hideEagleContextMenu();" class="flex items-center gap-2 px-2.5 py-1.5 rounded text-rose-600 hover:bg-rose-50 cursor-pointer transition-colors font-medium"><span class="shrink-0">🗑️</span><span class="truncate">删除（移入回收站）...</span></div>';
         menuHtml += '</div>';
+        menuHtml += treeMenuDivider();
+        menuHtml += '<div class="space-y-0.5">';
+        menuHtml += treeSortMenuBlock();
+        menuHtml += moreFlyout;
+        menuHtml += '</div>';
+        menuHtml += treeMenuDivider();
+        menuHtml += treeMenuItem('trash', '删除', `confirmDeletePaper('${safePaperId}'); hideEagleContextMenu();`, { danger: true, kbd: 'Del' });
+      } else {
+        menuHtml += treeSortMenuBlock();
+        menuHtml += treeMenuDivider();
+        menuHtml += treeMenuItem('refresh', '刷新', 'refreshPapersData(); hideEagleContextMenu();');
       }
-
-      menuHtml += treeMenuDivider();
-      menuHtml += treeMenuItem('🔄', '刷新项目数据', 'refreshPapersData(); hideEagleContextMenu();');
 
       menuEl.innerHTML = menuHtml;
       positionEagleContextMenu(menuEl, e, 240, 280);
@@ -3679,679 +4184,6 @@
       setActiveContextMenuTrigger(null);
       activeContextMenuPaperId = null;
       activeContextMenuSortTargetId = null;
-    }
-
-    // ================= 社区一键上传与自动下载导入 =================
-    let communityPublishTarget = null;
-    let communitySessionInfo = { connected: false, username: '', display_name: '', role: '', is_admin: false, site: 'https://community.tiyouju.com/' };
-    let activeCommunityStagingId = '';
-    let activeCommUploadTaskId = '';
-    let commUploadTasksList = [];
-    let commUploadHistoryList = [];
-    let commUploadPollTimer = null;
-    const _commUploadNotifiedDone = new Set();
-
-    function activeRunningCommTask() {
-      if (activeCommUploadTaskId) {
-        const bound = commUploadTasksList.find(t => t && t.task_id === activeCommUploadTaskId);
-        if (bound && bound.status === 'running') return bound;
-      }
-      return commUploadTasksList.find(t => t && t.status === 'running') || null;
-    }
-
-    async function refreshCommunityAuthStatus(forceRefresh = true) {
-      const titleEl = document.getElementById('commPubAuthTitle');
-      const subEl = document.getElementById('commPubAuthSub');
-      const connBtn = document.getElementById('commPubConnectBtn');
-      const discBtn = document.getElementById('commPubDisconnectBtn');
-      const origLabelEl = document.getElementById('commPubIncludeOriginalsLabel');
-      try {
-        const qs = forceRefresh ? '?refresh=1' : '';
-        const resp = await fetch(`${API_BASE}/api/community/session${qs}`, { headers: { 'X-QB-Request': '1' } });
-        const data = await resp.json().catch(() => ({}));
-        communitySessionInfo = { ...communitySessionInfo, ...data };
-        const isAdmin = Boolean(data.is_admin || data.role === 'admin');
-        if (data.connected) {
-          const who = data.display_name || data.username || '已授权账号';
-          if (titleEl) titleEl.textContent = `已连接资源社区：${who}${isAdmin ? '（作者 / 管理员）' : ''}`;
-          if (subEl) {
-            subEl.textContent = isAdmin
-              ? `${data.site || getCommunitySiteUrl()} · 管理员不限单包题数与每日上传次数`
-              : `${data.site || getCommunitySiteUrl()} · 普通账号单包限 100 题 / 15 MB（作者可在社区设为 admin 解除限制）`;
-          }
-          if (origLabelEl) {
-            origLabelEl.textContent = isAdmin
-              ? '附带原卷 PDF / Word 文件（默认不带；若含原卷则不可设价）'
-              : '附带原卷 PDF / Word 文件（默认不带，限 8 MB 内；若含原卷则不可设价）';
-          }
-          if (connBtn) connBtn.textContent = '重新授权';
-          if (discBtn) discBtn.classList.remove('hidden');
-        } else {
-          if (titleEl) titleEl.textContent = '尚未连接资源社区账号';
-          if (subEl) subEl.textContent = '点击右侧按钮在浏览器登录并完成人机验证授权后即可直传';
-          if (connBtn) connBtn.textContent = '去授权登录';
-          if (discBtn) discBtn.classList.add('hidden');
-        }
-      } catch (_) {
-        if (titleEl) titleEl.textContent = '无法读取社区授权状态';
-      }
-    }
-
-    function connectCommunityAccount() {
-      const base = (communitySessionInfo.site || getCommunitySiteUrl() || 'https://community.tiyouju.com').replace(/\/+$/, '');
-      const url = `${base}/#/desktop-auth`;
-      openExternalCommunityUrl(url);
-      showToast('已在浏览器打开社区授权页，完成登录后将自动回传给题有据', 'info');
-    }
-
-    async function disconnectCommunityAccount() {
-      try {
-        await fetch(`${API_BASE}/api/community/disconnect`, {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json', 'X-QB-Request': '1' },
-          body: '{}'
-        });
-        await refreshCommunityAuthStatus();
-        showToast('已断开资源社区桌面授权', 'info');
-      } catch (_) {}
-    }
-
-    function openExternalCommunityUrl(url) {
-      fetch(`${API_BASE}/api/community/open-url`, {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json', 'X-QB-Request': '1' },
-        body: JSON.stringify({ url })
-      }).then((resp) => {
-        if (!resp.ok && typeof window !== 'undefined' && window.open) {
-          window.open(url, '_blank', 'noopener,noreferrer');
-        }
-      }).catch(() => {
-        if (typeof window !== 'undefined' && window.open) {
-          window.open(url, '_blank', 'noopener,noreferrer');
-        }
-      });
-    }
-
-    function publishQuestionToCommunity(qid) {
-      const q = (typeof questionsData !== 'undefined' ? questionsData : []).find(item => String(item.id) === String(qid));
-      if (!q) {
-        showToast('未找到要上传的题目', 'error');
-        return;
-      }
-      const stemHint = String(q.stem || q.source || '').replace(/\s+/g, ' ').trim().slice(0, 32);
-      const fallbackTitle = q.source ? `${q.source} · 第${q.number || ''}题` : (stemHint || '精选数学单题');
-      openCommunityPublishModal({
-        mode: 'question',
-        publicationIds: [String(q.id)],
-        defaultTitle: fallbackTitle.slice(0, 80),
-        sourceLabel: `精选单题：${q.source || '题库题目'}（1 题）`,
-      });
-    }
-
-    function batchPublishToCommunity() {
-      const ids = Array.from(selectedQuestionIds || []).map(x => String(x)).filter(Boolean);
-      if (!ids.length) {
-        showToast('请先勾选至少一道要上传的题目', 'info');
-        return;
-      }
-      if (ids.length === 1) {
-        publishQuestionToCommunity(ids[0]);
-        return;
-      }
-      openCommunityPublishModal({
-        mode: 'selection',
-        publicationIds: ids,
-        defaultTitle: `精选合集（${ids.length} 题）`,
-        sourceLabel: `已选题目合集（${ids.length} 题）`,
-      });
-    }
-
-    function openCommunityPublishModal(target) {
-      let resolved = null;
-      if (typeof target === 'string' && target.trim()) {
-        const paper = (typeof papersData !== 'undefined' ? papersData : []).find(p => String(p.id) === String(target));
-        if (!paper) {
-          showToast('未找到对应的试卷或教材项目', 'error');
-          return;
-        }
-        resolved = {
-          mode: 'paper',
-          paperId: String(paper.id),
-          publicationIds: [],
-          defaultTitle: String(paper.name || '').slice(0, 80),
-          sourceLabel: `${paper.materialType === 'book' ? '教材' : '试卷'}：${paper.name || ''}（${paper.published || paper.total || 0} 题）`,
-        };
-      } else if (target && typeof target === 'object') {
-        const mode = String(target.mode || (target.paperId ? 'paper' : 'selection'));
-        const publicationIds = Array.isArray(target.publicationIds) ? target.publicationIds.map(String).filter(Boolean) : [];
-        if (mode === 'paper' && target.paperId) {
-          return openCommunityPublishModal(String(target.paperId));
-        }
-        if (!publicationIds.length) {
-          showToast('先选择至少一道要上传的题目', 'error');
-          return;
-        }
-        if (mode === 'question' && publicationIds.length !== 1) {
-          showToast('单题分享只能选择一道题，请重新打开这道题的分享入口。', 'error');
-          return;
-        }
-        resolved = {
-          mode,
-          paperId: '',
-          publicationIds,
-          defaultTitle: String(target.defaultTitle || '').slice(0, 80),
-          sourceLabel: String(target.sourceLabel || `已选 ${publicationIds.length} 题`),
-        };
-      }
-      if (!resolved) {
-        showToast('请先选择要上传的试卷、文件夹或题目', 'error');
-        return;
-      }
-
-      communityPublishTarget = resolved;
-      const modal = document.getElementById('communityPublishModal');
-      if (!modal) return;
-      const srcEl = document.getElementById('commPubSourceLabel');
-      if (srcEl) srcEl.textContent = resolved.sourceLabel;
-      const headingEl = document.getElementById('commPubHeading');
-      if (headingEl) headingEl.textContent = resolved.mode === 'question' ? '分享这一道题' : '上传到题有据资源社区';
-      const titleEl = document.getElementById('commPubTitle');
-      if (titleEl) titleEl.value = resolved.defaultTitle;
-      const titleLabelEl = document.getElementById('commPubTitleLabel');
-      if (titleLabelEl) titleLabelEl.textContent = resolved.mode === 'question' ? '分享标题' : '题包标题';
-      const tagsEl = document.getElementById('commPubTags');
-      if (tagsEl) tagsEl.value = '';
-      const descEl = document.getElementById('commPubDesc');
-      if (descEl) descEl.value = '';
-      const origEl = document.getElementById('commPubOriginality');
-      if (origEl) origEl.value = 'compiled';
-
-      const incOrigRow = document.getElementById('commPubIncludeOriginalsRow');
-      const incOrigEl = document.getElementById('commPubIncludeOriginals');
-      const allowOriginals = resolved.mode === 'paper';
-      if (incOrigRow) incOrigRow.classList.toggle('hidden', !allowOriginals);
-      if (incOrigEl) incOrigEl.checked = false;
-
-      // 统计所选范围内已关联 OneNote 的题目数量，方便作者决定是否随题附带手写思考步骤
-      const pool = typeof questionsData !== 'undefined' ? questionsData : [];
-      const matchingQs = resolved.mode === 'paper'
-        ? pool.filter(q => String(q.documentId || '') === String(resolved.paperId))
-        : pool.filter(q => resolved.publicationIds.includes(String(q.id)));
-      const oneNoteCount = matchingQs.filter(q => typeof hasQuestionOneNote === 'function' && hasQuestionOneNote(q)).length;
-      const oneNoteRow = document.getElementById('commPubIncludeOneNoteRow');
-      const oneNoteEl = document.getElementById('commPubIncludeOneNote');
-      const oneNoteLabel = document.getElementById('commPubIncludeOneNoteLabel');
-      if (oneNoteRow) oneNoteRow.classList.toggle('hidden', oneNoteCount === 0);
-      if (oneNoteEl) oneNoteEl.checked = false;
-      if (oneNoteLabel) {
-        oneNoteLabel.textContent = `📝 附带我的 OneNote 思考与做题步骤（已关联 ${oneNoteCount} 题；导为步骤图排在题目下方，分享页可点击放大）`;
-      }
-
-      const rightsEl = document.getElementById('commPubRights');
-      if (rightsEl) rightsEl.checked = false;
-      const statusEl = document.getElementById('commPubStatusLine');
-      if (statusEl) {
-        statusEl.className = 'hidden rounded-lg px-3 py-2 text-xs';
-        statusEl.textContent = '';
-      }
-      const progCard = document.getElementById('commPubProgressCard');
-      if (progCard) progCard.classList.add('hidden');
-      const promptEl = document.getElementById('commUploadClosePrompt');
-      if (promptEl) promptEl.classList.add('hidden');
-      activeCommUploadTaskId = '';
-      syncCommPublishButtons();
-      syncCommPubPriceState();
-      modal.classList.remove('hidden');
-      void refreshCommunityAuthStatus(true);
-    }
-
-    function syncCommPublishButtons() {
-      const task = activeCommUploadTaskId
-        ? commUploadTasksList.find(t => t && t.task_id === activeCommUploadTaskId)
-        : null;
-      const isRunning = Boolean(task && task.status === 'running');
-      const btnEl = document.getElementById('commPubSubmitBtn');
-      const cancelBtn = document.getElementById('commPubCancelBtn');
-      const bgBtn = document.getElementById('commPubBgBtn');
-      if (btnEl) {
-        btnEl.disabled = isRunning;
-        btnEl.classList.toggle('hidden', isRunning);
-        btnEl.textContent = '下一步，选择分享内容';
-      }
-      if (bgBtn) bgBtn.classList.toggle('hidden', !isRunning);
-      if (cancelBtn) {
-        cancelBtn.textContent = isRunning ? '取消上传' : '取消';
-        cancelBtn.className = isRunning
-          ? 'px-3.5 py-1.5 rounded-lg border border-rose-200 bg-rose-50 hover:bg-rose-100 text-xs font-semibold text-rose-700 cursor-pointer'
-          : 'px-3.5 py-1.5 rounded-lg border border-slate-200 bg-white hover:bg-slate-100 text-xs font-medium text-slate-700 cursor-pointer';
-      }
-    }
-
-    function closeCommunityPublishModal(force = false) {
-      const modal = document.getElementById('communityPublishModal');
-      if (!modal || modal.classList.contains('hidden')) return;
-      const task = activeCommUploadTaskId
-        ? commUploadTasksList.find(t => t && t.task_id === activeCommUploadTaskId)
-        : null;
-      if (!force && task && task.status === 'running') {
-        const promptEl = document.getElementById('commUploadClosePrompt');
-        const descEl = document.getElementById('commUploadClosePromptDesc');
-        if (descEl) {
-          descEl.textContent = `「${task.title || '题包'}」正在上传（${task.percent || 0}%），点击下方选择处理方式：`;
-        }
-        if (promptEl) {
-          promptEl.classList.remove('hidden');
-          return;
-        }
-      }
-      dismissCommunityUploadClosePrompt();
-      modal.classList.add('hidden');
-    }
-
-    async function cancelCommunityUploadTask(taskId) {
-      if (!taskId) return false;
-      try {
-        const resp = await fetch(`${API_BASE}/api/backup/community-upload/${encodeURIComponent(taskId)}/cancel`, {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json', 'X-QB-Request': '1' },
-          body: '{}'
-        });
-        const data = await resp.json().catch(() => ({}));
-        if (resp.ok && data.task) {
-          const idx = commUploadTasksList.findIndex(t => t && t.task_id === taskId);
-          if (idx >= 0) commUploadTasksList[idx] = data.task;
-          else commUploadTasksList.unshift(data.task);
-        }
-        await pollCommunityUploadTasks(true);
-        return true;
-      } catch (_) {
-        return false;
-      }
-    }
-
-    async function confirmCancelCommunityUploadFromPrompt() {
-      const taskId = activeCommUploadTaskId;
-      dismissCommunityUploadClosePrompt();
-      if (taskId) {
-        await cancelCommunityUploadTask(taskId);
-      }
-      setCommPublishStatus('已取消本次上传。', 'info');
-      syncCommPublishButtons();
-      closeCommunityPublishModal(true);
-      showToast('已取消社区上传', 'info');
-    }
-
-    async function handleCommPublishFooterCancel() {
-      const task = activeCommUploadTaskId
-        ? commUploadTasksList.find(t => t && t.task_id === activeCommUploadTaskId)
-        : null;
-      if (task && task.status === 'running') {
-        await cancelCommunityUploadTask(task.task_id);
-        setCommPublishStatus('已取消本次上传。', 'info');
-        syncCommPublishButtons();
-        showToast('已取消社区上传', 'info');
-        return;
-      }
-      closeCommunityPublishModal(true);
-    }
-
-    function renderCommunityUploadIndicators() {
-      const running = commUploadTasksList.find(t => t && t.status === 'running') || null;
-      const modal = document.getElementById('communityPublishModal');
-      const modalOpen = Boolean(modal && !modal.classList.contains('hidden'));
-
-      const labelEl = document.getElementById('commUploadToolbarLabel');
-      const tbBtn = document.getElementById('btnCommunityUploadCenter');
-      if (labelEl && tbBtn) {
-        if (running) {
-          labelEl.textContent = `${running.percent || 0}%`;
-          labelEl.classList.remove('hidden');
-          tbBtn.classList.add('bg-emerald-50', 'border-emerald-200', 'text-emerald-700');
-          tbBtn.title = `正在上传「${running.title || '题包'}」(${running.percent || 0}%) · 点击查看详情与记录`;
-        } else {
-          labelEl.classList.add('hidden');
-          labelEl.textContent = '';
-          tbBtn.classList.remove('bg-emerald-50', 'border-emerald-200', 'text-emerald-700');
-          tbBtn.title = `社区上传进度与记录（共 ${commUploadHistoryList.length} 条）`;
-        }
-      }
-
-      const menuBadge = document.getElementById('menuBadgeUploadCount');
-      if (menuBadge) {
-        if (running) {
-          menuBadge.textContent = `${running.percent || 0}%`;
-          menuBadge.classList.remove('hidden');
-          menuBadge.classList.add('is-accent');
-        } else if (commUploadHistoryList.length > 0) {
-          menuBadge.textContent = String(commUploadHistoryList.length);
-          menuBadge.classList.remove('hidden', 'is-accent');
-        } else {
-          menuBadge.classList.add('hidden');
-        }
-      }
-
-      const floatEl = document.getElementById('eagleUploadFloatingBar');
-      if (floatEl) {
-        if (running && !modalOpen) {
-          floatEl.classList.remove('hidden');
-          const tEl = document.getElementById('eagleUploadFloatTitle');
-          const pEl = document.getElementById('eagleUploadFloatPct');
-          const fEl = document.getElementById('eagleUploadFloatBarFill');
-          const sEl = document.getElementById('eagleUploadFloatStage');
-          if (tEl) tEl.textContent = running.title || '正在上传题包…';
-          if (pEl) pEl.textContent = `${running.percent || 0}%`;
-          if (fEl) fEl.style.width = `${Math.max(0, Math.min(100, Number(running.percent || 0)))}%`;
-          if (sEl) sEl.textContent = running.message || '后台打包上传中…';
-        } else {
-          floatEl.classList.add('hidden');
-        }
-      }
-
-      if (activeCommUploadTaskId) {
-        const bound = commUploadTasksList.find(t => t && t.task_id === activeCommUploadTaskId);
-        if (bound) renderCommPublishTaskState(bound);
-      }
-
-      const centerModal = document.getElementById('communityUploadCenterModal');
-      if (centerModal && !centerModal.classList.contains('hidden')) {
-        renderCommunityUploadCenterBody();
-      }
-    }
-
-    function renderCommunityUploadCenterBody() {
-      const bodyEl = document.getElementById('communityUploadCenterBody');
-      if (!bodyEl) return;
-      const runningTasks = commUploadTasksList.filter(t => t && t.status === 'running');
-      const parts = [];
-
-      if (runningTasks.length) {
-        parts.push(`
-          <div class="space-y-2">
-            <div class="text-[11px] font-bold text-slate-500 uppercase tracking-wider">正在进行 (${runningTasks.length})</div>
-            ${runningTasks.map(t => {
-              const pct = Math.max(0, Math.min(100, Number(t.percent || 0)));
-              const bytesText = t.bytes_total > 0 ? `${formatUploadBytes(t.bytes_sent)} / ${formatUploadBytes(t.bytes_total)}` : '';
-              return `
-                <div class="rounded-xl border border-emerald-200 bg-emerald-50/50 p-3 space-y-2">
-                  <div class="flex items-center justify-between gap-2">
-                    <div class="min-w-0">
-                      <div class="font-bold text-slate-900 truncate">${escapeHtml(t.title || '未命名题包')}</div>
-                      ${t.source_label ? `<div class="text-[11px] text-slate-500 truncate">${escapeHtml(t.source_label)}</div>` : ''}
-                    </div>
-                    <span class="font-mono font-bold text-emerald-700 shrink-0">${pct}%</span>
-                  </div>
-                  <div class="comm-progress-track"><div class="comm-progress-fill" style="width: ${pct}%;"></div></div>
-                  <div class="flex items-center justify-between gap-2 text-[11px]">
-                    <span class="text-slate-600 truncate">${escapeHtml(t.message || '上传中…')}${bytesText ? ` · ${escapeHtml(bytesText)}` : ''}</span>
-                    <button type="button" onclick="cancelCommunityUploadTask('${escapeInlineJsArg(t.task_id)}')" class="px-2.5 py-1 rounded-md border border-rose-200 bg-white hover:bg-rose-50 text-rose-700 font-semibold cursor-pointer shrink-0">取消上传</button>
-                  </div>
-                </div>
-              `;
-            }).join('')}
-          </div>
-        `);
-      }
-
-      const statusMeta = (st) => {
-        if (st === 'published' || st === 'approved' || st === 'succeeded') return { cls: 'bg-emerald-50 text-emerald-700 border-emerald-200', label: '已上架' };
-        if (st === 'pending') return { cls: 'bg-amber-50 text-amber-800 border-amber-200', label: '已提交审核' };
-        if (st === 'cancelled') return { cls: 'bg-slate-100 text-slate-600 border-slate-200', label: '已取消' };
-        return { cls: 'bg-rose-50 text-rose-700 border-rose-200', label: '上传失败' };
-      };
-
-      parts.push(`
-        <div class="space-y-2">
-          <div class="text-[11px] font-bold text-slate-500 uppercase tracking-wider">上传记录 (${commUploadHistoryList.length})</div>
-          ${commUploadHistoryList.length ? commUploadHistoryList.map(rec => {
-            const sm = statusMeta(rec.status);
-            const metaBits = [];
-            if (rec.questions) metaBits.push(`${rec.questions} 题`);
-            if (rec.size) metaBits.push(formatUploadBytes(rec.size));
-            if (rec.onenote_count) metaBits.push(`含 ${rec.onenote_count} 题 OneNote 笔记`);
-            const timeText = formatUploadTime(rec.finished_at || rec.created_at);
-            if (timeText) metaBits.push(timeText);
-            return `
-              <div class="rounded-xl border border-slate-200 bg-white p-3 flex items-start justify-between gap-3">
-                <div class="min-w-0 space-y-1 flex-1">
-                  <div class="flex items-center gap-2 flex-wrap">
-                    <span class="font-semibold text-slate-900 truncate">${escapeHtml(rec.title || '未命名题包')}</span>
-                    <span class="px-1.5 py-0.5 rounded border text-[10px] font-semibold ${sm.cls}">${sm.label}</span>
-                  </div>
-                  ${rec.source_label ? `<div class="text-[11px] text-slate-500 truncate">${escapeHtml(rec.source_label)}</div>` : ''}
-                  <div class="text-[11px] text-slate-400">${escapeHtml(metaBits.join(' · ') || '—')}</div>
-                  ${rec.error ? `<div class="text-[11px] text-rose-600 break-words">${escapeHtml(rec.error)}</div>` : ''}
-                </div>
-                <div class="flex items-center gap-1.5 shrink-0">
-                  ${rec.url ? `<button type="button" onclick="openExternalCommunityUrl('${escapeInlineJsArg(rec.url)}')" class="px-2.5 py-1 rounded-md border border-emerald-200 bg-emerald-50 hover:bg-emerald-100 text-emerald-700 font-medium cursor-pointer">查看</button>` : ''}
-                  <button type="button" onclick="deleteCommunityUploadRecord('${escapeInlineJsArg(rec.id || '')}')" class="px-2 py-1 rounded-md border border-slate-200 bg-white hover:bg-slate-50 text-slate-500 cursor-pointer">删除</button>
-                </div>
-              </div>
-            `;
-          }).join('') : `
-            <div class="rounded-xl border border-dashed border-slate-200 bg-slate-50/70 py-10 text-center text-slate-400">
-              <div class="text-2xl mb-1.5">☁️</div>
-              <div>还没有社区上传记录</div>
-              <div class="text-[11px] mt-1">在左侧文件夹树或题卡上右键，选择「上传到社区」即可开始分享。</div>
-            </div>
-          `}
-        </div>
-      `);
-
-      bodyEl.innerHTML = parts.join('');
-    }
-
-    async function deleteCommunityUploadRecord(recordId) {
-      if (!recordId) return;
-      try {
-        await fetch(`${API_BASE}/api/backup/community-upload/history`, {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json', 'X-QB-Request': '1' },
-          body: JSON.stringify({ id: recordId })
-        });
-        await pollCommunityUploadTasks(true);
-      } catch (_) {}
-    }
-
-    async function clearCommunityUploadHistory() {
-      if (!commUploadHistoryList.length) return;
-      if (!window.confirm('确认清空社区上传历史记录？（不会删除已上传到社区的题包）')) return;
-      try {
-        await fetch(`${API_BASE}/api/backup/community-upload/history`, {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json', 'X-QB-Request': '1' },
-          body: JSON.stringify({ action: 'clear' })
-        });
-        await pollCommunityUploadTasks(true);
-      } catch (_) {}
-    }
-
-    async function pollCommunityUploadTasks(once = false) {
-      if (typeof fetch !== 'function') return;
-      try {
-        const resp = await fetch(`${API_BASE}/api/backup/community-upload/tasks`, {
-          headers: { 'X-QB-Request': '1' },
-          cache: 'no-store'
-        });
-        if (!resp.ok) return;
-        const data = await resp.json().catch(() => ({}));
-        commUploadTasksList = Array.isArray(data.tasks) ? data.tasks : [];
-        commUploadHistoryList = Array.isArray(data.history) ? data.history : [];
-
-        for (const t of commUploadTasksList) {
-          if (!t || !t.task_id) continue;
-          if (t.status === 'succeeded' && !_commUploadNotifiedDone.has(t.task_id)) {
-            _commUploadNotifiedDone.add(t.task_id);
-            const modal = document.getElementById('communityPublishModal');
-            const modalClosedOrOther = !modal || modal.classList.contains('hidden') || activeCommUploadTaskId !== t.task_id;
-            if (modalClosedOrOther) {
-              showToast(`「${t.title || '题包'}」已上传到资源社区（${t.questions || 0} 题）`, 'success');
-            } else {
-              showToast(`已上传提交（${t.questions || 0} 题）！`, 'success');
-            }
-          } else if (t.status === 'failed' && !_commUploadNotifiedDone.has(t.task_id)) {
-            _commUploadNotifiedDone.add(t.task_id);
-            const modal = document.getElementById('communityPublishModal');
-            const modalClosedOrOther = !modal || modal.classList.contains('hidden') || activeCommUploadTaskId !== t.task_id;
-            if (modalClosedOrOther) {
-              showToast(`「${t.title || '题包'}」上传失败：${t.error || '请查看上传记录'}`, 'error');
-            }
-          }
-        }
-
-        renderCommunityUploadIndicators();
-      } catch (_) {
-      } finally {
-        const hasRunning = commUploadTasksList.some(t => t && t.status === 'running');
-        clearTimeout(commUploadPollTimer);
-        if (hasRunning && !once) {
-          commUploadPollTimer = setTimeout(() => { void pollCommunityUploadTasks(false); }, 600);
-        } else if (hasRunning && once) {
-          commUploadPollTimer = setTimeout(() => { void pollCommunityUploadTasks(false); }, 600);
-        }
-      }
-    }
-
-    async function submitCommunityPublish() {
-      if (!communityPublishTarget) return;
-      if (communityPublishTarget.mode === 'question' && communityPublishTarget.publicationIds?.length !== 1) {
-        setCommPublishStatus('单题分享只能上传一道题，请重新选择。', 'error');
-        return;
-      }
-      const title = (document.getElementById('commPubTitle')?.value || '').trim();
-      const stage = (document.getElementById('commPubStage')?.value || '高中').trim();
-      const subject = (document.getElementById('commPubSubject')?.value || '数学').trim();
-      const year = Number(document.getElementById('commPubYear')?.value || 2026);
-      const rawTags = (document.getElementById('commPubTags')?.value || '').trim();
-      const tags = rawTags ? rawTags.split(/[,，]/).map(s => s.trim()).filter(Boolean) : [];
-      const originality = (document.getElementById('commPubOriginality')?.value || 'compiled').trim();
-      const priceYuan = (document.getElementById('commPubPrice')?.value || '0').trim();
-      const description = (document.getElementById('commPubDesc')?.value || '').trim();
-      const includeOriginals = communityPublishTarget.mode === 'paper' && Boolean(document.getElementById('commPubIncludeOriginals')?.checked);
-      const includeOneNoteRow = document.getElementById('commPubIncludeOneNoteRow');
-      const includeOneNote = Boolean(includeOneNoteRow && !includeOneNoteRow.classList.contains('hidden') && document.getElementById('commPubIncludeOneNote')?.checked);
-      const rightsConfirmed = Boolean(document.getElementById('commPubRights')?.checked);
-
-      if (!title) { setCommPublishStatus('请填写题包标题。', 'error'); return; }
-      if (!rightsConfirmed) { setCommPublishStatus('请先勾选版权声明确认。', 'error'); return; }
-      setCommPublishStatus('', 'info');
-
-      try {
-        const reqPayload = {
-          share_kind: communityPublishTarget.mode === 'question' ? 'question' : 'collection',
-          title,
-          stage,
-          subject,
-          year,
-          tags,
-          originality,
-          price_yuan: priceYuan,
-          description,
-          include_originals: includeOriginals,
-          include_onenote: includeOneNote,
-          rights_confirmed: rightsConfirmed,
-          originals_confirmed: includeOriginals,
-          source_label: communityPublishTarget.sourceLabel || '',
-          site_url: getCommunitySiteUrl()
-        };
-        if (communityPublishTarget.mode === 'paper') {
-          reqPayload.paper_ids = [communityPublishTarget.paperId];
-        } else {
-          reqPayload.publication_ids = communityPublishTarget.publicationIds;
-        }
-        const target = communityPublishTarget;
-        const choices = await chooseCommunityFields(API_BASE, {
-          paper_ids: reqPayload.paper_ids, publication_ids: reqPayload.publication_ids
-        }, {originals: includeOriginals, oneNote: includeOneNote});
-        if (!choices || target !== communityPublishTarget) return;
-        reqPayload.share_fields = choices.share_fields;
-        const resp = await fetch(`${API_BASE}/api/backup/community-upload/start`, {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json', 'X-QB-Request': '1' },
-          body: JSON.stringify(reqPayload)
-        });
-        const body = await resp.json().catch(() => ({}));
-        if (resp.status === 401 && body.needs_auth) {
-          setCommPublishStatus(body.error || '请先在浏览器完成资源社区授权登录后再点击上传。', 'error');
-          void refreshCommunityAuthStatus(false);
-          return;
-        }
-        if (!resp.ok || !body.ok) {
-          throw new Error(body.error || '启动上传任务失败，请稍后重试。');
-        }
-        activeCommUploadTaskId = body.task_id || '';
-        if (body.task) {
-          commUploadTasksList.unshift(body.task);
-          renderCommPublishTaskState(body.task);
-          renderCommunityUploadIndicators();
-        }
-        clearTimeout(commUploadPollTimer);
-        commUploadPollTimer = setTimeout(() => { void pollCommunityUploadTasks(false); }, 400);
-      } catch (err) {
-        setCommPublishStatus(err.message || '上传社区失败。', 'error');
-      }
-    }
-
-    async function handleProtocolCommunityAuth(payload) {
-      await refreshCommunityAuthStatus();
-      const name = (payload && (payload.display_name || payload.username)) || communitySessionInfo.display_name || communitySessionInfo.username || '社区账号';
-      showToast(`资源社区已授权连接：${name}`, 'success');
-    }
-
-    async function handleProtocolImportPack(payload) {
-      const url = (payload && payload.url) ? String(payload.url).trim() : '';
-      if (!url) return;
-      const modal = document.getElementById('communityImportModal');
-      const bodyEl = document.getElementById('commImportBody');
-      const confirmBtn = document.getElementById('commImportConfirmBtn');
-      activeCommunityStagingId = '';
-      if (confirmBtn) confirmBtn.disabled = true;
-      if (bodyEl) bodyEl.innerHTML = `<p class="text-slate-600">正在下载并核对社区题包「${escapeHtml(payload.title || '题包')}」…</p>`;
-      if (modal) modal.classList.remove('hidden');
-      try {
-        const resp = await fetch(`${API_BASE}/api/backup/fetch-and-inspect`, {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json', 'X-QB-Request': '1' },
-          body: JSON.stringify({
-            url,
-            title: payload.title || '',
-            pack_id: payload.pack_id || ''
-          })
-        });
-        const data = await resp.json().catch(() => ({}));
-        if (!resp.ok) throw new Error(data.error || '未能下载或解析该社区题包');
-        activeCommunityStagingId = String(data.staging_id || '');
-        renderCommunityImportBody(data);
-      } catch (err) {
-        if (bodyEl) bodyEl.innerHTML = `<p class="text-rose-600 font-medium">${escapeHtml(err.message || '下载题包失败')}</p>`;
-      }
-    }
-
-    async function handleLocalZipDropImport(file) {
-      if (!file) return;
-      const modal = document.getElementById('communityImportModal');
-      const bodyEl = document.getElementById('commImportBody');
-      const confirmBtn = document.getElementById('commImportConfirmBtn');
-      activeCommunityStagingId = '';
-      if (confirmBtn) confirmBtn.disabled = true;
-      if (bodyEl) bodyEl.innerHTML = `<p class="text-slate-600">正在读取并检查本地题包「${escapeHtml(file.name)}」…</p>`;
-      if (modal) modal.classList.remove('hidden');
-      try {
-        const resp = await fetch(`${API_BASE}/api/backup/inspect`, {
-          method: 'POST',
-          headers: {
-            'Content-Type': 'application/zip',
-            'X-QB-Request': '1',
-            'X-Filename': encodeURIComponent(file.name || 'pack.zip')
-          },
-          body: file
-        });
-        const data = await resp.json().catch(() => ({}));
-        if (!resp.ok) throw new Error(data.error || '不是有效的题有据题包文件');
-        activeCommunityStagingId = String(data.staging_id || '');
-        renderCommunityImportBody({ ...data, title: file.name.replace(/\.zip$/i, '') });
-      } catch (err) {
-        if (bodyEl) bodyEl.innerHTML = `<p class="text-rose-600 font-medium">${escapeHtml(err.message || '读取本地题包失败')}</p>`;
-      }
     }
 
     function isSupportedEagleImageFile(file) {
@@ -4469,58 +4301,15 @@
       }
     }
 
-    async function confirmStagedCommunityImport() {
-      if (!activeCommunityStagingId) return;
-      const confirmBtn = document.getElementById('commImportConfirmBtn');
-      if (confirmBtn) { confirmBtn.disabled = true; confirmBtn.textContent = '正在合并…'; }
-      try {
-        const resp = await fetch(`${API_BASE}/api/backup/import-staged`, {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json', 'X-QB-Request': '1' },
-          body: JSON.stringify({ staging_id: activeCommunityStagingId })
-        });
-        const data = await resp.json().catch(() => ({}));
-        if (!resp.ok) throw new Error(data.error || '合并题包失败');
-        activeCommunityStagingId = '';
-        closeCommunityImportModal(true);
-        const added = Number((data.report && (data.report.publications_added || data.report.added_questions || data.report['新增题目'])) || 0);
-        const cloudHint = data.cloud_folder && data.cloud_folder.folder_name
-          ? `，已默认放入「${data.cloud_folder.folder_name}」文件夹`
-          : '';
-        showToast((added ? `已合并入库：新增 ${added} 道题` : '题包已合并到题库') + cloudHint, 'success');
-        if (typeof loadFoldersFromServer === 'function') await loadFoldersFromServer({ rerender: true });
-        if (typeof loadInitialLibraryData === 'function') loadInitialLibraryData();
-        if (typeof refreshPapersData === 'function') refreshPapersData();
-      } catch (err) {
-        showToast(err.message || '合并题包失败', 'error');
-        if (confirmBtn) { confirmBtn.disabled = false; confirmBtn.textContent = '一键合并入库'; }
-      }
-    }
-
-    function closeCommunityImportModal(skipDiscard = false) {
-      const modal = document.getElementById('communityImportModal');
-      if (modal) modal.classList.add('hidden');
-      const confirmBtn = document.getElementById('commImportConfirmBtn');
-      if (confirmBtn) { confirmBtn.disabled = true; confirmBtn.textContent = '一键合并入库'; }
-      if (!skipDiscard && activeCommunityStagingId) {
-        const sid = activeCommunityStagingId;
-        activeCommunityStagingId = '';
-        void fetch(`${API_BASE}/api/backup/discard-staged`, {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json', 'X-QB-Request': '1' },
-          body: JSON.stringify({ staging_id: sid })
-        }).catch(() => {});
-      }
-    }
-
     // ================= Eagle 工作台内置偏好与系统设置弹窗 (Ctrl+,) =================
-    const eaglePrefsMounted = { general: false, display: false, transfer: false, about: false };
+    const eaglePrefsMounted = { general: false, display: false, transfer: false, plugins: false, about: false };
     let eaglePrefsFeatureInit = false;
 
     const EAGLE_PREF_LEADS = {
       general: '配置整卷自动切题、看图读题和生成答案所用的服务。',
       display: '控制默认导出目录和题面整理显示，改动只影响这台电脑。',
       transfer: '支持本机轻量还原点与手动导出到自选文件夹；合并恢复只增不减，不删原有题库。',
+      plugins: '按需开启或免费安装扩展模块；未启用的插件不占用主界面空间。',
       help: '常用快捷键、工作台使用指南与完整练习入口。',
       about: '查看软件版本、开源代码地址和官网自动更新状态。'
     };
@@ -4565,15 +4354,35 @@
           eaglePrefsMounted.display = true;
         }
         void loadEaglePrefFeatures();
+        const oneNoteMount = document.getElementById('eaglePrefOneNoteDiscoveryMount');
+        if (oneNoteMount && window.TugPlugins?.loadActive) {
+          void window.TugPlugins.loadActive().then((snap) => {
+            applyEaglePluginVisibility(snap);
+            window.TugPlugins.renderDiscoveryPrompt({
+              pluginId: 'tiyouju-onenote',
+              container: oneNoteMount,
+              inline: true,
+              onInstalled: () => {
+                void window.TugPlugins.loadActive({ force: true }).then((nextSnap) => applyEaglePluginVisibility(nextSnap));
+              },
+            });
+          });
+        }
       } else if (tab === 'transfer') {
         const trHost = document.getElementById('eaglePrefTransferMount');
         if (trHost && window.LibraryTransfer && typeof window.LibraryTransfer.mount === 'function') {
           window.LibraryTransfer.mount(trHost);
           eaglePrefsMounted.transfer = true;
         }
+      } else if (tab === 'plugins') {
+        const plugHost = document.getElementById('eaglePrefPluginsMount');
+        if (plugHost && window.TugPlugins && typeof window.TugPlugins.mount === 'function') {
+          window.TugPlugins.mount(plugHost);
+          eaglePrefsMounted.plugins = true;
+        }
       } else if (tab === 'help') {
         const aiHost = document.getElementById('eaglePrefAiConnectMount');
-        if (aiHost && window.AssistantConnect && typeof window.AssistantConnect.mount === 'function') {
+        if (aiHost && isEaglePluginEnabled('tiyouju-assistant-bridge', true) && window.AssistantConnect && typeof window.AssistantConnect.mount === 'function') {
           void window.AssistantConnect.mount(aiHost);
         }
       } else if (tab === 'about') {
@@ -5264,8 +5073,8 @@
         : node.type === 'custom' || node.sectionKind === 'custom' ? 'custom' : 'folders';
       const labels = treeExpandCollapseLabels(kind);
       const safeId = escapeInlineJsArg(nodeId);
-      return treeMenuItem('📂', labels.expand, "setFolderDescendantsExpanded('" + safeId + "', true)")
-        + treeMenuItem('📁', labels.collapse, "setFolderDescendantsExpanded('" + safeId + "', false)");
+      return treeMenuItem('expand', labels.expand, "setFolderDescendantsExpanded('" + safeId + "', true)")
+        + treeMenuItem('collapse', labels.collapse, "setFolderDescendantsExpanded('" + safeId + "', false)");
     }
 
     function toggleExpandCollapseAllFolders() {
@@ -6103,21 +5912,26 @@
       if (e.target && e.target.closest && e.target.closest('[oncontextmenu*="handleFolderTreeContextMenu"]')) return;
       e.preventDefault();
       e.stopPropagation();
+      if (typeof clearFolderMultiSelection === 'function' && typeof folderTreeState === 'object' && folderTreeState.selectedIds && folderTreeState.selectedIds.size > 0) {
+        clearFolderMultiSelection();
+      }
       const menuEl = document.getElementById('eagleContextMenu');
       if (!menuEl) return;
       activeContextMenuSortTargetId = null;
       let html = treeMenuHeader('文件夹树');
       html += '<div class="space-y-0.5">';
-      html += treeMenuItem('\u{2795}', '新建根文件夹', 'createUserFolder(null)');
-      html += treeMenuItem('\u{1F4C2}', '展开全部', 'expandAllFolderNodes()');
-      html += treeMenuItem('\u{1F4C1}', '收起全部', 'collapseAllFolderNodes()');
+      html += treeMenuItem('plus', '新建文件夹', 'createUserFolder(null)');
+      html += treeMenuItem('clean', '清理空文件夹', 'cleanEmptyUserFolders(); hideEagleContextMenu();');
+      html += treeMenuItem('expand', '展开全部', 'expandAllFolderNodes()');
+      html += treeMenuItem('collapse', '收起全部', 'collapseAllFolderNodes()');
       html += '</div>';
       html += treeMenuDivider();
+      html += '<div class="space-y-0.5">';
       html += treeSortMenuBlock();
-      html += treeMenuDivider();
-      html += treeMenuItem('\u{1F504}', '刷新项目数据', 'refreshPapersData(); hideEagleContextMenu();');
+      html += treeMenuItem('refresh', '刷新', 'refreshPapersData(); hideEagleContextMenu();');
+      html += '</div>';
       menuEl.innerHTML = html;
-      positionEagleContextMenu(menuEl, e, 260, 360);
+      positionEagleContextMenu(menuEl, e, 240, 320);
     }
 
     function handleFolderTreeContextMenu(e, nodeId) {
@@ -6125,10 +5939,19 @@
         e.preventDefault();
         e.stopPropagation();
       }
+      if (typeof folderTreeState === 'object' && folderTreeState.selectedIds && folderTreeState.selectedIds.size >= 2 && folderTreeState.selectedIds.has(nodeId)) {
+        if (typeof getSelectedFolderNodeIds === 'function') {
+          openMultiFolderContextMenu(e, getSelectedFolderNodeIds());
+          return;
+        }
+      }
+      if (typeof clearFolderMultiSelection === 'function' && typeof folderTreeState === 'object' && folderTreeState.selectedIds && folderTreeState.selectedIds.size > 0) {
+        clearFolderMultiSelection();
+      }
       const node = folderNodeRegistry.get(nodeId);
       if (!node || node.type === 'hint') return;
 
-      // 试卷 / 教材节点直接复用现成菜单（新建子文件夹/重命名/仅看该项目/移入回收站全都有）
+      // 试卷 / 教材节点直接复用现成菜单
       if (node.type === 'paper' || node.type === 'book') {
         openEagleContextMenu(e, 'tree', node.paperId);
         return;
@@ -6142,124 +5965,155 @@
       let html = '';
       const safeNodeId = escapeInlineJsArg(nodeId);
       if (node.type === 'trash') {
-        html += treeMenuHeader('🗑️ 回收站');
+        html += treeMenuHeader('回收站');
         html += '<div class="space-y-0.5">';
-        html += treeMenuItem('\u{1F4C2}', '打开回收站', "openRecycleBinView(); hideEagleContextMenu();");
+        html += treeMenuItem('folder', '打开回收站', "openRecycleBinView(); hideEagleContextMenu();");
         if (trashTotalCount() > 0) {
-          html += treeMenuItem('\u{1F5D1}\u{FE0F}', '清空回收站（永久删除）', "hideEagleContextMenu(); confirmEmptyRecycleBin();");
+          html += treeMenuItem('trash', '清空回收站', "hideEagleContextMenu(); confirmEmptyRecycleBin();", { danger: true });
         }
         html += '</div>';
       } else if (node.type === 'tag') {
         const safeTagId = escapeInlineJsArg(node.tagId);
         let filterItems = '';
         if (treeTagHasOwnQuestions(node)) {
-          filterItems += treeMenuItem('\u{1F516}', '在标签筛选中选中它', "treeTagToFilter('" + nodeId + "','select')");
+          filterItems += treeMenuItem('filter', '在标签筛选中选中它', "treeTagToFilter('" + nodeId + "','select')");
         }
-        filterItems += treeMenuItem('\u{1F6AB}', '从当前结果排除（含子标签）', "treeTagToFilter('" + nodeId + "','exclude')");
+        filterItems += treeMenuItem('exclude', '从当前结果排除（含子标签）', "treeTagToFilter('" + nodeId + "','exclude')");
         const manageFlyout = eagleMenuFlyout({
-          icon: '\u2699\uFE0F',
+          icon: 'manage',
           title: '管理',
           itemsHtml: [
-            treeMenuItem('\u{1F517}', '设为多父…', "promptAddParentForTag('" + safeTagId + "')"),
-            treeMenuItem('\u{1F4CB}', '复制标签名', "copyTreeNodeLabel('" + nodeId + "')")
+            treeMenuItem('link', '设为多父…', "promptAddParentForTag('" + safeTagId + "')"),
+            treeMenuItem('copy', '复制名称', "copyTreeNodeLabel('" + nodeId + "')"),
+            treeMenuItem('refresh', '刷新', 'refreshPapersData(); hideEagleContextMenu();')
           ].join('')
         });
         const filterFlyout = eagleMenuFlyout({
-          icon: '\u{1F50D}',
+          icon: 'filter',
           title: '筛选',
           itemsHtml: filterItems
         });
-        html += treeMenuHeader('标签：' + escapeHtml(node.label));
+        html += treeMenuHeader(escapeHtml(node.label));
         html += '<div class="space-y-0.5">';
-        html += treeMenuItem('\u{1F4C2}', '只看该标签（含子标签）', "applyFolderNode('" + nodeId + "'); hideEagleContextMenu();");
-        html += treeMenuItem('📓', '去 OneNote 做题', "hideEagleContextMenu(); openFolderNodeOneNote('" + safeNodeId + "');");
-        html += treeMenuItem('\u{2795}', '新建子标签', "promptCreateTreeTag('" + safeTagId + "', '" + escapeInlineJsArg(node.tagKind || '') + "')");
-        html += treeMenuItem('\u{270F}\u{FE0F}', '重命名', "beginInlineTreeRename('" + nodeId + "')");
+        html += treeMenuItem('basket', '加入试题篮', "addFolderNodesToBasket(['" + safeNodeId + "']); hideEagleContextMenu();");
+        html += treeMenuItem('onenote', '去 OneNote 做题', "hideEagleContextMenu(); openFolderNodeOneNote('" + safeNodeId + "');");
+        html += treeMenuItem('plus', '新建子标签', "promptCreateTreeTag('" + safeTagId + "', '" + escapeInlineJsArg(node.tagKind || '') + "')");
+        html += treeMenuItem('rename', '重命名', "beginInlineTreeRename('" + safeNodeId + "')", { kbd: 'F2' });
+        html += folderDescendantMenu(nodeId);
+        html += '</div>';
+        html += treeMenuDivider();
+        html += '<div class="space-y-0.5">';
         html += filterFlyout;
         html += manageFlyout;
-        html += treeMenuItem('\u{1F5D1}\u{FE0F}', '删除标签…', "confirmDeleteTreeTag('" + safeTagId + "')");
+        html += treeSortMenuBlock();
         html += '</div>';
         html += treeMenuDivider();
-        html += treeSortMenuBlock();
+        html += treeMenuItem('trash', '删除', "confirmDeleteTreeTag('" + safeTagId + "')", { danger: true, kbd: 'Del' });
       } else if (node.type === 'userfolder') {
         const ufDepth = getFolderParentDepth(node.folderId, readUserFolders(), false);
-        const moreItems = [];
-        if (ufDepth < MAX_FOLDER_DEPTH) {
-          moreItems.push(treeMenuItem('\u{2795}', '新建子文件夹', "createUserFolder('" + escapeInlineJsArg(node.folderId) + "')"));
+        const ufList = typeof readUserFolders === 'function' ? readUserFolders() : [];
+        const ufObj = ufList.find(x => String(x.id) === String(node.folderId));
+        const ufDirectCount = (ufObj && Array.isArray(ufObj.questionIds)) ? ufObj.questionIds.length : 0;
+        const safeUfId = escapeInlineJsArg(node.folderId);
+        const moreItems = [
+          treeMenuItem('move', '移动到...', "openFolderPickerForMove('user', '" + safeUfId + "')"),
+          treeMenuItem('cloud', '上传社区', "publishUserFolderToCommunity('" + safeUfId + "'); hideEagleContextMenu();")
+        ];
+        if (ufDirectCount > 0) {
+          moreItems.push(treeMenuItem('clear', '清空题目', "clearUserFolderQuestions('" + safeUfId + "'); hideEagleContextMenu();"));
         }
-        moreItems.push(treeMenuItem('\u{1F4E6}', '移动到...', "openFolderPickerForMove('user', '" + escapeInlineJsArg(node.folderId) + "')"));
-        html += treeMenuHeader('文件夹：' + escapeHtml(node.label));
+        moreItems.push(treeMenuItem('refresh', '刷新', 'refreshPapersData(); hideEagleContextMenu();'));
+        html += treeMenuHeader(escapeHtml(node.label));
         html += '<div class="space-y-0.5">';
-        html += treeMenuItem('\u{1F441}', '查看此文件夹', "applyFolderNode('" + nodeId + "'); hideEagleContextMenu();");
-        html += treeMenuItem('📓', '去 OneNote 做题', "hideEagleContextMenu(); openFolderNodeOneNote('" + safeNodeId + "');");
-        html += treeMenuItem('\u{270F}\u{FE0F}', '重命名', "renameUserFolder('" + escapeInlineJsArg(node.folderId) + "')");
-        html += treeMenuItem('☁️', '上传到资源社区…', "publishUserFolderToCommunity('" + escapeInlineJsArg(node.folderId) + "'); hideEagleContextMenu();");
-        if (ufDepth >= MAX_FOLDER_DEPTH) {
-          html += `<div class="flex items-center gap-2 px-2 py-1 text-[11px] text-slate-400 cursor-not-allowed select-none"><span>🚫</span><span>已达最多 ${MAX_FOLDER_DEPTH} 层上限</span></div>`;
+        html += treeMenuItem('basket', '加入试题篮', "addFolderNodesToBasket(['" + safeNodeId + "']); hideEagleContextMenu();");
+        html += treeMenuItem('onenote', '去 OneNote 做题', "hideEagleContextMenu(); openFolderNodeOneNote('" + safeNodeId + "');");
+        if (ufDepth < MAX_FOLDER_DEPTH) {
+          html += treeMenuItem('plus', '新建子夹', "createUserFolder('" + safeUfId + "')");
+        } else {
+          html += `<div class="eagle-ctx-item opacity-55 cursor-not-allowed select-none"><span class="eagle-ctx-item-left"><span class="truncate">已达 ${MAX_FOLDER_DEPTH} 层上限</span></span></div>`;
         }
-        html += eagleMenuFlyout({ icon: '\u22EF', title: '更多', itemsHtml: moreItems.join('') });
-        html += treeMenuItem('\u{1F5D1}\u{FE0F}', '删除（移入回收站）...', "hideEagleContextMenu(); confirmDeleteUserFolder('" + escapeInlineJsArg(node.folderId) + "')");
+        html += treeMenuItem('rename', '重命名', "renameUserFolder('" + safeUfId + "')", { kbd: 'F2' });
+        html += folderDescendantMenu(nodeId);
         html += '</div>';
         html += treeMenuDivider();
+        html += '<div class="space-y-0.5">';
         html += treeSortMenuBlock();
+        html += eagleMenuFlyout({ icon: 'more', title: '更多', itemsHtml: moreItems.join('') });
+        html += '</div>';
+        html += treeMenuDivider();
+        html += treeMenuItem('trash', '删除', "hideEagleContextMenu(); confirmDeleteFolderNodes(['" + safeNodeId + "'])", { danger: true, kbd: 'Del' });
       } else if (node.type === 'custom') {
         const csfDepth = getFolderParentDepth(node.customId, readCustomSmartFolders(), true);
+        const safeCsfId = escapeInlineJsArg(node.customId);
         const moreItems = [];
         if (csfDepth < MAX_FOLDER_DEPTH) {
-          moreItems.push(treeMenuItem('\u{2795}', '新建子智能文件夹（保存当前筛选）', "saveCurrentAsSmartFolder('" + escapeInlineJsArg(node.customId) + "')"));
+          moreItems.push(treeMenuItem('plus', '新建子夹', "saveCurrentAsSmartFolder('" + safeCsfId + "')"));
         }
-        moreItems.push(treeMenuItem('\u{1F4BE}', '用当前筛选条件覆盖', "overwriteCustomSmartFolder('" + escapeInlineJsArg(node.customId) + "')"));
-        moreItems.push(treeMenuItem('\u{1F4E6}', '移动到...', "openFolderPickerForMove('custom', '" + escapeInlineJsArg(node.customId) + "')"));
-        html += treeMenuHeader('智能文件夹：' + escapeHtml(node.label));
+        moreItems.push(
+          treeMenuItem('check', '覆盖筛选', "overwriteCustomSmartFolder('" + safeCsfId + "')"),
+          treeMenuItem('move', '移动到...', "openFolderPickerForMove('custom', '" + safeCsfId + "')"),
+          treeMenuItem('refresh', '刷新', 'refreshPapersData(); hideEagleContextMenu();')
+        );
+        html += treeMenuHeader(escapeHtml(node.label));
         html += '<div class="space-y-0.5">';
-        html += treeMenuItem('\u{1F441}', '设为当前视图', "applyFolderNode('" + nodeId + "'); hideEagleContextMenu();");
-        html += treeMenuItem('📓', '去 OneNote 做题', "hideEagleContextMenu(); openFolderNodeOneNote('" + safeNodeId + "');");
-        html += treeMenuItem('\u{270F}\u{FE0F}', '重命名此智能文件夹', "renameCustomSmartFolder('" + escapeInlineJsArg(node.customId) + "')");
+        html += treeMenuItem('basket', '加入试题篮', "addFolderNodesToBasket(['" + safeNodeId + "']); hideEagleContextMenu();");
+        html += treeMenuItem('onenote', '去 OneNote 做题', "hideEagleContextMenu(); openFolderNodeOneNote('" + safeNodeId + "');");
+        html += treeMenuItem('rename', '重命名', "renameCustomSmartFolder('" + safeCsfId + "')", { kbd: 'F2' });
         if (csfDepth >= MAX_FOLDER_DEPTH) {
-          html += `<div class="flex items-center gap-2 px-2 py-1 text-[11px] text-slate-400 cursor-not-allowed select-none"><span>🚫</span><span>已达最多 ${MAX_FOLDER_DEPTH} 层上限</span></div>`;
+          html += `<div class="eagle-ctx-item opacity-55 cursor-not-allowed select-none"><span class="eagle-ctx-item-left"><span class="truncate">已达 ${MAX_FOLDER_DEPTH} 层上限</span></span></div>`;
         }
-        html += eagleMenuFlyout({ icon: '\u22EF', title: '更多', itemsHtml: moreItems.join('') });
-        html += treeMenuItem('\u{1F5D1}\u{FE0F}', '删除（移入回收站）...', "hideEagleContextMenu(); confirmDeleteCustomSmartFolder('" + escapeInlineJsArg(node.customId) + "')");
+        html += folderDescendantMenu(nodeId);
         html += '</div>';
         html += treeMenuDivider();
+        html += '<div class="space-y-0.5">';
         html += treeSortMenuBlock();
+        html += eagleMenuFlyout({ icon: 'more', title: '更多', itemsHtml: moreItems.join('') });
+        html += '</div>';
+        html += treeMenuDivider();
+        html += treeMenuItem('trash', '删除', "hideEagleContextMenu(); confirmDeleteFolderNodes(['" + safeNodeId + "'])", { danger: true, kbd: 'Del' });
       } else if (node.type === 'section') {
-        html += treeMenuHeader('分组：' + escapeHtml(node.label));
+        html += treeMenuHeader(escapeHtml(node.label));
         html += '<div class="space-y-0.5">';
         if (node.sectionKind === 'folders') {
-          html += treeMenuItem('\u{2795}', '新建根文件夹', 'createUserFolder(null)');
+          html += treeMenuItem('plus', '新建文件夹', 'createUserFolder(null)');
+          html += treeMenuItem('clean', '清理空文件夹', 'cleanEmptyUserFolders(); hideEagleContextMenu();');
         } else if (node.sectionKind === 'custom') {
-          html += treeMenuItem('\u{2795}', '保存当前筛选为智能文件夹', 'saveCurrentAsSmartFolder(null)');
+          html += treeMenuItem('plus', '新建智能夹', 'saveCurrentAsSmartFolder(null)');
         } else if (node.sectionKind === 'tags') {
-          html += treeMenuItem('\u{2795}', '新建顶级标签', 'promptCreateTreeTag(null, null)');
-          html += treeMenuItem('\u{1F4CB}', '打开标签管理', 'openTagManagerModal(); hideEagleContextMenu();');
+          html += treeMenuItem('plus', '新建标签', 'promptCreateTreeTag(null, null)');
+          html += treeMenuItem('tag', '标签管理', 'openTagManagerModal(); hideEagleContextMenu();');
         }
+        html += folderDescendantMenu(nodeId);
         html += '</div>';
         if (node.sectionKind === 'folders' || node.sectionKind === 'papers' || node.sectionKind === 'books' || node.sectionKind === 'tags' || node.sectionKind === 'custom') {
           html += treeMenuDivider();
+          html += '<div class="space-y-0.5">';
           html += treeSortMenuBlock();
+          html += treeMenuItem('refresh', '刷新', 'refreshPapersData(); hideEagleContextMenu();');
+          html += '</div>';
         }
       } else if (node.type === 'smart') {
-        html += treeMenuHeader('智能视图：' + escapeHtml(node.label));
+        html += treeMenuHeader(escapeHtml(node.label));
         html += '<div class="space-y-0.5">';
-        html += treeMenuItem('\u{1F441}', '设为当前视图', "applyFolderNode('" + safeNodeId + "'); hideEagleContextMenu();");
-        html += treeMenuItem('📓', '去 OneNote 做题', "hideEagleContextMenu(); openFolderNodeOneNote('" + safeNodeId + "');");
+        html += treeMenuItem('basket', '加入试题篮', "addFolderNodesToBasket(['" + safeNodeId + "']); hideEagleContextMenu();");
+        html += treeMenuItem('onenote', '去 OneNote 做题', "hideEagleContextMenu(); openFolderNodeOneNote('" + safeNodeId + "');");
         html += '</div>';
       } else if (node.type === 'bookchapter') {
         const safeNodeArg = escapeInlineJsArg(nodeId);
-        html += treeMenuHeader('章节：' + escapeHtml(node.label));
+        html += treeMenuHeader(escapeHtml(node.label));
         html += '<div class="space-y-0.5">';
-        html += treeMenuItem('\u{1F441}', '查看此章节', "applyFolderNode('" + safeNodeArg + "'); hideEagleContextMenu();");
-        html += treeMenuItem('📓', '去 OneNote 做题', "hideEagleContextMenu(); openFolderNodeOneNote('" + safeNodeArg + "');");
+        html += treeMenuItem('basket', '加入试题篮', "addFolderNodesToBasket(['" + safeNodeArg + "']); hideEagleContextMenu();");
+        html += treeMenuItem('onenote', '去 OneNote 做题', "hideEagleContextMenu(); openFolderNodeOneNote('" + safeNodeArg + "');");
+        html += folderDescendantMenu(nodeId);
         html += '</div>';
         html += treeMenuDivider();
         html += treeSortMenuBlock();
       } else if (node.type === 'booksection') {
         const safeNodeArg = escapeInlineJsArg(nodeId);
-        html += treeMenuHeader('小节：' + escapeHtml(node.label));
+        html += treeMenuHeader(escapeHtml(node.label));
         html += '<div class="space-y-0.5">';
-        html += treeMenuItem('\u{1F441}', '查看此小节', "applyFolderNode('" + safeNodeArg + "'); hideEagleContextMenu();");
-        html += treeMenuItem('📓', '去 OneNote 做题', "hideEagleContextMenu(); openFolderNodeOneNote('" + safeNodeArg + "');");
+        html += treeMenuItem('basket', '加入试题篮', "addFolderNodesToBasket(['" + safeNodeArg + "']); hideEagleContextMenu();");
+        html += treeMenuItem('onenote', '去 OneNote 做题', "hideEagleContextMenu(); openFolderNodeOneNote('" + safeNodeArg + "');");
         html += '</div>';
         html += treeMenuDivider();
         html += treeSortMenuBlock();
@@ -6267,40 +6121,42 @@
         const detachedRoots = typeof buildUserFolderTreeNodesForParent === 'function'
           ? buildUserFolderTreeNodesForParent('__detached__', null)
           : (node.children || []);
-        html += treeMenuHeader('分组：' + escapeHtml(node.label));
+        html += treeMenuHeader(escapeHtml(node.label));
         html += '<div class="space-y-0.5">';
-        html += treeMenuItem('\u{1F4C2}', folderTreeState.expanded.has(nodeId) ? '收起此分组' : '展开查看其中文件夹', "toggleFolderNode('" + safeNodeId + "'); hideEagleContextMenu();");
+        html += treeMenuItem('expand', folderTreeState.expanded.has(nodeId) ? '收起分组' : '展开分组', "toggleFolderNode('" + safeNodeId + "'); hideEagleContextMenu();");
         if (detachedRoots.length > 0) {
-          html += treeMenuItem('\u{1F5D1}\u{FE0F}', '删除全部（移入回收站）...', 'hideEagleContextMenu(); confirmDeleteDetachedFolders();');
+          html += treeMenuItem('trash', '全部删除', 'hideEagleContextMenu(); confirmDeleteDetachedFolders();', { danger: true });
         }
         html += '</div>';
       } else {
         const groupIsTags = node.id === 'group:knowledge' || node.id === 'group:method';
-        html += treeMenuHeader((groupIsTags ? '标签分组：' : '文件夹：') + escapeHtml(node.label));
+        html += treeMenuHeader(escapeHtml(node.label));
         html += '<div class="space-y-0.5">';
         if (node.type === 'all' || node.type === 'group') {
-          html += treeMenuItem('📓', '去 OneNote 做题', "hideEagleContextMenu(); openFolderNodeOneNote('" + safeNodeId + "');");
+          html += treeMenuItem('basket', '加入试题篮', "addFolderNodesToBasket(['" + safeNodeId + "']); hideEagleContextMenu();");
+          html += treeMenuItem('onenote', '去 OneNote 做题', "hideEagleContextMenu(); openFolderNodeOneNote('" + safeNodeId + "');");
         }
         if (node.id === 'group:papers' || node.id === 'group:books') {
-          html += treeMenuItem('\u{2795}', '新建子文件夹', "createUserFolder('" + escapeInlineJsArg(node.id) + "')");
+          html += treeMenuItem('plus', '新建子夹', "createUserFolder('" + escapeInlineJsArg(node.id) + "')");
+          html += treeMenuItem('clean', '清理空文件夹', "cleanEmptyUserFolders('" + escapeInlineJsArg(node.id) + "'); hideEagleContextMenu();");
         }
         if (groupIsTags) {
           const kind = node.id === 'group:method' ? 'method' : 'knowledge';
-          html += treeMenuItem('\u{2795}', '新建顶级' + (kind === 'method' ? '方法' : '知识点') + '标签', "promptCreateTreeTag(null, '" + kind + "')");
+          html += treeMenuItem('plus', '新建' + (kind === 'method' ? '方法' : '知识点') + '标签', "promptCreateTreeTag(null, '" + kind + "')");
         }
+        html += folderDescendantMenu(nodeId);
         html += '</div>';
         if (node.id === 'group:papers' || node.id === 'group:books' || groupIsTags) {
           html += treeMenuDivider();
+          html += '<div class="space-y-0.5">';
           html += treeSortMenuBlock();
+          html += treeMenuItem('refresh', '刷新', 'refreshPapersData(); hideEagleContextMenu();');
+          html += '</div>';
         }
       }
 
-      html += treeMenuDivider();
-      html += folderDescendantMenu(nodeId);
-      html += treeMenuItem('\u{1F504}', '刷新项目数据', 'refreshPapersData(); hideEagleContextMenu();');
-
       menuEl.innerHTML = html;
-      positionEagleContextMenu(menuEl, e, 260, 340);
+      positionEagleContextMenu(menuEl, e, 240, 320);
     }
 
     function setPaperSortMode(mode) {
@@ -6389,35 +6245,20 @@
       }
     }
 
-    async function refreshPapersData() {
+    async function refreshPapersData({ silent = false } = {}) {
       try {
-        await loadFoldersFromServer({ rerender: false });
-        const res = await fetch(`${API_BASE}/api/papers?archived=1&slim=1`, {
-          headers: { 'X-QB-Request': '1', 'Referer': window.location.href }
+        const ok = await reloadEagleDataSilently({
+          reloadPapers: true,
+          reloadLibrary: true,
+          reloadTags: true,
+          reloadFolders: true
         });
-        if (res.ok) {
-          const json = await res.json();
-          if (json && Array.isArray(json.papers)) {
-            papersData = json.papers.map(p => ({
-              id: p.id,
-              name: p.name || p.task_name || p.filename || '未命名项目',
-              filename: p.filename,
-              total: p.total || (p.counts && p.counts.total) || 0,
-              published: (p.counts && p.counts.published) || 0,
-              materialType: p.material_type || 'exam',
-              entryArchived: Boolean(p.archived),
-              createdAt: new Date(p.created_at || Date.now()),
-              createdStr: (p.created_at || '').slice(0, 10),
-              counts: p.counts || {}
-            }));
-            updateSmartFolderCounts();
-            sortAndRenderPapers(currentPaperSort);
-            renderFolderTree();
-            showToast('入库项目数据已刷新', 'success');
-          }
+        await captureSyncRevisionBaseline();
+        if (!silent && ok) {
+          showToast('题库与项目数据已刷新', 'success');
         }
       } catch (e) {
-        showToast('刷新项目失败: ' + e.message, 'error');
+        if (!silent) showToast('刷新项目失败: ' + e.message, 'error');
       }
     }
 
@@ -6429,10 +6270,14 @@
         list = list.filter(p => p.name.toLowerCase().includes(paperSearchKeyword) || (p.filename && p.filename.toLowerCase().includes(paperSearchKeyword)));
       }
 
+      const activityMs = (item) => {
+        const pub = item && item.latestPublishedAt ? Date.parse(item.latestPublishedAt) : 0;
+        return Math.max(folderCreatedAtMs(item), Number.isFinite(pub) ? pub : 0);
+      };
       if (sortMode === 'time_desc') {
-        list.sort((a, b) => folderCreatedAtMs(b) - folderCreatedAtMs(a) || compareNaturalZhLabels(a.name, b.name));
+        list.sort((a, b) => activityMs(b) - activityMs(a) || compareNaturalZhLabels(a.name, b.name));
       } else if (sortMode === 'time_asc') {
-        list.sort((a, b) => folderCreatedAtMs(a) - folderCreatedAtMs(b) || compareNaturalZhLabels(a.name, b.name));
+        list.sort((a, b) => activityMs(a) - activityMs(b) || compareNaturalZhLabels(a.name, b.name));
       } else if (sortMode === 'name') {
         list.sort((a, b) => compareNaturalZhLabels(a.name, b.name));
       } else if (sortMode === 'count_desc') {
@@ -7917,809 +7762,6 @@
       }
     }
 
-    // ================= 真 AI 生成链路（B1：一次点击 = 排队两个后台任务） =================
-    const AI_POLL_INTERVAL_MS = 2500;
-    const AI_POLL_TIMEOUT_MS = 300000;
-    const AI_QUEUE_SLOW_WARN_MS = 15000;
-    const AI_RUNNING_SLOW_WARN_MS = 60000;
-    // 排队/生成超过这个时间仍没结果，就不当「进行中」了——否则右栏会一直转圈、
-    // 「重新生成」按钮也被锁死（真机上见过卡了将近两天的 queued）。
-    const AI_TAG_STALE_MS = AI_POLL_TIMEOUT_MS;
-
-    // 追踪每道题的 AI 标签建议生成进度（用于在右栏卡片实时显示阶段与已耗时）
-    const aiTagJobStateByQuestion = new Map();
-    const aiTagPollingPausedQuestions = new Set();
-    let aiTagTimerHandle = null;
-
-    /**
-     * 将毫秒耗时格式化为 mm:ss（超过 1 小时则为 hh:mm:ss）
-     * @param {number} ms 耗时毫秒数
-     * @returns {string} 格式化后的计时文本
-     */
-    /**
-     * 解析题目当前的 AI 标签生成进行中状态（优先本地实时追踪，其次后端 queued/running 建议）
-     * @param {Object} q 题目对象
-     * @returns {Object|null} 进度对象或 null
-     */
-    function isTagSuggestionStale(suggestion) {
-      if (!suggestion) return false;
-      if (suggestion.status !== 'queued' && suggestion.status !== 'running') return false;
-      return tagSuggestionAgeMs(suggestion) >= AI_TAG_STALE_MS;
-    }
-
-    function resolveTagSuggestionProgress(q) {
-      if (!q || !q.id) return null;
-      // 轮询超时后进了暂停集合：不要再拿后端 queued 冒充「正在进行」。
-      if (aiTagPollingPausedQuestions.has(q.id)) return null;
-      const active = aiTagJobStateByQuestion.get(q.id);
-      if (active) {
-        const age = Math.max(0, Date.now() - (active.startedAt || active.queuedAt || Date.now()));
-        if (age >= AI_TAG_STALE_MS) {
-          aiTagJobStateByQuestion.delete(q.id);
-          aiTagPollingPausedQuestions.add(q.id);
-          return null;
-        }
-        return active;
-      }
-      const suggestion = q.tagSuggestion;
-      if (!suggestion || (suggestion.status !== 'queued' && suggestion.status !== 'running')) return null;
-      if (isTagSuggestionStale(suggestion)) return null;
-      const createdAt = Date.parse(suggestion.created_at || '') || Date.now();
-      const updatedAt = Date.parse(suggestion.updated_at || '') || createdAt;
-      return {
-        status: suggestion.status,
-        startedAt: suggestion.status === 'running' ? updatedAt : createdAt,
-        queuedAt: createdAt,
-        jobIds: suggestion.job_id ? [String(suggestion.job_id)] : [],
-        fromServerSuggestion: true
-      };
-    }
-
-    /**
-     * 获取队列较久或长耗时提示文案
-     * @param {string} status 任务状态
-     * @param {number} elapsedMs 已耗时毫秒
-     * @returns {string} 提示文本（无提示返回空串）
-     */
-    function getAiTagStatusHintText(status, elapsedMs, progress) {
-      if (progress && progress.executor === 'assistant') {
-        return '该排队属于旧版助手待办，点下方「⚡ 优先重生成」直接用已配 API 生成。';
-      }
-      if (progress && progress.workerActive === false && status === 'queued') {
-        return '后台工作者当前未启动；请确认通过桌面应用或 tiyouju start 打开，也可点「× 取消」。';
-      }
-      if (status === 'queued' && elapsedMs >= AI_QUEUE_SLOW_WARN_MS) {
-        return (progress && Number(progress.priority) < 10)
-          ? '当前处于后台低优队列；点「⚡ 优先插队」立刻排到最前面。'
-          : '排队有点久。可稍等，或点「↻ 取消并重试」重新排在队首。';
-      }
-      if (status === 'running' && elapsedMs >= AI_RUNNING_SLOW_WARN_MS) {
-        return '还在生成中，复杂题可能要一两分钟；不需要继续等待可点「× 取消」。';
-      }
-      return '';
-    }
-
-    function stopAiTagTimerIfIdle() {
-      const curr = questionsData.find(q => q.id === currentActiveQuestionId) || null;
-      const hasCurrentProgress = Boolean(curr && resolveTagSuggestionProgress(curr));
-      if (aiTagJobStateByQuestion.size === 0 && !hasCurrentProgress) {
-        if (aiTagTimerHandle != null && typeof clearTimeout === 'function') {
-          clearTimeout(aiTagTimerHandle);
-        }
-        aiTagTimerHandle = null;
-        return true;
-      }
-      return false;
-    }
-
-    function tickAiTagElapsedDisplay() {
-      aiTagTimerHandle = null;
-      if (stopAiTagTimerIfIdle()) return;
-      const curr = questionsData.find(q => q.id === currentActiveQuestionId) || null;
-      const progress = curr ? resolveTagSuggestionProgress(curr) : null;
-      if (progress) {
-        const elapsedMs = Math.max(0, Date.now() - (progress.startedAt || Date.now()));
-        const elapsedEl = document.getElementById('aiTagElapsedText');
-        if (elapsedEl) {
-          elapsedEl.innerText = formatAiElapsed(elapsedMs);
-        }
-        const hintEl = document.getElementById('aiTagStatusHint');
-        if (hintEl) {
-          const hintText = getAiTagStatusHintText(progress.status, elapsedMs, progress);
-          if (hintText) {
-            hintEl.innerText = hintText;
-            hintEl.classList.remove('hidden');
-          } else {
-            hintEl.innerText = '';
-            hintEl.classList.add('hidden');
-          }
-        }
-      }
-      if (typeof setTimeout === 'function') {
-        aiTagTimerHandle = setTimeout(tickAiTagElapsedDisplay, 1000);
-      }
-    }
-
-    function ensureAiTagTimer() {
-      if (aiTagTimerHandle != null || typeof setTimeout !== 'function') return;
-      aiTagTimerHandle = setTimeout(tickAiTagElapsedDisplay, 1000);
-    }
-
-    /**
-     * 恢复对后端仍处于 queued/running 的标签建议任务的轮询
-     * @param {Object} q 题目对象
-     */
-    function resumeTagSuggestionPollingIfNeeded(q) {
-      if (!q || !q.id) return;
-      if (aiTagJobStateByQuestion.has(q.id) || aiTagPollingPausedQuestions.has(q.id)) return;
-      const suggestion = q.tagSuggestion;
-      if (!suggestion || (suggestion.status !== 'queued' && suggestion.status !== 'running')) return;
-      // 已经过期的旧队列不要自动续轮询，否则一打开题库又空转五分钟。
-      if (isTagSuggestionStale(suggestion)) {
-        aiTagPollingPausedQuestions.add(q.id);
-        return;
-      }
-      const createdAt = Date.parse(suggestion.created_at || '') || Date.now();
-      const updatedAt = Date.parse(suggestion.updated_at || '') || createdAt;
-      aiTagJobStateByQuestion.set(q.id, {
-        status: suggestion.status,
-        startedAt: suggestion.status === 'running' ? updatedAt : createdAt,
-        queuedAt: createdAt,
-        jobIds: suggestion.job_id ? [String(suggestion.job_id)] : [],
-        polling: true
-      });
-      ensureAiTagTimer();
-      pollTagSuggestionUntilSettled(q.id, { silent: true });
-    }
-
-    /**
-     * 轮询指定题目的标签建议任务直到完成、失败或超时
-     * @param {string} qid 题目 ID
-     * @param {Object} opts 配置项（silent 为 true 时静默刷新界面不弹成功提示）
-     */
-    async function pollTagSuggestionUntilSettled(qid, opts = {}) {
-      const q = questionsData.find(item => item.id === qid);
-      if (!q) {
-        aiTagJobStateByQuestion.delete(qid);
-        stopAiTagTimerIfIdle();
-        return;
-      }
-      const state = aiTagJobStateByQuestion.get(qid);
-      if (!state) return;
-
-      const deadline = Date.now() + AI_POLL_TIMEOUT_MS;
-      while (Date.now() < deadline) {
-        await new Promise(r => setTimeout(r, AI_POLL_INTERVAL_MS));
-        const currentState = aiTagJobStateByQuestion.get(qid);
-        if (!currentState) return;
-
-        const { jobs: list, workerActive, error: jobReadError } = await fetchLibraryJobs(qid, 'tags');
-        if (jobReadError) {
-          // 读不到任务状态，不是「任务还在跑」。空转到 5 分钟再谎报「仍在后台排队」是骗人。
-          aiTagJobStateByQuestion.delete(qid);
-          aiTagPollingPausedQuestions.add(qid);
-          if (q.tagJobReadError !== jobReadError) {
-            q.tagJobReadError = jobReadError;
-            if (currentActiveQuestionId === qid) renderRightInspector();
-          }
-          stopAiTagTimerIfIdle();
-          showToast('读不到标签建议的任务状态：' + jobReadError + '。后台可能还在跑，过一会儿点「重新生成建议」再试一次。', 'error');
-          return;
-        }
-        q.tagJobReadError = '';
-        let mine = currentState.jobIds.length
-          ? list.filter(j => currentState.jobIds.includes(String(j.id)))
-          : list.filter(j => j && j.kind === 'tags' && (j.status === 'queued' || j.status === 'running'));
-        if (!mine.length && !currentState.jobIds.length && list.length) {
-          mine = [list[0]];
-        }
-        if (!mine.length) continue;
-
-        if (!currentState.jobIds.length) {
-          currentState.jobIds = mine.map(j => String(j.id));
-        }
-
-        const activeJobs = mine.filter(j => j.status === 'queued' || j.status === 'running');
-        if (activeJobs.length) {
-          const runningJob = activeJobs.find(j => j.status === 'running');
-          const primaryJob = runningJob || activeJobs[0];
-          const nextStatus = runningJob ? 'running' : 'queued';
-          const nextQueueAhead = (primaryJob && typeof primaryJob.queue_ahead === 'number') ? primaryJob.queue_ahead : null;
-          const nextPriority = (primaryJob && typeof primaryJob.priority === 'number') ? primaryJob.priority : currentState.priority || 0;
-          const nextExecutor = (primaryJob && primaryJob.executor) || currentState.executor || 'api';
-          const changed = currentState.status !== nextStatus
-            || currentState.queueAhead !== nextQueueAhead
-            || currentState.priority !== nextPriority
-            || currentState.executor !== nextExecutor
-            || currentState.workerActive !== workerActive;
-          currentState.queueAhead = nextQueueAhead;
-          currentState.priority = nextPriority;
-          currentState.executor = nextExecutor;
-          currentState.workerActive = workerActive;
-          if (currentState.status !== nextStatus) {
-            currentState.status = nextStatus;
-            const refTime = runningJob
-              ? (Date.parse(runningJob.started_at || runningJob.updated_at || '') || Date.now())
-              : (Date.parse(activeJobs[0].created_at || '') || currentState.startedAt);
-            currentState.startedAt = refTime;
-            if (q.tagSuggestion) q.tagSuggestion.status = nextStatus;
-          }
-          if (changed && currentActiveQuestionId === qid) renderRightInspector();
-          continue;
-        }
-
-        const failed = mine.filter(j => j.status === 'failed');
-        aiTagJobStateByQuestion.delete(qid);
-        aiTagPollingPausedQuestions.delete(qid);
-        await refreshQuestionSolution(q);
-        if (currentActiveQuestionId === qid) renderRightInspector();
-        stopAiTagTimerIfIdle();
-        if (!opts.silent) {
-          if (failed.length) showToast('生成失败：' + (failed[0].error || '未知错误'), 'error');
-          else showToast('标签建议已生成，在右侧点一下即可采纳', 'success');
-        }
-        return;
-      }
-
-      // 超过前端轮询窗口时保留后端真实状态展示，并暂停自动续轮询以免后台空转
-      aiTagJobStateByQuestion.delete(qid);
-      aiTagPollingPausedQuestions.add(qid);
-      await refreshQuestionSolution(q);
-      if (currentActiveQuestionId === qid) renderRightInspector();
-      stopAiTagTimerIfIdle();
-      if (!opts.silent) {
-        showToast('仍在后台排队或处理中，已显示实时耗时；可稍后刷新或点重新生成查看', 'info');
-      }
-    }
-
-    async function queueLibraryJob(kind, publicationId, extra) {
-      const payload = Object.assign({ kind: kind, ids: [publicationId] }, extra || {});
-      const res = await fetch(`${API_BASE}/api/library/jobs`, {
-        method: 'POST',
-        headers: {
-          'Content-Type': 'application/json',
-          'X-QB-Request': '1',
-          'Referer': window.location.href
-        },
-        body: JSON.stringify(payload)
-      });
-      let body = null;
-      try { body = await res.json(); } catch (e) { body = null; }
-      if (!res.ok) throw new Error((body && body.error) || `排队失败（HTTP ${res.status}）`);
-      return body || {};
-    }
-
-    // 读不到任务状态 ≠ 没有任务。
-    // 以前这里失败就返回空数组，轮询会一路空转到 5 分钟超时，
-    // 最后对外说「AI 还在后台跑」——那是拿「读不到」冒充「还在跑」。
-    // 现在失败必须把原因带出来，由调用方如实告诉用户。
-    async function fetchLibraryJobs(publicationId, scope) {
-      const suffix = scope === 'tags' ? '&tag_scope=true' : '&solution_scope=true';
-      try {
-        const res = await fetch(`${API_BASE}/api/library/jobs?ids=${encodeURIComponent(publicationId)}${suffix}`, {
-          headers: { 'X-QB-Request': '1', 'Referer': window.location.href },
-          cache: 'no-store'
-        });
-        if (!res.ok) {
-          return { jobs: [], error: `读取任务状态失败（HTTP ${res.status}）` };
-        }
-        const body = await res.json();
-        return {
-          jobs: Array.isArray(body.jobs) ? body.jobs : [],
-          workerActive: typeof body.worker_active === 'boolean' ? body.worker_active : null,
-          error: ''
-        };
-      } catch (e) {
-        return { jobs: [], workerActive: null, error: `读取任务状态失败：${(e && e.message) || '网络错误'}` };
-      }
-    }
-
-    // AI 初稿的真正去处。
-    // 后端在 solution_scope=true 时只把 AI 结果写进 job.result，
-    // 不写 publication.extras.ai_answer —— 所以 /api/library/{id}/solution 的
-    // ai_answer 字段是 null，AI 草稿只能从任务结果里取。
-    // 把后端回填的答案/解析/标签建议写回前端题目对象（真值，不造假）
-    async function refreshQuestionSolution(q) {
-      try {
-        // 后台跑完的答案任务，结果只在 job.result 里，先把它捞回来。
-        try {
-          const { jobs } = await fetchLibraryJobs(q.id, 'answer');
-          applyAnswerJobResult(q, jobs);
-        } catch (e) { /* 拿不到就当没有 */ }
-        const res = await fetch(`${API_BASE}/api/library/${q.id}`, {
-          headers: { 'X-QB-Request': '1', 'Referer': window.location.href },
-          cache: 'no-store'
-        });
-        // 读不到详情不是「没有详情」。记下来，渲染层才能说「读不到」而不是说「没有」。
-        if (!res.ok) {
-          if (q) q.detailReadError = `读取失败（HTTP ${res.status}）`;
-          return null;
-        }
-        const data = await res.json();
-        // 单题详情接口的载荷是 {publication:{...}, versions, history, ...}，
-        // 取错字段会让 AI 标签建议整块丢失（右栏永远显示「暂无待采纳建议」）。
-        const item = data.publication || data.item || data;
-        applyAiPayloadToQuestion(q, item);
-        if (q) q.detailReadError = '';
-        return item;
-      } catch (e) {
-        console.warn('refreshQuestionSolution failed:', e);
-        if (q) q.detailReadError = (e && e.message) || '读取失败';
-        return null;
-      }
-    }
-
-    const EAGLE_PROVIDER_LABELS = {
-      minimax: 'MiniMax',
-      modelscope: '魔搭',
-      siliconflow: '硅基流动',
-      deepseek: 'DeepSeek',
-      nvidia: '英伟达 NIM',
-      zhipu: '智谱 BigModel',
-      openrouter: 'OpenRouter 免费池',
-      gemini: 'Google Gemini',
-      opencode_go: 'OpenCode Go',
-      doubao: '豆包',
-      custom: '其他兼容服务'
-    };
-
-    function eagleProviderLabel(key) {
-      return EAGLE_PROVIDER_LABELS[key] || key || '未选择';
-    }
-
-    async function fetchLibraryAiStatusSafe() {
-      try {
-        const cfgRes = await fetch(`${API_BASE}/api/settings/library-ai`, {
-          headers: { 'X-QB-Request': '1', 'Referer': window.location.href },
-          cache: 'no-store'
-        });
-        if (cfgRes.ok) return await cfgRes.json();
-      } catch (e) { /* 读不到则交由后端排队接口返回具体提示 */ }
-      return null;
-    }
-
-    async function quickActivateEagleAi(qid, mode, switchProvider) {
-      const q = questionsData.find(item => item.id === qid);
-      const box = document.getElementById(`analysis_box_${qid}`) || document.getElementById(`qlAiStatusHost_${qid}`);
-      if (mode === 'answer' && box) {
-        box.innerHTML = aiBoxSpinner(switchProvider ? `正在切换到「${eagleProviderLabel(switchProvider)}」并测试连接…` : '正在运行一次连接测试，请稍候…');
-      } else {
-        showToast(switchProvider ? `正在切换到「${eagleProviderLabel(switchProvider)}」并测试连接…` : '正在测试 API 连接…', 'info');
-      }
-      try {
-        if (switchProvider) {
-          const saveRes = await fetch(`${API_BASE}/api/settings/api-config`, {
-            method: 'POST',
-            headers: {
-              'Content-Type': 'application/json',
-              'X-QB-Request': '1',
-              'Referer': window.location.href
-            },
-            body: JSON.stringify({
-              answering: {
-                mode: 'api',
-                provider: switchProvider,
-                features: { ai_answer: true, knowledge_tags: true }
-              }
-            })
-          });
-          const saveBody = await saveRes.json().catch(() => null);
-          if (!saveRes.ok) throw new Error((saveBody && saveBody.error) || `切换服务失败（HTTP ${saveRes.status}）`);
-        }
-        const testRes = await fetch(`${API_BASE}/api/settings/api-config/test`, {
-          method: 'POST',
-          headers: {
-            'Content-Type': 'application/json',
-            'X-QB-Request': '1',
-            'Referer': window.location.href
-          },
-          body: JSON.stringify({ target: 'answering', confirm: true })
-        });
-        const testBody = await testRes.json().catch(() => null);
-        if (!testRes.ok || (testBody && testBody.ok === false)) {
-          throw new Error((testBody && (testBody.error || testBody.message)) || `连接测试失败（HTTP ${testRes.status}）`);
-        }
-        if (q) {
-          q.tagIssue = null;
-          q.tagJobReadError = '';
-        }
-        if (mode === 'tags') {
-          await enableKnowledgeTagsAndGenerate(qid, { skipPrompt: true });
-        } else {
-          await requestAiReAnalysis(qid);
-        }
-      } catch (e) {
-        const msg = (e && e.message) || '连接测试失败';
-        if (mode === 'answer' && box) {
-          box.innerHTML = aiBoxError(msg + '（请点击前往「设置 → API 配置」检查模型 ID 与密钥余额）');
-        } else if (q) {
-          q.tagJobReadError = msg;
-          if (currentActiveQuestionId === qid) renderRightInspector();
-          showToast(msg, 'error');
-        }
-      }
-    }
-
-    async function enableKnowledgeTagsAndGenerate(qid, { skipPrompt = false } = {}) {
-      const q = questionsData.find(item => item.id === qid);
-      try {
-        const res = await fetch(`${API_BASE}/api/settings/features`, {
-          method: 'POST',
-          headers: {
-            'Content-Type': 'application/json',
-            'X-QB-Request': '1',
-            'Referer': window.location.href
-          },
-          body: JSON.stringify({ features: { knowledge_tags: true } })
-        });
-        const body = await res.json().catch(() => null);
-        if (!res.ok) throw new Error((body && body.error) || `开启失败（HTTP ${res.status}）`);
-        if (q) q.tagIssue = null;
-        if (!skipPrompt) showToast('已开启「AI 标签建议」', 'success');
-        await regenerateTagSuggestions(qid, { skipPrecheck: true });
-      } catch (e) {
-        showToast((e && e.message) || '未能开启 AI 标签建议', 'error');
-      }
-    }
-
-    async function requestAiReAnalysis(qid) {
-      const box = document.getElementById(`analysis_box_${qid}`) || document.getElementById(`qlAiStatusHost_${qid}`);
-      if (!box) return;
-      const q = questionsData.find(item => item.id === qid);
-      if (!q) return;
-
-      box.classList.remove('hidden');
-      const btn = document.getElementById(`btn_analysis_${qid}`);
-      if (btn) {
-        btn.innerText = '收起解析';
-        btn.setAttribute('aria-expanded', 'true');
-      }
-      box.innerHTML = aiBoxSpinner('正在检查服务配置并排队 AI 任务…');
-
-      const cfg = await fetchLibraryAiStatusSafe();
-      if (cfg && cfg.api_ready === false) {
-        box.innerHTML = renderAiSetupActionCard(cfg, qid, 'answer');
-        return;
-      }
-
-      const features = (cfg && cfg.features) || {};
-      // 明确点击单题「AI 一键生成推导与解析」时，即使全局开关关闭也始终生成这道题的答案；
-      // 若全局「AI 标签建议」已开启，则顺便一起生成标签建议。
-      const wantAnswer = true;
-      const wantTags = features.knowledge_tags === true;
-
-      box.innerHTML = aiBoxSpinner(wantTags ? '正在排队 AI 任务（答案解析 + 标签建议）…' : '正在排队 AI 答案解析任务…');
-
-      const startedAt = Date.now();
-      const jobIds = [];
-      const tagJobIds = [];
-      const problems = [];
-      if (wantAnswer) {
-        try {
-          const res = await queueLibraryJob('answer', qid, { solution_scope: true, executor: 'api', priority: 'high' });
-          (res.jobs || []).forEach(j => jobIds.push(String(j.id)));
-        } catch (e) { problems.push('答案解析：' + e.message); }
-      }
-      if (wantTags) {
-        try {
-          const res = await queueLibraryJob('tags', qid, { retry: true, api_only: true, priority: 'high' });
-          (res.jobs || []).forEach(j => {
-            const id = String(j.id);
-            jobIds.push(id);
-            tagJobIds.push(id);
-          });
-          if (tagJobIds.length) {
-            aiTagPollingPausedQuestions.delete(qid);
-            const firstTagJob = res.jobs[0];
-            aiTagJobStateByQuestion.set(qid, {
-              status: firstTagJob.status === 'running' ? 'running' : 'queued',
-              priority: typeof firstTagJob.priority === 'number' ? firstTagJob.priority : 10,
-              queueAhead: typeof firstTagJob.queue_ahead === 'number' ? firstTagJob.queue_ahead : null,
-              executor: firstTagJob.executor || 'api',
-              startedAt: Date.parse(firstTagJob.started_at || firstTagJob.created_at || '') || Date.now(),
-              queuedAt: Date.parse(firstTagJob.created_at || '') || Date.now(),
-              jobIds: tagJobIds,
-              polling: true
-            });
-            ensureAiTagTimer();
-            if (currentActiveQuestionId === qid) renderRightInspector();
-          }
-        } catch (e) { problems.push('标签建议：' + e.message); }
-      }
-      if (!jobIds.length) {
-        box.innerHTML = aiBoxError('没能排上队：' + (problems.join('；') || '未知错误'));
-        return;
-      }
-      if (problems.length) showToast(problems.join('；'), 'error');
-
-      const deadline = Date.now() + AI_POLL_TIMEOUT_MS;
-      let settled = false;
-      let jobReadError = '';
-      while (Date.now() < deadline) {
-        await new Promise(r => setTimeout(r, AI_POLL_INTERVAL_MS));
-        const fetched = await Promise.all([fetchLibraryJobs(qid, 'answer'), fetchLibraryJobs(qid, 'tags')]);
-        jobReadError = fetched.map(f => f.error).filter(Boolean).join('；');
-        if (jobReadError) {
-          // 读不到任务状态就停，别空转到超时再对外说「还在后台跑」。
-          break;
-        }
-        const mine = fetched.flatMap(f => f.jobs).filter(j => jobIds.includes(String(j.id)));
-        if (!mine.length) continue;
-
-        // 同步更新右栏 AI 标签建议的实时状态与耗时
-        if (tagJobIds.length) {
-          const tagMine = fetched[1].jobs.filter(j => tagJobIds.includes(String(j.id)));
-          const activeTag = tagMine.find(j => j.status === 'queued' || j.status === 'running');
-          if (activeTag) {
-            const state = aiTagJobStateByQuestion.get(qid);
-            if (state && state.status !== activeTag.status) {
-              state.status = activeTag.status;
-              if (activeTag.status === 'running') {
-                state.startedAt = Date.parse(activeTag.started_at || activeTag.updated_at || '') || Date.now();
-              }
-              if (currentActiveQuestionId === qid) renderRightInspector();
-            }
-          } else if (tagMine.length && aiTagJobStateByQuestion.has(qid)) {
-            aiTagJobStateByQuestion.delete(qid);
-            await refreshQuestionSolution(q);
-            if (currentActiveQuestionId === qid) renderRightInspector();
-            stopAiTagTimerIfIdle();
-          }
-        }
-
-        const active = mine.filter(j => j.status === 'queued' || j.status === 'running');
-        const done = mine.filter(j => j.status === 'done');
-        const failed = mine.filter(j => j.status === 'failed');
-        if (active.length) {
-          box.innerHTML = aiBoxSpinner(`AI 正在处理（已完成 ${done.length}/${mine.length} · 已耗时 ${formatAiElapsed(Date.now() - startedAt)}）…`);
-          continue;
-        }
-        settled = true;
-        if (aiTagJobStateByQuestion.has(qid)) {
-          aiTagJobStateByQuestion.delete(qid);
-          stopAiTagTimerIfIdle();
-        }
-        await refreshQuestionSolution(q);
-        applyAnswerJobResult(q, mine);
-        renderRightInspector();
-        const errs = failed.map(j => `${j.kind === 'tags' ? '标签建议' : '答案解析'}：${j.error || '失败'}`);
-        const hasAi = q.aiAnswer && (q.aiAnswer.analysis || q.aiAnswer.answer);
-        box.innerHTML = (errs.length && !hasAi) ? aiBoxError(errs.join('；')) : renderAiResultHtml(q, errs);
-        triggerKaTeX(box);
-        applyFilters();
-        // 若快速审题弹窗正好停在当前题，同步刷新其中的解析分层区
-        const qlModal = document.getElementById('quickLookModal');
-        const activeQlQ = filteredQuestions[quickLookQuestionIndex];
-        if (qlModal && !qlModal.classList.contains('hidden') && activeQlQ && activeQlQ.id === qid) {
-          renderQuickLookModal();
-        }
-        break;
-      }
-      if (!settled) {
-        if (aiTagJobStateByQuestion.has(qid)) {
-          aiTagJobStateByQuestion.delete(qid);
-          aiTagPollingPausedQuestions.add(qid);
-          stopAiTagTimerIfIdle();
-          if (currentActiveQuestionId === qid) renderRightInspector();
-        }
-        if (jobReadError) {
-          // 读不到 ≠ 还在跑。这句必须说人话。
-          box.innerHTML = aiBoxError('读不到 AI 任务状态：' + jobReadError + '。这里显示的是「读不到」，不是「还在后台跑」。过一会儿点「重新生成建议」再试一次。');
-          showToast('读不到 AI 任务状态：' + jobReadError, 'error');
-        } else {
-          box.innerHTML = aiBoxError('AI 还在后台跑（超过 5 分钟没回），过一会儿刷新题库就能看到结果。');
-        }
-      }
-    }
-
-    async function cancelTagSuggestionJob(qid, { silent = false } = {}) {
-      const q = questionsData.find(item => item.id === qid);
-      const tracked = aiTagJobStateByQuestion.get(qid);
-      let jobIds = tracked && Array.isArray(tracked.jobIds) ? tracked.jobIds.slice() : [];
-      if (!jobIds.length && q && q.tagSuggestion && q.tagSuggestion.job_id) {
-        jobIds = [String(q.tagSuggestion.job_id)];
-      }
-      if (!jobIds.length) {
-        const { jobs } = await fetchLibraryJobs(qid, 'tags');
-        jobIds = jobs.filter(j => j && (j.status === 'queued' || j.status === 'running')).map(j => String(j.id));
-      }
-      if (jobIds.length) {
-        const resp = await fetch(`${API_BASE}/api/library/jobs/cancel`, {
-          method: 'POST',
-          headers: {
-            'Content-Type': 'application/json',
-            'X-QB-Request': '1',
-            'Referer': window.location.href
-          },
-          body: JSON.stringify({ ids: jobIds, solution_scope: false })
-        });
-        if (!resp.ok) {
-          const err = await resp.json().catch(() => null);
-          throw new Error((err && err.error) || `取消失败（HTTP ${resp.status}）`);
-        }
-      }
-      aiTagJobStateByQuestion.delete(qid);
-      aiTagPollingPausedQuestions.delete(qid);
-      if (q) await refreshQuestionSolution(q);
-      if (currentActiveQuestionId === qid) renderRightInspector();
-      stopAiTagTimerIfIdle();
-      if (!silent) showToast('已取消本次标签排队，可随时重新生成', 'info');
-    }
-
-    async function prioritizeTagSuggestionJob(qid) {
-      const q = questionsData.find(item => item.id === qid);
-      if (!q) return;
-      try {
-        const res = await queueLibraryJob('tags', qid, { retry: false, api_only: true, priority: 'high' });
-        const refJob = (res.jobs && res.jobs[0]) || null;
-        if (refJob) {
-          const state = aiTagJobStateByQuestion.get(qid);
-          if (state) {
-            state.priority = typeof refJob.priority === 'number' ? refJob.priority : 10;
-            state.queueAhead = typeof refJob.queue_ahead === 'number' ? refJob.queue_ahead : 0;
-            state.executor = refJob.executor || 'api';
-          }
-        }
-        if (currentActiveQuestionId === qid) renderRightInspector();
-        showToast('已将该题插队到队列最前面，并行通道将优先处理', 'success');
-      } catch (e) {
-        showToast('插队失败：' + (e && e.message ? e.message : '未知错误'), 'error');
-      }
-    }
-
-    // 只重跑标签建议（右侧「生成建议 / 取消并重试」入口：始终走直连 API + 高优先级插队）
-    async function regenerateTagSuggestions(qid, opts = {}) {
-      const q = questionsData.find(item => item.id === qid);
-      if (!q) return;
-      const forceRestart = Boolean(opts && opts.forceRestart);
-      if (aiTagJobStateByQuestion.has(qid)) {
-        if (!forceRestart) {
-          showToast('标签建议正在生成中，可点「× 取消」或「↻ 取消并重试」', 'info');
-          return;
-        }
-        try {
-          await cancelTagSuggestionJob(qid, { silent: true });
-        } catch (e) {
-          showToast('未能取消原任务：' + (e && e.message ? e.message : '未知错误'), 'error');
-          return;
-        }
-      }
-      if (!opts.skipPrecheck && !forceRestart) {
-        const cfg = await fetchLibraryAiStatusSafe();
-        if (cfg && cfg.api_ready === false) {
-          q.tagIssue = { kind: 'api', cfg };
-          q.tagJobReadError = '';
-          if (currentActiveQuestionId === qid) renderRightInspector();
-          showToast('当前尚未完成答题/标签 API 就绪测试，请按右侧卡片提示一键处理', 'error');
-          return;
-        }
-        if (cfg && cfg.features && cfg.features.knowledge_tags === false) {
-          q.tagIssue = { kind: 'feature_off', cfg };
-          q.tagJobReadError = '';
-          if (currentActiveQuestionId === qid) renderRightInspector();
-          showToast('「AI 标签建议」尚未开启，点右侧按钮即可一键开启并生成', 'info');
-          return;
-        }
-      }
-      q.tagIssue = null;
-      aiTagPollingPausedQuestions.delete(qid);
-      const localStart = Date.now();
-      aiTagJobStateByQuestion.set(qid, {
-        status: 'queuing',
-        priority: 10,
-        queueAhead: null,
-        executor: 'api',
-        workerActive: null,
-        startedAt: localStart,
-        queuedAt: localStart,
-        jobIds: [],
-        polling: true
-      });
-      if (currentActiveQuestionId === qid) renderRightInspector();
-      ensureAiTagTimer();
-      showToast('已优先排在队列最前，正在生成标签建议…', 'info');
-
-      try {
-        const res = await queueLibraryJob('tags', qid, { retry: true, api_only: true, priority: 'high' });
-        let jobs = (res.jobs || []).map(j => String(j.id));
-        let refJob = (res.jobs && res.jobs[0]) || null;
-
-        // 若后端因为已有活跃任务而跳过新建，则自动挂载到该题已有的 queued/running 任务上
-        if (!jobs.length) {
-          const { jobs: existing } = await fetchLibraryJobs(qid, 'tags');
-          const activeExisting = existing.find(j => j && (j.status === 'queued' || j.status === 'running'));
-          if (activeExisting) {
-            jobs = [String(activeExisting.id)];
-            refJob = activeExisting;
-          }
-        }
-
-        if (!jobs.length) {
-          aiTagJobStateByQuestion.delete(qid);
-          if (currentActiveQuestionId === qid) renderRightInspector();
-          stopAiTagTimerIfIdle();
-          showToast(res.message || '没能排上队', 'error');
-          return;
-        }
-
-        const state = aiTagJobStateByQuestion.get(qid);
-        if (state) {
-          state.jobIds = jobs;
-          state.status = refJob && refJob.status === 'running' ? 'running' : 'queued';
-          if (refJob) {
-            state.priority = typeof refJob.priority === 'number' ? refJob.priority : 10;
-            state.queueAhead = typeof refJob.queue_ahead === 'number' ? refJob.queue_ahead : null;
-            state.executor = refJob.executor || 'api';
-            state.queuedAt = Date.parse(refJob.created_at || '') || state.queuedAt;
-            state.startedAt = refJob.status === 'running'
-              ? (Date.parse(refJob.started_at || refJob.updated_at || '') || state.startedAt)
-              : (Date.parse(refJob.created_at || '') || state.startedAt);
-          }
-        }
-        if (currentActiveQuestionId === qid) renderRightInspector();
-        ensureAiTagTimer();
-
-        await pollTagSuggestionUntilSettled(qid, { silent: false });
-      } catch (e) {
-        aiTagJobStateByQuestion.delete(qid);
-        if (currentActiveQuestionId === qid) renderRightInspector();
-        stopAiTagTimerIfIdle();
-        showToast('生成失败：' + e.message, 'error');
-      }
-    }
-
-    async function saveAiSolutionToBank(qid, answer, analysis) {
-      const q = questionsData.find(item => item.id === qid);
-      if (!answer && q && q.aiAnswer) answer = q.aiAnswer.answer || '';
-      if (!analysis && q && q.aiAnswer) analysis = q.aiAnswer.analysis || '';
-      try {
-        let baseRevision = q?.savedSolution?.id || null;
-        if (baseRevision === null) {
-          try {
-            const revRes = await fetch(`${API_BASE}/api/library/${qid}/solution`, {
-              headers: { 'X-QB-Request': '1', 'Referer': window.location.href },
-              cache: 'no-store'
-            });
-            if (revRes.ok) {
-              const revData = await revRes.json();
-              baseRevision = revData?.base_revision || revData?.solution?.id || null;
-            }
-          } catch (e) { /* 读取失败时退回已有值 */ }
-        }
-        const res = await fetch(`${API_BASE}/api/library/${qid}/solution`, {
-          method: 'POST',
-          headers: {
-            'Content-Type': 'application/json',
-            'X-QB-Request': '1',
-            'Referer': window.location.href
-          },
-          body: JSON.stringify({
-            answer: answer,
-            analysis: analysis,
-            base_revision: baseRevision,
-            sync_library: true
-          })
-        });
-        if (!res.ok) {
-          const errData = await res.json().catch(() => ({}));
-          showToast(errData?.error || `同步正式解析失败 (HTTP ${res.status})`, 'error');
-          return;
-        }
-        const savedData = await res.json().catch(() => ({}));
-        if (q) {
-          q.savedSolution = savedData.solution || { answer, analysis };
-          q.rawAnswer = answer;
-          q.rawAnalysis = analysis;
-          q.hasAnswer = Boolean(answer) || q.hasAnswer;
-          q.hasAnalysis = Boolean(analysis) || q.hasAnalysis;
-        }
-        if (typeof renderQuestions === 'function') renderQuestions();
-        showToast('已成功将解析采纳并同步至题库！', 'success');
-      } catch (e) {
-        showToast(e?.message || '同步正式解析请求失败', 'error');
-      }
-    }
-
     // 通用剪贴板复制，支持现代 API 与 document.execCommand 健壮兜底
     // ================= 试题复制系统 =================
     function copyQuestionText(qid, mode = 'markdown') {
@@ -8944,192 +7986,6 @@
       renderRightInspector();
     }
 
-
-    // ================= 统一编辑同步与 ID 迁移（由 LibraryUnifiedEditor 保存后触发） =================
-    function migrateQuestionIdAfterEdit(q, oldId, newId, newPub) {
-      if (!q || !oldId || !newId || oldId === newId) return;
-      q.id = newId;
-      q.publicationId = newId;
-      if (newPub && typeof newPub.version === 'number') q.version = newPub.version;
-      replaceSetQuestionId(basketQuestionIds, oldId, newId);
-      replaceSetQuestionId(favoritesSet, oldId, newId);
-      replaceSetQuestionId(selectedQuestionIds, oldId, newId);
-      replaceSetQuestionId(expandedAnalysisQuestionIds, oldId, newId);
-      if (currentActiveQuestionId === oldId) currentActiveQuestionId = newId;
-      eagleVirtualList.invalidateQuestion(oldId);
-      const oldCard = document.getElementById(`qcard_${oldId}`);
-      if (oldCard) oldCard.id = `qcard_${newId}`;
-    }
-
-    function buildEagleCardContentHtml(q, rawStem, rawOptions, rawFigures, rawQuestionImages) {
-      const qNum = q?.questionNumber || q?.number || 1;
-      const optionFiguresMap = {};
-      const stemFigures = [];
-      (Array.isArray(rawFigures) ? rawFigures : []).forEach(f => {
-        const slot = (f.slot || '').trim().toUpperCase();
-        if (['A', 'B', 'C', 'D', 'E', 'F', 'G', 'H'].includes(slot)) optionFiguresMap[slot] = f;
-        else stemFigures.push(f);
-      });
-      let formattedStem = formatEagleStemBlocksHtml(String(rawStem || ''));
-      if (q?.isSourceImage && Array.isArray(rawQuestionImages) && rawQuestionImages.length > 0) {
-        formattedStem += rawQuestionImages.map((img, idx) => {
-          const imgUrl = (img.url && img.url.startsWith('/') && API_BASE) ? (API_BASE + img.url) : (img.url || '');
-          if (!imgUrl) return '';
-          const pageHint = Number.isInteger(img.page_idx) ? ` · 原卷第 ${img.page_idx + 1} 页` : '';
-          return `<div class="my-2 eagle-q-figure"><img src="${escapeHtml(imgUrl)}" alt="原图题第 ${idx + 1} 段${escapeHtml(pageHint)}" loading="lazy" class="max-w-full inline-block rounded-lg border border-slate-200 bg-white p-1.5 shadow-2xs" /></div>`;
-        }).join('');
-      } else if (stemFigures.length > 0) {
-        formattedStem = renderEagleStemWithFiguresHtml(String(rawStem || ''), stemFigures, qNum, {
-          docId: q.documentId || '', number: q.number == null ? qNum : q.number,
-          multi: figureMultiOf(q.documentId || '', q.number == null ? qNum : q.number),
-        });
-      }
-      const optHtml = renderAdaptiveOptionsHtml(rawOptions || {}, optionFiguresMap, qNum);
-      return `<div data-eagle-saved-field="stem">${formattedStem}</div>${optHtml}`;
-    }
-
-    function renderUnifiedSaveList() {
-      const list = document.getElementById('questionListContainer');
-      const scrollTop = list?.scrollTop ?? 0;
-      renderQuestions();
-      if (list) {
-        list.scrollTop = scrollTop;
-        eagleVirtualList.syncWindow(false);
-      }
-    }
-
-    function revealSavedEagleQuestion(qid, fields) {
-      const q = questionsData.find(item => String(item.id) === String(qid))
-        || serverSearchItems.find(item => String(item.id) === String(qid));
-      if (!q) return false;
-      const label = savedEagleFieldsLabel(fields);
-      const message = `${questionIdentity(q)} · ${label ? '已更新' + label : '已保存'}`;
-      const index = filteredQuestions.findIndex(item => String(item.id) === String(qid));
-      const quickLook = document.getElementById('quickLookModal');
-      const quickLookOpen = quickLook && !quickLook.classList.contains('hidden');
-      if (index === -1) {
-        if (quickLookOpen) closeQuickLookModal();
-        showToast(`${message}（${q.questionType}）`, 'success', {
-          label: '查看此题',
-          run: () => openSavedEaglePreview(q, fields)
-        });
-        return true;
-      }
-
-      if (recentEagleSave) recentEagleSave.clear();
-      const list = document.getElementById('questionListContainer');
-      const clear = () => {
-        list?.querySelectorAll('.eagle-recent-edit').forEach(el => el.classList.remove('eagle-recent-edit'));
-        document.getElementById('quickLookModal')?.querySelectorAll('.eagle-recent-edit')
-          .forEach(el => el.classList.remove('eagle-recent-edit'));
-        recentEagleSave = null;
-      };
-      recentEagleSave = { qid: String(qid), fields, clear };
-      clearTimeout(recentEagleSaveTimer);
-      recentEagleSaveTimer = setTimeout(clear, 6500);
-
-      if (['answer', 'analysis', 'solution_figures'].some(key => Object.hasOwn(fields, key))) {
-        expandedAnalysisQuestionIds.add(q.id);
-        eagleVirtualList.refreshSingleQuestion(q.id);
-      }
-      eagleVirtualList.scrollToQuestionId(qid);
-      const card = document.getElementById(`qcard_${qid}`);
-      if (card) {
-        focusQuestion(q.id, { trackRecent: false });
-        const mark = paintEagleSavedFields(card, fields);
-        if (list && mark.getBoundingClientRect().bottom > list.getBoundingClientRect().bottom) {
-          alignQuestionCard(mark);
-        }
-      }
-
-      if (quickLookOpen) {
-        quickLookQuestionIndex = index;
-        renderQuickLookModal();
-        paintEagleSavedFields(quickLook, fields);
-      } else if (!card || currentViewMode !== 'card') {
-        openSavedEaglePreview(q, fields);
-      } else {
-        card.tabIndex = -1;
-        card.focus({ preventScroll: true });
-      }
-      showToast(message, 'success');
-      return true;
-    }
-
-    function applyUnifiedSaveToEagle(item, solution, meta = {}) {
-      const oldId = String(meta.previousId || item?.id || '');
-      const newPub = meta.publication || null;
-      const targetQid = String(newPub?.id || item?.id || oldId);
-      const matches = (card) => [oldId, targetQid].includes(String(card.id));
-      const q = questionsData.find(matches) || serverSearchItems.find(matches);
-      if (!q) return;
-
-      if (targetQid && oldId && targetQid !== oldId) {
-        migrateQuestionIdAfterEdit(q, oldId, targetQid, newPub);
-      }
-
-      if (meta.questionChanged) {
-        const pubContent = newPub?.content || item?.content || {};
-        const nextType = newPub?.question_type || item?.question_type || q.questionTypeCode || 'free_response';
-        const nextStem = pubContent.stem ?? q.rawStem ?? '';
-        const nextOpts = (pubContent.options && typeof pubContent.options === 'object') ? pubContent.options : (q.rawOptions || {});
-        const nextFigs = Array.isArray(pubContent.figures) ? pubContent.figures : (q.figures || q.rawFigures || []);
-        const nextQImgs = Array.isArray(pubContent.question_images) ? pubContent.question_images : (q.questionImages || []);
-        const nextSourceImg = pubContent.body_mode === 'source_image' || (nextQImgs.length > 0 && !String(nextStem).trim());
-
-        q.isSourceImage = nextSourceImg;
-        q.questionImages = nextQImgs;
-        q.rawStem = nextStem;
-        q.rawOptions = nextOpts;
-        q.rawFigures = nextFigs;
-        q.figures = nextFigs;
-        q.questionTypeCode = nextType;
-        q.questionType = LIBRARY_TYPE_NAMES[nextType] || '题型未定';
-        if (newPub?.score != null || item?.score != null) {
-          q.score = Number(newPub?.score ?? item?.score);
-        }
-        q.content = buildEagleCardContentHtml(q, nextStem, nextOpts, nextFigs, nextQImgs);
-        q.solutionNeedsReview = Boolean(newPub?.solution_needs_review ?? item?.solution_needs_review);
-        if (q.solutionNeedsReview && targetQid !== oldId) q.savedSolution = null;
-      }
-      serverSearchItems = serverSearchItems.map(card => matches(card) ? q : card);
-
-      if (solution) {
-        q.savedSolution = solution;
-        const solHasFigs = Boolean(Array.isArray(solution.figures) && solution.figures.length);
-        q.hasAnswer = Boolean(solution.answer || solution.analysis || solHasFigs || q.rawAnswer);
-        q.hasAnalysis = Boolean(solution.analysis || solHasFigs || q.rawAnalysis);
-        q.solutionNeedsReview = false;
-      }
-
-      if (!eagleVirtualList.refreshSingleQuestion(targetQid)) {
-        const cardEl = document.getElementById(`qcard_${targetQid}`);
-        if (cardEl) {
-          cardEl.outerHTML = currentViewMode === 'card'
-            ? renderSingleQuestionCardHtml(q)
-            : renderCompactQuestionRowHtml(q);
-          const newCard = document.getElementById(`qcard_${targetQid}`);
-          if (newCard) triggerKaTeX(newCard);
-        }
-      }
-      renderUnifiedSaveList();
-      if (currentActiveQuestionId === targetQid && typeof renderRightInspector === 'function') {
-        renderRightInspector();
-      }
-      if (typeof renderQuickLookModal === 'function' && window.quickLookQuestionId
-        && String(window.quickLookQuestionId) === targetQid) {
-        renderQuickLookModal();
-      }
-      if (!solution && !meta.solutionPending && typeof refreshQuestionSolution === 'function') {
-        refreshQuestionSolution(q).then(() => {
-          if (String(q.id) !== targetQid) return;
-          renderUnifiedSaveList();
-          if (currentActiveQuestionId === targetQid && typeof renderRightInspector === 'function') {
-            renderRightInspector();
-          }
-        }).catch(() => {});
-      }
-    }
 
     // ================= 快捷键与弹窗通用逻辑 =================
     
@@ -9399,495 +8255,6 @@
       pane.classList.add('collapsed');
       syncInspectorToggleButton();
     }, true);
-
-    // ================= 阶段 3：全库查重与同源变式整理中心 =================
-    const dedupState = {
-      activeTab: 'duplicates',
-      data: null,
-      loading: false
-    };
-
-    function switchDedupTab(tab, shouldRender = true) {
-      dedupState.activeTab = ['duplicates', 'variants', 'groups'].includes(tab) ? tab : 'duplicates';
-      const tabs = [
-        ['dedupTabDuplicates', 'duplicates'],
-        ['dedupTabVariants', 'variants'],
-        ['dedupTabGroups', 'groups']
-      ];
-      tabs.forEach(([id, key]) => {
-        const el = document.getElementById(id);
-        if (!el) return;
-        const active = dedupState.activeTab === key;
-        el.className = active
-          ? 'px-3 py-1.5 rounded-t-lg border border-b-0 border-emerald-200 bg-emerald-50 text-emerald-800 font-semibold cursor-pointer'
-          : 'px-3 py-1.5 rounded-t-lg border border-b-0 border-transparent text-slate-600 hover:bg-slate-50 font-medium cursor-pointer';
-      });
-      if (shouldRender) renderDedupCenterBody();
-    }
-
-    async function loadDedupScanData() {
-      const body = document.getElementById('dedupCenterBody');
-      dedupState.loading = true;
-      if (body) body.innerHTML = '<div class="py-12 text-center text-slate-400">正在本机扫描全部文字题干……</div>';
-      try {
-        const res = await fetch(`${API_BASE}/api/library/dedup/scan`, { cache: 'no-store' });
-        const data = await res.json().catch(() => ({}));
-        if (!res.ok) throw new Error(data.error || `扫描失败 (HTTP ${res.status})`);
-        dedupState.data = data;
-        const cD = document.getElementById('dedupCountDuplicates');
-        const cV = document.getElementById('dedupCountVariants');
-        const cG = document.getElementById('dedupCountGroups');
-        if (cD) cD.textContent = String((data.duplicate_groups || []).length);
-        if (cV) cV.textContent = String((data.variant_suggestions || []).length);
-        if (cG) cG.textContent = String((data.variant_groups || []).length);
-        renderDedupCenterBody();
-      } catch (e) {
-        if (body) {
-          body.innerHTML = `<div class="py-10 text-center text-rose-600">${escapeHtml(e?.message || '扫描失败')}</div>`;
-        }
-      } finally {
-        dedupState.loading = false;
-      }
-    }
-
-    function renderDedupCenterBody() {
-      const body = document.getElementById('dedupCenterBody');
-      if (!body || !dedupState.data) return;
-      const d = dedupState.data;
-
-      if (dedupState.activeTab === 'duplicates') {
-        const groups = d.duplicate_groups || [];
-        if (!groups.length) {
-          body.innerHTML = '<div class="py-12 text-center text-slate-500">🎉 当前题库文字题干净整洁，没有发现未整理的重复原题。</div>';
-          return;
-        }
-        body.innerHTML = groups.map((grp, gIdx) => {
-          const keepId = grp.keep_suggested_id;
-          const mergeIds = (grp.items || []).map(it => it.publication_id).filter(id => id !== keepId);
-          const firstItem = grp.items[0];
-          const secondItem = grp.items[1];
-          return `
-            <div class="p-4 rounded-xl border border-slate-200 bg-white shadow-2xs space-y-3">
-              <div class="flex flex-wrap items-center justify-between gap-2">
-                <div class="flex items-center gap-2">
-                  <span class="px-2 py-0.5 rounded bg-amber-100 text-amber-900 font-bold text-[11px]">重复组 #${gIdx + 1}（共 ${grp.items.length} 题）</span>
-                  <span class="text-slate-500 text-[11px]">推荐保留 <strong>${escapeHtml((grp.items.find(x => x.publication_id === keepId) || firstItem).short_id)}</strong>，其余均完整保留核验证据后移入回收站</span>
-                </div>
-                <div class="flex items-center gap-2">
-                  <button type="button" onclick='mergeDuplicateClusterInEagle("${escapeInlineJsArg(keepId)}", ${JSON.stringify(mergeIds)})' class="px-3 py-1.5 rounded-lg bg-emerald-600 hover:bg-emerald-700 text-white font-semibold cursor-pointer">
-                    🔗 合并为 1 题（保留全部原卷/手写证据）
-                  </button>
-                  ${firstItem && secondItem ? `<button type="button" onclick="dismissSimilarityPairInEagle('${escapeInlineJsArg(firstItem.publication_id)}', '${escapeInlineJsArg(secondItem.publication_id)}')" class="px-2.5 py-1.5 rounded-lg border border-slate-200 bg-white hover:bg-slate-100 text-slate-600 cursor-pointer">仍保留独立题</button>` : ''}
-                </div>
-              </div>
-              <div class="grid grid-cols-1 md:grid-cols-2 gap-3">
-                ${(grp.items || []).map(it => renderDedupItemSummaryCard(it)).join('')}
-              </div>
-            </div>
-          `;
-        }).join('');
-        triggerKaTeX(body);
-        return;
-      }
-
-      if (dedupState.activeTab === 'variants') {
-        const pairs = d.variant_suggestions || [];
-        if (!pairs.length) {
-          body.innerHTML = '<div class="py-12 text-center text-slate-500">当前没有新的疑似变式推荐。你可以在题库多选同源题点下方「互绑变式组」。</div>';
-          return;
-        }
-        body.innerHTML = pairs.map((pair, idx) => `
-          <div class="p-4 rounded-xl border border-slate-200 bg-white shadow-2xs space-y-3">
-            <div class="flex items-center justify-between gap-2">
-              <span class="px-2 py-0.5 rounded bg-indigo-50 text-indigo-800 border border-indigo-200 font-semibold text-[11px]">疑似变式 #${idx + 1} · 骨架相似度 ${Math.round((pair.score || 0) * 100)}%</span>
-              <div class="flex items-center gap-2">
-                <button type="button" onclick='bindVariantPairInEagle(${JSON.stringify([pair.a.publication_id, pair.b.publication_id])})' class="px-3 py-1 rounded-lg bg-indigo-600 hover:bg-indigo-700 text-white font-semibold cursor-pointer">🔄 互绑为变式题组</button>
-                <button type="button" onclick="dismissSimilarityPairInEagle('${escapeInlineJsArg(pair.a.publication_id)}', '${escapeInlineJsArg(pair.b.publication_id)}')" class="px-2.5 py-1 rounded-lg border border-slate-200 bg-white hover:bg-slate-100 text-slate-600 cursor-pointer">忽略</button>
-              </div>
-            </div>
-            <div class="grid grid-cols-1 md:grid-cols-2 gap-3">
-              ${renderDedupItemSummaryCard(pair.a)}
-              ${renderDedupItemSummaryCard(pair.b)}
-            </div>
-          </div>
-        `).join('');
-        triggerKaTeX(body);
-        return;
-      }
-
-      const vGroups = d.variant_groups || [];
-      if (!vGroups.length) {
-        body.innerHTML = '<div class="py-12 text-center text-slate-500">还没有已绑定的变式题组。勾选 2 道以上题目点击底栏「🔄 互绑变式组」或从推荐列表绑定即可。</div>';
-        return;
-      }
-      body.innerHTML = vGroups.map((vg, idx) => `
-        <div class="p-4 rounded-xl border border-slate-200 bg-white shadow-2xs space-y-3">
-          <div class="flex items-center justify-between">
-            <span class="px-2 py-0.5 rounded bg-emerald-50 text-emerald-800 border border-emerald-200 font-bold text-[11px]">变式组 #${idx + 1}（共 ${(vg.items || []).length} 道可互换变式）</span>
-            <span class="text-[11px] text-slate-400 font-mono">${escapeHtml(vg.variant_group_id)}</span>
-          </div>
-          <div class="grid grid-cols-1 md:grid-cols-2 gap-3">
-            ${(vg.items || []).map(it => `
-              <div class="relative">
-                ${renderDedupItemSummaryCard(it)}
-                <button type="button" onclick="unbindVariantInEagle('${escapeInlineJsArg(it.publication_id)}')" class="mt-1 text-[11px] text-rose-600 hover:underline cursor-pointer">从此变式组解绑</button>
-              </div>
-            `).join('')}
-          </div>
-        </div>
-      `).join('');
-      triggerKaTeX(body);
-    }
-
-    async function mergeDuplicateClusterInEagle(keepId, mergeIds) {
-      try {
-        const res = await fetch(`${API_BASE}/api/library/dedup/merge`, {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json', 'X-QB-Request': '1', 'Referer': window.location.href },
-          body: JSON.stringify({ keep_id: keepId, merge_ids: mergeIds })
-        });
-        const data = await res.json().catch(() => ({}));
-        if (!res.ok) throw new Error(data.error || '合并失败');
-        const removed = new Set((data.merged_ids || mergeIds || []).map(String));
-        for (let i = questionsData.length - 1; i >= 0; i -= 1) {
-          if (removed.has(String(questionsData[i].id))) {
-            questionsData.splice(i, 1);
-          }
-        }
-        removed.forEach(id => {
-          basketQuestionIds.delete(id);
-          selectedQuestionIds.delete(id);
-          eagleVirtualList.invalidateQuestion(id);
-        });
-        await refreshQuestionsInLibraryByIds([keepId]);
-        updateBasketBadges();
-        if (typeof refreshLibraryTrash === 'function') {
-          refreshLibraryTrash().then(() => {
-            if (typeof renderFolderTree === 'function') renderFolderTree();
-          }).catch(() => {});
-        }
-        showToast(`已合并 ${removed.size} 题，多源核验证据与标签已全部归档`, 'success');
-        await loadDedupScanData();
-      } catch (e) {
-        showToast(e?.message || '合并失败', 'error');
-      }
-    }
-
-    async function dismissSimilarityPairInEagle(aId, bId) {
-      try {
-        const res = await fetch(`${API_BASE}/api/library/dedup/dismiss`, {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json', 'X-QB-Request': '1', 'Referer': window.location.href },
-          body: JSON.stringify({ a_id: aId, b_id: bId })
-        });
-        const data = await res.json().catch(() => ({}));
-        if (!res.ok) throw new Error(data.error || '操作失败');
-        showToast('已记为独立题，不再提醒', 'info');
-        await loadDedupScanData();
-      } catch (e) {
-        showToast(e?.message || '操作失败', 'error');
-      }
-    }
-
-    async function bindVariantPairInEagle(ids) {
-      try {
-        const res = await fetch(`${API_BASE}/api/library/variants/bind`, {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json', 'X-QB-Request': '1', 'Referer': window.location.href },
-          body: JSON.stringify({ publication_ids: ids })
-        });
-        const data = await res.json().catch(() => ({}));
-        if (!res.ok) throw new Error(data.error || '绑定失败');
-        await refreshQuestionsInLibraryByIds(data.publication_ids || ids);
-        showToast('已互绑为同源变式题组', 'success');
-        await loadDedupScanData();
-      } catch (e) {
-        showToast(e?.message || '绑定失败', 'error');
-      }
-    }
-
-    async function unbindVariantInEagle(pubId) {
-      const target = questionsData.find(x => String(x.id) === String(pubId));
-      const affectedIds = [
-        String(pubId),
-        ...((target && Array.isArray(target.variantPeers)) ? target.variantPeers.map(p => String(p.id)) : [])
-      ];
-      try {
-        const res = await fetch(`${API_BASE}/api/library/variants/unbind`, {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json', 'X-QB-Request': '1', 'Referer': window.location.href },
-          body: JSON.stringify({ publication_id: pubId })
-        });
-        const data = await res.json().catch(() => ({}));
-        if (!res.ok) throw new Error(data.error || '解绑失败');
-        await refreshQuestionsInLibraryByIds(affectedIds);
-        showToast('已解除该题的变式组绑定', 'info');
-        await loadDedupScanData();
-      } catch (e) {
-        showToast(e?.message || '解绑失败', 'error');
-      }
-    }
-
-    // ================= 阶段 3d：单题右键查找题库最相似题目 =================
-    const similarModalState = {
-      targetId: '',
-      limit: 10,
-      loading: false,
-      data: null
-    };
-
-    function openSimilarQuestionsModal(pubId) {
-      const modal = document.getElementById('similarQuestionsModal');
-      if (!modal || !pubId) return;
-      similarModalState.targetId = String(pubId);
-      const sel = document.getElementById('similarLimitSelect');
-      if (sel) {
-        const parsed = parseInt(sel.value, 10);
-        similarModalState.limit = [10, 20, 30].includes(parsed) ? parsed : 10;
-      }
-      modal.classList.remove('hidden');
-      const body = document.getElementById('similarQuestionsBody');
-      if (body) body.scrollTop = 0;
-      loadSimilarQuestionsData();
-    }
-
-    function closeSimilarQuestionsModal() {
-      document.getElementById('similarQuestionsModal')?.classList.add('hidden');
-    }
-
-    function changeSimilarQuestionsLimit(val) {
-      const parsed = parseInt(val, 10);
-      similarModalState.limit = (parsed >= 1 && parsed <= 40) ? parsed : 10;
-      loadSimilarQuestionsData();
-    }
-
-    function formatSimilarOptionsPreview(options) {
-      if (!options || typeof options !== 'object') return '';
-      const keys = ['A', 'B', 'C', 'D', 'E', 'F', 'G', 'H'].filter(k => options[k]);
-      if (!keys.length) return '';
-      return keys.map(k => `<span class="inline-block mr-3"><strong class="text-slate-600">${escapeHtml(k)}.</strong> ${escapeHtml(String(options[k]))}</span>`).join('');
-    }
-
-    async function loadSimilarQuestionsData() {
-      const targetId = similarModalState.targetId;
-      if (!targetId) return;
-      const targetBox = document.getElementById('similarTargetBox');
-      const body = document.getElementById('similarQuestionsBody');
-      similarModalState.loading = true;
-      const localQ = questionsData.find(x => String(x.id) === targetId);
-      if (targetBox) {
-        if (localQ) {
-          targetBox.innerHTML = `
-            <div class="flex items-center justify-between gap-2 mb-1">
-              <span class="font-bold text-emerald-900">当前基准题 · ${escapeHtml(localQ.shortId || '')}</span>
-              <span class="text-[11px] text-slate-500">${escapeHtml(localQ.origin || '')}</span>
-            </div>
-            <div class="font-serif text-slate-800 leading-relaxed line-clamp-3">${escapeHtml(localQ.rawStem || '')}</div>
-          `;
-          triggerKaTeX(targetBox);
-        } else {
-          targetBox.innerHTML = '<div class="text-slate-400">正在加载当前题目信息……</div>';
-        }
-      }
-      if (body) {
-        body.innerHTML = '<div class="py-12 text-center text-slate-400">正在本机检索最相似题目……</div>';
-      }
-      try {
-        const res = await fetch(
-          `${API_BASE}/api/library/${encodeURIComponent(targetId)}/similar?limit=${similarModalState.limit}`,
-          { cache: 'no-store' }
-        );
-        const data = await res.json().catch(() => ({}));
-        if (!res.ok) throw new Error(data.error || `查找失败 (HTTP ${res.status})`);
-        similarModalState.data = data;
-        renderSimilarQuestionsModal();
-      } catch (e) {
-        if (body) {
-          body.innerHTML = `<div class="py-10 text-center text-rose-600">${escapeHtml(e?.message || '查找失败')}</div>`;
-        }
-      } finally {
-        similarModalState.loading = false;
-      }
-    }
-
-    function renderSimilarQuestionsModal() {
-      const targetBox = document.getElementById('similarTargetBox');
-      const body = document.getElementById('similarQuestionsBody');
-      const data = similarModalState.data;
-      if (!body || !data) return;
-      const target = data.target || {};
-      if (targetBox) {
-        const tTags = (target.tags || []).slice(0, 6).map(t => (
-          `<span class="px-1.5 py-0.5 rounded bg-white text-slate-600 border border-emerald-200/80 text-[10px]">${escapeHtml(t)}</span>`
-        )).join('');
-        const tOpts = formatSimilarOptionsPreview(target.options);
-        targetBox.innerHTML = `
-          <div class="flex flex-wrap items-center justify-between gap-2 mb-1">
-            <div class="flex items-center gap-2 min-w-0">
-              <span class="px-2 py-0.5 rounded bg-emerald-600 text-white font-semibold text-[11px]">当前基准题</span>
-              <span class="font-bold text-slate-900 font-mono truncate">${escapeHtml(target.short_id || '')} · 《${escapeHtml(target.source_filename || '资料')}》${target.number ? ' 第 ' + target.number + ' 题' : ''}</span>
-              <span class="px-1.5 py-0.5 rounded bg-white border border-slate-200 text-slate-600 text-[10px]">${escapeHtml(target.question_type_label || '')}</span>
-            </div>
-            <span class="text-[11px] ${target.has_answer ? 'text-emerald-700' : 'text-slate-400'}">${target.has_answer ? '有解析' : '无解析'}</span>
-          </div>
-          <div class="font-serif text-slate-800 leading-relaxed text-xs line-clamp-3">${escapeHtml(target.stem || (target.is_source_image ? '（原图题 · 暂无文字题干）' : ''))}</div>
-          ${tOpts ? `<div class="text-[11px] text-slate-700 mt-1 line-clamp-2">${tOpts}</div>` : ''}
-          ${tTags ? `<div class="flex flex-wrap gap-1 mt-1.5">${tTags}</div>` : ''}
-        `;
-        triggerKaTeX(targetBox);
-      }
-
-      const noticeHtml = data.notice
-        ? `<div class="p-3 rounded-lg bg-amber-50 border border-amber-200 text-amber-900 text-xs">${escapeHtml(data.notice)}</div>`
-        : '';
-      const items = Array.isArray(data.items) ? data.items : [];
-      if (!items.length) {
-        body.innerHTML = `${noticeHtml}<div class="py-12 text-center text-slate-500">当前题库里暂时没有找到明显相似的其他题目。</div>`;
-        return;
-      }
-
-      const kindBadge = (item) => {
-        const pct = Math.round((item.score || 0) * 100);
-        if (item.kind === 'duplicate') {
-          return `<span class="px-2 py-0.5 rounded bg-amber-100 text-amber-900 font-bold text-[11px]">疑似重复 · ${pct}%</span>`;
-        }
-        if (item.kind === 'variant') {
-          return `<span class="px-2 py-0.5 rounded bg-indigo-50 text-indigo-800 border border-indigo-200 font-semibold text-[11px]">疑似变式 · ${pct}%</span>`;
-        }
-        if (item.kind === 'tag_related') {
-          return `<span class="px-2 py-0.5 rounded bg-teal-50 text-teal-800 border border-teal-200 font-semibold text-[11px]">同标签相关 · ${pct}%</span>`;
-        }
-        return `<span class="px-2 py-0.5 rounded bg-sky-50 text-sky-800 border border-sky-200 font-semibold text-[11px]">相近题目 · ${pct}%</span>`;
-      };
-
-      const targetId = String(target.publication_id || similarModalState.targetId);
-      body.innerHTML = noticeHtml + items.map((item, idx) => {
-        const pid = String(item.publication_id || '');
-        const inBasket = basketQuestionIds.has(pid);
-        const reasonsHtml = (item.reasons || []).map(r => (
-          `<span class="px-1.5 py-0.5 rounded bg-slate-100 text-slate-600 text-[10px]">${escapeHtml(r)}</span>`
-        )).join('');
-        const tagsHtml = (item.tags || []).slice(0, 6).map(t => {
-          const shared = Array.isArray(item.same_tags) && item.same_tags.includes(t);
-          return `<span class="px-1.5 py-0.5 rounded text-[10px] ${shared ? 'bg-emerald-50 text-emerald-700 border border-emerald-200' : 'bg-slate-100 text-slate-600'}">${escapeHtml(t)}</span>`;
-        }).join('');
-        const optsHtml = formatSimilarOptionsPreview(item.options);
-        const statusChips = [
-          item.already_variant_peer ? '<span class="px-1.5 py-0.5 rounded bg-emerald-50 text-emerald-700 border border-emerald-200 text-[10px] font-semibold">✓ 已在同变式组</span>' : '',
-          item.dismissed ? '<span class="px-1.5 py-0.5 rounded bg-slate-100 text-slate-500 text-[10px]">曾标为独立题</span>' : ''
-        ].filter(Boolean).join('');
-
-        return `
-          <div class="p-3.5 rounded-xl border border-slate-200 bg-white shadow-2xs space-y-2">
-            <div class="flex flex-wrap items-center justify-between gap-2">
-              <div class="flex flex-wrap items-center gap-1.5 min-w-0">
-                <span class="text-[11px] font-mono text-slate-400">#${idx + 1}</span>
-                ${kindBadge(item)}
-                <span class="font-bold text-slate-900 font-mono truncate">${escapeHtml(item.short_id || '')} · 《${escapeHtml(item.source_filename || '资料')}》${item.number ? ' 第 ' + item.number + ' 题' : ''}</span>
-                <span class="px-1.5 py-0.5 rounded bg-slate-100 text-slate-600 text-[10px]">${escapeHtml(item.question_type_label || '')}</span>
-                <span class="px-1.5 py-0.5 rounded text-[10px] ${item.has_answer ? 'bg-emerald-50 text-emerald-700' : 'bg-slate-100 text-slate-500'}">${item.has_answer ? '有解析' : '无解析'}</span>
-                ${statusChips}
-              </div>
-              <div class="flex flex-wrap items-center gap-1.5 shrink-0">
-                <button type="button" onclick="mergeSimilarQuestionIntoTarget('${escapeInlineJsArg(targetId)}', '${escapeInlineJsArg(pid)}')" class="px-2.5 py-1 rounded-lg bg-emerald-600 hover:bg-emerald-700 text-white font-semibold cursor-pointer">🔗 合并到当前题</button>
-                ${item.already_variant_peer
-                  ? '<span class="px-2 py-1 rounded-lg bg-indigo-50 text-indigo-700 border border-indigo-200 font-medium">✓ 已互绑变式</span>'
-                  : `<button type="button" onclick="bindVariantFromSimilarModal('${escapeInlineJsArg(targetId)}', '${escapeInlineJsArg(pid)}')" class="px-2.5 py-1 rounded-lg bg-indigo-600 hover:bg-indigo-700 text-white font-semibold cursor-pointer">🔄 互绑变式组</button>`}
-                <button type="button" onclick="toggleBasketFromSimilarModal('${escapeInlineJsArg(pid)}')" class="px-2.5 py-1 rounded-lg border cursor-pointer ${inBasket ? 'bg-emerald-50 border-emerald-300 text-emerald-700 font-semibold' : 'bg-white border-slate-200 text-slate-700 hover:bg-slate-50'}">${inBasket ? '✓ 已在试题篮' : '+ 试题篮'}</button>
-                <button type="button" onclick="locateSimilarQuestionInEagle('${escapeInlineJsArg(pid)}')" class="px-2.5 py-1 rounded-lg border border-slate-200 bg-white hover:bg-slate-100 text-slate-700 cursor-pointer">📍 定位</button>
-              </div>
-            </div>
-            ${reasonsHtml ? `<div class="flex flex-wrap gap-1">${reasonsHtml}</div>` : ''}
-            <div class="font-serif text-slate-800 leading-relaxed text-xs">${escapeHtml(item.stem || '')}</div>
-            ${optsHtml ? `<div class="text-[11px] text-slate-700 leading-relaxed">${optsHtml}</div>` : ''}
-            ${tagsHtml ? `<div class="flex flex-wrap gap-1 pt-0.5">${tagsHtml}</div>` : ''}
-          </div>
-        `;
-      }).join('');
-      triggerKaTeX(body);
-    }
-
-    async function mergeSimilarQuestionIntoTarget(keepId, mergeId) {
-      if (!keepId || !mergeId) return;
-      try {
-        const res = await fetch(`${API_BASE}/api/library/dedup/merge`, {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json', 'X-QB-Request': '1', 'Referer': window.location.href },
-          body: JSON.stringify({ keep_id: keepId, merge_ids: [mergeId] })
-        });
-        const data = await res.json().catch(() => ({}));
-        if (!res.ok) throw new Error(data.error || '合并失败');
-        const removed = new Set((data.merged_ids || [mergeId]).map(String));
-        for (let i = questionsData.length - 1; i >= 0; i -= 1) {
-          if (removed.has(String(questionsData[i].id))) {
-            questionsData.splice(i, 1);
-          }
-        }
-        removed.forEach(id => {
-          basketQuestionIds.delete(id);
-          selectedQuestionIds.delete(id);
-          eagleVirtualList.invalidateQuestion(id);
-        });
-        await refreshQuestionsInLibraryByIds([keepId]);
-        updateBasketBadges();
-        if (typeof refreshLibraryTrash === 'function') {
-          refreshLibraryTrash().then(() => {
-            if (typeof renderFolderTree === 'function') renderFolderTree();
-          }).catch(() => {});
-        }
-        showToast('已合并为 1 题，原卷证据与标签已保留', 'success');
-        await loadSimilarQuestionsData();
-      } catch (e) {
-        showToast(e?.message || '合并失败', 'error');
-      }
-    }
-
-    async function bindVariantFromSimilarModal(targetId, peerId) {
-      if (!targetId || !peerId) return;
-      try {
-        const res = await fetch(`${API_BASE}/api/library/variants/bind`, {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json', 'X-QB-Request': '1', 'Referer': window.location.href },
-          body: JSON.stringify({ publication_ids: [targetId, peerId] })
-        });
-        const data = await res.json().catch(() => ({}));
-        if (!res.ok) throw new Error(data.error || '绑定失败');
-        await refreshQuestionsInLibraryByIds(data.publication_ids || [targetId, peerId]);
-        showToast('已互绑为同源变式题组', 'success');
-        await loadSimilarQuestionsData();
-      } catch (e) {
-        showToast(e?.message || '绑定失败', 'error');
-      }
-    }
-
-    function toggleBasketFromSimilarModal(pubId) {
-      if (!pubId) return;
-      toggleBasketItem(String(pubId));
-      renderSimilarQuestionsModal();
-    }
-
-    async function locateSimilarQuestionInEagle(pubId) {
-      const targetId = String(pubId || '');
-      if (!targetId) return;
-      closeSimilarQuestionsModal();
-      if (!questionsData.some(item => String(item.id) === targetId)) {
-        try {
-          const res = await fetch(`${API_BASE}/api/library?ids=${encodeURIComponent(targetId)}&slim=1`, {
-            headers: { 'X-QB-Request': '1', 'Referer': window.location.href },
-            cache: 'no-store'
-          });
-          if (res.ok) {
-            const data = await res.json();
-            const raw = (data.items && data.items[0]) || null;
-            if (raw) {
-              questionsData.push(convertLibraryListItem(raw, questionsData.length));
-              if (typeof applyFilters === 'function') applyFilters();
-            }
-          }
-        } catch (e) {}
-      }
-      locateQuestionById(targetId);
-    }
 
     // 从 OneNote 回跳时，等卷子补载完再把题目对齐一次。用户自己滚动后就不再改位置。
     let pendingLocateQuestionId = '';
@@ -11555,8 +9922,394 @@
     const folderTreeState = {
       expanded: readExpandedFolderNodes(),
       activeId: 'all',
+      selectedIds: new Set(),
+      selectionAnchorId: '',
       search: ''
     };
+
+    function isFolderNodeMultiSelectable(node) {
+      return Boolean(node && (node.type === 'userfolder' || node.type === 'paper' || node.type === 'book' || node.type === 'custom'));
+    }
+
+    function getSelectedFolderNodeIds() {
+      const selected = folderTreeState && folderTreeState.selectedIds ? folderTreeState.selectedIds : null;
+      if (!selected || !selected.size) return [];
+      const ordered = [];
+      const seen = new Set();
+      if (typeof listEnterableFolderRowIds === 'function') {
+        listEnterableFolderRowIds().forEach(id => {
+          if (selected.has(id) && !seen.has(id) && isFolderNodeMultiSelectable(folderNodeRegistry.get(id))) {
+            seen.add(id);
+            ordered.push(id);
+          }
+        });
+      }
+      selected.forEach(id => {
+        if (!seen.has(id) && isFolderNodeMultiSelectable(folderNodeRegistry.get(id))) {
+          seen.add(id);
+          ordered.push(id);
+        }
+      });
+      return ordered;
+    }
+
+    function syncFolderTreeMultiSelectVisuals() {
+      if (typeof document === 'undefined' || !document.getElementById) return;
+      const selected = folderTreeState && folderTreeState.selectedIds ? folderTreeState.selectedIds : new Set();
+      const container = document.getElementById('folderTreeContainer');
+      if (container && typeof container.querySelectorAll === 'function') {
+        container.querySelectorAll('[data-folder-enterable="1"]').forEach(el => {
+          const nid = el.id && el.id.startsWith('ftree-') ? el.id.slice(6) : '';
+          if (el.classList) el.classList.toggle('ftree-selected', Boolean(nid && selected.has(nid)));
+        });
+      }
+      const bar = document.getElementById('folderMultiSelectBar');
+      const countEl = document.getElementById('folderMultiSelectCount');
+      const count = getSelectedFolderNodeIds().length;
+      if (bar) bar.classList.toggle('hidden', count < 2);
+      if (countEl) countEl.textContent = `已选 ${count} 项`;
+    }
+
+    function clearFolderMultiSelection({ rerender = false } = {}) {
+      if (folderTreeState && folderTreeState.selectedIds) {
+        if (!folderTreeState.selectedIds.size && !folderTreeState.selectionAnchorId) {
+          syncFolderTreeMultiSelectVisuals();
+          return;
+        }
+        folderTreeState.selectedIds.clear();
+        folderTreeState.selectionAnchorId = '';
+      }
+      if (rerender && typeof renderFolderTree === 'function') {
+        renderFolderTree();
+      } else {
+        syncFolderTreeMultiSelectVisuals();
+      }
+    }
+
+    function handleFolderTreeMultiSelectClick(e, nodeId) {
+      const node = folderNodeRegistry.get(nodeId);
+      if (!isFolderNodeMultiSelectable(node)) return false;
+      if (e && typeof e.preventDefault === 'function') e.preventDefault();
+      if (typeof armFolderKeyboardIfTreeEvent === 'function') armFolderKeyboardIfTreeEvent(e);
+      if (!folderTreeState.selectedIds) folderTreeState.selectedIds = new Set();
+      const isShift = Boolean(e && e.shiftKey);
+      const isCtrl = Boolean(e && (e.ctrlKey || e.metaKey));
+      if (isShift) {
+        const visible = typeof listEnterableFolderRowIds === 'function'
+          ? listEnterableFolderRowIds().filter(id => isFolderNodeMultiSelectable(folderNodeRegistry.get(id)))
+          : [];
+        let anchorId = folderTreeState.selectionAnchorId;
+        if (!anchorId || (visible.length && !visible.includes(anchorId))) {
+          const activeNode = folderNodeRegistry.get(folderTreeState.activeId);
+          anchorId = (isFolderNodeMultiSelectable(activeNode) && (!visible.length || visible.includes(folderTreeState.activeId)))
+            ? folderTreeState.activeId
+            : nodeId;
+        }
+        if (!isCtrl) folderTreeState.selectedIds.clear();
+        const aIdx = visible.indexOf(anchorId);
+        const bIdx = visible.indexOf(nodeId);
+        if (aIdx >= 0 && bIdx >= 0) {
+          const start = Math.min(aIdx, bIdx);
+          const end = Math.max(aIdx, bIdx);
+          for (let i = start; i <= end; i += 1) {
+            folderTreeState.selectedIds.add(visible[i]);
+          }
+        } else {
+          folderTreeState.selectedIds.add(nodeId);
+        }
+        if (!folderTreeState.selectionAnchorId) folderTreeState.selectionAnchorId = anchorId;
+      } else if (isCtrl) {
+        if (folderTreeState.selectedIds.size === 0) {
+          const activeNode = folderNodeRegistry.get(folderTreeState.activeId);
+          if (folderTreeState.activeId && folderTreeState.activeId !== nodeId && isFolderNodeMultiSelectable(activeNode)) {
+            folderTreeState.selectedIds.add(folderTreeState.activeId);
+          }
+        }
+        if (folderTreeState.selectedIds.has(nodeId)) {
+          folderTreeState.selectedIds.delete(nodeId);
+        } else {
+          folderTreeState.selectedIds.add(nodeId);
+        }
+        folderTreeState.selectionAnchorId = nodeId;
+      }
+      if (typeof focusFolderKeyboardRow === 'function') focusFolderKeyboardRow(nodeId);
+      syncFolderTreeMultiSelectVisuals();
+      return true;
+    }
+
+    async function addFolderNodesToBasket(rawNodeIds) {
+      const idsList = Array.isArray(rawNodeIds) ? rawNodeIds : [rawNodeIds];
+      const uniqueNodeIds = Array.from(new Set(idsList.map(String).filter(Boolean)));
+      if (!uniqueNodeIds.length) return 0;
+      const collected = [];
+      const seenQ = new Set();
+      for (const nid of uniqueNodeIds) {
+        const node = typeof resolveFolderTreeNode === 'function' ? resolveFolderTreeNode(nid) : folderNodeRegistry.get(nid);
+        if (!node || node.type === 'hint' || node.type === 'trash' || node.type === 'section' || node.type === 'action') continue;
+        if ((node.type === 'bookchapter' || node.type === 'booksection') && typeof assignTextbookChapters === 'function') {
+          assignTextbookChapters();
+        }
+        const spec = typeof buildFolderNodeFilterSpec === 'function' ? buildFolderNodeFilterSpec(node) : null;
+        if (!spec) continue;
+        if (typeof ensureFolderNodeQuestionsLoaded === 'function') {
+          const loadedOk = await ensureFolderNodeQuestionsLoaded(node, spec);
+          if (!loadedOk) return 0;
+        }
+        if ((node.type === 'bookchapter' || node.type === 'booksection') && typeof assignTextbookChapters === 'function') {
+          assignTextbookChapters();
+        }
+        const qs = typeof resolveFolderNodeQuestions === 'function' ? resolveFolderNodeQuestions(node, spec) : [];
+        for (const q of qs) {
+          const qid = q && q.id ? String(q.id) : '';
+          if (qid && !seenQ.has(qid)) {
+            seenQ.add(qid);
+            collected.push(qid);
+          }
+        }
+      }
+      if (!collected.length) {
+        showToast('所选文件夹内暂无已入库题目', 'info');
+        return 0;
+      }
+      let added = 0;
+      for (const qid of collected) {
+        if (!basketQuestionIds.has(qid)) {
+          basketQuestionIds.add(qid);
+          added += 1;
+        }
+      }
+      try { localStorage.setItem('qb-basket', JSON.stringify([...basketQuestionIds])); } catch (_) {}
+      if (typeof updateBasketBadges === 'function') updateBasketBadges();
+      if (typeof applyFilters === 'function') applyFilters({ preserveQuestionPosition: true });
+      showToast(
+        added > 0
+          ? `已加入试题篮：新增 ${added} 道（共 ${collected.length} 道）`
+          : `所选 ${collected.length} 道题目已在试题篮中`,
+        added > 0 ? 'success' : 'info'
+      );
+      return added;
+    }
+
+    function moveMultipleUnifiedFolderNodes(sourceNodeIds, targetParentRaw) {
+      const uniqueNodes = Array.from(new Set((sourceNodeIds || []).map(String).filter(Boolean)));
+      if (!uniqueNodes.length) return false;
+      const list = readUserFolders();
+      const placements = typeof readDocPlacements === 'function' ? readDocPlacements() : {};
+      const docs = typeof papersData !== 'undefined' ? papersData : [];
+      const ufById = new Map(list.map(x => [String(x.id), x]));
+
+      const rawUfIds = [];
+      const rawDocNodes = [];
+      uniqueNodes.forEach(nid => {
+        if (nid.startsWith('userfolder:')) rawUfIds.push(nid.slice('userfolder:'.length));
+        else if (nid.startsWith('paper:') || nid.startsWith('book:')) rawDocNodes.push(nid);
+      });
+
+      const ufRoots = typeof dedupeAncestorRoots === 'function'
+        ? dedupeAncestorRoots(list, rawUfIds)
+        : rawUfIds.map(id => ufById.get(id)).filter(Boolean);
+      const movedUfSubtree = new Set();
+      ufRoots.forEach(r => collectFolderSubtreeIds(list, r.id).forEach(id => movedUfSubtree.add(id)));
+      const movedDocSet = new Set(rawDocNodes);
+
+      const docNodesToMove = rawDocNodes.filter(docNodeId => {
+        const docId = docNodeId.slice(docNodeId.indexOf(':') + 1);
+        const doc = docs.find(p => String(p.id) === docId);
+        if (!doc) return false;
+        const mtype = doc.materialType || 'exam';
+        const effParent = typeof getEffectiveDocParentId === 'function'
+          ? getEffectiveDocParentId(docId, mtype, list, placements)
+          : (mtype === 'book' ? 'group:books' : 'group:papers');
+        if (movedUfSubtree.has(effParent) || movedDocSet.has(effParent)) return false;
+        return true;
+      });
+
+      if (!ufRoots.length && !docNodesToMove.length) return false;
+
+      const rawTarget = (targetParentRaw === undefined || targetParentRaw === null) ? '' : String(targetParentRaw).trim();
+      let checkParent = null;
+      let ufTarget = null;
+      let docStoredTarget = null;
+      if (!rawTarget || rawTarget === '__root__' || rawTarget === 'root' || rawTarget === 'section:folders') {
+        ufTarget = null;
+        docStoredTarget = 'section:folders';
+        checkParent = 'section:folders';
+      } else if (rawTarget === '__default__' || rawTarget === 'default') {
+        ufTarget = null;
+        docStoredTarget = null;
+        checkParent = null;
+      } else if (rawTarget === 'group:papers' || rawTarget === 'group:books') {
+        ufTarget = rawTarget;
+        docStoredTarget = rawTarget;
+        checkParent = rawTarget;
+      } else if (rawTarget.startsWith('paper:') || rawTarget.startsWith('book:')) {
+        ufTarget = rawTarget;
+        docStoredTarget = rawTarget;
+        checkParent = rawTarget;
+      } else {
+        const cleanUf = rawTarget.startsWith('userfolder:') ? rawTarget.slice('userfolder:'.length) : rawTarget;
+        if (!ufById.has(cleanUf)) return false;
+        ufTarget = cleanUf;
+        docStoredTarget = cleanUf;
+        checkParent = cleanUf;
+      }
+
+      if (ufTarget && !isValidUserFolderParent(list, ufTarget)) return false;
+      for (const item of ufRoots) {
+        if (ufTarget && !isSystemFolderParentId(ufTarget) && isFolderDescendantOrSelf(list, item.id, ufTarget)) {
+          showToast('不能将文件夹移动到自身或其子文件夹下', 'warning');
+          return false;
+        }
+        if (!canPlaceFolderUnderParent(list, item.id, ufTarget, false)) {
+          showToast(`移动后文件夹总层级将超过 ${MAX_FOLDER_DEPTH} 层上限`, 'warning');
+          return false;
+        }
+      }
+      for (const docNodeId of docNodesToMove) {
+        const docId = docNodeId.slice(docNodeId.indexOf(':') + 1);
+        const doc = docs.find(p => String(p.id) === docId);
+        const defaultGroup = (doc && doc.materialType === 'book') ? 'group:books' : 'group:papers';
+        const effectiveCheck = rawTarget === '__default__' ? defaultGroup : checkParent;
+        if (docStoredTarget && docStoredTarget !== 'section:folders' && isFolderDescendantOrSelf(list, docNodeId, docStoredTarget)) {
+          showToast('不能将资料移动到自身或其子文件夹下', 'warning');
+          return false;
+        }
+        if (!canPlaceFolderUnderParent(list, docNodeId, effectiveCheck, false)) {
+          showToast(`移动后文件夹总层级将超过 ${MAX_FOLDER_DEPTH} 层上限`, 'warning');
+          return false;
+        }
+      }
+
+      const totalMoved = ufRoots.length + docNodesToMove.length;
+      const undoToken = beginFolderUndo(`批量移动 ${totalMoved} 项`);
+      let ufChanged = false;
+      ufRoots.forEach(item => {
+        if ((item.parentId || null) === ufTarget) return;
+        item.parentId = ufTarget;
+        item.sortOrder = nextSiblingSortOrder(list, ufTarget, item.id);
+        ufChanged = true;
+      });
+      let docChanged = false;
+      docNodesToMove.forEach(docNodeId => {
+        const docId = docNodeId.slice(docNodeId.indexOf(':') + 1);
+        const doc = docs.find(p => String(p.id) === docId);
+        const defaultGroup = (doc && doc.materialType === 'book') ? 'group:books' : 'group:papers';
+        const resolvedParent = rawTarget === '__default__'
+          ? null
+          : (docStoredTarget === defaultGroup ? null : docStoredTarget);
+        const curParent = (placements[docId] && placements[docId].parentId) || null;
+        if (curParent === resolvedParent) return;
+        if (resolvedParent === null) {
+          delete placements[docId];
+        } else {
+          const checkKey = resolvedParent;
+          placements[docId] = {
+            parentId: resolvedParent,
+            sortOrder: nextUnifiedSiblingSortOrder(checkKey, docNodeId, list, placements)
+          };
+        }
+        docChanged = true;
+      });
+      if (!ufChanged && !docChanged) return false;
+
+      if (ufChanged) writeUserFolders(list);
+      if (docChanged && typeof writeDocPlacements === 'function') writeDocPlacements(placements);
+      commitFolderUndo(undoToken, true);
+      folderTreeState.expanded.add('section:folders');
+      if (checkParent && checkParent !== 'section:folders') {
+        if (isSystemFolderParentId(checkParent)) {
+          folderTreeState.expanded.add(checkParent);
+          if (checkParent.startsWith('paper:')) folderTreeState.expanded.add('group:papers');
+          if (checkParent.startsWith('book:')) folderTreeState.expanded.add('group:books');
+        } else {
+          folderTreeState.expanded.add('userfolder:' + checkParent);
+        }
+      }
+      writeExpandedFolderNodes();
+      clearFolderMultiSelection({ rerender: false });
+      renderFolderTree();
+      if (typeof renderRightInspector === 'function') renderRightInspector();
+      showToast(`已移动 ${totalMoved} 项（Ctrl+Z 撤销）`, 'success');
+      return true;
+    }
+
+    function moveMultipleCustomSmartFolders(sourceIds, targetParentRaw) {
+      const rawIds = Array.from(new Set((sourceIds || []).map(id => {
+        const s = String(id || '').trim();
+        return s.startsWith('custom:') ? s.slice('custom:'.length) : s;
+      }).filter(Boolean)));
+      const list = readCustomSmartFolders();
+      const roots = typeof dedupeAncestorRoots === 'function'
+        ? dedupeAncestorRoots(list, rawIds)
+        : rawIds.map(id => list.find(x => x.id === id)).filter(Boolean);
+      if (!roots.length) return false;
+      const targetParent = targetParentRaw ? String(targetParentRaw).trim() : null;
+      if (targetParent && !list.some(x => x.id === targetParent)) return false;
+      for (const item of roots) {
+        if (targetParent && isFolderDescendantOrSelf(list, item.id, targetParent)) {
+          showToast('不能将智能文件夹移动到自身或其子文件夹下', 'warning');
+          return false;
+        }
+        if (!canPlaceFolderUnderParent(list, item.id, targetParent, true)) {
+          showToast(`移动后智能文件夹总层级将超过 ${MAX_FOLDER_DEPTH} 层上限`, 'warning');
+          return false;
+        }
+      }
+      const undoToken = beginFolderUndo(`批量移动 ${roots.length} 个智能文件夹`);
+      let changed = false;
+      roots.forEach(item => {
+        if ((item.parentId || null) === targetParent) return;
+        item.parentId = targetParent;
+        item.sortOrder = nextSiblingSortOrder(list, targetParent, item.id);
+        changed = true;
+      });
+      if (!changed) return false;
+      writeCustomSmartFolders(list);
+      commitFolderUndo(undoToken, true);
+      folderTreeState.expanded.add('section:custom');
+      if (targetParent) folderTreeState.expanded.add('custom:' + targetParent);
+      writeExpandedFolderNodes();
+      clearFolderMultiSelection({ rerender: false });
+      renderFolderTree();
+      showToast(`已移动 ${roots.length} 个智能文件夹（Ctrl+Z 撤销）`, 'success');
+      return true;
+    }
+
+    function openFolderPickerForMultiMove(rawNodeIds) {
+      hideEagleContextMenu();
+      const uniqueNodes = Array.from(new Set((rawNodeIds || []).map(String).filter(Boolean)))
+        .filter(id => isFolderNodeMultiSelectable(folderNodeRegistry.get(id)));
+      if (!uniqueNodes.length) return;
+      if (uniqueNodes.length === 1) {
+        const nid = uniqueNodes[0];
+        if (nid.startsWith('custom:')) openFolderPickerForMove('custom', nid.slice('custom:'.length));
+        else if (nid.startsWith('userfolder:')) openFolderPickerForMove('user', nid.slice('userfolder:'.length));
+        else openFolderPickerForMove('doc', nid);
+        return;
+      }
+      const allCustom = uniqueNodes.every(id => id.startsWith('custom:'));
+      const anyCustom = uniqueNodes.some(id => id.startsWith('custom:'));
+      if (anyCustom && !allCustom) {
+        showToast('智能文件夹与普通文件夹请分开移动', 'info');
+        return;
+      }
+      const mode = allCustom ? 'move_multi_custom' : 'move_multi_unified';
+      const sourceIds = allCustom ? uniqueNodes.map(id => id.slice('custom:'.length)) : uniqueNodes;
+      folderPickerState = { mode, questionIds: [], sourceId: sourceIds[0], sourceIds };
+      folderPickerSearch = '';
+      const searchEl = document.getElementById('folderPickerSearchInput');
+      if (searchEl) searchEl.value = '';
+      const list = allCustom ? readCustomSmartFolders() : readUserFolders();
+      initFolderPickerExpandedState(mode, list, allCustom, [], []);
+      const titleEl = document.getElementById('folderPickerTitle');
+      const subEl = document.getElementById('folderPickerSubtitle');
+      const newBtn = document.getElementById('folderPickerNewBtn');
+      if (titleEl) titleEl.innerText = allCustom ? '📦 批量移动智能文件夹' : '📦 批量移动文件夹';
+      if (subEl) subEl.innerText = `将所选 ${sourceIds.length} 项移动到：`;
+      if (newBtn) newBtn.classList.add('hidden');
+      renderFolderPickerTreeList();
+      document.getElementById('folderPickerModal')?.classList.remove('hidden');
+    }
     const folderNodeRegistry = new Map();
     const folderParentRegistry = new Map();
     const USER_FOLDERS_STORAGE_KEY = 'eagle_user_folders_v1';
@@ -12173,7 +10926,8 @@
         const delta = (Array.isArray(ov.added) ? ov.added.length : 0) - (Array.isArray(ov.removed) ? ov.removed.length : 0);
         const adjustedPublished = Math.max(0, Number(p.published || 0) + delta);
         const count = Math.max(adjustedPublished, docSet.size);
-        const createdAtMs = folderCreatedAtMs(p);
+        const latestPubMs = p && p.latestPublishedAt ? Date.parse(p.latestPublishedAt) : 0;
+        const createdAtMs = Math.max(folderCreatedAtMs(p), Number.isFinite(latestPubMs) ? latestPubMs : 0);
         const placement = placements[String(p.id)];
         const sortRaw = placement ? Number(placement.sortOrder) : NaN;
         nodes.push({
@@ -14077,7 +12831,8 @@
         if (!qs.length && !docSet.size && !(customTree && (attached.length || childDocs.length))) return;
 
         const title = parseTextbookTitle(p.name || p.filename);
-        const docCreatedMs = folderCreatedAtMs(p);
+        const latestPubMs = p && p.latestPublishedAt ? Date.parse(p.latestPublishedAt) : 0;
+        const docCreatedMs = Math.max(folderCreatedAtMs(p), Number.isFinite(latestPubMs) ? latestPubMs : 0);
         const chapNodes = [];
 
         if (!customTree) {
@@ -14755,12 +13510,13 @@
         ? '<span class="ftree-node-icon shrink-0' + nodeIconTone + '" aria-hidden="true">' + treeSvgMap[nodeIconStr] + '</span>'
         : (nodeIconStr ? '<span class="ftree-node-icon shrink-0' + nodeIconTone + '" aria-hidden="true">' + nodeIconStr + '</span>' : '');
 
+      const isSelected = Boolean(folderTreeState.selectedIds && folderTreeState.selectedIds.has(node.id));
       return '<div id="ftree-' + escapeHtml(node.id) + '" tabindex="-1" data-folder-enterable="1" class="flex items-center justify-between rounded-md px-1.5 py-1 transition-colors ' +
-        activeCls +
+        activeCls + (isSelected ? ' ftree-selected' : '') +
         '"' +
         dragAttr + dropAttr + timeTip +
         ' oncontextmenu="handleFolderTreeContextMenu(event, \'' + safeNodeId + '\')">' +
-        '<div class="flex items-center gap-1 min-w-0 cursor-pointer flex-1" onclick="applyFolderNode(\'' + safeNodeId + '\', true)"' +
+        '<div class="flex items-center gap-1 min-w-0 cursor-pointer flex-1" onclick="applyFolderNode(\'' + safeNodeId + '\', true, event)"' +
         (hasKids
           ? ' ondblclick="event.stopPropagation(); toggleFolderByDoubleClick(\'' + safeNodeId + '\')"'
           : '') +
@@ -14783,6 +13539,7 @@
       const html = roots.map(r => renderFolderTreeNode(r, 0, null)).filter(Boolean).join('');
       container.innerHTML = html || '<div class="py-2 text-center text-[11px] text-slate-400">没有匹配的文件夹</div>';
       if (typeof paintFolderKeyboardCursor === 'function') paintFolderKeyboardCursor();
+      if (typeof syncFolderTreeMultiSelectVisuals === 'function') syncFolderTreeMultiSelectVisuals();
       const sel = document.getElementById('treeSortSelect');
       if (sel && sel.value !== currentPaperSort) sel.value = currentPaperSort;
       updateEagleAppMainMenuCounts();
@@ -15246,11 +14003,12 @@
           const hasKids = kids.length > 0;
           const expandKey = 'uf:' + item.id;
           const isExpanded = Boolean(kw) || folderPickerExpanded.has(expandKey);
+          const movedIdsList = Array.isArray(movedId) ? movedId : (movedId ? [movedId] : []);
           const isSelfOrChild = Boolean(
             (excluded && excluded.has(item.id)) ||
-            (movedId && !isCustom && typeof isFolderDescendantOrSelf === 'function' && isFolderDescendantOrSelf(list, movedId, item.id))
+            (!isCustom && typeof isFolderDescendantOrSelf === 'function' && movedIdsList.some(mid => isFolderDescendantOrSelf(list, mid, item.id)))
           );
-          const exceedsDepth = !!(movedId && !isSelfOrChild && !canPlaceFolderUnderParent(list, movedId, item.id, isCustom));
+          const exceedsDepth = movedIdsList.some(mid => !isSelfOrChild && !canPlaceFolderUnderParent(list, mid, item.id, isCustom));
           const pad = 8 + depth * 18;
           const icon = isCustom ? '🔖' : ((hasKids && isExpanded) ? '📂' : '📁');
           const count = isCustom
@@ -15279,17 +14037,31 @@
       if (!container || !folderPickerState) return;
       folderPickerNodeMeta.clear();
       const mode = folderPickerState.mode;
-      const isCustom = mode === 'move_custom';
+      const isCustom = mode === 'move_custom' || mode === 'move_multi_custom';
       const isMoveDoc = mode === 'move_doc';
-      const isMove = (mode === 'move_user' || mode === 'move_custom' || isMoveDoc);
-      const movedId = isMove ? folderPickerState.sourceId : '';
+      const isMultiUnified = mode === 'move_multi_unified';
+      const isMove = (mode === 'move_user' || mode === 'move_custom' || isMoveDoc || isMultiUnified || mode === 'move_multi_custom');
+      const rawMovedIds = (mode === 'move_multi_unified' || mode === 'move_multi_custom')
+        ? (folderPickerState.sourceIds || [])
+        : (isMove && folderPickerState.sourceId ? [folderPickerState.sourceId] : []);
+      const movedIdsForCheck = rawMovedIds.map(id => (id.startsWith('userfolder:') ? id.slice('userfolder:'.length) : id));
+      const movedId = isMultiUnified || mode === 'move_multi_custom' ? movedIdsForCheck : (movedIdsForCheck[0] || '');
       const pickerPreload = (!isCustom && typeof buildFolderTreePreloadContext === 'function')
         ? buildFolderTreePreloadContext({ chaptersAssigned: false })
         : null;
       const list = isCustom
         ? readCustomSmartFolders()
         : ((pickerPreload && pickerPreload.foldersList) || readUserFolders());
-      const excluded = (mode === 'move_user' || mode === 'move_custom') ? collectFolderSubtreeIds(list, movedId) : null;
+      let excluded = null;
+      if (mode === 'move_user' || mode === 'move_custom' || mode === 'move_multi_custom' || isMultiUnified) {
+        excluded = new Set();
+        movedIdsForCheck.forEach(mid => {
+          if (!mid.startsWith('paper:') && !mid.startsWith('book:')) {
+            collectFolderSubtreeIds(list, mid).forEach(id => excluded.add(id));
+          }
+        });
+        if (!excluded.size) excluded = null;
+      }
       const kw = folderPickerSearch;
 
       let html = '';
@@ -15297,6 +14069,11 @@
         const isBookMoved = String(movedId).startsWith('book:');
         html += `<button type="button" onclick="selectFolderFromPicker('section:folders')" class="w-full text-left px-3 py-2 rounded-md border border-dashed border-slate-300 text-xs text-slate-700 hover:bg-emerald-50 hover:border-emerald-400 cursor-pointer mb-1">🏠 放到文件夹顶层（根目录）</button>`;
         html += `<button type="button" onclick="selectFolderFromPicker('__default__')" class="w-full text-left px-3 py-2 rounded-md border border-dashed border-slate-300 text-xs text-slate-700 hover:bg-emerald-50 hover:border-emerald-400 cursor-pointer mb-1">↩️ 恢复默认分组（${isBookMoved ? '教材版本' : '试卷'}）</button>`;
+      } else if (isMultiUnified && !kw) {
+        html += `<button type="button" onclick="selectFolderFromPicker('section:folders')" class="w-full text-left px-3 py-2 rounded-md border border-dashed border-slate-300 text-xs text-slate-700 hover:bg-emerald-50 hover:border-emerald-400 cursor-pointer mb-1">🏠 放到文件夹顶层（根目录）</button>`;
+        if (rawMovedIds.some(id => id.startsWith('paper:') || id.startsWith('book:'))) {
+          html += `<button type="button" onclick="selectFolderFromPicker('__default__')" class="w-full text-left px-3 py-2 rounded-md border border-dashed border-slate-300 text-xs text-slate-700 hover:bg-emerald-50 hover:border-emerald-400 cursor-pointer mb-1">↩️ 恢复各自默认分组（试卷 / 教材版本）</button>`;
+        }
       } else if (isMove && !kw) {
         html += `<button type="button" onclick="selectFolderFromPicker('')" class="w-full text-left px-3 py-2 rounded-md border border-dashed border-slate-300 text-xs text-slate-700 hover:bg-emerald-50 hover:border-emerald-400 cursor-pointer mb-1">🏠 设为根目录（顶层，无父文件夹）</button>`;
       }
@@ -15392,9 +14169,9 @@
           const delta = (Array.isArray(ov.added) ? ov.added.length : 0) - (Array.isArray(ov.removed) ? ov.removed.length : 0);
           const docCount = Math.max(Math.max(0, Number(doc.published || 0) + delta), docSet.size);
           const isSelfOrChildDoc = Boolean(
-            isMoveDoc && typeof isFolderDescendantOrSelf === 'function' && isFolderDescendantOrSelf(list, movedId, targetKey)
+            isMove && typeof isFolderDescendantOrSelf === 'function' && movedIdsForCheck.some(mid => (mid.startsWith('paper:') || mid.startsWith('book:')) && isFolderDescendantOrSelf(list, mid, targetKey))
           );
-          const docAllowed = !isMove || (!isSelfOrChildDoc && canPlaceFolderUnderParent(list, movedId, targetKey, false));
+          const docAllowed = !isMove || (!isSelfOrChildDoc && movedIdsForCheck.every(mid => canPlaceFolderUnderParent(list, mid, targetKey, false)));
           const hasInnerFolders = Boolean(childUserHtml || chapNodes.length);
           const isDocExpanded = Boolean(kw) || folderPickerExpanded.has(targetKey);
           const docArrow = hasInnerFolders
@@ -15417,7 +14194,7 @@
         if (!docsHtml && !groupSubfoldersHtml) return '';
         let section = '';
         if (isMove) {
-          const groupAllowed = canPlaceFolderUnderParent(list, movedId, groupId, false);
+          const groupAllowed = movedIdsForCheck.every(mid => canPlaceFolderUnderParent(list, mid, groupId, false));
           section = groupAllowed
             ? `<button type="button" onclick="selectFolderFromPicker('${groupId}')" class="w-full flex items-center justify-between px-2.5 py-1.5 rounded-md text-xs text-slate-700 hover:bg-emerald-50 hover:text-emerald-900 cursor-pointer"><span class="truncate">📁 ${escapeHtml(groupLabel)}</span><span class="font-mono text-[11px] text-slate-400">${docs.length}</span></button>`
             : `<div class="w-full flex items-center justify-between px-2.5 py-1.5 rounded-md text-xs text-slate-300 cursor-not-allowed select-none"><span class="truncate">📁 ${escapeHtml(groupLabel)}（超过${MAX_FOLDER_DEPTH}层上限）</span><span class="font-mono text-[11px]">${docs.length}</span></div>`;
@@ -15453,6 +14230,10 @@
         moveCustomSmartFolder(st.sourceId, targetId || null);
       } else if (st.mode === 'move_doc') {
         if (typeof moveDocFolder === 'function') moveDocFolder(st.sourceId, targetId || '__default__');
+      } else if (st.mode === 'move_multi_unified') {
+        if (typeof moveMultipleUnifiedFolderNodes === 'function') moveMultipleUnifiedFolderNodes(st.sourceIds, targetId || null);
+      } else if (st.mode === 'move_multi_custom') {
+        if (typeof moveMultipleCustomSmartFolders === 'function') moveMultipleCustomSmartFolders(st.sourceIds, targetId || null);
       }
       closeFolderPickerModal();
     }
@@ -15635,6 +14416,26 @@
         if (typeof e.preventDefault === 'function') e.preventDefault();
         return true;
       }
+      const hasFolderMulti = Boolean(folderTreeState && folderTreeState.selectedIds && folderTreeState.selectedIds.size >= 2);
+      if (e.key === 'Delete' && !e.ctrlKey && !e.altKey && !e.metaKey && !e.shiftKey
+        && (folderKeyboardArmed || folderTreeHasKeyboardFocus() || hasFolderMulti)) {
+        if (typeof e.preventDefault === 'function') e.preventDefault();
+        const selected = (folderTreeState && folderTreeState.selectedIds && folderTreeState.selectedIds.size > 0)
+          ? (typeof getSelectedFolderNodeIds === 'function' ? getSelectedFolderNodeIds() : Array.from(folderTreeState.selectedIds))
+          : [];
+        const focusedRow = document.activeElement?.closest?.('[data-folder-enterable="1"]');
+        const focusedId = focusedRow?.id?.startsWith('ftree-') ? focusedRow.id.slice(6) : '';
+        const fallbackId = focusedId || folderKeyboardCursorId || (folderTreeState && folderTreeState.activeId);
+        const candidates = selected.length ? selected : (fallbackId ? [fallbackId] : []);
+        const targets = candidates.filter(id => {
+          const n = folderNodeRegistry.get(id);
+          return n && (n.type === 'userfolder' || n.type === 'paper' || n.type === 'book' || n.type === 'custom');
+        });
+        if (targets.length && typeof confirmDeleteFolderNodes === 'function') {
+          confirmDeleteFolderNodes(targets);
+        }
+        return true;
+      }
       if (!e.ctrlKey && (folderKeyboardArmed || folderTreeHasKeyboardFocus())) {
         if (e.key === 'ArrowDown' || e.key === 'ArrowUp') {
           if (typeof e.preventDefault === 'function') e.preventDefault();
@@ -15686,6 +14487,7 @@
         }
       });
       if (typeof paintFolderKeyboardCursor === 'function') paintFolderKeyboardCursor();
+      if (typeof syncFolderTreeMultiSelectVisuals === 'function') syncFolderTreeMultiSelectVisuals();
       return true;
     }
 
@@ -15703,7 +14505,14 @@
       }
     }
 
-    function applyFolderNode(nodeId, preserveExpansion = false) {
+    function applyFolderNode(nodeId, preserveExpansion = false, triggerEvent = null) {
+      const clickEvt = triggerEvent || (typeof window !== 'undefined' ? window.event : null);
+      if (clickEvt && (clickEvt.ctrlKey || clickEvt.metaKey || clickEvt.shiftKey) && typeof handleFolderTreeMultiSelectClick === 'function') {
+        if (handleFolderTreeMultiSelectClick(clickEvt, nodeId)) return;
+      }
+      if (folderTreeState && folderTreeState.selectedIds && folderTreeState.selectedIds.size > 0 && typeof clearFolderMultiSelection === 'function') {
+        clearFolderMultiSelection({ rerender: false });
+      }
       if (typeof cancelRecentQuestionDwell === 'function') cancelRecentQuestionDwell();
       let node = folderNodeRegistry.get(nodeId);
       // NOTE: 专项视图与回收站已收纳进左上角 ≡ 主菜单，可能不在左侧树注册表中，按前缀兜底构造节点
@@ -15743,8 +14552,11 @@
         else if (node.actionKey === 'community') openCommunityInBrowser();
         return;
       }
-      if (typeof armFolderKeyboardIfTreeEvent === 'function') armFolderKeyboardIfTreeEvent(typeof window !== 'undefined' ? window.event : null);
+      if (typeof armFolderKeyboardIfTreeEvent === 'function') armFolderKeyboardIfTreeEvent(clickEvt);
       folderTreeState.activeId = nodeId;
+      if (folderTreeState) {
+        folderTreeState.selectionAnchorId = (typeof isFolderNodeMultiSelectable === 'function' && isFolderNodeMultiSelectable(node)) ? nodeId : '';
+      }
       const expandedSizeBefore = folderTreeState.expanded.size;
       // 鼠标单击只选中和筛题。若先自动展开自己并重画，随后的双击会反向收起。
       // 键盘定位等调用仍保留原来的自动展开行为。
@@ -17051,7 +15863,8 @@
     async function reloadTagCatalogue() {
       try {
         const res = await fetch(`${API_BASE}/api/library/tags`, {
-          headers: { 'X-QB-Request': '1', 'Referer': window.location.href }
+          headers: { 'X-QB-Request': '1', 'Referer': window.location.href },
+          cache: 'no-store'
         });
         if (!res.ok) {
           tagCatalogueReadError = `读取失败（HTTP ${res.status}）`;
@@ -17421,6 +16234,7 @@
           closeCommunityPublishModal();
           closeCommunityImportModal();
           clearBatchSelection();
+          if (typeof clearFolderMultiSelection === 'function') clearFolderMultiSelection();
           return;
         }
 
@@ -17507,6 +16321,20 @@
             if (targetId) {
               e.preventDefault();
               void goOneNote(targetId);
+            }
+            return;
+          }
+          if (lower === 'h') {
+            if (!isEaglePluginEnabled('tiyouju-whiteboard', true)) return;
+            e.preventDefault();
+            const qlModal = document.getElementById('quickLookModal');
+            const targetId = (qlModal && !qlModal.classList.contains('hidden'))
+              ? (filteredQuestions[quickLookQuestionIndex]?.id || currentActiveQuestionId)
+              : (currentActiveQuestionId || (filteredQuestions[0] && filteredQuestions[0].id));
+            if (targetId) {
+              openQuestionWhiteboard(targetId);
+            } else {
+              showToast('请先选择或聚焦一道题目', 'info');
             }
             return;
           }
@@ -17598,6 +16426,22 @@
           const targetId = currentActiveQuestionId || (filteredQuestions[0] && filteredQuestions[0].id);
           if (targetId) {
             void startOneNoteAttempt(targetId);
+          } else {
+            showToast('请先选择或聚焦一道题目', 'info');
+          }
+          return;
+        }
+
+        // Ctrl+Shift+H: 给当前题新建一张空白手写白板重做页
+        if (e.ctrlKey && e.shiftKey && !e.altKey && !e.metaKey && (e.key === 'H' || e.key === 'h')) {
+          if (!isEaglePluginEnabled('tiyouju-whiteboard', true)) return;
+          e.preventDefault();
+          const qlModal = document.getElementById('quickLookModal');
+          const targetId = (qlModal && !qlModal.classList.contains('hidden'))
+            ? (filteredQuestions[quickLookQuestionIndex]?.id || currentActiveQuestionId)
+            : (currentActiveQuestionId || (filteredQuestions[0] && filteredQuestions[0].id));
+          if (targetId) {
+            openQuestionWhiteboard(targetId, true);
           } else {
             showToast('请先选择或聚焦一道题目', 'info');
           }
@@ -17839,6 +16683,9 @@
     window.batchOpenOneNote = batchOpenOneNote;
     window.openQuestionWhiteboard = openQuestionWhiteboard;
     window.batchOpenWhiteboard = batchOpenWhiteboard;
+    window.toggleWhiteboardHistory = toggleWhiteboardHistory;
+    window.openWhiteboardHistoryPage = openWhiteboardHistoryPage;
+    window.closeWhiteboardHistory = closeWhiteboardHistory;
     window.openFolderNodeOneNote = openFolderNodeOneNote;
     window.openFolderOneNotePractice = openFolderOneNotePractice;
     window.openOneNoteAttempt = openOneNoteAttempt;

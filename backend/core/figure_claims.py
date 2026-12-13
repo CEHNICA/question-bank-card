@@ -58,7 +58,7 @@ def shared_caption(candidate: dict, blocks: list[dict]) -> dict | None:
     if location is None:
         return None
     page, (x0, y0, x1, y1) = location
-    found = []
+    found: list[dict] = []
     for block in blocks:
         other = frame(block)
         if other is None or other[0] != page or block.get("type") in {"image", "table", "chart"}:
@@ -76,7 +76,7 @@ def shared_caption(candidate: dict, blocks: list[dict]) -> dict | None:
         if overlap < min(x1 - x0, bx1 - bx0) * 0.5 or not 0 <= gap <= 45:
             continue
         numbers_text = match.group("numbers")
-        numbers = []
+        numbers: list[int] = []
         valid = True
         for part in re.split(r"[、,，和及]", numbers_text):
             endpoints = list(map(int, re.findall(r"\d+", part)))
@@ -114,7 +114,7 @@ def build_ledger(cards: list[dict], blocks: list[dict] | None = None) -> dict:
     for block in blocks or []:
         if frame(block) is not None:
             by_page[block["page_idx"]].append(block)
-    inventory = {}
+    inventory: dict[str, dict] = {}
     for card in cards:
         for candidate in card.get("candidates") or []:
             key = frame_key(candidate)
@@ -123,6 +123,8 @@ def build_ledger(cards: list[dict], blocks: list[dict] | None = None) -> dict:
         for figure in card.get("figures") or []:
             for piece in figure_frames(figure):
                 key = frame_key(piece)
+                if key is None:
+                    continue
                 entry = inventory.setdefault(key, {"key": key, **piece, "claims": []})
                 claim = {
                     "question_id": card["id"],

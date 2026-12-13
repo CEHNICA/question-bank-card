@@ -373,6 +373,97 @@ class UnifiedApiConfigTests(TestCase):
         self.assertNotIn("ocgo-synthetic", resp.content.decode("utf-8"))
 
     def test_unified_save_supports_companion_dual_brain_and_persona(self) -> None:
+        import threading
+        from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+
+        from . import companion_client
+
+        # Without Sidecar configured, companion section degrades cleanly to None
+        with override_settings(DATA_ROOT=self.root):
+            companion_client.set_override_endpoint(None, None)
+            self.assertIsNone(self.client.get("/api/settings/api-config").json()["companion"])
+
+        stored = {
+            "dual_mode": "dual",
+            "fast_mode": "auto",
+            "fast_provider": "",
+            "fast_model": "",
+            "persona": "lively",
+            "custom_persona_name": "",
+            "custom_persona_prompt": "",
+        }
+        labels = {"lively": "活泼同桌", "gentle": "温柔学姐", "mentor": "沉稳名师", "minimal": "极简安静"}
+
+        def _validate(payload: dict, configured: dict) -> tuple[int, dict]:
+            persona = str(payload.get("persona") or stored["persona"])
+            if persona not in {*labels, "custom"}:
+                return 400, {"ok": False, "error": "伴学性格选项不受支持"}
+            next_cfg = {**stored, **payload, "persona": persona}
+            if next_cfg.get("fast_mode") == "custom" and not configured.get(next_cfg.get("fast_provider")):
+                return 400, {"ok": False, "error": "缺少快脑密钥"}
+            return 200, {"ok": True, "normalized": next_cfg}
+
+        def _status() -> dict:
+            p = stored["persona"]
+            label = stored["custom_persona_name"] if p == "custom" else labels.get(p, "活泼同桌")
+            return {"ok": True, "engine_installed": True, "persona": p, "persona_label": label}
+
+        class _SettingsSidecar(BaseHTTPRequestHandler):
+            def log_message(self, format: str, *args) -> None:  # noqa: A002
+                pass
+
+            def _send(self, code: int, obj: dict) -> None:
+                raw = json.dumps(obj, ensure_ascii=False).encode()
+                self.send_response(code)
+                self.send_header("Content-Type", "application/json; charset=utf-8")
+                self.send_header("Content-Length", str(len(raw)))
+                self.end_headers()
+                self.wfile.write(raw)
+
+            def do_GET(self) -> None:  # noqa: N802
+                if self.path == "/v1/settings/raw":
+                    self._send(200, {"ok": True, "settings": dict(stored)})
+                    return
+                self._send(404, {"ok": False})
+
+            def do_POST(self) -> None:  # noqa: N802
+                length = int(self.headers.get("Content-Length") or 0)
+                body = json.loads(self.rfile.read(length).decode("utf-8")) if length else {}
+                if self.path == "/v1/settings/payload":
+                    self._send(
+                        200,
+                        {
+                            "engine_installed": True,
+                            "settings": dict(stored),
+                            "status": _status(),
+                            "engines": body.get("engines") or [],
+                            "personas": [{"key": k, "label": v} for k, v in labels.items()],
+                            "memory": {},
+                            "stickers": {},
+                        },
+                    )
+                elif self.path == "/v1/settings/validate":
+                    code, res = _validate(body.get("payload") or {}, body.get("configured_providers") or {})
+                    self._send(code, res)
+                elif self.path == "/v1/settings/save":
+                    code, res = _validate(body.get("payload") or {}, body.get("configured_providers") or {})
+                    if code == 200:
+                        stored.update(res["normalized"])
+                        self._send(200, {"ok": True, "settings": dict(stored), "status": _status()})
+                    else:
+                        self._send(code, res)
+                else:
+                    self._send(404, {"ok": False})
+
+        httpd = ThreadingHTTPServer(("127.0.0.1", 0), _SettingsSidecar)
+        httpd.daemon_threads = True
+        thread = threading.Thread(target=httpd.serve_forever, kwargs={"poll_interval": 0.05}, daemon=True)
+        thread.start()
+        self.addCleanup(httpd.server_close)
+        self.addCleanup(httpd.shutdown)
+        companion_client.set_override_endpoint(f"http://127.0.0.1:{httpd.server_address[1]}", "tok")
+        self.addCleanup(companion_client.set_override_endpoint, None, None)
+
         with override_settings(DATA_ROOT=self.root):
             initial = self.client.get("/api/settings/api-config")
             self.assertEqual(initial.status_code, 200)

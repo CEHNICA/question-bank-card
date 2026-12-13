@@ -5399,7 +5399,7 @@ $("selectedViewCount").textContent = String(state.basket.length);
       question_breaks: Array.isArray(options.question_breaks) ? [...new Set(options.question_breaks.filter(id => typeof id === "string"))] : [],
       figure_align: figureAlign,
       figure_overrides: normalizeFigureOverrides(options.figure_overrides),
-      ...(options.group_mode === "basket_order" ? { group_mode: "basket_order" } : {})
+      ...((options.group_mode === "basket_order" || options.group_mode === "handout_tree") ? { group_mode: options.group_mode } : {})
     };
   }
 
@@ -6367,7 +6367,7 @@ if (ui.printOrigin.checked && origin) (block.querySelector(".qb-stem-body") || b
         seen.add(id);
         const item = printState.items.find(item => item.id === id);
         if (!item) return;
-        const group = activeOptions.group_mode === "basket_order"
+        const group = (activeOptions.group_mode === "basket_order" || activeOptions.group_mode === "handout_tree")
           ? printState.items
           : printState.items.filter(other => knownTypes.has(item.question_type) ? other.question_type === item.question_type : !knownTypes.has(other.question_type));
         const number = parseInt(question.querySelector(".qb-number")?.textContent, 10) || seen.size;

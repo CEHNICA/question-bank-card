@@ -55,9 +55,68 @@
       return '<div class="px-2.5 py-1 text-[10px] font-bold text-slate-400 uppercase tracking-wider truncate">' + text + '</div>';
     }
 
-    function treeMenuItem(icon, label, onclick) {
-      return '<div data-ctx-item="1" onclick="' + onclick + '" class="flex items-center gap-2 px-2.5 py-1.5 rounded text-slate-700 hover:bg-slate-100 cursor-pointer transition-colors">' +
-        '<span class="shrink-0">' + icon + '</span><span class="truncate">' + label + '</span></div>';
+    function treeMenuItem(icon, label, onclick, opts = null) {
+      // 图标映射内联在函数内，确保只摘取单函数的测试沙箱可直接运行。
+      const svgBase = '<svg width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">';
+      const svgMap = {
+        basket: svgBase + '<path d="M2.5 6.5h11l-1 6.5h-9l-1-6.5zM5.5 6.5L7 3M10.5 6.5L9 3"/></svg>',
+        onenote: svgBase + '<path d="M3.5 2.5h9a1 1 0 0 1 1 1v9a1 1 0 0 1-1 1h-9v-11zM6 5.5v5l4-5v5M2 5.5h1.5M2 8h1.5M2 10.5h1.5"/></svg>',
+        rename: svgBase + '<path d="M11.5 2.5l2 2L5 13H3v-2l8.5-8.5zM9.5 4.5l2 2"/></svg>',
+        eye: svgBase + '<path d="M1.5 8s2.5-4 6.5-4 6.5 4 6.5 4-2.5 4-6.5 4-6.5-4-6.5-4z"/><circle cx="8" cy="8" r="1.8"/></svg>',
+        edit: svgBase + '<path d="M9.5 3.5l3 3M3 13h3.5l7-7-3.5-3.5-7 7V13z"/></svg>',
+        plus: svgBase + '<path d="M8 3v10M3 8h10"/></svg>',
+        move: svgBase + '<path d="M2.5 4.5a1 1 0 0 1 1-1h3l1.5 1.5h4.5a1 1 0 0 1 1 1v5.5a1 1 0 0 1-1 1h-9a1 1 0 0 1-1-1v-7zM8 7v4M6.5 9.5L8 11l1.5-1.5"/></svg>',
+        trash: svgBase + '<path d="M3 4.5h10M6 4.5V3h4v1.5M4.5 4.5l.7 8.5h5.6l.7-8.5M6.8 7v4M9.2 7v4"/></svg>',
+        refresh: svgBase + '<path d="M13 7.5a5 5 0 1 0-1.4 3.6M13 3.5v4h-4"/></svg>',
+        clean: svgBase + '<path d="M3 13l3-3M6.5 6.5l5-4 2 2-4 5M5.5 7.5l3 3M2.5 11.5c1.2-.8 2.5-.4 3.5.6"/></svg>',
+        merge: svgBase + '<path d="M4 3v4a2 2 0 0 0 2 2h4a2 2 0 0 0 2-2V3M8 9v4M6 11l2 2 2-2"/></svg>',
+        clear: svgBase + '<path d="M4 4l8 8M12 4l-8 8"/></svg>',
+        cloud: svgBase + '<path d="M4.5 12h7.2a2.3 2.3 0 0 0 .3-4.57A3.5 3.5 0 0 0 5.3 6.2 2.8 2.8 0 0 0 4.5 12zM8 8.5V13M6.3 10.2L8 8.5l1.7 1.7"/></svg>',
+        export: svgBase + '<path d="M8 10V3M5.5 5.5L8 3l2.5 2.5M3 10.5v2a1 1 0 0 0 1 1h8a1 1 0 0 0 1-1v-2"/></svg>',
+        copy: svgBase + '<path d="M5.5 5.5h7v8h-7z"/><path d="M3.5 10.5H3a1 1 0 0 1-1-1v-6a1 1 0 0 1 1-1h6a1 1 0 0 1 1 1v.5"/></svg>',
+        convert: svgBase + '<path d="M3 5.5h10M10.5 3L13 5.5 10.5 8M13 10.5H3M5.5 8L3 10.5 5.5 13"/></svg>',
+        tree: svgBase + '<path d="M3.5 3v10M3.5 6h4M3.5 10.5h4M7.5 4.5h5v3h-5zM7.5 9h5v3h-5z"/></svg>',
+        expand: svgBase + '<path d="M3 6l5 5 5-5"/></svg>',
+        collapse: svgBase + '<path d="M6 3l5 5-5 5"/></svg>',
+        exclude: svgBase + '<circle cx="8" cy="8" r="5.5"/><path d="M4.2 4.2l7.6 7.6"/></svg>',
+        link: svgBase + '<path d="M6.5 9.5l3-3M5 7.5L3.5 9a2.1 2.1 0 0 0 3 3L8 10.5M8 5.5L9.5 4a2.1 2.1 0 0 1 3 3L11 8.5"/></svg>',
+        tag: svgBase + '<path d="M2.5 8V3.5a1 1 0 0 1 1-1H8l5.5 5.5-5 5L2.5 8z"/><circle cx="5.5" cy="5.5" r=".8"/></svg>',
+        folder: svgBase + '<path d="M2.5 4.5a1 1 0 0 1 1-1h3l1.5 1.5h4.5a1 1 0 0 1 1 1v5.5a1 1 0 0 1-1 1h-9a1 1 0 0 1-1-1v-7z"/></svg>',
+        filter: svgBase + '<path d="M2.5 3.5h11l-4 4.8v4.2l-3-1.5V8.3l-4-4.8z"/></svg>',
+        search: svgBase + '<circle cx="7" cy="7" r="4.2"/><path d="M10.2 10.2L13.5 13.5"/></svg>',
+        paper: svgBase + '<path d="M4 2.5h5.5l3 3v8h-8.5zM9.5 2.5v3h3"/></svg>',
+        check: svgBase + '<path d="M3.5 8.5l3 3 6-6.5"/></svg>'
+      };
+      svgMap['📓'] = svgMap.onenote;
+      svgMap['➕'] = svgMap.plus;
+      svgMap['✏️'] = svgMap.rename;
+      svgMap['🗑️'] = svgMap.trash;
+      svgMap['📂'] = svgMap.folder;
+      svgMap['📁'] = svgMap.folder;
+      svgMap['🔄'] = svgMap.refresh;
+      svgMap['🔍'] = svgMap.search;
+      svgMap['📦'] = svgMap.move;
+      svgMap['☁️'] = svgMap.cloud;
+      svgMap['🌐'] = svgMap.export;
+      svgMap['📋'] = svgMap.copy;
+      svgMap['🔖'] = svgMap.rename;
+      svgMap['🏷️'] = svgMap.tag;
+      svgMap['🚫'] = svgMap.exclude;
+      svgMap['🌲'] = svgMap.tree;
+      svgMap['📄'] = svgMap.paper;
+      svgMap['🧹'] = svgMap.clean;
+      svgMap['✅'] = svgMap.check;
+      svgMap['🔗'] = svgMap.link;
+      svgMap['⬇️'] = svgMap.expand;
+      svgMap['⬆️'] = svgMap.collapse;
+      const options = opts && typeof opts === 'object' ? opts : {};
+      const dangerCls = options.danger ? ' is-danger text-rose-600' : '';
+      const rawIcon = String(icon || '');
+      const iconHtml = rawIcon ? `<span class="eagle-ctx-icon shrink-0">${svgMap[rawIcon] || rawIcon}</span>` : '';
+      const kbdHtml = options.kbd ? `<kbd class="eagle-ctx-kbd">${options.kbd}</kbd>` : '';
+      return '<div data-ctx-item="1" onclick="' + onclick + '" class="eagle-ctx-item' + dangerCls + '">' +
+        '<span class="eagle-ctx-item-left">' + iconHtml + '<span class="truncate">' + label + '</span></span>' +
+        kbdHtml + '</div>';
     }
 
     function treeMenuDivider() {
@@ -659,4 +718,192 @@
 
     function getFolderNodeFullPath(nodeId) {
       return getFolderNodeFullPathParts(nodeId).join(' / ');
+    }
+
+    function openPaperInIntake(paperId) {
+      if (!paperId) return;
+      if (typeof hideEagleContextMenu === 'function') hideEagleContextMenu();
+      window.location.href = '/?paper=' + encodeURIComponent(String(paperId));
+    }
+
+    function clearUserFolderQuestions(folderId) {
+      if (!folderId) return 0;
+      const list = readUserFolders();
+      const target = list.find(x => String(x.id) === String(folderId));
+      if (!target) return 0;
+      const count = Array.isArray(target.questionIds) ? target.questionIds.length : 0;
+      if (!count) {
+        showToast(`「${target.name}」内当前没有直接放入的题目`, 'info');
+        return 0;
+      }
+      const undoToken = beginFolderUndo(`清空「${target.name}」内的题目`);
+      target.questionIds = [];
+      writeUserFolders(list);
+      commitFolderUndo(undoToken, true);
+      if (typeof renderFolderTree === 'function') renderFolderTree();
+      if (typeof renderRightInspector === 'function') renderRightInspector();
+      if (filterState.userFolderId && typeof applyFilters === 'function') {
+        applyFilters({ preserveQuestionPosition: true });
+      }
+      showToast(`已清空「${target.name}」内的 ${count} 条题目引用（原题保留，Ctrl+Z 撤销）`, 'info', {
+        label: '撤销',
+        run: () => { if (typeof undoLastFolderOrganizeAction === 'function') undoLastFolderOrganizeAction(); }
+      });
+      return count;
+    }
+
+    function cleanEmptyUserFolders(scopeParentId = null) {
+      if (typeof hideEagleContextMenu === 'function') hideEagleContextMenu();
+      const list = readUserFolders();
+      if (!list.length) {
+        showToast('没有可清理的空文件夹', 'info');
+        return 0;
+      }
+      const placements = typeof readDocPlacements === 'function' ? readDocPlacements() : {};
+      const placedTargets = new Set();
+      Object.values(placements).forEach(entry => {
+        if (entry && entry.parentId) placedTargets.add(String(entry.parentId));
+      });
+      const byId = new Map(list.map(item => [String(item.id), item]));
+      const childrenByParent = new Map();
+      list.forEach(item => {
+        const pid = item.parentId ? String(item.parentId) : '__root__';
+        if (!childrenByParent.has(pid)) childrenByParent.set(pid, []);
+        childrenByParent.get(pid).push(item);
+      });
+
+      const allowedIds = new Set();
+      if (scopeParentId) {
+        const queue = (childrenByParent.get(String(scopeParentId)) || []).slice();
+        while (queue.length) {
+          const cur = queue.shift();
+          const cid = String(cur.id);
+          if (allowedIds.has(cid)) continue;
+          allowedIds.add(cid);
+          (childrenByParent.get(cid) || []).forEach(k => queue.push(k));
+        }
+      } else {
+        list.forEach(item => allowedIds.add(String(item.id)));
+      }
+
+      const memo = new Map();
+      const subtreeHasContent = (fid, visiting = new Set()) => {
+        if (memo.has(fid)) return memo.get(fid);
+        if (visiting.has(fid)) return false;
+        visiting.add(fid);
+        const item = byId.get(fid);
+        if (!item) return false;
+        if ((Array.isArray(item.questionIds) && item.questionIds.length > 0) || placedTargets.has(fid)) {
+          memo.set(fid, true);
+          return true;
+        }
+        const kids = childrenByParent.get(fid) || [];
+        for (const kid of kids) {
+          if (subtreeHasContent(String(kid.id), visiting)) {
+            memo.set(fid, true);
+            return true;
+          }
+        }
+        memo.set(fid, false);
+        return false;
+      };
+
+      const emptySet = new Set();
+      allowedIds.forEach(fid => {
+        if (!subtreeHasContent(fid)) emptySet.add(fid);
+      });
+      const emptyRootIds = [];
+      emptySet.forEach(fid => {
+        const item = byId.get(fid);
+        const pid = item && item.parentId ? String(item.parentId) : '';
+        if (!pid || !emptySet.has(pid)) emptyRootIds.push(fid);
+      });
+      if (!emptyRootIds.length) {
+        showToast('没有可清理的空文件夹', 'info');
+        return 0;
+      }
+      if (typeof moveUserFolderRootsToTrash === 'function') {
+        moveUserFolderRootsToTrash(
+          emptyRootIds,
+          `清理 ${emptyRootIds.length} 个空文件夹`,
+          null
+        );
+        if (typeof clearFolderMultiSelection === 'function') clearFolderMultiSelection({ rerender: false });
+        showToast(`已清理 ${emptyRootIds.length} 个空文件夹（Ctrl+Z 撤销）`, 'info', {
+          label: '撤销',
+          run: () => { if (typeof undoLastFolderOrganizeAction === 'function') undoLastFolderOrganizeAction(); }
+        });
+      }
+      return emptyRootIds.length;
+    }
+
+    function mergeSelectedUserFolders(rawIds) {
+      if (typeof hideEagleContextMenu === 'function') hideEagleContextMenu();
+      const ids = Array.from(new Set((Array.isArray(rawIds) ? rawIds : []).map(id => {
+        const s = String(id || '').trim();
+        return s.startsWith('userfolder:') ? s.slice('userfolder:'.length) : s;
+      }).filter(Boolean)));
+      const list = readUserFolders();
+      const selectedRoots = typeof dedupeAncestorRoots === 'function'
+        ? dedupeAncestorRoots(list, ids)
+        : ids.map(id => list.find(x => x.id === id)).filter(Boolean);
+      if (selectedRoots.length < 2) {
+        showToast('请先选中至少 2 个互不包含的自建文件夹', 'info');
+        return null;
+      }
+      const primary = selectedRoots[0];
+      const nextNameRaw = typeof window !== 'undefined' && typeof window.prompt === 'function'
+        ? window.prompt('合并后的文件夹名称（题目自动去重，Ctrl+Z 可撤销）：', primary.name)
+        : primary.name;
+      if (nextNameRaw === null) return null;
+      const mergedName = String(nextNameRaw || '').trim() || primary.name;
+
+      const mergedIds = new Set(selectedRoots.slice(1).map(x => String(x.id)));
+      const mergedSubtreeIds = new Set();
+      selectedRoots.slice(1).forEach(root => {
+        collectFolderSubtreeIds(list, root.id).forEach(id => mergedSubtreeIds.add(String(id)));
+      });
+
+      const qSet = new Set(Array.isArray(primary.questionIds) ? primary.questionIds.map(String) : []);
+      list.forEach(item => {
+        if (mergedSubtreeIds.has(String(item.id)) && Array.isArray(item.questionIds)) {
+          item.questionIds.forEach(qid => {
+            const s = String(qid || '').trim();
+            if (s) qSet.add(s);
+          });
+        }
+      });
+
+      const undoToken = beginFolderUndo(`合并 ${selectedRoots.length} 个文件夹为「${mergedName}」`);
+      primary.name = mergedName;
+      primary.questionIds = Array.from(qSet);
+
+      const nextList = list.filter(item => !mergedIds.has(String(item.id)));
+      nextList.forEach(item => {
+        if (item.parentId && mergedIds.has(String(item.parentId))) {
+          item.parentId = canPlaceFolderUnderParent(nextList, item.id, primary.id, false) ? primary.id : null;
+        }
+      });
+
+      if (typeof readDocPlacements === 'function' && typeof writeDocPlacements === 'function') {
+        const placements = readDocPlacements();
+        let pChanged = false;
+        Object.keys(placements).forEach(docId => {
+          const pid = placements[docId] && placements[docId].parentId;
+          if (pid && mergedIds.has(String(pid))) {
+            placements[docId].parentId = primary.id;
+            pChanged = true;
+          }
+        });
+        if (pChanged) writeDocPlacements(placements);
+      }
+
+      writeUserFolders(nextList);
+      commitFolderUndo(undoToken, true);
+      if (typeof clearFolderMultiSelection === 'function') clearFolderMultiSelection({ rerender: false });
+      const activeNodeId = 'userfolder:' + primary.id;
+      if (typeof applyFolderNode === 'function') applyFolderNode(activeNodeId);
+      if (typeof renderFolderTree === 'function') renderFolderTree();
+      showToast(`已合并 ${selectedRoots.length} 个文件夹为「${mergedName}」（共 ${primary.questionIds.length} 题，Ctrl+Z 撤销）`, 'success');
+      return primary;
     }

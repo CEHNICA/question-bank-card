@@ -501,6 +501,57 @@
       outline: 2px solid #94a3b8;
       outline-offset: -2px;
     }
+    #folderTreeContainer .ftree-selected {
+      background: #ecfdf5 !important;
+      color: #065f46 !important;
+      font-weight: 600;
+      box-shadow: inset 2px 0 0 #059669;
+    }
+    #folderMultiSelectBar {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 6px;
+      padding: 5px 8px;
+      border-bottom: 1px solid #d1fae5;
+      background: #ecfdf5;
+      font-size: 11px;
+      color: #065f46;
+      flex-shrink: 0;
+    }
+    #folderMultiSelectBar.hidden {
+      display: none;
+    }
+    #folderMultiSelectBar .fms-count {
+      font-weight: 600;
+      white-space: nowrap;
+    }
+    #folderMultiSelectBar .fms-actions {
+      display: flex;
+      align-items: center;
+      gap: 4px;
+    }
+    #folderMultiSelectBar .fms-btn {
+      padding: 2px 6px;
+      border-radius: 5px;
+      border: 1px solid #a7f3d0;
+      background: #ffffff;
+      color: #065f46;
+      font-size: 10.5px;
+      font-weight: 500;
+      cursor: pointer;
+      line-height: 1.3;
+    }
+    #folderMultiSelectBar .fms-btn:hover {
+      background: #d1fae5;
+    }
+    #folderMultiSelectBar .fms-btn.is-danger {
+      border-color: #fecdd3;
+      color: #be123c;
+    }
+    #folderMultiSelectBar .fms-btn.is-danger:hover {
+      background: #ffe4e6;
+    }
     #folderTreeContainer .ftree-drop-into.ftree-drop-tag-alt {
       box-shadow: inset 0 0 0 1.5px rgba(139, 92, 246, 0.55);
       background: rgba(245, 243, 255, 0.78);
@@ -3661,6 +3712,66 @@
       padding: 5px;
       transition: none;
     }
+    #eagleContextMenu .eagle-ctx-item {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 10px;
+      min-height: 28px;
+      padding: 4px 8px;
+      border-radius: 7px;
+      font-size: 12px;
+      color: #334155;
+      cursor: pointer;
+      transition: background-color 110ms ease, color 110ms ease;
+    }
+    #eagleContextMenu .eagle-ctx-item:hover {
+      background: #f1f5f9;
+      color: #0f172a;
+    }
+    #eagleContextMenu .eagle-ctx-item.is-danger {
+      color: #dc2626;
+    }
+    #eagleContextMenu .eagle-ctx-item.is-danger:hover {
+      background: #fef2f2;
+      color: #b91c1c;
+    }
+    #eagleContextMenu .eagle-ctx-item-left {
+      display: flex;
+      align-items: center;
+      gap: 8px;
+      min-width: 0;
+      flex: 1;
+    }
+    #eagleContextMenu .eagle-ctx-icon {
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      width: 14px;
+      height: 14px;
+      flex-shrink: 0;
+      color: #64748b;
+    }
+    #eagleContextMenu .eagle-ctx-item:hover .eagle-ctx-icon,
+    #eagleContextMenu .eagle-menu-flyout-trigger:hover .eagle-ctx-icon {
+      color: var(--studio-pine, #059669);
+    }
+    #eagleContextMenu .eagle-ctx-item.is-danger .eagle-ctx-icon,
+    #eagleContextMenu .eagle-ctx-item.is-danger:hover .eagle-ctx-icon {
+      color: #dc2626;
+    }
+    #eagleContextMenu .eagle-ctx-icon svg {
+      width: 14px;
+      height: 14px;
+      display: block;
+    }
+    #eagleContextMenu .eagle-ctx-kbd {
+      font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+      font-size: 10px;
+      color: #94a3b8;
+      background: transparent;
+      flex-shrink: 0;
+    }
     #eagleContextMenu.eagle-ctx-pop-down {
       animation: eagleCtxPopDown 130ms cubic-bezier(0.16, 1, 0.3, 1) both;
     }
@@ -3927,6 +4038,29 @@
     }
     .onenote-open-split:not(.is-busy) .onenote-open-main { border-radius: 6px 0 0 6px; }
     .onenote-open-split:not(.is-busy) .onenote-open-main:last-child { border-radius: 6px; }
+    .onenote-open-add {
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      width: 22px;
+      height: 22px;
+      padding: 0;
+      border: 1px solid var(--studio-border-strong, rgba(24, 30, 26, 0.15));
+      border-radius: 6px;
+      background: var(--studio-surface, #fff);
+      color: var(--studio-ink-2, #475569);
+      font-size: 12px;
+      font-weight: 500;
+      line-height: 1;
+      cursor: pointer;
+      transition: background .15s ease, border-color .15s ease, color .15s ease;
+    }
+    .onenote-open-add svg { width: 11px; height: 11px; }
+    .onenote-open-add:hover {
+      border-color: var(--studio-pine-border, #a7dfca);
+      background: var(--studio-pine-soft, #ebf7f2);
+      color: var(--studio-pine-deep, #065f46);
+    }
 
     .onenote-history-popover {
       position: fixed;
@@ -3963,8 +4097,21 @@
     }
     .onenote-history-row:hover { background: var(--studio-surface-soft, #f7f6f2); }
     .onenote-history-row.is-current { background: var(--studio-pine-soft, #ebf7f2); }
-    .onenote-history-date { font-size: 12px; font-weight: 600; color: var(--studio-ink, #181c1a); }
-    .onenote-history-meta { font-size: 10.5px; color: #7c8780; }
+    .onenote-history-date {
+      min-width: 0;
+      overflow: hidden;
+      text-overflow: ellipsis;
+      white-space: nowrap;
+      font-size: 12px;
+      font-weight: 600;
+      color: var(--studio-ink, #181c1a);
+    }
+    .onenote-history-meta {
+      flex: none;
+      white-space: nowrap;
+      font-size: 10.5px;
+      color: #7c8780;
+    }
     .onenote-history-all {
       width: 100%;
       margin-top: 4px;

@@ -109,7 +109,10 @@ def load() -> dict[str, bool]:
         if _cache["path"] == target and _cache["mtime"] == mtime and _cache["values"] is not None:
             return dict(_cache["values"])
     stored = _read(target) if mtime is not None else {}
-    values = {key: stored[key] if isinstance(stored.get(key), bool) else default for key, default in DEFAULTS.items()}
+    values: dict[str, bool] = {
+        key: bool(stored[key]) if isinstance(stored.get(key), bool) else bool(default)
+        for key, default in DEFAULTS.items()
+    }
     values["double_read"] = False
     values["auto_backup"] = False
     with _lock:

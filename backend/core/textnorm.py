@@ -1280,7 +1280,8 @@ def _key_offset(text: str, key_index: int) -> int:
 
 
 def _find_all(haystack: str, needle: str, limit: int = 20) -> list[int]:
-    hits, at = [], haystack.find(needle)
+    hits: list[int] = []
+    at = haystack.find(needle)
     while at >= 0 and len(hits) < limit:
         hits.append(at)
         at = haystack.find(needle, at + 1)

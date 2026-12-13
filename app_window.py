@@ -2229,6 +2229,7 @@ def _main(arguments: list[str] | None = None) -> int:
             port = launcher._available_port()
             url = f"http://127.0.0.1:{port}"
             job = launcher.ChildJob()
+            web_env.update(launcher._start_companion_sidecar(base_env, job, processes, logs))
             web, log = launcher._start(launcher._runserver_command(port), web_env, "web.log")
             processes.append(web)
             logs.append(log)

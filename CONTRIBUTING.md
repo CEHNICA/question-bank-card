@@ -71,7 +71,7 @@ cd question-bank-card
 版本号只有一处来源：`backend/core/version.py` 的 `APP_VERSION`。
 
 ```powershell
-# 1. 改版本号，同时写好 CHANGELOG.md 和 docs/release-notes-v<版本>.md
+# 1. 改版本号，同时写好 CHANGELOG.md 和 docs/releases/release-notes-v<版本>.md
 # 2. 全套检查
 .\dev.ps1 check
 # 3. 打包

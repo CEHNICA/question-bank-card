@@ -170,6 +170,16 @@ authRoutes.post("/register", async (c) => {
   if (!USERNAME_PATTERN.test(username)) fail(400, "用户名 2 到 20 个字，只能用中文、字母、数字和下划线。");
   if (password.length < 8 || password.length > 128) fail(400, "密码至少 8 位。");
   if (!body.agree_terms) fail(400, "请先阅读并同意社区规则。");
+  if (String(c.env.INVITE_ONLY || "").trim().toLowerCase() === "true") {
+    const allowed = String(c.env.INVITE_CODES || "")
+      .split(",")
+      .map((item) => item.trim().toUpperCase())
+      .filter(Boolean);
+    const provided = text(body.invite_code, 64).toUpperCase();
+    if (!allowed.length || !provided || !allowed.includes(provided)) {
+      fail(403, "当前社区为邀请制注册，请填写有效的邀请码。");
+    }
+  }
   const ip = clientIp(c);
   if (await rateLimited(c.env, `register:${ip}`, 5, 3600 * 1000)) fail(429, "注册太频繁了，过一小时再试。");
   await verifyTurnstile(c.env, body.turnstile_token, ip);

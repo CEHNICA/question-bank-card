@@ -42,7 +42,7 @@ Compression=lzma2/ultra64
 SolidCompression=yes
 WizardStyle=modern
 CloseApplications=force
-CloseApplicationsFilter={#MyAppExeName},tiyouju.exe
+CloseApplicationsFilter={#MyAppExeName},tiyouju.exe,tiyouju-companion.exe
 RestartApplications=no
 SetupLogging=yes
 UsePreviousAppDir=yes
@@ -62,13 +62,16 @@ VersionInfoCopyright=Copyright (c) 2026 CEHNICA and contributors
 Name: "chinesesimplified"; MessagesFile: "compiler:Languages\ChineseSimplified.isl"
 
 [Dirs]
-; 用户数据独立于程序目录，卸载或覆盖安装都不会删除。
+; 用户数据与用户自行安装的插件程序均独立于主程序目录，卸载或覆盖升级都不会删除。
 Name: "{localappdata}\QuestionBankCard"; Flags: uninsneveruninstall
+Name: "{localappdata}\QuestionBankCard\plugins"; Flags: uninsneveruninstall
 
 [InstallDelete]
 ; 升级前移除旧的 PyInstaller 运行时，避免已删除的模块残留。
-; 绝不触碰 {localappdata}\QuestionBankCard 下的题库和用户文件。
+; 绝不触碰 {localappdata}\QuestionBankCard 下的题库、插件（plugins\）和用户文件。
 Type: filesandordirs; Name: "{app}\_internal"
+; 仅清理历史版本曾随安装包放入程序目录的旧伴学副本；新插件运行时位于 {localappdata}\QuestionBankCard\plugins\。
+Type: filesandordirs; Name: "{app}\companion"
 Type: files; Name: "{app}\{#MyAppExeName}"
 Type: files; Name: "{app}\tiyouju.exe"
 Type: files; Name: "{app}\INSTALLATION-NOTICE.txt"
@@ -118,7 +121,7 @@ begin
   { 不要加 /T：从应用内拉起安装程序时，/T 会把安装程序自己作为子进程一并杀掉。 }
   Exec(
     ExpandConstant('{sys}\taskkill.exe'),
-    '/F /IM {#MyAppExeName} /IM tiyouju.exe',
+    '/F /IM {#MyAppExeName} /IM tiyouju.exe /IM tiyouju-companion.exe',
     '',
     SW_HIDE,
     ewWaitUntilTerminated,

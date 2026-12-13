@@ -88,6 +88,9 @@ export default [
       "frontend/eagle/workbench-quicklook.js",
       "frontend/eagle/workbench-export.js",
       "frontend/eagle/workbench-recycle.js",
+      "frontend/eagle/workbench-community.js",
+      "frontend/eagle/workbench-ai.js",
+      "frontend/eagle/workbench-dedup.js",
     ],
     languageOptions: {
       globals: {

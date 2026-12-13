@@ -1080,12 +1080,28 @@
     }
 
     function eagleMenuFlyout({ icon, title, current, itemsHtml }) {
-      // 全站右键共用：主菜单只留一行，选项悬停再飞出。
+      // 全站右键共用：主菜单只留一行，选项悬停再飞出。图标内联以兼容单函数测试沙箱。
+      const svgBase = '<svg width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">';
+      const svgMap = {
+        more: svgBase + '<circle cx="3.5" cy="8" r="1" fill="currentColor" stroke="none"/><circle cx="8" cy="8" r="1" fill="currentColor" stroke="none"/><circle cx="12.5" cy="8" r="1" fill="currentColor" stroke="none"/></svg>',
+        filter: svgBase + '<path d="M2.5 3.5h11l-4 4.8v4.2l-3-1.5V8.3l-4-4.8z"/></svg>',
+        sort: svgBase + '<path d="M5 3v10M3 10.5L5 12.5l2-2M11 13V3M9 5.5L11 3.5l2 2"/></svg>',
+        tag: svgBase + '<path d="M2.5 8V3.5a1 1 0 0 1 1-1H8l5.5 5.5-5 5L2.5 8z"/><circle cx="5.5" cy="5.5" r=".8"/></svg>',
+        folder: svgBase + '<path d="M2.5 4.5a1 1 0 0 1 1-1h3l1.5 1.5h4.5a1 1 0 0 1 1 1v5.5a1 1 0 0 1-1 1h-9a1 1 0 0 1-1-1v-7z"/></svg>',
+        manage: svgBase + '<circle cx="8" cy="8" r="2.2"/><path d="M8 2.2v1.6M8 12.2v1.6M2.2 8h1.6M12.2 8h1.6M3.9 3.9l1.1 1.1M11 11l1.1 1.1M12.1 3.9L11 5M5 11l-1.1 1.1"/></svg>'
+      };
+      svgMap['⋯'] = svgMap.more;
+      svgMap['🔍'] = svgMap.filter;
+      svgMap['↕️'] = svgMap.sort;
+      svgMap['🏷️'] = svgMap.tag;
+      svgMap['📁'] = svgMap.folder;
+      svgMap['⚙️'] = svgMap.manage;
+      const iconHtml = icon ? `<span class="eagle-ctx-icon shrink-0">${svgMap[icon] || icon}</span>` : '';
       return (
         '<div class="eagle-menu-flyout-host" data-ctx-flyout="1" onmouseenter="orientEagleMenuFlyout(this)">' +
-          '<div class="eagle-menu-flyout-trigger" tabindex="0" data-ctx-item="1">' +
+          '<div class="eagle-menu-flyout-trigger eagle-ctx-item" tabindex="0" data-ctx-item="1">' +
             '<div class="flex items-center gap-2 min-w-0">' +
-              (icon ? `<span class="shrink-0">${icon}</span>` : '') +
+              iconHtml +
               `<span class="truncate">${escapeHtml(title || '')}</span>` +
             '</div>' +
             '<span class="flex items-center gap-1 shrink-0 text-[10px] text-slate-400">' +

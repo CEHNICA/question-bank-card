@@ -3,6 +3,15 @@
 这里记录源码改动；可下载安装包的版本以 [Releases](https://github.com/CEHNICA/question-bank-card/releases) 为准。
 
 
+## 3.5.0
+
+**上线官方扩展插件体系并完成开源主仓与闭源伴学引擎解耦，新增离线手写几何规整与乱划擦除引擎、「看一眼画布」独立快捷入口、讲义模式导出、印刷解析自动归位与目录/试卷批量多选。**
+
+- **官方扩展中心与闭源伴学 Sidecar 边界**：通过 `backend/core/plugins.py` 与「设置 → 扩展」统一管理内置及外置插件（默认开启手写白板、外部 AI 助手 / MCP；按需免费开启 OneNote 联动与独立闭源伴学插件 `tiyouju-companion`）。未安装伴学时白板零占位全宽展示，伴学专属配置、透明 Token 账单、记忆、贴纸与可选专用加密密钥全部收口至伴学插件设置弹窗；支持官方在线一键免费下载安装（Cloudflare R2 签名分发 + SHA-256 校验）与 `.tugplugin` 离线导入。
+- **白板智能手写几何与伴学交互**：新增零依赖手写几何与手势引擎（停顿规整直线/箭头/圆/椭圆/常见多边形/圆弧/坐标系、右键按需微调、OneNote 乱划擦除防误触、3D 半虚线椭圆、磁吸与虚拟直尺）；侧栏底部将「看一眼画布」独立前置到「我做完了」右侧，更多点拨项收为简洁上下箭头按钮；新增四套离线人设插画头像与伴学快慢脑快捷选择浮层。
+- **讲义树导出与印刷解析归位**：导出新增按问题脉络层级缩进的讲义模式（预览 / PDF / Word 三端一致）；菁优网及答案版截图中的印刷答案与解析自动识别落位且不覆盖人工修改。
+- **批量整理与稳定性**：Eagle 文件夹与录题页试卷列表支持 `Ctrl`/`Shift` 多选和批量操作，新增全局同步指纹与活跃时间排序，改进桌面端退出确认与子进程安全收尾；开源主仓及社区 Worker 新增插件目录与邀请制开关。
+
 ## 3.4.0
 
 **新增内置离线手写白板与流式伴学伙伴，并集中修复网友反馈的答案/解析贴图、删除选择题 D 选项与选择题选项自动归位问题。**
@@ -149,7 +158,7 @@
 
 **MinerU 上传中断后可接回原批次继续切题，单题原图补切与选项数核对；修复 3.3.10 带图题下载成功后因 `img_caption` 整卷失败，以及统计题行首小数被误判成新题号。**
 
-- 说明：[3.3.11 更新说明](docs/release-notes-v3.3.11.md)
+- 说明：[3.3.11 更新说明](docs/releases/release-notes-v3.3.11.md)
 
 - **MinerU 中断续接**：`core/mineru.py` 在上传成功后写入 `mineru_batch.json`（批次号、原文件 SHA-256、账号摘要，不存 Token）；中断后优先轮询原批次，只有原文件与账号都匹配才复用。批次不存在/无权限/下载地址失效（`-60012` / `-60013` / HTTP 404 / 410）时删除检查点，下一次可重新提交；已有有效 `mineru_result.zip` 时直接复用并清理遗留检查点。
 - **单题原图补切**：单张图片已有多张题卡时，“继续补切原图”只补 MinerU 单题范围与差分旁证，不重新识读、不改已保存题面；题号不完全对上的题仍可手工调整范围。
@@ -162,7 +171,7 @@
 
 **实现题干配图原卷级 1:1 排版还原（同行底对齐、段间插图、框外图注、左文右图与防吞字裁图）、组卷本卷临时排版微调，以及配图编辑极简顶栏与全键盘工作流（响应 #58）。**
 
-- 说明：[3.3.10 更新说明](docs/release-notes-v3.3.10.md)
+- 说明：[3.3.10 更新说明](docs/releases/release-notes-v3.3.10.md)
 
 - **题干配图原卷级自动版面与全链路对齐**：新增 `backend/core/figure_layout_infer.py`，基于几何坐标自动聚类同行图组（`row_group`）、推断段间插图 `anchor`（带公式防截断与左文右图 `layout: "right" / "left"` 自动保留）、绑定严格框外子图标签 `caption`（`甲乙丙丁`、`图1~图10`、`图(a)`、`图Ⅰ`）并设置上下双向裁图防吞字护栏（`min_top_y` / `max_bottom_y`）；`anchor` / `row_group` / `layout` 豁免于 `content_hash`，改动自动就地同步不生成冗余版本；`qb-render.js`、`exam-layout.js`、`workbench-*`、`library_pdf.py`、`library_clipboard.py` 与 `library_export.py`（单行原子 `cantSplit` 无跨页孤行表）全链路 1:1 同步。
 - **组卷本卷临时排版微调**：扩展 `library_drafts.py` 与前后端同构 `apply_figure_layout_overrides` / `applyFigureLayoutOverrides`，正式题库 A4 侧栏（`library.html` / `library.js`）与 Eagle 组卷「调整」浮窗（`eagle-print-preview.js`）支持单题临时切换「插图位置 + 多图排布（默认 / 同行一行 / 自然折行）+ 恢复原样」，仅作用于当前草稿且 Word / PDF 导出完全一致。
@@ -175,7 +184,7 @@
 
 **修复部分 Windows 电脑缺少 WebView2 运行环境或本地存储异常时，题库界面一直停在「正在载入试题数据...」且点击「设置」无反应的问题。**
 
-- 说明：[3.3.9 更新说明](docs/release-notes-v3.3.9.md)
+- 说明：[3.3.9 更新说明](docs/releases/release-notes-v3.3.9.md)
 
 - **启动器 WebView2 环境检测与安全回退**：`app_window.py` 新增 `_webview2_availability()` 与 `_run_fallback_browser_window()`，启动窗口前核验 `.NET Framework >= 4.6.2` 及 Edge WebView2 Runtime `>= 86.0.622.0`，避免 `pywebview` 静默降级到 IE11（MSHTML）导致现代前端脚本全部无法解析；缺失 WebView2 时优先改用本机 Edge / Chrome `--app=` 独立窗口并保持双击图标焦点唤起，两者均缺失时明确弹窗提示安装并尝试默认浏览器打开。
 - **题库工作台初始化加固**：`frontend/eagle/workbench.js` 为剩余顶层 `localStorage` 读写补齐 `try/catch`，兼容 `document.readyState !== 'loading'` 时直接执行 `init()`，并为 `init()` 增加异常兜底提示与一键刷新。
@@ -187,7 +196,7 @@
 
 **新增题库单题相似题查找与多维骨架匹配、修复人工改标误令 AI 标签建议整批失效、固定题卡「查看解析 / 收起解析」按钮位置并打磨三点更多菜单交互。**
 
-- 说明：[3.3.8 更新说明](docs/release-notes-v3.3.8.md)
+- 说明：[3.3.8 更新说明](docs/releases/release-notes-v3.3.8.md)
 
 - **单题相似题查找与多维骨架匹配**：`library_similarity.py` 新增 `find_similar_for_publication()`、`similar_questions_view`（`GET /api/library/<publication_id>/similar`）以及题干前缀清洗、数学原子抽取与候选骨架扩展召回；`eagle/index.html`、`eagle/workbench.js`、`eagle/workbench.css` 新增「查找相似题」弹窗（支持返回前 10 / 20 / 30 题），可直接在弹窗中定位原题、加入试题篮、绑定同源变式或合并去重。
 - **AI 标签建议防误失效与局部过期**：`library_tagging.py` 新增 `_sync_active_suggestion_revisions()` 与 `StaleTagSuggestionError.partial_kind`，联动 `library_assistant.py`、`library_browse.py`、`library_jobs.py`，人工增删改或合并题目标签时同步推进在途/待核对建议的 `assignment_revision`，避免整批误判失效；任务落库时回写当前标签修订号；前端采纳遇 `partial_stale` / `stale` 时刷新题卡并提示具体失效原因。
@@ -199,7 +208,7 @@
 
 **补齐截图后台补图连续计时与 MinerU 实时阶段、升级配图冲突分级策略、修复 OneNote 盲按缩放并支持自动全屏与恢复「复制题目 ID」，以及修复题库工作台缩放下三点/右键菜单偏移裁切。**
 
-- 说明：[3.3.7 更新说明](docs/release-notes-v3.3.7.md)
+- 说明：[3.3.7 更新说明](docs/releases/release-notes-v3.3.7.md)
 
 - **截图后台连续计时与 MinerU 实时状态**：`pipeline.py`（`_MineruAhead._run`）与 `figure_jobs.py`（`_run_mineru_followup`）补传 `on_state` 写入并清理 `mineru_state.json`；`views.py` 新增 `background_processing`（有活跃补图/切框时绕过 304 缓存）并在 `vision_direct` 读题阶段透出 `vision_direct_followup`；`app.js` / `styles.css` 改用 4 步并行阶段条（`排队 → AI 读题 → MinerU 抠图 → 待审核`），文字出完后顶部持续每秒走表直到后台全部完成，同步区分侧栏摘要、`QBNotify` 提示与全屏横条。
 - **配图冲突分级策略（`FIGURE_REVIEW_POLICY_VERSION = 16`）**：`figure_policy.py` 扩充仅在已挂图且无主提示词时兜底生效的 `_BOUND_VISUAL_CUE`（覆盖阴影/涂色/彩色面积、数图形、网格/点阵/七巧板/钟面/三视图/展开图/数轴上）；新增 `is_verified_single_image_printed()`，单题截图（`single_image` + `mineru_parallel`）经墨迹初筛与结论直接确认为 `printed`/`mixed` 时解除 `conflict` 硬拦并保留黄卡提示；多题卷与存疑/手写/无审计配图继续硬拦；`app.js` 对无“如图”已挂图待确认卡改用温和标题「请确认配图是否属于本题」。
@@ -212,7 +221,7 @@
 
 **修复单图多题直读补图与 A3 双栏挂图、暗底/彩色截图误裁、并发上传 SQLite 锁死锁、KaTeX 平行符号公式隐身及审核页放大镜残留。**
 
-- 说明：[3.3.6 更新说明](docs/release-notes-v3.3.6.md)
+- 说明：[3.3.6 更新说明](docs/releases/release-notes-v3.3.6.md)
 
 - **单图直读、多题拆分与 A3 双栏挂图**：`pipeline.py` 新增 `_attach_split_figures()`、`_question_expects_parallel_figure()`、`_sort_boxes_reading_order()` 与 `_assign_split_card_slots()`，为单图多题直读按卡唯一挂接第 0 页 MinerU 抠图并整卷复用暗色 UI/两阶段手写过滤，单/多题路径均支持 4 图选择题自动映射 `A/B/C/D` 槽位；补齐 `FLAG_PARALLEL_FIGURE_PENDING` 轮询衔接与 `ahead` 线程在视觉拆分期间完成的竞态处理；新增 `_split_single_two_column_item()` 与 `_is_unsplit_column_panel()` 防止 A3 双栏被横切或未拆分整栏题卡抢图；`readers.py` 新增 `UNBOXED_FIGURE_RULES` / `has_candidate_boxes` 与 `_unboxed_missing_figure()` 对齐无框提示词，扩展 `_PARALLEL_FIGURE_VISUAL_CUE` 并优化截图状态栏裁剪。
 - **暗底/低对比度图保护**：`photos.py` 的 `find_page_quad()` 新增亮度与内外对比度守卫防止误做透视裁剪；`imaging.py` 优化 `is_dark_ui_box()` 保留黑板/深色模式清晰数学配图同时继续过滤纯黑边与细长状态栏；`readers.py` 墨迹分类明确暗底数学图为 `印刷`。
@@ -226,7 +235,7 @@
 
 **修复应用内自动更新遭遇 123 云盘跳转报错「更新地址不是 tiyouju.com。」、重制全端透明圆角图标消除桌面白边，并完善发版流水线 UTF-8 输出与镜像预热。**
 
-- 说明：[3.3.5 更新说明](docs/release-notes-v3.3.5.md)
+- 说明：[3.3.5 更新说明](docs/releases/release-notes-v3.3.5.md)
 
 - **应用内更新与官网分流兼容**：`website/lib/pan123.mjs` 与 `website/worker.js` 对客户端更新器请求（`User-Agent: tiyouju-update`，未显式指定 `?source=cn` 时）保留在同源 `tiyouju.com` Cloudflare R2 直吐，彻底解决国内用户点击软件内「下载并安装」因 302 跳往 `123clouddisk.cn` 触发「更新地址不是 tiyouju.com。」的问题（浏览器正常下载与 `?source=cn` 仍走 123 云盘直链 302 加速）；`app_update.py` 的 `INSTALLER_URL` 显式附带 `?source=r2` 固定走同源 R2 并发分段下载。
 - **桌面与全端图标去白边**：重制 `assets/app-icon.png`（`256×256` RGBA）、`assets/app.ico`（16–256 全 7 档透明圆角帧）、`frontend/app-icon-256.png`、`frontend/favicon.png`、`website/public/assets/app-icon.png`、`community/web/public/app-icon.png`、`skills/tiyouju/assets/logo.png` 及分享封面 `og-cover.png`，清除四个圆角外的不透明白色三角与抗锯齿白边；在 `test_app_window.py` 新增四角透明像素回归检查。
@@ -237,7 +246,7 @@
 
 **查重倒排索引与全库扫描修复提速、目录树与图片处理轻量化、全仓 Ruff 格式修复，以及官网手写过滤描述修正。**
 
-- 说明：[3.3.4 更新说明](docs/release-notes-v3.3.4.md)
+- 说明：[3.3.4 更新说明](docs/releases/release-notes-v3.3.4.md)
 
 - **查重召回修复与增量索引**：`library_similarity.py` 按去重骨架建立三元组倒排索引并保留 `inv.exact`/`inv.skel_exacts`，消除多份完全相同副本对 40 条候选名额的挤占；`scan_library_clusters()` 使用无序骨架对 `seen_skel_pairs` 去重并按连通分量构图，解决单向候选取舍漏判与同骨架大批量变式退化；`_indexed_library()` 热校验与 `scan_library_clusters()` 改用 `json_extract` 避免加载/解析无关 `extras`/`content` 胖 JSON，并在索引变更时仅增量拉取缺失条目。
 - **目录树、部分索引与图片处理**：`library_folders.py` 仅提取教材 `content.section`、消除 `folder_question_ids()` 重复查询并加入环路安全的子树计数缓存；`library_tag_groups.py` 预取分组标签；`models.py`/`0038_pending_reread_index.py` 新增 `question_pending_reread` 条件索引；`imaging.py` 减少单段拼接拷贝与行扫描开销。
@@ -249,7 +258,7 @@
 
 **单图重读恢复异步 MinerU 补图与刷新按钮、配图裁剪自适应外扩与人工所见即所得、审核页题型选择器升级，以及 123 云盘直链加速与发版自动同步。**
 
-- 说明：[3.3.3 更新说明](docs/release-notes-v3.3.3.md)
+- 说明：[3.3.3 更新说明](docs/releases/release-notes-v3.3.3.md)
 
 - **单图重读异步补图与刷新控制**：`process_rereads()` 补齐单图异步 MinerU 补图（`FigureJob(MINERU_FOLLOWUP)` / 复用本地缓存 `mineru_result.zip`）；区分额度/异常自动回退与人工手动停止 MinerU；`figureJobNotice` 区分 MinerU 后台抠图文案并内嵌 `刷新题卡` 按钮；旧版已卡在 `blocked_missing` 的单图卡可直接点击 `自动补图 (MinerU)`。
 - **配图裁剪精度与自然宽高比**：自动框按框边纸底亮度自适应计算墨迹阈值并支持未收敛边撤回、暗底图不外扩、小图按长边比例缩放余量；人工框选严格所见即所得；缓存摘要联动，画布按原图 `naturalWidth`/`naturalHeight` 适配缩放与比例。
@@ -261,7 +270,7 @@
 
 **桌面端第二轮交互打磨、本机轻量还原点、社区导出含金量指标，以及资源社区 v2 全量上线。**
 
-- 说明：[3.3.2 更新说明](docs/release-notes-v3.3.2.md)
+- 说明：[3.3.2 更新说明](docs/releases/release-notes-v3.3.2.md)
 
 - **桌面端交互抛光与还原点**：雪白瓷面 Toast 避让、QuickLook 边界态与 `B`/`F` 快捷键、分屏页码点击跳转、`Ctrl+F` 找题键盘高亮与通透弹窗背板；新增 `restore_points.py` 本机数据库快照还原点（手动触发、上限可配、恢复前自动留档）；社区导出 `library_transfer.py` 写入 `stats` 含金量统计。
 - **资源社区 v2 焕新上线**：三层内容发现（精选专题 / 好题板书 / 教学心得）、KaTeX 活版题样封面、列表 QuickLook 连续翻看（`←`/`→`/`B`/`Enter`）、`/p/:id` 微信 OG 短链与高清「教研分享图」生成器、留言与勘误反馈、收藏与关注、个人教研室主页、实时付款邮件提醒与可信作者免审通道（含原卷仍先审后发），以及 SWR 缓存/预取/拖拽上传本机核验。
@@ -272,7 +281,7 @@
 
 **录题首屏并行秒开、弱 ETag 304 与试卷列表缓存加速、工作台缩放视口溢出修复，以及全站高频交互手感深度抛光。**
 
-- 说明：[3.3.1 更新说明](docs/release-notes-v3.3.1.md)
+- 说明：[3.3.1 更新说明](docs/releases/release-notes-v3.3.1.md)
 
 - **录题页首屏并行秒开与后端缓存提速**：在 `frontend/index.html` 头部解析阶段同步并行发起 `/api/status`、`/api/papers`、目标卷详情与上次浏览页高优先级原卷图，彻底打破 4 级串行请求瀑布，并增加首屏瓷白骨架屏与空态零闪烁守卫；`frontend/app.js` 直接复用在途预取并支持目标卷先于侧栏列表渲染，侧栏试卷支持悬停/按下预取；修复 `paper_detail` 弱 ETag（`W/"..."`）304 协商失效与前端 `cache: "no-store"` 阻断 304 问题，为 `GET /api/papers` 增加 5 条聚合查询指纹缓存、每卷快照复用及 `?slim=1` 批量计数；`qb-render.js` 支持 `firstBatchSize: 5` 首屏首批 5 卡秒出画面并用 `WeakMap` 缓存题卡签名。
 - **工作台首页缩放与矮屏适配修复**：在 `eagle/index.html`、`eagle/workbench.js` 与 `tug-theme.css` 同步 `--eagle-ui-scale` 变量并将 `body.tug-eagle-body` 高度折算为 `calc(100dvh / var(--eagle-ui-scale, 1))`，彻底解决开启界面缩放（>100%）时底部搜索栏与页脚被窗口/任务栏遮挡的问题；首页容器启用 `container-type: size` 与两档高度自适应紧凑排版。
@@ -284,7 +293,7 @@
 
 **全站「清透晨光」视觉重塑、工作台快捷首页、单图直连看图快通道，以及从 SQLite / HTTP 缓存到 KaTeX / 虚拟列表 / GPU 合成层的全栈流畅度大提速。**
 
-- 说明：[3.3.0 更新说明](docs/release-notes-v3.3.0.md)
+- 说明：[3.3.0 更新说明](docs/releases/release-notes-v3.3.0.md)
 
 - **全站视觉焕新与交互精简**：新增独立可回退的清透雪白晨光主题层（`frontend/tug-theme.css`）与可切换工作台快捷首页（`frontend/tug-home.js`）；大幅减少厚重深绿并全面去除默认蓝色勾选框（定制统一亮翠圆角复选框）；重绘全选底部操作条为纯净雪白悬浮条；精简工作台左上角 `≡` 主菜单并将缩放/配图/面板设置归拢至「偏好与系统设置 → 显示与导出」；彻底重做录题页左上角、瑞士极简底线步骤轨、等高对称筛选/视图双组工具条与原卷画布顶栏；宽幅美化初次欢迎弹窗。
 - **单张图片识读快通道**：单张图片（无论截图、手机图还是复制/拖入的文件）统一跳过 MinerU 排队直接交由看图模型整图识读，带图或多题时后台按需补图与收窄范围，并默认保留原图色彩不套扫描件滤镜。
@@ -296,14 +305,14 @@
 
 **完整发布手机截图原图收窄与暗色黑块过滤修复，并补全 `mode="mineru"` 单图兜底暗色剔除、`FigureJob` 查询性能优化与全仓 CI 门禁。**
 
-- 说明：[3.2.2 更新说明](docs/release-notes-v3.2.2.md)
+- 说明：[3.2.2 更新说明](docs/releases/release-notes-v3.2.2.md)
 
 
 ## 3.2.1
 
 **修复手机截图原图收窄与暗色 UI 黑块误加配图问题，全面加固录题流水线、`FigureJob` 队列、前端交互与 Eagle 教材小节加载。**
 
-- 说明：[3.2.1 更新说明](docs/release-notes-v3.2.1.md)
+- 说明：[3.2.1 更新说明](docs/releases/release-notes-v3.2.1.md)
 
 - **手机截图原图收窄与暗色 UI 黑块过滤**：`intake.is_small_screenshot()` 改为读取图片真实像素尺寸而非 72dpi PDF point；`imaging.is_dark_ui_box()` 与墨迹分类新增 `非配图`（`non_figure`）双层拦截手机相册黑边与暗色工具栏；`_attach_parallel_blocks()` 自动收窄 `single_image` 左侧裁框到题干与有效配图区域，教师改字不再阻止 `MINERU_FOLLOWUP` 补图，异步模式直接复用在途 `_MineruAhead` 不重复上传。
 - **后台配图队列与入库管线加固**：`FigureJob` 新增 SQLite 锁冲突重试、`reusing_active_ids` 缓存、`CLASSIFY_BIND` 优先调度、租约超时与额度耗尽清理待处理标记，并修复 `cancel-figure-job` 后 `question.save()` 覆盖回写的问题；`parse_mode="mineru"` 正确透传看图授权并回写 `figure_layout` / `figures_handwritten`；`compute_deferred_figure_binding()` 按题卡页码过滤版面块避免全书扫描；`readers._post()` 新增 `ChunkedEncodingError` / `ContentDecodingError` 重试；`run_worker` 后台配图通道使用低优先级租约与配置锁隔离。
@@ -315,7 +324,7 @@
 
 **手写草稿两阶段自动过滤并支持一键恢复；有图题卡文字先出、配图改由持久化 `FigureJob` 后台队列处理；新增可选“图下小字（`figure.caption`）”。**
 
-- 说明：[3.2.0 更新说明](docs/release-notes-v3.2.0.md)
+- 说明：[3.2.0 更新说明](docs/releases/release-notes-v3.2.0.md)
 
 - **手写配图两阶段自动过滤（Phase 1）**：`imaging.figure_batch_sheets()` 采用 3–4 张无蓝框外置顶部编号干净拼条（宽图自动纵向堆叠），`figure_ink.classify_candidates()` 先批次初筛再对疑为手写者做单张放大独立二审，仅两次均确认为纯手写时自动剔除，覆盖自动认领、`mineru_parallel` 与几何检查全通道；选择题选项槽受保护，混合框不误删；`FIGURE_REVIEW_POLICY_VERSION` 升至 `15`，防止策略升级复活已过滤手写；题卡与放大预览新增折叠恢复面板及 `POST /api/questions/<id>/restore-ink-figure` 一键恢复（`QB_FIGURE_INK_AUTO_EXCLUDE=0` 可关闭）。
 - **文字先出 + 持久化后台队列 `FigureJob`（Phase 2）**：新增 `FigureJob` 模型及数据库迁移 `0037_figurejob`、worker 独立 `figure_job_lane` 与启动中断恢复。含候选图的题卡先交出题干与选项，老师编辑文字不被后台配图覆盖；纯文字题创建 0 任务；处理中拦截通过与入库，提供「手动框图 / 确认无图」随时取消接管、失败一键「重试配图」、指数退避（5s/20s/60s）、配额耗尽同卷暂停与 `/api/papers/<id>/figure-jobs` 轻量轮询（`QB_ASYNC_FIGURE_JOBS=0` 可退回同步模式）。
@@ -327,7 +336,7 @@
 
 **解析图和题干图可以放到右上/左上环绕，尺寸可直接调；纸面用左文右图的双栏面板，截图先收白边。**
 
-- 说明：[3.1.0 更新说明](docs/release-notes-v3.1.0.md)
+- 说明：[3.1.0 更新说明](docs/releases/release-notes-v3.1.0.md)
 
 - **解析图排法**：每张解析图可选「自动 / 整行 / 左上 / 右上」，并保留原来的「解析前 / 解析后 / 指定段落」位置。右上、左上让正文从图旁边绕过去，最多占正文 46%；自动只在高图且正文够长时环绕，短解析仍整行。编辑器里新增「适合环绕」一键把图收到 75 毫米并放右上。
 - **图的大小直接可调**：解析图宽度现在是「毫米输入 + 滑杆 + 小/中/大/整行预设」，旁边实时显示按原图比例算出的高度。环绕最多 75mm（字号 14/16 磅时纸面会再收一点），要更大就点「整行」；这比只填一个毫米数直观。
@@ -342,19 +351,19 @@
 
 **多题截图拆卡、A3 双页预切、粘贴截图、OneNote 初始化；本版修复 OneNote 缩放、页面 ID 和复制后抢焦点。**
 
-- 说明：[3.0.0 更新说明](docs/release-notes-v3.0.0.md)
+- 说明：[3.0.0 更新说明](docs/releases/release-notes-v3.0.0.md)
 - **OneNote 打开时真的会放大**：有些 OneNote 版本不把缩放控件暴露给 UI Automation；现在改用 OneNote 视图快捷键，打开题目后放大到约 160%。
 - **OneNote 页面更干净**：新页面标题只写“第 N 题”，不再显示“题目 ID / 复制题目 ID”。旧页面已写入的内容不自动改写。
 - **复制 ID 后原地不动**：`tiyouju://copy/...` 只写剪贴板，不再把题有据窗口拉到前台，也不改变 OneNote 当前页和滚动位置。
 - **上下题卡不再左右误切**：A3 预切要求中缝居中、两侧接近、空白带够宽；没有 MinerU 块时按可见卡片间隙上下切；碎片卡会被拦下。
 - **预览/组卷弹窗按钮不再被裁**：窗口较矮或界面放大时，弹窗高度按视口减内边距计算，标题栏和状态条固定，右上角“预览 A4 试卷 / 导出”不会被顶部挡住。
-- 其余内容与 [2.3.55 更新说明](docs/release-notes-v2.3.55.md) 相同：多题截图拆卡、A3 双页预切、粘贴截图、OneNote 新电脑初始化、后台补原图和配图。
+- 其余内容与 [2.3.55 更新说明](docs/releases/release-notes-v2.3.55.md) 相同：多题截图拆卡、A3 双页预切、粘贴截图、OneNote 新电脑初始化、后台补原图和配图。
 
 ## 2.3.55
 
 **小截图先出文字题；一张截图有几道题就拆几张卡，MinerU 给每题切原题卡；配图在后台补。**
 
-- 说明：[2.3.55 更新说明](docs/release-notes-v2.3.55.md)
+- 说明：[2.3.55 更新说明](docs/releases/release-notes-v2.3.55.md)
 - **OneNote 新机器自动初始化**：机器上从来没有建过/打开过 OneNote 笔记本时，不再停在“请先打开笔记本”。题有据会先唤起桌面版 OneNote，在本机 `Documents\题有据笔记` 创建专用笔记本和「题有据」分区；这一步不需要微软账号或 OneDrive。当前 OneNote 版本不允许建笔记本时，退回独立 `.one` 分区或 OneNote 的「未归档笔记」，单题笔记仍可写入。连续做题需要笔记本时会明确提示。
 - **OneNote 首次启动不再被误杀**：旧桥接把启动超过 2 秒、还没露出主窗口的 OneNote 当成无头进程清理，首次启动/杀软扫描/漫游配置下会被反复拉起又杀掉。现在只清理明确的 `/hyperlink` 无头进程，普通启动给 60 秒宽限，并识别首次设置、登录等非主窗口。
 - **公式选项不再被四栏挤断**：预检测量选项栏宽时，正文里的公式也按住不折行。`$\ln(y-x+1)>0$` 这类选项在四栏里会整条量出 126px（正文只有 115px），自动降到两栏；导出的 Word / PDF 里 `>0` 不再掉到第二行。原来只按住正文，公式内部仍按打印样式在运算符处折行，`scrollWidth` 正好等于 `clientWidth`，被误判成放得下。
@@ -377,7 +386,7 @@
 
 **单张小尺寸截图先看图识读，不再先等 MinerU；题目没有图就直接丢弃 MinerU 结果，有图才并行抠图。**
 
-- 说明：[2.3.54 更新说明](docs/release-notes-v2.3.54.md)
+- 说明：[2.3.54 更新说明](docs/releases/release-notes-v2.3.54.md)
 - **小截图先识读**：手机截图、单题截图（单张、最长边 ≤1800、总像素 ≤200 万）即使配了 MinerU，也先整图交给看图模型识读，省掉一次云端版面解析等待。
 - **无图直接丢弃 MinerU**：看图模型判断题目没有配图时，不等 MinerU、不使用它的结果；题干提到图形或模型标记缺图时，才把 MinerU 检出的图形块挂到题卡，不重新识读文字。
 - **并行抠图**：需要配图时，MinerU 版面解析与看图识读同时发出；识读结束按需取图，失败只提示核对配图，不影响文字题卡。
@@ -387,7 +396,7 @@
 
 **OneNote 做题快捷方式补齐：`Ctrl+M` 打开当前题，`Ctrl+Shift+M` 新建一次练习；打开页面和练习时都会自动缩放并定位。**
 
-- 说明：[2.3.53 更新说明](docs/release-notes-v2.3.53.md)
+- 说明：[2.3.53 更新说明](docs/releases/release-notes-v2.3.53.md)
 - **新建练习快捷键**：在当前题上按 `Ctrl+Shift+M`，直接在 OneNote 里追加一次练习；`Ctrl+M` 仍然只打开已有笔记，没有笔记时才新建第一页。快捷键说明面板已同步。
 - **打开时的缩放与位置**：修复 OneNote 缩放不生效。现在不依赖有时为空的 COM 当前窗口，改从 OneNote 主窗口读取视图；缩放值改为直接写入并回车提交。纯页面跳转、打开某次练习、新建练习都会应用，练习定位保留自己的滚动位置。
 
@@ -396,7 +405,7 @@
 
 **普通试卷默认流程：软件先判断资料类型，是普通试卷就直接按题号切出原图题卡并全量转可编辑文字；复杂教辅仍由助手接管。OneNote 页面新增「复制题目 ID」，不用切回题库就能把短码发给 AI。**
 
-- 说明：[2.3.52 更新说明](docs/release-notes-v2.3.52.md)
+- 说明：[2.3.52 更新说明](docs/releases/release-notes-v2.3.52.md)
 
 - **普通试卷默认快车道**：`tiyouju upload <文件> --parse-mode mineru --cut-only --wait`（MCP `upload_paper(parse_mode="mineru", cut_only=true, allow_cloud=true)`；仍需明确云授权，MinerU 切题模式不需要看图读题密钥）——MinerU 扫整卷后软件按题号和版面一次切出全部原图题卡（`source_image` 黄卡，不识读、不打勾、不入库），普通试卷随后直接全量 `read-cuts --wait` 转可编辑文字，不再中途询问使用者；`--wait` 可能提前返回，转完用 `cards --summary` 看 `source_image_mode=0` 确认。复杂教辅或自动切不对时仍走 `--scan-only` 由助手自己划题。Skill 的 `references/intake-review.md`、`references/commands.md` 与 MCP 说明同步改默认。
 - **`tiyouju confirm-structure <试卷>` / MCP `confirm_paper_structure`**（`tiyouju/scanning.py`、`tiyouju/commands.py`、`tiyouju/mcp.py`）：包装已有 `POST /api/papers/<id>/confirm-structure`；`needs_grouping` 时确认题号重启的资料属于同一份、按建议分组继续切题（重复题号分属不同题组），确实是多份资料仍交用户拆分；`wait` 的退出提示同步指向它。
@@ -412,7 +421,7 @@
 - 支持单张无题号截图整图成题：MinerU 未检出印刷题号时自动整图切为第 1 题；未配 MinerU 但已配看图读题服务时，单张截图直接由看图模型识读。
 - 修复透明底 PNG/WebP 截图变纯黑、以及小截图被扫描件去阴影滤镜涂糊的问题；剪贴板截图默认关闭扫描件效果。
 - 支持在 Eagle 题库工作台直接 `Ctrl+V` 粘贴或拖入截图上传识读。
-- [2.3.51 更新说明](docs/release-notes-v2.3.51.md)
+- [2.3.51 更新说明](docs/releases/release-notes-v2.3.51.md)
 
 
 ## 2.3.50
@@ -426,14 +435,14 @@
 - 重设计复制题目 ID 后的「已复制」状态徽章：轻盈翠绿圆底白色对勾图标与胶囊提示，并同步高亮左侧 `Q-...` 定位码。
 - 选中文件夹的常驻底色与鼠标悬停暗度保持完全一致（`rgba(15, 23, 42, 0.05)`）。
 - 支持右键「原资料已归档」分组一键展开或整组移入回收站（支持 `Ctrl+Z` 撤销，不动正式题库试题）。
-- [2.3.49 更新说明](docs/release-notes-v2.3.49.md)
+- [2.3.49 更新说明](docs/releases/release-notes-v2.3.49.md)
 
 
 ## 2.3.48
 
 - 修复左侧目录树点击选中文件夹后不保持暗灰高亮的问题（现在会一直保持选中高亮，明确指示右侧内容来源）。
 - 修复回收站中点击「彻底删除」或「清空回收站」时因“还有题在正式题库里”或 `archived` 标记导致无法删除的问题：现在支持先撤回再一并永久清除关联试题与原卷，并同步清理随资料归档的孤儿文件夹。
-- [2.3.48 更新说明](docs/release-notes-v2.3.48.md)
+- [2.3.48 更新说明](docs/releases/release-notes-v2.3.48.md)
 
 
 ## 2.3.47
@@ -445,21 +454,21 @@
 - 题库删除与贴标接入统一撤销，支持界面前进/后退，并恢复题库删除、撤销、文件夹切换和录题页返回时的阅读位置。
 - 文件夹单击沿用悬停外观，展开时隐藏计数；移除题库顶栏撤销按钮。
 - 保留 OneNote 回跳时的做题状态，移除 OneNote 的 OpenCode 一键订正入口与相关服务。
-- [2.3.47 更新说明](docs/release-notes-v2.3.47.md)
+- [2.3.47 更新说明](docs/releases/release-notes-v2.3.47.md)
 
 
 ## 2.3.46
 
 - 标签「＋」按钮悬浮时显示「添加标签 (T)」。
 - 单题贴标、批量贴标和粘贴标签保存后，列表保留当前题的阅读位置。若贴标后题目离开筛选结果，列表保留附近的位置。
-- [2.3.46 更新说明](docs/release-notes-v2.3.46.md)
+- [2.3.46 更新说明](docs/releases/release-notes-v2.3.46.md)
 
 
 ## 2.3.45
 
 **修复 Windows 下点击 OneNote「AI 订正答案（OpenCode）」弹全黑空框与后台黑框闪烁的问题，并解决反复授权、窗口躲在后台与 Web 端模型切换失效。**
 
-- 说明：[2.3.45 更新说明](docs/release-notes-v2.3.45.md)（仅 Windows 安装包，未签名）
+- 说明：[2.3.45 更新说明](docs/releases/release-notes-v2.3.45.md)（仅 Windows 安装包，未签名）
 
 - **OpenCode 原生桌面窗口、公式排版与自动置前（`opencode_window.py`、`internal_runtime.py`、`backend/core/opencode_correction.py`、`backend/core/tiyouju_protocol.py`）**：修正 `launch_tui` 在 `CREATE_NEW_CONSOLE` 下绑定 `DEVNULL` 导致全黑空框的问题；打包桌面端优先通过内置 WebView2 独立窗口（`--internal-role opencode-window`）展示 OpenCode 原生会话界面，内联离线 KaTeX 字体与渲染器自动把对话里的 `$...$` / `$$...$$` / `\(...\)` / `\[...\]` 渲染为数学公式，支持单窗切换会话、应用图标与前台置顶；找不到桌面运行时依次回退 Edge/Chrome `--app=` 独立窗口、默认浏览器与无 `DEVNULL` 遮蔽的 `opencode attach` 控制台，并同步修复 `open_providers_terminal` 的 `DEVNULL` 重定向。
 - **免反复目录授权、稳住端口与绕过本地代理（`backend/core/opencode_correction.py`、`backend/core/tiyouju_protocol.py`、`frontend/assistant-connect.js`）**：默认配置与旧项目自动补齐 `read`/`glob`/`grep`/`list`/`skill`/`external_directory` 允许规则（不覆盖用户已改模型与权限），并在新建会话时同步下发会话级 `permission` 规则集；`ensure_server` 排除卡在待授权状态的旧会话阻拦，按配置指纹与 `window_hidden` 标记在空闲时平滑切换，优先使用固定端口 `18768` 并把 OpenCode 窗口左下角（含 Edge 与 WebView2）切换过的模型自动同步回专属项目 `opencode.json`（及首轮 `prompt_async` 请求），确保跨题打开或重启后依然沿用所选模型；本机回环 HTTP 显式绕过系统代理，向导缓存已发现视觉模型并在设置中提示 Web 端模型开关位置。
@@ -472,7 +481,7 @@
 
 **OneNote 练习页新增「AI 订正答案（OpenCode）」与「接 AI 助手」五步配置绑定向导，严格坚持「一题一会话」；同步合入 Eagle 工作台构树提速、四模块拆解与收藏/日期筛选/批量贴标防重刷优化。**
 
-- 说明：[2.3.44 更新说明](docs/release-notes-v2.3.44.md)（仅 Windows 安装包，未签名）
+- 说明：[2.3.44 更新说明](docs/releases/release-notes-v2.3.44.md)（仅 Windows 安装包，未签名）
 
 - **专属 OpenCode 项目（`backend/core/opencode_correction.py`）**：首次初始化或使用时自动建出 `题有据-数学学习/`（`AGENTS.md` + `opencode.json` + `.opencode/skills/tiyouju/`），把题有据现有 Skill 和 OneNote 批改指南原样搬过去，支持启发式教学与自然追问；重复执行不覆盖用户改过的 `opencode.json`，也不污染用户全局配置。
 - **首次环境检测与绑定向导（`frontend/assistant-connect.js`、`backend/core/assistant_connect.py`、`backend/core/opencode_correction.py`）**：在「接 AI 助手 → OpenCode」提供 5 步向导（安装检测 → 项目初始化 → 免费视觉/自定义模型与 API 配置 → Skill 与协议自检 → 完成绑定），绑定后固定使用该专属项目。
@@ -488,7 +497,7 @@
 
 **修复 OneNote 批量做题丢题/COM 阻塞/命名空间/已删分区卡死等 7 项稳定性问题；合并 PR #55 改版回收站与随资料归档文件夹归位，并修复列表 `.hidden` 失效导致的半屏空白问题。**
 
-- 说明：[2.3.43 更新说明](docs/release-notes-v2.3.43.md)（仅 Windows 安装包，未签名）
+- 说明：[2.3.43 更新说明](docs/releases/release-notes-v2.3.43.md)（仅 Windows 安装包，未签名）
 
 - **OneNote 稳定性与错误可见性（`backend/core/library_onenote.py`、`backend/core/onenote_bridge.ps1`、`tiyouju/library.py`、`frontend/eagle/workbench.js`、`frontend/eagle/workbench-utils.js`）**：为 `Invoke-OneNoteCom` 增加瞬态 RPC 重试；为 `practice_pages` 等补齐 `Ensure-OneNoteWindow` 窗口守护；新增 `Test-OneNoteInRecycleBin` 自动恢复已删练习分区并延后写入初次练习 `state`；`Resolve-OneNoteNamespace` 兼容 2007/2010/2013 页面命名空间并保留 `Outline` `Position`/`Size`；`_xml_safe` 清理 XML 1.0 非法控制字符并补全 `render_question_image` 异常处理与原图 `image_sha256` 校验；`start_attempt` 转换 `0x80042005`/`0x8004200b`/`0x80042014` 报错；`list_linked_notes` 与 CLI `show_onenote` 兼容 `notebook`/`section` 字段；延长桌面错误 Toast 时长并提供手动关闭按钮。
 - **Eagle 回收站改版与随资料归档文件夹归位（`frontend/eagle/index.html`、`frontend/eagle/workbench.css`、`frontend/eagle/workbench-render.js`、`frontend/eagle/workbench.js`，合并 PR #55）**：回收站采用单卡列表与下划线分段筛选，按资料聚合随资料归档的章节夹簇，并将父资料已归档的自建子夹收拢进「原资料已归档」分组；修复 `#questionListContainer { display: flex }` 盖住 `.hidden` 导致回收站/OneNote 时间轴上方留白问题，并避免独立函数抽出测试缺少 `DETACHED_FOLDER_PARENT`；放宽活跃资料判断同时识别 `entryArchived` 状态。
@@ -499,7 +508,7 @@
 
 **Eagle 工作台交互与视觉精修：减噪悬浮提示、3 秒停留防误触「最近浏览」、Eagle 式自动显隐兼靠近放大滚动条、卡片左右对称留白；新增「最近在 OneNote 做题」筛选与文件夹右键多选/连续记笔记。**
 
-- 说明：[2.3.42 更新说明](docs/release-notes-v2.3.42.md)（仅 Windows 安装包，未签名）
+- 说明：[2.3.42 更新说明](docs/releases/release-notes-v2.3.42.md)（仅 Windows 安装包，未签名）
 
 - **悬浮提示减噪（`frontend/eagle/workbench.js`、`frontend/eagle/workbench-utils.js`、`frontend/eagle/index.html`）**：委托悬浮加入 `380ms` 防闪烁延迟并仅 `:focus-visible` 键盘焦点弹出；去掉「查看解析」「+ 试题篮」「收藏」及筛选芯片等自明控件的冗余 `title`，支持 `data-no-tip` 与通用短符号拦截。
 - **「最近浏览」防误触与单题移出（`frontend/eagle/workbench.js`、`backend/core/library_browse.py`）**：单击选中题卡停留满 `3 秒` 或触发查看解析/审题（切换停留 `1.2 秒`）/原卷/编辑/OneNote 等主动行为后才计入；支持在「最近浏览」中右键单题移除（`DELETE /api/library/<id>/view`）并新增批量浏览同步接口 `POST /api/library/views/sync`。
@@ -512,7 +521,7 @@
 
 **OneNote 连续练习按日期分区、保留每一次练习；新增 Ctrl+Alt+↑/↓ 在 OneNote 里翻题；全屏时 OneNote 会到前面来。**
 
-- 说明：[2.3.41 更新说明](docs/release-notes-v2.3.41.md)（仅 Windows 安装包，未签名）
+- 说明：[2.3.41 更新说明](docs/releases/release-notes-v2.3.41.md)（仅 Windows 安装包，未签名）
 
 - **分区名带日期（`backend/core/library_onenote.py`、`backend/core/onenote_bridge.ps1`）**：`12-02 · 3 题`；同一天第二个同题数分组自动加 `(2)`。同一组题同一天再打开复用当天分区，换一天就是新的一次练习。旧的 `2 题 · 哈希` 分区保持不动。
 - **每次练习都进历史（`backend/core/library_onenote.py`）**：题目的 OneNote 关联里记录每一次练习页（日期、分区、页面链接、题数）。没有单题笔记时最新一次是默认入口；有单题笔记时笔记仍是主入口，练习页只进记录。
@@ -529,7 +538,7 @@
 
 **批量栏统一「雅纸·黛绿」、列表到底回弹、F11 真正盖住任务栏；OneNote 连续练习大幅提速，失败时会说明题号和原因。**
 
-- 说明：[2.3.40 更新说明](docs/release-notes-v2.3.40.md)（仅 Windows 安装包，未签名）
+- 说明：[2.3.40 更新说明](docs/releases/release-notes-v2.3.40.md)（仅 Windows 安装包，未签名）
 - **批量操作浮动底栏**：深蓝胶囊改为暖纸底、细墨边、松绿主按钮，和题卡同一套视觉；布局与入口不变。
 - **列表到底回弹**：题目列表/回收站已经滑到底时继续向下滚轮，会轻弹一下；不改滚动位置，尊重 `prefers-reduced-motion`。
 - **F11 真全屏**：按整块屏幕铺满并临时置顶盖住任务栏；切到其它软件自动摘掉置顶，退出时收回工作区；修正 `SetWindowPos` 传 int `-1` 被截断导致置顶不生效的问题。
@@ -541,7 +550,7 @@
 
 **修复部分老题库升级到 2.3.38 启动迁移时因历史悬空外键（`core_question.group_id` 等）触发 `IntegrityError` 无法启动的问题。**
 
-- 说明见 [2.3.39 更新说明](docs/release-notes-v2.3.39.md)。本版 Windows 安装包未签名。
+- 说明见 [2.3.39 更新说明](docs/releases/release-notes-v2.3.39.md)。本版 Windows 安装包未签名。
 - **迁移前自动修复历史悬空外键（`backend/core/migrations/0036_publishedquestion_view_tracking.py`）**：在 `AddField` 之前先将所有 `on_delete=SET_NULL` 可空外键的悬空引用归 `NULL`（保留全部题卡与入库题），并清理父记录已彻底不存在的衍生/关联孤儿行，通过 SQLite `PRAGMA foreign_key_check`。
 - **修复撤销合并产生悬空外键的源头（`backend/core/library_transfer.py`）**：`undo_merge` 删除 `core_questiongroup`、`core_questiondeletionbatch`、`core_question`、`core_paper`、`core_librarysolution` 前先清空引用它们的可空外键。
 - **回归测试**：`core.test_library_view_tracking.Migration0036DanglingForeignKeyTests`。
@@ -550,7 +559,7 @@
 
 **「最近浏览」正式落库并支持按时间窗回炉复盘；工作台升级「雅纸·黛绿」视觉与批量底栏；Windows 启动更快；新增 AI 只读界面桥。**
 
-- 说明见 [2.3.38 更新说明](docs/release-notes-v2.3.38.md)。本版 Windows 安装包未签名。
+- 说明见 [2.3.38 更新说明](docs/releases/release-notes-v2.3.38.md)。本版 Windows 安装包未签名。
 
 **「最近浏览」落库持久化与按时间窗筛选（近 7/30/60/90 天、翻旧账）**
 
@@ -593,7 +602,7 @@
 
 **被省略号挡住的字，现在一定能看到全名；题号上限从 999 放宽到 9999。**
 
-- 说明见 [2.3.37 更新说明](docs/release-notes-v2.3.37.md)。本版 Windows 安装包未签名。
+- 说明见 [2.3.37 更新说明](docs/releases/release-notes-v2.3.37.md)。本版 Windows 安装包未签名。
 
 - **截断判据改用实测排版宽度（`frontend/eagle/workbench-utils.js`）**：`text-overflow: ellipsis` 时 Chromium 的 `scrollWidth` 会把被裁掉的尾巴算进省略号里，文字多出来不到 1px 时 `scrollWidth === clientWidth`，老判据（`scrollWidth > clientWidth + 1`）因此判成「没被挡住」，气泡不弹。新增 `isEagleTextClipped()`，用 `Range.selectNodeContents()` 量文字未裁剪的真实排版宽度，和元素 padding box 比（`Range` 与 `getBoundingClientRect()` 共用同一套缩放后坐标，界面缩放不影响判断）。
 - **章节、小节节点的气泡补上路径（`frontend/eagle/workbench.js`）**：类型名是 `bookchapter` / `booksection`（没有下划线），早先写成 `book_chapter` / `book_section` 导致「路径：…」永远算不出来，气泡里只剩时间戳。章、节仍然遵守「被挡住才弹」。
@@ -604,7 +613,7 @@
 
 **工作台脚本再拆一层；OneNote 支持「放进一个分区连续做题」。**
 
-- `frontend/eagle/workbench.js` 从 20,620 行降到 17,229 行；拆出的 264 个函数按用途放进 `workbench-render.js`、`workbench-folder.js`、`workbench-utils.js`。详见 [2.3.36 更新说明](docs/release-notes-v2.3.36.md)。本版 Windows 安装包未签名。
+- `frontend/eagle/workbench.js` 从 20,620 行降到 17,229 行；拆出的 264 个函数按用途放进 `workbench-render.js`、`workbench-folder.js`、`workbench-utils.js`。详见 [2.3.36 更新说明](docs/releases/release-notes-v2.3.36.md)。本版 Windows 安装包未签名。
 - **只搬不碰顶层状态的函数**：classic script 之间只共享 `function` 声明，顶层 `const/let` 各文件独立；搬走一个引用顶层常量的函数就是运行时 `ReferenceError`。被测试按标记整块取用的净化器与文件夹键盘导航两段原样保留。
 - **测试现代化（8 个文件 + `frontend/test_eagle_source.js`）**：把「函数 A 到函数 B 的字符区间」切片改成按函数名取（`functionRange` / `functionSource`），不再依赖文件布局；`eslint.config.mjs` 为这四份脚本按实际情况关掉跨文件误报并写明原因。
 - **OneNote 连续做题（`backend/core/library_onenote.py`、`onenote_bridge.ps1`、`frontend/eagle/workbench.js`、`frontend/eagle/index.html`）**：工具栏新增「在 OneNote 连续做题」，把选中的题按顺序写进同一个 OneNote 分区，并弹出顺序对话框（可调整、保存后直接打开第一题）；翻页用 `Ctrl + Page Down / Page Up`。后端新增 `api/library/onenote/practice` 与 `practice/<id>` 两条只读/建页接口。
@@ -613,7 +622,7 @@
 
 **工作台那个两万六千行的页面拆开了；发版流水线不再「永远红着」。**
 
-- `frontend/eagle/index.html` 从 26,739 行降到 2,077 行：样式搬进 `frontend/eagle/workbench.css`，脚本搬进 `frontend/eagle/workbench.js`；页面结构、加载顺序、样式级联和 `?v=` 缓存指纹都没变。详见 [2.3.35 更新说明](docs/release-notes-v2.3.35.md)。本版 Windows 安装包未签名。
+- `frontend/eagle/index.html` 从 26,739 行降到 2,077 行：样式搬进 `frontend/eagle/workbench.css`，脚本搬进 `frontend/eagle/workbench.js`；页面结构、加载顺序、样式级联和 `?v=` 缓存指纹都没变。详见 [2.3.35 更新说明](docs/releases/release-notes-v2.3.35.md)。本版 Windows 安装包未签名。
 - **发布流水线（`.github/workflows/release.yml`、`packaging/check_release_signing.ps1`、`CODE_SIGNING_POLICY.md`）**：没有 SignPath 凭证时不再让整条运行变红，明确走未签名通道并在标题写明「未签名版」；八个签名相关步骤按 `enabled` 门控。凭证齐备时照旧：签完必须校验通过才发布。
 - **测试入口（`frontend/test_eagle_source.js` 与 61 个测试）**：测试改读"还原后的一整页"，断言不用改；新增路由守护（`backend/core/test_frontend_files_served.py`），拆出去的文件取不到就会红。
 
@@ -621,7 +630,7 @@
 
 **新增 `tiyouju provider-check`：发版前先用真 Key 连一次；测试不再被本机设置带红。**
 
-- `tiyouju provider-check opencode_go`（或 `--all`）用已保存的密钥发一张合成图，确认这家**现在真的能用**；没通过退出码 3。详见 [2.3.34 更新说明](docs/release-notes-v2.3.34.md)。本版 Windows 安装包未签名。
+- `tiyouju provider-check opencode_go`（或 `--all`）用已保存的密钥发一张合成图，确认这家**现在真的能用**；没通过退出码 3。详见 [2.3.34 更新说明](docs/releases/release-notes-v2.3.34.md)。本版 Windows 安装包未签名。
 - **服务商连通性（`tiyouju/`、`tiyouju_cli.py`、`skills/tiyouju/references/commands.md`）**：命令行的错误响应体也认 `message`，不再只认 `error`；命令可以自带退出码。
 - **测试隔离（`backend/core/test_v110_types_origin.py`、`test_origin_editor.py`）**：`use_temp_data()` 现在把模型偏好、凭据、标签答案设置一并指到临时目录。以前只隔离 `DATA_ROOT`，本机把读题方式切成「助手」后，区域识读的两条用例就会红，而 CI 上是绿的。
 - **抖动（`backend/core/test_tiyouju_cli.py`）**：`LiveServerTestCase` 先探到端口应答再跑用例，不再因为机器忙而整批败在「连不上题有据」。
@@ -631,33 +640,33 @@
 
 **OpenCode Go 能用了：补上网关要的会话号；「保存更改」不再挂在“已保存”旁边。**
 
-- 修 OpenCode Go 的 `HTTP 400 MissingSessionID`：请求补上 `x-opencode-session` 与自己的 `TiYouJu` User-Agent。详见 [2.3.33 更新说明](docs/release-notes-v2.3.33.md)。本版 Windows 安装包未签名。
+- 修 OpenCode Go 的 `HTTP 400 MissingSessionID`：请求补上 `x-opencode-session` 与自己的 `TiYouJu` User-Agent。详见 [2.3.33 更新说明](docs/releases/release-notes-v2.3.33.md)。本版 Windows 安装包未签名。
 - **网关请求头（`backend/core/provider_catalog.py`、`readers.py`、`library_ai_settings.py`、`reader_test.py`）**：读题、框选识读、连接测试、标签答案四条路都带同一份会话号；别的服务商不受影响。**配置底栏（`frontend/api-settings.js`、`frontend/api-redesign.css`）**：没有未保存改动时不显示「保存更改 / 放弃更改」，只留一行结果文字。
 
 ## 2.3.32
 
 **新增 OpenCode Go 服务商：一个 Key 用 DeepSeek / MiniMax / Qwen 等多家视觉模型。**
 
-- 「设置 → API 配置」的看图读题与标签答案都能选 OpenCode Go，默认模型 DeepSeek V4.1 Flash 1017（`deepseek-v4.1-flash`）。详见 [2.3.32 更新说明](docs/release-notes-v2.3.32.md)。本版 Windows 安装包未签名。
+- 「设置 → API 配置」的看图读题与标签答案都能选 OpenCode Go，默认模型 DeepSeek V4.1 Flash 1017（`deepseek-v4.1-flash`）。详见 [2.3.32 更新说明](docs/releases/release-notes-v2.3.32.md)。本版 Windows 安装包未签名。
 - **服务商目录与读题请求（`backend/core/provider_catalog.py`、`readers.py`、`library_ai_settings.py`）**：接口 `https://opencode.ai/inference/go/openai/v1`（OpenAI 兼容）；读题温度 0、`reasoning_effort: none`，网关不认这个字段时自动去掉重发；答案侧可用同一份密钥，也能复用读题侧已保存的。前端同步服务商名与建议模型（`frontend/api-settings.js`、`frontend/eagle/index.html`）。
 
 ## 2.3.31
 
 **全屏时任务栏不再盖住最后一题的按钮；窗口也不会再落到任务栏下面。**
 
-- 窗口按自己所在那块显示器的工作区收放（多屏、任务栏在左侧或顶部都算得对），启动尺寸不再超出可用区域。详见 [2.3.31 更新说明](docs/release-notes-v2.3.31.md)。本版 Windows 安装包未签名。
+- 窗口按自己所在那块显示器的工作区收放（多屏、任务栏在左侧或顶部都算得对），启动尺寸不再超出可用区域。详见 [2.3.31 更新说明](docs/releases/release-notes-v2.3.31.md)。本版 Windows 安装包未签名。
 - **全屏与任务栏（`app_window.py`、`test_app_window.py`）**：软件全屏（F11）原先按**整块屏幕**铺，任务栏仍压在最上层，题卡上吸底的按钮条正好落在被盖住的那一条里 —— 最后一题的按钮看不见也点不到。现在进全屏先退出最大化、再按工作区铺满（最大化的窗口不接受 `SetWindowPos` 改几何），退出全屏和从桌面图标 / OneNote 回到窗口时各再收一次。
 
 ## 2.3.30
 
 - 「API 配置」首屏直接显示 MinerU 整卷自动切题、Token 输入与保存状态。
-- 看图读题和答案与标签建议分别在各自卡片选择服务、填写密钥和测试连接。同一家服务共用一个密钥。详见 [2.3.30 更新说明](docs/release-notes-v2.3.30.md)。本版 Windows 安装包未签名。
+- 看图读题和答案与标签建议分别在各自卡片选择服务、填写密钥和测试连接。同一家服务共用一个密钥。详见 [2.3.30 更新说明](docs/releases/release-notes-v2.3.30.md)。本版 Windows 安装包未签名。
 
 ## 2.3.29
 
 **助手拿到的手册只有一份；命令行与 MCP 服务器拆成独立模块。**
 
-- 说明见 [2.3.29 更新说明](docs/release-notes-v2.3.29.md)。本版 Windows 安装包未签名。
+- 说明见 [2.3.29 更新说明](docs/releases/release-notes-v2.3.29.md)。本版 Windows 安装包未签名。
 
 - **接管指南单一事实源（`tiyouju_cli.py`、`skills/tiyouju/`）**：`tiyouju skill` 改成直接输出技能包里的原文件（SKILL.md + 命令手册 + 逐题工作流 + 安装收尾），不再输出手抄在 CLI 里的另一份命令清单 —— 命令改了，手册自动跟着改。
 - **助手手册去版本化（`skills/tiyouju/SKILL.md`、`skills/tiyouju/references/commands.md`）**：去掉「1.21.1 当前规则」「1.11.13」这类按版本号叠加、互相覆盖的写法，规则按主题归到唯一位置；新增「红线：不能做的事」与「场景 → 用哪个命令 / MCP 工具」对照表。
@@ -666,18 +675,18 @@
 ## 2.3.28
 
 - 「下载并安装」把下载、校验、备份和安装连成一次操作。编辑进行中会暂停安装，已校验的安装包可直接续用。
-- 用应用内进度卡展示更新步骤。详见 [2.3.28 更新说明](docs/release-notes-v2.3.28.md)。本版 Windows 安装包未签名。
+- 用应用内进度卡展示更新步骤。详见 [2.3.28 更新说明](docs/releases/release-notes-v2.3.28.md)。本版 Windows 安装包未签名。
 
 ## 2.3.27
 
 - 题有据助手在 OneNote 写回评语、提示或解答前应用 `eli5`，根据读者已掌握的步骤和本次需求调整讲法。
-- 官网增加按要求把提示写回 OneNote 的示例。详见 [2.3.27 更新说明](docs/release-notes-v2.3.27.md)。本版 Windows 安装包未签名。
+- 官网增加按要求把提示写回 OneNote 的示例。详见 [2.3.27 更新说明](docs/releases/release-notes-v2.3.27.md)。本版 Windows 安装包未签名。
 
 ## 2.3.26
 
 **屏幕上的正文换成思源宋体，中文不糊、西文有书卷气**
 
-- 说明见 [2.3.26 更新说明](docs/release-notes-v2.3.26.md)。本版仍为未签名修复版。
+- 说明见 [2.3.26 更新说明](docs/releases/release-notes-v2.3.26.md)。本版仍为未签名修复版。
 
 - **屏幕正文字体（`frontend/eagle/index.html`）**：题干、解析、选项的屏幕正文改成「Times New Roman + 思源宋体（Source Han Serif SC）」。教辅原书本是宋体，但屏幕小字号下 SimSun 笔画会粘连发虚，整屏看下去发胀；中文换思源宋体后清晰度明显改善，西文保留 Times New Roman 的书卷气与数学斜体惯例。
 - **只改屏幕，不改打印**：打印导出走 `styles.css` 的 `--content-font`，仍是宋体，导出的 PDF 与改前一致；界面本身的字体也一个字没动。
@@ -687,7 +696,7 @@
 
 **配图回到它被引用的地方；题面里的多张图横排；配图怎么摆可以自己掌控**
 
-- 说明见 [2.3.24 更新说明](docs/release-notes-v2.3.24.md)。本版仍为未签名修复版。
+- 说明见 [2.3.24 更新说明](docs/releases/release-notes-v2.3.24.md)。本版仍为未签名修复版。
 
 - **配图随文（`frontend/eagle/index.html`、`backend/core/library.py`）**：题面里写着「如图①」「如图②」的图不再一股脑排在题干末尾，而是回到引用它的那句话旁边，还原书上「文在左、图在右」的版式。印在解析旁边的图跟着解析走，学生展开解析才看见；配图上印刷的「图①/图②」编号也补齐了，不用靠数第几张去猜。
 - **多图横排（`frontend/eagle/index.html`）**：同一道题有多张图时排成两列，不再竖着摞成一列占掉大半屏、左边空一大块。
@@ -698,13 +707,13 @@
 
 - 修复目录单击与双击互相抵消、教材章节漏绑双击，以及 Enter 改名确认后又进入编辑的问题。
 - 修复目录箭头/题数点击后的键盘焦点、快速审题 Tab 焦点及长题遮挡操作栏的问题。
-- 说明见 [2.3.23 更新说明](docs/release-notes-v2.3.23.md)。本版仍为未签名修复版。
+- 说明见 [2.3.23 更新说明](docs/releases/release-notes-v2.3.23.md)。本版仍为未签名修复版。
 
 ## 2.3.22
 
 **双击文件夹可以展开，已经展开时连同下级一起收起；快速审题的按钮栏晚 2 秒再淡出，题卡大小不变**
 
-- 说明见 [2.3.22 更新说明](docs/release-notes-v2.3.22.md)。
+- 说明见 [2.3.22 更新说明](docs/releases/release-notes-v2.3.22.md)。
 
 - **文件夹双击（`frontend/eagle/index.html`、`frontend/test_eagle_folder_keyboard.js`）**：收着的文件夹双击展开一层；已经展开时，双击收起这一支和下面的子文件夹。改名仍用 Enter 或 F2。
 
@@ -715,7 +724,7 @@
 
 **录入页入口留在原位、文件夹用键盘改名、上传遮罩盖住顶栏、空标签框不再乱弹**
 
-- 说明见 [2.3.21 更新说明](docs/release-notes-v2.3.21.md)。
+- 说明见 [2.3.21 更新说明](docs/releases/release-notes-v2.3.21.md)。
 - **录入页侧栏（`frontend/index.html`、`frontend/styles.css`、`frontend/test_entry_redesign.js`）**：滚动条改到按钮下面，试卷一多时「题库工作台」和「设置」仍留在原位。
 - **文件夹（`frontend/eagle/index.html`、`frontend/test_eagle_folder_keyboard.js`）**：改名改为 Enter 或 F2，双击改为连同下级一起收起。键盘选文件夹不再把焦点交给题目。
 - **上传记录遮罩（`frontend/eagle/index.html`、`frontend/test_eagle_upload_and_folder_perf.js`）**：灰色遮罩盖住顶栏，不再在上面留一条白。
@@ -726,7 +735,7 @@
 
 **更新分步安装、子文件夹右键收起、快速审题不再闪一下、切换原卷模式时整页留在右栏**
 
-- 说明见 [2.3.20 更新说明](docs/release-notes-v2.3.20.md)。
+- 说明见 [2.3.20 更新说明](docs/releases/release-notes-v2.3.20.md)。
 
 **按空格打开快速审题时，顶栏和底栏不再闪一下**
 
@@ -3552,7 +3561,7 @@ jikao-project（成考助手）和你那个高中数学题库怎么摆 API 配�
 - 即时标签修改局部更新题卡及详情，保留阅读位置与勾选；已退出筛选的当前题暂留并注明原因。
 - 系统模板增加宽主题、具体概念和方法适用条件，经明确预览导入；升级不自动调整原目录。AI 新建议保存生成目录快照，新标签由人工确定父级后创建采纳。
 - 替换、关系修改和撤销均核验版本及唯一请求编号，保护人工内容和迟到结果。保留审核、原卷校正与 PDF 导出修复。
-- 本版提供本地验收安装包及便携包，未公开发布，也不自动升级当前安装。使用说明见 [1.21.0 标签说明](docs/release-notes-v1.21.0.md)。
+- 本版提供本地验收安装包及便携包，未公开发布，也不自动升级当前安装。使用说明见 [1.21.0 标签说明](docs/releases/release-notes-v1.21.0.md)。
 
 ## 1.20.3（本地修正版）
 
@@ -3579,7 +3588,7 @@ jikao-project（成考助手）和你那个高中数学题库怎么摆 API 配�
 - 单题标签选择器保留搜索、常用、最近使用和新建标签；模板与清空目录移到标签管理，避免日常贴标时误操作全库。
 - AI 建议支持逐条采纳或拒绝，处理后立即收起；保留同一浏览器会话内尚未提交的修改，并在提交期间锁定操作。
 - 窄屏点击题卡不再自动弹出遮挡题面的详情栏；通过“标签与详情”主动打开。保留 PDF 导出、原卷校正和人工题库成果。
-- 本版仅供本地验收，不公开发布，也不自动升级已安装程序。见 [1.20.1 使用说明](docs/release-notes-v1.20.1.md)。
+- 本版仅供本地验收，不公开发布，也不自动升级已安装程序。见 [1.20.1 使用说明](docs/releases/release-notes-v1.20.1.md)。
 
 ## 1.20.0（本地验收版）
 
@@ -3628,28 +3637,28 @@ jikao-project（成考助手）和你那个高中数学题库怎么摆 API 配�
 - 将切题与校正、重新切题、调整页序、题卡回收站和批量审核集中到试卷标题旁的“试卷操作”。工具栏移除重复入口。
 - 分组区分“原卷与题卡”和“批量审核”；批量通过明确说明只处理符合入库条件的题，确认前显示待核对数量并在结果中列出未通过原因。
 - 重新切题入口改为“重新切题…”，并提示先看预演再确认应用；菜单过长时可在窄屏内滚动。
-- 见 [1.18.2 发布说明](docs/release-notes-v1.18.2.md)。
+- 见 [1.18.2 发布说明](docs/releases/release-notes-v1.18.2.md)。
 
 ## 1.18.1（2026-10-09，Windows版）
 
 - 移除已保存题的最后一个框后，直接显示“恢复刚删的框、重新画框、删除这题”，不再留下“结果 1 · 0 段”和空预览。
 - 无框时禁用保存；离开时不再提供无法执行的保存选项。多框题显示当前修改后的框数。
 - 删除整题复用回收站和一次确认，侧栏可直接“恢复这题”；取消或失败保留修改，已入库和识读中题目的删除保护保留。
-- 保留 1.18.0 的找题、直接调框、审核往返、布局历史和 PDF 导出修复。见 [1.18.1 发布说明](docs/release-notes-v1.18.1.md)。
+- 保留 1.18.0 的找题、直接调框、审核往返、布局历史和 PDF 导出修复。见 [1.18.1 发布说明](docs/releases/release-notes-v1.18.1.md)。
 
 ## 1.18.0（2026-10-09，本地验收版）
 
 - 审核界面新增“找题”，可在当前试卷内按题号、页码、题组及已保存题文搜索；搜索结果不重排题卡，跳题时保护未保存改字，并按试卷恢复阅读现场。
 - 原卷界面移除常驻长题目列表；单击题框即选中并显示控制点，框选新增使用十字光标，双击已保存题框返回对应审核题卡。
 - 普通调框、改号和补题直接保存；保存后可留在原卷、明确框下一题或返回审核。拆题、合题仍显示一次影响确认，不自动识读。
-- 保留布局历史、保存后撤销、人工题文与 PDF 导出修复。见 [1.18.0 本地验收说明](docs/release-notes-v1.18.0.md)。
+- 保留布局历史、保存后撤销、人工题文与 PDF 导出修复。见 [1.18.0 本地验收说明](docs/releases/release-notes-v1.18.0.md)。
 
 ## 1.16.1（2026-10-09，本地验收版）
 
 - 原卷选题后新增“修改题号”：输入新题号，直接点侧栏或顶部“保存题号”，无需拆题或重新框选。
 - 改号保留同一题目的范围、颜色、题文、人工配图及题型；同组现有题与普通回收站题号不能重复。改号期间不显示拖框控制点。
 - 改号使用统一保存服务，支持安全重试、跨会话撤销和冲突保护。保存后需要重新核对，旧入库版本保留原题号，不自动识读。
-- 保留 1.16.0 的彩色题框与校正功能，以及 1.15.0 的 PDF 导出修复。见 [改题号说明](docs/release-notes-v1.16.1.md)。
+- 保留 1.16.0 的彩色题框与校正功能，以及 1.15.0 的 PDF 导出修复。见 [改题号说明](docs/releases/release-notes-v1.16.1.md)。
 
 ## 1.16.0（2026-10-09，本地验收版）
 
@@ -3657,7 +3666,7 @@ jikao-project（成考助手）和你那个高中数学题库怎么摆 API 配�
 - 查看时只选题，明确进入调整后才显示当前片段的控制点；重叠范围先选具体题目，拖动达到 4 个屏幕像素才生效，取消或失焦恢复本次手势前的范围。
 - 补题、真正拆题和合题保留原图，识读由用户另外发起；范围保存保留人工文字与配图，拆合撤回旧入库版本并保留结构历史。
 - 统一布局保存服务、版本及完整状态核验、请求去重和持久撤销。跨会话撤销最近一次保存时保护后续修改，审批、入库和任务不自动恢复。
-- 保留 1.15.0 的 Windows PDF 导出修复。见 [操作和数据保护说明](docs/release-notes-v1.16.0.md)。
+- 保留 1.15.0 的 Windows PDF 导出修复。见 [操作和数据保护说明](docs/releases/release-notes-v1.16.0.md)。
 
 ## 1.15.0（2026-10-08，基于 v1.14.3 的 PDF 修复）
 
@@ -3666,11 +3675,11 @@ jikao-project（成考助手）和你那个高中数学题库怎么摆 API 配�
 
 ## 1.12（2026-10-04）
 
-帮助按自动切题和手工练习分别入门，指导栏不遮住题目，也不叠加打开操作窗口；手工练习可实际完成核对、通过、选题和导出，与正式数据分开。修复切题 Ctrl+S 误弹“另存为网页”，PDF 导出等待浏览器完成启动。精简导出位置按钮，折叠内部路径及高级整理选项，快捷键按场景同步说明，统一 Enter 为通过并继续。[完整改进说明](docs/release-notes-v1.12.md)。
+帮助按自动切题和手工练习分别入门，指导栏不遮住题目，也不叠加打开操作窗口；手工练习可实际完成核对、通过、选题和导出，与正式数据分开。修复切题 Ctrl+S 误弹“另存为网页”，PDF 导出等待浏览器完成启动。精简导出位置按钮，折叠内部路径及高级整理选项，快捷键按场景同步说明，统一 Enter 为通过并继续。[完整改进说明](docs/releases/release-notes-v1.12.md)。
 
 ## 1.11.13（2026-10-03，本地验收版）
 
-通过即入库与题库题面编辑；合并核查筛选、明确局部识读填入位置、修复已有AI答案编辑为空、助手任务交接/取消/超时及返回卡顿。MiniMax M3.1答案标签接入；竖排选项、单题留白、题号对齐和不透明折叠菜单。见[完整改进说明](docs/release-notes-v1.11.13.md)。
+通过即入库与题库题面编辑；合并核查筛选、明确局部识读填入位置、修复已有AI答案编辑为空、助手任务交接/取消/超时及返回卡顿。MiniMax M3.1答案标签接入；竖排选项、单题留白、题号对齐和不透明折叠菜单。见[完整改进说明](docs/releases/release-notes-v1.11.13.md)。
 
 ## 1.11.12（2026-10-03，本地验收版）
 
@@ -3695,7 +3704,7 @@ jikao-project（成考助手）和你那个高中数学题库怎么摆 API 配�
 - 应用专用浏览器关闭密码保存提示，避免将 API 密钥当成登录密码；普通浏览器设置不变，密钥仍由应用加密保存。
 - 汇总 1.11.6–1.11.9 本地改进：自动本机分流、手工补齐、完成切题自动识读、直接普通题卡审核、可关闭二次对比、独立密钥删除、默认最大化。
 - 无可用读题服务时，手工文字题重读不清空题干；明确重读沿用普通题流程，旧入库版本和人工权限保护保留。
-- 教材、讲义及检测到多编号范围的合订卷本机托底手工，避免重复题号被合并；CLI/MCP 绿卡文案统一为“识读完成”。详见[本版说明](docs/release-notes-v1.11.10.md)。
+- 教材、讲义及检测到多编号范围的合订卷本机托底手工，避免重复题号被合并；CLI/MCP 绿卡文案统一为“识读完成”。详见[本版说明](docs/releases/release-notes-v1.11.10.md)。
 
 ## 1.11.5（2026-10-03）
 

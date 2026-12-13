@@ -209,5 +209,18 @@ def js_draw_asset(request, asset: str):
     )
 
 
+def whiteboard_avatar_asset(request, asset: str):
+    if re.fullmatch(r"(?:lively|gentle|mentor|minimal)\.(?:webp|png)", asset):
+        content_type = "image/webp" if asset.endswith(".webp") else "image/png"
+    else:
+        raise Http404
+    return _file(
+        FRONTEND / "whiteboard" / "avatars" / asset,
+        content_type,
+        request,
+        cache_control="public, max-age=31536000, immutable",
+    )
+
+
 def health(request):
     return JsonResponse({"ok": True, "app": "question-bank-card"})

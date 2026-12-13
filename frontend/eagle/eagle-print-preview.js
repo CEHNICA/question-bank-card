@@ -35,6 +35,7 @@
   const state = {
     items: [],
     options: {},
+    guidingEdges: [],
     title: "练习",
     token: 0,
     // 预览里逐题调整的结果。父页面是权威持有者，这里先改先看，再回传。
@@ -83,10 +84,16 @@
     return Solutions.selected(item, { ai_answers: Boolean((state.options || {}).ai_answers) });
   }
 
-  function answerRow(number, item, inline) {
+  function formatQuestionNumberLabel(number) {
+    const text = String(number);
+    return text.includes(".") ? text : `${text}.`;
+  }
+
+  function answerRow(number, item, inline, displayDepth = 0) {
     const row = node("div", "print-answer-row" + (inline ? " print-answer-inline" : ""));
     row.dataset.questionId = item.id;
-    row.append(node("strong", "", inline ? "" : `${number}.`));
+    if (displayDepth > 0) row.dataset.handoutDepth = String(displayDepth);
+    row.append(node("strong", "", inline ? "" : formatQuestionNumberLabel(number)));
     const body = node("div");
     const selected = answerContent(item);
     Solutions.render(body, selected && selected.content, { node, QB, empty: "（原卷未提供答案解析）", allowFloats: false, paperPanel: true, fontSize: Number(state.options?.font_size) || 12 });
@@ -434,9 +441,16 @@
     const showAnswers = options.answers !== false && available > 0;
 
     // 分组顺序只有一份定义（导出那边也用同一份）。
-    const grouped = window.ExamExport && typeof window.ExamExport.paperGroups === "function"
-      ? window.ExamExport.paperGroups(items, options)
-      : items.map(value => ["全部", [value]]);
+    const handoutMode = options.group_mode === "handout_tree";
+    const handoutEntries = handoutMode && window.ExamExport && typeof window.ExamExport.handoutEntries === "function"
+      ? window.ExamExport.handoutEntries(items, { guiding_edges: state.guidingEdges })
+      : [];
+    const handoutById = new Map(handoutEntries.map(entry => [entry.id, entry]));
+    const grouped = handoutMode
+      ? (handoutEntries.length ? [[null, handoutEntries.map(entry => entry.item)]] : [[null, items]])
+      : (window.ExamExport && typeof window.ExamExport.paperGroups === "function"
+        ? window.ExamExport.paperGroups(items, options)
+        : items.map(value => ["全部", [value]]));
 
     let number = 0;
     const answers = [];
@@ -450,13 +464,19 @@
       }
       group.forEach(item => {
         number += 1;
+        const hEntry = handoutMode ? handoutById.get(item.id) : null;
+        const displayLabel = hEntry && hEntry.label ? hEntry.label : number;
+        const displayDepth = hEntry && hEntry.display_depth ? Number(hEntry.display_depth) : 0;
+        const hNote = hEntry && hEntry.note ? String(hEntry.note).trim() : "";
         if (options.document !== "answers") {
           const block = node("div", "print-question");
           const figOverride = options.figure_overrides && options.figure_overrides[item.id];
           const printContent = figOverride && typeof QB.applyFigureLayoutOverrides === "function" && (!item.content || item.content.body_mode !== "source_image")
             ? Object.assign({}, item.content, { figures: QB.applyFigureLayoutOverrides((item.content && item.content.figures) || [], figOverride) })
             : item.content;
-          QB.renderQuestion(block, printContent, { number, showAnswer: "none", floatStemFigures: false });
+          QB.renderQuestion(block, printContent, { number: displayLabel, showAnswer: "none", floatStemFigures: false });
+          if (displayDepth > 0) block.dataset.handoutDepth = String(displayDepth);
+          if (displayDepth > 0 && hNote) block.prepend(node("div", "print-handout-note", hNote));
           const scorePrefix = window.ExamExport?.questionScorePrefix
             ? window.ExamExport.questionScorePrefix(item, group, options)
             : "";
@@ -478,12 +498,12 @@
             block.append(blank);
           }
           paper.append(block);
-          toolMap.set(item.id, { item, number });
+          toolMap.set(item.id, { item, number: displayLabel });
           if (options.document === "combined" && options.answer_layout === "inline" && showAnswers && answerContent(item)) {
-            paper.append(answerRow(number, item, true));
+            paper.append(answerRow(displayLabel, item, true, displayDepth));
           }
         }
-        answers.push([number, item]);
+        answers.push([displayLabel, item, displayDepth]);
       });
     });
 
@@ -492,7 +512,7 @@
       const key = node("section", "print-answers");
       if (options.document === "answers") key.classList.add("print-answers-only");
       key.append(node("h3", "print-section", "参考答案与解析"));
-      answers.forEach(([index, item]) => key.append(answerRow(index, item, false)));
+      answers.forEach(([index, item, displayDepth]) => key.append(answerRow(index, item, false, displayDepth)));
       paper.append(key);
     }
     if (options.document === "answers" && !available) {
@@ -556,6 +576,7 @@
     if (data.type !== CHANNEL_PAYLOAD) return;
     state.items = Array.isArray(data.items) ? data.items : [];
     state.options = data.options || {};
+    state.guidingEdges = Array.isArray(data.guidingEdges) ? data.guidingEdges : [];
     state.title = data.title || "练习";
     // 父页面是权威：它带来的逐题调整覆盖本地的旧值。
     state.overrides = normalizeOverrides(state.options);

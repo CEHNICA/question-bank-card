@@ -77,7 +77,7 @@
   </tr>
 </table>
 
-> 详细变更请查看 [v2.3.0 更新说明](docs/release-notes-v2.3.0.md) 与 [CHANGELOG.md](CHANGELOG.md)。
+> 详细变更请查看 [v2.3.0 更新说明](docs/releases/release-notes-v2.3.0.md) 与 [CHANGELOG.md](CHANGELOG.md)。
 
 ---
 
@@ -203,11 +203,11 @@ irm https://github.com/CEHNICA/question-bank-card/releases/latest/download/insta
 <details>
 <summary><strong>重要里程碑版本速查</strong></summary>
 
-- **2.3.0** — Word 双轨直读与答案同拆、Eagle 虚拟滚动、本地查重与一题多源手写证据归档、A3 双栏镜像密封线考卷及 FTS5 万题检索 · [更新说明](docs/release-notes-v2.3.0.md)
-- **2.2.11** — 统一全屏三区「编辑」工作台、选项扩展至 `A–H`、AI 推荐答案与 0 题待切引导 · [更新说明](docs/release-notes-v2.2.11.md)
-- **2.2.0** — 导出 Word 像素级对齐打印预览、按卷/目录打包分享与 OneNote 回跳加固 · [更新说明](docs/release-notes-v2.2.0.md)
-- **2.1.0** — 常驻分屏原卷画布双向联动、拍照旋图暂存、共享 API 串行队列 · [更新说明](docs/release-notes-v2.1.0.md)
-- **2.0.0** — Eagle 级题库工作台上线、统一解析编辑器、Word/PDF 导出对齐与索引加固 · [更新说明](docs/release-notes-v2.0.0.md)
+- **2.3.0** — Word 双轨直读与答案同拆、Eagle 虚拟滚动、本地查重与一题多源手写证据归档、A3 双栏镜像密封线考卷及 FTS5 万题检索 · [更新说明](docs/releases/release-notes-v2.3.0.md)
+- **2.2.11** — 统一全屏三区「编辑」工作台、选项扩展至 `A–H`、AI 推荐答案与 0 题待切引导 · [更新说明](docs/releases/release-notes-v2.2.11.md)
+- **2.2.0** — 导出 Word 像素级对齐打印预览、按卷/目录打包分享与 OneNote 回跳加固 · [更新说明](docs/releases/release-notes-v2.2.0.md)
+- **2.1.0** — 常驻分屏原卷画布双向联动、拍照旋图暂存、共享 API 串行队列 · [更新说明](docs/releases/release-notes-v2.1.0.md)
+- **2.0.0** — Eagle 级题库工作台上线、统一解析编辑器、Word/PDF 导出对齐与索引加固 · [更新说明](docs/releases/release-notes-v2.0.0.md)
 
 完整逐版历史请参阅 [CHANGELOG.md](CHANGELOG.md)。
 

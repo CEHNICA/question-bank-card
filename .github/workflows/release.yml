@@ -184,7 +184,8 @@ jobs:
         shell: pwsh
         run: |
           $version = '${{ steps.version.outputs.version }}'
-          $notes = "docs/release-notes-v$version.md"
+          $notes = "docs/releases/release-notes-v$version.md"
+          if (-not (Test-Path $notes)) { $notes = "docs/release-notes-v$version.md" }
           if (-not (Test-Path $notes)) { throw "找不到单版说明 $notes" }
           $title = if ('${{ steps.signpath.outputs.enabled }}' -eq 'true') { "题有据 $version" } else { "题有据 $version（未签名版）" }
           $commit = git rev-parse HEAD

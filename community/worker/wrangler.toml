@@ -30,13 +30,15 @@ SITE_NAME = "题有据社区"
 RECOVERY_ORIGIN = "https://community.tiyouju.com"
 # Turnstile 站点密钥是公开的（对应「题有据社区」小组件）。
 TURNSTILE_SITE_KEY = "0x4AAAAAAGUDaO1f7mbr5-CX"
-MAX_PACK_MB = "15"
-# 普通用户个人累计空间上限（MB，管理员不限）
-USER_STORAGE_QUOTA_MB = "500"
+MAX_PACK_MB = "5"
+# 普通用户个人累计空间上限（MB，管理员不限）：100 名上传者全传满也仅 5 GB，死守 R2 10 GB 免费线
+USER_STORAGE_QUOTA_MB = "50"
 # 死守 Cloudflare R2 免费 10 GB 配额：留出 1.5 GB 缓冲给收款码、封面和在途上传。
 MAX_TOTAL_R2_MB = "8500"
-MAX_DAILY_UPLOADS_PER_USER = "5"
-MAX_PENDING_PER_USER = "5"
+MAX_DAILY_UPLOADS_PER_USER = "2"
+MAX_PENDING_PER_USER = "3"
+# 邀请码注册热开关：冷启动阶段默认关闭（false），用户暴涨或防刷时改为 true 并配置 INVITE_CODES secret 即可秒切邀请制。
+INVITE_ONLY = "false"
 # 存储模式：
 # - "hybrid"（推荐）：高并发上传全进 R2 热层，后台 Cron 串行搬移冷包去 123 云盘 WebDAV，冷包下载自动回热 R2；
 # - "r2"：全部留 R2；"webdav"：直写 WebDAV。
@@ -46,6 +48,10 @@ COLD_ARCHIVE_AGE_DAYS = "7"
 ARCHIVE_BATCH_SIZE = "3"
 WEBDAV_BASE_URL = "https://webdav.123pan.cn/webdav"
 WEBDAV_DIR = "tiyouju-packs"
+# 官方闭源插件「白板伴学助手」在线免费安装包元数据（实际二进制托管于本桶 R2，经签名短链下发）
+COMPANION_PLUGIN_VERSION = "3.5.0"
+COMPANION_PLUGIN_R2_KEY = "plugins/tiyouju-companion-3.5.0.tugplugin"
+COMPANION_PLUGIN_SHA256 = "34923661f83efdaf1c3bd33b732a9f95185f2ff6c80ac6880a5dae532a0c6adc"
 
 [triggers]
 # 每 15 分钟小批巡检一次：串行归档冷包到 123 云盘，并按周期清理过期会话、限流和无效半截包。

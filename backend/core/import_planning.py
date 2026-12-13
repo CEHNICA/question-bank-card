@@ -210,6 +210,7 @@ def _normalize_numbering_pages(pages: Iterable[NumberingPage | Mapping | Sequenc
     normalized: list[NumberingPage] = []
     previous_page = 0
     for fallback_page, item in enumerate(pages, start=1):
+        raw_numbers: Sequence[int]
         if isinstance(item, NumberingPage):
             source_page = item.source_page
             raw_numbers = item.numbers

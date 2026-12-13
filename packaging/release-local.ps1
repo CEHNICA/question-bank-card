@@ -49,7 +49,10 @@ Set-Location $Repo
 if (git status --porcelain) {
     Fail '工作区还有没提交的改动。发版的包必须对得上仓库里的提交，先提交再发。'
 }
-if (-not $NotesFile) { $NotesFile = Join-Path $Repo "docs\release-notes-v$Version.md" }
+if (-not $NotesFile) {
+    $NotesFile = Join-Path $Repo "docs\releases\release-notes-v$Version.md"
+    if (-not (Test-Path $NotesFile)) { $NotesFile = Join-Path $Repo "docs\release-notes-v$Version.md" }
+}
 if (-not (Test-Path $NotesFile)) {
     Fail "找不到单版说明 $NotesFile（Release 正文就是它，缺了不能发）"
 }

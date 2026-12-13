@@ -68,7 +68,10 @@ def import_m3_paper(document_id: str) -> Paper:
     existing = Paper.objects.filter(imported_from=document_id).first()
     if existing is not None:
         return existing
-    folder = m3_backend() / "data" / document_id
+    base = m3_backend()
+    if base is None:
+        raise ValueError("未找到 M3 后端目录")
+    folder = base / "data" / document_id
     source = next(p for p in folder.glob("source.*") if p.is_file())
     paper = Paper(filename=entry["filename"], kind=entry["kind"], imported_from=document_id)
     target = settings.DATA_ROOT / str(paper.id)

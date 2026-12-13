@@ -17,7 +17,7 @@ import zipfile
 ROOT = Path(__file__).resolve().parents[1]
 PREFIXES = {"backend", "frontend", "tools", "packaging", "assets", "docs", "skills", ".github",
             "THIRD_PARTY_LICENSES", "tiyouju"}
-BLOCKED_PARTS = {".git", ".venv", ".build", "dist", "data", "runtime", "backups", "tmp", "__pycache__", "logs", ".planning"}
+BLOCKED_PARTS = {".git", ".venv", ".build", "dist", "data", "runtime", "backups", "tmp", "__pycache__", "logs", ".planning", ".worktrees"}
 BLOCKED_NAMES = {"credentials.dat", "credentials.bin", "secrets.json", "credentials.json", "library-ai-credentials.json"}
 EXTENSIONS = {".py", ".pyw", ".js", ".css", ".html", ".json", ".md", ".txt", ".ps1", ".cmd", ".iss", ".spec",
               ".svg", ".ico", ".png", ".webp", ".woff", ".woff2", ".ttf", ".map", ".yaml", ".yml", ".toml"}
@@ -99,8 +99,11 @@ def assemble(version, reports):
         if not source.is_file() or sha(source) != expected:
             raise ValueError("Missing or mismatched corresponding dependency source: " + name)
         shutil.copy2(source, output / name)
+    notes_doc = ROOT / "docs" / "releases" / f"release-notes-v{version}.md"
+    if not notes_doc.is_file():
+        notes_doc = ROOT / "docs" / f"release-notes-v{version}.md"
     for source, name in [
-        (ROOT / "docs" / f"release-notes-v{version}.md", "使用说明.md"),
+        (notes_doc, "使用说明.md"),
         (ROOT / "docs" / f"验收记录-v{version}.md", "验收记录.md"),
         (bundle / "CORRESPONDING_SOURCE.txt", "CORRESPONDING_SOURCE.txt"),
         (ROOT / "LICENSE", "LICENSE"),

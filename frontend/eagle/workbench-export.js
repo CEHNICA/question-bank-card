@@ -125,6 +125,105 @@
     // pageCount 是预览排出来的页数。导出 PDF 时把它一起送回后台：后台排出来
     // 对不上就拒发 —— 老师印的必须是他刚在屏幕上看过的那一份卷子。
     const previewState = { ready: false, items: [], pageCount: 0 };
+    const basketGuidingState = { idsKey: '', edges: [], missingCount: 0, loading: false };
+
+    function basketIdsKey() {
+      return Array.from(basketQuestionIds).map(String).join(',');
+    }
+
+    async function refreshBasketGuidingSummary() {
+      const ids = Array.from(basketQuestionIds).map(String).filter(Boolean);
+      const key = ids.join(',');
+      if (!ids.length) {
+        basketGuidingState.idsKey = '';
+        basketGuidingState.edges = [];
+        basketGuidingState.missingCount = 0;
+        basketGuidingState.loading = false;
+        return;
+      }
+      if (basketGuidingState.loading && basketGuidingState.idsKey === key) return;
+      basketGuidingState.idsKey = key;
+      basketGuidingState.loading = true;
+      try {
+        const res = await fetch(`${API_BASE}/api/library/batch`, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json', 'X-QB-Request': '1' },
+          body: JSON.stringify({ ids })
+        });
+        if (!res.ok) return;
+        const body = await res.json();
+        if (basketIdsKey() !== key) return;
+        basketGuidingState.edges = Array.isArray(body?.guiding_edges) ? body.guiding_edges : [];
+        basketGuidingState.missingCount = Number(body?.missing_guiding_count) || 0;
+        const modal = document.getElementById('basketModal');
+        if (modal && !modal.classList.contains('hidden')) {
+          renderBasketModalList({ skipGuidingRefresh: true });
+        }
+      } catch (e) {
+        // 静默兜底：不影响常规试题篮操作
+      } finally {
+        basketGuidingState.loading = false;
+      }
+    }
+
+    async function expandBasketGuidingChain() {
+      const ids = Array.from(basketQuestionIds).map(String).filter(Boolean);
+      if (!ids.length) return;
+      try {
+        const res = await fetch(`${API_BASE}/api/library/relations`, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json', 'X-QB-Request': '1', 'Referer': window.location.href },
+          body: JSON.stringify({ action: 'expand_chain', ids })
+        });
+        const data = await res.json().catch(() => ({}));
+        if (!res.ok) throw new Error(data?.error || '补齐引导子问失败');
+        const expanded = Array.isArray(data.ids) ? data.ids.map(String) : ids;
+        const added = Array.isArray(data.added_ids) ? data.added_ids.map(String) : [];
+        if (!added.length) {
+          basketGuidingState.missingCount = 0;
+          basketGuidingState.edges = Array.isArray(data.guiding_edges) ? data.guiding_edges : basketGuidingState.edges;
+          renderBasketModalList({ skipGuidingRefresh: true });
+          showToast('篮中主线问题的引导子问已全部齐备', 'info');
+          return;
+        }
+        // 拉取尚未缓存到 questionsData 的新题，保证篮子列表立刻可见
+        const missingLocal = added.filter(id => !questionsData.some(q => String(q.id) === id));
+        if (missingLocal.length) {
+          try {
+            const qRes = await fetch(`${API_BASE}/api/library?ids=${encodeURIComponent(missingLocal.join(','))}&slim=1`, {
+              headers: { 'X-QB-Request': '1', 'Referer': window.location.href },
+              cache: 'no-store'
+            });
+            if (qRes.ok) {
+              const qData = await qRes.json();
+              (qData.items || []).forEach(raw => {
+                if (!questionsData.some(x => String(x.id) === String(raw.id))) {
+                  questionsData.push(convertLibraryListItem(raw, questionsData.length));
+                }
+              });
+            }
+          } catch (e) {}
+        }
+        basketQuestionIds.clear();
+        expanded.forEach(id => basketQuestionIds.add(id));
+        try {
+          localStorage.setItem('qb-basket', JSON.stringify(Array.from(basketQuestionIds)));
+        } catch (e) {}
+        basketGuidingState.idsKey = basketIdsKey();
+        basketGuidingState.edges = Array.isArray(data.guiding_edges) ? data.guiding_edges : [];
+        basketGuidingState.missingCount = 0;
+        previewState.pageCount = 0;
+        previewState.items = [];
+        updateBasketBadges();
+        renderBasketModalList({ skipGuidingRefresh: true });
+        if (typeof eagleVirtualList !== 'undefined') {
+          eagleVirtualList.setItems(filteredQuestions, currentViewMode, { resetScroll: false, forceRemount: true });
+        }
+        showToast(`已自动补齐 ${added.length} 道引导子问`, 'success');
+      } catch (err) {
+        showToast((err && err.message) || '补齐引导子问失败', 'error');
+      }
+    }
 
     // 预览框懒加载：第一次打开预览时把 src 填上。
     // 预览页自己带一整套排版资源（styles.css / library.css / exam-layout.js …），
@@ -148,6 +247,7 @@
       frame.contentWindow.postMessage({
         type: 'qbc:eagle-print-preview',
         items: previewState.items,
+        guidingEdges: basketGuidingState.edges || [],
         options: collectExportPrintOptions(),
         title
       }, '*');
@@ -227,11 +327,14 @@
       }
     });
 
-    function renderBasketModalList() {
+    function renderBasketModalList(opts = {}) {
       const container = document.getElementById('basketModalItemList');
       if (!container) return;
 
       if (basketQuestionIds.size === 0) {
+        basketGuidingState.idsKey = '';
+        basketGuidingState.edges = [];
+        basketGuidingState.missingCount = 0;
         container.innerHTML = `
           <div class="py-16 text-center text-slate-400">
             <span class="text-2xl block mb-2">🧺</span>
@@ -240,6 +343,10 @@
           </div>
         `;
         return;
+      }
+
+      if (!opts.skipGuidingRefresh && basketGuidingState.idsKey !== basketIdsKey()) {
+        void refreshBasketGuidingSummary();
       }
 
       // 按试题篮顺序展示，确保上下调序和「按选题顺序混排」所见即所得。
@@ -333,7 +440,18 @@
       `;
       }).join('');
 
-      container.innerHTML = recentUsedBanner + alertBanner + rowsHtml;
+      const missingGuidingBanner = basketGuidingState.missingCount > 0 ? `
+        <div class="p-2.5 mb-2 rounded-lg border border-indigo-200 bg-indigo-50/90 text-indigo-950 text-[11px] flex flex-wrap items-center justify-between gap-2">
+          <div>
+            <strong>讲义引导链提示：</strong>当前主线题还有 <strong>${basketGuidingState.missingCount}</strong> 道关联引导子问尚未加入试题篮。
+          </div>
+          <button type="button" onclick="expandBasketGuidingChain()" class="px-2.5 py-1 rounded bg-indigo-600 hover:bg-indigo-700 text-white font-semibold cursor-pointer shrink-0">
+            补齐全部引导子问（+${basketGuidingState.missingCount} 题）
+          </button>
+        </div>
+      ` : '';
+
+      container.innerHTML = missingGuidingBanner + recentUsedBanner + alertBanner + rowsHtml;
       updateScoringUiSummary();
       triggerKaTeX(container);
     }
@@ -605,7 +723,7 @@
       const figureAlignRaw = document.getElementById('exportFigureAlign')?.value || 'right';
       const figureAlign = ['left', 'center', 'right'].includes(figureAlignRaw) ? figureAlignRaw : 'right';
       const groupModeRaw = document.getElementById('exportGroupMode')?.value || 'by_type';
-      const groupMode = groupModeRaw === 'basket_order' ? 'basket_order' : 'by_type';
+      const groupMode = ['basket_order', 'handout_tree'].includes(groupModeRaw) ? groupModeRaw : 'by_type';
       const mode = ['questions', 'answers', 'combined'].includes(documentMode) ? documentMode : 'questions';
       const paperSpec = document.getElementById('exportPaperSpec')?.value === 'a3_2col' ? 'a3_2col' : 'a4';
       const sealLine = Boolean(document.getElementById('exportSealLine')?.checked);
@@ -662,6 +780,9 @@
           const body = await response.json();
           items = Array.isArray(body?.items) ? body.items : [];
           missing = Array.isArray(body?.missing) ? body.missing : [];
+          basketGuidingState.idsKey = ids.map(String).join(',');
+          basketGuidingState.edges = Array.isArray(body?.guiding_edges) ? body.guiding_edges : [];
+          basketGuidingState.missingCount = Number(body?.missing_guiding_count) || 0;
         } else {
           // 如果后端返回非 200（如 400 未发布试题），转为本地兜底处理
           missing = ids.map(id => ({ id, message: '未在正式题库中' }));
@@ -759,7 +880,7 @@
         const printOpts = collectExportPrintOptions();
         const result = await window.ExamExport.download(items, {
           title,
-          print_options: printOpts,
+          print_options: { ...printOpts, guiding_edges: basketGuidingState.edges },
           solutions: {},
           format,
           ...(format === "pdf" && previewState.pageCount > 0 && previewMatches

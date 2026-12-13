@@ -37,6 +37,25 @@ VALID_SORT_MODES = ("time_desc", "time_asc", "name", "count_desc", "manual")
 DEFAULT_SORT_MODE = "time_desc"
 
 _LOCK = threading.RLock()
+_REV_STAT_CACHE: tuple[Path, int, int, str] | None = None
+
+
+def revision_signature() -> str:
+    """Return a lightweight fingerprint for library-folders.json without parsing on cache hit."""
+    global _REV_STAT_CACHE
+    with _LOCK:
+        path = store_path()
+        try:
+            st = path.stat()
+        except OSError:
+            _REV_STAT_CACHE = None
+            return "0:0:0"
+        if _REV_STAT_CACHE is not None and _REV_STAT_CACHE[:3] == (path, st.st_mtime_ns, st.st_size):
+            return _REV_STAT_CACHE[3]
+        state = _load_unlocked()
+        sig = f"{state['revision']}:{state['updated_at']}:{st.st_mtime_ns}:{st.st_size}"
+        _REV_STAT_CACHE = (path, st.st_mtime_ns, st.st_size, sig)
+        return sig
 
 
 class FolderError(ValueError):
@@ -280,6 +299,7 @@ def _load_unlocked() -> dict:
 
 
 def _save_unlocked(state: dict) -> dict:
+    global _REV_STAT_CACHE
     path = store_path()
     path.parent.mkdir(parents=True, exist_ok=True)
     payload = json.dumps(state, ensure_ascii=False, indent=2) + "\n"
@@ -297,6 +317,16 @@ def _save_unlocked(state: dict) -> dict:
             temp_path = Path(stream.name)
             stream.write(payload)
         temp_path.replace(path)
+        try:
+            st = path.stat()
+            _REV_STAT_CACHE = (
+                path,
+                st.st_mtime_ns,
+                st.st_size,
+                f"{state['revision']}:{state['updated_at']}:{st.st_mtime_ns}:{st.st_size}",
+            )
+        except OSError:
+            _REV_STAT_CACHE = None
     except OSError as exc:
         raise FolderError("文件夹状态暂时无法写入磁盘", 500) from exc
     finally:

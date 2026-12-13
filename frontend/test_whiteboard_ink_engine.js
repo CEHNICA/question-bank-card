@@ -1,0 +1,592 @@
+"use strict";
+
+const assert = require("node:assert/strict");
+const fs = require("node:fs");
+const path = require("node:path");
+const { describe, it } = require("node:test");
+
+const engine = require("./whiteboard/whiteboard-ink-engine.js");
+
+function makeLinePoints(x0, y0, x1, y1, steps = 28, jitter = 1.6) {
+  const pts = [];
+  for (let i = 0; i <= steps; i += 1) {
+    const t = i / steps;
+    const wave = Math.sin(i * 1.3) * jitter;
+    pts.push({
+      x: x0 + (x1 - x0) * t + wave * 0.4,
+      y: y0 + (y1 - y0) * t + wave,
+    });
+  }
+  return pts;
+}
+
+function makeEllipsePoints(cx, cy, rx, ry, rotDeg = 0, { steps = 72, overshoot = 0.08, jitter = 1.4, holdTail = 6 } = {}) {
+  const rad = (rotDeg * Math.PI) / 180;
+  const c = Math.cos(rad);
+  const s = Math.sin(rad);
+  const pts = [];
+  const totalAng = Math.PI * 2 * (1 + overshoot);
+  for (let i = 0; i <= steps; i += 1) {
+    const t = (i / steps) * totalAng;
+    const lx = Math.cos(t) * rx + Math.sin(i * 1.7) * jitter;
+    const ly = Math.sin(t) * ry + Math.cos(i * 1.1) * jitter;
+    pts.push({
+      x: cx + lx * c - ly * s,
+      y: cy + lx * s + ly * c,
+    });
+  }
+  const last = pts[pts.length - 1];
+  for (let i = 0; i < holdTail; i += 1) {
+    pts.push({ x: last.x + (i % 2 ? 0.8 : -0.6), y: last.y + (i % 2 ? -0.5 : 0.7) });
+  }
+  return pts;
+}
+
+function makePolygonPoints(vertices, { stepsPerEdge = 16, jitter = 1.2, startMidEdge = false } = {}) {
+  const pts = [];
+  const n = vertices.length;
+  const segs = [];
+  for (let i = 0; i < n; i += 1) {
+    segs.push([vertices[i], vertices[(i + 1) % n]]);
+  }
+  if (startMidEdge) {
+    const [a, b] = segs[0];
+    const mid = { x: (a.x + b.x) / 2, y: (a.y + b.y) / 2 };
+    segs.shift();
+    segs.unshift([mid, b]);
+    segs.push([a, mid]);
+  }
+  for (const [a, b] of segs) {
+    for (let i = 0; i < stepsPerEdge; i += 1) {
+      const t = i / stepsPerEdge;
+      pts.push({
+        x: a.x + (b.x - a.x) * t + Math.sin((i + 1) * 1.9) * jitter,
+        y: a.y + (b.y - a.y) * t + Math.cos((i + 1) * 1.5) * jitter,
+      });
+    }
+  }
+  pts.push({ ...pts[0] });
+  return pts;
+}
+
+function makeScribblePoints(cx, cy, width, height, sweeps = 5, angleDeg = 0) {
+  const rad = (angleDeg * Math.PI) / 180;
+  const cos = Math.cos(rad);
+  const sin = Math.sin(rad);
+  const pts = [];
+  for (let s = 0; s < sweeps; s += 1) {
+    const x0 = s % 2 === 0 ? -width / 2 : width / 2;
+    const x1 = -x0;
+    const y0 = -height / 2 + (height * s) / Math.max(1, sweeps - 1);
+    const y1 = -height / 2 + (height * Math.min(sweeps - 1, s + 0.6)) / Math.max(1, sweeps - 1);
+    for (let k = 0; k < 8; k += 1) {
+      const t = k / 8;
+      const lx = x0 + (x1 - x0) * t;
+      const ly = y0 + (y1 - y0) * t;
+      pts.push({
+        x: cx + lx * cos - ly * sin,
+        y: cy + lx * sin + ly * cos,
+      });
+    }
+  }
+  return pts;
+}
+
+describe("题有据白板智能几何与 OneNote 手势引擎单测", () => {
+  it("1. 停顿规整：直线识别 + 水平/竖直吸附 + 微小笔迹不误触", () => {
+    const horiz = makeLinePoints(100, 200, 320, 208, 30, 1.5);
+    const resH = engine.recognizeShape(horiz);
+    assert.ok(resH, "应识别为直线");
+    assert.equal(resH.kind, "line");
+    assert.ok(Math.abs(resH.start.y - resH.end.y) < 1e-3, "接近水平的直线应精确吸平");
+
+    const vert = makeLinePoints(200, 100, 206, 310, 30, 1.4);
+    const resV = engine.recognizeShape(vert);
+    assert.ok(resV);
+    assert.equal(resV.kind, "line");
+    assert.ok(Math.abs(resV.start.x - resV.end.x) < 1e-3, "接近竖直的直线应精确吸直");
+
+    const tiny = makeLinePoints(10, 10, 22, 14, 6, 0.3);
+    assert.equal(engine.recognizeShape(tiny), null, "小于 28px 的短笔画不应被误规整");
+  });
+
+  it("2. 停顿规整：一笔画箭头识别", () => {
+    const shaft = makeLinePoints(80, 180, 280, 180, 24, 1.0);
+    const barb = makeLinePoints(280, 180, 252, 162, 8, 0.4).slice(1);
+    const res = engine.recognizeShape(shaft.concat(barb));
+    assert.ok(res, "应识别为一笔画箭头");
+    assert.equal(res.kind, "arrow");
+    assert.ok(res.end.x > 270 && res.start.x < 90);
+  });
+
+  it("3. 停顿规整：精准区分正圆与椭圆（含倾斜椭圆），放过小字母 o", () => {
+    const circlePts = makeEllipsePoints(300, 260, 72, 68, 0, { overshoot: 0.1, jitter: 1.5 });
+    const resC = engine.recognizeShape(circlePts);
+    assert.ok(resC, "近似正圆应识别成功");
+    assert.equal(resC.kind, "circle");
+    assert.ok(Math.abs(resC.rx - resC.ry) < 1e-6, "正圆长短轴应完全相等");
+    assert.ok(Math.abs(resC.rx - 70) < 6);
+
+    const flatEllipsePts = makeEllipsePoints(300, 260, 110, 44, 3, { overshoot: 0.08, jitter: 1.4 });
+    const resE = engine.recognizeShape(flatEllipsePts);
+    assert.ok(resE, "偏扁椭圆应识别成功");
+    assert.equal(resE.kind, "ellipse");
+    assert.ok(resE.rx > resE.ry * 1.8, "应保留椭圆扁率而不是强行压成正圆");
+    assert.ok(Math.abs(resE.rotation) < 1e-3, "接近水平的椭圆应自动吸平");
+
+    const tiltedEllipsePts = makeEllipsePoints(300, 260, 105, 48, 32, { overshoot: 0.06, jitter: 1.2 });
+    const resT = engine.recognizeShape(tiltedEllipsePts);
+    assert.ok(resT && resT.kind === "ellipse");
+    const deg = Math.abs((resT.rotation * 180) / Math.PI);
+    assert.ok(deg > 20 && deg < 44, `倾斜椭圆应保留倾角，实际=${deg.toFixed(1)}°`);
+
+    const tinyO = makeEllipsePoints(100, 100, 8, 8, 0, { steps: 24, jitter: 0.3 });
+    assert.equal(engine.recognizeShape(tinyO), null, "手写小字母 o 不应被规整");
+
+    // 真实手绘带起止尖角交叉超画、略偏扁底的圆（贴近真实鼠标/数位笔手绘）
+    const realSloppyCircle = [];
+    // 起笔尖角尾巴
+    realSloppyCircle.push({ x: 300, y: 155 }, { x: 294, y: 175 });
+    for (let i = 0; i <= 48; i += 1) {
+      const a = -Math.PI / 2 + (i / 48) * Math.PI * 2;
+      const rx = 86 + (Math.sin(a) > 0.3 ? -6 : 0);
+      const ry = 80 + (Math.sin(a) > 0.5 ? -8 : 0);
+      realSloppyCircle.push({
+        x: 300 + Math.cos(a) * rx + Math.sin(i * 1.1) * 3.5,
+        y: 260 + Math.sin(a) * ry + Math.cos(i * 0.9) * 3.5,
+      });
+    }
+    // 收笔超画交叉出头
+    realSloppyCircle.push({ x: 312, y: 168 }, { x: 325, y: 182 });
+    const resReal = engine.recognizeShape(realSloppyCircle);
+    assert.ok(resReal, "带起止尖角和底边微扁的真实手绘圆也应可靠识别");
+    assert.ok(resReal.kind === "circle" || resReal.kind === "ellipse", `应识别为圆或椭圆，实际=${resReal.kind}`);
+  });
+
+  it("4. 停顿规整：三角形识别（含边中起笔、直角吸附与等边吸附）", () => {
+    // 从底边中点起笔的普通三角形
+    const triPts = makePolygonPoints(
+      [{ x: 120, y: 260 }, { x: 300, y: 260 }, { x: 180, y: 110 }],
+      { startMidEdge: true, jitter: 1.3 },
+    );
+    const resTri = engine.recognizeShape(triPts);
+    assert.ok(resTri, "应识别为三角形");
+    assert.equal(resTri.kind, "triangle");
+    assert.equal(resTri.vertices.length, 3);
+
+    // 接近直角的三角形（~88°）-> 自动吸成精确 90°
+    const rightPts = makePolygonPoints(
+      [{ x: 120, y: 280 }, { x: 290, y: 280 }, { x: 125, y: 120 }],
+      { jitter: 1.0 },
+    );
+    const resRight = engine.recognizeShape(rightPts);
+    assert.ok(resRight && resRight.kind === "triangle");
+    assert.equal(resRight.label, "直角三角形");
+    // 验证确实存在精确 90° 内角
+    const v = resRight.vertices;
+    const angles = [0, 1, 2].map((i) => {
+      const p = v[(i + 2) % 3];
+      const c = v[i];
+      const n = v[(i + 1) % 3];
+      const dot = (p.x - c.x) * (n.x - c.x) + (p.y - c.y) * (n.y - c.y);
+      const m = Math.hypot(p.x - c.x, p.y - c.y) * Math.hypot(n.x - c.x, n.y - c.y);
+      return (Math.acos(Math.max(-1, Math.min(1, dot / m))) * 180) / Math.PI;
+    });
+    assert.ok(angles.some((a) => Math.abs(a - 90) < 0.6), `应吸附成 90°，实际内角=${angles.map((a) => a.toFixed(1))}`);
+  });
+
+  it("5. 停顿规整：矩形、正方形、平行四边形与梯形识别", () => {
+    const rectPts = makePolygonPoints(
+      [{ x: 100, y: 100 }, { x: 280, y: 102 }, { x: 279, y: 210 }, { x: 99, y: 208 }],
+      { jitter: 1.2 },
+    );
+    const resRect = engine.recognizeShape(rectPts);
+    assert.ok(resRect && resRect.kind === "rect");
+    assert.equal(resRect.label, "矩形");
+
+    const paraPts = makePolygonPoints(
+      [{ x: 140, y: 100 }, { x: 300, y: 100 }, { x: 250, y: 220 }, { x: 90, y: 220 }],
+      { jitter: 1.1 },
+    );
+    const resPara = engine.recognizeShape(paraPts);
+    assert.ok(resPara && resPara.kind === "parallelogram");
+
+    const trapPts = makePolygonPoints(
+      [{ x: 150, y: 100 }, { x: 250, y: 100 }, { x: 310, y: 220 }, { x: 90, y: 220 }],
+      { jitter: 1.0 },
+    );
+    const resTrap = engine.recognizeShape(trapPts);
+    assert.ok(resTrap && resTrap.kind === "trapezoid");
+  });
+
+  it("6. 停顿规整：非闭合圆弧与规整后橡皮筋微调", () => {
+    const arcPts = [];
+    for (let i = 0; i <= 28; i += 1) {
+      const a = (-Math.PI * 0.2) + (Math.PI * 0.72 * i) / 28;
+      arcPts.push({ x: 220 + Math.cos(a) * 90, y: 220 + Math.sin(a) * 90 });
+    }
+    const resArc = engine.recognizeShape(arcPts);
+    assert.ok(resArc && resArc.kind === "arc");
+
+    // 橡皮筋微调直线（Shift 锁 15°）与圆形缩放
+    const line = { kind: "line", start: { x: 100, y: 100 }, end: { x: 200, y: 100 } };
+    const adjLine = engine.adjustShapeWithPointer(line, { x: 200, y: 100 }, { x: 200, y: 196 }, { shiftHeld: true });
+    const deg = (Math.atan2(adjLine.end.y - adjLine.start.y, adjLine.end.x - adjLine.start.x) * 180) / Math.PI;
+    assert.ok(Math.abs(deg - 45) < 0.2, `Shift 微调直线应吸附到 45°，实际=${deg}`);
+
+    const circle = { kind: "circle", cx: 200, cy: 200, rx: 50, ry: 50, rotation: 0 };
+    const adjCircle = engine.adjustShapeWithPointer(circle, { x: 250, y: 200 }, { x: 310, y: 200 });
+    assert.ok(Math.abs(adjCircle.rx - 110) < 0.5, "圆拖拽微调应实时缩放半径");
+  });
+
+  it("7. OneNote 乱划擦除：支持左右/上下/斜向涂抹，且绝不误删字母 Z/W/M 与波浪线", () => {
+    const horizScribble = makeScribblePoints(240, 200, 90, 36, 5, 0);
+    assert.equal(engine.detectScratchEraseGesture(horizScribble, { durationMs: 650 }).detected, true, "左右乱划应触发擦除");
+
+    const vertScribble = makeScribblePoints(240, 200, 80, 34, 5, 90);
+    assert.equal(engine.detectScratchEraseGesture(vertScribble, { durationMs: 650 }).detected, true, "上下乱划应触发擦除");
+
+    const diagScribble = makeScribblePoints(240, 200, 95, 38, 5, 42);
+    assert.equal(engine.detectScratchEraseGesture(diagScribble, { durationMs: 650 }).detected, true, "斜向乱划应触发擦除");
+
+    // 字母 Z（仅 2 次折返）
+    const letterZ = [
+      ...makeLinePoints(100, 100, 160, 100, 8, 0.4),
+      ...makeLinePoints(160, 100, 100, 160, 10, 0.4).slice(1),
+      ...makeLinePoints(100, 160, 162, 160, 8, 0.4).slice(1),
+    ];
+    assert.equal(engine.detectScratchEraseGesture(letterZ, { durationMs: 500 }).detected, false, "字母 Z 不应触发擦除");
+
+    // 字母 W（3 次折返但单向推进、密度低）
+    const letterW = [
+      ...makeLinePoints(100, 100, 118, 160, 8, 0.3),
+      ...makeLinePoints(118, 160, 134, 110, 8, 0.3).slice(1),
+      ...makeLinePoints(134, 110, 150, 160, 8, 0.3).slice(1),
+      ...makeLinePoints(150, 160, 168, 100, 8, 0.3).slice(1),
+    ];
+    assert.equal(engine.detectScratchEraseGesture(letterW, { durationMs: 500 }).detected, false, "字母 W 不应触发擦除");
+
+    // 长波浪下划线 ~~~~~~
+    const wave = [];
+    for (let i = 0; i <= 60; i += 1) {
+      wave.push({ x: 80 + i * 5.5, y: 200 + Math.sin(i * 0.9) * 8 });
+    }
+    assert.equal(engine.detectScratchEraseGesture(wave, { durationMs: 700 }).detected, false, "波浪下划线不应触发擦除");
+  });
+
+  it("8. 虚线分段、3D 半虚线椭圆、坐标系、磁吸与数学直尺投影", () => {
+    const dashes = engine.dashPolyline([{ x: 0, y: 0 }, { x: 100, y: 0 }], 12, 8);
+    assert.equal(dashes.length, 5, "100px 线段按 12/8 切分应生成 5 段虚线");
+
+    const ell3d = { kind: "ellipse", cx: 200, cy: 200, rx: 80, ry: 30, rotation: 0, dashedBackHalf: true };
+    const parts3d = engine.buildShapeSubpaths(ell3d, { dashLen: 12, gapLen: 8 });
+    assert.ok(parts3d.length > 5, "3D 半虚线椭圆应包含实线前半弧 + 多段虚线后半弧");
+    assert.ok(parts3d[0].points.length >= 20, "第一段应为连续实线前半弧");
+
+    const axes = engine.buildDirectShape("axes", { x: 100, y: 100 }, { x: 340, y: 300 });
+    assert.equal(axes.kind, "axes");
+    const axesParts = engine.buildShapeSubpaths(axes);
+    assert.ok(axesParts.length >= 6, "坐标系应包含坐标轴、箭头与刻度");
+
+    const anchorHit = engine.findNearestAnchor({ x: 105, y: 103 }, [{ x: 100, y: 100, kind: "vertex" }], 14);
+    assert.ok(anchorHit && anchorHit.x === 100 && anchorHit.y === 100);
+    assert.equal(engine.findNearestAnchor({ x: 140, y: 140 }, [{ x: 100, y: 100 }], 14), null);
+
+    assert.equal(engine.snapRulerAngleDeg(43.2, 4), 45);
+    const ruler = { visible: true, cx: 400, cy: 300, angleDeg: 0, length: 480, height: 58 };
+    const edgeProj = engine.projectPointOntoRulerEdge({ x: 420, y: 266 }, ruler, { snapBandPx: 30 });
+    assert.ok(edgeProj && edgeProj.edge === "top" && Math.abs(edgeProj.x - 420) < 1e-3);
+    // 锁边模式：手偏离到直尺下方 100px 依然严格投影回上边
+    const lockedProj = engine.projectPointOntoRulerEdge({ x: 520, y: 400 }, ruler, { forceEdge: "top", paddingPx: 28 });
+    assert.ok(lockedProj && lockedProj.edge === "top" && Math.abs(lockedProj.y - edgeProj.y) < 1e-3);
+    assert.equal(engine.projectPointOntoRulerEdge({ x: 420, y: 180 }, ruler, { snapBandPx: 30 }), null);
+  });
+
+  it("9. 前端页面、内联零重启引擎与后端静态路由完整接线校验", () => {
+    const html = fs.readFileSync(path.join(__dirname, "whiteboard", "index.html"), "utf8");
+    const wbJs = fs.readFileSync(path.join(__dirname, "whiteboard", "whiteboard.js"), "utf8");
+    const engineJs = fs.readFileSync(path.join(__dirname, "whiteboard", "whiteboard-ink-engine.js"), "utf8").trim();
+    const urlsPy = fs.readFileSync(path.join(__dirname, "..", "backend", "qb_server", "urls.py"), "utf8");
+
+    assert.ok(wbJs.includes("/* __EMBEDDED_INK_ENGINE_START__ */"), "whiteboard.js 应内联几何引擎，--noreload 无需重启服务即可生效");
+    assert.ok(wbJs.includes(engineJs), "whiteboard.js 内联引擎必须与 whiteboard-ink-engine.js 保持完全同步");
+    assert.ok(urlsPy.includes("whiteboard-ink-engine.js"), "Django urls.py 仍保留 whiteboard-ink-engine.js 路由");
+    for (const toolId of ["pen-0", "pen-1", "pen-2", "pen-3", "pen-4", "laser", "eraser", "select", "space", "text", "pan"]) {
+      assert.ok(html.includes(`data-tool="${toolId}"`), `工具栏应包含 ${toolId}`);
+    }
+    for (const elId of ["wbLaserCanvas", "wbRuler", "wbSpaceGuide", "wbSnapPill", "wbLassoBar", "wbCurtain", "wbShortcutsModal"]) {
+      assert.ok(html.includes(`id="${elId}"`), `页面应包含 #${elId}`);
+    }
+    assert.ok(wbJs.includes("enhancePenTool"), "whiteboard.js 应注入智能图形与划拉擦除增强");
+    assert.ok(wbJs.includes("setupLaserPointer"), "whiteboard.js 应初始化激光笔");
+    assert.ok(wbJs.includes("setupInsertSpaceOverlay"), "whiteboard.js 应初始化垂直插空");
+    assert.ok(wbJs.includes("setupVirtualRuler"), "whiteboard.js 应初始化数学直尺");
+    assert.ok(wbJs.includes("setupLassoMagicBar"), "whiteboard.js 应初始化套索魔法操作条");
+  });
+
+  it("10. 规整图形不再自动弹出浮条，改为右键命中图形后按需唤出微调菜单", () => {
+    const vm = require("node:vm");
+    const { functionSource } = require("./test_eagle_source");
+    const wbJs = fs.readFileSync(path.join(__dirname, "whiteboard", "whiteboard.js"), "utf8");
+
+    // 停顿规整抬笔分支应静默登记到 snappedShapeMap，而非直接 showSnapPill 打断后续操作
+    const snapSectionIdx = wbJs.indexOf("if ((curSession.snapped || curSession.rulerMode || curSession.shiftLine)");
+    assert.ok(snapSectionIdx >= 0, "应存在图形规整抬笔分支");
+    const snapSection = wbJs.slice(snapSectionIdx, snapSectionIdx + 950);
+    assert.ok(snapSection.includes("registerSnappedShape("), "规整抬笔应登记到右键可命中图形表");
+    assert.ok(!snapSection.includes("showSnapPill("), "规整抬笔不应自动弹出浮条遮挡画布");
+
+    // 画布应监听 contextmenu 并在命中规整图形时弹出胶囊
+    assert.match(wbJs, /els\.canvasHost\.addEventListener\('contextmenu'[\s\S]*?findSnappedShapeAtScreenPoint\(screenPt\)[\s\S]*?showSnapPill\(hit,\s*\{\s*anchorScreen(?::\s*\w+)?\s*\}\)/);
+
+    // 验证纯几何命测与位移逻辑（实线/虚线间隙命中、封闭图形内部命中、垂直插空位移）
+    const helpers = [
+      functionSource(wbJs, "translateShapeGeometry"),
+      functionSource(wbJs, "pointToCanvasSegmentDist"),
+      functionSource(wbJs, "distanceToShapeCanvas"),
+      functionSource(wbJs, "isPointInsideClosedShape"),
+    ].join("\n");
+    const ctx = { Math, Number, Array, Infinity };
+    vm.runInNewContext(helpers, ctx);
+
+    const dashedLine = {
+      kind: "line",
+      label: "直线",
+      start: { x: 100, y: 200 },
+      end: { x: 300, y: 200 },
+      dashed: true,
+    };
+    assert.ok(ctx.distanceToShapeCanvas({ x: 200, y: 206 }, dashedLine, engine) < 7, "右键点在虚线线段附近（含间隙）应精准命中");
+    assert.ok(ctx.distanceToShapeCanvas({ x: 200, y: 260 }, dashedLine, engine) > 50, "远离直线的右键不应误命中");
+
+    const circle = { kind: "circle", label: "圆形", cx: 200, cy: 200, rx: 60, ry: 60, rotation: 0 };
+    assert.equal(ctx.isPointInsideClosedShape({ x: 210, y: 195 }, circle), true, "圆内部右键应命中该圆");
+    assert.equal(ctx.isPointInsideClosedShape({ x: 280, y: 200 }, circle), false, "圆外部不应误判为内部");
+
+    const tri = {
+      kind: "triangle",
+      vertices: [{ x: 100, y: 200 }, { x: 260, y: 200 }, { x: 180, y: 80 }],
+    };
+    assert.equal(ctx.isPointInsideClosedShape({ x: 180, y: 150 }, tri), true, "三角形内部右键应命中");
+    assert.equal(ctx.isPointInsideClosedShape({ x: 100, y: 80 }, tri), false, "三角形外部不应命中");
+
+    ctx.translateShapeGeometry(dashedLine, 12, 40);
+    assert.deepEqual({ x: dashedLine.start.x, y: dashedLine.start.y }, { x: 112, y: 240 });
+    assert.deepEqual({ x: dashedLine.end.x, y: dashedLine.end.y }, { x: 312, y: 240 });
+  });
+
+  it("11. 直线工具/快画直线/重载直线右键均可命中菜单，点击任意选项后菜单立刻消失不再重现", () => {
+    const vm = require("node:vm");
+    const { functionSource } = require("./test_eagle_source");
+    const wbJs = fs.readFileSync(path.join(__dirname, "whiteboard", "whiteboard.js"), "utf8");
+    const jsdrawSrc = fs.readFileSync(path.join(__dirname, "vendor", "js-draw", "js-draw.bundle.js"), "utf8");
+
+    // 1. 2-3 点快速直线也应被识别为直线（避免鼠标快拉停顿漏识别）
+    const quick2 = [{ x: 100, y: 200 }, { x: 280, y: 204 }];
+    const recQuick2 = engine.recognizeShape(quick2);
+    assert.ok(recQuick2 && recQuick2.kind === "line", "两点快速直线应识别成功");
+
+    // 2. 加载真实 js-draw 引擎验证直拉直线、兜底直线识别以及点击菜单选项后立即关闭
+    const mkEl = () => ({
+      style: {},
+      hidden: false,
+      getContext: () => ({}),
+      setAttribute: () => {},
+      addEventListener: () => {},
+      classList: { add() {}, remove() {}, toggle() {}, contains() { return false; } },
+      appendChild() {},
+      replaceChildren() {},
+      querySelector() { return null; },
+      querySelectorAll() { return []; },
+    });
+    const jdSandbox = {
+      addEventListener: () => {},
+      removeEventListener: () => {},
+      document: {
+        createElement: mkEl,
+        createElementNS: mkEl,
+        head: { appendChild: () => {} },
+        body: mkEl(),
+        addEventListener: () => {},
+        querySelector: () => null,
+        querySelectorAll: () => [],
+        readyState: "complete",
+      },
+      navigator: { userAgent: "node", languages: ["zh-CN"] },
+      performance: { now: () => Date.now() },
+      NodeList: Array,
+      HTMLElement() {},
+      console,
+      Math, Number, Array, Object, String, Boolean, Set, Map, WeakMap, RegExp, Error, Promise, Date, JSON,
+      Float32Array, Uint8Array, Int32Array,
+      isFinite, isNaN, parseFloat, parseInt,
+      setTimeout, clearTimeout,
+      requestAnimationFrame: (fn) => setTimeout(fn, 16),
+      cancelAnimationFrame: clearTimeout,
+    };
+    jdSandbox.globalThis = jdSandbox;
+    jdSandbox.window = jdSandbox;
+    jdSandbox.self = jdSandbox;
+    vm.runInNewContext(jsdrawSrc, jdSandbox);
+    const jd = jdSandbox.jsdraw;
+
+    const vp = new jd.Viewport(() => {});
+    vp.updateScreenSize(jd.Vec2.of(1200, 800));
+    const liveElems = [];
+    const dispatched = [];
+    const fakeSnapPill = {
+      hidden: true,
+      classList: {
+        removed: [],
+        remove(cls) { this.removed.push(cls); },
+        toggle() {},
+      },
+      style: {},
+      querySelector: () => null,
+    };
+    const state = {
+      editor: {
+        viewport: vp,
+        image: { getAllElements: () => liveElems },
+        dispatch(cmd) {
+          dispatched.push(cmd);
+          const list = Array.isArray(cmd?.commands) ? cmd.commands : [cmd];
+          for (const sub of list) {
+            if (sub && Array.isArray(sub.toRemove)) {
+              for (const rem of sub.toRemove) {
+                const idx = liveElems.indexOf(rem);
+                if (idx >= 0) liveElems.splice(idx, 1);
+              }
+            } else if (sub && sub.elem) {
+              liveElems.push(sub.elem);
+            } else if (sub && sub.component) {
+              liveElems.push(sub.component);
+            }
+          }
+        },
+      },
+      keyHold: { shift: false },
+      snappedShapeMap: new Map(),
+      shapeAnchorMap: new Map(),
+      lastSnappedEntry: null,
+      snapPillAnchorCanvas: null,
+      snapPillTimer: null,
+      questionCardElement: null,
+    };
+
+    const helperSrc = [
+      functionSource(wbJs, "resolveStrokeFactory"),
+      functionSource(wbJs, "createDirectShapeStrokeFactory"),
+      functionSource(wbJs, "convertShapeScreenToCanvas"),
+      functionSource(wbJs, "snapshotElementBBox"),
+      functionSource(wbJs, "translateShapeGeometry"),
+      functionSource(wbJs, "registerSnappedShape"),
+      functionSource(wbJs, "syncSnappedEntryGeometry"),
+      functionSource(wbJs, "pointToCanvasSegmentDist"),
+      functionSource(wbJs, "distanceToShapeCanvas"),
+      functionSource(wbJs, "isPointInsideClosedShape"),
+      functionSource(wbJs, "extractPartPointsCanvas"),
+      functionSource(wbJs, "inferStraightLineEntryFromElement"),
+      functionSource(wbJs, "findSnappedShapeAtScreenPoint"),
+      functionSource(wbJs, "hideSnapPill"),
+      functionSource(wbJs, "applySnapPillAction"),
+    ].join("\n");
+
+    let showSnapPillCalls = 0;
+    const ctx = {
+      state,
+      els: { snapPill: fakeSnapPill },
+      window: { jsdraw: jd, WhiteboardInkEngine: engine },
+      isQuestionCardComponent: () => false,
+      showSnapPill: () => { showSnapPillCalls += 1; fakeSnapPill.hidden = false; },
+      showToast: () => {},
+      clearTimeout,
+      Math, Number, Array, Set, Map, Date, Infinity, Boolean,
+    };
+    vm.runInNewContext(helperSrc, ctx);
+
+    // 2a. 实线模式下的直线/箭头/矩形/圆形工具都应走自定义直绘工厂并登记到 snappedShapeMap
+    for (const shape of ["line", "arrow", "rect", "circle"]) {
+      const cfg = { shape, dashed: false, thickness: 3.5, color: "#1c242b" };
+      const factory = ctx.resolveStrokeFactory(shape, true, cfg);
+      assert.notEqual(factory, jd.makeLineBuilder, `${shape} 应走自定义直绘工厂以便右键微调`);
+      assert.notEqual(factory, jd.makeArrowBuilder);
+      assert.notEqual(factory, jd.makeOutlinedRectangleBuilder);
+      assert.notEqual(factory, jd.makeOutlinedCircleBuilder);
+    }
+
+    // 用直线工具画一条实线直线，右键应命中直线菜单
+    const lineCfg = { shape: "line", dashed: false, thickness: 3.5, color: "#1c242b" };
+    const lineFactory = ctx.resolveStrokeFactory("line", true, lineCfg);
+    const builder = lineFactory({ pos: jd.Vec2.of(120, 220), width: 3.5, color: jd.Color4.black, time: 0 }, vp);
+    builder.addPoint({ pos: jd.Vec2.of(360, 222), width: 3.5, color: jd.Color4.black, time: 80 });
+    const directLineStroke = builder.build();
+    assert.ok(directLineStroke && directLineStroke.getBBox().area > 0, "直拉直线应成功构建 Stroke");
+    liveElems.push(directLineStroke);
+
+    const directHit = ctx.findSnappedShapeAtScreenPoint({ x: 240, y: 228 });
+    assert.ok(directHit && directHit.shapeScreen.kind === "line", "右键点击直拉直线附近应命中直线菜单");
+
+    // 2b. 点击菜单选项（切虚线 / 加箭头）后，菜单必须立即隐藏且不再重新弹出
+    fakeSnapPill.hidden = false;
+    state.lastSnappedEntry = directHit;
+    showSnapPillCalls = 0;
+    ctx.applySnapPillAction("dashed");
+    assert.equal(fakeSnapPill.hidden, true, "点击『虚线』后菜单应立即消失");
+    assert.equal(state.lastSnappedEntry, null, "点击选项后应清空当前浮标上下文避免视口变化重现");
+    assert.equal(showSnapPillCalls, 0, "点击选项后不应再次调用 showSnapPill 重新弹出");
+
+    // 验证源码中 applySnapPillAction 不再调用 showSnapPill
+    const applySrc = functionSource(wbJs, "applySnapPillAction");
+    assert.ok(!applySrc.includes("showSnapPill("), "applySnapPillAction 内不应再重新唤出菜单");
+
+    // 切虚线后的新元素依然记录在 snappedShapeMap 中，后续用户主动右键仍可再次操作（如加箭头）
+    const rebuiltDashed = Array.from(state.snappedShapeMap.values()).find((it) => it.shapeScreen.dashed && it.element !== directLineStroke);
+    assert.ok(rebuiltDashed, "切虚线后的新直线应继续保留在 snappedShapeMap 中");
+    liveElems.length = 0;
+    liveElems.push(rebuiltDashed.element);
+    const dashedHit = ctx.findSnappedShapeAtScreenPoint({ x: 240, y: 220 });
+    assert.ok(dashedHit && dashedHit.shapeScreen.dashed === true, "再次右键虚线应能重新命中");
+
+    fakeSnapPill.hidden = false;
+    state.lastSnappedEntry = dashedHit;
+    ctx.applySnapPillAction("arrow");
+    assert.equal(fakeSnapPill.hidden, true, "点击『加箭头』后菜单也应立即消失");
+    assert.equal(state.lastSnappedEntry, null);
+
+    // 2c. 清空 snappedShapeMap 后模拟重载/原生 makeLineBuilder/手绘快画直线，右键兜底也能命中，且曲线不误判
+    state.snappedShapeMap.clear();
+    liveElems.length = 0;
+
+    // (i) 原生 makeLineBuilder 实线直线
+    const stockLb = jd.makeLineBuilder({ pos: jd.Vec2.of(100, 400), width: 3.5, color: jd.Color4.black, time: 0 }, vp);
+    stockLb.addPoint({ pos: jd.Vec2.of(320, 400), width: 3.5, color: jd.Color4.black, time: 50 });
+    const stockLine = stockLb.build();
+    liveElems.push(stockLine);
+    const stockHit = ctx.findSnappedShapeAtScreenPoint({ x: 210, y: 405 });
+    assert.ok(stockHit && stockHit.shapeScreen.kind === "line" && stockHit.shapeScreen.dashed === false, "未登记的原生直线右键兜底也应命中");
+
+    // (ii) 未登记的手绘快画压感直线（没停顿直接抬笔）
+    state.snappedShapeMap.clear();
+    liveElems.length = 0;
+    const freeLb = jd.makePressureSensitiveFreehandLineBuilder({ pos: jd.Vec2.of(100, 500), width: 3.5, color: jd.Color4.black, time: 0 }, vp);
+    for (let i = 1; i <= 14; i += 1) {
+      freeLb.addPoint({ pos: jd.Vec2.of(100 + i * 15, 500 + Math.sin(i) * 1.1), width: 3.5, color: jd.Color4.black, time: i * 10 });
+    }
+    const freeStraight = freeLb.build();
+    liveElems.push(freeStraight);
+    const freeHit = ctx.findSnappedShapeAtScreenPoint({ x: 205, y: 506 });
+    assert.ok(freeHit && freeHit.shapeScreen.kind === "line", "未停顿快画的手绘直线右键兜底也应命中");
+
+    // (iii) 明显弯曲的自由曲线不应被误判为直线
+    state.snappedShapeMap.clear();
+    liveElems.length = 0;
+    const curveLb = jd.makePressureSensitiveFreehandLineBuilder({ pos: jd.Vec2.of(100, 600), width: 3.5, color: jd.Color4.black, time: 0 }, vp);
+    for (let i = 1; i <= 18; i += 1) {
+      const a = (i / 18) * Math.PI;
+      curveLb.addPoint({ pos: jd.Vec2.of(100 + Math.cos(a) * 80, 600 + Math.sin(a) * 80), width: 3.5, color: jd.Color4.black, time: i * 10 });
+    }
+    liveElems.push(curveLb.build());
+    assert.equal(ctx.findSnappedShapeAtScreenPoint({ x: 100, y: 680 }), null, "半圆曲线不应被误判为直线");
+  });
+});

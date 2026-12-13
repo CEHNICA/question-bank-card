@@ -972,6 +972,14 @@ body.library-basket-has-items:not(.library-basket-open):not(.library-basket-seen
 .exam-page.has-seal-right .exam-seal-band { right: 6mm; border-left: 1.2px dashed #475569; padding-left: 2.5mm; }
 .exam-seal-cut { font-size: 9.5px; color: #64748b; font-family: "SimHei", "Microsoft YaHei", sans-serif; }
 .print-score { font-weight: 600; color: #111; margin-right: .25em; }
+/* 讲义自动缩进排版：每级 8mm（5.5mm 外边距 + 2.5mm 内边距与淡灰引导线），封顶 3 级 = 24mm */
+.print-question[data-handout-depth="1"] { margin-left: 5.5mm; padding-left: 2.5mm; border-left: 1.5px solid #cbd5e1; }
+.print-question[data-handout-depth="2"] { margin-left: 13.5mm; padding-left: 2.5mm; border-left: 1.5px solid #cbd5e1; }
+.print-question[data-handout-depth="3"] { margin-left: 21.5mm; padding-left: 2.5mm; border-left: 1.5px solid #cbd5e1; }
+.print-handout-note { font-size: .86em; color: #64748b; margin: 0 0 2pt; line-height: 1.35; }
+.print-answer-row[data-handout-depth="1"] { margin-left: 8mm; }
+.print-answer-row[data-handout-depth="2"] { margin-left: 16mm; }
+.print-answer-row[data-handout-depth="3"] { margin-left: 24mm; }
 .print-page-status { margin: 0 0 12px; font-size: 13px; color: #46554d; }
 .print-layout-warnings { margin: 0 0 12px; color: #795015; font-size: 12px; line-height: 1.6; }
 .print-flow .qb-question, .exam-page .qb-question { line-height: 1.35; letter-spacing: 0; }

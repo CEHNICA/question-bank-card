@@ -18,6 +18,7 @@
 <link rel="stylesheet" href="/api-redesign.css?v=8">
 <!-- 晨光松翠浅色主题层：独立文件，删掉这一行即回退原样式。 -->
 <link rel="stylesheet" href="/tug-theme.css">
+<link rel="stylesheet" href="/static/plugins.css?v=2">
 <script>
 (function () {
   if (location.pathname === "/settings") return;
@@ -133,6 +134,7 @@
         <button type="button" role="tab" data-settings-tab="settingsGeneral" aria-selected="true">API 配置</button>
         <button type="button" role="tab" data-settings-tab="settingsDisplay" aria-selected="false">显示与导出</button>
         <button type="button" role="tab" data-settings-tab="settingsTransfer" aria-selected="false">数据备份与迁移</button>
+        <button type="button" role="tab" data-settings-tab="settingsPlugins" aria-selected="false">扩展</button>
         <button type="button" role="tab" data-settings-tab="settingsReview" aria-selected="false">帮助</button>
         <button type="button" role="tab" data-settings-tab="settingsAbout" aria-selected="false">关于</button>
       </div>
@@ -159,6 +161,7 @@
         </div>
         <div id="settingsDisplay" class="settings-page" role="tabpanel" hidden>
           <div id="exportSettingsMount"></div>
+          <div id="onenoteDiscoveryDisplayMount" hidden></div>
           <section id="settingsFeatures" class="settings-section" aria-labelledby="settingsFeaturesTitle">
             <h3 id="settingsFeaturesTitle">题面整理</h3>
             <p class="settings-footnote">整理显示方式，不改原卷。</p>
@@ -178,6 +181,9 @@
         </div>
         <div id="settingsTransfer" class="settings-page" role="tabpanel" hidden>
           <div id="transferSettingsMount"></div>
+        </div>
+        <div id="settingsPlugins" class="settings-page" role="tabpanel" hidden>
+          <div id="pluginsSettingsMount"></div>
         </div>
         <div id="settingsReview" class="settings-page" role="tabpanel" hidden>
           <section class="settings-section help-start" aria-labelledby="settingsReviewTitle">
@@ -327,6 +333,14 @@
       <!-- uploadNote 留给脚本按需写入临时提示；默认不占位。 -->
       <p id="uploadNote" class="side-note side-note-quiet" hidden></p>
       <p class="side-heading" title="未归档的试卷；全部入库后请自行归档收起"><span>试卷</span><span id="paperCount"></span></p>
+      <div id="paperBatchBar" class="paper-batch-bar" hidden>
+        <span id="paperBatchCount" class="paper-batch-count">已选 0 份</span>
+        <div class="paper-batch-actions">
+          <button id="paperBatchArchive" class="link-button" type="button">归档</button>
+          <button id="paperBatchTrash" class="link-button danger" type="button">回收站</button>
+          <button id="paperBatchClear" class="link-button" type="button" title="取消多选 (Esc)">取消</button>
+        </div>
+      </div>
       <ol id="paperList" class="paper-list"></ol>
       <section id="entryChapterNav" class="entry-chapter-nav" aria-label="本卷章节目录" hidden>
         <button id="entryChapterToggle" class="entry-chapter-toggle" type="button" aria-expanded="true" title="展开/收起本卷章节目录">
@@ -340,6 +354,13 @@
         <button id="archivedPapersButton" class="link-button" type="button"><svg class="icon" aria-hidden="true"><use href="#i-archive"/></svg>已归档的试卷</button>
         <button id="m3Button" class="link-button" type="button" hidden><svg class="icon"><use href="#i-archive"/></svg>从 M3 导入已解析的试卷</button>
       </div>
+      </div>
+      <div id="paperBatchMenu" class="menu-panel paper-batch-menu" role="menu" aria-label="批量操作试卷" hidden>
+        <p id="paperBatchMenuHead" class="paper-menu-group-label" aria-hidden="true">已选 0 份试卷</p>
+        <button id="paperBatchMenuArchive" class="link-button" type="button" role="menuitem"><svg class="icon" aria-hidden="true"><use href="#i-archive"/></svg>归档所选试卷</button>
+        <button id="paperBatchMenuTrash" class="link-button danger" type="button" role="menuitem"><svg class="icon" aria-hidden="true"><use href="#i-trash"/></svg>移入回收站（安全撤回）…</button>
+        <hr class="menu-divider">
+        <button id="paperBatchMenuClear" class="link-button" type="button" role="menuitem">取消多选</button>
       </div>
     </aside>
 
@@ -1071,11 +1092,14 @@
   <script src="/intake-split-canvas.js" defer></script>
   <script src="/qb-render.js" defer></script>
   <script src="/qb-update.js" defer></script>
+  <script src="/static/whiteboard-stickers.js" defer></script>
   <script src="/static/api-settings.js" defer></script>
   <script src="/static/library-ai-settings.js" defer></script>
   <script src="/static/export-settings.js" defer></script>
   <script src="/static/library-transfer.js" defer></script>
   <script src="/static/assistant-connect.js" defer></script>
+  <script src="/static/companion-plugin-settings.js?v=2" defer></script>
+  <script src="/static/plugins.js" defer></script>
   <script src="/browser-interactions.js" defer></script>
   <script src="/shortcut-help.js" defer></script>
   <script src="/site-drawer.js" defer></script>

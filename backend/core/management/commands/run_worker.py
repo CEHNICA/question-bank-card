@@ -87,7 +87,7 @@ def settings_signature() -> tuple:
             paths.append(credential_settings.store.credential_path())
         except Exception:  # an unreadable location is reported when applied
             pass
-    signature = []
+    signature: list[tuple[str, int | None, int | None]] = []
     for path in paths:
         try:
             stat = Path(path).stat()

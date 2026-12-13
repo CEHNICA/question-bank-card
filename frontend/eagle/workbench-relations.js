@@ -129,11 +129,14 @@ window.renderQuestionRelations = (() => {
     }
     form.onsubmit = event => {
       event.preventDefault();
-      const child = form.elements.child.value.trim();
-      if (child) void refresh({action:'add', child_id:child, relation_type:form.elements.kind.value, append:true});
+      const childInput = /** @type {HTMLInputElement | null} */ (form.elements.namedItem('child'));
+      const kindSelect = /** @type {HTMLSelectElement | null} */ (form.elements.namedItem('kind'));
+      const child = (childInput?.value || '').trim();
+      if (child) void refresh({action:'add', child_id:child, relation_type:kindSelect?.value || 'guiding', append:true});
     };
-    panel.ontoggle = () => { if (panel.open) void refresh(); };
+    const detailsPanel = /** @type {HTMLDetailsElement} */ (panel);
+    detailsPanel.ontoggle = () => { if (detailsPanel.open) void refresh(); };
     body.replaceChildren();
-    if (panel.open) void refresh();
+    if (detailsPanel.open) void refresh();
   };
 })();

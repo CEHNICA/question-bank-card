@@ -1939,7 +1939,10 @@
         // 教材「做一做」「随堂练习」里的题纸面上没有印刷题号，后端给 null。
         // 印一个「?.」和印「第 0 题」一样是纸面上不存在的话，宁可不印。
         if (label !== null && label !== undefined && label !== "") {
-          heading.append(make("span", "qb-number", `${label}.`));
+          const text = opts.numberSuffix !== undefined
+            ? `${label}${opts.numberSuffix}`
+            : (String(label).includes(".") ? String(label) : `${label}.`);
+          heading.append(make("span", "qb-number", text));
         }
         container.append(heading);
       }
@@ -1969,7 +1972,7 @@
       if (answerMode !== "none" && (String(content.answer ?? "").trim() || String(content.analysis ?? "").trim() || (opts.solutionFigures || []).length || opts.showEmptyAnswer)) {
         const answer = make("details", "qb-answer");
         if (answerMode === "open") answer.open = true;
-        answer.append(make("summary", "", "答案与解析"), ...answerRows(doc, content, {
+        answer.append(make("summary", "", opts.answerSummary || "答案与解析"), ...answerRows(doc, content, {
           literal: opts.literal,
           trackSource: opts.trackSource,
           solutionFigures: opts.solutionFigures,
@@ -2003,7 +2006,10 @@
       if (isFirst) {
         const stemNumber = opts.number ?? content.number;
         if (opts.showNumber !== false && stemNumber !== null && stemNumber !== undefined && stemNumber !== "") {
-          stem.append(make("span", "qb-number", `${stemNumber}.`));
+          const numText = opts.numberSuffix !== undefined
+            ? `${stemNumber}${opts.numberSuffix}`
+            : (String(stemNumber).includes(".") ? String(stemNumber) : `${stemNumber}.`);
+          stem.append(make("span", "qb-number", numText));
         }
         stemFloats.forEach((figure) => {
           const element = figureElement(figure, opts.resolveUrl, opts.figureAction, figureOrdinal);
@@ -2066,7 +2072,7 @@
     if (mode !== "none" && (String(content.answer ?? "").trim() || String(content.analysis ?? "").trim() || (opts.solutionFigures || []).length || opts.showEmptyAnswer)) {
       const box = make("details", "qb-answer");
       if (mode === "open") box.open = true;
-      box.append(make("summary", "", "答案与解析"), ...answerRows(doc, content, {
+      box.append(make("summary", "", opts.answerSummary || "答案与解析"), ...answerRows(doc, content, {
         literal: opts.literal,
         trackSource: opts.trackSource,
         solutionFigures: opts.solutionFigures,

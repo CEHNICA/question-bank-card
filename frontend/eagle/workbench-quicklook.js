@@ -1,6 +1,7 @@
     // workbench-quicklook.js —— 从 eagle/workbench.js 拆出的原卷扫描核验与空格快速审题模块。
     // ================= 原卷核验证据扫描件模态框（Devin 规范原卷交互） =================
     let quickLookShowAnalysis = false;
+    let quickLookQuestionIndex = 0;
     const opState = {
       paperId: '',
       pageIdx: 0,

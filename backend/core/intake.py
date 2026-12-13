@@ -101,7 +101,7 @@ def _native_segmentation_review(result: dict, blocks: list[dict]) -> tuple[list[
         diagnostics.append(record)
 
     leading = result.get("leading")
-    leading = asdict(leading) if is_dataclass(leading) else leading
+    leading = asdict(leading) if is_dataclass(leading) and not isinstance(leading, type) else leading
     if isinstance(leading, dict) and leading.get("status") in {"repaired", "suspected"}:
         # The shared segmenter also serves MinerU imports. A native intake is
         # still an original-image draft, never a promise of a subsequent read.

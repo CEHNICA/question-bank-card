@@ -75,6 +75,55 @@ from .figure_policy import (
 )
 from .mineru import MAX_PDF_PAGES, MineruError, load_blocks, request_extract_file_from_pool, write_pdf_slice
 from .models import Block, ImportChunk, Paper, PublishedQuestion, Question, QuestionDeletionBatch, QuestionGroup
+from .pipeline_ahead import (  # noqa: F401
+    _ACTIVE_MINERU_AHEAD,
+    _ACTIVE_MINERU_AHEAD_LOCK,
+    _AUTO_FALLBACK_REASON_PREFIXES,
+    LAYOUT_PLAN_GRACE_SECONDS,
+    LAYOUT_PLAN_MAX_PAGES,
+    SPLIT_REGION_GRACE_SECONDS,
+    _layout_plan_applicable,
+    _layout_plan_block_y,
+    _layout_plan_items,
+    _layout_plan_starts,
+    _layout_plan_total,
+    _LayoutPlanAhead,
+    _leading_printed_number,
+    _merge_layout_plan_starts,
+    _mineru_user_stopped,
+    _MineruAhead,
+    _start_layout_plan_ahead,
+    _start_mineru_ahead,
+    _wait_layout_plan,
+    _write_layout_plan,
+    cancel_mineru_ahead,
+    is_auto_fallback_single_image,
+    pop_mineru_ahead,
+    register_mineru_ahead,
+    single_image_mineru_followup_allowed,
+    single_image_mineru_ready,
+)
+from .pipeline_reconcile import (  # noqa: F401
+    ANCHOR_MISMATCH_FLAG_PREFIX,
+    SUBITEM_GAP_PREFIX,
+    _caption_inside,
+    _caption_is_cut_out,
+    _caption_owner,
+    _column_lost_numbers,
+    _figure_number_key,
+    _figure_number_keys,
+    _missing_subitem_numbers,
+    _page_figure_captions,
+    _page_subitem_marks,
+    _subitem_claimed_elsewhere,
+    reconcile_anchor_reading_flags,
+    reconcile_figure_caption_flags,
+    reconcile_geometric_figure_flags,
+    reconcile_slotted_figure_flags,
+    reconcile_subitem_column_flags,
+    renders_as_choice,
+    trim_book_example_solutions_locally,
+)
 from .textnorm import same_reading
 from .word import convert_docx_to_pdf
 
@@ -3501,512 +3550,6 @@ def reconcile_fill_blank_slot_flags(paper: Paper, dry_run: bool = False) -> int:
 SLOT_OPTION_KEYS = frozenset({"A", "B", "C", "D", "E", "F", "G", "H"})
 
 
-def renders_as_choice(question: Question) -> bool:
-    """这道题印在卷面上会不会带选项行。口径跟 ``library.final_content`` 一致：
-    题型是选择题、或者卡上留着选项文字，任一条成立就算。"""
-    return question.question_type in qtypes.CHOICE_TYPES or bool(question.options)
-
-
-def reconcile_slotted_figure_flags(paper: Paper, dry_run: bool = False) -> int:
-    """把「非选择题却把配图挂进了 A~E 选项槽」这条兜底补回存量卡。
-
-    配图带槽的语义是「这张图是选项 A/B/C/D 的一张」，两条导出路都照办：
-    Word 在 ``_write_question`` 里给每个 ABCDE 槽都写一个 ``f"{letter}. "``，
-    PDF 的 ``LibraryQuestion`` 同理。**它不看题型**——这是有意的，因为选择题的
-    图确实要印字母。
-
-    真实样本：数学九上第 1 题 #1426「根据下列主视图和俯视图，分别找出所对应的
-    物体，并将视图的序号填在相应物体下面的括号里」。原书上是 8 张视图加 4 个
-    物体、物体下面各有一个括号，识读把 4 个物体分到了 A~D 槽。成品卷上就变成
-
-        13. 根据下列主视图和俯视图……填在相应物体下面的括号里：（8 张视图）
-        13.（续）A.〔物体〕 B.〔物体〕 C.〔物体〕 D.〔物体〕
-
-    学生会当成四选一去做，可原题是配对填空，括号也没有——这道题印出来做不出来。
-
-    真库实测（2026-10-14，959 张）：**命中 1 张，零误报**，就是上面这张。
-    人工改过字、人工核对过、已经通过的卡一律跳过（那是人的决定），已经挂着
-    这句话的也跳过。只提示，不擅自改题型、不动配图。
-    """
-    changed = 0
-    for question in paper.questions.filter(processing_mode="auto", body_mode="text").order_by("id"):
-        if _figure_decision_protected(question):
-            continue
-        if figure_policy.FLAG_SLOTTED_NON_CHOICE in (question.flags or []):
-            continue
-        if renders_as_choice(question):
-            continue
-        if not any(str(figure.get("slot") or "stem") in SLOT_OPTION_KEYS for figure in question.figures or []):
-            continue
-        question.flags = [*(question.flags or []), figure_policy.FLAG_SLOTTED_NON_CHOICE]
-        if question.state in {Question.State.GREEN, Question.State.YELLOW}:
-            question.state = Question.State.YELLOW
-        if not dry_run:
-            _invalidate_approval(question)
-            question.save()
-        changed += 1
-    return changed
-
-
-# 教材习题常把同一道题的小问排成左右两栏（左栏 1、3、5，右栏 2、4、6）。
-# 切题范围只罩到左栏时，右栏那几条方程根本不在范围里，识读也就没读到，
-# 成品卷上这些小问直接消失，没有任何提示——八下第 2 题 #949 印出来只剩
-# （1）（3）（5），原书上的（2）（4）没了；#975 更狠，8 条方程只剩左栏 4 条。
-# 用固定前缀而不是完整句文案，是为了让「跑第二遍必须是 0」这条守得住。
-SUBITEM_GAP_PREFIX = "这道题的小问从"
-_SUBITEM_MARK = re.compile(r"(?m)^\s*[（(]\s*(\d{1,2})\s*[）)]")
-# 原书页面上识别小问编号用的那一条：全文搜，不锚行首（两栏印在同一行上）。
-_PRINTED_SUBITEM_MARK = re.compile(r"[（(]\s*(\d{1,2})\s*[）)]")
-# 右栏离本卡右边多远还算「同一道题的另一栏」。实测九张卡都在 3~40pt 之间。
-_COLUMN_GAP_POINTS = 140.0
-# 纵向：本卡这一题的高度带上下各留一点余量（磅）。
-_COLUMN_BAND_PAD = 4.0
-
-
-def _missing_subitem_numbers(stem: str) -> list[int]:
-    """题干里（1）（2）（3）这样的小问，缺了哪几个。只认行首的写法。
-
-    只认行首是有来由的：#1152 的题干通篇是 ``$y_1$``、``$y_2$`` 这种下标，
-    在全文里搜括号会把它们当成小问编号，凭空多出一堆「缺号」。
-    """
-    marks = [int(value) for value in _SUBITEM_MARK.findall(stem or "")]
-    marks = [mark for mark in marks if 1 <= mark <= 20]
-    if len(marks) < 2 or marks[0] != 1:
-        return []
-    return sorted(set(range(1, max(marks) + 1)) - set(marks))
-
-
-def _page_subitem_marks(page) -> list:
-    """这一页上每一个小问编号出现在哪（编号, x, y），单位磅。
-
-    **必须逐字符取**：教材的两栏常常印在同一行上——「（1）…；（2）…」，
-    按行判只看得到行首那个，（2）就漏了。#888 正是这样丢的：原书那一页提取出来
-    是 ``（1）（2 3 - 2）（3 6 + 2）；     （2）（3 2 + 48）（18 + 4 3）；`` 一整行。
-    ``get_text("dict")`` 只给行首的位置，要每个字的落点得用 ``rawdict``。
-
-    取的是**每个字自己的 bbox**，不是它那个 span 的——一个 span 里塞了左右两栏时，
-    span 的框是从左栏起算的，两个编号会拿到同一个 x，右栏那一栏就等于不存在。
-
-    全文搜括号在这里是安全的（跟题干那边相反）：原书页面上 $y_1$ 印成下标
-    y₁，不是带括号的；括号里只会是小问编号、题号和区间端点。
-    """
-    found = []
-    for block in page.get_text("rawdict").get("blocks", []):
-        if block.get("type") != 0:
-            continue
-        for line in block.get("lines", []):
-            chars = [
-                (char.get("c", ""), char.get("bbox"))
-                for span in line.get("spans", [])
-                for char in span.get("chars", [])
-            ]
-            flat = "".join(char for char, _ in chars)
-            for match in _PRINTED_SUBITEM_MARK.finditer(flat):
-                value = int(match.group(1))
-                if not 1 <= value <= 20:
-                    continue
-                head, tail = chars[match.start()][1], chars[match.end() - 1][1]
-                if head is None or tail is None:
-                    continue
-                found.append((value, min(head[0], tail[0]), head[1]))
-    return found
-
-
-def _subitem_claimed_elsewhere(question, number, x, y, page_idx, size, others) -> bool:
-    """这个编号是不是其实在**同一份资料的另一张卡**里，只是没并进这一张。
-
-    #1152（九上第 18 页）就是这样：切题把它切成两张卡，（2）在隔壁卡里，
-    范围是满宽的，纸面上内容一点没少。这种不许报。
-
-    只看「范围罩没罩住」不够：#888 的（2）正好落在隔壁卡的框里，可隔壁卡是
-    另一道题，它题干里根本没有（2）。要连**别的卡题干里也写着这个编号**才算。
-    """
-    width, height = size
-    for other, stem, regions in others:
-        if other.pk == question.pk:
-            continue
-        if number not in [int(value) for value in _SUBITEM_MARK.findall(stem or "")]:
-            continue
-        for region in regions:
-            if region.get("page_idx") != page_idx:
-                continue
-            bbox = region.get("bbox")
-            if not bbox or len(bbox) < 4:
-                continue
-            if (
-                bbox[0] * width / 1000 <= x <= bbox[2] * width / 1000
-                and bbox[1] * height / 1000 <= y <= bbox[3] * height / 1000
-            ):
-                return True
-    return False
-
-
-def _column_lost_numbers(question, missing, printed, mine, page_idx, size, others) -> list[int]:
-    """右栏同一高度带里，本卡题干没收下、别的卡也没收下的小问编号。
-
-    判据量的是直接证据——那一行印在哪、谁罩着它：
-      · 印在**右边**同一栏排布的位置（紧挨着本卡的右边界，不超过一栏宽）；
-      · 纵向落在**本卡这一题的高度带**内（不然会认到下一题的（2））；
-      · 这份资料里**没有哪张卡的题干真的收下**它。
-
-    早先用「范围宽度 < 同页中位数 80%」当代理指标，那是间接证据：
-    #873 的范围宽 441、#874 只有 330，一模一样的两栏题，只因切题时多框了
-    100pt 就一个报一个不报，白漏三张（#873/#948/#949）。
-
-    **不按 missing 取，只按题干里没有的取**：右栏那一列不一定止步于跳号。
-    八下 #922 原书是左栏（1）（3）、右栏（2）（4），题干只剩（1）（3）——
-    跳号只把（2）算成缺号，（4）在题干里根本没出现过，`_missing_subitem_numbers`
-    连门都进不去，于是旗上写「（2）没有读出来」，老师照着补完还是少一条。
-    真库 959 张实测：右栏另有编号的 9 张里，8 张属于这一种（#975 是（8））。
-    """
-    if not mine:
-        return []
-    right = max(box[2] for box in mine)
-    top = min(box[1] for box in mine) - _COLUMN_BAND_PAD
-    bottom = max(box[3] for box in mine) + _COLUMN_BAND_PAD
-    mine_numbers = {int(value) for value in _SUBITEM_MARK.findall(question.stem or "")}
-    lost = []
-    for value, x, y in printed:
-        if value in mine_numbers:
-            continue
-        if not right - 5.0 <= x <= right + _COLUMN_GAP_POINTS:
-            continue
-        if not top <= y <= bottom:
-            continue
-        if _subitem_claimed_elsewhere(question, value, x, y, page_idx, size, others):
-            continue
-        lost.append(value)
-    return sorted(set(lost))
-
-
-def reconcile_subitem_column_flags(paper: Paper, dry_run: bool = False) -> int:
-    """把「一题的小问排成两栏、只读到左栏」这条兜底补回存量卡。
-
-    这条不是靠猜：先看题干里的小问编号有没有跳号（（1）后面直接是（3）），
-    再回原书那一页确认——缺掉的那一行是不是真的印在本卡范围的右边、
-    纵向落在本卡这一题的高度带内、而且这份资料里没有任何一张卡收下它。
-    两条都成立才是缺陷，缺一条都不报。
-
-    只有「跳号」一条会冤枉人：#1152（九上第 18 页）的小问也确实从（1）跳到（3），
-    但那是因为切题把它切成了两张卡，（2）在隔壁卡里，纸面上内容一点没少。
-
-    真库实测（2026-11-04，959 张）：命中 9 张——八下 #873 #874 #888 #922 #948
-    #949 #954 #975，九上 #1258，全在两本教材里，试卷一张都没有。
-    抽 3 张回原书页面上核对（#948 八下第 77 页、#873 八下第 49 页、
-    #949 同页第 2 题），确认右栏那些小问确实印在框外。
-    其中 8 张的右栏还多印着比题干最大号更大的编号（#922 是（4）、#975 是（8）），
-    旗上一并点名，否则老师照着旗补完还是少一条。
-
-    人工改过字、核对过、已经通过的卡一律跳过（那是人的决定）。
-    只提示，不擅自改题干——补上右栏小问得靠重新识读或人工录入。
-    """
-    source = Path(paper.source_path or "")
-    questions = list(paper.questions.filter(processing_mode="auto", body_mode="text").order_by("id"))
-    gaps = [(question, _missing_subitem_numbers(question.stem)) for question in questions]
-    gaps = [(question, missing) for question, missing in gaps if missing]
-    if not source.is_file() or not gaps:
-        return 0
-
-    import pymupdf as fitz
-
-    others = [(question, question.stem, question.regions or []) for question in questions]
-    printed: dict[int, list] = {}
-    changed = 0
-    with fitz.open(source) as pdf:
-        for question, missing in gaps:
-            if _figure_decision_protected(question):
-                continue
-            if any(str(flag).startswith(SUBITEM_GAP_PREFIX) for flag in (question.flags or [])):
-                continue
-            regions = question.regions
-            if not isinstance(regions, list) or not regions:
-                continue
-            page_idx = regions[0].get("page_idx")
-            if not isinstance(page_idx, int) or not 0 <= page_idx < len(pdf):
-                continue
-            page = pdf[page_idx]
-            width, height = page.rect.width, page.rect.height
-            # 框是**每张卡自己的**，不能按页缓存——同一页上左边那张和右边那张
-            # 各有各的范围。缓存的只有页面本身。
-            mine = [
-                (
-                    region["bbox"][0] * width / 1000,
-                    region["bbox"][1] * height / 1000,
-                    region["bbox"][2] * width / 1000,
-                    region["bbox"][3] * height / 1000,
-                )
-                for region in regions
-                if region.get("page_idx") == page_idx
-                and isinstance(region.get("bbox"), list)
-                and len(region["bbox"]) >= 4
-            ]
-            if page_idx not in printed:
-                printed[page_idx] = _page_subitem_marks(page)
-            lost = _column_lost_numbers(question, missing, printed[page_idx], mine, page_idx, (width, height), others)
-            if not lost:
-                continue
-            # 拿题干里**全部**的小问编号报首尾：只取前 len(lost) 个的话，
-            # 「（1）（3）」缺（2）会写成「从（1）跳到（1）」，老师看不出该补哪一条。
-            present = [int(value) for value in _SUBITEM_MARK.findall(question.stem or "")]
-            labels = "、".join(f"（{value}）" for value in lost)
-            question.flags = [
-                *(question.flags or []),
-                f"{SUBITEM_GAP_PREFIX}（{present[0]}）跳到（{present[-1]}），{labels}没有读出来；"
-                "原书把这一题排成左右两栏，请对照原卷把右栏的小问补上",
-            ]
-            if question.state in {Question.State.GREEN, Question.State.YELLOW}:
-                question.state = Question.State.YELLOW
-            if not dry_run:
-                _invalidate_approval(question)
-                question.save()
-            changed += 1
-    return changed
-
-
-_FIGURE_NUMBER = re.compile(r"图\s*(\d+)\s*[-—.．]\s*(\d+)")
-_FIGURE_CAPTION_LINE = re.compile(r"^\s*图\s*\d+\s*[-—.．]\s*\d+\s*$")
-# 编号一般离图框底几 pt。给到 30pt 是因为纸面上还留着行距，实测 41 处全在 2~11pt。
-_CAPTION_GAP_POINTS = 30.0
-
-
-def _page_figure_captions(page) -> dict:
-    """这一页上每一行「图 N-M」编号的位置，单位磅。
-
-    按**行**取，不是按块。PyMuPDF 会把挨得近的几行并进同一个块——
-    教材上并排印「图 4-2」「图 4-3」时就是一个块，照块判两条都会漏掉。
-
-    只认整行就是编号的行。「例 1 确定图 4-1 中路灯灯泡所在的位置。」那种
-    一整句正文里带编号的行不认——那是题干自己在指路，不是图的编号。
-    把正文当成编号，会把本来没问题的图也挂上提示。
-    """
-    found: dict[str, list] = {}
-    for block in page.get_text("dict").get("blocks", []):
-        if block.get("type") != 0:
-            continue
-        for line in block.get("lines", []):
-            key = _figure_number_key("".join(span.get("text", "") for span in line.get("spans", [])))
-            if key and _FIGURE_CAPTION_LINE.match("".join(span.get("text", "") for span in line.get("spans", []))):
-                x0, y0, x1, y1 = line["bbox"]
-                found.setdefault(key, []).append((float(x0), float(y0), float(x1), float(y1)))
-    return found
-
-
-def _figure_number_key(text: str) -> str:
-    """一个文本块里那个「图 4-1」的编号；认不出就是空串。
-
-    连字符有半角、有一字线、还有句点，编号行上的又常常跟正文挤在同一个块里，
-    不归一就永远配不上对。
-    """
-    keys = _figure_number_keys(text)
-    return keys.pop() if len(keys) == 1 else ""
-
-
-def _figure_number_keys(text: str) -> set:
-    """题干里点名的所有图号。一道题可以点名好几张（九上 #1301 的图 3-7/3-8/3-9），
-    只认第一个会把另外两张的缺失漏掉。"""
-    return {f"{int(match.group(1))}-{int(match.group(2))}" for match in _FIGURE_NUMBER.finditer(text or "")}
-
-
-def reconcile_figure_caption_flags(paper: Paper, dry_run: bool = False) -> int:
-    """把「题干点名的图号被切在框外」这条兜底补回存量卡。
-
-    教材在图的正下方印一行「图 4-1」，题干照这个编号指路：九上第 127 页
-    「例 1 确定图 4-1 中路灯灯泡所在的位置。」识读给的图框只圈住照片本身，
-    编号是另一个文本块，于是差 2~11pt 落在框外。成品卷上那行字没了，
-    两条导出路线都一样——配图是入库时切好的，PDF 和 Word 用的都是同一张。
-
-    判定不看猜：① 题干里点名了具体图号（图 N-M，纯「如图」不算，那没有编号可丢）；
-    ② 原书同一页上、这张图的左右范围内、框底下方 30pt 以内，确实印着那一行编号；
-    ③ 这道题的所有配图里都没带上它。①②③ 都成立才是缺陷，缺一条都不报。
-
-    真库实测（2026-11-04，959 张）：42 张卡命中，全部在两本教材里，试卷一张都没有
-    （试卷不印这种编号）。编号落在框底下方 2~18pt，一条不多一条不少。抽 3 张回原书
-    页面上核对（#1395 图 4-1、#1050 图 9-35、#1146 图 1-5），确认编号都印在框外。
-
-    一题里点名两张以上图号时才把绿卡转黄：那种题印出来是两张没有编号的图，
-    学生分不清哪张是哪张。只有一张图的时候，编号只是少了个标签，图本身不糊，
-    挂一句提示就够了，不必把 40 张卡从绿转黄（真库里只有 #1145 一张因此转黄）。
-    """
-    source = Path(paper.source_path or "")
-    if not source.is_file():
-        return 0
-    if not any(_figure_number_key(question.stem or "") for question in paper.questions.only("id", "stem")):
-        return 0
-
-    import pymupdf as fitz
-
-    changed = 0
-    with fitz.open(source) as pdf:
-        captions: dict[int, dict] = {}
-        sizes: dict[int, tuple] = {}
-        for question in paper.questions.filter(processing_mode="auto", body_mode="text").order_by("id"):
-            if _figure_decision_protected(question):
-                continue
-            if any(str(flag).startswith(figure_policy.FIGURE_CAPTION_PREFIX) for flag in (question.flags or [])):
-                continue
-            named = _figure_number_keys(question.stem or "")
-            figures = [figure for figure in (question.figures or []) if figure.get("bbox")]
-            if not named or not figures:
-                continue
-
-            cuts = []
-            for figure in figures:
-                page_idx = figure.get("page_idx")
-                if not isinstance(page_idx, int) or not 0 <= page_idx < len(pdf):
-                    continue
-                if page_idx not in captions:
-                    page = pdf[page_idx]
-                    captions[page_idx] = _page_figure_captions(page)
-                    sizes[page_idx] = page.rect.width, page.rect.height
-                width, height = sizes[page_idx]
-                x0, y0, x1, y1 = figure["bbox"]
-                cuts.append((page_idx, x0 * width / 1000, y0 * height / 1000, x1 * width / 1000, y1 * height / 1000))
-            if not cuts:
-                continue
-
-            missing = [
-                number
-                for number in sorted(named)
-                if not _caption_is_cut_out(cuts, captions, number)
-                and _caption_owner(cuts, captions, number) is not None
-            ]
-            if not missing:
-                continue
-
-            labels = "、".join(f"图 {number}" for number in missing)
-            question.flags = [
-                *(question.flags or []),
-                f"{figure_policy.FIGURE_CAPTION_PREFIX}（{labels}）；原书把它印在图下方，"
-                "被切在框外，请核对，或把配图的框往下拉一点",
-            ]
-            if len(missing) >= 2 and question.state in {Question.State.GREEN, Question.State.YELLOW}:
-                question.state = Question.State.YELLOW
-            if not dry_run:
-                _invalidate_approval(question)
-                question.save()
-            changed += 1
-    return changed
-
-
-def _caption_inside(x0: float, y0: float, x1: float, y1: float, box) -> bool:
-    cx0, cy0, cx1, cy1 = box
-    return cx0 < x1 and x0 < cx1 and cy0 < y1 and y0 < cy1
-
-
-def _caption_is_cut_out(cuts, captions, number: str) -> bool:
-    """这道题已经有哪张配图把编号带上去了。
-
-    一个图号可能被同一题的下一张图框住（教材里两图共用一个编号的情况），
-    那样就不算丢。
-    """
-    for page_idx, x0, y0, x1, y1 in cuts:
-        for box in captions.get(page_idx, {}).get(number, []):
-            if _caption_inside(x0, y0, x1, y1, box):
-                return True
-    return False
-
-
-def _caption_owner(cuts, captions, number: str):
-    """这个编号该属于哪张图：同一页、左右对得上、且就印在框底下方不远处。"""
-    best = None
-    for page_idx, x0, _y0, x1, y1 in cuts:
-        for box in captions.get(page_idx, {}).get(number, []):
-            cx0, cy0, cx1, cy1 = box
-            gap = cy0 - y1
-            if not -2.0 <= gap <= _CAPTION_GAP_POINTS:
-                continue
-            if cx1 < x0 - 40 or cx0 > x1 + 40:
-                continue
-            if best is None or gap < best[0]:
-                best = (gap, box)
-    return best[1] if best else None
-
-
-def trim_book_example_solutions_locally(paper: Paper) -> dict[str, int]:
-    """Shorten already-read textbook examples without touching other cards.
-
-    This narrow maintenance path is useful when a book has recoverable cards in
-    its recycle bin and a full re-segmentation is intentionally blocked.  It
-    never calls a reader, changes groups, restores/deletes cards, or updates a
-    protected human/published card.
-    """
-
-    if paper.material_type != Paper.MaterialType.BOOK:
-        raise RuntimeError("只有教材任务需要去除例题解答")
-    if paper.questions.filter(state__in=[Question.State.WAITING, Question.State.READING]).exists():
-        raise RuntimeError("仍有题卡正在识读；完成后才能本地去除例题解答")
-    groups = list(paper.question_groups.order_by("sequence", "id"))
-    if not groups:
-        raise RuntimeError("这项教材任务没有稳定题组")
-    blocks, desired, _notes, _diagnostics = _collect_segmentation_items(
-        paper, groups, locate_gaps=False, page_store=PageStore(paper)
-    )
-    examples = [
-        item
-        for item in desired
-        if item.get("source_kind") == Question.SourceKind.EXAMPLE
-        and isinstance(item.get("segmentation"), dict)
-        and item["segmentation"].get("solution_trimmed") is True
-    ]
-    counts = {"found": len(examples), "trimmed": 0, "unchanged": 0, "protected": 0, "unsafe": 0}
-    with transaction.atomic():
-        active = list(
-            Question.objects.select_for_update()
-            .filter(paper=paper, source_kind=Question.SourceKind.EXAMPLE, source_anchor_seq__isnull=False)
-            .select_related("group")
-            .prefetch_related("publications")
-        )
-        by_anchor: dict[int, list[Question]] = defaultdict(list)
-        for question in active:
-            if question.source_anchor_seq is not None:
-                by_anchor[question.source_anchor_seq].append(question)
-        for item in examples:
-            anchor_seq = item.get("source_anchor_seq")
-            matches = by_anchor.get(anchor_seq, []) if isinstance(anchor_seq, int) else []
-            if len(matches) != 1:
-                counts["unsafe"] += 1
-                continue
-            question = matches[0]
-            if _question_range_is_human_protected(question):
-                counts["protected"] += 1
-                continue
-            solution_text_present = _saved_example_solution_text_present(question)
-            old_candidate_keys = {
-                key for candidate in (question.figure_candidates or []) if (key := candidate_key(candidate)) is not None
-            }
-            new_candidate_keys = {
-                key
-                for candidate in (item.get("figure_candidates") or [])
-                if (key := candidate_key(candidate)) is not None
-            }
-            if (
-                question.regions == item.get("regions")
-                and not solution_text_present
-                and old_candidate_keys == new_candidate_keys
-            ):
-                counts["unchanged"] += 1
-                continue
-            if not _solution_only_shortening(question, item, blocks):
-                counts["unsafe"] += 1
-                continue
-            _apply_local_solution_shortening(
-                question,
-                item,
-                group=item["group"],
-                regions=item["regions"],
-                candidates=_label_candidates(item.get("figure_candidates") or []),
-            )
-            counts["trimmed"] += 1
-        if counts["trimmed"]:
-            paper = Paper.objects.select_for_update().get(pk=paper.pk)
-            paper.notes = [
-                *(paper.notes or []),
-                f"教材例题：{counts['trimmed']} 张已在本地去除“分析/解答/证明”尾部；沿用已有题干识读，未调用模型。",
-            ]
-            paper.save(update_fields=["notes", "updated_at"])
-    return counts
-
-
 def _region_position(regions: list[dict] | None) -> float:
     """Comparable source position used only to pair repeated display numbers.
 
@@ -4632,7 +4175,13 @@ def _reading_regions(snapshot: dict) -> list[dict]:
     """
     regions = snapshot.get("regions") or []
     blocks = snapshot.get("witness_blocks") or []
-    if not regions or not blocks:
+    if (
+        not regions
+        or not blocks
+        or snapshot.get("start_source") == "single_image"
+        or snapshot.get("multi_split")
+        or snapshot.get("split_family")
+    ):
         return regions
     trimmed = []
     for region in regions:
@@ -5964,15 +5513,27 @@ def read_card(snapshot: dict, store: PageStore, *, defer_figure_ink: bool = Fals
     # 其余的答案是一段话，MinerU 自己就读错过（真卷第 11 题被读成
     # 「$\frac{5\sqrt{34}}{34}=1\times\fra…」），照抄等于把乱码印上答案卷，
     # 所以那里只提示，不替人抄。
-    printed_answer = ""
-    printed_marks = printed_answers.marks(snapshot.get("witness_blocks") or [])
-    if printed_marks and not str(snapshot.get("answer") or "").strip():
-        printed_letter = printed_answers.choice_letter(printed_marks, kind, qtypes.CHOICE_TYPES)
-        if printed_letter:
-            printed_answer = printed_letter
-        else:
-            flags.append(FLAG_PRINTED_ANSWER)
     switches = features.load()
+    read_answer = prose.tidy_value(str(final.get("answer") or "").strip(), switches=switches).strip()
+    read_analysis = prose.tidy_value(str(final.get("analysis") or "").strip(), switches=switches).strip()
+    if not read_answer and read_analysis:
+        read_answer = printed_answers.extract_choice_conclusion(read_analysis, kind, final.get("options") or {})
+    existing_answer = str(snapshot.get("answer") or "").strip()
+    existing_analysis = str(snapshot.get("analysis") or "").strip()
+    printed_answer = ""
+    printed_analysis = ""
+    if read_answer and not existing_answer:
+        printed_answer = read_answer
+    if read_analysis and not existing_analysis:
+        printed_analysis = read_analysis
+    if not read_answer and not read_analysis:
+        printed_marks = printed_answers.marks(snapshot.get("witness_blocks") or [])
+        if printed_marks and not existing_answer:
+            printed_letter = printed_answers.choice_letter(printed_marks, kind, qtypes.CHOICE_TYPES)
+            if printed_letter:
+                printed_answer = printed_letter
+            else:
+                flags.append(FLAG_PRINTED_ANSWER)
     for name in ("read_a", "read_b", "read_c"):
         update[name] = prose.tidy_reading(update.get(name), switches=switches)
     _mark_spot_text(update, str(final.get("stem") or ""), final.get("options") or {})
@@ -5996,6 +5557,8 @@ def read_card(snapshot: dict, store: PageStore, *, defer_figure_ink: bool = Fals
     # teacher typed on the card alone.
     if printed_answer:
         reading["answer"] = printed_answer
+    if printed_analysis:
+        reading["analysis"] = printed_analysis
     if empty_stem_error:
         # 题干是空的，卡不能是绿的：这句话留在卡上，等老师处理。
         reading["error"] = empty_stem_error
@@ -6027,6 +5590,7 @@ def _snapshot(question: Question) -> dict:
         "options": {} if unconfirmed_candidate else question.options,
         "edited": False if unconfirmed_candidate else question.edited,
         "answer": question.answer,
+        "analysis": question.analysis,
         "source_kind": question.source_kind,
         "source_anchor_seq": question.source_anchor_seq,
         "segmentation_flags": [
@@ -6151,8 +5715,8 @@ def _apply_reading_fields(question: Question, fields: dict) -> None:
         fields["flags"] = [f for f in fields.get("flags", []) if "读短了" not in f]
         fields["flags"].append(regressed)
     if question.edited:
-        # 人工改过的文字（连同题源）不被覆盖，只更新识读记录与配图建议。人选定的题型也一样。
-        kept |= {"stem", "options", "text_source", "origin"}
+        # 人工改过的文字（连同题源与答案解析）不被覆盖，只更新识读记录与配图建议。人选定的题型也一样。
+        kept |= {"stem", "options", "text_source", "origin", "answer", "analysis"}
         if qtypes.decided(question.question_type):
             kept.add("question_type")
     if kept:
@@ -6475,10 +6039,22 @@ def _split_reading_fields(source: Question, reading: dict) -> dict:
     stem = str(reading.get("stem") or "").strip()
     options = reading.get("options") or {}
     kind = qtypes.infer(str(reading.get("type") or "unknown"), stem, options)
-    tidied = prose.tidy_fields({"stem": stem, "options": options, "question_type": kind})
+    tidied = prose.tidy_fields(
+        {
+            "stem": stem,
+            "options": options,
+            "question_type": kind,
+            "answer": str(reading.get("answer") or "").strip(),
+            "analysis": str(reading.get("analysis") or "").strip(),
+        }
+    )
     stem = tidied.get("stem", stem)
     options = tidied.get("options", options)
     kind = tidied.get("question_type", kind)
+    split_answer = str(tidied.get("answer") or "").strip()
+    split_analysis = str(tidied.get("analysis") or "").strip()
+    if not split_answer and split_analysis:
+        split_answer = printed_answers.extract_choice_conclusion(split_analysis, kind, options)
     figures = _split_figure_boxes(source, reading)
     flags = [FLAG_AUTO_SPLIT]
     if duplicates := _identical_options(options):
@@ -6493,7 +6069,7 @@ def _split_reading_fields(source: Question, reading: dict) -> dict:
     )
     if not figures and claimed:
         flags.append(FLAG_AUTO_SPLIT_FIGURE)
-    return {
+    result = {
         "stem": stem,
         "options": options,
         "origin": tidied.get("origin", ""),
@@ -6508,6 +6084,11 @@ def _split_reading_fields(source: Question, reading: dict) -> dict:
         "error": "",
         "state": Question.State.YELLOW,
     }
+    if split_answer:
+        result["answer"] = split_answer
+    if split_analysis:
+        result["analysis"] = split_analysis
+    return result
 
 
 def _create_split_cards(question: Question, readings: list[dict]) -> None:
@@ -7385,128 +6966,6 @@ GEOMETRIC_FLAG_BY_SOURCE = {
 AUTO_FIGURE_SOURCE = "auto"
 
 
-def reconcile_geometric_figure_flags(paper: Paper, dry_run: bool = False) -> int:
-    """把「几何挂图必然带一句请核对」这条约定补回来。
-
-    row / other / shared 三种图都不是识读自己认下的，是同行排图或别的题的识读指过来
-    的。每一处挂图都顺手挂上对应的旗标，可 ``_flags_after_figure_review`` 只按 review
-    的状态重选旗标，会把别人挂的那句一并摘掉，之后再没有一处补回来。真库实测 959 张卡
-    里有 19 张因此一句提示都没有，其中 16 张还是绿的——卡是绿的、旗是空的，老师看不出
-    卡上这张图不是识读认下的那道（汶源初四月考第 10 题那张图甚至印在上一页）。
-
-    这里只加旗标，不动图，也不摘任何东西：人工框过、人工核对过、已经通过的卡一律
-    跳过（那是人的决定），已经挂着几何旗标的卡也跳过（已经有人在核对了），图本来
-    就落在本题范围里面的同样跳过——那种由识读自己认下，不归这条兜底管。
-
-    ``FLAG_FIGURE_OUTSIDE_RANGE`` 本身也算「已经挂着」：这句和那三个几何旗是两回事，
-    早先漏了它自己，于是每跑一遍就把同一句原样重写一遍、再报一遍「命中」，跑第二遍
-    仍然是 22 张。清完的库再跑一次应当是 0，否则「命中 22 张」是在报一件没发生的事。
-    """
-
-    already_flagged = {*GEOMETRIC_FLAG_BY_SOURCE.values(), figure_policy.FLAG_FIGURE_OUTSIDE_RANGE}
-    changed = 0
-    for question in paper.questions.filter(processing_mode="auto", body_mode="text").order_by("id"):
-        figures = question.figures or []
-        if not any(isinstance(figure, dict) and figure.get("source") in GEOMETRIC_SOURCES for figure in figures):
-            continue
-        if _figure_decision_protected(question) or set(question.flags or []) & already_flagged:
-            continue
-        if not figure_policy.figures_outside_own_range(question.regions, figures):
-            continue
-        question.flags = [
-            *[flag for flag in question.flags or [] if flag != figure_policy.FLAG_FIGURE_OUTSIDE_RANGE],
-            figure_policy.FLAG_FIGURE_OUTSIDE_RANGE,
-        ]
-        if question.state in {Question.State.GREEN, Question.State.YELLOW}:
-            question.state = Question.State.YELLOW
-        if not dry_run:
-            _invalidate_approval(question)
-            question.save()
-        changed += 1
-    return changed
-
-
-ANCHOR_MISMATCH_FLAG_PREFIX = "这张卡题号那一行印着「"
-
-
-def reconcile_anchor_reading_flags(paper: Paper, dry_run: bool = False) -> int:
-    """把「卡号那一行的话，识读出来的内容里认不出」这条兜底补回来。
-
-    这条判据只在 ``read_card`` 里算，也就是只在识读那一刻。一张卡是在这条规则
-    存在之前读出来的，或者读完之后又被别处的改动动过，就永远没有这句话——
-    而卡上明明已经不符合判据了。
-
-    真库实测（2026-10-11，959 张）：25 张现在符合判据，**25 张全都没挂上**，
-    其中 5 张还是绿卡、旗是空的：
-
-      八下第 2 题 #965  纸上印的是农业合作社储藏农产品那道，卡上却是章末回顾
-      九上第 2 题 #1153 纸上印的是「下列函数的图象位于第一、三象限的有」，卡上
-                        却是整段「读一读 反比例函数与三等分角」
-      九上第 3 题 #1156 纸上印的是「矩形面积为9 试用图象表示两邻边关系」，卡上是
-                        「科技小组野外考察…压强 p」
-      八下第 4 题 #956  纸上印的是三角形第三边那道，卡上是矩形土地建花园
-      八下第 4 题 #1069 纸上印的是12 个直角三角形拼成的图形，卡上是四边形坐标
-
-    这 5 张印在学生卷上和正常题一模一样，界面上也看不出异常。这里只加旗标，
-    不动一个字：人工改过字、人工核对过、已经通过的卡一律跳过（那是人的决定）。
-    只提示，不擅自改。
-
-    ⚠️ 反过来也做：判据修好之后，之前按老判据挂上去的话要撤掉（2026-10-24）。
-    老判据拿**出处**那句去比对，而出处早就被单独拆进「题源」字段了，认不出来是
-    必然的 —— 真库 10 张里 9 张是这么误报的（#1085~#1099，同一份卷子）。
-    撤旗标不撤销「通过」：内容一个字没动，卡本来就没问题。
-    """
-    printed_by_seq = {
-        block.get("seq"): str(block.get("text") or "") for block in _block_dicts(paper) if block.get("seq") is not None
-    }
-    changed = 0
-    for question in paper.questions.filter(processing_mode="auto", body_mode="text").order_by("id"):
-        printed = printed_by_seq.get(question.source_anchor_seq)
-        reading = "".join([question.stem or "", *(question.options or {}).values(), question.analysis or ""])
-        if any(str(flag).startswith(ANCHOR_MISMATCH_FLAG_PREFIX) for flag in question.flags or []):
-            # 已经挂着这句话：按现在的判据重算一次。仍然成立就留着，不成立就撤。
-            #
-            # 保护口径跟「加旗标」那边不一样，这是有意的：
-            #   * 人工**改过字**、**已通过** —— 那是人对这张卡下的结论，不能动。
-            #   * 人工确认过「这题确实没图」 —— 跟这句话无关。不能因为它让误报永远
-            #     撤不掉：真库 #1089 就是这样（2026-10-25 凌晨人工确认无图，同一天
-            #     这条误报挂上了），撤旗标不动他那个确认，也不推翻他任何一个决定。
-            if not printed or question.approved or question.edited:
-                continue
-            if textnorm.anchor_reading_mismatch(printed, reading, question.origin or ""):
-                continue
-            question.flags = [
-                flag for flag in (question.flags or []) if not str(flag).startswith(ANCHOR_MISMATCH_FLAG_PREFIX)
-            ]
-            if question.state in {Question.State.GREEN, Question.State.YELLOW}:
-                question.state = Question.State.YELLOW if question.flags else Question.State.GREEN
-            if not dry_run:
-                question.save()
-            changed += 1
-            continue
-        if _figure_decision_protected(question):
-            continue
-        if not printed:
-            continue
-        probe = textnorm.anchor_reading_mismatch(printed, reading, question.origin or "")
-        if not probe:
-            continue
-        question.flags = [
-            *(question.flags or []),
-            (
-                f"这张卡题号那一行印着「{probe}…」，但识读出来的内容里认不出这句话，"
-                "卡上可能是另一道题；请对照原书确认这张卡的范围和内容"
-            ),
-        ]
-        if question.state in {Question.State.GREEN, Question.State.YELLOW}:
-            question.state = Question.State.YELLOW
-        if not dry_run:
-            _invalidate_approval(question)
-            question.save()
-        changed += 1
-    return changed
-
-
 # ``auto`` 配图判为手写之后，是真的撤下来，还是只在卡上说一声。见
 # ``_flag_doubtful_figures`` 里的实测数据：这条路线的准确率还撑不起破坏性的动作。
 AUTO_FIGURES_ARE_WITHDRAWN = False
@@ -7811,507 +7270,6 @@ FLAG_SPLIT_RANGE_PENDING = "MinerU 正在后台核对原题卡分界，稍后刷
 FLAG_SPLIT_RANGE_VISUAL = "没有印刷题号，已按截图版面分成上下/左右块；请核对左边是否正好是这道题"
 FLAG_MINERU_SUPPLEMENT = "MinerU 补出的题：题号和题面取自 MinerU 版面；题号或开头可能被裁掉，请对照原卷核对并调整范围"
 FLAG_LAYOUT_PLAN = "AI 切法提案：题号和位置由整页视觉定位补出，请对照原卷核对范围；文字需另读或核对"
-LAYOUT_PLAN_GRACE_SECONDS = 12.0
-LAYOUT_PLAN_MAX_PAGES = 4
-SPLIT_REGION_GRACE_SECONDS = 2.0
-
-
-_ACTIVE_MINERU_AHEAD: dict[tuple[str, int], _MineruAhead] = {}
-_ACTIVE_MINERU_AHEAD_LOCK = threading.Lock()
-
-
-def register_mineru_ahead(paper_id, revision: int, ahead: _MineruAhead) -> None:
-    with _ACTIVE_MINERU_AHEAD_LOCK:
-        _ACTIVE_MINERU_AHEAD[(str(paper_id), int(revision))] = ahead
-
-
-def pop_mineru_ahead(paper_id, revision: int) -> _MineruAhead | None:
-    with _ACTIVE_MINERU_AHEAD_LOCK:
-        return _ACTIVE_MINERU_AHEAD.pop((str(paper_id), int(revision)), None)
-
-
-def cancel_mineru_ahead(paper_id) -> None:
-    prefix = str(paper_id)
-    with _ACTIVE_MINERU_AHEAD_LOCK:
-        keys = [key for key in _ACTIVE_MINERU_AHEAD if key[0] == prefix]
-        aheads = [_ACTIVE_MINERU_AHEAD.pop(key) for key in keys]
-    for ahead in aheads:
-        ahead.cancel()
-
-
-class _LayoutPlanAhead:
-    """Whole-page cut-plan scout running beside MinerU and vision reading.
-
-    It returns only ``{col, section, number, y}``; no stem or options.  The
-    worker waits a short grace period at the merge point and otherwise carries
-    on without it, so a slow/failed planner never blocks the paper.
-    """
-
-    def __init__(self, paper: Paper, revision: int) -> None:
-        self.paper_id = paper.pk
-        self.paper = paper
-        self.revision = revision
-        self.plan: dict | None = None
-        self.pages: list[dict] = []
-        self.engine_label = ""
-        self.error: Exception | None = None
-        self.stop = threading.Event()
-        self.thread = threading.Thread(target=self._run, name=f"layout-plan-{paper.pk}", daemon=True)
-
-    def start(self) -> None:
-        self.thread.start()
-
-    def cancel(self) -> None:
-        self.stop.set()
-
-    def _run(self) -> None:
-        try:
-            engine = readers.strong_engine() or readers.primary_engine()
-            if engine is None:
-                self.error = readers.ReaderError("没有配置看图服务")
-                return
-            self.engine_label = f"{engine.provider}/{engine.model}"
-            store = PageStore(self.paper)
-            pages: list[dict] = []
-            for page in (store.paper.pages or [])[:LAYOUT_PLAN_MAX_PAGES]:
-                if self.stop.is_set():
-                    return
-                page_idx = int(page.get("page_idx", 0))
-                image = store.load(page_idx)
-                url = imaging.jpeg_data_url(image, long_side=2200)
-                try:
-                    items = readers.plan_cut_layout(engine, url)
-                except readers.ReaderQuotaExhausted:
-                    raise
-                except readers.ReaderError:
-                    items = []
-                pages.append({"page_idx": page_idx, "items": items})
-                self.pages = list(pages)
-            self.plan = {"schema": 1, "engine": self.engine_label, "pages": pages}
-            try:
-                _source, _kind, digest = source_images.source_identity(self.paper)
-                self.plan["source_sha256"] = digest
-            except (OSError, ValueError, RuntimeError):
-                pass
-        except readers.ReaderQuotaExhausted as error:
-            self.error = error
-        except Exception as error:  # noqa: BLE001 - planner is advisory only
-            logger.exception("layout planner failed for paper %s", self.paper_id)
-            self.error = error
-        finally:
-            close_old_connections()
-
-    def wait(self, timeout: float | None = None, *, cancel_on_timeout: bool = True) -> dict | None:
-        if timeout is None:
-            self.thread.join()
-            return self.plan
-        self.thread.join(timeout)
-        if self.thread.is_alive():
-            if cancel_on_timeout:
-                self.stop.set()
-            return None
-        return self.plan
-
-
-def _layout_plan_applicable(paper: Paper) -> bool:
-    if getattr(settings, "TESTING", False):
-        # Unit tests exercise the planner directly; never let process_paper
-        # start a real vision call just because a fixture looks like a photo.
-        return False
-    pages = paper.pages or []
-    plan = paper.processing_plan or {}
-    if plan.get("mode") in {"manual", "native"}:
-        return False
-    if not (
-        not demo.is_demo(paper)
-        and paper.kind == "image"
-        and 1 <= len(pages) <= LAYOUT_PLAN_MAX_PAGES
-        and not paper.archived
-    ):
-        return False
-    try:
-        return any(max(float(page.get("width") or 0), float(page.get("height") or 0)) >= 1000 for page in pages)
-    except (TypeError, ValueError):
-        return False
-
-
-def _start_layout_plan_ahead(paper: Paper, revision: int) -> _LayoutPlanAhead | None:
-    if not _layout_plan_applicable(paper):
-        return None
-    existing = (paper.processing_plan or {}).get("layout_plan")
-    if isinstance(existing, dict):
-        try:
-            _source, _kind, digest = source_images.source_identity(paper)
-        except (OSError, ValueError, RuntimeError):
-            digest = ""
-        if existing.get("source_sha256") == digest:
-            return None
-    try:
-        ahead = _LayoutPlanAhead(paper, revision)
-        ahead.start()
-        return ahead
-    except Exception:  # noqa: BLE001 - planner is advisory only
-        logger.exception("paper %s could not start layout planner", paper.pk)
-        return None
-
-
-def _write_layout_plan(paper: Paper, revision: int, payload: dict) -> bool:
-    def _write() -> bool:
-        with transaction.atomic():
-            current = Paper.objects.select_for_update().filter(pk=paper.pk).first()
-            if current is None or int((current.processing_plan or {}).get("revision", 0)) != revision:
-                return False
-            plan = deepcopy(current.processing_plan or {})
-            plan["layout_plan"] = payload
-            current.processing_plan = plan
-            current.save(update_fields=["processing_plan", "updated_at"])
-            paper.processing_plan = plan
-            return True
-
-    return db_retry.run_sqlite_write(_write, atomic=False, label="write_layout_plan")
-
-
-def _wait_layout_plan(
-    paper: Paper, ahead: _LayoutPlanAhead | None, revision: int, *, timeout: float = LAYOUT_PLAN_GRACE_SECONDS
-) -> dict | None:
-    plan = ahead.wait(timeout, cancel_on_timeout=False) if ahead is not None else None
-    if plan is None and ahead is not None and ahead.pages:
-        # Keep the pages that did finish; a slow later page must not throw away
-        # the usable proposals already in hand.
-        plan = {"schema": 1, "engine": ahead.engine_label, "pages": list(ahead.pages), "partial": True}
-    if plan:
-        _write_layout_plan(paper, revision, plan)
-    return plan or (paper.processing_plan or {}).get("layout_plan")
-
-
-def _layout_plan_items(paper: Paper) -> dict[int, list[dict]]:
-    payload = (paper.processing_plan or {}).get("layout_plan") or {}
-    result: dict[int, list[dict]] = {}
-    for page in payload.get("pages") or []:
-        if not isinstance(page, dict) or type(page.get("page_idx")) is not int:
-            continue
-        items = page.get("items")
-        if isinstance(items, list):
-            result[int(page["page_idx"])] = [item for item in items if isinstance(item, dict)]
-    return result
-
-
-def _leading_printed_number(text: object) -> int | None:
-    stripped = str(text or "").strip()
-    year = segment.LEADING_YEAR_NUMBER_RE.match(stripped)
-    if year is not None:
-        return int(year.group(1))
-    match = segment.NUMBER_RE.match(stripped)
-    return int(match.group(1)) if match is not None else None
-
-
-def _layout_plan_block_y(
-    layout: segment.Layout, blocks: list[dict], page_idx: int, col: int, y: float, number: int
-) -> tuple[float, float | None]:
-    """Split a shared MinerU block when the scout points inside its untexted part.
-
-    MinerU sometimes returns one text block for the previous question plus a
-    figure and the next question line (for example ``7. …`` followed by the
-    picture and ``8. 图中有…``).  The block's text ends well above its bbox
-    bottom, so a planner item landing in that lower part is a new question, not
-    a duplicate.  Put the boundary at the untexted part and give the new start
-    a small pad so the figure is not cut in half.
-    """
-    splits = layout.splits.get(page_idx, [])
-    for block in blocks:
-        bbox = block.get("bbox")
-        if not bbox or int(block.get("page_idx", -1)) != page_idx or block.get("type") not in {"text", "title"}:
-            continue
-        if segment.column_of(splits, (bbox[0] + bbox[2]) / 2) != col:
-            continue
-        top, bottom = float(bbox[1]), float(bbox[3])
-        if bottom - top < 20 or not (top + 12 < y < bottom - 6):
-            continue
-        if _leading_printed_number(block.get("text")) == number:
-            continue
-        if any(
-            _leading_printed_number(part) == number for part in _split_block_question_segments(block.get("text") or "")
-        ):
-            # MinerU already divided this block at that number; its own start
-            # exists, so the planner row is a duplicate, not a missing one.
-            continue
-        boundary = top + (bottom - top) * 0.56
-        if boundary < y - 6:
-            return boundary, 4.0
-    return y, None
-
-
-def _layout_plan_starts(
-    paper: Paper,
-    layout: segment.Layout,
-    starts: list[segment.Start],
-    blocks: list[dict],
-    *,
-    page_ids: set[int],
-    page_loader,
-) -> list[segment.Start]:
-    """Turn the planner's rough ``col/number/y`` into snapped located starts.
-
-    The planner is only a scout: its y is slightly low, it cannot see every
-    faint number, and its section title can be misread.  So we keep only starts
-    that do not duplicate an existing MinerU/vision start, snap them onto a real
-    text line, and leave the number (not the section text) as the card's label.
-    """
-    scheduled = _layout_plan_items(paper)
-    if not scheduled:
-        return starts
-    extra: list[segment.Start] = []
-    for page_idx in sorted(set(page_ids) & set(scheduled)):
-        items = sorted(scheduled[page_idx], key=lambda item: float(item.get("y") or 0))
-        if not items:
-            continue
-        if len(items) > max(60, len(starts) * 3):
-            logger.warning("layout plan for paper %s page %s has %s items; ignored", paper.pk, page_idx, len(items))
-            continue
-        splits = list(layout.splits.get(page_idx, []))
-        if not splits and any(int(item.get("col", 1)) == 2 for item in items):
-            # The planner saw two columns; MinerU may not have found the right
-            # one.  One center split is enough to crop the located card, but a
-            # single-column page must not be cut on a model hallucination.
-            if not blocks or segment._valid_split(page_idx, 500.0, blocks):
-                splits = [500.0]
-                layout.splits[page_idx] = splits
-                if blocks:
-                    layout.slots = segment._slots(paper.pages, blocks, layout.splits)
-        edges = [0.0, *splits, 1000.0]
-        for item in items:
-            try:
-                number = int(item.get("number") or 0)
-                planner_col = int(item.get("col") or 0)
-                y = float(item.get("y") or 0)
-            except (TypeError, ValueError):
-                continue
-            if number <= 0 or planner_col not in (1, 2):
-                continue
-            col = 1 if planner_col == 2 and len(splits) >= 1 else 0
-            if col >= len(edges) - 1:
-                col = 0
-            x = edges[col] + 5
-            # Measured bias: the model points 0–20‰ below the printed number.
-            y = min(1000.0, max(0.0, y - 18.0))
-            try:
-                if blocks:
-                    y = _snap_located_start(blocks, layout, page_idx, col, y)
-                else:
-                    image = page_loader(page_idx)
-                    row = int(y / 1000 * image.height)
-                    row = _snap_to_gap(image, row, max(12.0, image.height / 90.0))
-                    y = row / max(1, image.height) * 1000
-            except (OSError, ValueError, RuntimeError):
-                continue
-            pad = None
-            if blocks:
-                y, pad = _layout_plan_block_y(layout, blocks, page_idx, col, y, number)
-            same_column = [start for start in [*starts, *extra] if start.page == page_idx and start.col == col]
-            if any(abs(start.y - y) < 28 for start in same_column):
-                continue
-            if any(start.number == number and abs(start.y - y) < 140 for start in same_column):
-                continue
-            extra.append(
-                segment.Start(
-                    number=number,
-                    page=page_idx,
-                    x=x,
-                    y=y,
-                    seq=None,
-                    at_start=True,
-                    score=0.8,
-                    source="layout_plan",
-                    col=col,
-                    pad=pad,
-                )
-            )
-    return sorted([*starts, *extra], key=segment.Start.key)
-
-
-def _merge_layout_plan_starts(
-    paper: Paper,
-    layout: segment.Layout,
-    starts: list[segment.Start],
-    blocks: list[dict],
-    *,
-    page_ids: set[int],
-    page_loader,
-) -> list[segment.Start]:
-    return _layout_plan_starts(paper, layout, starts, blocks, page_ids=page_ids, page_loader=page_loader)
-
-
-def _layout_plan_total(paper: Paper) -> int:
-    return sum(len(items) for items in _layout_plan_items(paper).values())
-
-
-class _MineruAhead:
-    """小尺寸截图：MinerU 版面解析与看图识读同时发出。
-
-    线程只做云端请求并把结果存成本机缓存，不写数据库、不改任务状态，所以不会和识读互相覆盖。
-    看图识读说「这题没有图」时直接 ``cancel()`` 丢掉它，什么都不用等。
-    """
-
-    def __init__(self, paper: Paper, revision: int) -> None:
-        self.paper_id = paper.pk
-        self.revision = revision
-        self.render, _kind = render_source(paper)
-        self.page_count = max(1, len(paper.pages or []))
-        self.folder = paper_dir(paper)
-        self.stop = threading.Event()
-        self.blocks: list[dict] | None = None
-        self.error: Exception | None = None
-        self.thread = threading.Thread(target=self._run, name=f"mineru-ahead-{paper.pk}", daemon=True)
-
-    def start(self) -> None:
-        self.thread.start()
-
-    def cancel(self) -> None:
-        self.stop.set()
-
-    def _run(self) -> None:
-        archive = self.folder / "mineru_result.zip"
-        state_file = self.folder / mineru.MINERU_STATE_FILE
-        checkpoint = self.folder / mineru.MINERU_BATCH_FILE
-        run_folder = self.folder / f".ahead-{self.revision}-{uuid.uuid4().hex}"
-        wrote_state = False
-
-        def cancelled() -> bool:
-            return self.stop.is_set() or not _run_current(self.paper_id, self.revision)
-
-        def on_state(info: dict) -> None:
-            nonlocal wrote_state
-            if not self.stop.is_set() and _run_current(self.paper_id, self.revision):
-                wrote_state = True
-                mineru.record_state(state_file, info)
-
-        try:
-            if archive.is_file():
-                try:
-                    self.blocks = load_blocks(archive, self.page_count)
-                    # The archive already answers this run; a checkpoint from a
-                    # half-finished upload would only keep us polling a batch we
-                    # no longer need.
-                    if _run_current(self.paper_id, self.revision):
-                        checkpoint.unlink(missing_ok=True)
-                    return
-                except MineruError:
-                    if cancelled():
-                        return
-                    archive.unlink(missing_ok=True)
-            run_folder.mkdir(parents=True, exist_ok=True)
-            download = run_folder / "mineru_result.zip"
-            request_extract_file_from_pool(
-                self.render,
-                download,
-                self.page_count,
-                on_state=on_state,
-                cancel=cancelled,
-                checkpoint=checkpoint,
-                heartbeat=lambda: _paper_heartbeat(self.paper_id, revision=self.revision),
-            )
-            blocks = load_blocks(download, self.page_count)
-            with transaction.atomic():
-                paper = Paper.objects.select_for_update().filter(pk=self.paper_id).first()
-                if (
-                    paper is None
-                    or self.stop.is_set()
-                    or (paper.processing_plan or {}).get("revision", 0) != self.revision
-                ):
-                    return
-                if not archive.exists():
-                    download.replace(archive)
-                checkpoint.unlink(missing_ok=True)
-                self.blocks = blocks
-        except Exception as error:  # noqa: BLE001 - 同步抠图失败只退回「请核对」，不影响识读
-            self.error = error
-        finally:
-            if wrote_state and _run_current(self.paper_id, self.revision):
-                state_file.unlink(missing_ok=True)
-            shutil.rmtree(run_folder, ignore_errors=True)
-            close_old_connections()
-
-    def wait(self, timeout: float | None = None, *, cancel_on_timeout: bool = True) -> list[dict] | None:
-        if timeout is None:
-            self.thread.join()
-            return self.blocks
-        self.thread.join(timeout)
-        if self.thread.is_alive():
-            if cancel_on_timeout:
-                self.stop.set()
-            return None
-        return self.blocks
-
-
-_AUTO_FALLBACK_REASON_PREFIXES = ("所选识读服务未完成", "自动解析未完成")
-
-
-def _mineru_user_stopped(paper: Paper) -> bool:
-    plan = paper.processing_plan or {}
-    if plan.get("mineru_stopped"):
-        return True
-    try:
-        return (paper_dir(paper) / mineru.CANCEL_FILE).is_file()
-    except OSError:
-        return False
-
-
-def is_auto_fallback_single_image(paper: Paper | None) -> bool:
-    """Single-image vision_direct task that fell back to manual after a transient/quota failure."""
-    if paper is None or paper.kind != "image" or len(paper.pages or []) != 1:
-        return False
-    plan = paper.processing_plan or {}
-    if plan.get("mode") != "manual" or not plan.get("cloud_authorized"):
-        return False
-    if _mineru_user_stopped(paper):
-        return False
-    if plan.get("fallback_auto_manual"):
-        return bool(plan.get("figure_followup")) or plan.get("requested_mode") == "auto"
-    reason = str(plan.get("fallback_reason") or "")
-    return (
-        plan.get("requested_mode") == "auto"
-        and bool(plan.get("figure_followup"))
-        and reason.startswith(_AUTO_FALLBACK_REASON_PREFIXES)
-    )
-
-
-def single_image_mineru_followup_allowed(paper: Paper | None, *, require_figure_followup: bool = True) -> bool:
-    """Whether a single-image paper is authorized to run async MinerU figure followup."""
-    if paper is None or paper.archived or demo.is_demo(paper):
-        return False
-    if paper.kind != "image" or len(paper.pages or []) != 1:
-        return False
-    plan = paper.processing_plan or {}
-    if not plan.get("cloud_authorized") or _mineru_user_stopped(paper):
-        return False
-    if require_figure_followup and not plan.get("figure_followup"):
-        return False
-    return plan.get("mode") == "vision_direct" or is_auto_fallback_single_image(paper)
-
-
-def single_image_mineru_ready(paper: Paper) -> bool:
-    """Whether cached MinerU blocks exist locally or MinerU credentials are configured."""
-    try:
-        if (paper_dir(paper) / "mineru_result.zip").is_file():
-            return True
-    except OSError:
-        pass
-    return bool(readers.configured("mineru"))
-
-
-def _start_mineru_ahead(paper: Paper, run_revision: int) -> _MineruAhead | None:
-    plan = paper.processing_plan or {}
-    if plan.get("mode") != "vision_direct" or not plan.get("figure_followup"):
-        return None
-    try:
-        ahead = _MineruAhead(paper, run_revision)
-        ahead.start()
-        return ahead
-    except Exception:  # noqa: BLE001
-        logger.exception("paper %s could not start parallel MinerU", paper.pk)
-        return None
-
-
 _PARALLEL_FIGURE_VISUAL_CUE = re.compile(
     r"(?:阴影\s*(?:部分|区域|面积|的面积)|"
     r"(?:涂色|着色|空白)\s*(?:部分|区域|面积|的面积)|"

@@ -69,3 +69,6 @@ website/.wrangler/
 promo-video/
 promo_video/
 
+# 本地并行开发 worktree（不进仓库与发布源码包）
+.worktrees/
+

@@ -948,6 +948,12 @@ def library_batch(request):
     except BrowseError as error:
         return json_response({"error": str(error)}, status=400)
     result = resolve_ids(ids)
+    from . import question_relations
+
+    live_ids = [item["id"] for item in result.get("items", []) if isinstance(item, dict) and item.get("id")]
+    expanded_chain = question_relations.expand_guiding_ids(live_ids) if live_ids else None
+    result["guiding_edges"] = question_relations.guiding_edges_for(live_ids) if live_ids else []
+    result["missing_guiding_count"] = int(expanded_chain["added_count"]) if expanded_chain else 0
     if "filters" in payload:
         filters = payload["filters"]
         allowed = {

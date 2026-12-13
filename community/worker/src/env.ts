@@ -24,6 +24,11 @@ export type Env = {
   MAX_PENDING_PER_USER?: string;
   USER_STORAGE_QUOTA_MB?: string;
   MAX_DAILY_UPLOADS_PER_USER?: string;
+  INVITE_ONLY?: string;
+  INVITE_CODES?: string;
+  COMPANION_PLUGIN_VERSION?: string;
+  COMPANION_PLUGIN_R2_KEY?: string;
+  COMPANION_PLUGIN_SHA256?: string;
   PACK_STORAGE_MODE?: string;
   WEBDAV_BASE_URL?: string;
   WEBDAV_DIR?: string;

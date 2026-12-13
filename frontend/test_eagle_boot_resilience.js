@@ -149,6 +149,9 @@ function createFakeDom({ readyState = "loading", throwStorage = false, documentM
     "eagle/workbench-quicklook.js",
     "eagle/workbench-export.js",
     "eagle/workbench-recycle.js",
+    "eagle/workbench-community.js",
+    "eagle/workbench-ai.js",
+    "eagle/workbench-dedup.js",
     "eagle/workbench.js",
     "tug-home.js",
   ];
@@ -175,6 +178,9 @@ function createFakeDom({ readyState = "loading", throwStorage = false, documentM
     "eagle/workbench-quicklook.js",
     "eagle/workbench-export.js",
     "eagle/workbench-recycle.js",
+    "eagle/workbench-community.js",
+    "eagle/workbench-ai.js",
+    "eagle/workbench-dedup.js",
     "eagle/workbench.js",
   ];
   for (const rel of scripts) {

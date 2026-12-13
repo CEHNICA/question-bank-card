@@ -1,6 +1,6 @@
 """数据目录级别的独占锁：同一份数据只允许一个进程写。"""
 
-import os
+import sys
 from pathlib import Path
 
 
@@ -15,7 +15,7 @@ class SingleInstance:
         path.parent.mkdir(parents=True, exist_ok=True)
         self.handle = path.open("a+")
         try:
-            if os.name == "nt":
+            if sys.platform == "win32":
                 import msvcrt
 
                 self.handle.seek(0)

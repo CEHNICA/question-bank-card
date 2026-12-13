@@ -1,0 +1,2179 @@
+/* 题有据（TUG）扩展中心、插件设置弹窗与场景化借机提示样式。
+ * 沿用 api-redesign.css 的圆角 14px、淡边与克制投影视觉语言。
+ */
+
+.tug-plugins-root {
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+}
+
+.tug-plugins-head {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 12px;
+  flex-wrap: wrap;
+}
+
+.tug-plugins-head h3 {
+  margin: 0;
+  font-size: 16px;
+  font-weight: 700;
+  color: var(--ink, #1e293b);
+}
+
+.tug-plugins-lead {
+  margin: 4px 0 0;
+  font-size: 13px;
+  color: var(--muted, #64748b);
+  line-height: 1.5;
+}
+
+.tug-plugins-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(290px, 1fr));
+  gap: 12px;
+}
+
+.tug-plugin-card {
+  display: flex;
+  flex-direction: column;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 16px;
+  border-radius: 14px;
+  border: 1px solid rgba(15, 23, 42, 0.1);
+  background: #ffffff;
+  box-shadow: 0 1px 3px rgba(15, 23, 42, 0.04);
+  transition: border-color 0.16s ease, box-shadow 0.16s ease;
+}
+
+.tug-plugin-card.is-enabled {
+  border-color: rgba(16, 185, 129, 0.34);
+  box-shadow: 0 2px 8px rgba(16, 185, 129, 0.06);
+}
+
+.tug-plugin-card-top {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 10px;
+}
+
+.tug-plugin-title-wrap {
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+  min-width: 0;
+}
+
+.tug-plugin-name {
+  margin: 0;
+  font-size: 14.5px;
+  font-weight: 700;
+  color: var(--ink, #0f172a);
+}
+
+.tug-plugin-badges {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.tug-plugin-badge {
+  display: inline-flex;
+  align-items: center;
+  padding: 2px 8px;
+  border-radius: 999px;
+  font-size: 11px;
+  font-weight: 600;
+  line-height: 1.4;
+  border: 1px solid rgba(15, 23, 42, 0.09);
+  background: #f8fafc;
+  color: #475569;
+}
+
+.tug-plugin-badge.is-free {
+  background: #ecfdf5;
+  border-color: #a7f3d0;
+  color: #047857;
+}
+
+.tug-plugin-badge.is-official {
+  background: #fff7ed;
+  border-color: #fed7aa;
+  color: #c2410c;
+}
+
+.tug-plugin-badge.is-on {
+  background: #dcfce7;
+  border-color: #86efac;
+  color: #166534;
+}
+
+.tug-plugin-badge.is-off {
+  background: #f1f5f9;
+  border-color: #cbd5e1;
+  color: #64748b;
+}
+
+.tug-plugin-summary {
+  margin: 0;
+  font-size: 12.5px;
+  line-height: 1.55;
+  color: #475569;
+}
+
+.tug-plugin-meta {
+  font-size: 11.5px;
+  color: #64748b;
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+.tug-plugin-actions {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
+  padding-top: 8px;
+  border-top: 1px solid rgba(15, 23, 42, 0.06);
+}
+
+.tug-plugin-switch {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 12px;
+  font-weight: 600;
+  color: #334155;
+  cursor: pointer;
+  user-select: none;
+}
+
+.tug-plugin-switch input[type="checkbox"] {
+  width: 34px;
+  height: 20px;
+  accent-color: #059669;
+  cursor: pointer;
+}
+
+.tug-plugin-status {
+  margin: 0;
+  font-size: 12.5px;
+  color: #475569;
+  min-height: 18px;
+}
+
+.tug-plugin-status.is-error {
+  color: #b91c1c;
+}
+
+.tug-plugin-status.is-success {
+  color: #047857;
+}
+
+/* ==========================================================================
+ * 插件独立设置弹窗与「白板伴学助手」松烟研纸控制台（完全自包含，不依赖 styles.css）
+ * ========================================================================== */
+
+.tug-plugin-dialog,
+.tug-companion-settings-root {
+  --comp-paper: #f4f7f6;
+  --comp-rail: #fafcfb;
+  --comp-surface: #ffffff;
+  --comp-surface-soft: #f6f9f8;
+  --comp-surface-tint: #eef4f1;
+  --comp-ink: #141c1a;
+  --comp-ink-2: #33433f;
+  --comp-muted: #5a6c66;
+  --comp-muted-2: #83958f;
+  --comp-pine: #0e7c5c;
+  --comp-pine-deep: #095f46;
+  --comp-pine-vivid: #10b981;
+  --comp-pine-soft: #ebf7f2;
+  --comp-pine-hover: #dcf2e8;
+  --comp-pine-line: #b7e2d1;
+  --comp-pine-ring: rgba(14, 124, 92, 0.16);
+  --comp-amber: #c2781c;
+  --comp-amber-deep: #8c510d;
+  --comp-amber-soft: #fef8ec;
+  --comp-amber-line: #f1d7a2;
+  --comp-danger: #c4362c;
+  --comp-danger-soft: #fef2f2;
+  --comp-danger-line: #fecaca;
+  --comp-line: rgba(20, 28, 26, 0.085);
+  --comp-line-strong: rgba(20, 28, 26, 0.15);
+  --comp-font: "HarmonyOS Sans SC", "Noto Sans SC", "PingFang SC", "Microsoft YaHei UI", "Segoe UI", system-ui, sans-serif;
+  --comp-mono: "JetBrains Mono", "Cascadia Mono", "SFMono-Regular", Consolas, ui-monospace, monospace;
+  --comp-ease: cubic-bezier(0.22, 1, 0.36, 1);
+  font-family: var(--comp-font);
+  color: var(--comp-ink);
+  -webkit-font-smoothing: antialiased;
+}
+
+.tug-plugin-dialog *,
+.tug-plugin-dialog *::before,
+.tug-plugin-dialog *::after,
+.tug-companion-settings-root *,
+.tug-companion-settings-root *::before,
+.tug-companion-settings-root *::after {
+  box-sizing: border-box;
+}
+
+@keyframes tugPluginDialogIn {
+  from {
+    opacity: 0;
+    transform: translateY(8px) scale(0.985);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0) scale(1);
+  }
+}
+
+@keyframes tugCompanionSpin {
+  to {
+    transform: rotate(360deg);
+  }
+}
+
+.tug-plugin-dialog {
+  width: min(940px, calc(100vw - 28px));
+  max-height: calc(100vh - 32px);
+  margin: auto;
+  padding: 0;
+  border: 1px solid rgba(20, 28, 26, 0.12);
+  border-radius: 18px;
+  background: var(--comp-paper);
+  color: var(--comp-ink);
+  box-shadow:
+    0 28px 70px -18px rgba(15, 28, 24, 0.28),
+    0 4px 16px -4px rgba(15, 28, 24, 0.08);
+  overflow: hidden;
+}
+
+.tug-plugin-dialog.tug-companion-dialog {
+  height: min(84vh, 760px);
+}
+
+.tug-plugin-dialog:focus {
+  outline: none;
+}
+
+.tug-plugin-dialog::backdrop {
+  background: rgba(17, 25, 23, 0.44);
+  backdrop-filter: blur(5px);
+  -webkit-backdrop-filter: blur(5px);
+}
+
+.tug-plugin-dialog[open] {
+  display: flex;
+  flex-direction: column;
+  animation: tugPluginDialogIn 0.2s var(--comp-ease);
+}
+
+.tug-plugin-dialog-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 14px;
+  padding: 14px 20px;
+  background: var(--comp-surface);
+  border-bottom: 1px solid var(--comp-line);
+  flex-shrink: 0;
+}
+
+.tug-plugin-dialog-head-left {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  min-width: 0;
+}
+
+.tug-plugin-dialog-emblem {
+  width: 36px;
+  height: 36px;
+  border-radius: 11px;
+  background: linear-gradient(145deg, #fff8eb 0%, #eaf7f2 100%);
+  border: 1px solid rgba(14, 124, 92, 0.16);
+  box-shadow:
+    inset 0 1px 0 rgba(255, 255, 255, 0.85),
+    0 2px 6px rgba(14, 124, 92, 0.08);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex-shrink: 0;
+}
+
+.tug-plugin-dialog-title-wrap {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+}
+
+.tug-plugin-dialog-title {
+  margin: 0;
+  font-size: 15.5px;
+  font-weight: 700;
+  letter-spacing: -0.015em;
+  color: var(--comp-ink);
+  line-height: 1.3;
+}
+
+.tug-plugin-dialog-sub {
+  margin: 0;
+  font-size: 12px;
+  color: var(--comp-muted);
+  line-height: 1.45;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.tug-plugin-dialog-head-right {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  flex-shrink: 0;
+}
+
+.tug-dialog-live-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  height: 26px;
+  padding: 0 11px;
+  border-radius: 999px;
+  font-size: 11.5px;
+  font-weight: 600;
+  border: 1px solid var(--comp-line);
+  background: var(--comp-surface-soft);
+  color: var(--comp-muted);
+  white-space: nowrap;
+}
+
+.tug-dialog-live-pill::before {
+  content: "";
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: var(--comp-muted-2);
+  flex-shrink: 0;
+}
+
+.tug-dialog-live-pill.is-ready {
+  background: var(--comp-pine-soft);
+  border-color: var(--comp-pine-line);
+  color: var(--comp-pine-deep);
+}
+
+.tug-dialog-live-pill.is-ready::before {
+  background: var(--comp-pine-vivid);
+  box-shadow: 0 0 0 3px rgba(16, 185, 129, 0.22);
+}
+
+.tug-dialog-live-pill.is-warn {
+  background: var(--comp-amber-soft);
+  border-color: var(--comp-amber-line);
+  color: var(--comp-amber-deep);
+}
+
+.tug-dialog-live-pill.is-warn::before {
+  background: var(--comp-amber);
+}
+
+.tug-plugin-dialog-close {
+  width: 32px;
+  height: 32px;
+  padding: 0;
+  border-radius: 9px;
+  border: 1px solid transparent;
+  background: transparent;
+  color: var(--comp-muted);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  cursor: pointer;
+  transition: background-color 0.14s var(--comp-ease), color 0.14s var(--comp-ease), border-color 0.14s var(--comp-ease);
+}
+
+.tug-plugin-dialog-close:hover {
+  background: var(--comp-surface-tint);
+  border-color: var(--comp-line);
+  color: var(--comp-ink);
+}
+
+.tug-plugin-dialog-body {
+  padding: 16px 18px 22px;
+  overflow-y: auto;
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+  flex: 1 1 0;
+  min-height: 0;
+}
+
+.tug-plugin-dialog.tug-companion-dialog .tug-plugin-dialog-body {
+  padding: 0;
+  overflow: hidden;
+  gap: 0;
+}
+
+.tug-companion-settings-root {
+  display: flex;
+  flex-direction: column;
+  flex: 1 1 0;
+  min-height: 0;
+  font-size: 13px;
+  line-height: 1.5;
+}
+
+.tug-companion-settings-root [hidden] {
+  display: none !important;
+}
+
+.tug-companion-settings-root :is(button, a, input, select, summary):focus-visible,
+.tug-plugin-dialog-close:focus-visible {
+  outline: 2px solid var(--comp-pine-vivid);
+  outline-offset: 2px;
+}
+
+/* 加载态与错误态 */
+.tug-companion-loading {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 10px;
+  padding: 56px 24px;
+  margin: auto;
+}
+
+.tug-companion-spinner {
+  width: 24px;
+  height: 24px;
+  border-radius: 50%;
+  border: 2.5px solid var(--comp-pine-line);
+  border-top-color: var(--comp-pine);
+  animation: tugCompanionSpin 0.75s linear infinite;
+}
+
+.tug-companion-error-card {
+  margin: 20px;
+  align-items: flex-start;
+}
+
+/* 双栏控制台布局（弹窗模式：左固定导航轨 + 右流畅滚动画布；内嵌/窄屏模式：顶部胶囊栏） */
+.tug-companion-layout {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  min-height: 0;
+}
+
+.tug-companion-nav {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 8px 10px;
+  border-radius: 13px;
+  background: var(--comp-rail);
+  border: 1px solid var(--comp-line);
+}
+
+.tug-companion-nav-list {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px;
+  flex: 1 1 auto;
+}
+
+.tug-companion-nav-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  padding: 7px 11px;
+  border-radius: 9px;
+  border: 1px solid transparent;
+  background: transparent;
+  color: var(--comp-muted);
+  font-family: inherit;
+  font-size: 12.5px;
+  font-weight: 500;
+  text-align: left;
+  cursor: pointer;
+  transition:
+    background-color 0.14s var(--comp-ease),
+    color 0.14s var(--comp-ease),
+    border-color 0.14s var(--comp-ease),
+    box-shadow 0.14s var(--comp-ease);
+}
+
+.tug-companion-nav-btn:hover {
+  background: rgba(20, 28, 26, 0.045);
+  color: var(--comp-ink);
+}
+
+.tug-companion-nav-btn.is-active {
+  background: var(--comp-surface);
+  border-color: var(--comp-line);
+  color: var(--comp-pine-deep);
+  font-weight: 600;
+  box-shadow: 0 1px 3px rgba(20, 28, 26, 0.06);
+}
+
+.tug-companion-nav-icon {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 16px;
+  height: 16px;
+  flex-shrink: 0;
+  opacity: 0.76;
+}
+
+.tug-companion-nav-btn.is-active .tug-companion-nav-icon {
+  color: var(--comp-pine);
+  opacity: 1;
+}
+
+.tug-companion-nav-copy {
+  display: flex;
+  flex-direction: column;
+  gap: 1px;
+  min-width: 0;
+}
+
+.tug-companion-nav-label {
+  font-size: 12.5px;
+  line-height: 1.3;
+  white-space: nowrap;
+}
+
+.tug-companion-nav-sub {
+  display: none;
+  font-size: 11px;
+  font-weight: 400;
+  color: var(--comp-muted-2);
+  line-height: 1.3;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.tug-companion-nav-foot {
+  display: none;
+}
+
+.tug-companion-main {
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+  min-width: 0;
+}
+
+/* 弹窗宽屏：左侧固定导航轨 + 右侧内容滚动区 */
+.tug-companion-dialog .tug-companion-layout {
+  flex-direction: row;
+  flex: 1 1 0;
+  gap: 0;
+  height: 100%;
+  overflow: hidden;
+}
+
+.tug-companion-dialog .tug-companion-nav {
+  width: 204px;
+  flex: 0 0 204px;
+  flex-direction: column;
+  align-items: stretch;
+  justify-content: flex-start;
+  padding: 14px 10px 12px;
+  border-radius: 0;
+  border: 0;
+  border-right: 1px solid var(--comp-line);
+  background: var(--comp-rail);
+  overflow-y: auto;
+}
+
+.tug-companion-dialog .tug-companion-nav-list {
+  flex-direction: column;
+  flex-wrap: nowrap;
+  gap: 3px;
+  flex: 0 0 auto;
+}
+
+.tug-companion-dialog .tug-companion-nav-btn {
+  width: 100%;
+  padding: 9px 10px;
+  border-radius: 10px;
+  align-items: flex-start;
+}
+
+.tug-companion-dialog .tug-companion-nav-icon {
+  margin-top: 1px;
+}
+
+.tug-companion-dialog .tug-companion-nav-btn.is-active {
+  box-shadow:
+    inset 3px 0 0 var(--comp-pine),
+    0 1px 3px rgba(20, 28, 26, 0.05);
+}
+
+.tug-companion-dialog .tug-companion-nav-sub {
+  display: block;
+}
+
+.tug-companion-dialog .tug-companion-nav-btn.is-active .tug-companion-nav-sub {
+  color: var(--comp-pine);
+  opacity: 0.85;
+}
+
+.tug-companion-dialog .tug-companion-nav-foot {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  margin-top: auto;
+  padding-top: 12px;
+  border-top: 1px solid var(--comp-line);
+}
+
+.tug-companion-nav-link {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding: 7px 10px;
+  border-radius: 8px;
+  font-size: 11.5px;
+  font-weight: 500;
+  color: var(--comp-muted);
+  text-decoration: none;
+  transition: background-color 0.14s var(--comp-ease), color 0.14s var(--comp-ease);
+}
+
+.tug-companion-nav-link:hover {
+  background: var(--comp-surface-tint);
+  color: var(--comp-pine-deep);
+}
+
+.tug-companion-dialog .tug-companion-main {
+  flex: 1 1 0;
+  overflow-y: auto;
+  padding: 18px 20px 28px;
+  background: var(--comp-paper);
+  scroll-behavior: smooth;
+  scrollbar-width: thin;
+  scrollbar-color: rgba(20, 28, 26, 0.16) transparent;
+}
+
+.tug-companion-dialog .tug-companion-main::-webkit-scrollbar,
+.tug-companion-settings-root .tug-usage-table-wrap::-webkit-scrollbar {
+  width: 7px;
+  height: 7px;
+}
+
+.tug-companion-dialog .tug-companion-main::-webkit-scrollbar-thumb,
+.tug-companion-settings-root .tug-usage-table-wrap::-webkit-scrollbar-thumb {
+  background: rgba(20, 28, 26, 0.15);
+  border-radius: 999px;
+}
+
+.tug-companion-dialog .tug-companion-main::-webkit-scrollbar-thumb:hover,
+.tug-companion-settings-root .tug-usage-table-wrap::-webkit-scrollbar-thumb:hover {
+  background: rgba(20, 28, 26, 0.28);
+}
+
+/* 卡片容器 */
+.tug-companion-settings-card {
+  padding: 18px 20px;
+  border-radius: 14px;
+  border: 1px solid var(--comp-line);
+  background: var(--comp-surface);
+  box-shadow:
+    0 1px 2px rgba(20, 28, 26, 0.03),
+    0 6px 18px -12px rgba(20, 28, 26, 0.1);
+  display: flex;
+  flex-direction: column;
+  gap: 13px;
+  scroll-margin-top: 14px;
+}
+
+/* 统一卡片头部 */
+.tug-companion-settings-root .credential-service-head,
+.tug-companion-settings-root .tug-comp-card-head {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 12px;
+  flex-wrap: wrap;
+}
+
+.tug-comp-card-title-row {
+  display: flex;
+  align-items: flex-start;
+  gap: 10px;
+  min-width: 0;
+  flex: 1 1 240px;
+}
+
+.tug-comp-card-icon {
+  width: 30px;
+  height: 30px;
+  border-radius: 9px;
+  background: var(--comp-surface-soft);
+  border: 1px solid var(--comp-line);
+  color: var(--comp-pine);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex-shrink: 0;
+  margin-top: 1px;
+}
+
+.tug-comp-card-title-copy {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  min-width: 0;
+}
+
+.tug-companion-settings-card h3,
+.tug-companion-settings-card h4 {
+  margin: 0;
+  font-size: 14.5px;
+  font-weight: 700;
+  letter-spacing: -0.01em;
+  color: var(--comp-ink);
+  line-height: 1.35;
+}
+
+.tug-companion-settings-root .credential-purpose,
+.tug-companion-settings-root .settings-footnote {
+  margin: 0;
+  font-size: 12.25px;
+  line-height: 1.55;
+  color: var(--comp-muted);
+}
+
+/* 状态徽章（不再依赖 .api-unified-root） */
+.tug-companion-settings-root .api-state {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  height: 24px;
+  padding: 0 10px;
+  border-radius: 999px;
+  font-size: 11.5px;
+  font-weight: 600;
+  line-height: 1;
+  border: 1px solid var(--comp-line);
+  background: var(--comp-surface-soft);
+  color: var(--comp-muted);
+  white-space: nowrap;
+  flex-shrink: 0;
+}
+
+.tug-companion-settings-root .api-state.is-ready {
+  background: var(--comp-pine-soft);
+  border-color: var(--comp-pine-line);
+  color: var(--comp-pine-deep);
+}
+
+.tug-companion-settings-root .api-state.is-ready::before {
+  content: "";
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: var(--comp-pine-vivid);
+}
+
+.tug-companion-settings-root .api-state.is-pending {
+  background: var(--comp-amber-soft);
+  border-color: var(--comp-amber-line);
+  color: var(--comp-amber-deep);
+}
+
+/* 自包含按钮体系（修复白板/工作台页面无 styles.css 时的原生灰按钮与蓝链接） */
+.tug-companion-settings-root .button,
+.tug-plugin-dialog .button {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  min-height: 32px;
+  padding: 0 13px;
+  border-radius: 9px;
+  border: 1px solid var(--comp-line-strong);
+  background: var(--comp-surface);
+  color: var(--comp-ink-2);
+  font-family: inherit;
+  font-size: 12.5px;
+  font-weight: 600;
+  line-height: 1;
+  text-decoration: none;
+  white-space: nowrap;
+  cursor: pointer;
+  box-shadow: 0 1px 2px rgba(20, 28, 26, 0.04);
+  transition:
+    background-color 0.14s var(--comp-ease),
+    border-color 0.14s var(--comp-ease),
+    color 0.14s var(--comp-ease),
+    box-shadow 0.14s var(--comp-ease),
+    transform 0.1s var(--comp-ease);
+}
+
+.tug-companion-settings-root .button:hover:not(:disabled),
+.tug-plugin-dialog .button:hover:not(:disabled) {
+  border-color: rgba(14, 124, 92, 0.34);
+  background: var(--comp-surface-soft);
+  color: var(--comp-pine-deep);
+}
+
+.tug-companion-settings-root .button:active:not(:disabled),
+.tug-plugin-dialog .button:active:not(:disabled) {
+  transform: translateY(0.5px);
+}
+
+.tug-companion-settings-root .button:disabled,
+.tug-plugin-dialog .button:disabled {
+  opacity: 0.48;
+  cursor: not-allowed;
+  box-shadow: none;
+}
+
+.tug-companion-settings-root .button.small,
+.tug-plugin-dialog .button.small {
+  min-height: 31px;
+  padding: 0 12px;
+  font-size: 12.25px;
+  border-radius: 9px;
+}
+
+.tug-companion-settings-root .button.primary,
+.tug-plugin-dialog .button.primary {
+  border-color: var(--comp-pine);
+  background: linear-gradient(135deg, #109b6d 0%, #0a7856 100%);
+  color: #ffffff;
+  box-shadow:
+    inset 0 1px 0 rgba(255, 255, 255, 0.18),
+    0 2px 8px -2px rgba(14, 124, 92, 0.38);
+}
+
+.tug-companion-settings-root .button.primary:hover:not(:disabled),
+.tug-plugin-dialog .button.primary:hover:not(:disabled) {
+  border-color: var(--comp-pine-deep);
+  background: linear-gradient(135deg, #11aa78 0%, #08684a 100%);
+  color: #ffffff;
+  box-shadow:
+    inset 0 1px 0 rgba(255, 255, 255, 0.2),
+    0 4px 12px -3px rgba(14, 124, 92, 0.45);
+}
+
+.tug-companion-settings-root .button.quiet,
+.tug-plugin-dialog .button.quiet {
+  border-color: transparent;
+  background: transparent;
+  color: var(--comp-muted);
+  font-weight: 500;
+  box-shadow: none;
+}
+
+.tug-companion-settings-root .button.quiet:hover:not(:disabled),
+.tug-plugin-dialog .button.quiet:hover:not(:disabled) {
+  border-color: var(--comp-line);
+  background: var(--comp-surface-tint);
+  color: var(--comp-ink);
+}
+
+/* 保存结果反馈文字 */
+.tug-companion-settings-root .settings-save-result {
+  margin: 0;
+  font-size: 12px;
+  font-weight: 500;
+  color: var(--comp-muted);
+  line-height: 1.45;
+}
+
+.tug-companion-settings-root .settings-save-result.is-success {
+  color: var(--comp-pine-deep);
+}
+
+.tug-companion-settings-root .settings-save-result.is-error {
+  color: var(--comp-danger);
+}
+
+/* 统一表单输入与下拉选择 */
+.tug-companion-settings-root input[type="text"],
+.tug-companion-settings-root input[type="password"],
+.tug-companion-settings-root input[type="url"],
+.tug-companion-settings-root select {
+  width: 100%;
+  min-height: 34px;
+  padding: 6px 10px;
+  border-radius: 9px;
+  border: 1px solid var(--comp-line-strong);
+  background: var(--comp-surface);
+  color: var(--comp-ink);
+  font-family: inherit;
+  font-size: 12.5px;
+  line-height: 1.4;
+  transition: border-color 0.14s var(--comp-ease), box-shadow 0.14s var(--comp-ease), background-color 0.14s var(--comp-ease);
+}
+
+.tug-companion-settings-root input[type="password"],
+.tug-companion-settings-root input[type="url"],
+.tug-companion-settings-root #apiFastModelInput,
+.tug-companion-settings-root #companionOverrideModel {
+  font-family: var(--comp-mono);
+  font-size: 12px;
+}
+
+.tug-companion-settings-root select {
+  appearance: none;
+  -webkit-appearance: none;
+  padding-right: 28px;
+  background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16' fill='none'%3E%3Cpath d='m4.5 6.2 3.5 3.6 3.5-3.6' stroke='%235a6c66' stroke-width='1.7' stroke-linecap='round' stroke-linejoin='round'/%3E%3C/svg%3E");
+  background-repeat: no-repeat;
+  background-position: right 8px center;
+  background-size: 14px 14px;
+  cursor: pointer;
+}
+
+.tug-companion-settings-root input::placeholder {
+  color: var(--comp-muted-2);
+  font-family: var(--comp-font);
+}
+
+.tug-companion-settings-root input:hover:not(:disabled),
+.tug-companion-settings-root select:hover:not(:disabled) {
+  border-color: rgba(14, 124, 92, 0.36);
+}
+
+.tug-companion-settings-root input:focus,
+.tug-companion-settings-root select:focus {
+  outline: none;
+  border-color: var(--comp-pine);
+  box-shadow: 0 0 0 3px var(--comp-pine-ring);
+}
+
+.tug-companion-settings-root input:disabled,
+.tug-companion-settings-root select:disabled {
+  background: var(--comp-surface-soft);
+  color: var(--comp-muted-2);
+  cursor: not-allowed;
+}
+
+/* 精工自定义滑动开关（完全自包含） */
+.tug-companion-settings-root .settings-switch {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 14px;
+  padding: 11px 14px;
+  border-radius: 11px;
+  border: 1px solid var(--comp-line);
+  background: var(--comp-surface-soft);
+  cursor: pointer;
+  transition: border-color 0.14s var(--comp-ease), background-color 0.14s var(--comp-ease);
+}
+
+.tug-companion-settings-root .settings-switch:hover {
+  border-color: rgba(14, 124, 92, 0.25);
+  background: #f2f8f5;
+}
+
+.tug-companion-settings-root .settings-switch span {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+}
+
+.tug-companion-settings-root .settings-switch strong {
+  font-size: 13px;
+  font-weight: 600;
+  color: var(--comp-ink);
+}
+
+.tug-companion-settings-root .settings-switch small {
+  font-size: 11.75px;
+  color: var(--comp-muted);
+  line-height: 1.4;
+}
+
+.tug-companion-settings-root .settings-switch input[role="switch"] {
+  appearance: none;
+  -webkit-appearance: none;
+  position: relative;
+  width: 40px;
+  height: 22px;
+  margin: 0;
+  border: 0;
+  border-radius: 999px;
+  background: #cbd6d2;
+  cursor: pointer;
+  flex-shrink: 0;
+  transition: background-color 0.18s var(--comp-ease), box-shadow 0.18s var(--comp-ease);
+}
+
+.tug-companion-settings-root .settings-switch input[role="switch"]::after {
+  content: "";
+  position: absolute;
+  top: 2px;
+  left: 2px;
+  width: 18px;
+  height: 18px;
+  border-radius: 50%;
+  background: #ffffff;
+  box-shadow: 0 1px 3px rgba(20, 28, 26, 0.22);
+  transition: transform 0.18s var(--comp-ease);
+}
+
+.tug-companion-settings-root .settings-switch input[role="switch"]:checked {
+  background: var(--comp-pine);
+}
+
+.tug-companion-settings-root .settings-switch input[role="switch"]:checked::after {
+  transform: translateX(18px);
+}
+
+.tug-companion-settings-root .settings-switch input[role="switch"]:disabled {
+  opacity: 0.5;
+  cursor: not-allowed;
+}
+
+/* 自定义折叠条（告别原生黑色小三角） */
+.tug-companion-settings-root .settings-advanced,
+.tug-companion-settings-root .tug-comp-disclosure {
+  margin: 0;
+  padding: 0;
+  border: 1px solid var(--comp-line);
+  border-radius: 11px;
+  background: var(--comp-surface-soft);
+  overflow: hidden;
+  transition: border-color 0.16s var(--comp-ease), background-color 0.16s var(--comp-ease);
+}
+
+.tug-companion-settings-root .tug-comp-disclosure[open] {
+  border-color: rgba(14, 124, 92, 0.2);
+  background: #fafdfb;
+}
+
+.tug-companion-settings-root .tug-comp-summary {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 10px 14px;
+  font-size: 12.5px;
+  font-weight: 600;
+  color: var(--comp-ink-2);
+  cursor: pointer;
+  list-style: none;
+  user-select: none;
+  transition: background-color 0.14s var(--comp-ease), color 0.14s var(--comp-ease);
+}
+
+.tug-companion-settings-root .tug-comp-summary::-webkit-details-marker {
+  display: none;
+}
+
+.tug-companion-settings-root .tug-comp-summary:hover {
+  background: var(--comp-surface-tint);
+  color: var(--comp-pine-deep);
+}
+
+.tug-companion-settings-root .tug-comp-chevron {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  color: var(--comp-muted);
+  transition: transform 0.18s var(--comp-ease), color 0.18s var(--comp-ease);
+  flex-shrink: 0;
+}
+
+.tug-companion-settings-root .tug-comp-disclosure[open] > .tug-comp-summary {
+  border-bottom: 1px solid var(--comp-line);
+}
+
+.tug-companion-settings-root .tug-comp-disclosure[open] > .tug-comp-summary .tug-comp-chevron {
+  transform: rotate(90deg);
+  color: var(--comp-pine);
+}
+
+.tug-companion-settings-root .tug-comp-disclosure > :not(summary) {
+  margin: 12px 14px;
+}
+
+.tug-companion-settings-root .tug-comp-disclosure > :not(summary):last-child {
+  margin-bottom: 14px;
+}
+
+/* ==================== 卡片 1：双脑与性格 ==================== */
+.tug-comp-control-group {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  padding: 13px 15px;
+  border-radius: 12px;
+  background: var(--comp-surface-soft);
+  border: 1px solid var(--comp-line);
+}
+
+.tug-companion-settings-root .api-brain-control-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 8px 14px;
+}
+
+.tug-comp-control-group .api-brain-control-row + .api-brain-control-row {
+  padding-top: 11px;
+  border-top: 1px solid var(--comp-line);
+}
+
+.tug-brain-label-wrap {
+  display: flex;
+  flex-direction: column;
+  gap: 1px;
+  min-width: 0;
+}
+
+.tug-companion-settings-root .api-brain-label {
+  font-size: 13px;
+  font-weight: 600;
+  color: var(--comp-ink);
+  white-space: nowrap;
+}
+
+.tug-brain-sublabel {
+  font-size: 11.5px;
+  color: var(--comp-muted);
+  line-height: 1.4;
+}
+
+/* 凹槽式分段胶囊（响应策略 / 快脑模式） */
+.tug-companion-settings-root .api-seg-pills:not(.tug-persona-grid) {
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+  padding: 3px;
+  border-radius: 10px;
+  border: 1px solid rgba(20, 28, 26, 0.08);
+  background: #e9f0ed;
+}
+
+.tug-companion-settings-root .api-seg-pills:not(.tug-persona-grid) .api-seg-pill {
+  height: 28px;
+  padding: 0 12px;
+  border: 0;
+  border-radius: 7.5px;
+  background: transparent;
+  color: var(--comp-muted);
+  font-family: inherit;
+  font-size: 12.25px;
+  font-weight: 500;
+  cursor: pointer;
+  white-space: nowrap;
+  transition: background-color 0.14s var(--comp-ease), color 0.14s var(--comp-ease), box-shadow 0.14s var(--comp-ease);
+}
+
+.tug-companion-settings-root .api-seg-pills:not(.tug-persona-grid) .api-seg-pill:hover:not(:disabled):not(.is-active) {
+  color: var(--comp-ink);
+  background: rgba(255, 255, 255, 0.55);
+}
+
+.tug-companion-settings-root .api-seg-pills:not(.tug-persona-grid) .api-seg-pill.is-active {
+  background: var(--comp-surface);
+  color: var(--comp-pine-deep);
+  font-weight: 650;
+  box-shadow:
+    0 1px 3px rgba(20, 28, 26, 0.09),
+    0 0 0 1px rgba(14, 124, 92, 0.14);
+}
+
+.tug-companion-settings-root .api-seg-pill:disabled {
+  opacity: 0.45;
+  cursor: not-allowed;
+}
+
+/* 自动路由实时信号条 */
+.tug-brain-route-strip {
+  display: flex;
+  align-items: center;
+  gap: 9px;
+  padding: 9px 12px;
+  border-radius: 10px;
+  background: var(--comp-surface);
+  border: 1px solid rgba(14, 124, 92, 0.16);
+}
+
+.tug-route-dot {
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  background: var(--comp-muted-2);
+  flex-shrink: 0;
+}
+
+.tug-route-dot.is-live {
+  background: var(--comp-pine-vivid);
+  box-shadow: 0 0 0 3px rgba(16, 185, 129, 0.18);
+}
+
+.tug-route-copy {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+  font-size: 12px;
+}
+
+.tug-route-kicker {
+  font-size: 11.5px;
+  font-weight: 600;
+  color: var(--comp-muted);
+}
+
+.tug-route-model {
+  padding: 2px 7px;
+  border-radius: 6px;
+  background: var(--comp-pine-soft);
+  border: 1px solid var(--comp-pine-line);
+  color: var(--comp-pine-deep);
+  font-family: var(--comp-mono);
+  font-size: 11.5px;
+  font-weight: 600;
+}
+
+.tug-route-model.is-deep {
+  background: var(--comp-surface-soft);
+  border-color: var(--comp-line-strong);
+  color: var(--comp-ink-2);
+}
+
+.tug-route-mode {
+  font-size: 11.5px;
+  color: var(--comp-muted);
+}
+
+.tug-route-sep {
+  color: var(--comp-muted-2);
+  font-weight: 600;
+}
+
+.tug-route-fallback {
+  font-size: 12px;
+  color: var(--comp-muted);
+}
+
+/* 人设卡片选择器 */
+.tug-persona-block {
+  display: flex;
+  flex-direction: column;
+  gap: 9px;
+}
+
+.tug-persona-block-head {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 4px 10px;
+}
+
+.tug-companion-settings-root #apiCompanionPersona.tug-persona-grid {
+  display: grid;
+  grid-template-columns: repeat(5, minmax(0, 1fr));
+  align-items: stretch;
+  gap: 8px;
+  width: 100%;
+  padding: 0;
+  border: 0;
+  background: transparent;
+}
+
+.tug-companion-settings-root #apiCompanionPersona .api-seg-pill.tug-persona-card {
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  justify-content: center;
+  gap: 5px;
+  height: auto;
+  min-height: 64px;
+  padding: 11px 11px;
+  border-radius: 11px;
+  border: 1px solid var(--comp-line-strong);
+  background: var(--comp-surface);
+  color: var(--comp-ink);
+  font-family: inherit;
+  text-align: left;
+  cursor: pointer;
+  white-space: normal;
+  transition:
+    border-color 0.15s var(--comp-ease),
+    background-color 0.15s var(--comp-ease),
+    box-shadow 0.15s var(--comp-ease),
+    transform 0.14s var(--comp-ease);
+}
+
+.tug-companion-settings-root #apiCompanionPersona .api-seg-pill.tug-persona-card:hover:not(:disabled) {
+  border-color: rgba(14, 124, 92, 0.42);
+  background: #fbfefd;
+  transform: translateY(-1px);
+  box-shadow: 0 4px 12px -6px rgba(20, 28, 26, 0.14);
+}
+
+.tug-companion-settings-root #apiCompanionPersona .api-seg-pill.tug-persona-card.is-active {
+  border-color: var(--comp-pine);
+  background: linear-gradient(155deg, #effaf5 0%, #ffffff 100%);
+  box-shadow:
+    0 0 0 1px var(--comp-pine),
+    0 6px 14px -8px rgba(14, 124, 92, 0.34);
+}
+
+.tug-companion-settings-root #apiCompanionPersona .api-seg-pill.tug-persona-card.is-active::after {
+  content: "";
+  position: absolute;
+  top: 9px;
+  right: 9px;
+  width: 15px;
+  height: 15px;
+  border-radius: 50%;
+  background-color: var(--comp-pine);
+  background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16' fill='none'%3E%3Cpath d='M4 8.3l2.6 2.6L12 5.4' stroke='%23ffffff' stroke-width='2.1' stroke-linecap='round' stroke-linejoin='round'/%3E%3C/svg%3E");
+  background-repeat: no-repeat;
+  background-position: center;
+  background-size: 11px 11px;
+}
+
+.tug-persona-card-top {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding-right: 16px;
+}
+
+.tug-persona-dot {
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  flex-shrink: 0;
+}
+
+.tug-persona-name {
+  font-size: 13px;
+  font-weight: 650;
+  color: var(--comp-ink);
+  line-height: 1.25;
+}
+
+.tug-companion-settings-root .tug-persona-card.is-active .tug-persona-name {
+  color: var(--comp-pine-deep);
+}
+
+.tug-persona-tag {
+  font-size: 11px;
+  color: var(--comp-muted);
+  line-height: 1.35;
+}
+
+/* 通用表单网格与操作区 */
+.tug-companion-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  flex-wrap: wrap;
+}
+
+.tug-companion-fields {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(215px, 1fr));
+  gap: 10px 12px;
+}
+
+.tug-comp-inset-fields {
+  padding: 12px 13px;
+  border-radius: 10px;
+  background: var(--comp-surface);
+  border: 1px solid var(--comp-line);
+}
+
+.tug-companion-field {
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+  font-size: 12px;
+  font-weight: 500;
+  color: var(--comp-ink-2);
+}
+
+.tug-companion-actions {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+.tug-card-footer-actions {
+  padding-top: 12px;
+  border-top: 1px solid var(--comp-line);
+}
+
+.tug-companion-actions.is-spaced {
+  margin-top: 10px;
+}
+
+/* ==================== 卡片 3：透明用量账单 ==================== */
+.tug-usage-toolbar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px 12px;
+}
+
+.tug-usage-periods {
+  display: inline-flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 2px;
+  padding: 3px;
+  border-radius: 10px;
+  border: 1px solid var(--comp-line);
+  background: #e9f0ed;
+}
+
+.tug-companion-settings-root .tug-usage-periods .button.small {
+  min-height: 27px;
+  padding: 0 11px;
+  border-radius: 7.5px;
+  font-size: 12px;
+}
+
+.tug-companion-settings-root .tug-usage-periods .button.primary {
+  background: var(--comp-surface);
+  border-color: rgba(14, 124, 92, 0.16);
+  color: var(--comp-pine-deep);
+  box-shadow: 0 1px 3px rgba(20, 28, 26, 0.08);
+}
+
+.tug-companion-settings-root .tug-usage-periods .button.primary:hover:not(:disabled) {
+  background: var(--comp-surface);
+  color: var(--comp-pine-deep);
+}
+
+.tug-usage-kpi-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 10px;
+}
+
+.tug-usage-kpi {
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  padding: 12px 13px;
+  border-radius: 11px;
+  border: 1px solid var(--comp-line);
+  background: var(--comp-surface-soft);
+  overflow: hidden;
+}
+
+.tug-usage-kpi.is-primary {
+  background: linear-gradient(155deg, #eef9f4 0%, #ffffff 100%);
+  border-color: var(--comp-pine-line);
+}
+
+.tug-usage-kpi.is-primary::before {
+  content: "";
+  position: absolute;
+  top: 0;
+  left: 0;
+  right: 0;
+  height: 2.5px;
+  background: linear-gradient(90deg, var(--comp-pine) 0%, var(--comp-pine-vivid) 100%);
+}
+
+.tug-usage-kpi-label {
+  font-size: 11.25px;
+  font-weight: 500;
+  color: var(--comp-muted);
+}
+
+.tug-usage-kpi-val {
+  font-size: 19px;
+  font-weight: 700;
+  letter-spacing: -0.02em;
+  color: var(--comp-ink);
+  font-family: var(--comp-mono);
+  font-variant-numeric: tabular-nums;
+  line-height: 1.25;
+}
+
+.tug-usage-kpi.is-primary .tug-usage-kpi-val {
+  color: var(--comp-pine-deep);
+}
+
+.tug-usage-kpi-sub {
+  font-size: 11px;
+  color: var(--comp-muted);
+  font-variant-numeric: tabular-nums;
+  line-height: 1.4;
+}
+
+.tug-kpi-meter {
+  height: 4px;
+  width: 100%;
+  margin-top: 3px;
+  border-radius: 999px;
+  background: rgba(20, 28, 26, 0.08);
+  overflow: hidden;
+}
+
+.tug-kpi-meter-fill {
+  display: block;
+  height: 100%;
+  border-radius: 999px;
+  background: var(--comp-pine);
+  transition: width 0.35s var(--comp-ease);
+}
+
+.tug-kpi-meter-fill.is-amber {
+  background: var(--comp-amber);
+}
+
+.tug-usage-chips {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.tug-usage-toggle {
+  align-self: flex-start;
+}
+
+.tug-usage-table-wrap {
+  max-height: 256px;
+  overflow: auto;
+  border: 1px solid var(--comp-line);
+  border-radius: 11px;
+  background: var(--comp-surface);
+}
+
+.tug-usage-table {
+  width: 100%;
+  border-collapse: collapse;
+  font-size: 11.25px;
+  font-variant-numeric: tabular-nums;
+}
+
+.tug-usage-table th,
+.tug-usage-table td {
+  padding: 7px 7px;
+  text-align: left;
+  border-bottom: 1px solid var(--comp-line);
+  white-space: nowrap;
+}
+
+.tug-usage-table th:first-child,
+.tug-usage-table td:first-child {
+  padding-left: 10px;
+}
+
+.tug-usage-table th:last-child,
+.tug-usage-table td:last-child {
+  padding-right: 10px;
+}
+
+.tug-usage-table th {
+  position: sticky;
+  top: 0;
+  z-index: 1;
+  background: var(--comp-surface-soft);
+  color: var(--comp-muted);
+  font-weight: 600;
+  font-size: 11px;
+}
+
+.tug-usage-table td.is-mono {
+  font-family: var(--comp-mono);
+  font-size: 10.75px;
+  color: var(--comp-ink-2);
+  max-width: 132px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.tug-usage-table td.is-num {
+  text-align: right;
+  font-family: var(--comp-mono);
+  font-size: 11.5px;
+}
+
+.tug-usage-table td.is-strong {
+  font-weight: 700;
+  color: var(--comp-ink);
+}
+
+.tug-usage-table td.is-src {
+  font-weight: 600;
+  font-size: 11px;
+}
+
+.tug-usage-table td.is-src::before {
+  content: "";
+  display: inline-block;
+  width: 6px;
+  height: 6px;
+  margin-right: 5px;
+  border-radius: 50%;
+  vertical-align: middle;
+  background: var(--comp-muted-2);
+}
+
+.tug-usage-table td.is-src-upstream {
+  color: var(--comp-pine-deep);
+}
+
+.tug-usage-table td.is-src-upstream::before {
+  background: var(--comp-pine-vivid);
+}
+
+.tug-usage-table td.is-src-estimated {
+  color: var(--comp-amber-deep);
+}
+
+.tug-usage-table td.is-src-estimated::before {
+  background: var(--comp-amber);
+}
+
+.tug-usage-table td.is-src-free {
+  color: var(--comp-muted);
+}
+
+.tug-usage-table tbody tr:hover td {
+  background: #f8fbfa;
+}
+
+.tug-usage-table tbody tr:last-child td {
+  border-bottom: none;
+}
+
+/* ==================== 卡片 4：伴学长期记忆 ==================== */
+.tug-companion-settings-root .api-memory-add-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+  padding: 10px 12px;
+  border-radius: 11px;
+  background: var(--comp-surface-soft);
+  border: 1px solid var(--comp-line);
+}
+
+.tug-companion-settings-root .api-memory-field-kind {
+  flex: 0 0 142px;
+}
+
+.tug-companion-settings-root .api-memory-field-text {
+  flex: 1 1 240px;
+  min-width: 180px;
+}
+
+.tug-companion-settings-root .api-memory-groups {
+  display: grid;
+  gap: 12px;
+  margin: 0;
+}
+
+.tug-companion-settings-root .api-memory-group {
+  display: grid;
+  gap: 7px;
+}
+
+.tug-companion-settings-root .api-memory-group-title {
+  font-size: 11.75px;
+  font-weight: 650;
+  color: var(--comp-muted);
+  letter-spacing: 0.01em;
+}
+
+.tug-companion-settings-root .api-memory-item {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 10px 13px;
+  border-radius: 11px;
+  border: 1px solid var(--comp-line);
+  background: var(--comp-surface-soft);
+  transition: border-color 0.14s var(--comp-ease), background-color 0.14s var(--comp-ease);
+}
+
+.tug-companion-settings-root .api-memory-item.is-pinned {
+  background: linear-gradient(135deg, #effaf5 0%, #f9fdfb 100%);
+  border-color: var(--comp-pine-line);
+  border-left: 3px solid var(--comp-pine);
+}
+
+.tug-companion-settings-root .api-memory-item-main {
+  flex: 1 1 auto;
+  min-width: 0;
+  display: grid;
+  gap: 5px;
+}
+
+.tug-companion-settings-root .api-memory-item-text {
+  font-size: 13px;
+  line-height: 1.5;
+  color: var(--comp-ink);
+  word-break: break-word;
+}
+
+.tug-companion-settings-root .api-memory-item-meta {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 5px;
+}
+
+.tug-companion-settings-root .api-memory-chip {
+  display: inline-flex;
+  align-items: center;
+  padding: 2px 8px;
+  border-radius: 999px;
+  font-size: 11px;
+  font-weight: 500;
+  color: var(--comp-muted);
+  background: rgba(20, 28, 26, 0.055);
+}
+
+.tug-companion-settings-root .api-memory-chip.is-pin {
+  color: var(--comp-pine-deep);
+  background: #d7f3e6;
+  font-weight: 600;
+}
+
+.tug-companion-settings-root .api-memory-item-ops {
+  flex: 0 0 auto;
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+}
+
+.tug-companion-settings-root .api-memory-item-ops .button.small {
+  min-height: 27px;
+  padding: 0 9px;
+  font-size: 11.75px;
+}
+
+.tug-companion-settings-root .api-memory-empty {
+  padding: 12px 14px;
+  border-radius: 10px;
+  background: var(--comp-surface-soft);
+  border: 1px dashed var(--comp-line-strong);
+  color: var(--comp-muted);
+}
+
+.tug-companion-settings-root .api-memory-actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+  padding-top: 12px;
+  border-top: 1px solid var(--comp-line);
+}
+
+/* ==================== 卡片 5：伴学表情与贴纸 ==================== */
+.tug-companion-settings-root .api-sticker-persona-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(175px, 1fr));
+  gap: 8px;
+}
+
+.tug-companion-settings-root .api-sticker-persona-row {
+  display: grid;
+  gap: 5px;
+  padding: 9px 11px;
+  border-radius: 11px;
+  border: 1px solid var(--comp-line);
+  background: var(--comp-surface-soft);
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--comp-ink-2);
+}
+
+.tug-companion-settings-root .api-sticker-persona-row select {
+  min-height: 31px;
+  padding: 4px 26px 4px 8px;
+  font-size: 12px;
+}
+
+.tug-companion-settings-root .api-sticker-builtin-strip {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(84px, 1fr));
+  gap: 8px;
+}
+
+.tug-companion-settings-root .api-sticker-builtin-tile {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 5px;
+  padding: 10px 6px 8px;
+  border-radius: 12px;
+  border: 1px solid rgba(235, 145, 45, 0.2);
+  background: linear-gradient(155deg, #fff9ee 0%, #f1fbf6 100%);
+  transition: transform 0.16s var(--comp-ease), box-shadow 0.16s var(--comp-ease);
+}
+
+.tug-companion-settings-root .api-sticker-builtin-tile:hover {
+  transform: translateY(-2px);
+  box-shadow: 0 6px 14px -8px rgba(194, 120, 28, 0.3);
+}
+
+.tug-companion-settings-root .api-sticker-builtin-art svg {
+  width: 54px;
+  height: 54px;
+  display: block;
+}
+
+.tug-companion-settings-root .api-sticker-builtin-label {
+  font-size: 11px;
+  color: var(--comp-amber-deep);
+  font-weight: 600;
+}
+
+.tug-companion-settings-root .api-sticker-upload-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 10px 12px;
+  padding: 11px 13px;
+  border-radius: 11px;
+  border: 1px dashed rgba(14, 124, 92, 0.3);
+  background: linear-gradient(135deg, #f5fbf8 0%, #fafcfb 100%);
+}
+
+.tug-companion-settings-root .api-sticker-upload-emotion {
+  flex: 0 1 176px;
+}
+
+.tug-companion-settings-root .api-sticker-autotag-check {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  font-size: 12.25px;
+  color: var(--comp-ink-2);
+  cursor: pointer;
+  user-select: none;
+}
+
+.tug-companion-settings-root .api-sticker-autotag-check input[type="checkbox"] {
+  appearance: none;
+  -webkit-appearance: none;
+  width: 16px;
+  height: 16px;
+  margin: 0;
+  border: 1.5px solid #bcc9c4;
+  border-radius: 5px;
+  background-color: var(--comp-surface);
+  background-repeat: no-repeat;
+  background-position: center;
+  background-size: 11px 11px;
+  cursor: pointer;
+  flex-shrink: 0;
+  transition: background-color 0.14s var(--comp-ease), border-color 0.14s var(--comp-ease);
+}
+
+.tug-companion-settings-root .api-sticker-autotag-check input[type="checkbox"]:checked {
+  border-color: var(--comp-pine);
+  background-color: var(--comp-pine);
+  background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16' fill='none'%3E%3Cpath d='M3.4 8.3l3 3 6.2-6.4' stroke='%23ffffff' stroke-width='2.15' stroke-linecap='round' stroke-linejoin='round'/%3E%3C/svg%3E");
+}
+
+.tug-companion-settings-root .api-sticker-custom-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(230px, 1fr));
+  gap: 10px;
+}
+
+.tug-companion-settings-root .api-sticker-custom-item {
+  display: grid;
+  grid-template-columns: 64px 1fr;
+  gap: 8px 11px;
+  padding: 10px 11px;
+  border-radius: 12px;
+  border: 1px solid var(--comp-line);
+  background: var(--comp-surface-soft);
+}
+
+.tug-companion-settings-root .api-sticker-custom-item.is-pinned {
+  background: linear-gradient(135deg, #effaf5 0%, #f9fdfb 100%);
+  border-color: var(--comp-pine-line);
+}
+
+.tug-companion-settings-root .api-sticker-custom-thumb {
+  width: 64px;
+  height: 64px;
+  border-radius: 9px;
+  object-fit: contain;
+  background: var(--comp-surface);
+  border: 1px solid var(--comp-line);
+}
+
+.tug-companion-settings-root .api-sticker-custom-info {
+  display: grid;
+  gap: 6px;
+  min-width: 0;
+  align-content: start;
+}
+
+.tug-companion-settings-root .api-sticker-custom-info select {
+  min-height: 29px;
+  padding: 3px 24px 3px 8px;
+  font-size: 12px;
+}
+
+.tug-companion-settings-root .api-sticker-custom-ops {
+  grid-column: 1 / -1;
+  display: flex;
+  flex-wrap: wrap;
+  gap: 5px;
+  padding-top: 6px;
+  border-top: 1px solid var(--comp-line);
+}
+
+.tug-companion-settings-root .api-sticker-custom-ops .button.small {
+  min-height: 26px;
+  padding: 0 9px;
+  font-size: 11.5px;
+}
+
+.tug-companion-settings-root #apiMemoryAddBtn,
+.tug-companion-settings-root #apiStickerUploadBtn,
+.tug-companion-settings-root #companionOverrideSaveBtn {
+  border-color: var(--comp-pine-line);
+  background: var(--comp-pine-soft);
+  color: var(--comp-pine-deep);
+}
+
+.tug-companion-settings-root #apiMemoryAddBtn:hover:not(:disabled),
+.tug-companion-settings-root #apiStickerUploadBtn:hover:not(:disabled),
+.tug-companion-settings-root #companionOverrideSaveBtn:hover:not(:disabled) {
+  border-color: var(--comp-pine);
+  background: var(--comp-pine-hover);
+  color: var(--comp-pine-deep);
+}
+
+.tug-companion-settings-root #apiStickerUploadBtn {
+  margin-left: auto;
+}
+
+/* 危险清空按钮 hover 柔和警示 */
+.tug-companion-settings-root #companionUsageClearBtn:hover:not(:disabled),
+.tug-companion-settings-root #apiMemoryClearBtn:hover:not(:disabled),
+.tug-companion-settings-root #companionOverrideClearBtn:hover:not(:disabled) {
+  border-color: var(--comp-danger-line);
+  background: var(--comp-danger-soft);
+  color: var(--comp-danger);
+}
+
+/* 窄屏响应：左导航轨折叠为顶部横向滑动栏 */
+@media (max-width: 760px) {
+  .tug-plugin-dialog.tug-companion-dialog {
+    width: calc(100vw - 16px);
+    height: calc(100vh - 20px);
+    border-radius: 14px;
+  }
+
+  .tug-plugin-dialog-head {
+    padding: 12px 14px;
+  }
+
+  .tug-plugin-dialog-sub {
+    display: none;
+  }
+
+  .tug-companion-dialog .tug-companion-layout {
+    flex-direction: column;
+  }
+
+  .tug-companion-dialog .tug-companion-nav {
+    width: 100%;
+    flex: 0 0 auto;
+    flex-direction: row;
+    padding: 8px 12px;
+    border-right: 0;
+    border-bottom: 1px solid var(--comp-line);
+    overflow-x: auto;
+  }
+
+  .tug-companion-dialog .tug-companion-nav-list {
+    flex-direction: row;
+    flex-wrap: nowrap;
+    gap: 6px;
+  }
+
+  .tug-companion-dialog .tug-companion-nav-btn {
+    width: auto;
+    padding: 6px 10px;
+    align-items: center;
+  }
+
+  .tug-companion-dialog .tug-companion-nav-sub,
+  .tug-companion-dialog .tug-companion-nav-foot {
+    display: none;
+  }
+
+  .tug-companion-dialog .tug-companion-main {
+    padding: 12px 12px 22px;
+  }
+
+  .tug-companion-settings-card {
+    padding: 14px;
+  }
+
+  .tug-companion-settings-root #apiCompanionPersona.tug-persona-grid {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+
+  .tug-usage-kpi-grid {
+    grid-template-columns: 1fr;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .tug-plugin-dialog[open],
+  .tug-companion-spinner {
+    animation: none;
+  }
+
+  .tug-companion-dialog .tug-companion-main {
+    scroll-behavior: auto;
+  }
+
+  .tug-companion-settings-root * {
+    transition-duration: 0.01ms !important;
+  }
+}
+
+/* 场景化借机轻提示（非阻塞，带「以后不再提示」） */
+.tug-discovery-card {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 11px 14px;
+  border-radius: 14px;
+  border: 1px solid rgba(16, 185, 129, 0.28);
+  background: rgba(255, 255, 255, 0.96);
+  box-shadow: 0 10px 28px rgba(15, 23, 42, 0.12);
+  color: #0f172a;
+  font-size: 12.5px;
+  line-height: 1.5;
+  max-width: 380px;
+}
+
+.tug-discovery-card.is-inline {
+  max-width: none;
+  box-shadow: 0 1px 3px rgba(15, 23, 42, 0.04);
+  background: #f0fdf4;
+}
+
+.tug-discovery-copy {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  min-width: 0;
+}
+
+.tug-discovery-title {
+  font-weight: 700;
+  font-size: 13px;
+  color: #065f46;
+}
+
+.tug-discovery-body {
+  font-size: 12px;
+  color: #475569;
+}
+
+.tug-discovery-actions {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px;
+  margin-top: 6px;
+}
+
+.tug-discovery-btn {
+  padding: 5px 11px;
+  border-radius: 8px;
+  font-size: 12px;
+  font-weight: 600;
+  cursor: pointer;
+  border: 1px solid #cbd5e1;
+  background: #ffffff;
+  color: #334155;
+}
+
+.tug-discovery-btn.is-primary {
+  border-color: #059669;
+  background: #059669;
+  color: #ffffff;
+}
+
+.tug-discovery-btn.is-primary:hover {
+  background: #047857;
+}
+
+.tug-discovery-btn.is-quiet {
+  border-color: transparent;
+  background: transparent;
+  color: #64748b;
+  font-weight: 500;
+}
+
+.tug-discovery-btn.is-quiet:hover {
+  background: rgba(15, 23, 42, 0.05);
+  color: #334155;
+}
+
+.tug-discovery-btn:disabled {
+  opacity: 0.6;
+  cursor: wait;
+}
+
+.tug-discovery-status {
+  margin-top: 4px;
+  font-size: 11.5px;
+  color: #047857;
+}
+
+.tug-discovery-status.is-error {
+  color: #b91c1c;
+}
+
+/* 白板右下角克制悬浮提示槽 */
+.wb-discovery-slot {
+  position: absolute;
+  right: 16px;
+  bottom: 16px;
+  z-index: 42;
+  pointer-events: auto;
+}
+
+.wb-discovery-slot[hidden],
+[data-plugin-slot][hidden] {
+  display: none !important;
+}

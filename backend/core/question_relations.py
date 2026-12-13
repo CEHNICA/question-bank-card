@@ -9,6 +9,9 @@ from django.db.models import Q
 from . import library
 from .models import PublishedQuestion, QuestionRelation
 
+HANDOUT_INDENT_STEP_MM = 8.0
+HANDOUT_MAX_DEPTH = 3
+
 
 def validate(edges):
     graph = TopologicalSorter()
@@ -50,6 +53,17 @@ def carry(old_ids, new):
 @transaction.atomic
 def handle(data):
     action = data.get("action")
+    if action == "expand_chain":
+        raw_ids = data.get("ids")
+        if not isinstance(raw_ids, list) or not 1 <= len(raw_ids) <= 500:
+            raise ValueError("请提供 1 到 500 道题目编号。")
+        from .library_browse import BrowseError, normalize_ids
+
+        try:
+            ids = normalize_ids(raw_ids)
+        except BrowseError as error:
+            raise ValueError(str(error)) from None
+        return expand_guiding_ids(ids)
     if action == "import":
         items = data.get("items")
         if not isinstance(items, list) or not 1 <= len(items) <= 200:
@@ -150,3 +164,179 @@ def tree(root, direct=False):
             "links": pub.links or [],
         }
     return {"root": str(root.pk), "nodes": nodes, "parents": parents, "edges": edges}
+
+
+def guiding_edges_for(ids: list[str]) -> list[dict]:
+    """返回所选题目集合内部的全部有效 guiding 边（按 sort_order 升序）。"""
+    clean_ids = [str(item) for item in ids if item]
+    if not clean_ids:
+        return []
+    rows = (
+        active()
+        .filter(relation_type=QuestionRelation.Type.GUIDING, parent_id__in=clean_ids, child_id__in=clean_ids)
+        .order_by("sort_order", "created_at", "id")
+        .values_list("parent_id", "child_id", "relation_type", "sort_order", "note")
+    )
+    return [
+        {
+            "parent_id": str(parent_id),
+            "child_id": str(child_id),
+            "relation_type": kind,
+            "sort_order": int(sort_order or 0),
+            "note": str(note or "").strip(),
+        }
+        for parent_id, child_id, kind, sort_order, note in rows
+    ]
+
+
+def expand_guiding_ids(ids: list[str]) -> dict:
+    """给定一组题号，递归补齐其全部未入篮的有效 guiding 引导子问。"""
+    ordered_ids = list(dict.fromkeys(str(item) for item in ids if item))
+    if not ordered_ids:
+        return {"ids": [], "added_ids": [], "added_count": 0, "guiding_edges": []}
+    outgoing: dict[str, list[str]] = defaultdict(list)
+    for parent_id, child_id in (
+        active()
+        .filter(relation_type=QuestionRelation.Type.GUIDING)
+        .order_by("sort_order", "created_at", "id")
+        .values_list("parent_id", "child_id")
+    ):
+        outgoing[str(parent_id)].append(str(child_id))
+    original = set(ordered_ids)
+    expanded: list[str] = []
+    added: list[str] = []
+    emitted: set[str] = set()
+    visited_missing: set[str] = set()
+
+    def collect_missing(parent_id: str) -> None:
+        for child_id in outgoing.get(parent_id, ()):
+            if child_id in original:
+                continue
+            if child_id in visited_missing:
+                continue
+            visited_missing.add(child_id)
+            if child_id not in emitted:
+                emitted.add(child_id)
+                expanded.append(child_id)
+                added.append(child_id)
+            collect_missing(child_id)
+
+    for qid in ordered_ids:
+        if qid not in emitted:
+            emitted.add(qid)
+            expanded.append(qid)
+        collect_missing(qid)
+
+    return {
+        "ids": expanded,
+        "added_ids": added,
+        "added_count": len(added),
+        "guiding_edges": guiding_edges_for(expanded),
+    }
+
+
+def handout_layout(ids: list[str], edges: list[dict] | None = None) -> list[dict]:
+    """按讲义主线问题树计算缩进层级与层级题号（与前端 ExamExport.handoutEntries 同构）。
+
+    规则：
+    1. 仅使用两端均在 `ids` 内的 `guiding` 边；
+    2. 入度为 0 的节点为主线根题（depth=0，编号 1、2…），保持在 `ids` 中的原顺序；
+    3. 按 `sort_order` 升序做 DFS 先序遍历，子问层级编号 1.1、1.1.1…，视觉缩进封顶 3 级（24mm）；
+    4. 共享子问（DAG 多父级）只归属首次命中的父题，绝不重复输出，确保 len(output) == len(ids)。
+    """
+    ordered_ids = list(dict.fromkeys(str(item) for item in ids if item))
+    if not ordered_ids:
+        return []
+    id_set = set(ordered_ids)
+    rank = {qid: index for index, qid in enumerate(ordered_ids)}
+    raw_edges = guiding_edges_for(ordered_ids) if edges is None else list(edges)
+    children_by_parent: dict[str, list[dict]] = defaultdict(list)
+    incoming: set[str] = set()
+    seen_pairs: set[tuple[str, str]] = set()
+    for edge in raw_edges:
+        if not isinstance(edge, dict):
+            continue
+        if edge.get("relation_type", "guiding") != "guiding":
+            continue
+        parent_id = str(edge.get("parent_id") or "")
+        child_id = str(edge.get("child_id") or "")
+        if not parent_id or not child_id or parent_id == child_id:
+            continue
+        if parent_id not in id_set or child_id not in id_set:
+            continue
+        pair = (parent_id, child_id)
+        if pair in seen_pairs:
+            continue
+        seen_pairs.add(pair)
+        children_by_parent[parent_id].append(
+            {
+                "child_id": child_id,
+                "sort_order": int(edge.get("sort_order") or 0),
+                "note": str(edge.get("note") or "").strip(),
+            }
+        )
+        incoming.add(child_id)
+
+    for items in children_by_parent.values():
+        items.sort(key=lambda item: (item["sort_order"], rank[item["child_id"]], item["child_id"]))
+
+    roots = [qid for qid in ordered_ids if qid not in incoming]
+    result: list[dict] = []
+    emitted: set[str] = set()
+    root_counter = 0
+
+    def walk_children(parent_id: str, parent_label: str, depth: int) -> None:
+        child_ordinal = 0
+        for edge in children_by_parent.get(parent_id, ()):
+            child_id = edge["child_id"]
+            if child_id in emitted:
+                continue
+            child_ordinal += 1
+            label = f"{parent_label}.{child_ordinal}"
+            display_depth = min(depth, HANDOUT_MAX_DEPTH)
+            emitted.add(child_id)
+            result.append(
+                {
+                    "id": child_id,
+                    "depth": depth,
+                    "display_depth": display_depth,
+                    "label": label,
+                    "indent_mm": float(display_depth * HANDOUT_INDENT_STEP_MM),
+                    "parent_id": parent_id,
+                    "note": edge["note"],
+                }
+            )
+            walk_children(child_id, label, depth + 1)
+
+    for root_id in roots:
+        if root_id in emitted:
+            continue
+        root_counter += 1
+        label = str(root_counter)
+        emitted.add(root_id)
+        result.append(
+            {
+                "id": root_id,
+                "depth": 0,
+                "display_depth": 0,
+                "label": label,
+                "indent_mm": 0.0,
+                "parent_id": None,
+                "note": "",
+            }
+        )
+        walk_children(root_id, label, 1)
+
+    # 防御性兜底：若存在孤立环路节点未入根，按原顺序补出确保一题不漏。
+    for qid in ordered_ids:
+        if qid in emitted:
+            continue
+        root_counter += 1
+        label = str(root_counter)
+        emitted.add(qid)
+        result.append(
+            {"id": qid, "depth": 0, "display_depth": 0, "label": label, "indent_mm": 0.0, "parent_id": None, "note": ""}
+        )
+        walk_children(qid, label, 1)
+
+    return result

@@ -85,7 +85,7 @@ DELETION_BATCH_TABLE = "core_questiondeletionbatch"
 # 1.26.19：加上 backups 和 imports —— 备份包本身**绝不能**打进另一个备份包里。
 # 以前没排除 backups，结果是：自动备份把上一次的备份包也打了进去，每打一次
 # 包就大一倍（63 GB 的教训），最后把磁盘塞满，整个题库都打不开了。
-SKIP_DIRECTORIES = {"chunks", "pages", "backups", "imports"}
+SKIP_DIRECTORIES = {"chunks", "pages", "backups", "imports", "companion-monitor"}
 SKIP_NAMES = {
     "features.json",
     "mineru_engine.json",
@@ -95,6 +95,8 @@ SKIP_NAMES = {
     "worker.lock",
     "library-drafts.lock",
     "library-usage.lock",
+    "companion-override-key.dat",
+    "state.json",
 }
 
 
@@ -762,6 +764,16 @@ def _bundle_files(root: Path, *, allowed_papers: set[str] | None = None, allowed
             continue
         if path.name in SKIP_NAMES or path.name.endswith(".page.jpg"):
             continue
+        if relative.parts and relative.parts[0] == "plugins":
+            # 仅备份插件用户数据目录 plugins/<plugin_id>/data/...，绝不打包插件 exe/runtime/monitor/加密密钥。
+            if len(relative.parts) < 4 or relative.parts[2] != "data":
+                continue
+            if any(
+                part == "runtime" or part.startswith("runtime.") or part == "monitor" for part in relative.parts[3:]
+            ):
+                continue
+            if path.suffix.lower() in {".exe", ".dll", ".pyd", ".dat", ".bin", ".key"}:
+                continue
         if allowed_papers is not None:
             parts = relative.parts
             if not parts:

@@ -202,20 +202,6 @@
       ? data.features.find((item) => item && item.key === "ai_auto_route")
       : null;
 
-    const compRaw = data.companion && typeof data.companion === "object" ? data.companion : null;
-    const compSettings = compRaw?.settings || null;
-    const companionDraft = compSettings
-      ? {
-          dual_mode: compSettings.dual_mode || "dual",
-          fast_mode: compSettings.fast_mode || "auto",
-          fast_provider: compSettings.fast_provider || "",
-          fast_model: compSettings.fast_model || "",
-          persona: compSettings.persona || "lively",
-          custom_persona_name: compSettings.custom_persona_name || "",
-          custom_persona_prompt: compSettings.custom_persona_prompt || "",
-        }
-      : null;
-
     return {
       reading: {
         primary: reading.primary || "minimax_m3",
@@ -243,7 +229,6 @@
         testResult: "",
         testTone: "",
       },
-      companion: companionDraft,
     };
   }
 
@@ -274,17 +259,6 @@
         autoRoute: Boolean(draft.answering.autoRoute),
         on_intake: draft.answering.on_intake,
       },
-      companion: draft.companion
-        ? {
-            dual_mode: draft.companion.dual_mode,
-            fast_mode: draft.companion.fast_mode,
-            fast_provider: draft.companion.fast_mode === "custom" ? draft.companion.fast_provider : "",
-            fast_model: draft.companion.fast_mode === "custom" ? draft.companion.fast_model : "",
-            persona: draft.companion.persona,
-            custom_persona_name: draft.companion.custom_persona_name || "",
-            custom_persona_prompt: draft.companion.custom_persona_prompt || "",
-          }
-        : null,
     });
   }
 
@@ -336,13 +310,62 @@
    * @param {string} key 状态键
    * @param {boolean} defaultOpen 初始默认是否展开
    */
-  function wireDetailsPersistence(detailsEl, key, defaultOpen = false) {
+  function wireDetailsPersistence(detailsEl, key, defaultOpen = false, refs = null) {
     const stored = state.openDetails.get(key);
     detailsEl.open = stored !== undefined ? stored : Boolean(defaultOpen);
+    if (refs?.detailsByKey) refs.detailsByKey.set(key, detailsEl);
     detailsEl.addEventListener("toggle", () => {
       if (detailsEl.isConnected === false) return;
       state.openDetails.set(key, Boolean(detailsEl.open));
       if (!detailsEl.open && key === "more-credentials") hideSecrets();
+    });
+  }
+
+  function flashAnchorElement(el) {
+    if (!el || !el.classList || typeof el.classList.add !== "function") return;
+    el.classList.remove("api-anchor-flash");
+    void el.offsetWidth;
+    el.classList.add("api-anchor-flash");
+    if (typeof window !== "undefined" && typeof window.setTimeout === "function") {
+      window.setTimeout(() => {
+        el.classList?.remove?.("api-anchor-flash");
+      }, 1400);
+    }
+  }
+
+  function scrollToTarget(targetId, { openDetailsKey = "", focusInputId = "" } = {}) {
+    const cleanId = String(targetId || "").replace(/^#/, "").trim();
+    if (openDetailsKey) {
+      state.openDetails.set(openDetailsKey, true);
+      const detailsEl = state.dom?.detailsByKey?.get?.(openDetailsKey);
+      if (detailsEl) detailsEl.open = true;
+    }
+    const targetEl = cleanId ? document.getElementById(cleanId) : null;
+    const focusEl = focusInputId ? document.getElementById(focusInputId) : null;
+    const scrollNode = focusEl || targetEl;
+    if (scrollNode && typeof scrollNode.scrollIntoView === "function") {
+      scrollNode.scrollIntoView({ behavior: "smooth", block: "center" });
+    }
+    if (targetEl) {
+      const highlightNode = typeof targetEl.closest === "function"
+        ? (targetEl.closest(".credential-card, .credential-service") || targetEl)
+        : targetEl;
+      flashAnchorElement(highlightNode);
+    }
+    if (focusEl && !focusEl.disabled && typeof focusEl.focus === "function") {
+      focusEl.focus({ preventScroll: true });
+    }
+    return Boolean(scrollNode);
+  }
+
+  function focusServiceKeyInput(serviceKey) {
+    const key = String(serviceKey || "").trim();
+    if (!key) return false;
+    const inputId = `apiKeyInput-${key}`;
+    const inMore = Boolean(state.dom?.moreCredentialKeys?.has?.(key));
+    return scrollToTarget(inputId, {
+      openDetailsKey: inMore ? "more-credentials" : "",
+      focusInputId: inputId,
     });
   }
 
@@ -836,22 +859,22 @@
     const section = createEl("section", "credential-service api-unified-section api-intake-card");
     section.setAttribute("aria-labelledby", "apiIntakeTitle");
     const heading = createEl("div", "credential-service-head");
-    const title = createEl("h3", "", "推理与伴学（慢脑 · 快脑）");
+    const title = createEl("h3", "", "录题推理引擎");
     title.id = "apiIntakeTitle";
     const badge = createEl("span", "api-state", "正在查看…");
     badge.id = "intakeEngineBadge";
     heading.append(title, badge);
     section.append(
       heading,
-      createEl("p", "credential-purpose", "慢脑用于整卷录题与白板难题深算，快脑用于白板日常秒回；直接共用已填密钥。")
+      createEl("p", "credential-purpose", "用于录题助手整卷核查与深度推理；直接共用已填密钥，伴学等扩展模型的独立配置已迁至「扩展中心」。")
     );
 
-    const grid = createEl("div", draft.companion ? "api-dual-brain-grid" : "api-dual-brain-grid is-single");
+    const grid = createEl("div", "api-dual-brain-grid is-single");
 
-    // 左列：慢脑（深度推理引擎）
+    // 深度推理引擎
     const slowCol = createEl("div", "api-brain-pane");
     const slowHead = createEl("div", "api-brain-pane-head");
-    slowHead.append(createEl("strong", "", "慢脑 · 深度推理"), createEl("span", "api-brain-pane-tag", "录题 / 难题细算"));
+    slowHead.append(createEl("strong", "", "录题推理模型"), createEl("span", "api-brain-pane-tag", "整卷核查 / 深度推理"));
     slowCol.append(slowHead);
 
     const slowFields = createEl("div", "api-compact-fields");
@@ -875,15 +898,23 @@
     const testBtn = createEl("button", "button small", "保存并测试");
     testBtn.type = "button";
     testBtn.id = "intakeEngineTest";
+    const jumpKeyBtn = createEl("button", "button small quiet api-key-jump-btn", "去填写密钥 ↓");
+    jumpKeyBtn.type = "button";
+    jumpKeyBtn.id = "intakeJumpKeyBtn";
+    jumpKeyBtn.hidden = true;
+    jumpKeyBtn.addEventListener("click", () => {
+      const prov = select.value || state.intakeConfig?.provider || "";
+      if (prov) focusServiceKeyInput(prov);
+    });
     const status = createEl("span", "settings-save-result", "");
     status.id = "intakeEngineStatus";
     status.setAttribute("role", "status");
     const actions = createEl("div", "api-intake-actions");
-    actions.append(testBtn, status);
+    actions.append(testBtn, jumpKeyBtn, status);
 
     slowCol.append(slowFields, actions);
     grid.append(slowCol);
-    refs.intake = { select, modelInput, datalist, testBtn, badge, status };
+    refs.intake = { select, modelInput, datalist, testBtn, jumpKeyBtn, badge, status };
 
     select.addEventListener("change", () => {
       const entry = (state.intakeEngines || []).find((item) => item.provider === select.value);
@@ -892,193 +923,6 @@
       updateIntakeStatus();
     });
     testBtn.addEventListener("click", () => { void testIntakeEngine(); });
-
-    // 右列：快脑与伴学性格（直接由 /api/settings/api-config 的 companion 字段驱动，零额外请求）
-    if (draft.companion) {
-      const comp = draft.companion;
-      const compMeta = data.companion || {};
-      const fastInfo = compMeta.status?.fast_brain || {};
-      const engines = Array.isArray(compMeta.engines) ? compMeta.engines : [];
-      const personas = Array.isArray(compMeta.personas) && compMeta.personas.length
-        ? compMeta.personas
-        : [
-            { key: "lively", label: "活泼同桌" },
-            { key: "gentle", label: "温柔学姐" },
-            { key: "mentor", label: "沉稳名师" },
-            { key: "minimal", label: "极简安静" },
-          ];
-
-      const fastCol = createEl("div", "api-brain-pane");
-      const fastHead = createEl("div", "api-brain-pane-head");
-      fastHead.append(createEl("strong", "", "快脑 · 白板伴学"), createEl("span", "api-brain-pane-tag", "秒回沟通与性格"));
-      fastCol.append(fastHead);
-
-      // 协作方式
-      const modeRow = createEl("div", "api-brain-control-row");
-      modeRow.append(createEl("span", "api-brain-label", "响应策略"));
-      const modeSeg = createEl("div", "api-seg-pills");
-      modeSeg.id = "apiCompanionDualMode";
-      for (const [val, label] of [["dual", "双脑协作"], ["fast_only", "仅快脑"], ["deep_only", "仅慢脑"]]) {
-        const btn = createEl("button", `api-seg-pill${comp.dual_mode === val ? " is-active" : ""}`, label);
-        btn.type = "button";
-        btn.disabled = isMutating();
-        btn.addEventListener("click", () => {
-          comp.dual_mode = val;
-          renderContent();
-        });
-        modeSeg.append(btn);
-      }
-      modeRow.append(modeSeg);
-      fastCol.append(modeRow);
-
-      // 快脑模型来源（仅非 deep_only 时展示）
-      if (comp.dual_mode !== "deep_only") {
-        const fastSrcRow = createEl("div", "api-brain-control-row");
-        fastSrcRow.append(createEl("span", "api-brain-label", "快脑模型"));
-        const srcSeg = createEl("div", "api-seg-pills");
-        for (const [val, label] of [["auto", "自动极速"], ["custom", "自定义"]]) {
-          const btn = createEl("button", `api-seg-pill${comp.fast_mode === val ? " is-active" : ""}`, label);
-          btn.type = "button";
-          btn.disabled = isMutating();
-          btn.addEventListener("click", () => {
-            comp.fast_mode = val;
-            if (val === "custom" && !comp.fast_provider && engines.length) {
-              const firstReady = engines.find((e) => e.configured) || engines[0];
-              comp.fast_provider = firstReady.provider;
-              comp.fast_model = firstReady.models?.[0] || "";
-            }
-            renderContent();
-          });
-          srcSeg.append(btn);
-        }
-        fastSrcRow.append(srcSeg);
-        fastCol.append(fastSrcRow);
-
-        if (comp.fast_mode === "custom") {
-          const customFields = createEl("div", "api-compact-fields");
-          const fpLabel = createEl("label", "model-id-field");
-          fpLabel.append(createEl("span", "", "快脑服务商"));
-          const fpSelect = createEl("select");
-          fpSelect.id = "apiFastProviderSelect";
-          fpSelect.disabled = isMutating();
-          for (const eng of engines) {
-            const opt = createEl("option");
-            opt.value = eng.provider;
-            const liveConfigured = serviceEffectiveState(eng.provider).configured || eng.configured;
-            opt.textContent = eng.label + (liveConfigured ? "" : "（未填密钥）");
-            fpSelect.append(opt);
-          }
-          if (!comp.fast_provider && engines.length) {
-            comp.fast_provider = (engines.find((e) => e.configured) || engines[0]).provider;
-          }
-          fpSelect.value = comp.fast_provider;
-          fpSelect.addEventListener("change", () => {
-            comp.fast_provider = fpSelect.value;
-            const eng = engines.find((e) => e.provider === comp.fast_provider);
-            comp.fast_model = eng?.models?.[0] || "";
-            renderContent();
-          });
-          fpLabel.append(fpSelect);
-
-          const fmLabel = createEl("label", "model-id-field");
-          fmLabel.append(createEl("span", "", "快脑模型 ID"));
-          const fmList = createEl("datalist");
-          fmList.id = "apiFastModelList";
-          const activeEng = engines.find((e) => e.provider === comp.fast_provider);
-          for (const m of activeEng?.models || []) {
-            const opt = createEl("option");
-            opt.value = m;
-            fmList.append(opt);
-          }
-          const fmInput = createEl("input");
-          fmInput.id = "apiFastModelInput";
-          fmInput.type = "text";
-          fmInput.setAttribute("list", "apiFastModelList");
-          fmInput.autocomplete = "off";
-          fmInput.spellcheck = false;
-          fmInput.placeholder = "例如 MiniMax-M3";
-          fmInput.value = comp.fast_model || "";
-          fmInput.disabled = isMutating();
-          fmInput.addEventListener("input", () => {
-            comp.fast_model = fmInput.value.trim();
-            syncDirtyIndicator();
-          });
-          bindEnterToSave(fmInput);
-          fmLabel.append(fmInput, fmList);
-          customFields.append(fpLabel, fmLabel);
-          fastCol.append(customFields);
-        } else {
-          const autoDesc = fastInfo.model
-            ? `当前自动：${fastInfo.model}（${fastInfo.mode_label || "极速档"}）`
-            : "自动优先使用已配置的极速看图模型，或同引擎低思考档";
-          fastCol.append(createEl("p", "api-brain-auto-note", autoDesc));
-        }
-      }
-
-      // 默认伴学性格
-      const personaRow = createEl("div", "api-brain-control-row");
-      personaRow.append(createEl("span", "api-brain-label", "伴学性格"));
-      const personaSeg = createEl("div", "api-seg-pills");
-      personaSeg.id = "apiCompanionPersona";
-      const personaOptions = [
-        ...personas,
-        { key: "custom", label: "自定义" },
-      ];
-      for (const p of personaOptions) {
-        const btn = createEl("button", `api-seg-pill${comp.persona === p.key ? " is-active" : ""}`, p.label);
-        btn.type = "button";
-        btn.disabled = isMutating();
-        btn.addEventListener("click", () => {
-          comp.persona = p.key;
-          renderContent();
-        });
-        personaSeg.append(btn);
-      }
-      personaRow.append(personaSeg);
-      fastCol.append(personaRow);
-
-      if (comp.persona === "custom") {
-        const customPersonaFields = createEl("div", "api-compact-fields");
-        const nameRow = createEl("label", "model-id-field");
-        nameRow.append(createEl("span", "", "称呼"));
-        const nameInput = createEl("input");
-        nameInput.id = "apiCustomPersonaName";
-        nameInput.type = "text";
-        nameInput.maxLength = 16;
-        nameInput.autocomplete = "off";
-        nameInput.placeholder = "如：毒舌学长、高冷猫娘";
-        nameInput.value = comp.custom_persona_name || "";
-        nameInput.disabled = isMutating();
-        nameInput.addEventListener("input", () => {
-          comp.custom_persona_name = nameInput.value;
-          syncDirtyIndicator();
-        });
-        bindEnterToSave(nameInput);
-        nameRow.append(nameInput);
-
-        const promptRow = createEl("label", "model-id-field");
-        promptRow.append(createEl("span", "", "性格描述"));
-        const promptInput = createEl("input");
-        promptInput.id = "apiCustomPersonaPrompt";
-        promptInput.type = "text";
-        promptInput.maxLength = 240;
-        promptInput.autocomplete = "off";
-        promptInput.placeholder = "一句话描述性格和说话风格";
-        promptInput.value = comp.custom_persona_prompt || "";
-        promptInput.disabled = isMutating();
-        promptInput.addEventListener("input", () => {
-          comp.custom_persona_prompt = promptInput.value;
-          syncDirtyIndicator();
-        });
-        bindEnterToSave(promptInput);
-        promptRow.append(promptInput);
-
-        customPersonaFields.append(nameRow, promptRow);
-        fastCol.append(customPersonaFields);
-      }
-
-      grid.append(fastCol);
-    }
 
     section.append(grid);
     if (state.intakeConfig && state.intakeEngines) fillIntakeSection(refs.intake);
@@ -1101,7 +945,10 @@
     refs.select.replaceChildren(...(state.intakeEngines || []).map((engine) => {
       const option = createEl("option");
       option.value = engine.provider;
-      option.textContent = engine.label + (engine.available || engine.provider === state.intakeConfig.provider ? "" : "（缺少 Key）");
+      const liveConfigured = state.draft?.credentials?.[engine.provider]
+        ? serviceEffectiveState(engine.provider).configured
+        : Boolean(engine.available);
+      option.textContent = engine.label + (liveConfigured || engine.provider === state.intakeConfig.provider ? "" : "（缺少 Key）");
       return option;
     }));
     refs.select.value = state.intakeConfig.provider;
@@ -1113,24 +960,39 @@
   function updateIntakeStatus(refs = state.dom?.intake, message = "", tone = "") {
     if (!refs) return;
     const config = state.intakeConfig;
+    const selectedProv = String(refs.select?.value || config?.provider || "");
+    const selectedEng = (state.intakeEngines || []).find((item) => item.provider === selectedProv);
+    const hasKey = selectedProv && state.draft?.credentials?.[selectedProv]
+      ? serviceEffectiveState(selectedProv).configured
+      : selectedEng
+        ? Boolean(selectedEng.available)
+        : Boolean(config?.key_configured);
+    const sameProvider = Boolean(config && selectedProv === config.provider);
     if (message) {
       refs.status.textContent = message;
       refs.status.className = `settings-save-result ${tone}`;
     } else if (!config) {
       refs.status.textContent = "";
-    } else if (!config.key_configured) {
-      refs.status.textContent = "这个引擎还没有可用的 Key，请在下方填写。";
+    } else if (!hasKey) {
+      refs.status.textContent = "这个引擎还没有可用的 Key，请先填写。";
       refs.status.className = "settings-save-result is-error";
-    } else if (!config.ready) {
+    } else if (!sameProvider || !config.ready) {
       refs.status.textContent = "模型已填写，尚未测试。点「保存并测试」。";
       refs.status.className = "settings-save-result";
     } else {
       refs.status.textContent = `已测试 · ${config.resolved_model || config.model}`;
       refs.status.className = "settings-save-result is-ok";
     }
+    if (refs.jumpKeyBtn) {
+      const needKey = Boolean(selectedProv && !hasKey);
+      refs.jumpKeyBtn.hidden = !needKey;
+      if (needKey) {
+        refs.jumpKeyBtn.textContent = `去填写 ${selectedEng?.label || selectedProv} 密钥 ↓`;
+      }
+    }
     if (refs.badge) {
-      refs.badge.textContent = !config ? "正在查看…" : config.ready ? "已测试" : config.key_configured ? "未测试" : "缺 Key";
-      refs.badge.className = `api-state ${config?.ready ? "is-ok" : config && !config.key_configured ? "is-error" : ""}`.trim();
+      refs.badge.textContent = !config ? "正在查看…" : (sameProvider && config.ready) ? "已测试" : hasKey ? "未测试" : "缺 Key";
+      refs.badge.className = `api-state ${sameProvider && config?.ready ? "is-ok" : config && !hasKey ? "is-error" : ""}`.trim();
     }
   }
 
@@ -1186,16 +1048,22 @@
     const otherServices = services.filter((spec) => !refs.inputRows.has(spec.key));
     if (otherServices.length > 0) {
       const more = createEl("details", "api-more-credentials");
-      wireDetailsPersistence(more, "more-credentials");
+      wireDetailsPersistence(more, "more-credentials", false, refs);
       const savedCount = otherServices.filter((spec) => draft.credentials[spec.key]?.configured).length;
       const summary = createEl("summary");
       const title = createEl("span", "api-detail-copy");
-      title.append(createEl("strong", "", "备用服务密钥"), createEl("small", "", "管理目前未选中的服务"));
+      title.append(
+        createEl("strong", "", "更多服务商 API 密钥"),
+        createEl("small", "", "慢脑 / 快脑 / 备用服务共用，粘贴后按回车即可保存")
+      );
       summary.append(title);
       if (savedCount) summary.append(createEl("span", "api-state", savedCount + " 家已保存"));
       more.append(summary);
       const grid = createEl("div", "api-credential-grid");
-      for (const spec of otherServices) grid.append(renderCredentialCard(spec, draft, refs));
+      for (const spec of otherServices) {
+        refs.moreCredentialKeys?.add(spec.key);
+        grid.append(renderCredentialCard(spec, draft, refs));
+      }
       more.append(grid);
       section.append(more);
     }
@@ -1623,6 +1491,8 @@
       providerStates: [],
       serviceCards: new Map(),
       inputRows: new Map(),
+      detailsByKey: new Map(),
+      moreCredentialKeys: new Set(),
       readingBadge: null,
       readingActiveSpec: null,
       readingProbe: null,
@@ -1638,10 +1508,34 @@
       buildReadingSection(state.serverData, state.draft, refs),
       buildAnsweringSection(state.serverData, state.draft, refs)
     );
-    body.append(intro);
     const mineru = state.serverData.catalog?.services?.find((spec) => spec.key === "mineru");
-    if (mineru) body.append(buildMineruSection(mineru, state.draft, refs));
-    body.append(main, buildIntakeSection(state.serverData, state.draft, refs), buildCredentialsSection(state.serverData, state.draft, refs));
+    const mineruSection = mineru ? buildMineruSection(mineru, state.draft, refs) : null;
+    const intakeSection = buildIntakeSection(state.serverData, state.draft, refs);
+    const credentialsSection = buildCredentialsSection(state.serverData, state.draft, refs);
+
+    const quickNav = createEl("nav", "api-quick-nav");
+    quickNav.id = "apiSettingsQuickNav";
+    quickNav.setAttribute("aria-label", "API 配置快捷定位");
+    const navItems = [
+      ...(mineruSection ? [{ label: "MinerU 切题", target: "apiMineruTitle" }] : []),
+      { label: "读题与答题", target: "apiSettingsReadingPanel" },
+      { label: "录题推理引擎", target: "apiIntakeTitle" },
+      { label: "全部 API 密钥", target: "apiSettingsCredentialPanel", openDetailsKey: "more-credentials" },
+    ];
+    for (const item of navItems) {
+      const pill = createEl("button", "api-quick-pill", item.label);
+      pill.type = "button";
+      pill.dataset.jumpTarget = item.target;
+      pill.addEventListener("click", () => {
+        scrollToTarget(item.target, { openDetailsKey: item.openDetailsKey || "" });
+      });
+      quickNav.append(pill);
+    }
+    intro.append(quickNav);
+
+    body.append(intro);
+    if (mineruSection) body.append(mineruSection);
+    body.append(main, intakeSection, credentialsSection);
 
     const footer = createEl("footer", "credential-actions");
     const statusMsg = createEl("span", `settings-save-result ${state.lastStatusTone || ""}`, state.lastStatusMessage || "");
@@ -1762,17 +1656,6 @@
         provider_profiles: extraProfiles,
       },
     };
-    if (draft.companion) {
-      payload.companion = {
-        dual_mode: draft.companion.dual_mode || "dual",
-        fast_mode: draft.companion.fast_mode || "auto",
-        fast_provider: draft.companion.fast_mode === "custom" ? (draft.companion.fast_provider || "") : "",
-        fast_model: draft.companion.fast_mode === "custom" ? (draft.companion.fast_model || "") : "",
-        persona: draft.companion.persona || "lively",
-        custom_persona_name: draft.companion.custom_persona_name || "",
-        custom_persona_prompt: draft.companion.custom_persona_prompt || "",
-      };
-    }
     return payload;
   }
 
@@ -2055,6 +1938,8 @@
     isMutating,
     hideSecrets,
     scrollToAnswering,
+    scrollToTarget,
+    focusServiceKeyInput,
     // 仅供前端单元测试检查核心逻辑
     _test: {
       parseAccountsInput,

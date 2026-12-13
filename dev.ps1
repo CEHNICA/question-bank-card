@@ -103,7 +103,10 @@ switch ($Task) {
 
   "type" {
     $python = Get-Python
-    Invoke-Step "mypy（类型检查）" { & $python -m mypy --config-file (Join-Path $Repo "pyproject.toml") (Join-Path $Repo "backend\core") }
+    Invoke-Step "mypy（后端类型检查）" { & $python -m mypy --config-file (Join-Path $Repo "pyproject.toml") (Join-Path $Repo "backend\core") }
+    if (Get-Command npm -ErrorAction SilentlyContinue) {
+      Invoke-Step "tsc（前端类型检查）" { & npm run --prefix $Repo typecheck }
+    }
   }
 
   "test" {
@@ -132,7 +135,35 @@ switch ($Task) {
   "run" {
     $python = Get-Python
     Say "起本地开发实例（数据放在 backend\data，不碰真数据）"
-    & $python (Join-Path $Repo "backend\manage.py") runserver 127.0.0.1:8768
+    $companionRepo = Join-Path (Split-Path -Parent $Repo) "tiyouju-companion"
+    $companionDataRoot = Join-Path $Repo "backend\data\plugins\tiyouju-companion\data"
+    $env:QB_PLUGINS_ROOT = Join-Path $Repo "backend\plugins"
+    $companionProc = $null
+    $pluginStateFile = Join-Path $Repo "backend\data\plugins\state.json"
+    $companionEnabledInState = $false
+    if (Test-Path $pluginStateFile) {
+      try {
+        $pState = Get-Content -LiteralPath $pluginStateFile -Raw -Encoding UTF8 | ConvertFrom-Json
+        $companionEnabledInState = [bool]($pState.enabled.'tiyouju-companion')
+      } catch { $companionEnabledInState = $false }
+    }
+    if ($companionEnabledInState -and (Test-Path (Join-Path $companionRepo "tiyouju_companion\__main__.py")) -and (-not $env:QB_COMPANION_URL)) {
+      New-Item -ItemType Directory -Path $companionDataRoot -Force | Out-Null
+      $token = [guid]::NewGuid().ToString("N") + [guid]::NewGuid().ToString("N")
+      $compPort = 8799
+      $env:TIYOUJU_COMPANION_TOKEN = $token
+      $env:QB_COMPANION_URL = "http://127.0.0.1:$compPort"
+      $env:QB_COMPANION_TOKEN = $token
+      Say "检测到已启用闭源伴学插件，自动拉起本地 Sidecar（端口 $compPort，开发监控已开启）"
+      $companionProc = Start-Process -FilePath $python -WorkingDirectory $companionRepo -ArgumentList @("-m", "tiyouju_companion", "--host", "127.0.0.1", "--port", "$compPort", "--data-root", $companionDataRoot, "--dev-monitor") -NoNewWindow -PassThru
+    }
+    try {
+      & $python (Join-Path $Repo "backend\manage.py") runserver 127.0.0.1:8768
+    } finally {
+      if ($null -ne $companionProc -and -not $companionProc.HasExited) {
+        Stop-Process -Id $companionProc.Id -Force -ErrorAction SilentlyContinue
+      }
+    }
   }
 
   "build" {
