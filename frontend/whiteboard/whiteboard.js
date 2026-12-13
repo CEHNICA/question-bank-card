@@ -20,13 +20,13 @@
   };
 
   const INK_SWATCHES = [
-    { hex: '#1e293b', name: '墨黑' },
+    { hex: '#1c242b', name: '墨黑' },
     { hex: '#475569', name: '石墨' },
-    { hex: '#dc2626', name: '朱红' },
-    { hex: '#2563eb', name: '宝蓝' },
-    { hex: '#0f9668', name: '松翠' },
-    { hex: '#d97706', name: '琥珀' },
-    { hex: '#7c3aed', name: '鸢尾' },
+    { hex: '#c93b2b', name: '朱砂' },
+    { hex: '#2255cc', name: '钴蓝' },
+    { hex: '#157a5e', name: '松翠' },
+    { hex: '#c57614', name: '琥珀' },
+    { hex: '#6d3ec4', name: '紫檀' },
   ];
 
   const HIGHLIGHT_SWATCHES = [
@@ -40,8 +40,8 @@
   ];
 
   const PEN_DEFAULTS = [
-    { color: '#1e293b', alpha: 1, thickness: 3.5, shape: 'freehand', stabilization: true, autocorrect: false, pressure: true, presets: { small: 2, medium: 3.5, large: 7 }, max: 24 },
-    { color: '#dc2626', alpha: 1, thickness: 3.2, shape: 'freehand', stabilization: true, autocorrect: false, pressure: true, presets: { small: 2, medium: 3.2, large: 6.5 }, max: 24 },
+    { color: '#1c242b', alpha: 1, thickness: 3.5, shape: 'freehand', stabilization: true, autocorrect: false, pressure: true, presets: { small: 2, medium: 3.5, large: 7 }, max: 24 },
+    { color: '#c93b2b', alpha: 1, thickness: 2.6, shape: 'freehand', stabilization: true, autocorrect: false, pressure: true, presets: { small: 1.6, medium: 2.6, large: 5.5 }, max: 24 },
     { color: '#eab308', alpha: 0.36, thickness: 24, shape: 'freehand', stabilization: true, autocorrect: false, pressure: false, presets: { small: 14, medium: 24, large: 38 }, max: 52 },
   ];
 
@@ -83,6 +83,8 @@
     monitor: null,
     tickTimer: null,
     toastTimer: null,
+    embeddedKatexCssPromise: null,
+    autoPlaceToken: 0,
   };
 
   const els = {};
@@ -186,7 +188,7 @@
 
   function applyPaperStyle(style, { persist = true, applyToEditor = true } = {}) {
     const valid = ['blank', 'grid', 'dot', 'ruled'];
-    const next = valid.includes(style) ? style : 'grid';
+    const next = valid.includes(style) ? style : 'blank';
     state.paperStyle = next;
     writePref(STORAGE_KEYS.paperStyle, next);
 
@@ -371,6 +373,7 @@
       if (isActive) matchedPreset = true;
       btn.className = `wb-swatch${isActive ? ' is-active' : ''}`;
       btn.style.backgroundColor = sw.hex;
+      btn.style.setProperty('--swatch-ring', sw.hex);
       btn.setAttribute('data-tip', sw.name);
       btn.setAttribute('aria-label', sw.name);
       btn.addEventListener('click', () => onPick(sw.hex));
@@ -406,11 +409,12 @@
       els.popSizeSlider.max = String(cfg.max || 24);
       els.popSizeSlider.value = String(cfg.thickness);
       els.popSizeValue.textContent = `${cfg.thickness}px`;
-      const dotPx = Math.max(3, Math.min(16, cfg.thickness * (idx === 2 ? 0.38 : 1.3)));
-      els.popSizeDot.style.width = `${dotPx}px`;
-      els.popSizeDot.style.height = `${dotPx}px`;
-      els.popSizeDot.style.backgroundColor = cfg.color;
-      els.popSizeDot.style.opacity = String(cfg.alpha < 1 ? 0.6 : 1);
+      if (els.popStrokePath) {
+        const strokePx = Math.max(1.4, Math.min(20, cfg.thickness * (idx === 2 ? 0.56 : 1.05)));
+        els.popStrokePath.setAttribute('stroke', cfg.color);
+        els.popStrokePath.setAttribute('stroke-width', String(strokePx));
+        els.popStrokePath.setAttribute('stroke-opacity', String(cfg.alpha < 1 ? 0.52 : 1));
+      }
 
       els.popPen.querySelectorAll('[data-size-preset]').forEach((btn) => {
         const val = cfg.presets[btn.dataset.sizePreset];
@@ -458,15 +462,20 @@
     els.toolPopover.hidden = false;
     els.canvasStage.classList.add('has-popover');
 
-    // 紧贴点击图标的正下方对齐，且不超出画布左右边界
+    // 紧贴点击图标的正下方对齐，且指向箭头精确对准按钮中心
     const stageRect = els.canvasStage.getBoundingClientRect();
     const btnRect = anchorBtn ? anchorBtn.getBoundingClientRect() : null;
-    const popW = els.toolPopover.offsetWidth || 244;
-    let left = btnRect
-      ? (btnRect.left - stageRect.left) + (btnRect.width / 2) - (popW / 2)
-      : (stageRect.width - popW) / 2;
+    const popW = els.toolPopover.offsetWidth || 256;
+    const anchorCenterX = btnRect
+      ? (btnRect.left - stageRect.left) + (btnRect.width / 2)
+      : stageRect.width / 2;
+    let left = anchorCenterX - (popW / 2);
     left = Math.max(12, Math.min(stageRect.width - popW - 12, left));
     els.toolPopover.style.left = `${Math.round(left)}px`;
+    if (els.popoverArrow) {
+      const arrowLeft = Math.max(18, Math.min(popW - 18, anchorCenterX - left));
+      els.popoverArrow.style.left = `${Math.round(arrowLeft)}px`;
+    }
   }
 
   function selectTool(toolKey, { togglePopover = false, anchorBtn = null } = {}) {
@@ -848,6 +857,376 @@
     return svgEl ? svgEl.outerHTML : '';
   }
 
+  function extractVisibleQuestionMedia(question) {
+    if (!question) return [];
+    const content = question.content || {};
+    const figures = Array.isArray(content.figures) ? content.figures : [];
+    const sourceImages = Array.isArray(content.question_images) ? content.question_images : [];
+    const out = [];
+    const seen = new Set();
+    const pushItem = (rawUrl, label, isOriginalCrop = false) => {
+      const url = String(rawUrl || '').trim();
+      if (!url || seen.has(url)) return;
+      seen.add(url);
+      out.push({ url, label, isOriginalCrop });
+    };
+    figures.forEach((fig, idx) => {
+      if (fig && typeof fig === 'object') {
+        if (String(fig.position || '').toLowerCase() === 'answer' || fig.missing) return;
+      }
+      const fileName = typeof fig === 'object' && fig ? (fig.file || fig.name || `figure-${idx + 1}.png`) : '';
+      const url = typeof fig === 'string'
+        ? fig
+        : ((fig && fig.url) || (fileName ? `/api/library/${question.id}/figures/${encodeURIComponent(fileName)}` : ''));
+      pushItem(url, `配图 ${idx + 1}`, false);
+    });
+    const isSourceImageMode = String(content.body_mode || '').toLowerCase() === 'source_image';
+    sourceImages.forEach((img, idx) => {
+      if (typeof img === 'object' && img && !img.url && !isSourceImageMode) return;
+      const fileName = typeof img === 'object' && img ? (img.file || img.name || `question-${idx + 1}.png`) : '';
+      const url = typeof img === 'string'
+        ? img
+        : ((img && img.url) || (fileName ? `/api/library/${question.id}/question-images/${encodeURIComponent(fileName)}` : ''));
+      pushItem(url, `原图 ${idx + 1}`, true);
+    });
+    return out;
+  }
+
+  async function fetchAsDataUrl(url) {
+    if (!url) return '';
+    if (String(url).startsWith('data:')) return url;
+    try {
+      const resp = await fetch(url);
+      if (!resp.ok) return '';
+      const blob = await resp.blob();
+      return await new Promise((resolve) => {
+        const reader = new FileReader();
+        reader.onload = () => resolve(typeof reader.result === 'string' ? reader.result : '');
+        reader.onerror = () => resolve('');
+        reader.readAsDataURL(blob);
+      });
+    } catch (_) {
+      return '';
+    }
+  }
+
+  function arrayBufferToBase64(buffer) {
+    const bytes = new Uint8Array(buffer);
+    let bin = '';
+    for (let i = 0; i < bytes.length; i += 0x8000) {
+      bin += String.fromCharCode(...bytes.subarray(i, i + 0x8000));
+    }
+    return btoa(bin);
+  }
+
+  async function getEmbeddedKatexCss() {
+    if (state.embeddedKatexCssPromise) return state.embeddedKatexCssPromise;
+    state.embeddedKatexCssPromise = (async () => {
+      try {
+        const resp = await fetch('/vendor/katex/katex.min.css');
+        if (!resp.ok) return '';
+        const rawCss = await resp.text();
+        const urlMatches = [...rawCss.matchAll(/url\(([^)]+)\)/g)].map((m) => m[1].replace(/['"]/g, '').trim());
+        const woff2Urls = [...new Set(urlMatches.filter((u) => /\.woff2(?:[?#].*)?$/i.test(u)))];
+        const fontDataMap = {};
+        await Promise.all(
+          woff2Urls.map(async (rel) => {
+            try {
+              const cleanPath = rel.startsWith('/') ? rel : `/vendor/katex/${rel.replace(/^\.\//, '')}`;
+              const r = await fetch(cleanPath);
+              if (!r.ok) return;
+              const buf = await r.arrayBuffer();
+              fontDataMap[rel] = `data:font/woff2;base64,${arrayBufferToBase64(buf)}`;
+            } catch (_) {
+              /* skip missing font subset */
+            }
+          }),
+        );
+        // 内联 woff2 字体，并清理未内联的 woff/ttf 相对路径，防止 SVG foreignObject 产生外部资源拦截
+        return rawCss
+          .replace(/url\(([^)]+)\)\s*format\(["']?(?:woff|truetype)["']?\)\s*,?\s*/gi, '')
+          .replace(/url\(([^)]+)\)/g, (full, inner) => {
+            const key = inner.replace(/['"]/g, '').trim();
+            return fontDataMap[key] ? `url("${fontDataMap[key]}")` : full;
+          });
+      } catch (_) {
+        return '';
+      }
+    })();
+    return state.embeddedKatexCssPromise;
+  }
+
+  async function buildFallbackQuestionCardPng(question, targetCssWidth) {
+    const content = (question && question.content) || {};
+    const stem = String(content.stem || '').trim();
+    const options = content.options && typeof content.options === 'object' ? content.options : {};
+    const lines = [];
+    const header = [question.number ? `第 ${question.number} 题` : '题目', question.question_type_label || '', question.source_filename || '']
+      .filter((s) => s && s !== '其他')
+      .join(' · ');
+    lines.push(header);
+    if (stem) lines.push(stem);
+    Object.keys(options).forEach((key) => {
+      const val = String(options[key] || '').trim();
+      if (val) lines.push(`${key}. ${val}`);
+    });
+
+    const width = Math.round(targetCssWidth * 2);
+    const padX = 48;
+    const padY = 40;
+    const lineHeight = 46;
+    const measureCanvas = document.createElement('canvas');
+    const mctx = measureCanvas.getContext('2d');
+    const wrapped = [];
+    lines.forEach((rawLine, idx) => {
+      mctx.font = idx === 0
+        ? '600 26px "Microsoft YaHei UI", "Noto Sans SC", sans-serif'
+        : '30px "Microsoft YaHei UI", "Noto Sans SC", sans-serif';
+      rawLine.split('\n').forEach((segment) => {
+        let cur = '';
+        for (const ch of segment) {
+          if (mctx.measureText(cur + ch).width > width - padX * 2) {
+            wrapped.push({ text: cur, header: idx === 0 });
+            cur = ch;
+          } else {
+            cur += ch;
+          }
+        }
+        wrapped.push({ text: cur, header: idx === 0 });
+      });
+    });
+
+    const height = Math.max(180, padY * 2 + wrapped.length * lineHeight + 16);
+    const canvas = document.createElement('canvas');
+    canvas.width = width;
+    canvas.height = height;
+    const ctx = canvas.getContext('2d');
+    ctx.fillStyle = '#ffffff';
+    ctx.fillRect(0, 0, width, height);
+    ctx.strokeStyle = '#d6e0db';
+    ctx.lineWidth = 2;
+    ctx.strokeRect(1, 1, width - 2, height - 2);
+    ctx.fillStyle = '#157a5e';
+    ctx.fillRect(0, 0, 8, height);
+
+    let y = padY + 28;
+    wrapped.forEach((row) => {
+      ctx.font = row.header
+        ? '600 26px "Microsoft YaHei UI", "Noto Sans SC", sans-serif'
+        : '30px "Microsoft YaHei UI", "Noto Sans SC", sans-serif';
+      ctx.fillStyle = row.header ? '#0e5c47' : '#161b22';
+      ctx.fillText(row.text, padX, y);
+      y += lineHeight;
+    });
+    return { dataUrl: canvas.toDataURL('image/png'), logicalWidth: targetCssWidth, logicalHeight: height / 2 };
+  }
+
+  async function renderQuestionCardImage(question, maxCssWidth = 680) {
+    const content = (question && question.content) || {};
+    const rawStem = String(content.stem || '').trim();
+    const opts = content.options && typeof content.options === 'object' ? content.options : {};
+    const optKeys = Object.keys(opts).filter((k) => String(opts[k] || '').trim());
+    const mediaList = extractVisibleQuestionMedia(question).slice(0, 3);
+
+    const [katexCss, embeddedMedia] = await Promise.all([
+      getEmbeddedKatexCss(),
+      Promise.all(mediaList.map(async (m) => ({
+        ...m,
+        dataUrl: await fetchAsDataUrl(m.url),
+      }))),
+    ]);
+    const validMedia = embeddedMedia.filter((m) => Boolean(m.dataUrl));
+
+    const numText = question.number ? `第 ${question.number} 题` : (question.display_name || '题目');
+    const rawType = String(question.question_type || '').toLowerCase();
+    const typeLabel = String(question.question_type_label || '').trim();
+    const showType = Boolean(typeLabel) && rawType !== 'other' && rawType !== 'unknown' && typeLabel.toLowerCase() !== 'other';
+    const sourceText = String(question.source_filename || question.origin || '').trim();
+    const isImageOnly = !rawStem && optKeys.length === 0 && validMedia.length > 0;
+
+    // 离屏构造与视觉完全一致的 HTML+KaTeX DOM 节点进行精确高度测量与 XHTML 序列化
+    const xhtmlNs = 'http://www.w3.org/1999/xhtml';
+    const host = document.createElement('div');
+    host.style.cssText = `position:fixed;left:-99999px;top:0;width:${maxCssWidth}px;pointer-events:none;z-index:-1;`;
+
+    const card = document.createElementNS(xhtmlNs, 'div');
+    card.setAttribute('xmlns', xhtmlNs);
+    card.style.cssText = [
+      'box-sizing:border-box',
+      `width:${maxCssWidth}px`,
+      'background:#ffffff',
+      'border:1px solid #d5e0db',
+      'border-left:4px solid #157a5e',
+      'border-radius:12px',
+      'overflow:hidden',
+      'color:#161b22',
+      'font-family:"HarmonyOS Sans SC","Noto Sans SC","Microsoft YaHei UI","PingFang SC",sans-serif',
+    ].join(';');
+
+    const head = document.createElementNS(xhtmlNs, 'div');
+    head.style.cssText = [
+      'display:flex',
+      'align-items:center',
+      'justify-content:space-between',
+      'gap:10px',
+      'padding:8px 16px',
+      'background:#f7faf8',
+      'border-bottom:1px solid #e6ede9',
+    ].join(';');
+
+    const headLeft = document.createElementNS(xhtmlNs, 'div');
+    headLeft.style.cssText = 'display:flex;align-items:center;gap:6px;min-width:0;';
+
+    const numBadge = document.createElementNS(xhtmlNs, 'span');
+    numBadge.style.cssText = 'display:inline-flex;align-items:center;padding:2px 8px;border-radius:999px;background:#ebf5f0;color:#0e5c47;font-size:11.5px;font-weight:700;white-space:nowrap;';
+    numBadge.textContent = numText;
+    headLeft.appendChild(numBadge);
+
+    if (showType) {
+      const typeBadge = document.createElementNS(xhtmlNs, 'span');
+      typeBadge.style.cssText = 'display:inline-flex;align-items:center;padding:2px 7px;border-radius:999px;background:#eef2f1;color:#475569;font-size:11px;font-weight:500;white-space:nowrap;';
+      typeBadge.textContent = typeLabel;
+      headLeft.appendChild(typeBadge);
+    } else if (isImageOnly) {
+      const imgBadge = document.createElementNS(xhtmlNs, 'span');
+      imgBadge.style.cssText = 'display:inline-flex;align-items:center;padding:2px 7px;border-radius:999px;background:#eef2f1;color:#475569;font-size:11px;font-weight:500;white-space:nowrap;';
+      imgBadge.textContent = '原卷裁片';
+      headLeft.appendChild(imgBadge);
+    }
+
+    head.appendChild(headLeft);
+    if (sourceText) {
+      const srcEl = document.createElementNS(xhtmlNs, 'span');
+      srcEl.style.cssText = 'font-size:11px;color:#64748b;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;max-width:240px;';
+      srcEl.textContent = sourceText;
+      head.appendChild(srcEl);
+    }
+    card.appendChild(head);
+
+    const body = document.createElementNS(xhtmlNs, 'div');
+    body.style.cssText = [
+      'display:flex',
+      isImageOnly ? 'flex-direction:column' : 'flex-direction:row',
+      'align-items:flex-start',
+      'gap:16px',
+      'padding:13px 16px 15px',
+    ].join(';');
+
+    if (!isImageOnly) {
+      const mainCol = document.createElementNS(xhtmlNs, 'div');
+      mainCol.style.cssText = 'flex:1;min-width:0;';
+
+      const stemDiv = document.createElementNS(xhtmlNs, 'div');
+      stemDiv.style.cssText = 'font-size:15.5px;line-height:1.72;color:#161b22;word-break:break-word;';
+      renderMathText(stemDiv, rawStem || '（暂无文字题干）');
+      stemDiv.querySelectorAll('p').forEach((p, idx, arr) => {
+        p.style.margin = idx === arr.length - 1 ? '0' : '0 0 6px 0';
+      });
+      mainCol.appendChild(stemDiv);
+
+      if (optKeys.length > 0) {
+        const maxOptLen = Math.max(...optKeys.map((k) => String(opts[k] || '').trim().length));
+        const hasNewline = optKeys.some((k) => String(opts[k] || '').includes('\n'));
+        let cols = 1;
+        if (!hasNewline) {
+          if (maxOptLen <= 10 && optKeys.length >= 3 && validMedia.length === 0) cols = Math.min(4, optKeys.length);
+          else if (maxOptLen <= 24 && optKeys.length >= 2) cols = 2;
+        }
+        const optGrid = document.createElementNS(xhtmlNs, 'div');
+        optGrid.style.cssText = [
+          'margin-top:9px',
+          'display:grid',
+          `grid-template-columns:repeat(${cols},minmax(0,1fr))`,
+          'gap:5px 16px',
+          'font-size:14.5px',
+          'line-height:1.6',
+          'color:#24303c',
+        ].join(';');
+        optKeys.forEach((key) => {
+          const item = document.createElementNS(xhtmlNs, 'div');
+          item.style.cssText = 'display:flex;align-items:baseline;gap:5px;min-width:0;';
+          const kEl = document.createElementNS(xhtmlNs, 'span');
+          kEl.style.cssText = 'font-weight:700;color:#0e5c47;flex-shrink:0;';
+          kEl.textContent = `${key}.`;
+          const vEl = document.createElementNS(xhtmlNs, 'span');
+          vEl.style.cssText = 'min-width:0;word-break:break-word;';
+          renderMathText(vEl, opts[key]);
+          vEl.querySelectorAll('p').forEach((p) => {
+            p.style.margin = '0';
+          });
+          item.append(kEl, vEl);
+          optGrid.appendChild(item);
+        });
+        mainCol.appendChild(optGrid);
+      }
+      body.appendChild(mainCol);
+    }
+
+    if (validMedia.length > 0) {
+      const figCol = document.createElementNS(xhtmlNs, 'div');
+      figCol.style.cssText = isImageOnly
+        ? 'display:flex;flex-wrap:wrap;gap:10px;width:100%;'
+        : 'width:205px;flex-shrink:0;display:flex;flex-direction:column;gap:8px;';
+      validMedia.forEach((m) => {
+        const figBox = document.createElementNS(xhtmlNs, 'div');
+        figBox.style.cssText = 'padding:5px;border:1px solid #e2e8f0;border-radius:8px;background:#ffffff;display:flex;align-items:center;justify-content:center;';
+        const imgEl = document.createElementNS(xhtmlNs, 'img');
+        imgEl.setAttribute('src', m.dataUrl);
+        imgEl.setAttribute('alt', m.label);
+        imgEl.style.cssText = isImageOnly
+          ? 'max-width:100%;max-height:280px;object-fit:contain;display:block;'
+          : 'max-width:192px;max-height:170px;object-fit:contain;display:block;';
+        figBox.appendChild(imgEl);
+        figCol.appendChild(figBox);
+      });
+      body.appendChild(figCol);
+    }
+
+    card.appendChild(body);
+    host.appendChild(card);
+    document.body.appendChild(host);
+
+    try {
+      // 等待内嵌图片尺寸稳定后再读取精确高度
+      await Promise.all(
+        [...card.querySelectorAll('img')].map((imgEl) => (
+          imgEl.complete ? Promise.resolve() : new Promise((res) => { imgEl.onload = res; imgEl.onerror = res; })
+        )),
+      );
+      const cardW = maxCssWidth;
+      const cardH = Math.max(84, Math.ceil(card.getBoundingClientRect().height));
+      const serializer = new XMLSerializer();
+      const cardXhtml = serializer.serializeToString(card);
+      const svgMarkup = `<svg xmlns="http://www.w3.org/2000/svg" width="${cardW}" height="${cardH}">
+        <foreignObject width="100%" height="100%">
+          <div xmlns="http://www.w3.org/1999/xhtml" style="margin:0;padding:0;">
+            <style>${katexCss}</style>
+            ${cardXhtml}
+          </div>
+        </foreignObject>
+      </svg>`;
+      const svgUrl = `data:image/svg+xml;charset=utf-8,${encodeURIComponent(svgMarkup)}`;
+      const rasterImg = await new Promise((resolve, reject) => {
+        const el = new Image();
+        el.onload = () => resolve(el);
+        el.onerror = () => reject(new Error('SVG foreignObject rasterize error'));
+        el.src = svgUrl;
+      });
+      const dpr = 2;
+      const outCanvas = document.createElement('canvas');
+      outCanvas.width = cardW * dpr;
+      outCanvas.height = cardH * dpr;
+      const outCtx = outCanvas.getContext('2d');
+      outCtx.scale(dpr, dpr);
+      outCtx.drawImage(rasterImg, 0, 0, cardW, cardH);
+      return { dataUrl: outCanvas.toDataURL('image/png'), logicalWidth: cardW, logicalHeight: cardH };
+    } catch (_) {
+      return await buildFallbackQuestionCardPng(question, maxCssWidth);
+    } finally {
+      host.remove();
+    }
+  }
+
   async function insertImageUrlOntoCanvas(url, label = '插入题目配图') {
     if (!state.editor || !window.jsdraw) return;
     try {
@@ -866,75 +1245,63 @@
     }
   }
 
-  async function stampQuestionTextOntoCanvas() {
+  async function placeQuestionCardOnCanvas({ auto = false } = {}) {
     const q = state.board && state.board.question;
-    if (!q || !state.editor) return;
-    const content = q.content || {};
-    const stem = String(content.stem || '').trim();
-    const options = content.options && typeof content.options === 'object' ? content.options : {};
-    const lines = [];
-    const header = [q.number ? `第 ${q.number} 题` : '题目', q.question_type_label || '', q.source_filename || '']
-      .filter(Boolean)
-      .join(' · ');
-    lines.push(header);
-    if (stem) lines.push(stem);
-    Object.keys(options).forEach((key) => {
-      const val = String(options[key] || '').trim();
-      if (val) lines.push(`${key}. ${val}`);
-    });
+    if (!q || !state.editor || !window.jsdraw) return false;
+    const token = state.autoPlaceToken;
+    const stageW = els.canvasStage ? (els.canvasStage.clientWidth || 1000) : 1000;
+    const hasDiagrams = extractVisibleQuestionMedia(q).length > 0;
+    const maxCap = hasDiagrams ? 760 : 700;
+    const targetWidth = Math.max(460, Math.min(maxCap, stageW - 88));
 
-    const width = 920;
-    const padX = 28;
-    const padY = 24;
-    const lineHeight = 30;
-    const measureCanvas = document.createElement('canvas');
-    const mctx = measureCanvas.getContext('2d');
-    mctx.font = '18px "Microsoft YaHei UI", "Noto Sans SC", sans-serif';
+    try {
+      const rendered = await renderQuestionCardImage(q, targetWidth);
+      if (!rendered || !rendered.dataUrl) return false;
+      if (auto && (token !== state.autoPlaceToken || !state.editor || state.editor.image.getAllElements().length > 0)) {
+        return false;
+      }
 
-    const wrapped = [];
-    lines.forEach((rawLine, idx) => {
-      const font = idx === 0
-        ? 'bold 16px "Microsoft YaHei UI", "Noto Sans SC", sans-serif'
-        : '18px "Microsoft YaHei UI", "Noto Sans SC", sans-serif';
-      mctx.font = font;
-      rawLine.split('\n').forEach((segment) => {
-        let cur = '';
-        for (const ch of segment) {
-          if (mctx.measureText(cur + ch).width > width - padX * 2) {
-            wrapped.push({ text: cur, header: idx === 0 });
-            cur = ch;
-          } else {
-            cur += ch;
-          }
-        }
-        wrapped.push({ text: cur, header: idx === 0 });
+      const img = await new Promise((resolve, reject) => {
+        const el = new Image();
+        el.onload = () => resolve(el);
+        el.onerror = () => reject(new Error('题卡图像装载失败'));
+        el.src = rendered.dataUrl;
       });
-    });
+      if (auto && (token !== state.autoPlaceToken || !state.editor || state.editor.image.getAllElements().length > 0)) {
+        return false;
+      }
 
-    const height = Math.max(120, padY * 2 + wrapped.length * lineHeight + 12);
-    const canvas = document.createElement('canvas');
-    canvas.width = width;
-    canvas.height = height;
-    const ctx = canvas.getContext('2d');
-    ctx.fillStyle = '#ffffff';
-    ctx.fillRect(0, 0, width, height);
-    ctx.strokeStyle = '#cbd6d1';
-    ctx.lineWidth = 2;
-    ctx.strokeRect(1, 1, width - 2, height - 2);
-    ctx.fillStyle = '#0f9668';
-    ctx.fillRect(0, 0, 6, height);
+      const jd = window.jsdraw;
+      const vp = state.editor.viewport;
+      const leftScreen = Math.max(24, Math.round((stageW - rendered.logicalWidth) / 2));
+      const topScreen = 64;
+      const worldTopLeft = vp.screenToCanvas(jd.Vec2.of(leftScreen, topScreen));
+      const vpScale = typeof vp.getScaleFactor === 'function' ? (vp.getScaleFactor() || 1) : 1;
+      const imgScale = rendered.logicalWidth / (Math.max(1, img.naturalWidth || img.width) * vpScale);
+      const transform = jd.Mat33.translation(worldTopLeft).rightMul(jd.Mat33.scaling2D(imgScale));
+      const comp = await jd.ImageComponent.fromImage(img, transform);
+      const addCmd = state.editor.image.addElement(comp);
 
-    let y = padY + 18;
-    wrapped.forEach((row) => {
-      ctx.font = row.header
-        ? 'bold 15px "Microsoft YaHei UI", "Noto Sans SC", sans-serif'
-        : '18px "Microsoft YaHei UI", "Noto Sans SC", sans-serif';
-      ctx.fillStyle = row.header ? '#047857' : '#111827';
-      ctx.fillText(row.text, padX, y);
-      y += lineHeight;
-    });
-
-    await insertImageUrlOntoCanvas(canvas.toDataURL('image/png'), '贴入题干卡片');
+      if (auto) {
+        state.suppressCommandEvents = true;
+        try {
+          state.editor.dispatchNoAnnounce(addCmd, false);
+        } finally {
+          state.suppressCommandEvents = false;
+        }
+        if (els.stampQuestionBtn) els.stampQuestionBtn.textContent = '再贴一份';
+        // 静默持久化初始题卡布局并记为已放置，保持「无未保存红点」与「0 笔书写计数」
+        void saveCurrentBoard({ silent: true, markQuestionPlaced: true });
+      } else {
+        state.editor.dispatch(addCmd);
+        if (els.stampQuestionBtn) els.stampQuestionBtn.textContent = '再贴一份';
+        showToast('已将题卡贴入当前视野顶部，可用钢笔批注或套索移动', 'success');
+      }
+      return true;
+    } catch (err) {
+      if (!auto) showToast(err.message || '题卡贴入白板失败', 'error');
+      return false;
+    }
   }
 
   // ------------------------- 保存与载入 -------------------------
@@ -946,7 +1313,7 @@
     }, 1800);
   }
 
-  async function saveCurrentBoard({ silent = false } = {}) {
+  async function saveCurrentBoard({ silent = false, markQuestionPlaced = false } = {}) {
     if (!state.board || !state.editor) return false;
     if (state.saving) return false;
     clearTimeout(state.saveTimer);
@@ -956,18 +1323,20 @@
       const svg = exportSvgText();
       const previewDataUrl = await exportCompositedPngDataUrl();
       const strokeCount = state.monitor ? state.monitor.telemetry().stroke_count : (state.board.stroke_count || 0);
+      const body = {
+        svg,
+        preview_data_url: previewDataUrl,
+        paper_style: state.paperStyle,
+        stroke_count: strokeCount,
+      };
+      if (markQuestionPlaced) body.mark_question_placed = true;
       const data = await apiJson(`/api/whiteboards/${encodeURIComponent(state.board.id)}`, {
         method: 'PUT',
-        body: JSON.stringify({
-          svg,
-          preview_data_url: previewDataUrl,
-          paper_style: state.paperStyle,
-          stroke_count: strokeCount,
-        }),
+        body: JSON.stringify(body),
       });
       state.board = { ...state.board, ...data.board };
       state.dirty = false;
-      setSaveBadge('已自动保存', 'clean');
+      setSaveBadge(markQuestionPlaced ? '已就绪' : '已自动保存', 'clean');
       if (!silent) showToast('白板已保存', 'success');
       return true;
     } catch (err) {
@@ -1034,26 +1403,17 @@
     });
 
     els.figuresStrip.innerHTML = '';
-    const figures = Array.isArray(content.figures) ? content.figures : [];
-    const sourceImages = Array.isArray(content.question_images) ? content.question_images : [];
-    const allMedia = [];
-    figures.forEach((fig, idx) => {
-      const url = typeof fig === 'string' ? fig : (fig && (fig.url || (fig.name ? `/api/library/${question.id}/figures/${encodeURIComponent(fig.name)}` : '')));
-      if (url) allMedia.push({ url, label: `贴入配图 ${idx + 1}` });
-    });
-    sourceImages.forEach((img, idx) => {
-      const url = typeof img === 'string' ? img : (img && (img.url || (img.name ? `/api/library/${question.id}/question-images/${encodeURIComponent(img.name)}` : '')));
-      if (url) allMedia.push({ url, label: `贴入原图 ${idx + 1}` });
-    });
+    const allMedia = extractVisibleQuestionMedia(question);
 
-    allMedia.forEach((item) => {
+    allMedia.forEach((item, idx) => {
+      const label = `贴入${item.label || `配图 ${idx + 1}`}`;
       const btn = document.createElement('button');
       btn.type = 'button';
       btn.className = 'wb-figure-chip';
       btn.title = '点击贴入白板，可直接在图上画辅助线';
-      btn.innerHTML = `<img src="${escapeHtml(item.url)}" alt="${escapeHtml(item.label)}"><span>+ ${escapeHtml(item.label)}</span>`;
+      btn.innerHTML = `<img src="${escapeHtml(item.url)}" alt="${escapeHtml(label)}"><span>+ ${escapeHtml(label)}</span>`;
       btn.addEventListener('click', () => {
-        void insertImageUrlOntoCanvas(item.url, item.label);
+        void insertImageUrlOntoCanvas(item.url, label);
       });
       els.figuresStrip.appendChild(btn);
     });
@@ -1099,13 +1459,14 @@
       body: JSON.stringify({
         publication_id: publicationId || null,
         ensure_latest: !forceNew,
-        paper_style: readPref(STORAGE_KEYS.paperStyle, 'grid'),
+        paper_style: readPref(STORAGE_KEYS.paperStyle, 'blank'),
       }),
     });
     await hydrateBoard(data.board);
   }
 
   async function hydrateBoard(boardData) {
+    state.autoPlaceToken += 1;
     state.board = boardData;
     state.siblings = Array.isArray(boardData.siblings) ? boardData.siblings : [boardData];
     state.dirty = false;
@@ -1123,7 +1484,7 @@
 
     state.suppressCommandEvents = true;
     try {
-      applyPaperStyle(boardData.paper_style || 'grid', { persist: false, applyToEditor: true });
+      applyPaperStyle(boardData.paper_style || 'blank', { persist: false, applyToEditor: true });
       if (boardData.svg && boardData.svg.trim()) {
         if (window.jsdraw && window.jsdraw.SVGLoader && typeof window.jsdraw.SVGLoader.fromString === 'function') {
           const loader = window.jsdraw.SVGLoader.fromString(boardData.svg, {
@@ -1133,6 +1494,28 @@
           await editor.loadFrom(loader);
         } else {
           await editor.loadFromSVG(boardData.svg, true);
+        }
+        // loadFrom 默认会把导出矩形居中缩放，若内容在常规 1:1 视口区域内，恢复 1:1 顶部对齐视野
+        const loadedEls = typeof editor.image?.getAllElements === 'function' ? editor.image.getAllElements() : [];
+        if (loadedEls.length > 0 && window.jsdraw.Mat33 && typeof editor.viewport?.resetTransform === 'function') {
+          let minX = Infinity;
+          let minY = Infinity;
+          let maxX = -Infinity;
+          let maxY = -Infinity;
+          loadedEls.forEach((el) => {
+            const b = typeof el.getBBox === 'function' ? el.getBBox() : null;
+            if (!b) return;
+            minX = Math.min(minX, b.x);
+            minY = Math.min(minY, b.y);
+            maxX = Math.max(maxX, b.x + b.w);
+            maxY = Math.max(maxY, b.y + b.h);
+          });
+          const stageW = els.canvasStage ? (els.canvasStage.clientWidth || 1000) : 1000;
+          const stageH = els.canvasStage ? (els.canvasStage.clientHeight || 800) : 800;
+          if (maxX > -100 && minX < stageW * 1.4 && maxY > -100 && minY < stageH * 2) {
+            editor.viewport.resetTransform(window.jsdraw.Mat33.identity);
+            if (typeof editor.queueRerender === 'function') editor.queueRerender();
+          }
         }
       }
     } catch (err) {
@@ -1153,6 +1536,26 @@
     setProgressPercent(Number(boardData.companion_state?.last_progress || 0));
     setSaveBadge('已就绪', 'clean');
 
+    const elements = typeof editor.image?.getAllElements === 'function' ? editor.image.getAllElements() : [];
+    const alreadyPlaced = Boolean(boardData.companion_state?.question_placed);
+    const isFreshEmpty =
+      !String(boardData.svg || '').trim() &&
+      elements.length === 0 &&
+      Number(boardData.stroke_count || 0) === 0 &&
+      !boardData.has_preview &&
+      !alreadyPlaced;
+    if (els.stampQuestionBtn) {
+      els.stampQuestionBtn.textContent = alreadyPlaced || elements.length > 0 || isFreshEmpty ? '再贴一份' : '贴入画布';
+    }
+    if (boardData.question && isFreshEmpty) {
+      const expectedToken = state.autoPlaceToken;
+      requestAnimationFrame(() => {
+        if (state.autoPlaceToken === expectedToken) {
+          void placeQuestionCardOnCanvas({ auto: true });
+        }
+      });
+    }
+
     // 更新浏览器地址栏，刷新不丢当前白板
     try {
       const url = new URL(window.location.href);
@@ -1172,6 +1575,7 @@
       btn.classList.toggle('is-active', btn.dataset.mode === normalized);
     });
     updateRhythmUI();
+    renderCompanionFeed();
     if (normalized === 'restrained') {
       if (!state.companionApi.api_ready) {
         showToast('已开启本地观察；请先配置推理引擎以启用自主伴学', 'info', 3400);
@@ -1278,10 +1682,24 @@
     feed.innerHTML = '';
 
     if (visibleTips.length === 0 && !state.solutionRevealed) {
-      const empty = document.createElement('div');
-      empty.className = 'wb-calm-empty';
-      empty.textContent = '写题时保持安静';
-      feed.appendChild(empty);
+      const card = document.createElement('div');
+      card.id = 'wbCalmEmpty';
+      card.className = 'wb-calm-card';
+      const isAutoMode = Boolean(state.monitor && state.monitor.getMode() === 'restrained');
+      const subText = isAutoMode
+        ? '书写时保持静默 · 画 ? 或停顿时轻声点拨'
+        : '需要时点「看一眼进度」或直接提问';
+      card.innerHTML = [
+        '<div class="wb-calm-glyph" aria-hidden="true">',
+        '  <svg viewBox="0 0 24 24" width="21" height="21" fill="none" stroke="currentColor" stroke-width="1.45" stroke-linecap="round" stroke-linejoin="round">',
+        '    <path d="M12 20h9"/>',
+        '    <path d="M16.5 3.5a2.12 2.12 0 1 1 3 3L7 19l-4 1 1-4Z"/>',
+        '  </svg>',
+        '</div>',
+        '<div class="wb-calm-title">专心演算，伴学在侧</div>',
+        `<div id="wbCalmSub" class="wb-calm-sub">${escapeHtml(subText)}</div>`,
+      ].join('');
+      feed.appendChild(card);
       return;
     }
 
@@ -1673,6 +2091,10 @@
         hide();
         return;
       }
+      if (els.questionBar && !els.questionBar.hidden && els.questionToggleBtn && els.questionToggleBtn.contains(target)) {
+        hide();
+        return;
+      }
       activeTarget = target;
       tipEl.textContent = text;
       const preferTop = target.getAttribute('data-tip-pos') === 'top';
@@ -1724,13 +2146,14 @@
     });
     document.addEventListener('focusout', () => hide());
     document.addEventListener('pointerdown', () => hide(), true);
+    document.addEventListener('click', () => hide(), true);
     document.addEventListener('scroll', () => hide(), true);
     window.addEventListener('blur', () => hide());
   }
 
   function setupResizer() {
-    const savedWidth = Number(readPref(STORAGE_KEYS.companionWidth, '252'));
-    if (Number.isFinite(savedWidth) && savedWidth >= 220 && savedWidth <= 440) {
+    const savedWidth = Number(readPref(STORAGE_KEYS.companionWidth, '266'));
+    if (Number.isFinite(savedWidth) && savedWidth >= 236 && savedWidth <= 440) {
       els.companionPanel.style.width = `${savedWidth}px`;
     }
     let dragging = false;
@@ -1741,14 +2164,14 @@
     });
     els.resizer.addEventListener('pointermove', (evt) => {
       if (!dragging) return;
-      const next = Math.max(220, Math.min(440, window.innerWidth - evt.clientX));
+      const next = Math.max(236, Math.min(440, window.innerWidth - evt.clientX));
       els.companionPanel.style.width = `${Math.round(next)}px`;
     });
     const finish = () => {
       if (!dragging) return;
       dragging = false;
       els.resizer.classList.remove('is-dragging');
-      writePref(STORAGE_KEYS.companionWidth, parseInt(els.companionPanel.style.width, 10) || 252);
+      writePref(STORAGE_KEYS.companionWidth, parseInt(els.companionPanel.style.width, 10) || 266);
     };
     els.resizer.addEventListener('pointerup', finish);
     els.resizer.addEventListener('pointercancel', finish);
@@ -2001,7 +2424,7 @@
 
     els.stampQuestionBtn.addEventListener('click', () => {
       setQuestionPopoverOpen(false);
-      void stampQuestionTextOntoCanvas();
+      void placeQuestionCardOnCanvas({ auto: false });
     });
 
     els.prevQuestionBtn.addEventListener('click', () => {
@@ -2130,11 +2553,12 @@
     els.insertImageBtn = $('wbInsertImageBtn');
     els.insertImageInput = $('wbInsertImageInput');
     els.toolPopover = $('wbToolPopover');
+    els.popoverArrow = $('wbPopoverArrow');
     els.popPen = $('wbPopPen');
     els.popColors = $('wbPopColors');
+    els.popStrokePath = $('wbPopStrokePath');
     els.popSizeSlider = $('wbPopSizeSlider');
     els.popSizeValue = $('wbPopSizeValue');
-    els.popSizeDot = $('wbPopSizeDot');
     els.popShapes = $('wbPopShapes');
     els.popStabBtn = $('wbPopStabBtn');
     els.popAutoShapeBtn = $('wbPopAutoShapeBtn');

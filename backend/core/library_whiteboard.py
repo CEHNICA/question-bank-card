@@ -260,6 +260,12 @@ def _question_payload_for_whiteboard(publication: PublishedQuestion | None) -> d
     # Strip answer/analysis from the default visible stem payload to avoid accidental spoilers;
     # keep them inside ``reference_solution`` so the UI only displays them on explicit Level-4 reveal.
     visible_content = {k: v for k, v in content.items() if k not in {"answer", "analysis"}}
+    if isinstance(visible_content.get("figures"), list):
+        visible_content["figures"] = [
+            fig
+            for fig in visible_content["figures"]
+            if not (isinstance(fig, dict) and str(fig.get("position") or "").strip().lower() == "answer")
+        ]
     return {
         "id": pub["id"],
         "short_id": pub.get("short_id") or "",
@@ -429,8 +435,16 @@ def board_detail_view(request: HttpRequest, board_id: uuid.UUID) -> HttpResponse
                 _write_preview_png(board, str(payload["preview_data_url"]))
                 board.has_preview = True
                 update_fields.append("has_preview")
+            if payload.get("mark_question_placed") is True:
+                cstate = dict(board.companion_state) if isinstance(board.companion_state, dict) else {}
+                if not cstate.get("question_placed"):
+                    cstate["question_placed"] = True
+                    board.companion_state = cstate
+                    update_fields.append("companion_state")
             board.save(update_fields=list(dict.fromkeys(update_fields)))
-            return JsonResponse({"ok": True, "board": _board_summary_json(board)})
+            board_data = _board_summary_json(board)
+            board_data["companion_state"] = board.companion_state if isinstance(board.companion_state, dict) else {}
+            return JsonResponse({"ok": True, "board": board_data})
         except WhiteboardError as exc:
             return JsonResponse({"ok": False, "error": str(exc)}, status=exc.status)
 

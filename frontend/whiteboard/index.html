@@ -20,20 +20,20 @@
 <body>
   <div class="wb-app">
     <main class="wb-workspace">
-      <!-- 左侧：100% 满屏纸面 + 极简悬浮工具台 -->
+      <!-- 左侧：满屏澄明画纸 + 轻盈悬浮工具台 -->
       <section class="wb-left-stage" aria-label="白板画布区域">
         <div id="wbCanvasStage" class="wb-canvas-stage paper-blank">
           <div id="wbCanvasHost" class="wb-canvas-host" aria-label="手写白板画布"></div>
           <div id="wbPinLayer" class="wb-pin-layer" aria-label="伴学画布空间锚点"></div>
 
-          <!-- 左上角轻浮胶囊：返回 + 题面入口 -->
+          <!-- 左上角轻浮胶囊：返回 + 题面参考入口 + 批做翻题 -->
           <div class="wb-float-pill wb-float-left">
             <a id="wbBackLink" class="wb-icon-btn" href="/eagle" data-tip="返回题库" aria-label="返回题库">
-              <svg viewBox="0 0 20 20" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+              <svg viewBox="0 0 20 20" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.65" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
                 <path d="M12.5 5 7.5 10l5 5"/>
               </svg>
             </a>
-            <button id="wbQuestionToggleBtn" type="button" class="wb-title-btn" aria-expanded="false" data-tip="查看或收起题面">
+            <button id="wbQuestionToggleBtn" type="button" class="wb-title-btn" aria-expanded="false" data-tip="查看或重贴题面卡">
               <span id="wbHeaderTitle">白板</span>
               <span id="wbQuestionCaret" class="wb-caret" aria-hidden="true" hidden>
                 <svg viewBox="0 0 12 12" width="10" height="10" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round">
@@ -43,103 +43,114 @@
             </button>
             <div id="wbQuestionNav" class="wb-nav-pill" hidden>
               <span class="wb-divider" aria-hidden="true"></span>
-              <button id="wbPrevQuestionBtn" type="button" class="wb-icon-btn is-xs" data-tip="上一题 · Ctrl+PgUp" aria-label="上一题">‹</button>
+              <button id="wbPrevQuestionBtn" type="button" class="wb-icon-btn is-xs" data-tip="上一题 · Ctrl+PgUp" aria-label="上一题">
+                <svg viewBox="0 0 16 16" width="13" height="13" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M10 3.5 5.5 8l4.5 4.5"/></svg>
+              </button>
               <span id="wbQuestionCounter" class="wb-nav-counter">1/1</span>
-              <button id="wbNextQuestionBtn" type="button" class="wb-icon-btn is-xs" data-tip="下一题 · Ctrl+PgDn" aria-label="下一题">›</button>
+              <button id="wbNextQuestionBtn" type="button" class="wb-icon-btn is-xs" data-tip="下一题 · Ctrl+PgDn" aria-label="下一题">
+                <svg viewBox="0 0 16 16" width="13" height="13" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m6 3.5 4.5 4.5L6 12.5"/></svg>
+              </button>
             </div>
           </div>
 
-          <!-- 顶部居中：定制极简画笔悬浮胶囊 -->
+          <!-- 顶部居中：定制高精工作室画笔胶囊 -->
           <div id="wbToolDock" class="wb-float-pill wb-tool-dock" role="toolbar" aria-label="白板绘图工具">
             <button id="wbUndoBtn" type="button" class="wb-tool-btn" data-tip="撤销 · Ctrl+Z" aria-label="撤销" disabled>
-              <svg viewBox="0 0 20 20" width="17" height="17" fill="none" stroke="currentColor" stroke-width="1.65" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-                <path d="M7 6 3.5 9.5 7 13"/>
-                <path d="M4 9.5h8.2a4.3 4.3 0 1 1 0 8.6H9.5"/>
+              <svg viewBox="0 0 20 20" width="17" height="17" fill="none" stroke="currentColor" stroke-width="1.55" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                <path d="M7.2 5.5 3.6 9.1l3.6 3.6"/>
+                <path d="M4.2 9.1h7.6a4.4 4.4 0 1 1 0 8.8H9.2"/>
               </svg>
             </button>
             <button id="wbRedoBtn" type="button" class="wb-tool-btn" data-tip="重做 · Ctrl+Y" aria-label="重做" disabled>
-              <svg viewBox="0 0 20 20" width="17" height="17" fill="none" stroke="currentColor" stroke-width="1.65" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-                <path d="m13 6 3.5 3.5L13 13"/>
-                <path d="M16 9.5H7.8a4.3 4.3 0 1 0 0 8.6h2.7"/>
+              <svg viewBox="0 0 20 20" width="17" height="17" fill="none" stroke="currentColor" stroke-width="1.55" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                <path d="m12.8 5.5 3.6 3.6-3.6 3.6"/>
+                <path d="M15.8 9.1H8.2a4.4 4.4 0 1 0 0 8.8h2.6"/>
               </svg>
             </button>
 
             <span class="wb-divider" aria-hidden="true"></span>
 
-            <button type="button" class="wb-tool-btn is-active" data-tool="pen-0" data-tip="钢笔 · 再点调色与粗细" aria-label="钢笔" aria-pressed="true">
-              <svg viewBox="0 0 20 20" width="17" height="17" fill="none" stroke="currentColor" stroke-width="1.55" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-                <path d="M10 2.6 14.5 9.8 12.2 15.6H7.8L5.5 9.8 10 2.6Z"/>
-                <path d="M10 2.6v6.2"/>
-                <circle cx="10" cy="9.6" r="1.05" fill="currentColor" stroke="none"/>
-                <path d="M7.2 17.4h5.6"/>
+            <!-- 钢笔：经典开叉笔尖 + 墨水色条 -->
+            <button type="button" class="wb-tool-btn has-ink-bar is-active" data-tool="pen-0" data-tip="钢笔 (1) · 再点调色与粗细" aria-label="钢笔" aria-pressed="true">
+              <svg viewBox="0 0 20 20" width="17" height="17" fill="none" stroke="currentColor" stroke-width="1.45" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                <path d="M10 2.4 14.3 9.2 12.3 14.3H7.7L5.7 9.2 10 2.4Z"/>
+                <path d="M10 2.4v5.7"/>
+                <circle cx="10" cy="8.9" r="0.95" fill="currentColor" stroke="none"/>
               </svg>
-              <span class="wb-tool-dot" data-dot="pen-0"></span>
+              <span class="wb-tool-bar" data-dot="pen-0"></span>
             </button>
 
-            <button type="button" class="wb-tool-btn" data-tool="pen-1" data-tip="重点笔 · 再点调色与粗细" aria-label="重点笔" aria-pressed="false">
+            <!-- 细笔 / 针管演算笔：修长阶梯笔锋 -->
+            <button type="button" class="wb-tool-btn has-ink-bar" data-tool="pen-1" data-tip="细笔 (2) · 再点调色与粗细" aria-label="细笔" aria-pressed="false">
+              <svg viewBox="0 0 20 20" width="17" height="17" fill="none" stroke="currentColor" stroke-width="1.45" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                <path d="M8 14.3V9.8l1.2-2.2V4.2h1.6v3.4L12 9.8v4.5"/>
+                <path d="M10 4.2V2.4"/>
+                <path d="M7.7 10.2h4.6"/>
+              </svg>
+              <span class="wb-tool-bar" data-dot="pen-1"></span>
+            </button>
+
+            <!-- 荧光笔：斜切宽口马克笔 -->
+            <button type="button" class="wb-tool-btn has-ink-bar" data-tool="pen-2" data-tip="荧光笔 (3) · 再点调色与宽窄" aria-label="荧光笔" aria-pressed="false">
+              <svg viewBox="0 0 20 20" width="17" height="17" fill="none" stroke="currentColor" stroke-width="1.45" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                <path d="m11.8 2.8 4.2 4.2-5.4 5.4H6.4V8.2l5.4-5.4Z"/>
+                <path d="m6.4 10.6-2.2 2.2v1.5h3l1.7-1.7"/>
+              </svg>
+              <span class="wb-tool-bar is-wide" data-dot="pen-2"></span>
+            </button>
+
+            <!-- 橡皮擦 -->
+            <button type="button" class="wb-tool-btn" data-tool="eraser" data-tip="橡皮擦 (E) · 再点切整笔/局部" aria-label="橡皮擦" aria-pressed="false">
+              <svg viewBox="0 0 20 20" width="17" height="17" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                <path d="m7.2 16-3.7-3.7a1.7 1.7 0 0 1 0-2.4l6.3-6.3a1.7 1.7 0 0 1 2.4 0l4.1 4.1a1.7 1.7 0 0 1 0 2.4L10.4 16H7.2Z"/>
+                <path d="M10.4 16H16.5"/>
+                <path d="m7.6 5.9 6.3 6.3"/>
+              </svg>
+            </button>
+
+            <!-- 套索 / 选区 -->
+            <button type="button" class="wb-tool-btn" data-tool="select" data-tip="选区套索 (S) · 圈选移动题卡与笔迹" aria-label="选区套索" aria-pressed="false">
+              <svg viewBox="0 0 20 20" width="17" height="17" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                <path d="M9.6 3.5c4 0 6.8 2.2 6.8 5.2s-2.8 5.2-6.8 5.2S2.8 11.7 2.8 8.7c0-1.6.9-3.1 2.4-4" stroke-dasharray="2.4 2.4"/>
+                <circle cx="9.6" cy="14" r="1.7"/>
+                <path d="M10.7 15.3 13 17.5"/>
+              </svg>
+            </button>
+
+            <!-- 文字 -->
+            <button type="button" class="wb-tool-btn" data-tool="text" data-tip="文字批注 (T) · 再点调字号颜色" aria-label="文字输入" aria-pressed="false">
               <svg viewBox="0 0 20 20" width="17" height="17" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-                <path d="m13.8 3.2 3 3-9.3 9.3-3.9.9.9-3.9 9.3-9.3Z"/>
-                <path d="m11.7 5.3 3 3"/>
-              </svg>
-              <span class="wb-tool-dot" data-dot="pen-1"></span>
-            </button>
-
-            <button type="button" class="wb-tool-btn" data-tool="pen-2" data-tip="荧光笔 · 再点调色与粗细" aria-label="荧光笔" aria-pressed="false">
-              <svg viewBox="0 0 20 20" width="17" height="17" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-                <path d="m12.8 3.4 3.8 3.8-6.6 6.6-4.2.6.6-4.2 6.4-6.8Z"/>
-                <path d="m10.7 5.5 3.8 3.8"/>
-                <path d="M3.2 16.8h12.6" stroke-width="2.1" opacity="0.55"/>
-              </svg>
-              <span class="wb-tool-dot" data-dot="pen-2"></span>
-            </button>
-
-            <button type="button" class="wb-tool-btn" data-tool="eraser" data-tip="橡皮擦 · 再点切整笔/局部" aria-label="橡皮擦" aria-pressed="false">
-              <svg viewBox="0 0 20 20" width="17" height="17" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-                <path d="m7.2 16.2-3.9-3.9a1.8 1.8 0 0 1 0-2.5l6.6-6.6a1.8 1.8 0 0 1 2.5 0l4.3 4.3a1.8 1.8 0 0 1 0 2.5l-6.2 6.2H7.2Z"/>
-                <path d="M11 16.2h5.8"/>
-                <path d="m7.7 5.7 6.5 6.5"/>
+                <path d="M4.5 5.6V4.4h11v1.2"/>
+                <path d="M10 4.4v11.2"/>
+                <path d="M7.6 15.6h4.8"/>
               </svg>
             </button>
 
-            <button type="button" class="wb-tool-btn" data-tool="select" data-tip="选区套索 · 再点切套索/框选" aria-label="选区套索" aria-pressed="false">
-              <svg viewBox="0 0 20 20" width="17" height="17" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-                <path d="M4.5 7.5V5.5a1 1 0 0 1 1-1h2"/>
-                <path d="M12.5 4.5h2a1 1 0 0 1 1 1v2"/>
-                <path d="M15.5 12.5v2a1 1 0 0 1-1 1h-2"/>
-                <path d="M7.5 15.5h-2a1 1 0 0 1-1-1v-2"/>
-                <path d="M9.5 4.5h1M9.5 15.5h1M4.5 9.5v1M15.5 9.5v1"/>
-              </svg>
-            </button>
-
-            <button type="button" class="wb-tool-btn" data-tool="text" data-tip="文字输入 · 再点调字号颜色" aria-label="文字输入" aria-pressed="false">
-              <svg viewBox="0 0 20 20" width="17" height="17" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-                <path d="M4.5 5.5V4.5h11v1"/>
-                <path d="M10 4.5v11"/>
-                <path d="M7.5 15.5h5"/>
-              </svg>
-            </button>
-
-            <button type="button" class="wb-tool-btn" data-tool="pan" data-tip="拖动画布 · 也可右键拖动" aria-label="拖动画布" aria-pressed="false">
-              <svg viewBox="0 0 20 20" width="17" height="17" fill="none" stroke="currentColor" stroke-width="1.55" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-                <path d="M10 10V4.5a1.2 1.2 0 1 1 2.4 0V10"/>
-                <path d="M12.4 9.5V5.6a1.2 1.2 0 1 1 2.4 0v5.9a5.2 5.2 0 0 1-5.2 5.2h-.8a4.6 4.6 0 0 1-4-2.3L3.5 12a1.2 1.2 0 0 1 2-1.2l1.1 1.4V6.3a1.2 1.2 0 1 1 2.4 0V10"/>
+            <!-- 抓手平移 -->
+            <button type="button" class="wb-tool-btn" data-tool="pan" data-tip="拖动画布 (H) · 也可右键拖动" aria-label="拖动画布" aria-pressed="false">
+              <svg viewBox="0 0 20 20" width="17" height="17" fill="none" stroke="currentColor" stroke-width="1.45" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                <path d="M10 10V4.6a1.15 1.15 0 1 1 2.3 0V10"/>
+                <path d="M12.3 9.5V5.7a1.15 1.15 0 1 1 2.3 0v5.7a5.1 5.1 0 0 1-5.1 5.1h-.7a4.5 4.5 0 0 1-3.9-2.2L3.6 12a1.15 1.15 0 0 1 1.9-1.2l1.1 1.4V6.4a1.15 1.15 0 1 1 2.3 0V10"/>
               </svg>
             </button>
 
             <span class="wb-divider" aria-hidden="true"></span>
 
+            <!-- 插图 -->
             <button id="wbInsertImageBtn" type="button" class="wb-tool-btn" data-tip="插入图片 · 也可 Ctrl+V 粘贴" aria-label="插入图片">
-              <svg viewBox="0 0 20 20" width="17" height="17" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-                <rect x="3" y="4" width="14" height="12" rx="2.4"/>
-                <circle cx="7.4" cy="8.2" r="1.2"/>
-                <path d="m17 13-3.8-3.6a1.2 1.2 0 0 0-1.7 0L6.5 14.5"/>
+              <svg viewBox="0 0 20 20" width="17" height="17" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                <rect x="3.2" y="4.2" width="13.6" height="11.6" rx="2.4"/>
+                <circle cx="7.5" cy="8.2" r="1.15"/>
+                <path d="m16.6 12.8-3.6-3.4a1.15 1.15 0 0 0-1.6 0l-4.7 4.7"/>
               </svg>
             </button>
             <input id="wbInsertImageInput" type="file" accept="image/png,image/jpeg,image/webp,image/svg+xml" hidden>
           </div>
 
-          <!-- 紧贴工具图标正下方的精致轻浮设置卡（无全屏遮罩） -->
+          <!-- 紧贴工具图标正下方的轻浮属性浮卡（带指向小三角，无全屏遮罩） -->
           <div id="wbToolPopover" class="wb-tool-popover" role="dialog" aria-label="工具属性设置" hidden>
+            <span id="wbPopoverArrow" class="wb-popover-arrow" aria-hidden="true"></span>
+
             <!-- 画笔属性 -->
             <div id="wbPopPen" class="wb-pop-pane" hidden>
               <div class="wb-pop-section">
@@ -152,8 +163,12 @@
                   <span class="wb-pop-label">粗细</span>
                   <span id="wbPopSizeValue" class="wb-pop-value">3.5px</span>
                 </div>
+                <div class="wb-stroke-preview-box" aria-hidden="true">
+                  <svg viewBox="0 0 220 26" width="100%" height="26" preserveAspectRatio="none">
+                    <path id="wbPopStrokePath" d="M12 16 C 58 6, 98 22, 148 12 S 188 10, 208 14" fill="none" stroke="#1c242b" stroke-width="3.5" stroke-linecap="round"/>
+                  </svg>
+                </div>
                 <div class="wb-size-control">
-                  <span class="wb-size-preview-wrap"><span id="wbPopSizeDot" class="wb-size-preview-dot"></span></span>
                   <input id="wbPopSizeSlider" type="range" min="1" max="36" step="0.5" value="3.5" aria-label="画笔粗细">
                   <div class="wb-size-presets">
                     <button type="button" data-size-preset="small" data-tip="细笔迹">细</button>
@@ -167,19 +182,19 @@
                 <div class="wb-pop-label">笔形</div>
                 <div id="wbPopShapes" class="wb-shape-grid" role="group" aria-label="画笔笔形">
                   <button type="button" data-shape="freehand" class="is-active" data-tip="自由书写" aria-label="自由书写">
-                    <svg viewBox="0 0 18 18" width="15" height="15" fill="none" stroke="currentColor" stroke-width="1.65" stroke-linecap="round"><path d="M2.5 12.5c2.2-5 4.2-5 6 0s3.8 5 6.8-6.5"/></svg>
+                    <svg viewBox="0 0 18 18" width="15" height="15" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"><path d="M2.5 12.5c2.2-5 4.2-5 6 0s3.8 5 6.8-6.5"/></svg>
                   </button>
                   <button type="button" data-shape="line" data-tip="直线" aria-label="直线">
-                    <svg viewBox="0 0 18 18" width="15" height="15" fill="none" stroke="currentColor" stroke-width="1.65" stroke-linecap="round"><path d="M3.5 14.5 14.5 3.5"/></svg>
+                    <svg viewBox="0 0 18 18" width="15" height="15" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"><path d="M3.5 14.5 14.5 3.5"/></svg>
                   </button>
                   <button type="button" data-shape="arrow" data-tip="箭头" aria-label="箭头">
-                    <svg viewBox="0 0 18 18" width="15" height="15" fill="none" stroke="currentColor" stroke-width="1.65" stroke-linecap="round" stroke-linejoin="round"><path d="M3.5 14.5 14.5 3.5"/><path d="M8.5 3.5h6v6"/></svg>
+                    <svg viewBox="0 0 18 18" width="15" height="15" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><path d="M3.5 14.5 14.5 3.5"/><path d="M8.5 3.5h6v6"/></svg>
                   </button>
                   <button type="button" data-shape="rect" data-tip="矩形" aria-label="矩形">
-                    <svg viewBox="0 0 18 18" width="15" height="15" fill="none" stroke="currentColor" stroke-width="1.65" stroke-linejoin="round"><rect x="3" y="4.5" width="12" height="9" rx="1.2"/></svg>
+                    <svg viewBox="0 0 18 18" width="15" height="15" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linejoin="round"><rect x="3" y="4.5" width="12" height="9" rx="1.2"/></svg>
                   </button>
                   <button type="button" data-shape="circle" data-tip="圆形" aria-label="圆形">
-                    <svg viewBox="0 0 18 18" width="15" height="15" fill="none" stroke="currentColor" stroke-width="1.65"><circle cx="9" cy="9" r="5.5"/></svg>
+                    <svg viewBox="0 0 18 18" width="15" height="15" fill="none" stroke="currentColor" stroke-width="1.6"><circle cx="9" cy="9" r="5.5"/></svg>
                   </button>
                 </div>
               </div>
@@ -245,7 +260,7 @@
             </div>
           </div>
 
-          <!-- 左上角可收起题面浮卡 -->
+          <!-- 左上角口袋参考题面浮卡（画布拖远后可随时展开重看或再贴一份） -->
           <div id="wbQuestionBar" class="wb-question-popover" hidden>
             <div class="wb-question-bar-head">
               <div class="wb-question-meta">
@@ -254,8 +269,10 @@
                 <span id="wbQuestionSource" class="wb-question-source"></span>
               </div>
               <div class="wb-popover-actions">
-                <button id="wbStampQuestionBtn" type="button" class="wb-btn is-xs" title="将题面贴入画布，便于直接圈画批注">贴入画布</button>
-                <button id="wbCollapseQuestionBtn" type="button" class="wb-icon-btn is-xs" aria-label="收起题面" data-tip="收起题面">✕</button>
+                <button id="wbStampQuestionBtn" type="button" class="wb-btn is-xs" title="将带公式与配图的题卡贴入当前视野顶部">再贴一份</button>
+                <button id="wbCollapseQuestionBtn" type="button" class="wb-icon-btn is-xs" aria-label="收起题面" data-tip="收起题面">
+                  <svg viewBox="0 0 16 16" width="13" height="13" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round"><path d="m4 4 8 8M12 4l-8 8"/></svg>
+                </button>
               </div>
             </div>
             <div id="wbQuestionBody" class="wb-question-body">
@@ -271,9 +288,9 @@
             <div class="wb-dropdown-wrap">
               <button id="wbExportMenuBtn" type="button" class="wb-icon-btn" aria-expanded="false" aria-haspopup="menu" data-tip="页面、底纹与导出" aria-label="更多选项">
                 <svg viewBox="0 0 20 20" width="16" height="16" fill="currentColor" aria-hidden="true">
-                  <circle cx="4.5" cy="10" r="1.4"/>
-                  <circle cx="10" cy="10" r="1.4"/>
-                  <circle cx="15.5" cy="10" r="1.4"/>
+                  <circle cx="4.5" cy="10" r="1.35"/>
+                  <circle cx="10" cy="10" r="1.35"/>
+                  <circle cx="15.5" cy="10" r="1.35"/>
                 </svg>
               </button>
               <div id="wbExportMenu" class="wb-dropdown-menu" role="menu" hidden>
@@ -322,7 +339,7 @@
       <!-- 宽度拖拽分隔条 -->
       <div id="wbResizer" class="wb-resizer" role="separator" aria-orientation="vertical" aria-label="拖动调整伴学宽度"></div>
 
-      <!-- 右侧：极简克制型伴学 Agent -->
+      <!-- 右侧：静谧书房伴学 Agent -->
       <aside id="wbCompanionPanel" class="wb-companion" aria-label="右侧伴学助手">
         <div class="wb-companion-head">
           <div class="wb-companion-title">
@@ -335,7 +352,7 @@
               <button type="button" data-mode="restrained" data-tip="由大模型自主判断何时静默、点头、落锚点与回看">自主</button>
             </div>
             <button id="wbSnoozeBtn" type="button" class="wb-icon-btn is-xs" data-tip="免打扰 5 分钟" aria-label="免打扰 5 分钟">
-              <svg viewBox="0 0 16 16" width="14" height="14" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+              <svg viewBox="0 0 16 16" width="14" height="14" fill="none" stroke="currentColor" stroke-width="1.45" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
                 <path d="M9.5 13a1.6 1.6 0 0 1-3 0"/>
                 <path d="M12.5 10.5H3.5c.9-.8 1.3-2 1.3-3.5a3.2 3.2 0 0 1 6.4 0c0 1.5.4 2.7 1.3 3.5Z"/>
                 <path class="wb-bell-slash" d="M2.5 2.5 13.5 13.5"/>
@@ -349,12 +366,12 @@
           </div>
         </div>
 
-        <div class="wb-rhythm-bar">
+        <div class="wb-rhythm-card">
           <div class="wb-rhythm-row">
             <span id="wbRhythmPhase" class="wb-rhythm-phase" data-tip="伴学节律与自主回看状态">审题中</span>
             <span class="wb-rhythm-metrics">
               <span id="wbStrokeMetric">0 笔</span>
-              <span>·</span>
+              <span class="wb-dot-sep">·</span>
               <span id="wbTimerMetric">00:00</span>
             </span>
           </div>
@@ -364,25 +381,47 @@
           </div>
         </div>
 
-        <div id="wbApiNotice" class="wb-api-notice" hidden>
-          <span id="wbApiNoticeText">未配推理引擎</span>
-          <a href="/settings#apiIntakeTitle">去设置 →</a>
-        </div>
-
         <div id="wbCompanionFeed" class="wb-companion-feed" aria-live="polite">
-          <div id="wbCalmEmpty" class="wb-calm-empty">写题时保持安静</div>
+          <div id="wbCalmEmpty" class="wb-calm-card">
+            <div class="wb-calm-glyph" aria-hidden="true">
+              <svg viewBox="0 0 24 24" width="22" height="22" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round">
+                <path d="M12 20h9"/>
+                <path d="M16.5 3.5a2.12 2.12 0 1 1 3 3L7 19l-4 1 1-4Z"/>
+              </svg>
+            </div>
+            <div class="wb-calm-title">专心演算，伴学在侧</div>
+            <div id="wbCalmSub" class="wb-calm-sub">需要时点「看一眼进度」或直接提问</div>
+          </div>
         </div>
 
         <div class="wb-companion-foot">
-          <div class="wb-ladder-grid" role="group" aria-label="伴学快捷操作">
-            <button id="wbManualCheckBtn" type="button" class="wb-ladder-btn is-accent" data-tip="看一眼当前白板进度" data-tip-pos="top">看进度</button>
-            <button type="button" class="wb-ladder-btn" data-hint-level="1" data-tip="只给切入方向，不剧透" data-tip-pos="top">方向</button>
-            <button type="button" class="wb-ladder-btn" data-hint-level="2" data-tip="点出关键一步或辅助线" data-tip-pos="top">关键步</button>
-            <button type="button" class="wb-ladder-btn" data-hint-level="3" data-tip="核对当前手写是否有误" data-tip-pos="top">验算</button>
-            <button id="wbRevealSolutionBtn" type="button" class="wb-ladder-btn" data-tip="核对参考解析" data-tip-pos="top">解析</button>
+          <div id="wbApiNotice" class="wb-api-notice" hidden>
+            <span class="wb-api-notice-left">
+              <span class="wb-api-dot" aria-hidden="true"></span>
+              <span id="wbApiNoticeText">推理引擎待配置</span>
+            </span>
+            <a href="/settings#apiIntakeTitle">去设置 →</a>
           </div>
+
+          <div class="wb-primary-actions">
+            <button id="wbManualCheckBtn" type="button" class="wb-action-primary" data-tip="看一眼当前白板进度" data-tip-pos="top">
+              <svg viewBox="0 0 16 16" width="13.5" height="13.5" fill="none" stroke="currentColor" stroke-width="1.55" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                <path d="M1.5 8s2.5-4.5 6.5-4.5S14.5 8 14.5 8s-2.5 4.5-6.5 4.5S1.5 8 1.5 8Z"/>
+                <circle cx="8" cy="8" r="2"/>
+              </svg>
+              <span>看一眼进度</span>
+            </button>
+            <button id="wbRevealSolutionBtn" type="button" class="wb-action-secondary" data-tip="核对参考答案与解析" data-tip-pos="top">参考解析</button>
+          </div>
+
+          <div class="wb-socratic-row" role="group" aria-label="分阶伴学点拨">
+            <button type="button" class="wb-ladder-btn" data-hint-level="1" data-tip="只给切入方向，不剧透" data-tip-pos="top">给方向</button>
+            <button type="button" class="wb-ladder-btn" data-hint-level="2" data-tip="点出关键一步或辅助线" data-tip-pos="top">关键步</button>
+            <button type="button" class="wb-ladder-btn" data-hint-level="3" data-tip="核对当前手写是否有误" data-tip-pos="top">查验算</button>
+          </div>
+
           <div class="wb-composer">
-            <textarea id="wbAskInput" rows="1" placeholder="问伴学…"></textarea>
+            <textarea id="wbAskInput" rows="1" placeholder="向伴学提问…"></textarea>
             <button id="wbAskSendBtn" type="button" class="wb-send-btn" data-tip="发送（附带当前画布）" data-tip-pos="top" aria-label="发送">
               <svg viewBox="0 0 16 16" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
                 <path d="M8 12.5V3.5"/>

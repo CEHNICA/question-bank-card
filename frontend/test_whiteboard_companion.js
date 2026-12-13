@@ -88,10 +88,13 @@ describe("内置白板右侧克制型伴学 Agent 节律引擎", () => {
     assert.ok(eagle.includes('href="/whiteboard"'), "主菜单应含内置白板入口");
 
     const wbHtml = fs.readFileSync(path.join(__dirname, "whiteboard", "index.html"), "utf8");
+    const wbJs = fs.readFileSync(path.join(__dirname, "whiteboard", "whiteboard.js"), "utf8");
     assert.ok(wbHtml.includes("/vendor/js-draw/js-draw.bundle.js"), "白板页必须加载本地离线 js-draw");
     assert.ok(wbHtml.includes('id="wbCompanionPanel"'), "白板页必须包含右侧伴学面板");
     assert.ok(wbHtml.includes('id="wbPinLayer"'), "白板页应包含空间微锚点层");
     assert.ok(wbHtml.includes('id="wbTooltip"'), "白板页应包含全局防裁切 Tooltip 容器");
+    assert.ok(wbJs.includes("placeQuestionCardOnCanvas"), "打开题目白板应支持直接将题卡放入画布");
+    assert.ok(wbJs.includes("renderQuestionCardImage"), "题卡嵌入应使用 KaTeX 与配图高保真栅格化");
     assert.ok(fs.existsSync(path.join(__dirname, "vendor/js-draw/js-draw.bundle.js")));
     assert.ok(fs.existsSync(path.join(__dirname, "vendor/js-draw/LICENSE")));
   });

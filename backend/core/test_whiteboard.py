@@ -546,3 +546,44 @@ class WhiteboardTests(TestCase):
             self.assertEqual(res3["action"], "celebrate_wrap")
             self.assertTrue(res3["should_speak"])
             self.assertEqual(res3["progress_percent"], 100)
+
+    def test_mark_question_placed_and_filter_answer_figures(self) -> None:
+        self.pub.content = {
+            **self.pub.content,
+            "figures": [
+                {"file": "figure-1.png", "layout": "block", "position": "stem"},
+                {"file": "figure-2.png", "layout": "block", "position": "answer"},
+            ],
+        }
+        self.pub.save(update_fields=["content"])
+        folder = Path(self._tmp.name) / "library" / str(self.pub.pk)
+        folder.mkdir(parents=True, exist_ok=True)
+        for fname in ("figure-1.png", "figure-2.png"):
+            Image.new("RGB", (80, 60), (255, 255, 255)).save(folder / fname, format="PNG")
+
+        created = self.client.post(
+            "/api/whiteboards",
+            data=json.dumps({"publication_id": str(self.pub.pk), "paper_style": "blank"}),
+            content_type="application/json",
+            **self.hdr,
+        ).json()
+        board_id = created["board"]["id"]
+        visible_figs = created["board"]["question"]["content"]["figures"]
+        self.assertEqual([f["file"] for f in visible_figs], ["figure-1.png"])
+
+        saved = self.client.put(
+            f"/api/whiteboards/{board_id}",
+            data=json.dumps(
+                {
+                    "svg": '<svg xmlns="http://www.w3.org/2000/svg" width="100" height="100"></svg>',
+                    "stroke_count": 0,
+                    "mark_question_placed": True,
+                }
+            ),
+            content_type="application/json",
+            **self.hdr,
+        )
+        self.assertEqual(saved.status_code, 200)
+        self.assertTrue(saved.json()["board"]["companion_state"]["question_placed"])
+        loaded = self.client.get(f"/api/whiteboards/{board_id}").json()
+        self.assertTrue(loaded["board"]["companion_state"]["question_placed"])
