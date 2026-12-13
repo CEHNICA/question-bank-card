@@ -133,6 +133,24 @@ def export_view(request):
 
 
 @csrf_exempt
+def community_counts_view(request):
+    if request.method != "POST":
+        return HttpResponseNotAllowed(["POST"])
+    rejected = _guard(request)
+    if rejected:
+        return rejected
+    payload = _body(request)
+    if payload is None:
+        return _error("请求格式不正确。")
+    try:
+        response = JsonResponse(library_transfer.community_counts(payload))
+    except TransferError as error:
+        return _error(str(error))
+    response["Cache-Control"] = "no-store"
+    return response
+
+
+@csrf_exempt
 def community_export_view(request):
     """把选定的卷子或目录文件夹打成社区题包；默认不带原卷，不能整库。"""
     if request.method != "POST":
@@ -162,6 +180,7 @@ def community_export_view(request):
             paper_ids=selected if raw_paper_ids is not None else None,
             tag_ids=selected if raw_tag_ids is not None else None,
             include_originals=include_originals,
+            share_fields=payload.get("share_fields"),
         )
     except TransferError as error:
         return _error(str(error))
@@ -625,8 +644,12 @@ def _parse_community_upload_payload(payload: dict) -> tuple[dict | None, JsonRes
     if bool(paper_ids) == bool(publication_ids):
         return None, _error("请指定要上传的试卷/教材，或选定要上传的题目与文件夹。")
 
-    include_originals = bool(payload.get("include_originals", False)) if paper_ids else False
-    include_onenote = bool(payload.get("include_onenote", False))
+    include_originals = bool(paper_ids) and payload.get("include_originals") is True
+    include_onenote = payload.get("include_onenote") is True
+    try:
+        share_fields = library_transfer.community_fields(payload.get("share_fields"), paper_scope=bool(paper_ids))
+    except TransferError as error:
+        return None, _error(str(error))
     rights_confirmed = payload.get("rights_confirmed") is True
     originals_confirmed = payload.get("originals_confirmed") is True
     if not rights_confirmed:
@@ -650,6 +673,7 @@ def _parse_community_upload_payload(payload: dict) -> tuple[dict | None, JsonRes
         "publication_ids": publication_ids,
         "include_originals": include_originals,
         "include_onenote": include_onenote,
+        "share_fields": share_fields,
         "rights_confirmed": rights_confirmed,
         "originals_confirmed": originals_confirmed,
         "title": title,
@@ -704,6 +728,7 @@ def _execute_community_upload(
             publication_ids=params["publication_ids"],
             include_originals=params["include_originals"],
             include_onenote=params["include_onenote"],
+            share_fields=params.get("share_fields"),
             custom_title=params["title"],
             unlimited=unlimited,
             max_pack_bytes=max_pack_bytes,

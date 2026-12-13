@@ -913,3 +913,89 @@
     } else {
       initBasketExportMenu();
     }
+
+// 两个出口共用同一份选择。每次新建对话框，不记住上次的授权。
+async function chooseCommunityFields(api, scope, options = {}) {
+  if (document.getElementById('communityFieldsDialog')) return null;
+  const dialog = document.createElement('dialog');
+  dialog.id = 'communityFieldsDialog';
+  dialog.setAttribute('aria-labelledby', 'communityFieldsTitle');
+  dialog.innerHTML = `
+    <form method="dialog">
+      <h3 id="communityFieldsTitle">这次要一起分享什么？</h3>
+      <p data-scope>正在统计所选题目…</p>
+      <div data-rows></div>
+      <p data-summary aria-live="polite"></p>
+      <footer><button value="cancel" autofocus>取消</button>
+        <button value="share" disabled>${options.exportOnly ? '导出社区题包' : '确认并上传'}</button>
+      </footer>
+    </form>`;
+  document.body.append(dialog);
+  const closed = new Promise(resolve => dialog.addEventListener('close', resolve, {once: true}));
+  const abort = new AbortController();
+  dialog.addEventListener('close', () => abort.abort(), {once: true});
+  dialog.addEventListener('keydown', event => event.stopPropagation());
+  const boxes = {};
+  const selected = () => Object.keys(boxes).filter(key => boxes[key].checked);
+  try {
+    dialog.showModal();
+    const resp = await fetch(api + '/api/backup/community-counts', {
+      method: 'POST', headers: {'Content-Type': 'application/json', 'X-QB-Request': '1'},
+      body: JSON.stringify(scope), signal: abort.signal
+    });
+    const {published, drafts, error} = await resp.json();
+    if (!resp.ok || !published || !drafts) throw new Error(error || '无法统计分享内容，请重试。');
+    if (!dialog.open) return null;
+    dialog.querySelector('[data-scope]').textContent =
+      '已入库 ' + published.total + ' 题，含题面、配图、解析和标签。以下内容可选。';
+    const labels = {links: '参考链接（含视频时间点）', display_name: '自定义名称', note: '个人备注'};
+    const counts = {};
+    function row(key, title) {
+      const label = document.createElement('label');
+      const box = document.createElement('input');
+      box.type = 'checkbox';
+      box.name = key;
+      boxes[key] = box;
+      counts[key] = document.createElement('small');
+      label.append(box, document.createTextNode(title), counts[key]);
+      dialog.querySelector('[data-rows]').append(label);
+    }
+    if (scope.paper_ids && drafts.total) {
+      row('drafts', '未入库题卡（含草稿和识读内容）');
+      counts.drafts.textContent = drafts.total + ' 题';
+    }
+    for (const [key, title] of Object.entries(labels)) row(key, title);
+    if (options.exportOnly) row('originals', '附带原卷（我确认有权分享）');
+    function update() {
+      const extra = boxes.drafts?.checked ? drafts : null;
+      const summary = [];
+      if (extra) summary.push('未入库 ' + extra.total + ' 题');
+      for (const key of Object.keys(labels)) {
+        const n = published[key] + (extra?.[key] || 0);
+        const unit = key === 'links' ? ' 条' : ' 题';
+        counts[key].textContent = n + unit;
+        boxes[key].disabled = !n;
+        if (!n) boxes[key].checked = false;
+        if (boxes[key].checked) summary.push(labels[key].split('（')[0] + ' ' + n + unit);
+      }
+      if (options.oneNote) summary.push('OneNote 笔记');
+      const original = options.originals || boxes.originals?.checked;
+      if (original) summary.push('原卷');
+      dialog.querySelector('[data-summary]').textContent =
+        (summary.length ? '另含 ' + summary.join('、') : '不附带上述可选内容。') +
+        (original ? '。原卷可能包含未入库题目的原文。' : '');
+      dialog.querySelector('[value="share"]').disabled = !(published.total || extra);
+    }
+    dialog.addEventListener('change', update);
+    update();
+    await closed;
+    if (dialog.returnValue !== 'share') return null;
+    return {share_fields: selected().filter(key => key !== 'originals'),
+      include_originals: Boolean(options.originals || boxes.originals?.checked)};
+  } catch (err) {
+    if (abort.signal.aborted) return null;
+    throw err;
+  } finally {
+    dialog.remove();
+  }
+}

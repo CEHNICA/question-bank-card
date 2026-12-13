@@ -900,7 +900,14 @@ class CommunityPackTests(TransferFixture):
         pub.save(update_fields=["content"])
         figures = self.data / str(self.paper.pk) / "figures"
         figures.mkdir(parents=True, exist_ok=True)
-        (figures / "f1.png").write_bytes(b"fig")
+        from core.library import figure_cache_digest
+
+        q = self.questions[0]
+        q.figures = [{"page_idx": 0, "bbox": [1, 2, 3, 4]}]
+        q.save(update_fields=["figures"])
+        self.figure_name = f"q{q.pk}_{figure_cache_digest(q.figures[0], 12)}.png"
+        (figures / self.figure_name).write_bytes(b"fig")
+        (figures / "unselected.png").write_bytes(b"other")
         (self.data / str(self.paper.pk) / "source.docx").write_bytes(b"docx")
         (self.data / "library" / str(pub.pk)).mkdir(parents=True, exist_ok=True)
         (self.data / "library" / str(pub.pk) / "crop.png").write_bytes(b"\x89PNG crop")
@@ -925,7 +932,8 @@ class CommunityPackTests(TransferFixture):
         prefix = library_transfer.ORIGINALS
         self.assertNotIn(f"{prefix}/{self.paper.pk}/source.pdf", names)
         self.assertNotIn(f"{prefix}/{self.paper.pk}/source.docx", names)
-        self.assertIn(f"{prefix}/{self.paper.pk}/figures/f1.png", names)
+        self.assertIn(f"{prefix}/{self.paper.pk}/figures/{self.figure_name}", names)
+        self.assertNotIn(f"{prefix}/{self.paper.pk}/figures/unselected.png", names)
         self.assertIn(f"{prefix}/library/{pub.pk}/crop.png", names)
         self.assertEqual(manifest["papers"][0]["files"], {})
         self.assertEqual(manifest["community"], {"format": 1, "include_originals": False})
@@ -993,7 +1001,59 @@ class CommunityPackTests(TransferFixture):
         self.assertEqual(merged["report"]["新增卷子"], 1)
         self.assertEqual(PublishedQuestion.objects.count(), 1)
         paper = Paper.objects.get()
-        self.assertTrue((self.data / str(paper.pk) / "figures" / "f1.png").is_file())
+        self.assertTrue((self.data / str(paper.pk) / "figures" / self.figure_name).is_file())
+
+    def test_community_field_choices_and_personal_backup(self):
+        pub = self._community_publish()
+        links = [{"url": "https://example.invalid/video", "t": 270, "t_end": 300}]
+        for obj in (pub, *self.questions[:2]):
+            obj.note = "PRIVATE_923"
+            obj.display_name = "NAME_923"
+            obj.links = links
+            obj.save(update_fields=["note", "display_name", "links"])
+        paper = {"paper_ids": [str(self.paper.pk)]}
+        single = {"publication_ids": [str(pub.pk)]}
+        folder = {"tag_ids": [str(LibraryTag.objects.get().pk)]}
+        for scope in (single, folder, paper):
+            response = Client().post(
+                "/api/backup/community-counts",
+                data=json.dumps(scope),
+                content_type="application/json",
+                HTTP_X_QB_REQUEST="1",
+            )
+            self.assertEqual(response.status_code, 200)
+            self.assertEqual(response.json()["published"], {"total": 1, "links": 1, "note": 1, "display_name": 1})
+            self.assertEqual(response.json()["drafts"]["total"], 2 if scope == paper else 0)
+            self.assertNotIn(b"PRIVATE_923", response.content)
+            for fields in ([], ["links"], ["note"], ["display_name"], ["links", "display_name", "note"]):
+                info = library_transfer.export_community_pack(self.work, **scope, share_fields=fields)
+                snap = self._inspect_snapshot(Path(info["file"]))
+                try:
+                    for table in ("core_question", "core_publishedquestion"):
+                        rows = snap.execute(f"SELECT links, display_name, note FROM {table}").fetchall()
+                        self.assertEqual(len(rows), 1)
+                        raw, name, note = rows[0]
+                        self.assertEqual(json.loads(raw), links if "links" in fields else [])
+                        self.assertEqual(name, "NAME_923" if "display_name" in fields else "")
+                        self.assertEqual(note, "PRIVATE_923" if "note" in fields else "")
+                finally:
+                    snap.close()
+        for invalid in (["drafts"], "true", ["unknown"], [{}]):
+            with self.assertRaises(library_transfer.TransferError):
+                library_transfer.export_community_pack(self.work, **single, share_fields=invalid)
+        for path, expected in (
+            (Path(self._export(share_fields=["drafts"])["file"]), ""),
+            (Path(self._export(share_fields=["drafts", "note"])["file"]), "PRIVATE_923"),
+            (self.export(), "PRIVATE_923"),
+        ):
+            snap = self._inspect_snapshot(path)
+            try:
+                self.assertEqual(snap.execute("SELECT COUNT(*) FROM core_question").fetchone()[0], 3)
+                self.assertEqual(snap.execute("SELECT note FROM core_question WHERE number=2").fetchone()[0], expected)
+            finally:
+                snap.close()
+        pub.refresh_from_db()
+        self.assertEqual(pub.note, "PRIVATE_923")
 
     def test_whole_library_is_refused(self):
         with self.assertRaises(library_transfer.TransferError):
