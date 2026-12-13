@@ -1340,6 +1340,86 @@
 
   // ------------------------- 布局与事件绑定 -------------------------
 
+  function setupGlobalTooltip() {
+    const tipEl = els.tooltip;
+    if (!tipEl) return;
+    let activeTarget = null;
+
+    const hide = () => {
+      activeTarget = null;
+      tipEl.classList.remove('is-visible');
+      tipEl.setAttribute('aria-hidden', 'true');
+    };
+
+    const show = (target) => {
+      const text = target && target.getAttribute('data-tip');
+      if (!text) {
+        hide();
+        return;
+      }
+      if (state.openPopoverTool && els.toolDock && els.toolDock.contains(target)) {
+        hide();
+        return;
+      }
+      if (els.exportMenu && !els.exportMenu.hidden && els.exportMenuBtn && els.exportMenuBtn.contains(target)) {
+        hide();
+        return;
+      }
+      activeTarget = target;
+      tipEl.textContent = text;
+      const preferTop = target.getAttribute('data-tip-pos') === 'top';
+      tipEl.classList.toggle('is-above', preferTop);
+      tipEl.style.left = '-9999px';
+      tipEl.style.top = '-9999px';
+      tipEl.classList.add('is-visible');
+      tipEl.setAttribute('aria-hidden', 'false');
+
+      const rect = target.getBoundingClientRect();
+      const tipRect = tipEl.getBoundingClientRect();
+      const gap = 8;
+      const pad = 8;
+
+      let left = rect.left + (rect.width - tipRect.width) / 2;
+      left = Math.max(pad, Math.min(window.innerWidth - tipRect.width - pad, left));
+
+      let useTop = preferTop;
+      let top = useTop ? rect.top - tipRect.height - gap : rect.bottom + gap;
+      if (!useTop && top + tipRect.height > window.innerHeight - pad) {
+        useTop = true;
+        top = rect.top - tipRect.height - gap;
+      } else if (useTop && top < pad) {
+        useTop = false;
+        top = rect.bottom + gap;
+      }
+      top = Math.max(pad, Math.min(window.innerHeight - tipRect.height - pad, top));
+
+      tipEl.classList.toggle('is-above', useTop);
+      tipEl.style.left = `${Math.round(left)}px`;
+      tipEl.style.top = `${Math.round(top)}px`;
+    };
+
+    document.addEventListener('pointerover', (evt) => {
+      const target = evt.target && evt.target.closest ? evt.target.closest('[data-tip]') : null;
+      if (!target) return;
+      if (target !== activeTarget) show(target);
+    });
+    document.addEventListener('pointerout', (evt) => {
+      if (!activeTarget) return;
+      const related = evt.relatedTarget && evt.relatedTarget.closest ? evt.relatedTarget.closest('[data-tip]') : null;
+      if (related === activeTarget) return;
+      if (related) show(related);
+      else hide();
+    });
+    document.addEventListener('focusin', (evt) => {
+      const target = evt.target && evt.target.closest ? evt.target.closest('[data-tip]') : null;
+      if (target) show(target);
+    });
+    document.addEventListener('focusout', () => hide());
+    document.addEventListener('pointerdown', () => hide(), true);
+    document.addEventListener('scroll', () => hide(), true);
+    window.addEventListener('blur', () => hide());
+  }
+
   function setupResizer() {
     const savedWidth = Number(readPref(STORAGE_KEYS.companionWidth, '252'));
     if (Number.isFinite(savedWidth) && savedWidth >= 220 && savedWidth <= 440) {
@@ -1805,6 +1885,7 @@
     els.revealSolutionBtn = $('wbRevealSolutionBtn');
     els.askInput = $('wbAskInput');
     els.askSendBtn = $('wbAskSendBtn');
+    els.tooltip = $('wbTooltip');
     els.toast = $('wbToast');
 
     state.monitor = window.WhiteboardCompanion.createCompanionMonitor();
@@ -1813,6 +1894,7 @@
     setCompanionMode(readPref(STORAGE_KEYS.companionMode, 'manual'));
     toggleCompanionPanel(readPref(STORAGE_KEYS.companionOpen, '1') !== '0', { persist: false });
 
+    setupGlobalTooltip();
     setupResizer();
     bindEvents();
     startCompanionTicker();

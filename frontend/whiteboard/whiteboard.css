@@ -134,77 +134,37 @@ body {
   height: 100%;
 }
 
-/* =========================== 优雅悬浮提示（Tooltip） =========================== */
+/* =========================== 全局视口防裁切悬浮提示（Tooltip） =========================== */
 
-[data-tip] {
-  position: relative;
-}
-
-[data-tip]::after {
-  content: attr(data-tip);
-  position: absolute;
-  left: 50%;
-  top: calc(100% + 9px);
-  transform: translateX(-50%) translateY(-3px);
+.wb-tooltip {
+  position: fixed;
+  top: 0;
+  left: 0;
+  max-width: 240px;
   padding: 5px 9px;
   border-radius: 7px;
-  background: rgba(15, 23, 42, 0.92);
+  background: rgba(15, 23, 42, 0.94);
   color: #f8fafc;
   font-size: 11px;
   font-weight: 500;
-  line-height: 1.25;
+  line-height: 1.3;
   letter-spacing: 0.01em;
   white-space: nowrap;
   pointer-events: none;
   opacity: 0;
-  box-shadow: 0 8px 20px -8px rgba(15, 23, 42, 0.4);
-  transition: opacity 0.13s var(--wb-ease), transform 0.13s var(--wb-ease);
-  z-index: 80;
+  transform: translateY(-2px);
+  box-shadow: 0 10px 24px -10px rgba(15, 23, 42, 0.45);
+  transition: opacity 0.12s var(--wb-ease), transform 0.12s var(--wb-ease);
+  z-index: 999;
 }
 
-[data-tip][data-tip-pos="top"]::after {
-  top: auto;
-  bottom: calc(100% + 8px);
-  transform: translateX(-50%) translateY(3px);
+.wb-tooltip.is-above {
+  transform: translateY(2px);
 }
 
-[data-tip]:hover::after,
-[data-tip]:focus-visible::after {
+.wb-tooltip.is-visible {
   opacity: 1;
-  transform: translateX(-50%) translateY(0);
-}
-
-/* 右侧靠边按钮防止 tooltip 裁切出屏 */
-.wb-float-right [data-tip]::after,
-.wb-companion-head-actions [data-tip]::after,
-.wb-companion-foot [data-tip]:last-child::after {
-  left: auto;
-  right: 0;
-  transform: translateY(-3px);
-}
-.wb-float-right [data-tip]:hover::after,
-.wb-companion-head-actions [data-tip]:hover::after {
   transform: translateY(0);
-}
-.wb-companion-foot [data-tip][data-tip-pos="top"]:last-child::after {
-  transform: translateY(3px);
-}
-.wb-companion-foot [data-tip][data-tip-pos="top"]:last-child:hover::after {
-  transform: translateY(0);
-}
-
-.wb-float-left [data-tip]:first-child::after {
-  left: 0;
-  transform: translateY(-3px);
-}
-.wb-float-left [data-tip]:first-child:hover::after {
-  transform: translateY(0);
-}
-
-/* 弹层展开时隐藏对应区域的悬浮提示，避免遮挡 */
-.wb-canvas-stage.has-popover .wb-tool-dock [data-tip]::after,
-.wb-dropdown-wrap.is-open [data-tip]::after {
-  opacity: 0 !important;
 }
 
 /* =========================== 顶部三枚轻浮胶囊 =========================== */
