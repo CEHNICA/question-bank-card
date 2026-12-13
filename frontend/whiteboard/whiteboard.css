@@ -1,14 +1,14 @@
 /* ==========================================================================
- * 题有据 · 内置白板（纸面优先 · 极简悬浮胶囊 · 静谧右侧伴学）
+ * 题有据 · 内置白板（澄明书桌 · 定制极简工具台 · 优雅悬浮面板）
  * ========================================================================== */
 
 :root {
   --wb-paper: #fcfdfd;
   --wb-surface: #ffffff;
-  --wb-glass: rgba(255, 255, 255, 0.92);
+  --wb-glass: rgba(255, 255, 255, 0.94);
   --wb-surface-soft: #f4f7f6;
   --wb-border: rgba(15, 23, 42, 0.08);
-  --wb-border-strong: rgba(15, 23, 42, 0.16);
+  --wb-border-strong: rgba(15, 23, 42, 0.15);
   --wb-ink: #111827;
   --wb-ink-2: #334155;
   --wb-muted: #64748b;
@@ -21,7 +21,8 @@
   --wb-gold-line: #f0d7a3;
   --wb-danger: #dc2626;
   --wb-danger-soft: #fef2f2;
-  --wb-shadow: 0 6px 20px -10px rgba(15, 23, 42, 0.18), 0 1px 3px rgba(15, 23, 42, 0.05);
+  --wb-shadow: 0 8px 24px -12px rgba(15, 23, 42, 0.18), 0 1px 3px rgba(15, 23, 42, 0.05);
+  --wb-shadow-pop: 0 18px 42px -14px rgba(15, 23, 42, 0.22), 0 2px 8px -2px rgba(15, 23, 42, 0.06);
   --wb-font: "Noto Sans SC", "Microsoft YaHei UI", "Microsoft YaHei", "PingFang SC", "Segoe UI", system-ui, sans-serif;
   --wb-ease: cubic-bezier(0.22, 1, 0.36, 1);
 }
@@ -110,7 +111,6 @@ body {
   position: relative;
 }
 
-/* 将 js-draw 工具栏变成顶部居中紧凑悬浮胶囊，释放整屏纸面 */
 .wb-canvas-host .imageEditorContainer {
   width: 100%;
   height: 100%;
@@ -134,71 +134,96 @@ body {
   height: 100%;
 }
 
-.wb-canvas-host .toolbar-root {
+/* =========================== 优雅悬浮提示（Tooltip） =========================== */
+
+[data-tip] {
+  position: relative;
+}
+
+[data-tip]::after {
+  content: attr(data-tip);
   position: absolute;
-  top: 10px;
-  left: 0;
+  left: 50%;
+  top: calc(100% + 9px);
+  transform: translateX(-50%) translateY(-3px);
+  padding: 5px 9px;
+  border-radius: 7px;
+  background: rgba(15, 23, 42, 0.92);
+  color: #f8fafc;
+  font-size: 11px;
+  font-weight: 500;
+  line-height: 1.25;
+  letter-spacing: 0.01em;
+  white-space: nowrap;
+  pointer-events: none;
+  opacity: 0;
+  box-shadow: 0 8px 20px -8px rgba(15, 23, 42, 0.4);
+  transition: opacity 0.13s var(--wb-ease), transform 0.13s var(--wb-ease);
+  z-index: 80;
+}
+
+[data-tip][data-tip-pos="top"]::after {
+  top: auto;
+  bottom: calc(100% + 8px);
+  transform: translateX(-50%) translateY(3px);
+}
+
+[data-tip]:hover::after,
+[data-tip]:focus-visible::after {
+  opacity: 1;
+  transform: translateX(-50%) translateY(0);
+}
+
+/* 右侧靠边按钮防止 tooltip 裁切出屏 */
+.wb-float-right [data-tip]::after,
+.wb-companion-head-actions [data-tip]::after,
+.wb-companion-foot [data-tip]:last-child::after {
+  left: auto;
   right: 0;
-  margin: 0 auto;
-  width: fit-content;
-  max-width: calc(100% - 256px);
-  --toolbar-button-height: 36px;
-  padding: 3px 8px;
-  gap: 2px;
-  flex-wrap: nowrap;
-  border-radius: 12px;
-  background: var(--wb-glass);
-  backdrop-filter: blur(10px);
-  -webkit-backdrop-filter: blur(10px);
-  border: 1px solid var(--wb-border);
-  box-shadow: var(--wb-shadow);
-  z-index: 18;
+  transform: translateY(-3px);
+}
+.wb-float-right [data-tip]:hover::after,
+.wb-companion-head-actions [data-tip]:hover::after {
+  transform: translateY(0);
+}
+.wb-companion-foot [data-tip][data-tip-pos="top"]:last-child::after {
+  transform: translateY(3px);
+}
+.wb-companion-foot [data-tip][data-tip-pos="top"]:last-child:hover::after {
+  transform: translateY(0);
 }
 
-.wb-canvas-host .toolbar-root > .toolbar-spacer {
-  display: none;
+.wb-float-left [data-tip]:first-child::after {
+  left: 0;
+  transform: translateY(-3px);
+}
+.wb-float-left [data-tip]:first-child:hover::after {
+  transform: translateY(0);
 }
 
-.wb-canvas-host .toolbar-root > .toolbar-toolContainer > .toolbar-button,
-.wb-canvas-host .toolbar-root > button {
-  min-width: 34px;
-  height: 36px;
-  padding: 3px 4px;
-  border-radius: 8px;
+/* 弹层展开时隐藏对应区域的悬浮提示，避免遮挡 */
+.wb-canvas-stage.has-popover .wb-tool-dock [data-tip]::after,
+.wb-dropdown-wrap.is-open [data-tip]::after {
+  opacity: 0 !important;
 }
 
-.wb-canvas-host .toolbar-root .toolbar-button > label {
-  display: none;
-}
-
-.wb-canvas-host .toolbar-root .toolbar-icon {
-  max-width: 22px;
-  max-height: 22px;
-}
-
-.wb-canvas-host .toolbar-dropdown {
-  border-radius: 12px;
-  border: 1px solid var(--wb-border);
-  box-shadow: 0 14px 32px -10px rgba(15, 23, 42, 0.22);
-}
-
-/* =========================== 四角轻浮胶囊 =========================== */
+/* =========================== 顶部三枚轻浮胶囊 =========================== */
 
 .wb-float-pill {
   position: absolute;
-  top: 10px;
-  height: 44px;
+  top: 12px;
+  height: 42px;
   padding: 0 6px;
   display: inline-flex;
   align-items: center;
-  gap: 4px;
-  border-radius: 12px;
+  gap: 3px;
+  border-radius: 13px;
   background: var(--wb-glass);
-  backdrop-filter: blur(10px);
-  -webkit-backdrop-filter: blur(10px);
+  backdrop-filter: blur(14px);
+  -webkit-backdrop-filter: blur(14px);
   border: 1px solid var(--wb-border);
   box-shadow: var(--wb-shadow);
-  z-index: 22;
+  z-index: 24;
   user-select: none;
 }
 
@@ -210,13 +235,338 @@ body {
   right: 12px;
 }
 
+.wb-tool-dock {
+  left: 0;
+  right: 0;
+  margin: 0 auto;
+  width: fit-content;
+  padding: 0 7px;
+  gap: 2px;
+  z-index: 25;
+}
+
 .wb-divider {
   width: 1px;
-  height: 16px;
-  background: var(--wb-border);
-  margin: 0 1px;
+  height: 18px;
+  background: rgba(15, 23, 42, 0.08);
+  margin: 0 3px;
   flex-shrink: 0;
 }
+
+/* 定制绘图工具按钮 */
+.wb-tool-btn {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 32px;
+  height: 32px;
+  padding: 0;
+  border: none;
+  border-radius: 9px;
+  background: transparent;
+  color: var(--wb-ink-2);
+  cursor: pointer;
+  transition: background 0.14s var(--wb-ease), color 0.14s var(--wb-ease), transform 0.12s var(--wb-ease);
+}
+
+.wb-tool-btn:hover:not(:disabled) {
+  background: var(--wb-surface-soft);
+  color: var(--wb-ink);
+}
+
+.wb-tool-btn:active:not(:disabled) {
+  transform: scale(0.95);
+}
+
+.wb-tool-btn:disabled {
+  opacity: 0.32;
+  cursor: not-allowed;
+}
+
+.wb-tool-btn.is-active {
+  background: var(--wb-mint-soft);
+  color: var(--wb-emerald-deep);
+  box-shadow: inset 0 0 0 1px rgba(15, 150, 104, 0.18);
+}
+
+.wb-tool-dot {
+  position: absolute;
+  right: 4px;
+  bottom: 4px;
+  width: 6px;
+  height: 6px;
+  border-radius: 999px;
+  background: #1e293b;
+  box-shadow: 0 0 0 1.5px #ffffff;
+  pointer-events: none;
+}
+
+/* =========================== 紧贴工具正下方的精致属性浮卡 =========================== */
+
+.wb-tool-popover {
+  position: absolute;
+  top: 62px;
+  left: 50%;
+  width: 244px;
+  padding: 12px 14px;
+  border-radius: 14px;
+  border: 1px solid rgba(15, 23, 42, 0.09);
+  background: rgba(255, 255, 255, 0.97);
+  backdrop-filter: blur(18px);
+  -webkit-backdrop-filter: blur(18px);
+  box-shadow: var(--wb-shadow-pop);
+  z-index: 32;
+  user-select: none;
+  animation: wbPopIn 0.15s var(--wb-ease);
+}
+.wb-tool-popover[hidden] {
+  display: none;
+}
+
+@keyframes wbPopIn {
+  from {
+    opacity: 0;
+    transform: translateY(-4px) scale(0.985);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0) scale(1);
+  }
+}
+
+.wb-pop-pane {
+  display: flex;
+  flex-direction: column;
+  gap: 11px;
+}
+.wb-pop-pane[hidden] {
+  display: none;
+}
+
+.wb-pop-section {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.wb-pop-label-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+}
+
+.wb-pop-label {
+  font-size: 11px;
+  font-weight: 600;
+  color: var(--wb-muted);
+  letter-spacing: 0.02em;
+}
+
+.wb-pop-value {
+  font-size: 11px;
+  font-variant-numeric: tabular-nums;
+  color: var(--wb-ink-2);
+  font-weight: 500;
+}
+
+/* 色板圆点行 */
+.wb-swatch-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 4px;
+}
+
+.wb-swatch {
+  width: 22px;
+  height: 22px;
+  padding: 0;
+  border-radius: 999px;
+  border: 1.5px solid rgba(15, 23, 42, 0.12);
+  cursor: pointer;
+  position: relative;
+  transition: transform 0.13s var(--wb-ease), box-shadow 0.13s var(--wb-ease);
+}
+.wb-swatch:hover {
+  transform: scale(1.12);
+}
+.wb-swatch.is-active {
+  box-shadow: 0 0 0 2px #ffffff, 0 0 0 3.8px var(--wb-emerald);
+  border-color: transparent;
+}
+
+.wb-swatch-custom {
+  position: relative;
+  width: 22px;
+  height: 22px;
+  border-radius: 999px;
+  background: conic-gradient(#ef4444, #f59e0b, #10b981, #3b82f6, #8b5cf6, #ef4444);
+  border: 1.5px solid rgba(15, 23, 42, 0.12);
+  cursor: pointer;
+  overflow: hidden;
+  transition: transform 0.13s var(--wb-ease), box-shadow 0.13s var(--wb-ease);
+}
+.wb-swatch-custom:hover {
+  transform: scale(1.12);
+}
+.wb-swatch-custom.is-active {
+  box-shadow: 0 0 0 2px #ffffff, 0 0 0 3.8px var(--wb-emerald);
+}
+.wb-swatch-custom input[type="color"] {
+  position: absolute;
+  inset: -6px;
+  width: 34px;
+  height: 34px;
+  opacity: 0;
+  cursor: pointer;
+}
+
+/* 粗细滑杆与实时笔尖预览 */
+.wb-size-control {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.wb-size-preview-wrap {
+  width: 20px;
+  height: 20px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex-shrink: 0;
+}
+
+.wb-size-preview-dot {
+  width: 6px;
+  height: 6px;
+  border-radius: 999px;
+  background: #1e293b;
+  transition: width 0.1s ease, height 0.1s ease, background 0.1s ease;
+}
+
+.wb-tool-popover input[type="range"] {
+  flex: 1;
+  width: 100%;
+  min-width: 0;
+  height: 4px;
+  margin: 6px 0;
+  appearance: none;
+  -webkit-appearance: none;
+  border-radius: 999px;
+  background: #e2e8f0;
+  outline: none;
+  cursor: pointer;
+}
+.wb-tool-popover input[type="range"]::-webkit-slider-thumb {
+  appearance: none;
+  -webkit-appearance: none;
+  width: 14px;
+  height: 14px;
+  border-radius: 999px;
+  background: #ffffff;
+  border: 2px solid var(--wb-emerald);
+  box-shadow: 0 1px 4px rgba(15, 23, 42, 0.22);
+  transition: transform 0.12s var(--wb-ease);
+}
+.wb-tool-popover input[type="range"]::-webkit-slider-thumb:hover {
+  transform: scale(1.14);
+}
+
+.wb-size-presets {
+  display: inline-flex;
+  gap: 2px;
+  flex-shrink: 0;
+}
+.wb-size-presets button {
+  height: 21px;
+  padding: 0 5px;
+  border: 1px solid transparent;
+  border-radius: 5px;
+  background: var(--wb-surface-soft);
+  color: var(--wb-muted);
+  font-family: inherit;
+  font-size: 10.5px;
+  font-weight: 500;
+  cursor: pointer;
+  transition: background 0.12s ease, color 0.12s ease, border-color 0.12s ease;
+}
+.wb-size-presets button:hover {
+  color: var(--wb-ink);
+  background: #eaf0ee;
+}
+.wb-size-presets button.is-active {
+  background: var(--wb-mint-soft);
+  border-color: var(--wb-mint-line);
+  color: var(--wb-emerald-deep);
+  font-weight: 600;
+}
+
+/* 5 格极简笔形条 */
+.wb-shape-grid {
+  display: grid;
+  grid-template-columns: repeat(5, minmax(0, 1fr));
+  gap: 4px;
+  padding: 3px;
+  border-radius: 9px;
+  background: var(--wb-surface-soft);
+  border: 1px solid var(--wb-border);
+}
+.wb-shape-grid button {
+  height: 28px;
+  padding: 0;
+  border: none;
+  border-radius: 6px;
+  background: transparent;
+  color: var(--wb-muted);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  cursor: pointer;
+  transition: background 0.12s var(--wb-ease), color 0.12s var(--wb-ease), box-shadow 0.12s var(--wb-ease);
+}
+.wb-shape-grid button:hover {
+  color: var(--wb-ink);
+}
+.wb-shape-grid button.is-active {
+  background: var(--wb-surface);
+  color: var(--wb-emerald-deep);
+  box-shadow: 0 1px 3px rgba(15, 23, 42, 0.1);
+}
+
+/* 手感开关行 */
+.wb-toggle-row {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 5px;
+}
+.wb-pill-toggle {
+  height: 26px;
+  padding: 0 4px;
+  border-radius: 7px;
+  border: 1px solid var(--wb-border);
+  background: var(--wb-surface);
+  color: var(--wb-muted);
+  font-family: inherit;
+  font-size: 11px;
+  font-weight: 500;
+  cursor: pointer;
+  white-space: nowrap;
+  transition: background 0.13s var(--wb-ease), border-color 0.13s var(--wb-ease), color 0.13s var(--wb-ease);
+}
+.wb-pill-toggle:hover {
+  border-color: var(--wb-border-strong);
+  color: var(--wb-ink);
+}
+.wb-pill-toggle[aria-pressed="true"] {
+  background: var(--wb-mint-soft);
+  border-color: var(--wb-mint-line);
+  color: var(--wb-emerald-deep);
+  font-weight: 600;
+}
+
+/* =========================== 左右角落按钮 =========================== */
 
 .wb-icon-btn {
   display: inline-flex;
@@ -241,7 +591,7 @@ body {
   color: var(--wb-ink);
 }
 .wb-icon-btn:disabled {
-  opacity: 0.38;
+  opacity: 0.36;
   cursor: not-allowed;
 }
 .wb-icon-btn.is-xs {
@@ -273,10 +623,12 @@ body {
   font-weight: 600;
   cursor: pointer;
   white-space: nowrap;
-  max-width: 150px;
+  max-width: 145px;
+  transition: background 0.14s var(--wb-ease), color 0.14s var(--wb-ease);
+}
+.wb-title-btn > span:first-child {
   overflow: hidden;
   text-overflow: ellipsis;
-  transition: background 0.14s var(--wb-ease), color 0.14s var(--wb-ease);
 }
 .wb-title-btn:hover {
   background: var(--wb-surface-soft);
@@ -287,8 +639,14 @@ body {
 }
 
 .wb-caret {
-  font-size: 10px;
+  display: inline-flex;
+  align-items: center;
   color: var(--wb-muted);
+  transition: transform 0.15s var(--wb-ease);
+}
+.wb-title-btn[aria-expanded="true"] .wb-caret {
+  transform: rotate(180deg);
+  color: var(--wb-emerald-deep);
 }
 .wb-caret[hidden] {
   display: none;
@@ -316,7 +674,7 @@ body {
   border-radius: 999px;
   background: #10b981;
   flex-shrink: 0;
-  transition: background 0.2s ease, transform 0.2s ease;
+  transition: background 0.2s ease;
 }
 .wb-save-dot.is-dirty {
   background: var(--wb-gold);
@@ -410,16 +768,22 @@ body {
   display: inline-flex;
   align-items: center;
   padding: 2px;
-  border-radius: 7px;
+  border-radius: 8px;
   background: var(--wb-surface-soft);
   border: 1px solid var(--wb-border);
   gap: 2px;
 }
+.wb-segmented.is-full {
+  width: 100%;
+  display: grid;
+  grid-auto-flow: column;
+  grid-auto-columns: minmax(0, 1fr);
+}
 .wb-segmented button {
-  height: 22px;
+  height: 23px;
   padding: 0 7px;
   border: none;
-  border-radius: 5px;
+  border-radius: 6px;
   background: transparent;
   color: var(--wb-muted);
   font-family: inherit;
@@ -427,7 +791,7 @@ body {
   font-weight: 500;
   cursor: pointer;
   white-space: nowrap;
-  transition: background 0.12s var(--wb-ease), color 0.12s var(--wb-ease);
+  transition: background 0.12s var(--wb-ease), color 0.12s var(--wb-ease), box-shadow 0.12s var(--wb-ease);
 }
 .wb-segmented button:hover {
   color: var(--wb-ink);
@@ -449,18 +813,21 @@ body {
 }
 .wb-dropdown-menu {
   position: absolute;
-  top: calc(100% + 8px);
+  top: calc(100% + 9px);
   right: 0;
   width: 232px;
   padding: 6px;
-  border-radius: 12px;
+  border-radius: 13px;
   border: 1px solid var(--wb-border);
-  background: var(--wb-surface);
-  box-shadow: 0 16px 36px -12px rgba(15, 23, 42, 0.22);
+  background: rgba(255, 255, 255, 0.97);
+  backdrop-filter: blur(18px);
+  -webkit-backdrop-filter: blur(18px);
+  box-shadow: var(--wb-shadow-pop);
   z-index: 60;
   display: flex;
   flex-direction: column;
   gap: 2px;
+  animation: wbPopIn 0.14s var(--wb-ease);
 }
 .wb-dropdown-menu[hidden] {
   display: none;
@@ -548,20 +915,21 @@ body {
 
 .wb-question-popover {
   position: absolute;
-  top: 58px;
+  top: 62px;
   left: 12px;
   width: min(400px, calc(100% - 24px));
   max-height: min(300px, calc(100% - 80px));
   display: flex;
   flex-direction: column;
-  border-radius: 12px;
+  border-radius: 14px;
   border: 1px solid var(--wb-border);
-  background: rgba(255, 255, 255, 0.95);
-  backdrop-filter: blur(10px);
-  -webkit-backdrop-filter: blur(10px);
-  box-shadow: 0 14px 34px -14px rgba(15, 23, 42, 0.22);
-  z-index: 20;
+  background: rgba(255, 255, 255, 0.96);
+  backdrop-filter: blur(16px);
+  -webkit-backdrop-filter: blur(16px);
+  box-shadow: var(--wb-shadow-pop);
+  z-index: 26;
   overflow: hidden;
+  animation: wbPopIn 0.14s var(--wb-ease);
 }
 .wb-question-popover[hidden],
 .wb-question-popover.is-collapsed {
@@ -573,7 +941,7 @@ body {
   align-items: center;
   justify-content: space-between;
   gap: 8px;
-  padding: 6px 8px 6px 11px;
+  padding: 7px 8px 7px 12px;
   border-bottom: 1px solid var(--wb-border);
   flex-shrink: 0;
   user-select: none;
@@ -1073,6 +1441,9 @@ body {
 }
 
 .wb-send-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
   width: 32px;
   height: 32px;
   padding: 0;
@@ -1080,9 +1451,6 @@ body {
   border-radius: 9px;
   background: var(--wb-emerald);
   color: #ffffff;
-  font-size: 15px;
-  font-weight: 700;
-  line-height: 1;
   cursor: pointer;
   flex-shrink: 0;
   transition: background 0.14s ease;
@@ -1125,10 +1493,13 @@ body {
 }
 
 @media (max-width: 900px) {
-  .wb-canvas-host .toolbar-root {
+  .wb-tool-dock {
     top: auto;
     bottom: 12px;
-    max-width: calc(100% - 24px);
+  }
+  .wb-tool-popover {
+    top: auto;
+    bottom: 62px;
   }
   .wb-companion {
     width: 230px;

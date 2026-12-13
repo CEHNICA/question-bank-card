@@ -19,14 +19,53 @@
     4: 'Lv.4 完整思路',
   };
 
+  const INK_SWATCHES = [
+    { hex: '#1e293b', name: '墨黑' },
+    { hex: '#475569', name: '石墨' },
+    { hex: '#dc2626', name: '朱红' },
+    { hex: '#2563eb', name: '宝蓝' },
+    { hex: '#0f9668', name: '松翠' },
+    { hex: '#d97706', name: '琥珀' },
+    { hex: '#7c3aed', name: '鸢尾' },
+  ];
+
+  const HIGHLIGHT_SWATCHES = [
+    { hex: '#eab308', name: '明黄' },
+    { hex: '#10b981', name: '青绿' },
+    { hex: '#38bdf8', name: '天蓝' },
+    { hex: '#fb7185', name: '珊瑚' },
+    { hex: '#a78bfa', name: '淡紫' },
+    { hex: '#fb923c', name: '暖橙' },
+    { hex: '#94a3b8', name: '浅灰' },
+  ];
+
+  const PEN_DEFAULTS = [
+    { color: '#1e293b', alpha: 1, thickness: 3.5, shape: 'freehand', stabilization: true, autocorrect: false, pressure: true, presets: { small: 2, medium: 3.5, large: 7 }, max: 24 },
+    { color: '#dc2626', alpha: 1, thickness: 3.2, shape: 'freehand', stabilization: true, autocorrect: false, pressure: true, presets: { small: 2, medium: 3.2, large: 6.5 }, max: 24 },
+    { color: '#eab308', alpha: 0.36, thickness: 24, shape: 'freehand', stabilization: true, autocorrect: false, pressure: false, presets: { small: 14, medium: 24, large: 38 }, max: 52 },
+  ];
+
   const state = {
     editor: null,
     inkCleanup: null,
+    tools: {
+      pens: [],
+      eraser: null,
+      select: null,
+      text: null,
+      pan: null,
+    },
+    activeTool: 'pen-0',
+    openPopoverTool: null,
+    penConfigs: PEN_DEFAULTS.map((cfg) => ({ ...cfg })),
+    eraserConfig: { mode: 'full-stroke', thickness: 14 },
+    selectConfig: { mode: 'lasso' },
+    textConfig: { color: '#1e293b', size: 26 },
     questionQueue: [],
     questionIndex: 0,
     board: null,
     siblings: [],
-    paperStyle: 'grid',
+    paperStyle: 'blank',
     palmReject: false,
     dirty: false,
     saving: false,
@@ -128,7 +167,7 @@
 
   function setSaveBadge(text, mode = 'clean') {
     if (!els.saveBadge) return;
-    els.saveBadge.title = text;
+    els.saveBadge.setAttribute('data-tip', text);
     els.saveBadge.setAttribute('aria-label', text);
     els.saveBadge.className = `wb-save-dot${mode === 'dirty' ? ' is-dirty' : mode === 'error' ? ' is-error' : ''}`;
   }
@@ -249,6 +288,230 @@
     };
   }
 
+  function hexToColor4(hex, alpha = 1) {
+    const { Color4 } = window.jsdraw;
+    const base = Color4.fromHex(hex || '#1e293b');
+    if (alpha >= 0.999) return base;
+    return Color4.ofRGBA(base.r, base.g, base.b, alpha);
+  }
+
+  function resolveStrokeFactory(shape, pressure) {
+    const jd = window.jsdraw;
+    if (!jd) return null;
+    if (shape === 'line') return jd.makeLineBuilder;
+    if (shape === 'arrow') return jd.makeArrowBuilder;
+    if (shape === 'rect') return jd.makeOutlinedRectangleBuilder;
+    if (shape === 'circle') return jd.makeOutlinedCircleBuilder;
+    return pressure ? jd.makePressureSensitiveFreehandLineBuilder : jd.makeFreehandLineBuilder;
+  }
+
+  function applyPenConfig(index) {
+    const tool = state.tools.pens[index];
+    const cfg = state.penConfigs[index];
+    if (!tool || !cfg || !window.jsdraw) return;
+    if (typeof tool.setColor === 'function') tool.setColor(hexToColor4(cfg.color, cfg.alpha));
+    if (typeof tool.setThickness === 'function') tool.setThickness(cfg.thickness);
+    if (typeof tool.setPressureSensitivityEnabled === 'function') tool.setPressureSensitivityEnabled(Boolean(cfg.pressure));
+    if (typeof tool.setHasStabilization === 'function') tool.setHasStabilization(Boolean(cfg.stabilization));
+    if (typeof tool.setStrokeAutocorrectEnabled === 'function') tool.setStrokeAutocorrectEnabled(Boolean(cfg.autocorrect));
+    const factory = resolveStrokeFactory(cfg.shape, cfg.pressure);
+    if (factory && typeof tool.setStrokeFactory === 'function') tool.setStrokeFactory(factory);
+    const dot = els.toolDock && els.toolDock.querySelector(`[data-dot="pen-${index}"]`);
+    if (dot) dot.style.backgroundColor = cfg.color;
+  }
+
+  function applyEraserConfig() {
+    const tool = state.tools.eraser;
+    if (!tool) return;
+    if (typeof tool.setThickness === 'function') tool.setThickness(state.eraserConfig.thickness);
+    const modeVal = typeof tool.getModeValue === 'function' ? tool.getModeValue() : null;
+    if (modeVal && typeof modeVal.set === 'function') {
+      modeVal.set(state.eraserConfig.mode);
+    }
+  }
+
+  function applySelectConfig() {
+    const tool = state.tools.select;
+    if (!tool || !tool.modeValue || typeof tool.modeValue.set !== 'function') return;
+    tool.modeValue.set(state.selectConfig.mode);
+  }
+
+  function applyTextConfig() {
+    const tool = state.tools.text;
+    if (!tool || !window.jsdraw) return;
+    if (typeof tool.setColor === 'function') tool.setColor(hexToColor4(state.textConfig.color, 1));
+    if (typeof tool.setFontSize === 'function') tool.setFontSize(state.textConfig.size);
+  }
+
+  function syncUndoRedoButtons() {
+    const hist = state.editor && state.editor.history;
+    if (els.undoBtn) els.undoBtn.disabled = !(hist && hist.undoStackSize > 0);
+    if (els.redoBtn) els.redoBtn.disabled = !(hist && hist.redoStackSize > 0);
+  }
+
+  function closeToolPopover() {
+    state.openPopoverTool = null;
+    if (els.toolPopover) els.toolPopover.hidden = true;
+    if (els.canvasStage) els.canvasStage.classList.remove('has-popover');
+  }
+
+  function renderSwatchRow(container, swatches, activeHex, onPick) {
+    if (!container) return;
+    container.innerHTML = '';
+    const normActive = String(activeHex || '').toLowerCase();
+    let matchedPreset = false;
+    swatches.forEach((sw) => {
+      const btn = document.createElement('button');
+      btn.type = 'button';
+      const isActive = sw.hex.toLowerCase() === normActive;
+      if (isActive) matchedPreset = true;
+      btn.className = `wb-swatch${isActive ? ' is-active' : ''}`;
+      btn.style.backgroundColor = sw.hex;
+      btn.setAttribute('data-tip', sw.name);
+      btn.setAttribute('aria-label', sw.name);
+      btn.addEventListener('click', () => onPick(sw.hex));
+      container.appendChild(btn);
+    });
+    const wrap = document.createElement('label');
+    wrap.className = `wb-swatch-custom${!matchedPreset ? ' is-active' : ''}`;
+    wrap.setAttribute('data-tip', '自定义颜色');
+    const picker = document.createElement('input');
+    picker.type = 'color';
+    picker.value = /^#[0-9a-f]{6}$/i.test(activeHex || '') ? activeHex : '#1e293b';
+    picker.setAttribute('aria-label', '自定义颜色');
+    picker.addEventListener('input', () => onPick(picker.value));
+    wrap.appendChild(picker);
+    container.appendChild(wrap);
+  }
+
+  function syncPopoverContents(toolKey) {
+    const panes = [els.popPen, els.popEraser, els.popSelect, els.popText];
+    panes.forEach((p) => { if (p) p.hidden = true; });
+
+    if (toolKey.startsWith('pen-')) {
+      const idx = Number(toolKey.slice(4));
+      const cfg = state.penConfigs[idx];
+      if (!cfg || !els.popPen) return;
+      els.popPen.hidden = false;
+      const swatches = idx === 2 ? HIGHLIGHT_SWATCHES : INK_SWATCHES;
+      renderSwatchRow(els.popColors, swatches, cfg.color, (hex) => {
+        cfg.color = hex;
+        applyPenConfig(idx);
+        syncPopoverContents(toolKey);
+      });
+      els.popSizeSlider.max = String(cfg.max || 24);
+      els.popSizeSlider.value = String(cfg.thickness);
+      els.popSizeValue.textContent = `${cfg.thickness}px`;
+      const dotPx = Math.max(3, Math.min(16, cfg.thickness * (idx === 2 ? 0.38 : 1.3)));
+      els.popSizeDot.style.width = `${dotPx}px`;
+      els.popSizeDot.style.height = `${dotPx}px`;
+      els.popSizeDot.style.backgroundColor = cfg.color;
+      els.popSizeDot.style.opacity = String(cfg.alpha < 1 ? 0.6 : 1);
+
+      els.popPen.querySelectorAll('[data-size-preset]').forEach((btn) => {
+        const val = cfg.presets[btn.dataset.sizePreset];
+        btn.classList.toggle('is-active', Math.abs(cfg.thickness - val) < 0.25);
+      });
+      els.popShapes.querySelectorAll('button[data-shape]').forEach((btn) => {
+        btn.classList.toggle('is-active', btn.dataset.shape === cfg.shape);
+      });
+      els.popStabBtn.setAttribute('aria-pressed', String(Boolean(cfg.stabilization)));
+      els.popAutoShapeBtn.setAttribute('aria-pressed', String(Boolean(cfg.autocorrect)));
+      els.popPressureBtn.setAttribute('aria-pressed', String(Boolean(cfg.pressure)));
+    } else if (toolKey === 'eraser' && els.popEraser) {
+      els.popEraser.hidden = false;
+      els.popEraserMode.querySelectorAll('button[data-eraser-mode]').forEach((btn) => {
+        btn.classList.toggle('is-active', btn.dataset.eraserMode === state.eraserConfig.mode);
+      });
+      els.popEraserSlider.value = String(state.eraserConfig.thickness);
+      els.popEraserValue.textContent = `${state.eraserConfig.thickness}px`;
+    } else if (toolKey === 'select' && els.popSelect) {
+      els.popSelect.hidden = false;
+      els.popSelectMode.querySelectorAll('button[data-select-mode]').forEach((btn) => {
+        btn.classList.toggle('is-active', btn.dataset.selectMode === state.selectConfig.mode);
+      });
+    } else if (toolKey === 'text' && els.popText) {
+      els.popText.hidden = false;
+      renderSwatchRow(els.popTextColors, INK_SWATCHES, state.textConfig.color, (hex) => {
+        state.textConfig.color = hex;
+        applyTextConfig();
+        syncPopoverContents(toolKey);
+      });
+      els.popTextSizes.querySelectorAll('button[data-text-size]').forEach((btn) => {
+        btn.classList.toggle('is-active', Number(btn.dataset.textSize) === state.textConfig.size);
+      });
+    }
+  }
+
+  function openToolPopover(toolKey, anchorBtn) {
+    if (!els.toolPopover || !els.canvasStage) return;
+    if (!['pen-0', 'pen-1', 'pen-2', 'eraser', 'select', 'text'].includes(toolKey)) {
+      closeToolPopover();
+      return;
+    }
+    state.openPopoverTool = toolKey;
+    syncPopoverContents(toolKey);
+    els.toolPopover.hidden = false;
+    els.canvasStage.classList.add('has-popover');
+
+    // 紧贴点击图标的正下方对齐，且不超出画布左右边界
+    const stageRect = els.canvasStage.getBoundingClientRect();
+    const btnRect = anchorBtn ? anchorBtn.getBoundingClientRect() : null;
+    const popW = els.toolPopover.offsetWidth || 244;
+    let left = btnRect
+      ? (btnRect.left - stageRect.left) + (btnRect.width / 2) - (popW / 2)
+      : (stageRect.width - popW) / 2;
+    left = Math.max(12, Math.min(stageRect.width - popW - 12, left));
+    els.toolPopover.style.left = `${Math.round(left)}px`;
+  }
+
+  function selectTool(toolKey, { togglePopover = false, anchorBtn = null } = {}) {
+    const wasActive = state.activeTool === toolKey;
+    state.activeTool = toolKey;
+    if (els.toolDock) {
+      els.toolDock.querySelectorAll('button[data-tool]').forEach((btn) => {
+        const active = btn.dataset.tool === toolKey;
+        btn.classList.toggle('is-active', active);
+        btn.setAttribute('aria-pressed', String(active));
+      });
+    }
+
+    let target = null;
+    if (toolKey.startsWith('pen-')) target = state.tools.pens[Number(toolKey.slice(4))];
+    else if (toolKey === 'eraser') target = state.tools.eraser;
+    else if (toolKey === 'select') target = state.tools.select;
+    else if (toolKey === 'text') target = state.tools.text;
+    else if (toolKey === 'pan') target = state.tools.pan;
+
+    if (target && typeof target.setEnabled === 'function') {
+      target.setEnabled(true);
+    }
+
+    if (togglePopover && wasActive) {
+      if (state.openPopoverTool === toolKey) closeToolPopover();
+      else openToolPopover(toolKey, anchorBtn);
+    } else if (!togglePopover) {
+      closeToolPopover();
+    } else {
+      closeToolPopover();
+    }
+  }
+
+  function clearCurrentCanvas() {
+    if (!state.editor || !window.jsdraw || !window.jsdraw.Erase) return;
+    const elements = typeof state.editor.image?.getAllElements === 'function'
+      ? state.editor.image.getAllElements()
+      : [];
+    if (!elements.length) {
+      showToast('当前画布已经是空白的', 'info', 1800);
+      closeToolPopover();
+      return;
+    }
+    state.editor.dispatch(new window.jsdraw.Erase(elements));
+    closeToolPopover();
+    showToast('已清空当前页（按 Ctrl+Z 可撤销）', 'info', 2400);
+  }
+
   function mountEditor() {
     if (!window.jsdraw || !window.jsdraw.Editor) {
       showToast('未能加载 js-draw 白板引擎，请刷新重试', 'error', 5000);
@@ -268,7 +531,17 @@
     }
     els.canvasHost.innerHTML = '';
 
-    const { Editor, EditorEventType, PenTool, Color4, Erase, getLocalizationTable } = window.jsdraw;
+    const {
+      Editor,
+      EditorEventType,
+      PenTool,
+      EraserTool,
+      SelectionTool,
+      TextTool,
+      PanZoomTool,
+      Erase,
+      getLocalizationTable,
+    } = window.jsdraw;
     const editor = new Editor(els.canvasHost, {
       localization: getLocalizationTable(['zh', 'zh-CN']),
       wheelEventsEnabled: true,
@@ -279,18 +552,29 @@
         description: '离线数学手写白板（基于 MIT 开源引擎 js-draw）',
       },
     });
-    editor.addToolbar(true);
+    // 使用题有据定制悬浮工具台，不再挂载 js-draw 默认工具栏与移动弹窗
 
-    // 默认调整主画笔为深灰墨水，开启压感与轻度防抖
-    const penTools = editor.toolController.getMatchingTools(PenTool);
-    if (penTools.length > 0) {
-      const mainPen = penTools[0];
-      if (typeof mainPen.setColor === 'function') mainPen.setColor(Color4.fromHex('#1e293b'));
-      if (typeof mainPen.setPressureSensitivityEnabled === 'function') mainPen.setPressureSensitivityEnabled(true);
-      if (typeof mainPen.setHasStabilization === 'function') mainPen.setHasStabilization(true);
+    const pens = editor.toolController.getMatchingTools(PenTool);
+    const eraser = editor.toolController.getMatchingTools(EraserTool)[0] || null;
+    const select = editor.toolController.getMatchingTools(SelectionTool)[0] || null;
+    const text = editor.toolController.getMatchingTools(TextTool)[0] || null;
+    const panTools = editor.toolController.getMatchingTools(PanZoomTool);
+    const primaryPan = panTools.find((t) => editor.toolController.getPrimaryTools().includes(t)) || panTools[1] || null;
+
+    state.tools = { pens, eraser, select, text, pan: primaryPan };
+    for (let i = 0; i < Math.min(3, pens.length); i += 1) {
+      applyPenConfig(i);
     }
+    applyEraserConfig();
+    applySelectConfig();
+    applyTextConfig();
+
+    editor.notifier.on(EditorEventType.UndoRedoStackUpdated, () => {
+      syncUndoRedoButtons();
+    });
 
     editor.notifier.on(EditorEventType.CommandDone, (evt) => {
+      syncUndoRedoButtons();
       if (state.suppressCommandEvents) return;
       state.dirty = true;
       setSaveBadge('未保存…', 'dirty');
@@ -305,6 +589,7 @@
     });
 
     editor.notifier.on(EditorEventType.CommandUndone, () => {
+      syncUndoRedoButtons();
       if (state.suppressCommandEvents) return;
       state.dirty = true;
       setSaveBadge('未保存…', 'dirty');
@@ -314,8 +599,10 @@
     });
 
     state.editor = editor;
+    selectTool(state.activeTool || 'pen-0');
     applyPalmRejection(state.palmReject);
     attachWebViewInkBoost(editor);
+    syncUndoRedoButtons();
     return editor;
   }
 
@@ -493,7 +780,6 @@
     }
     if (els.questionCaret) {
       els.questionCaret.hidden = !hasQuestion;
-      els.questionCaret.textContent = show ? '▴' : '▾';
     }
   }
 
@@ -708,8 +994,9 @@
     if (els.snoozeBtn) {
       const snoozed = info.code === 'snoozed';
       els.snoozeBtn.classList.toggle('is-active', snoozed);
-      els.snoozeBtn.title = snoozed ? '免打扰中（点击恢复）' : '免打扰 5 分钟';
-      els.snoozeBtn.setAttribute('aria-label', els.snoozeBtn.title);
+      const label = snoozed ? '免打扰中（点击恢复）' : '免打扰 5 分钟';
+      els.snoozeBtn.setAttribute('data-tip', label);
+      els.snoozeBtn.setAttribute('aria-label', label);
     }
 
     const hasUnreadCollapsed = state.companionTips.some((item) => item.collapsed && !item.dismissed);
@@ -1090,6 +1377,154 @@
   }
 
   function bindEvents() {
+    // 定制悬浮工具台事件
+    els.undoBtn.addEventListener('click', () => {
+      if (state.editor && state.editor.history) state.editor.history.undo();
+      syncUndoRedoButtons();
+    });
+    els.redoBtn.addEventListener('click', () => {
+      if (state.editor && state.editor.history) state.editor.history.redo();
+      syncUndoRedoButtons();
+    });
+
+    els.toolDock.addEventListener('click', (evt) => {
+      evt.stopPropagation();
+      const btn = evt.target.closest('button[data-tool]');
+      if (!btn) return;
+      selectTool(btn.dataset.tool, { togglePopover: true, anchorBtn: btn });
+    });
+    els.toolDock.addEventListener('contextmenu', (evt) => {
+      const btn = evt.target.closest('button[data-tool]');
+      if (!btn) return;
+      evt.preventDefault();
+      evt.stopPropagation();
+      const toolKey = btn.dataset.tool;
+      selectTool(toolKey);
+      openToolPopover(toolKey, btn);
+    });
+
+    els.toolPopover.addEventListener('click', (evt) => {
+      evt.stopPropagation();
+    });
+    els.toolPopover.addEventListener('pointerdown', (evt) => {
+      evt.stopPropagation();
+    });
+
+    els.popSizeSlider.addEventListener('input', () => {
+      if (!state.openPopoverTool || !state.openPopoverTool.startsWith('pen-')) return;
+      const idx = Number(state.openPopoverTool.slice(4));
+      const cfg = state.penConfigs[idx];
+      if (!cfg) return;
+      cfg.thickness = Number(els.popSizeSlider.value) || 3;
+      applyPenConfig(idx);
+      syncPopoverContents(state.openPopoverTool);
+    });
+    els.popPen.querySelectorAll('[data-size-preset]').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        if (!state.openPopoverTool || !state.openPopoverTool.startsWith('pen-')) return;
+        const idx = Number(state.openPopoverTool.slice(4));
+        const cfg = state.penConfigs[idx];
+        if (!cfg) return;
+        cfg.thickness = cfg.presets[btn.dataset.sizePreset] || cfg.thickness;
+        applyPenConfig(idx);
+        syncPopoverContents(state.openPopoverTool);
+      });
+    });
+    els.popShapes.addEventListener('click', (evt) => {
+      const btn = evt.target.closest('button[data-shape]');
+      if (!btn || !state.openPopoverTool || !state.openPopoverTool.startsWith('pen-')) return;
+      const idx = Number(state.openPopoverTool.slice(4));
+      const cfg = state.penConfigs[idx];
+      if (!cfg) return;
+      cfg.shape = btn.dataset.shape;
+      applyPenConfig(idx);
+      syncPopoverContents(state.openPopoverTool);
+    });
+    els.popStabBtn.addEventListener('click', () => {
+      if (!state.openPopoverTool || !state.openPopoverTool.startsWith('pen-')) return;
+      const idx = Number(state.openPopoverTool.slice(4));
+      const cfg = state.penConfigs[idx];
+      if (!cfg) return;
+      cfg.stabilization = !cfg.stabilization;
+      applyPenConfig(idx);
+      syncPopoverContents(state.openPopoverTool);
+    });
+    els.popAutoShapeBtn.addEventListener('click', () => {
+      if (!state.openPopoverTool || !state.openPopoverTool.startsWith('pen-')) return;
+      const idx = Number(state.openPopoverTool.slice(4));
+      const cfg = state.penConfigs[idx];
+      if (!cfg) return;
+      cfg.autocorrect = !cfg.autocorrect;
+      applyPenConfig(idx);
+      syncPopoverContents(state.openPopoverTool);
+    });
+    els.popPressureBtn.addEventListener('click', () => {
+      if (!state.openPopoverTool || !state.openPopoverTool.startsWith('pen-')) return;
+      const idx = Number(state.openPopoverTool.slice(4));
+      const cfg = state.penConfigs[idx];
+      if (!cfg) return;
+      cfg.pressure = !cfg.pressure;
+      applyPenConfig(idx);
+      syncPopoverContents(state.openPopoverTool);
+    });
+
+    els.popEraserMode.addEventListener('click', (evt) => {
+      const btn = evt.target.closest('button[data-eraser-mode]');
+      if (!btn) return;
+      state.eraserConfig.mode = btn.dataset.eraserMode;
+      applyEraserConfig();
+      syncPopoverContents('eraser');
+    });
+    els.popEraserSlider.addEventListener('input', () => {
+      state.eraserConfig.thickness = Number(els.popEraserSlider.value) || 14;
+      applyEraserConfig();
+      syncPopoverContents('eraser');
+    });
+    els.clearCanvasBtn.addEventListener('click', () => clearCurrentCanvas());
+
+    els.popSelectMode.addEventListener('click', (evt) => {
+      const btn = evt.target.closest('button[data-select-mode]');
+      if (!btn) return;
+      state.selectConfig.mode = btn.dataset.selectMode;
+      applySelectConfig();
+      syncPopoverContents('select');
+    });
+    els.popTextSizes.addEventListener('click', (evt) => {
+      const btn = evt.target.closest('button[data-text-size]');
+      if (!btn) return;
+      state.textConfig.size = Number(btn.dataset.textSize) || 26;
+      applyTextConfig();
+      syncPopoverContents('text');
+    });
+
+    els.insertImageBtn.addEventListener('click', (evt) => {
+      evt.stopPropagation();
+      closeToolPopover();
+      els.insertImageInput.click();
+    });
+    els.insertImageInput.addEventListener('change', () => {
+      const file = els.insertImageInput.files && els.insertImageInput.files[0];
+      els.insertImageInput.value = '';
+      if (!file) return;
+      const reader = new FileReader();
+      reader.onload = () => {
+        if (typeof reader.result === 'string') {
+          void insertImageUrlOntoCanvas(reader.result, file.name || '插入图片');
+        }
+      };
+      reader.readAsDataURL(file);
+    });
+
+    // 在纸面上落笔时立即收起属性浮卡与更多菜单，完全不挡写字
+    els.canvasHost.addEventListener('pointerdown', () => {
+      closeToolPopover();
+      if (!els.exportMenu.hidden) {
+        els.exportMenu.hidden = true;
+        els.exportMenuBtn.setAttribute('aria-expanded', 'false');
+        els.exportMenuBtn.closest('.wb-dropdown-wrap')?.classList.remove('is-open');
+      }
+    });
+
     els.boardSelect.addEventListener('change', () => {
       const nextId = els.boardSelect.value;
       if (nextId && (!state.board || nextId !== state.board.id)) {
@@ -1124,14 +1559,18 @@
     });
     els.exportMenuBtn.addEventListener('click', (evt) => {
       evt.stopPropagation();
+      closeToolPopover();
       const willOpen = els.exportMenu.hidden;
       els.exportMenu.hidden = !willOpen;
       els.exportMenuBtn.setAttribute('aria-expanded', String(willOpen));
+      els.exportMenuBtn.closest('.wb-dropdown-wrap')?.classList.toggle('is-open', willOpen);
     });
     document.addEventListener('click', () => {
+      closeToolPopover();
       if (!els.exportMenu.hidden) {
         els.exportMenu.hidden = true;
         els.exportMenuBtn.setAttribute('aria-expanded', 'false');
+        els.exportMenuBtn.closest('.wb-dropdown-wrap')?.classList.remove('is-open');
       }
     });
     els.exportPngBtn.addEventListener('click', () => {
@@ -1246,7 +1685,26 @@
         void saveCurrentBoard({ silent: false });
         return;
       }
+      if (evt.key === 'Escape') {
+        closeToolPopover();
+        if (!els.exportMenu.hidden) {
+          els.exportMenu.hidden = true;
+          els.exportMenuBtn.setAttribute('aria-expanded', 'false');
+          els.exportMenuBtn.closest('.wb-dropdown-wrap')?.classList.remove('is-open');
+        }
+        return;
+      }
       if (isEditableTarget(document.activeElement)) return;
+      if (!evt.ctrlKey && !evt.metaKey && !evt.altKey) {
+        const lower = evt.key.toLowerCase();
+        if (lower === '1') { selectTool('pen-0'); return; }
+        if (lower === '2') { selectTool('pen-1'); return; }
+        if (lower === '3') { selectTool('pen-2'); return; }
+        if (lower === 'e') { selectTool('eraser'); return; }
+        if (lower === 's') { selectTool('select'); return; }
+        if (lower === 't') { selectTool('text'); return; }
+        if (lower === 'h') { selectTool('pan'); return; }
+      }
       if ((evt.ctrlKey || evt.metaKey) && evt.key === 'PageUp' && state.questionIndex > 0) {
         evt.preventDefault();
         state.questionIndex -= 1;
@@ -1271,6 +1729,31 @@
   }
 
   async function init() {
+    els.toolDock = $('wbToolDock');
+    els.undoBtn = $('wbUndoBtn');
+    els.redoBtn = $('wbRedoBtn');
+    els.insertImageBtn = $('wbInsertImageBtn');
+    els.insertImageInput = $('wbInsertImageInput');
+    els.toolPopover = $('wbToolPopover');
+    els.popPen = $('wbPopPen');
+    els.popColors = $('wbPopColors');
+    els.popSizeSlider = $('wbPopSizeSlider');
+    els.popSizeValue = $('wbPopSizeValue');
+    els.popSizeDot = $('wbPopSizeDot');
+    els.popShapes = $('wbPopShapes');
+    els.popStabBtn = $('wbPopStabBtn');
+    els.popAutoShapeBtn = $('wbPopAutoShapeBtn');
+    els.popPressureBtn = $('wbPopPressureBtn');
+    els.popEraser = $('wbPopEraser');
+    els.popEraserMode = $('wbPopEraserMode');
+    els.popEraserSlider = $('wbPopEraserSlider');
+    els.popEraserValue = $('wbPopEraserValue');
+    els.clearCanvasBtn = $('wbClearCanvasBtn');
+    els.popSelect = $('wbPopSelect');
+    els.popSelectMode = $('wbPopSelectMode');
+    els.popText = $('wbPopText');
+    els.popTextColors = $('wbPopTextColors');
+    els.popTextSizes = $('wbPopTextSizes');
     els.headerTitle = $('wbHeaderTitle');
     els.questionToggleBtn = $('wbQuestionToggleBtn');
     els.questionCaret = $('wbQuestionCaret');
