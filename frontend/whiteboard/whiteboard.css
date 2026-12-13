@@ -2882,7 +2882,35 @@ body {
   transform: scale(0.94);
 }
 
+/* 流式输出实时光标与笔误温和提醒高亮 */
+@keyframes wbStreamCaretBlink {
+  0%, 49% { opacity: 1; }
+  50%, 100% { opacity: 0.16; }
+}
+.wb-stream-caret {
+  display: inline-block;
+  width: 2px;
+  height: 1.05em;
+  margin-left: 3px;
+  vertical-align: -0.15em;
+  border-radius: 2px;
+  background: var(--cp-tangerine, #f97316);
+  animation: wbStreamCaretBlink 0.78s ease-in-out infinite;
+}
+.wb-companion .wb-tip-card.is-streaming {
+  border-color: rgba(249, 115, 22, 0.28);
+  box-shadow: 0 6px 18px -12px rgba(249, 115, 22, 0.32);
+}
+.wb-companion .wb-tip-card.is-minor_slip {
+  background: linear-gradient(180deg, #fffdf9 0%, #fff6ec 100%);
+  border-color: rgba(249, 115, 22, 0.34);
+}
+.wb-companion .wb-tip-collapsed-text .qb-typeset {
+  display: inline;
+}
+
 @media (prefers-reduced-motion: reduce) {
+  .wb-stream-caret,
   .wb-buddy-eyes,
   .wb-calm-mascot,
   .wb-companion[data-mood="thinking"] .wb-hero-avatar .wb-buddy-svg,

@@ -117,8 +117,11 @@
     companionSeq: 0,
     companionTurnId: 0,
     pendingUser: null,
+    fastAbortController: null,
     deepAbortController: null,
     deepStartedStrokeCount: 0,
+    streamRafId: null,
+    streamPendingTipId: '',
     prethinkTimer: null,
     prethinkAbortController: null,
     activeThinkingCaption: '',
@@ -242,6 +245,110 @@
       throw err;
     }
     return data;
+  }
+
+  async function apiStreamCompanion(url, payload, { signal, onDelta, onThinking } = {}) {
+    const resp = await fetch(url, {
+      method: 'POST',
+      signal,
+      headers: {
+        'X-QB-Request': '1',
+        'Content-Type': 'application/json',
+        Accept: 'text/event-stream, application/json',
+      },
+      body: JSON.stringify({ ...payload, stream: true }),
+    });
+    const contentType = String(resp.headers.get('Content-Type') || '').toLowerCase();
+    if (!resp.ok) {
+      const errData = await resp.json().catch(() => ({}));
+      const err = new Error(errData.error || `请求失败（HTTP ${resp.status}）`);
+      err.status = resp.status;
+      err.payload = errData;
+      throw err;
+    }
+    if (!contentType.includes('text/event-stream') || !resp.body || typeof resp.body.getReader !== 'function') {
+      const data = await resp.json().catch(() => ({}));
+      if (data.ok === false) {
+        const err = new Error(data.error || '伴学请求失败');
+        err.payload = data;
+        throw err;
+      }
+      return data;
+    }
+
+    const reader = resp.body.getReader();
+    const decoder = new TextDecoder('utf-8');
+    let buffer = '';
+    let finalPayload = null;
+    let streamError = null;
+
+    const handleBlock = (rawBlock) => {
+      const block = rawBlock.replace(/\r\n/g, '\n').trim();
+      if (!block) return;
+      let eventName = 'message';
+      const dataLines = [];
+      block.split('\n').forEach((line) => {
+        if (line.startsWith(':')) return;
+        if (line.startsWith('event:')) {
+          eventName = line.slice(6).trim();
+        } else if (line.startsWith('data:')) {
+          dataLines.push(line.slice(5).trimStart());
+        }
+      });
+      if (dataLines.length === 0) return;
+      let obj = null;
+      try {
+        obj = JSON.parse(dataLines.join('\n'));
+      } catch (_) {
+        return;
+      }
+      if (eventName === 'delta') {
+        const piece = typeof obj?.text === 'string' ? obj.text : '';
+        if (piece && typeof onDelta === 'function') onDelta(piece);
+      } else if (eventName === 'thinking') {
+        const cap = typeof obj?.caption === 'string' ? obj.caption : '';
+        if (cap && typeof onThinking === 'function') onThinking(cap);
+      } else if (eventName === 'done') {
+        finalPayload = obj;
+      } else if (eventName === 'error') {
+        streamError = new Error(obj?.error || '伴学流式回复中断');
+      }
+    };
+
+    try {
+      let reading = true;
+      while (reading) {
+        const { done, value } = await reader.read();
+        if (done) {
+          reading = false;
+          buffer += decoder.decode();
+        } else if (value) {
+          buffer += decoder.decode(value, { stream: true });
+        }
+        const normalized = buffer.replace(/\r\n/g, '\n');
+        const parts = normalized.split('\n\n');
+        buffer = parts.pop() || '';
+        parts.forEach(handleBlock);
+        if (streamError) throw streamError;
+      }
+      if (buffer.trim()) handleBlock(buffer);
+      if (streamError) throw streamError;
+      if (!finalPayload) {
+        throw new Error('伴学流式回复未收到完成信号');
+      }
+      if (finalPayload.ok === false) {
+        const err = new Error(finalPayload.error || '伴学分析未完成');
+        err.payload = finalPayload;
+        throw err;
+      }
+      return finalPayload;
+    } finally {
+      try {
+        reader.releaseLock();
+      } catch (_) {
+        /* reader already released */
+      }
+    }
   }
 
   function setSaveBadge(text, mode = 'clean') {
@@ -1793,6 +1900,14 @@
 
   function abortPendingDeepThink({ removeStallTip = true, silent = false } = {}) {
     state.pendingUser = null;
+    if (state.fastAbortController) {
+      try {
+        state.fastAbortController.abort();
+      } catch (_) {
+        /* ignore abort errors */
+      }
+      state.fastAbortController = null;
+    }
     if (state.deepAbortController) {
       try {
         state.deepAbortController.abort();
@@ -1801,12 +1916,18 @@
       }
       state.deepAbortController = null;
     }
+    if (state.streamRafId) {
+      cancelAnimationFrame(state.streamRafId);
+      state.streamRafId = null;
+      state.streamPendingTipId = '';
+    }
     state.companionSeq += 1;
     if (removeStallTip) {
-      state.companionTips = state.companionTips.filter((t) => !t.deepPending);
+      state.companionTips = state.companionTips.filter((t) => !t.deepPending && !t.streaming);
     } else {
       state.companionTips.forEach((t) => {
         if (t.deepPending) t.deepPending = false;
+        if (t.streaming) t.streaming = false;
       });
     }
     state.companionBusy = false;
@@ -2212,14 +2333,15 @@
           : tip.urgency === 'nudge'
             ? 'is-nudge'
             : '';
-      card.className = `wb-tip-card ${statusCls}${tip.collapsed ? ' is-collapsed' : ''}${tip.deepPending ? ' is-thinking' : ''}`;
+      card.className = `wb-tip-card ${statusCls}${tip.collapsed ? ' is-collapsed' : ''}${tip.deepPending ? ' is-thinking' : ''}${tip.streaming ? ' is-streaming' : ''}`;
+      card.dataset.tipId = tip.id;
 
       if (tip.collapsed) {
         const row = document.createElement('div');
         row.className = 'wb-tip-collapsed-row';
         const preview = document.createElement('span');
         preview.className = 'wb-tip-collapsed-text';
-        preview.textContent = tip.headline || '有个小想法，要听听吗？';
+        renderMathText(preview, tip.headline || '有个小想法，要听听吗？');
         row.appendChild(preview);
         card.appendChild(row);
 
@@ -2254,10 +2376,15 @@
       body.className = 'wb-tip-body';
       const msgText = String(tip.suggestion || tip.headline || '').trim();
       const sg = document.createElement('div');
-      renderMathText(sg, msgText);
+      sg.className = 'wb-stream-text';
+      if (tip.streaming) {
+        renderStreamingText(sg, tip.suggestion || '');
+      } else {
+        renderMathText(sg, msgText);
+      }
       body.appendChild(sg);
 
-      if (tip.deepPending) {
+      if (tip.deepPending && !tip.streaming) {
         const waitBar = document.createElement('div');
         waitBar.className = 'wb-thinking-indicator';
         waitBar.innerHTML = `<span class="wb-thinking-dots" aria-hidden="true"><i></i><i></i><i></i></span><span>${escapeHtml(tip.thinkingCaption || '思考中…')}</span>`;
@@ -2267,7 +2394,9 @@
       const lv = Number(tip.hint_level || 1);
       const actions = document.createElement('div');
       actions.className = 'wb-tip-actions';
-      if (tip.isGreetingCheck && !tip.deepPending) {
+      if (tip.streaming) {
+        /* streaming in progress: hold action chips until final done */
+      } else if (tip.isGreetingCheck && !tip.deepPending) {
         const helpBtn = document.createElement('button');
         helpBtn.type = 'button';
         helpBtn.className = 'wb-inline-chip is-primary';
@@ -2319,7 +2448,7 @@
 
       card.appendChild(body);
       if (actions.childElementCount > 0) card.appendChild(actions);
-      feed.appendChild(wrapWithBuddyAvatar(card, { thinking: Boolean(tip.deepPending) }));
+      feed.appendChild(wrapWithBuddyAvatar(card, { thinking: Boolean(tip.deepPending || tip.streaming) }));
     });
 
     if (state.pendingUser) {
@@ -2396,6 +2525,103 @@
     feed.appendChild(box);
   }
 
+  function hasBalancedInlineMath(text) {
+    const str = String(text || '');
+    if (!str.includes('$')) return false;
+    let count = 0;
+    for (let i = 0; i < str.length; i += 1) {
+      if (str[i] === '\\') {
+        i += 1;
+        continue;
+      }
+      if (str[i] === '$') count += 1;
+    }
+    return count >= 2 && count % 2 === 0;
+  }
+
+  function renderStreamingText(container, text) {
+    if (!container) return;
+    const content = String(text || '');
+    if (content && hasBalancedInlineMath(content)) {
+      renderMathText(container, content);
+    } else {
+      container.textContent = content;
+      container.style.whiteSpace = 'pre-wrap';
+    }
+    const caret = document.createElement('span');
+    caret.className = 'wb-stream-caret';
+    caret.setAttribute('aria-hidden', 'true');
+    container.appendChild(caret);
+  }
+
+  function scheduleStreamingTipPaint(tip) {
+    if (!tip) return;
+    if (typeof tip.streamTarget !== 'string') {
+      tip.streamTarget = String(tip.suggestion || '');
+    }
+    const reducedMotion = Boolean(
+      window.matchMedia && window.matchMedia('(prefers-reduced-motion: reduce)').matches,
+    );
+    state.streamPendingTipId = tip.id;
+    if (state.streamRafId) return;
+
+    const stepFrame = () => {
+      state.streamRafId = null;
+      const targetId = state.streamPendingTipId;
+      const activeTip = state.companionTips.find((item) => item.id === targetId);
+      if (!activeTip || !activeTip.streaming || !els.companionFeed) {
+        state.streamPendingTipId = '';
+        return;
+      }
+      const target = String(activeTip.streamTarget || '');
+      const current = String(activeTip.suggestion || '');
+      if (current.length < target.length) {
+        const remaining = target.length - current.length;
+        const step = reducedMotion ? remaining : Math.max(1, Math.min(8, Math.ceil(remaining / 8)));
+        activeTip.suggestion = target.slice(0, current.length + step);
+      }
+      const card = els.companionFeed.querySelector(`.wb-tip-card[data-tip-id="${targetId}"]`);
+      const textEl = card ? card.querySelector('.wb-stream-text') : null;
+      if (textEl) {
+        renderStreamingText(textEl, activeTip.suggestion || '');
+        els.companionFeed.scrollTop = els.companionFeed.scrollHeight;
+      } else {
+        renderCompanionFeed();
+      }
+      if ((activeTip.suggestion || '').length < target.length) {
+        state.streamRafId = requestAnimationFrame(stepFrame);
+      } else {
+        state.streamPendingTipId = '';
+        if (typeof activeTip._onStreamDrain === 'function') {
+          const cb = activeTip._onStreamDrain;
+          activeTip._onStreamDrain = null;
+          cb();
+        }
+      }
+    };
+
+    state.streamRafId = requestAnimationFrame(stepFrame);
+  }
+
+  function waitForStreamReveal(tip, finalText, { maxWaitMs = 420 } = {}) {
+    if (!tip || !tip.streaming) return Promise.resolve();
+    const target = String(finalText || tip.streamTarget || tip.suggestion || '');
+    tip.streamTarget = target;
+    if ((tip.suggestion || '').length >= target.length) return Promise.resolve();
+    scheduleStreamingTipPaint(tip);
+    return new Promise((resolve) => {
+      let settled = false;
+      const finish = () => {
+        if (settled) return;
+        settled = true;
+        tip._onStreamDrain = null;
+        resolve();
+      };
+      tip._onStreamDrain = finish;
+      setTimeout(finish, maxWaitMs);
+    });
+  }
+
   async function requestCompanionCheck({
     trigger = 'manual_check',
     hintLevel = 1,
@@ -2410,10 +2636,9 @@
     const fastReady = Boolean(state.companionApi.fast_brain?.ready);
     const deepReady = Boolean(state.companionApi.deep_brain?.ready);
     if (isAuto && !state.companionApi.api_ready && !fastReady) return;
-    if (!isAuto && state.companionBusy && state.companionBusyBrain === 'fast') return;
-    // Barge-In：慢脑思考中用户主动发新提问/点按钮，立刻中断旧推演并清掉临时过渡气泡
-    if (!isAuto && state.companionBusy && state.companionBusyBrain === 'deep') {
-      abortPendingDeepThink({ removeStallTip: true });
+    // Barge-In：正在流式输出或深度思考时用户主动发新提问/点按钮，立刻中断旧轮次
+    if (!isAuto && state.companionBusy) {
+      abortPendingDeepThink({ removeStallTip: state.companionBusyBrain === 'deep' });
     }
 
     const seq = ++state.companionSeq;
@@ -2431,6 +2656,8 @@
       }
     };
 
+    const fastController = new AbortController();
+    state.fastAbortController = fastController;
     state.companionBusy = true;
     state.companionBusyBrain = firstBrain;
     state.activeThinkingCaption = '';
@@ -2442,15 +2669,17 @@
     updateRhythmUI();
 
     let handoffStarted = false;
+    let tip = null;
+    const tipId = `${Date.now()}-${seq}`;
     try {
       const captureInfo = await captureViewportSnapshotForCompanion();
       const snapshot = captureInfo.dataUrl;
       const previousSnapshot = state.lastCheckedSnapshot || '';
       const telemetry = state.monitor ? state.monitor.telemetry(Date.now()) : {};
 
-      const data = await apiJson(`/api/whiteboards/${encodeURIComponent(boardId)}/companion/check`, {
-        method: 'POST',
-        body: JSON.stringify({
+      const data = await apiStreamCompanion(
+        `/api/whiteboards/${encodeURIComponent(boardId)}/companion/check`,
+        {
           trigger,
           hint_level: hintLevel,
           brain: firstBrain,
@@ -2460,8 +2689,53 @@
           snapshot_data_url: snapshot,
           previous_snapshot_data_url: firstBrain === 'deep' ? previousSnapshot : '',
           telemetry,
-        }),
-      });
+        },
+        {
+          signal: fastController.signal,
+          onThinking: (caption) => {
+            if (seq !== state.companionSeq) return;
+            state.activeThinkingCaption = caption;
+            updateRhythmUI();
+          },
+          onDelta: (piece) => {
+            if (seq !== state.companionSeq || !state.board || state.board.id !== boardId) return;
+            if (!tip) {
+              const firstChars = piece.slice(0, 2);
+              tip = {
+                id: tipId,
+                trigger,
+                brain: firstBrain,
+                action: 'soft_whisper',
+                hint_level: hintLevel,
+                status: 'on_track',
+                urgency: 'gentle',
+                detected_stage: '沟通中',
+                headline: '',
+                suggestion: firstChars,
+                streamTarget: piece,
+                streaming: true,
+                deepPending: false,
+                thinkingCaption: '',
+                isGreetingCheck: false,
+                wasGreeting: false,
+                next_hint_level: Math.min(4, hintLevel + 1),
+                user_message: userMessage,
+                collapsed: false,
+                dismissed: false,
+              };
+              if (state.pendingUser && state.pendingUser.seq === seq) state.pendingUser = null;
+              state.companionTips.push(tip);
+              renderCompanionFeed();
+              updateRhythmUI();
+              if (piece.length > firstChars.length) scheduleStreamingTipPaint(tip);
+            } else {
+              tip.streamTarget = `${tip.streamTarget ?? tip.suggestion ?? ''}${piece}`;
+              scheduleStreamingTipPaint(tip);
+            }
+          },
+        },
+      );
+      if (state.fastAbortController === fastController) state.fastAbortController = null;
       if (seq !== state.companionSeq || !state.board || state.board.id !== boardId) return;
 
       const now = Date.now();
@@ -2493,7 +2767,13 @@
           now,
         );
       }
-      if (data.skipped) return;
+      if (data.skipped) {
+        if (tip) {
+          state.companionTips = state.companionTips.filter((t) => t.id !== tip.id);
+          renderCompanionFeed();
+        }
+        return;
+      }
 
       if (typeof res.progress_percent === 'number' && res.progress_percent > 0) {
         setProgressPercent(res.progress_percent);
@@ -2502,44 +2782,79 @@
       const action = String(res.action || (res.should_speak ? 'soft_whisper' : 'stay_silent'));
 
       if (action === 'stay_silent' && !res.should_speak && !shouldHandoff) {
+        if (tip) {
+          state.companionTips = state.companionTips.filter((t) => t.id !== tip.id);
+          renderCompanionFeed();
+        }
         return;
       }
 
       if (action === 'quiet_nod' && !res.should_speak && !shouldHandoff) {
+        if (tip) {
+          state.companionTips = state.companionTips.filter((t) => t.id !== tip.id);
+          renderCompanionFeed();
+        }
         state.quietNodText = String(res.headline || '思路很稳').slice(0, 12);
         state.quietNodUntil = Date.now() + 8_000;
         updateRhythmUI();
         return;
       }
 
-      let tip = null;
-      const tipId = `${Date.now()}-${seq}`;
       const hasCardText = Boolean(res.suggestion || res.headline);
       if ((res.should_speak || shouldHandoff) && hasCardText) {
-        tip = {
-          id: tipId,
-          trigger,
-          brain: firstBrain,
-          action,
-          hint_level: hintLevel,
-          status: res.status || 'on_track',
-          urgency: res.urgency || 'gentle',
-          detected_stage: res.detected_stage || '',
-          headline: res.headline || '',
-          suggestion: res.suggestion || (res.pin && res.pin.note) || res.headline || '',
-          deepPending: shouldHandoff,
-          thinkingCaption: shouldHandoff ? thinkingCaption : '',
-          isGreetingCheck: Boolean(trigger === 'gesture_question' && firstBrain === 'fast' && !shouldHandoff),
-          wasGreeting: Boolean(trigger === 'gesture_question' && firstBrain === 'fast' && !shouldHandoff),
-          next_hint_level: Math.min(4, Math.max(hintLevel + 1, Number(res.next_hint_level || hintLevel + 1))),
-          user_message: userMessage,
-          collapsed: shouldHandoff
-            ? false
-            : window.WhiteboardCompanion.shouldStartCollapsed({ trigger, action }),
-          dismissed: false,
-        };
-        if (state.pendingUser && state.pendingUser.seq === seq) state.pendingUser = null;
-        state.companionTips.push(tip);
+        const finalCollapsed = shouldHandoff
+          ? false
+          : window.WhiteboardCompanion.shouldStartCollapsed({
+              trigger,
+              action,
+              status: res.status || 'on_track',
+              urgency: res.urgency || 'gentle',
+            });
+        if (tip) {
+          const finalText = res.suggestion || (res.pin && res.pin.note) || res.headline || tip.suggestion;
+          if (tip.streaming && !finalCollapsed) {
+            await waitForStreamReveal(tip, finalText);
+            if (seq !== state.companionSeq || !state.board || state.board.id !== boardId) return;
+          }
+          tip.streaming = false;
+          tip.streamTarget = finalText;
+          tip.action = action;
+          tip.status = res.status || 'on_track';
+          tip.urgency = res.urgency || 'gentle';
+          tip.detected_stage = res.detected_stage || '';
+          tip.headline = res.headline || '';
+          tip.suggestion = finalText;
+          tip.deepPending = shouldHandoff;
+          tip.thinkingCaption = shouldHandoff ? thinkingCaption : '';
+          tip.isGreetingCheck = Boolean(trigger === 'gesture_question' && firstBrain === 'fast' && !shouldHandoff);
+          tip.wasGreeting = Boolean(trigger === 'gesture_question' && firstBrain === 'fast' && !shouldHandoff);
+          tip.next_hint_level = Math.min(4, Math.max(hintLevel + 1, Number(res.next_hint_level || hintLevel + 1)));
+          tip.collapsed = finalCollapsed;
+        } else {
+          tip = {
+            id: tipId,
+            trigger,
+            brain: firstBrain,
+            action,
+            hint_level: hintLevel,
+            status: res.status || 'on_track',
+            urgency: res.urgency || 'gentle',
+            detected_stage: res.detected_stage || '',
+            headline: res.headline || '',
+            suggestion: res.suggestion || (res.pin && res.pin.note) || res.headline || '',
+            streaming: false,
+            deepPending: shouldHandoff,
+            thinkingCaption: shouldHandoff ? thinkingCaption : '',
+            isGreetingCheck: Boolean(trigger === 'gesture_question' && firstBrain === 'fast' && !shouldHandoff),
+            wasGreeting: Boolean(trigger === 'gesture_question' && firstBrain === 'fast' && !shouldHandoff),
+            next_hint_level: Math.min(4, Math.max(hintLevel + 1, Number(res.next_hint_level || hintLevel + 1))),
+            user_message: userMessage,
+            collapsed: finalCollapsed,
+            dismissed: false,
+          };
+          if (state.pendingUser && state.pendingUser.seq === seq) state.pendingUser = null;
+          state.companionTips.push(tip);
+        }
         renderCompanionFeed();
       }
 
@@ -2548,7 +2863,7 @@
       }
       updateRhythmUI();
 
-      // Stage 2：快脑判断需要认真推演时，后台无缝接力推理脑并原位升级卡片（支持 Barge-In 打断与过期丢弃）
+      // Stage 2：快脑判断需要认真推演时，后台无缝接力推理脑并流式升级卡片（支持 Barge-In 打断与过期丢弃）
       if (shouldHandoff) {
         handoffStarted = true;
         state.companionBusyBrain = 'deep';
@@ -2562,11 +2877,11 @@
         const fastSummary = String(res.suggestion || res.headline || '').trim();
         const deepFocus = String(res.deep_focus || '').trim();
         void (async () => {
+          let deepStreamStarted = false;
           try {
-            const deepData = await apiJson(`/api/whiteboards/${encodeURIComponent(boardId)}/companion/check`, {
-              method: 'POST',
-              signal: deepController.signal,
-              body: JSON.stringify({
+            const deepData = await apiStreamCompanion(
+              `/api/whiteboards/${encodeURIComponent(boardId)}/companion/check`,
+              {
                 trigger,
                 hint_level: hintLevel,
                 brain: 'deep',
@@ -2578,13 +2893,71 @@
                 snapshot_data_url: snapshot,
                 previous_snapshot_data_url: previousSnapshot,
                 telemetry,
-              }),
-            });
+              },
+              {
+                signal: deepController.signal,
+                onThinking: (caption) => {
+                  if (seq !== state.companionSeq) return;
+                  state.activeThinkingCaption = caption;
+                  if (tip && tip.deepPending && !deepStreamStarted) {
+                    tip.thinkingCaption = caption;
+                  }
+                  updateRhythmUI();
+                },
+                onDelta: (piece) => {
+                  if (seq !== state.companionSeq || !state.board || state.board.id !== boardId) return;
+                  if (!deepStreamStarted) {
+                    deepStreamStarted = true;
+                    const firstChars = piece.slice(0, 2);
+                    if (tip) {
+                      tip.brain = 'deep';
+                      tip.deepPending = false;
+                      tip.thinkingCaption = '';
+                      tip.streaming = true;
+                      tip.suggestion = firstChars;
+                      tip.streamTarget = piece;
+                      renderCompanionFeed();
+                      if (piece.length > firstChars.length) scheduleStreamingTipPaint(tip);
+                    } else {
+                      tip = {
+                        id: `${Date.now()}-${seq}-d`,
+                        trigger,
+                        brain: 'deep',
+                        action: 'soft_whisper',
+                        hint_level: hintLevel,
+                        status: 'on_track',
+                        urgency: 'gentle',
+                        detected_stage: '推导中',
+                        headline: '',
+                        suggestion: firstChars,
+                        streamTarget: piece,
+                        streaming: true,
+                        deepPending: false,
+                        thinkingCaption: '',
+                        isGreetingCheck: false,
+                        next_hint_level: Math.min(4, hintLevel + 1),
+                        user_message: userMessage,
+                        collapsed: false,
+                        dismissed: false,
+                      };
+                      state.companionTips.push(tip);
+                      renderCompanionFeed();
+                      if (piece.length > firstChars.length) scheduleStreamingTipPaint(tip);
+                    }
+                    updateRhythmUI();
+                  } else if (tip) {
+                    tip.streamTarget = `${tip.streamTarget ?? tip.suggestion ?? ''}${piece}`;
+                    scheduleStreamingTipPaint(tip);
+                  }
+                },
+              },
+            );
             if (state.deepAbortController === deepController) state.deepAbortController = null;
             if (seq !== state.companionSeq || !state.board || state.board.id !== boardId) return;
             if (deepData.skipped) {
               if (tip) {
                 tip.deepPending = false;
+                tip.streaming = false;
                 renderCompanionFeed();
               }
               return;
@@ -2608,7 +2981,16 @@
             }
             const deepAction = String(deepRes.action || 'soft_whisper');
             if (tip) {
+              const deepFinalText = deepRes.should_speak
+                ? (deepRes.suggestion || (deepRes.pin && deepRes.pin.note) || tip.suggestion)
+                : tip.suggestion;
+              if (tip.streaming) {
+                await waitForStreamReveal(tip, deepFinalText);
+                if (seq !== state.companionSeq || !state.board || state.board.id !== boardId) return;
+              }
               tip.deepPending = false;
+              tip.streaming = false;
+              tip.streamTarget = deepFinalText;
               tip.thinkingCaption = '';
               tip.isGreetingCheck = false;
               if (deepRes.should_speak && (deepRes.suggestion || deepRes.headline)) {
@@ -2618,7 +3000,7 @@
                 tip.urgency = deepRes.urgency || tip.urgency;
                 tip.detected_stage = deepRes.detected_stage || tip.detected_stage;
                 tip.headline = deepRes.headline || tip.headline;
-                tip.suggestion = deepRes.suggestion || (deepRes.pin && deepRes.pin.note) || tip.suggestion;
+                tip.suggestion = deepFinalText;
                 tip.next_hint_level = Math.min(
                   4,
                   Math.max(hintLevel + 1, Number(deepRes.next_hint_level || hintLevel + 1)),
@@ -2638,6 +3020,7 @@
                 detected_stage: deepRes.detected_stage || '',
                 headline: deepRes.headline || '',
                 suggestion: deepRes.suggestion || (deepRes.pin && deepRes.pin.note) || deepRes.headline || '',
+                streaming: false,
                 deepPending: false,
                 thinkingCaption: '',
                 isGreetingCheck: false,
@@ -2646,7 +3029,12 @@
                   Math.max(hintLevel + 1, Number(deepRes.next_hint_level || hintLevel + 1)),
                 ),
                 user_message: userMessage,
-                collapsed: window.WhiteboardCompanion.shouldStartCollapsed({ trigger, action: deepAction }),
+                collapsed: window.WhiteboardCompanion.shouldStartCollapsed({
+                  trigger,
+                  action: deepAction,
+                  status: deepRes.status || 'on_track',
+                  urgency: deepRes.urgency || 'gentle',
+                }),
                 dismissed: false,
               });
               renderCompanionFeed();
@@ -2658,6 +3046,7 @@
             if (err && err.name === 'AbortError') return;
             if (tip && seq === state.companionSeq) {
               tip.deepPending = false;
+              tip.streaming = false;
               tip.thinkingCaption = '';
               renderCompanionFeed();
             }
@@ -2674,12 +3063,21 @@
         })();
       }
     } catch (err) {
+      if (state.fastAbortController === fastController) state.fastAbortController = null;
       if (err && err.name === 'AbortError') return;
+      if (tip) {
+        tip.streaming = false;
+        if (!String(tip.suggestion || '').trim()) {
+          state.companionTips = state.companionTips.filter((t) => t.id !== tip.id);
+        }
+        renderCompanionFeed();
+      }
       if (!isAuto) {
         showToast(err.message || '伴学助手暂时不可用', 'error', 3600);
       }
       if (state.monitor) state.monitor.markChecked(Date.now(), { countAsBlankPrompt: blankPrompt, isAuto });
     } finally {
+      if (state.fastAbortController === fastController) state.fastAbortController = null;
       clearPendingUser();
       if (!handoffStarted && seq === state.companionSeq) {
         state.companionBusy = false;
@@ -3400,7 +3798,12 @@
     els.tooltip = $('wbTooltip');
     els.toast = $('wbToast');
 
-    state.monitor = window.WhiteboardCompanion.createCompanionMonitor();
+    state.monitor = window.WhiteboardCompanion.createCompanionMonitor({
+      pauseAfterWriteMs: 10_000,
+      cooldownMs: 22_000,
+      minCooldownMs: 12_000,
+      minStrokesForPause: 2,
+    });
     state.palmReject = readPref(STORAGE_KEYS.palmReject, '0') === '1';
     state.paperStyle = readPref(STORAGE_KEYS.paperStyle, 'blank');
     setCompanionMode(readPref(STORAGE_KEYS.companionMode, 'manual'));

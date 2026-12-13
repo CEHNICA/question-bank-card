@@ -71,9 +71,12 @@ describe("内置白板右侧克制型伴学 Agent 节律引擎", () => {
     assert.equal(mon.describePhase(t0 + 10_000).code, "snoozed");
   });
 
-  it("4. 自动提示默认折叠，手动求助默认展开", () => {
+  it("4. 自动提示默认折叠，笔误提醒与手动求助直接展开", () => {
     assert.equal(companion.shouldStartCollapsed({ trigger: "auto_pause" }), true);
     assert.equal(companion.shouldStartCollapsed({ trigger: "auto_erase" }), true);
+    assert.equal(companion.shouldStartCollapsed({ trigger: "auto_pause", status: "minor_slip" }), false);
+    assert.equal(companion.shouldStartCollapsed({ trigger: "auto_watch", urgency: "nudge" }), false);
+    assert.equal(companion.shouldStartCollapsed({ trigger: "auto_watch", action: "spot_pin" }), false);
     assert.equal(companion.shouldStartCollapsed({ trigger: "manual_check" }), false);
     assert.equal(companion.shouldStartCollapsed({ trigger: "hint_step" }), false);
     assert.equal(companion.shouldStartCollapsed({ trigger: "user_question" }), false);

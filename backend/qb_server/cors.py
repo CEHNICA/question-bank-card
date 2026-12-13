@@ -8,6 +8,16 @@ NOTE: 该中间件用于支持开发和预览环境（如 8089 静态预览服�
 from collections.abc import Callable
 
 from django.http import HttpRequest, HttpResponse
+from django.middleware.gzip import GZipMiddleware
+
+
+class SseSafeGZipMiddleware(GZipMiddleware):
+    """跳过 text/event-stream 响应的 GZip 压缩，避免流式输出被缓冲攒批。"""
+
+    def process_response(self, request, response):
+        if str(response.get("Content-Type") or "").lower().startswith("text/event-stream"):
+            return response
+        return super().process_response(request, response)
 
 
 class LocalCorsMiddleware:

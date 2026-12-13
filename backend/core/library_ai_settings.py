@@ -17,6 +17,7 @@ import tempfile
 import threading
 import time
 import uuid
+from collections.abc import Iterator
 from contextlib import contextmanager
 from pathlib import Path
 from urllib.parse import urlsplit
@@ -1252,35 +1253,16 @@ def _request_once_with_rate_limit(
     raise AssertionError("unreachable")
 
 
-def _request(
-    config: dict,
-    prompt: str,
-    image_urls: list[str],
-    max_tokens: int,
-    *,
-    kind=None,
-    explicit_api=False,
-    live_snapshot: dict | None = None,
-    standalone: bool = False,
-) -> tuple[str, dict]:
-    if image_urls and not config["supports_images"]:
-        raise ServiceError("这道题有配图，所选 API 未声明支持图片；已暂停，改用当前助手或明确支持图文的模型。")
-    expected = live_snapshot if live_snapshot is not None else config
-    if not standalone and (
-        not _same_configuration(expected, _load())
-        or (not explicit_api and (expected["mode"] != "api" or _load()["mode"] != "api"))
-    ):
-        raise ServiceError("请求前执行方式或 API 设置已变化，旧任务未发起。")
-    if kind:
-        ensure_ready(kind)
-    key = _acquire_pool_key(config)
+def _build_chat_payload(
+    config: dict, prompt: str, image_urls: list[str], max_tokens: int, *, stream: bool = False
+) -> dict:
     content = [{"type": "text", "text": prompt}]
     content.extend({"type": "image_url", "image_url": {"url": url}} for url in image_urls)
-    payload = {
+    payload: dict = {
         "model": config["model"],
         "messages": [{"role": "user", "content": content}],
         "max_tokens": max_tokens,
-        "stream": False,
+        "stream": bool(stream),
     }
     if config["provider"] == "minimax":
         # Official Chinese OpenAI contract (2026-10-03). M3.1 requires
@@ -1317,6 +1299,109 @@ def _request(
             payload["reasoning_effort"] = "high"
     elif config["provider"] in ("doubao", "deepseek", "zhipu"):
         payload["thinking"] = {"type": "disabled"}
+    return payload
+
+
+class _ThinkTagStreamSplitter:
+    """Split inline <think>...</think> / <thought>...</thought> blocks out of streaming content."""
+
+    _OPEN_TAGS = ("<think>", "<thought>")
+    _CLOSE_TAGS = ("</think>", "</thought>")
+    _MAX_TAG_LEN = 10
+
+    def __init__(self) -> None:
+        self._buf = ""
+        self._in_think = False
+        self.saw_thinking = False
+
+    def feed(self, chunk: str) -> list[tuple[str, str]]:
+        if not chunk:
+            return []
+        self._buf += chunk
+        out: list[tuple[str, str]] = []
+        while self._buf:
+            if self._in_think:
+                idx = -1
+                tag_len = 0
+                for tag in self._CLOSE_TAGS:
+                    pos = self._buf.find(tag)
+                    if pos != -1 and (idx == -1 or pos < idx):
+                        idx = pos
+                        tag_len = len(tag)
+                if idx != -1:
+                    if idx > 0:
+                        out.append(("reasoning", self._buf[:idx]))
+                        self.saw_thinking = True
+                    self._buf = self._buf[idx + tag_len :]
+                    self._in_think = False
+                    continue
+                keep = self._MAX_TAG_LEN - 1
+                if len(self._buf) > keep:
+                    emit = self._buf[:-keep]
+                    self._buf = self._buf[-keep:]
+                    out.append(("reasoning", emit))
+                    self.saw_thinking = True
+                break
+            idx = -1
+            tag_len = 0
+            for tag in self._OPEN_TAGS:
+                pos = self._buf.find(tag)
+                if pos != -1 and (idx == -1 or pos < idx):
+                    idx = pos
+                    tag_len = len(tag)
+            if idx != -1:
+                if idx > 0:
+                    out.append(("content", self._buf[:idx]))
+                self._buf = self._buf[idx + tag_len :]
+                self._in_think = True
+                self.saw_thinking = True
+                continue
+            lt = self._buf.rfind("<")
+            if lt != -1 and len(self._buf) - lt < self._MAX_TAG_LEN:
+                tail = self._buf[lt:]
+                if any(tag.startswith(tail) for tag in self._OPEN_TAGS):
+                    if lt > 0:
+                        out.append(("content", self._buf[:lt]))
+                        self._buf = tail
+                    break
+            out.append(("content", self._buf))
+            self._buf = ""
+        return out
+
+    def flush(self) -> list[tuple[str, str]]:
+        if not self._buf:
+            return []
+        rem = self._buf
+        self._buf = ""
+        kind = "reasoning" if self._in_think else "content"
+        if kind == "reasoning":
+            self.saw_thinking = True
+        return [(kind, rem)]
+
+
+def _request(
+    config: dict,
+    prompt: str,
+    image_urls: list[str],
+    max_tokens: int,
+    *,
+    kind=None,
+    explicit_api=False,
+    live_snapshot: dict | None = None,
+    standalone: bool = False,
+) -> tuple[str, dict]:
+    if image_urls and not config["supports_images"]:
+        raise ServiceError("这道题有配图，所选 API 未声明支持图片；已暂停，改用当前助手或明确支持图文的模型。")
+    expected = live_snapshot if live_snapshot is not None else config
+    if not standalone and (
+        not _same_configuration(expected, _load())
+        or (not explicit_api and (expected["mode"] != "api" or _load()["mode"] != "api"))
+    ):
+        raise ServiceError("请求前执行方式或 API 设置已变化，旧任务未发起。")
+    if kind:
+        ensure_ready(kind)
+    key = _acquire_pool_key(config)
+    payload = _build_chat_payload(config, prompt, image_urls, max_tokens, stream=False)
     if kind:
         ensure_ready(kind)
     try:
@@ -1376,6 +1461,171 @@ def _request(
         raise ResponseFormatError(
             "独立 API 本次没有返回完整可用的答案，已保留已测通状态；该题未保存，请重试。"
         ) from None
+
+
+def _request_stream(
+    config: dict,
+    prompt: str,
+    image_urls: list[str],
+    max_tokens: int,
+    *,
+    explicit_api: bool = False,
+    standalone: bool = True,
+) -> Iterator[tuple[str, object]]:
+    """Stream OpenAI-compatible chat completions, yielding ('reasoning'|'content'|'done', payload)."""
+    if image_urls and not config["supports_images"]:
+        raise ServiceError("这道题有配图，所选 API 未声明支持图片；已暂停，改用当前助手或明确支持图文的模型。")
+    if not standalone and (not _same_configuration(config, _load()) or (not explicit_api and _load()["mode"] != "api")):
+        raise ServiceError("请求前执行方式或 API 设置已变化，旧任务未发起。")
+    key = _acquire_pool_key(config)
+    payload = _build_chat_payload(config, prompt, image_urls, max_tokens, stream=True)
+    response = None
+    try:
+        response = requests.post(
+            config["base_url"] + "/chat/completions",
+            json=payload,
+            headers={
+                "Authorization": f"Bearer {key}",
+                "Accept": "text/event-stream",
+                **provider_catalog.request_headers(config["base_url"]),
+            },
+            timeout=(15, 180),
+            allow_redirects=False,
+            stream=True,
+        )
+        if response.status_code == 429:
+            retry_after = _parse_retry_after(response)
+            _mark_key_cooldown(config["provider"], key, retry_after if retry_after is not None else 15.0)
+            detail = _upstream_error_detail(response)
+            reason = f"：{detail}" if detail else ""
+            raise RateLimitError(
+                f"独立 API 当前触发并发或速率限制（HTTP 429{reason}），已保留已测通状态，请稍后重试或降低并发。",
+                retry_after=retry_after,
+            )
+        if response.status_code != 200:
+            code = int(response.status_code)
+            detail = _upstream_error_detail(response)
+            reason = f"：{detail}" if detail else ""
+            if code in _TRANSIENT_HTTP_STATUS:
+                raise TransientServiceError(
+                    f"独立 API 上游暂时繁忙或超时（HTTP {code}{reason}），已保留已测通状态；请稍后重试。"
+                )
+            if code in {400, 413, 422} and not _looks_like_auth_error(detail):
+                raise ResponseFormatError(
+                    f"独立 API 未接受本题请求（HTTP {code}{reason}），已保留已测通状态；请核对题面或配图。"
+                )
+            raise ConnectionError(f"独立 API 请求未完成（HTTP {code}{reason}），已暂停，请核对服务配置后显式重试。")
+
+        content_type = str(response.headers.get("Content-Type") or "").lower()
+        if "application/json" in content_type and "text/event-stream" not in content_type:
+            body = response.json()
+            if isinstance(body, dict) and body.get("error") and not body.get("choices"):
+                detail = _extract_error_message(body)
+                reason = f"：{detail}" if detail else ""
+                if _looks_like_auth_error(detail):
+                    raise ConnectionError(f"独立 API 鉴权或账户状态异常（{detail or '未知错误'}），请核对密钥。")
+                raise TransientServiceError(f"独立 API 上游暂时返回异常{reason}，请稍后重试。")
+            choice = body["choices"][0]
+            if choice.get("finish_reason") == "length":
+                raise TruncationError("答案超过本次长度限制，未保存不完整结果。")
+            text, thinking = _response_content(choice["message"])
+            if text:
+                yield ("content", text)
+            yield ("done", {"text": text, "model": str(body.get("model") or config["model"]), "thinking": thinking})
+            return
+
+        splitter = _ThinkTagStreamSplitter()
+        visible_parts: list[str] = []
+        resolved_model = str(config["model"])
+        saw_thinking = False
+        finish_reason = ""
+
+        for raw_line in response.iter_lines(chunk_size=1, decode_unicode=True):
+            if raw_line is None:
+                continue
+            line = raw_line.strip()
+            if not line or line.startswith(":"):
+                continue
+            if not line.startswith("data:"):
+                continue
+            data_str = line[5:].strip()
+            if not data_str:
+                continue
+            if data_str == "[DONE]":
+                break
+            try:
+                chunk_obj = json.loads(data_str)
+            except json.JSONDecodeError:
+                continue
+            if not isinstance(chunk_obj, dict):
+                continue
+            if chunk_obj.get("error") and not chunk_obj.get("choices"):
+                detail = _extract_error_message(chunk_obj)
+                reason = f"：{detail}" if detail else ""
+                if _looks_like_auth_error(detail):
+                    raise ConnectionError(f"独立 API 鉴权或账户状态异常（{detail or '未知错误'}），请核对密钥。")
+                raise TransientServiceError(f"独立 API 上游暂时返回异常{reason}，请稍后重试。")
+            if chunk_obj.get("model"):
+                resolved_model = str(chunk_obj["model"])
+            choices = chunk_obj.get("choices")
+            if not isinstance(choices, list) or not choices:
+                continue
+            choice = choices[0]
+            if not isinstance(choice, dict):
+                continue
+            if choice.get("finish_reason"):
+                finish_reason = str(choice["finish_reason"])
+            delta = choice.get("delta")
+            if not isinstance(delta, dict):
+                delta = choice.get("message") if isinstance(choice.get("message"), dict) else {}
+
+            reasoning_piece = delta.get("reasoning_content") or delta.get("reasoning")
+            if isinstance(reasoning_piece, str) and reasoning_piece:
+                saw_thinking = True
+                yield ("reasoning", reasoning_piece)
+            details = delta.get("reasoning_details")
+            if isinstance(details, list):
+                for item in details:
+                    if isinstance(item, dict) and isinstance(item.get("text"), str) and item["text"]:
+                        saw_thinking = True
+                        yield ("reasoning", item["text"])
+
+            content_piece = delta.get("content")
+            if isinstance(content_piece, str) and content_piece:
+                for ev_kind, ev_text in splitter.feed(content_piece):
+                    if ev_kind == "reasoning":
+                        saw_thinking = True
+                        yield ("reasoning", ev_text)
+                    elif ev_text:
+                        visible_parts.append(ev_text)
+                        yield ("content", ev_text)
+
+        for ev_kind, ev_text in splitter.flush():
+            if ev_kind == "reasoning":
+                saw_thinking = True
+                yield ("reasoning", ev_text)
+            elif ev_text:
+                visible_parts.append(ev_text)
+                yield ("content", ev_text)
+
+        if finish_reason == "length":
+            raise TruncationError("答案超过本次长度限制，未保存不完整结果。")
+
+        full_text = "".join(visible_parts).strip()
+        if not full_text:
+            raise ResponseFormatError("独立 API 本次没有返回完整可用的答案，已保留已测通状态；请重试。")
+        yield ("done", {"text": full_text, "model": resolved_model, "thinking": saw_thinking or splitter.saw_thinking})
+    except ServiceError:
+        raise
+    except requests.Timeout:
+        raise TransientServiceError("独立 API 本次响应超时，已保留已测通状态；请稍后重试。") from None
+    except requests.RequestException:
+        raise ConnectionError("独立 API 网络请求未完成，已暂停，请稍后显式重试。") from None
+    except (ValueError, TypeError, KeyError, IndexError):
+        raise ResponseFormatError("独立 API 本次没有返回完整可用的答案，已保留已测通状态；请重试。") from None
+    finally:
+        if response is not None:
+            response.close()
 
 
 def _rest_provider(provider: str, seconds: float = 90.0) -> None:

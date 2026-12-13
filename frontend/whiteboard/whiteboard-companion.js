@@ -378,7 +378,11 @@
   function shouldStartCollapsed(tip) {
     if (!tip) return true;
     const action = String(tip.action || '');
-    if (action === 'celebrate_wrap') return false;
+    const status = String(tip.status || '');
+    const urgency = String(tip.urgency || '');
+    if (action === 'celebrate_wrap' || action === 'spot_pin' || status === 'minor_slip' || urgency === 'nudge') {
+      return false;
+    }
     const trigger = String(tip.trigger || '');
     if (trigger.startsWith('auto_')) return true;
     return false;

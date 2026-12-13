@@ -1189,3 +1189,136 @@ class WhiteboardTests(TestCase):
         sent_prompt = fast_mock.call_args[0][0]
         self.assertIn("慢脑后台预思考底稿", sent_prompt)
         self.assertIn("不要附 `@think`", sent_prompt)
+
+    def test_clean_headline_slip_directive_and_sse_streaming(self) -> None:
+        """Headline never cuts mid-clause/mid-LaTeX, @slip flags minor_slip, and SSE streams live deltas."""
+        # 1. Clean headline: never slices "别着急，我们接着写：先把..." to dangling "先把" or splits $...$
+        h1 = library_whiteboard._make_clean_headline(
+            "别着急，我们接着写：先把第二、三式分别整理成 $y\\ge \\frac{x-2}{2}$ 和 $y\\le \\frac32-\\frac{x}{3}$。"
+        )
+        self.assertEqual(h1, "别着急，我们接着写")
+        self.assertNotIn("先把", h1)
+
+        h2 = library_whiteboard._make_clean_headline("你写的 $1+1=3$ 算式本身不对哦，再瞄一眼吧")
+        self.assertIn("$1+1=3$", h2)
+        self.assertEqual(h2.count("$") % 2, 0)
+
+        # 2. @slip directive sets minor_slip + nudge and never leaks @slip to user text
+        parsed_slip = library_whiteboard._parse_fast_directive_reply(
+            "诶等等，画布上写的 $1+1=3$ 算错啦，先检查一下再继续～\n@slip", hint_level=1, trigger="auto_pause"
+        )
+        self.assertEqual(parsed_slip["status"], "minor_slip")
+        self.assertEqual(parsed_slip["urgency"], "nudge")
+        self.assertTrue(parsed_slip["should_speak"])
+        self.assertNotIn("@slip", parsed_slip["suggestion"])
+        self.assertIn("$1+1=3$", parsed_slip["suggestion"])
+
+        # 3. _FastDirectiveStreamFilter streams spoken chunks and suppresses @silent/@slip/@think
+        f_slip = library_whiteboard._FastDirectiveStreamFilter()
+        out_parts = [f_slip.feed(c) for c in ("你写的 ", "$1+1=3$", " 不太对哦", "\n", "@slip")]
+        out_parts.append(f_slip.flush())
+        self.assertEqual("".join(out_parts), "你写的 $1+1=3$ 不太对哦")
+
+        f_silent = library_whiteboard._FastDirectiveStreamFilter()
+        self.assertEqual(f_silent.feed("@silent") + f_silent.flush(), "")
+
+        # 4. _JsonSuggestionStreamExtractor incrementally unescapes Deep Brain suggestion field
+        ext = library_whiteboard._JsonSuggestionStreamExtractor()
+        chunks = [
+            '{"action":"soft_whisper","should_speak":true,"sug',
+            'gestion":"把 $+3$ 移项得 ',
+            '$2x = 4$\\n接着除以 $2$。",',
+            '"digest":{"canvas_summary":"ok"}}',
+        ]
+        extracted = "".join(ext.feed(c) for c in chunks)
+        self.assertEqual(extracted, "把 $+3$ 移项得 $2x = 4$\n接着除以 $2$。")
+
+        # 5. End-to-end SSE streaming endpoint emits start -> delta -> done & persists tip
+        board = WhiteboardBoard.objects.create(publication=self.pub, title="流式测试草稿")
+        dual_status = {
+            "ok": True,
+            "api_ready": True,
+            "vision_ready": True,
+            "supports_images": True,
+            "provider": "minimax",
+            "provider_label": "MiniMax",
+            "model": "MiniMax-M3.1-Flash",
+            "reason": "",
+            "dual_mode": "dual",
+            "fast_mode": "auto",
+            "fast_brain": {
+                "ready": True,
+                "provider": "minimax",
+                "provider_label": "MiniMax",
+                "model": "MiniMax-M3",
+                "supports_images": True,
+                "mode_label": "同源极速",
+            },
+            "deep_brain": {
+                "ready": True,
+                "provider": "minimax",
+                "provider_label": "MiniMax",
+                "model": "MiniMax-M3.1-Flash",
+                "supports_images": True,
+            },
+        }
+
+        def _fake_stream(_prompt, _images, *, brain="fast"):
+            self.assertEqual(brain, "fast")
+            yield ("content", "诶，画布上 ")
+            yield ("content", "$1+1=3$ ")
+            yield ("content", "算错啦，再算一遍吧～\n")
+            yield ("content", "@slip")
+            yield (
+                "done",
+                {"text": "诶，画布上 $1+1=3$ 算错啦，再算一遍吧～\n@slip", "model": "MiniMax-M3", "thinking": False},
+            )
+
+        with (
+            mock.patch.object(library_whiteboard, "companion_status_payload", return_value=dual_status),
+            mock.patch.object(library_whiteboard, "_invoke_companion_model_stream", side_effect=_fake_stream),
+        ):
+            resp = self.client.post(
+                f"/api/whiteboards/{board.pk}/companion/check",
+                data=json.dumps(
+                    {
+                        "trigger": "user_question",
+                        "hint_level": 2,
+                        "brain": "fast",
+                        "stream": True,
+                        "turn_id": 1,
+                        "user_message": "你看我写得对不对",
+                        "snapshot_data_url": _sample_png_data_url(),
+                        "telemetry": {"stroke_count": 6, "stroke_delta": 6, "idle_seconds": 4},
+                    }
+                ),
+                content_type="application/json",
+                **self.hdr,
+            )
+            self.assertEqual(resp.status_code, 200)
+            self.assertTrue(resp["Content-Type"].startswith("text/event-stream"))
+            self.assertNotIn("Content-Encoding", resp)
+            sse_text = b"".join(resp.streaming_content).decode("utf-8")
+        events: list[tuple[str, dict]] = []
+        for block in sse_text.strip().split("\n\n"):
+            ev_name = ""
+            ev_data = ""
+            for line in block.splitlines():
+                if line.startswith("event:"):
+                    ev_name = line[6:].strip()
+                elif line.startswith("data:"):
+                    ev_data = line[5:].strip()
+            if ev_name and ev_data:
+                events.append((ev_name, json.loads(ev_data)))
+
+        deltas = [d["text"] for name, d in events if name == "delta"]
+        self.assertGreaterEqual(len(deltas), 2)
+        self.assertEqual("".join(deltas), "诶，画布上 $1+1=3$ 算错啦，再算一遍吧～")
+        done_events = [d for name, d in events if name == "done"]
+        self.assertEqual(len(done_events), 1)
+        self.assertEqual(done_events[0]["result"]["status"], "minor_slip")
+        self.assertEqual(done_events[0]["result"]["urgency"], "nudge")
+        self.assertNotIn("@slip", done_events[0]["result"]["suggestion"])
+        board.refresh_from_db()
+        self.assertEqual(len(board.companion_state["tips"]), 1)
+        self.assertEqual(board.companion_state["tips"][0]["status"], "minor_slip")

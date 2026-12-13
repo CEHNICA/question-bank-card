@@ -23,12 +23,14 @@ import random
 import re
 import shutil
 import threading
+import time
 import uuid
+from collections.abc import Iterator
 from pathlib import Path
 from typing import Any
 
 from django.conf import settings
-from django.http import HttpRequest, HttpResponse, HttpResponseNotAllowed, JsonResponse
+from django.http import HttpRequest, HttpResponse, HttpResponseNotAllowed, JsonResponse, StreamingHttpResponse
 from django.shortcuts import get_object_or_404
 from django.utils import timezone
 from django.views.decorators.csrf import csrf_exempt
@@ -172,8 +174,11 @@ _JSON_FENCE_RE = re.compile(r"```(?:json)?\s*(\{.*?\})\s*```", re.DOTALL)
 _INTERNAL_BRAIN_PREFIX_RE = re.compile(r"^(?:[⚡🧠]\s*)?(?:快脑|慢脑|推理脑|外脑)\s*[：:]\s*")
 _MATH_SPAN_RE = re.compile(r"\$\$[\s\S]*?\$\$|\\\[[\s\S]*?\\\]|\\\([\s\S]*?\\\)|(?<!\$)\$(?!\$)[^\n$]+?(?<!\\)\$")
 _FAST_THINK_DIRECTIVE_RE = re.compile(r"@think\s*[：:]\s*", re.IGNORECASE)
+_FAST_SLIP_DIRECTIVE_RE = re.compile(r"@slip(?:\s*[：:]\s*([^\n]*))?", re.IGNORECASE)
 _FAST_NOD_DIRECTIVE_RE = re.compile(r"^@nod\s*[：:]\s*(.*)$", re.IGNORECASE)
 _FAST_SILENT_DIRECTIVE_RE = re.compile(r"^@silent\b", re.IGNORECASE)
+_HEADLINE_TRAILING_JUNK_RE = re.compile(r"[：:,，、；;（(【\[]+$")
+_HEADLINE_DANGLING_TAIL_RE = re.compile(r"(?:先把|先将|再把|把|将|从|对|在|的|了|着|与|和|或)$")
 _SCAFFOLD_PREFIX_RE = re.compile(r"^(?:FIRST|THEN|回复|发言)\s*[：:]\s*", re.IGNORECASE)
 _MD_BOLD_RE = re.compile(r"\*\*([^\n*]{1,80})\*\*")
 _BULLET_LINE_RE = re.compile(r"^\s*(?:\d+[.、)）]|[-*•])\s+")
@@ -1571,6 +1576,63 @@ def _humanize_companion_reply(raw_text: str, *, casual: bool = False) -> str:
     return protected.strip()
 
 
+def _make_clean_headline(spoken: str, *, max_len: int = 22) -> str:
+    """Build a natural, never-mid-LaTeX, never-mid-clause preview headline from spoken text."""
+    text = re.sub(r"\s+", " ", str(spoken or "")).strip()
+    if not text:
+        return "伴学提示"
+    if len(text) <= max_len:
+        return text
+
+    # Tokenize math spans as atomic units so we NEVER slice inside $...$ / $$...$$ / \(...\)
+    tokens: list[tuple[str, bool]] = []
+    cursor = 0
+    for m in _MATH_SPAN_RE.finditer(text):
+        if m.start() > cursor:
+            for ch in text[cursor : m.start()]:
+                tokens.append((ch, False))
+        tokens.append((m.group(0), True))
+        cursor = m.end()
+    if cursor < len(text):
+        for ch in text[cursor:]:
+            tokens.append((ch, False))
+
+    # 1. Prefer cutting at the first natural sentence/clause boundary inside [6, max_len]
+    clause_stops = set("。！？；!?.：:，,")
+    acc = ""
+    best_clause = ""
+    for tok, is_math in tokens:
+        if len(acc) + len(tok) > max_len:
+            break
+        acc += tok
+        if not is_math and tok in clause_stops:
+            candidate = acc[:-1].strip() if tok in "：:，," else acc.strip()
+            if len(candidate) >= 6:
+                best_clause = candidate
+                if tok in "。！？!?.：:":
+                    break
+    if best_clause:
+        return best_clause
+
+    # 2. Otherwise trim at atomic token boundaries, clean dangling tails, and add explicit ellipsis
+    trimmed = ""
+    limit = max(6, max_len - 1)
+    for tok, _is_math in tokens:
+        if len(trimmed) + len(tok) > limit:
+            break
+        trimmed += tok
+    trimmed = trimmed.strip()
+    trimmed = _HEADLINE_TRAILING_JUNK_RE.sub("", trimmed).strip()
+    if not trimmed.endswith("$") and not trimmed.endswith(")"):
+        cleaned = _HEADLINE_DANGLING_TAIL_RE.sub("", trimmed).strip()
+        cleaned = _HEADLINE_TRAILING_JUNK_RE.sub("", cleaned).strip()
+        if len(cleaned) >= 5:
+            trimmed = cleaned
+    if not trimmed:
+        return "有个小想法，要听听吗？"
+    return f"{trimmed}…"
+
+
 def _pick_thinking_caption(persona_profile: dict[str, Any], deep_focus: str = "") -> str:
     captions = persona_profile.get("thinking_captions") or ("思考中…",)
     if deep_focus and len(deep_focus) <= 10 and persona_profile.get("key") != "minimal":
@@ -1691,29 +1753,41 @@ def _build_fast_companion_prompt(
                 f"然后另起一行输出 `@think: 仔细审阅画布手写步骤并完成 Level {hint_level} 核查点拨`。"
             )
     lines.append(
-        f"- 画面与节律：{'附当前画布截图' if has_image else '纯文本快速通道'}；"
+        f"- 画面与节律：{'附当前画布截图（请务必先仔细辨认画布空白处用户的手写笔迹，区分顶部印刷题卡与下方手写内容）' if has_image else '纯文本快速通道'}；"
         f"总笔画 {stroke_count} 笔，停顿 {int(telemetry.get('idle_seconds') or 0)} 秒，"
         f"近期擦改 {int(telemetry.get('recent_erases') or 0) + int(telemetry.get('recent_undos') or 0)} 次。"
     )
 
     lines.append("")
     lines.append("【诚实边界与思考指令（内部机制，绝不对用户说出）】")
-    lines.append(
-        "1. 只能基于【慢脑后台预思考底稿】与【共享黑板】里已核实的信息或明确聊天内容作答；绝不瞎猜手写算式对错，也绝不剧透最终答案！"
-    )
+    if has_image:
+        lines.append(
+            "1. 看图优先：附带截图时，先盯紧画布上用户最新手写的式子、数字或涂鸦，绝不要无视手写内容去照背【后台预思考底稿】！"
+            "对于一眼能确认的明显手写错式（如算术错 `1+1=3`、抄错系数、写反符号、移项忘变号、或写了搞笑/跑题式子），"
+            "直接按人物性格用 1~2 句自然点破并轻拉回题目，同时另起一行附 `@slip`；复杂多步代数/几何验算则必须附 `@think:` 交给深度核查，绝不瞎猜也绝不剧透最终答案！"
+        )
+    else:
+        lines.append(
+            "1. 只能基于【慢脑后台预思考底稿】与【共享黑板】里已核实的信息或明确聊天内容作答；绝不瞎猜手写算式对错，也绝不剧透最终答案！"
+        )
     lines.append("2. 什么情况不用 @think（直接秒回完结）：")
     lines.append("   - 画了 `?` 但画布几乎空白 → 先自然问对方怎么了、需不需要方向；")
     lines.append("   - 闲聊/吐槽/打气/道谢 → 按性格随口接一句；")
+    lines.append("   - 画布上有清晰一眼可辨的明显算术/符号错式（如 `1+1=3`）→ 立刻按性格点破，尾行附 `@slip`；")
     lines.append(
-        "   - 已有【后台预思考底稿】且对方要的是解题方向/思路/关键步/易错点（未涉及复杂手写步骤验算）→ 直接用底稿素材按性格秒回，绝不剧透最终数；"
+        "   - 对方主动要解题方向/思路/关键步且已有【后台预思考底稿】（未涉及复杂手写验算）→ 直接用底稿素材按性格秒回，绝不剧透最终数；"
     )
     lines.append("   - 追问的问题【共享黑板】已核实清楚 → 直接基于黑板用自然口吻回答。")
     lines.append("3. 什么情况必须附 `@think: 重点核查什么`：")
     lines.append(
-        f"   - 画布上有新的手写推导需要逐行查验算/找笔误、点了 Level 3/4、或没有预思考底稿且遇到复杂数学推演 → "
+        f"   - 画布上有较长的多步手写推导需要逐行验算/找隐蔽笔误、点了 Level 3/4、或没有预思考底稿且遇到复杂数学推演 → "
         f"先用第一人称自然说一句正在动脑（如「{spec['thinking_example']}」），然后另起一行写 `@think: 重点要核对或推导的内容`。"
     )
-    lines.append("4. 自动巡检（auto_*）如果对方写得挺顺：只输出 `@silent` 或 `@nod: 4~10字简短肯定`，绝不打扰。")
+    lines.append(
+        "4. 自动巡检（auto_*）严格克制且重手写："
+        "若画布上有明显手写错误/跑偏（哪怕像 `1+1=3` 这样简单），必须立刻点破并另起一行附 `@slip`，绝不能装没看见或只背题干提示；"
+        "若画布写得挺顺、正确无误或几乎还没动笔且无反复擦改，只输出 `@silent` 或 `@nod: 4~10字简短肯定`，绝不主动把【后台预思考底稿】硬推给对方！"
+    )
 
     # MaiBot core secret: place reply_style + subtle random variant RIGHT AT THE END before output!
     lines.append("")
@@ -1728,9 +1802,10 @@ def _build_fast_companion_prompt(
     )
     lines.append("")
     lines.append("【输出协议】")
-    lines.append("第一行：直接写要对对方说的话（1~2句自然口语，<=48字）。")
+    lines.append("第一行：直接写要对对方说的话（1~2句自然口语，<=56字）。")
     lines.append(
-        "可选尾行：仅在需要深度看图/推演时另起一行写 `@think: 重点方向`；仅在自动巡检静默时只写 `@silent` 或 `@nod: 简短肯定`。"
+        "可选尾行：发现明显手写错误时另起一行写 `@slip`；需要深度核查/推演时另起一行写 `@think: 重点方向`；"
+        "仅在自动巡检静默时只写 `@silent` 或 `@nod: 简短肯定`。"
     )
     return "\n".join(lines)
 
@@ -1947,6 +2022,7 @@ def _parse_fast_directive_reply(
     spoken_lines: list[str] = []
     think_focuses: list[str] = []
     saw_silent = False
+    saw_slip = False
     nod_text = ""
 
     for raw_line in text.splitlines():
@@ -1960,6 +2036,11 @@ def _parse_fast_directive_reply(
         if nod_match:
             nod_text = _humanize_companion_reply(nod_match.group(1), casual=True)[:12]
             continue
+        if _FAST_SLIP_DIRECTIVE_RE.search(line):
+            saw_slip = True
+            line = _FAST_SLIP_DIRECTIVE_RE.sub("", line).strip()
+            if not line:
+                continue
         # Inline-robust `@think:` extraction (modeled directly on TalkAct/fast_agent.py)
         parts = _FAST_THINK_DIRECTIVE_RE.split(line)
         head = parts[0].strip()
@@ -2024,26 +2105,31 @@ def _parse_fast_directive_reply(
 
     action = "stay_silent" if (is_auto and not spoken) else "soft_whisper"
     should_speak = bool(spoken) or not is_auto
-    status = "stuck" if (need_deep or trigger in {"gesture_question", "hint_step"}) else "on_track"
-    if is_auto and not spoken:
+    if saw_slip and spoken:
+        status = "minor_slip"
+    elif is_auto and not spoken:
         status = "on_track"
     elif is_auto and spoken:
         status = "stuck"
+    else:
+        status = "stuck" if (need_deep or trigger in {"gesture_question", "hint_step"}) else "on_track"
+
+    urgency = "silent" if action == "stay_silent" else ("nudge" if saw_slip else "gentle")
 
     return {
         "action": action,
         "should_speak": should_speak,
         "status": status,
-        "urgency": "silent" if action == "stay_silent" else "gentle",
-        "detected_stage": "思考中" if need_deep else "沟通中",
+        "urgency": urgency,
+        "detected_stage": "思考中" if need_deep else ("核对笔误" if saw_slip else "沟通中"),
         "progress_percent": 0,
-        "headline": (spoken[:12] if spoken else "伴学提示"),
+        "headline": _make_clean_headline(spoken, max_len=22) if spoken else "伴学提示",
         "suggestion": spoken,
         "pin": None,
         "need_deep": need_deep,
         "deep_focus": deep_focus,
         "thinking_caption": _pick_thinking_caption(spec, deep_focus) if need_deep else "",
-        "next_check_in_seconds": 45,
+        "next_check_in_seconds": 25 if saw_slip else 45,
         "wake_on": ["erase_burst", "long_pause", "milestone"],
         "memory": {"student_approach": "", "holding_back": "", "mood": ""},
         "digest": {},
@@ -2105,7 +2191,8 @@ def _parse_companion_json(
     if urgency not in {"silent", "gentle", "nudge"}:
         urgency = "gentle"
     should_speak = bool(parsed.get("should_speak", True))
-    headline = _humanize_companion_reply(str(parsed.get("headline") or ""), casual=True)[:48]
+    raw_headline = _humanize_companion_reply(str(parsed.get("headline") or ""), casual=True)
+    headline = _make_clean_headline(raw_headline, max_len=28) if raw_headline else ""
     suggestion = _humanize_companion_reply(str(parsed.get("suggestion") or ""), casual=(brain == "fast"))[:1600]
     detected_stage = str(parsed.get("detected_stage") or "").strip()[:24] or "推导中"
     pin = _clean_pin(parsed.get("pin"))
@@ -2249,9 +2336,7 @@ def _apply_restraint_policy(
     return out
 
 
-def _invoke_companion_model(prompt: str, image_urls: list[str], *, brain: str = "deep") -> tuple[str, dict[str, Any]]:
-    import time as _time
-
+def _prepare_companion_request_config(brain: str) -> tuple[dict[str, Any], int]:
     deep_config, _source_kind, _meta = _resolve_companion_config()
     if brain == "fast":
         fast_config, _mode_label = _resolve_fast_brain_config(deep_config)
@@ -2265,8 +2350,6 @@ def _invoke_companion_model(prompt: str, image_urls: list[str], *, brain: str = 
     request_config = dict(config)
     if request_config.get("model") in intake_agent_settings.NO_GENERIC_THINKING:
         request_config["thinking"] = False
-    if image_urls and not request_config.get("supports_images"):
-        image_urls = []
 
     if brain == "fast":
         # Fast Brain aims for ~1-2s conversational speed; forced-thinking models still need enough CoT headroom
@@ -2274,6 +2357,13 @@ def _invoke_companion_model(prompt: str, image_urls: list[str], *, brain: str = 
     else:
         # Deep Brain gets ample CoT headroom so rigorous math verification never truncates
         max_tokens = 8000 if request_config.get("thinking") else 2400
+    return request_config, max_tokens
+
+
+def _invoke_companion_model(prompt: str, image_urls: list[str], *, brain: str = "deep") -> tuple[str, dict[str, Any]]:
+    request_config, max_tokens = _prepare_companion_request_config(brain)
+    if image_urls and not request_config.get("supports_images"):
+        image_urls = []
 
     total_attempts = len(library_ai_settings.RATE_LIMIT_BACKOFF) + 1
     with library_ai_settings._provider_gate(request_config):
@@ -2293,8 +2383,347 @@ def _invoke_companion_model(prompt: str, image_urls: list[str], *, brain: str = 
                     else min(15.0, error.retry_after)
                 )
                 if delay > 0:
-                    _time.sleep(delay)
+                    time.sleep(delay)
     raise AssertionError("unreachable")
+
+
+def _invoke_companion_model_stream(
+    prompt: str, image_urls: list[str], *, brain: str = "deep"
+) -> Iterator[tuple[str, Any]]:
+    """Stream tokens from Fast/Deep Brain with provider gate & pre-output 429 retry."""
+    request_config, max_tokens = _prepare_companion_request_config(brain)
+    if image_urls and not request_config.get("supports_images"):
+        image_urls = []
+
+    total_attempts = len(library_ai_settings.RATE_LIMIT_BACKOFF) + 1
+    with library_ai_settings._provider_gate(request_config):
+        for attempt in range(total_attempts):
+            emitted_any = False
+            try:
+                for ev_kind, ev_val in library_ai_settings._request_stream(
+                    request_config, prompt, image_urls, max_tokens, explicit_api=True, standalone=True
+                ):
+                    emitted_any = True
+                    yield (ev_kind, ev_val)
+                return
+            except library_ai_settings.RateLimitError as error:
+                if emitted_any or attempt >= total_attempts - 1:
+                    raise
+                if library_ai_settings._has_ready_alternate_key(request_config):
+                    continue
+                delay = (
+                    library_ai_settings.RATE_LIMIT_BACKOFF[attempt]
+                    if error.retry_after is None
+                    else min(15.0, error.retry_after)
+                )
+                if delay > 0:
+                    time.sleep(delay)
+
+
+class _FastDirectiveStreamFilter:
+    """Filter live Fast-Brain tokens so @think/@silent/@nod/@slip & internal prefixes never flicker."""
+
+    def __init__(self) -> None:
+        self._buf = ""
+        self._head_checked = False
+        self._suppressed = False
+
+    def feed(self, chunk: str) -> str:
+        if self._suppressed or not chunk:
+            return ""
+        self._buf += chunk
+        if not self._head_checked:
+            stripped = self._buf.lstrip()
+            if not stripped:
+                return ""
+            if stripped.startswith(("{", "```", "@")):
+                self._suppressed = True
+                self._buf = ""
+                return ""
+            if len(stripped) < 6 and "\n" not in stripped:
+                return ""
+            cleaned = _INTERNAL_BRAIN_PREFIX_RE.sub("", stripped)
+            cleaned = _SCAFFOLD_PREFIX_RE.sub("", cleaned)
+            if cleaned.lstrip().startswith(("{", "```", "@")):
+                self._suppressed = True
+                self._buf = ""
+                return ""
+            self._buf = cleaned
+            self._head_checked = True
+
+        at_idx = self._buf.find("@")
+        if at_idx != -1:
+            emit = self._buf[:at_idx].rstrip()
+            self._buf = ""
+            self._suppressed = True
+            return emit
+
+        # Hold a trailing newline (+ spaces) briefly in case the next chunk begins with @slip / @think
+        nl_idx = self._buf.rfind("\n")
+        if nl_idx != -1 and not self._buf[nl_idx + 1 :].strip():
+            emit = self._buf[:nl_idx]
+            self._buf = self._buf[nl_idx:]
+            return emit
+
+        emit = self._buf
+        self._buf = ""
+        return emit
+
+    def flush(self) -> str:
+        if self._suppressed or not self._buf:
+            self._buf = ""
+            return ""
+        rem = self._buf
+        self._buf = ""
+        if not self._head_checked:
+            stripped = rem.lstrip()
+            if not stripped or stripped.startswith(("{", "```", "@")):
+                return ""
+            rem = _INTERNAL_BRAIN_PREFIX_RE.sub("", stripped)
+            rem = _SCAFFOLD_PREFIX_RE.sub("", rem)
+            if rem.lstrip().startswith(("{", "```", "@")):
+                return ""
+        at_idx = rem.find("@")
+        if at_idx != -1:
+            rem = rem[:at_idx]
+        return rem.rstrip()
+
+
+class _JsonSuggestionStreamExtractor:
+    """Incrementally extract and unescape the 'suggestion' string field from Deep Brain JSON streams."""
+
+    _KEY_RE = re.compile(r'"suggestion"\s*:\s*"')
+    _ESCAPES = {'"': '"', "\\": "\\", "/": "/", "b": "\b", "f": "\f", "n": "\n", "r": "\r", "t": "\t"}
+
+    def __init__(self) -> None:
+        self._state = "scan"
+        self._scan_buf = ""
+        self._escaped = False
+        self._unicode_buf: list[str] | None = None
+
+    def feed(self, chunk: str) -> str:
+        if self._state == "done" or not chunk:
+            return ""
+        if self._state == "scan":
+            self._scan_buf += chunk
+            match = self._KEY_RE.search(self._scan_buf)
+            if not match:
+                if len(self._scan_buf) > 48:
+                    self._scan_buf = self._scan_buf[-48:]
+                return ""
+            rest = self._scan_buf[match.end() :]
+            self._scan_buf = ""
+            self._state = "in_string"
+            chunk = rest
+
+        out: list[str] = []
+        for ch in chunk:
+            if self._state != "in_string":
+                break
+            if self._unicode_buf is not None:
+                self._unicode_buf.append(ch)
+                if len(self._unicode_buf) == 4:
+                    hex_str = "".join(self._unicode_buf)
+                    self._unicode_buf = None
+                    try:
+                        out.append(chr(int(hex_str, 16)))
+                    except ValueError:
+                        pass
+                continue
+            if self._escaped:
+                self._escaped = False
+                if ch == "u":
+                    self._unicode_buf = []
+                else:
+                    out.append(self._ESCAPES.get(ch, ch))
+                continue
+            if ch == "\\":
+                self._escaped = True
+            elif ch == '"':
+                self._state = "done"
+                break
+            else:
+                out.append(ch)
+        return "".join(out)
+
+
+def _format_sse(event: str, data: dict[str, Any]) -> str:
+    return f"event: {event}\ndata: {json.dumps(data, ensure_ascii=False)}\n\n"
+
+
+def _finalize_companion_turn(
+    *,
+    board: WhiteboardBoard,
+    parsed: dict[str, Any],
+    meta: dict[str, Any],
+    brain: str,
+    trigger: str,
+    hint_level: int,
+    turn_id: int,
+    user_message: str,
+    state: dict[str, Any],
+    recent_tips: list[dict[str, Any]],
+    prior_memory: dict[str, str],
+    blackboard: dict[str, Any],
+    expected_fp: str,
+    api_info: dict[str, Any],
+    fast_info: dict[str, Any],
+    deep_info: dict[str, Any],
+    persona_profile: dict[str, Any],
+    used_vision: bool,
+    has_previous_image: bool,
+) -> dict[str, Any]:
+    """Apply restraint policy, Stale Turn Guard, persist SharedBlackboard + tips, and shape public response."""
+    result = _apply_restraint_policy(parsed, trigger=trigger, recent_tips=recent_tips)
+
+    # In auto checks, if Fast Brain decided to stay silent or quiet_nod, don't wake Deep Brain
+    if brain == "fast" and trigger in AUTO_TRIGGERS and result["action"] in {"stay_silent", "quiet_nod"}:
+        result["need_deep"] = False
+    # Only suggest deep handoff if Deep Brain is actually ready & configured in dual mode
+    if brain == "fast" and not deep_info.get("ready"):
+        result["need_deep"] = False
+    if brain == "fast" and result.get("need_deep") and not result.get("thinking_caption"):
+        result["thinking_caption"] = _pick_thinking_caption(persona_profile, result.get("deep_focus") or "")
+
+    # Post-invocation Stale Turn Guard: re-read DB in case a newer Barge-In turn arrived while Slow Brain ran
+    if brain == "deep" and turn_id > 0:
+        board.refresh_from_db(fields=["companion_state"])
+        fresh_state = dict(board.companion_state) if isinstance(board.companion_state, dict) else {}
+        fresh_bb = _load_blackboard(fresh_state)
+        if int(fresh_bb.get("latest_turn_id") or 0) > turn_id:
+            return {
+                "ok": True,
+                "skipped": True,
+                "reason": "stale_turn",
+                "brain": brain,
+                "result": {
+                    "action": "stay_silent",
+                    "should_speak": False,
+                    "status": "on_track",
+                    "urgency": "silent",
+                    "detected_stage": "书写中",
+                    "progress_percent": 0,
+                    "headline": "",
+                    "suggestion": "",
+                    "pin": None,
+                    "need_deep": False,
+                    "deep_focus": "",
+                    "next_check_in_seconds": 45,
+                    "wake_on": ["erase_burst", "long_pause", "milestone"],
+                    "next_hint_level": hint_level,
+                },
+            }
+        state = fresh_state
+        recent_tips = list(state.get("tips") or [])
+        blackboard = fresh_bb
+
+    now_iso = timezone.now().isoformat()
+    state["last_checked_at"] = now_iso
+    state["last_stage"] = result["detected_stage"]
+    if result["progress_percent"] > 0:
+        state["last_progress"] = result["progress_percent"]
+    state["last_status"] = result["status"]
+    state["last_action"] = result["action"]
+    if brain == "deep":
+        next_memory = _clean_memory(result.get("memory"))
+        if any(next_memory.values()):
+            state["memory"] = {
+                key: next_memory[key] or prior_memory.get(key, "")
+                for key in ("student_approach", "holding_back", "mood")
+            }
+        # Merge Slow Brain's rolling State Digest into SharedBlackboard (TalkAct pattern)
+        next_digest = _clean_digest(result.get("digest"), fallback_memory=next_memory)
+        prev_digest = blackboard.get("digest") or {}
+        merged_digest = {
+            key: next_digest.get(key) or prev_digest.get(key, "")
+            for key in ("canvas_summary", "student_approach", "verified_facts", "holding_back", "next_step_clue")
+        }
+        if any(merged_digest.values()):
+            merged_digest["updated_at"] = now_iso
+            blackboard["digest"] = merged_digest
+
+    # Only persist final tips & clean transcript turns (never pollute transcript with stalling lines)
+    is_final_turn = brain == "deep" or not result.get("need_deep")
+    if is_final_turn:
+        transcript = list(blackboard.get("transcript") or [])
+        if user_message:
+            if not transcript or transcript[-1].get("role") != "user" or transcript[-1].get("text") != user_message:
+                transcript.append({"role": "user", "text": user_message[:300], "at": now_iso})
+        if result["should_speak"] and (result["suggestion"] or result.get("pin")):
+            spoken_final = str(result["suggestion"] or (result.get("pin") or {}).get("note") or "").strip()
+            if spoken_final:
+                transcript.append({"role": "assistant", "text": spoken_final[:300], "at": now_iso})
+            recent_tips.append(
+                {
+                    "id": uuid.uuid4().hex[:10],
+                    "at": now_iso,
+                    "trigger": trigger,
+                    "brain": brain,
+                    "action": result["action"],
+                    "hint_level": hint_level,
+                    "status": result["status"],
+                    "urgency": result["urgency"],
+                    "headline": result["headline"],
+                    "suggestion": result["suggestion"],
+                    "pin": result.get("pin"),
+                    "user_message": user_message,
+                }
+            )
+            state["tips"] = recent_tips[-MAX_COMPANION_TIPS:]
+        blackboard["transcript"] = transcript[-MAX_BLACKBOARD_TRANSCRIPT:]
+
+    # Preserve any background silent pre-think that finished concurrently while this turn ran
+    if not _has_valid_prethink(blackboard.get("prethink"), expected_fp):
+        board.refresh_from_db(fields=["companion_state"])
+        latest_state = dict(board.companion_state) if isinstance(board.companion_state, dict) else {}
+        latest_bb = _load_blackboard(latest_state)
+        if _has_valid_prethink(latest_bb.get("prethink"), expected_fp):
+            blackboard["prethink"] = latest_bb["prethink"]
+
+    state["blackboard"] = blackboard
+    board.companion_state = state
+    board.save(update_fields=["companion_state", "updated_at"])
+
+    public_result = {k: v for k, v in result.items() if k not in {"memory", "digest"}}
+    fallback_model = str(fast_info.get("model") or api_info["model"]) if brain == "fast" else str(api_info["model"])
+    return {
+        "ok": True,
+        "skipped": False,
+        "brain": brain,
+        "brain_label": "快脑" if brain == "fast" else "推理脑",
+        "used_vision": used_vision,
+        "used_diff": has_previous_image,
+        "used_prethink": _has_valid_prethink(blackboard.get("prethink"), expected_fp),
+        "model": str(meta.get("model") or fallback_model),
+        "result": public_result,
+    }
+
+
+def _fast_truncation_fallback(
+    *, trigger: str, hint_level: int, persona_profile: dict[str, Any], fast_info: dict[str, Any]
+) -> tuple[dict[str, Any], dict[str, Any]]:
+    meta = {"model": str(fast_info.get("model") or "")}
+    fallback_focus = f"完成 Level {hint_level} 核查与数学点拨"
+    parsed = {
+        "action": "soft_whisper",
+        "should_speak": True,
+        "status": "stuck" if trigger in {"hint_step", "gesture_question"} else "on_track",
+        "urgency": "gentle",
+        "detected_stage": "思考中",
+        "progress_percent": 0,
+        "headline": "让我仔细看看",
+        "suggestion": persona_profile["thinking_example"],
+        "pin": None,
+        "need_deep": True,
+        "deep_focus": fallback_focus,
+        "thinking_caption": _pick_thinking_caption(persona_profile, fallback_focus),
+        "next_check_in_seconds": 45,
+        "wake_on": ["erase_burst", "long_pause", "milestone"],
+        "memory": {},
+        "digest": {},
+        "next_hint_level": min(4, hint_level + 1),
+    }
+    return parsed, meta
 
 
 @csrf_exempt
@@ -2318,6 +2747,7 @@ def companion_check_view(request: HttpRequest, board_id: uuid.UUID) -> HttpRespo
             raise WhiteboardError("提示等级必须是 1 到 4 的整数") from exc
         raw_brain = str(payload.get("brain") or "deep").strip().lower()
         brain = raw_brain if raw_brain in VALID_BRAINS else "deep"
+        wants_stream = payload.get("stream") is True
         user_message = str(payload.get("user_message") or "").strip()[:MAX_USER_MESSAGE_CHARS]
         fast_reply = str(payload.get("fast_reply") or "").strip()[:240]
         deep_focus = str(payload.get("deep_focus") or "").strip()[:120]
@@ -2452,38 +2882,6 @@ def companion_check_view(request: HttpRequest, board_id: uuid.UUID) -> HttpRespo
                 persona_profile=persona_profile,
                 blackboard=blackboard,
             )
-            try:
-                raw_reply, meta = _invoke_companion_model(prompt, image_urls, brain="fast")
-                parsed = _parse_fast_directive_reply(
-                    raw_reply, hint_level=hint_level, trigger=trigger, gesture=gesture, persona_profile=persona_profile
-                )
-            except library_ai_settings.TruncationError:
-                if prefs["dual_mode"] == "dual" and deep_info.get("ready"):
-                    # Graceful degradation: if a reasoning fast model hits its short token budget,
-                    # hand off seamlessly to Slow Brain with a natural buffer line instead of 503.
-                    meta = {"model": str(fast_info.get("model") or "")}
-                    fallback_focus = f"完成 Level {hint_level} 核查与数学点拨"
-                    parsed = {
-                        "action": "soft_whisper",
-                        "should_speak": True,
-                        "status": "stuck" if trigger in {"hint_step", "gesture_question"} else "on_track",
-                        "urgency": "gentle",
-                        "detected_stage": "思考中",
-                        "progress_percent": 0,
-                        "headline": "让我仔细看看",
-                        "suggestion": persona_profile["thinking_example"],
-                        "pin": None,
-                        "need_deep": True,
-                        "deep_focus": fallback_focus,
-                        "thinking_caption": _pick_thinking_caption(persona_profile, fallback_focus),
-                        "next_check_in_seconds": 45,
-                        "wake_on": ["erase_burst", "long_pause", "milestone"],
-                        "memory": {},
-                        "digest": {},
-                        "next_hint_level": min(4, hint_level + 1),
-                    }
-                else:
-                    raise
         else:
             prompt = _build_companion_prompt(
                 question=question,
@@ -2502,138 +2900,156 @@ def companion_check_view(request: HttpRequest, board_id: uuid.UUID) -> HttpRespo
                 persona_profile=persona_profile,
                 dossier=dossier,
             )
+
+        if wants_stream:
+            # Stream live visible deltas for interactive turns & Stage-2 deep handoffs;
+            # keep auto_* patrols flicker-free until final restraint/collapse decision.
+            allow_live_delta = trigger not in AUTO_TRIGGERS or bool(fast_reply)
+
+            def _sse_stream() -> Iterator[str]:
+                yield _format_sse("start", {"brain": brain})
+                raw_reply = ""
+                meta: dict[str, Any] = {}
+                parsed: dict[str, Any] | None = None
+                fast_filter = _FastDirectiveStreamFilter() if brain == "fast" else None
+                deep_extractor = _JsonSuggestionStreamExtractor() if brain == "deep" else None
+                last_think_emit = 0.0
+                emitted_delta = False
+
+                try:
+                    for ev_kind, ev_val in _invoke_companion_model_stream(prompt, image_urls, brain=brain):
+                        if ev_kind == "reasoning":
+                            now_ts = time.monotonic()
+                            if allow_live_delta and now_ts - last_think_emit >= 1.2:
+                                last_think_emit = now_ts
+                                caption = _pick_thinking_caption(persona_profile, deep_focus)
+                                yield _format_sse("thinking", {"caption": caption})
+                        elif ev_kind == "content":
+                            piece = str(ev_val or "")
+                            if not piece or not allow_live_delta:
+                                continue
+                            if fast_filter is not None:
+                                out_chunk = fast_filter.feed(piece)
+                            elif deep_extractor is not None:
+                                out_chunk = deep_extractor.feed(piece)
+                            else:
+                                out_chunk = ""
+                            if out_chunk:
+                                emitted_delta = True
+                                yield _format_sse("delta", {"text": out_chunk})
+                        elif ev_kind == "done":
+                            done_obj = ev_val if isinstance(ev_val, dict) else {}
+                            raw_reply = str(done_obj.get("text") or "")
+                            meta = {
+                                "model": str(done_obj.get("model") or ""),
+                                "thinking": bool(done_obj.get("thinking")),
+                            }
+
+                    if allow_live_delta and fast_filter is not None:
+                        tail = fast_filter.flush()
+                        if tail:
+                            emitted_delta = True
+                            yield _format_sse("delta", {"text": tail})
+
+                    if brain == "fast":
+                        parsed = _parse_fast_directive_reply(
+                            raw_reply,
+                            hint_level=hint_level,
+                            trigger=trigger,
+                            gesture=gesture,
+                            persona_profile=persona_profile,
+                        )
+                    else:
+                        parsed = _parse_companion_json(
+                            raw_reply, hint_level=hint_level, trigger=trigger, brain=brain, gesture=gesture
+                        )
+                except library_ai_settings.TruncationError:
+                    if brain == "fast" and prefs["dual_mode"] == "dual" and deep_info.get("ready"):
+                        parsed, meta = _fast_truncation_fallback(
+                            trigger=trigger, hint_level=hint_level, persona_profile=persona_profile, fast_info=fast_info
+                        )
+                        if allow_live_delta and not emitted_delta and parsed["suggestion"]:
+                            yield _format_sse("delta", {"text": parsed["suggestion"]})
+                    else:
+                        yield _format_sse("error", {"ok": False, "error": "回复超过长度限制，请稍后重试。"})
+                        return
+                except library_ai_settings.ServiceError as exc:
+                    yield _format_sse("error", {"ok": False, "error": str(exc)})
+                    return
+                except Exception as exc:  # noqa: BLE001 - 流式异常转 SSE error 避免前端挂起
+                    logger.warning("whiteboard companion stream failed: %s", exc)
+                    yield _format_sse("error", {"ok": False, "error": f"伴学分析暂时未完成：{exc}"})
+                    return
+
+                final_payload = _finalize_companion_turn(
+                    board=board,
+                    parsed=parsed,
+                    meta=meta,
+                    brain=brain,
+                    trigger=trigger,
+                    hint_level=hint_level,
+                    turn_id=turn_id,
+                    user_message=user_message,
+                    state=state,
+                    recent_tips=recent_tips,
+                    prior_memory=prior_memory,
+                    blackboard=blackboard,
+                    expected_fp=expected_fp,
+                    api_info=api_info,
+                    fast_info=fast_info,
+                    deep_info=deep_info,
+                    persona_profile=persona_profile,
+                    used_vision=bool(image_urls),
+                    has_previous_image=has_previous_image,
+                )
+                yield _format_sse("done", final_payload)
+
+            stream_resp = StreamingHttpResponse(_sse_stream(), content_type="text/event-stream; charset=utf-8")
+            stream_resp["Cache-Control"] = "no-cache, no-transform"
+            stream_resp["X-Accel-Buffering"] = "no"
+            return stream_resp
+
+        if brain == "fast":
+            try:
+                raw_reply, meta = _invoke_companion_model(prompt, image_urls, brain="fast")
+                parsed = _parse_fast_directive_reply(
+                    raw_reply, hint_level=hint_level, trigger=trigger, gesture=gesture, persona_profile=persona_profile
+                )
+            except library_ai_settings.TruncationError:
+                if prefs["dual_mode"] == "dual" and deep_info.get("ready"):
+                    parsed, meta = _fast_truncation_fallback(
+                        trigger=trigger, hint_level=hint_level, persona_profile=persona_profile, fast_info=fast_info
+                    )
+                else:
+                    raise
+        else:
             raw_reply, meta = _invoke_companion_model(prompt, image_urls)
             parsed = _parse_companion_json(
                 raw_reply, hint_level=hint_level, trigger=trigger, brain=brain, gesture=gesture
             )
 
-        result = _apply_restraint_policy(parsed, trigger=trigger, recent_tips=recent_tips)
-
-        # In auto checks, if Fast Brain decided to stay silent or quiet_nod, don't wake Deep Brain
-        if brain == "fast" and trigger in AUTO_TRIGGERS and result["action"] in {"stay_silent", "quiet_nod"}:
-            result["need_deep"] = False
-        # Only suggest deep handoff if Deep Brain is actually ready & configured in dual mode
-        if brain == "fast" and not deep_info.get("ready"):
-            result["need_deep"] = False
-        if brain == "fast" and result.get("need_deep") and not result.get("thinking_caption"):
-            result["thinking_caption"] = _pick_thinking_caption(persona_profile, result.get("deep_focus") or "")
-
-        # Post-invocation Stale Turn Guard: re-read DB in case a newer Barge-In turn arrived while Slow Brain ran
-        if brain == "deep" and turn_id > 0:
-            board.refresh_from_db(fields=["companion_state"])
-            fresh_state = dict(board.companion_state) if isinstance(board.companion_state, dict) else {}
-            fresh_bb = _load_blackboard(fresh_state)
-            if int(fresh_bb.get("latest_turn_id") or 0) > turn_id:
-                return JsonResponse(
-                    {
-                        "ok": True,
-                        "skipped": True,
-                        "reason": "stale_turn",
-                        "brain": brain,
-                        "result": {
-                            "action": "stay_silent",
-                            "should_speak": False,
-                            "status": "on_track",
-                            "urgency": "silent",
-                            "detected_stage": "书写中",
-                            "progress_percent": 0,
-                            "headline": "",
-                            "suggestion": "",
-                            "pin": None,
-                            "need_deep": False,
-                            "deep_focus": "",
-                            "next_check_in_seconds": 45,
-                            "wake_on": ["erase_burst", "long_pause", "milestone"],
-                            "next_hint_level": hint_level,
-                        },
-                    }
-                )
-            state = fresh_state
-            recent_tips = list(state.get("tips") or [])
-            blackboard = fresh_bb
-
-        now_iso = timezone.now().isoformat()
-        state["last_checked_at"] = now_iso
-        state["last_stage"] = result["detected_stage"]
-        if result["progress_percent"] > 0:
-            state["last_progress"] = result["progress_percent"]
-        state["last_status"] = result["status"]
-        state["last_action"] = result["action"]
-        if brain == "deep":
-            next_memory = _clean_memory(result.get("memory"))
-            if any(next_memory.values()):
-                state["memory"] = {
-                    key: next_memory[key] or prior_memory.get(key, "")
-                    for key in ("student_approach", "holding_back", "mood")
-                }
-            # Merge Slow Brain's rolling State Digest into SharedBlackboard (TalkAct pattern)
-            next_digest = _clean_digest(result.get("digest"), fallback_memory=next_memory)
-            prev_digest = blackboard.get("digest") or {}
-            merged_digest = {
-                key: next_digest.get(key) or prev_digest.get(key, "")
-                for key in ("canvas_summary", "student_approach", "verified_facts", "holding_back", "next_step_clue")
-            }
-            if any(merged_digest.values()):
-                merged_digest["updated_at"] = now_iso
-                blackboard["digest"] = merged_digest
-
-        # Only persist final tips & clean transcript turns (never pollute transcript with stalling lines)
-        is_final_turn = brain == "deep" or not result.get("need_deep")
-        if is_final_turn:
-            transcript = list(blackboard.get("transcript") or [])
-            if user_message:
-                if not transcript or transcript[-1].get("role") != "user" or transcript[-1].get("text") != user_message:
-                    transcript.append({"role": "user", "text": user_message[:300], "at": now_iso})
-            if result["should_speak"] and (result["suggestion"] or result.get("pin")):
-                spoken_final = str(result["suggestion"] or (result.get("pin") or {}).get("note") or "").strip()
-                if spoken_final:
-                    transcript.append({"role": "assistant", "text": spoken_final[:300], "at": now_iso})
-                recent_tips.append(
-                    {
-                        "id": uuid.uuid4().hex[:10],
-                        "at": now_iso,
-                        "trigger": trigger,
-                        "brain": brain,
-                        "action": result["action"],
-                        "hint_level": hint_level,
-                        "status": result["status"],
-                        "urgency": result["urgency"],
-                        "headline": result["headline"],
-                        "suggestion": result["suggestion"],
-                        "pin": result.get("pin"),
-                        "user_message": user_message,
-                    }
-                )
-                state["tips"] = recent_tips[-MAX_COMPANION_TIPS:]
-            blackboard["transcript"] = transcript[-MAX_BLACKBOARD_TRANSCRIPT:]
-
-        # Preserve any background silent pre-think that finished concurrently while this turn ran
-        if not _has_valid_prethink(blackboard.get("prethink"), expected_fp):
-            board.refresh_from_db(fields=["companion_state"])
-            latest_state = dict(board.companion_state) if isinstance(board.companion_state, dict) else {}
-            latest_bb = _load_blackboard(latest_state)
-            if _has_valid_prethink(latest_bb.get("prethink"), expected_fp):
-                blackboard["prethink"] = latest_bb["prethink"]
-
-        state["blackboard"] = blackboard
-        board.companion_state = state
-        board.save(update_fields=["companion_state", "updated_at"])
-
-        public_result = {k: v for k, v in result.items() if k not in {"memory", "digest"}}
-        fallback_model = str(fast_info.get("model") or api_info["model"]) if brain == "fast" else str(api_info["model"])
-        return JsonResponse(
-            {
-                "ok": True,
-                "skipped": False,
-                "brain": brain,
-                "brain_label": "快脑" if brain == "fast" else "推理脑",
-                "used_vision": bool(image_urls),
-                "used_diff": has_previous_image,
-                "used_prethink": _has_valid_prethink(blackboard.get("prethink"), expected_fp),
-                "model": str(meta.get("model") or fallback_model),
-                "result": public_result,
-            }
+        final_payload = _finalize_companion_turn(
+            board=board,
+            parsed=parsed,
+            meta=meta,
+            brain=brain,
+            trigger=trigger,
+            hint_level=hint_level,
+            turn_id=turn_id,
+            user_message=user_message,
+            state=state,
+            recent_tips=recent_tips,
+            prior_memory=prior_memory,
+            blackboard=blackboard,
+            expected_fp=expected_fp,
+            api_info=api_info,
+            fast_info=fast_info,
+            deep_info=deep_info,
+            persona_profile=persona_profile,
+            used_vision=bool(image_urls),
+            has_previous_image=has_previous_image,
         )
+        return JsonResponse(final_payload)
     except WhiteboardError as exc:
         return JsonResponse({"ok": False, "error": str(exc)}, status=exc.status)
     except library_ai_settings.ServiceError as exc:
