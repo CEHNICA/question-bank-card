@@ -949,20 +949,20 @@ async function chooseCommunityFields(api, scope, options = {}) {
     dialog.querySelector('[data-scope]').textContent =
       '已入库 ' + published.total + ' 题，含题面、配图、解析和标签。以下内容可选。';
     const labels = {links: '参考链接（含视频时间点）', display_name: '自定义名称', note: '个人备注'};
-    const counts = {};
+    const countLabels = {};
     function row(key, title) {
       const label = document.createElement('label');
       const box = document.createElement('input');
       box.type = 'checkbox';
       box.name = key;
       boxes[key] = box;
-      counts[key] = document.createElement('small');
-      label.append(box, document.createTextNode(title), counts[key]);
+      countLabels[key] = document.createElement('small');
+      label.append(box, document.createTextNode(title), countLabels[key]);
       dialog.querySelector('[data-rows]').append(label);
     }
     if (scope.paper_ids && drafts.total) {
       row('drafts', '未入库题卡（含草稿和识读内容）');
-      counts.drafts.textContent = drafts.total + ' 题';
+      countLabels.drafts.textContent = drafts.total + ' 题';
     }
     for (const [key, title] of Object.entries(labels)) row(key, title);
     if (options.exportOnly) row('originals', '附带原卷（我确认有权分享）');
@@ -973,7 +973,7 @@ async function chooseCommunityFields(api, scope, options = {}) {
       for (const key of Object.keys(labels)) {
         const n = published[key] + (extra?.[key] || 0);
         const unit = key === 'links' ? ' 条' : ' 题';
-        counts[key].textContent = n + unit;
+        countLabels[key].textContent = n + unit;
         boxes[key].disabled = !n;
         if (!n) boxes[key].checked = false;
         if (boxes[key].checked) summary.push(labels[key].split('（')[0] + ' ' + n + unit);
