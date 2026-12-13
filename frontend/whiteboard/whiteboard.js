@@ -116,6 +116,7 @@
     companionBusyBrain: '',
     companionSeq: 0,
     companionTurnId: 0,
+    pendingUser: null,
     deepAbortController: null,
     deepStartedStrokeCount: 0,
     prethinkTimer: null,
@@ -1785,6 +1786,7 @@
   }
 
   function abortPendingDeepThink({ removeStallTip = true, silent = false } = {}) {
+    state.pendingUser = null;
     if (state.deepAbortController) {
       try {
         state.deepAbortController.abort();
@@ -2108,7 +2110,7 @@
     const visibleTips = state.companionTips.filter((t) => !t.dismissed);
     feed.innerHTML = '';
 
-    if (visibleTips.length === 0 && !state.solutionRevealed) {
+    if (visibleTips.length === 0 && !state.solutionRevealed && !state.pendingUser) {
       const card = document.createElement('div');
       card.id = 'wbCalmEmpty';
       card.className = 'wb-calm-card';
@@ -2257,6 +2259,19 @@
       feed.appendChild(card);
     });
 
+    if (state.pendingUser) {
+      // 乐观上屏：点发送的瞬间就显示用户气泡与「正在输入」，不必等截图与模型返回
+      const pendingBubble = document.createElement('div');
+      pendingBubble.className = 'wb-msg-user';
+      pendingBubble.textContent = state.pendingUser.text;
+      feed.appendChild(pendingBubble);
+      const typing = document.createElement('div');
+      typing.className = 'wb-typing-bubble';
+      typing.setAttribute('aria-label', '正在输入');
+      typing.innerHTML = '<span class="wb-thinking-dots" aria-hidden="true"><i></i><i></i><i></i></span>';
+      feed.appendChild(typing);
+    }
+
     if (state.solutionRevealed) {
       renderReferenceSolutionCard(feed);
     }
@@ -2342,6 +2357,16 @@
     const turnId = ++state.companionTurnId;
     const boardId = state.board.id;
     const firstBrain = (dualMode === 'deep_only' || !fastReady) ? 'deep' : 'fast';
+    if (userMessage && !isAuto) {
+      state.pendingUser = { seq, text: userMessage };
+      renderCompanionFeed();
+    }
+    const clearPendingUser = () => {
+      if (state.pendingUser && state.pendingUser.seq === seq) {
+        state.pendingUser = null;
+        renderCompanionFeed();
+      }
+    };
 
     state.companionBusy = true;
     state.companionBusyBrain = firstBrain;
@@ -2450,6 +2475,7 @@
             : window.WhiteboardCompanion.shouldStartCollapsed({ trigger, action }),
           dismissed: false,
         };
+        if (state.pendingUser && state.pendingUser.seq === seq) state.pendingUser = null;
         state.companionTips.push(tip);
         renderCompanionFeed();
       }
@@ -2591,6 +2617,7 @@
       }
       if (state.monitor) state.monitor.markChecked(Date.now(), { countAsBlankPrompt: blankPrompt, isAuto });
     } finally {
+      clearPendingUser();
       if (!handoffStarted && seq === state.companionSeq) {
         state.companionBusy = false;
         state.companionBusyBrain = '';
