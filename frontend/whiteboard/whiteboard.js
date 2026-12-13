@@ -1772,17 +1772,23 @@
     }
 
     const hasUnreadCollapsed = state.companionTips.some((item) => item.collapsed && !item.dismissed);
+    let panelMood = 'calm';
     if (info.code === 'snoozed') {
       setCompanionDots('is-snoozed');
-    } else if (state.companionBusy) {
+      panelMood = 'snoozed';
+    } else if (state.companionBusy || state.pendingUser) {
       setCompanionDots('is-watching');
+      panelMood = 'thinking';
     } else if (nodActive) {
       setCompanionDots('is-nod');
+      panelMood = 'nod';
     } else if (hasUnreadCollapsed || state.spatialPins.length > 0) {
       setCompanionDots('is-tip');
+      panelMood = 'tip';
     } else {
       setCompanionDots('is-calm');
     }
+    if (els.companionPanel) els.companionPanel.dataset.mood = panelMood;
   }
 
   function abortPendingDeepThink({ removeStallTip = true, silent = false } = {}) {
@@ -1823,10 +1829,17 @@
     const copy = PERSONA_COPY[key] || PERSONA_COPY.lively;
     const customName = String(state.companionApi?.custom_persona_name || '').trim();
     const customPrompt = String(state.companionApi?.custom_persona_prompt || '').trim();
+    const displayLabel = key === 'custom'
+      ? (customName || state.companionApi?.persona_label || copy.label)
+      : (state.companionApi?.persona_label || copy.label);
     if (els.personaPillText) {
-      els.personaPillText.textContent = key === 'custom'
-        ? (customName || state.companionApi?.persona_label || copy.label)
-        : (state.companionApi?.persona_label || copy.label);
+      els.personaPillText.textContent = displayLabel;
+    }
+    if (els.companionPanel) {
+      els.companionPanel.dataset.persona = key;
+    }
+    if (els.askInput) {
+      els.askInput.placeholder = `跟${displayLabel}聊聊这题…`;
     }
     if (els.customPersonaPreview) {
       if (customPrompt) {
@@ -2104,6 +2117,43 @@
     }, { passive: true });
   }
 
+  function buddyAvatarMarkup(size = 26) {
+    return [
+      `<svg class="wb-buddy-svg" viewBox="0 0 48 48" width="${size}" height="${size}" fill="none" aria-hidden="true">`,
+      '  <path class="wb-buddy-stem" d="M24 13.5C24 9.5 25.8 7 27.6 5.8" stroke="#166534" stroke-width="2.4" stroke-linecap="round"/>',
+      '  <path class="wb-buddy-leaf" d="M25.6 10.6C27.2 4.6 34.4 3.4 37.8 6.8C35.8 11.4 30.2 13.2 25.6 10.6Z" fill="#22B573"/>',
+      '  <path d="M27.4 9.8C30 8.6 32.8 7.7 35.4 7.2" stroke="#D1FAE5" stroke-width="1.2" stroke-linecap="round"/>',
+      '  <circle class="wb-buddy-body" cx="24" cy="27.5" r="15.8" fill="#FF842D"/>',
+      '  <ellipse cx="18.2" cy="19.6" rx="5.2" ry="2.7" transform="rotate(-24 18.2 19.6)" fill="#FFF4E6" opacity="0.52"/>',
+      '  <ellipse cx="15.2" cy="29.8" rx="2.7" ry="1.6" fill="#FF5A36" opacity="0.34"/>',
+      '  <ellipse cx="32.8" cy="29.8" rx="2.7" ry="1.6" fill="#FF5A36" opacity="0.34"/>',
+      '  <g class="wb-buddy-eyes">',
+      '    <rect x="17.3" y="23.8" width="3.1" height="4.4" rx="1.55" fill="#2C1A0E"/>',
+      '    <rect x="27.6" y="23.8" width="3.1" height="4.4" rx="1.55" fill="#2C1A0E"/>',
+      '    <circle cx="18.3" cy="25.0" r="0.75" fill="#FFFFFF"/>',
+      '    <circle cx="28.6" cy="25.0" r="0.75" fill="#FFFFFF"/>',
+      '  </g>',
+      '  <g class="wb-buddy-glasses">',
+      '    <circle cx="18.9" cy="26.0" r="4.1" stroke="#3F2A1D" stroke-width="1.4" fill="rgba(255,255,255,0.18)"/>',
+      '    <circle cx="29.1" cy="26.0" r="4.1" stroke="#3F2A1D" stroke-width="1.4" fill="rgba(255,255,255,0.18)"/>',
+      '    <path d="M23.0 26.0H25.0" stroke="#3F2A1D" stroke-width="1.4"/>',
+      '  </g>',
+      '  <path class="wb-buddy-mouth" d="M21.0 31.3Q24 33.9 27.0 31.3" stroke="#2C1A0E" stroke-width="1.8" stroke-linecap="round"/>',
+      '</svg>',
+    ].join('');
+  }
+
+  function wrapWithBuddyAvatar(contentNode, { thinking = false } = {}) {
+    const row = document.createElement('div');
+    row.className = `wb-tip-row${thinking ? ' is-thinking' : ''}`;
+    const avatar = document.createElement('div');
+    avatar.className = 'wb-mini-avatar';
+    avatar.setAttribute('aria-hidden', 'true');
+    avatar.innerHTML = buddyAvatarMarkup(24);
+    row.append(avatar, contentNode);
+    return row;
+  }
+
   function renderCompanionFeed() {
     const feed = els.companionFeed;
     if (!feed) return;
@@ -2118,15 +2168,28 @@
       const pCopy = PERSONA_COPY[activePersonaKey()] || PERSONA_COPY.lively;
       const subText = isAutoMode ? pCopy.calmAuto : pCopy.calmManual;
       card.innerHTML = [
-        '<div class="wb-calm-glyph" aria-hidden="true">',
-        '  <svg viewBox="0 0 24 24" width="21" height="21" fill="none" stroke="currentColor" stroke-width="1.45" stroke-linecap="round" stroke-linejoin="round">',
-        '    <path d="M12 20h9"/>',
-        '    <path d="M16.5 3.5a2.12 2.12 0 1 1 3 3L7 19l-4 1 1-4Z"/>',
-        '  </svg>',
-        '</div>',
+        `<div class="wb-calm-mascot" aria-hidden="true">${buddyAvatarMarkup(58)}</div>`,
         `<div class="wb-calm-title">${escapeHtml(pCopy.calmTitle)}</div>`,
         `<div id="wbCalmSub" class="wb-calm-sub">${escapeHtml(subText)}</div>`,
       ].join('');
+      const starters = document.createElement('div');
+      starters.className = 'wb-starter-pills';
+      const s1 = document.createElement('button');
+      s1.type = 'button';
+      s1.className = 'wb-starter-pill';
+      s1.textContent = '这题从哪下手？';
+      s1.addEventListener('click', () => {
+        void requestCompanionCheck({ trigger: 'hint_step', hintLevel: 1 });
+      });
+      const s2 = document.createElement('button');
+      s2.type = 'button';
+      s2.className = 'wb-starter-pill is-sage';
+      s2.textContent = '先看一眼画布';
+      s2.addEventListener('click', () => {
+        void requestCompanionCheck({ trigger: 'manual_check', hintLevel: 1 });
+      });
+      starters.append(s1, s2);
+      card.appendChild(starters);
       feed.appendChild(card);
       return;
     }
@@ -2183,7 +2246,7 @@
         });
         actions.append(expandBtn, dismissBtn);
         card.appendChild(actions);
-        feed.appendChild(card);
+        feed.appendChild(wrapWithBuddyAvatar(card));
         return;
       }
 
@@ -2256,7 +2319,7 @@
 
       card.appendChild(body);
       if (actions.childElementCount > 0) card.appendChild(actions);
-      feed.appendChild(card);
+      feed.appendChild(wrapWithBuddyAvatar(card, { thinking: Boolean(tip.deepPending) }));
     });
 
     if (state.pendingUser) {
@@ -2269,7 +2332,7 @@
       typing.className = 'wb-typing-bubble';
       typing.setAttribute('aria-label', '正在输入');
       typing.innerHTML = '<span class="wb-thinking-dots" aria-hidden="true"><i></i><i></i><i></i></span>';
-      feed.appendChild(typing);
+      feed.appendChild(wrapWithBuddyAvatar(typing, { thinking: true }));
     }
 
     if (state.solutionRevealed) {
@@ -2797,9 +2860,11 @@
   }
 
   function setupResizer() {
-    const savedWidth = Number(readPref(STORAGE_KEYS.companionWidth, '266'));
-    if (Number.isFinite(savedWidth) && savedWidth >= 236 && savedWidth <= 440) {
-      els.companionPanel.style.width = `${savedWidth}px`;
+    const rawSaved = readPref(STORAGE_KEYS.companionWidth, '');
+    const savedWidth = rawSaved ? Number(rawSaved) : 308;
+    const initialWidth = rawSaved === '266' ? 308 : savedWidth;
+    if (Number.isFinite(initialWidth) && initialWidth >= 256 && initialWidth <= 460) {
+      els.companionPanel.style.width = `${initialWidth}px`;
     }
     let dragging = false;
     els.resizer.addEventListener('pointerdown', (evt) => {
@@ -2809,14 +2874,14 @@
     });
     els.resizer.addEventListener('pointermove', (evt) => {
       if (!dragging) return;
-      const next = Math.max(236, Math.min(440, window.innerWidth - evt.clientX));
+      const next = Math.max(256, Math.min(460, window.innerWidth - evt.clientX));
       els.companionPanel.style.width = `${Math.round(next)}px`;
     });
     const finish = () => {
       if (!dragging) return;
       dragging = false;
       els.resizer.classList.remove('is-dragging');
-      writePref(STORAGE_KEYS.companionWidth, parseInt(els.companionPanel.style.width, 10) || 266);
+      writePref(STORAGE_KEYS.companionWidth, parseInt(els.companionPanel.style.width, 10) || 308);
     };
     els.resizer.addEventListener('pointerup', finish);
     els.resizer.addEventListener('pointercancel', finish);
@@ -3170,13 +3235,20 @@
       }
     });
 
+    const autoGrowAskInput = () => {
+      if (!els.askInput) return;
+      els.askInput.style.height = 'auto';
+      els.askInput.style.height = `${Math.min(92, Math.max(24, els.askInput.scrollHeight))}px`;
+    };
     const sendQuestion = () => {
       const text = String(els.askInput.value || '').trim();
       if (!text) return;
       els.askInput.value = '';
+      autoGrowAskInput();
       void requestCompanionCheck({ trigger: 'user_question', hintLevel: 2, userMessage: text });
     };
     els.askSendBtn.addEventListener('click', sendQuestion);
+    els.askInput.addEventListener('input', autoGrowAskInput);
     els.askInput.addEventListener('keydown', (evt) => {
       if (evt.isComposing || evt.keyCode === 229) return;
       if (evt.key === 'Enter' && !evt.shiftKey) {
