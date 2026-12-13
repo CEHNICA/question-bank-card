@@ -1,18 +1,20 @@
 name: ci
 
-# 每次推送和每个 PR 都跑：代码规范、类型检查、三组测试。
+# 主分支推送、PR 和手动触发时运行：代码规范、类型检查、三组测试。
 # 任何一条不过，这个提交就不能合进去 —— 门禁的意义就在这里。
 on:
   push:
+    branches: [main]
   pull_request:
+  workflow_dispatch:
 
 permissions:
   contents: read
 
-# 同一个分支上的新推送取消旧的那次，省机器。
+# 仅同一 PR 的新提交取消旧检查，主分支和手动运行独立保留。
 concurrency:
-  group: ci-${{ github.ref }}
-  cancel-in-progress: true
+  group: ci-${{ github.workflow }}-${{ github.event_name }}-${{ github.event.pull_request.number || github.run_id }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
   checks:
@@ -47,7 +49,7 @@ jobs:
         run: python -m mypy --config-file pyproject.toml backend/core
 
       - name: Test desktop launcher
-        run: python -m unittest test_launcher test_update_handoff test_backup test_app_window test_exit_dialog test_credential_dialog test_packaging test_release_signing test_assistant_setup test_create_shortcut test_dev_script
+        run: python -m unittest test_launcher test_update_handoff test_backup test_app_window test_exit_dialog test_credential_dialog test_packaging test_release_signing test_assistant_setup test_create_shortcut test_dev_script test_upload_123pan
       - name: Test backend
         working-directory: backend
         env:
