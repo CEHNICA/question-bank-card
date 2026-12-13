@@ -3490,7 +3490,7 @@
       sortAndRenderPapers(currentPaperSort);
     }
 
-    // 社区题包：先选文件夹，再问要不要附带原卷（默认不带），预览里不放答案。
+    // 社区题包：先选文件夹，再确认附带内容。
     async function exportCommunityPack(paperId) {
       if (!paperId || typeof fetch !== 'function') return;
       const headers = { 'Content-Type': 'application/json', 'X-QB-Request': '1', 'Referer': window.location.href };
@@ -3499,16 +3499,13 @@
         const pickedBody = await picked.json().catch(() => ({}));
         if (!picked.ok) throw new Error(pickedBody.error || '没能打开文件夹选择窗口。');
         if (pickedBody.cancelled || !pickedBody.directory) return;
-        const includeOriginals = window.confirm(
-          '要把原卷 PDF / Word 一起放进社区题包吗？\n\n' +
-          '默认不带：只放题目、配图、解析和标签。\n' +
-          '只有原卷是你自己出的、或你确认有权分享时才点「确定」。'
-        );
+        const choices = await chooseCommunityFields(API_BASE, {paper_ids: [paperId]}, {exportOnly: true});
+        if (!choices) return;
         showToast('正在打社区题包…', 'info');
         const res = await fetch(`${API_BASE}/api/backup/community-export`, {
           method: 'POST',
           headers,
-          body: JSON.stringify({ directory: pickedBody.directory, paper_ids: [paperId], include_originals: includeOriginals })
+          body: JSON.stringify({ directory: pickedBody.directory, paper_ids: [paperId], ...choices })
         });
         const body = await res.json().catch(() => ({}));
         if (!res.ok) throw new Error(body.error || '社区题包没打成，请重试。');
@@ -3796,7 +3793,7 @@
       const oneNoteEl = document.getElementById('commPubIncludeOneNote');
       const oneNoteLabel = document.getElementById('commPubIncludeOneNoteLabel');
       if (oneNoteRow) oneNoteRow.classList.toggle('hidden', oneNoteCount === 0);
-      if (oneNoteEl) oneNoteEl.checked = oneNoteCount > 0;
+      if (oneNoteEl) oneNoteEl.checked = false;
       if (oneNoteLabel) {
         oneNoteLabel.textContent = `📝 附带我的 OneNote 思考与做题步骤（已关联 ${oneNoteCount} 题；导为步骤图排在题目下方，分享页可点击放大）`;
       }
@@ -3830,7 +3827,7 @@
       if (btnEl) {
         btnEl.disabled = isRunning;
         btnEl.classList.toggle('hidden', isRunning);
-        btnEl.textContent = '打包并上传';
+        btnEl.textContent = '下一步，选择分享内容';
       }
       if (bgBtn) bgBtn.classList.toggle('hidden', !isRunning);
       if (cancelBtn) {
@@ -4172,6 +4169,12 @@
         } else {
           reqPayload.publication_ids = communityPublishTarget.publicationIds;
         }
+        const target = communityPublishTarget;
+        const choices = await chooseCommunityFields(API_BASE, {
+          paper_ids: reqPayload.paper_ids, publication_ids: reqPayload.publication_ids
+        }, {originals: includeOriginals, oneNote: includeOneNote});
+        if (!choices || target !== communityPublishTarget) return;
+        reqPayload.share_fields = choices.share_fields;
         const resp = await fetch(`${API_BASE}/api/backup/community-upload/start`, {
           method: 'POST',
           headers: { 'Content-Type': 'application/json', 'X-QB-Request': '1' },

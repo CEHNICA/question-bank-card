@@ -4259,3 +4259,25 @@
       }
       #basketPreviewModal #previewStatusBadge { white-space: normal; }
     }
+
+#communityFieldsDialog {
+  margin: auto; width: min(440px, 94vw); max-height: 90vh; overflow: auto;
+  padding: 22px; border: 1px solid #dce5e2; border-radius: 16px;
+  color: #20352f; background: white; box-shadow: 0 16px 56px #102d2533;
+  font: 14px/1.55 "Microsoft YaHei UI", sans-serif;
+}
+#communityFieldsDialog::backdrop { background: #102d2559; }
+#communityFieldsDialog h3 { margin: 0; font-size: 18px; font-weight: 650; }
+#communityFieldsDialog p { margin: 8px 0 14px; font-size: 13px; color: #536861; }
+#communityFieldsDialog label {
+  display: flex; gap: 10px; align-items: center; padding: 11px 2px;
+  border-top: 1px solid #e6eeeb; cursor: pointer;
+}
+#communityFieldsDialog label:has(:disabled) { color: #778982; cursor: default; }
+#communityFieldsDialog input { width: 16px; height: 16px; accent-color: #047857; }
+#communityFieldsDialog small { margin-left: auto; font-variant-numeric: tabular-nums; white-space: nowrap; }
+#communityFieldsDialog [data-summary] { padding: 10px 12px; border-radius: 8px; background: #edf8f3; color: #065f46; }
+#communityFieldsDialog footer { display: flex; justify-content: flex-end; gap: 10px; }
+#communityFieldsDialog button { padding: 7px 15px; border: 1px solid #dce5e2; border-radius: 8px; cursor: pointer; }
+#communityFieldsDialog [value="share"] { color: white; background: #047857; border-color: #047857; }
+#communityFieldsDialog button:disabled { opacity: .45; cursor: default; }

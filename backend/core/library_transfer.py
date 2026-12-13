@@ -640,6 +640,7 @@ def _snapshot_database(
     keep_question_ids: set[int] | None = None,
     keep_publication_hexes: set[str] | None = None,
     extra_keep_tag_hexes: set[str] | None = None,
+    share_fields: list[str] | None = None,
 ) -> dict | None:
     """拍一份一致的题库快照。
 
@@ -684,6 +685,15 @@ def _snapshot_database(
         for name, value in sequence:
             writer.execute("INSERT OR REPLACE INTO sqlite_sequence (name, seq) VALUES (?, ?)", (name, value))
         if keep_paper_hexes is not None:
+            if share_fields is not None and "drafts" not in share_fields:
+                published = {
+                    row[0]
+                    for row in writer.execute(
+                        f'SELECT question_id FROM "{PUBLICATION_TABLE}" WHERE status = ? AND question_id IS NOT NULL',
+                        ("published",),
+                    )
+                }
+                keep_question_ids = published if keep_question_ids is None else keep_question_ids & published
             _prune_snapshot_database(
                 writer,
                 keep_paper_hexes,
@@ -691,6 +701,8 @@ def _snapshot_database(
                 keep_publication_hexes=keep_publication_hexes,
                 extra_keep_tag_hexes=extra_keep_tag_hexes,
             )
+            if share_fields is not None:
+                _filter_community_snapshot(writer, share_fields)
         writer.commit()
         if keep_paper_hexes is not None:
             writer.execute("VACUUM")
@@ -1091,6 +1103,86 @@ def _attach_onenote_steps_to_snapshot(snapshot: Path, work_dir: Path, *, max_pag
     return {"attached": attached, "skipped": skipped, "preview_data_uri": preview_data_uri, "files": extra_files}
 
 
+def community_fields(value, *, paper_scope: bool) -> list[str]:
+    allowed = {"links", "display_name", "note"}
+    if paper_scope:
+        allowed.add("drafts")
+    if value is None:
+        return []
+    if not isinstance(value, list) or any(not isinstance(k, str) or k not in allowed for k in value):
+        raise TransferError("分享选项无效，请重新选择。")
+    return sorted(set(value))
+
+
+def community_counts(payload: dict) -> dict:
+    from .models import PublishedQuestion, Question
+
+    papers, pubs, tags = (payload.get(k) for k in ("paper_ids", "publication_ids", "tag_ids"))
+    if sum(x is not None for x in (papers, pubs, tags)) != 1:
+        raise TransferError("请选择一个分享范围。")
+    rows = PublishedQuestion.objects.filter(
+        status="published", question__isnull=False, question__deleted_at__isnull=True
+    )
+    drafts = Question.objects.none()
+    if papers is not None:
+        selected = _resolve_export_papers(papers)
+        rows = rows.filter(paper__in=selected)
+        drafts = Question.objects.filter(paper__in=selected, deleted_at__isnull=True).exclude(
+            pk__in=rows.values("question_id")
+        )
+    elif tags is not None:
+        rows = rows.filter(question_id__in=_resolve_export_folders(tags)["question_ids"])
+    else:
+        rows = rows.filter(pk__in=_resolve_export_publications(pubs)["publication_hexes"])
+
+    def count(query):
+        counts = {"total": 0, "links": 0, "display_name": 0, "note": 0}
+        for links, name, note in query.values_list("links", "display_name", "note").iterator():
+            counts["total"] += 1
+            counts["links"] += len(links or [])
+            counts["display_name"] += bool(name)
+            counts["note"] += bool(note)
+        return counts
+
+    return {"published": count(rows), "drafts": count(drafts)}
+
+
+def _community_source_images(snapshot: Path) -> set[str]:
+    """只收录题卡实际引用的图片，排除同卷其他题和整页识读缓存。"""
+    from .library import figure_cache_digest
+
+    images = set()
+    with contextlib_closing(sqlite3.connect(snapshot)) as reader:
+        for qid, paper_id, raw in reader.execute(f'SELECT id, paper_id, figures FROM "{QUESTION_TABLE}"'):
+            folder = _uuid_text(paper_id)
+            for figure in json.loads(raw or "[]"):
+                if not isinstance(figure, dict):
+                    continue
+                asset = figure.get("word_asset")
+                if asset:
+                    images.add(f"{folder}/word-figures/{asset}")
+                images.add(f"{folder}/figures/q{qid}_{figure_cache_digest(figure, 12)}.png")
+    return images
+
+
+def _filter_community_snapshot(writer: sqlite3.Connection, fields: list[str]) -> None:
+    # 只处理导出副本。已入库题以分享时的正式记录为准，不附带来源卡的旧注释。
+    if _table_exists(writer, "core_metadataundobatch"):
+        writer.execute("DELETE FROM core_metadataundobatch")
+    if "drafts" not in fields:
+        writer.execute(f'DELETE FROM "{BLOCK_TABLE}"')
+        writer.execute(f"""UPDATE "{PAPER_TABLE}" SET notes = '[]', error = '', processing_plan = '{{}}'""")
+    for column, empty in (("links", "[]"), ("display_name", ""), ("note", "")):
+        if column not in fields:
+            for table in (QUESTION_TABLE, PUBLICATION_TABLE):
+                writer.execute(f'UPDATE "{table}" SET "{column}" = ?', (empty,))
+        else:
+            writer.execute(
+                f'UPDATE "{QUESTION_TABLE}" AS q SET "{column}" = p."{column}" '
+                f'FROM "{PUBLICATION_TABLE}" AS p WHERE p.question_id = q.id'
+            )
+
+
 def export_community_pack(
     directory: Path,
     *,
@@ -1099,6 +1191,7 @@ def export_community_pack(
     publication_ids: list[str] | None = None,
     include_originals: bool = False,
     include_onenote: bool = False,
+    share_fields: list[str] | None = None,
     custom_title: str | None = None,
     unlimited: bool = False,
     max_pack_bytes: int | None = None,
@@ -1118,6 +1211,7 @@ def export_community_pack(
         community={
             "include_originals": bool(include_originals) if paper_ids is not None else False,
             "include_onenote": bool(include_onenote),
+            "share_fields": community_fields(share_fields, paper_scope=paper_ids is not None),
             "title": str(custom_title or "").strip(),
             "unlimited": bool(unlimited),
             "max_pack_bytes": max_pack_bytes,
@@ -1469,6 +1563,7 @@ def _export_bundle(
                     keep_question_ids=keep_question_ids,
                     keep_publication_hexes=keep_publication_hexes,
                     extra_keep_tag_hexes=extra_keep_tag_hexes,
+                    share_fields=community.get("share_fields", []) if community is not None else None,
                 )
                 counts_override = snapshot_info["counts"] if snapshot_info else None
                 allowed_publications = snapshot_info["publications"] if snapshot_info else set()
@@ -1549,6 +1644,18 @@ def _export_bundle(
                     sample.pop("_publication", None)
 
             files_list = list(files_iter)
+            if community is not None:
+                referenced = _community_source_images(snapshot)
+
+                def selected_file(path):
+                    relative = path.relative_to(data_root())
+                    return (
+                        relative.parts[0] in {"library", "library-solutions"}
+                        or relative.as_posix() in referenced
+                        or (include_originals and _is_original_document(relative, original_names))
+                    )
+
+                files_list = [path for path in files_list if selected_file(path)]
             total_files = len(files_list) + len(onenote_meta["files"])
             _emit("packing", 0, max(1, total_files), "正在压缩打包题包…")
 

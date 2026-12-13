@@ -24,6 +24,7 @@ function load() {
     setCommPublishStatus: (message) => { if (message) notices.push(message); },
     getCommunitySiteUrl: () => "https://example.invalid",
     API_BASE: "",
+    chooseCommunityFields: async () => ({share_fields: ["links"]}),
     activeCommUploadTaskId: "",
     commUploadPollTimer: null,
     clearTimeout() {},
@@ -50,6 +51,7 @@ test("单题入口发送唯一题目 ID，附带所选笔记，不改为母资�
   assert.equal(requests.length, 1);
   assert.deepEqual(requests[0].publication_ids, ["one"]);
   assert.equal(requests[0].share_kind, "question");
+  assert.deepEqual(requests[0].share_fields, ["links"]);
   assert.equal(requests[0].include_onenote, true);
   assert.equal(requests[0].include_originals, false);
   assert.equal(requests[0].paper_ids, undefined);
@@ -62,4 +64,12 @@ test("无效单题范围在上传前停止", async () => {
   await context.submitCommunityPublish();
   assert.equal(requests.length, 0);
   assert.ok(notices[0].includes("只能上传一道题"));
+});
+
+test("分享选项取消后不创建上传任务", async () => {
+  const { context, requests } = load();
+  context.publishQuestionToCommunity("one");
+  context.chooseCommunityFields = async () => null;
+  await context.submitCommunityPublish();
+  assert.equal(requests.length, 0);
 });

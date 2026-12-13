@@ -171,6 +171,7 @@ urlpatterns = [
     path("api/export-preferences/select", export_preferences.select_export_directory_view),
     path("api/backup/papers", transfer_views.papers_view),
     path("api/backup/export", transfer_views.export_view),
+    path("api/backup/community-counts", transfer_views.community_counts_view),
     path("api/backup/community-export", transfer_views.community_export_view),
     path("api/backup/community-upload", transfer_views.community_upload_view),
     path("api/backup/community-upload/start", transfer_views.community_upload_start_view),
