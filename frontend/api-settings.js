@@ -817,7 +817,7 @@
     badge.id = "intakeEngineBadge";
     heading.append(title, badge);
     section.append(heading,
-      createEl("p", "credential-purpose", "录题助手整卷录入时用的推理模型，与读题、答题分开配置；密钥在下方统一填写，同一家服务共用。"));
+      createEl("p", "credential-purpose", "录题助手整卷录入与内置白板右侧伴学助手共用的推理模型，与读题、答题分开配置；密钥在下方统一填写，同一家服务共用。"));
 
     const engineRow = createEl("label", "model-id-field");
     engineRow.append(createEl("span", "", "推理引擎"));

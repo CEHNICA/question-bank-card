@@ -32,7 +32,7 @@ from django.utils import timezone
 from django.views.decorators.csrf import csrf_exempt
 from PIL import Image, ImageOps, UnidentifiedImageError
 
-from . import library, library_ai_settings, library_solutions, qtypes
+from . import intake_agent_settings, library, library_ai_settings, library_solutions, provider_catalog, qtypes
 from .models import PublishedQuestion, WhiteboardBoard
 
 logger = logging.getLogger("core.whiteboard")
@@ -506,25 +506,68 @@ def save_as_solution_image_view(request: HttpRequest, board_id: uuid.UUID) -> Ht
 # ---------------------------------------------------------------------------
 
 
+def _resolve_companion_config() -> tuple[dict[str, Any] | None, str, dict[str, Any]]:
+    """Resolve the active AI engine for the Companion Learning Agent.
+
+    Priority:
+      1. The dedicated reasoning engine configured in Settings (``intake_agent_settings``),
+         which already falls back to the answer API when no separate reasoning engine is saved.
+      2. Explicit fallback to the verified answer API (``library_ai_settings``) if the user
+         switched the reasoning engine without testing it yet while the answer API is verified.
+    """
+    intake_cfg = intake_agent_settings.load()
+    if intake_cfg.get("ready") is True:
+        source_kind = "reasoning" if intake_cfg.get("source") == "agent" else "answer"
+        return intake_cfg, source_kind, intake_cfg
+
+    answer_status = library_ai_settings.public_status()
+    if answer_status.get("api_ready") is True:
+        return library_ai_settings._load(), "answer", answer_status
+
+    return None, "", intake_cfg
+
+
 def companion_status_payload() -> dict[str, Any]:
     """Read-only API readiness summary for the Companion Learning Agent."""
-    status = library_ai_settings.public_status()
-    api_ready = bool(status.get("api_ready"))
-    supports_images = bool(status.get("supports_images"))
-    provider = str(status.get("provider") or "")
-    provider_label = library_ai_settings.PROVIDER_NAMES.get(provider, provider)
-    model = str(status.get("resolved_model") or status.get("model") or "")
-    if not api_ready:
-        reason = "尚未配置并测通答题 API，请在「设置 → API 配置」中配置支持看图的模型（或一键复用读题密钥）。"
-    elif not supports_images:
-        reason = "当前已配通的 API 未声明支持看图；伴学助手仍支持文字提问，但无法直接审阅你的手写画布。"
+    config, source_kind, fallback_meta = _resolve_companion_config()
+    if config is not None:
+        provider = str(config.get("provider") or "")
+        provider_label = provider_catalog.PROVIDER_NAMES.get(provider, provider)
+        model = str(config.get("resolved_model") or config.get("model") or "")
+        supports_images = bool(config.get("supports_images", True))
+        source_label = "推理引擎" if source_kind == "reasoning" else "答题 API"
+        reason = (
+            ""
+            if supports_images
+            else f"当前已配通的{source_label}未声明支持看图；伴学助手仍支持文字提问，但无法直接审阅你的手写画布。"
+        )
+        return {
+            "ok": True,
+            "api_ready": True,
+            "vision_ready": supports_images,
+            "supports_images": supports_images,
+            "source": source_kind,
+            "source_label": source_label,
+            "provider": provider,
+            "provider_label": provider_label,
+            "model": model,
+            "reason": reason,
+        }
+
+    provider = str(fallback_meta.get("provider") or "")
+    provider_label = provider_catalog.PROVIDER_NAMES.get(provider, provider)
+    model = str(fallback_meta.get("model") or "")
+    if fallback_meta.get("key_configured") and model:
+        reason = f"推理引擎（{provider_label or provider} · {model}）尚未测试通过，请在「设置 → API 配置 → 推理引擎」点击「保存并测试」。"
     else:
-        reason = ""
+        reason = "尚未配置并测通推理引擎（或答题 API），请在「设置 → API 配置 → 推理引擎」中填写密钥并测试通过。"
     return {
         "ok": True,
-        "api_ready": api_ready,
-        "vision_ready": api_ready and supports_images,
-        "supports_images": supports_images,
+        "api_ready": False,
+        "vision_ready": False,
+        "supports_images": False,
+        "source": "",
+        "source_label": "",
         "provider": provider,
         "provider_label": provider_label,
         "model": model,
@@ -756,18 +799,47 @@ def _apply_restraint_policy(
 
 
 def _invoke_companion_model(prompt: str, image_urls: list[str]) -> tuple[str, dict[str, Any]]:
-    library_ai_settings.ensure_api_ready()
-    config = library_ai_settings._load()
-    if image_urls and not config.get("supports_images"):
+    import time as _time
+
+    config, _source_kind, _meta = _resolve_companion_config()
+    if config is None:
+        raise library_ai_settings.ServiceError(companion_status_payload()["reason"])
+
+    request_config = dict(config)
+    if request_config.get("model") in intake_agent_settings.NO_GENERIC_THINKING:
+        request_config["thinking"] = False
+    if image_urls and not request_config.get("supports_images"):
         image_urls = []
-    with library_ai_settings._provider_gate(config):
-        return library_ai_settings._request_once_with_rate_limit(
-            config,
-            prompt,
-            image_urls,
-            1800,
-            explicit_api=True,
-        )
+
+    # Reasoning/thinking models spend tokens on hidden CoT before writing JSON;
+    # give thinking models ample headroom so they never truncate mid-thought.
+    max_tokens = 8000 if request_config.get("thinking") else 2400
+
+    total_attempts = len(library_ai_settings.RATE_LIMIT_BACKOFF) + 1
+    with library_ai_settings._provider_gate(request_config):
+        for attempt in range(total_attempts):
+            try:
+                return library_ai_settings._request(
+                    request_config,
+                    prompt,
+                    image_urls,
+                    max_tokens,
+                    explicit_api=True,
+                    standalone=True,
+                )
+            except library_ai_settings.RateLimitError as error:
+                if attempt >= total_attempts - 1:
+                    raise
+                if library_ai_settings._has_ready_alternate_key(request_config):
+                    continue
+                delay = (
+                    library_ai_settings.RATE_LIMIT_BACKOFF[attempt]
+                    if error.retry_after is None
+                    else min(15.0, error.retry_after)
+                )
+                if delay > 0:
+                    _time.sleep(delay)
+    raise AssertionError("unreachable")
 
 
 @csrf_exempt

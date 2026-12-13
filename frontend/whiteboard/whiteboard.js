@@ -700,13 +700,26 @@
     try {
       const data = await apiJson('/api/whiteboards/companion/status');
       state.companionApi = data;
+      if (els.enginePill) {
+        if (data.api_ready) {
+          const srcLabel = data.source_label || '推理引擎';
+          const modelLabel = data.model || data.provider_label || '';
+          const visionSuffix = data.supports_images ? ' · 支持看图' : ' · 仅文字';
+          els.enginePill.textContent = `当前${srcLabel}：${modelLabel}${visionSuffix}`;
+          els.enginePill.title = `${srcLabel}（${data.provider_label || data.provider || ''} / ${modelLabel}）`;
+          els.enginePill.hidden = false;
+        } else {
+          els.enginePill.hidden = true;
+        }
+      }
       if (!data.api_ready || !data.vision_ready) {
         els.apiNotice.hidden = false;
-        els.apiNoticeText.textContent = `${data.reason || '尚未配置支持看图的 AI 接口。'} `;
+        els.apiNoticeText.textContent = `${data.reason || '尚未配置支持看图的推理引擎。'} `;
       } else {
         els.apiNotice.hidden = true;
       }
     } catch (_) {
+      if (els.enginePill) els.enginePill.hidden = true;
       els.apiNotice.hidden = true;
     }
   }
@@ -1257,6 +1270,7 @@
     els.rhythmPhase = $('wbRhythmPhase');
     els.strokeMetric = $('wbStrokeMetric');
     els.timerMetric = $('wbTimerMetric');
+    els.enginePill = $('wbEnginePill');
     els.progressFill = $('wbProgressFill');
     els.apiNotice = $('wbApiNotice');
     els.apiNoticeText = $('wbApiNoticeText');

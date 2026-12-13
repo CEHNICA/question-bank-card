@@ -674,6 +674,21 @@ body {
   font-variant-numeric: tabular-nums;
 }
 
+.wb-engine-pill {
+  font-size: 11px;
+  color: var(--wb-emerald-deep);
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.wb-engine-pill[hidden] {
+  display: none;
+}
+
 .wb-progress-track {
   height: 4px;
   border-radius: 999px;

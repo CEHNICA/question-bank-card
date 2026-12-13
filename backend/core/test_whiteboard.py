@@ -311,3 +311,62 @@ class WhiteboardTests(TestCase):
             )
             self.assertEqual(unavail.status_code, 503)
             self.assertFalse(unavail.json()["api_ready"])
+
+    def test_companion_prefers_settings_reasoning_engine(self) -> None:
+        reasoning_cfg = {
+            "version": 1,
+            "provider": "opencode_go",
+            "model": "gemini-4-argon",
+            "base_url": "https://opencode.ai/zen/go/v1",
+            "supports_images": True,
+            "thinking": False,
+            "reasoning_effort": "high",
+            "verified": True,
+            "resolved_model": "gemini-4-argon",
+            "source": "agent",
+            "key_configured": True,
+            "ready": True,
+        }
+        answer_unready = {
+            "api_ready": False,
+            "supports_images": False,
+            "provider": "modelscope",
+            "model": "",
+        }
+        with (
+            mock.patch.object(library_whiteboard.intake_agent_settings, "load", return_value=reasoning_cfg),
+            mock.patch.object(library_whiteboard.library_ai_settings, "public_status", return_value=answer_unready),
+        ):
+            status = library_whiteboard.companion_status_payload()
+            self.assertTrue(status["api_ready"])
+            self.assertTrue(status["vision_ready"])
+            self.assertEqual(status["source"], "reasoning")
+            self.assertEqual(status["source_label"], "推理引擎")
+            self.assertEqual(status["model"], "gemini-4-argon")
+
+            with mock.patch.object(
+                library_whiteboard.library_ai_settings,
+                "_request",
+                return_value=('{"should_speak": true, "headline": "ok"}', {"model": "gemini-4-argon"}),
+            ) as req_mock:
+                library_whiteboard._invoke_companion_model("hello", ["data:image/png;base64,abc"])
+                req_mock.assert_called_once()
+                args, kwargs = req_mock.call_args
+                self.assertEqual(args[0]["provider"], "opencode_go")
+                self.assertEqual(args[0]["model"], "gemini-4-argon")
+                self.assertEqual(args[3], 2400)
+                self.assertTrue(kwargs["explicit_api"])
+                self.assertTrue(kwargs["standalone"])
+
+        # Thinking reasoning models receive 8000-token headroom to avoid mid-thought truncation.
+        thinking_cfg = {**reasoning_cfg, "model": "MiniMax-M3.1", "provider": "minimax", "thinking": True}
+        with (
+            mock.patch.object(library_whiteboard.intake_agent_settings, "load", return_value=thinking_cfg),
+            mock.patch.object(
+                library_whiteboard.library_ai_settings,
+                "_request",
+                return_value=('{"should_speak": true, "headline": "ok"}', {"model": "MiniMax-M3.1"}),
+            ) as req_mock,
+        ):
+            library_whiteboard._invoke_companion_model("hello", [])
+            self.assertEqual(req_mock.call_args[0][3], 8000)
