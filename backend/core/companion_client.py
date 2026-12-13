@@ -297,12 +297,20 @@ def open_stream(
 
 def iter_sse_events(resp: requests.Response) -> Iterator[tuple[str, dict[str, Any]]]:
     """Parse SSE frames yielded by the Sidecar into ``(event_name, json_dict)`` tuples."""
+    enc = str(getattr(resp, "encoding", "") or "").strip().lower()
+    if not enc or enc in {"iso-8859-1", "latin-1", "latin1", "ascii"}:
+        try:
+            resp.encoding = "utf-8"
+        except (AttributeError, TypeError):
+            pass
     cur_event = "message"
     data_lines: list[str] = []
-    for raw_line in resp.iter_lines(chunk_size=1, decode_unicode=True):
+    for raw_line in resp.iter_lines(chunk_size=1, decode_unicode=False):
         if raw_line is None:
             continue
-        text_line = raw_line.decode("utf-8", errors="replace") if isinstance(raw_line, bytes) else str(raw_line)
+        text_line = (
+            raw_line.decode("utf-8", errors="replace") if isinstance(raw_line, (bytes, bytearray)) else str(raw_line)
+        )
         line = text_line.rstrip("\r")
         if line == "":
             if data_lines:

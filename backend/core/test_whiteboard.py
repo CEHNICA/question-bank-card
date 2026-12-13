@@ -577,3 +577,16 @@ class WhiteboardTests(TestCase):
         self.assertEqual(bad_resp.status_code, 404)
         traversal_resp = self.client.get("/whiteboard/avatars/../index.html")
         self.assertEqual(traversal_resp.status_code, 404)
+
+    def test_iter_sse_events_decodes_utf8_when_upstream_omits_charset(self) -> None:
+        import requests
+
+        sse_body = 'event: delta\ndata: {"text":"诶，刚坐下就开始刷题啦！"}\n\n'
+        resp = requests.Response()
+        resp.status_code = 200
+        resp.headers["Content-Type"] = "text/event-stream"
+        resp.encoding = "ISO-8859-1"
+        resp.raw = io.BytesIO(sse_body.encode("utf-8"))
+
+        events = list(companion_client.iter_sse_events(resp))
+        self.assertEqual(events, [("delta", {"text": "诶，刚坐下就开始刷题啦！"})])

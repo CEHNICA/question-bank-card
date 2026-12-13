@@ -1574,10 +1574,21 @@ def _request_stream(
         saw_thinking = False
         finish_reason = ""
 
-        for raw_line in response.iter_lines(chunk_size=1, decode_unicode=True):
+        enc = str(getattr(response, "encoding", "") or "").strip().lower()
+        if not enc or enc in {"iso-8859-1", "latin-1", "latin1", "ascii"}:
+            try:
+                response.encoding = "utf-8"
+            except (AttributeError, TypeError):
+                pass
+        for raw_line in response.iter_lines(chunk_size=1, decode_unicode=False):
             if raw_line is None:
                 continue
-            line = raw_line.strip()
+            text_line = (
+                raw_line.decode("utf-8", errors="replace")
+                if isinstance(raw_line, (bytes, bytearray))
+                else str(raw_line)
+            )
+            line = text_line.strip()
             if not line or line.startswith(":"):
                 continue
             if not line.startswith("data:"):
