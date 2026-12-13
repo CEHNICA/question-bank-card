@@ -118,6 +118,8 @@
     companionTurnId: 0,
     deepAbortController: null,
     deepStartedStrokeCount: 0,
+    prethinkTimer: null,
+    prethinkAbortController: null,
     activeThinkingCaption: '',
     customPersonaEditing: false,
     companionTips: [],
@@ -1542,8 +1544,57 @@
     await hydrateBoard(data.board);
   }
 
+  function cancelPendingPrethink() {
+    clearTimeout(state.prethinkTimer);
+    state.prethinkTimer = null;
+    if (state.prethinkAbortController) {
+      try {
+        state.prethinkAbortController.abort();
+      } catch (_) {
+        /* ignore abort errors */
+      }
+      state.prethinkAbortController = null;
+    }
+  }
+
+  function scheduleSilentPrethink(boardData) {
+    cancelPendingPrethink();
+    if (!boardData || !boardData.id || !boardData.publication_id) return;
+    if (boardData.companion_state?.blackboard?.prethink?.ready) return;
+    if (!state.companionApi?.api_ready || state.companionApi?.dual_mode === 'fast_only') return;
+
+    const targetBoardId = boardData.id;
+    // 2.5s 停留防抖：快速切题时不白耗慢脑额度；停下来审题时慢脑静默在后台做透存黑板，绝不主动开口
+    state.prethinkTimer = setTimeout(() => {
+      state.prethinkTimer = null;
+      if (!state.board || state.board.id !== targetBoardId) return;
+      if (!state.companionApi?.api_ready || state.companionApi?.dual_mode === 'fast_only') return;
+      const controller = new AbortController();
+      state.prethinkAbortController = controller;
+      void fetch(`/api/whiteboards/${encodeURIComponent(targetBoardId)}/companion/prethink`, {
+        method: 'POST',
+        signal: controller.signal,
+        headers: { 'X-QB-Request': '1', 'Content-Type': 'application/json' },
+        body: '{}',
+      })
+        .then((resp) => resp.json().catch(() => ({})))
+        .then((data) => {
+          if (state.prethinkAbortController === controller) state.prethinkAbortController = null;
+          if (data && data.ready && state.board && state.board.id === targetBoardId) {
+            state.board.companion_state = state.board.companion_state || {};
+            state.board.companion_state.blackboard = state.board.companion_state.blackboard || {};
+            state.board.companion_state.blackboard.prethink = { ready: true };
+          }
+        })
+        .catch(() => {
+          if (state.prethinkAbortController === controller) state.prethinkAbortController = null;
+        });
+    }, 2500);
+  }
+
   async function hydrateBoard(boardData) {
     state.autoPlaceToken += 1;
+    cancelPendingPrethink();
     abortPendingDeepThink({ removeStallTip: false, silent: true });
     clearGesturePending();
     state.board = boardData;
@@ -1644,6 +1695,7 @@
     } catch (_) {
       /* ignore history update errors */
     }
+    scheduleSilentPrethink(boardData);
   }
 
   // ------------------------- 右侧伴学 Agent 逻辑 -------------------------

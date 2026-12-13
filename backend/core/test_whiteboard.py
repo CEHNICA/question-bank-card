@@ -12,8 +12,16 @@ from unittest import mock
 from django.test import TestCase, override_settings
 from PIL import Image
 
-from . import library_ai_settings, library_whiteboard
-from .models import Paper, PublishedQuestion, Question, WhiteboardBoard
+from . import library_ai_settings, library_solutions, library_whiteboard
+from .models import (
+    LibraryTag,
+    LibraryTagAssignment,
+    LibraryTagSuggestion,
+    Paper,
+    PublishedQuestion,
+    Question,
+    WhiteboardBoard,
+)
 
 
 def _sample_png_data_url(width: int = 120, height: int = 80, color=(255, 255, 255)) -> str:
@@ -1010,3 +1018,174 @@ class WhiteboardTests(TestCase):
         self.assertTrue(trunc_res["need_deep"])
         self.assertTrue(trunc_res["thinking_caption"])
         self.assertTrue(trunc_res["suggestion"])
+
+    def test_silent_background_prethink_caches_across_siblings_and_feeds_fast_brain(self) -> None:
+        # Equip the published question with saved human solution, AI recommended answer, formal tag,
+        # AI recommended candidate tag, and teacher note to verify Slow Brain read-only dossier access.
+        self.pub.note = "高一易错移项题"
+        self.pub.extras = {
+            **(self.pub.extras or {}),
+            "ai_answer": {"answer": "x = 2（AI初稿）", "analysis": "AI建议先移项再除系数2。"},
+        }
+        self.pub.save(update_fields=["note", "extras"])
+        library_solutions.save(
+            self.pub,
+            {
+                "answer": "x = 2（教师核定）",
+                "analysis": "两边同减 3 得 2x = 4，再除以 2。",
+                "base_revision": None,
+                "sync_library": True,
+            },
+        )
+        self.pub.refresh_from_db()
+        tag_k = LibraryTag.objects.create(name="一元一次方程", kind=LibraryTag.Kind.KNOWLEDGE)
+        LibraryTagAssignment.objects.create(publication=self.pub, tag=tag_k, scope={"whole": True})
+        LibraryTagSuggestion.objects.create(
+            publication=self.pub,
+            status=LibraryTagSuggestion.Status.PENDING,
+            suggestions=[
+                {"name": "移项变号法", "kind": "method", "rationale": "将常数项移到等号右侧"},
+                {"name": "被拒标签", "kind": "knowledge", "decision": "rejected"},
+            ],
+        )
+
+        board = WhiteboardBoard.objects.create(publication=self.pub, title="静默预思考测试")
+        sibling = WhiteboardBoard.objects.create(publication=self.pub, title="重做页 2")
+        standalone = WhiteboardBoard.objects.create(publication=None, title="空白草稿")
+        dual_status = {
+            "ok": True,
+            "api_ready": True,
+            "vision_ready": True,
+            "supports_images": True,
+            "provider": "minimax",
+            "provider_label": "MiniMax",
+            "model": "MiniMax-M3.1-Flash",
+            "dual_mode": "dual",
+            "fast_mode": "auto",
+            "persona": "lively",
+            "persona_label": "活泼同桌",
+            "fast_brain": {"ready": True, "provider": "minimax", "model": "MiniMax-M3", "supports_images": True},
+            "deep_brain": {
+                "ready": True,
+                "provider": "minimax",
+                "model": "MiniMax-M3.1-Flash",
+                "supports_images": True,
+            },
+            "reason": "",
+        }
+        prethink_json = json.dumps(
+            {
+                "problem_structure": "一元一次方程 2x + 3 = 7，目标是分离未知数 x。",
+                "verified_solution": "移项得 2x = 4，除以 2 得唯一解 x = 2（严格保密）。",
+                "common_traps": "移项时容易忘记 +3 变号成 -3。",
+                "hint_lv1": "先想想怎么把常数项集中到等号右边，只留含 x 的项在左边。",
+                "hint_lv2": "两边同时减去 3，化简成 2x = ? 的形式。",
+                "hint_lv3": "重点核对 +3 移项后的符号有没有变成减号。",
+            },
+            ensure_ascii=False,
+        )
+
+        # 1. Standalone board skips prethink cleanly
+        r_none = self.client.post(
+            f"/api/whiteboards/{standalone.pk}/companion/prethink",
+            data="{}",
+            content_type="application/json",
+            **self.hdr,
+        )
+        self.assertEqual(r_none.status_code, 200)
+        self.assertTrue(r_none.json()["skipped"])
+        self.assertEqual(r_none.json()["reason"], "no_question")
+
+        # 2. First open triggers silent Slow-Brain prethink & stores in DB without adding tips/transcript
+        with (
+            mock.patch.object(library_whiteboard, "companion_status_payload", return_value=dual_status),
+            mock.patch.object(
+                library_whiteboard,
+                "_invoke_companion_model",
+                return_value=(prethink_json, {"model": "MiniMax-M3.1-Flash"}),
+            ) as pre_mock,
+        ):
+            r_pre = self.client.post(
+                f"/api/whiteboards/{board.pk}/companion/prethink",
+                data="{}",
+                content_type="application/json",
+                **self.hdr,
+            )
+        self.assertEqual(r_pre.status_code, 200, r_pre.content)
+        body = r_pre.json()
+        self.assertTrue(body["ready"])
+        self.assertFalse(body["cached"])
+        self.assertTrue(body["silent"])
+        self.assertNotIn("verified_solution", body)
+        pre_mock.assert_called_once()
+        self.assertEqual(pre_mock.call_args.kwargs.get("brain"), "deep")
+        pre_prompt = pre_mock.call_args[0][0]
+        # Verify Slow Brain received saved human answer, AI recommended answer, formal tag, AI suggested tag, and note
+        self.assertIn("x = 2（教师核定）", pre_prompt)
+        self.assertIn("x = 2（AI初稿）", pre_prompt)
+        self.assertIn("一元一次方程（知识点）", pre_prompt)
+        self.assertIn("移项变号法（解题方法）", pre_prompt)
+        self.assertNotIn("被拒标签", pre_prompt)
+        self.assertIn("高一易错移项题", pre_prompt)
+
+        # DB holds full dossier, zero tips/transcript spoken
+        board.refresh_from_db()
+        bb = board.companion_state["blackboard"]
+        self.assertIn("唯一解 x = 2", bb["prethink"]["verified_solution"])
+        self.assertEqual(bb["transcript"], [])
+        self.assertEqual(board.companion_state.get("tips", []), [])
+
+        # 3. GET /api/whiteboards/<id> exposes ready flag ONLY (never leaks secret verified_solution to browser!)
+        detail = self.client.get(f"/api/whiteboards/{board.pk}")
+        self.assertEqual(detail.status_code, 200)
+        pub_pre = detail.json()["board"]["companion_state"]["blackboard"]["prethink"]
+        self.assertEqual(pub_pre["ready"], True)
+        self.assertNotIn("verified_solution", pub_pre)
+
+        # 4. Sibling board for the same question reuses cached prethink with ZERO LLM calls
+        with (
+            mock.patch.object(library_whiteboard, "companion_status_payload", return_value=dual_status),
+            mock.patch.object(library_whiteboard, "_invoke_companion_model") as sib_mock,
+        ):
+            r_sib = self.client.post(
+                f"/api/whiteboards/{sibling.pk}/companion/prethink",
+                data="{}",
+                content_type="application/json",
+                **self.hdr,
+            )
+        self.assertEqual(r_sib.status_code, 200)
+        self.assertTrue(r_sib.json()["ready"])
+        self.assertTrue(r_sib.json()["cached"])
+        sib_mock.assert_not_called()
+
+        # 5. Fast Brain on hint_step Lv.1 reads prethink dossier and replies in 1 pass without waking Slow Brain
+        with (
+            mock.patch.object(library_whiteboard, "companion_status_payload", return_value=dual_status),
+            mock.patch.object(
+                library_whiteboard,
+                "_invoke_companion_model",
+                return_value=("嘿，先把常数项挪到等号右边，只留含 $x$ 的项在左边试试看～", {"model": "MiniMax-M3"}),
+            ) as fast_mock,
+        ):
+            r_fast = self.client.post(
+                f"/api/whiteboards/{board.pk}/companion/check",
+                data=json.dumps(
+                    {
+                        "trigger": "hint_step",
+                        "hint_level": 1,
+                        "brain": "fast",
+                        "turn_id": 1,
+                        "snapshot_data_url": _sample_png_data_url(),
+                        "telemetry": {"stroke_count": 2, "idle_seconds": 8},
+                    }
+                ),
+                content_type="application/json",
+                **self.hdr,
+            )
+        self.assertEqual(r_fast.status_code, 200, r_fast.content)
+        fast_body = r_fast.json()
+        self.assertTrue(fast_body["used_prethink"])
+        self.assertFalse(fast_body["result"]["need_deep"])
+        sent_prompt = fast_mock.call_args[0][0]
+        self.assertIn("慢脑后台预思考底稿", sent_prompt)
+        self.assertIn("不要附 `@think`", sent_prompt)

@@ -22,6 +22,7 @@ import os
 import random
 import re
 import shutil
+import threading
 import uuid
 from pathlib import Path
 from typing import Any
@@ -311,6 +312,157 @@ def _preview_url(board: WhiteboardBoard) -> str:
     return f"/api/whiteboards/{board.pk}/preview.png?v={stamp}"
 
 
+_TAG_KIND_LABELS: dict[str, str] = {
+    "knowledge": "知识点",
+    "method": "解题方法",
+    "custom": "自定义",
+    "legacy": "历史标签",
+}
+
+
+def _format_tag_scope(scope: Any) -> str:
+    if isinstance(scope, dict):
+        subs = scope.get("subquestions")
+        if isinstance(subs, list) and subs:
+            return "第" + "、".join(f"({s})" for s in subs) + "问"
+        return ""
+    text = str(scope or "").strip()
+    return "" if text in {"", "whole"} else text
+
+
+def _extract_slow_brain_dossier(publication: PublishedQuestion | None) -> dict[str, Any]:
+    """Read-only question-bank dossier exclusively for Slow Brain (pre-think & deep check).
+
+    Gives Slow Brain full read-only visibility into saved human answers/solutions,
+    original paper answers, AI-recommended answers, formal tags, AI-recommended
+    candidate tags, and teacher notes. Strictly backend-only (never sent to browser).
+    """
+    empty: dict[str, Any] = {
+        "human_solution": {"answer": "", "analysis": ""},
+        "origin_solution": {"answer": "", "analysis": ""},
+        "ai_answer": {"answer": "", "analysis": ""},
+        "formal_tags": [],
+        "ai_suggested_tags": [],
+        "note": "",
+        "origin": "",
+    }
+    if publication is None:
+        return empty
+    pub = library.publication_json(publication, include_tag_details=True)
+    raw_content = pub.get("content")
+    content: dict[str, Any] = raw_content if isinstance(raw_content, dict) else {}
+    raw_sol = pub.get("solution")
+    sol: dict[str, Any] = raw_sol if isinstance(raw_sol, dict) else {}
+    raw_ai = pub.get("ai_answer")
+    ai_raw: dict[str, Any] = raw_ai if isinstance(raw_ai, dict) else {}
+
+    formal_tags: list[str] = []
+    seen_formal: set[str] = set()
+    for assign in pub.get("tag_assignments") or []:
+        if not isinstance(assign, dict) or assign.get("needs_review"):
+            continue
+        raw_tag_obj = assign.get("tag")
+        tag_obj: dict[str, Any] = raw_tag_obj if isinstance(raw_tag_obj, dict) else {}
+        name = str(tag_obj.get("name") or "").strip()
+        if not name or name in seen_formal:
+            continue
+        seen_formal.add(name)
+        kind_raw = str(tag_obj.get("kind") or "").strip()
+        kind = _TAG_KIND_LABELS.get(kind_raw, kind_raw)
+        scope = _format_tag_scope(assign.get("scope"))
+        meta_parts = [p for p in (kind, scope) if p]
+        formal_tags.append(f"{name}（{'·'.join(meta_parts)}）" if meta_parts else name)
+    for raw_tag in pub.get("tags") or []:
+        name = str(raw_tag or "").strip()
+        if name and name not in seen_formal:
+            seen_formal.add(name)
+            formal_tags.append(name)
+
+    ai_suggested_tags: list[str] = []
+    seen_ai: set[str] = set()
+    raw_tag_sug = pub.get("tag_suggestion")
+    tag_sug: dict[str, Any] = raw_tag_sug if isinstance(raw_tag_sug, dict) else {}
+    if str(tag_sug.get("status") or "").strip() not in {"stale", "rejected", "failed"}:
+        for entry in tag_sug.get("suggestions") or []:
+            if not isinstance(entry, dict):
+                continue
+            if str(entry.get("decision") or entry.get("status") or "").strip().lower() in {"rejected", "dismissed"}:
+                continue
+            name = str(entry.get("name") or entry.get("new_name") or entry.get("tag_name") or "").strip()
+            if not name or name in seen_ai:
+                continue
+            seen_ai.add(name)
+            kind_raw = str(entry.get("kind") or "").strip()
+            kind = _TAG_KIND_LABELS.get(kind_raw, kind_raw)
+            scope = _format_tag_scope(entry.get("scope"))
+            meta_parts = [p for p in (kind, scope) if p]
+            label = f"{name}（{'·'.join(meta_parts)}）" if meta_parts else name
+            rationale = str(entry.get("rationale") or "").strip()[:48]
+            if rationale:
+                label = f"{label}：{rationale}"
+            ai_suggested_tags.append(label)
+
+    return {
+        "human_solution": {
+            "answer": str(sol.get("answer") or "").strip()[:1500],
+            "analysis": str(sol.get("analysis") or "").strip()[:3000],
+        },
+        "origin_solution": {
+            "answer": str(content.get("answer") or "").strip()[:1500],
+            "analysis": str(content.get("analysis") or "").strip()[:3000],
+        },
+        "ai_answer": {
+            "answer": str(ai_raw.get("answer") or "").strip()[:1500],
+            "analysis": str(ai_raw.get("analysis") or "").strip()[:3000],
+        },
+        "formal_tags": formal_tags[:16],
+        "ai_suggested_tags": ai_suggested_tags[:16],
+        "note": str(pub.get("note") or "").strip()[:300],
+        "origin": str(pub.get("origin") or pub.get("source_filename") or "").strip()[:120],
+    }
+
+
+def _format_slow_brain_dossier_lines(dossier: dict[str, Any] | None) -> list[str]:
+    """Render Slow Brain's read-only question-bank dossier (answers, AI answers, tags, notes)."""
+    if not isinstance(dossier, dict):
+        return []
+    body: list[str] = []
+    if dossier.get("origin"):
+        body.append(f"- 题目出处：{dossier['origin']}")
+    if dossier.get("note"):
+        body.append(f"- 教师备注：{dossier['note']}")
+    if dossier.get("formal_tags"):
+        body.append(f"- 正式知识点/方法标签：{'、'.join(dossier['formal_tags'])}")
+    if dossier.get("ai_suggested_tags"):
+        body.append(f"- AI 推荐候选标签（仅供参考，未人工采纳）：{'；'.join(dossier['ai_suggested_tags'])}")
+
+    human = dossier.get("human_solution") or {}
+    if human.get("answer"):
+        body.append(f"- 题库已保存人工答案：{human['answer']}")
+    if human.get("analysis"):
+        body.append(f"- 题库已保存人工解析：{human['analysis']}")
+
+    origin_sol = dossier.get("origin_solution") or {}
+    if origin_sol.get("answer") and origin_sol["answer"] != human.get("answer"):
+        body.append(f"- 原卷参考答案：{origin_sol['answer']}")
+    if origin_sol.get("analysis") and origin_sol["analysis"] != human.get("analysis"):
+        body.append(f"- 原卷参考解析：{origin_sol['analysis']}")
+
+    ai_ans = dossier.get("ai_answer") or {}
+    if ai_ans.get("answer"):
+        body.append(f"- AI 推荐答案（未人工核对，务必独立复算验证后再采信）：{ai_ans['answer']}")
+    if ai_ans.get("analysis"):
+        body.append(f"- AI 推荐解析（未人工核对）：{ai_ans['analysis']}")
+
+    if not body:
+        return []
+    return [
+        "",
+        "【慢脑专属题库只读档案 · 隐藏裁判参考（含答案、AI推荐答案与知识点/方法标签；仅供后台核对与把握考点，Level 1~3 绝对禁止照抄或向学生剧透最终答案！）】",
+        *body,
+    ]
+
+
 def _extract_reference_solution(pub_data: dict[str, Any]) -> dict[str, Any]:
     """Extract reference answer & analysis for hidden judging or explicit reveal."""
     raw_sol = pub_data.get("solution")
@@ -401,7 +553,7 @@ def _board_summary_json(board: WhiteboardBoard) -> dict[str, Any]:
 def _board_detail_json(board: WhiteboardBoard, *, include_question: bool = True) -> dict[str, Any]:
     data = _board_summary_json(board)
     data["svg"] = _read_svg(board)
-    data["companion_state"] = board.companion_state if isinstance(board.companion_state, dict) else {}
+    data["companion_state"] = _public_companion_state(board.companion_state)
     if include_question:
         pub = board.publication
         data["question"] = _question_payload_for_whiteboard(pub)
@@ -1059,14 +1211,227 @@ def _clean_digest(raw: Any, *, fallback_memory: dict[str, str] | None = None) ->
     }
 
 
+_PRETHINK_LOCK = threading.Lock()
+_PRETHINK_INFLIGHT: set[str] = set()
+MAX_PRETHINK_IMAGES = 2
+MAX_PRETHINK_IMAGE_EDGE = 960
+
+
+def _question_fingerprint(question: dict[str, Any] | None, *, dossier: dict[str, Any] | None = None) -> str:
+    if not isinstance(question, dict):
+        return ""
+    content = question.get("content") or {}
+    raw = json.dumps(
+        {
+            "id": str(question.get("id") or ""),
+            "stem": str(content.get("stem") or "").strip(),
+            "options": content.get("options") or {},
+            "figures": [
+                str(f.get("file") or f.get("url") or "") for f in (content.get("figures") or []) if isinstance(f, dict)
+            ],
+            "dossier": dossier or {},
+        },
+        ensure_ascii=False,
+        sort_keys=True,
+    )
+    return hashlib.sha256(raw.encode("utf-8")).hexdigest()[:16]
+
+
+def _clean_prethink(raw: Any) -> dict[str, str]:
+    """Normalize Slow Brain's silent background pre-think dossier (never shown directly to user)."""
+    src = raw if isinstance(raw, dict) else {}
+    return {
+        "question_fingerprint": str(src.get("question_fingerprint") or "").strip()[:32],
+        "problem_structure": str(src.get("problem_structure") or "").strip()[:220],
+        "verified_solution": str(src.get("verified_solution") or "").strip()[:480],
+        "common_traps": str(src.get("common_traps") or "").strip()[:200],
+        "hint_lv1": str(src.get("hint_lv1") or "").strip()[:160],
+        "hint_lv2": str(src.get("hint_lv2") or "").strip()[:180],
+        "hint_lv3": str(src.get("hint_lv3") or "").strip()[:180],
+        "updated_at": str(src.get("updated_at") or "").strip()[:40],
+    }
+
+
+def _has_valid_prethink(prethink: dict[str, str] | None, expected_fp: str = "") -> bool:
+    if not isinstance(prethink, dict):
+        return False
+    fp = str(prethink.get("question_fingerprint") or "").strip()
+    if expected_fp and fp and fp != expected_fp:
+        return False
+    return bool(str(prethink.get("verified_solution") or "").strip() or str(prethink.get("hint_lv1") or "").strip())
+
+
+def _public_companion_state(raw_state: Any) -> dict[str, Any]:
+    """Return board companion_state safe for browser hydration (never expose prethink solution spoilers)."""
+    if not isinstance(raw_state, dict):
+        return {}
+    out = dict(raw_state)
+    bb_raw = out.get("blackboard")
+    if isinstance(bb_raw, dict):
+        bb_copy = dict(bb_raw)
+        pt = _clean_prethink(bb_copy.get("prethink"))
+        bb_copy["prethink"] = {"ready": _has_valid_prethink(pt), "updated_at": pt.get("updated_at") or ""}
+        out["blackboard"] = bb_copy
+    return out
+
+
+def _find_cached_prethink(board: WhiteboardBoard, expected_fp: str) -> dict[str, str] | None:
+    """Look up a valid pre-think on this board or any sibling board bound to the same publication."""
+    own_state = board.companion_state if isinstance(board.companion_state, dict) else {}
+    own_bb = _load_blackboard(own_state)
+    own_pt = own_bb.get("prethink") or {}
+    if _has_valid_prethink(own_pt, expected_fp):
+        return own_pt
+    if not board.publication_id:
+        return None
+    siblings = (
+        WhiteboardBoard.objects.filter(publication_id=board.publication_id)
+        .exclude(pk=board.pk)
+        .order_by("-updated_at")[:10]
+    )
+    for sib in siblings:
+        sib_state = sib.companion_state if isinstance(sib.companion_state, dict) else {}
+        sib_bb = _load_blackboard(sib_state)
+        sib_pt = sib_bb.get("prethink") or {}
+        if _has_valid_prethink(sib_pt, expected_fp):
+            return sib_pt
+    return None
+
+
+def _collect_prethink_images(publication: PublishedQuestion | None) -> list[str]:
+    """Encode up to 2 stem figures/question-images (excluding answer figures) for silent pre-think."""
+    if publication is None:
+        return []
+    directory = Path(settings.DATA_ROOT) / "library" / str(publication.pk)
+    content = publication.content if isinstance(publication.content, dict) else {}
+    paths: list[Path] = []
+    for entry in content.get("question_images") or []:
+        if isinstance(entry, dict) and entry.get("file"):
+            p = directory / str(entry["file"])
+            if p.is_file():
+                paths.append(p)
+    for entry in content.get("figures") or []:
+        if not isinstance(entry, dict) or not entry.get("file"):
+            continue
+        if str(entry.get("position") or "").strip().lower() == "answer":
+            continue
+        p = directory / str(entry["file"])
+        if p.is_file():
+            paths.append(p)
+    urls: list[str] = []
+    seen: set[Path] = set()
+    for path in paths:
+        if path in seen or len(urls) >= MAX_PRETHINK_IMAGES:
+            continue
+        seen.add(path)
+        try:
+            with Image.open(path) as raw_img:
+                img = ImageOps.exif_transpose(raw_img)
+                if img.mode in ("RGBA", "LA", "P"):
+                    rgba = img.convert("RGBA")
+                    bg = Image.new("RGB", rgba.size, (255, 255, 255))
+                    bg.paste(rgba, mask=rgba.split()[-1])
+                    img = bg
+                elif img.mode != "RGB":
+                    img = img.convert("RGB")
+                img.thumbnail((MAX_PRETHINK_IMAGE_EDGE, MAX_PRETHINK_IMAGE_EDGE), Image.Resampling.LANCZOS)
+                buf = io.BytesIO()
+                img.save(buf, format="PNG", optimize=True)
+                urls.append("data:image/png;base64," + base64.b64encode(buf.getvalue()).decode("ascii"))
+        except (OSError, UnidentifiedImageError):
+            continue
+    return urls
+
+
+def _build_prethink_prompt(*, question: dict[str, Any], has_image: bool, dossier: dict[str, Any] | None = None) -> str:
+    """Silent backstage Slow-Brain pre-analysis prompt: solve & prepare tiered clues without speaking."""
+    lines: list[str] = [
+        "你是「题有据」白板伴学系统的幕后数学教研慢脑。学生刚刚打开这道题，正在审题。",
+        "你的任务是**静默后台预思考**：结合题库已存答案、AI 推荐答案与知识点/方法标签，先独立把这道题彻底做透、核对严谨，把结构化底稿存进共享黑板，**绝不向学生发言**。",
+        "后续学生随时追问或点「给方向」「关键步」时，前台伴学同伴会直接读取这份底稿实现 ~1 秒准确答复。",
+        "",
+        "【当前题目】",
+    ]
+    content = question.get("content") or {}
+    if question.get("question_type_label"):
+        lines.append(f"题型：{question['question_type_label']}")
+    stem = str(content.get("stem") or "").strip()
+    if stem:
+        lines.append(f"题干：{stem}")
+    options = content.get("options")
+    if isinstance(options, dict) and options:
+        opt_text = "\n".join(f"{k}. {v}" for k, v in options.items() if str(v or "").strip())
+        if opt_text:
+            lines.append(f"选项：\n{opt_text}")
+    if has_image:
+        lines.append("【附带配图】已附题干配图，请结合图形条件一起推导。")
+    dossier_lines = _format_slow_brain_dossier_lines(dossier)
+    if dossier_lines:
+        lines.extend(dossier_lines)
+    else:
+        ref = question.get("reference_solution") or {}
+        ref_ans = str(ref.get("answer") or "").strip()
+        ref_ana = str(ref.get("analysis") or "").strip()
+        if ref_ans or ref_ana:
+            lines.append("")
+            lines.append("【题库已有参考解析（请自行核验其正确性，提炼出渐进式引导素材）】")
+            if ref_ans:
+                lines.append(f"参考答案：{ref_ans[:1500]}")
+            if ref_ana:
+                lines.append(f"参考解析：{ref_ana[:3000]}")
+    lines.append("")
+    lines.append("【输出要求】")
+    lines.append("- 只输出一个合法 JSON 对象（不要 Markdown 代码块、不要多余说明）；数学符号用标准 LaTeX（$...$）。")
+    lines.append("- hint_lv1 绝对不能包含具体最终答案或直接算出的中间结果，只点切入方向或观察角度。")
+    lines.append("- hint_lv2 点出关键转化、辅助线或第一步消元/设元策略，依然保留最终计算给学生。")
+    lines.append("- hint_lv3 写出最关键的验算、符号、边界或回代核对点。")
+    lines.append(
+        json.dumps(
+            {
+                "problem_structure": "核心已知条件与题目结构（<=180字）",
+                "verified_solution": "核实后的关键推导脉络与最终结论（仅供内部裁判，<=420字）",
+                "common_traps": "学生最容易卡壳或踩坑的 1~2 个点（<=160字）",
+                "hint_lv1": "Level 1 方向提示素材，不剧透式子与答案（<=120字）",
+                "hint_lv2": "Level 2 关键一步素材，不给最终数值（<=140字）",
+                "hint_lv3": "Level 3 局部核查要点（<=140字）",
+            },
+            ensure_ascii=False,
+        )
+    )
+    return "\n".join(lines)
+
+
+def _parse_prethink_json(raw_text: str, *, question_fingerprint: str) -> dict[str, str]:
+    text = str(raw_text or "").strip()
+    fence = re.search(r"```(?:json)?\s*(\{.*?\})\s*```", text, flags=re.S | re.I)
+    if fence:
+        text = fence.group(1)
+    else:
+        start = text.find("{")
+        end = text.rfind("}")
+        if start != -1 and end > start:
+            text = text[start : end + 1]
+    try:
+        parsed = json.loads(text)
+    except ValueError:
+        parsed = {}
+    if not isinstance(parsed, dict):
+        parsed = {}
+    cleaned = _clean_prethink(parsed)
+    cleaned["question_fingerprint"] = question_fingerprint
+    cleaned["updated_at"] = timezone.now().isoformat()
+    return cleaned
+
+
 def _load_blackboard(state: dict[str, Any]) -> dict[str, Any]:
-    """Read per-board SharedBlackboard (digest + clean transcript + latest_turn_id)."""
+    """Read per-board SharedBlackboard (prethink + digest + clean transcript + latest_turn_id)."""
     bb_val = state.get("blackboard")
     raw_bb: dict[str, Any] = bb_val if isinstance(bb_val, dict) else {}
     digest_val = raw_bb.get("digest")
     raw_digest: dict[str, Any] = digest_val if isinstance(digest_val, dict) else {}
     prior_mem = _clean_memory(state.get("memory"))
     digest = _clean_digest(raw_digest, fallback_memory=prior_mem)
+    prethink = _clean_prethink(raw_bb.get("prethink"))
 
     transcript_val = raw_bb.get("transcript")
     raw_transcript: list[Any] = transcript_val if isinstance(transcript_val, list) else []
@@ -1097,12 +1462,44 @@ def _load_blackboard(state: dict[str, Any]) -> dict[str, Any]:
         latest_turn_id = max(0, int(raw_bb.get("latest_turn_id") or 0))
     except (TypeError, ValueError):
         latest_turn_id = 0
-    return {"digest": digest, "transcript": transcript, "latest_turn_id": latest_turn_id}
+    return {"prethink": prethink, "digest": digest, "transcript": transcript, "latest_turn_id": latest_turn_id}
 
 
-def _format_blackboard_for_prompt(blackboard: dict[str, Any]) -> list[str]:
-    """Render SharedBlackboard digest + recent clean dialogue into prompt lines."""
+def _format_blackboard_for_prompt(
+    blackboard: dict[str, Any], *, brain: str = "deep", trigger: str = "", hint_level: int = 1
+) -> list[str]:
+    """Render SharedBlackboard pre-think dossier + rolling digest + recent clean dialogue."""
     lines: list[str] = []
+    prethink = blackboard.get("prethink") or {}
+    if _has_valid_prethink(prethink):
+        lines.append("【慢脑后台预思考底稿（已提前静默做透 · 仅供内部参考，严禁直接剧透最终答案！）】")
+        if brain == "fast" and trigger == "hint_step" and hint_level == 1:
+            # Stage-gate Lv.1 so Fast Brain stays strictly at direction-level without bleeding Lv.2 steps
+            pre_items = [
+                ("题目结构", prethink.get("problem_structure")),
+                ("常见易错暗坑", prethink.get("common_traps")),
+                ("本轮 Lv.1 方向素材（只用这层，绝不展开具体消元式子）", prethink.get("hint_lv1")),
+            ]
+        elif brain == "fast" and trigger == "hint_step" and hint_level == 2:
+            pre_items = [
+                ("题目结构", prethink.get("problem_structure")),
+                ("常见易错暗坑", prethink.get("common_traps")),
+                ("本轮 Lv.2 关键一步素材（往前推进一步，切勿重复上一句原话）", prethink.get("hint_lv2")),
+            ]
+        else:
+            pre_items = [
+                ("题目结构", prethink.get("problem_structure")),
+                ("已核实解法与结论（严格保密，除非 Level 4 绝不说出最终答案数值）", prethink.get("verified_solution")),
+                ("常见易错暗坑", prethink.get("common_traps")),
+                ("Lv.1 方向素材", prethink.get("hint_lv1")),
+                ("Lv.2 关键步素材", prethink.get("hint_lv2")),
+                ("Lv.3 核查要点", prethink.get("hint_lv3")),
+            ]
+        for label, val in pre_items:
+            if str(val or "").strip():
+                lines.append(f"- {label}：{str(val).strip()}")
+        lines.append("")
+
     digest = blackboard.get("digest") or {}
     digest_items = [
         ("画布最新观察", digest.get("canvas_summary")),
@@ -1113,11 +1510,11 @@ def _format_blackboard_for_prompt(blackboard: dict[str, Any]) -> list[str]:
     ]
     filled_digest = [(label, str(val).strip()) for label, val in digest_items if str(val or "").strip()]
     if filled_digest:
-        lines.append("【共享黑板 · 已核实解题摘要（仅此块内容为已核实事实）】")
+        lines.append("【共享黑板 · 画布动态摘要（仅此块与上方预思考底稿为已核实事实）】")
         for label, val in filled_digest:
             lines.append(f"- {label}：{val}")
-    else:
-        lines.append("【共享黑板 · 已核实解题摘要】暂无（尚未对当前画布完成深度核验）")
+    elif not _has_valid_prethink(prethink):
+        lines.append("【共享黑板 · 已核实解题摘要】暂无（尚未对本题或当前画布完成深度核验）")
 
     transcript = blackboard.get("transcript") or []
     if transcript:
@@ -1231,9 +1628,10 @@ def _build_fast_companion_prompt(
     SharedBlackboard digest & clean dialogue transcript.
     """
     spec = persona_profile or PERSONA_SPECS["lively"]
-    bb = blackboard or {"digest": {}, "transcript": []}
+    bb = blackboard or {"prethink": {}, "digest": {}, "transcript": []}
     stroke_count = int(telemetry.get("stroke_count") or 0)
     sparse_canvas = stroke_count <= 5
+    has_prethink = _has_valid_prethink(bb.get("prethink") or {})
     has_digest = any(str(v or "").strip() for k, v in (bb.get("digest") or {}).items() if k != "updated_at")
 
     lines: list[str] = [
@@ -1256,7 +1654,7 @@ def _build_fast_companion_prompt(
         lines.append("【当前场景】自由白板（无绑定题干）。")
 
     lines.append("")
-    lines.extend(_format_blackboard_for_prompt(bb))
+    lines.extend(_format_blackboard_for_prompt(bb, brain="fast", trigger=trigger, hint_level=hint_level))
 
     lines.append("")
     lines.append("【此刻现场】")
@@ -1274,12 +1672,24 @@ def _build_fast_companion_prompt(
             )
     if user_message:
         lines.append(f"- 对方刚刚对你说：{user_message}")
-    if trigger == "hint_step" and (not has_digest or hint_level >= 2):
-        lines.append(
-            f"- 对方刚主动点击了「Level {hint_level} 分阶点拨」，且【共享黑板】尚无完整核实解法："
-            f"不要自己现场硬推完整道数学题！直接用 1 句符合你性格的自然过渡话接住（如「{spec['thinking_example']}」），"
-            f"然后另起一行立刻输出 `@think: 结合题目与当前画布核查并给出 Level {hint_level} 清晰点拨`。"
-        )
+    if trigger == "hint_step":
+        if has_prethink and hint_level in (1, 2) and sparse_canvas:
+            lines.append(
+                f"- 【慢脑后台预思考底稿】已经提前把本题推演核实完毕，且对方画布尚未展开长步骤！"
+                f"你现在**不要附 `@think`**，直接参考底稿里的 Lv.{hint_level} 素材，用你当前的人物性格揉成 1~2 句生动自然的话立刻秒回（严禁透露最终答案数值，只给切入方向或关键一步）！"
+            )
+        elif not has_prethink and (not has_digest or hint_level >= 2):
+            lines.append(
+                f"- 对方刚主动点击了「Level {hint_level} 分阶点拨」，且后台预思考尚未完成："
+                f"不要自己现场硬推完整道数学题！直接用 1 句符合你性格的自然过渡话接住（如「{spec['thinking_example']}」），"
+                f"然后另起一行立刻输出 `@think: 结合题目与当前画布核查并给出 Level {hint_level} 清晰点拨`。"
+            )
+        elif hint_level >= 3 or not sparse_canvas:
+            lines.append(
+                f"- 对方需要核对画布手写步骤或更深层级（Level {hint_level}，画布已有 {stroke_count} 笔）："
+                f"先用 1 句符合你性格的自然过渡话接住（如「{spec['thinking_example']}」），"
+                f"然后另起一行输出 `@think: 仔细审阅画布手写步骤并完成 Level {hint_level} 核查点拨`。"
+            )
     lines.append(
         f"- 画面与节律：{'附当前画布截图' if has_image else '纯文本快速通道'}；"
         f"总笔画 {stroke_count} 笔，停顿 {int(telemetry.get('idle_seconds') or 0)} 秒，"
@@ -1288,14 +1698,19 @@ def _build_fast_companion_prompt(
 
     lines.append("")
     lines.append("【诚实边界与思考指令（内部机制，绝不对用户说出）】")
-    lines.append("1. 只能基于【共享黑板】里已核实的信息或明确聊天内容作答；绝不瞎猜算式对错，也绝不剧透最终答案！")
+    lines.append(
+        "1. 只能基于【慢脑后台预思考底稿】与【共享黑板】里已核实的信息或明确聊天内容作答；绝不瞎猜手写算式对错，也绝不剧透最终答案！"
+    )
     lines.append("2. 什么情况不用 @think（直接秒回完结）：")
     lines.append("   - 画了 `?` 但画布几乎空白 → 先自然问对方怎么了、需不需要方向；")
     lines.append("   - 闲聊/吐槽/打气/道谢 → 按性格随口接一句；")
+    lines.append(
+        "   - 已有【后台预思考底稿】且对方要的是解题方向/思路/关键步/易错点（未涉及复杂手写步骤验算）→ 直接用底稿素材按性格秒回，绝不剧透最终数；"
+    )
     lines.append("   - 追问的问题【共享黑板】已核实清楚 → 直接基于黑板用自然口吻回答。")
     lines.append("3. 什么情况必须附 `@think: 重点核查什么`：")
     lines.append(
-        f"   - 点了给方向/关键步/查验算/看一眼进度、或问了黑板里还没核实的新手写步骤/复杂数学问题 → "
+        f"   - 画布上有新的手写推导需要逐行查验算/找笔误、点了 Level 3/4、或没有预思考底稿且遇到复杂数学推演 → "
         f"先用第一人称自然说一句正在动脑（如「{spec['thinking_example']}」），然后另起一行写 `@think: 重点要核对或推导的内容`。"
     )
     lines.append("4. 自动巡检（auto_*）如果对方写得挺顺：只输出 `@silent` 或 `@nod: 4~10字简短肯定`，绝不打扰。")
@@ -1336,6 +1751,7 @@ def _build_companion_prompt(
     has_image: bool,
     has_previous_image: bool = False,
     persona_profile: dict[str, Any] | None = None,
+    dossier: dict[str, Any] | None = None,
 ) -> str:
     spec = persona_profile or PERSONA_SPECS["lively"]
     bb = blackboard or {"digest": {}, "transcript": []}
@@ -1375,21 +1791,25 @@ def _build_companion_prompt(
             opt_text = "\n".join(f"{k}. {v}" for k, v in options.items() if str(v or "").strip())
             if opt_text:
                 lines.append(f"选项：\n{opt_text}")
-        ref = question.get("reference_solution") or {}
-        ref_ans = str(ref.get("answer") or "").strip()
-        ref_ana = str(ref.get("analysis") or "").strip()
-        if ref_ans or ref_ana:
-            lines.append("")
-            lines.append("【隐藏裁判参考（仅用于你内部核对对错，Level 1-3 绝对禁止照抄或剧透最终答案）】")
-            if ref_ans:
-                lines.append(f"参考答案：{ref_ans[:1500]}")
-            if ref_ana:
-                lines.append(f"参考解析：{ref_ana[:3000]}")
+        dossier_lines = _format_slow_brain_dossier_lines(dossier)
+        if dossier_lines:
+            lines.extend(dossier_lines)
+        else:
+            ref = question.get("reference_solution") or {}
+            ref_ans = str(ref.get("answer") or "").strip()
+            ref_ana = str(ref.get("analysis") or "").strip()
+            if ref_ans or ref_ana:
+                lines.append("")
+                lines.append("【隐藏裁判参考（仅用于你内部核对对错，Level 1-3 绝对禁止照抄或剧透最终答案）】")
+                if ref_ans:
+                    lines.append(f"参考答案：{ref_ans[:1500]}")
+                if ref_ana:
+                    lines.append(f"参考解析：{ref_ana[:3000]}")
     else:
         lines.append("【当前场景】自由白板（未绑定题库具体题目），请直接根据白板手写内容与用户提问给予自主伴学建议。")
 
     lines.append("")
-    lines.extend(_format_blackboard_for_prompt(bb))
+    lines.extend(_format_blackboard_for_prompt(bb, brain="deep", trigger=trigger, hint_level=hint_level))
 
     mem = _clean_memory(working_memory)
     if any(mem.values()):
@@ -1978,6 +2398,12 @@ def companion_check_view(request: HttpRequest, board_id: uuid.UUID) -> HttpRespo
         prior_memory = _clean_memory(state.get("memory"))
         blackboard = _load_blackboard(state)
         question = _question_payload_for_whiteboard(board.publication)
+        dossier = _extract_slow_brain_dossier(board.publication) if board.publication else None
+        expected_fp = _question_fingerprint(question, dossier=dossier)
+        if question and not _has_valid_prethink(blackboard.get("prethink"), expected_fp):
+            cached_pt = _find_cached_prethink(board, expected_fp)
+            if cached_pt:
+                blackboard["prethink"] = cached_pt
         prefs = load_companion_settings()
         persona_profile = _resolve_persona_profile(prefs)
 
@@ -2074,6 +2500,7 @@ def companion_check_view(request: HttpRequest, board_id: uuid.UUID) -> HttpRespo
                 has_image=bool(image_urls),
                 has_previous_image=has_previous_image,
                 persona_profile=persona_profile,
+                dossier=dossier,
             )
             raw_reply, meta = _invoke_companion_model(prompt, image_urls)
             parsed = _parse_companion_json(
@@ -2180,6 +2607,14 @@ def companion_check_view(request: HttpRequest, board_id: uuid.UUID) -> HttpRespo
                 state["tips"] = recent_tips[-MAX_COMPANION_TIPS:]
             blackboard["transcript"] = transcript[-MAX_BLACKBOARD_TRANSCRIPT:]
 
+        # Preserve any background silent pre-think that finished concurrently while this turn ran
+        if not _has_valid_prethink(blackboard.get("prethink"), expected_fp):
+            board.refresh_from_db(fields=["companion_state"])
+            latest_state = dict(board.companion_state) if isinstance(board.companion_state, dict) else {}
+            latest_bb = _load_blackboard(latest_state)
+            if _has_valid_prethink(latest_bb.get("prethink"), expected_fp):
+                blackboard["prethink"] = latest_bb["prethink"]
+
         state["blackboard"] = blackboard
         board.companion_state = state
         board.save(update_fields=["companion_state", "updated_at"])
@@ -2194,6 +2629,7 @@ def companion_check_view(request: HttpRequest, board_id: uuid.UUID) -> HttpRespo
                 "brain_label": "快脑" if brain == "fast" else "推理脑",
                 "used_vision": bool(image_urls),
                 "used_diff": has_previous_image,
+                "used_prethink": _has_valid_prethink(blackboard.get("prethink"), expected_fp),
                 "model": str(meta.get("model") or fallback_model),
                 "result": public_result,
             }
@@ -2205,3 +2641,102 @@ def companion_check_view(request: HttpRequest, board_id: uuid.UUID) -> HttpRespo
     except Exception as exc:  # noqa: BLE001 - 外部接口异常不应导致前端白屏
         logger.warning("whiteboard companion check failed: %s", exc)
         return JsonResponse({"ok": False, "error": f"伴学分析暂时未完成：{exc}"}, status=502)
+
+
+@csrf_exempt
+def companion_prethink_view(request: HttpRequest, board_id: uuid.UUID) -> HttpResponse:
+    """Silent backstage Slow-Brain pre-think on question open (stores dossier, never speaks)."""
+    if request.method != "POST":
+        return HttpResponseNotAllowed(["POST"])
+    rejected = _guard(request)
+    if rejected:
+        return rejected
+    try:
+        board = get_object_or_404(WhiteboardBoard.objects.select_related("publication"), pk=board_id)
+        if board.publication is None:
+            return JsonResponse({"ok": True, "skipped": True, "reason": "no_question", "silent": True})
+
+        prefs = load_companion_settings()
+        if prefs["dual_mode"] == "fast_only":
+            return JsonResponse({"ok": True, "skipped": True, "reason": "fast_only", "silent": True})
+
+        api_info = companion_status_payload()
+        if not api_info.get("api_ready"):
+            return JsonResponse({"ok": True, "skipped": True, "reason": "deep_unavailable", "silent": True})
+
+        question = _question_payload_for_whiteboard(board.publication)
+        if not question:
+            return JsonResponse({"ok": True, "skipped": True, "reason": "no_question", "silent": True})
+        dossier = _extract_slow_brain_dossier(board.publication)
+        expected_fp = _question_fingerprint(question, dossier=dossier)
+
+        # Reuse cached pre-think on this board or any sibling board of the same question (0 API calls)
+        cached = _find_cached_prethink(board, expected_fp)
+        if cached:
+            state = dict(board.companion_state) if isinstance(board.companion_state, dict) else {}
+            bb = _load_blackboard(state)
+            if not _has_valid_prethink(bb.get("prethink"), expected_fp):
+                bb["prethink"] = cached
+                state["blackboard"] = bb
+                board.companion_state = state
+                board.save(update_fields=["companion_state", "updated_at"])
+            return JsonResponse({"ok": True, "ready": True, "cached": True, "silent": True})
+
+        inflight_key = f"pub:{board.publication_id}" if board.publication_id else f"board:{board.pk}"
+        with _PRETHINK_LOCK:
+            if inflight_key in _PRETHINK_INFLIGHT:
+                return JsonResponse({"ok": True, "ready": False, "in_progress": True, "silent": True})
+            _PRETHINK_INFLIGHT.add(inflight_key)
+
+        try:
+            deep_info = api_info.get("deep_brain") or {}
+            pre_images = (
+                _collect_prethink_images(board.publication) if bool(deep_info.get("supports_images", True)) else []
+            )
+            prompt = _build_prethink_prompt(question=question, has_image=bool(pre_images), dossier=dossier)
+            raw_reply, meta = _invoke_companion_model(prompt, pre_images, brain="deep")
+            prethink = _parse_prethink_json(raw_reply, question_fingerprint=expected_fp)
+            if not _has_valid_prethink(prethink, expected_fp):
+                return JsonResponse({"ok": True, "ready": False, "skipped": True, "reason": "empty", "silent": True})
+
+            # Atomic merge after Slow Brain finishes: never overwrite newer tips, transcript, digest, or turn_id!
+            board.refresh_from_db(fields=["companion_state"])
+            fresh_state = dict(board.companion_state) if isinstance(board.companion_state, dict) else {}
+            fresh_bb = _load_blackboard(fresh_state)
+            fresh_bb["prethink"] = prethink
+
+            # Gently seed empty digest fields without overwriting any live canvas observation
+            cur_digest = dict(fresh_bb.get("digest") or {})
+            if not cur_digest.get("verified_facts") and prethink.get("problem_structure"):
+                cur_digest["verified_facts"] = prethink["problem_structure"][:200]
+            if not cur_digest.get("holding_back") and prethink.get("common_traps"):
+                cur_digest["holding_back"] = prethink["common_traps"][:120]
+            if not cur_digest.get("next_step_clue") and prethink.get("hint_lv1"):
+                cur_digest["next_step_clue"] = prethink["hint_lv1"][:140]
+            if any(cur_digest.get(k) for k in ("verified_facts", "holding_back", "next_step_clue")):
+                if not cur_digest.get("updated_at"):
+                    cur_digest["updated_at"] = prethink["updated_at"]
+                fresh_bb["digest"] = cur_digest
+
+            fresh_state["blackboard"] = fresh_bb
+            board.companion_state = fresh_state
+            board.save(update_fields=["companion_state", "updated_at"])
+            return JsonResponse(
+                {
+                    "ok": True,
+                    "ready": True,
+                    "cached": False,
+                    "silent": True,
+                    "model": str(meta.get("model") or api_info.get("model") or ""),
+                }
+            )
+        finally:
+            with _PRETHINK_LOCK:
+                _PRETHINK_INFLIGHT.discard(inflight_key)
+    except WhiteboardError as exc:
+        return JsonResponse({"ok": False, "error": str(exc)}, status=exc.status)
+    except library_ai_settings.ServiceError as exc:
+        return JsonResponse({"ok": True, "ready": False, "skipped": True, "reason": str(exc), "silent": True})
+    except Exception as exc:  # noqa: BLE001 - 后台静默预思考失败绝不影响用户做题
+        logger.debug("whiteboard silent prethink skipped: %s", exc)
+        return JsonResponse({"ok": True, "ready": False, "skipped": True, "reason": "prethink_failed", "silent": True})
