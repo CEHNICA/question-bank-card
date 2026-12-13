@@ -41,15 +41,30 @@ MAX_SVG_BYTES = 16 * 1024 * 1024
 MAX_PREVIEW_BYTES = 12 * 1024 * 1024
 MAX_PREVIEW_PIXELS = 24_000_000
 MAX_VLM_SNAPSHOT_EDGE = 1600
+MAX_AUTO_SNAPSHOT_EDGE = 1280
+MAX_PREV_SNAPSHOT_EDGE = 800
 MAX_TITLE_CHARS = 200
 MAX_USER_MESSAGE_CHARS = 600
 MAX_COMPANION_TIPS = 12
+MIN_CHECK_INTERVAL_SEC = 12
+MAX_CHECK_INTERVAL_SEC = 180
 
 VALID_PAPER_STYLES = frozenset(WhiteboardBoard.PaperStyle.values)
 VALID_TRIGGERS = frozenset(
-    {"auto_pause", "auto_erase", "auto_milestone", "manual_check", "hint_step", "user_question"}
+    {
+        "auto_watch",
+        "auto_pause",
+        "auto_erase",
+        "auto_milestone",
+        "auto_blank",
+        "manual_check",
+        "hint_step",
+        "user_question",
+    }
 )
-AUTO_TRIGGERS = frozenset({"auto_pause", "auto_erase", "auto_milestone"})
+AUTO_TRIGGERS = frozenset({"auto_watch", "auto_pause", "auto_erase", "auto_milestone", "auto_blank"})
+VALID_ACTIONS = frozenset({"stay_silent", "quiet_nod", "spot_pin", "soft_whisper", "celebrate_wrap"})
+VALID_WAKE_EVENTS = frozenset({"erase_burst", "long_pause", "milestone", "stroke_stop"})
 
 _DATA_URL_PNG_RE = re.compile(r"^data:image/(?:png|jpeg|webp);base64,([A-Za-z0-9+/=\s]+)$", re.IGNORECASE)
 _SVG_SCRIPT_RE = re.compile(r"<script\b[^>]*>.*?</script>", re.IGNORECASE | re.DOTALL)
@@ -584,8 +599,8 @@ def companion_status_view(request: HttpRequest) -> HttpResponse:
     return JsonResponse(companion_status_payload())
 
 
-def _shrink_snapshot_for_vlm(data_url: str) -> str:
-    """Downscale whiteboard PNG to <=1600px on white background for crisp, cheap VLM reading."""
+def _shrink_snapshot_for_vlm(data_url: str, *, max_edge: int = MAX_VLM_SNAPSHOT_EDGE) -> str:
+    """Downscale whiteboard PNG to <=max_edge on white background for crisp, cheap VLM reading."""
     img = decode_image_data_url(data_url)
     if img.mode in {"RGBA", "LA"} or "transparency" in img.info:
         bg = Image.new("RGB", img.size, (255, 255, 255))
@@ -595,8 +610,9 @@ def _shrink_snapshot_for_vlm(data_url: str) -> str:
     else:
         img = img.convert("RGB")
     longest = max(img.width, img.height)
-    if longest > MAX_VLM_SNAPSHOT_EDGE:
-        ratio = MAX_VLM_SNAPSHOT_EDGE / float(longest)
+    limit = max(320, int(max_edge))
+    if longest > limit:
+        ratio = limit / float(longest)
         img = img.resize(
             (max(1, int(round(img.width * ratio))), max(1, int(round(img.height * ratio)))),
             Image.Resampling.LANCZOS,
@@ -604,6 +620,36 @@ def _shrink_snapshot_for_vlm(data_url: str) -> str:
     buf = io.BytesIO()
     img.save(buf, format="PNG", optimize=True)
     return "data:image/png;base64," + base64.b64encode(buf.getvalue()).decode("ascii")
+
+
+def _clean_memory(raw: Any) -> dict[str, str]:
+    if not isinstance(raw, dict):
+        return {"student_approach": "", "holding_back": "", "mood": ""}
+    return {
+        "student_approach": str(raw.get("student_approach") or "").strip()[:120],
+        "holding_back": str(raw.get("holding_back") or "").strip()[:120],
+        "mood": str(raw.get("mood") or "").strip()[:80],
+    }
+
+
+def _clean_pin(raw: Any) -> dict[str, Any] | None:
+    if not isinstance(raw, dict):
+        return None
+    try:
+        x = float(raw.get("x"))  # type: ignore[arg-type]
+        y = float(raw.get("y"))  # type: ignore[arg-type]
+    except (TypeError, ValueError):
+        return None
+    if not (0.0 <= x <= 1000.0 and 0.0 <= y <= 1000.0):
+        return None
+    note = str(raw.get("note") or "").strip()[:80]
+    if not note:
+        return None
+    return {
+        "x": round(max(24.0, min(976.0, x)), 1),
+        "y": round(max(24.0, min(976.0, y)), 1),
+        "note": note,
+    }
 
 
 def _build_companion_prompt(
@@ -614,23 +660,38 @@ def _build_companion_prompt(
     user_message: str,
     telemetry: dict[str, Any],
     recent_tips: list[dict[str, Any]],
+    working_memory: dict[str, str] | None = None,
     has_image: bool,
+    has_previous_image: bool = False,
 ) -> str:
     lines: list[str] = [
-        "你是「题有据」内置白板右侧的【克制型数学伴学助手】。",
-        "你的核心人格：安静、克制、苏格拉底式启发。你在旁边静静观察学生/学习者的手写解题进度，绝不抢戏、绝不啰嗦、绝不未经允许剧透完整答案。",
+        "你是「题有据」内置白板右侧的【自主决策型数学伴学助手】。",
+        "你的角色：像一位真正懂教学的好老师安静坐在学生右手边——你可以自主决定【要不要开口、用什么分寸表达、标在画布哪个位置、以及隔多久再看下一眼】。",
         "",
-        "【严格遵守的克制规则】",
-        "1. 当触发方式为自动巡检（auto_*）时：",
-        "   - 如果画面空白或刚开始审题/抄条件，且未明显卡壳：设置 should_speak=false, urgency='silent', status='need_more_work'。",
-        "   - 如果手写方向正确、步骤基本无误：设置 should_speak=false, urgency='silent', status='on_track'，headline 给一句 <=12 字的简短肯定（仅状态栏静默展示，不弹提醒卡片）。",
-        "   - 只有当你确信看到【明确计算笔误/符号错误/漏条件/思路跑偏】或【明显卡壳停顿】时，才设 should_speak=true, urgency='gentle' 或 'nudge'。",
-        "2. 无论自动还是手动，严禁重复 recent_tips 里已经提醒过的同一件事。",
-        "3. 数学公式请使用标准 LaTeX（行内用 $...$，独立公式用 $$...$$）。",
-        "4. 严格按提示等级控制信息量：",
-        "   - Level 1（方向提示）：只点出切入思路、该盯住哪个条件或联想到哪个定理，绝对不能写出下一步具体式子或最终答案。",
-        "   - Level 2（关键一步）：可点出关键辅助线、换元设法或下一步转化方向，但仍保留最终运算和结论给用户自己完成。",
-        "   - Level 3（局部核对）：明确指出手写中哪一步有误或漏了什么条件，并解释为什么错，但不直接甩出整道题的完整解答。",
+        "【五档渐进式表达（由你自主选择最合适的一档 action）】",
+        "1. stay_silent：完全静默（不改变界面）。适用于：刚审题/抄条件、正在顺畅书写、或信息太少看不出问题。",
+        "2. quiet_nod：安静点头（绿点温柔呼吸一下，状态栏轻显 <=10 字正向确认，如「配方法很稳」，绝不弹提醒卡片）。适用于：学生刚漂亮地迈过一个关键步，值得无声肯定。",
+        "3. spot_pin：画布空间小锚点（直接在出错步骤或学生手画的 `?`/圈画处旁边亮起一枚极小的可悬停圆点，不打断全局视野）。适用于：看清了某一处具体笔误/移项漏变号/漏定义域，或学生用 `?` / 画圈无声召唤你指点那一处。使用 spot_pin 时必须给出 pin: {x, y, note}（坐标为当前画布截图 0~1000 归一化位置，note <=45 字）。",
+        "4. soft_whisper：侧栏折叠轻提示（在右侧放一条默认折叠的一句话提示，学生想看再点开）。适用于：明显卡壳停顿、思路跑偏或反复擦改同一处。",
+        "5. celebrate_wrap：完题收尾（简短真诚肯定，提醒可存为解析图或做下一题）。适用于：学生已经写出清晰推导并得出正确结论。",
+        "",
+        "【自主排程（由你决定下次何时再看）】",
+        "- next_check_in_seconds（12~180）：",
+        "  · 学生正在顺畅推导、刚起步：给 60~120 秒（让他专心算，别频繁打扰）。",
+        "  · 学生刚走到易错关口（去分母、分类讨论、移项变号、隐含定义域、求导极值等）：给 15~25 秒，并在 wake_on 中包含 \"stroke_stop\" 以便盯紧下一步。",
+        "  · 刚给完一次提示：给 40~60 秒留足独立消化时间。",
+        "  · 已经完成或卡住待思考：给 120~180 秒。",
+        "- wake_on：从 [\"erase_burst\", \"long_pause\", \"milestone\", \"stroke_stop\"] 中选择需要提前唤醒你的行为信号。",
+        "",
+        "【严格遵守的教学克制原则】",
+        "1. 顺着学生自己的解法流派走（见下方心智笔记），只要学生的方法可行，绝不强行把参考答案的另一种解法塞给他。",
+        "2. 当触发方式为自动巡检（auto_*）时：思路正确只能选 stay_silent 或 quiet_nod（绝不弹卡片打扰）；只有确信看到笔误、漏条件、明显卡壳、画了 `?`/圈注、或完题收尾时，才选 spot_pin / soft_whisper / celebrate_wrap。",
+        "3. 如果学生在画布上明显画了一个问号 `?` 或圈出了某个算式/图形，把这当作他在无声问你那一处，优先用 spot_pin 锚定在旁边温柔点拨。",
+        "4. 严禁重复 recent_tips 里已经提醒过的同一件事；数学公式用标准 LaTeX（行内 $...$，独立 $$...$$）。",
+        "5. 严格按提示等级控制信息量：",
+        "   - Level 1（方向提示）：只点出切入思路、该盯住哪个条件或联想到哪个定理，绝不写出下一步具体式子或最终答案。",
+        "   - Level 2（关键一步）：可点出关键辅助线、换元设法或下一步转化方向，仍保留最终运算和结论给用户完成。",
+        "   - Level 3（局部核对）：明确指出手写中哪一步有误或漏了什么条件及原因，不直接甩出整道题的完整解答。",
         "   - Level 4（完整思路对照）：清晰梳理完整解题脉络、关键步骤和核对要点。",
         "",
     ]
@@ -653,19 +714,39 @@ def _build_companion_prompt(
         ref_ana = str(ref.get("analysis") or "").strip()
         if ref_ans or ref_ana:
             lines.append("")
-            lines.append("【隐藏裁判参考（仅用于你内部判断对错，Level 1-3 绝对禁止照抄或剧透最终答案）】")
+            lines.append("【隐藏裁判参考（仅用于你内部核对对错，Level 1-3 绝对禁止照抄或剧透最终答案）】")
             if ref_ans:
                 lines.append(f"参考答案：{ref_ans[:1500]}")
             if ref_ana:
                 lines.append(f"参考解析：{ref_ana[:3000]}")
     else:
-        lines.append("【当前场景】自由白板（未绑定题库具体题目），请直接根据白板手写内容与用户提问给予克制建议。")
+        lines.append("【当前场景】自由白板（未绑定题库具体题目），请直接根据白板手写内容与用户提问给予自主伴学建议。")
+
+    mem = _clean_memory(working_memory)
+    if any(mem.values()):
+        lines.append("")
+        lines.append("【你上一次留给自己的内部心智笔记（学生不可见）】")
+        if mem["student_approach"]:
+            lines.append(f"- 学生当前解法流派：{mem['student_approach']}")
+        if mem["holding_back"]:
+            lines.append(f"- 你此前按住暂未说破的观察点：{mem['holding_back']}")
+        if mem["mood"]:
+            lines.append(f"- 节奏与状态判断：{mem['mood']}")
 
     lines.append("")
     lines.append("【本次观察上下文】")
     lines.append(f"- 触发方式：{trigger}")
     lines.append(f"- 请求提示等级：Level {hint_level}（{HINT_LEVEL_LABELS.get(hint_level, '方向提示')}）")
-    lines.append(f"- 是否附带当前白板截图：{'是（请仔细阅读图片中的手写步骤）' if has_image else '否（仅凭文字上下文判断）'}")
+    if has_image and has_previous_image:
+        lines.append(
+            "- 附带图片：共 2 张。第 1 张是【上次观察时的白板】，第 2 张是【当前最新白板】；请重点对比前后变化（新写了什么、擦掉了什么），spot_pin 的 (x, y) 坐标必须基于第 2 张最新画面（0~1000 归一化）。"
+        )
+    elif has_image:
+        lines.append(
+            "- 附带图片：1 张【当前最新白板】；请仔细阅读手写步骤，spot_pin 的 (x, y) 坐标基于这张画面（0~1000 归一化，左上角 0,0，右下角 1000,1000）。"
+        )
+    else:
+        lines.append("- 附带图片：无（仅凭文字上下文判断）")
     lines.append(
         "- 本地书写节奏："
         f"总笔画约 {int(telemetry.get('stroke_count') or 0)} 笔，"
@@ -689,19 +770,40 @@ def _build_companion_prompt(
     lines.append(
         json.dumps(
             {
+                "action": "stay_silent | quiet_nod | spot_pin | soft_whisper | celebrate_wrap",
                 "should_speak": True,
                 "status": "on_track | minor_slip | stuck | completed | need_more_work",
                 "urgency": "silent | gentle | nudge",
                 "detected_stage": "审题中 / 列式中 / 化简推导 / 接近完成 / 已完成",
                 "progress_percent": 35,
-                "headline": "不超过18字的克制标题",
-                "suggestion": "1到3句温和且符合当前提示等级的具体建议（可用 $...$ 公式）",
+                "headline": "不超过18字的克制标题（quiet_nod时不超过10字）",
+                "suggestion": "1到3句温和且符合当前提示等级的具体建议（stay_silent/quiet_nod可留空）",
+                "pin": {"x": 460, "y": 320, "note": "仅 spot_pin 时填写，不超过45字"},
+                "next_check_in_seconds": 45,
+                "wake_on": ["erase_burst", "long_pause", "milestone"],
+                "memory": {
+                    "student_approach": "一句话记下学生正在走的解法流派",
+                    "holding_back": "记下你观察到但暂时忍住不剧透的暗坑",
+                    "mood": "流畅 / 谨慎试探 / 略显卡壳",
+                },
                 "next_hint_level": 2,
             },
             ensure_ascii=False,
         )
     )
     return "\n".join(lines)
+
+
+def _default_next_check_seconds(action: str, status: str) -> int:
+    if action == "celebrate_wrap" or status == "completed":
+        return 150
+    if action == "spot_pin" or status == "minor_slip":
+        return 25
+    if action == "soft_whisper" or status == "stuck":
+        return 45
+    if action == "quiet_nod" or status == "on_track":
+        return 60
+    return 45
 
 
 def _parse_companion_json(raw_text: str, *, hint_level: int, trigger: str) -> dict[str, Any]:
@@ -726,13 +828,18 @@ def _parse_companion_json(raw_text: str, *, hint_level: int, trigger: str) -> di
         fallback_text = text[:600] if text else "暂时未能读出清晰步骤，可以再多写一两步或直接问我。"
         is_auto = trigger in AUTO_TRIGGERS
         return {
+            "action": "stay_silent" if is_auto else "soft_whisper",
             "should_speak": not is_auto,
             "status": "need_more_work" if is_auto else "stuck",
             "urgency": "silent" if is_auto else "gentle",
             "detected_stage": "思考中",
             "progress_percent": 0,
             "headline": "伴学提示" if not is_auto else "继续保持节奏",
-            "suggestion": fallback_text,
+            "suggestion": fallback_text if not is_auto else "",
+            "pin": None,
+            "next_check_in_seconds": 60 if is_auto else 45,
+            "wake_on": ["erase_burst", "long_pause", "milestone"],
+            "memory": {"student_approach": "", "holding_back": "", "mood": ""},
             "next_hint_level": min(4, hint_level + 1),
         }
 
@@ -746,6 +853,26 @@ def _parse_companion_json(raw_text: str, *, hint_level: int, trigger: str) -> di
     headline = str(parsed.get("headline") or "").strip()[:48]
     suggestion = str(parsed.get("suggestion") or "").strip()[:1600]
     detected_stage = str(parsed.get("detected_stage") or "").strip()[:24] or "推导中"
+    pin = _clean_pin(parsed.get("pin"))
+    memory = _clean_memory(parsed.get("memory"))
+
+    raw_action = str(parsed.get("action") or "").strip()
+    if raw_action in VALID_ACTIONS:
+        action = raw_action
+    elif not should_speak or urgency == "silent":
+        action = "quiet_nod" if (status == "on_track" and headline) else "stay_silent"
+    elif status == "completed":
+        action = "celebrate_wrap"
+    elif pin is not None:
+        action = "spot_pin"
+    else:
+        action = "soft_whisper"
+
+    if action != "spot_pin":
+        # Manual checks may optionally carry a pin alongside soft_whisper; silent/nod never carry a pin.
+        if action in {"stay_silent", "quiet_nod", "celebrate_wrap"}:
+            pin = None
+
     try:
         progress_percent = max(0, min(100, int(parsed.get("progress_percent") or 0)))
     except (TypeError, ValueError):
@@ -755,16 +882,30 @@ def _parse_companion_json(raw_text: str, *, hint_level: int, trigger: str) -> di
     except (TypeError, ValueError):
         next_hint_level = min(4, hint_level + 1)
 
+    raw_next = parsed.get("next_check_in_seconds")
+    try:
+        next_check = int(raw_next) if raw_next is not None else _default_next_check_seconds(action, status)
+    except (TypeError, ValueError):
+        next_check = _default_next_check_seconds(action, status)
+    next_check = max(MIN_CHECK_INTERVAL_SEC, min(MAX_CHECK_INTERVAL_SEC, next_check))
+
+    raw_wake = parsed.get("wake_on")
+    if isinstance(raw_wake, list):
+        wake_on = [str(item) for item in raw_wake if str(item) in VALID_WAKE_EVENTS]
+    else:
+        wake_on = ["erase_burst", "long_pause", "milestone"]
+
     if not headline:
         headline = {
-            "on_track": "思路顺畅，继续推进",
+            "on_track": "思路很稳",
             "minor_slip": "有一步值得再核对一下",
             "stuck": "需要一点方向提示吗",
-            "completed": "推导看起来已接近收尾",
+            "completed": "推导已完整收尾",
             "need_more_work": "慢慢来，先列出已知条件",
         }[status]
 
     return {
+        "action": action,
         "should_speak": should_speak,
         "status": status,
         "urgency": urgency,
@@ -772,6 +913,10 @@ def _parse_companion_json(raw_text: str, *, hint_level: int, trigger: str) -> di
         "progress_percent": progress_percent,
         "headline": headline,
         "suggestion": suggestion,
+        "pin": pin,
+        "next_check_in_seconds": next_check,
+        "wake_on": wake_on,
+        "memory": memory,
         "next_hint_level": next_hint_level,
     }
 
@@ -784,18 +929,49 @@ def _apply_restraint_policy(
 ) -> dict[str, Any]:
     """Code-level guarantee that auto-checks stay genuinely restrained and non-repetitive."""
     out = dict(result)
+    action = str(out.get("action") or "soft_whisper")
     if trigger in AUTO_TRIGGERS:
-        if out["status"] in {"on_track", "need_more_work"} or not out["should_speak"] or out["urgency"] == "silent":
+        if action == "spot_pin" and not out.get("pin"):
+            action = "soft_whisper"
+        if out["status"] == "on_track" and action not in {"stay_silent", "quiet_nod"}:
+            action = "quiet_nod" if out.get("headline") else "stay_silent"
+        elif (
+            (out["status"] == "need_more_work" and action != "spot_pin")
+            or ((not out["should_speak"] or out["urgency"] == "silent") and action not in {"stay_silent", "quiet_nod"})
+        ):
+            action = "stay_silent"
+
+        if action in {"stay_silent", "quiet_nod"}:
+            out["action"] = action
             out["should_speak"] = False
             out["urgency"] = "silent"
-        elif out["headline"]:
+            out["pin"] = None
+            if action == "quiet_nod":
+                out["headline"] = str(out.get("headline") or "思路很稳")[:12]
+        else:
+            out["action"] = action
+            out["should_speak"] = True
+            if out["urgency"] == "silent":
+                out["urgency"] = "gentle"
             prev_headlines = {str(item.get("headline") or "").strip() for item in recent_tips[-3:]}
-            if out["headline"] in prev_headlines:
+            prev_pins = {
+                str((item.get("pin") or {}).get("note") or "").strip()
+                for item in recent_tips[-3:]
+                if isinstance(item.get("pin"), dict)
+            }
+            pin_note = str((out.get("pin") or {}).get("note") or "").strip()
+            if (out["headline"] and out["headline"] in prev_headlines) or (pin_note and pin_note in prev_pins):
+                out["action"] = "stay_silent"
                 out["should_speak"] = False
                 out["urgency"] = "silent"
+                out["pin"] = None
     else:
-        # User explicitly asked for help: always speak clearly.
+        # User explicitly asked for help: always respond clearly.
         out["should_speak"] = True
+        if action in {"stay_silent", "quiet_nod"}:
+            out["action"] = "celebrate_wrap" if out["status"] == "completed" else "soft_whisper"
+        elif action == "spot_pin" and not out.get("pin"):
+            out["action"] = "soft_whisper"
         if out["urgency"] == "silent":
             out["urgency"] = "gentle"
     return out
@@ -868,6 +1044,7 @@ def companion_check_view(request: HttpRequest, board_id: uuid.UUID) -> HttpRespo
         raw_telemetry = payload.get("telemetry")
         telemetry: dict[str, Any] = raw_telemetry if isinstance(raw_telemetry, dict) else {}
         snapshot_raw = str(payload.get("snapshot_data_url") or "").strip()
+        prev_snapshot_raw = str(payload.get("previous_snapshot_data_url") or "").strip()
 
         stroke_delta = int(telemetry.get("stroke_delta") or 0)
         idle_seconds = int(telemetry.get("idle_seconds") or 0)
@@ -879,6 +1056,7 @@ def companion_check_view(request: HttpRequest, board_id: uuid.UUID) -> HttpRespo
                     "skipped": True,
                     "reason": "no_new_signal",
                     "result": {
+                        "action": "stay_silent",
                         "should_speak": False,
                         "status": "on_track",
                         "urgency": "silent",
@@ -886,6 +1064,9 @@ def companion_check_view(request: HttpRequest, board_id: uuid.UUID) -> HttpRespo
                         "progress_percent": 0,
                         "headline": "继续按你的节奏推进",
                         "suggestion": "",
+                        "pin": None,
+                        "next_check_in_seconds": 45,
+                        "wake_on": ["erase_burst", "long_pause", "milestone"],
                         "next_hint_level": hint_level,
                     },
                 }
@@ -903,11 +1084,23 @@ def companion_check_view(request: HttpRequest, board_id: uuid.UUID) -> HttpRespo
             )
 
         image_urls: list[str] = []
+        has_previous_image = False
         if snapshot_raw and api_info["supports_images"]:
-            image_urls.append(_shrink_snapshot_for_vlm(snapshot_raw))
+            curr_edge = MAX_AUTO_SNAPSHOT_EDGE if trigger in AUTO_TRIGGERS else MAX_VLM_SNAPSHOT_EDGE
+            curr_img = _shrink_snapshot_for_vlm(snapshot_raw, max_edge=curr_edge)
+            if prev_snapshot_raw and prev_snapshot_raw != snapshot_raw:
+                try:
+                    prev_img = _shrink_snapshot_for_vlm(prev_snapshot_raw, max_edge=MAX_PREV_SNAPSHOT_EDGE)
+                    if prev_img != curr_img:
+                        image_urls.append(prev_img)
+                        has_previous_image = True
+                except WhiteboardError:
+                    pass
+            image_urls.append(curr_img)
 
         state = dict(board.companion_state) if isinstance(board.companion_state, dict) else {}
         recent_tips = list(state.get("tips") or [])
+        prior_memory = _clean_memory(state.get("memory"))
         question = _question_payload_for_whiteboard(board.publication)
 
         prompt = _build_companion_prompt(
@@ -917,7 +1110,9 @@ def companion_check_view(request: HttpRequest, board_id: uuid.UUID) -> HttpRespo
             user_message=user_message,
             telemetry=telemetry,
             recent_tips=recent_tips,
+            working_memory=prior_memory,
             has_image=bool(image_urls),
+            has_previous_image=has_previous_image,
         )
         raw_reply, meta = _invoke_companion_model(prompt, image_urls)
         parsed = _parse_companion_json(raw_reply, hint_level=hint_level, trigger=trigger)
@@ -928,17 +1123,26 @@ def companion_check_view(request: HttpRequest, board_id: uuid.UUID) -> HttpRespo
         state["last_stage"] = result["detected_stage"]
         state["last_progress"] = result["progress_percent"]
         state["last_status"] = result["status"]
-        if result["should_speak"] and result["suggestion"]:
+        state["last_action"] = result["action"]
+        next_memory = _clean_memory(result.get("memory"))
+        if any(next_memory.values()):
+            state["memory"] = {
+                key: next_memory[key] or prior_memory.get(key, "")
+                for key in ("student_approach", "holding_back", "mood")
+            }
+        if result["should_speak"] and (result["suggestion"] or result.get("pin")):
             recent_tips.append(
                 {
                     "id": uuid.uuid4().hex[:10],
                     "at": now_iso,
                     "trigger": trigger,
+                    "action": result["action"],
                     "hint_level": hint_level,
                     "status": result["status"],
                     "urgency": result["urgency"],
                     "headline": result["headline"],
                     "suggestion": result["suggestion"],
+                    "pin": result.get("pin"),
                     "user_message": user_message,
                 }
             )
@@ -946,13 +1150,16 @@ def companion_check_view(request: HttpRequest, board_id: uuid.UUID) -> HttpRespo
         board.companion_state = state
         board.save(update_fields=["companion_state", "updated_at"])
 
+        # Do not leak internal scratchpad memory in public UI payload unless needed; keep response crisp.
+        public_result = {k: v for k, v in result.items() if k != "memory"}
         return JsonResponse(
             {
                 "ok": True,
                 "skipped": False,
                 "used_vision": bool(image_urls),
+                "used_diff": has_previous_image,
                 "model": str(meta.get("model") or api_info["model"]),
-                "result": result,
+                "result": public_result,
             }
         )
     except WhiteboardError as exc:

@@ -385,3 +385,164 @@ class WhiteboardTests(TestCase):
         self.assertIsNone(board["publication_id"])
         self.assertEqual(len(board["siblings"]), 1)
         self.assertEqual(board["siblings"][0]["id"], board["id"])
+
+    def test_autonomous_companion_actions_diff_pins_and_working_memory(self):
+        board = WhiteboardBoard.objects.create(publication=self.pub, title="自主伴学测试")
+        ready_status = {
+            "ok": True,
+            "api_ready": True,
+            "vision_ready": True,
+            "supports_images": True,
+            "provider": "minimax",
+            "provider_label": "MiniMax",
+            "model": "MiniMax-VL",
+            "reason": "",
+        }
+        img1 = _sample_png_data_url()
+        # Slightly different PNG bytes for before/after diff check
+        buf = io.BytesIO()
+        Image.new("RGB", (320, 200), (245, 250, 248)).save(buf, format="PNG")
+        img2 = "data:image/png;base64," + base64.b64encode(buf.getvalue()).decode("ascii")
+
+        # 1. spot_pin with self-schedule + working memory + before/after diff
+        pin_reply = json.dumps(
+            {
+                "action": "spot_pin",
+                "should_speak": True,
+                "status": "minor_slip",
+                "urgency": "nudge",
+                "detected_stage": "移项化简",
+                "progress_percent": 45,
+                "headline": "移项符号再核对一下",
+                "suggestion": "左边移到右边时 $+3$ 需要变号哦。",
+                "pin": {"x": 420, "y": 310, "note": "这里移项符号再瞄一眼？"},
+                "next_check_in_seconds": 18,
+                "wake_on": ["erase_burst", "stroke_stop"],
+                "memory": {
+                    "student_approach": "先移项再配方法",
+                    "holding_back": "暂未检验分母非零",
+                    "mood": "谨慎试探",
+                },
+                "next_hint_level": 2,
+            },
+            ensure_ascii=False,
+        )
+        with (
+            mock.patch.object(library_whiteboard, "companion_status_payload", return_value=ready_status),
+            mock.patch.object(
+                library_whiteboard, "_invoke_companion_model", return_value=(pin_reply, {"model": "MiniMax-VL"})
+            ) as call_mock,
+        ):
+            resp = self.client.post(
+                f"/api/whiteboards/{board.pk}/companion/check",
+                data=json.dumps(
+                    {
+                        "trigger": "auto_watch",
+                        "hint_level": 1,
+                        "snapshot_data_url": img2,
+                        "previous_snapshot_data_url": img1,
+                        "telemetry": {"stroke_count": 10, "stroke_delta": 5, "idle_seconds": 6, "recent_erases": 0},
+                    }
+                ),
+                content_type="application/json",
+                **self.hdr,
+            )
+            self.assertEqual(resp.status_code, 200, resp.content)
+            body = resp.json()
+            self.assertTrue(body["used_diff"])
+            self.assertEqual(len(call_mock.call_args[0][1]), 2, "Before & After snapshots are both sent to VLM")
+            res = body["result"]
+            self.assertEqual(res["action"], "spot_pin")
+            self.assertEqual(res["pin"], {"x": 420.0, "y": 310.0, "note": "这里移项符号再瞄一眼？"})
+            self.assertEqual(res["next_check_in_seconds"], 18)
+            self.assertEqual(res["wake_on"], ["erase_burst", "stroke_stop"])
+            self.assertNotIn("memory", res, "Internal scratchpad memory stays private on backend")
+
+        board.refresh_from_db()
+        self.assertEqual(board.companion_state["memory"]["student_approach"], "先移项再配方法")
+
+        # 2. Next turn injects prior memory into prompt, and quiet_nod stays silent with short nod
+        nod_reply = json.dumps(
+            {
+                "action": "quiet_nod",
+                "should_speak": False,
+                "status": "on_track",
+                "urgency": "silent",
+                "detected_stage": "化简完成",
+                "progress_percent": 75,
+                "headline": "移项已修正很稳",
+                "suggestion": "",
+                "next_check_in_seconds": 90,
+                "wake_on": ["erase_burst", "long_pause"],
+            },
+            ensure_ascii=False,
+        )
+        with (
+            mock.patch.object(library_whiteboard, "companion_status_payload", return_value=ready_status),
+            mock.patch.object(
+                library_whiteboard, "_invoke_companion_model", return_value=(nod_reply, {"model": "MiniMax-VL"})
+            ) as call_mock2,
+        ):
+            resp2 = self.client.post(
+                f"/api/whiteboards/{board.pk}/companion/check",
+                data=json.dumps(
+                    {
+                        "trigger": "auto_watch",
+                        "hint_level": 1,
+                        "snapshot_data_url": img2,
+                        "telemetry": {"stroke_count": 16, "stroke_delta": 6, "idle_seconds": 5, "recent_erases": 0},
+                    }
+                ),
+                content_type="application/json",
+                **self.hdr,
+            )
+            self.assertEqual(resp2.status_code, 200)
+            prompt_sent = call_mock2.call_args[0][0]
+            self.assertIn("先移项再配方法", prompt_sent)
+            self.assertIn("暂未检验分母非零", prompt_sent)
+            res2 = resp2.json()["result"]
+            self.assertEqual(res2["action"], "quiet_nod")
+            self.assertFalse(res2["should_speak"])
+            self.assertIsNone(res2["pin"])
+            self.assertEqual(res2["next_check_in_seconds"], 90)
+
+        # 3. celebrate_wrap speaks clearly on completion even in auto_watch
+        done_reply = json.dumps(
+            {
+                "action": "celebrate_wrap",
+                "should_speak": True,
+                "status": "completed",
+                "urgency": "gentle",
+                "detected_stage": "已完成",
+                "progress_percent": 100,
+                "headline": "推导完整，答案正确",
+                "suggestion": "整套配方法一气呵成，结果正确！可以存为本题解析图或继续下一题。",
+                "next_check_in_seconds": 180,
+                "wake_on": [],
+            },
+            ensure_ascii=False,
+        )
+        with (
+            mock.patch.object(library_whiteboard, "companion_status_payload", return_value=ready_status),
+            mock.patch.object(
+                library_whiteboard, "_invoke_companion_model", return_value=(done_reply, {"model": "MiniMax-VL"})
+            ),
+        ):
+            resp3 = self.client.post(
+                f"/api/whiteboards/{board.pk}/companion/check",
+                data=json.dumps(
+                    {
+                        "trigger": "auto_watch",
+                        "hint_level": 1,
+                        "snapshot_data_url": img2,
+                        "telemetry": {"stroke_count": 22, "stroke_delta": 6, "idle_seconds": 6, "recent_erases": 0},
+                    }
+                ),
+                content_type="application/json",
+                **self.hdr,
+            )
+            self.assertEqual(resp3.status_code, 200)
+            res3 = resp3.json()["result"]
+            self.assertEqual(res3["action"], "celebrate_wrap")
+            self.assertTrue(res3["should_speak"])
+            self.assertEqual(res3["progress_percent"], 100)

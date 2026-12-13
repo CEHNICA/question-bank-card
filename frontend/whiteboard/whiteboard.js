@@ -75,6 +75,10 @@
     companionApi: { api_ready: false, vision_ready: false, supports_images: false, reason: '' },
     companionBusy: false,
     companionTips: [],
+    spatialPins: [],
+    lastCheckedSnapshot: '',
+    quietNodText: '',
+    quietNodUntil: 0,
     solutionRevealed: false,
     monitor: null,
     tickTimer: null,
@@ -569,6 +573,10 @@
     applySelectConfig();
     applyTextConfig();
 
+    editor.notifier.on(EditorEventType.ViewportChanged, () => {
+      repositionSpatialPins();
+    });
+
     editor.notifier.on(EditorEventType.UndoRedoStackUpdated, () => {
       syncUndoRedoButtons();
     });
@@ -604,6 +612,209 @@
     attachWebViewInkBoost(editor);
     syncUndoRedoButtons();
     return editor;
+  }
+
+  function downscaleDataUrl(dataUrl, maxEdge = 720) {
+    if (!dataUrl) return Promise.resolve('');
+    return new Promise((resolve) => {
+      const img = new Image();
+      img.onload = () => {
+        try {
+          const w = Math.max(1, img.naturalWidth || img.width);
+          const h = Math.max(1, img.naturalHeight || img.height);
+          const longest = Math.max(w, h);
+          const ratio = longest > maxEdge ? maxEdge / longest : 1;
+          const canvas = document.createElement('canvas');
+          canvas.width = Math.max(1, Math.round(w * ratio));
+          canvas.height = Math.max(1, Math.round(h * ratio));
+          const ctx = canvas.getContext('2d');
+          ctx.fillStyle = '#ffffff';
+          ctx.fillRect(0, 0, canvas.width, canvas.height);
+          ctx.drawImage(img, 0, 0, canvas.width, canvas.height);
+          resolve(canvas.toDataURL('image/png'));
+        } catch (_) {
+          resolve(dataUrl);
+        }
+      };
+      img.onerror = () => resolve(dataUrl);
+      img.src = dataUrl;
+    });
+  }
+
+  async function captureViewportSnapshotForCompanion() {
+    if (!state.editor) return { dataUrl: '', viewport: null, screenW: 0, screenH: 0 };
+    const vp = state.editor.viewport;
+    const screenSize = vp && typeof vp.getScreenRectSize === 'function' ? vp.getScreenRectSize() : null;
+    const screenW = Math.max(1, Math.round(screenSize?.x || els.canvasHost.clientWidth || 1000));
+    const screenH = Math.max(1, Math.round(screenSize?.y || els.canvasHost.clientHeight || 600));
+    const clonedVp = vp && typeof vp.getTemporaryClone === 'function' ? vp.getTemporaryClone() : null;
+
+    const canvases = Array.from(els.canvasHost.querySelectorAll('.imageEditorRenderArea canvas'));
+    if (canvases.length > 0) {
+      try {
+        const maxEdge = 1280;
+        const scale = Math.min(1, maxEdge / Math.max(screenW, screenH));
+        const out = document.createElement('canvas');
+        out.width = Math.max(1, Math.round(screenW * scale));
+        out.height = Math.max(1, Math.round(screenH * scale));
+        const ctx = out.getContext('2d');
+        ctx.fillStyle = '#ffffff';
+        ctx.fillRect(0, 0, out.width, out.height);
+        canvases.forEach((c) => {
+          if (c.width > 0 && c.height > 0) {
+            ctx.drawImage(c, 0, 0, out.width, out.height);
+          }
+        });
+        return { dataUrl: out.toDataURL('image/png'), viewport: clonedVp, screenW, screenH };
+      } catch (_) {
+        /* fallback to js-draw export */
+      }
+    }
+    const fallbackUrl = await exportCompositedPngDataUrl();
+    return { dataUrl: fallbackUrl, viewport: clonedVp, screenW, screenH };
+  }
+
+  function clearSpatialPins() {
+    state.spatialPins = [];
+    if (els.pinLayer) els.pinLayer.innerHTML = '';
+  }
+
+  function positionPinElement(pin, el) {
+    if (!el || !els.canvasStage) return;
+    const stageW = els.canvasStage.clientWidth || 1000;
+    const stageH = els.canvasStage.clientHeight || 600;
+    let sx = (pin.normX / 1000) * stageW;
+    let sy = (pin.normY / 1000) * stageH;
+    if (
+      state.editor &&
+      state.editor.viewport &&
+      window.jsdraw &&
+      window.jsdraw.Vec2 &&
+      Number.isFinite(pin.canvasX) &&
+      Number.isFinite(pin.canvasY)
+    ) {
+      const pt = state.editor.viewport.canvasToScreen(window.jsdraw.Vec2.of(pin.canvasX, pin.canvasY));
+      if (pt && Number.isFinite(pt.x) && Number.isFinite(pt.y)) {
+        sx = pt.x;
+        sy = pt.y;
+      }
+    }
+    const offscreen = sx < -24 || sy < -24 || sx > stageW + 24 || sy > stageH + 24;
+    el.hidden = offscreen;
+    if (offscreen) return;
+    el.style.left = `${Math.round(sx)}px`;
+    el.style.top = `${Math.round(sy)}px`;
+    el.classList.toggle('is-flip-top', sy > stageH - 140);
+    el.classList.toggle('is-align-left', sx < 130);
+    el.classList.toggle('is-align-right', sx > stageW - 130);
+  }
+
+  function repositionSpatialPins() {
+    if (!els.pinLayer) return;
+    state.spatialPins.forEach((pin) => {
+      const el = els.pinLayer.querySelector(`[data-pin-id="${pin.id}"]`);
+      if (el) positionPinElement(pin, el);
+    });
+  }
+
+  function renderSpatialPins() {
+    if (!els.pinLayer) return;
+    els.pinLayer.innerHTML = '';
+    state.spatialPins.forEach((pin) => {
+      const wrap = document.createElement('div');
+      wrap.className = `wb-spot-pin${pin.open ? ' is-open' : ''}`;
+      wrap.dataset.pinId = pin.id;
+
+      const dot = document.createElement('button');
+      dot.type = 'button';
+      dot.className = 'wb-spot-pin-dot';
+      dot.setAttribute('aria-label', `伴学画布提示：${pin.note}`);
+      dot.addEventListener('click', (evt) => {
+        evt.stopPropagation();
+        pin.open = !pin.open;
+        wrap.classList.toggle('is-open', pin.open);
+      });
+
+      const bubble = document.createElement('div');
+      bubble.className = 'wb-spot-pin-bubble';
+      bubble.addEventListener('click', (evt) => evt.stopPropagation());
+      bubble.addEventListener('pointerdown', (evt) => evt.stopPropagation());
+
+      const noteEl = document.createElement('div');
+      noteEl.className = 'wb-spot-pin-note';
+      renderMathText(noteEl, pin.note);
+
+      const foot = document.createElement('div');
+      foot.className = 'wb-spot-pin-foot';
+      const tag = document.createElement('span');
+      tag.className = 'wb-spot-pin-tag';
+      tag.textContent = '伴学标注';
+
+      const actions = document.createElement('div');
+      actions.className = 'wb-spot-pin-actions';
+      if (pin.tipId) {
+        const detailBtn = document.createElement('button');
+        detailBtn.type = 'button';
+        detailBtn.className = 'wb-spot-pin-btn is-primary';
+        detailBtn.textContent = '看详解';
+        detailBtn.addEventListener('click', () => {
+          toggleCompanionPanel(true);
+          const match = state.companionTips.find((t) => t.id === pin.tipId);
+          if (match) {
+            match.collapsed = false;
+            match.dismissed = false;
+            renderCompanionFeed();
+          }
+        });
+        actions.appendChild(detailBtn);
+      }
+      const closeBtn = document.createElement('button');
+      closeBtn.type = 'button';
+      closeBtn.className = 'wb-spot-pin-btn';
+      closeBtn.textContent = '知道了';
+      closeBtn.addEventListener('click', () => {
+        state.spatialPins = state.spatialPins.filter((item) => item.id !== pin.id);
+        renderSpatialPins();
+      });
+      actions.appendChild(closeBtn);
+      foot.append(tag, actions);
+      bubble.append(noteEl, foot);
+      wrap.append(dot, bubble);
+      els.pinLayer.appendChild(wrap);
+      positionPinElement(pin, wrap);
+    });
+  }
+
+  function addSpatialPin(pinData, captureInfo, tipId = '') {
+    if (!pinData || !pinData.note) return;
+    const normX = Math.max(24, Math.min(976, Number(pinData.x) || 500));
+    const normY = Math.max(24, Math.min(976, Number(pinData.y) || 350));
+    let canvasX = NaN;
+    let canvasY = NaN;
+    if (captureInfo && captureInfo.viewport && window.jsdraw && window.jsdraw.Vec2) {
+      const sx = (normX / 1000) * captureInfo.screenW;
+      const sy = (normY / 1000) * captureInfo.screenH;
+      const worldPt = captureInfo.viewport.screenToCanvas(window.jsdraw.Vec2.of(sx, sy));
+      if (worldPt && Number.isFinite(worldPt.x) && Number.isFinite(worldPt.y)) {
+        canvasX = worldPt.x;
+        canvasY = worldPt.y;
+      }
+    }
+    const nextPin = {
+      id: `pin-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+      normX,
+      normY,
+      canvasX,
+      canvasY,
+      note: String(pinData.note).trim(),
+      tipId,
+      open: false,
+    };
+    state.spatialPins.push(nextPin);
+    if (state.spatialPins.length > 3) {
+      state.spatialPins = state.spatialPins.slice(-3);
+    }
+    renderSpatialPins();
   }
 
   async function exportCompositedPngDataUrl() {
@@ -899,6 +1110,10 @@
     state.siblings = Array.isArray(boardData.siblings) ? boardData.siblings : [boardData];
     state.dirty = false;
     state.solutionRevealed = false;
+    state.lastCheckedSnapshot = '';
+    state.quietNodText = '';
+    state.quietNodUntil = 0;
+    clearSpatialPins();
     state.companionTips = Array.isArray(boardData.companion_state?.tips)
       ? boardData.companion_state.tips.map((tip) => ({ ...tip, collapsed: false }))
       : [];
@@ -959,9 +1174,9 @@
     updateRhythmUI();
     if (normalized === 'restrained') {
       if (!state.companionApi.api_ready) {
-        showToast('已开启本地节奏观察；请先在设置页配置 API 以启用 AI 轻巡检', 'info', 3600);
+        showToast('已开启本地观察；请先配置推理引擎以启用自主伴学', 'info', 3400);
       } else {
-        showToast('已开启克制自动伴学：顺畅时不打扰，卡壳或连擦时安静给轻提示', 'success', 3200);
+        showToast('已开启自主伴学：由大模型自己判断何时静默、点头、落锚点与回看', 'success', 3200);
       }
     }
   }
@@ -980,12 +1195,28 @@
 
   function updateRhythmUI() {
     if (!state.monitor) return;
-    const info = state.monitor.describePhase(Date.now());
+    const now = Date.now();
+    const info = state.monitor.describePhase(now);
+    const sched = typeof state.monitor.scheduleInfo === 'function' ? state.monitor.scheduleInfo(now) : null;
+    const nodActive = Boolean(state.quietNodText && state.quietNodUntil > now);
     if (els.rhythmPhase) {
       if (state.companionBusy) {
         els.rhythmPhase.textContent = '正在安静看一眼画布…';
+      } else if (nodActive) {
+        els.rhythmPhase.textContent = `✓ ${state.quietNodText}`;
       } else {
         els.rhythmPhase.textContent = info.label;
+      }
+      if (state.monitor.getMode() === 'restrained' && info.budget) {
+        const nextHint = sched && sched.hasSchedule && sched.secondsUntilNext !== null
+          ? `约 ${sched.secondsUntilNext}s 后回看`
+          : '等待有新笔迹后自主观察';
+        els.rhythmPhase.setAttribute(
+          'data-tip',
+          `自主伴学 · ${nextHint} · 本页剩余 ${info.budget.remaining}/${info.budget.limit} 次`,
+        );
+      } else {
+        els.rhythmPhase.setAttribute('data-tip', '手动模式 · 随时点下方按钮看进度');
       }
     }
     if (els.strokeMetric) els.strokeMetric.textContent = `${info.telemetry.stroke_count} 笔`;
@@ -1004,7 +1235,9 @@
       setCompanionDots('is-snoozed');
     } else if (state.companionBusy) {
       setCompanionDots('is-watching');
-    } else if (hasUnreadCollapsed) {
+    } else if (nodActive) {
+      setCompanionDots('is-nod');
+    } else if (hasUnreadCollapsed || state.spatialPins.length > 0) {
       setCompanionDots('is-tip');
     } else {
       setCompanionDots('is-calm');
@@ -1054,7 +1287,14 @@
 
     visibleTips.forEach((tip) => {
       const card = document.createElement('article');
-      const statusCls = tip.status === 'minor_slip' ? 'is-minor_slip' : tip.urgency === 'nudge' ? 'is-nudge' : '';
+      const isCelebrate = tip.action === 'celebrate_wrap' || tip.status === 'completed';
+      const statusCls = isCelebrate
+        ? 'is-celebrate'
+        : tip.status === 'minor_slip'
+          ? 'is-minor_slip'
+          : tip.urgency === 'nudge'
+            ? 'is-nudge'
+            : '';
       card.className = `wb-tip-card ${statusCls}${tip.collapsed ? ' is-collapsed' : ''}`;
 
       const head = document.createElement('div');
@@ -1069,8 +1309,15 @@
       meta.className = 'wb-tip-meta';
       const lv = Number(tip.hint_level || 1);
       const isAuto = String(tip.trigger || '').startsWith('auto_');
-      meta.innerHTML = `<span class="wb-level-tag${statusCls ? ' is-gold' : ''}">${escapeHtml(
-        isAuto ? '轻巡检' : (LEVEL_BADGES[lv] || '伴学提示'),
+      const tagText = isCelebrate
+        ? '完成收尾'
+        : tip.action === 'spot_pin'
+          ? '画布标注'
+          : isAuto
+            ? '自主伴学'
+            : (LEVEL_BADGES[lv] || '伴学提示');
+      meta.innerHTML = `<span class="wb-level-tag${statusCls && !isCelebrate ? ' is-gold' : ''}">${escapeHtml(
+        tagText,
       )}</span><span>${escapeHtml(tip.detected_stage || '')}</span>`;
       titleWrap.append(headline, meta);
       head.appendChild(titleWrap);
@@ -1111,6 +1358,26 @@
           updateRhythmUI();
         });
         actions.append(expandBtn, dismissBtn);
+      } else if (isCelebrate) {
+        if (state.board && state.board.publication_id) {
+          const saveImgBtn = document.createElement('button');
+          saveImgBtn.type = 'button';
+          saveImgBtn.className = 'wb-btn is-sm is-active';
+          saveImgBtn.textContent = '存为解析图';
+          saveImgBtn.addEventListener('click', () => { void saveAsSolutionImage(); });
+          actions.appendChild(saveImgBtn);
+        }
+        if (state.questionIndex < state.questionQueue.length - 1) {
+          const nextBtn = document.createElement('button');
+          nextBtn.type = 'button';
+          nextBtn.className = 'wb-btn is-sm';
+          nextBtn.textContent = '下一题 ›';
+          nextBtn.addEventListener('click', () => {
+            state.questionIndex += 1;
+            void openOrCreateForQuestion(state.questionQueue[state.questionIndex]);
+          });
+          actions.appendChild(nextBtn);
+        }
       } else if (lv < 4 && !tip.isLocalSystem) {
         const nextLv = Math.min(4, Number(tip.next_hint_level || lv + 1));
         const deeperBtn = document.createElement('button');
@@ -1201,10 +1468,16 @@
 
     state.companionBusy = true;
     if (state.monitor) state.monitor.setInFlight(true);
+    if (!isAuto && state.monitor && typeof state.monitor.extendBudget === 'function') {
+      const b = state.monitor.budgetInfo ? state.monitor.budgetInfo() : null;
+      if (b && b.exhausted) state.monitor.extendBudget(5);
+    }
     updateRhythmUI();
 
     try {
-      const snapshot = await exportCompositedPngDataUrl();
+      const captureInfo = await captureViewportSnapshotForCompanion();
+      const snapshot = captureInfo.dataUrl;
+      const previousSnapshot = state.lastCheckedSnapshot || '';
       const telemetry = state.monitor ? state.monitor.telemetry(Date.now()) : {};
       const data = await apiJson(`/api/whiteboards/${encodeURIComponent(state.board.id)}/companion/check`, {
         method: 'POST',
@@ -1213,47 +1486,82 @@
           hint_level: hintLevel,
           user_message: userMessage,
           snapshot_data_url: snapshot,
+          previous_snapshot_data_url: previousSnapshot,
           telemetry,
         }),
       });
-      if (state.monitor) state.monitor.markChecked(Date.now(), { countAsBlankPrompt: blankPrompt });
-      if (data.skipped) return;
+      const now = Date.now();
+      if (state.monitor) {
+        state.monitor.markChecked(now, { countAsBlankPrompt: blankPrompt, isAuto });
+      }
+      if (snapshot) {
+        state.lastCheckedSnapshot = await downscaleDataUrl(snapshot, 720);
+      }
 
       const res = data.result || {};
+      if (state.monitor && typeof state.monitor.applyAgentSchedule === 'function') {
+        state.monitor.applyAgentSchedule(
+          {
+            nextCheckInSeconds: res.next_check_in_seconds,
+            wakeOn: res.wake_on,
+            action: res.action,
+          },
+          now,
+        );
+      }
+      if (data.skipped) return;
+
       if (typeof res.progress_percent === 'number' && res.progress_percent > 0) {
         setProgressPercent(res.progress_percent);
       }
 
-      if (!res.should_speak) {
-        // 克制静默：方向顺畅时不弹卡片，仅温和更新顶部阶段字样
-        if (els.rhythmPhase && res.headline) {
-          els.rhythmPhase.textContent = res.headline;
-        }
+      const action = String(res.action || (res.should_speak ? 'soft_whisper' : 'stay_silent'));
+
+      // 1. 完全静默：界面纹丝不动
+      if (action === 'stay_silent' && !res.should_speak) {
         return;
       }
 
-      const tip = {
-        id: String(Date.now()),
-        trigger,
-        hint_level: hintLevel,
-        status: res.status || 'on_track',
-        urgency: res.urgency || 'gentle',
-        detected_stage: res.detected_stage || '',
-        headline: res.headline || '伴学建议',
-        suggestion: res.suggestion || '',
-        next_hint_level: res.next_hint_level || Math.min(4, hintLevel + 1),
-        user_message: userMessage,
-        collapsed: window.WhiteboardCompanion.shouldStartCollapsed({ trigger }),
-        dismissed: false,
-      };
-      state.companionTips.push(tip);
-      renderCompanionFeed();
+      // 2. 安静点头：伴学绿点温柔呼吸 + 状态行简短确认，绝不弹卡片
+      if (action === 'quiet_nod' && !res.should_speak) {
+        state.quietNodText = String(res.headline || '思路很稳').slice(0, 12);
+        state.quietNodUntil = Date.now() + 8_000;
+        updateRhythmUI();
+        return;
+      }
+
+      // 3. 空间锚点 / 侧栏轻提示 / 完题收尾
+      const tipId = String(Date.now());
+      const hasCardText = Boolean(res.suggestion || res.headline);
+      if (res.should_speak && hasCardText) {
+        const tip = {
+          id: tipId,
+          trigger,
+          action,
+          hint_level: hintLevel,
+          status: res.status || 'on_track',
+          urgency: res.urgency || 'gentle',
+          detected_stage: res.detected_stage || '',
+          headline: res.headline || '伴学建议',
+          suggestion: res.suggestion || (res.pin && res.pin.note) || '',
+          next_hint_level: res.next_hint_level || Math.min(4, hintLevel + 1),
+          user_message: userMessage,
+          collapsed: window.WhiteboardCompanion.shouldStartCollapsed({ trigger, action }),
+          dismissed: false,
+        };
+        state.companionTips.push(tip);
+        renderCompanionFeed();
+      }
+
+      if (res.pin && res.pin.note) {
+        addSpatialPin(res.pin, captureInfo, hasCardText ? tipId : '');
+      }
       updateRhythmUI();
     } catch (err) {
       if (!isAuto) {
         showToast(err.message || '伴学助手暂时不可用', 'error', 3600);
       }
-      if (state.monitor) state.monitor.markChecked(Date.now(), { countAsBlankPrompt: blankPrompt });
+      if (state.monitor) state.monitor.markChecked(Date.now(), { countAsBlankPrompt: blankPrompt, isAuto });
     } finally {
       state.companionBusy = false;
       if (state.monitor) state.monitor.setInFlight(false);
@@ -1454,6 +1762,7 @@
     els.toggleCompanionBtn.classList.toggle('is-active', next);
     els.toggleCompanionBtn.setAttribute('aria-expanded', String(next));
     if (persist) writePref(STORAGE_KEYS.companionOpen, next ? '1' : '0');
+    requestAnimationFrame(() => repositionSpatialPins());
   }
 
   function bindEvents() {
@@ -1595,9 +1904,13 @@
       reader.readAsDataURL(file);
     });
 
-    // 在纸面上落笔时立即收起属性浮卡与更多菜单，完全不挡写字
+    // 在纸面上落笔时立即收起属性浮卡、更多菜单与展开的画布锚点气泡，完全不挡写字
     els.canvasHost.addEventListener('pointerdown', () => {
       closeToolPopover();
+      state.spatialPins.forEach((pin) => { pin.open = false; });
+      if (els.pinLayer) {
+        els.pinLayer.querySelectorAll('.wb-spot-pin.is-open').forEach((node) => node.classList.remove('is-open'));
+      }
       if (!els.exportMenu.hidden) {
         els.exportMenu.hidden = true;
         els.exportMenuBtn.setAttribute('aria-expanded', 'false');
@@ -1800,6 +2113,8 @@
       }
     });
 
+    window.addEventListener('resize', () => repositionSpatialPins());
+
     window.addEventListener('beforeunload', (evt) => {
       if (state.dirty) {
         evt.preventDefault();
@@ -1868,6 +2183,7 @@
     els.figuresStrip = $('wbFiguresStrip');
     els.canvasStage = $('wbCanvasStage');
     els.canvasHost = $('wbCanvasHost');
+    els.pinLayer = $('wbPinLayer');
     els.resizer = $('wbResizer');
     els.companionPanel = $('wbCompanionPanel');
     els.companionDot = $('wbCompanionDot');

@@ -111,6 +111,145 @@ body {
   position: relative;
 }
 
+/* 画布空间微锚点层（不阻挡书写，绝不写入 SVG） */
+.wb-pin-layer {
+  position: absolute;
+  inset: 0;
+  pointer-events: none;
+  z-index: 16;
+  overflow: hidden;
+}
+
+.wb-spot-pin {
+  position: absolute;
+  top: 0;
+  left: 0;
+  pointer-events: auto;
+  transform: translate(-50%, -50%);
+  z-index: 17;
+}
+
+.wb-spot-pin-dot {
+  width: 16px;
+  height: 16px;
+  padding: 0;
+  border-radius: 999px;
+  border: 2px solid #ffffff;
+  background: var(--wb-gold);
+  box-shadow: 0 0 0 4px rgba(199, 131, 30, 0.22), 0 4px 12px rgba(15, 23, 42, 0.2);
+  cursor: pointer;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  transition: transform 0.16s var(--wb-ease), box-shadow 0.16s var(--wb-ease);
+  animation: wbPinPulse 2.4s ease-in-out infinite;
+}
+.wb-spot-pin-dot:hover,
+.wb-spot-pin.is-open .wb-spot-pin-dot {
+  transform: scale(1.18);
+  animation: none;
+  box-shadow: 0 0 0 5px rgba(199, 131, 30, 0.28), 0 6px 16px rgba(15, 23, 42, 0.24);
+}
+.wb-spot-pin-dot::after {
+  content: "";
+  width: 4px;
+  height: 4px;
+  border-radius: 999px;
+  background: #ffffff;
+}
+
+@keyframes wbPinPulse {
+  0%, 100% { box-shadow: 0 0 0 3px rgba(199, 131, 30, 0.2), 0 3px 10px rgba(15, 23, 42, 0.16); }
+  50% { box-shadow: 0 0 0 7px rgba(199, 131, 30, 0.08), 0 3px 10px rgba(15, 23, 42, 0.16); }
+}
+
+.wb-spot-pin-bubble {
+  position: absolute;
+  top: 22px;
+  left: 50%;
+  transform: translateX(-50%);
+  width: max-content;
+  min-width: 150px;
+  max-width: 248px;
+  padding: 8px 10px;
+  border-radius: 11px;
+  border: 1px solid var(--wb-gold-line);
+  background: rgba(255, 253, 248, 0.96);
+  backdrop-filter: blur(14px);
+  -webkit-backdrop-filter: blur(14px);
+  box-shadow: var(--wb-shadow-pop);
+  color: var(--wb-ink);
+  font-size: 12px;
+  line-height: 1.5;
+  display: none;
+  flex-direction: column;
+  gap: 6px;
+  user-select: text;
+}
+.wb-spot-pin.is-open .wb-spot-pin-bubble,
+.wb-spot-pin:hover .wb-spot-pin-bubble {
+  display: flex;
+  animation: wbPopIn 0.14s var(--wb-ease);
+}
+.wb-spot-pin.is-flip-top .wb-spot-pin-bubble {
+  top: auto;
+  bottom: 22px;
+}
+.wb-spot-pin.is-align-left .wb-spot-pin-bubble {
+  left: 0;
+  transform: none;
+}
+.wb-spot-pin.is-align-right .wb-spot-pin-bubble {
+  left: auto;
+  right: 0;
+  transform: none;
+}
+
+.wb-spot-pin-note {
+  color: var(--wb-ink);
+  word-break: break-word;
+}
+.wb-spot-pin-note p {
+  margin: 0;
+}
+
+.wb-spot-pin-foot {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+  padding-top: 4px;
+  border-top: 1px solid rgba(199, 131, 30, 0.14);
+}
+.wb-spot-pin-tag {
+  font-size: 10px;
+  font-weight: 600;
+  color: #9a6012;
+}
+.wb-spot-pin-actions {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+}
+.wb-spot-pin-btn {
+  border: none;
+  background: transparent;
+  color: var(--wb-muted);
+  font-family: inherit;
+  font-size: 10.5px;
+  padding: 2px 5px;
+  border-radius: 5px;
+  cursor: pointer;
+}
+.wb-spot-pin-btn:hover {
+  background: rgba(15, 23, 42, 0.06);
+  color: var(--wb-ink);
+}
+.wb-spot-pin-btn.is-primary {
+  color: var(--wb-emerald-deep);
+  font-weight: 600;
+}
+
 .wb-canvas-host .imageEditorContainer {
   width: 100%;
   height: 100%;
@@ -1110,6 +1249,14 @@ body {
 .wb-status-dot.is-snoozed {
   background: #cbd5e1;
 }
+.wb-status-dot.is-nod {
+  background: var(--wb-emerald);
+  animation: wbNodBreath 0.9s ease-in-out 2;
+}
+@keyframes wbNodBreath {
+  0%, 100% { box-shadow: 0 0 0 2.5px rgba(15, 150, 104, 0.2); transform: scale(1); }
+  50% { box-shadow: 0 0 0 7px rgba(15, 150, 104, 0.34); transform: scale(1.22); }
+}
 
 /* 极细本地节律条 */
 .wb-rhythm-bar {
@@ -1230,6 +1377,11 @@ body {
 .wb-tip-card.is-minor_slip {
   border-left-color: var(--wb-gold);
   background: #fffdf8;
+}
+.wb-tip-card.is-celebrate {
+  border-left-color: var(--wb-emerald);
+  background: #f4fcf8;
+  border-color: var(--wb-mint-line);
 }
 
 .wb-tip-head {

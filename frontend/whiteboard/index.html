@@ -24,6 +24,7 @@
       <section class="wb-left-stage" aria-label="白板画布区域">
         <div id="wbCanvasStage" class="wb-canvas-stage paper-blank">
           <div id="wbCanvasHost" class="wb-canvas-host" aria-label="手写白板画布"></div>
+          <div id="wbPinLayer" class="wb-pin-layer" aria-label="伴学画布空间锚点"></div>
 
           <!-- 左上角轻浮胶囊：返回 + 题面入口 -->
           <div class="wb-float-pill wb-float-left">
@@ -331,7 +332,7 @@
           <div class="wb-companion-head-actions">
             <div id="wbCompanionModeSeg" class="wb-segmented is-xs" role="group" aria-label="伴学模式">
               <button type="button" data-mode="manual" class="is-active" data-tip="仅主动点击或提问时查看">手动</button>
-              <button type="button" data-mode="restrained" data-tip="卡壳或连擦时安静放折叠轻提示">自动</button>
+              <button type="button" data-mode="restrained" data-tip="由大模型自主判断何时静默、点头、落锚点与回看">自主</button>
             </div>
             <button id="wbSnoozeBtn" type="button" class="wb-icon-btn is-xs" data-tip="免打扰 5 分钟" aria-label="免打扰 5 分钟">
               <svg viewBox="0 0 16 16" width="14" height="14" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
@@ -350,7 +351,7 @@
 
         <div class="wb-rhythm-bar">
           <div class="wb-rhythm-row">
-            <span id="wbRhythmPhase" class="wb-rhythm-phase">审题中</span>
+            <span id="wbRhythmPhase" class="wb-rhythm-phase" data-tip="伴学节律与自主回看状态">审题中</span>
             <span class="wb-rhythm-metrics">
               <span id="wbStrokeMetric">0 笔</span>
               <span>·</span>

@@ -90,7 +90,44 @@ describe("内置白板右侧克制型伴学 Agent 节律引擎", () => {
     const wbHtml = fs.readFileSync(path.join(__dirname, "whiteboard", "index.html"), "utf8");
     assert.ok(wbHtml.includes("/vendor/js-draw/js-draw.bundle.js"), "白板页必须加载本地离线 js-draw");
     assert.ok(wbHtml.includes('id="wbCompanionPanel"'), "白板页必须包含右侧伴学面板");
+    assert.ok(wbHtml.includes('id="wbPinLayer"'), "白板页应包含空间微锚点层");
+    assert.ok(wbHtml.includes('id="wbTooltip"'), "白板页应包含全局防裁切 Tooltip 容器");
     assert.ok(fs.existsSync(path.join(__dirname, "vendor/js-draw/js-draw.bundle.js")));
     assert.ok(fs.existsSync(path.join(__dirname, "vendor/js-draw/LICENSE")));
+  });
+
+  it("6. 支持大模型自主排程（next_check_in_seconds + 落笔护栏 + 连擦提前唤醒 + 预算上限）", () => {
+    const mon = companion.createCompanionMonitor({ maxAutoChecks: 2 });
+    const t0 = 4_000_000;
+    mon.reset(t0, 0);
+    mon.setMode("restrained");
+
+    // 首次自检后，模型要求 15 秒后盯紧下一步，并允许连擦提前唤醒
+    mon.recordStroke(t0 + 1_000);
+    mon.markChecked(t0 + 2_000, { isAuto: true });
+    mon.applyAgentSchedule({ next_check_in_seconds: 15, wake_on: ["erase_burst"], action: "spot_pin" }, t0 + 2_000);
+
+    // 10 秒时写了一笔：还没到 15 秒，不唤醒
+    mon.recordStroke(t0 + 10_000);
+    assert.equal(mon.evaluateTick(t0 + 13_000), null);
+
+    // 17 秒时到达 15 秒排程，但 16.5 秒刚落笔（< 2.5s 落笔护栏）绝不打断
+    mon.recordStroke(t0 + 16_500);
+    assert.equal(mon.evaluateTick(t0 + 17_500), null, "正在落笔时绝对不能打断");
+
+    // 停笔满 2.5s 后立即触发 auto_watch
+    const watchEvt = mon.evaluateTick(t0 + 19_500);
+    assert.ok(watchEvt);
+    assert.equal(watchEvt.trigger, "auto_watch");
+
+    // 消耗完 2 次预算后彻底静默，直到手动续杯
+    mon.markChecked(t0 + 19_600, { isAuto: true });
+    assert.equal(mon.budgetInfo().exhausted, true);
+    mon.recordStroke(t0 + 25_000);
+    assert.equal(mon.evaluateTick(t0 + 90_000), null, "预算耗尽后绝不再自动刷 API");
+
+    mon.extendBudget(3);
+    assert.equal(mon.budgetInfo().exhausted, false);
+    assert.equal(companion.shouldStartCollapsed({ trigger: "auto_watch", action: "celebrate_wrap" }), false);
   });
 });
