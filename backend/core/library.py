@@ -1270,6 +1270,9 @@ def publish(question: Question, *, queue_enrichment: bool = True) -> tuple[Publi
                 PublishedQuestion.objects.filter(id__in=superseded_ids).update(
                     status=PublishedQuestion.Status.SUPERSEDED
                 )
+                from .question_relations import carry
+
+                carry(superseded_ids, publication)
                 library_fts.delete_publications(superseded_ids)
             if latest is not None:
                 from . import library_tagging

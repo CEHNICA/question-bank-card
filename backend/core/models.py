@@ -458,6 +458,30 @@ class PublishedQuestion(models.Model):
         ]
 
 
+class QuestionRelation(models.Model):
+    class Type(models.TextChoices):
+        GUIDING = "guiding", "引导子问"
+        SUBPROBLEM = "subproblem", "分解子题"
+        PREREQUISITE = "prerequisite", "前置铺垫"
+        VARIANT = "variant", "变式延伸"
+
+    id = models.UUIDField(primary_key=True, default=uuid.uuid4, editable=False)
+    parent = models.ForeignKey(PublishedQuestion, on_delete=models.CASCADE, related_name="child_relations")
+    child = models.ForeignKey(PublishedQuestion, on_delete=models.CASCADE, related_name="parent_relations")
+    relation_type = models.CharField(max_length=24, choices=Type.choices, default=Type.GUIDING)
+    sort_order = models.PositiveIntegerField(default=0)
+    note = models.CharField(max_length=200, blank=True)
+    created_at = models.DateTimeField(auto_now_add=True)
+
+    class Meta:
+        ordering = ["sort_order", "created_at", "id"]
+        constraints = [
+            models.UniqueConstraint(fields=["parent", "child", "relation_type"], name="unique_question_edge"),
+            models.CheckConstraint(condition=~models.Q(parent=models.F("child")), name="no_self_question_edge"),
+        ]
+        indexes = [models.Index(fields=["parent", "relation_type", "sort_order"], name="question_children_order")]
+
+
 class LibraryJob(models.Model):
     """绑定入库版本的附加任务；当前助手和可选 API 分开执行。"""
 

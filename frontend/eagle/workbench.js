@@ -10255,6 +10255,7 @@
     }
 
     function renderRightInspector() {
+
       const isBatch = selectedQuestionIds.size > 1;
       const titleEl = document.getElementById('inspectorTitle');
       const badgeEl = document.getElementById('inspectorBadge');
@@ -10277,6 +10278,7 @@
       }
 
       if (isBatch) {
+        window.renderQuestionRelations?.(null);
         idleCardEl?.classList.add('hidden');
         tagSectionEl?.classList.remove('hidden');
         aiSectionEl?.classList.remove('hidden');
@@ -10292,6 +10294,16 @@
         renderInspectorOneNoteBox(null);
       } else {
         const curr = questionsData.find(q => q.id === currentActiveQuestionId) || questionsData[0];
+        window.renderQuestionRelations?.(curr?.id, API_BASE, locateSimilarQuestionInEagle, ids => {
+          const missing = ids.filter(id => !basketQuestionIds.has(id));
+          if (!missing.length) { showToast('这条问题链已在试题篮中。', 'info'); return; }
+          if (!window.confirm(`主线与引导子问共 ${ids.length} 题。按顺序追加 ${missing.length} 题，已选题位置保持不变。继续吗？`)) return;
+          missing.forEach(id => basketQuestionIds.add(id));
+          try { localStorage.setItem('qb-basket', JSON.stringify([...basketQuestionIds])); } catch (e) {}
+          updateBasketBadges();
+          applyFilters();
+          showToast(`已加入 ${missing.length} 题。`, 'success');
+        });
         if (curr) {
           idleCardEl?.classList.add('hidden');
           tagSectionEl?.classList.remove('hidden');

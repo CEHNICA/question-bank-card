@@ -5281,6 +5281,20 @@ def library_clear_ai_answers(request):
     return JsonResponse({"dry_run": False, "count": len(batch.items), "batch_id": str(batch.id), "items": preview})
 
 
+def library_relations(request):
+    from .question_relations import handle
+
+    if request.method != "POST":
+        return HttpResponseNotAllowed(["POST"])
+    rejected = _guard(request)
+    if rejected:
+        return rejected
+    try:
+        return JsonResponse(handle(_body(request) or {}))
+    except ValueError as error:
+        return _error(str(error))
+
+
 def library_regroup(request):
     if request.method != "POST":
         return HttpResponseNotAllowed(["POST"])
