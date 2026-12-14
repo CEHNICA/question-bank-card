@@ -743,6 +743,7 @@ def _start_companion_sidecar(
         return env_additions
     env_additions["QB_COMPANION_URL"] = comp_url
     env_additions["QB_COMPANION_TOKEN"] = token
+    env_additions["QB_COMPANION_PID"] = str(proc.pid)
     return env_additions
 
 

@@ -12,8 +12,24 @@
   display: flex;
   align-items: flex-start;
   justify-content: space-between;
-  gap: 12px;
-  flex-wrap: wrap;
+  gap: 14px;
+  flex-wrap: nowrap;
+}
+
+.tug-plugins-head-copy {
+  flex: 1 1 auto;
+  min-width: 0;
+}
+
+.tug-plugins-refresh-btn {
+  flex-shrink: 0;
+  white-space: nowrap;
+}
+
+@media (max-width: 560px) {
+  .tug-plugins-head {
+    flex-wrap: wrap;
+  }
 }
 
 .tug-plugins-head h3 {
@@ -122,6 +138,36 @@
   background: #fef3c7;
   border-color: #fcd34d;
   color: #92400e;
+}
+
+.tug-plugin-badge.is-version {
+  background: #f1f5f9;
+  border-color: rgba(15, 23, 42, 0.12);
+  color: #334155;
+  font-family: ui-monospace, SFMono-Regular, Consolas, monospace;
+}
+
+.tug-plugin-card-status {
+  margin: 0;
+  padding: 6px 9px;
+  border-radius: 8px;
+  background: #f8fafc;
+  border: 1px solid rgba(15, 23, 42, 0.08);
+  font-size: 11.5px;
+  line-height: 1.45;
+  color: #475569;
+}
+
+.tug-plugin-card-status.is-success {
+  background: #ecfdf5;
+  border-color: #a7f3d0;
+  color: #047857;
+}
+
+.tug-plugin-card-status.is-error {
+  background: #fef2f2;
+  border-color: #fecaca;
+  color: #b91c1c;
 }
 
 .tug-plugin-summary {
@@ -345,6 +391,68 @@
   align-items: center;
   gap: 10px;
   flex-shrink: 0;
+}
+
+.tug-dialog-version-pill {
+  display: inline-flex;
+  align-items: center;
+  height: 24px;
+  padding: 0 9px;
+  border-radius: 999px;
+  font-family: var(--comp-mono, ui-monospace, monospace);
+  font-size: 11px;
+  font-weight: 600;
+  border: 1px solid var(--comp-line);
+  background: var(--comp-surface-soft);
+  color: var(--comp-ink-2);
+  white-space: nowrap;
+}
+
+.tug-companion-version-box {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding: 8px 9px;
+  margin-bottom: 4px;
+  border-radius: 10px;
+  background: var(--comp-surface);
+  border: 1px solid var(--comp-line);
+}
+
+.tug-companion-version-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+  flex-wrap: wrap;
+}
+
+.tug-companion-version-label {
+  font-size: 11.5px;
+  font-weight: 600;
+  color: var(--comp-ink-2);
+  font-family: var(--comp-mono, ui-monospace, monospace);
+}
+
+.tug-companion-update-btn {
+  padding: 3px 8px !important;
+  font-size: 11px !important;
+  min-height: 24px !important;
+}
+
+.tug-companion-version-msg {
+  margin: 0;
+  font-size: 11px;
+  line-height: 1.45;
+  color: var(--comp-muted);
+}
+
+.tug-companion-version-msg.is-success {
+  color: var(--comp-pine-deep);
+}
+
+.tug-companion-version-msg.is-error {
+  color: var(--comp-danger);
 }
 
 .tug-dialog-live-pill {
@@ -2204,4 +2312,148 @@
 .wb-discovery-slot[hidden],
 [data-plugin-slot][hidden] {
   display: none !important;
+}
+
+/* 模型快捷点选胶囊（绕过原生 datalist 非空输入时隐藏其余候选的限制） */
+.tug-model-quick-picks {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  margin-top: 6px;
+}
+
+.tug-model-pick-chip {
+  padding: 3px 9px;
+  border-radius: 999px;
+  border: 1px solid rgba(20, 28, 26, 0.14);
+  background: #ffffff;
+  color: #33433f;
+  font-family: var(--comp-mono, ui-monospace, monospace);
+  font-size: 11px;
+  font-weight: 500;
+  line-height: 1.45;
+  cursor: pointer;
+  transition: border-color 0.14s ease, background-color 0.14s ease, color 0.14s ease;
+}
+
+.tug-model-pick-chip:hover:not(:disabled) {
+  border-color: #0e7c5c;
+  background: #ebf7f2;
+  color: #095f46;
+}
+
+.tug-model-pick-chip.is-active {
+  border-color: #0e7c5c;
+  background: #0e7c5c;
+  color: #ffffff;
+}
+
+.tug-model-pick-chip:disabled {
+  opacity: 0.55;
+  cursor: not-allowed;
+}
+
+/* 手写白板独立设置弹窗 */
+.tug-plugin-dialog.tug-wb-settings-dialog {
+  width: min(640px, calc(100vw - 28px));
+}
+
+.tug-wb-set-card {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  padding: 14px 16px;
+  border-radius: 13px;
+  background: var(--comp-surface, #ffffff);
+  border: 1px solid var(--comp-line, rgba(20, 28, 26, 0.09));
+}
+
+.tug-wb-set-card h3 {
+  margin: 0;
+  font-size: 13.5px;
+  font-weight: 700;
+  color: var(--comp-ink, #141c1a);
+}
+
+.tug-wb-set-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding-top: 8px;
+  border-top: 1px solid rgba(20, 28, 26, 0.06);
+}
+
+.tug-wb-set-row:first-of-type {
+  padding-top: 2px;
+  border-top: 0;
+}
+
+.tug-wb-set-row.is-switch {
+  cursor: pointer;
+}
+
+.tug-wb-set-row.is-switch input[type="checkbox"] {
+  width: 34px;
+  height: 20px;
+  accent-color: #0e7c5c;
+  flex-shrink: 0;
+  cursor: pointer;
+}
+
+.tug-wb-set-meta {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+  flex: 1 1 auto;
+}
+
+.tug-wb-set-meta strong {
+  font-size: 12.5px;
+  font-weight: 600;
+  color: var(--comp-ink, #141c1a);
+}
+
+.tug-wb-set-meta small {
+  font-size: 11.5px;
+  color: var(--comp-muted, #5a6c66);
+  line-height: 1.4;
+}
+
+.tug-wb-set-seg {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  padding: 2px;
+  border-radius: 9px;
+  background: #f1f5f9;
+  border: 1px solid rgba(15, 23, 42, 0.08);
+  flex-shrink: 0;
+}
+
+.tug-wb-set-pill {
+  padding: 4px 9px;
+  border: 0;
+  border-radius: 7px;
+  background: transparent;
+  color: #475569;
+  font-size: 11.5px;
+  font-weight: 500;
+  cursor: pointer;
+  white-space: nowrap;
+}
+
+.tug-wb-set-pill.is-active {
+  background: #ffffff;
+  color: #095f46;
+  font-weight: 600;
+  box-shadow: 0 1px 2px rgba(15, 23, 42, 0.08);
+}
+
+.tug-wb-set-actions {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
 }

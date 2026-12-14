@@ -8,10 +8,13 @@
     activePromise: null,
     busyId: "",
     busyAction: "",
+    refreshing: false,
     updateInfoById: {},
+    cardStatusById: {},
     statusText: "",
     statusTone: "",
     infoDialog: null,
+    wbSettingsDialog: null,
   };
 
   function createEl(tag, className, text) {
@@ -82,21 +85,65 @@
     }
   }
 
-  async function refreshAll() {
+  function setCardStatus(pluginId, text, tone = "") {
+    if (!pluginId) return;
+    if (!text) {
+      delete state.cardStatusById[pluginId];
+    } else {
+      state.cardStatusById[pluginId] = { text, tone };
+    }
+  }
+
+  function deriveActiveSnapshotFromList(listData) {
+    const pluginsList = Array.isArray(listData?.plugins) ? listData.plugins : [];
+    const map = {};
+    for (const p of pluginsList) {
+      if (!p || !p.id) continue;
+      map[p.id] = {
+        enabled: Boolean(p.enabled),
+        installed: Boolean(p.installed),
+        running: Boolean(p.running),
+        version: String(p.version || ""),
+        prompt_dismissed: Boolean(p.prompt_dismissed),
+        discovery_prompt: p.discovery_prompt || null,
+        entitlement: p.entitlement || null,
+      };
+    }
+    return {
+      ok: true,
+      app_version: String(listData?.app_version || ""),
+      plugins: map,
+      dismissed_prompts: Array.isArray(listData?.dismissed_prompts) ? listData.dismissed_prompts : [],
+      onenote_detected: Boolean(listData?.onenote_detected),
+    };
+  }
+
+  async function refreshAll({ manual = false } = {}) {
+    if (state.refreshing) return null;
+    state.refreshing = true;
+    if (manual) {
+      state.statusText = "正在同步本机插件运行状态…";
+      state.statusTone = "";
+    }
+    renderAllMounts();
     try {
-      const [listData, activeData] = await Promise.all([
-        requestJson("/api/plugins"),
-        requestJson("/api/plugins/active"),
-      ]);
+      const listData = await requestJson("/api/plugins");
       state.plugins = Array.isArray(listData.plugins) ? listData.plugins : [];
-      state.activeSnapshot = activeData;
-      renderAllMounts();
+      state.activeSnapshot = deriveActiveSnapshotFromList(listData);
+      if (manual) {
+        state.statusText = "已同步本机插件安装与运行状态（如需检查云端新版，请点对应插件的「检查更新」）";
+        state.statusTone = "is-success";
+        notify("已刷新本机插件状态", "success");
+      }
       return listData;
     } catch (error) {
       state.statusText = error.message || "未能读取扩展列表";
       state.statusTone = "is-error";
-      renderAllMounts();
+      if (manual) notify(state.statusText, "error");
       return null;
+    } finally {
+      state.refreshing = false;
+      renderAllMounts();
     }
   }
 
@@ -201,8 +248,10 @@
     if (state.busyId) return null;
     state.busyId = pluginId;
     state.busyAction = "check-update";
-    state.statusText = `正在检查「${pluginName || pluginId}」是否有新版本…`;
+    const checkingMsg = `正在检查「${pluginName || pluginId}」是否有新版本…`;
+    state.statusText = checkingMsg;
     state.statusTone = "";
+    setCardStatus(pluginId, "正在检查云端版本…", "");
     renderAllMounts();
     try {
       const res = await requestJson(`/api/plugins/${encodeURIComponent(pluginId)}/check-update`);
@@ -210,19 +259,23 @@
       if (res.has_update && res.latest_version) {
         state.statusText = `${pluginName || pluginId} 发现新版 v${res.latest_version}，点击「更新至 v${res.latest_version}」即可在线升级（数据自动保留）`;
         state.statusTone = "is-success";
+        setCardStatus(pluginId, `发现新版 v${res.latest_version}，点击上方按钮即可在线更新（个人数据自动保留）`, "is-success");
       } else if (!res.download_available) {
         state.statusText = "官方云端暂未提供该插件的在线更新包，可通过「导入更新包」手动升级";
         state.statusTone = "";
+        setCardStatus(pluginId, "云端暂未提供在线更新包，可通过「导入更新包」升级", "");
       } else {
         const verLabel = res.latest_version || res.current_version;
         state.statusText = `${pluginName || pluginId} 已是最新版本${verLabel ? `（v${verLabel}）` : ""}`;
         state.statusTone = "is-success";
+        setCardStatus(pluginId, `已是云端最新版${verLabel ? `（v${verLabel}）` : ""}`, "is-success");
       }
       notify(state.statusText, "info");
       return res;
     } catch (error) {
       state.statusText = error.message || "检查插件更新失败";
       state.statusTone = "is-error";
+      setCardStatus(pluginId, state.statusText, "is-error");
       notify(state.statusText, "error");
       throw error;
     } finally {
@@ -238,6 +291,7 @@
     state.busyAction = "update";
     state.statusText = `正在在线下载并更新「${pluginName || pluginId}」（个人数据将安全保留）…`;
     state.statusTone = "";
+    setCardStatus(pluginId, "正在下载并替换插件程序（约 20 MB，个人数据将自动保留）…", "");
     renderAllMounts();
     try {
       const res = await requestJson(`/api/plugins/${encodeURIComponent(pluginId)}/update`, {
@@ -248,12 +302,14 @@
       const verLabel = res.version || res.plugin?.version || "";
       state.statusText = `${res.plugin?.name || pluginName || pluginId} 已更新至${verLabel ? ` v${verLabel}` : "最新版"}（用户数据已保留）`;
       state.statusTone = "is-success";
+      setCardStatus(pluginId, `已更新至${verLabel ? ` v${verLabel}` : "最新版"}（用户数据已保留）`, "is-success");
       notify(state.statusText, "success");
       broadcastChange({ pluginId, action: "update", enabled: Boolean(res.plugin?.enabled), active: state.activeSnapshot });
       return res;
     } catch (error) {
       state.statusText = error.message || "在线更新插件失败";
       state.statusTone = "is-error";
+      setCardStatus(pluginId, state.statusText, "is-error");
       notify(state.statusText, "error");
       throw error;
     } finally {
@@ -340,7 +396,343 @@
     }
   }
 
+  const WB_STORAGE_KEYS = Object.freeze({
+    penConfigs: "tiyouju_wb_pen_configs_v2",
+    pressureCurve: "tiyouju_wb_pressure_curve_v1",
+    velocityPressure: "tiyouju_wb_velocity_pressure_v1",
+    holdDelayMs: "tiyouju_wb_hold_delay_ms_v1",
+    paperStyle: "tiyouju_wb_paper_style_v1",
+    palmReject: "tiyouju_wb_palm_reject_v1",
+    stylusLowLatencyMigrated: "tiyouju_wb_stylus_low_latency_v1",
+  });
+
+  const WB_DEFAULT_PEN_SLOTS = Object.freeze([
+    { color: "#1c242b", alpha: 1, thickness: 3.5, nib: "fountain", dashed: false, stabilization: false, autocorrect: true, scratchErase: true, snapAnchors: true, pressure: true },
+    { color: "#c93b2b", alpha: 1, thickness: 2.6, nib: "ballpoint", dashed: false, stabilization: false, autocorrect: true, scratchErase: true, snapAnchors: true, pressure: true },
+    { color: "#2255cc", alpha: 1, thickness: 2.6, nib: "ballpoint", dashed: false, stabilization: false, autocorrect: true, scratchErase: true, snapAnchors: true, pressure: true },
+    { color: "#157a5e", alpha: 1, thickness: 2.8, nib: "fountain", dashed: false, stabilization: false, autocorrect: true, scratchErase: true, snapAnchors: true, pressure: true },
+    { color: "#eab308", alpha: 0.36, thickness: 24, nib: "highlighter", dashed: false, stabilization: false, autocorrect: true, scratchErase: false, snapAnchors: false, pressure: false },
+  ]);
+
+  function readLocalPref(key, fallback) {
+    try {
+      const val = window.localStorage.getItem(key);
+      return val == null ? fallback : val;
+    } catch (_) {
+      return fallback;
+    }
+  }
+
+  function writeLocalPref(key, value) {
+    try {
+      window.localStorage.setItem(key, String(value));
+    } catch (_) {
+      /* ignore storage errors */
+    }
+  }
+
+  function loadWhiteboardSettingsDraft() {
+    const slots = WB_DEFAULT_PEN_SLOTS.map((item) => ({ ...item }));
+    try {
+      const raw = readLocalPref(WB_STORAGE_KEYS.penConfigs, "");
+      if (raw) {
+        const parsed = JSON.parse(raw);
+        if (Array.isArray(parsed)) {
+          for (let i = 0; i < Math.min(slots.length, parsed.length); i += 1) {
+            if (parsed[i] && typeof parsed[i] === "object") {
+              slots[i] = { ...slots[i], ...parsed[i] };
+            }
+          }
+        }
+      }
+    } catch (_) {
+      /* ignore corrupted prefs */
+    }
+    const primary = slots[0];
+    const curve = readLocalPref(WB_STORAGE_KEYS.pressureCurve, "standard");
+    const hold = Number(readLocalPref(WB_STORAGE_KEYS.holdDelayMs, "750"));
+    const paper = readLocalPref(WB_STORAGE_KEYS.paperStyle, "blank");
+    return {
+      slots,
+      nib: ["fountain", "ballpoint", "marker"].includes(primary.nib) ? primary.nib : "fountain",
+      pressure: primary.pressure !== false,
+      pressureCurve: ["soft", "standard", "firm"].includes(curve) ? curve : "standard",
+      velocityPressure: readLocalPref(WB_STORAGE_KEYS.velocityPressure, "0") === "1",
+      stabilization: Boolean(primary.stabilization),
+      autocorrect: primary.autocorrect !== false,
+      holdDelayMs: [500, 750, 1100].includes(hold) ? hold : 750,
+      scratchErase: primary.scratchErase !== false,
+      snapAnchors: primary.snapAnchors !== false,
+      paperStyle: ["blank", "dot", "grid", "ruled"].includes(paper) ? paper : "blank",
+      palmReject: readLocalPref(WB_STORAGE_KEYS.palmReject, "0") === "1",
+    };
+  }
+
+  function saveWhiteboardSettingsDraft(draft) {
+    const nextSlots = (Array.isArray(draft.slots) ? draft.slots : WB_DEFAULT_PEN_SLOTS).map((slot, idx) => {
+      if (idx === 4) {
+        return {
+          ...slot,
+          nib: "highlighter",
+          autocorrect: Boolean(draft.autocorrect),
+        };
+      }
+      return {
+        ...slot,
+        nib: idx === 0 ? draft.nib : (slot.nib || draft.nib),
+        pressure: Boolean(draft.pressure),
+        stabilization: Boolean(draft.stabilization),
+        autocorrect: Boolean(draft.autocorrect),
+        scratchErase: Boolean(draft.scratchErase),
+        snapAnchors: Boolean(draft.snapAnchors),
+      };
+    });
+    writeLocalPref(WB_STORAGE_KEYS.penConfigs, JSON.stringify(nextSlots));
+    writeLocalPref(WB_STORAGE_KEYS.stylusLowLatencyMigrated, "1");
+    writeLocalPref(WB_STORAGE_KEYS.pressureCurve, draft.pressureCurve);
+    writeLocalPref(WB_STORAGE_KEYS.velocityPressure, draft.velocityPressure ? "1" : "0");
+    writeLocalPref(WB_STORAGE_KEYS.holdDelayMs, String(draft.holdDelayMs));
+    writeLocalPref(WB_STORAGE_KEYS.paperStyle, draft.paperStyle);
+    writeLocalPref(WB_STORAGE_KEYS.palmReject, draft.palmReject ? "1" : "0");
+    if (typeof window !== "undefined") {
+      window.dispatchEvent(new CustomEvent("tug:whiteboard-settings-changed", { detail: draft }));
+    }
+  }
+
+  function openWhiteboardSettingsDialog(plugin) {
+    if (!state.wbSettingsDialog || !state.wbSettingsDialog.isConnected) {
+      const dlg = createEl("dialog", "tug-plugin-dialog tug-wb-settings-dialog");
+      dlg.id = "tugWhiteboardSettingsDialog";
+      dlg.addEventListener("click", (e) => {
+        if (e.target === dlg && typeof dlg.close === "function") dlg.close();
+      });
+      document.body.append(dlg);
+      state.wbSettingsDialog = dlg;
+    }
+    const dlg = state.wbSettingsDialog;
+    let draft = loadWhiteboardSettingsDraft();
+    let statusMsg = "";
+
+    const renderDlg = () => {
+      const head = createEl("header", "tug-plugin-dialog-head");
+      const tw = createEl("div", "tug-plugin-dialog-title-wrap");
+      const verStr = String(plugin?.version || "").trim().replace(/^v/i, "");
+      tw.append(
+        createEl("h2", "tug-plugin-dialog-title", "手写白板 · 数位板与书写设置"),
+        createEl(
+          "p",
+          "tug-plugin-dialog-sub",
+          "与白板内「点击当前画笔 / 右上角菜单」共用同一份本机偏好，保存后立即同步生效。"
+        )
+      );
+      const headRight = createEl("div", "tug-plugin-dialog-head-right");
+      if (verStr) {
+        headRight.append(createEl("span", "tug-dialog-version-pill", `内置 v${verStr}`));
+      }
+      const closeBtn = createEl("button", "tug-plugin-dialog-close", "✕");
+      closeBtn.type = "button";
+      closeBtn.setAttribute("aria-label", "关闭手写白板设置");
+      closeBtn.addEventListener("click", () => {
+        if (typeof dlg.close === "function") dlg.close();
+        else dlg.removeAttribute("open");
+      });
+      headRight.append(closeBtn);
+      head.append(tw, headRight);
+
+      const body = createEl("div", "tug-plugin-dialog-body");
+
+      const mkSegRow = (label, hint, items, current, onPick) => {
+        const row = createEl("div", "tug-wb-set-row");
+        const meta = createEl("div", "tug-wb-set-meta");
+        meta.append(createEl("strong", "", label), createEl("small", "", hint));
+        const seg = createEl("div", "tug-wb-set-seg");
+        for (const [val, text] of items) {
+          const btn = createEl("button", `tug-wb-set-pill${current === val ? " is-active" : ""}`, text);
+          btn.type = "button";
+          btn.addEventListener("click", () => {
+            onPick(val);
+            renderDlg();
+          });
+          seg.append(btn);
+        }
+        row.append(meta, seg);
+        return row;
+      };
+
+      const mkSwitchRow = (label, hint, checked, onChange) => {
+        const row = createEl("label", "tug-wb-set-row is-switch");
+        const meta = createEl("div", "tug-wb-set-meta");
+        meta.append(createEl("strong", "", label), createEl("small", "", hint));
+        const input = createEl("input");
+        input.type = "checkbox";
+        input.setAttribute("role", "switch");
+        input.checked = Boolean(checked);
+        input.addEventListener("change", () => {
+          onChange(Boolean(input.checked));
+          renderDlg();
+        });
+        row.append(meta, input);
+        return row;
+      };
+
+      const cardStylus = createEl("section", "tug-wb-set-card");
+      cardStylus.append(createEl("h3", "", "数位板压感与低延迟跟手"));
+      cardStylus.append(
+        mkSegRow(
+          "主笔默认笔锋",
+          "决定墨黑主笔的起收笔锋与折角锐度",
+          [
+            ["fountain", "钢笔"],
+            ["ballpoint", "中性笔"],
+            ["marker", "板书笔"],
+          ],
+          draft.nib,
+          (v) => { draft.nib = v; }
+        ),
+        mkSwitchRow(
+          "数位笔硬件压感",
+          "随高漫/Wacom 等 8192 级压感自然变化粗细（需数位板驱动勾选 Windows Ink）",
+          draft.pressure,
+          (v) => { draft.pressure = v; }
+        ),
+        mkSegRow(
+          "压感手感曲线",
+          "轻柔更容易出粗细变化，锋利适合写小字公式",
+          [
+            ["soft", "轻柔"],
+            ["standard", "标准"],
+            ["firm", "锋利"],
+          ],
+          draft.pressureCurve,
+          (v) => { draft.pressureCurve = v; }
+        ),
+        mkSwitchRow(
+          "笔速模拟笔锋",
+          "鼠标或未开压感时按行笔快慢模拟粗细；检测到真硬件压感时自动让位",
+          draft.velocityPressure,
+          (v) => { draft.velocityPressure = v; }
+        ),
+        mkSwitchRow(
+          "低延迟防抖（数位板建议保持关闭）",
+          "关闭可获得最低跟手延迟；手抖明显或用鼠标写字时再开启",
+          draft.stabilization,
+          (v) => { draft.stabilization = v; }
+        )
+      );
+
+      const cardAssist = createEl("section", "tug-wb-set-card");
+      cardAssist.append(createEl("h3", "", "智能绘图辅助与纸面"));
+      cardAssist.append(
+        mkSwitchRow(
+          "停顿规整图形",
+          "画直线、圆、三角形、矩形、坐标系后停顿片刻自动规整",
+          draft.autocorrect,
+          (v) => { draft.autocorrect = v; }
+        ),
+        mkSegRow(
+          "规整停顿时长",
+          "慢画函数曲线易误触发时可调至 1.1s",
+          [
+            [500, "0.5s 快"],
+            [750, "0.75s 适中"],
+            [1100, "1.1s 稳"],
+          ],
+          draft.holdDelayMs,
+          (v) => { draft.holdDelayMs = v; }
+        ),
+        mkSwitchRow(
+          "划拉擦除",
+          "来回乱划涂抹即可擦除笔迹（Ctrl+Z 可撤销）",
+          draft.scratchErase,
+          (v) => { draft.scratchErase = v; }
+        ),
+        mkSwitchRow(
+          "端点与顶点磁吸",
+          "画几何图形靠近已有端点、交点或圆心时自动吸附",
+          draft.snapAnchors,
+          (v) => { draft.snapAnchors = v; }
+        ),
+        mkSegRow(
+          "默认纸张底纹",
+          "白板画布背景样式",
+          [
+            ["blank", "空白"],
+            ["dot", "点阵"],
+            ["grid", "方格"],
+            ["ruled", "横线"],
+          ],
+          draft.paperStyle,
+          (v) => { draft.paperStyle = v; }
+        ),
+        mkSwitchRow(
+          "触屏防误触",
+          "开启后单指触摸仅拖动画布，避免手掌靠屏误画",
+          draft.palmReject,
+          (v) => { draft.palmReject = v; }
+        )
+      );
+
+      const tip = createEl(
+        "p",
+        "tug-plugin-summary",
+        "流畅度提示：数位板建议在驱动里勾选「启用 Windows Ink」并关闭此处「防抖」；在白板内点右上角「··· → 手写板与笔触设置」也可随时查看实时采样率（Hz）与压感条。"
+      );
+
+      const footer = createEl("div", "tug-wb-set-actions");
+      const saveBtn = createEl("button", "button small primary", "保存手写板设置");
+      saveBtn.id = "tugWbSettingsSaveBtn";
+      saveBtn.type = "button";
+      saveBtn.addEventListener("click", () => {
+        saveWhiteboardSettingsDraft(draft);
+        statusMsg = "已保存手写白板设置（下次打开或切换白板即生效）";
+        notify("已保存手写白板设置", "success");
+        renderDlg();
+      });
+      const resetBtn = createEl("button", "button small quiet", "恢复默认低延迟配置");
+      resetBtn.id = "tugWbSettingsResetBtn";
+      resetBtn.type = "button";
+      resetBtn.addEventListener("click", () => {
+        draft = {
+          slots: WB_DEFAULT_PEN_SLOTS.map((item) => ({ ...item })),
+          nib: "fountain",
+          pressure: true,
+          pressureCurve: "standard",
+          velocityPressure: false,
+          stabilization: false,
+          autocorrect: true,
+          holdDelayMs: 750,
+          scratchErase: true,
+          snapAnchors: true,
+          paperStyle: "blank",
+          palmReject: false,
+        };
+        saveWhiteboardSettingsDraft(draft);
+        statusMsg = "已恢复默认低延迟推荐配置";
+        notify(statusMsg, "success");
+        renderDlg();
+      });
+      footer.append(saveBtn, resetBtn);
+      if (statusMsg) {
+        footer.append(createEl("span", "tug-plugin-status is-success", statusMsg));
+      }
+
+      body.append(cardStylus, cardAssist, tip, footer);
+      dlg.replaceChildren(head, body);
+    };
+
+    renderDlg();
+    if (typeof dlg.showModal === "function") {
+      if (!dlg.open) dlg.showModal();
+    } else {
+      dlg.setAttribute("open", "open");
+    }
+  }
+
   function openPluginSettings(plugin) {
+    if (plugin.id === "tiyouju-whiteboard") {
+      openWhiteboardSettingsDialog(plugin);
+      return;
+    }
     if (plugin.id === "tiyouju-companion") {
       if (window.CompanionPluginSettings?.openModal) {
         window.CompanionPluginSettings.openModal();
@@ -415,6 +807,16 @@
     } else {
       badges.append(createEl("span", "tug-plugin-badge is-off", "已停用"));
     }
+    const cleanVer = String(plugin.version || "").trim().replace(/^v/i, "");
+    if (cleanVer) {
+      badges.append(
+        createEl(
+          "span",
+          "tug-plugin-badge is-version",
+          plugin.kind === "builtin" ? `内置 v${cleanVer}` : `v${cleanVer}`
+        )
+      );
+    }
     const updateInfo = state.updateInfoById[plugin.id];
     if (plugin.kind === "sidecar" && plugin.installed && updateInfo?.has_update && updateInfo?.latest_version) {
       badges.append(createEl("span", "tug-plugin-badge is-update", `新版 v${updateInfo.latest_version}`));
@@ -441,9 +843,6 @@
     const meta = createEl("div", "tug-plugin-meta");
     if (Array.isArray(plugin.depends_on) && plugin.depends_on.length) {
       meta.append(createEl("span", "", "前置依赖：手写白板"));
-    }
-    if (plugin.version) {
-      meta.append(createEl("span", "", `版本：${plugin.version}`));
     }
     if (plugin.id === "tiyouju-onenote") {
       meta.append(createEl("span", "", plugin.onenote_detected ? "本机已检测到桌面版 OneNote" : "需要桌面版 OneNote"));
@@ -548,6 +947,12 @@
     if (meta.childNodes.length) body.append(meta);
     card.append(body);
     if (actions.childNodes.length) card.append(actions);
+    const cardNote = state.cardStatusById[plugin.id];
+    if (cardNote?.text) {
+      const noteEl = createEl("p", `tug-plugin-card-status ${cardNote.tone || ""}`, cardNote.text);
+      noteEl.setAttribute("role", "status");
+      card.append(noteEl);
+    }
     return card;
   }
 
@@ -555,7 +960,7 @@
     const root = createEl("div", "tug-plugins-root");
     const head = createEl("section", "settings-section");
     const headRow = createEl("div", "tug-plugins-head");
-    const headCopy = createEl("div");
+    const headCopy = createEl("div", "tug-plugins-head-copy");
     headCopy.append(
       createEl("h3", "", "扩展中心"),
       createEl(
@@ -564,10 +969,12 @@
         "按需开启或安装扩展模块。未启用的插件不占用主界面空间；停用或卸载均保留你的本地笔记、草稿与记忆数据。"
       )
     );
-    const refreshBtn = createEl("button", "button small quiet", "刷新状态");
+    const refreshBtn = createEl("button", "button small quiet tug-plugins-refresh-btn", state.refreshing ? "刷新中…" : "刷新状态");
     refreshBtn.type = "button";
+    refreshBtn.disabled = state.refreshing || Boolean(state.busyId);
+    refreshBtn.title = "重新检测本机插件的安装、启停与运行状态（检查云端更新请点对应插件的「检查更新」）";
     refreshBtn.addEventListener("click", () => {
-      void refreshAll();
+      void refreshAll({ manual: true });
     });
     headRow.append(headCopy, refreshBtn);
     head.append(headRow);
@@ -691,5 +1098,6 @@
     dismissPrompt,
     renderDiscoveryPrompt,
     openCompanionSettings: () => window.CompanionPluginSettings?.openModal?.(),
+    openWhiteboardSettings: (plugin) => openWhiteboardSettingsDialog(plugin || { id: "tiyouju-whiteboard" }),
   };
 })();

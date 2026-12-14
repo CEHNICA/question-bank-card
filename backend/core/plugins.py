@@ -38,6 +38,7 @@ from typing import Any
 from django.conf import settings
 
 from . import companion_client, credential_settings, provider_catalog
+from .version import APP_VERSION
 
 logger = logging.getLogger("core.plugins")
 
@@ -59,6 +60,8 @@ _MANAGED_SIDECAR_URL: str = ""
 _MANAGED_SIDECAR_TOKEN: str = ""
 _HOST_LLM_TOKEN: str = secrets.token_urlsafe(32)
 _ONENOTE_DETECT_CACHE: tuple[float, bool] | None = None
+_COMPANION_HEALTH_CACHE: tuple[float, dict[str, Any] | None] | None = None
+_COMPANION_HEALTH_TTL_SEC = 1.5
 
 _LEGACY_COMPANION_FILES = ("whiteboard-companion-settings.json", "companion-memory.json", "companion-emotion.json")
 _LEGACY_COMPANION_DIRS = ("whiteboard-companion-avatar", "companion-stickers")
@@ -81,7 +84,7 @@ PLUGIN_CATALOG: tuple[dict[str, Any], ...] = (
         "default_enabled": True,
         "depends_on": [],
         "slots": ["nav", "question_action"],
-        "has_settings": False,
+        "has_settings": True,
         "discovery_prompt": None,
     },
     {
@@ -454,24 +457,201 @@ def _wait_sidecar_health(url: str, proc: subprocess.Popen[bytes], timeout: float
     return False
 
 
-def stop_companion_sidecar() -> None:
-    """Stop any PluginManager-spawned Companion Sidecar and clear managed endpoint."""
+def _invalidate_health_cache() -> None:
+    global _COMPANION_HEALTH_CACHE
+    with _LOCK:
+        _COMPANION_HEALTH_CACHE = None
+
+
+def _cached_companion_health(*, timeout: float = 0.6, force: bool = False) -> dict[str, Any] | None:
+    global _COMPANION_HEALTH_CACHE
+    now = time.monotonic()
+    if not force:
+        with _LOCK:
+            cached = _COMPANION_HEALTH_CACHE
+            if cached is not None and now - cached[0] < _COMPANION_HEALTH_TTL_SEC:
+                return cached[1]
+    result = companion_client.health(timeout=timeout)
+    with _LOCK:
+        _COMPANION_HEALTH_CACHE = (time.monotonic(), result)
+    return result
+
+
+def _read_runtime_manifest_version(plugin_id: str) -> str:
+    manifest_file = plugin_runtime_dir(plugin_id) / "manifest.json"
+    if not manifest_file.is_file():
+        return ""
+    try:
+        parsed = json.loads(manifest_file.read_text(encoding="utf-8"))
+        if isinstance(parsed, dict):
+            return str(parsed.get("version") or "").strip()
+    except (OSError, ValueError):
+        return ""
+    return ""
+
+
+def get_plugin_version(
+    plugin_id: str, *, state: dict[str, Any] | None = None, health_info: dict[str, Any] | None = None
+) -> str:
+    """Return the user-facing version string for a builtin or installed sidecar plugin."""
+    spec = PLUGIN_BY_ID.get(plugin_id)
+    if spec is None:
+        return ""
+    if spec["kind"] == "builtin":
+        return APP_VERSION
+    if isinstance(health_info, dict):
+        live_ver = str(health_info.get("version") or "").strip()
+        if live_ver:
+            return live_ver
+    manifest_ver = _read_runtime_manifest_version(plugin_id)
+    if manifest_ver:
+        return manifest_ver
+    st = state if state is not None else load_state()
+    installed_meta = st.get("installed", {}).get(plugin_id)
+    if isinstance(installed_meta, dict):
+        meta_ver = str(installed_meta.get("version") or "").strip()
+        if meta_ver:
+            return meta_ver
+    return ""
+
+
+def _is_loopback_endpoint(url: str) -> bool:
+    try:
+        host = (urllib.parse.urlsplit(url).hostname or "").lower()
+    except ValueError:
+        return False
+    return host in {"127.0.0.1", "localhost", "::1"}
+
+
+def _request_http_shutdown(url: str, token: str) -> None:
+    if not url or not _is_loopback_endpoint(url):
+        return
+    headers: dict[str, str] = {"Content-Type": "application/json"}
+    if token:
+        headers["X-Companion-Token"] = token
+    req = urllib.request.Request(f"{url.rstrip('/')}/v1/shutdown", data=b"{}", headers=headers, method="POST")
+    try:
+        with urllib.request.urlopen(req, timeout=1.5):
+            pass
+    except Exception:  # noqa: BLE001 - older sidecars (<3.5.4) may return 404 or already be exiting
+        pass
+
+
+def _terminate_pid(pid: int) -> None:
+    if pid <= 0 or pid == os.getpid():
+        return
+    if os.name == "nt":
+        try:
+            import ctypes
+
+            kernel32 = ctypes.windll.kernel32
+            PROCESS_TERMINATE = 0x0001
+            SYNCHRONIZE = 0x00100000
+            handle = kernel32.OpenProcess(PROCESS_TERMINATE | SYNCHRONIZE, False, int(pid))
+            if handle:
+                try:
+                    kernel32.TerminateProcess(handle, 0)
+                    kernel32.WaitForSingleObject(handle, 3000)
+                finally:
+                    kernel32.CloseHandle(handle)
+        except Exception:  # noqa: BLE001
+            pass
+    else:
+        try:
+            os.kill(pid, 15)
+        except OSError:
+            pass
+
+
+def _terminate_runtime_sidecar_processes(runtime_dir: Path) -> int:
+    """On Windows, terminate any tiyouju-companion.exe running directly out of ``runtime_dir``."""
+    if os.name != "nt":
+        return 0
+    try:
+        import ctypes
+        from ctypes import wintypes
+
+        target_root = str(runtime_dir.resolve()).casefold().rstrip("\\") + "\\"
+        TH32CS_SNAPPROCESS = 0x00000002
+        PROCESS_QUERY_LIMITED_INFORMATION = 0x1000
+        PROCESS_TERMINATE = 0x0001
+        SYNCHRONIZE = 0x00100000
+
+        class PROCESSENTRY32W(ctypes.Structure):
+            _fields_ = [
+                ("dwSize", wintypes.DWORD),
+                ("cntUsage", wintypes.DWORD),
+                ("th32ProcessID", wintypes.DWORD),
+                ("th32DefaultHeapID", ctypes.c_void_p),
+                ("th32ModuleID", wintypes.DWORD),
+                ("cntThreads", wintypes.DWORD),
+                ("th32ParentProcessID", wintypes.DWORD),
+                ("pcPriClassBase", wintypes.LONG),
+                ("dwFlags", wintypes.DWORD),
+                ("szExeFile", wintypes.WCHAR * 260),
+            ]
+
+        kernel32 = ctypes.windll.kernel32
+        snap = kernel32.CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0)
+        if snap in (0, -1, ctypes.c_void_p(-1).value):
+            return 0
+        killed = 0
+        try:
+            entry = PROCESSENTRY32W()
+            entry.dwSize = ctypes.sizeof(PROCESSENTRY32W)
+            ok = kernel32.Process32FirstW(snap, ctypes.byref(entry))
+            cur_pid = os.getpid()
+            while ok:
+                pid = int(entry.th32ProcessID)
+                exe_name = str(entry.szExeFile or "").casefold()
+                if pid > 0 and pid != cur_pid and exe_name == "tiyouju-companion.exe":
+                    handle = kernel32.OpenProcess(
+                        PROCESS_QUERY_LIMITED_INFORMATION | PROCESS_TERMINATE | SYNCHRONIZE, False, pid
+                    )
+                    if handle:
+                        try:
+                            buf = ctypes.create_unicode_buffer(1024)
+                            size = wintypes.DWORD(len(buf))
+                            if kernel32.QueryFullProcessImageNameW(handle, 0, buf, ctypes.byref(size)):
+                                image_path = str(buf.value or "").casefold()
+                                if image_path.startswith(target_root):
+                                    kernel32.TerminateProcess(handle, 0)
+                                    kernel32.WaitForSingleObject(handle, 3000)
+                                    killed += 1
+                        finally:
+                            kernel32.CloseHandle(handle)
+                ok = kernel32.Process32NextW(snap, ctypes.byref(entry))
+        finally:
+            kernel32.CloseHandle(snap)
+        return killed
+    except Exception:  # noqa: BLE001
+        return 0
+
+
+def stop_companion_sidecar(*, stop_external: bool = True) -> None:
+    """Stop any managed or launcher-started local Companion Sidecar and clear endpoint."""
     global _MANAGED_SIDECAR_PROC, _MANAGED_SIDECAR_LOG, _MANAGED_SIDECAR_URL, _MANAGED_SIDECAR_TOKEN
     with _LOCK:
+        _invalidate_health_cache()
         proc = _MANAGED_SIDECAR_PROC
         log_stream = _MANAGED_SIDECAR_LOG
+        managed_url = _MANAGED_SIDECAR_URL
+        managed_token = _MANAGED_SIDECAR_TOKEN
         _MANAGED_SIDECAR_PROC = None
         _MANAGED_SIDECAR_LOG = None
         _MANAGED_SIDECAR_URL = ""
         _MANAGED_SIDECAR_TOKEN = ""
         companion_client.set_managed_endpoint(None, None)
         if proc is not None and proc.poll() is None:
+            if managed_url:
+                _request_http_shutdown(managed_url, managed_token)
             try:
                 proc.terminate()
                 proc.wait(timeout=3.0)
             except Exception:  # noqa: BLE001
                 try:
                     proc.kill()
+                    proc.wait(timeout=1.5)
                 except Exception:  # noqa: BLE001
                     pass
         if log_stream is not None:
@@ -480,8 +660,24 @@ def stop_companion_sidecar() -> None:
             except Exception:  # noqa: BLE001
                 pass
 
+        if stop_external:
+            ext_url = str(os.environ.get("QB_COMPANION_URL") or "").strip()
+            ext_token = str(os.environ.get("QB_COMPANION_TOKEN") or "").strip()
+            ext_pid_raw = str(os.environ.get("QB_COMPANION_PID") or "").strip()
+            if ext_url and _is_loopback_endpoint(ext_url):
+                _request_http_shutdown(ext_url, ext_token)
+                if ext_pid_raw.isdigit():
+                    _terminate_pid(int(ext_pid_raw))
+                os.environ.pop("QB_COMPANION_URL", None)
+                os.environ.pop("QB_COMPANION_TOKEN", None)
+                os.environ.pop("QB_COMPANION_PID", None)
+            elif ext_pid_raw.isdigit():
+                _terminate_pid(int(ext_pid_raw))
+                os.environ.pop("QB_COMPANION_PID", None)
+            _terminate_runtime_sidecar_processes(plugin_runtime_dir(PLUGIN_COMPANION))
 
-atexit.register(stop_companion_sidecar)
+
+atexit.register(lambda: stop_companion_sidecar(stop_external=False))
 
 
 def ensure_companion_running(*, raise_on_fail: bool = False) -> bool:
@@ -561,7 +757,24 @@ def ensure_companion_running(*, raise_on_fail: bool = False) -> bool:
         _MANAGED_SIDECAR_URL = url
         _MANAGED_SIDECAR_TOKEN = token
         companion_client.set_managed_endpoint(url, token)
+        _invalidate_health_cache()
         return True
+
+
+def _replace_dir_with_retry(src: Path, dst: Path, *, runtime_root: Path, retries: int = 12, delay: float = 0.2) -> None:
+    last_exc: OSError | None = None
+    for attempt in range(max(1, retries)):
+        try:
+            os.replace(src, dst)
+            return
+        except OSError as exc:
+            last_exc = exc
+            if attempt in {0, 2}:
+                _terminate_runtime_sidecar_processes(runtime_root)
+            time.sleep(delay)
+    raise PluginError(
+        f"替换插件程序目录失败（文件正被其他进程占用：{last_exc}），请关闭白板页面后重试或重启软件再更新。", status=500
+    ) from last_exc
 
 
 def _extract_companion_archive(archive_bytes: bytes) -> dict[str, Any]:
@@ -651,12 +864,12 @@ def _extract_companion_archive(archive_bytes: bytes) -> dict[str, Any]:
                 except Exception as exc:  # noqa: BLE001
                     raise PluginError(f"插件程序自检失败，无法运行：{exc}") from exc
 
-            stop_companion_sidecar()
+            stop_companion_sidecar(stop_external=True)
             if runtime_dir.exists():
                 if backup_dir.exists():
                     shutil.rmtree(backup_dir, ignore_errors=True)
-                os.replace(runtime_dir, backup_dir)
-            os.replace(stage_dir, runtime_dir)
+                _replace_dir_with_retry(runtime_dir, backup_dir, runtime_root=runtime_dir)
+            _replace_dir_with_retry(stage_dir, runtime_dir, runtime_root=runtime_dir)
             if backup_dir.exists():
                 shutil.rmtree(backup_dir, ignore_errors=True)
 
@@ -768,8 +981,8 @@ def check_plugin_update(plugin_id: str) -> dict[str, Any]:
             "plugin_id": plugin_id,
             "installed": True,
             "builtin": True,
-            "current_version": "",
-            "latest_version": "",
+            "current_version": APP_VERSION,
+            "latest_version": APP_VERSION,
             "has_update": False,
             "download_available": False,
             "source": "builtin",
@@ -779,7 +992,7 @@ def check_plugin_update(plugin_id: str) -> dict[str, Any]:
     state = load_state()
     installed = is_plugin_installed(plugin_id)
     installed_meta = state.get("installed", {}).get(plugin_id)
-    current_version = str(installed_meta.get("version") or "").strip() if isinstance(installed_meta, dict) else ""
+    current_version = get_plugin_version(plugin_id, state=state)
     current_sha = str(installed_meta.get("sha256") or "").strip().lower() if isinstance(installed_meta, dict) else ""
     current_source = str(installed_meta.get("source") or "").strip() if isinstance(installed_meta, dict) else ""
 
@@ -1144,20 +1357,45 @@ def clear_companion_override_key() -> dict[str, Any]:
 # ---------------------------------------------------------------------------
 
 
-def get_plugin_payload(plugin_id: str) -> dict[str, Any]:
+def _is_enabled_from_state(plugin_id: str, state: dict[str, Any]) -> bool:
+    spec = PLUGIN_BY_ID.get(plugin_id)
+    if spec is None:
+        return False
+    enabled_map = state.get("enabled") or {}
+    if not bool(enabled_map.get(plugin_id, False)):
+        return False
+    return all(bool(enabled_map.get(dep, False)) for dep in spec["depends_on"])
+
+
+def _build_plugin_payload(
+    plugin_id: str,
+    *,
+    state: dict[str, Any],
+    dismissed_set: set[str],
+    onenote_detected: bool,
+    companion_installed: bool | None = None,
+    companion_health: dict[str, Any] | None = None,
+    companion_health_checked: bool = False,
+) -> dict[str, Any]:
     spec = PLUGIN_BY_ID[plugin_id]
-    state = load_state()
-    installed = is_plugin_installed(plugin_id)
-    enabled = is_plugin_enabled(plugin_id)
+    if plugin_id == PLUGIN_COMPANION and companion_installed is not None:
+        installed = companion_installed
+    else:
+        installed = is_plugin_installed(plugin_id)
+    enabled = _is_enabled_from_state(plugin_id, state)
     running = False
+    health_info: dict[str, Any] | None = None
     if plugin_id == PLUGIN_COMPANION:
         if enabled and installed:
-            running = True if companion_client.has_test_override() else companion_client.health(timeout=0.6) is not None
+            if companion_client.has_test_override():
+                running = True
+            else:
+                health_info = companion_health if companion_health_checked else _cached_companion_health(timeout=0.6)
+                running = health_info is not None
     else:
         running = enabled
 
-    installed_meta = state.get("installed", {}).get(plugin_id)
-    version = str(installed_meta.get("version") or "") if isinstance(installed_meta, dict) else ""
+    version = get_plugin_version(plugin_id, state=state, health_info=health_info)
     out: dict[str, Any] = {
         "id": spec["id"],
         "name": spec["name"],
@@ -1174,54 +1412,91 @@ def get_plugin_payload(plugin_id: str) -> dict[str, Any]:
         "running": running,
         "version": version,
         "entitlement": check_entitlement(plugin_id),
-        "prompt_dismissed": plugin_id in set(state.get("dismissed_prompts") or []),
+        "prompt_dismissed": plugin_id in dismissed_set,
         "discovery_prompt": spec["discovery_prompt"],
     }
     if plugin_id == PLUGIN_COMPANION:
         out["can_install_local"] = _can_install_companion_locally()
         out["override_key"] = load_companion_override_key(include_secret=False)
     if plugin_id == PLUGIN_ONENOTE:
-        out["onenote_detected"] = detect_onenote_desktop()
+        out["onenote_detected"] = onenote_detected
     return out
+
+
+def get_plugin_payload(plugin_id: str) -> dict[str, Any]:
+    state = load_state()
+    dismissed_set = set(state.get("dismissed_prompts") or [])
+    onenote_ok = detect_onenote_desktop() if plugin_id == PLUGIN_ONENOTE else False
+    return _build_plugin_payload(plugin_id, state=state, dismissed_set=dismissed_set, onenote_detected=onenote_ok)
 
 
 def list_plugins_payload() -> dict[str, Any]:
     state = load_state()
+    dismissed_list = list(state.get("dismissed_prompts") or [])
+    dismissed_set = set(dismissed_list)
+    onenote_ok = detect_onenote_desktop()
+    comp_installed = is_plugin_installed(PLUGIN_COMPANION)
+    comp_enabled = _is_enabled_from_state(PLUGIN_COMPANION, state)
+    comp_health: dict[str, Any] | None = None
+    comp_health_checked = False
+    if comp_installed and comp_enabled and not companion_client.has_test_override():
+        comp_health = _cached_companion_health(timeout=0.6)
+        comp_health_checked = True
     return {
         "ok": True,
-        "plugins": [get_plugin_payload(spec["id"]) for spec in PLUGIN_CATALOG],
-        "dismissed_prompts": list(state.get("dismissed_prompts") or []),
-        "onenote_detected": detect_onenote_desktop(),
+        "app_version": APP_VERSION,
+        "plugins": [
+            _build_plugin_payload(
+                spec["id"],
+                state=state,
+                dismissed_set=dismissed_set,
+                onenote_detected=onenote_ok,
+                companion_installed=comp_installed if spec["id"] == PLUGIN_COMPANION else None,
+                companion_health=comp_health,
+                companion_health_checked=comp_health_checked,
+            )
+            for spec in PLUGIN_CATALOG
+        ],
+        "dismissed_prompts": dismissed_list,
+        "onenote_detected": onenote_ok,
     }
 
 
 def active_plugins_payload() -> dict[str, Any]:
     """Fast bootstrap payload consumed by Whiteboard, Eagle, and Settings pages."""
     state = load_state()
+    dismissed_list = list(state.get("dismissed_prompts") or [])
+    dismissed_set = set(dismissed_list)
+    onenote_ok = detect_onenote_desktop()
     plugins_map: dict[str, dict[str, Any]] = {}
     for spec in PLUGIN_CATALOG:
         pid = spec["id"]
-        installed = is_plugin_installed(pid)
-        enabled = is_plugin_enabled(pid)
+        installed = True if spec["kind"] == "builtin" else is_plugin_installed(pid)
+        enabled = _is_enabled_from_state(pid, state)
         running = enabled
+        health_info: dict[str, Any] | None = None
         if pid == PLUGIN_COMPANION:
             if enabled and installed:
-                running = (
-                    True if companion_client.has_test_override() else ensure_companion_running(raise_on_fail=False)
-                )
+                if companion_client.has_test_override():
+                    running = True
+                else:
+                    health_info = _cached_companion_health(timeout=0.5)
+                    running = health_info is not None or ensure_companion_running(raise_on_fail=False)
             else:
                 running = False
         plugins_map[pid] = {
             "enabled": enabled,
             "installed": installed,
             "running": running,
-            "prompt_dismissed": pid in set(state.get("dismissed_prompts") or []),
+            "version": get_plugin_version(pid, state=state, health_info=health_info),
+            "prompt_dismissed": pid in dismissed_set,
             "discovery_prompt": spec["discovery_prompt"],
             "entitlement": check_entitlement(pid),
         }
     return {
         "ok": True,
+        "app_version": APP_VERSION,
         "plugins": plugins_map,
-        "dismissed_prompts": list(state.get("dismissed_prompts") or []),
-        "onenote_detected": detect_onenote_desktop(),
+        "dismissed_prompts": dismissed_list,
+        "onenote_detected": onenote_ok,
     }

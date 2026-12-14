@@ -328,3 +328,61 @@ class PluginSystemTests(TestCase):
                 after_chk = self.client.get(f"/api/plugins/{plugins.PLUGIN_COMPANION}/check-update")
             self.assertEqual(after_chk.status_code, 200)
             self.assertFalse(after_chk.json()["has_update"])
+
+    def test_plugin_versions_whiteboard_settings_and_external_sidecar_stop_for_upgrade(self) -> None:
+        with override_settings(DATA_ROOT=self.data_root, PLUGINS_ROOT=self.plugins_root):
+            with mock.patch.object(plugins, "_sibling_companion_repo", return_value=None):
+                resp = self.client.get("/api/plugins")
+            self.assertEqual(resp.status_code, 200)
+            body = resp.json()
+            self.assertTrue(body.get("app_version"))
+            by_id = {item["id"]: item for item in body["plugins"]}
+            self.assertEqual(by_id[plugins.PLUGIN_WHITEBOARD]["version"], plugins.APP_VERSION)
+            self.assertTrue(by_id[plugins.PLUGIN_WHITEBOARD]["has_settings"])
+            self.assertEqual(by_id[plugins.PLUGIN_ONENOTE]["version"], plugins.APP_VERSION)
+
+            # Stopping external launcher-owned sidecar clears loopback env vars so upgrade can replace runtime
+            with (
+                mock.patch.dict(
+                    plugins.os.environ,
+                    {
+                        "QB_COMPANION_URL": "http://127.0.0.1:41999",
+                        "QB_COMPANION_TOKEN": "tok-launcher",
+                        "QB_COMPANION_PID": "999999",
+                    },
+                    clear=False,
+                ),
+                mock.patch.object(plugins, "_request_http_shutdown") as m_shut,
+                mock.patch.object(plugins, "_terminate_pid") as m_pid,
+                mock.patch.object(plugins, "_terminate_runtime_sidecar_processes", return_value=1) as m_rt,
+            ):
+                plugins.stop_companion_sidecar(stop_external=True)
+                m_shut.assert_called_once_with("http://127.0.0.1:41999", "tok-launcher")
+                m_pid.assert_called_once_with(999999)
+                m_rt.assert_called_once()
+                self.assertNotIn("QB_COMPANION_URL", plugins.os.environ)
+                self.assertNotIn("QB_COMPANION_TOKEN", plugins.os.environ)
+                self.assertNotIn("QB_COMPANION_PID", plugins.os.environ)
+
+            # _replace_dir_with_retry survives transient Windows PermissionError on directory swap
+            src = self.tmp_root / "stage_dir"
+            dst = self.tmp_root / "final_dir"
+            src.mkdir()
+            (src / "ok.txt").write_text("hi", encoding="utf-8")
+            real_replace = plugins.os.replace
+            attempts = {"n": 0}
+
+            def flaky_replace(a, b):
+                attempts["n"] += 1
+                if attempts["n"] < 3:
+                    raise PermissionError("locked by antivirus")
+                return real_replace(a, b)
+
+            with (
+                mock.patch.object(plugins.os, "replace", side_effect=flaky_replace),
+                mock.patch.object(plugins.time, "sleep"),
+                mock.patch.object(plugins, "_terminate_runtime_sidecar_processes", return_value=0),
+            ):
+                plugins._replace_dir_with_retry(src, dst, runtime_root=dst, retries=5, delay=0.01)
+            self.assertEqual(attempts["n"], 3)
+            self.assertTrue((dst / "ok.txt").is_file())

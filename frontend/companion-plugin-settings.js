@@ -36,6 +36,12 @@
     activeSection: "brain",
     mainScrollEl: null,
     livePill: null,
+    versionBadge: null,
+    pluginUpdateBusy: false,
+    pluginUpdateAction: "",
+    pluginUpdateInfo: null,
+    pluginUpdateMessage: "",
+    pluginUpdateTone: "",
     navButtons: [],
     navClickLockUntil: 0,
   };
@@ -147,6 +153,41 @@
     } finally {
       if (timer) clearTimeout(timer);
     }
+  }
+
+  function buildModelQuickPicks(models, currentValue, { disabled = false, onPick } = {}) {
+    const cleanModels = Array.from(
+      new Set((Array.isArray(models) ? models : []).map((m) => String(m || "").trim()).filter(Boolean))
+    );
+    if (!cleanModels.length) return null;
+    const wrap = createEl("div", "tug-model-quick-picks");
+    wrap.setAttribute("role", "group");
+    wrap.setAttribute("aria-label", "推荐模型快选");
+    const chips = [];
+    const syncActive = (val) => {
+      const target = String(val || "").trim();
+      for (const item of chips) {
+        const active = item.model === target;
+        item.btn.className = `tug-model-pick-chip${active ? " is-active" : ""}`;
+        item.btn.setAttribute("aria-pressed", active ? "true" : "false");
+      }
+    };
+    for (const modelId of cleanModels) {
+      const active = modelId === String(currentValue || "").trim();
+      const btn = createEl("button", `tug-model-pick-chip${active ? " is-active" : ""}`, modelId);
+      btn.type = "button";
+      btn.dataset.modelPick = modelId;
+      btn.disabled = Boolean(disabled);
+      btn.setAttribute("aria-pressed", active ? "true" : "false");
+      btn.addEventListener("click", () => {
+        if (typeof onPick === "function") onPick(modelId);
+        syncActive(modelId);
+      });
+      chips.push({ model: modelId, btn });
+      wrap.append(btn);
+    }
+    wrap._syncActive = syncActive;
+    return wrap;
   }
 
   function createSwitchRow(title, hint, checked, onChange, disabled) {
@@ -1007,13 +1048,24 @@
         fmInput.setAttribute("list", "pluginFastModelList");
         fmInput.autocomplete = "off";
         fmInput.spellcheck = false;
-        fmInput.placeholder = "例如 MiniMax-M3";
+        fmInput.placeholder = "例如 DeepSeek-Flash 或 MiniMax-M3";
         fmInput.value = comp.fast_model || "";
         fmInput.disabled = state.fastBusy;
+        const fastQuickPicks = buildModelQuickPicks(activeEng?.models || [], comp.fast_model || "", {
+          disabled: state.fastBusy,
+          onPick: (modelId) => {
+            comp.fast_model = modelId;
+            fmInput.value = modelId;
+          },
+        });
         fmInput.addEventListener("input", () => {
           comp.fast_model = fmInput.value.trim();
+          if (fastQuickPicks && typeof fastQuickPicks._syncActive === "function") {
+            fastQuickPicks._syncActive(comp.fast_model);
+          }
         });
         fmLabel.append(fmInput, fmList);
+        if (fastQuickPicks) fmLabel.append(fastQuickPicks);
         fields.append(fpLabel, fmLabel);
         controlGroup.append(fields);
       } else {
@@ -1205,16 +1257,38 @@
 
     const modelLabel = createEl("label", "tug-companion-field");
     modelLabel.append(createEl("span", "", "模型 ID"));
+    const ovEng = engines.find((e) => e.provider === ov.provider);
+    const ovModelList = createEl("datalist");
+    ovModelList.id = "companionOverrideModelList";
+    for (const m of ovEng?.models || []) {
+      const opt = createEl("option");
+      opt.value = m;
+      ovModelList.append(opt);
+    }
     const modelInput = createEl("input");
     modelInput.id = "companionOverrideModel";
     modelInput.type = "text";
+    modelInput.setAttribute("list", "companionOverrideModelList");
+    modelInput.autocomplete = "off";
+    modelInput.spellcheck = false;
     modelInput.placeholder = "留空则用该厂家默认模型";
     modelInput.value = ov.model || "";
     modelInput.disabled = state.overrideBusy;
+    const ovQuickPicks = buildModelQuickPicks(ovEng?.models || [], ov.model || "", {
+      disabled: state.overrideBusy,
+      onPick: (modelId) => {
+        ov.model = modelId;
+        modelInput.value = modelId;
+      },
+    });
     modelInput.addEventListener("input", () => {
       ov.model = modelInput.value.trim();
+      if (ovQuickPicks && typeof ovQuickPicks._syncActive === "function") {
+        ovQuickPicks._syncActive(ov.model);
+      }
     });
-    modelLabel.append(modelInput);
+    modelLabel.append(modelInput, ovModelList);
+    if (ovQuickPicks) modelLabel.append(ovQuickPicks);
 
     const keyLabel = createEl("label", "tug-companion-field");
     keyLabel.append(createEl("span", "", "专用 API 密钥"));
@@ -1724,7 +1798,89 @@
     return section;
   }
 
+  function currentPluginVersion() {
+    const raw =
+      state.pluginUpdateInfo?.current_version ||
+      state.data?.plugin_version ||
+      state.data?.status?.engine_version ||
+      "";
+    return String(raw || "").trim().replace(/^v/i, "");
+  }
+
+  async function checkCompanionPluginUpdate() {
+    if (state.pluginUpdateBusy) return;
+    state.pluginUpdateBusy = true;
+    state.pluginUpdateAction = "check";
+    state.pluginUpdateMessage = "正在检查伴学插件更新…";
+    state.pluginUpdateTone = "";
+    render();
+    try {
+      const res = await requestJson("/api/plugins/tiyouju-companion/check-update");
+      state.pluginUpdateInfo = res;
+      if (res.has_update && res.latest_version) {
+        state.pluginUpdateMessage = `发现新版 v${res.latest_version}（个人记忆与设置自动保留）`;
+        state.pluginUpdateTone = "is-success";
+      } else if (!res.download_available) {
+        state.pluginUpdateMessage = "云端暂未发布在线更新包，可在扩展中心导入本地包升级";
+        state.pluginUpdateTone = "";
+      } else {
+        const ver = res.latest_version || res.current_version || currentPluginVersion();
+        state.pluginUpdateMessage = `已是最新版本${ver ? `（v${ver}）` : ""}`;
+        state.pluginUpdateTone = "is-success";
+      }
+    } catch (error) {
+      state.pluginUpdateMessage = error.message || "检查更新失败";
+      state.pluginUpdateTone = "is-error";
+      notify(state.pluginUpdateMessage, "error");
+    } finally {
+      state.pluginUpdateBusy = false;
+      state.pluginUpdateAction = "";
+      render();
+    }
+  }
+
+  async function applyCompanionPluginUpdate() {
+    if (state.pluginUpdateBusy) return;
+    state.pluginUpdateBusy = true;
+    state.pluginUpdateAction = "update";
+    state.pluginUpdateMessage = "正在下载并替换伴学插件（约 20 MB，数据安全保留）…";
+    state.pluginUpdateTone = "";
+    render();
+    try {
+      const res = await requestJson("/api/plugins/tiyouju-companion/update", {
+        method: "POST",
+        timeoutMs: 150000,
+      });
+      const ver = String(res.version || res.plugin?.version || "").trim().replace(/^v/i, "");
+      state.pluginUpdateInfo = null;
+      state.pluginUpdateMessage = `已更新至${ver ? ` v${ver}` : "最新版"}`;
+      state.pluginUpdateTone = "is-success";
+      notify(`白板伴学助手已更新至${ver ? ` v${ver}` : "最新版"}`, "success");
+      if (typeof window !== "undefined") {
+        window.dispatchEvent(new CustomEvent("tug:plugins-changed", { detail: { pluginId: "tiyouju-companion", action: "update" } }));
+      }
+      await loadCompanionSettings();
+    } catch (error) {
+      state.pluginUpdateMessage = error.message || "在线更新插件失败";
+      state.pluginUpdateTone = "is-error";
+      notify(state.pluginUpdateMessage, "error");
+    } finally {
+      state.pluginUpdateBusy = false;
+      state.pluginUpdateAction = "";
+      render();
+    }
+  }
+
   function updateDialogLivePill() {
+    if (state.versionBadge) {
+      const ver = currentPluginVersion();
+      if (ver) {
+        state.versionBadge.textContent = `v${ver}`;
+        state.versionBadge.hidden = false;
+      } else {
+        state.versionBadge.hidden = true;
+      }
+    }
     if (!state.livePill) return;
     if (state.loading && !state.data) {
       state.livePill.className = "tug-dialog-live-pill";
@@ -1788,6 +1944,53 @@
     nav.append(list);
 
     const footer = createEl("div", "tug-companion-nav-foot");
+    const verBox = createEl("div", "tug-companion-version-box");
+    const ver = currentPluginVersion();
+    const verRow = createEl("div", "tug-companion-version-row");
+    verRow.append(
+      createEl("span", "tug-companion-version-label", ver ? `插件版本 v${ver}` : "白板伴学助手")
+    );
+    const updInfo = state.pluginUpdateInfo;
+    if (updInfo?.has_update && updInfo?.latest_version) {
+      const updBtn = createEl(
+        "button",
+        "button small primary tug-companion-update-btn",
+        state.pluginUpdateBusy && state.pluginUpdateAction === "update" ? "更新中…" : `更新至 v${updInfo.latest_version}`
+      );
+      updBtn.id = "companionDialogUpdateBtn";
+      updBtn.type = "button";
+      updBtn.disabled = state.pluginUpdateBusy;
+      updBtn.addEventListener("click", () => {
+        void applyCompanionPluginUpdate();
+      });
+      verRow.append(updBtn);
+    } else {
+      const chkBtn = createEl(
+        "button",
+        "button small quiet tug-companion-update-btn",
+        state.pluginUpdateBusy && state.pluginUpdateAction === "check" ? "检查中…" : "检查更新"
+      );
+      chkBtn.id = "companionDialogCheckUpdateBtn";
+      chkBtn.type = "button";
+      chkBtn.disabled = state.pluginUpdateBusy;
+      chkBtn.addEventListener("click", () => {
+        void checkCompanionPluginUpdate();
+      });
+      verRow.append(chkBtn);
+    }
+    verBox.append(verRow);
+    if (state.pluginUpdateMessage) {
+      const msgEl = createEl(
+        "p",
+        `tug-companion-version-msg ${state.pluginUpdateTone || ""}`,
+        state.pluginUpdateMessage
+      );
+      msgEl.id = "companionDialogUpdateStatus";
+      msgEl.setAttribute("role", "status");
+      verBox.append(msgEl);
+    }
+    footer.append(verBox);
+
     const keyLink = createEl("a", "tug-companion-nav-link", "管理共享 API 密钥 →");
     keyLink.href = "/settings#apiSettingsCredentialPanel";
     footer.append(keyLink);
@@ -1976,6 +2179,10 @@
     headLeft.append(emblem, titleWrap);
 
     const headRight = createEl("div", "tug-plugin-dialog-head-right");
+    const versionBadge = createEl("span", "tug-dialog-version-pill", "");
+    versionBadge.id = "companionDialogVersionBadge";
+    versionBadge.hidden = true;
+    state.versionBadge = versionBadge;
     const livePill = createEl("span", "tug-dialog-live-pill", "同步状态…");
     livePill.id = "companionDialogLivePill";
     state.livePill = livePill;
@@ -1984,7 +2191,7 @@
     closeBtn.setAttribute("aria-label", "关闭伴学设置");
     closeBtn.innerHTML = SECTION_ICONS.close;
     closeBtn.addEventListener("click", () => closeModal());
-    headRight.append(livePill, closeBtn);
+    headRight.append(versionBadge, livePill, closeBtn);
     head.append(headLeft, headRight);
 
     const body = createEl("div", "tug-plugin-dialog-body");

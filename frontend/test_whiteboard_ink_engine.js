@@ -887,6 +887,26 @@ describe("题有据白板智能几何与 OneNote 手势引擎单测", () => {
     const pb = builtNoPred.getExactBBox();
     assert.ok(pb.x + pb.w < 96, `预测帧绝不得写入最终 build() 笔迹几何，实际 right=${(pb.x + pb.w).toFixed(2)}`);
 
+    // 长笔迹（110 点）应触发增量分块湿墨预览，且抬笔 build() 仍合并为单一闭合 Stroke
+    const longBuilder = fountainFactory({ pos: jd.Vec2.of(20, 120), width: 3.2, color: jd.Color4.black, time: 0 }, vp);
+    let longDrawCalls = 0;
+    for (let i = 1; i <= 110; i += 1) {
+      longBuilder.addPoint({
+        pos: jd.Vec2.of(20 + i * 5, 120 + Math.sin(i * 0.25) * 14),
+        width: 3.2,
+        color: jd.Color4.black,
+        time: i * 4,
+      });
+    }
+    longBuilder.preview({
+      startObject() {},
+      endObject() {},
+      drawPath() { longDrawCalls += 1; },
+    });
+    assert.ok(longDrawCalls >= 3, `长笔迹湿墨预览应分块复用前缀段，实际 drawPath 次数=${longDrawCalls}`);
+    const builtLong = longBuilder.build();
+    assert.equal(builtLong.getParts().length, 1, "长笔迹抬笔落盘后仍应输出单一闭合 part");
+
     // SVG d 与 Canvas2D 直绘辅助（供资料阅读器复用）
     const svgD = engine.outlineToSvgPathD(flickOut);
     assert.match(svgD, /^M\s+[-\d.]+\s+[-\d.]+[\s\S]*Z$/, "outlineToSvgPathD 应输出有效闭合 SVG 路径");

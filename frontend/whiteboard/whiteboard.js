@@ -2801,28 +2801,89 @@ if (typeof window !== 'undefined' && !window.WhiteboardInkEngine) {
       );
       let cachedRenderable = null;
       let dirty = true;
+      // 长笔迹湿墨预览增量冻结缓存：每满 24 点冻结一段已稳定前缀，避免 266Hz 长连笔每帧 O(N) 全量重算轮廓
+      const PREVIEW_CHUNK_THRESHOLD = 36;
+      const PREVIEW_CHUNK_SIZE = 24;
+      const PREVIEW_TAIL_KEEP = 10;
+      const PREVIEW_OVERLAP = 2;
+      const frozenPreviewChunks = [];
+      let frozenSampleEnd = 0;
+      let cachedTailRenderable = null;
 
-      const buildRenderable = (isFinal) => {
-        if (!isFinal && !dirty && cachedRenderable) return cachedRenderable;
-        const sourceSamples = (!isFinal && predictedSamples.length > 0)
-          ? samples.concat(predictedSamples)
-          : samples;
-        let renderable = null;
-        if (isHighlighter) {
-          renderable = buildJsDrawHighlighterRenderable(jd, sourceSamples, color, widthSum / Math.max(1, widthCount), scale);
-        } else {
-          const outline = computeWritingStrokeOutline(sourceSamples, {
+      const buildPreviewRenderables = () => {
+        if (isHighlighter || samples.length <= PREVIEW_CHUNK_THRESHOLD) {
+          if (!dirty && cachedRenderable) return [cachedRenderable];
+          const sourceSamples = predictedSamples.length > 0 ? samples.concat(predictedSamples) : samples;
+          let renderable = null;
+          if (isHighlighter) {
+            renderable = buildJsDrawHighlighterRenderable(jd, sourceSamples, color, widthSum / Math.max(1, widthCount), scale);
+          } else {
+            const outline = computeWritingStrokeOutline(sourceSamples, {
+              nib: nibKey,
+              scale,
+              isFinal: false,
+              stabilization,
+              pressureEnabled,
+            });
+            renderable = buildJsDrawWritingRenderable(jd, outline, color);
+          }
+          cachedRenderable = renderable;
+          dirty = false;
+          return renderable ? [renderable] : [];
+        }
+
+        if (!dirty && cachedTailRenderable) {
+          return frozenPreviewChunks.concat([cachedTailRenderable]);
+        }
+
+        while (samples.length - frozenSampleEnd >= PREVIEW_CHUNK_SIZE + PREVIEW_TAIL_KEEP) {
+          const chunkStart = Math.max(0, frozenSampleEnd - PREVIEW_OVERLAP);
+          const chunkEnd = frozenSampleEnd + PREVIEW_CHUNK_SIZE;
+          const chunkSlice = samples.slice(chunkStart, chunkEnd);
+          const chunkOutline = computeWritingStrokeOutline(chunkSlice, {
             nib: nibKey,
             scale,
-            isFinal,
+            isFinal: false,
+            stabilization,
+            pressureEnabled,
+          });
+          const chunkRenderable = buildJsDrawWritingRenderable(jd, chunkOutline, color);
+          if (chunkRenderable) frozenPreviewChunks.push(chunkRenderable);
+          frozenSampleEnd = chunkEnd;
+        }
+
+        const tailStart = Math.max(0, frozenSampleEnd - PREVIEW_OVERLAP);
+        const tailSlice = samples.slice(tailStart);
+        const tailSource = predictedSamples.length > 0 ? tailSlice.concat(predictedSamples) : tailSlice;
+        const tailOutline = computeWritingStrokeOutline(tailSource, {
+          nib: nibKey,
+          scale,
+          isFinal: false,
+          stabilization,
+          pressureEnabled,
+        });
+        cachedTailRenderable = buildJsDrawWritingRenderable(jd, tailOutline, color);
+        dirty = false;
+        return cachedTailRenderable ? frozenPreviewChunks.concat([cachedTailRenderable]) : frozenPreviewChunks;
+      };
+
+      const buildRenderable = (isFinal) => {
+        if (!isFinal) {
+          const list = buildPreviewRenderables();
+          return list.length ? list[list.length - 1] : null;
+        }
+        let renderable = null;
+        if (isHighlighter) {
+          renderable = buildJsDrawHighlighterRenderable(jd, samples, color, widthSum / Math.max(1, widthCount), scale);
+        } else {
+          const outline = computeWritingStrokeOutline(samples, {
+            nib: nibKey,
+            scale,
+            isFinal: true,
             stabilization,
             pressureEnabled,
           });
           renderable = buildJsDrawWritingRenderable(jd, outline, color);
-        }
-        if (!isFinal) {
-          cachedRenderable = renderable;
-          dirty = false;
         }
         return renderable;
       };
@@ -2894,11 +2955,14 @@ if (typeof window !== 'undefined' && !window.WhiteboardInkEngine) {
           dirty = true;
         },
         preview(renderer) {
-          const renderable = buildRenderable(false);
-          if (!renderable || !renderer) return;
+          if (!renderer) return;
+          const renderables = buildPreviewRenderables();
+          if (!renderables.length) return;
           const vis = viewport && viewport.visibleRect ? viewport.visibleRect : bbox;
           renderer.startObject(vis);
-          renderer.drawPath(renderable);
+          for (let i = 0; i < renderables.length; i += 1) {
+            renderer.drawPath(renderables[i]);
+          }
           renderer.endObject();
         },
         build() {
@@ -3718,7 +3782,25 @@ if (typeof window !== 'undefined' && !window.WhiteboardInkEngine) {
             activePen.builder.setPredictedPoints(predStrokePts);
           };
 
-          const handled = origHandle(kind, evt);
+          // 合并单次 pointermove 内的湿墨重绘：拦截 origHandle 内部的 previewStroke，注入预测帧后统一只重绘一次
+          const hasPreviewFn = typeof activePen.previewStroke === 'function';
+          const realPreviewStroke = hasPreviewFn ? activePen.previewStroke : null;
+          const hasOwnPreview = hasPreviewFn && Object.prototype.hasOwnProperty.call(activePen, 'previewStroke');
+          let deferredPreview = false;
+          if (hasPreviewFn) {
+            activePen.previewStroke = function deferredPreviewShim() {
+              deferredPreview = true;
+            };
+          }
+          let handled = false;
+          try {
+            handled = origHandle(kind, evt);
+          } finally {
+            if (hasPreviewFn) {
+              if (hasOwnPreview) activePen.previewStroke = realPreviewStroke;
+              else delete activePen.previewStroke;
+            }
+          }
           if (!handled) {
             // js-draw 内置 2px 位移截断会吞掉写小汉字/下标时的细微笔画（笔/鼠/触控均适用），补回 >= 0.45px 细节并仅重绘一次
             const finalPtr = window.jsdraw.Pointer.ofEvent(evt, true, editor.viewport, editor.renderingRegion);
@@ -3730,9 +3812,17 @@ if (typeof window !== 'undefined' && !window.WhiteboardInkEngine) {
               if (typeof evt.preventDefault === 'function') evt.preventDefault();
               return true;
             }
-          } else if (typeof evt.getPredictedEvents === 'function') {
-            pushPredicted();
-            if (typeof activePen.previewStroke === 'function') activePen.previewStroke();
+            if (deferredPreview && typeof activePen.previewStroke === 'function') {
+              activePen.previewStroke();
+            }
+          } else {
+            if (typeof evt.getPredictedEvents === 'function') {
+              pushPredicted();
+              deferredPreview = true;
+            }
+            if (deferredPreview && typeof activePen.previewStroke === 'function') {
+              activePen.previewStroke();
+            }
           }
           return handled;
         }
@@ -3787,11 +3877,13 @@ if (typeof window !== 'undefined' && !window.WhiteboardInkEngine) {
         /* ignore presenter transient errors */
       }
     };
-    renderArea.addEventListener('pointermove', onPointerMove, { passive: true });
+    const useRawUpdate = typeof window !== 'undefined' && 'onpointerrawupdate' in window;
+    const inkEventName = useRawUpdate ? 'pointerrawupdate' : 'pointermove';
+    renderArea.addEventListener(inkEventName, onPointerMove, { passive: true });
     state.inkCleanup = () => {
       disposed = true;
       presenter = null;
-      renderArea.removeEventListener('pointermove', onPointerMove);
+      renderArea.removeEventListener(inkEventName, onPointerMove);
     };
   }
 
@@ -15710,6 +15802,40 @@ if (typeof window !== 'undefined' && !window.WhiteboardInkEngine) {
         }
       });
     }
+    if (els.stylusSettingsBtn) {
+      els.stylusSettingsBtn.addEventListener('click', (evt) => {
+        evt.stopPropagation();
+        if (els.exportMenu) els.exportMenu.hidden = true;
+        if (els.exportMenuBtn) {
+          els.exportMenuBtn.setAttribute('aria-expanded', 'false');
+          els.exportMenuBtn.closest('.wb-dropdown-wrap')?.classList.remove('is-open');
+        }
+        const targetPenKey = String(state.activeTool || '').startsWith('pen-') ? state.activeTool : 'pen-0';
+        if (state.activeTool !== targetPenKey) selectTool(targetPenKey);
+        const anchorBtn = els.toolDock?.querySelector(`button[data-tool="${targetPenKey}"]`);
+        openToolPopover(targetPenKey, anchorBtn);
+        if (els.stylusStatusBar && typeof els.stylusStatusBar.scrollIntoView === 'function') {
+          els.stylusStatusBar.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
+        }
+      });
+    }
+    if (typeof window !== 'undefined') {
+      const syncExternalWbPrefs = () => {
+        loadSavedPenConfigs();
+        for (let i = 0; i < state.penConfigs.length; i += 1) {
+          applyPenConfig(i);
+        }
+        applyPaperStyle(readPref(STORAGE_KEYS.paperStyle, 'blank'), { persist: false, applyToEditor: true });
+        applyPalmRejection(readPref(STORAGE_KEYS.palmReject, '0') === '1');
+        if (state.openPopoverTool) syncPopoverContents(state.openPopoverTool);
+      };
+      window.addEventListener('storage', (evt) => {
+        if (evt && evt.key && Object.values(STORAGE_KEYS).includes(evt.key)) {
+          syncExternalWbPrefs();
+        }
+      });
+      window.addEventListener('tug:whiteboard-settings-changed', syncExternalWbPrefs);
+    }
     if (els.fitViewBtn) {
       els.fitViewBtn.addEventListener('click', () => {
         els.exportMenu.hidden = true;
@@ -17015,6 +17141,7 @@ if (typeof window !== 'undefined' && !window.WhiteboardInkEngine) {
     els.boardSelect = $('wbBoardSelect');
     els.newBoardBtn = $('wbNewBoardBtn');
     els.paperSegmented = $('wbPaperSegmented');
+    els.stylusSettingsBtn = $('wbStylusSettingsBtn');
     els.palmRejectBtn = $('wbPalmRejectBtn');
     els.palmRejectState = $('wbPalmRejectState');
     els.saveBadge = $('wbSaveBadge');

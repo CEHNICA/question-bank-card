@@ -2796,28 +2796,89 @@
       );
       let cachedRenderable = null;
       let dirty = true;
+      // 长笔迹湿墨预览增量冻结缓存：每满 24 点冻结一段已稳定前缀，避免 266Hz 长连笔每帧 O(N) 全量重算轮廓
+      const PREVIEW_CHUNK_THRESHOLD = 36;
+      const PREVIEW_CHUNK_SIZE = 24;
+      const PREVIEW_TAIL_KEEP = 10;
+      const PREVIEW_OVERLAP = 2;
+      const frozenPreviewChunks = [];
+      let frozenSampleEnd = 0;
+      let cachedTailRenderable = null;
 
-      const buildRenderable = (isFinal) => {
-        if (!isFinal && !dirty && cachedRenderable) return cachedRenderable;
-        const sourceSamples = (!isFinal && predictedSamples.length > 0)
-          ? samples.concat(predictedSamples)
-          : samples;
-        let renderable = null;
-        if (isHighlighter) {
-          renderable = buildJsDrawHighlighterRenderable(jd, sourceSamples, color, widthSum / Math.max(1, widthCount), scale);
-        } else {
-          const outline = computeWritingStrokeOutline(sourceSamples, {
+      const buildPreviewRenderables = () => {
+        if (isHighlighter || samples.length <= PREVIEW_CHUNK_THRESHOLD) {
+          if (!dirty && cachedRenderable) return [cachedRenderable];
+          const sourceSamples = predictedSamples.length > 0 ? samples.concat(predictedSamples) : samples;
+          let renderable = null;
+          if (isHighlighter) {
+            renderable = buildJsDrawHighlighterRenderable(jd, sourceSamples, color, widthSum / Math.max(1, widthCount), scale);
+          } else {
+            const outline = computeWritingStrokeOutline(sourceSamples, {
+              nib: nibKey,
+              scale,
+              isFinal: false,
+              stabilization,
+              pressureEnabled,
+            });
+            renderable = buildJsDrawWritingRenderable(jd, outline, color);
+          }
+          cachedRenderable = renderable;
+          dirty = false;
+          return renderable ? [renderable] : [];
+        }
+
+        if (!dirty && cachedTailRenderable) {
+          return frozenPreviewChunks.concat([cachedTailRenderable]);
+        }
+
+        while (samples.length - frozenSampleEnd >= PREVIEW_CHUNK_SIZE + PREVIEW_TAIL_KEEP) {
+          const chunkStart = Math.max(0, frozenSampleEnd - PREVIEW_OVERLAP);
+          const chunkEnd = frozenSampleEnd + PREVIEW_CHUNK_SIZE;
+          const chunkSlice = samples.slice(chunkStart, chunkEnd);
+          const chunkOutline = computeWritingStrokeOutline(chunkSlice, {
             nib: nibKey,
             scale,
-            isFinal,
+            isFinal: false,
+            stabilization,
+            pressureEnabled,
+          });
+          const chunkRenderable = buildJsDrawWritingRenderable(jd, chunkOutline, color);
+          if (chunkRenderable) frozenPreviewChunks.push(chunkRenderable);
+          frozenSampleEnd = chunkEnd;
+        }
+
+        const tailStart = Math.max(0, frozenSampleEnd - PREVIEW_OVERLAP);
+        const tailSlice = samples.slice(tailStart);
+        const tailSource = predictedSamples.length > 0 ? tailSlice.concat(predictedSamples) : tailSlice;
+        const tailOutline = computeWritingStrokeOutline(tailSource, {
+          nib: nibKey,
+          scale,
+          isFinal: false,
+          stabilization,
+          pressureEnabled,
+        });
+        cachedTailRenderable = buildJsDrawWritingRenderable(jd, tailOutline, color);
+        dirty = false;
+        return cachedTailRenderable ? frozenPreviewChunks.concat([cachedTailRenderable]) : frozenPreviewChunks;
+      };
+
+      const buildRenderable = (isFinal) => {
+        if (!isFinal) {
+          const list = buildPreviewRenderables();
+          return list.length ? list[list.length - 1] : null;
+        }
+        let renderable = null;
+        if (isHighlighter) {
+          renderable = buildJsDrawHighlighterRenderable(jd, samples, color, widthSum / Math.max(1, widthCount), scale);
+        } else {
+          const outline = computeWritingStrokeOutline(samples, {
+            nib: nibKey,
+            scale,
+            isFinal: true,
             stabilization,
             pressureEnabled,
           });
           renderable = buildJsDrawWritingRenderable(jd, outline, color);
-        }
-        if (!isFinal) {
-          cachedRenderable = renderable;
-          dirty = false;
         }
         return renderable;
       };
@@ -2889,11 +2950,14 @@
           dirty = true;
         },
         preview(renderer) {
-          const renderable = buildRenderable(false);
-          if (!renderable || !renderer) return;
+          if (!renderer) return;
+          const renderables = buildPreviewRenderables();
+          if (!renderables.length) return;
           const vis = viewport && viewport.visibleRect ? viewport.visibleRect : bbox;
           renderer.startObject(vis);
-          renderer.drawPath(renderable);
+          for (let i = 0; i < renderables.length; i += 1) {
+            renderer.drawPath(renderables[i]);
+          }
           renderer.endObject();
         },
         build() {

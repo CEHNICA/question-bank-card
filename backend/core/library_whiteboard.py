@@ -807,7 +807,12 @@ def companion_settings_payload() -> dict[str, Any] | None:
             timeout=(3.0, 10.0),
         )
         if status_code == 200:
+            from .version import APP_VERSION
+
             body["override_key"] = plugins.load_companion_override_key(include_secret=False)
+            live_ver = str((body.get("status") or {}).get("engine_version") or "").strip()
+            body["plugin_version"] = plugins.get_plugin_version(plugins.PLUGIN_COMPANION) or live_ver
+            body["app_version"] = APP_VERSION
             return body
     except companion_client.SidecarUnavailableError:
         return None

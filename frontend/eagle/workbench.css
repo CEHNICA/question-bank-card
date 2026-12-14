@@ -1958,9 +1958,7 @@
     /* ---- Eagle 风格内嵌「偏好设置中心」（整合原 /settings 五区 + 统一 API） ---- */
     #eaglePreferencesModal {
       z-index: 10012;
-      background-color: rgba(15, 23, 42, 0.55);
-      backdrop-filter: blur(4px);
-      -webkit-backdrop-filter: blur(4px);
+      background-color: rgba(15, 23, 42, 0.46);
       --surface: #ffffff;
       --surface-2: #f8fafc;
       --bg-sunken: #f1f5f9;
