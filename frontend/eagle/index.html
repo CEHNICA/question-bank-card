@@ -620,6 +620,10 @@
                 <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="6" cy="12" r="3"/><circle cx="18" cy="6" r="3"/><circle cx="18" cy="18" r="3"/><path d="M8.7 10.7 15.3 7.3M8.7 13.3l6.6 3.4"/></svg>
                 <span>知识图谱</span>
               </a>
+              <a href="/reader" class="tug-home-chip no-underline hidden" hidden data-plugin-slot="tiyouju-reader">
+                <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M2 5.5A2.5 2.5 0 0 1 4.5 3H11a3 3 0 0 1 3 3v14.5a2 2 0 0 0-2-2H4.5A2.5 2.5 0 0 1 2 16V5.5Z"/><path d="M22 5.5A2.5 2.5 0 0 0 19.5 3H13a3 3 0 0 0-3 3v14.5a2 2 0 0 1 2-2h7.5A2.5 2.5 0 0 0 22 16V5.5Z"/></svg>
+                <span>资料阅读器</span>
+              </a>
               <button type="button" class="tug-home-chip" id="tugHomeChipDedup">
                 <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="8" y="8" width="13" height="13" rx="2"/><path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"/></svg>
                 <span>查重与变式</span>
@@ -933,6 +937,8 @@
             <div id="metaOneNoteDiscoveryMount" class="pt-1.5" hidden></div>
             <!-- 内置白板与伴学入口 -->
             <div id="metaWhiteboardBox" class="pt-1.5 border-t border-slate-200/50 hidden"></div>
+            <!-- 资料阅读器定位入口（仅启用资料阅读器插件时渲染） -->
+            <div id="metaReaderBox" class="pt-1.5 border-t border-slate-200/50 hidden"></div>
           </div>
         </div>
 
@@ -1232,6 +1238,9 @@
         </a>
         <a href="/knowledge-graph" data-plugin-slot="tiyouju-knowledge-graph" class="eagle-menu-item hidden" hidden title="打开知识图谱（先修依赖与综合题共现网络）">
           <span class="eagle-menu-item-left"><span class="eagle-menu-icon" aria-hidden="true"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><circle cx="6" cy="12" r="3"/><circle cx="18" cy="6" r="3"/><circle cx="18" cy="18" r="3"/><path d="M8.7 10.7 15.3 7.3M8.7 13.3l6.6 3.4"/></svg></span><span class="truncate">知识图谱</span></span>
+        </a>
+        <a href="/reader" data-plugin-slot="tiyouju-reader" class="eagle-menu-item hidden" hidden title="打开资料阅读器（无损多图层手写批注与题库联动）">
+          <span class="eagle-menu-item-left"><span class="eagle-menu-icon" aria-hidden="true"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="M2 5.5A2.5 2.5 0 0 1 4.5 3H11a3 3 0 0 1 3 3v14.5a2 2 0 0 0-2-2H4.5A2.5 2.5 0 0 1 2 16V5.5Z"/><path d="M22 5.5A2.5 2.5 0 0 0 19.5 3H13a3 3 0 0 0-3 3v14.5a2 2 0 0 1 2-2h7.5A2.5 2.5 0 0 0 22 16V5.5Z"/></svg></span><span class="truncate">资料阅读器</span></span>
         </a>
         <button type="button" onclick="openEaglePreferencesModal('plugins'); hideEagleAppMainMenu();" class="eagle-menu-item">
           <span class="eagle-menu-item-left"><span class="eagle-menu-icon" aria-hidden="true"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="M12 2v4M12 18v4M4.93 4.93l2.83 2.83M16.24 16.24l2.83 2.83M2 12h4M18 12h4M4.93 19.07l2.83-2.83M16.24 7.76l2.83-2.83"/></svg></span><span class="truncate">扩展中心</span></span>

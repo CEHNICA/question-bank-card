@@ -1,0 +1,375 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>资料阅读器 · 题有据</title>
+  <link rel="icon" type="image/png" href="/favicon.png">
+  <link rel="stylesheet" href="/vendor/katex/katex.min.css">
+  <script defer src="/vendor/katex/katex.min.js"></script>
+  <script defer src="/vendor/katex/contrib/auto-render.min.js"></script>
+  <script defer src="/whiteboard-ink-engine.js"></script>
+  <link rel="stylesheet" href="/reader/reader.css">
+  <script defer src="/reader/reader.js"></script>
+</head>
+<body>
+  <!-- Zero-Ghost-UI Gate when plugin is turned off -->
+  <section id="rdDisabledGate" class="rd-disabled-gate" hidden>
+    <div class="rd-disabled-card">
+      <span class="rd-disabled-kicker">开源扩展 · 默认关闭</span>
+      <h1>资料阅读器尚未开启</h1>
+      <p>
+        开启后即可像翻阅纸质教辅一样阅读本机所有原卷与书籍，在独立图层上手写涂画、敲公式批注、盖住答案随点随掀，并点击题目直接联动本地题库解析与白板演草。所有批注单独保存，<strong>绝不修改原 PDF、原图或正式题面</strong>。
+      </p>
+      <div class="rd-disabled-actions">
+        <button id="rdEnableNowBtn" type="button" class="rd-btn is-primary">免费开启资料阅读器</button>
+        <a href="/eagle" class="rd-btn">返回题库工作台</a>
+        <a href="/settings#plugins" class="rd-btn">前往扩展中心</a>
+      </div>
+    </div>
+  </section>
+
+  <!-- Main Reader Studio Shell -->
+  <div id="rdShell" class="rd-shell" hidden>
+    <header class="rd-topbar">
+      <div class="rd-top-left">
+        <a href="/eagle" class="rd-icon-link" title="返回题库工作台" aria-label="返回题库工作台">
+          <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><polyline points="15 18 9 12 15 6"/></svg>
+          <span>题库</span>
+        </a>
+        <button id="rdToggleLeftBtn" type="button" class="rd-icon-btn is-active" title="切换左侧书架与目录" aria-label="切换左侧栏" aria-pressed="true">
+          <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="3" y="4" width="18" height="16" rx="2"/><line x1="9" y1="4" x2="9" y2="20"/></svg>
+        </button>
+        <div class="rd-doc-title-wrap">
+          <span class="rd-brand-badge">资料阅读器</span>
+          <h1 id="rdDocTitle" class="rd-doc-title" title="当前资料">请选择一份资料</h1>
+        </div>
+      </div>
+
+      <!-- 中央工具胶囊：纸笔手写 + 公式批注 + 答案遮罩 + 激光笔 -->
+      <div id="rdToolbar" class="rd-toolbar" role="toolbar" aria-label="资料阅读器批注工具">
+        <button type="button" class="rd-tool-btn is-active" data-rd-tool="browse" title="浏览与点题联动 (V)" aria-pressed="true">
+          <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M5 3l14 9-6.5 1.8L9 20 5 3z"/></svg>
+          <span class="rd-kbd">V</span>
+        </button>
+
+        <span class="rd-sep" aria-hidden="true"></span>
+
+        <button type="button" class="rd-tool-btn has-bar" data-rd-tool="pen-0" title="墨黑钢笔 (1) · 再点调色与笔锋" aria-pressed="false">
+          <svg width="16" height="16" viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M10 2.4 14.3 9.2 12.3 14.3H7.7L5.7 9.2 10 2.4Z"/><path d="M10 2.4v5.7"/><circle cx="10" cy="8.9" r="0.95" fill="currentColor" stroke="none"/></svg>
+          <span class="rd-kbd">1</span>
+          <span class="rd-color-bar" data-rd-bar="pen-0" style="background:#1c242b"></span>
+        </button>
+
+        <button type="button" class="rd-tool-btn has-bar" data-rd-tool="pen-1" title="朱红批注笔 (2) · 再点调色与笔锋" aria-pressed="false">
+          <svg width="16" height="16" viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M8 14.3V9.8l1.2-2.2V4.2h1.6v3.4L12 9.8v4.5"/><path d="M10 4.2V2.4"/><path d="M7.7 10.2h4.6"/></svg>
+          <span class="rd-kbd">2</span>
+          <span class="rd-color-bar" data-rd-bar="pen-1" style="background:#c93b2b"></span>
+        </button>
+
+        <button type="button" class="rd-tool-btn has-bar" data-rd-tool="pen-2" title="荧光笔 (3) · 透字高亮不遮黑字" aria-pressed="false">
+          <svg width="16" height="16" viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m11.8 2.8 4.2 4.2-5.4 5.4H6.4V8.2l5.4-5.4Z"/><path d="m6.4 10.6-2.2 2.2v1.5h3l1.7-1.7"/></svg>
+          <span class="rd-kbd">3</span>
+          <span class="rd-color-bar is-wide" data-rd-bar="pen-2" style="background:#eab308"></span>
+        </button>
+
+        <span class="rd-sep" aria-hidden="true"></span>
+
+        <button type="button" class="rd-tool-btn" data-rd-tool="text" title="文字与公式批注 (T) · 支持 $...$ 数学公式" aria-pressed="false">
+          <svg width="16" height="16" viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4.5 5.6V4.4h11v1.2"/><path d="M10 4.4v11.2"/><path d="M7.6 15.6h4.8"/></svg>
+          <span class="rd-kbd">T</span>
+        </button>
+
+        <button type="button" class="rd-tool-btn" data-rd-tool="mask" title="答案遮罩 (M) · 拖框遮盖印刷答案，浏览时点击掀开" aria-pressed="false">
+          <svg width="16" height="16" viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="3" y="4" width="14" height="12" rx="2"/><path d="M3 10h14"/><path d="M8 7h4M8 13h4" stroke-dasharray="2 2"/></svg>
+          <span class="rd-kbd">M</span>
+        </button>
+
+        <button type="button" class="rd-tool-btn" data-rd-tool="snip" title="随手框选摘题 (Q) · 框住书页好题加入待核对队列（不自动识读）" aria-pressed="false">
+          <svg width="16" height="16" viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.55" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3.5 7V4.5a1 1 0 0 1 1-1H7M13 3.5h2.5a1 1 0 0 1 1 1V7M16.5 13v2.5a1 1 0 0 1-1 1H13M7 16.5H4.5a1 1 0 0 1-1-1V13"/><path d="M10 7v6M7 10h6"/></svg>
+          <span class="rd-kbd">Q</span>
+        </button>
+
+        <button id="rdZoomBoxToggleBtn" type="button" class="rd-tool-btn" title="页边放大写字框 (Z) · 底部放大写工整小字，支持自动右移续写" aria-pressed="false">
+          <svg width="16" height="16" viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.55" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="8.5" cy="8.5" r="4.8"/><path d="m12.3 12.3 4 4"/><path d="M6.8 8.5h3.4M8.5 6.8v3.4"/></svg>
+          <span class="rd-kbd">Z</span>
+        </button>
+
+        <button type="button" class="rd-tool-btn" data-rd-tool="eraser" title="图层橡皮擦 (E) · 仅擦除当前活跃未锁定图层" aria-pressed="false">
+          <svg width="16" height="16" viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m7.2 16-3.7-3.7a1.7 1.7 0 0 1 0-2.4l6.3-6.3a1.7 1.7 0 0 1 2.4 0l4.1 4.1a1.7 1.7 0 0 1 0 2.4L10.4 16H7.2Z"/><path d="M10.4 16H16.5"/></svg>
+          <span class="rd-kbd">E</span>
+        </button>
+
+        <button type="button" class="rd-tool-btn" data-rd-tool="laser" title="激光笔 (L) · 讲课临时指示不落盘" aria-pressed="false">
+          <svg width="16" height="16" viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="14.2" cy="5.8" r="2.2" fill="#ef4444" stroke="#ef4444"/><path d="M3.4 16.6 11.4 8.6"/></svg>
+          <span class="rd-kbd">L</span>
+        </button>
+
+        <span class="rd-sep" aria-hidden="true"></span>
+
+        <button id="rdUndoBtn" type="button" class="rd-tool-btn" title="撤销当前页修改 (Ctrl+Z)" disabled>
+          <svg width="15" height="15" viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M7.2 5.5 3.6 9.1l3.6 3.6"/><path d="M4.2 9.1h7.6a4.4 4.4 0 1 1 0 8.8H9.2"/></svg>
+        </button>
+        <button id="rdRedoBtn" type="button" class="rd-tool-btn" title="重做 (Ctrl+Y)" disabled>
+          <svg width="15" height="15" viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m12.8 5.5 3.6 3.6-3.6 3.6"/><path d="M15.8 9.1H8.2a4.4 4.4 0 1 0 0 8.8h2.6"/></svg>
+        </button>
+      </div>
+
+      <!-- 右侧：页码、缩放、锚点开关、书签与右侧栏 -->
+      <div class="rd-top-right">
+        <div class="rd-page-jump" title="跳转页码">
+          <input id="rdPageInput" type="number" min="1" value="1" aria-label="当前页码">
+          <span>/</span>
+          <span id="rdPageTotal">0</span>
+        </div>
+
+        <div class="rd-zoom-group">
+          <button id="rdZoomOutBtn" type="button" class="rd-icon-btn is-sm" title="缩小" aria-label="缩小">−</button>
+          <button id="rdZoomResetBtn" type="button" class="rd-zoom-label" title="点击适合页宽">100%</button>
+          <button id="rdZoomInBtn" type="button" class="rd-icon-btn is-sm" title="放大" aria-label="放大">+</button>
+        </div>
+
+        <button id="rdTintBtn" type="button" class="rd-chip-btn" title="切换护眼纸底滤镜（仅影响视图，不修改原文件）">原色</button>
+        <button id="rdAnchorToggleBtn" type="button" class="rd-chip-btn is-active" title="在书页上显示/隐藏已切分题目热区" aria-pressed="true">题区</button>
+        <button id="rdExportPdfBtn" type="button" class="rd-chip-btn" title="按勾选图层无损导出带批注 PDF 副本">导出 PDF</button>
+        <button id="rdBookmarkBtn" type="button" class="rd-icon-btn" title="收藏/取消当前页书签" aria-label="书签" aria-pressed="false">
+          <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M19 21l-7-5-7 5V5a2 2 0 0 1 2-2h10a2 2 0 0 1 2 2z"/></svg>
+        </button>
+        <span id="rdSaveBadge" class="rd-save-badge" aria-live="polite">无损就绪</span>
+        <button id="rdToggleRightBtn" type="button" class="rd-icon-btn is-active" title="切换右侧图层与题库联动栏" aria-label="切换右侧栏" aria-pressed="true">
+          <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="3" y="4" width="18" height="16" rx="2"/><line x1="15" y1="4" x2="15" y2="20"/></svg>
+        </button>
+      </div>
+    </header>
+
+    <!-- 笔迹属性浮卡 -->
+    <div id="rdPenPopover" class="rd-pen-popover" role="dialog" aria-label="画笔属性" hidden>
+      <div class="rd-pop-row">
+        <span class="rd-pop-label">墨水颜色</span>
+        <div id="rdPopColors" class="rd-swatch-row"></div>
+      </div>
+      <div class="rd-pop-row">
+        <div class="rd-pop-label-line">
+          <span class="rd-pop-label">粗细</span>
+          <span id="rdPopWidthVal" class="rd-pop-val">3.2</span>
+        </div>
+        <input id="rdPopWidthSlider" type="range" min="1" max="36" step="0.5" value="3.2" aria-label="画笔粗细">
+      </div>
+      <div id="rdPopNibSection" class="rd-pop-row">
+        <span class="rd-pop-label">书写笔锋</span>
+        <div id="rdPopNibGroup" class="rd-seg" role="group" aria-label="书写笔锋">
+          <button type="button" data-rd-nib="fountain" class="is-active">钢笔</button>
+          <button type="button" data-rd-nib="ballpoint">中性笔</button>
+          <button type="button" data-rd-nib="marker">板书笔</button>
+        </div>
+      </div>
+      <div class="rd-pop-row rd-pop-inline">
+        <span class="rd-pop-label">触屏仅数位笔落墨（防手掌误触）</span>
+        <input id="rdPalmRejectChk" type="checkbox">
+      </div>
+    </div>
+
+    <!-- 主体三栏 -->
+    <div class="rd-body">
+      <!-- 左侧栏：书架 / 目录书签 / 缩略图 -->
+      <aside id="rdLeftPane" class="rd-side rd-left">
+        <div class="rd-side-tabs" role="tablist">
+          <button type="button" class="rd-tab is-active" data-rd-left-tab="shelf" role="tab" aria-selected="true">书架</button>
+          <button type="button" class="rd-tab" data-rd-left-tab="toc" role="tab" aria-selected="false">目录</button>
+          <button type="button" class="rd-tab" data-rd-left-tab="thumbs" role="tab" aria-selected="false">页览</button>
+        </div>
+
+        <div id="rdLeftShelf" class="rd-tab-panel">
+          <div class="rd-shelf-search">
+            <input id="rdShelfSearchInput" type="search" placeholder="搜索试卷、书籍或资料名…" autocomplete="off">
+            <div class="rd-shelf-filters">
+              <button type="button" class="rd-mini-chip is-active" data-rd-mat="">全部</button>
+              <button type="button" class="rd-mini-chip" data-rd-mat="book">书籍教辅</button>
+              <button type="button" class="rd-mini-chip" data-rd-mat="exam">试卷资料</button>
+            </div>
+          </div>
+          <div id="rdShelfList" class="rd-shelf-list"></div>
+        </div>
+
+        <div id="rdLeftToc" class="rd-tab-panel" hidden>
+          <div class="rd-subhead">书签</div>
+          <div id="rdBookmarkList" class="rd-toc-list"></div>
+          <div class="rd-subhead">章节与目录</div>
+          <div id="rdTocList" class="rd-toc-list"></div>
+        </div>
+
+        <div id="rdLeftThumbs" class="rd-tab-panel" hidden>
+          <div id="rdThumbFilters" class="rd-shelf-filters" style="margin-bottom:8px">
+            <button type="button" class="rd-mini-chip is-active" data-rd-thumb-filter="all">全部页</button>
+            <button type="button" class="rd-mini-chip" data-rd-thumb-filter="annotated">批注页</button>
+            <button type="button" class="rd-mini-chip" data-rd-thumb-filter="questions">有题页</button>
+          </div>
+          <div id="rdThumbGrid" class="rd-thumb-grid"></div>
+        </div>
+      </aside>
+
+      <!-- 中间整书阅览主画布 + 底部放大写字框 -->
+      <div class="rd-center-col">
+        <main id="rdViewport" class="rd-viewport tint-original" aria-label="资料阅览区">
+          <div id="rdEmptyState" class="rd-empty-state" hidden>
+            <h2>从左侧选择一份资料开始阅读</h2>
+            <p>支持整本 PDF 教辅、多张手机照片卷与 Word 资料。独立多图层手写与批注绝不改动原文件，并可点击书页题目随时联动题库解析。</p>
+          </div>
+          <div id="rdPageStack" class="rd-page-stack"></div>
+        </main>
+
+        <!-- GoodNotes 风格页边放大写字框（底部停靠，放大写小字 + 横线辅助 + 自动右移续写） -->
+        <section id="rdZoomBoxDrawer" class="rd-zoom-drawer" aria-label="放大写字框" hidden>
+          <div class="rd-zoom-drawer-head">
+            <div class="rd-zoom-drawer-title">
+              <span class="rd-safe-dot" aria-hidden="true"></span>
+              <span id="rdZoomBoxInfo">放大写字框 · 第 1 页</span>
+              <span class="rd-zoom-tip">拖动书页绿框选区，在下方舒适书写工整小字</span>
+            </div>
+            <div class="rd-zoom-drawer-ctrls">
+              <div id="rdZoomMagGroup" class="rd-zoom-mag-group" role="group" aria-label="放大倍率">
+                <button type="button" class="rd-mini-chip" data-rd-zoom-w="460" title="约 2 倍放大（宽行书写）">2×</button>
+                <button type="button" class="rd-mini-chip is-active" data-rd-zoom-w="360" title="约 3 倍放大（均衡批注）">3×</button>
+                <button type="button" class="rd-mini-chip" data-rd-zoom-w="240" title="约 4 倍放大（精细小字/角标）">4×</button>
+              </div>
+              <button id="rdZoomLeftBtn" type="button" class="rd-btn is-sm" title="选框左移">←</button>
+              <button id="rdZoomRightBtn" type="button" class="rd-btn is-sm" title="选框右移继续写">右移 →</button>
+              <button id="rdZoomNewlineBtn" type="button" class="rd-btn is-sm" title="回到左侧并下移一行">↵ 换行</button>
+              <button id="rdZoomGuideBtn" type="button" class="rd-chip-btn is-active" aria-pressed="true" title="仅在放大框内显示辅助横线，不写入书页">横线</button>
+              <button id="rdZoomAutoAdvBtn" type="button" class="rd-chip-btn is-active" aria-pressed="true" title="写到右侧淡绿续写区时自动右移">自动右移</button>
+              <button id="rdZoomCloseBtn" type="button" class="rd-btn is-sm" title="收起放大写字框 (Z)">收起</button>
+            </div>
+          </div>
+          <div id="rdZoomTrayWrap" class="rd-zoom-tray-wrap">
+            <canvas id="rdZoomStaticCanvas" class="rd-zoom-canvas"></canvas>
+            <canvas id="rdZoomWetCanvas" class="rd-zoom-canvas is-wet"></canvas>
+            <div id="rdZoomAdvanceZone" class="rd-zoom-advance-zone" aria-hidden="true">
+              <span>写至此区自动右移 →</span>
+            </div>
+          </div>
+        </section>
+      </div>
+
+      <!-- 右侧栏：独立图层管理 + 题库联动卡片 -->
+      <aside id="rdRightPane" class="rd-side rd-right">
+        <div class="rd-side-tabs" role="tablist">
+          <button type="button" class="rd-tab is-active" data-rd-right-tab="layers" role="tab" aria-selected="true">独立图层</button>
+          <button type="button" class="rd-tab" data-rd-right-tab="question" role="tab" aria-selected="false">
+            题库联动
+            <span id="rdLinkedBadge" class="rd-tab-dot" hidden></span>
+          </button>
+        </div>
+
+        <!-- 图层管理面板 -->
+        <div id="rdRightLayers" class="rd-tab-panel">
+          <div class="rd-layer-banner">
+            <span class="rd-safe-dot" aria-hidden="true"></span>
+            <span>原卷只读保护 · 所有笔迹文字存于独立图层</span>
+          </div>
+          <div class="rd-layer-actions-top">
+            <button id="rdAddLayerBtn" type="button" class="rd-btn is-primary is-sm">+ 新建图层</button>
+            <button id="rdClearLayerPageBtn" type="button" class="rd-btn is-sm" title="仅清空当前页在当前活跃图层上的批注（可 Ctrl+Z 撤销）">清当前页此层</button>
+          </div>
+          <div id="rdMaskBulkRow" class="rd-layer-actions-top" hidden>
+            <button id="rdToggleMasksBtn" type="button" class="rd-btn is-sm" style="width:100%">掀开本页全部答案遮罩</button>
+          </div>
+          <div id="rdLayerList" class="rd-layer-list"></div>
+          <div class="rd-layer-foot">
+            <div>本页题区：<strong id="rdPageQCount">0</strong> 题 · 本页批注：<strong id="rdPageAnnCount">0</strong> 项</div>
+            <div class="rd-layer-hint">提示：可以为不同班级各建一个板书层，上完一班直接隐藏，原书与备课批注完好无损。</div>
+          </div>
+        </div>
+
+        <!-- 题库联动卡片面板 -->
+        <div id="rdRightQuestion" class="rd-tab-panel" hidden>
+          <div id="rdQuestionEmpty" class="rd-q-empty">
+            <p>点击书页上任意带题号边框的题目区域，即可在此查看：</p>
+            <ul>
+              <li>题库结构化题面、知识点与方法标签</li>
+              <li>已保存解析、原卷答案与解析配图</li>
+              <li>个人备注、参考链接与变式关联题</li>
+              <li>一键去手写白板演草或把批注存为解析图</li>
+            </ul>
+          </div>
+          <div id="rdQuestionCard" class="rd-q-card" hidden></div>
+        </div>
+      </aside>
+    </div>
+  </div>
+
+  <!-- 随手框选摘题弹窗 -->
+  <div id="rdSnipModal" class="rd-modal-backdrop" role="dialog" aria-modal="true" aria-label="摘录新题到待核对队列" hidden>
+    <div class="rd-modal-card">
+      <div class="rd-modal-head">
+        <h3>摘录新题到待核对队列</h3>
+        <button id="rdSnipCancelTop" type="button" class="rd-icon-btn is-sm" aria-label="关闭">×</button>
+      </div>
+      <div class="rd-modal-body">
+        <p id="rdSnipSummary" class="rd-modal-desc">已在第 1 页框选题目区域。</p>
+        <div class="rd-form-grid">
+          <label class="rd-field">
+            <span>题号</span>
+            <input id="rdSnipNumberInput" type="number" min="1" max="9999" value="1">
+          </label>
+          <label class="rd-field">
+            <span>题型（可选）</span>
+            <select id="rdSnipTypeSelect">
+              <option value="unknown">暂不指定</option>
+              <option value="single_choice">单选题</option>
+              <option value="multiple_choice">多选题</option>
+              <option value="fill_blank">填空题</option>
+              <option value="free_response">解答题</option>
+              <option value="true_false">判断题</option>
+            </select>
+          </label>
+        </div>
+        <label class="rd-field">
+          <span>大题 / 栏目名（可选）</span>
+          <input id="rdSnipSectionInput" type="text" maxlength="120" placeholder="例如：课后练习 / 典型例题">
+        </label>
+        <div class="rd-modal-note">说明：仅把原卷框选范围加入「待核对」题卡，不会自动调用 AI 识读，也不会自动通过或入库。</div>
+      </div>
+      <div class="rd-modal-foot">
+        <button id="rdSnipCancelBtn" type="button" class="rd-btn">取消</button>
+        <button id="rdSnipConfirmBtn" type="button" class="rd-btn is-primary">确认摘录</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- 无损按图层导出 PDF 弹窗 -->
+  <div id="rdExportModal" class="rd-modal-backdrop" role="dialog" aria-modal="true" aria-label="按图层无损导出 PDF" hidden>
+    <div class="rd-modal-card">
+      <div class="rd-modal-head">
+        <h3>无损导出带批注 PDF</h3>
+        <button id="rdExportCancelTop" type="button" class="rd-icon-btn is-sm" aria-label="关闭">×</button>
+      </div>
+      <div class="rd-modal-body">
+        <div class="rd-field">
+          <span>导出页面范围</span>
+          <div id="rdExportScopeSeg" class="rd-seg" role="group" aria-label="导出页面范围">
+            <button type="button" data-export-scope="all" class="is-active">全部页面</button>
+            <button type="button" data-export-scope="annotated">仅批注页</button>
+            <button type="button" data-export-scope="current">仅当前页</button>
+          </div>
+        </div>
+        <div class="rd-field">
+          <span>勾选要叠加的独立图层</span>
+          <div id="rdExportLayerList" class="rd-export-layers"></div>
+        </div>
+        <label class="rd-check-line">
+          <input id="rdExportMasksChk" type="checkbox" checked>
+          <span>保留「答案遮罩」（导出时盖住原书印刷答案，适合印成空白练习卷）</span>
+        </label>
+        <div class="rd-modal-note">原资料 PDF 与图片保持绝对只读，导出结果是全新的矢量批注 PDF 副本。</div>
+      </div>
+      <div class="rd-modal-foot">
+        <button id="rdExportCancelBtn" type="button" class="rd-btn">取消</button>
+        <button id="rdExportConfirmBtn" type="button" class="rd-btn is-primary">生成并下载 PDF</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- 轻提示 Toast -->
+  <div id="rdToast" class="rd-toast" role="status" aria-live="polite" hidden></div>
+</body>
+</html>

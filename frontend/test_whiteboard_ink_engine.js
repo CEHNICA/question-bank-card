@@ -666,4 +666,246 @@ describe("题有据白板智能几何与 OneNote 手势引擎单测", () => {
       assert.ok(html.includes(`id="${id}"`), `白板画笔浮卡应包含 #${id}`);
     }
   });
+
+  it("13. 纸笔级书写墨水引擎：One-Euro 滤波、折角保真、收笔出锋、小数点与 js-draw 原生集成", () => {
+    const vm = require("node:vm");
+    const { functionSource } = require("./test_eagle_source");
+    const html = fs.readFileSync(path.join(__dirname, "whiteboard", "index.html"), "utf8");
+    const wbJs = fs.readFileSync(path.join(__dirname, "whiteboard", "whiteboard.js"), "utf8");
+    const jsdrawSrc = fs.readFileSync(path.join(__dirname, "vendor", "js-draw", "js-draw.bundle.js"), "utf8");
+
+    // 1. One-Euro 滤波：慢速手抖明显收敛、快速划动零拖尾紧跟、同时间戳 dt===0 绝不 NaN 或丢点
+    const slowFilter = engine.createOneEuroFilter2D(engine.WRITING_NIB_PRESETS.ballpoint);
+    let rawJitterSum = 0;
+    let filteredJitterSum = 0;
+    for (let i = 0; i < 24; i += 1) {
+      const jitter = (i % 2 === 0 ? 1 : -1) * 1.4;
+      const rawX = 100 + i * 0.6;
+      const rawY = 200 + jitter;
+      const out = slowFilter.filter(rawX, rawY, 1000 + i * 12, { scale: 1 });
+      if (i >= 4) {
+        rawJitterSum += Math.abs(rawY - 200);
+        filteredJitterSum += Math.abs(out.y - 200);
+      }
+    }
+    assert.ok(filteredJitterSum < rawJitterSum * 0.65, "慢写微抖应被 One-Euro 显著平滑");
+
+    const fastFilter = engine.createOneEuroFilter2D(engine.WRITING_NIB_PRESETS.fountain);
+    let lastFastOut = null;
+    for (let i = 0; i <= 15; i += 1) {
+      const x = 100 + i * 24;
+      // 模拟 Chromium coalesced 同时间戳（每两帧时间戳相同）
+      const ts = 2000 + Math.floor(i / 2) * 8;
+      lastFastOut = fastFilter.filter(x, 120, ts, { scale: 1 });
+      assert.ok(Number.isFinite(lastFastOut.x) && Number.isFinite(lastFastOut.y), "同时间戳 coalesced 不应产生 NaN");
+    }
+    assert.ok(Math.abs(lastFastOut.x - (100 + 15 * 24)) < 5, "快写时应保持极低滞后紧跟笔尖");
+
+    // 2. 折角检测：锐角数字 7 / 横折精准检出，平滑半圆不误检
+    const digitSeven = [
+      ...makeLinePoints(100, 100, 170, 100, 14, 0.15),
+      ...makeLinePoints(170, 100, 130, 185, 16, 0.15).slice(1),
+    ];
+    const sevenCorners = engine.detectStrokeCorners(digitSeven, { scale: 1 });
+    assert.ok(sevenCorners.size >= 1, "数字 7 的右上折角应被精准检出");
+    const cornerIdx = Array.from(sevenCorners)[0];
+    assert.ok(engine.dist(digitSeven[cornerIdx], { x: 170, y: 100 }) < 8, "折角锚点应钉在拐角顶点附近");
+
+    const smoothArc = [];
+    for (let i = 0; i <= 36; i += 1) {
+      const a = (i / 36) * Math.PI;
+      smoothArc.push({ x: 200 + Math.cos(a) * 65, y: 200 + Math.sin(a) * 65 });
+    }
+    assert.equal(engine.detectStrokeCorners(smoothArc, { scale: 1 }).size, 0, "平滑大圆弧不应误判为折角");
+
+    // 3. 小数点 / 轻点顿笔：单点与极短笔生成清晰饱满圆点轮廓
+    const tapOutline = engine.computeWritingStrokeOutline([{ x: 150, y: 180, width: 3.5, time: 100 }], {
+      nib: "fountain",
+      scale: 1,
+      isFinal: true,
+    });
+    assert.ok(tapOutline && tapOutline.isDot && tapOutline.contour.length >= 10, "单点轻触应生成饱满圆点轮廓");
+    const tapBox = engine.bboxOfPoints(tapOutline.contour);
+    assert.ok(tapBox.width >= 3.0 && tapBox.height >= 3.0, `小数点直径不应被缩成微尘，实际=${tapBox.width.toFixed(2)}`);
+
+    // 4. 同时间戳 coalesced 高频点保留 + 折角轮廓无失真甩尾
+    const sevenSamples = digitSeven.map((p, idx) => ({
+      x: p.x,
+      y: p.y,
+      width: 3.4,
+      time: 3000 + Math.floor(idx / 3) * 4, // 大量 dt===0 点
+    }));
+    const sevenOutline = engine.computeWritingStrokeOutline(sevenSamples, {
+      nib: "fountain",
+      scale: 1,
+      isFinal: true,
+    });
+    assert.ok(sevenOutline && !sevenOutline.isDot && sevenOutline.cornerCount >= 1);
+    const sevenBox = engine.bboxOfPoints(sevenOutline.contour);
+    assert.ok(sevenBox.maxX <= 176 && sevenBox.minY >= 94, "折角处绝不应出现 js-draw 切线过冲鼓包");
+
+    // 5. 速度感应收笔出锋：快扫一撇末尾明显收尖，慢速顿笔停住末尾保持饱满
+    const fastFlick = [];
+    const slowStop = [];
+    for (let i = 0; i <= 20; i += 1) {
+      const t = i / 20;
+      fastFlick.push({ x: 100 + t * 140, y: 120 + t * 40, width: 4.0, time: 1000 + i * 4 }); // ~1.8 px/ms 快扫
+      slowStop.push({ x: 100 + t * 140, y: 220 + t * 40, width: 4.0, time: 1000 + i * 90 }); // ~0.08 px/ms 慢停顿笔
+    }
+    const flickOut = engine.computeWritingStrokeOutline(fastFlick, { nib: "fountain", scale: 1, isFinal: true });
+    const stopOut = engine.computeWritingStrokeOutline(slowStop, { nib: "fountain", scale: 1, isFinal: true });
+    const flickEndR = flickOut.centerline[flickOut.centerline.length - 1].radius;
+    const stopEndR = stopOut.centerline[stopOut.centerline.length - 1].radius;
+    assert.ok(flickEndR < stopEndR * 0.55, `快扫出锋末端(${flickEndR.toFixed(2)})应明显尖于慢停顿笔(${stopEndR.toFixed(2)})`);
+
+    // 钢笔出锋应比板书笔更锐利
+    const markerOut = engine.computeWritingStrokeOutline(fastFlick, { nib: "marker", scale: 1, isFinal: true });
+    const markerEndR = markerOut.centerline[markerOut.centerline.length - 1].radius;
+    assert.ok(flickEndR < markerEndR * 0.6, "钢笔出锋应明显锋利于板书笔");
+
+    // 6. 真实 js-draw 集成：Stroke 构建、改色、局部擦除、荧光笔居中无重影、直拉直线右键识别
+    const mkEl = () => ({
+      style: {},
+      hidden: false,
+      getContext: () => ({}),
+      setAttribute: () => {},
+      addEventListener: () => {},
+      classList: { add() {}, remove() {}, toggle() {}, contains() { return false; } },
+      appendChild() {},
+      replaceChildren() {},
+      querySelector() { return null; },
+      querySelectorAll() { return []; },
+    });
+    const jdSandbox = {
+      addEventListener: () => {},
+      removeEventListener: () => {},
+      document: {
+        createElement: mkEl,
+        createElementNS: mkEl,
+        head: { appendChild: () => {} },
+        body: mkEl(),
+        addEventListener: () => {},
+        querySelector: () => null,
+        querySelectorAll: () => [],
+        readyState: "complete",
+      },
+      navigator: { userAgent: "node", languages: ["zh-CN"] },
+      performance: { now: () => Date.now() },
+      NodeList: Array,
+      HTMLElement() {},
+      console,
+      Math, Number, Array, Object, String, Boolean, Set, Map, WeakMap, RegExp, Error, Promise, Date, JSON,
+      Float32Array, Uint8Array, Int32Array,
+      isFinite, isNaN, parseFloat, parseInt,
+      setTimeout, clearTimeout,
+      requestAnimationFrame: (fn) => setTimeout(fn, 16),
+      cancelAnimationFrame: clearTimeout,
+    };
+    jdSandbox.globalThis = jdSandbox;
+    jdSandbox.window = jdSandbox;
+    jdSandbox.self = jdSandbox;
+    vm.runInNewContext(jsdrawSrc, jdSandbox);
+    const jd = jdSandbox.jsdraw;
+    const vp = new jd.Viewport(() => {});
+    vp.updateScreenSize(jd.Vec2.of(1200, 800));
+
+    // (a) 钢笔自由书写 -> 原生 filled Stroke（含 inkTrailStyle、精确包围盒、改色）
+    const fountainFactory = engine.createWritingStrokeFactory(jd, { nib: "fountain", pressureEnabled: true });
+    const fb = fountainFactory({ pos: jd.Vec2.of(100, 100), width: 3.5, color: jd.Color4.black, time: 0 }, vp);
+    assert.ok(typeof fb.inkTrailStyle === "function" && fb.inkTrailStyle().width > 0);
+    for (let i = 1; i <= 14; i += 1) {
+      fb.addPoint({ pos: jd.Vec2.of(100 + i * 14, 100 + Math.sin(i * 0.3) * 0.6), width: 3.5, color: jd.Color4.black, time: i * 8 });
+    }
+    const writingStroke = fb.build();
+    assert.ok(writingStroke instanceof jd.Stroke, "应返回原生 js-draw Stroke");
+    assert.equal(writingStroke.getParts().length, 1, "纸笔轮廓应为单一闭合 part，兼容局部擦除与直线识别");
+    assert.ok(writingStroke.getExactBBox().area > 200, "构建的 Stroke 应具备有效包围盒面积");
+    writingStroke.forceStyle({ color: jd.Color4.red });
+    assert.equal(writingStroke.getStyle().color.toHexString(), jd.Color4.red.toHexString(), "套索一键改色应生效");
+
+    // 验证局部橡皮擦（withRegionErased）与快画手绘直线右键识别不退化
+    const eraseRegion = jd.Path.fromRect(new jd.Rect2(160, 90, 22, 22));
+    const afterErase = writingStroke.withRegionErased(eraseRegion, vp);
+    assert.ok(Array.isArray(afterErase) && afterErase.length >= 1, "局部橡皮擦应能正常裁切纸笔轮廓笔迹");
+
+    const inferHelpers = [
+      functionSource(wbJs, "snapshotElementBBox"),
+      functionSource(wbJs, "pointToCanvasSegmentDist"),
+      functionSource(wbJs, "extractPartPointsCanvas"),
+      functionSource(wbJs, "inferStraightLineEntryFromElement"),
+    ].join("\n");
+    const inferCtx = {
+      state: { questionCardElement: null },
+      isQuestionCardComponent: () => false,
+      Math, Number, Array, Infinity, Boolean, Date,
+    };
+    vm.runInNewContext(inferHelpers, inferCtx);
+    const inferredLine = inferCtx.inferStraightLineEntryFromElement(writingStroke, { x: 200, y: 102 }, 1, engine);
+    assert.ok(inferredLine && inferredLine.entry && inferredLine.entry.shapeScreen.kind === "line", "新纸笔引擎手绘的快画直线应继续支持右键识别");
+
+    // (b) 荧光笔走无重叠居中描边路径（fill 透明 + stroke 有宽度）
+    const hiColor = jd.Color4.ofRGBA(0.92, 0.7, 0.03, 0.36);
+    const hiFactory = engine.createWritingStrokeFactory(jd, { isHighlighter: true });
+    const hb = hiFactory({ pos: jd.Vec2.of(100, 260), width: 24, color: hiColor, time: 0 }, vp);
+    for (let i = 1; i <= 8; i += 1) {
+      hb.addPoint({ pos: jd.Vec2.of(100 + i * 25, 260), width: 24, color: hiColor, time: i * 10 });
+    }
+    const hiStroke = hb.build();
+    const hiPart = hiStroke.getParts()[0];
+    assert.equal(hiPart.style.fill.a, 0, "半透明荧光笔不应走填充轮廓以免交叉暗缝");
+    assert.ok(hiPart.style.stroke && hiPart.style.stroke.width >= 20, "荧光笔应保持完整宽幅描边");
+
+    // 7. 266Hz 高刷折角微步采样率无关性、预测帧隔离、笔锋压感区分与 Canvas2D 直绘
+    const highHzCorner = [
+      ...makeLinePoints(100, 100, 166, 100, 22, 0.05),
+      { x: 168.2, y: 100.4 },
+      { x: 169.5, y: 101.6 },
+      { x: 169.8, y: 103.2 },
+      ...makeLinePoints(169.8, 103.2, 169.8, 170, 22, 0.05).slice(1),
+    ];
+    assert.ok(engine.detectStrokeCorners(highHzCorner, { scale: 1 }).size >= 1, "266Hz 高刷拐角微步也不应漏检折角");
+
+    const fountainHeavy = engine.computeStylusWidthFactor(0.95, { curve: "standard", nib: "fountain" });
+    const ballpointHeavy = engine.computeStylusWidthFactor(0.95, { curve: "standard", nib: "ballpoint" });
+    assert.ok(fountainHeavy > ballpointHeavy, "中性笔在重压下应比钢笔更克制稳定，避免写小字发粗");
+
+    // 预测帧仅影响实时预览，绝不污染最终落盘的 build() 笔迹
+    const predBuilder = fountainFactory({ pos: jd.Vec2.of(50, 50), width: 3.2, color: jd.Color4.black, time: 0 }, vp);
+    predBuilder.addPoint({ pos: jd.Vec2.of(90, 50), width: 3.2, color: jd.Color4.black, time: 16 });
+    predBuilder.setPredictedPoints([{ pos: jd.Vec2.of(108, 50), width: 3.2, color: jd.Color4.black, time: 24 }]);
+    let previewMaxX = 0;
+    predBuilder.preview({
+      startObject() {},
+      endObject() {},
+      drawPath(spec) {
+        const pts = [spec.startPoint, ...(spec.commands || []).map((c) => c.endPoint || c.point).filter(Boolean)];
+        previewMaxX = Math.max(...pts.map((p) => p.x));
+      },
+    });
+    assert.ok(previewMaxX > 100, `实时预览应渲染预测帧超前笔尖，实际 maxX=${previewMaxX}`);
+    const builtNoPred = predBuilder.build();
+    const pb = builtNoPred.getExactBBox();
+    assert.ok(pb.x + pb.w < 96, `预测帧绝不得写入最终 build() 笔迹几何，实际 right=${(pb.x + pb.w).toFixed(2)}`);
+
+    // SVG d 与 Canvas2D 直绘辅助（供资料阅读器复用）
+    const svgD = engine.outlineToSvgPathD(flickOut);
+    assert.match(svgD, /^M\s+[-\d.]+\s+[-\d.]+[\s\S]*Z$/, "outlineToSvgPathD 应输出有效闭合 SVG 路径");
+    let ctxCalls = 0;
+    const mockCtx = {
+      save() {}, restore() {}, beginPath() {}, moveTo() { ctxCalls += 1; },
+      lineTo() { ctxCalls += 1; }, quadraticCurveTo() { ctxCalls += 1; }, closePath() {}, fill() { ctxCalls += 1; }, stroke() { ctxCalls += 1; },
+    };
+    assert.equal(engine.renderWritingOutlineToCtx(mockCtx, flickOut, "#1c242b"), true);
+    assert.equal(engine.renderHighlighterStrokeToCtx(mockCtx, fastFlick, "#eab308", 22), true);
+    assert.ok(ctxCalls > 10, "Canvas2D 渲染器应完整下发矢量绘图指令");
+
+    // 8. HTML 与 whiteboard.js 接线契约
+    assert.ok(html.includes('id="wbPopNibRow"') && html.includes('id="wbPopNib"'), "画笔浮卡应包含书写笔锋选择器");
+    for (const nib of ["fountain", "ballpoint", "marker"]) {
+      assert.ok(html.includes(`data-nib="${nib}"`), `笔锋选择器应包含 ${nib}`);
+    }
+    assert.ok(wbJs.includes("createWritingStrokeFactory"), "resolveStrokeFactory 应接入纸笔书写引擎");
+    assert.ok(wbJs.includes("getPredictedEvents"), "白板高频管线应支持浏览器原生预测帧低延迟预览");
+    assert.ok(wbJs.includes("engine.dist(prev, pt) < 0.45"), "高频合并管线应放开至 0.45px 亚像素精度");
+  });
 });

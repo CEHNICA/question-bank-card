@@ -1649,6 +1649,7 @@ if (typeof window !== 'undefined' && !window.WhiteboardInkEngine) {
       useVelocity = false,
       velocityPxPerMs = 0,
       pressureEnabled = true,
+      nib = 'fountain',
     } = opts;
     if (!pressureEnabled) return 0.5;
     const preset = STYLUS_PRESSURE_PRESETS[curve] || STYLUS_PRESSURE_PRESETS.standard;
@@ -1660,7 +1661,16 @@ if (typeof window !== 'undefined' && !window.WhiteboardInkEngine) {
       const num = Number(rawPressure);
       effectivePressure = Number.isFinite(num) ? Math.max(0, Math.min(1, num)) : 0.5;
     }
-    return preset.minScale + Math.pow(effectivePressure, preset.gamma) * (preset.maxScale - preset.minScale);
+    const rawFactor = preset.minScale + Math.pow(effectivePressure, preset.gamma) * (preset.maxScale - preset.minScale);
+    if (nib === 'ballpoint') {
+      // 中性笔克制压感：保留轻重层次但不因用力过猛突然粗成毛笔
+      return 0.54 * 0.6 + rawFactor * 0.4;
+    }
+    if (nib === 'marker') {
+      // 板书笔：饱满核心 + 柔和压感起伏
+      return 0.72 * 0.42 + rawFactor * 0.58;
+    }
+    return rawFactor;
   }
 
   /**
@@ -1775,6 +1785,1025 @@ if (typeof window !== 'undefined' && !window.WhiteboardInkEngine) {
     return { record, getState, reset };
   }
 
+  // =========================== 纸笔级手写墨水引擎（One-Euro + 折角保真 + 笔锋轮廓） ===========================
+
+  const WRITING_NIB_PRESETS = Object.freeze({
+    fountain: Object.freeze({
+      label: '钢笔',
+      minCutoff: 1.9,
+      beta: 0.11,
+      dCutoff: 5.0,
+      cornerCos: 0.42,
+      cornerMiterMax: 1.16,
+      smoothPasses: 1,
+      startTaperRatio: 0.80,
+      startTaperLenFactor: 1.15,
+      endFlickMinRatio: 0.20,
+      endStopMinRatio: 0.88,
+      endTaperLenFactor: 3.6,
+      implicitVelocityGain: 0.16,
+      minRadiusFactor: 0.22,
+      capSegments: 4,
+    }),
+    ballpoint: Object.freeze({
+      label: '中性笔',
+      minCutoff: 1.7,
+      beta: 0.095,
+      dCutoff: 5.0,
+      cornerCos: 0.44,
+      cornerMiterMax: 1.12,
+      smoothPasses: 1,
+      startTaperRatio: 0.92,
+      startTaperLenFactor: 0.85,
+      endFlickMinRatio: 0.54,
+      endStopMinRatio: 0.94,
+      endTaperLenFactor: 2.1,
+      implicitVelocityGain: 0.06,
+      minRadiusFactor: 0.45,
+      capSegments: 4,
+    }),
+    marker: Object.freeze({
+      label: '板书笔',
+      minCutoff: 1.5,
+      beta: 0.085,
+      dCutoff: 4.5,
+      cornerCos: 0.36,
+      cornerMiterMax: 1.08,
+      smoothPasses: 2,
+      startTaperRatio: 0.96,
+      startTaperLenFactor: 0.6,
+      endFlickMinRatio: 0.84,
+      endStopMinRatio: 0.97,
+      endTaperLenFactor: 1.2,
+      implicitVelocityGain: 0.04,
+      minRadiusFactor: 0.65,
+      capSegments: 5,
+    }),
+    highlighter: Object.freeze({
+      label: '荧光笔',
+      minCutoff: 1.5,
+      beta: 0.08,
+      dCutoff: 4.5,
+      cornerCos: 0.35,
+      cornerMiterMax: 1.0,
+      smoothPasses: 2,
+      startTaperRatio: 1.0,
+      startTaperLenFactor: 0,
+      endFlickMinRatio: 1.0,
+      endStopMinRatio: 1.0,
+      endTaperLenFactor: 0,
+      implicitVelocityGain: 0,
+      minRadiusFactor: 1.0,
+      capSegments: 3,
+    }),
+  });
+
+  function clamp(v, lo, hi) {
+    return v < lo ? lo : (v > hi ? hi : v);
+  }
+
+  function roundInkCoord(v) {
+    return Math.round(v * 100) / 100;
+  }
+
+  /**
+   * 速度自适应低通滤波（One-Euro Filter，针对屏幕像素与高刷数位板校准）：
+   *  - 慢写小字、偏旁与下标时自动降低截止频率，消除微手抖锯齿；
+   *  - 快写长笔画、连笔与出锋时截止频率拉升，零橡皮筋拖尾滞后；
+   *  - 检测到急折角（7/2/z/横折）时主动瞬时放松滤波，确保折角锐利不画圆。
+   */
+  function createOneEuroFilter2D(opts = {}) {
+    const minCutoff = Math.max(0.2, Number(opts.minCutoff) || 1.9);
+    const beta = Math.max(0, Number(opts.beta) || 0.11);
+    const dCutoff = Math.max(0.2, Number(opts.dCutoff) || 5.0);
+    const cornerBoostCos = Number.isFinite(Number(opts.cornerBoostCos)) ? Number(opts.cornerBoostCos) : 0.25;
+
+    let hasInit = false;
+    let lastTime = 0;
+    let xHat = 0;
+    let yHat = 0;
+    let dxHat = 0;
+    let dyHat = 0;
+    let prevRawX = 0;
+    let prevRawY = 0;
+    let prevDirX = 0;
+    let prevDirY = 0;
+    let hasPrevDir = false;
+
+    const alphaFor = (cutoff, dtSec) => {
+      const tau = 1 / (TAU * Math.max(0.01, cutoff));
+      return 1 / (1 + tau / Math.max(1e-4, dtSec));
+    };
+
+    function filter(x, y, timeMs, { scale = 1 } = {}) {
+      const nx = Number(x);
+      const ny = Number(y);
+      const ts = Number.isFinite(Number(timeMs)) ? Number(timeMs) : 0;
+      if (!Number.isFinite(nx) || !Number.isFinite(ny)) {
+        return { x: xHat, y: yHat, time: lastTime };
+      }
+      if (!hasInit) {
+        hasInit = true;
+        xHat = nx;
+        yHat = ny;
+        prevRawX = nx;
+        prevRawY = ny;
+        dxHat = 0;
+        dyHat = 0;
+        lastTime = ts;
+        return { x: nx, y: ny, time: ts };
+      }
+
+      // 兼容 Chromium/WebView2 高频 coalesced 事件时间量化相同（dt === 0）的情况，绝不丢点
+      let dtMs = ts - lastTime;
+      if (!Number.isFinite(dtMs) || dtMs <= 0.2) dtMs = 4;
+      if (dtMs > 120) dtMs = 120;
+      const dtSec = dtMs / 1000;
+      const effScale = Math.max(0.05, Number(scale) || 1);
+
+      // 急折角探测：仅当从上一个方向锚点持续推进 >= 4.8px 后方向骤变时才判定为真实折角
+      // 避免把 1-2px 的微手抖锯齿误判成折角而关闭 One-Euro 滤波
+      let cornerSnap = false;
+      const rdx = nx - prevRawX;
+      const rdy = ny - prevRawY;
+      const rLen = Math.hypot(rdx, rdy);
+      if (rLen * effScale >= 4.8) {
+        const ux = rdx / rLen;
+        const uy = rdy / rLen;
+        if (hasPrevDir && (ux * prevDirX + uy * prevDirY) < cornerBoostCos) {
+          cornerSnap = true;
+        }
+        prevDirX = ux;
+        prevDirY = uy;
+        hasPrevDir = true;
+        prevRawX = nx;
+        prevRawY = ny;
+      }
+
+      const rawDx = (nx - xHat) / dtSec;
+      const rawDy = (ny - yHat) / dtSec;
+      const aD = alphaFor(dCutoff, dtSec);
+      dxHat = aD * rawDx + (1 - aD) * dxHat;
+      dyHat = aD * rawDy + (1 - aD) * dyHat;
+
+      const speedScreenPxPerSec = Math.hypot(dxHat, dyHat) * effScale;
+      const cutoff = cornerSnap
+        ? Math.max(24, minCutoff * 10 + beta * speedScreenPxPerSec * 2)
+        : (minCutoff + beta * speedScreenPxPerSec);
+      const a = cornerSnap ? Math.max(0.88, alphaFor(cutoff, dtSec)) : alphaFor(cutoff, dtSec);
+
+      xHat = a * nx + (1 - a) * xHat;
+      yHat = a * ny + (1 - a) * yHat;
+      lastTime = ts > lastTime ? ts : (lastTime + dtMs);
+      return { x: xHat, y: yHat, time: lastTime };
+    }
+
+    function reset() {
+      hasInit = false;
+      lastTime = 0;
+      xHat = 0;
+      yHat = 0;
+      dxHat = 0;
+      dyHat = 0;
+      prevRawX = 0;
+      prevRawY = 0;
+      prevDirX = 0;
+      prevDirY = 0;
+      hasPrevDir = false;
+    }
+
+    return { filter, reset };
+  }
+
+  /**
+   * 基于多尺度弦向夹角探测真实书写折角（如 7、2、z、横折、竖钩、√、∠），
+   * 仅保留局部最尖顶点，既能滤除单点传感抖动，又保证锐角不被光滑曲线扯圆。
+   */
+  function detectStrokeCorners(points, { scale = 1, cornerCos = 0.42, windowPx = 4.8 } = {}) {
+    const corners = new Set();
+    const n = Array.isArray(points) ? points.length : 0;
+    if (n < 3) return corners;
+    const effScale = Math.max(0.05, Number(scale) || 1);
+    const winCanvas = Math.max(1.2, windowPx) / effScale;
+
+    const cum = new Array(n);
+    cum[0] = 0;
+    for (let i = 1; i < n; i += 1) {
+      cum[i] = cum[i - 1] + dist(points[i - 1], points[i]);
+    }
+    if (cum[n - 1] * effScale < 6) return corners;
+
+    const scores = new Array(n).fill(1);
+    const innerWinCanvas = Math.max(0.8, windowPx * 0.45) / effScale;
+    for (let i = 1; i < n - 1; i += 1) {
+      let back = i - 1;
+      while (back > 0 && (cum[i] - cum[back]) < winCanvas) back -= 1;
+      let fwd = i + 1;
+      while (fwd < n - 1 && (cum[fwd] - cum[i]) < winCanvas) fwd += 1;
+
+      const v1x = points[i].x - points[back].x;
+      const v1y = points[i].y - points[back].y;
+      const v2x = points[fwd].x - points[i].x;
+      const v2y = points[fwd].y - points[i].y;
+      const m1 = Math.hypot(v1x, v1y);
+      const m2 = Math.hypot(v2x, v2y);
+      if (m1 * effScale < 1.8 || m2 * effScale < 1.8) continue;
+
+      const cosA = clamp((v1x * v2x + v1y * v2y) / (m1 * m2), -1, 1);
+      // 采样率无关内窗核验（约 2.1px）：266Hz 高刷笔拐角处的微步不会漏检，平滑圆弧也不误判
+      let inBack = i - 1;
+      while (inBack > 0 && (cum[i] - cum[inBack]) < innerWinCanvas) inBack -= 1;
+      let inFwd = i + 1;
+      while (inFwd < n - 1 && (cum[inFwd] - cum[i]) < innerWinCanvas) inFwd += 1;
+      const s1x = points[i].x - points[inBack].x;
+      const s1y = points[i].y - points[inBack].y;
+      const s2x = points[inFwd].x - points[i].x;
+      const s2y = points[inFwd].y - points[i].y;
+      const sm1 = Math.hypot(s1x, s1y);
+      const sm2 = Math.hypot(s2x, s2y);
+      const localCos = (sm1 > 1e-6 && sm2 > 1e-6)
+        ? clamp((s1x * s2x + s1y * s2y) / (sm1 * sm2), -1, 1)
+        : cosA;
+
+      if (cosA < cornerCos && localCos < Math.min(0.86, cornerCos + 0.38)) {
+        scores[i] = Math.min(cosA, localCos * 0.65 + cosA * 0.35);
+      }
+    }
+
+    // 非极大值抑制：在约 5px 弧长邻域内只钉住最锐利的单个角点
+    const suppressCanvas = Math.max(3.5, windowPx * 1.1) / effScale;
+    for (let i = 1; i < n - 1; i += 1) {
+      if (scores[i] >= cornerCos) continue;
+      let isBest = true;
+      for (let j = i - 1; j >= 1 && (cum[i] - cum[j]) <= suppressCanvas; j -= 1) {
+        if (scores[j] < scores[i]) {
+          isBest = false;
+          break;
+        }
+      }
+      if (!isBest) continue;
+      for (let j = i + 1; j < n - 1 && (cum[j] - cum[i]) <= suppressCanvas; j += 1) {
+        if (scores[j] <= scores[i]) {
+          isBest = false;
+          break;
+        }
+      }
+      if (isBest) corners.add(i);
+    }
+    return corners;
+  }
+
+  /**
+   * 将输入笔迹点列（画布坐标）生成“纸笔级”闭合矢量轮廓：
+   *  - 永不丢弃 dt === 0 的高频采样点；
+   *  - 点/小数点/顿点生成圆润饱满的圆点轮廓；
+   *  - 折角处锁定顶点并做限幅外接与防内折处理，彻底告别 js-draw 强制切线圆弧与缺口；
+   *  - 根据收笔速度动态生成自然出锋（撇/捺/提/钩）或稳重顿笔（停笔不削尖）；
+   *  - 起止端采用平滑半圆帽，不再出现平头矩形截断。
+   */
+  function computeWritingStrokeOutline(rawSamples, opts = {}) {
+    if (!Array.isArray(rawSamples) || rawSamples.length === 0) return null;
+
+    const nibKey = WRITING_NIB_PRESETS[opts.nib] ? opts.nib : 'fountain';
+    const preset = WRITING_NIB_PRESETS[nibKey];
+    const effScale = Math.max(0.05, Number(opts.scale) || 1);
+    const isFinal = Boolean(opts.isFinal);
+    const stabilization = Boolean(opts.stabilization);
+    const pressureEnabled = opts.pressureEnabled !== false;
+    const minDistCanvas = Math.max(0.28, Number(opts.minStepPx) || 0.45) / effScale;
+
+    // 1. 清洗、时间单调化（防 Chromium coalesced 同时间戳被吞）与亚像素去噪
+    const clean = [];
+    let lastTime = 0;
+    let widthSum = 0;
+    let minRawW = Infinity;
+    let maxRawW = -Infinity;
+    for (let i = 0; i < rawSamples.length; i += 1) {
+      const s = rawSamples[i];
+      if (!s || !Number.isFinite(s.x) || !Number.isFinite(s.y)) continue;
+      const w = Math.max(0.25 / effScale, Number.isFinite(Number(s.width)) ? Number(s.width) : (2.5 / effScale));
+      let t = Number.isFinite(Number(s.time)) ? Number(s.time) : lastTime;
+      if (clean.length > 0 && t <= lastTime) t = lastTime + 1;
+
+      if (clean.length === 0) {
+        clean.push({ x: s.x, y: s.y, width: w, time: t });
+        lastTime = t;
+        widthSum += w;
+        if (w < minRawW) minRawW = w;
+        if (w > maxRawW) maxRawW = w;
+        continue;
+      }
+
+      const prev = clean[clean.length - 1];
+      const d = dist(prev, s);
+      const isVeryLast = i === rawSamples.length - 1;
+      if (d < minDistCanvas) {
+        // 忽略抬笔瞬间的原地重复点，不污染收笔速度；保留较大宽度以免压扁起笔顿点
+        if (!isVeryLast && w > prev.width) prev.width = w;
+        continue;
+      }
+      clean.push({ x: s.x, y: s.y, width: w, time: t });
+      lastTime = t;
+      widthSum += w;
+      if (w < minRawW) minRawW = w;
+      if (w > maxRawW) maxRawW = w;
+    }
+
+    if (clean.length === 0) return null;
+    const avgWidth = widthSum / clean.length;
+    const hasWidthVariation = (maxRawW - minRawW) > Math.max(0.08 / effScale, avgWidth * 0.08);
+
+    // 计算总弧长
+    let totalLen = 0;
+    for (let i = 1; i < clean.length; i += 1) {
+      totalLen += dist(clean[i - 1], clean[i]);
+    }
+
+    // 2. 轻点 / 小数点 / 点乘 / 顿点专属圆润墨点
+    const dotThreshold = Math.max(avgWidth * 0.42, 1.45 / effScale);
+    if (clean.length === 1 || totalLen < dotThreshold) {
+      const cx = clean.reduce((acc, p) => acc + p.x, 0) / clean.length;
+      const cy = clean.reduce((acc, p) => acc + p.y, 0) / clean.length;
+      const r = Math.max(avgWidth * 0.52, 0.9 / effScale);
+      const segs = 12;
+      const contour = [];
+      for (let i = 0; i < segs; i += 1) {
+        const a = (i / segs) * TAU;
+        contour.push({
+          x: roundInkCoord(cx + Math.cos(a) * r),
+          y: roundInkCoord(cy + Math.sin(a) * r),
+          corner: false,
+        });
+      }
+      return {
+        isDot: true,
+        contour,
+        centerline: [{ x: cx, y: cy, radius: r, corner: false }],
+        cornerCount: 0,
+        tailSpeedPxPerMs: 0,
+        totalLength: totalLen,
+      };
+    }
+
+    // 3. 2–4 点极快短笔（快撇、负号、分数线、短竖）：线性插值细化以支持自然起收笔锋
+    let work = clean;
+    if (work.length < 6) {
+      const subdiv = [];
+      const stepsPerSeg = Math.max(2, Math.ceil(6 / Math.max(1, work.length - 1)));
+      for (let i = 0; i < work.length - 1; i += 1) {
+        const a = work[i];
+        const b = work[i + 1];
+        for (let k = 0; k < stepsPerSeg; k += 1) {
+          const u = k / stepsPerSeg;
+          subdiv.push({
+            x: a.x + (b.x - a.x) * u,
+            y: a.y + (b.y - a.y) * u,
+            width: a.width + (b.width - a.width) * u,
+            time: a.time + (b.time - a.time) * u,
+          });
+        }
+      }
+      subdiv.push({ ...work[work.length - 1] });
+      work = subdiv;
+    }
+
+    // 超长连续笔迹轻量降采样（保持 0.35px 精度，避免千点 SVG 膨胀）
+    if (work.length > 900) {
+      const targetStep = 0.65 / effScale;
+      const decimated = [work[0]];
+      for (let i = 1; i < work.length - 1; i += 1) {
+        if (dist(decimated[decimated.length - 1], work[i]) >= targetStep) {
+          decimated.push(work[i]);
+        }
+      }
+      decimated.push(work[work.length - 1]);
+      work = decimated;
+    }
+
+    // 4. 探测真实折角，并仅对非折角段做保角轻平滑（绝不把 7/2/横折 磨成圆弧）
+    const corners = detectStrokeCorners(work, { scale: effScale, cornerCos: preset.cornerCos });
+    const smoothPasses = preset.smoothPasses + (stabilization ? 1 : 0);
+    for (let pass = 0; pass < smoothPasses; pass += 1) {
+      const next = new Array(work.length);
+      next[0] = work[0];
+      next[work.length - 1] = work[work.length - 1];
+      for (let i = 1; i < work.length - 1; i += 1) {
+        if (corners.has(i)) {
+          next[i] = work[i];
+        } else {
+          const p0 = work[i - 1];
+          const p1 = work[i];
+          const p2 = work[i + 1];
+          next[i] = {
+            x: p0.x * 0.22 + p1.x * 0.56 + p2.x * 0.22,
+            y: p0.y * 0.22 + p1.y * 0.56 + p2.y * 0.22,
+            width: p0.width * 0.25 + p1.width * 0.5 + p2.width * 0.25,
+            time: p1.time,
+          };
+        }
+      }
+      work = next;
+    }
+
+    // 5. 计算每点弧长与局部速度，用于自然速度微调与收笔出锋判定
+    const n = work.length;
+    const cumLen = new Array(n);
+    cumLen[0] = 0;
+    const speedsPxPerMs = new Array(n).fill(0);
+    for (let i = 1; i < n; i += 1) {
+      const segLen = dist(work[i - 1], work[i]);
+      cumLen[i] = cumLen[i - 1] + segLen;
+      const dt = Math.max(1, work[i].time - work[i - 1].time);
+      const instV = clamp((segLen * effScale) / dt, 0, 6);
+      speedsPxPerMs[i] = i === 1 ? instV : (speedsPxPerMs[i - 1] * 0.55 + instV * 0.45);
+    }
+    speedsPxPerMs[0] = speedsPxPerMs[1] || 0;
+    const arcTotal = cumLen[n - 1];
+
+    // 估算末尾有效移动窗口的离笔速度（px/ms）：快扫出锋 vs 顿笔停住
+    let tailIdx = n - 1;
+    const tailWindowCanvas = Math.min(arcTotal * 0.35, 22 / effScale);
+    while (tailIdx > 0 && (arcTotal - cumLen[tailIdx]) < tailWindowCanvas) {
+      tailIdx -= 1;
+    }
+    const tailDistPx = (arcTotal - cumLen[tailIdx]) * effScale;
+    const tailDtMs = Math.max(1, work[n - 1].time - work[tailIdx].time);
+    const tailSpeedPxPerMs = tailDistPx > 0.5 ? (tailDistPx / tailDtMs) : 0;
+
+    // 6. 逐点计算书写半径（压感 + 隐式纸笔轻速度韵律 + 起收笔锋）
+    const radii = new Array(n);
+    const startTaperLen = Math.min(arcTotal * 0.14, avgWidth * preset.startTaperLenFactor);
+    const flickIntensity = clamp((tailSpeedPxPerMs - 0.14) / 0.65, 0, 1);
+    const endTargetRatio = isFinal
+      ? (preset.endStopMinRatio + (preset.endFlickMinRatio - preset.endStopMinRatio) * flickIntensity)
+      : Math.min(0.92, preset.endStopMinRatio);
+    const endTaperLen = isFinal && arcTotal > avgWidth * 1.8
+      ? Math.min(arcTotal * 0.28, avgWidth * preset.endTaperLenFactor * (0.45 + 0.55 * flickIntensity))
+      : Math.min(arcTotal * 0.10, avgWidth * 0.9);
+
+    for (let i = 0; i < n; i += 1) {
+      let r = work[i].width * 0.5;
+
+      // 无硬件压感差异（如鼠标/触控/普通数位板）时，按笔尖预设注入克制的速度骨感
+      if (!hasWidthVariation && pressureEnabled && preset.implicitVelocityGain > 0) {
+        const vNorm = clamp(speedsPxPerMs[i] / 1.4, 0, 1);
+        const mod = 1 + preset.implicitVelocityGain * (0.45 - vNorm);
+        r *= mod;
+      }
+
+      // 折角停顿微蓄墨（让汉字折笔更有骨感）
+      if (corners.has(i) && nibKey === 'fountain') {
+        r *= 1.04;
+      }
+
+      // 起笔微收（若硬件压感本身已很轻则不再叠削）
+      if (startTaperLen > 1e-4 && cumLen[i] < startTaperLen) {
+        const u = clamp(cumLen[i] / startTaperLen, 0, 1);
+        const smoothU = u * u * (3 - 2 * u);
+        const factor = preset.startTaperRatio + (1 - preset.startTaperRatio) * smoothU;
+        if (work[i].width >= avgWidth * 0.65) {
+          r *= factor;
+        }
+      }
+
+      // 收笔自然出锋（快撇/提/钩尖锐利落，慢停顿笔饱满沉稳）
+      const distToEnd = arcTotal - cumLen[i];
+      if (endTaperLen > 1e-4 && distToEnd < endTaperLen) {
+        const u = clamp(distToEnd / endTaperLen, 0, 1);
+        const ease = Math.pow(u, 0.72);
+        const factor = endTargetRatio + (1 - endTargetRatio) * ease;
+        r *= factor;
+      }
+
+      const minR = Math.max(0.22 / effScale, avgWidth * 0.5 * preset.minRadiusFactor * (isFinal ? 0.55 : 0.8));
+      radii[i] = Math.max(minR, r);
+    }
+
+    // 7. 构造零自交、折角清晰、起止圆帽的闭合左右轮廓
+    const unitVec = (a, b) => {
+      const dx = b.x - a.x;
+      const dy = b.y - a.y;
+      const m = Math.hypot(dx, dy);
+      if (m <= 1e-8) return null;
+      return { x: dx / m, y: dy / m };
+    };
+
+    const leftPts = [];
+    const rightPts = [];
+    const pushSide = (arr, x, y, corner) => {
+      const rx = roundInkCoord(x);
+      const ry = roundInkCoord(y);
+      const last = arr[arr.length - 1];
+      if (last && Math.hypot(rx - last.x, ry - last.y) < 0.04 / effScale) return;
+      arr.push({ x: rx, y: ry, corner: Boolean(corner) });
+    };
+
+    let firstTangent = null;
+    let lastTangent = null;
+
+    for (let i = 0; i < n; i += 1) {
+      const p = work[i];
+      const r = radii[i];
+      const tIn = i > 0 ? unitVec(work[i - 1], p) : null;
+      const tOut = i < n - 1 ? unitVec(p, work[i + 1]) : null;
+      if (!tIn && !tOut) continue;
+
+      if (i === 0) {
+        firstTangent = tOut;
+        const nx = -tOut.y;
+        const ny = tOut.x;
+        pushSide(leftPts, p.x + nx * r, p.y + ny * r, false);
+        pushSide(rightPts, p.x - nx * r, p.y - ny * r, false);
+        continue;
+      }
+      if (i === n - 1) {
+        lastTangent = tIn;
+        const nx = -tIn.y;
+        const ny = tIn.x;
+        pushSide(leftPts, p.x + nx * r, p.y + ny * r, false);
+        pushSide(rightPts, p.x - nx * r, p.y - ny * r, false);
+        continue;
+      }
+
+      const inVec = tIn || tOut;
+      const outVec = tOut || tIn;
+      const nIn = { x: -inVec.y, y: inVec.x };
+      const nOut = { x: -outVec.y, y: outVec.x };
+      const dotIO = clamp(inVec.x * outVec.x + inVec.y * outVec.y, -1, 1);
+
+      // 真实折角或大转弯：外侧限幅棱角/顺弧转折 + 内侧收缩防打结
+      if (corners.has(i) || dotIO < 0.5) {
+        const cross = inVec.x * outVec.y - inVec.y * outVec.x;
+        const bisX = nIn.x + nOut.x;
+        const bisY = nIn.y + nOut.y;
+        const bisLen = Math.hypot(bisX, bisY);
+        const halfCos = Math.sqrt(Math.max(0, (1 + dotIO) * 0.5));
+
+        if (bisLen < 1e-3) {
+          // 接近 180° 急折返（如竖钩/尖角折返）：绕笔尖方向圆弧掉头
+          pushSide(leftPts, p.x + nIn.x * r, p.y + nIn.y * r, true);
+          pushSide(leftPts, p.x + inVec.x * r, p.y + inVec.y * r, true);
+          pushSide(leftPts, p.x + nOut.x * r, p.y + nOut.y * r, true);
+          pushSide(rightPts, p.x, p.y, true);
+        } else {
+          const bux = bisX / bisLen;
+          const buy = bisY / bisLen;
+          const miterScale = Math.min(preset.cornerMiterMax, 1 / Math.max(0.45, halfCos));
+          const innerScale = clamp(halfCos, 0.22, 0.92);
+
+          if (cross < 0) {
+            // 右转：左侧为外角，右侧为内角
+            pushSide(leftPts, p.x + nIn.x * r, p.y + nIn.y * r, false);
+            pushSide(leftPts, p.x + bux * r * miterScale, p.y + buy * r * miterScale, true);
+            pushSide(leftPts, p.x + nOut.x * r, p.y + nOut.y * r, false);
+            pushSide(rightPts, p.x - bux * r * innerScale, p.y - buy * r * innerScale, true);
+          } else {
+            // 左转：右侧为外角，左侧为内角
+            pushSide(leftPts, p.x + bux * r * innerScale, p.y + buy * r * innerScale, true);
+            pushSide(rightPts, p.x - nIn.x * r, p.y - nIn.y * r, false);
+            pushSide(rightPts, p.x - bux * r * miterScale, p.y - buy * r * miterScale, true);
+            pushSide(rightPts, p.x - nOut.x * r, p.y - nOut.y * r, false);
+          }
+        }
+      } else {
+        const tx = inVec.x + outVec.x;
+        const ty = inVec.y + outVec.y;
+        const tm = Math.hypot(tx, ty);
+        const ux = tm > 1e-6 ? tx / tm : outVec.x;
+        const uy = tm > 1e-6 ? ty / tm : outVec.y;
+        const nx = -uy;
+        const ny = ux;
+        pushSide(leftPts, p.x + nx * r, p.y + ny * r, false);
+        pushSide(rightPts, p.x - nx * r, p.y - ny * r, false);
+      }
+    }
+
+    if (!firstTangent || !lastTangent || leftPts.length < 2 || rightPts.length < 2) {
+      return null;
+    }
+
+    // 8. 生成圆润半圆起笔帽 & 收笔帽（无缝衔接左右边界）
+    const capSteps = preset.capSegments || 4;
+    const endCapPts = [];
+    const endCenter = work[n - 1];
+    const endR = radii[n - 1];
+    const endLeftAng = Math.atan2(lastTangent.x, -lastTangent.y);
+    const endDirAng = Math.atan2(lastTangent.y, lastTangent.x);
+    let endSweep = endDirAng - endLeftAng;
+    while (endSweep > Math.PI) endSweep -= TAU;
+    while (endSweep < -Math.PI) endSweep += TAU;
+    const endArcTotal = endSweep * 2;
+    for (let k = 1; k < capSteps; k += 1) {
+      const a = endLeftAng + (endArcTotal * k) / capSteps;
+      endCapPts.push({
+        x: roundInkCoord(endCenter.x + Math.cos(a) * endR),
+        y: roundInkCoord(endCenter.y + Math.sin(a) * endR),
+        corner: false,
+      });
+    }
+
+    const startCapPts = [];
+    const startCenter = work[0];
+    const startR = radii[0];
+    const startRightAng = Math.atan2(-firstTangent.x, firstTangent.y);
+    const startBackAng = Math.atan2(-firstTangent.y, -firstTangent.x);
+    let startSweep = startBackAng - startRightAng;
+    while (startSweep > Math.PI) startSweep -= TAU;
+    while (startSweep < -Math.PI) startSweep += TAU;
+    const startArcTotal = startSweep * 2;
+    for (let k = 1; k < capSteps; k += 1) {
+      const a = startRightAng + (startArcTotal * k) / capSteps;
+      startCapPts.push({
+        x: roundInkCoord(startCenter.x + Math.cos(a) * startR),
+        y: roundInkCoord(startCenter.y + Math.sin(a) * startR),
+        corner: false,
+      });
+    }
+
+    const contour = [
+      ...leftPts,
+      ...endCapPts,
+      ...rightPts.slice().reverse(),
+      ...startCapPts,
+    ];
+
+    return {
+      isDot: false,
+      contour,
+      centerline: work.map((pt, idx) => ({
+        x: pt.x,
+        y: pt.y,
+        radius: radii[idx],
+        corner: corners.has(idx),
+      })),
+      cornerCount: corners.size,
+      tailSpeedPxPerMs,
+      totalLength: arcTotal,
+    };
+  }
+
+  /**
+   * 将闭合轮廓转换为原生 js-draw RenderablePathSpec（中点二次贝塞尔 + 折角直线保真）
+   */
+  function buildJsDrawWritingRenderable(jd, outline, color) {
+    if (!jd || !outline || !Array.isArray(outline.contour) || outline.contour.length < 3) return null;
+    const pts = outline.contour;
+    const m = pts.length;
+    const mid = (a, b) => jd.Vec2.of(roundInkCoord((a.x + b.x) * 0.5), roundInkCoord((a.y + b.y) * 0.5));
+    const startVec = pts[0].corner ? jd.Vec2.of(pts[0].x, pts[0].y) : mid(pts[m - 1], pts[0]);
+    const commands = [];
+
+    for (let i = 0; i < m; i += 1) {
+      const cur = pts[i];
+      const next = pts[(i + 1) % m];
+      if (cur.corner) {
+        commands.push({ kind: 0, point: jd.Vec2.of(cur.x, cur.y) });
+        if (!next.corner) {
+          commands.push({ kind: 0, point: mid(cur, next) });
+        }
+      } else {
+        const endPt = next.corner ? jd.Vec2.of(next.x, next.y) : mid(cur, next);
+        commands.push({
+          kind: 3,
+          controlPoint: jd.Vec2.of(cur.x, cur.y),
+          endPoint: endPt,
+        });
+      }
+    }
+    commands.push({ kind: 0, point: startVec });
+
+    const path = new jd.Path(startVec, commands);
+    return jd.pathToRenderable(path, { fill: color });
+  }
+
+  /**
+   * 为半透明荧光笔生成无重叠暗缝、折角利落且不丢 coalesced 点的居中路径
+   */
+  function buildJsDrawHighlighterRenderable(jd, rawSamples, color, avgWidth, scale) {
+    if (!jd || !Array.isArray(rawSamples) || rawSamples.length === 0) return null;
+    const effScale = Math.max(0.05, Number(scale) || 1);
+    const minStep = 0.8 / effScale;
+    const pts = [];
+    for (let i = 0; i < rawSamples.length; i += 1) {
+      const s = rawSamples[i];
+      if (!s || !Number.isFinite(s.x) || !Number.isFinite(s.y)) continue;
+      if (!pts.length || dist(pts[pts.length - 1], s) >= minStep) {
+        pts.push({ x: s.x, y: s.y });
+      }
+    }
+    if (!pts.length) return null;
+
+    const style = {
+      fill: jd.Color4.transparent,
+      stroke: { color, width: Math.max(1 / effScale, roundInkCoord(avgWidth)) },
+    };
+
+    if (pts.length === 1) {
+      const p = jd.Vec2.of(roundInkCoord(pts[0].x), roundInkCoord(pts[0].y));
+      const eps = Math.max(0.2 / effScale, 0.15);
+      const path = new jd.Path(p, [{ kind: 0, point: jd.Vec2.of(roundInkCoord(p.x + eps), p.y) }]);
+      return jd.pathToRenderable(path, style);
+    }
+
+    const corners = detectStrokeCorners(pts, { scale: effScale, cornerCos: 0.35 });
+    const startVec = jd.Vec2.of(roundInkCoord(pts[0].x), roundInkCoord(pts[0].y));
+    const commands = [];
+    if (pts.length === 2) {
+      commands.push({ kind: 0, point: jd.Vec2.of(roundInkCoord(pts[1].x), roundInkCoord(pts[1].y)) });
+    } else {
+      for (let i = 1; i < pts.length - 1; i += 1) {
+        const cur = pts[i];
+        const next = pts[i + 1];
+        if (corners.has(i)) {
+          commands.push({ kind: 0, point: jd.Vec2.of(roundInkCoord(cur.x), roundInkCoord(cur.y)) });
+        } else {
+          const endX = roundInkCoord((cur.x + next.x) * 0.5);
+          const endY = roundInkCoord((cur.y + next.y) * 0.5);
+          commands.push({
+            kind: 3,
+            controlPoint: jd.Vec2.of(roundInkCoord(cur.x), roundInkCoord(cur.y)),
+            endPoint: jd.Vec2.of(endX, endY),
+          });
+        }
+      }
+      const last = pts[pts.length - 1];
+      commands.push({ kind: 0, point: jd.Vec2.of(roundInkCoord(last.x), roundInkCoord(last.y)) });
+    }
+
+    const path = new jd.Path(startVec, commands);
+    return jd.pathToRenderable(path, style);
+  }
+
+  /**
+   * 将闭合轮廓转换为标准 SVG path `d` 字符串（用于画笔笔锋预览与轻量矢量导出）
+   */
+  function outlineToSvgPathD(outline) {
+    if (!outline || !Array.isArray(outline.contour) || outline.contour.length < 3) return '';
+    const pts = outline.contour;
+    const m = pts.length;
+    const midX = (a, b) => roundInkCoord((a.x + b.x) * 0.5);
+    const midY = (a, b) => roundInkCoord((a.y + b.y) * 0.5);
+    const sx = pts[0].corner ? pts[0].x : midX(pts[m - 1], pts[0]);
+    const sy = pts[0].corner ? pts[0].y : midY(pts[m - 1], pts[0]);
+    const chunks = [`M ${sx} ${sy}`];
+    for (let i = 0; i < m; i += 1) {
+      const cur = pts[i];
+      const next = pts[(i + 1) % m];
+      if (cur.corner) {
+        chunks.push(`L ${cur.x} ${cur.y}`);
+        if (!next.corner) {
+          chunks.push(`L ${midX(cur, next)} ${midY(cur, next)}`);
+        }
+      } else {
+        const ex = next.corner ? next.x : midX(cur, next);
+        const ey = next.corner ? next.y : midY(cur, next);
+        chunks.push(`Q ${cur.x} ${cur.y} ${ex} ${ey}`);
+      }
+    }
+    chunks.push('Z');
+    return chunks.join(' ');
+  }
+
+  /**
+   * 直接将纸笔轮廓绘制到任意 HTML5 Canvas2D 上下文（供资料阅读器等多图层画布零依赖复用）
+   */
+  function renderWritingOutlineToCtx(ctx, outline, color, { alpha = 1 } = {}) {
+    if (!ctx || !outline || !Array.isArray(outline.contour) || outline.contour.length < 3) return false;
+    const pts = outline.contour;
+    const m = pts.length;
+    const sx = pts[0].corner ? pts[0].x : (pts[m - 1].x + pts[0].x) * 0.5;
+    const sy = pts[0].corner ? pts[0].y : (pts[m - 1].y + pts[0].y) * 0.5;
+    ctx.save();
+    if (alpha < 0.999) ctx.globalAlpha *= clamp(alpha, 0, 1);
+    ctx.fillStyle = color || '#1c242b';
+    ctx.beginPath();
+    ctx.moveTo(sx, sy);
+    for (let i = 0; i < m; i += 1) {
+      const cur = pts[i];
+      const next = pts[(i + 1) % m];
+      if (cur.corner) {
+        ctx.lineTo(cur.x, cur.y);
+        if (!next.corner) {
+          ctx.lineTo((cur.x + next.x) * 0.5, (cur.y + next.y) * 0.5);
+        }
+      } else {
+        const ex = next.corner ? next.x : (cur.x + next.x) * 0.5;
+        const ey = next.corner ? next.y : (cur.y + next.y) * 0.5;
+        ctx.quadraticCurveTo(cur.x, cur.y, ex, ey);
+      }
+    }
+    ctx.closePath();
+    ctx.fill();
+    ctx.restore();
+    return true;
+  }
+
+  /**
+   * 直接将半透明荧光笔轨迹绘制到 Canvas2D（默认 multiply 混合，涂在印刷黑字上清晰透字不遮盖）
+   */
+  function renderHighlighterStrokeToCtx(ctx, rawSamples, color, width, { scale = 1, alpha = 0.36, multiply = true } = {}) {
+    if (!ctx || !Array.isArray(rawSamples) || rawSamples.length === 0) return false;
+    const effScale = Math.max(0.05, Number(scale) || 1);
+    const minStep = 0.8 / effScale;
+    const pts = [];
+    for (let i = 0; i < rawSamples.length; i += 1) {
+      const s = rawSamples[i];
+      if (!s || !Number.isFinite(s.x) || !Number.isFinite(s.y)) continue;
+      if (!pts.length || dist(pts[pts.length - 1], s) >= minStep) {
+        pts.push({ x: s.x, y: s.y });
+      }
+    }
+    if (!pts.length) return false;
+
+    ctx.save();
+    if (multiply) ctx.globalCompositeOperation = 'multiply';
+    ctx.globalAlpha *= clamp(alpha, 0.05, 1);
+    ctx.strokeStyle = color || '#eab308';
+    ctx.lineWidth = Math.max(1 / effScale, Number(width) || 18);
+    ctx.lineCap = 'round';
+    ctx.lineJoin = 'round';
+    ctx.beginPath();
+    ctx.moveTo(pts[0].x, pts[0].y);
+    if (pts.length === 1) {
+      ctx.lineTo(pts[0].x + 0.1, pts[0].y);
+    } else if (pts.length === 2) {
+      ctx.lineTo(pts[1].x, pts[1].y);
+    } else {
+      const corners = detectStrokeCorners(pts, { scale: effScale, cornerCos: 0.35 });
+      for (let i = 1; i < pts.length - 1; i += 1) {
+        const cur = pts[i];
+        const next = pts[i + 1];
+        if (corners.has(i)) {
+          ctx.lineTo(cur.x, cur.y);
+        } else {
+          ctx.quadraticCurveTo(cur.x, cur.y, (cur.x + next.x) * 0.5, (cur.y + next.y) * 0.5);
+        }
+      }
+      const last = pts[pts.length - 1];
+      ctx.lineTo(last.x, last.y);
+    }
+    ctx.stroke();
+    ctx.restore();
+    return true;
+  }
+
+  /**
+   * 构造原生 js-draw StrokeFactory，彻底取代 js-draw 内置的画板型曲线拟合器：
+   *  - 实时 One-Euro 自适应滤波（慢写稳、快写零拖尾）；
+   *  - 支持浏览器预测帧（getPredictedEvents）零污染实时超前预览，不写入最终笔迹；
+   *  - 折角锐利保真 + 圆润起收帽 + 速度感应收笔出锋；
+   *  - 兼容 Delegated Ink Trails（inkTrailStyle）、撤销栈、局部橡皮擦、套索与 SVG 持久化。
+   */
+  function createWritingStrokeFactory(jd, factoryOpts = {}) {
+    const nibKey = factoryOpts.isHighlighter
+      ? 'highlighter'
+      : (WRITING_NIB_PRESETS[factoryOpts.nib] ? factoryOpts.nib : 'fountain');
+    const preset = WRITING_NIB_PRESETS[nibKey];
+    const isHighlighter = Boolean(factoryOpts.isHighlighter || nibKey === 'highlighter');
+    const stabilization = Boolean(factoryOpts.stabilization);
+    const pressureEnabled = factoryOpts.pressureEnabled !== false;
+
+    return (startPoint, viewport) => {
+      const scale = Math.max(0.05, viewport && typeof viewport.getScaleFactor === 'function' ? viewport.getScaleFactor() : 1);
+      const color = startPoint.color;
+      const filter = createOneEuroFilter2D({
+        minCutoff: stabilization ? Math.max(1.1, preset.minCutoff * 0.62) : preset.minCutoff,
+        beta: stabilization ? preset.beta * 0.72 : preset.beta,
+        dCutoff: preset.dCutoff,
+      });
+
+      const initFiltered = filter.filter(startPoint.pos.x, startPoint.pos.y, startPoint.time, { scale });
+      const samples = [{
+        x: initFiltered.x,
+        y: initFiltered.y,
+        width: Math.max(0.35 / scale, Number(startPoint.width) || (2.5 / scale)),
+        time: initFiltered.time,
+      }];
+      let predictedSamples = [];
+      let widthSum = samples[0].width;
+      let widthCount = 1;
+      let maxRadius = samples[0].width * 0.6;
+      let bbox = new jd.Rect2(
+        samples[0].x - maxRadius,
+        samples[0].y - maxRadius,
+        maxRadius * 2,
+        maxRadius * 2,
+      );
+      let cachedRenderable = null;
+      let dirty = true;
+
+      const buildRenderable = (isFinal) => {
+        if (!isFinal && !dirty && cachedRenderable) return cachedRenderable;
+        const sourceSamples = (!isFinal && predictedSamples.length > 0)
+          ? samples.concat(predictedSamples)
+          : samples;
+        let renderable = null;
+        if (isHighlighter) {
+          renderable = buildJsDrawHighlighterRenderable(jd, sourceSamples, color, widthSum / Math.max(1, widthCount), scale);
+        } else {
+          const outline = computeWritingStrokeOutline(sourceSamples, {
+            nib: nibKey,
+            scale,
+            isFinal,
+            stabilization,
+            pressureEnabled,
+          });
+          renderable = buildJsDrawWritingRenderable(jd, outline, color);
+        }
+        if (!isFinal) {
+          cachedRenderable = renderable;
+          dirty = false;
+        }
+        return renderable;
+      };
+
+      return {
+        getBBox() {
+          return bbox;
+        },
+        inkTrailStyle() {
+          return {
+            color,
+            width: Math.max(0.5 / scale, widthSum / Math.max(1, widthCount)),
+          };
+        },
+        setPredictedPoints(pts) {
+          if (!Array.isArray(pts) || !pts.length) {
+            if (predictedSamples.length) {
+              predictedSamples = [];
+              dirty = true;
+            }
+            return;
+          }
+          const lastReal = samples[samples.length - 1];
+          const maxAheadCanvas = 26 / scale;
+          const nextPred = [];
+          const limit = Math.min(2, pts.length);
+          for (let i = 0; i < limit; i += 1) {
+            const p = pts[i];
+            if (!p || !p.pos) continue;
+            const px = Number(p.pos.x);
+            const py = Number(p.pos.y);
+            if (!Number.isFinite(px) || !Number.isFinite(py)) continue;
+            if (lastReal && Math.hypot(px - lastReal.x, py - lastReal.y) > maxAheadCanvas) break;
+            const pw = Math.max(0.35 / scale, Number.isFinite(Number(p.width)) ? Number(p.width) : lastReal.width);
+            nextPred.push({
+              x: px,
+              y: py,
+              width: pw,
+              time: Number.isFinite(Number(p.time)) ? Number(p.time) : (lastReal.time + (i + 1) * 4),
+            });
+          }
+          predictedSamples = nextPred;
+          dirty = true;
+        },
+        addPoint(pt) {
+          if (!pt || !pt.pos) return;
+          const x = Number(pt.pos.x);
+          const y = Number(pt.pos.y);
+          if (!Number.isFinite(x) || !Number.isFinite(y)) return;
+          predictedSamples = [];
+          const w = Math.max(0.35 / scale, Number.isFinite(Number(pt.width)) ? Number(pt.width) : (widthSum / widthCount));
+          const prev = samples[samples.length - 1];
+          // 跳过 js-draw onPointerUp 注入的原地重复点，避免稀释末尾出锋速度
+          if (prev && Math.hypot(x - prev.x, y - prev.y) < (0.2 / scale)) {
+            return;
+          }
+          const filtered = filter.filter(x, y, pt.time, { scale });
+          samples.push({
+            x: filtered.x,
+            y: filtered.y,
+            width: w,
+            time: filtered.time,
+          });
+          widthSum += w;
+          widthCount += 1;
+          const r = w * 0.65;
+          if (r > maxRadius) maxRadius = r;
+          bbox = bbox.grownToPoint(jd.Vec2.of(filtered.x, filtered.y), r);
+          dirty = true;
+        },
+        preview(renderer) {
+          const renderable = buildRenderable(false);
+          if (!renderable || !renderer) return;
+          const vis = viewport && viewport.visibleRect ? viewport.visibleRect : bbox;
+          renderer.startObject(vis);
+          renderer.drawPath(renderable);
+          renderer.endObject();
+        },
+        build() {
+          predictedSamples = [];
+          const renderable = buildRenderable(true);
+          if (renderable) return new jd.Stroke([renderable]);
+          // 极端兜底：返回一个极小圆点而非空笔迹
+          const fallbackOutline = computeWritingStrokeOutline([samples[0]], { nib: nibKey, scale, isFinal: true });
+          const fallback = buildJsDrawWritingRenderable(jd, fallbackOutline, color);
+          return new jd.Stroke(fallback ? [fallback] : []);
+        },
+      };
+    };
+  }
+
   return {
     dist,
     polylineLength,
@@ -1801,6 +2830,16 @@ if (typeof window !== 'undefined' && !window.WhiteboardInkEngine) {
     LOW_LAG_STABILIZER_OPTIONS,
     computeStylusWidthFactor,
     createStylusTelemetryTracker,
+    WRITING_NIB_PRESETS,
+    createOneEuroFilter2D,
+    detectStrokeCorners,
+    computeWritingStrokeOutline,
+    outlineToSvgPathD,
+    renderWritingOutlineToCtx,
+    renderHighlighterStrokeToCtx,
+    buildJsDrawWritingRenderable,
+    buildJsDrawHighlighterRenderable,
+    createWritingStrokeFactory,
   };
 }));
 }
@@ -1900,11 +2939,11 @@ if (typeof window !== 'undefined' && !window.WhiteboardInkEngine) {
   ];
 
   const PEN_DEFAULTS = [
-    { color: '#1c242b', alpha: 1, thickness: 3.5, shape: 'freehand', dashed: false, stabilization: false, autocorrect: true, scratchErase: true, snapAnchors: true, pressure: true, isHighlighter: false, presets: { small: 2, medium: 3.5, large: 7 }, max: 24 },
-    { color: '#c93b2b', alpha: 1, thickness: 2.6, shape: 'freehand', dashed: false, stabilization: false, autocorrect: true, scratchErase: true, snapAnchors: true, pressure: true, isHighlighter: false, presets: { small: 1.6, medium: 2.6, large: 5.5 }, max: 24 },
-    { color: '#2255cc', alpha: 1, thickness: 2.6, shape: 'freehand', dashed: false, stabilization: false, autocorrect: true, scratchErase: true, snapAnchors: true, pressure: true, isHighlighter: false, presets: { small: 1.6, medium: 2.6, large: 5.5 }, max: 24 },
-    { color: '#157a5e', alpha: 1, thickness: 2.8, shape: 'freehand', dashed: false, stabilization: false, autocorrect: true, scratchErase: true, snapAnchors: true, pressure: true, isHighlighter: false, presets: { small: 1.6, medium: 2.8, large: 5.5 }, max: 24 },
-    { color: '#eab308', alpha: 0.36, thickness: 24, shape: 'freehand', dashed: false, stabilization: false, autocorrect: true, scratchErase: false, snapAnchors: false, pressure: false, isHighlighter: true, presets: { small: 14, medium: 24, large: 38 }, max: 52 },
+    { color: '#1c242b', alpha: 1, thickness: 3.5, nib: 'fountain', shape: 'freehand', dashed: false, stabilization: false, autocorrect: true, scratchErase: true, snapAnchors: true, pressure: true, isHighlighter: false, presets: { small: 2, medium: 3.5, large: 7 }, max: 24 },
+    { color: '#c93b2b', alpha: 1, thickness: 2.6, nib: 'ballpoint', shape: 'freehand', dashed: false, stabilization: false, autocorrect: true, scratchErase: true, snapAnchors: true, pressure: true, isHighlighter: false, presets: { small: 1.6, medium: 2.6, large: 5.5 }, max: 24 },
+    { color: '#2255cc', alpha: 1, thickness: 2.6, nib: 'ballpoint', shape: 'freehand', dashed: false, stabilization: false, autocorrect: true, scratchErase: true, snapAnchors: true, pressure: true, isHighlighter: false, presets: { small: 1.6, medium: 2.6, large: 5.5 }, max: 24 },
+    { color: '#157a5e', alpha: 1, thickness: 2.8, nib: 'fountain', shape: 'freehand', dashed: false, stabilization: false, autocorrect: true, scratchErase: true, snapAnchors: true, pressure: true, isHighlighter: false, presets: { small: 1.6, medium: 2.8, large: 5.5 }, max: 24 },
+    { color: '#eab308', alpha: 0.36, thickness: 24, nib: 'highlighter', shape: 'freehand', dashed: false, stabilization: false, autocorrect: true, scratchErase: false, snapAnchors: false, pressure: false, isHighlighter: true, presets: { small: 14, medium: 24, large: 38 }, max: 52 },
   ];
 
   const state = {
@@ -2419,7 +3458,6 @@ if (typeof window !== 'undefined' && !window.WhiteboardInkEngine) {
 
     editor.handleHTMLPointerEvent = function (kind, evt) {
       const tracker = getStylusTelemetry();
-      const isPen = evt && evt.pointerType === 'pen';
       const isDown = kind === 'pointerdown';
       const isMove = kind === 'pointermove' && evt && evt.buttons !== 0;
 
@@ -2450,7 +3488,7 @@ if (typeof window !== 'undefined' && !window.WhiteboardInkEngine) {
         updateStylusStatusUi();
       }
 
-      if (isMove && isPen && window.jsdraw && window.jsdraw.Pointer && typeof window.jsdraw.Pointer.ofEvent === 'function') {
+      if (isMove && evt && window.jsdraw && window.jsdraw.Pointer && typeof window.jsdraw.Pointer.ofEvent === 'function') {
         const activeSlot = getActivePenSlot();
         const activePen = activeSlot ? activeSlot.tool : null;
         if (activePen && typeof activePen.__wbCanAcceptCoalesced === 'function' && activePen.__wbCanAcceptCoalesced(evt.pointerId)) {
@@ -2464,17 +3502,38 @@ if (typeof window !== 'undefined' && !window.WhiteboardInkEngine) {
               }
             }
           }
+          const pushPredicted = () => {
+            if (!activePen.builder || typeof activePen.builder.setPredictedPoints !== 'function') return;
+            if (typeof evt.getPredictedEvents !== 'function') return;
+            const rawPred = evt.getPredictedEvents();
+            if (!rawPred || !rawPred.length) {
+              activePen.builder.setPredictedPoints([]);
+              return;
+            }
+            const predStrokePts = [];
+            const limit = Math.min(2, rawPred.length);
+            for (let i = 0; i < limit; i += 1) {
+              const p = window.jsdraw.Pointer.ofEvent(rawPred[i], true, editor.viewport, editor.renderingRegion);
+              if (p) predStrokePts.push(activePen.toStrokePoint(p));
+            }
+            activePen.builder.setPredictedPoints(predStrokePts);
+          };
+
           const handled = origHandle(kind, evt);
           if (!handled) {
-            // js-draw 内置 2px 位移截断会吞掉高漫 266Hz 写小字时的细微笔画，这里补回 >= 0.75px 细节并仅重绘一次
+            // js-draw 内置 2px 位移截断会吞掉写小汉字/下标时的细微笔画（笔/鼠/触控均适用），补回 >= 0.45px 细节并仅重绘一次
             const finalPtr = window.jsdraw.Pointer.ofEvent(evt, true, editor.viewport, editor.renderingRegion);
             const pushedFinal = activePen.__wbPushCoalescedPointer(finalPtr);
             if (pushedIntermediate || pushedFinal) {
               if (editor.pointers) editor.pointers[evt.pointerId] = finalPtr;
+              pushPredicted();
               if (typeof activePen.previewStroke === 'function') activePen.previewStroke();
               if (typeof evt.preventDefault === 'function') evt.preventDefault();
               return true;
             }
+          } else if (typeof evt.getPredictedEvents === 'function') {
+            pushPredicted();
+            if (typeof activePen.previewStroke === 'function') activePen.previewStroke();
           }
           return handled;
         }
@@ -2558,6 +3617,9 @@ if (typeof window !== 'undefined' && !window.WhiteboardInkEngine) {
         if (Number.isFinite(Number(saved.thickness)) && Number(saved.thickness) >= 1) {
           cfg.thickness = Math.min(cfg.max || 36, Math.max(1, Number(saved.thickness)));
         }
+        if (typeof saved.nib === 'string' && ['fountain', 'ballpoint', 'marker'].includes(saved.nib) && !cfg.isHighlighter) {
+          cfg.nib = saved.nib;
+        }
         if (typeof saved.dashed === 'boolean') cfg.dashed = saved.dashed;
         if (typeof saved.stabilization === 'boolean') cfg.stabilization = saved.stabilization;
         if (typeof saved.autocorrect === 'boolean') cfg.autocorrect = saved.autocorrect;
@@ -2607,6 +3669,7 @@ if (typeof window !== 'undefined' && !window.WhiteboardInkEngine) {
       const payload = state.penConfigs.map((cfg) => ({
         color: cfg.color,
         thickness: cfg.thickness,
+        nib: cfg.nib || (cfg.isHighlighter ? 'highlighter' : 'fountain'),
         dashed: Boolean(cfg.dashed),
         stabilization: Boolean(cfg.stabilization),
         autocorrect: Boolean(cfg.autocorrect),
@@ -2639,6 +3702,14 @@ if (typeof window !== 'undefined' && !window.WhiteboardInkEngine) {
     if (shape === 'arrow') return jd.makeArrowBuilder;
     if (shape === 'rect') return jd.makeOutlinedRectangleBuilder;
     if (shape === 'circle') return jd.makeOutlinedCircleBuilder;
+    if (window.WhiteboardInkEngine && typeof window.WhiteboardInkEngine.createWritingStrokeFactory === 'function') {
+      return window.WhiteboardInkEngine.createWritingStrokeFactory(jd, {
+        nib: cfg?.isHighlighter ? 'highlighter' : (cfg?.nib || 'fountain'),
+        pressureEnabled: Boolean(pressure),
+        isHighlighter: Boolean(cfg?.isHighlighter),
+        stabilization: Boolean(cfg?.stabilization),
+      });
+    }
     return pressure ? jd.makePressureSensitiveFreehandLineBuilder : jd.makeFreehandLineBuilder;
   }
 
@@ -2887,13 +3958,49 @@ if (typeof window !== 'undefined' && !window.WhiteboardInkEngine) {
       els.popSizeValue.textContent = `${cfg.thickness}px`;
       if (els.popStrokePath) {
         const strokePx = Math.max(1.4, Math.min(20, cfg.thickness * (cfg.isHighlighter ? 0.56 : 1.05)));
-        els.popStrokePath.setAttribute('stroke', cfg.color);
-        els.popStrokePath.setAttribute('stroke-width', String(strokePx));
-        els.popStrokePath.setAttribute('stroke-opacity', String(cfg.alpha < 1 ? 0.52 : 1));
-        if (cfg.dashed) {
-          els.popStrokePath.setAttribute('stroke-dasharray', `${Math.max(7, strokePx * 2.5)} ${Math.max(5, strokePx * 1.8)}`);
+        const engine = window.WhiteboardInkEngine;
+        const canPreviewNib = Boolean(
+          !cfg.isHighlighter
+          && !cfg.dashed
+          && engine
+          && typeof engine.computeWritingStrokeOutline === 'function'
+          && typeof engine.outlineToSvgPathD === 'function'
+        );
+        if (canPreviewNib) {
+          const demoSamples = [];
+          for (let k = 0; k <= 24; k += 1) {
+            const u = k / 24;
+            const x = 14 + u * 192;
+            const y = 14 + Math.sin(u * Math.PI * 2.15) * 5.2;
+            const speedBoost = u > 0.72 ? 4 : 18;
+            const w = strokePx * (0.86 + Math.sin(u * Math.PI) * 0.28);
+            demoSamples.push({ x, y, width: w, time: k * speedBoost });
+          }
+          const demoOutline = engine.computeWritingStrokeOutline(demoSamples, {
+            nib: cfg.nib || 'fountain',
+            scale: 1,
+            isFinal: true,
+            pressureEnabled: Boolean(cfg.pressure),
+          });
+          const demoD = engine.outlineToSvgPathD(demoOutline);
+          if (demoD) {
+            els.popStrokePath.setAttribute('d', demoD);
+            els.popStrokePath.setAttribute('fill', cfg.color);
+            els.popStrokePath.setAttribute('fill-opacity', String(cfg.alpha < 1 ? 0.52 : 1));
+            els.popStrokePath.setAttribute('stroke', 'none');
+            els.popStrokePath.removeAttribute('stroke-dasharray');
+          }
         } else {
-          els.popStrokePath.removeAttribute('stroke-dasharray');
+          els.popStrokePath.setAttribute('d', 'M12 16 C 58 6, 98 22, 148 12 S 188 10, 208 14');
+          els.popStrokePath.setAttribute('fill', 'none');
+          els.popStrokePath.setAttribute('stroke', cfg.color);
+          els.popStrokePath.setAttribute('stroke-width', String(strokePx));
+          els.popStrokePath.setAttribute('stroke-opacity', String(cfg.alpha < 1 ? 0.52 : 1));
+          if (cfg.dashed) {
+            els.popStrokePath.setAttribute('stroke-dasharray', `${Math.max(7, strokePx * 2.5)} ${Math.max(5, strokePx * 1.8)}`);
+          } else {
+            els.popStrokePath.removeAttribute('stroke-dasharray');
+          }
         }
       }
 
@@ -2901,6 +4008,15 @@ if (typeof window !== 'undefined' && !window.WhiteboardInkEngine) {
         const val = cfg.presets[btn.dataset.sizePreset];
         btn.classList.toggle('is-active', Math.abs(cfg.thickness - val) < 0.25);
       });
+      if (els.popNibRow) {
+        els.popNibRow.hidden = Boolean(cfg.isHighlighter);
+      }
+      if (els.popNib) {
+        const activeNib = cfg.nib || 'fountain';
+        els.popNib.querySelectorAll('button[data-nib]').forEach((btn) => {
+          btn.classList.toggle('is-active', btn.dataset.nib === activeNib);
+        });
+      }
       if (els.popLineStyle) {
         els.popLineStyle.querySelectorAll('button[data-line-style]').forEach((btn) => {
           btn.classList.toggle('is-active', (btn.dataset.lineStyle === 'dashed') === Boolean(cfg.dashed));
@@ -3922,12 +5038,14 @@ if (typeof window !== 'undefined' && !window.WhiteboardInkEngine) {
       const telState = tracker ? tracker.getState() : null;
       const hardwareLive = isPen && (Boolean(telState?.hasRealPressure) || Math.abs(rawP - 0.5) > 0.004);
 
+      const activeNib = cfg?.nib || 'fountain';
       let factor;
       if (hardwareLive) {
         smoothedPressure = smoothedPressure === null ? rawP : (smoothedPressure * 0.42 + rawP * 0.58);
         factor = engine.computeStylusWidthFactor(smoothedPressure, {
           curve: state.pressureCurve,
           pressureEnabled: true,
+          nib: activeNib,
         });
       } else if (state.velocityPressure) {
         factor = engine.computeStylusWidthFactor(0.5, {
@@ -3935,6 +5053,7 @@ if (typeof window !== 'undefined' && !window.WhiteboardInkEngine) {
           useVelocity: true,
           velocityPxPerMs: velocityEma,
           pressureEnabled: true,
+          nib: activeNib,
         });
       } else {
         factor = 0.5;
@@ -3977,7 +5096,7 @@ if (typeof window !== 'undefined' && !window.WhiteboardInkEngine) {
       const engine = window.WhiteboardInkEngine;
       const pt = { x: pointer.screenPos.x, y: pointer.screenPos.y };
       const prev = session.lastCoalescedScreenPt || session.lastScreenPt;
-      if (prev && engine && engine.dist(prev, pt) < 0.75) return false;
+      if (prev && engine && engine.dist(prev, pt) < 0.45) return false;
       session.lastCoalescedScreenPt = pt;
       session.lastScreenPt = pt;
       const rawPrev = session.rawScreenPts[session.rawScreenPts.length - 1];
@@ -4171,6 +5290,10 @@ if (typeof window !== 'undefined' && !window.WhiteboardInkEngine) {
         widthCanvas: Math.max(0.8, (cfg?.thickness || 3) / scale),
       };
       state.activePenRawMove = handleRawDomMove;
+      // 落笔瞬间立即预览起笔墨点，消除小数点/轻点顿笔时的“落笔空白感”
+      if (cfg && cfg.shape === 'freehand' && !cfg.dashed && !rulerSnap && !session.shiftLine && typeof tool.previewStroke === 'function') {
+        tool.previewStroke();
+      }
       return accepted;
     };
 
@@ -11831,6 +12954,20 @@ if (typeof window !== 'undefined' && !window.WhiteboardInkEngine) {
         syncPopoverContents(state.openPopoverTool);
       });
     });
+    if (els.popNib) {
+      els.popNib.addEventListener('click', (evt) => {
+        const btn = evt.target.closest('button[data-nib]');
+        if (!btn || !state.openPopoverTool || !state.openPopoverTool.startsWith('pen-')) return;
+        const idx = Number(state.openPopoverTool.slice(4));
+        const cfg = state.penConfigs[idx];
+        if (!cfg || cfg.isHighlighter) return;
+        const nib = btn.dataset.nib;
+        if (!['fountain', 'ballpoint', 'marker'].includes(nib)) return;
+        cfg.nib = nib;
+        applyPenConfig(idx, { persist: true });
+        syncPopoverContents(state.openPopoverTool);
+      });
+    }
     if (els.popLineStyle) {
       els.popLineStyle.addEventListener('click', (evt) => {
         const btn = evt.target.closest('button[data-line-style]');
@@ -12879,6 +14016,8 @@ if (typeof window !== 'undefined' && !window.WhiteboardInkEngine) {
     els.popSizeSlider = $('wbPopSizeSlider');
     els.popSizeValue = $('wbPopSizeValue');
     els.popShapes = $('wbPopShapes');
+    els.popNibRow = $('wbPopNibRow');
+    els.popNib = $('wbPopNib');
     els.popLineStyle = $('wbPopLineStyle');
     els.popStabBtn = $('wbPopStabBtn');
     els.popAutoShapeBtn = $('wbPopAutoShapeBtn');
@@ -13074,7 +14213,7 @@ if (typeof window !== 'undefined' && !window.WhiteboardInkEngine) {
     const params = new URLSearchParams(window.location.search);
     const boardId = (params.get('board') || '').trim();
     const qidsRaw = (params.get('qids') || '').trim();
-    const qid = (params.get('qid') || '').trim();
+    const qid = (params.get('qid') || params.get('publication_id') || '').trim();
     const qqueueMode = (params.get('qqueue') || '').trim();
     const forceNew = params.get('new') === '1';
 

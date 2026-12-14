@@ -22,7 +22,7 @@
   <script defer src="/static/feedback.js?v=1"></script>
   <script defer src="/whiteboard-companion.js?v=4"></script>
   <script defer src="/whiteboard-stickers.js"></script>
-  <script defer src="/whiteboard.js?v=8"></script>
+  <script defer src="/whiteboard.js?v=9"></script>
 </head>
 <body>
   <div class="wb-app">
@@ -318,6 +318,18 @@
                     <button type="button" data-size-preset="medium" data-tip="适中">中</button>
                     <button type="button" data-size-preset="large" data-tip="粗笔迹">粗</button>
                   </div>
+                </div>
+              </div>
+
+              <div id="wbPopNibRow" class="wb-pop-section">
+                <div class="wb-pop-label-row">
+                  <span class="wb-pop-label">书写笔锋</span>
+                  <span class="wb-pop-kbd-hint">折角保真 · 纸笔出锋</span>
+                </div>
+                <div id="wbPopNib" class="wb-segmented is-full" role="group" aria-label="书写笔锋类型">
+                  <button type="button" data-nib="fountain" class="is-active" data-tip="起笔稳、折角利落、快扫自然出锋（最适合写汉字与公式）">钢笔</button>
+                  <button type="button" data-nib="ballpoint" data-tip="粗细均匀克制、折角锐利（适合密集推导与小字）">中性笔</button>
+                  <button type="button" data-nib="marker" data-tip="饱满圆润、轻压感（适合板书标题与标注）">板书笔</button>
                 </div>
               </div>
 

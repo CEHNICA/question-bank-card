@@ -55,6 +55,8 @@ class PluginSystemTests(TestCase):
                 self.assertFalse(by_id[plugins.PLUGIN_ONENOTE]["enabled"])
                 self.assertFalse(by_id[plugins.PLUGIN_KNOWLEDGE_GRAPH]["enabled"])
                 self.assertTrue(by_id[plugins.PLUGIN_KNOWLEDGE_GRAPH]["open_source"])
+                self.assertFalse(by_id[plugins.PLUGIN_READER]["enabled"])
+                self.assertTrue(by_id[plugins.PLUGIN_READER]["open_source"])
                 self.assertFalse(by_id[plugins.PLUGIN_COMPANION]["enabled"])
                 self.assertFalse(by_id[plugins.PLUGIN_COMPANION]["installed"])
                 self.assertTrue(by_id[plugins.PLUGIN_COMPANION]["entitlement"]["granted"])

@@ -45,6 +45,7 @@ PLUGIN_WHITEBOARD = "tiyouju-whiteboard"
 PLUGIN_ASSISTANT = "tiyouju-assistant-bridge"
 PLUGIN_ONENOTE = "tiyouju-onenote"
 PLUGIN_KNOWLEDGE_GRAPH = "tiyouju-knowledge-graph"
+PLUGIN_READER = "tiyouju-reader"
 PLUGIN_COMPANION = "tiyouju-companion"
 
 DEFAULT_PLUGIN_MANIFEST_URL = "https://community.tiyouju.com/api/plugins/catalog"
@@ -127,6 +128,23 @@ PLUGIN_CATALOG: tuple[dict[str, Any], ...] = (
         "discovery_prompt": {
             "title": "想看知识点先修依赖与综合题联结？",
             "body": "免费开启「知识图谱」扩展，按题库自动生成共现关系网，并兼容导入课标先修图谱包随时追根溯源。",
+            "cta": "立即免费开启",
+        },
+    },
+    {
+        "id": PLUGIN_READER,
+        "name": "资料阅读器",
+        "summary": "无损翻阅整本原卷与教辅，支持独立多图层纸笔手写、公式文字批注、答案遮罩，并与本地题库双向联动。",
+        "kind": "builtin",
+        "pricing": "free",
+        "open_source": True,
+        "default_enabled": False,
+        "depends_on": [],
+        "slots": ["nav", "paper_action", "question_action"],
+        "has_settings": True,
+        "discovery_prompt": {
+            "title": "想直接在整本教辅或原卷上无损涂写、随时查题？",
+            "body": "免费开启「资料阅读器」插件，用独立图层在原卷上写画批注、遮盖答案，绝不修改原 PDF 与原图，点击题目即可联动题库解析。",
             "cta": "立即免费开启",
         },
     },

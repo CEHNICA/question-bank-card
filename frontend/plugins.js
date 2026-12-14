@@ -375,6 +375,14 @@
         "兼容导入外部标准图谱包：支持一键导入或本地拖入 xiaoyang111222/cn-math-taxonomy（4,412 知识点 · 7,068 先修边，CC BY-NC 4.0 个人非商用协议），也可新建考研/竞赛等自定义学科图谱。",
         "所有导入数据包、自定义边与标签映射均保存在插件独立数据目录并随整库备份带走，停用插件绝不删除数据，也不修改任何正式题面或标签。",
       ]);
+      return;
+    }
+    if (plugin.id === "tiyouju-reader") {
+      openSimpleInfoDialog("资料阅读器扩展说明", [
+        "统一阅读本机所有已上传的原卷与教辅（PDF、多张手机照片、Word 渲染页），支持书架检索、目录书签、页览缩略图与护眼纸底。",
+        "独立多图层无损批注：可自由新建「备课批注」「课堂板书」等独立图层，支持纸笔级手写（钢笔/中性笔/板书笔/透字荧光笔）、支持 KaTeX 的公式文字批注与点击揭晓答案遮罩，原 PDF 与原图绝不修改一个字节。",
+        "本地题库双向联动：书页自动叠加已切分题目热区，点击即可展开答案解析、标签与白板演草，也可把文字批注或题旁手写推导显式沉淀到题目备注或解析配图。所有图层数据保存在插件独立目录并随整库备份带走。",
+      ]);
     }
   }
 
@@ -518,6 +526,11 @@
       if (plugin.id === "tiyouju-knowledge-graph") {
         const openBtn = createEl("a", "button small primary", "打开知识图谱");
         openBtn.href = "/knowledge-graph";
+        actions.append(openBtn);
+      }
+      if (plugin.id === "tiyouju-reader") {
+        const openBtn = createEl("a", "button small primary", "打开资料阅读器");
+        openBtn.href = "/reader";
         actions.append(openBtn);
       }
       const cfgBtn = createEl("button", "button small quiet", "设置与说明");

@@ -2182,7 +2182,10 @@
       });
       if (typeof questionsData !== 'undefined' && Array.isArray(questionsData) && currentActiveQuestionId) {
         const curr = questionsData.find((item) => String(item.id) === String(currentActiveQuestionId));
-        if (curr) renderInspectorOneNoteBox(curr);
+        if (curr) {
+          renderInspectorOneNoteBox(curr);
+          renderInspectorReaderBox(curr);
+        }
       }
     }
 
@@ -2215,6 +2218,7 @@
           discoveryMount.hidden = true;
         }
         renderInspectorWhiteboardBox(null);
+        renderInspectorReaderBox(null);
         closeOneNoteHistory();
         return;
       }
@@ -2227,6 +2231,7 @@
           discoveryMount.hidden = true;
         }
         renderInspectorWhiteboardBox(q);
+        renderInspectorReaderBox(q);
         return;
       }
       if (discoveryMount) {
@@ -2296,6 +2301,7 @@
         </div>
       `;
       renderInspectorWhiteboardBox(q);
+      renderInspectorReaderBox(q);
     }
 
     const whiteboardBoardsCache = new Map();
@@ -2481,6 +2487,33 @@
         document.removeEventListener('keydown', onKey);
         window.removeEventListener('scroll', closeWhiteboardHistory, true);
       };
+    }
+
+    function renderInspectorReaderBox(q) {
+      const box = document.getElementById('metaReaderBox');
+      if (!box) return;
+      if (!q || !q.paper_id || !isEaglePluginEnabled('tiyouju-reader', false)) {
+        box.innerHTML = '';
+        box.classList.add('hidden');
+        return;
+      }
+      box.classList.remove('hidden');
+      const paperId = encodeURIComponent(String(q.paper_id));
+      const qTarget = encodeURIComponent(String(q.question_id || q.id || ''));
+      const readerHref = `/reader?paper=${paperId}${qTarget ? `&question=${qTarget}` : ''}`;
+      box.innerHTML = `
+        <div class="onenote-inspector-row">
+          <div class="onenote-inspector-lead" data-tip-title="在资料阅读器中定位该题原页与独立图层批注">
+            <span class="note-status-dot is-whiteboard" aria-hidden="true"></span>
+            <span class="onenote-inspector-label">资料阅读器</span>
+          </div>
+          <div class="onenote-inspector-actions">
+            <a href="${readerHref}" class="onenote-open-main no-underline" title="在资料阅读器中打开原卷并定位本题">
+              <span>原书定位</span>
+            </a>
+          </div>
+        </div>
+      `;
     }
 
     function renderInspectorWhiteboardBox(q) {
@@ -4177,9 +4210,13 @@
           itemsHtml: moreItems.join('')
         });
         const wbMenuEnabled = typeof isEaglePluginEnabled !== 'function' || isEaglePluginEnabled('tiyouju-whiteboard', true);
+        const readerMenuEnabled = typeof isEaglePluginEnabled === 'function' && isEaglePluginEnabled('tiyouju-reader', false);
         menuHtml += treeMenuHeader(escapeHtml(targetPaper.name));
         menuHtml += '<div class="space-y-0.5">';
         menuHtml += treeMenuItem('basket', '加入试题篮', `addFolderNodesToBasket(['${safeParentKey}']); hideEagleContextMenu();`);
+        if (readerMenuEnabled) {
+          menuHtml += treeMenuItem('eye', '在资料阅读器中阅读', `window.location.href='/reader?paper=${encodeURIComponent(String(targetPaper.id || ''))}'; hideEagleContextMenu();`);
+        }
         if (wbMenuEnabled) {
           menuHtml += treeMenuItem('whiteboard', '去白板做题', `hideEagleContextMenu(); openFolderNodesWhiteboard(['${safeParentKey}']);`);
         }
