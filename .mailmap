@@ -1,0 +1,13 @@
+# 统一作者身份
+# 同一个维护者历史上用过多个提交邮箱（大小写、拼写、GitHub noreply 变体），
+# 这里把它们归并到一个规范身份，让 git shortlog / git log --use-mailmap 的统计与归属一致。
+#
+# 规范身份 <邮箱> <历史邮箱>
+
+CEHNICA <cehnica@gmail.com> <CEHNICA@users.noreply.github.com>
+CEHNICA <cehnica@gmail.com> <cehnica@users.noreply.github.com>
+CEHNICA <cehnica@gmail.com> <cehncia@gmail.com>
+CEHNICA <cehnica@gmail.com> <249850471+CEHNICA@users.noreply.github.com>
+
+# 自动化助手身份（mavis / Codex / OpenCode）不并入人类维护者，
+# 保留其原始提交者，便于区分人工改动与助手改动。
