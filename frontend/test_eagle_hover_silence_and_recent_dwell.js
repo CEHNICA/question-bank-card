@@ -76,8 +76,9 @@ describe("Eagle 悬浮提示减噪 + 最近浏览防误触与移出", () => {
     assert.ok(basketBtnTag, "应找到试题篮按钮");
     assert.doesNotMatch(basketBtnTag, /\btitle="/, "试题篮按钮不挂冗余 title");
     const oneNoteBtnTag = buttonTags.find((tag) => tag.includes("openOneNotePage('${q.id}')"));
-    assert.ok(oneNoteBtnTag, "应找到 OneNote 按钮");
-    assert.doesNotMatch(oneNoteBtnTag, /\btitle="/, "OneNote 有笔记按钮无需多余解释");
+    assert.equal(oneNoteBtnTag, undefined, "中间题卡不应再堆放 OneNote 有笔记徽标，保持题面清爽");
+    const compactFn = functionSource(scriptCode, "renderCompactQuestionRowHtml");
+    assert.doesNotMatch(compactFn, /openOneNotePage\(/, "紧凑列表行也不应再堆放 OneNote 有笔记徽标");
     const starBtnTag = buttonTags.find((tag) => tag.includes('id="star_btn_${q.id}"'));
     assert.ok(starBtnTag, "应找到收藏心形按钮");
     assert.doesNotMatch(starBtnTag, /\btitle="/, "收藏心形按钮不挂多余 title");

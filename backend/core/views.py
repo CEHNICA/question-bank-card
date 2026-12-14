@@ -5022,7 +5022,9 @@ def library_locate(request):
 def library_detail(request, publication_id):
     if request.method != "GET":
         return HttpResponseNotAllowed(["GET"])
-    publication = get_object_or_404(PublishedQuestion, pk=publication_id)
+    publication = get_object_or_404(
+        PublishedQuestion.objects.annotate(_whiteboard_count=models.Count("whiteboard_boards")), pk=publication_id
+    )
     history = library.publication_history(publication)
     body = {
         "publication": library.publication_json(publication),

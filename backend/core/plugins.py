@@ -44,6 +44,7 @@ logger = logging.getLogger("core.plugins")
 PLUGIN_WHITEBOARD = "tiyouju-whiteboard"
 PLUGIN_ASSISTANT = "tiyouju-assistant-bridge"
 PLUGIN_ONENOTE = "tiyouju-onenote"
+PLUGIN_KNOWLEDGE_GRAPH = "tiyouju-knowledge-graph"
 PLUGIN_COMPANION = "tiyouju-companion"
 
 DEFAULT_PLUGIN_MANIFEST_URL = "https://community.tiyouju.com/api/plugins/catalog"
@@ -109,6 +110,23 @@ PLUGIN_CATALOG: tuple[dict[str, Any], ...] = (
         "discovery_prompt": {
             "title": "需要把题发到 OneNote 手写批注？",
             "body": "免费开启「OneNote 联动」插件，一键建页做题并记录刷题时间轴。",
+            "cta": "立即免费开启",
+        },
+    },
+    {
+        "id": PLUGIN_KNOWLEDGE_GRAPH,
+        "name": "知识图谱",
+        "summary": "可视化知识点先修依赖、综合题共现网络与前置追根；兼容导入 cn-math-taxonomy 数据包或自建学科图谱。",
+        "kind": "builtin",
+        "pricing": "free",
+        "open_source": True,
+        "default_enabled": False,
+        "depends_on": [],
+        "slots": ["nav", "tag_panel"],
+        "has_settings": True,
+        "discovery_prompt": {
+            "title": "想看知识点先修依赖与综合题联结？",
+            "body": "免费开启「知识图谱」扩展，按题库自动生成共现关系网，并兼容导入课标先修图谱包随时追根溯源。",
             "cta": "立即免费开启",
         },
     },

@@ -142,6 +142,40 @@ class OwnWindowFullscreenTests(unittest.TestCase):
         self.assertEqual(result, {"ok": False})
         grab.assert_not_called()
 
+    def test_capture_window_screenshot_returns_png_data_url_for_own_window(self):
+        from PIL import Image
+
+        api = app_window._OwnWindowApi()
+        api.bind(
+            SimpleNamespace(
+                fullscreen=False,
+                toggle_fullscreen=Mock(),
+                get_current_url=lambda: "http://127.0.0.1:8765/eagle",
+            )
+        )
+        with (
+            patch.object(app_window, "_user32", return_value=object()),
+            patch.object(app_window, "_own_window_hwnd", return_value=12345),
+            patch.object(app_window, "_window_client_bbox", return_value=(10, 20, 810, 620)),
+            patch("PIL.ImageGrab.grab", return_value=Image.new("RGB", (800, 600), "white")) as grab,
+        ):
+            result = api.capture_window_screenshot()
+        self.assertTrue(result["ok"])
+        self.assertTrue(result["data_url"].startswith("data:image/png;base64,"))
+        self.assertEqual((result["width"], result["height"]), (800, 600))
+        self.assertTrue(result["name"].startswith("界面截图-"))
+        grab.assert_called_once_with(bbox=(10, 20, 810, 620), all_screens=True)
+
+    def test_capture_window_screenshot_blocks_external_origin(self):
+        api = app_window._OwnWindowApi()
+        api.bind(
+            SimpleNamespace(fullscreen=False, toggle_fullscreen=Mock(), get_current_url=lambda: "https://example.com/")
+        )
+        with patch("PIL.ImageGrab.grab") as grab:
+            result = api.capture_window_screenshot()
+        self.assertEqual(result, {"ok": False, "reason": "forbidden_origin"})
+        grab.assert_not_called()
+
 
 class ProtocolUriTests(unittest.TestCase):
     def test_copy_locator_does_not_bring_the_app_forward(self):

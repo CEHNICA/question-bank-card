@@ -14,6 +14,8 @@ export type Env = {
   RECOVERY_GMAIL?: string;
   RECOVERY_GMAIL_APP_PASSWORD?: string;
   RECOVERY_SEND?: (to: string, subject: string, body: string) => Promise<void>;
+  FEEDBACK_NOTIFY_EMAIL?: string;
+  MAX_FEEDBACK_R2_MB?: string;
   MAX_PACK_MB?: string;
   ADMIN_MAX_PACK_MB?: string;
   MAX_TOTAL_R2_MB?: string;

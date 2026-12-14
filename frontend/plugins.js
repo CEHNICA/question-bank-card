@@ -367,6 +367,14 @@
           : "暂未在注册表中检测到桌面版 OneNote（Office/OneNote 2016 桌面版）。如已安装仍可直接使用，网页版与微软商店 UWP 版暂不支持 COM 自动建页。",
         "快捷键提示：在 OneNote 练习页中可使用 Ctrl + Alt + ↑ / ↓（或 Ctrl + PageUp / PageDown）快速翻题；关闭插件仅隐藏界面入口，绝不删除已关联的 OneNote 笔记。",
       ]);
+      return;
+    }
+    if (plugin.id === "tiyouju-knowledge-graph") {
+      openSimpleInfoDialog("知识图谱扩展说明", [
+        "零配置即时可用：默认基于你本地题库的知识点层级、关联方法与综合题共现关系自动生成知识网络，点击任意节点或共现边即可一键去白板刷关联真题。",
+        "兼容导入外部标准图谱包：支持一键导入或本地拖入 xiaoyang111222/cn-math-taxonomy（4,412 知识点 · 7,068 先修边，CC BY-NC 4.0 个人非商用协议），也可新建考研/竞赛等自定义学科图谱。",
+        "所有导入数据包、自定义边与标签映射均保存在插件独立数据目录并随整库备份带走，停用插件绝不删除数据，也不修改任何正式题面或标签。",
+      ]);
     }
   }
 
@@ -507,6 +515,11 @@
         actions.append(updateBtn, uninstallBtn);
       }
     } else if (plugin.has_settings && plugin.enabled) {
+      if (plugin.id === "tiyouju-knowledge-graph") {
+        const openBtn = createEl("a", "button small primary", "打开知识图谱");
+        openBtn.href = "/knowledge-graph";
+        actions.append(openBtn);
+      }
       const cfgBtn = createEl("button", "button small quiet", "设置与说明");
       cfgBtn.type = "button";
       cfgBtn.disabled = busy;

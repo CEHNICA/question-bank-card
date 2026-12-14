@@ -228,3 +228,164 @@ adminRoutes.post("/users/:id/clear-payment", async (c) => {
   if (row.pay_qr_key) await c.env.PACKS.delete(row.pay_qr_key);
   return c.json({ ok: true });
 });
+
+// ================= 桌面端用户反馈箱管理 =================
+
+const FEEDBACK_STATUSES = new Set(["new", "read", "resolved", "archived"]);
+
+type FeedbackRow = {
+  id: string;
+  category: string;
+  message: string;
+  contact: string;
+  app_version: string;
+  platform: string;
+  pages_json: string;
+  images_json: string;
+  total_image_bytes: number;
+  status: string;
+  admin_note: string;
+  images_purged_at: string | null;
+  created_at: string;
+  updated_at: string;
+};
+
+function parseJsonArray<T>(raw: string | null | undefined): T[] {
+  if (!raw) return [];
+  try {
+    const parsed = JSON.parse(raw);
+    return Array.isArray(parsed) ? (parsed as T[]) : [];
+  } catch {
+    return [];
+  }
+}
+
+adminRoutes.get("/feedback", async (c) => {
+  const status = text(c.req.query("status"), 20) || "new";
+  const where = status === "all" ? "" : "WHERE status = ?";
+  const stmt = c.env.DB.prepare(
+    `SELECT id, category, message, contact, app_version, platform, pages_json, images_json,
+            total_image_bytes, status, admin_note, images_purged_at, created_at, updated_at
+       FROM feedback_submissions
+       ${where}
+      ORDER BY created_at DESC LIMIT 100`,
+  );
+  const rows = status === "all" ? await stmt.all<FeedbackRow>() : await stmt.bind(status).all<FeedbackRow>();
+  const countRows = await c.env.DB.prepare(
+    `SELECT status, COUNT(*) AS n, COALESCE(SUM(CASE WHEN images_purged_at IS NULL THEN total_image_bytes ELSE 0 END), 0) AS bytes
+       FROM feedback_submissions
+      GROUP BY status`,
+  ).all<{ status: string; n: number; bytes: number }>();
+
+  const counts: Record<string, number> = { new: 0, read: 0, resolved: 0, archived: 0, all: 0 };
+  let totalImageBytes = 0;
+  for (const row of countRows.results ?? []) {
+    const n = Number(row.n ?? 0);
+    if (row.status in counts) counts[row.status] = n;
+    counts.all += n;
+    totalImageBytes += Number(row.bytes ?? 0);
+  }
+
+  const items = (rows.results ?? []).map((row) => {
+    const rawImages = parseJsonArray<Record<string, unknown>>(row.images_json);
+    const images = rawImages.map((img, idx) => ({
+      index: idx,
+      url: row.images_purged_at ? null : `/api/admin/feedback/${encodeURIComponent(row.id)}/images/${idx}`,
+      mime: String(img.mime || "image/png"),
+      size: Number(img.size || 0),
+      width: Number(img.width || 0),
+      height: Number(img.height || 0),
+      caption: String(img.caption || ""),
+      page_path: String(img.page_path || ""),
+      scene: String(img.scene || ""),
+      created_at: String(img.created_at || ""),
+    }));
+    return {
+      id: row.id,
+      category: row.category,
+      message: row.message,
+      contact: row.contact,
+      app_version: row.app_version,
+      platform: row.platform,
+      pages: parseJsonArray<string>(row.pages_json),
+      images,
+      total_image_bytes: Number(row.total_image_bytes || 0),
+      status: row.status,
+      admin_note: row.admin_note,
+      images_purged_at: row.images_purged_at,
+      created_at: row.created_at,
+      updated_at: row.updated_at,
+    };
+  });
+
+  return c.json({ items, counts, total_image_bytes: totalImageBytes });
+});
+
+adminRoutes.get("/feedback/:id/images/:idx", async (c) => {
+  const id = text(c.req.param("id"), 60);
+  const idx = intParam(c.req.param("idx"), -1, 0, 12);
+  if (!id || idx < 0) fail(404, "找不到这张反馈截图。");
+  const row = await c.env.DB.prepare("SELECT images_json, images_purged_at FROM feedback_submissions WHERE id = ?")
+    .bind(id)
+    .first<{ images_json: string; images_purged_at: string | null }>();
+  if (!row || row.images_purged_at) fail(404, "截图已清理或不存在。");
+  const images = parseJsonArray<Record<string, unknown>>(row.images_json);
+  const target = images[idx];
+  const key = typeof target?.key === "string" ? target.key : "";
+  if (!key || !key.startsWith(`feedback/${id}/`)) fail(404, "找不到这张反馈截图。");
+  const obj = await c.env.PACKS.get(key);
+  if (!obj) fail(404, "截图文件已不存在。");
+  return new Response(obj.body as never, {
+    status: 200,
+    headers: {
+      "Content-Type": obj.httpMetadata?.contentType || String(target.mime || "image/png"),
+      "Cache-Control": "private, max-age=300",
+    },
+  });
+});
+
+adminRoutes.post("/feedback/:id/status", async (c) => {
+  const id = text(c.req.param("id"), 60);
+  const body = await readJson(c);
+  const nextStatus = text(body.status, 20);
+  if (!FEEDBACK_STATUSES.has(nextStatus)) {
+    fail(400, "状态只能是 new、read、resolved 或 archived。");
+  }
+  const hasNote = "admin_note" in body;
+  const note = hasNote ? text(body.admin_note, 500) : null;
+  const now = nowIso();
+  const res = hasNote
+    ? await c.env.DB.prepare(
+        "UPDATE feedback_submissions SET status = ?, admin_note = ?, updated_at = ? WHERE id = ?",
+      )
+        .bind(nextStatus, note ?? "", now, id)
+        .run()
+    : await c.env.DB.prepare("UPDATE feedback_submissions SET status = ?, updated_at = ? WHERE id = ?")
+        .bind(nextStatus, now, id)
+        .run();
+  if (!Number(res.meta?.changes ?? 0)) fail(404, "没有这条反馈记录。");
+  return c.json({ ok: true, status: nextStatus });
+});
+
+adminRoutes.post("/feedback/:id/purge-images", async (c) => {
+  const id = text(c.req.param("id"), 60);
+  const row = await c.env.DB.prepare("SELECT images_json, images_purged_at FROM feedback_submissions WHERE id = ?")
+    .bind(id)
+    .first<{ images_json: string; images_purged_at: string | null }>();
+  if (!row) fail(404, "没有这条反馈记录。");
+  if (row.images_purged_at) return c.json({ ok: true, purged: false });
+  const images = parseJsonArray<Record<string, unknown>>(row.images_json);
+  const keys = images
+    .map((img) => (typeof img.key === "string" ? img.key : ""))
+    .filter((key) => key.startsWith(`feedback/${id}/`));
+  if (keys.length) {
+    await c.env.PACKS.delete(keys);
+  }
+  const now = nowIso();
+  await c.env.DB.prepare(
+    "UPDATE feedback_submissions SET images_purged_at = ?, total_image_bytes = 0, updated_at = ? WHERE id = ?",
+  )
+    .bind(now, now, id)
+    .run();
+  return c.json({ ok: true, purged: true, deleted_count: keys.length });
+});

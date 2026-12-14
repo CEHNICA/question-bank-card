@@ -1083,6 +1083,36 @@ def _own_window_hwnd(user32) -> int:
     return found[0]
 
 
+def _window_client_bbox(user32, hwnd: int) -> tuple[int, int, int, int] | None:
+    """返回指定窗口客户区在物理屏幕上的 (left, top, right, bottom)，避免截到标题栏和其它软件。"""
+    if user32 is None or not hwnd:
+        return None
+    try:
+        import ctypes
+        from ctypes import wintypes
+
+        rect = wintypes.RECT()
+        if user32.GetClientRect(hwnd, ctypes.byref(rect)):
+            top_left = wintypes.POINT(int(rect.left), int(rect.top))
+            bottom_right = wintypes.POINT(int(rect.right), int(rect.bottom))
+            if user32.ClientToScreen(hwnd, ctypes.byref(top_left)) and user32.ClientToScreen(
+                hwnd, ctypes.byref(bottom_right)
+            ):
+                left, top = int(top_left.x), int(top_left.y)
+                right, bottom = int(bottom_right.x), int(bottom_right.y)
+                if right - left > 16 and bottom - top > 16:
+                    return (left, top, right, bottom)
+        win_rect = wintypes.RECT()
+        if user32.GetWindowRect(hwnd, ctypes.byref(win_rect)):
+            left, top = int(win_rect.left), int(win_rect.top)
+            right, bottom = int(win_rect.right), int(win_rect.bottom)
+            if right - left > 16 and bottom - top > 16:
+                return (left, top, right, bottom)
+    except Exception:  # noqa: BLE001 - 坐标读取失败交由上层优雅回退
+        return None
+    return None
+
+
 def _own_window_storage() -> Path:
     folder = launcher.USER_ROOT / "own-window"
     folder.mkdir(parents=True, exist_ok=True)
@@ -1160,6 +1190,53 @@ class _OwnWindowApi:
             "ok": True,
             "data_url": f"data:image/png;base64,{encoded}",
             "name": f"剪贴板截图-{time.strftime('%Y%m%d-%H%M%S')}.png",
+            "width": image.width,
+            "height": image.height,
+        }
+
+    def capture_window_screenshot(self) -> dict:
+        """在用户主动触发反馈截图时，截取当前题有据应用窗口客户区并返回 PNG data URL。
+
+        只截取本程序自身窗口（不截桌面其他软件，不在后台自动调用），截图仅先写入本机反馈箱。
+        """
+        if self._window is not None:
+            with contextlib.suppress(Exception):
+                url = str(self._window.get_current_url() or "")
+                if url and not url.startswith(("http://127.0.0.1:", "http://localhost:")):
+                    return {"ok": False, "reason": "forbidden_origin"}
+        user32 = _user32()
+        if user32 is None:
+            return {"ok": False, "reason": "unsupported"}
+        hwnd = _own_window_hwnd(user32)
+        if not hwnd:
+            return {"ok": False, "reason": "no_window"}
+        bbox = _window_client_bbox(user32, hwnd)
+        if not bbox:
+            return {"ok": False, "reason": "no_bounds"}
+        try:
+            from PIL import Image, ImageGrab
+
+            try:
+                image = ImageGrab.grab(bbox=bbox, all_screens=True)
+            except TypeError:
+                image = ImageGrab.grab(bbox=bbox)
+        except Exception:  # noqa: BLE001 - 桌面截图受限时交给页面兜底提示
+            return {"ok": False, "reason": "capture_failed"}
+        if not isinstance(image, Image.Image) or image.width < 16 or image.height < 16:
+            return {"ok": False, "reason": "empty"}
+        if max(image.size) > 2200:
+            scale = 2200 / max(image.size)
+            image = image.resize((max(1, int(image.width * scale)), max(1, int(image.height * scale))), Image.LANCZOS)
+        buffer = io.BytesIO()
+        try:
+            image.convert("RGB").save(buffer, format="PNG", optimize=True)
+        except Exception:  # noqa: BLE001
+            return {"ok": False, "reason": "encode_failed"}
+        encoded = base64.b64encode(buffer.getvalue()).decode("ascii")
+        return {
+            "ok": True,
+            "data_url": f"data:image/png;base64,{encoded}",
+            "name": f"界面截图-{time.strftime('%Y%m%d-%H%M%S')}.png",
             "width": image.width,
             "height": image.height,
         }

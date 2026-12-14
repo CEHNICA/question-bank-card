@@ -2222,16 +2222,7 @@
         box.innerHTML = '';
         box.classList.add('hidden');
         closeOneNoteHistory();
-        if (discoveryMount && window.TugPlugins && eaglePluginSnapshot && eaglePluginSnapshot.onenote_detected) {
-          window.TugPlugins.renderDiscoveryPrompt({
-            pluginId: 'tiyouju-onenote',
-            container: discoveryMount,
-            inline: true,
-            onInstalled: () => {
-              void window.TugPlugins.loadActive({ force: true }).then((snap) => applyEaglePluginVisibility(snap));
-            },
-          });
-        } else if (discoveryMount) {
+        if (discoveryMount) {
           discoveryMount.replaceChildren();
           discoveryMount.hidden = true;
         }
@@ -2256,15 +2247,27 @@
         ? `openOneNotePage('${escapeInlineJsArg(q.id)}')`
         : `startOneNoteAttempt('${escapeInlineJsArg(q.id)}')`;
       const splitClass = `onenote-open-split${busyHere ? ' is-busy' : ''}`;
+      const noteCount = Number((q.onenote && q.onenote.practice_count) || 0) || practices.length;
+      const latestDay = practices.length && practices[0] && practices[0].created_at
+        ? formatOneNoteAttemptShortTime(practices[0].created_at)
+        : '';
+      const statusBadgeText = noteCount > 1 ? `${noteCount} 次` : '有笔记';
+      const statusTip = hasNote
+        ? `OneNote 已有${noteCount > 1 ? ` ${noteCount} 次` : ''}笔记${latestDay ? ` · 最近 ${latestDay}` : ''}`
+        : '尚未在 OneNote 中创建本题笔记 (Ctrl+M)';
       box.innerHTML = `
         <div class="onenote-inspector-row">
-          <span class="onenote-inspector-label">OneNote:</span>
+          <div class="onenote-inspector-lead" data-tip-title="${escapeHtml(statusTip)}">
+            <span class="note-status-dot ${hasNote ? 'is-onenote' : 'is-idle'}" aria-hidden="true"></span>
+            <span class="onenote-inspector-label${hasNote ? ' is-recorded' : ''}">OneNote</span>
+            ${hasNote ? `<span class="note-status-pill is-onenote">${escapeHtml(statusBadgeText)}</span>` : ''}
+          </div>
           <div class="onenote-inspector-actions">
             <span class="${splitClass}">
               <button
                 type="button"
                 ${busyHere ? 'disabled' : `onclick="${primaryOnclick}"`}
-                class="onenote-open-main"
+                class="onenote-open-main${hasNote ? ' is-recorded-onenote' : ''}"
               >
                 ${busyHere ? '<span class="onenote-btn-spin" aria-hidden="true"></span>' : ''}
                 <span>${primaryLabel}</span>
@@ -2284,10 +2287,10 @@
             <button
               type="button"
               onclick="startOneNoteAttempt('${escapeInlineJsArg(q.id)}')"
-              class="px-2 py-0.5 rounded text-xs font-medium bg-emerald-50 text-emerald-700 border border-emerald-200 hover:bg-emerald-100 transition-colors cursor-pointer"
+              class="onenote-open-add"
               title="在当前页右侧空白区追加本题配图并标注今天日期 (Ctrl+Shift+M)"
               aria-label="右侧追加今日重做"
-            >+</button>
+            ><svg viewBox="0 0 12 12" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" aria-hidden="true"><path d="M6 2.5v7M2.5 6h7"/></svg></button>
             ` : ''}
           </div>
         </div>
@@ -2494,24 +2497,42 @@
       const openPopover = document.getElementById('whiteboardHistoryPopover');
       if (openPopover && openPopover.dataset.qid !== qid) closeWhiteboardHistory();
       const cachedBoards = whiteboardBoardsCache.get(qid);
-      const paint = (boards) => {
+      const paint = (boards, knownCount) => {
         if (!box || String(currentActiveQuestionId || '') !== qid) return;
         const list = Array.isArray(boards) ? boards : [];
-        const hasBoard = list.length > 0;
+        const boardCount = list.length || Math.max(0, Number(knownCount || 0));
+        const hasBoard = boardCount > 0;
         const showHistory = list.length > 1;
         const primaryLabel = hasBoard ? '打开' : '打开白板';
         const primaryTitle = hasBoard
           ? '继续上次手写白板演草 (Ctrl+H)'
           : '在离线手写白板中做题并演草 (Ctrl+H)';
+        const latest = list[0] || null;
+        let latestHint = '';
+        if (latest) {
+          const day = typeof formatWhiteboardDateLabel === 'function'
+            ? formatWhiteboardDateLabel(latest.updated_at || latest.created_at, typeof localDateKey === 'function' ? localDateKey() : '')
+            : '';
+          const strokes = Number(latest.stroke_count || 0);
+          const parts = [day, strokes > 0 ? `${strokes} 笔` : ''].filter(Boolean);
+          if (parts.length) latestHint = ` · 最近 ${parts.join(' ')}`;
+        }
+        const statusTip = hasBoard
+          ? `手写白板已有 ${boardCount} 页草稿${latestHint}`
+          : '本题暂无手写白板演草 (Ctrl+H)';
         box.innerHTML = `
           <div class="onenote-inspector-row">
-            <span class="onenote-inspector-label">手写白板:</span>
+            <div class="onenote-inspector-lead" data-tip-title="${typeof escapeHtml === 'function' ? escapeHtml(statusTip) : statusTip}">
+              <span class="note-status-dot ${hasBoard ? 'is-whiteboard' : 'is-idle'}" aria-hidden="true"></span>
+              <span class="onenote-inspector-label${hasBoard ? ' is-recorded' : ''}">手写白板</span>
+              ${hasBoard ? `<span class="note-status-pill is-whiteboard">${boardCount} 页</span>` : ''}
+            </div>
             <div class="onenote-inspector-actions">
               <span class="onenote-open-split">
                 <button
                   type="button"
                   onclick="openQuestionWhiteboard('${escapeInlineJsArg(qid)}')"
-                  class="onenote-open-main"
+                  class="onenote-open-main${hasBoard ? ' is-recorded-whiteboard' : ''}"
                   title="${primaryTitle}"
                 >
                   <span>${primaryLabel}</span>
@@ -2540,7 +2561,7 @@
           </div>
         `;
       };
-      paint(cachedBoards || []);
+      paint(cachedBoards || [], cachedBoards === undefined ? Number(q.whiteboardCount || 0) : cachedBoards.length);
       if (cachedBoards === undefined && typeof fetch === 'function') {
         fetch(`${API_BASE}/api/whiteboards?publication_id=${encodeURIComponent(qid)}`)
           .then(resp => (resp.ok ? resp.json() : null))
@@ -2548,7 +2569,8 @@
             if (!data || !data.ok) return;
             const list = sortWhiteboardsLatestFirst(Array.isArray(data.boards) ? data.boards : []);
             whiteboardBoardsCache.set(qid, list);
-            paint(list);
+            q.whiteboardCount = list.length;
+            paint(list, list.length);
           })
           .catch(() => {});
       }
@@ -2978,6 +3000,7 @@
         variantPeers: Array.isArray(item.variant_peers) ? item.variant_peers : [],
         aiSuggestedTags: buildPendingTagSuggestions(tagSuggestion, parsedTags),
         onenote: item.onenote || (item.extras && item.extras.onenote) || null,
+        whiteboardCount: Number(item.whiteboard_count || 0),
         sharedOneNoteIds: item.shared_onenote_solution_ids || [],
         publishedAt: item.published_at || item.publishedAt || '',
         lastViewedAt: item.last_viewed_at || item.lastViewedAt || '',
@@ -4310,7 +4333,7 @@
     }
 
     // ================= Eagle 工作台内置偏好与系统设置弹窗 (Ctrl+,) =================
-    const eaglePrefsMounted = { general: false, display: false, transfer: false, plugins: false, about: false };
+    const eaglePrefsMounted = { general: false, display: false, transfer: false, plugins: false, feedback: false, about: false };
     let eaglePrefsFeatureInit = false;
 
     const EAGLE_PREF_LEADS = {
@@ -4319,6 +4342,7 @@
       transfer: '支持本机轻量还原点与手动导出到自选文件夹；合并恢复只增不减，不删原有题库。',
       plugins: '按需开启或免费安装扩展模块；未启用的插件不占用主界面空间。',
       help: '常用快捷键、工作台使用指南与完整练习入口。',
+      feedback: '随手截下问题界面送进反馈箱，攒好后统一写说明发给作者或导出发给其他人。',
       about: '查看软件版本、开源代码地址和官网自动更新状态。'
     };
 
@@ -4392,6 +4416,12 @@
         const aiHost = document.getElementById('eaglePrefAiConnectMount');
         if (aiHost && isEaglePluginEnabled('tiyouju-assistant-bridge', true) && window.AssistantConnect && typeof window.AssistantConnect.mount === 'function') {
           void window.AssistantConnect.mount(aiHost);
+        }
+      } else if (tab === 'feedback') {
+        const fbHost = document.getElementById('eaglePrefFeedbackMount');
+        if (fbHost && window.TugFeedback && typeof window.TugFeedback.mount === 'function') {
+          window.TugFeedback.mount(fbHost);
+          eaglePrefsMounted.feedback = true;
         }
       } else if (tab === 'about') {
         void loadEaglePrefAbout();
@@ -4910,40 +4940,91 @@
             <span class="text-[10px] text-sky-600 font-mono shrink-0">升级文字版</span>
           </div>
           ` : ''}
-          <div data-ctx-sep="1" class="my-1 border-t border-slate-100"></div>
-          <div
-            data-ctx-item="1"
-            onclick="openQuestionWhiteboard('${q.id}'); hideEagleContextMenu();"
-            class="flex items-center justify-between px-2.5 py-1.5 rounded text-emerald-900 bg-emerald-50 hover:bg-emerald-100 cursor-pointer transition-colors group font-semibold mb-1"
-          >
-            <div class="flex items-center gap-2">
-              <span class="text-sm">✏️</span>
-              <span>在内置白板中做题</span>
-            </div>
-            <span class="text-[10px] text-emerald-700 font-mono">含伴学</span>
-          </div>
-          ${!hasOneNote ? `
-          <div 
-            data-ctx-item="1"
-            onclick="goOneNote('${q.id}'); hideEagleContextMenu();" 
-            class="flex items-center justify-between px-2.5 py-1.5 rounded text-purple-900 bg-purple-50 hover:bg-purple-100 cursor-pointer transition-colors group font-semibold"
-          >
-            <div class="flex items-center gap-2">
-              <span class="text-sm">📝</span>
-              <span>在 OneNote 中做题</span>
-            </div>
-            <span class="text-[10px] text-purple-600 font-mono">一键拉起</span>
-          </div>
-          ` : `
-          <div 
-            data-ctx-item="1"
-            onclick="unbindOneNotePage('${q.id}'); hideEagleContextMenu();" 
-            class="flex items-center gap-2 px-2.5 py-1.5 rounded text-rose-600 hover:bg-rose-50 cursor-pointer transition-colors"
-          >
-            <span class="text-sm">✕</span>
-            <span>取消 OneNote 笔记关联</span>
-          </div>
-          `}
+          ${(() => {
+            const wbEnabled = typeof isEaglePluginEnabled !== 'function' || isEaglePluginEnabled('tiyouju-whiteboard', true);
+            const oneNoteEnabled = typeof isEaglePluginEnabled === 'function' ? isEaglePluginEnabled('tiyouju-onenote', false) : true;
+            if (!wbEnabled && !oneNoteEnabled) return '';
+            const cachedWb = typeof whiteboardBoardsCache !== 'undefined' ? whiteboardBoardsCache.get(String(q.id)) : undefined;
+            const wbCount = Array.isArray(cachedWb) ? cachedWb.length : Math.max(0, Number(q.whiteboardCount || 0));
+            const oneList = typeof oneNotePracticeList === 'function' ? oneNotePracticeList(q).practices : [];
+            const oneCount = Number((q.onenote && q.onenote.practice_count) || 0) || oneList.length;
+            const blocks = ['<div data-ctx-sep="1" class="my-1 border-t border-slate-100"></div>'];
+            if (wbEnabled) {
+              blocks.push(`
+                <div
+                  data-ctx-item="1"
+                  onclick="openQuestionWhiteboard('${q.id}'); hideEagleContextMenu();"
+                  class="flex items-center justify-between px-2.5 py-1.5 rounded text-emerald-900 bg-emerald-50 hover:bg-emerald-100 cursor-pointer transition-colors group font-semibold mb-1"
+                >
+                  <div class="flex items-center gap-2 min-w-0">
+                    <span class="note-status-dot ${wbCount > 0 ? 'is-whiteboard' : 'is-idle'}" aria-hidden="true"></span>
+                    <span class="truncate">${wbCount > 0 ? '打开手写白板' : '在手写白板中做题'}</span>
+                  </div>
+                  <span class="text-[10px] text-emerald-700 font-mono shrink-0">${wbCount > 0 ? `${wbCount} 页草稿` : 'Ctrl+H'}</span>
+                </div>
+              `);
+              if (wbCount > 0) {
+                blocks.push(`
+                  <div
+                    data-ctx-item="1"
+                    onclick="openQuestionWhiteboard('${q.id}', true); hideEagleContextMenu();"
+                    class="flex items-center justify-between gap-2 px-2.5 py-1 rounded text-slate-600 hover:bg-slate-100 cursor-pointer transition-colors text-[11px] mb-1"
+                  >
+                    <span class="truncate">+ 新建白板重做页</span>
+                    <span class="text-[10px] text-slate-400 font-mono shrink-0">Ctrl+Shift+H</span>
+                  </div>
+                `);
+              }
+            }
+            if (oneNoteEnabled) {
+              if (!hasOneNote) {
+                blocks.push(`
+                  <div
+                    data-ctx-item="1"
+                    onclick="goOneNote('${q.id}'); hideEagleContextMenu();"
+                    class="flex items-center justify-between px-2.5 py-1.5 rounded text-purple-900 bg-purple-50 hover:bg-purple-100 cursor-pointer transition-colors group font-semibold"
+                  >
+                    <div class="flex items-center gap-2 min-w-0">
+                      <span class="note-status-dot is-idle" aria-hidden="true"></span>
+                      <span class="truncate">在 OneNote 中做题</span>
+                    </div>
+                    <span class="text-[10px] text-purple-600 font-mono shrink-0">Ctrl+M</span>
+                  </div>
+                `);
+              } else {
+                blocks.push(`
+                  <div
+                    data-ctx-item="1"
+                    onclick="openOneNotePage('${q.id}'); hideEagleContextMenu();"
+                    class="flex items-center justify-between px-2.5 py-1.5 rounded text-purple-900 bg-purple-50 hover:bg-purple-100 cursor-pointer transition-colors group font-semibold mb-1"
+                  >
+                    <div class="flex items-center gap-2 min-w-0">
+                      <span class="note-status-dot is-onenote" aria-hidden="true"></span>
+                      <span class="truncate">打开 OneNote 笔记</span>
+                    </div>
+                    <span class="text-[10px] text-purple-700 font-mono shrink-0">${oneCount > 1 ? `${oneCount} 次记录` : '有笔记'}</span>
+                  </div>
+                  <div
+                    data-ctx-item="1"
+                    onclick="startOneNoteAttempt('${q.id}'); hideEagleContextMenu();"
+                    class="flex items-center justify-between gap-2 px-2.5 py-1 rounded text-slate-600 hover:bg-slate-100 cursor-pointer transition-colors text-[11px]"
+                  >
+                    <span class="truncate">+ 追加今日练习</span>
+                    <span class="text-[10px] text-slate-400 font-mono shrink-0">Ctrl+Shift+M</span>
+                  </div>
+                  <div
+                    data-ctx-item="1"
+                    onclick="unbindOneNotePage('${q.id}'); hideEagleContextMenu();"
+                    class="flex items-center gap-2 px-2.5 py-1 rounded text-rose-600 hover:bg-rose-50 cursor-pointer transition-colors text-[11px]"
+                  >
+                    <span>✕</span>
+                    <span>取消 OneNote 笔记关联</span>
+                  </div>
+                `);
+              }
+            }
+            return blocks.join('');
+          })()}
           <div data-ctx-sep="1" class="my-1 border-t border-slate-100"></div>
           ${copyFlyout}
           ${moreFlyout}
@@ -7470,16 +7551,6 @@
               >
                 ${getHeartIconSvg(isFav, 'w-3.5 h-3.5')}
               </button>
-
-              ${hasQuestionOneNote(q) ? `
-              <button 
-                onclick="event.stopPropagation(); openOneNotePage('${q.id}')" 
-                class="ml-1 text-[11px] font-semibold text-purple-700 bg-purple-50 hover:bg-purple-100 border border-purple-200/90 px-1.5 py-0.5 rounded flex items-center gap-1 cursor-pointer transition-colors shadow-2xs"
-              >
-                <span>📝</span>
-                <span>OneNote 有笔记</span>
-              </button>
-              ` : ''}
             </div>
 
             <div class="flex items-center gap-2 shrink-0 whitespace-nowrap qc-card-head-right"></div>
@@ -7611,15 +7682,6 @@
             ${Array.isArray(q.evidenceSources) && q.evidenceSources.length > 0 ? `<button type="button" onclick="event.stopPropagation(); openOriginalPaperModal('${escapeInlineJsArg(q.documentId || '')}', ${Number.isInteger(q.sourcePageIdx) ? q.sourcePageIdx : 0}, '${escapeInlineJsArg(q.source || '')}', '${escapeInlineJsArg(q.id)}')" class="px-1.5 py-0.5 rounded text-[10px] font-semibold text-amber-800 bg-amber-50 hover:bg-amber-100 border border-amber-200/90 cursor-pointer shrink-0">📄 ${1 + q.evidenceSources.length}源</button>` : ''}
             ${Array.isArray(q.variantPeers) && q.variantPeers.length > 0 ? `<span class="px-1.5 py-0.5 rounded text-[10px] font-semibold text-indigo-700 bg-indigo-50 border border-indigo-200/90 shrink-0">🔄 变式(${1 + q.variantPeers.length})</span>` : ''}
             ${renderUsageBadgeHtml(q)}
-            ${hasQuestionOneNote(q) ? `
-            <button 
-              onclick="event.stopPropagation(); openOneNotePage('${q.id}')" 
-              class="px-1.5 py-0.5 rounded text-[10px] font-semibold text-purple-700 bg-purple-50 hover:bg-purple-100 border border-purple-200/90 cursor-pointer transition-colors shrink-0 flex items-center gap-0.5"
-            >
-              <span>📝</span>
-              <span>有笔记</span>
-            </button>
-            ` : ''}
             <span class="text-[10px] text-slate-400 truncate max-w-[90px] hidden xl:inline-block font-mono" data-tip-title="${escapeHtml(q.source)}" data-tip-when-truncated="1">${escapeHtml(q.source)}</span>
             <button 
               type="button"

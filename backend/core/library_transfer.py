@@ -85,7 +85,7 @@ DELETION_BATCH_TABLE = "core_questiondeletionbatch"
 # 1.26.19：加上 backups 和 imports —— 备份包本身**绝不能**打进另一个备份包里。
 # 以前没排除 backups，结果是：自动备份把上一次的备份包也打了进去，每打一次
 # 包就大一倍（63 GB 的教训），最后把磁盘塞满，整个题库都打不开了。
-SKIP_DIRECTORIES = {"chunks", "pages", "backups", "imports", "companion-monitor"}
+SKIP_DIRECTORIES = {"chunks", "pages", "backups", "imports", "companion-monitor", "feedback"}
 SKIP_NAMES = {
     "features.json",
     "mineru_engine.json",

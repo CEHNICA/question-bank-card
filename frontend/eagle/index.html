@@ -23,6 +23,7 @@
   <!-- 晨光松翠浅色主题层：独立文件，删掉这一行即回退原样式。 -->
   <link rel="stylesheet" href="/tug-theme.css">
   <link rel="stylesheet" href="/static/plugins.css?v=3">
+  <link rel="stylesheet" href="/static/feedback.css?v=1">
   <script>
     // ES5 早期启动报错采集：即使处于旧版 IE/过旧内核或主脚本加载失败，也能记录原因而不是永远停在「正在载入」。
     (function () {
@@ -304,6 +305,7 @@
                 </svg>
                 <span id="commUploadToolbarLabel" class="hidden font-mono font-semibold text-emerald-700"></span>
               </button>
+              <span data-feedback-trigger-slot="eagle"></span>
             </div>
             <span class="eagle-tb-sep" aria-hidden="true"></span>
             <button
@@ -522,6 +524,7 @@
               <span id="tugHomeVersionBadge" class="tug-home-ver">本地题库</span>
             </div>
             <div class="tug-home-head-right">
+              <span data-feedback-trigger-slot="eagle-home"></span>
               <span class="tug-home-stat-pill">
                 <span class="tug-home-stat-dot" aria-hidden="true"></span>
                 <span id="tugHomeTotalStat">本地私家题库 · 零云端上传</span>
@@ -613,6 +616,10 @@
                 <span>OneNote 有笔记</span>
                 <span id="tugHomeChipOneNoteCount" class="tug-home-chip-count">0</span>
               </button>
+              <a href="/knowledge-graph" class="tug-home-chip no-underline hidden" hidden data-plugin-slot="tiyouju-knowledge-graph">
+                <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="6" cy="12" r="3"/><circle cx="18" cy="6" r="3"/><circle cx="18" cy="18" r="3"/><path d="M8.7 10.7 15.3 7.3M8.7 13.3l6.6 3.4"/></svg>
+                <span>知识图谱</span>
+              </a>
               <button type="button" class="tug-home-chip" id="tugHomeChipDedup">
                 <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="8" y="8" width="13" height="13" rx="2"/><path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"/></svg>
                 <span>查重与变式</span>
@@ -1223,8 +1230,14 @@
         <a href="/whiteboard" data-plugin-slot="tiyouju-whiteboard" class="eagle-menu-item" title="打开离线内置手写白板 (Ctrl+H)">
           <span class="eagle-menu-item-left"><span class="eagle-menu-icon" aria-hidden="true"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="4" width="18" height="14" rx="2"/><path d="M8 21h8M12 18v3"/><path d="m8.5 13 2.5-2.5 2 2 3-3.5"/></svg></span><span class="truncate">手写白板</span></span>
         </a>
+        <a href="/knowledge-graph" data-plugin-slot="tiyouju-knowledge-graph" class="eagle-menu-item hidden" hidden title="打开知识图谱（先修依赖与综合题共现网络）">
+          <span class="eagle-menu-item-left"><span class="eagle-menu-icon" aria-hidden="true"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><circle cx="6" cy="12" r="3"/><circle cx="18" cy="6" r="3"/><circle cx="18" cy="18" r="3"/><path d="M8.7 10.7 15.3 7.3M8.7 13.3l6.6 3.4"/></svg></span><span class="truncate">知识图谱</span></span>
+        </a>
         <button type="button" onclick="openEaglePreferencesModal('plugins'); hideEagleAppMainMenu();" class="eagle-menu-item">
           <span class="eagle-menu-item-left"><span class="eagle-menu-icon" aria-hidden="true"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="M12 2v4M12 18v4M4.93 4.93l2.83 2.83M16.24 16.24l2.83 2.83M2 12h4M18 12h4M4.93 19.07l2.83-2.83M16.24 7.76l2.83-2.83"/></svg></span><span class="truncate">扩展中心</span></span>
+        </button>
+        <button type="button" onclick="openEaglePreferencesModal('feedback'); hideEagleAppMainMenu();" class="eagle-menu-item">
+          <span class="eagle-menu-item-left"><span class="eagle-menu-icon" aria-hidden="true"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="M4 8a2 2 0 0 1 2-2h2.2l1.2-1.6A1.5 1.5 0 0 1 10.6 4h2.8a1.5 1.5 0 0 1 1.2.6L15.8 6H18a2 2 0 0 1 2 2v9a2 2 0 0 1-2 2H6a2 2 0 0 1-2-2V8Z"/><circle cx="12" cy="12.5" r="3.2"/></svg></span><span class="truncate">反馈箱与截图设置</span></span>
         </button>
         <button type="button" onclick="openTagManagerModal(); hideEagleAppMainMenu();" class="eagle-menu-item">
           <span class="eagle-menu-item-left"><span class="eagle-menu-icon" aria-hidden="true"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="M20.59 13.41 13.42 20.58a2 2 0 0 1-2.83 0L2 12V2h10l8.59 8.59a2 2 0 0 1 0 2.82Z"/><line x1="7" y1="7" x2="7.01" y2="7"/></svg></span><span class="truncate">标签管理中心</span></span>
@@ -1747,6 +1760,7 @@
           <button type="button" role="tab" class="eagle-pref-nav-btn" data-pref-tab="transfer" aria-selected="false" onclick="switchEaglePrefTab('transfer')">💾 备份与迁移</button>
           <button type="button" role="tab" class="eagle-pref-nav-btn" data-pref-tab="plugins" aria-selected="false" onclick="switchEaglePrefTab('plugins')">🧩 扩展中心</button>
           <button type="button" role="tab" class="eagle-pref-nav-btn" data-pref-tab="help" aria-selected="false" onclick="switchEaglePrefTab('help')">📖 帮助与快捷键</button>
+          <button type="button" role="tab" class="eagle-pref-nav-btn" data-pref-tab="feedback" aria-selected="false" onclick="switchEaglePrefTab('feedback')">📮 反馈箱</button>
           <button type="button" role="tab" class="eagle-pref-nav-btn" data-pref-tab="about" aria-selected="false" onclick="switchEaglePrefTab('about')">ℹ️ 关于与更新</button>
         </nav>
         <div class="eagle-pref-body">
@@ -1840,6 +1854,9 @@
                 <a class="button" href="/settings#settingsReview">打开完整帮助与新手练习</a>
               </div>
             </section>
+          </div>
+          <div id="eaglePrefPaneFeedback" data-pref-pane="feedback" class="hidden space-y-4">
+            <div id="eaglePrefFeedbackMount"></div>
           </div>
           <div id="eaglePrefPaneAbout" data-pref-pane="about" class="hidden space-y-4">
             <section class="settings-section">
@@ -2589,6 +2606,7 @@
   <script src="/static/whiteboard-stickers.js" defer></script>
   <script src="/static/companion-plugin-settings.js?v=2" defer></script>
   <script src="/static/plugins.js?v=2" defer></script>
+  <script src="/static/feedback.js?v=1" defer></script>
   <script src="/browser-interactions.js" defer></script>
   <script src="/tug-home.js" defer></script>
   <script>

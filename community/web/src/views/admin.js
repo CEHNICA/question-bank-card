@@ -10,6 +10,7 @@ const TABS = [
   ["taken_down", "已下架"],
   ["withdrawn", "已撤回"],
   ["reports", "举报"],
+  ["feedback", "用户反馈"],
   ["users", "用户"],
 ];
 
@@ -24,7 +25,13 @@ export async function adminView() {
   ).join("");
   const [storage, body] = await Promise.all([
     api("/api/admin/storage").catch(() => null),
-    tab === "reports" ? reportsHtml() : tab === "users" ? usersHtml() : packsHtml(tab),
+    tab === "reports"
+      ? reportsHtml()
+      : tab === "feedback"
+        ? feedbackHtml()
+        : tab === "users"
+          ? usersHtml()
+          : packsHtml(tab),
   ]);
   const storageBar = storage
     ? `<div class="card mt-3 flex flex-wrap items-center justify-between gap-3 px-4 py-3 text-xs text-slate-600">
@@ -89,6 +96,73 @@ async function reportsHtml() {
           <button class="btn" data-resolve="${r.id}" data-action="dismiss">驳回举报</button></div></div>`;
     })
     .join("")}</div>`;
+}
+
+async function feedbackHtml() {
+  const status = queryParams().get("status") || "new";
+  const { items = [], counts = {}, total_image_bytes = 0 } = await api(
+    `/api/admin/feedback?status=${encodeURIComponent(status)}`,
+  );
+  const catLabel = { bug: "问题反馈", suggestion: "功能建议", question: "使用疑问", other: "其他" };
+  const statusLabel = { new: "未处理", read: "已读", resolved: "已解决", archived: "已归档" };
+  const filters = [
+    ["new", `未处理 (${counts.new || 0})`],
+    ["read", `已读 (${counts.read || 0})`],
+    ["resolved", `已解决 (${counts.resolved || 0})`],
+    ["all", `全部 (${counts.all || 0})`],
+  ]
+    .map(
+      ([k, label]) =>
+        `<a href="#/admin?tab=feedback&status=${k}" class="nav-link ${status === k ? "is-active" : ""}">${label}</a>`,
+    )
+    .join("");
+  const head = `<div class="mb-3 flex flex-wrap items-center justify-between gap-2">
+    <div class="flex flex-wrap gap-1.5 text-xs">${filters}</div>
+    <span class="text-xs text-slate-500">反馈截图占用：${megabytes(total_image_bytes)}</span>
+  </div>`;
+  if (!items.length) {
+    return `${head}<div class="card p-8 text-center text-sm text-slate-400">当前筛选下没有用户反馈。</div>`;
+  }
+  const cards = items
+    .map((item) => {
+      const thumbs = (item.images || [])
+        .map((img, i) =>
+          img.url
+            ? `<figure class="overflow-hidden rounded-lg border border-slate-200 bg-slate-50">
+                <a href="${img.url}" target="_blank" rel="noopener noreferrer" class="block">
+                  <img src="${img.url}" alt="截图 ${i + 1}" class="h-36 w-full object-cover hover:opacity-90" loading="lazy">
+                </a>
+                <figcaption class="px-2 py-1.5 text-[11px] text-slate-600">
+                  <div class="font-medium text-slate-700">图 ${i + 1} · ${escapeHtml(img.scene || img.page_path || "题有据界面")}</div>
+                  ${img.caption ? `<div class="mt-0.5 text-slate-500">${escapeHtml(img.caption)}</div>` : ""}
+                </figcaption>
+              </figure>`
+            : `<div class="rounded-lg border border-dashed border-slate-200 p-3 text-xs text-slate-400">图 ${i + 1} 已清理</div>`,
+        )
+        .join("");
+      return `<div class="card p-4">
+        <div class="flex flex-wrap items-center gap-2 text-xs text-slate-500">
+          <strong class="font-mono text-slate-800">${escapeHtml(item.id)}</strong>
+          <span class="chip">${catLabel[item.category] || "反馈"}</span>
+          <span class="chip ${item.status === "new" ? "bg-amber-50 text-amber-700" : item.status === "resolved" ? "bg-emerald-50 text-emerald-700" : ""}">${statusLabel[item.status] || item.status}</span>
+          ${item.app_version ? `<span>版本 ${escapeHtml(item.app_version)}</span>` : ""}
+          ${item.platform ? `<span>${escapeHtml(item.platform)}</span>` : ""}
+          ${item.contact ? `<span class="text-emerald-700">联系：${escapeHtml(item.contact)}</span>` : ""}
+          <span class="ml-auto">${timeAgo(item.created_at)}</span>
+        </div>
+        <div class="mt-2 whitespace-pre-wrap text-sm leading-relaxed text-slate-800">${escapeHtml(item.message)}</div>
+        ${thumbs ? `<div class="mt-3 grid grid-cols-1 gap-2.5 sm:grid-cols-2 lg:grid-cols-3">${thumbs}</div>` : ""}
+        ${item.admin_note ? `<div class="mt-2 rounded bg-slate-50 px-2.5 py-1.5 text-xs text-slate-600">处理备注：${escapeHtml(item.admin_note)}</div>` : ""}
+        <div class="mt-3 flex flex-wrap gap-2">
+          ${item.status !== "read" ? `<button class="btn btn-sm" data-fb-status="${escapeHtml(item.id)}" data-status="read">标记已读</button>` : ""}
+          ${item.status !== "resolved" ? `<button class="btn btn-sm btn-primary" data-fb-status="${escapeHtml(item.id)}" data-status="resolved">标记已解决</button>` : ""}
+          <button class="btn btn-sm" data-fb-note="${escapeHtml(item.id)}" data-current-status="${escapeHtml(item.status)}" data-current-note="${escapeHtml(item.admin_note || "")}">写备注</button>
+          ${!item.images_purged_at && (item.images || []).length ? `<button class="btn btn-sm btn-danger" data-fb-purge="${escapeHtml(item.id)}">清理截图省空间</button>` : ""}
+        </div>
+      </div>`;
+    })
+    .join("");
+  return `${head}<div class="space-y-3">${cards}</div>`;
 }
 
 async function usersHtml() {
@@ -185,6 +259,45 @@ function bindActions() {
           body: buyers > 0 ? { force: true } : {},
         });
         toast("已清理 R2 文件。", "success");
+        adminView();
+      });
+    }),
+  );
+  document.querySelectorAll("[data-fb-status]").forEach((button) =>
+    button.addEventListener("click", () => {
+      busy(button, async () => {
+        await api(`/api/admin/feedback/${encodeURIComponent(button.dataset.fbStatus)}/status`, {
+          method: "POST",
+          body: { status: button.dataset.status },
+        });
+        toast("反馈状态已更新。", "success");
+        adminView();
+      });
+    }),
+  );
+  document.querySelectorAll("[data-fb-note]").forEach((button) =>
+    button.addEventListener("click", () => {
+      const note = window.prompt("填写处理备注（仅管理员可见）：", button.dataset.currentNote || "");
+      if (note === null) return;
+      busy(button, async () => {
+        await api(`/api/admin/feedback/${encodeURIComponent(button.dataset.fbNote)}/status`, {
+          method: "POST",
+          body: { status: button.dataset.currentStatus || "read", admin_note: note },
+        });
+        toast("备注已保存。", "success");
+        adminView();
+      });
+    }),
+  );
+  document.querySelectorAll("[data-fb-purge]").forEach((button) =>
+    button.addEventListener("click", () => {
+      if (!window.confirm("从 R2 删除这条反馈的截图以释放空间（保留文字记录），确定？")) return;
+      busy(button, async () => {
+        await api(`/api/admin/feedback/${encodeURIComponent(button.dataset.fbPurge)}/purge-images`, {
+          method: "POST",
+          body: {},
+        });
+        toast("反馈截图已清理。", "success");
         adminView();
       });
     }),

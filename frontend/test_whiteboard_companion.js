@@ -230,13 +230,15 @@ describe("内置白板前端壳层与 Sidecar 伴学协议对接测试", () => {
     assert.ok(renderSrc && sortSrc && openSrc, "应包含白板详情栏与排序/打开函数");
 
     assert.match(css, /\.onenote-open-add\s*\{/, "CSS 应定义与 .onenote-open-main 等高的 .onenote-open-add");
+    assert.match(css, /\.note-status-dot\.is-whiteboard/, "CSS 应定义右下角白板亮翠状态点");
+    assert.match(css, /\.note-status-dot\.is-onenote/, "CSS 应定义右下角 OneNote 淡紫状态点");
     assert.match(renderSrc, /class="onenote-open-split"/);
-    assert.match(renderSrc, /class="onenote-open-main"/);
+    assert.match(renderSrc, /class="onenote-open-main/);
     assert.match(renderSrc, /class="onenote-open-toggle"/);
     assert.match(renderSrc, /class="onenote-open-add"/);
     assert.doesNotMatch(renderSrc, /bg-emerald-50/, "详情栏白板按钮不应再使用突兀的浅绿底样式");
 
-    // 真实执行 renderInspectorWhiteboardBox 验证 0 / 1 / 2 页三种形态
+    // 真实执行 renderInspectorWhiteboardBox 验证 0 / 1 / 2 页三种形态与右下角提示点/计数微标
     const box = {
       innerHTML: "",
       hidden: true,
@@ -253,6 +255,7 @@ describe("内置白板前端壳层与 Sidecar 伴学协议对接测试", () => {
       String,
       Number,
       Boolean,
+      Math,
       encodeURIComponent,
       ONENOTE_HISTORY_CHEVRON: "<svg></svg>",
       API_BASE: "",
@@ -260,6 +263,7 @@ describe("内置白板前端壳层与 Sidecar 伴学协议对接测试", () => {
       whiteboardBoardsCache: cache,
       isEaglePluginEnabled: () => true,
       escapeInlineJsArg: (v) => String(v),
+      escapeHtml: (v) => String(v),
       closeWhiteboardHistory: () => {},
       document: {
         getElementById: (id) => (id === "metaWhiteboardBox" ? box : null),
@@ -273,28 +277,33 @@ describe("内置白板前端壳层与 Sidecar 伴学协议对接测试", () => {
     };
     vm.runInNewContext(`${sortSrc}\n${openSrc}\n${renderSrc}`, ctx);
 
-    // 0 张白板：单颗「打开白板」，不显示 + 也不显示下拉箭头
+    // 0 张白板：空心微点 + 单颗「打开白板」，无计数胶囊、无 +、无下拉箭头
     cache.set("q-1", []);
-    ctx.renderInspectorWhiteboardBox({ id: "q-1" });
+    ctx.renderInspectorWhiteboardBox({ id: "q-1", whiteboardCount: 0 });
+    assert.match(box.innerHTML, /note-status-dot is-idle/);
+    assert.doesNotMatch(box.innerHTML, /note-status-pill/);
     assert.match(box.innerHTML, /<span>打开白板<\/span>/);
     assert.doesNotMatch(box.innerHTML, /onenote-open-add/);
     assert.doesNotMatch(box.innerHTML, /onenote-open-toggle/);
 
-    // 1 张白板：「打开」+「+」，无下拉箭头
-    cache.set("q-1", [{ id: "b-1", title: "草稿 1 · 12-12", updated_at: "2026-12-12T10:00:00Z" }]);
-    ctx.renderInspectorWhiteboardBox({ id: "q-1" });
+    // 1 张白板：亮翠微点 +「1 页」+「打开」+「+」，无下拉箭头
+    cache.set("q-1", [{ id: "b-1", title: "草稿 1 · 12-12", updated_at: "2026-12-12T10:00:00Z", stroke_count: 18 }]);
+    ctx.renderInspectorWhiteboardBox({ id: "q-1", whiteboardCount: 1 });
+    assert.match(box.innerHTML, /note-status-dot is-whiteboard/);
+    assert.match(box.innerHTML, /note-status-pill is-whiteboard">1 页<\/span>/);
     assert.match(box.innerHTML, /<span>打开<\/span>/);
     assert.match(box.innerHTML, /class="onenote-open-add"/);
     assert.doesNotMatch(box.innerHTML, /onenote-open-toggle/);
 
-    // 多张白板：「打开 | ▾」+「+」
+    // 多张白板：亮翠微点 +「2 页」+「打开 | ▾」+「+」
     const sorted = ctx.sortWhiteboardsLatestFirst([
-      { id: "b-old", title: "草稿 1", updated_at: "2026-12-10T10:00:00Z" },
-      { id: "b-new", title: "重做 2", updated_at: "2026-12-13T09:00:00Z" },
+      { id: "b-old", title: "草稿 1", updated_at: "2026-12-10T10:00:00Z", stroke_count: 10 },
+      { id: "b-new", title: "重做 2", updated_at: "2026-12-13T09:00:00Z", stroke_count: 42 },
     ]);
     assert.equal(sorted[0].id, "b-new");
     cache.set("q-1", sorted);
-    ctx.renderInspectorWhiteboardBox({ id: "q-1" });
+    ctx.renderInspectorWhiteboardBox({ id: "q-1", whiteboardCount: 2 });
+    assert.match(box.innerHTML, /note-status-pill is-whiteboard">2 页<\/span>/);
     assert.match(box.innerHTML, /<span>打开<\/span>/);
     assert.match(box.innerHTML, /class="onenote-open-toggle"/);
     assert.match(box.innerHTML, /toggleWhiteboardHistory\('q-1', event\)/);

@@ -1,0 +1,351 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>知识图谱 · 题有据</title>
+  <link rel="icon" type="image/png" href="/favicon.png">
+  <link rel="stylesheet" href="/vendor/katex/katex.min.css">
+  <link rel="stylesheet" href="/knowledge-graph/knowledge-graph.css">
+</head>
+<body>
+  <!-- Zero-Ghost-UI Gate when plugin is turned off -->
+  <section id="kgDisabledGate" class="kg-disabled-gate" hidden>
+    <div class="kg-disabled-card">
+      <span class="kg-disabled-kicker">开源扩展 · 默认关闭</span>
+      <h1>知识图谱扩展尚未开启</h1>
+      <p>
+        开启后即可基于当前题库自动生成知识点共现网络，并兼容导入课标先修图谱数据包（如 <code>cn-math-taxonomy</code>）或自建学科图谱，随时向上追根溯源、一键去白板刷关联真题。停用或关闭均不删除任何本地数据。
+      </p>
+      <div class="kg-disabled-actions">
+        <button id="kgEnableNowBtn" type="button" class="kg-btn is-primary">免费开启知识图谱</button>
+        <a href="/eagle" class="kg-btn">返回题库工作台</a>
+        <a href="/settings#plugins" class="kg-btn">前往扩展中心</a>
+      </div>
+    </div>
+  </section>
+
+  <!-- Main Studio Shell -->
+  <div id="kgShell" class="kg-shell" hidden>
+    <header class="kg-topbar">
+      <div class="kg-topbar-left">
+        <a href="/eagle" class="kg-back-link" title="返回题库工作台">
+          <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><polyline points="15 18 9 12 15 6"/></svg>
+          <span>题库</span>
+        </a>
+        <div class="kg-brand-title">
+          <span class="kg-brand-dot" aria-hidden="true"></span>
+          <span>知识图谱</span>
+        </div>
+        <select id="kgPackSelect" class="kg-select" aria-label="选择知识图谱包"></select>
+        <select id="kgSubjectSelect" class="kg-select" aria-label="选择学科" hidden></select>
+      </div>
+
+      <div class="kg-topbar-center">
+        <div class="kg-seg" role="tablist" aria-label="视图模式">
+          <button type="button" class="kg-seg-btn is-active" data-kg-mode="focus" role="tab" aria-selected="true">焦点追根</button>
+          <button type="button" class="kg-seg-btn" data-kg-mode="overview" role="tab" aria-selected="false">学段全景</button>
+        </div>
+        <div class="kg-search-wrap">
+          <svg class="kg-search-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="11" cy="11" r="7"/><line x1="21" y1="21" x2="16.65" y2="16.65"/></svg>
+          <input id="kgSearchInput" class="kg-search-input" type="search" placeholder="搜索知识点、章节或领域…" autocomplete="off">
+          <span class="kg-search-kbd">/</span>
+        </div>
+      </div>
+
+      <div class="kg-topbar-right">
+        <button id="kgOpenImportBtn" type="button" class="kg-btn is-soft">导入图谱包</button>
+        <button id="kgOpenCreatePackBtn" type="button" class="kg-btn">新建自建图谱</button>
+        <button id="kgAddNodeTopBtn" type="button" class="kg-btn is-primary" hidden>+ 新增知识点</button>
+        <button id="kgExportPackBtn" type="button" class="kg-btn" title="导出当前图谱为 JSON">导出</button>
+        <button id="kgDeletePackBtn" type="button" class="kg-btn is-danger" title="删除当前导入/自建图谱包" hidden>删除包</button>
+      </div>
+    </header>
+
+    <main id="kgWorkspace" class="kg-workspace">
+      <!-- Left Directory Sidebar -->
+      <aside class="kg-sidebar" aria-label="知识点导航">
+        <div class="kg-sidebar-head">
+          <div id="kgStatsRow" class="kg-stats-row">
+            <span>加载中…</span>
+          </div>
+          <div class="kg-filter-row">
+            <select id="kgGradeFilter" class="kg-select" aria-label="按学段筛选">
+              <option value="">全部学段</option>
+            </select>
+            <select id="kgDomainFilter" class="kg-select" aria-label="按领域筛选">
+              <option value="">全部领域</option>
+            </select>
+          </div>
+          <div class="kg-toggle-row">
+            <label class="kg-check-pill">
+              <input id="kgOnlyWithQuestionsChk" type="checkbox">
+              <span>仅看题库已有真题</span>
+            </label>
+          </div>
+        </div>
+        <div id="kgAttributionBar" class="kg-attribution-bar" hidden></div>
+        <div id="kgNodeList" class="kg-node-list" role="listbox" aria-label="知识点列表"></div>
+      </aside>
+
+      <!-- Center SVG Cartography Stage -->
+      <section id="kgStageWrap" class="kg-stage-wrap" aria-label="知识图谱交互画布">
+        <div class="kg-legend" aria-label="关系图例">
+          <span class="kg-legend-item" style="color: var(--kg-hard)"><span class="kg-legend-line"></span>硬前置</span>
+          <span class="kg-legend-item" style="color: var(--kg-soft)"><span class="kg-legend-line is-dashed"></span>软前置</span>
+          <span class="kg-legend-item" style="color: var(--kg-co)"><span class="kg-legend-line"></span>综合题共现</span>
+          <span class="kg-legend-item" style="color: var(--kg-method)"><span class="kg-legend-line is-dashed"></span>解题方法</span>
+          <span class="kg-legend-item" style="color: var(--kg-contrast)"><span class="kg-legend-line is-dashed"></span>易混辨析</span>
+        </div>
+
+        <div id="kgEdgeCard" class="kg-edge-card" hidden>
+          <div class="kg-edge-card-head">
+            <span id="kgEdgeBadge" class="kg-tag-chip is-hard">硬前置</span>
+            <button id="kgEdgeCardClose" type="button" class="kg-dialog-close" aria-label="关闭">✕</button>
+          </div>
+          <div id="kgEdgeRoute" class="kg-edge-card-route"></div>
+          <p id="kgEdgeReason" class="kg-edge-card-reason"></p>
+          <div id="kgEdgeCardActions" class="kg-edge-card-actions"></div>
+        </div>
+
+        <svg id="kgSvg" class="kg-svg" xmlns="http://www.w3.org/2000/svg" role="img" aria-label="知识图谱有向图">
+          <defs>
+            <marker id="kgArrowHard" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="6.5" markerHeight="6.5" orient="auto-start-reverse">
+              <path d="M 0 1.5 L 10 5 L 0 8.5 z" fill="#1d4ed8"></path>
+            </marker>
+            <marker id="kgArrowSoft" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="6.5" markerHeight="6.5" orient="auto-start-reverse">
+              <path d="M 0 1.5 L 10 5 L 0 8.5 z" fill="#b45309"></path>
+            </marker>
+            <marker id="kgArrowSpine" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+              <path d="M 0 1.2 L 10 5 L 0 8.8 z" fill="#0f9668"></path>
+            </marker>
+            <marker id="kgArrowMethod" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="6.5" markerHeight="6.5" orient="auto-start-reverse">
+              <path d="M 0 1.5 L 10 5 L 0 8.5 z" fill="#0f766e"></path>
+            </marker>
+            <marker id="kgArrowContrast" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="6.5" markerHeight="6.5" orient="auto-start-reverse">
+              <path d="M 0 1.5 L 10 5 L 0 8.5 z" fill="#be123c"></path>
+            </marker>
+          </defs>
+          <g id="kgViewport">
+            <g id="kgColumnsLayer"></g>
+            <g id="kgEdgesLayer"></g>
+            <g id="kgNodesLayer"></g>
+          </g>
+        </svg>
+
+        <div id="kgEmptyStage" class="kg-empty-stage" hidden>
+          <div class="kg-empty-box">
+            <h3 id="kgEmptyTitle">当前图谱还没有知识点</h3>
+            <p id="kgEmptyBody">你可以直接导入 <code>cn-math-taxonomy</code> 课标图谱包，或者新建自己的学科图谱并添加节点与先修边。</p>
+            <div style="display:flex; gap:8px; justify-content:center; flex-wrap:wrap;">
+              <button id="kgEmptyImportBtn" type="button" class="kg-btn is-primary">导入知识图谱包</button>
+              <button id="kgEmptyCreateNodeBtn" type="button" class="kg-btn" hidden>+ 新增第一个知识点</button>
+            </div>
+          </div>
+        </div>
+
+        <div class="kg-float-bar" role="toolbar" aria-label="图谱画布控制">
+          <button id="kgTraceSpineBtn" type="button" class="kg-pill-btn" title="高亮从当前节点一路向上回溯的硬前置根基链">追根高亮</button>
+          <span class="kg-float-divider" aria-hidden="true"></span>
+          <label class="kg-float-group" id="kgUpDepthWrap">
+            <span>向上</span>
+            <select id="kgUpDepthSelect" class="kg-depth-select">
+              <option value="1">1层</option>
+              <option value="2" selected>2层</option>
+              <option value="3">3层</option>
+              <option value="4">4层</option>
+            </select>
+          </label>
+          <label class="kg-float-group" id="kgDownDepthWrap">
+            <span>向下</span>
+            <select id="kgDownDepthSelect" class="kg-depth-select">
+              <option value="0">0层</option>
+              <option value="1" selected>1层</option>
+              <option value="2">2层</option>
+            </select>
+          </label>
+          <span class="kg-float-divider" aria-hidden="true"></span>
+          <button id="kgToggleSoftBtn" type="button" class="kg-pill-btn is-active">软前置</button>
+          <button id="kgToggleCoBtn" type="button" class="kg-pill-btn is-active">共现边</button>
+          <span class="kg-float-divider" aria-hidden="true"></span>
+          <button id="kgZoomOutBtn" type="button" class="kg-pill-btn" aria-label="缩小">−</button>
+          <button id="kgZoomFitBtn" type="button" class="kg-pill-btn" title="适应视图">适应</button>
+          <button id="kgZoomInBtn" type="button" class="kg-pill-btn" aria-label="放大">+</button>
+        </div>
+      </section>
+
+      <!-- Right Detail Inspector -->
+      <aside class="kg-inspector" aria-label="知识点详情与关联真题">
+        <div id="kgInspectorBody" class="kg-inspector-body">
+          <p class="kg-insp-desc">在左侧列表或画布中点击任意知识点，即可查看它的先修链、掌握标准与题库关联真题。</p>
+        </div>
+      </aside>
+    </main>
+  </div>
+
+  <!-- Import Dialog -->
+  <dialog id="kgImportDialog" class="kg-dialog">
+    <div class="kg-dialog-head">
+      <h2>导入知识图谱数据包</h2>
+      <button type="button" class="kg-dialog-close" data-close-dialog="kgImportDialog" aria-label="关闭">✕</button>
+    </div>
+    <div class="kg-dialog-body">
+      <div class="kg-license-box">
+        <strong>兼容 <code>xiaoyang111222/cn-math-taxonomy</code>（4,412 知识点 · 7,068 先修边）</strong><br>
+        题有据主程序不内置第三方数据。该开源图谱包由社区作者发布，采用 <strong>CC BY-NC 4.0（署名-非商业性使用）</strong> 协议：个人学习与非商业教学可免费使用并保留署名；商业用途须另行向原作者申请授权。
+      </div>
+
+      <div class="kg-section">
+        <h3 class="kg-section-title">方式一：从 GitHub 一键下载导入 cn-math-taxonomy</h3>
+        <label class="kg-check-pill">
+          <input id="kgAckNonCommercialChk" type="checkbox">
+          <span>我确认仅用于个人学习或非商业教学，并遵守 CC BY-NC 4.0 署名要求</span>
+        </label>
+        <div style="display:flex; gap:8px; flex-wrap:wrap; align-items:center;">
+          <button id="kgFetchCnMathBtn" type="button" class="kg-btn is-primary" disabled>一键下载并导入最新版</button>
+          <a href="https://github.com/xiaoyang111222/cn-math-taxonomy/releases" target="_blank" rel="noopener noreferrer" class="kg-btn">去 GitHub 手动下载 zip</a>
+        </div>
+      </div>
+
+      <hr style="border:none; border-top:1px solid var(--kg-line); width:100%;">
+
+      <div class="kg-section">
+        <h3 class="kg-section-title">方式二：本地离线文件导入（.zip 或 topics.json）</h3>
+        <div id="kgDropzone" class="kg-dropzone" tabindex="0" role="button">
+          <div style="font-weight:700; font-size:13.5px; margin-bottom:4px;">点击选择或拖入图谱包文件</div>
+          <div style="font-size:12px; color:var(--kg-muted);">支持 <code>cn-math-taxonomy-data-*.zip</code>、单个导出的 <code>.knowledge-graph.json</code> 或 <code>topics.json</code></div>
+          <input id="kgPrimaryFileInput" type="file" accept=".zip,.json" hidden>
+        </div>
+        <div id="kgSelectedFileLine" class="kg-status-banner" hidden></div>
+        <div class="kg-field">
+          <label for="kgDepsFileInput">可选：配套先修关系文件 <code>dependencies.json</code>（仅单独导入 topics.json 时需要）</label>
+          <input id="kgDepsFileInput" type="file" accept=".json" class="kg-input">
+        </div>
+        <div class="kg-field">
+          <label for="kgImportNameInput">自定义显示名称（留空自动识别）</label>
+          <input id="kgImportNameInput" type="text" class="kg-input" placeholder="例如：人教版高中数学知识图谱">
+        </div>
+        <div style="display:flex; justify-content:flex-end; gap:8px;">
+          <button id="kgSubmitUploadBtn" type="button" class="kg-btn is-primary" disabled>开始本地导入</button>
+        </div>
+      </div>
+
+      <div id="kgImportStatus" class="kg-status-banner" hidden></div>
+    </div>
+  </dialog>
+
+  <!-- Create Custom Pack Dialog -->
+  <dialog id="kgCreatePackDialog" class="kg-dialog">
+    <div class="kg-dialog-head">
+      <h2>新建自建知识图谱</h2>
+      <button type="button" class="kg-dialog-close" data-close-dialog="kgCreatePackDialog" aria-label="关闭">✕</button>
+    </div>
+    <form id="kgCreatePackForm" class="kg-dialog-body">
+      <p style="margin:0; font-size:12.5px; color:var(--kg-muted); line-height:1.6;">
+        适合整理考研数学（高数 / 线代 / 概率论）、竞赛专题或自定义课程体系，所有数据存在本机插件目录并随整库备份带走。
+      </p>
+      <div class="kg-field">
+        <label for="kgNewPackName">图谱名称 *</label>
+        <input id="kgNewPackName" class="kg-input" type="text" required placeholder="例如：考研数学一 · 知识依赖图谱">
+      </div>
+      <div class="kg-field">
+        <label for="kgNewPackSubject">默认学科分类</label>
+        <select id="kgNewPackSubject" class="kg-input">
+          <option value="math">数学</option>
+          <option value="physics">物理</option>
+          <option value="chemistry">化学</option>
+          <option value="english">英语</option>
+          <option value="custom">自定义学科</option>
+        </select>
+      </div>
+      <div class="kg-field">
+        <label for="kgNewPackDesc">简介</label>
+        <textarea id="kgNewPackDesc" class="kg-textarea" rows="2" placeholder="可选说明，例如：围绕真题高频考点构建的先修与题型网络"></textarea>
+      </div>
+      <div style="display:flex; justify-content:flex-end; gap:8px;">
+        <button type="button" class="kg-btn" data-close-dialog="kgCreatePackDialog">取消</button>
+        <button type="submit" class="kg-btn is-primary">创建图谱</button>
+      </div>
+    </form>
+  </dialog>
+
+  <!-- Add Node Dialog (Editable Pack) -->
+  <dialog id="kgAddNodeDialog" class="kg-dialog">
+    <div class="kg-dialog-head">
+      <h2>新增知识点节点</h2>
+      <button type="button" class="kg-dialog-close" data-close-dialog="kgAddNodeDialog" aria-label="关闭">✕</button>
+    </div>
+    <form id="kgAddNodeForm" class="kg-dialog-body">
+      <div class="kg-field">
+        <label for="kgNodeNameInput">知识点名称 *</label>
+        <input id="kgNodeNameInput" class="kg-input" type="text" required placeholder="例如：拉格朗日中值定理">
+      </div>
+      <div style="display:grid; grid-template-columns:1fr 1fr; gap:10px;">
+        <div class="kg-field">
+          <label for="kgNodeDomainInput">所属模块 / 领域</label>
+          <input id="kgNodeDomainInput" class="kg-input" type="text" placeholder="例如：一元函数微分学">
+        </div>
+        <div class="kg-field">
+          <label for="kgNodeChapterInput">章节路径</label>
+          <input id="kgNodeChapterInput" class="kg-input" type="text" placeholder="例如：第三章 微分中值定理">
+        </div>
+      </div>
+      <div class="kg-field">
+        <label for="kgNodeDescInput">通俗说明</label>
+        <textarea id="kgNodeDescInput" class="kg-textarea" rows="2" placeholder="1–2 句话描述核心思想与常见考法"></textarea>
+      </div>
+      <div class="kg-field">
+        <label for="kgNodeCriteriaInput">掌握标准（每行一条，可选）</label>
+        <textarea id="kgNodeCriteriaInput" class="kg-textarea" rows="3" placeholder="能独立判断闭区间连续、开区间可导条件&#10;能根据待证不等式构造合适的辅助函数"></textarea>
+      </div>
+      <div style="display:flex; justify-content:flex-end; gap:8px;">
+        <button type="button" class="kg-btn" data-close-dialog="kgAddNodeDialog">取消</button>
+        <button type="submit" class="kg-btn is-primary">添加节点</button>
+      </div>
+    </form>
+  </dialog>
+
+  <!-- Add Edge Dialog -->
+  <dialog id="kgAddEdgeDialog" class="kg-dialog">
+    <div class="kg-dialog-head">
+      <h2>添加知识点关系边</h2>
+      <button type="button" class="kg-dialog-close" data-close-dialog="kgAddEdgeDialog" aria-label="关闭">✕</button>
+    </div>
+    <form id="kgAddEdgeForm" class="kg-dialog-body">
+      <div class="kg-field">
+        <label for="kgEdgePrereqSelect">前置 / 源知识点（学完它再学目标）*</label>
+        <select id="kgEdgePrereqSelect" class="kg-input" required></select>
+      </div>
+      <div class="kg-field">
+        <label for="kgEdgeTargetSelect">目标知识点 *</label>
+        <select id="kgEdgeTargetSelect" class="kg-input" required></select>
+      </div>
+      <div class="kg-field">
+        <label for="kgEdgeStrengthSelect">关系类型</label>
+        <select id="kgEdgeStrengthSelect" class="kg-input">
+          <option value="hard">硬前置（不会源点就无法掌握目标点）</option>
+          <option value="soft">软前置（理解源点能明显降低目标点难度）</option>
+          <option value="related_method">常用解题方法（核心招式关联）</option>
+          <option value="contrast">易混辨析（常拿来对比区分的概念）</option>
+        </select>
+      </div>
+      <div class="kg-field">
+        <label for="kgEdgeReasonInput">中文理由说明（悬停连线时展示）</label>
+        <input id="kgEdgeReasonInput" class="kg-input" type="text" placeholder="例如：需要熟练逆用完全平方公式完成配方变形">
+      </div>
+      <div style="display:flex; justify-content:flex-end; gap:8px;">
+        <button type="button" class="kg-btn" data-close-dialog="kgAddEdgeDialog">取消</button>
+        <button type="submit" class="kg-btn is-primary">保存关系边</button>
+      </div>
+    </form>
+  </dialog>
+
+  <div id="kgToast" class="kg-toast" hidden role="status"></div>
+
+  <script src="/vendor/katex/katex.min.js" defer></script>
+  <script src="/vendor/katex/contrib/auto-render.min.js" defer></script>
+  <script src="/static/plugins.js" defer></script>
+  <script src="/knowledge-graph/knowledge-graph-layout.js" defer></script>
+  <script src="/knowledge-graph/knowledge-graph.js" defer></script>
+</body>
+</html>

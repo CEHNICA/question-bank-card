@@ -3974,21 +3974,80 @@
     .onenote-order-apply:hover:not(:disabled) { background: #059669; }
     .onenote-order-apply:disabled { opacity: .45; cursor: default; }
 
-    /* OneNote 详情栏：打开 / 选择哪一天（文字 + 一个下拉箭头，不加 emoji） */
+    /* OneNote & 手写白板右下角详情栏：极简圆点 + 记录计数微标 + 统一精工分体按钮 */
     .onenote-inspector-row {
       display: flex;
       align-items: center;
       justify-content: space-between;
-      gap: 8px;
+      gap: 6px;
       padding: 2px 0;
     }
-    .onenote-inspector-label { flex: none; color: #94a3b8; font-size: 11px; }
+    .onenote-inspector-lead {
+      display: inline-flex;
+      align-items: center;
+      gap: 5px;
+      min-width: 0;
+      flex: 1 1 auto;
+    }
+    .note-status-dot {
+      width: 6px;
+      height: 6px;
+      border-radius: 999px;
+      flex: none;
+      transition: background-color .15s ease, box-shadow .15s ease;
+    }
+    .note-status-dot.is-idle {
+      border: 1.3px solid #cbd5e1;
+      background: transparent;
+    }
+    .note-status-dot.is-onenote {
+      background: #7c3aed;
+      box-shadow: 0 0 0 2.5px rgba(124, 58, 237, 0.14);
+    }
+    .note-status-dot.is-whiteboard {
+      background: #059669;
+      box-shadow: 0 0 0 2.5px rgba(5, 150, 105, 0.14);
+    }
+    .onenote-inspector-label {
+      flex: none;
+      color: #94a3b8;
+      font-size: 11px;
+      white-space: nowrap;
+    }
+    .onenote-inspector-label.is-recorded {
+      color: #334155;
+      font-weight: 500;
+    }
+    .note-status-pill {
+      display: inline-flex;
+      align-items: center;
+      height: 17px;
+      padding: 0 5px;
+      border-radius: 999px;
+      font-size: 10px;
+      font-weight: 600;
+      font-variant-numeric: tabular-nums;
+      line-height: 1;
+      white-space: nowrap;
+      flex: none;
+    }
+    .note-status-pill.is-onenote {
+      color: #6d28d9;
+      background: #f5f3ff;
+      border: 1px solid rgba(124, 58, 237, 0.22);
+    }
+    .note-status-pill.is-whiteboard {
+      color: #047857;
+      background: #ecfdf5;
+      border: 1px solid rgba(5, 150, 105, 0.24);
+    }
     .onenote-inspector-actions {
       display: flex;
       align-items: center;
       justify-content: flex-end;
-      flex-wrap: wrap;
+      flex-wrap: nowrap;
       gap: 4px;
+      flex: none;
     }
     .onenote-open-split { display: inline-flex; align-items: stretch; }
     .onenote-open-main {
@@ -4004,7 +4063,23 @@
       font-size: 11px;
       font-weight: 500;
       cursor: pointer;
+      white-space: nowrap;
       transition: background .15s ease, border-color .15s ease, color .15s ease;
+    }
+    .onenote-open-main.is-recorded-onenote {
+      border-color: rgba(124, 58, 237, 0.30);
+      color: #5b21b6;
+      background: #fcfaff;
+    }
+    .onenote-open-main.is-recorded-onenote:hover {
+      border-color: rgba(124, 58, 237, 0.48);
+      background: #f5f3ff;
+      color: #4c1d95;
+    }
+    .onenote-open-main.is-recorded-whiteboard {
+      border-color: rgba(5, 150, 105, 0.30);
+      color: #047857;
+      background: #f7fdf9;
     }
     .onenote-open-main:hover {
       border-color: var(--studio-pine-border, #a7dfca);

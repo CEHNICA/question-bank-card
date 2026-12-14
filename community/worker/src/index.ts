@@ -9,6 +9,7 @@ import { salesRoutes } from "./sales.ts";
 import { adminRoutes } from "./admin.ts";
 import { recoveryRoutes } from "./recovery.ts";
 import { pluginRoutes } from "./plugins.ts";
+import { feedbackRoutes } from "./feedback.ts";
 import { recoveryEnabled } from "./mail.ts";
 
 const COMMUNITY_CSS_LINK_RE = /<link\b[^>]*\brel="stylesheet"[^>]*\bhref="(\/assets\/[^"]+\.css)"[^>]*>/i;
@@ -94,6 +95,7 @@ export function createApp() {
   app.route("/api", redeemRoutes);
   app.route("/api", salesRoutes);
   app.route("/api", pluginRoutes);
+  app.route("/api", feedbackRoutes);
   app.route("/api/admin", adminRoutes);
 
   app.all("/api/*", (c) => c.json({ error: "没有这个接口。" }, 404));

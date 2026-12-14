@@ -14,11 +14,20 @@ from pathlib import Path
 
 from django.conf import settings
 from django.db import transaction
+from django.db.models import Count
 from django.utils import timezone
 
 from . import demo, features, imaging, prose, qtypes, question_annotations, question_links, source_images
 from .figure_policy import CONFIRMED_NO_FIGURE, DECISION_FLAGS, blocking_message, blocks_approval, reusing_reviews
-from .models import LibrarySolution, MetadataUndoBatch, Paper, PublishedQuestion, Question, QuestionGroup
+from .models import (
+    LibrarySolution,
+    MetadataUndoBatch,
+    Paper,
+    PublishedQuestion,
+    Question,
+    QuestionGroup,
+    WhiteboardBoard,
+)
 from .textnorm import strip_example_label, strip_type_label
 
 CHOICE_TYPES = set(qtypes.CHOICE_TYPES)
@@ -2012,6 +2021,16 @@ def _slim_onenote(record: object) -> object:
     return slim
 
 
+def _whiteboard_counts_map(publications: list[PublishedQuestion]) -> dict[str, int]:
+    pub_ids = [item.pk for item in publications if item.pk]
+    if not pub_ids:
+        return {}
+    rows = (
+        WhiteboardBoard.objects.filter(publication_id__in=pub_ids).values("publication_id").annotate(total=Count("id"))
+    )
+    return {str(row["publication_id"]): int(row["total"] or 0) for row in rows}
+
+
 def publication_json(
     publication: PublishedQuestion,
     *,
@@ -2019,6 +2038,7 @@ def publication_json(
     prefetched_solutions: dict | None = None,
     prefetched_variant_peers: dict[str, list[dict]] | None = None,
     prefetched_usage: dict[str, dict] | None = None,
+    prefetched_whiteboard_counts: dict[str, int] | None = None,
 ) -> dict:
     from . import library_solutions, library_usage
 
@@ -2048,6 +2068,12 @@ def publication_json(
     else:
         variant_peers = _variant_peers_map([publication]).get(str(publication.pk), [])
     usage_map = prefetched_usage if prefetched_usage is not None else library_usage.question_usage_map()
+    if prefetched_whiteboard_counts is not None:
+        whiteboard_count = int(prefetched_whiteboard_counts.get(str(publication.pk), 0))
+    elif getattr(publication, "_whiteboard_count", None) is not None:
+        whiteboard_count = int(getattr(publication, "_whiteboard_count", 0) or 0)
+    else:
+        whiteboard_count = int(WhiteboardBoard.objects.filter(publication_id=publication.pk).count())
     data = {
         "id": str(publication.id),
         "short_id": locator["short_id"],
@@ -2075,6 +2101,7 @@ def publication_json(
         "tags": tags_of(publication.extras),
         "ai_answer": extras_dict.get("ai_answer"),
         "onenote": _slim_onenote(extras_dict.get("onenote")),
+        "whiteboard_count": whiteboard_count,
         "shared_onenote_solution_ids": extras_dict.get("shared_onenote_solution_ids") or [],
         "evidence_sources": _normalized_evidence_sources(publication.pk, extras_dict),
         "variant_group_id": variant_group_id,
@@ -2116,6 +2143,7 @@ def publications_json(publications) -> list[dict]:
     )
     prefetched_variant_peers = _variant_peers_map(publications)
     prefetched_usage = library_usage.question_usage_map()
+    prefetched_whiteboard_counts = _whiteboard_counts_map(publications)
     rows = [
         publication_json(
             item,
@@ -2123,6 +2151,7 @@ def publications_json(publications) -> list[dict]:
             prefetched_solutions=prefetched_solutions,
             prefetched_variant_peers=prefetched_variant_peers,
             prefetched_usage=prefetched_usage,
+            prefetched_whiteboard_counts=prefetched_whiteboard_counts,
         )
         for item in publications
     ]
@@ -2427,7 +2456,8 @@ def related_publication_sources(publication: PublishedQuestion) -> dict:
         )
         for name, rows in matches.items():
             result[name] = [
-                publication_json(row, include_tag_details=False) | {"version_count": counts.get(row.question_id, 1)}
+                publication_json(row, include_tag_details=False, prefetched_whiteboard_counts={})
+                | {"version_count": counts.get(row.question_id, 1)}
                 for row in rows
             ]
     return result
