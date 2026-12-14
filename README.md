@@ -8,7 +8,7 @@
 
 <p align="center">
   <a href="https://github.com/CEHNICA/question-bank-card/releases/latest">
-    <img src="https://img.shields.io/badge/release-v3.0.0-2f9668?style=flat-square" alt="Release v3.0.0" />
+    <img src="https://img.shields.io/badge/release-v3.5.5-2f9668?style=flat-square" alt="Release v3.5.5" />
   </a>
   <img src="https://img.shields.io/badge/platform-Windows%2010%2F11-163f3a?style=flat-square" alt="Windows 10/11" />
   <a href="LICENSE">
@@ -42,17 +42,17 @@
 
 ---
 
-## 核心能力 · `v2.3.0`
+## 核心能力 · `v3.5.5`
 
 <table>
   <tr>
     <td width="50%" valign="top">
       <h4>Word（.docx / .doc）双轨直读与答案同拆</h4>
-      <p>直接打开 <code>.docx</code> 免 OCR 秒提题干、OMML / 常见 MathType 公式与内嵌图片（本机有 Word / WPS 时自动静默转换兼容老版 <code>.doc</code>）。自动剥离紧跟题后或卷尾的【答案】【解析】及配图，并在后台由本机办公软件静默渲染原貌 PDF 留作「核验证据」。</p>
+      <p>直接打开 <code>.docx</code> 免 OCR 秒提题干、OMML / 常见 MathType 公式与内嵌图片（本机有 Word / WPS 时自动静默转换兼容老版 <code>.doc</code>）。Symbol 字体里的根号、求和、积分等符号按完整 Adobe 编码表保留，认不出的会明确提示而不是悄悄消失。自动剥离紧跟题后或卷尾的【答案】【解析】及配图，并在后台由本机办公软件静默渲染原貌 PDF 留作「核验证据」。</p>
     </td>
     <td width="50%" valign="top">
       <h4>离线查重、一题多源证据归档与变式题组</h4>
-      <p>纯本机毫秒级识别重复原题与换皮变式，并在「录题审核页」和 <code>/eagle</code>「全库查重整理」就地提醒。合并重复题时，题库列表只保留唯一干净题卡，历次空白原卷与不同学生的手写错解则追加挂进「核验证据」多标签栏；变式题可互绑并在出卷时一键替换。</p>
+      <p>纯本机毫秒级识别重复原题与换皮变式，并在「录题审核页」和 <code>/eagle</code>「全库查重整理」就地提醒。合并重复题时，题库列表只保留唯一干净题卡，历次空白原卷与不同学生的手写错解则追加挂进「核验证据」多标签栏；变式题可互绑并在出卷时一键替换。存疑题卡会自动从原卷放大复核一次，但复核结果只作证据，仍须老师点头。</p>
     </td>
   </tr>
   <tr>
@@ -67,6 +67,16 @@
   </tr>
   <tr>
     <td width="50%" valign="top">
+      <h4>内置手写白板与流式伴学伙伴</h4>
+      <p>离线手写引擎（<code>js-draw</code>, MIT）逐题贴入高保真 KaTeX 题卡与配图，支持多草稿页、停顿手势规整几何、数位板压感校准与纸笔级墨水笔锋，书写结果可一键存为本题解析配图。伴学伙伴在停笔后自动观察、分阶点拨、随时打断，与「看一眼画布」入口并列。</p>
+    </td>
+    <td width="50%" valign="top">
+      <h4>扩展中心：按需开启，默认零占位</h4>
+      <p>官方 <code>tiyouju-reader</code> 资料阅读器支持整本教辅多图层批注、页边放大写字框、随手框选摘题与按图层导出矢量 PDF；<code>tiyouju-knowledge-graph</code> 知识图谱基于标签层级生成知识网络。插件支持 SHA-256 校验一键在线更新，数据落在 <code>DATA_ROOT/plugins/</code> 并随整库备份一并带走。</p>
+    </td>
+  </tr>
+  <tr>
+    <td width="50%" valign="top">
       <h4>全屏三区编辑、A–H 选项与 OneNote 联动</h4>
       <p>左侧高清原卷灯箱对照、中间编辑题干/选项与默认展开的答案解析、右侧实时公式与光标同步预览。选择题支持扩展至 <code>A–H</code> 八选项及对应配图槽位，支持单题跳转 OneNote 做题页与深链回跳。</p>
     </td>
@@ -77,7 +87,7 @@
   </tr>
 </table>
 
-> 详细变更请查看 [v2.3.0 更新说明](docs/releases/release-notes-v2.3.0.md) 与 [CHANGELOG.md](CHANGELOG.md)。
+> 详细变更请查看 [v3.5.5 更新说明](docs/releases/release-notes-v3.5.5.md) 与 [CHANGELOG.md](CHANGELOG.md)。
 
 ---
 
@@ -135,7 +145,7 @@
 
 ### 1. Windows 安装与启动
 
-- **图形安装版 / 便携版**：前往 [题有据官网](https://tiyouju.com/#download) 或 [GitHub Releases](https://github.com/CEHNICA/question-bank-card/releases/latest) 下载 `TiYouJu-Setup-3.0.0.exe`（推荐）或免安装便携压缩包 `QuestionBankCard-3.0.0-portable.zip`。
+- **图形安装版 / 便携版**：前往 [题有据官网](https://tiyouju.com/#download) 或 [GitHub Releases](https://github.com/CEHNICA/question-bank-card/releases/latest) 下载 `TiYouJu-Setup-3.5.5.exe`（推荐）或免安装便携压缩包 `QuestionBankCard-3.5.5-portable.zip`。
 - **PowerShell 一行安装**：
 
 ```powershell
@@ -195,7 +205,7 @@ irm https://github.com/CEHNICA/question-bank-card/releases/latest/download/insta
 .\dev.ps1 -Task check
 
 # 本地构建隔离打包目录与 Inno Setup 安装包（需与 backend/core/version.py 一致）
-.\dev.ps1 -Task build -Version 2.3.0
+.\dev.ps1 -Task build -Version 3.5.5
 ```
 
 </details>
@@ -203,6 +213,10 @@ irm https://github.com/CEHNICA/question-bank-card/releases/latest/download/insta
 <details>
 <summary><strong>重要里程碑版本速查</strong></summary>
 
+- **3.5.5** — 伴学插件无感在线热更新、扩展中心版本号与加载提速、白板长笔画流畅度、MiniMax 快脑快捷选型 · [更新说明](docs/releases/release-notes-v3.5.5.md)
+- **3.5.0** — 官方扩展插件体系上线、开源主仓与闭源伴学解耦、离线手写几何规整与讲义模式导出 · [更新说明](docs/releases/release-notes-v3.5.0.md)
+- **3.4.0** — 内置离线手写白板与流式伴学伙伴、双脑协同 API 配置 · [更新说明](docs/releases/release-notes-v3.4.0.md)
+- **3.3.25** — 录题助手进入安装版、参考链接/名称/备注进题库数据层、三条可预览可撤销的批量维护路径 · [更新说明](docs/releases/release-notes-v3.3.25.md)
 - **2.3.0** — Word 双轨直读与答案同拆、Eagle 虚拟滚动、本地查重与一题多源手写证据归档、A3 双栏镜像密封线考卷及 FTS5 万题检索 · [更新说明](docs/releases/release-notes-v2.3.0.md)
 - **2.2.11** — 统一全屏三区「编辑」工作台、选项扩展至 `A–H`、AI 推荐答案与 0 题待切引导 · [更新说明](docs/releases/release-notes-v2.2.11.md)
 - **2.2.0** — 导出 Word 像素级对齐打印预览、按卷/目录打包分享与 OneNote 回跳加固 · [更新说明](docs/releases/release-notes-v2.2.0.md)
@@ -222,7 +236,7 @@ irm https://github.com/CEHNICA/question-bank-card/releases/latest/download/insta
 
 ## Code signing policy
 
-当前公开的 2.3.16 安装包尚未数字签名。仓库已预留 SignPath 接口，但配置接口不等于已获得签名证书。
+当前公开的 3.5.5 安装包（Release 名称标注「未签名版」）尚未数字签名。仓库已预留 SignPath 接口，但配置接口不等于已获得签名证书。
 
 - 本项目的 Windows 可执行文件与安装包构建与签名策略见 [CODE_SIGNING_POLICY.md](CODE_SIGNING_POLICY.md) 与 [PRIVACY.md](PRIVACY.md)。
 - 后续正式发布必须先配置签名服务，并验证主程序、命令行程序和安装包的签名与时间戳；缺配置或验证失败时停止发布。接入步骤见签名策略。
