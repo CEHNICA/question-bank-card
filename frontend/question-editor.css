@@ -621,13 +621,42 @@ dialog.qb-editor-shell .editor-figure-head > .hint {
 
 dialog.qb-editor-shell .editor-figure-row {
   display: grid;
-  grid-template-columns: 80px minmax(0, 1fr) auto auto;
+  grid-template-columns: 80px minmax(0, 1fr) auto auto auto;
   align-items: center;
-  gap: 10px;
+  gap: 8px;
   padding: 6px 8px;
   border: 1px solid var(--qe-line);
   border-radius: 8px;
   background: #fff;
+}
+
+dialog.qb-editor-shell .editor-figure-width {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  font-size: 12px;
+  color: var(--qe-muted);
+  white-space: nowrap;
+}
+
+dialog.qb-editor-shell .editor-figure-width-input {
+  width: 62px;
+  height: 30px;
+  padding: 2px 6px;
+  border: 1px solid var(--qe-line);
+  border-radius: 6px;
+  background: #fff;
+  font: 600 12px/1.2 ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  text-align: right;
+}
+
+dialog.qb-editor-shell .editor-figure-align {
+  height: 30px;
+  padding: 2px 6px;
+  border: 1px solid var(--qe-line);
+  border-radius: 6px;
+  background: #fff;
+  font-size: 12px;
 }
 
 dialog.qb-editor-shell .editor-figure-row.is-removed {
@@ -978,6 +1007,11 @@ dialog.qb-editor-shell .answer-image-tools {
 /* 统一编辑台的题目预览：题干配图右上 / 左上环绕。Eagle 不加载 styles.css，
    所以这一份必须自带；打印和 Word 仍按整行。 */
 @media screen {
+  dialog.qb-editor-shell .qb-figures[data-fig-align="left"] { justify-content: flex-start; }
+  dialog.qb-editor-shell .qb-figures[data-fig-align="center"] { justify-content: center; }
+  dialog.qb-editor-shell .qb-figures[data-fig-align="right"] { justify-content: flex-end; }
+  dialog.qb-editor-shell .qb-figure.has-custom-width { max-width: 100%; }
+  dialog.qb-editor-shell .qb-figure.has-custom-width img { width: var(--fig-width-mm); max-width: 100%; max-height: none; height: auto; }
   dialog.qb-editor-shell .qb-stem:has(> .qb-figure.is-float-right),
   dialog.qb-editor-shell .qb-stem:has(> .qb-figure.is-float-left) { display: flow-root; }
   dialog.qb-editor-shell .qb-stem:has(> .qb-figure.is-float-right) > .qb-number,
@@ -986,6 +1020,10 @@ dialog.qb-editor-shell .answer-image-tools {
   dialog.qb-editor-shell .qb-stem > .qb-figure.is-float-left {
     width: clamp(140px, 38%, 320px);
     margin: 0 0 10px;
+  }
+  dialog.qb-editor-shell .qb-stem > .qb-figure.is-float-right.has-custom-width,
+  dialog.qb-editor-shell .qb-stem > .qb-figure.is-float-left.has-custom-width {
+    width: min(72%, var(--fig-width-mm));
   }
   dialog.qb-editor-shell .qb-stem > .qb-figure.is-float-right { float: right; margin-left: 16px; }
   dialog.qb-editor-shell .qb-stem > .qb-figure.is-float-left { float: left; margin-right: 16px; }

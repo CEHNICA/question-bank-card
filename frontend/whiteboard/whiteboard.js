@@ -1621,6 +1621,116 @@ if (typeof window !== 'undefined' && !window.WhiteboardInkEngine) {
     return null;
   }
 
+  /**
+   * 检测两条箭头直线是否近似垂直并相交（含十字交叉、T 型与第一象限 L 型），
+   * 命中时返回原点位置与可直接生成的直角坐标系几何结构（坐标系与输入点在同一坐标空间）。
+   */
+  function detectPerpendicularAxesFromArrows(
+    arrowA,
+    arrowB,
+    { minLenPx = 45, maxAngleErrDeg = 12, maxGapPx = 30, lCornerSnapPx = 18, scale = 1 } = {},
+  ) {
+    if (!arrowA || !arrowB) return null;
+    if (arrowA.kind !== 'arrow' || arrowB.kind !== 'arrow') return null;
+    if (!arrowA.start || !arrowA.end || !arrowB.start || !arrowB.end) return null;
+
+    const s = Math.max(0.05, Number(scale) || 1);
+    const vax = arrowA.end.x - arrowA.start.x;
+    const vay = arrowA.end.y - arrowA.start.y;
+    const vbx = arrowB.end.x - arrowB.start.x;
+    const vby = arrowB.end.y - arrowB.start.y;
+    const lenA = Math.hypot(vax, vay);
+    const lenB = Math.hypot(vbx, vby);
+    if (lenA * s < minLenPx || lenB * s < minLenPx) return null;
+
+    const uax = vax / lenA;
+    const uay = vay / lenA;
+    const ubx = vbx / lenB;
+    const uby = vby / lenB;
+    const dot = Math.max(-1, Math.min(1, uax * ubx + uay * uby));
+    const angleErrDeg = Math.abs(90 - (Math.acos(Math.abs(dot)) / DEG));
+    if (angleErrDeg > maxAngleErrDeg) return null;
+
+    const det = vax * vby - vay * vbx;
+    if (Math.abs(det) < 1e-6) return null;
+    const dx = arrowB.start.x - arrowA.start.x;
+    const dy = arrowB.start.y - arrowA.start.y;
+    const t = (dx * vby - dy * vbx) / det;
+    const origin = {
+      x: arrowA.start.x + vax * t,
+      y: arrowA.start.y + vay * t,
+    };
+    if (!Number.isFinite(origin.x) || !Number.isFinite(origin.y)) return null;
+
+    const distA = pointToSegmentDist(origin, arrowA.start, arrowA.end);
+    const distB = pointToSegmentDist(origin, arrowB.start, arrowB.end);
+    const gapPx = Math.max(distA, distB) * s;
+    if (gapPx > maxGapPx) return null;
+
+    const isAHoriz = Math.abs(uax) >= Math.abs(ubx);
+    const xArrow = isAHoriz ? arrowA : arrowB;
+    const yArrow = isAHoriz ? arrowB : arrowA;
+
+    const xvx = xArrow.end.x - xArrow.start.x;
+    const xvy = xArrow.end.y - xArrow.start.y;
+    const xLen = Math.max(1e-6, Math.hypot(xvx, xvy));
+    let xux = xvx / xLen;
+    let xuy = xvy / xLen;
+    if (xux < 0) {
+      xux = -xux;
+      xuy = -xuy;
+    }
+    const xp0 = (xArrow.start.x - origin.x) * xux + (xArrow.start.y - origin.y) * xuy;
+    const xp1 = (xArrow.end.x - origin.x) * xux + (xArrow.end.y - origin.y) * xuy;
+    let negX = Math.max(0, -Math.min(xp0, xp1));
+    let posX = Math.max(0, Math.max(xp0, xp1));
+
+    const yvx = yArrow.end.x - yArrow.start.x;
+    const yvy = yArrow.end.y - yArrow.start.y;
+    const yLen = Math.max(1e-6, Math.hypot(yvx, yvy));
+    let yux = yvx / yLen;
+    let yuy = yvy / yLen;
+    // 屏幕/画布坐标系中向上为 -y，将正方向统一对齐到上方
+    if (yuy > 0) {
+      yux = -yux;
+      yuy = -yuy;
+    }
+    const yp0 = (yArrow.start.x - origin.x) * yux + (yArrow.start.y - origin.y) * yuy;
+    const yp1 = (yArrow.end.x - origin.x) * yux + (yArrow.end.y - origin.y) * yuy;
+    let negY = Math.max(0, -Math.min(yp0, yp1));
+    let posY = Math.max(0, Math.max(yp0, yp1));
+
+    const lSnap = lCornerSnapPx / s;
+    const minMainArm = 45 / s;
+    const minPosArm = 28 / s;
+    if (negX > 0 && negX < lSnap && posX >= minMainArm) negX = 0;
+    if (negY > 0 && negY < lSnap && posY >= minMainArm) negY = 0;
+    if (posX < minPosArm) posX = Math.max(minPosArm, negX * 0.35);
+    if (posY < minPosArm) posY = Math.max(minPosArm, negY * 0.35);
+
+    const minX = origin.x - negX;
+    const maxX = origin.x + posX;
+    const minY = origin.y - posY;
+    const maxY = origin.y + negY;
+    if ((maxX - minX) * s < minLenPx || (maxY - minY) * s < minLenPx) return null;
+
+    return {
+      origin,
+      angleErrDeg,
+      gapPx,
+      axesShape: recomputeAnchors({
+        kind: 'axes',
+        label: '直角坐标系',
+        minX,
+        maxX,
+        minY,
+        maxY,
+        origin: { x: origin.x, y: origin.y },
+        dashed: false,
+      }),
+    };
+  }
+
   // =========================== 数位板低延迟与压感曲线（高漫 / Wacom / 绘王等） ===========================
 
   const STYLUS_PRESSURE_PRESETS = Object.freeze({
@@ -2824,6 +2934,7 @@ if (typeof window !== 'undefined' && !window.WhiteboardInkEngine) {
     snapRulerAngleDeg,
     projectPointOntoRulerEdge,
     buildDirectShape,
+    detectPerpendicularAxesFromArrows,
     recomputeAnchors,
     cloneShape,
     STYLUS_PRESSURE_PRESETS,
@@ -2861,7 +2972,17 @@ if (typeof window !== 'undefined' && !window.WhiteboardInkEngine) {
     pressureCurve: 'tiyouju_wb_pressure_curve_v1',
     velocityPressure: 'tiyouju_wb_velocity_pressure_v1',
     stylusLowLatencyMigrated: 'tiyouju_wb_stylus_low_latency_v1',
+    cardFigureWidth: 'tiyouju_wb_card_figure_width_v1',
   };
+
+  const CARD_LABEL_PREFIX = 'tiyouju-question-card';
+  const CARD_FIGURE_WIDTH_MIN = 140;
+  const CARD_FIGURE_WIDTH_MAX = 780;
+  const CARD_FIGURE_WIDTH_DEFAULT = 280;
+  const CARD_FIGURE_ROW_MAX = 340;
+  const CARD_IMAGE_ONLY_WIDTH_MIN = 220;
+  const CARD_IMAGE_ONLY_WIDTH_MAX = 960;
+  const CARD_IMAGE_ONLY_WIDTH_DEFAULT = 560;
 
   const PRESET_AVATAR_META = {
     gentle: { label: '温柔学姐', url: '/whiteboard/avatars/gentle.webp?v=1' },
@@ -2974,6 +3095,35 @@ if (typeof window !== 'undefined' && !window.WhiteboardInkEngine) {
     lastSnappedEntry: null,
     snapPillAnchorCanvas: null,
     snapPillTimer: null,
+    armedShapeMoveEntry: null,
+    shapeDrag: {
+      active: false,
+      mode: null,
+      entry: null,
+      pointerId: null,
+      startClientX: 0,
+      startClientY: 0,
+      startCanvas: null,
+      curCanvas: null,
+      dxCanvas: 0,
+      dyCanvas: 0,
+      moved: false,
+      detached: false,
+      wasFromSnapPill: false,
+      wasFromArmedMove: false,
+    },
+    suppressContextMenuUntil: 0,
+    axesPrompt: {
+      visible: false,
+      arrowA: null,
+      arrowB: null,
+      pairKey: '',
+      originCanvas: null,
+      timer: null,
+      checkTimer: null,
+      hovering: false,
+    },
+    dismissedAxesPairs: new Set(),
     lastConsumedInkAt: 0,
     activeSnapRing: null,
     fxParticles: [],
@@ -3047,6 +3197,7 @@ if (typeof window !== 'undefined' && !window.WhiteboardInkEngine) {
     },
     companionBusy: false,
     companionBusyBrain: '',
+    companionBusyIsAuto: false,
     companionSeq: 0,
     companionTurnId: 0,
     pendingUser: null,
@@ -3084,6 +3235,54 @@ if (typeof window !== 'undefined' && !window.WhiteboardInkEngine) {
     questionCardElement: null,
     questionCardRegions: [],
     questionCardRegionsQuestionId: '',
+    cardFigureWidth: CARD_FIGURE_WIDTH_DEFAULT,
+    activeCardLayout: null,
+    cardFigBarOpen: false,
+    cardFigBarFigureIdx: 0,
+    cardResizing: false,
+    pendingCardFigureWidth: null,
+    cardFigDrag: {
+      active: false,
+      pointerId: null,
+      startClientX: 0,
+      startClientY: 0,
+      startFigW: CARD_FIGURE_WIDTH_DEFAULT,
+      targetFigW: CARD_FIGURE_WIDTH_DEFAULT,
+      startFigScreen: null,
+      vpScale: 1,
+      aspect: 1.5,
+      isImageOnly: false,
+      startLayoutMode: 'row',
+      minW: CARD_FIGURE_WIDTH_MIN,
+      maxW: CARD_FIGURE_WIDTH_MAX,
+      moved: false,
+    },
+    activeImageOverlay: null, // { element, showPill, subtle, armedMove }
+    imageDrag: {
+      active: false,
+      kind: null, // 'resize' | 'move'
+      mode: null, // 'left' | 'right' | 'handle'
+      handle: null, // 'nw' | 'ne' | 'sw' | 'se'
+      element: null,
+      pointerId: null,
+      startClientX: 0,
+      startClientY: 0,
+      startCanvas: null,
+      origBBox: null,
+      anchorCanvas: null,
+      cornerCanvas: null,
+      currentMat: null,
+      scaleFactor: 1,
+      dxCanvas: 0,
+      dyCanvas: 0,
+      moved: false,
+      detached: false,
+      wasFromPill: false,
+      wasFromArmedMove: false,
+    },
+    suppressStrokeTelemetry: false,
+    suppressPhotoOutsideClickUntil: 0,
+    selectClickDown: null,
     gestureTracker: {
       pointerId: null,
       points: [],
@@ -3821,9 +4020,9 @@ if (typeof window !== 'undefined' && !window.WhiteboardInkEngine) {
             if (shapeCanvas && Array.isArray(shapeCanvas.anchors)) {
               state.shapeAnchorMap.set(st.getId(), shapeCanvas.anchors);
             }
-            if (shapeCanvas && shapeCanvas.kind !== 'axes') {
+            if (shapeCanvas) {
               const scale = Math.max(0.05, viewport.getScaleFactor ? viewport.getScaleFactor() : 1);
-              registerSnappedShape({
+              const entry = registerSnappedShape({
                 element: st,
                 rawStroke: null,
                 shapeScreen: shapeCanvas,
@@ -3832,6 +4031,9 @@ if (typeof window !== 'undefined' && !window.WhiteboardInkEngine) {
                 dashLen: Math.max(9, (cfg?.thickness || 3) * 3.1) / scale,
                 gapLen: Math.max(6, (cfg?.thickness || 3) * 2.2) / scale,
               });
+              if (entry && shapeCanvas.kind === 'arrow' && typeof schedulePerpendicularAxesCheck === 'function') {
+                schedulePerpendicularAxesCheck(entry);
+              }
             }
           }
           if (st) return st;
@@ -4163,6 +4365,11 @@ if (typeof window !== 'undefined' && !window.WhiteboardInkEngine) {
     } else {
       setTimeout(() => syncLassoMagicBar(), 20);
     }
+    if (typeof cancelShapeDrag === 'function') cancelShapeDrag();
+    if (typeof clearArmedShapeMove === 'function') clearArmedShapeMove();
+    if (typeof hideAxesPrompt === 'function') hideAxesPrompt();
+    if (typeof cancelPhotoManipulations === 'function') cancelPhotoManipulations();
+    if (typeof syncPhotoOverlays === 'function') syncPhotoOverlays();
 
     if (togglePopover && wasActive) {
       if (state.openPopoverTool === toolKey) closeToolPopover();
@@ -4184,6 +4391,13 @@ if (typeof window !== 'undefined' && !window.WhiteboardInkEngine) {
     }
     state.editor.dispatch(new window.jsdraw.Erase(elements));
     state.shapeAnchorMap.clear();
+    if (typeof cancelShapeDrag === 'function') cancelShapeDrag();
+    if (typeof clearArmedShapeMove === 'function') clearArmedShapeMove();
+    if (typeof clearCanvasImageOverlay === 'function') clearCanvasImageOverlay();
+    if (typeof hideCardFigBar === 'function') hideCardFigBar();
+    if (typeof syncPhotoOverlays === 'function') syncPhotoOverlays();
+    if (typeof hideAxesPrompt === 'function') hideAxesPrompt();
+    if (state.dismissedAxesPairs) state.dismissedAxesPairs.clear();
     hideSnapPill();
     hideLassoMagicBar();
     closeToolPopover();
@@ -4304,7 +4518,7 @@ if (typeof window !== 'undefined' && !window.WhiteboardInkEngine) {
 
   function registerSnappedShape(entry) {
     const elId = entry?.element?.getId?.();
-    if (!elId || !entry.shapeScreen) return;
+    if (!elId || !entry.shapeScreen) return null;
     entry.lastBBox = snapshotElementBBox(entry.element);
     entry.createdAt = entry.createdAt || Date.now();
     state.snappedShapeMap.set(elId, entry);
@@ -4316,6 +4530,7 @@ if (typeof window !== 'undefined' && !window.WhiteboardInkEngine) {
         if (!liveSet.has(item.element)) state.snappedShapeMap.delete(key);
       }
     }
+    return entry;
   }
 
   function syncSnappedEntryGeometry(entry) {
@@ -4623,6 +4838,266 @@ if (typeof window !== 'undefined' && !window.WhiteboardInkEngine) {
     };
   }
 
+  function inferAxesEntryFromElement(el, canvasPt, scale, engine) {
+    if (!el || typeof el.getParts !== 'function' || typeof el.getBBox !== 'function') return null;
+    if (typeof el.isBackground === 'function' && el.isBackground()) return null;
+    if (isQuestionCardComponent(el) || el === state.questionCardElement) return null;
+
+    const bbox = snapshotElementBBox(el);
+    if (!bbox) return null;
+    const hitTolScreen = 24;
+    const hitTolCanvas = hitTolScreen / scale;
+    if (
+      canvasPt.x < bbox.x - hitTolCanvas ||
+      canvasPt.x > bbox.x + bbox.w + hitTolCanvas ||
+      canvasPt.y < bbox.y - hitTolCanvas ||
+      canvasPt.y > bbox.y + bbox.h + hitTolCanvas
+    ) {
+      return null;
+    }
+
+    const parts = el.getParts();
+    if (!Array.isArray(parts) || parts.length < 4 || parts.length > 180) return null;
+    const firstStyle = parts[0]?.style || {};
+    const strokeStyle = firstStyle.stroke && firstStyle.stroke.width > 0 ? firstStyle.stroke : null;
+    const fillStyle = firstStyle.fill && firstStyle.fill.a > 0 ? firstStyle.fill : null;
+    if (!strokeStyle || fillStyle) return null;
+
+    const p0 = extractPartPointsCanvas(parts[0]);
+    const p1 = extractPartPointsCanvas(parts[1]);
+    const p2 = extractPartPointsCanvas(parts[2]);
+    const p3 = extractPartPointsCanvas(parts[3]);
+    if (p0.length !== 2 || p1.length !== 3 || p2.length !== 2 || p3.length !== 3) return null;
+    if (Math.abs(p0[0].y - p0[1].y) * scale > 2 || Math.abs(p2[0].x - p2[1].x) * scale > 2) return null;
+
+    const minX = Math.min(p0[0].x, p0[1].x);
+    const maxX = Math.max(p0[0].x, p0[1].x);
+    const minY = Math.min(p2[0].y, p2[1].y);
+    const maxY = Math.max(p2[0].y, p2[1].y);
+    if ((maxX - minX) * scale < 24 || (maxY - minY) * scale < 24) return null;
+
+    const origin = { x: (p2[0].x + p2[1].x) / 2, y: (p0[0].y + p0[1].y) / 2 };
+    if (origin.x < minX - 2 / scale || origin.x > maxX + 2 / scale) return null;
+    if (origin.y < minY - 2 / scale || origin.y > maxY + 2 / scale) return null;
+
+    // 校验坐标轴箭头尖端（parts[1][1] 在 +x 端，parts[3][1] 在 +y 端）
+    const xTip = { x: maxX, y: origin.y };
+    const yTip = { x: origin.x, y: minY };
+    if (
+      Math.hypot(p1[1].x - xTip.x, p1[1].y - xTip.y) * scale > 4 ||
+      Math.hypot(p3[1].x - yTip.x, p3[1].y - yTip.y) * scale > 4
+    ) {
+      return null;
+    }
+
+    const distX = pointToCanvasSegmentDist(canvasPt.x, canvasPt.y, minX, origin.y, maxX, origin.y);
+    const distY = pointToCanvasSegmentDist(canvasPt.x, canvasPt.y, origin.x, maxY, origin.x, minY);
+    const distScreen = Math.min(distX, distY) * scale;
+    const widthCanvas = Math.max(0.8, Number(strokeStyle.width) || (3 / scale));
+    const effectiveTol = Math.max(hitTolScreen, (widthCanvas * scale) / 2 + 16);
+    if (distScreen > effectiveTol) return null;
+
+    const shapeCanvas = engine.recomputeAnchors({
+      kind: 'axes',
+      label: '直角坐标系',
+      minX,
+      maxX,
+      minY,
+      maxY,
+      origin,
+      dashed: false,
+    });
+    const thicknessPx = Math.max(1.5, widthCanvas * scale);
+    return {
+      distScreen,
+      isOutline: true,
+      area: Math.max(1, bbox.w * bbox.h),
+      entry: {
+        element: el,
+        rawStroke: null,
+        shapeScreen: shapeCanvas,
+        color: strokeStyle.color,
+        widthCanvas,
+        dashLen: Math.max(9, thicknessPx * 3.1) / scale,
+        gapLen: Math.max(6, thicknessPx * 2.2) / scale,
+        lastBBox: bbox,
+        createdAt: Date.now(),
+      },
+    };
+  }
+
+  function inferClosedShapeEntryFromElement(el, canvasPt, scale, engine) {
+    if (!el || typeof el.getParts !== 'function' || typeof el.getBBox !== 'function') return null;
+    if (typeof el.isBackground === 'function' && el.isBackground()) return null;
+    if (isQuestionCardComponent(el) || el === state.questionCardElement) return null;
+
+    const bbox = snapshotElementBBox(el);
+    if (!bbox) return null;
+    const diagScreen = Math.hypot(bbox.w, bbox.h) * scale;
+    if (diagScreen < 22) return null;
+
+    const hitTolScreen = 18;
+    const hitTolCanvas = hitTolScreen / scale;
+    if (
+      canvasPt.x < bbox.x - hitTolCanvas ||
+      canvasPt.x > bbox.x + bbox.w + hitTolCanvas ||
+      canvasPt.y < bbox.y - hitTolCanvas ||
+      canvasPt.y > bbox.y + bbox.h + hitTolCanvas
+    ) {
+      return null;
+    }
+
+    const parts = el.getParts();
+    if (!Array.isArray(parts) || !parts.length || parts.length > 140) return null;
+    const firstStyle = parts[0]?.style || {};
+    const strokeStyle = firstStyle.stroke && firstStyle.stroke.width > 0 ? firstStyle.stroke : null;
+    const fillStyle = firstStyle.fill && firstStyle.fill.a > 0 ? firstStyle.fill : null;
+    // 仅识别规则描边图形，绝不误判自由压感手写曲线/半圆/字母
+    if (!strokeStyle || fillStyle) return null;
+
+    for (let i = 1; i < parts.length; i += 1) {
+      const ps = parts[i]?.style;
+      if (!ps?.stroke || ps.stroke.width <= 0 || (ps.fill && ps.fill.a > 0)) return null;
+    }
+
+    const widthCanvas = Math.max(0.8, Number(strokeStyle.width) || (3 / scale));
+    const thicknessPx = Math.max(1.5, widthCanvas * scale);
+    const effectiveTol = Math.max(hitTolScreen, thicknessPx / 2 + 12);
+
+    let shapeCanvas = null;
+    if (parts.length === 1) {
+      const part = parts[0];
+      const cmds = Array.isArray(part?.commands) ? part.commands : [];
+      if (!part?.startPoint || cmds.length < 3) return null;
+      const tailCmd = cmds[cmds.length - 1];
+      const tailPt = tailCmd?.point || tailCmd?.endPoint || null;
+      if (!tailPt) return null;
+      const closeGapScreen = Math.hypot(part.startPoint.x - tailPt.x, part.startPoint.y - tailPt.y) * scale;
+      if (closeGapScreen > Math.max(8, diagScreen * 0.06)) return null;
+
+      const pts = extractPartPointsCanvas(part);
+      if (pts.length === 3) {
+        shapeCanvas = engine.recomputeAnchors({
+          kind: 'triangle',
+          label: '三角形',
+          vertices: pts.map((p) => ({ x: p.x, y: p.y })),
+          dashed: false,
+        });
+      } else if (pts.length === 4) {
+        shapeCanvas = engine.recomputeAnchors({
+          kind: 'rect',
+          label: '矩形',
+          vertices: pts.map((p) => ({ x: p.x, y: p.y })),
+          dashed: false,
+        });
+      } else if (pts.length >= 10 && typeof engine.recognizeShape === 'function') {
+        const scaledLoop = pts.concat([pts[0]]).map((p) => ({ x: p.x * scale, y: p.y * scale }));
+        const rec = engine.recognizeShape(scaledLoop, { minDimPx: 20 });
+        if (rec && !['line', 'arrow', 'arc'].includes(rec.kind)) {
+          shapeCanvas = scaleShapeCoordinates(rec, 1 / scale, engine);
+        }
+      }
+    } else if (parts.length === 2) {
+      // 重载后的实线箭头（parts[0] 为 2 点箭杆，parts[1] 为 3 点箭头 V 字折线 [left, tip, right]）
+      const s0 = extractPartPointsCanvas(parts[0]);
+      const head = extractPartPointsCanvas(parts[1]);
+      if (s0.length === 2 && head.length === 3) {
+        const shaftLen = Math.hypot(s0[1].x - s0[0].x, s0[1].y - s0[0].y);
+        const h1Len = Math.hypot(head[0].x - head[1].x, head[0].y - head[1].y);
+        const h2Len = Math.hypot(head[2].x - head[1].x, head[2].y - head[1].y);
+        const tipDistScreen = Math.hypot(head[1].x - s0[1].x, head[1].y - s0[1].y) * scale;
+        if (
+          shaftLen * scale >= 24 &&
+          h1Len * scale >= 6 && h2Len * scale >= 6 &&
+          Math.max(h1Len, h2Len) <= shaftLen * 0.48 &&
+          tipDistScreen <= 4
+        ) {
+          shapeCanvas = engine.recomputeAnchors({
+            kind: 'arrow',
+            label: '箭头',
+            start: { x: s0[0].x, y: s0[0].y },
+            end: { x: s0[1].x, y: s0[1].y },
+            headSize: (h1Len + h2Len) / 2,
+            dashed: false,
+          });
+        }
+      }
+    }
+
+    if (!shapeCanvas && parts.length >= 2 && typeof engine.recognizeShape === 'function') {
+      // 重载后的虚线圆/椭圆/三角形/四边形或 3D 半虚线圆
+      const allPts = [];
+      for (let i = 0; i < parts.length; i += 1) {
+        const pts = extractPartPointsCanvas(parts[i]);
+        for (let j = 0; j < pts.length; j += 1) allPts.push(pts[j]);
+      }
+      if (allPts.length >= 6) {
+        const closeGapScreen = Math.hypot(allPts[0].x - allPts[allPts.length - 1].x, allPts[0].y - allPts[allPts.length - 1].y) * scale;
+        if (closeGapScreen <= Math.max(48, diagScreen * 0.35)) {
+          const scaledLoop = allPts.concat([allPts[0]]).map((p) => ({ x: p.x * scale, y: p.y * scale }));
+          const rec = engine.recognizeShape(scaledLoop, { minDimPx: 20 });
+          if (rec && !['line', 'arrow', 'arc'].includes(rec.kind)) {
+            shapeCanvas = scaleShapeCoordinates(rec, 1 / scale, engine);
+            const firstPts = extractPartPointsCanvas(parts[0]);
+            if ((shapeCanvas.kind === 'circle' || shapeCanvas.kind === 'ellipse') && firstPts.length >= 16) {
+              shapeCanvas.dashedBackHalf = true;
+              shapeCanvas.dashed = false;
+            } else {
+              shapeCanvas.dashed = true;
+              shapeCanvas.dashedBackHalf = false;
+            }
+          }
+        }
+      }
+    }
+
+    if (!shapeCanvas) return null;
+    const isArrow = shapeCanvas.kind === 'arrow';
+    const tol = isArrow ? Math.max(24, thicknessPx / 2 + 16) : effectiveTol;
+    const distScreen = distanceToShapeCanvas(canvasPt, shapeCanvas, engine) * scale;
+    const hitOutline = distScreen <= tol;
+    const hitInterior = !isArrow && isPointInsideClosedShape(canvasPt, shapeCanvas);
+    if (!hitOutline && !hitInterior) return null;
+
+    return {
+      distScreen: hitOutline ? distScreen : Infinity,
+      isOutline: hitOutline,
+      area: Math.max(1, bbox.w * bbox.h),
+      entry: {
+        element: el,
+        rawStroke: null,
+        shapeScreen: shapeCanvas,
+        color: strokeStyle.color,
+        widthCanvas,
+        dashLen: Math.max(9, thicknessPx * 3.1) / scale,
+        gapLen: Math.max(6, thicknessPx * 2.2) / scale,
+        lastBBox: bbox,
+        createdAt: Date.now(),
+      },
+    };
+  }
+
+  function scaleShapeCoordinates(shape, factor, engine) {
+    if (!shape || !Number.isFinite(factor)) return shape;
+    const copy = engine.cloneShape(shape);
+    const sc = (p) => (p ? { ...p, x: p.x * factor, y: p.y * factor } : p);
+    if (copy.start) copy.start = sc(copy.start);
+    if (copy.end) copy.end = sc(copy.end);
+    if (typeof copy.cx === 'number') copy.cx *= factor;
+    if (typeof copy.cy === 'number') copy.cy *= factor;
+    if (typeof copy.rx === 'number') copy.rx *= factor;
+    if (typeof copy.ry === 'number') copy.ry *= factor;
+    if (typeof copy.r === 'number') copy.r *= factor;
+    if (typeof copy.headSize === 'number') copy.headSize *= factor;
+    if (Array.isArray(copy.vertices)) copy.vertices = copy.vertices.map(sc);
+    if (copy.origin) copy.origin = sc(copy.origin);
+    if (typeof copy.minX === 'number') copy.minX *= factor;
+    if (typeof copy.maxX === 'number') copy.maxX *= factor;
+    if (typeof copy.minY === 'number') copy.minY *= factor;
+    if (typeof copy.maxY === 'number') copy.maxY *= factor;
+    return engine.recomputeAnchors(copy);
+  }
+
   function findSnappedShapeAtScreenPoint(screenPt) {
     const editor = state.editor;
     const jd = window.jsdraw;
@@ -4649,7 +5124,7 @@ if (typeof window !== 'undefined' && !window.WhiteboardInkEngine) {
       if (!bbox) continue;
       const strokeScreenW = (entry.widthCanvas || 2) * scale;
       const kind = entry.shapeScreen?.kind || '';
-      const isOpenShape = kind === 'line' || kind === 'arrow' || kind === 'arc';
+      const isOpenShape = kind === 'line' || kind === 'arrow' || kind === 'arc' || kind === 'axes';
       const hitTolScreen = Math.max(isOpenShape ? 24 : 18, strokeScreenW / 2 + (isOpenShape ? 16 : 12));
       const hitTolCanvas = hitTolScreen / scale;
 
@@ -4686,27 +5161,329 @@ if (typeof window !== 'undefined' && !window.WhiteboardInkEngine) {
       return bestOutline || bestInterior;
     }
 
-    // 兜底识别画布上未登记的直线（如重新载入的直线、直拉直线或手绘快画直线），右键点中后同样支持切虚线/加箭头
-    let bestFallback = null;
+    // 兜底识别画布上未登记的规则图形（重载后的圆/三角形/矩形/坐标系/箭头，以及直拉/手绘快画直线）
+    let bestFallbackOutline = null;
     let bestFallbackDist = Infinity;
+    let bestFallbackInterior = null;
+    let bestFallbackArea = Infinity;
     for (let i = liveElems.length - 1; i >= 0; i -= 1) {
       const el = liveElems[i];
       const elId = el?.getId?.();
       if (elId && state.snappedShapeMap.has(elId)) continue;
-      const inferred = inferStraightLineEntryFromElement(el, canvasPt, scale, engine);
-      if (inferred && inferred.distScreen < bestFallbackDist - 2) {
-        bestFallback = inferred.entry;
-        bestFallbackDist = inferred.distScreen;
+      let inferred = null;
+      if (typeof inferAxesEntryFromElement === 'function') {
+        inferred = inferAxesEntryFromElement(el, canvasPt, scale, engine);
+      }
+      if (!inferred && typeof inferClosedShapeEntryFromElement === 'function') {
+        inferred = inferClosedShapeEntryFromElement(el, canvasPt, scale, engine);
+      }
+      if (!inferred) {
+        inferred = inferStraightLineEntryFromElement(el, canvasPt, scale, engine);
+      }
+      if (!inferred) continue;
+      const isOutline = inferred.isOutline !== false && Number.isFinite(inferred.distScreen);
+      if (isOutline) {
+        if (inferred.distScreen < bestFallbackDist - 2) {
+          bestFallbackOutline = inferred.entry;
+          bestFallbackDist = inferred.distScreen;
+        }
+      } else if (!bestFallbackOutline) {
+        const area = inferred.area || Infinity;
+        if (area < bestFallbackArea) {
+          bestFallbackInterior = inferred.entry;
+          bestFallbackArea = area;
+        }
       }
     }
-    if (bestFallback) {
-      registerSnappedShape(bestFallback);
-      return bestFallback;
+    const chosenFallback = bestFallbackOutline || bestFallbackInterior;
+    if (chosenFallback) {
+      registerSnappedShape(chosenFallback);
+      return chosenFallback;
     }
     return null;
   }
 
-  function hideSnapPill() {
+  function getCanvasHitPointFromClient(clientX, clientY) {
+    if (!els.canvasHost || !els.canvasStage) return null;
+    const renderArea = els.canvasHost.querySelector('.imageEditorRenderArea');
+    const hitRect = (renderArea || els.canvasStage).getBoundingClientRect();
+    if (!hitRect || (!hitRect.width && !hitRect.height)) return null;
+    return { x: clientX - hitRect.left, y: clientY - hitRect.top };
+  }
+
+  function isScreenPointOnShapeEntry(screenPt, entry) {
+    const editor = state.editor;
+    const jd = window.jsdraw;
+    const engine = window.WhiteboardInkEngine;
+    if (!screenPt || !entry?.element || !entry.shapeScreen || !editor?.image || !editor?.viewport || !jd?.Vec2 || !engine) {
+      return false;
+    }
+    const liveElems = editor.image.getAllElements?.() || [];
+    if (!liveElems.includes(entry.element)) return false;
+    syncSnappedEntryGeometry(entry);
+    const bbox = entry.lastBBox || snapshotElementBBox(entry.element);
+    if (!bbox) return false;
+    const vp = editor.viewport;
+    const scale = Math.max(0.05, vp.getScaleFactor ? vp.getScaleFactor() : 1);
+    const canvasPt = vp.screenToCanvas(jd.Vec2.of(screenPt.x, screenPt.y));
+    const strokeScreenW = (entry.widthCanvas || 2) * scale;
+    const kind = entry.shapeScreen?.kind || '';
+    const isOpenShape = kind === 'line' || kind === 'arrow' || kind === 'arc' || kind === 'axes';
+    const hitTolScreen = Math.max(isOpenShape ? 24 : 18, strokeScreenW / 2 + (isOpenShape ? 16 : 12));
+    const hitTolCanvas = hitTolScreen / scale;
+    if (
+      canvasPt.x < bbox.x - hitTolCanvas ||
+      canvasPt.x > bbox.x + bbox.w + hitTolCanvas ||
+      canvasPt.y < bbox.y - hitTolCanvas ||
+      canvasPt.y > bbox.y + bbox.h + hitTolCanvas
+    ) {
+      return false;
+    }
+    const distScreen = distanceToShapeCanvas(canvasPt, entry.shapeScreen, engine) * scale;
+    if (distScreen <= hitTolScreen) return true;
+    return isPointInsideClosedShape(canvasPt, entry.shapeScreen);
+  }
+
+  function getActiveMovableShapeEntry() {
+    if (state.armedShapeMoveEntry) return state.armedShapeMoveEntry;
+    if (state.lastSnappedEntry && els.snapPill && !els.snapPill.hidden) {
+      return state.lastSnappedEntry;
+    }
+    return null;
+  }
+
+  function setShapeMoveHover(active) {
+    if (els.canvasStage) {
+      els.canvasStage.classList.toggle('is-shape-move-hover', Boolean(active));
+    }
+  }
+
+  function armShapeForMove(entry) {
+    state.armedShapeMoveEntry = entry || null;
+    if (typeof ensureLaserLoop === 'function') ensureLaserLoop();
+  }
+
+  function clearArmedShapeMove() {
+    if (!state.armedShapeMoveEntry) {
+      if (!state.lastSnappedEntry || !els.snapPill || els.snapPill.hidden) {
+        setShapeMoveHover(false);
+      }
+      return;
+    }
+    state.armedShapeMoveEntry = null;
+    setShapeMoveHover(false);
+    if (typeof ensureLaserLoop === 'function') ensureLaserLoop();
+  }
+
+  function translateSnappedEntryBy(entry, dxCanvas, dyCanvas) {
+    const editor = state.editor;
+    const jd = window.jsdraw;
+    if (!entry?.element || !editor || !jd?.Mat33 || !jd?.Vec2) return false;
+    if (!Number.isFinite(dxCanvas) || !Number.isFinite(dyCanvas)) return false;
+    if (Math.hypot(dxCanvas, dyCanvas) <= 1e-4) return false;
+    const liveElems = editor.image?.getAllElements?.() || [];
+    if (!liveElems.includes(entry.element)) return false;
+    if (typeof entry.element.transformBy !== 'function') return false;
+
+    const mat = jd.Mat33.translation(jd.Vec2.of(dxCanvas, dyCanvas));
+    editor.dispatch(entry.element.transformBy(mat));
+    translateShapeGeometry(entry.shapeScreen, dxCanvas, dyCanvas);
+    entry.lastBBox = snapshotElementBBox(entry.element);
+
+    const elId = entry.element.getId?.();
+    if (elId && state.shapeAnchorMap.has(elId)) {
+      state.shapeAnchorMap.set(
+        elId,
+        state.shapeAnchorMap.get(elId).map((a) => ({ ...a, x: a.x + dxCanvas, y: a.y + dyCanvas })),
+      );
+    }
+    return true;
+  }
+
+  function renderShapeDragWetInk(drag) {
+    const editor = state.editor;
+    const jd = window.jsdraw;
+    if (!drag?.entry?.element || !editor?.display?.getWetInkRenderer || !editor?.viewport || !jd?.Mat33 || !jd?.Vec2) {
+      return;
+    }
+    const wet = editor.display.getWetInkRenderer();
+    if (!wet) return;
+    wet.clear();
+    const mat = jd.Mat33.translation(jd.Vec2.of(drag.dxCanvas, drag.dyCanvas));
+    wet.pushTransform(mat);
+    try {
+      const vis = editor.viewport.visibleRect;
+      const clip = vis && typeof vis.transformedBoundingBox === 'function'
+        ? vis.transformedBoundingBox(mat.inverse())
+        : vis;
+      drag.entry.element.render(wet, clip);
+    } finally {
+      wet.popTransform();
+    }
+  }
+
+  function resetShapeDragState() {
+    state.shapeDrag = {
+      active: false,
+      mode: null,
+      entry: null,
+      pointerId: null,
+      startClientX: 0,
+      startClientY: 0,
+      startCanvas: null,
+      curCanvas: null,
+      dxCanvas: 0,
+      dyCanvas: 0,
+      moved: false,
+      detached: false,
+      wasFromSnapPill: false,
+      wasFromArmedMove: false,
+    };
+  }
+
+  function restoreDetachedDragElement(drag) {
+    const editor = state.editor;
+    if (!drag || !drag.detached || !drag.entry?.element || !editor?.image) return;
+    drag.detached = false;
+    const el = drag.entry.element;
+    const alreadyIn = typeof editor.image.findParent === 'function'
+      ? Boolean(editor.image.findParent(el))
+      : (editor.image.getAllElements?.() || []).includes(el);
+    if (!alreadyIn && typeof editor.image.addComponentDirectly === 'function') {
+      editor.image.addComponentDirectly(el);
+    }
+  }
+
+  function cancelShapeDrag() {
+    const drag = state.shapeDrag;
+    if (!drag || !drag.active) return;
+    const editor = state.editor;
+    const hadDetached = drag.detached;
+    restoreDetachedDragElement(drag);
+    resetShapeDragState();
+    editor?.clearWetInk?.();
+    if (hadDetached) editor?.queueRerender?.();
+    if (els.canvasStage) els.canvasStage.classList.remove('is-dragging-shape');
+    if (typeof ensureLaserLoop === 'function') ensureLaserLoop();
+  }
+
+  function beginShapeDrag(evt, entry, { mode = 'left', fromSnapPill = false, fromArmedMove = false } = {}) {
+    const editor = state.editor;
+    const jd = window.jsdraw;
+    if (!evt || !entry?.element || !editor?.viewport || !jd?.Vec2) return false;
+    cancelShapeDrag();
+    syncSnappedEntryGeometry(entry);
+    const screenPt = getCanvasHitPointFromClient(evt.clientX, evt.clientY);
+    if (!screenPt) return false;
+    const startCanvas = editor.viewport.screenToCanvas(jd.Vec2.of(screenPt.x, screenPt.y));
+    state.shapeDrag = {
+      active: true,
+      mode,
+      entry,
+      pointerId: evt.pointerId,
+      startClientX: evt.clientX,
+      startClientY: evt.clientY,
+      startCanvas: { x: startCanvas.x, y: startCanvas.y },
+      curCanvas: { x: startCanvas.x, y: startCanvas.y },
+      dxCanvas: 0,
+      dyCanvas: 0,
+      moved: false,
+      detached: false,
+      wasFromSnapPill: Boolean(fromSnapPill),
+      wasFromArmedMove: Boolean(fromArmedMove),
+    };
+    return true;
+  }
+
+  function updateShapeDrag(evt) {
+    const drag = state.shapeDrag;
+    const editor = state.editor;
+    const jd = window.jsdraw;
+    if (!drag?.active || !evt || evt.pointerId !== drag.pointerId || !editor?.viewport || !jd?.Vec2) {
+      return false;
+    }
+    const moveDistPx = Math.hypot(evt.clientX - drag.startClientX, evt.clientY - drag.startClientY);
+    const thresholdPx = drag.mode === 'right' ? 5 : 3;
+    if (!drag.moved) {
+      if (moveDistPx < thresholdPx) return true;
+      drag.moved = true;
+      if (drag.mode === 'right') {
+        state.suppressContextMenuUntil = Date.now() + 700;
+      }
+      hideSnapPill({ keepArmedMove: true });
+      hideAxesPrompt();
+      setShapeMoveHover(false);
+      if (els.canvasStage) els.canvasStage.classList.add('is-dragging-shape');
+      if (typeof editor.image?.removeElementDirectly === 'function' && drag.entry?.element) {
+        editor.image.removeElementDirectly(drag.entry.element);
+        drag.detached = true;
+        editor.queueRerender?.().then(() => {
+          if (state.shapeDrag === drag && drag.active && drag.moved) {
+            renderShapeDragWetInk(drag);
+          }
+        });
+      }
+    }
+
+    const screenPt = getCanvasHitPointFromClient(evt.clientX, evt.clientY);
+    if (!screenPt) return true;
+    const curCanvas = editor.viewport.screenToCanvas(jd.Vec2.of(screenPt.x, screenPt.y));
+    let dx = curCanvas.x - drag.startCanvas.x;
+    let dy = curCanvas.y - drag.startCanvas.y;
+    if (state.keyHold.shift) {
+      if (Math.abs(dx) >= Math.abs(dy)) dy = 0;
+      else dx = 0;
+    }
+    drag.curCanvas = { x: drag.startCanvas.x + dx, y: drag.startCanvas.y + dy };
+    drag.dxCanvas = dx;
+    drag.dyCanvas = dy;
+    if (drag.mode === 'right') {
+      state.suppressContextMenuUntil = Date.now() + 700;
+    }
+    renderShapeDragWetInk(drag);
+    if (typeof ensureLaserLoop === 'function') ensureLaserLoop();
+    return true;
+  }
+
+  function finishShapeDrag(evt) {
+    const drag = state.shapeDrag;
+    const editor = state.editor;
+    if (!drag?.active || (evt && evt.pointerId !== drag.pointerId)) return false;
+
+    const { entry, mode, moved, dxCanvas, dyCanvas, wasFromSnapPill, wasFromArmedMove } = drag;
+    restoreDetachedDragElement(drag);
+    resetShapeDragState();
+    editor?.clearWetInk?.();
+    if (els.canvasStage) els.canvasStage.classList.remove('is-dragging-shape');
+
+    if (moved) {
+      if (mode === 'right') {
+        state.suppressContextMenuUntil = Date.now() + 700;
+      }
+      const committed = translateSnappedEntryBy(entry, dxCanvas, dyCanvas);
+      if (!committed) editor?.queueRerender?.();
+      clearArmedShapeMove();
+      setShapeMoveHover(false);
+      if (typeof ensureLaserLoop === 'function') ensureLaserLoop();
+      if (committed && entry?.shapeScreen?.kind === 'arrow') {
+        schedulePerpendicularAxesCheck(entry);
+      }
+      return true;
+    }
+
+    if (mode === 'left') {
+      if (wasFromSnapPill) {
+        hideSnapPill();
+      } else if (wasFromArmedMove && entry) {
+        // 刚点了「拖动位置」时轻点图形不误取消，便于直接按住拖动
+        armShapeForMove(entry);
+      }
+    }
+    if (typeof ensureLaserLoop === 'function') ensureLaserLoop();
+    return true;
+  }
+
+  function hideSnapPill({ keepArmedMove = false } = {}) {
     clearTimeout(state.snapPillTimer);
     state.snapPillTimer = null;
     state.lastSnappedEntry = null;
@@ -4715,6 +5492,13 @@ if (typeof window !== 'undefined' && !window.WhiteboardInkEngine) {
       els.snapPill.hidden = true;
       els.snapPill.classList.remove('is-below');
     }
+    if (!keepArmedMove && state.armedShapeMoveEntry) {
+      state.armedShapeMoveEntry = null;
+    }
+    if (!state.armedShapeMoveEntry && els.canvasStage) {
+      els.canvasStage.classList.remove('is-shape-move-hover');
+    }
+    if (typeof ensureLaserLoop === 'function') ensureLaserLoop();
   }
 
   function showSnapPill(entry, { anchorScreen = null } = {}) {
@@ -4722,6 +5506,8 @@ if (typeof window !== 'undefined' && !window.WhiteboardInkEngine) {
     clearTimeout(state.snapPillTimer);
     state.snapPillTimer = null;
     state.lastSnappedEntry = entry;
+    state.armedShapeMoveEntry = null;
+    if (typeof hideAxesPrompt === 'function') hideAxesPrompt();
     const vp = state.editor.viewport;
     if (anchorScreen && Number.isFinite(anchorScreen.x) && Number.isFinite(anchorScreen.y)) {
       state.snapPillAnchorCanvas = vp.screenToCanvas(window.jsdraw.Vec2.of(anchorScreen.x, anchorScreen.y));
@@ -4738,7 +5524,7 @@ if (typeof window !== 'undefined' && !window.WhiteboardInkEngine) {
 
     const stageW = els.canvasStage.clientWidth || 1000;
     const stageH = els.canvasStage.clientHeight || 700;
-    const left = Math.max(132, Math.min(stageW - 132, anchorPt.x));
+    const left = Math.max(156, Math.min(stageW - 156, anchorPt.x));
     const placeBelow = anchorPt.y < 76;
     const top = placeBelow
       ? Math.max(18, Math.min(stageH - 44, anchorPt.y + 14))
@@ -4750,10 +5536,15 @@ if (typeof window !== 'undefined' && !window.WhiteboardInkEngine) {
     if (els.snapPillLabel) els.snapPillLabel.textContent = entry.shapeScreen?.label || '已规整';
 
     const kind = entry.shapeScreen?.kind || '';
+    const moveBtn = els.snapPill.querySelector('[data-snap-action="move"]');
     const dashBtn = els.snapPill.querySelector('[data-snap-action="dashed"]');
     const arrowBtn = els.snapPill.querySelector('[data-snap-action="arrow"]');
     const backDashBtn = els.snapPill.querySelector('[data-snap-action="back-dash"]');
     const revertBtn = els.snapPill.querySelector('[data-snap-action="revert"]');
+    if (moveBtn) {
+      moveBtn.hidden = false;
+      moveBtn.classList.remove('is-active');
+    }
     if (dashBtn) {
       dashBtn.hidden = kind === 'axes';
       dashBtn.classList.toggle('is-active', Boolean(entry.shapeScreen?.dashed));
@@ -4773,6 +5564,10 @@ if (typeof window !== 'undefined' && !window.WhiteboardInkEngine) {
     }
 
     els.snapPill.hidden = false;
+    if (typeof setShapeMoveHover === 'function' && anchorScreen) {
+      setShapeMoveHover(true);
+    }
+    if (typeof ensureLaserLoop === 'function') ensureLaserLoop();
   }
 
   function applySnapPillAction(action) {
@@ -4788,14 +5583,44 @@ if (typeof window !== 'undefined' && !window.WhiteboardInkEngine) {
       return;
     }
 
+    if (action === 'move') {
+      if (typeof armShapeForMove === 'function') {
+        armShapeForMove(entry);
+      } else {
+        state.armedShapeMoveEntry = entry;
+      }
+      hideSnapPill({ keepArmedMove: true });
+      if (typeof setShapeMoveHover === 'function') setShapeMoveHover(true);
+      showToast('按住图形拖动调整位置（按 Esc 或点空白处结束）', 'info', 2200);
+      return;
+    }
+
     if (action === 'revert') {
       if (!entry.rawStroke) {
         hideSnapPill();
         return;
       }
+      let strokeToRestore = entry.rawStroke;
+      const curBox = entry.element.getBBox?.();
+      const rawBox = entry.rawStroke.getBBox?.();
+      if (
+        curBox &&
+        rawBox &&
+        typeof entry.rawStroke.clone === 'function' &&
+        typeof entry.rawStroke.applyTransformation === 'function' &&
+        jd.Mat33 &&
+        jd.Vec2
+      ) {
+        const dx = (curBox.x + curBox.w / 2) - (rawBox.x + rawBox.w / 2);
+        const dy = (curBox.y + curBox.h / 2) - (rawBox.y + rawBox.h / 2);
+        if (Math.hypot(dx, dy) > 1) {
+          strokeToRestore = entry.rawStroke.clone();
+          strokeToRestore.applyTransformation(jd.Mat33.translation(jd.Vec2.of(dx, dy)));
+        }
+      }
       const cmd = jd.uniteCommands([
         new jd.Erase([entry.element]),
-        jd.EditorImage.addComponent(entry.rawStroke, true),
+        jd.EditorImage.addComponent(strokeToRestore, true),
       ]);
       editor.dispatch(cmd);
       state.shapeAnchorMap.delete(entry.element.getId());
@@ -4857,6 +5682,237 @@ if (typeof window !== 'undefined' && !window.WhiteboardInkEngine) {
     };
     state.snappedShapeMap.set(rebuilt.getId(), nextEntry);
     hideSnapPill();
+    if (nextShape.kind === 'arrow' && typeof schedulePerpendicularAxesCheck === 'function') {
+      schedulePerpendicularAxesCheck(nextEntry);
+    }
+  }
+
+  // ------------------------- 垂直双箭头轻提示生成可移动坐标系 -------------------------
+
+  function arrowShapeToScreen(shapeCanvas, vp, jd) {
+    if (!shapeCanvas || shapeCanvas.kind !== 'arrow' || !shapeCanvas.start || !shapeCanvas.end || !vp || !jd?.Vec2) {
+      return null;
+    }
+    const s = vp.canvasToScreen(jd.Vec2.of(shapeCanvas.start.x, shapeCanvas.start.y));
+    const e = vp.canvasToScreen(jd.Vec2.of(shapeCanvas.end.x, shapeCanvas.end.y));
+    return {
+      kind: 'arrow',
+      start: { x: s.x, y: s.y },
+      end: { x: e.x, y: e.y },
+    };
+  }
+
+  function findPerpendicularArrowCandidate(anchorEntry) {
+    const editor = state.editor;
+    const jd = window.jsdraw;
+    const engine = window.WhiteboardInkEngine;
+    if (
+      !anchorEntry?.element ||
+      anchorEntry.shapeScreen?.kind !== 'arrow' ||
+      !editor?.image ||
+      !editor?.viewport ||
+      !jd?.Vec2 ||
+      !engine?.detectPerpendicularAxesFromArrows
+    ) {
+      return null;
+    }
+    const liveElems = editor.image.getAllElements?.() || [];
+    if (!liveElems.includes(anchorEntry.element)) return null;
+    const liveSet = new Set(liveElems);
+    const vp = editor.viewport;
+    syncSnappedEntryGeometry(anchorEntry);
+    const aScreen = arrowShapeToScreen(anchorEntry.shapeScreen, vp, jd);
+    if (!aScreen) return null;
+    const anchorId = anchorEntry.element.getId?.() || '';
+
+    let best = null;
+    for (const other of state.snappedShapeMap.values()) {
+      if (!other?.element || other.element === anchorEntry.element || !liveSet.has(other.element)) continue;
+      if (other.shapeScreen?.kind !== 'arrow') continue;
+      const otherId = other.element.getId?.() || '';
+      const pairKey = [anchorId, otherId].sort().join('|');
+      if (state.dismissedAxesPairs && state.dismissedAxesPairs.has(pairKey)) continue;
+      syncSnappedEntryGeometry(other);
+      const bScreen = arrowShapeToScreen(other.shapeScreen, vp, jd);
+      if (!bScreen) continue;
+      const detection = engine.detectPerpendicularAxesFromArrows(aScreen, bScreen, { scale: 1 });
+      if (!detection) continue;
+      const better = !best
+        || detection.gapPx < best.detection.gapPx - 3
+        || (Math.abs(detection.gapPx - best.detection.gapPx) <= 3 && (other.createdAt || 0) > (best.arrowB.createdAt || 0));
+      if (better) {
+        best = {
+          arrowA: anchorEntry,
+          arrowB: other,
+          pairKey,
+          detection,
+        };
+      }
+    }
+    return best;
+  }
+
+  function hideAxesPrompt() {
+    const ap = state.axesPrompt;
+    if (!ap) return;
+    clearTimeout(ap.timer);
+    clearTimeout(ap.checkTimer);
+    ap.timer = null;
+    ap.checkTimer = null;
+    ap.visible = false;
+    ap.arrowA = null;
+    ap.arrowB = null;
+    ap.pairKey = '';
+    ap.originCanvas = null;
+    ap.hovering = false;
+    if (els.axesPrompt) {
+      els.axesPrompt.hidden = true;
+      els.axesPrompt.classList.remove('is-below');
+    }
+  }
+
+  function positionAxesPrompt() {
+    const ap = state.axesPrompt;
+    if (!ap?.visible || !ap.originCanvas || !els.axesPrompt || !els.canvasStage || !state.editor?.viewport || !window.jsdraw?.Vec2) {
+      return;
+    }
+    const vp = state.editor.viewport;
+    const pt = vp.canvasToScreen(window.jsdraw.Vec2.of(ap.originCanvas.x, ap.originCanvas.y));
+    const stageW = els.canvasStage.clientWidth || 1000;
+    const stageH = els.canvasStage.clientHeight || 700;
+    const left = Math.max(170, Math.min(stageW - 170, pt.x));
+    const placeBelow = pt.y < 96;
+    const top = placeBelow
+      ? Math.max(24, Math.min(stageH - 46, pt.y + 20))
+      : Math.max(60, Math.min(stageH - 30, pt.y - 18));
+    els.axesPrompt.classList.toggle('is-below', placeBelow);
+    els.axesPrompt.style.left = `${Math.round(left)}px`;
+    els.axesPrompt.style.top = `${Math.round(top)}px`;
+  }
+
+  function armAxesPromptAutoHide() {
+    const ap = state.axesPrompt;
+    if (!ap || !ap.visible) return;
+    clearTimeout(ap.timer);
+    ap.timer = setTimeout(() => {
+      if (state.axesPrompt?.visible && !state.axesPrompt.hovering) {
+        hideAxesPrompt();
+      }
+    }, 9000);
+  }
+
+  function showAxesPrompt(candidate) {
+    if (!candidate || !els.axesPrompt || !els.canvasStage || !state.editor?.viewport || !window.jsdraw?.Vec2) return;
+    const ap = state.axesPrompt;
+    clearTimeout(ap.timer);
+    ap.timer = null;
+    const originScreen = candidate.detection.origin;
+    const originCanvas = state.editor.viewport.screenToCanvas(window.jsdraw.Vec2.of(originScreen.x, originScreen.y));
+    ap.visible = true;
+    ap.arrowA = candidate.arrowA;
+    ap.arrowB = candidate.arrowB;
+    ap.pairKey = candidate.pairKey;
+    ap.originCanvas = { x: originCanvas.x, y: originCanvas.y };
+    ap.hovering = false;
+    positionAxesPrompt();
+    els.axesPrompt.hidden = false;
+    if (typeof triggerFxRipple === 'function') {
+      triggerFxRipple(originScreen.x, originScreen.y, '#157a5e');
+    }
+    armAxesPromptAutoHide();
+  }
+
+  function dismissAxesPrompt({ remember = true } = {}) {
+    if (remember && state.axesPrompt?.pairKey && state.dismissedAxesPairs) {
+      state.dismissedAxesPairs.add(state.axesPrompt.pairKey);
+    }
+    hideAxesPrompt();
+  }
+
+  function schedulePerpendicularAxesCheck(arrowEntry) {
+    const ap = state.axesPrompt;
+    if (!ap || !arrowEntry || arrowEntry.shapeScreen?.kind !== 'arrow') return;
+    clearTimeout(ap.checkTimer);
+    ap.checkTimer = setTimeout(() => {
+      ap.checkTimer = null;
+      const candidate = findPerpendicularArrowCandidate(arrowEntry);
+      if (candidate) {
+        showAxesPrompt(candidate);
+      }
+    }, 40);
+  }
+
+  function confirmCreateAxesFromPrompt() {
+    const ap = state.axesPrompt;
+    const editor = state.editor;
+    const jd = window.jsdraw;
+    const engine = window.WhiteboardInkEngine;
+    if (!ap?.visible || !ap.arrowA?.element || !ap.arrowB?.element || !editor?.image || !editor?.viewport || !jd || !engine) {
+      hideAxesPrompt();
+      return null;
+    }
+    const liveElems = editor.image.getAllElements?.() || [];
+    if (!liveElems.includes(ap.arrowA.element) || !liveElems.includes(ap.arrowB.element)) {
+      hideAxesPrompt();
+      return null;
+    }
+
+    const vp = editor.viewport;
+    syncSnappedEntryGeometry(ap.arrowA);
+    syncSnappedEntryGeometry(ap.arrowB);
+    const aScreen = arrowShapeToScreen(ap.arrowA.shapeScreen, vp, jd);
+    const bScreen = arrowShapeToScreen(ap.arrowB.shapeScreen, vp, jd);
+    const detection = engine.detectPerpendicularAxesFromArrows(aScreen, bScreen, { scale: 1 });
+    if (!detection || !detection.axesShape) {
+      hideAxesPrompt();
+      return null;
+    }
+
+    const color = ap.arrowA.color || ap.arrowB.color || hexToColor4('#1c242b', 1);
+    const widthCanvas = ap.arrowA.widthCanvas || ap.arrowB.widthCanvas || (3 / Math.max(0.05, vp.getScaleFactor ? vp.getScaleFactor() : 1));
+    const subpaths = engine.buildShapeSubpaths(detection.axesShape);
+    const axesStroke = engine.buildJsDrawStrokeFromSubpaths(jd, vp, subpaths, {
+      color,
+      widthCanvas,
+      isScreenSpace: true,
+    });
+    if (!axesStroke) {
+      hideAxesPrompt();
+      return null;
+    }
+
+    const arrowA = ap.arrowA;
+    const arrowB = ap.arrowB;
+    const cmd = jd.uniteCommands([
+      new jd.Erase([arrowA.element, arrowB.element]),
+      jd.EditorImage.addComponent(axesStroke, true),
+    ]);
+    editor.dispatch(cmd);
+
+    state.shapeAnchorMap.delete(arrowA.element.getId?.());
+    state.shapeAnchorMap.delete(arrowB.element.getId?.());
+
+    const shapeCanvas = convertShapeScreenToCanvas(detection.axesShape, vp, jd);
+    if (shapeCanvas && Array.isArray(shapeCanvas.anchors)) {
+      state.shapeAnchorMap.set(axesStroke.getId(), shapeCanvas.anchors);
+    }
+    const scale = Math.max(0.05, vp.getScaleFactor ? vp.getScaleFactor() : 1);
+    const axesEntry = {
+      element: axesStroke,
+      rawStroke: null,
+      shapeScreen: shapeCanvas,
+      color,
+      widthCanvas,
+      dashLen: Math.max(9, widthCanvas * scale * 3.1) / scale,
+      gapLen: Math.max(6, widthCanvas * scale * 2.2) / scale,
+    };
+    registerSnappedShape(axesEntry);
+    hideAxesPrompt();
+    if (typeof triggerFxRipple === 'function') {
+      triggerFxRipple(detection.origin.x, detection.origin.y, '#157a5e');
+    }
+    showToast('已生成直角坐标系（右键可拖动位置，Ctrl+Z 可还原）', 'info', 2400);
+    return axesEntry;
   }
 
   /**
@@ -5504,7 +6560,7 @@ if (typeof window !== 'undefined' && !window.WhiteboardInkEngine) {
         }
         if (shapeCanvas) {
           const scale = Math.max(0.05, vp.getScaleFactor ? vp.getScaleFactor() : 1);
-          registerSnappedShape({
+          const entry = registerSnappedShape({
             element: newlyAdded,
             rawStroke: curSession.snapped ? rawFreehandStroke : null,
             shapeScreen: shapeCanvas,
@@ -5513,6 +6569,9 @@ if (typeof window !== 'undefined' && !window.WhiteboardInkEngine) {
             dashLen: Math.max(9, (cfg?.thickness || 3) * 3.1) / scale,
             gapLen: Math.max(6, (cfg?.thickness || 3) * 2.2) / scale,
           });
+          if (entry && shapeCanvas.kind === 'arrow' && typeof schedulePerpendicularAxesCheck === 'function') {
+            schedulePerpendicularAxesCheck(entry);
+          }
         }
         return ret;
       }
@@ -5737,6 +6796,90 @@ if (typeof window !== 'undefined' && !window.WhiteboardInkEngine) {
       ctx.restore();
     }
 
+    // 5b. 右键选中 / 拖动规整图形或坐标系时的柔和高亮轮廓
+    const dragHighlightEntry = state.shapeDrag?.active && state.shapeDrag.moved ? state.shapeDrag.entry : null;
+    const staticHighlightEntry = !dragHighlightEntry ? getActiveMovableShapeEntry() : null;
+    const highlightEntry = dragHighlightEntry || staticHighlightEntry;
+    if (highlightEntry?.shapeScreen && state.editor?.viewport && window.jsdraw?.Vec2 && window.WhiteboardInkEngine) {
+      const liveElems = state.editor.image?.getAllElements?.() || [];
+      const isLiveOrDetached = Boolean(dragHighlightEntry) || liveElems.includes(highlightEntry.element);
+      if (isLiveOrDetached) {
+        const vp = state.editor.viewport;
+        const jd = window.jsdraw;
+        const engine = window.WhiteboardInkEngine;
+        const dxC = dragHighlightEntry ? (state.shapeDrag.dxCanvas || 0) : 0;
+        const dyC = dragHighlightEntry ? (state.shapeDrag.dyCanvas || 0) : 0;
+        const renderArea = els.canvasHost?.querySelector('.imageEditorRenderArea');
+        const hitRect = (renderArea || els.canvasStage)?.getBoundingClientRect?.();
+        const stageRect = els.canvasStage?.getBoundingClientRect?.();
+        const offX = hitRect && stageRect ? (hitRect.left - stageRect.left) : 0;
+        const offY = hitRect && stageRect ? (hitRect.top - stageRect.top) : 0;
+        const toStage = (ptCanvas) => {
+          const sp = vp.canvasToScreen(jd.Vec2.of(ptCanvas.x + dxC, ptCanvas.y + dyC));
+          return { x: sp.x + offX, y: sp.y + offY };
+        };
+
+        const shape = highlightEntry.shapeScreen;
+        ctx.save();
+        ctx.strokeStyle = dragHighlightEntry
+          ? 'rgba(21, 122, 94, 0.82)'
+          : (state.armedShapeMoveEntry ? 'rgba(21, 122, 94, 0.78)' : 'rgba(21, 122, 94, 0.56)');
+        ctx.fillStyle = dragHighlightEntry ? 'rgba(21, 122, 94, 0.08)' : 'rgba(21, 122, 94, 0.045)';
+        ctx.lineWidth = dragHighlightEntry ? 1.8 : 1.5;
+        ctx.setLineDash([6, 4]);
+        ctx.lineCap = 'round';
+        ctx.lineJoin = 'round';
+
+        if (shape.kind === 'axes' && typeof shape.minX === 'number' && typeof shape.maxX === 'number') {
+          const tl = toStage({ x: shape.minX, y: shape.minY });
+          const br = toStage({ x: shape.maxX, y: shape.maxY });
+          const pad = 10;
+          ctx.fillRect(tl.x - pad, tl.y - pad, Math.max(8, br.x - tl.x) + pad * 2, Math.max(8, br.y - tl.y) + pad * 2);
+          ctx.strokeRect(tl.x - pad, tl.y - pad, Math.max(8, br.x - tl.x) + pad * 2, Math.max(8, br.y - tl.y) + pad * 2);
+          if (shape.origin) {
+            const oPt = toStage(shape.origin);
+            ctx.setLineDash([]);
+            ctx.fillStyle = 'rgba(21, 122, 94, 0.85)';
+            ctx.beginPath();
+            ctx.arc(oPt.x, oPt.y, 3.5, 0, Math.PI * 2);
+            ctx.fill();
+          }
+        } else {
+          const solidShape = { ...shape, dashed: false, dashedBackHalf: false };
+          const subpaths = engine.buildShapeSubpaths(solidShape);
+          const isClosed = shape.kind === 'circle' || shape.kind === 'ellipse' || (Array.isArray(shape.vertices) && shape.vertices.length >= 3);
+          for (let i = 0; i < subpaths.length; i += 1) {
+            const pts = subpaths[i]?.points;
+            if (!Array.isArray(pts) || pts.length < 2) continue;
+            ctx.beginPath();
+            const first = toStage(pts[0]);
+            ctx.moveTo(first.x, first.y);
+            for (let j = 1; j < pts.length; j += 1) {
+              const sp = toStage(pts[j]);
+              ctx.lineTo(sp.x, sp.y);
+            }
+            if (isClosed) {
+              ctx.closePath();
+              ctx.fill();
+            }
+            ctx.stroke();
+          }
+          if (dragHighlightEntry && state.keyHold.shift && state.shapeDrag.startCanvas && state.shapeDrag.curCanvas) {
+            const s0 = vp.canvasToScreen(jd.Vec2.of(state.shapeDrag.startCanvas.x, state.shapeDrag.startCanvas.y));
+            const s1 = vp.canvasToScreen(jd.Vec2.of(state.shapeDrag.curCanvas.x, state.shapeDrag.curCanvas.y));
+            ctx.setLineDash([3, 3]);
+            ctx.strokeStyle = 'rgba(21, 122, 94, 0.42)';
+            ctx.lineWidth = 1.2;
+            ctx.beginPath();
+            ctx.moveTo(s0.x + offX, s0.y + offY);
+            ctx.lineTo(s1.x + offX, s1.y + offY);
+            ctx.stroke();
+          }
+        }
+        ctx.restore();
+      }
+    }
+
     // 6. 规整脉冲波纹 & 划拉擦除纸屑消散粒子
     if (state.fxParticles.length) {
       state.fxParticles = state.fxParticles.filter((p) => now - p.bornAt < p.duration);
@@ -5922,7 +7065,7 @@ if (typeof window !== 'undefined' && !window.WhiteboardInkEngine) {
       const targets = allElems.filter((el) => {
         if (!el) return false;
         if (typeof el.isBackground === 'function' && el.isBackground()) return false;
-        if (isQuestionCardComponent(el) || el === state.questionCardElement) return false;
+        if (isActualQuestionCardElement(el)) return false;
         const b = el.getBBox?.();
         if (!b) return false;
         return (b.y + b.h * 0.35) >= startCanvas.y;
@@ -6202,9 +7345,11 @@ if (typeof window !== 'undefined' && !window.WhiteboardInkEngine) {
       hideLassoMagicBar();
       return;
     }
+    const imagesOnly = elems.length > 0 && elems.every((el) => isCanvasImageComponent(el));
+    els.lassoBar.classList.toggle('is-images-only', imagesOnly);
     const stageW = els.canvasStage.clientWidth || 1000;
     const stageH = els.canvasStage.clientHeight || 700;
-    const barHalfW = 165;
+    const barHalfW = imagesOnly ? 135 : 195;
     const centerX = screenRegion.x + screenRegion.w / 2;
     const left = Math.max(barHalfW, Math.min(stageW - barHalfW, centerX));
     const preferredTop = screenRegion.y - 30;
@@ -6358,7 +7503,46 @@ if (typeof window !== 'undefined' && !window.WhiteboardInkEngine) {
       if (!actBtn) return;
       const action = actBtn.dataset.lassoAction;
 
-      if (action === 'duplicate') {
+      if (action === 'scale-down' || action === 'scale-up') {
+        const factor = action === 'scale-up' ? 1.18 : 0.85;
+        let union = null;
+        elems.forEach((el) => {
+          const b = el.getBBox?.();
+          if (!b || !Number.isFinite(b.x) || !Number.isFinite(b.y)) return;
+          union = union ? union.union(b) : b;
+        });
+        if (!union || union.w <= 0 || union.h <= 0) return;
+        const nextW = union.w * factor;
+        const nextH = union.h * factor;
+        if (Math.min(nextW, nextH) < 32 || Math.max(nextW, nextH) > 4200) {
+          showToast(action === 'scale-up' ? '已达到最大缩放尺寸' : '已达到最小缩放尺寸', 'info', 1400);
+          return;
+        }
+        const center = jd.Vec2.of(union.x + union.w / 2, union.y + union.h / 2);
+        const scaleMat = jd.Mat33.scaling2D(factor, center);
+        const cmds = elems
+          .map((el) => {
+            if (typeof el.setZIndexAndTransformBy === 'function' && typeof el.getZIndex === 'function') {
+              const z = el.getZIndex();
+              return el.setZIndexAndTransformBy(scaleMat, z, z);
+            }
+            if (typeof el.transformBy === 'function') return el.transformBy(scaleMat);
+            return null;
+          })
+          .filter(Boolean);
+        if (cmds.length) {
+          state.suppressStrokeTelemetry = elems.every((el) => isCanvasImageComponent(el));
+          try {
+            editor.dispatch(jd.uniteCommands(cmds));
+          } finally {
+            state.suppressStrokeTelemetry = false;
+          }
+          if (typeof state.tools.select?.setSelection === 'function') {
+            state.tools.select.setSelection(elems);
+          }
+          setTimeout(() => syncLassoMagicBar(), 20);
+        }
+      } else if (action === 'duplicate') {
         const scale = Math.max(0.05, editor.viewport?.getScaleFactor ? editor.viewport.getScaleFactor() : 1);
         const dupCmd = new jd.Duplicate(elems);
         const offset = jd.Mat33.translation(jd.Vec2.of(32 / scale, 22 / scale));
@@ -6479,6 +7663,14 @@ if (typeof window !== 'undefined' && !window.WhiteboardInkEngine) {
     els.canvasHost.innerHTML = '';
     state.shapeAnchorMap.clear();
     state.snappedShapeMap.clear();
+    if (typeof cancelShapeDrag === 'function') cancelShapeDrag();
+    if (typeof clearArmedShapeMove === 'function') clearArmedShapeMove();
+    if (typeof hideAxesPrompt === 'function') hideAxesPrompt();
+    if (typeof cancelPhotoManipulations === 'function') cancelPhotoManipulations();
+    if (typeof clearCanvasImageOverlay === 'function') clearCanvasImageOverlay();
+    if (typeof hideCardFigBar === 'function') hideCardFigBar();
+    if (els.cardFigHandle) els.cardFigHandle.hidden = true;
+    if (state.dismissedAxesPairs) state.dismissedAxesPairs.clear();
     hideSnapPill();
     hideLassoMagicBar();
 
@@ -6556,8 +7748,15 @@ if (typeof window !== 'undefined' && !window.WhiteboardInkEngine) {
       repositionSpatialPins();
       repositionVisualCues();
       if (state.lassoBarVisible) syncLassoMagicBar();
+      if (typeof syncPhotoOverlays === 'function') syncPhotoOverlays();
       if (state.lastSnappedEntry && els.snapPill && !els.snapPill.hidden) {
         showSnapPill(state.lastSnappedEntry);
+      }
+      if (state.axesPrompt?.visible) {
+        positionAxesPrompt();
+      }
+      if (state.armedShapeMoveEntry || (state.lastSnappedEntry && els.snapPill && !els.snapPill.hidden)) {
+        ensureLaserLoop();
       }
     });
 
@@ -6567,6 +7766,8 @@ if (typeof window !== 'undefined' && !window.WhiteboardInkEngine) {
 
     editor.notifier.on(EditorEventType.CommandDone, (evt) => {
       syncUndoRedoButtons();
+      if (typeof syncQuestionCardReference === 'function') syncQuestionCardReference();
+      if (typeof syncPhotoOverlays === 'function') syncPhotoOverlays();
       if (state.suppressCommandEvents) return;
       state.dirty = true;
       setSaveBadge('未保存…', 'dirty');
@@ -6575,27 +7776,37 @@ if (typeof window !== 'undefined' && !window.WhiteboardInkEngine) {
       state.unansweredGreetingCount = 0;
       const cmd = evt && evt.command;
       const isErase = Boolean(Erase && cmd instanceof Erase);
-      syncStrokeTimeline({ now: nowMs });
-      scheduleHistoryFrameCapture({ force: isErase });
-      if (state.monitor) {
-        if (isErase) {
-          state.monitor.recordErase();
-        } else {
-          const slotHit = detectLatestStrokeAnswerSlot();
-          state.monitor.recordStroke(
-            nowMs,
-            slotHit ? { answerZone: slotHit.zone, answerTarget: slotHit.target } : undefined,
-          );
+      if (!state.suppressStrokeTelemetry) {
+        syncStrokeTimeline({ now: nowMs });
+        scheduleHistoryFrameCapture({ force: isErase });
+        if (state.monitor) {
+          if (isErase) {
+            state.monitor.recordErase();
+          } else {
+            const slotHit = detectLatestStrokeAnswerSlot();
+            state.monitor.recordStroke(
+              nowMs,
+              slotHit ? { answerZone: slotHit.zone, answerTarget: slotHit.target } : undefined,
+            );
+          }
         }
       }
-      // Barge-In 打断：慢脑推演期间学生又连续落了 4 笔以上，说明自己有思路了，立刻取消过期推演
-      if (!isErase && state.companionBusy && state.companionBusyBrain === 'deep' && state.monitor) {
+      // Barge-In 打断：仅后台静默自动巡检的慢脑推演期间，学生又连续落了 4 笔以上才静默取消过期巡检；
+      // 用户主动提问或点击按钮后即使继续写字也不中途“放鸽子”，且绝不删除已说出的气泡
+      if (
+        !state.suppressStrokeTelemetry &&
+        !isErase &&
+        state.companionBusy &&
+        state.companionBusyBrain === 'deep' &&
+        state.companionBusyIsAuto &&
+        state.monitor
+      ) {
         const tel = typeof state.monitor.telemetry === 'function'
           ? state.monitor.telemetry(nowMs)
           : state.monitor.getTelemetry?.(nowMs);
         const curStrokes = Number(tel?.stroke_count || 0);
         if (curStrokes - state.deepStartedStrokeCount >= 4) {
-          abortPendingDeepThink({ removeStallTip: true });
+          abortPendingDeepThink({ removeStallTip: false });
         }
       }
       updateRhythmUI();
@@ -6605,7 +7816,13 @@ if (typeof window !== 'undefined' && !window.WhiteboardInkEngine) {
 
     editor.notifier.on(EditorEventType.CommandUndone, () => {
       syncUndoRedoButtons();
+      cancelShapeDrag();
+      clearArmedShapeMove();
+      hideAxesPrompt();
       hideSnapPill();
+      if (typeof cancelPhotoManipulations === 'function') cancelPhotoManipulations();
+      if (typeof syncQuestionCardReference === 'function') syncQuestionCardReference();
+      if (typeof syncPhotoOverlays === 'function') syncPhotoOverlays();
       if (state.suppressCommandEvents) return;
       state.dirty = true;
       setSaveBadge('未保存…', 'dirty');
@@ -6720,11 +7937,90 @@ if (typeof window !== 'undefined' && !window.WhiteboardInkEngine) {
     return { x, y, w, h, cropped: true };
   }
 
+  function formatQuestionCardLabel({ figureWidth = 0, cardWidth = 0, layoutMode = 'row' } = {}) {
+    const fw = Math.max(0, Math.round(Number(figureWidth) || 0));
+    const cw = Math.max(0, Math.round(Number(cardWidth) || 0));
+    const ly = layoutMode === 'column' ? 'column' : 'row';
+    return `${CARD_LABEL_PREFIX}|fw=${fw}|cw=${cw}|ly=${ly}`;
+  }
+
+  function parseQuestionCardLabel(rawLabel) {
+    const text = String(rawLabel || '').trim();
+    if (!text.startsWith(CARD_LABEL_PREFIX)) {
+      return { isCard: false, legacy: false, figureWidth: null, cardWidth: null, layoutMode: null };
+    }
+    const meta = { isCard: true, legacy: false, figureWidth: null, cardWidth: null, layoutMode: null };
+    text.split('|').slice(1).forEach((part) => {
+      const idx = part.indexOf('=');
+      if (idx <= 0) return;
+      const k = part.slice(0, idx).trim();
+      const v = part.slice(idx + 1).trim();
+      if (k === 'fw') {
+        const n = Number(v);
+        if (Number.isFinite(n) && n >= 0) meta.figureWidth = n;
+      } else if (k === 'cw') {
+        const n = Number(v);
+        if (Number.isFinite(n) && n > 0) meta.cardWidth = n;
+      } else if (k === 'ly' && (v === 'row' || v === 'column')) {
+        meta.layoutMode = v;
+      }
+    });
+    return meta;
+  }
+
+  function isCanvasImageComponent(el) {
+    if (!el) return false;
+    const ImageComp = window.jsdraw && window.jsdraw.ImageComponent;
+    return Boolean(ImageComp && el instanceof ImageComp);
+  }
+
+  function isActualQuestionCardElement(el) {
+    if (!el) return false;
+    if (state.questionCardElement && el === state.questionCardElement) return true;
+    if (!isCanvasImageComponent(el)) return false;
+    const alt = typeof el.getAltText === 'function' ? String(el.getAltText() || '').trim() : '';
+    if (alt.startsWith(CARD_LABEL_PREFIX)) return true;
+    if (alt) return false;
+    if (!state.board || !state.board.question) return false;
+    const b = typeof el.getBBox === 'function' ? el.getBBox() : null;
+    return Boolean(b && b.w >= 260 && b.h >= 60);
+  }
+
+  function findLiveQuestionCardElement(elementsOverride = null) {
+    const elements = Array.isArray(elementsOverride)
+      ? elementsOverride
+      : (state.editor && state.editor.image && typeof state.editor.image.getAllElements === 'function'
+          ? state.editor.image.getAllElements()
+          : []);
+    if (!elements.length) return null;
+    if (state.questionCardElement && elements.includes(state.questionCardElement)) {
+      return state.questionCardElement;
+    }
+    const tagged = elements.find((el) => {
+      if (!isCanvasImageComponent(el)) return false;
+      const alt = typeof el.getAltText === 'function' ? String(el.getAltText() || '').trim() : '';
+      return alt.startsWith(CARD_LABEL_PREFIX);
+    });
+    if (tagged) {
+      state.questionCardElement = tagged;
+      return tagged;
+    }
+    if (!state.board || !state.board.question) return null;
+    const legacy = elements.find((el) => {
+      if (!isCanvasImageComponent(el)) return false;
+      const alt = typeof el.getAltText === 'function' ? String(el.getAltText() || '').trim() : '';
+      if (alt) return false;
+      const b = typeof el.getBBox === 'function' ? el.getBBox() : null;
+      return Boolean(b && b.w >= 260 && b.h >= 60);
+    }) || null;
+    if (legacy) state.questionCardElement = legacy;
+    return legacy;
+  }
+
   function isQuestionCardComponent(el) {
     if (!el) return false;
     if (state.questionCardElement && el === state.questionCardElement) return true;
-    const ImageComp = window.jsdraw && window.jsdraw.ImageComponent;
-    return Boolean(ImageComp && el instanceof ImageComp);
+    return isCanvasImageComponent(el);
   }
 
   function elementToScreenRect(el, vp) {
@@ -6910,21 +8206,7 @@ if (typeof window !== 'undefined' && !window.WhiteboardInkEngine) {
   }
 
   function resolveQuestionCardBox() {
-    if (!state.editor || !state.editor.image || typeof state.editor.image.getAllElements !== 'function') {
-      return null;
-    }
-    const elements = state.editor.image.getAllElements();
-    let cardEl = state.questionCardElement && elements.includes(state.questionCardElement)
-      ? state.questionCardElement
-      : null;
-    if (!cardEl) {
-      cardEl = elements.find((el) => {
-        if (!isQuestionCardComponent(el)) return false;
-        const b = typeof el.getBBox === 'function' ? el.getBBox() : null;
-        return Boolean(b && b.w >= 260 && b.h >= 60);
-      }) || null;
-      if (cardEl) state.questionCardElement = cardEl;
-    }
+    const cardEl = findLiveQuestionCardElement();
     if (!cardEl) return null;
     const b = safeElementBBox(cardEl);
     return b && b.w > 0 && b.h > 0 ? b : null;
@@ -7424,10 +8706,10 @@ if (typeof window !== 'undefined' && !window.WhiteboardInkEngine) {
       ctx.fillText(text, 12, y + headH / 2 + 0.5);
     };
 
-    // 上格：带底图语境（淡灰原题 + 朱砂橙手写）
+    // 上格：带原题位置语境（保留真实笔色，无伪着色覆盖）
     const topHeadY = 4;
     const topBodyY = topHeadY + headH;
-    drawHeader(topHeadY, '① 带底图语境（淡灰原题 + 朱砂橙最新手写）', '#475569');
+    drawHeader(topHeadY, '① [后台辅助·学生不可见] 原题位置语境', '#475569');
     ctx.save();
     ctx.translate(4, topBodyY);
     ctx.beginPath();
@@ -7454,18 +8736,12 @@ if (typeof window !== 'undefined' && !window.WhiteboardInkEngine) {
         );
       }
     });
-    drawPerceptualLayersOnCanvas(ctx, panelW, panelH, crop, vp, {
-      groups: [latestGroup],
-      ghostErases: [],
-      colorChannels: true,
-      boxesAndFlow: false,
-    });
     ctx.restore();
 
-    // 下格：纯白底去印刷字纯手写（彻底剥离横线/选项文字/题干符号干扰）
+    // 下格：纯白底去印刷字纯手写（彻底剥离横线/选项文字/题干符号干扰，中性深墨色）
     const botHeadY = topBodyY + panelH + gap;
     const botBodyY = botHeadY + headH;
-    drawHeader(botHeadY, '② 去底纯手写（已彻底剥离印刷横线与原题文字 · 请以此认字）', '#ea580c');
+    drawHeader(botHeadY, '② [后台辅助·学生不可见] 去底纯手写（已剥离印刷横线与底图）', '#334155');
     ctx.save();
     ctx.translate(4, botBodyY);
     ctx.beginPath();
@@ -7474,8 +8750,8 @@ if (typeof window !== 'undefined' && !window.WhiteboardInkEngine) {
     ctx.fillStyle = '#ffffff';
     ctx.fillRect(0, 0, panelW, panelH);
     if (applyWorldToOutputTransform(ctx, panelW, panelH, crop, vp)) {
-      ctx.fillStyle = '#c2410c';
-      ctx.strokeStyle = '#c2410c';
+      ctx.fillStyle = '#111827';
+      ctx.strokeStyle = '#111827';
       ctx.lineWidth = 0.85;
       paths.forEach((d) => {
         try {
@@ -7505,12 +8781,7 @@ if (typeof window !== 'undefined' && !window.WhiteboardInkEngine) {
       return anchorMap;
     }
     const elements = state.editor.image.getAllElements();
-    let cardEl = state.questionCardElement && elements.includes(state.questionCardElement)
-      ? state.questionCardElement
-      : null;
-    if (!cardEl) {
-      cardEl = elements.find((el) => isQuestionCardComponent(el)) || null;
-    }
+    const cardEl = findLiveQuestionCardElement(elements);
     const cardBox = cardEl && typeof cardEl.getBBox === 'function' ? cardEl.getBBox() : null;
     if (!cardBox || !Number.isFinite(cardBox.x) || cardBox.w <= 0 || cardBox.h <= 0) {
       return anchorMap;
@@ -7855,11 +9126,46 @@ if (typeof window !== 'undefined' && !window.WhiteboardInkEngine) {
     return { allow: true, reason: 'ok' };
   }
 
+  function expandSameLineFocusElements(baseElements, allStrokeElements) {
+    const base = Array.isArray(baseElements) ? baseElements.filter(Boolean) : [];
+    const pool = Array.isArray(allStrokeElements) ? allStrokeElements.filter(Boolean) : [];
+    if (base.length === 0 || pool.length <= base.length) return base;
+    const getBox = (el) => {
+      if (!el || typeof el.getBBox !== 'function') return null;
+      const b = el.getBBox();
+      if (!b || !Number.isFinite(b.x) || !Number.isFinite(b.y) || b.w < 0 || b.h < 0) return null;
+      return b;
+    };
+    let minY = Infinity;
+    let maxY = -Infinity;
+    base.forEach((el) => {
+      const b = getBox(el);
+      if (!b) return;
+      minY = Math.min(minY, b.y);
+      maxY = Math.max(maxY, b.y + Math.max(1, b.h));
+    });
+    if (!Number.isFinite(minY)) return base;
+    const bandH = Math.max(28, maxY - minY);
+    const padY = Math.max(24, bandH * 0.65);
+    const chosen = new Set(base);
+    pool.forEach((el) => {
+      if (chosen.has(el)) return;
+      const b = getBox(el);
+      if (!b) return;
+      const cy = b.y + b.h / 2;
+      if (cy >= minY - padY && cy <= maxY + padY) {
+        chosen.add(el);
+      }
+    });
+    return [...chosen];
+  }
+
   async function captureViewportSnapshotForCompanion({ interactive = false, fullBoard = false, spatiotemporal = null } = {}) {
     if (!state.editor) {
       return {
         dataUrl: '',
         recentCloseupDataUrl: '',
+        diagnosticOverlayDataUrl: '',
         hasTemporalOverlay: false,
         capturedStrokeElements: [],
         newStrokeElements: [],
@@ -7943,7 +9249,13 @@ if (typeof window !== 'undefined' && !window.WhiteboardInkEngine) {
           return {
             dataUrl: fullDataUrl,
             recentCloseupDataUrl: '',
+            diagnosticOverlayDataUrl: '',
             hasTemporalOverlay: false,
+            perceptualLayers: {
+              clean_main_canvas: true,
+              diagnostic_overlay: false,
+              figure_anchors: anchorMap.figures.length > 0,
+            },
             capturedStrokeElements,
             newStrokeElements,
             viewport: clonedVp,
@@ -7962,23 +9274,41 @@ if (typeof window !== 'undefined' && !window.WhiteboardInkEngine) {
     if (canvases.length > 0) {
       try {
         const ghostErases = Array.isArray(stState.ghostErases) ? stState.ghostErases : [];
+        // 图 1：学生真实原画布（100% 保留真实笔色与完整式子，零伪色覆盖、零框线遮挡）
         const renderedMain = renderCanvasesCrop(canvases, screenW, screenH, crop, {
           maxEdge: 1280,
           minZoomScale: 1.5,
-          overlayGroups: groups,
-          ghostErases,
-          colorChannels: groups.length > 0,
-          boxesAndFlow: groups.length > 0 || ghostErases.length > 0,
-          vp: useVp,
+          colorChannels: false,
+          boxesAndFlow: false,
         });
         const cleanMainForFilmstrip =
           state.canvasHistoryFrames.length >= 2
             ? renderCanvasesCrop(canvases, screenW, screenH, crop, { maxEdge: 440, minZoomScale: 1 }).dataUrl
             : '';
         let recentCloseupDataUrl = '';
+        let diagnosticOverlayDataUrl = '';
         let hasInkOnlyCloseup = false;
-        if (focusCandidates.length > 0) {
-          const allFocusRects = focusCandidates
+        let diagFlags = {
+          hasTemporalOverlay: false,
+          hasColorChannels: false,
+          hasGhostInk: false,
+          hasFlowArrows: false,
+          hasHesitationHalo: false,
+          hasCoordRuler: false,
+          adaptiveDenseMode: false,
+        };
+        const overlapsCard = Boolean(
+          latestGroup &&
+          (
+            latestGroup.location === 'on_stem' ||
+            String(latestGroup.location || '').startsWith('on_option') ||
+            String(latestGroup.location || '').startsWith('on_blank')
+          ),
+        );
+        // 图 2A：最新落笔压在印刷题卡/横线/选项上时，发送包含同一行完整语境的去底双拼图（剥离印刷干扰）
+        if (overlapsCard && focusCandidates.length > 0) {
+          const lineFocusEls = expandSameLineFocusElements(focusCandidates, capturedStrokeElements);
+          const allFocusRects = lineFocusEls
             .map((el) => elementToScreenRect(el, useVp))
             .filter(Boolean);
           const meaningfulFocusRects = allFocusRects.filter(
@@ -7990,52 +9320,46 @@ if (typeof window !== 'undefined' && !window.WhiteboardInkEngine) {
               targetRects.map((r) => ({ x: r.x, y: r.y, w: r.w, h: r.h })),
               screenW,
               screenH,
-              { pad: 52, minW: 240, minH: 140, maxAreaRatio: 0.72 },
+              { pad: 52, minW: 260, minH: 140, maxAreaRatio: 0.78 },
             );
-            const mainArea = Math.max(1, crop.w * crop.h);
-            const closeupArea = closeupCrop.w * closeupCrop.h;
-            if (closeupCrop.cropped && closeupArea < mainArea * 0.72) {
-              const overlapsCard = Boolean(
-                latestGroup &&
-                (
-                  latestGroup.location === 'on_stem' ||
-                  String(latestGroup.location || '').startsWith('on_option') ||
-                  String(latestGroup.location || '').startsWith('on_blank')
-                ),
-              );
-              const dualInkUrl = overlapsCard
-                ? renderDeUnderlinedCloseup(canvases, screenW, screenH, closeupCrop, latestGroup, useVp)
-                : null;
-              if (dualInkUrl) {
-                recentCloseupDataUrl = dualInkUrl;
-                hasInkOnlyCloseup = true;
-              } else {
-                // 局部特写无编号框/无箭头，但保留离屏分色（最新笔迹朱砂橙压在淡灰印刷题面上，彻底避免撞字）
-                recentCloseupDataUrl = renderCanvasesCrop(canvases, screenW, screenH, closeupCrop, {
-                  maxEdge: 960,
-                  minZoomScale: 2,
-                  overlayGroups: latestGroup ? [latestGroup] : groups,
-                  colorChannels: groups.length > 0,
-                  boxesAndFlow: false,
-                  vp: useVp,
-                }).dataUrl;
-              }
+            const lineGroup = latestGroup ? { ...latestGroup, elements: lineFocusEls } : { elements: lineFocusEls };
+            const dualInkUrl = renderDeUnderlinedCloseup(canvases, screenW, screenH, closeupCrop, lineGroup, useVp);
+            if (dualInkUrl) {
+              recentCloseupDataUrl = dualInkUrl;
+              hasInkOnlyCloseup = true;
             }
           }
+        }
+        // 图 2B：空白手写区有手写或近期擦改时，发送全画布后台诊断层（标注先后顺序/擦除残影/刻度，供 AI 拼出整题图景）
+        if (!recentCloseupDataUrl && (groups.length > 0 || ghostErases.length > 0)) {
+          const renderedDiag = renderCanvasesCrop(canvases, screenW, screenH, crop, {
+            maxEdge: 1120,
+            minZoomScale: 1.4,
+            overlayGroups: groups,
+            ghostErases,
+            colorChannels: groups.length > 0,
+            boxesAndFlow: true,
+            vp: useVp,
+          });
+          diagnosticOverlayDataUrl = renderedDiag.dataUrl || '';
+          diagFlags = renderedDiag;
         }
         return {
           dataUrl: renderedMain.dataUrl,
           cleanMainForFilmstrip,
           recentCloseupDataUrl,
-          hasTemporalOverlay: renderedMain.hasTemporalOverlay,
+          diagnosticOverlayDataUrl,
+          hasTemporalOverlay: diagFlags.hasTemporalOverlay,
           perceptualLayers: {
-            color_channels: Boolean(renderedMain.hasColorChannels),
-            ghost_ink: Boolean(renderedMain.hasGhostInk),
-            flow_arrows: Boolean(renderedMain.hasFlowArrows),
-            hesitation_halo: Boolean(renderedMain.hasHesitationHalo),
-            temporal_overlay: Boolean(renderedMain.hasTemporalOverlay),
-            coord_ruler: Boolean(renderedMain.hasCoordRuler),
-            adaptive_dense_mode: Boolean(renderedMain.adaptiveDenseMode),
+            clean_main_canvas: true,
+            diagnostic_overlay: Boolean(diagnosticOverlayDataUrl),
+            color_channels: Boolean(diagFlags.hasColorChannels),
+            ghost_ink: Boolean(diagFlags.hasGhostInk),
+            flow_arrows: Boolean(diagFlags.hasFlowArrows),
+            hesitation_halo: Boolean(diagFlags.hasHesitationHalo),
+            temporal_overlay: Boolean(diagFlags.hasTemporalOverlay),
+            coord_ruler: Boolean(diagFlags.hasCoordRuler),
+            adaptive_dense_mode: Boolean(diagFlags.adaptiveDenseMode),
             ink_only_closeup: Boolean(hasInkOnlyCloseup),
             figure_anchors: anchorMap.figures.length > 0,
           },
@@ -8057,7 +9381,13 @@ if (typeof window !== 'undefined' && !window.WhiteboardInkEngine) {
     return {
       dataUrl: fallbackUrl,
       recentCloseupDataUrl: '',
+      diagnosticOverlayDataUrl: '',
       hasTemporalOverlay: false,
+      perceptualLayers: {
+        clean_main_canvas: true,
+        diagnostic_overlay: false,
+        figure_anchors: anchorMap.figures.length > 0,
+      },
       capturedStrokeElements,
       newStrokeElements,
       viewport: clonedVp,
@@ -8361,17 +9691,7 @@ if (typeof window !== 'undefined' && !window.WhiteboardInkEngine) {
       return null;
     }
     const elements = state.editor.image.getAllElements();
-    let cardEl = state.questionCardElement && elements.includes(state.questionCardElement)
-      ? state.questionCardElement
-      : null;
-    if (!cardEl) {
-      cardEl = elements.find((el) => {
-        if (!isQuestionCardComponent(el)) return false;
-        const b = typeof el.getBBox === 'function' ? el.getBBox() : null;
-        return Boolean(b && b.w >= 260 && b.h >= 60);
-      }) || null;
-      if (cardEl) state.questionCardElement = cardEl;
-    }
+    const cardEl = findLiveQuestionCardElement(elements);
     const vp = state.editor.viewport;
     const screenSize = vp && typeof vp.getScreenRectSize === 'function' ? vp.getScreenRectSize() : null;
     const screenW = Math.max(1, Math.round(screenSize?.x || els.canvasHost?.clientWidth || 1000));
@@ -8461,17 +9781,7 @@ if (typeof window !== 'undefined' && !window.WhiteboardInkEngine) {
     const hasAnswerSlots = regions.some((r) => r && (r.kind === 'blank' || r.kind === 'option'));
     if (!hasAnswerSlots) return null;
     const elements = state.editor.image.getAllElements();
-    let cardEl = state.questionCardElement && elements.includes(state.questionCardElement)
-      ? state.questionCardElement
-      : null;
-    if (!cardEl) {
-      cardEl = elements.find((el) => {
-        if (!isQuestionCardComponent(el)) return false;
-        const b = typeof el.getBBox === 'function' ? el.getBBox() : null;
-        return Boolean(b && b.w >= 260 && b.h >= 60);
-      }) || null;
-      if (cardEl) state.questionCardElement = cardEl;
-    }
+    const cardEl = findLiveQuestionCardElement(elements);
     if (!cardEl || typeof cardEl.getBBox !== 'function') return null;
     const cardBox = cardEl.getBBox();
     if (!cardBox || cardBox.w <= 0 || cardBox.h <= 0) return null;
@@ -8500,12 +9810,7 @@ if (typeof window !== 'undefined' && !window.WhiteboardInkEngine) {
       return [];
     }
     const elements = state.editor.image.getAllElements();
-    let cardEl = state.questionCardElement && elements.includes(state.questionCardElement)
-      ? state.questionCardElement
-      : null;
-    if (!cardEl) {
-      cardEl = elements.find((el) => isQuestionCardComponent(el)) || null;
-    }
+    const cardEl = findLiveQuestionCardElement(elements);
     const cardBox = cardEl && typeof cardEl.getBBox === 'function' ? cardEl.getBBox() : null;
     const regions = Array.isArray(state.questionCardRegions) ? state.questionCardRegions : [];
     const blankRegions = cardBox
@@ -9309,7 +10614,110 @@ if (typeof window !== 'undefined' && !window.WhiteboardInkEngine) {
     return regions;
   }
 
-  function buildQuestionCardDomTree(question, maxCssWidth, validMedia) {
+  function isImageOnlyQuestion(question, mediaListOverride = null) {
+    if (!question) return false;
+    const content = question.content || {};
+    const rawStem = String(content.stem || '').trim();
+    const opts = content.options && typeof content.options === 'object' ? content.options : {};
+    const optKeys = Object.keys(opts).filter((k) => String(opts[k] || '').trim());
+    const media = Array.isArray(mediaListOverride) ? mediaListOverride : extractVisibleQuestionMedia(question);
+    return !rawStem && optKeys.length === 0 && media.length > 0;
+  }
+
+  function computeFigureDisplayDimensions(naturalW, naturalH, targetW, maxH) {
+    const nw = Number(naturalW) || 0;
+    const nh = Number(naturalH) || 0;
+    const tw = Math.max(80, Number(targetW) || CARD_FIGURE_WIDTH_DEFAULT);
+    const mh = Math.max(80, Number(maxH) || Math.round(tw * 1.25));
+    if (nw <= 0 || nh <= 0) {
+      return { width: Math.round(tw), height: Math.round(Math.min(mh, tw * 0.68)) };
+    }
+    const aspect = nw / nh;
+    let w = tw;
+    let h = w / aspect;
+    if (h > mh) {
+      h = mh;
+      w = h * aspect;
+    }
+    return {
+      width: Math.max(40, Math.round(w)),
+      height: Math.max(40, Math.round(h)),
+    };
+  }
+
+  function computeQuestionCardLayout(
+    stageW,
+    { hasDiagrams = false, isImageOnly = false, figureWidthPref = 0, forceLayoutMode = null } = {},
+  ) {
+    const sw = Math.max(360, Number(stageW) || 1000);
+    const minCardW = Math.min(460, Math.max(280, sw - 48));
+    if (!hasDiagrams) {
+      const cardWidth = Math.round(Math.max(minCardW, Math.min(700, sw - 88)));
+      return { cardWidth, figureWidth: 0, layoutMode: 'row', isImageOnly: false };
+    }
+    if (isImageOnly) {
+      const maxCardW = Math.max(minCardW, Math.min(CARD_IMAGE_ONLY_WIDTH_MAX + 44, sw - 48));
+      const maxFigW = Math.max(CARD_IMAGE_ONLY_WIDTH_MIN, maxCardW - 44);
+      const rawPref = Number(figureWidthPref);
+      const defaultFigW = Math.min(CARD_IMAGE_ONLY_WIDTH_DEFAULT, maxFigW);
+      const figureWidth = Math.round(
+        Math.max(CARD_IMAGE_ONLY_WIDTH_MIN, Math.min(maxFigW, rawPref > 0 ? rawPref : defaultFigW)),
+      );
+      const cardWidth = Math.round(Math.max(minCardW, Math.min(maxCardW, Math.max(540, figureWidth + 44))));
+      return {
+        cardWidth,
+        figureWidth: Math.min(figureWidth, Math.max(CARD_IMAGE_ONLY_WIDTH_MIN, cardWidth - 44)),
+        layoutMode: 'column',
+        isImageOnly: true,
+      };
+    }
+    const maxStageCardW = Math.max(minCardW, Math.min(920, sw - 64));
+    const maxFigW = Math.max(CARD_FIGURE_WIDTH_MIN, Math.min(CARD_FIGURE_WIDTH_MAX, maxStageCardW - 44));
+    const rawPref = Number(figureWidthPref);
+    const figureWidth = Math.round(
+      Math.max(CARD_FIGURE_WIDTH_MIN, Math.min(maxFigW, rawPref > 0 ? rawPref : CARD_FIGURE_WIDTH_DEFAULT)),
+    );
+    const desiredRowCardW = Math.max(minCardW, Math.min(Math.max(760, figureWidth + 452), maxStageCardW));
+    const remainingTextW = desiredRowCardW - 32 - 16 - (figureWidth + 12);
+    const canUseRow = figureWidth <= CARD_FIGURE_ROW_MAX && remainingTextW >= 290;
+    const useRow = forceLayoutMode === 'row' ? remainingTextW >= 220 : (forceLayoutMode === 'column' ? false : canUseRow);
+    if (useRow) {
+      return {
+        cardWidth: Math.round(desiredRowCardW),
+        figureWidth,
+        layoutMode: 'row',
+        isImageOnly: false,
+      };
+    }
+    const colCardW = Math.round(Math.max(minCardW, Math.min(Math.max(760, figureWidth + 52), maxStageCardW)));
+    const clampedFigW = Math.round(Math.min(figureWidth, Math.max(CARD_FIGURE_WIDTH_MIN, colCardW - 44)));
+    return {
+      cardWidth: colCardW,
+      figureWidth: clampedFigW,
+      layoutMode: 'column',
+      isImageOnly: false,
+    };
+  }
+
+  function loadImageDimensions(src, timeoutMs = 450) {
+    if (!src) return Promise.resolve({ width: 0, height: 0 });
+    return new Promise((resolve) => {
+      let settled = false;
+      const done = (w, h) => {
+        if (settled) return;
+        settled = true;
+        clearTimeout(timer);
+        resolve({ width: Number(w) || 0, height: Number(h) || 0 });
+      };
+      const timer = setTimeout(() => done(0, 0), timeoutMs);
+      const img = new Image();
+      img.onload = () => done(img.naturalWidth || img.width, img.naturalHeight || img.height);
+      img.onerror = () => done(0, 0);
+      img.src = src;
+    });
+  }
+
+  function buildQuestionCardDomTree(question, maxCssWidth, validMedia, options = {}) {
     const content = (question && question.content) || {};
     const rawStem = String(content.stem || '').trim();
     const opts = content.options && typeof content.options === 'object' ? content.options : {};
@@ -9321,6 +10729,15 @@ if (typeof window !== 'undefined' && !window.WhiteboardInkEngine) {
     const showType = Boolean(typeLabel) && rawType !== 'other' && rawType !== 'unknown' && typeLabel.toLowerCase() !== 'other';
     const sourceText = String(question.source_filename || question.origin || '').trim();
     const isImageOnly = !rawStem && optKeys.length === 0 && validMedia.length > 0;
+    const isLegacy = Boolean(options.legacy);
+    const effectiveLayout = isImageOnly
+      ? 'column'
+      : (options.layoutMode === 'column' ? 'column' : 'row');
+    const effectiveFigW = isLegacy
+      ? 192
+      : (Number(options.figureWidth) > 0
+          ? Number(options.figureWidth)
+          : (isImageOnly ? Math.max(CARD_IMAGE_ONLY_WIDTH_MIN, maxCssWidth - 44) : CARD_FIGURE_WIDTH_DEFAULT));
 
     // 离屏构造与视觉完全一致的 HTML+KaTeX DOM 节点进行精确高度测量与 XHTML 序列化
     const xhtmlNs = 'http://www.w3.org/1999/xhtml';
@@ -9384,15 +10801,15 @@ if (typeof window !== 'undefined' && !window.WhiteboardInkEngine) {
     const body = document.createElementNS(xhtmlNs, 'div');
     body.style.cssText = [
       'display:flex',
-      isImageOnly ? 'flex-direction:column' : 'flex-direction:row',
+      effectiveLayout === 'column' ? 'flex-direction:column' : 'flex-direction:row',
       'align-items:flex-start',
-      'gap:16px',
+      effectiveLayout === 'column' ? 'gap:12px' : 'gap:16px',
       'padding:13px 16px 15px',
     ].join(';');
 
     if (!isImageOnly) {
       const mainCol = document.createElementNS(xhtmlNs, 'div');
-      mainCol.style.cssText = 'flex:1;min-width:0;';
+      mainCol.style.cssText = effectiveLayout === 'column' ? 'width:100%;min-width:0;' : 'flex:1;min-width:0;';
 
       const stemDiv = document.createElementNS(xhtmlNs, 'div');
       stemDiv.dataset.wbRegion = 'stem';
@@ -9408,7 +10825,7 @@ if (typeof window !== 'undefined' && !window.WhiteboardInkEngine) {
         const hasNewline = optKeys.some((k) => String(opts[k] || '').includes('\n'));
         let cols = 1;
         if (!hasNewline) {
-          if (maxOptLen <= 10 && optKeys.length >= 3 && validMedia.length === 0) cols = Math.min(4, optKeys.length);
+          if (maxOptLen <= 10 && optKeys.length >= 3 && (validMedia.length === 0 || effectiveLayout === 'column')) cols = Math.min(4, optKeys.length);
           else if (maxOptLen <= 24 && optKeys.length >= 2) cols = 2;
         }
         const optGrid = document.createElementNS(xhtmlNs, 'div');
@@ -9445,25 +10862,45 @@ if (typeof window !== 'undefined' && !window.WhiteboardInkEngine) {
 
     if (validMedia.length > 0) {
       const figCol = document.createElementNS(xhtmlNs, 'div');
-      figCol.style.cssText = isImageOnly
-        ? 'display:flex;flex-wrap:wrap;gap:10px;width:100%;'
-        : 'width:205px;flex-shrink:0;display:flex;flex-direction:column;gap:8px;';
+      if (effectiveLayout === 'column') {
+        figCol.style.cssText = 'display:flex;flex-wrap:wrap;justify-content:center;align-items:flex-start;gap:10px;width:100%;';
+      } else {
+        const colW = isLegacy ? 205 : Math.round(effectiveFigW + 12);
+        figCol.style.cssText = `width:${colW}px;flex-shrink:0;display:flex;flex-direction:column;gap:8px;`;
+      }
       validMedia.forEach((m, figIdx) => {
         const figBox = document.createElementNS(xhtmlNs, 'div');
-        figBox.style.cssText = 'padding:5px;border:1px solid #e2e8f0;border-radius:8px;background:#ffffff;display:flex;align-items:center;justify-content:center;';
+        figBox.style.cssText = 'padding:5px;border:1px solid #e2e8f0;border-radius:8px;background:#ffffff;display:flex;align-items:center;justify-content:center;max-width:100%;box-sizing:border-box;';
+        const maxFigH = isLegacy
+          ? (isImageOnly ? 280 : 170)
+          : (effectiveLayout === 'column'
+              ? Math.round(effectiveFigW * (isImageOnly ? 1.35 : 1.05))
+              : Math.round(effectiveFigW * 1.15));
+        const dims = isLegacy
+          ? {
+              width: isImageOnly ? Math.min(maxCssWidth - 44, m.naturalWidth || 320) : Math.min(192, m.naturalWidth || 192),
+              height: isImageOnly
+                ? Math.min(280, m.naturalHeight || 200)
+                : Math.min(170, m.naturalWidth && m.naturalHeight ? Math.round((Math.min(192, m.naturalWidth) * m.naturalHeight) / m.naturalWidth) : 120),
+            }
+          : computeFigureDisplayDimensions(m.naturalWidth, m.naturalHeight, effectiveFigW, maxFigH);
         if (m.dataUrl) {
           const imgEl = document.createElementNS(xhtmlNs, 'img');
           imgEl.dataset.wbFigureIdx = String(figIdx);
           imgEl.setAttribute('src', m.dataUrl);
           imgEl.setAttribute('alt', m.label || '');
-          imgEl.style.cssText = isImageOnly
-            ? 'max-width:100%;max-height:280px;object-fit:contain;display:block;'
-            : 'max-width:192px;max-height:170px;object-fit:contain;display:block;';
+          if (isLegacy) {
+            imgEl.style.cssText = isImageOnly
+              ? 'max-width:100%;max-height:280px;object-fit:contain;display:block;'
+              : 'max-width:192px;max-height:170px;object-fit:contain;display:block;';
+          } else {
+            imgEl.style.cssText = `width:${dims.width}px;height:${dims.height}px;max-width:100%;object-fit:contain;display:block;`;
+          }
           figBox.appendChild(imgEl);
         } else {
           const ph = document.createElementNS(xhtmlNs, 'div');
           ph.dataset.wbFigureIdx = String(figIdx);
-          ph.style.cssText = 'width:192px;height:120px;';
+          ph.style.cssText = `width:${dims.width}px;height:${dims.height}px;max-width:100%;`;
           figBox.appendChild(ph);
         }
         figCol.appendChild(figBox);
@@ -9476,40 +10913,86 @@ if (typeof window !== 'undefined' && !window.WhiteboardInkEngine) {
     return { host, card };
   }
 
-  async function ensureQuestionCardRegions() {
+  async function ensureQuestionCardRegions({ force = false } = {}) {
     const q = state.board && state.board.question;
     if (!q) return [];
-    const qid = String(q.id || '');
-    if (state.questionCardRegions.length > 0 && state.questionCardRegionsQuestionId === qid) {
-      return state.questionCardRegions;
-    }
+    const cardEl = findLiveQuestionCardElement();
+    const labelMeta = cardEl && typeof cardEl.getAltText === 'function'
+      ? parseQuestionCardLabel(cardEl.getAltText())
+      : { isCard: false, legacy: false, figureWidth: null, cardWidth: null, layoutMode: null };
     const stageW = els.canvasStage ? (els.canvasStage.clientWidth || 1000) : 1000;
     const mediaList = extractVisibleQuestionMedia(q).slice(0, 3);
-    const maxCap = mediaList.length > 0 ? 760 : 700;
-    const targetWidth = Math.max(460, Math.min(maxCap, stageW - 88));
-    const placeholders = mediaList.map((m) => ({ ...m, dataUrl: '' }));
-    const { host, card } = buildQuestionCardDomTree(q, targetWidth, placeholders);
+    const isImageOnly = isImageOnlyQuestion(q, mediaList);
+    const isLegacyCard = Boolean(cardEl && !labelMeta.isCard);
+    let targetWidth;
+    let figureWidth;
+    let layoutMode;
+    if (labelMeta.isCard && labelMeta.cardWidth) {
+      targetWidth = labelMeta.cardWidth;
+      figureWidth = Number(labelMeta.figureWidth) || 0;
+      layoutMode = labelMeta.layoutMode || (isImageOnly ? 'column' : 'row');
+    } else if (isLegacyCard) {
+      const legacyMaxCap = mediaList.length > 0 ? 760 : 700;
+      const imgNatW = Number(cardEl?.image?.image?.width || 0);
+      targetWidth = imgNatW >= 400 ? Math.round(imgNatW / 2) : Math.max(460, Math.min(legacyMaxCap, stageW - 88));
+      figureWidth = mediaList.length > 0 ? 192 : 0;
+      layoutMode = isImageOnly ? 'column' : 'row';
+    } else {
+      const layout = computeQuestionCardLayout(stageW, {
+        hasDiagrams: mediaList.length > 0,
+        isImageOnly,
+        figureWidthPref: state.cardFigureWidth,
+      });
+      targetWidth = layout.cardWidth;
+      figureWidth = layout.figureWidth;
+      layoutMode = layout.layoutMode;
+    }
+
+    const qid = `${String(q.id || '')}|${targetWidth}|${figureWidth}|${layoutMode}|${isLegacyCard ? '1' : '0'}`;
+    if (!force && state.questionCardRegions.length > 0 && state.questionCardRegionsQuestionId === qid) {
+      return state.questionCardRegions;
+    }
+    const placeholders = await Promise.all(
+      mediaList.map(async (m) => {
+        const dims = await loadImageDimensions(m.url, 400);
+        return { ...m, dataUrl: '', naturalWidth: dims.width, naturalHeight: dims.height };
+      }),
+    );
+    const { host, card } = buildQuestionCardDomTree(q, targetWidth, placeholders, {
+      figureWidth,
+      layoutMode,
+      legacy: isLegacyCard,
+    });
     document.body.appendChild(host);
     try {
       const cardH = Math.max(84, Math.ceil(card.getBoundingClientRect().height));
       state.questionCardRegions = extractCardRegionsFromDom(card, targetWidth, cardH);
       state.questionCardRegionsQuestionId = qid;
+      state.activeCardLayout = { cardWidth: targetWidth, figureWidth, layoutMode, isImageOnly, legacy: isLegacyCard };
+      if (typeof syncCardFigureOverlay === 'function') syncCardFigureOverlay();
+      if (typeof syncPopoverFigureSizeUI === 'function') syncPopoverFigureSizeUI();
       return state.questionCardRegions;
     } finally {
       host.remove();
     }
   }
 
-  async function renderQuestionCardImage(question, maxCssWidth = 680) {
+  async function renderQuestionCardImage(question, maxCssWidth = 680, options = {}) {
     const mediaList = extractVisibleQuestionMedia(question).slice(0, 3);
     const embeddedMedia = await Promise.all(
-      mediaList.map(async (m) => ({
-        ...m,
-        dataUrl: await fetchAsDataUrl(m.url),
-      })),
+      mediaList.map(async (m) => {
+        const dataUrl = await fetchAsDataUrl(m.url);
+        const dims = dataUrl ? await loadImageDimensions(dataUrl, 800) : { width: 0, height: 0 };
+        return {
+          ...m,
+          dataUrl,
+          naturalWidth: dims.width,
+          naturalHeight: dims.height,
+        };
+      }),
     );
     const validMedia = embeddedMedia.filter((m) => Boolean(m.dataUrl));
-    const { host, card } = buildQuestionCardDomTree(question, maxCssWidth, validMedia);
+    const { host, card } = buildQuestionCardDomTree(question, maxCssWidth, validMedia, options);
     document.body.appendChild(host);
 
     try {
@@ -9559,8 +11042,8 @@ if (typeof window !== 'undefined' && !window.WhiteboardInkEngine) {
     }
   }
 
-  async function insertImageUrlOntoCanvas(url, label = '插入题目配图') {
-    if (!state.editor || !window.jsdraw) return;
+  async function insertImageUrlOntoCanvas(url, label = '插入题目配图', options = {}) {
+    if (!state.editor || !window.jsdraw) return null;
     try {
       const img = await new Promise((resolve, reject) => {
         const el = new Image();
@@ -9569,11 +11052,67 @@ if (typeof window !== 'undefined' && !window.WhiteboardInkEngine) {
         el.onerror = () => reject(new Error('图片加载失败'));
         el.src = url;
       });
-      const comp = await window.jsdraw.ImageComponent.fromImage(img, window.jsdraw.Mat33.identity);
-      await state.editor.addAndCenterComponents([comp], true, label);
-      showToast('已贴入白板，可用套索拖动或直接在图上作辅助线', 'success');
+      const cleanLabel = String(label || '白板图片').trim() || '白板图片';
+      img.setAttribute('alt', cleanLabel);
+      img.setAttribute('aria-label', cleanLabel);
+
+      const jd = window.jsdraw;
+      const vp = state.editor.viewport;
+      const stageW = els.canvasStage ? (els.canvasStage.clientWidth || 1000) : 1000;
+      const stageH = els.canvasStage ? (els.canvasStage.clientHeight || 700) : 700;
+      const vpScale = typeof vp.getScaleFactor === 'function' ? Math.max(0.05, vp.getScaleFactor() || 1) : 1;
+      const natW = Math.max(1, img.naturalWidth || img.width);
+      const natH = Math.max(1, img.naturalHeight || img.height);
+
+      let desiredScreenW = Number(options.targetScreenWidth) || 0;
+      if (desiredScreenW <= 0) {
+        const minComfortW = Math.min(420, Math.max(280, stageW * 0.42));
+        const maxComfortW = Math.min(680, Math.max(360, stageW * 0.62));
+        desiredScreenW = natW < 320 ? minComfortW : Math.min(maxComfortW, Math.max(minComfortW, natW));
+      }
+      const maxScreenH = Math.max(220, stageH * 0.62);
+      let imgScaleScreen = desiredScreenW / natW;
+      if (natH * imgScaleScreen > maxScreenH) {
+        imgScaleScreen = maxScreenH / natH;
+      }
+      const canvasScale = Math.max(0.05, imgScaleScreen / vpScale);
+      const dispWCanvas = natW * canvasScale;
+      const dispHCanvas = natH * canvasScale;
+
+      let topLeftCanvas;
+      const cardBox = options.belowCard ? resolveQuestionCardBox() : null;
+      if (cardBox) {
+        const cx = cardBox.x + cardBox.w / 2;
+        topLeftCanvas = jd.Vec2.of(cx - dispWCanvas / 2, cardBox.y + cardBox.h + 24);
+      } else {
+        const vis = vp.visibleRect;
+        if (vis && Number.isFinite(vis.x) && Number.isFinite(vis.y)) {
+          topLeftCanvas = jd.Vec2.of(
+            vis.x + (vis.w - dispWCanvas) / 2,
+            vis.y + Math.max(72 / vpScale, (vis.h - dispHCanvas) / 2),
+          );
+        } else {
+          const centerScreen = jd.Vec2.of((stageW - dispWCanvas * vpScale) / 2, Math.max(88, (stageH - dispHCanvas * vpScale) / 2));
+          topLeftCanvas = vp.screenToCanvas(centerScreen);
+        }
+      }
+
+      const transform = jd.Mat33.translation(topLeftCanvas).rightMul(jd.Mat33.scaling2D(canvasScale));
+      const comp = await jd.ImageComponent.fromImage(img, transform);
+      state.suppressStrokeTelemetry = true;
+      try {
+        state.editor.dispatch(jd.EditorImage.addComponent(comp, false));
+      } finally {
+        state.suppressStrokeTelemetry = false;
+      }
+      if (typeof selectCanvasImage === 'function') {
+        selectCanvasImage(comp, { showPill: true, subtle: false, armedMove: false });
+      }
+      showToast('已贴入白板，拖四角可自由缩放，右键可拖动位置，直接落笔可画辅助线', 'success', 3200);
+      return comp;
     } catch (err) {
       showToast(err.message || '图片贴入白板失败', 'error');
+      return null;
     }
   }
 
@@ -9714,14 +11253,7 @@ if (typeof window !== 'undefined' && !window.WhiteboardInkEngine) {
     const elements = typeof editor.image.getAllElements === 'function' ? editor.image.getAllElements() : [];
     if (elements.length === 0) return false;
 
-    const cardEl =
-      (state.questionCardElement && elements.includes(state.questionCardElement) ? state.questionCardElement : null) ||
-      elements.find((el) => {
-        if (!isQuestionCardComponent(el)) return false;
-        const b = typeof el.getBBox === 'function' ? el.getBBox() : null;
-        return Boolean(b && b.w >= 260 && b.h >= 60);
-      }) ||
-      null;
+    const cardEl = findLiveQuestionCardElement(elements);
     const cardBox = cardEl && typeof cardEl.getBBox === 'function' ? cardEl.getBBox() : null;
     const boxes = elements
       .map((el) => (el && typeof el.getBBox === 'function' ? el.getBBox() : null))
@@ -9756,18 +11288,28 @@ if (typeof window !== 'undefined' && !window.WhiteboardInkEngine) {
     return applyViewportSpec(spec);
   }
 
-  async function placeQuestionCardOnCanvas({ auto = false } = {}) {
+  async function placeQuestionCardOnCanvas({ auto = false, figureWidthOverride = null } = {}) {
     const q = state.board && state.board.question;
     if (!q || !state.editor || !window.jsdraw) return false;
     const token = state.autoPlaceToken;
     const stageW = els.canvasStage ? (els.canvasStage.clientWidth || 1000) : 1000;
-    const hasDiagrams = extractVisibleQuestionMedia(q).length > 0;
-    const maxCap = hasDiagrams ? 760 : 700;
-    const minWidth = Math.min(460, Math.max(280, stageW - 48));
-    const targetWidth = Math.max(minWidth, Math.min(maxCap, stageW - 88));
+    const mediaList = extractVisibleQuestionMedia(q).slice(0, 3);
+    const hasDiagrams = mediaList.length > 0;
+    const isImageOnly = isImageOnlyQuestion(q, mediaList);
+    const prefFigW = Number(figureWidthOverride) > 0
+      ? Number(figureWidthOverride)
+      : (isImageOnly ? CARD_IMAGE_ONLY_WIDTH_DEFAULT : state.cardFigureWidth);
+    const layout = computeQuestionCardLayout(stageW, {
+      hasDiagrams,
+      isImageOnly,
+      figureWidthPref: prefFigW,
+    });
 
     try {
-      const rendered = await renderQuestionCardImage(q, targetWidth);
+      const rendered = await renderQuestionCardImage(q, layout.cardWidth, {
+        figureWidth: layout.figureWidth,
+        layoutMode: layout.layoutMode,
+      });
       if (!rendered || !rendered.dataUrl) return false;
       if (auto && (token !== state.autoPlaceToken || !state.editor || state.editor.image.getAllElements().length > 0)) {
         return false;
@@ -9783,6 +11325,9 @@ if (typeof window !== 'undefined' && !window.WhiteboardInkEngine) {
         return false;
       }
 
+      img.setAttribute('aria-label', formatQuestionCardLabel(layout));
+      img.setAttribute('alt', formatQuestionCardLabel(layout));
+
       const jd = window.jsdraw;
       const vp = state.editor.viewport;
       const leftScreen = Math.max(24, Math.round((stageW - rendered.logicalWidth) / 2));
@@ -9795,7 +11340,8 @@ if (typeof window !== 'undefined' && !window.WhiteboardInkEngine) {
       const addCmd = state.editor.image.addElement(comp);
       state.questionCardElement = comp;
       state.questionCardRegions = Array.isArray(rendered.regions) ? rendered.regions : [];
-      state.questionCardRegionsQuestionId = String(q.id || '');
+      state.questionCardRegionsQuestionId = `${String(q.id || '')}|${layout.cardWidth}|${layout.figureWidth}|${layout.layoutMode}|0`;
+      state.activeCardLayout = { ...layout, legacy: false };
       state.lastStageWidth = stageW;
       state.lastAutoScale = vpScale;
 
@@ -9807,6 +11353,8 @@ if (typeof window !== 'undefined' && !window.WhiteboardInkEngine) {
           state.suppressCommandEvents = false;
         }
         if (els.stampQuestionBtn) els.stampQuestionBtn.textContent = '再贴一份';
+        if (typeof syncCardFigureOverlay === 'function') syncCardFigureOverlay();
+        if (typeof syncPopoverFigureSizeUI === 'function') syncPopoverFigureSizeUI();
         // 延迟 500ms 静默落盘初始题卡，避免刚打开/重开白板瞬间做 2x PNG 合成阻塞主线程导致卡顿
         clearTimeout(state.autoPlaceSaveTimer);
         const expectedBoardId = state.board?.id || '';
@@ -9816,14 +11364,983 @@ if (typeof window !== 'undefined' && !window.WhiteboardInkEngine) {
           void saveCurrentBoard({ silent: true, markQuestionPlaced: true });
         }, 500);
       } else {
-        state.editor.dispatch(addCmd);
+        state.suppressStrokeTelemetry = true;
+        try {
+          state.editor.dispatch(addCmd);
+        } finally {
+          state.suppressStrokeTelemetry = false;
+        }
         if (els.stampQuestionBtn) els.stampQuestionBtn.textContent = '再贴一份';
-        showToast('已将题卡贴入当前视野顶部，可用钢笔批注或套索移动', 'success');
+        if (typeof syncCardFigureOverlay === 'function') syncCardFigureOverlay();
+        if (typeof syncPopoverFigureSizeUI === 'function') syncPopoverFigureSizeUI();
+        showToast('已将题卡贴入当前视野顶部，可用钢笔批注或拖动配图右下角调大小', 'success');
       }
       return true;
     } catch (err) {
       if (!auto) showToast(err.message || '题卡贴入白板失败', 'error');
       return false;
+    }
+  }
+
+  async function resizeQuestionCardFigure(targetFigureWidth, { persist = true, silent = false } = {}) {
+    const q = state.board && state.board.question;
+    const editor = state.editor;
+    const jd = window.jsdraw;
+    if (!q || !editor?.image || !editor?.viewport || !jd) return false;
+    const mediaList = extractVisibleQuestionMedia(q).slice(0, 3);
+    if (mediaList.length === 0) return false;
+    const oldCard = findLiveQuestionCardElement();
+    if (!oldCard) {
+      return placeQuestionCardOnCanvas({ auto: false, figureWidthOverride: targetFigureWidth });
+    }
+    if (state.cardResizing) {
+      state.pendingCardFigureWidth = { targetFigureWidth, persist, silent };
+      return false;
+    }
+
+    const stageW = els.canvasStage ? (els.canvasStage.clientWidth || 1000) : 1000;
+    const isImageOnly = isImageOnlyQuestion(q, mediaList);
+    const layout = computeQuestionCardLayout(stageW, {
+      hasDiagrams: true,
+      isImageOnly,
+      figureWidthPref: targetFigureWidth,
+    });
+    const oldMeta = typeof oldCard.getAltText === 'function' ? parseQuestionCardLabel(oldCard.getAltText()) : { isCard: false };
+    if (
+      oldMeta.isCard &&
+      Number(oldMeta.figureWidth) === layout.figureWidth &&
+      Number(oldMeta.cardWidth) === layout.cardWidth &&
+      oldMeta.layoutMode === layout.layoutMode
+    ) {
+      if (!silent) showToast(`当前配图已是 ${layout.figureWidth}px`, 'info', 1400);
+      return true;
+    }
+
+    const oldBox = safeElementBBox(oldCard);
+    if (!oldBox || oldBox.w <= 0 || oldBox.h <= 0) return false;
+    const oldNatW = Number(oldCard?.image?.image?.width || 0);
+    const oldLogicalW = oldMeta.cardWidth || (oldNatW >= 400 ? oldNatW / 2 : oldBox.w);
+    const canvasPerCss = Math.max(0.25, Math.min(4, oldBox.w / Math.max(1, oldLogicalW)));
+    const oldZ = typeof oldCard.getZIndex === 'function' ? oldCard.getZIndex() : 0;
+
+    state.cardResizing = true;
+    try {
+      const rendered = await renderQuestionCardImage(q, layout.cardWidth, {
+        figureWidth: layout.figureWidth,
+        layoutMode: layout.layoutMode,
+      });
+      if (!rendered || !rendered.dataUrl) return false;
+      const liveElems = editor.image.getAllElements?.() || [];
+      if (!liveElems.includes(oldCard)) return false;
+
+      const img = await new Promise((resolve, reject) => {
+        const el = new Image();
+        el.onload = () => resolve(el);
+        el.onerror = () => reject(new Error('题卡图像重绘失败'));
+        el.src = rendered.dataUrl;
+      });
+      const cardLabel = formatQuestionCardLabel(layout);
+      img.setAttribute('aria-label', cardLabel);
+      img.setAttribute('alt', cardLabel);
+
+      const newCanvasW = rendered.logicalWidth * canvasPerCss;
+      const imgScale = newCanvasW / Math.max(1, img.naturalWidth || img.width);
+      const transform = jd.Mat33.translation(jd.Vec2.of(oldBox.x, oldBox.y)).rightMul(jd.Mat33.scaling2D(imgScale));
+      const newComp = await jd.ImageComponent.fromImage(img, transform);
+      const cmds = [
+        new jd.Erase([oldCard]),
+        jd.EditorImage.addComponent(newComp, false),
+      ];
+      if (typeof newComp.setZIndex === 'function') {
+        cmds.push(newComp.setZIndex(oldZ));
+      } else {
+        newComp.zIndex = oldZ;
+      }
+
+      state.questionCardElement = newComp;
+      state.questionCardRegions = Array.isArray(rendered.regions) ? rendered.regions : [];
+      state.questionCardRegionsQuestionId = `${String(q.id || '')}|${layout.cardWidth}|${layout.figureWidth}|${layout.layoutMode}|0`;
+      state.activeCardLayout = { ...layout, legacy: false };
+      if (!isImageOnly && persist) {
+        state.cardFigureWidth = layout.figureWidth;
+        writePref(STORAGE_KEYS.cardFigureWidth, layout.figureWidth);
+      }
+
+      state.suppressStrokeTelemetry = true;
+      try {
+        editor.dispatch(jd.uniteCommands(cmds));
+      } finally {
+        state.suppressStrokeTelemetry = false;
+      }
+      repositionSpatialPins();
+      repositionVisualCues();
+      syncCardFigureOverlay();
+      syncPopoverFigureSizeUI();
+      if (!silent) {
+        const modeHint = !isImageOnly && layout.layoutMode === 'column' ? ' · 下方大图模式' : '';
+        showToast(`配图已调整为 ${layout.figureWidth}px${modeHint}（Ctrl+Z 可还原）`, 'info', 1800);
+      }
+      return true;
+    } catch (err) {
+      if (!silent) showToast(err.message || '调整题卡配图大小失败', 'error');
+      return false;
+    } finally {
+      state.cardResizing = false;
+      const queued = state.pendingCardFigureWidth;
+      if (queued) {
+        state.pendingCardFigureWidth = null;
+        void resizeQuestionCardFigure(queued.targetFigureWidth, {
+          persist: queued.persist,
+          silent: queued.silent,
+        });
+      }
+    }
+  }
+
+  // ------------------------- 照片 / 配图自由缩放与拖动交互 -------------------------
+
+  function computeCornerResizeTransformSpec(origBBox, handle, pointerCanvas, { minDim = 36, maxDim = 3600 } = {}) {
+    if (!origBBox || origBBox.w <= 0 || origBBox.h <= 0 || !pointerCanvas) return null;
+    const h = String(handle || 'se');
+    const signX = h === 'se' || h === 'ne' ? 1 : -1;
+    const signY = h === 'se' || h === 'sw' ? 1 : -1;
+    const anchor = {
+      x: signX > 0 ? origBBox.x : origBBox.x + origBBox.w,
+      y: signY > 0 ? origBBox.y : origBBox.y + origBBox.h,
+    };
+    const rawW = (Number(pointerCanvas.x) - anchor.x) * signX;
+    const rawH = (Number(pointerCanvas.y) - anchor.y) * signY;
+    const sx = rawW / Math.max(1, origBBox.w);
+    const sy = rawH / Math.max(1, origBBox.h);
+    let factor = Math.abs(sx - 1) >= Math.abs(sy - 1) ? sx : sy;
+    if (!Number.isFinite(factor)) factor = 1;
+    const minSide = Math.max(1, Math.min(origBBox.w, origBBox.h));
+    const maxSide = Math.max(1, Math.max(origBBox.w, origBBox.h));
+    const minFactor = Math.max(0.08, minDim / minSide);
+    const maxFactor = Math.min(12, maxDim / maxSide);
+    factor = Math.max(minFactor, Math.min(maxFactor, factor));
+    const nextW = origBBox.w * factor;
+    const nextH = origBBox.h * factor;
+    return {
+      anchor,
+      factor,
+      nextBox: {
+        x: signX > 0 ? anchor.x : anchor.x - nextW,
+        y: signY > 0 ? anchor.y : anchor.y - nextH,
+        w: nextW,
+        h: nextH,
+      },
+    };
+  }
+
+  function getRenderAreaStageOffset() {
+    if (!els.canvasStage || !els.canvasHost) return { dx: 0, dy: 0 };
+    const renderArea = els.canvasHost.querySelector('.imageEditorRenderArea');
+    if (!renderArea) return { dx: 0, dy: 0 };
+    const rRect = renderArea.getBoundingClientRect();
+    const sRect = els.canvasStage.getBoundingClientRect();
+    return { dx: rRect.left - sRect.left, dy: rRect.top - sRect.top };
+  }
+
+  function canvasBoxToStageRect(box) {
+    const vp = state.editor?.viewport;
+    const jd = window.jsdraw;
+    if (!box || !vp || !jd?.Vec2 || box.w <= 0 || box.h <= 0) return null;
+    const off = getRenderAreaStageOffset();
+    const corners = [
+      vp.canvasToScreen(jd.Vec2.of(box.x, box.y)),
+      vp.canvasToScreen(jd.Vec2.of(box.x + box.w, box.y)),
+      vp.canvasToScreen(jd.Vec2.of(box.x, box.y + box.h)),
+      vp.canvasToScreen(jd.Vec2.of(box.x + box.w, box.y + box.h)),
+    ].filter((pt) => pt && Number.isFinite(pt.x) && Number.isFinite(pt.y));
+    if (!corners.length) return null;
+    const minX = Math.min(...corners.map((p) => p.x)) + off.dx;
+    const minY = Math.min(...corners.map((p) => p.y)) + off.dy;
+    const maxX = Math.max(...corners.map((p) => p.x)) + off.dx;
+    const maxY = Math.max(...corners.map((p) => p.y)) + off.dy;
+    return { x: minX, y: minY, w: Math.max(1, maxX - minX), h: Math.max(1, maxY - minY) };
+  }
+
+  function getCardFigureScreenMetrics() {
+    const q = state.board && state.board.question;
+    if (!q || !state.editor?.viewport) return null;
+    const cardEl = findLiveQuestionCardElement();
+    if (!cardEl) return null;
+    const cardBox = safeElementBBox(cardEl);
+    if (!cardBox || cardBox.w <= 0 || cardBox.h <= 0) return null;
+    const figRegions = (Array.isArray(state.questionCardRegions) ? state.questionCardRegions : [])
+      .filter((r) => r && r.kind === 'figure' && r.rw > 0 && r.rh > 0);
+    if (!figRegions.length) return null;
+
+    let minRx = Infinity;
+    let minRy = Infinity;
+    let maxRx = -Infinity;
+    let maxRy = -Infinity;
+    const perFigStage = [];
+    figRegions.forEach((r, idx) => {
+      minRx = Math.min(minRx, r.rx);
+      minRy = Math.min(minRy, r.ry);
+      maxRx = Math.max(maxRx, r.rx + r.rw);
+      maxRy = Math.max(maxRy, r.ry + r.rh);
+      const cBox = {
+        x: cardBox.x + r.rx * cardBox.w,
+        y: cardBox.y + r.ry * cardBox.h,
+        w: Math.max(4, r.rw * cardBox.w),
+        h: Math.max(4, r.rh * cardBox.h),
+      };
+      const sBox = canvasBoxToStageRect(cBox);
+      if (sBox) perFigStage.push({ index: Number(r.index ?? idx), stageRect: sBox, canvasBox: cBox });
+    });
+    const unionCanvas = {
+      x: cardBox.x + minRx * cardBox.w,
+      y: cardBox.y + minRy * cardBox.h,
+      w: Math.max(4, (maxRx - minRx) * cardBox.w),
+      h: Math.max(4, (maxRy - minRy) * cardBox.h),
+    };
+    const figScreen = canvasBoxToStageRect(unionCanvas);
+    if (!figScreen) return null;
+
+    const labelMeta = typeof cardEl.getAltText === 'function' ? parseQuestionCardLabel(cardEl.getAltText()) : { isCard: false };
+    const isImageOnly = isImageOnlyQuestion(q);
+    const figureWidth = labelMeta.isCard && Number(labelMeta.figureWidth) > 0
+      ? Math.round(labelMeta.figureWidth)
+      : (state.activeCardLayout?.figureWidth > 0 ? Math.round(state.activeCardLayout.figureWidth) : (isImageOnly ? CARD_IMAGE_ONLY_WIDTH_DEFAULT : 192));
+    const layoutMode = labelMeta.isCard && labelMeta.layoutMode
+      ? labelMeta.layoutMode
+      : (state.activeCardLayout?.layoutMode || (isImageOnly ? 'column' : 'row'));
+
+    return {
+      cardEl,
+      cardBox,
+      figCanvas: unionCanvas,
+      figScreen,
+      perFigStage,
+      figureWidth,
+      layoutMode,
+      isImageOnly,
+    };
+  }
+
+  function findCardFigureAtStagePoint(stagePt) {
+    if (!stagePt) return null;
+    const metrics = getCardFigureScreenMetrics();
+    if (!metrics) return null;
+    for (let i = 0; i < metrics.perFigStage.length; i += 1) {
+      const r = metrics.perFigStage[i].stageRect;
+      if (
+        stagePt.x >= r.x - 6 &&
+        stagePt.x <= r.x + r.w + 6 &&
+        stagePt.y >= r.y - 6 &&
+        stagePt.y <= r.y + r.h + 6
+      ) {
+        return { ...metrics, hitFigureIdx: metrics.perFigStage[i].index };
+      }
+    }
+    const u = metrics.figScreen;
+    if (
+      stagePt.x >= u.x - 6 &&
+      stagePt.x <= u.x + u.w + 6 &&
+      stagePt.y >= u.y - 6 &&
+      stagePt.y <= u.y + u.h + 6
+    ) {
+      return { ...metrics, hitFigureIdx: 0 };
+    }
+    return null;
+  }
+
+  function findStandaloneImageAtScreenPoint(screenPt) {
+    if (!screenPt || !state.editor?.image || !state.editor?.viewport) return null;
+    const vp = state.editor.viewport;
+    const elems = state.editor.image.getAllElements?.() || [];
+    for (let i = elems.length - 1; i >= 0; i -= 1) {
+      const el = elems[i];
+      if (!el || !isCanvasImageComponent(el) || isActualQuestionCardElement(el)) continue;
+      const r = elementToScreenRect(el, vp);
+      if (!r) continue;
+      if (
+        screenPt.x >= r.x - 4 &&
+        screenPt.x <= r.x + r.w + 4 &&
+        screenPt.y >= r.y - 4 &&
+        screenPt.y <= r.y + r.h + 4
+      ) {
+        return el;
+      }
+    }
+    return null;
+  }
+
+  function findAnyCanvasImageAtScreenPoint(screenPt) {
+    if (!screenPt || !state.editor?.image || !state.editor?.viewport) return null;
+    const vp = state.editor.viewport;
+    const elems = state.editor.image.getAllElements?.() || [];
+    for (let i = elems.length - 1; i >= 0; i -= 1) {
+      const el = elems[i];
+      if (!el || !isCanvasImageComponent(el)) continue;
+      const r = elementToScreenRect(el, vp);
+      if (!r) continue;
+      if (
+        screenPt.x >= r.x &&
+        screenPt.x <= r.x + r.w &&
+        screenPt.y >= r.y &&
+        screenPt.y <= r.y + r.h
+      ) {
+        return el;
+      }
+    }
+    return null;
+  }
+
+  function hideCardFigBar() {
+    state.cardFigBarOpen = false;
+    if (els.cardFigBar) els.cardFigBar.hidden = true;
+    if (els.cardFigHandle) els.cardFigHandle.classList.remove('is-active');
+  }
+
+  function openCardFigBar(figureIdx = 0) {
+    state.cardFigBarOpen = true;
+    state.cardFigBarFigureIdx = Math.max(0, Number(figureIdx) || 0);
+    clearCanvasImageOverlay();
+    hideSnapPill();
+    syncCardFigureOverlay();
+  }
+
+  function syncCardFigureOverlay() {
+    if (!els.cardFigHandle || !els.canvasStage) return;
+    if (
+      state.activeTool === 'select' ||
+      state.cardFigDrag?.active ||
+      state.imageDrag?.active ||
+      state.shapeDrag?.active
+    ) {
+      els.cardFigHandle.hidden = true;
+      if (els.cardFigBar) els.cardFigBar.hidden = true;
+      return;
+    }
+    const metrics = getCardFigureScreenMetrics();
+    if (!metrics) {
+      els.cardFigHandle.hidden = true;
+      hideCardFigBar();
+      return;
+    }
+    const stageW = els.canvasStage.clientWidth || 1000;
+    const stageH = els.canvasStage.clientHeight || 700;
+    const r = metrics.figScreen;
+    const hx = r.x + r.w;
+    const hy = r.y + r.h;
+    const visible = hx >= 20 && hx <= stageW - 10 && hy >= 58 && hy <= stageH - 12 && r.w >= 28 && r.h >= 24;
+    if (!visible) {
+      els.cardFigHandle.hidden = true;
+      if (els.cardFigBar) els.cardFigBar.hidden = true;
+      return;
+    }
+    els.cardFigHandle.style.left = `${Math.round(hx)}px`;
+    els.cardFigHandle.style.top = `${Math.round(hy)}px`;
+    els.cardFigHandle.hidden = false;
+    els.cardFigHandle.classList.toggle('is-active', Boolean(state.cardFigBarOpen));
+
+    if (els.cardFigBar) {
+      if (!state.cardFigBarOpen) {
+        els.cardFigBar.hidden = true;
+      } else {
+        if (els.cardFigSizeLabel) els.cardFigSizeLabel.textContent = `${metrics.figureWidth}px`;
+        if (els.cardFigPresetBtn) {
+          const isBig = metrics.isImageOnly ? metrics.figureWidth >= 620 : metrics.figureWidth >= 420;
+          els.cardFigPresetBtn.textContent = isBig ? '紧凑' : '大图';
+          els.cardFigPresetBtn.classList.toggle('is-active', isBig);
+        }
+        const barHalfW = 148;
+        const left = Math.max(barHalfW, Math.min(stageW - barHalfW, r.x + r.w / 2));
+        const preferBelow = r.y + r.h + 14;
+        const showBelow = preferBelow + 38 <= stageH || r.y - 10 < 92;
+        const top = showBelow ? Math.min(stageH - 42, preferBelow) : (r.y - 10);
+        els.cardFigBar.style.left = `${Math.round(left)}px`;
+        els.cardFigBar.style.top = `${Math.round(top)}px`;
+        els.cardFigBar.classList.toggle('is-below', showBelow);
+        els.cardFigBar.hidden = false;
+      }
+    }
+  }
+
+  function syncPopoverFigureSizeUI() {
+    if (!els.popoverFigSizeRow || !els.popoverFigSizeSeg) return;
+    const q = state.board && state.board.question;
+    const hasMedia = Boolean(q && extractVisibleQuestionMedia(q).length > 0);
+    els.popoverFigSizeRow.hidden = !hasMedia;
+    if (!hasMedia) return;
+    const curW = state.activeCardLayout?.figureWidth || state.cardFigureWidth || CARD_FIGURE_WIDTH_DEFAULT;
+    let bestBtn = null;
+    let bestDiff = Infinity;
+    els.popoverFigSizeSeg.querySelectorAll('button[data-card-fig-preset]').forEach((btn) => {
+      const v = Number(btn.dataset.cardFigPreset) || 280;
+      const diff = Math.abs(v - curW);
+      if (diff < bestDiff) {
+        bestDiff = diff;
+        bestBtn = btn;
+      }
+      btn.classList.remove('is-active');
+    });
+    if (bestBtn) bestBtn.classList.add('is-active');
+  }
+
+  function clearCanvasImageOverlay() {
+    state.activeImageOverlay = null;
+    if (els.imageFrame) {
+      els.imageFrame.hidden = true;
+      els.imageFrame.classList.remove('is-subtle', 'is-armed-move');
+    }
+    if (els.imagePill) els.imagePill.hidden = true;
+    if (!getActiveMovableShapeEntry()) setShapeMoveHover(false);
+  }
+
+  function selectCanvasImage(el, { showPill = true, subtle = false, armedMove = false } = {}) {
+    if (!el || !isCanvasImageComponent(el) || isActualQuestionCardElement(el)) {
+      clearCanvasImageOverlay();
+      return;
+    }
+    state.activeImageOverlay = {
+      element: el,
+      showPill: Boolean(showPill),
+      subtle: Boolean(subtle),
+      armedMove: Boolean(armedMove),
+    };
+    if (showPill) {
+      hideCardFigBar();
+      hideSnapPill();
+    }
+    syncCanvasImageOverlay();
+  }
+
+  function syncCanvasImageOverlay() {
+    if (!els.imageFrame || !els.imagePill || !els.canvasStage) return;
+    const overlay = state.activeImageOverlay;
+    if (
+      !overlay?.element ||
+      state.activeTool === 'select' ||
+      state.imageDrag?.active ||
+      state.cardFigDrag?.active ||
+      state.shapeDrag?.active
+    ) {
+      els.imageFrame.hidden = true;
+      els.imagePill.hidden = true;
+      return;
+    }
+    const elems = state.editor?.image?.getAllElements?.() || [];
+    if (!elems.includes(overlay.element)) {
+      clearCanvasImageOverlay();
+      return;
+    }
+    const box = safeElementBBox(overlay.element);
+    const rect = box ? canvasBoxToStageRect(box) : null;
+    if (!rect || rect.w < 12 || rect.h < 12) {
+      els.imageFrame.hidden = true;
+      els.imagePill.hidden = true;
+      return;
+    }
+    els.imageFrame.style.left = `${Math.round(rect.x)}px`;
+    els.imageFrame.style.top = `${Math.round(rect.y)}px`;
+    els.imageFrame.style.width = `${Math.round(rect.w)}px`;
+    els.imageFrame.style.height = `${Math.round(rect.h)}px`;
+    els.imageFrame.classList.toggle('is-subtle', Boolean(overlay.subtle && !overlay.showPill));
+    els.imageFrame.classList.toggle('is-armed-move', Boolean(overlay.armedMove));
+    els.imageFrame.hidden = false;
+
+    if (!overlay.showPill) {
+      els.imagePill.hidden = true;
+      return;
+    }
+    const stageW = els.canvasStage.clientWidth || 1000;
+    const stageH = els.canvasStage.clientHeight || 700;
+    if (els.imageSizeLabel) els.imageSizeLabel.textContent = `${Math.round(box.w)}px`;
+    const moveBtn = els.imagePill.querySelector('button[data-img-action="move"]');
+    if (moveBtn) moveBtn.classList.toggle('is-active', Boolean(overlay.armedMove));
+    const barHalfW = 136;
+    const left = Math.max(barHalfW, Math.min(stageW - barHalfW, rect.x + rect.w / 2));
+    const preferAbove = rect.y - 12;
+    const showBelow = preferAbove < 92;
+    const top = showBelow ? Math.min(stageH - 42, rect.y + rect.h + 12) : preferAbove;
+    els.imagePill.style.left = `${Math.round(left)}px`;
+    els.imagePill.style.top = `${Math.round(top)}px`;
+    els.imagePill.classList.toggle('is-below', showBelow);
+    els.imagePill.hidden = false;
+  }
+
+  function syncPhotoOverlays() {
+    syncCardFigureOverlay();
+    syncCanvasImageOverlay();
+  }
+
+  function syncQuestionCardReference() {
+    const editor = state.editor;
+    if (!editor?.image || typeof editor.image.getAllElements !== 'function') return;
+    const elems = editor.image.getAllElements();
+    if (state.questionCardElement && elems.includes(state.questionCardElement)) return;
+    state.questionCardElement = null;
+    const found = findLiveQuestionCardElement(elems);
+    if (found) {
+      state.questionCardRegionsQuestionId = '';
+      void ensureQuestionCardRegions({ force: true });
+    } else {
+      state.questionCardRegions = [];
+      state.questionCardRegionsQuestionId = '';
+      state.activeCardLayout = null;
+      syncCardFigureOverlay();
+    }
+  }
+
+  function detachCardFigureToCanvas(figureIdx = 0) {
+    const q = state.board && state.board.question;
+    if (!q) return;
+    const media = extractVisibleQuestionMedia(q);
+    if (!media.length) return;
+    const target = media[Math.min(Math.max(0, Number(figureIdx) || 0), media.length - 1)];
+    if (!target || !target.url) return;
+    const stageW = els.canvasStage ? (els.canvasStage.clientWidth || 1000) : 1000;
+    hideCardFigBar();
+    void insertImageUrlOntoCanvas(target.url, target.label || '题目配图', {
+      belowCard: true,
+      targetScreenWidth: Math.min(540, Math.max(380, Math.round(stageW * 0.5))),
+    });
+  }
+
+  function scaleCanvasImageElement(el, factor) {
+    const editor = state.editor;
+    const jd = window.jsdraw;
+    if (!el || !editor || !jd?.Mat33 || !jd?.Vec2) return false;
+    const elems = editor.image?.getAllElements?.() || [];
+    if (!elems.includes(el)) return false;
+    const box = safeElementBBox(el);
+    if (!box || box.w <= 0 || box.h <= 0) return false;
+    const nextW = box.w * factor;
+    const nextH = box.h * factor;
+    if (Math.min(nextW, nextH) < 36 || Math.max(nextW, nextH) > 3600) {
+      showToast(factor > 1 ? '图片已放大到上限' : '图片已缩小到下限', 'info', 1400);
+      return false;
+    }
+    const center = jd.Vec2.of(box.x + box.w / 2, box.y + box.h / 2);
+    const mat = jd.Mat33.scaling2D(factor, center);
+    const origZ = typeof el.getZIndex === 'function' ? el.getZIndex() : 0;
+    const cmd = typeof el.setZIndexAndTransformBy === 'function'
+      ? el.setZIndexAndTransformBy(mat, origZ, origZ)
+      : el.transformBy(mat);
+    state.suppressStrokeTelemetry = true;
+    try {
+      editor.dispatch(cmd);
+    } finally {
+      state.suppressStrokeTelemetry = false;
+    }
+    syncCanvasImageOverlay();
+    return true;
+  }
+
+  function resetCanvasImageSize(el) {
+    const box = safeElementBBox(el);
+    if (!box || box.w <= 0) return false;
+    const stageW = els.canvasStage ? (els.canvasStage.clientWidth || 1000) : 1000;
+    const vpScale = state.editor?.viewport?.getScaleFactor ? Math.max(0.25, state.editor.viewport.getScaleFactor()) : 1;
+    const natW = Number(el?.image?.image?.width || 440);
+    const targetScreenW = Math.min(520, Math.max(360, Math.min(natW, stageW * 0.48)));
+    const targetCanvasW = targetScreenW / vpScale;
+    const factor = targetCanvasW / box.w;
+    if (Math.abs(factor - 1) < 0.02) return true;
+    return scaleCanvasImageElement(el, factor);
+  }
+
+  function resetImageDragState() {
+    state.imageDrag = {
+      active: false,
+      kind: null,
+      mode: null,
+      handle: null,
+      element: null,
+      pointerId: null,
+      startClientX: 0,
+      startClientY: 0,
+      startCanvas: null,
+      origBBox: null,
+      anchorCanvas: null,
+      cornerCanvas: null,
+      currentMat: null,
+      scaleFactor: 1,
+      dxCanvas: 0,
+      dyCanvas: 0,
+      moved: false,
+      detached: false,
+      wasFromPill: false,
+      wasFromArmedMove: false,
+    };
+  }
+
+  function restoreDetachedImageDrag(drag) {
+    const editor = state.editor;
+    if (!drag || !drag.detached || !drag.element || !editor?.image) return;
+    drag.detached = false;
+    const el = drag.element;
+    const alreadyIn = typeof editor.image.findParent === 'function'
+      ? Boolean(editor.image.findParent(el))
+      : (editor.image.getAllElements?.() || []).includes(el);
+    if (!alreadyIn && typeof editor.image.addComponentDirectly === 'function') {
+      editor.image.addComponentDirectly(el);
+    }
+  }
+
+  function renderImageDragWetInk(drag) {
+    const editor = state.editor;
+    if (!drag?.element || !drag.currentMat || !editor?.display?.getWetInkRenderer || !editor?.viewport) return;
+    const wet = editor.display.getWetInkRenderer();
+    if (!wet) return;
+    wet.clear();
+    wet.pushTransform(drag.currentMat);
+    try {
+      const vis = editor.viewport.visibleRect;
+      const clip = vis && typeof vis.transformedBoundingBox === 'function'
+        ? vis.transformedBoundingBox(drag.currentMat.inverse())
+        : vis;
+      drag.element.render(wet, clip);
+    } finally {
+      wet.popTransform();
+    }
+  }
+
+  function hidePhotoResizePreview() {
+    if (els.photoResizePreview) els.photoResizePreview.hidden = true;
+  }
+
+  function showPhotoResizePreview(stageRect, badgeText) {
+    if (!els.photoResizePreview || !stageRect) return;
+    els.photoResizePreview.style.left = `${Math.round(stageRect.x)}px`;
+    els.photoResizePreview.style.top = `${Math.round(stageRect.y)}px`;
+    els.photoResizePreview.style.width = `${Math.max(16, Math.round(stageRect.w))}px`;
+    els.photoResizePreview.style.height = `${Math.max(16, Math.round(stageRect.h))}px`;
+    if (els.photoResizeBadge) els.photoResizeBadge.textContent = String(badgeText || '');
+    els.photoResizePreview.hidden = false;
+  }
+
+  function cancelImageDrag() {
+    const drag = state.imageDrag;
+    if (!drag || !drag.active) return;
+    const editor = state.editor;
+    const hadDetached = drag.detached;
+    restoreDetachedImageDrag(drag);
+    resetImageDragState();
+    editor?.clearWetInk?.();
+    if (hadDetached) editor?.queueRerender?.();
+    hidePhotoResizePreview();
+    if (els.canvasStage) els.canvasStage.classList.remove('is-dragging-shape');
+    syncPhotoOverlays();
+  }
+
+  function cancelCardFigDrag() {
+    if (!state.cardFigDrag?.active) return;
+    state.cardFigDrag.active = false;
+    state.cardFigDrag.pointerId = null;
+    state.cardFigDrag.moved = false;
+    hidePhotoResizePreview();
+    syncCardFigureOverlay();
+  }
+
+  function cancelPhotoManipulations() {
+    cancelCardFigDrag();
+    cancelImageDrag();
+  }
+
+  function beginImageMoveDrag(evt, el, { mode = 'right', fromPill = false, fromArmedMove = false } = {}) {
+    const editor = state.editor;
+    const jd = window.jsdraw;
+    if (!evt || !el || !editor?.viewport || !jd?.Vec2 || !jd?.Mat33) return false;
+    cancelPhotoManipulations();
+    const screenPt = getCanvasHitPointFromClient(evt.clientX, evt.clientY);
+    const origBBox = safeElementBBox(el);
+    if (!screenPt || !origBBox) return false;
+    const startCanvas = editor.viewport.screenToCanvas(jd.Vec2.of(screenPt.x, screenPt.y));
+    state.imageDrag = {
+      active: true,
+      kind: 'move',
+      mode,
+      handle: null,
+      element: el,
+      pointerId: evt.pointerId,
+      startClientX: evt.clientX,
+      startClientY: evt.clientY,
+      startCanvas: { x: startCanvas.x, y: startCanvas.y },
+      origBBox,
+      anchorCanvas: null,
+      cornerCanvas: null,
+      currentMat: jd.Mat33.identity,
+      scaleFactor: 1,
+      dxCanvas: 0,
+      dyCanvas: 0,
+      moved: false,
+      detached: false,
+      wasFromPill: Boolean(fromPill),
+      wasFromArmedMove: Boolean(fromArmedMove),
+    };
+    return true;
+  }
+
+  function beginImageResizeDrag(evt, el, handle) {
+    const editor = state.editor;
+    const jd = window.jsdraw;
+    if (!evt || !el || !editor?.viewport || !jd?.Vec2 || !jd?.Mat33) return false;
+    cancelPhotoManipulations();
+    const origBBox = safeElementBBox(el);
+    if (!origBBox || origBBox.w <= 0 || origBBox.h <= 0) return false;
+    state.imageDrag = {
+      active: true,
+      kind: 'resize',
+      mode: 'handle',
+      handle: String(handle || 'se'),
+      element: el,
+      pointerId: evt.pointerId,
+      startClientX: evt.clientX,
+      startClientY: evt.clientY,
+      startCanvas: null,
+      origBBox,
+      anchorCanvas: null,
+      cornerCanvas: null,
+      currentMat: jd.Mat33.identity,
+      scaleFactor: 1,
+      dxCanvas: 0,
+      dyCanvas: 0,
+      moved: false,
+      detached: false,
+      wasFromPill: false,
+      wasFromArmedMove: false,
+    };
+    return true;
+  }
+
+  function updateImageDrag(evt) {
+    const drag = state.imageDrag;
+    const editor = state.editor;
+    const jd = window.jsdraw;
+    if (!drag?.active || !evt || evt.pointerId !== drag.pointerId || !editor?.viewport || !jd?.Vec2 || !jd?.Mat33) {
+      return false;
+    }
+    const moveDistPx = Math.hypot(evt.clientX - drag.startClientX, evt.clientY - drag.startClientY);
+    const thresholdPx = drag.mode === 'right' ? 5 : 2;
+    if (!drag.moved) {
+      if (moveDistPx < thresholdPx) return true;
+      drag.moved = true;
+      if (drag.mode === 'right') {
+        state.suppressContextMenuUntil = Date.now() + 700;
+      }
+      if (els.imageFrame) els.imageFrame.hidden = true;
+      if (els.imagePill) els.imagePill.hidden = true;
+      hideCardFigBar();
+      hideSnapPill();
+      if (els.canvasStage && drag.kind === 'move') els.canvasStage.classList.add('is-dragging-shape');
+      if (typeof editor.image?.removeElementDirectly === 'function' && drag.element) {
+        editor.image.removeElementDirectly(drag.element);
+        drag.detached = true;
+        editor.queueRerender?.().then(() => {
+          if (state.imageDrag === drag && drag.active && drag.moved) {
+            renderImageDragWetInk(drag);
+          }
+        });
+      }
+    }
+
+    const screenPt = getCanvasHitPointFromClient(evt.clientX, evt.clientY);
+    if (!screenPt) return true;
+    const curCanvas = editor.viewport.screenToCanvas(jd.Vec2.of(screenPt.x, screenPt.y));
+
+    if (drag.kind === 'move') {
+      let dx = curCanvas.x - drag.startCanvas.x;
+      let dy = curCanvas.y - drag.startCanvas.y;
+      if (state.keyHold.shift) {
+        if (Math.abs(dx) >= Math.abs(dy)) dy = 0;
+        else dx = 0;
+      }
+      drag.dxCanvas = dx;
+      drag.dyCanvas = dy;
+      drag.currentMat = jd.Mat33.translation(jd.Vec2.of(dx, dy));
+      if (drag.mode === 'right') state.suppressContextMenuUntil = Date.now() + 700;
+      renderImageDragWetInk(drag);
+      return true;
+    }
+
+    if (drag.kind === 'resize') {
+      const spec = computeCornerResizeTransformSpec(drag.origBBox, drag.handle, { x: curCanvas.x, y: curCanvas.y });
+      if (!spec) return true;
+      drag.scaleFactor = spec.factor;
+      drag.currentMat = jd.Mat33.scaling2D(spec.factor, jd.Vec2.of(spec.anchor.x, spec.anchor.y));
+      renderImageDragWetInk(drag);
+      const previewRect = canvasBoxToStageRect(spec.nextBox);
+      if (previewRect) {
+        showPhotoResizePreview(
+          previewRect,
+          `${Math.round(spec.nextBox.w)} × ${Math.round(spec.nextBox.h)}`,
+        );
+      }
+      return true;
+    }
+    return true;
+  }
+
+  function finishImageDrag(evt) {
+    const drag = state.imageDrag;
+    const editor = state.editor;
+    if (!drag?.active || (evt && evt.pointerId !== drag.pointerId)) return false;
+    const { element, kind, mode, moved, currentMat, dxCanvas, dyCanvas, scaleFactor, wasFromArmedMove } = drag;
+    restoreDetachedImageDrag(drag);
+    resetImageDragState();
+    editor?.clearWetInk?.();
+    hidePhotoResizePreview();
+    if (els.canvasStage) els.canvasStage.classList.remove('is-dragging-shape');
+
+    if (moved && element && currentMat) {
+      state.suppressPhotoOutsideClickUntil = Date.now() + 280;
+      if (mode === 'right') state.suppressContextMenuUntil = Date.now() + 700;
+      const changed = kind === 'move' ? Math.hypot(dxCanvas, dyCanvas) > 1e-3 : Math.abs(scaleFactor - 1) > 1e-3;
+      if (changed) {
+        const origZ = typeof element.getZIndex === 'function' ? element.getZIndex() : 0;
+        const cmd = typeof element.setZIndexAndTransformBy === 'function'
+          ? element.setZIndexAndTransformBy(currentMat, origZ, origZ)
+          : element.transformBy(currentMat);
+        state.suppressStrokeTelemetry = true;
+        try {
+          editor.dispatch(cmd);
+        } finally {
+          state.suppressStrokeTelemetry = false;
+        }
+      } else {
+        editor?.queueRerender?.();
+      }
+      selectCanvasImage(element, { showPill: true, subtle: false, armedMove: false });
+      return true;
+    }
+
+    if (kind === 'move' && mode === 'left' && wasFromArmedMove && element) {
+      selectCanvasImage(element, { showPill: true, subtle: false, armedMove: true });
+    } else if (element && state.activeImageOverlay?.element === element) {
+      syncCanvasImageOverlay();
+    }
+    return true;
+  }
+
+  function setupPhotoResizeInteractions() {
+    if (els.cardFigHandle) {
+      els.cardFigHandle.addEventListener('pointerdown', (evt) => {
+        if (evt.button !== 0) return;
+        evt.preventDefault();
+        evt.stopPropagation();
+        const metrics = getCardFigureScreenMetrics();
+        if (!metrics) return;
+        const vpScale = state.editor?.viewport?.getScaleFactor ? Math.max(0.25, state.editor.viewport.getScaleFactor()) : 1;
+        const stageW = els.canvasStage ? (els.canvasStage.clientWidth || 1000) : 1000;
+        const maxW = metrics.isImageOnly
+          ? Math.max(CARD_IMAGE_ONLY_WIDTH_MIN, Math.min(CARD_IMAGE_ONLY_WIDTH_MAX, stageW - 92))
+          : Math.max(CARD_FIGURE_WIDTH_MIN, Math.min(CARD_FIGURE_WIDTH_MAX, stageW - 108));
+        const minW = metrics.isImageOnly ? CARD_IMAGE_ONLY_WIDTH_MIN : CARD_FIGURE_WIDTH_MIN;
+        const aspect = metrics.figScreen.w / Math.max(1, metrics.figScreen.h);
+        state.cardFigDrag = {
+          active: true,
+          pointerId: evt.pointerId,
+          startClientX: evt.clientX,
+          startClientY: evt.clientY,
+          startFigW: metrics.figureWidth,
+          targetFigW: metrics.figureWidth,
+          startFigScreen: { ...metrics.figScreen },
+          vpScale,
+          aspect: Math.max(0.45, Math.min(3.2, aspect)),
+          isImageOnly: metrics.isImageOnly,
+          startLayoutMode: metrics.layoutMode,
+          minW,
+          maxW,
+          moved: false,
+        };
+        try { els.cardFigHandle.setPointerCapture(evt.pointerId); } catch (_) {}
+      });
+    }
+
+    if (els.cardFigBar) {
+      els.cardFigBar.addEventListener('pointerdown', (evt) => evt.stopPropagation());
+      els.cardFigBar.addEventListener('contextmenu', (evt) => evt.preventDefault());
+      els.cardFigBar.addEventListener('click', (evt) => {
+        evt.stopPropagation();
+        const btn = evt.target.closest('button[data-card-fig-action]');
+        if (!btn) return;
+        const action = btn.dataset.cardFigAction;
+        const metrics = getCardFigureScreenMetrics();
+        const isImgOnly = Boolean(metrics?.isImageOnly);
+        const curW = metrics?.figureWidth || (isImgOnly ? CARD_IMAGE_ONLY_WIDTH_DEFAULT : state.cardFigureWidth || CARD_FIGURE_WIDTH_DEFAULT);
+        if (action === 'shrink') {
+          const step = curW >= 440 ? 80 : 60;
+          void resizeQuestionCardFigure(curW - step);
+        } else if (action === 'grow') {
+          const step = curW >= 360 ? 80 : 60;
+          void resizeQuestionCardFigure(curW + step);
+        } else if (action === 'reset') {
+          void resizeQuestionCardFigure(isImgOnly ? CARD_IMAGE_ONLY_WIDTH_DEFAULT : CARD_FIGURE_WIDTH_DEFAULT);
+        } else if (action === 'toggle-large') {
+          if (isImgOnly) {
+            void resizeQuestionCardFigure(curW >= 620 ? 440 : 720);
+          } else {
+            void resizeQuestionCardFigure(curW >= 420 ? CARD_FIGURE_WIDTH_DEFAULT : 480);
+          }
+        } else if (action === 'detach') {
+          detachCardFigureToCanvas(state.cardFigBarFigureIdx);
+        }
+      });
+    }
+
+    if (els.popoverFigSizeSeg) {
+      els.popoverFigSizeSeg.addEventListener('click', (evt) => {
+        const btn = evt.target.closest('button[data-card-fig-preset]');
+        if (!btn) return;
+        const presetW = Number(btn.dataset.cardFigPreset) || CARD_FIGURE_WIDTH_DEFAULT;
+        void resizeQuestionCardFigure(presetW);
+      });
+    }
+
+    if (els.imageFrame) {
+      els.imageFrame.addEventListener('pointerdown', (evt) => {
+        const handleBtn = evt.target.closest('button[data-img-handle]');
+        if (!handleBtn || evt.button !== 0) return;
+        const targetEl = state.activeImageOverlay?.element;
+        if (!targetEl) return;
+        evt.preventDefault();
+        evt.stopPropagation();
+        beginImageResizeDrag(evt, targetEl, handleBtn.dataset.imgHandle);
+      });
+    }
+
+    if (els.imagePill) {
+      els.imagePill.addEventListener('pointerdown', (evt) => evt.stopPropagation());
+      els.imagePill.addEventListener('contextmenu', (evt) => evt.preventDefault());
+      els.imagePill.addEventListener('click', (evt) => {
+        evt.stopPropagation();
+        const btn = evt.target.closest('button[data-img-action]');
+        if (!btn) return;
+        const action = btn.dataset.imgAction;
+        const targetEl = state.activeImageOverlay?.element;
+        if (!targetEl || !state.editor || !window.jsdraw) {
+          clearCanvasImageOverlay();
+          return;
+        }
+        if (action === 'move') {
+          const nextArmed = !state.activeImageOverlay?.armedMove;
+          selectCanvasImage(targetEl, { showPill: true, subtle: false, armedMove: nextArmed });
+          if (nextArmed) {
+            showToast('按住图片拖动调整位置（也可直接右键拖动图片）', 'info', 2000);
+          }
+        } else if (action === 'shrink') {
+          scaleCanvasImageElement(targetEl, 0.85);
+        } else if (action === 'grow') {
+          scaleCanvasImageElement(targetEl, 1.18);
+        } else if (action === 'reset') {
+          resetCanvasImageSize(targetEl);
+        } else if (action === 'delete') {
+          state.suppressStrokeTelemetry = true;
+          try {
+            state.editor.dispatch(new window.jsdraw.Erase([targetEl]));
+          } finally {
+            state.suppressStrokeTelemetry = false;
+          }
+          clearCanvasImageOverlay();
+          showToast('已删除图片（Ctrl+Z 可恢复）', 'info', 1800);
+        }
+      });
     }
   }
 
@@ -9944,10 +12461,12 @@ if (typeof window !== 'undefined' && !window.WhiteboardInkEngine) {
       btn.title = '点击贴入白板，可直接在图上画辅助线';
       btn.innerHTML = `<img src="${escapeHtml(item.url)}" alt="${escapeHtml(label)}"><span>+ ${escapeHtml(label)}</span>`;
       btn.addEventListener('click', () => {
-        void insertImageUrlOntoCanvas(item.url, label);
+        setQuestionPopoverOpen(false);
+        void insertImageUrlOntoCanvas(item.url, label, { belowCard: true });
       });
       els.figuresStrip.appendChild(btn);
     });
+    syncPopoverFigureSizeUI();
   }
 
   function renderBoardSelector() {
@@ -10158,6 +12677,9 @@ if (typeof window !== 'undefined' && !window.WhiteboardInkEngine) {
     state.questionCardElement = null;
     state.questionCardRegions = [];
     state.questionCardRegionsQuestionId = '';
+    state.activeCardLayout = null;
+    hideCardFigBar();
+    clearCanvasImageOverlay();
     state.quietNodText = '';
     state.quietNodUntil = 0;
     state.lastCompanionSpokenAt = 0;
@@ -10212,17 +12734,13 @@ if (typeof window !== 'undefined' && !window.WhiteboardInkEngine) {
     setSaveBadge('已就绪', 'clean');
 
     const elements = typeof editor.image?.getAllElements === 'function' ? editor.image.getAllElements() : [];
-    const existingCard = elements.find((el) => {
-      if (!isQuestionCardComponent(el)) return false;
-      const b = typeof el.getBBox === 'function' ? el.getBBox() : null;
-      return Boolean(b && b.w >= 260 && b.h >= 60);
-    }) || null;
+    const existingCard = findLiveQuestionCardElement(elements);
     if (existingCard) {
       state.questionCardElement = existingCard;
       const regionBoardId = boardData.id;
       const scheduleRegions = () => {
         if (state.board && state.board.id === regionBoardId) {
-          void ensureQuestionCardRegions();
+          void ensureQuestionCardRegions({ force: true });
         }
       };
       if (typeof window.requestIdleCallback === 'function') {
@@ -10387,7 +12905,7 @@ if (typeof window !== 'undefined' && !window.WhiteboardInkEngine) {
     if (els.companionPanel) els.companionPanel.dataset.mood = panelMood;
   }
 
-  function abortPendingDeepThink({ removeStallTip = true, silent = false } = {}) {
+  function abortPendingDeepThink({ removeStallTip = false, silent = false } = {}) {
     state.pendingUser = null;
     if (state.fastAbortController) {
       try {
@@ -10411,16 +12929,21 @@ if (typeof window !== 'undefined' && !window.WhiteboardInkEngine) {
       state.streamPendingTipId = '';
     }
     state.companionSeq += 1;
-    if (removeStallTip) {
-      state.companionTips = state.companionTips.filter((t) => !t.deepPending && !t.streaming);
-    } else {
-      state.companionTips.forEach((t) => {
+    // 永不撤回已有正文或挂有用户提问的气泡，仅清理纯空白占位并熄灭思考指示
+    state.companionTips = state.companionTips.filter((t) => {
+      const hasVisibleText = Boolean(String(t.suggestion || t.headline || '').trim());
+      const hasUserTurn = Boolean(t.user_message || t.user_image_url);
+      if (hasVisibleText || hasUserTurn) {
         if (t.deepPending) t.deepPending = false;
         if (t.streaming) t.streaming = false;
-      });
-    }
+        if (t.thinkingCaption) t.thinkingCaption = '';
+        return true;
+      }
+      return !(removeStallTip || t.deepPending || t.streaming);
+    });
     state.companionBusy = false;
     state.companionBusyBrain = '';
+    state.companionBusyIsAuto = false;
     state.activeThinkingCaption = '';
     if (state.monitor) state.monitor.setInFlight(false);
     if (!silent) {
@@ -11441,13 +13964,15 @@ if (typeof window !== 'undefined' && !window.WhiteboardInkEngine) {
     ].join('');
   }
 
-  function wrapWithBuddyAvatar(contentNode, { thinking = false } = {}) {
+  function wrapWithBuddyAvatar(contentNode, { thinking = false, continuation = false } = {}) {
     const row = document.createElement('div');
-    row.className = `wb-tip-row${thinking ? ' is-thinking' : ''}`;
+    row.className = `wb-tip-row${thinking ? ' is-thinking' : ''}${continuation ? ' is-followup' : ''}`;
     const avatar = document.createElement('div');
-    avatar.className = 'wb-mini-avatar';
+    avatar.className = `wb-mini-avatar${continuation ? ' is-spacer' : ''}`;
     avatar.setAttribute('aria-hidden', 'true');
-    avatar.innerHTML = buddyAvatarMarkup(24);
+    if (!continuation) {
+      avatar.innerHTML = buddyAvatarMarkup(24);
+    }
     row.append(avatar, contentNode);
     return row;
   }
@@ -11522,7 +14047,10 @@ if (typeof window !== 'undefined' && !window.WhiteboardInkEngine) {
           : tip.urgency === 'nudge'
             ? 'is-nudge'
             : '';
-      card.className = `wb-tip-card ${statusCls}${tip.collapsed ? ' is-collapsed' : ''}${tip.deepPending ? ' is-thinking' : ''}${tip.streaming ? ' is-streaming' : ''}`;
+      const isContinuation = Boolean(
+        tip.is_followup && !tip.user_message && !tip.user_image_url && tipIdx > 0,
+      );
+      card.className = `wb-tip-card ${statusCls}${tip.collapsed ? ' is-collapsed' : ''}${tip.streaming ? ' is-streaming' : ''}${isContinuation ? ' is-followup' : ''}`;
       card.dataset.tipId = tip.id;
 
       if (tip.collapsed) {
@@ -11590,13 +14118,6 @@ if (typeof window !== 'undefined' && !window.WhiteboardInkEngine) {
         body.appendChild(pill);
       }
 
-      if (tip.deepPending && !tip.streaming) {
-        const waitBar = document.createElement('div');
-        waitBar.className = 'wb-thinking-indicator';
-        waitBar.innerHTML = `<span class="wb-thinking-dots" aria-hidden="true"><i></i><i></i><i></i></span><span>${escapeHtml(tip.thinkingCaption || '思考中…')}</span>`;
-        body.appendChild(waitBar);
-      }
-
       const lv = Number(tip.hint_level || 1);
       const actions = document.createElement('div');
       actions.className = 'wb-tip-actions';
@@ -11632,7 +14153,7 @@ if (typeof window !== 'undefined' && !window.WhiteboardInkEngine) {
           });
           actions.appendChild(nextBtn);
         }
-      } else if (isLatestTip && lv < 4 && !tip.isLocalSystem && !tip.deepPending && !tip.wasGreeting) {
+      } else if (isLatestTip && lv < 4 && !tip.isLocalSystem && !tip.deepPending && !tip.wasGreeting && !tip.is_bridge) {
         const nextLv = Math.min(4, Math.max(lv + 1, Number(tip.next_hint_level || lv + 1)));
         const deeperBtn = document.createElement('button');
         deeperBtn.type = 'button';
@@ -11654,7 +14175,20 @@ if (typeof window !== 'undefined' && !window.WhiteboardInkEngine) {
       }
       card.appendChild(body);
       if (actions.childElementCount > 0) card.appendChild(actions);
-      feed.appendChild(wrapWithBuddyAvatar(card, { thinking: Boolean(tip.deepPending || tip.streaming) }));
+      feed.appendChild(
+        wrapWithBuddyAvatar(card, {
+          thinking: Boolean(tip.streaming),
+          continuation: isContinuation,
+        }),
+      );
+      if (tip.deepPending && !tip.streaming) {
+        const thinkBubble = document.createElement('div');
+        thinkBubble.className = 'wb-typing-bubble wb-deep-thinking-bubble';
+        thinkBubble.dataset.forTipId = tip.id;
+        thinkBubble.setAttribute('aria-label', tip.thinkingCaption || '思考中…');
+        thinkBubble.innerHTML = `<span class="wb-thinking-dots" aria-hidden="true"><i></i><i></i><i></i></span><span class="wb-typing-caption">${escapeHtml(tip.thinkingCaption || '思考中…')}</span>`;
+        feed.appendChild(wrapWithBuddyAvatar(thinkBubble, { thinking: true, continuation: true }));
+      }
     });
 
     if (state.pendingUser) {
@@ -11885,9 +14419,9 @@ if (typeof window !== 'undefined' && !window.WhiteboardInkEngine) {
     const fastReady = Boolean(state.companionApi.fast_brain?.ready);
     const deepReady = Boolean(state.companionApi.deep_brain?.ready);
     if (isAuto && !state.companionApi.api_ready && !fastReady) return;
-    // Barge-In：正在流式输出或深度思考时用户主动发新提问/点按钮，立刻中断旧轮次
+    // Barge-In：正在流式输出或深度思考时用户主动发新提问/点按钮，中断旧轮次但绝不撤回已说出的旧气泡
     if (!isAuto && state.companionBusy) {
-      abortPendingDeepThink({ removeStallTip: state.companionBusyBrain === 'deep' });
+      abortPendingDeepThink({ removeStallTip: false });
     }
     if (!isAuto && trigger !== 'auto_greeting') {
       state.lastUserActivityAt = Date.now();
@@ -11914,6 +14448,7 @@ if (typeof window !== 'undefined' && !window.WhiteboardInkEngine) {
     state.fastAbortController = fastController;
     state.companionBusy = true;
     state.companionBusyBrain = firstBrain;
+    state.companionBusyIsAuto = isSilentAuto;
     state.activeThinkingCaption = '';
     if (state.monitor) state.monitor.setInFlight(true);
     if (!isAuto && state.monitor && typeof state.monitor.extendBudget === 'function') {
@@ -11936,6 +14471,7 @@ if (typeof window !== 'undefined' && !window.WhiteboardInkEngine) {
       });
       const snapshot = captureInfo.dataUrl;
       const recentCloseupSnapshot = captureInfo.recentCloseupDataUrl || '';
+      const diagnosticOverlaySnapshot = captureInfo.diagnosticOverlayDataUrl || '';
       const capturedStrokeEls = Array.isArray(captureInfo.capturedStrokeElements) ? captureInfo.capturedStrokeElements : [];
       const newStrokeEls = Array.isArray(captureInfo.newStrokeElements) ? captureInfo.newStrokeElements : [];
       const previousSnapshot = state.lastCheckedSnapshot || '';
@@ -12009,6 +14545,7 @@ if (typeof window !== 'undefined' && !window.WhiteboardInkEngine) {
           snapshot_data_url: snapshot,
           previous_snapshot_data_url: firstBrain === 'deep' ? previousSnapshot : '',
           recent_strokes_snapshot_data_url: recentCloseupSnapshot,
+          diagnostic_overlay_data_url: diagnosticOverlaySnapshot,
           temporal_filmstrip_data_url: filmstripDataUrl,
           canvas_diff: canvasDiff,
           captured_full_board: capturedFullBoard,
@@ -12040,6 +14577,8 @@ if (typeof window !== 'undefined' && !window.WhiteboardInkEngine) {
                 streamTarget: piece,
                 streaming: true,
                 deepPending: false,
+                is_bridge: false,
+                is_followup: false,
                 thinkingCaption: '',
                 isGreetingCheck: false,
                 wasGreeting: false,
@@ -12175,6 +14714,7 @@ if (typeof window !== 'undefined' && !window.WhiteboardInkEngine) {
           if (tip.learned_sticker?.url) tip.user_image_url = tip.learned_sticker.url;
           else if (userImageDataUrl && !tip.user_image_url) tip.user_image_url = userImageDataUrl;
           tip.deepPending = shouldHandoff;
+          tip.is_bridge = shouldHandoff;
           tip.thinkingCaption = shouldHandoff ? thinkingCaption : '';
           tip.isGreetingCheck = Boolean(trigger === 'gesture_question' && firstBrain === 'fast' && !shouldHandoff);
           tip.wasGreeting = Boolean(
@@ -12199,6 +14739,7 @@ if (typeof window !== 'undefined' && !window.WhiteboardInkEngine) {
             learned_sticker: isCompanionStickersEnabled() ? (res.learned_sticker || null) : null,
             streaming: false,
             deepPending: shouldHandoff,
+            is_bridge: shouldHandoff,
             thinkingCaption: shouldHandoff ? thinkingCaption : '',
             isGreetingCheck: Boolean(trigger === 'gesture_question' && firstBrain === 'fast' && !shouldHandoff),
             wasGreeting: Boolean(
@@ -12240,10 +14781,11 @@ if (typeof window !== 'undefined' && !window.WhiteboardInkEngine) {
       }
       updateRhythmUI();
 
-      // Stage 2：快脑判断需要认真推演时，后台无缝接力推理脑并流式升级卡片（支持 Barge-In 打断与过期丢弃）
+      // Stage 2：快脑判断需要认真推演时，后台接力推理脑并以紧邻新气泡流式续说（绝不撤回或覆写第一条气泡）
       if (shouldHandoff) {
         handoffStarted = true;
         state.companionBusyBrain = 'deep';
+        state.companionBusyIsAuto = isSilentAuto;
         state.activeThinkingCaption = thinkingCaption;
         state.deepStartedStrokeCount = Number(
           state.monitor ? state.monitor.telemetry(Date.now()).stroke_count : telemetry.stroke_count || 0,
@@ -12251,10 +14793,12 @@ if (typeof window !== 'undefined' && !window.WhiteboardInkEngine) {
         const deepController = new AbortController();
         state.deepAbortController = deepController;
         updateRhythmUI();
+        const fastTip = isSilentAuto ? null : tip;
         const fastSummary = String(res.suggestion || res.headline || '').trim();
         const deepFocus = String(res.deep_focus || '').trim();
         void (async () => {
           let deepStreamStarted = false;
+          let deepTip = null;
           try {
             const deepFilmstripUrl =
               captureInfo.cleanMainForFilmstrip
@@ -12276,6 +14820,7 @@ if (typeof window !== 'undefined' && !window.WhiteboardInkEngine) {
                 snapshot_data_url: snapshot,
                 previous_snapshot_data_url: previousSnapshot,
                 recent_strokes_snapshot_data_url: recentCloseupSnapshot,
+                diagnostic_overlay_data_url: diagnosticOverlaySnapshot,
                 temporal_filmstrip_data_url: deepFilmstripUrl,
                 canvas_diff: canvasDiff,
                 captured_full_board: capturedFullBoard,
@@ -12287,8 +14832,12 @@ if (typeof window !== 'undefined' && !window.WhiteboardInkEngine) {
                 onThinking: (caption) => {
                   if (seq !== state.companionSeq) return;
                   state.activeThinkingCaption = caption;
-                  if (tip && tip.deepPending && !deepStreamStarted) {
-                    tip.thinkingCaption = caption;
+                  if (fastTip && fastTip.deepPending && !deepStreamStarted) {
+                    fastTip.thinkingCaption = caption;
+                    const capEl = els.companionFeed?.querySelector(
+                      `.wb-deep-thinking-bubble[data-for-tip-id="${fastTip.id}"] .wb-typing-caption`,
+                    );
+                    if (capEl) capEl.textContent = caption;
                   }
                   updateRhythmUI();
                 },
@@ -12298,45 +14847,41 @@ if (typeof window !== 'undefined' && !window.WhiteboardInkEngine) {
                   if (!deepStreamStarted) {
                     deepStreamStarted = true;
                     const firstChars = piece.slice(0, 2);
-                    if (tip) {
-                      tip.brain = 'deep';
-                      tip.deepPending = false;
-                      tip.thinkingCaption = '';
-                      tip.streaming = true;
-                      tip.suggestion = firstChars;
-                      tip.streamTarget = piece;
-                      renderCompanionFeed();
-                      if (piece.length > firstChars.length) scheduleStreamingTipPaint(tip);
-                    } else {
-                      tip = {
-                        id: `${Date.now()}-${seq}-d`,
-                        trigger,
-                        brain: 'deep',
-                        action: 'soft_whisper',
-                        hint_level: hintLevel,
-                        status: 'on_track',
-                        urgency: 'gentle',
-                        detected_stage: '推导中',
-                        headline: '',
-                        suggestion: firstChars,
-                        streamTarget: piece,
-                        streaming: true,
-                        deepPending: false,
-                        thinkingCaption: '',
-                        isGreetingCheck: false,
-                        next_hint_level: Math.min(4, hintLevel + 1),
-                        user_message: userMessage,
-                        collapsed: false,
-                        dismissed: false,
-                      };
-                      state.companionTips.push(tip);
-                      renderCompanionFeed();
-                      if (piece.length > firstChars.length) scheduleStreamingTipPaint(tip);
+                    if (fastTip) {
+                      fastTip.deepPending = false;
+                      fastTip.thinkingCaption = '';
                     }
+                    deepTip = {
+                      id: `${Date.now()}-${seq}-d`,
+                      trigger,
+                      brain: 'deep',
+                      is_bridge: false,
+                      is_followup: Boolean(fastTip),
+                      action: 'soft_whisper',
+                      hint_level: hintLevel,
+                      status: 'on_track',
+                      urgency: 'gentle',
+                      detected_stage: '推导中',
+                      headline: '',
+                      suggestion: firstChars,
+                      streamTarget: piece,
+                      streaming: true,
+                      deepPending: false,
+                      thinkingCaption: '',
+                      isGreetingCheck: false,
+                      next_hint_level: Math.min(4, hintLevel + 1),
+                      user_message: fastTip ? '' : userMessage,
+                      user_image_url: fastTip ? '' : userImageDataUrl,
+                      collapsed: false,
+                      dismissed: false,
+                    };
+                    state.companionTips.push(deepTip);
+                    renderCompanionFeed();
+                    if (piece.length > firstChars.length) scheduleStreamingTipPaint(deepTip);
                     updateRhythmUI();
-                  } else if (tip) {
-                    tip.streamTarget = `${tip.streamTarget ?? tip.suggestion ?? ''}${piece}`;
-                    scheduleStreamingTipPaint(tip);
+                  } else if (deepTip) {
+                    deepTip.streamTarget = `${deepTip.streamTarget ?? deepTip.suggestion ?? ''}${piece}`;
+                    scheduleStreamingTipPaint(deepTip);
                   }
                 },
               },
@@ -12344,11 +14889,18 @@ if (typeof window !== 'undefined' && !window.WhiteboardInkEngine) {
             if (state.deepAbortController === deepController) state.deepAbortController = null;
             if (seq !== state.companionSeq || !state.board || state.board.id !== boardId) return;
             if (deepData.skipped) {
-              if (tip) {
-                tip.deepPending = false;
-                tip.streaming = false;
-                renderCompanionFeed();
+              if (fastTip) {
+                fastTip.deepPending = false;
+                fastTip.thinkingCaption = '';
               }
+              if (deepTip) {
+                deepTip.streaming = false;
+                if (!String(deepTip.suggestion || '').trim()) {
+                  state.companionTips = state.companionTips.filter((t) => t.id !== deepTip.id);
+                  deepTip = null;
+                }
+              }
+              renderCompanionFeed();
               return;
             }
             if (snapshot) {
@@ -12377,10 +14929,14 @@ if (typeof window !== 'undefined' && !window.WhiteboardInkEngine) {
               status: deepRes.status || 'on_track',
               urgency: deepRes.urgency || 'gentle',
             });
+            if (fastTip) {
+              fastTip.deepPending = false;
+              fastTip.thinkingCaption = '';
+            }
             if (isSilentAuto && !deepRes.should_speak && (deepAction === 'stay_silent' || deepAction === 'quiet_nod')) {
-              if (tip) {
-                state.companionTips = state.companionTips.filter((t) => t.id !== tip.id);
-                tip = null;
+              if (deepTip) {
+                state.companionTips = state.companionTips.filter((t) => t.id !== deepTip.id);
+                deepTip = null;
                 renderCompanionFeed();
               }
               if (deepAction === 'quiet_nod') {
@@ -12389,46 +14945,54 @@ if (typeof window !== 'undefined' && !window.WhiteboardInkEngine) {
                 if (deepRes.avatar_mood) setTransientAvatarMood(deepRes.avatar_mood, 8_000);
                 updateRhythmUI();
               }
-            } else if (tip) {
+            } else if (deepTip) {
               const deepFinalText = deepRes.should_speak
-                ? (deepRes.suggestion || (deepRes.pin && deepRes.pin.note) || tip.suggestion)
-                : tip.suggestion;
-              if (tip.streaming) {
-                await waitForStreamReveal(tip, deepFinalText);
+                ? (deepRes.suggestion || (deepRes.pin && deepRes.pin.note) || deepTip.suggestion)
+                : deepTip.suggestion;
+              if (deepTip.streaming) {
+                await waitForStreamReveal(deepTip, deepFinalText);
                 if (seq !== state.companionSeq || !state.board || state.board.id !== boardId) return;
               }
-              tip.deepPending = false;
-              tip.streaming = false;
-              tip.streamTarget = deepFinalText;
-              tip.thinkingCaption = '';
-              tip.isGreetingCheck = false;
+              deepTip.deepPending = false;
+              deepTip.streaming = false;
+              deepTip.streamTarget = deepFinalText;
+              deepTip.thinkingCaption = '';
+              deepTip.isGreetingCheck = false;
               if (deepRes.should_speak && (deepRes.suggestion || deepRes.headline)) {
-                tip.brain = 'deep';
-                tip.action = deepAction;
-                tip.status = deepRes.status || tip.status;
-                tip.urgency = deepRes.urgency || tip.urgency;
-                tip.detected_stage = deepRes.detected_stage || tip.detected_stage;
-                tip.headline = deepRes.headline || tip.headline;
-                tip.suggestion = deepFinalText;
-                tip.avatar_mood = deepRes.avatar_mood || tip.avatar_mood || '';
-                tip.sticker = isCompanionStickersEnabled() ? (deepRes.sticker || null) : null;
+                deepTip.brain = 'deep';
+                deepTip.action = deepAction;
+                deepTip.status = deepRes.status || deepTip.status;
+                deepTip.urgency = deepRes.urgency || deepTip.urgency;
+                deepTip.detected_stage = deepRes.detected_stage || deepTip.detected_stage;
+                deepTip.headline = deepRes.headline || deepTip.headline;
+                deepTip.suggestion = deepFinalText;
+                deepTip.avatar_mood = deepRes.avatar_mood || deepTip.avatar_mood || '';
+                deepTip.sticker = isCompanionStickersEnabled() ? (deepRes.sticker || null) : null;
                 if (isCompanionStickersEnabled() && deepRes.learned_sticker) {
-                  tip.learned_sticker = deepRes.learned_sticker;
-                  if (deepRes.learned_sticker.url) tip.user_image_url = deepRes.learned_sticker.url;
+                  deepTip.learned_sticker = deepRes.learned_sticker;
+                  if (deepRes.learned_sticker.url) {
+                    if (fastTip && !fastTip.user_image_url) fastTip.user_image_url = deepRes.learned_sticker.url;
+                    else if (!fastTip) deepTip.user_image_url = deepRes.learned_sticker.url;
+                  }
                 }
-                tip.next_hint_level = Math.min(
+                deepTip.next_hint_level = Math.min(
                   4,
                   Math.max(hintLevel + 1, Number(deepRes.next_hint_level || hintLevel + 1)),
                 );
-                if (isSilentAuto) tip.collapsed = deepCollapsed;
+                if (isSilentAuto) deepTip.collapsed = deepCollapsed;
               }
               renderCompanionFeed();
             } else if (deepRes.should_speak && (deepRes.suggestion || deepRes.headline)) {
               const newTipId = `${Date.now()}-${seq}-d`;
-              tip = {
+              if (isCompanionStickersEnabled() && deepRes.learned_sticker?.url && fastTip && !fastTip.user_image_url) {
+                fastTip.user_image_url = deepRes.learned_sticker.url;
+              }
+              deepTip = {
                 id: newTipId,
                 trigger,
                 brain: 'deep',
+                is_bridge: false,
+                is_followup: Boolean(fastTip),
                 action: deepAction,
                 hint_level: hintLevel,
                 status: deepRes.status || 'on_track',
@@ -12438,6 +15002,7 @@ if (typeof window !== 'undefined' && !window.WhiteboardInkEngine) {
                 suggestion: deepRes.suggestion || (deepRes.pin && deepRes.pin.note) || deepRes.headline || '',
                 avatar_mood: deepRes.avatar_mood || '',
                 sticker: isCompanionStickersEnabled() ? (deepRes.sticker || null) : null,
+                learned_sticker: isCompanionStickersEnabled() ? (deepRes.learned_sticker || null) : null,
                 streaming: false,
                 deepPending: false,
                 thinkingCaption: '',
@@ -12446,25 +15011,29 @@ if (typeof window !== 'undefined' && !window.WhiteboardInkEngine) {
                   4,
                   Math.max(hintLevel + 1, Number(deepRes.next_hint_level || hintLevel + 1)),
                 ),
-                user_message: userMessage,
-                collapsed: deepCollapsed,
+                user_message: fastTip ? '' : userMessage,
+                user_image_url: fastTip ? '' : ((isCompanionStickersEnabled() ? deepRes.learned_sticker?.url : '') || userImageDataUrl),
+                collapsed: isSilentAuto ? deepCollapsed : false,
                 dismissed: false,
               };
-              state.companionTips.push(tip);
+              state.companionTips.push(deepTip);
+              renderCompanionFeed();
+            } else if (fastTip) {
               renderCompanionFeed();
             }
+            const activeDeepTip = deepTip || fastTip;
             if (deepRes.should_speak && (deepRes.suggestion || deepRes.headline)) {
               const nowDeep = Date.now();
               const curStrokes = state.monitor ? state.monitor.telemetry(nowDeep).stroke_count : telemetry.stroke_count || 0;
               recordCompanionSpoken({ nowMs: nowDeep, strokeCount: curStrokes, isAuto });
             }
             if (deepRes.pin && deepRes.pin.note && !(isSilentAuto && deepCollapsed)) {
-              addSpatialPin(deepRes.pin, captureInfo, tip ? tip.id : '');
+              addSpatialPin(deepRes.pin, captureInfo, activeDeepTip ? activeDeepTip.id : '');
             }
             if (Array.isArray(deepRes.visual_cues) && deepRes.visual_cues.length > 0 && !(isSilentAuto && deepCollapsed)) {
               const mappedCues = showVisualCues(deepRes.visual_cues, captureInfo);
-              if (tip && mappedCues.length > 0) {
-                tip.mappedVisualCues = mappedCues;
+              if (activeDeepTip && mappedCues.length > 0) {
+                activeDeepTip.mappedVisualCues = mappedCues;
                 renderCompanionFeed();
               }
             }
@@ -12475,17 +15044,28 @@ if (typeof window !== 'undefined' && !window.WhiteboardInkEngine) {
             }
           } catch (err) {
             if (err && err.name === 'AbortError') return;
-            if (tip && seq === state.companionSeq) {
-              tip.deepPending = false;
-              tip.streaming = false;
-              tip.thinkingCaption = '';
+            if (seq === state.companionSeq) {
+              if (fastTip) {
+                fastTip.deepPending = false;
+                fastTip.thinkingCaption = '';
+              }
+              if (deepTip) {
+                deepTip.streaming = false;
+                if (!String(deepTip.suggestion || '').trim()) {
+                  state.companionTips = state.companionTips.filter((t) => t.id !== deepTip.id);
+                }
+              }
               renderCompanionFeed();
+              if (!isAuto) {
+                showToast(err.message || '深入核查暂时未完成，可稍后再试', 'error', 3400);
+              }
             }
           } finally {
             if (state.deepAbortController === deepController) state.deepAbortController = null;
             if (seq === state.companionSeq) {
               state.companionBusy = false;
               state.companionBusyBrain = '';
+              state.companionBusyIsAuto = false;
               state.activeThinkingCaption = '';
               if (state.monitor) state.monitor.setInFlight(false);
               updateRhythmUI();
@@ -12519,6 +15099,7 @@ if (typeof window !== 'undefined' && !window.WhiteboardInkEngine) {
       if (!handoffStarted && seq === state.companionSeq) {
         state.companionBusy = false;
         state.companionBusyBrain = '';
+        state.companionBusyIsAuto = false;
         state.activeThinkingCaption = '';
         if (state.monitor) state.monitor.setInFlight(false);
         updateRhythmUI();
@@ -12761,6 +15342,7 @@ if (typeof window !== 'undefined' && !window.WhiteboardInkEngine) {
         }
         repositionSpatialPins();
         repositionVisualCues();
+        syncPhotoOverlays();
       });
       stageRo.observe(els.canvasStage);
     }
@@ -13101,6 +15683,33 @@ if (typeof window !== 'undefined' && !window.WhiteboardInkEngine) {
         if (btn) applySnapPillAction(btn.dataset.snapAction);
       });
     }
+    if (els.axesPrompt) {
+      els.axesPrompt.addEventListener('pointerdown', (evt) => evt.stopPropagation());
+      els.axesPrompt.addEventListener('contextmenu', (evt) => evt.preventDefault());
+      els.axesPrompt.addEventListener('pointerenter', () => {
+        if (state.axesPrompt) {
+          state.axesPrompt.hovering = true;
+          clearTimeout(state.axesPrompt.timer);
+          state.axesPrompt.timer = null;
+        }
+      });
+      els.axesPrompt.addEventListener('pointerleave', () => {
+        if (state.axesPrompt) {
+          state.axesPrompt.hovering = false;
+          armAxesPromptAutoHide();
+        }
+      });
+      els.axesPrompt.addEventListener('click', (evt) => {
+        evt.stopPropagation();
+        const btn = evt.target.closest('button[data-axes-action]');
+        if (!btn) return;
+        if (btn.dataset.axesAction === 'create') {
+          confirmCreateAxesFromPrompt();
+        } else if (btn.dataset.axesAction === 'dismiss') {
+          dismissAxesPrompt({ remember: true });
+        }
+      });
+    }
     if (els.fitViewBtn) {
       els.fitViewBtn.addEventListener('click', () => {
         els.exportMenu.hidden = true;
@@ -13188,13 +15797,78 @@ if (typeof window !== 'undefined' && !window.WhiteboardInkEngine) {
       toggleAvatarPopover(false);
       toggleBrainDrawer(false);
       toggleToolsPopover(false);
+      hideAxesPrompt();
 
-      // 右键按下先记录位置，交由 contextmenu 判断是否点中规整图形；左键/落笔立即收起已有胶囊
+      // 右键按下：命中规整图形/坐标系时截停画布平移，按住直接拖动图形位置，松手未拖则交由 contextmenu 弹出微调菜单
       if (evt.button === 2 && evt.pointerType !== 'pen') {
         rightClickDownPt = { x: evt.clientX, y: evt.clientY };
+        const screenPt = getCanvasHitPointFromClient(evt.clientX, evt.clientY);
+        const hit = screenPt ? findSnappedShapeAtScreenPoint(screenPt) : null;
+        if (hit) {
+          evt.stopPropagation();
+          evt.preventDefault();
+          beginShapeDrag(evt, hit, { mode: 'right' });
+          return;
+        }
+        const hitImg = screenPt ? findStandaloneImageAtScreenPoint(screenPt) : null;
+        if (hitImg) {
+          evt.stopPropagation();
+          evt.preventDefault();
+          hideSnapPill();
+          hideCardFigBar();
+          beginImageMoveDrag(evt, hitImg, { mode: 'right' });
+          return;
+        }
+        hideSnapPill();
       } else {
         rightClickDownPt = null;
+        const movable = evt.button === 0 ? getActiveMovableShapeEntry() : null;
+        if (movable) {
+          const screenPt = getCanvasHitPointFromClient(evt.clientX, evt.clientY);
+          if (screenPt && isScreenPointOnShapeEntry(screenPt, movable)) {
+            evt.stopPropagation();
+            evt.preventDefault();
+            beginShapeDrag(evt, movable, {
+              mode: 'left',
+              fromSnapPill: !state.armedShapeMoveEntry,
+              fromArmedMove: Boolean(state.armedShapeMoveEntry),
+            });
+            return;
+          }
+        }
+        if (evt.button === 0 && state.activeImageOverlay?.armedMove && state.activeImageOverlay.element) {
+          const screenPt = getCanvasHitPointFromClient(evt.clientX, evt.clientY);
+          const hitImg = screenPt ? findStandaloneImageAtScreenPoint(screenPt) : null;
+          if (hitImg && hitImg === state.activeImageOverlay.element) {
+            evt.stopPropagation();
+            evt.preventDefault();
+            beginImageMoveDrag(evt, hitImg, { mode: 'left', fromPill: true, fromArmedMove: true });
+            return;
+          }
+        }
         hideSnapPill();
+        hideCardFigBar();
+        if (state.activeImageOverlay?.showPill) {
+          const screenPt = getCanvasHitPointFromClient(evt.clientX, evt.clientY);
+          const hitImg = screenPt ? findStandaloneImageAtScreenPoint(screenPt) : null;
+          if (!hitImg || hitImg !== state.activeImageOverlay.element) {
+            clearCanvasImageOverlay();
+          } else {
+            // 在已选中的独立图片上直接落笔写字：收起操作胶囊，保留淡框方便画完再调
+            selectCanvasImage(hitImg, { showPill: false, subtle: true, armedMove: false });
+          }
+        }
+        if (evt.button === 0 && state.activeTool === 'select') {
+          state.selectClickDown = { clientX: evt.clientX, clientY: evt.clientY, pointerId: evt.pointerId };
+        } else {
+          state.selectClickDown = null;
+        }
+        if (
+          evt.button === 0 &&
+          (String(state.activeTool || '').startsWith('pen-') || state.activeTool === 'eraser' || state.activeTool === 'laser')
+        ) {
+          els.canvasStage?.classList.add('is-ink-drawing');
+        }
       }
 
       // 数位笔侧键（barrel button）按住时临时切换为橡皮擦，抬笔恢复原画笔
@@ -13204,11 +15878,23 @@ if (typeof window !== 'undefined' && !window.WhiteboardInkEngine) {
       }
     }, true);
 
-    // 右键画布上的规整图形时弹出微调胶囊（虚线 / 加箭头 / 半虚线 / 还原手绘）
+    // 右键画布上的规整图形/坐标系时弹出微调胶囊（拖动位置 / 虚线 / 加箭头 / 半虚线 / 还原手绘）；若命中题卡配图或独立照片则弹出照片缩放条
     els.canvasHost.addEventListener('contextmenu', (evt) => {
       const downPt = rightClickDownPt;
       rightClickDownPt = null;
       evt.preventDefault();
+      if (Date.now() < (state.suppressContextMenuUntil || 0)) {
+        evt.stopPropagation();
+        return;
+      }
+      if (state.shapeDrag?.active && state.shapeDrag.mode === 'right' && state.shapeDrag.moved) {
+        evt.stopPropagation();
+        return;
+      }
+      if (state.imageDrag?.active && state.imageDrag.mode === 'right' && state.imageDrag.moved) {
+        evt.stopPropagation();
+        return;
+      }
       if (downPt && Math.hypot(evt.clientX - downPt.x, evt.clientY - downPt.y) > 16) {
         return;
       }
@@ -13226,28 +15912,218 @@ if (typeof window !== 'undefined' && !window.WhiteboardInkEngine) {
         toggleAvatarPopover(false);
         toggleBrainDrawer(false);
         toggleToolsPopover(false);
+        hideCardFigBar();
+        clearCanvasImageOverlay();
         showSnapPill(hit, { anchorScreen });
       } else {
         hideSnapPill();
+        const hitImg = findStandaloneImageAtScreenPoint(screenPt);
+        if (hitImg) {
+          evt.stopPropagation();
+          closeToolPopover();
+          togglePersonaDrawer(false);
+          toggleAvatarPopover(false);
+          toggleBrainDrawer(false);
+          toggleToolsPopover(false);
+          selectCanvasImage(hitImg, { showPill: true, subtle: false, armedMove: false });
+          return;
+        }
+        const hitCardFig = findCardFigureAtStagePoint(anchorScreen);
+        if (hitCardFig) {
+          evt.stopPropagation();
+          closeToolPopover();
+          togglePersonaDrawer(false);
+          toggleAvatarPopover(false);
+          toggleBrainDrawer(false);
+          toggleToolsPopover(false);
+          openCardFigBar(hitCardFig.hitFigureIdx);
+        } else {
+          hideCardFigBar();
+        }
       }
     }, true);
 
     els.canvasHost.addEventListener('pointermove', (evt) => {
+      if (state.shapeDrag?.active || state.imageDrag?.active || state.cardFigDrag?.active) return;
+      if (evt.buttons === 0) {
+        const screenPt = getCanvasHitPointFromClient(evt.clientX, evt.clientY);
+        const movable = getActiveMovableShapeEntry();
+        let moveHover = false;
+        if (movable && screenPt && isScreenPointOnShapeEntry(screenPt, movable)) {
+          moveHover = true;
+        }
+        if (state.activeTool !== 'select' && screenPt) {
+          const hitImg = findStandaloneImageAtScreenPoint(screenPt);
+          if (state.activeImageOverlay?.armedMove && hitImg === state.activeImageOverlay.element) {
+            moveHover = true;
+          }
+          if (!state.activeImageOverlay || !state.activeImageOverlay.showPill) {
+            if (hitImg) {
+              if (!state.activeImageOverlay || state.activeImageOverlay.element !== hitImg) {
+                selectCanvasImage(hitImg, { showPill: false, subtle: true, armedMove: false });
+              }
+            } else if (state.activeImageOverlay?.subtle) {
+              clearCanvasImageOverlay();
+            }
+          }
+        }
+        if (moveHover !== Boolean(els.canvasStage?.classList.contains('is-shape-move-hover'))) {
+          setShapeMoveHover(moveHover);
+        }
+      }
       if (!state.activePenRawMove || !els.canvasStage) return;
       const rect = els.canvasStage.getBoundingClientRect();
       state.activePenRawMove({ x: evt.clientX - rect.left, y: evt.clientY - rect.top });
     }, { passive: true });
 
-    window.addEventListener('pointerup', () => {
+    window.addEventListener('pointermove', (evt) => {
+      if (state.cardFigDrag?.active && evt.pointerId === state.cardFigDrag.pointerId) {
+        evt.preventDefault();
+        evt.stopPropagation();
+        const drag = state.cardFigDrag;
+        const dx = evt.clientX - drag.startClientX;
+        const dy = evt.clientY - drag.startClientY;
+        if (!drag.moved && Math.hypot(dx, dy) < 4) return;
+        if (!drag.moved) {
+          drag.moved = true;
+          hideCardFigBar();
+          if (els.cardFigHandle) els.cardFigHandle.hidden = true;
+        }
+        const deltaScreen = Math.abs(dx) >= Math.abs(dy * 0.85)
+          ? dx
+          : dy * Math.max(0.6, Math.min(2.2, drag.aspect));
+        const nextFigW = Math.round(
+          Math.max(drag.minW, Math.min(drag.maxW, drag.startFigW + deltaScreen / Math.max(0.25, drag.vpScale))),
+        );
+        drag.targetFigW = nextFigW;
+        const previewW = nextFigW * drag.vpScale;
+        const previewH = (nextFigW / Math.max(0.35, drag.aspect)) * drag.vpScale;
+        const willStack = !drag.isImageOnly && nextFigW > CARD_FIGURE_ROW_MAX;
+        const badgeText = willStack && drag.startLayoutMode === 'row'
+          ? `${nextFigW}px · 下方大图`
+          : `${nextFigW}px`;
+        showPhotoResizePreview(
+          {
+            x: drag.startFigScreen.x,
+            y: drag.startFigScreen.y,
+            w: previewW,
+            h: previewH,
+          },
+          badgeText,
+        );
+        return;
+      }
+      if (state.imageDrag?.active && evt.pointerId === state.imageDrag.pointerId) {
+        evt.preventDefault();
+        evt.stopPropagation();
+        updateImageDrag(evt);
+        return;
+      }
+      if (state.shapeDrag?.active && evt.pointerId === state.shapeDrag.pointerId) {
+        evt.preventDefault();
+        evt.stopPropagation();
+        updateShapeDrag(evt);
+      }
+    }, true);
+
+    window.addEventListener('pointercancel', (evt) => {
+      els.canvasStage?.classList.remove('is-ink-drawing');
+      state.selectClickDown = null;
+      if (state.cardFigDrag?.active && evt.pointerId === state.cardFigDrag.pointerId) {
+        cancelCardFigDrag();
+      }
+      if (state.imageDrag?.active && evt.pointerId === state.imageDrag.pointerId) {
+        cancelImageDrag();
+      }
+      if (state.shapeDrag?.active && evt.pointerId === state.shapeDrag.pointerId) {
+        cancelShapeDrag();
+      }
+    }, true);
+
+    window.addEventListener('pointerup', (evt) => {
+      els.canvasStage?.classList.remove('is-ink-drawing');
+      if (state.cardFigDrag?.active && evt.pointerId === state.cardFigDrag.pointerId) {
+        const drag = state.cardFigDrag;
+        const moved = drag.moved;
+        const targetFigW = drag.targetFigW;
+        drag.active = false;
+        drag.pointerId = null;
+        drag.moved = false;
+        hidePhotoResizePreview();
+        state.suppressPhotoOutsideClickUntil = Date.now() + 280;
+        if (moved) {
+          void resizeQuestionCardFigure(targetFigW);
+        } else if (state.cardFigBarOpen) {
+          hideCardFigBar();
+        } else {
+          openCardFigBar(0);
+        }
+        return;
+      }
+      if (state.imageDrag?.active && evt.pointerId === state.imageDrag.pointerId) {
+        if (state.imageDrag.moved) {
+          rightClickDownPt = null;
+        }
+        finishImageDrag(evt);
+        return;
+      }
+      if (state.shapeDrag?.active && evt.pointerId === state.shapeDrag.pointerId) {
+        if (state.shapeDrag.moved) {
+          rightClickDownPt = null;
+        }
+        finishShapeDrag(evt);
+      }
       if (stylusBarrelPrevTool) {
         const restore = stylusBarrelPrevTool;
         stylusBarrelPrevTool = null;
         selectTool(restore);
       }
       if (state.activeTool === 'select') {
-        setTimeout(() => syncLassoMagicBar(), 30);
+        const down = state.selectClickDown;
+        state.selectClickDown = null;
+        if (
+          down &&
+          down.pointerId === evt.pointerId &&
+          Math.hypot(evt.clientX - down.clientX, evt.clientY - down.clientY) <= 6
+        ) {
+          const screenPt = getCanvasHitPointFromClient(evt.clientX, evt.clientY);
+          setTimeout(() => {
+            if (state.activeTool !== 'select') return;
+            if (getActiveSelectedElements().length === 0 && screenPt) {
+              const hitImg = findAnyCanvasImageAtScreenPoint(screenPt);
+              if (hitImg && typeof state.tools.select?.setSelection === 'function') {
+                state.tools.select.setSelection([hitImg]);
+              }
+            }
+            syncLassoMagicBar();
+          }, 25);
+        } else {
+          setTimeout(() => syncLassoMagicBar(), 30);
+        }
       }
-    });
+    }, true);
+
+    window.addEventListener('paste', (evt) => {
+      if (isEditableTarget(evt.target) || isEditableTarget(document.activeElement)) return;
+      const items = evt.clipboardData && evt.clipboardData.items;
+      if (!items || !items.length) return;
+      for (const item of items) {
+        if (item.type && item.type.startsWith('image/')) {
+          const file = item.getAsFile();
+          if (!file) continue;
+          evt.preventDefault();
+          evt.stopPropagation();
+          const reader = new FileReader();
+          reader.onload = () => {
+            if (typeof reader.result === 'string') {
+              void insertImageUrlOntoCanvas(reader.result, '粘贴图片');
+            }
+          };
+          reader.readAsDataURL(file);
+          return;
+        }
+      }
+    }, true);
 
     els.boardSelect.addEventListener('change', () => {
       const nextId = els.boardSelect.value;
@@ -13290,9 +16166,25 @@ if (typeof window !== 'undefined' && !window.WhiteboardInkEngine) {
       els.exportMenuBtn.setAttribute('aria-expanded', String(willOpen));
       els.exportMenuBtn.closest('.wb-dropdown-wrap')?.classList.toggle('is-open', willOpen);
     });
-    document.addEventListener('click', () => {
+    document.addEventListener('click', (evt) => {
       closeToolPopover();
-      hideSnapPill();
+      const inCanvas = Boolean(els.canvasHost && evt.target instanceof Node && els.canvasHost.contains(evt.target));
+      hideSnapPill({ keepArmedMove: inCanvas });
+      if (!els.axesPrompt || !(evt.target instanceof Node) || !els.axesPrompt.contains(evt.target)) {
+        hideAxesPrompt();
+      }
+      const inPhotoUi =
+        evt.target instanceof Node &&
+        Boolean(
+          (els.cardFigHandle && els.cardFigHandle.contains(evt.target)) ||
+          (els.cardFigBar && els.cardFigBar.contains(evt.target)) ||
+          (els.imageFrame && els.imageFrame.contains(evt.target)) ||
+          (els.imagePill && els.imagePill.contains(evt.target)),
+        );
+      if (!inPhotoUi && !inCanvas && Date.now() >= (state.suppressPhotoOutsideClickUntil || 0)) {
+        hideCardFigBar();
+        clearCanvasImageOverlay();
+      }
       if (!els.exportMenu.hidden) {
         els.exportMenu.hidden = true;
         els.exportMenuBtn.setAttribute('aria-expanded', 'false');
@@ -13857,6 +16749,12 @@ if (typeof window !== 'undefined' && !window.WhiteboardInkEngine) {
         }
         toggleShortcutsModal(false);
         closeToolPopover();
+        cancelShapeDrag();
+        clearArmedShapeMove();
+        cancelPhotoManipulations();
+        hideCardFigBar();
+        clearCanvasImageOverlay();
+        hideAxesPrompt();
         hideSnapPill();
         togglePersonaDrawer(false);
         toggleAvatarPopover(false);
@@ -13879,14 +16777,33 @@ if (typeof window !== 'undefined' && !window.WhiteboardInkEngine) {
         evt.stopPropagation();
       };
 
-      // Delete / Backspace 删除当前套索选区
-      if ((evt.key === 'Delete' || evt.key === 'Backspace') && state.activeTool === 'select') {
-        const elems = getActiveSelectedElements();
-        if (elems.length && state.editor && window.jsdraw?.Erase) {
+      // Delete / Backspace 删除当前套索选区或已选中的独立照片
+      if (evt.key === 'Delete' || evt.key === 'Backspace') {
+        if (state.activeTool === 'select') {
+          const elems = getActiveSelectedElements();
+          if (elems.length && state.editor && window.jsdraw?.Erase) {
+            consume();
+            state.editor.dispatch(new window.jsdraw.Erase(elems));
+            state.tools.select?.clearSelection?.();
+            hideLassoMagicBar();
+            return;
+          }
+        } else if (
+          state.activeImageOverlay?.showPill &&
+          state.activeImageOverlay.element &&
+          state.editor &&
+          window.jsdraw?.Erase
+        ) {
           consume();
-          state.editor.dispatch(new window.jsdraw.Erase(elems));
-          state.tools.select?.clearSelection?.();
-          hideLassoMagicBar();
+          const targetEl = state.activeImageOverlay.element;
+          state.suppressStrokeTelemetry = true;
+          try {
+            state.editor.dispatch(new window.jsdraw.Erase([targetEl]));
+          } finally {
+            state.suppressStrokeTelemetry = false;
+          }
+          clearCanvasImageOverlay();
+          showToast('已删除图片（Ctrl+Z 可恢复）', 'info', 1800);
           return;
         }
       }
@@ -13978,6 +16895,9 @@ if (typeof window !== 'undefined' && !window.WhiteboardInkEngine) {
 
     window.addEventListener('blur', () => {
       state.keyHold.shift = false;
+      els.canvasStage?.classList.remove('is-ink-drawing');
+      cancelShapeDrag();
+      cancelPhotoManipulations();
       if (state.keyHold.holdKey === ' ') releaseTempHoldTool({ force: true });
     });
 
@@ -13989,8 +16909,13 @@ if (typeof window !== 'undefined' && !window.WhiteboardInkEngine) {
         reframeBoardForStage({ mode: 'reflow', prevStageWidth: prevW });
       }
       resizeLaserCanvas();
+      if (state.axesPrompt?.visible) positionAxesPrompt();
+      if (state.armedShapeMoveEntry || (state.lastSnappedEntry && els.snapPill && !els.snapPill.hidden)) {
+        ensureLaserLoop();
+      }
       repositionSpatialPins();
       repositionVisualCues();
+      syncPhotoOverlays();
       if (state.lassoBarVisible) syncLassoMagicBar();
     });
 
@@ -14058,7 +16983,20 @@ if (typeof window !== 'undefined' && !window.WhiteboardInkEngine) {
     els.spaceBadge = $('wbSpaceBadge');
     els.snapPill = $('wbSnapPill');
     els.snapPillLabel = $('wbSnapPillLabel');
+    els.axesPrompt = $('wbAxesPrompt');
     els.lassoBar = $('wbLassoBar');
+    els.cardFigHandle = $('wbCardFigHandle');
+    els.cardFigBar = $('wbCardFigBar');
+    els.cardFigSizeLabel = $('wbCardFigSizeLabel');
+    els.cardFigPresetBtn = $('wbCardFigPresetBtn');
+    els.imageFrame = $('wbImageFrame');
+    els.imagePill = $('wbImagePill');
+    els.imagePillLabel = $('wbImagePillLabel');
+    els.imageSizeLabel = $('wbImageSizeLabel');
+    els.photoResizePreview = $('wbPhotoResizePreview');
+    els.photoResizeBadge = $('wbPhotoResizeBadge');
+    els.popoverFigSizeRow = $('wbPopoverFigSizeRow');
+    els.popoverFigSizeSeg = $('wbPopoverFigSizeSeg');
     els.curtain = $('wbCurtain');
     els.curtainGrip = $('wbCurtainGrip');
     els.curtainFlipBtn = $('wbCurtainFlipBtn');
@@ -14178,6 +17116,10 @@ if (typeof window !== 'undefined' && !window.WhiteboardInkEngine) {
     state.monitor = window.WhiteboardCompanion.createCompanionMonitor();
     state.palmReject = readPref(STORAGE_KEYS.palmReject, '0') === '1';
     state.paperStyle = readPref(STORAGE_KEYS.paperStyle, 'blank');
+    const savedCardFigW = Number(readPref(STORAGE_KEYS.cardFigureWidth, String(CARD_FIGURE_WIDTH_DEFAULT)));
+    if (Number.isFinite(savedCardFigW) && savedCardFigW >= CARD_FIGURE_WIDTH_MIN && savedCardFigW <= CARD_FIGURE_WIDTH_MAX) {
+      state.cardFigureWidth = Math.round(savedCardFigW);
+    }
     state.avatarPreset = normalizeAvatarPreset(readPref(STORAGE_KEYS.avatarPreset, 'auto'));
     syncAvatarUI();
     try {
@@ -14204,6 +17146,7 @@ if (typeof window !== 'undefined' && !window.WhiteboardInkEngine) {
     setupVirtualRuler();
     setupClassroomCurtain();
     setupLassoMagicBar();
+    setupPhotoResizeInteractions();
     setupQuestionMarkGestureTracker();
     bindEvents();
     startCompanionTicker();

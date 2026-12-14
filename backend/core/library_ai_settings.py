@@ -1307,6 +1307,12 @@ def _build_chat_payload(
             payload["reasoning_effort"] = config["reasoning_effort"]
         elif config["model"] == "MiniMax-M3":
             payload["thinking"] = {"type": "adaptive" if config["thinking"] else "disabled"}
+        elif str(config["model"] or "").lower().startswith("deepseek-") or str(config["model"] or "").startswith(
+            "MiniMax-M4"
+        ):
+            payload["thinking"] = {"type": "adaptive" if config["thinking"] else "disabled"}
+            if config["thinking"]:
+                payload["reasoning_effort"] = config["reasoning_effort"]
         if config["model"] in MINIMAX_TEXT_MODELS and image_urls:
             raise ServiceError("MiniMax M2 系列不能读取图片，已暂停；请明确选择图文模型。")
     elif config["provider"] in {"modelscope", "siliconflow"}:

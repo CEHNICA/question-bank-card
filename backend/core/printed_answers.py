@@ -316,7 +316,9 @@ def _parse_answer_table(rows: list[list[str]]) -> list[tuple[int, str]]:
 
 
 def parse_answer_chapter(blocks: list[dict[str, Any]]) -> list[dict[str, Any]]:
-    """解析卷末参考答案章节，按出现顺序返回 ``[{section_idx, section, number, answer, analysis, images}]``。"""
+    """解析卷末参考答案章节，按出现顺序返回 ``[{section_idx, section, number, label, label_key, alias_key, answer, analysis, images}]``。"""
+    from . import word_extract
+
     entries: list[dict[str, Any]] = []
     section_idx = 0
     section_name = ""
@@ -332,6 +334,9 @@ def parse_answer_chapter(blocks: list[dict[str, Any]]) -> list[dict[str, Any]]:
                 "section_idx": current["section_idx"],
                 "section": current["section"],
                 "number": current["number"],
+                "label": current["label"],
+                "label_key": current["label_key"],
+                "alias_key": current["alias_key"],
                 "answer": ans,
                 "analysis": ana,
                 "images": list(current["images"]),
@@ -353,6 +358,9 @@ def parse_answer_chapter(blocks: list[dict[str, Any]]) -> list[dict[str, Any]]:
                             "section_idx": section_idx,
                             "section": section_name,
                             "number": num,
+                            "label": str(num),
+                            "label_key": f"num:{num}",
+                            "alias_key": f"num:{num}",
                             "answer": val,
                             "analysis": "",
                             "images": [],
@@ -362,7 +370,23 @@ def parse_answer_chapter(blocks: list[dict[str, Any]]) -> list[dict[str, Any]]:
 
         if not text and not imgs:
             continue
-        if SECTION_HEADING_RE.match(text) and not ANSWER_ITEM_START_RE.match(text):
+        item_match_legacy = ANSWER_ITEM_START_RE.match(text)
+        item_match_rich = word_extract.match_question_start(text, allow_right_paren=True, allow_unnumbered=False)
+        unnumbered_banner = (
+            word_extract.match_question_start(text, allow_unnumbered=True)
+            if item_match_rich is None and not item_match_legacy
+            else None
+        )
+        is_unnumbered_sec = bool(
+            unnumbered_banner is not None
+            and unnumbered_banner["is_unnumbered"]
+            and not unnumbered_banner["rest"].strip()
+        )
+        if (
+            (SECTION_HEADING_RE.match(text) or word_extract.is_section_heading(text) or is_unnumbered_sec)
+            and not item_match_legacy
+            and item_match_rich is None
+        ):
             flush_current()
             if entries or section_name:
                 section_idx += 1
@@ -387,6 +411,9 @@ def parse_answer_chapter(blocks: list[dict[str, Any]]) -> list[dict[str, Any]]:
                             "section_idx": section_idx,
                             "section": section_name,
                             "number": num,
+                            "label": str(num),
+                            "label_key": f"num:{num}",
+                            "alias_key": f"num:{num}",
                             "answer": val,
                             "analysis": "",
                             "images": [],
@@ -402,11 +429,15 @@ def parse_answer_chapter(blocks: list[dict[str, Any]]) -> list[dict[str, Any]]:
                 flush_current()
                 for m in pair_hits:
                     val = m.group(2).upper() if m.group(2).isascii() else m.group(2)
+                    num = int(m.group(1))
                     entries.append(
                         {
                             "section_idx": section_idx,
                             "section": section_name,
-                            "number": int(m.group(1)),
+                            "number": num,
+                            "label": str(num),
+                            "label_key": f"num:{num}",
+                            "alias_key": f"num:{num}",
                             "answer": val,
                             "analysis": "",
                             "images": [],
@@ -414,14 +445,33 @@ def parse_answer_chapter(blocks: list[dict[str, Any]]) -> list[dict[str, Any]]:
                     )
                 continue
 
-        item_match = ANSWER_ITEM_START_RE.match(text)
-        if item_match:
+        if item_match_rich is not None:
             flush_current()
+            rest = item_match_rich["rest"].strip()
             current = {
                 "section_idx": section_idx,
                 "section": section_name,
-                "number": int(item_match.group(1)),
-                "lines": [item_match.group(2).strip()] if item_match.group(2).strip() else [],
+                "number": int(item_match_rich["number"]),
+                "label": item_match_rich["label"],
+                "label_key": item_match_rich["label_key"],
+                "alias_key": item_match_rich["alias_key"],
+                "lines": [rest] if rest else [],
+                "images": list(imgs),
+            }
+            continue
+
+        if item_match_legacy:
+            flush_current()
+            num = int(item_match_legacy.group(1))
+            rest = item_match_legacy.group(2).strip()
+            current = {
+                "section_idx": section_idx,
+                "section": section_name,
+                "number": num,
+                "label": str(num),
+                "label_key": f"num:{num}",
+                "alias_key": f"num:{num}",
+                "lines": [rest] if rest else [],
                 "images": list(imgs),
             }
             continue

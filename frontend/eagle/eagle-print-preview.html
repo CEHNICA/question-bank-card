@@ -48,6 +48,44 @@
     .eagle-preview-stage .print-paper[data-paper-spec="a3_2col"] {
       max-width: 420mm;
     }
+    .print-figure-widths {
+      display: grid;
+      gap: 5px;
+      margin-top: 6px;
+    }
+    .print-figure-width-row {
+      display: flex;
+      align-items: center;
+      gap: 5px;
+      font-size: 11.5px;
+    }
+    .print-figure-width-name {
+      flex: 0 0 auto;
+      max-width: 72px;
+      overflow: hidden;
+      text-overflow: ellipsis;
+      white-space: nowrap;
+      color: #475569;
+    }
+    .print-figure-width-slider {
+      flex: 1 1 70px;
+      min-width: 56px;
+      accent-color: #1f6b5f;
+    }
+    .print-figure-width-mm {
+      width: 52px;
+      height: 24px;
+      padding: 1px 4px;
+      border: 1px solid #cbd5e1;
+      border-radius: 5px;
+      font: 600 11.5px/1.2 ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+      text-align: right;
+    }
+    .print-figure-width-unit {
+      flex: 0 0 auto;
+      color: #64748b;
+      font-size: 11px;
+    }
   </style>
 </head>
 <body>

@@ -111,6 +111,22 @@ function makeSettingsSandbox() {
         pinned: false,
         score: 82.0,
         mentions: 2,
+        helpful_count: 2,
+        harmful_count: 0,
+        board_count: 2,
+      },
+      {
+        id: "mem_strat_1",
+        kind: "strategy",
+        kind_label: "伴学自省规则",
+        text: "对方受挫时只拆第一步，不直接端出最终得数",
+        source: "inferred",
+        status: "active",
+        pinned: false,
+        score: 72.0,
+        mentions: 2,
+        helpful_count: 1,
+        harmful_count: 0,
         board_count: 2,
       },
     ],
@@ -129,7 +145,7 @@ function makeSettingsSandbox() {
       },
     ],
     cold_items: [],
-    active_count: 1,
+    active_count: 2,
     candidate_count: 1,
     cold_count: 0,
     pending_count: 1,
@@ -263,7 +279,9 @@ function makeSettingsSandbox() {
   await flush();
 
   assert.ok(byId.get("apiCompanionMemoryPanel"), "伴学插件设置页应渲染伴学记忆卡片");
-  assert.equal(byId.get("apiCompanionMemoryBadge").textContent, "已记住 1 条");
+  assert.equal(byId.get("apiCompanionMemoryBadge").textContent, "已记住 2 条");
+  const kindSelect = byId.get("apiMemoryAddKind");
+  assert.ok(kindSelect.children.some((opt) => opt.value === "strategy"), "记忆类别下拉框应包含伴学自省规则（strategy）");
 
   // 1. 切换暂停记录开关
   const recSwitch = byId.get("apiCompanionMemoryRecordSwitch");

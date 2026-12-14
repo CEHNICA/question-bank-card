@@ -1025,6 +1025,7 @@ def companion_memory_dream_view(request: HttpRequest) -> HttpResponse:
         force = bool(payload.get("force", False))
         raw_board_id = str(payload.get("board_id") or "").strip()
         recent_dialogue: list[dict[str, str]] = []
+        recent_digest: dict[str, Any] = {}
         board_id = ""
         if raw_board_id:
             try:
@@ -1036,6 +1037,9 @@ def companion_memory_dream_view(request: HttpRequest) -> HttpResponse:
                     raw_bb = cstate.get("blackboard")
                     bb: dict[str, Any] = raw_bb if isinstance(raw_bb, dict) else {}
                     recent_dialogue = list(bb.get("transcript") or [])
+                    raw_digest = bb.get("digest")
+                    if isinstance(raw_digest, dict):
+                        recent_digest = dict(raw_digest)
             except ValueError:
                 pass
         brains_meta, brains_exec = companion_client.resolve_brains_context(include_keys=True)
@@ -1047,6 +1051,7 @@ def companion_memory_dream_view(request: HttpRequest) -> HttpResponse:
                 "trigger": payload.get("trigger"),
                 "board_id": board_id,
                 "recent_dialogue": recent_dialogue,
+                "recent_digest": recent_digest,
                 "brains": brains_exec,
                 "brains_meta": brains_meta,
             },

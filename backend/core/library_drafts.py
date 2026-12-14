@@ -350,11 +350,14 @@ def _figure_overrides(value):
         raise DraftError("配图调整最多 500 题")
     checked = {}
     for question, setting in value.items():
-        if not isinstance(setting, dict) or set(setting) - {"width", "align", "breaks", "anchor", "same_row"}:
-            raise DraftError("配图调整只能包含图的大小、整行位置、换行点、插图段位和同行横排")
+        if not isinstance(setting, dict) or set(setting) - {"width", "align", "breaks", "anchor", "same_row", "layout"}:
+            raise DraftError("配图调整只能包含图的大小、整行位置、环绕排法、换行点、插图段位和同行横排")
         align = setting.get("align")
         if align is not None and align not in FIGURE_ALIGNMENTS:
             raise DraftError("配图整行位置只能选靠左、居中或靠右")
+        fig_layout = setting.get("layout")
+        if fig_layout is not None and fig_layout not in library.FIGURE_LAYOUTS:
+            raise DraftError("配图排法只能选自动、整行、左上或右上")
         widths = setting.get("width", {})
         if not isinstance(widths, dict) or len(widths) > FIGURE_MAX_PER_QUESTION:
             raise DraftError(f"每题最多调整 {FIGURE_MAX_PER_QUESTION} 张配图")
@@ -394,6 +397,8 @@ def _figure_overrides(value):
             entry["anchor"] = clean_anchor
         if has_same_row:
             entry["same_row"] = same_row
+        if fig_layout in library.FIGURE_LAYOUTS:
+            entry["layout"] = fig_layout
         if entry:
             checked[question] = entry
     return checked

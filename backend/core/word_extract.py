@@ -216,6 +216,25 @@ def _symbol_char(font: str, code: str, warnings: list[str]) -> str:
 
 
 _CN_DIGITS = ("零", "一", "二", "三", "四", "五", "六", "七", "八", "九", "十")
+_CN_DIGIT_VAL: dict[str, int] = {
+    "零": 0,
+    "〇": 0,
+    "一": 1,
+    "二": 2,
+    "两": 2,
+    "三": 3,
+    "四": 4,
+    "五": 5,
+    "六": 6,
+    "七": 7,
+    "八": 8,
+    "九": 9,
+}
+_FULLWIDTH_DIGITS_TRANS = str.maketrans("０１２３４５６７８９", "0123456789")
+_INVISIBLE_LEAD_CHARS = "\ufeff\u200b\u200c\u200d\u2060"
+_BRACKET_PAIRS: dict[str, str] = {"【": "】", "[": "]", "［": "］", "〖": "〗", "〔": "〕", "(": ")", "（": "）"}
+_LEAD_DECOR = r"[*※＊▲△★☆◆◇●○■□▶▸►❖✦•·\s]*"
+
 _NOTICE_HEADER_RE = re.compile(r"^\s*(?:注意事项|考生须知|答题须知|考试须知|答卷须知)\s*[：:]?")
 _INSTRUCTION_RE = re.compile(
     r"答题前|答卷前|答题卡|答题纸|准考证|考生号|考籍号|条形码|考试结束|签字笔|2B\s*铅笔|"
@@ -223,11 +242,626 @@ _INSTRUCTION_RE = re.compile(
 )
 _SEAL_LINE_RE = re.compile(r"密\s*封\s*线|装\s*订\s*线|不要答题|不得答题")
 _SECTION_RE = re.compile(
-    r"^\s*(?:[一二三四五六七八九十]{1,3}\s*[、.．]|第[一二三四五六七八九十]+[部分大题]|[ⅠⅡⅢⅣ]+\s*[、.．])\s*\S"
+    r"^\s*(?:[一二三四五六七八九十]{1,3}\s*[、.．]|第\s*[一二三四五六七八九十0-9]{1,3}\s*[部分大题章节讲篇单元课]|"
+    r"[ⅠⅡⅢⅣⅤⅥⅦⅧⅨⅩ]+\s*[、.．])\s*\S"
 )
-_QUESTION_START_RE = re.compile(r"^\s*[*※▲]?\s*(\d{1,3})\s*[.．、]\s*(.*)$", re.S)
+_PAREN_CN_SECTION_RE = re.compile(r"^\s*[（(]\s*[一二三四五六七八九十]{1,2}\s*[)）]\s*\S")
+_HANDOUT_NUMBERED_SECTION_RE = re.compile(
+    rf"^{_LEAD_DECOR}(?:\*{{1,2}}\s*)?(?P<open>[【\[［〖〔(（])?\s*"
+    r"(?:核心考点|高频考点|知识清单|典例剖析|微专题|知识点|重难点|探究点|能力点|易错点|"
+    r"题型|考点|专题|模块|类型|考法|方法|角度|方向|模型|热点|重点|难点|板块)\s*"
+    r"(?:[一二三四五六七八九十]{1,3}|\d{1,2}(?:\.\d{1,2})?(?!\d))\s*"
+    r"(?P<close>[】\]］〗〕)）])?(?:\s*\*{1,2})?(?:\s*[:：.．、\-—–]?\s*.*)$"
+)
+_PURE_SECTION_BANNER_RE = re.compile(
+    rf"^{_LEAD_DECOR}(?:\*{{1,2}}\s*)?(?P<open>[【\[［〖〔(（])?\s*"
+    r"(?:知识梳理|知识回顾|知识清单|知识点归纳|知识归纳|知识小结|必备知识|核心知识|概念辨析|"
+    r"典例精讲|典例剖析|典例分析|典型例题|例题精讲|课堂例题|名师点睛|规律方法|方法总结|归纳总结|"
+    r"解题通法|类题通法|思维建模|易错提醒|易错警示|易错辨析|课堂小结|反思感悟|新知探究|合作探究|"
+    r"自主学习|课前预习|课前热身|课后巩固练习|课后练习|课后作业|课后巩固|课后提升|课后训练|"
+    r"课堂练习|课堂检测|课堂小测|随堂练习|随堂检测|当堂检测|"
+    r"达标检测|过关检测|自我检测|基础过关|基础巩固|能力提升|拓展提升|培优提升|分层训练|"
+    r"综合训练|强化训练|同步训练|课时作业|复习巩固|综合运用|拓广探索|真题演练|真题体验|真题再现|"
+    r"实战演练|模拟演练|高考真题|中考真题)"
+    r"\s*(?P<close>[】\]］〗〕)）])?(?:\s*\*{1,2})?\s*[:：]?\s*$"
+)
+
+# 教辅/讲义常见命名题号关键词：按最长优先排序，区分「例题族」「变式族」「强训练词」「受限词」。
+_EXAMPLE_KEYWORDS = (
+    "典型例题",
+    "经典例题",
+    "例题",
+    "典例",
+    "范例",
+    "引例",
+    "精例",
+    "考例",
+    "母题",
+    "例",
+    "Example",
+    "Ex.",
+    "Ex",
+)
+_VARIANT_KEYWORDS = (
+    "同类变式",
+    "母题变式",
+    "延伸变式",
+    "拓展变式",
+    "变式训练",
+    "变式练习",
+    "变式探究",
+    "变式拓展",
+    "变式演练",
+    "变式巩固",
+    "变式提升",
+    "变式题",
+    "变式",
+    "类题",
+)
+_STRONG_EXERCISE_KEYWORDS = (
+    "跟踪训练",
+    "跟踪练习",
+    "针对训练",
+    "针对练习",
+    "对点训练",
+    "对点练习",
+    "即时训练",
+    "即时练习",
+    "同步训练",
+    "同步练习",
+    "巩固训练",
+    "巩固练习",
+    "强化训练",
+    "强化练习",
+    "拓展训练",
+    "拓展练习",
+    "提升训练",
+    "迁移训练",
+    "基础训练",
+    "能力训练",
+    "分层训练",
+    "综合训练",
+    "过关训练",
+    "实战演练",
+    "真题演练",
+    "举一反三",
+    "小试牛刀",
+    "牛刀小试",
+    "试一试",
+    "做一做",
+    "练一练",
+    "高考真题",
+    "中考真题",
+    "练习题",
+    "训练题",
+    "模拟题",
+    "预测题",
+    "改编题",
+    "自测题",
+    "检测题",
+    "热身题",
+    "基础题",
+    "提升题",
+    "拓展题",
+    "压轴题",
+    "习题",
+    "考题",
+    "真题",
+)
+_GUARDED_EXERCISE_KEYWORDS = (
+    "练习",
+    "训练",
+    "演练",
+    "练",
+    "检测",
+    "自测",
+    "巩固",
+    "过关",
+    "模拟",
+    "押题",
+    "预测",
+    "改编",
+    "热身",
+    "思考",
+    "探究",
+    "问题",
+)
+_UNNUMBERED_BANNER_KEYWORDS = (
+    "变式训练",
+    "变式练习",
+    "变式探究",
+    "变式拓展",
+    "变式演练",
+    "同类变式",
+    "母题变式",
+    "变式题",
+    "变式",
+    "跟踪训练",
+    "跟踪练习",
+    "针对训练",
+    "针对练习",
+    "对点训练",
+    "对点练习",
+    "即时训练",
+    "即时练习",
+    "巩固练习",
+    "巩固训练",
+    "举一反三",
+    "小试牛刀",
+    "牛刀小试",
+    "试一试",
+    "做一做",
+    "练一练",
+    "典型例题",
+    "经典例题",
+    "例题",
+    "典例",
+    "母题",
+    "练习",
+)
+_EXAMPLE_KW_SET = {k.lower().rstrip(".") for k in _EXAMPLE_KEYWORDS}
+_VARIANT_KW_SET = set(_VARIANT_KEYWORDS)
+_GUARDED_KW_SET = set(_GUARDED_EXERCISE_KEYWORDS)
+
+_ALL_NAMED_KW_ALT = "|".join(
+    re.escape(k)
+    for k in sorted(
+        (*_EXAMPLE_KEYWORDS, *_VARIANT_KEYWORDS, *_STRONG_EXERCISE_KEYWORDS, *_GUARDED_EXERCISE_KEYWORDS),
+        key=len,
+        reverse=True,
+    )
+)
+_UNNUMBERED_KW_ALT = "|".join(re.escape(k) for k in sorted(_UNNUMBERED_BANNER_KEYWORDS, key=len, reverse=True))
+
+_NAMED_QUESTION_RE = re.compile(
+    rf"^{_LEAD_DECOR}(?:\*{{1,2}}\s*)?(?P<open>[【\[［〖〔(（])?\s*"
+    rf"(?P<kw>{_ALL_NAMED_KW_ALT})\s*(?P<kw_close>[】\]］〗〕)）])?\s*"
+    r"(?P<num>\d{1,3}(?!\d)(?:\s*[-－—–―−.．_]\s*\d{1,3}(?!\d)){0,2}"
+    r"|[一二三四五六七八九十]{1,3}(?:\s*[-－—–―−]\s*\d{1,3}(?!\d))?)"
+    r"\s*(?P<close>[】\]］〗〕)）])?(?:\s*\*{1,2})?"
+    r"(?P<sep>\s*[.．、:：,，)）]\s*|\s+)?(?P<rest>.*)$",
+    re.S | re.I,
+)
+_ORDINAL_TI_RE = re.compile(
+    rf"^{_LEAD_DECOR}(?:\*{{1,2}}\s*)?(?P<open>[【\[［〖〔(（])?\s*"
+    r"第\s*(?P<num>\d{1,3}(?!\d)|[一二三四五六七八九十]{1,3})\s*小?题\s*"
+    r"(?P<close>[】\]］〗〕)）])?(?:\s*\*{1,2})?"
+    r"(?P<sep>\s*[.．、:：)）]\s*|\s+)?(?P<rest>.*)$",
+    re.S,
+)
+_SHORT_TI_RE = re.compile(
+    rf"^{_LEAD_DECOR}(?:\*{{1,2}}\s*)?(?P<open>[【\[［〖〔])?\s*"
+    r"(?P<prefix>题|[TQ])\s*(?P<num>\d{1,3}(?!\d)(?:\s*[-－—–―−]\s*\d{1,3}(?!\d))?)\s*"
+    r"(?P<close>[】\]］〗〕])?(?:\s*\*{1,2})?"
+    r"(?P<sep>\s*[.．、:：)）]\s*|\s+)?(?P<rest>.*)$",
+    re.S,
+)
+_BRACKET_NUM_RE = re.compile(
+    rf"^{_LEAD_DECOR}(?:\*{{1,2}}\s*)?(?P<open>[【\[［〖〔])\s*"
+    r"(?P<num>\d{1,3}(?!\d)(?:\s*[-－—–―−]\s*\d{1,3}(?!\d))?)\s*"
+    r"(?P<close>[】\]］〗〕])(?:\s*\*{1,2})?"
+    r"(?P<sep>\s*[.．、:：]\s*|\s+)?(?P<rest>.*)$",
+    re.S,
+)
+_COMPOUND_NUM_RE = re.compile(
+    rf"^{_LEAD_DECOR}(?:\*{{1,2}}\s*)?(?P<a>\d{{1,2}})\s*[-－—–―−]\s*(?P<b>\d{{1,2}})(?!\d)"
+    r"(?:\s*\*{1,2})?(?P<sep>\s*[.．、:：)）]\s*|\s+)(?P<rest>.+)$",
+    re.S,
+)
+_PLAIN_NUM_RE = re.compile(
+    rf"^{_LEAD_DECOR}(?:\*{{1,2}}\s*)?(?P<num>\d{{1,3}})(?!\d)(?:\s*\*{{1,2}})?"
+    r"(?P<sep>\s*[.．、:：]\s*)(?P<rest>.*)$",
+    re.S,
+)
+_RIGHT_PAREN_NUM_RE = re.compile(
+    rf"^{_LEAD_DECOR}(?:\*{{1,2}}\s*)?(?P<num>\d{{1,3}})(?!\d)(?:\s*\*{{1,2}})?"
+    r"(?P<sep>\s*[)）]\s*)(?P<rest>.*)$",
+    re.S,
+)
+_PAREN_NUM_RE = re.compile(
+    rf"^{_LEAD_DECOR}(?:\*{{1,2}}\s*)?(?P<open>[（(])\s*(?P<num>\d{{1,2}})(?!\d)\s*(?P<close>[）)])"
+    r"(?:\s*\*{1,2})?(?P<sep>\s*[.．、:：]?\s*)(?P<rest>.+)$",
+    re.S,
+)
+_UNNUMBERED_BANNER_RE = re.compile(
+    rf"^{_LEAD_DECOR}(?:\*{{1,2}}\s*)?(?P<open>[【\[［〖〔(（])?\s*"
+    rf"(?P<kw>{_UNNUMBERED_KW_ALT})\s*"
+    r"(?P<close>[】\]］〗〕)）])?(?:\s*\*{1,2})?"
+    r"(?P<sep>\s*[:：.．、]\s*|\s+)?(?P<rest>.*)$",
+    re.S,
+)
+
+# 防止把题干/解析中的回指语句或普通量词误拆成新题
+_LABEL_REFERENCE_RE = re.compile(
+    r"^(?:中(?:的|命题|已知|所述|给出|求)?|的(?:结果|证明|解法|结论|条件|方法|思路|答案|解析)|"
+    r"参见|见上?例|所示|类似|同理|相同|不同|[和与及到至]\s*(?:例|变式|题|\d))"
+)
+_MEASURE_WORD_RE = re.compile(
+    r"^(?:天|日|周|月|年|岁|小时|分钟|分种|秒|次|遍|轮|场|回|个|件|名|人|批|组|种|步|"
+    r"米|千米|厘米|毫米|克|千克|吨|元|角|块|页|倍|题|小题|道|篇|节|章|卷|套|份|张|"
+    r"(?:cm|mm|km|kg|ml|m|g|L)(?![A-Za-z])|%|℃)"
+)
+_QUESTION_CUE_RE = re.compile(
+    r"[？?]|_{2,}|（\s*）|\(\s*\)|\$|"
+    r"(?:已知|若|设|求|证明|求证|判断|计算|选择|填空|下列|如图|观察|说明|比较|解答|化简|解方程|解不等式|把|将|在\S{0,16}(?:中|上))"
+)
+_QUESTION_START_RE = _PLAIN_NUM_RE
 _OPTION_TOKEN_RE = re.compile(r"(?:^|(?<=[\s\t　;；]))([A-HＡ-Ｈ])\s*[.．、:：)）]\s*")
 _SINGLE_CELL_OPT_RE = re.compile(r"^\s*([A-HＡ-Ｈ])\s*[.．、:：)）]\s*(.*)$", re.S)
+
+
+def _parse_cn_number(token: str) -> int | None:
+    s = str(token or "").strip()
+    if not s:
+        return None
+    if s.isdigit():
+        val = int(s)
+        return val if val >= 1 else None
+    if s == "十":
+        return 10
+    if "十" in s:
+        parts = s.split("十", 1)
+        tens = 1 if not parts[0] else _CN_DIGIT_VAL.get(parts[0])
+        ones = 0 if not parts[1] else _CN_DIGIT_VAL.get(parts[1])
+        if tens is None or ones is None:
+            return None
+        val = tens * 10 + ones
+        return val if val >= 1 else None
+    if len(s) == 1 and s in _CN_DIGIT_VAL:
+        val = _CN_DIGIT_VAL[s]
+        return val if val >= 1 else None
+    return None
+
+
+def _brackets_match(open_br: str | None, close_br: str | None) -> bool:
+    if open_br:
+        return bool(close_br and _BRACKET_PAIRS.get(open_br) == close_br)
+    return not close_br
+
+
+def _normalize_num_token(raw_num: str) -> tuple[str, int | None, bool]:
+    """Normalize a number token such as ``1－1``, ``1.2``, ``一`` -> (norm_str, first_int, is_compound)."""
+    compact = re.sub(r"\s+", "", raw_num.translate(_FULLWIDTH_DIGITS_TRANS))
+    compact = re.sub(r"[－—–―−_]", "-", compact).replace("．", ".")
+    if re.search(r"[-.]", compact):
+        parts = re.split(r"[-.]", compact)
+        norm_parts: list[str] = []
+        first_int: int | None = None
+        for p in parts:
+            n = _parse_cn_number(p)
+            if n is None:
+                return compact, None, True
+            if first_int is None:
+                first_int = n
+            norm_parts.append(str(n))
+        sep = "." if "." in compact and "-" not in compact else "-"
+        return sep.join(norm_parts), first_int, True
+    n = _parse_cn_number(compact)
+    return (str(n) if n is not None else compact), n, False
+
+
+def _canonical_kw_family(kw: str) -> str:
+    clean = kw.strip()
+    low = clean.lower().rstrip(".")
+    if low in _EXAMPLE_KW_SET:
+        return "例"
+    if clean in _VARIANT_KW_SET:
+        return "变式"
+    return clean
+
+
+def match_question_start(
+    text: str, *, allow_right_paren: bool = False, allow_paren_num: bool = False, allow_unnumbered: bool = False
+) -> dict[str, Any] | None:
+    """Match a Word question start line (numeric, compound, 例1, 变式1-1, 跟踪训练1-2, etc.).
+
+    Returns a dict ``{label, label_key, alias_key, number, is_plain_numeric, is_example,
+    is_compound, is_unnumbered, style, rest}`` or ``None``.
+    """
+    scan = str(text or "").lstrip(_INVISIBLE_LEAD_CHARS)
+    if not scan.strip():
+        return None
+    norm = scan.translate(_FULLWIDTH_DIGITS_TRANS)
+
+    # 1. Named handout labels: 例1, 【例1】, 【变式】1-1, 变式1-1, 【变式 1－1】, 跟踪训练1-2, 典例1, 举一反三1, ...
+    m = _NAMED_QUESTION_RE.match(norm)
+    if m:
+        open_br = m.group("open") or ""
+        kw_close = m.group("kw_close") or ""
+        close_br = m.group("close") or ""
+        trailing_rp = not open_br and not kw_close and close_br in {")", "）"}
+        brackets_ok = (
+            (not open_br and not kw_close and not close_br)
+            or trailing_rp
+            or (bool(open_br) and bool(kw_close) and not close_br and _BRACKET_PAIRS.get(open_br) == kw_close)
+            or (bool(open_br) and not kw_close and bool(close_br) and _BRACKET_PAIRS.get(open_br) == close_br)
+        )
+    else:
+        trailing_rp = False
+        brackets_ok = False
+    if m and brackets_ok:
+        kw = m.group("kw")
+        sep = m.group("sep") or ""
+        rest = scan[m.start("rest") :]
+        norm_num, first_int, is_compound = _normalize_num_token(m.group("num"))
+        if first_int is not None and 1 <= first_int <= 300:
+            # English Example / Ex requires a boundary so words cannot collide.
+            is_ascii_kw = kw.isascii()
+            has_strong_sep = bool(open_br) or trailing_rp or any(ch in sep for ch in ".．、:：)）")
+            if is_ascii_kw and not has_strong_sep and not sep and rest and rest[0].isalnum():
+                m = None
+            else:
+                rest_stripped = rest.lstrip()
+                rejected = False
+                if not has_strong_sep and rest_stripped and _LABEL_REFERENCE_RE.match(rest_stripped):
+                    rejected = True
+                if not rejected and not open_br and not is_compound and rest_stripped:
+                    if (kw in _GUARDED_KW_SET or not sep) and _MEASURE_WORD_RE.match(rest_stripped):
+                        rejected = True
+                if not rejected:
+                    fam = _canonical_kw_family(kw)
+                    is_ex = fam == "例"
+                    label_kw = "例" if kw.lower().rstrip(".") in {"example", "ex"} else kw
+                    label = f"{label_kw}{norm_num}"
+                    return {
+                        "label": label,
+                        "label_key": f"{kw}:{norm_num}",
+                        "alias_key": f"{fam}:{norm_num}",
+                        "number": first_int,
+                        "is_plain_numeric": False,
+                        "is_example": is_ex,
+                        "is_compound": is_compound,
+                        "is_unnumbered": False,
+                        "style": "named",
+                        "rest": rest_stripped,
+                    }
+
+    # 2. Ordinal "第1题" / "【第12题】" / "第一题"
+    m = _ORDINAL_TI_RE.match(norm)
+    if m and (
+        _brackets_match(m.group("open"), m.group("close")) or (not m.group("open") and m.group("close") in {")", "）"})
+    ):
+        norm_num, first_int, _ = _normalize_num_token(m.group("num"))
+        if first_int is not None and 1 <= first_int <= 300:
+            open_br = m.group("open") or ""
+            sep = m.group("sep") or ""
+            rest_stripped = scan[m.start("rest") :].lstrip()
+            has_strong_sep = bool(open_br) or any(ch in sep for ch in ".．、:：)）")
+            if not (not has_strong_sep and rest_stripped and _LABEL_REFERENCE_RE.match(rest_stripped)):
+                return {
+                    "label": f"第{norm_num}题",
+                    "label_key": f"num:{norm_num}",
+                    "alias_key": f"num:{norm_num}",
+                    "number": first_int,
+                    "is_plain_numeric": True,
+                    "is_example": False,
+                    "is_compound": False,
+                    "is_unnumbered": False,
+                    "style": "ordinal",
+                    "rest": rest_stripped,
+                }
+
+    # 3. Short "题1" / "【题1-1】" / "T1." / "Q1."
+    m = _SHORT_TI_RE.match(norm)
+    if m and _brackets_match(m.group("open"), m.group("close")):
+        prefix = m.group("prefix")
+        open_br = m.group("open") or ""
+        sep = m.group("sep") or ""
+        rest_stripped = scan[m.start("rest") :].lstrip()
+        norm_num, first_int, is_compound = _normalize_num_token(m.group("num"))
+        has_punct_sep = bool(open_br) or any(ch in sep for ch in ".．、:：)）")
+        if first_int is not None and 1 <= first_int <= 300:
+            # T1 / Q1 must have brackets or explicit punctuation (avoid physics T1 = 300K, Q1 = 5C).
+            if not (
+                (prefix in {"T", "Q"} and not has_punct_sep)
+                or (not has_punct_sep and rest_stripped and _LABEL_REFERENCE_RE.match(rest_stripped))
+            ):
+                return {
+                    "label": f"{prefix}{norm_num}",
+                    "label_key": f"num:{norm_num}",
+                    "alias_key": f"num:{norm_num}",
+                    "number": first_int,
+                    "is_plain_numeric": not is_compound,
+                    "is_example": False,
+                    "is_compound": is_compound,
+                    "is_unnumbered": False,
+                    "style": "short_ti",
+                    "rest": rest_stripped,
+                }
+
+    # 4. Bracketed numeric: 【1】 / [1] / 【1-1】
+    m = _BRACKET_NUM_RE.match(norm)
+    if m and _brackets_match(m.group("open"), m.group("close")):
+        norm_num, first_int, is_compound = _normalize_num_token(m.group("num"))
+        rest_stripped = scan[m.start("rest") :].lstrip()
+        if first_int is not None and 1 <= first_int <= 300:
+            return {
+                "label": norm_num,
+                "label_key": f"num:{norm_num}",
+                "alias_key": f"num:{norm_num}",
+                "number": first_int,
+                "is_plain_numeric": not is_compound,
+                "is_example": False,
+                "is_compound": is_compound,
+                "is_unnumbered": False,
+                "style": "bracket_num",
+                "rest": rest_stripped,
+            }
+
+    # 5. Compound hyphenated numeric: 1-1. / 1-1、 / 1-1： / 1-1 已知...
+    m = _COMPOUND_NUM_RE.match(norm)
+    if m:
+        a_val, b_val = int(m.group("a")), int(m.group("b"))
+        sep = m.group("sep") or ""
+        rest_stripped = scan[m.end("sep") :].lstrip()
+        has_punct_sep = any(ch in sep for ch in ".．、:：)）")
+        if 1 <= a_val <= 99 and 1 <= b_val <= 99 and rest_stripped:
+            is_range_unit = bool(_MEASURE_WORD_RE.match(rest_stripped))
+            compact_letters = re.findall(r"[A-Ha-h]", rest_stripped)
+            is_compact_ans = bool(
+                not has_punct_sep
+                and b_val >= a_val
+                and len(compact_letters) >= 2
+                and len(compact_letters) == (b_val - a_val + 1)
+                and re.fullmatch(r"[A-Ha-h\s,，、;；]+", rest_stripped)
+            )
+            starts_math_op = rest_stripped[0] in "=＝+＋-－×÷<>≤≥≠≈/"
+            has_space_around_dash = bool(re.search(r"\d\s+[-－—–―−]|[-－—–―−]\s+\d", norm[: m.end("b")]))
+            if (
+                not is_range_unit
+                and not is_compact_ans
+                and not starts_math_op
+                and (has_punct_sep or (not has_space_around_dash and not rest_stripped[0].isdigit()))
+            ):
+                norm_num = f"{a_val}-{b_val}"
+                return {
+                    "label": norm_num,
+                    "label_key": f"num:{norm_num}",
+                    "alias_key": f"num:{norm_num}",
+                    "number": a_val,
+                    "is_plain_numeric": False,
+                    "is_example": False,
+                    "is_compound": True,
+                    "is_unnumbered": False,
+                    "style": "compound_num",
+                    "rest": rest_stripped,
+                }
+
+    # 6. Standard numeric: 1. / 1． / 1、 / 1： / 1:
+    m = _PLAIN_NUM_RE.match(norm)
+    if m:
+        num_val = int(m.group("num"))
+        sep_raw = m.group("sep")
+        sep_ch = sep_raw.strip()
+        rest_raw = scan[m.end("sep") :]
+        rest_stripped = rest_raw.lstrip()
+        has_space_after_sep = sep_raw.endswith((" ", "\t", "\u3000", "\u00a0"))
+        if 1 <= num_val <= 300:
+            rejected = False
+            # Decimal guard: 3.14 is a decimal, while 2.2025年 is a year after question number.
+            if sep_ch in {".", "．"} and not has_space_after_sep and rest_raw[:1].isdigit():
+                if not re.match(r"^\d{4}\s*年", rest_raw):
+                    rejected = True
+            # Ratio guard: 1:2 / 1：3 is a ratio, not question 1.
+            elif sep_ch in {":", "："}:
+                if (not has_space_after_sep and rest_raw[:1].isdigit()) or re.match(
+                    r"^\d+(?:\s*[:：]\s*\d+)*\s*(?:$|[,，。;；=＝的])", rest_stripped
+                ):
+                    rejected = True
+            # Enumeration guard: 1、2、3都是正数 is a list, not question 1.
+            elif sep_ch == "、" and not has_space_after_sep and re.match(r"^\d{1,3}\s*、", rest_raw):
+                rejected = True
+            if not rejected:
+                return {
+                    "label": str(num_val),
+                    "label_key": f"num:{num_val}",
+                    "alias_key": f"num:{num_val}",
+                    "number": num_val,
+                    "is_plain_numeric": True,
+                    "is_example": False,
+                    "is_compound": False,
+                    "is_unnumbered": False,
+                    "style": "plain_num",
+                    "rest": rest_stripped,
+                }
+
+    # 7. Right-paren numeric: 1) / 1） (only when allowed so sub-questions inside an active card are safe)
+    if allow_right_paren:
+        m = _RIGHT_PAREN_NUM_RE.match(norm)
+        if m:
+            num_val = int(m.group("num"))
+            rest_stripped = scan[m.end("sep") :].lstrip()
+            if 1 <= num_val <= 300 and rest_stripped:
+                return {
+                    "label": str(num_val),
+                    "label_key": f"num:{num_val}",
+                    "alias_key": f"num:{num_val}",
+                    "number": num_val,
+                    "is_plain_numeric": True,
+                    "is_example": False,
+                    "is_compound": False,
+                    "is_unnumbered": False,
+                    "style": "right_paren",
+                    "rest": rest_stripped,
+                }
+
+    # 7b. Parenthesized numeric: (1) / （1） ONLY when no active parent question exists and text looks like a question.
+    if allow_paren_num:
+        m = _PAREN_NUM_RE.match(norm)
+        if m and _brackets_match(m.group("open"), m.group("close")):
+            num_val = int(m.group("num"))
+            rest_stripped = scan[m.end("sep") :].lstrip()
+            if 1 <= num_val <= 99 and rest_stripped and _QUESTION_CUE_RE.search(rest_stripped):
+                return {
+                    "label": f"({num_val})",
+                    "label_key": f"num:{num_val}",
+                    "alias_key": f"num:{num_val}",
+                    "number": num_val,
+                    "is_plain_numeric": True,
+                    "is_example": False,
+                    "is_compound": False,
+                    "is_unnumbered": False,
+                    "style": "paren_num",
+                    "rest": rest_stripped,
+                }
+
+    # 8. Optional unnumbered banner with inline stem or standalone header (e.g., 【变式】已知... / 变式：...)
+    if allow_unnumbered:
+        m = _UNNUMBERED_BANNER_RE.match(norm)
+        if m and _brackets_match(m.group("open"), m.group("close")):
+            kw = m.group("kw")
+            open_br = m.group("open") or ""
+            sep = m.group("sep") or ""
+            rest_stripped = scan[m.start("rest") :].lstrip()
+            # Require brackets, colon/punct separator, or standalone empty rest so prose starting with "练习..." won't hit.
+            has_marker = bool(open_br) or any(ch in sep for ch in ":：.．、") or not rest_stripped
+            if has_marker:
+                fam = _canonical_kw_family(kw)
+                return {
+                    "label": kw,
+                    "label_key": f"{kw}:unnumbered",
+                    "alias_key": f"{fam}:unnumbered",
+                    "number": 0,
+                    "is_plain_numeric": False,
+                    "is_example": fam == "例",
+                    "is_compound": False,
+                    "is_unnumbered": True,
+                    "style": "unnumbered",
+                    "rest": rest_stripped,
+                }
+
+    return None
+
+
+def is_section_heading(text: str) -> bool:
+    """Detect exam/handout section headings without colliding with question starts or solution tags."""
+    cleaned = str(text or "").lstrip(_INVISIBLE_LEAD_CHARS).strip()
+    if not cleaned or len(cleaned) > 80:
+        return False
+    if "?" in cleaned or "？" in cleaned or "$" in cleaned:
+        return False
+    if match_question_start(cleaned) is not None:
+        return False
+    if _SECTION_RE.match(cleaned):
+        return True
+    if len(cleaned) <= 40 and "=" not in cleaned and _PAREN_CN_SECTION_RE.match(cleaned):
+        return True
+    m_handout = _HANDOUT_NUMBERED_SECTION_RE.match(cleaned.translate(_FULLWIDTH_DIGITS_TRANS))
+    if m_handout and _brackets_match(m_handout.group("open"), m_handout.group("close")):
+        return True
+    m_pure = _PURE_SECTION_BANNER_RE.match(cleaned)
+    return bool(m_pure and _brackets_match(m_pure.group("open"), m_pure.group("close")))
+
+
+def _looks_like_short_subtitle(text: str) -> bool:
+    cleaned = str(text or "").strip()
+    if not cleaned:
+        return True
+    if len(cleaned) > 20:
+        return False
+    if _QUESTION_CUE_RE.search(cleaned):
+        return False
+    return not any(ch in cleaned for ch in "，。；,;!！")
 
 
 def _local(el: Any) -> str:
@@ -255,8 +889,21 @@ def _cn_numeral(n: int) -> str:
 
 
 def _format_num(n: int, fmt: str) -> str:
-    if fmt in {"chineseCounting", "chineseCountingThousand", "ideographTraditional", "taiwaneseCounting"}:
+    if fmt == "none":
+        return ""
+    if fmt in {
+        "chineseCounting",
+        "chineseCountingThousand",
+        "ideographTraditional",
+        "ideographDigital",
+        "taiwaneseCounting",
+        "japaneseCounting",
+    }:
         return _cn_numeral(n)
+    if fmt == "decimalZero":
+        return f"{n:02d}"
+    if fmt == "decimalEnclosedCircle":
+        return chr(0x2460 + n - 1) if 1 <= n <= 20 else str(n)
     if fmt == "upperLetter":
         return chr(ord("A") + (max(1, n) - 1) % 26)
     if fmt == "lowerLetter":
@@ -278,10 +925,18 @@ class _NumberingResolver:
         self.counters: dict[tuple[str, int], int] = {}
 
         if styles_root is not None:
+            based_on: dict[str, str] = {}
             for st in styles_root.findall(f".//{{{WORD_NS}}}style"):
                 sid = _w_attr(st, "styleId")
+                if not sid:
+                    continue
+                bo = st.find(f"{{{WORD_NS}}}basedOn")
+                if bo is not None:
+                    parent_sid = _w_attr(bo, "val")
+                    if parent_sid:
+                        based_on[sid] = parent_sid
                 num_pr = st.find(f".//{{{WORD_NS}}}pPr/{{{WORD_NS}}}numPr")
-                if sid and num_pr is not None:
+                if num_pr is not None:
                     nid_el = num_pr.find(f"{{{WORD_NS}}}numId")
                     ilvl_el = num_pr.find(f"{{{WORD_NS}}}ilvl")
                     if nid_el is not None:
@@ -289,6 +944,20 @@ class _NumberingResolver:
                         ilvl = int(_w_attr(ilvl_el, "val", "0") or "0") if ilvl_el is not None else 0
                         if nid and nid != "0":
                             self.style_numpr[sid] = (nid, ilvl)
+            # Inherit numPr through w:basedOn chains (bounded to avoid cycles).
+            for sid in list(based_on):
+                if sid in self.style_numpr:
+                    continue
+                cur = sid
+                seen: set[str] = {cur}
+                while cur in based_on:
+                    cur = based_on[cur]
+                    if cur in seen:
+                        break
+                    seen.add(cur)
+                    if cur in self.style_numpr:
+                        self.style_numpr[sid] = self.style_numpr[cur]
+                        break
 
         if numbering_root is not None:
             for abs_el in numbering_root.findall(f"{{{WORD_NS}}}abstractNum"):
@@ -354,6 +1023,8 @@ class _NumberingResolver:
             lv_spec = self.abstract_lvls.get((aid, lv), spec)
             val = self.counters.get((nid, lv), lv_spec["start"])
             rendered = rendered.replace(f"%{lv + 1}", _format_num(val, lv_spec["fmt"]))
+        if ilvl == 0 and re.fullmatch(r"\d{1,3}", rendered.strip()):
+            rendered = f"{rendered.strip()}."
         sep = " " if spec["suff"] in {"tab", "space"} else ""
         return f"{rendered}{sep}"
 
@@ -416,6 +1087,10 @@ class _DocxContentReader:
         is_meta = path_str.lower().endswith((".wmf", ".emf", ".emz", ".wmz"))
         return decoded, (decoded is None and is_meta)
 
+    def _append_image(self, state: dict[str, Any], asset: dict[str, Any]) -> None:
+        state["images"].append(asset)
+        state["image_lines"].append(state.get("line_idx", 0))
+
     def _inspect_visual_container(self, container: Any, state: dict[str, Any]) -> str:
         """Inspect <w:object>, <w:drawing>, <w:pict>, or <mc:AlternateContent>."""
         tag = _local(container)
@@ -472,7 +1147,7 @@ class _DocxContentReader:
                     if img_rid:
                         asset, unreadable_meta = self._media_asset(img_rid)
                         if asset is not None:
-                            state["images"].append(asset)
+                            self._append_image(state, asset)
                         elif unreadable_meta:
                             state["unreadable_meta"] = True
             return ""
@@ -484,7 +1159,7 @@ class _DocxContentReader:
             if embed_id:
                 asset, unreadable_meta = self._media_asset(embed_id)
                 if asset is not None:
-                    state["images"].append(asset)
+                    self._append_image(state, asset)
                     found_raster = True
                 elif unreadable_meta:
                     state["unreadable_meta"] = True
@@ -495,7 +1170,7 @@ class _DocxContentReader:
                 if img_rid:
                     asset, unreadable_meta = self._media_asset(img_rid)
                     if asset is not None:
-                        state["images"].append(asset)
+                        self._append_image(state, asset)
                         found_raster = True
                     elif unreadable_meta:
                         state["unreadable_meta"] = True
@@ -504,23 +1179,32 @@ class _DocxContentReader:
             return ""
 
         # 3. Check Word vector shapes / InkML (lines, arcs, grouped geometry without raster blip)
-        inner_text = "".join(t.text or "" for t in container.findall(f".//{{{WORD_NS}}}t")).strip()
+        txbx_nodes = container.findall(f".//{{{WORD_NS}}}txbxContent")
+        if txbx_nodes:
+            para_lines = [
+                "".join(t.text or "" for t in p.findall(f".//{{{WORD_NS}}}t")).strip()
+                for txbx in txbx_nodes
+                for p in txbx.findall(f"{{{WORD_NS}}}p")
+            ]
+            inner_text = "\n".join(line for line in para_lines if line).strip()
+        else:
+            inner_text = "".join(t.text or "" for t in container.findall(f".//{{{WORD_NS}}}t")).strip()
         if inner_text and _SEAL_LINE_RE.search(inner_text):
             return ""
-        vector_tags = {
-            "wsp",
-            "wgp",
-            "line",
-            "oval",
-            "arc",
-            "polyline",
-            "curve",
-            "rect",
-            "shape",
-            "group",
-            "contentPart",
-        }
-        if any(_local(sub) in vector_tags for sub in container.iter()):
+        geom_tags = {"line", "oval", "arc", "polyline", "curve", "group", "wgp", "contentPart"}
+        vector_tags = geom_tags | {"wsp", "rect", "shape"}
+        sub_tags = {_local(sub) for sub in container.iter()}
+        has_geom = bool(sub_tags & geom_tags)
+        # Decorative badge textbox holding a question label (e.g. 例1 / 变式1-1) or section heading
+        # is text chrome, not a geometry drawing that needs manual recropping.
+        if txbx_nodes and inner_text and not has_geom:
+            if (
+                match_question_start(inner_text, allow_unnumbered=True) is not None
+                or is_section_heading(inner_text)
+                or printed_answers.is_answer_chapter_heading(inner_text)
+            ):
+                return f"{inner_text} "
+        if sub_tags & vector_tags:
             state["has_vector"] = True
             if inner_text and len(inner_text) <= 24:
                 return ""
@@ -555,6 +1239,7 @@ class _DocxContentReader:
                     state["page_break"] = True
                 else:
                     chunks.append("\n")
+                    state["line_idx"] = state.get("line_idx", 0) + 1
             elif ctag == "sym":
                 code = _w_attr(child, "char")
                 font = _w_attr(child, "font")
@@ -609,6 +1294,8 @@ class _DocxContentReader:
     def read_paragraph(self, p_el: Any, *, allow_numbering: bool = True) -> dict[str, Any]:
         state: dict[str, Any] = {
             "images": [],
+            "image_lines": [],
+            "line_idx": 0,
             "has_vector": False,
             "ole_fallback": False,
             "unreadable_meta": False,
@@ -650,7 +1337,7 @@ class _DocxContentReader:
 
         full_text = f"{prefix}{body_text}" if (prefix and (body_text.strip() or state["images"])) else body_text
         full_text = re.sub(r"_{6,}", "______", full_text)
-        return {
+        block: dict[str, Any] = {
             "kind": "paragraph",
             "text": full_text.strip("\r"),
             "images": state["images"],
@@ -659,6 +1346,9 @@ class _DocxContentReader:
             "unreadable_meta": state["unreadable_meta"],
             "is_table": False,
         }
+        if state["images"] and "\n" in block["text"]:
+            block["_image_lines"] = list(state["image_lines"])
+        return block
 
     def read_table(self, tbl_el: Any) -> dict[str, Any]:
         raw_grid: list[list[dict[str, Any]]] = []
@@ -667,7 +1357,10 @@ class _DocxContentReader:
         ole_fallback = False
         unreadable_meta = False
 
-        for tr in [c for c in tbl_el if _local(c) == "tr"]:
+        trs = [c for c in tbl_el if _local(c) == "tr"]
+        is_single_col_tbl = bool(trs) and all(len([c for c in tr if _local(c) == "tc"]) == 1 for tr in trs)
+
+        for tr in trs:
             row_cells: list[dict[str, Any]] = []
             for tc in [c for c in tr if _local(c) == "tc"]:
                 tc_pr = tc.find(f"{{{WORD_NS}}}tcPr")
@@ -683,8 +1376,10 @@ class _DocxContentReader:
 
                 p_texts: list[str] = []
                 cell_imgs: list[dict[str, Any]] = []
+                cell_paras: list[dict[str, Any]] = []
                 for p in [c for c in tc if _local(c) == "p"]:
-                    p_info = self.read_paragraph(p, allow_numbering=False)
+                    p_info = self.read_paragraph(p, allow_numbering=is_single_col_tbl)
+                    cell_paras.append(p_info)
                     if p_info["text"].strip():
                         p_texts.append(p_info["text"].strip())
                     cell_imgs.extend(p_info["images"])
@@ -696,6 +1391,7 @@ class _DocxContentReader:
                     {
                         "text": " ".join(p_texts).strip(),
                         "images": cell_imgs,
+                        "paragraphs": cell_paras,
                         "colspan": colspan,
                         "vmerge": vmerge,
                         "rowspan": 1,
@@ -703,6 +1399,45 @@ class _DocxContentReader:
                 )
             if row_cells:
                 raw_grid.append(row_cells)
+
+        # Unwrap 1-column decorative border boxes or 2-column (label | question body) handout tables.
+        unwrap_blocks: list[dict[str, Any]] | None = None
+        if raw_grid and all(len(row) == 1 for row in raw_grid):
+            inner_paras = [p for row in raw_grid for p in row[0]["paragraphs"]]
+            if any(
+                match_question_start(p.get("text", ""), allow_unnumbered=True) is not None
+                or is_section_heading(p.get("text", ""))
+                or printed_answers.is_answer_chapter_heading(p.get("text", ""))
+                for p in inner_paras
+            ):
+                unwrap_blocks = inner_paras
+        elif raw_grid and all(len(row) == 2 for row in raw_grid):
+            non_empty_rows = [row for row in raw_grid if row[0]["text"] or row[1]["text"] or row[1]["images"]]
+            if non_empty_rows:
+                all_label_rows = True
+                candidate_blocks: list[dict[str, Any]] = []
+                for row in non_empty_rows:
+                    c0_text = row[0]["text"].strip()
+                    m_lbl = match_question_start(c0_text, allow_unnumbered=True)
+                    if (
+                        m_lbl is None
+                        or m_lbl["is_plain_numeric"]
+                        or m_lbl["rest"].strip()
+                        or (not row[1]["text"] and not row[1]["images"])
+                    ):
+                        all_label_rows = False
+                        break
+                    c1_paras = [
+                        p
+                        for p in row[1]["paragraphs"]
+                        if p["text"].strip() or p["images"] or p["has_vector"] or p["ole_fallback"]
+                    ]
+                    if c1_paras:
+                        first_p = {**c1_paras[0], "text": f"{c0_text} {c1_paras[0]['text']}".strip()}
+                        candidate_blocks.append(first_p)
+                        candidate_blocks.extend(c1_paras[1:])
+                if all_label_rows and candidate_blocks:
+                    unwrap_blocks = candidate_blocks
 
         # Resolve vertical merges (vMerge='restart' followed by 'continue')
         has_merge = False
@@ -787,6 +1522,7 @@ class _DocxContentReader:
             "is_table": True,
             "table_rows": plain_rows,
             "option_cells": option_cells or None,
+            "unwrap_blocks": unwrap_blocks,
         }
 
     @staticmethod
@@ -935,12 +1671,146 @@ def _iter_body_blocks(body: Any, reader: _DocxContentReader) -> list[dict[str, A
             if tag == "p":
                 blocks.append(reader.read_paragraph(child))
             elif tag == "tbl":
-                blocks.append(reader.read_table(child))
+                tbl_block = reader.read_table(child)
+                unwrapped = tbl_block.get("unwrap_blocks")
+                if unwrapped:
+                    blocks.extend(unwrapped)
+                else:
+                    blocks.append(tbl_block)
             elif tag in {"sdt", "sdtContent", "customXml"}:
                 visit(child)
 
     visit(body)
     return blocks
+
+
+def _expand_multiline_blocks(blocks: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """Split <w:br/>-joined paragraph blocks when a later line starts a heading, notice, or new question."""
+    expanded: list[dict[str, Any]] = []
+    for block in blocks:
+        if block.get("is_table"):
+            expanded.append(block)
+            continue
+        text = str(block.get("text") or "")
+        if "\n" not in text:
+            expanded.append(block)
+            continue
+        lines = text.split("\n")
+        has_boundary = any(
+            printed_answers.is_answer_chapter_heading(line)
+            or _NOTICE_HEADER_RE.match(line)
+            or is_section_heading(line)
+            or match_question_start(line, allow_unnumbered=True) is not None
+            for line in lines[1:]
+        )
+        if not has_boundary:
+            expanded.append(block)
+            continue
+        imgs = list(block.get("images") or [])
+        img_lines = list(block.get("_image_lines") or [])
+        by_line: dict[int, list[dict[str, Any]]] = {}
+        for idx_i, img in enumerate(imgs):
+            li = img_lines[idx_i] if idx_i < len(img_lines) else len(lines) - 1
+            li = max(0, min(len(lines) - 1, int(li)))
+            by_line.setdefault(li, []).append(img)
+        for li, line in enumerate(lines):
+            sub_imgs = by_line.get(li, [])
+            if not line.strip() and not sub_imgs:
+                continue
+            expanded.append(
+                {
+                    "kind": "paragraph",
+                    "text": line,
+                    "images": sub_imgs,
+                    "has_vector": bool(block.get("has_vector")) if li == 0 else False,
+                    "ole_fallback": bool(block.get("ole_fallback")) if li == 0 else False,
+                    "unreadable_meta": bool(block.get("unreadable_meta")) if li == 0 else False,
+                    "is_table": False,
+                }
+            )
+    return expanded
+
+
+def _block_has_option_pair(block: dict[str, Any]) -> bool:
+    if block.get("option_cells"):
+        return True
+    text = str(block.get("text") or "")
+    letters = {_norm_letter(m.group(1)) for m in _OPTION_TOKEN_RE.finditer(text)}
+    return "A" in letters and "B" in letters
+
+
+def find_answer_chapter_split(blocks: list[dict[str, Any]]) -> int | None:
+    """Locate a genuine end-of-document answer chapter heading without mistaking per-question inline tags."""
+    candidates: list[tuple[int, str]] = []
+    counts: dict[str, int] = {}
+    for idx, block in enumerate(blocks):
+        if block.get("is_table"):
+            continue
+        raw = str(block.get("text") or "").strip()
+        if printed_answers.is_answer_chapter_heading(raw):
+            norm_key = re.sub(r"\s+", "", raw)
+            candidates.append((idx, norm_key))
+            counts[norm_key] = counts.get(norm_key, 0) + 1
+
+    if not candidates:
+        return None
+
+    for idx, norm_key in candidates:
+        # A heading text repeated multiple times (e.g. 【参考答案】 under every question) is inline, not a chapter.
+        if counts.get(norm_key, 0) >= 2:
+            continue
+        tail = blocks[idx + 1 :]
+        # Real answer chapters do not contain student multiple-choice option lists (A. ... B. ...).
+        if any(_block_has_option_pair(b) for b in tail):
+            continue
+        # If bracketed like 【参考答案】 right after the first question and followed immediately by an
+        # unnumbered answer before later questions, treat it as an inline tag.
+        raw_heading = str(blocks[idx].get("text") or "").strip()
+        if raw_heading.startswith(("【", "[")):
+            next_non_empty = next(
+                (b for b in tail if str(b.get("text") or "").strip() or b.get("images") or b.get("table_rows")), None
+            )
+            if next_non_empty is not None and not next_non_empty.get("table_rows"):
+                nxt_txt = str(next_non_empty.get("text") or "").strip()
+                starts_entry = bool(
+                    match_question_start(nxt_txt) is not None
+                    or is_section_heading(nxt_txt)
+                    or printed_answers.COMPACT_RANGE_RE.search(nxt_txt)
+                    or len(list(printed_answers.COMPACT_PAIR_RE.finditer(nxt_txt))) >= 2
+                )
+                if not starts_entry:
+                    later_questions = sum(
+                        1
+                        for b in tail[1:]
+                        if not b.get("is_table") and match_question_start(str(b.get("text") or "")) is not None
+                    )
+                    if later_questions >= 1:
+                        continue
+        return idx
+    return None
+
+
+def _next_non_empty_block(blocks: list[dict[str, Any]], start_idx: int) -> dict[str, Any] | None:
+    for j in range(start_idx, len(blocks)):
+        b = blocks[j]
+        if (
+            str(b.get("text") or "").strip()
+            or b.get("images")
+            or b.get("has_vector")
+            or b.get("ole_fallback")
+            or b.get("is_table")
+        ):
+            return b
+    return None
+
+
+def _block_is_empty(block: dict[str, Any]) -> bool:
+    return not (
+        str(block.get("text") or "").strip()
+        or block.get("images")
+        or block.get("has_vector")
+        or block.get("ole_fallback")
+    )
 
 
 def extract_docx(source: Path) -> dict[str, Any]:
@@ -980,32 +1850,30 @@ def extract_docx(source: Path) -> dict[str, Any]:
             raise ValueError("DOCX 正文为空")
 
         reader = _DocxContentReader(archive, rels, _NumberingResolver(num_root, styles_root))
-        all_blocks = _iter_body_blocks(body, reader)
+        raw_body_blocks = _iter_body_blocks(body, reader)
+        all_blocks = _expand_multiline_blocks(raw_body_blocks)
 
     # 1. Split document body into exam blocks and optional end-of-document answer chapter
-    answer_split_idx: int | None = None
-    for idx, block in enumerate(all_blocks):
-        if not block.get("is_table") and printed_answers.is_answer_chapter_heading(block.get("text", "")):
-            answer_split_idx = idx
-            break
-
+    answer_split_idx = find_answer_chapter_split(all_blocks)
     exam_blocks = all_blocks[:answer_split_idx] if answer_split_idx is not None else all_blocks
     answer_chapter_blocks = all_blocks[answer_split_idx + 1 :] if answer_split_idx is not None else []
 
-    # 2. Segment exam_blocks into sections & numbered questions (skipping front-matter instructions)
+    # 2. Segment exam_blocks into sections & numbered/handout questions (skipping front-matter instructions)
     raw_questions: list[dict[str, Any]] = []
     current_section = ""
     group_idx = 0
+    last_plain_num_in_group: int | None = None
     in_notice = False
     current_q: dict[str, Any] | None = None
 
     def flush_q() -> None:
         nonlocal current_q
         if current_q is not None:
-            raw_questions.append(current_q)
+            if any(not _block_is_empty(b) for b in current_q["blocks"]):
+                raw_questions.append(current_q)
             current_q = None
 
-    for block in exam_blocks:
+    for b_idx, block in enumerate(exam_blocks):
         text = str(block.get("text") or "").strip()
         has_imgs = bool(block.get("images"))
         if not text and not has_imgs and not block.get("has_vector") and not block.get("ole_fallback"):
@@ -1014,33 +1882,112 @@ def extract_docx(source: Path) -> dict[str, Any]:
         if not block.get("is_table") and _NOTICE_HEADER_RE.match(text):
             in_notice = True
             continue
-        if not block.get("is_table") and _SECTION_RE.match(text) and not _QUESTION_START_RE.match(text):
+
+        # Check explicit section headings (一、选择题 / 题型一 / 考点二 / 课后巩固练习 ...)
+        if not block.get("is_table") and is_section_heading(text):
             in_notice = False
             flush_q()
             current_section = text[:120]
             continue
 
-        q_match = None if block.get("is_table") else _QUESTION_START_RE.match(text)
-        if q_match:
-            num = int(q_match.group(1))
-            rest = q_match.group(2).strip()
+        allow_rp = current_q is None or current_q.get("style") == "right_paren"
+        allow_pn = current_q is None or current_q.get("style") == "paren_num"
+        q_match = (
+            None
+            if block.get("is_table")
+            else match_question_start(text, allow_right_paren=allow_rp, allow_paren_num=allow_pn, allow_unnumbered=True)
+        )
+        if q_match is not None and q_match["is_unnumbered"]:
+            # Distinguish unnumbered section banner (e.g. 【变式训练】 followed by 1. / 变式1-1)
+            # from an unnumbered single question (e.g. 【变式】已知... or 【变式】\n已知...).
+            rest = q_match["rest"].strip()
+            nxt = _next_non_empty_block(exam_blocks, b_idx + 1)
+            nxt_txt = str(nxt.get("text") or "").strip() if nxt is not None else ""
+            nxt_is_q = bool(
+                nxt is not None
+                and not nxt.get("is_table")
+                and match_question_start(nxt_txt, allow_right_paren=True, allow_unnumbered=False) is not None
+            )
+            nxt_is_sec = bool(nxt is not None and not nxt.get("is_table") and is_section_heading(nxt_txt))
+            nxt_is_sol = bool(nxt is not None and printed_answers.INLINE_TAG_RE.match(nxt_txt))
+            if not rest:
+                if nxt is None or nxt_is_q or nxt_is_sec or nxt_is_sol:
+                    in_notice = False
+                    flush_q()
+                    current_section = text[:120]
+                    continue
+            elif _looks_like_short_subtitle(rest) and (nxt_is_q or nxt_is_sec):
+                in_notice = False
+                flush_q()
+                current_section = text[:120]
+                continue
+
+        if q_match is not None:
+            num = int(q_match["number"])
+            rest = q_match["rest"].strip()
             if in_notice and not raw_questions and not current_section and _INSTRUCTION_RE.search(rest):
                 continue
             in_notice = False
-            if current_q is not None and num == 1 and current_q["number"] >= 1:
+            if (
+                q_match["is_plain_numeric"]
+                and num == 1
+                and last_plain_num_in_group is not None
+                and last_plain_num_in_group >= 1
+            ):
                 # Per-section restarted numbering (e.g., 二、填空题 starts from 1 again)
                 flush_q()
                 group_idx += 1
+                last_plain_num_in_group = None
             else:
                 flush_q()
+            if q_match["is_plain_numeric"]:
+                last_plain_num_in_group = num
             first_block = {**block, "text": rest}
-            current_q = {"group_idx": group_idx, "section": current_section, "number": num, "blocks": [first_block]}
+            current_q = {
+                "group_idx": group_idx,
+                "section": current_section,
+                "number": num,
+                "raw_number": num,
+                "label": q_match["label"],
+                "label_key": q_match["label_key"],
+                "alias_key": q_match["alias_key"],
+                "is_plain_numeric": q_match["is_plain_numeric"],
+                "is_example": q_match["is_example"],
+                "is_compound": q_match["is_compound"],
+                "is_unnumbered": q_match["is_unnumbered"],
+                "style": q_match["style"],
+                "blocks": [first_block],
+            }
             continue
 
         if current_q is not None:
             current_q["blocks"].append(block)
 
     flush_q()
+
+    # 2b. Normalize card numbers & groups so handout docs (例1 / 变式1-1 / 1-1) stay in exact reading order
+    # without fragmented groups, while plain numeric exams and pure monotonic example sheets preserve printed numbers.
+    has_non_plain = any(not item["is_plain_numeric"] for item in raw_questions)
+    pure_monotonic_examples = (
+        bool(raw_questions)
+        and all(item["is_example"] and not item["is_compound"] and not item["is_unnumbered"] for item in raw_questions)
+        and all(
+            raw_questions[i]["raw_number"] > raw_questions[i - 1]["raw_number"] for i in range(1, len(raw_questions))
+        )
+    )
+    if has_non_plain and not pure_monotonic_examples:
+        for seq_idx, item in enumerate(raw_questions, start=1):
+            item["group_idx"] = 0
+            item["number"] = seq_idx
+            item["source_kind"] = "unknown"
+    elif pure_monotonic_examples:
+        for item in raw_questions:
+            item["group_idx"] = 0
+            item["number"] = item["raw_number"]
+            item["source_kind"] = "example"
+    else:
+        for item in raw_questions:
+            item["source_kind"] = "unknown"
 
     # 3. Parse each question: strip inline answers/analyses, parse options, normalize prose/math
     parsed_questions: list[dict[str, Any]] = []
@@ -1052,6 +1999,7 @@ def extract_docx(source: Path) -> dict[str, Any]:
         q_blocks = split["question_blocks"]
         raw_stem, raw_opts, bound_figs = _extract_stem_and_options(q_blocks)
         fixed_stem = textnorm.fix_symbols(raw_stem)
+        fixed_stem, leading_type = textnorm.strip_type_label(fixed_stem)
         fixed_opts = {k: textnorm.fix_symbols(v) for k, v in raw_opts.items()}
         fixed_ans = textnorm.fix_symbols(split["answer"])
         fixed_ana = textnorm.fix_symbols(split["analysis"])
@@ -1062,12 +2010,12 @@ def extract_docx(source: Path) -> dict[str, Any]:
                 "options": fixed_opts,
                 "answer": fixed_ans,
                 "analysis": fixed_ana,
-                "question_type": "unknown",
+                "question_type": leading_type or "unknown",
             }
         )
         qtype = _infer_word_question_type(
             item["section"],
-            tidied.get("question_type"),
+            tidied.get("question_type") or leading_type,
             tidied["stem"],
             tidied.get("options") or {},
             bound_figs,
@@ -1086,6 +2034,12 @@ def extract_docx(source: Path) -> dict[str, Any]:
                 "group_idx": item["group_idx"],
                 "section": item["section"],
                 "number": item["number"],
+                "raw_number": item["raw_number"],
+                "label": item["label"],
+                "label_key": item["label_key"],
+                "alias_key": item["alias_key"],
+                "is_plain_numeric": item["is_plain_numeric"],
+                "source_kind": item["source_kind"],
                 "question_type": qtype,
                 "stem": tidied["stem"].strip(),
                 "options": tidied.get("options") or {},
@@ -1130,35 +2084,71 @@ def _align_chapter_answers(questions: list[dict[str, Any]], entries: list[dict[s
                 q["flags"].append(f"{FLAG_ANSWER_MISMATCH_PREFIX}未自动匹配到本题答案，请对照原卷核对")
         return
 
+    by_group_label: dict[tuple[int, str], list[dict[str, Any]]] = {}
+    by_label: dict[str, list[dict[str, Any]]] = {}
+    by_alias: dict[str, list[dict[str, Any]]] = {}
     by_group_num: dict[tuple[int, int], list[dict[str, Any]]] = {}
     by_num: dict[int, list[dict[str, Any]]] = {}
     for q in questions:
+        lkey = str(q.get("label_key") or f"num:{q['number']}")
+        akey = str(q.get("alias_key") or lkey)
+        by_group_label.setdefault((q["group_idx"], lkey), []).append(q)
+        by_label.setdefault(lkey, []).append(q)
+        by_alias.setdefault(akey, []).append(q)
         by_group_num.setdefault((q["group_idx"], q["number"]), []).append(q)
         by_num.setdefault(q["number"], []).append(q)
 
+    # Count how many entries share each label_key so repeated handout exercises (e.g. two 变式训练 1., 2.)
+    # align sequentially in order when counts match, while genuine ambiguity in an exam is still flagged.
+    entry_label_counts: dict[str, int] = {}
+    for entry in entries:
+        e_lkey = str(entry.get("label_key") or f"num:{entry['number']}")
+        entry_label_counts[e_lkey] = entry_label_counts.get(e_lkey, 0) + 1
+    has_handout_labels = any(not q.get("is_plain_numeric", True) for q in questions)
+
     matched_q_ids: set[int] = set()
-    unmatched_nums: list[int] = []
+    unmatched_labels: list[str] = []
 
     for entry in entries:
-        num = entry["number"]
-        sec_idx = entry["section_idx"]
-        target: dict[str, Any] | None = None
-        candidates_gn = by_group_num.get((sec_idx, num), [])
-        candidates_n = by_num.get(num, [])
+        num = int(entry.get("number") or 0)
+        sec_idx = int(entry.get("section_idx") or 0)
+        e_lkey = str(entry.get("label_key") or f"num:{num}")
+        e_akey = str(entry.get("alias_key") or e_lkey)
+        e_disp = str(entry.get("label") or num)
+        is_named_entry = not e_lkey.startswith("num:") or "-" in e_lkey
 
-        if len(candidates_gn) == 1:
+        target: dict[str, Any] | None = None
+        candidates_gl = by_group_label.get((sec_idx, e_lkey), [])
+        candidates_l = by_label.get(e_lkey, [])
+        candidates_a = by_alias.get(e_akey, [])
+        candidates_gn = by_group_num.get((sec_idx, num), []) if num > 0 else []
+        candidates_n = by_num.get(num, []) if num > 0 else []
+
+        if len(candidates_gl) == 1:
+            target = candidates_gl[0]
+        elif len(candidates_l) == 1:
+            target = candidates_l[0]
+        elif len(candidates_a) == 1:
+            target = candidates_a[0]
+        elif has_handout_labels and len(candidates_l) > 1 and entry_label_counts.get(e_lkey, 0) == len(candidates_l):
+            target = next((c for c in candidates_l if id(c) not in matched_q_ids), None)
+        elif not is_named_entry and len(candidates_gn) == 1:
             target = candidates_gn[0]
-        elif len(candidates_n) == 1:
+        elif not is_named_entry and len(candidates_n) == 1:
             target = candidates_n[0]
-        elif len(candidates_n) > 1:
+        elif not is_named_entry and len(candidates_n) > 1:
             for cand in candidates_n:
                 cand["flags"].append(
                     f"{FLAG_ANSWER_MISMATCH_PREFIX}题号 {num} 在卷中重复出现，答案未能唯一对应，请对照原卷核对"
                 )
-            unmatched_nums.append(num)
+            unmatched_labels.append(e_disp)
             continue
         else:
-            unmatched_nums.append(num)
+            unmatched_labels.append(e_disp)
+            continue
+
+        if target is None:
+            unmatched_labels.append(e_disp)
             continue
 
         matched_q_ids.add(id(target))
@@ -1181,12 +2171,19 @@ def _align_chapter_answers(questions: list[dict[str, Any]], entries: list[dict[s
         if entry["images"]:
             target["solution_images"].extend(entry["images"])
 
-    if unmatched_nums:
-        nums_str = "、".join(str(n) for n in sorted(set(unmatched_nums))[:10])
-        warnings.append(f"卷末参考答案中有题号（第 {nums_str} 题）未能对应到正文题目，请对照原卷核对。")
+    if unmatched_labels:
+        unique_unmatched = list(dict.fromkeys(unmatched_labels))
+        if all(lbl.isdigit() for lbl in unique_unmatched):
+            nums_str = "、".join(str(n) for n in sorted({int(x) for x in unique_unmatched})[:10])
+            warnings.append(f"卷末参考答案中有题号（第 {nums_str} 题）未能对应到正文题目，请对照原卷核对。")
+        else:
+            lbls_str = "、".join(unique_unmatched[:10])
+            warnings.append(f"卷末参考答案中有题号（{lbls_str}）未能对应到正文题目，请对照原卷核对。")
 
     for q in questions:
         if id(q) not in matched_q_ids and not q["answer"] and not q["analysis"]:
-            q["flags"].append(
-                f"{FLAG_ANSWER_MISMATCH_PREFIX}本卷附有参考答案章节，但未匹配到第 {q['number']} 题答案，请核对"
-            )
+            if q.get("is_plain_numeric", True):
+                q_desc = f"第 {q['number']} 题"
+            else:
+                q_desc = f"第 {q['number']} 题（{q.get('label') or q['number']}）"
+            q["flags"].append(f"{FLAG_ANSWER_MISMATCH_PREFIX}本卷附有参考答案章节，但未匹配到{q_desc}答案，请核对")

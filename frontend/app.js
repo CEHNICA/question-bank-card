@@ -712,6 +712,8 @@ const QBFigureJoin = (() => {
         ...(box.candidate_key ? { candidate_key: box.candidate_key } : {}),
         ...(typeof box.caption === "string" ? { caption: box.caption } : {}),
         ...(typeof box.layout === "string" && box.layout ? { layout: box.layout } : {}),
+        ...(typeof box.width_mm === "number" && Number.isFinite(box.width_mm) ? { width_mm: box.width_mm } : {}),
+        ...(typeof box.align === "string" && box.align ? { align: box.align } : {}),
         ...(typeof box.anchor === "string" ? { anchor: box.anchor, ...(box.anchor_host ? { anchor_host: box.anchor_host } : {}) } : {}),
         ...(typeof box.row_group === "string" ? { row_group: box.row_group } : {})
       };
@@ -955,6 +957,8 @@ const QBManualCrop = (() => {
       ...(box.label_offset ? { label_offset: { ...box.label_offset } } : {}),
       ...(typeof box.caption === "string" && box.caption.trim() ? { caption: box.caption.trim() } : {}),
       ...(typeof box.layout === "string" && box.layout ? { layout: box.layout } : {}),
+      ...(typeof box.width_mm === "number" && Number.isFinite(box.width_mm) ? { width_mm: box.width_mm } : {}),
+      ...(typeof box.align === "string" && box.align ? { align: box.align } : {}),
       ...(typeof box.anchor === "string" && box.anchor.trim() ? { anchor: box.anchor.trim() } : {}),
       ...(typeof box.row_group === "string" && box.row_group.trim() ? { row_group: box.row_group.trim() } : {})
     })), ignored: [...ignored].sort() };
@@ -4102,6 +4106,10 @@ if (typeof window !== "undefined" && typeof document !== "undefined") {
   }
 
   function stopWatchingCardOptions(card) {
+    if (card?._figWysiwyg) {
+      card._figWysiwyg.destroy();
+      card._figWysiwyg = null;
+    }
     if (!cardOptionObserver || !watchedCards.has(card)) return;
     watchedCards.delete(card);
     cardOptionObserver.unobserve(card);
@@ -6613,13 +6621,59 @@ if (typeof window !== "undefined" && typeof document !== "undefined") {
         rendered.hidden = false;
         rendered.append(el("p", "hint", q.ocr_pending ? "AI 正在读取左侧原图……" : "原图题已保留在左侧，可直接审核，也可识读为文字。"));
       }
-    } else if (q.stem || q.body_mode === "source_image") R.renderQuestion(rendered, content(q), {
-      showNumber: false,
-      marks: reviewMarks(q),
-      showAnswer: "collapsed",
-      answerSummary: (q.answer || q.analysis) ? "原卷答案与解析（已识别）" : "答案与解析",
-      figureAction: (figure) => tableAction(q, figure)
-    });
+    } else if (q.stem || q.body_mode === "source_image") {
+      const renderCardBody = (targetQ) => {
+        R.renderQuestion(rendered, content(targetQ), {
+          showNumber: false,
+          marks: reviewMarks(targetQ),
+          showAnswer: "collapsed",
+          answerSummary: (targetQ.answer || targetQ.analysis) ? "原卷答案与解析（已识别）" : "答案与解析",
+          figureAction: (figure) => tableAction(targetQ, figure)
+        });
+      };
+      renderCardBody(q);
+      if (q.body_mode !== "source_image" && (q.figures || []).length && window.QBFigureWysiwyg?.attach) {
+        let liveQ = q;
+        let figSaveSeq = 0;
+        const ctrl = window.QBFigureWysiwyg.attach(rendered, {
+          getFigures: () => liveQ.figures || [],
+          getStem: () => liveQ.stem || "",
+          disabled: () => state.editing.has(liveQ.id),
+          onChange: async (nextFigures, meta) => {
+            const seq = ++figSaveSeq;
+            const prevQ = liveQ;
+            liveQ = { ...liveQ, figures: nextFigures };
+            renderCardBody(liveQ);
+            ctrl.refresh();
+            try {
+              const res = await api(`/api/questions/${liveQ.id}/figure-display`, {
+                method: "POST",
+                body: { figures: meta.patches, by: "human" }
+              });
+              if (seq !== figSaveSeq) return;
+              const updated = res?.question ? normalizeRegionRead(res.question) : liveQ;
+              liveQ = updated;
+              const idx = state.questions.findIndex((item) => item.id === updated.id);
+              if (idx >= 0) state.questions[idx] = updated;
+              state.rendered.set(updated.id, questionSignature(updated));
+              renderCardBody(updated);
+              ctrl.refresh();
+              const label = meta.type === "resize" ? "已保存配图大小"
+                : meta.type === "reset" ? "已还原配图默认样式"
+                : "已保存配图位置与排布";
+              toast(label, "success");
+            } catch (error) {
+              if (seq !== figSaveSeq) return;
+              liveQ = prevQ;
+              renderCardBody(prevQ);
+              ctrl.refresh();
+              toast(error.message || "保存配图设置失败", "error");
+            }
+          }
+        });
+        card._figWysiwyg = ctrl;
+      }
+    }
     else rendered.append(el("p", "hint", "还没有题面"));
     body.append(rendered);
     if (q.body_mode === "source_image" && q.ocr_suggestion && Object.keys(q.ocr_suggestion).length) body.append(readingSuggestionPanel(q));
@@ -8606,6 +8660,7 @@ if (typeof window !== "undefined" && typeof document !== "undefined") {
     const tableTools = stemToolbar.element;
 
     let draftFigureUploading = false;
+    let draftFigures = (q.figures || []).map((fig) => ({ ...fig }));
     async function uploadDraftFigureFiles(files, slot = "stem") {
       if (!files.length || draftFigureUploading) return;
       const targetSlot = slot === "stem" || OPTION_KEYS.includes(slot) ? slot : "stem";
@@ -8620,7 +8675,16 @@ if (typeof window !== "undefined" && typeof document !== "undefined") {
           const result = await api(`/api/questions/${q.id}/figures/upload`, { method: "POST", form });
           const updated = result?.question;
           if (updated) {
+            const prevDraft = draftFigures;
             q.figures = updated.figures || [];
+            draftFigures = q.figures.map((fig, idx) => (prevDraft[idx] ? {
+              ...fig,
+              ...(prevDraft[idx].width_mm !== undefined ? { width_mm: prevDraft[idx].width_mm } : {}),
+              ...(prevDraft[idx].layout ? { layout: prevDraft[idx].layout } : {}),
+              ...(prevDraft[idx].align ? { align: prevDraft[idx].align } : {}),
+              ...(prevDraft[idx].anchor ? { anchor: prevDraft[idx].anchor, anchor_host: prevDraft[idx].anchor_host || "stem" } : {}),
+              ...(prevDraft[idx].row_group ? { row_group: prevDraft[idx].row_group } : {}),
+            } : { ...fig }));
             q.figure_review = updated.figure_review;
             q.flags = updated.flags;
             q.state = updated.state;
@@ -8630,7 +8694,7 @@ if (typeof window !== "undefined" && typeof document !== "undefined") {
             if (idx >= 0) state.questions[idx] = { ...state.questions[idx], ...updated };
           }
           if (OPTION_KEYS.includes(targetSlot)) optionEditor.ensureKeyVisible(targetSlot);
-          optionEditor.updateFigures(q.figures || []);
+          optionEditor.updateFigures(draftFigures);
           update();
           toast(targetSlot === "stem" ? "已添加为题干配图" : `已添加为选项 ${targetSlot} 配图`, "success");
         }
@@ -8705,12 +8769,21 @@ if (typeof window !== "undefined" && typeof document !== "undefined") {
       fitAnswerBoxes();
     });
 
-    const collect = () => ({
+    const collectText = () => ({
       stem: stem.value,
       options: Object.fromEntries(OPTION_KEYS.map((k) => [k, optionInputs[k].value]).filter(([, v]) => v.trim())),
       question_type: typeSelect.value,
       answer: answer.value,
       analysis: analysis.value
+    });
+    const collectFigurePatches = () => (
+      draftFigures.length && window.QBFigureWysiwyg?.buildDisplayPatches
+        ? window.QBFigureWysiwyg.buildDisplayPatches(draftFigures)
+        : []
+    );
+    const collect = () => ({
+      ...collectText(),
+      ...(draftFigures.length ? { figure_display: collectFigurePatches() } : {})
     });
 
     const aiWidget = H.createAiRecommendWidget({
@@ -8762,9 +8835,19 @@ if (typeof window !== "undefined" && typeof document !== "undefined") {
     const previewBox = el("div", "editor-preview-box");
     const preview = el("div", "editor-preview");
     const positionHint = window.QBShortcutHelp?.hintDismissed?.("editor-position")
-      ? el("p", "editor-position-hint", "") : el("p", "editor-position-hint", "点击输入框，预览会标出正在修改的位置。");
+      ? el("p", "editor-position-hint", "") : el("p", "editor-position-hint", "点击输入框可定位文字；点击预览里的配图可像 Word 一样拖角缩放与调整环绕位置。");
     positionHint.hidden = !positionHint.textContent;
-    previewBox.append(el("p", "preview-label", "预览 · 随输入实时更新"), positionHint, preview);
+    previewBox.append(el("p", "preview-label", "预览 · 随输入实时更新（点图可拖角缩放/换位）"), positionHint, preview);
+    const editorFigWysiwyg = window.QBFigureWysiwyg?.attach
+      ? window.QBFigureWysiwyg.attach(preview, {
+        getFigures: () => draftFigures,
+        getStem: () => stem.value,
+        onChange: (nextFigures) => {
+          draftFigures = nextFigures;
+          update();
+        }
+      })
+      : null;
 
     const editableSiblings = () => [...document.querySelectorAll(".card:not(.compact)")]
       .map((node) => state.questions.find((item) => String(item.id) === node.dataset.id)).filter(Boolean);
@@ -8782,6 +8865,7 @@ if (typeof window !== "undefined" && typeof document !== "undefined") {
       openEditor(target, other);
     };
 
+    const initialTextSnapshot = JSON.stringify(collectText());
     const initialSnapshot = JSON.stringify(collect());
     const folded = state.questions.length - siblings.length;
     const barObj = H.buildEditorBar({
@@ -8829,7 +8913,7 @@ if (typeof window !== "undefined" && typeof document !== "undefined") {
     const update = (event) => {
       const map = buildInputsMap();
       if (event?.target && map.has(event.target)) cursorSync.setActiveInput(event.target);
-      optionEditor.syncVisibility(typeSelect.value, q.figures || []);
+      optionEditor.syncVisibility(typeSelect.value, draftFigures);
       stemToolbar.syncTypeState();
       syncDirtyBadge();
       if (frame) return;
@@ -8839,11 +8923,12 @@ if (typeof window !== "undefined" && typeof document !== "undefined") {
         const scroll = { top: preview.scrollTop, left: preview.scrollLeft };
         R.renderQuestion(
           preview,
-          { ...content(q), ...data, body_mode: "text", options: optionBox.hidden ? {} : data.options },
+          { ...content(q), ...data, figures: draftFigures, body_mode: "text", options: optionBox.hidden ? {} : data.options },
           { showNumber: false, showAnswer: "open", trackSource: true }
         );
         preview.scrollTop = scroll.top;
         preview.scrollLeft = scroll.left;
+        editorFigWysiwyg?.refresh();
         cursorSync.showPosition();
       });
     };
@@ -8900,7 +8985,21 @@ if (typeof window !== "undefined" && typeof document !== "undefined") {
       saveButton.disabled = true;
       editGuard.setSaving(q.id, true);
       try {
-        const data = collect();
+        const textData = collectText();
+        const textChanged = JSON.stringify(textData) !== initialTextSnapshot;
+        const figurePatches = collectFigurePatches();
+        if (!textChanged && figurePatches.length) {
+          const result = await api(`/api/questions/${q.id}/figure-display`, {
+            method: "POST",
+            body: { figures: figurePatches, by: "human" }
+          });
+          close(false);
+          applyQuestion(result);
+          toast("已保存配图大小与位置（未改动题面文字，原审批状态保留）", "success");
+          setCurrent(q.id, { focus: true });
+          return;
+        }
+        const data = { ...textData, ...(figurePatches.length ? { figure_display: figurePatches } : {}) };
         if (optionBox.hidden) data.options = {};
         const result = await api(`/api/questions/${q.id}/text`, { method: "POST", body: { ...data, approve: false } });
         close(false);
@@ -8920,6 +9019,7 @@ if (typeof window !== "undefined" && typeof document !== "undefined") {
     });
     function close(rerender = true) {
       aiWidget.abort();
+      editorFigWysiwyg?.destroy();
       cursorSync.teardown();
       editGuard.release(q.id);
       state.editing.delete(q.id);
@@ -9624,6 +9724,8 @@ if (typeof window !== "undefined" && typeof document !== "undefined") {
           : exactCandidate ? { candidate_key: figureCandidateKey(exactCandidate) } : {}),
         ...(typeof f.caption === "string" && f.caption.trim() ? { caption: f.caption.trim() } : {}),
         ...(typeof f.layout === "string" && f.layout ? { layout: f.layout } : {}),
+        ...(typeof f.width_mm === "number" && Number.isFinite(f.width_mm) ? { width_mm: f.width_mm } : {}),
+        ...(typeof f.align === "string" && f.align ? { align: f.align } : {}),
         ...(typeof f.anchor === "string" && f.anchor.trim()
           ? { anchor: f.anchor.trim(), anchor_host: f.anchor_host === "analysis" ? "analysis" : "stem" } : {}),
         ...(typeof f.row_group === "string" && f.row_group.trim() ? { row_group: f.row_group.trim() } : {})

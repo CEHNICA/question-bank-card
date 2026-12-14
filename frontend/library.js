@@ -5421,6 +5421,7 @@ $("selectedViewCount").textContent = String(state.basket.length);
   // 收成同一种形状，谁也不该在下游处理「图宽是 -20」这种事。
   const FIGURE_WIDTH_MIN = 5, FIGURE_WIDTH_MAX = 178;
   const FIGURE_POSITIONS = ["left", "center", "right"];
+  const FIGURE_LAYOUT_MODES = ["auto", "block", "left", "right"];
   function normalizeFigureOverrides(value) {
     const result = {};
     Object.entries(value || {}).forEach(([id, setting]) => {
@@ -5441,6 +5442,7 @@ $("selectedViewCount").textContent = String(state.basket.length);
       if (breaks.length) entry.breaks = breaks;
       if (typeof setting.anchor === "string") entry.anchor = setting.anchor.trim().slice(0, 120);
       if (typeof setting.same_row === "boolean") entry.same_row = setting.same_row;
+      if (FIGURE_LAYOUT_MODES.includes(setting.layout)) entry.layout = setting.layout;
       if (Object.keys(entry).length) result[id] = entry;
     });
     return result;
@@ -6084,7 +6086,7 @@ $("selectedViewCount").textContent = String(state.basket.length);
           const printContent = figOverride && typeof QB.applyFigureLayoutOverrides === "function" && item.content?.body_mode !== "source_image"
             ? { ...item.content, figures: QB.applyFigureLayoutOverrides(item.content?.figures || [], figOverride) }
             : item.content;
-          QB.renderQuestion(block, printContent, { number, showAnswer: "none", floatStemFigures: false });
+          QB.renderQuestion(block, printContent, { number, showAnswer: "none", floatStemFigures: "explicit" });
           const origin = item.origin || item.content?.origin;
           // 原图题只建 .qb-stem，没有 .qb-stem-body。两边的插入点必须一样，
 // 否则这类题在屏幕上没题源、导出的卷子上有，老师照着屏幕核对会找不到。
@@ -6224,7 +6226,10 @@ if (ui.printOrigin.checked && origin) (block.querySelector(".qb-stem-body") || b
     // 题目编号。只看第一段的话，恰好是题干占满一页、配图被推到下一页的那种题 —— 量
     // 到的段落里一张图也没有，滑块只能退回一个猜的默认宽度。
     const images = Array.from(ui.paper.querySelectorAll(`.print-question[data-question-id="${CSS.escape(id)}"]`))
-      .flatMap(block => Array.from(block.querySelectorAll(".qb-figures .qb-figure img")));
+      .flatMap(block => [
+        ...Array.from(block.querySelectorAll(".qb-stem > .qb-figure.is-print-float img") || []),
+        ...Array.from(block.querySelectorAll(".qb-figures .qb-figure img") || []),
+      ]);
     return images.map(image => {
       // offsetWidth 是排版后的原始宽度；getBoundingClientRect 会把整张卷子的缩放
       // 一起算进来，量出来的是屏幕上的大小，不是印在纸上的大小。
@@ -6323,6 +6328,11 @@ if (ui.printOrigin.checked && origin) (block.querySelector(".qb-stem-body") || b
     if (resetAll) {
       resetAll.hidden = !Object.keys(setting).length;
       resetAll.disabled = printState.exporting;
+    }
+    const layoutSelect = $("printFigureLayout");
+    if (layoutSelect) {
+      layoutSelect.value = setting.layout || "";
+      layoutSelect.disabled = printState.exporting;
     }
     $("printFigureAlign").value = setting.align || "";
     $("printFigureAlign").disabled = printState.exporting;
@@ -7024,6 +7034,15 @@ if (ui.printOrigin.checked && origin) (block.querySelector(".qb-stem-body") || b
   $("printFigureAlign").addEventListener("change", () => {
     const id = $("printIndividualQuestion").value, align = $("printFigureAlign").value;
     changeFigureOverride(id, setting => (align ? { ...setting, align } : without(setting, "align")));
+  });
+  $("printFigureLayout")?.addEventListener("change", () => {
+    const id = $("printIndividualQuestion").value, layout = $("printFigureLayout").value;
+    changeFigureOverride(id, setting => {
+      if (!layout) return without(setting, "layout");
+      const next = { ...setting, layout };
+      if (layout === "left" || layout === "right") delete next.same_row;
+      return next;
+    });
   });
   $("printFigureAnchor")?.addEventListener("change", () => {
     const id = $("printIndividualQuestion").value;

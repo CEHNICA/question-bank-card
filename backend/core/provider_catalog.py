@@ -52,7 +52,7 @@ VISION = {
         "label": "MiniMax",
         "engine": "minimax_m3",
         "default_model": "MiniMax-M3",
-        "suggested": ["MiniMax-M3"],
+        "suggested": ["MiniMax-M3", "DeepSeek-Flash", "MiniMax-M4"],
         "free_models": [],
         "credential": ("minimax_key", "minimax_keys"),
         "environment": ("MINIMAX_API_KEY", "MINIMAX_API_KEYS_JSON"),

@@ -133,6 +133,8 @@ urlpatterns = [
     path("library-answer-editor.js", views.library_answer_editor_script),
     path("library-answer-editor.css", views._frontend("library-answer-editor.css", "text/css; charset=utf-8")),
     path("qb-editor-helpers.js", views._frontend("qb-editor-helpers.js", "application/javascript; charset=utf-8")),
+    path("qb-figure-wysiwyg.js", views._frontend("qb-figure-wysiwyg.js", "application/javascript; charset=utf-8")),
+    path("qb-figure-wysiwyg.css", views._frontend("qb-figure-wysiwyg.css", "text/css; charset=utf-8")),
     path("question-editor.css", views._frontend("question-editor.css", "text/css; charset=utf-8")),
     path(
         "library-unified-editor.js",

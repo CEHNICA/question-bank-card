@@ -10,6 +10,7 @@ import threading
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from typing import Any
+from unittest.mock import patch
 
 from django.test import TestCase, override_settings
 from PIL import Image
@@ -590,3 +591,50 @@ class WhiteboardTests(TestCase):
 
         events = list(companion_client.iter_sse_events(resp))
         self.assertEqual(events, [("delta", {"text": "诶，刚坐下就开始刷题啦！"})])
+
+    def test_minimax_deepseek_flash_fast_brain_uses_low_thinking(self) -> None:
+        ds_cfg = companion_client._build_fast_request_config("minimax", "DeepSeek-Flash")
+        self.assertTrue(ds_cfg["thinking"])
+        self.assertEqual(ds_cfg["reasoning_effort"], "low")
+        self.assertTrue(ds_cfg["supports_images"])
+
+        m3_cfg = companion_client._build_fast_request_config("minimax", "MiniMax-M3")
+        self.assertFalse(m3_cfg["thinking"])
+
+        deep_cfg = {
+            "provider": "minimax",
+            "model": "DeepSeek-Flash",
+            "base_url": "https://api.minimax.cn/v1",
+            "supports_images": True,
+            "thinking": True,
+            "reasoning_effort": "high",
+        }
+        with patch("core.library_ai_settings.saved_key_status", return_value={"minimax": {"configured": True}}):
+            fast_cfg, label = companion_client._resolve_fast_config({"fast_mode": "auto"}, deep_cfg)
+        self.assertIsNotNone(fast_cfg)
+        assert fast_cfg is not None
+        self.assertEqual(fast_cfg["model"], "DeepSeek-Flash")
+        self.assertTrue(fast_cfg["thinking"])
+        self.assertEqual(fast_cfg["reasoning_effort"], "low")
+        self.assertIn("DeepSeek-Flash 低思考档", label)
+
+        with (
+            patch(
+                "core.companion_client._fetch_raw_prefs",
+                return_value={"dual_mode": "dual", "fast_mode": "auto", "persona": "lively"},
+            ),
+            patch(
+                "core.plugins.load_companion_override_key",
+                return_value={
+                    "configured": True,
+                    "provider": "minimax",
+                    "model": "DeepSeek-Flash",
+                    "base_url": "https://api.minimax.cn/v1",
+                    "api_key": "sk-test-only",
+                },
+            ),
+            patch("core.companion_client.get_endpoint", return_value=("http://127.0.0.1:41901", "tok")),
+        ):
+            _meta, exec_brains = companion_client.resolve_brains_context(include_keys=True)
+        self.assertTrue(exec_brains["fast"]["thinking"])
+        self.assertEqual(exec_brains["fast"]["reasoning_effort"], "low")

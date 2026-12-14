@@ -30,7 +30,7 @@ _VISION_ENGINE_TO_PROVIDER = {
 }
 
 FAST_MODEL_SUGGESTIONS: dict[str, list[str]] = {
-    "minimax": [provider_catalog.MINIMAX_ANSWER_MODEL, "MiniMax-M3"],
+    "minimax": [provider_catalog.MINIMAX_ANSWER_MODEL, "DeepSeek-Flash", "MiniMax-M3", "MiniMax-M4"],
     "modelscope": ["Qwen/Qwen3.5-35B-A3B", "Qwen/Qwen3.5-27B"],
     "siliconflow": ["Qwen/Qwen3-VL-30B-A3B-Instruct", "Qwen/Qwen3-VL-32B-Instruct"],
     "gemini": ["gemini-2.5-flash-lite", "gemini-2.5-flash"],
@@ -386,6 +386,14 @@ def unavailable_js_stub(asset_name: str) -> tuple[bytes, str] | None:
     return None
 
 
+def _is_minimax_deepseek(model: object, resolved_model: object = "") -> bool:
+    for raw in (model, resolved_model):
+        text = str(raw or "").strip()
+        if text and text.lower().startswith("deepseek-"):
+            return True
+    return False
+
+
 def _build_fast_request_config(
     provider: str, model: str, *, base_url: str = "", supports_images: bool | None = None, resolved_model: str = ""
 ) -> dict[str, Any]:
@@ -394,15 +402,17 @@ def _build_fast_request_config(
     can_see = bool(defaults.get("supports_images", True)) if supports_images is None else bool(supports_images)
     if provider == "minimax" and model in library_ai_settings.MINIMAX_TEXT_MODELS:
         can_see = False
-    is_forced_minimax_thinking = provider == "minimax" and (
-        library_ai_settings._is_minimax_m31(model) or library_ai_settings._is_minimax_m31(resolved_model)
+    use_low_thinking = provider == "minimax" and (
+        library_ai_settings._is_minimax_m31(model)
+        or library_ai_settings._is_minimax_m31(resolved_model)
+        or _is_minimax_deepseek(model, resolved_model)
     )
     out: dict[str, Any] = {
         "provider": provider,
         "model": model,
         "base_url": resolved_base,
         "supports_images": can_see,
-        "thinking": bool(is_forced_minimax_thinking),
+        "thinking": bool(use_low_thinking),
         "reasoning_effort": "low",
     }
     if resolved_model:
@@ -435,24 +445,31 @@ def _resolve_fast_config(
         deep_prov = str(deep_config.get("provider") or "")
         deep_req_model = str(deep_config.get("model") or deep_config.get("resolved_model") or "").strip()
         deep_resolved = str(deep_config.get("resolved_model") or "").strip()
-        if (
-            deep_prov == "minimax"
-            and (
-                library_ai_settings._is_minimax_m31(deep_resolved)
-                or library_ai_settings._is_minimax_m31(deep_req_model)
-            )
-            and deep_req_model
-        ):
-            return (
-                _build_fast_request_config(
-                    deep_prov,
-                    deep_req_model,
-                    base_url=str(deep_config.get("base_url") or ""),
-                    supports_images=bool(deep_config.get("supports_images", True)),
-                    resolved_model=deep_resolved,
-                ),
-                "自动快脑（M3.1-Flash 低思考档）",
-            )
+        if deep_prov == "minimax" and deep_req_model:
+            if library_ai_settings._is_minimax_m31(deep_resolved) or library_ai_settings._is_minimax_m31(
+                deep_req_model
+            ):
+                return (
+                    _build_fast_request_config(
+                        deep_prov,
+                        deep_req_model,
+                        base_url=str(deep_config.get("base_url") or ""),
+                        supports_images=bool(deep_config.get("supports_images", True)),
+                        resolved_model=deep_resolved,
+                    ),
+                    "自动快脑（M3.1-Flash 低思考档）",
+                )
+            if _is_minimax_deepseek(deep_req_model, deep_resolved):
+                return (
+                    _build_fast_request_config(
+                        deep_prov,
+                        deep_req_model,
+                        base_url=str(deep_config.get("base_url") or ""),
+                        supports_images=bool(deep_config.get("supports_images", True)),
+                        resolved_model=deep_resolved,
+                    ),
+                    "自动快脑（DeepSeek-Flash 低思考档）",
+                )
 
     try:
         model_prefs = preferences.load_configuration()
@@ -570,7 +587,6 @@ def resolve_brains_context(*, include_keys: bool = False) -> tuple[dict[str, Any
         ov_model = str(override.get("model") or provider_catalog.ANSWER_DEFAULTS[ov_prov]["model"])
         ov_base = str(override.get("base_url") or provider_catalog.ANSWER_DEFAULTS[ov_prov]["base_url"]).rstrip("/")
         override_cfg = _build_fast_request_config(ov_prov, ov_model, base_url=ov_base)
-        override_cfg["thinking"] = False
         if include_keys and override.get("api_key"):
             override_cfg["api_keys"] = [str(override["api_key"])]
 

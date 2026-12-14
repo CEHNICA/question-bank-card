@@ -16,6 +16,7 @@
   // 「智能」档下解答题留多少。
   const AUTO_FREE_RESPONSE = 30;
   const positions = new Set(["left", "center", "right"]);
+  const figureLayouts = new Set(["auto", "block", "left", "right"]);
   function pageSpec(options = {}) {
     const spec = options && options.paper_spec === "a3_2col" ? "a3_2col" : "a4";
     const seal = Boolean(options && options.seal_line);
@@ -50,6 +51,7 @@
       if (breaks.length) entry.breaks = breaks;
       if (typeof setting.anchor === "string") entry.anchor = setting.anchor.trim().slice(0, 120);
       if (typeof setting.same_row === "boolean") entry.same_row = setting.same_row;
+      if (figureLayouts.has(setting.layout)) entry.layout = setting.layout;
       if (Object.keys(entry).length) result[id] = entry;
     }
     return result;
@@ -192,7 +194,7 @@
       // （真实样本：九上第 227 题，六张图合起来 985px，页高 986px），二分找不到任何
       // 能放下的片段，整卷导出直接失败。组里每张图各自不许拆，组与组之间可以分页。
       // 选项反过来：一条选项列表被拆到两页比放不下更难读，所以仍按整块算。
-      const whole = child.matches(atomic) || (child.matches(".qb-options, .qb-option, .qb-figure-row-group") && outerHeight(child) <= pageHeight);
+      const whole = child.matches(atomic) || (child.matches(".qb-options, .qb-option, .qb-figure-row-group, .qb-stem.has-print-float") && outerHeight(child) <= pageHeight);
       if (whole) {
         const index = Array.prototype.indexOf.call(child.parentNode.childNodes, child);
         // 整块前面也要留一个可断点。一整块图表常常「自己放得下、跟着前面的文字就放不下」
@@ -305,15 +307,28 @@
     const defaultAlign = normalized.figure_align || "right";
     work.querySelectorAll(".print-question").forEach(question => {
       const setting = overrides[question.dataset.questionId] || {};
+      const floatedFigures = typeof question.querySelectorAll === "function"
+        ? Array.from(question.querySelectorAll(".qb-stem > .qb-figure.is-print-float"))
+        : [];
       const rows = typeof question.querySelectorAll === "function"
         ? Array.from(question.querySelectorAll(".qb-figures"))
         : (question.querySelector?.(".qb-figures") ? [question.querySelector(".qb-figures")] : []);
-      if (!rows.length) return;
-      const align = positions.has(setting.align) ? setting.align : defaultAlign;
-      const justify = align === "left" ? "flex-start" : align === "right" ? "flex-end" : "center";
+      if (!rows.length && !floatedFigures.length) return;
       const breakSet = new Set((setting.breaks || []).filter(index => index > 0));
       let globalIndex = 0;
+      floatedFigures.forEach(figure => {
+        const idx = globalIndex++;
+        const millimetres = setting.width ? setting.width[idx] : 0;
+        const image = figure.querySelector("img");
+        if (image && millimetres) image.dataset.figureWidth = String(millimetres);
+        if (figure.dataset) figure.dataset.examFigIndex = String(idx);
+      });
       rows.forEach(row => {
+        const persistedAlign = row.getAttribute?.("data-fig-align") || row.dataset?.figAlign || "";
+        const align = positions.has(setting.align)
+          ? setting.align
+          : (positions.has(persistedAlign) ? persistedAlign : defaultAlign);
+        const justify = align === "left" ? "flex-start" : align === "right" ? "flex-end" : "center";
         // flex 要用 flex-start/flex-end；裸写 left/right 在部分引擎上不生效，预览会一直像居中。
         row.style.justifyContent = justify;
         const allFigures = typeof row.querySelectorAll === "function"
@@ -429,6 +444,32 @@
         image.style.width = `${image.naturalWidth * colScale}px`;
         image.style.height = `${Math.max(1, Math.round(image.naturalHeight * colScale))}px`;
       }));
+      // 纸面环绕智能兜底：若显式左右环绕图超过栏宽 58% 或剩余文字宽度不足 40mm（或图高于 140mm），
+      // 自动退回整行，保证预览、PDF 与 Word 导出 1:1 一致且不会挤压成细长条。
+      const maxWrapWidthPx = Math.min(colWidthPx * 0.58, Math.max(0, colWidthPx - 40 * MM));
+      const maxWrapHeightPx = 140 * MM;
+      work.querySelectorAll(".qb-stem > .qb-figure.is-print-float").forEach(fig => {
+        const stem = fig.parentElement;
+        const img = fig.querySelector("img");
+        if (!stem || !img) return;
+        const wPx = parseFloat(img.style.width) || 0;
+        const hPx = parseFloat(img.style.height) || 0;
+        if (wPx > maxWrapWidthPx + 0.5 || hPx > maxWrapHeightPx + 0.5 || maxWrapWidthPx < 20 * MM) {
+          fig.classList.remove("is-print-float", "is-float-left", "is-float-right");
+          const nextEl = stem.nextElementSibling;
+          let row = nextEl?.classList?.contains("qb-figures") ? nextEl : null;
+          if (!row) {
+            row = element(doc, "div", "qb-figures");
+            row.style.justifyContent = options.figure_align === "left" ? "flex-start"
+              : options.figure_align === "center" ? "center" : "flex-end";
+            stem.after(row);
+          }
+          row.prepend(fig);
+          if (!stem.querySelector(":scope > .qb-figure.is-print-float")) {
+            stem.classList.remove("has-print-float");
+          }
+        }
+      });
       // 原卷同行多图组：整行统一按同一系数收进栏宽，与 Word _write_figure_line 公式一致。
       work.querySelectorAll(".qb-figure-row-group").forEach(group => {
         const members = Array.from(group.children).filter(child => child.classList.contains("qb-figure"));

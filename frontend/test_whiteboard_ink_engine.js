@@ -908,4 +908,593 @@ describe("题有据白板智能几何与 OneNote 手势引擎单测", () => {
     assert.ok(wbJs.includes("getPredictedEvents"), "白板高频管线应支持浏览器原生预测帧低延迟预览");
     assert.ok(wbJs.includes("engine.dist(prev, pt) < 0.45"), "高频合并管线应放开至 0.45px 亚像素精度");
   });
+
+  it("14. 圆形/三角形/坐标系右键拖动位置、菜单拖动模式、撤销同步与重载兜底识别", () => {
+    const vm = require("node:vm");
+    const { functionSource } = require("./test_eagle_source");
+    const html = fs.readFileSync(path.join(__dirname, "whiteboard", "index.html"), "utf8");
+    const css = fs.readFileSync(path.join(__dirname, "whiteboard", "whiteboard.css"), "utf8");
+    const wbJs = fs.readFileSync(path.join(__dirname, "whiteboard", "whiteboard.js"), "utf8");
+    const jsdrawSrc = fs.readFileSync(path.join(__dirname, "vendor", "js-draw", "js-draw.bundle.js"), "utf8");
+
+    assert.ok(html.includes('data-snap-action="move"'), "规整图形右键胶囊应包含「拖动位置」按钮");
+    assert.ok(css.includes(".wb-canvas-stage.is-shape-move-hover"), "CSS 应定义悬停可移动光标态");
+    assert.ok(css.includes(".wb-canvas-stage.is-dragging-shape"), "CSS 应定义拖动中抓手光标态");
+
+    const mkClassList = () => {
+      const set = new Set();
+      return {
+        add(c) { set.add(c); },
+        remove(c) { set.delete(c); },
+        toggle(c, force) {
+          if (force === undefined) {
+            if (set.has(c)) set.delete(c);
+            else set.add(c);
+          } else if (force) set.add(c);
+          else set.delete(c);
+        },
+        contains(c) { return set.has(c); },
+      };
+    };
+    const mkEl = () => ({
+      style: {},
+      hidden: false,
+      clientWidth: 1200,
+      clientHeight: 800,
+      getBoundingClientRect: () => ({ left: 0, top: 0, width: 1200, height: 800 }),
+      getContext: () => ({}),
+      setAttribute: () => {},
+      addEventListener: () => {},
+      classList: mkClassList(),
+      appendChild() {},
+      replaceChildren() {},
+      querySelector() { return null; },
+      querySelectorAll() { return []; },
+    });
+    const jdSandbox = {
+      addEventListener: () => {},
+      removeEventListener: () => {},
+      document: {
+        createElement: mkEl,
+        createElementNS: mkEl,
+        head: { appendChild: () => {} },
+        body: mkEl(),
+        addEventListener: () => {},
+        querySelector: () => null,
+        querySelectorAll: () => [],
+        readyState: "complete",
+      },
+      navigator: { userAgent: "node", languages: ["zh-CN"] },
+      performance: { now: () => Date.now() },
+      NodeList: Array,
+      HTMLElement() {},
+      console,
+      Math, Number, Array, Object, String, Boolean, Set, Map, WeakMap, RegExp, Error, Promise, Date, JSON,
+      Float32Array, Uint8Array, Int32Array,
+      isFinite, isNaN, parseFloat, parseInt,
+      setTimeout, clearTimeout,
+      requestAnimationFrame: (fn) => setTimeout(fn, 16),
+      cancelAnimationFrame: clearTimeout,
+    };
+    jdSandbox.globalThis = jdSandbox;
+    jdSandbox.window = jdSandbox;
+    jdSandbox.self = jdSandbox;
+    vm.runInNewContext(jsdrawSrc, jdSandbox);
+    const jd = jdSandbox.jsdraw;
+
+    const vp = new jd.Viewport(() => {});
+    vp.updateScreenSize(jd.Vec2.of(1200, 800));
+    const liveElems = [];
+    const dispatched = [];
+    let wetClearCalls = 0;
+    let wetRenderCalls = 0;
+
+    const fakeEditor = {
+      viewport: vp,
+      image: {
+        getAllElements: () => liveElems,
+        lookupElement: (id) => liveElems.find((e) => e.getId?.() === id) || null,
+        findParent: (el) => (liveElems.includes(el) ? {
+          remove() {
+            const idx = liveElems.indexOf(el);
+            if (idx >= 0) liveElems.splice(idx, 1);
+          },
+        } : null),
+        removeElementDirectly(el) {
+          const idx = liveElems.indexOf(el);
+          if (idx >= 0) { liveElems.splice(idx, 1); return true; }
+          return false;
+        },
+        addComponentDirectly(el) {
+          if (!liveElems.includes(el)) liveElems.push(el);
+        },
+        onDestroyElement() {},
+        onElementAdded() {},
+      },
+      display: {
+        flatten() {},
+        getWetInkRenderer: () => ({
+          clear() { wetClearCalls += 1; },
+          pushTransform() {},
+          popTransform() {},
+          startObject() {},
+          endObject() {},
+          drawPath() { wetRenderCalls += 1; },
+          getCanvasToScreenTransform: () => vp.canvasToScreenTransform,
+          isTooSmallToRender: () => false,
+        }),
+      },
+      clearWetInk() { wetClearCalls += 1; },
+      queueRerender: () => Promise.resolve(),
+      dispatch(cmd) {
+        dispatched.push(cmd);
+        const list = Array.isArray(cmd?.commands) ? cmd.commands : [cmd];
+        for (const sub of list) {
+          if (sub && typeof sub.apply === "function") {
+            sub.apply(fakeEditor);
+          }
+        }
+      },
+    };
+
+    const fakeStage = mkEl();
+    const fakeHost = {
+      querySelector: () => fakeStage,
+    };
+    const fakeSnapPill = mkEl();
+    fakeSnapPill.hidden = true;
+
+    const state = {
+      editor: fakeEditor,
+      keyHold: { shift: false },
+      snappedShapeMap: new Map(),
+      shapeAnchorMap: new Map(),
+      lastSnappedEntry: null,
+      snapPillAnchorCanvas: null,
+      snapPillTimer: null,
+      armedShapeMoveEntry: null,
+      shapeDrag: {
+        active: false,
+        mode: null,
+        entry: null,
+        pointerId: null,
+        startClientX: 0,
+        startClientY: 0,
+        startCanvas: null,
+        curCanvas: null,
+        dxCanvas: 0,
+        dyCanvas: 0,
+        moved: false,
+        detached: false,
+        wasFromSnapPill: false,
+        wasFromArmedMove: false,
+      },
+      suppressContextMenuUntil: 0,
+      axesPrompt: { visible: false, arrowA: null, arrowB: null, pairKey: "", originCanvas: null, timer: null, checkTimer: null, hovering: false },
+      dismissedAxesPairs: new Set(),
+      questionCardElement: null,
+    };
+
+    const helperNames = [
+      "resolveStrokeFactory",
+      "createDirectShapeStrokeFactory",
+      "convertShapeScreenToCanvas",
+      "snapshotElementBBox",
+      "translateShapeGeometry",
+      "registerSnappedShape",
+      "syncSnappedEntryGeometry",
+      "pointToCanvasSegmentDist",
+      "distanceToShapeCanvas",
+      "isPointInsideClosedShape",
+      "extractPartPointsCanvas",
+      "inferStraightLineEntryFromElement",
+      "inferAxesEntryFromElement",
+      "inferClosedShapeEntryFromElement",
+      "scaleShapeCoordinates",
+      "findSnappedShapeAtScreenPoint",
+      "getCanvasHitPointFromClient",
+      "isScreenPointOnShapeEntry",
+      "getActiveMovableShapeEntry",
+      "setShapeMoveHover",
+      "armShapeForMove",
+      "clearArmedShapeMove",
+      "translateSnappedEntryBy",
+      "renderShapeDragWetInk",
+      "resetShapeDragState",
+      "restoreDetachedDragElement",
+      "cancelShapeDrag",
+      "beginShapeDrag",
+      "updateShapeDrag",
+      "finishShapeDrag",
+      "hideSnapPill",
+      "applySnapPillAction",
+    ];
+    const helperSrc = helperNames.map((n) => functionSource(wbJs, n)).join("\n");
+    const ctx = {
+      state,
+      els: { snapPill: fakeSnapPill, canvasStage: fakeStage, canvasHost: fakeHost },
+      window: { jsdraw: jd, WhiteboardInkEngine: engine },
+      isQuestionCardComponent: () => false,
+      ensureLaserLoop: () => {},
+      hideAxesPrompt: () => {},
+      schedulePerpendicularAxesCheck: () => {},
+      showToast: () => {},
+      clearTimeout,
+      Math, Number, Array, Set, Map, Date, Infinity, Boolean, Promise,
+    };
+    vm.runInNewContext(helperSrc, ctx);
+
+    // 1. 直接画一个圆与一个三角形，并验证均已登记且可右键命中
+    const circleFactory = ctx.resolveStrokeFactory("circle", true, { shape: "circle", dashed: false, thickness: 3.5, color: "#1c242b" });
+    const cb = circleFactory({ pos: jd.Vec2.of(200, 200), width: 3.5, color: jd.Color4.black, time: 0 }, vp);
+    cb.addPoint({ pos: jd.Vec2.of(320, 200), width: 3.5, color: jd.Color4.black, time: 40 });
+    const circleStroke = cb.build();
+    liveElems.push(circleStroke);
+
+    const triFactory = ctx.resolveStrokeFactory("triangle", true, { shape: "triangle", dashed: false, thickness: 3.5, color: "#1c242b" });
+    const tb = triFactory({ pos: jd.Vec2.of(500, 140), width: 3.5, color: jd.Color4.black, time: 0 }, vp);
+    tb.addPoint({ pos: jd.Vec2.of(660, 280), width: 3.5, color: jd.Color4.black, time: 40 });
+    const triStroke = tb.build();
+    liveElems.push(triStroke);
+
+    const hitCircle = ctx.findSnappedShapeAtScreenPoint({ x: 260, y: 200 });
+    assert.ok(hitCircle && hitCircle.shapeScreen.kind === "circle", "右键点中圆内部应命中圆形");
+    const hitTri = ctx.findSnappedShapeAtScreenPoint({ x: 580, y: 230 });
+    assert.ok(hitTri && hitTri.shapeScreen.kind === "triangle", "右键点中三角形内部应命中三角形");
+
+    // 2. 右键按住圆直接拖动 (+80, +45)：应实时湿墨预览、落定后单步可撤销平移、且抑制 contextmenu
+    const beforeCircleBox = circleStroke.getBBox();
+    assert.equal(ctx.beginShapeDrag({ pointerId: 11, clientX: 260, clientY: 200 }, hitCircle, { mode: "right" }), true);
+    ctx.updateShapeDrag({ pointerId: 11, clientX: 340, clientY: 245 });
+    assert.equal(state.shapeDrag.moved, true, "超过 5px 拖动应进入实时拖动状态");
+    assert.equal(fakeStage.classList.contains("is-dragging-shape"), true, "拖动中应切换抓手光标类");
+    assert.ok(wetRenderCalls > 0, "拖动过程应通过 wetInkRenderer 实时渲染平移预览");
+    ctx.finishShapeDrag({ pointerId: 11, clientX: 340, clientY: 245 });
+    assert.equal(state.shapeDrag.active, false);
+    assert.ok(wetClearCalls > 0, "拖动结束应清理 wetInk 预览层");
+    assert.equal(fakeStage.classList.contains("is-dragging-shape"), false);
+    assert.ok(state.suppressContextMenuUntil > Date.now(), "右键拖动松手后应抑制右键菜单弹出");
+
+    const afterCircleBox = circleStroke.getBBox();
+    assert.ok(Math.abs((afterCircleBox.x - beforeCircleBox.x) - 80) < 1.5, "圆元素 X 坐标应平移 +80");
+    assert.ok(Math.abs((afterCircleBox.y - beforeCircleBox.y) - 45) < 1.5, "圆元素 Y 坐标应平移 +45");
+    assert.ok(Math.abs(hitCircle.shapeScreen.cx - 340) < 1.5 && Math.abs(hitCircle.shapeScreen.cy - 245) < 1.5, "圆形右键几何中心应同步更新");
+    assert.equal(ctx.findSnappedShapeAtScreenPoint({ x: 210, y: 170 }), null, "旧圆位置不再误命中");
+    const hitMovedCircle = ctx.findSnappedShapeAtScreenPoint({ x: 340, y: 245 });
+    assert.equal(hitMovedCircle, hitCircle, "新圆位置右键应准确命中移动后的圆");
+
+    // 移动后的圆右键切虚线，新生成的虚线圆必须保留在新位置而非跳回旧位置
+    state.lastSnappedEntry = hitMovedCircle;
+    fakeSnapPill.hidden = false;
+    ctx.applySnapPillAction("dashed");
+    const dashedCircleEntry = Array.from(state.snappedShapeMap.values()).find((e) => e.shapeScreen.kind === "circle" && e.shapeScreen.dashed);
+    assert.ok(dashedCircleEntry && Math.abs(dashedCircleEntry.shapeScreen.cx - 340) < 1.5, "移动后再切虚线应保持在新位置");
+
+    // 3. 右键点出菜单后点击「拖动位置」，再用左键拖动三角形 (-60, +30)
+    state.lastSnappedEntry = hitTri;
+    fakeSnapPill.hidden = false;
+    ctx.applySnapPillAction("move");
+    assert.equal(fakeSnapPill.hidden, true, "点击「拖动位置」后右键菜单应隐藏");
+    assert.equal(state.armedShapeMoveEntry, hitTri, "点击「拖动位置」后应进入图形待拖动状态");
+    assert.equal(ctx.isScreenPointOnShapeEntry({ x: 580, y: 230 }, hitTri), true);
+
+    const beforeTriBox = triStroke.getBBox();
+    const lastTriMoveCmdCount = dispatched.length;
+    ctx.beginShapeDrag({ pointerId: 12, clientX: 580, clientY: 230 }, hitTri, { mode: "left", fromArmedMove: true });
+    ctx.updateShapeDrag({ pointerId: 12, clientX: 520, clientY: 260 });
+    ctx.finishShapeDrag({ pointerId: 12, clientX: 520, clientY: 260 });
+    assert.equal(state.armedShapeMoveEntry, null, "左键拖放完成后应自动退出待拖动状态回到绘图");
+    const afterTriBox = triStroke.getBBox();
+    assert.ok(Math.abs((afterTriBox.x - beforeTriBox.x) - (-60)) < 1.5, "三角形 X 坐标应平移 -60");
+    assert.ok(Math.abs((afterTriBox.y - beforeTriBox.y) - 30) < 1.5, "三角形 Y 坐标应平移 +30");
+
+    // 4. 模拟 Ctrl+Z 撤销平移：findSnappedShapeAtScreenPoint 自动通过 syncSnappedEntryGeometry 追回原位
+    const triMoveCmd = dispatched[lastTriMoveCmdCount];
+    assert.ok(triMoveCmd && typeof triMoveCmd.unapply === "function", "平移应派发可撤销 TransformElementCommand");
+    triMoveCmd.unapply(fakeEditor);
+    const hitRestoredTri = ctx.findSnappedShapeAtScreenPoint({ x: 580, y: 230 });
+    assert.equal(hitRestoredTri, hitTri, "撤销平移后在原位置右键应重新命中三角形");
+
+    // 5. 模拟保存重载（清空 snappedShapeMap）：圆、三角形、直角坐标系均可通过兜底识别右键命中
+    const axesFactory = ctx.resolveStrokeFactory("axes", true, { shape: "axes", dashed: false, thickness: 3, color: "#1c242b" });
+    const ab = axesFactory({ pos: jd.Vec2.of(760, 120), width: 3, color: jd.Color4.black, time: 0 }, vp);
+    ab.addPoint({ pos: jd.Vec2.of(1040, 380), width: 3, color: jd.Color4.black, time: 40 });
+    const axesStroke = ab.build();
+    liveElems.push(axesStroke);
+    assert.ok(state.snappedShapeMap.has(axesStroke.getId()), "直绘直角坐标系应登记到 snappedShapeMap 支持右键拖动");
+
+    state.snappedShapeMap.clear();
+    const reloadTri = ctx.findSnappedShapeAtScreenPoint({ x: 580, y: 230 });
+    assert.ok(reloadTri && reloadTri.shapeScreen.kind === "triangle", "重载后的三角形右键应兜底命中");
+    const reloadCircle = ctx.findSnappedShapeAtScreenPoint({ x: 340, y: 245 });
+    assert.ok(reloadCircle && reloadCircle.shapeScreen.kind === "circle", "重载后的虚线圆右键应兜底命中");
+    const reloadAxes = ctx.findSnappedShapeAtScreenPoint({ x: 900, y: 250 });
+    assert.ok(reloadAxes && reloadAxes.shapeScreen.kind === "axes", "重载后的直角坐标系右键应兜底命中");
+  });
+
+  it("15. 两条垂直箭头轻提示生成直角坐标系，支持一键替换、暂不防骚扰及坐标系拖动", () => {
+    const vm = require("node:vm");
+    const { functionSource } = require("./test_eagle_source");
+    const html = fs.readFileSync(path.join(__dirname, "whiteboard", "index.html"), "utf8");
+    const css = fs.readFileSync(path.join(__dirname, "whiteboard", "whiteboard.css"), "utf8");
+    const wbJs = fs.readFileSync(path.join(__dirname, "whiteboard", "whiteboard.js"), "utf8");
+    const jsdrawSrc = fs.readFileSync(path.join(__dirname, "vendor", "js-draw", "js-draw.bundle.js"), "utf8");
+
+    assert.ok(html.includes('id="wbAxesPrompt"'), "白板页面应包含垂直双箭头轻提示浮层 #wbAxesPrompt");
+    assert.ok(html.includes('data-axes-action="create"') && html.includes('data-axes-action="dismiss"'), "轻提示应提供「生成坐标系」与「暂不」按钮");
+    assert.ok(css.includes(".wb-axes-prompt"), "whiteboard.css 应定义 .wb-axes-prompt 样式");
+
+    // 1. 纯几何检测：十字交叉、第一象限 L 形、T 形均命中；平行、斜交、远离或过短均不误触发
+    const crossRes = engine.detectPerpendicularAxesFromArrows(
+      { kind: "arrow", start: { x: 100, y: 300 }, end: { x: 420, y: 302 } },
+      { kind: "arrow", start: { x: 260, y: 440 }, end: { x: 258, y: 140 } },
+    );
+    assert.ok(crossRes && crossRes.axesShape.kind === "axes", "十字垂直双箭头应识别为可生成坐标系");
+    assert.ok(Math.abs(crossRes.origin.x - 259) < 2 && Math.abs(crossRes.origin.y - 301) < 2);
+    assert.ok(crossRes.axesShape.minX < crossRes.origin.x && crossRes.axesShape.maxX > crossRes.origin.x);
+    assert.ok(crossRes.axesShape.minY < crossRes.origin.y && crossRes.axesShape.maxY > crossRes.origin.y);
+
+    const lRes = engine.detectPerpendicularAxesFromArrows(
+      { kind: "arrow", start: { x: 144, y: 380 }, end: { x: 420, y: 380 } },
+      { kind: "arrow", start: { x: 150, y: 386 }, end: { x: 150, y: 140 } },
+    );
+    assert.ok(lRes && lRes.axesShape.kind === "axes", "第一象限 L 形垂直双箭头应识别成功");
+    assert.equal(Math.round(lRes.axesShape.minX), Math.round(lRes.origin.x), "微小出头应规整为利落 L 原点");
+    assert.equal(Math.round(lRes.axesShape.maxY), Math.round(lRes.origin.y), "微小出头应规整为利落 L 原点");
+
+    assert.equal(
+      engine.detectPerpendicularAxesFromArrows(
+        { kind: "arrow", start: { x: 100, y: 200 }, end: { x: 300, y: 200 } },
+        { kind: "arrow", start: { x: 100, y: 240 }, end: { x: 300, y: 240 } },
+      ),
+      null,
+      "平行双箭头不应触发坐标系提示",
+    );
+    assert.equal(
+      engine.detectPerpendicularAxesFromArrows(
+        { kind: "arrow", start: { x: 100, y: 300 }, end: { x: 300, y: 300 } },
+        { kind: "arrow", start: { x: 160, y: 380 }, end: { x: 260, y: 220 } },
+      ),
+      null,
+      "非垂直斜交箭头不应触发坐标系提示",
+    );
+    assert.equal(
+      engine.detectPerpendicularAxesFromArrows(
+        { kind: "arrow", start: { x: 100, y: 300 }, end: { x: 300, y: 300 } },
+        { kind: "arrow", start: { x: 500, y: 400 }, end: { x: 500, y: 160 } },
+      ),
+      null,
+      "相距过远的垂直箭头不应触发坐标系提示",
+    );
+
+    // 2. 真实 js-draw 集成：画两条垂直箭头 -> 轻提示出现 -> 点击生成坐标系 -> 右键拖动坐标系位置
+    const mkClassList = () => {
+      const set = new Set();
+      return {
+        add(c) { set.add(c); },
+        remove(c) { set.delete(c); },
+        toggle(c, force) {
+          if (force === undefined) { if (set.has(c)) set.delete(c); else set.add(c); }
+          else if (force) set.add(c);
+          else set.delete(c);
+        },
+        contains(c) { return set.has(c); },
+      };
+    };
+    const mkEl = () => ({
+      style: {},
+      hidden: true,
+      clientWidth: 1200,
+      clientHeight: 800,
+      getBoundingClientRect: () => ({ left: 0, top: 0, width: 1200, height: 800 }),
+      getContext: () => ({}),
+      setAttribute: () => {},
+      addEventListener: () => {},
+      classList: mkClassList(),
+      appendChild() {},
+      replaceChildren() {},
+      querySelector() { return null; },
+      querySelectorAll() { return []; },
+    });
+    const jdSandbox = {
+      addEventListener: () => {},
+      removeEventListener: () => {},
+      document: {
+        createElement: mkEl,
+        createElementNS: mkEl,
+        head: { appendChild: () => {} },
+        body: mkEl(),
+        addEventListener: () => {},
+        querySelector: () => null,
+        querySelectorAll: () => [],
+        readyState: "complete",
+      },
+      navigator: { userAgent: "node", languages: ["zh-CN"] },
+      performance: { now: () => Date.now() },
+      NodeList: Array,
+      HTMLElement() {},
+      console,
+      Math, Number, Array, Object, String, Boolean, Set, Map, WeakMap, RegExp, Error, Promise, Date, JSON,
+      Float32Array, Uint8Array, Int32Array,
+      isFinite, isNaN, parseFloat, parseInt,
+      setTimeout, clearTimeout,
+      requestAnimationFrame: (fn) => setTimeout(fn, 16),
+      cancelAnimationFrame: clearTimeout,
+    };
+    jdSandbox.globalThis = jdSandbox;
+    jdSandbox.window = jdSandbox;
+    jdSandbox.self = jdSandbox;
+    vm.runInNewContext(jsdrawSrc, jdSandbox);
+    const jd = jdSandbox.jsdraw;
+
+    const vp = new jd.Viewport(() => {});
+    vp.updateScreenSize(jd.Vec2.of(1200, 800));
+    const liveElems = [];
+    const dispatched = [];
+    const fakeEditor = {
+      viewport: vp,
+      image: {
+        getAllElements: () => liveElems,
+        lookupElement: (id) => liveElems.find((e) => e.getId?.() === id) || null,
+        findParent: (el) => (liveElems.includes(el) ? {
+          remove() {
+            const idx = liveElems.indexOf(el);
+            if (idx >= 0) liveElems.splice(idx, 1);
+          },
+        } : null),
+        removeElementDirectly(el) {
+          const idx = liveElems.indexOf(el);
+          if (idx >= 0) { liveElems.splice(idx, 1); return true; }
+          return false;
+        },
+        addComponentDirectly(el) {
+          if (!liveElems.includes(el)) liveElems.push(el);
+        },
+        onDestroyElement() {},
+        onElementAdded() {},
+      },
+      display: {
+        flatten() {},
+        getWetInkRenderer: () => ({
+          clear() {}, pushTransform() {}, popTransform() {},
+          startObject() {}, endObject() {}, drawPath() {},
+          getCanvasToScreenTransform: () => vp.canvasToScreenTransform,
+          isTooSmallToRender: () => false,
+        }),
+      },
+      clearWetInk() {},
+      queueRerender: () => Promise.resolve(),
+      dispatch(cmd) {
+        dispatched.push(cmd);
+        const list = Array.isArray(cmd?.commands) ? cmd.commands : [cmd];
+        for (const sub of list) {
+          if (sub && typeof sub.apply === "function") sub.apply(fakeEditor);
+        }
+      },
+    };
+    const fakeStage = mkEl();
+    const fakeHost = { querySelector: () => fakeStage };
+    const fakeAxesPrompt = mkEl();
+    const state = {
+      editor: fakeEditor,
+      keyHold: { shift: false },
+      snappedShapeMap: new Map(),
+      shapeAnchorMap: new Map(),
+      lastSnappedEntry: null,
+      snapPillAnchorCanvas: null,
+      snapPillTimer: null,
+      armedShapeMoveEntry: null,
+      shapeDrag: { active: false, mode: null, entry: null, pointerId: null, startClientX: 0, startClientY: 0, startCanvas: null, curCanvas: null, dxCanvas: 0, dyCanvas: 0, moved: false, detached: false, wasFromSnapPill: false, wasFromArmedMove: false },
+      suppressContextMenuUntil: 0,
+      axesPrompt: { visible: false, arrowA: null, arrowB: null, pairKey: "", originCanvas: null, timer: null, checkTimer: null, hovering: false },
+      dismissedAxesPairs: new Set(),
+      questionCardElement: null,
+    };
+
+    const helperNames = [
+      "resolveStrokeFactory",
+      "createDirectShapeStrokeFactory",
+      "convertShapeScreenToCanvas",
+      "snapshotElementBBox",
+      "translateShapeGeometry",
+      "registerSnappedShape",
+      "syncSnappedEntryGeometry",
+      "pointToCanvasSegmentDist",
+      "distanceToShapeCanvas",
+      "isPointInsideClosedShape",
+      "extractPartPointsCanvas",
+      "inferStraightLineEntryFromElement",
+      "inferAxesEntryFromElement",
+      "inferClosedShapeEntryFromElement",
+      "scaleShapeCoordinates",
+      "findSnappedShapeAtScreenPoint",
+      "getCanvasHitPointFromClient",
+      "setShapeMoveHover",
+      "clearArmedShapeMove",
+      "translateSnappedEntryBy",
+      "renderShapeDragWetInk",
+      "resetShapeDragState",
+      "restoreDetachedDragElement",
+      "cancelShapeDrag",
+      "beginShapeDrag",
+      "updateShapeDrag",
+      "finishShapeDrag",
+      "hideSnapPill",
+      "arrowShapeToScreen",
+      "findPerpendicularArrowCandidate",
+      "hideAxesPrompt",
+      "positionAxesPrompt",
+      "armAxesPromptAutoHide",
+      "showAxesPrompt",
+      "dismissAxesPrompt",
+      "confirmCreateAxesFromPrompt",
+    ];
+    const helperSrc = helperNames.map((n) => functionSource(wbJs, n)).join("\n");
+    const ctx = {
+      state,
+      els: { axesPrompt: fakeAxesPrompt, snapPill: mkEl(), canvasStage: fakeStage, canvasHost: fakeHost },
+      window: { jsdraw: jd, WhiteboardInkEngine: engine },
+      isQuestionCardComponent: () => false,
+      hexToColor4: () => jd.Color4.black,
+      ensureLaserLoop: () => {},
+      triggerFxRipple: () => {},
+      schedulePerpendicularAxesCheck: () => {},
+      showToast: () => {},
+      setTimeout,
+      clearTimeout,
+      Math, Number, Array, Set, Map, Date, Infinity, Boolean, Promise,
+    };
+    vm.runInNewContext(helperSrc, ctx);
+
+    // 绘制两条垂直交叉箭头
+    const arrowFactory = ctx.resolveStrokeFactory("arrow", true, { shape: "arrow", dashed: false, thickness: 3, color: "#1c242b" });
+    const ab1 = arrowFactory({ pos: jd.Vec2.of(140, 320), width: 3, color: jd.Color4.black, time: 0 }, vp);
+    ab1.addPoint({ pos: jd.Vec2.of(460, 320), width: 3, color: jd.Color4.black, time: 30 });
+    const arrow1 = ab1.build();
+    liveElems.push(arrow1);
+
+    const ab2 = arrowFactory({ pos: jd.Vec2.of(300, 460), width: 3, color: jd.Color4.black, time: 50 }, vp);
+    ab2.addPoint({ pos: jd.Vec2.of(300, 160), width: 3, color: jd.Color4.black, time: 80 });
+    const arrow2 = ab2.build();
+    liveElems.push(arrow2);
+
+    const arrow2Entry = state.snappedShapeMap.get(arrow2.getId());
+    const cand = ctx.findPerpendicularArrowCandidate(arrow2Entry);
+    assert.ok(cand && cand.detection.axesShape.kind === "axes", "画完第二条垂直箭头应检出可生成坐标系候选");
+
+    // 轻提示出现
+    ctx.showAxesPrompt(cand);
+    assert.equal(fakeAxesPrompt.hidden, false, "垂直双箭头应弹出温和提示浮层");
+    assert.equal(state.axesPrompt.visible, true);
+
+    // 点「暂不」后不再重复骚扰同一对箭头
+    ctx.dismissAxesPrompt({ remember: true });
+    assert.equal(fakeAxesPrompt.hidden, true);
+    assert.equal(ctx.findPerpendicularArrowCandidate(arrow2Entry), null, "用户点暂不后不应重复提醒同一对箭头");
+
+    // 清除忽略记忆并点击「生成坐标系」：两条箭头原子替换为单个可移动直角坐标系
+    state.dismissedAxesPairs.clear();
+    const cand2 = ctx.findPerpendicularArrowCandidate(arrow2Entry);
+    ctx.showAxesPrompt(cand2);
+    const axesEntry = ctx.confirmCreateAxesFromPrompt();
+    assert.ok(axesEntry && axesEntry.shapeScreen.kind === "axes", "确认后应生成直角坐标系并登记");
+    assert.equal(fakeAxesPrompt.hidden, true, "生成后应自动收起轻提示");
+    assert.equal(liveElems.includes(arrow1), false, "原水平箭头应被替换");
+    assert.equal(liveElems.includes(arrow2), false, "原垂直箭头应被替换");
+    assert.equal(liveElems.includes(axesEntry.element), true, "新直角坐标系应写入画布");
+
+    // 右键命中坐标轴并拖动 (+90, -40)
+    const hitAxes = ctx.findSnappedShapeAtScreenPoint({ x: 300, y: 220 });
+    assert.equal(hitAxes, axesEntry, "右键点击生成的坐标系纵轴应命中该坐标系");
+    const beforeAxesBox = axesEntry.element.getBBox();
+    ctx.beginShapeDrag({ pointerId: 21, clientX: 300, clientY: 220 }, hitAxes, { mode: "right" });
+    ctx.updateShapeDrag({ pointerId: 21, clientX: 390, clientY: 180 });
+    ctx.finishShapeDrag({ pointerId: 21, clientX: 390, clientY: 180 });
+    const afterAxesBox = axesEntry.element.getBBox();
+    assert.ok(Math.abs((afterAxesBox.x - beforeAxesBox.x) - 90) < 1.5, "坐标系应支持整体向右拖动 +90");
+    assert.ok(Math.abs((afterAxesBox.y - beforeAxesBox.y) - (-40)) < 1.5, "坐标系应支持整体向上拖动 -40");
+    assert.ok(Math.abs(axesEntry.shapeScreen.origin.x - 390) < 2 && Math.abs(axesEntry.shapeScreen.origin.y - 280) < 2, "坐标系原点与锚点应随拖动同步更新");
+    assert.equal(ctx.findSnappedShapeAtScreenPoint({ x: 390, y: 280 }), axesEntry, "拖动后的新原点位置右键仍可再次命中并拖动");
+    ctx.hideAxesPrompt();
+  });
 });

@@ -49,9 +49,9 @@ ARCHIVE_BATCH_SIZE = "3"
 WEBDAV_BASE_URL = "https://webdav.123pan.cn/webdav"
 WEBDAV_DIR = "tiyouju-packs"
 # 官方闭源插件「白板伴学助手」在线免费安装包元数据（实际二进制托管于本桶 R2，经签名短链下发）
-COMPANION_PLUGIN_VERSION = "3.5.2"
-COMPANION_PLUGIN_R2_KEY = "plugins/tiyouju-companion-3.5.2.tugplugin"
-COMPANION_PLUGIN_SHA256 = "d972b552bbb871effaeaf07a3c9c42b18ce1f99894fd4fb2af42cb044265c357"
+COMPANION_PLUGIN_VERSION = "3.5.3"
+COMPANION_PLUGIN_R2_KEY = "plugins/tiyouju-companion-3.5.3.tugplugin"
+COMPANION_PLUGIN_SHA256 = "0419da35f37321dfc0794d5c8d0d1674ee849dcea25920a3be82848ca4a91110"
 
 [triggers]
 # 每 15 分钟小批巡检一次：串行归档冷包到 123 云盘，并按周期清理过期会话、限流和无效半截包。

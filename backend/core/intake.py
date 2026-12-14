@@ -222,7 +222,9 @@ def _prepare_word_direct(paper: Paper) -> Paper:
     if plan.get("auto_material_type") and len(paper.pages) >= 40:
         paper.material_type = Paper.MaterialType.BOOK
 
-    mapped_pdf = word.map_word_questions_to_pdf(extracted["questions"], source, paper.pages)
+    mapped_pdf = word.map_word_questions_to_pdf(
+        extracted["questions"], source, paper.pages, has_answer_chapter=bool(extracted.get("has_answer_chapter"))
+    )
     plan["pages"] = mapped_pdf["pages"] or [
         {"page_idx": p["page_idx"], "mode": "native", "warnings": []} for p in paper.pages
     ]
@@ -384,6 +386,8 @@ def _prepare_word_direct(paper: Paper) -> Paper:
                 "type": qtype,
                 "figures": cand_assignments,
             }
+            if q_data.get("label") and not q_data.get("is_plain_numeric", True):
+                read_record["word_label"] = str(q_data["label"])
             if sol_fig_specs:
                 read_record["solution_figures"] = sol_fig_specs
 
@@ -396,6 +400,7 @@ def _prepare_word_direct(paper: Paper) -> Paper:
                 regions=regions,
                 regions_auto=regions,
                 start_source="word",
+                source_kind=q_data.get("source_kind") or Question.SourceKind.UNKNOWN,
                 body_mode="text",
                 processing_mode="auto",
                 stem=stem,

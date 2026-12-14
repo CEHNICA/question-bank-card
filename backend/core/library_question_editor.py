@@ -145,7 +145,18 @@ def _figures(publication, question, payload):
     if not isinstance(requested, list) or len(requested) > max_allowed:
         raise EditorError(f"题目配图最多 {max_allowed} 张")
     files = {figure.get("file"): index for index, figure in enumerate(originals)}
-    allowed_keys = {"file", "uploaded_asset", "slot", "layout", "caption", "anchor", "anchor_host", "row_group"}
+    allowed_keys = {
+        "file",
+        "uploaded_asset",
+        "slot",
+        "layout",
+        "caption",
+        "anchor",
+        "anchor_host",
+        "row_group",
+        "width_mm",
+        "align",
+    }
     seen_files, seen_uploaded, result, indices = set(), set(), [], []
     for value in requested:
         if (
@@ -187,6 +198,15 @@ def _figures(publication, question, payload):
             indices.append(index)
         if layout is not None:
             figure["layout"] = layout
+        if "width_mm" in value:
+            try:
+                width_mm = library.clean_figure_width_mm(value.get("width_mm"))
+            except ValueError as error:
+                raise EditorError(str(error)) from None
+            if width_mm is not None:
+                figure["width_mm"] = width_mm
+            else:
+                figure.pop("width_mm", None)
         if "caption" in value:
             try:
                 caption = library.clean_figure_caption(value["caption"])
@@ -200,7 +220,19 @@ def _figures(publication, question, payload):
             figure.pop("anchor", None)
             figure.pop("anchor_host", None)
             figure.pop("row_group", None)
+            figure.pop("align", None)
         else:
+            if "align" in value:
+                try:
+                    align = library.clean_figure_align(value.get("align"))
+                except ValueError as error:
+                    raise EditorError(str(error)) from None
+                if align and figure.get("layout") not in {"left", "right"}:
+                    figure["align"] = align
+                else:
+                    figure.pop("align", None)
+            elif figure.get("layout") in {"left", "right"}:
+                figure.pop("align", None)
             if "anchor" in value:
                 raw_anchor = value.get("anchor")
                 if raw_anchor is None:

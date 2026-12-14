@@ -457,3 +457,348 @@ class WordDirectIntakeTests(TestCase):
         paper_fail = Paper.objects.get(filename="无软件老卷.doc")
         self.assertEqual(paper_fail.status, Paper.Status.FAILED)
         self.assertIn("老版 .doc", paper_fail.error)
+
+    def test_handout_question_start_matcher_variants_and_guards(self):
+        positives = [
+            ("例1 已知集合 $A=\\{1,2\\}$", "例1", "例:1", "已知集合 $A=\\{1,2\\}$"),
+            ("例 1．已知集合 $A$", "例1", "例:1", "已知集合 $A$"),
+            ("例1，已知集合 $A$", "例1", "例:1", "已知集合 $A$"),
+            ("例1）已知集合 $A$", "例1", "例:1", "已知集合 $A$"),
+            ("【例1】已知集合 $A$", "例1", "例:1", "已知集合 $A$"),
+            ("【例】1 已知集合 $A$", "例1", "例:1", "已知集合 $A$"),
+            ("例题2 求 $x$ 的值", "例题2", "例:2", "求 $x$ 的值"),
+            ("典例1 证明下列不等式", "典例1", "例:1", "证明下列不等式"),
+            ("例一 已知函数 $f(x)$", "例1", "例:1", "已知函数 $f(x)$"),
+            ("变式1-1 已知集合 $B$", "变式1-1", "变式:1-1", "已知集合 $B$"),
+            ("变式 1－1. 已知集合 $B$", "变式1-1", "变式:1-1", "已知集合 $B$"),
+            ("变式1.2 如图，在 △ABC 中", "变式1.2", "变式:1.2", "如图，在 △ABC 中"),
+            ("变式1-1）求函数的定义域", "变式1-1", "变式:1-1", "求函数的定义域"),
+            ("【变式1-1】如图，求 $x$", "变式1-1", "变式:1-1", "如图，求 $x$"),
+            ("【变式】1-1 如图，求 $x$", "变式1-1", "变式:1-1", "如图，求 $x$"),
+            ("变式训练1-1 已知 $x>0$", "变式训练1-1", "变式:1-1", "已知 $x>0$"),
+            ("跟踪训练2-1 求最小值", "跟踪训练2-1", "跟踪训练:2-1", "求最小值"),
+            ("对点训练1 下列选项正确的是", "对点训练1", "对点训练:1", "下列选项正确的是"),
+            ("举一反三1-2 计算下式", "举一反三1-2", "举一反三:1-2", "计算下式"),
+            ("第1题 已知 $a=1$", "第1题", "num:1", "已知 $a=1$"),
+            ("【1】已知 $a=1$", "1", "num:1", "已知 $a=1$"),
+            ("【1-2】已知 $a=1$", "1-2", "num:1-2", "已知 $a=1$"),
+            ("1-1. 已知 $a=1$", "1-1", "num:1-1", "已知 $a=1$"),
+            ("1-1 已知 $a=1$", "1-1", "num:1-1", "已知 $a=1$"),
+            ("1：已知 $a=1$", "1", "num:1", "已知 $a=1$"),
+            ("１．已知 $a=1$", "1", "num:1", "已知 $a=1$"),
+            ("2.2025年某校统计数据如下", "2", "num:2", "2025年某校统计数据如下"),
+        ]
+        for raw, exp_label, exp_alias, exp_rest in positives:
+            with self.subTest(raw=raw):
+                hit = word_extract.match_question_start(raw)
+                self.assertIsNotNone(hit, f"expected match for {raw!r}")
+                self.assertEqual(hit["label"], exp_label)
+                self.assertEqual(hit["alias_key"], exp_alias)
+                self.assertEqual(hit["rest"], exp_rest)
+
+        # False-positive guards: references, decimals, ratios, ranges, measure words, and Jyeoo tags
+        negatives = [
+            "例1中的函数 $f(x)$ 在区间上单调递增",
+            "变式1-1的结论对任意正数仍然成立",
+            "例1与例2都说明该性质成立",
+            "练习3天后，小明每天多做5道题",
+            "训练2小时后完成了全部任务",
+            "3.14是圆周率的近似值",
+            "1:2是两条线段的长度比",
+            "1、2、3都是正整数",
+            "1-5题为单项选择题",
+            "3-1 = 2",
+            "1-5 ACBDA",
+            "T1 = 300 K 时压强不变",
+            "【考点】反比例函数图象上点的坐标特征",
+            "【专题】反比例函数及其应用",
+            "(1) 求 $f(1)$ 的值",
+        ]
+        for raw in negatives:
+            with self.subTest(raw=raw):
+                self.assertIsNone(word_extract.match_question_start(raw), f"unexpected match for {raw!r}")
+
+        # Section heading checks: numbered handout modules match; bare 【考点】/【专题】 do NOT.
+        self.assertTrue(word_extract.is_section_heading("题型一：集合的表示与运算"))
+        self.assertTrue(word_extract.is_section_heading("【题型1】函数的定义域"))
+        self.assertTrue(word_extract.is_section_heading("考点二 二次函数最值"))
+        self.assertTrue(word_extract.is_section_heading("课后巩固练习"))
+        self.assertFalse(word_extract.is_section_heading("【考点】反比例函数图象上点的坐标特征"))
+        self.assertFalse(word_extract.is_section_heading("【专题】反比例函数及其应用"))
+
+    def test_handout_examples_and_variants_zero_omissions_with_pdf_and_answer_chapter(self):
+        docx_path = self.folder / "handout.docx"
+        doc = Document()
+        doc.add_paragraph("高一数学同步讲义：集合与函数")
+        doc.add_paragraph("题型一：集合的表示与运算")
+        doc.add_paragraph("例1 （2025·海淀期中）已知集合 $A=\\{1,2\\}$，则子集个数为（ ）")
+        doc.add_paragraph("A. 1\tB. 2\tC. 3\tD. 4")
+        doc.add_paragraph("【答案】D【解析】$2^2=4$。")
+
+        # Standalone label paragraph + stem + embedded figure on following paragraphs
+        doc.add_paragraph("变式1-1")
+        doc.add_paragraph("如图，已知集合 $B=\\{1,2,3\\}$，求真子集个数为______。")
+        v11_fig = _png_bytes((40, 120, 200), (100, 70))
+        doc.add_paragraph().add_run().add_picture(io.BytesIO(v11_fig))
+
+        # Bracketed variant + standalone leading type label (no origin)
+        doc.add_paragraph("【变式1-2】（多选）下列说法正确的有（ ）")
+        doc.add_paragraph(
+            "A. $\\emptyset \\subseteq A$\tB. $1 \\in \\{1,2\\}$\tC. $0 \\in \\emptyset$\tD. $2 \\notin \\{1,2\\}$"
+        )
+
+        doc.add_paragraph("题型二：函数的定义域")
+        doc.add_paragraph("【例2】已知函数 $f(x)=\\sqrt{x-1}$。")
+        doc.add_paragraph("(1) 求函数 $f(x)$ 的定义域；")
+        doc.add_paragraph("(2) 求 $f(5)$ 的值。")
+
+        # Brackets around keyword only: 【变式】2-1
+        doc.add_paragraph("【变式】2-1 求函数 $g(x)=\\frac{1}{x-2}$ 的定义域为______。")
+
+        # Unnumbered section banner followed by numbered exercises
+        doc.add_paragraph("【变式训练】")
+        doc.add_paragraph("1. 化简 $\\sqrt{16}=$ ______。")
+        doc.add_paragraph("2. 计算 $2^3=$ ______。")
+
+        # End-of-document answer chapter using 例/变式/numeric labels
+        doc.add_paragraph("参考答案与解析")
+        doc.add_paragraph("变式1-1  7\n【解析】真子集个数为 $2^3-1=7$。")
+        doc.add_paragraph("【变式1-2】AB")
+        doc.add_paragraph("例2  解：(1) $[1,+\\infty)$；(2) $f(5)=2$。")
+        doc.add_paragraph("变式2-1  $(-\\infty,2)\\cup(2,+\\infty)$")
+        doc.add_paragraph("【变式训练】")
+        doc.add_paragraph("1. 4")
+        doc.add_paragraph("2. 8")
+        doc.save(docx_path)
+
+        upload = io.BytesIO(docx_path.read_bytes())
+        upload.name = "高一集合讲义.docx"
+        request = self.factory.post("/api/papers", {"file": upload}, HTTP_X_QB_REQUEST="1")
+        with mock.patch("core.word._com_convert", side_effect=RuntimeError("no office")):
+            response = views.papers(request)
+        self.assertEqual(response.status_code, 201, response.content)
+
+        paper = Paper.objects.get(filename="高一集合讲义.docx")
+        self.assertEqual(paper.status, Paper.Status.READY)
+        cards = list(paper.questions.select_related("group").order_by("group__sequence", "number", "id"))
+        self.assertEqual(len(cards), 7, [(c.number, c.stem[:20]) for c in cards])
+        self.assertEqual([c.number for c in cards], [1, 2, 3, 4, 5, 6, 7])
+        self.assertEqual(paper.question_groups.count(), 1)
+
+        # Verify stems are clean, labels preserved in read_a, sub-questions stay intact, and answers aligned.
+        self.assertEqual(cards[0].origin, "2025·海淀期中")
+        self.assertFalse(cards[0].stem.startswith("例1"))
+        self.assertEqual(cards[0].answer, "D")
+        self.assertEqual(cards[0].read_a.get("word_label"), "例1")
+        self.assertEqual(cards[0].section, "题型一：集合的表示与运算")
+
+        self.assertIn("真子集个数", cards[1].stem)
+        self.assertFalse(cards[1].stem.startswith("变式"))
+        self.assertEqual(len(cards[1].figures), 1)
+        self.assertEqual(cards[1].answer, "7")
+        self.assertIn("2^3-1=7", cards[1].analysis)
+        self.assertEqual(cards[1].read_a.get("word_label"), "变式1-1")
+
+        self.assertEqual(cards[2].question_type, "multiple_choice")
+        self.assertFalse(cards[2].stem.startswith("（多选）"))
+        self.assertEqual(cards[2].answer, "AB")
+        self.assertEqual(cards[2].read_a.get("word_label"), "变式1-2")
+
+        self.assertIn("(1)", cards[3].stem)
+        self.assertIn("(2)", cards[3].stem)
+        self.assertIn("f(5)=2", cards[3].analysis)
+        self.assertEqual(cards[3].section, "题型二：函数的定义域")
+        self.assertEqual(cards[3].read_a.get("word_label"), "例2")
+
+        self.assertIn("g(x)", cards[4].stem)
+        self.assertEqual(cards[4].answer, r"$(-\infty,2)\cup(2,+\infty)$")
+        self.assertEqual(cards[4].read_a.get("word_label"), "变式2-1")
+
+        self.assertEqual(cards[5].section, "【变式训练】")
+        self.assertEqual(cards[5].answer, "4")
+        self.assertEqual(cards[6].answer, "8")
+
+        # Every card matched a real anchor in converted.pdf (not falling back blindly) and has no answer-mismatch flags.
+        for c in cards:
+            self.assertIsNotNone(c.source_anchor_seq, f"Card {c.number} missed PDF anchor")
+            self.assertFalse(
+                any(word_extract.FLAG_ANSWER_MISMATCH_PREFIX in f for f in c.flags),
+                f"Card {c.number} had unexpected answer flag: {c.flags}",
+            )
+        # Anchor seqs strictly increase across the document.
+        anchors = [c.source_anchor_seq for c in cards]
+        self.assertEqual(anchors, sorted(anchors))
+        self.assertEqual(len(set(anchors)), 7)
+
+    def test_pure_examples_sheet_and_unnumbered_variant_headers(self):
+        # Case A: Pure monotonic 例1, 例2, 例3 -> keeps source_kind="example" and numbers [1, 2, 3].
+        ex_path = self.folder / "examples_only.docx"
+        doc = Document()
+        doc.add_paragraph("例1 求 $1+2$ 的值。")
+        doc.add_paragraph("例2 求 $3+4$ 的值。")
+        doc.add_paragraph("例3 求 $5+6$ 的值。")
+        doc.save(ex_path)
+        res = word_extract.extract_docx(ex_path)
+        self.assertEqual(
+            [(q["number"], q["source_kind"]) for q in res["questions"]],
+            [(1, "example"), (2, "example"), (3, "example")],
+        )
+
+        # Case B: Unnumbered 【变式】 inline and standalone header directly before stem
+        var_path = self.folder / "unnumbered_variant.docx"
+        doc2 = Document()
+        doc2.add_paragraph("【例1】求方程 $x^2=4$ 的解。")
+        doc2.add_paragraph("【变式】求方程 $x^2=9$ 的解。")
+        doc2.add_paragraph("【举一反三】")
+        doc2.add_paragraph("求方程 $x^2=16$ 的解。")
+        doc2.save(var_path)
+        res2 = word_extract.extract_docx(var_path)
+        self.assertEqual(len(res2["questions"]), 3)
+        self.assertEqual(
+            [q["stem"] for q in res2["questions"]],
+            ["求方程 $x^2=4$ 的解。", "求方程 $x^2=9$ 的解。", "求方程 $x^2=16$ 的解。"],
+        )
+
+    def test_soft_line_breaks_textbox_badges_and_layout_box_tables(self):
+        docx_path = self.folder / "complex_layout.docx"
+        doc = Document()
+        # 1. Single paragraph joined by soft line breaks (<w:br/>)
+        p_br = doc.add_paragraph()
+        r = p_br.add_run("题型一：软回车测试")
+        r.add_break()
+        r.add_text("例1 软回车里的第一题，求 $x+1=2$。")
+        r.add_break()
+        r.add_text("变式1-1 软回车里的第二题，求 $x+2=5$。")
+
+        # 2. TextBox badge (<w:txbxContent>) holding 变式1-2 right before the stem
+        p_tbx = doc.add_paragraph()
+        p_tbx._p.append(
+            parse_xml(
+                '<w:r xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main" '
+                'xmlns:v="urn:schemas-microsoft-com:vml">'
+                "<w:pict><v:shape><v:textbox><w:txbxContent>"
+                "<w:p><w:r><w:t>变式1-2</w:t></w:r></w:p>"
+                "</w:txbxContent></v:textbox></v:shape></w:pict></w:r>"
+            )
+        )
+        p_tbx.add_run("文本框徽章后面的题干，求 $2x=8$。")
+
+        # 3. 1-column decorative border table wrapping 例2 and 变式2-1
+        t1 = doc.add_table(rows=2, cols=1)
+        t1.rows[0].cells[0].text = "【例2】单栏框线表格里的例题，求 $3x=9$。"
+        t1.rows[1].cells[0].text = "【变式2-1】单栏框线表格里的变式，求 $4x=12$。"
+
+        # 4. 2-column (label | body) handout table
+        t2 = doc.add_table(rows=2, cols=2)
+        t2.rows[0].cells[0].text = "【例3】"
+        t2.rows[0].cells[1].text = "双栏讲义表里的例题，求 $5x=15$。"
+        t2.rows[1].cells[0].text = "【变式3-1】"
+        t2.rows[1].cells[1].text = "双栏讲义表里的变式，求 $6x=18$。"
+
+        doc.save(docx_path)
+        res = word_extract.extract_docx(docx_path)
+        qs = res["questions"]
+        self.assertEqual(len(qs), 7, [q["stem"] for q in qs])
+        self.assertEqual([q["label"] for q in qs], ["例1", "变式1-1", "变式1-2", "例2", "变式2-1", "例3", "变式3-1"])
+        self.assertEqual(qs[0]["section"], "题型一：软回车测试")
+        # Textbox badge must NOT trigger false FLAG_VECTOR_DRAWING warning!
+        self.assertNotIn(word_extract.FLAG_VECTOR_DRAWING, qs[2]["flags"])
+        self.assertIn("2x=8", qs[2]["stem"])
+
+    def test_inline_reference_answer_tag_does_not_truncate_later_questions(self):
+        docx_path = self.folder / "inline_ref_ans.docx"
+        doc = Document()
+        doc.add_paragraph("例1 求 $1+1=$（ ）")
+        doc.add_paragraph("A. 1\tB. 2\tC. 3\tD. 4")
+        doc.add_paragraph("【参考答案】")
+        doc.add_paragraph("B")
+        doc.add_paragraph("变式1-1 求 $2+2=$（ ）")
+        doc.add_paragraph("A. 2\tB. 3\tC. 4\tD. 5")
+        doc.add_paragraph("【参考答案】")
+        doc.add_paragraph("C")
+        doc.add_paragraph("变式1-2 求 $3+3=$（ ）")
+        doc.add_paragraph("A. 4\tB. 5\tC. 6\tD. 7")
+        doc.add_paragraph("【参考答案】")
+        doc.add_paragraph("C")
+        doc.save(docx_path)
+
+        res = word_extract.extract_docx(docx_path)
+        self.assertFalse(res["has_answer_chapter"])
+        self.assertEqual(len(res["questions"]), 3)
+        self.assertEqual([q["answer"] for q in res["questions"]], ["B", "C", "C"])
+
+    def test_per_section_restarted_numeric_exam_creates_distinct_groups(self):
+        docx_path = self.folder / "restarted_sections.docx"
+        doc = Document()
+        doc.add_paragraph("一、选择题")
+        doc.add_paragraph("1. 第一道选择题（ ）\nA. 1\tB. 2")
+        doc.add_paragraph("2. 第二道选择题（ ）\nA. 3\tB. 4")
+        doc.add_paragraph("二、填空题")
+        doc.add_paragraph("1. 第一道填空题______。")
+        doc.add_paragraph("2. 第二道填空题______。")
+        doc.save(docx_path)
+
+        res = word_extract.extract_docx(docx_path)
+        self.assertEqual(
+            [(q["group_idx"], q["number"], q["section"]) for q in res["questions"]],
+            [(0, 1, "一、选择题"), (0, 2, "一、选择题"), (1, 1, "二、填空题"), (1, 2, "二、填空题")],
+        )
+
+    def test_word_auto_numbering_example_and_variant_with_style_inheritance(self):
+        base_docx = self.folder / "autonum_base.docx"
+        doc = Document()
+        doc.add_paragraph("已知集合 $A=\\{1,2\\}$，求子集个数。")
+        doc.add_paragraph("已知集合 $B=\\{1,2,3\\}$，求子集个数。")
+        doc.add_paragraph("已知集合 $C=\\{1,2,3,4\\}$，求子集个数。")
+        doc.save(base_docx)
+
+        numbering_xml = (
+            '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>'
+            '<w:numbering xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main">'
+            '<w:abstractNum w:abstractNumId="10">'
+            '<w:lvl w:ilvl="0"><w:start w:val="1"/><w:numFmt w:val="decimal"/>'
+            '<w:lvlText w:val="例%1"/><w:suff w:val="space"/></w:lvl>'
+            "</w:abstractNum>"
+            '<w:abstractNum w:abstractNumId="11">'
+            '<w:lvl w:ilvl="0"><w:start w:val="1"/><w:numFmt w:val="decimal"/>'
+            '<w:lvlText w:val="变式1-%1"/><w:suff w:val="space"/></w:lvl>'
+            "</w:abstractNum>"
+            '<w:num w:numId="10"><w:abstractNumId w:val="10"/></w:num>'
+            '<w:num w:numId="11"><w:abstractNumId w:val="11"/></w:num>'
+            "</w:numbering>"
+        ).encode()
+
+        styles_xml = (
+            b'<?xml version="1.0" encoding="UTF-8" standalone="yes"?>'
+            b'<w:styles xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main">'
+            b'<w:style w:type="paragraph" w:styleId="BaseVariant">'
+            b'<w:pPr><w:numPr><w:ilvl w:val="0"/><w:numId w:val="11"/></w:numPr></w:pPr>'
+            b"</w:style>"
+            b'<w:style w:type="paragraph" w:styleId="ChildVariant">'
+            b'<w:basedOn w:val="BaseVariant"/>'
+            b"</w:style>"
+            b"</w:styles>"
+        )
+
+        patched = self.folder / "autonum_patched.docx"
+        with zipfile.ZipFile(base_docx, "r") as zin, zipfile.ZipFile(patched, "w") as zout:
+            for item in zin.infolist():
+                raw = zin.read(item.filename)
+                if item.filename == "word/document.xml":
+                    xml_str = raw.decode("utf-8")
+                    # First paragraph gets direct numId=10 (例1), next two get inherited style ChildVariant (变式1-1, 变式1-2)
+                    parts = xml_str.split("<w:p>")
+                    self.assertGreaterEqual(len(parts), 4)
+                    parts[1] = '<w:pPr><w:numPr><w:ilvl w:val="0"/><w:numId w:val="10"/></w:numPr></w:pPr>' + parts[1]
+                    parts[2] = '<w:pPr><w:pStyle w:val="ChildVariant"/></w:pPr>' + parts[2]
+                    parts[3] = '<w:pPr><w:pStyle w:val="ChildVariant"/></w:pPr>' + parts[3]
+                    raw = "<w:p>".join(parts).encode("utf-8")
+                elif item.filename in {"word/numbering.xml", "word/styles.xml"}:
+                    continue
+                zout.writestr(item, raw)
+            zout.writestr("word/numbering.xml", numbering_xml)
+            zout.writestr("word/styles.xml", styles_xml)
+
+        res = word_extract.extract_docx(patched)
+        self.assertEqual([q["label"] for q in res["questions"]], ["例1", "变式1-1", "变式1-2"])
+        self.assertEqual([q["number"] for q in res["questions"]], [1, 2, 3])

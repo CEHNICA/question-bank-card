@@ -8,7 +8,7 @@ import zipfile
 from pathlib import Path
 from typing import Any
 
-from . import native_pdf, printed_answers, segment
+from . import native_pdf, segment
 
 COM_PROG_IDS: tuple[tuple[str, str], ...] = (
     ("Word.Application", "word"),
@@ -316,23 +316,38 @@ def _valid_region_list(regions: list[dict[str, Any]] | None, page_count: int) ->
     return cleaned
 
 
+def _stem_probe(stem: str) -> str:
+    plain = re.sub(r"\$[^$]*\$", "", str(stem or ""))
+    plain = re.sub(r"[\s，。、；：？！,.?!;:（）()【】\[\]「」“”\"'—–\-_]+", "", plain)
+    return plain[:14] if len(plain) >= 6 else ""
+
+
 def map_word_questions_to_pdf(
-    questions: list[dict[str, Any]], pdf_path: Path, paper_pages: list[dict[str, Any]]
+    questions: list[dict[str, Any]],
+    pdf_path: Path,
+    paper_pages: list[dict[str, Any]],
+    *,
+    has_answer_chapter: bool | None = None,
 ) -> dict[str, Any]:
     """Extract PDF blocks from converted.pdf and map each Word question onto PDF regions & visual boxes."""
+    from . import word_extract
+
     pdf_data = native_pdf.extract(pdf_path)
     blocks: list[dict[str, Any]] = pdf_data.get("blocks") or []
     pages_meta: list[dict[str, Any]] = pdf_data.get("pages") or []
     page_count = max(1, len(paper_pages))
 
-    # Find answer chapter boundary on the PDF so answer numbers on back pages don't pollute question regions
+    # Find genuine end-of-document answer chapter boundary on the PDF so back-page answers
+    # don't pollute question regions, while ignoring per-question inline 【参考答案】 tags.
     exam_blocks: list[dict[str, Any]] = []
     answer_boundary: tuple[int, float] | None = None
-    for b in blocks:
-        if b.get("type") == "text" and printed_answers.is_answer_chapter_heading(str(b.get("text") or "")):
+    if has_answer_chapter is not False:
+        split_blocks = [{"text": str(b.get("text") or ""), "is_table": b.get("type") == "table"} for b in blocks]
+        split_idx = word_extract.find_answer_chapter_split(split_blocks)
+        if split_idx is not None:
+            b = blocks[split_idx]
             bbox = b.get("bbox") or [0, 0, 1000, 1000]
             answer_boundary = (int(b["page_idx"]), float(bbox[1]))
-            break
     if answer_boundary is not None:
         b_page, b_y = answer_boundary
         for b in blocks:
@@ -345,10 +360,11 @@ def map_word_questions_to_pdf(
 
     exam_last_page = max((int(b["page_idx"]) for b in exam_blocks), default=page_count - 1)
 
-    # Try segment.segment when single continuous group; also build direct line-anchor index as fallback
+    # Try segment.segment only when single continuous plain-numeric group.
     seg_by_num: dict[int, dict[str, Any]] = {}
     distinct_groups = {q["group_idx"] for q in questions}
-    if len(distinct_groups) <= 1 and exam_blocks:
+    all_plain_numeric = all(q.get("is_plain_numeric", True) for q in questions)
+    if len(distinct_groups) <= 1 and all_plain_numeric and exam_blocks:
         try:
             seg_res = segment.segment(paper_pages[: exam_last_page + 1], exam_blocks)
             for sq in seg_res.get("questions") or []:
@@ -356,57 +372,105 @@ def map_word_questions_to_pdf(
         except Exception:
             seg_by_num = {}
 
-    # Also build ordered number-line starts in exam_blocks for multi-group or unmatched questions
-    num_starts: list[tuple[int, int, float, int]] = []
-    num_line_re = re.compile(r"^\s*[*※▲]?\s*(\d{1,3})\s*[.．、]")
+    # Build ordered question-start and section-stop anchors across exam_blocks (handles 例1, 变式1-1, 1-1, 1., etc.)
+    label_starts: list[dict[str, Any]] = []
+    stop_anchors: list[tuple[int, float, int]] = []
+    text_blocks: list[dict[str, Any]] = []
     for b in exam_blocks:
-        if b.get("type") != "text":
+        if b.get("type") != "text" or not b.get("bbox"):
             continue
-        m = num_line_re.match(str(b.get("text") or ""))
-        if m and b.get("bbox"):
-            num_starts.append((int(m.group(1)), int(b["page_idx"]), float(b["bbox"][1]), int(b["seq"])))
+        text_blocks.append(b)
+        txt = str(b.get("text") or "").strip()
+        p_idx = int(b["page_idx"])
+        y_top = float(b["bbox"][1])
+        seq = int(b["seq"])
+        if word_extract.is_section_heading(txt):
+            stop_anchors.append((p_idx, y_top, seq))
+            continue
+        m = word_extract.match_question_start(txt, allow_right_paren=True, allow_unnumbered=True)
+        if m is not None:
+            label_starts.append(
+                {
+                    "number": int(m["number"]),
+                    "label_key": m["label_key"],
+                    "alias_key": m["alias_key"],
+                    "is_plain_numeric": bool(m["is_plain_numeric"]),
+                    "page_idx": p_idx,
+                    "y": y_top,
+                    "seq": seq,
+                }
+            )
+            stop_anchors.append((p_idx, y_top, seq))
 
     visual_blocks = [b for b in exam_blocks if b.get("type") in {"image", "table", "chart"} and b.get("bbox")]
 
+    def _regions_from_start(st_page: int, st_y: float, st_seq: int) -> list[dict[str, Any]]:
+        y0 = max(0.0, st_y - 8.0)
+        nxt = next((anc for anc in stop_anchors if anc[2] > st_seq and (anc[0] > st_page or anc[1] > y0 + 12.0)), None)
+        if nxt is not None:
+            nx_page, nx_y, _nseq = nxt
+            if nx_page == st_page and nx_y > y0 + 12.0:
+                return _valid_region_list([{"page_idx": st_page, "bbox": [35.0, y0, 965.0, nx_y - 2.0]}], page_count)
+            if nx_page > st_page:
+                spans = [{"page_idx": st_page, "bbox": [35.0, y0, 965.0, 960.0]}]
+                for mid_p in range(st_page + 1, min(nx_page, st_page + 3)):
+                    spans.append({"page_idx": mid_p, "bbox": [35.0, 40.0, 965.0, 960.0]})
+                if nx_y > 55.0:
+                    spans.append({"page_idx": nx_page, "bbox": [35.0, 40.0, 965.0, nx_y - 2.0]})
+                return _valid_region_list(spans, page_count)
+        return _valid_region_list([{"page_idx": st_page, "bbox": [35.0, y0, 965.0, 960.0]}], page_count)
+
     total_q = max(1, len(questions))
     cursor_start_idx = 0
+    cursor_block_seq = -1
     mapped_list: list[dict[str, Any]] = []
 
     for idx, q in enumerate(questions):
         q_num = int(q["number"])
+        q_raw_num = int(q.get("raw_number") or q_num)
+        q_lkey = str(q.get("label_key") or f"num:{q_raw_num}")
+        q_akey = str(q.get("alias_key") or q_lkey)
+        q_is_plain = bool(q.get("is_plain_numeric", True))
         regions: list[dict[str, Any]] = []
         anchor_seq: int | None = None
 
-        if len(distinct_groups) <= 1 and q_num in seg_by_num:
+        if len(distinct_groups) <= 1 and all_plain_numeric and q_num in seg_by_num:
             sq = seg_by_num[q_num]
             regions = _valid_region_list(sq.get("regions"), page_count)
             anchor_seq = sq.get("source_anchor_seq")
 
         if not regions:
             matched_pos: int | None = None
-            for pos in range(cursor_start_idx, len(num_starts)):
-                if num_starts[pos][0] == q_num:
+            for pos in range(cursor_start_idx, len(label_starts)):
+                cand = label_starts[pos]
+                if cand["label_key"] == q_lkey or cand["alias_key"] == q_akey:
+                    matched_pos = pos
+                    break
+                if q_is_plain and cand["is_plain_numeric"] and cand["number"] == q_raw_num:
                     matched_pos = pos
                     break
             if matched_pos is not None:
                 cursor_start_idx = matched_pos + 1
-                _n, st_page, st_y, anchor_seq = num_starts[matched_pos]
-                y0 = max(0.0, st_y - 8.0)
-                if matched_pos + 1 < len(num_starts):
-                    _nn, nx_page, nx_y, _nseq = num_starts[matched_pos + 1]
-                    if nx_page == st_page and nx_y > y0 + 12.0:
-                        regions = _valid_region_list(
-                            [{"page_idx": st_page, "bbox": [35.0, y0, 965.0, nx_y - 2.0]}], page_count
-                        )
-                    elif nx_page > st_page:
-                        spans = [{"page_idx": st_page, "bbox": [35.0, y0, 965.0, 960.0]}]
-                        for mid_p in range(st_page + 1, min(nx_page, st_page + 3)):
-                            spans.append({"page_idx": mid_p, "bbox": [35.0, 40.0, 965.0, 960.0]})
-                        if nx_y > 55.0:
-                            spans.append({"page_idx": nx_page, "bbox": [35.0, 40.0, 965.0, nx_y - 2.0]})
-                        regions = _valid_region_list(spans, page_count)
-                else:
-                    regions = _valid_region_list([{"page_idx": st_page, "bbox": [35.0, y0, 965.0, 960.0]}], page_count)
+                st = label_starts[matched_pos]
+                anchor_seq = st["seq"]
+                cursor_block_seq = max(cursor_block_seq, st["seq"])
+                regions = _regions_from_start(st["page_idx"], st["y"], st["seq"])
+
+        if not regions:
+            probe = _stem_probe(q.get("stem", ""))
+            if probe:
+                for tb in text_blocks:
+                    tb_seq = int(tb["seq"])
+                    if tb_seq <= cursor_block_seq:
+                        continue
+                    tb_plain = re.sub(
+                        r"[\s，。、；：？！,.?!;:（）()【】\[\]「」“”\"'—–\-_]+", "", str(tb.get("text") or "")
+                    )
+                    if probe in tb_plain:
+                        anchor_seq = tb_seq
+                        cursor_block_seq = tb_seq
+                        regions = _regions_from_start(int(tb["page_idx"]), float(tb["bbox"][1]), tb_seq)
+                        break
 
         if not regions:
             # Proportional fallback so regions is always valid for preview & cropping

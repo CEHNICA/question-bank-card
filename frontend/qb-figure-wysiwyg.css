@@ -1,0 +1,498 @@
+/* Word 级所见即所得题目配图控制（拖角缩放 + 悬浮布局选项 + 段落拖拽定位） */
+
+.qb-fig-editable .qb-figure[data-fig-index] {
+  position: relative;
+  cursor: pointer;
+  transition: outline-color 120ms ease, box-shadow 120ms ease;
+  border-radius: 5px;
+}
+
+.qb-fig-editable .qb-figure[data-fig-index]:hover:not(.qb-fig-selected) {
+  outline: 1.5px dashed rgba(37, 99, 235, 0.55);
+  outline-offset: 2px;
+}
+
+.qb-fig-editable .qb-figure.qb-fig-selected {
+  outline: 2px solid #2563eb;
+  outline-offset: 2px;
+  cursor: grab;
+  user-select: none;
+  z-index: 6;
+}
+
+.qb-fig-editable .qb-figure.qb-fig-selected.qb-fig-dragging {
+  cursor: grabbing;
+  opacity: 0.45;
+}
+
+.qb-fig-editable .qb-figure.qb-fig-selected.qb-fig-resizing {
+  outline-color: #1d4ed8;
+}
+
+/* 选区内的图片不要被浏览器原生拖图劫持 */
+.qb-fig-editable .qb-figure.qb-fig-selected img {
+  user-select: none;
+  -webkit-user-drag: none;
+  pointer-events: auto;
+}
+
+/* 悬停轻量提示角标（未选中时） */
+.qb-fig-hover-pill {
+  position: absolute;
+  left: 50%;
+  top: 6px;
+  transform: translateX(-50%);
+  padding: 2px 8px;
+  border-radius: 999px;
+  background: rgba(15, 23, 42, 0.78);
+  color: #fff;
+  font: 500 11px/1.4 var(--ui-font, system-ui, sans-serif);
+  white-space: nowrap;
+  pointer-events: none;
+  opacity: 0;
+  transition: opacity 120ms ease;
+  z-index: 5;
+}
+
+.qb-fig-editable .qb-figure[data-fig-index]:hover:not(.qb-fig-selected) .qb-fig-hover-pill {
+  opacity: 1;
+}
+
+/* 6 个缩放手柄（四角 + 左右中点） */
+.qb-fig-handle {
+  position: absolute;
+  width: 11px;
+  height: 11px;
+  border-radius: 3px;
+  background: #ffffff;
+  border: 2px solid #2563eb;
+  box-shadow: 0 1px 4px rgba(15, 23, 42, 0.28);
+  z-index: 12;
+  touch-action: none;
+  box-sizing: border-box;
+}
+
+.qb-fig-handle::after {
+  content: "";
+  position: absolute;
+  inset: -6px;
+}
+
+.qb-fig-handle:hover,
+.qb-fig-handle.is-active {
+  background: #2563eb;
+  transform: scale(1.16);
+}
+
+.qb-fig-handle[data-handle="nw"] { left: -6px; top: -6px; cursor: nwse-resize; }
+.qb-fig-handle[data-handle="ne"] { right: -6px; top: -6px; cursor: nesw-resize; }
+.qb-fig-handle[data-handle="sw"] { left: -6px; bottom: -6px; cursor: nesw-resize; }
+.qb-fig-handle[data-handle="se"] { right: -6px; bottom: -6px; cursor: nwse-resize; }
+.qb-fig-handle[data-handle="w"]  { left: -6px; top: 50%; margin-top: -5.5px; cursor: ew-resize; }
+.qb-fig-handle[data-handle="e"]  { right: -6px; top: 50%; margin-top: -5.5px; cursor: ew-resize; }
+
+/* 实时尺寸浮标 */
+.qb-fig-size-badge {
+  position: absolute;
+  left: 50%;
+  bottom: -26px;
+  transform: translateX(-50%);
+  padding: 2px 8px;
+  border-radius: 999px;
+  background: #0f172a;
+  color: #fff;
+  font: 600 11.5px/1.45 ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  white-space: nowrap;
+  pointer-events: none;
+  box-shadow: 0 3px 10px rgba(15, 23, 42, 0.25);
+  z-index: 16;
+}
+
+.qb-fig-size-badge.is-snapped {
+  background: #2563eb;
+}
+
+/* Word 风格悬浮「布局选项」小按钮 */
+.qb-fig-layout-trigger {
+  position: absolute;
+  top: -2px;
+  right: -36px;
+  width: 28px;
+  height: 28px;
+  padding: 0;
+  border: 1px solid #cbd5e1;
+  border-radius: 7px;
+  background: #ffffff;
+  color: #1e293b;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  cursor: pointer;
+  box-shadow: 0 3px 10px rgba(15, 23, 42, 0.14);
+  z-index: 15;
+  transition: border-color 120ms ease, color 120ms ease, background 120ms ease, transform 120ms ease;
+}
+
+.qb-fig-layout-trigger.is-inside {
+  top: 6px;
+  right: 6px;
+}
+
+.qb-fig-layout-trigger:hover,
+.qb-fig-layout-trigger[aria-expanded="true"] {
+  border-color: #2563eb;
+  color: #2563eb;
+  background: #eff6ff;
+}
+
+.qb-fig-layout-trigger svg {
+  width: 17px;
+  height: 17px;
+  display: block;
+}
+
+/* 悬浮布局与大小面板（挂载到 dialog 或 body，避免被裁剪） */
+.qb-fig-popover {
+  position: fixed;
+  width: 292px;
+  max-width: calc(100vw - 16px);
+  max-height: calc(100vh - 20px);
+  overflow-y: auto;
+  padding: 12px 13px;
+  border: 1px solid #cbd5e1;
+  border-radius: 12px;
+  background: #ffffff;
+  color: #1e293b;
+  font-family: var(--ui-font, "Microsoft YaHei UI", system-ui, sans-serif);
+  font-size: 12.5px;
+  line-height: 1.45;
+  box-shadow: 0 14px 36px rgba(15, 23, 42, 0.2), 0 2px 6px rgba(15, 23, 42, 0.08);
+  z-index: 9999;
+  box-sizing: border-box;
+}
+
+.qb-fig-popover-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding-bottom: 8px;
+  margin-bottom: 9px;
+  border-bottom: 1px solid #e2e8f0;
+}
+
+.qb-fig-popover-title {
+  font-weight: 700;
+  font-size: 13px;
+  color: #0f172a;
+}
+
+.qb-fig-popover-actions {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.qb-fig-popover-reset,
+.qb-fig-popover-close {
+  appearance: none;
+  border: 1px solid transparent;
+  background: transparent;
+  color: #64748b;
+  font: inherit;
+  font-size: 12px;
+  padding: 2px 7px;
+  border-radius: 6px;
+  cursor: pointer;
+}
+
+.qb-fig-popover-reset:hover {
+  background: #f1f5f9;
+  color: #0f172a;
+}
+
+.qb-fig-popover-close {
+  font-size: 15px;
+  line-height: 1;
+  padding: 3px 6px;
+}
+
+.qb-fig-popover-close:hover {
+  background: #f1f5f9;
+  color: #0f172a;
+}
+
+.qb-fig-section {
+  margin-bottom: 10px;
+}
+
+.qb-fig-section:last-child {
+  margin-bottom: 0;
+}
+
+.qb-fig-section-label {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  font-size: 11.5px;
+  font-weight: 600;
+  color: #475569;
+  margin-bottom: 6px;
+}
+
+/* 6 种 Word 式排布图格 */
+.qb-fig-layout-grid {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 6px;
+}
+
+.qb-fig-layout-btn {
+  appearance: none;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 4px;
+  padding: 7px 4px 6px;
+  border: 1.5px solid #e2e8f0;
+  border-radius: 8px;
+  background: #f8fafc;
+  color: #334155;
+  font: inherit;
+  font-size: 11.5px;
+  font-weight: 500;
+  cursor: pointer;
+  transition: border-color 120ms ease, background 120ms ease, color 120ms ease;
+}
+
+.qb-fig-layout-btn:hover {
+  border-color: #93c5fd;
+  background: #eff6ff;
+  color: #1d4ed8;
+}
+
+.qb-fig-layout-btn[aria-pressed="true"] {
+  border-color: #2563eb;
+  background: #eff6ff;
+  color: #1d4ed8;
+  font-weight: 700;
+  box-shadow: inset 0 0 0 1px rgba(37, 99, 235, 0.16);
+}
+
+.qb-fig-layout-btn svg {
+  width: 34px;
+  height: 24px;
+  display: block;
+}
+
+/* 宽度滑杆与毫米输入 */
+.qb-fig-size-row {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+}
+
+.qb-fig-size-row input[type="range"] {
+  flex: 1 1 auto;
+  min-width: 0;
+  accent-color: #2563eb;
+  cursor: pointer;
+}
+
+.qb-fig-size-row input[type="number"] {
+  width: 62px;
+  height: 28px;
+  padding: 2px 6px;
+  border: 1px solid #cbd5e1;
+  border-radius: 6px;
+  font: 600 12.5px/1.2 ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  text-align: right;
+  color: #0f172a;
+  background: #fff;
+}
+
+.qb-fig-size-unit {
+  font-size: 11.5px;
+  color: #64748b;
+  flex: none;
+}
+
+.qb-fig-presets {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 5px;
+  margin-top: 6px;
+}
+
+.qb-fig-preset {
+  appearance: none;
+  border: 1px solid #e2e8f0;
+  border-radius: 999px;
+  background: #f8fafc;
+  color: #334155;
+  font: inherit;
+  font-size: 11px;
+  padding: 2px 8px;
+  cursor: pointer;
+}
+
+.qb-fig-preset:hover {
+  border-color: #93c5fd;
+  background: #eff6ff;
+  color: #1d4ed8;
+}
+
+.qb-fig-preset.is-active {
+  border-color: #2563eb;
+  background: #2563eb;
+  color: #ffffff;
+}
+
+/* 段位与同行横排 */
+.qb-fig-anchor-select {
+  width: 100%;
+  height: 30px;
+  padding: 2px 8px;
+  border: 1px solid #cbd5e1;
+  border-radius: 7px;
+  background: #ffffff;
+  color: #0f172a;
+  font: inherit;
+  font-size: 12px;
+}
+
+.qb-fig-row-toggle {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  margin-top: 7px;
+  font-size: 12px;
+  color: #334155;
+  cursor: pointer;
+  user-select: none;
+}
+
+.qb-fig-row-toggle input {
+  width: 15px;
+  height: 15px;
+  margin: 0;
+  accent-color: #2563eb;
+}
+
+.qb-fig-row-toggle.is-disabled {
+  color: #94a3b8;
+  cursor: not-allowed;
+}
+
+.qb-fig-tip {
+  margin: 6px 0 0;
+  font-size: 11px;
+  color: #64748b;
+  line-height: 1.45;
+}
+
+/* 拖拽换位落点覆盖层 */
+.qb-fig-drop-layer {
+  position: fixed;
+  pointer-events: none;
+  z-index: 9990;
+}
+
+.qb-fig-drop-zone {
+  position: fixed;
+  pointer-events: none;
+  border-radius: 8px;
+  border: 2px dashed rgba(37, 99, 235, 0.5);
+  background: rgba(37, 99, 235, 0.08);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  color: #1d4ed8;
+  font: 600 12px/1.3 var(--ui-font, system-ui, sans-serif);
+  transition: background 100ms ease, border-color 100ms ease, transform 100ms ease;
+  z-index: 9992;
+}
+
+.qb-fig-drop-zone.is-hot {
+  border-style: solid;
+  border-color: #2563eb;
+  background: rgba(37, 99, 235, 0.2);
+  box-shadow: 0 4px 14px rgba(37, 99, 235, 0.22);
+}
+
+.qb-fig-drop-line {
+  position: fixed;
+  height: 3px;
+  border-radius: 3px;
+  background: rgba(37, 99, 235, 0.32);
+  pointer-events: none;
+  z-index: 9992;
+  transition: background 100ms ease, height 100ms ease;
+}
+
+.qb-fig-drop-line.is-hot {
+  height: 4px;
+  background: #2563eb;
+  box-shadow: 0 0 0 3px rgba(37, 99, 235, 0.18);
+}
+
+.qb-fig-drop-line-tag {
+  position: absolute;
+  left: 50%;
+  top: 50%;
+  transform: translate(-50%, -50%);
+  padding: 1px 8px;
+  border-radius: 999px;
+  background: #ffffff;
+  border: 1px solid #93c5fd;
+  color: #1d4ed8;
+  font: 600 11px/1.4 var(--ui-font, system-ui, sans-serif);
+  white-space: nowrap;
+}
+
+.qb-fig-drop-line.is-hot .qb-fig-drop-line-tag {
+  background: #2563eb;
+  border-color: #2563eb;
+  color: #ffffff;
+}
+
+/* 拖拽跟随缩略图 */
+.qb-fig-drag-ghost {
+  position: fixed;
+  pointer-events: none;
+  z-index: 9998;
+  padding: 4px;
+  border: 2px solid #2563eb;
+  border-radius: 8px;
+  background: rgba(255, 255, 255, 0.94);
+  box-shadow: 0 12px 28px rgba(15, 23, 42, 0.24);
+  transform: translate(-50%, -50%);
+}
+
+.qb-fig-drag-ghost img {
+  display: block;
+  max-width: 110px;
+  max-height: 76px;
+  object-fit: contain;
+}
+
+.qb-fig-drag-ghost-label {
+  margin-top: 3px;
+  text-align: center;
+  font: 600 11px/1.3 var(--ui-font, system-ui, sans-serif);
+  color: #1d4ed8;
+  white-space: nowrap;
+}
+
+@media print {
+  .qb-fig-handle,
+  .qb-fig-layout-trigger,
+  .qb-fig-size-badge,
+  .qb-fig-hover-pill,
+  .qb-fig-popover,
+  .qb-fig-drop-zone,
+  .qb-fig-drop-line,
+  .qb-fig-drag-ghost {
+    display: none !important;
+  }
+}

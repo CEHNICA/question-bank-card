@@ -541,7 +541,7 @@ window.__qbPdfStatus = {ready:false};
       const hNote=hEntry&&hEntry.note?String(hEntry.note).trim():'';
       numbered.push([displayLabel,item,displayDepth]);if(o.document==='answers')continue;
       const block=node('div','print-question');
-      QBRender.renderQuestion(block,item.content,{number:displayLabel,showAnswer:'none',resolveUrl:x=>x.file,resolveQuestionImageUrl:x=>x.file,floatStemFigures:false});
+      QBRender.renderQuestion(block,item.content,{number:displayLabel,showAnswer:'none',resolveUrl:x=>x.file,resolveQuestionImageUrl:x=>x.file,floatStemFigures:'explicit'});
       if(displayDepth>0)block.dataset.handoutDepth=String(displayDepth);
       if(displayDepth>0&&hNote)block.prepend(node('div','print-handout-note',hNote));
       block.dataset.questionId=item.id;

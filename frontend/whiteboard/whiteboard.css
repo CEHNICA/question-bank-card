@@ -116,6 +116,16 @@ body {
   background-color: var(--wb-paper);
 }
 
+.wb-canvas-stage.is-shape-move-hover,
+.wb-canvas-stage.is-shape-move-hover .imageEditorRenderArea {
+  cursor: move !important;
+}
+
+.wb-canvas-stage.is-dragging-shape,
+.wb-canvas-stage.is-dragging-shape .imageEditorRenderArea {
+  cursor: grabbing !important;
+}
+
 .wb-canvas-host {
   width: 100%;
   height: 100%;
@@ -3099,6 +3109,17 @@ body {
   margin-top: 1px;
 }
 
+.wb-tip-row.is-followup {
+  margin-top: -4px;
+}
+.wb-mini-avatar.is-spacer {
+  visibility: hidden;
+  pointer-events: none;
+  background: transparent;
+  border-color: transparent;
+  box-shadow: none;
+}
+
 /* 伴学气泡：纯净有机圆角（彻底去掉呆板左侧竖条） */
 .wb-companion .wb-tip-card {
   flex: 1;
@@ -3181,6 +3202,20 @@ body {
   border: 1px solid var(--cp-hairline);
   background: #ffffff;
   box-shadow: 0 6px 18px -12px rgba(160, 82, 24, 0.2);
+}
+.wb-companion .wb-deep-thinking-bubble {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  padding: 8px 13px;
+}
+.wb-companion .wb-typing-caption {
+  font-size: 11.4px;
+  font-weight: 600;
+  color: var(--cp-tangerine-deep);
+}
+.wb-companion .wb-tip-card.is-followup {
+  border-radius: 14px 19px 19px 19px;
 }
 .wb-companion .wb-thinking-dots i {
   width: 5px;
@@ -4326,6 +4361,60 @@ body {
   color: var(--wb-muted);
   font-weight: 500;
 }
+.wb-snap-pill-btn.is-pine {
+  background: var(--wb-pine-soft);
+  color: var(--wb-pine-deep);
+}
+.wb-snap-pill-btn.is-pine:hover {
+  background: #d8eee4;
+  color: var(--wb-pine-deep);
+}
+
+/* 垂直双箭头轻提示：柔和悬浮胶囊 */
+.wb-axes-prompt {
+  position: absolute;
+  top: 0;
+  left: 0;
+  transform: translate(-50%, -100%);
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 5px 8px 5px 9px;
+  border-radius: 999px;
+  background: rgba(255, 255, 255, 0.96);
+  backdrop-filter: blur(16px);
+  -webkit-backdrop-filter: blur(16px);
+  border: 1px solid rgba(21, 122, 94, 0.22);
+  box-shadow: var(--wb-shadow-pop);
+  pointer-events: auto;
+  user-select: none;
+  z-index: 21;
+  animation: wbPopIn 0.16s var(--wb-ease);
+}
+.wb-axes-prompt.is-below {
+  transform: translate(-50%, 0);
+}
+.wb-axes-prompt[hidden] {
+  display: none !important;
+}
+.wb-axes-prompt-icon {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 20px;
+  height: 20px;
+  border-radius: 999px;
+  background: var(--wb-pine-soft);
+  color: var(--wb-pine-deep);
+  flex-shrink: 0;
+}
+.wb-axes-prompt-text {
+  font-size: 11.5px;
+  font-weight: 500;
+  color: var(--wb-ink-2);
+  white-space: nowrap;
+  padding-right: 2px;
+}
 .wb-lasso-btn.is-pine {
   background: var(--wb-pine-soft);
   color: var(--wb-pine-deep);
@@ -4358,6 +4447,215 @@ body {
 }
 .wb-lasso-dot:hover {
   transform: scale(1.18);
+}
+
+.wb-lasso-bar.is-images-only .wb-lasso-swatches,
+.wb-lasso-bar.is-images-only .wb-lasso-stroke-only {
+  display: none;
+}
+
+/* =========================== 白板内照片 / 题卡配图自由缩放 =========================== */
+
+.wb-canvas-stage.is-ink-drawing .wb-card-fig-handle,
+.wb-canvas-stage.is-ink-drawing .wb-photo-pill,
+.wb-canvas-stage.is-ink-drawing .wb-image-frame {
+  opacity: 0 !important;
+  pointer-events: none !important;
+}
+
+.wb-card-fig-handle {
+  position: absolute;
+  top: 0;
+  left: 0;
+  width: 22px;
+  height: 22px;
+  padding: 0;
+  border-radius: 7px;
+  border: 1.5px solid rgba(21, 122, 94, 0.55);
+  background: rgba(255, 255, 255, 0.92);
+  backdrop-filter: blur(8px);
+  -webkit-backdrop-filter: blur(8px);
+  color: var(--wb-pine-deep);
+  box-shadow: 0 2px 8px rgba(22, 27, 34, 0.16);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  cursor: nwse-resize;
+  pointer-events: auto;
+  user-select: none;
+  transform: translate(-50%, -50%);
+  opacity: 0.72;
+  z-index: 21;
+  transition: opacity 0.14s var(--wb-ease), transform 0.14s var(--wb-ease), background 0.14s ease, border-color 0.14s ease, box-shadow 0.14s ease;
+}
+.wb-card-fig-handle:hover,
+.wb-card-fig-handle.is-active {
+  opacity: 1;
+  border-color: var(--wb-pine);
+  background: var(--wb-pine-soft);
+  box-shadow: 0 4px 12px rgba(21, 122, 94, 0.24);
+  transform: translate(-50%, -50%) scale(1.08);
+}
+.wb-card-fig-handle[hidden] {
+  display: none !important;
+}
+
+.wb-photo-pill {
+  position: absolute;
+  top: 0;
+  left: 0;
+  transform: translate(-50%, -100%);
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  padding: 4px 7px;
+  border-radius: 999px;
+  background: rgba(255, 255, 255, 0.96);
+  backdrop-filter: blur(16px);
+  -webkit-backdrop-filter: blur(16px);
+  border: 1px solid rgba(22, 27, 34, 0.11);
+  box-shadow: var(--wb-shadow-pop);
+  pointer-events: auto;
+  user-select: none;
+  z-index: 23;
+  animation: wbPopIn 0.14s var(--wb-ease);
+}
+.wb-photo-pill.is-below {
+  transform: translate(-50%, 0);
+}
+.wb-photo-pill[hidden] {
+  display: none !important;
+}
+
+.wb-photo-step-btn {
+  min-width: 22px;
+  padding: 2px 6px !important;
+  font-size: 13px !important;
+  line-height: 1.1;
+  font-weight: 700 !important;
+}
+.wb-photo-size-val {
+  font-family: var(--wb-mono) !important;
+  font-variant-numeric: tabular-nums;
+  font-size: 10.5px !important;
+  color: var(--wb-ink) !important;
+  min-width: 44px;
+  text-align: center;
+}
+
+.wb-image-frame {
+  position: absolute;
+  top: 0;
+  left: 0;
+  border: 1.5px dashed rgba(21, 122, 94, 0.65);
+  border-radius: 6px;
+  box-shadow: 0 0 0 1px rgba(255, 255, 255, 0.72);
+  pointer-events: none;
+  user-select: none;
+  z-index: 20;
+  transition: opacity 0.12s ease;
+}
+.wb-image-frame.is-subtle {
+  border-color: rgba(21, 122, 94, 0.36);
+}
+.wb-image-frame.is-armed-move {
+  border-style: solid;
+  border-color: var(--wb-pine);
+  background: rgba(21, 122, 94, 0.04);
+}
+.wb-image-frame[hidden] {
+  display: none !important;
+}
+
+.wb-image-handle {
+  position: absolute;
+  width: 14px;
+  height: 14px;
+  padding: 0;
+  border-radius: 4px;
+  border: 1.8px solid var(--wb-pine);
+  background: #ffffff;
+  box-shadow: 0 1px 5px rgba(22, 27, 34, 0.22);
+  pointer-events: auto;
+  touch-action: none;
+  transition: transform 0.12s var(--wb-ease), background 0.12s ease;
+}
+.wb-image-handle::after {
+  content: "";
+  position: absolute;
+  inset: -6px;
+}
+.wb-image-handle:hover {
+  background: var(--wb-pine-soft);
+  transform: scale(1.18);
+}
+.wb-image-handle.is-nw {
+  top: -7px;
+  left: -7px;
+  cursor: nwse-resize;
+}
+.wb-image-handle.is-ne {
+  top: -7px;
+  right: -7px;
+  cursor: nesw-resize;
+}
+.wb-image-handle.is-sw {
+  bottom: -7px;
+  left: -7px;
+  cursor: nesw-resize;
+}
+.wb-image-handle.is-se {
+  bottom: -7px;
+  right: -7px;
+  cursor: nwse-resize;
+}
+
+.wb-photo-resize-preview {
+  position: absolute;
+  top: 0;
+  left: 0;
+  border: 2px dashed var(--wb-pine);
+  border-radius: 8px;
+  background: rgba(21, 122, 94, 0.06);
+  pointer-events: none;
+  user-select: none;
+  z-index: 24;
+}
+.wb-photo-resize-preview[hidden] {
+  display: none !important;
+}
+.wb-photo-resize-badge {
+  position: absolute;
+  right: 8px;
+  bottom: 8px;
+  padding: 2px 8px;
+  border-radius: 999px;
+  background: rgba(14, 92, 71, 0.92);
+  color: #ffffff;
+  font-family: var(--wb-mono);
+  font-size: 11px;
+  font-weight: 600;
+  white-space: nowrap;
+  box-shadow: 0 3px 10px rgba(14, 92, 71, 0.28);
+}
+
+.wb-popover-fig-size-row {
+  margin-top: 9px;
+  padding-top: 8px;
+  border-top: 1px solid var(--wb-border);
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+.wb-popover-fig-size-row[hidden] {
+  display: none !important;
+}
+.wb-popover-fig-size-label {
+  font-size: 11.5px;
+  font-weight: 600;
+  color: var(--wb-muted);
+  white-space: nowrap;
 }
 
 /* =========================== 讲课遮罩帘 =========================== */

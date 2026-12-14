@@ -11,6 +11,7 @@
   <link rel="apple-touch-icon" href="/app-icon-256.png">
   <link rel="stylesheet" href="/vendor/katex/katex.min.css">
   <link rel="stylesheet" href="/styles.css">
+  <link rel="stylesheet" href="/qb-figure-wysiwyg.css">
   <link rel="stylesheet" href="/library.css">
   <link rel="stylesheet" href="/library-tag-manager.css">
   <link rel="stylesheet" href="/library-tag-map.css">
@@ -348,6 +349,14 @@
                     <button type="button" data-row-mode="wrap" aria-pressed="false" title="取消同行锁，按自然尺寸自动折行">自然折行</button>
                   </div>
                 </div>
+                <label class="print-field" title="控制本题题干配图在本卷采用整行排布还是文字环绕（Word 导出使用原生四周型环绕）。">环绕排法
+                  <select id="printFigureLayout" aria-label="本题配图环绕排法">
+                    <option value="">跟随题库原样</option>
+                    <option value="block">整行排布</option>
+                    <option value="left">左上环绕</option>
+                    <option value="right">右上环绕</option>
+                  </select>
+                </label>
                 <label class="print-field" title="这一行的图整体靠哪一边。靠左或靠右时，图与图之间的间距不变，只是不再在行末留空。">整行位置
                   <select id="printFigureAlign" aria-label="本题配图整行靠哪一边">
                     <option value="">跟随全卷</option>
@@ -380,6 +389,7 @@
   <script src="/vendor/katex/katex.min.js" defer></script>
   <script src="/ui-bridge.js" defer></script>
   <script src="/qb-render.js" defer></script>
+  <script src="/qb-figure-wysiwyg.js" defer></script>
   <script src="/shortcut-help.js" defer></script>
   <script src="/site-drawer.js" defer></script>
   <script src="/library-workspace.js" defer></script>

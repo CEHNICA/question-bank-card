@@ -16,13 +16,13 @@
   <link rel="stylesheet" href="/api-redesign.css?v=8">
   <link rel="stylesheet" href="/static/plugins.css?v=3">
   <link rel="stylesheet" href="/static/feedback.css?v=1">
-  <link rel="stylesheet" href="/whiteboard.css?v=5">
+  <link rel="stylesheet" href="/whiteboard.css?v=7">
   <script defer src="/static/companion-plugin-settings.js?v=2"></script>
   <script defer src="/static/plugins.js?v=2"></script>
   <script defer src="/static/feedback.js?v=1"></script>
   <script defer src="/whiteboard-companion.js?v=4"></script>
   <script defer src="/whiteboard-stickers.js"></script>
-  <script defer src="/whiteboard.js?v=9"></script>
+  <script defer src="/whiteboard.js?v=11"></script>
 </head>
 <body>
   <div class="wb-app">
@@ -59,17 +59,28 @@
               </div>
             </div>
 
-            <!-- 规整图形右键微操作胶囊（右键命中直线/圆/多边形等规整图形后弹出：切虚线 / 加箭头 / 立体几何半虚线 / 还原手绘） -->
+            <!-- 规整图形右键微操作胶囊（右键命中直线/圆/多边形/坐标系等规整图形后弹出：拖动位置 / 切虚线 / 加箭头 / 立体几何半虚线 / 还原手绘） -->
             <div id="wbSnapPill" class="wb-snap-pill" role="menu" aria-label="规整图形右键菜单" hidden>
               <span id="wbSnapPillLabel" class="wb-snap-pill-label">直线</span>
               <span class="wb-snap-pill-sep" aria-hidden="true"></span>
+              <button type="button" class="wb-snap-pill-btn" data-snap-action="move" data-tip="按住图形拖动调整位置（也可直接右键拖住图形移动）">拖动位置</button>
               <button type="button" class="wb-snap-pill-btn" data-snap-action="dashed">虚线</button>
               <button type="button" class="wb-snap-pill-btn" data-snap-action="arrow" hidden>加箭头</button>
               <button type="button" class="wb-snap-pill-btn" data-snap-action="back-dash" data-tip="立体几何底面：前半圈实线、后半圈虚线" hidden>半虚线</button>
               <button type="button" class="wb-snap-pill-btn is-muted" data-snap-action="revert">还原手绘</button>
             </div>
 
-            <!-- 套索圈选后的魔法操作条（改色 / 变虚线 / 复制一份 / 存为解析配图 / 删除） -->
+            <!-- 垂直双箭头轻提示：温和询问是否生成可移动直角坐标系 -->
+            <div id="wbAxesPrompt" class="wb-axes-prompt" role="status" aria-live="polite" hidden>
+              <span class="wb-axes-prompt-icon" aria-hidden="true">
+                <svg viewBox="0 0 18 18" width="14" height="14" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><path d="M2.5 11h13M13.5 9l2 2-2 2M7.5 15.5v-13M5.5 4.5l2-2 2 2"/></svg>
+              </span>
+              <span id="wbAxesPromptText" class="wb-axes-prompt-text">两条箭头垂直，要生成坐标系吗？</span>
+              <button type="button" class="wb-snap-pill-btn is-pine" data-axes-action="create">生成坐标系</button>
+              <button type="button" class="wb-snap-pill-btn is-muted" data-axes-action="dismiss">暂不</button>
+            </div>
+
+            <!-- 套索圈选后的魔法操作条（改色 / 缩放 / 变虚线 / 复制一份 / 存为解析配图 / 删除） -->
             <div id="wbLassoBar" class="wb-lasso-bar" role="toolbar" aria-label="选区快捷操作" hidden>
               <div class="wb-lasso-swatches" role="group" aria-label="一键改色">
                 <button type="button" class="wb-lasso-dot" data-lasso-color="#1c242b" style="background:#1c242b" title="墨黑" aria-label="改为墨黑"></button>
@@ -78,11 +89,57 @@
                 <button type="button" class="wb-lasso-dot" data-lasso-color="#157a5e" style="background:#157a5e" title="松翠" aria-label="改为松翠"></button>
                 <button type="button" class="wb-lasso-dot" data-lasso-color="#c57614" style="background:#c57614" title="琥珀" aria-label="改为琥珀"></button>
               </div>
-              <span class="wb-snap-pill-sep" aria-hidden="true"></span>
+              <span class="wb-snap-pill-sep wb-lasso-stroke-only" aria-hidden="true"></span>
+              <button type="button" class="wb-lasso-btn" data-lasso-action="scale-down" title="缩小选中内容">缩小</button>
+              <button type="button" class="wb-lasso-btn" data-lasso-action="scale-up" title="放大选中内容">放大</button>
               <button type="button" class="wb-lasso-btn" data-lasso-action="duplicate" title="复制选区并错位摆放（分类讨论画图超好用）">复制</button>
-              <button type="button" class="wb-lasso-btn" data-lasso-action="dashed" title="将选中手写笔迹转为虚线">变虚线</button>
+              <button type="button" class="wb-lasso-btn wb-lasso-stroke-only" data-lasso-action="dashed" title="将选中手写笔迹转为虚线">变虚线</button>
               <button type="button" class="wb-lasso-btn is-pine" data-lasso-action="save-solution-fig" title="仅截取选中区域存为当前题目的解析配图">存为解析图</button>
               <button type="button" class="wb-lasso-btn is-danger" data-lasso-action="delete" title="删除选中内容 (Delete)">删</button>
+            </div>
+
+            <!-- 题卡内配图右下角微缩放手柄（悬浮或轻点展开尺寸条，直接拖拽调大/调小配图，不挡笔迹书写） -->
+            <button id="wbCardFigHandle" type="button" class="wb-card-fig-handle" data-tip="拖动调整配图大小 · 点击展开快捷缩放" data-tip-pos="top" aria-label="调整题卡配图大小" hidden>
+              <svg viewBox="0 0 14 14" width="11" height="11" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                <path d="M3.2 3.2L10.8 10.8M6.8 3.2H3.2V6.8M7.2 10.8H10.8V7.2"/>
+              </svg>
+            </button>
+
+            <!-- 题卡内配图悬浮缩放胶囊 -->
+            <div id="wbCardFigBar" class="wb-photo-pill" role="toolbar" aria-label="调整题卡配图大小" hidden>
+              <span class="wb-snap-pill-label">配图</span>
+              <span class="wb-snap-pill-sep" aria-hidden="true"></span>
+              <button type="button" class="wb-snap-pill-btn wb-photo-step-btn" data-card-fig-action="shrink" data-tip="缩小配图" aria-label="缩小配图">−</button>
+              <button id="wbCardFigSizeLabel" type="button" class="wb-snap-pill-btn wb-photo-size-val" data-card-fig-action="reset" data-tip="点击恢复默认大小">280px</button>
+              <button type="button" class="wb-snap-pill-btn wb-photo-step-btn" data-card-fig-action="grow" data-tip="放大配图" aria-label="放大配图">+</button>
+              <button id="wbCardFigPresetBtn" type="button" class="wb-snap-pill-btn" data-card-fig-action="toggle-large" data-tip="快速切换大图模式与紧凑模式">大图</button>
+              <span class="wb-snap-pill-sep" aria-hidden="true"></span>
+              <button type="button" class="wb-snap-pill-btn is-pine" data-card-fig-action="detach" data-tip="复制一份独立大图贴到画布下方，自由移动与缩放">贴出大图</button>
+            </div>
+
+            <!-- 画布独立照片/配图四角缩放框（框内 pointer-events:none，书写辅助线零遮挡） -->
+            <div id="wbImageFrame" class="wb-image-frame" hidden>
+              <button type="button" class="wb-image-handle is-nw" data-img-handle="nw" aria-label="从左上角等比缩放图片"></button>
+              <button type="button" class="wb-image-handle is-ne" data-img-handle="ne" aria-label="从右上角等比缩放图片"></button>
+              <button type="button" class="wb-image-handle is-sw" data-img-handle="sw" aria-label="从左下角等比缩放图片"></button>
+              <button type="button" class="wb-image-handle is-se" data-img-handle="se" aria-label="从右下角等比缩放图片"></button>
+            </div>
+
+            <!-- 画布独立照片悬浮控制胶囊 -->
+            <div id="wbImagePill" class="wb-photo-pill" role="toolbar" aria-label="调整画布图片大小与位置" hidden>
+              <span id="wbImagePillLabel" class="wb-snap-pill-label">图片</span>
+              <span class="wb-snap-pill-sep" aria-hidden="true"></span>
+              <button type="button" class="wb-snap-pill-btn" data-img-action="move" data-tip="按住图片拖动调整位置（也可直接右键拖动图片）">拖动</button>
+              <button type="button" class="wb-snap-pill-btn wb-photo-step-btn" data-img-action="shrink" data-tip="缩小图片" aria-label="缩小图片">−</button>
+              <button id="wbImageSizeLabel" type="button" class="wb-snap-pill-btn wb-photo-size-val" data-img-action="reset" data-tip="点击恢复舒适默认大小">100%</button>
+              <button type="button" class="wb-snap-pill-btn wb-photo-step-btn" data-img-action="grow" data-tip="放大图片" aria-label="放大图片">+</button>
+              <span class="wb-snap-pill-sep" aria-hidden="true"></span>
+              <button type="button" class="wb-lasso-btn is-danger" data-img-action="delete" data-tip="删除此图片（Ctrl+Z 可恢复）">删</button>
+            </div>
+
+            <!-- 拖拽缩放实时幽灵预览框与尺寸读数 -->
+            <div id="wbPhotoResizePreview" class="wb-photo-resize-preview" hidden>
+              <span id="wbPhotoResizeBadge" class="wb-photo-resize-badge">360px</span>
             </div>
 
             <!-- 讲课渐进揭晓遮罩帘（可上下拉动逐步展示步骤） -->
@@ -510,6 +567,15 @@
             <div id="wbQuestionBody" class="wb-question-body">
               <div id="wbStemContent" class="wb-stem-content"></div>
               <div id="wbOptionsGrid" class="wb-options-grid"></div>
+              <div id="wbPopoverFigSizeRow" class="wb-popover-fig-size-row" hidden>
+                <span class="wb-popover-fig-size-label">题卡配图大小</span>
+                <div id="wbPopoverFigSizeSeg" class="wb-segmented" role="group" aria-label="题卡配图大小预设">
+                  <button type="button" data-card-fig-preset="200">小</button>
+                  <button type="button" data-card-fig-preset="280" class="is-active">中</button>
+                  <button type="button" data-card-fig-preset="440">大</button>
+                  <button type="button" data-card-fig-preset="600">特大</button>
+                </div>
+              </div>
               <div id="wbFiguresStrip" class="wb-figures-strip"></div>
             </div>
           </div>
@@ -991,7 +1057,9 @@
         </section>
         <section class="wb-shortcuts-sec is-full">
           <h4>自然纸笔手势</h4>
-          <div class="wb-kbd-row"><span><strong>画完停顿 0.75 秒</strong>（画笔菜单可调 0.5s / 0.75s / 1.1s）：自动规整直线、箭头、正圆/椭圆、三角形、矩形/平行四边形/梯形、圆弧；<strong>不抬笔继续拖</strong>可微调大小与角度，<strong>右键规整图形</strong>可切虚线 / 加箭头 / 半虚线 / 还原手绘</span></div>
+          <div class="wb-kbd-row"><span><strong>画完停顿 0.75 秒</strong>（画笔菜单可调 0.5s / 0.75s / 1.1s）：自动规整直线、箭头、正圆/椭圆、三角形、矩形/平行四边形/梯形、圆弧；<strong>不抬笔继续拖</strong>可微调大小与角度，<strong>右键规整图形或坐标系</strong>可直接拖动位置，或切虚线 / 加箭头 / 半虚线 / 还原手绘</span></div>
+          <div class="wb-kbd-row"><span><strong>两条垂直箭头</strong>：画完交叉或相接的垂直箭头后会自动轻提示，一键合并为可自由拖动位置的直角坐标系</span></div>
+          <div class="wb-kbd-row"><span><strong>调整照片 / 配图大小</strong>：拖动题卡配图右下角缩放柄（或右键配图）即可自由缩放并一键贴出大图；画布上的独立照片支持四角拖拽等比缩放、右键移动或套索缩放</span></div>
           <div class="wb-kbd-row"><span><strong>来回乱划涂抹</strong>：左右 / 上下 / 斜向划拉已有笔迹即自动擦除（保护题卡，按 <kbd>Ctrl+Z</kbd> 一键复原）</span></div>
         </section>
       </div>

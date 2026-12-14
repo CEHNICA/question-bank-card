@@ -485,4 +485,201 @@ describe("内置白板前端壳层与 Sidecar 伴学协议对接测试", () => {
     assert.match(wbJs, /boardLoadToken/, "快速切题应具备过期请求令牌防并发覆盖");
     assert.match(wbJs, /tiyouju_wb_pending_queue_v1/, "超过 50 题大文件夹应通过 sessionStorage 队列平滑接入白板");
   });
+
+  it("14. 双脑续说气泡永不撤回原话、打断不删气泡、真实原画布+后台诊断层双图与同行语境扩展", () => {
+    const wbJs = fs.readFileSync(path.join(__dirname, "whiteboard", "whiteboard.js"), "utf8");
+    const wbCss = fs.readFileSync(path.join(__dirname, "whiteboard", "whiteboard.css"), "utf8");
+
+    // 1. 双脑接力：Stage 2 追加独立 deepTip (is_followup)，绝不覆写 fastTip；4 笔打断仅对后台自动巡检生效
+    assert.match(wbJs, /let deepTip = null;/, "Stage 2 应独立维护 deepTip 续说气泡");
+    assert.match(wbJs, /is_followup:\s*Boolean\(fastTip\)/, "慢脑续说气泡应标记 is_followup 并保留上一条桥接气泡");
+    assert.match(wbJs, /wb-deep-thinking-bubble/, "思考状态应在桥接气泡下方独立显示轻量思考气泡");
+    assert.match(wbJs, /state\.companionBusyIsAuto/, "4 笔自动打断应区分后台自动巡检与用户主动提问，避免放鸽子");
+    assert.match(wbCss, /\.wb-tip-row\.is-followup/, "CSS 应支持紧邻续说气泡紧凑排版");
+    assert.match(wbCss, /\.wb-mini-avatar\.is-spacer/, "续说气泡应隐藏重复头像占位对齐");
+
+    // 2. 双层视野：图 1 保留真实原画布，图 2 发送后台诊断层；去底图标题栏不再出现「朱砂橙」
+    assert.match(wbJs, /diagnostic_overlay_data_url:\s*diagnosticOverlaySnapshot/, "请求应透传全画布后台诊断层图");
+    assert.match(wbJs, /clean_main_canvas:\s*true/, "应向伴学引擎声明图 1 为未改色真实原画布");
+    assert.doesNotMatch(wbJs, /drawHeader\(topHeadY,\s*'[^']*朱砂橙/, "去底图顶栏不得出现容易被模型复读的「朱砂橙」字样");
+
+    // 3. 真实执行 abortPendingDeepThink：即使传入 removeStallTip: true，也绝不删除已有正文或用户消息的气泡
+    const abortSrc = functionSource(wbJs, "abortPendingDeepThink");
+    assert.ok(abortSrc, "应存在 abortPendingDeepThink");
+    let feedRendered = 0;
+    const abortCtx = {
+      Boolean,
+      String,
+      cancelAnimationFrame: () => {},
+      renderCompanionFeed: () => { feedRendered += 1; },
+      updateRhythmUI: () => {},
+      state: {
+        pendingUser: { seq: 1, text: "pending" },
+        fastAbortController: null,
+        deepAbortController: null,
+        streamRafId: null,
+        streamPendingTipId: "",
+        companionSeq: 1,
+        companionBusy: true,
+        companionBusyBrain: "deep",
+        companionBusyIsAuto: false,
+        activeThinkingCaption: "仔细帮你看看…",
+        monitor: { setInFlight: () => {} },
+        companionTips: [
+          {
+            id: "fast-1",
+            user_message: "我画布上写的什么式子",
+            suggestion: "好嘞，我仔细看看哈",
+            deepPending: true,
+            streaming: false,
+            thinkingCaption: "仔细帮你看看…",
+          },
+          {
+            id: "empty-shell",
+            user_message: "",
+            suggestion: "",
+            headline: "",
+            deepPending: false,
+            streaming: true,
+          },
+        ],
+      },
+    };
+    vm.runInNewContext(`${abortSrc}\nabortPendingDeepThink({ removeStallTip: true });`, abortCtx);
+    assert.equal(abortCtx.state.companionTips.length, 1, "仅应清理纯空白占位壳，绝不能撤回已有话语的气泡");
+    assert.equal(abortCtx.state.companionTips[0].id, "fast-1");
+    assert.equal(abortCtx.state.companionTips[0].suggestion, "好嘞，我仔细看看哈");
+    assert.equal(abortCtx.state.companionTips[0].user_message, "我画布上写的什么式子");
+    assert.equal(abortCtx.state.companionTips[0].deepPending, false);
+    assert.equal(abortCtx.state.companionTips[0].thinkingCaption, "");
+    assert.equal(abortCtx.state.companionBusyIsAuto, false);
+    assert.equal(feedRendered, 1);
+
+    // 4. 真实执行 expandSameLineFocusElements：聚焦末尾 -2 时自动带入同一行前面的 3[a(x+1)+b]，不带入下方无关行
+    const expandSrc = functionSource(wbJs, "expandSameLineFocusElements");
+    assert.ok(expandSrc, "应存在 expandSameLineFocusElements");
+    const expandCtx = { Array, Boolean, Number, Math, Set, Infinity };
+    vm.runInNewContext(expandSrc, expandCtx);
+    const leftExpr = { id: "left", getBBox: () => ({ x: 140, y: 260, w: 220, h: 38 }) };
+    const tailMinusTwo = { id: "tail", getBBox: () => ({ x: 374, y: 274, w: 46, h: 24 }) };
+    const lowerLine = { id: "lower", getBBox: () => ({ x: 145, y: 410, w: 180, h: 36 }) };
+    const expanded = expandCtx.expandSameLineFocusElements([tailMinusTwo], [leftExpr, tailMinusTwo, lowerLine]);
+    assert.deepEqual(
+      Array.from(expanded, (el) => el.id).sort(),
+      ["left", "tail"],
+      "同行聚焦应自动包含同一行的前半段式子，并排除远在下方的其他行",
+    );
+  });
+
+  it("15. 白板内题卡配图与独立照片支持自由调整大小、放大自动换行与 zIndex/零误计笔保护", () => {
+    const html = fs.readFileSync(path.join(__dirname, "whiteboard", "index.html"), "utf8");
+    const css = fs.readFileSync(path.join(__dirname, "whiteboard", "whiteboard.css"), "utf8");
+    const js = fs.readFileSync(path.join(__dirname, "whiteboard", "whiteboard.js"), "utf8");
+
+    // 1. HTML / CSS / JS 关键控件与防遮挡契约
+    for (const id of [
+      "wbCardFigHandle",
+      "wbCardFigBar",
+      "wbCardFigSizeLabel",
+      "wbCardFigPresetBtn",
+      "wbImageFrame",
+      "wbImagePill",
+      "wbImageSizeLabel",
+      "wbPhotoResizePreview",
+      "wbPhotoResizeBadge",
+      "wbPopoverFigSizeRow",
+      "wbPopoverFigSizeSeg",
+    ]) {
+      assert.ok(html.includes(`id="${id}"`), `白板页面应包含 #${id}`);
+    }
+    assert.ok(html.includes('data-lasso-action="scale-down"'), "套索条应支持缩小");
+    assert.ok(html.includes('data-lasso-action="scale-up"'), "套索条应支持放大");
+    assert.match(css, /\.wb-canvas-stage\.is-ink-drawing\s+\.wb-card-fig-handle[\s\S]*?pointer-events:\s*none\s*!important;/, "落笔书写期间必须隐藏配图控件不挡笔迹");
+    assert.match(css, /\.wb-image-frame\s*\{[\s\S]*?pointer-events:\s*none;/, "独立照片缩放框内部必须透传指针，不挡在图上画辅助线");
+    assert.match(css, /\.wb-image-handle\s*\{[\s\S]*?pointer-events:\s*auto;/, "独立照片四角手柄应可拖拽缩放");
+    assert.match(js, /setZIndexAndTransformBy\(mat,\s*origZ,\s*origZ\)/, "独立照片缩放应保持原 zIndex，不覆盖上方已画辅助线");
+    assert.match(js, /newComp\.setZIndex\(oldZ\)/, "题卡配图重绘应保持原 zIndex，不覆盖上方笔迹");
+    assert.match(js, /state\.suppressStrokeTelemetry\s*=\s*true/, "调整照片大小与移动不应误计为学生新笔迹");
+    assert.match(js, /window\.addEventListener\('paste',[\s\S]*?insertImageUrlOntoCanvas\(reader\.result,\s*'粘贴图片'\)[\s\S]*?,\s*true\)/, "全局 Ctrl+V 粘贴图片应在捕获阶段拦截避免重复贴入");
+
+    // 2. 真实执行题卡配图排版与尺寸计算逻辑
+    const helpers = [
+      "const CARD_LABEL_PREFIX = 'tiyouju-question-card';",
+      "const CARD_FIGURE_WIDTH_MIN = 140;",
+      "const CARD_FIGURE_WIDTH_MAX = 780;",
+      "const CARD_FIGURE_WIDTH_DEFAULT = 280;",
+      "const CARD_FIGURE_ROW_MAX = 340;",
+      "const CARD_IMAGE_ONLY_WIDTH_MIN = 220;",
+      "const CARD_IMAGE_ONLY_WIDTH_MAX = 960;",
+      "const CARD_IMAGE_ONLY_WIDTH_DEFAULT = 560;",
+      functionSource(js, "formatQuestionCardLabel"),
+      functionSource(js, "parseQuestionCardLabel"),
+      functionSource(js, "computeFigureDisplayDimensions"),
+      functionSource(js, "computeQuestionCardLayout"),
+      functionSource(js, "computeCornerResizeTransformSpec"),
+    ].join("\n");
+    const ctx = { Math, Number, String, Boolean, Array, Infinity };
+    vm.runInNewContext(helpers, ctx);
+
+    // 默认带图题卡配图宽度由旧 192px 提升至 280px，宽屏采用左右排布
+    const defLayout = ctx.computeQuestionCardLayout(1040, { hasDiagrams: true, isImageOnly: false, figureWidthPref: 0 });
+    assert.equal(defLayout.figureWidth, 280);
+    assert.equal(defLayout.layoutMode, "row");
+    assert.ok(defLayout.cardWidth >= 760);
+
+    // 放大配图超过 340px 时自动切换为上下排布（题干在上、大图在下），不挤压题干
+    const bigLayout = ctx.computeQuestionCardLayout(1040, { hasDiagrams: true, isImageOnly: false, figureWidthPref: 500 });
+    assert.equal(bigLayout.figureWidth, 500);
+    assert.equal(bigLayout.layoutMode, "column");
+    assert.ok(bigLayout.cardWidth >= 540);
+
+    // 窄屏下即使 280px 也不把题干挤爆，自动折为上下排布
+    const narrowLayout = ctx.computeQuestionCardLayout(600, { hasDiagrams: true, isImageOnly: false, figureWidthPref: 280 });
+    assert.equal(narrowLayout.layoutMode, "column");
+    assert.ok(narrowLayout.figureWidth <= narrowLayout.cardWidth - 40);
+
+    // 纯原图裁片题卡默认 560px 且支持拉大到 760px（打破旧 max-height:280px 限制）
+    const imgOnlyLayout = ctx.computeQuestionCardLayout(1040, { hasDiagrams: true, isImageOnly: true, figureWidthPref: 720 });
+    assert.equal(imgOnlyLayout.isImageOnly, true);
+    assert.equal(imgOnlyLayout.layoutMode, "column");
+    assert.equal(imgOnlyLayout.figureWidth, 720);
+
+    // 小像素原始裁图（如 160x80）应按比例真实放大到目标宽度，细长竖图受 maxH 约束且保比例
+    const upscaled = ctx.computeFigureDisplayDimensions(160, 80, 480, 500);
+    assert.deepEqual({ width: upscaled.width, height: upscaled.height }, { width: 480, height: 240 });
+    const tallClamped = ctx.computeFigureDisplayDimensions(100, 400, 300, 280);
+    assert.deepEqual({ width: tallClamped.width, height: tallClamped.height }, { width: 70, height: 280 });
+
+    // aria-label 元数据编解码与独立图片区分
+    const label = ctx.formatQuestionCardLabel({ figureWidth: 480, cardWidth: 800, layoutMode: "column" });
+    const parsed = ctx.parseQuestionCardLabel(label);
+    assert.equal(parsed.isCard, true);
+    assert.equal(parsed.figureWidth, 480);
+    assert.equal(parsed.cardWidth, 800);
+    assert.equal(parsed.layoutMode, "column");
+    assert.equal(ctx.parseQuestionCardLabel("粘贴图片").isCard, false);
+    assert.equal(ctx.parseQuestionCardLabel("").isCard, false);
+
+    // 3. 独立照片四角等比拖拽缩放几何验证（锚点固定对角、等比缩放、最小边界夹紧）
+    const orig = { x: 100, y: 200, w: 200, h: 100 };
+    const seGrow = ctx.computeCornerResizeTransformSpec(orig, "se", { x: 500, y: 300 });
+    assert.deepEqual({ x: seGrow.anchor.x, y: seGrow.anchor.y }, { x: 100, y: 200 });
+    assert.equal(seGrow.factor, 2);
+    assert.deepEqual(
+      { x: seGrow.nextBox.x, y: seGrow.nextBox.y, w: seGrow.nextBox.w, h: seGrow.nextBox.h },
+      { x: 100, y: 200, w: 400, h: 200 },
+    );
+
+    const nwShrink = ctx.computeCornerResizeTransformSpec(orig, "nw", { x: 200, y: 250 });
+    assert.deepEqual({ x: nwShrink.anchor.x, y: nwShrink.anchor.y }, { x: 300, y: 300 });
+    assert.equal(nwShrink.factor, 0.5);
+    assert.deepEqual(
+      { x: nwShrink.nextBox.x, y: nwShrink.nextBox.y, w: nwShrink.nextBox.w, h: nwShrink.nextBox.h },
+      { x: 200, y: 250, w: 100, h: 50 },
+    );
+
+    // 拖过头反向压缩时应夹紧到最小安全尺寸，绝不坍缩成 0 或翻转
+    const clampedMin = ctx.computeCornerResizeTransformSpec(orig, "se", { x: 50, y: 150 }, { minDim: 40 });
+    assert.ok(clampedMin.nextBox.h >= 39.9 && clampedMin.nextBox.w >= 79.9, "最小尺寸应被安全夹紧");
+  });
 });

@@ -47,10 +47,10 @@ const css = fs.readFileSync(path.join(__dirname, "styles.css"), "utf8");
 // rendered on its own still stamps its tracked positions in the whole field.
 assert.match(render, /function renderTypeset\(node, value, options = \{\}\) \{[\s\S]*?findTables\(source\)[\s\S]*?renderTable\(doc, table, marks, options, options\.sourceOffset \|\| 0\)/);
 assert.match(render, /sourceOffset: \(options\.sourceOffset \|\| 0\) \+ start/);
-assert.match(render, /figureElement\(figure, opts\.resolveUrl, opts\.figureAction\)/);
+assert.match(render, /figureElement\(figure, opts\.resolveUrl, opts\.figureAction(?:,[^)]*)?\)/);
 assert.match(css, /\.qb-table td, \.qb-table th \{[^}]*border: 1px solid var\(--paper-ink\)/);
 // A crop MinerU read as a table offers the conversion on the card.
-assert.match(js, /figureAction: \(figure\) => tableAction\(q, figure\)/);
+assert.match(js, /figureAction: \(figure\) => tableAction\((?:q|targetQ), figure\)/);
 assert.match(js, /api\(`\/api\/questions\/\$\{q\.id\}\/figure-table`, \{ method: "POST", body: \{ figure: index \} \}\)/);
 assert.match(js, /H\.buildStemToolbar\(/);
 assert.match(helpers, /createEl\("button", "button small", "插入表格"\)/);

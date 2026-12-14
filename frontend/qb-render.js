@@ -1645,11 +1645,28 @@
     return options;
   }
 
+  const FIGURE_LAYOUTS = new Set(["auto", "block", "left", "right"]);
+  const FIGURE_ALIGNS = new Set(["left", "center", "right"]);
+
+  function normalizedFigureWidthMm(figure) {
+    const raw = figure && figure.width_mm;
+    if (raw === null || raw === undefined || raw === "") return null;
+    const n = Number(raw);
+    if (!Number.isFinite(n) || n < 5 || n > 178) return null;
+    return Math.round(n * 10) / 10;
+  }
+
+  function normalizedFigureAlign(figure) {
+    const raw = figure && typeof figure.align === "string" ? figure.align.trim() : "";
+    return FIGURE_ALIGNS.has(raw) ? raw : "";
+  }
+
   function applyFigureLayoutOverrides(figures, override) {
     if (!Array.isArray(figures) || !override || typeof override !== "object") return figures;
     const hasAnchor = typeof override.anchor === "string";
     const hasSameRow = typeof override.same_row === "boolean";
-    if (!hasAnchor && !hasSameRow) return figures;
+    const hasLayout = typeof override.layout === "string" && FIGURE_LAYOUTS.has(override.layout);
+    if (!hasAnchor && !hasSameRow && !hasLayout) return figures;
     const stemCount = figures.filter((fig) => fig && fig.slot === "stem").length;
     const anchorVal = hasAnchor ? override.anchor.trim() : "";
     return figures.map((fig) => {
@@ -1664,9 +1681,20 @@
           delete next.anchor_host;
         }
       }
+      if (hasLayout) {
+        next.layout = override.layout;
+        if (override.layout === "left" || override.layout === "right") {
+          delete next.row_group;
+          delete next.align;
+        }
+      }
       if (hasSameRow) {
-        if (override.same_row && stemCount >= 2) next.row_group = "paper_r1";
-        else delete next.row_group;
+        if (override.same_row && stemCount >= 2) {
+          next.row_group = "paper_r1";
+          if (next.layout === "left" || next.layout === "right") next.layout = "block";
+        } else {
+          delete next.row_group;
+        }
       }
       return next;
     });
@@ -1714,9 +1742,24 @@
     }
   }
 
-  function figureElement(figure, resolveUrl, action, ordinal, onImageLoad) {
+  function figureElement(figure, resolveUrl, action, ordinal, onImageLoad, figIndex) {
     const frame = document.createElement("figure");
     frame.className = "qb-figure";
+    if (Number.isInteger(figIndex) && frame.dataset) frame.dataset.figIndex = String(figIndex);
+    if (frame.dataset) {
+      frame.dataset.figSlot = String(figure.slot || "stem");
+      if (typeof figure.layout === "string" && FIGURE_LAYOUTS.has(figure.layout)) {
+        frame.dataset.figLayout = figure.layout;
+      }
+    }
+    const customWidthMm = normalizedFigureWidthMm(figure);
+    if (customWidthMm !== null) {
+      frame.classList.add("has-custom-width");
+      if (frame.dataset) frame.dataset.widthMm = String(customWidthMm);
+      if (frame.style?.setProperty) frame.style.setProperty("--fig-width-mm", `${customWidthMm}mm`);
+    }
+    const customAlign = figure.slot === "stem" ? normalizedFigureAlign(figure) : "";
+    if (customAlign && frame.dataset) frame.dataset.figAlign = customAlign;
     const metrics = figureBboxMetrics(figure);
     if (metrics) {
       if (frame.dataset) frame.dataset.figWeight = String(Math.round(metrics.w * 10) / 10);
@@ -1750,6 +1793,9 @@
     image.loading = "lazy";
     image.alt = figure.slot === "stem" ? "题干配图" : `选项 ${figure.slot} 配图`;
     image.src = resolveUrl ? resolveUrl(figure) : figure.url;
+    if (customWidthMm !== null && image.dataset) {
+      image.dataset.figureWidth = String(customWidthMm);
+    }
     image.addEventListener("load", () => {
       if (image.naturalWidth > 0 && image.naturalHeight > 0 && image.naturalWidth / image.naturalHeight >= 2.2) {
         frame.setAttribute("data-wide-figure", "1");
@@ -1848,10 +1894,13 @@
     return null;
   }
 
-  function appendStemFigureRow(doc, parent, figures, opts, startOrdinal) {
+  function appendStemFigureRow(doc, parent, figures, opts, startOrdinal, indexOfFigure) {
     if (!figures.length) return startOrdinal;
     const row = doc.createElement("div");
     row.className = "qb-figures";
+    const rowAlign = figures.map(normalizedFigureAlign).find(Boolean) || "";
+    if (rowAlign) row.setAttribute("data-fig-align", rowAlign);
+    const getIdx = typeof indexOfFigure === "function" ? indexOfFigure : () => undefined;
     let ordinal = startOrdinal;
     const inferredRows = inferFigureRows(figures);
     if (inferredRows) {
@@ -1866,7 +1915,7 @@
         row.classList.add("has-row-group");
         const onLoad = () => updateRowGroupGeometry(groupEl);
         slice.forEach((figure) => {
-          groupEl.append(figureElement(figure, opts.resolveUrl, opts.figureAction, ordinal, onLoad));
+          groupEl.append(figureElement(figure, opts.resolveUrl, opts.figureAction, ordinal, onLoad, getIdx(figure)));
           ordinal += 1;
         });
         updateRowGroupGeometry(groupEl);
@@ -1894,14 +1943,14 @@
         row.classList.add("has-row-group");
         const onLoad = () => updateRowGroupGeometry(groupEl);
         slice.forEach((figure) => {
-          groupEl.append(figureElement(figure, opts.resolveUrl, opts.figureAction, ordinal, onLoad));
+          groupEl.append(figureElement(figure, opts.resolveUrl, opts.figureAction, ordinal, onLoad, getIdx(figure)));
           ordinal += 1;
         });
         updateRowGroupGeometry(groupEl);
         row.append(groupEl);
         index = end;
       } else {
-        row.append(figureElement(figures[index], opts.resolveUrl, opts.figureAction, ordinal));
+        row.append(figureElement(figures[index], opts.resolveUrl, opts.figureAction, ordinal, null, getIdx(figures[index])));
         ordinal += 1;
         index += 1;
       }
@@ -1983,26 +2032,71 @@
       return container;
     }
     const figures = Array.isArray(content.figures) ? content.figures : [];
+    const figureIndexMap = new Map();
+    figures.forEach((fig, idx) => { if (fig && typeof fig === "object") figureIndexMap.set(fig, idx); });
+    const indexOfFigure = (fig) => (figureIndexMap.has(fig) ? figureIndexMap.get(fig) : undefined);
     const stemFigures = figures.filter((figure) => figure.slot === "stem");
+    const floatMode = opts.floatStemFigures;
     // 题干配图的右上/左上环绕：图放在题号之后、题干正文之前，正文自己绕过去。
-    // 打印预览显式传 floatStemFigures:false，纸面仍按整行，分页器不用面对浮动图。
+    // floatStemFigures === false：纸面全部整行（向后兼容旧调用）；
+    // floatStemFigures === "explicit"：纸面仅对显式设为 left/right 的单图启用环绕（auto 仍整行，不改老卷）。
     const stemTextLength = String(content.stem || "").trim().length;
-    const stemFloats = opts.floatStemFigures === false ? [] : stemFigures.filter((figure) => {
-      if (figure.layout === "right" || figure.layout === "left") return true;
+    const isEligibleFloat = (figure) => {
+      if (floatMode === false) return false;
+      const hasRowGroup = typeof figure.row_group === "string" && figure.row_group.trim();
+      if (hasRowGroup) return false;
+      if (figure.layout === "right" || figure.layout === "left") {
+        if (floatMode === "explicit") {
+          const customW = normalizedFigureWidthMm(figure);
+          if (customW !== null && customW > 105) return false;
+          if (stemTextLength < 10) return false;
+        }
+        return true;
+      }
+      if (floatMode === "explicit") return false;
       // 自动：题干够长（至少三四行）且图未锚定段间/未入同行组时，才浮到右上。
       const hasAnchor = typeof figure.anchor === "string" && figure.anchor.trim() && figure.anchor_host !== "analysis";
-      const hasRowGroup = typeof figure.row_group === "string" && figure.row_group.trim();
-      return figure.layout === "auto" && !hasAnchor && !hasRowGroup && stemTextLength >= 120;
+      return figure.layout === "auto" && !hasAnchor && stemTextLength >= 120;
+    };
+    const stemFloats = stemFigures.filter(isEligibleFloat);
+    const topFloats = [];
+    const anchoredFloats = [];
+    stemFloats.forEach((figure) => {
+      const hasAnchor = typeof figure.anchor === "string" && figure.anchor.trim() && figure.anchor_host !== "analysis";
+      if (hasAnchor && !opts.literal) anchoredFloats.push(figure);
+      else topFloats.push(figure);
     });
     const stemRest = stemFigures.filter((figure) => !stemFloats.includes(figure));
     const rawStem = String(content.stem ?? "");
     const marks = opts.marks || {};
     const stemMarks = marks.stem || [];
-    const chunks = opts.literal ? [{ start: 0, end: rawStem.length, figures: stemRest }] : resolveStemFigureAnchors(rawStem, stemRest);
+    const anchorPool = [...stemRest, ...anchoredFloats];
+    const rawChunks = opts.literal
+      ? [{ start: 0, end: rawStem.length, figures: stemRest }]
+      : resolveStemFigureAnchors(rawStem, anchorPool);
+    // 将带锚点的环绕图挂载到紧随其后的段落块首部，让下一段文字绕图；若已在末尾无后续段，则挂回当前段。
+    const floatSet = new Set(anchoredFloats);
+    const chunkFloats = rawChunks.map(() => []);
+    topFloats.forEach((fig) => chunkFloats[0].push(fig));
+    const chunks = rawChunks.map((chunk, idx) => {
+      const blockFigs = [];
+      (chunk.figures || []).forEach((fig) => {
+        if (floatSet.has(fig)) {
+          const targetIdx = idx + 1 < rawChunks.length && rawStem.slice(rawChunks[idx + 1].start, rawChunks[idx + 1].end).trim()
+            ? idx + 1
+            : idx;
+          chunkFloats[targetIdx].push(fig);
+        } else {
+          blockFigs.push(fig);
+        }
+      });
+      return { ...chunk, figures: blockFigs };
+    });
     let figureOrdinal = 1;
     chunks.forEach((chunk, chunkIndex) => {
       const isFirst = chunkIndex === 0;
       const stem = make("div", isFirst ? "qb-stem" : "qb-stem qb-stem-cont");
+      const localFloats = chunkFloats[chunkIndex] || [];
       if (isFirst) {
         const stemNumber = opts.number ?? content.number;
         if (opts.showNumber !== false && stemNumber !== null && stemNumber !== undefined && stemNumber !== "") {
@@ -2011,10 +2105,15 @@
             : (String(stemNumber).includes(".") ? String(stemNumber) : `${stemNumber}.`);
           stem.append(make("span", "qb-number", numText));
         }
-        stemFloats.forEach((figure) => {
-          const element = figureElement(figure, opts.resolveUrl, opts.figureAction, figureOrdinal);
+      }
+      if (localFloats.length) {
+        if (floatMode === "explicit") stem.classList.add("has-print-float");
+        localFloats.forEach((figure) => {
+          const element = figureElement(figure, opts.resolveUrl, opts.figureAction, figureOrdinal, null, indexOfFigure(figure));
           figureOrdinal += 1;
-          element.classList.add(`is-float-${figure.layout}`);
+          const floatClass = figure.layout === "left" ? "is-float-left" : figure.layout === "right" ? "is-float-right" : `is-float-${figure.layout}`;
+          element.classList.add(floatClass);
+          if (floatMode === "explicit") element.classList.add("is-print-float");
           if (element.dataset) element.dataset.layout = figure.layout;
           stem.append(element);
         });
@@ -2038,7 +2137,7 @@
       stem.append(stemBody);
       container.append(stem);
       if (chunk.figures && chunk.figures.length) {
-        figureOrdinal = appendStemFigureRow(doc, container, chunk.figures, opts, figureOrdinal);
+        figureOrdinal = appendStemFigureRow(doc, container, chunk.figures, opts, figureOrdinal, indexOfFigure);
       }
     });
     const options = content.options && typeof content.options === "object" ? content.options : {};
@@ -2063,7 +2162,7 @@
         const empty = slotFigures.length ? "" : index < expectedCount ? "（未识读）" : "（空）";
         view(body, options[key], { empty, marks: marks[key] || [], trackSource: opts.trackSource });
         item.append(body);
-        slotFigures.forEach((figure) => item.append(figureElement(figure, opts.resolveUrl, opts.figureAction)));
+        slotFigures.forEach((figure) => item.append(figureElement(figure, opts.resolveUrl, opts.figureAction, undefined, null, indexOfFigure(figure))));
         list.append(item);
       });
       container.append(list);

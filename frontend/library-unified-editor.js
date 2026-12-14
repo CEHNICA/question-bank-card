@@ -33,6 +33,7 @@
     let dialog = null;
     let controls = null;
     let cursorSync = null;
+    let figWysiwyg = null;
     let aiWidget = null;
     let stemToolbar = null;
     let optionEditor = null;
@@ -91,10 +92,17 @@
           layout: item.layout || "auto",
           caption: String(item.caption || "").trim()
         };
+      if (item.width_mm !== undefined && item.width_mm !== null && item.width_mm !== "") {
+        const w = Number(item.width_mm);
+        if (Number.isFinite(w) && w >= 5 && w <= 178) out.width_mm = Math.round(w * 10) / 10;
+      }
       if (item.slot === "stem") {
         out.anchor = String(item.anchor || "").trim();
         out.anchor_host = item.anchor_host === "analysis" ? "analysis" : "stem";
         out.row_group = String(item.row_group || "").trim();
+        if (item.layout !== "left" && item.layout !== "right" && ["left", "center", "right"].includes(item.align)) {
+          out.align = item.align;
+        }
       }
       return out;
     }
@@ -285,6 +293,18 @@
           const anchor = fig.slot === "stem" ? String(fig.anchor || "").trim() : "";
           const rowGroup = fig.slot === "stem" ? String(fig.row_group || "").trim() : "";
           const next = { ...fig.raw, slot: fig.slot, layout: fig.layout || "auto" };
+          if (fig.width_mm !== undefined && fig.width_mm !== null && fig.width_mm !== "") {
+            const w = Number(fig.width_mm);
+            if (Number.isFinite(w) && w >= 5 && w <= 178) next.width_mm = Math.round(w * 10) / 10;
+            else delete next.width_mm;
+          } else {
+            delete next.width_mm;
+          }
+          if (fig.slot === "stem" && fig.layout !== "left" && fig.layout !== "right" && ["left", "center", "right"].includes(fig.align)) {
+            next.align = fig.align;
+          } else {
+            delete next.align;
+          }
           if (cap) next.caption = cap;
           else delete next.caption;
           if (anchor) {
@@ -319,6 +339,7 @@
       QB.fitOptions?.(controls.preview);
       controls.preview.scrollTop = scroll.top;
       controls.preview.scrollLeft = scroll.left;
+      figWysiwyg?.refresh();
       cursorSync?.showPosition();
     }
 
@@ -405,6 +426,7 @@
           if (fig.slot !== "stem") {
             fig.anchor = "";
             fig.row_group = "";
+            fig.align = "";
           }
           if (OPTION_KEYS.includes(fig.slot)) optionEditor?.ensureKeyVisible(fig.slot);
           optionEditor?.updateFigures((record.questionFigures || []).filter((item) => !item.removed));
@@ -420,13 +442,41 @@
           layout.append(opt);
         });
         layout.value = fig.layout || "auto";
-        layout.title = "只影响题干配图：右上/左上让文字绕图；选项配图仍按原位置。纸面导出暂按整行。";
+        layout.title = "题干配图排法：右上/左上让文字绕图（屏幕及 Word/PDF 均支持）；点击右侧预览里的图片也可直接拖拽缩放与换位。";
         layout.addEventListener("change", () => {
           fig.layout = layout.value;
-          if (fig.layout === "left" || fig.layout === "right") fig.row_group = "";
+          if (fig.layout === "left" || fig.layout === "right") {
+            fig.row_group = "";
+            fig.align = "";
+          }
           renderQuestionFigures();
           refreshAllSync();
         });
+
+        const widthWrap = node("label", "editor-figure-width");
+        widthWrap.title = "纸面宽度（5–178 毫米），留空按自然尺寸；也可在右侧预览里直接点图拖角缩放";
+        const widthInput = node("input", "editor-figure-width-input");
+        widthInput.type = "number";
+        widthInput.min = "5";
+        widthInput.max = "178";
+        widthInput.step = "0.5";
+        widthInput.placeholder = "自动";
+        widthInput.value = fig.width_mm != null && fig.width_mm !== "" ? String(fig.width_mm) : "";
+        widthInput.setAttribute("aria-label", `题目配图 ${index + 1} 宽度（毫米）`);
+        widthInput.addEventListener("change", () => {
+          const raw = widthInput.value.trim();
+          if (!raw) {
+            fig.width_mm = null;
+          } else {
+            const parsed = Number(raw);
+            if (Number.isFinite(parsed)) {
+              fig.width_mm = Math.round(Math.max(5, Math.min(178, parsed)) * 10) / 10;
+              widthInput.value = String(fig.width_mm);
+            }
+          }
+          refreshAllSync();
+        });
+        widthWrap.append(widthInput, node("span", "", "mm"));
 
         const toggleBtn = node("button", "button small", fig.removed ? "恢复" : "移除");
         toggleBtn.type = "button";
@@ -450,10 +500,26 @@
           refreshAllSync();
         });
 
-        row.append(img, select, layout, toggleBtn, captionInput);
+        row.append(img, select, layout, widthWrap, toggleBtn, captionInput);
 
         if (fig.slot === "stem") {
           const placement = node("div", "editor-figure-placement");
+          const alignSelect = node("select", "editor-figure-align");
+          alignSelect.setAttribute("aria-label", `题目配图 ${index + 1} 整行对齐`);
+          [["", "对齐：自动"], ["left", "靠左"], ["center", "居中"], ["right", "靠右"]].forEach(([val, lbl]) => {
+            const opt = node("option", "", lbl);
+            opt.value = val;
+            alignSelect.append(opt);
+          });
+          alignSelect.value = fig.align || "";
+          alignSelect.disabled = fig.layout === "left" || fig.layout === "right";
+          alignSelect.title = alignSelect.disabled ? "左右环绕时无需设整行对齐" : "整行排布时的水平对齐方式";
+          alignSelect.addEventListener("change", () => {
+            fig.align = alignSelect.value;
+            if (fig.align && fig.layout === "auto") fig.layout = "block";
+            renderQuestionFigures();
+            refreshAllSync();
+          });
           const anchorSelect = node("select", "editor-figure-anchor");
           anchorSelect.setAttribute("aria-label", `题目配图 ${index + 1} 题干段位`);
           const tailOpt = node("option", "", "题干末尾");
@@ -514,7 +580,7 @@
             refreshAllSync();
           });
           rowLabel.append(rowCheck, node("span", "", "同行横排"));
-          placement.append(anchorSelect, rowLabel);
+          placement.append(alignSelect, anchorSelect, rowLabel);
           row.append(placement);
         }
 
@@ -2010,6 +2076,29 @@
         getInputsMap: buildInputsMap,
         initialInput: stemInput
       });
+      figWysiwyg = root.QBFigureWysiwyg?.attach
+        ? root.QBFigureWysiwyg.attach(preview, {
+          getFigures: () => (record?.questionFigures || []).filter((item) => !item.removed),
+          getStem: () => (controls?.stemInput ? controls.stemInput.value : (record?.originalStem || "")),
+          disabled: () => !record || !record.questionEditable || loading || saving || controls?.modeSelect?.value === "source_image",
+          onChange: (nextActive) => {
+            if (!record) return;
+            const activeRefs = (record.questionFigures || []).filter((item) => !item.removed);
+            activeRefs.forEach((item, idx) => {
+              const updated = nextActive[idx];
+              if (!updated) return;
+              item.layout = updated.layout || "auto";
+              item.width_mm = updated.width_mm !== undefined && updated.width_mm !== null ? updated.width_mm : null;
+              item.align = item.slot === "stem" && item.layout !== "left" && item.layout !== "right" ? (updated.align || "") : "";
+              item.anchor = item.slot === "stem" ? String(updated.anchor || "") : "";
+              item.anchor_host = updated.anchor_host === "analysis" ? "analysis" : "stem";
+              item.row_group = item.slot === "stem" ? String(updated.row_group || "") : "";
+            });
+            renderQuestionFigures();
+            refreshAllSync();
+          }
+        })
+        : null;
 
       const onQuestionInput = () => {
         fitTextBoxes();
@@ -2261,6 +2350,8 @@
         url: fig.url || "",
         slot: fig.slot || "stem",
         layout: fig.layout || "auto",
+        width_mm: fig.width_mm != null && Number.isFinite(Number(fig.width_mm)) ? Number(fig.width_mm) : null,
+        align: typeof fig.align === "string" ? fig.align : "",
         caption: typeof fig.caption === "string" ? fig.caption : "",
         anchor: typeof fig.anchor === "string" ? fig.anchor : "",
         anchor_host: fig.anchor_host === "analysis" ? "analysis" : "stem",
@@ -2496,6 +2587,8 @@
               url: fig.url || "",
               slot: fig.slot || "stem",
               layout: fig.layout || "auto",
+              width_mm: fig.width_mm != null && Number.isFinite(Number(fig.width_mm)) ? Number(fig.width_mm) : null,
+              align: typeof fig.align === "string" ? fig.align : "",
               caption: typeof fig.caption === "string" ? fig.caption : "",
               anchor: typeof fig.anchor === "string" ? fig.anchor : "",
               anchor_host: fig.anchor_host === "analysis" ? "analysis" : "stem",
@@ -2711,6 +2804,7 @@
       const closedEpoch = ++epoch;
       root.clearTimeout(previewTimer);
       aiWidget?.abort();
+      figWysiwyg?.deselect();
       closeCrop();
       dialog.close?.();
       loading = false;

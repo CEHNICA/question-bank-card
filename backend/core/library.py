@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import math
 import re
 import shutil
 import unicodedata
@@ -69,8 +70,11 @@ REVIEWABLE_STATES = {Question.State.GREEN, Question.State.YELLOW}
 MAX_FIGURE_PARTS = 4
 MAX_FIGURE_CAPTION_LENGTH = 80
 MAX_FIGURE_ANCHOR_LENGTH = 120
+FIGURE_WIDTH_MIN_MM = 5.0
+FIGURE_WIDTH_MAX_MM = 178.0
 FIGURE_ROW_GROUP_RE = re.compile(r"^[A-Za-z0-9_-]{1,24}$")
 FIGURE_LAYOUTS = {"auto", "block", "left", "right"}
+FIGURE_ALIGNS = {"left", "center", "right"}
 _EXPLICIT_MATH_RE = re.compile(r"\$\$[\s\S]+?\$\$|\$[^$\n]+?\$|\\\([\s\S]+?\\\)|\\\[[\s\S]+?\\\]")
 _HTML_TABLE_RE = re.compile(r"<table\b[^>]*>[\s\S]*?</table\s*>", re.IGNORECASE)
 _ANCHOR_TRIM_PUNCT_RE = re.compile(r"[。．.：:；;，,！？!?\s]+$")
@@ -141,6 +145,52 @@ def _optional_figure_row_group(figure: dict) -> str:
         return ""
     try:
         return clean_figure_row_group(raw)
+    except ValueError:
+        return ""
+
+
+def clean_figure_width_mm(value) -> float | None:
+    """Normalize and validate optional per-figure paper width in mm (display metadata)."""
+    if value is None or value == "":
+        return None
+    if isinstance(value, bool) or not isinstance(value, (int, float)):
+        raise ValueError(f"配图宽度应为 {int(FIGURE_WIDTH_MIN_MM)}–{int(FIGURE_WIDTH_MAX_MM)} 毫米之间的数字")
+    width = float(value)
+    if not math.isfinite(width) or not FIGURE_WIDTH_MIN_MM <= width <= FIGURE_WIDTH_MAX_MM:
+        raise ValueError(f"配图宽度应为 {int(FIGURE_WIDTH_MIN_MM)}–{int(FIGURE_WIDTH_MAX_MM)} 毫米之间的数字")
+    return round(width, 1)
+
+
+def _optional_figure_width_mm(figure: dict) -> float | None:
+    raw = figure.get("width_mm") if isinstance(figure, dict) else None
+    if raw is None or raw == "":
+        return None
+    try:
+        return clean_figure_width_mm(raw)
+    except ValueError:
+        return None
+
+
+def clean_figure_align(value) -> str:
+    """Normalize and validate optional horizontal alignment for block stem figures."""
+    if value is None or value == "":
+        return ""
+    if not isinstance(value, str):
+        raise ValueError("配图对齐应为靠左、居中或靠右")
+    cleaned = value.strip()
+    if not cleaned:
+        return ""
+    if cleaned not in FIGURE_ALIGNS:
+        raise ValueError("配图对齐应为靠左、居中或靠右")
+    return cleaned
+
+
+def _optional_figure_align(figure: dict) -> str:
+    raw = figure.get("align") if isinstance(figure, dict) else None
+    if not isinstance(raw, str):
+        return ""
+    try:
+        return clean_figure_align(raw)
     except ValueError:
         return ""
 
@@ -331,13 +381,15 @@ def rebind_figure_anchors_after_stem_edit(old_stem: str, new_stem: str, figures:
 
 
 def apply_figure_layout_overrides(figures: list[dict], override: dict | None) -> list[dict]:
-    """Apply per-paper ``figure_overrides`` (``anchor``, ``same_row``) onto stem figures without mutating input."""
+    """Apply per-paper ``figure_overrides`` (``anchor``, ``same_row``, ``layout``) onto stem figures without mutating input."""
     items = list(figures or ())
     if not items or not isinstance(override, dict):
         return items
     has_anchor = "anchor" in override and isinstance(override.get("anchor"), str)
     has_same_row = "same_row" in override and isinstance(override.get("same_row"), bool)
-    if not has_anchor and not has_same_row:
+    raw_layout = override.get("layout")
+    has_layout = isinstance(raw_layout, str) and raw_layout in FIGURE_LAYOUTS
+    if not has_anchor and not has_same_row and not has_layout:
         return items
     stem_count = sum(1 for fig in items if isinstance(fig, dict) and fig.get("slot") == "stem")
     anchor_val = clean_figure_anchor(override["anchor"]) if has_anchor else ""
@@ -355,9 +407,16 @@ def apply_figure_layout_overrides(figures: list[dict], override: dict | None) ->
             else:
                 cloned.pop("anchor", None)
                 cloned.pop("anchor_host", None)
+        if has_layout:
+            cloned["layout"] = raw_layout
+            if raw_layout in {"left", "right"}:
+                cloned.pop("row_group", None)
+                cloned.pop("align", None)
         if has_same_row:
             if same_row_val and stem_count >= 2:
                 cloned["row_group"] = "paper_r1"
+                if cloned.get("layout") in {"left", "right"}:
+                    cloned["layout"] = "block"
             else:
                 cloned.pop("row_group", None)
         out.append(cloned)
@@ -506,6 +565,14 @@ def _content_figure(figure: dict) -> dict:
     row_group = _optional_figure_row_group(figure)
     if row_group:
         item["row_group"] = row_group
+    # 题图自定义纸面宽度（毫米）与整行对齐方式同样属于显示元数据，不进 content_hash。
+    width_mm = _optional_figure_width_mm(figure)
+    if width_mm is not None:
+        item["width_mm"] = width_mm
+    if item["slot"] == "stem" and layout not in {"left", "right"}:
+        align = _optional_figure_align(figure)
+        if align:
+            item["align"] = align
     caption = _optional_figure_caption(figure)
     if caption:
         item["caption"] = caption
@@ -1379,7 +1446,7 @@ def sync_figure_layouts(publication: PublishedQuestion, content: dict) -> bool:
 
 
 def sync_figure_display_metadata(publication: PublishedQuestion, content: dict) -> bool:
-    """将所有非内容哈希配图显示元数据（anchor / anchor_host / layout / row_group）就地同步进快照。"""
+    """将所有非内容哈希配图显示元数据（anchor / anchor_host / layout / row_group / width_mm / align）就地同步进快照。"""
     old_figures = (publication.content or {}).get("figures") or []
     new_figures = content.get("figures") or []
 
@@ -1392,7 +1459,9 @@ def sync_figure_display_metadata(publication: PublishedQuestion, content: dict) 
             host = ("analysis" if f.get("anchor_host") == "analysis" else "stem") if anchor else None
             layout = f.get("layout") if f.get("layout") in FIGURE_LAYOUTS else None
             row_group = _optional_figure_row_group(f) or None
-            out.append((anchor or None, host, layout, row_group))
+            width_mm = _optional_figure_width_mm(f)
+            align = _optional_figure_align(f) or None
+            out.append((anchor or None, host, layout, row_group, width_mm, align))
         return out
 
     if _signature(old_figures) == _signature(new_figures):
@@ -1418,6 +1487,18 @@ def sync_figure_display_metadata(publication: PublishedQuestion, content: dict) 
             figure["row_group"] = row_group
         else:
             figure.pop("row_group", None)
+        width_mm = _optional_figure_width_mm(source)
+        if width_mm is not None:
+            figure["width_mm"] = width_mm
+        else:
+            figure.pop("width_mm", None)
+        align = (
+            _optional_figure_align(source) if (source.get("slot") == "stem" and layout not in {"left", "right"}) else ""
+        )
+        if align:
+            figure["align"] = align
+        else:
+            figure.pop("align", None)
     publication.content = {**(publication.content or {}), "figures": figures}
     publication.save(update_fields=["content"])
     return True

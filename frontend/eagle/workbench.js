@@ -1342,25 +1342,30 @@
       const caption = typeof f.caption === 'string' ? f.caption.trim() : '';
       const capHtml = caption ? `<div class="eagle-q-figure-caption">${escapeHtml(caption)}</div>` : '';
       const imgAttrs = 'loading="lazy" decoding="async"';
+      const customW = f && f.width_mm != null && Number.isFinite(Number(f.width_mm)) && Number(f.width_mm) >= 5 && Number(f.width_mm) <= 178
+        ? Math.round(Number(f.width_mm) * 10) / 10 : null;
+      const imgStyleAttr = customW !== null ? ` style="width:${customW}mm;max-width:100%;max-height:none;height:auto;"` : '';
+      const alignStyleAttr = (!options.layout || options.layout === 'block' || options.layout === 'auto') && f && (f.align === 'left' || f.align === 'center' || f.align === 'right')
+        ? ` style="text-align:${f.align};"` : '';
       if (options.layout === 'inline') {
-        return `<span class="eagle-q-figure eagle-q-figure-inline eagle-q-figure-layoutable"${ctxAttr}><img src="${escapeHtml(imgUrl)}" alt="${alt}" ${imgAttrs} /></span>`;
+        return `<span class="eagle-q-figure eagle-q-figure-inline eagle-q-figure-layoutable"${ctxAttr}><img src="${escapeHtml(imgUrl)}" alt="${alt}" ${imgAttrs}${imgStyleAttr} /></span>`;
       }
       if (options.layout === 'float') {
-        return `<div class="my-3 eagle-q-figure eagle-q-figure-anchor eagle-q-figure-layoutable"${ctxAttr}><img src="${escapeHtml(imgUrl)}" alt="${alt}" ${imgAttrs} />${capHtml}</div>`;
+        return `<div class="my-3 eagle-q-figure eagle-q-figure-anchor eagle-q-figure-layoutable"${ctxAttr}><img src="${escapeHtml(imgUrl)}" alt="${alt}" ${imgAttrs}${imgStyleAttr} />${capHtml}</div>`;
       }
       if (options.layout === 'float-left') {
-        return `<div class="my-3 eagle-q-figure eagle-q-figure-anchor is-left eagle-q-figure-layoutable"${ctxAttr}><img src="${escapeHtml(imgUrl)}" alt="${alt}" ${imgAttrs} />${capHtml}</div>`;
+        return `<div class="my-3 eagle-q-figure eagle-q-figure-anchor is-left eagle-q-figure-layoutable"${ctxAttr}><img src="${escapeHtml(imgUrl)}" alt="${alt}" ${imgAttrs}${imgStyleAttr} />${capHtml}</div>`;
       }
       if (options.layout === 'block') {
-        return `<div class="eagle-q-figure eagle-q-figure-block eagle-q-figure-layoutable"${ctxAttr}><img src="${escapeHtml(imgUrl)}" alt="${alt}" ${imgAttrs} />${capHtml}</div>`;
+        return `<div class="eagle-q-figure eagle-q-figure-block eagle-q-figure-layoutable"${alignStyleAttr}${ctxAttr}><img src="${escapeHtml(imgUrl)}" alt="${alt}" ${imgAttrs}${imgStyleAttr} />${capHtml}</div>`;
       }
       if (options.layout === 'behind') {
-        return `<div class="eagle-q-figure eagle-q-figure-behind eagle-q-figure-layoutable"${ctxAttr}><img src="${escapeHtml(imgUrl)}" alt="${alt}" ${imgAttrs} />${capHtml}</div>`;
+        return `<div class="eagle-q-figure eagle-q-figure-behind eagle-q-figure-layoutable"${ctxAttr}><img src="${escapeHtml(imgUrl)}" alt="${alt}" ${imgAttrs}${imgStyleAttr} />${capHtml}</div>`;
       }
       if (options.anchored) {
-        return `<div class="my-3 eagle-q-figure eagle-q-figure-anchor eagle-q-figure-layoutable"${ctxAttr}><img src="${escapeHtml(imgUrl)}" alt="${alt}" ${imgAttrs} />${capHtml}</div>`;
+        return `<div class="my-3 eagle-q-figure eagle-q-figure-anchor eagle-q-figure-layoutable"${ctxAttr}><img src="${escapeHtml(imgUrl)}" alt="${alt}" ${imgAttrs}${imgStyleAttr} />${capHtml}</div>`;
       }
-      return `<div class="my-3 eagle-q-figure eagle-q-figure-layoutable"${ctxAttr}><img src="${escapeHtml(imgUrl)}" alt="${alt}" ${imgAttrs} class="max-h-56 max-w-full inline-block rounded-lg border border-slate-200 bg-white p-1.5 shadow-2xs" />${capHtml}</div>`;
+      return `<div class="my-3 eagle-q-figure eagle-q-figure-layoutable"${alignStyleAttr}${ctxAttr}><img src="${escapeHtml(imgUrl)}" alt="${alt}" ${imgAttrs}${imgStyleAttr} class="${customW !== null ? 'max-w-full' : 'max-h-56 max-w-full'} inline-block rounded-lg border border-slate-200 bg-white p-1.5 shadow-2xs" />${capHtml}</div>`;
     }
 
     /* 多张题面图排成网格：书上这些图本来就是横排一行，竖着摞起来会占掉大半屏，

@@ -3971,6 +3971,79 @@ def _apply_figure_review(question: Question, review: dict) -> None:
         question.state = Question.State.YELLOW if question.flags else Question.State.GREEN
 
 
+def _apply_figure_display_patches(question: Question, patches) -> bool:
+    """Apply display-only metadata patches (width_mm / layout / align / anchor / anchor_host / row_group) onto question.figures."""
+    if not isinstance(patches, list):
+        raise ValueError("配图显示设置格式不正确")
+    figures = deepcopy(list(question.figures or []))
+    if not figures and patches:
+        raise ValueError("这道题当前没有可调整的配图")
+    allowed = {"index", "width_mm", "layout", "align", "anchor", "anchor_host", "row_group"}
+    changed = False
+    for patch in patches:
+        if not isinstance(patch, dict) or set(patch) - allowed:
+            raise ValueError("配图显示设置包含不支持的字段")
+        idx = patch.get("index")
+        if type(idx) is not int or not 0 <= idx < len(figures) or not isinstance(figures[idx], dict):
+            raise ValueError("找不到对应的配图")
+        target = figures[idx]
+        before = deepcopy(target)
+        is_stem = target.get("slot") == "stem"
+        if "width_mm" in patch:
+            width_mm = library.clean_figure_width_mm(patch.get("width_mm"))
+            if width_mm is not None:
+                target["width_mm"] = width_mm
+            else:
+                target.pop("width_mm", None)
+        if is_stem:
+            if "layout" in patch:
+                raw_layout = patch.get("layout")
+                if raw_layout is None or raw_layout == "":
+                    target.pop("layout", None)
+                else:
+                    if raw_layout not in library.FIGURE_LAYOUTS:
+                        raise ValueError("配图排法应为自动、整行、左上或右上")
+                    target["layout"] = raw_layout
+            if "align" in patch:
+                align = library.clean_figure_align(patch.get("align"))
+                if align:
+                    target["align"] = align
+                else:
+                    target.pop("align", None)
+            if "anchor" in patch:
+                raw_anchor = patch.get("anchor")
+                anchor = "" if raw_anchor is None else library.clean_figure_anchor(raw_anchor)
+                if anchor:
+                    target["anchor"] = anchor
+                    target["anchor_host"] = "analysis" if patch.get("anchor_host") == "analysis" else "stem"
+                else:
+                    target.pop("anchor", None)
+                    target.pop("anchor_host", None)
+            if "row_group" in patch:
+                raw_group = patch.get("row_group")
+                row_group = "" if raw_group is None else library.clean_figure_row_group(raw_group)
+                if row_group:
+                    target["row_group"] = row_group
+                else:
+                    target.pop("row_group", None)
+            # Mutual exclusions: floating wrap cannot share a row_group or block align.
+            if target.get("layout") in {"left", "right"}:
+                target.pop("row_group", None)
+                target.pop("align", None)
+            elif "row_group" in patch and target.get("row_group") and target.get("layout") in {"left", "right"}:
+                target["layout"] = "block"
+        else:
+            target.pop("align", None)
+            target.pop("anchor", None)
+            target.pop("anchor_host", None)
+            target.pop("row_group", None)
+        if target != before:
+            changed = True
+    if changed:
+        question.figures = figures
+    return changed
+
+
 def _apply_text_edit(question: Question, payload: dict, actor: tuple[str, str]) -> None:
     """把一份题面改动写到题卡上。
 
@@ -4021,6 +4094,8 @@ def _apply_text_edit(question: Question, payload: dict, actor: tuple[str, str]) 
         question.figures = library.rebind_figure_anchors_after_stem_edit(
             previous_stem, question.stem, list(question.figures)
         )
+    if "figure_display" in payload and payload["figure_display"] is not None:
+        _apply_figure_display_patches(question, payload["figure_display"])
     question.options = tidied["options"]
     question.question_type = tidied.get("question_type", kind)
     question.answer = tidied["answer"]
@@ -4208,6 +4283,27 @@ def question_action(request, question_id, action: str):
             question.display_name = name
             question.note = note
             question.save(update_fields=["display_name", "note", "updated_at"])
+            return JsonResponse({"question": question_json(question)})
+        if action == "figure-display":
+            if (
+                actor[0] == "ai"
+                and PublishedQuestion.objects.filter(
+                    question=question, status=PublishedQuestion.Status.PUBLISHED
+                ).exists()
+            ):
+                return _error("这道题已入库，AI 助手不能直接修改配图排版。", 409)
+            try:
+                changed = _apply_figure_display_patches(question, payload.get("figures"))
+            except ValueError as error:
+                return _error(str(error))
+            if changed:
+                question.save(update_fields=["figures", "updated_at"])
+                latest_pub = (
+                    question.publications.filter(status=PublishedQuestion.Status.PUBLISHED).order_by("-version").first()
+                )
+                if latest_pub is not None:
+                    library.sync_figure_display_metadata(latest_pub, library.final_content(question))
+                invalidate_paper_detail_cache(question.paper_id)
             return JsonResponse({"question": question_json(question)})
         if action == "approve":
             if question.paper.status == Paper.Status.NEEDS_GROUPING:
@@ -4529,7 +4625,29 @@ def question_action(request, question_id, action: str):
                         cleaned_item["layout"] = raw_layout
                 elif previous and previous.get("layout") in library.FIGURE_LAYOUTS:
                     cleaned_item["layout"] = previous["layout"]
+                if "width_mm" in item:
+                    try:
+                        width_mm = library.clean_figure_width_mm(item.get("width_mm"))
+                    except ValueError as error:
+                        return _error(str(error))
+                    if width_mm is not None:
+                        cleaned_item["width_mm"] = width_mm
+                elif previous and (prev_width := library._optional_figure_width_mm(previous)) is not None:
+                    cleaned_item["width_mm"] = prev_width
                 if cleaned_item["slot"] == "stem":
+                    if "align" in item:
+                        try:
+                            align = library.clean_figure_align(item.get("align"))
+                        except ValueError as error:
+                            return _error(str(error))
+                        if align and cleaned_item.get("layout") not in {"left", "right"}:
+                            cleaned_item["align"] = align
+                    elif (
+                        previous
+                        and cleaned_item.get("layout") not in {"left", "right"}
+                        and (prev_align := library._optional_figure_align(previous))
+                    ):
+                        cleaned_item["align"] = prev_align
                     if "anchor" in item:
                         raw_anchor = item.get("anchor")
                         if raw_anchor is not None:

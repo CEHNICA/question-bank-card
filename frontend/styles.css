@@ -1956,7 +1956,13 @@ dialog[open]:has(> .teach-panel:not([hidden]), > .tour:not([hidden])) { animatio
 .qb-option .qb-figure { grid-column: 2; }
 /* 预览/导出排版默认靠右（flex-end）；单题或全卷选项可改。 */
 .qb-figures { display: flex; flex-wrap: wrap; justify-content: flex-end; gap: 14px; margin: .6em 0 .2em; }
+.qb-figures[data-fig-align="left"] { justify-content: flex-start; }
+.qb-figures[data-fig-align="center"] { justify-content: center; }
+.qb-figures[data-fig-align="right"] { justify-content: flex-end; }
 .print-flow .qb-figures, .print-paper .qb-figures, .exam-source .qb-figures { justify-content: flex-end; }
+.print-flow .qb-figures[data-fig-align="left"], .print-paper .qb-figures[data-fig-align="left"], .exam-source .qb-figures[data-fig-align="left"] { justify-content: flex-start; }
+.print-flow .qb-figures[data-fig-align="center"], .print-paper .qb-figures[data-fig-align="center"], .exam-source .qb-figures[data-fig-align="center"] { justify-content: center; }
+.print-flow .qb-figures[data-fig-align="right"], .print-paper .qb-figures[data-fig-align="right"], .exam-source .qb-figures[data-fig-align="right"] { justify-content: flex-end; }
 .qb-figure { margin: 0; }
 .qb-question-images { display: flex; flex-direction: column; gap: 8px; min-width: 0; }
 .qb-question-image { margin: 0; min-width: 0; max-width: 100%; break-inside: avoid; }
@@ -1971,8 +1977,11 @@ dialog[open]:has(> .teach-panel:not([hidden]), > .tour:not([hidden])) { animatio
 .intake-mode small { font-weight: 400; color: var(--muted); line-height: 1.65; }
 .qb-figure img { display: block; max-width: min(100%, 320px); max-height: 220px; object-fit: contain; mix-blend-mode: multiply; }
 .qb-option .qb-figure img { max-height: 150px; }
-/* 题干配图右上 / 左上：题号留在左上，正文从图旁边绕过去。只用于屏幕；
-   打印预览会传 floatStemFigures:false，纸面仍按整行。 */
+.qb-figure.has-custom-width { max-width: 100%; }
+.qb-figure.has-custom-width img { width: var(--fig-width-mm); max-width: 100%; max-height: none; height: auto; }
+.rendered .qb-figure.has-custom-width img { width: var(--fig-width-mm); max-width: 100%; max-height: none; height: auto; }
+.rendered .qb-option .qb-figure.has-custom-width img { width: var(--fig-width-mm); max-width: 100%; max-height: none; height: auto; }
+/* 题干配图右上 / 左上：题号留在左上，正文从图旁边绕过去。 */
 @media screen {
   /* .qb-stem 平时是 flex（题号和正文同一行）；flex item 不认 float。
      有环绕图时改回普通块级流，题号仍是行内元素，图才能浮在右边。 */
@@ -1985,6 +1994,10 @@ dialog[open]:has(> .teach-panel:not([hidden]), > .tour:not([hidden])) { animatio
     width: clamp(140px, 38%, 320px);
     margin: 0 0 10px;
   }
+  .qb-stem > .qb-figure.is-float-right.has-custom-width,
+  .qb-stem > .qb-figure.is-float-left.has-custom-width {
+    width: min(72%, var(--fig-width-mm));
+  }
   .qb-stem > .qb-figure.is-float-right { float: right; margin-left: 16px; }
   .qb-stem > .qb-figure.is-float-left { float: left; margin-right: 16px; }
   .qb-stem > .qb-figure.is-float-right img,
@@ -1996,10 +2009,20 @@ dialog[open]:has(> .teach-panel:not([hidden]), > .tour:not([hidden])) { animatio
     .qb-stem > .qb-figure.is-float-left { float: none; width: auto; margin: 6px 0; }
   }
 }
-.print-flow .qb-stem > .qb-figure.is-float-right,
-.print-flow .qb-stem > .qb-figure.is-float-left,
-.exam-page .qb-stem > .qb-figure.is-float-right,
-.exam-page .qb-stem > .qb-figure.is-float-left { float: none; width: auto; margin: 0; }
+.print-flow .qb-stem > .qb-figure.is-float-right:not(.is-print-float),
+.print-flow .qb-stem > .qb-figure.is-float-left:not(.is-print-float),
+.exam-page .qb-stem > .qb-figure.is-float-right:not(.is-print-float),
+.exam-page .qb-stem > .qb-figure.is-float-left:not(.is-print-float) { float: none; width: auto; margin: 0; }
+.print-flow .qb-stem.has-print-float,
+.exam-page .qb-stem.has-print-float { display: flow-root; }
+.print-flow .qb-stem.has-print-float > .qb-number,
+.exam-page .qb-stem.has-print-float > .qb-number { display: inline; margin-right: .35em; }
+.print-flow .qb-stem > .qb-figure.is-print-float.is-float-right,
+.exam-page .qb-stem > .qb-figure.is-print-float.is-float-right { float: right; width: auto; max-width: 58%; margin: 0 0 2mm 4mm; }
+.print-flow .qb-stem > .qb-figure.is-print-float.is-float-left,
+.exam-page .qb-stem > .qb-figure.is-print-float.is-float-left { float: left; width: auto; max-width: 58%; margin: 0 4mm 2mm 0; }
+.print-flow .qb-stem > .qb-figure.is-print-float img,
+.exam-page .qb-stem > .qb-figure.is-print-float img { display: block; max-width: 100%; height: auto; }
 /* 1.12.7：原卷裁片和排版文字要一眼分得开。照片上常常印着铅笔草稿和旁边那道题
    的字，裁得宽一点就会把那些浅色痕迹一起框进来，看着像两层字叠在一起 ——
    其实那就是原片。给它一道细边和一个小角标，一眼就知道是拍下来的原卷。 */

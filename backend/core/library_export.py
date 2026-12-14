@@ -1063,6 +1063,21 @@ def _images(publication, where):
                         else {}
                     ),
                     **(
+                        {"layout": figure["layout"]}
+                        if (not image_body and figure.get("layout") in library.FIGURE_LAYOUTS)
+                        else {}
+                    ),
+                    **(
+                        {"width_mm": width_mm}
+                        if (not image_body and (width_mm := library._optional_figure_width_mm(figure)) is not None)
+                        else {}
+                    ),
+                    **(
+                        {"align": align}
+                        if (not image_body and (align := library._optional_figure_align(figure)))
+                        else {}
+                    ),
+                    **(
                         {"row_group": row_group}
                         if (not image_body and (row_group := library._optional_figure_row_group(figure)))
                         else {}
@@ -2953,20 +2968,27 @@ def _figure_settings(options, item):
         "width": widths,
         "breaks": breaks,
         "align": align if align in ("left", "center", "right") else default_align,
+        "align_explicit": align in ("left", "center", "right"),
         "measured": measured,
     }
     if "anchor" in settings and isinstance(settings.get("anchor"), str):
         result["anchor"] = settings["anchor"]
     if "same_row" in settings and isinstance(settings.get("same_row"), bool):
         result["same_row"] = settings["same_row"]
+    if settings.get("layout") in library.FIGURE_LAYOUTS:
+        result["layout"] = settings["layout"]
     return result
 
 
 def _figure_widths(images, text_width_mm=PREVIEW_TEXT_WIDTH_MM, settings=None):
-    """Every picture's printed width in millimetres, teacher's override applied."""
+    """Every picture's printed width in millimetres, teacher's override or persisted width applied."""
     overrides = (settings or {}).get("width") or {}
     return [
-        _figure_paper_size(image["size"], text_width_mm, forced_mm=overrides.get(index))[0]
+        _figure_paper_size(
+            image["size"],
+            text_width_mm,
+            forced_mm=overrides[index] if index in overrides else library._optional_figure_width_mm(image),
+        )[0]
         for index, image in enumerate(images)
     ]
 
@@ -3188,7 +3210,17 @@ def _write_images(
     pictures = [image for image in item["images"] if image["slot"] == slot]
     if not pictures:
         return
-    align = align_override or (settings or {}).get("align") or "right"
+    persisted_align = (
+        next((a for p in pictures if (a := library._optional_figure_align(p))), "") if slot == "stem" else ""
+    )
+    if align_override:
+        align = align_override
+    elif (settings or {}).get("align_explicit"):
+        align = (settings or {}).get("align") or "right"
+    elif persisted_align:
+        align = persisted_align
+    else:
+        align = (settings or {}).get("align") or "right"
     if align not in ("left", "center", "right"):
         align = "right"
     effective_width_mm = text_width_mm if max_width_mm is None else min(text_width_mm, max_width_mm)
@@ -3596,6 +3628,314 @@ def _solution_panel_choice(parts, images, size, column_mm):
             continue
         return image, index, count, round(width, 1), round(height, 1)
     return None
+
+
+def _stem_chunk_prose_length(blocks) -> int:
+    """Estimate readable prose character count in a stem chunk (excluding tables / pure display formulas)."""
+    if not blocks or blocks[0].get("type") == "table":
+        return 0
+    total = 0
+    for block in blocks:
+        if block.get("type") == "table":
+            continue
+        for seg in block.get("segments") or ():
+            if seg.get("display") or seg.get("displayGroup"):
+                continue
+            total += len(str(seg.get("raw") or "").strip())
+    return total
+
+
+def _stem_wrap_eligible(chunk_blocks, image, width_mm: float, text_width_mm: float) -> bool:
+    """Return True when a stem figure with explicit left/right layout can safely wrap beside text."""
+    if image.get("layout") not in {"left", "right"}:
+        return False
+    if library._optional_figure_row_group(image):
+        return False
+    px_w, px_h = image.get("size") or (0, 0)
+    if px_w <= 0 or px_h <= 0:
+        return False
+    max_wrap_mm = min(text_width_mm * 0.58, text_width_mm - 40.0)
+    if max_wrap_mm < 20.0 or width_mm > max_wrap_mm + 0.05:
+        return False
+    height_mm = width_mm * float(px_h) / float(px_w)
+    if height_mm > 140.0:
+        return False
+    return _stem_chunk_prose_length(chunk_blocks) >= 10
+
+
+_WRAP_DOC_PR_ID = 70000
+
+
+def _attach_native_wrap_picture(paragraph, image, width_mm: float, height_mm: float, side: str) -> None:
+    """Attach a native Word floating picture (wp:anchor + wp:wrapSquare) to ``paragraph``.
+
+    Follows the strict ECMA-376 CT_Anchor child sequence so Word, WPS and LibreOffice
+    open the document cleanly with a freely draggable wrapped picture, and sets
+    ``keep_together`` on the anchor paragraph to avoid cross-page anchor instability.
+    """
+    global _WRAP_DOC_PR_ID
+    from copy import deepcopy
+
+    from docx.oxml import OxmlElement
+    from docx.oxml.ns import qn
+    from docx.shared import Mm
+
+    tmp_run = paragraph.add_run()
+    tmp_run.add_picture(io.BytesIO(image["bytes"]), width=Mm(width_mm), height=Mm(height_mm))
+    drawing = tmp_run._r.find(qn("w:drawing"))
+    inline = drawing.find(qn("wp:inline")) if drawing is not None else None
+    if drawing is None or inline is None:
+        return
+
+    _WRAP_DOC_PR_ID += 1
+    doc_pr_id = str(_WRAP_DOC_PR_ID)
+    anchor = OxmlElement("wp:anchor")
+    anchor.set("distT", "0")
+    anchor.set("distB", "72000")
+    anchor.set("distL", "144000" if side == "right" else "0")
+    anchor.set("distR", "0" if side == "right" else "144000")
+    anchor.set("simplePos", "0")
+    anchor.set("relativeHeight", "251658240")
+    anchor.set("behindDoc", "0")
+    anchor.set("locked", "0")
+    anchor.set("layoutInCell", "1")
+    anchor.set("allowOverlap", "0")
+
+    simple_pos = OxmlElement("wp:simplePos")
+    simple_pos.set("x", "0")
+    simple_pos.set("y", "0")
+    anchor.append(simple_pos)
+
+    pos_h = OxmlElement("wp:positionH")
+    pos_h.set("relativeFrom", "column")
+    align_el = OxmlElement("wp:align")
+    align_el.text = "left" if side == "left" else "right"
+    pos_h.append(align_el)
+    anchor.append(pos_h)
+
+    pos_v = OxmlElement("wp:positionV")
+    pos_v.set("relativeFrom", "paragraph")
+    offset_el = OxmlElement("wp:posOffset")
+    offset_el.text = "0"
+    pos_v.append(offset_el)
+    anchor.append(pos_v)
+
+    extent = inline.find(qn("wp:extent"))
+    if extent is not None:
+        anchor.append(deepcopy(extent))
+
+    effect_extent = OxmlElement("wp:effectExtent")
+    for edge in ("l", "t", "r", "b"):
+        effect_extent.set(edge, "0")
+    anchor.append(effect_extent)
+
+    wrap_square = OxmlElement("wp:wrapSquare")
+    wrap_square.set("wrapText", "right" if side == "left" else "left")
+    anchor.append(wrap_square)
+
+    doc_pr = inline.find(qn("wp:docPr"))
+    if doc_pr is not None:
+        copied_pr = deepcopy(doc_pr)
+        copied_pr.set("id", doc_pr_id)
+        anchor.append(copied_pr)
+    else:
+        fallback_pr = OxmlElement("wp:docPr")
+        fallback_pr.set("id", doc_pr_id)
+        fallback_pr.set("name", f"WrapFigure{doc_pr_id}")
+        anchor.append(fallback_pr)
+
+    cnv = inline.find(qn("wp:cNvGraphicFramePr"))
+    if cnv is not None:
+        anchor.append(deepcopy(cnv))
+    else:
+        anchor.append(OxmlElement("wp:cNvGraphicFramePr"))
+
+    graphic = inline.find(qn("a:graphic"))
+    if graphic is not None:
+        anchor.append(deepcopy(graphic))
+
+    drawing.remove(inline)
+    drawing.append(anchor)
+
+    # Move the floating-anchor run to the start of the paragraph (right after w:pPr).
+    p_el = paragraph._p
+    r_el = tmp_run._r
+    p_el.remove(r_el)
+    p_pr = p_el.find(qn("w:pPr"))
+    if p_pr is not None:
+        p_el.insert(list(p_el).index(p_pr) + 1, r_el)
+    else:
+        p_el.insert(0, r_el)
+    paragraph.paragraph_format.keep_together = True
+
+
+def _maybe_append_wrap_clear(
+    document, chunk_blocks, size: float, width_mm: float, height_mm: float, text_width_mm: float
+):
+    """When a wrapped stem picture is taller than the wrapped text, clear below it before options start."""
+    import math
+
+    from docx.oxml import OxmlElement
+    from docx.oxml.ns import qn
+    from docx.shared import Pt
+
+    prose_len = _stem_chunk_prose_length(chunk_blocks)
+    avail_text_mm = max(40.0, text_width_mm - width_mm - 4.0)
+    line_mm = max(4.0, size * LINE_SPACING * 25.4 / 72.0)
+    char_mm = max(2.6, size * 0.3528)
+    est_lines = max(1, math.ceil(prose_len / max(8.0, avail_text_mm / char_mm)))
+    est_text_mm = est_lines * line_mm
+    if height_mm <= est_text_mm + 4.0:
+        return
+    clear_p = document.add_paragraph()
+    clear_p.paragraph_format.space_before = Pt(0)
+    clear_p.paragraph_format.space_after = Pt(0)
+    clear_p.paragraph_format.line_spacing = Pt(1)
+    run = clear_p.add_run()
+    run.font.size = Pt(1)
+    br = OxmlElement("w:br")
+    br.set(qn("w:type"), "textWrapping")
+    br.set(qn("w:clear"), "all")
+    run._r.append(br)
+
+
+def _write_stem_wrap_caption_panel(
+    document,
+    item,
+    size,
+    chunk_blocks,
+    image,
+    width_mm,
+    height_mm,
+    side,
+    *,
+    display_label=None,
+    lead_segments=None,
+    stem_offset=0.0,
+    indent_mm=0.0,
+    column_mm=PREVIEW_TEXT_WIDTH_MM,
+):
+    """Borderless 2-cell fallback panel when a wrapped stem figure also carries a caption."""
+    from docx.enum.table import WD_ALIGN_VERTICAL, WD_TABLE_ALIGNMENT
+    from docx.enum.text import WD_ALIGN_PARAGRAPH
+    from docx.oxml import OxmlElement
+    from docx.oxml.ns import qn
+    from docx.shared import Mm, Pt
+
+    gap_mm = 4.0
+    figure_cell_mm = width_mm + gap_mm
+    text_cell_mm = max(30.0, column_mm - figure_cell_mm)
+    table = document.add_table(rows=1, cols=2)
+    table.alignment = WD_TABLE_ALIGNMENT.LEFT
+    table.autofit = False
+    row = table.rows[0]
+    row._tr.get_or_add_trPr().append(OxmlElement("w:cantSplit"))
+    cells = row.cells
+    if side == "left":
+        figure_cell, text_cell = cells
+        widths = (figure_cell_mm, text_cell_mm)
+    else:
+        text_cell, figure_cell = cells
+        widths = (text_cell_mm, figure_cell_mm)
+    for column, value in zip(table.columns, widths):
+        column.width = Mm(value)
+    figure_cell.width, text_cell.width = Mm(figure_cell_mm), Mm(text_cell_mm)
+    figure_cell.vertical_alignment = WD_ALIGN_VERTICAL.TOP
+    text_cell.vertical_alignment = WD_ALIGN_VERTICAL.TOP
+
+    tbl_pr = table._tbl.tblPr
+    for tag in ("w:tblW", "w:tblInd", "w:tblLayout", "w:tblBorders", "w:tblCellMar"):
+        for old in tbl_pr.findall(qn(tag)):
+            tbl_pr.remove(old)
+    tbl_w = OxmlElement("w:tblW")
+    tbl_w.set(qn("w:w"), str(round(column_mm * 56.6929)))
+    tbl_w.set(qn("w:type"), "dxa")
+    tbl_ind = OxmlElement("w:tblInd")
+    tbl_ind.set(qn("w:w"), str(round(indent_mm * 56.6929)))
+    tbl_ind.set(qn("w:type"), "dxa")
+    tbl_layout = OxmlElement("w:tblLayout")
+    tbl_layout.set(qn("w:type"), "fixed")
+    borders = OxmlElement("w:tblBorders")
+    for edge in ("top", "left", "bottom", "right", "insideH", "insideV"):
+        b = OxmlElement(f"w:{edge}")
+        b.set(qn("w:val"), "nil")
+        borders.append(b)
+    cell_margins = OxmlElement("w:tblCellMar")
+    for edge in ("top", "left", "bottom", "right"):
+        m = OxmlElement(f"w:{edge}")
+        m.set(qn("w:w"), "0")
+        m.set(qn("w:type"), "dxa")
+        cell_margins.append(m)
+    tbl_pr.insert_element_before(
+        tbl_w,
+        "w:jc",
+        "w:tblCellSpacing",
+        "w:tblInd",
+        "w:tblBorders",
+        "w:shd",
+        "w:tblLayout",
+        "w:tblCellMar",
+        "w:tblLook",
+        "w:tblCaption",
+        "w:tblDescription",
+    )
+    tbl_pr.insert_element_before(
+        tbl_ind, "w:tblBorders", "w:shd", "w:tblLayout", "w:tblCellMar", "w:tblLook", "w:tblCaption", "w:tblDescription"
+    )
+    tbl_pr.insert_element_before(
+        borders, "w:shd", "w:tblLayout", "w:tblCellMar", "w:tblLook", "w:tblCaption", "w:tblDescription"
+    )
+    tbl_pr.insert_element_before(tbl_layout, "w:tblCellMar", "w:tblLook", "w:tblCaption", "w:tblDescription")
+    tbl_pr.insert_element_before(cell_margins, "w:tblLook", "w:tblCaption", "w:tblDescription")
+
+    first_p = text_cell.paragraphs[0]
+    if display_label:
+        _font(first_p.add_run(display_label), size, True)
+        _line_spacing(first_p, size * LINE_SPACING)
+    _write_field(
+        text_cell,
+        chunk_blocks,
+        size,
+        where=item["where"],
+        lead_segments=lead_segments,
+        indent_mm=stem_offset if display_label else 0.0,
+        text_width_mm=text_cell_mm,
+        table_column=(
+            stem_offset if display_label else 0.0,
+            max(20.0, text_cell_mm - (stem_offset if display_label else 0.0)),
+        ),
+        first_paragraph=first_p if display_label else text_cell.paragraphs[0],
+        first_paragraph_tab_mm=stem_offset if display_label else None,
+        first_paragraph_keep=True,
+    )
+    if len(text_cell.paragraphs) > 1 and not text_cell.paragraphs[0].text.strip():
+        text_cell.paragraphs[0]._element.getparent().remove(text_cell.paragraphs[0]._element)
+
+    fig_p = figure_cell.paragraphs[0]
+    fig_p.paragraph_format.space_before = Pt(0)
+    fig_p.paragraph_format.space_after = Pt(0)
+    fig_p.paragraph_format.line_spacing = 1.0
+    fig_p.alignment = WD_ALIGN_PARAGRAPH.CENTER
+    if side == "left":
+        fig_p.paragraph_format.right_indent = Mm(gap_mm)
+    else:
+        fig_p.paragraph_format.left_indent = Mm(gap_mm)
+    fig_p.add_run().add_picture(io.BytesIO(image["bytes"]), width=Mm(width_mm), height=Mm(height_mm))
+    caption = str(image.get("caption") or "").strip()
+    if caption:
+        cap_p = figure_cell.add_paragraph()
+        cap_p.alignment = WD_ALIGN_PARAGRAPH.CENTER
+        cap_p.paragraph_format.space_before = Pt(2)
+        cap_p.paragraph_format.space_after = Pt(0)
+        if side == "left":
+            cap_p.paragraph_format.right_indent = Mm(gap_mm)
+        else:
+            cap_p.paragraph_format.left_indent = Mm(gap_mm)
+        cap_run = cap_p.add_run(caption)
+        _font(cap_run, 9.5, False)
+        from docx.shared import RGBColor
+
+        cap_run.font.color.rgb = RGBColor(0x64, 0x74, 0x8B)
 
 
 def _write_solution_panel(document, item, size, blocks_list, image, width_mm, height_mm, indent_mm, column_mm):
@@ -5068,12 +5408,54 @@ def _document(captured, title, options, mode):
                     [image for image in item["images"] if image["slot"] == "stem"], figures
                 )
             )
-            stem_chunks = (
+            # 按与 qb-render.js 一致的规则拆分显式左右环绕图 vs 普通整行图（auto/block 不浮动，不改老卷）。
+            candidate_floats = [
+                img
+                for img in stem_figures
+                if img.get("layout") in {"left", "right"} and not library._optional_figure_row_group(img)
+            ]
+            top_floats = [
+                img
+                for img in candidate_floats
+                if not (library._optional_figure_anchor(img) and img.get("anchor_host") != "analysis")
+            ]
+            anchored_floats = [img for img in candidate_floats if img not in top_floats]
+            float_ids = {id(img) for img in candidate_floats}
+            block_stem_figures = [img for img in stem_figures if id(img) not in float_ids]
+            # 建立全局图序映射，确保单题图宽覆写（figure_overrides.width）与预览序号一致：
+            # 预览里先排环绕图再排整行图（exam-layout.js applyFigureOverrides）。
+            ordered_for_index = [*candidate_floats, *block_stem_figures]
+            stem_fig_index = {id(img): idx for idx, img in enumerate(ordered_for_index)}
+
+            raw_chunks = (
                 []
                 if image_body
-                else library.resolve_stem_figure_anchors(item["content"].get("stem") or "", stem_figures)
+                else library.resolve_stem_figure_anchors(
+                    item["content"].get("stem") or "", [*block_stem_figures, *anchored_floats]
+                )
             )
-            if image_body or len(stem_chunks) <= 1:
+            stem_text_raw = item["content"].get("stem") or ""
+            chunk_floats_map: list[list[dict]] = [[] for _ in (raw_chunks or [{}])]
+            if chunk_floats_map:
+                chunk_floats_map[0].extend(top_floats)
+            stem_chunks = []
+            for idx, chunk in enumerate(raw_chunks):
+                blk_figs = []
+                for img in chunk.get("figures") or ():
+                    if id(img) in float_ids:
+                        target_idx = (
+                            idx + 1
+                            if idx + 1 < len(raw_chunks)
+                            and stem_text_raw[raw_chunks[idx + 1]["start"] : raw_chunks[idx + 1]["end"]].strip()
+                            else idx
+                        )
+                        chunk_floats_map[target_idx].append(img)
+                    else:
+                        blk_figs.append(img)
+                stem_chunks.append({**chunk, "figures": blk_figs})
+
+            has_any_float = bool(candidate_floats)
+            if image_body or (len(stem_chunks) <= 1 and not has_any_float):
                 _write_field(
                     document,
                     [] if image_body else item["fields"]["stem"],
@@ -5129,10 +5511,14 @@ def _document(captured, title, options, mode):
                 stem_blocks = item["fields"]["stem"]
                 all_stem_table_lefts = table_lefts.get("stem")
                 table_cursor = 0
-                fig_cursor = 0
+                block_fig_cursor = 0
                 stem_measured_all = list(figures["measured"].get("stem") or ())
                 for chunk_index, chunk in enumerate(stem_chunks):
-                    chunk_blocks = _slice_rendered_blocks(stem_blocks, chunk["start"], chunk["end"])
+                    chunk_blocks = (
+                        stem_blocks
+                        if len(stem_chunks) == 1
+                        else _slice_rendered_blocks(stem_blocks, chunk["start"], chunk["end"])
+                    )
                     chunk_table_count = sum(1 for blk in chunk_blocks if blk.get("type") == "table")
                     chunk_table_lefts = (
                         all_stem_table_lefts[table_cursor : table_cursor + chunk_table_count]
@@ -5140,57 +5526,120 @@ def _document(captured, title, options, mode):
                         else None
                     )
                     table_cursor += chunk_table_count
-                    if chunk_index == 0:
-                        _write_field(
-                            document,
-                            chunk_blocks,
-                            size,
-                            where=item["where"],
-                            lead_segments=lead_segments,
-                            table_lefts=chunk_table_lefts,
-                            table_column=stem_column,
-                            table_column_shrinks=True,
-                            indent_mm=stem_left,
-                            text_width_mm=eff_text_width_mm,
-                            first_paragraph=number_paragraph,
-                            first_paragraph_tab_mm=stem_offset,
-                            list_indent_mm=base_indent_mm if base_indent_mm > 0.0 else None,
-                            first_paragraph_keep=True,
+
+                    local_floats = list(chunk_floats_map[chunk_index]) if chunk_index < len(chunk_floats_map) else []
+                    active_wrap = None
+                    active_wrap_w = 0.0
+                    active_wrap_h = 0.0
+                    fallback_figs: list[dict] = []
+                    for flt in local_floats:
+                        g_idx = stem_fig_index.get(id(flt), -1)
+                        forced = (
+                            figures["width"][g_idx]
+                            if g_idx in (figures.get("width") or {})
+                            else library._optional_figure_width_mm(flt)
                         )
-                    elif chunk_blocks:
-                        _write_field(
+                        w_mm, h_mm = _figure_paper_size(flt["size"], eff_text_width_mm, forced_mm=forced)
+                        if active_wrap is None and _stem_wrap_eligible(chunk_blocks, flt, w_mm, eff_text_width_mm):
+                            active_wrap = flt
+                            active_wrap_w = w_mm
+                            active_wrap_h = h_mm
+                        else:
+                            fallback_figs.append(flt)
+
+                    if active_wrap is not None and str(active_wrap.get("caption") or "").strip():
+                        # 环绕图同时带图下小字时，使用无边框双栏面板保住图注排版
+                        use_label = None
+                        if chunk_index == 0 and number_paragraph is not None:
+                            use_label = display_label
+                            number_paragraph._element.getparent().remove(number_paragraph._element)
+                            number_paragraph = None
+                        _write_stem_wrap_caption_panel(
                             document,
-                            chunk_blocks,
+                            item,
                             size,
-                            where=item["where"],
-                            table_lefts=chunk_table_lefts,
-                            table_column=stem_column,
-                            table_column_shrinks=True,
-                            indent_mm=stem_left,
-                            text_width_mm=eff_text_width_mm,
+                            chunk_blocks,
+                            active_wrap,
+                            active_wrap_w,
+                            active_wrap_h,
+                            active_wrap["layout"],
+                            display_label=use_label,
+                            lead_segments=lead_segments if chunk_index == 0 else None,
+                            stem_offset=stem_offset if use_label else 0.0,
+                            indent_mm=base_indent_mm if base_indent_mm > 0.0 else 0.0,
+                            column_mm=eff_text_width_mm,
                         )
-                    chunk_figs = list(chunk.get("figures") or ())
+                    else:
+                        para_before = len(document.paragraphs)
+                        if chunk_index == 0:
+                            anchor_para = number_paragraph
+                            _write_field(
+                                document,
+                                chunk_blocks,
+                                size,
+                                where=item["where"],
+                                lead_segments=lead_segments,
+                                table_lefts=chunk_table_lefts,
+                                table_column=stem_column,
+                                table_column_shrinks=True,
+                                indent_mm=stem_left,
+                                text_width_mm=eff_text_width_mm,
+                                first_paragraph=number_paragraph,
+                                first_paragraph_tab_mm=stem_offset,
+                                list_indent_mm=base_indent_mm if base_indent_mm > 0.0 else None,
+                                first_paragraph_keep=True,
+                            )
+                            if anchor_para is None and len(document.paragraphs) > para_before:
+                                anchor_para = document.paragraphs[para_before]
+                        elif chunk_blocks:
+                            _write_field(
+                                document,
+                                chunk_blocks,
+                                size,
+                                where=item["where"],
+                                table_lefts=chunk_table_lefts,
+                                table_column=stem_column,
+                                table_column_shrinks=True,
+                                indent_mm=stem_left,
+                                text_width_mm=eff_text_width_mm,
+                            )
+                            anchor_para = (
+                                document.paragraphs[para_before] if len(document.paragraphs) > para_before else None
+                            )
+                        else:
+                            anchor_para = None
+                        if active_wrap is not None and anchor_para is not None:
+                            _attach_native_wrap_picture(
+                                anchor_para, active_wrap, active_wrap_w, active_wrap_h, active_wrap["layout"]
+                            )
+                            _maybe_append_wrap_clear(
+                                document, chunk_blocks, size, active_wrap_w, active_wrap_h, eff_text_width_mm
+                            )
+                        elif active_wrap is not None:
+                            fallback_figs.insert(0, active_wrap)
+
+                    chunk_figs = [*fallback_figs, *list(chunk.get("figures") or ())]
                     if chunk_figs:
-                        count = len(chunk_figs)
-                        local_widths_override = {
-                            idx - fig_cursor: width
-                            for idx, width in (figures.get("width") or {}).items()
-                            if fig_cursor <= idx < fig_cursor + count
-                        }
-                        local_breaks = [
-                            idx - fig_cursor
-                            for idx in (figures.get("breaks") or ())
-                            if fig_cursor < idx < fig_cursor + count
-                        ]
+                        local_widths_override = {}
+                        local_breaks = []
+                        for local_i, f_item in enumerate(chunk_figs):
+                            g_idx = stem_fig_index.get(id(f_item), -1)
+                            if g_idx in (figures.get("width") or {}):
+                                local_widths_override[local_i] = figures["width"][g_idx]
+                            if g_idx in (figures.get("breaks") or ()) and local_i > 0:
+                                local_breaks.append(local_i)
+                        # measured_figure_widths 仅针对非环绕整行图
+                        blk_only_count = len(chunk.get("figures") or ())
                         local_measured = (
-                            stem_measured_all[fig_cursor : fig_cursor + count]
-                            if len(stem_measured_all) >= fig_cursor + count
+                            stem_measured_all[block_fig_cursor : block_fig_cursor + blk_only_count]
+                            if not fallback_figs and len(stem_measured_all) >= block_fig_cursor + blk_only_count
                             else None
                         )
                         local_settings = {
                             "width": local_widths_override,
                             "breaks": local_breaks,
                             "align": figures["align"],
+                            "align_explicit": figures.get("align_explicit", False),
                             "measured": {"stem": local_measured} if local_measured else {},
                         }
                         resolved_widths = _figure_widths_for_slot(
@@ -5212,7 +5661,7 @@ def _document(captured, title, options, mode):
                             max_width_mm=eff_text_width_mm if base_indent_mm > 0.0 else None,
                             text_width_mm=eff_text_width_mm,
                         )
-                        fig_cursor += count
+                        block_fig_cursor += blk_only_count
             columns = _option_columns(item, options, text_width_mm=eff_text_width_mm) if not image_body else 1
             if columns > 1:
                 _write_compact_options(

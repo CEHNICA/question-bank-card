@@ -358,6 +358,89 @@
         });
       });
       figurePanel.append(alignSel);
+
+      const layoutSel = node("select");
+      layoutSel.setAttribute("aria-label", `第 ${number} 题配图环绕`);
+      [
+        ["", "环绕：跟随原题"],
+        ["block", "环绕：整行排布"],
+        ["left", "环绕：左上环绕"],
+        ["right", "环绕：右上环绕"]
+      ].forEach(([val, text]) => {
+        const opt = node("option", "", text);
+        opt.value = val;
+        layoutSel.append(opt);
+      });
+      layoutSel.value = curSetting.layout || "";
+      layoutSel.addEventListener("change", () => {
+        const val = layoutSel.value;
+        updateFig(setting => {
+          if (val) {
+            setting.layout = val;
+            if (val === "left" || val === "right") delete setting.same_row;
+          } else {
+            delete setting.layout;
+          }
+          return setting;
+        });
+      });
+      figurePanel.append(layoutSel);
+
+      const widthList = node("div", "print-figure-widths");
+      stemFigures.forEach((fig, figIdx) => {
+        const row = node("div", "print-figure-width-row");
+        const cap = typeof fig.caption === "string" ? fig.caption.trim() : "";
+        const nameEl = node("span", "print-figure-width-name", cap ? `图${figIdx + 1}·${cap.slice(0, 6)}` : `图 ${figIdx + 1}`);
+        const overrideW = curSetting.width && curSetting.width[String(figIdx)] != null ? Number(curSetting.width[String(figIdx)]) : null;
+        const savedW = fig.width_mm != null && Number.isFinite(Number(fig.width_mm)) ? Number(fig.width_mm) : null;
+        const shownW = overrideW ?? savedW ?? 60;
+
+        const slider = node("input", "print-figure-width-slider");
+        slider.type = "range";
+        slider.min = "5";
+        slider.max = "178";
+        slider.step = "1";
+        slider.value = String(Math.round(Math.max(5, Math.min(178, shownW))));
+        slider.setAttribute("aria-label", `第 ${number} 题第 ${figIdx + 1} 张图宽度`);
+
+        const mmInput = node("input", "print-figure-width-mm");
+        mmInput.type = "number";
+        mmInput.min = "5";
+        mmInput.max = "178";
+        mmInput.step = "0.5";
+        mmInput.placeholder = savedW != null ? String(savedW) : "自动";
+        mmInput.value = overrideW != null ? String(overrideW) : "";
+        mmInput.setAttribute("aria-label", `第 ${number} 题第 ${figIdx + 1} 张图宽度（毫米）`);
+
+        const commitWidth = (val) => {
+          updateFig(setting => {
+            const widths = Object.assign({}, setting.width || {});
+            if (val === null) delete widths[String(figIdx)];
+            else widths[String(figIdx)] = Math.round(Math.max(5, Math.min(178, val)) * 10) / 10;
+            if (Object.keys(widths).length) setting.width = widths;
+            else delete setting.width;
+            return setting;
+          });
+        };
+        slider.addEventListener("input", () => { mmInput.value = slider.value; });
+        slider.addEventListener("change", () => commitWidth(Number(slider.value)));
+        mmInput.addEventListener("change", () => {
+          const raw = mmInput.value.trim();
+          if (!raw) commitWidth(null);
+          else if (Number.isFinite(Number(raw))) commitWidth(Number(raw));
+        });
+
+        const unit = node("span", "print-figure-width-unit", "mm");
+        row.append(nameEl, slider, mmInput, unit);
+        if (overrideW != null) {
+          const resetOne = node("button", "print-figure-quick-reset", "还原");
+          resetOne.type = "button";
+          resetOne.addEventListener("click", () => commitWidth(null));
+          row.append(resetOne);
+        }
+        widthList.append(row);
+      });
+      figurePanel.append(widthList);
     }
 
     actions.append(layout, space, pageBreak);
@@ -474,7 +557,7 @@
           const printContent = figOverride && typeof QB.applyFigureLayoutOverrides === "function" && (!item.content || item.content.body_mode !== "source_image")
             ? Object.assign({}, item.content, { figures: QB.applyFigureLayoutOverrides((item.content && item.content.figures) || [], figOverride) })
             : item.content;
-          QB.renderQuestion(block, printContent, { number: displayLabel, showAnswer: "none", floatStemFigures: false });
+          QB.renderQuestion(block, printContent, { number: displayLabel, showAnswer: "none", floatStemFigures: "explicit" });
           if (displayDepth > 0) block.dataset.handoutDepth = String(displayDepth);
           if (displayDepth > 0 && hNote) block.prepend(node("div", "print-handout-note", hNote));
           const scorePrefix = window.ExamExport?.questionScorePrefix

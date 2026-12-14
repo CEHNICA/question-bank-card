@@ -1293,6 +1293,12 @@
         meta.append(createEl("span", "api-memory-chip", `跨 ${item.board_count} 题`));
       }
     }
+    if ((item.helpful_count || 0) > 0 || (item.harmful_count || 0) > 0) {
+      const utilParts = [];
+      if ((item.helpful_count || 0) > 0) utilParts.push(`有效 ${item.helpful_count}`);
+      if ((item.harmful_count || 0) > 0) utilParts.push(`待调 ${item.harmful_count}`);
+      meta.append(createEl("span", "api-memory-chip", utilParts.join(" · ")));
+    }
     if (mode !== "active" && item.kind_label) {
       meta.append(createEl("span", "api-memory-chip", item.kind_label));
     }
@@ -1386,6 +1392,7 @@
     kindSelect.disabled = state.memoryBusy;
     for (const [val, label] of [
       ["preference", "引导偏好"],
+      ["strategy", "伴学自省规则"],
       ["habit", "做题习惯与薄弱点"],
       ["familiarity", "节奏默契"],
     ]) {
@@ -1442,6 +1449,7 @@
     } else {
       for (const [kindKey, groupLabel] of [
         ["preference", "引导偏好与红线"],
+        ["strategy", "伴学自省规则"],
         ["habit", "做题习惯与薄弱点"],
         ["familiarity", "节奏默契"],
       ]) {

@@ -1616,6 +1616,116 @@
     return null;
   }
 
+  /**
+   * 检测两条箭头直线是否近似垂直并相交（含十字交叉、T 型与第一象限 L 型），
+   * 命中时返回原点位置与可直接生成的直角坐标系几何结构（坐标系与输入点在同一坐标空间）。
+   */
+  function detectPerpendicularAxesFromArrows(
+    arrowA,
+    arrowB,
+    { minLenPx = 45, maxAngleErrDeg = 12, maxGapPx = 30, lCornerSnapPx = 18, scale = 1 } = {},
+  ) {
+    if (!arrowA || !arrowB) return null;
+    if (arrowA.kind !== 'arrow' || arrowB.kind !== 'arrow') return null;
+    if (!arrowA.start || !arrowA.end || !arrowB.start || !arrowB.end) return null;
+
+    const s = Math.max(0.05, Number(scale) || 1);
+    const vax = arrowA.end.x - arrowA.start.x;
+    const vay = arrowA.end.y - arrowA.start.y;
+    const vbx = arrowB.end.x - arrowB.start.x;
+    const vby = arrowB.end.y - arrowB.start.y;
+    const lenA = Math.hypot(vax, vay);
+    const lenB = Math.hypot(vbx, vby);
+    if (lenA * s < minLenPx || lenB * s < minLenPx) return null;
+
+    const uax = vax / lenA;
+    const uay = vay / lenA;
+    const ubx = vbx / lenB;
+    const uby = vby / lenB;
+    const dot = Math.max(-1, Math.min(1, uax * ubx + uay * uby));
+    const angleErrDeg = Math.abs(90 - (Math.acos(Math.abs(dot)) / DEG));
+    if (angleErrDeg > maxAngleErrDeg) return null;
+
+    const det = vax * vby - vay * vbx;
+    if (Math.abs(det) < 1e-6) return null;
+    const dx = arrowB.start.x - arrowA.start.x;
+    const dy = arrowB.start.y - arrowA.start.y;
+    const t = (dx * vby - dy * vbx) / det;
+    const origin = {
+      x: arrowA.start.x + vax * t,
+      y: arrowA.start.y + vay * t,
+    };
+    if (!Number.isFinite(origin.x) || !Number.isFinite(origin.y)) return null;
+
+    const distA = pointToSegmentDist(origin, arrowA.start, arrowA.end);
+    const distB = pointToSegmentDist(origin, arrowB.start, arrowB.end);
+    const gapPx = Math.max(distA, distB) * s;
+    if (gapPx > maxGapPx) return null;
+
+    const isAHoriz = Math.abs(uax) >= Math.abs(ubx);
+    const xArrow = isAHoriz ? arrowA : arrowB;
+    const yArrow = isAHoriz ? arrowB : arrowA;
+
+    const xvx = xArrow.end.x - xArrow.start.x;
+    const xvy = xArrow.end.y - xArrow.start.y;
+    const xLen = Math.max(1e-6, Math.hypot(xvx, xvy));
+    let xux = xvx / xLen;
+    let xuy = xvy / xLen;
+    if (xux < 0) {
+      xux = -xux;
+      xuy = -xuy;
+    }
+    const xp0 = (xArrow.start.x - origin.x) * xux + (xArrow.start.y - origin.y) * xuy;
+    const xp1 = (xArrow.end.x - origin.x) * xux + (xArrow.end.y - origin.y) * xuy;
+    let negX = Math.max(0, -Math.min(xp0, xp1));
+    let posX = Math.max(0, Math.max(xp0, xp1));
+
+    const yvx = yArrow.end.x - yArrow.start.x;
+    const yvy = yArrow.end.y - yArrow.start.y;
+    const yLen = Math.max(1e-6, Math.hypot(yvx, yvy));
+    let yux = yvx / yLen;
+    let yuy = yvy / yLen;
+    // 屏幕/画布坐标系中向上为 -y，将正方向统一对齐到上方
+    if (yuy > 0) {
+      yux = -yux;
+      yuy = -yuy;
+    }
+    const yp0 = (yArrow.start.x - origin.x) * yux + (yArrow.start.y - origin.y) * yuy;
+    const yp1 = (yArrow.end.x - origin.x) * yux + (yArrow.end.y - origin.y) * yuy;
+    let negY = Math.max(0, -Math.min(yp0, yp1));
+    let posY = Math.max(0, Math.max(yp0, yp1));
+
+    const lSnap = lCornerSnapPx / s;
+    const minMainArm = 45 / s;
+    const minPosArm = 28 / s;
+    if (negX > 0 && negX < lSnap && posX >= minMainArm) negX = 0;
+    if (negY > 0 && negY < lSnap && posY >= minMainArm) negY = 0;
+    if (posX < minPosArm) posX = Math.max(minPosArm, negX * 0.35);
+    if (posY < minPosArm) posY = Math.max(minPosArm, negY * 0.35);
+
+    const minX = origin.x - negX;
+    const maxX = origin.x + posX;
+    const minY = origin.y - posY;
+    const maxY = origin.y + negY;
+    if ((maxX - minX) * s < minLenPx || (maxY - minY) * s < minLenPx) return null;
+
+    return {
+      origin,
+      angleErrDeg,
+      gapPx,
+      axesShape: recomputeAnchors({
+        kind: 'axes',
+        label: '直角坐标系',
+        minX,
+        maxX,
+        minY,
+        maxY,
+        origin: { x: origin.x, y: origin.y },
+        dashed: false,
+      }),
+    };
+  }
+
   // =========================== 数位板低延迟与压感曲线（高漫 / Wacom / 绘王等） ===========================
 
   const STYLUS_PRESSURE_PRESETS = Object.freeze({
@@ -2819,6 +2929,7 @@
     snapRulerAngleDeg,
     projectPointOntoRulerEdge,
     buildDirectShape,
+    detectPerpendicularAxesFromArrows,
     recomputeAnchors,
     cloneShape,
     STYLUS_PRESSURE_PRESETS,
