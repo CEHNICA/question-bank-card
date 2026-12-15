@@ -1130,6 +1130,34 @@ def clear_view(request, publication_id):
 
 
 @csrf_exempt
+def difficulty_view(request, publication_id):
+    """题库里点星：把人工难度评分写进题库快照（1–5 星，0 = 取消评分）。
+
+    评分是题卡属性，不是使用统计；它住在 PublishedQuestion 上，跟着数据库备份与
+    合并走。以前只写浏览器 localStorage，换台电脑、清个缓存、还原一次备份就全没了。
+    """
+    if request.method not in ("POST", "PUT"):
+        return HttpResponseNotAllowed(["POST", "PUT"])
+    from .views import _body, _guard
+
+    rejected = _guard(request)
+    if rejected is not None:
+        return rejected
+    payload = _body(request)
+    if not isinstance(payload, dict):
+        return json_response({"error": "请求内容无法读取"}, status=400)
+    stars = payload.get("stars")
+    if type(stars) is not int or not 0 <= stars <= 5:
+        return json_response({"error": "星级只能是 1–5（0 表示取消评分）"}, status=400)
+    updated = PublishedQuestion.objects.filter(pk=publication_id, status=PublishedQuestion.Status.PUBLISHED).update(
+        difficulty_stars=stars or None
+    )
+    if not updated:
+        return json_response({"error": "题库条目不存在或已下架"}, status=404)
+    return json_response({"id": str(publication_id), "difficulty_stars": stars or None})
+
+
+@csrf_exempt
 def question_view_endpoint(request, publication_id):
     """分派单题浏览记录请求：DELETE 移除记录，POST 新增浏览。"""
     if request.method == "DELETE":

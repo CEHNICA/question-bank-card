@@ -61,7 +61,6 @@ const scope = {
   LIBRARY_TYPE_NAMES: { single_choice: "单选题", free_response: "解答题" },
   escapeHtml: (s) =>
     String(s == null ? "" : s).replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c])),
-  getDifficultyOverrides: () => ({}),
   renderAdaptiveOptionsHtml: () => "",
   buildPendingTagSuggestions: () => [],
 };

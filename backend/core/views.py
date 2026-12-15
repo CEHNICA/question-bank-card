@@ -1016,6 +1016,9 @@ def question_json(
         "links": question_links.normalize_links(question.links),
         "display_name": str(question.display_name or ""),
         "note": str(question.note or ""),
+        # 审核页顺手打的知识点与评分（草稿态）。入库后它们变成正式标签与 difficulty_stars。
+        "intake_tags": [str(value) for value in (question.intake_tag_ids or []) if str(value).strip()],
+        "intake_stars": question.intake_stars if question.intake_stars in (1, 2, 3, 4, 5) else None,
         "type_blocked": library.type_blocks_approval(question),
         "reads": {"a": _reading(question.read_a), "b": _reading(question.read_b), "c": _reading(question.read_c)},
         "doubt_recheck": doubt_recheck.latest_json(question),
@@ -4373,6 +4376,37 @@ def question_action(request, question_id, action: str):
             question.display_name = name
             question.note = note
             question.save(update_fields=["display_name", "note", "updated_at"])
+            return JsonResponse({"question": question_json(question)})
+        if action == "intake-meta":
+            # 审核页直接打知识点 / 评星。这一步还在核对台上，题卡没有 PublishedQuestion
+            # 快照，所以只落到草稿字段上；入库时由 library.publish 一次性补成正式
+            # 标签关系与 difficulty_stars。两样都属元数据，改完不要求重新终审。
+            fields = []
+            if "tags" in payload:
+                raw = payload.get("tags") or []
+                if not isinstance(raw, list) or len(raw) > 8:
+                    return _error("审核页最多先挂 8 个知识点")
+                try:
+                    tag_ids = list(dict.fromkeys(str(uuid.UUID(str(value))) for value in raw))
+                except (ValueError, TypeError):
+                    return _error("知识点编号格式不正确")
+                known = {str(row.pk) for row in LibraryTag.objects.filter(pk__in=tag_ids)}
+                if known != set(tag_ids):
+                    return _error("有知识点已不在标签目录，请刷新后重选", 409)
+                retired = [row.name for row in LibraryTag.objects.filter(pk__in=tag_ids, active=False)]
+                if retired:
+                    return _error(f"“{'、'.join(retired)}”已停用，不能再贴到题目上", 409)
+                question.intake_tag_ids = tag_ids
+                fields.append("intake_tag_ids")
+            if "stars" in payload:
+                stars = payload.get("stars")
+                if stars is not None and (type(stars) is not int or not 0 <= stars <= 5):
+                    return _error("星级只能是 1–5（0 表示取消评分）")
+                question.intake_stars = (stars or None) if stars is not None else question.intake_stars
+                fields.append("intake_stars")
+            if not fields:
+                return _error("没有要保存的知识点或评分")
+            question.save(update_fields=[*fields, "updated_at"])
             return JsonResponse({"question": question_json(question)})
         if action == "figure-display":
             if (

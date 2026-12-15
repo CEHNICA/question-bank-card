@@ -2184,6 +2184,8 @@
       renderAutoTagBackgroundToggle();
       void loadEagleAppVersion();
       void loadAutoTagBackgroundState();
+      // 先把旧版本存本机的星级并进题库，再拉列表 —— 否则首屏会先闪一遍 0 星。
+      await migrateLocalDifficultyOverrides();
       await loadRealData();
       void captureSyncRevisionBaseline();
       if (!externalSyncTimer) {
@@ -3216,9 +3218,9 @@
         : 0;
       const sourcePage = sourcePageIdx + 1;
 
-      // 默认未评分 (0 星)，仅读取用户手动打分记录
-      const diffOverrides = (typeof getDifficultyOverrides === 'function') ? getDifficultyOverrides() : {};
-      const savedStar = parseInt(diffOverrides[String(pq.id)], 10);
+      // 星级来自题库快照的 difficulty_stars（1–5，空=未评）。它是服务端字段，
+      // 不再读 localStorage —— 以前那套只在这台电脑的浏览器里算数（issue #106）。
+      const savedStar = parseInt(pq.difficulty_stars, 10);
       const finalStars = (savedStar >= 1 && savedStar <= 5) ? savedStar : 0;
 
       return {
@@ -3230,7 +3232,6 @@
         chapter: chapterName,
         section: sectionName,
         difficultyStars: finalStars,
-        difficulty: finalStars > 0 ? '★'.repeat(finalStars) : '',
         content: formattedStem,
         rawStem: rawStem,
         rawOptions: rawOptions,
@@ -3315,8 +3316,7 @@
       }
       const optionsHtml = renderAdaptiveOptionsHtml(rawOptions, optionFiguresMap, qNum, qidKey);
       if (optionsHtml) formattedStem += optionsHtml;
-      const diffOverrides = (typeof getDifficultyOverrides === 'function') ? getDifficultyOverrides() : {};
-      const savedStar = parseInt(diffOverrides[qidKey], 10);
+      const savedStar = parseInt(item.difficulty_stars, 10);
       const stars = (savedStar >= 1 && savedStar <= 5) ? savedStar : 0;
       const realAssignments = Array.isArray(item.tag_assignments) ? item.tag_assignments : [];
       const parsedTags = realAssignments
@@ -3381,7 +3381,6 @@
         figures: rawFigures,
         hasAnswer: Boolean(rawAnswer || savedAnswer || savedAnalysis || savedHasFigs || (aiAnswerObj && aiAnswerObj.answer)),
         hasAnalysis: Boolean(rawAnalysis || savedAnalysis || savedHasFigs || (aiAnswerObj && aiAnswerObj.analysis)),
-        difficulty: stars > 0 ? '★'.repeat(stars) : '',
         difficultyStars: stars,
         tags: parsedTags,
         tagSuggestion,
@@ -9147,20 +9146,67 @@
       }
     }
 
+    const DIFFICULTY_LEGACY_KEY = 'qb-difficulty-overrides';
+
+    /**
+     * 把旧版只存在本机的星级一次性搬进题库快照（幂等、只补不退）。
+     *
+     * 搬失败的条目留在本机键里下次再试，成功的一条不留 —— 留着就会变成第二个真相源，
+     * 库里改了星、本机还旧值，界面上到底显示哪个只能靠运气。
+     */
+    async function migrateLocalDifficultyOverrides() {
+      let overrides = null;
+      try {
+        overrides = JSON.parse(localStorage.getItem(DIFFICULTY_LEGACY_KEY) || 'null');
+      } catch (e) {
+        overrides = null;
+      }
+      if (!overrides || typeof overrides !== 'object') return;
+      const entries = Object.entries(overrides)
+        .map(([id, stars]) => [String(id), parseInt(stars, 10)])
+        .filter(([id, stars]) => id && stars >= 1 && stars <= 5);
+      const leftover = {};
+      let saved = 0;
+      for (const [id, stars] of entries) {
+        try {
+          const res = await fetch(`${API_BASE}/api/library/${id}/difficulty`, {
+            method: 'POST',
+            headers: {
+              'Content-Type': 'application/json',
+              'X-QB-Request': '1',
+              'Referer': window.location.href
+            },
+            body: JSON.stringify({ stars })
+          });
+          // 404 = 这道题已不在正式题库，没什么可搬的，直接丢。
+          if (res.ok || res.status === 404) saved += res.ok ? 1 : 0;
+          else leftover[id] = stars;
+        } catch (e) {
+          leftover[id] = stars;
+        }
+      }
+      try {
+        if (Object.keys(leftover).length) localStorage.setItem(DIFFICULTY_LEGACY_KEY, JSON.stringify(leftover));
+        else localStorage.removeItem(DIFFICULTY_LEGACY_KEY);
+      } catch (e) { /* 隐私模式写不进去就算了，下次启动还会再试 */ }
+      if (saved) showToast(`已把本机保存的 ${saved} 条评分并入题库`, 'success');
+    }
+
     /**
      * 点击评分星星：支持设置 1~5 星；再次点击当前已选的同一颗星可取消评分（回到 0 星）
+     *
+     * 评分落在题库快照的 difficulty_stars 上（POST /api/library/<id>/difficulty），
+     * 不再是浏览器 localStorage。先乐观更新界面，写库失败就回滚并说明原因 ——
+     * 打星这种一次点击的动作等一个往返才变星，手感会很僵。
      */
-    function setQuestionDifficultyFromInspector(qid, newStars) {
+    async function setQuestionDifficultyFromInspector(qid, newStars) {
       const q = questionsData.find(item => item.id === qid);
       if (!q) return;
       const clicked = Math.min(5, Math.max(1, parseInt(newStars, 10) || 0));
       const current = (q.difficultyStars >= 1 && q.difficultyStars <= 5) ? q.difficultyStars : 0;
       const stars = (current === clicked) ? 0 : clicked;
+      const previous = current;
       q.difficultyStars = stars;
-      q.difficulty = stars > 0 ? '★'.repeat(stars) : '';
-
-      // 本地持久化保存
-      saveDifficultyOverride(q.id, stars);
 
       // 重新渲染右侧栏星星
       renderInspectorDifficultyStars(q);
@@ -9179,6 +9225,41 @@
         applyFilters();
       }
 
+      try {
+        const res = await fetch(`${API_BASE}/api/library/${q.id}/difficulty`, {
+          method: 'POST',
+          headers: {
+            'Content-Type': 'application/json',
+            'X-QB-Request': '1',
+            'Referer': window.location.href
+          },
+          body: JSON.stringify({ stars })
+        });
+        if (!res.ok) {
+          let detail = '';
+          try {
+            const data = await res.json();
+            detail = (data && data.error) || '';
+          } catch (e) { /* 非 JSON 错误体就只报状态码 */ }
+          throw new Error(detail || `HTTP ${res.status}`);
+        }
+      } catch (err) {
+        q.difficultyStars = previous;
+        renderInspectorDifficultyStars(q);
+        updateQuestionCardDifficultyDisplay(q);
+        if (
+          (typeof filterState !== 'undefined') && (
+            filterState.sortBy === 'difficulty' ||
+            (filterState.difficultyStars && filterState.difficultyStars.length > 0) ||
+            filterState.difficultyMinStar
+          )
+        ) {
+          applyFilters();
+        }
+        showToast(`评分没存进题库：${err.message}`, 'error');
+        return;
+      }
+
       if (stars > 0) {
         showToast(`已将${questionIdentity(q)}评为 ${stars}★`, 'success');
       } else {
@@ -9191,8 +9272,6 @@
      */
     window.setQuestionDifficultyFromInspector = setQuestionDifficultyFromInspector;
     window.renderInspectorDifficultyStars = renderInspectorDifficultyStars;
-    window.getDifficultyOverrides = getDifficultyOverrides;
-    window.saveDifficultyOverride = saveDifficultyOverride;
 
     /**
      * 解析教材试题在左侧目录树中的最末级节点与完整层级路径

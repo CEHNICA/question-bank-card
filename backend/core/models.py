@@ -302,6 +302,13 @@ class Question(models.Model):
     # 老师自己起的名称和备注；属于题卡注释，不进题面审批哈希，也不生成新版本。
     display_name = models.CharField(max_length=80, blank=True, default="", null=True)
     note = models.TextField(blank=True, default="", null=True)
+    # 审核页顺手打的知识点与评分：审核中的题卡还没有 PublishedQuestion（要等入库才生成
+    # 快照），所以先记在草稿上，入库那一下一次性带成正式标签与 difficulty_stars。
+    # 两样都是题卡元数据，不进 content_hash：改了不许要求重新终审。
+    # intake_tag_ids 存标签目录里的 UUID，入库时才补成 LibraryTagAssignment ——
+    # 直接写 extras["tags"] 会在下一次标签投影时被人打的标抹掉（见 library_tagging._sync_projection）。
+    intake_tag_ids = models.JSONField(default=list, blank=True)
+    intake_stars = models.PositiveSmallIntegerField(null=True, blank=True)
     # 题型是人（或 AI 助手）选定的：重新识读不改它。调整原卷范围时清掉。
     type_locked = models.BooleanField(default=False)
     reread_requested = models.BooleanField(default=False)
@@ -439,6 +446,10 @@ class PublishedQuestion(models.Model):
     tags_text = models.TextField(blank=True, default="")
     # Compare-and-swap revision for tag assignments only.
     tag_revision = models.PositiveIntegerField(default=0)
+    # 人工评的难度：1–5 星，空=未评。它是题卡属性，不是使用统计（对错率另立表），
+    # 因此名字固定叫 difficulty_stars，别再拿 difficulty 字段塞 ★ 或难/中/易文本。
+    # 与标签一样属于元数据，不进 content_hash，改了不出新版本、不要求重新终审。
+    difficulty_stars = models.PositiveSmallIntegerField(null=True, blank=True)
     # 题库浏览追踪：记录最近一次查看时间与累计查看次数，用于「近 30/60 天浏览 + 不会」等周期复盘。
     # 属于本机使用痕迹而非题面快照，不触发新版本，跟随数据库备份与合并。
     last_viewed_at = models.DateTimeField(null=True, blank=True)

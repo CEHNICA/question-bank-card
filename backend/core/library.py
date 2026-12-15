@@ -1296,6 +1296,26 @@ def already_published(question: Question) -> bool:
     )
 
 
+def apply_intake_meta(publication: PublishedQuestion, question: Question) -> bool:
+    """审核页顺手打的知识点与评分，随入库带成正式数据。
+
+    两样都是题卡元数据：不进 content_hash，不生成新版本、不要求重新终审。
+    标签必须落成 LibraryTagAssignment（不能只写 extras["tags"]），否则下一次
+    标签投影会把人打的标抹掉 —— 见 library_tagging._sync_projection。
+    """
+    changed = False
+    from . import library_tagging
+
+    if library_tagging.apply_intake_tags(publication, question.intake_tag_ids):
+        changed = True
+    stars = question.intake_stars if question.intake_stars in (1, 2, 3, 4, 5) else None
+    if stars and publication.difficulty_stars != stars:
+        publication.difficulty_stars = stars
+        publication.save(update_fields=["difficulty_stars"])
+        changed = True
+    return changed
+
+
 def publish(question: Question, *, queue_enrichment: bool = True) -> tuple[PublishedQuestion, bool]:
     """入库一题。内容没变就不重复生成版本。返回 (快照, 是否新建)。"""
     with transaction.atomic():
@@ -1344,6 +1364,9 @@ def publish(question: Question, *, queue_enrichment: bool = True) -> tuple[Publi
                 latest.note = annotations["note"]
                 latest.save(update_fields=["display_name", "note"])
             sync_figure_display_metadata(latest, content)
+            # 内容没变沿用旧快照时，审核页新打的知识点与评分仍然要落下来：
+            # 老师是刚打完勾的人，不该因为“没出新版本”把标签和星扔掉。
+            apply_intake_meta(latest, question)
             return latest, False
         publication_id = uuid.uuid4()
         folder = settings.DATA_ROOT / "library" / str(publication_id)
@@ -1423,6 +1446,8 @@ def publish(question: Question, *, queue_enrichment: bool = True) -> tuple[Publi
 
                 if library_tagging.carry_assignments(latest, publication):
                     publication.refresh_from_db()
+            # 审核页打的知识点/评分在这里落成正式数据（新快照的 tag_revision 从 0 起）。
+            apply_intake_meta(publication, question)
             _materialize_word_solution_figures(question, publication)
             from . import library_similarity
 
@@ -2256,6 +2281,11 @@ def publication_json(
         "has_answer": bool(str((publication.content or {}).get("answer") or "").strip()) or bool(solution),
         "subquestions": qtypes.subquestion_count((publication.content or {}).get("stem")),
         "tags": tags_of(publication.extras),
+        # 老师人工评的难度（1–5 星，空=未评）。它住在题库快照上，跟着数据库备份走，
+        # 换浏览器/换电脑/还原备份都还在 —— 以前只存 localStorage，一换机器就全丢。
+        "difficulty_stars": publication.difficulty_stars
+        if publication.difficulty_stars in (1, 2, 3, 4, 5)
+        else None,
         "ai_answer": extras_dict.get("ai_answer"),
         "onenote": _slim_onenote(extras_dict.get("onenote")),
         "whiteboard_count": whiteboard_count,

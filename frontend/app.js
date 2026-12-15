@@ -3973,6 +3973,378 @@ if (typeof window !== "undefined" && typeof document !== "undefined") {
     return trigger;
   }
 
+  // 审核页的「知识点」「难度」两个胶囊（issue #106）。
+  //
+  // 以前这两样根本没有落点：`on_intake.tags` 默认关，页面上只剩一句「标签与参考答案
+  // 仍默认关闭」；星级只写在浏览器 localStorage 里。于是老师在核对时想顺手打个标
+  // 无处可写，想给题评个难度，换台电脑、清个缓存就没了。
+  //
+  // 现在它们先落在 Question.intake_* 上（审核期的题还没有 PublishedQuestion 快照），
+  // 点「入库」那一下由题库侧补成正式标签关系与 difficulty_stars（见 library.publish）。
+  // 两者都属题卡元数据，不进 content_hash：打完标不需要重新终审。
+  const intakeTagCache = { rows: null, inflight: null };
+  const intakePanel = { trigger: null, panel: null, bound: false, qid: null };
+
+  function intakeTagIds(q) {
+    return Array.isArray(q.intake_tags) ? q.intake_tags.map(String) : [];
+  }
+
+  function intakeStars(q) {
+    const stars = Number(q.intake_stars);
+    return stars >= 1 && stars <= 5 ? stars : 0;
+  }
+
+  function intakeTagRows() {
+    if (intakeTagCache.rows) return Promise.resolve(intakeTagCache.rows);
+    if (!intakeTagCache.inflight) {
+      intakeTagCache.inflight = api("/api/library/tags")
+        .then((data) => {
+          const rows = (Array.isArray(data?.tags) ? data.tags : [])
+            .filter((row) => row && row.id && row.name && row.active !== false)
+            .map((row) => ({
+              id: String(row.id),
+              name: String(row.name),
+              aliases: Array.isArray(row.aliases) ? row.aliases.map(String) : [],
+            }));
+          intakeTagCache.rows = rows;
+          return rows;
+        })
+        .catch((error) => {
+          intakeTagCache.inflight = null;
+          throw error;
+        });
+    }
+    return intakeTagCache.inflight;
+  }
+
+  async function saveIntakeMeta(q, payload, { quiet = false } = {}) {
+    const target = questionById(q.id) || q;
+    try {
+      const data = await api(`/api/questions/${q.id}/intake-meta`, { method: "POST", body: payload });
+      const saved = data && data.question;
+      if (saved) {
+        target.intake_tags = Array.isArray(saved.intake_tags) ? saved.intake_tags : [];
+        target.intake_stars = saved.intake_stars || null;
+      }
+      return true;
+    } catch (error) {
+      if (!quiet) toast(error.message || "没能保存这道题的知识点或评分", "error");
+      return false;
+    }
+  }
+
+  function fillIntakeTagsPill(node, ids) {
+    node.classList.toggle("has-tags", ids.length > 0);
+    node.replaceChildren(el("span", "intake-pill-label", ids.length > 0 ? `知识点 ${ids.length}` : "打知识点"));
+  }
+
+  function refreshIntakePills(q) {
+    document.querySelectorAll(`[data-intake-qid="${q.id}"]`).forEach((node) => {
+      if (node.dataset.intakePill === "tags") fillIntakeTagsPill(node, intakeTagIds(q));
+      else if (node.dataset.intakePill === "stars") node.replaceWith(intakeStarsPill(q));
+    });
+  }
+
+  function intakeStarsPill(q) {
+    const current = intakeStars(q);
+    const wrap = el("div", "intake-stars");
+    wrap.dataset.intakePill = "stars";
+    wrap.dataset.intakeQid = String(q.id);
+    wrap.setAttribute("role", "group");
+    wrap.setAttribute("aria-label", `第 ${q.number} 题的难度评分`);
+    for (let star = 1; star <= 5; star += 1) {
+      const btn = el("button", `intake-star${star <= current ? " is-on" : ""}`);
+      btn.type = "button";
+      btn.dataset.star = String(star);
+      btn.setAttribute("aria-label", `${star} 星`);
+      btn.setAttribute("aria-pressed", String(star <= current));
+      btn.title = star === current ? "再点一次取消评分" : `评为 ${star} 星（入库时随题卡落库）`;
+      btn.textContent = "★";
+      btn.addEventListener("click", (event) => {
+        event.preventDefault();
+        event.stopPropagation();
+        void setIntakeStars(q, current === star ? 0 : star);
+      });
+      wrap.append(btn);
+    }
+    wrap.append(el("span", "intake-stars-hint", current > 0 ? `${current}★` : "未评"));
+    return wrap;
+  }
+
+  async function setIntakeStars(q, stars) {
+    const target = questionById(q.id) || q;
+    const previous = target.intake_stars;
+    target.intake_stars = stars || null;
+    refreshIntakePills(target);
+    const ok = await saveIntakeMeta(target, { stars }, { quiet: true });
+    if (!ok) {
+      target.intake_stars = previous;
+      refreshIntakePills(target);
+      toast("评分没保存成功，稍后再试", "error");
+      return;
+    }
+    if (stars > 0) toast(`第 ${target.number} 题记为 ${stars}★`, "success");
+  }
+
+  // 整卷默认知识点：300 题的卷子逐题打标等于没做，先把这道题的标套给全卷待核对的题。
+  // 用并集而不是覆盖 —— 每题已经单独打过的标不该被这一下抹掉。
+  async function applyIntakeTagsToWholePaper(q) {
+    const seed = intakeTagIds(q);
+    if (!seed.length) {
+      toast("先勾一个知识点，再套到整卷", "warn");
+      return;
+    }
+    const targets = state.questions.filter(
+      (item) => item.id !== q.id && (item.state === "green" || item.state === "yellow")
+    );
+    if (!targets.length) {
+      toast("没有别的待核对题可以套", "info");
+      return;
+    }
+    let saved = 0;
+    for (const item of targets) {
+      const current = intakeTagIds(item);
+      const next = [...new Set([...current, ...seed])].slice(0, 8);
+      if (next.length === current.length) continue;
+      if (await saveIntakeMeta(item, { tags: next }, { quiet: true })) {
+        saved += 1;
+        refreshIntakePills(item);
+      }
+    }
+    toast(saved ? `已给 ${saved} 道待核对题挂上这 ${seed.length} 个知识点` : "整卷已经都挂上了", saved ? "success" : "info");
+  }
+
+  function intakeTagsPill(q) {
+    const ids = intakeTagIds(q);
+    const btn = el("button", "intake-pill intake-tags-pill");
+    btn.type = "button";
+    btn.dataset.intakePill = "tags";
+    btn.dataset.intakeQid = String(q.id);
+    btn.setAttribute("aria-expanded", "false");
+    btn.title = "给这道题打知识点；入库时随题卡落库，不打标也可以直接通过";
+    fillIntakeTagsPill(btn, ids);
+    btn.addEventListener("click", (event) => {
+      event.preventDefault();
+      event.stopPropagation();
+      openIntakeTagPopover(btn, q);
+    });
+    return btn;
+  }
+
+  function intakeMetaSlot(q) {
+    if (!(q.state === "green" || q.state === "yellow")) return null;
+    const slot = el("div", "intake-slot");
+    slot.append(intakeTagsPill(q), intakeStarsPill(q));
+    return slot;
+  }
+
+  function closeIntakeTagPopover() {
+    if (intakePanel.panel) {
+      intakePanel.panel.classList.remove("is-open");
+      intakePanel.panel.remove();
+    }
+    if (intakePanel.trigger) {
+      intakePanel.trigger.setAttribute("aria-expanded", "false");
+      intakePanel.trigger.classList.remove("is-open");
+    }
+    intakePanel.trigger = null;
+    intakePanel.panel = null;
+    intakePanel.qid = null;
+  }
+
+  function positionIntakePopover(panel, trigger) {
+    const rect = trigger.getBoundingClientRect();
+    const margin = 12;
+    const gap = 6;
+    const vw = window.innerWidth;
+    const vh = window.innerHeight;
+    const pw = panel.offsetWidth || 300;
+    const ph = panel.offsetHeight || 320;
+    const spaceBelow = vh - rect.bottom - margin;
+    const spaceAbove = rect.top - margin;
+    const openUp = spaceBelow < ph + gap && spaceAbove > spaceBelow;
+    const top = openUp
+      ? Math.max(margin, rect.top - ph - gap)
+      : Math.min(vh - ph - margin, rect.bottom + gap);
+    const left = Math.max(margin, Math.min(vw - pw - margin, rect.left));
+    panel.style.left = `${Math.round(left)}px`;
+    panel.style.top = `${Math.round(top)}px`;
+    panel.classList.toggle("is-above", openUp);
+  }
+
+  function bindIntakePopoverGlobals() {
+    if (intakePanel.bound) return;
+    intakePanel.bound = true;
+    document.addEventListener("pointerdown", (event) => {
+      if (!intakePanel.panel?.isConnected) return;
+      if (intakePanel.panel.contains(event.target) || intakePanel.trigger?.contains(event.target)) return;
+      closeIntakeTagPopover();
+    }, true);
+    document.addEventListener("keydown", (event) => {
+      if (!intakePanel.panel?.isConnected) return;
+      if (event.isComposing || event.keyCode === 229) return;
+      if (event.key === "Escape") {
+        event.preventDefault();
+        event.stopPropagation();
+        closeIntakeTagPopover();
+      }
+    }, true);
+    window.addEventListener("resize", () => { if (intakePanel.panel) closeIntakeTagPopover(); }, { passive: true });
+    document.addEventListener("scroll", (event) => {
+      if (!intakePanel.panel?.isConnected) return;
+      if (intakePanel.panel.contains(event.target)) return;
+      closeIntakeTagPopover();
+    }, { capture: true, passive: true });
+  }
+
+  function openIntakeTagPopover(trigger, q) {
+    if (!trigger || !q) return;
+    if (intakePanel.trigger === trigger && intakePanel.panel?.isConnected) {
+      closeIntakeTagPopover();
+      return;
+    }
+    bindIntakePopoverGlobals();
+    closeIntakeTagPopover();
+    const latest = questionById(q.id) || q;
+
+    const panel = el("div", "intake-popover");
+    panel.setAttribute("role", "dialog");
+    panel.setAttribute("aria-label", `第 ${latest.number} 题的知识点`);
+
+    const head = el("div", "intake-popover-head");
+    head.append(
+      el("span", "intake-popover-title", "打知识点"),
+      el("span", "intake-popover-shortcut", "入库时随题卡落库")
+    );
+    panel.append(head);
+
+    const selected = el("div", "intake-selected");
+    panel.append(selected);
+
+    const search = el("input", "intake-search");
+    search.type = "search";
+    search.placeholder = "搜知识点（支持拼音首字母与别名）";
+    search.autocomplete = "off";
+    panel.append(search);
+
+    const list = el("div", "intake-list");
+    panel.append(list);
+
+    const foot = el("div", "intake-popover-foot");
+    foot.append(el("span", "intake-popover-tip", "最多先挂 8 个；目录里没有的名字先到「标签管理」新建"));
+    const applyAll = el("button", "intake-apply-all");
+    applyAll.type = "button";
+    applyAll.textContent = "套到整卷";
+    applyAll.title = "整卷待核对的题都挂上这道题已选的知识点（各题原有标签会保留）";
+    applyAll.addEventListener("click", () => { void applyIntakeTagsToWholePaper(latest); });
+    foot.append(applyAll);
+    panel.append(foot);
+
+    const renderSelected = () => {
+      const ids = intakeTagIds(latest);
+      selected.replaceChildren();
+      if (!ids.length) {
+        selected.append(el("span", "intake-selected-empty", "还没挂知识点"));
+        return;
+      }
+      const rows = intakeTagCache.rows || [];
+      const byId = new Map(rows.map((row) => [row.id, row]));
+      ids.forEach((id) => {
+        const chip = el("button", "intake-chip");
+        chip.type = "button";
+        chip.title = "移除这个知识点";
+        chip.append(el("span", "", byId.get(id)?.name || `标签 ${id.slice(0, 8)}`), el("span", "intake-chip-x", "×"));
+        chip.addEventListener("click", () => { void toggleIntakeTag(latest, id); });
+        selected.append(chip);
+      });
+    };
+
+    const renderList = () => {
+      const query = String(search.value || "").trim().toLowerCase();
+      const chosen = new Set(intakeTagIds(latest));
+      if (!intakeTagCache.rows) {
+        list.replaceChildren(el("div", "intake-empty", "正在读标签目录……"));
+        return;
+      }
+      const hits = intakeTagCache.rows
+        .filter((row) => !chosen.has(row.id))
+        .filter((row) => !query
+          || row.name.toLowerCase().includes(query)
+          || row.aliases.some((alias) => String(alias).toLowerCase().includes(query)))
+        .slice(0, 40);
+      if (!hits.length) {
+        list.replaceChildren(el("div", "intake-empty", query ? "目录里没有匹配的知识点" : "知识点已经全挂上了"));
+        return;
+      }
+      list.replaceChildren();
+      hits.forEach((row) => {
+        const item = el("button", "intake-list-item");
+        item.type = "button";
+        item.append(el("span", "intake-list-name", row.name), el("span", "intake-list-add", "+"));
+        item.addEventListener("click", () => { void toggleIntakeTag(latest, row.id); });
+        list.append(item);
+      });
+    };
+
+    // 勾选 / 取消：先改界面再写库，写失败就退回原样并说明原因。
+    const toggleIntakeTag = async (target, tagId) => {
+      const ids = intakeTagIds(target);
+      const next = ids.includes(tagId) ? ids.filter((value) => value !== tagId) : [...ids, tagId];
+      if (next.length > 8) {
+        toast("最多先挂 8 个知识点", "warn");
+        return;
+      }
+      const previous = Array.isArray(target.intake_tags) ? target.intake_tags.slice() : [];
+      target.intake_tags = next;
+      refreshIntakePills(target);
+      renderSelected();
+      renderList();
+      const ok = await saveIntakeMeta(target, { tags: next }, { quiet: true });
+      if (!ok) {
+        target.intake_tags = previous;
+        refreshIntakePills(target);
+        renderSelected();
+        renderList();
+        toast("知识点没保存成功，稍后再试", "error");
+      }
+    };
+
+    search.addEventListener("input", renderList);
+    search.addEventListener("keydown", (event) => {
+      if (event.key !== "Enter" || event.isComposing) return;
+      event.preventDefault();
+      const first = list.querySelector(".intake-list-item");
+      if (first) first.click();
+    });
+
+    const host = trigger.closest?.("dialog[open]") || document.body;
+    host.append(panel);
+    positionIntakePopover(panel, trigger);
+
+    trigger.setAttribute("aria-expanded", "true");
+    trigger.classList.add("is-open");
+    intakePanel.panel = panel;
+    intakePanel.trigger = trigger;
+    intakePanel.qid = latest.id;
+
+    renderSelected();
+    renderList();
+    void intakeTagRows().then(() => {
+      if (intakePanel.panel !== panel || !panel.isConnected) return;
+      renderSelected();
+      renderList();
+    }).catch(() => {
+      if (intakePanel.panel !== panel || !panel.isConnected) return;
+      list.replaceChildren(el("div", "intake-empty", "标签目录读取失败，稍后再开一次"));
+    });
+
+    requestAnimationFrame(() => {
+      if (intakePanel.panel !== panel || !panel.isConnected) return;
+      panel.classList.add("is-open");
+      search.focus({ preventScroll: true });
+    });
+  }
+
   // 「题型未定」一键定型条：紧贴题干上方，零下拉 1 次点击直接选定。
   function typeDecisionStrip(q, { inViewer = false } = {}) {
     if (!typeBlocksApproval(q)) return null;
@@ -4703,6 +5075,13 @@ if (typeof window !== "undefined" && typeof document !== "undefined") {
     }
     const onControl = target.closest?.("button, a, summary");
     const q = questionById(state.current);
+    // Shift + 1–5：给当前这道题直接评星。用 event.code 而不是 event.key ——
+    // 按住 Shift 时 Shift+1 的 key 是「!」，用 key 判断会永远打不中。
+    if (event.shiftKey && !event.repeat && !onControl && q && /^Digit[1-5]$/.test(event.code || "")) {
+      event.preventDefault();
+      void setIntakeStars(q, Number(event.code.slice(5)));
+      return;
+    }
     const key = event.key.length === 1 ? event.key.toLowerCase() : event.key;
     switch (key) {
       case "j": event.preventDefault(); moveCurrent(1); break;
@@ -4744,6 +5123,14 @@ if (typeof window !== "undefined" && typeof document !== "undefined") {
         }
         break;
       case "r": if (q) { event.preventDefault(); openPageDialog("regions", q); } break;
+      case "g":
+        if (q && !event.repeat && (q.state === "green" || q.state === "yellow")) {
+          event.preventDefault();
+          const pill = document.querySelector(`[data-intake-pill="tags"][data-intake-qid="${q.id}"]`);
+          if (pill) pill.click();
+          else toast("先按 O 展开这张卡，再按 G 打知识点");
+        }
+        break;
       case "f": if (q) { event.preventDefault(); openPageDialog(q.body_mode === "source_image" ? "regions" : "figures", q); } break;
       // 1.26.33：框选识读，抄到剪贴板。审核页、放大对照页、题库页都能按 C。
       case "c": if (q) { event.preventDefault(); openClipboardRead(q); } break;
@@ -6579,6 +6966,8 @@ if (typeof window !== "undefined" && typeof document !== "undefined") {
     head.append(approvalTick(q));
     if (hasMultipleQuestionGroups() && q.group?.title) head.append(el("span", "group-label", q.group.title));
     head.append(el("span", "qnum", questionLabel(q)), typePicker(q), stateChip(q));
+    const intakeSlot = intakeMetaSlot(q);
+    if (intakeSlot) head.append(intakeSlot);
     head.append(el("span", "head-spacer"), publicationChip(q));
     if (approved && !isAiApproved(q)) head.append(expandToggle(q, false));
 

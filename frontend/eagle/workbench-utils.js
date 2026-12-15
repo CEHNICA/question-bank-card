@@ -1862,26 +1862,9 @@
       scroller.scrollTop += delta - 8;
     }
 
-    function getDifficultyOverrides() {
-      try {
-        return JSON.parse(localStorage.getItem('qb-difficulty-overrides') || '{}');
-      } catch (e) {
-        return {};
-      }
-    }
-
-    function saveDifficultyOverride(qid, stars) {
-      try {
-        const overrides = getDifficultyOverrides();
-        if (stars >= 1 && stars <= 5) {
-          overrides[qid] = stars;
-        } else {
-          // 取消评分时移除持久化记录，恢复默认未评分状态
-          delete overrides[qid];
-        }
-        localStorage.setItem('qb-difficulty-overrides', JSON.stringify(overrides));
-      } catch (e) {}
-    }
+    // 难度评分以前只写 localStorage（qb-difficulty-overrides），换浏览器、清缓存、
+    // 换电脑、还原备份就全丢。现在它住在题库快照的 difficulty_stars 字段上，
+    // 这里不再保留本机镜像 —— 两个真相源迟早对不上（issue #106）。
 
     function hoverInspectorDifficultyStars(hoverStar) {
       const starEl = document.getElementById('metaDifficultyStars');

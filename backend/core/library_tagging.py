@@ -444,6 +444,46 @@ def restore_assignment_timestamps(
             setattr(row, field, value)
 
 
+def apply_intake_tags(publication, tag_ids) -> list[str]:
+    """把审核页草稿上勾的知识点补成正式标签关系（入库那一下调用）。
+
+    审核阶段还没有 publication（快照是点“通过”入库时才生成的），标签只能先存在
+    Question.intake_tag_ids 上。这里必须先落成 LibraryTagAssignment，再由
+    _sync_projection 统一投影到 extras["tags"] / tags_text —— 直接写 extras 的话，
+    下一次任何标签操作触发投影时，老师刚打的标会被悄悄抹掉。
+    """
+    ids = []
+    for value in tag_ids or []:
+        try:
+            ids.append(str(uuid.UUID(str(value))))
+        except (ValueError, TypeError):
+            continue
+    if not ids:
+        return []
+    tags = {str(row.pk): row for row in LibraryTag.objects.filter(pk__in=ids, active=True)}
+    applied = []
+    for tag in tags.values():
+        row, created = LibraryTagAssignment.objects.get_or_create(
+            publication=publication,
+            tag=tag,
+            defaults={"source": LibraryTagAssignment.Source.HUMAN},
+        )
+        if created:
+            applied.append(tag.name)
+        elif row.needs_review:
+            row.needs_review = False
+            row.source = LibraryTagAssignment.Source.HUMAN
+            row.save(update_fields=["needs_review", "source", "updated_at"])
+            applied.append(tag.name)
+    if applied:
+        _sync_projection(publication.pk)
+        if PublishedQuestion.objects.filter(pk=publication.pk, tag_revision=publication.tag_revision).update(
+            tag_revision=F("tag_revision") + 1
+        ):
+            publication.refresh_from_db(fields=["tag_revision", "extras", "tags_text", "search_text"])
+    return applied
+
+
 def carry_assignments(source_pub: PublishedQuestion | None, target_pub: PublishedQuestion) -> int:
     """将旧版本入库题的正式标签（含原始打标时间）幂等继承到新版本。"""
     if source_pub is None or source_pub.pk == target_pub.pk:
