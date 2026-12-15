@@ -335,6 +335,7 @@
       const side = document.getElementById('leftFolderSidebar');
       const reopenBtn = document.getElementById('btnReopenLeftSidebar');
       const collapsedMenuBtn = document.getElementById('btnCollapsedAppMenu');
+      const toggleBtn = document.getElementById('btnToggleLeftSidebar');
       if (!side) return;
       side.classList.toggle('collapsed', !!collapsed);
       syncSidebarsCollapsed(!!collapsed);
@@ -348,6 +349,11 @@
           btn.classList.remove('inline-flex');
         }
       });
+      // 收起后顶栏只留「展开两侧栏」那一个，别并排两个一样的图标
+      if (toggleBtn) {
+        toggleBtn.classList.toggle('hidden', !!collapsed);
+        toggleBtn.classList.toggle('inline-flex', !collapsed);
+      }
     }
 
     function closeNarrowRightInspectorOverlay() {

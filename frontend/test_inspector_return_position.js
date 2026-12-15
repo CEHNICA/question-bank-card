@@ -26,7 +26,10 @@ test("右侧属性栏不再留竖条，改由「收起/展开两侧栏」按钮�
   assert.ok(/applyLeftSidebarCollapsed\(collapse\)/.test(fn[0]), "要开合左栏");
   assert.ok(/pane\.classList\.add\('collapsed'\)/.test(fn[0]), "要收起右栏");
   assert.ok(/pane\.classList\.remove\('force-open', 'collapsed'\)/.test(fn[0]), "再点时要把右栏放回来");
-  assert.ok(/btnToggleLeftSidebar/.test(fn[0]), "收起后要藏掉「收起两侧栏」，免得顶栏并排两个图标");
+  const utils = read("eagle/workbench-utils.js");
+  const applyLeft = utils.match(/function applyLeftSidebarCollapsed\(collapsed\)[\s\S]*?\n {4}\}/);
+  assert.ok(applyLeft, "应存在 applyLeftSidebarCollapsed");
+  assert.ok(/btnToggleLeftSidebar/.test(applyLeft[0]), "收起后要藏掉「收起两侧栏」，免得顶栏并排两个图标");
 });
 
 test("收起/展开按钮不再找不存在的 #btnToggleInspector", () => {
