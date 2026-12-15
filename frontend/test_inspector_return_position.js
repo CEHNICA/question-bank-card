@@ -40,10 +40,10 @@ test("收起/展开按钮不再找不存在的 #btnToggleInspector", () => {
 
 test("从白板/画板返回时按题目定位，而不是只写 scrollTop", () => {
   const js = read("eagle/workbench.js");
-  const snapshot = js.match(/function captureEagleViewSnapshot\(\)[\s\S]*?\n    \}/);
+  const snapshot = js.match(/function captureEagleViewSnapshot\(\)[\s\S]*?\n {4}\}/);
   assert.ok(snapshot, "应存在 captureEagleViewSnapshot");
   assert.ok(/cardOffset/.test(snapshot[0]), "快照要记下当前题卡片顶端偏移");
-  const apply = js.match(/async function applyNavReturnView\(navView\)[\s\S]*?\n    \}/);
+  const apply = js.match(/async function applyNavReturnView\(navView\)[\s\S]*?\n {4}\}/);
   assert.ok(apply, "应存在 applyNavReturnView");
   assert.ok(/eagleVirtualList\.scrollToQuestionId/.test(apply[0]), "恢复时要让虚拟列表按题目 id 滚过去");
   assert.ok(/cardOffset/.test(apply[0]), "恢复时要用快照里的题内偏移");
