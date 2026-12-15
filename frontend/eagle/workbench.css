@@ -1355,18 +1355,34 @@
       font-size: 11px;
       font-weight: 600;
     }
-    #rightInspectorPane.collapsed:not(.force-open) .eagle-inspector-rail,
+    /* 收起后只留一条可点的窄栏。以前这里把窄栏 display:none，而宽屏下
+       #rightInspectorHead（收起按钮所在）也被隐藏，收进去就彻底没有出口，
+       只能刷新页面才能拿回来。 */
     #rightInspectorPane.collapsed:not(.force-open) #rightInspectorHead {
       display: none;
     }
-    @media (min-width: 768px) and (max-width: 1100px) {
+    #rightInspectorPane.collapsed:not(.force-open) {
+      width: 3rem;
+      min-width: 3rem;
+    }
+    #rightInspectorPane.collapsed:not(.force-open) .eagle-inspector-rail {
+      display: flex;
+    }
+    /* 窄屏本来就只留 3rem 宽的窄栏，同样要能点开，否则手机上没有出口。 */
+    @media (max-width: 1100px) {
       #rightInspectorPane:not(.force-open) .eagle-inspector-rail {
-        display: none;
+        display: flex;
       }
     }
+    /* 767 以下原本把整块栏压成 0 宽（!important），连窄栏一起压没了，
+       手机/窄窗口收进去后只剩快捷键 ] 能救回来。这里给窄栏留出宽度。 */
     @media (max-width: 767px) {
-      #rightInspectorPane:not(.force-open) .eagle-inspector-rail {
-        display: none;
+      #rightInspectorPane.collapsed:not(.force-open) {
+        width: 3rem !important;
+        min-width: 3rem !important;
+      }
+      #rightInspectorPane.collapsed:not(.force-open) .eagle-inspector-rail {
+        display: flex;
       }
     }
     /* 查虫弹层兜底：本地 tailwind.css 若漏收 max-h-[88vh] / bg-slate-900/65，

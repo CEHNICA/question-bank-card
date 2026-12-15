@@ -320,7 +320,8 @@
 
     function syncInspectorToggleButton() {
       const pane = document.getElementById('rightInspectorPane');
-      const btn = document.getElementById('btnToggleInspector');
+      const btn = document.getElementById('btnToggleInspector')
+        || document.getElementById('btnToggleRightInspectorHead');
       if (!pane || !btn) return;
       const open = pane.classList.contains('force-open')
         ? true

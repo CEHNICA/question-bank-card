@@ -945,10 +945,15 @@
         </div>
 
       </div>
-      <div id="inspectorCollapsedRail" class="eagle-inspector-rail" hidden>
+      <!-- 收起后留在右侧的窄栏：点它（或按 Enter/空格）把属性栏重新拉出来。 -->
+      <div id="inspectorCollapsedRail" class="eagle-inspector-rail" role="button" tabindex="0"
+           aria-label="展开题目属性" title="展开题目属性"
+           onclick="toggleRightInspector()"
+           onkeydown="if (event.key === 'Enter' || event.key === ' ') { event.preventDefault(); toggleRightInspector(); }">
         <svg class="w-4 h-4 shrink-0" fill="none" viewBox="0 0 24 24" stroke="currentColor" aria-hidden="true">
           <path stroke-linecap="round" stroke-linejoin="round" stroke-width="1.8" d="M7 7h10M7 12h6m-6 5h8M5 3h14a2 2 0 012 2v14a2 2 0 01-2 2H5a2 2 0 01-2-2V5a2 2 0 012-2z"/>
         </svg>
+        <span class="eagle-inspector-rail-label">题目属性</span>
       </div>
     </aside>
   </div>

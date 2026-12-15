@@ -2173,17 +2173,48 @@
       renderFolderTree();
       applyFilters();
       const targetScroll = Number(navView.scrollTop || 0);
-      const pinScroll = () => {
-        const scroller = document.getElementById('questionListContainer');
-        if (scroller && targetScroll > 0) scroller.scrollTop = targetScroll;
+      const activeId = navView.activeQuestionId ? String(navView.activeQuestionId) : '';
+      const cardOffset = Number(navView.cardOffset || 0);
+      const scrollerOf = () => document.getElementById('questionListContainer');
+      if (activeId) focusQuestion(activeId, { trackRecent: false });
+      // 回来时列表还在按需铺卡片，直接写 scrollTop 会被夹到「当时的最大值」
+      // （实测离开时 28704，回来落在 10195，人自然觉得「不在原来的题上了」）。
+      // 所以先按题目 id 让虚拟列表滚到那道题，卡片出现后再把离开时的偏移补回去。
+      const restorePosition = () => {
+        const s = scrollerOf();
+        if (!s) return true;
+        if (activeId) {
+          const card = document.getElementById(`qcard_${activeId}`);
+          if (!card) {
+            // 卡片还没挂出来：让虚拟列表按题目 id 滚过去，下一帧再对齐。
+            eagleVirtualList.scrollToQuestionId(activeId);
+            return false;
+          }
+          // 目标 = 离开时这道题卡片顶端在列表里的相对位置（一屏以内才认）。
+          const want = Math.abs(cardOffset) <= s.clientHeight ? cardOffset : 0;
+          const now = card.getBoundingClientRect().top - s.getBoundingClientRect().top;
+          if (Math.abs(now - want) > 2) {
+            // 直接改 scrollTop 会触发重新挂载并补偿高度，所以一直补到稳定为止。
+            s.scrollTop += now - want;
+            return false;
+          }
+          return true;
+        }
+        if (targetScroll <= 0) return true;
+        const max = Math.max(0, s.scrollHeight - s.clientHeight);
+        const goal = Math.min(targetScroll, max);
+        if (Math.abs(s.scrollTop - goal) > 2) {
+          s.scrollTop = goal;
+          return false;
+        }
+        return max >= targetScroll;
       };
-      if (navView.activeQuestionId) focusQuestion(navView.activeQuestionId, { trackRecent: false });
-      pinScroll();
-      // 缩略图/卡片是异步补上的，布局会再跳一次，所以滚动位置补两帧。
-      requestAnimationFrame(() => {
-        pinScroll();
-        requestAnimationFrame(pinScroll);
-      });
+      let restoreTries = 0;
+      const restoreLoop = () => {
+        if (restorePosition() || restoreTries++ > 150) return;
+        requestAnimationFrame(restoreLoop);
+      };
+      restoreLoop();
     }
 
     async function init() {
@@ -2702,6 +2733,13 @@
       return {
         scrollTop: Number(container?.scrollTop || 0),
         activeQuestionId: currentActiveQuestionId || '',
+        // 离开时这道题的卡片顶端在列表里的偏移（像素）：回来时先按题目 id 定位，
+        // 再把这个偏移补回去，才叫「回到原来的地方」，而不只是「回到这道题」。
+        cardOffset: (() => {
+          const card = document.getElementById(`qcard_${currentActiveQuestionId || ''}`);
+          if (!card || !container || !container.contains(card)) return 0;
+          return Math.round(card.getBoundingClientRect().top - container.getBoundingClientRect().top);
+        })(),
         folderActiveId: folderTreeState?.activeId || '',
         // 勾选状态也要跟着走：从白板回来时如果勾选被清空，试题篮会突然变空，
         // 老师会以为刚才挑的题白挑了。
@@ -9035,7 +9073,9 @@
     function toggleRightInspector() {
       const pane = document.getElementById('rightInspectorPane');
       if (!pane) return;
-      const btn = document.getElementById('btnToggleInspector');
+      // 收起后按钮藏在 head 里，宽屏只剩窄栏；这里两个 id 都要认。
+      const btn = document.getElementById('btnToggleInspector')
+        || document.getElementById('btnToggleRightInspectorHead');
       const narrow = window.innerWidth <= INSPECTOR_COLLAPSE_BREAKPOINT;
       if (narrow) {
         if (pane.classList.contains('force-open')) {
