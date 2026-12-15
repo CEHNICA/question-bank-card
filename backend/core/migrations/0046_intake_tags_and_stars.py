@@ -12,14 +12,10 @@ class Migration(migrations.Migration):
 
     operations = [
         migrations.AddField(
-            model_name="question",
-            name="intake_tag_ids",
-            field=models.JSONField(blank=True, default=list),
+            model_name="question", name="intake_tag_ids", field=models.JSONField(blank=True, default=list)
         ),
         migrations.AddField(
-            model_name="question",
-            name="intake_stars",
-            field=models.PositiveSmallIntegerField(blank=True, null=True),
+            model_name="question", name="intake_stars", field=models.PositiveSmallIntegerField(blank=True, null=True)
         ),
         migrations.AddField(
             model_name="publishedquestion",

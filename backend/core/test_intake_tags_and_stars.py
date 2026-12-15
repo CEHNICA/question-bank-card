@@ -148,7 +148,9 @@ class IntakeTagsAndStarsTests(TestCase):
         response = self.client.post(url, {"stars": 6}, content_type="application/json", **headers)
         self.assertEqual(response.status_code, 400)
 
-        response = self.client.post(url, {"stars": 5, "tags": [str(self.tag.pk)]}, content_type="application/json", **headers)
+        response = self.client.post(
+            url, {"stars": 5, "tags": [str(self.tag.pk)]}, content_type="application/json", **headers
+        )
         self.assertEqual(response.status_code, 200)
         payload = response.json()["question"]
         self.assertEqual(payload["intake_stars"], 5)
@@ -230,7 +232,4 @@ class LegacyLocalStarMigrationTests(TestCase):
             HTTP_X_QB_REQUEST="1",
         )
         self.assertEqual(response.status_code, 200)
-        self.assertEqual(
-            PublishedQuestion.objects.get(pk=publication.pk).difficulty_stars,
-            3,
-        )
+        self.assertEqual(PublishedQuestion.objects.get(pk=publication.pk).difficulty_stars, 3)

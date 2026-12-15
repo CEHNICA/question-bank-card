@@ -2283,9 +2283,7 @@ def publication_json(
         "tags": tags_of(publication.extras),
         # 老师人工评的难度（1–5 星，空=未评）。它住在题库快照上，跟着数据库备份走，
         # 换浏览器/换电脑/还原备份都还在 —— 以前只存 localStorage，一换机器就全丢。
-        "difficulty_stars": publication.difficulty_stars
-        if publication.difficulty_stars in (1, 2, 3, 4, 5)
-        else None,
+        "difficulty_stars": publication.difficulty_stars if publication.difficulty_stars in (1, 2, 3, 4, 5) else None,
         "ai_answer": extras_dict.get("ai_answer"),
         "onenote": _slim_onenote(extras_dict.get("onenote")),
         "whiteboard_count": whiteboard_count,

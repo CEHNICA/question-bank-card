@@ -9,6 +9,7 @@ htmlcov/
 backend/.venv/
 backend/db.sqlite3
 backend/db.sqlite3-*
+backend/.verify/
 backend/data/
 backend/runtime/
 backend/backups/

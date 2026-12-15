@@ -464,9 +464,7 @@ def apply_intake_tags(publication, tag_ids) -> list[str]:
     applied = []
     for tag in tags.values():
         row, created = LibraryTagAssignment.objects.get_or_create(
-            publication=publication,
-            tag=tag,
-            defaults={"source": LibraryTagAssignment.Source.HUMAN},
+            publication=publication, tag=tag, defaults={"source": LibraryTagAssignment.Source.HUMAN}
         )
         if created:
             applied.append(tag.name)
