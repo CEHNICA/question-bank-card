@@ -5956,41 +5956,29 @@
     }
 
     /**
-     * 一次开合左右两侧栏（左上角那个「收起两侧栏」按钮用它）。
-     * 两个都收着时点一下 = 两边都回来；只要还有一边开着，点一下 = 两边都收掉。
-     * 窄屏下右栏是浮层，展开时只恢复左栏，右栏仍然用它的箭头或 ] 单独开，
-     * 否则两个抽屉一起摊开会互相盖住出口。
+     * 把左右两侧栏一起展开（收起后顶栏那个「展开两侧栏」小图标用它）。
+     * 只负责「回来」：左栏必开；宽屏右栏取消 collapsed，768–1100 用浮层展开
+     * （那一档右栏没有占位宽度，非浮层只剩 0 宽）；<768 两个都是抽屉，
+     * 只恢复左栏，右栏留给它自己的入口，否则两个抽屉互相盖住。
      */
-    function toggleBothSidebars() {
+    function expandBothSidebars() {
       const side = document.getElementById('leftFolderSidebar');
       const pane = document.getElementById('rightInspectorPane');
       if (!side) return;
-      const rightCollapsed = !pane
-        || (!pane.classList.contains('force-open') && pane.classList.contains('collapsed'));
-      const collapse = !(side.classList.contains('collapsed') && rightCollapsed);
-      applyLeftSidebarCollapsed(collapse);
+      applyLeftSidebarCollapsed(false);
       if (pane) {
-        if (collapse) {
-          pane.classList.remove('force-open');
-          pane.classList.add('collapsed');
-        } else if (window.innerWidth >= INSPECTOR_COLLAPSE_BREAKPOINT) {
+        if (window.innerWidth >= INSPECTOR_COLLAPSE_BREAKPOINT) {
           pane.classList.remove('force-open', 'collapsed');
         } else if (window.innerWidth >= LEFT_SIDEBAR_NARROW_BREAKPOINT) {
-          // 768–1100：右栏只有 3rem 空条或浮层，要恢复成浮层才有内容可看
           pane.classList.remove('collapsed');
           pane.classList.add('force-open');
         }
         syncInspectorToggleButton();
       }
-      leftSidebarUserPref = collapse;
+      leftSidebarUserPref = false;
       leftSidebarNarrowAuto = false;
-      const toggleBtn = document.getElementById('btnToggleLeftSidebar');
-      if (toggleBtn) {
-        // 两边都收着时只留「展开两侧栏」那一个，避免顶栏并排两个一样的图标
-        toggleBtn.classList.toggle('hidden', collapse);
-        toggleBtn.classList.toggle('inline-flex', !collapse);
-      }
-      showToast(collapse ? '两侧栏已收起（再点一下展开）' : '两侧栏已展开', 'info');
+      const rightBack = !pane || window.innerWidth >= LEFT_SIDEBAR_NARROW_BREAKPOINT;
+      showToast(rightBack ? '两侧栏已展开' : '左栏已展开（右栏用 ◨ 或 ] 单独打开）', 'info');
     }
 
     function toggleLeftSidebar() {

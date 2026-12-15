@@ -216,7 +216,8 @@
     }
     #leftFolderSidebar.collapsed #sidebarResizeHandle { display: none; }
     @media (max-width: 1100px) {
-      #rightInspectorPane { width: 3rem; }
+      /* 属性栏头的收起箭头已去掉，收起态在窄屏不留 3rem 空条：要么浮层展开，要么 0 宽 */
+      #rightInspectorPane { width: 0; }
       #rightInspectorPane #inspectorBody,
       #rightInspectorPane #inspectorHead,
       #rightInspectorPane #rightInspectorHead { display: none; }
@@ -441,7 +442,6 @@
       /* 顶栏 / 左栏工具条：还有一批 23~24px 高的入口（应用菜单、左右栏开关、
          展开全部、顶栏搜索、筛选按钮、试题篮入口），窄屏下同样难点。 */
       #btnEagleAppMenu,
-      #btnToggleLeftSidebar,
       #btnExpandCollapseFolders { min-width: 32px; min-height: 32px; }
       #globalSearchInput { min-height: 32px; }
       #btnToggleFilterPanel,
