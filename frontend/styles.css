@@ -4246,8 +4246,12 @@ kbd {
   }
   .intake-split-pane {
     position: sticky;
-    top: calc(var(--topbar-h, 52px) + 12px);
-    max-height: calc(100dvh - var(--topbar-h, 52px) - 24px);
+    /* 上面压着一条 sticky 的筛选/工具条（#toolbar）。只让开 --topbar-h 时，
+       原卷画布的顶栏会吸到工具条底下被盖住：往下翻就看不见「上一页 / 100% / 切题与校正」，
+       只能滚回最上方。工具条实测高度由 app.js 写进 --entry-toolbar-h。 */
+    top: calc(var(--topbar-h, 52px) + var(--entry-toolbar-h, 96px));
+    max-height: calc(100dvh - var(--topbar-h, 52px) - var(--entry-toolbar-h, 96px) - 12px);
+    z-index: 5;
   }
 }
 .intake-split-pane {

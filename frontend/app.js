@@ -13189,12 +13189,30 @@ if (typeof window !== "undefined" && typeof document !== "undefined") {
   // 右下角"回到顶部"：往下翻过一段才出现，点一下平滑回到最上方。
   const toTop = $("toTop");
   const toolbar = $("toolbar");
+  // 左侧原卷画布吸顶时要让开上面这条 sticky 工具条：它换行后高度会变（36 → 90 多），
+  // 写死会让画布要么被盖住、要么空一大截。把实测高度交给 CSS 的 --entry-toolbar-h。
+  let lastToolbarHeight = -1;
+  const syncToolbarHeight = () => {
+    const height = toolbar.offsetHeight;
+    // 还没选试卷时工具条是隐藏的（高 0），别把 0 写进去，让 CSS 的兜底值先顶着。
+    if (height <= 0 || height === lastToolbarHeight) return;
+    lastToolbarHeight = height;
+    document.body.style.setProperty("--entry-toolbar-h", `${height}px`);
+  };
   const syncScroll = () => {
     toTop.hidden = window.scrollY < 400;
     const top = document.querySelector(".topbar")?.offsetHeight || 0;
     toolbar.classList.toggle("stuck", toolbar.getBoundingClientRect().top <= top + 1 && window.scrollY > 0);
+    syncToolbarHeight();
   };
   window.addEventListener("scroll", syncScroll, { passive: true });
+  window.addEventListener("resize", syncToolbarHeight, { passive: true });
+  let toolbarSizeObserver = null;
+  if (typeof ResizeObserver === "function") {
+    // 留一个引用：观察者被回收后就不再回调，工具条换行变高时变量就停在旧值上。
+    toolbarSizeObserver = new ResizeObserver(syncToolbarHeight);
+    toolbarSizeObserver.observe(toolbar);
+  }
   toTop.addEventListener("click", () => window.scrollTo({ top: 0, behavior: "smooth" }));
   syncScroll();
 
