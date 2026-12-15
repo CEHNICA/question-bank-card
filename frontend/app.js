@@ -3992,7 +3992,7 @@ if (typeof window !== "undefined" && typeof document !== "undefined") {
   // 现在它们先落在 Question.intake_* 上（审核期的题还没有 PublishedQuestion 快照），
   // 点「入库」那一下由题库侧补成正式标签关系与 difficulty_stars（见 library.publish）。
   // 两者都属题卡元数据，不进 content_hash：打完标不需要重新终审。
-  const intakeTagCache = { rows: null, inflight: null };
+  const intakeTagCache = { rows: null, revision: 0, inflight: null };
   const intakePanel = { trigger: null, panel: null, bound: false, qid: null };
 
   function intakeTagIds(q) {
@@ -4012,6 +4012,10 @@ if (typeof window !== "undefined" && typeof document !== "undefined") {
       // 「标签目录读取失败」。
       intakeTagCache.inflight = api("/api/library/tags", { headers: { "X-QB-Request": "1" } })
         .then((data) => {
+          // revision 是目录的乐观锁版本号，新建标签时要带回去比对；以前丢掉了，
+          // 于是「就地新建」只能去标签管理页做。
+          const revision = Number(data?.revision);
+          if (Number.isFinite(revision) && revision > 0) intakeTagCache.revision = revision;
           const rows = (Array.isArray(data?.tags) ? data.tags : [])
             .filter((row) => row && row.id && row.name && row.active !== false)
             .map((row) => ({
@@ -4028,6 +4032,86 @@ if (typeof window !== "undefined" && typeof document !== "undefined") {
         });
     }
     return intakeTagCache.inflight;
+  }
+
+  function intakeTagRowFromTag(tag) {
+    if (!tag || !tag.id || !tag.name) return null;
+    return {
+      id: String(tag.id),
+      name: String(tag.name),
+      aliases: Array.isArray(tag.aliases) ? tag.aliases.map(String) : [],
+    };
+  }
+
+  function adoptIntakeTagRow(row) {
+    if (!row) return null;
+    const rows = Array.isArray(intakeTagCache.rows) ? intakeTagCache.rows : [];
+    const existing = rows.find((item) => item.id === row.id) || rows.find((item) => item.name === row.name);
+    if (existing) return existing;
+    intakeTagCache.rows = [row, ...rows];
+    return row;
+  }
+
+  // 目录里没有的名字就地新建：走的是题库右栏「＋新建标签」同一个接口
+  // （POST /api/library/tags，action=create_tag），建出来的标签两个页面共用同一份目录。
+  async function createIntakeTag(rawName) {
+    const name = String(rawName || "").trim();
+    if (!name) return null;
+    // 后端要求 request_id 是 UUID（会用它做幂等键），自拟的 intake-tag- 前缀串会被判“缺少有效的操作编号”
+    const requestId = (typeof crypto !== "undefined" && typeof crypto.randomUUID === "function")
+      ? crypto.randomUUID()
+      : (() => {
+        const rnd = (typeof crypto !== "undefined" && crypto.getRandomValues)
+          ? Array.from(crypto.getRandomValues(new Uint8Array(16)))
+          : Array.from({ length: 16 }, () => Math.floor(Math.random() * 256));
+        rnd[6] = (rnd[6] & 0x0f) | 0x40;
+        rnd[8] = (rnd[8] & 0x3f) | 0x80;
+        const hex = rnd.map((b) => b.toString(16).padStart(2, "0")).join("");
+        return `${hex.slice(0, 8)}-${hex.slice(8, 12)}-${hex.slice(12, 16)}-${hex.slice(16, 20)}-${hex.slice(20)}`;
+      })();
+    const post = () => api("/api/library/tags", {
+      method: "POST",
+      body: {
+        action: "create_tag",
+        name,
+        kind: "custom",
+        levels: [],
+        aliases: [],
+        revision: intakeTagCache.revision,
+        request_id: requestId,
+      },
+    });
+    let data = null;
+    try {
+      data = await post();
+    } catch (error) {
+      // 目录是乐观锁（后端比对 revision）：别处改过目录会回 409，这时自己拉一份最新的再试一次，
+      // 而不是把「请刷新页面」丢给正在打标的老师。
+      if (error?.status !== 409) {
+        toast(error?.message || "新建知识点失败", "error");
+        return null;
+      }
+      intakeTagCache.rows = null;
+      intakeTagCache.inflight = null;
+      try {
+        await intakeTagRows();
+        data = await post();
+      } catch (retryError) {
+        toast(retryError?.message || "新建知识点失败", "error");
+        return null;
+      }
+    }
+    const revision = Number(data?.revision);
+    if (Number.isFinite(revision) && revision > 0) intakeTagCache.revision = revision;
+    const catalogueTags = Array.isArray(data?.catalogue?.tags) ? data.catalogue.tags : [];
+    const created = catalogueTags.find((tag) => String(tag?.name || "") === name) || null;
+    const row = adoptIntakeTagRow(intakeTagRowFromTag(created));
+    if (row) return row;
+    // 有的返回只带操作结果、不带整份目录：重新读一次目录，按名字把它捞出来。
+    intakeTagCache.rows = null;
+    intakeTagCache.inflight = null;
+    const rows = await intakeTagRows().catch(() => null);
+    return rows ? adoptIntakeTagRow(rows.find((item) => item.name === name) || null) : null;
   }
 
   async function saveIntakeMeta(q, payload, { quiet = false } = {}) {
@@ -4249,7 +4333,7 @@ if (typeof window !== "undefined" && typeof document !== "undefined") {
     panel.append(list);
 
     const foot = el("div", "intake-popover-foot");
-    foot.append(el("span", "intake-popover-tip", "最多先挂 8 个；目录里没有的名字先到「标签管理」新建"));
+    foot.append(el("span", "intake-popover-tip", "最多先挂 8 个；目录里没有的名字，输入后回车就会当场新建并贴上"));
     const applyAll = el("button", "intake-apply-all");
     applyAll.type = "button";
     applyAll.textContent = "套到整卷";
@@ -4277,6 +4361,16 @@ if (typeof window !== "undefined" && typeof document !== "undefined") {
       });
     };
 
+    const createTagInline = async (rawName) => {
+      const row = await createIntakeTag(rawName);
+      if (!row) return;
+      search.value = "";
+      renderSelected();
+      renderList();
+      await toggleIntakeTag(latest, row.id);
+      if (intakeTagIds(latest).includes(row.id)) toast(`已新建知识点「${row.name}」`, "success");
+    };
+
     const renderList = () => {
       const query = String(search.value || "").trim().toLowerCase();
       const chosen = new Set(intakeTagIds(latest));
@@ -4291,7 +4385,22 @@ if (typeof window !== "undefined" && typeof document !== "undefined") {
           || row.aliases.some((alias) => String(alias).toLowerCase().includes(query)))
         .slice(0, 40);
       if (!hits.length) {
-        list.replaceChildren(el("div", "intake-empty", query ? "目录里没有匹配的知识点" : "知识点已经全挂上了"));
+        const typed = String(search.value || "").trim();
+        if (!query) {
+          list.replaceChildren(el("div", "intake-empty", "知识点已经全挂上了"));
+          return;
+        }
+        // 搜不到就去标签管理新建，本来把人踢出这一屏 —— 就地给一条新建出口，
+        // 和题库右栏的「＋新建标签」写的是同一份目录。
+        const create = el("button", "intake-list-item intake-list-create");
+        create.type = "button";
+        create.title = "新建这个知识点并贴到这道题上";
+        create.append(
+          el("span", "intake-list-name", `＋ 新建知识点「${typed}」`),
+          el("span", "intake-list-add", "回车")
+        );
+        create.addEventListener("click", () => { void createTagInline(typed); });
+        list.replaceChildren(el("div", "intake-empty", "目录里没有匹配的知识点"), create);
         return;
       }
       list.replaceChildren();

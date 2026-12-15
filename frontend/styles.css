@@ -839,6 +839,15 @@ body.drawer-open { overflow: hidden; }
 }
 .intake-list-item:hover, .intake-list-item:focus-visible { background: #f4f7f6; outline: none; }
 .intake-list-add { font-weight: 700; color: #0f9668; }
+/* 目录里搜不到时的那条「＋ 新建知识点」：要一眼看出这是“建新的”，不是又一条目录项 */
+.intake-list-create {
+  background: #f2faf6;
+  border-color: #cfe3d8;
+  color: #0f6e4e;
+  font-weight: 600;
+}
+.intake-list-create:hover, .intake-list-create:focus-visible { background: #e4f5ec; border-color: #a9d9c2; }
+.intake-list-create .intake-list-add { font-weight: 600; font-size: 11px; color: #0f6e4e; opacity: .85; }
 .intake-empty { padding: 12px 6px; font-size: 11.5px; color: #64748b; text-align: center; }
 .intake-popover-foot {
   display: flex; align-items: center; justify-content: space-between; gap: 8px;
