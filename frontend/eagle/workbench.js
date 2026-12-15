@@ -17367,6 +17367,16 @@
           return;
         }
 
+        // 单键 [ / ] 显隐左右侧栏。收起提示里写的就是「] 单独打开右栏」，
+        // 之前这条只在 Ctrl 组合段里出现过，单键按下去毫无反应。Ctrl+[ / Ctrl+] 依旧可用。
+        if (!questionOverlayOpen && !e.ctrlKey && !e.altKey && !e.metaKey && !e.shiftKey
+          && !e.repeat && (e.key === '[' || e.key === ']' || e.code === 'BracketLeft' || e.code === 'BracketRight')) {
+          e.preventDefault();
+          if (e.key === '[' || e.code === 'BracketLeft') toggleLeftSidebar();
+          else toggleRightInspector();
+          return;
+        }
+
         // 题库组合快捷键。
         if (e.ctrlKey && !e.altKey && !e.metaKey && !e.shiftKey) {
           const lower = String(e.key || '').toLowerCase();

@@ -134,7 +134,13 @@
       min-width: 0;
       transition: width .15s ease;
     }
-    #rightInspectorPane.collapsed { width: 0; min-width: 0; border-left-width: 0; overflow: hidden; }
+    /* 展开态的宽度兜底，理由同左栏/浮层：width 声明可能被布局算回 1px。 */
+    #rightInspectorPane:not(.collapsed):not(.force-open) {
+      min-width: 240px;
+      min-width: var(--inspector-width);
+      min-width: min(var(--inspector-width), 85vw);
+    }
+    #rightInspectorPane.collapsed { width: 0; max-width: 0; min-width: 0; border-left-width: 0; overflow: hidden; }
     #rightInspectorPane.collapsed #inspectorBody,
     #rightInspectorPane.collapsed #inspectorHead,
     #rightInspectorPane.collapsed #rightInspectorHead { display: none; }
@@ -191,10 +197,14 @@
       --sidebar-width: 180px;
       position: relative;
       width: var(--sidebar-width);
-      min-width: 0;
+      /* 展开态的宽度兜底：width 声明在 flex 环境里可能被内容撑着算回去，
+         只认能生效的收起规则、展开时却只剩 1px 边框。收起时下面那条 important 会压过它。 */
+      min-width: 180px;
+      min-width: var(--sidebar-width);
+      min-width: min(var(--sidebar-width), 85vw);
       transition: width .15s ease, opacity .15s ease;
     }
-    #leftFolderSidebar.collapsed { width: 0 !important; min-width: 0 !important; overflow: hidden; border-right-width: 0 !important; opacity: 0; }
+    #leftFolderSidebar.collapsed { width: 0 !important; max-width: 0 !important; min-width: 0 !important; overflow: hidden; border-right-width: 0 !important; opacity: 0; }
     #leftFolderSidebar.resizing { transition: none; }
     #sidebarResizeHandle {
       position: absolute;
@@ -236,6 +246,11 @@
         right: 0; top: 0; bottom: 0;
         z-index: 60;
         width: var(--inspector-width) !important;
+        /* width 单独靠不住：中栏内容 min-content 一撑，这条浮层会被压成 1px 的边框宽，
+           用户点了「]」/「◨」以为没反应。min-width 兜底，且不超过 85vw。 */
+        min-width: 240px;
+        min-width: var(--inspector-width);
+        min-width: min(var(--inspector-width), 85vw);
         max-width: 85vw;
         box-shadow: -8px 0 32px rgba(15, 23, 42, 0.18);
       }
