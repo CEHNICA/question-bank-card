@@ -2040,6 +2040,16 @@ if (typeof window !== "undefined" && typeof document !== "undefined") {
 
   function renderPaperList() {
     const list = $("paperList");
+    // 列表每次都是整块 replaceChildren 重建，滚动条跟着内容一起被清掉：
+    // 「往下滚 → 点一份试卷」这本是极常见的动作，却会把左栏弹回顶部，
+    // 点完就丢了视线。先记下滚动位置，重建（含章节目录挂载）之后再还回去。
+    const scroller = list && typeof list.closest === "function" ? list.closest(".sidebar-scroll") : null;
+    const prevScrollTop = scroller ? scroller.scrollTop : 0;
+    const restoreListScroll = () => {
+      if (!scroller) return;
+      scroller.scrollTop = prevScrollTop;
+      requestAnimationFrame(() => { scroller.scrollTop = prevScrollTop; });
+    };
     const chapterNav = typeof $ === "function" ? $("entryChapterNav") : null;
     // 在清空列表前先把章节目录暂存到列表外，避免 replaceChildren 将其销毁
     if (chapterNav && list.contains(chapterNav)) list.after(chapterNav);
@@ -2054,6 +2064,7 @@ if (typeof window !== "undefined" && typeof document !== "undefined") {
       if (chapterNav) chapterNav.hidden = true;
       list.append(el("li", "side-empty", "没有未归档的试卷"));
       syncPaperMultiSelectVisuals();
+      restoreListScroll();
       return;
     }
     let mountedNav = false;
@@ -2109,6 +2120,8 @@ if (typeof window !== "undefined" && typeof document !== "undefined") {
     });
     if (chapterNav && !mountedNav) chapterNav.hidden = true;
     syncPaperMultiSelectVisuals();
+    // 章节树挂到激活那一条下面会再改一次高度，所以放在最后还位置。
+    restoreListScroll();
   }
 
   function placePaperContextMenu(clientX, clientY) {
@@ -2207,10 +2220,7 @@ if (typeof window !== "undefined" && typeof document !== "undefined") {
         state.papers.push(state.paper);
       }
       noteFinishedPapers(previous, state.papers);
-      const scroller = $("paperList")?.closest?.(".sidebar-scroll");
-      const prevScrollTop = scroller ? scroller.scrollTop : 0;
       renderPaperList();
-      if (scroller) scroller.scrollTop = prevScrollTop;
     } catch (error) {
       toast(error.message, "error");
     }
