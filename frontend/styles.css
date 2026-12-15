@@ -4341,6 +4341,8 @@ body.split-canvas-fullscreen-open {
   min-height: 300px;
   max-height: calc(100dvh - 180px);
   overflow: auto;
+  /* 纵向滚动槽常驻：否则一放大冒出滚动条，可视宽少 15px，纸面宽度跟着重算，画面会抽一下 */
+  scrollbar-gutter: stable;
   padding: 10px;
   background: #f1f5f9;
 }

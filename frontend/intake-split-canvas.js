@@ -401,6 +401,27 @@
       if (sheet.style.width !== nextWidth) sheet.style.width = nextWidth;
     }
 
+    // 改倍率只动纸宽和标签，不整页重渲染：重建会让画面闪一下，看着像抽搐。
+    // 宽度过渡先摘掉并强制一次布局，滚动区当场按新纸宽结算，随后定位才不会被夹回 0。
+    function applyZoom(nextZoom) {
+      const z = clampZoom(nextZoom);
+      if (z === zoom) return false;
+      zoom = z;
+      const label = $("splitZoomLabel");
+      if (label) label.textContent = `${Math.round(zoom * 100)}%`;
+      const stage = $("splitCanvasStage");
+      const sheet = stage ? stage.querySelector(".split-canvas-sheet") : null;
+      if (!stage || !sheet) {
+        renderCanvas();
+        return true;
+      }
+      sheet.style.transitionProperty = "none";
+      syncSheetWidth(stage, sheet);
+      void stage.scrollWidth;
+      sheet.style.transitionProperty = "";
+      return true;
+    }
+
     function renderCanvas({ scrollActiveIntoView = false } = {}) {
       const pane = $("intakeSplitPane");
       if (!pane || pane.hidden) return;
@@ -633,16 +654,13 @@
         });
       }
       $("splitZoomOut")?.addEventListener("click", () => {
-        zoom = clampZoom(zoom - SPLIT_ZOOM_STEP);
-        renderCanvas();
+        applyZoom(zoom - SPLIT_ZOOM_STEP);
       });
       $("splitZoomIn")?.addEventListener("click", () => {
-        zoom = clampZoom(zoom + SPLIT_ZOOM_STEP);
-        renderCanvas();
+        applyZoom(zoom + SPLIT_ZOOM_STEP);
       });
       $("splitZoomFit")?.addEventListener("click", () => {
-        zoom = 1;
-        renderCanvas();
+        applyZoom(1);
       });
       $("splitBoxesToggle")?.addEventListener("click", () => {
         showBoxes = !showBoxes;
@@ -704,8 +722,8 @@
             const anchorU = before && before.width ? (ev.clientX - before.left) / before.width : null;
             const anchorV = before && before.height ? (ev.clientY - before.top) / before.height : null;
             const heightRatio = before && before.width ? before.height / before.width : 0;
-            zoom = nextZoom;
-            renderCanvas();
+            // 只换纸宽，不重渲染整页（重渲染会闪一下，看着像抽搐）
+            applyZoom(nextZoom);
             if (anchorU != null && anchorV != null && innerWidth > 160) {
               const nextWidth = Math.max(120, Math.round(innerWidth * clampZoom(nextZoom)));
               const nextHeight = heightRatio ? nextWidth * heightRatio : 0;
@@ -715,13 +733,6 @@
               const targetTop = nextHeight ? padT + anchorV * nextHeight - (ev.clientY - stageRect.top) : stage.scrollTop;
               stage.scrollLeft = targetLeft;
               if (nextHeight) stage.scrollTop = targetTop;
-              // 刚写完宽度时滚动区还是旧的，第一下赋值会被夹回 0（一放大就跳到纸角）。
-              // 等布局跟上再对一次位置，锚点才真的钉住；位置没变时重设不会有任何跳动。
-              const settleAnchorScroll = () => {
-                stage.scrollLeft = targetLeft;
-                if (nextHeight) stage.scrollTop = targetTop;
-              };
-              if (typeof setTimeout === "function") setTimeout(settleAnchorScroll, 60);
             }
           },
           { passive: false }
@@ -779,16 +790,13 @@
             stepPage(1);
           } else if (ev.key === "+" || ev.key === "=") {
             ev.preventDefault();
-            zoom = clampZoom(zoom + SPLIT_ZOOM_STEP);
-            renderCanvas();
+            applyZoom(zoom + SPLIT_ZOOM_STEP);
           } else if (ev.key === "-" || ev.key === "_") {
             ev.preventDefault();
-            zoom = clampZoom(zoom - SPLIT_ZOOM_STEP);
-            renderCanvas();
+            applyZoom(zoom - SPLIT_ZOOM_STEP);
           } else if (ev.key === "0") {
             ev.preventDefault();
-            zoom = 1;
-            renderCanvas();
+            applyZoom(1);
           }
         });
       }

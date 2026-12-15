@@ -44,11 +44,18 @@ test("滚轮倍率：一格约 15%、快滚跨得多、往下滚对称、有保�
   assert.strictEqual(scale(0, 0), 1, "没有位移就不动");
 });
 
-test("滚轮缩放以鼠标所指的那一点为中心，且不靠当场读渲染后的矩形", () => {
+test("滚轮缩放以鼠标所指的那一点为中心，且缩放过程不重渲染整页", () => {
   const js = read("intake-split-canvas.js");
   assert.match(js, /const anchorU = before && before\.width/, "要有锚点归一化坐标");
   assert.match(js, /const anchorV = before && before\.height/, "纵向锚点也要算");
-  assert.match(js, /settleAnchorScroll/, "写完宽度后要再对一次滚动位置（否则会被夹回 0）");
   assert.match(js, /const targetLeft = sheetLeft \+ anchorU \* nextWidth/, "滚动位置按新纸宽反解");
   assert.match(js, /Math\.max\(0, \(innerWidth - nextWidth\) \/ 2\)/, "纸面居中留白要算进去");
+  // 曾经的问题：每滚一格都 renderCanvas() 整页重建 → 画面闪 + 位置先归零再跳回来，看着像抽搐。
+  const wheelBlock = js.slice(js.indexOf('"wheel"'), js.indexOf("passive: false"));
+  assert.ok(
+    !/renderCanvas\(\)/.test(wheelBlock),
+    "滚轮里不能再整页重渲染，只换纸宽"
+  );
+  assert.match(js, /sheet\.style\.transitionProperty = "none"/, "写宽度时要临时摘掉过渡");
+  assert.match(js, /void stage\.scrollWidth;/, "写完宽度要强制一次布局再定位");
 });
