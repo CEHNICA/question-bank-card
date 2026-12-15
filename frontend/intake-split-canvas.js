@@ -168,6 +168,7 @@
     let renderedSheet = null;
     let renderedOverlaySig = "";
     const preloadedPageUrls = new Set();
+    let stageResizeObserver = null;
 
     function preloadAdjacentPages(paper, pages, pos) {
       if (typeof Image !== "function" || !paper || !Array.isArray(pages) || pages.length <= 1) return;
@@ -195,6 +196,17 @@
     const SPLIT_RATIO_DEFAULT = 46;
     const SPLIT_RATIO_MIN = 30;
     const SPLIT_RATIO_MAX = 66;
+    // 原卷常驻画布的缩放档位。旧上限 2.4（240%）顶到头时小字还是糊的，
+    // 放大是读题刚需，给到 6 倍（600%）：按 46% 分屏算，显示宽约等于 A4 扫描图的原生像素，
+    // 再往上就只是插值放大了。
+    const SPLIT_ZOOM_MIN = 0.6;
+    const SPLIT_ZOOM_MAX = 6;
+    const SPLIT_ZOOM_STEP = 0.15;
+
+    function clampZoom(value) {
+      const n = Math.round(value * 100) / 100;
+      return Math.min(SPLIT_ZOOM_MAX, Math.max(SPLIT_ZOOM_MIN, n));
+    }
     let suppressNextBoxClick = false;
 
     function clampSplitRatio(val) {
@@ -360,6 +372,18 @@
       if (open) renderCanvas();
     }
 
+    // 按可视宽 × 倍率给出确定的像素宽度（百分比在上游渲染链里会被首帧吞掉，zoom 会把百分比折算回去）
+    function syncSheetWidth(stage, sheet) {
+      if (!stage || !sheet) return;
+      if (sheet.style.zoom) sheet.style.zoom = "";
+      const cs = typeof getComputedStyle === "function" ? getComputedStyle(stage) : null;
+      const stagePadX = cs ? (parseFloat(cs.paddingLeft) || 0) + (parseFloat(cs.paddingRight) || 0) : 0;
+      const innerWidth = (stage.clientWidth || 0) - stagePadX;
+      if (innerWidth <= 160) return;
+      const nextWidth = `${Math.max(120, Math.round(innerWidth * clampZoom(zoom)))}px`;
+      if (sheet.style.width !== nextWidth) sheet.style.width = nextWidth;
+    }
+
     function renderCanvas({ scrollActiveIntoView = false } = {}) {
       const pane = $("intakeSplitPane");
       if (!pane || pane.hidden) return;
@@ -460,8 +484,9 @@
         renderedSheetKey = sheetKey;
         renderedOverlaySig = "";
       }
-      const nextWidth = `${Math.round(zoom * 100)}%`;
-      if (sheet.style.width !== nextWidth) sheet.style.width = nextWidth;
+      // 缩放不用百分比宽度、也不用 zoom：百分比宽度会被首次布局吞掉，zoom 又会
+      // 把百分比折算回去（设 190% 时视觉仍然只是一整页宽 —— 就是老师说的“点了放大没变化”）。
+      // 改成挂载后用确定的像素宽度，见下方 replaceChildren 之后那段。
       stage.classList?.toggle?.("is-pannable", zoom > 1.02);
 
       let activeBoxNode = null;
@@ -525,6 +550,9 @@
         stage.replaceChildren(sheet);
         preloadAdjacentPages(paper, pages, pos);
       }
+      // 挂载之后再按像素给宽度：100% 时铺满可视宽，放大就是可视宽乘以倍率，
+      // 像素值是确定的，滚动区会跟着内容一起长，翻到 600% 也不会被压缩回一页宽。
+      syncSheetWidth(stage, sheet);
       if (scrollActiveIntoView && activeBoxNode && typeof activeBoxNode.scrollIntoView === "function") {
         requestAnimationFrame(() => {
           activeBoxNode.scrollIntoView({ block: "nearest", inline: "nearest", behavior: "smooth" });
@@ -588,11 +616,11 @@
         });
       }
       $("splitZoomOut")?.addEventListener("click", () => {
-        zoom = Math.max(0.6, Math.round((zoom - 0.15) * 100) / 100);
+        zoom = clampZoom(zoom - SPLIT_ZOOM_STEP);
         renderCanvas();
       });
       $("splitZoomIn")?.addEventListener("click", () => {
-        zoom = Math.min(2.4, Math.round((zoom + 0.15) * 100) / 100);
+        zoom = clampZoom(zoom + SPLIT_ZOOM_STEP);
         renderCanvas();
       });
       $("splitZoomFit")?.addEventListener("click", () => {
@@ -643,7 +671,7 @@
             ev.preventDefault();
             const prevZoom = zoom;
             const step = ev.deltaY < 0 ? 0.12 : -0.12;
-            const nextZoom = Math.max(0.6, Math.min(2.4, Math.round((prevZoom + step) * 100) / 100));
+            const nextZoom = clampZoom(prevZoom + step);
             if (nextZoom === prevZoom) return;
             const rect = stage.getBoundingClientRect();
             const relX = ev.clientX - rect.left;
@@ -711,11 +739,11 @@
             stepPage(1);
           } else if (ev.key === "+" || ev.key === "=") {
             ev.preventDefault();
-            zoom = Math.min(2.4, Math.round((zoom + 0.15) * 100) / 100);
+            zoom = clampZoom(zoom + SPLIT_ZOOM_STEP);
             renderCanvas();
           } else if (ev.key === "-" || ev.key === "_") {
             ev.preventDefault();
-            zoom = Math.max(0.6, Math.round((zoom - 0.15) * 100) / 100);
+            zoom = clampZoom(zoom - SPLIT_ZOOM_STEP);
             renderCanvas();
           } else if (ev.key === "0") {
             ev.preventDefault();
@@ -774,6 +802,15 @@
           const delta = (ev.key === "ArrowRight" ? 1 : -1) * (ev.shiftKey ? 4 : 2);
           currentRatio = applySplitRatio(currentRatio + delta, { persist: true });
         });
+      }
+      // 分栏拖拽、窗口缩放、两侧栏收放都会改变画布可视宽，宽度要跟着重算
+      const stageEl = $("splitCanvasStage");
+      if (stageEl && typeof ResizeObserver === "function" && !stageResizeObserver) {
+        stageResizeObserver = new ResizeObserver(() => {
+          const sheetNow = stageEl.querySelector(".split-canvas-sheet");
+          if (sheetNow) syncSheetWidth(stageEl, sheetNow);
+        });
+        stageResizeObserver.observe(stageEl);
       }
     }
 
