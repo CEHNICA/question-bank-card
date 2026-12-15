@@ -4097,8 +4097,13 @@ if (typeof window !== "undefined" && typeof document !== "undefined") {
       toast("先勾一个知识点，再套到整卷", "warn");
       return;
     }
+    // 只套给还没处理完的题。按钮文案是「待核对」，已通过或已入库且和卡片一致的题
+    // 不在待核对之列：往它们的草稿上写 intake 标签既改不到快照，又会在下次重出时
+    // 突然冒出来。真正需要补标签的已入库题，走题库的标签管理。
     const targets = state.questions.filter(
-      (item) => item.id !== q.id && (item.state === "green" || item.state === "yellow")
+      (item) => item.id !== q.id
+        && (item.state === "green" || item.state === "yellow")
+        && !isDone(item)
     );
     if (!targets.length) {
       toast("没有别的待核对题可以套", "info");
@@ -5803,6 +5808,24 @@ if (typeof window !== "undefined" && typeof document !== "undefined") {
     const key = event.key;
     if ((key === "Enter" && event.shiftKey) || (["Enter", " "].includes(key) && event.target?.closest?.("button, a, summary"))) return;
     if (event.repeat && ["Enter", "u", "U", "n", "N"].includes(key)) { event.preventDefault(); return; }
+    const viewerQ = questionById(viewer.id);
+    // 对照页也要能评星、打知识点：这两件事跟原卷截图没关系，不该被放大窗口吞掉。
+    if (event.shiftKey && !event.repeat && viewerQ
+      && /^Digit[1-5]$/.test(event.code || "")
+      && !event.target?.closest?.("button, a, summary")) {
+      event.preventDefault();
+      void setIntakeStars(viewerQ, Number(event.code.slice(5)));
+      return;
+    }
+    if ((key === "g" || key === "G") && !event.repeat && viewerQ) {
+      // 浮层挂在卡片上，先关掉对照窗口再开浮层，否则它被压在窗口下面看不见。
+      event.preventDefault();
+      $("viewerDialog").close();
+      const pill = document.querySelector(`[data-intake-pill="tags"][data-intake-qid="${viewerQ.id}"]`);
+      if (pill) pill.click();
+      else toast("先按 O 展开这张卡，再按 G 打知识点");
+      return;
+    }
     if (["ArrowLeft", "k", "K"].includes(key)) { event.preventDefault(); viewerStep(-1); }
     else if (["ArrowRight", "j", "J", "n", "N"].includes(key)) {
       event.preventDefault();

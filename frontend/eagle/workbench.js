@@ -9337,6 +9337,7 @@
      */
     window.setQuestionDifficultyFromInspector = setQuestionDifficultyFromInspector;
     window.renderInspectorDifficultyStars = renderInspectorDifficultyStars;
+    window.repaintInspectorDifficultyStars = repaintInspectorDifficultyStars;
 
     /**
      * 解析教材试题在左侧目录树中的最末级节点与完整层级路径

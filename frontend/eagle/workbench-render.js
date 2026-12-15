@@ -1087,13 +1087,35 @@
             data-star="${starNum}"
             onclick="event.stopPropagation(); setQuestionDifficultyFromInspector('${q.id}', ${starNum})"
             onmouseenter="hoverInspectorDifficultyStars(${starNum})"
-            onmouseleave="resetInspectorDifficultyStars()"
+            onmouseleave="repaintInspectorDifficultyStars()"
             aria-label="评为 ${starNum} 星"
           >★</button>
         `;
       }).join('');
 
       starEl.innerHTML = starsHtml;
+      // 记住"落库的那一档"，鼠标移出时只按它上色，不再重建 DOM。
+      starEl.dataset.stars = String(currentStars);
+    }
+
+    /**
+     * 只按已保存的星级重刷上色，不重建按钮。
+     *
+     * 以前鼠标移出星星走的是 resetInspectorDifficultyStars()，它会重写 innerHTML：
+     * 指针从一颗星挪到另一颗时按钮整排被换掉，浏览器算不出同一次 click，
+     * 于是"点星没反应，得点两下"。悬停只是预览，没必要动 DOM 结构。
+     */
+    function repaintInspectorDifficultyStars() {
+      const starEl = document.getElementById('metaDifficultyStars');
+      if (!starEl) return;
+      const saved = parseInt(starEl.dataset.stars, 10);
+      const active = (saved >= 1 && saved <= 5) ? saved : 0;
+      starEl.querySelectorAll('.star-clickable').forEach(btn => {
+        const on = parseInt(btn.dataset.star, 10) <= active;
+        btn.classList.toggle('text-amber-500', on);
+        btn.classList.toggle('font-bold', on);
+        btn.classList.toggle('text-slate-300', !on);
+      });
     }
 
     function resolveQuestionTextbookLeafInfo(q, bookDoc) {
