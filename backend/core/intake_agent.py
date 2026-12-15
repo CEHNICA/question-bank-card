@@ -243,7 +243,9 @@ def include_point_labels(cards, blocks):
 
 
 _VECTOR_KEYWORDS = re.compile(r"向量|数量积|内积|基底")
-_VECTOR_NOTATION = re.compile(r"\\(?:boldsymbol|mathbf|bm|vec|overrightarrow)(?![A-Za-z])|[\U0001D400-\U0001D433\U0001D468-\U0001D49B\U0001D7CE-\U0001D7D7]")
+_VECTOR_NOTATION = re.compile(
+    r"\\(?:boldsymbol|mathbf|bm|vec|overrightarrow)(?![A-Za-z])|[\U0001D400-\U0001D433\U0001D468-\U0001D49B\U0001D7CE-\U0001D7D7]"
+)
 _PLAIN_VECTOR_VAR = re.compile(r"\$[^$\n]*(?<![A-Za-z\\])(?:[a-z]|0)(?![A-Za-z])[^$\n]*\$")
 
 

@@ -10,7 +10,7 @@
   <link rel="stylesheet" href="/vendor/katex/katex.min.css">
 </head>
 <body>
-  <header class="topbar"><a class="brand" href="/"><img class="brand-mark" src="/app-icon-256.png" alt="" width="34" height="34"><span class="brand-text"><strong>题有据</strong><span>新手练习</span></span></a><a id="practiceReturn" class="button quiet" href="/">返回核对</a></header>
+  <header class="topbar"><a class="brand" href="/"><img class="brand-mark" src="/app-icon-256.png" alt="" width="34" height="34"><span class="brand-text"><strong>题有据</strong><span>新手练习</span></span></a><a id="practiceReturn" class="button quiet" data-nav-back data-nav-fallback="/" data-nav-keep-text="1">返回核对</a></header>
   <main class="practice-home">
     <header class="practice-heading"><h1>选题与导出</h1><p>这里只显示已通过的练习题，与正式题库和试题篮分开。</p></header>
     <ol class="practice-steps" aria-label="练习进度"><li id="stepSelect" aria-current="step">1 选题</li><li id="stepPreview">2 预览</li><li id="stepExport">3 导出</li></ol>
@@ -22,6 +22,6 @@
     <section id="practicePreviewPanel" class="practice-preview-panel" aria-label="练习卷预览" hidden><p id="practicePages" role="status"></p><iframe id="practiceFrame" title="练习卷实际排版预览" sandbox="allow-scripts allow-same-origin"></iframe></section>
     <section id="practiceDone" class="practice-complete" hidden><h2>练习已完成</h2><p>你已经完成框题、核对、通过、选题和导出，可以开始整理自己的试卷了。</p><a class="button" href="/">开始使用</a></section>
   </main>
-  <script src="/vendor/katex/katex.min.js" defer></script><script src="/ui-bridge.js" defer></script><script src="/qb-render.js" defer></script><script src="/browser-interactions.js" defer></script><script src="/practice.js" defer></script>
+  <script src="/vendor/katex/katex.min.js" defer></script><script src="/nav-return.js" defer></script><script src="/ui-bridge.js" defer></script><script src="/qb-render.js" defer></script><script src="/browser-interactions.js" defer></script><script src="/practice.js" defer></script>
 </body>
 </html>

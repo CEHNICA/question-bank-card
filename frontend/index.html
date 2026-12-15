@@ -11,6 +11,7 @@
   <link rel="apple-touch-icon" href="/app-icon-256.png">
   <link rel="stylesheet" href="/vendor/katex/katex.min.css">
   <link rel="stylesheet" href="/styles.css">
+  <link rel="stylesheet" href="/qb-card.css?v=1">
   <link rel="stylesheet" href="/question-editor.css">
   <link rel="stylesheet" href="/qb-figure-wysiwyg.css">
 <!-- 1.26.50：打开软件时试卷列表还在准备，这一行说明现在是什么状态。 -->
@@ -130,7 +131,7 @@
           </div>
         </div>
         <div class="settings-head-actions">
-          <a id="settingsReturn" class="button quiet" href="/eagle">返回题库</a>
+          <a id="settingsReturn" class="button quiet" data-nav-back data-nav-fallback="/eagle">返回题库</a>
           <button id="settingsOverlayClose" class="settings-overlay-close" type="button" aria-label="关闭设置" hidden>✕</button>
         </div>
       </header>
@@ -1186,6 +1187,8 @@
       <button id="intakeReview" class="button primary" type="button" hidden>查看题卡</button>
     </footer>
   </dialog>
+  <script src="/nav-return.js" defer></script>
+  <script src="/undo-service.js?v=1" defer></script>
   <script src="/intake-agent.js" defer></script>
   <script src="/app.js" defer></script>
 </body>

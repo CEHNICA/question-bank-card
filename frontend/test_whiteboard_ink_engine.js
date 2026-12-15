@@ -302,18 +302,24 @@ describe("题有据白板智能几何与 OneNote 手势引擎单测", () => {
     assert.equal(engine.projectPointOntoRulerEdge({ x: 420, y: 180 }, ruler, { snapBandPx: 30 }), null);
   });
 
-  it("9. 前端页面、内联零重启引擎与后端静态路由完整接线校验", () => {
+  it("9. 前端页面、单一来源几何引擎与后端静态路由完整接线校验", () => {
     const html = fs.readFileSync(path.join(__dirname, "whiteboard", "index.html"), "utf8");
     const wbJs = fs.readFileSync(path.join(__dirname, "whiteboard", "whiteboard.js"), "utf8");
-    const engineJs = fs.readFileSync(path.join(__dirname, "whiteboard", "whiteboard-ink-engine.js"), "utf8").trim();
     const urlsPy = fs.readFileSync(path.join(__dirname, "..", "backend", "qb_server", "urls.py"), "utf8");
 
-    assert.ok(wbJs.includes("/* __EMBEDDED_INK_ENGINE_START__ */"), "whiteboard.js 应内联几何引擎，--noreload 无需重启服务即可生效");
-    assert.ok(wbJs.includes(engineJs), "whiteboard.js 内联引擎必须与 whiteboard-ink-engine.js 保持完全同步");
+    const engineTagIdx = html.indexOf('src="/whiteboard-ink-engine.js');
+    const wbTagIdx = html.indexOf('src="/whiteboard.js');
+    assert.ok(engineTagIdx > 0 && wbTagIdx > engineTagIdx, "whiteboard/index.html 必须在 whiteboard.js 之前加载 /whiteboard-ink-engine.js");
+    assert.ok(!wbJs.includes("/* __EMBEDDED_INK_ENGINE_START__ */"), "whiteboard.js 不得再保留内联几何引擎副本，统一单一来源");
+    assert.ok(!wbJs.includes("function recognizeShape("), "whiteboard.js 不得重复实现 recognizeShape");
     assert.ok(urlsPy.includes("whiteboard-ink-engine.js"), "Django urls.py 仍保留 whiteboard-ink-engine.js 路由");
     for (const toolId of ["pen-0", "pen-1", "pen-2", "pen-3", "pen-4", "laser", "eraser", "select", "space", "text", "pan"]) {
       assert.ok(html.includes(`data-tool="${toolId}"`), `工具栏应包含 ${toolId}`);
     }
+    for (const shapeId of ["freehand", "line", "arrow", "triangle", "rect", "circle", "axes", "check", "cross"]) {
+      assert.ok(html.includes(`data-shape="${shapeId}"`), `图形面板应包含 ${shapeId}`);
+    }
+    assert.ok(html.includes('data-snap-action="alt"'), "微调条应提供候选改判按钮");
     for (const elId of ["wbLaserCanvas", "wbRuler", "wbSpaceGuide", "wbSnapPill", "wbLassoBar", "wbCurtain", "wbShortcutsModal"]) {
       assert.ok(html.includes(`id="${elId}"`), `页面应包含 #${elId}`);
     }
@@ -1622,5 +1628,267 @@ describe("题有据白板智能几何与 OneNote 手势引擎单测", () => {
     assert.match(wbJs, /function copyElementsToCanvasClipboard/);
     assert.match(wbJs, /function pasteCanvasClipboardAt/);
     assert.match(wbJs, /application\/x-tiyouju-wb/);
+  });
+
+  it("18. #93 轻回锋向量识别：保留末尾 4px 回锋、过滤 1.5px 抖动与停顿/L形/中段折返", () => {
+    // 1. 200px 直线 + 末尾 4px 轻回锋（夹角 140°） -> arrow (mildFlick: true)
+    const shaft = makeLinePoints(100, 200, 300, 200, 26, 0.8);
+    const tip = shaft[shaft.length - 1];
+    const rad140 = (140 * Math.PI) / 180;
+    const flick4 = [
+      { x: tip.x + Math.cos(rad140) * 2.0, y: tip.y + Math.sin(rad140) * 2.0 },
+      { x: tip.x + Math.cos(rad140) * 4.0, y: tip.y + Math.sin(rad140) * 4.0 },
+    ];
+    const resMild = engine.recognizeShape(shaft.concat(flick4));
+    assert.ok(resMild, "200px 直线 + 4px 轻回锋应识别成功");
+    assert.equal(resMild.kind, "arrow", "4px 轻回锋应识别为向量/箭头");
+    assert.equal(resMild.mildFlick, true, "轻回锋档位应标记 mildFlick=true");
+    assert.ok(
+      Array.isArray(resMild.alternatives) && resMild.alternatives.some((a) => a.kind === "line"),
+      "轻回锋向量应在 alternatives 中保留直线候选",
+    );
+
+    // 2. 1.5px 抖动 -> 仍是直线
+    const jitter15 = [
+      { x: tip.x + Math.cos(rad140) * 1.5, y: tip.y + Math.sin(rad140) * 1.5 },
+    ];
+    const resJitter = engine.recognizeShape(shaft.concat(jitter15));
+    assert.ok(resJitter && resJitter.kind === "line", `1.5px 纯抖动应判为直线，实际=${resJitter?.kind}`);
+
+    // 3. 直线末尾停顿抖动（无方向折返） -> 仍是直线
+    const pauseTail = [];
+    for (let i = 0; i < 6; i += 1) {
+      pauseTail.push({ x: tip.x + (i % 2 ? 0.4 : -0.3), y: tip.y + (i % 2 ? -0.3 : 0.4) });
+    }
+    const resPause = engine.recognizeShape(shaft.concat(pauseTail));
+    assert.ok(resPause && resPause.kind === "line", `末尾停顿应保持直线，实际=${resPause?.kind}`);
+
+    // 4. L 形折线（90° 正常转折） -> 不误判为箭头
+    const lShape = makeLinePoints(100, 160, 240, 160, 16, 0.5)
+      .concat(makeLinePoints(240, 160, 240, 260, 12, 0.5).slice(1));
+    const resL = engine.recognizeShape(lShape);
+    assert.notEqual(resL?.kind, "arrow", "L 形折线不得误判为箭头");
+
+    // 5. 明显回勾 -> 仍识别为箭头且 mildFlick=false（静默）
+    const bigBarb = makeLinePoints(300, 200, 272, 182, 8, 0.4).slice(1);
+    const resObvious = engine.recognizeShape(shaft.concat(bigBarb));
+    assert.ok(resObvious && resObvious.kind === "arrow");
+    assert.equal(resObvious.mildFlick, false, "明显回勾应走静默档位 mildFlick=false");
+
+    // 6. 中段抖动折返后继续前行 -> 不误判为箭头
+    const midLeft = makeLinePoints(100, 200, 190, 200, 12, 0.4);
+    const midKink = [{ x: 185, y: 196 }, { x: 192, y: 200 }];
+    const midRight = makeLinePoints(192, 200, 300, 200, 14, 0.4).slice(1);
+    const resMid = engine.recognizeShape(midLeft.concat(midKink, midRight));
+    assert.notEqual(resMid?.kind, "arrow", "笔画中段回折后继续前行不得触发末尾回锋箭头");
+
+    // 7. 前端 toast 与双向兜底按钮文案核验
+    const wbJs = fs.readFileSync(path.join(__dirname, "whiteboard", "whiteboard.js"), "utf8");
+    assert.ok(wbJs.includes("已识别为向量 · 若要直线按 Ctrl+Z"), "轻回锋应给出可撤销 toast 提示");
+    assert.ok(wbJs.includes("'改成直线' : '改成向量'"), "微调浮条应提供双向「改成直线 / 改成向量」兜底");
+  });
+
+  it("19. #98 小弧 vs 直线尺度无关重构：48 组 R×θ 网格、50 直线反例、30 折角、标角先验与缩放无关", () => {
+    // 1. 48 组网格：R ∈ {15,20,25,30,40,50,60,80} × θ ∈ {30°,45°,60°,90°,120°,150°}
+    const radii = [15, 20, 25, 30, 40, 50, 60, 80];
+    const sweepsDeg = [30, 45, 60, 90, 120, 150];
+    for (const R of radii) {
+      for (const deg of sweepsDeg) {
+        const sweepRad = (deg * Math.PI) / 180;
+        const startAng = -0.35;
+        const steps = Math.max(8, Math.round(deg / 4));
+        const pts = [];
+        for (let i = 0; i <= steps; i += 1) {
+          const a = startAng + (sweepRad * i) / steps;
+          pts.push({ x: 240 + Math.cos(a) * R, y: 220 + Math.sin(a) * R });
+        }
+        const rec = engine.recognizeShape(pts);
+        assert.ok(rec, `R=${R}, θ=${deg}° 应被识别`);
+        assert.equal(rec.kind, "arc", `R=${R}, θ=${deg}° 应识别为圆弧，实际=${rec.kind}`);
+        const rErr = Math.abs(rec.r - R) / R;
+        const sweepErrDeg = Math.abs((Math.abs(rec.sweepAngle) * 180) / Math.PI - deg);
+        assert.ok(rErr < 0.05, `R=${R}, θ=${deg}° 半径误差应 <5%，实际=${(rErr * 100).toFixed(2)}%`);
+        assert.ok(sweepErrDeg < 8, `R=${R}, θ=${deg}° 扫角误差应 <8°，实际=${sweepErrDeg.toFixed(2)}°`);
+      }
+    }
+
+    // 稀疏 4 点小弧也能经重采样稳定识别
+    const sparseArc = [0, 1, 2, 3].map((i) => {
+      const a = (i / 3) * (Math.PI / 2);
+      return { x: 200 + Math.cos(a) * 20, y: 200 + Math.sin(a) * 20 };
+    });
+    const sparseRec = engine.recognizeShape(sparseArc);
+    assert.ok(sparseRec && sparseRec.kind === "arc", `4 点稀疏小弧应重采样后识别为圆弧，实际=${sparseRec?.kind}`);
+
+    // 2. 反例测试：50 条手画直线（含 2~4px 正常手抖），0 条误判为弧
+    let falseArcOnLine = 0;
+    for (let k = 0; k < 50; k += 1) {
+      const len = 55 + (k % 10) * 22;
+      const ang = ((k * 17) % 170) * (Math.PI / 180);
+      const jitter = 2.0 + (k % 5) * 0.45;
+      const x1 = 150 + Math.cos(ang) * len;
+      const y1 = 150 + Math.sin(ang) * len;
+      const pts = makeLinePoints(150, 150, x1, y1, 24, jitter);
+      const rec = engine.recognizeShape(pts);
+      if (rec && rec.kind === "arc") falseArcOnLine += 1;
+    }
+    assert.equal(falseArcOnLine, 0, `50 条抖动直线中误判为圆弧数必须为 0，实际=${falseArcOnLine}`);
+
+    // 3. 30 例直角/钝角/锐角折线：不误判为圆弧
+    let falseArcOnCorner = 0;
+    const cornerAngles = [55, 70, 90, 110, 125, 140];
+    for (let k = 0; k < 30; k += 1) {
+      const armLen = 45 + (k % 5) * 18;
+      const angDeg = cornerAngles[k % cornerAngles.length];
+      const baseAng = (k * 11 * Math.PI) / 180;
+      const mid = { x: 200, y: 200 };
+      const p0 = { x: mid.x + Math.cos(baseAng) * armLen, y: mid.y + Math.sin(baseAng) * armLen };
+      const p2 = {
+        x: mid.x + Math.cos(baseAng + (angDeg * Math.PI) / 180) * armLen,
+        y: mid.y + Math.sin(baseAng + (angDeg * Math.PI) / 180) * armLen,
+      };
+      const pts = makeLinePoints(p0.x, p0.y, mid.x, mid.y, 12, 0.5)
+        .concat(makeLinePoints(mid.x, mid.y, p2.x, p2.y, 12, 0.5).slice(1));
+      const rec = engine.recognizeShape(pts);
+      if (rec && rec.kind === "arc") falseArcOnCorner += 1;
+    }
+    assert.equal(falseArcOnCorner, 0, `30 例尖角/直角/钝角折线不得误判为圆弧，实际=${falseArcOnCorner}`);
+
+    // 4. 标角场景先验：两条相交射线顶点旁的小弧触发 angleContext 与角标签候选
+    const ctxSegs = [
+      { start: { x: 100, y: 200 }, end: { x: 280, y: 200 } },
+      { start: { x: 100, y: 200 }, end: { x: 220, y: 80 } },
+    ];
+    const angleArcPts = [];
+    for (let i = 0; i <= 14; i += 1) {
+      const a = -(Math.PI / 4) * (i / 14);
+      angleArcPts.push({ x: 100 + Math.cos(a) * 28, y: 200 + Math.sin(a) * 28 });
+    }
+    const angleRec = engine.recognizeShape(angleArcPts, { contextSegments: ctxSegs });
+    assert.ok(angleRec && angleRec.kind === "arc", "标角弧应识别为圆弧");
+    assert.equal(angleRec.angleContext, true, "靠近两条射线交点的弧应命中标角场景先验");
+    assert.ok(Array.isArray(angleRec.angleLabelCandidates) && angleRec.angleLabelCandidates.includes("∠1"));
+
+    // 5. 缩放一致性（#98 H）：50%/100%/200% 下书写轮廓最小半径不随 0.22/effScale 漂移
+    const sampleStroke = [
+      { x: 0, y: 0, width: 1.0, time: 0 },
+      { x: 12, y: 0, width: 0.4, time: 20 },
+      { x: 24, y: 0, width: 0.4, time: 40 },
+    ];
+    const out50 = engine.computeWritingStrokeOutline(sampleStroke, { nib: "fountain", scale: 0.5, isFinal: true });
+    const out100 = engine.computeWritingStrokeOutline(sampleStroke, { nib: "fountain", scale: 1.0, isFinal: true });
+    const out200 = engine.computeWritingStrokeOutline(sampleStroke, { nib: "fountain", scale: 2.0, isFinal: true });
+    assert.ok(out50 && out100 && out200);
+    const engineSrc = fs.readFileSync(path.join(__dirname, "whiteboard", "whiteboard-ink-engine.js"), "utf8");
+    assert.ok(!engineSrc.includes("0.22 / effScale"), "minR 不得再除以 effScale 造成缩放漂移");
+  });
+
+  it("20. #102 对号 ✓ / 叉号 ×（两笔+一笔）识别、防 + 混淆、扁三角形对抗与直接工具栏图形", () => {
+    const makeCheck = (x0, y0, shortDx, shortDy, longDx, longDy, jitter = 0.7) => {
+      const corner = { x: x0 + shortDx, y: y0 + shortDy };
+      const end = { x: corner.x + longDx, y: corner.y + longDy };
+      return makeLinePoints(x0, y0, corner.x, corner.y, 10, jitter)
+        .concat(makeLinePoints(corner.x, corner.y, end.x, end.y, 16, jitter).slice(1));
+    };
+
+    // 1. 20 种不同大小（30~200px）与倾斜的手写 ✓ -> 全部识别为 check，0 次三角形
+    let checkPass = 0;
+    let checkTri = 0;
+    for (let i = 0; i < 20; i += 1) {
+      const scale = 0.45 + i * 0.11;
+      const pts = makeCheck(
+        100,
+        180,
+        24 * scale,
+        26 * scale + (i % 3) * 3,
+        66 * scale + (i % 4) * 5,
+        -(58 * scale) + (i % 3) * 4,
+        0.5 + (i % 3) * 0.25,
+      );
+      const rec = engine.recognizeShape(pts);
+      if (rec?.kind === "check") checkPass += 1;
+      if (rec?.kind === "triangle") checkTri += 1;
+    }
+    assert.equal(checkPass, 20, `20 次手写对号应全部识别为 check，实际=${checkPass}`);
+    assert.equal(checkTri, 0, `20 次手写对号不得有任何一次误判为三角形，实际=${checkTri}`);
+
+    // 2. 极扁对号（高:宽 ≈ 1:4）-> 仍是 check
+    const flatCheck = makeCheck(100, 192, 26, 20, 96, -28, 0.5);
+    const flatCheckRec = engine.recognizeShape(flatCheck);
+    assert.ok(flatCheckRec && flatCheckRec.kind === "check", `扁 1:4 对号应识别为 check，实际=${flatCheckRec?.kind}`);
+
+    // 3. 两笔画叉号 × -> cross
+    const strokeA = makeLinePoints(100, 100, 180, 180, 14, 0.8);
+    const strokeB = makeLinePoints(182, 102, 102, 182, 14, 0.8);
+    const cross2 = engine.recognizeMultiStroke([strokeA, strokeB]);
+    assert.ok(cross2 && cross2.kind === "cross", `两笔叉号应识别为 cross，实际=${cross2?.kind}`);
+
+    // 4. 一笔连画叉号 × -> cross
+    const cross1Pts = makeLinePoints(100, 100, 180, 180, 12, 0.5)
+      .concat(makeLinePoints(180, 180, 180, 100, 10, 0.5).slice(1))
+      .concat(makeLinePoints(180, 100, 100, 180, 12, 0.5).slice(1));
+    const cross1 = engine.recognizeShape(cross1Pts);
+    assert.ok(cross1 && cross1.kind === "cross", `一笔连画叉号应识别为 cross，实际=${cross1?.kind}`);
+
+    // 5. 加号 +（一横一竖）-> 绝不误判成 cross
+    const plusH = makeLinePoints(100, 150, 190, 150, 12, 0.5);
+    const plusV = makeLinePoints(145, 105, 145, 195, 12, 0.5);
+    assert.equal(engine.recognizeMultiStroke([plusH, plusV]), null, "横竖加号 + 不得误判为叉号 ×");
+    const plusTiltH = makeLinePoints(100, 145, 190, 155, 12, 0.5);
+    const plusTiltV = makeLinePoints(150, 105, 140, 195, 12, 0.5);
+    assert.equal(engine.recognizeMultiStroke([plusTiltH, plusTiltV]), null, "微倾 ±6° 的加号 + 也不得误判为 ×");
+
+    // 6. 小三角形（边长 30px）-> 仍是三角形
+    const smallTri = makePolygonPoints(
+      [{ x: 100, y: 130 }, { x: 130, y: 130 }, { x: 115, y: 104 }],
+      { stepsPerEdge: 10, jitter: 0.4 },
+    );
+    const smallTriRec = engine.recognizeShape(smallTri);
+    assert.ok(smallTriRec && smallTriRec.kind === "triangle", `边长 30px 小三角形应仍判为 triangle，实际=${smallTriRec?.kind}`);
+
+    // 7. 对抗样本：扁三角形（高:宽 = 1:3）-> 仍是三角形
+    const flatTri = makePolygonPoints(
+      [{ x: 100, y: 200 }, { x: 280, y: 200 }, { x: 170, y: 140 }],
+      { stepsPerEdge: 16, jitter: 0.8 },
+    );
+    const flatTriRec = engine.recognizeShape(flatTri);
+    assert.ok(flatTriRec && flatTriRec.kind === "triangle", `高宽 1:3 扁三角形应仍判为 triangle，实际=${flatTriRec?.kind}`);
+
+    // 8. 开放钝角折线（120°，首尾相距很远）-> 不得识别成任何闭合体
+    const open120 = makeLinePoints(100, 200, 190, 200, 12, 0.5)
+      .concat(makeLinePoints(190, 200, 235, 278, 12, 0.5).slice(1));
+    const open120Rec = engine.recognizeShape(open120);
+    assert.ok(
+      !open120Rec || !["triangle", "rect", "quad", "parallelogram", "diamond", "trapezoid", "circle", "ellipse"].includes(open120Rec.kind),
+      `开放 120° 折线不得被误判为闭合图形，实际=${open120Rec?.kind}`,
+    );
+
+    // 9. 虚线多笔三角形（合并环路点列）-> 仍识别为三角形
+    const triVerts = [{ x: 120, y: 260 }, { x: 300, y: 260 }, { x: 210, y: 110 }];
+    const dashedTriParts = engine.buildShapeSubpaths({ kind: "triangle", vertices: triVerts, dashed: true }, { dashLen: 14, gapLen: 9 });
+    const dashedLoop = [];
+    dashedTriParts.forEach((p) => p.points.forEach((pt) => dashedLoop.push(pt)));
+    dashedLoop.push(dashedLoop[0]);
+    const dashedTriRec = engine.recognizeShape(dashedLoop, { minDimPx: 20 });
+    assert.ok(dashedTriRec && dashedTriRec.kind === "triangle", `虚线三角形应仍被识别为 triangle，实际=${dashedTriRec?.kind}`);
+
+    // 10. 工具栏直接生成 check / cross + 序列化无损往返
+    const directCheck = engine.buildDirectShape("check", { x: 100, y: 100 }, { x: 180, y: 160 });
+    assert.ok(directCheck && directCheck.kind === "check" && directCheck.open === true);
+    const checkPaths = engine.buildShapeSubpaths(directCheck);
+    assert.equal(checkPaths.length, 1);
+    assert.equal(checkPaths[0].closed, false, "对号路径必须是非闭合折线");
+
+    const directCross = engine.buildDirectShape("cross", { x: 100, y: 100 }, { x: 180, y: 180 });
+    assert.ok(directCross && directCross.kind === "cross" && directCross.segments.length === 2);
+    const crossPaths = engine.buildShapeSubpaths(directCross);
+    assert.equal(crossPaths.length, 2, "叉号路径应包含两条交叉线段");
+
+    const rtCheck = engine.deserializeParametricShape(engine.serializeParametricShape(directCheck));
+    const rtCross = engine.deserializeParametricShape(engine.serializeParametricShape(directCross));
+    assert.equal(rtCheck?.kind, "check");
+    assert.equal(rtCheck?.open, true);
+    assert.equal(rtCross?.kind, "cross");
+    assert.equal(rtCross?.segments?.length, 2);
   });
 });

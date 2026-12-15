@@ -22,6 +22,8 @@
     fastTestMessage: "",
     fastTestTone: "",
     dirtyCustom: false,
+    autoSaveTimer: 0,
+    beforeUnloadBound: false,
     overrideDraft: { provider: "", model: "", base_url: "", api_key: "" },
     fastBusy: false,
     fastMessage: "",
@@ -280,7 +282,79 @@
     return label;
   }
 
+  function normalizeBrainSignature(obj) {
+    const src = obj && typeof obj === "object" ? obj : {};
+    const fastMode = String(src.fast_mode || "auto");
+    return JSON.stringify({
+      dual_mode: String(src.dual_mode || "dual"),
+      fast_mode: fastMode,
+      fast_provider: fastMode === "custom" ? String(src.fast_provider || "").trim() : "",
+      fast_model: fastMode === "custom" ? String(src.fast_model || "").trim() : "",
+      persona: String(src.persona || "lively"),
+      custom_persona_name: String(src.custom_persona_name || ""),
+      custom_persona_prompt: String(src.custom_persona_prompt || ""),
+    });
+  }
+
+  function hasUnsavedBrainChanges() {
+    if (!state.draft || !state.data) return false;
+    const saved = state.data.settings && typeof state.data.settings === "object" ? state.data.settings : {};
+    return normalizeBrainSignature(state.draft) !== normalizeBrainSignature(saved);
+  }
+
+  function hasUnsavedSlowChanges() {
+    const saved = state.intakeData?.config && typeof state.intakeData.config === "object" ? state.intakeData.config : null;
+    if (!saved || !state.slowDraft) return false;
+    return (
+      String(state.slowDraft.provider || "").trim() !== String(saved.provider || "").trim() ||
+      String(state.slowDraft.model || "").trim() !== String(saved.model || "").trim()
+    );
+  }
+
+  function hasUnsavedChanges() {
+    return Boolean(state.dirtyCustom || hasUnsavedBrainChanges() || hasUnsavedSlowChanges());
+  }
+
+  function clearPendingAutoSave() {
+    if (state.autoSaveTimer) {
+      window.clearTimeout(state.autoSaveTimer);
+      state.autoSaveTimer = 0;
+    }
+  }
+
+  function scheduleDebouncedBrainSave() {
+    clearPendingAutoSave();
+    state.autoSaveTimer = window.setTimeout(() => {
+      state.autoSaveTimer = 0;
+      void saveBrainAndPersona({ silent: true, rollbackOnError: false });
+    }, 300);
+  }
+
+  function syncDirtyUi() {
+    const dirty = hasUnsavedChanges();
+    const tag = document.getElementById("apiFastDirtyTag");
+    if (tag) tag.hidden = !dirty;
+    const btn = document.getElementById("apiFastApplyBtn");
+    if (btn) {
+      btn.className = `button small primary${dirty ? " is-dirty" : ""}`;
+      if (!state.fastBusy) {
+        btn.textContent = dirty ? "保存未落盘修改" : "保存双脑与性格";
+      }
+    }
+  }
+
+  function ensureBeforeUnloadGuard() {
+    if (state.beforeUnloadBound || typeof window === "undefined" || typeof window.addEventListener !== "function") return;
+    state.beforeUnloadBound = true;
+    window.addEventListener("beforeunload", (event) => {
+      if (!hasUnsavedChanges()) return;
+      event.preventDefault();
+      event.returnValue = "";
+    });
+  }
+
   function syncDraftFromServer(data, intakeData = null) {
+    clearPendingAutoSave();
     const s = data?.settings && typeof data.settings === "object" ? data.settings : {};
     state.draft = {
       dual_mode: s.dual_mode || "dual",
@@ -327,7 +401,7 @@
     }
   }
 
-  async function saveSlowBrain({ silent = false } = {}) {
+  async function saveSlowBrain({ silent = false, rollbackOnError = false } = {}) {
     if (state.slowBusy) return;
     const provider = String(state.slowDraft?.provider || "").trim();
     const model = String(state.slowDraft?.model || "").trim();
@@ -364,6 +438,12 @@
         window.dispatchEvent(new CustomEvent("tug:companion-settings-changed", { detail: { status: state.data?.status } }));
       }
     } catch (error) {
+      if (rollbackOnError && state.intakeData?.config) {
+        state.slowDraft = {
+          provider: state.intakeData.config.provider || "",
+          model: state.intakeData.config.model || "",
+        };
+      }
       state.slowMessage = error.message || "保存慢脑模型失败";
       state.slowTone = "is-error";
       notify(state.slowMessage, "error");
@@ -443,8 +523,9 @@
     }
   }
 
-  async function saveBrainAndPersona({ silent = false } = {}) {
-    if (!state.draft || state.fastBusy) return;
+  async function saveBrainAndPersona({ silent = false, rollbackOnError = false } = {}) {
+    if (!state.draft || state.fastBusy) return false;
+    clearPendingAutoSave();
     const comp = state.draft;
     state.fastBusy = true;
     state.fastMessage = silent ? "正在自动保存…" : "正在保存伴学模型与性格…";
@@ -467,18 +548,29 @@
         if (res.settings) state.data.settings = res.settings;
         if (res.status) state.data.status = res.status;
       }
-      state.dirtyCustom = false;
-      const summary = comp.fast_mode === "custom" && comp.fast_model ? `已生效 · ${comp.fast_model}` : "已保存并生效";
+      // 成功后以服务端清洗过的真实结果重同步草稿，消除草稿漂移。
+      syncDraftFromServer(state.data, state.intakeData);
+      const savedDraft = state.draft || comp;
+      const summary =
+        savedDraft.fast_mode === "custom" && savedDraft.fast_model
+          ? `已生效 · ${savedDraft.fast_model}`
+          : "已保存并生效";
       state.fastMessage = summary;
       state.fastTone = "is-success";
       if (!silent) notify("已保存伴学插件设置", "success");
       if (typeof window !== "undefined") {
         window.dispatchEvent(new CustomEvent("tug:companion-settings-changed", { detail: res }));
       }
+      return true;
     } catch (error) {
+      // 轻控件乐观更新失败时必须回滚 UI 到服务端真实值，绝不留假的 is-active 状态。
+      if (rollbackOnError && state.data) {
+        syncDraftFromServer(state.data, state.intakeData);
+      }
       state.fastMessage = error.message || "保存伴学配置失败";
       state.fastTone = "is-error";
       notify(state.fastMessage, "error");
+      return false;
     } finally {
       state.fastBusy = false;
       render();
@@ -1177,7 +1269,7 @@
       btn.disabled = state.fastBusy;
       btn.addEventListener("click", () => {
         comp.dual_mode = val;
-        void saveBrainAndPersona({ silent: true });
+        void saveBrainAndPersona({ silent: true, rollbackOnError: true });
       });
       modeSeg.append(btn);
     }
@@ -1204,8 +1296,9 @@
             comp.fast_provider = firstReady.provider;
             comp.fast_model = firstReady.models?.[0] || "";
           }
-          if (val === "auto" || (comp.fast_provider && comp.fast_model)) {
-            void saveBrainAndPersona({ silent: true });
+          const pickedEng = engines.find((e) => e.provider === comp.fast_provider);
+          if (val === "auto" || (comp.fast_provider && comp.fast_model && pickedEng?.configured)) {
+            void saveBrainAndPersona({ silent: true, rollbackOnError: true });
           } else {
             render();
           }
@@ -1237,7 +1330,7 @@
           comp.fast_model = eng?.models?.[0] || "";
           state.fastTestMessage = "";
           if (eng?.configured && comp.fast_model) {
-            void saveBrainAndPersona({ silent: true });
+            void saveBrainAndPersona({ silent: true, rollbackOnError: true });
           } else {
             render();
           }
@@ -1266,7 +1359,7 @@
           onPresetSelect: (modelId) => {
             comp.fast_model = modelId;
             state.fastTestMessage = "";
-            if (activeEng?.configured) void saveBrainAndPersona({ silent: true });
+            if (activeEng?.configured) void saveBrainAndPersona({ silent: true, rollbackOnError: true });
             else {
               state.dirtyCustom = true;
               render();
@@ -1275,10 +1368,12 @@
           onCustomInput: (modelId) => {
             comp.fast_model = modelId;
             state.dirtyCustom = true;
+            syncDirtyUi();
+            if (modelId && activeEng?.configured) scheduleDebouncedBrainSave();
           },
           onCustomCommit: (modelId) => {
             comp.fast_model = modelId;
-            if (modelId && activeEng?.configured) void saveBrainAndPersona({ silent: true });
+            if (modelId && activeEng?.configured) void saveBrainAndPersona({ silent: true, rollbackOnError: false });
           },
         });
         fmLabel.append(fastModelCombo);
@@ -1288,6 +1383,33 @@
           fmLabel.append(ftNote);
         }
         fields.append(fpLabel, fmLabel);
+
+        const serverFallbackReason = String(
+          data.status?.fast_fallback_reason || fastInfo.fallback_reason || ""
+        );
+        const liveFallbackReason = !comp.fast_provider
+          ? "provider_empty"
+          : !activeEng?.configured
+            ? "key_missing"
+            : !String(comp.fast_model || "").trim()
+              ? "model_empty"
+              : serverFallbackReason;
+        if (["key_missing", "model_empty", "provider_empty"].includes(liveFallbackReason)) {
+          const warnBox = createEl("div", "tug-brain-fallback-warn");
+          warnBox.id = "apiFastFallbackWarn";
+          warnBox.setAttribute("role", "alert");
+          if (liveFallbackReason === "key_missing") {
+            warnBox.append(createEl("span", "", "自定义未生效：该服务商尚未配置密钥，当前已回落至自动快脑。"));
+            const cfgLink = createEl("a", "tug-fallback-link", "去配置 →");
+            cfgLink.href = settingsHrefWithReturn("#apiSettingsCredentialPanel");
+            warnBox.append(cfgLink);
+          } else if (liveFallbackReason === "model_empty") {
+            warnBox.append(createEl("span", "", "自定义未生效：尚未填写快脑模型 ID，当前已回落至自动快脑。"));
+          } else {
+            warnBox.append(createEl("span", "", "自定义未生效：请选择有效的快脑服务商，当前已回落至自动快脑。"));
+          }
+          fields.append(warnBox);
+        }
         controlGroup.append(fields);
       } else {
         const routeStrip = createEl("div", "tug-brain-route-strip");
@@ -1378,7 +1500,7 @@
           const choices = state.intakeData?.models?.[state.slowDraft.provider] || eng?.models || [];
           state.slowDraft.model = eng?.default_model || choices[0] || "";
           state.slowMessage = "";
-          if (state.slowDraft.model) void saveSlowBrain({ silent: true });
+          if (state.slowDraft.model) void saveSlowBrain({ silent: true, rollbackOnError: true });
           else render();
         });
         spLabel.append(spSelect);
@@ -1405,11 +1527,12 @@
           testButton: slowTestBtn,
           onPresetSelect: (modelId) => {
             state.slowDraft.model = modelId;
-            void saveSlowBrain({ silent: true });
+            void saveSlowBrain({ silent: true, rollbackOnError: true });
           },
           onCustomInput: (modelId) => {
             state.slowDraft.model = modelId;
             state.dirtyCustom = true;
+            syncDirtyUi();
           },
           onCustomCommit: (modelId) => {
             state.slowDraft.model = modelId;
@@ -1452,7 +1575,7 @@
       btn.addEventListener("click", () => {
         comp.persona = p.key;
         if (p.key !== "custom") {
-          void saveBrainAndPersona({ silent: true });
+          void saveBrainAndPersona({ silent: true, rollbackOnError: true });
         } else {
           state.dirtyCustom = true;
           render();
@@ -1476,6 +1599,7 @@
       nameInput.addEventListener("input", () => {
         comp.custom_persona_name = nameInput.value;
         state.dirtyCustom = true;
+        syncDirtyUi();
       });
       nameLabel.append(nameInput);
 
@@ -1491,6 +1615,7 @@
       promptInput.addEventListener("input", () => {
         comp.custom_persona_prompt = promptInput.value;
         state.dirtyCustom = true;
+        syncDirtyUi();
       });
       promptLabel.append(promptInput);
       fields.append(nameLabel, promptLabel);
@@ -1499,23 +1624,27 @@
     card.append(personaBlock);
 
     const actions = createEl("div", "tug-companion-actions tug-card-footer-actions");
+    const dirty = hasUnsavedChanges();
     const saveBtn = createEl(
       "button",
-      `button small primary${state.dirtyCustom ? " is-dirty" : ""}`,
-      state.fastBusy ? "保存中…" : state.dirtyCustom ? "保存未落盘修改" : "保存双脑与性格"
+      `button small primary${dirty ? " is-dirty" : ""}`,
+      state.fastBusy ? "保存中…" : dirty ? "保存未落盘修改" : "保存双脑与性格"
     );
     saveBtn.id = "apiFastApplyBtn";
     saveBtn.type = "button";
     saveBtn.disabled = state.fastBusy;
     saveBtn.addEventListener("click", () => {
-      void saveBrainAndPersona();
-      if (state.slowDraft?.provider && state.slowDraft?.model && state.dirtyCustom) {
-        void saveSlowBrain({ silent: true });
+      void saveBrainAndPersona({ silent: false, rollbackOnError: false });
+      if (state.slowDraft?.provider && state.slowDraft?.model && hasUnsavedSlowChanges()) {
+        void saveSlowBrain({ silent: true, rollbackOnError: false });
       }
     });
+    const dirtyTag = createEl("span", "tug-dirty-tag", "有未保存的改动");
+    dirtyTag.id = "apiFastDirtyTag";
+    dirtyTag.hidden = !dirty;
     const keyPoolLink = createEl("a", "button small quiet", "去主设置管理共享 API 密钥 →");
     keyPoolLink.href = settingsHrefWithReturn("#apiSettingsCredentialPanel");
-    actions.append(saveBtn, keyPoolLink);
+    actions.append(saveBtn, dirtyTag, keyPoolLink);
     if (data.status?.monitor_enabled) {
       const monLink = createEl("a", "button small quiet", "后台实时监控 ↗");
       monLink.href = "/whiteboard/monitor";
@@ -2516,6 +2645,11 @@
     dialog.addEventListener("click", (event) => {
       if (event.target === dialog) closeModal();
     });
+    dialog.addEventListener("cancel", (event) => {
+      event.preventDefault();
+      closeModal();
+    });
+    ensureBeforeUnloadGuard();
     document.body.append(dialog);
     state.dialog = dialog;
     state.host = body;
@@ -2523,6 +2657,7 @@
   }
 
   function openModal() {
+    ensureBeforeUnloadGuard();
     const dialog = ensureDialog();
     if (typeof dialog.showModal === "function") {
       if (!dialog.open) dialog.showModal();
@@ -2537,14 +2672,17 @@
 
   function closeModal() {
     if (!state.dialog) return;
-    if (state.dirtyCustom && !state.fastBusy) {
+    clearPendingAutoSave();
+    if (hasUnsavedChanges() && !state.fastBusy) {
       const saveFirst = typeof window.confirm === "function"
-        ? window.confirm("当前自定义模型或性格修改尚未保存，点击「确定」立即保存并关闭，点击「取消」放弃修改。")
+        ? window.confirm("当前伴学双脑或性格修改尚未保存，点击「确定」立即保存并关闭，点击「取消」放弃修改。")
         : false;
       if (saveFirst) {
         void Promise.all([
-          saveBrainAndPersona({ silent: true }),
-          state.slowDraft?.provider && state.slowDraft?.model ? saveSlowBrain({ silent: true }) : Promise.resolve(),
+          hasUnsavedBrainChanges() || state.dirtyCustom ? saveBrainAndPersona({ silent: true }) : Promise.resolve(true),
+          hasUnsavedSlowChanges() && state.slowDraft?.provider && state.slowDraft?.model
+            ? saveSlowBrain({ silent: true })
+            : Promise.resolve(),
         ]).finally(() => {
           state.dirtyCustom = false;
           if (typeof state.dialog?.close === "function" && state.dialog.open) state.dialog.close();
@@ -2552,6 +2690,7 @@
         });
         return;
       }
+      if (state.data) syncDraftFromServer(state.data, state.intakeData);
       state.dirtyCustom = false;
     }
     if (typeof state.dialog.close === "function" && state.dialog.open) {
@@ -2563,6 +2702,7 @@
 
   function mount(container) {
     if (!container) return;
+    ensureBeforeUnloadGuard();
     state.host = container;
     void loadCompanionSettings();
   }
@@ -2571,6 +2711,7 @@
     mount,
     openModal,
     closeModal,
+    hasUnsavedChanges,
     refresh: loadCompanionSettings,
   };
 })();

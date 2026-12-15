@@ -1596,6 +1596,7 @@
     }
     if (pageIdx === state.currentPageIdx) updateCurrentPageStats();
     syncUndoRedoBtns();
+    window.Undo?.notify?.('reader');
     schedulePageSave(pageIdx);
   }
 
@@ -3047,17 +3048,7 @@
         void flushAllDirty().then(() => showToast('已立即无损保存所有图层'));
         return;
       }
-      if ((evt.ctrlKey || evt.metaKey) && evt.key.toLowerCase() === 'z') {
-        evt.preventDefault();
-        if (evt.shiftKey) redoCurrentPage();
-        else undoCurrentPage();
-        return;
-      }
-      if ((evt.ctrlKey || evt.metaKey) && evt.key.toLowerCase() === 'y') {
-        evt.preventDefault();
-        redoCurrentPage();
-        return;
-      }
+      // #91: Ctrl+Z / Ctrl+Shift+Z / Ctrl+Y 统一由 window.Undo (reader 作用域适配器) 处理，此处仅保留裸键 z 放大镜。
       if (evt.code === 'Space' && !evt.ctrlKey && !evt.metaKey && !evt.altKey) {
         evt.preventDefault();
         if (!state.spacePanning) {
@@ -3156,6 +3147,34 @@
     window.addEventListener('resize', () => {
       if (state.pages.length) resizeAllPages();
     });
+
+    // #91: 注册阅读器撤销适配器，接入全站唯一 Ctrl+Z/Ctrl+Shift+Z/Ctrl+Y 入口
+    if (window.Undo && typeof window.Undo.scope === 'function') {
+      const readerUndo = window.Undo.scope('reader');
+      readerUndo.registerAdapter({
+        priority: 10,
+        isActive: () => !(els.snipModal && !els.snipModal.hidden) && !(els.exportModal && !els.exportModal.hidden),
+        canUndo: () => {
+          const ps = state.pageStates.get(state.currentPageIdx);
+          return Boolean(ps && ps.undoStack.length > 0);
+        },
+        canRedo: () => {
+          const ps = state.pageStates.get(state.currentPageIdx);
+          return Boolean(ps && ps.redoStack.length > 0);
+        },
+        peekUndoLabel: () => '阅读器批注',
+        peekRedoLabel: () => '阅读器批注',
+        undo: () => {
+          undoCurrentPage();
+          return true;
+        },
+        redo: () => {
+          redoCurrentPage();
+          return true;
+        },
+      });
+      window.Undo.activeScope = 'reader';
+    }
   }
 
   if (document.readyState === 'loading') {

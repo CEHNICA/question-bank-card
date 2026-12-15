@@ -32,7 +32,10 @@ class VectorBoldTests(SimpleTestCase):
         self.assertNotIn("\x08", repaired_stem)
         self.assertNotIn("\x0c", repaired_stem)
 
-        self.assertEqual(textnorm.fix_symbols(r"设 $\bm{a} + \boldsymbol{e_{12}} = \boldsymbol{0}$"), r"设 $\boldsymbol{a} + \boldsymbol{e}_{12} = \boldsymbol{0}$")
+        self.assertEqual(
+            textnorm.fix_symbols(r"设 $\bm{a} + \boldsymbol{e_{12}} = \boldsymbol{0}$"),
+            r"设 $\boldsymbol{a} + \boldsymbol{e}_{12} = \boldsymbol{0}$",
+        )
 
     def test_same_reading_detects_missing_bold_while_witness_tolerates_mineru(self):
         bold = {"stem": r"已知向量 $\boldsymbol{a}=(1,2)$", "options": {}}
@@ -44,17 +47,43 @@ class VectorBoldTests(SimpleTestCase):
         self.assertEqual(textnorm.witness_key(bold["stem"]), textnorm.witness_key(plain["stem"]))
 
     def test_audit_flags_missing_vector_bold_without_false_positives(self):
-        missing = [{"number": 1, "stem": r"已知平面向量 $a$，$b$ 满足 $|a|=2$。", "options": {}, "regions": [], "figures": []}]
+        missing = [
+            {"number": 1, "stem": r"已知平面向量 $a$，$b$ 满足 $|a|=2$。", "options": {}, "regions": [], "figures": []}
+        ]
         notes = intake_agent.audit(missing, [], [0])
         self.assertTrue(any("向量" in n and r"\boldsymbol" in n for n in notes), notes)
 
-        ok_bold = [{"number": 2, "stem": r"已知平面向量 $\boldsymbol{a}$ 满足 $|\boldsymbol{a}|=2$。", "options": {}, "regions": [], "figures": []}]
+        ok_bold = [
+            {
+                "number": 2,
+                "stem": r"已知平面向量 $\boldsymbol{a}$ 满足 $|\boldsymbol{a}|=2$。",
+                "options": {},
+                "regions": [],
+                "figures": [],
+            }
+        ]
         self.assertFalse(any("向量字重" in n for n in intake_agent.audit(ok_bold, [], [0])))
 
-        ok_arrow = [{"number": 3, "stem": r"已知向量 $\overrightarrow{AB}$ 的模为 $2$。", "options": {}, "regions": [], "figures": []}]
+        ok_arrow = [
+            {
+                "number": 3,
+                "stem": r"已知向量 $\overrightarrow{AB}$ 的模为 $2$。",
+                "options": {},
+                "regions": [],
+                "figures": [],
+            }
+        ]
         self.assertFalse(any("向量字重" in n for n in intake_agent.audit(ok_arrow, [], [0])))
 
-        non_vector = [{"number": 4, "stem": r"建立函数模型，求两直线夹角 $\theta$ 与参数 $a$。", "options": {}, "regions": [], "figures": []}]
+        non_vector = [
+            {
+                "number": 4,
+                "stem": r"建立函数模型，求两直线夹角 $\theta$ 与参数 $a$。",
+                "options": {},
+                "regions": [],
+                "figures": [],
+            }
+        ]
         self.assertFalse(any("向量字重" in n for n in intake_agent.audit(non_vector, [], [0])))
 
     def test_word_omml_import_preserves_bold_vectors(self):
@@ -62,11 +91,11 @@ class VectorBoldTests(SimpleTestCase):
         xml_sty = (
             f'<m:oMath xmlns:m="{word_omml.OMML_NS}" xmlns:w="{word_omml.WORD_NS}">'
             "<m:sSub>"
-            "<m:e><m:r><m:rPr><m:sty m:val=\"bi\"/></m:rPr><m:t>e</m:t></m:r></m:e>"
+            '<m:e><m:r><m:rPr><m:sty m:val="bi"/></m:rPr><m:t>e</m:t></m:r></m:e>'
             "<m:sub><m:r><m:t>1</m:t></m:r></m:sub>"
             "</m:sSub>"
             "<m:r><m:t>+</m:t></m:r>"
-            "<m:r><m:rPr><m:sty m:val=\"b\"/></m:rPr><m:t>0</m:t></m:r>"
+            '<m:r><m:rPr><m:sty m:val="b"/></m:rPr><m:t>0</m:t></m:r>'
             "</m:oMath>"
         )
         tex, _ = word_omml.omml_to_latex(ET.fromstring(xml_sty))
@@ -75,7 +104,7 @@ class VectorBoldTests(SimpleTestCase):
         # 2. Unicode Mathematical Bold Italic '𝒂' + '𝟎' without double-wrapping
         xml_uni = (
             f'<m:oMath xmlns:m="{word_omml.OMML_NS}">'
-            "<m:r><m:rPr><m:sty m:val=\"bi\"/></m:rPr><m:t>\U0001d482</m:t></m:r>"
+            '<m:r><m:rPr><m:sty m:val="bi"/></m:rPr><m:t>\U0001d482</m:t></m:r>'
             "<m:r><m:t>=</m:t></m:r>"
             "<m:r><m:t>\U0001d7ce</m:t></m:r>"
             "</m:oMath>"
@@ -97,10 +126,14 @@ class VectorBoldDatabaseTests(TestCase):
             pages=[{"page_idx": 0, "width": 1000, "height": 1400}],
         )
         raw = (
-            '{"questions":[{"number":1,"section":"一、向量","question_type":"free_response",'
-            '"boxes":[[50,100,900,260]],"stem":"已知向量 $\\boldsymbol{a}$ 与 $\\bm{e_1}$",'
-            '"options":{},"figures":[],"continued":false}],"warnings":[]}'
-        ).replace(r"\\boldsymbol", r"\boldsymbol").replace(r"\\bm", r"\bm")
+            (
+                '{"questions":[{"number":1,"section":"一、向量","question_type":"free_response",'
+                '"boxes":[[50,100,900,260]],"stem":"已知向量 $\\boldsymbol{a}$ 与 $\\bm{e_1}$",'
+                '"options":{},"figures":[],"continued":false}],"warnings":[]}'
+            )
+            .replace(r"\\boldsymbol", r"\boldsymbol")
+            .replace(r"\\bm", r"\bm")
+        )
         cards, _ = intake_agent.parse_page(raw, paper, 0, None)
         self.assertEqual(len(cards), 1)
         self.assertEqual(cards[0]["stem"], r"已知向量 $\boldsymbol{a}$ 与 $\boldsymbol{e}_1$")
@@ -115,14 +148,28 @@ class VectorBoldDatabaseTests(TestCase):
             processing_plan={"mode": "mineru"},
         )
         blocks = [
-            {"seq": 0, "page_idx": 0, "type": "text", "bbox": [60, 100, 900, 220], "text": r"1. 已知平面向量 $a$，$b$ 满足 $|a|=1$，求 $a \cdot b$。", "html": ""},
+            {
+                "seq": 0,
+                "page_idx": 0,
+                "type": "text",
+                "bbox": [60, 100, 900, 220],
+                "text": r"1. 已知平面向量 $a$，$b$ 满足 $|a|=1$，求 $a \cdot b$。",
+                "html": "",
+            }
         ]
         plan = [{"number": 1, "regions": [{"page_idx": 0, "bbox": [50, 90, 920, 240]}]}]
         self.assertIsNone(intake_agent._local_page_cards(paper, blocks, plan, 0))
 
         # When MinerU already preserved bold or arrow notation, the fast shortcut remains available.
         blocks_ok = [
-            {"seq": 0, "page_idx": 0, "type": "text", "bbox": [60, 100, 900, 220], "text": r"1. 已知平面向量 $\boldsymbol{a}$ 满足 $|\boldsymbol{a}|=1$。", "html": ""},
+            {
+                "seq": 0,
+                "page_idx": 0,
+                "type": "text",
+                "bbox": [60, 100, 900, 220],
+                "text": r"1. 已知平面向量 $\boldsymbol{a}$ 满足 $|\boldsymbol{a}|=1$。",
+                "html": "",
+            }
         ]
         shortcut = intake_agent._local_page_cards(paper, blocks_ok, plan, 0)
         self.assertIsNotNone(shortcut)

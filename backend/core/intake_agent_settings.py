@@ -113,11 +113,12 @@ def public() -> dict:
         configured = status.get(provider, {}).get("configured") is True
         # List every answering-capable provider (settings page shows all with
         # a missing-key label); the intake dialog filters to usable ones.
-        suggested = list(
+        raw_suggested = (
             provider_catalog.VISION.get(provider, {}).get("suggested")
             or provider_catalog.ANSWER_ONLY_SERVICES.get(provider, {}).get("suggested")
-            or []
+            or ()
         )
+        suggested = [str(item) for item in raw_suggested] if isinstance(raw_suggested, (list, tuple)) else []
         choices: list[str] = [str(item) for item in dict.fromkeys([defaults["model"], *suggested]) if str(item).strip()]
         models[provider] = choices
         engines.append(

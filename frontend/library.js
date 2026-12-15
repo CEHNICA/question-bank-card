@@ -7270,29 +7270,38 @@ if (ui.printOrigin.checked && origin) (block.querySelector(".qb-stem-body") || b
     setInspectorOpen(false);
     ui.inspectorToggle?.focus({ preventScroll: true });
   });
-  // 1.25.69：Ctrl+Z / Ctrl+Shift+Z 撤销/重做当前题上一次的标签改动。文字输入框
-  // 里仍然是浏览器原生的"撤销改字"，由 target 检查交给浏览器，不抢它。
-  document.addEventListener("keydown", (event) => {
-    if (!event.ctrlKey && !event.metaKey) return;
-    if (event.key !== "z" && event.key !== "Z") return;
-    if (event.altKey) return;
-    if (document.querySelector("dialog[open]")) return;
-    const editable = 'input:not([type=checkbox]):not([type=radio]), textarea, [contenteditable]:not([contenteditable="false"]), [role="textbox"]';
-    if (event.target?.closest?.(editable)) return;
-    event.preventDefault();
-    const item = state.catalog.get(state.inspectorId);
-    if (!item) return;
-    if (inlineTagLocks.has(item.id)) { toast("上一步操作还没落地，稍等再撤销。", "info"); return; }
-    if (event.shiftKey) {
-      // 重做：当前只有 item 自带的"上一次操作"能撤销，目录里其它操作不带 operationId 到页面，
-      // 这里就不冒进一条接出去的命令。重做以后再操作会盖住。
-      toast("回题库用「＋ 添加标签」旁边的撤销按钮，或在标签管理里看操作记录。", "info");
-      return;
-    }
-    const saved = inlineTagStates.get(item.id);
-    if (!saved?.operationId) { toast("当前题目最近没有可撤销的标签操作。", "info"); return; }
-    void undoInlineTag(item);
-  });
+  // #91: 注册正式题库标签撤销适配器，统一走 window.Undo 全站 capture 阶段 Ctrl+Z 入口，不再单独监听 keydown。
+  if (window.Undo && typeof window.Undo.scope === "function") {
+    const libUndo = window.Undo.scope("library-inspector");
+    libUndo.registerAdapter({
+      priority: 10,
+      isActive: () => !document.querySelector("dialog[open]"),
+      canUndo: () => {
+        const item = state.catalog.get(state.inspectorId);
+        return Boolean(item && !inlineTagLocks.has(item.id) && inlineTagStates.get(item.id)?.operationId);
+      },
+      canRedo: () => false,
+      peekUndoLabel: () => "标签改动",
+      onEmpty: (dir) => {
+        const item = state.catalog.get(state.inspectorId);
+        if (!item) return;
+        if (inlineTagLocks.has(item.id)) { toast("上一步操作还没落地，稍等再撤销。", "info"); return; }
+        if (dir === "redo") {
+          toast("回题库用「＋ 添加标签」旁边的撤销按钮，或在标签管理里看操作记录。", "info");
+        } else {
+          toast("当前题目最近没有可撤销的标签操作。", "info");
+        }
+      },
+      undo: () => {
+        const item = state.catalog.get(state.inspectorId);
+        if (!item || inlineTagLocks.has(item.id)) return false;
+        const saved = inlineTagStates.get(item.id);
+        if (!saved?.operationId) return false;
+        return undoInlineTag(item);
+      },
+    });
+    window.Undo.activeScope = "library-inspector";
+  }
   // 1.25.29：快捷键不再在抽屉里单独摆一颗按钮 —— 设置 → 帮助里有，这一页按「?」
   // 也能打开。同一个东西三个入口，抽屉里那颗反而像是「另一个页面」。
   // 原来这里常驻两条提示条（题库快捷键、打印快捷键）外加一个「恢复操作提示」按钮。

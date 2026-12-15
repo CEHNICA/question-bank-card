@@ -60,8 +60,11 @@ assert.match(compSettingsJs, /tug-model-select/, "伴学插件弹窗应使用标
 assert.match(compSettingsJs, /自定义模型 ID…/, "伴学插件弹窗模型下拉应包含自定义模型 ID 选项");
 assert.match(compSettingsJs, /apiSlowProviderSelect/, "伴学插件弹窗应补齐慢脑模型配置入口");
 assert.match(compSettingsJs, /\/api\/whiteboards\/companion\/test/, "伴学插件弹窗应接入非阻塞模型连通性测试");
-assert.match(apiJs, /DeepSeek-Flash/, "主设置页 api-settings.js 应包含 MiniMax DeepSeek-Flash 候选");
-assert.doesNotMatch(apiJs, /MiniMax-M3\.1-Flash-Preview/, "主设置页应清理过时的 MiniMax-M3.1-Flash-Preview");
+assert.match(apiJs, /answer_suggested_models/, "主设置页 api-settings.js 应从后端单点真源读取推荐模型");
+assert.doesNotMatch(apiJs, /const ANSWER_SUGGESTED_MODELS\s*=/, "主设置页不再在前端重复硬编码 ANSWER_SUGGESTED_MODELS");
+const catalogPy = fs.readFileSync(path.join(__dirname, "..", "backend", "core", "provider_catalog.py"), "utf8");
+assert.match(catalogPy, /DeepSeek-Flash/, "后端模型目录单点真源应包含 MiniMax DeepSeek-Flash 候选");
+assert.doesNotMatch(apiJs, /MiniMax-M3\.1-Flash-Preview/, "主设置页不再硬编码具体 MiniMax 模型 ID");
 assert.match(wbHtml, /id="wbStylusSettingsBtn"/, "白板菜单应提供显式手写板与笔触设置直达入口");
 assert.match(appJs, /返回白板/, "/settings 独立页应支持从白板进入后返回原白板");
 const tugThemeCss = fs.readFileSync(path.join(__dirname, "tug-theme.css"), "utf8");

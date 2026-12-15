@@ -69,6 +69,7 @@ REVIEWABLE_STATES = {Question.State.GREEN, Question.State.YELLOW}
 # extra pieces are kept in ``parts`` and joined below the first one.
 MAX_FIGURE_PARTS = 4
 MAX_FIGURE_CAPTION_LENGTH = 80
+MAX_FIGURE_NUMBER_LENGTH = 24
 MAX_FIGURE_ANCHOR_LENGTH = 120
 FIGURE_WIDTH_MIN_MM = 5.0
 FIGURE_WIDTH_MAX_MM = 178.0
@@ -101,6 +102,30 @@ def _optional_figure_caption(figure: dict) -> str:
         return ""
     try:
         return clean_figure_caption(raw)
+    except ValueError:
+        return ""
+
+
+def clean_figure_number(value) -> str:
+    """Normalize and validate optional figure number label (e.g. '图3', display metadata)."""
+    if value is None:
+        return ""
+    if not isinstance(value, str) or any(
+        (ord(c) < 32 and c not in "\r\n\t") or 0xD800 <= ord(c) <= 0xDFFF for c in value
+    ):
+        raise ValueError(f"图题编号应为不超过 {MAX_FIGURE_NUMBER_LENGTH} 字的文字")
+    cleaned = re.sub(r"[\r\n\t]+", " ", value).strip()
+    if len(cleaned.encode("utf-16-le")) // 2 > MAX_FIGURE_NUMBER_LENGTH:
+        raise ValueError(f"图题编号应为不超过 {MAX_FIGURE_NUMBER_LENGTH} 字的文字")
+    return cleaned
+
+
+def _optional_figure_number(figure: dict) -> str:
+    raw = figure.get("number") if isinstance(figure, dict) else None
+    if not isinstance(raw, str):
+        return ""
+    try:
+        return clean_figure_number(raw)
     except ValueError:
         return ""
 
@@ -265,6 +290,41 @@ def _match_stem_anchor_end(source: str, anchor: str, spans: list[tuple[int, int]
     if _inside_any_span(end, spans):
         return None
     return end
+
+
+def stem_anchor_candidates(stem: str, *, limit: int = 5) -> list[str]:
+    """Extract up to ``limit`` unique, valid candidate anchor snippets from ``stem``."""
+    source = str(stem or "")
+    if not source.strip() or limit <= 0:
+        return []
+    spans = _protected_stem_spans(source)
+    raw_segments: list[str] = []
+    for line in source.splitlines():
+        stripped = line.strip()
+        if not stripped:
+            continue
+        # Split on sentence-ending punctuation while keeping the punctuation attached.
+        parts = re.split(r"(?<=[。．.；;！？!?])\s*", stripped)
+        for part in parts:
+            piece = part.strip()
+            if piece:
+                raw_segments.append(piece)
+        if stripped not in raw_segments:
+            raw_segments.append(stripped)
+    candidates: list[str] = []
+    seen: set[str] = set()
+    for seg in raw_segments:
+        if len(candidates) >= limit:
+            break
+        piece = seg
+        if len(piece) > MAX_FIGURE_ANCHOR_LENGTH:
+            piece = piece[:MAX_FIGURE_ANCHOR_LENGTH].strip()
+        if len(piece) < 2 or piece in seen:
+            continue
+        if _match_stem_anchor_end(source, piece, spans) is not None:
+            seen.add(piece)
+            candidates.append(piece)
+    return candidates
 
 
 def resolve_stem_figure_anchors(stem: str, stem_figures: list[dict]) -> list[dict]:
@@ -576,6 +636,11 @@ def _content_figure(figure: dict) -> dict:
     caption = _optional_figure_caption(figure)
     if caption:
         item["caption"] = caption
+    number = _optional_figure_number(figure)
+    if number:
+        item["number"] = number
+    if figure.get("span_columns") is True:
+        item["span_columns"] = True
     return item
 
 
@@ -1461,7 +1526,9 @@ def sync_figure_display_metadata(publication: PublishedQuestion, content: dict) 
             row_group = _optional_figure_row_group(f) or None
             width_mm = _optional_figure_width_mm(f)
             align = _optional_figure_align(f) or None
-            out.append((anchor or None, host, layout, row_group, width_mm, align))
+            number = _optional_figure_number(f) or None
+            span_columns = bool(f.get("span_columns")) if f.get("span_columns") is True else False
+            out.append((anchor or None, host, layout, row_group, width_mm, align, number, span_columns))
         return out
 
     if _signature(old_figures) == _signature(new_figures):
@@ -1499,6 +1566,15 @@ def sync_figure_display_metadata(publication: PublishedQuestion, content: dict) 
             figure["align"] = align
         else:
             figure.pop("align", None)
+        number = _optional_figure_number(source)
+        if number:
+            figure["number"] = number
+        else:
+            figure.pop("number", None)
+        if source.get("span_columns") is True:
+            figure["span_columns"] = True
+        else:
+            figure.pop("span_columns", None)
     publication.content = {**(publication.content or {}), "figures": figures}
     publication.save(update_fields=["content"])
     return True

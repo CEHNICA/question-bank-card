@@ -104,10 +104,12 @@ from tiyouju import (  # noqa: E402  # noqa: E402
     cmd_enrich_submit,
     cmd_enrich_tasks,
     cmd_features,
+    cmd_figure_layout,
     cmd_figures,
     cmd_fix,
     cmd_folders,
     cmd_layout,
+    cmd_layout_check,
     cmd_library,
     cmd_locate,
     cmd_mcp_config,
@@ -175,10 +177,12 @@ from tiyouju import (  # noqa: E402  # noqa: E402
     show_dedup,
     show_detail,
     show_drafts,
+    show_figure_layout,
     show_figures,
     show_fix,
     show_folders,
     show_layout,
+    show_layout_check,
     show_library,
     show_locate,
     show_mcp_config,
@@ -241,9 +245,21 @@ def main(argv: list[str] | None = None) -> int:
         result = COMMANDS[args.command](client, args)
     except CliError as error:
         if args.json:
-            print(json.dumps({"error": str(error), "code": error.code}))
+            err_payload = {"error": str(error), "code": error.code}
+            if error.error_code:
+                err_payload["error_code"] = error.error_code
+            if error.details:
+                err_payload.update(error.details)
+            print(json.dumps(err_payload))
         else:
-            print(f"出错了：{error}", file=sys.stderr)
+            code_tag = f"[{error.error_code}] " if error.error_code else ""
+            print(f"出错了：{code_tag}{error}", file=sys.stderr)
+            if error.details.get("valid_range"):
+                print(f"合法范围：{json.dumps(error.details['valid_range'], ensure_ascii=False)}", file=sys.stderr)
+            if error.details.get("candidates"):
+                print("可用锚点候选：", file=sys.stderr)
+                for idx, cand in enumerate(error.details["candidates"], 1):
+                    print(f"  {idx}. {cand}", file=sys.stderr)
         return error.code
     if args.json:
         print(json.dumps(result, indent=2))
@@ -327,10 +343,12 @@ __all__ = [
     "cmd_enrich_submit",
     "cmd_enrich_tasks",
     "cmd_features",
+    "cmd_figure_layout",
     "cmd_figures",
     "cmd_fix",
     "cmd_folders",
     "cmd_layout",
+    "cmd_layout_check",
     "cmd_library",
     "cmd_locate",
     "cmd_mcp_config",
@@ -406,10 +424,12 @@ __all__ = [
     "show_dedup",
     "show_detail",
     "show_drafts",
+    "show_figure_layout",
     "show_figures",
     "show_fix",
     "show_folders",
     "show_layout",
+    "show_layout_check",
     "show_library",
     "show_locate",
     "show_mcp_config",

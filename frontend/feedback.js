@@ -814,21 +814,41 @@
     canvas.addEventListener("pointerup", finishStroke);
     canvas.addEventListener("pointercancel", finishStroke);
 
-    undoBtn.addEventListener("click", () => {
+    const applyFeedbackUndo = () => {
       const prev = undoStack.pop();
       if (prev) ctx.putImageData(prev, 0, 0);
       undoBtn.disabled = undoStack.length === 0;
+      window.Undo?.notify?.("feedback-annotate");
+      return Boolean(prev);
+    };
+
+    undoBtn.addEventListener("click", () => {
+      applyFeedbackUndo();
     });
 
     resetBtn.addEventListener("click", () => {
       undoStack.length = 0;
       undoBtn.disabled = true;
+      window.Undo?.notify?.("feedback-annotate");
       resetRequested = true;
       const baseUrl = item.has_original
         ? `/api/feedback/images/${encodeURIComponent(item.id)}?original=1&t=${Date.now()}`
         : `${item.image_url}&t=${Date.now()}`;
       loadImageUrl(baseUrl);
     });
+
+    if (window.Undo && typeof window.Undo.scope === "function") {
+      const fbUndo = window.Undo.scope("feedback-annotate");
+      fbUndo.registerAdapter({
+        priority: 90,
+        isActive: () => backdrop.isConnected,
+        canUndo: () => undoStack.length > 0,
+        canRedo: () => false,
+        peekUndoLabel: () => "截图标注",
+        undo: applyFeedbackUndo,
+      });
+      window.Undo.pushActiveScope("feedback-annotate");
+    }
 
     const onEsc = (ev) => {
       if (ev.key === "Escape") {
@@ -837,7 +857,13 @@
       }
     };
     doc.addEventListener("keydown", onEsc);
-    backdrop._cleanup = () => doc.removeEventListener("keydown", onEsc);
+    backdrop._cleanup = () => {
+      doc.removeEventListener("keydown", onEsc);
+      if (window.Undo && typeof window.Undo.scope === "function") {
+        window.Undo.popActiveScope("feedback-annotate");
+        window.Undo.scope("feedback-annotate").unregisterAdapter();
+      }
+    };
 
     cancelBtn.addEventListener("click", closeAnnotator);
     backdrop.addEventListener("click", (ev) => {

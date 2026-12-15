@@ -701,6 +701,29 @@ class IndependentAISettingsTests(TestCase):
                 service.test_connection(confirmation)
         self.network.assert_not_called()
 
+    def test_issue101_single_source_catalog_and_m31_thinking_error_message(self):
+        from . import companion_client, provider_catalog
+
+        payload = provider_catalog.catalog_payload()
+        services = {item["key"]: item for item in payload["services"]}
+        minimax = services["minimax"]
+        self.assertIn("MiniMax-M3.1-Flash-Preview", minimax["reading_suggested_models"])
+        self.assertIn("MiniMax-M4", minimax["answer_suggested_models"])
+        self.assertEqual(minimax["model_metadata"]["MiniMax-M3.1-Flash-Preview"]["thinking"], "required")
+        self.assertIs(companion_client.FAST_MODEL_SUGGESTIONS, provider_catalog.FAST_MODEL_SUGGESTIONS)
+        with self.assertRaisesRegex(service.ServiceError, "启用深度思考"):
+            service._build_chat_payload(
+                {
+                    "provider": "minimax",
+                    "model": "MiniMax-M3.1-Flash-Preview",
+                    "thinking": False,
+                    "reasoning_effort": "high",
+                },
+                "test",
+                [],
+                64,
+            )
+
     def test_minimax_still_rejects_wrong_image_or_incomplete_final_answer_without_fallback(self):
         self.configure_minimax()
         self.network.side_effect = None

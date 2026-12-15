@@ -124,7 +124,20 @@ function basePayload() {
       services: [
         { key: "mineru", label: "MinerU", roles: ["cutting"], signup: "", note: "" },
         { key: "modelscope", label: "魔搭", engine: "modelscope_qwen", roles: ["reading", "answering"], recommended: true, reading_default_model: "Qwen/Qwen3.5-35B-A3B", reading_suggested_models: ["Qwen/Qwen3.5-35B-A3B"], answer_defaults: { model: "Qwen/Qwen3.5-35B-A3B", base_url: "https://api-inference.modelscope.cn/v1", supports_images: true, thinking: true } },
-        { key: "minimax", label: "MiniMax", engine: "minimax_m3", roles: ["reading", "answering"], reading_default_model: "MiniMax-M3", reading_suggested_models: ["MiniMax-M3"], answer_defaults: { model: "MiniMax-M3.1-Flash-Preview", base_url: "https://api.minimax.cn/v1", supports_images: true, thinking: true } },
+        {
+          key: "minimax",
+          label: "MiniMax",
+          engine: "minimax_m3",
+          roles: ["reading", "answering"],
+          reading_default_model: "MiniMax-M3",
+          reading_suggested_models: ["MiniMax-M3.1-Flash-Preview", "MiniMax-M3", "DeepSeek-Flash", "MiniMax-M4"],
+          answer_suggested_models: ["MiniMax-M4", "DeepSeek-Flash", "MiniMax-M3", "MiniMax-Custom-From-Backend"],
+          model_metadata: {
+            "MiniMax-M3.1-Flash-Preview": { thinking: "required", note: "思考不可关闭" },
+            "MiniMax-M3": { thinking: "optional" },
+          },
+          answer_defaults: { model: "MiniMax-M4", base_url: "https://api.minimax.cn/v1", supports_images: true, thinking: true },
+        },
         { key: "siliconflow", label: "硅基流动", engine: "siliconflow_qwen3", roles: ["reading", "answering"], reading_default_model: "Qwen/Qwen3-VL-32B-Instruct", reading_suggested_models: [], answer_defaults: { model: "Qwen/Qwen3-VL-32B-Instruct", base_url: "https://api.siliconflow.cn/v1", supports_images: true, thinking: false } },
         { key: "deepseek", label: "DeepSeek", roles: ["answering"], answer_defaults: { model: "deepseek-v4-pro", base_url: "https://api.deepseek.com", supports_images: false, thinking: true } },
         { key: "doubao", label: "豆包", roles: ["answering"], answer_defaults: { model: "ep-1234", base_url: "https://ark.cn-beijing.volces.com/api/v3", supports_images: false, thinking: true } },
@@ -381,6 +394,64 @@ function basePayload() {
   assert.equal(confirmPromptCalls, 0, "does not show redundant save-before-test confirm dialog");
   assert.equal(step4Saves, 1, "saves automatically before testing");
   assert.equal(step4Tests, 1, "runs connection test right after save");
+
+  // 5. #101：前端不再硬编码 ANSWER_SUGGESTED_MODELS；后端下发模型自动进入候选；M3.1 自动锁定深度思考开关
+  assert.doesNotMatch(apiJs, /const ANSWER_SUGGESTED_MODELS\s*=/, "frontend must not hardcode ANSWER_SUGGESTED_MODELS");
+  const m31Harness = createHarness(async () => {
+    const p = basePayload();
+    p.reading.primary = "minimax_m3";
+    p.credentials.minimax = { configured: true, count: 1 };
+    p.answering = {
+      mode: "api",
+      provider: "minimax",
+      profiles: {
+        minimax: { model: "MiniMax-M3", base_url: "https://api.minimax.cn/v1", supports_images: true, thinking: false },
+      },
+      features: { ai_answer: true, knowledge_tags: false },
+      on_intake: { answer: false },
+    };
+    return { ok: true, status: 200, text: async () => JSON.stringify(p) };
+  });
+  await m31Harness.windowObj.APISettings.mount(m31Harness.host, {
+    mode: "inline",
+    toast: (m, t) => m31Harness.toasts.push({ m, t }),
+    confirm: async () => true,
+  });
+
+  const readingList = m31Harness.nodes.get("apiReadingModels-minimax");
+  assert.ok(readingList, "reading datalist exists");
+  const readingOptions = readingList.children.map((o) => o.value);
+  assert.ok(readingOptions.includes("MiniMax-M3.1-Flash-Preview"), "reading suggested includes M3.1");
+
+  const ansList = m31Harness.nodes.get("apiAnswerModels-minimax");
+  assert.ok(ansList, "answering datalist exists");
+  const ansOptions = ansList.children.map((o) => o.value);
+  assert.ok(ansOptions.includes("MiniMax-Custom-From-Backend"), "answering suggested comes from backend catalog");
+
+  const findNodes = (root, pred, acc = []) => {
+    if (!root) return acc;
+    if (pred(root)) acc.push(root);
+    for (const c of root.children || []) findNodes(c, pred, acc);
+    return acc;
+  };
+  const ansModelInput = findNodes(m31Harness.host, (n) => n.tagName === "INPUT" && n.attributes.list === "apiAnswerModels-minimax")[0];
+  const switchRows = findNodes(m31Harness.host, (n) => n.className === "settings-switch");
+  const thinkingRow = switchRows.find((r) => r.children[0]?.children?.[0]?.textContent?.includes("启用深度思考"));
+  assert.ok(ansModelInput && thinkingRow, "answering model input and thinking switch exist");
+  assert.equal(thinkingRow._switchInput.disabled, false, "M3 allows toggling thinking");
+  assert.equal(thinkingRow._switchInput.checked, false, "M3 respects thinking=false");
+
+  // 切换到 M3.1-Flash-Preview -> 自动勾选并禁用思考开关，提示「该模型思考不可关闭」
+  ansModelInput.value = "MiniMax-M3.1-Flash-Preview";
+  ansModelInput.trigger("input");
+  assert.equal(thinkingRow._switchInput.checked, true, "M3.1 forces thinking on");
+  assert.equal(thinkingRow._switchInput.disabled, true, "M3.1 disables thinking toggle");
+  assert.match(thinkingRow._hintEl.textContent, /该模型思考不可关闭/);
+
+  // 切回 M3 -> 解锁开关
+  ansModelInput.value = "MiniMax-M3";
+  ansModelInput.trigger("input");
+  assert.equal(thinkingRow._switchInput.disabled, false, "switching back to M3 unlocks thinking toggle");
 
   console.log("unified credentials UI tests: OK");
 })();

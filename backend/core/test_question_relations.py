@@ -95,3 +95,49 @@ class RelationTests(transfer_tests.TransferFixture):
         self.assertEqual(library_transfer.plan_merge(archive)["report"]["新增题目关联"], 0)
         library_transfer.undo_last_merge()
         self.assertEqual(QuestionRelation.objects.get().parent_id, self.b.pk)
+
+    def test_truncate_math_stem_preserves_inline_and_display_delimiters(self):
+        # 1. 短题干原样返回
+        short = r"设 $\alpha_1,\alpha_2$ 线性无关，求 $k$。"
+        self.assertEqual(relations.truncate_math_stem(short, 160), short)
+
+        # 2. 超过 160 字符且含 3+ 行内公式，切点落在第 4 个公式中间
+        stem = (
+            r"设 $\alpha_1,\alpha_2,\cdots,\alpha_n$ 是 $K^s$ 中的列向量组。"
+            r"如果这个列向量组线性相关，它跟线性方程组有什么联系？"
+            r"把定义中的关系式 $c_1\alpha_1 + c_2\alpha_2 + \cdots + c_n\alpha_n = 0$ "
+            r"改写成矩阵乘积形式 $A\mathbf{x}=\mathbf{0}$，并说明非零解的含义。"
+        )
+        self.assertGreater(len(stem), 160)
+        out = relations.truncate_math_stem(stem, 160)
+        self.assertTrue(out.endswith("…"))
+        self.assertFalse(out[:-1].endswith("$"))
+        self.assertEqual(out.count("$") % 2, 0)
+        self.assertEqual(out.count("{"), out.count("}"))
+        self.assertIn(r"$\alpha_1,\alpha_2,\cdots,\alpha_n$", out)
+        self.assertIn(r"$K^s$", out)
+
+        # 3. 切点落在 $$...$$ 正中间时，绝不留下单个 $
+        prefix = "甲" * 155
+        display_stem = prefix + r"$$\frac{a+b}{c+d} + \sum_{i=1}^{n} x_i = 0$$" + "后续说明文字"
+        out_disp = relations.truncate_math_stem(display_stem, 160)
+        self.assertTrue(out_disp.endswith("…"))
+        self.assertEqual(out_disp.count("$"), 0)
+        self.assertEqual(out_disp, prefix + "…")
+
+        # 4. 切点落在 \begin{array}...\end{array} 中间时，完整回退到段边界
+        arr_stem = "甲" * 150 + r"\begin{array}{cc}1 & 2\\3 & 4\end{array}" + "收尾"
+        out_arr = relations.truncate_math_stem(arr_stem, 160)
+        self.assertTrue(out_arr.endswith("…"))
+        self.assertNotIn(r"\begin{array}", out_arr)
+
+        # 5. tree() 返回的节点 stem 走安全截断且携带 short_id 和 number
+        self.b.content = {**self.b.content, "stem": stem}
+        self.b.save(update_fields=["content"])
+        self.add(self.a, self.b)
+        payload = relations.tree(self.a, direct=True)
+        node = payload["nodes"][str(self.b.pk)]
+        self.assertEqual(node["short_id"], library.short_id_for(self.b.pk))
+        self.assertEqual(node["number"], self.b.number)
+        self.assertEqual(node["stem"].count("$") % 2, 0)
+        self.assertTrue(node["stem"].endswith("…"))

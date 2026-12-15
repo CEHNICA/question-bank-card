@@ -241,6 +241,110 @@ for (const mode of ["edit", "display", "print"]) {
   );
 }
 
+// #103: custom-width figures must never flex-shrink, while keeping max-width: 100% cap and print-context parity.
+const customWidthRule = styles.match(/\.qb-figure\.has-custom-width\s*\{([^}]*)\}/);
+assert.ok(customWidthRule, ".qb-figure.has-custom-width rule must exist");
+assert.match(customWidthRule[1], /flex:\s*0\s+0\s+auto/, "width_mm is FIXED and must not be squished by flex-shrink");
+assert.match(customWidthRule[1], /max-width:\s*100%/, "max-width: 100% guard prevents oversized width_mm from overflowing paper");
+assert.match(
+  styles,
+  /\.print-flow\s+\.qb-figures\[data-row-fit\][\s\S]{0,160}flex-direction:\s*row;\s*flex-wrap:\s*wrap/,
+  "print context explicitly keeps flex-direction: row and flex-wrap: wrap so exam output does not drift"
+);
+
+// #103: computeStemRowFit computes wrap from fixed paper width (A4 168/178mm & A3 180/184mm) regardless of screen pane width.
+assert.equal(typeof QB.computeStemRowFit, "function", "QBRender must export computeStemRowFit");
+assert.equal(
+  QB.computeStemRowFit([{ slot: "stem" }, { slot: "stem" }], { colWidthMm: 178 }),
+  false,
+  "two default 320px (~84.7mm) figures exceed 178mm*0.96 -> stacked (data-row-fit=0)"
+);
+assert.equal(
+  QB.computeStemRowFit([{ slot: "stem", width_mm: 60 }, { slot: "stem", width_mm: 60 }], { colWidthMm: 178 }),
+  true,
+  "two 60mm figures fit cleanly side-by-side at A4 178mm"
+);
+assert.equal(
+  QB.computeStemRowFit([{ slot: "stem", width_mm: 60, layout: "block" }, { slot: "stem", width_mm: 60 }], { colWidthMm: 178 }),
+  false,
+  "explicit layout=block keeps stacked even after shrinking width_mm to 60mm"
+);
+assert.equal(
+  QB.computeStemRowFit([{ slot: "stem", width_mm: 80 }, { slot: "stem", width_mm: 80 }], { colWidthMm: 168 }),
+  false,
+  "A4 narrow 168mm stacks two 80mm figures (163.7 > 161.3)"
+);
+assert.equal(
+  QB.computeStemRowFit([{ slot: "stem", width_mm: 80 }, { slot: "stem", width_mm: 80 }], { colWidthMm: 184 }),
+  true,
+  "A3 wide 184mm fits two 80mm figures side-by-side"
+);
+
+// #103: updateRowGroupGeometry prioritizes width_mm and uses one unified rule for inferred and explicit row_group.
+const makeRowGroup = (inferred) => {
+  const mkFrame = (mm, natW) => ({
+    classList: { contains: (c) => c === "qb-figure" },
+    dataset: mm != null ? { widthMm: String(mm) } : {},
+    querySelector: (sel) => (sel === "img" ? { naturalWidth: natW, naturalHeight: 200 } : null),
+  });
+  const props = new Map();
+  return {
+    dataset: inferred ? { inferred: "1" } : {},
+    children: [mkFrame(60, 800), mkFrame(120, 400)],
+    style: {
+      gridTemplateColumns: "",
+      setProperty(k, v) { props.set(k, v); },
+      getProperty(k) { return props.get(k); },
+    },
+  };
+};
+const explicitGroup = makeRowGroup(false);
+const inferredGroup = makeRowGroup(true);
+QB.updateRowGroupGeometry(explicitGroup);
+QB.updateRowGroupGeometry(inferredGroup);
+assert.equal(
+  explicitGroup.style.gridTemplateColumns,
+  "minmax(0, 60.00fr) minmax(0, 120.00fr)",
+  "explicit row_group weights by width_mm (60:120), NOT naturalWidth (800:400)"
+);
+assert.equal(
+  inferredGroup.style.gridTemplateColumns,
+  explicitGroup.style.gridTemplateColumns,
+  "inferred row_group and explicit row_group produce identical column ratios for identical inputs"
+);
+
+// #90: CLI/MCP layout_check (backend/core/figure_layout_api.py) must stay strictly aligned
+// with exam-layout.js wrap-downgrade thresholds and CLI-written width_mm export path.
+const figureLayoutApi = fs.readFileSync(path.join(root, "backend/core/figure_layout_api.py"), "utf8");
+const qbRenderSrc = fs.readFileSync(path.join(root, "frontend/qb-render.js"), "utf8");
+const apiRatio = figureLayoutApi.match(/WRAP_MAX_WIDTH_RATIO\s*=\s*(\d+(?:\.\d+)?)/);
+const apiRemText = figureLayoutApi.match(/WRAP_MIN_REMAINING_TEXT_MM\s*=\s*(\d+(?:\.\d+)?)/);
+const apiMaxH = figureLayoutApi.match(/WRAP_MAX_HEIGHT_MM\s*=\s*(\d+(?:\.\d+)?)/);
+const apiDpi = figureLayoutApi.match(/PREVIEW_FIGURE_DPI\s*=\s*(\d+(?:\.\d+)?)/);
+const apiPageCap = figureLayoutApi.match(/PAGE_HEIGHT_CAP_MM\s*=\s*(\d+(?:\.\d+)?)/);
+assert.ok(apiRatio && apiRemText && apiMaxH && apiDpi && apiPageCap, "figure_layout_api.py declares parity constants");
+
+const jsWrapLine = examLayout.match(/const maxWrapWidthPx = Math\.min\(colWidthPx \* (\d+(?:\.\d+)?),\s*Math\.max\(0,\s*colWidthPx - (\d+(?:\.\d+)?) \* MM\)\)/);
+const jsWrapHeight = examLayout.match(/const maxWrapHeightPx = (\d+(?:\.\d+)?) \* MM/);
+assert.ok(jsWrapLine && jsWrapHeight, "exam-layout.js declares wrap-downgrade thresholds");
+assert.equal(Number(apiRatio[1]), Number(jsWrapLine[1]), "layout_check wrap width ratio matches exam-layout.js (0.58)");
+assert.equal(Number(apiRemText[1]), Number(jsWrapLine[2]), "layout_check min remaining text width matches exam-layout.js (40mm)");
+assert.equal(Number(apiMaxH[1]), Number(jsWrapHeight[1]), "layout_check max wrap height matches exam-layout.js (140mm)");
+assert.equal(Number(apiDpi[1]), Number(naturalDpi), "layout_check DPI matches exam-layout.js & Word export (150)");
+assert.equal(Number(apiPageCap[1]), Number(pageHeightMm), "layout_check page height cap matches exam-layout.js & Word export (210mm)");
+
+// CLI-written width_mm flows cleanly into both browser print preview (dataset.figureWidth)
+// and Word export (library._optional_figure_width_mm -> _figure_paper_size(forced_mm=...)).
+assert.match(qbRenderSrc, /image\.dataset\.figureWidth\s*=\s*String\(customWidthMm\)/,
+  "CLI-written figure.width_mm propagates to preview img.dataset.figureWidth");
+assert.match(exporter, /library\._optional_figure_width_mm\(figure\)/,
+  "CLI-written figure.width_mm propagates to Word export item metadata");
+const cliWidthMm = 62;
+const previewWrittenMm = Math.min(Math.max(5, Math.min(cliWidthMm, 178)), textWidthMm);
+const wordWrittenMm = Math.min(cliWidthMm, textWidthMm);
+assert.ok(Math.abs(previewWrittenMm - wordWrittenMm) <= 1.0,
+  `CLI 62mm figure matches between preview (${previewWrittenMm}mm) and Word (${wordWrittenMm}mm) within ±1mm`);
+
 console.log(`figure layout parity: ${naturalDpi} dpi figures, ${gapPx}px gap, `
   + `${textWidthMm}mm text area; four 240px diagrams -> ${wrap(four).join('+')} per row, `
   + `the three scanned diagrams -> ${wrap([279, 231, 210]).join('+')} per row `

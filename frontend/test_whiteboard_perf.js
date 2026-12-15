@@ -1,0 +1,141 @@
+const test = require("node:test");
+const assert = require("node:assert/strict");
+const fs = require("node:fs");
+const path = require("node:path");
+
+const root = path.join(__dirname, "..");
+const WhiteboardPerf = require("./whiteboard/whiteboard-perf.js");
+
+function createFakeIndexedDb() {
+  const stores = { boards: new Map(), meta: new Map() };
+  const makeReq = (value) => {
+    const req = { result: value, onsuccess: null, onerror: null };
+    queueMicrotask(() => { if (req.onsuccess) req.onsuccess(); });
+    return req;
+  };
+  const db = {
+    objectStoreNames: { contains: (name) => Object.prototype.hasOwnProperty.call(stores, name) },
+    createObjectStore: (name) => { if (!stores[name]) stores[name] = new Map(); },
+    transaction: (names) => {
+      const tx = {
+        oncomplete: null,
+        onerror: null,
+        objectStore: (storeName) => {
+          const map = stores[storeName];
+          const keyField = storeName === "boards" ? "id" : "key";
+          return {
+            get: (k) => makeReq(map.get(k)),
+            put: (v) => { map.set(v[keyField], v); return makeReq(v[keyField]); },
+            delete: (k) => { map.delete(k); return makeReq(undefined); },
+            getAll: () => makeReq([...map.values()]),
+          };
+        },
+      };
+      void names;
+      queueMicrotask(() => { if (tx.oncomplete) tx.oncomplete(); });
+      return tx;
+    },
+  };
+  return {
+    stores,
+    open: () => {
+      const req = { result: db, onupgradeneeded: null, onsuccess: null, onerror: null };
+      queueMicrotask(() => {
+        if (req.onupgradeneeded) req.onupgradeneeded();
+        if (req.onsuccess) req.onsuccess();
+      });
+      return req;
+    },
+  };
+}
+
+test("#95 A+H: all 7 perf marks, report durations, and budget enforcement", () => {
+  const tracker = WhiteboardPerf.createPerfTracker({ perfEnabled: true });
+  WhiteboardPerf.STAGE_ORDER.forEach((stage) => tracker.mark(stage));
+  tracker.recordEditorMount();
+  for (let i = 0; i < 5; i += 1) tracker.recordEditorReuse();
+  tracker.setCacheHit(true);
+  tracker.setHydrateMode("json");
+  tracker.setStrokeCount(100);
+
+  const report = tracker.report();
+  assert.deepEqual(report.stages, [
+    "wb:boot:start",
+    "wb:dom:ready",
+    "wb:editor:mounted",
+    "wb:board:fetched",
+    "wb:strokes:hydrated",
+    "wb:first:frame",
+    "wb:interactive",
+  ]);
+  assert.equal(report.editorMounts, 1);
+  assert.equal(report.editorReuses, 5);
+  assert.equal(report.cacheHit, true);
+  assert.equal(report.hydrateMode, "json");
+  assert.equal(report.budget.shellVisible, 150);
+  assert.equal(report.budget.blankInteractive, 300);
+  assert.equal(report.budget.mediumHydrate, 800);
+  assert.equal(report.budget.cachedSwitch, 200);
+  assert.equal(typeof report.durations.bootToInteractive, "number");
+  assert.equal(report.overBudget.length, 0);
+});
+
+test("#95 F: IndexedDB board cache supports put/get/getLatestForPub, SWR freshness check, and 24-entry LRU cap", async () => {
+  const fakeIdb = createFakeIndexedDb();
+  const cache = WhiteboardPerf.createBoardCache(fakeIdb);
+
+  const boardA = {
+    id: "board-a",
+    publication_id: "pub-1",
+    title: "草稿 A",
+    paper_style: "grid",
+    stroke_count: 12,
+    updated_at: "2026-12-15T01:00:00Z",
+    scene_json: { version: 1, elements: [{ name: "stroke", id: "s1", data: [] }] },
+    svg: "<svg></svg>",
+  };
+  await cache.put(boardA);
+
+  const got = await cache.get("board-a");
+  assert.equal(got.id, "board-a");
+  assert.equal(got.stroke_count, 12);
+  assert.deepEqual(got.scene_json.elements.length, 1);
+
+  const byPub = await cache.getLatestForPub("pub-1");
+  assert.equal(byPub.id, "board-a");
+
+  assert.equal(WhiteboardPerf.isServerBoardNewer(got, { ...boardA }), false);
+  assert.equal(
+    WhiteboardPerf.isServerBoardNewer(got, { ...boardA, updated_at: "2026-12-15T01:05:00Z", stroke_count: 15 }),
+    true,
+  );
+
+  // LRU eviction caps cache at 24 boards
+  for (let i = 0; i < 30; i += 1) {
+    await cache.put({ id: `board-${i}`, stroke_count: i, updated_at: `2026-12-15T02:${String(i).padStart(2, "0")}:00Z` });
+  }
+  assert.ok(fakeIdb.stores.boards.size <= 24, `expected <= 24 cached boards, got ${fakeIdb.stores.boards.size}`);
+});
+
+test("#95 B+C+D+E+Supplement: whiteboard.js wires editor reuse, async dirty save, JSON hydration, toSVGAsync, and idle deferral", () => {
+  const wbJs = fs.readFileSync(path.join(root, "frontend/whiteboard/whiteboard.js"), "utf8");
+  const wbHtml = fs.readFileSync(path.join(root, "frontend/whiteboard/index.html"), "utf8");
+  const urlsPy = fs.readFileSync(path.join(root, "backend/qb_server/urls.py"), "utf8");
+  const backendPy = fs.readFileSync(path.join(root, "backend/core/library_whiteboard.py"), "utf8");
+
+  assert.match(wbHtml, /\/whiteboard-perf\.js/, "index.html loads whiteboard-perf.js");
+  assert.match(wbHtml, /id="wbSyncBar"/, "index.html renders thin revalidation sync bar");
+  assert.match(urlsPy, /"whiteboard-perf\.js"/, "urls.py serves whiteboard-perf.js");
+  assert.match(backendPy, /def _read_scene_json\(/, "backend reads scene.json fast snapshot");
+  assert.match(backendPy, /def _write_scene_json\(/, "backend persists scene.json fast snapshot");
+
+  assert.match(wbJs, /window\.__wbPerf\s*=/, "exposes window.__wbPerf()");
+  assert.match(wbJs, /function softResetEditorInstance\(/, "implements soft-reset editor reuse without remove/innerHTML");
+  assert.match(wbJs, /if \(state\.editor && !forceRebuild && softResetEditorInstance\(state\.editor\)\)/, "mountEditor reuses existing instance");
+  assert.doesNotMatch(wbJs, /if \(state\.dirty\) await saveCurrentBoard\(/, "loadBoardById/openOrCreate must NOT serially await dirty save");
+  assert.match(wbJs, /if \(state\.dirty\) flushDirtyBoardInBackground\(\)/, "dirty save runs in background without blocking board switch");
+  assert.match(wbJs, /toSVGAsync\(/, "uses js-draw toSVGAsync for non-blocking SVG generation");
+  assert.match(wbJs, /function serializeBoardSceneJson\(/, "serializes structured JSON elements via js-draw serialize()");
+  assert.match(wbJs, /function hydrateEditorFromSceneJson\(/, "hydrates via AbstractComponent.deserialize + single uniteCommands batch");
+  assert.match(wbJs, /scheduleIdleTask\(/, "defers non-critical setup to idle period after first paint");
+});

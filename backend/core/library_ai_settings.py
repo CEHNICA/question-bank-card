@@ -1302,7 +1302,7 @@ def _build_chat_payload(
         payload["reasoning_split"] = True
         if _is_minimax_m31(config["model"]):
             if not config["thinking"]:
-                raise ServiceError("MiniMax M3.1 的思考不能关闭，请重新保存模型设置。")
+                raise ServiceError("MiniMax M3.1 必须开启深度思考，请回到设置打开「启用深度思考」后重试。")
             payload["thinking"] = {"type": "adaptive"}
             payload["reasoning_effort"] = config["reasoning_effort"]
         elif config["model"] == "MiniMax-M3":

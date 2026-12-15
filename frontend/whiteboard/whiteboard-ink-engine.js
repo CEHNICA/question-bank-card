@@ -103,6 +103,194 @@
     return ((d1 > 0 && d2 < 0) || (d1 < 0 && d2 > 0)) && ((d3 > 0 && d4 < 0) || (d3 < 0 && d4 > 0));
   }
 
+  function segmentIntersectionPoint(a, b, c, d) {
+    const rx = b.x - a.x;
+    const ry = b.y - a.y;
+    const sx = d.x - c.x;
+    const sy = d.y - c.y;
+    const den = rx * sy - ry * sx;
+    if (Math.abs(den) <= 1e-8) return null;
+    const qpx = c.x - a.x;
+    const qpy = c.y - a.y;
+    const t = (qpx * sy - qpy * sx) / den;
+    const u = (qpx * ry - qpy * rx) / den;
+    return {
+      x: a.x + t * rx,
+      y: a.y + t * ry,
+      t,
+      u,
+    };
+  }
+
+  function resampleToCount(pts, targetCount = 24) {
+    if (!Array.isArray(pts) || pts.length < 2) return pts ? pts.slice() : [];
+    const count = Math.max(3, Math.round(Number(targetCount) || 24));
+    const total = polylineLength(pts);
+    if (total <= 1e-6) return pts.map((p) => ({ x: p.x, y: p.y }));
+    const step = total / (count - 1);
+    const out = [{ x: pts[0].x, y: pts[0].y }];
+    let acc = 0;
+    let prev = pts[0];
+    for (let i = 1; i < pts.length && out.length < count - 1; i += 1) {
+      const cur = pts[i];
+      let segLen = dist(prev, cur);
+      if (segLen <= 1e-6) continue;
+      while (acc + segLen >= step && out.length < count - 1) {
+        const remain = step - acc;
+        const ratio = remain / segLen;
+        const np = {
+          x: prev.x + (cur.x - prev.x) * ratio,
+          y: prev.y + (cur.y - prev.y) * ratio,
+        };
+        out.push(np);
+        prev = np;
+        segLen = dist(prev, cur);
+        acc = 0;
+      }
+      acc += segLen;
+      prev = cur;
+    }
+    const last = pts[pts.length - 1];
+    out.push({ x: last.x, y: last.y });
+    return out;
+  }
+
+  /**
+   * PaleoSketch 尺度无关方向特征：
+   * - DCR (Direction Change Ratio): 最大局部转向 / 平均局部转向，区分平滑曲线与尖角折线
+   * - NDDE (Normalized Distance between Direction Extremes): 方向极值间弧长 / 总弧长
+   */
+  function computeDirectionFeatures(pts) {
+    if (!Array.isArray(pts) || pts.length < 3) {
+      return { dcr: 1, ndde: 1, maxTurnRad: 0, meanTurnRad: 0, cornerCount: 0, rdpPts: pts ? pts.slice() : [] };
+    }
+    const bbox = bboxOfPoints(pts);
+    const pathLen = polylineLength(pts);
+    // 密集笔迹均匀重采样至 24 点并用跨步弦向量算转向；稀疏笔迹（<12 点）直接按原顶点算转向，避免线性插值制造虚假 0° 折段抬高 DCR
+    const isSparse = pts.length < 12;
+    const work = isSparse ? pts : resampleToCount(pts, 24);
+    const stride = isSparse ? 1 : Math.max(1, Math.min(3, Math.floor((work.length - 1) / 6)));
+    const segAngles = [];
+    for (let i = 0; i + stride < work.length; i += stride) {
+      const dx = work[i + stride].x - work[i].x;
+      const dy = work[i + stride].y - work[i].y;
+      if (Math.hypot(dx, dy) > 1e-5) {
+        segAngles.push(Math.atan2(dy, dx));
+      }
+    }
+    if (segAngles.length < 2) {
+      const rdpPts = simplifyRDP(pts, Math.max(3, bbox.maxDim * 0.07));
+      return { dcr: 1, ndde: 1, maxTurnRad: 0, meanTurnRad: 0, cornerCount: Math.max(0, rdpPts.length - 2), rdpPts };
+    }
+    let sumTurn = 0;
+    let maxTurnRad = 0;
+    const unwrapped = [segAngles[0]];
+    for (let i = 1; i < segAngles.length; i += 1) {
+      const delta = normalizeAngle(segAngles[i] - segAngles[i - 1]);
+      const absDelta = Math.abs(delta);
+      sumTurn += absDelta;
+      if (absDelta > maxTurnRad) maxTurnRad = absDelta;
+      unwrapped.push(unwrapped[i - 1] + delta);
+    }
+    const meanTurnRad = sumTurn / Math.max(1, segAngles.length - 1);
+    const dcr = meanTurnRad > 1e-4 ? (maxTurnRad / meanTurnRad) : 1;
+
+    let minIdx = 0;
+    let maxIdx = 0;
+    for (let i = 1; i < unwrapped.length; i += 1) {
+      if (unwrapped[i] < unwrapped[minIdx]) minIdx = i;
+      if (unwrapped[i] > unwrapped[maxIdx]) maxIdx = i;
+    }
+    const ndde = Math.abs(maxIdx - minIdx) / Math.max(1, unwrapped.length - 1);
+    const rdpEps = Math.max(2.5, Math.min(bbox.maxDim * 0.08, pathLen * 0.045));
+    const rdpPts = simplifyRDP(pts, rdpEps);
+    return {
+      dcr,
+      ndde,
+      maxTurnRad,
+      meanTurnRad,
+      cornerCount: Math.max(0, rdpPts.length - 2),
+      rdpPts,
+    };
+  }
+
+  /**
+   * Taubin 代数圆拟合（对 30°~150° 小弧零收缩偏差，远稳于三点定圆）
+   */
+  function fitCircleAlgebraic(pts) {
+    if (!Array.isArray(pts) || pts.length < 3) return null;
+    const n = pts.length;
+    let meanX = 0;
+    let meanY = 0;
+    for (let i = 0; i < n; i += 1) {
+      meanX += pts[i].x;
+      meanY += pts[i].y;
+    }
+    meanX /= n;
+    meanY /= n;
+
+    let Mxx = 0;
+    let Myy = 0;
+    let Mxy = 0;
+    let Mxz = 0;
+    let Myz = 0;
+    let Mzz = 0;
+    for (let i = 0; i < n; i += 1) {
+      const u = pts[i].x - meanX;
+      const v = pts[i].y - meanY;
+      const z = u * u + v * v;
+      Mxx += u * u;
+      Myy += v * v;
+      Mxy += u * v;
+      Mxz += u * z;
+      Myz += v * z;
+      Mzz += z * z;
+    }
+    Mxx /= n;
+    Myy /= n;
+    Mxy /= n;
+    Mxz /= n;
+    Myz /= n;
+    Mzz /= n;
+
+    const Mz = Mxx + Myy;
+    const CovXY = Mxx * Myy - Mxy * Mxy;
+    if (Mz <= 1e-9) return null;
+
+    const A3 = 4 * Mz;
+    const A2 = -3 * Mz * Mz - Mzz;
+    const A1 = Mzz * Mz + 4 * CovXY * Mz - Mxz * Mxz - Myz * Myz - Mz * Mz * Mz;
+    const A0 = Mxz * Mxz * Myy + Myz * Myz * Mxx - Mzz * CovXY - 2 * Mxz * Myz * Mxy + Mz * Mz * CovXY;
+    const A22 = A2 + A2;
+    const A33 = A3 + A3 + A3;
+
+    let x = 0;
+    let y = A0;
+    for (let iter = 0; iter < 20; iter += 1) {
+      const dy = A1 + x * (A22 + x * A33);
+      if (Math.abs(dy) <= 1e-12) break;
+      const xNew = x - y / dy;
+      if (!Number.isFinite(xNew)) break;
+      const yNew = A0 + xNew * (A1 + xNew * (A2 + xNew * A3));
+      if (Math.abs(yNew) >= Math.abs(y)) break;
+      x = xNew;
+      y = yNew;
+      if (Math.abs(y) <= 1e-10) break;
+    }
+
+    const det = x * x - x * Mz + CovXY;
+    if (Math.abs(det) <= 1e-10) return null;
+    const ux = (Mxz * (Myy - x) - Myz * Mxy) / (2 * det);
+    const uy = (Myz * (Mxx - x) - Mxz * Mxy) / (2 * det);
+    const r = Math.sqrt(Math.max(0, ux * ux + uy * uy + Mz));
+    if (!Number.isFinite(ux) || !Number.isFinite(uy) || !Number.isFinite(r) || r <= 1e-4) return null;
+    return {
+      cx: ux + meanX,
+      cy: uy + meanY,
+      r,
+    };
+  }
+
   function resamplePolyline(pts, step = 4) {
     if (!Array.isArray(pts) || pts.length < 2) return pts ? pts.slice() : [];
     const safeStep = Math.max(1, Number(step) || 4);
@@ -201,17 +389,92 @@
   }
 
   /**
-   * 去除末尾停顿期间产生的微小抖动点，避免影响几何拟合
+   * 预筛末尾轻回锋（#93）：判断最后 ~28% 采样点是否存在明确方向反转（>95°）且位移 >=2.3px 且不再前进
    */
-  function trimStationaryTail(pts, radiusPx = 5) {
-    if (!Array.isArray(pts) || pts.length < 4) return pts ? pts.slice() : [];
-    const end = pts[pts.length - 1];
-    let cut = pts.length - 1;
-    while (cut > 2 && dist(pts[cut - 1], end) <= radiusPx) {
-      cut -= 1;
+  function detectTailFlickCandidate(pts) {
+    if (!Array.isArray(pts) || pts.length < 3) return null;
+    const start = pts[0];
+    let tipIdx = 0;
+    let maxD = 0;
+    for (let i = 1; i < pts.length; i += 1) {
+      const d = dist(start, pts[i]);
+      if (d > maxD) {
+        maxD = d;
+        tipIdx = i;
+      }
     }
-    const trimmed = pts.slice(0, Math.min(pts.length, cut + 2));
-    return trimmed.length >= 2 ? trimmed : pts.slice();
+    if (maxD < 34 || tipIdx < 2 || tipIdx >= pts.length - 1) return null;
+    const tip = pts[tipIdx];
+    const end = pts[pts.length - 1];
+    const flickVec = { x: end.x - tip.x, y: end.y - tip.y };
+    const flickDisp = Math.hypot(flickVec.x, flickVec.y);
+    if (flickDisp < 2.3) return null;
+    const headPts = pts.slice(tipIdx);
+    const headLen = polylineLength(headPts);
+    const inTailWindow = tipIdx >= Math.floor(pts.length * 0.72) || headLen <= Math.max(14, maxD * 0.14);
+    if (!inTailWindow) return null;
+
+    const shaftDir = { x: (tip.x - start.x) / maxD, y: (tip.y - start.y) / maxD };
+    const angleFromShaftDeg = angleBetweenVectors(shaftDir, flickVec) / DEG;
+    if (angleFromShaftDeg < 95) return null;
+
+    for (let i = 1; i < headPts.length; i += 1) {
+      const proj = (headPts[i].x - tip.x) * shaftDir.x + (headPts[i].y - tip.y) * shaftDir.y;
+      if (proj > 1.2) return null;
+    }
+    if (headLen / Math.max(1e-6, flickDisp) > 1.85) return null;
+    return { tipIdx, maxD, flickDisp, headLen, angleFromShaftDeg };
+  }
+
+  /**
+   * #93: 去除末尾真正静止停顿产生的抖动点，绝不吃掉末尾方向反转的轻回锋
+   */
+  function trimStationaryTail(pts, radiusPx = 4.5) {
+    if (!Array.isArray(pts) || pts.length < 4) return pts ? pts.slice() : [];
+    const hasFlick = Boolean(detectTailFlickCandidate(pts));
+
+    // 1. 先检查末尾是否存在连续微小位移（< 0.8px 持续 >= 3 帧），遇到方向反转 (>90°) 立即停止裁剪
+    let cut = pts.length - 1;
+    let tinyRun = 0;
+    while (cut > 2) {
+      const stepLen = dist(pts[cut - 1], pts[cut]);
+      if (stepLen < 0.8) {
+        tinyRun += 1;
+        cut -= 1;
+      } else {
+        break;
+      }
+    }
+    let work = tinyRun >= 3 ? pts.slice(0, cut + 1) : pts.slice();
+    if (hasFlick) {
+      return work.length >= 2 ? work : pts.slice();
+    }
+
+    // 2. 非回锋场景：仅当末尾点真正来回震荡停留在小抖动团内（尾部路径长 >= 2.0 × 净位移）才裁掉，绝不裁掉干净小弧的单向运动末端
+    const maxBall = Math.min(Number(radiusPx) || 4.5, 2.4);
+    const end = work[work.length - 1];
+    let ballCut = work.length - 1;
+    while (ballCut > 2) {
+      const prev = work[ballCut - 1];
+      if (dist(prev, end) > maxBall) break;
+      if (ballCut >= 2 && ballCut < work.length - 1) {
+        const vPrev = { x: work[ballCut].x - prev.x, y: work[ballCut].y - prev.y };
+        const vNext = { x: work[ballCut + 1].x - work[ballCut].x, y: work[ballCut + 1].y - work[ballCut].y };
+        if (Math.hypot(vPrev.x, vPrev.y) >= 1.5 && Math.hypot(vNext.x, vNext.y) >= 1.5) {
+          if (angleBetweenVectors(vPrev, vNext) > Math.PI * 0.5) break;
+        }
+      }
+      ballCut -= 1;
+    }
+    if (ballCut < work.length - 2) {
+      const tailSlice = work.slice(ballCut);
+      const tailLen = polylineLength(tailSlice);
+      const tailDisp = dist(tailSlice[0], tailSlice[tailSlice.length - 1]);
+      if (tailLen >= Math.max(2.0, tailDisp * 2.0)) {
+        work = work.slice(0, Math.min(work.length, ballCut + 2));
+      }
+    }
+    return work.length >= 2 ? work : pts.slice();
   }
 
   // =========================== 图形拟合器 ===========================
@@ -222,18 +485,41 @@
     const chord = dist(start, end);
     if (chord < 24) return null;
     const pathLen = polylineLength(pts);
-    if (pathLen / chord > 1.24) return null;
+    // #98: 收紧弦弧比（1.24 会把 90°~120° 弧误放进直线候选）
+    if (pathLen / chord > 1.14) return null;
 
+    const ux = (end.x - start.x) / chord;
+    const uy = (end.y - start.y) / chord;
     let sumSq = 0;
     let maxErr = 0;
+    const signedOffsets = [];
     for (let i = 0; i < pts.length; i += 1) {
       const d = pointToSegmentDist(pts[i], start, end);
       sumSq += d * d;
       if (d > maxErr) maxErr = d;
+      const sd = (pts[i].x - start.x) * (-uy) + (pts[i].y - start.y) * ux;
+      signedOffsets.push(sd);
     }
     const rms = Math.sqrt(sumSq / pts.length);
-    const maxTol = Math.max(13, chord * 0.115);
-    const rmsTol = Math.max(6.5, chord * 0.058);
+    const sagittaRatio = maxErr / chord;
+
+    let posCount = 0;
+    let negCount = 0;
+    const sigFloor = Math.max(0.3, maxErr * 0.12);
+    for (let i = 1; i < signedOffsets.length - 1; i += 1) {
+      if (signedOffsets[i] > sigFloor) posCount += 1;
+      else if (signedOffsets[i] < -sigFloor) negCount += 1;
+    }
+    const totalSig = posCount + negCount;
+    const oneSidedRatio = totalSig > 0 ? Math.max(posCount, negCount) / totalSig : 0;
+
+    // #98: 尺度无关的矢高/弦长闸门 —— 单侧弯曲超过 5%（对应 θ > 22°）一律不判直线
+    if (oneSidedRatio >= 0.80 && totalSig >= 2 && sagittaRatio > 0.05) {
+      return null;
+    }
+
+    const maxTol = Math.max(4.5, chord * 0.065);
+    const rmsTol = Math.max(2.6, chord * 0.038);
     if (maxErr > maxTol || rms > rmsTol) return null;
 
     const snapped = snapSegmentAngle(start, end);
@@ -244,6 +530,7 @@
       start: snapped.start,
       end: snapped.end,
       dashed: false,
+      sagittaRatio,
       error: rms / Math.max(24, chord),
       anchors: [
         { x: snapped.start.x, y: snapped.start.y, kind: 'endpoint' },
@@ -255,8 +542,7 @@
 
   function fitArrow(pts, bbox) {
     const totalLen = polylineLength(pts);
-    if (totalLen < 42 || bbox.maxDim < 32) return null;
-    // 找距离起点最远的点作为潜在箭头尖端（一笔画箭头：杆 -> 尖端 -> 回勾）
+    if (totalLen < 38 || bbox.maxDim < 32) return null;
     const start = pts[0];
     let tipIdx = 0;
     let maxD = 0;
@@ -267,16 +553,14 @@
         tipIdx = i;
       }
     }
-    if (maxD < 34 || tipIdx < 3 || tipIdx >= pts.length - 2) return null;
+    if (maxD < 34 || tipIdx < 2 || tipIdx >= pts.length - 1) return null;
 
     const shaftPts = pts.slice(0, tipIdx + 1);
     const headPts = pts.slice(tipIdx);
     const shaftLen = polylineLength(shaftPts);
     const headLen = polylineLength(headPts);
     if (shaftLen / maxD > 1.18) return null;
-    if (headLen < Math.max(10, maxD * 0.09) || headLen > maxD * 0.85) return null;
 
-    // 校验箭杆笔直度
     const tip = pts[tipIdx];
     let shaftSumSq = 0;
     let shaftMaxErr = 0;
@@ -288,53 +572,337 @@
     const shaftRms = Math.sqrt(shaftSumSq / shaftPts.length);
     if (shaftMaxErr > Math.max(9, maxD * 0.085) || shaftRms > Math.max(4.5, maxD * 0.045)) return null;
 
-    // 校验尾部回勾方向：从 tip 回折，夹角 12° ~ 72°
-    const shaftDir = { x: (tip.x - start.x) / maxD, y: (tip.y - start.y) / maxD };
-    const revDir = { x: -shaftDir.x, y: -shaftDir.y };
-    const headSimple = simplifyRDP(headPts, Math.max(4, maxD * 0.035));
-    if (headSimple.length < 2 || headSimple.length > 5) return null;
-
-    const firstBarb = { x: headSimple[1].x - tip.x, y: headSimple[1].y - tip.y };
-    const barbLen = Math.hypot(firstBarb.x, firstBarb.y);
-    if (barbLen < Math.max(8, maxD * 0.07) || barbLen > maxD * 0.45) return null;
-    const barbAng = angleBetweenVectors(revDir, firstBarb) / DEG;
-    if (barbAng < 10 || barbAng > 72) return null;
-
-    // 确保所有箭头点都在尖端附近，没有绕回起点形成闭合图形
-    const lastDistToStart = dist(pts[pts.length - 1], start);
+    const end = pts[pts.length - 1];
+    const lastDistToStart = dist(end, start);
     if (lastDistToStart < maxD * 0.48) return null;
     for (let i = 0; i < headPts.length; i += 1) {
       if (dist(headPts[i], tip) > maxD * 0.48) return null;
     }
 
-    const snapped = snapSegmentAngle(start, tip);
-    const headSize = Math.max(11, Math.min(26, barbLen * 0.85, maxD * 0.24));
+    const shaftDir = { x: (tip.x - start.x) / maxD, y: (tip.y - start.y) / maxD };
+    const revDir = { x: -shaftDir.x, y: -shaftDir.y };
+
+    // 档位一：明显回勾（原有行为，静默出箭头）
+    const isObviousHead = headLen >= Math.max(10, maxD * 0.09) && headLen <= maxD * 0.85 && tipIdx >= 3 && tipIdx < pts.length - 1;
+    if (isObviousHead) {
+      const headSimple = simplifyRDP(headPts, Math.max(3, maxD * 0.035));
+      if (headSimple.length >= 2 && headSimple.length <= 5) {
+        const firstBarb = { x: headSimple[1].x - tip.x, y: headSimple[1].y - tip.y };
+        const barbLen = Math.hypot(firstBarb.x, firstBarb.y);
+        const barbAng = angleBetweenVectors(revDir, firstBarb) / DEG;
+        if (barbLen >= Math.max(8, maxD * 0.07) && barbLen <= maxD * 0.45 && barbAng >= 10 && barbAng <= 72) {
+          const snapped = snapSegmentAngle(start, tip);
+          const headSize = Math.max(11, Math.min(26, barbLen * 0.85, maxD * 0.24));
+          return {
+            kind: 'arrow',
+            label: '箭头',
+            start: snapped.start,
+            end: snapped.end,
+            headSize,
+            dashed: false,
+            mildFlick: false,
+            error: shaftRms / maxD,
+            anchors: [
+              { x: snapped.start.x, y: snapped.start.y, kind: 'endpoint' },
+              { x: snapped.end.x, y: snapped.end.y, kind: 'endpoint' },
+            ],
+          };
+        }
+      }
+    }
+
+    // 档位二（#93）：末尾轻回锋（2.5~18px、方向与箭杆夹角 95°~178°、末尾发生且不再前进）
+    const flickVec = { x: end.x - tip.x, y: end.y - tip.y };
+    const flickDisp = Math.hypot(flickVec.x, flickVec.y);
+    const inTailWindow = tipIdx >= Math.floor(pts.length * 0.72) || headLen <= Math.max(16, maxD * 0.16);
+    if (inTailWindow && flickDisp >= 2.5 && flickDisp <= Math.max(18, maxD * 0.20) && headLen / flickDisp <= 1.85) {
+      const angleFromShaftDeg = angleBetweenVectors(shaftDir, flickVec) / DEG;
+      if (angleFromShaftDeg >= 95 && angleFromShaftDeg <= 178) {
+        let forwardOvershoot = false;
+        for (let i = 1; i < headPts.length; i += 1) {
+          const proj = (headPts[i].x - tip.x) * shaftDir.x + (headPts[i].y - tip.y) * shaftDir.y;
+          if (proj > 1.2) {
+            forwardOvershoot = true;
+            break;
+          }
+        }
+        if (!forwardOvershoot) {
+          const snapped = snapSegmentAngle(start, tip);
+          const headSize = Math.max(11, Math.min(22, maxD * 0.14));
+          return {
+            kind: 'arrow',
+            label: '向量',
+            start: snapped.start,
+            end: snapped.end,
+            headSize,
+            dashed: false,
+            mildFlick: true,
+            flickDisp,
+            flickAngleDeg: angleFromShaftDeg,
+            error: shaftRms / maxD,
+            anchors: [
+              { x: snapped.start.x, y: snapped.start.y, kind: 'endpoint' },
+              { x: snapped.end.x, y: snapped.end.y, kind: 'endpoint' },
+            ],
+          };
+        }
+      }
+    }
+
+    return null;
+  }
+
+  /**
+   * #102: 手写对号 ✓ 识别（单折角开放折线：短右下笔 + 长右上挑）
+   */
+  function fitCheck(pts, bbox, features) {
+    if (!Array.isArray(pts) || pts.length < 3) return null;
+    if (bbox.maxDim < 24) return null;
+    const start = pts[0];
+    const end = pts[pts.length - 1];
+    const pathLen = polylineLength(pts);
+    if (pathLen < 28) return null;
+    const gap = dist(start, end);
+    if (gap / pathLen < 0.35) return null;
+
+    const rdp = simplifyRDP(pts, Math.max(3, bbox.maxDim * 0.065));
+    let corner = null;
+    if (rdp.length === 3) {
+      corner = rdp[1];
+    } else if (rdp.length === 4) {
+      const d1 = pointToSegmentDist(rdp[1], start, end);
+      const d2 = pointToSegmentDist(rdp[2], start, end);
+      const dominant = d1 >= d2 ? rdp[1] : rdp[2];
+      const minorLen = d1 >= d2 ? dist(rdp[2], rdp[3]) : dist(rdp[0], rdp[1]);
+      if (minorLen <= pathLen * 0.12) {
+        corner = dominant;
+      }
+    }
+    if (!corner) return null;
+
+    let cornerIdx = -1;
+    let bestCornerD = Infinity;
+    for (let i = 1; i < pts.length - 1; i += 1) {
+      const d = dist(pts[i], corner);
+      if (d < bestCornerD) {
+        bestCornerD = d;
+        cornerIdx = i;
+      }
+    }
+    if (cornerIdx <= 0 || cornerIdx >= pts.length - 1) return null;
+    corner = pts[cornerIdx];
+
+    const v1 = { x: corner.x - start.x, y: corner.y - start.y };
+    const v2 = { x: end.x - corner.x, y: end.y - corner.y };
+    const shortLen = Math.hypot(v1.x, v1.y);
+    const longLen = Math.hypot(v2.x, v2.y);
+    if (shortLen < 8 || longLen < 18) return null;
+    if (longLen / shortLen < 1.55) return null;
+
+    if (corner.y <= start.y + 3 || corner.y <= end.y + 5) return null;
+    const arm1Deg = Math.atan2(v1.y, v1.x) / DEG;
+    const arm2Deg = Math.atan2(v2.y, v2.x) / DEG;
+    if (arm1Deg < 12 || arm1Deg > 86) return null;
+    if (arm2Deg < -80 || arm2Deg > -8) return null;
+
+    const cornerAng = angleBetweenVectors({ x: start.x - corner.x, y: start.y - corner.y }, v2) / DEG;
+    if (cornerAng < 35 || cornerAng > 135) return null;
+
+    const evalArm = (armPts, a, b, len) => {
+      const aPath = polylineLength(armPts);
+      if (aPath / Math.max(1e-6, len) > 1.18) return null;
+      let sumSq = 0;
+      let maxErr = 0;
+      for (let i = 0; i < armPts.length; i += 1) {
+        const d = pointToSegmentDist(armPts[i], a, b);
+        sumSq += d * d;
+        if (d > maxErr) maxErr = d;
+      }
+      const rms = Math.sqrt(sumSq / armPts.length);
+      if (rms > Math.max(5.5, len * 0.068) || maxErr > Math.max(10, len * 0.15)) return null;
+      return { rms, maxErr };
+    };
+    const e1 = evalArm(pts.slice(0, cornerIdx + 1), start, corner, shortLen);
+    const e2 = evalArm(pts.slice(cornerIdx), corner, end, longLen);
+    if (!e1 || !e2) return null;
+
+    const combinedRms = Math.sqrt((e1.rms * e1.rms + e2.rms * e2.rms) / 2);
+    const feat = features || computeDirectionFeatures(pts);
+    if (feat.dcr < 1.85 && combinedRms / Math.max(24, pathLen) > 0.024) return null;
+
+    const verts = [
+      { x: start.x, y: start.y },
+      { x: corner.x, y: corner.y },
+      { x: end.x, y: end.y },
+    ];
     return {
-      kind: 'arrow',
-      label: '箭头',
-      start: snapped.start,
-      end: snapped.end,
-      headSize,
+      kind: 'check',
+      label: '对号',
+      vertices: verts,
+      open: true,
       dashed: false,
-      error: (shaftRms / maxD) + 0.012,
+      error: combinedRms / Math.max(24, pathLen),
       anchors: [
-        { x: snapped.start.x, y: snapped.start.y, kind: 'endpoint' },
-        { x: snapped.end.x, y: snapped.end.y, kind: 'endpoint' },
+        { x: verts[0].x, y: verts[0].y, kind: 'endpoint' },
+        { x: verts[1].x, y: verts[1].y, kind: 'vertex' },
+        { x: verts[2].x, y: verts[2].y, kind: 'endpoint' },
       ],
     };
   }
 
+  /**
+   * 校验两条线段是否构成有效叉号 ×（含防 + 混淆守卫：两臂必须均离轴 20°~70°）
+   */
+  function validateCrossSegments(a0, a1, b0, b1, baseError = 0.01) {
+    const lenA = dist(a0, a1);
+    const lenB = dist(b0, b1);
+    if (lenA < 16 || lenB < 16) return null;
+    const shortLen = Math.min(lenA, lenB);
+    const longLen = Math.max(lenA, lenB);
+    const ratio = longLen / shortLen;
+    if (ratio > 1.72) return null;
+
+    const midA = lerpPt(a0, a1, 0.5);
+    const midB = lerpPt(b0, b1, 0.5);
+    if (dist(midA, midB) >= shortLen * 0.35) return null;
+
+    const ix = segmentIntersectionPoint(a0, a1, b0, b1);
+    if (!ix || ix.t < 0.12 || ix.t > 0.88 || ix.u < 0.12 || ix.u > 0.88) return null;
+
+    const vA = { x: a1.x - a0.x, y: a1.y - a0.y };
+    const vB = { x: b1.x - b0.x, y: b1.y - b0.y };
+    const crossAng = angleBetweenVectors(vA, vB) / DEG;
+    if (crossAng < 55 || crossAng > 125) return null;
+
+    const axisAcuteDeg = (vx, vy) => {
+      let deg = Math.abs(Math.atan2(vy, vx) / DEG);
+      if (deg > 90) deg = 180 - deg;
+      return deg;
+    };
+    const degA = axisAcuteDeg(vA.x, vA.y);
+    const degB = axisAcuteDeg(vB.x, vB.y);
+    if (degA <= 20 || degA >= 70 || degB <= 20 || degB >= 70) return null;
+
+    const center = { x: ix.x, y: ix.y };
+    const segs = [
+      [{ x: a0.x, y: a0.y }, { x: a1.x, y: a1.y }],
+      [{ x: b0.x, y: b0.y }, { x: b1.x, y: b1.y }],
+    ];
+    return {
+      kind: 'cross',
+      label: '叉号',
+      segments: segs,
+      center,
+      dashed: false,
+      error: baseError,
+      anchors: [
+        { x: center.x, y: center.y, kind: 'center' },
+        { x: a0.x, y: a0.y, kind: 'endpoint' },
+        { x: a1.x, y: a1.y, kind: 'endpoint' },
+        { x: b0.x, y: b0.y, kind: 'endpoint' },
+        { x: b1.x, y: b1.y, kind: 'endpoint' },
+      ],
+    };
+  }
+
+  /**
+   * #102: 一笔连画叉号 ×（RDP 并合并共线中间点后为 4 点且首尾两条对角臂自交）
+   */
+  function fitCrossSingleStroke(pts, bbox) {
+    if (!Array.isArray(pts) || pts.length < 4 || bbox.maxDim < 24) return null;
+    const rawRdp = simplifyRDP(pts, Math.max(3.5, bbox.maxDim * 0.08));
+    // 合并近似共线的中间分割点（避免轻微抖动把直边拆成两段）
+    const rdp = [rawRdp[0]];
+    for (let i = 1; i < rawRdp.length - 1; i += 1) {
+      const prev = rdp[rdp.length - 1];
+      const cur = rawRdp[i];
+      const next = rawRdp[i + 1];
+      const v1 = { x: cur.x - prev.x, y: cur.y - prev.y };
+      const v2 = { x: next.x - cur.x, y: next.y - cur.y };
+      if (angleBetweenVectors(v1, v2) / DEG > 18) {
+        rdp.push(cur);
+      }
+    }
+    rdp.push(rawRdp[rawRdp.length - 1]);
+    if (rdp.length !== 4) return null;
+    const [p0, p1, p2, p3] = rdp;
+    if (!segmentsIntersect(p0, p1, p2, p3)) return null;
+    const pathLen = polylineLength(pts);
+    const rdpLen = dist(p0, p1) + dist(p1, p2) + dist(p2, p3);
+    if (pathLen / Math.max(1e-6, rdpLen) > 1.18) return null;
+    let sumSq = 0;
+    for (let i = 0; i < pts.length; i += 1) {
+      const d = Math.min(
+        pointToSegmentDist(pts[i], p0, p1),
+        pointToSegmentDist(pts[i], p1, p2),
+        pointToSegmentDist(pts[i], p2, p3),
+      );
+      sumSq += d * d;
+    }
+    const rms = Math.sqrt(sumSq / pts.length);
+    if (rms > Math.max(5.5, bbox.maxDim * 0.065)) return null;
+    return validateCrossSegments(p0, p1, p2, p3, rms / Math.max(24, bbox.maxDim));
+  }
+
+  /**
+   * #102: 多笔手势识别入口（当前支持两笔交叉叉号 ×，严格防 + / 字母 x 误判）
+   * @param {Array<Array<{x:number,y:number}>>} strokes
+   */
+  function recognizeMultiStroke(strokes, options = {}) {
+    if (!Array.isArray(strokes) || strokes.length !== 2) return null;
+    const minArmPx = Math.max(14, Number(options.minArmPx) || 18);
+
+    const fitStraightArm = (raw) => {
+      if (!Array.isArray(raw) || raw.length < 2) return null;
+      const pts = trimStationaryTail(raw, 3.5);
+      const start = pts[0];
+      const end = pts[pts.length - 1];
+      const chord = dist(start, end);
+      if (chord < minArmPx) return null;
+      const pathLen = polylineLength(pts);
+      if (pathLen / chord > 1.16) return null;
+      let sumSq = 0;
+      let maxErr = 0;
+      for (let i = 0; i < pts.length; i += 1) {
+        const d = pointToSegmentDist(pts[i], start, end);
+        sumSq += d * d;
+        if (d > maxErr) maxErr = d;
+      }
+      const rms = Math.sqrt(sumSq / pts.length);
+      if (rms > Math.max(4.5, chord * 0.058) || maxErr > Math.max(8, chord * 0.115)) return null;
+      return { start, end, chord, err: rms / Math.max(18, chord) };
+    };
+
+    const armA = fitStraightArm(strokes[0]);
+    const armB = fitStraightArm(strokes[1]);
+    if (!armA || !armB) return null;
+
+    const cross = validateCrossSegments(
+      armA.start,
+      armA.end,
+      armB.start,
+      armB.end,
+      (armA.err + armB.err) / 2,
+    );
+    if (!cross) return null;
+    cross.score = Math.max(0, Math.min(1, 1 - cross.error * 4));
+    return cross;
+  }
+
   function isRoughlyClosed(pts, bbox) {
     if (pts.length < 6 || bbox.maxDim < 24) return false;
+    const pathLen = polylineLength(pts);
     const gap = dist(pts[0], pts[pts.length - 1]);
-    if (gap <= Math.max(38, bbox.maxDim * 0.42)) return true;
-    // 允许起止两端交叉超画：检查前 30% 与后 30% 是否彼此靠近或交叉
+    // #102 + #98: 尺度无关闭合判定，防止小半径大扫角开放圆弧（如 R=15, θ=150°）或开放折线被误判闭合
+    if (gap <= Math.max(12, bbox.maxDim * 0.24) && (pathLen <= 1e-6 || gap / pathLen <= 0.22)) return true;
     const n = pts.length;
-    const headEnd = Math.max(2, Math.ceil(n * 0.30));
-    const tailStart = Math.min(n - 2, Math.floor(n * 0.70));
-    const closeTol = Math.max(28, bbox.maxDim * 0.28);
+    const headEnd = Math.max(2, Math.ceil(n * 0.28));
+    const tailStart = Math.min(n - 2, Math.floor(n * 0.72));
+    const closeTol = Math.min(28, Math.max(6, bbox.maxDim * 0.22));
+    const minSpan = Math.max(5, Math.floor(n * 0.52));
     for (let i = 0; i < headEnd; i += 1) {
       for (let j = tailStart; j < n; j += 1) {
+        if (j - i < minSpan) continue;
         if (dist(pts[i], pts[j]) <= closeTol) return true;
       }
     }
@@ -646,22 +1214,34 @@
     const normRms = rms / Math.max(24, bbox.maxDim);
     const normMax = maxErr / Math.max(24, bbox.maxDim);
 
-    // 校验每条边确实都被笔迹覆写过（防止空心缺边误判）
+    // 校验每条边中段确实都被笔迹覆写过（#102: 要求投影落在 [0.16, 0.84] 内段，杜绝开放两段折线靠端点冒充第三边）
     const edgeHits = new Array(n).fill(0);
+    const edgeMidHits = new Array(n).fill(0);
     const hitTol = Math.max(10, bbox.maxDim * 0.12);
     for (let i = 0; i < loop.length; i += 1) {
       let bestE = 0;
       let bestD = Infinity;
+      let bestT = 0;
       for (let e = 0; e < n; e += 1) {
-        const d = pointToSegmentDist(loop[i], verts[e], verts[(e + 1) % n]);
+        const a = verts[e];
+        const b = verts[(e + 1) % n];
+        const dx = b.x - a.x;
+        const dy = b.y - a.y;
+        const len2 = dx * dx + dy * dy;
+        const t = len2 > 1e-9 ? Math.max(0, Math.min(1, ((loop[i].x - a.x) * dx + (loop[i].y - a.y) * dy) / len2)) : 0;
+        const d = Math.hypot(loop[i].x - (a.x + dx * t), loop[i].y - (a.y + dy * t));
         if (d < bestD) {
           bestD = d;
           bestE = e;
+          bestT = t;
         }
       }
-      if (bestD <= hitTol) edgeHits[bestE] += 1;
+      if (bestD <= hitTol) {
+        edgeHits[bestE] += 1;
+        if (bestT >= 0.16 && bestT <= 0.84) edgeMidHits[bestE] += 1;
+      }
     }
-    if (edgeHits.some((c) => c < 2)) return null;
+    if (edgeHits.some((c) => c < 2) || edgeMidHits.some((c) => c < 1)) return null;
 
     return { normRms, normMax, edgeLens, angles, perimeter };
   }
@@ -889,57 +1469,110 @@
     };
   }
 
-  function fitArc(pts, bbox) {
-    if (pts.length < 5 || isRoughlyClosed(pts, bbox)) return null;
-    const start = pts[0];
-    const end = pts[pts.length - 1];
+  function detectAngleMarkingContext(arc, contextSegments) {
+    if (!arc || !Array.isArray(contextSegments) || contextSegments.length < 2) return null;
+    const centerTol = Math.max(18, arc.r * 0.72);
+    for (let i = 0; i < contextSegments.length; i += 1) {
+      const sA = contextSegments[i];
+      if (!sA?.start || !sA?.end) continue;
+      for (let j = i + 1; j < contextSegments.length; j += 1) {
+        const sB = contextSegments[j];
+        if (!sB?.start || !sB?.end) continue;
+        const ix = segmentIntersectionPoint(sA.start, sA.end, sB.start, sB.end);
+        if (!ix) continue;
+        if (ix.t < -0.25 || ix.t > 1.25 || ix.u < -0.25 || ix.u > 1.25) continue;
+        const vDist = dist({ x: arc.cx, y: arc.cy }, ix);
+        if (vDist > centerTol) continue;
+        const angA = Math.atan2(sA.end.y - sA.start.y, sA.end.x - sA.start.x);
+        const angB = Math.atan2(sB.end.y - sB.start.y, sB.end.x - sB.start.x);
+        const diff = Math.abs(normalizeAngle(angA - angB)) / DEG;
+        const acute = diff > 90 ? 180 - diff : diff;
+        if (acute >= 12 && acute <= 165) {
+          return {
+            vertex: { x: ix.x, y: ix.y },
+            suggestedLabel: '∠1',
+            candidates: ['∠1', '∠2', '∠3'],
+          };
+        }
+      }
+    }
+    return null;
+  }
+
+  function fitArc(pts, bbox, features = null, options = {}) {
+    if (!Array.isArray(pts) || pts.length < 3 || isRoughlyClosed(pts, bbox)) return null;
+    // #98: 采样点不足先均匀重采样到 ≥16 点，防止小弧被直接丢弃或拟合失稳
+    const work = pts.length < 16 ? resampleToCount(pts, 24) : pts;
+    const start = work[0];
+    const end = work[work.length - 1];
     const chord = dist(start, end);
-    const pathLen = polylineLength(pts);
-    if (chord < 20 || pathLen < 34) return null;
-    // 需要明显弯曲（弦弧比大于 1.07）
-    if (pathLen / chord < 1.07 || pathLen / chord > 3.2) return null;
+    const pathLen = polylineLength(work);
+    if (chord < 6 || pathLen < 7) return null;
+    // 尺度无关弦弧比（θ=25° 对应 1.008，θ=30° 对应 1.0115）
+    if (pathLen / chord < 1.008 || pathLen / chord > 3.2) return null;
 
-    const mid = pts[Math.floor(pts.length / 2)];
-    // 三点定圆
-    const ax = start.x;
-    const ay = start.y;
-    const bx = mid.x;
-    const by = mid.y;
-    const cx = end.x;
-    const cy = end.y;
-    const d = 2 * (ax * (by - cy) + bx * (cy - ay) + cx * (ay - by));
-    if (Math.abs(d) < 1e-3) return null;
+    const uxChord = (end.x - start.x) / chord;
+    const uyChord = (end.y - start.y) / chord;
+    let maxAbsOff = 0;
+    let posCnt = 0;
+    let negCnt = 0;
+    const offs = [];
+    for (let i = 1; i < work.length - 1; i += 1) {
+      const sd = (work[i].x - start.x) * (-uyChord) + (work[i].y - start.y) * uxChord;
+      offs.push(sd);
+      if (Math.abs(sd) > maxAbsOff) maxAbsOff = Math.abs(sd);
+    }
+    const sagittaRatio = maxAbsOff / chord;
+    if (sagittaRatio < 0.052) return null;
+    const offFloor = Math.max(0.2, maxAbsOff * 0.12);
+    for (let i = 0; i < offs.length; i += 1) {
+      if (offs[i] > offFloor) posCnt += 1;
+      else if (offs[i] < -offFloor) negCnt += 1;
+    }
+    const totalOff = posCnt + negCnt;
+    const oneSidedRatio = totalOff > 0 ? Math.max(posCnt, negCnt) / totalOff : 0;
+    if (oneSidedRatio < 0.78) return null;
 
-    const a2 = ax * ax + ay * ay;
-    const b2 = bx * bx + by * by;
-    const c2 = cx * cx + cy * cy;
-    const ux = (a2 * (by - cy) + b2 * (cy - ay) + c2 * (ay - by)) / d;
-    const uy = (a2 * (cx - bx) + b2 * (ax - cx) + c2 * (bx - ax)) / d;
-    const r = Math.hypot(ax - ux, ay - uy);
-    if (!Number.isFinite(r) || r < 14 || r > bbox.maxDim * 4) return null;
+    const feat = features || computeDirectionFeatures(work);
+    if (feat.dcr > 2.65 || feat.ndde < 0.50) return null;
 
-    // 校验弧上所有点到圆周的距离
+    // #98: Taubin 代数圆拟合，取代对单点抖动敏感的三点定圆
+    const circle = fitCircleAlgebraic(work);
+    if (!circle) return null;
+    const { cx: ux, cy: uy, r } = circle;
+    const scaleRef = Math.max(bbox.maxDim, pathLen, chord);
+    if (!Number.isFinite(r) || r < 4 || r > scaleRef * 6) return null;
+
     let sumSq = 0;
     let maxErr = 0;
-    for (let i = 0; i < pts.length; i += 1) {
-      const e = Math.abs(Math.hypot(pts[i].x - ux, pts[i].y - uy) - r);
+    for (let i = 0; i < work.length; i += 1) {
+      const e = Math.abs(Math.hypot(work[i].x - ux, work[i].y - uy) - r);
       sumSq += e * e;
       if (e > maxErr) maxErr = e;
     }
-    const rms = Math.sqrt(sumSq / pts.length);
-    if (rms > Math.max(5.5, r * 0.075) || maxErr > Math.max(12, r * 0.16)) return null;
+    const rms = Math.sqrt(sumSq / work.length);
+    const rmsTol = Math.max(1.8, r * 0.085);
+    const maxTol = Math.max(4.0, r * 0.17);
+    if (rms > rmsTol || maxErr > maxTol) return null;
 
-    // 计算扫过角度与方向
     let swept = 0;
-    for (let i = 1; i < pts.length; i += 1) {
-      const a0 = Math.atan2(pts[i - 1].y - uy, pts[i - 1].x - ux);
-      const a1 = Math.atan2(pts[i].y - uy, pts[i].x - ux);
-      swept += normalizeAngle(a1 - a0);
+    let posSteps = 0;
+    let negSteps = 0;
+    for (let i = 1; i < work.length; i += 1) {
+      const a0 = Math.atan2(work[i - 1].y - uy, work[i - 1].x - ux);
+      const a1 = Math.atan2(work[i].y - uy, work[i].x - ux);
+      const da = normalizeAngle(a1 - a0);
+      swept += da;
+      if (da > 1e-3) posSteps += 1;
+      else if (da < -1e-3) negSteps += 1;
     }
-    if (Math.abs(swept) < 35 * DEG || Math.abs(swept) > 295 * DEG) return null;
+    if (Math.abs(swept) < 24 * DEG || Math.abs(swept) > 295 * DEG) return null;
+    const totalAngSteps = posSteps + negSteps;
+    const monoRatio = totalAngSteps > 0 ? Math.max(posSteps, negSteps) / totalAngSteps : 0;
+    if (monoRatio < 0.78) return null;
 
     const startAngle = Math.atan2(start.y - uy, start.x - ux);
-    return {
+    const arcShape = {
       kind: 'arc',
       label: '圆弧',
       cx: ux,
@@ -948,17 +1581,27 @@
       startAngle,
       sweepAngle: swept,
       dashed: false,
-      error: rms / Math.max(24, r),
+      sagittaRatio,
+      error: rms / Math.max(12, r),
       anchors: [
         { x: ux, y: uy, kind: 'center' },
         { x: ux + Math.cos(startAngle) * r, y: uy + Math.sin(startAngle) * r, kind: 'endpoint' },
         { x: ux + Math.cos(startAngle + swept) * r, y: uy + Math.sin(startAngle + swept) * r, kind: 'endpoint' },
       ],
     };
+
+    const angleCtx = detectAngleMarkingContext(arcShape, options.contextSegments);
+    if (angleCtx) {
+      arcShape.angleContext = true;
+      arcShape.angleVertex = angleCtx.vertex;
+      arcShape.suggestedAngleLabel = angleCtx.suggestedLabel;
+      arcShape.angleLabelCandidates = angleCtx.candidates;
+    }
+    return arcShape;
   }
 
   /**
-   * 综合图形识别入口（Draw & Hold）
+   * 综合图形识别入口（Draw & Hold）—— #93 + #98 + #102 并行候选打分排序 + 多解释返回
    * @param {Array<{x:number,y:number}>} rawScreenPoints 屏幕像素坐标点列
    * @param {Object} [options]
    */
@@ -968,44 +1611,83 @@
 
     const pts = trimStationaryTail(rawScreenPoints, 4.5);
     const bbox = bboxOfPoints(pts);
-    if (bbox.maxDim < minDimPx) return null;
+    const allowSmallArcOnly = bbox.maxDim < minDimPx;
+    if (bbox.maxDim < Math.min(minDimPx, 6)) return null;
 
-    // 1. 优先直线（非闭合、最干净）
-    const line = fitLine(pts, bbox);
-    if (line) return line;
+    const features = computeDirectionFeatures(pts);
+    const candidates = [];
 
-    // 2. 一笔画箭头
-    const arrow = fitArrow(pts, bbox);
-    if (arrow) return arrow;
+    if (!allowSmallArcOnly) {
+      const line = fitLine(pts, bbox);
+      if (line) candidates.push(line);
 
-    // 3. 闭合几何体：同时评估 圆/椭圆、三角形、四边形，按归一化拟合误差择优
-    if (isRoughlyClosed(pts, bbox)) {
-      const candidates = [];
-      const ell = fitCircleOrEllipse(pts, bbox);
-      const tri = fitTriangle(pts, bbox);
-      const quad = fitQuad(pts, bbox);
-      if (tri) candidates.push(tri);
-      if (quad) candidates.push(quad);
-      if (ell) candidates.push(ell);
-      if (!candidates.length) return null;
+      const arrow = fitArrow(pts, bbox);
+      if (arrow) candidates.push(arrow);
 
-      // 稍微给三角形/四边形的清晰折角一点辨别权重：只有当误差显著优于圆/椭圆或接近时胜出
-      candidates.sort((a, b) => {
-        const bias = (c) => {
-          if (c.kind === 'triangle') return -0.004;
-          if (c.kind === 'rect' || c.kind === 'parallelogram' || c.kind === 'diamond' || c.kind === 'trapezoid') return -0.002;
-          return 0;
-        };
-        return (a.error + bias(a)) - (b.error + bias(b));
-      });
-      return candidates[0];
+      const check = fitCheck(pts, bbox, features);
+      if (check) candidates.push(check);
+
+      const cross1 = fitCrossSingleStroke(pts, bbox);
+      if (cross1) candidates.push(cross1);
+
+      if (isRoughlyClosed(pts, bbox)) {
+        const ell = fitCircleOrEllipse(pts, bbox);
+        const tri = fitTriangle(pts, bbox);
+        const quad = fitQuad(pts, bbox);
+        if (tri) candidates.push(tri);
+        if (quad) candidates.push(quad);
+        if (ell) candidates.push(ell);
+      }
     }
 
-    // 4. 非闭合圆弧
-    const arc = fitArc(pts, bbox);
-    if (arc) return arc;
+    if (!isRoughlyClosed(pts, bbox)) {
+      const arc = fitArc(pts, bbox, features, options);
+      if (arc) {
+        if (!allowSmallArcOnly || (arc.r >= 4 && arc.error <= 0.055 && Math.abs(arc.sweepAngle) >= 25 * DEG)) {
+          candidates.push(arc);
+        }
+      }
+    }
 
-    return null;
+    if (!candidates.length) return null;
+
+    const hasMildArrow = candidates.some((c) => c.kind === 'arrow' && c.mildFlick);
+    const rankScore = (c) => {
+      let err = Number.isFinite(c.error) ? c.error : 0.1;
+      // #102 D: 三角形折角偏好改为有条件（只有高精度拟合 <0.030 才给偏好）
+      if (c.kind === 'triangle' && err < 0.030) err -= 0.004;
+      if (
+        (c.kind === 'rect' || c.kind === 'parallelogram' || c.kind === 'diamond' || c.kind === 'trapezoid')
+        && err < 0.035
+      ) {
+        err -= 0.002;
+      }
+      // #93: 明显/轻回锋箭头优先于直线候选（直线保留在 alternatives 供一键改回）
+      if (c.kind === 'arrow') err -= c.mildFlick ? 0.018 : 0.012;
+      if (c.kind === 'line' && hasMildArrow) err += 0.012;
+      // #102: 明确开放对号与一笔叉号优先于弱匹配候选
+      if (c.kind === 'check' && features.dcr >= 2.0) err -= 0.010;
+      if (c.kind === 'cross') err -= 0.010;
+      // #98 F: 标角场景先验 —— 靠近两条射线顶点的圆弧优先于直线
+      if (c.kind === 'arc' && c.angleContext) err -= 0.025;
+      return err;
+    };
+
+    candidates.sort((a, b) => rankScore(a) - rankScore(b));
+
+    const best = candidates[0];
+    best.score = Math.max(0, Math.min(1, 1 - Math.max(0, best.error) * 4));
+    const alternatives = [];
+    const seenKinds = new Set([best.kind]);
+    for (let i = 1; i < candidates.length && alternatives.length < 2; i += 1) {
+      const alt = candidates[i];
+      if (!alt || seenKinds.has(alt.kind)) continue;
+      seenKinds.add(alt.kind);
+      alt.score = Math.max(0, Math.min(1, 1 - Math.max(0, alt.error) * 4));
+      alternatives.push(alt);
+    }
+    best.alternatives = alternatives;
+    return best;
   }
 
   // =========================== 规整后不抬笔微调 ===========================
@@ -1016,9 +1698,12 @@
     if (shape.start) copy.start = { ...shape.start };
     if (shape.end) copy.end = { ...shape.end };
     if (shape.origin) copy.origin = { ...shape.origin };
+    if (shape.center) copy.center = { ...shape.center };
     if (Array.isArray(shape.angles)) copy.angles = shape.angles.slice();
     if (Array.isArray(shape.vertices)) copy.vertices = shape.vertices.map((p) => ({ ...p }));
+    if (Array.isArray(shape.segments)) copy.segments = shape.segments.map((seg) => seg.map((p) => ({ ...p })));
     if (Array.isArray(shape.anchors)) copy.anchors = shape.anchors.map((a) => ({ ...a }));
+    if (Array.isArray(shape.alternatives)) copy.alternatives = shape.alternatives.map((a) => cloneShape(a));
     return copy;
   }
 
@@ -1066,6 +1751,25 @@
         { x: shape.cx - shape.rx * c, y: shape.cy - shape.rx * s, kind: 'cardinal' },
         { x: shape.cx - shape.ry * s, y: shape.cy + shape.ry * c, kind: 'cardinal' },
         { x: shape.cx + shape.ry * s, y: shape.cy - shape.ry * c, kind: 'cardinal' },
+      ];
+    } else if (shape.kind === 'check' && Array.isArray(shape.vertices) && shape.vertices.length >= 3) {
+      shape.anchors = [
+        { x: shape.vertices[0].x, y: shape.vertices[0].y, kind: 'endpoint' },
+        { x: shape.vertices[1].x, y: shape.vertices[1].y, kind: 'vertex' },
+        { x: shape.vertices[2].x, y: shape.vertices[2].y, kind: 'endpoint' },
+      ];
+    } else if (shape.kind === 'cross' && Array.isArray(shape.segments) && shape.segments.length === 2) {
+      const [s0, s1] = shape.segments;
+      const ix = segmentIntersectionPoint(s0[0], s0[1], s1[0], s1[1]);
+      const cx = ix ? ix.x : (s0[0].x + s0[1].x + s1[0].x + s1[1].x) / 4;
+      const cy = ix ? ix.y : (s0[0].y + s0[1].y + s1[0].y + s1[1].y) / 4;
+      shape.center = { x: cx, y: cy };
+      shape.anchors = [
+        { x: cx, y: cy, kind: 'center' },
+        { x: s0[0].x, y: s0[0].y, kind: 'endpoint' },
+        { x: s0[1].x, y: s0[1].y, kind: 'endpoint' },
+        { x: s1[0].x, y: s1[0].y, kind: 'endpoint' },
+        { x: s1[1].x, y: s1[1].y, kind: 'endpoint' },
       ];
     } else if (Array.isArray(shape.vertices) && shape.vertices.length) {
       let cx = 0;
@@ -1469,6 +2173,14 @@
       return out;
     }
 
+    if (shape.kind === 'check' && Array.isArray(shape.vertices) && shape.vertices.length >= 2) {
+      return emit(shape.vertices, { closed: false });
+    }
+
+    if (shape.kind === 'cross' && Array.isArray(shape.segments) && shape.segments.length === 2) {
+      return emit(shape.segments[0], { closed: false }).concat(emit(shape.segments[1], { closed: false }));
+    }
+
     if (shape.kind === 'inscribedPolygon' && Array.isArray(shape.angles) && shape.angles.length >= 3) {
       const verts = inscribedPolygonVertices(shape);
       return emit(verts, { closed: true });
@@ -1646,6 +2358,52 @@
         maxY,
         origin,
         dashed: false,
+      });
+    }
+
+    if (shapeType === 'check') {
+      const minX = Math.min(startPt.x, endPt.x);
+      const maxX = Math.max(startPt.x, endPt.x);
+      const minY = Math.min(startPt.y, endPt.y);
+      const maxY = Math.max(startPt.y, endPt.y);
+      const w = maxX - minX;
+      const h = maxY - minY;
+      if (Math.max(w, h) < 12) return null;
+      const effW = Math.max(w, h * 1.15);
+      const effH = Math.max(h, effW * 0.65);
+      const p0 = { x: minX, y: minY + effH * 0.56 };
+      const p1 = { x: minX + effW * 0.34, y: minY + effH };
+      const p2 = { x: minX + effW, y: minY };
+      return recomputeAnchors({
+        kind: 'check',
+        label: '对号',
+        vertices: [p0, p1, p2],
+        open: true,
+        dashed,
+      });
+    }
+
+    if (shapeType === 'cross') {
+      const minX = Math.min(startPt.x, endPt.x);
+      const maxX = Math.max(startPt.x, endPt.x);
+      const minY = Math.min(startPt.y, endPt.y);
+      const maxY = Math.max(startPt.y, endPt.y);
+      let w = maxX - minX;
+      let h = maxY - minY;
+      if (Math.max(w, h) < 12) return null;
+      if (shiftHeld) {
+        const side = Math.max(w, h);
+        w = side;
+        h = side;
+      }
+      return recomputeAnchors({
+        kind: 'cross',
+        label: '叉号',
+        segments: [
+          [{ x: minX, y: minY }, { x: minX + w, y: minY + h }],
+          [{ x: minX + w, y: minY }, { x: minX, y: minY + h }],
+        ],
+        dashed,
       });
     }
 
@@ -2447,7 +3205,8 @@
         r *= factor;
       }
 
-      const minR = Math.max(0.22 / effScale, avgWidth * 0.5 * preset.minRadiusFactor * (isFinal ? 0.55 : 0.8));
+      // #98 H: 去除对 effScale 的反比缩放依赖，改为按当前笔粗细派生的世界坐标阈值，确保 50%/100%/200% zoom 行为一致
+      const minR = Math.max(0.18, avgWidth * 0.5 * preset.minRadiusFactor * (isFinal ? 0.55 : 0.8));
       radii[i] = Math.max(minR, r);
     }
 
@@ -3356,6 +4115,10 @@
     if (Number.isFinite(shape.rotation) && Math.abs(shape.rotation) > 1e-4) out.rotation = Math.round(shape.rotation * 10000) / 10000;
     if (Array.isArray(shape.angles)) out.angles = shape.angles.map((a) => Math.round(Number(a) * 10000) / 10000);
     else if (Array.isArray(shape.vertices)) out.vertices = shape.vertices.map((p) => [r2(p.x), r2(p.y)]);
+    if (Array.isArray(shape.segments)) {
+      out.segments = shape.segments.map((seg) => seg.map((p) => [r2(p.x), r2(p.y)]));
+    }
+    if (shape.open) out.open = true;
     if (shape.origin) {
       out.origin = [r2(shape.origin.x), r2(shape.origin.y)];
       out.minX = r2(shape.minX);
@@ -3399,6 +4162,12 @@
           .filter((p) => Array.isArray(p) && p.length === 2)
           .map((p) => ({ x: Number(p[0]), y: Number(p[1]) }));
       }
+      if (Array.isArray(data.segments)) {
+        shape.segments = data.segments
+          .filter((seg) => Array.isArray(seg) && seg.length === 2)
+          .map((seg) => seg.map((p) => ({ x: Number(p[0]), y: Number(p[1]) })));
+      }
+      if (data.open) shape.open = true;
       if (Array.isArray(data.origin) && data.origin.length === 2) {
         shape.origin = { x: Number(data.origin[0]), y: Number(data.origin[1]) };
         shape.minX = Number(data.minX);
@@ -3417,11 +4186,17 @@
     polylineLength,
     bboxOfPoints,
     pointToSegmentDist,
+    segmentIntersectionPoint,
     resamplePolyline,
+    resampleToCount,
     simplifyRDP,
     snapAngleRad,
     snapSegmentAngle,
+    trimStationaryTail,
+    computeDirectionFeatures,
+    fitCircleAlgebraic,
     recognizeShape,
+    recognizeMultiStroke,
     adjustShapeWithPointer,
     detectScratchEraseGesture,
     dashPolyline,

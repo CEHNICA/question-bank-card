@@ -30,18 +30,8 @@ _VISION_ENGINE_TO_PROVIDER = {
     str(spec.get("engine") or ""): provider for provider, spec in provider_catalog.VISION.items()
 }
 
-FAST_MODEL_SUGGESTIONS: dict[str, list[str]] = {
-    "minimax": ["DeepSeek-Flash", "MiniMax-M3", "MiniMax-M4"],
-    "modelscope": ["Qwen/Qwen3.5-35B-A3B", "Qwen/Qwen3.5-27B"],
-    "siliconflow": ["Qwen/Qwen3-VL-30B-A3B-Instruct", "Qwen/Qwen3-VL-32B-Instruct"],
-    "gemini": ["gemini-2.5-flash-lite", "gemini-2.5-flash"],
-    "zhipu": ["glm-4.6v-flash"],
-    "opencode_go": ["minimax-m3", "qwen3.8-flash", "glm-5.3-flash", "gemini-4-argon", "deepseek-v4.1-flash"],
-    "nvidia": ["nvidia/nemotron-3-nano-omni-30b-a3b-reasoning", provider_catalog.NVIDIA_ANSWER_MODEL],
-    "doubao": [str(provider_catalog.ANSWER_DEFAULTS["doubao"]["model"])],
-    "deepseek": ["deepseek-chat", "deepseek-reasoner", "deepseek-v4-pro"],
-    "openrouter": [str(provider_catalog.ANSWER_DEFAULTS["openrouter"]["model"])],
-}
+# 从 provider_catalog 单点真源派生，避免前后端及各模块各自维护模型列表。
+FAST_MODEL_SUGGESTIONS: dict[str, list[str]] = provider_catalog.FAST_MODEL_SUGGESTIONS
 
 _FALLBACK_COMPANION_JS_STUB = """/* Open-source graceful no-op stub when proprietary Companion Sidecar is not installed. */
 ((root) => {
@@ -360,6 +350,7 @@ def unavailable_status_payload() -> dict[str, Any]:
         "custom_persona_name": "",
         "custom_persona_prompt": "",
         "avatar_url": "",
+        "fast_fallback_reason": "mode_auto",
         "fast_brain": {
             "ready": False,
             "provider": "",
@@ -367,6 +358,7 @@ def unavailable_status_payload() -> dict[str, Any]:
             "model": "",
             "supports_images": False,
             "mode_label": "",
+            "fallback_reason": "mode_auto",
         },
         "deep_brain": {
             "ready": False,
@@ -403,7 +395,8 @@ def _build_fast_request_config(
     can_see = bool(defaults.get("supports_images", True)) if supports_images is None else bool(supports_images)
     if provider == "minimax" and model in library_ai_settings.MINIMAX_TEXT_MODELS:
         can_see = False
-    use_low_thinking = provider == "minimax" and (
+    # MiniMax M3.1 与 DeepSeek-Flash 在快脑下必须开启思考（并配合 low reasoning_effort 降延迟）。
+    force_thinking = provider == "minimax" and (
         library_ai_settings._is_minimax_m31(model)
         or library_ai_settings._is_minimax_m31(resolved_model)
         or _is_minimax_deepseek(model, resolved_model)
@@ -413,7 +406,7 @@ def _build_fast_request_config(
         "model": model,
         "base_url": resolved_base,
         "supports_images": can_see,
-        "thinking": bool(use_low_thinking),
+        "thinking": bool(force_thinking),
         "reasoning_effort": "low",
     }
     if resolved_model:
@@ -435,6 +428,22 @@ def _resolve_deep_config() -> tuple[dict[str, Any] | None, str, dict[str, Any]]:
         source_kind = "reasoning" if intake_cfg.get("source") == "agent" else "answer"
         return intake_cfg, source_kind, intake_cfg
     return None, "", intake_cfg
+
+
+def compute_fast_fallback_reason(prefs: dict[str, Any], key_states: dict[str, Any] | None = None) -> str:
+    """Return why custom fast brain fell back to auto, or '' when active."""
+    if prefs.get("fast_mode") != "custom":
+        return "mode_auto"
+    prov = str(prefs.get("fast_provider") or "").strip()
+    model = str(prefs.get("fast_model") or "").strip()
+    if not prov or prov not in provider_catalog.ANSWER_DEFAULTS:
+        return "provider_empty"
+    if not model:
+        return "model_empty"
+    states = key_states if key_states is not None else library_ai_settings.saved_key_status()
+    if states.get(prov, {}).get("configured") is not True:
+        return "key_missing"
+    return ""
 
 
 def _resolve_fast_config(
@@ -479,10 +488,7 @@ def _resolve_fast_config(
         if deep_prov == "deepseek" and deep_req_model in {"deepseek-reasoner", "deepseek-v4-pro"}:
             return (
                 _build_fast_request_config(
-                    "deepseek",
-                    "deepseek-chat",
-                    base_url=str(deep_config.get("base_url") or ""),
-                    supports_images=False,
+                    "deepseek", "deepseek-chat", base_url=str(deep_config.get("base_url") or ""), supports_images=False
                 ),
                 "自动快脑（DeepSeek 极速对话）",
             )
@@ -497,6 +503,8 @@ def _resolve_fast_config(
                     (model_prefs.get("models") or {}).get(vision_provider)
                     or provider_catalog.VISION[vision_provider]["default_model"]
                 ).strip()
+                # M3.1 必须开思考、单次延迟偏高，因此自动快脑不直接复用读题侧的 M3.1；
+                # 读题模型本身仍可在「看图读题」中选用 M3.1。
                 if vision_model and not library_ai_settings._is_minimax_m31(vision_model):
                     return _build_fast_request_config(vision_provider, vision_model), "自动快脑（看图模型极速档）"
     except Exception:  # noqa: BLE001
@@ -564,12 +572,7 @@ def test_companion_model(provider: str, model: str, *, role: str = "fast") -> di
     if not api_key:
         return {"ok": False, "latency_ms": 0, "provider": prov, "model": mod, "error": "未能读取该服务商 API 密钥"}
     endpoint = cfg["base_url"].rstrip("/") + "/chat/completions"
-    payload = library_ai_settings._build_chat_payload(
-        cfg,
-        "请仅回复 OK",
-        [],
-        32,
-    )
+    payload = library_ai_settings._build_chat_payload(cfg, "请仅回复 OK", [], 32)
     headers = {
         "Authorization": f"Bearer {api_key}",
         "Content-Type": "application/json",
@@ -707,12 +710,14 @@ def resolve_brains_context(*, include_keys: bool = False) -> tuple[dict[str, Any
             "supports_images": bool(cfg.get("supports_images", True)),
         }
 
+    fast_fallback_reason = compute_fast_fallback_reason(prefs)
     fb_prov = str(fallback_meta.get("provider") or "") if isinstance(fallback_meta, dict) else ""
     brains_meta: dict[str, Any] = {
         "deep": _public_brain(deep_cfg),
         "fast": _public_brain(fast_cfg),
         "source_kind": source_kind,
         "fast_mode_label": fast_mode_label,
+        "fast_fallback_reason": fast_fallback_reason,
         "fallback_meta": {
             "provider": fb_prov,
             "provider_label": provider_catalog.PROVIDER_NAMES.get(fb_prov, fb_prov),

@@ -118,7 +118,10 @@ interface Window {
   LibraryUnifiedEditor?: any;
   LibraryAnswerEditor?: any;
   WBStickers?: any;
-  renderQuestionRelations?: (host: any, pub: any) => void;
+  QuestionRelations?: any;
+  renderQuestionRelations?: (id: any, api?: any, locate?: any, addChain?: any) => void;
+  triggerKaTeX?: (el?: any) => void;
+  renderMathInElement?: (el: any, opts?: any) => void;
   quickLookQuestionId?: any;
   __eagleWorkbenchLoaded?: boolean;
   __eagleWorkbenchBooted?: boolean;

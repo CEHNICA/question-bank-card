@@ -46,13 +46,82 @@ MINIMAX_TEXT_MODELS = {
     *(f"MiniMax-M2.{version}{speed}" for version in (1, 5, 7) for speed in ("", "-highspeed")),
 }
 
+# MiniMax 模型清单单点真源：读题、解题、伴学快脑及前端提示元数据全部由此派生。
+MINIMAX_MODELS: tuple[dict[str, object], ...] = (
+    {
+        "id": "MiniMax-M3.1-Flash-Preview",
+        "label": "M3.1 Flash Preview",
+        "context": 1_000_000,
+        "inputs": ("text", "image", "video"),
+        "thinking": "required",
+        "note": "原生多模态 / 1M 上下文；思考不可关闭",
+        "reading": True,
+        "answering": False,
+        "fast": False,
+    },
+    {
+        "id": "MiniMax-M3",
+        "label": "MiniMax-M3",
+        "context": 1_000_000,
+        "inputs": ("text", "image"),
+        "thinking": "optional",
+        "note": "均衡速度与精度；思考可开关",
+        "reading": True,
+        "answering": True,
+        "fast": True,
+    },
+    {
+        "id": "DeepSeek-Flash",
+        "label": "DeepSeek-Flash",
+        "context": 256_000,
+        "inputs": ("text", "image"),
+        "thinking": "optional",
+        "note": "低延迟极速档",
+        "reading": True,
+        "answering": True,
+        "fast": True,
+    },
+    {
+        "id": "MiniMax-M4",
+        "label": "MiniMax-M4",
+        "context": 1_000_000,
+        "inputs": ("text", "image"),
+        "thinking": "optional",
+        "note": "主力解题与深度推理模型",
+        "reading": True,
+        "answering": True,
+        "fast": True,
+    },
+)
+
+MINIMAX_READING_SUGGESTED: list[str] = [str(m["id"]) for m in MINIMAX_MODELS if m.get("reading")]
+MINIMAX_ANSWER_SUGGESTED: list[str] = [
+    MINIMAX_ANSWER_MODEL,
+    *[str(m["id"]) for m in MINIMAX_MODELS if m.get("answering") and str(m["id"]) != MINIMAX_ANSWER_MODEL],
+]
+MINIMAX_FAST_SUGGESTED: list[str] = [
+    "DeepSeek-Flash",
+    *[str(m["id"]) for m in MINIMAX_MODELS if m.get("fast") and str(m["id"]) != "DeepSeek-Flash"],
+]
+MODEL_METADATA: dict[str, dict[str, dict[str, object]]] = {
+    "minimax": {
+        str(m["id"]): {
+            "label": str(m["label"]),
+            "context": m["context"],
+            "thinking": str(m["thinking"]),
+            "note": str(m["note"]),
+        }
+        for m in MINIMAX_MODELS
+    }
+}
+
 # 视觉读题服务定义（保留原有 engine 键以兼容既有的模型偏好文件）。
 VISION = {
     "minimax": {
         "label": "MiniMax",
         "engine": "minimax_m3",
         "default_model": "MiniMax-M3",
-        "suggested": ["MiniMax-M3", "DeepSeek-Flash", "MiniMax-M4"],
+        "suggested": list(MINIMAX_READING_SUGGESTED),
         "free_models": [],
         "credential": ("minimax_key", "minimax_keys"),
         "environment": ("MINIMAX_API_KEY", "MINIMAX_API_KEYS_JSON"),
@@ -244,6 +313,43 @@ ANSWER_ORDER = (
     "modelscope",
     "siliconflow",
 )
+
+
+def _str_list(value: object) -> list[str]:
+    if isinstance(value, (list, tuple)):
+        return [str(item) for item in value]
+    return []
+
+
+# 答题/伴学快脑推荐模型单点真源，统一通过 catalog_payload() 下发给前端，不再在前端硬编码。
+ANSWER_SUGGESTED_MODELS: dict[str, list[str]] = {
+    "minimax": list(MINIMAX_ANSWER_SUGGESTED),
+    "deepseek": _str_list(ANSWER_ONLY_SERVICES["deepseek"]["suggested"]),
+    "nvidia": [
+        "nvidia/nemotron-3.5-super-vl-120b-a12b",
+        "nvidia/nemotron-3-ultra-550b-a55b",
+        "nvidia/nemotron-3.5-lightning-30b-a3b",
+    ],
+    "zhipu": ["glm-4.5-flash", "glm-4-flash-250414", "glm-4.6v-flash"],
+    "openrouter": ["openrouter/free"],
+    "gemini": _str_list(VISION["gemini"]["suggested"]),
+    "modelscope": _str_list(VISION["modelscope"]["suggested"]),
+    "siliconflow": ["Qwen/Qwen3-VL-32B-Instruct", "Qwen/Qwen3-VL-30B-A3B-Thinking", "Qwen/Qwen3-VL-30B-A3B-Instruct"],
+    "opencode_go": _str_list(VISION["opencode_go"]["suggested"]),
+}
+
+FAST_MODEL_SUGGESTIONS: dict[str, list[str]] = {
+    "minimax": list(MINIMAX_FAST_SUGGESTED),
+    "modelscope": ["Qwen/Qwen3.5-35B-A3B", "Qwen/Qwen3.5-27B"],
+    "siliconflow": ["Qwen/Qwen3-VL-30B-A3B-Instruct", "Qwen/Qwen3-VL-32B-Instruct"],
+    "gemini": ["gemini-2.5-flash-lite", "gemini-2.5-flash"],
+    "zhipu": ["glm-4.6v-flash"],
+    "opencode_go": ["minimax-m3", "qwen3.8-flash", "glm-5.3-flash", "gemini-4-argon", "deepseek-v4.1-flash"],
+    "nvidia": ["nvidia/nemotron-3-nano-omni-30b-a3b-reasoning", NVIDIA_ANSWER_MODEL],
+    "doubao": [str(ANSWER_DEFAULTS["doubao"]["model"])],
+    "deepseek": _str_list(ANSWER_ONLY_SERVICES["deepseek"]["suggested"]),
+    "openrouter": [str(ANSWER_DEFAULTS["openrouter"]["model"])],
+}
 VISION_ORDER = ("modelscope", "minimax", "siliconflow", "nvidia", "gemini", "zhipu", "opencode_go")
 ALL_SERVICES = ("mineru", *VISION_ORDER, "deepseek", "openrouter", "doubao", "custom")
 PROVIDER_NAMES = {
@@ -332,6 +438,8 @@ def catalog_payload() -> dict[str, object]:
                 else f"粘贴 {spec['label']} 的 API Key（多账号用 ; 隔开）",
                 "reading_default_model": spec["default_model"],
                 "reading_suggested_models": list(spec["suggested"]),
+                "answer_suggested_models": list(ANSWER_SUGGESTED_MODELS.get(key, spec["suggested"])),
+                "model_metadata": {k: dict(v) for k, v in MODEL_METADATA.get(key, {}).items()},
                 "answer_defaults": dict(ans),
                 "supports_test": True,
             }
@@ -349,6 +457,8 @@ def catalog_payload() -> dict[str, object]:
                 "note": ans_spec["note"],
                 "input_label": "新的 API Key（留空就不改）",
                 "placeholder": f"粘贴 {ans_spec['label']} 的 API Key（多账号用 ; 隔开）",
+                "answer_suggested_models": list(ANSWER_SUGGESTED_MODELS.get(key, [])),
+                "model_metadata": {k: dict(v) for k, v in MODEL_METADATA.get(key, {}).items()},
                 "answer_defaults": dict(ANSWER_DEFAULTS[key]),
                 "supports_test": True,
             }

@@ -701,6 +701,18 @@ def undo(paper_id, operation_id, payload):
             if reason:
                 raise LayoutError(reason, 409)
             before = {item["id"]: item for item in operation.before_snapshot.get("questions", [])}
+            if operation.kind == "figure_layout":
+                for question in rows:
+                    if question.pk in before:
+                        question.figures = deepcopy(before[question.pk].get("figures") or [])
+                        if "figure_review" in before[question.pk]:
+                            question.figure_review = deepcopy(before[question.pk]["figure_review"])
+                        question.save(update_fields=["figures", "figure_review", "updated_at"])
+                operation.undone_at = timezone.now()
+                operation.save(update_fields=["undone_at"])
+                bump(paper.pk)
+                _counts(paper)
+                return operation, False
             _cancel_reads([row.pk for row in rows])
             batch = None
             if operation.kind not in {"regions", "renumber"}:

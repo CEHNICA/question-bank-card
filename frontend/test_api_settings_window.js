@@ -181,5 +181,78 @@ function makeSandbox(pathname = "/") {
   await onSettings.windowObj.APISettings.open({ section: "answering" });
   assert.equal(onSettings.byId.get("credentialDialog").open, false, "stays inline on /settings");
 
+  // 4. #100 F：字段级脏判定遍历——每个可编辑字段改动后，hasUnsavedChanges() 都必须为 true
+  const dirtyBox = makeSandbox("/");
+  await dirtyBox.windowObj.APISettings.open();
+  assert.equal(dirtyBox.windowObj.APISettings.hasUnsavedChanges(), false, "clean after initial load");
+
+  const walkNodes = (node, pred, acc = []) => {
+    if (!node) return acc;
+    if (pred(node)) acc.push(node);
+    for (const c of node.children || []) walkNodes(c, pred, acc);
+    return acc;
+  };
+  const triggerNode = (node, type) => {
+    for (const fn of node.listeners.get(type) || []) fn({ target: node, preventDefault() {} });
+  };
+  const resetDirty = async () => {
+    const discardBtn = dirtyBox.byId.get("credentialDiscard");
+    if (discardBtn) triggerNode(discardBtn, "click");
+    for (let i = 0; i < 6; i += 1) await Promise.resolve();
+    assert.equal(dirtyBox.windowObj.APISettings.hasUnsavedChanges(), false, "reset to clean before next field check");
+  };
+
+  // (a) 密钥输入框
+  const keyInput = dirtyBox.byId.get("apiKeyInput-deepseek");
+  assert.ok(keyInput, "deepseek key input exists");
+  keyInput.value = "sk-dirty-check";
+  triggerNode(keyInput, "input");
+  assert.equal(dirtyBox.windowObj.APISettings.hasUnsavedChanges(), true, "key input change triggers dirty");
+  await resetDirty();
+
+  // (b) 读题模型 ID 输入框
+  const readingPanel = dirtyBox.byId.get("apiSettingsReadingPanel");
+  const readingModelInput = walkNodes(readingPanel, (n) => n.tagName === "INPUT" && n.attributes.list === "apiReadingModels-modelscope")[0];
+  assert.ok(readingModelInput, "reading model input exists");
+  readingModelInput.value = "Qwen/Qwen3.5-27B";
+  triggerNode(readingModelInput, "input");
+  assert.equal(dirtyBox.windowObj.APISettings.hasUnsavedChanges(), true, "reading model change triggers dirty");
+  await resetDirty();
+
+  // (c) 切换读题服务商单选
+  const assistantRadio = dirtyBox.byId.get("apiUnifiedVisionProvider-assistant");
+  assert.ok(assistantRadio, "reading provider radio exists");
+  assistantRadio.checked = true;
+  triggerNode(assistantRadio, "change");
+  assert.equal(dirtyBox.windowObj.APISettings.hasUnsavedChanges(), true, "reading provider change triggers dirty");
+  await resetDirty();
+
+  // (d) 切换解题服务商单选（deepseek -> modelscope）
+  const ansProviderRadio = dirtyBox.byId.get("apiAnswerProvider-modelscope");
+  assert.ok(ansProviderRadio, "answering provider radio exists");
+  ansProviderRadio.checked = true;
+  triggerNode(ansProviderRadio, "change");
+  assert.equal(dirtyBox.windowObj.APISettings.hasUnsavedChanges(), true, "answering provider change triggers dirty");
+  await resetDirty();
+
+  // (e) 修改解题模型 ID
+  const ansModelInput = walkNodes(dirtyBox.byId.get("credentialAnswerPanel"), (n) => n.tagName === "INPUT" && n.attributes.list === "apiAnswerModels-deepseek")[0];
+  assert.ok(ansModelInput, "answering model input exists");
+  ansModelInput.value = "deepseek-reasoner";
+  triggerNode(ansModelInput, "input");
+  assert.equal(dirtyBox.windowObj.APISettings.hasUnsavedChanges(), true, "answering model change triggers dirty");
+  await resetDirty();
+
+  // (f) 切换支持看图与启用深度思考开关
+  for (const labelKeyword of ["支持看图输入", "启用深度思考", "自动路由"]) {
+    const swRow = walkNodes(dirtyBox.byId.get("credentialAnswerPanel"), (n) => n.className === "settings-switch")
+      .find((r) => r.children[0]?.children?.[0]?.textContent?.includes(labelKeyword));
+    assert.ok(swRow && swRow._switchInput, `${labelKeyword} switch exists`);
+    swRow._switchInput.checked = !swRow._switchInput.checked;
+    triggerNode(swRow._switchInput, "change");
+    assert.equal(dirtyBox.windowObj.APISettings.hasUnsavedChanges(), true, `${labelKeyword} toggle triggers dirty`);
+    await resetDirty();
+  }
+
   console.log("unified API settings window checks: OK");
 })();

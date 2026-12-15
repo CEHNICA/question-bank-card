@@ -10,8 +10,12 @@
   <script defer src="/vendor/katex/katex.min.js"></script>
   <script defer src="/vendor/katex/contrib/auto-render.min.js"></script>
   <script defer src="/qb-render.js"></script>
+  <script defer src="/qb-card.js"></script>
+  <script defer src="/nav-return.js"></script>
+  <script defer src="/undo-service.js?v=1"></script>
   <link rel="stylesheet" href="/vendor/js-draw/Editor.css">
   <script defer src="/vendor/js-draw/js-draw.bundle.js"></script>
+  <link rel="stylesheet" href="/qb-card.css?v=1">
   <link rel="stylesheet" href="/tug-theme.css">
   <link rel="stylesheet" href="/api-redesign.css?v=8">
   <link rel="stylesheet" href="/static/plugins.css?v=3">
@@ -21,7 +25,9 @@
   <script defer src="/static/feedback.js?v=1"></script>
   <script defer src="/whiteboard-companion.js?v=4"></script>
   <script defer src="/whiteboard-stickers.js"></script>
-  <script defer src="/whiteboard.js?v=11"></script>
+  <script defer src="/whiteboard-ink-engine.js?v=2"></script>
+  <script defer src="/whiteboard-perf.js?v=1"></script>
+  <script defer src="/whiteboard.js?v=12"></script>
 </head>
 <body>
   <div class="wb-app">
@@ -29,6 +35,7 @@
       <!-- 左侧：满屏澄明画纸 + 轻盈悬浮工具台 -->
       <section class="wb-left-stage" aria-label="白板画布区域">
         <div id="wbCanvasStage" class="wb-canvas-stage paper-blank">
+          <div id="wbSyncBar" class="wb-sync-bar" aria-hidden="true" hidden></div>
           <div id="wbCanvasHost" class="wb-canvas-host" aria-label="手写白板画布"></div>
           <svg id="wbCueOverlay" class="wb-cue-overlay" aria-hidden="true"></svg>
           <canvas id="wbLaserCanvas" class="wb-laser-canvas" aria-hidden="true"></canvas>
@@ -64,7 +71,8 @@
               <span class="wb-snap-pill-sep" aria-hidden="true"></span>
               <button type="button" class="wb-snap-pill-btn" data-snap-action="move" data-tip="按住图形拖动调整位置（也可直接右键拖住图形移动）">拖动位置</button>
               <button type="button" class="wb-snap-pill-btn" data-snap-action="dashed">虚线</button>
-              <button type="button" class="wb-snap-pill-btn" data-snap-action="arrow" hidden>加箭头</button>
+              <button type="button" class="wb-snap-pill-btn" data-snap-action="arrow" hidden>改成向量</button>
+              <button type="button" class="wb-snap-pill-btn" data-snap-action="alt" hidden>这是圆弧？</button>
               <button type="button" class="wb-snap-pill-btn" data-snap-action="back-dash" data-tip="立体几何底面：前半圈实线、后半圈虚线" hidden>半虚线</button>
               <button type="button" class="wb-snap-pill-btn" data-snap-action="labels" data-tip="在图形外侧显示或隐藏 A / B / C 顶点字母标签" hidden>标字母</button>
               <button type="button" class="wb-snap-pill-btn is-muted" data-snap-action="revert">还原手绘</button>
@@ -160,7 +168,7 @@
 
           <!-- 左上角轻浮胶囊：返回 + 题面参考入口 + 批做翻题 -->
           <div class="wb-float-pill wb-float-left">
-            <a id="wbBackLink" class="wb-icon-btn" href="/eagle" data-tip="返回题库" aria-label="返回题库">
+            <a id="wbBackLink" class="wb-icon-btn" data-nav-back data-nav-fallback="/eagle" data-nav-keep-text="1" data-tip="返回题库" aria-label="返回题库">
               <svg viewBox="0 0 20 20" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.65" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
                 <path d="M12.5 5 7.5 10l5 5"/>
               </svg>
@@ -347,7 +355,35 @@
               </svg>
             </button>
             <input id="wbInsertImageInput" type="file" accept="image/png,image/jpeg,image/webp,image/svg+xml" hidden>
+
+            <span class="wb-divider" aria-hidden="true"></span>
+
+            <!-- 触摸/无键盘等价入口：循环下一支笔（与 X 完全一致） -->
+            <button id="wbCyclePenBtn" type="button" class="wb-tool-btn wb-cycle-pen-btn" data-tip="下一支笔 (X) · Shift+X 上一支笔" aria-label="下一支笔">
+              <svg viewBox="0 0 20 20" width="15" height="15" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                <path d="M15.6 7.5A6.2 6.2 0 0 0 5.4 5.7"/>
+                <path d="M16 4.1v3.6h-3.6"/>
+                <path d="M4.4 12.5a6.2 6.2 0 0 0 10.2 1.8"/>
+                <path d="M4 15.9v-3.6h3.6"/>
+              </svg>
+              <span class="wb-tool-kbd" aria-hidden="true">X</span>
+            </button>
+
+            <!-- 常驻「当前笔」胶囊：色块/真实笔迹样条 + 笔名 + 序号，点击打开该笔属性浮卡 -->
+            <button id="wbCurrentPenPill" type="button" class="wb-current-pen-pill" data-tip="当前画笔 · 点击打开属性设置，按 X 切下一支" aria-label="当前画笔：墨黑钢笔 1/6">
+              <span id="wbCurrentPenSwatch" class="wb-current-pen-swatch" aria-hidden="true"></span>
+              <span id="wbCurrentPenName" class="wb-current-pen-name">墨黑钢笔</span>
+              <span id="wbCurrentPenIndex" class="wb-current-pen-index">1/6</span>
+            </button>
           </div>
+
+          <!-- 切笔瞬间光标旁 HUD 徽标（~1.2s 自动淡出，不拦截画布事件） -->
+          <div id="wbPenHud" class="wb-pen-hud" aria-hidden="true" hidden>
+            <span id="wbPenHudSwatch" class="wb-pen-hud-swatch" aria-hidden="true"></span>
+            <span id="wbPenHudLabel" class="wb-pen-hud-label">墨黑钢笔</span>
+            <span id="wbPenHudIndex" class="wb-pen-hud-index">1/6</span>
+          </div>
+          <div id="wbToolAnnouncer" class="wb-sr-only" role="status" aria-live="polite" aria-atomic="true"></div>
 
           <!-- 紧贴工具图标正下方的轻浮属性浮卡（带指向小三角，无全屏遮罩） -->
           <div id="wbToolPopover" class="wb-tool-popover" role="dialog" aria-label="工具属性设置" hidden>
@@ -405,14 +441,14 @@
 
               <div class="wb-pop-section">
                 <div class="wb-pop-label">笔形与快速图形</div>
-                <div id="wbPopShapes" class="wb-shape-grid is-seven" role="group" aria-label="画笔笔形">
+                <div id="wbPopShapes" class="wb-shape-grid is-nine" role="group" aria-label="画笔笔形">
                   <button type="button" data-shape="freehand" class="is-active" data-tip="自由书写（停顿自动规整）" aria-label="自由书写">
                     <svg viewBox="0 0 18 18" width="14" height="14" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"><path d="M2.5 12.5c2.2-5 4.2-5 6 0s3.8 5 6.8-6.5"/></svg>
                   </button>
                   <button type="button" data-shape="line" data-tip="直线（Shift 锁角度）" aria-label="直线">
                     <svg viewBox="0 0 18 18" width="14" height="14" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"><path d="M3.5 14.5 14.5 3.5"/></svg>
                   </button>
-                  <button type="button" data-shape="arrow" data-tip="箭头" aria-label="箭头">
+                  <button type="button" data-shape="arrow" data-tip="向量 / 箭头" aria-label="箭头">
                     <svg viewBox="0 0 18 18" width="14" height="14" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><path d="M3.5 14.5 14.5 3.5"/><path d="M8.5 3.5h6v6"/></svg>
                   </button>
                   <button type="button" data-shape="triangle" data-tip="三角形（Shift 等边）" aria-label="三角形">
@@ -426,6 +462,12 @@
                   </button>
                   <button type="button" data-shape="axes" data-tip="直角坐标系 xOy" aria-label="直角坐标系">
                     <svg viewBox="0 0 18 18" width="14" height="14" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><path d="M2.5 10.5h13M13.5 8.5l2 2-2 2M7.5 15.5v-13M5.5 4.5l2-2 2 2"/></svg>
+                  </button>
+                  <button type="button" data-shape="check" data-tip="批改对号 ✓" aria-label="对号">
+                    <svg viewBox="0 0 18 18" width="14" height="14" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><path d="M3 9.8 7 13.8 15 4.4"/></svg>
+                  </button>
+                  <button type="button" data-shape="cross" data-tip="批改叉号 ×（Shift 等比）" aria-label="叉号">
+                    <svg viewBox="0 0 18 18" width="14" height="14" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round"><path d="M4.2 4.2 13.8 13.8M13.8 4.2 4.2 13.8"/></svg>
                   </button>
                 </div>
               </div>
@@ -1054,6 +1096,7 @@
         <section class="wb-shortcuts-sec">
           <h4>画笔与核心工具</h4>
           <div class="wb-kbd-row"><span>5 支常用画笔（黑/红/蓝/绿/荧光）</span><span class="wb-kbd-group"><kbd>1</kbd><span class="wb-kbd-sep">–</span><kbd>5</kbd></span></div>
+          <div class="wb-kbd-row"><span>下一支笔 / 上一支笔（仅循环画笔与激光）</span><span class="wb-kbd-group"><kbd>X</kbd><span class="wb-kbd-sep">/</span><kbd>Shift+X</kbd></span></div>
           <div class="wb-kbd-row"><span>激光笔（长按临时用，松手回笔）</span><span class="wb-kbd-group"><kbd>L</kbd></span></div>
           <div class="wb-kbd-row"><span>橡皮擦（长按临时擦，松手回笔）</span><span class="wb-kbd-group"><kbd>E</kbd></span></div>
           <div class="wb-kbd-row"><span>套索选区（圈选改色/复制/存图）</span><span class="wb-kbd-group"><kbd>S</kbd></span></div>

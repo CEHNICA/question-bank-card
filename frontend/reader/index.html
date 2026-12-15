@@ -9,6 +9,8 @@
   <script defer src="/vendor/katex/katex.min.js"></script>
   <script defer src="/vendor/katex/contrib/auto-render.min.js"></script>
   <script defer src="/whiteboard-ink-engine.js"></script>
+  <script defer src="/nav-return.js"></script>
+  <script defer src="/undo-service.js?v=1"></script>
   <link rel="stylesheet" href="/reader/reader.css">
   <script defer src="/reader/reader.js"></script>
 </head>
@@ -23,7 +25,7 @@
       </p>
       <div class="rd-disabled-actions">
         <button id="rdEnableNowBtn" type="button" class="rd-btn is-primary">免费开启资料阅读器</button>
-        <a href="/eagle" class="rd-btn">返回题库工作台</a>
+        <a data-nav-back data-nav-fallback="/eagle" class="rd-btn">返回题库工作台</a>
         <a href="/settings#plugins" class="rd-btn">前往扩展中心</a>
       </div>
     </div>
@@ -33,7 +35,7 @@
   <div id="rdShell" class="rd-shell" hidden>
     <header class="rd-topbar">
       <div class="rd-top-left">
-        <a href="/eagle" class="rd-icon-link" title="返回题库工作台" aria-label="返回题库工作台">
+        <a data-nav-back data-nav-fallback="/eagle" data-nav-keep-text="1" class="rd-icon-link" title="返回题库工作台" aria-label="返回题库工作台">
           <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><polyline points="15 18 9 12 15 6"/></svg>
           <span>题库</span>
         </a>

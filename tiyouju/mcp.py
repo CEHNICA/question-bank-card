@@ -31,8 +31,10 @@ from .ingest import (
     card_detail,
     cmd_approve,
     cmd_cards,
+    cmd_figure_layout,
     cmd_figures,
     cmd_fix,
+    cmd_layout_check,
     cmd_papers,
     cmd_publish,
     cmd_reread,
@@ -70,6 +72,7 @@ MCP_INSTRUCTIONS = (
     "题有据：把扫描/拍照的数学试卷变成核对过的题库。支持两条录题路线：\n"
     '1) 普通试卷先判断资料类型（upload 的 material_type=auto 按页数区分试卷/教材，structure 的 page_ranges/signals 看题号是否连续；题号重启进 needs_grouping，讲义/知识点总结会被 classify_numbering 拒绝），是普通试卷就直接按题号一次切完、不要逐题划框：upload_paper(parse_mode="mineru", cut_only=true, allow_cloud=true，需用户明确云授权；MinerU 切题模式不需要看图读题密钥) → wait_paper → '
     "list_cards(filter=todo) 分流（跨页 cross_page/双栏/漏切 flags/配图 figure_status/试卷级 paper.notes）→ 只修有问题的题（edit_question_layout / cut_questions replace_scope / set_figures）→ "
+    "有配图需要排版时用 set_figures（支持 widths/modes/aligns/anchors/rows/numbers 及批量 items）→ get_figure_layout 读回 → check_layout 自检并按 suggestion 回调 → "
     "普通试卷直接把全部题转可编辑文字、不要中途问使用者：read_cut_questions(paper, wait=true) → 再用 list_cards(summary=true) 看 source_image_mode=0 确认后台识读全部完成（--wait 可能提前返回 ready），最后由使用者统一逐题对照原卷核对；助手只在异常信号（needs_grouping / 漏切 / 题数异常 / 配图疑点 / 使用者点名）时介入复核。\n"
     "遇 needs_grouping（题号重启/疑似合订卷）先看 structure.suggested_scopes，确认是同一份资料 confirm_paper_structure，确实是多份交用户拆分。\n"
     "2) 助手自主探查与切题（复杂教辅/内置切题不适用/自动切不对时，也是未配置看图密钥时的路线）：upload_paper(scan_only=true 或 manual) → wait_paper → "
@@ -210,7 +213,8 @@ MCP_TOOLS = [
     ),
     (
         "set_figures",
-        '处理一道题的配图：use 选候选图（编号见 show_card，如 ["1", "2:A"]）、keep 保留现有配图、none 确认无图；可选 captions 设图下小字，如 {"1": "甲图"}（清空传 ""）。',
+        '处理配图与配图版式：单题传 card + (use/keep/none 或直接传 widths/modes/aligns/anchors/rows/numbers/span_columns)；'
+        '整卷批量排版可不传 card 而传 items 或 from_file（支持 edit_question_layout(action="undo") 整批回滚）。',
         _schema(
             {
                 "paper": PAPER,
@@ -221,10 +225,75 @@ MCP_TOOLS = [
                 "captions": {
                     "type": "object",
                     "additionalProperties": {"type": "string"},
-                    "description": '可选图下小字：编号到文字的映射（--use 对应候选图编号；--keep 对应 1 起算的配图序号），传 "" 清空',
+                    "description": '可选图下小字：编号到文字的映射（use 对应候选图编号；keep 对应 1 起算配图序号），传 "" 清空',
+                },
+                "widths": {
+                    "type": "object",
+                    "description": '可选配图宽度映射，如 {"1": "62mm", "2": "40%"}（越界将直接报错，不做静默截断）',
+                },
+                "modes": {
+                    "type": "object",
+                    "additionalProperties": {"type": "string"},
+                    "description": '可选排法映射，如 {"1": "wrap", "2": "block", "3": "float"}',
+                },
+                "aligns": {
+                    "type": "object",
+                    "additionalProperties": {"type": "string"},
+                    "description": '可选对齐/环绕侧映射，如 {"1": "right", "2": "center"}（wrap 仅支持 left/right）',
+                },
+                "anchors": {
+                    "type": "object",
+                    "additionalProperties": {"type": "string"},
+                    "description": '可选题干文本锚点映射，如 {"1": "求 △AOB 的面积。"}（未命中报错并返回候选）',
+                },
+                "rows": {
+                    "type": "object",
+                    "additionalProperties": {"type": "string"},
+                    "description": '可选并列同行分组映射，如 {"1": "r1", "2": "r1"}',
+                },
+                "numbers": {
+                    "type": "object",
+                    "additionalProperties": {"type": "string"},
+                    "description": '可选图题编号映射，如 {"1": "图3"}',
+                },
+                "span_columns": {
+                    "type": "object",
+                    "description": '可选 A3 双栏跨栏开关映射，如 {"1": true}（仅 block 允许跨栏）',
+                },
+                "paper_size": {"type": "string", "enum": ["a4", "a3"], "description": "纸张规格（默认 a4）"},
+                "columns": {"type": "integer", "enum": [1, 2], "description": "栏数（a4 默认 1，a3 默认 2）"},
+                "seal_line": {"type": "boolean", "description": "是否含密封线"},
+                "from_file": {"type": "string", "description": "整卷批量配图排版 JSON 文件路径（与 card 互斥）"},
+                "items": {
+                    "type": "array",
+                    "items": {"type": "object"},
+                    "description": "整卷批量配图排版条目数组（每项含 card 与 figures 数组或单图版式字段；与 card 互斥）",
                 },
             },
-            ["paper", "card"],
+            ["paper"],
+        ),
+    ),
+    (
+        "get_figure_layout",
+        "只读读取一道题当前每张配图的版式元数据（index/slot/width_mm/mode/align/anchor/row_group/number/caption）及可用锚点候选。",
+        _schema({"paper": PAPER, "card": CARD}, ["paper", "card"]),
+    ),
+    (
+        "check_layout",
+        "对整份试卷或指定题卡执行配图排版自检，逐图回报 wrap_downgraded、width_ratio、remaining_text_mm、page_break_risk、column_conflict 与可执行 suggestion。",
+        _schema(
+            {
+                "paper": PAPER,
+                "cards": {
+                    "type": "array",
+                    "items": {"type": "string"},
+                    "description": '可选指定题号列表，如 ["1", "2", "3"]；不传则检查整卷',
+                },
+                "paper_size": {"type": "string", "enum": ["a4", "a3"], "description": "纸张规格（默认 a4）"},
+                "columns": {"type": "integer", "enum": [1, 2], "description": "栏数（a4 默认 1，a3 默认 2）"},
+                "seal_line": {"type": "boolean", "description": "是否按含密封线栏宽检测"},
+            },
+            ["paper"],
         ),
     ),
     (
@@ -1063,23 +1132,59 @@ def mcp_call(client: Client, name: str, arguments: dict) -> tuple[dict | list, l
             ),
         ), []
     if name == "set_figures":
-        captions_raw = a.get("captions")
-        caption_args = []
-        if captions_raw is not None:
-            if not isinstance(captions_raw, dict) or any(
-                not isinstance(k, (str, int)) or not isinstance(v, str) for k, v in captions_raw.items()
-            ):
-                raise CliError('captions 必须是编号到文字字符串的映射，例如 {"1": "甲图"}。')
-            caption_args = [f"{k}={v}" for k, v in captions_raw.items()]
+        def _kv_args(raw, label: str, *, allow_numbers: bool = False, allow_bools: bool = False) -> list[str]:
+            if raw is None:
+                return []
+            if not isinstance(raw, dict):
+                raise CliError(f"{label} 必须是编号到值的映射对象。")
+            out: list[str] = []
+            for k, v in raw.items():
+                if not isinstance(k, (str, int)):
+                    raise CliError(f"{label} 的键必须是编号。")
+                if allow_bools and isinstance(v, bool):
+                    out.append(f"{k}={'true' if v else 'false'}")
+                elif allow_numbers and isinstance(v, (int, float)) and not isinstance(v, bool):
+                    out.append(f"{k}={v}mm")
+                elif isinstance(v, str):
+                    out.append(f"{k}={v}")
+                else:
+                    raise CliError(f"{label} 的值格式不正确。")
+            return out
+
         return cmd_figures(
             client,
             _ns(
                 paper=a.get("paper", ""),
-                card=a.get("card", ""),
+                card=a.get("card"),
                 use=a.get("use") or [],
                 keep=bool(a.get("keep")),
                 none=bool(a.get("none")),
-                caption=caption_args,
+                caption=_kv_args(a.get("captions"), "captions"),
+                width=_kv_args(a.get("widths"), "widths", allow_numbers=True),
+                mode=_kv_args(a.get("modes"), "modes"),
+                align=_kv_args(a.get("aligns"), "aligns"),
+                after=_kv_args(a.get("anchors"), "anchors"),
+                row=_kv_args(a.get("rows"), "rows"),
+                number=_kv_args(a.get("numbers"), "numbers"),
+                span_columns=_kv_args(a.get("span_columns"), "span_columns", allow_bools=True),
+                paper_size=a.get("paper_size") or "a4",
+                columns=a.get("columns"),
+                seal_line=bool(a.get("seal_line")),
+                from_file=a.get("from_file"),
+                items=a.get("items"),
+            ),
+        ), []
+    if name == "get_figure_layout":
+        return cmd_figure_layout(client, _ns(paper=a.get("paper", ""), card=a.get("card", ""))), []
+    if name == "check_layout":
+        return cmd_layout_check(
+            client,
+            _ns(
+                paper=a.get("paper", ""),
+                cards=a.get("cards"),
+                paper_size=a.get("paper_size") or "a4",
+                columns=a.get("columns"),
+                seal_line=bool(a.get("seal_line")),
             ),
         ), []
     if name == "approve_cards":
@@ -1541,7 +1646,16 @@ def mcp_handle(client: Client, message: dict) -> dict | None:
         try:
             result, image_paths = mcp_call(client, name, params.get("arguments") or {})
         except CliError as error:
-            return mcp_reply(message_id, {"content": [{"type": "text", "text": str(error)}], "isError": True})
+            if error.error_code or error.details:
+                err_obj = {"error": str(error)}
+                if error.error_code:
+                    err_obj["code"] = error.error_code
+                if error.details:
+                    err_obj.update(error.details)
+                text = json.dumps(err_obj, ensure_ascii=False)
+            else:
+                text = str(error)
+            return mcp_reply(message_id, {"content": [{"type": "text", "text": text}], "isError": True})
         if isinstance(result, dict) and "__mcp_text__" in result:
             content = [{"type": "text", "text": str(result.get("__mcp_text__") or "")}]
             meta = result.get("meta")

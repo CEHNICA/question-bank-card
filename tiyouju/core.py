@@ -61,9 +61,18 @@ EXIT_NEEDS_USER = 3
 
 
 class CliError(Exception):
-    def __init__(self, message: str, code: int = EXIT_ERROR):
+    def __init__(
+        self,
+        message: str,
+        code: int = EXIT_ERROR,
+        *,
+        error_code: str = "",
+        details: dict | None = None,
+    ):
         super().__init__(message)
         self.code = code
+        self.error_code = error_code
+        self.details = dict(details or {})
 
 
 # ---------------------------------------------------------------- 连接本机的题有据
@@ -111,7 +120,13 @@ class Client:
             # 错误体不一定叫 error：连接测试失败时后端返回的是完整的探测结果，
             # 真正的原因在 message 里。先认 error，再认 message，别丢成人话之外的东西。
             message = payload.get("error") or payload.get("message")
-            raise CliError(str(message) if message else f"题有据返回错误 {error.code}") from None
+            error_code = payload.get("code") if isinstance(payload.get("code"), str) else ""
+            details = {key: value for key, value in payload.items() if key not in {"error", "message", "code"}}
+            raise CliError(
+                str(message) if message else f"题有据返回错误 {error.code}",
+                error_code=error_code,
+                details=details,
+            ) from None
         except (urllib.error.URLError, ConnectionError, TimeoutError, OSError) as error:
             raise CliError(
                 f"连不上题有据（{self.url}）。软件没有打开的话，运行 `tiyouju start`。", EXIT_NOT_RUNNING

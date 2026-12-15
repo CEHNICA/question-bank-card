@@ -1,5 +1,6 @@
 """按正式题版本组织问题脉络。变式只展示一层，不进入推导链。"""
 
+import re
 from collections import defaultdict
 from graphlib import CycleError, TopologicalSorter
 
@@ -11,6 +12,198 @@ from .models import PublishedQuestion, QuestionRelation
 
 HANDOUT_INDENT_STEP_MM = 8.0
 HANDOUT_MAX_DEPTH = 3
+
+_BEGIN_ENV_RE = re.compile(r"\\begin\{([A-Za-z*]+)\}")
+
+
+def _tokenize_math_segments(text: str) -> list[tuple[str, str]]:
+    """Split text into atomic ('text' | 'math', chunk) segments.
+
+    Longer delimiters (`$$`, `\\[`, `\\(`) are matched before shorter (`$`),
+    matching KaTeX auto-render rules so truncation never cuts inside a formula
+    or splits `$$` into a stray `$`.
+    """
+    segments: list[tuple[str, str]] = []
+    n = len(text)
+    i = 0
+    buf_start = 0
+
+    def flush_text(end: int) -> None:
+        nonlocal buf_start
+        if end > buf_start:
+            segments.append(("text", text[buf_start:end]))
+        buf_start = end
+
+    while i < n:
+        ch = text[i]
+        # Escaped characters in plain text (e.g. \$) stay plain text.
+        if ch == "\\" and i + 1 < n and text[i + 1] == "$":
+            i += 2
+            continue
+
+        # 1. Display math: $$...$$
+        if ch == "$" and i + 1 < n and text[i + 1] == "$":
+            j = i + 2
+            found = -1
+            while j < n - 1:
+                if text[j] == "\\" and j + 1 < n:
+                    j += 2
+                    continue
+                if text[j] == "$" and text[j + 1] == "$":
+                    found = j + 2
+                    break
+                j += 1
+            if found != -1:
+                flush_text(i)
+                segments.append(("math", text[i:found]))
+                i = found
+                buf_start = i
+                continue
+            # Unclosed $$: advance past both $ so the second $ is not paired as inline math.
+            i += 2
+            continue
+
+        # 2. Inline math: $...$ (respecting escapes and brace depth)
+        if ch == "$":
+            j = i + 1
+            brace_depth = 0
+            found = -1
+            while j < n:
+                cj = text[j]
+                if cj == "\\" and j + 1 < n:
+                    j += 2
+                    continue
+                if cj == "{":
+                    brace_depth += 1
+                    j += 1
+                    continue
+                if cj == "}":
+                    brace_depth = max(0, brace_depth - 1)
+                    j += 1
+                    continue
+                if cj == "$" and brace_depth == 0:
+                    # Do not let a $$ start act as a closing single $ unless empty-ish;
+                    # skip if immediately doubled inside an inline formula? Actually if
+                    # next char is also $, it shouldn't close an inline $...$ unless balanced.
+                    if j + 1 < n and text[j + 1] == "$":
+                        j += 2
+                        continue
+                    found = j + 1
+                    break
+                j += 1
+            if found != -1:
+                flush_text(i)
+                segments.append(("math", text[i:found]))
+                i = found
+                buf_start = i
+                continue
+            i += 1
+            continue
+
+        # 3. Display / inline LaTeX delimiters: \[...\] and \(...\)
+        if ch == "\\" and i + 1 < n and text[i + 1] in ("[", "("):
+            close_token = "\\]" if text[i + 1] == "[" else "\\)"
+            j = i + 2
+            found = -1
+            while j < n - 1:
+                if text[j : j + 2] == close_token:
+                    found = j + 2
+                    break
+                if text[j] == "\\" and j + 1 < n:
+                    j += 2
+                    continue
+                j += 1
+            if found != -1:
+                flush_text(i)
+                segments.append(("math", text[i:found]))
+                i = found
+                buf_start = i
+                continue
+            i += 2
+            continue
+
+        # 4. Bare LaTeX environments: \begin{env}...\end{env}
+        if ch == "\\" and text.startswith("\\begin{", i):
+            match = _BEGIN_ENV_RE.match(text, i)
+            if match:
+                end_token = f"\\end{{{match.group(1)}}}"
+                end_idx = text.find(end_token, match.end())
+                if end_idx != -1:
+                    found = end_idx + len(end_token)
+                    flush_text(i)
+                    segments.append(("math", text[i:found]))
+                    i = found
+                    buf_start = i
+                    continue
+            i += 1
+            continue
+
+        i += 1
+
+    flush_text(n)
+    return segments
+
+
+def _clean_plain_tail(chunk: str) -> str:
+    """Trim trailing whitespace, stray escape backslashes, or unmatched math openers."""
+    out = chunk.rstrip()
+    while out.endswith("\\") and not out.endswith("\\\\"):
+        out = out[:-1].rstrip()
+    # Strip any trailing unmatched $ / $$ or \( / \[ from broken plain-text suffix.
+    while out.endswith("$"):
+        out = out[:-1].rstrip()
+    if out.endswith(("\\(", "\\[")):
+        out = out[:-2].rstrip()
+    return out
+
+
+def truncate_math_stem(text: str, max_len: int = 160) -> str:
+    """Truncate a math-containing stem at content-unit boundaries without breaking LaTeX."""
+    raw = str(text or "")
+    if not raw or max_len <= 0:
+        return ""
+    if len(raw) <= max_len:
+        return raw
+
+    segments = _tokenize_math_segments(raw)
+    parts: list[str] = []
+    used = 0
+    truncated = False
+
+    for idx, (kind, seg) in enumerate(segments):
+        if kind == "math":
+            if used + len(seg) <= max_len:
+                parts.append(seg)
+                used += len(seg)
+            elif used == 0:
+                # First segment itself is a long formula: keep it intact rather than splitting it.
+                parts.append(seg)
+                used += len(seg)
+                if idx + 1 < len(segments):
+                    truncated = True
+                break
+            else:
+                truncated = True
+                break
+        else:
+            if used + len(seg) <= max_len:
+                parts.append(seg)
+                used += len(seg)
+            else:
+                remaining = max_len - used
+                piece = _clean_plain_tail(seg[:remaining])
+                if piece:
+                    parts.append(piece)
+                truncated = True
+                break
+
+    result = "".join(parts).rstrip()
+    if not truncated:
+        return result
+    # If the final piece is plain text, make sure it doesn't end in stray $ or \.
+    if parts and not (parts[-1].endswith(("$", "\\)", "\\]")) or "\\end{" in parts[-1]):
+        result = _clean_plain_tail(result)
+    return f"{result}…" if result else "…"
 
 
 def validate(edges):
@@ -160,7 +353,7 @@ def tree(root, direct=False):
         nodes[str(pub.pk)] = {
             "short_id": library.short_id_for(pub.pk),
             "number": pub.number,
-            "stem": str(pub.content.get("stem") or "")[:160],
+            "stem": truncate_math_stem(str(pub.content.get("stem") or ""), 160),
             "links": pub.links or [],
         }
     return {"root": str(root.pk), "nodes": nodes, "parents": parents, "edges": edges}

@@ -167,6 +167,33 @@ def _write_svg(board: WhiteboardBoard, svg_text: str) -> None:
     _atomic_write(target, cleaned.encode("utf-8"))
 
 
+def _read_scene_json(board: WhiteboardBoard) -> dict[str, Any] | None:
+    path = _board_dir(board.pk) / "scene.json"
+    if not path.is_file() or path.is_symlink():
+        return None
+    try:
+        if path.stat().st_size > MAX_SVG_BYTES:
+            return None
+        loaded = json.loads(path.read_text(encoding="utf-8"))
+        return loaded if isinstance(loaded, dict) and isinstance(loaded.get("elements"), list) else None
+    except (OSError, ValueError):
+        return None
+
+
+def _write_scene_json(board: WhiteboardBoard, scene_json: Any) -> None:
+    folder = _board_dir(board.pk)
+    target = folder / "scene.json"
+    if scene_json is None:
+        target.unlink(missing_ok=True)
+        return
+    if not isinstance(scene_json, dict) or not isinstance(scene_json.get("elements"), list):
+        raise WhiteboardError("白板结构化场景数据格式不正确")
+    encoded = json.dumps(scene_json, ensure_ascii=False, separators=(",", ":")).encode("utf-8")
+    if len(encoded) > MAX_SVG_BYTES:
+        raise WhiteboardError("白板结构化场景数据超过 16 MiB 上限", 413)
+    _atomic_write(target, encoded)
+
+
 def _write_preview_png(board: WhiteboardBoard, data_url: str) -> str:
     img = decode_image_data_url(data_url)
     rgba_or_rgb = img.convert("RGBA" if "A" in img.getbands() else "RGB")
@@ -395,6 +422,9 @@ def _board_summary_json(board: WhiteboardBoard) -> dict[str, Any]:
 def _board_detail_json(board: WhiteboardBoard, *, include_question: bool = True) -> dict[str, Any]:
     data = _board_summary_json(board)
     data["svg"] = _read_svg(board)
+    scene_json = _read_scene_json(board)
+    if scene_json is not None:
+        data["scene_json"] = scene_json
     data["companion_state"] = _public_companion_state(board.companion_state)
     if include_question:
         pub = board.publication
@@ -518,6 +548,8 @@ def board_detail_view(request: HttpRequest, board_id: uuid.UUID) -> HttpResponse
                 update_fields.append("stroke_count")
             if "svg" in payload:
                 _write_svg(board, str(payload.get("svg") or ""))
+            if "scene_json" in payload:
+                _write_scene_json(board, payload.get("scene_json"))
             if "preview_data_url" in payload and payload.get("preview_data_url"):
                 _write_preview_png(board, str(payload["preview_data_url"]))
                 board.has_preview = True
@@ -785,6 +817,10 @@ def companion_status_payload() -> dict[str, Any]:
             "POST", "/v1/status", {"brains_meta": brains_meta}, timeout=(3.0, 10.0)
         )
         if status_code == 200 and body.get("ok"):
+            reason = str(brains_meta.get("fast_fallback_reason") or "")
+            body["fast_fallback_reason"] = reason
+            if isinstance(body.get("fast_brain"), dict):
+                body["fast_brain"]["fallback_reason"] = reason
             return body
     except companion_client.SidecarUnavailableError:
         pass
@@ -812,6 +848,11 @@ def companion_settings_payload() -> dict[str, Any] | None:
 
             body["override_key"] = plugins.load_companion_override_key(include_secret=False)
             body["intake"] = intake_agent_settings.public()
+            reason = str(brains_meta.get("fast_fallback_reason") or "")
+            if isinstance(body.get("status"), dict):
+                body["status"]["fast_fallback_reason"] = reason
+                if isinstance(body["status"].get("fast_brain"), dict):
+                    body["status"]["fast_brain"]["fallback_reason"] = reason
             live_ver = str((body.get("status") or {}).get("engine_version") or "").strip()
             body["plugin_version"] = plugins.get_plugin_version(plugins.PLUGIN_COMPANION) or live_ver
             body["app_version"] = APP_VERSION

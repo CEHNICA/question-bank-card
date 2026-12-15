@@ -19,7 +19,7 @@
       </p>
       <div class="kg-disabled-actions">
         <button id="kgEnableNowBtn" type="button" class="kg-btn is-primary">免费开启知识图谱</button>
-        <a href="/eagle" class="kg-btn">返回题库工作台</a>
+        <a data-nav-back data-nav-fallback="/eagle" class="kg-btn">返回题库工作台</a>
         <a href="/settings#plugins" class="kg-btn">前往扩展中心</a>
       </div>
     </div>
@@ -29,7 +29,7 @@
   <div id="kgShell" class="kg-shell" hidden>
     <header class="kg-topbar">
       <div class="kg-topbar-left">
-        <a href="/eagle" class="kg-back-link" title="返回题库工作台">
+        <a data-nav-back data-nav-fallback="/eagle" data-nav-keep-text="1" class="kg-back-link" title="返回题库工作台">
           <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><polyline points="15 18 9 12 15 6"/></svg>
           <span>题库</span>
         </a>
@@ -344,6 +344,8 @@
 
   <script src="/vendor/katex/katex.min.js" defer></script>
   <script src="/vendor/katex/contrib/auto-render.min.js" defer></script>
+  <script src="/nav-return.js" defer></script>
+  <script src="/undo-service.js?v=1" defer></script>
   <script src="/static/plugins.js" defer></script>
   <script src="/knowledge-graph/knowledge-graph-layout.js" defer></script>
   <script src="/knowledge-graph/knowledge-graph.js" defer></script>

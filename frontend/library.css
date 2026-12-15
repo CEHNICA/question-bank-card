@@ -944,7 +944,7 @@ body.library-basket-has-items:not(.library-basket-open):not(.library-basket-seen
 .print-options :focus-visible, .print-draft-menu > summary:focus-visible { outline: 2px solid var(--accent); outline-offset: 3px; }
 .print-spacer { flex: 1; }
 .print-paper { min-width: 0; width: 100%; box-sizing: border-box; margin: 0 auto; color: #111; font-family: var(--content-font); }
-.print-flow, .exam-page-body { color: #111; font-family: var(--content-font); font-size: var(--exam-font-size, 12pt); }
+.print-flow, .exam-page-body { color: #111; font-family: var(--content-font); font-size: var(--exam-font-size, var(--qb-fs, 12pt)); }
 .print-flow { width: 178mm; max-width: none; padding: 0; box-sizing: border-box; }
 .exam-layout-measure, .print-flow.exam-source { position: fixed; left: -20000px; top: 0; visibility: hidden; pointer-events: none; width: 178mm; }
 .exam-layout-measure .print-flow, .exam-layout-probe { width: 178mm; }
@@ -1073,14 +1073,14 @@ body.library-basket-has-items:not(.library-basket-open):not(.library-basket-seen
 .print-question-tools .print-figure-seg button[aria-pressed="true"] { background: #fff; color: var(--accent, #1f6b5f); font-weight: 650; box-shadow: 0 1px 2px rgba(15, 23, 42, .08); }
 .print-space-hint { margin: 0; font-size: 11px; line-height: 1.45; color: #6b7a72; }
 .print-space-hint[data-tone="warn"] { color: #a8621c; }
-.print-question.qb-question { font-size: var(--exam-font-size, 12pt); color: #111; }
+.print-question.qb-question { font-size: var(--exam-font-size, var(--qb-fs, 12pt)); color: #111; }
 .print-answer-space { height: 12mm; min-height: 0; }
 .print-answer-space[data-answer-space="none"] { display: none; }
 .print-answer-space[data-answer-space="medium"] { height: 30mm; }
 .print-answer-space[data-answer-space="large"] { height: 60mm; }
 .print-answers { margin-top: 28px; padding-top: 12px; border-top: 1px solid #999; break-before: page; }
 .print-answers-only { margin-top: 20px; padding-top: 0; border-top: 0; break-before: auto; }
-.print-answer-row { display: grid; grid-template-columns: 2.4em minmax(0, 1fr); gap: 4px; margin: 6px 0; font-size: var(--exam-font-size, 12pt); line-height: 1.85; }
+.print-answer-row { display: grid; grid-template-columns: 2.4em minmax(0, 1fr); gap: 4px; margin: 6px 0; font-size: var(--exam-font-size, var(--qb-fs, 12pt)); line-height: 1.85; }
 .print-answer-row > div { min-width: 0; overflow-wrap: anywhere; }
 .print-answer-row .qb-analysis { font-size: inherit; }
 .print-answer-inline { margin: 0 0 10pt; padding-top: 2pt; }

@@ -639,6 +639,35 @@ class WhiteboardTests(TestCase):
         self.assertTrue(exec_brains["fast"]["thinking"])
         self.assertEqual(exec_brains["fast"]["reasoning_effort"], "low")
 
+    def test_issue100_fast_fallback_reason_reports_silent_fallback_cause(self) -> None:
+        self.assertEqual(companion_client.compute_fast_fallback_reason({"fast_mode": "auto"}, {}), "mode_auto")
+        self.assertEqual(
+            companion_client.compute_fast_fallback_reason(
+                {"fast_mode": "custom", "fast_provider": "", "fast_model": "MiniMax-M3"}, {}
+            ),
+            "provider_empty",
+        )
+        self.assertEqual(
+            companion_client.compute_fast_fallback_reason(
+                {"fast_mode": "custom", "fast_provider": "minimax", "fast_model": ""}, {"minimax": {"configured": True}}
+            ),
+            "model_empty",
+        )
+        self.assertEqual(
+            companion_client.compute_fast_fallback_reason(
+                {"fast_mode": "custom", "fast_provider": "gemini", "fast_model": "gemini-2.5-flash"},
+                {"gemini": {"configured": False}},
+            ),
+            "key_missing",
+        )
+        self.assertEqual(
+            companion_client.compute_fast_fallback_reason(
+                {"fast_mode": "custom", "fast_provider": "minimax", "fast_model": "MiniMax-M3"},
+                {"minimax": {"configured": True}},
+            ),
+            "",
+        )
+
     def test_issue76_deepseek_fast_routing_and_non_blocking_companion_test(self) -> None:
         # 1. Obsolete M3.1-Flash-Preview removed from defaults & fast suggestions
         from . import intake_agent_settings, provider_catalog

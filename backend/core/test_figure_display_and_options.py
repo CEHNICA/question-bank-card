@@ -14,9 +14,7 @@ class FigureDisplayAndOptionsTests(TestCase):
     def setUp(self):
         self.client = Client()
         self.paper = Paper.objects.create(
-            filename="figure-display-test.pdf",
-            sha256="f" * 64,
-            source_path="/tmp/figure-display-test.pdf",
+            filename="figure-display-test.pdf", sha256="f" * 64, source_path="/tmp/figure-display-test.pdf"
         )
         self.question = Question.objects.create(
             paper=self.paper,
@@ -52,18 +50,7 @@ class FigureDisplayAndOptionsTests(TestCase):
     def test_human_figure_display_update_preserves_hash_and_version(self):
         resp = self.client.post(
             f"/api/library/{self.pub.id}/figure-display",
-            data=json.dumps(
-                {
-                    "figures": [
-                        {
-                            "index": 0,
-                            "width_mm": 64.5,
-                            "layout": "right",
-                            "align": "right",
-                        }
-                    ]
-                }
-            ),
+            data=json.dumps({"figures": [{"index": 0, "width_mm": 64.5, "layout": "right", "align": "right"}]}),
             content_type="application/json",
             HTTP_X_QB_REQUEST="1",
         )

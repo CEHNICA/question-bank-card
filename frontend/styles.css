@@ -1956,10 +1956,16 @@ dialog[open]:has(> .teach-panel:not([hidden]), > .tour:not([hidden])) { animatio
 .qb-option .qb-figure { grid-column: 2; }
 /* 预览/导出排版默认靠右（flex-end）；单题或全卷选项可改。 */
 .qb-figures { display: flex; flex-wrap: wrap; justify-content: flex-end; gap: 14px; margin: .6em 0 .2em; }
+.qb-figures[data-row-fit="1"] { flex-wrap: nowrap; }
+.qb-figures[data-row-fit="0"] { flex-direction: column; align-items: flex-end; }
+.qb-figures[data-row-fit="0"][data-fig-align="left"] { align-items: flex-start; }
+.qb-figures[data-row-fit="0"][data-fig-align="center"] { align-items: center; }
+.qb-figures[data-row-fit="0"][data-fig-align="right"] { align-items: flex-end; }
 .qb-figures[data-fig-align="left"] { justify-content: flex-start; }
 .qb-figures[data-fig-align="center"] { justify-content: center; }
 .qb-figures[data-fig-align="right"] { justify-content: flex-end; }
 .print-flow .qb-figures, .print-paper .qb-figures, .exam-source .qb-figures { justify-content: flex-end; }
+.print-flow .qb-figures[data-row-fit], .print-paper .qb-figures[data-row-fit], .exam-source .qb-figures[data-row-fit] { flex-direction: row; flex-wrap: wrap; align-items: initial; }
 .print-flow .qb-figures[data-fig-align="left"], .print-paper .qb-figures[data-fig-align="left"], .exam-source .qb-figures[data-fig-align="left"] { justify-content: flex-start; }
 .print-flow .qb-figures[data-fig-align="center"], .print-paper .qb-figures[data-fig-align="center"], .exam-source .qb-figures[data-fig-align="center"] { justify-content: center; }
 .print-flow .qb-figures[data-fig-align="right"], .print-paper .qb-figures[data-fig-align="right"], .exam-source .qb-figures[data-fig-align="right"] { justify-content: flex-end; }
@@ -1977,7 +1983,8 @@ dialog[open]:has(> .teach-panel:not([hidden]), > .tour:not([hidden])) { animatio
 .intake-mode small { font-weight: 400; color: var(--muted); line-height: 1.65; }
 .qb-figure img { display: block; max-width: min(100%, 320px); max-height: 220px; object-fit: contain; mix-blend-mode: multiply; }
 .qb-option .qb-figure img { max-height: 150px; }
-.qb-figure.has-custom-width { max-width: 100%; }
+.qb-figure.has-custom-width { flex: 0 0 auto; max-width: 100%; }
+.print-flow .qb-figure.has-custom-width, .print-paper .qb-figure.has-custom-width, .exam-source .qb-figure.has-custom-width { flex: 0 0 auto; max-width: 100%; }
 .qb-figure.has-custom-width img { width: var(--fig-width-mm); max-width: 100%; max-height: none; height: auto; }
 .rendered .qb-figure.has-custom-width img { width: var(--fig-width-mm); max-width: 100%; max-height: none; height: auto; }
 .rendered .qb-option .qb-figure.has-custom-width img { width: var(--fig-width-mm); max-width: 100%; max-height: none; height: auto; }
@@ -2116,7 +2123,25 @@ dialog[open]:has(> .teach-panel:not([hidden]), > .tour:not([hidden])) { animatio
 .qb-figure-row-group.has-captions > .qb-figure > img { grid-row: 1; align-self: end; }
 .qb-figure-row-group.has-captions > .qb-figure > .qb-figure-caption { grid-row: 2; align-self: start; margin-top: 0; }
 .qb-figure-row-group .qb-figure img { width: 100%; height: auto; max-width: 100%; max-height: 220px; object-fit: contain; }
+.qb-figure-row-group > .qb-figure.has-custom-width { justify-self: center; align-items: center; }
+.qb-figure-row-group .qb-figure.has-custom-width img { width: min(100%, var(--fig-width-mm)); max-width: 100%; max-height: none; }
 .rendered .qb-figure-row-group .qb-figure img { max-width: 100%; max-height: 180px; }
+.rendered .qb-figure-row-group .qb-figure.has-custom-width img { width: min(100%, var(--fig-width-mm)); max-width: 100%; max-height: none; }
+.qb-fig-row-pill {
+  position: absolute; top: 6px; left: 6px; z-index: 6;
+  padding: 2px 7px; border-radius: 999px; border: 1px solid #cbd5e1;
+  background: rgba(255, 255, 255, 0.94); color: #334155;
+  font: 600 11px/1.4 var(--ui-font); cursor: pointer;
+  box-shadow: 0 1px 4px rgba(15, 23, 42, 0.12);
+}
+.qb-fig-row-pill:hover { border-color: #10b981; color: #047857; background: #ecfdf5; }
+.qb-fig-row-pill[aria-pressed="true"] { border-color: #10b981; background: #ecfdf5; color: #047857; }
+.editor-preview.has-paper-scale { overflow-x: hidden; }
+.editor-preview.has-paper-scale > .qb-paper-stage {
+  width: var(--qb-paper-width-mm, 178mm);
+  transform: scale(var(--qb-preview-scale, 1));
+  transform-origin: top left;
+}
 .rendered .qb-figure[data-wide-figure="1"] img { max-width: min(100%, 640px); max-height: 220px; }
 .qb-stem-cont { margin-top: .35em; }
 @media screen and (max-width: 520px) {

@@ -12,13 +12,16 @@
   <!-- Tailwind CSS：本地预编译产物（tailwindcss@3.4.17），断网/墙内也能出样式 -->
   <link rel="stylesheet" href="/eagle/tailwind.css?v=tw-20261116a">
   <link rel="stylesheet" href="/question-editor.css">
+  <link rel="stylesheet" href="/qb-card.css?v=1">
   <link rel="stylesheet" href="/qb-figure-wysiwyg.css">
+  <script defer src="/qb-card.js"></script>
   <link rel="stylesheet" href="/api-redesign.css?v=8">
   <!-- KaTeX 数学公式渲染 (本地优先，CDN 回退) -->
   <link rel="stylesheet" href="/vendor/katex/katex.min.css" onerror="this.onerror=null;this.href='https://cdn.jsdelivr.net/npm/katex@0.16.8/dist/katex.min.css';">
   <script defer src="/vendor/katex/katex.min.js" onerror="this.onerror=null;this.src='https://cdn.jsdelivr.net/npm/katex@0.16.8/dist/katex.min.js';"></script>
   <script defer src="/vendor/katex/contrib/auto-render.min.js" onerror="this.onerror=null;this.src='https://cdn.jsdelivr.net/npm/katex@0.16.8/dist/contrib/auto-render.min.js';"></script>
   <script defer src="/ui-bridge.js"></script>
+  <script defer src="/undo-service.js?v=1"></script>
   <script defer src="/qb-api-client.js"></script>
   <link rel="stylesheet" href="/eagle/workbench.css">
   <!-- 晨光松翠浅色主题层：独立文件，删掉这一行即回退原样式。 -->
@@ -721,9 +724,21 @@
           <span id="inspectorTitle" class="text-xs font-semibold text-slate-800 truncate"></span>
           <span id="inspectorBadge" class="hidden px-1.5 py-0.5 rounded-full bg-emerald-50 text-emerald-700 border border-emerald-200/80 text-[10px] font-semibold shrink-0"></span>
         </div>
-        <button id="btnToggleRightInspectorHead" type="button" onclick="toggleRightInspector()" class="w-6 h-6 rounded flex items-center justify-center text-slate-500 hover:text-slate-800 hover:bg-slate-200/70 cursor-pointer shrink-0 transition-colors" title="收起右侧属性栏" aria-label="收起右侧属性栏">
-          <svg class="w-3.5 h-3.5" fill="none" viewBox="0 0 24 24" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="3" y="4" width="18" height="16" rx="2"/><line x1="15" y1="4" x2="15" y2="20"/></svg>
-        </button>
+        <div class="flex items-center gap-1 shrink-0">
+          <button
+            id="inspectorRelationsBtn"
+            type="button"
+            class="hidden inspector-relations-btn"
+            title="问题脉络"
+            aria-label="问题脉络"
+          >
+            <svg class="w-3.5 h-3.5 shrink-0" fill="none" viewBox="0 0 16 16" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M6.5 9.5l3-3"/><path d="M5.2 10.8a2.5 2.5 0 0 1 0-3.5l1.5-1.5a2.5 2.5 0 0 1 3.5 0"/><path d="M10.8 5.2a2.5 2.5 0 0 1 0 3.5l-1.5 1.5a2.5 2.5 0 0 1-3.5 0"/></svg>
+            <span class="inspector-relations-count" hidden></span>
+          </button>
+          <button id="btnToggleRightInspectorHead" type="button" onclick="toggleRightInspector()" class="w-6 h-6 rounded flex items-center justify-center text-slate-500 hover:text-slate-800 hover:bg-slate-200/70 cursor-pointer shrink-0 transition-colors" title="收起右侧属性栏" aria-label="收起右侧属性栏">
+            <svg class="w-3.5 h-3.5" fill="none" viewBox="0 0 24 24" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="3" y="4" width="18" height="16" rx="2"/><line x1="15" y1="4" x2="15" y2="20"/></svg>
+          </button>
+        </div>
       </div>
 
       <div id="inspectorBody" class="flex-1 overflow-y-auto px-3 pt-3 pb-4 space-y-4 text-xs">
@@ -811,20 +826,6 @@
             <button type="button" onclick="openEaglePreferencesModal('general')" class="flex-1 py-1.5 px-2 rounded-lg border border-slate-200 bg-white hover:bg-slate-50 text-[11px] font-medium text-slate-700 cursor-pointer transition-colors">偏好设置</button>
           </div>
         </div>
-
-        <details id="questionRelations" hidden>
-          <summary>问题脉络</summary>
-          <section></section>
-          <p role="status"></p>
-          <form>
-            <select name="kind" aria-label="关系类型">
-              <option value="guiding">引导子问</option><option value="subproblem">分解子题</option>
-              <option value="prerequisite">前置铺垫</option><option value="variant">变式延伸</option>
-            </select>
-            <input name="child" placeholder="粘贴题目编号" aria-label="子题编号" required>
-            <button type="submit">关联</button>
-          </form>
-        </details>
 
         <!-- 1. 打标核心区（对齐 Eagle：安静「标签」+ 胶囊行 + 末尾「+」，平时不挂大输入框） -->
         <div id="inspectorTagSection" class="space-y-1.5">
@@ -2590,9 +2591,32 @@
     </div>
   </div>
 
+  <dialog id="questionRelationsDialog" class="relations-dialog" aria-labelledby="questionRelationsDialogTitle">
+    <div class="relations-dialog-head">
+      <div class="relations-dialog-title-wrap">
+        <h3 id="questionRelationsDialogTitle">问题脉络</h3>
+        <span id="questionRelationsDialogId" class="relation-id-badge" hidden></span>
+      </div>
+      <button type="button" id="questionRelationsDialogClose" class="relations-dialog-close" aria-label="关闭问题脉络" title="关闭">✕</button>
+    </div>
+    <section class="relations-dialog-list"></section>
+    <p role="status" class="relations-dialog-status"></p>
+    <form class="relations-dialog-form">
+      <select name="kind" aria-label="关系类型">
+        <option value="guiding">引导子问</option>
+        <option value="subproblem">分解子题</option>
+        <option value="prerequisite">前置铺垫</option>
+        <option value="variant">变式延伸</option>
+      </select>
+      <input name="child" placeholder="粘贴题目编号" aria-label="子题编号" required>
+      <button type="submit">关联</button>
+    </form>
+  </dialog>
+
   <!-- B4 导出链：复用题库正式排版引擎（题面排版 / 章节名判定 / docx·pdf 导出）。
        qb-render.js 提供公式与表格分段，question-locator.js 提供章节名判定，
        exam-export.js 是真正的导出客户端（Word / PDF / 分卷 Word）。 -->
+  <script src="/nav-return.js"></script>
   <script src="/qb-render.js"></script>
   <script src="/qb-figure-wysiwyg.js"></script>
   <script src="/qb-update.js"></script>

@@ -3,6 +3,16 @@
 这里记录源码改动；可下载安装包的版本以 [Releases](https://github.com/CEHNICA/question-bank-card/releases) 为准。
 
 
+## 3.5.7
+
+**全面修复题库双击放大审题弹窗（Quick Look）的滚轮失效、缩放错位、浮图变形、原图题漏图、淡出幽灵外框与快捷键穿透问题；一次性落地 16 项社区与自用高频 Issue（#90–#105），涵盖全站统一撤销服务 `UndoService`、全站 `return_to` 导航契约、白板题卡单源一致与选项配图独立缩放、画笔 `X` 循环切换、画板秒开性能优化、轻量向量/小弧/对号叉号识别升级、问题脉络公式渲染与右键减噪、模型目录单源化、伴学双脑即时保存回滚以及 CLI/MCP 配图版式与排版自检接口。**
+
+- **题库双击放大审题界面（Quick Look）综合修复**：为独立浮层题卡 `.ql-stem` 增加向 `#qlReadingPane` 的滚轮事件转发；重写 `syncQuickLookStemFrame()` 按实际 CSS 缩放比换算坐标并先定宽再量高、二次校验滚动条宽度，搭配 `max-height: min(100%, calc(92dvh / var(--eagle-ui-scale, 1)))` 彻底修复 125%/150% 界面缩放裁剪与错位；补齐 `.qb-stem` 浮图 `flow-root`、自定义 `width_mm` 与同行组样式，恢复 17px 字号并支持 `source_image` 原图题与 `options_layout`；边框与阴影从 `.ql-panel` 移至 `.ql-shell` 消除 `.is-idle` 淡出后的幽灵外框；补齐 `V` 键切换解析、方向键滚动、`F2` 聚焦题名、按层级 `Esc` 先关灯箱/原卷与卡片按钮防误双击。
+- **手写白板全方位升级（#93 / #94 / #95 / #96 / #97 / #98 / #102）**：建立 `qb-card.css`（`--qb-fs: 12pt`）与 `qb-card.js` 单源题卡体系并将题干/选项配图升格为独立可缩放 `ImageComponent`（毫米落盘与 `≤24px` 吸附）；新增 `X / Shift+X` 画笔循环与四层视觉反馈；新增 `whiteboard-perf.js` 7 阶段埋点、24 条 IndexedDB SWR 缓存、编辑器实例复用、异步离板保存与 `scene.json` 快速反序列化；升级轻回锋向量箭头、尺度无关小弧 vs 直线判定与手写对号 `✓` / 叉号 `×` 识别。
+- **全站统一撤销、导航回跳与工作台细节打磨（#91 / #92 / #99 / #103 / #104 / #105）**：新增全站唯一 capture 阶段 `UndoService`（`frontend/undo-service.js`）并接入 7 套界面适配器，同步修复选择题删除选项后 `Ctrl+Z` 复原；新增 `frontend/nav-return.js` 统一 `return_to` 返回契约；问题脉络改为公式安全截断 + KaTeX 渲染并收进右键菜单 flyout 与懒加载浮层；修复自定义宽图 flex 回流错排与预览/保存比例差异。
+- **模型目录单源、伴学双脑闭环与 CLI/MCP 排版接口（#90 / #100 / #101）**：收口模型清单至 `provider_catalog.py` 并补充 `MiniMax-M3.1` 读题候选；伴学双脑支持即时保存、失败回滚、自定义性格脏守卫与未配密钥回落提示；开放 `tiyouju figures / figure-layout / layout-check` 与 MCP `set_figures / get_figure_layout / check_layout` 排版自检闭环。
+
+
 ## 3.5.6
 
 **修复录题编辑题干单换行被吞与向量粗体全链路丢失问题，全面升级手写白板（4 图题卡全显、HiDPI 二次打开清晰度、通用数位板压感校准、乱划擦除防误删、套索 `Ctrl+C/V` 矢量剪贴板与参数化几何/圆内接多边形），同步优化题库工作台（防「1 题」闪烁、预览高亮对齐、关联收起+悬停弹窗、5 选项单行、展示页直接调图宽）、伴学双脑选型与反馈入口减噪。**

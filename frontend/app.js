@@ -8725,8 +8725,11 @@ if (typeof window !== "undefined" && typeof document !== "undefined") {
       initialFigures: q.figures || [],
       expectedCount: expectedOptionCount(q),
       createEl: el,
+      shortcutRoot: editor,
+      onToast: toast,
       onAdd: (_key, input) => { cursorSync?.attachInput(input); update(); },
-      onRemove: () => { update(); }
+      onRemove: () => { update(); },
+      onChange: () => { update(); }
     });
     const optionBox = optionEditor.container;
     const optionInputs = optionEditor.inputs;
@@ -10017,6 +10020,37 @@ if (typeof window !== "undefined" && typeof document !== "undefined") {
     dialog.future = [];
     dialog.lastNudge = coalesceKey ? { key: coalesceKey, at: now } : null;
     syncDialogHistoryButtons();
+    if (typeof window !== "undefined" && window.Undo && typeof window.Undo.notify === "function") {
+      window.Undo.notify("crop-dialog");
+    }
+  }
+  if (typeof window !== "undefined" && window.Undo && typeof window.Undo.scope === "function") {
+    window.Undo.scope("crop-dialog").registerAdapter({
+      priority: 65,
+      isActive: () => Boolean(
+        $("pageDialog")?.open
+        && !dialog.layoutWorkspace
+        && !dialog.saving
+        && ["new", "regions", "figures"].includes(dialog.mode),
+      ),
+      canUndo: () => Boolean(
+        $("pageDialog")?.open
+        && !dialog.layoutWorkspace
+        && !dialog.saving
+        && (dialog.sketch || dialog.drag || (dialog.history && dialog.history.length > 0)),
+      ),
+      canRedo: () => Boolean(
+        $("pageDialog")?.open
+        && !dialog.layoutWorkspace
+        && !dialog.saving
+        && dialog.future
+        && dialog.future.length > 0,
+      ),
+      peekUndoLabel: () => (dialog.mode === "figures" ? "配图框选" : "原卷切题框选"),
+      peekRedoLabel: () => (dialog.mode === "figures" ? "配图框选" : "原卷切题框选"),
+      undo: () => { restoreDialogBoxes(false); return true; },
+      redo: () => { restoreDialogBoxes(true); return true; },
+    });
   }
   function restoreDialogBoxes(redo) {
     if (dialog.layoutWorkspace) { originalLayout.restore(redo); return; }
@@ -11579,7 +11613,9 @@ if (typeof window !== "undefined" && typeof document !== "undefined") {
     if (action === "next") void savePageCrop({ next: true });
     else if (action === "complete") void savePageCrop({ complete: true });
     else if (action === "save") void savePageCrop();
-    else if (action === "undo" || action === "redo") restoreDialogBoxes(action === "redo");
+    else if (action === "undo" || action === "redo") {
+      if (typeof window === "undefined" || !window.Undo) restoreDialogBoxes(action === "redo");
+    }
     else if (action === "previous-page" || action === "next-page") {
       const index = dialogPageIndex() + (action === "next-page" ? 1 : -1);
       if (state.paper.pages?.[index]) goToDialogPage(state.paper.pages[index].page_idx);
@@ -13446,29 +13482,41 @@ if (typeof window !== "undefined" && typeof document !== "undefined") {
         if (active) link.setAttribute("aria-current", "page"); else link.removeAttribute("aria-current");
       });
       try {
-        const params = new URLSearchParams(window.location.search);
-        const rawReturn = String(params.get("return") || "").trim();
-        let targetBack = null;
-        if (rawReturn.startsWith("/") && !rawReturn.startsWith("//")) {
-          const parsed = new URL(rawReturn, window.location.origin);
-          if (parsed.origin === window.location.origin) targetBack = parsed;
-        }
-        if (!targetBack && document.referrer) {
-          const previous = new URL(document.referrer);
-          if (previous.origin === window.location.origin) targetBack = previous;
-        }
-        if (targetBack && ["/", "/library", "/eagle", "/eagle/", "/whiteboard", "/whiteboard/"].includes(targetBack.pathname)) {
-          const backPath = targetBack.pathname.startsWith("/eagle")
-            ? "/eagle"
-            : targetBack.pathname.startsWith("/whiteboard")
-              ? "/whiteboard"
-              : targetBack.pathname;
-          $("settingsReturn").href = backPath + targetBack.search;
-          $("settingsReturn").textContent = backPath === "/"
+        if (window.NavReturn) {
+          window.NavReturn.capture();
+          const backHref = window.NavReturn.href({ fallback: "/eagle" });
+          $("settingsReturn").href = backHref;
+          $("settingsReturn").textContent = backHref === "/"
             ? "返回录入题目"
-            : backPath === "/whiteboard"
+            : backHref.startsWith("/whiteboard")
               ? "返回白板"
-              : "返回题库";
+              : window.NavReturn.label(backHref);
+          window.NavReturn.bindBackLinks($("settingsHome"));
+        } else {
+          const params = new URLSearchParams(window.location.search);
+          const rawReturn = String(params.get("from") || params.get("return") || "").trim();
+          let targetBack = null;
+          if (rawReturn.startsWith("/") && !rawReturn.startsWith("//")) {
+            const parsed = new URL(rawReturn, window.location.origin);
+            if (parsed.origin === window.location.origin) targetBack = parsed;
+          }
+          if (!targetBack && document.referrer) {
+            const previous = new URL(document.referrer);
+            if (previous.origin === window.location.origin) targetBack = previous;
+          }
+          if (targetBack && ["/", "/library", "/eagle", "/eagle/", "/whiteboard", "/whiteboard/"].includes(targetBack.pathname)) {
+            const backPath = targetBack.pathname.startsWith("/eagle")
+              ? "/eagle"
+              : targetBack.pathname.startsWith("/whiteboard")
+                ? "/whiteboard"
+                : targetBack.pathname;
+            $("settingsReturn").href = backPath + targetBack.search;
+            $("settingsReturn").textContent = backPath === "/"
+              ? "返回录入题目"
+              : backPath === "/whiteboard"
+                ? "返回白板"
+                : "返回题库";
+          }
         }
       } catch (_) { /* A direct bookmark defaults to the library. */ }
       openSettings();

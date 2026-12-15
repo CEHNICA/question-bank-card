@@ -1,0 +1,301 @@
+/* 题有据单源题卡样式（#96 / #97）：题库展示、画板题卡与导出预览共用同一份变量与 .qb-* 结构。 */
+:root {
+  --qb-fs: 12pt;
+  --qb-line-height: 1.65;
+  --qb-card-font: "HarmonyOS Sans SC", "Noto Sans SC", "Microsoft YaHei UI", "PingFang SC", sans-serif;
+  --qb-card-ink: #161b22;
+  --qb-card-muted: #64748b;
+  --qb-card-accent: #157a5e;
+  --qb-card-accent-ink: #0e5c47;
+  --qb-card-border: #d5e0db;
+  --qb-card-head-bg: #f7faf8;
+}
+
+.qb-card {
+  box-sizing: border-box;
+  background: #ffffff;
+  border: 1px solid var(--qb-card-border, #d5e0db);
+  border-left: 4px solid var(--qb-card-accent, #157a5e);
+  border-radius: 12px;
+  overflow: hidden;
+  color: var(--qb-card-ink, #161b22);
+  font-family: var(--qb-card-font);
+  font-size: var(--qb-fs, 12pt);
+  line-height: var(--qb-line-height, 1.65);
+}
+
+.qb-card-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.625em;
+  padding: 0.5em 1em;
+  background: var(--qb-card-head-bg, #f7faf8);
+  border-bottom: 1px solid #e6ede9;
+}
+
+.qb-card-head-left {
+  display: flex;
+  align-items: center;
+  gap: 0.375em;
+  min-width: 0;
+}
+
+.qb-card-badge {
+  display: inline-flex;
+  align-items: center;
+  padding: 0.125em 0.5em;
+  border-radius: 999px;
+  background: #ebf5f0;
+  color: var(--qb-card-accent-ink, #0e5c47);
+  font-size: 0.75em;
+  font-weight: 700;
+  white-space: nowrap;
+}
+
+.qb-card-type-badge {
+  display: inline-flex;
+  align-items: center;
+  padding: 0.125em 0.45em;
+  border-radius: 999px;
+  background: #eef2f1;
+  color: #475569;
+  font-size: 0.72em;
+  font-weight: 500;
+  white-space: nowrap;
+}
+
+.qb-card-source {
+  font-size: 0.72em;
+  color: var(--qb-card-muted, #64748b);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  max-width: 15em;
+}
+
+.qb-card-body {
+  display: flex;
+  flex-direction: column;
+  align-items: stretch;
+  gap: 0.75em;
+  padding: 0.85em 1em 0.95em;
+}
+
+.qb-card-body.is-row {
+  flex-direction: row;
+  align-items: flex-start;
+  gap: 1em;
+}
+
+.qb-card-main {
+  flex: 1 1 0%;
+  min-width: 0;
+}
+
+.qb-card .qb-stem,
+.qb-question .qb-stem {
+  font-size: var(--qb-fs, 12pt);
+  line-height: var(--qb-line-height, 1.65);
+  color: var(--qb-card-ink, #161b22);
+  word-break: break-word;
+}
+
+.qb-card .qb-stem-body {
+  white-space: pre-wrap;
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
+.qb-card .qb-stem-body p {
+  margin: 0 0 0.375em 0;
+}
+
+.qb-card .qb-stem-body p:last-child {
+  margin-bottom: 0;
+}
+
+.qb-card .qb-options {
+  list-style: none;
+  margin: 0.55em 0 0;
+  padding: 0;
+  display: grid;
+  column-gap: 1.25em;
+  row-gap: 0.35em;
+  font-size: var(--qb-fs, 12pt);
+  line-height: var(--qb-line-height, 1.65);
+  color: var(--qb-card-ink, #161b22);
+}
+
+.qb-card .qb-options.cols-5 { grid-template-columns: repeat(5, minmax(0, 1fr)); }
+.qb-card .qb-options.cols-4 { grid-template-columns: repeat(4, minmax(0, 1fr)); }
+.qb-card .qb-options.cols-3 { grid-template-columns: repeat(3, minmax(0, 1fr)); }
+.qb-card .qb-options.cols-2 { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+.qb-card .qb-options.cols-1 { grid-template-columns: 1fr; }
+
+.qb-card .qb-option {
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr);
+  column-gap: 0.32em;
+  row-gap: 0.3em;
+  align-items: baseline;
+  min-width: 0;
+}
+
+.qb-card .qb-option-label {
+  flex: none;
+  font-weight: 700;
+  color: var(--qb-card-accent-ink, #0e5c47);
+}
+
+.qb-card .qb-option-body {
+  min-width: 0;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
+.qb-card .qb-option-body p {
+  margin: 0;
+}
+
+.qb-card .qb-option .qb-figure,
+.qb-card .qb-option .qb-fig-anchor {
+  grid-column: 2;
+  justify-self: start;
+}
+
+.qb-card .qb-figures {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: flex-end;
+  align-items: flex-start;
+  gap: 14px;
+  margin: 0.6em 0 0.2em;
+}
+
+.qb-card .qb-figures.is-side-col {
+  flex-direction: column;
+  flex-wrap: nowrap;
+  justify-content: flex-start;
+  flex-shrink: 0;
+  margin: 0;
+  gap: 8px;
+}
+
+.qb-card .qb-figures.is-two-col {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 10px;
+  width: 100%;
+  margin: 0;
+}
+
+.qb-card .qb-figure {
+  margin: 0;
+  padding: 4px;
+  border: 1px solid #e2e8f0;
+  border-radius: 8px;
+  background: #ffffff;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  max-width: 100%;
+  box-sizing: border-box;
+}
+
+.qb-card .qb-figure.has-custom-width {
+  flex: 0 0 auto;
+  max-width: 100%;
+}
+
+.qb-card .qb-figure img {
+  display: block;
+  max-width: 100%;
+  height: auto;
+  object-fit: contain;
+}
+
+.qb-card .qb-figure.has-custom-width img {
+  width: var(--fig-width-mm);
+  max-width: 100%;
+  max-height: none;
+  height: auto;
+}
+
+.qb-card .qb-figure-caption {
+  margin: 4px 0 0;
+  font-size: 0.82em;
+  line-height: 1.35;
+  color: var(--qb-card-muted, #64748b);
+  text-align: center;
+  max-width: 100%;
+  word-break: break-word;
+}
+
+.qb-card .qb-fig-anchor {
+  box-sizing: border-box;
+  border: 1px dashed rgba(21, 122, 94, 0.28);
+  border-radius: 8px;
+  background: rgba(235, 245, 240, 0.22);
+  max-width: 100%;
+  flex: 0 0 auto;
+}
+
+.qb-card .qb-math {
+  font-size: 1em;
+}
+
+.qb-card .qb-bracket {
+  display: inline-block;
+  min-width: 2.8em;
+  text-align: center;
+  white-space: nowrap;
+}
+
+.qb-card .qb-blank {
+  display: inline-block;
+  min-width: 3.4em;
+  border-bottom: 1.2px solid currentColor;
+  height: 1.05em;
+  vertical-align: -0.15em;
+  margin: 0 0.14em;
+}
+
+.qb-card .qb-parallelogram-symbol {
+  display: inline-block;
+  margin: 0 0.08em;
+  font-family: "Segoe UI Symbol", "Noto Sans Symbols 2", sans-serif;
+  font-size: 1.05em;
+  line-height: 1;
+}
+
+.qb-card .qb-table-wrap {
+  margin: 0.5em 0;
+  overflow-x: auto;
+}
+
+.qb-card .qb-table {
+  border-collapse: collapse;
+  margin: 0 auto;
+  white-space: normal;
+  line-height: 1.55;
+  font-size: 0.88em;
+}
+
+.qb-card .qb-table th,
+.qb-card .qb-table td {
+  border: 1px solid #475569;
+  padding: 0.25em 0.55em;
+  text-align: center;
+  vertical-align: middle;
+}
+
+.qb-card .qb-table th {
+  font-weight: 700;
+  background: #f8fafc;
+}
+
+.qb-card .katex-display {
+  margin: 0.35em 0;
+}

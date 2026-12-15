@@ -39,7 +39,9 @@ OneNote 步骤批改与同页追加建议见 [专项技能](onenote-review/SKILL
 | `cards <试卷> [--filter F]` | 列出题卡和疑点。F 可以是 `todo`（需逐题核对）、`green`（识读完成、未通过）、`approved`、`ai`（AI 通过）、`human`（人工通过）、`all` |
 | `show <试卷> <题号> [--out 文件夹] [--no-images]` | 一道题的全部信息，原卷截图、候选图编号截图、配图都存成 PNG |
 | `fix <试卷> <题号> [--stem 文字 \| --stem-file 文件] [--option A=内容]… [--clear-option E]… [--type T] [--origin 题源] [--section 章节] [--answer 文字] [--analysis 文字] [--force]` | 改字。没写的部分保持原样。`--stem -` 从标准输入读。只写 `--type` 时只改题型；只写 `--section` 时只改章节目录 |
-| `figures <试卷> <题号> (--use 1[:slot],… \| --keep \| --none) [--caption 1=甲图]… [--force]` | 配图。slot 是 `stem` 或 `A`–`E`，不写就是 `stem`；`--caption` 设图下小字（`--keep` 按 1 起算配图序号，`1=` 清空） |
+| `figures <试卷> <题号> [--use 1[:slot],… \| --keep \| --none] [--caption 1=甲图]… [--width 1=62mm,2=40%] [--mode 1=wrap,2=block] [--align 1=right,2=center] [--after 1="题干句"] [--row 1=r1,2=r1] [--number 1=图3] [--span-columns 1=true] [--paper-size a4\|a3] [--columns 1\|2] [--force]` | 配图与版式。slot 是 `stem` 或 `A`–`E`（默认 `stem`）；可仅传版式参数而不重置审核；**同参重复幂等**；越界宽度与未命中锚点直接报错并返回合法区间/候选（不静默截断）。整卷批量排版可用 `figures <试卷> --from-file layout.json`，支持 `layout undo` 整批回滚 |
+| `figure-layout <试卷> <题号>` | 只读读回一道题每张配图的当前版式（`index`/`slot`/`width_mm`/`mode`/`align`/`anchor`/`row_group`/`number`/`caption`）及可用锚点候选（别名 `figure_layout`） |
+| `layout-check <试卷> [--cards 1,2,3] [--paper a4\|a3] [--columns 1\|2] [--seal-line]` | 配图排版自检：与前端 `exam-layout.js` 共用同一套环绕降级阈值（栏宽 58%、剩字宽 40mm、图高 140mm），逐图报告 `wrap_downgraded`、`width_ratio`、`remaining_text_mm`、`page_break_risk`、`column_conflict` 与可执行 `suggestion`（别名 `layout_check`） |
 | `approve <试卷> <题号>…` / `approve <试卷> --green` | 打勾，记为 AI 通过。`--green` 一起通过识读完成的绿卡；仍须逐题对照原卷 |
 | `approve <试卷> --text-only [--apply]` | 只批量通过助手直切的纯文字题（无图、无候选图、无其他疑点）；默认只预览，`--apply` 才记为 AI 通过并入库 |
 | `unapprove <试卷> <题号>` | 撤销 AI 打的勾。人工通过的不能撤 |
@@ -279,6 +281,44 @@ tiyouju folders tag-group undo --json
 tiyouju folders undo --json
 ```
 
+## 配图版式与排版自检闭环（录题 → 挂图定版 → 自检 → 回调 → 提交）
+
+录题时可一次把配图尺寸、排法、对齐、题干锚点、同行分组与图题编号设好，并用 `layout_check` 自检收敛，避免回桌面端逐题手调：
+
+```bash
+# 1. 挂图并设版式（宽度支持 mm 或栏宽百分比；--after 须精确命中题干原文，否则报错并返回前 5 条候选）
+tiyouju figures latest 9 --use 1,2 \
+  --width 1=62mm,2=40% \
+  --mode 1=wrap,2=block \
+  --align 1=right,2=center \
+  --after 1="求 △AOB 的面积。" \
+  --number 1=图3 --json
+
+# 2. 只读读回当前配图版式（多轮调整前先读回，避免盲写覆盖；兼容别名 figure_layout）
+tiyouju figure-layout latest 9 --json
+
+# 3. 排版自检（默认 A4 单栏；A3 双栏加 --paper a3 --columns 2；兼容别名 layout_check）
+tiyouju layout-check latest --cards 9 --paper a4 --columns 1 --json
+# 若某图返回 wrap_downgraded=true，按 suggestion 缩小 width 或改 mode=block 后再次 layout_check，直到 ok=true
+
+# 4. 整卷批量排版与整批撤销（单条非法不影响其余条目，返回 operation_id）
+tiyouju figures latest --from-file layout.json --json
+tiyouju layout undo latest --json
+```
+
+`layout.json` 示例（支持数组或 `{"items": [...]}`）：
+
+```json
+{
+  "paper_size": "a4",
+  "columns": 1,
+  "items": [
+    {"card": "1", "figures": [{"index": 1, "width": "62mm", "mode": "wrap", "align": "right", "after": "求 △AOB 的面积。", "number": "图1"}]},
+    {"card": "2", "width": "45%", "mode": "block", "align": "center"}
+  ]
+}
+```
+
 ## MCP 工具
 
 `tiyouju mcp` 提供这些工具：
@@ -299,7 +339,9 @@ tiyouju folders undo --json
 - `export_question_annotations(path)`、`import_question_annotations(path, overwrite=false, dry_run=true)`：轻量导出/导入名称、备注和链接；默认只预览导入
 - `clear_ai_answers(questions | paper | group_id | all, apply=false)`：批量清除 AI 参考答案，默认只预览；执行留批次
 - `regroup_questions(refs, group_id | group_title, dry_run=false)`、`undo_metadata_batch(batch_id)`：变更已入库题的题组归属（保留审核状态），或整批撤销清除/改组
-- `set_figures(paper, card, use | keep | none, captions)`：`captions` 可选，为编号到图下小字的映射，如 `{"1": "甲图"}`
+- `set_figures(paper, card, use | keep | none, captions, widths, modes, aligns, anchors, rows, numbers, span_columns, paper_size, columns, from_file, items)`：处理配图与版式。单题可传 `widths`/`modes`/`aligns`/`anchors`/`rows`/`numbers`（与 UI 共用清洗语义；同参幂等；越界宽度/未命中锚点/A3 跨栏 wrap 直接报错并返回错误码与候选）；整卷批量可省 `card` 传 `items` 或 `from_file` 并支持 `edit_question_layout(action="undo")` 整批回滚
+- `get_figure_layout(paper, card)`：只读读回本题每张配图的 `index`/`slot`/`width_mm`/`mode`/`align`/`anchor`/`row_group`/`number`/`caption` 及锚点候选
+- `check_layout(paper, cards, paper_size, columns, seal_line)`：配图排版自检，逐图返回 `wrap_downgraded`/`width_ratio`/`remaining_text_mm`/`page_break_risk`/`column_conflict`/`suggestion`
 - `approve_cards(paper, cards | green)`、`approve_text_direct_cards(paper, apply=false)`、`unapprove_card(paper, card)`、`reread_card(paper, card)`：后者默认只预览纯文字直切题的批量 AI 通过，`apply=true` 才通过并入库
 - `publish_paper(paper)`、`library_stats(paper)`、`search_library(keywords, paper, type, review, answer, tag, sort, offset, exclude_used_days, has_analysis, untagged, limit)`
 - `locate_question(ref)`、`get_question_detail(ref)`、`list_tags(kind)`、`scan_duplicates()`、`bind_variants(question_ids)`、`unbind_variant(question_id)`

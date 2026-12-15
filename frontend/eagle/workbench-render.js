@@ -895,24 +895,37 @@
     function renderQuickLookStem(container, q) {
       if (!container) return;
       const qb = window.QBRender || window.QB;
+      const questionImages = Array.isArray(q.questionImages) ? q.questionImages : [];
       const hasStructuredStem = Boolean(q.rawStem && String(q.rawStem).trim());
-      if (qb && typeof qb.renderQuestion === 'function' && hasStructuredStem) {
+      const isSourceImage = Boolean(q.isSourceImage || (questionImages.length > 0 && !hasStructuredStem));
+      const resolveRelativeUrl = (raw) => {
+        const url = String(raw || '');
+        if (url.startsWith('/') && typeof API_BASE !== 'undefined' && API_BASE) return API_BASE + url;
+        return url;
+      };
+      if (qb && typeof qb.renderQuestion === 'function' && (isSourceImage || hasStructuredStem)) {
         qb.renderQuestion(container, {
+          body_mode: isSourceImage ? 'source_image' : 'text',
           question_type: q.questionTypeCode || 'free_response',
           number: q.questionNumber || '',
           stem: q.rawStem || '',
           options: q.rawOptions || null,
-          figures: Array.isArray(q.rawFigures) ? q.rawFigures : []
+          options_layout: q.optionsLayout || 'auto',
+          figures: Array.isArray(q.rawFigures) ? q.rawFigures : [],
+          question_images: questionImages
         }, {
           showNumber: false,
           showAnswer: 'none',
-          trackSource: false
+          trackSource: false,
+          resolveUrl: (fig) => resolveRelativeUrl(fig && (fig.url || fig.file)),
+          resolveQuestionImageUrl: (piece) => resolveRelativeUrl(piece && piece.url)
         });
       } else {
+        container.classList.remove('qb-question', 'qb-source-image');
         container.innerHTML = sanitizeMathHtml(q.content || '<span class="text-slate-400">暂无题干内容</span>');
       }
 
-      // 为题干内未绑定点击事件的图片统一绑定灯箱放大
+      // 为题干内未绑定点击事件的图片统一绑定灯箱放大，并在图片载入完成后同步占位高度
       container.querySelectorAll('img').forEach((img, idx) => {
         if (!img.onclick) {
           img.title = img.title || '点击放大查看高清原图';
@@ -920,6 +933,13 @@
             e.stopPropagation();
             previewImageModal(img.src, `${questionIdentity(q)} 配图 ${idx + 1}`);
           };
+        }
+        if (!img.complete) {
+          const resync = () => {
+            if (typeof syncQuickLookStemFrame === 'function') syncQuickLookStemFrame();
+          };
+          img.addEventListener('load', resync, { once: true });
+          img.addEventListener('error', resync, { once: true });
         }
       });
     }

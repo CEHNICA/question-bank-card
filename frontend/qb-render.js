@@ -1749,33 +1749,69 @@
     return Number.isFinite(w) && Number.isFinite(h) && w > 0 && h > 0 ? { w, h, ratio: w / h } : null;
   }
 
+  function computeStemRowFit(figures, { colWidthMm = 178, gapPx = 14, naturalWidthsPx = null } = {}) {
+    if (!Array.isArray(figures) || figures.length < 2) return true;
+    // 任一张显式声明「整行独占」(block) 时强制竖排，绝不因缩图意外回流成一行。
+    if (figures.some((fig) => fig && fig.layout === "block")) return false;
+    const paperWidthMm = Math.max(40, Number(colWidthMm) || 178);
+    const gapMm = (Number(gapPx) || 14) * 25.4 / 96;
+    const defaultCapMm = 320 * 25.4 / 96;
+    let totalMm = 0;
+    figures.forEach((fig, idx) => {
+      const customMm = normalizedFigureWidthMm(fig);
+      let effMm = defaultCapMm;
+      if (customMm !== null) {
+        effMm = Math.min(paperWidthMm, customMm);
+      } else {
+        const natW = Array.isArray(naturalWidthsPx) ? Number(naturalWidthsPx[idx]) : 0;
+        if (Number.isFinite(natW) && natW > 0) {
+          effMm = Math.min(natW, 320) * 25.4 / 96;
+        }
+      }
+      totalMm += effMm;
+    });
+    totalMm += gapMm * Math.max(0, figures.length - 1);
+    return totalMm <= paperWidthMm * 0.96;
+  }
+
   function updateRowGroupGeometry(groupEl) {
     if (!groupEl || !groupEl.children) return;
-    // A row inferred from the original page uses equal columns.  The legacy
-    // row group keeps its image-width weighting so a genuinely wide diagram
-    // still gets more width.
-    if (groupEl.dataset?.inferred === "1") {
-      const columns = Math.max(2, groupEl.children.length);
-      if (groupEl.style) groupEl.style.gridTemplateColumns = `repeat(${columns}, minmax(0, 1fr))`;
-      return;
-    }
     const frames = Array.from(groupEl.children).filter((child) => child.classList?.contains("qb-figure"));
     if (frames.length < 2) return;
+    const MM = 96 / 25.4;
+    // inferred 与显式 row_group 共用同一套权重规则：用户显式 width_mm 优先，其次按 150dpi 纸面宽换算。
     const weights = frames.map((frame) => {
+      const mm = Number(frame.dataset?.widthMm);
+      if (Number.isFinite(mm) && mm > 0) return mm;
       const img = frame.querySelector?.("img");
-      if (img && img.naturalWidth > 0) return img.naturalWidth;
+      if (img && img.naturalWidth > 0) return Math.min((img.naturalWidth * 25.4) / 150, 178);
       const w = Number(frame.dataset?.figWeight);
       return Number.isFinite(w) && w > 0 ? w : 1;
     });
     if (groupEl.style) {
       groupEl.style.gridTemplateColumns = weights.map((w) => `minmax(0, ${w.toFixed(2)}fr)`).join(" ");
     }
+    const gap = 12;
+    const hasCustomMm = frames.some((frame) => {
+      const mm = Number(frame.dataset?.widthMm);
+      return Number.isFinite(mm) && mm > 0;
+    });
+    if (hasCustomMm) {
+      const rowPx = frames.reduce((sum, frame, idx) => {
+        const mm = Number(frame.dataset?.widthMm);
+        if (Number.isFinite(mm) && mm > 0) return sum + mm * MM;
+        return sum + weights[idx] * MM;
+      }, 0) + Math.max(0, frames.length - 1) * gap;
+      if (groupEl.style && Number.isFinite(rowPx) && rowPx > 0) {
+        groupEl.style.setProperty("--row-max-w", `${Math.round(rowPx)}px`);
+      }
+      return;
+    }
     const imgs = frames.map((frame) => frame.querySelector?.("img"));
     if (imgs.every((img) => img && img.naturalWidth > 0 && img.naturalHeight > 0)) {
       const maxH = Math.max(...imgs.map((img) => img.naturalHeight));
       const capH = 220;
       const scale = Math.min(1, capH / maxH);
-      const gap = 12;
       const naturalRowPx = imgs.reduce((sum, img) => sum + img.naturalWidth * scale, 0) + Math.max(0, imgs.length - 1) * gap;
       if (groupEl.style && Number.isFinite(naturalRowPx) && naturalRowPx > 0) {
         groupEl.style.setProperty("--row-max-w", `${Math.round(naturalRowPx)}px`);
@@ -1966,6 +2002,23 @@
       return ordinal;
     }
     let index = 0;
+    let hasRowGroup = false;
+    const looseFigures = [];
+    const looseFrames = [];
+    const syncLooseRowFit = () => {
+      if (hasRowGroup || looseFigures.length < 2) return;
+      const natWidths = looseFrames.map((fr) => {
+        const img = fr?.querySelector?.("img");
+        return img && img.naturalWidth > 0 ? img.naturalWidth : 0;
+      });
+      const fits = computeStemRowFit(looseFigures, {
+        colWidthMm: Number(opts?.colWidthMm) || 178,
+        gapPx: 14,
+        naturalWidthsPx: natWidths,
+      });
+      if (row.dataset) row.dataset.rowFit = fits ? "1" : "0";
+      row.setAttribute?.("data-row-fit", fits ? "1" : "0");
+    };
     while (index < figures.length) {
       const tag = figures[index] && typeof figures[index].row_group === "string" ? figures[index].row_group.trim() : "";
       let end = index + 1;
@@ -1982,6 +2035,7 @@
         groupEl.setAttribute("data-row-group", tag);
         groupEl.setAttribute("data-count", String(slice.length));
         row.classList.add("has-row-group");
+        hasRowGroup = true;
         const onLoad = () => updateRowGroupGeometry(groupEl);
         slice.forEach((figure) => {
           groupEl.append(figureElement(figure, opts.resolveUrl, opts.figureAction, ordinal, onLoad, getIdx(figure)));
@@ -1991,11 +2045,16 @@
         row.append(groupEl);
         index = end;
       } else {
-        row.append(figureElement(figures[index], opts.resolveUrl, opts.figureAction, ordinal, null, getIdx(figures[index])));
+        const fig = figures[index];
+        const frame = figureElement(fig, opts.resolveUrl, opts.figureAction, ordinal, syncLooseRowFit, getIdx(fig));
+        looseFigures.push(fig);
+        looseFrames.push(frame);
+        row.append(frame);
         ordinal += 1;
         index += 1;
       }
     }
+    syncLooseRowFit();
     parent.append(row);
     return ordinal;
   }
@@ -2423,6 +2482,7 @@
     OPTION_KEYS, shownOptionKeys, LEVEL_TEXT, TYPE_NAMES, KATEX_MACROS,
     comparisonUnits, compareTexts, comparisonHunks, stripQuestionNumber,
     detectRuns, runToLatex, explicitToLatex, normalizeArcInMathText, typesetSegments, colourLatex,
+    computeStemRowFit,
     renderTypeset, renderLiteral, renderQuestion, answerRows, previewSelection, previewTextOffsets, optionColumns, displayWidth, fitScale, fitOptions, findTables, tidyText,
     tidiedMarks, subQuestionParts, renderInBatches, CARD_BATCH_SIZE,
     resolveStemFigureAnchors, stemParagraphAnchors, updateRowGroupGeometry, applyFigureLayoutOverrides, inferFigureRows,

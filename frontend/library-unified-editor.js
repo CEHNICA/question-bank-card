@@ -1559,12 +1559,15 @@
         optionKeys: OPTION_KEYS,
         maxLength: 4000,
         createEl: node,
+        shortcutRoot: form,
+        onToast: notify,
         onInput: () => refreshAllSync(),
         onAdd: (_key, input) => {
           cursorSync?.attachInput(input);
           refreshAllSync();
         },
-        onRemove: () => refreshAllSync()
+        onRemove: () => refreshAllSync(),
+        onChange: () => refreshAllSync()
       });
 
       const figureManager = node("div", "editor-figure-manager");

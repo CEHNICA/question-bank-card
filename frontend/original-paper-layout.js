@@ -1168,13 +1168,25 @@
         if (draft?.kind === "renumber" && !event.repeat) preview();
         return true;
       }
-      if (!editing && (event.ctrlKey || event.metaKey) && !event.altKey && ["s", "z"].includes(event.key.toLowerCase())) {
+      if (!editing && (event.ctrlKey || event.metaKey) && !event.altKey && event.key.toLowerCase() === "s") {
         // Save and complete shortcuts are tied to the canvas. A focused guide,
         // toolbar, or other control must never submit the current crop by accident.
-        if (event.key.toLowerCase() === "s" && (otherDialog || !event.target.closest?.("#pageStage"))) return false;
-        event.preventDefault(); event.stopPropagation(); if (!event.repeat) { if (event.key.toLowerCase() === "s") preview(); else restore(event.shiftKey); } return true;
+        if (otherDialog || !event.target.closest?.("#pageStage")) return false;
+        event.preventDefault(); event.stopPropagation(); if (!event.repeat) preview(); return true;
       }
       return false;
+    }
+    if (typeof window !== "undefined" && window.Undo && typeof window.Undo.scope === "function") {
+      window.Undo.scope("original-paper-layout").registerAdapter({
+        priority: 70,
+        isActive: () => Boolean(dialog.layoutWorkspace && draft && !dialog.saving && !lookupFailed),
+        canUndo: () => Boolean(dialog.layoutWorkspace && draft && !dialog.saving && !lookupFailed && (dialog.sketch || dialog.drag || history.length > 0)),
+        canRedo: () => Boolean(dialog.layoutWorkspace && draft && !dialog.saving && !lookupFailed && future.length > 0),
+        peekUndoLabel: () => "原卷框选调整",
+        peekRedoLabel: () => "原卷框选调整",
+        undo: () => { restore(false); return true; },
+        redo: () => { restore(true); return true; },
+      });
     }
     return { open, close, configure, snapshot, render, refresh, renderParts, renderSurface, preview, restore, remove, keydown, begin, selectQuestion, returnToReview, requestClose, dirty, guard, hasUnknownSave: () => lookupFailed };
   }

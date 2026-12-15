@@ -526,21 +526,14 @@
     return { tone: "", text: "未配密钥" };
   }
 
-  const ANSWER_SUGGESTED_MODELS = Object.freeze({
-    minimax: ["MiniMax-M4", "DeepSeek-Flash", "MiniMax-M3"],
-    deepseek: ["deepseek-chat", "deepseek-reasoner", "deepseek-v4-pro"],
-    nvidia: [
-      "nvidia/nemotron-3.5-super-vl-120b-a12b",
-      "nvidia/nemotron-3-ultra-550b-a55b",
-      "nvidia/nemotron-3.5-lightning-30b-a3b",
-    ],
-    zhipu: ["glm-4.5-flash", "glm-4-flash-250414", "glm-4.6v-flash"],
-    openrouter: ["openrouter/free"],
-    gemini: ["gemini-2.5-flash", "gemini-2.5-flash-lite", "gemini-2.5-pro"],
-    modelscope: ["Qwen/Qwen3.5-35B-A3B", "Qwen/Qwen3.5-122B-A10B", "Qwen/Qwen3.5-397B-A17B", "Qwen/Qwen3.5-27B"],
-    siliconflow: ["Qwen/Qwen3-VL-32B-Instruct", "Qwen/Qwen3-VL-30B-A3B-Thinking", "Qwen/Qwen3-VL-30B-A3B-Instruct"],
-    opencode_go: ["deepseek-v4.1-flash", "minimax-m3", "qwen3.8-flash", "glm-5.3-flash", "gemini-4-argon"],
-  });
+  function modelThinkingPolicy(spec, modelId) {
+    const id = String(modelId || "").trim();
+    if (!id) return "optional";
+    const meta = spec?.model_metadata?.[id];
+    if (meta && typeof meta.thinking === "string") return meta.thinking;
+    if (spec?.key === "minimax" && /^minimax-m3\.1(?:\b|[-_+.])/i.test(id)) return "required";
+    return "optional";
+  }
 
   function buildProviderPicker({ id, group, label, activeLabel, options, activeValue, onSelect, refs }) {
     const details = createEl("details", "api-provider-choice");
@@ -1233,7 +1226,7 @@
       const ansModelListId = `apiAnswerModels-${ans.provider}`;
       const ansDatalist = createEl("datalist");
       ansDatalist.id = ansModelListId;
-      for (const m of ANSWER_SUGGESTED_MODELS[ans.provider] || activeSpec?.reading_suggested_models || []) {
+      for (const m of activeSpec?.answer_suggested_models || activeSpec?.reading_suggested_models || []) {
         const opt = document.createElement("option");
         opt.value = m;
         ansDatalist.append(opt);
@@ -1246,8 +1239,10 @@
       modelInput.value = profile.model;
       modelInput.placeholder = ans.provider === "doubao" ? "例如 ep-20250101xxxxxx-yyyy" : "填写服务商控制台的模型 ID";
       modelInput.disabled = isMutating();
+      let syncThinkingLock = () => {};
       modelInput.addEventListener("input", () => {
         profile.model = modelInput.value.trim();
+        syncThinkingLock();
         syncDirtyIndicator();
       });
       bindEnterToSave(modelInput);
@@ -1273,15 +1268,45 @@
       advanced.append(baseField);
 
       const capsBox = createEl("div", "api-answering-switches");
+      const defaultThinkingHint = "关闭可加快响应；部分仅支持思考的模型需保持开启";
+      const thinkingRequired = modelThinkingPolicy(activeSpec, profile.model) === "required";
+      const thinkingRow = createSwitchRow(
+        "启用深度思考（Thinking）",
+        thinkingRequired ? "该模型思考不可关闭" : defaultThinkingHint,
+        thinkingRequired || Boolean(profile.thinking),
+        (checked) => {
+          if (modelThinkingPolicy(activeSpec, profile.model) === "required") {
+            profile.thinking = true;
+            syncThinkingLock();
+            return;
+          }
+          profile.thinking = checked;
+          syncDirtyIndicator();
+        },
+        thinkingRequired
+      );
+      syncThinkingLock = () => {
+        const required = modelThinkingPolicy(activeSpec, profile.model) === "required";
+        const switchInput = thinkingRow._switchInput || thinkingRow.querySelector("input");
+        const hintEl = thinkingRow._hintEl || thinkingRow.querySelector("small");
+        if (required) {
+          profile.thinking = true;
+          if (switchInput) {
+            switchInput.checked = true;
+            switchInput.disabled = true;
+          }
+          if (hintEl) hintEl.textContent = "该模型思考不可关闭";
+        } else {
+          if (switchInput) switchInput.disabled = isMutating();
+          if (hintEl) hintEl.textContent = defaultThinkingHint;
+        }
+      };
       capsBox.append(
         createSwitchRow("支持看图输入", "勾选后向该模型附带题目原图或配图", Boolean(profile.supports_images), (checked) => {
           profile.supports_images = checked;
           syncDirtyIndicator();
         }),
-        createSwitchRow("启用深度思考（Thinking）", "关闭可加快响应；部分仅支持思考的模型需保持开启", Boolean(profile.thinking), (checked) => {
-          profile.thinking = checked;
-          syncDirtyIndicator();
-        })
+        thinkingRow
       );
       advanced.append(capsBox);
       panel.append(advanced);
@@ -1339,7 +1364,11 @@
     const label = createEl("label", "settings-switch");
     const textWrap = createEl("span");
     textWrap.append(createEl("strong", "", title));
-    if (hint) textWrap.append(createEl("small", "", hint));
+    let hintEl = null;
+    if (hint) {
+      hintEl = createEl("small", "", hint);
+      textWrap.append(hintEl);
+    }
     const input = createEl("input");
     input.type = "checkbox";
     input.setAttribute("role", "switch");
@@ -1347,6 +1376,8 @@
     input.disabled = disabled || isMutating();
     input.addEventListener("change", () => onChange(input.checked));
     label.append(textWrap, input);
+    label._switchInput = input;
+    label._hintEl = hintEl;
     return label;
   }
 
@@ -1631,6 +1662,7 @@
 
     const ans = draft.answering;
     const activeProfile = ans.profiles[ans.provider] || {};
+    const activeSpec = (state.serverData?.catalog?.services || []).find((spec) => spec.key === ans.provider);
     const extraProfiles = {};
     for (const [name, profile] of Object.entries(ans.profiles)) {
       if (name !== ans.provider) extraProfiles[name] = { ...profile };
@@ -1649,7 +1681,7 @@
         model: activeProfile.model ?? "",
         base_url: activeProfile.base_url ?? "",
         supports_images: Boolean(activeProfile.supports_images),
-        thinking: Boolean(activeProfile.thinking),
+        thinking: modelThinkingPolicy(activeSpec, activeProfile.model) === "required" || Boolean(activeProfile.thinking),
         reasoning_effort: activeProfile.reasoning_effort || "high",
         features: { ...ans.features },
         on_intake: { tags: false, answer: Boolean(ans.on_intake.answer) },

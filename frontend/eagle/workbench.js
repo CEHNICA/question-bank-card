@@ -172,6 +172,13 @@
           positionEagleAppMainMenu();
         }
       }
+      if (typeof syncQuickLookStemFrame === 'function') {
+        const qlEl = document.getElementById('quickLookModal');
+        if (qlEl && !qlEl.classList.contains('hidden')) {
+          syncQuickLookStemFrame();
+          if (typeof requestAnimationFrame === 'function') requestAnimationFrame(syncQuickLookStemFrame);
+        }
+      }
       if (toast && typeof showToast === 'function') {
         showToast(`界面大小 ${Math.round(next * 100)}%`, 'info');
       }
@@ -2626,11 +2633,81 @@
       return `${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
     }
 
+    function captureEagleViewSnapshot() {
+      const container = document.getElementById('questionListContainer');
+      return {
+        scrollTop: Number(container?.scrollTop || 0),
+        activeQuestionId: currentActiveQuestionId || '',
+        folderActiveId: folderTreeState?.activeId || '',
+        filters: JSON.parse(JSON.stringify(filterState)),
+        savedAt: Date.now()
+      };
+    }
+
+    function navigateWithReturn(targetUrl) {
+      const raw = String(targetUrl || '').trim();
+      if (!raw) return;
+      try {
+        window.NavReturn?.saveViewState?.('eagle', captureEagleViewSnapshot());
+      } catch (_) {}
+      const dest = window.NavReturn?.buildUrl ? window.NavReturn.buildUrl(raw) : raw;
+      window.location.href = dest;
+    }
+
+    function restoreEagleViewSnapshot(saved) {
+      if (!saved || typeof saved !== 'object') return false;
+      if (saved.filters && typeof saved.filters === 'object') {
+        Object.keys(filterState).forEach((key) => {
+          if (Object.prototype.hasOwnProperty.call(saved.filters, key)) {
+            filterState[key] = saved.filters[key];
+          }
+        });
+      }
+      if (saved.folderActiveId && folderTreeState) {
+        folderTreeState.activeId = saved.folderActiveId;
+      }
+      const searchInput = document.getElementById('searchInput');
+      if (searchInput && typeof filterState.keyword === 'string') {
+        searchInput.value = filterState.keyword;
+      }
+      if (saved.activeQuestionId) {
+        currentActiveQuestionId = saved.activeQuestionId;
+      }
+      if (typeof renderFolderTree === 'function') renderFolderTree();
+      if (typeof updateFilterPillBadges === 'function') updateFilterPillBadges();
+      applyFilters();
+      if (saved.activeQuestionId) {
+        focusQuestion(saved.activeQuestionId, { trackRecent: false });
+      }
+      const targetScroll = Number(saved.scrollTop || 0);
+      if (targetScroll > 0) {
+        const applyScroll = () => {
+          const scroller = document.getElementById('questionListContainer');
+          if (scroller) scroller.scrollTop = targetScroll;
+        };
+        applyScroll();
+        if (typeof requestAnimationFrame === 'function') {
+          requestAnimationFrame(() => {
+            applyScroll();
+            requestAnimationFrame(applyScroll);
+          });
+        }
+      }
+      return true;
+    }
+
     function openQuestionWhiteboard(qid, forceNew = false, boardId = '') {
+      const go = (dest) => {
+        if (typeof navigateWithReturn === 'function') {
+          navigateWithReturn(dest);
+        } else {
+          window.location.href = dest;
+        }
+      };
       const id = String(qid || '').trim();
       const targetBoardId = String(boardId || '').trim();
       if (!id && !targetBoardId) {
-        window.location.href = '/whiteboard';
+        go('/whiteboard');
         return;
       }
       if (id && typeof markQuestionIntentionallyViewed === 'function') markQuestionIntentionallyViewed(id);
@@ -2638,11 +2715,11 @@
         const query = id
           ? `qid=${encodeURIComponent(id)}&board=${encodeURIComponent(targetBoardId)}`
           : `board=${encodeURIComponent(targetBoardId)}`;
-        window.location.href = `/whiteboard?${query}`;
+        go(`/whiteboard?${query}`);
         return;
       }
       const url = `/whiteboard?qid=${encodeURIComponent(id)}${forceNew ? '&new=1' : ''}`;
-      window.location.href = url;
+      go(url);
     }
 
     function batchOpenWhiteboard() {
@@ -2667,7 +2744,7 @@
       const query = ids.length === 1
         ? `qid=${encodeURIComponent(ids[0])}`
         : `qids=${ids.map(id => encodeURIComponent(id)).join(',')}`;
-      window.location.href = `/whiteboard?${query}`;
+      navigateWithReturn(`/whiteboard?${query}`);
     }
 
     function closeWhiteboardHistory() {
@@ -2779,7 +2856,8 @@
       box.classList.remove('hidden');
       const paperId = encodeURIComponent(String(q.paper_id));
       const qTarget = encodeURIComponent(String(q.question_id || q.id || ''));
-      const readerHref = `/reader?paper=${paperId}${qTarget ? `&question=${qTarget}` : ''}`;
+      const rawReaderHref = `/reader?paper=${paperId}${qTarget ? `&question=${qTarget}` : ''}`;
+      const readerHref = window.NavReturn?.buildUrl ? window.NavReturn.buildUrl(rawReaderHref) : rawReaderHref;
       box.innerHTML = `
         <div class="onenote-inspector-row">
           <div class="onenote-inspector-lead" data-tip-title="在资料阅读器中定位该题原页与独立图层批注">
@@ -2787,7 +2865,7 @@
             <span class="onenote-inspector-label">资料阅读器</span>
           </div>
           <div class="onenote-inspector-actions">
-            <a href="${readerHref}" class="onenote-open-main no-underline" title="在资料阅读器中打开原卷并定位本题">
+            <a href="${readerHref}" onclick="event.preventDefault(); navigateWithReturn('${escapeInlineJsArg(rawReaderHref)}');" class="onenote-open-main no-underline" title="在资料阅读器中打开原卷并定位本题">
               <span>原书定位</span>
             </a>
           </div>
@@ -3292,6 +3370,7 @@
         score: item.score || ((item.question_type === 'free_response') ? 12 : 5),
         rawStem,
         rawOptions,
+        optionsLayout: c.options_layout || 'auto',
         rawFigures,
         rawAnswer,
         rawAnalysis,
@@ -4429,7 +4508,8 @@
     }
 
     async function loadInitialLibraryData() {
-      const position = readQuestionPosition();
+      const savedNavView = window.NavReturn?.consumeViewState ? window.NavReturn.consumeViewState('eagle') : null;
+      const position = savedNavView ? null : readQuestionPosition();
       const folder = folderTreeState.activeId;
       questionsData.length = 0;
       loadedSourceQuestionIds.clear();
@@ -4448,7 +4528,12 @@
           if (!document.hidden) void checkEagleExternalSync();
         }, EXTERNAL_SYNC_POLL_MS);
       }
-      if (position && folder === folderTreeState.activeId) {
+      if (savedNavView) {
+        if ((libraryBackgroundPending || libraryOnDemandMode) && savedNavView.activeQuestionId) {
+          await fetchMissingLibraryQuestionsByIds([savedNavView.activeQuestionId]);
+        }
+        restoreEagleViewSnapshot(savedNavView);
+      } else if (position && folder === folderTreeState.activeId) {
         if (libraryBackgroundPending || libraryOnDemandMode) {
           await fetchMissingLibraryQuestionsByIds([position.active, position.anchor.questionId, position.next, position.previous]);
           applyFilters();
@@ -4707,7 +4792,7 @@
         menuHtml += '<div class="space-y-0.5">';
         menuHtml += treeMenuItem('basket', '加入试题篮', `addFolderNodesToBasket(['${safeParentKey}']); hideEagleContextMenu();`);
         if (readerMenuEnabled) {
-          menuHtml += treeMenuItem('eye', '在资料阅读器中阅读', `window.location.href='/reader?paper=${encodeURIComponent(String(targetPaper.id || ''))}'; hideEagleContextMenu();`);
+          menuHtml += treeMenuItem('eye', '在资料阅读器中阅读', `navigateWithReturn('/reader?paper=${encodeURIComponent(String(targetPaper.id || ''))}'); hideEagleContextMenu();`);
         }
         if (wbMenuEnabled) {
           menuHtml += treeMenuItem('whiteboard', '去白板做题', `hideEagleContextMenu(); openFolderNodesWhiteboard(['${safeParentKey}']);`);
@@ -5368,6 +5453,19 @@
         || (typeof recentQuestionIdSet === 'function' && recentQuestionIdSet().has(String(q.id)))
       );
 
+      const isBatchContext = selectedQuestionIds.size > 1;
+      const relationsFlyout = !isBatchContext && window.QuestionRelations?.buildContextMenuFlyout
+        ? (() => {
+            const relFlyout = window.QuestionRelations.buildContextMenuFlyout(q.id);
+            return eagleMenuFlyout({
+              icon: '🔗',
+              title: '问题脉络',
+              current: relFlyout.current,
+              itemsHtml: relFlyout.itemsHtml
+            });
+          })()
+        : '';
+
       const copyFlyout = eagleMenuFlyout({
         icon: '📋',
         title: '复制',
@@ -5568,6 +5666,7 @@
             return blocks.join('');
           })()}
           <div data-ctx-sep="1" class="my-1 border-t border-slate-100"></div>
+          ${relationsFlyout}
           ${copyFlyout}
           ${optionLayoutFlyout}
           ${moreFlyout}
@@ -5611,6 +5710,7 @@
       `;
 
       menuEl.innerHTML = menuHtml;
+      if (typeof triggerKaTeX === 'function') triggerKaTeX(menuEl);
       positionEagleContextMenu(menuEl, e, 270, 360);
     }
 
@@ -8085,7 +8185,7 @@
           ondragstart="handleQuestionDragStart(event, '${q.id}')"
           ondragend="handleQuestionDragEnd(event)"
           onclick="focusQuestion('${q.id}')"
-          ondblclick="openQuickLookModal('${q.id}')"
+          ondblclick="openQuickLookModal('${q.id}', event)"
           oncontextmenu="openQuestionContextMenu(event, '${q.id}')"
           class="eagle-question-card bg-white rounded-lg border transition-all duration-150 p-3 cursor-pointer relative group ${
             isFocused ? 'border-emerald-500 shadow-sm ring-1 ring-emerald-500/20' : 'border-slate-200/80 hover:border-slate-300'
@@ -8222,7 +8322,7 @@
           ondragstart="handleQuestionDragStart(event, '${q.id}')"
           ondragend="handleQuestionDragEnd(event)"
           onclick="focusQuestion('${q.id}')"
-          ondblclick="openQuickLookModal('${q.id}')"
+          ondblclick="openQuickLookModal('${q.id}', event)"
           oncontextmenu="openQuestionContextMenu(event, '${q.id}')"
           class="compact-row bg-white rounded-lg border p-2.5 px-3 flex items-center justify-between gap-3 text-xs transition-all cursor-pointer shadow-2xs group hover:border-emerald-400 hover:shadow-xs ${
             isFocused ? 'border-emerald-500 ring-1 ring-emerald-500/20' : 'border-slate-200/90'
@@ -9430,8 +9530,11 @@
         renderInspectorFolders(null);
         renderInspectorOneNoteBox(null);
       } else {
-        const curr = questionsData.find(q => q.id === currentActiveQuestionId) || questionsData[0];
-        window.renderQuestionRelations?.(curr?.id, API_BASE, locateSimilarQuestionInEagle, ids => {
+        const explicitCurr = currentActiveQuestionId
+          ? (questionsData.find(q => q.id === currentActiveQuestionId) || null)
+          : null;
+        const curr = explicitCurr || questionsData[0];
+        window.renderQuestionRelations?.(explicitCurr?.id || null, API_BASE, locateSimilarQuestionInEagle, ids => {
           const missing = ids.filter(id => !basketQuestionIds.has(id));
           if (!missing.length) { showToast('这条问题链已在试题篮中。', 'info'); return; }
           if (!window.confirm(`主线与引导子问共 ${ids.length} 题。按顺序追加 ${missing.length} 题，已选题位置保持不变。继续吗？`)) return;
@@ -10794,20 +10897,20 @@
         return false;
       }
       if (collected.length === 1) {
-        window.location.href = `/whiteboard?qid=${encodeURIComponent(collected[0])}`;
+        navigateWithReturn(`/whiteboard?qid=${encodeURIComponent(collected[0])}`);
         return true;
       }
       if (collected.length <= 50) {
-        window.location.href = `/whiteboard?qids=${collected.map(id => encodeURIComponent(id)).join(',')}`;
+        navigateWithReturn(`/whiteboard?qids=${collected.map(id => encodeURIComponent(id)).join(',')}`);
         return true;
       }
       try {
         sessionStorage.setItem('tiyouju_wb_pending_queue_v1', JSON.stringify(collected));
-        window.location.href = `/whiteboard?qid=${encodeURIComponent(collected[0])}&qqueue=session`;
+        navigateWithReturn(`/whiteboard?qid=${encodeURIComponent(collected[0])}&qqueue=session`);
         return true;
       } catch (_) {
         const subset = collected.slice(0, 50);
-        window.location.href = `/whiteboard?qids=${subset.map(id => encodeURIComponent(id)).join(',')}`;
+        navigateWithReturn(`/whiteboard?qids=${subset.map(id => encodeURIComponent(id)).join(',')}`);
         return true;
       }
     }
@@ -16951,6 +17054,25 @@
             dismissCommunityUploadClosePrompt();
             return;
           }
+          // 审题弹窗上方若叠开了图片灯箱、原卷核验或右键菜单，Esc 按层级先关最顶层，不把底下的快速审题一起关掉。
+          const qlVisible = document.getElementById('quickLookModal')?.classList.contains('hidden') === false;
+          if (qlVisible) {
+            const ctxMenu = document.getElementById('eagleContextMenu');
+            if (ctxMenu && !ctxMenu.classList.contains('hidden')) {
+              hideEagleContextMenu();
+              return;
+            }
+            const lightboxEl = document.getElementById('imageLightboxModal');
+            if (lightboxEl && !lightboxEl.classList.contains('hidden')) {
+              closeImageLightboxModal();
+              return;
+            }
+            const opEl = document.getElementById('originalPaperModal');
+            if (opEl && !opEl.classList.contains('hidden')) {
+              closeOriginalPaperModal();
+              return;
+            }
+          }
           hideEagleContextMenu();
           hideEagleAppMainMenu();
           closeDeleteConfirmModal();
@@ -17125,27 +17247,7 @@
 
         if (handleFolderKeyboardEvent(e)) return;
 
-        // Ctrl+Z / Ctrl+Y / Ctrl+Shift+Z：撤销 / 重做最近一次配图样式或文件夹整理
-        if (e.ctrlKey && !e.altKey && !e.metaKey && (e.key === 'z' || e.key === 'Z')) {
-          e.preventDefault();
-          if (e.shiftKey) {
-            redoLastFolderOrganizeAction();
-          } else {
-            const lastFigAt = eagleFigureDisplayUndoStack.length ? eagleFigureDisplayUndoStack[eagleFigureDisplayUndoStack.length - 1].at : 0;
-            const lastFolderAt = folderOrganizeUndoStack.length ? folderOrganizeUndoStack[folderOrganizeUndoStack.length - 1].at : 0;
-            if (lastFigAt > 0 && lastFigAt >= lastFolderAt) {
-              void undoLastEagleFigureDisplayChange();
-            } else {
-              undoLastFolderOrganizeAction();
-            }
-          }
-          return;
-        }
-        if (e.ctrlKey && !e.altKey && !e.metaKey && !e.shiftKey && (e.key === 'y' || e.key === 'Y')) {
-          e.preventDefault();
-          redoLastFolderOrganizeAction();
-          return;
-        }
+        // #91: Ctrl+Z / Ctrl+Shift+Z / Ctrl+Y 统一由 window.Undo (eagle-workbench 作用域适配器) 仲裁与派发。
 
         // Ctrl+Shift+C: 复制当前聚焦试题为图片 (原题库经典高价值快捷键)
         if (e.ctrlKey && e.shiftKey && (e.key === 'C' || e.key === 'c')) {
@@ -17231,8 +17333,12 @@
           return;
         }
 
-        // Delete: 将选中或聚焦试题移入回收站（弹窗二次确认）
+        // Delete: 将选中或聚焦试题移入回收站（弹窗二次确认）；快速审题或原卷弹窗打开时不穿透到背后列表
         if (e.key === 'Delete' && !e.ctrlKey && !e.altKey && !e.metaKey) {
+          if (questionOverlayOpen) {
+            e.preventDefault();
+            return;
+          }
           e.preventDefault();
           const ids = resolveTargetQuestionIds();
           if (ids.length) {
@@ -17243,9 +17349,12 @@
           return;
         }
 
-        // Space: 打开/关闭快速审题 (Quick Look)
+        // Space: 打开/关闭快速审题 (Quick Look)；原卷核验或图片灯箱叠在上方时不误关底层审题窗
         if (e.code === 'Space' && !e.ctrlKey && !e.altKey && !e.metaKey && !e.shiftKey
           && !e.target?.closest?.('button, a, [role="button"]')) {
+          const opTop = document.getElementById('originalPaperModal')?.classList.contains('hidden') === false;
+          const lbTop = document.getElementById('imageLightboxModal')?.classList.contains('hidden') === false;
+          if (opTop || lbTop) return;
           e.preventDefault();
           const qlModal = document.getElementById('quickLookModal');
           if (qlModal && !qlModal.classList.contains('hidden')) {
@@ -17266,23 +17375,51 @@
             stepOpPage(e.key === 'ArrowRight' ? 1 : -1);
             return;
           }
+          return;
         }
 
-        // 审题模式下的快捷键：左右箭头切题、B 切换试题篮、F 切换收藏
+        // 审题模式下的快捷键：左右箭头切题、上下/翻页滚动阅读区、V 切换解析、B 切换试题篮、F 切换收藏、F2 改题名
         const qlModal = document.getElementById('quickLookModal');
         if (qlModal && !qlModal.classList.contains('hidden')) {
-          if (!e.shiftKey && !e.ctrlKey && !e.altKey && e.key === 'ArrowLeft') {
-            e.preventDefault();
-            navQuickLook(-1);
-            return;
-          }
-          if (!e.shiftKey && !e.ctrlKey && !e.altKey && e.key === 'ArrowRight') {
-            e.preventDefault();
-            navQuickLook(1);
-            return;
-          }
+          const qlPane = document.getElementById('qlReadingPane');
           if (!e.shiftKey && !e.ctrlKey && !e.altKey && !e.metaKey) {
+            if (e.key === 'ArrowLeft') {
+              e.preventDefault();
+              navQuickLook(-1);
+              return;
+            }
+            if (e.key === 'ArrowRight') {
+              e.preventDefault();
+              navQuickLook(1);
+              return;
+            }
+            if (e.key === 'ArrowDown' || e.key === 'ArrowUp' || e.key === 'PageDown' || e.key === 'PageUp') {
+              e.preventDefault();
+              if (qlPane) {
+                const step = (e.key === 'PageDown' || e.key === 'PageUp')
+                  ? Math.max(160, Math.round((qlPane.clientHeight || 400) * 0.85))
+                  : 120;
+                const dir = (e.key === 'ArrowDown' || e.key === 'PageDown') ? 1 : -1;
+                qlPane.scrollTop = Math.max(0, qlPane.scrollTop + dir * step);
+                if (typeof syncQuickLookStemFrame === 'function') syncQuickLookStemFrame();
+              }
+              return;
+            }
+            if (e.key === 'F2') {
+              e.preventDefault();
+              const qlNameEl = document.getElementById('qlNameInput');
+              if (qlNameEl) {
+                qlNameEl.focus();
+                if (typeof qlNameEl.select === 'function') qlNameEl.select();
+              }
+              return;
+            }
             const lower = String(e.key || '').toLowerCase();
+            if (lower === 'v' && typeof toggleQuickLookAnalysis === 'function') {
+              e.preventDefault();
+              toggleQuickLookAnalysis();
+              return;
+            }
             if (lower === 'b' && typeof toggleBasketFromQuickLook === 'function') {
               e.preventDefault();
               toggleBasketFromQuickLook();
@@ -17293,7 +17430,12 @@
               toggleFavoriteFromQuickLook();
               return;
             }
+            if (e.key === '/') {
+              e.preventDefault();
+              return;
+            }
           }
+          return;
         }
 
         // 上下箭头切换卡片聚焦
@@ -17331,6 +17473,33 @@
           return;
         }
       });
+
+      // #91: 注册 Eagle 题库工作台撤销适配器，统一由 window.Undo 仲裁 Ctrl+Z / Ctrl+Shift+Z / Ctrl+Y
+      if (window.Undo && typeof window.Undo.scope === 'function') {
+        const eagleUndo = window.Undo.scope('eagle-workbench');
+        eagleUndo.registerAdapter({
+          priority: 10,
+          isActive: () => true,
+          canUndo: () => eagleFigureDisplayUndoStack.length > 0 || folderOrganizeUndoStack.length > 0,
+          canRedo: () => typeof folderOrganizeRedoStack !== 'undefined' && folderOrganizeRedoStack.length > 0,
+          peekUndoLabel: () => {
+            const lastFigAt = eagleFigureDisplayUndoStack.length ? eagleFigureDisplayUndoStack[eagleFigureDisplayUndoStack.length - 1].at : 0;
+            const lastFolderAt = folderOrganizeUndoStack.length ? folderOrganizeUndoStack[folderOrganizeUndoStack.length - 1].at : 0;
+            return lastFigAt > 0 && lastFigAt >= lastFolderAt ? '配图样式调整' : '文件夹整理';
+          },
+          peekRedoLabel: () => '文件夹整理',
+          undo: () => {
+            const lastFigAt = eagleFigureDisplayUndoStack.length ? eagleFigureDisplayUndoStack[eagleFigureDisplayUndoStack.length - 1].at : 0;
+            const lastFolderAt = folderOrganizeUndoStack.length ? folderOrganizeUndoStack[folderOrganizeUndoStack.length - 1].at : 0;
+            if (lastFigAt > 0 && lastFigAt >= lastFolderAt) {
+              return undoLastEagleFigureDisplayChange();
+            }
+            return undoLastFolderOrganizeAction();
+          },
+          redo: () => redoLastFolderOrganizeAction(),
+        });
+        window.Undo.activeScope = 'eagle-workbench';
+      }
     }
 
     function navigateQuestionFocus(step) {

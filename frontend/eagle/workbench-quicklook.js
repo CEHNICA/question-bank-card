@@ -1023,7 +1023,15 @@
      * 打开快速审题弹窗并定位到指定题目
      * @param {string} qid 题目 ID
      */
-    function openQuickLookModal(qid) {
+    function openQuickLookModal(qid, evt = null) {
+      if (evt && evt.target && typeof evt.target.closest === 'function') {
+        if (evt.target.closest('button, a, input, textarea, select, label, .eagle-q-tag, .eagle-q-figure-layoutable, .eagle-fig-resize-chip, [data-no-quicklook]')) {
+          return;
+        }
+        if (evt.type === 'dblclick' && typeof window !== 'undefined' && typeof window.getSelection === 'function') {
+          try { window.getSelection().removeAllRanges(); } catch (_) {}
+        }
+      }
       const idx = filteredQuestions.findIndex(q => q.id === qid);
       if (idx === -1) return;
       quickLookQuestionIndex = idx;
@@ -1037,7 +1045,6 @@
         // 兜底，顶栏和底栏会先没掉再淡回来。
         installQuickLookIdleHover();
         installQuickLookStemFrame();
-        syncQuickLookStemFrame();
         // 上次离开留下的 2 秒计时不能作用到这次打开的题
         clearQuickLookChromeHideTimer();
         // 上次关闭时若指针在弹窗外，淡出态会留在 DOM 上 —— 打开先清掉，保证全亮
@@ -1046,6 +1053,15 @@
       }
       const pane = document.getElementById('qlReadingPane');
       if (pane) pane.scrollTop = 0;
+      const contentEl = document.getElementById('qlContentContainer');
+      const qb = typeof window !== 'undefined' ? (window.QBRender || window.QB) : null;
+      if (contentEl && qb && typeof qb.fitOptions === 'function') {
+        qb.fitOptions(contentEl);
+      }
+      syncQuickLookStemFrame();
+      if (typeof requestAnimationFrame === 'function') {
+        requestAnimationFrame(syncQuickLookStemFrame);
+      }
     }
 
     /**
@@ -1064,9 +1080,11 @@
       quickLookQuestionIndex = newIdx;
       // 切题时自动重新隐藏下一题答案
       quickLookShowAnalysis = false;
-      renderQuickLookModal();
       const pane = document.getElementById('qlReadingPane');
       if (pane) pane.scrollTop = 0;
+      renderQuickLookModal();
+      if (pane) pane.scrollTop = 0;
+      syncQuickLookStemFrame();
       const nextQ = filteredQuestions[quickLookQuestionIndex];
       if (nextQ && nextQ.id && typeof scheduleQuickLookRecentDwell === 'function') scheduleQuickLookRecentDwell(nextQ.id);
     }
@@ -1083,6 +1101,10 @@
       renderQuickLookSolution(analysisContainer, q);
       if (quickLookShowAnalysis && analysisContainer) {
         triggerKaTeX(analysisContainer);
+      }
+      syncQuickLookStemFrame();
+      if (typeof requestAnimationFrame === 'function') {
+        requestAnimationFrame(syncQuickLookStemFrame);
       }
     }
 
@@ -1308,6 +1330,13 @@
         const key = el.getAttribute('data-ql-typeset');
         renderQuickLookTypeset(el, textMap[key] || '');
       });
+      container.querySelectorAll('img').forEach(img => {
+        if (!img.complete) {
+          img.addEventListener('load', () => {
+            if (typeof syncQuickLookStemFrame === 'function') syncQuickLookStemFrame();
+          }, { once: true });
+        }
+      });
     }
 
     /**
@@ -1354,8 +1383,15 @@
       renderQuickLookMeta(q);
 
       triggerKaTeX(document.getElementById('quickLookModal'));
+      const contentEl = document.getElementById('qlContentContainer');
+      const qb = typeof window !== 'undefined' ? (window.QBRender || window.QB) : null;
+      if (contentEl && qb && typeof qb.fitOptions === 'function') {
+        qb.fitOptions(contentEl);
+      }
       syncQuickLookStemFrame();
-      requestAnimationFrame(syncQuickLookStemFrame);
+      if (typeof requestAnimationFrame === 'function') {
+        requestAnimationFrame(syncQuickLookStemFrame);
+      }
     }
 
     function toggleBasketFromQuickLook() {

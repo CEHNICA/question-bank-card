@@ -69,6 +69,13 @@
     return { mm: Math.round(Math.max(MIN_MM, Math.min(MAX_MM, stepped)) * 10) / 10, snapped: false };
   }
 
+  function computePaperScale({ availableWidthPx, paperWidthMm = MAX_MM } = {}) {
+    const avail = Number(availableWidthPx);
+    const paperPx = Math.max(40, Number(paperWidthMm) || MAX_MM) * PX_PER_MM;
+    if (!Number.isFinite(avail) || avail <= 0 || avail >= paperPx) return 1;
+    return Math.max(0.35, Math.min(1, Math.round((avail / paperPx) * 1000) / 1000));
+  }
+
   function computeResizeMm({ startWidthPx, dx, handle, containerMaxPx = MAX_MM * PX_PER_MM, disableSnap = false }) {
     const sign = (handle === "nw" || handle === "sw" || handle === "w") ? -1 : 1;
     const rawPx = Math.max(MIN_MM * PX_PER_MM, startWidthPx + sign * dx);
@@ -292,8 +299,54 @@
     let activeResize = null;
     let activeDrag = null;
     let destroyed = false;
+    let previewScale = 1;
+    const paperWidthMm = Math.max(40, Number(options.paperWidthMm) || MAX_MM);
+    const shouldLockPaperWidth = options.lockPaperWidth !== undefined
+      ? Boolean(options.lockPaperWidth)
+      : Boolean(container.classList?.contains("editor-preview"));
 
     container.classList.add("qb-fig-editable");
+
+    function syncPaperScale() {
+      if (!shouldLockPaperWidth) {
+        previewScale = 1;
+        return 1;
+      }
+      const rect = container.getBoundingClientRect?.();
+      const cs = typeof win.getComputedStyle === "function" ? win.getComputedStyle(container) : null;
+      const padLeft = Number.parseFloat(cs?.paddingLeft || "0") || 0;
+      const padRight = Number.parseFloat(cs?.paddingRight || "0") || 0;
+      const avail = rect && rect.width > 0 ? Math.max(0, rect.width - padLeft - padRight) : 0;
+      const scale = computePaperScale({ availableWidthPx: avail, paperWidthMm });
+      previewScale = scale;
+      if (scale < 0.999) {
+        // 用固定纸宽 stage + transform: scale() 保持编辑预览与题库/出卷比例一致，绝不靠窄容器压扁配图。
+        let stage = null;
+        for (const child of Array.from(container.children || [])) {
+          if (child.classList?.contains("qb-paper-stage")) {
+            stage = child;
+            break;
+          }
+        }
+        if (!stage) {
+          stage = doc.createElement("div");
+          stage.className = "qb-paper-stage";
+          while (container.firstChild) stage.append(container.firstChild);
+          container.append(stage);
+        }
+        container.classList?.add("has-paper-scale");
+        container.style?.setProperty("--qb-paper-width-mm", `${paperWidthMm}mm`);
+        container.style?.setProperty("--qb-preview-scale", String(scale));
+        const rawH = stage.scrollHeight || stage.offsetHeight || 0;
+        if (rawH > 0) {
+          stage.style.marginBottom = `${Math.round(rawH * (scale - 1))}px`;
+        }
+      } else {
+        container.classList?.remove("has-paper-scale");
+        container.style?.removeProperty("--qb-preview-scale");
+      }
+      return scale;
+    }
 
     function portalHost() {
       return container.closest?.("dialog") || doc.body;
@@ -310,7 +363,8 @@
       }
       const img = frame?.querySelector("img");
       const rect = img?.getBoundingClientRect?.();
-      if (rect && rect.width > 0) return clampMm(rect.width / PX_PER_MM) || 60;
+      const scale = previewScale > 0 ? previewScale : 1;
+      if (rect && rect.width > 0) return clampMm((rect.width / scale) / PX_PER_MM) || 60;
       if (img && img.naturalWidth > 0) return clampMm(img.naturalWidth * 25.4 / 150) || 60;
       return 60;
     }
@@ -318,7 +372,7 @@
     function clearChrome(frame) {
       if (!frame) return;
       frame.classList.remove("qb-fig-selected", "qb-fig-resizing", "qb-fig-dragging");
-      frame.querySelectorAll(".qb-fig-handle, .qb-fig-layout-trigger, .qb-fig-size-badge").forEach((el) => el.remove());
+      frame.querySelectorAll(".qb-fig-handle, .qb-fig-layout-trigger, .qb-fig-size-badge, .qb-fig-row-pill").forEach((el) => el.remove());
     }
 
     function closePopover() {
@@ -621,6 +675,33 @@
         else renderPopover(frame, figIndex);
       });
       frame.append(trigger);
+
+      // 显式「并排 / 上下」结构开关：同位置多张题干配图直接可见，尺寸归尺寸、结构归结构。
+      const allFigs = getFigures();
+      const fig = allFigs[figIndex];
+      if (fig && fig.slot === "stem" && fig.layout !== "left" && fig.layout !== "right") {
+        const curAnchor = String(fig.anchor || "").trim();
+        const peers = allFigs.filter((f) => f && f.slot === "stem" && String(f.anchor || "").trim() === curAnchor);
+        if (peers.length >= 2) {
+          const curGroup = String(fig.row_group || "").trim();
+          const grouped = Boolean(curGroup) && peers.some((f) => f !== fig && String(f.row_group || "").trim() === curGroup);
+          const rowPill = doc.createElement("button");
+          rowPill.type = "button";
+          rowPill.className = "qb-fig-row-pill";
+          rowPill.dataset.rowToggle = "1";
+          rowPill.setAttribute("aria-pressed", String(grouped));
+          rowPill.title = grouped ? "当前：同行并排（点击改为上下排列）" : "当前：上下排列（点击合并为同行并排）";
+          rowPill.textContent = grouped ? "⇄ 并排中" : "⇅ 上下排";
+          rowPill.addEventListener("pointerdown", (e) => e.stopPropagation());
+          rowPill.addEventListener("click", (e) => {
+            e.preventDefault();
+            e.stopPropagation();
+            const next = applyRowGroupToggle(getFigures(), figIndex, !grouped);
+            emitChange(next, { type: "row_group", figIndex, enabled: !grouped });
+          });
+          frame.append(rowPill);
+        }
+      }
     }
 
     function select(figIndex, { openMenu = false } = {}) {
@@ -646,9 +727,9 @@
       const img = frame.querySelector("img");
       if (!img) return;
       const imgRect = img.getBoundingClientRect();
-      const hostRect = container.getBoundingClientRect();
-      const startWidthPx = Math.max(MIN_MM * PX_PER_MM, imgRect.width || 120);
-      const containerMaxPx = Math.min(MAX_MM * PX_PER_MM, Math.max(startWidthPx, hostRect.width - 16));
+      const scale = previewScale > 0 ? previewScale : 1;
+      const startWidthPx = Math.max(MIN_MM * PX_PER_MM, (imgRect.width || 120) / scale);
+      const containerMaxPx = paperWidthMm * PX_PER_MM;
       frame.classList.add("qb-fig-resizing");
       const handleEl = event.currentTarget;
       handleEl.classList.add("is-active");
@@ -664,6 +745,7 @@
         startX: event.clientX,
         startWidthPx,
         containerMaxPx,
+        scale,
         lastMm: initMm,
         moved: false,
       };
@@ -671,7 +753,7 @@
 
       const onMove = (ev) => {
         if (!activeResize) return;
-        const dx = ev.clientX - activeResize.startX;
+        const dx = (ev.clientX - activeResize.startX) / (activeResize.scale || 1);
         if (Math.abs(dx) > 1.5) activeResize.moved = true;
         const { mm, snapped } = computeResizeMm({
           startWidthPx: activeResize.startWidthPx,
@@ -936,6 +1018,7 @@
     }
 
     function onViewportChange() {
+      syncPaperScale();
       if (popoverOpen && popoverEl) {
         const trigger = figureNode(selectedIndex)?.querySelector(".qb-fig-layout-trigger") || figureNode(selectedIndex);
         if (trigger) positionPopover(trigger);
@@ -949,11 +1032,13 @@
     win.addEventListener("resize", onViewportChange);
     win.addEventListener("scroll", onViewportChange, true);
 
+    syncPaperScale();
     decorateHoverPills();
 
     return {
       refresh() {
         if (destroyed) return;
+        syncPaperScale();
         decorateHoverPills();
         if (selectedIndex !== null) {
           const frame = figureNode(selectedIndex);
@@ -990,6 +1075,7 @@
     LAYOUT_PRESETS,
     clampMm,
     snapWidthMm,
+    computePaperScale,
     computeResizeMm,
     presetKeyFor,
     applyLayoutPreset,

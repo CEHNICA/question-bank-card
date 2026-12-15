@@ -117,6 +117,10 @@ urlpatterns = [
     path("question-locator.js", views._frontend("question-locator.js", "application/javascript; charset=utf-8")),
     path("approve-result.js", views._frontend("approve-result.js", "application/javascript; charset=utf-8")),
     path("browser-interactions.js", views.browser_interactions_script),
+    path("nav-return.js", views._frontend("nav-return.js", "application/javascript; charset=utf-8")),
+    path("undo-service.js", views._frontend("undo-service.js", "application/javascript; charset=utf-8")),
+    path("qb-card.js", views._frontend("qb-card.js", "application/javascript; charset=utf-8")),
+    path("qb-card.css", views._frontend("qb-card.css", "text/css; charset=utf-8")),
     path("site-drawer.js", views.site_drawer_script),
     path("qb-render.js", views.render_script),
     path("qb-update.js", views._frontend("qb-update.js", "application/javascript; charset=utf-8")),
@@ -189,6 +193,9 @@ urlpatterns = [
     path(
         "whiteboard-ink-engine.js",
         views._frontend("whiteboard/whiteboard-ink-engine.js", "application/javascript; charset=utf-8"),
+    ),
+    path(
+        "whiteboard-perf.js", views._frontend("whiteboard/whiteboard-perf.js", "application/javascript; charset=utf-8")
     ),
     path("whiteboard.js", views._frontend("whiteboard/whiteboard.js", "application/javascript; charset=utf-8")),
     path("whiteboard/avatars/<path:asset>", views.whiteboard_avatar_asset),
@@ -289,6 +296,8 @@ urlpatterns = [
     path("api/papers/<uuid:paper_id>/questions", views.add_question),
     path("api/papers/<uuid:paper_id>/question-layout", views.paper_question_layout),
     path("api/papers/<uuid:paper_id>/question-layout/<uuid:operation_id>/undo", views.paper_question_layout_undo),
+    path("api/papers/<uuid:paper_id>/layout-check", views.paper_layout_check),
+    path("api/papers/<uuid:paper_id>/figure-layout-batch", views.paper_figure_layout_batch),
     path("api/papers/<uuid:paper_id>/questions/delete", views.paper_questions_delete),
     path("api/papers/<uuid:paper_id>/question-trash", views.paper_question_trash),
     path("api/papers/<uuid:paper_id>/question-trash/<uuid:batch_id>/restore", views.question_deletion_restore),
@@ -296,6 +305,7 @@ urlpatterns = [
     path("api/documents/<uuid:paper_id>/pages/<int:page>/preview", views.page_preview),
     path("api/documents/<uuid:paper_id>/pages", views.paper_page_index),
     path("api/questions/<int:question_id>", views.question_delete),
+    path("api/questions/<int:question_id>/figure-layout", views.question_figure_layout),
     path("api/questions/<int:question_id>/figures/<int:index>", views.question_figure),
     path("api/questions/<int:question_id>/figures/upload", library_question_editor.draft_question_figure_upload),
     path("api/questions/<int:question_id>/question-images/<int:index>", views.question_image),

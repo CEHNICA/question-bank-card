@@ -226,3 +226,11 @@ test("页面接线守护: index.html / library.html / eagle 全部加载 WYSIWYG
   assert.match(eaglePreview, /print-figure-width-slider/, "Eagle 组卷预览应补齐逐图宽度滑杆");
   assert.match(eaglePreview, /floatStemFigures:\s*"explicit"/, "Eagle 组卷预览应启用显式环绕");
 });
+
+test("#103 computePaperScale: 窄预览容器整体缩放保持 178mm 纸宽比例，宽容器为 1", () => {
+  assert.equal(typeof Wysiwyg.computePaperScale, "function");
+  assert.equal(Wysiwyg.computePaperScale({ availableWidthPx: 720, paperWidthMm: 178 }), 1);
+  const narrow = Wysiwyg.computePaperScale({ availableWidthPx: 380, paperWidthMm: 178 });
+  assert.ok(narrow > 0.5 && narrow < 0.65, `380px preview should scale ~0.56, got ${narrow}`);
+  assert.equal(Wysiwyg.computePaperScale({ availableWidthPx: 0, paperWidthMm: 178 }), 1);
+});

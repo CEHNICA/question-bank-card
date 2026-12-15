@@ -702,6 +702,7 @@
     let visibleCount = computeVisibleCount(initialOptions, initialFigures);
 
     const container = createEl("div", "option-inputs");
+    container.tabIndex = -1;
     const list = createEl("div", "option-rows");
     const addRow = createEl("div", "option-add-row");
     const addButton = createEl("button", "button small option-add-btn", "+ 添加选项");
@@ -716,8 +717,41 @@
     const rows = {};
     let lockedFigures = initialFigures;
     let isDisabled = Boolean(opts.disabled);
+    const MAX_HISTORY = 50;
+    const undoStack = [];
+    const redoStack = [];
+    let lastStructuralSnap = null;
 
     const isSlotLockedByFigure = (key) => lockedFigures.some((fig) => !fig?.removed && fig?.slot === key);
+
+    const minVisibleFloor = () => {
+      let floor = minKeepCount;
+      for (let i = keys.length - 1; i >= minKeepCount; i -= 1) {
+        if (isSlotLockedByFigure(keys[i])) {
+          floor = Math.max(floor, i + 1);
+          break;
+        }
+      }
+      return floor;
+    };
+
+    const takeSnapshot = () => ({
+      values: Object.fromEntries(keys.map((k) => [k, String(inputs[k]?.value ?? "")])),
+      visibleCount
+    });
+
+    const snapshotsEqual = (a, b) => {
+      if (!a || !b || a.visibleCount !== b.visibleCount) return false;
+      return keys.every((k) => String(a.values?.[k] ?? "") === String(b.values?.[k] ?? ""));
+    };
+
+    const pushUndoSnapshot = (before, after) => {
+      if (snapshotsEqual(before, after)) return;
+      undoStack.push(before);
+      if (undoStack.length > MAX_HISTORY) undoStack.shift();
+      redoStack.length = 0;
+      lastStructuralSnap = after;
+    };
 
     const syncAddButton = () => {
       if (visibleCount >= keys.length) {
@@ -736,12 +770,92 @@
         if (!row) return;
         const shown = index < visibleCount;
         row.hidden = !shown;
-        const removeBtn = row.querySelector(".option-remove-btn");
+        const removeBtn = row.querySelector?.(".option-remove-btn");
         if (removeBtn) {
           removeBtn.hidden = index < minKeepCount || isSlotLockedByFigure(key) || isDisabled;
         }
       });
       syncAddButton();
+    };
+
+    const emitChange = () => {
+      if (typeof Event === "function" && typeof container.dispatchEvent === "function") {
+        container.dispatchEvent(new Event("input", { bubbles: true }));
+      }
+      opts.onChange?.();
+    };
+
+    const applySnapshot = (snap) => {
+      if (!snap) return;
+      keys.forEach((key) => {
+        if (inputs[key]) inputs[key].value = String(snap.values?.[key] ?? "");
+      });
+      const floor = minVisibleFloor();
+      const targetVisible = Number.isFinite(Number(snap.visibleCount)) ? Number(snap.visibleCount) : floor;
+      visibleCount = Math.max(floor, Math.min(keys.length, targetVisible));
+      syncRows();
+      lastStructuralSnap = takeSnapshot();
+      emitChange();
+    };
+
+    const undoOptions = () => {
+      if (isDisabled || !undoStack.length) return false;
+      const current = takeSnapshot();
+      const prev = undoStack.pop();
+      redoStack.push(current);
+      applySnapshot(prev);
+      opts.onToast?.("已恢复选项", "info");
+      return true;
+    };
+
+    const redoOptions = () => {
+      if (isDisabled || !redoStack.length) return false;
+      const current = takeSnapshot();
+      const next = redoStack.pop();
+      undoStack.push(current);
+      applySnapshot(next);
+      opts.onToast?.("已重做选项修改", "info");
+      return true;
+    };
+
+    const isExternalEditable = (target) => {
+      if (!target || target === container) return false;
+      if (typeof container.contains === "function" && container.contains(target)) return false;
+      const tag = String(target.tagName || "").toUpperCase();
+      return tag === "INPUT" || tag === "TEXTAREA" || tag === "SELECT" || Boolean(target.isContentEditable);
+    };
+
+    const findInputKey = (target) => {
+      for (const k of keys) {
+        if (inputs[k] === target) return k;
+      }
+      return "";
+    };
+
+    const handleKeydown = (event) => {
+      if (!event || isDisabled || event.isComposing || event.keyCode === 229) return false;
+      if (!(event.ctrlKey || event.metaKey) || event.altKey) return false;
+      const k = String(event.key || "").toLowerCase();
+      const isUndo = k === "z" && !event.shiftKey;
+      const isRedo = (k === "z" && event.shiftKey) || (k === "y" && !event.shiftKey);
+      if (!isUndo && !isRedo) return false;
+      if (isUndo ? !undoStack.length : !redoStack.length) return false;
+
+      const target = event.target;
+      // 焦点在题干/答案/解析等外部输入框时绝不拦截，交给浏览器原生撤销，避免作用域串台。
+      if (isExternalEditable(target)) return false;
+
+      // 焦点在某个选项输入框内，且用户刚在该输入框里输入了尚未入栈的新文本，则先让浏览器原生撤销文字。
+      const focusedKey = findInputKey(target);
+      if (focusedKey && lastStructuralSnap) {
+        const currentVal = String(inputs[focusedKey]?.value ?? "");
+        const baseVal = String(lastStructuralSnap.values?.[focusedKey] ?? "");
+        if (currentVal !== baseVal) return false;
+      }
+
+      event.preventDefault?.();
+      event.stopPropagation?.();
+      return isUndo ? undoOptions() : redoOptions();
     };
 
     keys.forEach((key, index) => {
@@ -769,7 +883,8 @@
         removeBtn.setAttribute("aria-label", `删除选项 ${key}`);
         removeBtn.addEventListener("click", (event) => {
           event.preventDefault();
-          if (isDisabled) return;
+          if (isDisabled || isSlotLockedByFigure(key)) return;
+          const before = takeSnapshot();
           input.value = "";
           while (visibleCount > minKeepCount) {
             const lastKey = keys[visibleCount - 1];
@@ -777,8 +892,18 @@
             visibleCount -= 1;
           }
           syncRows();
-          input.dispatchEvent(new Event("input", { bubbles: true }));
+          const after = takeSnapshot();
+          pushUndoSnapshot(before, after);
+          if (typeof container.focus === "function") {
+            container.focus({ preventScroll: true });
+          }
+          if (typeof Event === "function" && typeof input.dispatchEvent === "function") {
+            input.dispatchEvent(new Event("input", { bubbles: true }));
+          }
           opts.onRemove?.(key);
+          if (!snapshotsEqual(before, after)) {
+            opts.onToast?.(`已删除选项 ${key} · Ctrl+Z 可恢复`, "info");
+          }
         });
         row.append(removeBtn);
       }
@@ -787,9 +912,11 @@
 
     addButton.addEventListener("click", () => {
       if (isDisabled || visibleCount >= keys.length) return;
+      const before = takeSnapshot();
       const nextKey = keys[visibleCount];
       visibleCount += 1;
       syncRows();
+      pushUndoSnapshot(before, takeSnapshot());
       const target = inputs[nextKey];
       target?.focus();
       opts.onAdd?.(nextKey, target);
@@ -842,12 +969,19 @@
         if (inputs[key]) inputs[key].value = String(optsMap[key] ?? "");
       });
       visibleCount = computeVisibleCount(optsMap, lockedFigures);
+      undoStack.length = 0;
+      redoStack.length = 0;
+      lastStructuralSnap = null;
       syncRows();
     };
 
     syncRows();
     if (typeof opts.onInput === "function") {
       container.addEventListener("input", opts.onInput);
+    }
+    container.addEventListener("keydown", handleKeydown);
+    if (opts.shortcutRoot && opts.shortcutRoot !== container && typeof opts.shortcutRoot.addEventListener === "function") {
+      opts.shortcutRoot.addEventListener("keydown", handleKeydown);
     }
 
     return {
@@ -862,6 +996,11 @@
       collectValues,
       hasAnyValue,
       syncVisibility,
+      undoOptions,
+      redoOptions,
+      canUndoOptions: () => undoStack.length > 0,
+      canRedoOptions: () => redoStack.length > 0,
+      handleKeydown,
       getVisibleKeys: () => keys.slice(0, visibleCount)
     };
   }

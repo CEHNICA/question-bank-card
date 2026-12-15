@@ -170,9 +170,7 @@ def canon(
     text = BLANK.sub("_", text)
     text = SPACING.sub("", text)
     text = COMMAND.sub(
-        lambda m: "𝐁"
-        if preserve_bold and m.group(1) in _BOLD_COMMANDS
-        else SYMBOLS.get(m.group(1), "\\" + m.group(1)),
+        lambda m: "𝐁" if preserve_bold and m.group(1) in _BOLD_COMMANDS else SYMBOLS.get(m.group(1), "\\" + m.group(1)),
         text,
     )
     text = "".join(ch if preserve_parallelogram and ch == "▱" else PUNCT.get(ch, ch) for ch in text)

@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 import sys
 import tempfile
 import time
@@ -500,6 +501,45 @@ def parse_uses(values: list[str]) -> list[tuple[int, str]]:
     return uses
 
 
+def parse_indexed_values(
+    values: list[str] | None, flag_name: str, *, split_commas: bool = True
+) -> dict[int, str]:
+    parsed: dict[int, str] = {}
+    for value in values or []:
+        if not isinstance(value, str):
+            raise CliError(f"{flag_name} 写成 编号=值，例如 1=62mm")
+        pieces = value.replace("，", ",").split(",") if split_commas else [value]
+        for raw_piece in pieces:
+            piece = raw_piece.strip() if split_commas else raw_piece
+            if not piece:
+                continue
+            if "=" not in piece:
+                raise CliError(f"{flag_name} 写成 编号=值，收到的是“{piece}”")
+            raw_num, _, text = piece.partition("=")
+            try:
+                num = int(raw_num.strip().removeprefix("图"))
+            except ValueError:
+                raise CliError(f"{flag_name} 的编号必须是正整数，收到的是“{raw_num}”") from None
+            if num < 1:
+                raise CliError(f"{flag_name} 的编号必须从 1 开始，收到的是“{raw_num}”")
+            parsed[num] = text.strip() if split_commas else text
+    return parsed
+
+
+def parse_indexed_bools(values: list[str] | None, flag_name: str) -> dict[int, bool]:
+    raw_map = parse_indexed_values(values, flag_name, split_commas=True)
+    result: dict[int, bool] = {}
+    for num, text in raw_map.items():
+        low = text.strip().lower()
+        if low in {"1", "true", "yes", "on"}:
+            result[num] = True
+        elif low in {"0", "false", "no", "off", ""}:
+            result[num] = False
+        else:
+            raise CliError(f"{flag_name} 的值应为 true 或 false，收到的是“{text}”")
+    return result
+
+
 def parse_captions(values: list[str] | None) -> dict[int, str]:
     captions: dict[int, str] = {}
     for value in values or []:
@@ -516,72 +556,365 @@ def parse_captions(values: list[str] | None) -> dict[int, str]:
     return captions
 
 
+def _normalize_batch_layout_item(raw):
+    if not isinstance(raw, dict) or "figures" in raw:
+        return raw
+    layout_keys = {
+        "width",
+        "width_mm",
+        "mode",
+        "layout",
+        "align",
+        "after",
+        "anchor",
+        "anchor_host",
+        "row",
+        "row_group",
+        "number",
+        "span_columns",
+        "caption",
+    }
+    patch = {key: raw[key] for key in layout_keys if key in raw}
+    if not patch:
+        return raw
+    patch["index"] = raw.get("index", 1)
+    card_ref = raw.get("card") if "card" in raw else raw.get("question_id")
+    return {"card": card_ref, "figures": [patch]}
+
+
 def cmd_figures(client: Client, args) -> dict:
     paper = find_paper(client, args.paper)
-    detail = paper_detail(client, paper)
-    question = find_card(detail, args.card)
-    guard_human(question, args.force)
-    captions = parse_captions(getattr(args, "caption", None))
     tag = {"by": "ai", "agent": client.agent}
+    paper_size = getattr(args, "paper_size", None) or "a4"
+    columns = getattr(args, "columns", None)
+    seal_line = bool(getattr(args, "seal_line", False))
+
+    from_file = getattr(args, "from_file", None)
+    direct_items = getattr(args, "items", None)
+    if from_file or direct_items is not None:
+        if getattr(args, "card", None) or getattr(args, "use", None) or getattr(args, "keep", False) or getattr(
+            args, "none", False
+        ):
+            raise CliError("批量配图排版（--from-file / items）不能同时指定单题题号或 --use/--keep/--none。")
+        if from_file:
+            raw_text = (
+                sys.stdin.read()
+                if from_file == "-"
+                else Path(from_file).expanduser().read_text(encoding="utf-8-sig")
+            )
+            try:
+                loaded = json.loads(raw_text)
+            except json.JSONDecodeError as error:
+                raise CliError(f"配图排版 JSON 解析失败：{error}") from None
+        else:
+            loaded = direct_items
+        if isinstance(loaded, list):
+            batch_body = {"items": [_normalize_batch_layout_item(entry) for entry in loaded]}
+        elif isinstance(loaded, dict):
+            raw_items = loaded.get("items")
+            if not isinstance(raw_items, list):
+                raise CliError("配图排版 JSON 需要为数组，或包含 items 数组字段的对象。")
+            batch_body = {
+                **loaded,
+                "items": [_normalize_batch_layout_item(entry) for entry in raw_items],
+            }
+        else:
+            raise CliError("配图排版 JSON 需要为数组或包含 items 的对象。")
+        batch_body.setdefault("paper_size", paper_size)
+        if columns is not None:
+            batch_body.setdefault("columns", columns)
+        if seal_line:
+            batch_body.setdefault("seal_line", True)
+        batch_body.update(tag)
+        resp = client.post(f"/api/papers/{paper['id']}/figure-layout-batch", batch_body)
+        return {
+            "batch": True,
+            "saved": int(resp.get("succeeded") or 0) > 0,
+            "paper": paper_summary(paper),
+            **resp,
+        }
+
+    card_ref = getattr(args, "card", None)
+    if not card_ref:
+        raise CliError("请指定题号（或用 --from-file 批量提交整卷配图排版）。")
+
+    detail = paper_detail(client, paper)
+    question = find_card(detail, card_ref)
+    captions = parse_captions(getattr(args, "caption", None))
+    widths = parse_indexed_values(getattr(args, "width", None), "--width", split_commas=True)
+    modes = parse_indexed_values(getattr(args, "mode", None), "--mode", split_commas=True)
+    aligns = parse_indexed_values(getattr(args, "align", None), "--align", split_commas=True)
+    anchors = parse_indexed_values(getattr(args, "after", None), "--after", split_commas=False)
+    rows = parse_indexed_values(getattr(args, "row", None), "--row", split_commas=True)
+    numbers = parse_indexed_values(getattr(args, "number", None), "--number", split_commas=True)
+    span_columns = parse_indexed_bools(getattr(args, "span_columns", None), "--span-columns")
+
+    layout_maps = (
+        ("width", widths),
+        ("mode", modes),
+        ("align", aligns),
+        ("after", anchors),
+        ("row", rows),
+        ("number", numbers),
+        ("span_columns", span_columns),
+    )
+    has_layout = any(mapping for _, mapping in layout_maps)
+    pure_layout_only = (
+        not getattr(args, "use", None)
+        and not getattr(args, "none", False)
+        and not captions
+        and has_layout
+    )
+    # 纯配图版式（宽高/排法/对齐/锚点/同行/编号）不动题面文字也不重置人工审核；已入库题由后端保护拒绝。
+    guard_human(question, bool(args.force) or pure_layout_only)
+
     if args.none:
-        if captions:
-            raise CliError("确认无图时不能同时设置图下小字。")
-        saved = client.post(f"/api/questions/{question['id']}/figure-review", {"decision": "confirm_no_figure", **tag})[
-            "question"
+        if captions or has_layout:
+            raise CliError("确认无图时不能同时设置图下小字或配图版式。")
+        resp = client.post(
+            f"/api/questions/{question['id']}/figure-review", {"decision": "confirm_no_figure", **tag}
+        )
+        saved = resp["question"]
+        return {
+            "saved": True,
+            "unchanged": False,
+            **card_summary(saved),
+            "figure_reason": (saved.get("figure_review") or {}).get("reason", ""),
+        }
+
+    if pure_layout_only and (
+        not getattr(args, "keep", False) or (question.get("figure_review") or {}).get("status") == "ok"
+    ):
+        existing_figures = question.get("figures") or []
+        if not existing_figures:
+            raise CliError("这道题现在没有配图可调整版式。先用 --use 选候选图，或 --none 确认无图。")
+        all_indices = sorted({idx for _, mapping in layout_maps for idx in mapping})
+        for idx in all_indices:
+            if idx > len(existing_figures):
+                raise CliError(f"第 {question['number']} 题当前只有 {len(existing_figures)} 张配图，没有第 {idx} 张。")
+        patches = []
+        for idx in all_indices:
+            patch: dict = {"index": idx - 1}
+            for field_name, mapping in layout_maps:
+                if idx in mapping:
+                    patch[field_name] = mapping[idx]
+            patches.append(patch)
+        body = {
+            "figures": patches,
+            "strict_anchors": True,
+            "paper_size": paper_size,
+            "seal_line": seal_line,
+            **tag,
+        }
+        if columns is not None:
+            body["columns"] = columns
+        resp = client.post(f"/api/questions/{question['id']}/figure-display", body)
+        saved = resp["question"]
+        return {
+            "saved": True,
+            "unchanged": bool(resp.get("unchanged")),
+            "display_only": True,
+            **card_summary(saved),
+            "figure_reason": (saved.get("figure_review") or {}).get("reason", ""),
+        }
+
+    listed = candidates(question)
+    by_number = {item["number"]: item for item in listed}
+    use_existing = bool(getattr(args, "keep", False)) or (not getattr(args, "use", None) and (captions or has_layout))
+    if use_existing:
+        keep_keys = (
+            "slot",
+            "page_idx",
+            "bbox",
+            "candidate_key",
+            "parts",
+            "label_offset",
+            "caption",
+            "number",
+            "width_mm",
+            "layout",
+            "align",
+            "anchor",
+            "anchor_host",
+            "row_group",
+            "span_columns",
+        )
+        figures = [
+            {key: figure[key] for key in keep_keys if key in figure}
+            for figure in question.get("figures") or []
         ]
-    else:
-        listed = candidates(question)
-        by_number = {item["number"]: item for item in listed}
-        if args.keep:
-            figures = [
-                {
-                    key: figure[key]
-                    for key in ("slot", "page_idx", "bbox", "candidate_key", "parts", "label_offset", "caption")
-                    if key in figure
-                }
-                for figure in question.get("figures") or []
-            ]
-            if not figures:
-                raise CliError("这道题现在没有配图可保留。用 --use 选候选图，或 --none 确认无图。")
-            for idx, text in captions.items():
+        if not figures:
+            raise CliError("这道题现在没有配图可保留。用 --use 选候选图，或 --none 确认无图。")
+        for idx, text in captions.items():
+            if idx > len(figures):
+                raise CliError(f"第 {question['number']} 题当前只有 {len(figures)} 张配图，没有第 {idx} 张。")
+            figures[idx - 1]["caption"] = text
+        for field_name, mapping in layout_maps:
+            for idx, val in mapping.items():
                 if idx > len(figures):
                     raise CliError(f"第 {question['number']} 题当前只有 {len(figures)} 张配图，没有第 {idx} 张。")
-                figures[idx - 1]["caption"] = text
-        else:
-            uses = parse_uses(args.use or [])
-            if not uses:
-                raise CliError("请用 --use 选候选图（编号见 show），或 --keep 保留现在的配图，或 --none 确认无图。")
-            used_numbers = {number for number, _ in uses}
-            unknown = sorted(num for num in captions if num not in used_numbers)
+                figures[idx - 1][field_name] = val
+    else:
+        uses = parse_uses(args.use or [])
+        if not uses:
+            raise CliError(
+                "请用 --use 选候选图（编号见 show），或 --keep 保留现在的配图，或 --none 确认无图，或传入版式参数。"
+            )
+        used_numbers = {number for number, _ in uses}
+        unknown_cap = sorted(num for num in captions if num not in used_numbers)
+        if unknown_cap:
+            raise CliError(f"--caption 的编号 {', '.join(map(str, unknown_cap))} 不在这次选用的候选图中。")
+        for field_name, mapping in layout_maps:
+            unknown = sorted(num for num in mapping if num not in used_numbers)
             if unknown:
-                raise CliError(f"--caption 的编号 {', '.join(map(str, unknown))} 不在这次选用的候选图中。")
-            figures = []
-            for number, slot in uses:
-                item = by_number.get(number)
-                if item is None:
-                    raise CliError(
-                        f"没有图{number}。这道题的候选图是："
-                        + ("、".join(f"图{entry['number']}" for entry in listed) or "没有")
-                    )
-                page_idx = int(item["key"].split(":", 1)[0])
-                entry = {"slot": slot, "page_idx": page_idx, "bbox": item["bbox"], "candidate_key": item["key"]}
-                if number in captions:
-                    entry["caption"] = captions[number]
-                figures.append(entry)
-        chosen = {piece.get("candidate_key") for figure in figures for piece in (figure, *(figure.get("parts") or []))}
-        # The assistant looked at every candidate: the ones not chosen are not this question's figures.
-        ignored = sorted(item["key"] for item in listed if item["key"] not in chosen)
-        saved = client.post(
-            f"/api/questions/{question['id']}/figures", {"figures": figures, "ignored_candidates": ignored, **tag}
-        )["question"]
-    return {"saved": True, **card_summary(saved), "figure_reason": (saved.get("figure_review") or {}).get("reason", "")}
+                raise CliError(f"--{field_name} 的编号 {', '.join(map(str, unknown))} 不在这次选用的候选图中。")
+        figures = []
+        for number, slot in uses:
+            item = by_number.get(number)
+            if item is None:
+                raise CliError(
+                    f"没有图{number}。这道题的候选图是："
+                    + ("、".join(f"图{entry['number']}" for entry in listed) or "没有")
+                )
+            page_idx = int(item["key"].split(":", 1)[0])
+            entry: dict = {"slot": slot, "page_idx": page_idx, "bbox": item["bbox"], "candidate_key": item["key"]}
+            if number in captions:
+                entry["caption"] = captions[number]
+            for field_name, mapping in layout_maps:
+                if number in mapping:
+                    entry[field_name] = mapping[number]
+            figures.append(entry)
+    chosen = {piece.get("candidate_key") for figure in figures for piece in (figure, *(figure.get("parts") or []))}
+    # The assistant looked at every candidate: the ones not chosen are not this question's figures.
+    ignored = sorted(item["key"] for item in listed if item["key"] not in chosen)
+    req_body = {
+        "figures": figures,
+        "ignored_candidates": ignored,
+        "strict_anchors": True,
+        "paper_size": paper_size,
+        "seal_line": seal_line,
+        **tag,
+    }
+    if columns is not None:
+        req_body["columns"] = columns
+    resp = client.post(f"/api/questions/{question['id']}/figures", req_body)
+    saved = resp["question"]
+    return {
+        "saved": True,
+        "unchanged": bool(resp.get("unchanged")),
+        **({"display_only": True} if resp.get("display_only") else {}),
+        **card_summary(saved),
+        "figure_reason": (saved.get("figure_review") or {}).get("reason", ""),
+    }
 
 
 def show_figures(result: dict) -> str:
+    if result.get("batch"):
+        lines = [
+            f"批量配图排版完成：成功 {result.get('succeeded', 0)} 条，失败 {result.get('failed', 0)} 条"
+            + (f"（operation_id={result['operation_id']}，可用 layout undo 整批回滚）" if result.get("operation_id") else "")
+            + "。"
+        ]
+        for item in result.get("results") or []:
+            if not item.get("ok"):
+                code = f"[{item['code']}] " if item.get("code") else ""
+                lines.append(f"  ! 第 {item.get('index', 0) + 1} 条（题 {item.get('card')}）：{code}{item.get('error')}")
+        return "\n".join(lines)
+    if result.get("unchanged"):
+        return f"第 {result['number']} 题的配图版式未变化（幂等跳过写入）：{result['figures']} 张。"
+    if result.get("display_only"):
+        return f"第 {result['number']} 题的配图版式已更新：{result['figures']} 张（审批状态与题面文字均未变动）。"
     return (
         f"第 {result['number']} 题的配图已保存：{result['figures']} 张（{result['figure_reason']}）。"
         "用 show 看一眼配图图片，确认无误后 approve。"
     )
+
+
+def cmd_figure_layout(client: Client, args) -> dict:
+    paper = find_paper(client, args.paper)
+    detail = paper_detail(client, paper)
+    question = find_card(detail, args.card)
+    return client.get(f"/api/questions/{question['id']}/figure-layout")
+
+
+def show_figure_layout(result: dict) -> str:
+    figs = result.get("figures") or []
+    lines = [f"第 {result.get('number')} 题 #{result.get('question_id')} 配图版式（共 {len(figs)} 张）："]
+    for fig in figs:
+        width = f"{fig['width_mm']}mm" if fig.get("width_mm") is not None else f"自动({fig.get('effective_width_mm')}mm)"
+        parts = [f"图{fig['index']} [{fig.get('slot', 'stem')}]", f"宽={width}", f"排法={fig.get('mode', 'auto')}"]
+        if fig.get("align"):
+            parts.append(f"对齐={fig['align']}")
+        if fig.get("anchor"):
+            status = "已命中" if fig.get("anchor_matched") else "未命中"
+            parts.append(f"锚点=\"{fig['anchor']}\"({status})")
+        if fig.get("row_group"):
+            parts.append(f"同行={fig['row_group']}")
+        if fig.get("number"):
+            parts.append(f"编号={fig['number']}")
+        if fig.get("caption"):
+            parts.append(f"图注={fig['caption']}")
+        if fig.get("span_columns"):
+            parts.append("跨栏")
+        lines.append("  " + " · ".join(parts))
+    if not figs:
+        lines.append("  （当前无配图）")
+    return "\n".join(lines)
+
+
+def cmd_layout_check(client: Client, args) -> dict:
+    paper = find_paper(client, args.paper)
+    body: dict = {
+        "paper_size": getattr(args, "paper_size", None) or "a4",
+        "seal_line": bool(getattr(args, "seal_line", False)),
+    }
+    if getattr(args, "columns", None) is not None:
+        body["columns"] = int(args.columns)
+    cards_arg = getattr(args, "cards", None)
+    if cards_arg:
+        refs = (
+            [str(item).strip() for item in cards_arg if str(item).strip()]
+            if isinstance(cards_arg, list)
+            else [piece.strip() for piece in str(cards_arg).replace("，", ",").split(",") if piece.strip()]
+        )
+        if refs:
+            detail = paper_detail(client, paper)
+            body["question_ids"] = [find_card(detail, ref)["id"] for ref in refs]
+    return client.post(f"/api/papers/{paper['id']}/layout-check", body)
+
+
+def show_layout_check(result: dict) -> str:
+    size = str(result.get("paper_size") or "a4").upper()
+    cols = result.get("columns", 1)
+    lines = [
+        f"排版自检（{result.get('paper_name')} · {size} {cols}栏 · 栏宽 {result.get('col_width_mm')}mm）："
+        f"检查 {result.get('checked_cards', 0)} 题 {result.get('checked_figures', 0)} 图，"
+        f"发现 {result.get('issues_count', 0)} 处问题。"
+    ]
+    for item in result.get("items") or []:
+        flags = []
+        if item.get("wrap_downgraded"):
+            flags.append("环绕降级")
+        if item.get("column_conflict"):
+            flags.append("跨栏冲突")
+        if item.get("page_break_risk"):
+            flags.append("跨页风险")
+        if item.get("anchor_unmatched"):
+            flags.append("锚点未命中")
+        status = "、".join(flags) if flags else "正常"
+        ratio_pct = round(float(item.get("width_ratio") or 0) * 100, 1)
+        rem = (
+            f" 剩字宽={item['remaining_text_mm']}mm"
+            if item.get("remaining_text_mm") is not None
+            else ""
+        )
+        lines.append(
+            f"  第 {item['card_number']} 题 图{item['figure_index']} [{item['mode']}/{item.get('align') or '-'}] "
+            f"宽={item['width_mm']}mm({ratio_pct}%){rem} → {status}"
+        )
+        if item.get("suggestion"):
+            lines.append(f"      建议：{item['suggestion']}")
+    return "\n".join(lines)
 
 
 def cmd_approve(client: Client, args) -> dict:

@@ -198,7 +198,7 @@ assert.match(html, /id="credentialDialogBody"/);
 // 设置直接显示在页面中，键盘焦点落在标题，正常链接经统一离开守卫保护返回。
 assert.doesNotMatch(js, /\$\("settingsDialog"\)\.showModal\(\)/);
 assert.match(js, /\$\("settingsTitle"\)\.focus\(\{ preventScroll: true \}\)/);
-assert.match(html, /id="settingsReturn"[^>]*href="\/eagle"/);
+assert.match(html, /id="settingsReturn"[^>]*data-nav-back[^>]*data-nav-fallback="\/eagle"/);
 assert.match(js, /async function prepareSettingsLeave\(\)/);
 assert.match(js, /window\.APISettings\?\.prepareLeave/);
 assert.match(css, /\.settings-home \{ max-width: 1080px/);

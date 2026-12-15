@@ -26,8 +26,10 @@ from .folders import SORT_MODES, cmd_folders, show_folders
 from .ingest import (
     cmd_approve,
     cmd_cards,
+    cmd_figure_layout,
     cmd_figures,
     cmd_fix,
+    cmd_layout_check,
     cmd_papers,
     cmd_publish,
     cmd_reread,
@@ -38,8 +40,10 @@ from .ingest import (
     show_approve,
     show_card,
     show_cards,
+    show_figure_layout,
     show_figures,
     show_fix,
+    show_layout_check,
     show_papers,
     show_publish,
     show_reread,
@@ -135,6 +139,10 @@ SHOWERS = {
     "show": show_card,
     "fix": show_fix,
     "figures": show_figures,
+    "figure_layout": show_figure_layout,
+    "figure-layout": show_figure_layout,
+    "layout_check": show_layout_check,
+    "layout-check": show_layout_check,
     "approve": show_approve,
     "publish": show_publish,
     "unapprove": show_unapprove,
@@ -391,17 +399,49 @@ def build_parser() -> argparse.ArgumentParser:
     fix.add_argument("--clear-links", action="store_true", help="清空本题参考链接")
     fix.add_argument("--force", action="store_true", help="使用者已人工通过的题也改（只在使用者要求时用）")
 
-    figures = sub.add_parser("figures", parents=[common], help="处理配图")
+    figures = sub.add_parser("figures", parents=[common], help="处理配图与配图版式（尺寸/排法/对齐/锚点/同行/编号/批量）")
     figures.add_argument("paper")
-    figures.add_argument("card")
-    group = figures.add_mutually_exclusive_group(required=True)
+    figures.add_argument("card", nargs="?")
+    group = figures.add_mutually_exclusive_group(required=False)
     group.add_argument("--use", action="append", help="用候选图：1 或 1:stem、2:A（编号见 show 的候选图编号截图）")
     group.add_argument("--keep", action="store_true", help="保留现在的配图")
     group.add_argument("--none", action="store_true", help="确认这道题没有配图")
     figures.add_argument(
         "--caption", action="append", help="设置图下小字（可选）：1=甲图（--keep 时写第几张图）；写 1= 清空"
     )
+    figures.add_argument("--width", action="append", help="配图宽度（mm 或栏宽百分比）：1=62mm,2=40%%")
+    figures.add_argument("--mode", action="append", help="配图排法：1=wrap,2=block,3=float（或 left/right/auto）")
+    figures.add_argument("--align", action="append", help="配图对齐/环绕侧：1=right,2=center（wrap 仅支持 left/right）")
+    figures.add_argument("--after", action="append", help='题干文本锚点：1="求 △AOB 的面积。"（命中失败报错并返回候选）')
+    figures.add_argument("--row", action="append", help="并列同行分组：1=r1,2=r1")
+    figures.add_argument("--number", action="append", help="图题编号：1=图3（配合题干「如图 3」）")
+    figures.add_argument("--span-columns", action="append", help="A3 双栏跨栏开关：1=true（仅 block 支持，wrap 跨栏将报错）")
+    figures.add_argument("--paper-size", choices=["a4", "a3"], default="a4", help="用于解析百分比宽度与校验跨栏的纸张规格")
+    figures.add_argument("--columns", type=int, choices=[1, 2], help="栏数（a4 默认 1，a3 默认 2）")
+    figures.add_argument("--seal-line", action="store_true", help="是否含密封线（影响百分比栏宽折算）")
+    figures.add_argument("--from-file", help="整卷批量配图排版 JSON 文件（- 表示标准输入）；支持 layout undo 整批回滚")
     figures.add_argument("--force", action="store_true")
+
+    fig_layout = sub.add_parser(
+        "figure_layout",
+        aliases=["figure-layout"],
+        parents=[common],
+        help="只读查看一道题当前每张配图的版式（宽/排法/对齐/锚点/同行/编号/图注）",
+    )
+    fig_layout.add_argument("paper")
+    fig_layout.add_argument("card")
+
+    layout_chk = sub.add_parser(
+        "layout_check",
+        aliases=["layout-check"],
+        parents=[common],
+        help="配图排版自检：检查环绕降级、栏宽占比、剩余文字宽度、跨页风险与 A3 双栏冲突并给出建议",
+    )
+    layout_chk.add_argument("paper")
+    layout_chk.add_argument("--cards", help="可选题号列表，逗号分隔，例如 1,2,3")
+    layout_chk.add_argument("--paper", dest="paper_size", choices=["a4", "a3"], default="a4", help="纸张规格：a4 或 a3")
+    layout_chk.add_argument("--columns", type=int, choices=[1, 2], help="栏数：1 或 2（a4 默认 1，a3 默认 2）")
+    layout_chk.add_argument("--seal-line", action="store_true", help="是否按含密封线栏宽检测")
 
     approve = sub.add_parser("approve", parents=[common], help="对照原卷无误后打勾（记为 AI 通过）")
     approve.add_argument("paper")
@@ -768,6 +808,10 @@ COMMANDS = {
     "show": cmd_show,
     "fix": cmd_fix,
     "figures": cmd_figures,
+    "figure_layout": cmd_figure_layout,
+    "figure-layout": cmd_figure_layout,
+    "layout_check": cmd_layout_check,
+    "layout-check": cmd_layout_check,
     "approve": cmd_approve,
     "unapprove": cmd_unapprove,
     "reread": cmd_reread,

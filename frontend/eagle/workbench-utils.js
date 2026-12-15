@@ -1103,7 +1103,8 @@
         sort: svgBase + '<path d="M5 3v10M3 10.5L5 12.5l2-2M11 13V3M9 5.5L11 3.5l2 2"/></svg>',
         tag: svgBase + '<path d="M2.5 8V3.5a1 1 0 0 1 1-1H8l5.5 5.5-5 5L2.5 8z"/><circle cx="5.5" cy="5.5" r=".8"/></svg>',
         folder: svgBase + '<path d="M2.5 4.5a1 1 0 0 1 1-1h3l1.5 1.5h4.5a1 1 0 0 1 1 1v5.5a1 1 0 0 1-1 1h-9a1 1 0 0 1-1-1v-7z"/></svg>',
-        manage: svgBase + '<circle cx="8" cy="8" r="2.2"/><path d="M8 2.2v1.6M8 12.2v1.6M2.2 8h1.6M12.2 8h1.6M3.9 3.9l1.1 1.1M11 11l1.1 1.1M12.1 3.9L11 5M5 11l-1.1 1.1"/></svg>'
+        manage: svgBase + '<circle cx="8" cy="8" r="2.2"/><path d="M8 2.2v1.6M8 12.2v1.6M2.2 8h1.6M12.2 8h1.6M3.9 3.9l1.1 1.1M11 11l1.1 1.1M12.1 3.9L11 5M5 11l-1.1 1.1"/></svg>',
+        link: svgBase + '<path d="M6.5 9.5l3-3"/><path d="M5.2 10.8a2.5 2.5 0 0 1 0-3.5l1.5-1.5a2.5 2.5 0 0 1 3.5 0"/><path d="M10.8 5.2a2.5 2.5 0 0 1 0 3.5l-1.5 1.5a2.5 2.5 0 0 1-3.5 0"/></svg>'
       };
       svgMap['⋯'] = svgMap.more;
       svgMap['🔍'] = svgMap.filter;
@@ -1111,6 +1112,7 @@
       svgMap['🏷️'] = svgMap.tag;
       svgMap['📁'] = svgMap.folder;
       svgMap['⚙️'] = svgMap.manage;
+      svgMap['🔗'] = svgMap.link;
       const iconHtml = icon ? `<span class="eagle-ctx-icon shrink-0">${svgMap[icon] || icon}</span>` : '';
       return (
         '<div class="eagle-menu-flyout-host" data-ctx-flyout="1" onmouseenter="orientEagleMenuFlyout(this)">' +
@@ -1488,20 +1490,57 @@
       const gap = document.getElementById('qlStemGap');
       const stem = document.querySelector('#quickLookModal .ql-stem');
       if (!panel || !gap || !stem) return;
-      const height = stem.offsetHeight;
-      if (height) gap.style.height = height + 'px';
+      const modal = document.getElementById('quickLookModal');
+      if (modal && modal.id === 'quickLookModal' && modal.classList && modal.classList.contains('hidden')) return;
+
       const panelRect = panel.getBoundingClientRect();
-      const gapRect = gap.getBoundingClientRect();
-      stem.style.top = (gapRect.top - panelRect.top) + 'px';
-      stem.style.left = (gapRect.left - panelRect.left) + 'px';
-      stem.style.width = gapRect.width + 'px';
+      let gapRect = gap.getBoundingClientRect();
+      if (!gapRect || gapRect.width <= 0) return;
+
+      // 在界面缩放（html.style.zoom）或入场缩放动画（tugModalPop）期间，
+      // getBoundingClientRect() 返回视口像素（已乘缩放比），而 style.top/left/width/clipPath
+      // 与 offsetHeight 均处于元素自身的 CSS 布局坐标系，须按实测比例换算，避免放缩错位或裁切。
+      const rawScaleX = (panel.offsetWidth > 0 && panelRect.width > 0) ? (panelRect.width / panel.offsetWidth) : 1;
+      const rawScaleY = (panel.offsetHeight > 0 && panelRect.height > 0) ? (panelRect.height / panel.offsetHeight) : rawScaleX;
+      const scaleX = (Number.isFinite(rawScaleX) && rawScaleX > 0.1) ? rawScaleX : 1;
+      const scaleY = (Number.isFinite(rawScaleY) && rawScaleY > 0.1) ? rawScaleY : 1;
+
+      // 先定宽度再量高度：文字折行与浮图高度依赖宽度，顺序反了会把旧宽度下的高度错写进占位槽。
+      let targetWidth = gapRect.width / scaleX;
+      stem.style.width = targetWidth + 'px';
+      let height = stem.offsetHeight;
+      if (height) gap.style.height = height + 'px';
+
+      // 写入占位槽高度后，#qlReadingPane 可能出现或消失纵向滚动条，导致占位槽宽度变化 ~15px；
+      // 二次校验一次即可稳定收敛，避免右侧留缝或文字折行高度偏差。
+      const refreshedPanelRect = panel.getBoundingClientRect();
+      gapRect = gap.getBoundingClientRect();
+      if (gapRect && gapRect.width > 0) {
+        const nextWidth = gapRect.width / scaleX;
+        if (Math.abs(nextWidth - targetWidth) > 0.5) {
+          targetWidth = nextWidth;
+          stem.style.width = targetWidth + 'px';
+          height = stem.offsetHeight;
+          if (height) {
+            gap.style.height = height + 'px';
+            gapRect = gap.getBoundingClientRect();
+          }
+        }
+      }
+
+      const activePanelRect = (refreshedPanelRect && refreshedPanelRect.top !== undefined) ? refreshedPanelRect : panelRect;
+      const borderLeft = Number(panel.clientLeft) || 0;
+      const borderTop = Number(panel.clientTop) || 0;
+      stem.style.top = ((gapRect.top - activePanelRect.top) / scaleY - borderTop) + 'px';
+      stem.style.left = ((gapRect.left - activePanelRect.left) / scaleX - borderLeft) + 'px';
+
       // 题卡浮在淡出外壳之外，但滚动时仍须被阅读区裁剪，不能覆盖顶栏/底栏按钮。
       const pane = document.getElementById('qlReadingPane');
       if (pane) {
         const paneRect = pane.getBoundingClientRect();
         const stemRect = stem.getBoundingClientRect();
-        const top = Math.max(0, paneRect.top - stemRect.top);
-        const bottom = Math.max(0, stemRect.bottom - paneRect.bottom);
+        const top = Math.max(0, (paneRect.top - stemRect.top) / scaleY);
+        const bottom = Math.max(0, (stemRect.bottom - paneRect.bottom) / scaleY);
         stem.style.clipPath = `inset(${top}px 0px ${bottom}px 0px)`;
       }
     }
@@ -1509,13 +1548,45 @@
     function installQuickLookStemFrame() {
       const pane = document.getElementById('qlReadingPane');
       const stem = document.querySelector('#quickLookModal .ql-stem');
+      const panel = document.querySelector('#quickLookModal .ql-panel');
+      const gap = document.getElementById('qlStemGap');
       if (!pane || !stem || pane.dataset.qlStemFrame === '1') return;
       pane.dataset.qlStemFrame = '1';
       pane.addEventListener('scroll', syncQuickLookStemFrame, { passive: true });
-      if (window.ResizeObserver) {
+      // 独立题卡浮在 .ql-shell 之外，鼠标停在题干上滚动滚轮时事件不会进入 #qlReadingPane，
+      // 必须主动将滚轮纵向/横向位移转发到阅读区并同步题卡位置与裁切。
+      stem.addEventListener('wheel', (e) => {
+        if (e.ctrlKey || e.metaKey) return;
+        const unit = e.deltaMode === 1 ? 16 : (e.deltaMode === 2 ? (pane.clientHeight || 400) : 1);
+        const dy = (e.deltaY || 0) * unit;
+        const dx = (e.deltaX || 0) * unit;
+        if (Math.abs(dx) > Math.abs(dy) && e.target && typeof e.target.closest === 'function') {
+          const hScroller = e.target.closest('.katex-display, .qb-table-wrap, .qb-math-display-group');
+          if (hScroller && hScroller.scrollWidth > hScroller.clientWidth) return;
+        }
+        if (dy !== 0 && pane.scrollHeight > pane.clientHeight + 1) {
+          const maxScroll = Math.max(0, pane.scrollHeight - pane.clientHeight);
+          const nextTop = Math.max(0, Math.min(maxScroll, pane.scrollTop + dy));
+          if (Math.abs(nextTop - pane.scrollTop) > 0.1) {
+            pane.scrollTop = nextTop;
+            syncQuickLookStemFrame();
+          }
+          e.preventDefault();
+        }
+      }, { passive: false });
+      if (panel) {
+        panel.addEventListener('animationend', syncQuickLookStemFrame);
+      }
+      if (typeof window !== 'undefined' && typeof window.addEventListener === 'function') {
+        window.addEventListener('resize', syncQuickLookStemFrame, { passive: true });
+      }
+      if (typeof window !== 'undefined' && window.ResizeObserver) {
         const observer = new ResizeObserver(syncQuickLookStemFrame);
         observer.observe(stem);
         observer.observe(pane);
+        if (gap) observer.observe(gap);
+        const titleRow = pane.querySelector('.ql-chrome');
+        if (titleRow) observer.observe(titleRow);
       }
     }
 

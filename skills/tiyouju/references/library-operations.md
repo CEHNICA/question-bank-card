@@ -20,3 +20,13 @@
 3. **重题只读扫描与变式题组**：用 `tiyouju dedup scan`（MCP `scan_duplicates`）只读发现相似/重复题簇与变式建议（**绝不自动合并或删题**），并用 `tiyouju variants bind/unbind`（`bind_variants`/`unbind_variant`）管理可互换变式题组。
 4. **智慧组卷草稿与备份**：用 `tiyouju drafts list|show|create|update`（MCP `list_drafts`/`get_draft`/`save_draft`）把选好的题目列表（支持 `Q-xxxxxxxx`）和 A4/A3 双栏排版参数直接保存成组卷草稿（**绝不删除已有草稿**），供用户打开预览一键打印导出；用 `tiyouju backup`（`create_backup`）按需备份。
 5. **OneNote 深度协同**：运行 `tiyouju onenote list [--paper <p>] [--q 关键词]`（`list_onenote_notes`）查看关联笔记，再用 `tiyouju onenote read <ref>`（`read_onenote_note`）只读提取文字块与手写墨迹截图。用户要求在本题笔记写评语、提示、讲解或解答时，按 [步骤批改技能](onenote-review/SKILL.md) 调用 `eli5` 拟稿，再追加独立区域，保留原手写及题目关联；不替换已有内容。需要当场书写时可用 `tiyouju onenote open <ref>`，尚未关联的题目可用 `tiyouju onenote create <ref>` 建立答题页。
+
+## 录题阶段配图排版闭环（未入库题卡）
+
+在提交审核/入库前，助手可通过同一套版式参数把整卷配图直接排到位（**只调版式元数据，不改题干文字，不重置原审核状态；已入库题受保护禁止直接改排**）：
+
+1. **挂图并定版**：`tiyouju figures <paper> <card> --use 1 --width 1=62mm --mode 1=wrap --align 1=right --after 1="题干锚点句" --number 1=图1`（MCP：`set_figures`）。需要一次提交整卷时用 `--from-file layout.json`（或 MCP `items`），单条错误不影响其余条目，且支持 `tiyouju layout undo <paper>` 整批撤销。
+2. **读回核实**：多轮调版前先调 `tiyouju figure-layout <paper> <card>`（别名 `figure_layout`；MCP：`get_figure_layout`）获取当前每张图的 `width_mm`、`mode`、`align`、`anchor` 与可用锚点候选，避免盲写覆盖。
+3. **排版自检与回调**：调 `tiyouju layout-check <paper> [--cards 1,2,3] [--paper a4|a3] [--columns 1|2]`（别名 `layout_check`；MCP：`check_layout`）检查是否触发环绕降级（占栏宽 > 58%、剩余文字 < 40mm 或图高 > 140mm）、跨页风险或 A3 双栏跨栏冲突；若 `issues_count > 0`，按返回的 `suggestion` 缩小宽度或改为 `mode=block` 后复检至 `ok=true`，再提交审核。
+
+完整参数与 JSON 示例见 [references/commands.md](commands.md#配图版式与排版自检闭环录题--挂图定版--自检--回调--提交)。
