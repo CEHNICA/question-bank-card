@@ -591,7 +591,7 @@
         ),
         mkSwitchRow(
           "数位笔硬件压感",
-          "随高漫/Wacom 等 8192 级压感自然变化粗细（需数位板驱动勾选 Windows Ink）",
+          "随 Wacom / 绘王 / XP-Pen / 高漫 / 友基 / Surface 等数位板压感自然变化粗细（需在驱动勾选 Windows Ink）",
           draft.pressure,
           (v) => { draft.pressure = v; }
         ),
@@ -675,7 +675,7 @@
       const tip = createEl(
         "p",
         "tug-plugin-summary",
-        "流畅度提示：数位板建议在驱动里勾选「启用 Windows Ink」并关闭此处「防抖」；在白板内点右上角「··· → 手写板与笔触设置」也可随时查看实时采样率（Hz）与压感条。"
+        "流畅度提示：各类数位板（Wacom / 绘王 / XP-Pen / 高漫 / 友基等）均建议在驱动中勾选「启用 Windows Ink」并关闭此处「防抖」；在白板内点右上角「··· → 手写板与笔触设置」也可随时查看实时采样率（Hz）与压感条。"
       );
 
       const footer = createEl("div", "tug-wb-set-actions");

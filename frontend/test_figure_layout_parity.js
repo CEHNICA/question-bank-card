@@ -210,6 +210,37 @@ const rowMm = [279, 231, 210].reduce((sum, value) => sum + paperMm(value), 0)
 assert.ok(Math.abs(rowMm - 488.8 * mmPerPixel) < 0.2,
   `the measured preview row is 129.3mm, this computes ${rowMm.toFixed(1)}mm`);
 
+// #89 Part 1: shared pure computeFigureLayout keeps Edit Preview, Library Display,
+// and Print/Word wrap eligibility strictly aligned (including 40mm / 100mm / 140mm).
+const QB = require("./qb-render.js");
+assert.equal(typeof QB.computeFigureLayout, "function", "QBRender must export computeFigureLayout");
+for (const mode of ["edit", "display", "print"]) {
+  const narrowRight = QB.computeFigureLayout({
+    widthMm: 40, columnWidthMm: 178, layout: "right", stemLength: 50, mode,
+  });
+  assert.equal(narrowRight.wrapMode, "right", `${mode}: 40mm right figure must wrap right`);
+  assert.equal(narrowRight.widthMm, 40);
+
+  const midLeft = QB.computeFigureLayout({
+    widthMm: 100, columnWidthMm: 178, layout: "left", stemLength: 50, mode,
+  });
+  assert.equal(midLeft.wrapMode, "left", `${mode}: 100mm (56.2%) left figure must wrap left`);
+
+  const wideRight = QB.computeFigureLayout({
+    widthMm: 140, columnWidthMm: 178, layout: "right", stemLength: 50, mode,
+  });
+  assert.equal(wideRight.wrapMode, "block", `${mode}: 140mm (78.6% > 60%) figure must degrade to block`);
+
+  const longAuto = QB.computeFigureLayout({
+    widthMm: 70, columnWidthMm: 178, layout: "auto", stemLength: 140, mode,
+  });
+  assert.equal(
+    longAuto.wrapMode,
+    mode === "print" ? "block" : "right",
+    `${mode}: auto figure with long stem and 70mm width wraps as expected`
+  );
+}
+
 console.log(`figure layout parity: ${naturalDpi} dpi figures, ${gapPx}px gap, `
   + `${textWidthMm}mm text area; four 240px diagrams -> ${wrap(four).join('+')} per row, `
   + `the three scanned diagrams -> ${wrap([279, 231, 210]).join('+')} per row `

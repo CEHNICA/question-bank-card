@@ -13446,11 +13446,29 @@ if (typeof window !== "undefined" && typeof document !== "undefined") {
         if (active) link.setAttribute("aria-current", "page"); else link.removeAttribute("aria-current");
       });
       try {
-        const previous = new URL(document.referrer);
-        if (previous.origin === window.location.origin && ["/", "/library", "/eagle", "/eagle/"].includes(previous.pathname)) {
-          const backPath = previous.pathname.startsWith("/eagle") ? "/eagle" : previous.pathname;
-          $("settingsReturn").href = backPath + previous.search;
-          $("settingsReturn").textContent = backPath === "/" ? "返回录入题目" : "返回题库";
+        const params = new URLSearchParams(window.location.search);
+        const rawReturn = String(params.get("return") || "").trim();
+        let targetBack = null;
+        if (rawReturn.startsWith("/") && !rawReturn.startsWith("//")) {
+          const parsed = new URL(rawReturn, window.location.origin);
+          if (parsed.origin === window.location.origin) targetBack = parsed;
+        }
+        if (!targetBack && document.referrer) {
+          const previous = new URL(document.referrer);
+          if (previous.origin === window.location.origin) targetBack = previous;
+        }
+        if (targetBack && ["/", "/library", "/eagle", "/eagle/", "/whiteboard", "/whiteboard/"].includes(targetBack.pathname)) {
+          const backPath = targetBack.pathname.startsWith("/eagle")
+            ? "/eagle"
+            : targetBack.pathname.startsWith("/whiteboard")
+              ? "/whiteboard"
+              : targetBack.pathname;
+          $("settingsReturn").href = backPath + targetBack.search;
+          $("settingsReturn").textContent = backPath === "/"
+            ? "返回录入题目"
+            : backPath === "/whiteboard"
+              ? "返回白板"
+              : "返回题库";
         }
       } catch (_) { /* A direct bookmark defaults to the library. */ }
       openSettings();

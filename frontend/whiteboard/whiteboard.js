@@ -2,7 +2,6 @@
  * 题有据 · 内置开源白板（js-draw MIT）与右侧克制型伴学 Agent 控制器
  * ========================================================================== */
 /* __EMBEDDED_INK_ENGINE_START__ */
-if (typeof window !== 'undefined' && !window.WhiteboardInkEngine) {
 /* ==========================================================================
  * 题有据 · 智能手写几何与手势引擎（纯算法层，零外部依赖，可独立单测）
  *
@@ -1020,13 +1019,36 @@ if (typeof window !== 'undefined' && !window.WhiteboardInkEngine) {
     const copy = { ...shape };
     if (shape.start) copy.start = { ...shape.start };
     if (shape.end) copy.end = { ...shape.end };
+    if (shape.origin) copy.origin = { ...shape.origin };
+    if (Array.isArray(shape.angles)) copy.angles = shape.angles.slice();
     if (Array.isArray(shape.vertices)) copy.vertices = shape.vertices.map((p) => ({ ...p }));
     if (Array.isArray(shape.anchors)) copy.anchors = shape.anchors.map((a) => ({ ...a }));
     return copy;
   }
 
+  function inscribedPolygonVertices(shape) {
+    if (!shape || shape.kind !== 'inscribedPolygon' || !Array.isArray(shape.angles)) return [];
+    const cx = Number(shape.cx) || 0;
+    const cy = Number(shape.cy) || 0;
+    const r = Math.max(4, Number(shape.r) || 0);
+    return shape.angles.map((a) => ({
+      x: cx + Math.cos(a) * r,
+      y: cy + Math.sin(a) * r,
+      angle: a,
+    }));
+  }
+
   function recomputeAnchors(shape) {
     if (!shape) return shape;
+    if (shape.kind === 'inscribedPolygon' && Array.isArray(shape.angles) && shape.angles.length >= 3) {
+      const verts = inscribedPolygonVertices(shape);
+      shape.vertices = verts.map((v) => ({ x: v.x, y: v.y }));
+      shape.anchors = [
+        { x: shape.cx, y: shape.cy, kind: 'center' },
+        ...verts.map((v) => ({ x: v.x, y: v.y, kind: 'vertex' })),
+      ];
+      return shape;
+    }
     if (shape.kind === 'line') {
       const mid = lerpPt(shape.start, shape.end, 0.5);
       shape.anchors = [
@@ -1221,7 +1243,7 @@ if (typeof window !== 'undefined' && !window.WhiteboardInkEngine) {
 
     const density = pathLen / Math.max(1, bbox.diag);
 
-    // 检查自交次数（来回涂抹常常自交，而普通字母 M/W/Z 很少自交）
+    // 检查自交次数（来回涂抹常常自交，而普通字母 M/W/Z 与连笔汉字很少密集自交）
     let selfIntersections = 0;
     for (let i = 0; i < segs.length; i += 1) {
       for (let j = i + 2; j < segs.length; j += 1) {
@@ -1236,13 +1258,14 @@ if (typeof window !== 'undefined' && !window.WhiteboardInkEngine) {
       ? reversalAngles[Math.floor(reversalAngles.length / 2)]
       : 0;
 
-    // 多重保险判定：
-    //  - 至少 3 次急折返（即 4 笔来回）
-    //  - 且满足：(高往返密度 >= 2.65) 或 (4 次以上折返且密度 >= 2.2) 或 (3 次以上非常尖锐的折返 >= 145° 且密度 >= 2.35 或有自交)
+    // 多重保险判定（#79 防连笔汉字误擦）：
+    //  - 4 次以上急折返且高往返密度（>= 2.3）
+    //  - 或 3 次以上急折返 + 极高密度（>= 2.95）+ 明显急折（>= 132°）或自交
+    //  - 或 3 次以上非常尖锐的折返（>= 148°）且（密度 >= 2.5 或自交 >= 1）
     const strongScribble =
-      (reversals >= 3 && density >= 2.65) ||
-      (reversals >= 4 && density >= 2.15) ||
-      (reversals >= 3 && medianAngle >= 145 && (density >= 2.25 || selfIntersections >= 1));
+      (reversals >= 4 && density >= 2.25) ||
+      (reversals >= 3 && density >= 2.95 && (medianAngle >= 132 || selfIntersections >= 1)) ||
+      (reversals >= 3 && medianAngle >= 148 && (density >= 2.5 || selfIntersections >= 1));
 
     if (!strongScribble) {
       return {
@@ -1256,7 +1279,6 @@ if (typeof window !== 'undefined' && !window.WhiteboardInkEngine) {
     }
 
     // 防止写波浪下划线（很长很扁，如 `~~~~~~~~` 宽 320px 高 10px）误擦：
-    // 波浪线每次折返都在往前平移，不会来回扫过同一片区域；检查首尾距离是否远小于路径总长
     const netDisp = dist(rawScreenPoints[0], rawScreenPoints[rawScreenPoints.length - 1]);
     if (netDisp > pathLen * 0.42 && selfIntersections === 0 && reversals < 5) {
       return {
@@ -1268,14 +1290,22 @@ if (typeof window !== 'undefined' && !window.WhiteboardInkEngine) {
       };
     }
 
+    // 裁掉首尾引笔/收笔尾巴，只保留密集涂抹核心区的采样点，避免甩尾扫过邻近字或坐标轴误删
+    const trimCount = Math.min(Math.floor(sampled.length * 0.14), 5);
+    const corePoints = sampled.length > trimCount * 2 + 4
+      ? sampled.slice(trimCount, sampled.length - trimCount)
+      : sampled;
+    const coreBBox = bboxOfPoints(corePoints);
+
     return {
       detected: true,
       bbox,
+      coreBBox,
       reversals,
       density,
       selfIntersections,
       medianAngle,
-      hitPoints: sampled,
+      hitPoints: corePoints,
     };
   }
 
@@ -1441,6 +1471,11 @@ if (typeof window !== 'undefined' && !window.WhiteboardInkEngine) {
         out.push({ points: [{ x: o.x - tick, y }, { x: o.x + tick, y }], closed: false });
       }
       return out;
+    }
+
+    if (shape.kind === 'inscribedPolygon' && Array.isArray(shape.angles) && shape.angles.length >= 3) {
+      const verts = inscribedPolygonVertices(shape);
+      return emit(verts, { closed: true });
     }
 
     if (Array.isArray(shape.vertices) && shape.vertices.length >= 2) {
@@ -1760,6 +1795,8 @@ if (typeof window !== 'undefined' && !window.WhiteboardInkEngine) {
       velocityPxPerMs = 0,
       pressureEnabled = true,
       nib = 'fountain',
+      calibratedMin = null,
+      calibratedMax = null,
     } = opts;
     if (!pressureEnabled) return 0.5;
     const preset = STYLUS_PRESSURE_PRESETS[curve] || STYLUS_PRESSURE_PRESETS.standard;
@@ -1769,7 +1806,19 @@ if (typeof window !== 'undefined' && !window.WhiteboardInkEngine) {
       effectivePressure = Math.max(0.08, Math.min(0.9, 0.82 * Math.exp(-v * 0.95) + 0.08));
     } else {
       const num = Number(rawPressure);
-      effectivePressure = Number.isFinite(num) ? Math.max(0, Math.min(1, num)) : 0.5;
+      let p = Number.isFinite(num) ? Math.max(0, Math.min(1, num)) : 0.5;
+      // 通用数位板自适应压感区间校准（Wacom / 绘王 / XP-Pen / 高漫 / 友基 / Surface）：
+      // 部分型号驱动上报上限偏低（如 0.12..0.78），自动映射到 0.05..0.98 恢复饱满笔锋
+      if (
+        Number.isFinite(Number(calibratedMin)) &&
+        Number.isFinite(Number(calibratedMax)) &&
+        calibratedMax - calibratedMin >= 0.25 &&
+        calibratedMax - calibratedMin <= 0.82
+      ) {
+        const norm = (p - calibratedMin) / (calibratedMax - calibratedMin);
+        p = Math.max(0.02, Math.min(0.99, 0.05 + norm * 0.93));
+      }
+      effectivePressure = p;
     }
     const rawFactor = preset.minScale + Math.pow(effectivePressure, preset.gamma) * (preset.maxScale - preset.minScale);
     if (nib === 'ballpoint') {
@@ -1785,8 +1834,8 @@ if (typeof window !== 'undefined' && !window.WhiteboardInkEngine) {
 
   /**
    * 实时追踪数位笔事件类型、压感范围与采样率（Hz），用于：
-   *  - 识别真硬件压感是否生效；
-   *  - 检测高漫 M6 等驱动未勾选「启用 Windows Ink」时始终回报恒定 0.5 压感的情况并给出针对性提示。
+   *  - 识别真硬件压感是否生效并自动校准压感区间（覆盖 Wacom / 绘王 / XP-Pen / 高漫 / 友基 / Surface）；
+   *  - 检测驱动未勾选「启用 Windows Ink」时回报恒定 0.5 压感的情况，对 pen 通道自动启用笔速模拟兜底并给出通用提示。
    */
   function createStylusTelemetryTracker() {
     let pointerType = '';
@@ -1796,6 +1845,8 @@ if (typeof window !== 'undefined' && !window.WhiteboardInkEngine) {
     let strokeCount = 0;
     let minPressure = Infinity;
     let maxPressure = -Infinity;
+    let penMinPressure = Infinity;
+    let penMaxPressure = -Infinity;
     let lastPressure = 0;
     let varyingSamples = 0;
     let hasRealPressure = false;
@@ -1806,17 +1857,22 @@ if (typeof window !== 'undefined' && !window.WhiteboardInkEngine) {
       const windowsInkSuspectedOff = !hasRealPressure && (
         penSamples >= 12 || (samples >= 24 && strokeCount >= 2)
       );
+      const autoVelocityFallback = !hasRealPressure && penSamples >= 12;
       const estimatedHz = intervalEmaMs > 0 ? Math.round(1000 / intervalEmaMs) : 0;
+      const hasCalibration = hasRealPressure && penSamples >= 16 && Number.isFinite(penMinPressure) && Number.isFinite(penMaxPressure) && (penMaxPressure - penMinPressure >= 0.25);
       let statusKind = 'idle';
-      let statusText = '落笔自动检测数位笔压感与采样率';
+      let statusText = '落笔自动检测数位笔压感与采样率（支持 Wacom / 绘王 / XP-Pen / 高漫 / 友基等）';
       if (hasRealPressure) {
         statusKind = 'ready';
         statusText = estimatedHz >= 80
           ? `数位笔压感已就绪 · 约 ${estimatedHz}Hz`
           : '数位笔压感已就绪';
+      } else if (autoVelocityFallback) {
+        statusKind = 'warn';
+        statusText = '未收到系统压感（已自动启用笔速模拟）· 请在数位板驱动（Wacom / 绘王 / XP-Pen / 高漫等）勾选「启用 Windows Ink」';
       } else if (windowsInkSuspectedOff) {
         statusKind = 'warn';
-        statusText = '未收到系统压感（恒定 0.5）· 高漫等数位板请在驱动「工作区域」勾选「启用 Windows Ink」，或开启笔速模拟';
+        statusText = '当前为恒定 0.5 压感 · 若使用数位板（Wacom / 绘王 / XP-Pen / 高漫等），请在驱动勾选「启用 Windows Ink」，或开启笔速模拟';
       }
       return {
         pointerType,
@@ -1826,6 +1882,9 @@ if (typeof window !== 'undefined' && !window.WhiteboardInkEngine) {
         strokeCount,
         hasRealPressure,
         windowsInkSuspectedOff,
+        autoVelocityFallback,
+        calibratedMin: hasCalibration ? penMinPressure : null,
+        calibratedMax: hasCalibration ? penMaxPressure : null,
         estimatedHz,
         lastPressure,
         minPressure: Number.isFinite(minPressure) ? minPressure : 0,
@@ -1852,8 +1911,13 @@ if (typeof window !== 'undefined' && !window.WhiteboardInkEngine) {
       }
       if (isDown || isMove) {
         samples += 1;
-        if (pType === 'pen') penSamples += 1;
-        else if (pType === 'mouse') mouseSamples += 1;
+        if (pType === 'pen') {
+          penSamples += 1;
+          if (p > 0.001 && p < penMinPressure) penMinPressure = p;
+          if (p > penMaxPressure) penMaxPressure = p;
+        } else if (pType === 'mouse') {
+          mouseSamples += 1;
+        }
         lastPressure = p;
         if (p < minPressure) minPressure = p;
         if (p > maxPressure) maxPressure = p;
@@ -1885,6 +1949,8 @@ if (typeof window !== 'undefined' && !window.WhiteboardInkEngine) {
       strokeCount = 0;
       minPressure = Infinity;
       maxPressure = -Infinity;
+      penMinPressure = Infinity;
+      penMaxPressure = -Infinity;
       lastPressure = 0;
       varyingSamples = 0;
       hasRealPressure = false;
@@ -2978,6 +3044,378 @@ if (typeof window !== 'undefined' && !window.WhiteboardInkEngine) {
     };
   }
 
+  // =========================== #87 P0 参数化几何（顶点拖拽 / 圆内接多边形 / SVG 持久化） ===========================
+
+  function normalizeAnglePos(rad) {
+    const tau = Math.PI * 2;
+    return ((Number(rad) % tau) + tau) % tau;
+  }
+
+  function inscribedPolygonLabel(n) {
+    if (n === 3) return '圆内接三角形';
+    if (n === 4) return '圆内接四边形';
+    if (n === 5) return '圆内接五边形';
+    return `圆内接 ${n} 边形`;
+  }
+
+  /**
+   * 跨笔划几何意图识别：检查已有圆周上的若干条弦/直线是否围成了闭环内接多边形（>= 3 边）
+   * @param {{cx:number, cy:number, rx:number, ry?:number, r?:number}} circleShape
+   * @param {Array<{id?:any, shape:Object}>} lineItems
+   * @param {number} tolCanvas 端点贴合圆周/相接容差（画布坐标）
+   */
+  function detectInscribedPolygonOnCircle(circleShape, lineItems, tolCanvas = 12) {
+    if (!circleShape || !Array.isArray(lineItems) || lineItems.length < 3) return null;
+    const cx = Number(circleShape.cx);
+    const cy = Number(circleShape.cy);
+    const rx = Number(circleShape.rx || circleShape.r || 0);
+    const ry = Number(circleShape.ry || rx);
+    if (!Number.isFinite(cx) || !Number.isFinite(cy) || rx < 16 || Math.abs(rx - ry) > Math.max(8, rx * 0.12)) {
+      return null;
+    }
+    const r = (rx + ry) / 2;
+    const tol = Math.max(4, Math.min(r * 0.24, Number(tolCanvas) || 12));
+
+    // 筛出两端都落在圆周上的弦
+    const chords = [];
+    for (let i = 0; i < lineItems.length; i += 1) {
+      const item = lineItems[i];
+      const sh = item && item.shape;
+      if (!sh || sh.kind !== 'line' || !sh.start || !sh.end) continue;
+      const d1 = Math.abs(Math.hypot(sh.start.x - cx, sh.start.y - cy) - r);
+      const d2 = Math.abs(Math.hypot(sh.end.x - cx, sh.end.y - cy) - r);
+      const segLen = dist(sh.start, sh.end);
+      if (d1 <= tol && d2 <= tol && segLen >= r * 0.18) {
+        chords.push({
+          item,
+          a: sh.start,
+          b: sh.end,
+          angA: normalizeAnglePos(Math.atan2(sh.start.y - cy, sh.start.x - cx)),
+          angB: normalizeAnglePos(Math.atan2(sh.end.y - cy, sh.end.x - cx)),
+        });
+      }
+    }
+    if (chords.length < 3) return null;
+
+    // 聚类重合端点，构建无向邻接表寻找包含最新那条弦的简单环（3..6 边）
+    const nodes = [];
+    const findOrAddNode = (pt, ang) => {
+      for (let i = 0; i < nodes.length; i += 1) {
+        if (dist(nodes[i], pt) <= tol * 1.45) {
+          return i;
+        }
+      }
+      nodes.push({ x: cx + Math.cos(ang) * r, y: cy + Math.sin(ang) * r, angle: ang });
+      return nodes.length - 1;
+    };
+
+    const edges = [];
+    const adj = new Map();
+    for (let i = 0; i < chords.length; i += 1) {
+      const u = findOrAddNode(chords[i].a, chords[i].angA);
+      const v = findOrAddNode(chords[i].b, chords[i].angB);
+      if (u === v) continue;
+      const edgeIdx = edges.length;
+      edges.push({ u, v, item: chords[i].item });
+      if (!adj.has(u)) adj.set(u, []);
+      if (!adj.has(v)) adj.set(v, []);
+      adj.get(u).push({ to: v, edgeIdx });
+      adj.get(v).push({ to: u, edgeIdx });
+    }
+    if (edges.length < 3) return null;
+
+    // 从最后一条加入的弦出发做深度受限 DFS 找最短闭环（3..6 边）
+    const seedIdx = edges.length - 1;
+    const seed = edges[seedIdx];
+    let bestCycle = null;
+    const dfs = (cur, target, visitedNodes, usedEdges) => {
+      if (usedEdges.length >= 6) return;
+      const nexts = adj.get(cur) || [];
+      for (let i = 0; i < nexts.length; i += 1) {
+        const { to, edgeIdx } = nexts[i];
+        if (edgeIdx === seedIdx || usedEdges.includes(edgeIdx)) continue;
+        if (to === target && usedEdges.length >= 1) {
+          const candEdges = [seedIdx, ...usedEdges, edgeIdx];
+          if (!bestCycle || candEdges.length < bestCycle.edges.length) {
+            bestCycle = { nodes: [...visitedNodes], edges: candEdges };
+          }
+          continue;
+        }
+        if (visitedNodes.includes(to)) continue;
+        dfs(to, target, [...visitedNodes, to], [...usedEdges, edgeIdx]);
+      }
+    };
+    dfs(seed.v, seed.u, [seed.u, seed.v], []);
+    if (!bestCycle || bestCycle.nodes.length < 3) return null;
+
+    const angles = bestCycle.nodes
+      .map((ni) => nodes[ni].angle)
+      .sort((a, b) => a - b);
+    const shape = recomputeAnchors({
+      kind: 'inscribedPolygon',
+      label: inscribedPolygonLabel(angles.length),
+      cx,
+      cy,
+      r,
+      angles,
+      showLabels: false,
+      dashed: false,
+    });
+    return {
+      shape,
+      consumedItems: bestCycle.edges.map((ei) => edges[ei].item),
+    };
+  }
+
+  /**
+   * 圆内接多边形顶点沿圆周滑动时的约束、近似正多边形吸附与共线退化检查
+   */
+  function snapInscribedAngle(angles, movingIdx, rawAngle, { shiftKey = false, snapTolRad = 0.055 } = {}) {
+    const n = Array.isArray(angles) ? angles.length : 0;
+    let next = normalizeAnglePos(rawAngle);
+    let regularHint = '';
+    let degenerate = false;
+    if (n < 3 || movingIdx < 0 || movingIdx >= n) {
+      return { angle: next, regularHint, degenerate };
+    }
+    const tau = Math.PI * 2;
+    const step = tau / n;
+    const others = angles.filter((_, i) => i !== movingIdx).map(normalizeAnglePos);
+
+    // 防止顶点与其它顶点重合（退化）
+    for (let i = 0; i < others.length; i += 1) {
+      let diff = Math.abs(next - others[i]);
+      if (diff > Math.PI) diff = tau - diff;
+      if (diff < 0.09) {
+        degenerate = true;
+        break;
+      }
+    }
+
+    // 检查是否接近正多边形（如正三角形 120° / 正方形 90°）
+    if (others.length >= 1) {
+      const ref = others[0];
+      let bestTarget = null;
+      let bestErr = Infinity;
+      for (let k = 1; k < n; k += 1) {
+        const cand = normalizeAnglePos(ref + k * step);
+        const clashes = others.some((oa) => {
+          let d = Math.abs(cand - oa);
+          if (d > Math.PI) d = tau - d;
+          return d < 0.14;
+        });
+        if (clashes) continue;
+        let err = Math.abs(next - cand);
+        if (err > Math.PI) err = tau - err;
+        if (err < bestErr) {
+          bestErr = err;
+          bestTarget = cand;
+        }
+      }
+      if (bestTarget !== null && (shiftKey || bestErr <= snapTolRad)) {
+        next = bestTarget;
+        const testAngles = angles.map((a, i) => (i === movingIdx ? next : normalizeAnglePos(a))).sort((a, b) => a - b);
+        let maxGapErr = 0;
+        for (let i = 0; i < testAngles.length; i += 1) {
+          const gap = i === testAngles.length - 1 ? (tau - testAngles[i] + testAngles[0]) : (testAngles[i + 1] - testAngles[i]);
+          maxGapErr = Math.max(maxGapErr, Math.abs(gap - step));
+        }
+        if (maxGapErr <= snapTolRad * 1.6) {
+          regularHint = n === 3 ? '近似正三角形' : (n === 4 ? '近似正方形' : `近似正 ${n} 边形`);
+        }
+      }
+    }
+    return { angle: next, regularHint, degenerate };
+  }
+
+  /**
+   * 返回参数化图形的所有可拖拽交互手柄（画布坐标）
+   */
+  function getParametricHandles(shape) {
+    if (!shape || !shape.kind) return [];
+    const handles = [];
+    if (shape.kind === 'line' || shape.kind === 'arrow') {
+      if (shape.start && shape.end) {
+        handles.push({ id: 'start', role: 'endpoint', x: shape.start.x, y: shape.start.y });
+        handles.push({ id: 'end', role: 'endpoint', x: shape.end.x, y: shape.end.y });
+      }
+    } else if (shape.kind === 'circle' || shape.kind === 'ellipse') {
+      const rx = Number(shape.rx || shape.r || 0);
+      const ry = Number(shape.ry || rx);
+      const rot = Number(shape.rotation || 0);
+      handles.push({ id: 'center', role: 'center', x: shape.cx, y: shape.cy });
+      handles.push({ id: 'rx', role: 'radius', x: shape.cx + rx * Math.cos(rot), y: shape.cy + rx * Math.sin(rot) });
+      if (shape.kind === 'ellipse') {
+        handles.push({ id: 'ry', role: 'radius', x: shape.cx - ry * Math.sin(rot), y: shape.cy + ry * Math.cos(rot) });
+      }
+    } else if (shape.kind === 'inscribedPolygon' && Array.isArray(shape.angles)) {
+      const verts = inscribedPolygonVertices(shape);
+      verts.forEach((v, idx) => {
+        handles.push({ id: `v:${idx}`, role: 'inscribed-vertex', index: idx, x: v.x, y: v.y });
+      });
+    } else if (Array.isArray(shape.vertices) && shape.vertices.length >= 3) {
+      shape.vertices.forEach((v, idx) => {
+        handles.push({ id: `v:${idx}`, role: 'vertex', index: idx, x: v.x, y: v.y });
+      });
+    }
+    return handles;
+  }
+
+  /**
+   * 拖拽某个参数化手柄后的新图形几何状态（纯函数，支持实时预览与一步撤销提交）
+   */
+  function applyParametricHandleDrag(shape, handleId, targetPt, { shiftKey = false } = {}) {
+    if (!shape || !targetPt || !Number.isFinite(targetPt.x) || !Number.isFinite(targetPt.y)) {
+      return { shape, hint: '', degenerate: false };
+    }
+    const next = cloneShape(shape);
+    let hint = '';
+    let degenerate = false;
+
+    if ((next.kind === 'line' || next.kind === 'arrow') && (handleId === 'start' || handleId === 'end')) {
+      const fixed = handleId === 'start' ? next.end : next.start;
+      let pt = { x: targetPt.x, y: targetPt.y };
+      if (shiftKey && fixed) {
+        const ang = Math.atan2(pt.y - fixed.y, pt.x - fixed.x);
+        const snapped = Math.round(ang / (Math.PI / 12)) * (Math.PI / 12);
+        const len = Math.hypot(pt.x - fixed.x, pt.y - fixed.y);
+        pt = { x: fixed.x + Math.cos(snapped) * len, y: fixed.y + Math.sin(snapped) * len };
+      }
+      if (handleId === 'start') next.start = pt;
+      else next.end = pt;
+      if (dist(next.start, next.end) < 6) degenerate = true;
+      recomputeAnchors(next);
+      return { shape: next, hint, degenerate };
+    }
+
+    if (next.kind === 'circle' || next.kind === 'ellipse') {
+      if (handleId === 'center') {
+        next.cx = targetPt.x;
+        next.cy = targetPt.y;
+      } else if (handleId === 'rx') {
+        const r = Math.max(8, Math.hypot(targetPt.x - next.cx, targetPt.y - next.cy));
+        next.rx = r;
+        if (next.kind === 'circle') next.ry = r;
+        if (next.r !== undefined) next.r = r;
+      } else if (handleId === 'ry' && next.kind === 'ellipse') {
+        next.ry = Math.max(8, Math.hypot(targetPt.x - next.cx, targetPt.y - next.cy));
+      }
+      recomputeAnchors(next);
+      return { shape: next, hint, degenerate };
+    }
+
+    if (next.kind === 'inscribedPolygon' && String(handleId).startsWith('v:')) {
+      const idx = Number(String(handleId).slice(2));
+      if (Number.isInteger(idx) && idx >= 0 && idx < (next.angles || []).length) {
+        const rawAng = Math.atan2(targetPt.y - next.cy, targetPt.x - next.cx);
+        const snapped = snapInscribedAngle(next.angles, idx, rawAng, { shiftKey });
+        next.angles[idx] = snapped.angle;
+        hint = snapped.regularHint;
+        degenerate = snapped.degenerate;
+        recomputeAnchors(next);
+      }
+      return { shape: next, hint, degenerate };
+    }
+
+    if (Array.isArray(next.vertices) && String(handleId).startsWith('v:')) {
+      const idx = Number(String(handleId).slice(2));
+      if (Number.isInteger(idx) && idx >= 0 && idx < next.vertices.length) {
+        next.vertices[idx] = { x: targetPt.x, y: targetPt.y };
+        // 检查三角形共线退化
+        if (next.vertices.length === 3) {
+          const [a, b, c] = next.vertices;
+          const area2 = Math.abs((b.x - a.x) * (c.y - a.y) - (b.y - a.y) * (c.x - a.x));
+          const perim = dist(a, b) + dist(b, c) + dist(c, a);
+          if (perim > 1 && area2 / perim < 4) degenerate = true;
+        }
+        recomputeAnchors(next);
+      }
+      return { shape: next, hint, degenerate };
+    }
+
+    return { shape: next, hint, degenerate };
+  }
+
+  /**
+   * 序列化参数化几何元数据以便挂载到 SVG data-wb-shape 属性中无损持久化
+   */
+  function serializeParametricShape(shape) {
+    if (!shape || !shape.kind) return '';
+    const r2 = (n) => Math.round(Number(n) * 100) / 100;
+    const out = { v: 1, kind: shape.kind };
+    if (shape.label) out.label = String(shape.label);
+    if (shape.dashed) out.dashed = true;
+    if (shape.dashedBackHalf) out.dashedBackHalf = true;
+    if (shape.showLabels) out.showLabels = true;
+    if (shape.start) out.start = [r2(shape.start.x), r2(shape.start.y)];
+    if (shape.end) out.end = [r2(shape.end.x), r2(shape.end.y)];
+    if (Number.isFinite(shape.headSize)) out.headSize = r2(shape.headSize);
+    if (Number.isFinite(shape.cx) && Number.isFinite(shape.cy)) {
+      out.cx = r2(shape.cx);
+      out.cy = r2(shape.cy);
+    }
+    if (Number.isFinite(shape.rx)) out.rx = r2(shape.rx);
+    if (Number.isFinite(shape.ry)) out.ry = r2(shape.ry);
+    if (Number.isFinite(shape.r)) out.r = r2(shape.r);
+    if (Number.isFinite(shape.rotation) && Math.abs(shape.rotation) > 1e-4) out.rotation = Math.round(shape.rotation * 10000) / 10000;
+    if (Array.isArray(shape.angles)) out.angles = shape.angles.map((a) => Math.round(Number(a) * 10000) / 10000);
+    else if (Array.isArray(shape.vertices)) out.vertices = shape.vertices.map((p) => [r2(p.x), r2(p.y)]);
+    if (shape.origin) {
+      out.origin = [r2(shape.origin.x), r2(shape.origin.y)];
+      out.minX = r2(shape.minX);
+      out.maxX = r2(shape.maxX);
+      out.minY = r2(shape.minY);
+      out.maxY = r2(shape.maxY);
+    }
+    try {
+      return JSON.stringify(out);
+    } catch (_) {
+      return '';
+    }
+  }
+
+  function deserializeParametricShape(raw) {
+    if (!raw || typeof raw !== 'string') return null;
+    try {
+      const data = JSON.parse(raw);
+      if (!data || typeof data !== 'object' || !data.kind) return null;
+      const shape = {
+        kind: String(data.kind),
+        label: String(data.label || ''),
+        dashed: Boolean(data.dashed),
+        dashedBackHalf: Boolean(data.dashedBackHalf),
+        showLabels: Boolean(data.showLabels),
+      };
+      if (Array.isArray(data.start) && data.start.length === 2) shape.start = { x: Number(data.start[0]), y: Number(data.start[1]) };
+      if (Array.isArray(data.end) && data.end.length === 2) shape.end = { x: Number(data.end[0]), y: Number(data.end[1]) };
+      if (Number.isFinite(Number(data.headSize))) shape.headSize = Number(data.headSize);
+      if (Number.isFinite(Number(data.cx)) && Number.isFinite(Number(data.cy))) {
+        shape.cx = Number(data.cx);
+        shape.cy = Number(data.cy);
+      }
+      if (Number.isFinite(Number(data.rx))) shape.rx = Number(data.rx);
+      if (Number.isFinite(Number(data.ry))) shape.ry = Number(data.ry);
+      if (Number.isFinite(Number(data.r))) shape.r = Number(data.r);
+      if (Number.isFinite(Number(data.rotation))) shape.rotation = Number(data.rotation);
+      if (Array.isArray(data.angles)) shape.angles = data.angles.map(Number).filter(Number.isFinite);
+      if (Array.isArray(data.vertices)) {
+        shape.vertices = data.vertices
+          .filter((p) => Array.isArray(p) && p.length === 2)
+          .map((p) => ({ x: Number(p[0]), y: Number(p[1]) }));
+      }
+      if (Array.isArray(data.origin) && data.origin.length === 2) {
+        shape.origin = { x: Number(data.origin[0]), y: Number(data.origin[1]) };
+        shape.minX = Number(data.minX);
+        shape.maxX = Number(data.maxX);
+        shape.minY = Number(data.minY);
+        shape.maxY = Number(data.maxY);
+      }
+      return recomputeAnchors(shape);
+    } catch (_) {
+      return null;
+    }
+  }
+
   return {
     dist,
     polylineLength,
@@ -3001,6 +3439,13 @@ if (typeof window !== 'undefined' && !window.WhiteboardInkEngine) {
     detectPerpendicularAxesFromArrows,
     recomputeAnchors,
     cloneShape,
+    inscribedPolygonVertices,
+    detectInscribedPolygonOnCircle,
+    snapInscribedAngle,
+    getParametricHandles,
+    applyParametricHandleDrag,
+    serializeParametricShape,
+    deserializeParametricShape,
     STYLUS_PRESSURE_PRESETS,
     LOW_LAG_STABILIZER_OPTIONS,
     computeStylusWidthFactor,
@@ -3017,7 +3462,6 @@ if (typeof window !== 'undefined' && !window.WhiteboardInkEngine) {
     createWritingStrokeFactory,
   };
 }));
-}
 /* __EMBEDDED_INK_ENGINE_END__ */
 
 (() => {
@@ -3160,6 +3604,21 @@ if (typeof window !== 'undefined' && !window.WhiteboardInkEngine) {
     snapPillAnchorCanvas: null,
     snapPillTimer: null,
     armedShapeMoveEntry: null,
+    activeParamShapeEntry: null,
+    paramHandleDrag: {
+      active: false,
+      entry: null,
+      handleId: '',
+      pointerId: null,
+      previewShape: null,
+      hint: '',
+      degenerate: false,
+      moved: false,
+    },
+    canvasClipboard: null,
+    lastPointerCanvas: null,
+    lastPenActivityAt: 0,
+    sliderPreviewRaf: 0,
     shapeDrag: {
       active: false,
       mode: null,
@@ -3676,16 +4135,6 @@ if (typeof window !== 'undefined' && !window.WhiteboardInkEngine) {
     return state.stylusTelemetry;
   }
 
-  function hexToCssRgba(hex, alpha = 1) {
-    const clean = String(hex || '#1c242b').replace('#', '').trim();
-    const valid = /^[0-9a-f]{6}$/i.test(clean) ? clean : '1c242b';
-    const r = parseInt(valid.slice(0, 2), 16);
-    const g = parseInt(valid.slice(2, 4), 16);
-    const b = parseInt(valid.slice(4, 6), 16);
-    const a = Math.max(0.05, Math.min(1, Number.isFinite(Number(alpha)) ? Number(alpha) : 1));
-    return `rgba(${r}, ${g}, ${b}, ${a})`;
-  }
-
   function getActivePenSlot() {
     if (!state.activeTool || !state.activeTool.startsWith('pen-')) return null;
     const idx = Number(state.activeTool.slice(4));
@@ -3837,54 +4286,10 @@ if (typeof window !== 'undefined' && !window.WhiteboardInkEngine) {
       state.inkCleanup();
       state.inkCleanup = null;
     }
-    if (!navigator.ink || typeof navigator.ink.requestPresenter !== 'function') return;
-    const root = editor.getRootElement();
-    const renderArea = root ? root.querySelector('.imageEditorRenderArea') : null;
-    if (!renderArea) return;
-
-    let presenter = null;
-    let disposed = false;
-    navigator.ink
-      .requestPresenter({ presentationArea: renderArea })
-      .then((p) => {
-        if (!disposed) presenter = p;
-      })
-      .catch(() => {
-        /* Delegated Ink Trails unavailable on this OS/driver; silently fall back */
-      });
-
-    const onPointerMove = (evt) => {
-      if (!presenter || evt.pointerType !== 'pen' || evt.buttons === 0) return;
-      if (state.keyHold.shift || state.ruler.visible) return;
-      const slot = getActivePenSlot();
-      if (!slot) return;
-      const { cfg } = slot;
-      if (!cfg || cfg.shape !== 'freehand' || cfg.dashed || cfg.isHighlighter) return;
-      try {
-        const events = typeof evt.getCoalescedEvents === 'function' ? evt.getCoalescedEvents() : [evt];
-        const last = events.length ? events[events.length - 1] : evt;
-        const engine = window.WhiteboardInkEngine;
-        const p = Number.isFinite(last.pressure) ? last.pressure : (evt.pressure || 0.5);
-        const factor = (cfg.pressure && engine && typeof engine.computeStylusWidthFactor === 'function')
-          ? engine.computeStylusWidthFactor(p, { curve: state.pressureCurve, pressureEnabled: true })
-          : 0.5;
-        const diameter = Math.max(1.2, Math.min(28, (cfg.thickness || 3.5) * factor));
-        presenter.updateInkTrailStartPoint(last, {
-          color: hexToCssRgba(cfg.color, cfg.alpha ?? 1),
-          diameter,
-        });
-      } catch (_) {
-        /* ignore presenter transient errors */
-      }
-    };
-    const useRawUpdate = typeof window !== 'undefined' && 'onpointerrawupdate' in window;
-    const inkEventName = useRawUpdate ? 'pointerrawupdate' : 'pointermove';
-    renderArea.addEventListener(inkEventName, onPointerMove, { passive: true });
-    state.inkCleanup = () => {
-      disposed = true;
-      presenter = null;
-      renderArea.removeEventListener(inkEventName, onPointerMove);
-    };
+    // #79 Part 2: js-draw 内置的 Pi Delegated Ink Presenter 已经通过 builder.inkTrailStyle()
+    // 接管了 .imageEditorRenderArea 的硬件低延迟笔迹呈现；此处不再重复调用
+    // navigator.ink.requestPresenter()，彻底消除双 presenter 竞争造成的光标闪烁与坐标跳动。
+    void editor;
   }
 
   function hexToColor4(hex, alpha = 1) {
@@ -4162,7 +4567,50 @@ if (typeof window !== 'undefined' && !window.WhiteboardInkEngine) {
     }
     const dot = els.toolDock && els.toolDock.querySelector(`[data-dot="pen-${index}"]`);
     if (dot) dot.style.backgroundColor = cfg.color;
+    if (state.activeTool === `pen-${index}`) syncCanvasStageCursorAttr();
     if (persist) savePenConfigs();
+  }
+
+  function syncCanvasStageCursorAttr() {
+    if (!els.canvasStage) return;
+    const toolKey = String(state.activeTool || 'pen-0');
+    els.canvasStage.dataset.tool = toolKey;
+    if (toolKey.startsWith('pen-')) {
+      const idx = Number(toolKey.slice(4));
+      const cfg = state.penConfigs[idx];
+      if (cfg) {
+        els.canvasStage.dataset.nib = cfg.isHighlighter ? 'highlighter' : (cfg.nib || 'fountain');
+      } else {
+        delete els.canvasStage.dataset.nib;
+      }
+    } else {
+      delete els.canvasStage.dataset.nib;
+    }
+  }
+
+  function updatePenSizeSliderPreviewLightweight(idx) {
+    const cfg = state.penConfigs[idx];
+    if (!cfg) return;
+    if (els.popSizeValue) els.popSizeValue.textContent = `${cfg.thickness}px`;
+    if (els.popStrokePath) {
+      const strokePx = Math.max(1.4, Math.min(cfg.isHighlighter ? 16 : 10, cfg.thickness * (cfg.isHighlighter ? 0.52 : 0.95)));
+      els.popStrokePath.setAttribute('d', 'M12 16 C 58 6, 98 22, 148 12 S 188 10, 208 14');
+      els.popStrokePath.setAttribute('fill', 'none');
+      els.popStrokePath.setAttribute('stroke', cfg.color);
+      els.popStrokePath.setAttribute('stroke-width', String(strokePx));
+      els.popStrokePath.setAttribute('stroke-opacity', String(cfg.alpha < 1 ? 0.52 : 1));
+      if (cfg.dashed) {
+        els.popStrokePath.setAttribute('stroke-dasharray', `${Math.max(7, strokePx * 2.5)} ${Math.max(5, strokePx * 1.8)}`);
+      } else {
+        els.popStrokePath.removeAttribute('stroke-dasharray');
+      }
+    }
+    if (els.popPen) {
+      els.popPen.querySelectorAll('[data-size-preset]').forEach((btn) => {
+        const val = cfg.presets[btn.dataset.sizePreset];
+        btn.classList.toggle('is-active', Math.abs(cfg.thickness - val) < 0.25);
+      });
+    }
   }
 
   function applyEraserConfig() {
@@ -4416,6 +4864,7 @@ if (typeof window !== 'undefined' && !window.WhiteboardInkEngine) {
   function selectTool(toolKey, { togglePopover = false, anchorBtn = null } = {}) {
     const wasActive = state.activeTool === toolKey;
     state.activeTool = toolKey;
+    syncCanvasStageCursorAttr();
     if (els.toolDock) {
       els.toolDock.querySelectorAll('button[data-tool]').forEach((btn) => {
         const active = btn.dataset.tool === toolKey;
@@ -4608,9 +5057,95 @@ if (typeof window !== 'undefined' && !window.WhiteboardInkEngine) {
     return shape;
   }
 
+  function attachParametricMetadata(element, shape) {
+    const engine = window.WhiteboardInkEngine;
+    if (!element || !shape || !engine || typeof engine.serializeParametricShape !== 'function') return;
+    const json = engine.serializeParametricShape(shape);
+    if (!json) return;
+    if (typeof element.getLoadSaveData === 'function' && typeof element.attachLoadSaveData === 'function') {
+      const store = element.getLoadSaveData();
+      if (store && Array.isArray(store.svgAttrs)) {
+        const existing = store.svgAttrs.find((pair) => Array.isArray(pair) && pair[0] === 'data-wb-shape');
+        if (existing) {
+          existing[1] = json;
+          return;
+        }
+      }
+      element.attachLoadSaveData('svgAttrs', ['data-wb-shape', json]);
+    }
+  }
+
+  function restoreParametricShapesFromSvg(svgText, editor) {
+    const engine = window.WhiteboardInkEngine;
+    if (!svgText || !editor?.image || !engine || typeof engine.deserializeParametricShape !== 'function') return 0;
+    if (typeof DOMParser !== 'function') return 0;
+    let doc;
+    try {
+      doc = new DOMParser().parseFromString(svgText, 'image/svg+xml');
+    } catch (_) {
+      return 0;
+    }
+    const taggedPaths = Array.from(doc.querySelectorAll('path[data-wb-shape]'));
+    if (!taggedPaths.length) return 0;
+    const allElements = editor.image.getAllElements?.() || [];
+    const strokes = allElements.filter((el) => el && typeof el.getParts === 'function' && !isQuestionCardComponent(el));
+    if (!strokes.length) return 0;
+
+    const usedStrokes = new Set();
+    let restored = 0;
+    for (let i = 0; i < taggedPaths.length; i += 1) {
+      const raw = taggedPaths[i].getAttribute('data-wb-shape');
+      const shape = engine.deserializeParametricShape(raw);
+      if (!shape) continue;
+      const solidSubpaths = engine.buildShapeSubpaths({ ...shape, dashed: false, dashedBackHalf: false });
+      const pts = [];
+      solidSubpaths.forEach((sp) => (sp.points || []).forEach((p) => pts.push(p)));
+      if (!pts.length) continue;
+      const expectedBox = engine.bboxOfPoints(pts);
+
+      let bestStroke = null;
+      let bestScore = Infinity;
+      for (let j = 0; j < strokes.length; j += 1) {
+        const st = strokes[j];
+        if (usedStrokes.has(st)) continue;
+        const b = st.getBBox?.();
+        if (!b || !Number.isFinite(b.x) || !Number.isFinite(b.y)) continue;
+        const dx = Math.abs(b.x - expectedBox.minX) + Math.abs((b.x + b.w) - expectedBox.maxX);
+        const dy = Math.abs(b.y - expectedBox.minY) + Math.abs((b.y + b.h) - expectedBox.maxY);
+        const score = dx + dy;
+        if (score < bestScore) {
+          bestScore = score;
+          bestStroke = st;
+        }
+      }
+      if (!bestStroke || bestScore > 28) continue;
+      usedStrokes.add(bestStroke);
+      const firstPart = bestStroke.getParts?.()[0];
+      const strokeColor = firstPart?.style?.stroke?.color || firstPart?.style?.fill || hexToColor4('#1c242b', 1);
+      const strokeWidth = Math.max(0.8, Number(firstPart?.style?.stroke?.width) || 3);
+      registerSnappedShape({
+        element: bestStroke,
+        rawStroke: null,
+        shapeScreen: shape,
+        color: strokeColor,
+        widthCanvas: strokeWidth,
+        dashLen: 12,
+        gapLen: 8,
+      });
+      if (Array.isArray(shape.anchors) && typeof bestStroke.getId === 'function') {
+        state.shapeAnchorMap.set(bestStroke.getId(), shape.anchors);
+      }
+      restored += 1;
+    }
+    return restored;
+  }
+
   function registerSnappedShape(entry) {
     const elId = entry?.element?.getId?.();
     if (!elId || !entry.shapeScreen) return null;
+    if (typeof attachParametricMetadata === 'function') {
+      attachParametricMetadata(entry.element, entry.shapeScreen);
+    }
     entry.lastBBox = snapshotElementBBox(entry.element);
     entry.createdAt = entry.createdAt || Date.now();
     state.snappedShapeMap.set(elId, entry);
@@ -4625,6 +5160,226 @@ if (typeof window !== 'undefined' && !window.WhiteboardInkEngine) {
     return entry;
   }
 
+  function tryUpgradeToInscribedPolygon(newLineEntry) {
+    const editor = state.editor;
+    const jd = window.jsdraw;
+    const engine = window.WhiteboardInkEngine;
+    if (
+      !newLineEntry?.element ||
+      newLineEntry.shapeScreen?.kind !== 'line' ||
+      !editor?.image ||
+      !editor?.viewport ||
+      !jd ||
+      !engine ||
+      typeof engine.detectInscribedPolygonOnCircle !== 'function'
+    ) {
+      return null;
+    }
+    const liveSet = new Set(editor.image.getAllElements?.() || []);
+    const liveCircles = [];
+    const liveLines = [];
+    for (const entry of state.snappedShapeMap.values()) {
+      if (!entry?.element || !liveSet.has(entry.element) || !entry.shapeScreen) continue;
+      syncSnappedEntryGeometry(entry);
+      if (entry.shapeScreen.kind === 'circle') liveCircles.push(entry);
+      else if (entry.shapeScreen.kind === 'line' && entry !== newLineEntry) {
+        liveLines.push({ id: entry.element.getId(), entry, shape: entry.shapeScreen });
+      }
+    }
+    if (!liveCircles.length || liveLines.length < 2) return null;
+    liveLines.push({ id: newLineEntry.element.getId(), entry: newLineEntry, shape: newLineEntry.shapeScreen });
+
+    const scale = Math.max(0.05, editor.viewport.getScaleFactor ? editor.viewport.getScaleFactor() : 1);
+    const tolCanvas = 12 / scale;
+    for (let i = liveCircles.length - 1; i >= 0; i -= 1) {
+      const circleEntry = liveCircles[i];
+      const detected = engine.detectInscribedPolygonOnCircle(circleEntry.shapeScreen, liveLines, tolCanvas);
+      if (!detected || !detected.shape || !Array.isArray(detected.consumedItems) || detected.consumedItems.length < 3) {
+        continue;
+      }
+      const consumedEntries = detected.consumedItems.map((it) => it.entry).filter(Boolean);
+      const consumedElements = consumedEntries.map((e) => e.element).filter((el) => liveSet.has(el));
+      if (consumedElements.length < 3) continue;
+
+      const subpaths = engine.buildShapeSubpaths(detected.shape, {
+        dashLen: newLineEntry.dashLen || 12 / scale,
+        gapLen: newLineEntry.gapLen || 8 / scale,
+      });
+      const polyStroke = engine.buildJsDrawStrokeFromSubpaths(jd, editor.viewport, subpaths, {
+        color: newLineEntry.color,
+        widthCanvas: newLineEntry.widthCanvas,
+        isScreenSpace: false,
+      });
+      if (!polyStroke) continue;
+      attachParametricMetadata(polyStroke, detected.shape);
+
+      const cmd = jd.uniteCommands([
+        new jd.Erase(consumedElements),
+        jd.EditorImage.addComponent(polyStroke, true),
+      ]);
+      editor.dispatch(cmd);
+      consumedElements.forEach((el) => {
+        const cid = el.getId?.();
+        if (cid) {
+          state.shapeAnchorMap.delete(cid);
+          state.snappedShapeMap.delete(cid);
+        }
+      });
+      const polyEntry = registerSnappedShape({
+        element: polyStroke,
+        rawStroke: null,
+        rawElements: consumedElements,
+        shapeScreen: detected.shape,
+        color: newLineEntry.color,
+        widthCanvas: newLineEntry.widthCanvas,
+        dashLen: newLineEntry.dashLen || 12 / scale,
+        gapLen: newLineEntry.gapLen || 8 / scale,
+      });
+      if (polyEntry && Array.isArray(detected.shape.anchors)) {
+        state.shapeAnchorMap.set(polyStroke.getId(), detected.shape.anchors);
+      }
+      state.activeParamShapeEntry = polyEntry;
+      if (typeof ensureLaserLoop === 'function') ensureLaserLoop();
+      showToast(`已识别为${detected.shape.label}（可拖动顶点沿圆周滑动 · Ctrl+Z 改回自由画）`, 'info', 2800);
+      return polyEntry;
+    }
+    return null;
+  }
+
+  function getActiveParametricShapeEntry() {
+    const entry = state.activeParamShapeEntry || state.lastSnappedEntry;
+    if (!entry?.element || !entry.shapeScreen) return null;
+    const liveElems = state.editor?.image?.getAllElements?.() || [];
+    if (!liveElems.includes(entry.element)) {
+      if (state.activeParamShapeEntry === entry) state.activeParamShapeEntry = null;
+      return null;
+    }
+    syncSnappedEntryGeometry(entry);
+    return entry;
+  }
+
+  function hitParametricHandleAtClient(clientX, clientY) {
+    const entry = getActiveParametricShapeEntry();
+    const editor = state.editor;
+    const jd = window.jsdraw;
+    const engine = window.WhiteboardInkEngine;
+    if (!entry || !editor?.viewport || !jd?.Vec2 || !engine?.getParametricHandles) return null;
+    const screenPt = getCanvasHitPointFromClient(clientX, clientY);
+    if (!screenPt) return null;
+    const handles = engine.getParametricHandles(entry.shapeScreen);
+    if (!handles.length) return null;
+    let best = null;
+    let bestDist = 13;
+    for (let i = 0; i < handles.length; i += 1) {
+      const h = handles[i];
+      const sp = editor.viewport.canvasToScreen(jd.Vec2.of(h.x, h.y));
+      const d = Math.hypot(sp.x - screenPt.x, sp.y - screenPt.y);
+      if (d <= bestDist) {
+        bestDist = d;
+        best = { entry, handle: h, dist: d };
+      }
+    }
+    return best;
+  }
+
+  function beginParametricHandleDrag(evt, entry, handle) {
+    state.paramHandleDrag = {
+      active: true,
+      entry,
+      handleId: handle.id,
+      pointerId: evt.pointerId,
+      previewShape: window.WhiteboardInkEngine.cloneShape(entry.shapeScreen),
+      hint: '',
+      degenerate: false,
+      moved: false,
+    };
+    state.activeParamShapeEntry = entry;
+    hideSnapPill();
+    els.canvasStage?.classList.add('is-param-handle-drag');
+    if (typeof ensureLaserLoop === 'function') ensureLaserLoop();
+  }
+
+  function updateParametricHandleDrag(evt) {
+    const drag = state.paramHandleDrag;
+    const editor = state.editor;
+    const jd = window.jsdraw;
+    const engine = window.WhiteboardInkEngine;
+    if (!drag?.active || !drag.entry || !editor?.viewport || !jd?.Vec2 || !engine?.applyParametricHandleDrag) return;
+    const screenPt = getCanvasHitPointFromClient(evt.clientX, evt.clientY);
+    if (!screenPt) return;
+    const canvasVec = editor.viewport.screenToCanvas(jd.Vec2.of(screenPt.x, screenPt.y));
+    const res = engine.applyParametricHandleDrag(
+      drag.entry.shapeScreen,
+      drag.handleId,
+      { x: canvasVec.x, y: canvasVec.y },
+      { shiftKey: Boolean(evt.shiftKey || state.keyHold.shift) },
+    );
+    drag.previewShape = res.shape;
+    drag.hint = res.hint || '';
+    drag.degenerate = Boolean(res.degenerate);
+    drag.moved = true;
+    if (typeof ensureLaserLoop === 'function') ensureLaserLoop();
+  }
+
+  function cancelParametricHandleDrag() {
+    if (!state.paramHandleDrag?.active) return;
+    state.paramHandleDrag.active = false;
+    state.paramHandleDrag.entry = null;
+    state.paramHandleDrag.previewShape = null;
+    state.paramHandleDrag.pointerId = null;
+    els.canvasStage?.classList.remove('is-param-handle-drag');
+    if (typeof ensureLaserLoop === 'function') ensureLaserLoop();
+  }
+
+  function finishParametricHandleDrag() {
+    const drag = state.paramHandleDrag;
+    const editor = state.editor;
+    const jd = window.jsdraw;
+    const engine = window.WhiteboardInkEngine;
+    if (!drag?.active) return;
+    const { entry, previewShape, hint, degenerate, moved } = drag;
+    cancelParametricHandleDrag();
+    if (!moved || !entry?.element || !previewShape || !editor?.image || !jd || !engine) return;
+    if (degenerate) {
+      showToast('顶点接近重合或共线退化，已取消本次变形', 'info', 2000);
+      return;
+    }
+    const subpaths = engine.buildShapeSubpaths(previewShape, {
+      dashLen: entry.dashLen || 12,
+      gapLen: entry.gapLen || 8,
+    });
+    const rebuilt = engine.buildJsDrawStrokeFromSubpaths(jd, editor.viewport, subpaths, {
+      color: entry.color,
+      widthCanvas: entry.widthCanvas,
+      isScreenSpace: false,
+    });
+    if (!rebuilt) return;
+    attachParametricMetadata(rebuilt, previewShape);
+    const cmd = jd.uniteCommands([
+      new jd.Erase([entry.element]),
+      jd.EditorImage.addComponent(rebuilt, true),
+    ]);
+    editor.dispatch(cmd);
+    const oldId = entry.element.getId?.();
+    if (oldId) {
+      state.shapeAnchorMap.delete(oldId);
+      state.snappedShapeMap.delete(oldId);
+    }
+    const nextEntry = registerSnappedShape({
+      ...entry,
+      element: rebuilt,
+      shapeScreen: previewShape,
+      lastBBox: snapshotElementBBox(rebuilt),
+      createdAt: Date.now(),
+    });
+    if (nextEntry && Array.isArray(previewShape.anchors)) {
+      state.shapeAnchorMap.set(rebuilt.getId(), previewShape.anchors);
+    }
+    state.activeParamShapeEntry = nextEntry;
+    if (hint) showToast(`${hint}（Ctrl+Z 可撤销）`, 'info', 1800);
+    if (typeof ensureLaserLoop === 'function') ensureLaserLoop();
+  }
+
   function syncSnappedEntryGeometry(entry) {
     if (!entry?.element || !entry.shapeScreen) return;
     const curBBox = snapshotElementBBox(entry.element);
@@ -4636,6 +5391,9 @@ if (typeof window !== 'undefined' && !window.WhiteboardInkEngine) {
       const dh = Math.abs(curBBox.h - entry.lastBBox.h);
       if ((Math.abs(dx) > 0.5 || Math.abs(dy) > 0.5) && dw < 2 && dh < 2) {
         translateShapeGeometry(entry.shapeScreen, dx, dy);
+        if (typeof attachParametricMetadata === 'function') {
+          attachParametricMetadata(entry.element, entry.shapeScreen);
+        }
         const elId = entry.element.getId?.();
         if (elId && state.shapeAnchorMap.has(elId)) {
           state.shapeAnchorMap.set(
@@ -5598,6 +6356,7 @@ if (typeof window !== 'undefined' && !window.WhiteboardInkEngine) {
     clearTimeout(state.snapPillTimer);
     state.snapPillTimer = null;
     state.lastSnappedEntry = entry;
+    state.activeParamShapeEntry = entry;
     state.armedShapeMoveEntry = null;
     if (typeof hideAxesPrompt === 'function') hideAxesPrompt();
     const vp = state.editor.viewport;
@@ -5632,6 +6391,7 @@ if (typeof window !== 'undefined' && !window.WhiteboardInkEngine) {
     const dashBtn = els.snapPill.querySelector('[data-snap-action="dashed"]');
     const arrowBtn = els.snapPill.querySelector('[data-snap-action="arrow"]');
     const backDashBtn = els.snapPill.querySelector('[data-snap-action="back-dash"]');
+    const labelsBtn = els.snapPill.querySelector('[data-snap-action="labels"]');
     const revertBtn = els.snapPill.querySelector('[data-snap-action="revert"]');
     if (moveBtn) {
       moveBtn.hidden = false;
@@ -5651,8 +6411,14 @@ if (typeof window !== 'undefined' && !window.WhiteboardInkEngine) {
       backDashBtn.hidden = !(kind === 'ellipse' || kind === 'circle');
       backDashBtn.classList.toggle('is-active', Boolean(entry.shapeScreen?.dashedBackHalf));
     }
+    if (labelsBtn) {
+      const hasVerts = kind === 'inscribedPolygon' || (Array.isArray(entry.shapeScreen?.vertices) && entry.shapeScreen.vertices.length >= 3);
+      labelsBtn.hidden = !hasVerts;
+      labelsBtn.classList.toggle('is-active', Boolean(entry.shapeScreen?.showLabels));
+      labelsBtn.textContent = entry.shapeScreen?.showLabels ? '隐藏字母' : '标字母';
+    }
     if (revertBtn) {
-      revertBtn.hidden = !entry.rawStroke;
+      revertBtn.hidden = !entry.rawStroke && !(Array.isArray(entry.rawElements) && entry.rawElements.length);
     }
 
     els.snapPill.hidden = false;
@@ -5687,7 +6453,31 @@ if (typeof window !== 'undefined' && !window.WhiteboardInkEngine) {
       return;
     }
 
+    if (action === 'labels') {
+      entry.shapeScreen.showLabels = !entry.shapeScreen.showLabels;
+      attachParametricMetadata(entry.element, entry.shapeScreen);
+      state.dirty = true;
+      scheduleAutoSave();
+      hideSnapPill();
+      if (typeof ensureLaserLoop === 'function') ensureLaserLoop();
+      showToast(entry.shapeScreen.showLabels ? '已开启顶点字母标注（A/B/C…）' : '已隐藏顶点字母标注', 'info', 1600);
+      return;
+    }
+
     if (action === 'revert') {
+      if (!entry.rawStroke && Array.isArray(entry.rawElements) && entry.rawElements.length) {
+        const cmd = jd.uniteCommands([
+          new jd.Erase([entry.element]),
+          ...entry.rawElements.map((el) => jd.EditorImage.addComponent(el, true)),
+        ]);
+        editor.dispatch(cmd);
+        state.shapeAnchorMap.delete(entry.element.getId());
+        state.snappedShapeMap.delete(entry.element.getId());
+        if (state.activeParamShapeEntry === entry) state.activeParamShapeEntry = null;
+        hideSnapPill();
+        showToast('已还原为独立线段', 'info', 1600);
+        return;
+      }
       if (!entry.rawStroke) {
         hideSnapPill();
         return;
@@ -5752,6 +6542,9 @@ if (typeof window !== 'undefined' && !window.WhiteboardInkEngine) {
     if (!rebuilt) {
       hideSnapPill();
       return;
+    }
+    if (typeof attachParametricMetadata === 'function') {
+      attachParametricMetadata(rebuilt, nextShape);
     }
 
     const cmd = jd.uniteCommands([
@@ -6021,14 +6814,16 @@ if (typeof window !== 'undefined' && !window.WhiteboardInkEngine) {
     if (!res.detected) return false;
 
     const vp = editor.viewport;
-    const pad = 6;
-    const tl = vp.screenToCanvas(jd.Vec2.of(res.bbox.minX - pad, res.bbox.minY - pad));
-    const br = vp.screenToCanvas(jd.Vec2.of(res.bbox.maxX + pad, res.bbox.maxY + pad));
+    const pad = 4;
+    const box = res.coreBBox || res.bbox;
+    const tl = vp.screenToCanvas(jd.Vec2.of(box.minX - pad, box.minY - pad));
+    const br = vp.screenToCanvas(jd.Vec2.of(box.maxX + pad, box.maxY + pad));
     const searchRect = jd.Rect2.fromCorners(tl, br);
     const candidates = editor.image.getElementsIntersectingRegion(searchRect);
     const addedId = addedStroke && typeof addedStroke.getId === 'function' ? addedStroke.getId() : null;
     const scale = Math.max(0.05, vp.getScaleFactor ? vp.getScaleFactor() : 1);
-    const hitHalfCanvas = 9 / scale;
+    const hitHalfCanvas = 5.5 / scale;
+    const coreDiagCanvas = Math.max(1, (box.diag || Math.hypot(box.w || 1, box.h || 1)) / scale);
 
     const sampleCanvasRects = (res.hitPoints || rawScreenPts).map((p) => {
       const cp = vp.screenToCanvas(jd.Vec2.of(p.x, p.y));
@@ -6042,23 +6837,28 @@ if (typeof window !== 'undefined' && !window.WhiteboardInkEngine) {
       if (addedId && el.getId?.() === addedId) continue;
       if (typeof el.isBackground === 'function' && el.isBackground()) continue;
       if (isQuestionCardComponent(el) || el === state.questionCardElement) continue;
-      // 要求涂抹采样点真实触碰到目标笔迹（避免斜划误删空角落里的无关笔迹）
-      let touched = false;
+      // #79 Part 1: 要求密集涂抹核心区多点命中，避免引笔/收笔尾巴轻擦 1px 就整条删掉旁边的字或坐标轴
+      let hitCount = 0;
       const elBox = el.getBBox?.();
       for (let j = 0; j < sampleCanvasRects.length; j += 1) {
         const sr = sampleCanvasRects[j];
         if (elBox && !elBox.intersects(sr)) continue;
         if (typeof el.intersectsRect === 'function') {
-          if (el.intersectsRect(sr)) {
-            touched = true;
-            break;
-          }
+          if (el.intersectsRect(sr)) hitCount += 1;
         } else {
-          touched = true;
-          break;
+          hitCount += 1;
         }
       }
-      if (touched) victims.push(el);
+      if (hitCount === 0) continue;
+      const elMaxDim = elBox ? Math.max(elBox.w || 0, elBox.h || 0) : 0;
+      const elDiag = elBox ? Math.hypot(elBox.w || 0, elBox.h || 0) : 0;
+      const isTinyMark = elMaxDim <= 28 / scale;
+      if (!isTinyMark && hitCount < 2) continue;
+      // 对远大于涂抹区的长直线/坐标系/大图形要求足够比例的重叠，防止擦字时顺带删掉穿过的坐标轴
+      if (elDiag > coreDiagCanvas * 2.4 && hitCount < Math.max(3, Math.ceil(sampleCanvasRects.length * 0.28))) {
+        continue;
+      }
+      victims.push(el);
     }
 
     if (!victims.length) return false;
@@ -6194,8 +6994,10 @@ if (typeof window !== 'undefined' && !window.WhiteboardInkEngine) {
           curve: state.pressureCurve,
           pressureEnabled: true,
           nib: activeNib,
+          calibratedMin: telState?.calibratedMin ?? null,
+          calibratedMax: telState?.calibratedMax ?? null,
         });
-      } else if (state.velocityPressure) {
+      } else if (state.velocityPressure || telState?.autoVelocityFallback) {
         factor = engine.computeStylusWidthFactor(0.5, {
           curve: state.pressureCurve,
           useVelocity: true,
@@ -6663,6 +7465,8 @@ if (typeof window !== 'undefined' && !window.WhiteboardInkEngine) {
           });
           if (entry && shapeCanvas.kind === 'arrow' && typeof schedulePerpendicularAxesCheck === 'function') {
             schedulePerpendicularAxesCheck(entry);
+          } else if (entry && shapeCanvas.kind === 'line') {
+            tryUpgradeToInscribedPolygon(entry);
           }
         }
         return ret;
@@ -6969,6 +7773,128 @@ if (typeof window !== 'undefined' && !window.WhiteboardInkEngine) {
           }
         }
         ctx.restore();
+      }
+    }
+
+    // 5c. #87 P0 参数化几何控制手柄、拖拽实时预览与 A/B/C 顶点字母标注
+    if (state.editor?.viewport && window.jsdraw?.Vec2 && window.WhiteboardInkEngine) {
+      const vp = state.editor.viewport;
+      const jd = window.jsdraw;
+      const engine = window.WhiteboardInkEngine;
+      const renderArea = els.canvasHost?.querySelector('.imageEditorRenderArea');
+      const hitRect = (renderArea || els.canvasStage)?.getBoundingClientRect?.();
+      const stageRect = els.canvasStage?.getBoundingClientRect?.();
+      const offX = hitRect && stageRect ? (hitRect.left - stageRect.left) : 0;
+      const offY = hitRect && stageRect ? (hitRect.top - stageRect.top) : 0;
+      const toStageP = (ptCanvas) => {
+        const sp = vp.canvasToScreen(jd.Vec2.of(ptCanvas.x, ptCanvas.y));
+        return { x: sp.x + offX, y: sp.y + offY };
+      };
+      const liveSetP = new Set(state.editor.image?.getAllElements?.() || []);
+
+      // 渲染所有开启了 showLabels 的规整图形顶点字母（A / B / C …）
+      const letters = 'ABCDEFGHIJKLMNOPQRSTUVWXYZ';
+      for (const entry of state.snappedShapeMap.values()) {
+        if (!entry?.element || !liveSetP.has(entry.element) || !entry.shapeScreen?.showLabels) continue;
+        const sh = (state.paramHandleDrag?.active && state.paramHandleDrag.entry === entry && state.paramHandleDrag.previewShape)
+          ? state.paramHandleDrag.previewShape
+          : entry.shapeScreen;
+        const verts = sh.kind === 'inscribedPolygon'
+          ? engine.inscribedPolygonVertices(sh)
+          : (Array.isArray(sh.vertices) ? sh.vertices : []);
+        if (verts.length < 2) continue;
+        const cx = verts.reduce((s, v) => s + v.x, 0) / verts.length;
+        const cy = verts.reduce((s, v) => s + v.y, 0) / verts.length;
+        const cStage = toStageP({ x: cx, y: cy });
+        ctx.save();
+        ctx.font = '600 13px "Cambria Math", "Times New Roman", serif';
+        ctx.textAlign = 'center';
+        ctx.textBaseline = 'middle';
+        verts.forEach((v, idx) => {
+          const sv = toStageP(v);
+          const vx = sv.x - cStage.x;
+          const vy = sv.y - cStage.y;
+          const len = Math.max(1, Math.hypot(vx, vy));
+          const lx = sv.x + (vx / len) * 16;
+          const ly = sv.y + (vy / len) * 16;
+          const ch = letters[idx % letters.length];
+          ctx.fillStyle = 'rgba(255,255,255,0.88)';
+          ctx.beginPath();
+          ctx.arc(lx, ly, 9, 0, Math.PI * 2);
+          ctx.fill();
+          ctx.fillStyle = '#0f172a';
+          ctx.fillText(ch, lx, ly + 0.5);
+        });
+        ctx.restore();
+      }
+
+      // 渲染当前活跃参数化图形的交互控制点（+ 拖拽时的实时虚线预览与吸附提示）
+      const paramEntry = state.paramHandleDrag?.active ? state.paramHandleDrag.entry : getActiveParametricShapeEntry();
+      if (paramEntry && engine.getParametricHandles) {
+        const activeShape = (state.paramHandleDrag?.active && state.paramHandleDrag.previewShape)
+          ? state.paramHandleDrag.previewShape
+          : paramEntry.shapeScreen;
+        if (state.paramHandleDrag?.active && state.paramHandleDrag.previewShape) {
+          keepRunning = true;
+          const previewSub = engine.buildShapeSubpaths({ ...activeShape, dashed: false, dashedBackHalf: false });
+          ctx.save();
+          ctx.strokeStyle = state.paramHandleDrag.degenerate ? '#dc2626' : '#157a5e';
+          ctx.lineWidth = 2;
+          ctx.setLineDash([5, 4]);
+          previewSub.forEach((sp) => {
+            const pts = sp?.points;
+            if (!Array.isArray(pts) || pts.length < 2) return;
+            ctx.beginPath();
+            const p0 = toStageP(pts[0]);
+            ctx.moveTo(p0.x, p0.y);
+            for (let j = 1; j < pts.length; j += 1) {
+              const pj = toStageP(pts[j]);
+              ctx.lineTo(pj.x, pj.y);
+            }
+            ctx.stroke();
+          });
+          ctx.restore();
+        }
+        const handles = engine.getParametricHandles(activeShape);
+        if (handles.length) {
+          ctx.save();
+          handles.forEach((h) => {
+            const sp = toStageP(h);
+            const isDraggingThis = state.paramHandleDrag?.active && state.paramHandleDrag.handleId === h.id;
+            const r = isDraggingThis ? 7 : 5.5;
+            ctx.beginPath();
+            ctx.arc(sp.x, sp.y, r, 0, Math.PI * 2);
+            ctx.fillStyle = h.role === 'center' ? '#ecfdf5' : '#ffffff';
+            ctx.fill();
+            ctx.lineWidth = isDraggingThis ? 2.4 : 2;
+            ctx.strokeStyle = (state.paramHandleDrag?.degenerate && isDraggingThis) ? '#dc2626' : '#157a5e';
+            ctx.stroke();
+            if (h.role === 'inscribed-vertex' || h.role === 'center') {
+              ctx.beginPath();
+              ctx.arc(sp.x, sp.y, 2, 0, Math.PI * 2);
+              ctx.fillStyle = '#157a5e';
+              ctx.fill();
+            }
+          });
+          if (state.paramHandleDrag?.active && (state.paramHandleDrag.hint || state.paramHandleDrag.degenerate)) {
+            const dragH = handles.find((x) => x.id === state.paramHandleDrag.handleId) || handles[0];
+            const sp = toStageP(dragH);
+            const badge = state.paramHandleDrag.degenerate ? '顶点重合' : state.paramHandleDrag.hint;
+            ctx.font = '600 11px system-ui, sans-serif';
+            const tw = ctx.measureText(badge).width + 14;
+            const bx = sp.x - tw / 2;
+            const by = sp.y - 26;
+            ctx.fillStyle = state.paramHandleDrag.degenerate ? '#dc2626' : '#157a5e';
+            ctx.beginPath();
+            ctx.roundRect ? ctx.roundRect(bx, by, tw, 20, 6) : ctx.fillRect(bx, by, tw, 20);
+            ctx.fill();
+            ctx.fillStyle = '#ffffff';
+            ctx.textAlign = 'center';
+            ctx.textBaseline = 'middle';
+            ctx.fillText(badge, sp.x, by + 10);
+          }
+          ctx.restore();
+        }
       }
     }
 
@@ -7451,6 +8377,178 @@ if (typeof window !== 'undefined' && !window.WhiteboardInkEngine) {
     els.lassoBar.style.top = `${Math.round(top)}px`;
     els.lassoBar.hidden = false;
     state.lassoBarVisible = true;
+    const pasteBtn = els.lassoBar.querySelector('button[data-lasso-action="paste"]');
+    if (pasteBtn) {
+      pasteBtn.hidden = !(state.canvasClipboard && Array.isArray(state.canvasClipboard.elements) && state.canvasClipboard.elements.length > 0);
+    }
+    if (elems.length === 1) {
+      const singleId = elems[0]?.getId?.();
+      const paramEntry = singleId ? state.snappedShapeMap.get(singleId) : null;
+      if (paramEntry) {
+        state.activeParamShapeEntry = paramEntry;
+        if (typeof ensureLaserLoop === 'function') ensureLaserLoop();
+      }
+    }
+  }
+
+  function copyElementsToCanvasClipboard(elems) {
+    const engine = window.WhiteboardInkEngine;
+    if (!Array.isArray(elems) || !elems.length) return false;
+    let union = null;
+    const clonedElements = [];
+    const clonedShapes = [];
+    elems.forEach((el) => {
+      if (!el || typeof el.clone !== 'function') return;
+      const copy = el.clone();
+      clonedElements.push(copy);
+      const b = el.getBBox?.();
+      if (b && Number.isFinite(b.x) && Number.isFinite(b.y)) {
+        union = union ? union.union(b) : b;
+      }
+      const origId = el.getId?.();
+      const entry = origId ? state.snappedShapeMap.get(origId) : null;
+      clonedShapes.push(
+        entry && entry.shapeScreen && engine
+          ? {
+              shapeScreen: engine.cloneShape(entry.shapeScreen),
+              color: entry.color,
+              widthCanvas: entry.widthCanvas,
+              dashLen: entry.dashLen,
+              gapLen: entry.gapLen,
+            }
+          : null,
+      );
+    });
+    if (!clonedElements.length || !union) return false;
+    state.canvasClipboard = {
+      elements: clonedElements,
+      shapes: clonedShapes,
+      unionBox: { x: union.x, y: union.y, w: union.w, h: union.h },
+      copiedAt: Date.now(),
+      pasteCount: 0,
+    };
+    const pasteBtn = els.lassoBar?.querySelector?.('button[data-lasso-action="paste"]');
+    if (pasteBtn) pasteBtn.hidden = false;
+    showToast(`已复制 ${clonedElements.length} 项，按 Ctrl+V 在鼠标位置粘贴`, 'info', 2000);
+    return true;
+  }
+
+  function pasteCanvasClipboardAt(targetCanvasPt = null) {
+    const clip = state.canvasClipboard;
+    const editor = state.editor;
+    const jd = window.jsdraw;
+    const engine = window.WhiteboardInkEngine;
+    if (!clip || !Array.isArray(clip.elements) || !clip.elements.length || !editor?.image || !editor?.viewport || !jd) {
+      return false;
+    }
+    const vp = editor.viewport;
+    const scale = Math.max(0.05, vp.getScaleFactor ? vp.getScaleFactor() : 1);
+    let destCenter = targetCanvasPt;
+    if (!destCenter || !Number.isFinite(destCenter.x) || !Number.isFinite(destCenter.y)) {
+      if (state.lastPointerCanvas && Number.isFinite(state.lastPointerCanvas.x) && Number.isFinite(state.lastPointerCanvas.y)) {
+        destCenter = { x: state.lastPointerCanvas.x, y: state.lastPointerCanvas.y };
+      } else {
+        const stageW = els.canvasStage?.clientWidth || 1000;
+        const stageH = els.canvasStage?.clientHeight || 700;
+        const c = vp.screenToCanvas(jd.Vec2.of(stageW / 2, stageH / 2));
+        destCenter = { x: c.x, y: c.y };
+      }
+    }
+    const srcCx = clip.unionBox.x + clip.unionBox.w / 2;
+    const srcCy = clip.unionBox.y + clip.unionBox.h / 2;
+    const jitter = (clip.pasteCount || 0) * (12 / scale);
+    const dx = (destCenter.x - srcCx) + (Math.hypot(destCenter.x - srcCx, destCenter.y - srcCy) < 8 / scale ? (24 / scale + jitter) : 0);
+    const dy = (destCenter.y - srcCy) + (Math.hypot(destCenter.x - srcCx, destCenter.y - srcCy) < 8 / scale ? (18 / scale + jitter) : 0);
+    const transMat = jd.Mat33.translation(jd.Vec2.of(dx, dy));
+
+    const freshCopies = [];
+    const addCmds = [];
+    const metaPairs = [];
+    clip.elements.forEach((templateEl, idx) => {
+      if (!templateEl || typeof templateEl.clone !== 'function') return;
+      const cloneEl = templateEl.clone();
+      if (typeof cloneEl.applyTransformation === 'function') {
+        cloneEl.applyTransformation(transMat);
+      }
+      const shapeMeta = clip.shapes && clip.shapes[idx];
+      if (shapeMeta && shapeMeta.shapeScreen && engine) {
+        const movedShape = engine.cloneShape(shapeMeta.shapeScreen);
+        translateShapeGeometry(movedShape, dx, dy);
+        attachParametricMetadata(cloneEl, movedShape);
+        metaPairs.push({ element: cloneEl, shapeMeta, movedShape });
+      }
+      freshCopies.push(cloneEl);
+      addCmds.push(jd.EditorImage.addComponent(cloneEl, true));
+    });
+    if (!addCmds.length) return false;
+
+    editor.dispatch(jd.uniteCommands(addCmds));
+    clip.pasteCount = (clip.pasteCount || 0) + 1;
+
+    metaPairs.forEach(({ element, shapeMeta, movedShape }) => {
+      const reg = registerSnappedShape({
+        element,
+        rawStroke: null,
+        shapeScreen: movedShape,
+        color: shapeMeta.color,
+        widthCanvas: shapeMeta.widthCanvas,
+        dashLen: shapeMeta.dashLen,
+        gapLen: shapeMeta.gapLen,
+      });
+      if (reg && Array.isArray(movedShape.anchors)) {
+        state.shapeAnchorMap.set(element.getId(), movedShape.anchors);
+      }
+    });
+
+    if (typeof state.tools.select?.setSelection === 'function') {
+      if (state.activeTool !== 'select') selectTool('select');
+      state.tools.select.setSelection(freshCopies);
+      setTimeout(() => syncLassoMagicBar(), 20);
+    }
+    showToast(`已粘贴 ${freshCopies.length} 项（Ctrl+Z 可撤销）`, 'info', 1600);
+    return true;
+  }
+
+  function duplicateSelectedElementsOffset(elems) {
+    const editor = state.editor;
+    const jd = window.jsdraw;
+    const engine = window.WhiteboardInkEngine;
+    if (!editor || !jd || !Array.isArray(elems) || !elems.length) return false;
+    const scale = Math.max(0.05, editor.viewport?.getScaleFactor ? editor.viewport.getScaleFactor() : 1);
+    const dx = 32 / scale;
+    const dy = 22 / scale;
+    const dupCmd = new jd.Duplicate(elems);
+    const offset = jd.Mat33.translation(jd.Vec2.of(dx, dy));
+    const shiftCmds = dupCmd.duplicates
+      .filter((d) => typeof d.transformBy === 'function')
+      .map((d) => d.transformBy(offset));
+    editor.dispatch(jd.uniteCommands([dupCmd, ...shiftCmds]));
+
+    if (engine && Array.isArray(dupCmd.duplicates)) {
+      dupCmd.duplicates.forEach((dupEl, idx) => {
+        const srcEl = elems[idx];
+        const srcEntry = srcEl?.getId ? state.snappedShapeMap.get(srcEl.getId()) : null;
+        if (srcEntry && srcEntry.shapeScreen && dupEl) {
+          const movedShape = engine.cloneShape(srcEntry.shapeScreen);
+          translateShapeGeometry(movedShape, dx, dy);
+          registerSnappedShape({
+            ...srcEntry,
+            element: dupEl,
+            rawStroke: null,
+            shapeScreen: movedShape,
+          });
+        }
+      });
+    }
+    if (typeof state.tools.select?.setSelection === 'function' && dupCmd.duplicates?.length) {
+      state.tools.select.setSelection(dupCmd.duplicates);
+      setTimeout(() => syncLassoMagicBar(), 20);
+    } else {
+      state.tools.select?.clearSelection?.();
+      hideLassoMagicBar();
+    }
+    showToast(`已再放一份（${elems.length} 项，可直接拖动）`, 'info', 1800);
+    return true;
   }
 
   async function saveSelectedRegionAsSolutionImage(elems) {
@@ -7634,17 +8732,12 @@ if (typeof window !== 'undefined' && !window.WhiteboardInkEngine) {
           }
           setTimeout(() => syncLassoMagicBar(), 20);
         }
-      } else if (action === 'duplicate') {
-        const scale = Math.max(0.05, editor.viewport?.getScaleFactor ? editor.viewport.getScaleFactor() : 1);
-        const dupCmd = new jd.Duplicate(elems);
-        const offset = jd.Mat33.translation(jd.Vec2.of(32 / scale, 22 / scale));
-        const shiftCmds = dupCmd.duplicates
-          .filter((d) => typeof d.transformBy === 'function')
-          .map((d) => d.transformBy(offset));
-        editor.dispatch(jd.uniteCommands([dupCmd, ...shiftCmds]));
-        state.tools.select?.clearSelection?.();
-        hideLassoMagicBar();
-        showToast(`已复制 ${elems.length} 项到一侧`, 'info', 1800);
+      } else if (action === 'copy') {
+        copyElementsToCanvasClipboard(elems);
+      } else if (action === 'duplicate-offset' || action === 'duplicate') {
+        duplicateSelectedElementsOffset(elems);
+      } else if (action === 'paste') {
+        pasteCanvasClipboardAt();
       } else if (action === 'dashed') {
         convertSelectedStrokesToDashed(elems);
       } else if (action === 'save-solution-fig') {
@@ -7658,7 +8751,13 @@ if (typeof window !== 'undefined' && !window.WhiteboardInkEngine) {
     });
   }
 
-  function fitAllContentToView() {
+  function fitAllContentToView({ fromShortcut = false } = {}) {
+    if (
+      fromShortcut &&
+      (els.canvasStage?.classList.contains('is-ink-drawing') || Date.now() - (state.lastPenActivityAt || 0) < 550)
+    ) {
+      return;
+    }
     const editor = state.editor;
     const jd = window.jsdraw;
     if (!editor?.image || !editor?.viewport || !jd?.Mat33 || !jd?.Vec2) return;
@@ -7788,6 +8887,35 @@ if (typeof window !== 'undefined' && !window.WhiteboardInkEngine) {
       },
     });
     // 使用题有据定制悬浮工具台，不再挂载 js-draw 默认工具栏与移动弹窗
+    // #70 Part 2: 修复 Windows HiDPI（125%/150%/200%）下 js-draw RenderingCache 把
+    // maxScale 钳死在 Math.max(1, 1.3/dpr) 导致 2 次打开白板后题卡与笔迹退化为 1× 模糊瓦片的问题，
+    // 同时在干/湿墨水层和瓦片渲染器上启用高质量重采样（imageSmoothingQuality = 'high'）。
+    try {
+      const dpr = Math.max(1, Number(window.devicePixelRatio) || 1);
+      const disp = editor.display;
+      const applyHighQuality = (renderer) => {
+        const c = renderer && renderer.ctx;
+        if (c) {
+          c.imageSmoothingEnabled = true;
+          if ('imageSmoothingQuality' in c) c.imageSmoothingQuality = 'high';
+        }
+        return renderer;
+      };
+      if (disp) {
+        applyHighQuality(disp.dryInkRenderer);
+        applyHighQuality(disp.wetInkRenderer);
+        const cacheProps = disp.cache?.sharedState?.props;
+        if (cacheProps) {
+          cacheProps.maxScale = Math.min(1, 1.05 / dpr);
+          if (typeof cacheProps.createRenderer === 'function') {
+            const origCreate = cacheProps.createRenderer;
+            cacheProps.createRenderer = () => applyHighQuality(origCreate());
+          }
+        }
+      }
+    } catch (_) {
+      /* graceful fallback on older/mocked display */
+    }
 
     const basePens = editor.toolController.getMatchingTools(PenTool);
     // 扩展到 5 支 OneNote 风格独立画笔槽（墨黑 / 朱红 / 钴蓝 / 松翠 / 荧光笔）
@@ -10954,20 +12082,26 @@ if (typeof window !== 'undefined' && !window.WhiteboardInkEngine) {
 
     if (validMedia.length > 0) {
       const figCol = document.createElementNS(xhtmlNs, 'div');
-      if (effectiveLayout === 'column') {
+      const useTwoColGrid = effectiveLayout === 'column' && validMedia.length >= 2;
+      if (useTwoColGrid) {
+        figCol.style.cssText = 'display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:10px;width:100%;align-items:start;';
+      } else if (effectiveLayout === 'column') {
         figCol.style.cssText = 'display:flex;flex-wrap:wrap;justify-content:center;align-items:flex-start;gap:10px;width:100%;';
       } else {
         const colW = isLegacy ? 205 : Math.round(effectiveFigW + 12);
         figCol.style.cssText = `width:${colW}px;flex-shrink:0;display:flex;flex-direction:column;gap:8px;`;
       }
+      const itemFigW = useTwoColGrid
+        ? Math.max(140, Math.min(effectiveFigW, Math.floor((maxCssWidth - 44 - 16) / 2)))
+        : effectiveFigW;
       validMedia.forEach((m, figIdx) => {
         const figBox = document.createElementNS(xhtmlNs, 'div');
         figBox.style.cssText = 'padding:5px;border:1px solid #e2e8f0;border-radius:8px;background:#ffffff;display:flex;align-items:center;justify-content:center;max-width:100%;box-sizing:border-box;';
         const maxFigH = isLegacy
           ? (isImageOnly ? 280 : 170)
           : (effectiveLayout === 'column'
-              ? Math.round(effectiveFigW * (isImageOnly ? 1.35 : 1.05))
-              : Math.round(effectiveFigW * 1.15));
+              ? Math.round(itemFigW * (isImageOnly ? 1.35 : 1.05))
+              : Math.round(itemFigW * 1.15));
         const dims = isLegacy
           ? {
               width: isImageOnly ? Math.min(maxCssWidth - 44, m.naturalWidth || 320) : Math.min(192, m.naturalWidth || 192),
@@ -10975,7 +12109,7 @@ if (typeof window !== 'undefined' && !window.WhiteboardInkEngine) {
                 ? Math.min(280, m.naturalHeight || 200)
                 : Math.min(170, m.naturalWidth && m.naturalHeight ? Math.round((Math.min(192, m.naturalWidth) * m.naturalHeight) / m.naturalWidth) : 120),
             }
-          : computeFigureDisplayDimensions(m.naturalWidth, m.naturalHeight, effectiveFigW, maxFigH);
+          : computeFigureDisplayDimensions(m.naturalWidth, m.naturalHeight, itemFigW, maxFigH);
         if (m.dataUrl) {
           const imgEl = document.createElementNS(xhtmlNs, 'img');
           imgEl.dataset.wbFigureIdx = String(figIdx);
@@ -11013,7 +12147,7 @@ if (typeof window !== 'undefined' && !window.WhiteboardInkEngine) {
       ? parseQuestionCardLabel(cardEl.getAltText())
       : { isCard: false, legacy: false, figureWidth: null, cardWidth: null, layoutMode: null };
     const stageW = els.canvasStage ? (els.canvasStage.clientWidth || 1000) : 1000;
-    const mediaList = extractVisibleQuestionMedia(q).slice(0, 3);
+    const mediaList = extractVisibleQuestionMedia(q);
     const isImageOnly = isImageOnlyQuestion(q, mediaList);
     const isLegacyCard = Boolean(cardEl && !labelMeta.isCard);
     let targetWidth;
@@ -11070,7 +12204,7 @@ if (typeof window !== 'undefined' && !window.WhiteboardInkEngine) {
   }
 
   async function renderQuestionCardImage(question, maxCssWidth = 680, options = {}) {
-    const mediaList = extractVisibleQuestionMedia(question).slice(0, 3);
+    const mediaList = extractVisibleQuestionMedia(question);
     const embeddedMedia = await Promise.all(
       mediaList.map(async (m) => {
         const dataUrl = await fetchAsDataUrl(m.url);
@@ -11103,7 +12237,7 @@ if (typeof window !== 'undefined' && !window.WhiteboardInkEngine) {
       const regions = extractCardRegionsFromDom(card, cardW, cardH);
       const serializer = new XMLSerializer();
       const cardXhtml = serializer.serializeToString(card);
-      const svgMarkup = `<svg xmlns="http://www.w3.org/2000/svg" width="${cardW}" height="${cardH}">
+      const svgMarkup = `<svg xmlns="http://www.w3.org/2000/svg" width="${cardW}" height="${cardH}" viewBox="0 0 ${cardW} ${cardH}">
         <foreignObject width="100%" height="100%">
           <div xmlns="http://www.w3.org/1999/xhtml" style="margin:0;padding:0;">
             <style>${katexCss}\n${QB_TYPESET_CARD_CSS}</style>
@@ -11118,11 +12252,13 @@ if (typeof window !== 'undefined' && !window.WhiteboardInkEngine) {
         el.onerror = () => reject(new Error('SVG foreignObject rasterize error'));
         el.src = svgUrl;
       });
-      const dpr = 2;
+      const dpr = Math.min(3, Math.max(2, Math.ceil(Number(window.devicePixelRatio) || 1)));
       const outCanvas = document.createElement('canvas');
       outCanvas.width = cardW * dpr;
       outCanvas.height = cardH * dpr;
       const outCtx = outCanvas.getContext('2d');
+      outCtx.imageSmoothingEnabled = true;
+      if ('imageSmoothingQuality' in outCtx) outCtx.imageSmoothingQuality = 'high';
       outCtx.scale(dpr, dpr);
       outCtx.drawImage(rasterImg, 0, 0, cardW, cardH);
       return { dataUrl: outCanvas.toDataURL('image/png'), logicalWidth: cardW, logicalHeight: cardH, regions };
@@ -11261,7 +12397,8 @@ if (typeof window !== 'undefined' && !window.WhiteboardInkEngine) {
     const stageH = Math.max(240, Number(stageSize?.height) || 700);
     const padX = stageW < 760 ? 18 : 32;
     const topClearance = 64;
-    const fitScale = Math.min(1, Math.max(0.42, (stageW - padX * 2) / Math.max(1, focusBox.w)));
+    const rawFitScale = Math.min(1, Math.max(0.42, (stageW - padX * 2) / Math.max(1, focusBox.w)));
+    const fitScale = rawFitScale >= 0.96 && focusBox.w <= stageW - 24 ? 1 : rawFitScale;
 
     const curScale = Number.isFinite(Number(currentView?.scale)) && Number(currentView.scale) > 0 ? Number(currentView.scale) : 1;
     const curTx = Number.isFinite(Number(currentView?.tx)) ? Number(currentView.tx) : 0;
@@ -11385,7 +12522,7 @@ if (typeof window !== 'undefined' && !window.WhiteboardInkEngine) {
     if (!q || !state.editor || !window.jsdraw) return false;
     const token = state.autoPlaceToken;
     const stageW = els.canvasStage ? (els.canvasStage.clientWidth || 1000) : 1000;
-    const mediaList = extractVisibleQuestionMedia(q).slice(0, 3);
+    const mediaList = extractVisibleQuestionMedia(q);
     const hasDiagrams = mediaList.length > 0;
     const isImageOnly = isImageOnlyQuestion(q, mediaList);
     const prefFigW = Number(figureWidthOverride) > 0
@@ -11422,7 +12559,9 @@ if (typeof window !== 'undefined' && !window.WhiteboardInkEngine) {
 
       const jd = window.jsdraw;
       const vp = state.editor.viewport;
-      const leftScreen = Math.max(24, Math.round((stageW - rendered.logicalWidth) / 2));
+      // #70 Part 3: 异步渲染题卡期间右侧伴学侧栏可能刚展开，重新读取实时舞台宽度以确保严格居中
+      const liveStageW = els.canvasStage ? (els.canvasStage.clientWidth || stageW) : stageW;
+      const leftScreen = Math.max(24, Math.round((liveStageW - rendered.logicalWidth) / 2));
       const topScreen = 64;
       const worldTopLeft = vp.screenToCanvas(jd.Vec2.of(leftScreen, topScreen));
       const vpScale = typeof vp.getScaleFactor === 'function' ? (vp.getScaleFactor() || 1) : 1;
@@ -11434,7 +12573,7 @@ if (typeof window !== 'undefined' && !window.WhiteboardInkEngine) {
       state.questionCardRegions = Array.isArray(rendered.regions) ? rendered.regions : [];
       state.questionCardRegionsQuestionId = `${String(q.id || '')}|${layout.cardWidth}|${layout.figureWidth}|${layout.layoutMode}|0`;
       state.activeCardLayout = { ...layout, legacy: false };
-      state.lastStageWidth = stageW;
+      state.lastStageWidth = liveStageW;
       state.lastAutoScale = vpScale;
 
       if (auto) {
@@ -11479,7 +12618,7 @@ if (typeof window !== 'undefined' && !window.WhiteboardInkEngine) {
     const editor = state.editor;
     const jd = window.jsdraw;
     if (!q || !editor?.image || !editor?.viewport || !jd) return false;
-    const mediaList = extractVisibleQuestionMedia(q).slice(0, 3);
+    const mediaList = extractVisibleQuestionMedia(q);
     if (mediaList.length === 0) return false;
     const oldCard = findLiveQuestionCardElement();
     if (!oldCard) {
@@ -12455,13 +13594,15 @@ if (typeof window !== 'undefined' && !window.WhiteboardInkEngine) {
     setSaveBadge('正在保存…', 'dirty');
     try {
       const svg = exportSvgText();
-      const previewDataUrl = await exportCompositedPngDataUrl();
       const tel = state.monitor
         ? (typeof state.monitor.telemetry === 'function' ? state.monitor.telemetry() : state.monitor.getTelemetry?.())
         : null;
       const strokeCount = tel && typeof tel.stroke_count === 'number'
         ? tel.stroke_count
         : (state.board.stroke_count || 0);
+      // #70 Part 5: 初始自动贴题且 0 笔迹时跳过耗时的 2x PNG 二次编码，避免打开白板 500ms 后主线程掉帧
+      const skipHeavyPreview = Boolean(markQuestionPlaced && strokeCount === 0);
+      const previewDataUrl = skipHeavyPreview ? '' : await exportCompositedPngDataUrl();
       const body = {
         svg,
         preview_data_url: previewDataUrl,
@@ -12804,6 +13945,8 @@ if (typeof window !== 'undefined' && !window.WhiteboardInkEngine) {
         } else {
           await editor.loadFromSVG(boardData.svg, true);
         }
+        // #87 P0: 从保存的 SVG data-wb-shape 属性无损恢复参数化几何与圆内接多边形元数据
+        restoreParametricShapesFromSvg(boardData.svg, editor);
         // loadFrom 默认会把导出矩形居中缩放，恢复 1:1 顶部对齐视野并在当前可用舞台内自适应居中，避免被右侧伴学栏遮挡
         reframeBoardForStage({ mode: 'initial' });
       }
@@ -13330,14 +14473,59 @@ if (typeof window !== 'undefined' && !window.WhiteboardInkEngine) {
     els.brainBtn.dataset.tip = `快脑：${fastDesc} · 慢脑：${slowDesc}（点击切换）`;
   }
 
-  function fillBrainModelDatalist(datalistEl, models) {
-    if (!datalistEl) return;
-    datalistEl.innerHTML = '';
-    (models || []).forEach((name) => {
+  const WB_CUSTOM_MODEL_OPT = '__custom__';
+
+  function wbSettingsHrefWithReturn(hash = '#apiSettingsCredentialPanel') {
+    const ret = `${window.location.pathname}${window.location.search || ''}`;
+    return `/settings?return=${encodeURIComponent(ret)}${hash}`;
+  }
+
+  function syncWhiteboardSettingsLinks() {
+    document.querySelectorAll('a[href^="/settings"]').forEach((anchor) => {
+      const raw = anchor.getAttribute('href') || '';
+      const hashIdx = raw.indexOf('#');
+      const hash = hashIdx >= 0 ? raw.slice(hashIdx) : '#apiSettingsCredentialPanel';
+      anchor.setAttribute('href', wbSettingsHrefWithReturn(hash));
+    });
+  }
+
+  function fillBrainModelSelect(selectEl, inputEl, models, targetValue) {
+    if (!selectEl) return;
+    const clean = Array.from(new Set((models || []).map((m) => String(m || '').trim()).filter(Boolean)));
+    const val = String(targetValue || '').trim();
+    selectEl.innerHTML = '';
+    clean.forEach((name) => {
       const opt = document.createElement('option');
       opt.value = name;
-      datalistEl.appendChild(opt);
+      opt.textContent = name;
+      selectEl.appendChild(opt);
     });
+    const customOpt = document.createElement('option');
+    customOpt.value = WB_CUSTOM_MODEL_OPT;
+    customOpt.textContent = '自定义模型 ID…';
+    selectEl.appendChild(customOpt);
+
+    const isCustom = Boolean(val) && !clean.includes(val);
+    if (isCustom) {
+      selectEl.value = WB_CUSTOM_MODEL_OPT;
+    } else if (val && clean.includes(val)) {
+      selectEl.value = val;
+    } else if (clean.length) {
+      selectEl.value = clean[0];
+    } else {
+      selectEl.value = WB_CUSTOM_MODEL_OPT;
+    }
+    if (inputEl) {
+      inputEl.value = selectEl.value === WB_CUSTOM_MODEL_OPT ? val : selectEl.value;
+      inputEl.hidden = selectEl.value !== WB_CUSTOM_MODEL_OPT;
+    }
+  }
+
+  function currentBrainModelValue(selectEl, inputEl) {
+    if (selectEl && selectEl.value && selectEl.value !== WB_CUSTOM_MODEL_OPT) {
+      return String(selectEl.value).trim();
+    }
+    return String(inputEl?.value || '').trim();
   }
 
   function setBrainStatusText(el, text, tone = '') {
@@ -13406,14 +14594,17 @@ if (typeof window !== 'undefined' && !window.WhiteboardInkEngine) {
         els.brainFastProvider.disabled = state.brainBusy;
 
         const selectedEng = engines.find((e) => e.provider === targetProv);
-        fillBrainModelDatalist(els.brainFastModelList, selectedEng?.models || []);
-        if (els.brainFastModel) {
-          els.brainFastModel.disabled = state.brainBusy;
-          if (!preserveInputs && document.activeElement !== els.brainFastModel) {
-            const savedModel = settings.fast_provider === targetProv ? (settings.fast_model || '') : '';
-            els.brainFastModel.value = savedModel || selectedEng?.models?.[0] || '';
-          }
+        if (!preserveInputs) {
+          const savedModel = settings.fast_provider === targetProv ? (settings.fast_model || '') : '';
+          fillBrainModelSelect(
+            els.brainFastModelSelect,
+            els.brainFastModel,
+            selectedEng?.models || [],
+            savedModel || selectedEng?.models?.[0] || '',
+          );
         }
+        if (els.brainFastModelSelect) els.brainFastModelSelect.disabled = state.brainBusy;
+        if (els.brainFastModel) els.brainFastModel.disabled = state.brainBusy;
         if (selectedEng && !selectedEng.configured) {
           setBrainStatusText(els.brainFastStatus, '该服务商还没填密钥，请先点下方去填写', 'is-error');
         } else if (!preserveInputs) {
@@ -13426,6 +14617,9 @@ if (typeof window !== 'undefined' && !window.WhiteboardInkEngine) {
         }
         if (els.brainFastSaveBtn) {
           els.brainFastSaveBtn.disabled = state.brainBusy || Boolean(selectedEng && !selectedEng.configured);
+        }
+        if (els.brainFastTestBtn) {
+          els.brainFastTestBtn.disabled = state.brainBusy || Boolean(selectedEng && !selectedEng.configured);
         }
       }
     }
@@ -13452,16 +14646,15 @@ if (typeof window !== 'undefined' && !window.WhiteboardInkEngine) {
 
       const selectedSlowEng = intakeEngines.find((e) => e.provider === targetSlowProv);
       const modelChoices = state.intakeModels?.[targetSlowProv] || selectedSlowEng?.models || [];
-      fillBrainModelDatalist(els.brainSlowModelList, modelChoices);
-      if (els.brainSlowModel) {
-        els.brainSlowModel.disabled = state.brainBusy;
-        if (!preserveInputs && document.activeElement !== els.brainSlowModel) {
-          els.brainSlowModel.value = (intakeCfg && intakeCfg.provider === targetSlowProv)
-            ? (intakeCfg.model || '')
-            : (selectedSlowEng?.default_model || modelChoices[0] || '');
-        }
+      if (!preserveInputs) {
+        const targetSlowModel = (intakeCfg && intakeCfg.provider === targetSlowProv)
+          ? (intakeCfg.model || '')
+          : (selectedSlowEng?.default_model || modelChoices[0] || '');
+        fillBrainModelSelect(els.brainSlowModelSelect, els.brainSlowModel, modelChoices, targetSlowModel);
       }
-      const currentModel = String(els.brainSlowModel?.value || '').trim();
+      if (els.brainSlowModelSelect) els.brainSlowModelSelect.disabled = state.brainBusy;
+      if (els.brainSlowModel) els.brainSlowModel.disabled = state.brainBusy;
+      const currentModel = currentBrainModelValue(els.brainSlowModelSelect, els.brainSlowModel);
       const sameAsSaved = Boolean(
         intakeCfg && intakeCfg.provider === targetSlowProv && currentModel === String(intakeCfg.model || '').trim(),
       );
@@ -13476,8 +14669,11 @@ if (typeof window !== 'undefined' && !window.WhiteboardInkEngine) {
         } else if (sameAsSaved && intakeCfg.ready) {
           els.brainSlowBadge.textContent = '已测通';
           els.brainSlowBadge.className = 'wb-brain-badge is-ok';
+        } else if (sameAsSaved) {
+          els.brainSlowBadge.textContent = '已生效';
+          els.brainSlowBadge.className = 'wb-brain-badge is-ok';
         } else {
-          els.brainSlowBadge.textContent = '待测试';
+          els.brainSlowBadge.textContent = '未保存';
           els.brainSlowBadge.className = 'wb-brain-badge';
         }
       }
@@ -13486,8 +14682,10 @@ if (typeof window !== 'undefined' && !window.WhiteboardInkEngine) {
           setBrainStatusText(els.brainSlowStatus, '这个引擎还没填密钥，请先点下方填写', 'is-error');
         } else if (sameAsSaved && intakeCfg?.ready) {
           setBrainStatusText(els.brainSlowStatus, `已就绪 · ${intakeCfg.resolved_model || intakeCfg.model}`, 'is-ok');
+        } else if (sameAsSaved) {
+          setBrainStatusText(els.brainSlowStatus, `当前：${intakeCfg.model}（可随时测速）`, 'is-ok');
         } else {
-          setBrainStatusText(els.brainSlowStatus, '修改后点「保存并测试」立即生效');
+          setBrainStatusText(els.brainSlowStatus, '选完下拉模型即自动生效');
         }
       }
       if (els.brainSlowTestBtn) {
@@ -13532,6 +14730,7 @@ if (typeof window !== 'undefined' && !window.WhiteboardInkEngine) {
     els.brainPopover.hidden = !willOpen;
     els.brainBtn.setAttribute('aria-expanded', String(willOpen));
     if (willOpen) {
+      syncWhiteboardSettingsLinks();
       renderBrainDrawer({ preserveInputs: false });
       void loadBrainDrawerData();
     }
@@ -13589,7 +14788,7 @@ if (typeof window !== 'undefined' && !window.WhiteboardInkEngine) {
   async function saveBrainFastCustom() {
     if (state.brainBusy) return;
     const provider = String(els.brainFastProvider?.value || '').trim();
-    const model = String(els.brainFastModel?.value || '').trim();
+    const model = currentBrainModelValue(els.brainFastModelSelect, els.brainFastModel);
     if (!provider || !model) {
       setBrainStatusText(els.brainFastStatus, '请选择服务商并填写模型 ID', 'is-error');
       return;
@@ -13620,36 +14819,71 @@ if (typeof window !== 'undefined' && !window.WhiteboardInkEngine) {
     }
   }
 
-  async function saveAndTestBrainSlow() {
-    if (state.brainBusy) return;
+  async function saveBrainSlowModel({ silent = false } = {}) {
+    if (state.brainBusy) return false;
     const provider = String(els.brainSlowProvider?.value || '').trim();
-    const model = String(els.brainSlowModel?.value || '').trim();
+    const model = currentBrainModelValue(els.brainSlowModelSelect, els.brainSlowModel);
     if (!provider || !model) {
       setBrainStatusText(els.brainSlowStatus, '请选择服务商并填写慢脑模型 ID', 'is-error');
-      return;
+      return false;
     }
     state.brainBusy = true;
-    setBrainStatusText(els.brainSlowStatus, '正在保存并测试连接…');
+    setBrainStatusText(els.brainSlowStatus, '正在保存慢脑…');
     renderBrainDrawer({ preserveInputs: true });
     try {
       const payload = await apiJson('/api/intake-agent/config', {
         method: 'POST',
-        body: JSON.stringify({ action: 'test', provider, model }),
+        body: JSON.stringify({ action: 'save', provider, model }),
       });
       state.intakeConfig = payload.config || state.intakeConfig;
       state.intakeEngines = Array.isArray(payload.engines) ? payload.engines : state.intakeEngines;
       state.intakeModels = payload.models || state.intakeModels;
       await refreshCompanionApiStatus();
-      const resolved = state.intakeConfig?.resolved_model || model;
-      setBrainStatusText(els.brainSlowStatus, `测试通过 · ${resolved}`, 'is-ok');
-      showToast(`慢脑已测通并切换为 ${resolved}`, 'success', 2400);
+      setBrainStatusText(els.brainSlowStatus, `已切换 · ${model}`, 'is-ok');
+      if (!silent) showToast(`慢脑已切换为 ${model}`, 'success', 2000);
+      return true;
     } catch (err) {
-      setBrainStatusText(els.brainSlowStatus, err.message || '慢脑连接测试失败', 'is-error');
-      showToast(err.message || '慢脑连接测试失败', 'error', 3200);
+      setBrainStatusText(els.brainSlowStatus, err.message || '保存慢脑失败', 'is-error');
+      showToast(err.message || '保存慢脑失败', 'error', 3000);
+      return false;
     } finally {
       state.brainBusy = false;
       renderBrainDrawer({ preserveInputs: true });
     }
+  }
+
+  async function testBrainModelNonBlocking(role) {
+    const isSlow = role === 'slow';
+    const provider = String((isSlow ? els.brainSlowProvider : els.brainFastProvider)?.value || '').trim();
+    const model = currentBrainModelValue(
+      isSlow ? els.brainSlowModelSelect : els.brainFastModelSelect,
+      isSlow ? els.brainSlowModel : els.brainFastModel,
+    );
+    const statusEl = isSlow ? els.brainSlowStatus : els.brainFastStatus;
+    if (!provider || !model) {
+      setBrainStatusText(statusEl, '请先选择服务商与模型 ID', 'is-error');
+      return;
+    }
+    setBrainStatusText(statusEl, '正在测试连通性…');
+    try {
+      const res = await apiJson('/api/whiteboards/companion/test', {
+        method: 'POST',
+        body: JSON.stringify({ provider, model, role: isSlow ? 'slow' : 'fast' }),
+      });
+      if (res.ok) {
+        setBrainStatusText(statusEl, res.message || `测通 · ${res.latency_ms ?? 0}ms`, 'is-ok');
+      } else {
+        setBrainStatusText(statusEl, res.error || '探测未通过（不影响使用）', 'is-warn');
+      }
+    } catch (err) {
+      setBrainStatusText(statusEl, `${err.message || '测试异常'}（不影响使用）`, 'is-warn');
+    }
+  }
+
+  async function saveAndTestBrainSlow() {
+    if (state.brainBusy) return;
+    const saved = await saveBrainSlowModel({ silent: true });
+    if (saved) await testBrainModelNonBlocking('slow');
   }
 
   function loadDynamicScript(src) {
@@ -13755,6 +14989,7 @@ if (typeof window !== 'undefined' && !window.WhiteboardInkEngine) {
   }
 
   async function refreshCompanionApiStatus() {
+    const prevStageW = els.canvasStage ? (els.canvasStage.clientWidth || 0) : 0;
     try {
       if (window.TugPlugins?.loadActive) {
         const snap = await window.TugPlugins.loadActive({ force: true }).catch(() => null);
@@ -13766,6 +15001,10 @@ if (typeof window !== 'undefined' && !window.WhiteboardInkEngine) {
       }
       const data = await apiJson('/api/whiteboards/companion/status');
       applyCompanionStatusUI(data);
+      const nextStageW = els.canvasStage ? (els.canvasStage.clientWidth || 0) : 0;
+      if (prevStageW > 0 && nextStageW > 0 && Math.abs(nextStageW - prevStageW) > 12) {
+        requestAnimationFrame(() => reframeBoardForStage({ mode: 'reflow', prevStageWidth: prevStageW }));
+      }
       if (state.board && state.companionPluginActive) {
         scheduleSilentPrethink(state.board);
         scheduleBoardGreeting(state.board);
@@ -13773,6 +15012,24 @@ if (typeof window !== 'undefined' && !window.WhiteboardInkEngine) {
     } catch (_) {
       applyCompanionPluginAvailability(false);
     }
+  }
+
+  let _companionSettingsLoadPromise = null;
+  function ensureCompanionPluginSettingsLoaded() {
+    if (window.CompanionPluginSettings?.openModal) return Promise.resolve(window.CompanionPluginSettings);
+    if (_companionSettingsLoadPromise) return _companionSettingsLoadPromise;
+    _companionSettingsLoadPromise = new Promise((resolve) => {
+      const script = document.createElement('script');
+      script.src = '/static/companion-plugin-settings.js?v=2';
+      script.async = true;
+      script.onload = () => resolve(window.CompanionPluginSettings || null);
+      script.onerror = () => {
+        _companionSettingsLoadPromise = null;
+        resolve(null);
+      };
+      document.head.appendChild(script);
+    });
+    return _companionSettingsLoadPromise;
   }
 
   function togglePersonaDrawer(forceOpen) {
@@ -15614,6 +16871,20 @@ if (typeof window !== 'undefined' && !window.WhiteboardInkEngine) {
       const cfg = state.penConfigs[idx];
       if (!cfg) return;
       cfg.thickness = Number(els.popSizeSlider.value) || 3;
+      // #79 Part 3: 拖动期间仅做 O(1) 轻量 rAF 预览，不调 syncPopoverContents 隐藏面板/重建色板/写 localStorage
+      if (state.sliderPreviewRaf) window.cancelAnimationFrame(state.sliderPreviewRaf);
+      state.sliderPreviewRaf = window.requestAnimationFrame(() => {
+        state.sliderPreviewRaf = 0;
+        applyPenConfig(idx, { persist: false });
+        updatePenSizeSliderPreviewLightweight(idx);
+      });
+    });
+    els.popSizeSlider.addEventListener('change', () => {
+      if (!state.openPopoverTool || !state.openPopoverTool.startsWith('pen-')) return;
+      const idx = Number(state.openPopoverTool.slice(4));
+      const cfg = state.penConfigs[idx];
+      if (!cfg) return;
+      cfg.thickness = Number(els.popSizeSlider.value) || 3;
       applyPenConfig(idx, { persist: true });
       syncPopoverContents(state.openPopoverTool);
     });
@@ -15842,6 +17113,15 @@ if (typeof window !== 'undefined' && !window.WhiteboardInkEngine) {
         fitAllContentToView();
       });
     }
+    const feedbackSnapBtn = document.getElementById('wbFeedbackSnapBtn');
+    if (feedbackSnapBtn) {
+      feedbackSnapBtn.addEventListener('click', () => {
+        if (els.exportMenu) els.exportMenu.hidden = true;
+        window.setTimeout(() => {
+          window.TugFeedback?.captureNow?.('whiteboard-menu');
+        }, 40);
+      });
+    }
     if (els.shortcutsBtn) {
       els.shortcutsBtn.addEventListener('click', () => {
         els.exportMenu.hidden = true;
@@ -15867,7 +17147,7 @@ if (typeof window !== 'undefined' && !window.WhiteboardInkEngine) {
     els.popEraserSlider.addEventListener('input', () => {
       state.eraserConfig.thickness = Number(els.popEraserSlider.value) || 14;
       applyEraserConfig();
-      syncPopoverContents('eraser');
+      if (els.popEraserValue) els.popEraserValue.textContent = `${state.eraserConfig.thickness}px`;
     });
     els.clearCanvasBtn.addEventListener('click', () => clearCurrentCanvas());
 
@@ -15908,6 +17188,18 @@ if (typeof window !== 'undefined' && !window.WhiteboardInkEngine) {
     let stylusBarrelPrevTool = null;
     let rightClickDownPt = null;
     els.canvasHost.addEventListener('pointerdown', (evt) => {
+      if (evt.pointerType === 'pen') {
+        state.lastPenActivityAt = Date.now();
+      } else if (evt.pointerType === 'mouse' && Date.now() - (state.lastPenActivityAt || 0) < 320) {
+        return;
+      }
+      if (state.editor?.viewport && window.jsdraw?.Vec2) {
+        const sp = getCanvasHitPointFromClient(evt.clientX, evt.clientY);
+        if (sp) {
+          const cp = state.editor.viewport.screenToCanvas(window.jsdraw.Vec2.of(sp.x, sp.y));
+          state.lastPointerCanvas = { x: cp.x, y: cp.y };
+        }
+      }
       closeToolPopover();
       toggleToolsPopover(false);
       state.spatialPins.forEach((pin) => { pin.open = false; });
@@ -15948,6 +17240,15 @@ if (typeof window !== 'undefined' && !window.WhiteboardInkEngine) {
         hideSnapPill();
       } else {
         rightClickDownPt = null;
+        if (evt.button === 0) {
+          const paramHit = hitParametricHandleAtClient(evt.clientX, evt.clientY);
+          if (paramHit) {
+            evt.stopPropagation();
+            evt.preventDefault();
+            beginParametricHandleDrag(evt, paramHit.entry, paramHit.handle);
+            return;
+          }
+        }
         const movable = evt.button === 0 ? getActiveMovableShapeEntry() : null;
         if (movable) {
           const screenPt = getCanvasHitPointFromClient(evt.clientX, evt.clientY);
@@ -15997,8 +17298,12 @@ if (typeof window !== 'undefined' && !window.WhiteboardInkEngine) {
         }
       }
 
-      // 数位笔侧键（barrel button）按住时临时切换为橡皮擦，抬笔恢复原画笔
-      if (evt.pointerType === 'pen' && (evt.buttons === 2 || evt.button === 5) && String(state.activeTool || '').startsWith('pen-')) {
+      // 数位笔侧键（barrel button，兼容压下笔尖同时按侧键的位掩码 buttons & 2）与尾部橡皮擦（buttons & 32）
+      if (
+        evt.pointerType === 'pen' &&
+        ((evt.buttons & 2) !== 0 || (evt.buttons & 32) !== 0 || evt.button === 5) &&
+        String(state.activeTool || '').startsWith('pen-')
+      ) {
         stylusBarrelPrevTool = state.activeTool;
         selectTool('eraser');
       }
@@ -16070,8 +17375,22 @@ if (typeof window !== 'undefined' && !window.WhiteboardInkEngine) {
     }, true);
 
     els.canvasHost.addEventListener('pointermove', (evt) => {
-      if (state.shapeDrag?.active || state.imageDrag?.active || state.cardFigDrag?.active) return;
+      if (evt.pointerType === 'pen') {
+        state.lastPenActivityAt = Date.now();
+      } else if (evt.pointerType === 'mouse' && Date.now() - (state.lastPenActivityAt || 0) < 320) {
+        return;
+      }
+      if (state.editor?.viewport && window.jsdraw?.Vec2) {
+        const sp = getCanvasHitPointFromClient(evt.clientX, evt.clientY);
+        if (sp) {
+          const cp = state.editor.viewport.screenToCanvas(window.jsdraw.Vec2.of(sp.x, sp.y));
+          state.lastPointerCanvas = { x: cp.x, y: cp.y };
+        }
+      }
+      if (state.paramHandleDrag?.active || state.shapeDrag?.active || state.imageDrag?.active || state.cardFigDrag?.active) return;
       if (evt.buttons === 0) {
+        const paramHover = Boolean(hitParametricHandleAtClient(evt.clientX, evt.clientY));
+        els.canvasStage?.classList.toggle('is-param-handle-hover', paramHover);
         const screenPt = getCanvasHitPointFromClient(evt.clientX, evt.clientY);
         const movable = getActiveMovableShapeEntry();
         let moveHover = false;
@@ -16145,6 +17464,12 @@ if (typeof window !== 'undefined' && !window.WhiteboardInkEngine) {
         updateImageDrag(evt);
         return;
       }
+      if (state.paramHandleDrag?.active && evt.pointerId === state.paramHandleDrag.pointerId) {
+        evt.preventDefault();
+        evt.stopPropagation();
+        updateParametricHandleDrag(evt);
+        return;
+      }
       if (state.shapeDrag?.active && evt.pointerId === state.shapeDrag.pointerId) {
         evt.preventDefault();
         evt.stopPropagation();
@@ -16161,8 +17486,16 @@ if (typeof window !== 'undefined' && !window.WhiteboardInkEngine) {
       if (state.imageDrag?.active && evt.pointerId === state.imageDrag.pointerId) {
         cancelImageDrag();
       }
+      if (state.paramHandleDrag?.active && evt.pointerId === state.paramHandleDrag.pointerId) {
+        cancelParametricHandleDrag();
+      }
       if (state.shapeDrag?.active && evt.pointerId === state.shapeDrag.pointerId) {
         cancelShapeDrag();
+      }
+      if (stylusBarrelPrevTool) {
+        const restore = stylusBarrelPrevTool;
+        stylusBarrelPrevTool = null;
+        selectTool(restore);
       }
     }, true);
 
@@ -16191,6 +17524,10 @@ if (typeof window !== 'undefined' && !window.WhiteboardInkEngine) {
           rightClickDownPt = null;
         }
         finishImageDrag(evt);
+        return;
+      }
+      if (state.paramHandleDrag?.active && evt.pointerId === state.paramHandleDrag.pointerId) {
+        finishParametricHandleDrag();
         return;
       }
       if (state.shapeDrag?.active && evt.pointerId === state.shapeDrag.pointerId) {
@@ -16229,25 +17566,52 @@ if (typeof window !== 'undefined' && !window.WhiteboardInkEngine) {
       }
     }, true);
 
+    window.addEventListener('copy', (evt) => {
+      if (isEditableTarget(evt.target) || isEditableTarget(document.activeElement)) return;
+      const elems = getActiveSelectedElements();
+      if (!elems.length) return;
+      if (copyElementsToCanvasClipboard(elems)) {
+        evt.preventDefault();
+        try {
+          evt.clipboardData?.setData('application/x-tiyouju-wb', String(state.canvasClipboard.copiedAt));
+          evt.clipboardData?.setData('text/plain', '');
+        } catch (_) {}
+      }
+    }, true);
+
     window.addEventListener('paste', (evt) => {
       if (isEditableTarget(evt.target) || isEditableTarget(document.activeElement)) return;
-      const items = evt.clipboardData && evt.clipboardData.items;
-      if (!items || !items.length) return;
-      for (const item of items) {
-        if (item.type && item.type.startsWith('image/')) {
-          const file = item.getAsFile();
-          if (!file) continue;
-          evt.preventDefault();
-          evt.stopPropagation();
-          const reader = new FileReader();
-          reader.onload = () => {
-            if (typeof reader.result === 'string') {
-              void insertImageUrlOntoCanvas(reader.result, '粘贴图片');
-            }
-          };
-          reader.readAsDataURL(file);
-          return;
+      const dt = evt.clipboardData;
+      const types = dt && dt.types ? Array.from(dt.types) : [];
+      if (types.includes('application/x-tiyouju-wb') && state.canvasClipboard?.elements?.length) {
+        evt.preventDefault();
+        evt.stopPropagation();
+        pasteCanvasClipboardAt();
+        return;
+      }
+      const items = dt && dt.items;
+      if (items && items.length) {
+        for (const item of items) {
+          if (item.type && item.type.startsWith('image/')) {
+            const file = item.getAsFile();
+            if (!file) continue;
+            evt.preventDefault();
+            evt.stopPropagation();
+            const reader = new FileReader();
+            reader.onload = () => {
+              if (typeof reader.result === 'string') {
+                void insertImageUrlOntoCanvas(reader.result, '粘贴图片');
+              }
+            };
+            reader.readAsDataURL(file);
+            return;
+          }
         }
+      }
+      if (state.canvasClipboard?.elements?.length) {
+        evt.preventDefault();
+        evt.stopPropagation();
+        pasteCanvasClipboardAt();
       }
     }, true);
 
@@ -16343,9 +17707,10 @@ if (typeof window !== 'undefined' && !window.WhiteboardInkEngine) {
       els.closeCompanionBtn.addEventListener('click', () => toggleCompanionPanel(false));
     }
     if (els.companionSettingsBtn) {
-      els.companionSettingsBtn.addEventListener('click', () => {
-        if (window.CompanionPluginSettings?.openModal) {
-          window.CompanionPluginSettings.openModal();
+      els.companionSettingsBtn.addEventListener('click', async () => {
+        const mod = await ensureCompanionPluginSettingsLoaded();
+        if (mod && typeof mod.openModal === 'function') {
+          mod.openModal();
         }
       });
     }
@@ -16549,17 +17914,33 @@ if (typeof window !== 'undefined' && !window.WhiteboardInkEngine) {
       els.brainFastProvider.addEventListener('change', () => {
         const prov = els.brainFastProvider.value;
         const eng = (state.brainEngines || []).find((e) => e.provider === prov);
-        fillBrainModelDatalist(els.brainFastModelList, eng?.models || []);
-        if (els.brainFastModel) {
-          els.brainFastModel.value = eng?.models?.[0] || '';
-        }
+        fillBrainModelSelect(els.brainFastModelSelect, els.brainFastModel, eng?.models || [], eng?.models?.[0] || '');
         if (eng && !eng.configured) {
           setBrainStatusText(els.brainFastStatus, '该服务商还没填密钥，请先点下方去填写', 'is-error');
-        } else {
-          setBrainStatusText(els.brainFastStatus, '点「应用快脑」立即生效');
+        } else if (eng?.models?.[0]) {
+          void saveBrainFastCustom();
         }
         if (els.brainFastSaveBtn) {
           els.brainFastSaveBtn.disabled = state.brainBusy || Boolean(eng && !eng.configured);
+        }
+        if (els.brainFastTestBtn) {
+          els.brainFastTestBtn.disabled = state.brainBusy || Boolean(eng && !eng.configured);
+        }
+      });
+    }
+    if (els.brainFastModelSelect) {
+      els.brainFastModelSelect.addEventListener('change', () => {
+        if (els.brainFastModelSelect.value === WB_CUSTOM_MODEL_OPT) {
+          if (els.brainFastModel) {
+            els.brainFastModel.hidden = false;
+            els.brainFastModel.focus();
+          }
+        } else {
+          if (els.brainFastModel) {
+            els.brainFastModel.hidden = true;
+            els.brainFastModel.value = els.brainFastModelSelect.value;
+          }
+          void saveBrainFastCustom();
         }
       });
     }
@@ -16577,20 +17958,40 @@ if (typeof window !== 'undefined' && !window.WhiteboardInkEngine) {
         void saveBrainFastCustom();
       });
     }
+    if (els.brainFastTestBtn) {
+      els.brainFastTestBtn.addEventListener('click', () => {
+        void testBrainModelNonBlocking('fast');
+      });
+    }
     if (els.brainSlowProvider) {
       els.brainSlowProvider.addEventListener('change', () => {
         const prov = els.brainSlowProvider.value;
         const eng = (state.intakeEngines || []).find((e) => e.provider === prov);
         const choices = state.intakeModels?.[prov] || eng?.models || [];
-        fillBrainModelDatalist(els.brainSlowModelList, choices);
-        if (els.brainSlowModel) {
-          els.brainSlowModel.value = eng?.default_model || choices[0] || '';
-        }
+        const nextModel = eng?.default_model || choices[0] || '';
+        fillBrainModelSelect(els.brainSlowModelSelect, els.brainSlowModel, choices, nextModel);
         renderBrainDrawer({ preserveInputs: true });
         if (eng && !eng.available) {
           setBrainStatusText(els.brainSlowStatus, '这个引擎还没填密钥，请先点下方填写', 'is-error');
+        } else if (nextModel) {
+          void saveBrainSlowModel();
+        }
+      });
+    }
+    if (els.brainSlowModelSelect) {
+      els.brainSlowModelSelect.addEventListener('change', () => {
+        if (els.brainSlowModelSelect.value === WB_CUSTOM_MODEL_OPT) {
+          if (els.brainSlowModel) {
+            els.brainSlowModel.hidden = false;
+            els.brainSlowModel.focus();
+          }
+          renderBrainDrawer({ preserveInputs: true });
         } else {
-          setBrainStatusText(els.brainSlowStatus, '点「保存并测试」立即生效');
+          if (els.brainSlowModel) {
+            els.brainSlowModel.hidden = true;
+            els.brainSlowModel.value = els.brainSlowModelSelect.value;
+          }
+          void saveBrainSlowModel();
         }
       });
     }
@@ -16602,7 +18003,12 @@ if (typeof window !== 'undefined' && !window.WhiteboardInkEngine) {
         if (evt.isComposing || evt.keyCode === 229) return;
         if (evt.key === 'Enter') {
           evt.preventDefault();
-          void saveAndTestBrainSlow();
+          void saveBrainSlowModel();
+        }
+      });
+      els.brainSlowModel.addEventListener('blur', () => {
+        if (!els.brainSlowModel.hidden && String(els.brainSlowModel.value || '').trim()) {
+          void saveBrainSlowModel({ silent: true });
         }
       });
     }
@@ -16875,6 +18281,8 @@ if (typeof window !== 'undefined' && !window.WhiteboardInkEngine) {
         }
         toggleShortcutsModal(false);
         closeToolPopover();
+        cancelParametricHandleDrag();
+        state.activeParamShapeEntry = null;
         cancelShapeDrag();
         clearArmedShapeMove();
         cancelPhotoManipulations();
@@ -16934,6 +18342,45 @@ if (typeof window !== 'undefined' && !window.WhiteboardInkEngine) {
         }
       }
 
+      // #86: 套索选区 Ctrl+C / Ctrl+X / Ctrl+D 与 Ctrl+0 适应视野
+      if ((evt.ctrlKey || evt.metaKey) && !evt.altKey && !evt.shiftKey) {
+        const ctrlKey = evt.key.toLowerCase();
+        if (ctrlKey === '0') {
+          consume();
+          fitAllContentToView({ fromShortcut: true });
+          return;
+        }
+        if (ctrlKey === 'c') {
+          const elems = getActiveSelectedElements();
+          if (elems.length) {
+            consume();
+            copyElementsToCanvasClipboard(elems);
+            return;
+          }
+        }
+        if (ctrlKey === 'x') {
+          const elems = getActiveSelectedElements();
+          if (elems.length && state.editor && window.jsdraw?.Erase) {
+            consume();
+            if (copyElementsToCanvasClipboard(elems)) {
+              state.editor.dispatch(new window.jsdraw.Erase(elems));
+              state.tools.select?.clearSelection?.();
+              hideLassoMagicBar();
+              showToast(`已剪切 ${elems.length} 项，按 Ctrl+V 粘贴`, 'info', 1800);
+            }
+            return;
+          }
+        }
+        if (ctrlKey === 'd') {
+          const elems = getActiveSelectedElements();
+          if (elems.length) {
+            consume();
+            duplicateSelectedElementsOffset(elems);
+            return;
+          }
+        }
+      }
+
       if (!evt.ctrlKey && !evt.metaKey && !evt.altKey) {
         if (evt.key === '?' || (evt.shiftKey && evt.key === '/')) {
           consume();
@@ -16978,7 +18425,6 @@ if (typeof window !== 'undefined' && !window.WhiteboardInkEngine) {
         if (lower === ']') { consume(); adjustActivePenThickness(1); return; }
         if (lower === 'r') { consume(); toggleRuler(); return; }
         if (lower === 'm') { consume(); toggleCurtain(); return; }
-        if (lower === '0') { consume(); fitAllContentToView(); return; }
         if (lower === 'c') {
           consume();
           focusAskInput();
@@ -17203,15 +18649,16 @@ if (typeof window !== 'undefined' && !window.WhiteboardInkEngine) {
     els.brainFastAutoNote = $('wbBrainFastAutoNote');
     els.brainFastCustomBox = $('wbBrainFastCustomBox');
     els.brainFastProvider = $('wbBrainFastProvider');
+    els.brainFastModelSelect = $('wbBrainFastModelSelect');
     els.brainFastModel = $('wbBrainFastModel');
-    els.brainFastModelList = $('wbBrainFastModelList');
     els.brainFastStatus = $('wbBrainFastStatus');
+    els.brainFastTestBtn = $('wbBrainFastTestBtn');
     els.brainFastSaveBtn = $('wbBrainFastSaveBtn');
     els.brainSlowSection = $('wbBrainSlowSection');
     els.brainSlowBadge = $('wbBrainSlowBadge');
     els.brainSlowProvider = $('wbBrainSlowProvider');
+    els.brainSlowModelSelect = $('wbBrainSlowModelSelect');
     els.brainSlowModel = $('wbBrainSlowModel');
-    els.brainSlowModelList = $('wbBrainSlowModelList');
     els.brainSlowStatus = $('wbBrainSlowStatus');
     els.brainSlowTestBtn = $('wbBrainSlowTestBtn');
     els.monitorLink = $('wbMonitorLink');
@@ -17261,7 +18708,9 @@ if (typeof window !== 'undefined' && !window.WhiteboardInkEngine) {
       captureSnapshot: (opts) => captureViewportSnapshotForCompanion(opts || {}),
       getQuestionMeta: () => state.board?.question || null,
       isCompanionActive: () => Boolean(state.companionPluginActive),
-      openCompanionSettings: () => window.CompanionPluginSettings?.openModal?.(),
+      openCompanionSettings: () => {
+      void ensureCompanionPluginSettingsLoaded().then((mod) => mod?.openModal?.());
+    },
       refreshPluginState: () => refreshCompanionApiStatus(),
     };
 

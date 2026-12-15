@@ -158,9 +158,10 @@ test("QB.tidyText 与 renderTypeset 保留教辅栏目起首换行且不误拆�
     ]);
     assert.equal(rendered.replace(/\s+/g, ""), structured.replace(/\s+/g, ""), "不得增删非空白字符");
 
-    // 普通题干里的软换行（非栏目起首）仍应合并，不能被误判为栏目换行
-    assert.equal(QB.tidyText("请按上述\n思路继续计算"), "请按上述思路继续计算");
-    assert.equal(QB.tidyText("已知线段长\n度为 2"), "已知线段长度为2");
+    // 用户在题干中显式按一次回车（单换行）也应原样保留，同时仍清理汉字旁多余空格与换行前后空格
+    assert.equal(QB.tidyText("请按上述\n思路继续计算"), "请按上述\n思路继续计算");
+    assert.equal(QB.tidyText("已知线段长 \n 度为 2"), "已知线段长\n度为2");
+    assert.equal(QB.tidyText("第一行\r\n第二行"), "第一行\n第二行");
   } finally {
     global.document = prevDoc;
     global.katex = prevKatex;

@@ -32,10 +32,10 @@ assert.equal(QB.colourLatex(command, QB.typesetSegments(command)[0], { start: 3,
 const brace = "$x^{3}$";
 assert.equal(QB.colourLatex(brace, QB.typesetSegments(brace)[0], { start: 3, end: 5, exact: true }), null);
 
-// ---- a mark in prose whose spaces and line breaks were tidied marks the same characters
+// ---- a mark in prose whose spaces were tidied marks the same characters while preserving single newlines
 const prose = "某商品的销售 定价为 a 元，\n求利润";
 const tidied = QB.tidyText(prose);
-assert.equal(tidied, "某商品的销售定价为a元，求利润");
+assert.equal(tidied, "某商品的销售定价为a元，\n求利润");
 const ding = prose.indexOf("定");
 assert.deepEqual(QB.tidiedMarks(prose, tidied, 0, [{ start: ding, end: ding + 1, kind: "spot" }]),
   [{ start: tidied.indexOf("定"), end: tidied.indexOf("定") + 1, kind: "spot" }]);

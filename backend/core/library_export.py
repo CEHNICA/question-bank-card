@@ -4364,9 +4364,28 @@ def _option_columns(item, options, *, text_width_mm=178):
             default=0,
         )
         widths.append(max(width * options["font_size"] * 25.4 / 72, image_width))
-    candidates = (
-        (4, 2) if requested != "two" and (len(letters) == 4 or (requested == "four" and len(letters) <= 4)) else (2,)
-    )
+    if requested == "two":
+        candidates = (2,)
+    elif requested == "four":
+        candidates = (4, 2) if len(letters) <= 4 else (2,)
+    elif requested == "single_row":
+        if len(letters) == 5:
+            candidates = (5, 3, 2)
+        elif len(letters) == 3:
+            candidates = (3, 2)
+        elif len(letters) <= 4:
+            candidates = (len(letters), 2)
+        else:
+            candidates = (4, 3, 2)
+    else:
+        if len(letters) == 5:
+            candidates = (5, 3, 2)
+        elif len(letters) == 4:
+            candidates = (4, 2)
+        elif len(letters) == 3:
+            candidates = (3, 2)
+        else:
+            candidates = (2,)
     for columns in candidates:
         # Cell margins and a 10% reserve absorb font/rendering variation.
         if max(widths) <= (text_width_mm / columns - 4.0) * 0.90:

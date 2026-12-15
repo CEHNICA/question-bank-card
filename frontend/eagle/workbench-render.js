@@ -22,15 +22,59 @@
       const docId = options.docId || '';
       const number = options.number == null ? qNum : options.number;
       const multi = options.multi || 'grid';
+      const pubId = options.pubId || '';
+      const rawFiguresAll = Array.isArray(options.rawFigures) ? options.rawFigures : null;
+      const figIndexOf = (f) => (rawFiguresAll ? rawFiguresAll.indexOf(f) : -1);
       const keyOf = (f) => (typeof figureLayoutKey === 'function' ? figureLayoutKey(f, docId, number) : '');
       const layoutOf = (f) => {
         if (typeof figureLayoutOf !== 'function') return 'auto';
         const own = figureLayoutOf(f, docId, number);
         return own === 'auto' ? 'auto' : own;
       };
+      const computeWrap = (f, hasAnchor) => {
+        const lay = layoutOf(f);
+        if (lay === 'inline' || lay === 'behind' || lay === 'block') return lay;
+        if (typeof window !== 'undefined' && window.QBRender && typeof window.QBRender.computeFigureLayout === 'function') {
+          const res = window.QBRender.computeFigureLayout({
+            widthMm: f && f.width_mm != null ? Number(f.width_mm) : null,
+            columnWidthMm: 178,
+            layout: lay === 'float' ? 'right' : lay === 'float-left' ? 'left' : lay,
+            hasAnchor,
+            hasRowGroup: Boolean(f && typeof f.row_group === 'string' && f.row_group.trim()),
+            stemLength: src.trim().length,
+            mode: 'display',
+          });
+          if (res.wrapMode === 'left') return 'float-left';
+          if (res.wrapMode === 'right') return 'float';
+          return 'block';
+        }
+        return lay;
+      };
       const kept = eagleFigureAnchors(src, figs);
       if (!kept.length) {
-        return formatEagleStemBlocksHtml(src) + eagleFigureGridHtml(figs, qNum, { multi, docId, number, figKeyOf: keyOf, layoutFor: layoutOf });
+        // 与编辑预览对齐：未锚定但处于右上/左上环绕（含长题干 auto 浮图）的图挂在题干首部，让正文自然环绕。
+        const topFloats = [];
+        const tailFigs = [];
+        figs.forEach((f) => {
+          const resolved = computeWrap(f, false);
+          if (resolved === 'float' || resolved === 'float-left') {
+            topFloats.push({ f, layout: resolved });
+          } else {
+            tailFigs.push(f);
+          }
+        });
+        if (topFloats.length) {
+          const leadHtml = topFloats.map(({ f, layout }) =>
+            eagleFigureHtml(f, qNum, {
+              layout, anchored: true, figKey: keyOf(f), docId, number, pubId, figIndex: figIndexOf(f),
+            })
+          ).join('');
+          const tailHtml = tailFigs.length
+            ? eagleFigureGridHtml(tailFigs, qNum, { multi, docId, number, pubId, rawFigures: rawFiguresAll, figKeyOf: keyOf, layoutFor: layoutOf })
+            : '';
+          return leadHtml + formatEagleStemBlocksHtml(src) + tailHtml;
+        }
+        return formatEagleStemBlocksHtml(src) + eagleFigureGridHtml(figs, qNum, { multi, docId, number, pubId, rawFigures: rawFiguresAll, figKeyOf: keyOf, layoutFor: layoutOf });
       }
       const used = new Set(kept.map(hit => hit.f));
       const parts = [];
@@ -43,17 +87,22 @@
         parts.push(formatEagleStemBlocksHtml(src.slice(cursor, hit.end)));
         const batch = kept.slice(idx, endIdx).map(item => item.f);
         if (batch.length >= 2) {
-          parts.push(eagleFigureGridHtml(batch, qNum, { multi, docId, number, figKeyOf: keyOf, layoutFor: layoutOf }));
+          parts.push(eagleFigureGridHtml(batch, qNum, { multi, docId, number, pubId, rawFigures: rawFiguresAll, figKeyOf: keyOf, layoutFor: layoutOf }));
         } else {
-          const layout = layoutOf(hit.f);
+          const layout = computeWrap(hit.f, true);
           const anchored = layout === 'auto' || layout === 'float' || layout === 'float-left';
-          parts.push(eagleFigureHtml(hit.f, qNum, { layout: layout === 'auto' ? 'anchor' : layout, anchored, figKey: keyOf(hit.f), docId, number }));
+          parts.push(eagleFigureHtml(hit.f, qNum, {
+            layout: layout === 'auto' ? 'anchor' : layout, anchored, figKey: keyOf(hit.f), docId, number, pubId, figIndex: figIndexOf(hit.f),
+          }));
         }
         cursor = hit.end;
         idx = endIdx;
       }
       parts.push(formatEagleStemBlocksHtml(src.slice(cursor)));
-      parts.push(eagleFigureGridHtml(figs.filter(f => !used.has(f)), qNum, { multi, docId, number, figKeyOf: keyOf, layoutFor: layoutOf }));
+      const unanchoredRest = figs.filter(f => !used.has(f));
+      if (unanchoredRest.length) {
+        parts.push(eagleFigureGridHtml(unanchoredRest, qNum, { multi, docId, number, pubId, rawFigures: rawFiguresAll, figKeyOf: keyOf, layoutFor: layoutOf }));
+      }
       return parts.join('');
     }
 

@@ -43,4 +43,21 @@ assert.equal(Edits.reviewedPrefill(source, { value: "字", start: 0, end: source
 assert.deepEqual(Edits.reviewedPrefill("", { value: "答案" }), { value: "答案", start: 0, end: 2 });
 assert.equal(Edits.reviewedPrefill("旧答案", { value: "新答案", before: "另一道题" }), null);
 
+// #72 Part 2: inline \(...\) length must NOT drop the last character of the body,
+// decimal/formula expressions inside $...$ must map cleanly, and CSS zoom != 1 must
+// not drift highlight overlay coordinates.
+const parenFormula = "求 \\(x+1\\) 的值";
+const parenSeg = QB.typesetSegments(parenFormula).find((part) => part.type === "math");
+assert.ok(parenSeg, "\\(...\\) must be parsed as math segment");
+assert.equal(parenFormula.slice(parenSeg.start, parenSeg.end), "\\(x+1\\)");
+assert.equal(parenSeg.latex, "x+1");
+
+const decimalFormula = "计算 $f = \\mu N = 0.2 \\times 10 = 2$。";
+const decSeg = QB.typesetSegments(decimalFormula).find((part) => part.type === "math");
+assert.equal(decSeg.latex, "f = \\mu N = 0.2 \\times 10 = 2");
+
+const qbRenderSrc = require("node:fs").readFileSync(require("node:path").join(__dirname, "qb-render.js"), "utf8");
+assert.match(qbRenderSrc, /effectiveZoom/, "previewSelection overlay must compensate for CSS zoom");
+assert.match(qbRenderSrc, /raw\.startsWith\("\\\\\("\) \? 2 : 1/, "\\(...\\) delimiter length must be 2 on each side");
+
 console.log("preview selection source mapping checks: OK");

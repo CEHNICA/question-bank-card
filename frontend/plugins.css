@@ -2353,6 +2353,58 @@
   cursor: not-allowed;
 }
 
+/* 模型标准下拉 + 自定义 ID 展开 + 非阻塞测试按钮 */
+.tug-model-combo {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  min-width: 0;
+}
+
+.tug-model-select-row {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+}
+
+.tug-model-select {
+  flex: 1 1 auto;
+  min-width: 0;
+}
+
+.tug-model-test-btn {
+  flex: 0 0 auto;
+  white-space: nowrap;
+}
+
+.tug-model-custom-input[hidden] {
+  display: none !important;
+}
+
+.tug-test-status {
+  font-size: 11.5px;
+  line-height: 1.45;
+  color: #57534e;
+}
+
+.tug-test-status.is-success {
+  color: #0e7c5c;
+  font-weight: 500;
+}
+
+.tug-test-status.is-warn {
+  color: #b45309;
+}
+
+.tug-test-status.is-error {
+  color: #b91c1c;
+}
+
+#apiFastApplyBtn.is-dirty {
+  box-shadow: 0 0 0 2px rgba(14, 124, 92, 0.25);
+}
+
 /* 手写白板独立设置弹窗 */
 .tug-plugin-dialog.tug-wb-settings-dialog {
   width: min(640px, calc(100vw - 28px));

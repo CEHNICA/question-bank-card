@@ -74,6 +74,12 @@
     outline-offset: 2px;
   }
 
+  /* 独立 /settings 页程序聚焦 <h1> 标题用于无障碍读屏，不应套上绿色焦点方框 */
+  body.entry-page #settingsTitle:focus,
+  body.entry-page #settingsTitle:focus-visible {
+    outline: none;
+  }
+
   /* 定制精工复选框：全站所有勾选框（题卡、全选、导出选项、录题勾选）彻底告别默认蓝框 */
   body.tug-eagle-body input[type="checkbox"]:not([role="switch"]),
   body.entry-page input[type="checkbox"]:not([role="switch"]),
@@ -2934,14 +2940,25 @@
    * D. 设置页（/settings 与 /eagle 偏好弹窗）—— 完整遵循 AGENTS.md 五区规范
    * ======================================================================== */
 
+  html.qb-boot-settings .layout {
+    display: none !important;
+  }
+
+  html.qb-boot-settings,
   html:has(#settingsHome:not([hidden])),
-  body.entry-page:has(#settingsHome:not([hidden])),
   body.settings-open {
     min-height: 100vh;
     background:
       radial-gradient(54% 46% at 10% 8%, rgba(16, 185, 129, 0.07) 0%, transparent 66%),
       radial-gradient(46% 42% at 92% 92%, rgba(217, 155, 56, 0.08) 0%, transparent 66%),
       #f5f8f7 !important;
+  }
+
+  body.entry-page:has(#settingsHome:not([hidden])),
+  html.qb-boot-settings body.entry-page {
+    min-height: 100vh;
+    display: flow-root;
+    background: transparent !important;
   }
 
   .settings-home {

@@ -38,12 +38,17 @@
   ];
 
   const SIZE_PRESETS = [
-    { label: "小 45", mm: 45 },
-    { label: "中 70", mm: 70 },
-    { label: "大 105", mm: 105 },
+    { label: "小 30%", mm: 53 },
+    { label: "中 50%", mm: 89 },
+    { label: "大 70%", mm: 125 },
     { label: "满宽", mm: 178 },
     { label: "还原", mm: null },
   ];
+
+  function formatSizeBadge(mm, snapped = false) {
+    const pct = Math.max(1, Math.min(100, Math.round((mm / MAX_MM) * 100)));
+    return snapped ? `${mm.toFixed(1)} mm · ${pct}% · 吸附` : `${mm.toFixed(1)} mm · ${pct}%`;
+  }
 
   function clampMm(value) {
     const n = Number(value);
@@ -650,7 +655,7 @@
       const badge = doc.createElement("span");
       badge.className = "qb-fig-size-badge";
       const initMm = clampMm(startWidthPx / PX_PER_MM) || 60;
-      badge.textContent = `${initMm.toFixed(1)} mm`;
+      badge.textContent = formatSizeBadge(initMm, false);
       frame.append(badge);
 
       activeResize = {
@@ -678,7 +683,7 @@
         activeResize.lastMm = mm;
         frame.classList.add("has-custom-width");
         frame.style.setProperty("--fig-width-mm", `${mm}mm`);
-        badge.textContent = snapped ? `${mm.toFixed(1)} mm · 吸附` : `${mm.toFixed(1)} mm`;
+        badge.textContent = formatSizeBadge(mm, snapped);
         badge.classList.toggle("is-snapped", snapped);
       };
 
@@ -875,6 +880,18 @@
       startDragReposition(event, frame, idx);
     }
 
+    function onContainerDblClick(event) {
+      if (isDisabled() || activeResize || activeDrag) return;
+      if (event.target.closest?.(".qb-fig-handle, .qb-fig-layout-trigger, .qb-fig-action")) return;
+      const frame = event.target.closest?.(".qb-figure[data-fig-index]");
+      if (!frame || !container.contains(frame) || frame.classList.contains("qb-figure-missing")) return;
+      const idx = Number(frame.dataset.figIndex);
+      if (!Number.isInteger(idx)) return;
+      event.preventDefault();
+      event.stopPropagation();
+      select(idx, { openMenu: true });
+    }
+
     function onDocPointerDown(event) {
       if (destroyed || selectedIndex === null) return;
       if (popoverEl && popoverEl.contains(event.target)) return;
@@ -926,6 +943,7 @@
     }
 
     container.addEventListener("pointerdown", onContainerPointerDown);
+    container.addEventListener("dblclick", onContainerDblClick);
     doc.addEventListener("pointerdown", onDocPointerDown, true);
     doc.addEventListener("keydown", onDocKeyDown, true);
     win.addEventListener("resize", onViewportChange);
@@ -955,6 +973,7 @@
         deselect();
         container.classList.remove("qb-fig-editable");
         container.removeEventListener("pointerdown", onContainerPointerDown);
+        container.removeEventListener("dblclick", onContainerDblClick);
         doc.removeEventListener("pointerdown", onDocPointerDown, true);
         doc.removeEventListener("keydown", onDocKeyDown, true);
         win.removeEventListener("resize", onViewportChange);

@@ -56,9 +56,18 @@ assert.match(pluginsJs, /tug-plugin-badge is-version/, "plugins.js 卡片应展�
 assert.match(pluginsJs, /tug-plugin-card-status/, "plugins.js 卡片应就地展示更新进度与状态");
 assert.match(compSettingsJs, /companionDialogVersionBadge/, "伴学插件弹窗头部应显示版本号徽章");
 assert.match(compSettingsJs, /checkCompanionPluginUpdate/, "伴学插件弹窗应内置检查更新入口");
-assert.match(compSettingsJs, /tug-model-quick-picks/, "伴学插件弹窗应提供模型快捷点选胶囊以绕过 datalist 过滤");
+assert.match(compSettingsJs, /tug-model-select/, "伴学插件弹窗应使用标准下拉选择器替代 datalist 过滤与平铺芯片");
+assert.match(compSettingsJs, /自定义模型 ID…/, "伴学插件弹窗模型下拉应包含自定义模型 ID 选项");
+assert.match(compSettingsJs, /apiSlowProviderSelect/, "伴学插件弹窗应补齐慢脑模型配置入口");
+assert.match(compSettingsJs, /\/api\/whiteboards\/companion\/test/, "伴学插件弹窗应接入非阻塞模型连通性测试");
 assert.match(apiJs, /DeepSeek-Flash/, "主设置页 api-settings.js 应包含 MiniMax DeepSeek-Flash 候选");
+assert.doesNotMatch(apiJs, /MiniMax-M3\.1-Flash-Preview/, "主设置页应清理过时的 MiniMax-M3.1-Flash-Preview");
 assert.match(wbHtml, /id="wbStylusSettingsBtn"/, "白板菜单应提供显式手写板与笔触设置直达入口");
+assert.match(appJs, /返回白板/, "/settings 独立页应支持从白板进入后返回原白板");
+const tugThemeCss = fs.readFileSync(path.join(__dirname, "tug-theme.css"), "utf8");
+assert.match(tugThemeCss, /#settingsTitle:focus-visible\s*\{\s*outline:\s*none/, "/settings 标题不应出现绿色焦点方框");
+const apiRedesignCss = fs.readFileSync(path.join(__dirname, "api-redesign.css"), "utf8");
+assert.match(apiRedesignCss, /data-settings-tab="settingsFeedback"\]::before/, "/settings 反馈标签应具备矢量图标");
 
 // 5. 伴学设置弹窗防窄屏右侧裁切（长模型名、分段胶囊、性格卡片均应自适应换行不溢出）
 const pluginsCss = fs.readFileSync(path.join(__dirname, "plugins.css"), "utf8");

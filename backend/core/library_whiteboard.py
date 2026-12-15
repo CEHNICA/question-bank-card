@@ -807,9 +807,11 @@ def companion_settings_payload() -> dict[str, Any] | None:
             timeout=(3.0, 10.0),
         )
         if status_code == 200:
+            from . import intake_agent_settings
             from .version import APP_VERSION
 
             body["override_key"] = plugins.load_companion_override_key(include_secret=False)
+            body["intake"] = intake_agent_settings.public()
             live_ver = str((body.get("status") or {}).get("engine_version") or "").strip()
             body["plugin_version"] = plugins.get_plugin_version(plugins.PLUGIN_COMPANION) or live_ver
             body["app_version"] = APP_VERSION
@@ -881,6 +883,25 @@ def companion_settings_view(request: HttpRequest) -> HttpResponse:
             return JsonResponse({"ok": False, "error": str(exc)}, status=exc.status)
 
     return HttpResponseNotAllowed(["GET", "PUT", "POST"])
+
+
+@csrf_exempt
+def companion_test_view(request: HttpRequest) -> HttpResponse:
+    """Lightweight non-blocking model connectivity test for companion fast/slow models."""
+    if request.method != "POST":
+        return HttpResponseNotAllowed(["POST"])
+    rejected = _guard(request)
+    if rejected:
+        return rejected
+    try:
+        payload = _json_body(request)
+    except WhiteboardError as exc:
+        return JsonResponse({"ok": False, "error": str(exc)}, status=exc.status)
+    provider = str(payload.get("provider") or "").strip()
+    model = str(payload.get("model") or "").strip()
+    role = "slow" if str(payload.get("role") or "").strip() == "slow" else "fast"
+    result = companion_client.test_companion_model(provider, model, role=role)
+    return JsonResponse(result, status=200)
 
 
 @csrf_exempt

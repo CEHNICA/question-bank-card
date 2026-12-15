@@ -4,12 +4,24 @@
   const REQUEST_TIMEOUT_MS = 20000;
   const SLOW_REQUEST_TIMEOUT_MS = 65000;
 
+  const CUSTOM_MODEL_SENTINEL = "__custom__";
+
   const state = {
     host: null,
     dialog: null,
     loading: false,
     data: null,
     draft: null,
+    intakeData: null,
+    slowDraft: { provider: "", model: "" },
+    slowBusy: false,
+    slowTestBusy: false,
+    slowMessage: "",
+    slowTone: "",
+    fastTestBusy: false,
+    fastTestMessage: "",
+    fastTestTone: "",
+    dirtyCustom: false,
     overrideDraft: { provider: "", model: "", base_url: "", api_key: "" },
     fastBusy: false,
     fastMessage: "",
@@ -155,38 +167,102 @@
     }
   }
 
-  function buildModelQuickPicks(models, currentValue, { disabled = false, onPick } = {}) {
+  function settingsHrefWithReturn(hash = "#apiSettingsCredentialPanel") {
+    try {
+      const loc = window.location;
+      if (loc && /^\/whiteboard(?:\/|$)/.test(loc.pathname || "")) {
+        const ret = `${loc.pathname}${loc.search || ""}`;
+        return `/settings?return=${encodeURIComponent(ret)}${hash}`;
+      }
+    } catch (_) { /* ignore */ }
+    return `/settings${hash}`;
+  }
+
+  function buildModelSelectControl({
+    selectId,
+    inputId,
+    models,
+    currentValue,
+    placeholder,
+    disabled = false,
+    allowEmpty = false,
+    emptyLabel = "使用默认模型",
+    onPresetSelect,
+    onCustomInput,
+    onCustomCommit,
+    testButton = null,
+  }) {
     const cleanModels = Array.from(
       new Set((Array.isArray(models) ? models : []).map((m) => String(m || "").trim()).filter(Boolean))
     );
-    if (!cleanModels.length) return null;
-    const wrap = createEl("div", "tug-model-quick-picks");
-    wrap.setAttribute("role", "group");
-    wrap.setAttribute("aria-label", "推荐模型快选");
-    const chips = [];
-    const syncActive = (val) => {
-      const target = String(val || "").trim();
-      for (const item of chips) {
-        const active = item.model === target;
-        item.btn.className = `tug-model-pick-chip${active ? " is-active" : ""}`;
-        item.btn.setAttribute("aria-pressed", active ? "true" : "false");
-      }
-    };
-    for (const modelId of cleanModels) {
-      const active = modelId === String(currentValue || "").trim();
-      const btn = createEl("button", `tug-model-pick-chip${active ? " is-active" : ""}`, modelId);
-      btn.type = "button";
-      btn.dataset.modelPick = modelId;
-      btn.disabled = Boolean(disabled);
-      btn.setAttribute("aria-pressed", active ? "true" : "false");
-      btn.addEventListener("click", () => {
-        if (typeof onPick === "function") onPick(modelId);
-        syncActive(modelId);
-      });
-      chips.push({ model: modelId, btn });
-      wrap.append(btn);
+    const val = String(currentValue || "").trim();
+    const isCustom = Boolean(val) && !cleanModels.includes(val);
+
+    const wrap = createEl("div", "tug-model-combo");
+    const row = createEl("div", "tug-model-select-row");
+    const select = createEl("select", "tug-model-select");
+    if (selectId) select.id = selectId;
+    select.disabled = Boolean(disabled);
+    if (allowEmpty) {
+      const emptyOpt = createEl("option", "", emptyLabel);
+      emptyOpt.value = "";
+      select.append(emptyOpt);
     }
-    wrap._syncActive = syncActive;
+    for (const modelId of cleanModels) {
+      const opt = createEl("option", "", modelId);
+      opt.value = modelId;
+      select.append(opt);
+    }
+    const customOpt = createEl("option", "", "自定义模型 ID…");
+    customOpt.value = CUSTOM_MODEL_SENTINEL;
+    select.append(customOpt);
+
+    if (isCustom) select.value = CUSTOM_MODEL_SENTINEL;
+    else if (val) select.value = val;
+    else if (allowEmpty) select.value = "";
+    else if (cleanModels.length) select.value = cleanModels[0];
+    else select.value = CUSTOM_MODEL_SENTINEL;
+
+    const input = createEl("input", "tug-model-custom-input");
+    if (inputId) input.id = inputId;
+    input.type = "text";
+    input.autocomplete = "off";
+    input.spellcheck = false;
+    input.placeholder = placeholder || "输入自定义模型 ID，回车生效";
+    input.value = val;
+    input.disabled = Boolean(disabled);
+    input.hidden = select.value !== CUSTOM_MODEL_SENTINEL;
+
+    select.addEventListener("change", () => {
+      if (select.value === CUSTOM_MODEL_SENTINEL) {
+        input.hidden = false;
+        input.focus();
+        if (typeof onCustomInput === "function") onCustomInput(input.value.trim());
+      } else {
+        input.hidden = true;
+        input.value = select.value;
+        if (typeof onPresetSelect === "function") onPresetSelect(select.value);
+      }
+    });
+    input.addEventListener("input", () => {
+      if (typeof onCustomInput === "function") onCustomInput(input.value.trim());
+    });
+    input.addEventListener("keydown", (evt) => {
+      if (evt.isComposing || evt.keyCode === 229) return;
+      if (evt.key === "Enter") {
+        evt.preventDefault();
+        if (typeof onCustomCommit === "function") onCustomCommit(input.value.trim());
+      }
+    });
+    input.addEventListener("blur", () => {
+      if (!input.hidden && typeof onCustomCommit === "function") {
+        onCustomCommit(input.value.trim());
+      }
+    });
+
+    row.append(select);
+    if (testButton) row.append(testButton);
+    wrap.append(row, input);
     return wrap;
   }
 
@@ -204,7 +280,7 @@
     return label;
   }
 
-  function syncDraftFromServer(data) {
+  function syncDraftFromServer(data, intakeData = null) {
     const s = data?.settings && typeof data.settings === "object" ? data.settings : {};
     state.draft = {
       dual_mode: s.dual_mode || "dual",
@@ -215,6 +291,13 @@
       custom_persona_name: s.custom_persona_name || "",
       custom_persona_prompt: s.custom_persona_prompt || "",
     };
+    const cfg = intakeData?.config && typeof intakeData.config === "object" ? intakeData.config : null;
+    if (cfg) {
+      state.slowDraft = {
+        provider: cfg.provider || "",
+        model: cfg.model || "",
+      };
+    }
     const ov = data?.override_key && typeof data.override_key === "object" ? data.override_key : {};
     state.overrideDraft = {
       provider: ov.provider || "",
@@ -222,6 +305,7 @@
       base_url: ov.base_url || "",
       api_key: "",
     };
+    state.dirtyCustom = false;
   }
 
   async function loadCompanionSettings() {
@@ -231,7 +315,8 @@
     try {
       const data = await requestJson("/api/whiteboards/companion/settings");
       state.data = data;
-      syncDraftFromServer(data);
+      state.intakeData = data?.intake || state.intakeData;
+      syncDraftFromServer(state.data, state.intakeData);
     } catch (error) {
       state.data = null;
       state.draft = null;
@@ -242,11 +327,127 @@
     }
   }
 
-  async function saveBrainAndPersona() {
+  async function saveSlowBrain({ silent = false } = {}) {
+    if (state.slowBusy) return;
+    const provider = String(state.slowDraft?.provider || "").trim();
+    const model = String(state.slowDraft?.model || "").trim();
+    if (!provider || !model) {
+      state.slowMessage = "请选择慢脑服务商并填写模型 ID";
+      state.slowTone = "is-error";
+      render();
+      return;
+    }
+    state.slowBusy = true;
+    state.slowMessage = "正在保存慢脑模型…";
+    state.slowTone = "";
+    render();
+    try {
+      const res = await requestJson("/api/intake-agent/config", {
+        method: "POST",
+        body: { action: "save", provider, model },
+      });
+      state.intakeData = res;
+      state.slowDraft = {
+        provider: res?.config?.provider || provider,
+        model: res?.config?.model || model,
+      };
+      // 同步刷新伴学运行态（非阻塞：即使未做测试，伴学也可立即使用该慢脑）
+      try {
+        const refreshed = await requestJson("/api/whiteboards/companion/settings");
+        if (state.data && refreshed?.status) state.data.status = refreshed.status;
+      } catch (_) { /* ignore */ }
+      state.dirtyCustom = false;
+      state.slowMessage = `慢脑已切换为 ${model}`;
+      state.slowTone = "is-success";
+      if (!silent) notify(`慢脑已切换为 ${model}`, "success");
+      if (typeof window !== "undefined") {
+        window.dispatchEvent(new CustomEvent("tug:companion-settings-changed", { detail: { status: state.data?.status } }));
+      }
+    } catch (error) {
+      state.slowMessage = error.message || "保存慢脑模型失败";
+      state.slowTone = "is-error";
+      notify(state.slowMessage, "error");
+    } finally {
+      state.slowBusy = false;
+      render();
+    }
+  }
+
+  async function runNonBlockingBrainTest(role) {
+    const isSlow = role === "slow";
+    if (isSlow ? state.slowTestBusy : state.fastTestBusy) return;
+    const provider = isSlow
+      ? String(state.slowDraft?.provider || "").trim()
+      : String(state.draft?.fast_provider || "").trim();
+    const model = isSlow
+      ? String(state.slowDraft?.model || "").trim()
+      : String(state.draft?.fast_model || "").trim();
+    if (!provider || !model) {
+      if (isSlow) {
+        state.slowMessage = "请先选择服务商与模型 ID";
+        state.slowTone = "is-error";
+      } else {
+        state.fastTestMessage = "请先选择服务商与模型 ID";
+        state.fastTestTone = "is-error";
+      }
+      render();
+      return;
+    }
+    if (isSlow) {
+      state.slowTestBusy = true;
+      state.slowMessage = "测试连通性中…";
+      state.slowTone = "";
+    } else {
+      state.fastTestBusy = true;
+      state.fastTestMessage = "测试连通性中…";
+      state.fastTestTone = "";
+    }
+    render();
+    try {
+      const res = await requestJson("/api/whiteboards/companion/test", {
+        method: "POST",
+        body: { provider, model, role: isSlow ? "slow" : "fast" },
+      });
+      if (res.ok) {
+        const msg = res.message || `测通 · ${res.latency_ms ?? 0}ms`;
+        if (isSlow) {
+          state.slowMessage = msg;
+          state.slowTone = "is-success";
+        } else {
+          state.fastTestMessage = msg;
+          state.fastTestTone = "is-success";
+        }
+      } else {
+        const msg = res.error || "探测未通过（仅作参考，不影响保存和使用）";
+        if (isSlow) {
+          state.slowMessage = msg;
+          state.slowTone = "is-warn";
+        } else {
+          state.fastTestMessage = msg;
+          state.fastTestTone = "is-warn";
+        }
+      }
+    } catch (error) {
+      const msg = `${error.message || "测试异常"}（仅作参考，不影响保存和使用）`;
+      if (isSlow) {
+        state.slowMessage = msg;
+        state.slowTone = "is-warn";
+      } else {
+        state.fastTestMessage = msg;
+        state.fastTestTone = "is-warn";
+      }
+    } finally {
+      if (isSlow) state.slowTestBusy = false;
+      else state.fastTestBusy = false;
+      render();
+    }
+  }
+
+  async function saveBrainAndPersona({ silent = false } = {}) {
     if (!state.draft || state.fastBusy) return;
     const comp = state.draft;
     state.fastBusy = true;
-    state.fastMessage = "正在保存伴学模型与性格…";
+    state.fastMessage = silent ? "正在自动保存…" : "正在保存伴学模型与性格…";
     state.fastTone = "";
     render();
     try {
@@ -266,9 +467,11 @@
         if (res.settings) state.data.settings = res.settings;
         if (res.status) state.data.status = res.status;
       }
-      state.fastMessage = "已保存伴学模型与性格";
+      state.dirtyCustom = false;
+      const summary = comp.fast_mode === "custom" && comp.fast_model ? `已生效 · ${comp.fast_model}` : "已保存并生效";
+      state.fastMessage = summary;
       state.fastTone = "is-success";
-      notify("已保存伴学插件设置", "success");
+      if (!silent) notify("已保存伴学插件设置", "success");
       if (typeof window !== "undefined") {
         window.dispatchEvent(new CustomEvent("tug:companion-settings-changed", { detail: res }));
       }
@@ -974,7 +1177,7 @@
       btn.disabled = state.fastBusy;
       btn.addEventListener("click", () => {
         comp.dual_mode = val;
-        render();
+        void saveBrainAndPersona({ silent: true });
       });
       modeSeg.append(btn);
     }
@@ -1001,7 +1204,11 @@
             comp.fast_provider = firstReady.provider;
             comp.fast_model = firstReady.models?.[0] || "";
           }
-          render();
+          if (val === "auto" || (comp.fast_provider && comp.fast_model)) {
+            void saveBrainAndPersona({ silent: true });
+          } else {
+            render();
+          }
         });
         srcSeg.append(btn);
       }
@@ -1028,44 +1235,58 @@
           comp.fast_provider = fpSelect.value;
           const eng = engines.find((e) => e.provider === comp.fast_provider);
           comp.fast_model = eng?.models?.[0] || "";
-          render();
+          state.fastTestMessage = "";
+          if (eng?.configured && comp.fast_model) {
+            void saveBrainAndPersona({ silent: true });
+          } else {
+            render();
+          }
         });
         fpLabel.append(fpSelect);
 
-        const fmLabel = createEl("label", "tug-companion-field");
+        const fmLabel = createEl("div", "tug-companion-field");
         fmLabel.append(createEl("span", "", "快脑模型 ID"));
-        const fmList = createEl("datalist");
-        fmList.id = "pluginFastModelList";
         const activeEng = engines.find((e) => e.provider === comp.fast_provider);
-        for (const m of activeEng?.models || []) {
-          const opt = createEl("option");
-          opt.value = m;
-          fmList.append(opt);
-        }
-        const fmInput = createEl("input");
-        fmInput.id = "apiFastModelInput";
-        fmInput.type = "text";
-        fmInput.setAttribute("list", "pluginFastModelList");
-        fmInput.autocomplete = "off";
-        fmInput.spellcheck = false;
-        fmInput.placeholder = "例如 DeepSeek-Flash 或 MiniMax-M3";
-        fmInput.value = comp.fast_model || "";
-        fmInput.disabled = state.fastBusy;
-        const fastQuickPicks = buildModelQuickPicks(activeEng?.models || [], comp.fast_model || "", {
+        const fastTestBtn = createEl("button", "button small quiet tug-model-test-btn", state.fastTestBusy ? "测试中…" : "测试");
+        fastTestBtn.id = "apiFastTestBtn";
+        fastTestBtn.type = "button";
+        fastTestBtn.title = "发送极短探测检查耗时；测试仅作诊断参考，无论是否通过均可正常使用";
+        fastTestBtn.disabled = state.fastBusy || state.fastTestBusy || !comp.fast_provider || !comp.fast_model;
+        fastTestBtn.addEventListener("click", () => {
+          void runNonBlockingBrainTest("fast");
+        });
+        const fastModelCombo = buildModelSelectControl({
+          selectId: "apiFastModelSelect",
+          inputId: "apiFastModelInput",
+          models: activeEng?.models || [],
+          currentValue: comp.fast_model || "",
+          placeholder: "例如 DeepSeek-Flash 或 MiniMax-M3",
           disabled: state.fastBusy,
-          onPick: (modelId) => {
+          testButton: fastTestBtn,
+          onPresetSelect: (modelId) => {
             comp.fast_model = modelId;
-            fmInput.value = modelId;
+            state.fastTestMessage = "";
+            if (activeEng?.configured) void saveBrainAndPersona({ silent: true });
+            else {
+              state.dirtyCustom = true;
+              render();
+            }
+          },
+          onCustomInput: (modelId) => {
+            comp.fast_model = modelId;
+            state.dirtyCustom = true;
+          },
+          onCustomCommit: (modelId) => {
+            comp.fast_model = modelId;
+            if (modelId && activeEng?.configured) void saveBrainAndPersona({ silent: true });
           },
         });
-        fmInput.addEventListener("input", () => {
-          comp.fast_model = fmInput.value.trim();
-          if (fastQuickPicks && typeof fastQuickPicks._syncActive === "function") {
-            fastQuickPicks._syncActive(comp.fast_model);
-          }
-        });
-        fmLabel.append(fmInput, fmList);
-        if (fastQuickPicks) fmLabel.append(fastQuickPicks);
+        fmLabel.append(fastModelCombo);
+        if (state.fastTestMessage) {
+          const ftNote = createEl("small", `tug-test-status ${state.fastTestTone || ""}`, state.fastTestMessage);
+          ftNote.id = "apiFastTestStatus";
+          fmLabel.append(ftNote);
+        }
         fields.append(fpLabel, fmLabel);
         controlGroup.append(fields);
       } else {
@@ -1113,6 +1334,99 @@
       controlGroup.append(routeStrip);
     }
 
+    // 慢脑模型配置（与「设置 → API 配置 → 推理引擎」双向同步；选完即生效且测试不阻塞使用）
+    if (comp.dual_mode !== "fast_only") {
+      const intakeEngines = Array.isArray(state.intakeData?.engines) && state.intakeData.engines.length
+        ? state.intakeData.engines
+        : engines.map((e) => ({
+            provider: e.provider,
+            label: e.label,
+            available: e.configured,
+            default_model: e.models?.[0] || "",
+            models: e.models || [],
+          }));
+      const slowRow = createEl("div", "api-brain-control-row");
+      const slowMeta = createEl("div", "tug-brain-label-wrap");
+      slowMeta.append(
+        createEl("span", "api-brain-label", "慢脑模型"),
+        createEl("small", "tug-brain-sublabel", "负责深度推导与预思考（与主设置推理引擎同步，选完自动保存）")
+      );
+      slowRow.append(slowMeta);
+      controlGroup.append(slowRow);
+
+      if (intakeEngines.length) {
+        const slowFields = createEl("div", "tug-companion-fields tug-comp-inset-fields");
+        const spLabel = createEl("label", "tug-companion-field");
+        spLabel.append(createEl("span", "", "慢脑服务商"));
+        const spSelect = createEl("select");
+        spSelect.id = "apiSlowProviderSelect";
+        spSelect.disabled = state.slowBusy;
+        for (const eng of intakeEngines) {
+          const opt = createEl("option", "", eng.label + (eng.available ? "" : "（未填密钥）"));
+          opt.value = eng.provider;
+          spSelect.append(opt);
+        }
+        if (!state.slowDraft.provider) {
+          const fallbackEng = intakeEngines.find((e) => e.available) || intakeEngines[0];
+          state.slowDraft.provider = fallbackEng.provider;
+          state.slowDraft.model = fallbackEng.default_model || fallbackEng.models?.[0] || "";
+        }
+        spSelect.value = state.slowDraft.provider;
+        spSelect.addEventListener("change", () => {
+          state.slowDraft.provider = spSelect.value;
+          const eng = intakeEngines.find((e) => e.provider === state.slowDraft.provider);
+          const choices = state.intakeData?.models?.[state.slowDraft.provider] || eng?.models || [];
+          state.slowDraft.model = eng?.default_model || choices[0] || "";
+          state.slowMessage = "";
+          if (state.slowDraft.model) void saveSlowBrain({ silent: true });
+          else render();
+        });
+        spLabel.append(spSelect);
+
+        const smLabel = createEl("div", "tug-companion-field");
+        smLabel.append(createEl("span", "", "慢脑模型 ID"));
+        const activeSlowEng = intakeEngines.find((e) => e.provider === state.slowDraft.provider);
+        const slowChoices = state.intakeData?.models?.[state.slowDraft.provider] || activeSlowEng?.models || [];
+        const slowTestBtn = createEl("button", "button small quiet tug-model-test-btn", state.slowTestBusy ? "测试中…" : "测试");
+        slowTestBtn.id = "apiSlowTestBtn";
+        slowTestBtn.type = "button";
+        slowTestBtn.title = "发送极短探测检查耗时；测试仅作诊断参考，无论是否通过均可正常使用";
+        slowTestBtn.disabled = state.slowBusy || state.slowTestBusy || !state.slowDraft.provider || !state.slowDraft.model;
+        slowTestBtn.addEventListener("click", () => {
+          void runNonBlockingBrainTest("slow");
+        });
+        const slowModelCombo = buildModelSelectControl({
+          selectId: "apiSlowModelSelect",
+          inputId: "apiSlowModelInput",
+          models: slowChoices,
+          currentValue: state.slowDraft.model || "",
+          placeholder: "例如 MiniMax-M4、deepseek-reasoner",
+          disabled: state.slowBusy,
+          testButton: slowTestBtn,
+          onPresetSelect: (modelId) => {
+            state.slowDraft.model = modelId;
+            void saveSlowBrain({ silent: true });
+          },
+          onCustomInput: (modelId) => {
+            state.slowDraft.model = modelId;
+            state.dirtyCustom = true;
+          },
+          onCustomCommit: (modelId) => {
+            state.slowDraft.model = modelId;
+            if (modelId) void saveSlowBrain({ silent: true });
+          },
+        });
+        smLabel.append(slowModelCombo);
+        if (state.slowMessage) {
+          const smNote = createEl("small", `tug-test-status ${state.slowTone || ""}`, state.slowMessage);
+          smNote.id = "apiSlowStatus";
+          smLabel.append(smNote);
+        }
+        slowFields.append(spLabel, smLabel);
+        controlGroup.append(slowFields);
+      }
+    }
+
     card.append(controlGroup);
 
     const personaBlock = createEl("div", "tug-persona-block");
@@ -1137,7 +1451,12 @@
       btn.append(top, createEl("span", "tug-persona-tag", meta.tag));
       btn.addEventListener("click", () => {
         comp.persona = p.key;
-        render();
+        if (p.key !== "custom") {
+          void saveBrainAndPersona({ silent: true });
+        } else {
+          state.dirtyCustom = true;
+          render();
+        }
       });
       personaSeg.append(btn);
     }
@@ -1156,6 +1475,7 @@
       nameInput.disabled = state.fastBusy;
       nameInput.addEventListener("input", () => {
         comp.custom_persona_name = nameInput.value;
+        state.dirtyCustom = true;
       });
       nameLabel.append(nameInput);
 
@@ -1170,6 +1490,7 @@
       promptInput.disabled = state.fastBusy;
       promptInput.addEventListener("input", () => {
         comp.custom_persona_prompt = promptInput.value;
+        state.dirtyCustom = true;
       });
       promptLabel.append(promptInput);
       fields.append(nameLabel, promptLabel);
@@ -1178,15 +1499,22 @@
     card.append(personaBlock);
 
     const actions = createEl("div", "tug-companion-actions tug-card-footer-actions");
-    const saveBtn = createEl("button", "button small primary", state.fastBusy ? "保存中…" : "保存双脑与性格");
+    const saveBtn = createEl(
+      "button",
+      `button small primary${state.dirtyCustom ? " is-dirty" : ""}`,
+      state.fastBusy ? "保存中…" : state.dirtyCustom ? "保存未落盘修改" : "保存双脑与性格"
+    );
     saveBtn.id = "apiFastApplyBtn";
     saveBtn.type = "button";
     saveBtn.disabled = state.fastBusy;
     saveBtn.addEventListener("click", () => {
       void saveBrainAndPersona();
+      if (state.slowDraft?.provider && state.slowDraft?.model && state.dirtyCustom) {
+        void saveSlowBrain({ silent: true });
+      }
     });
     const keyPoolLink = createEl("a", "button small quiet", "去主设置管理共享 API 密钥 →");
-    keyPoolLink.href = "/settings#apiSettingsCredentialPanel";
+    keyPoolLink.href = settingsHrefWithReturn("#apiSettingsCredentialPanel");
     actions.append(saveBtn, keyPoolLink);
     if (data.status?.monitor_enabled) {
       const monLink = createEl("a", "button small quiet", "后台实时监控 ↗");
@@ -1255,40 +1583,29 @@
     });
     provLabel.append(provSel);
 
-    const modelLabel = createEl("label", "tug-companion-field");
+    const modelLabel = createEl("div", "tug-companion-field");
     modelLabel.append(createEl("span", "", "模型 ID"));
     const ovEng = engines.find((e) => e.provider === ov.provider);
-    const ovModelList = createEl("datalist");
-    ovModelList.id = "companionOverrideModelList";
-    for (const m of ovEng?.models || []) {
-      const opt = createEl("option");
-      opt.value = m;
-      ovModelList.append(opt);
-    }
-    const modelInput = createEl("input");
-    modelInput.id = "companionOverrideModel";
-    modelInput.type = "text";
-    modelInput.setAttribute("list", "companionOverrideModelList");
-    modelInput.autocomplete = "off";
-    modelInput.spellcheck = false;
-    modelInput.placeholder = "留空则用该厂家默认模型";
-    modelInput.value = ov.model || "";
-    modelInput.disabled = state.overrideBusy;
-    const ovQuickPicks = buildModelQuickPicks(ovEng?.models || [], ov.model || "", {
+    const ovModelCombo = buildModelSelectControl({
+      selectId: "companionOverrideModelSelect",
+      inputId: "companionOverrideModel",
+      models: ovEng?.models || [],
+      currentValue: ov.model || "",
+      placeholder: "留空则用该厂家默认模型",
       disabled: state.overrideBusy,
-      onPick: (modelId) => {
+      allowEmpty: true,
+      emptyLabel: "使用该厂家默认模型",
+      onPresetSelect: (modelId) => {
         ov.model = modelId;
-        modelInput.value = modelId;
+      },
+      onCustomInput: (modelId) => {
+        ov.model = modelId;
+      },
+      onCustomCommit: (modelId) => {
+        ov.model = modelId;
       },
     });
-    modelInput.addEventListener("input", () => {
-      ov.model = modelInput.value.trim();
-      if (ovQuickPicks && typeof ovQuickPicks._syncActive === "function") {
-        ovQuickPicks._syncActive(ov.model);
-      }
-    });
-    modelLabel.append(modelInput, ovModelList);
-    if (ovQuickPicks) modelLabel.append(ovQuickPicks);
+    modelLabel.append(ovModelCombo);
 
     const keyLabel = createEl("label", "tug-companion-field");
     keyLabel.append(createEl("span", "", "专用 API 密钥"));
@@ -2220,6 +2537,23 @@
 
   function closeModal() {
     if (!state.dialog) return;
+    if (state.dirtyCustom && !state.fastBusy) {
+      const saveFirst = typeof window.confirm === "function"
+        ? window.confirm("当前自定义模型或性格修改尚未保存，点击「确定」立即保存并关闭，点击「取消」放弃修改。")
+        : false;
+      if (saveFirst) {
+        void Promise.all([
+          saveBrainAndPersona({ silent: true }),
+          state.slowDraft?.provider && state.slowDraft?.model ? saveSlowBrain({ silent: true }) : Promise.resolve(),
+        ]).finally(() => {
+          state.dirtyCustom = false;
+          if (typeof state.dialog?.close === "function" && state.dialog.open) state.dialog.close();
+          else state.dialog?.removeAttribute("open");
+        });
+        return;
+      }
+      state.dirtyCustom = false;
+    }
     if (typeof state.dialog.close === "function" && state.dialog.open) {
       state.dialog.close();
     } else {

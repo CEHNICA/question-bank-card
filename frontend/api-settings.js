@@ -527,7 +527,7 @@
   }
 
   const ANSWER_SUGGESTED_MODELS = Object.freeze({
-    minimax: ["MiniMax-M3.1-Flash-Preview", "DeepSeek-Flash", "MiniMax-M3", "MiniMax-M4"],
+    minimax: ["MiniMax-M4", "DeepSeek-Flash", "MiniMax-M3"],
     deepseek: ["deepseek-chat", "deepseek-reasoner", "deepseek-v4-pro"],
     nvidia: [
       "nvidia/nemotron-3.5-super-vl-120b-a12b",

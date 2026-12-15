@@ -638,3 +638,83 @@ class WhiteboardTests(TestCase):
             _meta, exec_brains = companion_client.resolve_brains_context(include_keys=True)
         self.assertTrue(exec_brains["fast"]["thinking"])
         self.assertEqual(exec_brains["fast"]["reasoning_effort"], "low")
+
+    def test_issue76_deepseek_fast_routing_and_non_blocking_companion_test(self) -> None:
+        # 1. Obsolete M3.1-Flash-Preview removed from defaults & fast suggestions
+        from . import intake_agent_settings, provider_catalog
+
+        self.assertNotIn("MiniMax-M3.1-Flash-Preview", companion_client.FAST_MODEL_SUGGESTIONS["minimax"])
+        self.assertEqual(provider_catalog.MINIMAX_ANSWER_MODEL, "MiniMax-M4")
+        self.assertIn("deepseek-chat", companion_client.FAST_MODEL_SUGGESTIONS["deepseek"])
+        self.assertIn("deepseek-reasoner", companion_client.FAST_MODEL_SUGGESTIONS["deepseek"])
+        self.assertIn("deepseek-chat", intake_agent_settings.public()["models"]["deepseek"])
+
+        # 2. Official DeepSeek reasoner auto-routes fast brain to deepseek-chat non-thinking
+        deep_ds = {
+            "provider": "deepseek",
+            "model": "deepseek-reasoner",
+            "base_url": "https://api.deepseek.com",
+            "supports_images": False,
+            "thinking": True,
+            "reasoning_effort": "high",
+        }
+        with patch("core.library_ai_settings.saved_key_status", return_value={"deepseek": {"configured": True}}):
+            fast_ds, label_ds = companion_client._resolve_fast_config({"fast_mode": "auto"}, deep_ds)
+        self.assertIsNotNone(fast_ds)
+        assert fast_ds is not None
+        self.assertEqual(fast_ds["model"], "deepseek-chat")
+        self.assertFalse(fast_ds["thinking"])
+        self.assertIn("DeepSeek 极速对话", label_ds)
+
+        # 3. Companion deep brain still resolves when key is configured even before probe passes
+        unverified_intake = {
+            "provider": "deepseek",
+            "model": "deepseek-chat",
+            "base_url": "https://api.deepseek.com",
+            "supports_images": False,
+            "thinking": False,
+            "verified": False,
+            "ready": False,
+            "key_configured": True,
+            "source": "agent",
+        }
+        with (
+            patch("core.intake_agent_settings.load", return_value=unverified_intake),
+            patch("core.library_ai_settings.public_status", return_value={"api_ready": False}),
+        ):
+            resolved_cfg, src_kind, _ = companion_client._resolve_deep_config()
+        self.assertIsNotNone(resolved_cfg)
+        self.assertEqual(src_kind, "reasoning")
+
+        # 4. Non-blocking test endpoint returns 200 diagnostic JSON both on success and upstream failure
+        ok_resp = type("Resp", (), {"status_code": 200, "json": lambda self: {"model": "deepseek-chat"}})()
+        with (
+            patch("core.library_ai_settings.saved_key_status", return_value={"deepseek": {"configured": True}}),
+            patch("core.library_ai_settings._key", return_value="sk-test"),
+            patch("core.companion_client.requests.post", return_value=ok_resp),
+        ):
+            res_ok = self.client.post(
+                "/api/whiteboards/companion/test",
+                data=json.dumps({"provider": "deepseek", "model": "deepseek-chat", "role": "fast"}),
+                content_type="application/json",
+                HTTP_X_QB_REQUEST="1",
+            )
+        self.assertEqual(res_ok.status_code, 200)
+        self.assertTrue(res_ok.json()["ok"])
+        self.assertIn("latency_ms", res_ok.json())
+
+        fail_resp = type("Resp", (), {"status_code": 502, "json": lambda self: {"error": {"message": "bad gateway"}}})()
+        with (
+            patch("core.library_ai_settings.saved_key_status", return_value={"deepseek": {"configured": True}}),
+            patch("core.library_ai_settings._key", return_value="sk-test"),
+            patch("core.companion_client.requests.post", return_value=fail_resp),
+        ):
+            res_fail = self.client.post(
+                "/api/whiteboards/companion/test",
+                data=json.dumps({"provider": "deepseek", "model": "deepseek-chat", "role": "slow"}),
+                content_type="application/json",
+                HTTP_X_QB_REQUEST="1",
+            )
+        self.assertEqual(res_fail.status_code, 200)
+        self.assertFalse(res_fail.json()["ok"])
+        self.assertIn("仍可正常使用", res_fail.json()["error"])

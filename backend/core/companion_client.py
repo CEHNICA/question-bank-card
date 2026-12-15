@@ -11,6 +11,7 @@ from __future__ import annotations
 import json
 import os
 import threading
+import time
 import urllib.parse
 from collections.abc import Iterator
 from typing import Any
@@ -30,7 +31,7 @@ _VISION_ENGINE_TO_PROVIDER = {
 }
 
 FAST_MODEL_SUGGESTIONS: dict[str, list[str]] = {
-    "minimax": [provider_catalog.MINIMAX_ANSWER_MODEL, "DeepSeek-Flash", "MiniMax-M3", "MiniMax-M4"],
+    "minimax": ["DeepSeek-Flash", "MiniMax-M3", "MiniMax-M4"],
     "modelscope": ["Qwen/Qwen3.5-35B-A3B", "Qwen/Qwen3.5-27B"],
     "siliconflow": ["Qwen/Qwen3-VL-30B-A3B-Instruct", "Qwen/Qwen3-VL-32B-Instruct"],
     "gemini": ["gemini-2.5-flash-lite", "gemini-2.5-flash"],
@@ -38,7 +39,7 @@ FAST_MODEL_SUGGESTIONS: dict[str, list[str]] = {
     "opencode_go": ["minimax-m3", "qwen3.8-flash", "glm-5.3-flash", "gemini-4-argon", "deepseek-v4.1-flash"],
     "nvidia": ["nvidia/nemotron-3-nano-omni-30b-a3b-reasoning", provider_catalog.NVIDIA_ANSWER_MODEL],
     "doubao": [str(provider_catalog.ANSWER_DEFAULTS["doubao"]["model"])],
-    "deepseek": [str(provider_catalog.ANSWER_DEFAULTS["deepseek"]["model"])],
+    "deepseek": ["deepseek-chat", "deepseek-reasoner", "deepseek-v4-pro"],
     "openrouter": [str(provider_catalog.ANSWER_DEFAULTS["openrouter"]["model"])],
 }
 
@@ -428,6 +429,11 @@ def _resolve_deep_config() -> tuple[dict[str, Any] | None, str, dict[str, Any]]:
     answer_status = library_ai_settings.public_status()
     if answer_status.get("api_ready") is True:
         return library_ai_settings._load(), "answer", answer_status
+    # 白板伴学严格遵守“测试不阻塞使用”契约：只要该服务商已保存密钥且模型与地址有效，
+    # 即使未做连接测试或测试失败，伴学依然允许使用（不改动录题 Agent 的严格 ready 门禁）。
+    if intake_cfg.get("key_configured") is True and intake_cfg.get("model") and intake_cfg.get("base_url"):
+        source_kind = "reasoning" if intake_cfg.get("source") == "agent" else "answer"
+        return intake_cfg, source_kind, intake_cfg
     return None, "", intake_cfg
 
 
@@ -470,6 +476,16 @@ def _resolve_fast_config(
                     ),
                     "自动快脑（DeepSeek-Flash 低思考档）",
                 )
+        if deep_prov == "deepseek" and deep_req_model in {"deepseek-reasoner", "deepseek-v4-pro"}:
+            return (
+                _build_fast_request_config(
+                    "deepseek",
+                    "deepseek-chat",
+                    base_url=str(deep_config.get("base_url") or ""),
+                    supports_images=False,
+                ),
+                "自动快脑（DeepSeek 极速对话）",
+            )
 
     try:
         model_prefs = preferences.load_configuration()
@@ -522,6 +538,77 @@ def build_engines_catalog() -> list[dict[str, Any]]:
         )
     engines.sort(key=lambda item: (not item["configured"], item["label"]))
     return engines
+
+
+def test_companion_model(provider: str, model: str, *, role: str = "fast") -> dict[str, Any]:
+    """Non-blocking diagnostic probe for a companion fast/slow model.
+
+    Always returns a JSON-serializable diagnostic dict with ``ok`` and ``latency_ms``.
+    Never mutates verified flags or prevents saving/using the model in the whiteboard.
+    """
+    prov = str(provider or "").strip()
+    mod = str(model or "").strip()
+    if prov not in provider_catalog.ANSWER_DEFAULTS:
+        return {"ok": False, "latency_ms": 0, "provider": prov, "model": mod, "error": "未知服务商"}
+    if not mod or len(mod) > 180 or any(ord(c) < 32 or c.isspace() for c in mod):
+        return {"ok": False, "latency_ms": 0, "provider": prov, "model": mod, "error": "模型 ID 格式无效"}
+    key_states = library_ai_settings.saved_key_status()
+    if key_states.get(prov, {}).get("configured") is not True:
+        return {"ok": False, "latency_ms": 0, "provider": prov, "model": mod, "error": "该服务商尚未填写 API 密钥"}
+    defaults = provider_catalog.ANSWER_DEFAULTS[prov]
+    cfg = _build_fast_request_config(prov, mod, base_url=str(defaults["base_url"]))
+    if role == "slow" and mod not in intake_agent_settings.NO_GENERIC_THINKING:
+        cfg["thinking"] = bool(defaults.get("thinking", True))
+        cfg["reasoning_effort"] = "high"
+    api_key = library_ai_settings._key(cfg)
+    if not api_key:
+        return {"ok": False, "latency_ms": 0, "provider": prov, "model": mod, "error": "未能读取该服务商 API 密钥"}
+    endpoint = cfg["base_url"].rstrip("/") + "/chat/completions"
+    payload = library_ai_settings._build_chat_payload(
+        cfg,
+        "请仅回复 OK",
+        [],
+        32,
+    )
+    headers = {
+        "Authorization": f"Bearer {api_key}",
+        "Content-Type": "application/json",
+        **provider_catalog.request_headers(cfg["base_url"]),
+    }
+    started = time.monotonic()
+    try:
+        resp = requests.post(endpoint, headers=headers, json=payload, timeout=(6.0, 20.0))
+        latency_ms = int(round((time.monotonic() - started) * 1000))
+    except requests.RequestException as exc:
+        latency_ms = int(round((time.monotonic() - started) * 1000))
+        return {
+            "ok": False,
+            "latency_ms": latency_ms,
+            "provider": prov,
+            "model": mod,
+            "error": f"连接异常（{exc.__class__.__name__}），仍可保存并直接使用",
+        }
+    try:
+        data = resp.json()
+    except ValueError:
+        data = {}
+    if resp.status_code != 200:
+        detail = library_ai_settings._extract_error_message(data) or f"HTTP {resp.status_code}"
+        return {
+            "ok": False,
+            "latency_ms": latency_ms,
+            "provider": prov,
+            "model": mod,
+            "error": f"{detail}（测试仅供参考，仍可正常使用）",
+        }
+    resolved = str((data or {}).get("model") or mod).strip() or mod
+    return {
+        "ok": True,
+        "latency_ms": latency_ms,
+        "provider": prov,
+        "model": resolved,
+        "message": f"测通 · {latency_ms}ms",
+    }
 
 
 def build_validation_context(pending_cred_ops: dict[str, Any] | None = None) -> dict[str, Any]:

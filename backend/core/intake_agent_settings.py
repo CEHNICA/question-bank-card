@@ -23,7 +23,7 @@ VERSION = 1
 SNAPSHOT_FIELDS = ("provider", "model", "base_url", "supports_images", "thinking", "reasoning_effort")
 # These OpenCode Go models reject the generic {"type":"enabled"} flag but work
 # without it. They are useful when speed matters more than visible reasoning.
-NO_GENERIC_THINKING = {"gemini-4-argon"}
+NO_GENERIC_THINKING = {"gemini-4-argon", "deepseek-chat"}
 
 
 def path() -> Path:
@@ -113,8 +113,12 @@ def public() -> dict:
         configured = status.get(provider, {}).get("configured") is True
         # List every answering-capable provider (settings page shows all with
         # a missing-key label); the intake dialog filters to usable ones.
-        suggested = list(provider_catalog.VISION.get(provider, {}).get("suggested") or [])
-        choices: list[str] = [str(item) for item in dict.fromkeys([defaults["model"], *suggested])]
+        suggested = list(
+            provider_catalog.VISION.get(provider, {}).get("suggested")
+            or provider_catalog.ANSWER_ONLY_SERVICES.get(provider, {}).get("suggested")
+            or []
+        )
+        choices: list[str] = [str(item) for item in dict.fromkeys([defaults["model"], *suggested]) if str(item).strip()]
         models[provider] = choices
         engines.append(
             {

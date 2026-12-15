@@ -76,9 +76,10 @@
   };
   const SKIPPED_COMMANDS = new Set([
     "left", "right", "big", "Big", "bigg", "Bigg", "bigl", "bigr", "Bigl", "Bigr", "quad", "qquad",
-    "displaystyle", "textstyle", "text", "mathrm", "mathit", "mathbf", "rm", "bf", "it", "operatorname",
-    "underline", "limits", "nolimits", "mathord", "mathop", "boldsymbol"
+    "displaystyle", "textstyle", "text", "mathrm", "mathit", "rm", "it", "operatorname",
+    "underline", "limits", "nolimits", "mathord", "mathop"
   ]);
+  const BOLD_COMMANDS = new Set(["boldsymbol", "mathbf", "bm", "bf"]);
   const DOUBLE_STRUCK = { R: "ℝ", N: "ℕ", Z: "ℤ", Q: "ℚ", C: "ℂ" };
 
   function isGeometryParallel(source, index) {
@@ -123,6 +124,7 @@
           }
         }
         if (name === "sqrt") { push("√", index, end); index = end; continue; }
+        if (BOLD_COMMANDS.has(name)) { push("𝐁", index, end); index = end; continue; }
         if (SKIPPED_COMMANDS.has(name)) { index = end; continue; }
         const symbol = COMMAND_SYMBOLS[name];
         if (symbol) {
@@ -612,7 +614,7 @@
       const raw = match[0];
       const display = raw.startsWith("$$") || raw.startsWith("\\[");
       const inner = raw.startsWith("$$") ? raw.slice(2, -2) : raw.startsWith("$") ? raw.slice(1, -1) : raw.slice(2, -2);
-      const delimiter = raw.startsWith("$$") || raw.startsWith("\\[") ? 2 : 1;
+      const delimiter = raw.startsWith("$$") || raw.startsWith("\\[") || raw.startsWith("\\(") ? 2 : 1;
       if (inner.includes("▱")) pushParallelogramRun(inner, match.index + delimiter, { auto: false, display });
       else segments.push({ type: "math", start: match.index, end: match.index + raw.length, latex: explicitToLatex(inner), display, auto: false });
       cursor = match.index + raw.length;
@@ -684,28 +686,17 @@
     }
   }
 
-  // 中文排版里，汉字与公式之间的空格由间距处理；换行只在确有分段意义时保留。
-  // before/after 是相邻片段的首尾字符（公式记作 x），让段首段尾的换行也能按上下文判断。
+  // 中文排版里，汉字与公式之间的空格由间距处理；用户显式输入的单换行按单换行保留，
+  // 与 Eagle 题库列表、Word 导出保持一致（不再吞掉单回车，逼用户连按两次换行留出大空隙）。
+  // before/after 是相邻片段的首尾字符（公式记作 x），让段首段尾的空白也能按上下文判断。
   function tidyText(text, before = "", after = "") {
     let value = `${before}${text}${after}`;
+    value = value.replace(/\r\n?/g, "\n");
     value = value.replace(/[ \t\u00a0]+/g, " ");
     value = value.replace(/ ?\n ?/g, "\n");
     // A blank line before a sub-question “(1)” / “（2）” is just its own line:
     // the paper prints the parts one under another, not a paragraph apart.
     value = value.replace(/\n{2,}(?=[（(]\d{1,2}[)）]|[①②③④⑤⑥⑦⑧⑨⑩])/g, "\n");
-    value = value.replace(/([^\n])\n(?=([^\n]))/g, (all, a, b, offset) => {
-      const rest = value.slice(offset + 2);
-      const hard =
-        /^[（(]?\d+[)）.．、]/.test(rest) ||
-        /^[（(][一二三四五六七八九十]/.test(rest) ||
-        /^[①②③④⑤⑥⑦⑧⑨⑩]/.test(rest) ||
-        /^(?:思路|分析|解析|解答|详解|证明|反思|点评|评注|小结|(?:方法|解法|证法)[一二三四五六七八九十\d]+)(?:[\s\u3000:：]|$)/.test(rest);
-      // 「又」「而」「则」领着下一步推理：上一行已经用句末标点收尾时，换行必须
-      // 留在它前面，否则这一步会被并进上一行，而连接词自己吊在上一行末尾
-      // （「…∴ OA = OC。又」）。上一行不是句末（识读稿的软换行）时照旧并成一段。
-      if (hard || (/[\u3002\uff0c\uff1b\uff1a\uff1f\uff01\u3001]/.test(a) && /^[又而则]/.test(rest))) return `${a}\n`;
-      return CJK.test(a) || CJK.test(b) ? a : `${a} `;
-    });
     value = value.replace(/ (?=[\u3000-\u303f\uff00-\uffef\u4e00-\u9fff])|(?<=[\u3000-\u303f\uff00-\uffef\u4e00-\u9fff]) /g, "");
     value = value.slice(before.length, value.length - after.length);
     if (before === "x") value = value.replace(/^ /, "");
@@ -1080,13 +1071,27 @@
   const SPOT_OPEN = "\uE000";
   const SPOT_CLOSE = "\uE001";
 
+  function _bracesBalanced(text) {
+    let depth = 0;
+    for (let i = 0; i < text.length; i += 1) {
+      if (text[i] === "\\" && i + 1 < text.length) { i += 1; continue; }
+      if (text[i] === "{") depth += 1;
+      else if (text[i] === "}") {
+        depth -= 1;
+        if (depth < 0) return false;
+      }
+    }
+    return depth === 0;
+  }
+
   /*
    * A formula with the characters of one mark coloured (a disputed exponent in
-   * “x^{3}”).  Only for a whole $…$ / $$…$$ / \(…\) / \[…\] formula, never
-   * splitting a command or a brace group; null otherwise, and the caller falls
-   * back to boxing the whole formula.
+   * “x^{3}” or a selected sub-expression in “f = \mu N = 2”). Only for a whole
+   * $…$ / $$…$$ / \(…\) / \[…\] formula, never splitting a command or an
+   * unbalanced brace group; null otherwise, and the caller falls back to boxing
+   * the whole formula.
    */
-  function colourLatex(source, segment, mark, colour = "#c2410c") {
+  function colourLatex(source, segment, mark, colour = "#c2410c", { allowExpression = false } = {}) {
     if (segment.auto) return null;
     const raw = source.slice(segment.start, segment.end);
     const delimiter = raw.startsWith("$$") || raw.startsWith("\\[") || raw.startsWith("\\(") ? 2 : raw.startsWith("$") ? 1 : 0;
@@ -1096,11 +1101,23 @@
     const to = mark.end - segment.start - delimiter;
     if (from < 0 || to > inner.length || from >= to) return null;
     const piece = inner.slice(from, to);
-    if (/[{}\\$]/.test(piece)) return null;
-    // Not inside a command name (“\\frac”, “\\infty”).
+    if (!piece.trim() || piece.includes("$")) return null;
+    if (!allowExpression) {
+      if (/[{}\\$]/.test(piece)) return null;
+    } else {
+      if (!_bracesBalanced(piece)) return null;
+      // Reject dangling backslash at end of selection (e.g. selected "\" of "\mu").
+      if (/(?:^|[^\\])(?:\\\\)*\\$/.test(piece)) return null;
+    }
+    // Not inside a command name (“\\frac”, “\\infty”), while allowing a letter right after “\\” line break.
     const before = inner.slice(0, from);
-    if (/\\[A-Za-z]*$/.test(before) && /^[A-Za-z]/.test(piece)) return null;
-    const latex = explicitToLatex(`${before}${SPOT_OPEN}${piece}${SPOT_CLOSE}${inner.slice(to)}`);
+    if (/(?:^|[^\\])(?:\\\\)*\\[A-Za-z]*$/.test(before) && /^[A-Za-z]/.test(piece)) return null;
+    // Do not wrap multi-char selection right after bare ^ or _ (e.g. selecting "12" in "$x^12$" would alter math to $x^{12}$).
+    if (/[_^]\s*$/.test(before) && piece.length > 1) return null;
+    // Do not cut across a command name at the right boundary (e.g. selected "\fr" of "\frac").
+    const after = inner.slice(to);
+    if (/(?:^|[^\\])(?:\\\\)*\\[A-Za-z]+$/.test(piece) && /^[A-Za-z]/.test(after)) return null;
+    const latex = explicitToLatex(`${before}${SPOT_OPEN}${piece}${SPOT_CLOSE}${after}`);
     return latex.replace(SPOT_OPEN, `{\\textcolor{${colour}}{`).replace(SPOT_CLOSE, "}}");
   }
 
@@ -1132,22 +1149,6 @@
       } else {
         displayGroup = "";
         displayGroupNode = null;
-      }
-      // 几何证明的每一步都单起一行：∵ … / ∴ …。
-      // tidyText 会吃掉「汉字 + 换行 + 汉字」这种换行（识读稿里的软换行不该
-      // 真的分段），而 ∵/∴ 前面多半也是汉字——于是每一步推理都被并进上一行，
-      // 整段证明压成流水账。这里在段的边界上把它补回来：只看离本段最近的换行，
-      // 以及它和本段之间夹着什么（只容许空格；「又」由 tidyText 自己留换行）。
-      // 不动任何段内下标，所以差异高亮的偏移不受影响。
-      if (segment.type === "math" && !segment.displayGroup) {
-        const previous = index > 0 ? segments[index - 1] : null;
-        const before = previous ? source.slice(previous.start, segment.start) : "";
-        const head = source.slice(segment.start, segment.end);
-        const breakAt = before.lastIndexOf("\n");
-        const gap = breakAt >= 0 ? before.slice(breakAt + 1) : null;
-        if (gap !== null && /^[\s\u3000]*$/.test(gap) && /^\s*[∵∴]/.test(head)) {
-          target.append(document.createElement("br"));
-        }
       }
       const overlapping = marks.filter((mark) => mark.end > segment.start && mark.start < segment.end);
       if (segment.type === "parallelogram") {
@@ -1218,6 +1219,8 @@
         node.append(blank);
         return;
       }
+      const prevSeg = segments[index - 1];
+      const nextSeg = segments[index + 1];
       const neighbour = (other, last) => {
         if (!other) return "";
         if (other.type !== "text") return "x";
@@ -1225,7 +1228,13 @@
         return last ? value.slice(-1) : value.slice(0, 1);
       };
       const raw = source.slice(segment.start, segment.end);
-      const text = tidyText(raw, neighbour(segments[index - 1], true), neighbour(segments[index + 1], false));
+      let text = tidyText(raw, neighbour(prevSeg, true), neighbour(nextSeg, false));
+      // 独立成行的行间公式（display: block）自带换行边界；紧贴其前后的单个源换行
+      // 不再额外留出空行，避免「已知：\n$$...$$\n求最值」在 pre-wrap 下多出大空隙。
+      const prevIsDisplayBlock = Boolean(prevSeg && (prevSeg.display || prevSeg.displayGroup));
+      const nextIsDisplayBlock = Boolean(nextSeg && (nextSeg.display || nextSeg.displayGroup));
+      if (prevIsDisplayBlock && text.startsWith("\n")) text = text.slice(1);
+      if (nextIsDisplayBlock && text.endsWith("\n")) text = text.slice(0, -1);
       if (trackSource) {
         const run = document.createElement("span");
         run.className = "qb-source-text";
@@ -1307,14 +1316,29 @@
     const touches = (map) => collapsed ? start >= map.start && start <= map.end : end > map.start && start < map.end;
     const hits = nodes.filter(({ map }) => touches(map));
     const rootRect = container.getBoundingClientRect();
+    // 兼容工作台界面缩放（document.documentElement.style.zoom != 1）：
+    // getBoundingClientRect 返回缩放后的视口像素，而 marker.style.left/top/width/height
+    // 会再次乘以当前元素的累积 zoom，必须除以有效缩放因子避免选区线性偏移。
+    let effectiveZoom = 1;
+    try {
+      const view = doc.defaultView || (typeof window !== "undefined" ? window : null);
+      if (view && typeof view.getComputedStyle === "function") {
+        let cur = container;
+        while (cur && cur.nodeType === 1) {
+          const z = parseFloat(view.getComputedStyle(cur).zoom);
+          if (Number.isFinite(z) && z > 0 && z !== 1) effectiveZoom *= z;
+          cur = cur.parentElement;
+        }
+      }
+    } catch (_) { /* ignore */ }
     const overlay = (rect, caret) => {
       const marker = doc.createElement("span");
       marker.className = `qb-preview-position ${caret ? "qb-preview-caret" : "qb-preview-selection"}`;
       marker.setAttribute("aria-hidden", "true");
-      marker.style.left = `${rect.left - rootRect.left + container.scrollLeft - container.clientLeft}px`;
-      marker.style.top = `${rect.top - rootRect.top + container.scrollTop - container.clientTop}px`;
-      marker.style.width = `${caret ? 0 : rect.width}px`;
-      marker.style.height = `${rect.height || 20}px`;
+      marker.style.left = `${(rect.left - rootRect.left) / effectiveZoom + container.scrollLeft - container.clientLeft}px`;
+      marker.style.top = `${(rect.top - rootRect.top) / effectiveZoom + container.scrollTop - container.clientTop}px`;
+      marker.style.width = `${caret ? 0 : rect.width / effectiveZoom}px`;
+      marker.style.height = `${(rect.height || 20 * effectiveZoom) / effectiveZoom}px`;
       container.append(marker);
     };
     const textRange = ({ node, map }, from, to) => {
@@ -1348,8 +1372,15 @@
         else if (from > 0 && /[A-Za-z0-9]/.test(formula.raw[from - 1])) { from -= 1; to = from + 1; }
       }
       const piece = formula.raw.slice(from, to);
-      const coloured = /^[\p{L}\p{N}]+$/u.test(piece)
-        ? colourLatex(formula.raw, { start: 0, end: formula.raw.length, auto: formula.auto }, { start: from, end: to }, "#1f6b5f") : null;
+      const coloured = piece.trim() && !piece.includes("$")
+        ? colourLatex(
+            formula.raw,
+            { start: 0, end: formula.raw.length, auto: formula.auto },
+            { start: from, end: to },
+            "#1f6b5f",
+            { allowExpression: !collapsed }
+          )
+        : null;
       if (coloured && renderLatex(node, coloured, formula.display)) {
         node.classList.add("qb-preview-active-symbol"); exact = true;
       }
@@ -1406,14 +1437,24 @@
     return width;
   }
 
-  // 仿照纸质试卷：选项短就一行排完（4–5 项排一行，6–8 项按 3/4 列排两行），中等两列，长则一行一个。
-  function optionColumns(options, figures = [], expectedCount) {
-    const keys = shownOptionKeys(options, figures, expectedCount);
+  // 仿照纸质试卷：选项短就一行排完（3–5 项排一行，6–8 项按 3/4 列排两行），中等两列，长则一行一个。
+  // preferredLayout 可显式指定：auto | single_row | four | two | vertical
+  function optionColumns(options, figures = [], expectedCount, preferredLayout = "auto") {
+    if (typeof figures === "string") {
+      preferredLayout = figures;
+      figures = [];
+    }
+    const figList = Array.isArray(figures) ? figures : [];
+    const keys = shownOptionKeys(options, figList, expectedCount);
+    if (keys.length <= 1 || preferredLayout === "vertical") return 1;
+    if (preferredLayout === "two") return Math.min(2, keys.length);
+    if (preferredLayout === "four") return keys.length <= 4 ? keys.length : Math.min(4, keys.length);
+    if (preferredLayout === "single_row") return Math.min(5, keys.length);
     const values = keys.map((key) => options?.[key] ?? "");
-    const optionFigures = figures.filter((figure) => OPTION_KEYS.includes(figure.slot));
+    const optionFigures = figList.filter((figure) => OPTION_KEYS.includes(figure.slot));
     if (optionFigures.length >= 3) return keys.length >= 6 ? Math.min(4, Math.ceil(keys.length / 2)) : keys.length;
     const widest = Math.max(0, ...values.map(displayWidth));
-    if (widest <= (keys.length === 5 ? 8 : 10)) {
+    if (widest <= 10) {
       if (keys.length === 6) return 3;
       if (keys.length >= 7) return 4;
       return keys.length;
@@ -1457,7 +1498,7 @@
       const preferred = Number(list.dataset.cols || 1);
       const widest = Number(list.dataset.widest || 0);
       const need = (cols) => cols * (widest * fontSize * 0.5 + fontSize * 2.4) + (cols - 1) * fontSize;
-      const order = preferred === 3 ? [3, 2, 1] : [5, 4, 2, 1];
+      const order = preferred === 5 ? [5, 3, 2, 1] : preferred === 3 ? [3, 2, 1] : [5, 4, 2, 1];
       const fitted = order.find((cols) => cols <= preferred && (cols === 1 || need(cols) <= width)) || 1;
       const set = ["cols-1", "cols-2", "cols-3", "cols-4", "cols-5"].filter((name) => list.classList.contains(name));
       if (set.length === 1 && set[0] === `cols-${fitted}`) return;  // already so: no style change
@@ -1959,6 +2000,74 @@
     return ordinal;
   }
 
+  /*
+   * 编辑预览 / 题库展示 / 打印预览 / Word 导出共用的唯一配图尺寸与环绕纯函数。
+   * 环绕降级阈值始终按目标纸面栏宽（columnWidthMm，默认 A4 178mm）计算，
+   * 避免编辑面板宽度与题库卡片栏宽不同导致同一道题两侧排法分叉。
+   */
+  function computeFigureLayout({
+    naturalW = 0,
+    naturalH = 0,
+    widthMm = null,
+    columnWidthMm = 178,
+    layout = "auto",
+    hasAnchor = false,
+    hasRowGroup = false,
+    stemLength = 0,
+    mode = "display",
+  } = {}) {
+    const MM = 96 / 25.4;
+    const colMm = Math.max(40, Number(columnWidthMm) || 178);
+    const bodyMm = 178;
+    const maxPageH = 210;
+    const chosenMm = widthMm != null && Number.isFinite(Number(widthMm)) && Number(widthMm) >= 5
+      ? Math.min(178, Math.max(5, Math.round(Number(widthMm) * 10) / 10))
+      : null;
+
+    let displayWidthMm = chosenMm;
+    let displayHeightMm = null;
+    if (naturalW > 0 && naturalH > 0) {
+      const natScale = chosenMm !== null
+        ? (chosenMm * MM) / naturalW
+        : 96 / 150;
+      const clampedScale = Math.min(
+        natScale,
+        (bodyMm * MM) / naturalW,
+        (colMm * MM) / naturalW,
+        (maxPageH * MM) / naturalH
+      );
+      displayWidthMm = Math.round(((naturalW * clampedScale) / MM) * 100) / 100;
+      displayHeightMm = Math.round(((naturalH * clampedScale) / MM) * 100) / 100;
+    } else if (chosenMm !== null) {
+      displayWidthMm = Math.min(chosenMm, colMm);
+    }
+
+    const maxWrapWidthMm = Math.min(colMm * 0.58, Math.max(0, colMm - 40));
+    const maxWrapHeightMm = 140;
+    const wantsLeft = layout === "left" || layout === "float-left";
+    const wantsRight = layout === "right" || layout === "float";
+    const wantsAutoFloat = layout === "auto" && mode !== "print" && !hasAnchor && stemLength >= 120;
+
+    let wrapMode = "block";
+    if (!hasRowGroup && (wantsLeft || wantsRight || wantsAutoFloat)) {
+      const tooWide = displayWidthMm !== null && displayWidthMm > maxWrapWidthMm + 0.15;
+      const tooTall = displayHeightMm !== null && displayHeightMm > maxWrapHeightMm + 0.15;
+      const tooShort = mode === "print" && stemLength < 10;
+      if (!tooWide && !tooTall && !tooShort && maxWrapWidthMm >= 20) {
+        wrapMode = wantsLeft ? "left" : "right";
+      }
+    }
+
+    return {
+      widthMm: displayWidthMm,
+      heightMm: displayHeightMm,
+      displayWidthPx: displayWidthMm !== null ? Math.round(displayWidthMm * MM * 100) / 100 : null,
+      displayHeightPx: displayHeightMm !== null ? Math.round(displayHeightMm * MM * 100) / 100 : null,
+      wrapMode,
+      maxWrapWidthMm: Math.round(maxWrapWidthMm * 100) / 100,
+    };
+  }
+
   const TYPE_NAMES = {
     single_choice: "单选题", multiple_choice: "多选题", fill_blank: "填空题", true_false: "判断题", free_response: "解答题",
     short_answer: "解答题", unknown: "题型待核对"
@@ -2046,12 +2155,17 @@
       const hasRowGroup = typeof figure.row_group === "string" && figure.row_group.trim();
       if (hasRowGroup) return false;
       if (figure.layout === "right" || figure.layout === "left") {
-        if (floatMode === "explicit") {
-          const customW = normalizedFigureWidthMm(figure);
-          if (customW !== null && customW > 105) return false;
-          if (stemTextLength < 10) return false;
-        }
-        return true;
+        const colMm = Number(opts.columnWidthMm) > 0 ? Number(opts.columnWidthMm) : 178;
+        const computed = computeFigureLayout({
+          widthMm: normalizedFigureWidthMm(figure),
+          columnWidthMm: colMm,
+          layout: figure.layout,
+          hasAnchor: false,
+          hasRowGroup: false,
+          stemLength: stemTextLength,
+          mode: floatMode === "explicit" ? "print" : "display",
+        });
+        return computed.wrapMode === "left" || computed.wrapMode === "right";
       }
       if (floatMode === "explicit") return false;
       // 自动：题干够长（至少三四行）且图未锚定段间/未入同行组时，才浮到右上。
@@ -2147,7 +2261,7 @@
     const hasOptions = OPTION_KEYS.some((key) => String(options[key] ?? "").trim() || figures.some((figure) => figure.slot === key));
     if (hasOptions || expectedCount) {
       const keys = shownOptionKeys(options, figures, expectedCount);
-      const columns = optionColumns(options, figures, expectedCount);
+      const columns = optionColumns(options, figures, expectedCount, opts.optionLayout || "auto");
       const list = make("ol", `qb-options cols-${columns}`);
       if (!figures.some((figure) => OPTION_KEYS.includes(figure.slot))) {
         list.dataset.cols = String(columns);
@@ -2311,6 +2425,7 @@
     detectRuns, runToLatex, explicitToLatex, normalizeArcInMathText, typesetSegments, colourLatex,
     renderTypeset, renderLiteral, renderQuestion, answerRows, previewSelection, previewTextOffsets, optionColumns, displayWidth, fitScale, fitOptions, findTables, tidyText,
     tidiedMarks, subQuestionParts, renderInBatches, CARD_BATCH_SIZE,
-    resolveStemFigureAnchors, stemParagraphAnchors, updateRowGroupGeometry, applyFigureLayoutOverrides, inferFigureRows
+    resolveStemFigureAnchors, stemParagraphAnchors, updateRowGroupGeometry, applyFigureLayoutOverrides, inferFigureRows,
+    computeFigureLayout
   };
 });

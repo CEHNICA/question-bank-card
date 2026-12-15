@@ -14,7 +14,7 @@ from .version import APP_VERSION
 
 ARK_BASE = "https://ark.cn-beijing.volces.com/api/v3"
 MINIMAX_API_BASE = "https://api.minimax.cn/v1"
-MINIMAX_ANSWER_MODEL = "MiniMax-M3.1-Flash-Preview"
+MINIMAX_ANSWER_MODEL = "MiniMax-M4"
 MODELSCOPE_BASE = "https://api-inference.modelscope.cn/v1"
 NVIDIA_BASE = "https://integrate.api.nvidia.com/v1"
 NVIDIA_ANSWER_MODEL = "nvidia/nemotron-3.5-super-vl-120b-a12b"
@@ -158,6 +158,7 @@ ANSWER_ONLY_SERVICES = {
         "credential": ("deepseek_key", "deepseek_keys"),
         "base_url": "https://api.deepseek.com",
         "default_model": "deepseek-v4-pro",
+        "suggested": ["deepseek-chat", "deepseek-reasoner", "deepseek-v4-pro"],
         "supports_images": False,
         "thinking": True,
         "signup": "https://platform.deepseek.com/api_keys",

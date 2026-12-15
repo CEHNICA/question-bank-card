@@ -15,7 +15,7 @@
   "use strict";
 
   const DEFAULT_PREFS = {
-    button_visible: true,
+    button_visible: false,
     shortcut_enabled: true,
     shortcut: "Alt+Shift+F",
     remind_threshold: 3,
@@ -398,7 +398,10 @@
   function mountTriggers() {
     const doc = root.document;
     if (!doc?.body) return;
-    const isSettingsPage = String(root.location?.pathname || "") === "/settings";
+    const pathname = String(root.location?.pathname || "");
+    const isSettingsPage = pathname === "/settings";
+    // 白板始终为全屏沉浸画布，绝不挂右下角悬浮小相机遮挡板书与数位笔操作（改由更多菜单与快捷键进入）。
+    const isWhiteboardPage = /^\/whiteboard(?:\/|$)/.test(pathname);
     const slots = Array.from(doc.querySelectorAll("[data-feedback-trigger-slot]"));
     if (slots.length) {
       for (const slot of slots) {
@@ -406,7 +409,7 @@
           slot.appendChild(buildTriggerNode(doc));
         }
       }
-    } else if (!isSettingsPage && !state.dom.cornerDock) {
+    } else if (!isSettingsPage && !isWhiteboardPage && !state.dom.cornerDock) {
       const dock = el(doc, "div", "tug-fb-corner-dock");
       dock.appendChild(buildTriggerNode(doc));
       doc.body.appendChild(dock);
@@ -419,7 +422,7 @@
     const doc = root.document;
     if (!doc) return;
     const prefs = state.data.prefs || DEFAULT_PREFS;
-    const visible = prefs.button_visible !== false;
+    const visible = Boolean(prefs.button_visible);
     const count = Number(state.data.count || 0);
     const keyHint = prefs.shortcut_enabled && prefs.shortcut ? ` (${prefs.shortcut})` : "";
     const tip = `反馈截图：截当前界面送入反馈箱${keyHint}；右键打开反馈箱`;
@@ -1278,12 +1281,12 @@
     const copyBtnVis = el(doc, "div", "tug-fb-setting-copy");
     copyBtnVis.append(
       el(doc, "strong", "", "在界面显示快捷截图小按钮"),
-      el(doc, "small", "", "在工作台与录入页顶栏显示低调的小相机图标，有待发截图时显示数字角标。"),
+      el(doc, "small", "", "默认隐藏（随时可用快捷键或右键菜单截图）。开启后在工作台与录入页显示低调小相机图标，白板画布内不悬浮遮挡。"),
     );
     const cbBtnVis = doc.createElement("input");
     cbBtnVis.type = "checkbox";
     cbBtnVis.setAttribute("role", "switch");
-    cbBtnVis.checked = prefs.button_visible !== false;
+    cbBtnVis.checked = Boolean(prefs.button_visible);
     cbBtnVis.addEventListener("change", () => void savePrefs({ button_visible: cbBtnVis.checked }));
     rowBtnVis.append(copyBtnVis, cbBtnVis);
     prefCard.appendChild(rowBtnVis);

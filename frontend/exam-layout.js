@@ -7,7 +7,7 @@
   "use strict";
   const MM = 96 / 25.4;
   const PAGE_WIDTH = 210 * MM, BODY_WIDTH = 178 * MM, BODY_HEIGHT = 261 * MM;
-  const choices = new Set(["auto", "four", "two", "vertical"]);
+  const choices = new Set(["auto", "single_row", "four", "two", "vertical"]);
   // 留白统一用毫米数。旧草稿存的是 none/small/medium/large，这里继续认。
   const writingSpace = Object.freeze({ none: 0, small: 12, medium: 30, large: 60 });
   const SPACE_MAX = 200;
@@ -84,7 +84,13 @@
     };
   }
   function keepWhole(height, pageHeight, mode) { return mode === "keep" && height <= pageHeight + .5; }
-  function requestedColumns(layout, count) { return layout === "vertical" ? 1 : layout === "four" && count <= 4 ? 4 : layout === "auto" ? 0 : 2; }
+  function requestedColumns(layout, count) {
+    if (layout === "vertical") return 1;
+    if (layout === "single_row") return Math.max(1, Math.min(count || 1, 5));
+    if (layout === "four") return count <= 4 ? Math.max(1, count) : 2;
+    if (layout === "two") return Math.min(2, Math.max(1, count || 1));
+    return 0;
+  }
   // 某题最终留白多少毫米。返回数字，0 = 不留白。
   // 每道题都能有留白（不再只有解答题）；解答题有 8 毫米硬下限。
   function answerSpace(type, id, options = {}) {
@@ -133,11 +139,17 @@
     question.querySelectorAll(".qb-options").forEach(list => {
       const count = list.children.length;
       let columns = requestedColumns(layout, count);
-      if (!columns) columns = Number(list.dataset.cols) || (list.classList.contains("cols-4") ? 4 : list.classList.contains("cols-2") ? 2 : 1);
-      if (count > 4 && columns === 4) columns = 2;
+      if (!columns) {
+        columns = Number(list.dataset.cols)
+          || (list.classList.contains("cols-5") ? 5
+            : list.classList.contains("cols-4") ? 4
+              : list.classList.contains("cols-3") ? 3
+                : list.classList.contains("cols-2") ? 2 : 1);
+      }
+      if (count > 4 && columns === 4 && layout !== "single_row") columns = 2;
       const start = columns;
       const setColumns = value => {
-        list.classList.remove("cols-1", "cols-2", "cols-4", "cols-5");
+        list.classList.remove("cols-1", "cols-2", "cols-3", "cols-4", "cols-5");
         list.classList.add(`cols-${value}`);
         list.style.gridTemplateColumns = `repeat(${value}, minmax(0, 1fr))`;
       };
@@ -172,8 +184,14 @@
         }
       };
       setColumns(columns);
-      while (columns > 1 && overflows()) { columns = columns > 2 ? 2 : 1; setColumns(columns); }
-      if (layout !== "auto" && (columns !== start || (layout === "four" && count > 4))) warnings.push(`第 ${question.querySelector(".qb-number")?.textContent.replace(/\.$/, "") || "?"} 题选项较长，已改为${columns === 2 ? "两列" : "一列"}，保留全部选项。`);
+      while (columns > 1 && overflows()) {
+        columns = columns === 5 ? 3 : columns > 2 ? 2 : 1;
+        setColumns(columns);
+      }
+      if (layout !== "auto" && (columns !== start || (layout === "four" && count > 4))) {
+        const colLabel = columns === 3 ? "三列" : columns === 2 ? "两列" : "一列";
+        warnings.push(`第 ${question.querySelector(".qb-number")?.textContent.replace(/\.$/, "") || "?"} 题选项较长，已改为${colLabel}，保留全部选项。`);
+      }
       list.dataset.examColumns = String(columns);
     });
   }

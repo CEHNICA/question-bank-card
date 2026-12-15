@@ -111,10 +111,11 @@
   display: none !important;
 }
 
-/* 截屏瞬间临时隐藏反馈浮层，避免截进提示条 */
+/* 截屏瞬间临时隐藏反馈浮层与角标，避免截进提示条或小相机 */
 body.tug-fb-capturing-clean .tug-fb-toast,
 body.tug-fb-capturing-clean .tug-fb-reminder,
-body.tug-fb-capturing-clean .tug-fb-flash {
+body.tug-fb-capturing-clean .tug-fb-flash,
+body.tug-fb-capturing-clean .tug-fb-corner-dock {
   opacity: 0 !important;
   visibility: hidden !important;
 }

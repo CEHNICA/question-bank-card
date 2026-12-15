@@ -125,7 +125,7 @@ def _now_iso() -> str:
 
 def _default_prefs() -> dict[str, Any]:
     return {
-        "button_visible": True,
+        "button_visible": False,
         "shortcut_enabled": True,
         "shortcut": DEFAULT_SHORTCUT,
         "remind_threshold": DEFAULT_REMIND_THRESHOLD,
@@ -252,7 +252,7 @@ def _sanitize_state(raw: object) -> dict[str, Any]:
         return base
     raw_prefs = raw.get("prefs")
     if isinstance(raw_prefs, dict):
-        base["prefs"]["button_visible"] = bool(raw_prefs.get("button_visible", True))
+        base["prefs"]["button_visible"] = bool(raw_prefs.get("button_visible", False))
         base["prefs"]["shortcut_enabled"] = bool(raw_prefs.get("shortcut_enabled", True))
         with contextlib.suppress(FeedbackError):
             base["prefs"]["shortcut"] = normalize_shortcut(raw_prefs.get("shortcut", DEFAULT_SHORTCUT))

@@ -1517,4 +1517,110 @@ describe("题有据白板智能几何与 OneNote 手势引擎单测", () => {
     assert.equal(ctx.findSnappedShapeAtScreenPoint({ x: 390, y: 280 }), axesEntry, "拖动后的新原点位置右键仍可再次命中并拖动");
     ctx.hideAxesPrompt();
   });
+
+  it("16. #87 P0 参数化几何：圆内接三角形跨笔划识别、圆周约束拖拽、正三角形吸附与 SVG 无损持久化", () => {
+    const cx = 300;
+    const cy = 260;
+    const r = 100;
+    const circle = { kind: "circle", cx, cy, rx: r, ry: r };
+    const ptAt = (deg) => {
+      const a = (deg * Math.PI) / 180;
+      return { x: cx + Math.cos(a) * r, y: cy + Math.sin(a) * r };
+    };
+    const pA = ptAt(0);
+    const pB = ptAt(110);
+    const pC = ptAt(235);
+    const chords = [
+      { id: "l1", shape: { kind: "line", start: pA, end: pB } },
+      { id: "l2", shape: { kind: "line", start: pB, end: pC } },
+      { id: "l3", shape: { kind: "line", start: pC, end: pA } },
+    ];
+    const detected = engine.detectInscribedPolygonOnCircle(circle, chords, 10);
+    assert.ok(detected && detected.shape.kind === "inscribedPolygon", "三条圆周闭环弦应识别为圆内接多边形");
+    assert.equal(detected.shape.angles.length, 3);
+    assert.equal(detected.shape.label, "圆内接三角形");
+    assert.equal(detected.consumedItems.length, 3);
+
+    // 拖动顶点 v:1，顶点必须严格被约束在圆周上，且按住 Shift 可吸附至精确正三角形 (120°)
+    const handles = engine.getParametricHandles(detected.shape);
+    assert.equal(handles.length, 3);
+    const dragOut = engine.applyParametricHandleDrag(
+      detected.shape,
+      "v:1",
+      { x: cx - 180, y: cy + 280 }, // 远离圆周的拖拽目标点
+      { shiftKey: false },
+    );
+    const movedVerts = engine.inscribedPolygonVertices(dragOut.shape);
+    movedVerts.forEach((v) => {
+      assert.ok(Math.abs(Math.hypot(v.x - cx, v.y - cy) - r) < 1e-4, "拖拽后的顶点必须严格落在圆周上");
+    });
+
+    // 当顶点角度落到接近 120°/240° 位置时应给出正三角形吸附提示
+    const nearEqui = { kind: "inscribedPolygon", label: "圆内接三角形", cx, cy, r, angles: [0, (119 * Math.PI) / 180, (240 * Math.PI) / 180] };
+    const snapped = engine.applyParametricHandleDrag(nearEqui, "v:1", ptAt(120.5), { shiftKey: true });
+    assert.equal(snapped.hint, "近似正三角形");
+
+    // 顶点拖向另一顶点重合时检测退化
+    const degDrag = engine.applyParametricHandleDrag(nearEqui, "v:1", ptAt(1), { shiftKey: false });
+    assert.equal(degDrag.degenerate, true, "两顶点重合应标记退化");
+
+    // SVG data-wb-shape 无损往返序列化
+    const toSave = { ...detected.shape, showLabels: true, dashed: true };
+    const json = engine.serializeParametricShape(toSave);
+    assert.ok(json && json.includes("inscribedPolygon"));
+    const restored = engine.deserializeParametricShape(json);
+    assert.equal(restored.kind, "inscribedPolygon");
+    assert.equal(restored.showLabels, true);
+    assert.equal(restored.dashed, true);
+    assert.equal(restored.angles.length, 3);
+    assert.equal(restored.vertices.length, 3);
+  });
+
+  it("17. #70 / #79 / #86 白板综合修复校验（4图全显、HiDPI、防误缩放、笔压校准、滑块无卡顿与套索 Ctrl+C/V）", () => {
+    const html = fs.readFileSync(path.join(__dirname, "whiteboard", "index.html"), "utf8");
+    const css = fs.readFileSync(path.join(__dirname, "whiteboard", "whiteboard.css"), "utf8");
+    const wbJs = fs.readFileSync(path.join(__dirname, "whiteboard", "whiteboard.js"), "utf8");
+
+    // #70: 去掉 3 图上限截断、HiDPI 瓦片清晰度、居中重读 liveStageW、Ctrl+0 防误触、懒加载伴学设置与 0 笔迹跳过重 PNG
+    assert.doesNotMatch(wbJs, /extractVisibleQuestionMedia\([^)]*\)\.slice\(0,\s*3\)/, "不得再截断超过 3 张的题目配图");
+    assert.match(wbJs, /cacheProps\.maxScale\s*=\s*Math\.min\(1,\s*1\.05\s*\/\s*dpr\)/, "应修复 Windows HiDPI 下 RenderingCache 瓦片分辨率");
+    assert.match(wbJs, /const liveStageW\s*=/, "异步贴卡后应重读实时舞台宽度居中");
+    assert.doesNotMatch(wbJs, /if \(lower === '0'\)\s*\{[^}]*fitAllContentToView/, "不得再监听裸 0 键触发全屏缩放打断写字");
+    assert.match(wbJs, /ctrlKey === '0'[\s\S]*?fitAllContentToView\(\{\s*fromShortcut:\s*true\s*\}\)/, "适应视图快捷键应改为 Ctrl+0");
+    assert.match(wbJs, /skipHeavyPreview\s*=\s*Boolean\(markQuestionPlaced && strokeCount === 0\)/, "首开 0 笔迹自动贴题应跳过耗时二次 PNG 合成");
+    assert.doesNotMatch(html, /<script[^>]*companion-plugin-settings\.js/, "首屏不应同步阻塞加载 90KB 伴学设置脚本");
+    assert.match(wbJs, /function ensureCompanionPluginSettingsLoaded/, "应按需懒加载 companion-plugin-settings.js");
+
+    // #79: 乱划核心裁剪、通用数位板压感校准、去双 presenter 竞争、侧键位掩码、滑块轻量 rAF 与工具光标
+    const scribble = makeScribblePoints(220, 180, 90, 34, 5, 0);
+    const scRes = engine.detectScratchEraseGesture(scribble, { durationMs: 600 });
+    assert.equal(scRes.detected, true);
+    assert.ok(scRes.coreBBox && scRes.hitPoints.length > 0, "乱划检测应输出裁尾后的核心命中区");
+
+    // 窄硬件压感区间（0.12..0.72）自适应校准：重压 0.70 经校准后应显著粗于未校准值
+    const rawMidHeavy = engine.computeStylusWidthFactor(0.70, { curve: "standard" });
+    const calMidHeavy = engine.computeStylusWidthFactor(0.70, { curve: "standard", calibratedMin: 0.12, calibratedMax: 0.72 });
+    assert.ok(calMidHeavy > rawMidHeavy * 1.15, "窄压感区间数位板经自动校准后应恢复饱满笔锋动态范围");
+
+    // 平坦 0.5 pen 通道应自动触发 autoVelocityFallback
+    const penTracker = engine.createStylusTelemetryTracker();
+    penTracker.record({ pointerType: "pen", pressure: 0.5, timeStamp: 100, isDown: true });
+    for (let i = 1; i <= 14; i += 1) {
+      penTracker.record({ pointerType: "pen", pressure: 0.5, timeStamp: 100 + i * 8, isMove: true });
+    }
+    assert.equal(penTracker.getState().autoVelocityFallback, true, "数位笔恒定 0.5 压感时应自动开启笔速模拟兜底");
+
+    assert.match(wbJs, /\(evt\.buttons & 2\) !== 0 \|\| \(evt\.buttons & 32\) !== 0/, "数位笔侧键/尾擦应使用位掩码检测");
+    assert.match(wbJs, /function updatePenSizeSliderPreviewLightweight/, "粗细滑块应采用 O(1) 轻量 rAF 预览");
+    assert.match(css, /scrollbar-gutter:\s*stable/, "笔刷面板应稳定滚动条占位防止拖拽闪烁");
+    assert.match(css, /\.wb-canvas-stage\[data-tool\^="pen-"\]/, "应为各画笔/橡皮/套索/平移工具配置定制光标");
+
+    // #86: 套索「复制」/「再放一份」/「粘贴」拆分与 Ctrl+C/V/X/D
+    assert.ok(html.includes('data-lasso-action="copy"'), "套索条应提供独立「复制」按钮");
+    assert.ok(html.includes('data-lasso-action="duplicate-offset"'), "套索条应保留「再放一份」错位复制按钮");
+    assert.ok(html.includes('data-lasso-action="paste"'), "套索条应提供「粘贴」按钮");
+    assert.match(wbJs, /function copyElementsToCanvasClipboard/);
+    assert.match(wbJs, /function pasteCanvasClipboardAt/);
+    assert.match(wbJs, /application\/x-tiyouju-wb/);
+  });
 });

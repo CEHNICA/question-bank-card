@@ -220,12 +220,12 @@
 
     const layout = node("select", "print-single-layout");
     layout.setAttribute("aria-label", `第 ${number} 题选项排版`);
-    [["", "跟随全卷"], ["auto", "自动排版"], ["four", "一行四个"], ["two", "两行两个"], ["vertical", "四个选项竖排"]]
+    [["", "跟随全卷"], ["auto", "自动排版"], ["single_row", "单行横排"], ["four", "一行四个"], ["two", "两行两个"], ["vertical", "单列竖排"]]
       .forEach(([value, label]) => { const choice = node("option", "", label); choice.value = value; layout.append(choice); });
     layout.value = options.option_overrides[item.id] || "";
     const figures = Array.isArray(item.content && item.content.figures) ? item.content.figures : [];
     const hasOptions = Object.keys((item.content && item.content.options) || {}).length > 0;
-    const hasSlotFigures = figures.some(figure => /^[A-E]$/.test(figure.slot));
+    const hasSlotFigures = figures.some(figure => /^[A-H]$/.test(figure.slot));
     layout.hidden = (item.content && item.content.body_mode) === "source_image" || (!hasOptions && !hasSlotFigures);
     layout.addEventListener("change", () => {
       if (layout.value) state.overrides.option_overrides[item.id] = layout.value;

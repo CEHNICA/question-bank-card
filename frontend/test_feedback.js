@@ -81,4 +81,15 @@ assert.match(feedbackJs, /发送给作者/, "feedback box must offer 发送给�
 assert.match(feedbackJs, /导出反馈包/, "feedback box must offer 导出反馈包 for sending to others");
 assert.match(feedbackJs, /马赛克打码/, "annotator must offer mosaic tool for privacy");
 
+// 5. Issue #88：默认隐藏快捷截图小按钮，白板绝不挂右下角悬浮小相机，截图期隐藏角标，保留菜单与快捷键入口
+assert.equal(feedback.DEFAULT_PREFS.button_visible, false, "button_visible must default to false");
+assert.equal(feedback.DEFAULT_PREFS.shortcut_enabled, true, "shortcut must remain enabled by default");
+assert.match(feedbackJs, /isWhiteboardPage\s*=\s*\/\^\\\/whiteboard/, "whiteboard must never mount floating corner dock");
+const feedbackCss = fs.readFileSync(path.join(__dirname, "feedback.css"), "utf8");
+assert.match(feedbackCss, /body\.tug-fb-capturing-clean\s+\.tug-fb-corner-dock/, "capturing-clean must hide corner dock");
+assert.match(wbHtml, /id="wbFeedbackSnapBtn"/, "whiteboard more menu must provide reachable feedback capture entry");
+assert.match(eagleJs, /TugFeedback\?\.captureNow/, "Eagle context menu must provide reachable feedback capture entry");
+const shortcutHelpJs = fs.readFileSync(path.join(__dirname, "shortcut-help.js"), "utf8");
+assert.match(shortcutHelpJs, /默认不显示小相机/, "shortcut help copy must reflect default-hidden button");
+
 console.log("test_feedback.js passed");

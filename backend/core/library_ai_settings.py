@@ -42,7 +42,7 @@ MINIMAX_TEXT_MODELS = set(provider_catalog.MINIMAX_TEXT_MODELS)
 def _is_minimax_m31(model: object) -> bool:
     """MiniMax M3.1 aliases (Preview & GA resolved ID) require adaptive thinking."""
     text = str(model or "").strip()
-    return text == MINIMAX_MODEL or text.startswith("MiniMax-M3.1")
+    return text.startswith("MiniMax-M3.1")
 
 
 # 各解题服务商的默认端点/模型目录统一由 provider_catalog 提供
@@ -437,7 +437,7 @@ def _validate_profile(config: dict) -> None:
     ):
         raise SettingsError("思考与图像能力使用 true 或 false；数学默认思考强度为 high。")
     if provider == "minimax":
-        if config["model"] in {MINIMAX_MODEL, *MINIMAX_TEXT_MODELS} and not config["thinking"]:
+        if (_is_minimax_m31(config["model"]) or config["model"] in MINIMAX_TEXT_MODELS) and not config["thinking"]:
             raise SettingsError("这个 MiniMax 模型始终开启思考，不能关闭；M3.1 使用 adaptive 思考。")
         if config["model"] in MINIMAX_TEXT_MODELS and config["supports_images"]:
             raise SettingsError("MiniMax M2 系列仅支持文字；含图题请明确选择 M3.1、M3 或其他图文模型。")

@@ -1833,6 +1833,17 @@
                   </div>
                 </div>
               </div>
+              <div id="eagleOptionLayoutRow" class="tug-pref-subcard">
+                <div class="text-[12.5px] font-semibold text-slate-800 mb-1">选项排列格式</div>
+                <div class="text-[11px] text-slate-500 mb-1.5">宽屏自动支持 5 选项单行横排（右键单题也可单独覆盖）</div>
+                <div class="tug-pref-seg-grid is-5" role="radiogroup" aria-label="选项排列格式">
+                  <button type="button" data-option-layout="auto" aria-pressed="true" onclick="setEagleOptionLayoutDefault('auto')">智能</button>
+                  <button type="button" data-option-layout="single_row" aria-pressed="false" onclick="setEagleOptionLayoutDefault('single_row')">单行</button>
+                  <button type="button" data-option-layout="two" aria-pressed="false" onclick="setEagleOptionLayoutDefault('two')">2 列</button>
+                  <button type="button" data-option-layout="four" aria-pressed="false" onclick="setEagleOptionLayoutDefault('four')">4 列</button>
+                  <button type="button" data-option-layout="vertical" aria-pressed="false" onclick="setEagleOptionLayoutDefault('vertical')">竖排</button>
+                </div>
+              </div>
               <div class="tug-pref-layout-row">
                 <button type="button" onclick="toggleLeftSidebar()" class="tug-pref-layout-btn">◫ 显隐左栏</button>
                 <button type="button" onclick="toggleRightInspector()" class="tug-pref-layout-btn">◨ 显隐右栏</button>

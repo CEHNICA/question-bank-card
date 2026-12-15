@@ -373,6 +373,7 @@ urlpatterns = [
     path("api/library/solutions/undo", library_solutions.undo_batch_view),
     path("api/library/<uuid:publication_id>/solution", library_solutions.solution_view),
     path("api/library/<uuid:publication_id>/question", library_question_editor.question_editor),
+    path("api/library/<uuid:publication_id>/figure-display", views.library_figure_display),
     path("api/library/<uuid:publication_id>/question-figures", library_question_editor.question_figure_upload),
     path(
         "api/library/<uuid:publication_id>/staged-question-figures/<str:name>",
@@ -418,6 +419,7 @@ urlpatterns = [
     path("api/whiteboards", library_whiteboard.boards_view),
     path("api/whiteboards/companion/status", library_whiteboard.companion_status_view),
     path("api/whiteboards/companion/settings", library_whiteboard.companion_settings_view),
+    path("api/whiteboards/companion/test", library_whiteboard.companion_test_view),
     path("api/whiteboards/companion/usage", library_whiteboard.companion_usage_view),
     path("api/whiteboards/companion/usage/export.csv", library_whiteboard.companion_usage_export_view),
     path("api/whiteboards/companion/monitor", library_whiteboard.companion_monitor_view),

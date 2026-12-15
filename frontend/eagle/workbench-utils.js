@@ -38,6 +38,8 @@
       try {
         const scroller = document.getElementById('questionListContainer');
         const top = scroller ? scroller.scrollTop : 0;
+        // 重建每道题缓存的 q.content，避免改完配图排布/尺寸/选项列数后卡片仍显示旧 HTML。
+        if (typeof rebuildAllQuestionContents === 'function') rebuildAllQuestionContents();
         if (typeof renderQuestions === 'function') renderQuestions();
         if (scroller) scroller.scrollTop = top;
       } catch (_) {}
@@ -381,12 +383,17 @@
       if (!list.length) return '';
       const options = (opts && typeof opts === 'object') ? opts : {};
       const multi = options.multi || 'grid';
+      const pubId = options.pubId || '';
+      const rawFiguresAll = Array.isArray(options.rawFigures) ? options.rawFigures : null;
+      const figIndexOf = (f) => (rawFiguresAll ? rawFiguresAll.indexOf(f) : -1);
       const make = (f) => eagleFigureHtml(f, qNum, {
         layout: options.layoutFor ? options.layoutFor(f) : 'auto',
         anchored: false,
         figKey: options.figKeyOf ? options.figKeyOf(f) : '',
         docId: options.docId,
         number: options.number,
+        pubId,
+        figIndex: figIndexOf(f),
       });
       // 环绕模式的图不能待在网格里（grid item 会把 float 压成 none），
       // 单独拿出来右浮在正文旁边。
@@ -398,7 +405,7 @@
       const floatedHtml = floated.map(f => eagleFigureHtml(f, qNum, {
         layout: (options.layoutFor ? options.layoutFor(f) : 'float') === 'float-left' ? 'float-left' : 'float',
         anchored: true, figKey: options.figKeyOf ? options.figKeyOf(f) : '',
-        docId: options.docId, number: options.number,
+        docId: options.docId, number: options.number, pubId, figIndex: figIndexOf(f),
       })).join('');
       if (!rest.length) return floatedHtml;
       if (rest.length === 1) return make(rest[0]) + floatedHtml;
@@ -908,6 +915,14 @@
         <div class="px-3 py-1.5 text-[11px] font-bold text-slate-700 border-b border-slate-100 bg-slate-50/80 rounded-t-lg">列表</div>
         <div class="p-1 space-y-0.5">
           ${questionSortMenuBlock()}
+          <div class="my-1 border-t border-slate-100"></div>
+          <div
+            onclick="hideEagleContextMenu(); setTimeout(() => window.TugFeedback?.captureNow?.('context-menu'), 40);"
+            class="flex items-center gap-2 px-2.5 py-1.5 rounded text-slate-600 hover:bg-slate-50 cursor-pointer transition-colors text-xs font-medium"
+          >
+            <span>📷</span>
+            <span>反馈截图</span>
+          </div>
         </div>
       `;
       positionEagleContextMenu(menuEl, e, 240, 220);

@@ -40,8 +40,10 @@ function render(source) {
 function printedStream(host) {
   return (host.children || []).map(child => {
     if (child.tagName === "BR") return "\n";
-    // 公式按它自己的原样算；平行四边形之类的符号按渲染出来的字符算。
-    if (child.className?.split(" ").includes("qb-math")) return child.dataset.raw;
+    const classes = child.className ? child.className.split(" ") : [];
+    // 独立成行的行间公式（display: block）在真实浏览器中自带前后断行。
+    if (classes.includes("qb-math-display-group")) return `\n${printedStream(child)}\n`;
+    if (classes.includes("qb-math")) return classes.includes("is-display") ? `\n${child.dataset.raw}\n` : child.dataset.raw;
     if (child.children?.length) return printedStream(child);
     return child.tagName ? (child.textContent ?? "") : (child.nodeValue ?? "");
   }).join("");
@@ -70,12 +72,16 @@ assertProofReadsAsSteps(CARD_802, "卡 802");
 
 // 证明：后的第一个 ∵ 跟在冒号后面，本来就同一行，不该再多断一次。
 assert.equal(printedLines(render("证明：∵ 四边形 ABCD 是平行四边形，\n∴ OA = OC。")).length, 2);
-// 上一行没有句号收尾时，那是识读稿的软换行，不能顺手把卷子拆散。
-assert.equal(printedLines(render("如图 6-3，\nAC ⊥ BD。\n△ABC ≌ △DCB。")).length, 1);
-assert.equal(printedLines(render("请在图中找出两对相似\n而不全等的三角形。")).length, 1);
-// 上一行以句号收尾、下一行以「又」领头时，那是真的另起一段。
+// 教师在题干里按一次回车（单 \n）必须直接换行，不再被吞掉，也不再逼用户连按两次回车留出大空隙。
+assert.equal(printedLines(render("第一行内容\n第二行内容")).length, 2);
+assert.equal(printedLines(render("已知 $a=1$\n求 $b$ 的值")).length, 2);
+assert.equal(printedLines(render("$a=1$\n$b=2$")).length, 2);
+assert.equal(printedStream(render("第一行\n第二行")), "第一行\n第二行");
+assert.equal(printedStream(render("第一行\n\n第二行")), "第一行\n\n第二行");
+// 上一行以句号收尾、下一行以「又」领头时，保留单换行（不重复插入双换行）。
 assert.deepEqual(printedLines(render("∴ OA = OC。\n又 ∵ AC ⊥ BD，")).map(squeeze), ["∴OA=OC。", "又∵AC⊥BD，"]);
-// 独立成行的公式块后面的推理符号：换行必须落在外层，不能插进公式块里。
+assert.equal(printedStream(render("∴ OA = OC。\n又 ∵ AC ⊥ BD，")).includes("\n\n"), false);
+// 独立成行的公式块后面的推理符号：换行必须落在外层，不能插进公式块里，也不多出多余空行。
 {
   const host = render("$$\\text{▱}ABCD$$\n∴ x = 1");
   const groups = (host.children || []).filter(child => child.className === "qb-math-display-group");
@@ -83,5 +89,14 @@ assert.deepEqual(printedLines(render("∴ OA = OC。\n又 ∵ AC ⊥ BD，")).ma
   assert.equal(descend(groups[0]).filter(child => child.tagName === "BR").length, 0,
     "换行不能插进公式块内部");
   assert.equal(printedLines(host).length, 2);
+}
+// 行间公式块前后的单个源换行不制造多余空行，双回车保留一段空隙。
+{
+  const single = render("已知：\n$$x^2=1$$\n求 $x$。");
+  const texts = single.children.filter(c => c.nodeType === 3).map(c => c.nodeValue);
+  assert.deepEqual(texts, ["已知：", "求", "。"]);
+  const dbl = render("已知：\n\n$$x^2=1$$\n\n求 $x$。");
+  const dblTexts = dbl.children.filter(c => c.nodeType === 3).map(c => c.nodeValue);
+  assert.deepEqual(dblTexts, ["已知：\n", "\n求", "。"]);
 }
 console.log("geometric proof steps: every ∵ / ∴ / 又 ∵ line starts its own line, and nothing else is broken: OK");

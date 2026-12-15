@@ -206,3 +206,14 @@ class FeedbackInboxTests(TestCase):
                 "/api/feedback/settings", data=json.dumps({"button_visible": False}), content_type="application/json"
             )
             self.assertEqual(resp.status_code, 403)
+
+    def test_button_visible_defaults_to_false_and_preserves_explicit_true(self) -> None:
+        with override_settings(DATA_ROOT=self.data_root):
+            fresh = feedback.get_state()
+            self.assertIs(fresh["prefs"]["button_visible"], False)
+            # Old state missing button_visible falls back to False
+            sanitized_missing = feedback._sanitize_state({"prefs": {"shortcut_enabled": True}})
+            self.assertIs(sanitized_missing["prefs"]["button_visible"], False)
+            # Explicit True saved by a user who opted in is preserved
+            sanitized_opt_in = feedback._sanitize_state({"prefs": {"button_visible": True}})
+            self.assertIs(sanitized_opt_in["prefs"]["button_visible"], True)

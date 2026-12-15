@@ -50,6 +50,8 @@
     let libraryBackgroundOffset = 0;  // 补拉已经拉到第几条（重试要从这里接着拉）
     let libraryOnDemandMode = false;
     let libraryOnDemandLoading = false;
+    let folderNodeLoading = false;
+    let folderNodeLoadingToken = 0;
     let serverSearchActive = false;
     let serverSearchToken = 0;
     let serverSearchTotal = 0;
@@ -236,6 +238,24 @@
     const EAGLE_FIGURE_MULTI_KEY = 'eagle_figure_multi_v1';
     const EAGLE_FIGURE_LAYOUT_DEFAULT_KEY = 'eagle_figure_layout_default_v1';
     const EAGLE_FIGURE_MULTI_DEFAULT_KEY = 'eagle_figure_multi_default_v1';
+    const EAGLE_OPTION_LAYOUT_KEY = 'eagle_option_layout_v1';
+    const EAGLE_OPTION_OVERRIDES_KEY = 'eagle_option_overrides_v1';
+    const EAGLE_OPTION_LAYOUTS = [
+      { key: 'auto', label: '自动', hint: '按选项长度自动决定 1/2/3/4/5 列' },
+      { key: 'single_row', label: '单行', hint: '尽量一行排完（4 题 1×4、5 题 1×5）' },
+      { key: 'two', label: '两列', hint: '每行 2 个选项' },
+      { key: 'four', label: '四列', hint: '每行 4 个选项' },
+      { key: 'vertical', label: '单列', hint: '每行 1 个选项竖排' },
+    ];
+    const EAGLE_FIGURE_DISPLAY_UNDO_LIMIT = 30;
+    const eagleFigureDisplayUndoStack = [];
+    const EAGLE_FIGURE_SERVER_LAYOUT_MAP = {
+      auto: 'auto',
+      block: 'block',
+      float: 'right',
+      'float-left': 'left',
+    };
+    const EAGLE_FIGURE_COLUMN_MM = 178;
     const FIGURE_LAYOUTS = [
       { key: 'auto', label: '自动', hint: '配了锚点就随文，没配就排末尾' },
       { key: 'inline', label: '嵌入', hint: '图跟在文字流里，同行' },
@@ -279,6 +299,45 @@
       });
       refreshEagleFigureLayouts();
     }
+    function readEagleOptionLayoutDefault() {
+      try {
+        const raw = localStorage.getItem(EAGLE_OPTION_LAYOUT_KEY);
+        if (EAGLE_OPTION_LAYOUTS.some(item => item.key === raw)) return raw;
+      } catch (_) {}
+      return 'auto';
+    }
+    function setEagleOptionLayoutDefault(mode) {
+      const next = EAGLE_OPTION_LAYOUTS.some(item => item.key === mode) ? mode : 'auto';
+      try { localStorage.setItem(EAGLE_OPTION_LAYOUT_KEY, next); } catch (_) {}
+      if (typeof document !== 'undefined' && typeof document.querySelectorAll === 'function') {
+        document.querySelectorAll('#eagleOptionLayoutRow [data-option-layout]').forEach(btn => {
+          btn.setAttribute('aria-pressed', btn.getAttribute('data-option-layout') === next ? 'true' : 'false');
+        });
+      }
+      refreshEagleFigureLayouts();
+    }
+    function readEagleOptionLayoutFor(qid) {
+      const id = String(qid || '');
+      if (id) {
+        const store = readJsonStore(EAGLE_OPTION_OVERRIDES_KEY);
+        const own = store[id];
+        if (own && EAGLE_OPTION_LAYOUTS.some(item => item.key === own)) return own;
+      }
+      return readEagleOptionLayoutDefault();
+    }
+    function setEagleOptionLayoutFor(qid, mode) {
+      const id = String(qid || '');
+      if (!id) return;
+      const store = readJsonStore(EAGLE_OPTION_OVERRIDES_KEY);
+      if (!mode || mode === 'inherit') delete store[id];
+      else if (EAGLE_OPTION_LAYOUTS.some(item => item.key === mode)) store[id] = mode;
+      writeJsonStore(EAGLE_OPTION_OVERRIDES_KEY, store);
+      const q = questionsData.find(item => String(item.id) === id);
+      if (q) rebuildQuestionCardContent(q);
+      refreshEagleFigureLayouts();
+    }
+    window.setEagleOptionLayoutDefault = setEagleOptionLayoutDefault;
+    window.setEagleOptionLayoutFor = setEagleOptionLayoutFor;
     function figureLayoutOf(fig, docId, number) {
       const store = readJsonStore(EAGLE_FIGURE_LAYOUT_KEY);
       const key = figureLayoutKey(fig, docId, number);
@@ -312,16 +371,182 @@
       writeJsonStore(EAGLE_FIGURE_MULTI_KEY, store);
       refreshEagleFigureLayouts();
     }
+    function formatEagleFigureWidthReadout(mm) {
+      if (mm == null || !Number.isFinite(Number(mm))) return '自动（默认）';
+      const clean = Math.round(Number(mm) * 10) / 10;
+      const pct = Math.max(1, Math.min(100, Math.round((clean / EAGLE_FIGURE_COLUMN_MM) * 100)));
+      return `${clean}mm · ${pct}%`;
+    }
+
+    function previewEagleFigureWidth(pubId, figIndex, widthMm) {
+      const pid = String(pubId || '');
+      const idx = Number(figIndex);
+      if (!pid || !Number.isInteger(idx) || idx < 0) return;
+      const clean = (widthMm == null || widthMm === '')
+        ? null
+        : Math.max(5, Math.min(EAGLE_FIGURE_COLUMN_MM, Math.round(Number(widthMm) * 10) / 10));
+      const readout = document.getElementById('eagleFigWidthReadout');
+      if (readout) readout.textContent = formatEagleFigureWidthReadout(clean);
+      if (typeof document !== 'undefined' && typeof document.querySelectorAll === 'function') {
+        const selector = `.eagle-q-figure[data-pub-id="${CSS.escape(pid)}"][data-fig-index="${idx}"]`;
+        document.querySelectorAll(selector).forEach(box => {
+          const img = box.querySelector('img');
+          if (!img) return;
+          if (clean !== null) {
+            img.style.width = `${clean}mm`;
+            img.style.maxWidth = '100%';
+            img.style.maxHeight = 'none';
+            img.style.height = 'auto';
+          } else {
+            img.style.width = '';
+            img.style.maxHeight = '';
+          }
+          const chip = box.querySelector('.eagle-fig-resize-chip');
+          if (chip) chip.textContent = clean !== null ? `⤢ ${clean}mm` : '⤢ 调大小';
+        });
+      }
+    }
+
+    async function commitEagleFigureDisplayChange(pubId, figIndex, patch, opts = null) {
+      const pid = String(pubId || '');
+      const idx = Number(figIndex);
+      if (!pid || !Number.isInteger(idx) || idx < 0 || !patch || typeof patch !== 'object') return false;
+      const q = questionsData.find(item => String(item.id) === pid || String(item.publicationId || '') === pid);
+      const fig = q && Array.isArray(q.rawFigures) ? q.rawFigures[idx] : null;
+      if (!q || !fig) return false;
+
+      const prev = {
+        width_mm: fig.width_mm != null ? Number(fig.width_mm) : null,
+        layout: fig.layout || 'auto',
+      };
+      const payloadPatch = { index: idx };
+      if ('width_mm' in patch) {
+        const rawW = patch.width_mm;
+        const cleanW = (rawW == null || rawW === '')
+          ? null
+          : Math.max(5, Math.min(EAGLE_FIGURE_COLUMN_MM, Math.round(Number(rawW) * 10) / 10));
+        payloadPatch.width_mm = cleanW;
+        if (cleanW === null) delete fig.width_mm;
+        else fig.width_mm = cleanW;
+      }
+      if ('layout' in patch && typeof patch.layout === 'string') {
+        payloadPatch.layout = patch.layout;
+        if (patch.layout === 'auto') delete fig.layout;
+        else fig.layout = patch.layout;
+      }
+
+      const skipUndo = Boolean(opts && opts.skipUndo);
+      if (!skipUndo) {
+        eagleFigureDisplayUndoStack.push({
+          pubId: pid,
+          figIndex: idx,
+          before: prev,
+          at: Date.now(),
+        });
+        while (eagleFigureDisplayUndoStack.length > EAGLE_FIGURE_DISPLAY_UNDO_LIMIT) {
+          eagleFigureDisplayUndoStack.shift();
+        }
+      }
+
+      rebuildQuestionCardContent(q);
+      refreshEagleFigureLayouts();
+
+      if (typeof fetch !== 'function') return true;
+      try {
+        const res = await fetch(`${API_BASE}/api/library/${encodeURIComponent(pid)}/figure-display`, {
+          method: 'POST',
+          headers: {
+            'Content-Type': 'application/json',
+            'X-QB-Request': '1',
+            'Referer': window.location.href,
+          },
+          body: JSON.stringify({ figures: [payloadPatch] }),
+        });
+        if (!res.ok) {
+          const errBody = await res.json().catch(() => ({}));
+          throw new Error(errBody.error || `HTTP ${res.status}`);
+        }
+        const data = await res.json().catch(() => null);
+        if (data && Array.isArray(data.figures) && data.figures[idx]) {
+          q.rawFigures[idx] = Object.assign({}, q.rawFigures[idx], data.figures[idx]);
+          q.figures = q.rawFigures;
+          rebuildQuestionCardContent(q);
+          refreshEagleFigureLayouts();
+        }
+        if (!skipUndo && typeof showToast === 'function') {
+          const label = 'width_mm' in payloadPatch
+            ? (payloadPatch.width_mm != null ? `配图宽度已设为 ${formatEagleFigureWidthReadout(payloadPatch.width_mm)}` : '配图宽度已恢复默认')
+            : '配图排布已保存';
+          showToast(`${label}（Ctrl+Z 撤销）`, 'success');
+        }
+        return true;
+      } catch (err) {
+        if (prev.width_mm == null) delete fig.width_mm;
+        else fig.width_mm = prev.width_mm;
+        if (!prev.layout || prev.layout === 'auto') delete fig.layout;
+        else fig.layout = prev.layout;
+        if (!skipUndo) eagleFigureDisplayUndoStack.pop();
+        rebuildQuestionCardContent(q);
+        refreshEagleFigureLayouts();
+        if (typeof showToast === 'function') {
+          showToast('保存配图样式失败：' + (err?.message || err), 'error');
+        }
+        return false;
+      }
+    }
+
+    async function undoLastEagleFigureDisplayChange() {
+      if (!eagleFigureDisplayUndoStack.length) return false;
+      const entry = eagleFigureDisplayUndoStack.pop();
+      if (!entry) return false;
+      const ok = await commitEagleFigureDisplayChange(
+        entry.pubId,
+        entry.figIndex,
+        { width_mm: entry.before.width_mm, layout: entry.before.layout || 'auto' },
+        { skipUndo: true }
+      );
+      if (ok && typeof showToast === 'function') {
+        showToast('已撤销上一次配图样式调整', 'info');
+      }
+      return ok;
+    }
+
+    function setFigureLayoutForWithSync(key, layout, pubId, figIndex) {
+      setFigureLayoutFor(key, layout);
+      const serverLayout = EAGLE_FIGURE_SERVER_LAYOUT_MAP[layout];
+      const idx = Number(figIndex);
+      if (pubId && Number.isInteger(idx) && idx >= 0 && serverLayout) {
+        void commitEagleFigureDisplayChange(pubId, idx, { layout: serverLayout });
+      }
+    }
+    window.previewEagleFigureWidth = previewEagleFigureWidth;
+    window.commitEagleFigureDisplayChange = commitEagleFigureDisplayChange;
+    window.setFigureLayoutForWithSync = setFigureLayoutForWithSync;
+
     /* 排布改了要重画题卡；重画后把滚动位置放回去，别把用户甩回列表顶部 */
-    /* 单图右键：改这张图的环绕方式 */
+    /* 单图右键 / 悬浮调大小 / 双击：改这张图的宽度与环绕方式 */
     function openFigureLayoutMenu(e, key, docId, number) {
       if (e) { e.preventDefault(); e.stopPropagation(); }
       const menuEl = document.getElementById('eagleContextMenu');
       if (!menuEl) return;
+      const host = e && (
+        (e.currentTarget && typeof e.currentTarget.closest === 'function' && e.currentTarget.closest('[data-pub-id]'))
+        || (e.target && typeof e.target.closest === 'function' && e.target.closest('[data-pub-id]'))
+      );
+      const pubId = host?.dataset?.pubId || '';
+      const figIndex = host?.dataset?.figIndex !== undefined && host.dataset.figIndex !== ''
+        ? Number(host.dataset.figIndex) : -1;
+      const q = pubId ? questionsData.find(item => String(item.id) === pubId || String(item.publicationId || '') === pubId) : null;
+      const fig = (q && Array.isArray(q.rawFigures) && figIndex >= 0) ? q.rawFigures[figIndex] : null;
+      const curW = (fig && fig.width_mm != null && Number.isFinite(Number(fig.width_mm)))
+        ? Math.round(Number(fig.width_mm) * 10) / 10 : null;
+      const sliderVal = curW != null ? Math.round(curW) : 80;
+      const safePub = escapeInlineJsArg(pubId);
+
       const store = readJsonStore(EAGLE_FIGURE_LAYOUT_KEY);
-      const current = store[key] || readFigureLayoutDefault();
+      const current = store[key] || (fig ? figureLayoutOf(fig, docId, number) : readFigureLayoutDefault());
       const items = FIGURE_LAYOUTS.map(item => `
-        <div data-ctx-item="1" onclick="setFigureLayoutFor('${key}', '${item.key}'); hideEagleContextMenu();"
+        <div data-ctx-item="1" onclick="setFigureLayoutForWithSync('${key}', '${item.key}', '${safePub}', ${figIndex}); hideEagleContextMenu();"
              class="flex items-center gap-2 px-2.5 py-1.5 rounded text-slate-700 hover:bg-emerald-50 hover:text-emerald-800 cursor-pointer transition-colors"
              title="${escapeHtml(item.hint)}">
           <span class="text-sm shrink-0">${item.key === current ? '●' : '○'}</span><span class="truncate">${item.label}</span>
@@ -332,12 +557,30 @@
              title="${escapeHtml(item.hint)}">
           <span class="text-sm shrink-0">${item.key === 'grid' ? '▦' : '▤'}</span><span class="truncate">多图${item.label}</span>
         </div>`).join('');
+      const widthPanel = (pubId && figIndex >= 0) ? `
+        <div class="px-3 py-2 border-b border-slate-100 bg-white space-y-1.5" onclick="event.stopPropagation()">
+          <div class="flex items-center justify-between text-[11px]">
+            <span class="font-semibold text-slate-700">图片宽度</span>
+            <span id="eagleFigWidthReadout" class="font-mono text-[11px] text-emerald-700 font-semibold">${escapeHtml(formatEagleFigureWidthReadout(curW))}</span>
+          </div>
+          <input type="range" min="15" max="178" step="1" value="${sliderVal}" aria-label="配图宽度（毫米）"
+                 class="w-full accent-emerald-600 cursor-pointer"
+                 oninput="previewEagleFigureWidth('${safePub}', ${figIndex}, Number(this.value))"
+                 onchange="commitEagleFigureDisplayChange('${safePub}', ${figIndex}, { width_mm: Number(this.value) })" />
+          <div class="flex items-center gap-1 pt-0.5">
+            <button type="button" onclick="commitEagleFigureDisplayChange('${safePub}', ${figIndex}, { width_mm: 53 }); hideEagleContextMenu();" class="flex-1 px-1.5 py-1 rounded border border-slate-200 hover:border-emerald-400 hover:bg-emerald-50 text-[10px] text-slate-700 font-medium cursor-pointer">小 30%</button>
+            <button type="button" onclick="commitEagleFigureDisplayChange('${safePub}', ${figIndex}, { width_mm: 89 }); hideEagleContextMenu();" class="flex-1 px-1.5 py-1 rounded border border-slate-200 hover:border-emerald-400 hover:bg-emerald-50 text-[10px] text-slate-700 font-medium cursor-pointer">中 50%</button>
+            <button type="button" onclick="commitEagleFigureDisplayChange('${safePub}', ${figIndex}, { width_mm: 178 }); hideEagleContextMenu();" class="flex-1 px-1.5 py-1 rounded border border-slate-200 hover:border-emerald-400 hover:bg-emerald-50 text-[10px] text-slate-700 font-medium cursor-pointer">大 100%</button>
+            <button type="button" onclick="commitEagleFigureDisplayChange('${safePub}', ${figIndex}, { width_mm: null }); hideEagleContextMenu();" class="px-1.5 py-1 rounded border border-slate-200 hover:bg-slate-100 text-[10px] text-slate-500 cursor-pointer" title="恢复自动宽度">默认</button>
+          </div>
+        </div>` : '';
       menuEl.innerHTML = `
-        <div class="px-3 py-1.5 text-[11px] font-bold text-slate-700 border-b border-slate-100 bg-slate-50/80 rounded-t-lg">图片排布</div>
+        <div class="px-3 py-1.5 text-[11px] font-bold text-slate-700 border-b border-slate-100 bg-slate-50/80 rounded-t-lg">图片排布与尺寸</div>
+        ${widthPanel}
         <div class="p-1 space-y-0.5">${items}</div>
         <div class="px-3 pt-2 pb-1 text-[10px] font-bold text-slate-400 border-t border-slate-100">多张图怎么排</div>
         <div class="p-1 space-y-0.5">${multiItems}</div>`;
-      positionEagleContextMenu(menuEl, e, 240, 320);
+      positionEagleContextMenu(menuEl, e, 256, widthPanel ? 420 : 320);
     }
 
     function setQuestionFigureAlign(align) {
@@ -362,6 +605,10 @@
       const multi = readFigureMultiDefault();
       document.querySelectorAll('#eagleFigureAlignRow [data-figure-multi]').forEach(btn => {
         btn.setAttribute('aria-pressed', btn.getAttribute('data-figure-multi') === multi ? 'true' : 'false');
+      });
+      const optLayout = readEagleOptionLayoutDefault();
+      document.querySelectorAll('#eagleOptionLayoutRow [data-option-layout]').forEach(btn => {
+        btn.setAttribute('aria-pressed', btn.getAttribute('data-option-layout') === optLayout ? 'true' : 'false');
       });
     })();
     bindEagleUiScaleWheel();
@@ -1337,35 +1584,46 @@
       const imgUrl = (f.url && f.url.startsWith('/') && API_BASE) ? (API_BASE + f.url) : (f.url || f.file || '');
       if (!imgUrl) return '';
       const key = options.figKey || '';
-      const ctxAttr = key ? ` oncontextmenu="openFigureLayoutMenu(event, '${key}', '${options.docId || ''}', '${options.number == null ? '' : options.number}')"` : '';
+      const pubId = options.pubId || '';
+      const figIndex = Number.isInteger(options.figIndex) ? options.figIndex : -1;
+      const docArg = escapeInlineJsArg(options.docId || '');
+      const numArg = options.number == null ? '' : String(options.number);
+      const ctxAttr = key ? ` oncontextmenu="openFigureLayoutMenu(event, '${key}', '${docArg}', '${numArg}')"` : '';
+      const dblAttr = (key && pubId && figIndex >= 0) ? ` ondblclick="openFigureLayoutMenu(event, '${key}', '${docArg}', '${numArg}')"` : '';
       const alt = `第 ${qNum} 题配图`;
       const caption = typeof f.caption === 'string' ? f.caption.trim() : '';
       const capHtml = caption ? `<div class="eagle-q-figure-caption">${escapeHtml(caption)}</div>` : '';
       const imgAttrs = 'loading="lazy" decoding="async"';
       const customW = f && f.width_mm != null && Number.isFinite(Number(f.width_mm)) && Number(f.width_mm) >= 5 && Number(f.width_mm) <= 178
         ? Math.round(Number(f.width_mm) * 10) / 10 : null;
+      const dataAttrs = (pubId && figIndex >= 0)
+        ? ` data-pub-id="${escapeHtml(pubId)}" data-fig-index="${figIndex}" data-width-mm="${customW !== null ? customW : ''}"`
+        : '';
+      const resizeChipHtml = (key && pubId && figIndex >= 0 && options.layout !== 'inline')
+        ? `<button type="button" class="eagle-fig-resize-chip" onclick="openFigureLayoutMenu(event, '${key}', '${docArg}', '${numArg}')" title="调整图片宽度与环绕（也可右键或双击图片）">⤢ ${customW !== null ? `${customW}mm` : '调大小'}</button>`
+        : '';
       const imgStyleAttr = customW !== null ? ` style="width:${customW}mm;max-width:100%;max-height:none;height:auto;"` : '';
       const alignStyleAttr = (!options.layout || options.layout === 'block' || options.layout === 'auto') && f && (f.align === 'left' || f.align === 'center' || f.align === 'right')
         ? ` style="text-align:${f.align};"` : '';
       if (options.layout === 'inline') {
-        return `<span class="eagle-q-figure eagle-q-figure-inline eagle-q-figure-layoutable"${ctxAttr}><img src="${escapeHtml(imgUrl)}" alt="${alt}" ${imgAttrs}${imgStyleAttr} /></span>`;
+        return `<span class="eagle-q-figure eagle-q-figure-inline eagle-q-figure-layoutable"${dataAttrs}${ctxAttr}${dblAttr}><img src="${escapeHtml(imgUrl)}" alt="${alt}" ${imgAttrs}${imgStyleAttr} /></span>`;
       }
       if (options.layout === 'float') {
-        return `<div class="my-3 eagle-q-figure eagle-q-figure-anchor eagle-q-figure-layoutable"${ctxAttr}><img src="${escapeHtml(imgUrl)}" alt="${alt}" ${imgAttrs}${imgStyleAttr} />${capHtml}</div>`;
+        return `<div class="my-3 eagle-q-figure eagle-q-figure-anchor eagle-q-figure-layoutable"${dataAttrs}${ctxAttr}${dblAttr}>${resizeChipHtml}<img src="${escapeHtml(imgUrl)}" alt="${alt}" ${imgAttrs}${imgStyleAttr} />${capHtml}</div>`;
       }
       if (options.layout === 'float-left') {
-        return `<div class="my-3 eagle-q-figure eagle-q-figure-anchor is-left eagle-q-figure-layoutable"${ctxAttr}><img src="${escapeHtml(imgUrl)}" alt="${alt}" ${imgAttrs}${imgStyleAttr} />${capHtml}</div>`;
+        return `<div class="my-3 eagle-q-figure eagle-q-figure-anchor is-left eagle-q-figure-layoutable"${dataAttrs}${ctxAttr}${dblAttr}>${resizeChipHtml}<img src="${escapeHtml(imgUrl)}" alt="${alt}" ${imgAttrs}${imgStyleAttr} />${capHtml}</div>`;
       }
       if (options.layout === 'block') {
-        return `<div class="eagle-q-figure eagle-q-figure-block eagle-q-figure-layoutable"${alignStyleAttr}${ctxAttr}><img src="${escapeHtml(imgUrl)}" alt="${alt}" ${imgAttrs}${imgStyleAttr} />${capHtml}</div>`;
+        return `<div class="eagle-q-figure eagle-q-figure-block eagle-q-figure-layoutable"${alignStyleAttr}${dataAttrs}${ctxAttr}${dblAttr}>${resizeChipHtml}<img src="${escapeHtml(imgUrl)}" alt="${alt}" ${imgAttrs}${imgStyleAttr} />${capHtml}</div>`;
       }
       if (options.layout === 'behind') {
-        return `<div class="eagle-q-figure eagle-q-figure-behind eagle-q-figure-layoutable"${ctxAttr}><img src="${escapeHtml(imgUrl)}" alt="${alt}" ${imgAttrs}${imgStyleAttr} />${capHtml}</div>`;
+        return `<div class="eagle-q-figure eagle-q-figure-behind eagle-q-figure-layoutable"${dataAttrs}${ctxAttr}${dblAttr}>${resizeChipHtml}<img src="${escapeHtml(imgUrl)}" alt="${alt}" ${imgAttrs}${imgStyleAttr} />${capHtml}</div>`;
       }
       if (options.anchored) {
-        return `<div class="my-3 eagle-q-figure eagle-q-figure-anchor eagle-q-figure-layoutable"${ctxAttr}><img src="${escapeHtml(imgUrl)}" alt="${alt}" ${imgAttrs}${imgStyleAttr} />${capHtml}</div>`;
+        return `<div class="my-3 eagle-q-figure eagle-q-figure-anchor eagle-q-figure-layoutable"${dataAttrs}${ctxAttr}${dblAttr}>${resizeChipHtml}<img src="${escapeHtml(imgUrl)}" alt="${alt}" ${imgAttrs}${imgStyleAttr} />${capHtml}</div>`;
       }
-      return `<div class="my-3 eagle-q-figure eagle-q-figure-layoutable"${alignStyleAttr}${ctxAttr}><img src="${escapeHtml(imgUrl)}" alt="${alt}" ${imgAttrs}${imgStyleAttr} class="${customW !== null ? 'max-w-full' : 'max-h-56 max-w-full'} inline-block rounded-lg border border-slate-200 bg-white p-1.5 shadow-2xs" />${capHtml}</div>`;
+      return `<div class="my-3 eagle-q-figure eagle-q-figure-layoutable"${alignStyleAttr}${dataAttrs}${ctxAttr}${dblAttr}>${resizeChipHtml}<img src="${escapeHtml(imgUrl)}" alt="${alt}" ${imgAttrs}${imgStyleAttr} class="${customW !== null ? 'max-w-full' : 'max-h-56 max-w-full'} inline-block rounded-lg border border-slate-200 bg-white p-1.5 shadow-2xs" />${capHtml}</div>`;
     }
 
     /* 多张题面图排成网格：书上这些图本来就是横排一行，竖着摞起来会占掉大半屏，
@@ -1932,6 +2190,22 @@
         Object.assign(filterState, saved.filters);
         folderTreeState.activeId = saved.folder;
         for (const id of saved.selected) selectedQuestionIds.add(id);
+        renderFolderTree();
+        const savedNode = folderNodeRegistry.get(saved.folder) || null;
+        const savedSpec = (savedNode && typeof buildFolderNodeFilterSpec === 'function')
+          ? buildFolderNodeFilterSpec(savedNode)
+          : buildFolderSpecFromFilter(filterState);
+        if (savedSpec && typeof ensureFolderNodeQuestionsLoaded === 'function') {
+          folderNodeLoading = true;
+          try {
+            await ensureFolderNodeQuestionsLoaded(savedNode, savedSpec);
+            if (savedNode && (savedNode.type === 'bookchapter' || savedNode.type === 'booksection') && typeof assignTextbookChapters === 'function') {
+              assignTextbookChapters();
+            }
+          } finally {
+            folderNodeLoading = false;
+          }
+        }
         if (saved.position && (libraryBackgroundPending || libraryOnDemandMode)) {
           await fetchMissingLibraryQuestionsByIds([saved.position.active, saved.position.anchor.questionId]);
         }
@@ -2933,6 +3207,7 @@
       const savedAnswer = String((savedSolutionObj && savedSolutionObj.answer) || '').trim();
       const savedAnalysis = String((savedSolutionObj && savedSolutionObj.analysis) || '').trim();
       const savedHasFigs = Boolean(savedSolutionObj && Array.isArray(savedSolutionObj.figures) && savedSolutionObj.figures.length);
+      const qidKey = String(item.id || `q_${idx}`);
       const optionFiguresMap = {};
       const stemFigures = [];
       rawFigures.forEach(f => {
@@ -2943,7 +3218,11 @@
       let formattedStem = formatEagleStemBlocksHtml(rawStem);
       if (stemFigures.length > 0) {
         formattedStem = renderEagleStemWithFiguresHtml(String(rawStem || ''), stemFigures, qNum, {
-          docId: item.document_id || '', number: qNum, multi: figureMultiOf(item.document_id || '', qNum),
+          docId: item.document_id || '',
+          number: qNum,
+          multi: figureMultiOf(item.document_id || '', qNum),
+          pubId: qidKey,
+          rawFigures,
         });
       }
       // 原图题的正文：把原卷裁片逐段贴出来。裁片本身就是题目，缺了它卡片就是空的。
@@ -2956,10 +3235,9 @@
           return `<div class="my-2 eagle-q-figure"><img src="${safeUrl}" alt="原图题第 ${idx + 1} 段${escapeHtml(pageHint)}" loading="lazy" class="max-w-full inline-block rounded-lg border border-slate-200 bg-white p-1.5 shadow-2xs" /></div>`;
         }).join('');
       }
-      const optionsHtml = renderAdaptiveOptionsHtml(rawOptions, optionFiguresMap, qNum);
+      const optionsHtml = renderAdaptiveOptionsHtml(rawOptions, optionFiguresMap, qNum, qidKey);
       if (optionsHtml) formattedStem += optionsHtml;
       const diffOverrides = (typeof getDifficultyOverrides === 'function') ? getDifficultyOverrides() : {};
-      const qidKey = String(item.id || `q_${idx}`);
       const savedStar = parseInt(diffOverrides[qidKey], 10);
       const stars = (savedStar >= 1 && savedStar <= 5) ? savedStar : 0;
       const realAssignments = Array.isArray(item.tag_assignments) ? item.tag_assignments : [];
@@ -3054,6 +3332,172 @@
         lastUsedTitle,
         recentUsageBatches
       };
+    }
+
+    function buildQuestionCardContentHtml(q) {
+      if (!q) return '';
+      const qNum = q.questionNumber || q.number || 1;
+      const rawStem = q.rawStem || '';
+      const rawOptions = (q.rawOptions && typeof q.rawOptions === 'object') ? q.rawOptions : {};
+      const rawFigures = Array.isArray(q.rawFigures) ? q.rawFigures : (Array.isArray(q.figures) ? q.figures : []);
+      const rawQuestionImages = Array.isArray(q.questionImages) ? q.questionImages : [];
+      const qidKey = String(q.publicationId || q.id || '');
+      const optionFiguresMap = {};
+      const stemFigures = [];
+      rawFigures.forEach(f => {
+        if (!f) return;
+        const slot = (f.slot || '').trim().toUpperCase();
+        if (['A', 'B', 'C', 'D', 'E', 'F', 'G', 'H'].includes(slot)) optionFiguresMap[slot] = f;
+        else stemFigures.push(f);
+      });
+      let formattedStem = formatEagleStemBlocksHtml(rawStem);
+      if (stemFigures.length > 0) {
+        formattedStem = renderEagleStemWithFiguresHtml(String(rawStem || ''), stemFigures, qNum, {
+          docId: q.documentId || '',
+          number: qNum,
+          multi: figureMultiOf(q.documentId || '', qNum),
+          pubId: qidKey,
+          rawFigures,
+        });
+      }
+      if (rawQuestionImages.length > 0) {
+        formattedStem += rawQuestionImages.map((img, idx) => {
+          const imgUrl = (img.url && img.url.startsWith('/') && API_BASE) ? (API_BASE + img.url) : (img.url || '');
+          if (!imgUrl) return '';
+          const pageHint = Number.isInteger(img.page_idx) ? ` · 原卷第 ${img.page_idx + 1} 页` : '';
+          const safeUrl = escapeHtml(imgUrl);
+          return `<div class="my-2 eagle-q-figure"><img src="${safeUrl}" alt="原图题第 ${idx + 1} 段${escapeHtml(pageHint)}" loading="lazy" class="max-w-full inline-block rounded-lg border border-slate-200 bg-white p-1.5 shadow-2xs" /></div>`;
+        }).join('');
+      }
+      const optionsHtml = renderAdaptiveOptionsHtml(rawOptions, optionFiguresMap, qNum, qidKey);
+      if (optionsHtml) formattedStem += optionsHtml;
+      return formattedStem;
+    }
+
+    function rebuildQuestionCardContent(q) {
+      if (!q) return;
+      q.content = buildQuestionCardContentHtml(q);
+    }
+
+    function rebuildAllQuestionContents() {
+      for (let i = 0; i < questionsData.length; i++) {
+        rebuildQuestionCardContent(questionsData[i]);
+      }
+    }
+
+    function buildFolderSpecFromFilter(fs) {
+      if (!fs || typeof fs !== 'object') return null;
+      const spec = {
+        folderType: fs.folderType || 'all',
+        paperId: fs.paperId || '',
+        userFolderId: fs.userFolderId || '',
+        smartFilter: fs.smartFilter || '',
+        recentWindow: fs.recentWindow || '',
+        recentOnlyOneNote: Boolean(fs.recentOnlyOneNote),
+        folderPaperIds: Array.isArray(fs.folderPaperIds) ? fs.folderPaperIds.slice() : [],
+        folderTagIds: Array.isArray(fs.folderTagIds) ? fs.folderTagIds.slice() : [],
+        folderSections: Array.isArray(fs.folderSections) ? fs.folderSections.slice() : [],
+      };
+      const hasFolderScope = Boolean(
+        spec.paperId ||
+        spec.userFolderId ||
+        spec.folderPaperIds.length ||
+        spec.folderTagIds.length ||
+        spec.folderSections.length ||
+        spec.smartFilter === 'favorites' ||
+        spec.smartFilter === 'recent'
+      );
+      return hasFolderScope ? spec : null;
+    }
+
+    function getActiveFolderExpectedCount() {
+      const pristine = JSON.stringify(filterState) === libraryFilterSignature;
+      if (pristine && libraryTotalCount > 0) return libraryTotalCount;
+      const hasExtraNarrowing = Boolean(
+        filterState.keyword ||
+        filterState.selectedTagIds.length > 0 ||
+        filterState.excludedTagIds.length > 0 ||
+        filterState.questionTypes.length > 0 ||
+        filterState.difficultyStars.length > 0 ||
+        filterState.difficultyMinStar ||
+        filterState.hasAnswer ||
+        filterState.hasAnalysis ||
+        filterState.hasOneNote ||
+        filterState.bodyMode ||
+        filterState.datePreset ||
+        filterState.dateFrom ||
+        filterState.dateTo ||
+        filterState.chapter ||
+        filterState.tagAgePreset ||
+        filterState.excludeUsedMode
+      );
+      if (hasExtraNarrowing) return 0;
+      const activeNode = folderTreeState?.activeId ? folderNodeRegistry.get(folderTreeState.activeId) : null;
+      if (activeNode) {
+        if ((activeNode.type === 'paper' || activeNode.type === 'book') && activeNode.paperId) {
+          const p = papersData.find(x => String(x.id) === String(activeNode.paperId));
+          if (p && Number(p.published) > 0) return Number(p.published);
+        }
+        if (typeof activeNode.count === 'number' && activeNode.count > 0) return activeNode.count;
+      }
+      if (filterState.paperId) {
+        const p = papersData.find(x => String(x.id) === String(filterState.paperId));
+        if (p && Number(p.published) > 0) return Number(p.published);
+      }
+      if (filterState.smartFilter === 'favorites' && favoritesSet && favoritesSet.size > 0) {
+        return favoritesSet.size;
+      }
+      return 0;
+    }
+
+    function nodeNeedsOnDemandFolderLoad(node, spec) {
+      if (!node || !spec) return false;
+      if (node.type === 'paper' || node.type === 'book' || node.type === 'bookchapter' || node.type === 'booksection') {
+        const pid = String(node.paperId || spec.paperId || '');
+        if (!pid) return false;
+        const p = papersData.find(x => String(x.id) === pid);
+        const want = (p && Number(p.published)) || 0;
+        if (want <= 0) return false;
+        let have = 0;
+        for (let i = 0; i < questionsData.length; i++) {
+          if (String(questionsData[i].documentId) === pid) have += 1;
+        }
+        return have < want;
+      }
+      const libraryIncomplete = Boolean(
+        libraryBackgroundPending ||
+        libraryOnDemandMode ||
+        (typeof libraryTotalCount === 'number' && questionsData.length < libraryTotalCount)
+      );
+      if (!libraryIncomplete) return false;
+      return Boolean(
+        node.type === 'userfolder' ||
+        node.type === 'tag' ||
+        node.type === 'group' ||
+        (node.type === 'smart' && node.smartKey === 'favorites')
+      );
+    }
+
+    async function loadActiveFolderNodeQuestions(node, spec, nodeId) {
+      if (!node || !spec || typeof ensureFolderNodeQuestionsLoaded !== 'function') return;
+      const tok = ++folderNodeLoadingToken;
+      folderNodeLoading = true;
+      try {
+        await ensureFolderNodeQuestionsLoaded(node, spec);
+        if ((node.type === 'bookchapter' || node.type === 'booksection') && typeof assignTextbookChapters === 'function') {
+          assignTextbookChapters();
+        }
+      } finally {
+        if (tok === folderNodeLoadingToken) {
+          folderNodeLoading = false;
+          if (folderTreeState.activeId === nodeId) {
+            applyFilters({ preserveQuestionPosition: true });
+            if (typeof resumeQuestionPosition === 'function') {
+              resumeQuestionPosition(folderReadingPositions.get(nodeId));
+            }
+          }
+        }
+      }
     }
 
     const _documentLoadInFlight = new Map();
@@ -3281,7 +3725,23 @@
           await refreshLibraryTrashSummary();
         }
         sortAndRenderPapers(currentPaperSort);
-        libraryFilterSignature = JSON.stringify(filterState);
+        if (reloadLibrary && typeof ensureFolderNodeQuestionsLoaded === 'function') {
+          const activeNode = folderTreeState?.activeId ? folderNodeRegistry.get(folderTreeState.activeId) : null;
+          const activeSpec = (activeNode && typeof buildFolderNodeFilterSpec === 'function')
+            ? buildFolderNodeFilterSpec(activeNode)
+            : buildFolderSpecFromFilter(filterState);
+          if (activeSpec) {
+            folderNodeLoading = true;
+            try {
+              await ensureFolderNodeQuestionsLoaded(activeNode, activeSpec);
+              if (activeNode && (activeNode.type === 'bookchapter' || activeNode.type === 'booksection') && typeof assignTextbookChapters === 'function') {
+                assignTextbookChapters();
+              }
+            } finally {
+              folderNodeLoading = false;
+            }
+          }
+        }
         if (filterState.folderType === 'trash' && typeof renderRecycleBinPanel === 'function') {
           if (typeof refreshLibraryTrash === 'function') await refreshLibraryTrash();
           renderRecycleBinPanel();
@@ -3290,9 +3750,6 @@
         }
         if (reloadLibrary && filterState.keyword && filterState.keyword.trim() && typeof runServerLibrarySearch === 'function') {
           void runServerLibrarySearch(filterState.keyword);
-        }
-        if (reloadLibrary && Array.isArray(filterState.folderPaperIds) && filterState.folderPaperIds.length === 1 && typeof ensurePaperFolderQuestionsLoaded === 'function') {
-          ensurePaperFolderQuestionsLoaded(filterState.folderPaperIds[0]);
         }
         renderInlineActiveChips();
         syncFilterDropdownStates();
@@ -3881,6 +4338,13 @@
         sentinel.innerHTML = `<div class="inline-flex items-center gap-2 text-xs text-slate-500"><span>${badge}命中 <strong>${serverSearchTotal}</strong> 题，当前展示 ${filteredQuestions.length} 题</span>${serverSearchNextOffset !== null ? '<button type="button" onclick="loadMoreServerSearchResults()" class="px-2 py-0.5 rounded bg-emerald-50 text-emerald-700 border border-emerald-200 hover:bg-emerald-100 cursor-pointer font-medium">加载更多命中</button>' : ''}</div>`;
         return;
       }
+      if (folderNodeLoading) {
+        const expected = getActiveFolderExpectedCount();
+        sentinel.innerText = expected > 0
+          ? `正在载入当前目录试题… (${renderedQuestionCount} / ${Math.max(renderedQuestionCount, expected)})`
+          : '正在载入当前目录试题…';
+        return;
+      }
       if (libraryBackgroundPending) {
         sentinel.innerText = `题库载入中… (${renderedQuestionCount} / ${libraryEffectiveTotal()})`;
         return;
@@ -3928,10 +4392,15 @@
       }
     }
 
-    /** 列表对外报的总题数：后台补拉没完时先报整库口径，免得数字闪一下。 */
+    /** 列表对外报的总题数：后台补拉或目录补拉没完时先报预期口径，免得数字先闪成 1。 */
     function libraryEffectiveTotal() {
       const pristine = JSON.stringify(filterState) === libraryFilterSignature;
-      return (libraryBackgroundPending && pristine) ? libraryTotalCount : filteredQuestions.length;
+      const base = (libraryBackgroundPending && pristine) ? libraryTotalCount : filteredQuestions.length;
+      if ((typeof folderNodeLoading !== 'undefined' && folderNodeLoading) || libraryBackgroundPending) {
+        const expected = typeof getActiveFolderExpectedCount === 'function' ? getActiveFolderExpectedCount() : 0;
+        if (expected > base) return expected;
+      }
+      return base;
     }
 
     const folderReadingPositions = new Map();
@@ -3990,9 +4459,9 @@
     window.loadInitialLibraryData = loadInitialLibraryData;
 
     /**
-     * 自适应选项排版引擎 (解决选项公式不美观、拉扯过宽与图片脱节问题)
+     * 自适应选项排版引擎 (解决选项公式不美观、拉扯过宽、5 选项单行与自定义列数问题)
      */
-    function renderAdaptiveOptionsHtml(options, optionFiguresMap, qNum) {
+    function renderAdaptiveOptionsHtml(options, optionFiguresMap, qNum, qid = '') {
       const optKeysSet = new Set();
       if (options && typeof options === 'object') {
         Object.keys(options).forEach(k => {
@@ -4002,11 +4471,18 @@
       Object.keys(optionFiguresMap).forEach(k => optKeysSet.add(k));
       const sortedKeys = Array.from(optKeysSet).sort();
       const hasFigures = Object.keys(optionFiguresMap).length > 0;
+      const preferredLayout = typeof readEagleOptionLayoutFor === 'function' ? readEagleOptionLayoutFor(qid) : 'auto';
 
       if (sortedKeys.length === 0) return '';
 
-      // 情况 A: 选项包含图片配图 -> 四宫格独立图卡展示
+      // 情况 A: 选项包含图片配图 -> 支持 1~5 列自适应及自定义排列
       if (hasFigures) {
+        const n = sortedKeys.length;
+        let imgCols = n === 5 ? 5 : (n === 3 || n === 6 ? 3 : (n >= 4 ? 4 : Math.max(1, n)));
+        if (preferredLayout === 'vertical') imgCols = 1;
+        else if (preferredLayout === 'two') imgCols = Math.min(2, n);
+        else if (preferredLayout === 'four') imgCols = Math.min(4, n);
+        else if (preferredLayout === 'single_row') imgCols = Math.min(5, n);
         const optionCards = sortedKeys.map(k => {
           const optText = (options && (options[k] || options[k.toLowerCase()])) || '';
           const fig = optionFiguresMap[k];
@@ -4035,28 +4511,37 @@
           `;
         }).join('');
 
-        return `<div class="eagle-image-options"><div class="eagle-image-options-grid">${optionCards}</div></div>`;
+        return `<div class="eagle-image-options"><div class="eagle-image-options-grid" data-cols="${imgCols}">${optionCards}</div></div>`;
       }
 
-      // 情况 B: 纯文字与数学公式选项 -> 动态测算最大有效长度
-      const maxOptLen = Math.max(0, ...sortedKeys.map(k => {
-        const val = (options && (options[k] || options[k.toLowerCase()])) || '';
-        return val.replace(/\$|\\dfrac|\\frac|\\sqrt|\{|\}/g, '').length;
-      }));
-
-      let gridColsClass = 'grid-cols-1 sm:grid-cols-2 gap-x-6 gap-y-2';
-      if (maxOptLen <= 10) {
-        if (sortedKeys.length === 4 || sortedKeys.length >= 7) {
-          gridColsClass = 'grid-cols-2 sm:grid-cols-4 gap-x-6 gap-y-2';
-        } else if (sortedKeys.length === 6) {
-          gridColsClass = 'grid-cols-2 sm:grid-cols-3 gap-x-6 gap-y-2';
+      // 情况 B: 纯文字与数学公式选项 -> 统一复用 QBRender.optionColumns 并支持 5 选项 1×5 与自定义列数
+      const normalizedOptObj = {};
+      sortedKeys.forEach(k => {
+        normalizedOptObj[k] = (options && (options[k] || options[k.toLowerCase()])) || '';
+      });
+      let cols = 2;
+      if (typeof window !== 'undefined' && window.QBRender && typeof window.QBRender.optionColumns === 'function') {
+        cols = window.QBRender.optionColumns(normalizedOptObj, [], undefined, preferredLayout);
+      } else {
+        const n = sortedKeys.length;
+        const maxOptLen = Math.max(0, ...sortedKeys.map(k => normalizedOptObj[k].replace(/\$|\\dfrac|\\frac|\\sqrt|\{|\}/g, '').length));
+        if (preferredLayout === 'vertical') cols = 1;
+        else if (preferredLayout === 'two') cols = Math.min(2, n);
+        else if (preferredLayout === 'four') cols = Math.min(4, n);
+        else if (preferredLayout === 'single_row') cols = Math.min(5, n);
+        else if (maxOptLen <= 10) {
+          if (n === 5) cols = 5;
+          else if (n === 4 || n >= 7) cols = 4;
+          else if (n === 3 || n === 6) cols = 3;
+          else cols = Math.min(2, n);
+        } else if (maxOptLen > 26) {
+          cols = 1;
         }
-      } else if (maxOptLen > 26) {
-        gridColsClass = 'grid-cols-1 gap-y-2';
       }
+      cols = Math.max(1, Math.min(5, Number(cols) || 2));
 
       const optRows = sortedKeys.map(k => {
-        const optText = (options && (options[k] || options[k.toLowerCase()])) || '';
+        const optText = normalizedOptObj[k] || '';
         return `
           <div data-eagle-saved-field="${escapeHtml(k)}" class="flex items-baseline gap-2 py-0.5 min-w-0">
             <span class="font-bold text-slate-800 font-sans text-xs shrink-0">${escapeHtml(k)}.</span>
@@ -4066,8 +4551,10 @@
       }).join('');
 
       return `
-        <div class="grid ${gridColsClass} mt-3 pt-2 text-xs text-slate-800">
-          ${optRows}
+        <div class="eagle-opts-wrap mt-3 pt-2">
+          <div class="eagle-opts-grid text-xs text-slate-800" data-cols="${cols}">
+            ${optRows}
+          </div>
         </div>
       `;
     }
@@ -4903,6 +5390,19 @@
         `
       });
 
+      const optionLayoutFlyout = (q.rawOptions && Object.keys(q.rawOptions).length > 0) ? (() => {
+        const curOptLayout = readEagleOptionLayoutFor(q.id);
+        const ownOverride = readJsonStore(EAGLE_OPTION_OVERRIDES_KEY)[String(q.id)] || '';
+        const itemsHtml = [
+          `<div data-ctx-item="1" onclick="setEagleOptionLayoutFor('${q.id}', 'inherit'); hideEagleContextMenu();" class="flex items-center gap-2 px-2.5 py-1.5 rounded text-slate-700 hover:bg-emerald-50 hover:text-emerald-800 cursor-pointer transition-colors"><span class="text-sm shrink-0">${!ownOverride ? '●' : '○'}</span><span class="truncate">跟随全局设置</span></div>`,
+          ...EAGLE_OPTION_LAYOUTS.map(item => `
+            <div data-ctx-item="1" onclick="setEagleOptionLayoutFor('${q.id}', '${item.key}'); hideEagleContextMenu();" class="flex items-center gap-2 px-2.5 py-1.5 rounded text-slate-700 hover:bg-emerald-50 hover:text-emerald-800 cursor-pointer transition-colors" title="${escapeHtml(item.hint)}">
+              <span class="text-sm shrink-0">${ownOverride && curOptLayout === item.key ? '●' : '○'}</span><span class="truncate">${item.label}</span>
+            </div>`)
+        ].join('');
+        return eagleMenuFlyout({ icon: '⊞', title: '本题选项排列', itemsHtml });
+      })() : '';
+
       const moreFlyout = eagleMenuFlyout({
         icon: '⋯',
         title: '更多',
@@ -5069,6 +5569,7 @@
           })()}
           <div data-ctx-sep="1" class="my-1 border-t border-slate-100"></div>
           ${copyFlyout}
+          ${optionLayoutFlyout}
           ${moreFlyout}
           ${questionSortMenuBlock()}
           <div data-ctx-sep="1" class="my-1 border-t border-slate-100"></div>
@@ -5089,6 +5590,14 @@
           >
             <span class="text-sm">☁️</span>
             <span>分享这一道题…</span>
+          </div>
+          <div
+            data-ctx-item="1"
+            onclick="hideEagleContextMenu(); setTimeout(() => window.TugFeedback?.captureNow?.('context-menu'), 40);"
+            class="flex items-center gap-2 px-2.5 py-1.5 rounded text-slate-600 hover:bg-slate-50 cursor-pointer transition-colors font-medium"
+          >
+            <span class="text-sm">📷</span>
+            <span>反馈截图</span>
           </div>
           <div 
             data-ctx-item="1"
@@ -7278,8 +7787,7 @@
       // 免得数字从 150 跳到 810 闪一下。用户中途改了筛选就按命中数报。
       const countEl = document.getElementById('matchedQuestionCount');
       if (countEl) {
-        const pristine = JSON.stringify(filterState) === libraryFilterSignature;
-        countEl.innerText = (libraryBackgroundPending && pristine) ? libraryTotalCount : filteredQuestions.length;
+        countEl.innerText = String(libraryEffectiveTotal());
       }
 
       renderedQuestionCount = 0;
@@ -7325,6 +7833,13 @@
 
       if (filteredQuestions.length === 0) {
         if (sentinel) {
+          if (folderNodeLoading) {
+            const expected = getActiveFolderExpectedCount();
+            sentinel.innerText = expected > 0
+              ? `正在载入当前目录试题… (0 / ${expected})`
+              : '正在载入当前目录试题…';
+            return;
+          }
           const isFavFilter = filterState.smartFilter === 'favorites';
           const isRecentFilter = filterState.smartFilter === 'recent';
           const hasOtherNarrowingFilters = Boolean(
@@ -7509,10 +8024,17 @@
             renderLibraryLoadIncompleteNotice();
             return;
           }
-          // 后台还在补拉时别写「已呈现全部」—— 整库还没到，写了就是骗人。
-          sentinel.innerText = libraryBackgroundPending
-            ? `题库载入中… (${renderedQuestionCount} / ${libraryEffectiveTotal()})`
-            : `— 已呈现全部 ${filteredQuestions.length} 道试题 —`;
+          // 目录或后台还在补拉时别写「已呈现全部」—— 整批还没到，写了就是骗人。
+          if (folderNodeLoading) {
+            const expected = getActiveFolderExpectedCount();
+            sentinel.innerText = expected > 0
+              ? `正在载入当前目录试题… (${renderedQuestionCount} / ${Math.max(renderedQuestionCount, expected)})`
+              : '正在载入当前目录试题…';
+          } else {
+            sentinel.innerText = libraryBackgroundPending
+              ? `题库载入中… (${renderedQuestionCount} / ${libraryEffectiveTotal()})`
+              : `— 已呈现全部 ${filteredQuestions.length} 道试题 —`;
+          }
         }
         return;
       }
@@ -7528,6 +8050,11 @@
         if (libraryLoadIncomplete) {
           // 补拉断过：显示中断提示 + 重试按钮，别显示「已呈现全部」。
           renderLibraryLoadIncompleteNotice();
+        } else if (folderNodeLoading) {
+          const expected = getActiveFolderExpectedCount();
+          sentinel.innerText = expected > 0
+            ? `正在载入当前目录试题… (${renderedQuestionCount} / ${Math.max(renderedQuestionCount, expected)})`
+            : '正在载入当前目录试题…';
         } else if (libraryBackgroundPending) {
           sentinel.innerText = `题库载入中… (${renderedQuestionCount} / ${libraryEffectiveTotal()})`;
         } else if (serverSearchActive || (libraryOnDemandMode && libraryBackgroundOffset < libraryTotalCount)) {
@@ -14841,7 +15368,21 @@
       }
       renderInlineActiveChips();
       updateFavoritesBadge();
+      const folderLoadSpec = (typeof buildFolderNodeFilterSpec === 'function' ? buildFolderNodeFilterSpec(node) : null)
+        || (typeof buildFolderSpecFromFilter === 'function' ? buildFolderSpecFromFilter(filterState) : null);
+      const shouldLoadFolderAsync = typeof nodeNeedsOnDemandFolderLoad === 'function' && nodeNeedsOnDemandFolderLoad(node, folderLoadSpec);
+      if (typeof folderNodeLoading !== 'undefined') {
+        if (shouldLoadFolderAsync) {
+          folderNodeLoading = true;
+        } else {
+          if (typeof folderNodeLoadingToken !== 'undefined') folderNodeLoadingToken += 1;
+          folderNodeLoading = false;
+        }
+      }
       applyFilters();
+      if (shouldLoadFolderAsync && typeof loadActiveFolderNodeQuestions === 'function') {
+        void loadActiveFolderNodeQuestions(node, folderLoadSpec, nodeId);
+      }
       if (typeof resumeQuestionPosition === 'function') resumeQuestionPosition(folderReadingPositions.get(nodeId));
       if (filterState.smartFilter === 'recent' && typeof ensureRecentViewedLoaded === 'function') {
         void ensureRecentViewedLoaded(filterState.recentWindow, { onlyOneNote: Boolean(filterState.recentOnlyOneNote) });
@@ -16584,11 +17125,20 @@
 
         if (handleFolderKeyboardEvent(e)) return;
 
-        // Ctrl+Z / Ctrl+Y / Ctrl+Shift+Z：撤销 / 重做最近一次文件夹整理（拖题进夹、挪夹等）
+        // Ctrl+Z / Ctrl+Y / Ctrl+Shift+Z：撤销 / 重做最近一次配图样式或文件夹整理
         if (e.ctrlKey && !e.altKey && !e.metaKey && (e.key === 'z' || e.key === 'Z')) {
           e.preventDefault();
-          if (e.shiftKey) redoLastFolderOrganizeAction();
-          else undoLastFolderOrganizeAction();
+          if (e.shiftKey) {
+            redoLastFolderOrganizeAction();
+          } else {
+            const lastFigAt = eagleFigureDisplayUndoStack.length ? eagleFigureDisplayUndoStack[eagleFigureDisplayUndoStack.length - 1].at : 0;
+            const lastFolderAt = folderOrganizeUndoStack.length ? folderOrganizeUndoStack[folderOrganizeUndoStack.length - 1].at : 0;
+            if (lastFigAt > 0 && lastFigAt >= lastFolderAt) {
+              void undoLastEagleFigureDisplayChange();
+            } else {
+              undoLastFolderOrganizeAction();
+            }
+          }
           return;
         }
         if (e.ctrlKey && !e.altKey && !e.metaKey && !e.shiftKey && (e.key === 'y' || e.key === 'Y')) {

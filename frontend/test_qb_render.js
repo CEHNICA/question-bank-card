@@ -48,6 +48,9 @@ assert.equal(square.some((part) => part.type === "parallelogram"), false);
 
 // ▱ 与 □ 不是同义符号；比对时必须作为实质差异处理。
 assert.equal(QB.compareTexts("▱ABCD", "□ABCD").level, "content");
+// 向量加粗（\boldsymbol / \mathbf）与普通标量字母不同；两者之间则是同义写法差异。
+assert.equal(QB.compareTexts("$\\boldsymbol{a}$", "$a$").level, "content");
+assert.equal(QB.compareTexts("$\\boldsymbol{a}$", "$\\mathbf{a}$").level, "format");
 
 // 放大对照默认必须同时适合宽度和高度；固定高度的跨页连接条也要计入。
 assert.equal(QB.fitScale((scale) => ({ width: 900 * scale, height: 600 * scale }), 900, 700), 1);
@@ -274,6 +277,17 @@ console.log("missing figure notes: OK");
     const optList6 = box6.querySelector(".qb-options");
     assert.ok(optList6.classList.contains("cols-3"), "6 个短选项应排成 3 列 (cols-3)");
     assert.equal(optList6.querySelectorAll(".qb-option").length, 6);
+
+    // #72 Part 4: 5 个短选项应单行 1x5 排布，且支持 single_row / two / four / vertical 覆盖
+    const fiveShort = { A: "1", B: "2", C: "3", D: "4", E: "5" };
+    assert.equal(QB.optionColumns(fiveShort), 5, "5 个短选项默认 1x5 单行");
+    assert.equal(QB.optionColumns(fiveShort, "single_row"), 5, "single_row 偏好应排 5 列");
+    assert.equal(QB.optionColumns(fiveShort, "two"), 2, "two 偏好应排 2 列");
+    assert.equal(QB.optionColumns(fiveShort, "four"), 4, "four 偏好应排 4 列");
+    assert.equal(QB.optionColumns(fiveShort, "vertical"), 1, "vertical 偏好应排 1 列");
+    const box5 = global.document.createElement("div");
+    QB.renderQuestion(box5, { stem: "五选一", options: fiveShort }, { showNumber: false });
+    assert.ok(box5.querySelector(".qb-options").classList.contains("cols-5"), "5 个短选项渲染 cols-5");
     const solImgs = box6.querySelectorAll("img").filter((img) => img.src === "/media/sol-1.png");
     assert.equal(solImgs.length, 1, "预览应内联显示 solutionFigures 解析配图");
 

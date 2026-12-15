@@ -23,7 +23,10 @@
 <link rel="stylesheet" href="/static/feedback.css?v=1">
 <script>
 (function () {
-  if (location.pathname === "/settings") return;
+  if (location.pathname === "/settings") {
+    document.documentElement.classList.add("qb-boot-settings");
+    return;
+  }
   var UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
   var params = new URLSearchParams(location.search);
   var target = params.get("paper") || params.get("document") || "";

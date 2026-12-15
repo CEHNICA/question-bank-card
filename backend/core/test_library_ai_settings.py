@@ -241,7 +241,7 @@ class IndependentAISettingsTests(TestCase):
         with mock.patch.dict(os.environ, {"MINIMAX_API_KEY": "offline-existing-ocr-key"}):
             result = service.save({"provider": "minimax"})
         self.assertEqual(result["mode"], "assistant", "selecting a model never switches to a paid API")
-        self.assertEqual(result["model"], "MiniMax-M3.1-Flash-Preview")
+        self.assertEqual(result["model"], "MiniMax-M4")
         self.assertEqual(result["base_url"], "https://api.minimax.cn/v1")
         self.assertTrue(result["supports_images"])
         self.assertFalse(result["configured"])
@@ -685,7 +685,7 @@ class IndependentAISettingsTests(TestCase):
         original_config = service.path().read_bytes()
         original_key = service.key_path().read_bytes()
         for changes in [
-            {"thinking": False},
+            {"model": "MiniMax-M3.1-Flash", "thinking": False},
             {"model": "MiniMax-M2.7", "supports_images": True},
             {"model": "MiniMax-M2.7", "supports_images": False, "thinking": False},
             {"base_url": "https://not-minimax.invalid/v1"},

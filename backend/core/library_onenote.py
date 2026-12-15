@@ -607,7 +607,7 @@ def latex_to_plain(text: str) -> str:
         result = re.sub(r"\\sqrt\s*\[([^{}\]]*)\]\s*\{([^{}]*)\}", r"\1√(\2)", result)
         result = re.sub(r"\\sqrt\s*\{([^{}]*)\}", r"√\1", result)
     result = re.sub(r"\\(?:overline|vec|overrightarrow)\s*\{([^{}]*)\}", r"\1", result)
-    result = re.sub(r"\\(?:text|mathrm|mathbf|operatorname)\s*\{([^{}]*)\}", r"\1", result)
+    result = re.sub(r"\\(?:text|mathrm|mathbf|boldsymbol|bm|operatorname)\s*\{([^{}]*)\}", r"\1", result)
     for command in sorted(_LATEX_SYMBOLS, key=len, reverse=True):
         result = re.sub(re.escape(command) + r"(?![A-Za-z])", _LATEX_SYMBOLS[command], result)
     result = result.replace(r"\left", "").replace(r"\right", "")

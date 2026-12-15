@@ -95,6 +95,7 @@ SYMBOLS = {
     "Omega": "Ω",
     "odot": "⊙",
     "boldsymbol": "",
+    "bm": "",
     "mathbb": "",
     "mathrm": "",
     "mathbf": "",
@@ -150,12 +151,16 @@ SUPERSCRIPTS = str.maketrans(
 )
 
 
+_BOLD_COMMANDS = {"boldsymbol", "mathbf", "bm"}
+
+
 def canon(
     value: str,
     *,
     strip_trailing_punct: bool = True,
     collapse_empty_brackets: bool = True,
     preserve_parallelogram: bool = False,
+    preserve_bold: bool = False,
 ) -> str:
     # NFKC alone turns cm² into cm2 while LaTeX remains cm^2.  Preserve the
     # exponent marker before normalization so typographic and LaTeX forms
@@ -164,7 +169,12 @@ def canon(
     text = SCORE.sub("", text)
     text = BLANK.sub("_", text)
     text = SPACING.sub("", text)
-    text = COMMAND.sub(lambda m: SYMBOLS.get(m.group(1), "\\" + m.group(1)), text)
+    text = COMMAND.sub(
+        lambda m: "𝐁"
+        if preserve_bold and m.group(1) in _BOLD_COMMANDS
+        else SYMBOLS.get(m.group(1), "\\" + m.group(1)),
+        text,
+    )
     text = "".join(ch if preserve_parallelogram and ch == "▱" else PUNCT.get(ch, ch) for ch in text)
     text = text.replace("//", "∥").replace("^\\circ", "°").replace("^°", "°")
     text = re.sub(r"[\s$\\{}]", "", text)
@@ -179,17 +189,21 @@ def canon(
 
 
 def same_reading(first: dict, second: dict) -> bool:
-    if canon(first.get("stem", "")) != canon(second.get("stem", "")):
+    if canon(first.get("stem", ""), preserve_bold=True) != canon(second.get("stem", ""), preserve_bold=True):
         return False
     keys = set(first.get("options") or {}) | set(second.get("options") or {})
     return all(
-        canon((first.get("options") or {}).get(k, "")) == canon((second.get("options") or {}).get(k, "")) for k in keys
+        canon((first.get("options") or {}).get(k, ""), preserve_bold=True)
+        == canon((second.get("options") or {}).get(k, ""), preserve_bold=True)
+        for k in keys
     )
 
 
 def _reading_key(reading: dict) -> str:
     options = reading.get("options") or {}
-    return canon(reading.get("stem", "")) + "".join(f"\u241f{key}:{canon(options[key])}" for key in sorted(options))
+    return canon(reading.get("stem", ""), preserve_bold=True) + "".join(
+        f"\u241f{key}:{canon(options[key], preserve_bold=True)}" for key in sorted(options)
+    )
 
 
 def _differing_spans(source: str, target: str) -> list[tuple[int, int]]:
@@ -232,20 +246,50 @@ _PARALLELOGRAM_TOKEN = (
 _VERTICES = r"((?:[A-Z]\s*){2,5})"
 _TOKEN_BEFORE_VERTICES = re.compile(_PARALLELOGRAM_TOKEN + r"\s*(?:\{\s*\}\s*)?(?=(?:[A-Z]\s*){2})")
 _ONLY_PARALLELOGRAM = re.compile(r"^\s*" + _PARALLELOGRAM_TOKEN + r"\s*(?:\{\s*\}\s*)?" + _VERTICES + r"\s*$")
-_MATH_SPAN = re.compile(r"(?<!\\)(\${1,2})(.*?)(?<!\\)\1", re.S)
+_MATH_SPAN = re.compile(r"(?<!\\)(\${1,2})(.*?)(?<!\\)\1|\\(\()(.+?)\\\)|\\(\[)(.+?)\\\]", re.S)
 _TOKEN_BEFORE_MATH_VERTICES = re.compile(_PARALLELOGRAM_TOKEN + r"\s*(?=\$\s*(?:[A-Z]\s*){2,5}\$)")
+_BM_CMD = re.compile(r"\\bm(?![A-Za-z])")
+_BOLD_SUB_INSIDE = re.compile(r"\\boldsymbol\{\s*([A-Za-z0-9]|\\[A-Za-z]+)\s*(_(?:\{[^{}]+\}|[A-Za-z0-9]))\s*\}")
+# JSON 解码时，模型若忘记把 \boldsymbol / \bm / \beta / \begin / \frac 里的反斜线双写，
+# \b 和 \f 会被 json.loads 静默解析成退格符(\x08)与换页符(\x0c)。这两种控制字符绝不会
+# 合法出现在题面里，还原回对应的 LaTeX 命令并剔除残留控制符可彻底防止静默乱码。
+_JSON_BS_LATEX = re.compile(
+    r"\x08(?=(?:oldsymbol|m(?=[{\s\\A-Za-z0-9])|eta(?![A-Za-z])|egin(?=[{\s])|inom(?=[{\s])|ig[lr]?(?![A-Za-z])|igg[lr]?(?![A-Za-z])|ar(?=[{\s])|ot(?![A-Za-z])|ullet(?![A-Za-z])|ackslash(?![A-Za-z])|oxed(?=[{\s])|matrix(?![A-Za-z])|f(?=[{\s])))"
+)
+_JSON_FF_LATEX = re.compile(r"\x0c(?=(?:rac(?=[{\s])|orall(?![A-Za-z])|lat(?![A-Za-z])))")
+
+
+def repair_json_latex_escapes(value: str) -> str:
+    """还原 JSON 单反斜线误转义导致的 \\x08oldsymbol / \\x0crac 等控制字符损坏。"""
+    text = str(value or "")
+    if "\x08" not in text and "\x0c" not in text:
+        return text
+    text = _JSON_BS_LATEX.sub(r"\\b", text)
+    text = _JSON_FF_LATEX.sub(r"\\f", text)
+    return text.replace("\x08", "").replace("\x0c", "")
+
+
+def _normalize_bold_math(body: str) -> str:
+    body = _BM_CMD.sub(r"\\boldsymbol", body)
+    return _BOLD_SUB_INSIDE.sub(r"\\boldsymbol{\1}\2", body)
 
 
 def fix_symbols(value: str) -> str:
-    """把误写的平行四边形方框改回 ▱；原始填空框及乘法占位符保持不变。"""
-    text = str(value or "")
+    """把误写的平行四边形方框改回 ▱，把 \\bm 规整为 \\boldsymbol，下标移出 \\boldsymbol 花括号。"""
+    text = repair_json_latex_escapes(str(value or ""))
     # □$ABCD$ 这类符号和顶点被分别包裹的写法先处理。
     text = _TOKEN_BEFORE_MATH_VERTICES.sub("▱", text)
     result: list[str] = []
     start = 0
     for match in _MATH_SPAN.finditer(text):
         result.append(_TOKEN_BEFORE_VERTICES.sub("▱", text[start : match.start()]))
-        delimiter, body = match.group(1), match.group(2)
+        if match.group(1):
+            open_delim = close_delim = match.group(1)
+            body = match.group(2)
+        elif match.group(3):
+            open_delim, close_delim, body = r"\(", r"\)", match.group(4)
+        else:
+            open_delim, close_delim, body = r"\[", r"\]", match.group(6)
         whole = _ONLY_PARALLELOGRAM.fullmatch(body)
         if _BLANK_ONLY.fullmatch(body):
             result.append("____")
@@ -253,7 +297,8 @@ def fix_symbols(value: str) -> str:
             result.append("▱" + re.sub(r"\s+", "", whole.group(1)))
         else:
             body = _TOKEN_BEFORE_VERTICES.sub(r"\\text{▱}", body)
-            result.append(f"{delimiter}{body}{delimiter}")
+            body = _normalize_bold_math(body)
+            result.append(f"{open_delim}{body}{close_delim}")
         start = match.end()
     result.append(_TOKEN_BEFORE_VERTICES.sub("▱", text[start:]))
     return "".join(result)

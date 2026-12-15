@@ -3971,11 +3971,11 @@ def _apply_figure_review(question: Question, review: dict) -> None:
         question.state = Question.State.YELLOW if question.flags else Question.State.GREEN
 
 
-def _apply_figure_display_patches(question: Question, patches) -> bool:
-    """Apply display-only metadata patches (width_mm / layout / align / anchor / anchor_host / row_group) onto question.figures."""
+def _apply_figure_display_patches_to_list(raw_figures, patches) -> tuple[list, bool]:
+    """Apply display-only metadata patches onto a figures list (shared by Question and PublishedQuestion)."""
     if not isinstance(patches, list):
         raise ValueError("配图显示设置格式不正确")
-    figures = deepcopy(list(question.figures or []))
+    figures = deepcopy(list(raw_figures or []))
     if not figures and patches:
         raise ValueError("这道题当前没有可调整的配图")
     allowed = {"index", "width_mm", "layout", "align", "anchor", "anchor_host", "row_group"}
@@ -4039,9 +4039,59 @@ def _apply_figure_display_patches(question: Question, patches) -> bool:
             target.pop("row_group", None)
         if target != before:
             changed = True
+    return figures, changed
+
+
+def _apply_figure_display_patches(question: Question, patches) -> bool:
+    """Apply display-only metadata patches (width_mm / layout / align / anchor / anchor_host / row_group) onto question.figures."""
+    figures, changed = _apply_figure_display_patches_to_list(question.figures, patches)
     if changed:
         question.figures = figures
     return changed
+
+
+@csrf_exempt
+def library_figure_display(request, publication_id) -> HttpResponse:
+    """Display-only figure width/layout/align patch on a published library question (zero version/content_hash churn)."""
+    if request.method != "POST":
+        return HttpResponseNotAllowed(["POST"])
+    rejected = _guard(request)
+    if rejected:
+        return rejected
+    try:
+        payload = json.loads(request.body.decode("utf-8") or "{}")
+    except (UnicodeDecodeError, json.JSONDecodeError):
+        return _error("请求体不是有效的 JSON")
+    if not isinstance(payload, dict):
+        return _error("请求体应为 JSON 对象")
+    actor_hdr = (request.META.get("HTTP_X_QB_ACTOR") or "").strip().lower()
+    approver = _approver(payload)
+    if actor_hdr in {"ai", "agent"} or (approver is not None and approver[0] == "ai"):
+        return _error("这道题已入库，AI 助手不能直接修改配图排版。", 409)
+    pub = get_object_or_404(PublishedQuestion, pk=publication_id)
+    if pub.status != PublishedQuestion.Status.PUBLISHED:
+        return _error("只能调整已入库题目的配图显示设置。", 409)
+    raw_figures = (pub.content or {}).get("figures") or []
+    try:
+        updated_figures, changed = _apply_figure_display_patches_to_list(raw_figures, payload.get("figures"))
+    except ValueError as error:
+        return _error(str(error))
+    if changed:
+        next_content = deepcopy(pub.content or {})
+        next_content["figures"] = updated_figures
+        library.sync_figure_display_metadata(pub, next_content)
+        pub.refresh_from_db(fields=["content"])
+        if pub.question_id:
+            source_q = Question.objects.filter(pk=pub.question_id).first()
+            if source_q is not None:
+                try:
+                    q_changed = _apply_figure_display_patches(source_q, payload.get("figures"))
+                    if q_changed:
+                        source_q.save(update_fields=["figures", "updated_at"])
+                        invalidate_paper_detail_cache(source_q.paper_id)
+                except ValueError:
+                    pass
+    return JsonResponse({"ok": True, "publication_id": str(pub.id), "figures": (pub.content or {}).get("figures") or []})
 
 
 def _apply_text_edit(question: Question, payload: dict, actor: tuple[str, str]) -> None:

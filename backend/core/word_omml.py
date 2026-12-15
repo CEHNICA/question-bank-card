@@ -273,16 +273,57 @@ def _is_cjk(char: str) -> bool:
     return (0x4E00 <= code <= 0x9FFF) or (0x3400 <= code <= 0x4DBF) or (0x3000 <= code <= 0x303F)
 
 
+def _is_bold_math_codepoint(code: int) -> bool:
+    return (
+        0x1D400 <= code <= 0x1D433  # Mathematical Bold A-Z, a-z
+        or 0x1D468 <= code <= 0x1D49B  # Mathematical Bold Italic A-Z, a-z
+        or 0x1D5D4 <= code <= 0x1D607  # Mathematical Sans-Serif Bold A-Z, a-z
+        or 0x1D63C <= code <= 0x1D66F  # Mathematical Sans-Serif Bold Italic A-Z, a-z
+        or 0x1D6A8 <= code <= 0x1D6E1  # Mathematical Bold Greek
+        or 0x1D71C <= code <= 0x1D755  # Mathematical Bold Italic Greek
+        or 0x1D7CE <= code <= 0x1D7D7  # Mathematical Bold Digits 0-9
+        or 0x1D7EC <= code <= 0x1D7F5  # Mathematical Sans-Serif Bold Digits 0-9
+    )
+
+
 def _normalize_math_char(char: str) -> str:
     if char in _SYMBOL_MAP:
         return _SYMBOL_MAP[char]
     code = ord(char)
     if 0x1D400 <= code <= 0x1D7FF:
         folded = unicodedata.normalize("NFKD", char)
-        if folded in _SYMBOL_MAP:
-            return _SYMBOL_MAP[folded]
-        return folded
+        mapped = _SYMBOL_MAP.get(folded, folded)
+        if _is_bold_math_codepoint(code) and mapped:
+            return rf"\boldsymbol{{{mapped}}}"
+        return mapped
     return char
+
+
+def _is_bold_run(element: Any) -> bool:
+    """Detect explicit OMML <m:rPr><m:sty m:val='b'|'bi'/> or Word <w:rPr><w:b/>."""
+    explicit_non_bold = False
+    has_bold = False
+    for child in element:
+        if _local(child) != "rPr":
+            continue
+        for sub in child:
+            stag = _local(sub)
+            if stag == "sty":
+                val = (_m_attr(sub, "val", "") or "").lower()
+                if val in {"b", "bi"}:
+                    has_bold = True
+                elif val in {"p", "i"}:
+                    explicit_non_bold = True
+            elif stag == "b":
+                val = (_m_attr(sub, "val", "") or "").lower()
+                if val in {"0", "false", "off"}:
+                    explicit_non_bold = True
+                else:
+                    has_bold = True
+    return has_bold and not explicit_non_bold
+
+
+_BOLD_VECTOR_RUN_RE = re.compile(r"^(?:[A-Za-z0-9]|\\[A-Za-z]+)$")
 
 
 def _convert_run_text(raw: str) -> str:
@@ -441,6 +482,7 @@ def _convert_node(element: Any, warnings: list[str], *, in_eqarr: bool = False) 
         return _convert_children(element, warnings, in_eqarr=in_eqarr)
     if tag == "r":
         texts: list[str] = []
+        bold_run = _is_bold_run(element)
         for child in element:
             ctag = _local(child)
             if ctag == "t" and child.text:
@@ -452,7 +494,13 @@ def _convert_node(element: Any, warnings: list[str], *, in_eqarr: bool = False) 
                     texts.append(_convert_run_text(raw.replace("&", "")))
             elif ctag == "br":
                 texts.append(r" \\ ")
-        return "".join(texts)
+        joined = "".join(texts)
+        stripped = joined.strip()
+        if bold_run and stripped and _BOLD_VECTOR_RUN_RE.fullmatch(stripped):
+            lead = joined[: len(joined) - len(joined.lstrip())]
+            tail = joined[len(joined.rstrip()) :]
+            return f"{lead}\\boldsymbol{{{stripped}}}{tail}"
+        return joined
     if tag == "f":
         _, ftype = _prop_val(element, "fPr", "type", "bar")
         num = _convert_children(_child_by_name(element, "num"), warnings).strip()

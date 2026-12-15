@@ -1015,13 +1015,36 @@
     const copy = { ...shape };
     if (shape.start) copy.start = { ...shape.start };
     if (shape.end) copy.end = { ...shape.end };
+    if (shape.origin) copy.origin = { ...shape.origin };
+    if (Array.isArray(shape.angles)) copy.angles = shape.angles.slice();
     if (Array.isArray(shape.vertices)) copy.vertices = shape.vertices.map((p) => ({ ...p }));
     if (Array.isArray(shape.anchors)) copy.anchors = shape.anchors.map((a) => ({ ...a }));
     return copy;
   }
 
+  function inscribedPolygonVertices(shape) {
+    if (!shape || shape.kind !== 'inscribedPolygon' || !Array.isArray(shape.angles)) return [];
+    const cx = Number(shape.cx) || 0;
+    const cy = Number(shape.cy) || 0;
+    const r = Math.max(4, Number(shape.r) || 0);
+    return shape.angles.map((a) => ({
+      x: cx + Math.cos(a) * r,
+      y: cy + Math.sin(a) * r,
+      angle: a,
+    }));
+  }
+
   function recomputeAnchors(shape) {
     if (!shape) return shape;
+    if (shape.kind === 'inscribedPolygon' && Array.isArray(shape.angles) && shape.angles.length >= 3) {
+      const verts = inscribedPolygonVertices(shape);
+      shape.vertices = verts.map((v) => ({ x: v.x, y: v.y }));
+      shape.anchors = [
+        { x: shape.cx, y: shape.cy, kind: 'center' },
+        ...verts.map((v) => ({ x: v.x, y: v.y, kind: 'vertex' })),
+      ];
+      return shape;
+    }
     if (shape.kind === 'line') {
       const mid = lerpPt(shape.start, shape.end, 0.5);
       shape.anchors = [
@@ -1216,7 +1239,7 @@
 
     const density = pathLen / Math.max(1, bbox.diag);
 
-    // 检查自交次数（来回涂抹常常自交，而普通字母 M/W/Z 很少自交）
+    // 检查自交次数（来回涂抹常常自交，而普通字母 M/W/Z 与连笔汉字很少密集自交）
     let selfIntersections = 0;
     for (let i = 0; i < segs.length; i += 1) {
       for (let j = i + 2; j < segs.length; j += 1) {
@@ -1231,13 +1254,14 @@
       ? reversalAngles[Math.floor(reversalAngles.length / 2)]
       : 0;
 
-    // 多重保险判定：
-    //  - 至少 3 次急折返（即 4 笔来回）
-    //  - 且满足：(高往返密度 >= 2.65) 或 (4 次以上折返且密度 >= 2.2) 或 (3 次以上非常尖锐的折返 >= 145° 且密度 >= 2.35 或有自交)
+    // 多重保险判定（#79 防连笔汉字误擦）：
+    //  - 4 次以上急折返且高往返密度（>= 2.3）
+    //  - 或 3 次以上急折返 + 极高密度（>= 2.95）+ 明显急折（>= 132°）或自交
+    //  - 或 3 次以上非常尖锐的折返（>= 148°）且（密度 >= 2.5 或自交 >= 1）
     const strongScribble =
-      (reversals >= 3 && density >= 2.65) ||
-      (reversals >= 4 && density >= 2.15) ||
-      (reversals >= 3 && medianAngle >= 145 && (density >= 2.25 || selfIntersections >= 1));
+      (reversals >= 4 && density >= 2.25) ||
+      (reversals >= 3 && density >= 2.95 && (medianAngle >= 132 || selfIntersections >= 1)) ||
+      (reversals >= 3 && medianAngle >= 148 && (density >= 2.5 || selfIntersections >= 1));
 
     if (!strongScribble) {
       return {
@@ -1251,7 +1275,6 @@
     }
 
     // 防止写波浪下划线（很长很扁，如 `~~~~~~~~` 宽 320px 高 10px）误擦：
-    // 波浪线每次折返都在往前平移，不会来回扫过同一片区域；检查首尾距离是否远小于路径总长
     const netDisp = dist(rawScreenPoints[0], rawScreenPoints[rawScreenPoints.length - 1]);
     if (netDisp > pathLen * 0.42 && selfIntersections === 0 && reversals < 5) {
       return {
@@ -1263,14 +1286,22 @@
       };
     }
 
+    // 裁掉首尾引笔/收笔尾巴，只保留密集涂抹核心区的采样点，避免甩尾扫过邻近字或坐标轴误删
+    const trimCount = Math.min(Math.floor(sampled.length * 0.14), 5);
+    const corePoints = sampled.length > trimCount * 2 + 4
+      ? sampled.slice(trimCount, sampled.length - trimCount)
+      : sampled;
+    const coreBBox = bboxOfPoints(corePoints);
+
     return {
       detected: true,
       bbox,
+      coreBBox,
       reversals,
       density,
       selfIntersections,
       medianAngle,
-      hitPoints: sampled,
+      hitPoints: corePoints,
     };
   }
 
@@ -1436,6 +1467,11 @@
         out.push({ points: [{ x: o.x - tick, y }, { x: o.x + tick, y }], closed: false });
       }
       return out;
+    }
+
+    if (shape.kind === 'inscribedPolygon' && Array.isArray(shape.angles) && shape.angles.length >= 3) {
+      const verts = inscribedPolygonVertices(shape);
+      return emit(verts, { closed: true });
     }
 
     if (Array.isArray(shape.vertices) && shape.vertices.length >= 2) {
@@ -1755,6 +1791,8 @@
       velocityPxPerMs = 0,
       pressureEnabled = true,
       nib = 'fountain',
+      calibratedMin = null,
+      calibratedMax = null,
     } = opts;
     if (!pressureEnabled) return 0.5;
     const preset = STYLUS_PRESSURE_PRESETS[curve] || STYLUS_PRESSURE_PRESETS.standard;
@@ -1764,7 +1802,19 @@
       effectivePressure = Math.max(0.08, Math.min(0.9, 0.82 * Math.exp(-v * 0.95) + 0.08));
     } else {
       const num = Number(rawPressure);
-      effectivePressure = Number.isFinite(num) ? Math.max(0, Math.min(1, num)) : 0.5;
+      let p = Number.isFinite(num) ? Math.max(0, Math.min(1, num)) : 0.5;
+      // 通用数位板自适应压感区间校准（Wacom / 绘王 / XP-Pen / 高漫 / 友基 / Surface）：
+      // 部分型号驱动上报上限偏低（如 0.12..0.78），自动映射到 0.05..0.98 恢复饱满笔锋
+      if (
+        Number.isFinite(Number(calibratedMin)) &&
+        Number.isFinite(Number(calibratedMax)) &&
+        calibratedMax - calibratedMin >= 0.25 &&
+        calibratedMax - calibratedMin <= 0.82
+      ) {
+        const norm = (p - calibratedMin) / (calibratedMax - calibratedMin);
+        p = Math.max(0.02, Math.min(0.99, 0.05 + norm * 0.93));
+      }
+      effectivePressure = p;
     }
     const rawFactor = preset.minScale + Math.pow(effectivePressure, preset.gamma) * (preset.maxScale - preset.minScale);
     if (nib === 'ballpoint') {
@@ -1780,8 +1830,8 @@
 
   /**
    * 实时追踪数位笔事件类型、压感范围与采样率（Hz），用于：
-   *  - 识别真硬件压感是否生效；
-   *  - 检测高漫 M6 等驱动未勾选「启用 Windows Ink」时始终回报恒定 0.5 压感的情况并给出针对性提示。
+   *  - 识别真硬件压感是否生效并自动校准压感区间（覆盖 Wacom / 绘王 / XP-Pen / 高漫 / 友基 / Surface）；
+   *  - 检测驱动未勾选「启用 Windows Ink」时回报恒定 0.5 压感的情况，对 pen 通道自动启用笔速模拟兜底并给出通用提示。
    */
   function createStylusTelemetryTracker() {
     let pointerType = '';
@@ -1791,6 +1841,8 @@
     let strokeCount = 0;
     let minPressure = Infinity;
     let maxPressure = -Infinity;
+    let penMinPressure = Infinity;
+    let penMaxPressure = -Infinity;
     let lastPressure = 0;
     let varyingSamples = 0;
     let hasRealPressure = false;
@@ -1801,17 +1853,22 @@
       const windowsInkSuspectedOff = !hasRealPressure && (
         penSamples >= 12 || (samples >= 24 && strokeCount >= 2)
       );
+      const autoVelocityFallback = !hasRealPressure && penSamples >= 12;
       const estimatedHz = intervalEmaMs > 0 ? Math.round(1000 / intervalEmaMs) : 0;
+      const hasCalibration = hasRealPressure && penSamples >= 16 && Number.isFinite(penMinPressure) && Number.isFinite(penMaxPressure) && (penMaxPressure - penMinPressure >= 0.25);
       let statusKind = 'idle';
-      let statusText = '落笔自动检测数位笔压感与采样率';
+      let statusText = '落笔自动检测数位笔压感与采样率（支持 Wacom / 绘王 / XP-Pen / 高漫 / 友基等）';
       if (hasRealPressure) {
         statusKind = 'ready';
         statusText = estimatedHz >= 80
           ? `数位笔压感已就绪 · 约 ${estimatedHz}Hz`
           : '数位笔压感已就绪';
+      } else if (autoVelocityFallback) {
+        statusKind = 'warn';
+        statusText = '未收到系统压感（已自动启用笔速模拟）· 请在数位板驱动（Wacom / 绘王 / XP-Pen / 高漫等）勾选「启用 Windows Ink」';
       } else if (windowsInkSuspectedOff) {
         statusKind = 'warn';
-        statusText = '未收到系统压感（恒定 0.5）· 高漫等数位板请在驱动「工作区域」勾选「启用 Windows Ink」，或开启笔速模拟';
+        statusText = '当前为恒定 0.5 压感 · 若使用数位板（Wacom / 绘王 / XP-Pen / 高漫等），请在驱动勾选「启用 Windows Ink」，或开启笔速模拟';
       }
       return {
         pointerType,
@@ -1821,6 +1878,9 @@
         strokeCount,
         hasRealPressure,
         windowsInkSuspectedOff,
+        autoVelocityFallback,
+        calibratedMin: hasCalibration ? penMinPressure : null,
+        calibratedMax: hasCalibration ? penMaxPressure : null,
         estimatedHz,
         lastPressure,
         minPressure: Number.isFinite(minPressure) ? minPressure : 0,
@@ -1847,8 +1907,13 @@
       }
       if (isDown || isMove) {
         samples += 1;
-        if (pType === 'pen') penSamples += 1;
-        else if (pType === 'mouse') mouseSamples += 1;
+        if (pType === 'pen') {
+          penSamples += 1;
+          if (p > 0.001 && p < penMinPressure) penMinPressure = p;
+          if (p > penMaxPressure) penMaxPressure = p;
+        } else if (pType === 'mouse') {
+          mouseSamples += 1;
+        }
         lastPressure = p;
         if (p < minPressure) minPressure = p;
         if (p > maxPressure) maxPressure = p;
@@ -1880,6 +1945,8 @@
       strokeCount = 0;
       minPressure = Infinity;
       maxPressure = -Infinity;
+      penMinPressure = Infinity;
+      penMaxPressure = -Infinity;
       lastPressure = 0;
       varyingSamples = 0;
       hasRealPressure = false;
@@ -2973,6 +3040,378 @@
     };
   }
 
+  // =========================== #87 P0 参数化几何（顶点拖拽 / 圆内接多边形 / SVG 持久化） ===========================
+
+  function normalizeAnglePos(rad) {
+    const tau = Math.PI * 2;
+    return ((Number(rad) % tau) + tau) % tau;
+  }
+
+  function inscribedPolygonLabel(n) {
+    if (n === 3) return '圆内接三角形';
+    if (n === 4) return '圆内接四边形';
+    if (n === 5) return '圆内接五边形';
+    return `圆内接 ${n} 边形`;
+  }
+
+  /**
+   * 跨笔划几何意图识别：检查已有圆周上的若干条弦/直线是否围成了闭环内接多边形（>= 3 边）
+   * @param {{cx:number, cy:number, rx:number, ry?:number, r?:number}} circleShape
+   * @param {Array<{id?:any, shape:Object}>} lineItems
+   * @param {number} tolCanvas 端点贴合圆周/相接容差（画布坐标）
+   */
+  function detectInscribedPolygonOnCircle(circleShape, lineItems, tolCanvas = 12) {
+    if (!circleShape || !Array.isArray(lineItems) || lineItems.length < 3) return null;
+    const cx = Number(circleShape.cx);
+    const cy = Number(circleShape.cy);
+    const rx = Number(circleShape.rx || circleShape.r || 0);
+    const ry = Number(circleShape.ry || rx);
+    if (!Number.isFinite(cx) || !Number.isFinite(cy) || rx < 16 || Math.abs(rx - ry) > Math.max(8, rx * 0.12)) {
+      return null;
+    }
+    const r = (rx + ry) / 2;
+    const tol = Math.max(4, Math.min(r * 0.24, Number(tolCanvas) || 12));
+
+    // 筛出两端都落在圆周上的弦
+    const chords = [];
+    for (let i = 0; i < lineItems.length; i += 1) {
+      const item = lineItems[i];
+      const sh = item && item.shape;
+      if (!sh || sh.kind !== 'line' || !sh.start || !sh.end) continue;
+      const d1 = Math.abs(Math.hypot(sh.start.x - cx, sh.start.y - cy) - r);
+      const d2 = Math.abs(Math.hypot(sh.end.x - cx, sh.end.y - cy) - r);
+      const segLen = dist(sh.start, sh.end);
+      if (d1 <= tol && d2 <= tol && segLen >= r * 0.18) {
+        chords.push({
+          item,
+          a: sh.start,
+          b: sh.end,
+          angA: normalizeAnglePos(Math.atan2(sh.start.y - cy, sh.start.x - cx)),
+          angB: normalizeAnglePos(Math.atan2(sh.end.y - cy, sh.end.x - cx)),
+        });
+      }
+    }
+    if (chords.length < 3) return null;
+
+    // 聚类重合端点，构建无向邻接表寻找包含最新那条弦的简单环（3..6 边）
+    const nodes = [];
+    const findOrAddNode = (pt, ang) => {
+      for (let i = 0; i < nodes.length; i += 1) {
+        if (dist(nodes[i], pt) <= tol * 1.45) {
+          return i;
+        }
+      }
+      nodes.push({ x: cx + Math.cos(ang) * r, y: cy + Math.sin(ang) * r, angle: ang });
+      return nodes.length - 1;
+    };
+
+    const edges = [];
+    const adj = new Map();
+    for (let i = 0; i < chords.length; i += 1) {
+      const u = findOrAddNode(chords[i].a, chords[i].angA);
+      const v = findOrAddNode(chords[i].b, chords[i].angB);
+      if (u === v) continue;
+      const edgeIdx = edges.length;
+      edges.push({ u, v, item: chords[i].item });
+      if (!adj.has(u)) adj.set(u, []);
+      if (!adj.has(v)) adj.set(v, []);
+      adj.get(u).push({ to: v, edgeIdx });
+      adj.get(v).push({ to: u, edgeIdx });
+    }
+    if (edges.length < 3) return null;
+
+    // 从最后一条加入的弦出发做深度受限 DFS 找最短闭环（3..6 边）
+    const seedIdx = edges.length - 1;
+    const seed = edges[seedIdx];
+    let bestCycle = null;
+    const dfs = (cur, target, visitedNodes, usedEdges) => {
+      if (usedEdges.length >= 6) return;
+      const nexts = adj.get(cur) || [];
+      for (let i = 0; i < nexts.length; i += 1) {
+        const { to, edgeIdx } = nexts[i];
+        if (edgeIdx === seedIdx || usedEdges.includes(edgeIdx)) continue;
+        if (to === target && usedEdges.length >= 1) {
+          const candEdges = [seedIdx, ...usedEdges, edgeIdx];
+          if (!bestCycle || candEdges.length < bestCycle.edges.length) {
+            bestCycle = { nodes: [...visitedNodes], edges: candEdges };
+          }
+          continue;
+        }
+        if (visitedNodes.includes(to)) continue;
+        dfs(to, target, [...visitedNodes, to], [...usedEdges, edgeIdx]);
+      }
+    };
+    dfs(seed.v, seed.u, [seed.u, seed.v], []);
+    if (!bestCycle || bestCycle.nodes.length < 3) return null;
+
+    const angles = bestCycle.nodes
+      .map((ni) => nodes[ni].angle)
+      .sort((a, b) => a - b);
+    const shape = recomputeAnchors({
+      kind: 'inscribedPolygon',
+      label: inscribedPolygonLabel(angles.length),
+      cx,
+      cy,
+      r,
+      angles,
+      showLabels: false,
+      dashed: false,
+    });
+    return {
+      shape,
+      consumedItems: bestCycle.edges.map((ei) => edges[ei].item),
+    };
+  }
+
+  /**
+   * 圆内接多边形顶点沿圆周滑动时的约束、近似正多边形吸附与共线退化检查
+   */
+  function snapInscribedAngle(angles, movingIdx, rawAngle, { shiftKey = false, snapTolRad = 0.055 } = {}) {
+    const n = Array.isArray(angles) ? angles.length : 0;
+    let next = normalizeAnglePos(rawAngle);
+    let regularHint = '';
+    let degenerate = false;
+    if (n < 3 || movingIdx < 0 || movingIdx >= n) {
+      return { angle: next, regularHint, degenerate };
+    }
+    const tau = Math.PI * 2;
+    const step = tau / n;
+    const others = angles.filter((_, i) => i !== movingIdx).map(normalizeAnglePos);
+
+    // 防止顶点与其它顶点重合（退化）
+    for (let i = 0; i < others.length; i += 1) {
+      let diff = Math.abs(next - others[i]);
+      if (diff > Math.PI) diff = tau - diff;
+      if (diff < 0.09) {
+        degenerate = true;
+        break;
+      }
+    }
+
+    // 检查是否接近正多边形（如正三角形 120° / 正方形 90°）
+    if (others.length >= 1) {
+      const ref = others[0];
+      let bestTarget = null;
+      let bestErr = Infinity;
+      for (let k = 1; k < n; k += 1) {
+        const cand = normalizeAnglePos(ref + k * step);
+        const clashes = others.some((oa) => {
+          let d = Math.abs(cand - oa);
+          if (d > Math.PI) d = tau - d;
+          return d < 0.14;
+        });
+        if (clashes) continue;
+        let err = Math.abs(next - cand);
+        if (err > Math.PI) err = tau - err;
+        if (err < bestErr) {
+          bestErr = err;
+          bestTarget = cand;
+        }
+      }
+      if (bestTarget !== null && (shiftKey || bestErr <= snapTolRad)) {
+        next = bestTarget;
+        const testAngles = angles.map((a, i) => (i === movingIdx ? next : normalizeAnglePos(a))).sort((a, b) => a - b);
+        let maxGapErr = 0;
+        for (let i = 0; i < testAngles.length; i += 1) {
+          const gap = i === testAngles.length - 1 ? (tau - testAngles[i] + testAngles[0]) : (testAngles[i + 1] - testAngles[i]);
+          maxGapErr = Math.max(maxGapErr, Math.abs(gap - step));
+        }
+        if (maxGapErr <= snapTolRad * 1.6) {
+          regularHint = n === 3 ? '近似正三角形' : (n === 4 ? '近似正方形' : `近似正 ${n} 边形`);
+        }
+      }
+    }
+    return { angle: next, regularHint, degenerate };
+  }
+
+  /**
+   * 返回参数化图形的所有可拖拽交互手柄（画布坐标）
+   */
+  function getParametricHandles(shape) {
+    if (!shape || !shape.kind) return [];
+    const handles = [];
+    if (shape.kind === 'line' || shape.kind === 'arrow') {
+      if (shape.start && shape.end) {
+        handles.push({ id: 'start', role: 'endpoint', x: shape.start.x, y: shape.start.y });
+        handles.push({ id: 'end', role: 'endpoint', x: shape.end.x, y: shape.end.y });
+      }
+    } else if (shape.kind === 'circle' || shape.kind === 'ellipse') {
+      const rx = Number(shape.rx || shape.r || 0);
+      const ry = Number(shape.ry || rx);
+      const rot = Number(shape.rotation || 0);
+      handles.push({ id: 'center', role: 'center', x: shape.cx, y: shape.cy });
+      handles.push({ id: 'rx', role: 'radius', x: shape.cx + rx * Math.cos(rot), y: shape.cy + rx * Math.sin(rot) });
+      if (shape.kind === 'ellipse') {
+        handles.push({ id: 'ry', role: 'radius', x: shape.cx - ry * Math.sin(rot), y: shape.cy + ry * Math.cos(rot) });
+      }
+    } else if (shape.kind === 'inscribedPolygon' && Array.isArray(shape.angles)) {
+      const verts = inscribedPolygonVertices(shape);
+      verts.forEach((v, idx) => {
+        handles.push({ id: `v:${idx}`, role: 'inscribed-vertex', index: idx, x: v.x, y: v.y });
+      });
+    } else if (Array.isArray(shape.vertices) && shape.vertices.length >= 3) {
+      shape.vertices.forEach((v, idx) => {
+        handles.push({ id: `v:${idx}`, role: 'vertex', index: idx, x: v.x, y: v.y });
+      });
+    }
+    return handles;
+  }
+
+  /**
+   * 拖拽某个参数化手柄后的新图形几何状态（纯函数，支持实时预览与一步撤销提交）
+   */
+  function applyParametricHandleDrag(shape, handleId, targetPt, { shiftKey = false } = {}) {
+    if (!shape || !targetPt || !Number.isFinite(targetPt.x) || !Number.isFinite(targetPt.y)) {
+      return { shape, hint: '', degenerate: false };
+    }
+    const next = cloneShape(shape);
+    let hint = '';
+    let degenerate = false;
+
+    if ((next.kind === 'line' || next.kind === 'arrow') && (handleId === 'start' || handleId === 'end')) {
+      const fixed = handleId === 'start' ? next.end : next.start;
+      let pt = { x: targetPt.x, y: targetPt.y };
+      if (shiftKey && fixed) {
+        const ang = Math.atan2(pt.y - fixed.y, pt.x - fixed.x);
+        const snapped = Math.round(ang / (Math.PI / 12)) * (Math.PI / 12);
+        const len = Math.hypot(pt.x - fixed.x, pt.y - fixed.y);
+        pt = { x: fixed.x + Math.cos(snapped) * len, y: fixed.y + Math.sin(snapped) * len };
+      }
+      if (handleId === 'start') next.start = pt;
+      else next.end = pt;
+      if (dist(next.start, next.end) < 6) degenerate = true;
+      recomputeAnchors(next);
+      return { shape: next, hint, degenerate };
+    }
+
+    if (next.kind === 'circle' || next.kind === 'ellipse') {
+      if (handleId === 'center') {
+        next.cx = targetPt.x;
+        next.cy = targetPt.y;
+      } else if (handleId === 'rx') {
+        const r = Math.max(8, Math.hypot(targetPt.x - next.cx, targetPt.y - next.cy));
+        next.rx = r;
+        if (next.kind === 'circle') next.ry = r;
+        if (next.r !== undefined) next.r = r;
+      } else if (handleId === 'ry' && next.kind === 'ellipse') {
+        next.ry = Math.max(8, Math.hypot(targetPt.x - next.cx, targetPt.y - next.cy));
+      }
+      recomputeAnchors(next);
+      return { shape: next, hint, degenerate };
+    }
+
+    if (next.kind === 'inscribedPolygon' && String(handleId).startsWith('v:')) {
+      const idx = Number(String(handleId).slice(2));
+      if (Number.isInteger(idx) && idx >= 0 && idx < (next.angles || []).length) {
+        const rawAng = Math.atan2(targetPt.y - next.cy, targetPt.x - next.cx);
+        const snapped = snapInscribedAngle(next.angles, idx, rawAng, { shiftKey });
+        next.angles[idx] = snapped.angle;
+        hint = snapped.regularHint;
+        degenerate = snapped.degenerate;
+        recomputeAnchors(next);
+      }
+      return { shape: next, hint, degenerate };
+    }
+
+    if (Array.isArray(next.vertices) && String(handleId).startsWith('v:')) {
+      const idx = Number(String(handleId).slice(2));
+      if (Number.isInteger(idx) && idx >= 0 && idx < next.vertices.length) {
+        next.vertices[idx] = { x: targetPt.x, y: targetPt.y };
+        // 检查三角形共线退化
+        if (next.vertices.length === 3) {
+          const [a, b, c] = next.vertices;
+          const area2 = Math.abs((b.x - a.x) * (c.y - a.y) - (b.y - a.y) * (c.x - a.x));
+          const perim = dist(a, b) + dist(b, c) + dist(c, a);
+          if (perim > 1 && area2 / perim < 4) degenerate = true;
+        }
+        recomputeAnchors(next);
+      }
+      return { shape: next, hint, degenerate };
+    }
+
+    return { shape: next, hint, degenerate };
+  }
+
+  /**
+   * 序列化参数化几何元数据以便挂载到 SVG data-wb-shape 属性中无损持久化
+   */
+  function serializeParametricShape(shape) {
+    if (!shape || !shape.kind) return '';
+    const r2 = (n) => Math.round(Number(n) * 100) / 100;
+    const out = { v: 1, kind: shape.kind };
+    if (shape.label) out.label = String(shape.label);
+    if (shape.dashed) out.dashed = true;
+    if (shape.dashedBackHalf) out.dashedBackHalf = true;
+    if (shape.showLabels) out.showLabels = true;
+    if (shape.start) out.start = [r2(shape.start.x), r2(shape.start.y)];
+    if (shape.end) out.end = [r2(shape.end.x), r2(shape.end.y)];
+    if (Number.isFinite(shape.headSize)) out.headSize = r2(shape.headSize);
+    if (Number.isFinite(shape.cx) && Number.isFinite(shape.cy)) {
+      out.cx = r2(shape.cx);
+      out.cy = r2(shape.cy);
+    }
+    if (Number.isFinite(shape.rx)) out.rx = r2(shape.rx);
+    if (Number.isFinite(shape.ry)) out.ry = r2(shape.ry);
+    if (Number.isFinite(shape.r)) out.r = r2(shape.r);
+    if (Number.isFinite(shape.rotation) && Math.abs(shape.rotation) > 1e-4) out.rotation = Math.round(shape.rotation * 10000) / 10000;
+    if (Array.isArray(shape.angles)) out.angles = shape.angles.map((a) => Math.round(Number(a) * 10000) / 10000);
+    else if (Array.isArray(shape.vertices)) out.vertices = shape.vertices.map((p) => [r2(p.x), r2(p.y)]);
+    if (shape.origin) {
+      out.origin = [r2(shape.origin.x), r2(shape.origin.y)];
+      out.minX = r2(shape.minX);
+      out.maxX = r2(shape.maxX);
+      out.minY = r2(shape.minY);
+      out.maxY = r2(shape.maxY);
+    }
+    try {
+      return JSON.stringify(out);
+    } catch (_) {
+      return '';
+    }
+  }
+
+  function deserializeParametricShape(raw) {
+    if (!raw || typeof raw !== 'string') return null;
+    try {
+      const data = JSON.parse(raw);
+      if (!data || typeof data !== 'object' || !data.kind) return null;
+      const shape = {
+        kind: String(data.kind),
+        label: String(data.label || ''),
+        dashed: Boolean(data.dashed),
+        dashedBackHalf: Boolean(data.dashedBackHalf),
+        showLabels: Boolean(data.showLabels),
+      };
+      if (Array.isArray(data.start) && data.start.length === 2) shape.start = { x: Number(data.start[0]), y: Number(data.start[1]) };
+      if (Array.isArray(data.end) && data.end.length === 2) shape.end = { x: Number(data.end[0]), y: Number(data.end[1]) };
+      if (Number.isFinite(Number(data.headSize))) shape.headSize = Number(data.headSize);
+      if (Number.isFinite(Number(data.cx)) && Number.isFinite(Number(data.cy))) {
+        shape.cx = Number(data.cx);
+        shape.cy = Number(data.cy);
+      }
+      if (Number.isFinite(Number(data.rx))) shape.rx = Number(data.rx);
+      if (Number.isFinite(Number(data.ry))) shape.ry = Number(data.ry);
+      if (Number.isFinite(Number(data.r))) shape.r = Number(data.r);
+      if (Number.isFinite(Number(data.rotation))) shape.rotation = Number(data.rotation);
+      if (Array.isArray(data.angles)) shape.angles = data.angles.map(Number).filter(Number.isFinite);
+      if (Array.isArray(data.vertices)) {
+        shape.vertices = data.vertices
+          .filter((p) => Array.isArray(p) && p.length === 2)
+          .map((p) => ({ x: Number(p[0]), y: Number(p[1]) }));
+      }
+      if (Array.isArray(data.origin) && data.origin.length === 2) {
+        shape.origin = { x: Number(data.origin[0]), y: Number(data.origin[1]) };
+        shape.minX = Number(data.minX);
+        shape.maxX = Number(data.maxX);
+        shape.minY = Number(data.minY);
+        shape.maxY = Number(data.maxY);
+      }
+      return recomputeAnchors(shape);
+    } catch (_) {
+      return null;
+    }
+  }
+
   return {
     dist,
     polylineLength,
@@ -2996,6 +3435,13 @@
     detectPerpendicularAxesFromArrows,
     recomputeAnchors,
     cloneShape,
+    inscribedPolygonVertices,
+    detectInscribedPolygonOnCircle,
+    snapInscribedAngle,
+    getParametricHandles,
+    applyParametricHandleDrag,
+    serializeParametricShape,
+    deserializeParametricShape,
     STYLUS_PRESSURE_PRESETS,
     LOW_LAG_STABILIZER_OPTIONS,
     computeStylusWidthFactor,
