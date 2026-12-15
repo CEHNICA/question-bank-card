@@ -2138,6 +2138,54 @@
       }
     }
 
+    // 从白板 / 阅读器 / 知识图谱 / 设置点「返回」回到题库时，把离开前的视图还原出来：
+    // 筛选条件、所在目录、勾选的题、停在哪道题、列表滚到哪。快照存在 NavReturn 里。
+    async function applyNavReturnView(navView) {
+      Object.assign(filterState, navView.filters || {});
+      folderTreeState.activeId = navView.folderActiveId || folderTreeState.activeId;
+      if (Array.isArray(navView.selected)) {
+        selectedQuestionIds.clear();
+        for (const id of navView.selected) if (id) selectedQuestionIds.add(String(id));
+      }
+      if (navView.activeQuestionId) currentActiveQuestionId = navView.activeQuestionId;
+      renderFolderTree();
+      const viewNode = folderNodeRegistry.get(folderTreeState.activeId) || null;
+      const viewSpec = (viewNode && typeof buildFolderNodeFilterSpec === 'function')
+        ? buildFolderNodeFilterSpec(viewNode)
+        : buildFolderSpecFromFilter(filterState);
+      if (viewSpec && typeof ensureFolderNodeQuestionsLoaded === 'function') {
+        folderNodeLoading = true;
+        try {
+          await ensureFolderNodeQuestionsLoaded(viewNode, viewSpec);
+          if (viewNode && (viewNode.type === 'bookchapter' || viewNode.type === 'booksection') && typeof assignTextbookChapters === 'function') {
+            assignTextbookChapters();
+          }
+        } finally {
+          folderNodeLoading = false;
+        }
+      }
+      if (navView.activeQuestionId && (libraryBackgroundPending || libraryOnDemandMode)) {
+        await fetchMissingLibraryQuestionsByIds([navView.activeQuestionId]);
+      }
+      const searchField = document.getElementById('globalSearchInput');
+      if (searchField) searchField.value = filterState.keyword || '';
+      syncFilterDropdownStates();
+      renderFolderTree();
+      applyFilters();
+      const targetScroll = Number(navView.scrollTop || 0);
+      const pinScroll = () => {
+        const scroller = document.getElementById('questionListContainer');
+        if (scroller && targetScroll > 0) scroller.scrollTop = targetScroll;
+      };
+      if (navView.activeQuestionId) focusQuestion(navView.activeQuestionId, { trackRecent: false });
+      pinScroll();
+      // 缩略图/卡片是异步补上的，布局会再跳一次，所以滚动位置补两帧。
+      requestAnimationFrame(() => {
+        pinScroll();
+        requestAnimationFrame(pinScroll);
+      });
+    }
+
     async function init() {
       if (window.__eagleWorkbenchBooted) return;
       window.__eagleWorkbenchBooted = true;
@@ -2194,8 +2242,19 @@
         }, EXTERNAL_SYNC_POLL_MS);
       }
       const urlParams = new URLSearchParams(window.location.search);
+      // 从白板 / 阅读器 / 知识图谱 / 设置回来时，离开前那份快照在 NavReturn 里。
+      // 以前只有 back_forward（按浏览器后退）才会恢复，而点页面里的「返回」是一次
+      // 正常的新导航（navigate），所以每次从白板回来都落回「全部题目 + 目录顶 +
+      // 列表顶」，看着就像题库界面变了 —— 这正是 issue #99 只做了一半的地方。
+      const navView = window.NavReturn?.consumeViewState ? window.NavReturn.consumeViewState('eagle') : null;
       const saved = performance.getEntriesByType('navigation')[0]?.type === 'back_forward' && history.state?.eagleReading;
-      if (saved) {
+      if (navView && !saved) {
+        try {
+          await applyNavReturnView(navView);
+        } catch (err) {
+          console.warn('导航返回时恢复题库视图失败，按默认视图打开', err);
+        }
+      } else if (saved) {
         Object.assign(filterState, saved.filters);
         folderTreeState.activeId = saved.folder;
         for (const id of saved.selected) selectedQuestionIds.add(id);
@@ -2229,6 +2288,9 @@
           position: readQuestionPosition(), filters: filterState, folder: folderTreeState.activeId,
           selected: [...selectedQuestionIds]
         } }, '');
+        // 页面里还有一批纯 <a href="/whiteboard"> 这类链接（顶部导航、资料树右键菜单之外
+        // 的入口），它们不会经过 navigateWithReturn。统一在离开时存一份，返回时才有位置可恢复。
+        try { window.NavReturn?.saveViewState?.('eagle', captureEagleViewSnapshot()); } catch (_) {}
       });
       const targetQid = !saved && urlParams.get('q');
       const rawReturnTo = urlParams.get('return_to') || '';
@@ -2641,6 +2703,9 @@
         scrollTop: Number(container?.scrollTop || 0),
         activeQuestionId: currentActiveQuestionId || '',
         folderActiveId: folderTreeState?.activeId || '',
+        // 勾选状态也要跟着走：从白板回来时如果勾选被清空，试题篮会突然变空，
+        // 老师会以为刚才挑的题白挑了。
+        selected: [...selectedQuestionIds],
         filters: JSON.parse(JSON.stringify(filterState)),
         savedAt: Date.now()
       };

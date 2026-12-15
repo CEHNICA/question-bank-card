@@ -139,4 +139,24 @@ test("#99 NavReturn 统一导航契约、安全校验、全站守卫与状态恢
     assert.match(eagleJs, /NavReturn\?\.saveViewState/);
     assert.match(eagleJs, /NavReturn\?\.consumeViewState/);
   });
+
+  await t.test("6. 题库离开即存档、按页面「返回」也算恢复（不能只认浏览器后退）", () => {
+    const eagleJs = fs.readFileSync(path.join(__dirname, "eagle/workbench.js"), "utf8");
+    // 离开时存一份：不止 navigateWithReturn 那几个入口，纯 <a href> 的出口也要存。
+    const pagehideBlock = eagleJs.match(/addEventListener\('pagehide',\s*\(\)\s*=>\s*\{[\s\S]*?\n\s*\}\);/);
+    assert.ok(pagehideBlock, "题库应注册 pagehide 存档");
+    assert.match(pagehideBlock[0], /saveViewState\?\.\('eagle'/, "pagehide 时要把当前题库视图存进 NavReturn");
+
+    // 返回时消费：必须独立于 back_forward 判断，否则点页面里的「返回」是新导航，永远不会恢复。
+    assert.match(eagleJs, /const navView = window\.NavReturn\?\.consumeViewState/, "init 要消费 NavReturn 快照");
+    assert.match(eagleJs, /if \(navView && !saved\)/, "快照恢复不能只挂在 back_forward 分支上");
+    assert.match(eagleJs, /folderTreeState\.activeId = navView\.folderActiveId/, "恢复所在目录");
+    assert.match(eagleJs, /filterState, navView\.filters \|\| \{\}/, "恢复筛选条件");
+
+    // 勾选（试题篮）与滚动位置也要跟着回去。
+    const snapshot = eagleJs.match(/function captureEagleViewSnapshot\(\)[\s\S]*?\n\s{4}\}/);
+    assert.ok(snapshot, "题库应保留 captureEagleViewSnapshot");
+    assert.match(snapshot[0], /selected: \[\.\.\.selectedQuestionIds\]/, "离开时要把已勾选的题带上");
+    assert.match(snapshot[0], /scrollTop:/, "离开时要把列表滚动位置带上");
+  });
 });
