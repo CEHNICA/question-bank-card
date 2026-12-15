@@ -202,10 +202,27 @@
     const SPLIT_ZOOM_MIN = 0.6;
     const SPLIT_ZOOM_MAX = 6;
     const SPLIT_ZOOM_STEP = 0.15;
+    // 滚轮缩放跟着“滚多快”走：标准一格（deltaY≈100）约放大 15%，和按钮一格同一个手感；
+    // 快速连滚时 deltaY 会成倍变大，一次就跨得多，滚回 100% 也是对称的。
+    const SPLIT_ZOOM_WHEEL_SPAN = 480;
+    const SPLIT_ZOOM_WHEEL_FLOOR = 0.05;
 
     function clampZoom(value) {
       const n = Math.round(value * 100) / 100;
       return Math.min(SPLIT_ZOOM_MAX, Math.max(SPLIT_ZOOM_MIN, n));
+    }
+
+    // 把一次滚轮的位移换算成倍率的乘数（>1 放大，<1 缩小）。
+    // 指数关系保证“倍率变化比例”与滚动速度成正比：慢滚细调，快滚一下到 600%。
+    function wheelZoomScale(deltaY, deltaMode) {
+      let dy = Number(deltaY) || 0;
+      if (!dy) return 1;
+      if (deltaMode === 1) dy *= 16;
+      else if (deltaMode === 2) dy *= 400;
+      const raw = Math.pow(2, -dy / SPLIT_ZOOM_WHEEL_SPAN) - 1;
+      const sign = raw > 0 ? 1 : -1;
+      const magnitude = Math.min(Math.max(Math.abs(raw), SPLIT_ZOOM_WHEEL_FLOOR), 1);
+      return 1 + sign * magnitude;
     }
     let suppressNextBoxClick = false;
 
@@ -670,8 +687,8 @@
             if (!ev.ctrlKey || ev.altKey || ev.metaKey) return;
             ev.preventDefault();
             const prevZoom = zoom;
-            const step = ev.deltaY < 0 ? 0.12 : -0.12;
-            const nextZoom = clampZoom(prevZoom + step);
+            // 不再固定 0.12 匀速走：滚得快就一次跨得多，慢滚才细调
+            const nextZoom = clampZoom(prevZoom * wheelZoomScale(ev.deltaY, ev.deltaMode));
             if (nextZoom === prevZoom) return;
             const rect = stage.getBoundingClientRect();
             const relX = ev.clientX - rect.left;

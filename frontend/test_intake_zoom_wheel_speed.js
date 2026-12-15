@@ -1,0 +1,45 @@
+const test = require("node:test");
+const assert = require("node:assert");
+const fs = require("node:fs");
+const path = require("node:path");
+
+const read = (rel) => fs.readFileSync(path.join(__dirname, rel), "utf8");
+
+function loadWheelScale(js) {
+  const span = Number(js.match(/const SPLIT_ZOOM_WHEEL_SPAN = (\d+);/)?.[1]);
+  const floor = Number(js.match(/const SPLIT_ZOOM_WHEEL_FLOOR = ([\d.]+);/)?.[1]);
+  const body = js.match(/\n\s{4}function wheelZoomScale\(deltaY, deltaMode\) \{[\s\S]*?\n\s{4}\}\n/);
+  assert.ok(body, "应有 wheelZoomScale 定义");
+  return new Function(
+    `const SPLIT_ZOOM_WHEEL_SPAN = ${span}; const SPLIT_ZOOM_WHEEL_FLOOR = ${floor}; ${body[0]} return wheelZoomScale;`
+  )();
+}
+
+test("Ctrl+滚轮不再匀速走固定步长，而是按滚动速度换算倍率", () => {
+  const js = read("intake-split-canvas.js");
+  assert.ok(
+    !/const step = ev\.deltaY < 0 \? 0\.12 : -0\.12/.test(js),
+    "固定 ±0.12 的匀速写法要去掉"
+  );
+  assert.match(js, /clampZoom\(prevZoom \* wheelZoomScale\(ev\.deltaY, ev\.deltaMode\)\)/);
+});
+
+test("滚轮倍率：一格约 15%、快滚跨得多、往下滚对称、有保底也有上限", () => {
+  const scale = loadWheelScale(read("intake-split-canvas.js"));
+  const one = scale(-100, 0);
+  assert.ok(Math.abs(one - 1.15) < 0.03, `标准一格应约 15%（实测 ${one}）`);
+
+  const fast = scale(-300, 0);
+  assert.ok(fast > one + 0.2, `滚得快应跨得更多（一格 ${one} vs 快滚 ${fast}）`);
+
+  const back = scale(100, 0);
+  assert.ok(Math.abs(back - (2 - one)) < 0.04, `往下滚应与往上滚对称（${back}）`);
+
+  const tiny = scale(-3, 0);
+  assert.ok(tiny >= 1.04, `极小位移也要有感（${tiny}）`);
+
+  const huge = scale(-4000, 0);
+  assert.ok(huge >= 2 && huge <= 2.001, `单次最多翻一倍，不能一抖到底（${huge}）`);
+
+  assert.strictEqual(scale(0, 0), 1, "没有位移就不动");
+});
