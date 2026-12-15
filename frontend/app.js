@@ -3997,7 +3997,10 @@ if (typeof window !== "undefined" && typeof document !== "undefined") {
   function intakeTagRows() {
     if (intakeTagCache.rows) return Promise.resolve(intakeTagCache.rows);
     if (!intakeTagCache.inflight) {
-      intakeTagCache.inflight = api("/api/library/tags")
+      // 标签目录是 GET，但后端同样要 X-QB-Request 校验（跨站读不到目录）；
+      // api() 默认只给非 GET 加这个头，所以这里必须显式带上，否则浮层永远是
+      // 「标签目录读取失败」。
+      intakeTagCache.inflight = api("/api/library/tags", { headers: { "X-QB-Request": "1" } })
         .then((data) => {
           const rows = (Array.isArray(data?.tags) ? data.tags : [])
             .filter((row) => row && row.id && row.name && row.active !== false)
