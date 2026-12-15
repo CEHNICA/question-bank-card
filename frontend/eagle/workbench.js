@@ -9713,6 +9713,66 @@
       syncQuestionMetaCardUI();
     }
 
+    // 题库的 links 可能被 CLI、别的工作台标签页或导入流程改过。打开右栏时按题静默对齐一次，
+    // 不然用户得按 Ctrl+F5 才能看见刚写进去的链接 —— 写入的信息应当自己浮出来。
+    const INSPECTOR_LINK_SYNC_TTL_MS = 8000;
+    const inspectorLinkSyncAt = new Map();
+    function syncInspectorLinksFromServer(q, options) {
+      if (!q || !isPublicationId(q.id)) return;
+      const key = String(q.id);
+      const now = Date.now();
+      const minGap = (options && options.force) ? 3000 : INSPECTOR_LINK_SYNC_TTL_MS;
+      if (now - (inspectorLinkSyncAt.get(key) || 0) < minGap) return;
+      inspectorLinkSyncAt.set(key, now);
+      fetch(`${API_BASE}/api/library/${encodeURIComponent(key)}`, {
+        headers: { 'X-QB-Request': '1', 'Referer': window.location.href }
+      }).then(res => (res.ok ? res.json() : null)).then(data => {
+        const pub = data && data.publication;
+        if (!pub) return;
+        const links = Array.isArray(pub.links)
+          ? pub.links.filter(item => String((item && item.url) || '').trim())
+          : [];
+        q.links = links;
+        const saved = readQuestionAnnotations()[key] || {};
+        const local = (field) => (saved[field] !== undefined ? String(saved[field]) : '');
+        // 本机还留着没同步上的值（上次保存失败），本机优先，别被服务器的盖掉
+        const hasLocal = !!(local('url') || local('name') || local('note'));
+        let metaChanged = false;
+        if (typeof pub.display_name === 'string' && !local('name') && String(q.userName || '') !== pub.display_name) {
+          q.userName = pub.display_name;
+          metaChanged = true;
+        }
+        if (typeof pub.note === 'string' && !local('note') && String(q.userNote || '') !== pub.note) {
+          q.userNote = pub.note;
+          metaChanged = true;
+        }
+        if (String(currentActiveQuestionId) !== key) return;
+        const active = document.activeElement;
+        const typing = !!(active && /^(INPUT|TEXTAREA)$/.test(active.tagName));
+        if (typing || hasLocal) return;
+        const input = document.getElementById('inspectorUrlInput');
+        if (input) {
+          const next = serverQuestionUrl(q);
+          if (input.value !== next) {
+            input.value = next;
+            if (typeof updateInspectorUrlActions === 'function') updateInspectorUrlActions();
+          }
+        }
+        // 名称变了得重画一次右栏，标题/卡片都跟着新名字走
+        if (metaChanged) renderRightInspector();
+      }).catch(() => {});
+    }
+
+    // 从别的窗口、终端或另一次导入回到本页时，把当前题的链接再对一次
+    if (typeof window !== 'undefined' && typeof window.addEventListener === 'function') {
+      window.addEventListener('focus', () => {
+        const q = currentActiveQuestionId
+          ? (questionsData.find(x => String(x.id) === String(currentActiveQuestionId)) || null)
+          : null;
+        if (q) syncInspectorLinksFromServer(q, { force: true });
+      });
+    }
+
     function renderRightInspector() {
 
       const isBatch = selectedQuestionIds.size > 1;
@@ -9788,6 +9848,8 @@
             setEagleTip(posTextEl, { title: '原卷位置', body: posLabel, whenTruncated: true });
           }
           const ann = getQuestionAnnotation(curr.id);
+          // 顺手和题库对一次链接，别让刚写进去的链接等一次硬刷新
+          syncInspectorLinksFromServer(curr);
           if (nameInput) nameInput.value = ann.name || '';
           const heading = inspectorHeading(curr, ann.name);
           titleEl.innerText = heading.text;
