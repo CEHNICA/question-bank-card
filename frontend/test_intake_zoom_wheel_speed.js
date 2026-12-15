@@ -43,3 +43,12 @@ test("滚轮倍率：一格约 15%、快滚跨得多、往下滚对称、有保�
 
   assert.strictEqual(scale(0, 0), 1, "没有位移就不动");
 });
+
+test("滚轮缩放以鼠标所指的那一点为中心，且不靠当场读渲染后的矩形", () => {
+  const js = read("intake-split-canvas.js");
+  assert.match(js, /const anchorU = before && before\.width/, "要有锚点归一化坐标");
+  assert.match(js, /const anchorV = before && before\.height/, "纵向锚点也要算");
+  assert.match(js, /settleAnchorScroll/, "写完宽度后要再对一次滚动位置（否则会被夹回 0）");
+  assert.match(js, /const targetLeft = sheetLeft \+ anchorU \* nextWidth/, "滚动位置按新纸宽反解");
+  assert.match(js, /Math\.max\(0, \(innerWidth - nextWidth\) \/ 2\)/, "纸面居中留白要算进去");
+});

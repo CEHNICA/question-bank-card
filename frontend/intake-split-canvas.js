@@ -690,16 +690,39 @@
             // 不再固定 0.12 匀速走：滚得快就一次跨得多，慢滚才细调
             const nextZoom = clampZoom(prevZoom * wheelZoomScale(ev.deltaY, ev.deltaMode));
             if (nextZoom === prevZoom) return;
-            const rect = stage.getBoundingClientRect();
-            const relX = ev.clientX - rect.left;
-            const relY = ev.clientY - rect.top;
-            const contentX = stage.scrollLeft + relX;
-            const contentY = stage.scrollTop + relY;
-            const scale = nextZoom / prevZoom;
+            // 锚点就是鼠标底下的那一小块纸：缩放之后让它回到原来的屏幕位置。
+            // 位置是按“新纸宽 + 居中留白”算出来的，不当场读渲染后的矩形 ——
+            // 纸面带 0.01ms 的过渡，同一帧读回来还是旧尺寸，会把中心算歪。
+            const stageRect = stage.getBoundingClientRect();
+            const stageCs = typeof getComputedStyle === "function" ? getComputedStyle(stage) : null;
+            const padL = stageCs ? parseFloat(stageCs.paddingLeft) || 0 : 0;
+            const padT = stageCs ? parseFloat(stageCs.paddingTop) || 0 : 0;
+            const padR = stageCs ? parseFloat(stageCs.paddingRight) || 0 : 0;
+            const innerWidth = (stage.clientWidth || 0) - padL - padR;
+            const sheetBefore = stage.querySelector(".split-canvas-sheet");
+            const before = sheetBefore ? sheetBefore.getBoundingClientRect() : null;
+            const anchorU = before && before.width ? (ev.clientX - before.left) / before.width : null;
+            const anchorV = before && before.height ? (ev.clientY - before.top) / before.height : null;
+            const heightRatio = before && before.width ? before.height / before.width : 0;
             zoom = nextZoom;
             renderCanvas();
-            stage.scrollLeft = Math.max(0, contentX * scale - relX);
-            stage.scrollTop = Math.max(0, contentY * scale - relY);
+            if (anchorU != null && anchorV != null && innerWidth > 160) {
+              const nextWidth = Math.max(120, Math.round(innerWidth * clampZoom(nextZoom)));
+              const nextHeight = heightRatio ? nextWidth * heightRatio : 0;
+              const sheetLeft = padL + Math.max(0, (innerWidth - nextWidth) / 2);
+              // 纸面居中时左侧留白会吃掉一段位移，这里直接按新布局反解滚动位置
+              const targetLeft = sheetLeft + anchorU * nextWidth - (ev.clientX - stageRect.left);
+              const targetTop = nextHeight ? padT + anchorV * nextHeight - (ev.clientY - stageRect.top) : stage.scrollTop;
+              stage.scrollLeft = targetLeft;
+              if (nextHeight) stage.scrollTop = targetTop;
+              // 刚写完宽度时滚动区还是旧的，第一下赋值会被夹回 0（一放大就跳到纸角）。
+              // 等布局跟上再对一次位置，锚点才真的钉住；位置没变时重设不会有任何跳动。
+              const settleAnchorScroll = () => {
+                stage.scrollLeft = targetLeft;
+                if (nextHeight) stage.scrollTop = targetTop;
+              };
+              if (typeof setTimeout === "function") setTimeout(settleAnchorScroll, 60);
+            }
           },
           { passive: false }
         );
