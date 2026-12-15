@@ -5956,18 +5956,25 @@
     }
 
     /**
-     * 把左右两侧栏一起展开（收起后顶栏那个「展开两侧栏」小图标用它）。
-     * 只负责「回来」：左栏必开；宽屏右栏取消 collapsed，768–1100 用浮层展开
-     * （那一档右栏没有占位宽度，非浮层只剩 0 宽）；<768 两个都是抽屉，
-     * 只恢复左栏，右栏留给它自己的入口，否则两个抽屉互相盖住。
+     * 左上角那个「两侧栏」按钮：一次开合左右两侧栏。
+     * 两边都开着时点一下 = 两边一起收；收起后再点（位置上是同一个图标） = 两边一起回来。
+     * 宽屏右栏直接取消 collapsed；768–1100 这一档右栏没有占位宽度，要用浮层展开
+     * （非浮层只剩 0 宽，展开也看不见）；<768 两个都是抽屉，只恢复左栏，
+     * 右栏留给它自己的入口，否则两个抽屉互相盖住。
      */
-    function expandBothSidebars() {
+    function toggleBothSidebars() {
       const side = document.getElementById('leftFolderSidebar');
       const pane = document.getElementById('rightInspectorPane');
       if (!side) return;
-      applyLeftSidebarCollapsed(false);
+      const rightCollapsed = !pane
+        || (!pane.classList.contains('force-open') && pane.classList.contains('collapsed'));
+      const collapse = !(side.classList.contains('collapsed') && rightCollapsed);
+      applyLeftSidebarCollapsed(collapse);
       if (pane) {
-        if (window.innerWidth >= INSPECTOR_COLLAPSE_BREAKPOINT) {
+        if (collapse) {
+          pane.classList.remove('force-open');
+          pane.classList.add('collapsed');
+        } else if (window.innerWidth >= INSPECTOR_COLLAPSE_BREAKPOINT) {
           pane.classList.remove('force-open', 'collapsed');
         } else if (window.innerWidth >= LEFT_SIDEBAR_NARROW_BREAKPOINT) {
           pane.classList.remove('collapsed');
@@ -5975,10 +5982,14 @@
         }
         syncInspectorToggleButton();
       }
-      leftSidebarUserPref = false;
+      leftSidebarUserPref = collapse;
       leftSidebarNarrowAuto = false;
       const rightBack = !pane || window.innerWidth >= LEFT_SIDEBAR_NARROW_BREAKPOINT;
-      showToast(rightBack ? '两侧栏已展开' : '左栏已展开（右栏用 ◨ 或 ] 单独打开）', 'info');
+      if (!collapse && !rightBack) {
+        showToast('左栏已展开（右栏用 ◨ 或 ] 单独打开）', 'info');
+      } else {
+        showToast(collapse ? '两侧栏已收起' : '两侧栏已展开', 'info');
+      }
     }
 
     function toggleLeftSidebar() {

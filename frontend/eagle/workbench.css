@@ -442,6 +442,7 @@
       /* 顶栏 / 左栏工具条：还有一批 23~24px 高的入口（应用菜单、左右栏开关、
          展开全部、顶栏搜索、筛选按钮、试题篮入口），窄屏下同样难点。 */
       #btnEagleAppMenu,
+      #btnToggleLeftSidebar,
       #btnExpandCollapseFolders { min-width: 32px; min-height: 32px; }
       #globalSearchInput { min-height: 32px; }
       #btnToggleFilterPanel,
