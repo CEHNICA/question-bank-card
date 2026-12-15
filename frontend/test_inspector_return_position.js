@@ -6,29 +6,27 @@ const path = require("node:path");
 const root = __dirname;
 const read = (rel) => fs.readFileSync(path.join(root, rel), "utf8");
 
-test("属性栏收起后，窄栏是能点开的出口", () => {
+test("右侧属性栏不再留竖条，改由「收起/展开两侧栏」按钮统一开合", () => {
   const html = read("eagle/index.html");
   const css = read("eagle/workbench.css");
-  const rail = html.match(/<div id="inspectorCollapsedRail"[^>]*>/);
-  assert.ok(rail, "index.html 里应保留 #inspectorCollapsedRail");
-  const tag = rail[0];
-  assert.ok(!/\shidden/.test(tag), "窄栏不能带 hidden 属性，否则收起后看不见");
-  assert.ok(/onclick="toggleRightInspector\(\)"/.test(tag), "窄栏点击必须能展开属性栏");
-  assert.ok(/role="button"/.test(tag), "窄栏要有按钮语义");
-  assert.ok(/eagle-inspector-rail-label/.test(html), "窄栏要有「题目属性」文字提示");
-  // 收起态必须把窄栏显示出来，并且给属性栏留出宽度（含 767 以下的 !important 覆盖）
+  const js = read("eagle/workbench.js");
+  assert.ok(!/inspectorCollapsedRail/.test(html), "竖条已删除，不应再回到 index.html");
+  assert.ok(!/eagle-inspector-rail/.test(css), "竖条样式应一并删除");
   assert.ok(
-    /#rightInspectorPane\.collapsed:not\(\.force-open\)\s*\{[^}]*width: 3rem/.test(css),
-    "收起态应保留 3rem 窄栏宽度"
+    /id="btnToggleLeftSidebar"[^>]*onclick="toggleBothSidebars\(\)"/.test(html),
+    "「收起两侧栏」必须调用 toggleBothSidebars"
   );
   assert.ok(
-    /#rightInspectorPane\.collapsed:not\(\.force-open\) \.eagle-inspector-rail\s*\{[^}]*display: flex/.test(css),
-    "收起态应显示窄栏"
+    /id="btnReopenLeftSidebar"[\s\S]{0,200}onclick="toggleBothSidebars\(\)"/.test(html),
+    "「展开两侧栏」也必须调用 toggleBothSidebars，再点就能两边回来"
   );
-  assert.ok(
-    /@media \(max-width: 767px\)[\s\S]*\.collapsed:not\(\.force-open\)[\s\S]*width: 3rem !important/.test(css),
-    "767 以下的 0 宽规则要允许收起态露窄栏"
-  );
+  assert.ok(/function toggleBothSidebars\(\)/.test(js), "应存在 toggleBothSidebars");
+  const fn = js.match(/function toggleBothSidebars\(\)[\s\S]*?\n {4}\}/);
+  assert.ok(fn, "toggleBothSidebars 应完整定义");
+  assert.ok(/applyLeftSidebarCollapsed\(collapse\)/.test(fn[0]), "要开合左栏");
+  assert.ok(/pane\.classList\.add\('collapsed'\)/.test(fn[0]), "要收起右栏");
+  assert.ok(/pane\.classList\.remove\('force-open', 'collapsed'\)/.test(fn[0]), "再点时要把右栏放回来");
+  assert.ok(/btnToggleLeftSidebar/.test(fn[0]), "收起后要藏掉「收起两侧栏」，免得顶栏并排两个图标");
 });
 
 test("收起/展开按钮不再找不存在的 #btnToggleInspector", () => {

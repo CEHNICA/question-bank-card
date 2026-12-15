@@ -5955,6 +5955,44 @@
       pane.classList.toggle('collapsed', !!collapsed);
     }
 
+    /**
+     * 一次开合左右两侧栏（左上角那个「收起两侧栏」按钮用它）。
+     * 两个都收着时点一下 = 两边都回来；只要还有一边开着，点一下 = 两边都收掉。
+     * 窄屏下右栏是浮层，展开时只恢复左栏，右栏仍然用它的箭头或 ] 单独开，
+     * 否则两个抽屉一起摊开会互相盖住出口。
+     */
+    function toggleBothSidebars() {
+      const side = document.getElementById('leftFolderSidebar');
+      const pane = document.getElementById('rightInspectorPane');
+      if (!side) return;
+      const rightCollapsed = !pane
+        || (!pane.classList.contains('force-open') && pane.classList.contains('collapsed'));
+      const collapse = !(side.classList.contains('collapsed') && rightCollapsed);
+      applyLeftSidebarCollapsed(collapse);
+      if (pane) {
+        if (collapse) {
+          pane.classList.remove('force-open');
+          pane.classList.add('collapsed');
+        } else if (window.innerWidth >= INSPECTOR_COLLAPSE_BREAKPOINT) {
+          pane.classList.remove('force-open', 'collapsed');
+        } else if (window.innerWidth >= LEFT_SIDEBAR_NARROW_BREAKPOINT) {
+          // 768–1100：右栏只有 3rem 空条或浮层，要恢复成浮层才有内容可看
+          pane.classList.remove('collapsed');
+          pane.classList.add('force-open');
+        }
+        syncInspectorToggleButton();
+      }
+      leftSidebarUserPref = collapse;
+      leftSidebarNarrowAuto = false;
+      const toggleBtn = document.getElementById('btnToggleLeftSidebar');
+      if (toggleBtn) {
+        // 两边都收着时只留「展开两侧栏」那一个，避免顶栏并排两个一样的图标
+        toggleBtn.classList.toggle('hidden', collapse);
+        toggleBtn.classList.toggle('inline-flex', !collapse);
+      }
+      showToast(collapse ? '两侧栏已收起（再点一下展开）' : '两侧栏已展开', 'info');
+    }
+
     function toggleLeftSidebar() {
       const side = document.getElementById('leftFolderSidebar');
       const reopenBtn = document.getElementById('btnReopenLeftSidebar');

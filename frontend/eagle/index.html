@@ -131,7 +131,7 @@
             <button id="btnExpandCollapseFolders" onclick="toggleExpandCollapseAllFolders()" class="w-6 h-6 rounded flex items-center justify-center text-slate-500 hover:text-slate-800 hover:bg-slate-200/70 cursor-pointer shrink-0" title="一键展开 / 收起全部文件夹" aria-label="一键展开或收起全部文件夹">
               <svg class="w-3.5 h-3.5" fill="none" viewBox="0 0 24 24" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M7 15l5 5 5-5"/><path d="M7 9l5-5 5 5"/></svg>
             </button>
-            <button id="btnToggleLeftSidebar" type="button" onclick="toggleLeftSidebar()" class="w-6 h-6 rounded flex items-center justify-center text-slate-500 hover:text-slate-800 hover:bg-slate-200/70 cursor-pointer shrink-0" title="收起两侧栏" aria-label="收起两侧栏">
+            <button id="btnToggleLeftSidebar" type="button" onclick="toggleBothSidebars()" class="w-6 h-6 rounded flex items-center justify-center text-slate-500 hover:text-slate-800 hover:bg-slate-200/70 cursor-pointer shrink-0" title="收起两侧栏" aria-label="收起两侧栏">
               <svg class="w-3.5 h-3.5" fill="none" viewBox="0 0 24 24" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="3" y="4" width="18" height="16" rx="2"/><line x1="9" y1="4" x2="9" y2="20"/></svg>
             </button>
             <button type="button" onclick="openEaglePreferencesModal('general')" class="w-6 h-6 rounded flex items-center justify-center text-slate-500 hover:text-emerald-700 hover:bg-emerald-50 cursor-pointer transition-colors shrink-0" title="偏好设置 (Ctrl+,)" aria-label="偏好设置">
@@ -224,7 +224,7 @@
             <button
               id="btnReopenLeftSidebar"
               type="button"
-              onclick="toggleLeftSidebar()"
+              onclick="toggleBothSidebars()"
               title="展开两侧栏"
               aria-label="展开两侧栏"
               class="hidden items-center justify-center w-7 h-7 rounded-md border border-slate-200 bg-white hover:bg-slate-50 text-slate-700 cursor-pointer transition-colors shrink-0"
@@ -944,16 +944,6 @@
           </div>
         </div>
 
-      </div>
-      <!-- 收起后留在右侧的窄栏：点它（或按 Enter/空格）把属性栏重新拉出来。 -->
-      <div id="inspectorCollapsedRail" class="eagle-inspector-rail" role="button" tabindex="0"
-           aria-label="展开题目属性" title="展开题目属性"
-           onclick="toggleRightInspector()"
-           onkeydown="if (event.key === 'Enter' || event.key === ' ') { event.preventDefault(); toggleRightInspector(); }">
-        <svg class="w-4 h-4 shrink-0" fill="none" viewBox="0 0 24 24" stroke="currentColor" aria-hidden="true">
-          <path stroke-linecap="round" stroke-linejoin="round" stroke-width="1.8" d="M7 7h10M7 12h6m-6 5h8M5 3h14a2 2 0 012 2v14a2 2 0 01-2 2H5a2 2 0 01-2-2V5a2 2 0 012-2z"/>
-        </svg>
-        <span class="eagle-inspector-rail-label">题目属性</span>
       </div>
     </aside>
   </div>
