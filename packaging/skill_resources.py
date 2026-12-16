@@ -2,7 +2,12 @@
 
 from pathlib import Path
 
-EXTRA_RESOURCES = ("agents/openai.yaml", "assets/logo.png", "scripts/book_structure_snapshot.py")
+EXTRA_RESOURCES = (
+    "agents/openai.yaml",
+    "assets/logo.png",
+    "scripts/book_structure_snapshot.py",
+    "scripts/figure_compare.py",
+)
 
 
 def skill_files(root: Path) -> list[Path]:
