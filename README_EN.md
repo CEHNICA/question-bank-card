@@ -62,7 +62,7 @@
   </tr>
 </table>
 
-## Core Capabilities · `v3.6.0`
+## Core Capabilities · `v3.6.1`
 
 <table>
   <tr>
@@ -75,7 +75,7 @@
     <td width="50%" valign="top">
       <h3>2. <code>/eagle</code> Archive Workbench</h3>
       <p>
-        Smooth virtual scrolling for 10,000+ problems, KaTeX HTML caching, and SQLite FTS5 full-text search. <code>v3.6.0</code> adds a <strong>Card / Compact</strong> view toggle, scroll-anchor preservation after inline edits, Quick Look zoom inspection, and a site-wide <code>Ctrl+Z</code> <code>UndoService</code>.
+        Smooth virtual scrolling for 10,000+ problems, KaTeX HTML caching, and SQLite FTS5 full-text search. <code>v3.6.0</code> adds a <strong>Card / Compact</strong> view toggle, scroll-anchor preservation after inline edits, Quick Look zoom inspection, and a site-wide <code>Ctrl+Z</code> <code>UndoService</code>. <code>v3.6.1</code> adds the compact-view selection highlight and inline <strong>Expand</strong> card, plus CLI / MCP replacement of question figures with cleaned local images.
       </p>
     </td>
   </tr>
@@ -108,7 +108,7 @@ flowchart LR
 
 ## Quick Start
 
-1. **Install on Windows 10 / 11**: Download `TiYouJu-Setup-3.6.0.exe` (recommended, per-user, no admin required) or `QuestionBankCard-3.6.0-portable.zip` from [tiyouju.com](https://tiyouju.com) or [GitHub Releases](https://github.com/CEHNICA/question-bank-card/releases/latest), or run:
+1. **Install on Windows 10 / 11**: Download `TiYouJu-Setup-3.6.1.exe` (recommended, per-user, no admin required) or `QuestionBankCard-3.6.1-portable.zip` from [tiyouju.com](https://tiyouju.com) or [GitHub Releases](https://github.com/CEHNICA/question-bank-card/releases/latest), or run:
 
 ```powershell
 irm https://github.com/CEHNICA/question-bank-card/releases/latest/download/install.ps1 | iex
@@ -132,7 +132,7 @@ TiYouJu binds only to localhost (`127.0.0.1`). Your SQLite database, original pa
 
 ```powershell
 .\dev.ps1 -Task check
-.\dev.ps1 -Task build -Version 3.6.0
+.\dev.ps1 -Task build -Version 3.6.1
 ```
 
 </details>
@@ -142,7 +142,7 @@ TiYouJu binds only to localhost (`127.0.0.1`). Your SQLite database, original pa
 
 <br />
 
-Public `3.6.0` installers are currently unsigned. See [CODE_SIGNING_POLICY.md](CODE_SIGNING_POLICY.md) and [PRIVACY.md](PRIVACY.md) for signing roadmap and verification details. Never attach real student PII, `.sqlite3` databases, or API keys to public issues.
+Public `3.6.1` installers are currently unsigned. See [CODE_SIGNING_POLICY.md](CODE_SIGNING_POLICY.md) and [PRIVACY.md](PRIVACY.md) for signing roadmap and verification details. Never attach real student PII, `.sqlite3` databases, or API keys to public issues.
 
 </details>
 

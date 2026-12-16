@@ -94,7 +94,35 @@
 - **自动化证据**：`frontend/test_entry_intake_tag_create.js`、`frontend/test_library_tag_add_unify.js`、`frontend/test_intake_meta_ui.js`、`frontend/test_eagle_tag_timestamps_and_menu.js`；后端迁移 `0046_intake_tags_and_stars.py`。
 - **手动冒烟**：审核页能直接打标签 / 评星；换浏览器 / 清 localStorage 后标签星级仍在；套整卷只覆盖待核对题。
 
-## 三、发版签核步骤
+## 三、v3.6.1 回归项（2026-12-17）
+
+门禁基线（v3.6.1）：前端 `npm test` 956 通过 / 0 失败；后端 `manage.py test core` 3744 通过 / 12 跳过 / 0 失败；官网文案 ALL CHECKS PASSED、版本注入 13/13；`test_packaging.AgentDocsTests` 3/3；eslint / tsc 无报错。
+
+### C1 紧凑视图选中行不显示绿框、不知道右侧对应哪题（#111）
+
+- **状态**：已修。
+- **自动化证据**：`frontend/test_eagle_view_mode.js`（紧凑行选中类名与卡片视图一致，切换选中行高亮同步）。
+- **手动冒烟**：题库切到紧凑视图，点任意一行 → 该行出现绿色高亮框；点另一行 → 绿框跟着切换，右侧详情与高亮行一致。
+
+### C2 紧凑视图展不开题目、看不到完整题面（#111）
+
+- **状态**：已修。
+- **自动化证据**：`frontend/test_eagle_view_mode.js`（「展开」按钮就地渲染标准题卡、可收起、移出 / 滚出 / 切换视图自动收起）。
+- **手动冒烟**：
+  1. 紧凑视图每行右侧有写明「展开」的按钮；点击后该行展开为标准题卡，能看完整题干 / 选项 / 配图 / 解析 / 标签。
+  2. 鼠标移出题卡后自动收起；移回延时内取消收起。
+  3. 展开后滚动到视口外，或切换筛选 / 卡片视图，题卡自动收起。
+
+### C3 清稿图无法通过 CLI / skill 写回题卡配图（#113 / #114）
+
+- **状态**：已实现。
+- **自动化证据**：`backend/core/test_tiyouju_cli.py::TiyoujuCliTests::test_figures_replace_and_add_with_local_images`（草稿题替换 / 追加、已入库题换图生成 v2、旧版文件不可变、新图像素校验、MCP `set_figures` 换图）、`backend/core/test_feedback_fixes.py`（draft upload 原地替换保留元数据）、`test_packaging.AgentDocsTests`（技能包文档与真实命令一致）。
+- **手动冒烟**：
+  1. 草稿题：`tiyouju figures <试卷> <题号> --replace-figure 1=清稿.png` → 右栏 / 题卡配图变成清稿图，原图注 / 宽度 / 排法保留。
+  2. 已入库题：同一命令执行后返回新版本号，历史版本里旧配图仍在、新版本是新清稿图。
+  3. 技能包 ZIP 内含 `references/figure-restoration.md`、`scripts/figure_compare.py`，其中写明 `--replace-figure` / `--add-figure` 用法。
+
+## 四、发版签核步骤
 
 1. 跑通第一节全部自动化门禁，记录通过 / 跳过数与已知环境性失败。
 2. 按第二节矩阵逐条手动冒烟，把本文件里的「手动冒烟」勾完；未通过项不带入发布。

@@ -47,7 +47,7 @@
 
   <g transform="translate(72, 254)" font-family="Noto Sans CJK SC, -apple-system, sans-serif" font-size="12.5" font-weight="500">
     <rect x="0" y="0" width="76" height="30" rx="15" fill="#ecfdf5" stroke="#a7f3d0"/>
-    <text x="38" y="19.5" text-anchor="middle" fill="#047857">v3.6.0</text>
+    <text x="38" y="19.5" text-anchor="middle" fill="#047857">v3.6.1</text>
 
     <rect x="88" y="0" width="124" height="30" rx="15" fill="#ffffff" stroke="#dce8e2"/>
     <text x="150" y="19.5" text-anchor="middle" fill="#3a4c45">原卷多源证据</text>
