@@ -52,7 +52,16 @@ ACTIVE = {"queued", "parsing", "segmenting", "reading"}
 FILTERS = ("all", "todo", "green", "approved", "ai", "human")
 
 # 接管指南的正文来源：技能包里的原文件，手册只有一份。
-GUIDE_FILES = ("SKILL.md", "references/assistant-operations.md", "references/intake-review.md", "references/library-operations.md", "references/commands.md", "references/question-workflow.md", "references/figure-restoration.md", "references/install-finish.md")
+GUIDE_FILES = (
+    "SKILL.md",
+    "references/assistant-operations.md",
+    "references/intake-review.md",
+    "references/library-operations.md",
+    "references/commands.md",
+    "references/question-workflow.md",
+    "references/figure-restoration.md",
+    "references/install-finish.md",
+)
 
 # Exit codes an agent can branch on.
 EXIT_ERROR = 1
@@ -61,14 +70,7 @@ EXIT_NEEDS_USER = 3
 
 
 class CliError(Exception):
-    def __init__(
-        self,
-        message: str,
-        code: int = EXIT_ERROR,
-        *,
-        error_code: str = "",
-        details: dict | None = None,
-    ):
+    def __init__(self, message: str, code: int = EXIT_ERROR, *, error_code: str = "", details: dict | None = None):
         super().__init__(message)
         self.code = code
         self.error_code = error_code
@@ -123,9 +125,7 @@ class Client:
             error_code = payload.get("code") if isinstance(payload.get("code"), str) else ""
             details = {key: value for key, value in payload.items() if key not in {"error", "message", "code"}}
             raise CliError(
-                str(message) if message else f"题有据返回错误 {error.code}",
-                error_code=error_code,
-                details=details,
+                str(message) if message else f"题有据返回错误 {error.code}", error_code=error_code, details=details
             ) from None
         except (urllib.error.URLError, ConnectionError, TimeoutError, OSError) as error:
             raise CliError(
@@ -184,6 +184,30 @@ class Client:
         parts.append(f"--{boundary}--\r\n".encode())
         request = urllib.request.Request(
             self.url + "/api/papers",
+            data=b"".join(parts),
+            method="POST",
+            headers={"Content-Type": f"multipart/form-data; boundary={boundary}", "X-QB-Request": "1"},
+        )
+        with self._open(request, timeout) as response:
+            return json.loads(response.read().decode("utf-8"))
+
+    def upload_image(
+        self, path: str, file_path: Path, fields: dict[str, str] | None = None, timeout: float = 180
+    ) -> dict:
+        boundary = f"----tiyouju{uuid.uuid4().hex}"
+        parts: list[bytes] = []
+        for name, value in (fields or {}).items():
+            parts.append(f'--{boundary}\r\nContent-Disposition: form-data; name="{name}"\r\n\r\n{value}\r\n'.encode())
+        kind = mimetypes.guess_type(file_path.name)[0] or "application/octet-stream"
+        quoted = urllib.parse.quote(file_path.name)
+        head = (
+            f'--{boundary}\r\nContent-Disposition: form-data; name="image"; '
+            f"filename=\"{quoted}\"; filename*=UTF-8''{quoted}\r\nContent-Type: {kind}\r\n\r\n"
+        )
+        parts.append(head.encode() + file_path.read_bytes() + b"\r\n")
+        parts.append(f"--{boundary}--\r\n".encode())
+        request = urllib.request.Request(
+            self.url + path,
             data=b"".join(parts),
             method="POST",
             headers={"Content-Type": f"multipart/form-data; boundary={boundary}", "X-QB-Request": "1"},

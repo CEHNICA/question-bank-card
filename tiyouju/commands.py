@@ -399,24 +399,44 @@ def build_parser() -> argparse.ArgumentParser:
     fix.add_argument("--clear-links", action="store_true", help="清空本题参考链接")
     fix.add_argument("--force", action="store_true", help="使用者已人工通过的题也改（只在使用者要求时用）")
 
-    figures = sub.add_parser("figures", parents=[common], help="处理配图与配图版式（尺寸/排法/对齐/锚点/同行/编号/批量）")
+    figures = sub.add_parser(
+        "figures", parents=[common], help="处理配图与配图版式（尺寸/排法/对齐/锚点/同行/编号/批量）"
+    )
     figures.add_argument("paper")
     figures.add_argument("card", nargs="?")
     group = figures.add_mutually_exclusive_group(required=False)
     group.add_argument("--use", action="append", help="用候选图：1 或 1:stem、2:A（编号见 show 的候选图编号截图）")
     group.add_argument("--keep", action="store_true", help="保留现在的配图")
     group.add_argument("--none", action="store_true", help="确认这道题没有配图")
+    group.add_argument(
+        "--replace-figure",
+        action="append",
+        metavar="序号=图片",
+        help="用本地图片（如清稿图）替换第 N 张配图，保留原图注/版式；已入库题会生成新版本（写入后立即生效）",
+    )
+    group.add_argument(
+        "--add-figure",
+        action="append",
+        metavar="位置=图片",
+        help="把本地图片作为新配图加到 stem 或 A–E 选项（如 A=清稿.png）",
+    )
     figures.add_argument(
         "--caption", action="append", help="设置图下小字（可选）：1=甲图（--keep 时写第几张图）；写 1= 清空"
     )
     figures.add_argument("--width", action="append", help="配图宽度（mm 或栏宽百分比）：1=62mm,2=40%%")
     figures.add_argument("--mode", action="append", help="配图排法：1=wrap,2=block,3=float（或 left/right/auto）")
     figures.add_argument("--align", action="append", help="配图对齐/环绕侧：1=right,2=center（wrap 仅支持 left/right）")
-    figures.add_argument("--after", action="append", help='题干文本锚点：1="求 △AOB 的面积。"（命中失败报错并返回候选）')
+    figures.add_argument(
+        "--after", action="append", help='题干文本锚点：1="求 △AOB 的面积。"（命中失败报错并返回候选）'
+    )
     figures.add_argument("--row", action="append", help="并列同行分组：1=r1,2=r1")
     figures.add_argument("--number", action="append", help="图题编号：1=图3（配合题干「如图 3」）")
-    figures.add_argument("--span-columns", action="append", help="A3 双栏跨栏开关：1=true（仅 block 支持，wrap 跨栏将报错）")
-    figures.add_argument("--paper-size", choices=["a4", "a3"], default="a4", help="用于解析百分比宽度与校验跨栏的纸张规格")
+    figures.add_argument(
+        "--span-columns", action="append", help="A3 双栏跨栏开关：1=true（仅 block 支持，wrap 跨栏将报错）"
+    )
+    figures.add_argument(
+        "--paper-size", choices=["a4", "a3"], default="a4", help="用于解析百分比宽度与校验跨栏的纸张规格"
+    )
     figures.add_argument("--columns", type=int, choices=[1, 2], help="栏数（a4 默认 1，a3 默认 2）")
     figures.add_argument("--seal-line", action="store_true", help="是否含密封线（影响百分比栏宽折算）")
     figures.add_argument("--from-file", help="整卷批量配图排版 JSON 文件（- 表示标准输入）；支持 layout undo 整批回滚")

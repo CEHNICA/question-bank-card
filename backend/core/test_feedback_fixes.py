@@ -364,3 +364,62 @@ class PasteAndAnswerImageBackendTests(TestCase):
         self.assertEqual(self.question.figures[0]["slot"], "C")
         self.assertTrue(self.question.figures[0]["word_asset"].startswith("pasted-"))
         self.assertTrue(library.figure_file(self.question, 0).is_file())
+
+    def test_draft_question_figure_upload_can_replace_an_existing_figure_in_place(self):
+        self.question.figures = [
+            {
+                "slot": "stem",
+                "page_idx": 0,
+                "bbox": [100, 100, 500, 300],
+                "source": "manual",
+                "candidate_key": "0:100,100,500,300",
+                "layout": "right",
+                "caption": "甲图",
+                "number": "图3",
+                "width_mm": 55.0,
+                "anchor": "如图",
+                "anchor_host": "stem",
+                "row_group": "r1",
+                "span_columns": True,
+            },
+            {"slot": "A", "page_idx": 0, "bbox": [100, 350, 400, 500], "source": "manual"},
+        ]
+        self.question.save(update_fields=["figures"])
+        before_rev = self.question.content_revision
+        upload = SimpleUploadedFile("clean.png", _png_bytes(140, 100, (120, 40, 180)), content_type="image/png")
+        res = self.client.post(
+            f"/api/questions/{self.question.pk}/figures/upload",
+            {"image": upload, "replace_index": "0"},
+            HTTP_X_QB_REQUEST="1",
+        )
+        self.assertEqual(res.status_code, 201, res.content)
+        self.question.refresh_from_db()
+        self.assertEqual(self.question.content_revision, before_rev + 1)
+        self.assertEqual(len(self.question.figures), 2)
+        replaced, untouched = self.question.figures
+        self.assertTrue(replaced["word_asset"].startswith("pasted-"))
+        self.assertNotIn("candidate_key", replaced)
+        self.assertEqual(replaced["bbox"], [0, 0, 0, 0])
+        for key, value in {
+            "slot": "stem",
+            "layout": "right",
+            "caption": "甲图",
+            "number": "图3",
+            "width_mm": 55.0,
+            "anchor": "如图",
+            "anchor_host": "stem",
+            "row_group": "r1",
+            "span_columns": True,
+        }.items():
+            self.assertEqual(replaced.get(key), value, key)
+        self.assertEqual(untouched, {"slot": "A", "page_idx": 0, "bbox": [100, 350, 400, 500], "source": "manual"})
+        self.assertTrue(library.figure_file(self.question, 0).is_file())
+        self.assertFalse(self.question.approved)
+
+        bad = self.client.post(
+            f"/api/questions/{self.question.pk}/figures/upload",
+            {"image": upload, "replace_index": "5"},
+            HTTP_X_QB_REQUEST="1",
+        )
+        self.assertEqual(bad.status_code, 409, bad.content)
+        self.assertIn("要替换的配图不存在", bad.json()["error"])

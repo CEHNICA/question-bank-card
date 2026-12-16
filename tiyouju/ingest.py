@@ -501,9 +501,7 @@ def parse_uses(values: list[str]) -> list[tuple[int, str]]:
     return uses
 
 
-def parse_indexed_values(
-    values: list[str] | None, flag_name: str, *, split_commas: bool = True
-) -> dict[int, str]:
+def parse_indexed_values(values: list[str] | None, flag_name: str, *, split_commas: bool = True) -> dict[int, str]:
     parsed: dict[int, str] = {}
     for value in values or []:
         if not isinstance(value, str):
@@ -556,6 +554,163 @@ def parse_captions(values: list[str] | None) -> dict[int, str]:
     return captions
 
 
+def _existing_image_file(raw_text: str, flag_name: str) -> Path:
+    text = raw_text.strip().strip('"')
+    if not text:
+        raise CliError(f"{flag_name} 缺少本地图片路径，例如 1=清稿.png")
+    path = Path(text).expanduser()
+    if not path.is_file():
+        raise CliError(f"找不到图片文件：{path}")
+    return path
+
+
+def parse_replace_figures(values: list[str] | None) -> dict[int, Path]:
+    parsed: dict[int, Path] = {}
+    for value in values or []:
+        if not isinstance(value, str) or "=" not in value:
+            raise CliError(f"--replace-figure 写成 序号=本地图片，收到的是“{value}”（如 1=清稿.png）")
+        raw_num, _, raw_path = value.partition("=")
+        try:
+            num = int(raw_num.strip().removeprefix("图"))
+        except ValueError:
+            raise CliError(f"--replace-figure 的序号必须是正整数，收到的是“{raw_num}”") from None
+        if num < 1:
+            raise CliError(f"--replace-figure 的序号必须从 1 开始，收到的是“{raw_num}”")
+        parsed[num] = _existing_image_file(raw_path, "--replace-figure")
+    return parsed
+
+
+def parse_add_figures(values: list[str] | None) -> list[tuple[str, Path]]:
+    parsed: list[tuple[str, Path]] = []
+    for value in values or []:
+        if not isinstance(value, str) or "=" not in value:
+            raise CliError(f"--add-figure 写成 位置=本地图片，收到的是“{value}”（如 stem=清稿.png 或 A=清稿.png）")
+        raw_slot, _, raw_path = value.partition("=")
+        slot = raw_slot.strip()
+        slot = slot if slot == "stem" else slot.upper()
+        if slot not in SLOTS:
+            raise CliError(f"配图只能用在 stem（题干）或 A–E 选项，收到的是“{raw_slot}”")
+        parsed.append((slot, _existing_image_file(raw_path, "--add-figure")))
+    return parsed
+
+
+def _published_figure_replacement(figure: dict, uploaded_asset: str) -> dict:
+    entry = {"uploaded_asset": uploaded_asset, "slot": figure.get("slot") or "stem"}
+    for key in (
+        "layout",
+        "caption",
+        "number",
+        "width_mm",
+        "align",
+        "anchor",
+        "anchor_host",
+        "row_group",
+        "span_columns",
+    ):
+        if key in figure and figure[key] is not None:
+            entry[key] = figure[key]
+    return entry
+
+
+def _save_draft_uploaded_figures(
+    client: Client, question: dict, replace_files: dict[int, Path], add_files: list[tuple[str, Path]]
+) -> dict:
+    existing = question.get("figures") or []
+    for index in sorted(replace_files):
+        if index > len(existing):
+            raise CliError(f"第 {question['number']} 题当前只有 {len(existing)} 张配图，没有第 {index} 张。")
+    saved = question
+    for index, path in sorted(replace_files.items()):
+        resp = client.upload_image(
+            f"/api/questions/{question['id']}/figures/upload", path, {"replace_index": str(index - 1)}
+        )
+        saved = resp["question"]
+    for slot, path in add_files:
+        resp = client.upload_image(f"/api/questions/{question['id']}/figures/upload", path, {"slot": slot})
+        saved = resp["question"]
+    return {
+        "saved": True,
+        "uploaded": True,
+        "published": False,
+        "replaced": sorted(replace_files),
+        "added": [slot for slot, _path in add_files],
+        **card_summary(saved),
+        "figure_reason": (saved.get("figure_review") or {}).get("reason", ""),
+    }
+
+
+def _save_published_uploaded_figures(
+    client: Client,
+    question: dict,
+    publication_id: str,
+    replace_files: dict[int, Path],
+    add_files: list[tuple[str, Path]],
+) -> dict:
+    info = client.get(f"/api/library/{publication_id}/question")
+    if not info.get("editable"):
+        raise CliError(f"这道入库题现在不能改配图：{info.get('reason') or '请重新打开题目'}")
+    figures = info.get("figures") or []
+    for index in sorted(replace_files):
+        if index > len(figures):
+            raise CliError(f"第 {question['number']} 题当前只有 {len(figures)} 张配图，没有第 {index} 张。")
+    for slot, _path in add_files:
+        if (info.get("body_mode") or "text") == "source_image":
+            raise CliError("原图题没有独立配图，不能另加配图。")
+        if slot not in SLOTS:
+            raise CliError(f"配图只能用在 stem（题干）或 A–E 选项，收到的是“{slot}”")
+    uploaded: dict[int, dict] = {}
+    for index, path in sorted(replace_files.items()):
+        figure = figures[index - 1] if isinstance(figures[index - 1], dict) else {}
+        slot = figure.get("slot") if figure.get("slot") in SLOTS else "stem"
+        resp = client.upload_image(f"/api/library/{publication_id}/question-figures", path, {"slot": slot})
+        asset = (resp.get("figure") or {}).get("uploaded_asset") or ""
+        if not asset:
+            raise CliError("图片上传失败：后台没有返回可用的配图文件。")
+        uploaded[index] = _published_figure_replacement(figure, asset)
+    added: list[dict] = []
+    for slot, path in add_files:
+        resp = client.upload_image(f"/api/library/{publication_id}/question-figures", path, {"slot": slot})
+        asset = (resp.get("figure") or {}).get("uploaded_asset") or ""
+        if not asset:
+            raise CliError("图片上传失败：后台没有返回可用的配图文件。")
+        added.append({"uploaded_asset": asset, "slot": slot, "layout": "auto"})
+    payload_figures: list[dict] = []
+    for index, figure in enumerate(figures, 1):
+        if index in uploaded:
+            payload_figures.append(uploaded[index])
+            continue
+        source = figure if isinstance(figure, dict) else {}
+        name = source.get("file")
+        if not isinstance(name, str) or not name:
+            raise CliError("这道入库题的配图数据不完整，请先在桌面端重新设置配图。")
+        payload_figures.append({"file": name, "slot": source.get("slot") or "stem"})
+    payload_figures.extend(added)
+    body = {
+        "revision": info.get("revision"),
+        "content_hash": info.get("content_hash"),
+        "stem": info.get("stem") or "",
+        "options": info.get("options") or {},
+        "question_type": info.get("question_type"),
+        "body_mode": info.get("body_mode") or "text",
+        "figures": payload_figures,
+    }
+    resp = client.post(f"/api/library/{publication_id}/question", body)
+    publication = resp.get("publication") or {}
+    content_figures = (publication.get("content") or {}).get("figures") or []
+    return {
+        "saved": True,
+        "uploaded": True,
+        "published": True,
+        "number": question.get("number"),
+        "question_id": question["id"],
+        "publication_id": publication.get("id") or publication_id,
+        "version": publication.get("version"),
+        "figures": len(content_figures),
+        "replaced": sorted(replace_files),
+        "added": [slot for slot, _path in add_files],
+    }
+
+
 def _normalize_batch_layout_item(raw):
     if not isinstance(raw, dict) or "figures" in raw:
         return raw
@@ -592,15 +747,18 @@ def cmd_figures(client: Client, args) -> dict:
     from_file = getattr(args, "from_file", None)
     direct_items = getattr(args, "items", None)
     if from_file or direct_items is not None:
-        if getattr(args, "card", None) or getattr(args, "use", None) or getattr(args, "keep", False) or getattr(
-            args, "none", False
+        if (
+            getattr(args, "card", None)
+            or getattr(args, "use", None)
+            or getattr(args, "keep", False)
+            or getattr(args, "none", False)
+            or getattr(args, "replace_figure", None)
+            or getattr(args, "add_figure", None)
         ):
             raise CliError("批量配图排版（--from-file / items）不能同时指定单题题号或 --use/--keep/--none。")
         if from_file:
             raw_text = (
-                sys.stdin.read()
-                if from_file == "-"
-                else Path(from_file).expanduser().read_text(encoding="utf-8-sig")
+                sys.stdin.read() if from_file == "-" else Path(from_file).expanduser().read_text(encoding="utf-8-sig")
             )
             try:
                 loaded = json.loads(raw_text)
@@ -614,10 +772,7 @@ def cmd_figures(client: Client, args) -> dict:
             raw_items = loaded.get("items")
             if not isinstance(raw_items, list):
                 raise CliError("配图排版 JSON 需要为数组，或包含 items 数组字段的对象。")
-            batch_body = {
-                **loaded,
-                "items": [_normalize_batch_layout_item(entry) for entry in raw_items],
-            }
+            batch_body = {**loaded, "items": [_normalize_batch_layout_item(entry) for entry in raw_items]}
         else:
             raise CliError("配图排版 JSON 需要为数组或包含 items 的对象。")
         batch_body.setdefault("paper_size", paper_size)
@@ -627,12 +782,7 @@ def cmd_figures(client: Client, args) -> dict:
             batch_body.setdefault("seal_line", True)
         batch_body.update(tag)
         resp = client.post(f"/api/papers/{paper['id']}/figure-layout-batch", batch_body)
-        return {
-            "batch": True,
-            "saved": int(resp.get("succeeded") or 0) > 0,
-            "paper": paper_summary(paper),
-            **resp,
-        }
+        return {"batch": True, "saved": int(resp.get("succeeded") or 0) > 0, "paper": paper_summary(paper), **resp}
 
     card_ref = getattr(args, "card", None)
     if not card_ref:
@@ -648,6 +798,9 @@ def cmd_figures(client: Client, args) -> dict:
     rows = parse_indexed_values(getattr(args, "row", None), "--row", split_commas=True)
     numbers = parse_indexed_values(getattr(args, "number", None), "--number", split_commas=True)
     span_columns = parse_indexed_bools(getattr(args, "span_columns", None), "--span-columns")
+    replace_files = parse_replace_figures(getattr(args, "replace_figure", None))
+    add_files = parse_add_figures(getattr(args, "add_figure", None))
+    has_upload = bool(replace_files or add_files)
 
     layout_maps = (
         ("width", widths),
@@ -659,21 +812,30 @@ def cmd_figures(client: Client, args) -> dict:
         ("span_columns", span_columns),
     )
     has_layout = any(mapping for _, mapping in layout_maps)
+    if has_upload and (captions or has_layout):
+        raise CliError(
+            "用 --replace-figure / --add-figure 换图时不能同时写 --caption 或版式参数；换图保存后再单独调整。"
+        )
     pure_layout_only = (
         not getattr(args, "use", None)
         and not getattr(args, "none", False)
         and not captions
+        and not has_upload
         and has_layout
     )
     # 纯配图版式（宽高/排法/对齐/锚点/同行/编号）不动题面文字也不重置人工审核；已入库题由后端保护拒绝。
     guard_human(question, bool(args.force) or pure_layout_only)
 
+    if has_upload:
+        publication = question.get("publication") or {}
+        if publication.get("id"):
+            return _save_published_uploaded_figures(client, question, str(publication["id"]), replace_files, add_files)
+        return _save_draft_uploaded_figures(client, question, replace_files, add_files)
+
     if args.none:
         if captions or has_layout:
             raise CliError("确认无图时不能同时设置图下小字或配图版式。")
-        resp = client.post(
-            f"/api/questions/{question['id']}/figure-review", {"decision": "confirm_no_figure", **tag}
-        )
+        resp = client.post(f"/api/questions/{question['id']}/figure-review", {"decision": "confirm_no_figure", **tag})
         saved = resp["question"]
         return {
             "saved": True,
@@ -699,13 +861,7 @@ def cmd_figures(client: Client, args) -> dict:
                 if idx in mapping:
                     patch[field_name] = mapping[idx]
             patches.append(patch)
-        body = {
-            "figures": patches,
-            "strict_anchors": True,
-            "paper_size": paper_size,
-            "seal_line": seal_line,
-            **tag,
-        }
+        body = {"figures": patches, "strict_anchors": True, "paper_size": paper_size, "seal_line": seal_line, **tag}
         if columns is not None:
             body["columns"] = columns
         resp = client.post(f"/api/questions/{question['id']}/figure-display", body)
@@ -739,10 +895,7 @@ def cmd_figures(client: Client, args) -> dict:
             "row_group",
             "span_columns",
         )
-        figures = [
-            {key: figure[key] for key in keep_keys if key in figure}
-            for figure in question.get("figures") or []
-        ]
+        figures = [{key: figure[key] for key in keep_keys if key in figure} for figure in question.get("figures") or []]
         if not figures:
             raise CliError("这道题现在没有配图可保留。用 --use 选候选图，或 --none 确认无图。")
         for idx, text in captions.items():
@@ -812,13 +965,34 @@ def show_figures(result: dict) -> str:
     if result.get("batch"):
         lines = [
             f"批量配图排版完成：成功 {result.get('succeeded', 0)} 条，失败 {result.get('failed', 0)} 条"
-            + (f"（operation_id={result['operation_id']}，可用 layout undo 整批回滚）" if result.get("operation_id") else "")
+            + (
+                f"（operation_id={result['operation_id']}，可用 layout undo 整批回滚）"
+                if result.get("operation_id")
+                else ""
+            )
             + "。"
         ]
         for item in result.get("results") or []:
             if not item.get("ok"):
                 code = f"[{item['code']}] " if item.get("code") else ""
-                lines.append(f"  ! 第 {item.get('index', 0) + 1} 条（题 {item.get('card')}）：{code}{item.get('error')}")
+                lines.append(
+                    f"  ! 第 {item.get('index', 0) + 1} 条（题 {item.get('card')}）：{code}{item.get('error')}"
+                )
+        return "\n".join(lines)
+    if result.get("uploaded"):
+        actions = []
+        if result.get("replaced"):
+            actions.append("替换第 " + "、".join(str(index) for index in result["replaced"]) + " 张配图")
+        if result.get("added"):
+            actions.append("新增 " + "、".join(result["added"]) + " 配图")
+        state = f"已入库，生成新版本 v{result.get('version')}" if result.get("published") else "草稿题卡"
+        lines = [
+            f"第 {result.get('number')} 题配图已更新（{state}）："
+            f"{'，'.join(actions) or '已保存'}，共 {result.get('figures')} 张配图。"
+        ]
+        if result.get("publication_id"):
+            lines.append(f"题目编号：{result['publication_id']}")
+        lines.append("用 show 看一眼配图图片，确认无误。")
         return "\n".join(lines)
     if result.get("unchanged"):
         return f"第 {result['number']} 题的配图版式未变化（幂等跳过写入）：{result['figures']} 张。"
@@ -841,13 +1015,15 @@ def show_figure_layout(result: dict) -> str:
     figs = result.get("figures") or []
     lines = [f"第 {result.get('number')} 题 #{result.get('question_id')} 配图版式（共 {len(figs)} 张）："]
     for fig in figs:
-        width = f"{fig['width_mm']}mm" if fig.get("width_mm") is not None else f"自动({fig.get('effective_width_mm')}mm)"
+        width = (
+            f"{fig['width_mm']}mm" if fig.get("width_mm") is not None else f"自动({fig.get('effective_width_mm')}mm)"
+        )
         parts = [f"图{fig['index']} [{fig.get('slot', 'stem')}]", f"宽={width}", f"排法={fig.get('mode', 'auto')}"]
         if fig.get("align"):
             parts.append(f"对齐={fig['align']}")
         if fig.get("anchor"):
             status = "已命中" if fig.get("anchor_matched") else "未命中"
-            parts.append(f"锚点=\"{fig['anchor']}\"({status})")
+            parts.append(f'锚点="{fig["anchor"]}"({status})')
         if fig.get("row_group"):
             parts.append(f"同行={fig['row_group']}")
         if fig.get("number"):
@@ -903,11 +1079,7 @@ def show_layout_check(result: dict) -> str:
             flags.append("锚点未命中")
         status = "、".join(flags) if flags else "正常"
         ratio_pct = round(float(item.get("width_ratio") or 0) * 100, 1)
-        rem = (
-            f" 剩字宽={item['remaining_text_mm']}mm"
-            if item.get("remaining_text_mm") is not None
-            else ""
-        )
+        rem = f" 剩字宽={item['remaining_text_mm']}mm" if item.get("remaining_text_mm") is not None else ""
         lines.append(
             f"  第 {item['card_number']} 题 图{item['figure_index']} [{item['mode']}/{item.get('align') or '-'}] "
             f"宽={item['width_mm']}mm({ratio_pct}%){rem} → {status}"
