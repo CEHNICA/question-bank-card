@@ -8,7 +8,7 @@
 
 <p align="center">
   <a href="https://github.com/CEHNICA/question-bank-card/releases/latest">
-    <img src="https://img.shields.io/badge/release-v3.5.8-2f9668?style=flat-square" alt="Release v3.5.8" />
+    <img src="https://img.shields.io/badge/release-v3.6.0-2f9668?style=flat-square" alt="Release v3.6.0" />
   </a>
   <img src="https://img.shields.io/badge/platform-Windows%2010%2F11-163f3a?style=flat-square" alt="Windows 10/11" />
   <a href="LICENSE">
@@ -34,12 +34,14 @@
   <a href="AGENTS.md">AI 助手协同</a>
   &nbsp;·&nbsp;
   <a href="CHANGELOG.md">完整更新记录</a>
+  &nbsp;·&nbsp;
+  <a href="README_EN.md">English</a>
 </p>
 
 > **把零散试卷，变成你的私家题库（Windows 10 / 11 · 本地优先 · 开源免费）**
 >
 > Word / PDF / 拍照题直收本机，每道题都留原卷出处与学生手写证据，人工核验后才入库，随时一键组卷导出，预览、PDF 与 Word 三端一致。
-## 核心能力 · `v3.5.8`
+## 核心能力 · `v3.6.0`
 
 <table>
   <tr>
@@ -58,8 +60,8 @@
       <p>支持单题/分节赋分与总分自动汇总，支持 <strong>A4 单栏</strong> 与 <strong>标准 A3 横向双栏（奇偶页自动镜像密封线）</strong> 双规格。内置 <code>QBFigureWysiwyg</code> Word 级所见即所得配图缩放（<code>5–178mm</code>）与拖拽环绕、原生 OOXML <code>wrapSquare</code> 导出，以及三端同源的 <code>computeFigureLayout()</code> 排版引擎。按整份考卷自动合并记账「历史用题」，支持「排除近期已用题」防止周测撞车。</p>
     </td>
     <td width="50%" valign="top">
-      <h4>/eagle 万题级虚拟滚动、Quick Look 与全站撤销</h4>
-      <p>内置连续丝滑虚拟滚动与 KaTeX 公式 HTML 缓存，快速拖动不掉帧、支持实时题序跳转与跨可视区全选；配合 SQLite FTS5 中英文及公式全文索引，上万题秒开秒搜。题库支持双击 <strong>Quick Look</strong> 放大审题（滚轮、HiDPI 缩放、<code>V</code>/<code>F2</code>/<code>Esc</code> 快捷键）、5 选项单行与自定义列数、题卡单源化展示，以及全站统一 7 域 <code>UndoService</code>（<code>Ctrl+Z</code>）。</p>
+      <h4>/eagle 万题级虚拟滚动、双视图与全站撤销</h4>
+      <p>内置连续丝滑虚拟滚动与 KaTeX 公式 HTML 缓存，支持 <strong>卡片 / 紧凑速览</strong> 双视图切换（偏好存本机、切换不丢位置），改标签 / 评星 / 改答案后按滚动锚点停在原位不再跳顶。配合 SQLite FTS5 万题秒搜、双击 <strong>Quick Look</strong> 放大审题（<code>V</code>/<code>F2</code>/<code>Esc</code>）、5 选项单行与自定义列数、题卡单源化展示，以及全站统一 7 域 <code>UndoService</code>（<code>Ctrl+Z</code>）。</p>
     </td>
   </tr>
   <tr>
@@ -78,13 +80,13 @@
       <p>左侧高清原卷灯箱对照（缩放上限提升至 <strong>600%</strong>，<code>Ctrl+滚轮</code> 以鼠标为锚点零漂移缩放，<code>[</code>/<code>]</code> 单键极简收放两侧栏）、中间编辑题干/选项与默认展开的答案解析、右侧实时公式与光标同步预览。支持在「打知识点」浮层就地新建标签、审核页评星落库、<code>A–H</code> 八选项及对应配图槽位，以及单题跳转 OneNote 做题页与深链回跳。</p>
     </td>
     <td width="50%" valign="top">
-      <h4>AI 助手 CLI / MCP 协同与人审防线</h4>
-      <p>内置 <code>tiyouju</code> 命令行与 MCP 工具，新增配图版式与 A4/A3 排版自检接口（<code>set_figures</code> / <code>check_layout</code>），可交由豆包、Claude Code、Codex 或 Cursor 探查原卷、归纳教辅章节、起草答案与标签建议；但 AI 助手永远无法跳过人工核对私自覆盖已通过的题面，最终入库拍板始终归老师。</p>
+      <h4>AI 助手 CLI / MCP 协同与模型渠道防护</h4>
+      <p>内置 <code>tiyouju</code> 命令行与 MCP 工具，支持配图版式与 A4/A3 排版自检接口（<code>set_figures</code> / <code>check_layout</code>），可交由豆包、Claude Code、Codex 或 Cursor 探查原卷、起草答案与标签建议；模型渠道发请求前自动校验模型 ID 并输出可读脱敏报错，且 AI 助手永远无法跳过人工核对私自覆盖已通过的题面。</p>
     </td>
   </tr>
 </table>
 
-> 详细变更请查看 [v3.5.8 更新说明](docs/releases/release-notes-v3.5.8.md) 与 [CHANGELOG.md](CHANGELOG.md)。
+> 详细变更请查看 [v3.6.0 更新说明](docs/releases/release-notes-v3.6.0.md) 与 [CHANGELOG.md](CHANGELOG.md)。
 ## 端到端本地闭环
 
 <p align="center">
@@ -133,7 +135,8 @@
 
 ### 1. Windows 安装与启动
 
-- **图形安装版 / 便携版**：前往 [题有据官网](https://tiyouju.com/#download) 或 [GitHub Releases](https://github.com/CEHNICA/question-bank-card/releases/latest) 下载 `TiYouJu-Setup-3.5.8.exe`（推荐）或免安装便携压缩包 `QuestionBankCard-3.5.8-portable.zip`。
+- **图形安装版（推荐）**：前往 [题有据官网](https://tiyouju.com/#download) 或 [GitHub Releases](https://github.com/CEHNICA/question-bank-card/releases/latest) 下载 `TiYouJu-Setup-3.6.0.exe`——按当前用户安装、无需管理员权限，自动建开始菜单/桌面快捷方式并支持覆盖升级。
+- **免安装便携版**：下载 `QuestionBankCard-3.6.0-portable.zip`，解压到任意目录即用，不写快捷方式，适合 U 盘或多机切换。两个版本的题库数据均保存在本机用户目录且**完全互通**，卸载安装版会保留题库。
 - **PowerShell 一行安装**：
 
 ```powershell
@@ -180,14 +183,14 @@ irm https://github.com/CEHNICA/question-bank-card/releases/latest/download/insta
 <details>
 <summary><strong>从源码运行、构建与测试门禁</strong></summary>
 
-完整环境搭建、依赖锁定与打包审计流程见 [开发环境说明](docs/开发环境.md) 与 [从源码运行与测试](docs/使用指南.md#从源码运行与测试)。
+完整环境搭建、依赖锁定与打包审计流程见 [开发环境说明](docs/开发环境.md)、[从源码运行与测试](docs/使用指南.md#从源码运行与测试) 与 [发版回归清单](docs/releases/REGRESSION_CHECKLIST.md)。
 
 ```powershell
 # 一键运行全部静态检查（ruff / eslint / mypy）、Django 迁移校验及前后端 + 桌面全量测试
 .\dev.ps1 -Task check
 
 # 本地构建隔离打包目录与 Inno Setup 安装包（需与 backend/core/version.py 一致）
-.\dev.ps1 -Task build -Version 3.5.8
+.\dev.ps1 -Task build -Version 3.6.0
 ```
 
 </details>
@@ -195,6 +198,7 @@ irm https://github.com/CEHNICA/question-bank-card/releases/latest/download/insta
 <details>
 <summary><strong>重要里程碑版本速查</strong></summary>
 
+- **3.6.0** — 题库「紧凑速览」双视图切换、改标签/星级列表滚动锚点保持、模型渠道 ID 预校验与脱敏可读报错、安装版/便携版说明与发版回归清单 · [更新说明](docs/releases/release-notes-v3.6.0.md)
 - **3.5.8** — 原卷画布 600% 鼠标锚点缩放、极简两侧栏 `[`/`]` 收放、打知识点就地新建标签、`return_to` 返回状态恢复与右栏静默对齐 · [更新说明](docs/releases/release-notes-v3.5.8.md)
 - **3.5.7** — 题库 Quick Look 双击审题全面修复、题卡单源化、全站 7 域 `UndoService`（`Ctrl+Z`）、白板 `X` 画笔循环与 CLI/MCP 排版自检 · [更新说明](docs/releases/release-notes-v3.5.7.md)
 - **3.5.6** — 多品牌数位板压感校准、白板套索矢量剪贴板与参数化几何、三端 `computeFigureLayout()` 同源排版、向量粗体 `\boldsymbol` 闭环 · [更新说明](docs/releases/release-notes-v3.5.6.md)
@@ -219,7 +223,7 @@ irm https://github.com/CEHNICA/question-bank-card/releases/latest/download/insta
 
 ## Code signing policy
 
-当前公开的 3.5.8 安装包（Release 名称标注「未签名版」）尚未数字签名。仓库已预留 SignPath 接口，但配置接口不等于已获得签名证书。
+当前公开的 3.6.0 安装包（Release 名称标注「未签名版」）尚未数字签名。仓库已预留 SignPath 接口，但配置接口不等于已获得签名证书。
 
 - 本项目的 Windows 可执行文件与安装包构建与签名策略见 [CODE_SIGNING_POLICY.md](CODE_SIGNING_POLICY.md) 与 [PRIVACY.md](PRIVACY.md)。
 - 后续正式发布必须先配置签名服务，并验证主程序、命令行程序和安装包的签名与时间戳；缺配置或验证失败时停止发布。接入步骤见签名策略。

@@ -1,0 +1,11 @@
+blank_issues_enabled: true
+contact_links:
+  - name: 题包社区
+    url: https://community.tiyouju.com/
+    about: 交流题库整理经验、分享公开题包与使用技巧
+  - name: 安装与使用指南
+    url: https://github.com/CEHNICA/question-bank-card/blob/main/docs/%E4%BD%BF%E7%94%A8%E6%8C%87%E5%8D%97.md
+    about: 常见安装、配置、组卷与模型对接说明
+  - name: 题有据官网
+    url: https://tiyouju.com/
+    about: 查看功能介绍与最新正式版下载入口
