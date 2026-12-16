@@ -1533,7 +1533,8 @@ def _chat_once(
             raise ReaderError(
                 f"{name} 模型「{engine.model}」在该渠道不可用：模型 ID 不存在或已下线，"
                 f"请回到模型配置从推荐模型列表重选（HTTP {response.status_code}"
-                + (f"，{detail}" if detail else "") + "）。"
+                + (f"，{detail}" if detail else "")
+                + "）。"
             )
         reason = f"，{detail}" if detail else ""
         raise ReaderError(f"{name} 接口返回 HTTP {response.status_code}{reason}")
