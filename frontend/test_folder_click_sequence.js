@@ -2,15 +2,17 @@
 const test = require("node:test");
 const assert = require("node:assert/strict");
 const vm = require("node:vm");
-const espree = require("espree");
-const { eagleSource } = require("./test_eagle_source");
+const { eagleSource, functionSource } = require("./test_eagle_source");
 const html = eagleSource();
 const names = new Set(["escapeHtml", "escapeInlineJsArg", "renderFolderTreeNode", "renderFolderTree", "expandFolderAncestors", "applyFolderNode", "applyCustomSmartFolder", "collapseFolderBranch", "toggleFolderNode", "toggleFolderByDoubleClick", "collectTagIds", "syncQuickLookStemFrame"]);
 const functions = [];
-for (const match of html.matchAll(/<script\b[^>]*>([\s\S]*?)<\/script>/g)) {
-  if (!match[1].includes("function renderFolderTreeNode")) continue;
-  const ast = espree.parse(match[1], { ecmaVersion: "latest", range: true });
-  for (const node of ast.body) if (node.type === "FunctionDeclaration" && names.has(node.id.name)) functions.push(match[1].slice(...node.range));
+const seen = new Set();
+for (const name of names) {
+  const code = functionSource(html, name);
+  if (code && !seen.has(name)) {
+    seen.add(name);
+    functions.push(code);
+  }
 }
 
 function fixture(type, expanded) {

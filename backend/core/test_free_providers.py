@@ -202,6 +202,22 @@ class FreeProviderTests(SimpleTestCase):
         self.assertNotIsInstance(caught.exception, readers.ReaderUnavailable)
         self.assertEqual(set(calls), {readers.MODELSCOPE_URL})
 
+    def test_a_model_not_found_raises_a_clear_model_error_and_does_not_fallback(self):
+        calls = []
+
+        def post(url, key, payload, timeout=(10, 150)):
+            calls.append(url)
+            return _Response(404)
+
+        with keys(modelscope=1, siliconflow=1), mock.patch.object(readers, "_post", side_effect=post):
+            with self.assertRaises(readers.ReaderError) as caught:
+                readers.chat(readers.Engine("modelscope", "Qwen/Removed-Model"), "读题", ["data:,"])
+        self.assertNotIsInstance(caught.exception, readers.ReaderUnavailable)
+        # 模型 ID 不对是配置问题，不能悄悄换别家兜底。
+        self.assertEqual(set(calls), {readers.MODELSCOPE_URL})
+        self.assertIn("Qwen/Removed-Model", str(caught.exception))
+        self.assertIn("模型 ID 不存在或已下线", str(caught.exception))
+
     def test_the_free_tier_starts_with_few_parallel_requests(self):
         with mock.patch.dict(
             "os.environ", {"QB_MODELSCOPE_ACCOUNT_CONCURRENCY": "", "QB_NVIDIA_ACCOUNT_CONCURRENCY": ""}

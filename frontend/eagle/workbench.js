@@ -43,6 +43,7 @@
     let libraryBackgroundPending = false;  // 后台补拉还没完
     let libraryLoadGeneration = 0;   // 每次整库重载 +1，旧的补拉结果直接作废
     let libraryFilterSignature = ''; // 首屏渲染时的筛选快照，后台补完用来判断用户有没有中途改筛选
+    let lastRenderedFilterSignature = ''; // 上次渲染列表时的筛选快照：筛选没变就保留滚动位置，避免改标签/星级等重画后跳回顶部
     // 后台补拉断在半路时的状态 { loaded, total }，null = 没断过。
     // 断了又不说话的话，用户看到的是「已呈现全部 150 道试题」，
     // 而库里其实有 810 道 —— 他会以为题库就这么大，或者数据丢了。
@@ -67,8 +68,16 @@
     const favoritesSet = new Set();
     const expandedAnalysisQuestionIds = new Set();
 
-    // 列表只保留大卡片，不再切换紧凑行
-    const currentViewMode = 'card';
+    // 题库视图：大卡片（card）或紧凑速览（compact 单行）；偏好存本机，默认大卡片。
+    const EAGLE_VIEW_MODE_KEY = 'eagle_view_mode_v1';
+    function readSavedViewMode() {
+      try {
+        return localStorage.getItem(EAGLE_VIEW_MODE_KEY) === 'compact' ? 'compact' : 'card';
+      } catch (_) {
+        return 'card';
+      }
+    }
+    let currentViewMode = readSavedViewMode();
 
     // 试题篮与收藏从 localStorage 中恢复
     try {
@@ -345,6 +354,7 @@
     }
     window.setEagleOptionLayoutDefault = setEagleOptionLayoutDefault;
     window.setEagleOptionLayoutFor = setEagleOptionLayoutFor;
+    window.setViewMode = setViewMode;
     function figureLayoutOf(fig, docId, number) {
       const store = readJsonStore(EAGLE_FIGURE_LAYOUT_KEY);
       const key = figureLayoutKey(fig, docId, number);
@@ -2223,6 +2233,7 @@
       try {
       syncFilterPanelUI();
       syncQuestionMetaCardUI();
+      syncViewModeButtons();
 
       setupEventListeners();
       initEaglePluginsBridge();
@@ -7991,8 +8002,30 @@
       return targetQ;
     }
 
+    // 题库视图切换：card 大卡片 / compact 紧凑速览；切换后保留当前滚动位置，偏好写本机。
+    function setViewMode(mode) {
+      if (mode !== 'card' && mode !== 'compact') return;
+      if (currentViewMode === mode) { syncViewModeButtons(); return; }
+      currentViewMode = mode;
+      try { localStorage.setItem(EAGLE_VIEW_MODE_KEY, mode); } catch (_) {}
+      syncViewModeButtons();
+      applyFilters({ preserveQuestionPosition: true });
+    }
+    function syncViewModeButtons() {
+      document.querySelectorAll('[data-view-mode]').forEach(btn => {
+        const active = btn.getAttribute('data-view-mode') === currentViewMode;
+        btn.classList.toggle('active', active);
+        btn.setAttribute('aria-pressed', active ? 'true' : 'false');
+      });
+    }
+
     function applyFilters({ preserveQuestionPosition = false } = {}) {
       if (filterState.smartFilter !== 'onenote_timeline') oneNoteTimelineQuestionId = '';
+      const currentFilterSignature = JSON.stringify(filterState);
+      const filterChanged = currentFilterSignature !== lastRenderedFilterSignature;
+      // 显式要求保留位置；或筛选条件没变（只是改标签/星级/答案/配图等题卡内容后的重画）时，
+      // 保留滚动位置。只有真正换了筛选、目录或关键词才回到顶部。
+      const keepPosition = preserveQuestionPosition || (!filterChanged && lastRenderedFilterSignature !== '');
       if (filterState.folderType === 'trash') {
         const container = document.getElementById('questionListContainer');
         if (container) container.innerHTML = '';
@@ -8002,6 +8035,7 @@
         renderRecycleBinPanel();
         renderInlineActiveChips();
         updateBatchActionBar();
+        lastRenderedFilterSignature = currentFilterSignature;
         return;
       }
       if (filterState.smartFilter === 'onenote_timeline') {
@@ -8013,12 +8047,13 @@
         renderInlineActiveChips();
         updateBatchActionBar();
         void loadOneNoteTimeline();
+        lastRenderedFilterSignature = currentFilterSignature;
         return;
       }
       document.getElementById('recycleBinPanel')?.classList.add('hidden');
       document.getElementById('onenoteTimelinePanel')?.classList.add('hidden');
       const container = document.getElementById('questionListContainer');
-      const scrollAnchor = preserveQuestionPosition ? captureQuestionListScroll(container) : null;
+      const scrollAnchor = keepPosition ? captureQuestionListScroll(container) : null;
       container.classList.remove('hidden');
       filteredQuestions = computeFilteredQuestions();
 
@@ -8034,6 +8069,7 @@
 
       renderNextQuestionChunk();
       if (scrollAnchor) restoreQuestionListScroll(container, scrollAnchor);
+      lastRenderedFilterSignature = currentFilterSignature;
       renderInlineActiveChips();
       updateBatchActionBar();
     }

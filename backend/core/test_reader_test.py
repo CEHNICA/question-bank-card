@@ -194,6 +194,30 @@ class ReaderConnectionCallTests(TestCase):
         self.assertIn("not found", bad_result["message"])
         self.assertNotIn("sk-secret-123", bad_result["message"])
 
+    def test_an_invalid_model_id_is_rejected_before_the_network(self):
+        with (
+            mock.patch.object(reader_test.credential_settings, "reveal_saved_key", return_value="ms-key"),
+            mock.patch.object(reader_test, "_saved_model", return_value="Qwen/ Bad Model"),
+            mock.patch.object(reader_test.requests, "post") as post,
+        ):
+            result = reader_test.test_reading_connection("modelscope")
+        self.assertFalse(result["ok"])
+        self.assertIn("模型 ID 格式不正确", result["message"])
+        post.assert_not_called()
+
+    def test_model_not_found_404_names_the_model_and_suggests_resending(self):
+        err_404 = self._response(404, {"error": {"message": "Model Qwen/Removed not found"}})
+        with (
+            mock.patch.object(reader_test.credential_settings, "reveal_saved_key", return_value="ms-key"),
+            mock.patch.object(reader_test, "_saved_model", return_value="Qwen/Removed"),
+            mock.patch.object(reader_test.requests, "post", return_value=err_404),
+        ):
+            result = reader_test.test_reading_connection("modelscope")
+        self.assertFalse(result["ok"])
+        self.assertIn("Qwen/Removed", result["message"])
+        self.assertIn("不存在或已下线", result["message"])
+        self.assertNotIn("ms-key", result["message"])
+
     def test_saved_model_reads_configured_preferences_file(self):
         with tempfile.TemporaryDirectory() as tmp:
             pref_file = Path(tmp) / "prefs.json"

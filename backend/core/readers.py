@@ -20,7 +20,7 @@ from urllib.parse import urlsplit
 
 import requests
 
-from . import features, preferences, printed_answers, provider_catalog, qtypes
+from . import features, library_ai_settings, preferences, printed_answers, provider_catalog, qtypes
 from .account_pool import (
     MINIMAX_PLANS,
     AccountPoolCancelled,
@@ -96,6 +96,27 @@ class ReaderQuotaExhausted(ReaderUnavailable):
 
 class ReaderRequestStopped(ReaderError):
     """A bounded interactive read expired or was locally cancelled."""
+
+
+# 上游报错里「模型 ID 不存在 / 已下线」的典型措辞（小写匹配）。
+_MODEL_NOT_FOUND_TOKENS = (
+    "not found",
+    "no such model",
+    "does not exist",
+    "model not",
+    "unknown model",
+    "model is unavailable",
+    "not available",
+)
+
+
+def _is_model_not_found(status: int, detail: str) -> bool:
+    """404 或上游明确说模型不存在时，按「模型 ID 不对」处理，而不是参数或网络问题。"""
+
+    if status == 404:
+        return True
+    lowered = (detail or "").lower()
+    return bool(lowered) and any(token in lowered for token in _MODEL_NOT_FOUND_TOKENS)
 
 
 _REQUEST_LIMITS = contextvars.ContextVar("qb_reader_request_limits", default=None)
@@ -1507,7 +1528,15 @@ def _chat_once(
     if response.status_code >= 500:
         raise ReaderUnavailable(f"{name} 接口返回 HTTP {response.status_code}")
     if response.status_code != 200:
-        raise ReaderError(f"{name} 接口返回 HTTP {response.status_code}")
+        detail = library_ai_settings._upstream_error_detail(response)
+        if _is_model_not_found(response.status_code, detail):
+            raise ReaderError(
+                f"{name} 模型「{engine.model}」在该渠道不可用：模型 ID 不存在或已下线，"
+                f"请回到模型配置从推荐模型列表重选（HTTP {response.status_code}"
+                + (f"，{detail}" if detail else "") + "）。"
+            )
+        reason = f"，{detail}" if detail else ""
+        raise ReaderError(f"{name} 接口返回 HTTP {response.status_code}{reason}")
     if len(response.content) > MAX_RESPONSE_BYTES:
         raise ReaderError(f"{name} 返回内容过大")
     try:

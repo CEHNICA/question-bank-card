@@ -3341,6 +3341,33 @@
     .eagle-save-view-btn:hover {
       background-color: var(--studio-surface-soft);
     }
+    .eagle-view-toggle {
+      display: inline-flex;
+      align-items: center;
+      gap: 2px;
+      height: 28px;
+    }
+    .eagle-view-toggle button {
+      height: 28px;
+      padding: 0 8px;
+      border: 1px solid transparent;
+      border-radius: 8px;
+      font-size: 11px;
+      font-weight: 500;
+      color: #64748b;
+      background: transparent;
+      cursor: pointer;
+      transition: background-color 0.15s ease, border-color 0.15s ease, color 0.15s ease;
+    }
+    .eagle-view-toggle button:hover {
+      background-color: var(--studio-surface-soft);
+    }
+    .eagle-view-toggle button.active,
+    .eagle-view-toggle button[aria-pressed="true"] {
+      color: #047857;
+      background: #ecfdf5;
+      border-color: #a7f3d0;
+    }
 
     /* 3. 筛选胶囊条与下拉浮层 */
     #filterPillsPanel {

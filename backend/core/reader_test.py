@@ -128,6 +128,12 @@ def test_reading_connection(service: str) -> dict:
         raise ReadingTestError("这家还没有保存密钥，先把密钥填进去保存，再来测。")
 
     model = _saved_model(service)
+    if not provider_catalog.is_valid_model_id(model):
+        return {
+            "ok": False,
+            "model": model,
+            "message": "模型 ID 格式不正确：不能含空格、网址或特殊符号；请从推荐模型列表重选，或填写该渠道支持的模型 ID。",
+        }
     messages = [
         {
             "role": "user",
@@ -196,6 +202,16 @@ def test_reading_connection(service: str) -> dict:
         }
     if response.status_code >= 400:
         reason = f"：{detail}" if detail else ""
+        lowered = detail.lower()
+        model_not_found = response.status_code == 404 or any(
+            tok in lowered for tok in ("not found", "no such model", "does not exist", "model not", "unknown model")
+        )
+        if model_not_found:
+            return {
+                "ok": False,
+                "model": model,
+                "message": f"当前模型「{model}」在{VISION[service]['label']}渠道不可用（HTTP {response.status_code}{reason}）：模型 ID 不存在或已下线，请从推荐模型列表重选。",
+            }
         return {
             "ok": False,
             "model": model,

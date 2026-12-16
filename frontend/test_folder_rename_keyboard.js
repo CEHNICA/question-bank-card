@@ -2,8 +2,7 @@
 const test = require("node:test");
 const assert = require("node:assert/strict");
 const vm = require("node:vm");
-const espree = require("espree");
-const { eagleSource, functionSource } = require("./test_eagle_source");
+const { eagleSource, functionSource, extractCallStatement } = require("./test_eagle_source");
 const html = eagleSource();
 
 // 按函数名取源码，不靠「这些函数和 setupEventListeners 在同一份 <script> 里」定位：
@@ -16,10 +15,8 @@ function extractFunction(name) {
 
 const functions = ["beginInlineTreeRename", "isEditableKeyTarget", "toggleFolderNode"].map((name) => extractFunction(name));
 const setupSource = extractFunction("setupEventListeners");
-const setup = espree.parse(setupSource, { ecmaVersion: "latest", range: true }).body[0];
-const listenerNode = setup.body.body.find(n => n.expression?.callee?.object?.name === "document" && n.expression?.callee?.property?.name === "addEventListener" && n.expression.arguments[0]?.value === "keydown");
-assert.ok(listenerNode, "setupEventListeners 里应有 document keydown 监听");
-const listener = setupSource.slice(...listenerNode.range);
+const listener = extractCallStatement(setupSource, "document.addEventListener", "keydown");
+assert.ok(listener, "setupEventListeners 里应有 document keydown 监听");
 const nav = html.slice(html.indexOf("// --- folder-keyboard-nav ---"), html.indexOf("// --- /folder-keyboard-nav ---"));
 assert.ok(nav, "应能抽出 folder-keyboard-nav 区段");
 

@@ -2104,6 +2104,34 @@ button {
   margin-bottom: 16px;
 }
 
+.edition-note {
+  margin: 0 0 16px;
+  padding: 0;
+  list-style: none;
+  display: grid;
+  gap: 8px;
+  font-size: 13.5px;
+  line-height: 1.6;
+  color: var(--text-secondary);
+}
+
+.edition-note li {
+  padding-left: 14px;
+  position: relative;
+}
+
+.edition-note li::before {
+  content: "·";
+  position: absolute;
+  left: 2px;
+  color: var(--emerald-bright);
+  font-weight: 700;
+}
+
+.edition-note strong {
+  color: var(--text);
+}
+
 .act-dark .release-meta {
   color: var(--text-secondary);
 }

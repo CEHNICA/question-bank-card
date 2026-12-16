@@ -288,6 +288,10 @@
               >
                 <input id="selectAllCheckbox" onchange="toggleSelectAll(this.checked)" type="checkbox" class="w-3.5 h-3.5 rounded text-emerald-600 border-slate-300 focus:ring-0 cursor-pointer">
               </label>
+              <div class="eagle-view-toggle" role="group" aria-label="题库视图">
+                <button type="button" data-view-mode="card" aria-pressed="true" title="大卡片视图" onclick="setViewMode('card')">卡片</button>
+                <button type="button" data-view-mode="compact" aria-pressed="false" title="紧凑速览视图" onclick="setViewMode('compact')">紧凑</button>
+              </div>
               <button
                 onclick="saveCurrentAsSmartFolder()"
                 class="eagle-save-view-btn text-emerald-700 hover:text-emerald-800 font-medium inline-flex items-center justify-center gap-1 cursor-pointer"
@@ -1902,6 +1906,7 @@
                 <button type="button" class="button hidden" id="eaglePrefUpdateCancelBtn">取消下载</button>
                 <a class="button" href="https://tiyouju.com/" target="_blank" rel="noopener noreferrer">前往官网</a>
                 <a class="button" href="https://github.com/CEHNICA/question-bank-card" target="_blank" rel="noopener noreferrer">查看源代码</a>
+                <a class="button" href="https://github.com/CEHNICA/question-bank-card/releases" target="_blank" rel="noopener noreferrer">查看更新记录</a>
               </div>
             </section>
           </div>

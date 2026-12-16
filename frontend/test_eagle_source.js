@@ -152,4 +152,74 @@ function functionSource(source, name) {
   return source.slice(range.start, range.end);
 }
 
-module.exports = { eagleSource, functionRange, functionSource };
+/**
+ * 从源码里抽出一条 `对象.方法('事件', …)` 调用语句（到配平的右括号与分号为止）。
+ *
+ * 为什么需要它：测试要把某条事件监听语句单独喂给 vm 沙箱跑；不引 AST 解析器，
+ * 按括号配平截取，并先校验第一个实参就是目标事件名，避免抽到同类别的监听。
+ * 抽不到时返回空串。
+ */
+function extractCallStatement(source, callee, eventName) {
+  const needle = `${callee}(`;
+  let start = -1;
+  // 同一个对象可能挂了多个事件监听：逐条找，直到首参匹配目标事件名。
+  for (;;) {
+    start = source.indexOf(needle, start + 1);
+    if (start < 0) return "";
+    const openParen = source.indexOf("(", start);
+    if (openParen < 0) return "";
+
+    // 校验第一个实参是目标事件名的字符串字面量。
+    let i = openParen + 1;
+    while (i < source.length && /\s/.test(source[i])) i += 1;
+    const quote = source[i];
+    if (quote !== '"' && quote !== "'" && quote !== "`") continue;
+    let j = i + 1;
+    let value = "";
+    while (j < source.length && source[j] !== quote) {
+      if (source[j] === "\\") j += 1;
+      value += source[j];
+      j += 1;
+    }
+    if (value !== eventName) continue;
+
+    let depth = 0;
+    let q = "";
+    let index = openParen;
+    for (; index < source.length; index += 1) {
+      const char = source[index];
+      if (q) {
+        if (char === "\\") index += 1;
+        else if (char === q) q = "";
+        continue;
+      }
+      if (char === '"' || char === "'" || char === "`") {
+        q = char;
+        continue;
+      }
+      if (char === "/" && index + 1 < source.length && (source[index + 1] === "/" || source[index + 1] === "*")) {
+        if (source[index + 1] === "/") {
+          while (index < source.length && source[index] !== "\n") index += 1;
+        } else {
+          const close = source.indexOf("*/", index + 2);
+          if (close < 0) return "";
+          index = close + 1;
+        }
+        continue;
+      }
+      if (char === "(") depth += 1;
+      else if (char === ")") {
+        depth -= 1;
+        if (depth === 0) break;
+      }
+    }
+    if (depth !== 0) continue;
+
+    let end = index + 1;
+    while (end < source.length && /\s/.test(source[end])) end += 1;
+    if (source[end] === ";") end += 1;
+    return source.slice(start, end);
+  }
+}
+
+module.exports = { eagleSource, functionRange, functionSource, extractCallStatement };

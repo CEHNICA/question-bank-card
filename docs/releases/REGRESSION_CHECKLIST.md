@@ -1,0 +1,102 @@
+# 发版回归清单（N5：更新后问题是否修好，必须可核对）
+
+> 用途：每个版本打包前，先跑「自动化门禁」，再按「社区反馈矩阵」做手动冒烟。
+> 每条反馈都要能指到：自动化测试文件（证据）或手动步骤（现象 → 预期）。
+> 发版说明（`docs/releases/release-notes-v<版本>.md` 与 `CHANGELOG.md`）里写到的每条修复，
+> 都必须在本清单里有对应勾选项，避免「更新了但问题还在、也说不清修没修」。
+
+## 一、自动化门禁（打包前必须全绿）
+
+| 门禁 | 命令 | 覆盖 |
+|---|---|---|
+| 前端单测 | `npm test`（= `node --test frontend/test_*.js`） | 列表渲染、筛选、撤销、标签星级、快捷键、提示文案等纯前端行为 |
+| 后端测试 | `cd backend && python manage.py test core` | 读题/答题路由、模型报错、标签星级落库、错题与导出、迁移与校验 |
+| 官网文案 | `python website/tools/check_hero_copy.py`；`node website/test_version_inject.mjs` | 官网首屏文案不被误删、版本号注入正确 |
+
+基线（本轮）：前端 `node --test frontend/test_*.js` **954 通过 / 0 失败 / 0 跳过**；后端 `manage.py test core` **3741 通过 / 12 跳过 / 0 失败 0 错误**；官网 `check_hero_copy.py` ALL CHECKS PASSED、`test_version_inject.mjs` 13/13。原先两个依赖 `espree` 传递依赖的测试已改为复用零依赖的 `test_eagle_source.js` 抽取助手，干净环境（不装 `npm install`）即可跑通。
+
+## 二、社区反馈矩阵（N1–N10）
+
+### N1 题库列表滚动位置丢失（群：小红薯6089C18C、少陵清风附和）
+
+- **现象**：改标签 / 星级 / 答案等只重画卡片的操作后，列表跳回第一题；找题要从头滑。
+- **状态**：已修（v3.5.8 之后本轮）。
+- **自动化证据**：
+  - `frontend/test_eagle_list_scroll_preserve.js` —— 筛选没变时保留滚动锚点；筛选变了才回顶部。
+  - `frontend/test_eagle_view_mode.js` —— 工具栏卡片/紧凑两种视图可切换，偏好存本机，切换保留位置，渲染按模式分发模板。
+  - `frontend/test_eagle_first_batch.js` —— 首批先画 + 后台补拉，补完不动屏幕。
+  - `frontend/test_eagle_book_section_load.js` —— 目录分段补拉后重画不丢位置。
+  - `frontend/test_inspector_return_position.js`、`frontend/test_nav_return.js` —— 返回归位。
+- **手动冒烟**：
+  1. 题库滚到第 30 题左右，点一张题卡打标签 / 评星 → 列表停在原题卡附近，不回顶部。
+  2. 工具栏「卡片 / 紧凑」切换视图 → 重画后停在原题附近；刷新页面后偏好保持。
+  3. 换目录、换关键词搜索 → 列表回到顶部（这是筛选变化，属预期）。
+  4. 从白板 / 阅读器返回题库 → 恢复原筛选、目录、勾选与滚动位置。
+- **未做（路线图）**：「一页固定题数 + 上一页/下一页」经典分页未做；当前万题级虚拟滚动保留连续滚动，紧凑视图只调卡片疏密。
+
+### N2 安装版与便携版区别不清（群：lear）
+
+- **现象**：新人不知道下载哪个包。
+- **状态**：已修（官网下载卡片 + 打包 README）。
+- **自动化证据**：`website/tools/check_hero_copy.py`（旧文案零丢失）、`website/test_version_inject.mjs`。
+- **手动冒烟**：官网下载区能看到安装版 / 便携版 / 数据互通说明；便携版解压即用、安装版写快捷方式且可覆盖升级。
+
+### N3 魔搭（ModelScope）模型报错 / 不匹配（群：少陵清风）
+
+- **现象**：魔搭选的模型报错，分不清是模型 ID 不对、密钥问题还是网络问题。
+- **状态**：已修（本轮）。
+- **自动化证据**：
+  - `backend/core/test_reader_test.py` —— 非法模型 ID 发请求前拦截；404 / `not found` 报「模型 ID 不存在或已下线，请从推荐列表重选」；密钥不落进报错；400 自动去掉不支持的思考开关后重试。
+  - `backend/core/test_free_providers.py` —— 模型不存在抛 `ReaderError`（不静默换别家兜底），且只打了魔搭一家、不重试其他渠道。
+  - 读题模型保存侧由 `preferences.normalize_models` 用同一 `MODEL_ID` 正则 + 禁 `://` 拦截（`api_config.py:114`、`views.py:1410`）。
+- **手动冒烟**：
+  1. 魔搭填一个不存在的模型 ID → 测试连接明确提示模型不可用，不报笼统的「接口返回 HTTP 400」。
+  2. 密钥错误 → 提示密钥不认；429 → 提示额度 / 限流；网络不通 → 提示网络。
+  3. 报错文案里不出现密钥、Token 或完整网址。
+
+### N4 排版机制 bug，绕行导出 Word（作者自述）
+
+- **状态**：并入 #103 / #96 排版收敛专项，随配图版式与 Word 导出回归。
+- **自动化证据**：`frontend/test_figure_layout_parity.js`、`frontend/test_stem_figure_layout.js`、`frontend/test_export_option_columns.js`、`backend/core/test_library_export.py`。
+- **手动冒烟**：含配图、表格、选项多列的题卡，预览 / 打印 / Word 导出三者版式一致；自定义宽图不被 flex 挤乱。
+
+### N5 更新后问题未修复、缺回归闭环（群：小红薯6089C18C）
+
+- **状态**：本轮落地本清单；关于页新增「查看更新记录」入口。
+- **自动化证据**：本文件 + 上面两组门禁。
+- **手动冒烟**：关于页能看到版本号与更新记录链接；本版本 release notes 每条修复都能在矩阵里找到勾选项。
+
+### N6 新人「不会用哈」（群：单兵）
+
+- **现象**：首次进入不知从哪开始。
+- **状态**：已有引导（欢迎对话框：上传 / 核对 / 入库 + 手工练习入口）；发现性待真机复核。
+- **自动化证据**：`frontend/test_onboarding.js`、`frontend/test_startup_hint.js`、`frontend/test_practice_lifecycle.js`。
+- **手动冒烟**：全新环境首次打开，欢迎对话框出现且「直接开始」为主按钮；无密钥不阻塞本地上手；练习流程可走完一轮。
+
+### N7 笔记 / 主页无下载入口，全靠私信加群（推广）
+
+- **状态**：官网 `#download` 区已有安装版 / 便携版路由；属推广文案与曝光问题，排营销侧。
+- **手动冒烟**：官网首屏能直接看到下载按钮与两个版本说明。
+
+### N8 Mac 能否安装（评论区）
+
+- **状态**：路线图项。当前仅 Windows；回复口径需明确「暂不支持 macOS，路线图评估 Web 版 / 打包可行性」。
+
+### N9 错题本需求（评论区「怎么建立错题库」）
+
+- **状态**：路线图项（P2）。现状只有手动「我的错题本」文件夹与易错关键词；缺「错题标记 → 归集错题题包 → 重练 / 导出」闭环。
+- **前置约束**：错题标记属元数据，不进 `content_hash`；入库 / 撤销走 `undo-service.js` 既有契约；新功能先补后端模型与迁移、再补前端。
+- **手动验收（设计定稿后）**：标记错题 → 自动进错题题包 → 可只练错题 → 可导出；撤销标记能复原。
+
+### N10 标签 / 星级默认关闭、发现性差（评论区）
+
+- **状态**：随 #106 落地：审核页可见标签胶囊与星级胶囊、落库；常用标签可见性待复核。
+- **自动化证据**：`frontend/test_entry_intake_tag_create.js`、`frontend/test_library_tag_add_unify.js`、`frontend/test_intake_meta_ui.js`、`frontend/test_eagle_tag_timestamps_and_menu.js`；后端迁移 `0046_intake_tags_and_stars.py`。
+- **手动冒烟**：审核页能直接打标签 / 评星；换浏览器 / 清 localStorage 后标签星级仍在；套整卷只覆盖待核对题。
+
+## 三、发版签核步骤
+
+1. 跑通第一节全部自动化门禁，记录通过 / 跳过数与已知环境性失败。
+2. 按第二节矩阵逐条手动冒烟，把本文件里的「手动冒烟」勾完；未通过项不带入发布。
+3. 写 `release-notes-v<版本>.md`：每条修复带 Issue / 反馈编号，写明验证方式；同步更新 `CHANGELOG.md`。
+4. 打包后在干净安装环境复跑 N1 / N2 / N3 / N6 / N10 五条主路径，再发群内公告。
