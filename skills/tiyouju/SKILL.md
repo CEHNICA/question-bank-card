@@ -13,6 +13,7 @@ description: 安装和操作题有据 Windows 本机软件，把数学试卷、�
 ## 其他任务按需查阅
 
 - 安装升级、助手接入、权限和命令选择见 [助手操作](references/assistant-operations.md)。安装收尾见 [安装设置](references/install-finish.md)。
-- 导入试卷、切题、补图、标签和答案见 [录题与审核](references/intake-review.md) 和 [逐题工作流](references/question-workflow.md)。已入库题的修改先交提案，由用户采纳。云识读按该次资料的上传授权执行。
+- 导入试卷、切题、补图、标签和答案见 [录题与审核](references/intake-review.md) 和 [逐题工作流](references/question-workflow.md)。导入试卷前先在 [录卷前一次性确认清单](references/intake-review.md#录卷前一次性确认清单含配图清稿) 里问清配图是否清稿、通道、范围和去向，不要中途打断。已入库题的修改先交提案，由用户采纳。云识读按该次资料的上传授权执行。
+- 用户要求清稿、白底高清化、去除手写涂鸦某张配图，或批量出「原图 / 清稿图」对照表时，见 [配图清稿](references/figure-restoration.md)：忠实复原不解题、只清图不改题库。
 - 外部助手接管与教辅结构提取见 [教辅结构](references/book-structure.md)。
 - 目录整理、统计查重、组卷和备份见 [题库操作](references/library-operations.md)。参数与 MCP 工具见 [命令手册](references/commands.md)。
