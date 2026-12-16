@@ -305,7 +305,12 @@
     function hydrateCardMathWithCache(cardEl, q) {
       if (!cardEl || !q) return;
       const stemEl = cardEl.querySelector(".eagle-q-stem, .eagle-compact-stem");
-      const stemKey = questionStemCacheKey(q, viewMode);
+      // 缓存键按“实际渲染的题干形态”区分：紧凑单行是截断预览（rawStem），
+      // 卡片模板（含紧凑模式下展开成的题卡）是完整题面（content）。
+      // 不能按 viewMode 区分，否则紧凑模式下展开的题卡会和紧凑单行共用同一个缓存键而串内容。
+      const stemCls = String((stemEl && stemEl.className) || "");
+      const isCompactPreview = stemCls.includes("eagle-compact-stem");
+      const stemKey = questionStemCacheKey(q, isCompactPreview ? "compact" : "card");
       const cachedStem = stemKey ? formulaCache.get(stemKey) : null;
 
       const anaBox = cardEl.querySelector(`#analysis_box_${q.id}`);
