@@ -29,11 +29,15 @@
   &nbsp;·&nbsp;
   <a href="#try-demo"><strong>不用密钥先练一遍</strong></a>
   &nbsp;·&nbsp;
-  <a href="docs/使用指南.md">安装与使用指南</a>
+  <a href="docs/快速上手与常见问题.md">快速上手与 FAQ</a>
+  &nbsp;·&nbsp;
+  <a href="docs/快捷键速查.md">快捷键速查</a>
+  &nbsp;·&nbsp;
+  <a href="docs/使用指南.md">完整使用指南</a>
   &nbsp;·&nbsp;
   <a href="AGENTS.md">AI 助手协同</a>
   &nbsp;·&nbsp;
-  <a href="CHANGELOG.md">完整更新记录</a>
+  <a href="CHANGELOG.md">更新记录</a>
   &nbsp;·&nbsp;
   <a href="README_EN.md">English</a>
 </p>
@@ -143,7 +147,7 @@
 irm https://github.com/CEHNICA/question-bank-card/releases/latest/download/install.ps1 | iex
 ```
 
-完整配置说明见 [安装与使用指南](docs/使用指南.md)（[安装与服务配置](docs/使用指南.md#安装与服务配置) · [组卷打印与 Word 导出](docs/使用指南.md#组卷打印与-word-导出)）。
+首次使用建议先看 1 页纸的 [3 分钟快速上手与常见问题](docs/快速上手与常见问题.md) 与 [高频快捷键速查表](docs/快捷键速查.md)；完整配置说明见 [安装与使用指南](docs/使用指南.md)（[安装与服务配置](docs/使用指南.md#安装与服务配置) · [组卷打印与 Word 导出](docs/使用指南.md#组卷打印与-word-导出)）。
 
 <a id="try-demo"></a>
 
