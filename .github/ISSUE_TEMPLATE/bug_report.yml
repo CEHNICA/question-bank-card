@@ -1,0 +1,68 @@
+name: Bug 反馈
+description: 报告软件故障、排版错位、模型报错或界面交互问题
+labels:
+  - bug
+body:
+  - type: markdown
+    attributes:
+      value: |
+        感谢反馈！提交前请确认**不要附带真实学生姓名/手写隐私信息、本地 `.sqlite3` 题库、完整运行日志或任何 API 密钥**。
+  - type: input
+    id: version
+    attributes:
+      label: 题有据版本
+      description: 可在「设置 → 关于」查看当前版本号
+      placeholder: 例如：3.6.0
+    validations:
+      required: true
+  - type: dropdown
+    id: edition
+    attributes:
+      label: 安装方式
+      options:
+        - 安装版 (TiYouJu-Setup-*.exe)
+        - 便携版 (QuestionBankCard-*-portable.zip)
+        - 从源码运行
+    validations:
+      required: true
+  - type: dropdown
+    id: module
+    attributes:
+      label: 发生模块
+      options:
+        - 录题与原卷切题（Word / PDF / 拍照）
+        - 题库工作台（/eagle 列表、筛选、标签、查重）
+        - 组卷预览与 PDF / Word 导出
+        - 手写白板 / 伴学伙伴
+        - 模型渠道 / API 配置
+        - 扩展插件（阅读器 / 知识图谱）
+        - AI 助手（CLI / MCP）
+        - 安装 / 更新 / 桌面启动
+        - 其他
+    validations:
+      required: true
+  - type: textarea
+    id: repro
+    attributes:
+      label: 复现步骤
+      description: 请尽量给出能稳定复现的操作顺序
+      placeholder: |
+        1. 打开 ...
+        2. 点击 ...
+        3. 观察到 ...
+    validations:
+      required: true
+  - type: textarea
+    id: expected_actual
+    attributes:
+      label: 预期行为与实际结果
+      description: 如有报错文案，请贴出脱敏后的提示信息或脱敏截图
+    validations:
+      required: true
+  - type: checkboxes
+    id: privacy_check
+    attributes:
+      label: 隐私与安全确认
+      options:
+        - label: 我已确认本次提交的文字与截图中不含学生个人隐私、.sqlite3 数据库或 API 密钥
+          required: true

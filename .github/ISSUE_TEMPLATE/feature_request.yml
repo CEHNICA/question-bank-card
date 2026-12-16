@@ -1,0 +1,33 @@
+name: 功能建议
+description: 提出新功能想法、交互打磨或具体教学场景需求
+labels:
+  - enhancement
+body:
+  - type: dropdown
+    id: module
+    attributes:
+      label: 相关模块
+      options:
+        - 录题与原卷切题
+        - 题库工作台（/eagle）
+        - 组卷与 PDF / Word 导出
+        - 手写白板 / 伴学伙伴
+        - 扩展中心（阅读器 / 知识图谱）
+        - AI 助手（CLI / MCP）
+        - 文档 / 新手引导 / 其他
+    validations:
+      required: true
+  - type: textarea
+    id: scenario
+    attributes:
+      label: 使用场景与痛点
+      description: 你在日常备课、录题、组卷或讲题时遇到了什么具体问题？
+    validations:
+      required: true
+  - type: textarea
+    id: proposal
+    attributes:
+      label: 期望的交互或解决方案
+      description: 如果有参考软件的交互方式或草图，欢迎一并说明
+    validations:
+      required: true
