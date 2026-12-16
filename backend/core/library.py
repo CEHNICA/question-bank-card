@@ -1316,7 +1316,9 @@ def apply_intake_meta(publication: PublishedQuestion, question: Question) -> boo
     return changed
 
 
-def publish(question: Question, *, queue_enrichment: bool = True) -> tuple[PublishedQuestion, bool]:
+def publish(
+    question: Question, *, queue_enrichment: bool = True, force_new_version: bool = False
+) -> tuple[PublishedQuestion, bool]:
     """入库一题。内容没变就不重复生成版本。返回 (快照, 是否新建)。"""
     with transaction.atomic():
         try:
@@ -1351,7 +1353,12 @@ def publish(question: Question, *, queue_enrichment: bool = True) -> tuple[Publi
         source = approval_source(question) or "human"
         agent = question.approval_agent if source == "ai" else ""
         latest = question.publications.order_by("-version").first()
-        if latest and latest.status == PublishedQuestion.Status.PUBLISHED and latest.content_hash == digest:
+        if (
+            not force_new_version
+            and latest
+            and latest.status == PublishedQuestion.Status.PUBLISHED
+            and latest.content_hash == digest
+        ):
             # A person confirmed what an AI assistant had passed: same version, now human-reviewed.
             if latest.review_source == "ai" and source == "human":
                 latest.review_source, latest.review_agent = "human", ""

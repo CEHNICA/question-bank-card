@@ -251,6 +251,79 @@ class TiyoujuCliTests(LiveServerTestCase):
         code, found = run_json("library", "--review", "ai")
         self.assertEqual(found["total"], 3)
 
+    def test_figures_replace_and_add_with_local_images(self):
+        """清稿图换进题卡：草稿题原地替换，入库后走题库编辑器生成新版本。"""
+        run_json("figures", "期中", "2", "--use", "1", "--agent", "豆包")
+        first = self.temp / "第2题_清稿.png"
+        Image.new("RGB", (180, 120), (20, 90, 200)).save(first)
+
+        code, replaced = run_json("figures", "期中", "2", "--replace-figure", f"1={first}", "--agent", "豆包")
+        self.assertEqual(code, 0, replaced)
+        self.assertTrue(replaced["uploaded"])
+        self.assertFalse(replaced["published"])
+        self.assertEqual(replaced["replaced"], [1])
+        self.assertEqual(replaced["figures"], 1)
+        self.q2.refresh_from_db()
+        self.assertEqual(len(self.q2.figures), 1)
+        self.assertTrue(self.q2.figures[0]["word_asset"].startswith("pasted-"))
+        self.assertEqual(self.q2.figures[0]["slot"], "stem")
+        self.assertNotIn("candidate_key", self.q2.figures[0])
+
+        added = self.temp / "第1题_选项A.png"
+        Image.new("RGB", (120, 120), (200, 90, 40)).save(added)
+        code, result = run_json("figures", "期中", "1", "--add-figure", f"A={added}", "--agent", "豆包")
+        self.assertEqual(code, 0, result)
+        self.assertFalse(result["published"])
+        self.assertEqual(result["added"], ["A"])
+        self.q1.refresh_from_db()
+        self.assertEqual(self.q1.figures[0]["slot"], "A")
+        self.assertTrue(self.q1.figures[0]["word_asset"].startswith("pasted-"))
+        old_asset = self.q1.figures[0]["word_asset"]
+        mcp_clean = self.temp / "第1题_MCP清稿.png"
+        Image.new("RGB", (130, 130), (30, 30, 200)).save(mcp_clean)
+        mcp_client = cli.Client(self.live_server_url, agent="mcp-test")
+        mcp_result, _ = cli.mcp_call(
+            mcp_client, "set_figures", {"paper": "期中", "card": "1", "replace_figure": {"1": str(mcp_clean)}}
+        )
+        self.assertTrue(mcp_result.get("uploaded"), mcp_result)
+        self.q1.refresh_from_db()
+        self.assertNotEqual(self.q1.figures[0]["word_asset"], old_asset)
+
+        code, _approved = run_json("approve", "期中", "2", "--agent", "豆包")
+        self.assertEqual(code, 0)
+        run_json("publish", "期中")
+        self.q2.refresh_from_db()
+        old_pub = PublishedQuestion.objects.get(question=self.q2, status=PublishedQuestion.Status.PUBLISHED)
+        old_file = old_pub.content["figures"][0]["file"]
+        old_path = self.temp / "data" / "library" / str(old_pub.pk) / old_file
+        old_bytes = old_path.read_bytes()
+
+        second = self.temp / "第2题_清稿_v2.png"
+        Image.new("RGB", (220, 140), (40, 160, 80)).save(second)
+        code, published = run_json("figures", "期中", "2", "--replace-figure", f"1={second}", "--agent", "豆包")
+        self.assertEqual(code, 0, published)
+        self.assertTrue(published["published"])
+        self.assertEqual(published["replaced"], [1])
+        self.assertEqual(published["version"], 2, published)
+        self.assertNotEqual(published["publication_id"], str(old_pub.pk))
+        self.assertEqual(published["figures"], 1)
+
+        self.q2.refresh_from_db()
+        self.assertTrue(self.q2.figures[0]["word_asset"].startswith("pasted-"))
+        self.assertEqual(self.q2.figures[0]["slot"], "stem")
+        self.assertEqual(self.q2.approval_source, "human")
+        old_pub.refresh_from_db()
+        self.assertEqual(old_pub.content["figures"][0]["file"], old_file)
+        self.assertEqual(old_path.read_bytes(), old_bytes)
+        new_pub = PublishedQuestion.objects.get(pk=published["publication_id"])
+        self.assertEqual(new_pub.version, 2)
+        new_figure = new_pub.content["figures"][0]
+        self.assertEqual(new_figure["slot"], "stem")
+        frozen = self.temp / "data" / "library" / str(new_pub.pk) / new_figure["file"]
+        self.assertTrue(frozen.is_file())
+        with Image.open(frozen) as img:
+            self.assertEqual(img.convert("RGB").getpixel((5, 5)), (40, 160, 80))
+
     def test_an_assistant_proposes_instead_of_changing_a_published_question(self):
         run_json("approve", "期中", "1", "--agent", "豆包")
         run_json("publish", "期中")
@@ -688,6 +761,19 @@ class TiyoujuOfflineTests(SimpleTestCase):
         self.assertEqual(cli.parse_uses(["1", "2:a，图3:stem"]), [(1, "stem"), (2, "A"), (3, "stem")])
         with self.assertRaises(cli.CliError):
             cli.parse_uses(["1:F"])
+
+    def test_figure_upload_arguments_are_parsed(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            image = Path(tmp) / "清稿.png"
+            image.write_bytes(b"png")
+            self.assertEqual(cli.parse_replace_figures([f"图1={image}"]), {1: image})
+            self.assertEqual(cli.parse_add_figures([f"a={image}", f"stem={image}"]), [("A", image), ("stem", image)])
+            with self.assertRaises(cli.CliError):
+                cli.parse_replace_figures(["1=找不到.png"])
+            with self.assertRaises(cli.CliError):
+                cli.parse_replace_figures(["0=abc.png"])
+            with self.assertRaises(cli.CliError):
+                cli.parse_add_figures([f"F={image}"])
 
     def test_help_explains_the_workflow(self):
         code, out, _err = run()

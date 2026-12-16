@@ -213,7 +213,7 @@ MCP_TOOLS = [
     ),
     (
         "set_figures",
-        '处理配图与配图版式：单题传 card + (use/keep/none 或直接传 widths/modes/aligns/anchors/rows/numbers/span_columns)；'
+        "处理配图与配图版式：单题传 card + (use/keep/none/replace_figure/add_figure 或直接传 widths/modes/aligns/anchors/rows/numbers/span_columns)；"
         '整卷批量排版可不传 card 而传 items 或 from_file（支持 edit_question_layout(action="undo") 整批回滚）。',
         _schema(
             {
@@ -222,6 +222,16 @@ MCP_TOOLS = [
                 "use": {"type": "array", "items": {"type": "string"}},
                 "keep": {"type": "boolean"},
                 "none": {"type": "boolean"},
+                "replace_figure": {
+                    "type": "object",
+                    "additionalProperties": {"type": "string"},
+                    "description": '用本地图片（如清稿图）替换已有配图：1 起算的序号到图片路径映射，如 {"1": "C:/clean.png"}；保留原图注/版式，已入库题生成新版本',
+                },
+                "add_figure": {
+                    "type": "object",
+                    "additionalProperties": {"type": "string"},
+                    "description": '把本地图片加为新配图：位置（stem 或 A–E）到图片路径映射，如 {"stem": "C:/clean.png"}',
+                },
                 "captions": {
                     "type": "object",
                     "additionalProperties": {"type": "string"},
@@ -1132,6 +1142,7 @@ def mcp_call(client: Client, name: str, arguments: dict) -> tuple[dict | list, l
             ),
         ), []
     if name == "set_figures":
+
         def _kv_args(raw, label: str, *, allow_numbers: bool = False, allow_bools: bool = False) -> list[str]:
             if raw is None:
                 return []
@@ -1159,6 +1170,8 @@ def mcp_call(client: Client, name: str, arguments: dict) -> tuple[dict | list, l
                 use=a.get("use") or [],
                 keep=bool(a.get("keep")),
                 none=bool(a.get("none")),
+                replace_figure=_kv_args(a.get("replace_figure"), "replace_figure"),
+                add_figure=_kv_args(a.get("add_figure"), "add_figure"),
                 caption=_kv_args(a.get("captions"), "captions"),
                 width=_kv_args(a.get("widths"), "widths", allow_numbers=True),
                 mode=_kv_args(a.get("modes"), "modes"),

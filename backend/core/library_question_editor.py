@@ -156,6 +156,8 @@ def _figures(publication, question, payload):
         "row_group",
         "width_mm",
         "align",
+        "number",
+        "span_columns",
     }
     seen_files, seen_uploaded, result, indices = set(), set(), [], []
     for value in requested:
@@ -216,6 +218,23 @@ def _figures(publication, question, payload):
                 figure["caption"] = caption
             else:
                 figure.pop("caption", None)
+        if "number" in value:
+            try:
+                number = library.clean_figure_number(value.get("number"))
+            except ValueError as error:
+                raise EditorError(str(error)) from None
+            if number:
+                figure["number"] = number
+            else:
+                figure.pop("number", None)
+        if "span_columns" in value:
+            raw_span = value.get("span_columns")
+            if not isinstance(raw_span, bool):
+                raise EditorError("配图跨栏开关应为 true 或 false")
+            if raw_span and value["slot"] == "stem":
+                figure["span_columns"] = True
+            else:
+                figure.pop("span_columns", None)
         if value["slot"] != "stem":
             figure.pop("anchor", None)
             figure.pop("anchor_host", None)
@@ -410,7 +429,13 @@ def save(publication, payload):
         question.content_revision += 1
         library.approve(question, now=now, source="human")
         question.save()
-        updated, created = library.publish(question)
+        # 上传/粘贴的新配图不改 content_hash 的几何字段（slot/bbox/source 与旧图相同）
+        # 时，publish 会沿用旧快照导致新图没有冻进题库版本；有新上传图就强制出新版本。
+        has_uploaded_figures = any(
+            isinstance(item, dict) and str(item.get("uploaded_asset") or "").strip()
+            for item in (payload.get("figures") or [])
+        )
+        updated, created = library.publish(question, force_new_version=has_uploaded_figures)
         # 只改配图排法/位置/同行分组时 content_hash 不变，publish 会沿用旧快照；把显示元数据补进去。
         library.sync_figure_display_metadata(updated, library.final_content(question))
         return updated, created, question.content_revision
@@ -527,10 +552,22 @@ def draft_question_figure_upload(request, question_id):
     upload = request.FILES.get("image")
     if upload is None:
         return JsonResponse({"error": "请选择或粘贴一张图片"}, status=400)
-    raw_slot = str(request.POST.get("slot") or "stem").strip()
-    slot = raw_slot if raw_slot in {"stem", *library.OPTION_KEYS} else "stem"
+    raw_replace = request.POST.get("replace_index")
+    replace_index = None
+    if raw_replace not in (None, ""):
+        try:
+            replace_index = int(raw_replace)
+        except (TypeError, ValueError):
+            return JsonResponse({"error": "要替换的配图序号不正确"}, status=400)
+        if replace_index < 0:
+            return JsonResponse({"error": "要替换的配图序号不正确"}, status=400)
+        if replace_index >= len(question.figures or []):
+            return JsonResponse({"error": "要替换的配图不存在，请刷新后重试"}, status=409)
+    valid_slots = {"stem", *library.OPTION_KEYS}
+    raw_slot = str(request.POST.get("slot") or "").strip()
+    slot = raw_slot if raw_slot in valid_slots else ""
     try:
-        if len(question.figures or []) >= MAX_QUESTION_FIGURES:
+        if replace_index is None and len(question.figures or []) >= MAX_QUESTION_FIGURES:
             raise EditorError(f"题目配图最多 {MAX_QUESTION_FIGURES} 张")
         name = _store_pasted_question_figure(question.paper, upload.read())
     except EditorError as error:
@@ -539,16 +576,49 @@ def draft_question_figure_upload(request, question_id):
         question = Question.objects.select_for_update().select_related("paper", "group").get(pk=question.pk)
         previous_figures = deepcopy(question.figures or [])
         figures = list(previous_figures)
-        figures.append(
-            {
+        if replace_index is None:
+            figures.append(
+                {
+                    "word_asset": name,
+                    "slot": slot or "stem",
+                    "page_idx": 0,
+                    "bbox": [0, 0, 0, 0],
+                    "source": "manual",
+                    "layout": "auto",
+                }
+            )
+        else:
+            if replace_index >= len(figures):
+                return JsonResponse({"error": "要替换的配图不存在，请刷新后重试"}, status=409)
+            old = previous_figures[replace_index] if isinstance(previous_figures[replace_index], dict) else {}
+            replacement_slot = slot or str(old.get("slot") or "stem")
+            if replacement_slot not in valid_slots:
+                replacement_slot = "stem"
+            replacement = {
                 "word_asset": name,
-                "slot": slot,
+                "slot": replacement_slot,
                 "page_idx": 0,
                 "bbox": [0, 0, 0, 0],
                 "source": "manual",
-                "layout": "auto",
             }
-        )
+            for key in (
+                "layout",
+                "caption",
+                "number",
+                "width_mm",
+                "align",
+                "anchor",
+                "anchor_host",
+                "row_group",
+                "span_columns",
+            ):
+                if key in old:
+                    replacement[key] = deepcopy(old[key])
+            if replacement_slot != "stem":
+                for key in ("align", "anchor", "anchor_host", "row_group", "span_columns"):
+                    replacement.pop(key, None)
+            replacement.setdefault("layout", "auto")
+            figures[replace_index] = replacement
         question.figures = figures
         now = timezone.now()
         _review_figures(question, previous_figures, now)
