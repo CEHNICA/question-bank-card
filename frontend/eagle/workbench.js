@@ -67,6 +67,10 @@
     const basketQuestionIds = new Set();
     const favoritesSet = new Set();
     const expandedAnalysisQuestionIds = new Set();
+    // 紧凑速览视图里被就地展开成题卡详情的题目（点展开按钮撑开完整题面+解析，离开/滑出自动收起）。
+    const compactExpandedQuestionIds = new Set();
+    // 紧凑行鼠标离开后的延时收起计时器，移回行内时取消。
+    const compactRowCollapseTimers = {};
 
     // 题库视图：大卡片（card）或紧凑速览（compact 单行）；偏好存本机，默认大卡片。
     const EAGLE_VIEW_MODE_KEY = 'eagle_view_mode_v1';
@@ -7980,8 +7984,16 @@
 
     const eagleVirtualList = window.EagleVirtualList.createVirtualListController({
       getContainer: () => document.getElementById('questionListContainer'),
-      isAnalysisExpanded: (qid) => expandedAnalysisQuestionIds.has(qid),
-      renderItemHtml: (q, mode) => (mode === 'card' ? renderSingleQuestionCardHtml(q) : renderCompactQuestionRowHtml(q)),
+      isAnalysisExpanded: (qid) => expandedAnalysisQuestionIds.has(qid) || compactExpandedQuestionIds.has(qid),
+      // 紧凑模式下被展开的题直接换成普通大卡片模板（完整题面 + 解析 + 全部操作），其余仍是紧凑单行。
+      renderItemHtml: (q, mode) => {
+        if (mode === 'compact') {
+          return compactExpandedQuestionIds.has(String(q.id))
+            ? renderSingleQuestionCardHtml(q, { compactExpanded: true })
+            : renderCompactQuestionRowHtml(q);
+        }
+        return renderSingleQuestionCardHtml(q);
+      },
       triggerKaTeX: (el) => {
         triggerKaTeX(el);
         if (recentEagleSave && el.id === `qcard_${recentEagleSave.qid}`) {
@@ -8055,6 +8067,8 @@
       const container = document.getElementById('questionListContainer');
       const scrollAnchor = keepPosition ? captureQuestionListScroll(container) : null;
       container.classList.remove('hidden');
+      // 筛选 / 重载后紧凑行的就地展开态一并清空，避免残留把已不在列表的题当成展开。
+      compactExpandedQuestionIds.clear();
       filteredQuestions = computeFilteredQuestions();
 
       // 后台还在补拉时，命中数先按整库口径报（就是服务端给的总数），
@@ -8345,7 +8359,15 @@
     /**
      * 标准大卡片 HTML 模板
      */
-    function renderSingleQuestionCardHtml(q) {
+    function renderSingleQuestionCardHtml(q, options) {
+      const cardOptions = options || {};
+      const compactExpanded = Boolean(cardOptions.compactExpanded);
+      const compactHoverAttrs = compactExpanded
+        ? ` data-compact-expanded="1" onmouseleave="maybeCollapseCompactRow('${q.id}')" onmouseenter="cancelCompactRowCollapse('${q.id}')"`
+        : '';
+      const compactCollapseBtnHtml = compactExpanded
+        ? `<button type="button" onclick="event.stopPropagation(); collapseCompactRow('${q.id}')" class="px-2 py-0.5 rounded text-[11px] font-semibold text-slate-600 bg-slate-100 hover:bg-slate-200 border border-slate-200 cursor-pointer transition-colors" aria-label="收起为紧凑行" title="收起回紧凑单行">收起</button>`
+        : '';
       const isFocused = currentActiveQuestionId === q.id;
       const isChecked = selectedQuestionIds.has(q.id);
       const inBasket = basketQuestionIds.has(q.id);
@@ -8361,7 +8383,7 @@
           ondragend="handleQuestionDragEnd(event)"
           onclick="focusQuestion('${q.id}')"
           ondblclick="openQuickLookModal('${q.id}', event)"
-          oncontextmenu="openQuestionContextMenu(event, '${q.id}')"
+          oncontextmenu="openQuestionContextMenu(event, '${q.id}')"${compactHoverAttrs}
           class="eagle-question-card bg-white rounded-lg border transition-all duration-150 p-3 cursor-pointer relative group ${
             isFocused ? 'border-emerald-500 shadow-sm ring-1 ring-emerald-500/20' : 'border-slate-200/80 hover:border-slate-300'
           }"
@@ -8397,7 +8419,7 @@
               </button>
             </div>
 
-            <div class="flex items-center gap-2 shrink-0 whitespace-nowrap qc-card-head-right"></div>
+            <div class="flex items-center gap-2 shrink-0 whitespace-nowrap qc-card-head-right">${compactCollapseBtnHtml}</div>
           </div>
 
           <!-- 题干与选项正文 (KaTeX 排版优雅呈现) -->
@@ -8491,7 +8513,7 @@
       const qName = getQuestionDisplayName(q);
 
       return `
-        <div 
+        <div
           id="qcard_${q.id}"
           draggable="true"
           ondragstart="handleQuestionDragStart(event, '${q.id}')"
@@ -8500,7 +8522,7 @@
           ondblclick="openQuickLookModal('${q.id}', event)"
           oncontextmenu="openQuestionContextMenu(event, '${q.id}')"
           class="compact-row bg-white rounded-lg border p-2.5 px-3 flex items-center justify-between gap-3 text-xs transition-all cursor-pointer shadow-2xs group hover:border-emerald-400 hover:shadow-xs ${
-            isFocused ? 'border-emerald-500 ring-1 ring-emerald-500/20' : 'border-slate-200/90'
+            isFocused ? 'border-emerald-500 shadow-sm ring-1 ring-emerald-500/20' : 'border-slate-200/90'
           }"
         >
           <!-- 左侧：题号、题型、星级、题干与行内公式 (独享弹性拉伸空间) -->
@@ -8524,9 +8546,16 @@
           <!-- 右侧：快捷操作按钮组 (防折行，在宽屏下辅助显示出处) -->
           <div class="flex items-center gap-1.5 shrink-0 whitespace-nowrap">
             ${Array.isArray(q.evidenceSources) && q.evidenceSources.length > 0 ? `<button type="button" onclick="event.stopPropagation(); openOriginalPaperModal('${escapeInlineJsArg(q.documentId || '')}', ${Number.isInteger(q.sourcePageIdx) ? q.sourcePageIdx : 0}, '${escapeInlineJsArg(q.source || '')}', '${escapeInlineJsArg(q.id)}')" class="px-1.5 py-0.5 rounded text-[10px] font-semibold text-amber-800 bg-amber-50 hover:bg-amber-100 border border-amber-200/90 cursor-pointer shrink-0">📄 ${1 + q.evidenceSources.length}源</button>` : ''}
-            ${Array.isArray(q.variantPeers) && q.variantPeers.length > 0 ? `<span class="px-1.5 py-0.5 rounded text-[10px] font-semibold text-indigo-700 bg-indigo-50 border border-indigo-200/90 shrink-0">🔄 变式(${1 + q.variantPeers.length})</span>` : ''}
+            ${Array.isArray(q.variantPeers) && q.variantPeers.length > 0 ? `<button type="button" onclick="event.stopPropagation(); openDedupCenterModal('groups')" class="px-1.5 py-0.5 rounded text-[10px] font-semibold text-indigo-700 bg-indigo-50 border border-indigo-200/90 shrink-0 hover:bg-indigo-100 cursor-pointer" title="已绑定同源变式题组，组卷可一键换变式">🔄 变式(${1 + q.variantPeers.length})</button>` : ''}
             ${renderUsageBadgeHtml(q)}
             <span class="text-[10px] text-slate-400 truncate max-w-[90px] hidden xl:inline-block font-mono" data-tip-title="${escapeHtml(q.source)}" data-tip-when-truncated="1">${escapeHtml(q.source)}</span>
+            <button
+              type="button"
+              onclick="event.stopPropagation(); toggleCompactRow('${q.id}')"
+              class="px-2 py-0.5 inline-flex items-center gap-0.5 rounded text-[11px] font-semibold text-slate-600 bg-slate-50 hover:bg-emerald-50 hover:text-emerald-700 border border-slate-200/90 hover:border-emerald-300 cursor-pointer shrink-0 transition-colors"
+              aria-label="展开为完整题卡"
+              title="展开为完整题卡"
+            >展开</button>
             <button 
               type="button"
               onclick="event.stopPropagation(); openQuestionContextMenu(event, '${q.id}')" 
@@ -8695,6 +8724,57 @@
         }
         expandedAnalysisQuestionIds.delete(qid);
         eagleVirtualList.measureMountedCards(false);
+      }
+    }
+
+    // 紧凑速览：就地展开 / 收起题卡详情。展开后由虚拟列表局部重建该行并按实际高度重测。
+    function toggleCompactRow(qid) {
+      if (!qid) return;
+      if (compactExpandedQuestionIds.has(qid)) {
+        compactExpandedQuestionIds.delete(qid);
+      } else {
+        compactExpandedQuestionIds.add(qid);
+        if (typeof markQuestionIntentionallyViewed === 'function') markQuestionIntentionallyViewed(qid);
+      }
+      eagleVirtualList.refreshSingleQuestion(qid);
+    }
+
+    function collapseCompactRow(qid) {
+      if (!compactExpandedQuestionIds.has(qid)) return;
+      compactExpandedQuestionIds.delete(qid);
+      eagleVirtualList.refreshSingleQuestion(qid);
+    }
+
+    function cancelCompactRowCollapse(qid) {
+      if (qid && compactRowCollapseTimers[qid]) {
+        clearTimeout(compactRowCollapseTimers[qid]);
+        delete compactRowCollapseTimers[qid];
+      }
+    }
+
+    // 鼠标离开该行即延时收起；移回行内则取消，避免在按钮/详情间移动时闪烁。
+    function maybeCollapseCompactRow(qid) {
+      if (!qid || !compactExpandedQuestionIds.has(qid)) return;
+      cancelCompactRowCollapse(qid);
+      compactRowCollapseTimers[qid] = setTimeout(() => {
+        delete compactRowCollapseTimers[qid];
+        collapseCompactRow(qid);
+      }, 260);
+    }
+
+    // 滚出可视区的展开题自动收起（在列表滚动回调里调用）。
+    function collapseCompactRowsOutOfView() {
+      const container = document.getElementById('questionListContainer');
+      if (!container || compactExpandedQuestionIds.size === 0) return;
+      const cRect = container.getBoundingClientRect();
+      for (const qid of [...compactExpandedQuestionIds]) {
+        const el = document.getElementById(`qcard_${qid}`);
+        if (!el) continue;
+        const rect = el.getBoundingClientRect();
+        if (rect.bottom < cRect.top - 80 || rect.top > cRect.bottom + 80) {
+          compactExpandedQuestionIds.delete(qid);
+          eagleVirtualList.refreshSingleQuestion(qid);
+        }
       }
     }
 
@@ -9278,18 +9358,23 @@
       const trackRecent = !options || options.trackRecent !== false;
       if (typeof cancelRecentQuestionDwell === 'function') cancelRecentQuestionDwell();
       if (qid && trackRecent && typeof scheduleRecentQuestionDwell === 'function') scheduleRecentQuestionDwell(qid);
-      const FOCUS_CLS = 'border-emerald-500 shadow-sm ring-1 ring-emerald-500/20';
-      const IDLE_CLS = 'border-slate-200/80 hover:border-slate-300';
+      const FOCUS_CLASSES = ['border-emerald-500', 'shadow-sm', 'ring-1', 'ring-emerald-500/20'];
+      const IDLE_BORDER_CLASSES = ['border-slate-200/80', 'border-slate-200/90'];
+      // 卡片视图空闲态带 hover 边框，紧凑行不带；按容器自身类判断恢复哪一套，
+      // 不能再靠整串 className 精确替换——紧凑行的空闲边框类和卡片不一致，替换会落空。
+      function setFocused(card, on) {
+        if (!card) return;
+        const isCompact = card.classList.contains('compact-row');
+        FOCUS_CLASSES.forEach((cls) => card.classList.toggle(cls, on));
+        IDLE_BORDER_CLASSES.forEach((cls) => card.classList.remove(cls));
+        if (on) return;
+        card.classList.add(isCompact ? 'border-slate-200/90' : 'border-slate-200/80');
+        if (!isCompact) card.classList.add('hover:border-slate-300');
+      }
       if (prevActiveId && prevActiveId !== qid) {
-        const prevCard = document.getElementById(`qcard_${prevActiveId}`);
-        if (prevCard && prevCard.className.includes('border-emerald-500')) {
-          prevCard.className = prevCard.className.replace(FOCUS_CLS, IDLE_CLS);
-        }
+        setFocused(document.getElementById(`qcard_${prevActiveId}`), false);
       }
-      const card = document.getElementById(`qcard_${qid}`);
-      if (card && !card.className.includes('border-emerald-500')) {
-        card.className = card.className.replace(IDLE_CLS, FOCUS_CLS);
-      }
+      setFocused(document.getElementById(`qcard_${qid}`), true);
       renderRightInspector();
     }
 
@@ -17151,6 +17236,7 @@
             hideEagleContextMenu();
           }
           eagleVirtualList.onScroll();
+          collapseCompactRowsOutOfView();
           const { scrollTop, scrollHeight, clientHeight } = qContainer;
           const nearBottom = scrollTop + clientHeight >= scrollHeight - 360;
           if (nearBottom) {

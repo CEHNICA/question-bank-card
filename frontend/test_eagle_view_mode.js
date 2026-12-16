@@ -58,4 +58,47 @@ test("题库视图 card/compact 切换", async (t) => {
     assert.match(html, /renderSingleQuestionCardHtml\(q\)/, "卡片模式用大卡片模板");
     assert.match(html, /renderCompactQuestionRowHtml\(q\)/, "紧凑模式复用既有 compact 模板");
   });
+
+  await t.test("6. 紧凑行选中题同样有绿色高亮（与卡片对等）", () => {
+    // CSS 选中强化规则必须同时覆盖大卡片和紧凑单行，不能只挂 .eagle-question-card。
+    assert.match(
+      html,
+      /\.eagle-question-card\.border-emerald-500,\s*\.compact-row\.border-emerald-500/,
+      "紧凑行选中态复用卡片的绿边框与聚焦阴影"
+    );
+    // 切换高亮走 classList 增删，不能再靠整串 className 精确替换：
+    // 紧凑行的空闲边框是 border-slate-200/90，与卡片的 border-slate-200/80 不一致，
+    // 整串替换会对紧凑行落空，导致点选后绿框加不上。
+    const focusBody = functionSource(html, "focusQuestion");
+    assert.ok(focusBody, "应能取出 focusQuestion 函数体");
+    assert.match(focusBody, /classList\.toggle/, "高亮类用 classList 切换，兼容两种视图");
+    assert.match(focusBody, /border-slate-200\/90/, "紧凑行的空闲边框被纳入选中/取消选中处理");
+    assert.doesNotMatch(focusBody, /className\.replace/, "不能再用整串 className 替换（紧凑行会落空）");
+  });
+
+  await t.test("7. 紧凑行点「展开」就地变成标准题卡，离开/滚出自动收起", () => {
+    const compactBody = functionSource(html, "renderCompactQuestionRowHtml");
+    assert.ok(compactBody, "应能取出 renderCompactQuestionRowHtml 函数体");
+    // 紧凑行题干被截断，必须有明写的「展开」按钮：点开后这一行直接换成普通大题卡，
+    // 不再自己拼一个缩水版详情块，也不依赖双击 / 右键弹窗。
+    assert.match(compactBody, /toggleCompactRow\('/, "紧凑行有展开按钮");
+    assert.match(compactBody, />展开<\/button>/, "按钮上明写「展开」两个字");
+    assert.doesNotMatch(compactBody, /compact_detail_/, "紧凑行不再自造内联详情块");
+    // 展开后走标准题卡模板（完整题面 + 解析 + 标签 + 全部操作）。
+    assert.match(
+      html,
+      /renderSingleQuestionCardHtml\(q, \{ compactExpanded: true \}\)/,
+      "展开的紧凑题用普通题卡模板渲染"
+    );
+    const cardBody = functionSource(html, "renderSingleQuestionCardHtml");
+    assert.ok(cardBody, "应能取出 renderSingleQuestionCardHtml 函数体");
+    assert.match(cardBody, /compactExpanded/, "题卡模板支持紧凑展开态");
+    assert.match(cardBody, /maybeCollapseCompactRow\(/, "展开成的题卡鼠标离开触发延时收起");
+    assert.match(cardBody, /collapseCompactRow\('/, "题卡上有「收起」按钮可手动收回紧凑行");
+    assert.match(cardBody, />收起<\/button>/, "收起按钮明写「收起」");
+    assert.match(html, /collapseCompactRowsOutOfView\(/, "滚出可视区自动收起");
+    // 变式标签对齐卡片：可点击跳进变式题组，不能是纯展示 span。
+    assert.match(compactBody, /openDedupCenterModal\('groups'\)/, "紧凑行变式可点进变式题组");
+    assert.doesNotMatch(compactBody, /<span class="[^"]*">🔄 变式/, "紧凑行变式不再是纯展示 span");
+  });
 });

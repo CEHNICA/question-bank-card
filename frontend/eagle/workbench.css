@@ -3492,7 +3492,8 @@
       border-color: var(--studio-border-strong);
       box-shadow: var(--studio-shadow-card-hover);
     }
-    .eagle-question-card.border-emerald-500 {
+    .eagle-question-card.border-emerald-500,
+    .compact-row.border-emerald-500 {
       border-color: #059669;
       box-shadow: var(--studio-shadow-card-focus);
     }
