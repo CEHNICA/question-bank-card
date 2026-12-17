@@ -64,7 +64,7 @@
 
 <p align="right"><sub>所有截图均采自本机实跑环境，隐私脱敏说明见 <a href="docs/assets/screenshots/README.md">截图与演示说明</a>。</sub></p>
 
-## 核心能力 · `v3.6.1`
+## 核心能力 · `v3.6.2`
 
 <table>
   <tr>
@@ -77,7 +77,7 @@
     <td width="50%" valign="top">
       <h3>2. <code>/eagle</code> 万题级档案工作台</h3>
       <p>
-        内置连续虚拟滚动、KaTeX 缓存与 SQLite FTS5 全文检索，上万道题依旧秒开秒搜。<code>v3.6.0</code> 新增<strong>卡片 / 紧凑速览</strong>双视图切换、改标签/评星/答案原位锚定不跳顶、双击 Quick Look 放大审题，以及全站统一 <code>Ctrl+Z</code> 撤销服务；<code>v3.6.1</code> 补齐紧凑视图选中绿框与行内「展开」就地题卡，并支持 CLI / MCP 将清稿图写回题卡配图。
+        内置连续虚拟滚动、KaTeX 缓存与 SQLite FTS5 全文检索，上万道题依旧秒开秒搜。<code>v3.6.0</code> 新增<strong>卡片 / 紧凑速览</strong>双视图切换、改标签/评星/答案原位锚定不跳顶、双击 Quick Look 放大审题，以及全站统一 <code>Ctrl+Z</code> 撤销服务；<code>v3.6.1</code> 补齐紧凑视图选中绿框与行内「展开」就地题卡，并支持 CLI / MCP 将清稿图写回题卡配图；<code>v3.6.2</code> 补上录题卡住时的进度与可点出口（停滞提示、跳过等待改为手工切题、文字模型提醒与「复制诊断信息」）。
       </p>
     </td>
   </tr>
@@ -112,8 +112,8 @@ flowchart LR
 
 ### 1. Windows 安装与启动
 
-- **图形安装版（推荐）**：前往 [题有据官网](https://tiyouju.com) 或 [GitHub Releases](https://github.com/CEHNICA/question-bank-card/releases/latest) 下载 `TiYouJu-Setup-3.6.1.exe`（当前用户安装、无需管理员、支持覆盖升级，卸载保留本地题库）。
-- **免安装便携版**：下载 `QuestionBankCard-3.6.1-portable.zip` 解压即用，与安装版共用本机用户数据目录。
+- **图形安装版（推荐）**：前往 [题有据官网](https://tiyouju.com) 或 [GitHub Releases](https://github.com/CEHNICA/question-bank-card/releases/latest) 下载 `TiYouJu-Setup-3.6.2.exe`（当前用户安装、无需管理员、支持覆盖升级，卸载保留本地题库）。
+- **免安装便携版**：下载 `QuestionBankCard-3.6.2-portable.zip` 解压即用，与安装版共用本机用户数据目录。
 - **PowerShell 一行安装**：
 
 ```powershell
@@ -163,7 +163,7 @@ irm https://github.com/CEHNICA/question-bank-card/releases/latest/download/insta
 .\dev.ps1 -Task check
 
 # 本地构建隔离打包目录与 Inno Setup 安装包（需与 backend/core/version.py 一致）
-.\dev.ps1 -Task build -Version 3.6.1
+.\dev.ps1 -Task build -Version 3.6.2
 ```
 
 更多说明见 [开发环境说明](docs/开发环境.md) 与 [CONTRIBUTING.md](CONTRIBUTING.md)。
@@ -171,10 +171,11 @@ irm https://github.com/CEHNICA/question-bank-card/releases/latest/download/insta
 </details>
 
 <details>
-<summary><strong>近期里程碑版本速查（v3.6.1 → v2.0.0）</strong></summary>
+<summary><strong>近期里程碑版本速查（v3.6.2 → v2.0.0）</strong></summary>
 
 <br />
 
+- **v3.6.2** — 录题卡住时给出可点的出口与停滞提示、文字模型提前讲清后果、录题助手新增「复制诊断信息」
 - **v3.6.1** — 紧凑视图选中绿框与行内「展开」就地题卡、配图清稿指南与 CLI / MCP 本地清稿图替换配图
 - **v3.6.0** — `/eagle` 新增「卡片 / 紧凑速览」双视图、改标签/评星/答案原位锚定不跳顶、模型渠道前置校验与可读报错
 - **v3.5.8** — 原卷画布 600% 鼠标锚点无抖动缩放、打知识点当场新建标签、两侧栏 `[` / `]` 极简收放、审核页评星落库
@@ -192,7 +193,7 @@ irm https://github.com/CEHNICA/question-bank-card/releases/latest/download/insta
 
 <br />
 
-当前公开的 `3.6.1` 安装包尚未数字签名。仓库已预留 SignPath 接口，但配置接口不等于已获得签名证书。详细构建与签名策略见 [CODE_SIGNING_POLICY.md](CODE_SIGNING_POLICY.md) 与 [PRIVACY.md](PRIVACY.md)。
+当前公开的 `3.6.2` 安装包尚未数字签名。仓库已预留 SignPath 接口，但配置接口不等于已获得签名证书。详细构建与签名策略见 [CODE_SIGNING_POLICY.md](CODE_SIGNING_POLICY.md) 与 [PRIVACY.md](PRIVACY.md)。
 
 提交公开 Issue 或讨论时，请勿附带真实学生姓名 / 手写隐私信息、本地题库 `.sqlite3`、运行日志或任何 API 密钥。
 
