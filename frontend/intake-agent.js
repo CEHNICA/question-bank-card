@@ -69,18 +69,31 @@ window.QBIntakeAgent = {
       );
     }
 
-    function syncModelStatus() {
+    function syncModelStatus(needsVision = false) {
       const status = el("ModelStatus");
       if (!config) {
         text("ModelHint", "");
         text("ModelStatus", "");
         return;
       }
-      text("ModelHint", config.provider + " · " + config.model + (config.ready ? " · 已测试" : " · 未测试"));
-      status.dataset.state = config.key_configured ? (config.ready ? "ok" : "") : "error";
+      // pricing() / fillEngines() 再调时不一定带参数，这里从 info 兜底判断“原卷没有文字层”。
+      const visionMissing = needsVision || Boolean(info && info.has_text === false && !config.vision);
+      // 「图文 / 文字」必须一直挂在提示里：以前这一行会被 pricing() 再次调用时覆盖成只有
+      // 「已测试」，老师看着 deepseek 这类文字模型，不知道它根本不看图。
+      text(
+        "ModelHint",
+        config.provider + " · " + config.model + (config.vision ? " · 图文" : " · 文字") +
+          (config.ready ? " · 已测试" : " · 未测试") + (visionMissing ? " · 请切换到图文模型" : ""),
+      );
+      status.dataset.state = config.key_configured ? (config.ready ? (config.vision ? "ok" : "") : "") : "error";
       if (!config.key_configured) text("ModelStatus", "这个引擎还没有可用的 Key，请先在「API 配置」里填写。");
       else if (!config.ready) text("ModelStatus", "模型已填写，尚未测试。点「保存并测试」。");
-      else text("ModelStatus", "已测试 · " + (config.resolved_model || config.model));
+      else if (visionMissing) text("ModelStatus", "原卷有页面缺少文字层，而当前模型不能看图：请在「API 配置」里换用支持看图的模型。");
+      else {
+        // 文字模型提前说清后果：有文字层的页直接用 MinerU 版面块建卡，不调用看图模型。
+        const capability = globalThis.QBIntakeFeedback?.modelCapabilityNote?.(config) || "";
+        text("ModelStatus", "已测试 · " + (config.resolved_model || config.model) + (capability ? "。" + capability + "。" : ""));
+      }
     }
 
     function fillEngines() {
@@ -227,6 +240,9 @@ window.QBIntakeAgent = {
           job.report.cross +
           " 道跨页题";
       else if (job?.state === "done") status = "当前没有题卡，可重新录题。";
+      // 任务在跑却很久没有新进展：把「在等什么」直接写在状态行上，不让不动的进度条冒充卡死。
+      const stallText = running ? (globalThis.QBIntakeFeedback?.stallNote?.(job, Date.now()) || "") : "";
+      if (stallText) status = (status ? status + " " : "") + stallText;
       text("Status", status);
       show("Status", status);
       renderFindings(job, initial);
@@ -240,11 +256,15 @@ window.QBIntakeAgent = {
       text(
         "Hint",
         running
-          ? "关闭后继续运行，可从「录题助手」查看进度。" + (job.mode === "ai" ? "已发出的请求仍可能计费。" : "")
-          : data.count
-            ? "逐题检查题框、公式、选项和配图，核对后再通过入库。"
-            : "助手只生成待核对题卡。",
+          ? "关闭后继续运行，可从「录题助手」查看进度。" + (job.mode === "ai" ? "已发出的请求仍可能计费。" : "") +
+            "暂停会在当前页完成后生效。"
+          : suspended() && (Number(job?.progress) || 0) > 0
+            ? `已保留前 ${job.progress} / ${data.pages} 页的进度：继续同一方式录题会从第 ${Math.min(data.pages, job.progress + 1)} 页接着跑，已完成的页不会重复调用；换方式或「停止并丢弃草稿」会清空进度。`
+            : data.count
+              ? "逐题检查题框、公式、选项和配图，核对后再通过入库。"
+              : "助手只生成待核对题卡。",
       );
+      show("Diag", Boolean(data));
       if (setup) {
         radio("local").disabled = !data.has_text;
         text(
@@ -253,15 +273,9 @@ window.QBIntakeAgent = {
         );
         const needsVision = !config.vision && !data.has_text;
         radio("ai").disabled = !config.ready || needsVision;
-        text(
-          "ModelHint",
-          config.provider +
-            " · " +
-            config.model +
-            (config.vision ? " · 图文" : " · 文字") +
-            (needsVision ? " · 请切换到图文模型" : config.ready ? "" : " · 需测试连接"),
-        );
-        syncModelStatus();
+        // 模型提示（图文/文字、是否已测试、是否需要换图文模型）统一由 syncModelStatus 维护，
+        // 以前这里写一遍、pricing() 里又覆盖一遍，「文字/图文」的信息会被冲掉。
+        syncModelStatus(needsVision);
         if (initial || previous?.run !== job?.run || active(previous) || budget.value === "") {
           radio(suspended() ? job.mode : !radio("ai").disabled || !data.has_text ? "ai" : "local").checked = true;
           budget.value = suspended() && job.mode === "ai" ? job.budget : suggestedLimit();
@@ -295,7 +309,7 @@ window.QBIntakeAgent = {
       info = null;
       setBusy(false);
       clearTimeout(timer);
-      for (const key of ["Pick", "Paper", "Error", "Setup", "Pause", "Stop", "Start", "Review", "EngineFields"])
+      for (const key of ["Pick", "Paper", "Error", "Setup", "Pause", "Stop", "Start", "Review", "EngineFields", "Diag"])
         show(key, false);
       el("Mineru").checked = true;
       budget.value = "";
@@ -362,7 +376,11 @@ window.QBIntakeAgent = {
 
     async function act(action) {
       if (busy || !id) return;
-      if (action === "stop" && !window.confirm("停止本次录题并丢弃未生成题卡的草稿？原卷保留。")) return;
+      if (action === "stop") {
+        const done = Number(info?.job?.progress) || 0;
+        const wasted = done ? `已核查的 ${done} 页草稿会一并丢弃，` : "未生成题卡的草稿会一并丢弃，";
+        if (!window.confirm(`停止本次录题？${wasted}原卷保留。`)) return;
+      }
       const body = { action, run: info.job?.run || null };
       if (action === "start") {
         if (suspended() && info.job.mode === mode()) body.action = "resume";
@@ -486,7 +504,52 @@ window.QBIntakeAgent = {
     el("Start").onclick = () => act("start");
     el("Stop").onclick = () => act("stop");
     el("Pause").onclick = () => act("pause");
+    el("Pause").title = "暂停会在当前页请求完成后生效；已发出的请求仍可能计费。";
     radio("ai").onchange = radio("local").onchange = pricing;
+
+    // 「复制诊断信息」：把当前任务现场（状态、第几页、调用次数、模型、最后错误）抄进剪贴板，
+    // 网友反馈时直接粘贴，不用再靠截图猜停在哪一步。内容只取白名单字段，不含 Key。
+    async function copyForFeedback(value) {
+      try {
+        if (navigator.clipboard && typeof navigator.clipboard.writeText === "function") {
+          await navigator.clipboard.writeText(value);
+          return true;
+        }
+      } catch {
+        /* 落到下面那条老路 */
+      }
+      try {
+        // textarea 必须放进 dialog：showModal 之后弹窗外的元素是 inert 的，选不中文字。
+        const area = document.createElement("textarea");
+        area.value = value;
+        area.setAttribute("readonly", "");
+        area.style.position = "fixed";
+        area.style.opacity = "0";
+        dialog.append(area);
+        area.select();
+        const copied = document.execCommand("copy");
+        area.remove();
+        return Boolean(copied);
+      } catch {
+        return false;
+      }
+    }
+    el("Diag").onclick = async () => {
+      if (!info) return;
+      const payload = globalThis.QBIntakeFeedback?.diagnosticText?.({
+        name: info.name,
+        paperId: id,
+        pages: info.pages,
+        count: info.count,
+        status: info.status,
+        job: info.job,
+        config,
+        now: Date.now(),
+      });
+      if (!payload) return;
+      if (await copyForFeedback(payload)) toast("诊断信息已复制，可直接粘贴发给作者（不含 Key 和原卷内容）", "success");
+      else toast("这个窗口不让程序自动复制，请手动截图反馈", "error");
+    };
     el("Review").onclick = async () => {
       const target = id;
       dialog.close();

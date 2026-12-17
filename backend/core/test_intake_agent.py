@@ -547,3 +547,12 @@ class IntakeAgentTests(TestCase):
         _args, kwargs = quick.call_args
         self.assertTrue(any(b.get("text") == "1. Calculate 6 + 9." for b in (kwargs.get("blocks") or [])))
         self.assertEqual((kwargs.get("plan") or [])[0]["number"], 1)
+
+    def test_describe_exposes_updated_at_for_stall_detection(self):
+        # 界面靠 updated_at 判断「多久没有新进展」：没有它，卡住的任务只能显示一个不动的进度条。
+        self.assertEqual(self.post(**self.start).status_code, 200)
+        job = self.status()
+        self.assertTrue(job["updated_at"])
+        self.assertRegex(job["updated_at"], r"^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}")
+        detail = self.client.get(f"/api/papers/{self.paper.pk}", **self.headers).json()
+        self.assertEqual(detail["paper"]["intake"]["updated_at"], job["updated_at"])

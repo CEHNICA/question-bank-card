@@ -14,6 +14,53 @@
 
   const ACTIVE_STATUSES = new Set(["queued", "parsing", "segmenting", "preparing", "converting"]);
 
+  // 原卷页还没出来时，左栏占位卡片上的说法。
+  // 几条硬规矩：
+  //   1. 文案里提到的按钮必须真的画出来 —— 以前固定写「可点击下方按钮」，
+  //      按钮却只在 queued/parsing/failed 才渲染，segmenting/reading 时就成了空话；
+  //   2. 失败时把原因带出来，不让人对着一句「正在生成中」等一个永远不会来的页面；
+  //   3. 说清楚「不用重复上传」，省得老师以为卡住了又重传一份。
+  const STAGE_LABELS = {
+    queued: "排队中",
+    parsing: "MinerU 解析中",
+    segmenting: "本机切题中",
+    reading: "AI 读题中",
+    preparing: "正在准备原卷",
+    converting: "正在转换原卷",
+    needs_grouping: "等待确认资料结构",
+  };
+
+  function emptyCanvasPresentation(paper, options = {}) {
+    const canPrepare = Boolean(options.canPrepareManually);
+    const action = canPrepare ? "立即本机准备原卷并切题" : null;
+    if (!paper) {
+      return {
+        title: "请选择或上传一份资料",
+        detail: "左侧栏支持上传 PDF、Word 与多张试卷照片。",
+        action: null,
+      };
+    }
+    const status = String(paper.status || "");
+    const label = String(paper.status_label || "").trim() || STAGE_LABELS[status] || "";
+    if (status === "failed") {
+      const reason = String(paper.error || "").trim().replace(/[。.]+$/, "");
+      return {
+        title: "原卷还没准备好",
+        detail: (reason ? `上次处理没有完成：${reason}。` : "上次处理没有完成。")
+          + (action
+            ? "可以点下方按钮改为本机准备原卷并手工切题，原文件不会丢。"
+            : "请重新上传，或在「试卷操作」里重试。"),
+        action,
+      };
+    }
+    const lead = label ? `当前阶段：${label}。` : "";
+    return {
+      title: "原卷页面正在生成中",
+      detail: `${lead}整理好后会自动显示在这里，不用重复上传。${action ? "若想跳过等待直接框选，可点击下方按钮。" : ""}`,
+      action,
+    };
+  }
+
   /**
    * 校验并换算归一化坐标（0..1000）为百分比样式数值
    * @param {number[]} bbox [x0, y0, x1, y1]
@@ -190,6 +237,15 @@
 
     function isOpen() {
       return open;
+    }
+
+    // 原卷页还没出来时，什么时候该给「本机准备原卷并切题」这个出口：
+    // 排队、解析、切题、读题、失败，以及没有原页的异常情况；归档卷要先恢复，不给。
+    // 以前只在 queued/parsing/failed 画按钮，切到 segmenting/reading 时占位文案还在
+    // 说「可点击下方按钮」，按钮却没了 —— 网友截图里「切不了题」就是这么来的。
+    function canPrepareManually(paper) {
+      if (!paper || paper.archived || paper.demo || typeof onSwitchToManual !== "function") return false;
+      return ["queued", "parsing", "segmenting", "reading", "preparing", "converting", "failed", "ready", "needs_grouping"].includes(paper.status || "");
     }
 
     const SPLIT_RATIO_KEY = "qb-intake-split-ratio";
@@ -444,26 +500,44 @@
       if (!paper || !pages.length) {
         renderedSheetKey = "";
         renderedSheet = null;
+        const canPrepare = canPrepareManually(paper);
         if (indicator) indicator.textContent = "等待原卷";
         if (prevBtn) prevBtn.disabled = true;
         if (nextBtn) nextBtn.disabled = true;
-        if (cutBtn) cutBtn.disabled = !paper;
+        if (cutBtn) {
+          // 还没有原页时「切题与校正」没有东西可框：置灰并把原因写进提示。
+          // 想跳过等待，走占位卡片下方的「立即本机准备原卷并切题」。
+          cutBtn.disabled = true;
+          cutBtn.title = !paper
+            ? "先选择或上传一份资料"
+            : paper.archived
+              ? "这份资料已归档，请先恢复后再切题"
+              : paper.demo
+                ? "示例资料不支持切题"
+                : canPrepare
+                  ? "原卷页面还没准备好；可点下方「立即本机准备原卷并切题」"
+                  : "原卷页面还没准备好，请稍候";
+        }
         if (stage) {
           const placeholder = el("div", "split-canvas-empty");
-          placeholder.append(
-            el("p", "split-canvas-empty-title", paper ? "原卷页面正在生成中" : "请选择或上传一份资料"),
-            el(
-              "p",
-              "hint",
-              paper
-                ? "多张照片或文档正在整理页序；若想跳过等待直接框选，可点击下方按钮。"
-                : "左侧栏支持上传 PDF、Word 与多张试卷照片。"
-            )
-          );
-          if (paper && ["queued", "parsing", "failed"].includes(paper.status) && typeof onSwitchToManual === "function") {
-            const cta = el("button", "button small primary", "立即本机准备原卷并切题");
+          const view = emptyCanvasPresentation(paper, {
+            canPrepareManually: canPrepare,
+          });
+          placeholder.append(el("p", "split-canvas-empty-title", view.title), el("p", "hint", view.detail));
+          if (view.action) {
+            const cta = el("button", "button small primary", view.action);
             cta.type = "button";
-            cta.addEventListener("click", () => onSwitchToManual());
+            cta.addEventListener("click", () => {
+              // 防连点：一次只发一个「本机准备原卷」请求，按钮立刻变成等待态。
+              if (cta.disabled) return;
+              cta.disabled = true;
+              cta.textContent = "正在准备原卷…";
+              const restore = () => {
+                cta.disabled = false;
+                cta.textContent = view.action;
+              };
+              Promise.resolve(onSwitchToManual()).catch(restore);
+            });
             placeholder.append(cta);
           }
           stage.replaceChildren(placeholder);
@@ -482,7 +556,14 @@
       }
       if (prevBtn) prevBtn.disabled = pos <= 0;
       if (nextBtn) nextBtn.disabled = pos >= pages.length - 1;
-      if (cutBtn) cutBtn.disabled = false;
+      if (cutBtn) {
+        cutBtn.disabled = false;
+        // 后台录题时仍可手工切题，但先讲明两条路会同时生成题卡。
+        const intakeRunning = ["queued", "running"].includes(paper.intake?.state);
+        cutBtn.title = intakeRunning
+          ? "录题助手正在后台录题：现在手工切题，完成后会追加生成题卡并提示核对是否重复；建议等它完成或先在录题助手里暂停"
+          : "";
+      }
 
       if (!stage) return;
 
@@ -875,6 +956,9 @@
   }
 
   return {
+    ACTIVE_STATUSES,
+    STAGE_LABELS,
+    emptyCanvasPresentation,
     boxRectPercent,
     questionBoxTone,
     pageBoxesForPage,

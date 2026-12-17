@@ -81,6 +81,8 @@ def describe(job):
         k: getattr(job, k)
         for k in ("run", "state", "mode", "model", "calls", "budget", "progress", "report", "message")
     }
+    # 界面靠它区分「还在慢慢跑」和「很久没有新进展了」；只读时间，不含任何凭据。
+    result["updated_at"] = job.updated_at.isoformat() if job.updated_at else None
     result["fast"] = bool(job.report.get("_fast"))
     result["report"] = {k: v for k, v in job.report.items() if not k.startswith("_")}
     return result

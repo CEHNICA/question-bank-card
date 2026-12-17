@@ -2844,10 +2844,14 @@ if (typeof window !== "undefined" && typeof document !== "undefined") {
       const progressText = pagesTotal > 1 && intake.progress != null
         ? `已完成 ${intake.progress}/${pagesTotal} 页 · `
         : "";
+      // 录题任务靠后台轮询推进；很久没有新进展时把「在等什么」说出来，
+      // 别让一个不动的进度条被当成卡死。
+      const stallText = intakeActive ? (globalThis.QBIntakeFeedback?.stallNote?.(intake, Date.now()) || "") : "";
       statusText.replaceChildren(
         el("strong", "processing-headline", intakeActive ? "录题助手中…" : intake.state === "paused" ? "录题助手已暂停" : "录题助手未完成"),
         el("span", "processing-detail", `${progressText}${intake.message || ""}`.trim())
       );
+      if (stallText) statusText.append(el("span", "processing-stale", stallText));
       statusText.append(button(
         intakeActive ? "查看进度" : "查看并继续",
         "small",
@@ -4661,7 +4665,9 @@ if (typeof window !== "undefined" && typeof document !== "undefined") {
         if (groups.length > 1) actions.append(button(`按建议拆成 ${groups.length} 份`, "", openSplitDialog));
         actions.append(button("调整页序", "", openOrderDialog));
         empty.append(actions);
-      } else if (!state.questions.length && state.paper?.pages?.length && !ACTIVE_STATUS.has(state.paper.status)) {
+      } else if (!state.questions.length && state.paper?.pages?.length && !ACTIVE_STATUS.has(state.paper.status) && !["queued", "running"].includes(state.paper?.intake?.state)) {
+        // 录题助手正在后台跑时不走这条：下面统一按「题卡还没生成」给出进度和出口，
+        // 不再同时递一个「开始切题与校正」，免得两条路一起写同一份题卡。
         const hasStageCard = QBCutReading.showCutReadingStage(state.paper, QBCutReading.cutReadingSummary(state.questions));
         empty.append(
           el("strong", "", hasStageCard ? "左侧可直接翻页浏览原卷" : "原卷已保存"),
@@ -4675,8 +4681,62 @@ if (typeof window !== "undefined" && typeof document !== "undefined") {
           cut.disabled = manualSwitches.has(state.paperId) || aiCutContinuations.has(state.paperId);
           empty.append(cut);
         }
-      } else if (!state.questions.length) empty.append(el("strong", "", "题卡还没生成"), el("span", "", "原卷处理完成后会显示题卡，也可以手工补题。"));
-      else if (state.filter === "todo" || state.filter === "green") empty.append(el("strong", "", "没有需要核查的题卡"), el("span", "", "本卷题目已核查完毕。"));
+      } else if (!state.questions.length) {
+        // 题卡一张都还没有：要么原卷/录题助手还在跑，要么原页没了。
+        // 这里不能只说一句「原卷处理完成后会显示题卡」就结束 —— 要给出可点的出口：
+        // 看录题进度、跳过等待改为手工切题，并说清楚不用重复上传。
+        const paper = state.paper || {};
+        const intake = paper.intake || null;
+        const intakeRunning = Boolean(intake && ["queued", "running"].includes(intake.state));
+        const active = ACTIVE_STATUS.has(paper.status) || intakeRunning;
+        empty.append(el("strong", "", "题卡还没生成"));
+        if (active) {
+          const pageCount = paper.pages?.length || 0;
+          const stageText = intakeRunning
+            ? (intake.state === "queued"
+              ? "录题助手排队中，等待后台开始"
+              : intake.progress != null && pageCount
+                ? `录题助手已完成 ${intake.progress}/${pageCount} 页`
+                : "录题助手正在录题")
+            : (QBProgress.processingPresentation(paper).headline || "原卷处理中");
+          const stallText = intakeRunning ? (globalThis.QBIntakeFeedback?.stallNote?.(intake, Date.now()) || "") : "";
+          empty.append(
+            el("span", "", `${stageText}${intake?.message ? ` · ${intake.message}` : ""}。处理完成后题卡会自动出现在这里，不用重复上传。`),
+          );
+          if (stallText) empty.append(el("span", "processing-stale", stallText));
+          const actions = el("div", "cards-empty-actions");
+          if (intake) {
+            actions.append(button("查看录题进度", "", () => globalThis.QBIntakeAgent?.open?.(paper.id || state.paperId), "打开录题助手查看进度（关闭弹窗不会停止后台任务）"));
+          }
+          if (!paper.archived && !paper.demo) {
+            const sw = button(
+              manualSwitches.has(state.paperId) ? "正在准备原卷…" : "跳过等待，改为手工切题",
+              "",
+              () => void switchToManual(),
+              "停止等待自动切题，立即在本机准备原卷并进入手工框题；原文件不会丢",
+            );
+            sw.id = "emptySwitchManual";
+            sw.disabled = manualSwitches.has(state.paperId) || aiCutContinuations.has(state.paperId);
+            actions.append(sw);
+          }
+          if (actions.children.length) empty.append(actions);
+        } else if (paper.archived) {
+          empty.append(el("span", "", "这份资料已归档，请先从归档里恢复，再查看题卡。"));
+        } else if (!paper.demo) {
+          empty.append(el("span", "", "原卷页面还没有就绪。可以在本机准备原卷并手工切题，原文件不会丢。"));
+          const sw = button(
+            manualSwitches.has(state.paperId) ? "正在准备原卷…" : "准备原卷并手工切题",
+            "",
+            () => void switchToManual(),
+            "在本机准备原卷并进入手工框题",
+          );
+          sw.id = "emptySwitchManual";
+          sw.disabled = manualSwitches.has(state.paperId) || aiCutContinuations.has(state.paperId);
+          const actions = el("div", "cards-empty-actions");
+          actions.append(sw);
+          empty.append(actions);
+        }
+      } else if (state.filter === "todo" || state.filter === "green") empty.append(el("strong", "", "没有需要核查的题卡"), el("span", "", "本卷题目已核查完毕。"));
       else empty.append(el("strong", "", "这一栏没有题卡"));
         container.append(empty);
       } else container.querySelectorAll(".cards-empty").forEach((node) => node.remove());
@@ -12220,6 +12280,17 @@ if (typeof window !== "undefined" && typeof document !== "undefined") {
     if (emptyEntry) {
       emptyEntry.disabled = manualSwitches.has(state.paperId) || aiCutContinuations.has(state.paperId);
       emptyEntry.textContent = manualSwitches.has(state.paperId) ? "正在准备原卷…" : "切题与校正";
+    }
+    const switchEntry = $("emptySwitchManual");
+    if (switchEntry) {
+      const paper = state.paper || {};
+      const intake = paper.intake || null;
+      const waiting = ["queued", "parsing", "segmenting", "reading"].includes(paper.status) ||
+        Boolean(intake && ["queued", "running"].includes(intake.state));
+      switchEntry.disabled = manualSwitches.has(state.paperId) || aiCutContinuations.has(state.paperId);
+      switchEntry.textContent = manualSwitches.has(state.paperId)
+        ? "正在准备原卷…"
+        : waiting ? "跳过等待，改为手工切题" : "准备原卷并手工切题";
     }
   }
 
