@@ -61,7 +61,9 @@ from tiyouju import (  # noqa: E402  # noqa: E402
     FIGURE_BLOCKS,
     FILTERS,
     GUIDE_FILES,
+    MCP_CORE_TOOL_NAMES,
     MCP_INSTRUCTIONS,
+    MCP_PROFILES,
     MCP_TOOLS,
     OPTION_KEYS,
     PAPER,
@@ -155,6 +157,7 @@ from tiyouju import (  # noqa: E402  # noqa: E402
     mcp_call,
     mcp_handle,
     mcp_reply,
+    mcp_tools_for_profile,
     needs_check,
     paper_detail,
     paper_summary,
@@ -165,6 +168,7 @@ from tiyouju import (  # noqa: E402  # noqa: E402
     read_text_arg,
     reading_lines,
     reading_summary,
+    resolve_mcp_profile,
     resolve_publication_id,
     run_mcp,
     scanning,
@@ -242,7 +246,7 @@ def main(argv: list[str] | None = None) -> int:
         else Client(agent=" ".join(str(args.agent).split())[:40] or DEFAULT_AGENT)
     )
     if args.command == "mcp":
-        return run_mcp(client)
+        return run_mcp(client, profile=getattr(args, "profile", None))
     try:
         result = COMMANDS[args.command](client, args)
     except CliError as error:
@@ -300,7 +304,9 @@ __all__ = [
     "FIGURE_BLOCKS",
     "FILTERS",
     "GUIDE_FILES",
+    "MCP_CORE_TOOL_NAMES",
     "MCP_INSTRUCTIONS",
+    "MCP_PROFILES",
     "MCP_TOOLS",
     "OPTION_KEYS",
     "PAPER",
@@ -400,6 +406,7 @@ __all__ = [
     "mcp_call",
     "mcp_handle",
     "mcp_reply",
+    "mcp_tools_for_profile",
     "mimetypes",
     "needs_check",
     "os",
@@ -413,6 +420,7 @@ __all__ = [
     "read_text_arg",
     "reading_lines",
     "reading_summary",
+    "resolve_mcp_profile",
     "resolve_publication_id",
     "run_mcp",
     "scanning",
@@ -450,6 +458,7 @@ __all__ = [
     "show_stats",
     "show_status",
     "show_tags",
+    "show_ui",
     "show_unapprove",
     "show_upload",
     "show_usage",
