@@ -85,6 +85,7 @@ from .library import (
     show_usage,
     show_variants,
 )
+from .mcp import MCP_PROFILES
 from .scanning import (
     cmd_blocks,
     cmd_confirm_structure,
@@ -640,7 +641,13 @@ def build_parser() -> argparse.ArgumentParser:
     analysis_source.add_argument("--analysis", help="可选参考解析")
     analysis_source.add_argument("--analysis-file", help="UTF-8参考解析文件")
 
-    sub.add_parser("mcp", parents=[common], help="作为 MCP 服务器运行（stdio），给支持 MCP 的 AI 用")
+    mcp_parser = sub.add_parser("mcp", parents=[common], help="作为 MCP 服务器运行（stdio），给支持 MCP 的 AI 用")
+    mcp_parser.add_argument(
+        "--profile",
+        choices=list(MCP_PROFILES),
+        default=None,
+        help="工具集档位：core（默认，高频核心工具）或 full（全部工具）；也可用环境变量 TIYOUJU_MCP_PROFILE 指定",
+    )
 
     claim = sub.add_parser("claim", parents=[common], help="领一批助手活；助手没了活会自己回到池子里")
     claim.add_argument("--limit", type=int, default=10, help="一次领几道（最多 50）")
