@@ -100,5 +100,5 @@ tiyouju figures <试卷> <题号> --add-figure stem=清稿\q98_清稿.png
 
 - 题卡已经人工通过时，仅在使用者明确要求后加 `--force`（AI 打勾的题不受此限）。
 - 未入库的草稿题直接替换题卡配图；已入库题走题库编辑链路，生成新的题库版本（旧版本保留，新图冻进新版本），按返回的 `version` 核对即可，不需要再让用户去桌面端「修改题目 → 配图」手动换。
-- `--replace-figure` / `--add-figure` 只负责换图片本身，不能和 `--caption`、`--width` 等版式参数同时写；要调版式就换图保存后再单独运行 `tiyouju figures ...`（已入库题的 AI 版式调整仍受既有规则限制）。
+- `--replace-figure` / `--add-figure` 支持同次附带 `--width`、`--mode`、`--align`、`--after`、`--row`、`--number`、`--span-columns` 一次生效（已入库题亦支持同次改 `--caption`；未传时保留原图注与版式，仅与 `--use`/`--keep`/`--none` 互斥）。
 - 换完用 `tiyouju show <试卷> <题号> --out <目录>` 打开新配图确认已是清稿图，再交付。

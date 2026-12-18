@@ -14,7 +14,7 @@
 2. **本卷配图要不要清稿**：白底高清化、去手写涂鸦/红笔批注/铅笔涂抹。建议：扫描卷、拍照卷、带学生批注的卷默认建议清；干净的电子文字卷可不清。
 3. **走哪条通道**：① 当前助手自带的生图/修图能力（按 [配图清稿](figure-restoration.md) 流程，目前唯一可用的清稿通道）；② 暂不清稿、只保留原图。
 4. **处理范围**：全部配图，还是只清发灰、有手写涂鸦或红笔污染的图；纯文字题跳过。
-5. **清稿图去向**（默认不改题库）：只出「原图 / 清稿图」对照图供人工核对；或用户确认后换进题卡。换图用 `tiyouju figures <试卷> <题号> --replace-figure 1=清稿.png`（原本没图时用 `--add-figure stem=清稿.png`）：未入库题直接替换题卡配图，已入库题自动生成新版本，保留原图注/版式，见 [配图清稿 · 写回题库](figure-restoration.md#写回题库用户确认后再做)。
+5. **清稿图去向**（默认不改题库）：只出「原图 / 清稿图」对照图供人工核对；或用户确认后换进题卡。换图用 `tiyouju figures <试卷> <题号> --replace-figure 1=清稿.png`（原本没图时用 `--add-figure stem=清稿.png`，可同次附带 `--width`/`--mode`/`--align`/`--caption` 等版式参数一次生效）：未入库题直接替换题卡配图，已入库题单次生成新版本，未传版式参数时保留原图注/版式，见 [配图清稿 · 写回题库](figure-restoration.md#写回题库用户确认后再做)。
 
 授权后按 [配图清稿](figure-restoration.md) 执行；清稿结果仍逐题对照原卷核对，不自动打勾、不自动入库。
 
@@ -22,7 +22,7 @@
 
 `upload` 默认 `material_type=auto`（约 10 页以上按教材处理）。`papers` / `blocks` 返回的 `structure.page_ranges`、`signals`、`suggested_scopes` 显示题号是否连续；题号重启会进入 `needs_grouping`，讲义/知识点总结会被 `classify_numbering` 拒绝。
 
-判断为普通试卷且用户已授权本次云解析时，直接用 `tiyouju upload <文件> --parse-mode mineru --cut-only --wait`（MCP `upload_paper(parse_mode="mineru", cut_only=true, allow_cloud=true)` + `wait_paper`），让软件按题号和版面一次切出全部原图题卡（`source_image` 黄卡，不识读、不打勾、不入库），随后执行全量 `tiyouju read-cuts <试卷> --wait` 转可编辑文字，不要逐题询问“要不要转文字”。`--wait` 可能提前返回，转完用 `tiyouju cards <试卷> --summary --json` 看 `source_image_mode=0` 确认。
+判断为普通试卷且用户已授权本次云解析时，直接用 `tiyouju upload <文件> --parse-mode mineru --cut-only --wait`（MCP `upload_paper(parse_mode="mineru", cut_only=true, allow_cloud=true)` + `wait_paper`），让软件按题号和版面一次切出全部原图题卡（`source_image` 黄卡，不识读、不打勾、不入库），随后执行全量 `tiyouju read-cuts <试卷> --wait` 转可编辑文字，不要逐题询问“要不要转文字”。`wait` / `read-cuts --wait` 返回已包含 `remaining_source_image_count`、`stalled_seconds` 与 `stalled`；若 `remaining_source_image_count > 0` 或 `done=false` 可继续等待，确认 `remaining_source_image_count == 0`（或 `tiyouju cards <试卷> --summary --json` 的 `source_image_mode=0`）后再进入逐题核对。
 
 复核时先看 `cards --json` 的 `flags`、`pages`、`cross_page`、`multi_region`、`regions` 与 `paper.notes`，只修跨页、漏切、误切和配图疑点。`needs_grouping` 确认是同一份资料时用 `tiyouju confirm-structure <试卷> --wait`（MCP `confirm_paper_structure`）；确实是多份资料交用户在软件里拆。复杂教辅或自动切题不对时，仍走下一节的 `--scan-only` 助手接管路线。
 
