@@ -116,25 +116,48 @@ def show_upload(result: dict) -> str:
     return text
 
 
+WAIT_STALL_THRESHOLD_SECONDS = 90
+
+
+def _remaining_source_image_count(questions: list[dict]) -> int:
+    return sum(1 for question in questions if (question.get("body_mode") or "text") == "source_image")
+
+
 def wait_for(client: Client, paper: dict, timeout: float, quiet: bool = False, interval: float = 5) -> dict:
-    deadline = time.monotonic() + max(1, timeout)
+    now = time.monotonic()
+    deadline = now + max(1, timeout)
+    last_progress_at = now
+    last_signature = None
     last = None
     while True:
         detail = paper_detail(client, paper)
         current = detail["paper"]
+        questions = detail.get("questions", [])
         status = current.get("status")
+        remaining_source_image_count = _remaining_source_image_count(questions)
+        signature = (status, current.get("progress") or 0, current.get("total") or 0, remaining_source_image_count)
+        now = time.monotonic()
+        if last_signature is None or signature != last_signature:
+            last_signature = signature
+            last_progress_at = now
+        stalled_seconds = int(max(0, now - last_progress_at))
+        stalled = stalled_seconds >= WAIT_STALL_THRESHOLD_SECONDS
         line = f"{current.get('status_label')} {current.get('progress') or 0}/{current.get('total') or '?'}"
         if line != last and not quiet:
             print(f"  … {line}", file=sys.stderr, flush=True)
             last = line
         if status == "ready":
-            cards = [card_summary(question) for question in detail.get("questions", [])]
+            cards = [card_summary(question) for question in questions]
             return {
                 "paper": paper_summary(current),
                 "done": True,
+                "stage": status,
                 "cards": len(cards),
                 "todo": sum(card["needs_check"] for card in cards),
-                "green": sum(matches_filter(question, "green") for question in detail.get("questions", [])),
+                "green": sum(matches_filter(question, "green") for question in questions),
+                "remaining_source_image_count": remaining_source_image_count,
+                "stalled_seconds": stalled_seconds,
+                "stalled": stalled,
             }
         if status == "failed":
             raise CliError(f"这份试卷处理失败：{current.get('error') or '原因不明'}。可以让使用者在软件里点“重试”。")
@@ -147,8 +170,15 @@ def wait_for(client: Client, paper: dict, timeout: float, quiet: bool = False, i
             )
         if current.get("recoverable_pause"):
             raise CliError("读题服务的额度用完了，已暂停。请使用者充值或换密钥后在软件里继续。", EXIT_NEEDS_USER)
-        if time.monotonic() >= deadline:
-            return {"paper": paper_summary(current), "done": False}
+        if now >= deadline:
+            return {
+                "paper": paper_summary(current),
+                "done": False,
+                "stage": status or "",
+                "remaining_source_image_count": remaining_source_image_count,
+                "stalled_seconds": stalled_seconds,
+                "stalled": stalled,
+            }
         time.sleep(interval)
 
 
@@ -158,13 +188,22 @@ def cmd_wait(client: Client, args) -> dict:
 
 def show_wait(result: dict) -> str:
     paper = result["paper"]
+    remaining = int(result.get("remaining_source_image_count") or 0)
+    stalled_seconds = int(result.get("stalled_seconds") or 0)
     if not result["done"]:
-        return f"{short(paper['id'])} 还在处理（{paper['status_label']}），再运行一次 wait 接着等。"
+        extra = []
+        if remaining > 0:
+            extra.append(f"剩余原图题 {remaining} 道")
+        if result.get("stalled"):
+            extra.append(f"已停滞 {stalled_seconds} 秒")
+        suffix = f"（{'，'.join(extra)}）" if extra else ""
+        return f"{short(paper['id'])} 还在处理（{paper['status_label']}）{suffix}，再运行一次 wait 接着等。"
     if paper.get("processing_plan", {}).get("mode") == "manual":
         return f"{short(paper['id'])} 原卷准备好了：{result['cards']} 道手工题，需核对 {result['todo']} 道。可以继续手工框题和配图。"
+    extra = f"（仍有 {remaining} 道原图题待识读）" if remaining > 0 else ""
     return (
         f"{short(paper['id'])} 读完了：{result['cards']} 道题，需逐题核对 {result['todo']} 道，"
-        f"绿卡 {result['green']} 道，仍须对照原卷。下一步：`tiyouju cards {short(paper['id'])} --filter todo`。"
+        f"绿卡 {result['green']} 道{extra}，仍须对照原卷。下一步：`tiyouju cards {short(paper['id'])} --filter todo`。"
     )
 
 
@@ -612,13 +651,134 @@ def _published_figure_replacement(figure: dict, uploaded_asset: str) -> dict:
     return entry
 
 
+def _column_width_mm(paper_size: str = "a4", columns: int | None = None, seal_line: bool = False) -> float:
+    size = (paper_size or "a4").strip().lower()
+    col_count = (2 if size == "a3" else 1) if columns is None else int(columns)
+    if size == "a3" and col_count == 2:
+        return 180.0 if seal_line else 184.0
+    if size == "a3" and col_count == 1:
+        return 374.0 if seal_line else 384.0
+    if size == "a4" and col_count == 2:
+        return 80.0 if seal_line else 84.0
+    return 168.0 if seal_line else 178.0
+
+
+def _parse_published_width_mm(raw, *, col_width_mm: float = 178.0) -> float | None:
+    if raw is None:
+        return None
+    if isinstance(raw, (int, float)) and not isinstance(raw, bool):
+        return round(float(raw), 1)
+    text = str(raw).strip().lower()
+    if not text or text == "auto":
+        return None
+    if text.endswith("%"):
+        try:
+            pct = float(text[:-1].strip())
+        except ValueError:
+            raise CliError(f"配图宽度格式不正确：{raw}") from None
+        if pct <= 0 or pct > 100:
+            raise CliError(f"配图百分比宽度 {raw} 超出合法范围（0%–100%）。")
+        return round(col_width_mm * pct / 100.0, 1)
+    if text.endswith("mm"):
+        text = text[:-2].strip()
+    try:
+        return round(float(text), 1)
+    except ValueError:
+        raise CliError(f"配图宽度格式不正确：{raw}") from None
+
+
+def _apply_published_figure_overrides(
+    entry: dict,
+    *,
+    caption: str | None = None,
+    has_caption: bool = False,
+    layout_fields: dict,
+    col_width_mm: float = 178.0,
+) -> None:
+    if has_caption:
+        entry["caption"] = caption or ""
+    if "width" in layout_fields:
+        entry["width_mm"] = _parse_published_width_mm(layout_fields["width"], col_width_mm=col_width_mm)
+    if "number" in layout_fields:
+        entry["number"] = layout_fields["number"]
+    if "span_columns" in layout_fields:
+        entry["span_columns"] = bool(layout_fields["span_columns"])
+    if "after" in layout_fields:
+        entry["anchor"] = layout_fields["after"]
+    if "row" in layout_fields:
+        entry["row_group"] = layout_fields["row"]
+
+    has_mode = "mode" in layout_fields
+    has_align = "align" in layout_fields
+    if has_mode or has_align:
+        raw_mode = str(layout_fields.get("mode") or "").strip().lower() if has_mode else ""
+        raw_align = str(layout_fields.get("align") or "").strip().lower() if has_align else ""
+        if has_align and raw_align not in {"", "left", "center", "right"}:
+            raise CliError(f"配图对齐仅支持 left、center 或 right，收到的是“{layout_fields.get('align')}”。")
+        if has_mode:
+            if raw_mode in {"wrap", "float"}:
+                if raw_align == "center":
+                    raise CliError("环绕模式（wrap）仅支持 align=left 或 align=right。")
+                entry["layout"] = raw_align if raw_align in {"left", "right"} else "right"
+                entry.pop("align", None)
+            elif raw_mode in {"block", "auto"}:
+                entry["layout"] = raw_mode
+                if has_align:
+                    entry["align"] = raw_align or None
+            elif raw_mode in {"left", "right"}:
+                entry["layout"] = raw_mode
+                entry.pop("align", None)
+            else:
+                raise CliError(
+                    f"配图排法仅支持 auto、block、wrap、float、left 或 right，收到的是“{layout_fields.get('mode')}”。"
+                )
+        else:
+            current_layout = str(entry.get("layout") or "")
+            if current_layout in {"left", "right"}:
+                if raw_align in {"left", "right"}:
+                    entry["layout"] = raw_align
+                    entry.pop("align", None)
+                elif raw_align == "center":
+                    entry["layout"] = "block"
+                    entry["align"] = "center"
+                else:
+                    entry["align"] = None
+            else:
+                entry["align"] = raw_align or None
+
+
+def _collect_upload_patch_indices(captions: dict[int, str], layout_maps: tuple[tuple[str, dict], ...]) -> list[int]:
+    return sorted({*captions, *(idx for _, mapping in layout_maps for idx in mapping)})
+
+
 def _save_draft_uploaded_figures(
-    client: Client, question: dict, replace_files: dict[int, Path], add_files: list[tuple[str, Path]]
+    client: Client,
+    question: dict,
+    replace_files: dict[int, Path],
+    add_files: list[tuple[str, Path]],
+    *,
+    captions: dict[int, str] | None = None,
+    layout_maps: tuple[tuple[str, dict], ...] = (),
+    paper_size: str = "a4",
+    columns: int | None = None,
+    seal_line: bool = False,
+    tag: dict | None = None,
 ) -> dict:
     existing = question.get("figures") or []
+    captions = captions or {}
+    if captions:
+        raise CliError(
+            "草稿题用 --replace-figure / --add-figure 换图时暂不支持同次改 --caption"
+            "（可同次传 --width/--mode/--align/--after/--row/--number/--span-columns）；已入库题支持同次改 --caption。"
+        )
     for index in sorted(replace_files):
         if index > len(existing):
             raise CliError(f"第 {question['number']} 题当前只有 {len(existing)} 张配图，没有第 {index} 张。")
+    total_after = len(existing) + len(add_files)
+    patch_indices = _collect_upload_patch_indices(captions, layout_maps)
+    for idx in patch_indices:
+        if idx > total_after:
+            raise CliError(f"第 {question['number']} 题换图后共有 {total_after} 张配图，没有第 {idx} 张。")
     saved = question
     for index, path in sorted(replace_files.items()):
         resp = client.upload_image(
@@ -627,6 +787,27 @@ def _save_draft_uploaded_figures(
         saved = resp["question"]
     for slot, path in add_files:
         resp = client.upload_image(f"/api/questions/{question['id']}/figures/upload", path, {"slot": slot})
+        saved = resp["question"]
+    if patch_indices:
+        patches = []
+        for idx in patch_indices:
+            patch: dict = {"index": idx - 1}
+            if idx in captions:
+                patch["caption"] = captions[idx]
+            for field_name, mapping in layout_maps:
+                if idx in mapping:
+                    patch[field_name] = mapping[idx]
+            patches.append(patch)
+        body = {
+            "figures": patches,
+            "strict_anchors": True,
+            "paper_size": paper_size,
+            "seal_line": seal_line,
+            **(tag or {}),
+        }
+        if columns is not None:
+            body["columns"] = columns
+        resp = client.post(f"/api/questions/{question['id']}/figure-display", body)
         saved = resp["question"]
     return {
         "saved": True,
@@ -645,11 +826,18 @@ def _save_published_uploaded_figures(
     publication_id: str,
     replace_files: dict[int, Path],
     add_files: list[tuple[str, Path]],
+    *,
+    captions: dict[int, str] | None = None,
+    layout_maps: tuple[tuple[str, dict], ...] = (),
+    paper_size: str = "a4",
+    columns: int | None = None,
+    seal_line: bool = False,
 ) -> dict:
     info = client.get(f"/api/library/{publication_id}/question")
     if not info.get("editable"):
         raise CliError(f"这道入库题现在不能改配图：{info.get('reason') or '请重新打开题目'}")
     figures = info.get("figures") or []
+    captions = captions or {}
     for index in sorted(replace_files):
         if index > len(figures):
             raise CliError(f"第 {question['number']} 题当前只有 {len(figures)} 张配图，没有第 {index} 张。")
@@ -658,6 +846,27 @@ def _save_published_uploaded_figures(
             raise CliError("原图题没有独立配图，不能另加配图。")
         if slot not in SLOTS:
             raise CliError(f"配图只能用在 stem（题干）或 A–E 选项，收到的是“{slot}”")
+    total_after = len(figures) + len(add_files)
+    patch_indices = _collect_upload_patch_indices(captions, layout_maps)
+    for idx in patch_indices:
+        if idx > total_after:
+            raise CliError(f"第 {question['number']} 题换图后共有 {total_after} 张配图，没有第 {idx} 张。")
+    col_width_mm = _column_width_mm(paper_size=paper_size, columns=columns, seal_line=seal_line)
+    # Validate layout overrides before uploading any files
+    per_index_overrides: dict[int, dict] = {}
+    for idx in patch_indices:
+        layout_fields = {field_name: mapping[idx] for field_name, mapping in layout_maps if idx in mapping}
+        per_index_overrides[idx] = layout_fields
+        probe: dict = {}
+        if idx <= len(figures) and isinstance(figures[idx - 1], dict):
+            probe["layout"] = figures[idx - 1].get("layout")
+        _apply_published_figure_overrides(
+            probe,
+            caption=captions.get(idx),
+            has_caption=idx in captions,
+            layout_fields=layout_fields,
+            col_width_mm=col_width_mm,
+        )
     uploaded: dict[int, dict] = {}
     for index, path in sorted(replace_files.items()):
         figure = figures[index - 1] if isinstance(figures[index - 1], dict) else {}
@@ -685,6 +894,14 @@ def _save_published_uploaded_figures(
             raise CliError("这道入库题的配图数据不完整，请先在桌面端重新设置配图。")
         payload_figures.append({"file": name, "slot": source.get("slot") or "stem"})
     payload_figures.extend(added)
+    for idx in patch_indices:
+        _apply_published_figure_overrides(
+            payload_figures[idx - 1],
+            caption=captions.get(idx),
+            has_caption=idx in captions,
+            layout_fields=per_index_overrides[idx],
+            col_width_mm=col_width_mm,
+        )
     body = {
         "revision": info.get("revision"),
         "content_hash": info.get("content_hash"),
@@ -812,10 +1029,8 @@ def cmd_figures(client: Client, args) -> dict:
         ("span_columns", span_columns),
     )
     has_layout = any(mapping for _, mapping in layout_maps)
-    if has_upload and (captions or has_layout):
-        raise CliError(
-            "用 --replace-figure / --add-figure 换图时不能同时写 --caption 或版式参数；换图保存后再单独调整。"
-        )
+    if has_upload and (getattr(args, "use", None) or getattr(args, "keep", False) or getattr(args, "none", False)):
+        raise CliError("用 --replace-figure / --add-figure 换图时不能同时使用 --use、--keep 或 --none。")
     pure_layout_only = (
         not getattr(args, "use", None)
         and not getattr(args, "none", False)
@@ -829,8 +1044,30 @@ def cmd_figures(client: Client, args) -> dict:
     if has_upload:
         publication = question.get("publication") or {}
         if publication.get("id"):
-            return _save_published_uploaded_figures(client, question, str(publication["id"]), replace_files, add_files)
-        return _save_draft_uploaded_figures(client, question, replace_files, add_files)
+            return _save_published_uploaded_figures(
+                client,
+                question,
+                str(publication["id"]),
+                replace_files,
+                add_files,
+                captions=captions,
+                layout_maps=layout_maps,
+                paper_size=paper_size,
+                columns=columns,
+                seal_line=seal_line,
+            )
+        return _save_draft_uploaded_figures(
+            client,
+            question,
+            replace_files,
+            add_files,
+            captions=captions,
+            layout_maps=layout_maps,
+            paper_size=paper_size,
+            columns=columns,
+            seal_line=seal_line,
+            tag=tag,
+        )
 
     if args.none:
         if captions or has_layout:
