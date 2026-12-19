@@ -491,10 +491,13 @@ def prepare(paper: Paper, mode: str) -> Paper:
         if len(scopes) > 1:
             # Reuse the existing restart detector before the single-exam
             # segmenter can absorb a later paper into the previous one's tail.
+            # Keep suggested_scopes on the plan/structure so UI and external Agents
+            # can directly reuse the detected multi-scope boundaries without rescanning.
             plan.update(
                 mode="manual",
                 native_numbering_fallback=True,
                 local_scope_count=len(scopes),
+                suggested_scopes=scopes,
                 fallback_reason=MULTI_PAPER_MANUAL_REASON,
             )
             plan["pages"] = [{**page, "mode": "manual"} for page in plan["pages"]]
@@ -508,7 +511,16 @@ def prepare(paper: Paper, mode: str) -> Paper:
         plan_copy = deepcopy(plan)
         paper.processing_plan = plan_copy
         paper.status, paper.error = Paper.Status.READY, ""
-        paper.save(update_fields=["processing_plan", "render_path", "pages", "status", "error", "updated_at"])
+        save_fields = ["processing_plan", "render_path", "pages", "status", "error", "updated_at"]
+        if plan_copy.get("suggested_scopes"):
+            paper.structure = {
+                **(paper.structure or {}),
+                "suggested_scopes": plan_copy["suggested_scopes"],
+                "multi_scope_detected": True,
+                "source": "native_local",
+            }
+            save_fields.append("structure")
+        paper.save(update_fields=save_fields)
         group = QuestionGroup.objects.create(
             paper=paper,
             title=paper.display_name,

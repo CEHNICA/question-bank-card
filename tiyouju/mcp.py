@@ -30,6 +30,7 @@ from .folders import SORT_MODES
 from .ingest import (
     card_detail,
     cmd_approve,
+    cmd_batch_fix,
     cmd_cards,
     cmd_figure_layout,
     cmd_figures,
@@ -81,6 +82,7 @@ MCP_CORE_TOOL_NAMES = frozenset(
         "list_cards",
         "show_card",
         "fix_card",
+        "batch_fix_cards",
         "set_figures",
         "approve_cards",
         "publish_paper",
@@ -188,6 +190,10 @@ MCP_TOOLS = [
                     "type": "boolean",
                     "description": "默认false；仅保留原页及版面扫描块(blocks)，跳过自动切题与自动分组停在READY，供助手自主探查切题",
                 },
+                "archive_only": {
+                    "type": "boolean",
+                    "description": "默认false；仅收档入库（跳过切题与识读队列），原卷立即就绪供浏览和按需抽题",
+                },
             },
             ["paths"],
         ),
@@ -250,6 +256,61 @@ MCP_TOOLS = [
                 "clear_links": {"type": "boolean", "description": "清空本题参考链接"},
             },
             ["paper", "card"],
+        ),
+    ),
+    (
+        "batch_fix_cards",
+        "批量修改同一份试卷的多道草稿题（单次最多 500 条）。逐条独立执行并汇总成功/失败明细；严格遵守红线，已入库题自动跳过拒绝而不篡改正式题库。",
+        _schema(
+            {
+                "paper": PAPER,
+                "items": {
+                    "type": "array",
+                    "minItems": 1,
+                    "maxItems": 500,
+                    "description": "待改草稿题列表，每项须含 card（题号或 #id），以及 stem/options/type/answer/analysis/origin/section/links/clear_links/force 等要改字段",
+                    "items": {
+                        "type": "object",
+                        "properties": {
+                            "card": CARD,
+                            "stem": {"type": "string"},
+                            "options": {
+                                "type": "object",
+                                "description": '选项映射，例如 {"B": "-3"}；值为空字符串表示删掉该选项',
+                                "additionalProperties": {"type": "string"},
+                            },
+                            "type": {"type": "string", "enum": list(TYPES)},
+                            "answer": {"type": "string"},
+                            "analysis": {"type": "string"},
+                            "origin": {"type": "string"},
+                            "section": {"type": "string"},
+                            "links": {
+                                "type": "array",
+                                "items": {
+                                    "type": "object",
+                                    "properties": {
+                                        "url": {"type": "string"},
+                                        "label": {"type": "string"},
+                                        "published_at": {"type": "string"},
+                                        "t": {"type": "integer"},
+                                        "t_end": {"type": "integer"},
+                                    },
+                                    "required": ["url"],
+                                },
+                            },
+                            "clear_links": {"type": "boolean"},
+                            "force": {"type": "boolean"},
+                        },
+                        "required": ["card"],
+                        "additionalProperties": False,
+                    },
+                },
+                "force": {
+                    "type": "boolean",
+                    "description": "默认 false；是否允许修改人工通过的草稿题（仍严格拒绝已入库题）",
+                },
+            },
+            ["paper", "items"],
         ),
     ),
     (
@@ -1142,6 +1203,7 @@ def mcp_call(client: Client, name: str, arguments: dict) -> tuple[dict | list, l
                 allow_cloud=a.get("allow_cloud") is True,
                 cut_only=bool(a.get("cut_only")),
                 scan_only=bool(a.get("scan_only")),
+                archive_only=bool(a.get("archive_only")),
                 wait=False,
                 timeout=0,
             ),
@@ -1181,6 +1243,10 @@ def mcp_call(client: Client, name: str, arguments: dict) -> tuple[dict | list, l
                 link=a.get("links") or [],
                 clear_links=bool(a.get("clear_links")),
             ),
+        ), []
+    if name == "batch_fix_cards":
+        return cmd_batch_fix(
+            client, _ns(paper=a.get("paper", ""), items=a.get("items"), file=None, force=bool(a.get("force")))
         ), []
     if name == "set_figures":
 

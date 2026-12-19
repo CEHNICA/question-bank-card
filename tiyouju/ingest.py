@@ -81,15 +81,28 @@ def cmd_upload(client: Client, args) -> dict:
     parse_mode = getattr(args, "parse_mode", None) or "auto"
     if parse_mode not in {"auto", "manual", "native", "mineru"}:
         raise CliError("处理方式只能是 auto、manual、native 或 mineru")
+    archive_only = getattr(args, "archive_only", False) is True
+    allow_cloud = getattr(args, "allow_cloud", False) is True
+    cut_only = getattr(args, "cut_only", False) is True
+    scan_only = getattr(args, "scan_only", False) is True
+    if archive_only:
+        if parse_mode not in {"auto", "manual"} or allow_cloud or cut_only or scan_only:
+            raise CliError(
+                "--archive-only 仅归档原卷，不能与 --parse-mode native/mineru、--allow-cloud、--cut-only 或 --scan-only 同时使用"
+            )
+        parse_mode = "manual"
+        parameters["archive_only"] = "1"
     parameters["parse_mode"] = parse_mode
-    parameters["allow_cloud"] = "1" if getattr(args, "allow_cloud", False) is True else "0"
-    if getattr(args, "cut_only", False) is True:
+    parameters["allow_cloud"] = "1" if allow_cloud else "0"
+    if cut_only:
         parameters["cut_only"] = "1"
-    if getattr(args, "scan_only", False) is True:
+    if scan_only:
         parameters["scan_only"] = "1"
     result = client.upload(files, parameters)
     paper = result["paper"]
     summary = {"paper": paper_summary(paper), "duplicate": bool(result.get("duplicate"))}
+    if archive_only:
+        summary["archive_only"] = True
     if args.wait:
         summary["wait"] = wait_for(client, paper, args.timeout, quiet=args.json)
     return summary
@@ -103,7 +116,12 @@ def show_upload(result: dict) -> str:
         text += "\n" + show_wait(result["wait"])
     else:
         plan = paper.get("processing_plan") or {}
-        if plan.get("scan_only"):
+        if result.get("archive_only") or plan.get("archive_only"):
+            text += (
+                f"\n已仅收档（archive_only），跳过切题与识读队列；原卷已就绪，可随时在软件浏览原页或按需用 "
+                f"`tiyouju pages {short(paper['id'])}` / `tiyouju cut {short(paper['id'])}` 抽取单题。"
+            )
+        elif plan.get("scan_only"):
             text += f"\n已启用仅扫描模式（scan_only）；就绪后可用 `tiyouju blocks {short(paper['id'])} --json` 或 `tiyouju pages {short(paper['id'])} --grid` 探查并切题。"
         elif plan.get("cut_only"):
             text += f"\n已启用只切题模式（cut_only）；`tiyouju wait {short(paper['id'])}` 等切完，用 `tiyouju cards {short(paper['id'])} --json` 复核跨页/双栏/漏切与配图，需要转文字的题用 `tiyouju read-cuts {short(paper['id'])}`。"
@@ -433,10 +451,7 @@ def guard_human(question: dict, force: bool) -> None:
         )
 
 
-def cmd_fix(client: Client, args) -> dict:
-    paper = find_paper(client, args.paper)
-    detail = paper_detail(client, paper)
-    question = find_card(detail, args.card)
+def _fix_single_card(client: Client, question: dict, args) -> dict:
     stem = read_text_arg(args.stem, args.stem_file)
     options = dict(question.get("options") or {})
     for item in args.option or []:
@@ -512,6 +527,167 @@ def cmd_fix(client: Client, args) -> dict:
     if links_given:
         saved = save_links()
     return {"saved": True, **card_summary(saved), "options": saved.get("options") or {}}
+
+
+def cmd_fix(client: Client, args) -> dict:
+    paper = find_paper(client, args.paper)
+    detail = paper_detail(client, paper)
+    question = find_card(detail, args.card)
+    return _fix_single_card(client, question, args)
+
+
+def _load_batch_fix_items(args) -> list[dict]:
+    items = getattr(args, "items", None)
+    if items is not None:
+        if not isinstance(items, list) or not items:
+            raise CliError("items 必须是非空数组。")
+        if len(items) > 500:
+            raise CliError("单次最多批量修改 500 道草稿题。")
+        return items
+    file_arg = getattr(args, "file", None)
+    if not file_arg:
+        raise CliError("请提供 --file JSON 路径或 items 数组。")
+    raw_text = sys.stdin.read() if file_arg == "-" else Path(file_arg).expanduser().read_text(encoding="utf-8")
+    try:
+        parsed = json.loads(raw_text)
+    except ValueError as err:
+        raise CliError(f"JSON 格式有误：{err}") from err
+    if isinstance(parsed, dict):
+        parsed = parsed.get("items")
+    if not isinstance(parsed, list) or not parsed:
+        raise CliError("批量修改文件须为非空数组，或包含非空 items 数组的对象。")
+    if len(parsed) > 500:
+        raise CliError("单次最多批量修改 500 道草稿题。")
+    return parsed
+
+
+def _is_published_card(question: dict) -> bool:
+    return bool(question.get("publication") or question.get("published"))
+
+
+def cmd_batch_fix(client: Client, args) -> dict:
+    import argparse
+
+    items = _load_batch_fix_items(args)
+    paper = find_paper(client, args.paper)
+    detail = paper_detail(client, paper)
+    default_force = bool(getattr(args, "force", False))
+    results: list[dict] = []
+    updated: list[dict] = []
+    failed: list[dict] = []
+    skipped_published_count = 0
+
+    for idx, raw_item in enumerate(items, start=1):
+        if not isinstance(raw_item, dict):
+            entry = {"index": idx, "card": "", "ok": False, "code": "invalid_item", "error": "条目必须是对象。"}
+            results.append(entry)
+            failed.append(entry)
+            continue
+        card_ref = str(raw_item.get("card") or "").strip()
+        if not card_ref:
+            entry = {"index": idx, "card": "", "ok": False, "code": "missing_card", "error": "缺少 card 题号或 #id。"}
+            results.append(entry)
+            failed.append(entry)
+            continue
+        try:
+            question = find_card(detail, card_ref)
+        except CliError as err:
+            entry = {
+                "index": idx,
+                "card": card_ref,
+                "ok": False,
+                "code": err.error_code or "card_not_found",
+                "error": str(err),
+            }
+            results.append(entry)
+            failed.append(entry)
+            continue
+
+        if _is_published_card(question):
+            skipped_published_count += 1
+            entry = {
+                "index": idx,
+                "card": card_ref,
+                "id": question.get("id"),
+                "number": question.get("number"),
+                "ok": False,
+                "code": "published_card_readonly",
+                "error": "这道题已入库，batch_fix_cards 仅允许修改草稿题；已入库题请改用 propose_question_change 提提案。",
+            }
+            results.append(entry)
+            failed.append(entry)
+            continue
+
+        raw_options = raw_item.get("options")
+        if raw_options is not None and not isinstance(raw_options, dict):
+            entry = {
+                "index": idx,
+                "card": card_ref,
+                "id": question.get("id"),
+                "ok": False,
+                "code": "invalid_options",
+                "error": "options 必须是选项字母到内容的对象。",
+            }
+            results.append(entry)
+            failed.append(entry)
+            continue
+        options_dict = raw_options or {}
+        item_ns = argparse.Namespace(
+            stem=raw_item.get("stem"),
+            stem_file=None,
+            option=[f"{key}={value}" for key, value in options_dict.items() if str(value).strip()],
+            clear_option=[key for key, value in options_dict.items() if not str(value).strip()],
+            type=raw_item.get("type"),
+            answer=raw_item.get("answer"),
+            analysis=raw_item.get("analysis"),
+            origin=raw_item.get("origin"),
+            section=raw_item.get("section"),
+            link=raw_item.get("links") or [],
+            clear_links=bool(raw_item.get("clear_links", False)),
+            force=bool(raw_item.get("force", default_force)),
+        )
+        try:
+            saved = _fix_single_card(client, question, item_ns)
+        except CliError as err:
+            entry = {
+                "index": idx,
+                "card": card_ref,
+                "id": question.get("id"),
+                "number": question.get("number"),
+                "ok": False,
+                "code": err.error_code or "fix_failed",
+                "error": str(err),
+            }
+            results.append(entry)
+            failed.append(entry)
+            continue
+        entry = {"index": idx, "card": card_ref, "ok": True, **saved}
+        results.append(entry)
+        updated.append(entry)
+
+    return {
+        "paper": paper_summary(paper),
+        "total": len(items),
+        "updated_count": len(updated),
+        "failed_count": len(failed),
+        "skipped_published_count": skipped_published_count,
+        "results": results,
+        "updated": updated,
+        "failed": failed,
+    }
+
+
+def show_batch_fix(result: dict) -> str:
+    head = (
+        f"批量修改草稿题完成：共 {result['total']} 条，成功 {result['updated_count']} 条，"
+        f"失败/跳过 {result['failed_count']} 条"
+    )
+    if result.get("skipped_published_count"):
+        head += f"（其中已入库跳过 {result['skipped_published_count']} 条）"
+    lines = [head + "。"]
+    for item in result.get("failed") or []:
+        lines.append(f"  - 第 {item.get('index')} 项（{item.get('card') or '?'}）：{item.get('error')}")
+    return "\n".join(lines)
 
 
 def show_fix(result: dict) -> str:

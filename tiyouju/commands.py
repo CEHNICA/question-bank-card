@@ -25,6 +25,7 @@ from .core import DEFAULT_AGENT, FILTERS, TYPES, VERSION
 from .folders import SORT_MODES, cmd_folders, show_folders
 from .ingest import (
     cmd_approve,
+    cmd_batch_fix,
     cmd_cards,
     cmd_figure_layout,
     cmd_figures,
@@ -38,6 +39,7 @@ from .ingest import (
     cmd_upload,
     cmd_wait,
     show_approve,
+    show_batch_fix,
     show_card,
     show_cards,
     show_figure_layout,
@@ -139,6 +141,7 @@ SHOWERS = {
     "cards": show_cards,
     "show": show_card,
     "fix": show_fix,
+    "batch-fix": show_batch_fix,
     "figures": show_figures,
     "figure_layout": show_figure_layout,
     "figure-layout": show_figure_layout,
@@ -275,6 +278,9 @@ def build_parser() -> argparse.ArgumentParser:
     upload.add_argument(
         "--scan-only", action="store_true", help="仅保留原页与版面扫描块(blocks)，跳过自动切题与分组停在READY"
     )
+    upload.add_argument(
+        "--archive-only", action="store_true", help="仅收档入库（跳过切题与识读队列），原卷立即就绪供浏览和按需抽题"
+    )
     upload.add_argument("--wait", action="store_true", help="上传后等它读完")
     upload.add_argument("--timeout", type=int, default=3600)
 
@@ -399,6 +405,11 @@ def build_parser() -> argparse.ArgumentParser:
     )
     fix.add_argument("--clear-links", action="store_true", help="清空本题参考链接")
     fix.add_argument("--force", action="store_true", help="使用者已人工通过的题也改（只在使用者要求时用）")
+
+    bfix = sub.add_parser("batch-fix", parents=[common], help="批量修改多道草稿题（严格跳过已入库题）")
+    bfix.add_argument("paper")
+    bfix.add_argument("--file", required=True, help="UTF-8 JSON 文件路径（- 表示标准输入）：数组或含 items 的对象")
+    bfix.add_argument("--force", action="store_true", help="允许修改人工通过的草稿题（仍严格拒绝已入库题）")
 
     figures = sub.add_parser(
         "figures", parents=[common], help="处理配图与配图版式（尺寸/排法/对齐/锚点/同行/编号/批量）"
@@ -834,6 +845,7 @@ COMMANDS = {
     "cards": cmd_cards,
     "show": cmd_show,
     "fix": cmd_fix,
+    "batch-fix": cmd_batch_fix,
     "figures": cmd_figures,
     "figure_layout": cmd_figure_layout,
     "figure-layout": cmd_figure_layout,
