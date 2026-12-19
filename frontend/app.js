@@ -714,7 +714,8 @@ const QBFigureJoin = (() => {
         ...(typeof box.layout === "string" && box.layout ? { layout: box.layout } : {}),
         ...(typeof box.width_mm === "number" && Number.isFinite(box.width_mm) ? { width_mm: box.width_mm } : {}),
         ...(typeof box.align === "string" && box.align ? { align: box.align } : {}),
-        ...(typeof box.anchor === "string" ? { anchor: box.anchor, ...(box.anchor_host ? { anchor_host: box.anchor_host } : {}) } : {}),
+        ...(typeof box.anchor === "string" ? { anchor: box.anchor } : {}),
+        ...(((box.slot === "stem" && (box.anchor_host === "analysis" || box.anchor_host === "stem")) || (typeof box.anchor === "string" && box.anchor_host)) ? { anchor_host: box.anchor_host } : {}),
         ...(typeof box.row_group === "string" ? { row_group: box.row_group } : {})
       };
       hosts.set(box, item);
@@ -6275,6 +6276,7 @@ if (typeof window !== "undefined" && typeof document !== "undefined") {
   function confirmedFigurePayload(q) {
     const figures = (q.figures || []).map((figure) => ({
       page_idx: figure.page_idx, bbox: [...figure.bbox], slot: figure.slot || "stem",
+      ...(figure.slot === "stem" && figure.anchor_host === "analysis" ? { anchor_host: "analysis" } : {}),
       ...(figure.label_offset ? { label_offset: { ...figure.label_offset } } : {}),
       ...(() => {
         if (hasFigureCandidateKey(q, figure.candidate_key)) return { candidate_key: figure.candidate_key };
@@ -9276,7 +9278,9 @@ if (typeof window !== "undefined" && typeof document !== "undefined") {
               ...(prevDraft[idx].width_mm !== undefined ? { width_mm: prevDraft[idx].width_mm } : {}),
               ...(prevDraft[idx].layout ? { layout: prevDraft[idx].layout } : {}),
               ...(prevDraft[idx].align ? { align: prevDraft[idx].align } : {}),
-              ...(prevDraft[idx].anchor ? { anchor: prevDraft[idx].anchor, anchor_host: prevDraft[idx].anchor_host || "stem" } : {}),
+              ...(prevDraft[idx].anchor ? { anchor: prevDraft[idx].anchor } : {}),
+              ...(prevDraft[idx].anchor || (prevDraft[idx].slot === "stem" && prevDraft[idx].anchor_host === "analysis")
+                ? { anchor_host: prevDraft[idx].anchor_host === "analysis" ? "analysis" : "stem" } : {}),
               ...(prevDraft[idx].row_group ? { row_group: prevDraft[idx].row_group } : {}),
             } : { ...fig }));
             q.figure_review = updated.figure_review;
@@ -10323,8 +10327,9 @@ if (typeof window !== "undefined" && typeof document !== "undefined") {
         ...(typeof f.layout === "string" && f.layout ? { layout: f.layout } : {}),
         ...(typeof f.width_mm === "number" && Number.isFinite(f.width_mm) ? { width_mm: f.width_mm } : {}),
         ...(typeof f.align === "string" && f.align ? { align: f.align } : {}),
-        ...(typeof f.anchor === "string" && f.anchor.trim()
-          ? { anchor: f.anchor.trim(), anchor_host: f.anchor_host === "analysis" ? "analysis" : "stem" } : {}),
+        ...(typeof f.anchor === "string" && f.anchor.trim() ? { anchor: f.anchor.trim() } : {}),
+        ...(((f.slot === "stem" && f.anchor_host === "analysis") || (typeof f.anchor === "string" && f.anchor.trim()))
+          ? { anchor_host: f.anchor_host === "analysis" ? "analysis" : "stem" } : {}),
         ...(typeof f.row_group === "string" && f.row_group.trim() ? { row_group: f.row_group.trim() } : {})
       };
       // A stitched figure opens as its pieces; the lower ones stay joined.
@@ -10960,7 +10965,7 @@ if (typeof window !== "undefined" && typeof document !== "undefined") {
     dialog.pendingFigure = target.kind === "new" ? target : null;
     const menu = $("figureSlotMenu");
     const existing = target.kind === "existing" ? dialog.boxes[target.index] : null;
-    const current = existing ? (existing.join && joinHost(existing) ? "join" : existing.slot) : null;
+    const current = existing ? (existing.join && joinHost(existing) ? "join" : (existing.slot === "stem" && existing.anchor_host === "analysis" ? "analysis" : existing.slot)) : null;
     menu.querySelectorAll("[data-figure-slot]").forEach((item) => {
       item.setAttribute("aria-checked", String(item.dataset.figureSlot === current));
     });
@@ -11003,8 +11008,17 @@ if (typeof window !== "undefined" && typeof document !== "undefined") {
         dialog.selected = null;
         renderPageTabs();
         toast("这张图已标记为无关，保存后不会再次作为候选图出现");
+      } else if (slot === "analysis") {
+        box.slot = "stem";
+        box.anchor_host = "analysis";
+        delete box.join;
+        dialog.selected = target.index;
+        toast("已标记为解析配图：仅跟随解析展示，不出现在题干中");
       } else {
+        const keepStemHost = slot === "stem" && (box.anchor_host === "analysis" || box.anchor_host === "stem");
         box.slot = slot;
+        if (keepStemHost) box.anchor_host = "stem";
+        else delete box.anchor_host;
         delete box.join;
         dialog.selected = target.index;
       }
@@ -11024,6 +11038,14 @@ if (typeof window !== "undefined" && typeof document !== "undefined") {
         dialog.selected = dialog.boxes.length - 1;
         renderPageTabs();
         toast("保存后这两块会拼成一张图");
+      } else if (slot === "analysis") {
+        dialog.boxes.push({
+          ...pending, bbox: [...pending.bbox], slot: "stem", anchor_host: "analysis",
+          ...(target.candidateKey ? { candidate_key: target.candidateKey } : {})
+        });
+        dialog.selected = dialog.boxes.length - 1;
+        renderPageTabs();
+        toast("已标记为解析配图：仅跟随解析展示，不出现在题干中");
       } else {
         dialog.boxes.push({
           ...pending, bbox: [...pending.bbox], slot,
@@ -11492,7 +11514,7 @@ if (typeof window !== "undefined" && typeof document !== "undefined") {
   $("figureSlotMenu").querySelector("[data-figure-slot-cancel]").addEventListener("click", () => {
     closeFigureSlotMenu({ cancelPending: true, rerender: true });
   });
-  const SLOT_KEYS = { s: "stem", a: "A", b: "B", c: "C", d: "D", e: "E", f: "F", g: "G", h: "H", x: "irrelevant", j: "join" };
+  const SLOT_KEYS = { s: "stem", a: "A", b: "B", c: "C", d: "D", e: "E", f: "F", g: "G", h: "H", p: "analysis", x: "irrelevant", j: "join" };
   $("figureSlotMenu").addEventListener("keydown", (event) => {
     if (dialog.saving || event.isComposing || event.keyCode === 229) return;
     if (event.key === "Escape") {
@@ -11644,10 +11666,11 @@ if (typeof window !== "undefined" && typeof document !== "undefined") {
       node.setAttribute("role", "group");
       const joined = dialog.mode === "figures" && box.join && joinHost(box);
       if (joined) node.classList.add("joined");
-      node.setAttribute("aria-label", `${dialog.mode === "figures" ? (joined ? "接在上一张图下面的一块" : (SLOT_NAMES[box.slot] || box.slot) + "配图")
+      const isAnalysis = dialog.mode === "figures" && !joined && box.slot === "stem" && box.anchor_host === "analysis";
+      node.setAttribute("aria-label", `${dialog.mode === "figures" ? (joined ? "接在上一张图下面的一块" : isAnalysis ? "解析配图" : (SLOT_NAMES[box.slot] || box.slot) + "配图")
         : dialog.mode === "read" ? "要识读的这一块" : `第 ${index + 1} 段范围`}；方向键移动，Delete 删除`);
-      const shortLabel = joined ? "接" : box.slot === "stem" ? "题" : box.slot;
-      const fullLabel = joined ? `接在上一张图下面（${SLOT_NAMES[joined.slot] || joined.slot}）` : SLOT_NAMES[box.slot] || box.slot;
+      const shortLabel = joined ? "接" : isAnalysis ? "解" : box.slot === "stem" ? "题" : box.slot;
+      const fullLabel = joined ? `接在上一张图下面（${SLOT_NAMES[joined.slot] || joined.slot}）` : isAnalysis ? "解析" : SLOT_NAMES[box.slot] || box.slot;
       const label = el("button", "box-label", dialog.mode === "figures"
         ? (dialog.selected === index ? fullLabel : shortLabel) : dialog.mode === "read" ? "识读这一块" : `第 ${index + 1} 段`);
       label.type = "button";

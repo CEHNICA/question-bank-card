@@ -616,6 +616,8 @@ def _content_figure(figure: dict) -> dict:
     if isinstance(anchor, str) and anchor.strip():
         item["anchor"] = anchor
         item["anchor_host"] = "analysis" if figure.get("anchor_host") == "analysis" else "stem"
+    elif item["slot"] == "stem" and figure.get("anchor_host") == "analysis":
+        item["anchor_host"] = "analysis"
     # 题目配图的排法也是显示元数据：right/left 让题干文字绕图，block 保持整行。
     # 它不参与 content_hash，也不改变裁图身份。
     layout = figure.get("layout")

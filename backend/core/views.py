@@ -4764,6 +4764,8 @@ def question_action(request, question_id, action: str):
                             cleaned_item["anchor_host"] = (
                                 "analysis" if previous.get("anchor_host") == "analysis" else "stem"
                             )
+                        elif previous.get("anchor_host") == "analysis":
+                            cleaned_item["anchor_host"] = "analysis"
                         if prev_group := library._optional_figure_row_group(previous):
                             cleaned_item["row_group"] = prev_group
                         if previous.get("span_columns") is True:
@@ -4800,6 +4802,11 @@ def question_action(request, question_id, action: str):
                         )
                     except figure_layout_api.FigureLayoutError as error:
                         return JsonResponse(error.to_dict(), status=error.status)
+                if cleaned_item["slot"] == "stem" and "anchor_host" in item and not cleaned_item.get("anchor"):
+                    if item.get("anchor_host") == "analysis":
+                        cleaned_item["anchor_host"] = "analysis"
+                    elif item.get("anchor_host") in {"", "stem", None}:
+                        cleaned_item.pop("anchor_host", None)
                 cleaned.append(cleaned_item)
             selected_candidate_keys = {
                 canonical_candidate_key(piece["candidate_key"])
