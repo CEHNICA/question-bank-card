@@ -103,3 +103,32 @@ test("历史回复保留数学正文，折叠自动提示，隔离不完整的�
   assert.equal(result[4].suggestion, tips[4].suggestion);
   assert.equal(tips[3].suggestion, "稍等");
 });
+
+test("Codex 只在主动请求下工作，保留现有模式和快脑路径", () => {
+  const ctx = {};
+  vm.runInNewContext(isolate("wantsCodex"), ctx);
+  const choose = ctx.wantsCodex;
+  for (const mode of ["hybrid","codex","native"]) {
+    for (const auto of ["auto_watch", "auto_greeting", "auto_answer_mark","auto_pause"]) {
+      assert.equal(choose(mode,auto,"为什么",true),false);
+    }
+  }
+  assert.equal(choose("native","done_check","",true),false);
+  assert.equal(choose("codex","manual_check","",false),true);
+  assert.equal(choose("hybrid","manual_check","",false),false);
+  assert.equal(choose("hybrid","done_check","",false),true);
+  assert.equal(choose("hybrid","user_question","你好",false),false);
+  assert.equal(choose("hybrid","user_question","比较两种方法",false),true);
+  assert.equal(choose("hybrid","user_question","这一步呢",false,"codex"),true);
+  assert.equal(choose("hybrid","user_question","看这里",true),true);
+});
+
+test("仅 Codex 模式在自主监视器仍有待处理回调时也保持静默", () => {
+  const {ctx,requests,tick}=harness();
+  ctx.state.tutorRoute="codex";
+  ctx.scheduleBoardGreeting(ctx.state.board);
+  ctx.scheduleSilentPrethink(ctx.state.board);
+  ctx.triggerSilentDream("idle");
+  for (let i=0;i<3600;i++) tick();
+  assert.deepEqual(requests,[]);
+});

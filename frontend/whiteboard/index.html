@@ -27,8 +27,15 @@
   <script defer src="/whiteboard-stickers.js"></script>
   <script defer src="/whiteboard-ink-engine.js?v=2"></script>
   <script defer src="/whiteboard-perf.js?v=1"></script>
-  <script defer src="/whiteboard.js?v=14"></script>
+  <script defer src="/whiteboard.js?v=15"></script>
   <style>
+    .wb-codex-bar {display:flex;align-items:center;flex-wrap:wrap;gap:6px;padding:0 1px;font-size:12px;color:#695546}
+    .wb-codex-bar select {max-width:100%;padding:4px 7px;border:1px solid #c1dbce;border-radius:10px;background:#f0f9f4;color:#185b43;font:inherit;font-weight:600}
+    .wb-codex-bar button {border:0;background:transparent;color:#685543;cursor:pointer;font:inherit}
+    .wb-codex-bar #wbCodexStop {margin-left:auto;background:#fff0ec;color:#972e12;padding:3px 8px;border-radius:9px}
+    .wb-codex-bar button[hidden], #wbCodexHelp[hidden] {display:none!important}
+    #wbCodexHelp {color:#735b4a;font-size:11px;line-height:1.5;padding:0 2px}
+    .wb-codex-author {display:block;color:#166046;font:600 11px/1.6 system-ui;margin-bottom:5px}
     .wb-journal-tools {display:flex; gap:6px; align-items:center; flex-wrap:wrap}
     .wb-journal-tools small {font-size:11px;color:#796351;margin-left:auto}
     #wbJournal {box-sizing:border-box; width:min(610px,94vw); max-height:88vh; overflow:auto;
@@ -1024,6 +1031,16 @@
           </div>
 
           <div id="wbComposerBox" class="wb-composer">
+            <div class="wb-codex-bar">
+              <select id="wbTutorRoute" aria-label="伴学引擎">
+                <option value="hybrid">快脑 + Codex</option>
+                <option value="codex">仅 Codex</option>
+                <option value="native">原伴学设置</option>
+              </select>
+              <button id="wbCodexStatus" type="button" title="检查本机连接，不调用模型" aria-live="polite">检查连接</button>
+              <button id="wbCodexStop" type="button" hidden>停止</button>
+            </div>
+            <div id="wbCodexHelp"></div>
             <div class="wb-journal-tools">
               <button type="button" id="wbExplain" class="wb-inline-chip is-primary" data-tip="发送输入框里的问题并要求详讲。留空时详讲上一条回复">展开讲</button>
               <button type="button" id="wbJournalOpen" class="wb-inline-chip" data-tip="记录想法、保留板书和导出本题记录，不发送给模型">记想法</button>

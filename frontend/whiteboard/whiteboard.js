@@ -377,6 +377,8 @@
     companionBusy: false,
     companionBusyBrain: '',
     companionBusyIsAuto: false,
+    tutorRoute: 'hybrid',
+    codexStarted: 0,
     companionReviewRequested: false,
     companionRetry: null,
     autoInkCount: 0,
@@ -10953,7 +10955,7 @@
 
   // 所有后台入口（包括延时回调）使用同一许可。手动请求始终可用。
   function canObserveBoard() {
-    return Boolean(state.companionPluginActive && state.companionOpen && state.board &&
+    return Boolean(state.tutorRoute !== 'codex' && state.companionPluginActive && state.companionOpen && state.board &&
       !document.hidden && state.monitor?.getMode?.() === 'restrained' &&
       !state.monitor.isSnoozed?.() && !state.companionReviewRequested);
   }
@@ -11261,6 +11263,7 @@
     state.companionTips = Array.isArray(boardData.companion_state?.tips)
       ? restoreCompanionTips(boardData.companion_state.tips)
       : [];
+    void restoreCodexTurns(boardData, state.companionSeq);
 
     const editor = mountEditor();
     if (!editor) return;
@@ -11439,9 +11442,16 @@
     const sched = typeof state.monitor.scheduleInfo === 'function' ? state.monitor.scheduleInfo(now) : null;
     const nodActive = Boolean(state.quietNodText && state.quietNodUntil > now);
     const modelConnected = Boolean(state.companionApi && (state.companionApi.api_ready || state.companionApi.fast_brain?.ready));
+    if (els.codexStop) {
+      els.codexStop.hidden = state.companionBusyBrain !== 'codex';
+      els.tutorRoute.disabled = state.companionBusy;
+    }
     if (els.rhythmPhase) {
       if (state.companionBusy) {
-        if (state.companionBusyBrain === 'deep') {
+        if (state.companionBusyBrain === 'codex') {
+          const seconds = Math.floor((now - state.codexStarted) / 1000);
+          els.rhythmPhase.textContent = 'Codex 核对中 · ' + seconds + ' 秒';
+        } else if (state.companionBusyBrain === 'deep') {
           els.rhythmPhase.textContent = state.activeThinkingCaption || '正在仔细思考…';
         } else {
           els.rhythmPhase.textContent = '正在看一眼画布…';
@@ -11826,7 +11836,7 @@
         ? '仅慢脑'
         : '双脑';
     if (els.brainPillText) {
-      els.brainPillText.textContent = pillLabel;
+      els.brainPillText.textContent = state.tutorRoute === 'native' ? pillLabel : '原模型';
     }
     const fastReady = Boolean(api.fast_brain?.ready);
     const slowReady = Boolean(api.deep_brain?.ready);
@@ -12726,7 +12736,7 @@
     panel.setAttribute('role', 'status');
     const desc = document.createElement('div');
     desc.className = 'wb-tip-body';
-    desc.textContent = failure.deep ? '深入核对未完成，前面的回复仅供参考。' : '这次没有收到完整回复。';
+    desc.textContent = failure.reason || (failure.deep ? '深入核对未完成，前面的回复仅供参考。' : '这次没有收到完整回复。');
     if (!failure.hasBubble && failure.options.userMessage) desc.textContent += ' ' + failure.options.userMessage;
     if (failure.options.userImageDataUrl) desc.textContent += '（含附图）';
     const actions = document.createElement('div');
@@ -12776,8 +12786,8 @@
     return journalDB;
   }
 
-  async function addJournalEvent(board, role, text, image = '') {
-    const entry = { topic: journalKey(board), board: board.id, at: new Date().toISOString(), role, text, image };
+  async function addJournalEvent(board, role, text, image = '', turn = null) {
+    const entry = { topic: journalKey(board), board: board.id, at: new Date().toISOString(), role, text, image, turn };
     const db = await openJournalDB();
     await new Promise((resolve, reject) => {
       const tx = db.transaction('events', 'readwrite');
@@ -12787,9 +12797,9 @@
     });
   }
 
-  function logDialogue(board, role, text) {
+  function logDialogue(board, role, text, turn = null) {
     if (!text) return;
-    void addJournalEvent(board, role, text).catch(() => {
+    void addJournalEvent(board, role, text, '', turn).catch(() => {
       showToast('本机记录写入失败，请先复制保留本次内容', 'error', 4500);
     });
   }
@@ -13044,6 +13054,12 @@
 
       const body = document.createElement('div');
       body.className = 'wb-tip-body';
+      if (tip.brain === 'codex') {
+        const author = document.createElement('span');
+        author.className = 'wb-codex-author';
+        author.textContent = 'Codex · 详解';
+        body.append(author);
+      }
       const msgText = String(tip.suggestion || tip.headline || '').trim();
       const sg = document.createElement('div');
       sg.className = 'wb-stream-text';
@@ -13371,6 +13387,130 @@
     }
   }
 
+  const CODEX_BRIDGE = 'http://127.0.0.1:18768';
+  const CODEX_CLIENT = 'tiyouju-whiteboard-v1';
+  const CODEX_MODE_KEY = 'tiyouju_wb_tutor_v1';
+
+  function wantsCodex(mode, trigger, message, detailed, lastBrain) {
+    if (mode === 'native' || trigger.startsWith('auto_')) return false;
+    if (mode === 'codex') return true;
+    if (trigger === 'done_check') return true;
+    if (trigger !== 'user_question') return false;
+    return detailed || /为什么|为啥|比较|对比|详[细解]|展开讲|没[听看]懂|反例|完整解|你.{0,5}(错了|不对)|重新核|复盘|证明|深入|等价|讲透|codex/i.test(message)
+      || (lastBrain === 'codex' && /^(继续|那|可是|所以|但是|刚才|这个|这一步|上面|再|还有|怎么|能否|换个|不对)/.test(message));
+  }
+
+  async function restoreCodexTurns(board, seq) {
+    try {
+      const rows = await journalEvents(board);
+      if (state.board?.id !== board.id || seq !== state.companionSeq) return;
+      const turns = rows.filter((r) => r.board === board.id && r.turn?.brain === 'codex').slice(-12);
+      if (!turns.length) return;
+      const saved = turns.map((r) => ({
+        ...r.turn, at: r.at, suggestion: r.text, collapsed: false, dismissed: false,
+      }));
+      state.companionTips = [...state.companionTips, ...saved].sort((a, b) =>
+        (Date.parse(a.at) || 0) - (Date.parse(b.at) || 0));
+      renderCompanionFeed();
+    } catch (_) { /* 记录不可用不阻断白板 */ }
+  }
+
+  async function codexHealth() {
+    const status = $('wbCodexStatus');
+    try {
+      const resp = await fetch(CODEX_BRIDGE + '/health', {
+        cache: 'no-store', credentials: 'omit', redirect: 'error', signal: AbortSignal.timeout(2500),
+      });
+      const info = await resp.json();
+      if (!resp.ok || info.app !== CODEX_CLIENT || !info.installed) throw new Error();
+      status.textContent = info.busy ? '服务忙 · 刷新' : '本机已连接';
+      return true;
+    } catch (_) {
+      status.textContent = '未连接 · 重查';
+      return false;
+    }
+  }
+
+  function setupCodexTutor() {
+    const select = $('wbTutorRoute');
+    if (!select) return;
+    const status = $('wbCodexStatus');
+    const help = $('wbCodexHelp');
+    els.tutorRoute = select;
+    els.codexStop = $('wbCodexStop');
+    const applyRoute = () => {
+      state.tutorRoute = select.value;
+      writePref(CODEX_MODE_KEY, select.value);
+      const only = select.value === 'codex';
+      const native = select.value === 'native';
+      if (only) setCompanionMode('manual');
+      if (els.askAttachTeachBtn) els.askAttachTeachBtn.hidden = only || !isCompanionStickersEnabled();
+      const watch = els.companionModeSeg.querySelector('[data-mode="restrained"]');
+      if (watch) watch.disabled = only;
+      status.hidden = native;
+      help.hidden = native;
+      help.textContent = (only ? '主动提问由 Codex 回答。' : '详讲、复盘和深入追问交给 Codex。') +
+        '发送本题、白板、附图和最近对话，使用 ChatGPT 额度。';
+      syncBrainPillUI();
+      if (!native) void codexHealth();
+    };
+    select.value = readPref(CODEX_MODE_KEY, 'hybrid');
+    if (!select.value) select.value = 'hybrid';
+    select.addEventListener('change', applyRoute);
+    status.onclick = async () => {
+      const ok = await codexHealth();
+      showToast(ok ? '已连接本机桥接服务，未消耗模型额度' : '请运行「题有据 · Codex 伴学」再重查', 'info', 3800);
+    };
+    els.codexStop.onclick = () => {
+      if (state.companionBusyBrain !== 'codex') return;
+      logDialogue(state.board, '状态', '已主动停止 Codex 核对');
+      abortPendingDeepThink({ removeStallTip: true });
+      showToast('已停止本次核对', 'info', 1800);
+    };
+    window.addEventListener('pagehide', () => {
+      if (state.companionBusyBrain === 'codex') state.fastAbortController?.abort();
+    });
+    applyRoute();
+  }
+
+  async function askCodex(board, payload, signal) {
+    if (!await codexHealth()) throw new Error('未连接 Codex，请运行「题有据 · Codex 伴学」后重试。');
+    if (signal.aborted) throw new DOMException('已取消', 'AbortError');
+    const content = board.question?.content || {};
+    const history = state.companionTips.filter((item) => !item.dismissed && !item.streaming &&
+      !item.is_bridge && !item.collapsed && !item.trigger?.startsWith('auto_') && item.suggestion)
+      .slice(-4).map((item) => ({
+        student: String(item.user_message || '').slice(0, 1200),
+        tutor: String(item.suggestion).slice(0, 2300),
+      }));
+    const data = {
+      id: crypto.randomUUID(),
+      action: payload.action, message: payload.message, level: payload.level, gesture: payload.gesture,
+      stem: String(content.stem || '').slice(0, 7000),
+      options: JSON.stringify(content.options || []).slice(0, 3500),
+      history, board: payload.snapshot, closeup: payload.closeup, attachment: payload.attachment,
+    };
+    if (!data.board && !data.attachment && data.action !== 'user_question' && data.action !== 'explain') {
+      throw new Error('未获取到板书，请检查白板后重试。');
+    }
+    let result;
+    try {
+      const resp = await fetch(CODEX_BRIDGE + '/lesson', {
+        method: 'POST', credentials: 'omit', redirect: 'error', signal,
+        headers: { 'Content-Type': 'application/json', 'X-TYJ-Client': CODEX_CLIENT },
+        body: JSON.stringify(data),
+      });
+      result = await resp.json();
+      if (!resp.ok) throw new Error(result.error || 'Codex 核对未完成。');
+    } catch (err) {
+      if (err instanceof TypeError) throw new Error('本机 Codex 服务中断，请重新启动后重试。');
+      throw err;
+    }
+    if (result.app !== CODEX_CLIENT || !result.answer?.trim()) throw new Error('Codex 未返回有效正文。');
+    $('wbCodexStatus').textContent = '本机已连接';
+    return { result: { should_speak: true, action: 'soft_whisper', suggestion: result.answer } };
+  }
+
   async function requestCompanionCheck({
     trigger = 'manual_check',
     hintLevel = 1,
@@ -13399,6 +13539,8 @@
         stopAutoObservation();
       }
     }
+    const useCodex = (!teachSticker || state.tutorRoute === 'codex') && wantsCodex(state.tutorRoute, trigger, userMessage,
+      journalMessage !== undefined, state.companionTips.at(-1)?.brain);
     const dualMode = state.companionApi.dual_mode || 'dual';
     const fastReady = Boolean(state.companionApi.fast_brain?.ready);
     const deepReady = Boolean(state.companionApi.deep_brain?.ready);
@@ -13425,17 +13567,18 @@
       logDialogue(journalBoard, role, (question || action) + (userImageDataUrl ? '（含附图，未另存）' : ''));
     }
     const isCurrent = () => seq === state.companionSeq && state.board?.id === boardId;
-    const offerRetry = (deep) => {
+    const offerRetry = (deep, reason = '') => {
       if (isAuto || !isCurrent()) return;
       if (state.pendingUser?.seq === seq) state.pendingUser = null;
       logDialogue(journalBoard, '状态', deep ? '深入核对未完成' : '本次未获得完整回答');
       state.companionRetry = {
-        boardId, deep, hasBubble: state.companionTips.some((item) => item.id === tipId),
+        boardId, deep, reason, hasBubble: state.companionTips.some((item) => item.id === tipId),
         options: { trigger, hintLevel, userMessage, journalMessage, userImageDataUrl, teachSticker, blankPrompt, gesture },
       };
       renderCompanionFeed();
     };
-    const firstBrain = (dualMode === 'deep_only' || !fastReady) ? 'deep' : 'fast';
+    const firstBrain = useCodex ? 'codex' : (dualMode === 'deep_only' || !fastReady) ? 'deep' : 'fast';
+    if (useCodex) state.codexStarted = Date.now();
     if ((userMessage || userImageDataUrl) && !isAuto) {
       state.pendingUser = { seq, text: userMessage, imageUrl: userImageDataUrl };
       renderCompanionFeed();
@@ -13537,7 +13680,10 @@
       }
 
       if (!isCurrent() || (isAuto && !canObserveBoard())) return;
-      const data = await apiStreamCompanion(
+      const data = useCodex ? await askCodex(journalBoard, {
+        action: journalMessage !== undefined ? 'explain' : trigger, message: userMessage,
+        level: hintLevel, gesture: payloadGesture, snapshot, closeup: recentCloseupSnapshot, attachment: userImageDataUrl,
+      }, fastController.signal) : await apiStreamCompanion(
         `/api/whiteboards/${encodeURIComponent(boardId)}/companion/check`,
         {
           trigger,
@@ -13637,7 +13783,11 @@
           (res.need_deep === true && dualMode === 'dual' && !deepReady))) {
         throw new Error('没有收到有效的核对结果');
       }
-      if (!isAuto && !shouldHandoff) logDialogue(journalBoard, '伴学回答', res.suggestion || res.headline);
+      if (useCodex) {
+        logDialogue(journalBoard, 'Codex 详解', res.suggestion, {
+          id: tipId, trigger, brain: 'codex', user_message: userMessage, hint_level: hintLevel,
+        });
+      } else if (!isAuto && !shouldHandoff) logDialogue(journalBoard, '伴学回答', res.suggestion || res.headline);
       const thinkingCaption = String(res.thinking_caption || '').trim() || '思考中…';
 
       if (!shouldHandoff && !data.skipped) {
@@ -13701,7 +13851,7 @@
           renderCompanionFeed();
         }
       } else if ((res.should_speak || shouldHandoff) && hasCardText) {
-        const finalCollapsed = shouldHandoff
+        const finalCollapsed = shouldHandoff || useCodex
           ? false
           : isSilentAuto || window.WhiteboardCompanion.shouldStartCollapsed({
               trigger,
@@ -13788,7 +13938,7 @@
           renderCompanionFeed();
         }
       }
-      if (!shouldHandoff) {
+      if (!shouldHandoff && !useCodex) {
         if (res.avatar_mood) setTransientAvatarMood(res.avatar_mood);
         state.memoryInteractionEpoch += 1;
         if (action === 'celebrate_wrap' || res.status === 'completed') {
@@ -14117,7 +14267,7 @@
         renderCompanionFeed();
       }
       if (!isAuto) {
-        offerRetry(firstBrain === 'deep');
+        offerRetry(firstBrain === 'deep', useCodex ? err.message : '');
         showToast(err.message || '伴学助手暂时不可用', 'error', 3600);
       }
       if (state.monitor) {
@@ -15919,6 +16069,7 @@
       els.askInput.style.height = `${Math.min(92, Math.max(24, els.askInput.scrollHeight))}px`;
     };
     setupStudyJournal();
+    setupCodexTutor();
     const sendQuestion = (detailed = false) => {
       if (!state.board) return;
       const original = String(els.askInput.value || '').trim();
@@ -15932,7 +16083,7 @@
       autoGrowAskInput();
       clearChatAttachment();
       const wantsTeach = Boolean(
-        isCompanionStickersEnabled() &&
+        state.tutorRoute !== 'codex' && isCompanionStickersEnabled() &&
           att &&
           (att.teachSticker || /表情包|收下|学会|以后.*发这个|存下来/.test(text)),
       );
