@@ -143,6 +143,14 @@ class HumanizeSidecarMessageTests(SimpleTestCase):
         raw = "本题内容审核未通过，请修改题干后再试。"
         self.assertEqual(service.humanize_upstream_message(raw), raw)
 
+    def test_sidecar_already_friendly_message_keeps_provider_and_model(self):
+        raw = (
+            "NVIDIA NIM · deepseek-ai/deepseek-v3.1 的内容安全审核服务暂时不可用"
+            "（HTTP 503：Content safety screening is temporarily unavailable）；"
+            "这与额度、与本题耗时都无关，可稍后重试，或临时换一个模型。"
+        )
+        self.assertEqual(service.humanize_upstream_message(raw), raw)
+
 
 class CompanionFigureEncodingTests(SimpleTestCase):
     def _make_noise_png(self, width: int, height: int, *, alpha: bool = False) -> Path:
