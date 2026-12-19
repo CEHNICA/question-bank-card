@@ -3,6 +3,18 @@
 这里记录源码改动；可下载安装包的版本以 [Releases](https://github.com/CEHNICA/question-bank-card/releases) 为准。
 
 
+## 3.6.4
+
+**集中修复 `v3.6.3` 反馈的 4 项体验与交互问题（#119 空选项 `D.`、#120 欢迎页与题库列表同屏叠加、#121 白板返回题库闪回总界面、#122 伴学提示左手盲按 `Q / W` 快捷键），并收口 P2 真模型工作台安全加固与无锚点「解析」配图同步防丢失。**
+
+- **3 选项题不再多出空 `D.`（#119）**：`renderAdaptiveOptionsHtml` 统一过滤既无非空文字又无有效配图（`url` / `file`）的残留空键，并钳位 `cols = Math.max(1, Math.min(5, sortedKeys.length, Number(cols) || 2))`，使渲染选项与列数完全一致（中间空选项同样不会多出空列）。
+- **欢迎页与题库列表严格互斥（#120）**：`applyFilters()` 在首页可见态不再解除 `#questionListContainer` 的 `hidden`；`tug-home.js` 移除 `listObserver` 对 3 秒 `bootGuardUntil` 的脆弱依赖；`tug-theme.css` 增加 `body.tug-home-active` 互斥隐藏兜底，彻底消除同屏上下叠加与底部快捷入口裁切。
+- **白板返回题库不再闪回总界面（#121）**：`init()` 在调用 `loadRealData` 前先 `NavReturn.peekViewState('eagle')`；存在返回快照或 `back_forward` 恢复态时延迟默认首屏绘制并暂时隐藏列表，待目标目录 / 筛选 / 题目就绪后一次性渲染定位，异常或无匹配时自动回退显示。
+- **伴学提示左手单键快捷键（#122）**：为「听听看 / 给点方向」绑定 `Q`、为「我再想想」绑定 `W`；严格限定在无输入框聚焦、非输入法组词、无弹窗/浮层遮挡且存在可见可用按钮时触发，作用最新一条卡片；补充 `aria-keyshortcuts`、`title`、轻量 `<kbd>` 角标与 `#wbShortcutsModal` 速查条目。
+- **P2 真模型与安全加固（#123）**：修复 `material_handoff` 读取真实 `Paper.display_name` / `PublishedQuestion` 并跳过回收站题目；`stage_figure_restoration` / `decide_staged_figure` 拒绝符号链接、非图片扩展名/魔数及超 16 MiB 文件，修复 `replace` 槽位继承死代码，并自动保护已入库或暂存后入库的题目。
+- **无锚点「解析」配图同步防丢失（#123）**：`sync_figure_anchors`、`sync_figure_display_metadata` 与 `figure_layout_api.serialize_figure_layout` 保留并正确返回无锚点 `anchor_host: "analysis"`，切回题干时正常清除。
+- **测试**：修复 `test_mcp_p0_ergonomics.py` 独立运行缺少 `sys.path` 的问题；新增 `backend/core/test_mcp_p2_workbench_db.py`（3 条真库回归）、`frontend/test_v364_issue_fixes.js`（4 条覆盖 #119–#122）及 `test_figure_anchor.py` / `test_eagle_figure_anchor.js` 断言。
+
 ## 3.6.3
 
 **选配图菜单新增「解析」选项（快捷键 `P`）并全链路保留无锚点的解析专用配图标记；同时合入 AI 助手 CLI / MCP 协同增强三批改动（P0 工具分层与原子化换图排版、P1 批量改草稿题 / 仅收档模式 / 软分卷边界、P2 草稿图题对称支持 / 清稿图暂存审阅 / 资料级交接单）。**

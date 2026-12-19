@@ -159,7 +159,24 @@
   2. `tiyouju batch-fix` 批量修改草稿题时跳过已入库题；`upload --archive-only` 立即停在就绪态不入识读队列。
   3. `tiyouju stage-figure` 暂存清稿图后在工作台可见，采纳前不改动原图；`tiyouju handoff --paper-id <id>` 返回完整交接汇总。
 
-## 六、发版签核步骤
+## 六、v3.6.4 回归项（2026-12-19）
+
+门禁基线（v3.6.4）：PR #123 GitHub Actions CI run #670 全绿；本地前端 `node --test frontend/test_*.js` **968 通过 / 0 失败 / 0 跳过**；`eslint` / `tsc` / `ruff` / `ruff format` / `mypy`（121 文件）全过；独立 `core.test_mcp_p0_ergonomics` **5/5**；相关 8 个后端测试集 **79/79**。
+
+### F1 v3.6.3 反馈集中修复（#119 / #120 / #121 / #122）
+
+- **自动化证据**：`frontend/test_v364_issue_fixes.js`（4/4，直接执行 `renderAdaptiveOptionsHtml` 覆盖尾空/中间空/图片选项/空对象，并校验 #120 互斥、#121 `peekViewState` 延迟首帧、#122 `Q / W` 绑定与速查表）。
+- **手动冒烟**：
+  1. #119：3 选项题 `{ A: "42", B: "38", C: "70", D: "" }` 仅显示 `A/B/C` 三列，不再多出空 `D.`。
+  2. #120：停留在欢迎面板超过 3 秒及切窗口返回，底部快捷入口完整、下方不露出题目卡片。
+  3. #121：从深处滚动的某题进白板再点返回，首帧不闪回总界面第 1 题，直接回到原题目与偏移位置。
+  4. #122：出现折叠提示或开场确认时，左手按 `Q` 展开/给方向、按 `W` 延后；输入框打字或弹窗打开时不触发。
+
+### F2 P2 真模型与无锚点「解析」配图同步加固（#123）
+
+- **自动化证据**：`backend/core/test_mcp_p2_workbench_db.py`（3/3 真库回归）、`backend/core/test_figure_anchor.py` 新增无锚点 `anchor_host: "analysis"` 同步与读回断言、`frontend/test_eagle_figure_anchor.js` 新增 TDZ 与 `figuresFromBoxes` 断言。
+
+## 七、发版签核步骤
 
 1. 跑通第一节全部自动化门禁，记录通过 / 跳过数与已知环境性失败。
 2. 按第二节矩阵逐条手动冒烟，把本文件里的「手动冒烟」勾完；未通过项不带入发布。
