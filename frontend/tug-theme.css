@@ -1146,7 +1146,10 @@
     width: 100%;
   }
 
-  body.tug-home-active #rightInspectorPane {
+  body.tug-home-active #rightInspectorPane,
+  body.tug-home-active #questionListContainer,
+  body.tug-home-active #recycleBinPanel,
+  body.tug-home-active #onenoteTimelinePanel {
     display: none !important;
   }
 

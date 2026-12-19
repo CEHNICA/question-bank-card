@@ -2190,6 +2190,10 @@
       const activeId = navView.activeQuestionId ? String(navView.activeQuestionId) : '';
       const cardOffset = Number(navView.cardOffset || 0);
       const scrollerOf = () => document.getElementById('questionListContainer');
+      const revealList = () => {
+        const s = scrollerOf();
+        if (s && s.style.visibility === 'hidden') s.style.visibility = '';
+      };
       if (activeId) focusQuestion(activeId, { trackRecent: false });
       // 回来时列表还在按需铺卡片，直接写 scrollTop 会被夹到「当时的最大值」
       // （实测离开时 28704，回来落在 10195，人自然觉得「不在原来的题上了」）。
@@ -2225,7 +2229,9 @@
       };
       let restoreTries = 0;
       const restoreLoop = () => {
-        if (restorePosition() || restoreTries++ > 150) return;
+        const done = restorePosition();
+        if (done || restoreTries++ > 12) revealList();
+        if (done || restoreTries > 150) return;
         requestAnimationFrame(restoreLoop);
       };
       restoreLoop();
@@ -2280,27 +2286,44 @@
       void loadAutoTagBackgroundState();
       // 先把旧版本存本机的星级并进题库，再拉列表 —— 否则首屏会先闪一遍 0 星。
       await migrateLocalDifficultyOverrides();
-      await loadRealData();
+      const urlParams = new URLSearchParams(window.location.search);
+      // #121: 从白板 / 阅读器 / 知识图谱 / 设置返回时，先窥探返回快照；存在待恢复视图时
+      // 先延迟默认首屏绘制，避免先闪出「全部题目 + 第 1 题」再二次跳转。
+      const peekedNavView = window.NavReturn?.peekViewState ? window.NavReturn.peekViewState('eagle') : null;
+      const saved = performance.getEntriesByType('navigation')[0]?.type === 'back_forward' && history.state?.eagleReading;
+      const deferInitialRender = Boolean((peekedNavView && !saved) || saved);
+      const listContainerEl = document.getElementById('questionListContainer');
+      if (deferInitialRender && listContainerEl) listContainerEl.style.visibility = 'hidden';
+      const flushDefaultRender = () => {
+        if (!currentActiveQuestionId && questionsData.length) currentActiveQuestionId = questionsData[0].id;
+        applyFilters();
+        renderInlineActiveChips();
+        syncFilterDropdownStates();
+        renderRightInspector();
+        renderFolderTree();
+        if (listContainerEl) listContainerEl.style.visibility = '';
+      };
+      await loadRealData({ deferRender: deferInitialRender });
       void captureSyncRevisionBaseline();
       if (!externalSyncTimer) {
         externalSyncTimer = setInterval(() => {
           if (!document.hidden) void checkEagleExternalSync();
         }, EXTERNAL_SYNC_POLL_MS);
       }
-      const urlParams = new URLSearchParams(window.location.search);
       // 从白板 / 阅读器 / 知识图谱 / 设置回来时，离开前那份快照在 NavReturn 里。
       // 以前只有 back_forward（按浏览器后退）才会恢复，而点页面里的「返回」是一次
       // 正常的新导航（navigate），所以每次从白板回来都落回「全部题目 + 目录顶 +
       // 列表顶」，看着就像题库界面变了 —— 这正是 issue #99 只做了一半的地方。
       const navView = window.NavReturn?.consumeViewState ? window.NavReturn.consumeViewState('eagle') : null;
-      const saved = performance.getEntriesByType('navigation')[0]?.type === 'back_forward' && history.state?.eagleReading;
       if (navView && !saved) {
         try {
           await applyNavReturnView(navView);
         } catch (err) {
           console.warn('导航返回时恢复题库视图失败，按默认视图打开', err);
+          if (deferInitialRender) flushDefaultRender();
         }
       } else if (saved) {
+        try {
         Object.assign(filterState, saved.filters);
         folderTreeState.activeId = saved.folder;
         for (const id of saved.selected) selectedQuestionIds.add(id);
@@ -2328,6 +2351,11 @@
         renderFolderTree();
         applyFilters();
         resumeQuestionPosition(saved.position);
+        } finally {
+          if (listContainerEl) listContainerEl.style.visibility = '';
+        }
+      } else if (deferInitialRender) {
+        flushDefaultRender();
       }
       window.addEventListener('pagehide', () => {
         history.replaceState({ ...history.state, eagleReading: {
@@ -4007,7 +4035,8 @@
       }
     }
 
-    async function loadRealData() {
+    async function loadRealData(options = {}) {
+      const deferRender = Boolean(options && options.deferRender);
       const sentinel = document.getElementById('chunkSentinel');
       if (sentinel) sentinel.innerText = '正在载入题库数据与入库项目...';
 
@@ -4130,7 +4159,7 @@
 
 
           questionsData.push(...realItems);
-          currentActiveQuestionId = questionsData[0]?.id || null;
+          if (!deferRender) currentActiveQuestionId = questionsData[0]?.id || null;
           void migrateLocalQuestionAnnotations();
 
           // 把后台跑完的答案任务结果（job.result）回填成 AI 初稿，
@@ -4143,11 +4172,13 @@
           await refreshLibraryTrashSummary();
           // 录入归档 ≠ 题库下架：已入库题必须继续留在题库，不能按 archived 试卷剔掉。
           libraryFilterSignature = JSON.stringify(filterState);
-          applyFilters();
-          renderInlineActiveChips();
-          syncFilterDropdownStates();
-          renderRightInspector();
-          renderFolderTree();
+          if (!deferRender) {
+            applyFilters();
+            renderInlineActiveChips();
+            syncFilterDropdownStates();
+            renderRightInspector();
+            renderFolderTree();
+          }
 
           // 剩下的题目后台补拉。首屏不等它 —— 用户已经能看题、能筛选了。
           if (totalCount > firstRawItems.length) {
@@ -4670,9 +4701,23 @@
           if (k && k.trim()) optKeysSet.add(k.trim().toUpperCase());
         });
       }
-      Object.keys(optionFiguresMap).forEach(k => optKeysSet.add(k));
-      const sortedKeys = Array.from(optKeysSet).sort();
-      const hasFigures = Object.keys(optionFiguresMap).length > 0;
+      if (optionFiguresMap && typeof optionFiguresMap === 'object') {
+        Object.keys(optionFiguresMap).forEach(k => {
+          if (k && k.trim()) optKeysSet.add(k.trim().toUpperCase());
+        });
+      }
+      const readOptionText = (k) => {
+        if (!options || typeof options !== 'object') return '';
+        const val = options[k] ?? options[k.toLowerCase()];
+        return val === null || val === undefined ? '' : String(val);
+      };
+      const hasOptionText = (k) => readOptionText(k).trim().length > 0;
+      const hasOptionFig = (k) => Boolean(optionFiguresMap && optionFiguresMap[k] && (optionFiguresMap[k].url || optionFiguresMap[k].file));
+      // #119: 统一过滤既无非空文本又无配图的残留空键，使列数计算与渲染口径完全一致。
+      const sortedKeys = Array.from(optKeysSet)
+        .filter(k => hasOptionText(k) || hasOptionFig(k))
+        .sort();
+      const hasFigures = sortedKeys.some(k => hasOptionFig(k));
       const preferredLayout = typeof readEagleOptionLayoutFor === 'function' ? readEagleOptionLayoutFor(qid) : 'auto';
 
       if (sortedKeys.length === 0) return '';
@@ -4686,7 +4731,7 @@
         else if (preferredLayout === 'four') imgCols = Math.min(4, n);
         else if (preferredLayout === 'single_row') imgCols = Math.min(5, n);
         const optionCards = sortedKeys.map(k => {
-          const optText = (options && (options[k] || options[k.toLowerCase()])) || '';
+          const optText = readOptionText(k);
           const fig = optionFiguresMap[k];
           const imgUrl = fig ? ((fig.url && fig.url.startsWith('/') && API_BASE) ? (API_BASE + fig.url) : (fig.url || fig.file || '')) : '';
           const figCaption = fig && typeof fig.caption === 'string' ? fig.caption.trim() : '';
@@ -4719,7 +4764,7 @@
       // 情况 B: 纯文字与数学公式选项 -> 统一复用 QBRender.optionColumns 并支持 5 选项 1×5 与自定义列数
       const normalizedOptObj = {};
       sortedKeys.forEach(k => {
-        normalizedOptObj[k] = (options && (options[k] || options[k.toLowerCase()])) || '';
+        normalizedOptObj[k] = readOptionText(k);
       });
       let cols = 2;
       if (typeof window !== 'undefined' && window.QBRender && typeof window.QBRender.optionColumns === 'function') {
@@ -4740,7 +4785,7 @@
           cols = 1;
         }
       }
-      cols = Math.max(1, Math.min(5, Number(cols) || 2));
+      cols = Math.max(1, Math.min(5, sortedKeys.length, Number(cols) || 2));
 
       const optRows = sortedKeys.map(k => {
         const optText = normalizedOptObj[k] || '';
@@ -8066,7 +8111,11 @@
       document.getElementById('onenoteTimelinePanel')?.classList.add('hidden');
       const container = document.getElementById('questionListContainer');
       const scrollAnchor = keepPosition ? captureQuestionListScroll(container) : null;
-      container.classList.remove('hidden');
+      const tugHomePanel = document.getElementById('tugHomePanel');
+      const isHomeActive = document.body.classList.contains('tug-home-active')
+        || Boolean(tugHomePanel && !tugHomePanel.classList.contains('hidden'));
+      // #120: 首页处于可见态时仍可刷新后台统计/过滤结果，但不得解除题目列表的 hidden。
+      if (!isHomeActive) container.classList.remove('hidden');
       // 筛选 / 重载后紧凑行的就地展开态一并清空，避免残留把已不在列表的题当成展开。
       compactExpandedQuestionIds.clear();
       filteredQuestions = computeFilteredQuestions();
