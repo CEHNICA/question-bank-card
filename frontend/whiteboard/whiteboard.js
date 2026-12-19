@@ -11222,6 +11222,7 @@
     cancelPendingGreeting();
     abortPendingDeepThink({ removeStallTip: false, silent: true });
     clearGesturePending();
+    if ($('wbJournal')?.open) $('wbJournal').close();
     state.board = boardData;
     state.companionRetry = null;
     state.companionReviewRequested = Boolean(boardData.companion_state?.last_status === 'completed' ||
@@ -12751,6 +12752,164 @@
     feed.appendChild(panel);
   }
 
+  // 独立于白板缓存与模型上下文，按题归档。未关联题目的草稿按白板隔离。
+  let journalDB;
+  function journalKey(board) {
+    return board.publication_id ? 'question:' + board.publication_id : 'board:' + board.id;
+  }
+
+  function openJournalDB() {
+    if (!journalDB) {
+      journalDB = new Promise((resolve, reject) => {
+        const req = indexedDB.open('tiyouju-study-journal', 1);
+        req.onupgradeneeded = () => {
+          const store = req.result.createObjectStore('events', { autoIncrement: true });
+          store.createIndex('topic', 'topic');
+        };
+        req.onsuccess = () => resolve(req.result);
+        req.onerror = () => reject(req.error);
+      }).catch((err) => {
+        journalDB = null;
+        throw err;
+      });
+    }
+    return journalDB;
+  }
+
+  async function addJournalEvent(board, role, text, image = '') {
+    const entry = { topic: journalKey(board), board: board.id, at: new Date().toISOString(), role, text, image };
+    const db = await openJournalDB();
+    await new Promise((resolve, reject) => {
+      const tx = db.transaction('events', 'readwrite');
+      tx.oncomplete = resolve;
+      tx.onabort = () => reject(tx.error);
+      tx.objectStore('events').add(entry);
+    });
+  }
+
+  function logDialogue(board, role, text) {
+    if (!text) return;
+    void addJournalEvent(board, role, text).catch(() => {
+      showToast('本机记录写入失败，请先复制保留本次内容', 'error', 4500);
+    });
+  }
+
+  async function journalEvents(board) {
+    const db = await openJournalDB();
+    return new Promise((resolve, reject) => {
+      const req = db.transaction('events').objectStore('events').index('topic').getAll(journalKey(board));
+      req.onsuccess = () => resolve(req.result);
+      req.onerror = () => reject(req.error);
+    });
+  }
+
+  function setupStudyJournal() {
+    const dialog = $('wbJournal');
+    const input = $('wbThought');
+    const info = $('wbJournalStatus');
+    const list = $('wbJournalList');
+    const save = $('wbThoughtSave');
+    const drafts = new Map();
+    let board;
+    const stamp = (item) => new Date(item.at).toLocaleString('zh-CN', { hour12: false });
+    const refresh = async () => {
+      const target = board;
+      try {
+        const rows = await journalEvents(target);
+        if (board !== target || !dialog.open) return;
+        list.replaceChildren();
+        for (const item of rows.reverse()) {
+          const block = document.createElement('article');
+          const label = document.createElement('small');
+          label.textContent = item.role + '  ·  ' + stamp(item);
+          block.append(label, document.createTextNode(item.text));
+          if (item.image) {
+            const img = document.createElement('img');
+            img.loading = 'lazy';
+            img.src = item.image;
+            img.alt = '记录时的板书';
+            block.append(img);
+          }
+          list.append(block);
+        }
+        info.textContent = '本题共 ' + rows.length + ' 条 · 最近的在前';
+      } catch (_) {
+        info.textContent = '无法读取本机记录，请检查浏览器存储。';
+      }
+    };
+    dialog.addEventListener('keydown', (event) => event.stopPropagation());
+    dialog.addEventListener('close', () => {
+      if (board && input.value) drafts.set(board.id, input.value);
+      else if (board) drafts.delete(board.id);
+      list.replaceChildren();
+    });
+    $('wbJournalClose').onclick = () => dialog.close();
+    $('wbJournalOpen').onclick = () => {
+      if (!state.board) return;
+      board = state.board;
+      input.value = drafts.get(board.id) || '';
+      $('wbJournalTitle').textContent = '思考记录 · ' + (board.question?.short_id || board.title || '自由白板');
+      dialog.showModal();
+      input.focus();
+      void refresh();
+    };
+    save.onclick = async () => {
+      const target = board;
+      if (state.board?.id !== target.id) return;
+      const note = input.value.trim();
+      const attach = $('wbThoughtImage').checked;
+      if (!note && !attach) {
+        info.textContent = '请写下想法，或勾选附当前板书。';
+        return;
+      }
+      save.disabled = true;
+      try {
+        let image = '';
+        if (attach) {
+          const layers = Array.from(els.canvasHost.querySelectorAll('.imageEditorRenderArea canvas'))
+            .filter((layer) => layer.width && layer.height);
+          if (!layers.length) throw new Error();
+          const w = els.canvasHost.clientWidth;
+          const h = els.canvasHost.clientHeight;
+          if (!w || !h) throw new Error();
+          image = renderCanvasesCrop(layers, w, h, { x: 0, y: 0, w, h }, { maxEdge: 1800 }).dataUrl;
+          if (!image.startsWith('data:image/png;base64,')) throw new Error();
+        }
+        await addJournalEvent(target, '我的想法', note, image);
+        drafts.delete(target.id);
+        if (board === target && input.value.trim() === note) input.value = '';
+        await refresh();
+      } catch (_) {
+        info.textContent = '未保存，原文已保留。可取消附图后重试，或复制文字。';
+      } finally {
+        save.disabled = false;
+      }
+    };
+    $('wbJournalExport').onclick = async () => {
+      const target = board;
+      try {
+        const rows = await journalEvents(target);
+        if (!rows.length) {
+          info.textContent = '这道题还没有新记录，请先保存想法。';
+          return;
+        }
+        const lines = ['# 思考记录 · ' + (target.question?.short_id || target.title || target.id), ''];
+        for (const item of rows) {
+          lines.push('## ' + item.role + ' · ' + stamp(item), '', item.text, '');
+          if (item.image) lines.push('![当时的板书](' + item.image + ')', '');
+        }
+        const url = URL.createObjectURL(new Blob([lines.join('\n')], {type:'text/markdown;charset=utf-8'}));
+        const link = document.createElement('a');
+        link.href = url;
+        link.download = '思考记录-' + (target.publication_id || target.id) + '.md';
+        link.click();
+        setTimeout(() => URL.revokeObjectURL(url), 10000);
+      } catch (_) {
+        info.textContent = '导出失败，请检查本机存储。';
+      }
+    };
+  }
+
   function renderCompanionFeed() {
     const feed = els.companionFeed;
     if (!feed) return;
@@ -13216,6 +13375,7 @@
     trigger = 'manual_check',
     hintLevel = 1,
     userMessage = '',
+    journalMessage = undefined,
     userImageDataUrl = '',
     teachSticker = false,
     blankPrompt = false,
@@ -13223,10 +13383,10 @@
   } = {}) {
     if (!state.board) return;
     if (!userMessage && trigger === 'manual_check') {
-      userMessage = '只核对我刚写的这一步。对就简述依据，有错只指出第一处；看不清先问我。到此为止，不提示下一步。';
+      userMessage = '只核对我刚写的这一步。请详细解释从上一行到这一行的推导依据、隐含条件和等价性。有错定位第一处并讲清原因，看不清先问我。到此为止，不提示下一步。';
     }
     if (!userMessage && trigger === 'done_check') {
-      userMessage = '请沿用我的方法逐问检查已写的过程、条件和结论。直接给核对结果及依据，区分错误、缺步和看不清的地方，不补做未写的小问。';
+      userMessage = '请详细复盘我的方法。逐问还原思路，逐步列出关键式和推理依据，检查范围、边界、取等与结论，区分错误、缺步和看不清的地方。指出最值得保留的思考及下次可复用的条件。不补做未写的小问。';
     }
     const isAuto = trigger.startsWith('auto_');
     const isSilentAuto = isAuto && trigger !== 'auto_greeting';
@@ -13256,13 +13416,22 @@
     const seq = ++state.companionSeq;
     const turnId = ++state.companionTurnId;
     const boardId = state.board.id;
+    const journalBoard = state.board;
+    if (!isAuto) {
+      const question = trigger === 'user_question' ? (journalMessage ?? userMessage) : '';
+      const action = trigger === 'manual_check' ? '只核这步' : trigger === 'done_check' ? '我做完了' :
+        trigger === 'hint_step' ? '提示 ' + hintLevel : trigger === 'gesture_question' ? '问号提问' : '展开讲';
+      const role = trigger === 'user_question' && question ? '我的提问' : '操作';
+      logDialogue(journalBoard, role, (question || action) + (userImageDataUrl ? '（含附图，未另存）' : ''));
+    }
     const isCurrent = () => seq === state.companionSeq && state.board?.id === boardId;
     const offerRetry = (deep) => {
       if (isAuto || !isCurrent()) return;
       if (state.pendingUser?.seq === seq) state.pendingUser = null;
+      logDialogue(journalBoard, '状态', deep ? '深入核对未完成' : '本次未获得完整回答');
       state.companionRetry = {
         boardId, deep, hasBubble: state.companionTips.some((item) => item.id === tipId),
-        options: { trigger, hintLevel, userMessage, userImageDataUrl, teachSticker, blankPrompt, gesture },
+        options: { trigger, hintLevel, userMessage, journalMessage, userImageDataUrl, teachSticker, blankPrompt, gesture },
       };
       renderCompanionFeed();
     };
@@ -13468,6 +13637,7 @@
           (res.need_deep === true && dualMode === 'dual' && !deepReady))) {
         throw new Error('没有收到有效的核对结果');
       }
+      if (!isAuto && !shouldHandoff) logDialogue(journalBoard, '伴学回答', res.suggestion || res.headline);
       const thinkingCaption = String(res.thinking_caption || '').trim() || '思考中…';
 
       if (!shouldHandoff && !data.skipped) {
@@ -13777,6 +13947,7 @@
             if (typeof deepRes.progress_percent === 'number' && deepRes.progress_percent > 0) {
               setProgressPercent(deepRes.progress_percent);
             }
+            if (!isAuto) logDialogue(journalBoard, '深入核对', deepRes.suggestion || deepRes.headline);
             const deepAction = String(deepRes.action || 'soft_whisper');
             const deepCollapsed = isSilentAuto || window.WhiteboardCompanion.shouldStartCollapsed({
               trigger,
@@ -15747,8 +15918,14 @@
       els.askInput.style.height = 'auto';
       els.askInput.style.height = `${Math.min(92, Math.max(24, els.askInput.scrollHeight))}px`;
     };
-    const sendQuestion = () => {
-      const text = String(els.askInput.value || '').trim();
+    setupStudyJournal();
+    const sendQuestion = (detailed = false) => {
+      if (!state.board) return;
+      const original = String(els.askInput.value || '').trim();
+      const text = detailed
+        ? (original || '请展开解释刚才的回答，若没有上文就看我当前写的步骤。') +
+          '\n请按我的符号详细讲清：先还原我在想什么，逐行说明依据和适用条件，再举一个容易混淆的例子，最后总结以后怎么识别这种情形。只展开所问，不提前解未做部分。'
+        : original;
       const att = state.chatAttachment;
       if (!text && !att) return;
       els.askInput.value = '';
@@ -15763,11 +15940,13 @@
         trigger: 'user_question',
         hintLevel: 2,
         userMessage: text,
+        journalMessage: detailed ? original : undefined,
         userImageDataUrl: att ? att.dataUrl : '',
         teachSticker: wantsTeach,
       });
     };
-    els.askSendBtn.addEventListener('click', sendQuestion);
+    els.askSendBtn.addEventListener('click', () => sendQuestion());
+    $('wbExplain').addEventListener('click', () => sendQuestion(true));
     els.askInput.addEventListener('input', autoGrowAskInput);
     els.askInput.addEventListener('paste', (evt) => {
       const items = evt.clipboardData && evt.clipboardData.items;
