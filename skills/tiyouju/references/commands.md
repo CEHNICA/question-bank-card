@@ -28,7 +28,7 @@ OneNote 步骤批改与同页追加建议见 [专项技能](onenote-review/SKILL
 | `skill-pack [--out 路径或目录]` | 离线导出可直接拖入 **豆包电脑版 / WorkBuddy / MiniMax Agent** 的标准 `tiyouju-skill.zip` 技能压缩包 |
 | `start [--timeout 90]` | 打开题有据，等它就绪 |
 | `papers` | 列出试卷：编号、名字、状态、题数、通过数、入库数 |
-| `upload 文件… [--book] [--parse-mode auto\|manual\|native\|mineru] [--allow-cloud] [--cut-only] [--scan-only] [--wait] [--timeout 秒]` | 默认 `auto` 本地优先。常规试卷默认快车道：`--parse-mode mineru --cut-only` 让软件先自动批量切出原图题卡再由助手复核（仍需明确云授权，MinerU 切题模式不需要看图读题密钥）；`--cut-only` 只切题不调用内置看图识读。加 `--scan-only` 时仅解析原页与版面块（`blocks`），跳过自动切题与 `NEEDS_GROUPING` 停在 `READY`，供复杂教辅或自动切不对时助手自主切题 |
+| `upload 文件… [--book] [--parse-mode auto\|manual\|native\|mineru] [--allow-cloud] [--cut-only] [--scan-only] [--archive-only] [--wait] [--timeout 秒]` | 默认 `auto` 本地优先。常规试卷默认快车道：`--parse-mode mineru --cut-only` 让软件先自动批量切出原图题卡再由助手复核（仍需明确云授权，MinerU 切题模式不需要看图读题密钥）；`--cut-only` 只切题不调用内置看图识读。加 `--scan-only` 时仅解析原页与版面块（`blocks`），跳过自动切题与 `NEEDS_GROUPING` 停在 `READY`，供复杂教辅或自动切不对时助手自主切题。加 `--archive-only` 仅收档入库（跳过切题与识读队列），原卷立即就绪供浏览和按需抽题 |
 | `wait <试卷> [--timeout 秒]` | 等试卷读完，打印进度。读完后告诉你有几道需要逐题核对 |
 | `pages <试卷> [--pages 0,1 \| 0-3] [--grid] [--out 目录]` | 导出原页高清图；加 `--grid` 在导出副本上叠加 `0–1000` 坐标网格便于视觉精确定位切题坐标（不改动本机原页缓存） |
 | `blocks <试卷> [--pages 0,1]` | 读取资料已提取的 MinerU / 本地文字层版面块（`seq`、`type`、`bbox`、`text`、`table_markdown`）及 `suggested_scopes` 结构 |
@@ -39,6 +39,7 @@ OneNote 步骤批改与同页追加建议见 [专项技能](onenote-review/SKILL
 | `cards <试卷> [--filter F]` | 列出题卡和疑点。F 可以是 `todo`（需逐题核对）、`green`（识读完成、未通过）、`approved`、`ai`（AI 通过）、`human`（人工通过）、`all` |
 | `show <试卷> <题号> [--out 文件夹] [--no-images]` | 一道题的全部信息，原卷截图、候选图编号截图、配图都存成 PNG |
 | `fix <试卷> <题号> [--stem 文字 \| --stem-file 文件] [--option A=内容]… [--clear-option E]… [--type T] [--origin 题源] [--section 章节] [--answer 文字] [--analysis 文字] [--force]` | 改字。没写的部分保持原样。`--stem -` 从标准输入读。只写 `--type` 时只改题型；只写 `--section` 时只改章节目录 |
+| `batch-fix <试卷> --file JSON [--force]` | 批量修改多道草稿题（单次最多 500 条）；逐条独立执行并汇总成功/失败明细，严格跳过拒绝已入库题（已入库题请用 `propose`） |
 | `figures <试卷> <题号> [--use 1[:slot],… \| --keep \| --none \| --replace-figure 1=图片 \| --add-figure stem=图片] [--caption 1=甲图]… [--width 1=62mm,2=40%] [--mode 1=wrap,2=block] [--align 1=right,2=center] [--after 1="题干句"] [--row 1=r1,2=r1] [--number 1=图3] [--span-columns 1=true] [--paper-size a4\|a3] [--columns 1\|2] [--force]` | 配图与版式。slot 是 `stem` 或 `A`–`E`（默认 `stem`）；可仅传版式参数而不重置审核；**同参重复幂等**；越界宽度与未命中锚点直接报错并返回合法区间/候选（不静默截断）。`--replace-figure N=本地图片` 用清稿图替换第 N 张配图（保留原图注/版式；草稿题直接替换，已入库题生成新版本），`--add-figure 位置=本地图片` 新增一张本地配图；两者可同次附带版式参数（已入库题亦支持同次改 `--caption`，草稿题改图注需另行保存）。整卷批量排版可用 `figures <试卷> --from-file layout.json`，支持 `layout undo` 整批回滚 |
 | `figure-layout <试卷> <题号>` | 只读读回一道题每张配图的当前版式（`index`/`slot`/`width_mm`/`mode`/`align`/`anchor`/`row_group`/`number`/`caption`）及可用锚点候选（别名 `figure_layout`） |
 | `layout-check <试卷> [--cards 1,2,3] [--paper a4\|a3] [--columns 1\|2] [--seal-line]` | 配图排版自检：与前端 `exam-layout.js` 共用同一套环绕降级阈值（栏宽 58%、剩字宽 40mm、图高 140mm），逐图报告 `wrap_downgraded`、`width_ratio`、`remaining_text_mm`、`page_break_risk`、`column_conflict` 与可执行 `suggestion`（别名 `layout_check`） |
@@ -77,7 +78,7 @@ OneNote 步骤批改与同页追加建议见 [专项技能](onenote-review/SKILL
 | `workbench [--limit N] [--from-agent 助手名] [--scope all\|solution_only\|face] [--clear]` | 读助手工作台真实总数、按助手统计、谁在干活、老师此刻在哪；加 `--clear` 可批量拒绝并清空指定助手/范围的待核对提案 |
 | `whereami` | 问一句：老师此刻在看哪道题、有没有没保存的改动；你刚提的改动有没有被否决 |
 | `folders <list\|create\|rename\|move\|delete\|add\|remove\|sort\|reorder\|apply-tree\|custom-tree\|set-section\|paper\|tag-group\|undo>` | 直接查看和整理「我的文件夹」、资料节点位置（`paper:`/`book:` 自由归组）、书本纯数据驱动自定义目录（最多 8 层）、同级手动排序、整树 JSON 原子提交、教材章节目录（`section`）及标签个人分组，支持撤销并与前端双向同步 |
-| `mcp [--profile core\|full]` | 作为 stdio MCP 服务器运行（默认 `core` 仅暴露 19 个核心工具，`full` 暴露全部工具；也可用 `TIYOUJU_MCP_PROFILE` 指定；`tools/call` 始终兼容全部工具） |
+| `mcp [--profile core\|full]` | 作为 stdio MCP 服务器运行（默认 `core` 仅暴露 20 个核心工具，`full` 暴露全部工具；也可用 `TIYOUJU_MCP_PROFILE` 指定；`tools/call` 始终兼容全部工具） |
 
 ## 组卷导出（软件界面）
 
@@ -321,11 +322,11 @@ tiyouju layout undo latest --json
 
 ## MCP 工具
 
-`tiyouju mcp` 默认以 `--profile core` 运行，`tools/list` 仅暴露高频核心 19 个工具以降低上下文占用；需要列出全部工具时传 `tiyouju mcp --profile full` 或设置环境变量 `TIYOUJU_MCP_PROFILE=full`（无论何种 profile，`tools/call` 均向后兼容全部工具）：
+`tiyouju mcp` 默认以 `--profile core` 运行，`tools/list` 仅暴露高频核心 20 个工具以降低上下文占用；需要列出全部工具时传 `tiyouju mcp --profile full` 或设置环境变量 `TIYOUJU_MCP_PROFILE=full`（无论何种 profile，`tools/call` 均向后兼容全部工具）：
 
 - `status`、`start_app`、`list_papers`
 - `configure_reading(reader, checker, minimax_plan)`：同 `config`，不传参数只看现状
-- `upload_paper(paths, book, parse_mode="auto"|"manual"|"native"|"mineru", allow_cloud=false, cut_only=false, scan_only=false)`、`wait_paper(paper, timeout≤600)`（返回含 `stage`、`remaining_source_image_count`、`stalled_seconds` 与 `stalled`，提前返回时无需再补调 `list_cards(summary=true)` 判断剩余原图题）；常规试卷默认 `parse_mode="mineru", cut_only=true, allow_cloud=true`（须明确云授权）让软件先自动批量切出原图题卡再复核，MinerU 切题模式不需要看图读题密钥；`scan_only=true` 仅生成原页和 `blocks` 并停在 `READY`，跳过自动切题（复杂教辅或自动切不对时的回退）；只有显式 `allow_cloud:true` 或 `parse_mode="mineru"` 才调用 MinerU。
+- `upload_paper(paths, book, parse_mode="auto"|"manual"|"native"|"mineru", allow_cloud=false, cut_only=false, scan_only=false, archive_only=false)`、`wait_paper(paper, timeout≤600)`（返回含 `stage`、`remaining_source_image_count`、`stalled_seconds` 与 `stalled`，提前返回时无需再补调 `list_cards(summary=true)` 判断剩余原图题）；常规试卷默认 `parse_mode="mineru", cut_only=true, allow_cloud=true`（须明确云授权）让软件先自动批量切出原图题卡再复核，MinerU 切题模式不需要看图读题密钥；`scan_only=true` 仅生成原页和 `blocks` 并停在 `READY`，跳过自动切题（复杂教辅或自动切不对时的回退）；只有显式 `allow_cloud:true` 或 `parse_mode="mineru"` 才调用 MinerU。
 - `confirm_paper_structure(paper)`：`needs_grouping` 时确认题号重启的资料属于同一份（重复题号分属不同题组）继续切题；多份资料要拆分交用户。
 - `get_paper_pages(paper, pages, grid=false)`：导出原页高清图（单次最多附加 8 张），`grid=true` 时叠加 `0–1000` 归一化网格。
 - `get_paper_blocks(paper, pages)`：返回 MinerU/本地文字版面块及 `bbox`、`table_markdown` 与 `structure`。
@@ -333,6 +334,7 @@ tiyouju layout undo latest --json
 - `edit_question_layout(paper, action="regions"|"renumber"|"split"|"merge"|"undo", ...)`：微调原卷范围、改号、拆合或撤销布局/批量切题操作。
 - `read_cut_questions(paper, cards, wait=false)`：把原图题卡提交给软件内置看图模型进行识读。
 - `list_cards(paper, filter, summary)`、`show_card(paper, card)`：返回文字，以及原卷截图（有候选图时是编号截图）和配图；`summary=true` 只返回统计摘要
+- `batch_fix_cards(paper, items, force=false)`：批量修改多道草稿题（单次最多 500 条），逐条返回成功/失败明细并严格拒绝已入库题（`published_card_readonly`）
 - `fix_card(paper, card, stem, options, type, answer, analysis, origin, section, links, clear_links)`：`options` 里值为空字符串，表示删掉这个选项；`section` 设置章节小节目录；`links` 设置参考链接，`clear_links=true` 清空
 - `set_question_links(ref, links, clear_links)`：查看或设置已入库题的参考链接；不改题面、不生成新版本
 - `set_question_annotation(ref, name, note, clear_name, clear_note)`：查看或设置已入库题的名称与备注；不改题面、不生成新版本
