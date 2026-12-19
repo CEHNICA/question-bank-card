@@ -3,6 +3,15 @@
 这里记录源码改动；可下载安装包的版本以 [Releases](https://github.com/CEHNICA/question-bank-card/releases) 为准。
 
 
+## 3.6.3
+
+**选配图菜单新增「解析」选项（快捷键 `P`）并全链路保留无锚点的解析专用配图标记；同时合入 AI 助手 CLI / MCP 协同增强三批改动（P0 工具分层与原子化换图排版、P1 批量改草稿题 / 仅收档模式 / 软分卷边界、P2 草稿图题对称支持 / 清稿图暂存审阅 / 资料级交接单）。**
+
+- **选配图「解析」选项（#116）**：原卷选配图菜单新增「解析」按钮（快捷键 `P`），将配图标记为 `slot: "stem", anchor_host: "analysis"`（画布短标显示「解」、完整标签显示「解析」），仅跟随解析展示而不出现在题干中；前后端保存、落盘 `_content_figure`、重开选图弹窗与题卡上传合并 `prevDraft` 均保留无锚点 `anchor_host: "analysis"`，切回题干或选项时正确清除。修复原补丁 `isAnalysis` TDZ `ReferenceError` 及 `frontend/test_interaction_round4.js` 中旧 `SLOT_KEYS` 断言。
+- **MCP / CLI 工具分层与诊断增强（#115，P0）**：`tiyouju mcp` 新增 `--profile core|full` 工具清单分层（保留 `tools/call` 向后兼容）；`set_figures` / `figures` 支持原子化换图并同步更新版式字段；`wait_for` 增加停滞与剩余题数诊断字段；新增 `backend/core/test_mcp_p0_ergonomics.py`。
+- **批量改草稿题、仅收档模式与软分卷边界（#117，P1）**：CLI 新增 `batch-fix`、MCP 新增 `batch_fix_cards`（单次最多 500 条），逐条独立执行并严格拒绝修改已入库题；`upload` 新增 `--archive-only` / `archive_only` 仅收档不入识读队列；`intake.py` 保留多套题检测出的 `suggested_scopes` 供界面与外部助手复用；精简 `skills/tiyouju` 文档并新增 `backend/core/test_mcp_p1_batch_and_archive.py`。
+- **草稿图题对称、清稿图暂存审阅与资料级交接单（#118，P2）**：草稿图版式补丁补齐 `caption` 与入库题对称；新增 `stage-figure` / `stage_figure_restoration` 与工作台暂存审阅接口（采纳前不改动原图）；新增 `handoff` / `material_handoff` 汇总资料级待审草稿、存疑项、暂存清稿图与提案状态；同步更新 `skills/tiyouju` 文档并新增 `backend/core/test_mcp_p2_handoff_and_staging.py`。
+
 ## 3.6.2
 
 **录题卡住时不再只剩一个不动的进度条：原卷占位、题卡空状态、顶部状态条和录题助手都会说清「在等什么、等了多久」，并给出可点的出口（跳过等待改为手工切题、查看录题进度）；文字模型（不看图）在开始前就讲明公式与含图题需对照原卷核对；录题助手新增「复制诊断信息」（白名单字段，不含 Key），暂停 / 停止 / 继续的代价与生效时机全部写明。**

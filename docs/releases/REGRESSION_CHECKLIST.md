@@ -141,7 +141,25 @@
   5. 暂停 → 提示「当前页完成后生效，已发出的请求仍可能计费」；停止确认显示「已核查的 N 页草稿会一并丢弃」；暂停后继续 → 从第 N+1 页接着跑，已完成页不重复调用。
   6. 点「复制诊断信息」粘贴到记事本：含资料名 / 页数 / 原卷状态 / 任务状态 / 已核查页数 / 调用次数 / 模型 / 最近更新时间 / 消息 / 编号，不含 Key 或 Token。
 
-## 五、发版签核步骤
+## 五、v3.6.3 回归项（2026-12-19）
+
+门禁基线（v3.6.3）：前端 `node --test frontend/test_*.js` **964 通过 / 0 失败 / 0 跳过**；官网 `test_version_inject.mjs` **13/13**、`check_hero_copy.py` ALL CHECKS PASSED；community typecheck / test（**64 通过**）/ build 全过；打包与签名校验单测 `test_packaging` / `test_release_signing` **46/46**；Targeted 后端单测（`test_figure_anchor` / `test_solution_figures` / `test_mcp_p0_ergonomics`（带 `PYTHONPATH`）/ `test_mcp_p1_batch_and_archive` / `test_mcp_p2_handoff_and_staging`）**34/34**；`ruff` / `ruff format` / `eslint` / `mypy` / `tsc` 无报错；全量 `manage.py test core` 与桌面外壳测试在 PR #115 / #116 / #117 / #118 CI 及发版流水线复核。
+
+### E1 选配图菜单新增「解析」选项（#116）
+
+- **自动化证据**：`frontend/test_interaction_round4.js`（更新 `SLOT_KEYS` 与 `data-figure-slot="analysis"` 断言）、`figuresFromBoxes` 四种 `anchor_host` 断言、`backend/core/test_figure_anchor.py` + `core/test_solution_figures.py`（20/20）。
+- **修复**：修正原补丁 `isAnalysis` 声明顺序 TDZ `ReferenceError`，并补齐重开选图弹窗、上传合并 `prevDraft` 及切回题干时清除无锚点 `anchor_host` 的链路。
+- **手动冒烟**：在原卷选配图菜单按 `P` 或点「解析」，确认画布短标显示「解」且保存重开仍保留；再切回「题干」保存确认该图回到题干。
+
+### E2 MCP / CLI 协同增强三批（#115 P0 / #117 P1 / #118 P2）
+
+- **自动化证据**：`backend/core/test_mcp_p0_ergonomics.py`（5/5，注：单独运行需带 `PYTHONPATH` 指向仓库根目录）、`test_mcp_p1_batch_and_archive.py`（4/4）、`test_mcp_p2_handoff_and_staging.py`（5/5）。
+- **手动冒烟**：
+  1. `tiyouju mcp --profile core` 与 `--profile full` 列表符合分层预期，`tools/call` 保持向后兼容。
+  2. `tiyouju batch-fix` 批量修改草稿题时跳过已入库题；`upload --archive-only` 立即停在就绪态不入识读队列。
+  3. `tiyouju stage-figure` 暂存清稿图后在工作台可见，采纳前不改动原图；`tiyouju handoff --paper-id <id>` 返回完整交接汇总。
+
+## 六、发版签核步骤
 
 1. 跑通第一节全部自动化门禁，记录通过 / 跳过数与已知环境性失败。
 2. 按第二节矩阵逐条手动冒烟，把本文件里的「手动冒烟」勾完；未通过项不带入发布。
