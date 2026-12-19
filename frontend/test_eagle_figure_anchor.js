@@ -2,7 +2,10 @@
 // 配图随文：figure.anchor 指向正文里引用它的那句话，题卡把图贴回那句话旁边。
 // 这些断言盯的是源码文本 —— 前端测试本来就是这么写的。
 const assert = require("node:assert/strict");
+const fs = require("node:fs");
+const path = require("node:path");
 const { eagleSource } = require("./test_eagle_source");
+const App = require("./app.js");
 
 const html = eagleSource();
 
@@ -49,5 +52,18 @@ assert.match(
   /\.eagle-q-figure-grid \{ display: grid; grid-template-columns: repeat\(2, minmax\(0, 1fr\)\);/,
 );
 assert.match(html, /\.eagle-q-figure-grid \.eagle-q-figure \{ margin: 0; \}/);
+
+// 8. #116 选配图菜单「解析」选项：isAnalysis 必须在 aria-label 之前声明，避免 TDZ ReferenceError
+const appJs = fs.readFileSync(path.join(__dirname, "app.js"), "utf8");
+const boxBlock = appJs.match(/const joined = dialog\.mode === "figures" && box\.join && joinHost\(box\);[\s\S]{0,600}/)?.[0] || "";
+const isAnalysisIdx = boxBlock.indexOf("const isAnalysis =");
+const ariaLabelIdx = boxBlock.indexOf('node.setAttribute("aria-label"');
+assert.ok(isAnalysisIdx >= 0 && ariaLabelIdx > isAnalysisIdx, "isAnalysis 必须在 aria-label 前声明");
+
+// 9. 无锚点「解析」标记通过 figuresFromBoxes 正确往返与清除
+assert.equal("anchor_host" in App.figuresFromBoxes([{ page_idx: 0, bbox: [1, 2, 3, 4], slot: "stem" }])[0], false);
+assert.equal(App.figuresFromBoxes([{ page_idx: 0, bbox: [1, 2, 3, 4], slot: "stem", anchor_host: "analysis" }])[0].anchor_host, "analysis");
+assert.equal(App.figuresFromBoxes([{ page_idx: 0, bbox: [1, 2, 3, 4], slot: "stem", anchor_host: "stem" }])[0].anchor_host, "stem");
+assert.equal("anchor_host" in App.figuresFromBoxes([{ page_idx: 0, bbox: [1, 2, 3, 4], slot: "A", anchor_host: "analysis" }])[0], false);
 
 console.log("配图随文：OK");

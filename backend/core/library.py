@@ -1497,18 +1497,30 @@ def sync_figure_anchors(publication: PublishedQuestion, content: dict) -> bool:
     """
     old_figures = (publication.content or {}).get("figures") or []
     new_figures = content.get("figures") or []
-    old_anchors = [f.get("anchor") for f in old_figures if isinstance(f, dict)]
-    new_anchors = [f.get("anchor") for f in new_figures if isinstance(f, dict)]
+
+    def _anchor_pair(fig):
+        anchor = _optional_figure_anchor(fig)
+        if anchor:
+            return (anchor, "analysis" if fig.get("anchor_host") == "analysis" else "stem")
+        if fig.get("slot") == "stem" and fig.get("anchor_host") == "analysis":
+            return ("", "analysis")
+        return ("", None)
+
+    old_anchors = [_anchor_pair(f) for f in old_figures if isinstance(f, dict)]
+    new_anchors = [_anchor_pair(f) for f in new_figures if isinstance(f, dict)]
     if old_anchors == new_anchors:
         return False
     figures = deepcopy(old_figures)
     for figure, source in zip(figures, new_figures):
         if not isinstance(figure, dict) or not isinstance(source, dict):
             continue
-        anchor = source.get("anchor")
+        anchor = _optional_figure_anchor(source)
         if anchor:
             figure["anchor"] = anchor
             figure["anchor_host"] = "analysis" if source.get("anchor_host") == "analysis" else "stem"
+        elif (source.get("slot") or figure.get("slot")) == "stem" and source.get("anchor_host") == "analysis":
+            figure.pop("anchor", None)
+            figure["anchor_host"] = "analysis"
         else:
             figure.pop("anchor", None)
             figure.pop("anchor_host", None)
@@ -1555,7 +1567,11 @@ def sync_figure_display_metadata(publication: PublishedQuestion, content: dict) 
             if not isinstance(f, dict):
                 continue
             anchor = _optional_figure_anchor(f)
-            host = ("analysis" if f.get("anchor_host") == "analysis" else "stem") if anchor else None
+            host = (
+                "analysis"
+                if (f.get("anchor_host") == "analysis" and (anchor or f.get("slot") == "stem"))
+                else ("stem" if anchor else None)
+            )
             layout = f.get("layout") if f.get("layout") in FIGURE_LAYOUTS else None
             row_group = _optional_figure_row_group(f) or None
             width_mm = _optional_figure_width_mm(f)
@@ -1575,6 +1591,9 @@ def sync_figure_display_metadata(publication: PublishedQuestion, content: dict) 
         if anchor:
             figure["anchor"] = anchor
             figure["anchor_host"] = "analysis" if source.get("anchor_host") == "analysis" else "stem"
+        elif (source.get("slot") or figure.get("slot")) == "stem" and source.get("anchor_host") == "analysis":
+            figure.pop("anchor", None)
+            figure["anchor_host"] = "analysis"
         else:
             figure.pop("anchor", None)
             figure.pop("anchor_host", None)

@@ -101,3 +101,39 @@ class SyncFigureAnchorsTests(TestCase):
         library.sync_figure_anchors(pub, content)
         self.assertEqual(pub.content_hash, before)
         self.assertEqual(library.content_hash(pub.content), before)
+
+    def test_anchorless_analysis_host_survives_sync_and_clears_on_stem(self):
+        """无锚点的「解析」配图标记在 sync_figure_anchors / sync_figure_display_metadata 中不丢失。"""
+        pub = self.publication([{"slot": "stem", "page_idx": 1, "bbox": [0, 0, 10, 10], "source": "manual"}])
+        analysis_content = {"figures": [library._content_figure({**BASE, "anchor_host": "analysis"})]}
+        self.assertTrue(library.sync_figure_anchors(pub, analysis_content))
+        self.assertEqual(pub.content["figures"][0].get("anchor_host"), "analysis")
+        self.assertNotIn("anchor", pub.content["figures"][0])
+        self.assertFalse(library.sync_figure_anchors(pub, analysis_content))
+
+        pub2 = self.publication([{"slot": "stem", "page_idx": 1, "bbox": [0, 0, 10, 10], "source": "manual"}])
+        self.assertTrue(library.sync_figure_display_metadata(pub2, analysis_content))
+        self.assertEqual(pub2.content["figures"][0].get("anchor_host"), "analysis")
+        self.assertFalse(library.sync_figure_display_metadata(pub2, analysis_content))
+
+        stem_content = {"figures": [library._content_figure({**BASE, "anchor_host": "stem"})]}
+        self.assertTrue(library.sync_figure_display_metadata(pub2, stem_content))
+        self.assertNotIn("anchor_host", pub2.content["figures"][0])
+
+    def test_figure_layout_api_reports_anchorless_analysis_host(self):
+        from types import SimpleNamespace
+
+        from . import figure_layout_api
+
+        pid = uuid.uuid4()
+        question = SimpleNamespace(
+            pk=1,
+            number=1,
+            paper_id=pid,
+            paper=SimpleNamespace(pk=pid, pages=[]),
+            stem="已知函数如图。",
+            figures=[{**BASE, "anchor_host": "analysis"}],
+        )
+        info = figure_layout_api.serialize_figure_layout(question)
+        self.assertEqual(info["figures"][0]["anchor_host"], "analysis")
+        self.assertEqual(info["figures"][0]["anchor"], "")
