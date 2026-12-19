@@ -942,11 +942,6 @@ def _save_draft_uploaded_figures(
 ) -> dict:
     existing = question.get("figures") or []
     captions = captions or {}
-    if captions:
-        raise CliError(
-            "草稿题用 --replace-figure / --add-figure 换图时暂不支持同次改 --caption"
-            "（可同次传 --width/--mode/--align/--after/--row/--number/--span-columns）；已入库题支持同次改 --caption。"
-        )
     for index in sorted(replace_files):
         if index > len(existing):
             raise CliError(f"第 {question['number']} 题当前只有 {len(existing)} 张配图，没有第 {index} 张。")

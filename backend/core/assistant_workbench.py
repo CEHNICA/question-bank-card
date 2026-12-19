@@ -15,13 +15,25 @@
 
 from __future__ import annotations
 
+import json
+import shutil
 import uuid
+from pathlib import Path
 
+from django.conf import settings
 from django.db import transaction
 from django.utils import timezone
 
 from . import library, library_solutions
-from .models import AssistantProposal, LibraryJob, LibraryTagSuggestion, PublishedQuestion, Question, TeacherActivity
+from .models import (
+    AssistantProposal,
+    LibraryJob,
+    LibraryTagSuggestion,
+    Paper,
+    PublishedQuestion,
+    Question,
+    TeacherActivity,
+)
 
 # 助手领一道活的租约：超时没交回来，活自己回到池子里。
 LEASE_SECONDS = 30 * 60
@@ -855,3 +867,301 @@ def workbench(limit=50, *, agent: str = "", scope: str = "all"):
 
 def proposal_count():
     return AssistantProposal.objects.filter(status=AssistantProposal.Status.PENDING).count()
+
+
+# ---------------------------------------------------------------- 清稿图暂存与资料级交接单 (P2)
+
+STAGED_FIGURE_STATUSES = frozenset({"pending", "adopted", "discarded"})
+STAGED_FIGURE_ACTIONS = frozenset({"replace", "add"})
+STAGED_FIGURE_SLOTS = frozenset({"stem", "A", "B", "C", "D", "E"})
+
+
+def _staged_figures_dir(paper_id: uuid.UUID) -> Path:
+    return Path(settings.DATA_ROOT) / str(paper_id) / "staged_figures"
+
+
+def _staged_figures_manifest(paper_id: uuid.UUID) -> Path:
+    return Path(settings.DATA_ROOT) / str(paper_id) / "staged_figures.json"
+
+
+def _load_staged_manifest(paper_id: uuid.UUID) -> list[dict]:
+    path = _staged_figures_manifest(paper_id)
+    if not path.is_file():
+        return []
+    try:
+        data = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, ValueError, TypeError):
+        return []
+    if isinstance(data, list):
+        return [item for item in data if isinstance(item, dict)]
+    if isinstance(data, dict) and isinstance(data.get("items"), list):
+        return [item for item in data["items"] if isinstance(item, dict)]
+    return []
+
+
+def _save_staged_manifest(paper_id: uuid.UUID, items: list[dict]) -> None:
+    path = _staged_figures_manifest(paper_id)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    tmp = path.with_suffix(".json.tmp")
+    tmp.write_text(json.dumps(items, ensure_ascii=False, indent=2), encoding="utf-8")
+    tmp.replace(path)
+
+
+def stage_figure_restoration(payload: dict) -> dict:
+    """暂存一张清稿图供老师并排对照；采纳前绝不改动草稿或入库题面。"""
+    if not isinstance(payload, dict):
+        raise WorkbenchError("暂存清稿图请求必须是 JSON 对象。", 400)
+    action = str(payload.get("action") or "replace").strip().lower()
+    if action not in STAGED_FIGURE_ACTIONS:
+        raise WorkbenchError("action 只能是 replace 或 add。", 400)
+    agent = _agent(payload.get("agent") or "助手")
+    note = _text(str(payload.get("note") or ""), "说明", 500, empty=True)
+    caption = _text(str(payload.get("caption") or ""), "图题", 300, empty=True)
+
+    raw_staged_path = str(payload.get("staged_path") or "").strip()
+    if not raw_staged_path:
+        raise WorkbenchError("请提供暂存清稿图路径 staged_path。", 400)
+    src_file = Path(raw_staged_path).expanduser()
+    if not src_file.is_file():
+        raise WorkbenchError(f"找不到指定的清稿图文件：{raw_staged_path}", 400)
+
+    question = None
+    publication = None
+    raw_pub_id = payload.get("publication_id")
+    raw_q_id = payload.get("question_id")
+    if raw_pub_id:
+        publication = _live_publication(_uuid(str(raw_pub_id), "入库题目"))
+        question = _card(publication)
+    elif raw_q_id is not None:
+        q_id = _number(raw_q_id, "草稿题")
+        question = Question.all_objects.select_related("paper").filter(pk=q_id).first()
+        if question is None:
+            raise WorkbenchError("找不到对应的草稿题。", 404)
+    else:
+        raise WorkbenchError("请提供 question_id 或 publication_id。", 400)
+
+    paper_id = question.paper_id
+    if not paper_id:
+        raise WorkbenchError("题目缺少所属资料 ID，无法暂存清稿图。", 409)
+
+    figures = list(question.figures or [])
+    figure_index = None
+    slot = str(payload.get("slot") or "stem").strip() or "stem"
+    source_asset = str(payload.get("source_asset") or "").strip()
+
+    if action == "replace":
+        raw_idx = payload.get("figure_index")
+        if isinstance(raw_idx, str) and raw_idx.strip().isdigit():
+            raw_idx = int(raw_idx.strip())
+        if isinstance(raw_idx, bool) or not isinstance(raw_idx, int) or raw_idx < 1:
+            raise WorkbenchError("replace 模式请提供 1-based 的 figure_index。", 400)
+        if raw_idx > len(figures):
+            raise WorkbenchError(f"第 {question.number} 题当前只有 {len(figures)} 张配图，没有第 {raw_idx} 张。", 400)
+        figure_index = raw_idx
+        target_fig = figures[raw_idx - 1] if isinstance(figures[raw_idx - 1], dict) else {}
+        if not source_asset:
+            source_asset = str(target_fig.get("path") or target_fig.get("image") or target_fig.get("name") or "")
+        if not slot and target_fig.get("slot"):
+            slot = str(target_fig.get("slot"))
+    else:
+        if slot not in STAGED_FIGURE_SLOTS:
+            raise WorkbenchError("add 模式的 slot 仅支持 stem 或 A–E。", 400)
+
+    stage_id = str(uuid.uuid4())
+    ext = src_file.suffix.lower() if src_file.suffix.lower() in {".png", ".jpg", ".jpeg", ".webp"} else ".png"
+    dest_dir = _staged_figures_dir(paper_id)
+    dest_dir.mkdir(parents=True, exist_ok=True)
+    dest_path = dest_dir / f"{stage_id}{ext}"
+    shutil.copy2(src_file, dest_path)
+
+    now_iso = timezone.now().isoformat()
+    record = {
+        "stage_id": stage_id,
+        "paper_id": str(paper_id),
+        "question_id": question.pk,
+        "number": question.number,
+        "publication_id": str(publication.pk) if publication is not None else "",
+        "figure_index": figure_index,
+        "slot": slot,
+        "action": action,
+        "source_asset": source_asset,
+        "staged_path": str(dest_path),
+        "agent": agent,
+        "note": note,
+        "caption": caption,
+        "status": "pending",
+        "created_at": now_iso,
+        "updated_at": now_iso,
+        "decided_by": "",
+        "decided_at": None,
+    }
+    items = _load_staged_manifest(paper_id)
+    items.append(record)
+    _save_staged_manifest(paper_id, items)
+    return {"staged": True, "item": record, "message": "清稿图已暂存，采纳前不会改动原图。"}
+
+
+def list_staged_figures(paper_id: str | uuid.UUID, *, status: str = "pending") -> list[dict]:
+    """列出某份资料的暂存清稿图记录。"""
+    pid = paper_id if isinstance(paper_id, uuid.UUID) else _uuid(str(paper_id), "资料")
+    status_filter = str(status or "pending").strip().lower()
+    if status_filter != "all" and status_filter not in STAGED_FIGURE_STATUSES:
+        raise WorkbenchError("status 只能是 pending、adopted、discarded 或 all。", 400)
+    items = _load_staged_manifest(pid)
+    if status_filter == "all":
+        return items
+    return [item for item in items if str(item.get("status") or "pending") == status_filter]
+
+
+def decide_staged_figure(stage_id: str, *, paper_id: str | uuid.UUID, action: str = "adopt", by: str = "") -> dict:
+    """老师采纳或不采纳暂存清稿图。采纳入库题时返回新版路径提示，不静默覆盖原题。"""
+    sid = str(_uuid(str(stage_id), "暂存清稿图"))
+    pid = paper_id if isinstance(paper_id, uuid.UUID) else _uuid(str(paper_id), "资料")
+    decision = str(action or "").strip().lower()
+    if decision not in {"adopt", "discard"}:
+        raise WorkbenchError("action 只能是 adopt 或 discard。", 400)
+    items = _load_staged_manifest(pid)
+    target = next((item for item in items if str(item.get("stage_id")) == sid), None)
+    if target is None:
+        raise WorkbenchError("找不到这条暂存清稿图记录。", 404)
+    if target.get("status") != "pending":
+        raise WorkbenchError(f"这条暂存清稿图已处理（{target.get('status')}）。", 409)
+
+    now_iso = timezone.now().isoformat()
+    actor = " ".join(str(by or "老师").split())[:40] or "老师"
+    if decision == "discard":
+        target["status"] = "discarded"
+        target["decided_by"] = actor
+        target["decided_at"] = now_iso
+        target["updated_at"] = now_iso
+        _save_staged_manifest(pid, items)
+        return {
+            "decided": True,
+            "action": "discard",
+            "applied_mode": "discarded",
+            "item": target,
+            "message": "已丢弃暂存清稿图，原图保持不变。",
+        }
+
+    # adopt
+    is_published = bool(target.get("publication_id"))
+    applied_mode = "library_new_version_required" if is_published else "draft_replaced"
+    message = (
+        "已标记采纳；该题已入库，请通过入库题新版编辑路径替换配图（原版本已保留）。"
+        if is_published
+        else "已采纳暂存清稿图，可在草稿题卡中直接替换或预览。"
+    )
+    if not is_published:
+        question = Question.all_objects.filter(pk=target.get("question_id")).first()
+        if question is None:
+            raise WorkbenchError("对应的草稿题已不存在，无法采纳。", 404)
+        figs = list(question.figures or [])
+        staged_path = str(target.get("staged_path") or "")
+        if target.get("action") == "replace":
+            idx = int(target.get("figure_index") or 0) - 1
+            if not 0 <= idx < len(figs):
+                raise WorkbenchError("目标配图序号已变化，无法自动采纳。", 409)
+            fig_obj = dict(figs[idx]) if isinstance(figs[idx], dict) else {}
+            fig_obj["staged_restoration_path"] = staged_path
+            if target.get("caption"):
+                fig_obj["caption"] = target["caption"]
+            figs[idx] = fig_obj
+        else:
+            new_fig = {"slot": target.get("slot") or "stem", "staged_restoration_path": staged_path}
+            if target.get("caption"):
+                new_fig["caption"] = target["caption"]
+            figs.append(new_fig)
+        question.figures = figs
+        question.save(update_fields=["figures"])
+
+    target["status"] = "adopted"
+    target["decided_by"] = actor
+    target["decided_at"] = now_iso
+    target["updated_at"] = now_iso
+    _save_staged_manifest(pid, items)
+    return {"decided": True, "action": "adopt", "applied_mode": applied_mode, "item": target, "message": message}
+
+
+# ---------------------------------------------------------------- 资料级交接单 (P2)
+
+
+def material_handoff(paper_id: str | uuid.UUID) -> dict:
+    """按资料/试卷聚合待审草稿题、存疑项、暂存清稿图与待核对提案，生成一屏交接单。"""
+    pid = paper_id if isinstance(paper_id, uuid.UUID) else _uuid(str(paper_id), "资料")
+    paper = Paper.objects.filter(pk=pid).first()
+    if paper is None:
+        raise WorkbenchError("找不到这份资料。", 404)
+
+    questions = list(Question.all_objects.filter(paper_id=pid).order_by("number", "id"))
+    pending_drafts: list[dict] = []
+    doubt_items: list[dict] = []
+    approved_count = 0
+    published_count = 0
+
+    for q in questions:
+        state = str(getattr(q, "state", "") or "")
+        is_approved = bool(getattr(q, "approved", False))
+        pub_id = getattr(q, "publication_id", None)
+        flags = list(getattr(q, "flags", None) or [])
+        fig_review = getattr(q, "figure_review", None) or {}
+        fig_status = str(fig_review.get("status") or "") if isinstance(fig_review, dict) else ""
+        needs_check = bool(getattr(q, "needs_check", False))
+        if is_approved:
+            approved_count += 1
+        if pub_id:
+            published_count += 1
+
+        stem = str(getattr(q, "stem", "") or "").strip()
+        stem_preview = stem[:80] + ("…" if len(stem) > 80 else "")
+        issues: list[str] = []
+        if flags:
+            issues.extend(str(f) for f in flags if f)
+        if fig_status in {"blocked_missing", "conflict"}:
+            issues.append(f"figure:{fig_status}")
+        if needs_check:
+            issues.append("needs_check")
+
+        card_entry = {
+            "id": q.pk,
+            "number": getattr(q, "number", None),
+            "state": state,
+            "type": str(getattr(q, "question_type", "") or ""),
+            "stem_preview": stem_preview,
+            "figures_count": len(getattr(q, "figures", None) or []),
+            "flags": flags,
+            "issues": issues,
+        }
+        if not is_approved:
+            pending_drafts.append(card_entry)
+        if issues or state in {"yellow", "red"}:
+            doubt_items.append(card_entry)
+
+    staged_figures = list_staged_figures(pid, status="pending")
+    pending_proposals = AssistantProposal.objects.filter(
+        status=AssistantProposal.Status.PENDING, publication__question__paper_id=pid
+    ).count()
+
+    return {
+        "paper": {
+            "id": str(paper.pk),
+            "name": str(getattr(paper, "name", "") or ""),
+            "status": str(getattr(paper, "status", "") or ""),
+            "material_type": str(getattr(paper, "material_type", "") or ""),
+            "total_questions": len(questions),
+            "draft_count": len(pending_drafts),
+            "approved_count": approved_count,
+            "published_count": published_count,
+            "needs_check_count": len(doubt_items),
+        },
+        "pending_drafts": pending_drafts,
+        "doubt_items": doubt_items,
+        "staged_figures": staged_figures,
+        "pending_proposals": pending_proposals,
+        "summary": {
+            "pending_draft_count": len(pending_drafts),
+            "doubt_count": len(doubt_items),
+            "staged_figure_count": len(staged_figures),
+            "pending_proposal_count": pending_proposals,
+            "ready_for_approval": bool(pending_drafts) and not doubt_items and not staged_figures,
+        },
+    }

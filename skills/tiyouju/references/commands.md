@@ -40,7 +40,7 @@ OneNote 步骤批改与同页追加建议见 [专项技能](onenote-review/SKILL
 | `show <试卷> <题号> [--out 文件夹] [--no-images]` | 一道题的全部信息，原卷截图、候选图编号截图、配图都存成 PNG |
 | `fix <试卷> <题号> [--stem 文字 \| --stem-file 文件] [--option A=内容]… [--clear-option E]… [--type T] [--origin 题源] [--section 章节] [--answer 文字] [--analysis 文字] [--force]` | 改字。没写的部分保持原样。`--stem -` 从标准输入读。只写 `--type` 时只改题型；只写 `--section` 时只改章节目录 |
 | `batch-fix <试卷> --file JSON [--force]` | 批量修改多道草稿题（单次最多 500 条）；逐条独立执行并汇总成功/失败明细，严格跳过拒绝已入库题（已入库题请用 `propose`） |
-| `figures <试卷> <题号> [--use 1[:slot],… \| --keep \| --none \| --replace-figure 1=图片 \| --add-figure stem=图片] [--caption 1=甲图]… [--width 1=62mm,2=40%] [--mode 1=wrap,2=block] [--align 1=right,2=center] [--after 1="题干句"] [--row 1=r1,2=r1] [--number 1=图3] [--span-columns 1=true] [--paper-size a4\|a3] [--columns 1\|2] [--force]` | 配图与版式。slot 是 `stem` 或 `A`–`E`（默认 `stem`）；可仅传版式参数而不重置审核；**同参重复幂等**；越界宽度与未命中锚点直接报错并返回合法区间/候选（不静默截断）。`--replace-figure N=本地图片` 用清稿图替换第 N 张配图（保留原图注/版式；草稿题直接替换，已入库题生成新版本），`--add-figure 位置=本地图片` 新增一张本地配图；两者可同次附带版式参数（已入库题亦支持同次改 `--caption`，草稿题改图注需另行保存）。整卷批量排版可用 `figures <试卷> --from-file layout.json`，支持 `layout undo` 整批回滚 |
+| `figures <试卷> <题号> [--use 1[:slot],… \| --keep \| --none \| --replace-figure 1=图片 \| --add-figure stem=图片] [--caption 1=甲图]… [--width 1=62mm,2=40%] [--mode 1=wrap,2=block] [--align 1=right,2=center] [--after 1="题干句"] [--row 1=r1,2=r1] [--number 1=图3] [--span-columns 1=true] [--paper-size a4\|a3] [--columns 1\|2] [--force]` | 配图与版式。slot 是 `stem` 或 `A`–`E`（默认 `stem`）；可仅传版式参数而不重置审核；**同参重复幂等**；越界宽度与未命中锚点直接报错并返回合法区间/候选（不静默截断）。`--replace-figure N=本地图片` 用清稿图替换第 N 张配图（保留原图注/版式；草稿题直接替换，已入库题生成新版本），`--add-figure 位置=本地图片` 新增一张本地配图；两者可同次附带版式参数与 `--caption`（草稿题与已入库题均支持同次改图注）。整卷批量排版可用 `figures <试卷> --from-file layout.json`，支持 `layout undo` 整批回滚 |
 | `figure-layout <试卷> <题号>` | 只读读回一道题每张配图的当前版式（`index`/`slot`/`width_mm`/`mode`/`align`/`anchor`/`row_group`/`number`/`caption`）及可用锚点候选（别名 `figure_layout`） |
 | `layout-check <试卷> [--cards 1,2,3] [--paper a4\|a3] [--columns 1\|2] [--seal-line]` | 配图排版自检：与前端 `exam-layout.js` 共用同一套环绕降级阈值（栏宽 58%、剩字宽 40mm、图高 140mm），逐图报告 `wrap_downgraded`、`width_ratio`、`remaining_text_mm`、`page_break_risk`、`column_conflict` 与可执行 `suggestion`（别名 `layout_check`） |
 | `approve <试卷> <题号>…` / `approve <试卷> --green` | 打勾，记为 AI 通过。`--green` 一起通过识读完成的绿卡；仍须逐题对照原卷 |
@@ -76,6 +76,8 @@ OneNote 步骤批改与同页追加建议见 [专项技能](onenote-review/SKILL
 | `propose 入库UUID [--stem 文字 \| --stem-file 文件] [--option A=内容]… [--type T] [--answer 文字] [--analysis 文字] [--origin 题源]` | 给**已经入库**的题交一份**单题勘误**提案（严禁用此命令批量灌整本答案书）。题面一个字不动，等使用者在题库页点「采纳」；纯改 `answer`/`analysis` 的提案采纳时直接写入解析层不打回黄卡 |
 | `solutions <import\|batches\|undo>` | **批量导入标准答案书/官方解析**到版本化解析层（不动源题卡、不清通过勾、默认不覆盖已有解析），支持 `--dry-run` 预览和整批 `undo` 撤销 |
 | `workbench [--limit N] [--from-agent 助手名] [--scope all\|solution_only\|face] [--clear]` | 读助手工作台真实总数、按助手统计、谁在干活、老师此刻在哪；加 `--clear` 可批量拒绝并清空指定助手/范围的待核对提案 |
+| `stage-figure --file <图片> [--question-id ID \| --publication-id UUID] [--action replace\|add] [--figure-index N] [--slot stem] [--caption 图题] [--note 说明]` | 暂存一张清稿图供老师并排对照；采纳前不改动草稿或入库题面 |
+| `handoff --paper-id <UUID>` | 读取资料级交接单：汇总待审草稿题、存疑项、暂存清稿图与待核对提案（只读） |
 | `whereami` | 问一句：老师此刻在看哪道题、有没有没保存的改动；你刚提的改动有没有被否决 |
 | `folders <list\|create\|rename\|move\|delete\|add\|remove\|sort\|reorder\|apply-tree\|custom-tree\|set-section\|paper\|tag-group\|undo>` | 直接查看和整理「我的文件夹」、资料节点位置（`paper:`/`book:` 自由归组）、书本纯数据驱动自定义目录（最多 8 层）、同级手动排序、整树 JSON 原子提交、教材章节目录（`section`）及标签个人分组，支持撤销并与前端双向同步 |
 | `mcp [--profile core\|full]` | 作为 stdio MCP 服务器运行（默认 `core` 仅暴露 20 个核心工具，`full` 暴露全部工具；也可用 `TIYOUJU_MCP_PROFILE` 指定；`tools/call` 始终兼容全部工具） |
@@ -357,6 +359,8 @@ tiyouju layout undo latest --json
 - `propose_question_change(publication_id, agent, stem, options, type, answer, analysis, origin)`：给**已经入库**的题交一份**单题**勘误提案；题面不动，等人在题库页点采纳（严禁用此工具批量灌整本答案书）
 - `import_solutions(items, overwrite, dry_run, note, agent)` / `list_solution_batches(limit)` / `undo_solutions(batch_id)`：批量将标准答案书/官方解析写入解析层，不动源题卡、不清通过勾、默认不覆盖已有解析，支持先 `dry_run=true` 干跑预览及整批撤销
 - `read_workbench(limit, agent, scope)`：读助手工作台（真实总数、按助手汇总、谁在干活、人此刻在哪）
+- `stage_figure_restoration(staged_path, question_id | publication_id, action, figure_index, slot, caption, note, source_asset, agent)`：暂存一张清稿图供老师并排对照（采纳前不改动原图）
+- `material_handoff(paper_id)`：读取某份资料的交接单（待审草稿、存疑项、暂存清稿图与待核对提案一屏汇总）
 - `where_is_the_teacher()`：问人此刻在看哪道题、有没有没保存的改动，以及我提的改动有没有被否决
 - `list_folders()`：查看全部文件夹树（我的文件夹、根目录资料、试卷夹、教材章节树/自定义目录、智能夹、排序、标签个人分组）
 - `manage_folder(action, ...)`：直接新建/重命名/移动我的文件夹或 `paper:`/`book:` 资料节点、同级手动排序(`reorder`)、切换书本自定义目录(`set_custom_tree`)、批量归档/移出题目、设置排序、撤销（最多 8 层）
