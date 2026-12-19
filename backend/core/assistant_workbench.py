@@ -874,6 +874,31 @@ def proposal_count():
 STAGED_FIGURE_STATUSES = frozenset({"pending", "adopted", "discarded"})
 STAGED_FIGURE_ACTIONS = frozenset({"replace", "add"})
 STAGED_FIGURE_SLOTS = frozenset({"stem", "A", "B", "C", "D", "E"})
+STAGED_FIGURE_EXTENSIONS = frozenset({".png", ".jpg", ".jpeg", ".webp"})
+STAGED_FIGURE_MAX_BYTES = 16 * 1024 * 1024
+
+
+def _is_supported_image_file(path: Path) -> bool:
+    try:
+        with path.open("rb") as handle:
+            head = handle.read(16)
+    except OSError:
+        return False
+    if head.startswith(b"\x89PNG\r\n\x1a\n"):
+        return True
+    if head.startswith(b"\xff\xd8\xff"):
+        return True
+    return len(head) >= 12 and head[:4] == b"RIFF" and head[8:12] == b"WEBP"
+
+
+def _live_publication_for_question(question) -> PublishedQuestion | None:
+    if question is None:
+        return None
+    return (
+        PublishedQuestion.objects.filter(question_id=question.pk, status=PublishedQuestion.Status.PUBLISHED)
+        .order_by("-version")
+        .first()
+    )
 
 
 def _staged_figures_dir(paper_id: uuid.UUID) -> Path:
@@ -922,8 +947,19 @@ def stage_figure_restoration(payload: dict) -> dict:
     if not raw_staged_path:
         raise WorkbenchError("请提供暂存清稿图路径 staged_path。", 400)
     src_file = Path(raw_staged_path).expanduser()
-    if not src_file.is_file():
+    if src_file.is_symlink() or not src_file.is_file():
         raise WorkbenchError(f"找不到指定的清稿图文件：{raw_staged_path}", 400)
+    ext = src_file.suffix.lower()
+    if ext not in STAGED_FIGURE_EXTENSIONS:
+        raise WorkbenchError("暂存清稿图仅支持 PNG、JPG、JPEG 或 WebP 格式。", 400)
+    try:
+        file_size = src_file.stat().st_size
+    except OSError:
+        raise WorkbenchError(f"无法读取清稿图文件：{raw_staged_path}", 400) from None
+    if file_size <= 0 or file_size > STAGED_FIGURE_MAX_BYTES:
+        raise WorkbenchError("暂存清稿图为空或超过 16 MiB。", 400)
+    if not _is_supported_image_file(src_file):
+        raise WorkbenchError("暂存清稿图内容不是有效的 PNG、JPEG 或 WebP 图片。", 400)
 
     question = None
     publication = None
@@ -935,8 +971,9 @@ def stage_figure_restoration(payload: dict) -> dict:
     elif raw_q_id is not None:
         q_id = _number(raw_q_id, "草稿题")
         question = Question.all_objects.select_related("paper").filter(pk=q_id).first()
-        if question is None:
+        if question is None or getattr(question, "deleted_at", None) is not None:
             raise WorkbenchError("找不到对应的草稿题。", 404)
+        publication = _live_publication_for_question(question)
     else:
         raise WorkbenchError("请提供 question_id 或 publication_id。", 400)
 
@@ -946,7 +983,8 @@ def stage_figure_restoration(payload: dict) -> dict:
 
     figures = list(question.figures or [])
     figure_index = None
-    slot = str(payload.get("slot") or "stem").strip() or "stem"
+    raw_slot = str(payload.get("slot") or "").strip()
+    slot = raw_slot or "stem"
     source_asset = str(payload.get("source_asset") or "").strip()
 
     if action == "replace":
@@ -961,17 +999,19 @@ def stage_figure_restoration(payload: dict) -> dict:
         target_fig = figures[raw_idx - 1] if isinstance(figures[raw_idx - 1], dict) else {}
         if not source_asset:
             source_asset = str(target_fig.get("path") or target_fig.get("image") or target_fig.get("name") or "")
-        if not slot and target_fig.get("slot"):
+        if not raw_slot and target_fig.get("slot"):
             slot = str(target_fig.get("slot"))
     else:
         if slot not in STAGED_FIGURE_SLOTS:
             raise WorkbenchError("add 模式的 slot 仅支持 stem 或 A–E。", 400)
 
     stage_id = str(uuid.uuid4())
-    ext = src_file.suffix.lower() if src_file.suffix.lower() in {".png", ".jpg", ".jpeg", ".webp"} else ".png"
+    data_root = Path(settings.DATA_ROOT).resolve()
     dest_dir = _staged_figures_dir(paper_id)
     dest_dir.mkdir(parents=True, exist_ok=True)
     dest_path = dest_dir / f"{stage_id}{ext}"
+    if not dest_path.resolve().is_relative_to(data_root):
+        raise WorkbenchError("暂存目录异常，未写入文件。", 409)
     shutil.copy2(src_file, dest_path)
 
     now_iso = timezone.now().isoformat()
@@ -1045,16 +1085,22 @@ def decide_staged_figure(stage_id: str, *, paper_id: str | uuid.UUID, action: st
 
     # adopt
     is_published = bool(target.get("publication_id"))
+    question = None
+    if not is_published:
+        question = Question.all_objects.filter(pk=target.get("question_id")).first()
+        if question is None or getattr(question, "deleted_at", None) is not None:
+            raise WorkbenchError("对应的草稿题已不存在，无法采纳。", 404)
+        live_pub = _live_publication_for_question(question)
+        if live_pub is not None:
+            is_published = True
+            target["publication_id"] = str(live_pub.pk)
     applied_mode = "library_new_version_required" if is_published else "draft_replaced"
     message = (
         "已标记采纳；该题已入库，请通过入库题新版编辑路径替换配图（原版本已保留）。"
         if is_published
         else "已采纳暂存清稿图，可在草稿题卡中直接替换或预览。"
     )
-    if not is_published:
-        question = Question.all_objects.filter(pk=target.get("question_id")).first()
-        if question is None:
-            raise WorkbenchError("对应的草稿题已不存在，无法采纳。", 404)
+    if not is_published and question is not None:
         figs = list(question.figures or [])
         staged_path = str(target.get("staged_path") or "")
         if target.get("action") == "replace":
@@ -1092,7 +1138,18 @@ def material_handoff(paper_id: str | uuid.UUID) -> dict:
     if paper is None:
         raise WorkbenchError("找不到这份资料。", 404)
 
-    questions = list(Question.all_objects.filter(paper_id=pid).order_by("number", "id"))
+    questions = [
+        q
+        for q in Question.all_objects.filter(paper_id=pid).order_by("number", "id")
+        if getattr(q, "deleted_at", None) is None
+    ]
+    published_question_ids = {
+        qid
+        for qid in PublishedQuestion.objects.filter(
+            question__paper_id=pid, status=PublishedQuestion.Status.PUBLISHED
+        ).values_list("question_id", flat=True)
+        if qid is not None
+    }
     pending_drafts: list[dict] = []
     doubt_items: list[dict] = []
     approved_count = 0
@@ -1101,14 +1158,13 @@ def material_handoff(paper_id: str | uuid.UUID) -> dict:
     for q in questions:
         state = str(getattr(q, "state", "") or "")
         is_approved = bool(getattr(q, "approved", False))
-        pub_id = getattr(q, "publication_id", None)
+        is_published = q.pk in published_question_ids or bool(getattr(q, "publication_id", None))
         flags = list(getattr(q, "flags", None) or [])
         fig_review = getattr(q, "figure_review", None) or {}
         fig_status = str(fig_review.get("status") or "") if isinstance(fig_review, dict) else ""
-        needs_check = bool(getattr(q, "needs_check", False))
         if is_approved:
             approved_count += 1
-        if pub_id:
+        if is_published:
             published_count += 1
 
         stem = str(getattr(q, "stem", "") or "").strip()
@@ -1118,8 +1174,6 @@ def material_handoff(paper_id: str | uuid.UUID) -> dict:
             issues.extend(str(f) for f in flags if f)
         if fig_status in {"blocked_missing", "conflict"}:
             issues.append(f"figure:{fig_status}")
-        if needs_check:
-            issues.append("needs_check")
 
         card_entry = {
             "id": q.pk,
@@ -1144,7 +1198,9 @@ def material_handoff(paper_id: str | uuid.UUID) -> dict:
     return {
         "paper": {
             "id": str(paper.pk),
-            "name": str(getattr(paper, "name", "") or ""),
+            "name": str(
+                getattr(paper, "display_name", "") or getattr(paper, "filename", "") or getattr(paper, "name", "") or ""
+            ),
             "status": str(getattr(paper, "status", "") or ""),
             "material_type": str(getattr(paper, "material_type", "") or ""),
             "total_questions": len(questions),

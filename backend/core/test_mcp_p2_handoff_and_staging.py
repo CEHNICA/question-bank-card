@@ -114,7 +114,15 @@ def _load_assistant_workbench_with_mocks(
                 rows = [r for r in rows if r.pk == kwargs["pk"]]
             if "paper_id" in kwargs:
                 rows = [r for r in rows if r.paper_id == kwargs["paper_id"]]
+            if "question_id" in kwargs:
+                rows = [r for r in rows if getattr(r, "question_id", None) == kwargs["question_id"]]
+            if "status" in kwargs:
+                rows = [r for r in rows if getattr(r, "status", None) == kwargs["status"]]
             return _QS(rows)
+
+        def values_list(self, field, flat=False):
+            values = [getattr(r, field, None) for r in self._rows]
+            return values if flat else [(v,) for v in values]
 
         def order_by(self, *_args):
             return self

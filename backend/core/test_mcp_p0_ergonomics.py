@@ -3,11 +3,16 @@
 from __future__ import annotations
 
 import os
+import sys
 import tempfile
 from pathlib import Path
 from unittest import TestCase, mock
 
-import tiyouju_cli as cli
+ROOT = Path(__file__).resolve().parents[2]
+if str(ROOT) not in sys.path:
+    sys.path.insert(0, str(ROOT))
+
+import tiyouju_cli as cli  # noqa: E402
 
 
 class McpProfileTests(TestCase):

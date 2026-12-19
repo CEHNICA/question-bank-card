@@ -623,11 +623,11 @@
         if (el) panelObserver.observe(el, { attributes: true, attributeFilter: ["class"] });
       });
 
-      // 仅在首次启动数据异步回填期间维持首页显示，不再永久劫持后续用户切视图
+      // 首页处于开启态时持续保持题目列表隐藏，避免超过启动保护期后同屏叠加（#120）。
       const list = byId("questionListContainer");
       if (list) {
         const listObserver = new MutationObserver(() => {
-          if (isHomeOpen && Date.now() < bootGuardUntil && !list.classList.contains("hidden")) {
+          if (isHomeOpen && !list.classList.contains("hidden")) {
             list.classList.add("hidden");
           }
         });

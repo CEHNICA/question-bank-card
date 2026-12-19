@@ -12738,7 +12738,15 @@
         const expandBtn = document.createElement('button');
         expandBtn.type = 'button';
         expandBtn.className = 'wb-inline-chip is-primary';
+        expandBtn.dataset.wbTipAction = 'primary';
+        expandBtn.setAttribute('aria-keyshortcuts', 'Q');
+        expandBtn.title = '快捷键：Q';
         expandBtn.textContent = '听听看';
+        const expandKbd = document.createElement('kbd');
+        expandKbd.className = 'wb-chip-kbd';
+        expandKbd.setAttribute('aria-hidden', 'true');
+        expandKbd.textContent = 'Q';
+        expandBtn.appendChild(expandKbd);
         expandBtn.addEventListener('click', () => {
           tip.collapsed = false;
           state.unansweredAutoTips = 0;
@@ -12749,7 +12757,15 @@
         const dismissBtn = document.createElement('button');
         dismissBtn.type = 'button';
         dismissBtn.className = 'wb-inline-chip is-quiet';
+        dismissBtn.dataset.wbTipAction = 'later';
+        dismissBtn.setAttribute('aria-keyshortcuts', 'W');
+        dismissBtn.title = '快捷键：W';
         dismissBtn.textContent = '我再想想';
+        const dismissKbd = document.createElement('kbd');
+        dismissKbd.className = 'wb-chip-kbd';
+        dismissKbd.setAttribute('aria-hidden', 'true');
+        dismissKbd.textContent = 'W';
+        dismissBtn.appendChild(dismissKbd);
         dismissBtn.addEventListener('click', () => {
           tip.dismissed = true;
           if (state.monitor) state.monitor.snooze(5 * 60_000);
@@ -12798,7 +12814,15 @@
         const helpBtn = document.createElement('button');
         helpBtn.type = 'button';
         helpBtn.className = 'wb-inline-chip is-primary';
+        helpBtn.dataset.wbTipAction = 'primary';
+        helpBtn.setAttribute('aria-keyshortcuts', 'Q');
+        helpBtn.title = '快捷键：Q';
         helpBtn.textContent = '给点方向';
+        const helpKbd = document.createElement('kbd');
+        helpKbd.className = 'wb-chip-kbd';
+        helpKbd.setAttribute('aria-hidden', 'true');
+        helpKbd.textContent = 'Q';
+        helpBtn.appendChild(helpKbd);
         helpBtn.addEventListener('click', () => {
           tip.isGreetingCheck = false;
           void requestCompanionCheck({ trigger: 'hint_step', hintLevel: 1 });
@@ -12806,7 +12830,15 @@
         const laterBtn = document.createElement('button');
         laterBtn.type = 'button';
         laterBtn.className = 'wb-inline-chip is-quiet';
+        laterBtn.dataset.wbTipAction = 'later';
+        laterBtn.setAttribute('aria-keyshortcuts', 'W');
+        laterBtn.title = '快捷键：W';
         laterBtn.textContent = '我再想想';
+        const laterKbd = document.createElement('kbd');
+        laterKbd.className = 'wb-chip-kbd';
+        laterKbd.setAttribute('aria-hidden', 'true');
+        laterKbd.textContent = 'W';
+        laterBtn.appendChild(laterKbd);
         laterBtn.addEventListener('click', () => {
           tip.isGreetingCheck = false;
           renderCompanionFeed();
@@ -15678,6 +15710,30 @@
       }
       if (isEditableTarget(evt.target) || isEditableTarget(document.activeElement)) return;
 
+      const hasBlockingWhiteboardOverlay = () => {
+        if (els.shortcutsModal && !els.shortcutsModal.hidden) return true;
+        if (els.toolsPopover && !els.toolsPopover.hidden) return true;
+        if (els.toolPopover && !els.toolPopover.hidden) return true;
+        if (els.avatarPopover && !els.avatarPopover.hidden) return true;
+        if (els.brainPopover && !els.brainPopover.hidden) return true;
+        if (els.personaPopover && !els.personaPopover.hidden) return true;
+        if (els.exportMenu && !els.exportMenu.hidden) return true;
+        return Boolean(document.querySelector('[role="dialog"]:not([hidden]), dialog[open]'));
+      };
+      const triggerCompanionTipShortcut = (action) => {
+        const feed = els.companionFeed;
+        if (!feed) return false;
+        const buttons = Array.from(feed.querySelectorAll(`[data-wb-tip-action="${action}"]`)).filter((btn) => {
+          if (btn.disabled || btn.hidden) return false;
+          const rects = typeof btn.getClientRects === 'function' ? btn.getClientRects() : null;
+          return rects ? rects.length > 0 : btn.offsetParent !== null;
+        });
+        const target = buttons[buttons.length - 1];
+        if (!target) return false;
+        target.click();
+        return true;
+      };
+
       const consume = () => {
         evt.preventDefault();
         evt.stopPropagation();
@@ -15802,6 +15858,12 @@
         if (lower === ']') { consume(); adjustActivePenThickness(1); return; }
         if (lower === 'r') { consume(); toggleRuler(); return; }
         if (lower === 'm') { consume(); toggleCurtain(); return; }
+        if ((lower === 'q' || lower === 'w') && !evt.repeat && !evt.shiftKey && !hasBlockingWhiteboardOverlay()) {
+          if (triggerCompanionTipShortcut(lower === 'q' ? 'primary' : 'later')) {
+            consume();
+            return;
+          }
+        }
         if (lower === 'c') {
           consume();
           focusAskInput();

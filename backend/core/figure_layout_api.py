@@ -483,7 +483,11 @@ def serialize_figure_layout(question: Question) -> dict:
         mode = "wrap" if is_wrap else layout
         align = layout if is_wrap else (library._optional_figure_align(fig) or "")
         anchor = library._optional_figure_anchor(fig)
-        anchor_host = "analysis" if (anchor and fig.get("anchor_host") == "analysis") else ("stem" if anchor else "")
+        anchor_host = (
+            "analysis"
+            if (fig.get("anchor_host") == "analysis" and (anchor or fig.get("slot", "stem") == "stem"))
+            else ("stem" if anchor else "")
+        )
         anchor_matched = bool(anchor and library._match_stem_anchor_end(stem, anchor, spans) is not None)
         eff_w, eff_h, nat = estimate_figure_paper_size_mm(question, fig, col_width_mm=178.0)
         items.append(
