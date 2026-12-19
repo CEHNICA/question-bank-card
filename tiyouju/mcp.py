@@ -68,6 +68,47 @@ from .ui import ui_get, ui_post
 
 # ---------------------------------------------------------------- MCP（给支持 MCP 的 AI 用）
 
+MCP_PROFILES = ("core", "full")
+MCP_CORE_TOOL_NAMES = frozenset(
+    {
+        "status",
+        "upload_paper",
+        "wait_paper",
+        "list_papers",
+        "get_paper_pages",
+        "get_paper_blocks",
+        "cut_questions",
+        "list_cards",
+        "show_card",
+        "fix_card",
+        "set_figures",
+        "approve_cards",
+        "publish_paper",
+        "locate_question",
+        "search_library",
+        "manage_folder",
+        "read_workbench",
+        "propose_question_change",
+        "read_onenote_note",
+    }
+)
+
+
+def resolve_mcp_profile(profile: str | None = None) -> str:
+    raw = profile if profile is not None else os.environ.get("TIYOUJU_MCP_PROFILE")
+    normalized = (raw or "core").strip().lower()
+    if normalized not in MCP_PROFILES:
+        raise CliError(f"不支持的 MCP profile：{raw}（可选 core 或 full）")
+    return normalized
+
+
+def mcp_tools_for_profile(profile: str | None = None) -> list[tuple[str, str, dict]]:
+    resolved = resolve_mcp_profile(profile)
+    if resolved == "full":
+        return list(MCP_TOOLS)
+    return [tool for tool in MCP_TOOLS if tool[0] in MCP_CORE_TOOL_NAMES]
+
+
 MCP_INSTRUCTIONS = (
     "题有据：把扫描/拍照的数学试卷变成核对过的题库。支持两条录题路线：\n"
     '1) 普通试卷先判断资料类型（upload 的 material_type=auto 按页数区分试卷/教材，structure 的 page_ranges/signals 看题号是否连续；题号重启进 needs_grouping，讲义/知识点总结会被 classify_numbering 拒绝），是普通试卷就直接按题号一次切完、不要逐题划框：upload_paper(parse_mode="mineru", cut_only=true, allow_cloud=true，需用户明确云授权；MinerU 切题模式不需要看图读题密钥) → wait_paper → '
@@ -225,12 +266,12 @@ MCP_TOOLS = [
                 "replace_figure": {
                     "type": "object",
                     "additionalProperties": {"type": "string"},
-                    "description": '用本地图片（如清稿图）替换已有配图：1 起算的序号到图片路径映射，如 {"1": "C:/clean.png"}；保留原图注/版式，已入库题生成新版本',
+                    "description": '用本地图片（如清稿图）替换已有配图：1 起算的序号到图片路径映射，如 {"1": "C:/clean.png"}；默认保留原图注/版式，也可同次传 widths/modes/aligns/anchors/rows/numbers/span_columns/captions 一次生效，已入库题单次生成新版本',
                 },
                 "add_figure": {
                     "type": "object",
                     "additionalProperties": {"type": "string"},
-                    "description": '把本地图片加为新配图：位置（stem 或 A–E）到图片路径映射，如 {"stem": "C:/clean.png"}',
+                    "description": '把本地图片加为新配图：位置（stem 或 A–E）到图片路径映射，如 {"stem": "C:/clean.png"}；可同次传版式参数与 captions',
                 },
                 "captions": {
                     "type": "object",
@@ -1623,7 +1664,7 @@ def mcp_reply(message_id, result=None, error=None) -> dict:
     return reply
 
 
-def mcp_handle(client: Client, message: dict) -> dict | None:
+def mcp_handle(client: Client, message: dict, *, profile: str | None = None) -> dict | None:
     method = message.get("method")
     message_id = message.get("id")
     if message_id is None:  # notifications need no answer
@@ -1650,7 +1691,7 @@ def mcp_handle(client: Client, message: dict) -> dict | None:
             {
                 "tools": [
                     {"name": name, "description": description, "inputSchema": schema}
-                    for name, description, schema in MCP_TOOLS
+                    for name, description, schema in mcp_tools_for_profile(profile)
                 ]
             },
         )
@@ -1688,7 +1729,8 @@ def mcp_handle(client: Client, message: dict) -> dict | None:
     return mcp_reply(message_id, error={"code": -32601, "message": f"Method not found: {method}"})
 
 
-def run_mcp(client: Client, stdin=None, stdout=None) -> int:
+def run_mcp(client: Client, stdin=None, stdout=None, *, profile: str | None = None) -> int:
+    resolved_profile = resolve_mcp_profile(profile)
     stdin = stdin or sys.stdin
     stdout = stdout or sys.stdout
     for line in stdin:
@@ -1704,7 +1746,7 @@ def run_mcp(client: Client, stdin=None, stdout=None) -> int:
                 reply = mcp_reply(None, error={"code": -32600, "message": "Invalid request"})
             else:
                 try:
-                    reply = mcp_handle(client, message)
+                    reply = mcp_handle(client, message, profile=resolved_profile)
                 except Exception as error:  # keep the server alive for the next call
                     reply = mcp_reply(message.get("id"), error={"code": -32603, "message": str(error)})
         if reply is not None:

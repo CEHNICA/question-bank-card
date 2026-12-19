@@ -125,7 +125,20 @@ from .library import (
     show_usage,
     show_variants,
 )
-from .mcp import CARD, MCP_INSTRUCTIONS, MCP_TOOLS, PAPER, mcp_call, mcp_handle, mcp_reply, run_mcp
+from .mcp import (
+    CARD,
+    MCP_CORE_TOOL_NAMES,
+    MCP_INSTRUCTIONS,
+    MCP_PROFILES,
+    MCP_TOOLS,
+    PAPER,
+    mcp_call,
+    mcp_handle,
+    mcp_reply,
+    mcp_tools_for_profile,
+    resolve_mcp_profile,
+    run_mcp,
+)
 from .scanning import (
     cmd_blocks,
     cmd_cut,
@@ -186,7 +199,9 @@ __all__ = [
     "FIGURE_BLOCKS",
     "FILTERS",
     "GUIDE_FILES",
+    "MCP_CORE_TOOL_NAMES",
     "MCP_INSTRUCTIONS",
+    "MCP_PROFILES",
     "MCP_TOOLS",
     "OPTION_KEYS",
     "PAPER",
@@ -272,6 +287,7 @@ __all__ = [
     "mcp_call",
     "mcp_handle",
     "mcp_reply",
+    "mcp_tools_for_profile",
     "needs_check",
     "paper_detail",
     "paper_summary",
@@ -282,6 +298,7 @@ __all__ = [
     "read_text_arg",
     "reading_lines",
     "reading_summary",
+    "resolve_mcp_profile",
     "resolve_publication_id",
     "run_mcp",
     "short",
