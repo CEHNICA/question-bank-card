@@ -476,7 +476,7 @@
       return true;
     }
 
-    async function ensureFolderNodeQuestionsLoaded(node, spec) {
+    async function ensureFolderNodeQuestionsLoaded(node, spec, opts = null) {
       if (!spec) return true;
       const docIds = collectFolderNodeDocumentIds(node, spec);
       if (docIds.length && typeof papersData !== 'undefined' && Array.isArray(papersData) && typeof ensureDocumentQuestionsLoaded === 'function') {
@@ -489,7 +489,8 @@
             if (String(questionsData[i].documentId) === docId) existingCount += 1;
           }
           if (existingCount < wantTotal) {
-            const res = await ensureDocumentQuestionsLoaded(docId, targetPaper, wantTotal, { silentSentinel: true });
+            const loadOpts = Object.assign({ silentSentinel: true }, opts || {});
+            const res = await ensureDocumentQuestionsLoaded(docId, targetPaper, wantTotal, loadOpts);
             if (res && res.ok === false) return false;
           }
         }

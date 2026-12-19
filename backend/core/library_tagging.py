@@ -14,7 +14,8 @@ from pathlib import Path
 
 from django.conf import settings
 from django.db import IntegrityError, transaction
-from django.db.models import Count, F
+from django.db.models import Count, F, Window
+from django.db.models.functions import RowNumber
 from django.http import HttpResponse, HttpResponseNotAllowed, JsonResponse
 from django.shortcuts import get_object_or_404
 from django.utils import timezone
@@ -381,8 +382,15 @@ def _retired_match_index_for_names(names) -> dict:
     return index
 
 
-def suggestion_json(row: LibraryTagSuggestion, *, retired_index=None, include_snapshot=True) -> dict:
-    fresh = row.publication.status == PublishedQuestion.Status.PUBLISHED
+def suggestion_json(
+    row: LibraryTagSuggestion, *, retired_index=None, include_snapshot=True, publication_status=None
+) -> dict:
+    # 列表批量序列化时，外面已经把这一页 publication 的 status 一起带进来了。
+    # 以前这里一律走 row.publication.status，为了它整批 select_related("publication")，
+    # 把每道题的 content/extras 等一堆 JSONField 全部反序列化一遍 —— 1000 道题光 json.loads
+    # 就要 3 秒多（实测 19427 次），打开 / 返回题库都会卡住。
+    status = row.publication.status if publication_status is None else publication_status
+    fresh = status == PublishedQuestion.Status.PUBLISHED
     entries = copy.deepcopy(row.suggestions or [])
     # 1.26.47：退役标签名整页一次查好传进来 —— 一页四十道题能省下几十次查库。
     retired = _retired_match_index(entries) if retired_index is None else retired_index
@@ -557,7 +565,11 @@ def attach_to_publication_json(
     ]
     if suggestion is _NOT_GIVEN:
         candidate = LibraryTagSuggestion.objects.filter(publication=publication).order_by("-created_at", "-id").first()
-        suggestion = suggestion_json(candidate, retired_index=retired_index) if candidate else None
+        suggestion = (
+            suggestion_json(candidate, retired_index=retired_index, publication_status=publication.status)
+            if candidate
+            else None
+        )
     data["tag_suggestion"] = suggestion
     return data
 
@@ -579,12 +591,30 @@ def attach_batch_to_publications(publications, rows) -> list[dict]:
     ):
         assignments.setdefault(row.publication_id, []).append(row)
     suggestions = {}
-    for row in (
+    # 只取每道题最新的一条 AI 建议，而且不反序列化 catalogue_snapshot（一份就有 8KB 左右，
+    # 老库里一道题攒了十几条历史建议，全捞出来光 json.loads 就要几秒）和列表用不到的其他列。
+    # 以前是整批倒序全拉回来再在 Python 里 setdefault 挑最新，题库 3000 多题时能捞出上万行。
+    latest_suggestions = (
         LibraryTagSuggestion.objects.filter(publication_id__in=ids)
-        .select_related("publication")
-        .order_by("-created_at", "-id")
-    ):
-        # 排序跟「每道题各查一次、只取最新那条」一样，取到的就是最新那条。
+        .annotate(
+            _latest_rank=Window(
+                expression=RowNumber(),
+                partition_by=[F("publication_id")],
+                order_by=[F("created_at").desc(), F("id").desc()],
+            )
+        )
+        .filter(_latest_rank=1)
+        .defer(
+            "catalogue_snapshot",
+            "method_source",
+            "question_fingerprint",
+            "taxonomy_revision",
+            "assignment_revision",
+            "resolved_at",
+        )
+    )
+    publication_status_by_id = {item.pk: item.status for item in publications}
+    for row in latest_suggestions:
         suggestions.setdefault(row.publication_id, row)
     retired_index = _retired_match_index_for_names(
         {
@@ -603,7 +633,14 @@ def attach_batch_to_publications(publications, rows) -> list[dict]:
             data,
             assignments=assignments.get(publication.id, []),
             suggestion=(
-                suggestion_json(candidate, retired_index=retired_index, include_snapshot=False) if candidate else None
+                suggestion_json(
+                    candidate,
+                    retired_index=retired_index,
+                    include_snapshot=False,
+                    publication_status=publication_status_by_id.get(candidate.publication_id),
+                )
+                if candidate
+                else None
             ),
             context=context,
         )

@@ -2170,7 +2170,7 @@
       if (viewSpec && typeof ensureFolderNodeQuestionsLoaded === 'function') {
         folderNodeLoading = true;
         try {
-          await ensureFolderNodeQuestionsLoaded(viewNode, viewSpec);
+          await ensureFolderNodeQuestionsLoaded(viewNode, viewSpec, { deferApplyFilters: true });
           if (viewNode && (viewNode.type === 'bookchapter' || viewNode.type === 'booksection') && typeof assignTextbookChapters === 'function') {
             assignTextbookChapters();
           }
@@ -2292,6 +2292,10 @@
       const peekedNavView = window.NavReturn?.peekViewState ? window.NavReturn.peekViewState('eagle') : null;
       const saved = performance.getEntriesByType('navigation')[0]?.type === 'back_forward' && history.state?.eagleReading;
       const deferInitialRender = Boolean((peekedNavView && !saved) || saved);
+      const deferBackgroundPrefetch = Boolean(peekedNavView);
+      if (deferBackgroundPrefetch && peekedNavView.filters && peekedNavView.filters.paperId) {
+        prefetchDocumentFirstPage(peekedNavView.filters.paperId);
+      }
       const listContainerEl = document.getElementById('questionListContainer');
       if (deferInitialRender && listContainerEl) listContainerEl.style.visibility = 'hidden';
       const flushDefaultRender = () => {
@@ -2335,7 +2339,7 @@
         if (savedSpec && typeof ensureFolderNodeQuestionsLoaded === 'function') {
           folderNodeLoading = true;
           try {
-            await ensureFolderNodeQuestionsLoaded(savedNode, savedSpec);
+            await ensureFolderNodeQuestionsLoaded(savedNode, savedSpec, { deferApplyFilters: true });
             if (savedNode && (savedNode.type === 'bookchapter' || savedNode.type === 'booksection') && typeof assignTextbookChapters === 'function') {
               assignTextbookChapters();
             }
@@ -2356,6 +2360,21 @@
         }
       } else if (deferInitialRender) {
         flushDefaultRender();
+      }
+      if (deferBackgroundPrefetch && libraryBackgroundPending && libraryTotalCount > libraryBackgroundOffset) {
+        const kickBackgroundPrefetch = () => {
+          if (!libraryBackgroundPending || libraryTotalCount <= libraryBackgroundOffset) return;
+          void loadRemainingLibraryItems(libraryLoadGeneration, libraryTotalCount, libraryBackgroundOffset);
+        };
+        // 刚恢复完列表先留给用户看题/继续进白板：整库预取晚 1.5s 再启动。
+        // 这段时间内若又跳去白板，页面卸载会把定时器一并取消，后台请求不会再抢后端。
+        setTimeout(() => {
+          if (typeof requestIdleCallback === 'function') {
+            requestIdleCallback(kickBackgroundPrefetch, { timeout: 1200 });
+          } else {
+            kickBackgroundPrefetch();
+          }
+        }, 1500);
       }
       window.addEventListener('pagehide', () => {
         history.replaceState({ ...history.state, eagleReading: {
@@ -3725,7 +3744,19 @@
     }
 
     const _documentLoadInFlight = new Map();
-
+    // 返回题库时已知要回到某份资料：在首屏其它接口并发的同时先把该资料第一页题拉回来，
+    // 避免「先等首屏数据 → 再串行等 500 题资料接口」白等一个来回。
+    const _documentFirstPagePrefetch = new Map();
+    function prefetchDocumentFirstPage(paperId) {
+      const key = String(paperId || '').trim();
+      if (!key || !/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(key)) return;
+      if (_documentFirstPagePrefetch.has(key) || _documentLoadInFlight.has(key)) return;
+      const url = `${API_BASE}/api/library?document=${encodeURIComponent(key)}&bulk=1&limit=500&offset=0&sort=source&slim=1`;
+      const pending = fetch(url, {
+        headers: { 'X-QB-Request': '1', 'Referer': window.location.href }
+      }).catch(() => null);
+      _documentFirstPagePrefetch.set(key, pending);
+    }
     /**
      * 按资料补拉已入库题（分页 /api/library?document=），禁止走 paper_detail 整卷裁片。
      */
@@ -3745,10 +3776,18 @@
         const seen = new Set(questionsData.map(q => String(q.id)));
         let loadError = '';
         while (offset < total || (total === 0 && offset === 0)) {
-          const res = await fetch(
-            `${API_BASE}/api/library?document=${encodeURIComponent(key)}&bulk=1&limit=${pageSize}&offset=${offset}&sort=source&slim=1`,
-            { headers: { 'X-QB-Request': '1', 'Referer': window.location.href } }
-          );
+          let res = null;
+          if (offset === 0 && typeof _documentFirstPagePrefetch !== 'undefined' && _documentFirstPagePrefetch.has(key)) {
+            const prefetched = _documentFirstPagePrefetch.get(key);
+            _documentFirstPagePrefetch.delete(key);
+            res = await prefetched;
+          }
+          if (!res) {
+            res = await fetch(
+              `${API_BASE}/api/library?document=${encodeURIComponent(key)}&bulk=1&limit=${pageSize}&offset=${offset}&sort=source&slim=1`,
+              { headers: { 'X-QB-Request': '1', 'Referer': window.location.href } }
+            );
+          }
           // 失败不是「到头了」。以前这里直接 break：翻页中途 500 会静默停下，
           // 底下却还写「已入库 N 题已在列表中」，等于替失败作了假证。
           if (!res.ok) { loadError = `读取失败（HTTP ${res.status}）`; break; }
@@ -3778,8 +3817,12 @@
               (filterState.folderPaperIds || []).map(String).includes(key) ||
               (filterState.folderSections || []).some(sec => sec && String(sec.paperId) === key);
             if (activeDocMatch) {
-              applyFilters();
-              if (pendingLocateQuestionId) revealLocatedQuestion(pendingLocateQuestionId);
+              // 返回题库的恢复流程会在这批题并入后统一 applyFilters 一次；
+              // 这里再画一遍等于把同一屏重卡造两遍、量两遍。
+              if (!(opts && opts.deferApplyFilters)) {
+                applyFilters();
+                if (pendingLocateQuestionId) revealLocatedQuestion(pendingLocateQuestionId);
+              }
             }
             renderRightInspector();
           }
@@ -3805,7 +3848,10 @@
         return { ok: false, loadError: errMsg };
       });
       _documentLoadInFlight.set(key, job);
-      try { return await job; } finally { _documentLoadInFlight.delete(key); }
+      try { return await job; } finally {
+        _documentLoadInFlight.delete(key);
+        if (typeof _documentFirstPagePrefetch !== 'undefined') _documentFirstPagePrefetch.delete(key);
+      }
     }
 
     function mapPaperApiItemToModel(p) {
@@ -4037,6 +4083,9 @@
 
     async function loadRealData(options = {}) {
       const deferRender = Boolean(options && options.deferRender);
+      // 从白板等页面返回、且 NavReturn 快照还没被消费时，先别让整库后台预取抢资源。
+      const deferBackgroundPrefetch = Boolean(options && options.deferBackgroundPrefetch)
+        || Boolean(window.NavReturn && window.NavReturn.peekViewState && window.NavReturn.peekViewState('eagle'));
       const sentinel = document.getElementById('chunkSentinel');
       if (sentinel) sentinel.innerText = '正在载入题库数据与入库项目...';
 
@@ -4181,8 +4230,14 @@
           }
 
           // 剩下的题目后台补拉。首屏不等它 —— 用户已经能看题、能筛选了。
+          // 从白板返回时要先恢复当前目录/滚动位置：整库 prefetch 会和目录题请求抢
+          // 同一个后端进程和主线程，等恢复完成后再空闲补拉。
           if (totalCount > firstRawItems.length) {
-            loadRemainingLibraryItems(libraryLoadGeneration, totalCount, firstRawItems.length);
+            if (deferBackgroundPrefetch) {
+              libraryBackgroundOffset = firstRawItems.length;
+            } else {
+              loadRemainingLibraryItems(libraryLoadGeneration, totalCount, firstRawItems.length);
+            }
           }
           void syncLegacyRecentViewsToServer();
           void pollCommunityUploadTasks(true);
@@ -8039,8 +8094,9 @@
         }
         return renderSingleQuestionCardHtml(q);
       },
-      triggerKaTeX: (el) => {
-        triggerKaTeX(el);
+      triggerKaTeX: (el, target) => {
+        // 只排实际要显示的题干/解析容器；题卡对象本身仍用于定位保存字段。
+        triggerKaTeX(target || el);
         if (recentEagleSave && el.id === `qcard_${recentEagleSave.qid}`) {
           paintEagleSavedFields(el, recentEagleSave.fields);
         }
@@ -9894,7 +9950,7 @@
       const minGap = (options && options.force) ? 3000 : INSPECTOR_LINK_SYNC_TTL_MS;
       if (now - (inspectorLinkSyncAt.get(key) || 0) < minGap) return;
       inspectorLinkSyncAt.set(key, now);
-      fetch(`${API_BASE}/api/library/${encodeURIComponent(key)}`, {
+      fetch(`${API_BASE}/api/library/${encodeURIComponent(key)}?light=1`, {
         headers: { 'X-QB-Request': '1', 'Referer': window.location.href }
       }).then(res => (res.ok ? res.json() : null)).then(data => {
         const pub = data && data.publication;

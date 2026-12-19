@@ -5324,6 +5324,19 @@ def library_detail(request, publication_id):
     publication = get_object_or_404(
         PublishedQuestion.objects.annotate(_whiteboard_count=models.Count("whiteboard_boards")), pk=publication_id
     )
+    # 右栏对齐链接只需要 links / 名称 / 备注；别为了三行字去算同源检索和整套解析，
+    # 从白板返回时每道当前题都会拉一次，大接口会把返回列表拖慢半秒。
+    if request.GET.get("light") == "1":
+        return JsonResponse(
+            {
+                "publication": {
+                    "id": str(publication.id),
+                    "links": question_links.normalize_links(publication.links),
+                    "display_name": str(publication.display_name or ""),
+                    "note": str(publication.note or ""),
+                }
+            }
+        )
     history = library.publication_history(publication)
     body = {
         "publication": library.publication_json(publication),
