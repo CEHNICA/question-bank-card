@@ -30,7 +30,7 @@
     : (fn) => { const t = setTimeout(fn, 48); return () => clearTimeout(t); };
 
   const STORAGE_KEYS = {
-    companionMode: 'tiyouju_wb_companion_mode_v1',
+    companionMode: 'tiyouju_wb_companion_mode_v2',
     companionWidth: 'tiyouju_wb_companion_width_v1',
     companionOpen: 'tiyouju_wb_companion_open_v1',
     palmReject: 'tiyouju_wb_palm_reject_v1',
@@ -377,6 +377,11 @@
     companionBusy: false,
     companionBusyBrain: '',
     companionBusyIsAuto: false,
+    companionReviewRequested: false,
+    companionRetry: null,
+    autoInkCount: 0,
+    lastAutoCheckAt: 0,
+    prethinkAttempts: new Set(),
     companionSeq: 0,
     companionTurnId: 0,
     pendingUser: null,
@@ -634,6 +639,8 @@
     let buffer = '';
     let finalPayload = null;
     let streamError = null;
+    let firstChunk = true;
+    let suppressEnvelope = false;
 
     const handleBlock = (rawBlock) => {
       const block = rawBlock.replace(/\r\n/g, '\n').trim();
@@ -657,7 +664,12 @@
       }
       if (eventName === 'delta') {
         const piece = typeof obj?.text === 'string' ? obj.text : '';
-        if (piece && typeof onDelta === 'function') onDelta(piece);
+        if (firstChunk && piece.trim()) {
+          // 协议对象或代码块起始时等最终正文，避免半截内部字段闪现。
+          suppressEnvelope = /^[{`]/.test(piece.trimStart());
+          firstChunk = false;
+        }
+        if (!firstChunk && !suppressEnvelope && piece && typeof onDelta === 'function') onDelta(piece);
       } else if (eventName === 'thinking') {
         const cap = typeof obj?.caption === 'string' ? obj.caption : '';
         if (cap && typeof onThinking === 'function') onThinking(cap);
@@ -6015,6 +6027,7 @@
           if (isErase) {
             state.monitor.recordErase();
           } else {
+            if (canObserveBoard()) state.autoInkCount += 1;
             const slotHit = detectLatestStrokeAnswerSlot();
             state.monitor.recordStroke(
               nowMs,
@@ -10938,7 +10951,23 @@
     els.nextQuestionBtn.disabled = state.questionIndex >= total - 1;
   }
 
+  // 所有后台入口（包括延时回调）使用同一许可。手动请求始终可用。
+  function canObserveBoard() {
+    return Boolean(state.companionPluginActive && state.companionOpen && state.board &&
+      !document.hidden && state.monitor?.getMode?.() === 'restrained' &&
+      !state.monitor.isSnoozed?.() && !state.companionReviewRequested);
+  }
+
+  function stopAutoObservation() {
+    cancelPendingGreeting();
+    cancelPendingPrethink();
+    clearGesturePending();
+    state.autoInkCount = 0;
+    if (state.companionBusyIsAuto) abortPendingDeepThink({ removeStallTip: true });
+  }
+
   function triggerSilentDream(trigger = 'idle', boardIdOverride = '') {
+    if (!canObserveBoard()) return;
     const targetBoardId = boardIdOverride || state.board?.id || '';
     if (!targetBoardId) return;
     if (state.memoryInteractionEpoch <= state.memoryDreamedEpoch) return;
@@ -11097,7 +11126,7 @@
 
   function scheduleBoardGreeting(boardData) {
     cancelPendingGreeting();
-    if (!state.companionPluginActive) return;
+    if (!canObserveBoard()) return;
     if (!boardData || !boardData.id) return;
     const apiReady = Boolean(state.companionApi && (state.companionApi.api_ready || state.companionApi.fast_brain?.ready));
     const personaKey = String(state.companionApi?.persona || state.companionApi?.persona?.key || 'lively');
@@ -11122,7 +11151,7 @@
     const targetBoardId = boardData.id;
     state.greetingTimer = setTimeout(() => {
       state.greetingTimer = null;
-      if (!state.board || state.board.id !== targetBoardId) return;
+      if (!canObserveBoard() || state.board.id !== targetBoardId) return;
       const curApiReady = Boolean(state.companionApi && (state.companionApi.api_ready || state.companionApi.fast_brain?.ready));
       const curPersona = String(state.companionApi?.persona || state.companionApi?.persona?.key || 'lively');
       const curHasTips = Boolean(state.companionTips && state.companionTips.length > 0);
@@ -11148,8 +11177,8 @@
   }
 
   function scheduleSilentPrethink(boardData) {
+    if (!canObserveBoard() || state.prethinkAbortController) return;
     cancelPendingPrethink();
-    if (!state.companionPluginActive) return;
     if (!boardData || !boardData.id || !boardData.publication_id) return;
     if (boardData.companion_state?.blackboard?.prethink?.ready) return;
     if (!state.companionApi?.api_ready || state.companionApi?.dual_mode === 'fast_only') return;
@@ -11158,8 +11187,10 @@
     // 600ms 轻防抖：快速连翻多题时不浪费慢脑额度，停下看题的瞬间潜意识慢脑立刻启动后台推演与验算答案
     state.prethinkTimer = setTimeout(() => {
       state.prethinkTimer = null;
-      if (!state.board || state.board.id !== targetBoardId) return;
+      if (!canObserveBoard() || state.board.id !== targetBoardId) return;
       if (!state.companionApi?.api_ready || state.companionApi?.dual_mode === 'fast_only') return;
+      if (state.prethinkAttempts.has(targetBoardId) || state.companionBusy) return;
+      state.prethinkAttempts.add(targetBoardId);
       const controller = new AbortController();
       state.prethinkAbortController = controller;
       void fetch(`/api/whiteboards/${encodeURIComponent(targetBoardId)}/companion/prethink`, {
@@ -11192,6 +11223,12 @@
     abortPendingDeepThink({ removeStallTip: false, silent: true });
     clearGesturePending();
     state.board = boardData;
+    state.companionRetry = null;
+    state.companionReviewRequested = Boolean(boardData.companion_state?.last_status === 'completed' ||
+      boardData.companion_state?.last_action === 'celebrate_wrap' ||
+      boardData.companion_state?.tips?.at(-1)?.trigger === 'done_check');
+    state.autoInkCount = 0;
+    state.lastAutoCheckAt = 0;
     state.memoryInteractionEpoch = 0;
     state.memoryDreamedEpoch = 0;
     state.companionTurnId = Number(boardData.companion_state?.blackboard?.latest_turn_id || 0);
@@ -11221,7 +11258,7 @@
     clearTimeout(state.historyFrameTimer);
     state.historyFrameTimer = null;
     state.companionTips = Array.isArray(boardData.companion_state?.tips)
-      ? boardData.companion_state.tips.map((tip) => ({ ...tip, collapsed: false }))
+      ? restoreCompanionTips(boardData.companion_state.tips)
       : [];
 
     const editor = mountEditor();
@@ -11349,10 +11386,12 @@
 
   function setCompanionMode(mode) {
     const normalized = (state.monitor && typeof state.monitor.setMode === 'function' ? state.monitor.setMode(mode) : null) || 'manual';
+    if (normalized !== 'restrained') stopAutoObservation();
     writePref(STORAGE_KEYS.companionMode, normalized);
     if (els.companionModeSeg) {
       els.companionModeSeg.querySelectorAll('button[data-mode]').forEach((btn) => {
         btn.classList.toggle('is-active', btn.dataset.mode === normalized);
+        btn.setAttribute('aria-pressed', String(btn.dataset.mode === normalized));
       });
     }
     updateRhythmUI();
@@ -11408,6 +11447,10 @@
         }
       } else if (!modelConnected) {
         els.rhythmPhase.textContent = '未接入模型';
+      } else if (state.companionReviewRequested) {
+        els.rhythmPhase.textContent = '已停巡检 · 可追问';
+      } else if (state.monitor.getMode() === 'manual') {
+        els.rhythmPhase.textContent = '等你提问';
       } else if (nodActive) {
         els.rhythmPhase.textContent = `✓ ${state.quietNodText}`;
       } else {
@@ -11415,6 +11458,8 @@
       }
       if (!modelConnected && !state.companionBusy) {
         els.rhythmPhase.setAttribute('data-tip', '尚未配置并测通伴学模型，请先前往设置接入');
+      } else if (state.companionReviewRequested) {
+        els.rhythmPhase.setAttribute('data-tip', '本页已停止自动巡检，点「自主」可恢复');
       } else if (state.monitor.getMode() === 'restrained' && info.budget) {
         const nextHint = sched && sched.hasSchedule && sched.secondsUntilNext !== null
           ? `约 ${sched.secondsUntilNext}s 后回看`
@@ -12258,6 +12303,7 @@
     if (els.companionDivider) els.companionDivider.hidden = !active;
 
     if (!active) {
+      stopAutoObservation();
       state.companionOpen = false;
       if (els.companionPanel) els.companionPanel.hidden = true;
       if (els.resizer) els.resizer.hidden = true;
@@ -12580,11 +12626,12 @@
 
         const isAutoMode = Boolean(state.monitor && state.monitor.getMode() === 'restrained');
         const hasAnyBrain = Boolean(state.companionApi.api_ready || state.companionApi.fast_brain?.ready);
-        if (isAutoMode && hasAnyBrain && now - tracker.lastTriggeredAt >= 4000) {
+        if (isAutoMode && canObserveBoard() && hasAnyBrain && now - tracker.lastTriggeredAt >= 4000) {
           if (els.rhythmPhase) els.rhythmPhase.textContent = '收到你的小问号…';
           clearTimeout(tracker.pendingTimer);
           tracker.pendingTimer = setTimeout(() => {
             tracker.pendingTimer = null;
+            if (!canObserveBoard() || state.companionBusy) return;
             tracker.lastTriggeredAt = Date.now();
             toggleCompanionPanel(true);
             void requestCompanionCheck({ trigger: 'gesture_question', hintLevel: 1, gesture });
@@ -12648,19 +12695,75 @@
     return row;
   }
 
+  // 某些旧记录把半截结构化响应当作正文。只展示可解析的公开文本字段。
+  function companionText(value) {
+    const text = String(value || '').trim();
+    if (!/^(?:```(?:json)?\s*)?\{\s*"(?:action|should_speak|knock|status|suggestion|headline)"\s*:/i.test(text)) return text;
+    const match = text.match(/"suggestion"\s*:\s*("(?:[^"\\]|\\.)*")/s);
+    if (!match) return '';
+    try {
+      return JSON.parse(match[1]).trim();
+    } catch (_) {
+      return '';
+    }
+  }
+
+  function restoreCompanionTips(tips) {
+    return tips.map((tip, index) => {
+      const auto = String(tip.trigger || '').startsWith('auto_') && tip.trigger !== 'auto_greeting';
+      const interrupted = tip.is_bridge && !tips.some((later, j) =>
+        j > index && later.is_followup && later.turn_id === tip.turn_id);
+      const body = companionText(tip.suggestion || tip.headline);
+      const suggestion = interrupted ? '上次核对没有完成。' : body || '上次回复不完整，请重新核对。';
+      return { ...tip, suggestion, collapsed: auto };
+    });
+  }
+
+  function renderCompanionRetry(feed, failure) {
+    const panel = document.createElement('div');
+    panel.className = 'wb-tip-card';
+    panel.setAttribute('role', 'status');
+    const desc = document.createElement('div');
+    desc.className = 'wb-tip-body';
+    desc.textContent = failure.deep ? '深入核对未完成，前面的回复仅供参考。' : '这次没有收到完整回复。';
+    if (!failure.hasBubble && failure.options.userMessage) desc.textContent += ' ' + failure.options.userMessage;
+    if (failure.options.userImageDataUrl) desc.textContent += '（含附图）';
+    const actions = document.createElement('div');
+    actions.className = 'wb-tip-actions';
+    const retry = document.createElement('button');
+    retry.type = 'button';
+    retry.className = 'wb-inline-chip is-primary';
+    retry.textContent = '用当前画布重试';
+    retry.addEventListener('click', () => {
+      if (state.companionRetry !== failure || state.board?.id !== failure.boardId) return;
+      void requestCompanionCheck(failure.options);
+    });
+    const dismiss = document.createElement('button');
+    dismiss.type = 'button';
+    dismiss.className = 'wb-inline-chip is-quiet';
+    dismiss.textContent = '先不重试';
+    dismiss.addEventListener('click', () => {
+      state.companionRetry = null;
+      renderCompanionFeed();
+    });
+    actions.append(retry, dismiss);
+    panel.append(desc, actions);
+    feed.appendChild(panel);
+  }
+
   function renderCompanionFeed() {
     const feed = els.companionFeed;
     if (!feed) return;
     const visibleTips = state.companionTips.filter((t) => !t.dismissed);
     feed.innerHTML = '';
 
-    if (visibleTips.length === 0 && !state.solutionRevealed && !state.pendingUser) {
+    if (visibleTips.length === 0 && !state.solutionRevealed && !state.pendingUser && !state.companionRetry) {
       const card = document.createElement('div');
       card.id = 'wbCalmEmpty';
       card.className = 'wb-calm-card';
       const isAutoMode = Boolean(state.monitor && state.monitor.getMode() === 'restrained');
       const pCopy = PERSONA_COPY[activePersonaKey()] || PERSONA_COPY.lively;
-      const subText = isAutoMode ? pCopy.calmAuto : pCopy.calmManual;
+      const subText = isAutoMode ? '停笔后再看，提示由你点开。' : '你先写。我会等你提问，或点「只核这步」再看画布。';
       card.innerHTML = [
         `<div class="wb-calm-mascot" aria-hidden="true">${buddyAvatarMarkup(58)}</div>`,
         `<div class="wb-calm-title">${escapeHtml(pCopy.calmTitle)}</div>`,
@@ -12678,7 +12781,7 @@
       const s2 = document.createElement('button');
       s2.type = 'button';
       s2.className = 'wb-starter-pill is-sage';
-      s2.textContent = '先看一眼画布';
+      s2.textContent = '只核这步';
       s2.addEventListener('click', () => {
         void requestCompanionCheck({ trigger: 'manual_check', hintLevel: 1 });
       });
@@ -12729,7 +12832,8 @@
         row.className = 'wb-tip-collapsed-row';
         const preview = document.createElement('span');
         preview.className = 'wb-tip-collapsed-text';
-        renderMathText(preview, tip.headline || '有个小想法，要听听吗？');
+        const auto = String(tip.trigger || '').startsWith('auto_');
+        renderMathText(preview, auto ? '有一处可以核对，要看吗？' : tip.headline || '有个小想法，要听听吗？');
         row.appendChild(preview);
         card.appendChild(row);
 
@@ -12769,6 +12873,7 @@
         dismissBtn.addEventListener('click', () => {
           tip.dismissed = true;
           if (state.monitor) state.monitor.snooze(5 * 60_000);
+          stopAutoObservation();
           renderCompanionFeed();
           updateRhythmUI();
         });
@@ -12893,6 +12998,8 @@
         feed.appendChild(wrapWithBuddyAvatar(thinkBubble, { thinking: true, continuation: true }));
       }
     });
+
+    if (state.companionRetry) renderCompanionRetry(feed, state.companionRetry);
 
     if (state.pendingUser) {
       // 乐观上屏：点发送的瞬间就显示用户气泡（含刚发的图片/表情包）与「正在输入」
@@ -13115,9 +13222,23 @@
     gesture = null,
   } = {}) {
     if (!state.board) return;
+    if (!userMessage && trigger === 'manual_check') {
+      userMessage = '只核对我刚写的这一步。对就简述依据，有错只指出第一处；看不清先问我。到此为止，不提示下一步。';
+    }
+    if (!userMessage && trigger === 'done_check') {
+      userMessage = '请沿用我的方法逐问检查已写的过程、条件和结论。直接给核对结果及依据，区分错误、缺步和看不清的地方，不补做未写的小问。';
+    }
     const isAuto = trigger.startsWith('auto_');
     const isSilentAuto = isAuto && trigger !== 'auto_greeting';
-    if (isAuto && state.companionBusy) return;
+    if (isAuto && (!canObserveBoard() || state.companionBusy)) return;
+    if (!isAuto) {
+      state.companionRetry = null;
+      state.autoInkCount = 0;
+      if (trigger === 'done_check') {
+        state.companionReviewRequested = true;
+        stopAutoObservation();
+      }
+    }
     const dualMode = state.companionApi.dual_mode || 'dual';
     const fastReady = Boolean(state.companionApi.fast_brain?.ready);
     const deepReady = Boolean(state.companionApi.deep_brain?.ready);
@@ -13135,6 +13256,16 @@
     const seq = ++state.companionSeq;
     const turnId = ++state.companionTurnId;
     const boardId = state.board.id;
+    const isCurrent = () => seq === state.companionSeq && state.board?.id === boardId;
+    const offerRetry = (deep) => {
+      if (isAuto || !isCurrent()) return;
+      if (state.pendingUser?.seq === seq) state.pendingUser = null;
+      state.companionRetry = {
+        boardId, deep, hasBubble: state.companionTips.some((item) => item.id === tipId),
+        options: { trigger, hintLevel, userMessage, userImageDataUrl, teachSticker, blankPrompt, gesture },
+      };
+      renderCompanionFeed();
+    };
     const firstBrain = (dualMode === 'deep_only' || !fastReady) ? 'deep' : 'fast';
     if ((userMessage || userImageDataUrl) && !isAuto) {
       state.pendingUser = { seq, text: userMessage, imageUrl: userImageDataUrl };
@@ -13151,7 +13282,7 @@
     state.fastAbortController = fastController;
     state.companionBusy = true;
     state.companionBusyBrain = firstBrain;
-    state.companionBusyIsAuto = isSilentAuto;
+    state.companionBusyIsAuto = isAuto;
     state.activeThinkingCaption = '';
     if (state.monitor) state.monitor.setInFlight(true);
     if (!isAuto && state.monitor && typeof state.monitor.extendBudget === 'function') {
@@ -13165,6 +13296,7 @@
     const tipId = `${Date.now()}-${seq}`;
     try {
       await ensureQuestionCardRegions();
+      if (!isCurrent()) return;
       const nowCapture = Date.now();
       const spatiotemporal = computeCanvasSpatiotemporalState(nowCapture);
       const captureInfo = await captureViewportSnapshotForCompanion({
@@ -13172,6 +13304,7 @@
         fullBoard: trigger === 'done_check',
         spatiotemporal,
       });
+      if (!isCurrent()) return;
       const snapshot = captureInfo.dataUrl;
       const recentCloseupSnapshot = captureInfo.recentCloseupDataUrl || '';
       const diagnosticOverlaySnapshot = captureInfo.diagnosticOverlayDataUrl || '';
@@ -13234,6 +13367,7 @@
         }
       }
 
+      if (!isCurrent() || (isAuto && !canObserveBoard())) return;
       const data = await apiStreamCompanion(
         `/api/whiteboards/${encodeURIComponent(boardId)}/companion/check`,
         {
@@ -13264,6 +13398,7 @@
           },
           onDelta: (piece) => {
             if (seq !== state.companionSeq || !state.board || state.board.id !== boardId) return;
+            if (isSilentAuto) return;
             if (!tip) {
               const firstChars = piece.slice(0, 2);
               tip = {
@@ -13316,6 +13451,8 @@
       }
 
       const res = data.result || {};
+      res.suggestion = companionText(res.suggestion || res.pin?.note);
+      res.headline = companionText(res.headline);
       if (trigger === 'auto_greeting' && !data.skipped && res.should_speak) {
         state.lastGreetingAt = now;
         state.unansweredGreetingCount = Number(state.unansweredGreetingCount || 0) + 1;
@@ -13327,11 +13464,17 @@
         !data.skipped &&
         res.need_deep === true,
       );
+      if (!isAuto && !shouldHandoff && (data.skipped || !res.should_speak || !(res.suggestion || res.headline) ||
+          (res.need_deep === true && dualMode === 'dual' && !deepReady))) {
+        throw new Error('没有收到有效的核对结果');
+      }
       const thinkingCaption = String(res.thinking_caption || '').trim() || '思考中…';
 
       if (!shouldHandoff && !data.skipped) {
         if (snapshot) {
-          state.lastCheckedSnapshot = await downscaleDataUrl(snapshot, 720);
+          const scaled = await downscaleDataUrl(snapshot, 720);
+          if (!isCurrent()) return;
+          state.lastCheckedSnapshot = scaled;
         }
         markCapturedStrokesSeen();
       }
@@ -13390,7 +13533,7 @@
       } else if ((res.should_speak || shouldHandoff) && hasCardText) {
         const finalCollapsed = shouldHandoff
           ? false
-          : window.WhiteboardCompanion.shouldStartCollapsed({
+          : isSilentAuto || window.WhiteboardCompanion.shouldStartCollapsed({
               trigger,
               action,
               knock: typeof res.knock === 'boolean' ? res.knock : undefined,
@@ -13464,7 +13607,7 @@
         }
       }
 
-      const suppressAutoOverlay = isSilentAuto && (shouldHandoff || Boolean(tip && tip.collapsed));
+      const suppressAutoOverlay = isSilentAuto;
       if (res.pin && res.pin.note && !suppressAutoOverlay) {
         addSpatialPin(res.pin, captureInfo, hasCardText ? tipId : '');
       }
@@ -13480,6 +13623,7 @@
         state.memoryInteractionEpoch += 1;
         if (action === 'celebrate_wrap' || res.status === 'completed') {
           triggerSilentDream('wrap_up', boardId);
+          state.companionReviewRequested = true;
         }
       }
       updateRhythmUI();
@@ -13488,7 +13632,7 @@
       if (shouldHandoff) {
         handoffStarted = true;
         state.companionBusyBrain = 'deep';
-        state.companionBusyIsAuto = isSilentAuto;
+        state.companionBusyIsAuto = isAuto;
         state.activeThinkingCaption = thinkingCaption;
         state.deepStartedStrokeCount = Number(
           state.monitor ? state.monitor.telemetry(Date.now()).stroke_count : telemetry.stroke_count || 0,
@@ -13507,6 +13651,7 @@
               captureInfo.cleanMainForFilmstrip
                 ? await buildTemporalFilmstripDataUrl(captureInfo.cleanMainForFilmstrip, Date.now())
                 : '';
+            if (!isCurrent() || (isAuto && !canObserveBoard())) return;
             const deepData = await apiStreamCompanion(
               `/api/whiteboards/${encodeURIComponent(boardId)}/companion/check`,
               {
@@ -13591,6 +13736,7 @@
             );
             if (state.deepAbortController === deepController) state.deepAbortController = null;
             if (seq !== state.companionSeq || !state.board || state.board.id !== boardId) return;
+            if (deepData.skipped && !isAuto) throw new Error('深入核对未返回结果');
             if (deepData.skipped) {
               if (fastTip) {
                 fastTip.deepPending = false;
@@ -13607,10 +13753,17 @@
               return;
             }
             if (snapshot) {
-              state.lastCheckedSnapshot = await downscaleDataUrl(snapshot, 720);
+              const scaled = await downscaleDataUrl(snapshot, 720);
+              if (!isCurrent()) return;
+              state.lastCheckedSnapshot = scaled;
             }
             markCapturedStrokesSeen();
             const deepRes = deepData.result || {};
+            deepRes.suggestion = companionText(deepRes.suggestion || deepRes.pin?.note);
+            deepRes.headline = companionText(deepRes.headline);
+            if (!isAuto && (!deepRes.should_speak || !(deepRes.suggestion || deepRes.headline))) {
+              throw new Error('深入核对未返回有效结果');
+            }
             if (state.monitor && typeof state.monitor.applyAgentSchedule === 'function') {
               state.monitor.applyAgentSchedule(
                 {
@@ -13625,7 +13778,7 @@
               setProgressPercent(deepRes.progress_percent);
             }
             const deepAction = String(deepRes.action || 'soft_whisper');
-            const deepCollapsed = window.WhiteboardCompanion.shouldStartCollapsed({
+            const deepCollapsed = isSilentAuto || window.WhiteboardCompanion.shouldStartCollapsed({
               trigger,
               action: deepAction,
               knock: typeof deepRes.knock === 'boolean' ? deepRes.knock : undefined,
@@ -13744,6 +13897,7 @@
             state.memoryInteractionEpoch += 1;
             if (deepAction === 'celebrate_wrap' || deepRes.status === 'completed') {
               triggerSilentDream('wrap_up', boardId);
+              state.companionReviewRequested = true;
             }
           } catch (err) {
             if (err && err.name === 'AbortError') return;
@@ -13760,6 +13914,11 @@
               }
               renderCompanionFeed();
               if (!isAuto) {
+                if (fastTip?.is_bridge && !deepTip) {
+                  fastTip.suggestion = '未能完成深入核对。';
+                  fastTip.collapsed = false;
+                }
+                offerRetry(true);
                 showToast(err.message || '深入核查暂时未完成，可稍后再试', 'error', 3400);
               }
             }
@@ -13778,7 +13937,7 @@
       }
     } catch (err) {
       if (state.fastAbortController === fastController) state.fastAbortController = null;
-      if (err && err.name === 'AbortError') return;
+      if (!isCurrent() || err?.name === 'AbortError') return;
       if (tip) {
         tip.streaming = false;
         if (!String(tip.suggestion || '').trim()) {
@@ -13787,6 +13946,7 @@
         renderCompanionFeed();
       }
       if (!isAuto) {
+        offerRetry(firstBrain === 'deep');
         showToast(err.message || '伴学助手暂时不可用', 'error', 3600);
       }
       if (state.monitor) {
@@ -13814,7 +13974,7 @@
     clearInterval(state.tickTimer);
     state.tickTimer = setInterval(() => {
       updateRhythmUI();
-      if (!state.companionPluginActive || !state.monitor || state.companionBusy || !state.board) return;
+      if (!canObserveBoard() || state.companionBusy || state.companionRetry) return;
       const tel = typeof state.monitor.telemetry === 'function'
         ? state.monitor.telemetry(Date.now())
         : state.monitor.getTelemetry?.(Date.now());
@@ -13824,8 +13984,13 @@
       ) {
         triggerSilentDream('idle', state.board.id);
       }
+      // 只有新增书写且停笔后才让原监视器判定；保留其冷却与每页预算。
+      if (state.autoInkCount < 4 || Number(tel?.idle_seconds || 0) < 12 ||
+          Date.now() - state.lastAutoCheckAt < 60_000 || state.unansweredAutoTips >= 2) return;
       const decision = typeof state.monitor.evaluateTick === 'function' ? state.monitor.evaluateTick(Date.now()) : null;
       if (decision) {
+        state.autoInkCount = 0;
+        state.lastAutoCheckAt = Date.now();
         void requestCompanionCheck({
           trigger: decision.trigger,
           hintLevel: decision.hintLevel,
@@ -14163,6 +14328,7 @@
     els.toggleCompanionBtn.setAttribute('aria-expanded', String(next));
     if (persist) writePref(STORAGE_KEYS.companionOpen, next ? '1' : '0');
     if (!next) {
+      stopAutoObservation();
       toggleToolsPopover(false);
     } else if (state.board) {
       scheduleBoardGreeting(state.board);
@@ -15148,9 +15314,13 @@
       }
     });
 
+    document.addEventListener('visibilitychange', () => {
+      if (document.hidden) stopAutoObservation();
+    });
     els.companionModeSeg.addEventListener('click', (evt) => {
       const btn = evt.target.closest('button[data-mode]');
       if (!btn) return;
+      if (btn.dataset.mode === 'restrained') state.companionReviewRequested = false;
       setCompanionMode(btn.dataset.mode);
     });
 
@@ -15161,6 +15331,7 @@
         showToast('已恢复伴学轻巡检', 'info', 1800);
       } else {
         state.monitor.snooze(5 * 60_000);
+        stopAutoObservation();
         showToast('已开启免打扰 5 分钟，专心做题吧', 'info', 2200);
       }
       updateRhythmUI();

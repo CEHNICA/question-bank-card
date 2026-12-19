@@ -27,7 +27,7 @@
   <script defer src="/whiteboard-stickers.js"></script>
   <script defer src="/whiteboard-ink-engine.js?v=2"></script>
   <script defer src="/whiteboard-perf.js?v=1"></script>
-  <script defer src="/whiteboard.js?v=12"></script>
+  <script defer src="/whiteboard.js?v=13"></script>
 </head>
 <body>
   <div class="wb-app">
@@ -782,8 +782,8 @@
             </div>
             <div class="wb-companion-head-actions">
               <div id="wbCompanionModeSeg" class="wb-segmented is-xs" role="group" aria-label="伴学模式">
-                <button type="button" data-mode="manual" class="is-active" data-tip="仅主动点击或提问时查看">手动</button>
-                <button type="button" data-mode="restrained" data-tip="由大模型自主判断何时静默、点头、落锚点与回看">自主</button>
+                <button type="button" data-mode="manual" class="is-active" data-tip="只在你提问或点击时查看，不自动调用模型">手动</button>
+                <button type="button" data-mode="restrained" data-tip="允许后台预思考和观察，停笔后按需巡检，点开才看提示">自主</button>
               </div>
               <button id="wbSnoozeBtn" type="button" class="wb-icon-btn is-xs" data-tip="免打扰 5 分钟" aria-label="免打扰 5 分钟">
                 <svg viewBox="0 0 16 16" width="13.5" height="13.5" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
@@ -1019,19 +1019,19 @@
             <textarea id="wbAskInput" rows="1" placeholder="跟活泼同桌聊聊这题，也可粘贴或发图…（按 C 聚焦）"></textarea>
             <div class="wb-composer-bar">
               <div class="wb-composer-left">
-                <button id="wbDoneCheckBtn" type="button" class="wb-action-primary" data-tip="我做完了，帮我检查一下" data-tip-pos="top">
+                <button id="wbDoneCheckBtn" type="button" class="wb-action-primary" data-tip="按我的思路检查全过程，停止本页自动巡检" data-tip-pos="top">
                   <svg viewBox="0 0 16 16" width="13" height="13" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
                     <circle cx="8" cy="8" r="6"/>
                     <path d="m5.5 8.1 1.7 1.7 3.4-3.5"/>
                   </svg>
                   <span>我做完了</span>
                 </button>
-                <button id="wbManualCheckBtn" type="button" class="wb-tools-trigger wb-manual-check-btn" data-tip="随时看看当前画布进度" data-tip-pos="top">
+                <button id="wbManualCheckBtn" type="button" class="wb-tools-trigger wb-manual-check-btn" data-tip="看一眼画布，只核对当前步骤，不提示下一步" data-tip-pos="top">
                   <svg viewBox="0 0 16 16" width="12.5" height="12.5" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
                     <path d="M1.5 8s2.5-4.5 6.5-4.5S14.5 8 14.5 8s-2.5 4.5-6.5 4.5S1.5 8 1.5 8Z"/>
                     <circle cx="8" cy="8" r="2"/>
                   </svg>
-                  <span>看一眼画布</span>
+                  <span>只核这步</span>
                 </button>
                 <button id="wbToolsToggleBtn" type="button" class="wb-tools-trigger is-icon-only" aria-haspopup="menu" aria-expanded="false" aria-controls="wbToolsPopover" aria-label="更多点拨与参考解析" data-tip="分阶点拨与参考解析" data-tip-pos="top">
                   <svg class="wb-tools-chevron" viewBox="0 0 12 12" width="12" height="12" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
