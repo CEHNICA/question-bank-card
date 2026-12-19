@@ -35,7 +35,7 @@ from django.utils import timezone
 from django.views.decorators.csrf import csrf_exempt
 from PIL import Image, ImageOps, UnidentifiedImageError
 
-from . import companion_client, library, library_solutions, qtypes
+from . import companion_client, library, library_ai_settings, library_solutions, qtypes
 from .models import PublishedQuestion, WhiteboardBoard
 
 logger = logging.getLogger("core.whiteboard")
@@ -46,6 +46,11 @@ MAX_PREVIEW_PIXELS = 24_000_000
 MAX_UPLOAD_BYTES = 4 * 1024 * 1024
 MAX_TITLE_CHARS = 200
 MAX_PRETHINK_IMAGES = 2
+# 发给伴学 Sidecar 的题图：等比缩到可读尺寸，再压到 1.8 MB 以内。
+# 原分辨率 PNG 直发会把请求体撑到数 MB，审核节点更容易 503。
+MAX_COMPANION_FIGURE_EDGE = 1600
+MAX_COMPANION_FIGURE_BYTES = 1_800_000
+_COMPANION_FIGURE_QUALITIES = (86, 74, 62)
 
 VALID_PAPER_STYLES = frozenset(WhiteboardBoard.PaperStyle.values)
 
@@ -683,6 +688,17 @@ def _format_sse(event: str, data: dict[str, Any]) -> str:
     return f"event: {event}\ndata: {json.dumps(data, ensure_ascii=False)}\n\n"
 
 
+def _humanize_sidecar_errors(payload: object) -> object:
+    """Sidecar 会把上游错误原文直接透传：只把「审核节点 503」翻成人话，其余原样。"""
+    if not isinstance(payload, dict):
+        return payload
+    for key in ("error", "message", "detail"):
+        value = payload.get(key)
+        if isinstance(value, str) and value:
+            payload[key] = library_ai_settings.humanize_upstream_message(value)
+    return payload
+
+
 def _board_context_payload(board: WhiteboardBoard) -> dict[str, Any]:
     q_label = (
         f"第 {board.publication.number} 题"
@@ -717,8 +733,54 @@ def _find_sibling_cached_prethink(board: WhiteboardBoard) -> dict[str, Any] | No
     return None
 
 
+def _flatten_on_white(image: Image.Image) -> Image.Image:
+    """题目配图多为白底线稿：透明/调色板图先合成到白底，避免转 JPEG 变黑。"""
+    if image.mode in {"RGBA", "LA"} or (image.mode == "P" and "transparency" in image.info):
+        rgba = image.convert("RGBA")
+        canvas = Image.new("RGB", rgba.size, (255, 255, 255))
+        canvas.paste(rgba, mask=rgba.getchannel("A"))
+        return canvas
+    return image.convert("RGB")
+
+
+def _encode_companion_figure(path: Path) -> str | None:
+    """把一张题图压成可直接发给模型的紧凑 data URL（WebP 优先，JPEG 兜底）。
+
+    Sidecar 会把这些 data URL 原样塞进模型请求，所以这里先等比缩到
+    ``MAX_COMPANION_FIGURE_EDGE``，再逐级降质直到体积达标；都超标时返回最小的一版，
+    宁可略大也不丢题图。
+    """
+    try:
+        with Image.open(path) as opened:
+            img = _flatten_on_white(opened)
+            width, height = img.size
+            longest = max(width, height)
+            if longest > MAX_COMPANION_FIGURE_EDGE:
+                scale = MAX_COMPANION_FIGURE_EDGE / float(longest)
+                img = img.resize(
+                    (max(1, round(width * scale)), max(1, round(height * scale))), Image.Resampling.LANCZOS
+                )
+            smallest: tuple[int, str] | None = None
+            for fmt, mime in (("WEBP", "image/webp"), ("JPEG", "image/jpeg")):
+                for quality in _COMPANION_FIGURE_QUALITIES:
+                    buf = io.BytesIO()
+                    try:
+                        img.save(buf, format=fmt, quality=quality, optimize=True)
+                    except (OSError, ValueError):
+                        break
+                    raw = buf.getvalue()
+                    if len(raw) <= MAX_COMPANION_FIGURE_BYTES:
+                        return f"data:{mime};base64," + base64.b64encode(raw).decode("ascii")
+                    data_url = f"data:{mime};base64," + base64.b64encode(raw).decode("ascii")
+                    if smallest is None or len(raw) < smallest[0]:
+                        smallest = (len(raw), data_url)
+    except (OSError, UnidentifiedImageError):
+        return None
+    return smallest[1] if smallest else None
+
+
 def _collect_raw_prethink_figures(publication: PublishedQuestion | None) -> list[str]:
-    """Read up to MAX_PRETHINK_IMAGES stem figure files as raw PNG data URLs."""
+    """Read up to MAX_PRETHINK_IMAGES stem figure files as compact data URLs."""
     if publication is None:
         return []
     directory = Path(settings.DATA_ROOT) / "library" / str(publication.pk)
@@ -743,13 +805,9 @@ def _collect_raw_prethink_figures(publication: PublishedQuestion | None) -> list
         if path in seen or len(urls) >= MAX_PRETHINK_IMAGES:
             continue
         seen.add(path)
-        try:
-            with Image.open(path) as img:
-                buf = io.BytesIO()
-                img.save(buf, format="PNG")
-                urls.append("data:image/png;base64," + base64.b64encode(buf.getvalue()).decode("ascii"))
-        except (OSError, UnidentifiedImageError):
-            continue
+        data_url = _encode_companion_figure(path)
+        if data_url:
+            urls.append(data_url)
     return urls
 
 
@@ -978,7 +1036,7 @@ def companion_check_view(request: HttpRequest, board_id: uuid.UUID) -> HttpRespo
                     err_body = {"ok": False, "error": f"伴学引擎响应异常（HTTP {upstream.status_code}）"}
                 finally:
                     upstream.close()
-                return JsonResponse(err_body, status=int(upstream.status_code))
+                return JsonResponse(_humanize_sidecar_errors(err_body), status=int(upstream.status_code))
 
             def _proxy_sse() -> Iterator[str]:
                 try:
@@ -988,7 +1046,7 @@ def companion_check_view(request: HttpRequest, board_id: uuid.UUID) -> HttpRespo
                             if isinstance(next_state, dict):
                                 _persist_companion_state(board, next_state)
                             continue
-                        yield _format_sse(ev_name, ev_data)
+                        yield _format_sse(ev_name, _humanize_sidecar_errors(ev_data))
                 finally:
                     upstream.close()
 
@@ -1002,7 +1060,7 @@ def companion_check_view(request: HttpRequest, board_id: uuid.UUID) -> HttpRespo
         next_state = body.pop("_state_update", None)
         if status_code == 200 and isinstance(next_state, dict):
             _persist_companion_state(board, next_state)
-        return JsonResponse(body, status=status_code)
+        return JsonResponse(_humanize_sidecar_errors(body), status=status_code)
     except WhiteboardError as exc:
         return JsonResponse({"ok": False, "error": str(exc)}, status=exc.status)
     except companion_client.SidecarUnavailableError as exc:
@@ -1036,7 +1094,7 @@ def companion_prethink_view(request: HttpRequest, board_id: uuid.UUID) -> HttpRe
         patch = body.pop("_prethink_patch", None)
         if status_code == 200 and isinstance(patch, dict):
             _merge_prethink_patch(board, patch)
-        return JsonResponse(body, status=status_code)
+        return JsonResponse(_humanize_sidecar_errors(body), status=status_code)
     except companion_client.SidecarUnavailableError:
         return JsonResponse(
             {"ok": True, "ready": False, "skipped": True, "reason": "engine_unavailable", "silent": True}

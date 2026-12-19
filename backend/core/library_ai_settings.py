@@ -81,6 +81,14 @@ class TransientServiceError(ServiceError):
     """上游临时拥堵、网关故障或单次请求超时（不清空已测通状态）。"""
 
 
+class ModerationUnavailableError(TransientServiceError):
+    """上游内容安全审核节点暂时不可用（HTTP 503）。
+
+    这类 503 与额度无关，也和本题实际耗时无关；文案必须与「繁忙或超时」区分开，
+    否则用户会去查额度、查网络。它仍属于临时故障：不清空已测通状态，可短退避重试。
+    """
+
+
 class ResponseFormatError(ServiceError):
     """单题输入被拒、响应残缺或格式不符（仅当前题失败，不清空已测通状态）。"""
 
@@ -107,10 +115,27 @@ class RateLimitError(ServiceError):
 # It never falls back to another model, key or endpoint.
 TRUNCATION_RETRY_TOKEN_CAP = 32000
 RATE_LIMIT_BACKOFF = (2.0, 5.0)
+# 审核节点抖动一般几秒就恢复：同服务、同 Key 退避一小段再试一次，不切模型。
+MODERATION_RETRY_DELAY = 2.0
+# 审核 503 冷却别太久，否则用户点重试也会被跳过。
+MODERATION_PROVIDER_REST = 12.0
 _TRANSIENT_HTTP_STATUS = frozenset({408, 500, 502, 503, 504, 520, 521, 522, 523, 524, 529})
 _SECRET_REDACT = re.compile(r"https?://\S+|(?:sk|nvapi)-[A-Za-z0-9_\-]+|AIza[A-Za-z0-9_\-]+|Bearer\s+\S+")
 _AUTH_ERROR_PATTERN = re.compile(
     r"(?:api[ _-]?key|invalid[ _-]?token|unauthorized|authentication|permission[ _-]?denied|access[ _-]?denied)", re.I
+)
+# 各家内容安全节点不可用时的原文：NVIDIA NIM 用 "content safety screening"，
+# MiniMax/OpenAI 系常见 "moderation" / "safety system"，都归到审核不可用。
+_MODERATION_UNAVAILABLE_PATTERN = re.compile(
+    r"content[ _-]?safety"
+    r"|moderation[ _-]?(?:unavailable|service|system|error|failed)"
+    r"|safety[ _-]?(?:screening|system|filter|service)"
+    r"|内容安全|内容审核|审核服务",
+    re.I,
+)
+# 只有「审核节点挂了」才该翻译成暂停提示；「内容审核未通过」是拒绝，不是故障。
+_UNAVAILABLE_HINT_PATTERN = re.compile(
+    r"unavailable|temporarily|temporary|timeout|timed out|try again|503|暂|稍后|不可用|超时|繁忙|中断", re.I
 )
 _PROVIDER_GATES: dict[tuple[str, int], threading.BoundedSemaphore] = {}
 _KEY_POOL_CURSOR: dict[str, int] = {}
@@ -1168,6 +1193,51 @@ def _parse_retry_after(response) -> float | None:
     return min(15.0, max(0.0, float(text)))
 
 
+def _service_label(config: dict | None) -> str:
+    """把「谁在报错」写进提示：服务商名 + 模型名。"""
+    config = config or {}
+    provider = str(config.get("provider") or "").strip()
+    name = PROVIDER_NAMES.get(provider) or provider or "独立 API"
+    model = str(config.get("model") or "").strip()
+    return f"{name} · {model}" if model else name
+
+
+def _looks_like_moderation_unavailable(detail: str) -> bool:
+    return bool(detail and _MODERATION_UNAVAILABLE_PATTERN.search(detail))
+
+
+def _looks_like_moderation_outage(detail: str) -> bool:
+    """审核节点「挂了」而不是「拒了」：既有审核字样，又有不可用/稍后再试的意思。"""
+    return bool(detail and _MODERATION_UNAVAILABLE_PATTERN.search(detail) and _UNAVAILABLE_HINT_PATTERN.search(detail))
+
+
+def _transient_failure(
+    config: dict | None, code: int, detail: str, *, retry_hint: str = "该题未保存，请稍后重试。"
+) -> TransientServiceError:
+    """把上游 5xx 转成带服务商/模型的提示；审核节点 503 单独说明，别混成「繁忙或超时」。"""
+    reason = f"：{detail}" if detail else ""
+    label = _service_label(config)
+    if code == 503 and _looks_like_moderation_unavailable(detail):
+        return ModerationUnavailableError(
+            f"{label} 的内容安全审核服务暂时不可用（HTTP 503{reason}）；"
+            "这与额度、与本题耗时都无关，可稍后重试，或临时换一个模型。"
+        )
+    return TransientServiceError(f"{label} 上游暂时繁忙或超时（HTTP {code}{reason}），已保留已测通状态；{retry_hint}")
+
+
+def humanize_upstream_message(message: object) -> str:
+    """把伴学 Sidecar 原样透传的上游错误翻成人话（仅改文案，不吞错）。
+
+    闭源 Sidecar 会把各家上游的 503 原文直接塞进 error 字段，用户看到的是
+    「独立API上游暂时繁忙或超时，Content safety screening is temporarily unavailable」，
+    分不清是额度、超时还是审核节点挂了。这里只做文案校正。
+    """
+    text = str(message or "").strip()
+    if not text or not _looks_like_moderation_outage(text):
+        return text
+    return "上游的内容安全审核服务暂时不可用（HTTP 503），这与额度、与本题耗时都无关；可稍后重试，或临时换一个模型。"
+
+
 def _key_digest(secret: str) -> str:
     return hashlib.sha256(secret.encode("utf-8")).hexdigest()[:16]
 
@@ -1259,6 +1329,7 @@ def _request_once_with_rate_limit(
     live_snapshot: dict | None = None,
 ) -> tuple[str, dict]:
     total_attempts = len(RATE_LIMIT_BACKOFF) + 1
+    moderation_retried = False
     for attempt in range(total_attempts):
         try:
             return _request(
@@ -1270,6 +1341,12 @@ def _request_once_with_rate_limit(
                 explicit_api=explicit_api,
                 live_snapshot=live_snapshot,
             )
+        except ModerationUnavailableError:
+            # 审核节点抖动：同一个服务、同一把 Key 短暂退避再试一次，不切模型。
+            if moderation_retried or MODERATION_RETRY_DELAY <= 0:
+                raise
+            moderation_retried = True
+            time.sleep(MODERATION_RETRY_DELAY)
         except RateLimitError as error:
             if attempt >= total_attempts - 1:
                 raise
@@ -1461,9 +1538,7 @@ def _request(
             detail = _upstream_error_detail(response)
             reason = f"：{detail}" if detail else ""
             if code in _TRANSIENT_HTTP_STATUS:
-                raise TransientServiceError(
-                    f"独立 API 上游暂时繁忙或超时（HTTP {code}{reason}），已保留已测通状态；该题未保存，请稍后重试。"
-                )
+                raise _transient_failure(config, code, detail)
             if code in {400, 413, 422} and not _looks_like_auth_error(detail):
                 raise ResponseFormatError(
                     f"独立 API 未接受本题请求（HTTP {code}{reason}），已保留已测通状态；该题未保存，请核对题面或配图。"
@@ -1477,8 +1552,10 @@ def _request(
                 raise ConnectionError(
                     f"独立 API 鉴权或账户状态异常（{detail or '未知错误'}），已暂停，请核对密钥后重新测试连接。"
                 )
+            if _looks_like_moderation_unavailable(detail):
+                raise _transient_failure(config, 503, detail)
             raise TransientServiceError(
-                f"独立 API 上游暂时返回异常{reason}，已保留已测通状态；该题未保存，请稍后重试。"
+                f"{_service_label(config)} 上游暂时返回异常{reason}，已保留已测通状态；该题未保存，请稍后重试。"
             )
         choice = body["choices"][0]
         if choice.get("finish_reason") == "length":
@@ -1547,9 +1624,7 @@ def _request_stream(
             detail = _upstream_error_detail(response)
             reason = f"：{detail}" if detail else ""
             if code in _TRANSIENT_HTTP_STATUS:
-                raise TransientServiceError(
-                    f"独立 API 上游暂时繁忙或超时（HTTP {code}{reason}），已保留已测通状态；请稍后重试。"
-                )
+                raise _transient_failure(config, code, detail, retry_hint="请稍后重试。")
             if code in {400, 413, 422} and not _looks_like_auth_error(detail):
                 raise ResponseFormatError(
                     f"独立 API 未接受本题请求（HTTP {code}{reason}），已保留已测通状态；请核对题面或配图。"
@@ -1564,7 +1639,9 @@ def _request_stream(
                 reason = f"：{detail}" if detail else ""
                 if _looks_like_auth_error(detail):
                     raise ConnectionError(f"独立 API 鉴权或账户状态异常（{detail or '未知错误'}），请核对密钥。")
-                raise TransientServiceError(f"独立 API 上游暂时返回异常{reason}，请稍后重试。")
+                if _looks_like_moderation_unavailable(detail):
+                    raise _transient_failure(config, 503, detail, retry_hint="请稍后重试。")
+                raise TransientServiceError(f"{_service_label(config)} 上游暂时返回异常{reason}，请稍后重试。")
             choice = body["choices"][0]
             if choice.get("finish_reason") == "length":
                 raise TruncationError("答案超过本次长度限制，未保存不完整结果。")
@@ -1615,7 +1692,9 @@ def _request_stream(
                 reason = f"：{detail}" if detail else ""
                 if _looks_like_auth_error(detail):
                     raise ConnectionError(f"独立 API 鉴权或账户状态异常（{detail or '未知错误'}），请核对密钥。")
-                raise TransientServiceError(f"独立 API 上游暂时返回异常{reason}，请稍后重试。")
+                if _looks_like_moderation_unavailable(detail):
+                    raise _transient_failure(config, 503, detail, retry_hint="请稍后重试。")
+                raise TransientServiceError(f"{_service_label(config)} 上游暂时返回异常{reason}，请稍后重试。")
             if chunk_obj.get("model"):
                 resolved_model = str(chunk_obj["model"])
             choices = chunk_obj.get("choices")
@@ -1814,6 +1893,10 @@ def chat(
             _clear_provider_rest(provider_name)
             chosen_provider = provider_name
             break
+        except ModerationUnavailableError as error:
+            # 审核节点抖动，别把整家服务冷却一分钟，用户点重试还要能用。
+            _rest_provider(provider_name, MODERATION_PROVIDER_REST)
+            errors.append((provider_name, error))
         except RateLimitError as error:
             _rest_provider(provider_name, max(30.0, float(error.retry_after or 90.0)))
             errors.append((provider_name, error))
@@ -1837,6 +1920,10 @@ def chat(
         )
         if primary_conn_err is not None:
             _mark_unverified(config, reason=str(primary_conn_err))
+        if len(errors) > 1:
+            # 兜底全挂时把尝试过的服务商列出来，别让用户以为只有自己选的那家出了问题。
+            tried = "、".join(PROVIDER_NAMES.get(name, name) for name, _ in errors)
+            first_err.args = (f"{first_err}（本次已依次尝试：{tried}，均未成功）",)
         raise first_err
 
     if not _same_configuration(config, _load()) or (not explicit_api and not manual_tag and _load()["mode"] != "api"):
