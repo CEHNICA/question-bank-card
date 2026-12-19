@@ -506,3 +506,71 @@ def show_backup(result: dict) -> str:
     size = result.get("size")
     size_str = f" ({size / (1024 * 1024):.2f} MB)" if isinstance(size, (int, float)) else ""
     return f"备份完成：{name}{size_str}"
+
+
+def cmd_stage_figure(client: Client, args) -> dict:
+    """暂存一张清稿图供老师并排对照；采纳前不改动原图。"""
+    raw_path = getattr(args, "file", None) or getattr(args, "staged_path", None)
+    if not raw_path:
+        raise CliError("请用 --file 指定暂存清稿图文件路径。")
+    staged_path = Path(str(raw_path)).expanduser().resolve()
+    if not staged_path.is_file():
+        raise CliError(f"找不到清稿图文件：{raw_path}")
+    payload: dict = {
+        "staged_path": str(staged_path),
+        "action": str(getattr(args, "action", None) or "replace").strip().lower(),
+        "agent": _enrichment_agent(client, args),
+    }
+    if getattr(args, "publication_id", None):
+        payload["publication_id"] = str(args.publication_id).strip()
+    elif getattr(args, "question_id", None) is not None:
+        payload["question_id"] = int(args.question_id)
+    else:
+        raise CliError("请提供 --question-id 或 --publication-id。")
+    if payload["action"] == "replace":
+        fig_index = getattr(args, "figure_index", None)
+        if fig_index is None:
+            raise CliError("replace 模式请提供 --figure-index（1 起）。")
+        payload["figure_index"] = int(fig_index)
+    else:
+        payload["slot"] = str(getattr(args, "slot", None) or "stem").strip() or "stem"
+    if getattr(args, "note", None):
+        payload["note"] = str(args.note)
+    if getattr(args, "caption", None):
+        payload["caption"] = str(args.caption)
+    if getattr(args, "source_asset", None):
+        payload["source_asset"] = str(args.source_asset)
+    return client.post("/api/library/assistant/stage-figure", payload)
+
+
+def show_stage_figure(result: dict) -> str:
+    item = result.get("item") or {}
+    sid = item.get("stage_id") or ""
+    num = item.get("number")
+    action = "替换" if item.get("action") == "replace" else "新增"
+    target = f"第 {item.get('figure_index')} 张" if item.get("figure_index") else f"槽位 {item.get('slot')}"
+    return f"已暂存清稿图（{action} {num} 题 {target}）：stage_id={sid}。{result.get('message') or ''}"
+
+
+def cmd_handoff(client: Client, args) -> dict:
+    """读取某份资料的交接单（待审草稿、存疑项、暂存清稿图与待核对提案）。"""
+    paper_id = str(getattr(args, "paper_id", None) or "").strip()
+    if not paper_id:
+        raise CliError("请提供 --paper-id。")
+    return client.get("/api/library/assistant/handoff?" + urllib.parse.urlencode({"paper_id": paper_id}))
+
+
+def show_handoff(result: dict) -> str:
+    paper = result.get("paper") or {}
+    summary = result.get("summary") or {}
+    lines = [
+        f"资料交接单：{paper.get('name') or paper.get('id')}",
+        f"  题目总数：{paper.get('total_questions', 0)}（待审草稿 {summary.get('pending_draft_count', 0)}，"
+        f"存疑 {summary.get('doubt_count', 0)}，暂存清稿图 {summary.get('staged_figure_count', 0)}，"
+        f"待核对提案 {summary.get('pending_proposal_count', 0)}）",
+    ]
+    if summary.get("ready_for_approval"):
+        lines.append("  状态：无存疑项与暂存清稿图，可直接一键核对入库。")
+    else:
+        lines.append("  状态：仍有存疑项或待审清稿图，请优先处理上方汇总项。")
+    return "\n".join(lines)

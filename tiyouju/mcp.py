@@ -20,8 +20,10 @@ from .assistant import (
     cmd_enrich_submit,
     cmd_enrich_tasks,
     cmd_features,
+    cmd_handoff,
     cmd_propose,
     cmd_release,
+    cmd_stage_figure,
     cmd_whereami,
     cmd_workbench,
 )
@@ -90,6 +92,8 @@ MCP_CORE_TOOL_NAMES = frozenset(
         "search_library",
         "manage_folder",
         "read_workbench",
+        "stage_figure_restoration",
+        "material_handoff",
         "propose_question_change",
         "read_onenote_note",
     }
@@ -861,6 +865,30 @@ MCP_TOOLS = [
             }
         ),
     ),
+    (
+        "stage_figure_restoration",
+        "暂存一张清稿图供老师并排对照（采纳前绝不改动草稿或入库题面）。",
+        _schema(
+            {
+                "staged_path": {"type": "string", "description": "暂存清稿图本地文件路径"},
+                "question_id": {"type": "integer", "description": "草稿题卡 ID（与 publication_id 二选一）"},
+                "publication_id": {"type": "string", "description": "已入库题目 UUID（与 question_id 二选一）"},
+                "action": {"type": "string", "enum": ["replace", "add"], "description": "默认 replace"},
+                "figure_index": {"type": "integer", "minimum": 1, "description": "replace 模式下的 1-based 配图序号"},
+                "slot": {"type": "string", "description": "add 模式下的槽位（stem 或 A–E）"},
+                "caption": {"type": "string", "description": "可选图题"},
+                "note": {"type": "string", "description": "可选说明"},
+                "source_asset": {"type": "string", "description": "可选原图标识"},
+                "agent": {"type": "string", "description": "助手名称"},
+            },
+            ["staged_path"],
+        ),
+    ),
+    (
+        "material_handoff",
+        "读取某份资料的交接单：待审草稿题、存疑项、暂存清稿图与待核对提案一屏汇总（只读）。",
+        _schema({"paper_id": {"type": "string", "description": "资料/试卷 UUID"}}, ["paper_id"]),
+    ),
     ("where_is_the_teacher", "问一句老师此刻在哪、你刚提的改动有没有被否决。", _schema({})),
     (
         "look_at_screen",
@@ -1585,6 +1613,24 @@ def mcp_call(client: Client, name: str, arguments: dict) -> tuple[dict | list, l
         return cmd_workbench(
             client, _ns(limit=a.get("limit", 50), from_agent=a.get("agent"), scope=a.get("scope", "all"), clear=False)
         ), []
+    if name == "stage_figure_restoration":
+        return cmd_stage_figure(
+            client,
+            _ns(
+                file=a.get("staged_path"),
+                question_id=a.get("question_id"),
+                publication_id=a.get("publication_id"),
+                action=a.get("action", "replace"),
+                figure_index=a.get("figure_index"),
+                slot=a.get("slot", "stem"),
+                caption=a.get("caption"),
+                note=a.get("note"),
+                source_asset=a.get("source_asset"),
+                agent=a.get("agent"),
+            ),
+        ), []
+    if name == "material_handoff":
+        return cmd_handoff(client, _ns(paper_id=a.get("paper_id"))), []
     if name == "look_at_screen":
         params = {
             "detail": "full" if a.get("detail") == "full" else "summary",

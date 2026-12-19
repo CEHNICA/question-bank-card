@@ -197,3 +197,67 @@ def _library_assistant_action(request, action):
         return JsonResponse(getattr(library_assistant, action)(payload))
     except library_assistant.AssistantError as error:
         return _error(str(error), getattr(error, "status", 409))
+
+
+@csrf_exempt
+def library_assistant_handoff(request):
+    """按资料聚合待审草稿题、存疑项、暂存清稿图与待核对提案的交接单（只读）。"""
+    if request.method != "GET":
+        return HttpResponseNotAllowed(["GET"])
+    if request.META.get("REMOTE_ADDR", "") not in {"127.0.0.1", "::1"}:
+        return _error("资料交接单只能在本机查看", 403)
+    paper_id = str(request.GET.get("paper_id") or "").strip()
+    if not paper_id:
+        return _error("请提供 paper_id。", 400)
+    try:
+        return JsonResponse(assistant_workbench.material_handoff(paper_id))
+    except assistant_workbench.WorkbenchError as error:
+        return _error(str(error), getattr(error, "status", 400))
+
+
+@csrf_exempt
+def library_assistant_staged_figures(request):
+    """查看某份资料的暂存清稿图列表。"""
+    if request.method != "GET":
+        return HttpResponseNotAllowed(["GET"])
+    if request.META.get("REMOTE_ADDR", "") not in {"127.0.0.1", "::1"}:
+        return _error("暂存清稿图只能在本机查看", 403)
+    paper_id = str(request.GET.get("paper_id") or "").strip()
+    if not paper_id:
+        return _error("请提供 paper_id。", 400)
+    status = str(request.GET.get("status") or "pending").strip() or "pending"
+    try:
+        items = assistant_workbench.list_staged_figures(paper_id, status=status)
+        return JsonResponse({"paper_id": paper_id, "status": status, "items": items, "count": len(items)})
+    except assistant_workbench.WorkbenchError as error:
+        return _error(str(error), getattr(error, "status", 400))
+
+
+@csrf_exempt
+def library_assistant_stage_figure(request):
+    """助手暂存一张清稿图；采纳前不改动原图。"""
+    return _assistant_workbench_action(request, "stage_figure_restoration")
+
+
+@csrf_exempt
+def library_assistant_staged_figure_decide(request, stage_id):
+    """人点采纳或丢弃暂存清稿图。"""
+    if request.method != "POST":
+        return HttpResponseNotAllowed(["POST"])
+    if request.META.get("REMOTE_ADDR", "") not in {"127.0.0.1", "::1"}:
+        return _error("处理暂存清稿图只能在本机使用", 403)
+    rejected = _guard(request)
+    if rejected is not None:
+        return rejected
+    payload = _body(request)
+    if payload is None:
+        return _error("处理暂存清稿图的请求必须是 JSON 对象")
+    paper_id = str(payload.get("paper_id") or "").strip()
+    action = str(payload.get("action") or "adopt").strip()
+    by = str(payload.get("by") or "老师").strip()
+    try:
+        return JsonResponse(
+            assistant_workbench.decide_staged_figure(str(stage_id), paper_id=paper_id, action=action, by=by)
+        )
+    except assistant_workbench.WorkbenchError as error:
+        return _error(str(error), getattr(error, "status", 409))

@@ -12,13 +12,17 @@ from .assistant import (
     cmd_claim,
     cmd_enrich,
     cmd_features,
+    cmd_handoff,
     cmd_propose,
     cmd_release,
     cmd_solutions,
+    cmd_stage_figure,
     cmd_whereami,
     cmd_workbench,
     show_backup,
+    show_handoff,
     show_solutions,
+    show_stage_figure,
     show_workbench,
 )
 from .core import DEFAULT_AGENT, FILTERS, TYPES, VERSION
@@ -171,6 +175,8 @@ SHOWERS = {
     "folders": show_folders,
     "solutions": show_solutions,
     "workbench": show_workbench,
+    "stage-figure": show_stage_figure,
+    "handoff": show_handoff,
     "skill": show_skill,
     "setup-agents": show_setup_agents,
     "mcp-config": show_mcp_config,
@@ -687,6 +693,18 @@ def build_parser() -> argparse.ArgumentParser:
     )
     wb.add_argument("--clear", action="store_true", help="批量拒绝并清空匹配的待核对提案（不改动题面或解析）")
     wb.add_argument("--reason", help="批量清理时记录的拒绝理由")
+    sf = sub.add_parser("stage-figure", parents=[common], help="暂存清稿图供老师并排对照（采纳前不改动原图）")
+    sf.add_argument("--file", required=True, help="暂存清稿图文件路径")
+    sf.add_argument("--question-id", type=int, help="草稿题卡 ID")
+    sf.add_argument("--publication-id", help="已入库题目 UUID")
+    sf.add_argument("--action", choices=["replace", "add"], default="replace", help="replace 或 add")
+    sf.add_argument("--figure-index", type=int, help="replace 模式的配图序号（1 起）")
+    sf.add_argument("--slot", default="stem", help="add 模式的槽位（stem 或 A–E）")
+    sf.add_argument("--caption", help="可选图题")
+    sf.add_argument("--note", help="可选说明")
+    sf.add_argument("--source-asset", help="可选原图标识")
+    ho = sub.add_parser("handoff", parents=[common], help="查看资料级交接单（待审草稿、存疑项、暂存清稿图与提案汇总）")
+    ho.add_argument("--paper-id", required=True, help="资料/试卷 UUID")
     sol_p = sub.add_parser(
         "solutions", parents=[common], help="批量导入标准答案解析（直写版本化解析层，保护人工解析且支持整批撤销）"
     )
@@ -882,6 +900,8 @@ COMMANDS = {
     "release": cmd_release,
     "propose": cmd_propose,
     "workbench": cmd_workbench,
+    "stage-figure": cmd_stage_figure,
+    "handoff": cmd_handoff,
     "whereami": cmd_whereami,
     "ui": cmd_ui,
     "solutions": cmd_solutions,
