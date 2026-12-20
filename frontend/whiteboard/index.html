@@ -53,8 +53,8 @@
   <script defer src="/whiteboard-stickers.js"></script>
   <script defer src="/whiteboard-ink-engine.js?v=2"></script>
   <script defer src="/whiteboard-perf.js?v=1"></script>
-  <script defer src="/whiteboard-archive.js?v=1"></script>
-  <script defer src="/whiteboard.js?v=13"></script>
+  <script defer src="/whiteboard-archive.js?v=2"></script>
+  <script defer src="/whiteboard.js?v=15"></script>
 </head>
 <body>
   <div class="wb-app">
@@ -1084,7 +1084,7 @@
       <div class="wb-archive-head-actions">
         <span id="wbArchiveStatus" class="wb-archive-status" data-state="ok">档案已保存</span>
         <button id="wbArchiveSnapshotBtn" type="button" class="wb-archive-mini-btn" data-tip="把此刻保存的板书记入档案">记下此刻</button>
-        <button id="wbArchiveExportBtn" type="button" class="wb-archive-mini-btn" data-tip="导出 Markdown 与板书快照（ZIP）">导出</button>
+        <button id="wbArchiveExportBtn" type="button" class="wb-archive-mini-btn" data-tip="导出原话、回答、笔记和板书，默认排除私念">导出</button>
         <button id="wbArchiveRefreshBtn" type="button" class="wb-archive-mini-btn" aria-label="刷新档案">刷新</button>
         <button id="wbArchiveCloseBtn" type="button" class="wb-archive-close" aria-label="关闭思考档案">×</button>
       </div>
@@ -1111,6 +1111,10 @@
         <input id="wbArchiveSearchInput" class="wb-archive-search-input" type="search" placeholder="在所有题目里搜索原话、老师回答与笔记…">
         <button id="wbArchiveSearchBtn" type="button" class="wb-archive-mini-btn">搜索</button>
       </section>
+      <label class="wb-archive-private-toggle">
+        <input id="wbArchiveIncludePrivate" type="checkbox" autocomplete="off">
+        <span>本次导出包含私念（默认只导出对话、普通笔记和板书）</span>
+      </label>
       <div id="wbArchiveSearchResults" class="wb-archive-search-results" hidden></div>
     </div>
     <div id="wbArchiveBody" class="wb-archive-body">

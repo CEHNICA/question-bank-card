@@ -30,7 +30,7 @@ test("P0 档案：白板页面/样式/脚本已接入思考档案按钮与抽屉
   const css = fs.readFileSync(path.join(root, "frontend/whiteboard/whiteboard.css"), "utf8");
   const js = fs.readFileSync(path.join(root, "frontend/whiteboard/whiteboard.js"), "utf8");
   const archiveJs = fs.readFileSync(path.join(root, "frontend/whiteboard/whiteboard-archive.js"), "utf8");
-  assert.match(html, /<script defer src="\/whiteboard-archive\.js\?v=1"><\/script>/);
+  assert.match(html, /<script defer src="\/whiteboard-archive\.js\?v=2"><\/script>/);
   assert.match(html, /<button id="wbArchiveBtn"/);
   assert.match(html, /<aside id="wbArchivePanel"[^>]*hidden>/);
   assert.match(html, /id="wbArchiveNoteInput"/);
@@ -80,7 +80,7 @@ test("P0 档案客户端：事件入队、去重确认并清空 outbox", async (
   assert.equal(e1.seq, 1);
   assert.equal(e2.seq, 2);
   assert.equal(client.pendingCount(), 2);
-  assert.equal(JSON.parse(storage.getItem(Archive.OUTBOX_KEY)).length, 2);
+  assert.equal(Archive.createArchiveClient({storage, autoTimer:false}).pendingCount(), 2);
   assert.equal(statuses[statuses.length - 1].pending, 2);
 
   const result = await client.flush();
@@ -96,7 +96,7 @@ test("P0 档案客户端：事件入队、去重确认并清空 outbox", async (
   assert.equal(sent.events[0].kind, "board_open");
   assert.equal(sent.events[0].board_id, undefined);
   assert.equal(sent.events[1].seq, 2);
-  assert.equal(storage.getItem(Archive.OUTBOX_KEY), "[]");
+  assert.equal(Archive.createArchiveClient({storage, autoTimer:false}).pendingCount(), 0);
 });
 
 test("P0 档案客户端：断网/失败保留 outbox，指数退避，重启后补发不丢", async () => {
@@ -149,7 +149,7 @@ test("P0 档案客户端：断网/失败保留 outbox，指数退避，重启后
   assert.equal(resent.events[0].event_id, ev.event_id);
 });
 
-test("P0 档案客户端：被服务端拒绝的毒丸事件丢弃，其余按确认清空，多页分批发送", async () => {
+test("P0 档案客户端：被拒绝的事件保留待重试，其余按确认清空，多页分批发送", async () => {
   const storage = memoryStorage();
   const sentBoards = [];
   const client = Archive.createArchiveClient({
@@ -171,8 +171,8 @@ test("P0 档案客户端：被服务端拒绝的毒丸事件丢弃，其余按�
   client.record("stroke_add", { added: 1 }, { eventId: "good-a" });
   client.record("board_open", {}, { boardId: "board-b", eventId: "good-b" });
   const res = await client.flush();
-  assert.equal(res.ok, true);
-  assert.equal(client.pendingCount(), 0);
+  assert.equal(res.ok, false);
+  assert.equal(client.pendingCount(), 1);
   assert.equal(sentBoards.length, 2);
   assert.equal(sentBoards[0].url, "/api/whiteboards/board-a/archive/events");
   assert.deepEqual(sentBoards[0].ids, ["poison", "good-a"]);
@@ -182,6 +182,7 @@ test("P0 档案客户端：被服务端拒绝的毒丸事件丢弃，其余按�
   assert.equal(client.record("evil_kind", {}), null);
   const fresh = Archive.createArchiveClient({ storage, autoTimer: false });
   assert.equal(fresh.record("stroke_add", {}), null);
+  assert.deepEqual(fresh._outbox().map(e => e.event_id), ["poison"]);
 });
 
 test("P0 档案客户端：offline 状态与退出时 keepalive 发送", async () => {
@@ -214,4 +215,28 @@ test("P0 档案面板：缺少 DOM 时安全返回 null；HTML 内含完整可�
   assert.match(html, /id="wbArchiveCloseBtn"[^>]*aria-label="关闭思考档案"/);
   assert.match(html, /role="dialog"[^>]*aria-label="思考档案"/);
   assert.match(html, /仅本机/);
+});
+
+test("P0 档案客户端：兼容旧数据，并发和无效的 HTTP 200 均不丢记录", async () => {
+  const storage = memoryStorage({[Archive.OUTBOX_KEY]: JSON.stringify([
+    {event_id:'old', board_id:'a', kind:'board_open', seq:1, at:'2026-01-01T00:00:00Z', payload:{}},
+  ])});
+  const a = Archive.createArchiveClient({storage, autoTimer:false, fetchImpl:async () => jsonResponse(200, {})});
+  const b = Archive.createArchiveClient({storage, autoTimer:false});
+  a.record('user_message', {text:'原话'}, {boardId:'a', eventId:'send-test-test'});
+  b.record('stroke_add', {}, {boardId:'b', eventId:'new'});
+  assert.equal((await a.flush()).ok, false);
+  const restored = Archive.createArchiveClient({storage, autoTimer:false});
+  assert.deepEqual(restored._outbox().map(ev => ev.event_id), ['old', 'send-test-test', 'new']);
+});
+
+test("P0 档案客户端：存储满时明确报警，8001 条积压不丢弃", async () => {
+  const storage = memoryStorage();
+  storage.setItem = () => { throw Error('full'); };
+  const c = Archive.createArchiveClient({storage, autoTimer:false});
+  c.setBoard('board');
+  for (let i=0; i<8001; i++) c.record('board_change', {});
+  assert.equal(c.status().persistFailed, true);
+  assert.equal(c.pendingCount(), 8001);
+  assert.equal(c.status().dropped, 0);
 });

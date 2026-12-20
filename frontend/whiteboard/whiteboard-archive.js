@@ -13,11 +13,12 @@
   const OUTBOX_KEY = 'tiyouju_wb_thinking_archive_outbox_v1';
   const SEQ_KEY = 'tiyouju_wb_thinking_archive_seq_v1';
   const STATUS_EVENT = 'tiyouju:archive-status';
-  const MAX_OUTBOX = 8000;
+  const ENTRY = 'tiyouju_archive_event_v2:';
   const BATCH_SIZE = 40;
   const FLUSH_DELAY_MS = 900;
   const MAX_RETRY_DELAY_MS = 30000;
   const ALLOWED_KINDS = new Set([
+    'user_message',
     'board_open',
     'board_leave',
     'page_created',
@@ -104,27 +105,114 @@
     let retryDelay = 0;
     let retryAt = 0;
     let lastError = '';
-    let persistFailed = false;
-    let droppedCount = 0;
+    let unreadable = false;
+    const volatile = new Set();
+    let database = null;
+    let opening = false;
+    const pendingWrites = new Map();
     let lifecycleBound = false;
     const statusListeners = new Set();
 
-    function readOutbox() {
-      if (!storage || typeof storage.getItem !== 'function') return [];
+    // Use one key per event. A tab never rewrites another tab's pending queue.
+    function readLocal() {
+      if (!storage) return [];
+      const events = [];
       try {
+        const legacy = JSON.parse(storage.getItem(OUTBOX_KEY) || '[]');
+        if (!Array.isArray(legacy)) throw new Error('invalid outbox');
+        for (const ev of legacy) {
+          if (ev?.event_id && ev.board_id && ALLOWED_KINDS.has(ev.kind)) events.push(ev);
+          else unreadable = true;
+        }
+        const keys = typeof storage.key === 'function'
+          ? Array.from({ length: storage.length }, (_, i) => storage.key(i))
+          : JSON.parse(storage.getItem(ENTRY + 'index') || '[]');
+        for (const key of keys) {
+          if (!key?.startsWith(ENTRY) || key === ENTRY + 'index') continue;
+          const ev = JSON.parse(storage.getItem(key) || 'null');
+          if (ev?.event_id && ev.board_id && ALLOWED_KINDS.has(ev.kind)) events.push(ev);
+          else unreadable = true;
+        }
+      } catch (_) { unreadable = true; }
+      return events;
+    }
+
+    function localWrite(ev) {
+      try {
+        const key = ENTRY + ev.event_id;
+        storage.setItem(key, JSON.stringify(ev));
+        // Minimal key/value adapters do not implement the Storage enumeration API.
+        if (typeof storage.key !== 'function') {
+          const keys = new Set(JSON.parse(storage.getItem(ENTRY + 'index') || '[]'));
+          keys.add(key);
+          storage.setItem(ENTRY + 'index', JSON.stringify([...keys]));
+        }
+      } catch (_) { volatile.add(ev.event_id); }
+    }
+
+    function removeLocal(ids) {
+      if (!storage || !ids.size) return;
+      try {
+        for (const id of ids) storage.removeItem?.(ENTRY + id);
+        if (typeof storage.key !== 'function') {
+          const index = ENTRY + 'index';
+          const keys = JSON.parse(storage.getItem(index) || '[]');
+          storage.setItem(index, JSON.stringify(keys.filter(k => !ids.has(k.slice(ENTRY.length)))));
+        }
         const raw = storage.getItem(OUTBOX_KEY);
-        if (!raw) return [];
-        const parsed = JSON.parse(raw);
-        if (!Array.isArray(parsed)) return [];
-        return parsed.filter((ev) => (
-          ev && typeof ev === 'object'
-          && typeof ev.event_id === 'string' && ev.event_id
-          && typeof ev.board_id === 'string' && ev.board_id
-          && typeof ev.kind === 'string' && ALLOWED_KINDS.has(ev.kind)
-        ));
+        if (raw && !unreadable) {
+          const rest = JSON.parse(raw).filter(ev => !ids.has(ev.event_id));
+          if (rest.length) storage.setItem(OUTBOX_KEY, JSON.stringify(rest));
+          else storage.removeItem?.(OUTBOX_KEY);
+        }
+      } catch (_) { unreadable = true; }
+    }
+
+    function transact(mode, action) {
+      return new Promise((resolve, reject) => {
+        const tx = database.transaction('queue', mode);
+        tx.onabort = () => reject(tx.error);
+        const request = action(tx.objectStore('queue'));
+        tx.oncomplete = () => resolve(request?.result);
+      });
+    }
+
+    async function initialize() {
+      if (options.storage !== undefined) return;
+      try {
+        if (!root?.indexedDB) return;
+        opening = true;
+        database = await new Promise((resolve, reject) => {
+          const req = root.indexedDB.open('tiyouju-archive-v2', 1);
+          req.onupgradeneeded = () => req.result.createObjectStore('queue', { keyPath: 'event_id' });
+          req.onsuccess = () => resolve(req.result);
+          req.onerror = req.onblocked = () => reject(new Error('storage blocked'));
+        });
+        const saved = await transact('readonly', store => store.getAll());
+        const merged = new Map([...saved, ...outbox].map(ev => [ev.event_id, ev]));
+        outbox = [...merged.values()].sort((a, b) => a.at.localeCompare(b.at) || a.seq - b.seq);
       } catch (_) {
-        return [];
+        database = null;
+        unreadable = true;
+      } finally {
+        opening = false;
+        emitStatus();
+        if (outbox.length) scheduleFlush(FLUSH_DELAY_MS);
       }
+    }
+
+    function persist(ev) {
+      if (!opening && !database) {
+        localWrite(ev);
+        return;
+      }
+      const save = () => database
+        ? transact('readwrite', store => store.put(ev))
+        : localWrite(ev);
+      const write = (opening ? ready.then(save) : save())
+        .catch(() => localWrite(ev))
+        .finally(() => { pendingWrites.delete(ev.event_id); emitStatus(); });
+      pendingWrites.set(ev.event_id, write);
     }
 
     function readSeqMap() {
@@ -139,19 +227,9 @@
       }
     }
 
-    function persist() {
-      if (!storage || typeof storage.setItem !== 'function') return;
-      try {
-        storage.setItem(OUTBOX_KEY, JSON.stringify(outbox));
-        storage.setItem(SEQ_KEY, JSON.stringify(seqMap));
-        persistFailed = false;
-      } catch (_) {
-        persistFailed = true;
-      }
-    }
-
-    outbox = readOutbox();
+    outbox = [...new Map(readLocal().map(ev => [ev.event_id, ev])).values()];
     seqMap = readSeqMap();
+    const ready = initialize();
 
     function status() {
       return {
@@ -160,8 +238,10 @@
         boardId: currentBoardId,
         lastError,
         retrying: retryAt > now(),
-        persistFailed,
-        dropped: droppedCount,
+        persistFailed: unreadable || volatile.size > 0,
+        unreadable,
+        volatile: volatile.size,
+        dropped: 0,
       };
     }
 
@@ -198,7 +278,6 @@
       currentBoardId = String(boardId || '').trim();
       if (currentBoardId && seqMap[currentBoardId] === undefined) {
         seqMap[currentBoardId] = 0;
-        persist();
       }
       emitStatus();
     }
@@ -210,6 +289,7 @@
     function nextSeq(boardId) {
       const current = Number(seqMap[boardId] || 0) + 1;
       seqMap[boardId] = current;
+      try { storage?.setItem(SEQ_KEY, JSON.stringify(seqMap)); } catch (_) { /* id is independent */ }
       return current;
     }
 
@@ -238,28 +318,29 @@
         payload: payload && typeof payload === 'object' ? payload : {},
       };
       outbox.push(event);
-      if (outbox.length > MAX_OUTBOX) {
-        const overflow = outbox.length - MAX_OUTBOX;
-        const removed = outbox.splice(0, overflow);
-        droppedCount += removed.length;
-      }
-      persist();
+      persist(event);
       emitStatus();
       scheduleFlush(FLUSH_DELAY_MS);
       return event;
     }
 
-    function pickBatch() {
-      if (!outbox.length) return [];
-      const firstBoard = outbox[0].board_id;
+    function pickBatch(blocked = new Set()) {
+      const firstBoard = outbox.find(ev => !blocked.has(ev.event_id))?.board_id;
+      if (!firstBoard) return [];
+      let size = 0;
       const batch = [];
       for (let i = 0; i < outbox.length && batch.length < BATCH_SIZE; i += 1) {
-        if (outbox[i].board_id === firstBoard) batch.push(outbox[i]);
+        const ev = outbox[i];
+        if (ev.board_id !== firstBoard || blocked.has(ev.event_id)) continue;
+        size += JSON.stringify(ev).length;
+        if (size > 450000 && batch.length) break;
+        batch.push(ev);
       }
       return batch;
     }
 
     async function flush() {
+      await ready;
       if (flushing && flushPromise) return flushPromise;
       if (!outbox.length) return { ok: true, pending: 0 };
       if (!fetchImpl) {
@@ -276,8 +357,9 @@
       emitStatus();
       flushPromise = (async () => {
         try {
+          const blocked = new Set();
           while (outbox.length) {
-            const batch = pickBatch();
+            const batch = pickBatch(blocked);
             if (!batch.length) break;
             const boardId = batch[0].board_id;
             const body = JSON.stringify({
@@ -306,25 +388,26 @@
             } catch (_) {
               data = {};
             }
-            if (!resp.ok || data.ok === false) {
-              throw new Error(data.error || `档案同步失败（HTTP ${resp.status}）`);
+            if (!resp.ok || data?.ok !== true || !Array.isArray(data.accepted_ids)) {
+              throw new Error(data?.error || '未收到有效的保存确认');
             }
-            const hasAccepted = Array.isArray(data.accepted_ids);
-            const acked = new Set(hasAccepted ? data.accepted_ids : batch.map((ev) => ev.event_id));
-            const rejectedIds = new Set(
-              Array.isArray(data.rejected)
-                ? data.rejected.map((r) => String(r && r.event_id ? r.event_id : '')).filter(Boolean)
-                : [],
-            );
-            const batchIds = new Set(batch.map((ev) => ev.event_id));
-            outbox = outbox.filter((ev) => {
-              if (!batchIds.has(ev.event_id)) return true;
-              if (rejectedIds.has(ev.event_id)) return false;
-              return !acked.has(ev.event_id);
-            });
-            persist();
+            const accepted = new Set(data.accepted_ids);
+            const rejected = new Set((data.rejected || []).map(r => r?.event_id));
+            const acked = new Set();
+            for (const { event_id: id } of batch) {
+              if (accepted.has(id) && !rejected.has(id)) acked.add(id);
+              else blocked.add(id);
+            }
+            await Promise.all([...acked].map(id => pendingWrites.get(id)));
+            if (database && acked.size) {
+              await transact('readwrite', store => { for (const id of acked) store.delete(id); });
+            }
+            removeLocal(acked);
+            for (const id of acked) volatile.delete(id);
+            outbox = outbox.filter(ev => !acked.has(ev.event_id));
             emitStatus();
           }
+          if (blocked.size) throw new Error('部分记录未确认，已保留待重试');
           retryDelay = 0;
           retryAt = 0;
           lastError = '';
@@ -397,6 +480,8 @@
     }
 
     return {
+      ready,
+      retry: () => { retryAt = 0; return flush(); },
       setBoard,
       getBoardId,
       record,
@@ -408,15 +493,6 @@
       subscribeStatus,
       // Test helpers
       _outbox: () => outbox.slice(),
-      _reset: () => {
-        outbox = [];
-        seqMap = {};
-        retryDelay = 0;
-        retryAt = 0;
-        lastError = '';
-        persist();
-        emitStatus();
-      },
     };
   }
 
@@ -498,6 +574,8 @@
 
     function setPanelOpen(open) {
       panelEl.hidden = !open;
+      const checkbox = $('wbArchiveIncludePrivate');
+      if (!open && checkbox) checkbox.checked = false;
       btnEl.setAttribute('aria-expanded', String(Boolean(open)));
       btnEl.classList.toggle('is-active', Boolean(open));
       if (open) {
@@ -505,11 +583,16 @@
       }
     }
 
+    let warned = false;
     function renderStatus(st) {
       const pending = Number(st?.pending || 0);
-      const failing = Boolean(st?.lastError);
+      const failing = Boolean(st?.lastError || st?.persistFailed);
+      const warning = st?.volatile ? '记录暂存内存，请勿关闭，点刷新重试' : '本地队列读取异常，请检查存储';
+      if (st?.persistFailed && !warned) showToast(warning, 'error');
+      warned = Boolean(st?.persistFailed);
+      if (refreshBtn) refreshBtn.textContent = failing ? '重试' : '刷新';
       if (statusEl) {
-        statusEl.textContent = failing
+        statusEl.textContent = st?.persistFailed ? warning : failing
           ? (pending ? `待补记 ${pending} 条，稍后重试` : '档案同步异常，稍后重试')
           : (pending ? `正在记录 ${pending} 条…` : '档案已保存');
         statusEl.dataset.state = failing ? 'error' : (pending ? 'pending' : 'ok');
@@ -884,7 +967,13 @@
       const boardId = String(getBoardId() || '').trim();
       if (!boardId) return;
       try {
-        const resp = await archiveFetch(`/api/whiteboards/${encodeURIComponent(boardId)}/archive/export`);
+        const checkbox = $('wbArchiveIncludePrivate');
+        const includePrivate = Boolean(checkbox?.checked);
+        if (checkbox) checkbox.checked = false;
+        if (includePrivate && !root.confirm('导出文件将包含仅本机的私念、原话和板书，请妥善保管。继续导出？')) return;
+        if (client?.retry && !(await client.retry()).ok) throw new Error('尚有记录未同步，请重试后再导出');
+        const suffix = includePrivate ? '?include_private=1' : '';
+        const resp = await archiveFetch(`/api/whiteboards/${encodeURIComponent(boardId)}/archive/export${suffix}`);
         if (!resp.ok) {
           const data = await resp.json().catch(() => ({}));
           throw new Error(data.error || '导出失败');
@@ -903,7 +992,7 @@
         const url = URL.createObjectURL(blob);
         const link = doc.createElement('a');
         link.href = url;
-        link.download = filename;
+        link.download = includePrivate ? ('含私念-' + filename) : filename;
         doc.body.appendChild(link);
         link.click();
         link.remove();
@@ -933,7 +1022,7 @@
 
     btnEl.addEventListener('click', () => setPanelOpen(panelEl.hidden));
     closeBtn?.addEventListener('click', () => setPanelOpen(false));
-    refreshBtn?.addEventListener('click', () => { void refresh(); });
+    refreshBtn?.addEventListener('click', async () => { await client?.retry?.(); await refresh(); });
     exportBtn?.addEventListener('click', () => { void exportArchive(); });
     snapshotBtn?.addEventListener('click', () => { void requestSnapshot(); });
     noteSaveBtn?.addEventListener('click', () => { void saveNote(); });

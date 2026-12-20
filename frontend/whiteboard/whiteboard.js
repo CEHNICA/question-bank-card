@@ -8698,6 +8698,9 @@
         const comp = jd.AbstractComponent.deserialize(raw);
         if (!comp) return false;
         components.push(comp);
+        // Reuse the persisted scene on entry. Do not serialize every old stroke
+        // again on the first frame of a large board.
+        archiveRuntime.loadedVersions.set(comp, raw);
       }
       editor.display?.setDraftMode?.(true);
       try {
@@ -10728,7 +10731,8 @@
   const archiveRuntime = {
     client: null,
     panel: null,
-    knownEls: new Set(),
+    knownEls: new Map(),
+    loadedVersions: new WeakMap(),
     lastOpen: { boardId: '', at: 0 },
     initialized: false,
     nextCommandIsRedo: false,
@@ -10767,24 +10771,15 @@
         if (!state.board || state.board.id !== targetId) return false;
         const ok = await saveCurrentBoard({ silent: true, archiveSnapshot: 'manual', archiveLabel: '手动存档' });
         let result = state.lastArchiveSnapshotResult;
-        if (!ok) {
-          const resp = await fetch(`/api/whiteboards/${encodeURIComponent(targetId)}/archive/snapshot`, {
-            method: 'POST',
-            headers: { 'X-QB-Request': '1', 'Content-Type': 'application/json' },
-            body: JSON.stringify({ reason: 'manual', label: '手动存档' }),
-          }).catch(() => null);
-          if (resp) {
-            try {
-              result = await resp.json();
-            } catch (_) {
-              result = null;
-            }
-          }
+        if (!ok || state.board?.id !== targetId || !result) {
+          showToast('尚未确认这次板书快照，请稍后重试', 'error');
+          return false;
         }
-        if (result && result.duplicate) {
+        if (result.duplicate) {
           showToast('当前板书与上一张快照相同，未重复保存', 'info');
-        } else if (result && result.skipped) {
-          showToast('还没有可存档的板书', 'info');
+        } else if (!result.stored) {
+          showToast('未保存快照，请检查板书和档案服务后重试', 'error');
+          return false;
         } else {
           showToast('已记下此刻板书', 'success');
         }
@@ -10803,60 +10798,85 @@
     }
   }
 
-  function archiveElementBrief(el) {
-    const brief = { kind: '' };
-    try {
-      if (el && typeof el.getId === 'function') brief.id = String(el.getId() || '').slice(0, 64);
-      if (el && typeof el.getBBox === 'function') {
-        const b = el.getBBox();
-        if (b) brief.bbox = { x: Math.round(b.x), y: Math.round(b.y), w: Math.round(b.w), h: Math.round(b.h) };
-      }
-      brief.kind = String((el && el.constructor && el.constructor.name) || '').slice(0, 32);
-    } catch (_) {
-      /* ignore element details */
-    }
-    return brief;
+  // Save immutable serialized element versions. Ordinary pen strokes only
+  // serialize the new objects. In-place moves and restyles compare versions.
+  function archiveVersion(el, loaded = null) {
+    const value = loaded || el.serialize();
+    if (!value) throw new Error('unknown component');
+    const shape = state.snappedShapeMap?.get(el);
+    const version = { id: el.getId?.(), component: value,
+      parametric: shape?.shape ? { shape: shape.shape, strokeConfig: shape.strokeConfig } : undefined };
+    return loaded && !shape ? version : JSON.stringify(version);
+  }
+
+  function archiveReadVersion(version) {
+    return typeof version === 'string' ? JSON.parse(version) : version;
   }
 
   function archiveSyncKnownElements(reset = false) {
     const current = archiveCollectEls();
-    const currentSet = new Set(current);
-    if (reset) {
-      archiveRuntime.knownEls = currentSet;
-      return { added: [], removed: [] };
+    const prev = archiveRuntime.knownEls;
+    const next = new Map();
+    const added = [], removed = [], changed = [];
+    const inplace = !reset && current.length === prev.size && current.every(el => prev.has(el));
+    try {
+      for (const el of current) {
+        const old = prev.get(el);
+        const value = reset ? archiveVersion(el, archiveRuntime.loadedVersions.get(el))
+          : (!old || inplace ? archiveVersion(el) : old);
+        next.set(el, value);
+        if (reset) continue;
+        if (!old) added.push(JSON.parse(value));
+        else if (old !== value && (typeof old === 'string' || JSON.stringify(old) !== value)) {
+          changed.push({ before: archiveReadVersion(old), after: archiveReadVersion(value) });
+        }
+      }
+      if (!reset) {
+        for (const [el, value] of prev) if (!next.has(el)) removed.push(archiveReadVersion(value));
+      }
+      if (reset) archiveRuntime.loadedVersions = new WeakMap();
+      archiveRuntime.knownEls = next;
+      return { added, removed, changed };
+    } catch (_) {
+      if (reset) archiveRuntime.knownEls = new Map();
+      showToast('部分图形无法记录，请保留白板并手动存档', 'error');
+      return null;
     }
-    const prev = archiveRuntime.knownEls || new Set();
-    const added = [];
-    const removed = [];
-    current.forEach((el) => {
-      if (!prev.has(el)) added.push(el);
-    });
-    prev.forEach((el) => {
-      if (!currentSet.has(el)) removed.push(el);
-    });
-    archiveRuntime.knownEls = currentSet;
-    return { added, removed };
   }
 
   function archiveRecordBoardChange(kind, extra = {}) {
     const client = archiveRuntime.client;
-    if (!client || !state.board || !state.board.id) return;
-    const { added, removed } = archiveSyncKnownElements(false);
+    if (!client || !state.board?.id) return;
+    const delta = archiveSyncKnownElements(false);
+    if (!delta) return;
+    const { added, removed, changed } = delta;
     let eventKind = kind;
     if (kind === 'done') {
-      eventKind = removed.length > 0 ? 'stroke_erase' : (added.length > 0 ? 'stroke_add' : 'board_change');
+      eventKind = removed.length ? 'stroke_erase' : (added.length ? 'stroke_add' : 'board_change');
     }
     const payload = {
-      added: added.length,
-      removed: removed.length,
-      stroke_count: archiveCollectEls().length,
-      ...extra,
+      added: added.length, removed: removed.length, changed: changed.length,
+      stroke_count: archiveRuntime.knownEls.size, ...extra,
+      added_elements: added, removed_elements: removed, changed_elements: changed,
     };
-    if (added.length > 0) payload.added_elements = added.slice(0, 16).map(archiveElementBrief);
-    if (removed.length > 0) payload.removed_elements = removed.slice(0, 16).map(archiveElementBrief);
-    if (added.length > 16) payload.added_truncated = added.length - 16;
-    if (removed.length > 16) payload.removed_truncated = removed.length - 16;
-    client.record(eventKind, payload);
+    const raw = JSON.stringify(payload);
+    if (raw.length <= 240000) {
+      client.record(eventKind, payload);
+      return;
+    }
+    // Split very large images / bulk erases below the server byte limit.
+    const group = window.crypto?.randomUUID?.() || Date.now() + '-' + Math.random();
+    const parts = [];
+    for (let i = 0; i < raw.length;) {
+      let end = Math.min(raw.length, i + 120000);
+      if (end < raw.length && /[\uD800-\uDBFF]/.test(raw[end - 1])) end--;
+      parts.push(raw.slice(i, end));
+      i = end;
+    }
+    parts.forEach((chunk, index) => client.record(index ? 'board_change' : eventKind, {
+      group, index, count: parts.length, chunk,
+      ...(index ? {} : { added: added.length, removed: removed.length }),
+    }));
   }
 
   function archiveSetBoard(boardData, { fromCache = false } = {}) {
@@ -13098,6 +13118,12 @@
     const seq = ++state.companionSeq;
     const turnId = ++state.companionTurnId;
     const boardId = state.board.id;
+    const archiveSendId = 'send-' + (window.crypto?.randomUUID?.() || Date.now() + '-' + Math.random().toString(36).slice(2));
+    if (!isAuto && userMessage.trim()) {
+      archiveRuntime.client?.record('user_message', {
+        text: userMessage, turn_id: turnId, trigger, has_image: Boolean(userImageDataUrl),
+      }, { eventId: archiveSendId, boardId });
+    }
     const firstBrain = (dualMode === 'deep_only' || !fastReady) ? 'deep' : 'fast';
     if ((userMessage || userImageDataUrl) && !isAuto) {
       state.pendingUser = { seq, text: userMessage, imageUrl: userImageDataUrl };
@@ -13204,6 +13230,7 @@
           hint_level: hintLevel,
           brain: firstBrain,
           turn_id: turnId,
+          archive_send_id: archiveSendId,
           user_message: userMessage,
           user_image_data_url: userImageDataUrl,
           teach_sticker: Boolean(isCompanionStickersEnabled() && teachSticker),
@@ -13477,6 +13504,7 @@
                 hint_level: hintLevel,
                 brain: 'deep',
                 turn_id: turnId,
+                archive_send_id: archiveSendId,
                 deep_focus: deepFocus,
                 user_message: userMessage,
                 user_image_data_url: userImageDataUrl,
@@ -15495,9 +15523,13 @@
       observer.observe(els.composerBox);
     }
     const sendQuestion = () => {
-      const text = String(els.askInput.value || '').trim();
+      const text = String(els.askInput.value || '');
       const att = state.chatAttachment;
-      if (!text && !att) return;
+      if ((!text.trim() && !att) || !state.board) return;
+      if (text.length > 200000) {
+        showToast('这段原话超过 20 万字，请分段发送。内容已保留在输入框。', 'error');
+        return;
+      }
       els.askInput.value = '';
       autoGrowAskInput();
       clearChatAttachment();

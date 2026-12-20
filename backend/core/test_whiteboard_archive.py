@@ -334,6 +334,8 @@ class WhiteboardArchiveProxyTests(TestCase):
         with zipfile.ZipFile(io.BytesIO(exported.content)) as zf:
             self.assertIn("思考档案.md", zf.namelist())
         self.assertEqual(mock.export_hits[-1], "question_key=" + urllib.parse.quote(f"pub:{str(self.pub.pk).lower()}", safe=""))
+        self.client.get(f"/api/whiteboards/{board_id}/archive/export?include_private=1")
+        self.assertTrue(mock.export_hits[-1].endswith("&include_private=1"))
 
         snap = self.client.get(f"/api/whiteboards/archive/snapshots/snp_1/preview")
         self.assertEqual(snap.status_code, 200)

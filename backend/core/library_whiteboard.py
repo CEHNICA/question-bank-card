@@ -1628,6 +1628,7 @@ _ARCHIVE_EVENT_KINDS = frozenset(
         "tool_change",
         "note_created",
         "snapshot_requested",
+        "user_message",
     }
 )
 _ARCHIVE_PAGE_SAVE_REASONS = frozenset({"manual", "periodic", "leave"})
@@ -2028,7 +2029,9 @@ def archive_export_view(request: HttpRequest, board_id: uuid.UUID) -> HttpRespon
     question_key = f"pub:{pub_id.lower()}" if pub_id else f"free:{str(board.pk).lower()}"
     try:
         status_code, raw, content_type, _cache = companion_client.request_bytes(
-            "/v1/archive/export?question_key=" + urllib.parse.quote(question_key, safe=""), timeout=(3.0, 60.0)
+            "/v1/archive/export?question_key=" + urllib.parse.quote(question_key, safe="")
+            + ("&include_private=1" if request.GET.get("include_private") == "1" else ""),
+            timeout=(3.0, 60.0),
         )
     except companion_client.SidecarUnavailableError as exc:
         return _archive_sidecar_failure(exc)
