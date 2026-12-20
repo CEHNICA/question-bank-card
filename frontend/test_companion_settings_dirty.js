@@ -315,4 +315,37 @@ test("#100 伴学双脑：即时保存、失败回滚、脏守卫与回落提示
     assert.equal(confirms.length, 1, "关面板时弹出未保存确认");
     assert.equal(CPS.hasUnsavedChanges(), false, "放弃修改后恢复干净状态");
   });
+  await t.test("随堂老师是唯一入口，切换分区保留草稿，实际慢脑与配置不符时提示", async () => {
+    const current = createPayload({ settings: { persona: "custom", custom_persona_name: "随堂老师", custom_persona_prompt: "按原思路核对" } });
+    current.status.deep_brain.model = "another-model";
+    const puts = [];
+    const { CPS, document } = makeSandbox(async (url, opts = {}) => {
+      if (opts.method === "PUT") {
+        current.settings = JSON.parse(opts.body);
+        puts.push(current.settings);
+      }
+      return {ok: true, status: 200, text: async () => JSON.stringify(current)};
+    });
+    CPS.openModal();
+    await flush();
+    const get = (id) => document.getElementById(id);
+    assert.equal(get("companionTeacherPanel").hidden, false);
+    assert.equal(get("companionPluginBrainPanel").hidden, true);
+    assert.equal(get("companionDialogLivePill").textContent, "慢脑与选择不一致");
+    const prompt = get("apiCustomPersonaPrompt");
+    prompt.value = "说明依据，保留原思路";
+    prompt.trigger("input");
+    const nav = (key) => findAll(get("companionPluginSettingsDialog"), el => el.dataset?.section === key)[0].trigger("click");
+    nav("brain");
+    assert.equal(get("companionTeacherPanel").hidden, true);
+    assert.equal(get("companionPluginBrainPanel").hidden, false);
+    nav("teacher");
+    assert.equal(get("apiCustomPersonaPrompt").value, prompt.value);
+    get("saveTeacher").trigger("click");
+    await flush();
+    assert.equal(puts.length, 1);
+    assert.equal(puts[0].persona, "custom");
+    assert.equal(puts[0].custom_persona_prompt, prompt.value);
+    assert.equal(CPS.hasUnsavedChanges(), false);
+  });
 });

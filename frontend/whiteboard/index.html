@@ -18,7 +18,7 @@
   <link rel="stylesheet" href="/qb-card.css?v=1">
   <link rel="stylesheet" href="/tug-theme.css">
   <link rel="stylesheet" href="/api-redesign.css?v=8">
-  <link rel="stylesheet" href="/static/plugins.css?v=3">
+  <link rel="stylesheet" href="/static/plugins.css?v=4">
   <link rel="stylesheet" href="/static/feedback.css?v=1">
   <link rel="stylesheet" href="/whiteboard.css?v=8">
   <script defer src="/static/plugins.js?v=2"></script>
@@ -705,7 +705,7 @@
       <div id="wbResizer" class="wb-resizer" role="separator" aria-orientation="vertical" aria-label="拖动调整伴学宽度" hidden></div>
 
       <!-- 右侧：橘叶窗台 · 伴学同伴空间（默认隐藏，仅安装并启用伴学插件后展开） -->
-      <aside id="wbCompanionPanel" class="wb-companion" data-mood="calm" data-persona="lively" aria-label="右侧伴学助手" hidden>
+      <aside id="wbCompanionPanel" class="wb-companion" data-mood="calm" data-persona="custom" aria-label="右侧伴学助手" hidden>
         <header class="wb-companion-hero">
           <div class="wb-hero-top">
             <div class="wb-hero-identity">
@@ -760,17 +760,14 @@
                   <path class="wb-buddy-heart" d="M37.0 17.8C37.0 16.4 38.1 15.4 39.4 15.4C40.2 15.4 40.9 15.8 41.3 16.4C41.7 15.8 42.4 15.4 43.2 15.4C44.5 15.4 45.6 16.4 45.6 17.8C45.6 19.9 43.0 21.5 41.3 22.6C39.6 21.5 37.0 19.9 37.0 17.8Z" fill="#FB7185"/>
                   <circle class="wb-buddy-spark" cx="38.5" cy="15.5" r="2.3" fill="#22B573"/>
                 </svg>
-                <img id="wbHeroAvatarImg" class="wb-avatar-img" src="/whiteboard/avatars/lively.webp?v=1" data-avatar-preset="lively" alt="" aria-hidden="true">
+                <img id="wbHeroAvatarImg" class="wb-avatar-img" src="/whiteboard/avatars/gentle.webp?v=1" data-avatar-preset="gentle" alt="" aria-hidden="true">
                 <span class="wb-avatar-edit-badge" aria-hidden="true">✎</span>
                 <span id="wbCompanionDot" class="wb-status-dot is-calm" aria-hidden="true"></span>
               </button>
               <input id="wbAvatarFileInput" type="file" accept="image/png,image/jpeg,image/webp,image/gif" hidden>
               <div class="wb-hero-meta">
-                <button id="wbPersonaPill" type="button" class="wb-persona-pill" aria-expanded="false" data-tip="切换伴学性格">
-                  <span id="wbPersonaPillText">活泼同桌</span>
-                  <svg viewBox="0 0 12 12" width="11" height="11" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-                    <path d="M3 4.5 6 7.5l3-3"/>
-                  </svg>
+                <button id="wbPersonaPill" type="button" class="wb-persona-pill" aria-haspopup="dialog" data-tip="查看和编辑教学约定">
+                  <span id="wbPersonaPillText">随堂老师</span>
                 </button>
                 <button id="wbBrainBtn" type="button" class="wb-brain-pill" aria-expanded="false" data-tip="切换快脑 / 慢脑模型与 API 配置" aria-label="切换快脑慢脑模型">
                   <span id="wbBrainPillText">双脑</span>
@@ -792,7 +789,7 @@
                   <path class="wb-bell-slash" d="M2.5 2.5 13.5 13.5"/>
                 </svg>
               </button>
-              <button id="wbCompanionSettingsBtn" type="button" class="wb-icon-btn is-xs" data-tip="伴学插件设置（记忆、人设、用量与专用密钥）" aria-label="伴学插件设置">
+              <button id="wbCompanionSettingsBtn" type="button" class="wb-icon-btn is-xs" data-tip="伴学插件设置（教学约定、记忆、模型与用量）" aria-label="伴学插件设置">
                 <svg viewBox="0 0 16 16" width="13.5" height="13.5" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
                   <circle cx="8" cy="8" r="2.2"/>
                   <path d="M13 8a5 5 0 0 0-.08-.85l1.2-.93-1.15-2-1.42.56a5 5 0 0 0-1.47-.85L9.85 2.4h-2.3l-.23 1.53a5 5 0 0 0-1.47.85l-1.42-.56-1.15 2 1.2.93a5 5 0 0 0 0 1.7l-1.2.93 1.15 2 1.42-.56a5 5 0 0 0 1.47.85l.23 1.53h2.3l.23-1.53a5 5 0 0 0 1.47-.85l1.42.56 1.15-2-1.2-.93c.05-.28.08-.56.08-.85Z"/>
@@ -822,43 +819,13 @@
         <div id="wbAvatarPopover" class="wb-avatar-drawer" hidden>
           <div class="wb-avatar-drawer-head">
             <span>伴学头像</span>
-            <span id="wbAvatarModeBadge" class="wb-avatar-mode-badge">随人设自动切换</span>
-          </div>
-          <div id="wbAvatarPresetGrid" class="wb-avatar-preset-grid" role="radiogroup" aria-label="精选人设头像">
-            <button type="button" class="wb-avatar-preset-item" data-avatar-preset="gentle" role="radio" aria-checked="false">
-              <span class="wb-avatar-preset-thumb">
-                <img src="/whiteboard/avatars/gentle.webp?v=1" data-avatar-preset="gentle" alt="温柔学姐" loading="lazy">
-                <span class="wb-avatar-preset-check" aria-hidden="true">✓</span>
-              </span>
-              <span class="wb-avatar-preset-name">温柔学姐</span>
-            </button>
-            <button type="button" class="wb-avatar-preset-item" data-avatar-preset="lively" role="radio" aria-checked="false">
-              <span class="wb-avatar-preset-thumb">
-                <img src="/whiteboard/avatars/lively.webp?v=1" data-avatar-preset="lively" alt="活泼同桌" loading="lazy">
-                <span class="wb-avatar-preset-check" aria-hidden="true">✓</span>
-              </span>
-              <span class="wb-avatar-preset-name">活泼同桌</span>
-            </button>
-            <button type="button" class="wb-avatar-preset-item" data-avatar-preset="mentor" role="radio" aria-checked="false">
-              <span class="wb-avatar-preset-thumb">
-                <img src="/whiteboard/avatars/mentor.webp?v=1" data-avatar-preset="mentor" alt="沉稳名师" loading="lazy">
-                <span class="wb-avatar-preset-check" aria-hidden="true">✓</span>
-              </span>
-              <span class="wb-avatar-preset-name">沉稳名师</span>
-            </button>
-            <button type="button" class="wb-avatar-preset-item" data-avatar-preset="minimal" role="radio" aria-checked="false">
-              <span class="wb-avatar-preset-thumb">
-                <img src="/whiteboard/avatars/minimal.webp?v=1" data-avatar-preset="minimal" alt="极简安静" loading="lazy">
-                <span class="wb-avatar-preset-check" aria-hidden="true">✓</span>
-              </span>
-              <span class="wb-avatar-preset-name">极简安静</span>
-            </button>
+            <span id="wbAvatarModeBadge" class="wb-avatar-mode-badge">默认头像</span>
           </div>
           <div class="wb-avatar-drawer-actions">
             <button id="wbUploadAvatarBtn" type="button" class="wb-avatar-action-btn is-primary">上传自定义图片…</button>
-            <button id="wbResetAvatarBtn" type="button" class="wb-avatar-action-btn">跟随当前人设</button>
+            <button id="wbResetAvatarBtn" type="button" class="wb-avatar-action-btn">恢复默认头像</button>
           </div>
-          <div class="wb-avatar-drawer-hint">默认随人设自动匹配，也可固定心仪头像或上传 PNG/JPG/WebP（≤ 4 MB）</div>
+          <div class="wb-avatar-drawer-hint">可上传 PNG/JPG/WebP（≤ 4 MB）</div>
         </div>
 
         <!-- 快脑 / 慢脑快捷选择浮层 -->
@@ -936,59 +903,6 @@
           </div>
         </div>
 
-        <!-- 伴学性格轻量选择抽屉 -->
-        <div id="wbPersonaPopover" class="wb-persona-drawer" hidden>
-          <div class="wb-persona-drawer-head">
-            <span>选择伴学性格</span>
-            <a class="wb-persona-settings-link" href="/settings#apiIntakeTitle">模型配置 →</a>
-          </div>
-          <div id="wbPersonaOptions" class="wb-persona-list" role="radiogroup" aria-label="伴学性格">
-            <button type="button" class="wb-persona-option is-active" data-persona="lively" role="radio" aria-checked="true">
-              <img class="wb-persona-opt-avatar" src="/whiteboard/avatars/lively.webp?v=1" data-avatar-preset="lively" alt="" aria-hidden="true" loading="lazy">
-              <span class="wb-persona-opt-body">
-                <span class="wb-persona-opt-title">活泼同桌</span>
-                <span class="wb-persona-opt-desc">轻松有梗、爱打气，像一起刷题的好朋友</span>
-              </span>
-            </button>
-            <button type="button" class="wb-persona-option" data-persona="gentle" role="radio" aria-checked="false">
-              <img class="wb-persona-opt-avatar" src="/whiteboard/avatars/gentle.webp?v=1" data-avatar-preset="gentle" alt="" aria-hidden="true" loading="lazy">
-              <span class="wb-persona-opt-body">
-                <span class="wb-persona-opt-title">温柔学姐</span>
-                <span class="wb-persona-opt-desc">耐心轻声鼓励，卡壳时陪你慢慢理顺</span>
-              </span>
-            </button>
-            <button type="button" class="wb-persona-option" data-persona="mentor" role="radio" aria-checked="false">
-              <img class="wb-persona-opt-avatar" src="/whiteboard/avatars/mentor.webp?v=1" data-avatar-preset="mentor" alt="" aria-hidden="true" loading="lazy">
-              <span class="wb-persona-opt-body">
-                <span class="wb-persona-opt-title">沉稳名师</span>
-                <span class="wb-persona-opt-desc">条理清晰、直指要害，点拨精准稳重</span>
-              </span>
-            </button>
-            <button type="button" class="wb-persona-option" data-persona="minimal" role="radio" aria-checked="false">
-              <img class="wb-persona-opt-avatar" src="/whiteboard/avatars/minimal.webp?v=1" data-avatar-preset="minimal" alt="" aria-hidden="true" loading="lazy">
-              <span class="wb-persona-opt-body">
-                <span class="wb-persona-opt-title">极简安静</span>
-                <span class="wb-persona-opt-desc">惜字如金，只给最精炼的一句话</span>
-              </span>
-            </button>
-            <button type="button" class="wb-persona-option" data-persona="custom" role="radio" aria-checked="false">
-              <span class="wb-persona-opt-avatar is-custom-badge" aria-hidden="true">✦</span>
-              <span class="wb-persona-opt-body">
-                <span class="wb-persona-opt-title">自定义性格</span>
-                <span id="wbCustomPersonaPreview" class="wb-persona-opt-desc">写一句话，定制专属称呼和说话风格</span>
-              </span>
-            </button>
-          </div>
-          <div id="wbCustomPersonaBox" class="wb-custom-persona-box" hidden>
-            <input id="wbCustomPersonaName" type="text" class="wb-custom-persona-input" maxlength="16" placeholder="称呼（如：毒舌学长、高冷猫娘）" aria-label="自定义性格称呼">
-            <textarea id="wbCustomPersonaPrompt" class="wb-custom-persona-textarea" rows="2" maxlength="240" placeholder="一句话性格和说话风格（如：数学满分的傲娇学长，嘴硬心软爱吐槽）" aria-label="自定义性格描述"></textarea>
-            <div class="wb-custom-persona-foot">
-              <span class="wb-custom-persona-hint">只调整伴学语气</span>
-              <button id="wbSaveCustomPersonaBtn" type="button" class="wb-btn is-xs is-active">应用</button>
-            </div>
-          </div>
-        </div>
-
         <div id="wbCompanionFeed" class="wb-companion-feed" aria-live="polite">
           <div id="wbCalmEmpty" class="wb-calm-card">
             <div class="wb-calm-title">随时都在，放心算你的</div>
@@ -1016,7 +930,7 @@
               </div>
               <button id="wbAskAttachClearBtn" type="button" class="wb-attach-clear" aria-label="移除待发图片" data-tip="移除图片" data-tip-pos="top">×</button>
             </div>
-            <textarea id="wbAskInput" rows="1" placeholder="跟活泼同桌聊聊这题，也可粘贴或发图…（按 C 聚焦）"></textarea>
+            <textarea id="wbAskInput" rows="1" placeholder="跟随堂老师聊聊这题，也可粘贴或发图…（按 C 聚焦）"></textarea>
             <div class="wb-composer-bar">
               <div class="wb-composer-left">
                 <button id="wbDoneCheckBtn" type="button" class="wb-action-primary" data-tip="我做完了，帮我检查一下" data-tip-pos="top">

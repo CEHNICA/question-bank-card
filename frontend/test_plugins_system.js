@@ -72,10 +72,11 @@ assert.match(tugThemeCss, /#settingsTitle:focus-visible\s*\{\s*outline:\s*none/,
 const apiRedesignCss = fs.readFileSync(path.join(__dirname, "api-redesign.css"), "utf8");
 assert.match(apiRedesignCss, /data-settings-tab="settingsFeedback"\]::before/, "/settings 反馈标签应具备矢量图标");
 
-// 5. 伴学设置弹窗防窄屏右侧裁切（长模型名、分段胶囊、性格卡片均应自适应换行不溢出）
+// 5. 伴学设置弹窗防窄屏右侧裁切（长模型名、分段胶囊、教学约定均应自适应换行不溢出）
 const pluginsCss = fs.readFileSync(path.join(__dirname, "plugins.css"), "utf8");
 assert.match(pluginsCss, /\.tug-companion-dialog\s+\.tug-companion-main[\s\S]*?overflow-x:\s*hidden/, "伴学弹窗主区域应阻止横向溢出");
 assert.match(pluginsCss, /\.tug-route-model[\s\S]*?overflow-wrap:\s*anywhere/, "路由条长模型名必须允许换行");
-assert.match(pluginsCss, /#apiCompanionPersona\.tug-persona-grid[\s\S]*?auto-fit,\s*minmax\(/, "性格卡片网格应在窄屏下自适应折行");
+assert.match(pluginsCss, /\.teacher-model[\s\S]*?overflow-wrap:\s*anywhere/, "实际使用的模型名称应可换行");
+assert.doesNotMatch(compSettingsJs, /apiCompanionPersona|活泼同桌|温柔学姐|沉稳名师|极简安静/);
 
 console.log("test_plugins_system.js passed");
