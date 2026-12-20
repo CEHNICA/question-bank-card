@@ -332,9 +332,11 @@ class AddressAndRuleTests(SimpleTestCase):
 
     def test_request_whitelist_covers_browse_basket_export_and_nothing_private(self):
         allowed = [
-            ("GET", "/library"),
-            ("GET", "/library.js"),
-            ("GET", "/library.css"),
+            ("GET", "/eagle"),
+            ("GET", "/eagle/"),
+            ("GET", "/eagle-print-preview.html"),
+            ("GET", "/eagle/workbench.js"),
+            ("GET", "/eagle/workbench.css"),
             ("GET", "/vendor/katex/katex.min.js"),
             ("GET", "/static/feedback.css"),
             ("GET", "/api/health"),
@@ -342,6 +344,9 @@ class AddressAndRuleTests(SimpleTestCase):
             ("POST", "/api/library/batch"),
             ("GET", "/api/library/folders"),
             ("GET", "/api/library/tags"),
+            ("GET", "/api/library/tag-groups"),
+            ("GET", "/api/papers"),
+            ("GET", "/api/sync/revision"),
             ("GET", "/api/library/drafts"),
             ("POST", "/api/library/drafts"),
             ("GET", f"/api/library/drafts/{QUESTION}"),
@@ -363,7 +368,8 @@ class AddressAndRuleTests(SimpleTestCase):
         denied = [
             ("GET", "/"),
             ("GET", "/settings"),
-            ("GET", "/eagle"),
+            # 经典题库页（/library）早已废弃，手机端只给 Eagle 工作台
+            ("GET", "/library"),
             ("GET", "/../secret.js"),
             ("GET", "/library.js/../settings"),
             ("GET", "/api/status"),
@@ -532,10 +538,10 @@ class LanGatewayTests(LanStateTestCase, TestCase):
         api = self.lan("get", "/api/library")
         self.assertEqual(api.status_code, 401)
         self.assertEqual(api.json()["unpaired"], True)
-        page = self.lan("get", "/library")
+        page = self.lan("get", "/eagle")
         self.assertEqual(page.status_code, 302)
         self.assertEqual(page["Location"], "/pair")
-        static = self.lan("get", "/library.js")
+        static = self.lan("get", "/eagle/workbench.js")
         self.assertEqual(static.status_code, 302)
         self.assertEqual(self.lan("get", "/pair").status_code, 200)
         self.assertEqual(self.lan("get", "/api/lan/device").status_code, 401)
@@ -570,8 +576,10 @@ class LanGatewayTests(LanStateTestCase, TestCase):
         self.assertIn("samesite=lax", output.replace(" ", ""))
 
         self.assertEqual(self.lan("get", "/api/health").status_code, 200)
-        self.assertEqual(self.lan("get", "/library").status_code, 200)
-        self.assertEqual(self.lan("get", "/library.js").status_code, 200)
+        self.assertEqual(self.lan("get", "/eagle").status_code, 200)
+        self.assertEqual(self.lan("get", "/eagle-print-preview.html").status_code, 200)
+        self.assertEqual(self.lan("get", "/eagle/workbench.js").status_code, 200)
+        self.assertEqual(self.lan("get", "/library").status_code, 403, "废弃的经典题库页不对手机开放")
         listing = self.lan("get", "/api/library?limit=5&q=函数")
         self.assertEqual(listing.status_code, 200)
         self.assertIn("items", listing.json())

@@ -46,7 +46,7 @@ test("Eagle 的 OneNote 回跳轮询要有限", async (t) => {
   });
 
   await t.test("4. consumeDeepLinkOnce 要回报有没有消费到", () => {
-    const fn = html.match(/async function consumeDeepLinkOnce\([\s\S]{0,1200}?\n {4}\}/);
+    const fn = html.match(/async function consumeDeepLinkOnce\([\s\S]{0,1600}?\n {4}\}/);
     assert.ok(fn, "应能找到 consumeDeepLinkOnce");
     assert.ok(
       /return\s+true/.test(fn[0]),
@@ -86,6 +86,19 @@ test("Eagle 的 OneNote 回跳轮询要有限", async (t) => {
     assert.ok(
       /addEventListener\(\s*['"]focus['"]/.test(html),
       "窗口 focus 时应接住 OneNote 回跳"
+    );
+  });
+
+  await t.test("8. 局域网设备拿到 403 后要永久收手", () => {
+    assert.ok(
+      /resp\.status\s*===\s*403\)\s*\{\s*consumeDeepLinkOnce\.blocked\s*=\s*true/.test(html),
+      "consumeDeepLinkOnce 收到 403（本机专属接口不对局域网开放）就标记停用"
+    );
+    const fn = html.match(/function startDeepLinkPolling\([\s\S]{0,1400}?\n {4}\}/);
+    assert.ok(fn, "应能找到 startDeepLinkPolling");
+    assert.ok(
+      /if\s*\(consumeDeepLinkOnce\.blocked\)\s*return/.test(fn[0]),
+      "已停用后 schedule 不能再排下一轮"
     );
   });
 });

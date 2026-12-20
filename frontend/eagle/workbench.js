@@ -1777,9 +1777,13 @@
     let deepLinkPollGeneration = 0;
     let deepLinkFocusArmTimer = 0;
 
+    // 局域网设备（手机/平板）打开工作台时 /api/deep-link 回 403：本机回跳与它无关，见到就永久收手，
+    // 不然每一波还要白打几十个 403。标记挂在函数自己身上，旧测试单独把本函数抽出去跑时也认。
     async function consumeDeepLinkOnce() {
+      if (consumeDeepLinkOnce.blocked) return false;
       try {
         const resp = await fetch(`${API_BASE}/api/deep-link`, { headers: { 'X-QB-Request': '1' } });
+        if (resp.status === 403) { consumeDeepLinkOnce.blocked = true; return false; }
         if (!resp.ok) return false;
         const data = await resp.json();
         const action = data && data.action ? String(data.action) : '';
@@ -1814,6 +1818,7 @@
       const startedAt = Date.now();
       const schedule = async () => {
         if (generation !== deepLinkPollGeneration) return;
+        if (consumeDeepLinkOnce.blocked) return;
         const elapsed = Date.now() - startedAt;
         if (elapsed > DEEP_LINK_POLL_WINDOW_MS) return;
         // 页面切到后台就别打扰后端了，回前台再继续

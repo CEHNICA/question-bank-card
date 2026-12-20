@@ -110,7 +110,7 @@
       <h1>这台设备已配对</h1>
       <p class="lead">以后在同一 Wi-Fi 下打开本页，直接进题库就行。</p>
       <p class="paired-name" id="pairedName"></p>
-      <div class="paired-actions"><a href="/library" id="enterLibrary">进入题库</a></div>
+      <div class="paired-actions"><a href="/eagle" id="enterLibrary">进入题库</a></div>
       <div class="pairing-again">
         <button type="button" class="link-button" id="pairAnother">用另一个配对码重新配对</button>
       </div>
@@ -219,7 +219,7 @@
           if (response.ok && body && body.token) {
             saveToken(body.token);
             showMessage("配对成功，正在打开题库…", true);
-            window.location.replace("/library");
+            window.location.replace("/eagle");
             return;
           }
           showMessage((body && body.error) || "配对没有成功，请再试一次。");

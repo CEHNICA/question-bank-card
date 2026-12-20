@@ -784,11 +784,13 @@ def request_allowed(method: str, path: str) -> bool:
     method = (method or "").upper()
     path = path or "/"
     if method in {"GET", "HEAD"}:
-        if path == "/library":
+        # 题库工作台（Eagle 现代视图）及它的排版预览 iframe；/library 经典页早已废弃，不再对局域网开放
+        if path in {"/eagle", "/eagle/", "/eagle-print-preview.html"}:
             return True
         if _STATIC_PATH.match(path) and ".." not in path and _STATIC_EXT.search(path):
             return True
-        if path in {"/api/health", "/api/library", "/api/library/folders", "/api/library/tags", "/api/lan/device"}:
+        if path in {"/api/health", "/api/library", "/api/library/folders", "/api/library/tags", "/api/library/tag-groups",
+                    "/api/papers", "/api/sync/revision", "/api/lan/device"}:
             return True
         if path in {"/api/library/drafts"} or _DRAFT_ITEM.match(path):
             return True
