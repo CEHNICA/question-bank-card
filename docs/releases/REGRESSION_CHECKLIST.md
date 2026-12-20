@@ -176,7 +176,16 @@
 
 - **自动化证据**：`backend/core/test_mcp_p2_workbench_db.py`（3/3 真库回归）、`backend/core/test_figure_anchor.py` 新增无锚点 `anchor_host: "analysis"` 同步与读回断言、`frontend/test_eagle_figure_anchor.js` 新增 TDZ 与 `figuresFromBoxes` 断言。
 
-## 七、发版签核步骤
+## 七、v3.6.5 回归项（2026-12-19）
+
+门禁基线（v3.6.5）：主仓后端 `manage.py test core --noinput` **3782 通过 / 12 跳过 / 0 失败**；前端 `node --test frontend/test_*.js` **968 通过 / 0 失败 / 0 跳过**；官网 `node --test website/test_version_inject.mjs` **13/13**、`check_hero_copy.py` ALL CHECKS PASSED；`ruff` / `ruff format` 通过。闭源伴学仓库 Python unittest **37/37**、JS `node --test tests/test_*.js` **5/5**、`ruff check` 通过。
+
+### G1 AI 伴学 503 审核节点不可用与白板进出卡顿
+
+- **自动化证据**：`backend/core/test_app_version.py` / `test_app_update.py` / `test_ai_safety_unavailable.py` / `test_library_sources.py` 共 **42/42**；闭源仓库 `tests/test_llm_transient.py` 随全量 **37 项**通过。
+- **改动要点**：审核类 503 单独归类并透出「服务商 · 模型」、同 Key 退避 2s 重试一次、题图发送前等比压缩；题库批量序列化减负、单题详情 `?light=1` 轻量返回、虚拟列表仅排版题干与已展开解析区、从白板返回并行预取资料首屏并去除重复筛选。
+
+## 八、发版签核步骤
 
 1. 跑通第一节全部自动化门禁，记录通过 / 跳过数与已知环境性失败。
 2. 按第二节矩阵逐条手动冒烟，把本文件里的「手动冒烟」勾完；未通过项不带入发布。
