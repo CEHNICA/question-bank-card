@@ -1151,6 +1151,24 @@ def companion_memory_item_view(request: HttpRequest, item_id: str) -> HttpRespon
 
 
 @csrf_exempt
+def companion_memory_suppressed_item_view(request: HttpRequest, suppression_id: str) -> HttpResponse:
+    """撤销某条已被学习者删除或纠正的 AI 判断抑制记录。"""
+    if request.method != "DELETE":
+        return HttpResponseNotAllowed(["DELETE"])
+    rejected = _guard(request, json_body=False)
+    if rejected:
+        return rejected
+    try:
+        encoded_id = urllib.parse.quote(suppression_id, safe="")
+        status_code, body = companion_client.request_json("DELETE", f"/v1/memory/suppressed/{encoded_id}")
+        return JsonResponse(body, status=status_code)
+    except WhiteboardError as exc:
+        return JsonResponse({"ok": False, "error": str(exc)}, status=exc.status)
+    except companion_client.SidecarUnavailableError as exc:
+        return JsonResponse({"ok": False, "engine_installed": False, "error": str(exc)}, status=exc.status)
+
+
+@csrf_exempt
 def companion_memory_dream_view(request: HttpRequest) -> HttpResponse:
     if request.method != "POST":
         return HttpResponseNotAllowed(["POST"])

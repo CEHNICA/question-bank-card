@@ -453,6 +453,10 @@ urlpatterns = [
     path("api/whiteboards/companion/avatar/file", library_whiteboard.companion_avatar_file_view),
     path("api/whiteboards/companion/memory", library_whiteboard.companion_memory_view),
     path("api/whiteboards/companion/memory/dream", library_whiteboard.companion_memory_dream_view),
+    path(
+        "api/whiteboards/companion/memory/suppressed/<str:suppression_id>",
+        library_whiteboard.companion_memory_suppressed_item_view,
+    ),
     path("api/whiteboards/companion/memory/<str:item_id>", library_whiteboard.companion_memory_item_view),
     path("api/whiteboards/companion/stickers", library_whiteboard.companion_stickers_view),
     path("api/whiteboards/companion/stickers/files/<str:sticker_id>", library_whiteboard.companion_sticker_file_view),

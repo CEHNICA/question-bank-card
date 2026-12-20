@@ -1828,7 +1828,22 @@
     if (mode !== "active" && item.kind_label) {
       meta.append(createEl("span", "api-memory-chip", item.kind_label));
     }
+    if (item.origin === "ai_inference") {
+      meta.append(createEl("span", "api-memory-chip", "AI 推断"));
+    } else if (item.origin === "manual" || item.origin === "user_statement") {
+      meta.append(createEl("span", "api-memory-chip", "本人设定"));
+    }
     main.append(meta);
+    if (Array.isArray(item.evidence) && item.evidence.length > 0) {
+      const ev = item.evidence[0];
+      const parts = [];
+      if (ev.question_label) parts.push(ev.question_label);
+      if (ev.date) parts.push(ev.date);
+      if (ev.quote) parts.push(`「${ev.quote.slice(0, 48)}」`);
+      if (parts.length) {
+        main.append(createEl("div", "settings-footnote", `证据：${parts.join(" · ")}`));
+      }
+    }
 
     const ops = createEl("div", "api-memory-item-ops");
     if (mode === "cold") {
@@ -1882,6 +1897,7 @@
     const activeItems = Array.isArray(mem.active_items) ? mem.active_items : [];
     const candidateItems = Array.isArray(mem.candidate_items) ? mem.candidate_items : [];
     const coldItems = Array.isArray(mem.cold_items) ? mem.cold_items : [];
+    const suppressedItems = Array.isArray(mem.suppressed_items) ? mem.suppressed_items : [];
     const pendingCount = Number(mem.pending_count || 0);
     const badgeTone = mem.recording_paused ? "is-pending" : activeItems.length ? "is-ready" : "";
     const badgeText = mem.recording_paused
@@ -2001,6 +2017,49 @@
       for (const item of coldItems) archiveBody.append(renderMemoryItemRow(item, { mode: "cold" }));
       archiveDetails.append(archiveBody);
       section.append(archiveDetails);
+    }
+
+    if (suppressedItems.length) {
+      const supDetails = createEl("details", "settings-advanced tug-comp-disclosure api-memory-archive");
+      supDetails.append(createDisclosureSummary(`已纠正/删除的 AI 判断（${suppressedItems.length}，不会再生效）`));
+      const supBody = createEl("div", "api-memory-groups");
+      for (const sup of suppressedItems) {
+        const sRow = createEl("div", "api-memory-item");
+        const sMain = createEl("div", "api-memory-item-main");
+        const label = sup.reason === "corrected" ? "已纠正" : "已删除";
+        sMain.append(createEl("div", "api-memory-item-text", `${sup.text}${sup.replacement ? ` → ${sup.replacement}` : ""}`));
+        const sMeta = createEl("div", "api-memory-item-meta");
+        sMeta.append(createEl("span", "api-memory-chip", label));
+        if (sup.at) sMeta.append(createEl("span", "api-memory-chip", String(sup.at).slice(0, 10)));
+        sMain.append(sMeta);
+        const sOps = createEl("div", "api-memory-item-ops");
+        const undoBtn = createEl("button", "button small quiet", "撤销抑制");
+        undoBtn.type = "button";
+        undoBtn.disabled = state.memoryBusy;
+        undoBtn.addEventListener("click", () => {
+          void (async () => {
+            state.memoryBusy = true;
+            render();
+            try {
+              const res = await requestJson(`/api/whiteboards/companion/memory/suppressed/${encodeURIComponent(sup.id)}`, { method: "DELETE" });
+              if (state.data && res.memory) state.data.memory = res.memory;
+              state.memoryStatusMessage = "已撤销抑制记录";
+              state.memoryStatusTone = "is-success";
+            } catch (err) {
+              state.memoryStatusMessage = err.message || "撤销抑制失败";
+              state.memoryStatusTone = "is-error";
+            } finally {
+              state.memoryBusy = false;
+              render();
+            }
+          })();
+        });
+        sOps.append(undoBtn);
+        sRow.append(sMain, sOps);
+        supBody.append(sRow);
+      }
+      supDetails.append(supBody);
+      section.append(supDetails);
     }
 
     const actions = createEl("div", "api-memory-actions");

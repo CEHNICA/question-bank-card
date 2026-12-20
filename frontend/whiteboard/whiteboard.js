@@ -568,7 +568,152 @@
     return data;
   }
 
-  async function apiStreamCompanion(url, payload, { signal, onDelta, onThinking } = {}) {
+  /**
+   * 安全地将一段含加粗/行内代码的单行文本与公式渲染进父节点（严禁使用 innerHTML）。
+   */
+  function appendInlineMarkdownMath(parent, text) {
+    const raw = String(text || '');
+    if (!raw) return;
+    const tokenRe = /(\$\$[\s\S]*?\$\$|\\\[[\s\S]*?\\\]|\\\([\s\S]*?\\\)|(?<!\$)\$(?!\$)[^\n$]+?(?<!\\)\$|\*\*[^\n*]+?\*\*|`[^`\n]+?`)/g;
+    let cursor = 0;
+    let match;
+    while ((match = tokenRe.exec(raw)) !== null) {
+      if (match.index > cursor) {
+        parent.appendChild(document.createTextNode(raw.slice(cursor, match.index)));
+      }
+      const tok = match[0];
+      if (tok.startsWith('**') && tok.endsWith('**') && tok.length > 4) {
+        const strong = document.createElement('strong');
+        strong.className = 'wb-md-strong';
+        renderMathText(strong, tok.slice(2, -2));
+        parent.appendChild(strong);
+      } else if (tok.startsWith('`') && tok.endsWith('`') && tok.length > 2) {
+        const code = document.createElement('code');
+        code.className = 'wb-md-code';
+        code.textContent = tok.slice(1, -1);
+        parent.appendChild(code);
+      } else {
+        const mathWrap = document.createElement('span');
+        renderMathText(mathWrap, tok);
+        parent.appendChild(mathWrap);
+      }
+      cursor = match.index + tok.length;
+    }
+    if (cursor < raw.length) {
+      parent.appendChild(document.createTextNode(raw.slice(cursor)));
+    }
+  }
+
+  /**
+   * 安全渲染随堂老师 Markdown + LaTeX 回复（纯 DOM 构建，支持标题/分段/列表/引用/独立公式块）。
+   */
+  function renderCompanionRichText(container, rawText) {
+    if (!container) return;
+    const text = String(rawText || '').replace(/\r\n/g, '\n').trim();
+    if (!text) {
+      container.replaceChildren();
+      return;
+    }
+    if (!/(?:^|\n)(?:#{1,4}\s|[-*•]\s|\d+[.、)）]\s|>\s|---|\$\$|\\\[)|\*\*|`/.test(text)) {
+      renderMathText(container, text);
+      return;
+    }
+    container.replaceChildren();
+    container.classList.add('wb-md-body');
+
+    const blocks = [];
+    const blockMathRe = /\$\$[\s\S]*?\$\$|\\\[[\s\S]*?\\\]/g;
+    let cursor = 0;
+    let bm;
+    while ((bm = blockMathRe.exec(text)) !== null) {
+      if (bm.index > cursor) blocks.push({ type: 'text', value: text.slice(cursor, bm.index) });
+      blocks.push({ type: 'math', value: bm[0] });
+      cursor = bm.index + bm[0].length;
+    }
+    if (cursor < text.length) blocks.push({ type: 'text', value: text.slice(cursor) });
+
+    let activeList = null;
+    let activeListTag = '';
+    const flushList = () => {
+      activeList = null;
+      activeListTag = '';
+    };
+
+    for (const blk of blocks) {
+      if (blk.type === 'math') {
+        flushList();
+        const mathDiv = document.createElement('div');
+        mathDiv.className = 'wb-md-math-block';
+        renderMathText(mathDiv, blk.value);
+        container.appendChild(mathDiv);
+        continue;
+      }
+      const lines = blk.value.split('\n');
+      for (const rawLine of lines) {
+        const line = rawLine.trim();
+        if (!line) {
+          flushList();
+          continue;
+        }
+        if (/^-{3,}$/.test(line) || /^\*{3,}$/.test(line)) {
+          flushList();
+          container.appendChild(document.createElement('hr')).className = 'wb-md-hr';
+          continue;
+        }
+        const headingMatch = /^(#{1,4})\s+(.+)$/.exec(line);
+        if (headingMatch) {
+          flushList();
+          const hEl = document.createElement('div');
+          hEl.className = `wb-md-h wb-md-h${Math.min(4, headingMatch[1].length)}`;
+          appendInlineMarkdownMath(hEl, headingMatch[2]);
+          container.appendChild(hEl);
+          continue;
+        }
+        const quoteMatch = /^>\s*(.+)$/.exec(line);
+        if (quoteMatch) {
+          flushList();
+          const qEl = document.createElement('blockquote');
+          qEl.className = 'wb-md-quote';
+          appendInlineMarkdownMath(qEl, quoteMatch[1]);
+          container.appendChild(qEl);
+          continue;
+        }
+        const ulMatch = /^[-*•]\s+(.+)$/.exec(line);
+        if (ulMatch) {
+          if (activeListTag !== 'ul') {
+            activeList = document.createElement('ul');
+            activeList.className = 'wb-md-list';
+            activeListTag = 'ul';
+            container.appendChild(activeList);
+          }
+          const li = document.createElement('li');
+          appendInlineMarkdownMath(li, ulMatch[1]);
+          activeList.appendChild(li);
+          continue;
+        }
+        const olMatch = /^(\d+)[.、)）]\s+(.+)$/.exec(line);
+        if (olMatch) {
+          if (activeListTag !== 'ol') {
+            activeList = document.createElement('ol');
+            activeList.className = 'wb-md-list is-ordered';
+            activeListTag = 'ol';
+            container.appendChild(activeList);
+          }
+          const li = document.createElement('li');
+          appendInlineMarkdownMath(li, olMatch[2]);
+          activeList.appendChild(li);
+          continue;
+        }
+        flushList();
+        const p = document.createElement('p');
+        p.className = 'wb-md-p';
+        appendInlineMarkdownMath(p, line);
+        container.appendChild(p);
+      }
+    }
+  }
+
+  async function apiStreamCompanion(url, payload, { signal, onStart, onDelta, onThinking } = {}) {
     const resp = await fetch(url, {
       method: 'POST',
       signal,
@@ -623,7 +768,9 @@
       } catch (_) {
         return;
       }
-      if (eventName === 'delta') {
+      if (eventName === 'start') {
+        if (typeof onStart === 'function') onStart(obj || {});
+      } else if (eventName === 'delta') {
         const piece = typeof obj?.text === 'string' ? obj.text : '';
         if (piece && typeof onDelta === 'function') onDelta(piece);
       } else if (eventName === 'thinking') {
@@ -12854,9 +13001,20 @@
       if (tip.streaming) {
         renderStreamingText(sg, tip.suggestion || '');
       } else {
-        renderMathText(sg, msgText);
+        renderCompanionRichText(sg, msgText);
       }
       body.appendChild(sg);
+
+      if (!tip.streaming && !tip.isLocalSystem && (tip.routeModel || tip.routeBrainLabel)) {
+        const routeMetaEl = document.createElement('div');
+        routeMetaEl.className = 'wb-tip-route-meta';
+        const parts = [];
+        if (tip.routeBrainLabel) parts.push(tip.routeBrainLabel);
+        if (tip.routeModel) parts.push(tip.routeModel);
+        routeMetaEl.textContent = parts.join(' · ');
+        if (tip.routeReason) routeMetaEl.title = tip.routeReason;
+        body.appendChild(routeMetaEl);
+      }
 
       if (isCompanionStickersEnabled() && !tip.streaming && !tip.deepPending && tip.sticker && window.WhiteboardStickers) {
         const stickerEl = window.WhiteboardStickers.createStickerElement(tip.sticker);
@@ -13210,6 +13368,8 @@
       }, { eventId: archiveSendId, boardId });
     }
     const firstBrain = (dualMode === 'deep_only' || !fastReady) ? 'deep' : 'fast';
+    let resolvedBrain = firstBrain;
+    let routeMetaInfo = { brainLabel: '', model: '', provider: '', reason: '' };
     if ((userMessage || userImageDataUrl) && !isAuto) {
       state.pendingUser = { seq, text: userMessage, imageUrl: userImageDataUrl };
       renderCompanionFeed();
@@ -13243,7 +13403,11 @@
       const spatiotemporal = computeCanvasSpatiotemporalState(nowCapture);
       const captureInfo = await captureViewportSnapshotForCompanion({
         interactive: !isAuto,
-        fullBoard: trigger === 'done_check',
+        fullBoard:
+          trigger === 'done_check' ||
+          trigger === 'user_question' ||
+          trigger === 'manual_check' ||
+          trigger === 'hint_step',
         spatiotemporal,
       });
       const snapshot = captureInfo.dataUrl;
@@ -13332,6 +13496,25 @@
         },
         {
           signal: fastController.signal,
+          onStart: (meta) => {
+            if (seq !== state.companionSeq) return;
+            const actualBrain = meta?.brain === 'deep' ? 'deep' : (meta?.brain === 'fast' ? 'fast' : firstBrain);
+            resolvedBrain = actualBrain;
+            state.companionBusyBrain = actualBrain;
+            routeMetaInfo = {
+              brainLabel: String(meta?.brain_label || (actualBrain === 'deep' ? '推理脑' : '快脑')),
+              model: String(meta?.model || ''),
+              provider: String(meta?.provider || ''),
+              reason: String(meta?.route_reason || ''),
+            };
+            if (tip) {
+              tip.brain = actualBrain;
+              tip.routeBrainLabel = routeMetaInfo.brainLabel;
+              tip.routeModel = routeMetaInfo.model;
+              tip.routeReason = routeMetaInfo.reason;
+            }
+            updateRhythmUI();
+          },
           onThinking: (caption) => {
             if (seq !== state.companionSeq) return;
             state.activeThinkingCaption = caption;
@@ -13344,7 +13527,10 @@
               tip = {
                 id: tipId,
                 trigger,
-                brain: firstBrain,
+                brain: resolvedBrain,
+                routeBrainLabel: routeMetaInfo.brainLabel,
+                routeModel: routeMetaInfo.model,
+                routeReason: routeMetaInfo.reason,
                 action: 'soft_whisper',
                 hint_level: hintLevel,
                 status: 'on_track',
@@ -13395,8 +13581,10 @@
         state.lastGreetingAt = now;
         state.unansweredGreetingCount = Number(state.unansweredGreetingCount || 0) + 1;
       }
+      const actualFinalBrain = data.brain === 'deep' ? 'deep' : (data.brain === 'fast' ? 'fast' : resolvedBrain);
+      resolvedBrain = actualFinalBrain;
       const shouldHandoff = Boolean(
-        firstBrain === 'fast' &&
+        actualFinalBrain === 'fast' &&
         dualMode === 'dual' &&
         deepReady &&
         !data.skipped &&
@@ -13494,9 +13682,13 @@
           tip.deepPending = shouldHandoff;
           tip.is_bridge = shouldHandoff;
           tip.thinkingCaption = shouldHandoff ? thinkingCaption : '';
-          tip.isGreetingCheck = Boolean(trigger === 'gesture_question' && firstBrain === 'fast' && !shouldHandoff);
+          tip.brain = actualFinalBrain;
+          tip.routeBrainLabel = String(data.brain_label || routeMetaInfo.brainLabel || (actualFinalBrain === 'deep' ? '推理脑' : '快脑'));
+          tip.routeModel = String(data.model || routeMetaInfo.model || '');
+          tip.routeReason = String(data.route_reason || routeMetaInfo.reason || '');
+          tip.isGreetingCheck = Boolean(trigger === 'gesture_question' && actualFinalBrain === 'fast' && !shouldHandoff);
           tip.wasGreeting = Boolean(
-            (trigger === 'gesture_question' && firstBrain === 'fast' && !shouldHandoff) || trigger === 'auto_greeting',
+            (trigger === 'gesture_question' && actualFinalBrain === 'fast' && !shouldHandoff) || trigger === 'auto_greeting',
           );
           tip.next_hint_level = Math.min(4, Math.max(hintLevel + 1, Number(res.next_hint_level || hintLevel + 1)));
           tip.collapsed = finalCollapsed;
@@ -13504,7 +13696,10 @@
           tip = {
             id: tipId,
             trigger,
-            brain: firstBrain,
+            brain: actualFinalBrain,
+            routeBrainLabel: String(data.brain_label || routeMetaInfo.brainLabel || (actualFinalBrain === 'deep' ? '推理脑' : '快脑')),
+            routeModel: String(data.model || routeMetaInfo.model || ''),
+            routeReason: String(data.route_reason || routeMetaInfo.reason || ''),
             action,
             hint_level: hintLevel,
             status: res.status || 'on_track',

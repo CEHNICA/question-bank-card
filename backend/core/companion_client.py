@@ -395,11 +395,11 @@ def _build_fast_request_config(
     can_see = bool(defaults.get("supports_images", True)) if supports_images is None else bool(supports_images)
     if provider == "minimax" and model in library_ai_settings.MINIMAX_TEXT_MODELS:
         can_see = False
-    # MiniMax M3.1 与 DeepSeek-Flash 在快脑下必须开启思考（并配合 low reasoning_effort 降延迟）。
+    # NOTE: 仅 MiniMax M3.1 强制开启低思考；DeepSeek-Flash 在快脑下实测关闭思考后 ~1.5s 秒回，
+    # 且不会出现 reasoning_tokens 烧光正文预算的问题（深推理任务直路由慢脑开启自适应思考）。
     force_thinking = provider == "minimax" and (
         library_ai_settings._is_minimax_m31(model)
         or library_ai_settings._is_minimax_m31(resolved_model)
-        or _is_minimax_deepseek(model, resolved_model)
     )
     out: dict[str, Any] = {
         "provider": provider,
@@ -416,20 +416,20 @@ def _build_fast_request_config(
 
 def _resolve_deep_config() -> tuple[dict[str, Any] | None, str, dict[str, Any]]:
     intake_cfg = intake_agent_settings.load()
-    # Explicit selection wins even while unverified. Never disclose a board to
-    # the answer provider merely because its connection was tested earlier.
+    # 严禁在用户已显式选定推理/伴学服务商时静默切换到答题服务商（如从 DeepSeek 偷跳 NVIDIA）。
     usable = bool(intake_cfg.get("key_configured") and intake_cfg.get("model") and intake_cfg.get("base_url"))
     if intake_cfg.get("source") == "agent":
         return (intake_cfg if usable else None), "reasoning", intake_cfg
     if intake_cfg.get("ready") is True:
         return intake_cfg, "answer", intake_cfg
+    # 若答题/伴学槽位本身已填写了 provider + model + base_url，即使缺少 key 也不要悄悄改用其他供应商。
+    if usable:
+        return intake_cfg, "answer", intake_cfg
+    if intake_cfg.get("provider") and intake_cfg.get("model"):
+        return None, "answer", intake_cfg
     answer_status = library_ai_settings.public_status()
     if answer_status.get("api_ready") is True:
         return library_ai_settings._load(), "answer", answer_status
-    # 白板伴学严格遵守“测试不阻塞使用”契约：只要该服务商已保存密钥且模型与地址有效，
-    # 即使未做连接测试或测试失败，伴学依然允许使用（不改动录题 Agent 的严格 ready 门禁）。
-    if usable:
-        return intake_cfg, "answer", intake_cfg
     return None, "", intake_cfg
 
 
@@ -486,47 +486,20 @@ def _resolve_fast_config(
                         supports_images=bool(deep_config.get("supports_images", True)),
                         resolved_model=deep_resolved,
                     ),
-                    "自动快脑（DeepSeek-Flash 低思考档）",
+                    "自动快脑（DeepSeek-Flash 极速档）",
                 )
-        if deep_prov == "deepseek" and deep_req_model in {"deepseek-reasoner", "deepseek-v4-pro"}:
+        # NOTE: 不再把 deepseek-reasoner/deepseek-v4-pro 静默改成纯文本 deepseek-chat（会丢失看图能力），
+        # 也不再在 auto 模式下跨供应商读取 model-preferences.json（曾导致设 DeepSeek 却偷跳 NVIDIA）。
+        if deep_prov in provider_catalog.ANSWER_DEFAULTS and deep_req_model:
             return (
                 _build_fast_request_config(
-                    "deepseek", "deepseek-chat", base_url=str(deep_config.get("base_url") or ""), supports_images=False
-                ),
-                "自动快脑（DeepSeek 极速对话）",
-            )
-
-    try:
-        model_prefs = preferences.load_configuration()
-        primary_engine = str((model_prefs.get("roles") or {}).get("primary") or "")
-        vision_provider = _VISION_ENGINE_TO_PROVIDER.get(primary_engine, "")
-        if vision_provider and vision_provider in provider_catalog.ANSWER_DEFAULTS:
-            if key_states.get(vision_provider, {}).get("configured") is True:
-                vision_model = str(
-                    (model_prefs.get("models") or {}).get(vision_provider)
-                    or provider_catalog.VISION[vision_provider]["default_model"]
-                ).strip()
-                # M3.1 必须开思考、单次延迟偏高，因此自动快脑不直接复用读题侧的 M3.1；
-                # 读题模型本身仍可在「看图读题」中选用 M3.1。
-                if vision_model and not library_ai_settings._is_minimax_m31(vision_model):
-                    return _build_fast_request_config(vision_provider, vision_model), "自动快脑（看图模型极速档）"
-    except Exception:  # noqa: BLE001
-        pass
-
-    if deep_config is not None:
-        prov = str(deep_config.get("provider") or "")
-        req_model = str(deep_config.get("model") or deep_config.get("resolved_model") or "").strip()
-        resolved = str(deep_config.get("resolved_model") or "").strip()
-        if prov in provider_catalog.ANSWER_DEFAULTS and req_model:
-            return (
-                _build_fast_request_config(
-                    prov,
-                    req_model,
+                    deep_prov,
+                    deep_req_model,
                     base_url=str(deep_config.get("base_url") or ""),
                     supports_images=bool(deep_config.get("supports_images", True)),
-                    resolved_model=resolved,
+                    resolved_model=deep_resolved,
                 ),
-                "自动快脑（同引擎极速档）",
+                "自动快脑（与慢脑同源）",
             )
     return None, ""
 
