@@ -668,6 +668,30 @@ class WhiteboardTests(TestCase):
             "",
         )
 
+    def test_explicit_deep_model_never_falls_through_to_verified_answer(self) -> None:
+        cfg = dict(source="agent", provider="minimax", model="DeepSeek-Flash",
+                   base_url="https://example.invalid", key_configured=True, verified=False, ready=False)
+        with (
+            patch("core.intake_agent_settings.load", return_value=cfg),
+            patch("core.library_ai_settings.public_status", return_value={"api_ready": True}),
+            patch("core.library_ai_settings._load", return_value={"provider": "nvidia"}) as answer,
+        ):
+            self.assertEqual(companion_client._resolve_deep_config(), (cfg, "reasoning", cfg))
+            cfg["key_configured"] = False
+            self.assertEqual(companion_client._resolve_deep_config(), (None, "reasoning", cfg))
+            answer.assert_not_called()
+            with (
+                patch("core.plugins.load_companion_override_key", return_value={}),
+                patch.object(companion_client, "_fetch_raw_prefs", return_value={"fast_mode": "auto"}),
+                patch.object(companion_client, "_resolve_fast_config") as automatic,
+            ):
+                meta, _ = companion_client.resolve_brains_context()
+                self.assertIsNone(meta["deep"])
+                self.assertIsNone(meta["fast"])
+                automatic.assert_not_called()
+            cfg["source"] = "answer"
+            self.assertEqual(companion_client._resolve_deep_config()[0]["provider"], "nvidia")
+
     def test_issue76_deepseek_fast_routing_and_non_blocking_companion_test(self) -> None:
         # 1. Obsolete M3.1-Flash-Preview removed from defaults & fast suggestions
         from . import intake_agent_settings, provider_catalog

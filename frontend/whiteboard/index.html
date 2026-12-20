@@ -4,6 +4,32 @@
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
   <title>题有据 · 白板</title>
+  <script>
+    // Overlap the requested board with js-draw loading. Never create a new
+    // page speculatively, or guess the active question for multi-question URLs.
+    (function () {
+      if (document.prerendering || document.visibilityState !== 'visible') return;
+      const params = new URLSearchParams(location.search);
+      const board = (params.get('board') || '').trim();
+      const qid = (params.get('qid') || params.get('publication_id') || '').trim();
+      const uuid = /^[a-f0-9]{8}-(?:[a-f0-9]{4}-){3}[a-f0-9]{12}$/i;
+      let url, body;
+      if (uuid.test(board)) {
+        url = '/api/whiteboards/' + encodeURIComponent(board);
+      } else if (!board && uuid.test(qid) && !params.has('qids') && !params.has('qqueue')
+          && params.get('new') !== '1' && document.referrer.split('?')[0] === location.origin + '/eagle') {
+        let style = 'blank';
+        try { style = localStorage.getItem('tiyouju_wb_paper_style_v1') || style; } catch (_) {}
+        url = '/api/whiteboards';
+        body = JSON.stringify({ publication_id: qid, ensure_latest: true, paper_style: style });
+      } else return;
+      const headers = { 'X-QB-Request': '1' };
+      if (body) headers['Content-Type'] = 'application/json';
+      const pending = fetch(url, { method: body ? 'POST' : 'GET', body, headers });
+      pending.catch(() => {}); // apiJson reports the original error without resending a POST.
+      window.wbInitialRead = { url, body, pending };
+    })();
+  </script>
   <link rel="icon" type="image/x-icon" href="/favicon.ico">
   <link rel="icon" type="image/png" href="/favicon.png">
   <link rel="stylesheet" href="/vendor/katex/katex.min.css">

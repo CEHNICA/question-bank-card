@@ -4,6 +4,23 @@
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
   <title>题有据 · 题库工作台</title>
+  <script>
+    // Start the three read-only requests while the browser parses the workbench.
+    // Consume once, by exact URL. Local difficulty migration must finish first.
+    try {
+      if (!localStorage.getItem('qb-difficulty-overrides')) {
+        window.eagleFirstReads = new Map();
+        [
+          '/api/library?bulk=1&limit=150&offset=0&slim=1&sort=display',
+          '/api/library/tags',
+          '/api/papers?archived=1&slim=1'
+        ].forEach(function (url) {
+          window.eagleFirstReads.set(url, fetch(url, { headers: { 'X-QB-Request': '1' }, cache: 'no-store' })
+            .catch(function () { return null; }));
+        });
+      }
+    } catch (_) { /* storage unavailable, use regular reads */ }
+  </script>
   <!-- 任务栏 / Edge --app 窗口图标：必须挂 favicon，否则掉成浏览器默认图标 -->
   <link rel="icon" type="image/x-icon" href="/favicon.ico?v=brand-tug-12658">
   <link rel="icon" type="image/png" href="/favicon.png?v=brand-tug-12658">

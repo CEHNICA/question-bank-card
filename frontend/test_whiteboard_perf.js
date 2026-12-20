@@ -27,7 +27,7 @@ function createFakeIndexedDb() {
             get: (k) => makeReq(map.get(k)),
             put: (v) => { map.set(v[keyField], v); return makeReq(v[keyField]); },
             delete: (k) => { map.delete(k); return makeReq(undefined); },
-            getAll: () => makeReq([...map.values()]),
+            getAllKeys: () => makeReq([...map.keys()]),
           };
         },
       };
@@ -114,7 +114,12 @@ test("#95 F: IndexedDB board cache supports put/get/getLatestForPub, SWR freshne
   for (let i = 0; i < 30; i += 1) {
     await cache.put({ id: `board-${i}`, stroke_count: i, updated_at: `2026-12-15T02:${String(i).padStart(2, "0")}:00Z` });
   }
-  assert.ok(fakeIdb.stores.boards.size <= 24, `expected <= 24 cached boards, got ${fakeIdb.stores.boards.size}`);
+  assert.equal(fakeIdb.stores.boards.size, 24);
+  assert.equal(await cache.get("board-a"), null);
+  await cache.put({ id: "board-6", stroke_count: 17 });
+  await cache.put({ id: "board-30" });
+  assert.equal((await cache.get("board-6")).stroke_count, 17);
+  assert.equal(await cache.get("board-7"), null);
 });
 
 test("#95 B+C+D+E+Supplement: whiteboard.js wires editor reuse, async dirty save, JSON hydration, toSVGAsync, and idle deferral", () => {

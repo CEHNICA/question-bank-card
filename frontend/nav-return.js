@@ -277,6 +277,19 @@
       opts.navigate(target);
       return target;
     }
+    // Only traverse when the exact previous entry is the intended workbench.
+    // Direct links, board switches and older WebViews use normal navigation.
+    if (typeof window !== "undefined" && loc === window.location && loc.pathname === "/whiteboard") {
+      try {
+        const nav = window.navigation;
+        const previous = nav?.entries?.()[nav.currentEntry.index - 1];
+        const url = new URL(target, loc.origin);
+        if (previous && url.origin === loc.origin && url.pathname === "/eagle" && previous.url === url.href) {
+          window.history.back();
+          return target;
+        }
+      } catch (_) { /* navigation API unavailable */ }
+    }
     if (loc && "href" in loc) {
       loc.href = target;
     }

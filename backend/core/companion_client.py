@@ -416,17 +416,20 @@ def _build_fast_request_config(
 
 def _resolve_deep_config() -> tuple[dict[str, Any] | None, str, dict[str, Any]]:
     intake_cfg = intake_agent_settings.load()
+    # Explicit selection wins even while unverified. Never disclose a board to
+    # the answer provider merely because its connection was tested earlier.
+    usable = bool(intake_cfg.get("key_configured") and intake_cfg.get("model") and intake_cfg.get("base_url"))
+    if intake_cfg.get("source") == "agent":
+        return (intake_cfg if usable else None), "reasoning", intake_cfg
     if intake_cfg.get("ready") is True:
-        source_kind = "reasoning" if intake_cfg.get("source") == "agent" else "answer"
-        return intake_cfg, source_kind, intake_cfg
+        return intake_cfg, "answer", intake_cfg
     answer_status = library_ai_settings.public_status()
     if answer_status.get("api_ready") is True:
         return library_ai_settings._load(), "answer", answer_status
     # 白板伴学严格遵守“测试不阻塞使用”契约：只要该服务商已保存密钥且模型与地址有效，
     # 即使未做连接测试或测试失败，伴学依然允许使用（不改动录题 Agent 的严格 ready 门禁）。
-    if intake_cfg.get("key_configured") is True and intake_cfg.get("model") and intake_cfg.get("base_url"):
-        source_kind = "reasoning" if intake_cfg.get("source") == "agent" else "answer"
-        return intake_cfg, source_kind, intake_cfg
+    if usable:
+        return intake_cfg, "answer", intake_cfg
     return None, "", intake_cfg
 
 
@@ -695,7 +698,12 @@ def resolve_brains_context(*, include_keys: bool = False) -> tuple[dict[str, Any
             fast_mode_label = "伴学专用密钥"
     else:
         deep_cfg, source_kind, fallback_meta = _resolve_deep_config()
-        fast_cfg, fast_mode_label = _resolve_fast_config(prefs, deep_cfg)
+        if source_kind == "reasoning" and deep_cfg is None and compute_fast_fallback_reason(prefs):
+            # An unavailable explicit choice must not silently route automatic
+            # turns through the OCR provider. A valid custom fast model is independent.
+            fast_cfg, fast_mode_label = None, "请检查慢脑模型和密钥"
+        else:
+            fast_cfg, fast_mode_label = _resolve_fast_config(prefs, deep_cfg)
 
     def _public_brain(cfg: dict[str, Any] | None) -> dict[str, Any] | None:
         if cfg is None:

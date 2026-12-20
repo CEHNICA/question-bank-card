@@ -551,7 +551,11 @@
     if (options.body && !headers['Content-Type']) {
       headers['Content-Type'] = 'application/json';
     }
-    const resp = await fetch(url, { ...options, headers });
+    const early = window.wbInitialRead;
+    const reuse = early && early.url === url && early.body === options.body
+      && (options.method || 'GET') === (early.body ? 'POST' : 'GET');
+    if (reuse) delete window.wbInitialRead;
+    const resp = await (reuse ? early.pending : fetch(url, { ...options, headers }));
     const data = await resp.json().catch(() => ({}));
     if (!resp.ok || data.ok === false) {
       const err = new Error(data.error || `请求失败（HTTP ${resp.status}）`);
@@ -10935,6 +10939,12 @@
     });
   }
 
+  function cacheBeforeServer(read, server) {
+    // A successful server read can skip a slow IDB transaction. On failure
+    // still let the local snapshot render before reporting the sync error.
+    return Promise.race([read, server.then(() => null, () => read)]);
+  }
+
   async function loadBoardById(boardId) {
     const isSwitch = Boolean(state.board?.id);
     if (isSwitch) wbPerf.resetForSwitch();
@@ -10953,7 +10963,7 @@
     const serverPromise = apiJson(`/api/whiteboards/${encodeURIComponent(boardId)}`);
     let hydratedCache = null;
     if (boardCache) {
-      const cached = await boardCache.get(boardId);
+      const cached = await cacheBeforeServer(boardCache.get(boardId), serverPromise);
       if (cached && loadToken === state.boardLoadToken) {
         hydratedCache = cached;
         wbPerf.setCacheHit(true);
@@ -11018,7 +11028,7 @@
 
     let hydratedCache = null;
     if (boardCache && publicationId && !forceNew) {
-      const cached = await boardCache.getLatestForPub(publicationId);
+      const cached = await cacheBeforeServer(boardCache.getLatestForPub(publicationId), serverPromise);
       if (cached && loadToken === state.boardLoadToken) {
         hydratedCache = cached;
         wbPerf.setCacheHit(true);
@@ -11165,6 +11175,8 @@
   }
 
   async function hydrateBoard(boardData, { fromCache = false } = {}) {
+    const emptyShell = !state.board && !state.dirty && state.editor
+      && state.editor.image?.getAllElements?.().length === 0;
     state.autoPlaceToken += 1;
     clearTimeout(state.autoPlaceSaveTimer);
     state.autoPlaceSaveTimer = null;
@@ -11205,7 +11217,7 @@
       ? boardData.companion_state.tips.map((tip) => ({ ...tip, collapsed: false }))
       : [];
 
-    const editor = mountEditor();
+    const editor = emptyShell ? state.editor : mountEditor();
     if (!editor) return;
 
     state.suppressCommandEvents = true;
