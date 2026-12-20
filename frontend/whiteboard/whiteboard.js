@@ -15285,11 +15285,25 @@
       els.askAttachClearBtn.addEventListener('click', clearChatAttachment);
     }
 
+    // Native sizing also follows changes to the sidebar width and zoom.
+    // Older WebViews still need a measurement. CSS sets the whole-line limits.
+    const nativeAskSizing = window.CSS?.supports?.('field-sizing', 'content');
     const autoGrowAskInput = () => {
-      if (!els.askInput) return;
-      els.askInput.style.height = 'auto';
-      els.askInput.style.height = `${Math.min(92, Math.max(24, els.askInput.scrollHeight))}px`;
+      const input = els.askInput;
+      if (!input || nativeAskSizing) return;
+      input.style.height = 'auto';
+      input.style.height = `${input.scrollHeight}px`;
     };
+    if (!nativeAskSizing && typeof ResizeObserver === 'function') {
+      let lastWidth = 0;
+      const observer = new ResizeObserver(([entry]) => {
+        const width = entry.contentRect.width;
+        if (width === lastWidth) return;
+        lastWidth = width;
+        if (width > 0) autoGrowAskInput();
+      });
+      observer.observe(els.composerBox);
+    }
     const sendQuestion = () => {
       const text = String(els.askInput.value || '').trim();
       const att = state.chatAttachment;

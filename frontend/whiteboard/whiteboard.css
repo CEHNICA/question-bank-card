@@ -3534,16 +3534,37 @@ body {
     0 14px 30px -16px rgba(194, 65, 12, 0.34);
 }
 .wb-companion .wb-composer textarea {
+  /* The composer is a column. flex: 1 would collapse a multi-line draft
+     to its minimum height even after the input has measured its content. */
+  flex: none;
   width: 100%;
-  min-height: 24px;
-  max-height: 92px;
-  padding: 1px 2px 0 0;
+  min-height: 20px;
+  max-height: 120px;
+  min-height: 1lh;
+  max-height: 6lh;
+  padding: 0 2px 0 0;
   font-size: 12.8px;
-  line-height: 1.5;
+  line-height: 20px;
   color: var(--cp-espresso);
+  field-sizing: content;
+  overflow-y: auto;
+  scrollbar-width: thin;
+  scrollbar-color: rgba(128, 93, 67, 0.32) transparent;
+}
+.wb-companion .wb-composer textarea::-webkit-scrollbar {
+  width: 5px;
+}
+.wb-companion .wb-composer textarea::-webkit-scrollbar-thumb {
+  background: rgba(128, 93, 67, 0.32);
+  border-radius: 5px;
+}
+.wb-companion .wb-composer textarea::-webkit-scrollbar-button {
+  display: none;
 }
 .wb-companion .wb-composer textarea::placeholder {
   color: var(--cp-cocoa-soft);
+  white-space: nowrap;
+  text-overflow: ellipsis;
 }
 .wb-composer-bar {
   display: flex;
