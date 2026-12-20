@@ -144,3 +144,32 @@ test("#95 B+C+D+E+Supplement: whiteboard.js wires editor reuse, async dirty save
   assert.match(wbJs, /function hydrateEditorFromSceneJson\(/, "hydrates via AbstractComponent.deserialize + single uniteCommands batch");
   assert.match(wbJs, /scheduleIdleTask\(/, "defers non-critical setup to idle period after first paint");
 });
+
+test("board PUTs are ordered per page, reject wrong acknowledgements and recover on retry", async () => {
+  const src = fs.readFileSync(path.join(root, "frontend/whiteboard/whiteboard.js"), "utf8");
+  const saving = src.slice(src.indexOf("  const boardWrites ="), src.indexOf("  function scheduleAutoSave()"));
+  const calls = [];
+  let resume;
+  const first = new Promise(resolve => { resume = resolve; });
+  const api = async (url, opts) => {
+    const id = url.split("/").pop();
+    const { n } = JSON.parse(opts.body);
+    calls.push(id + n);
+    assert.notEqual(opts.keepalive, true);
+    if (n === 1) await first;
+    return { board: { id: n === 4 ? "wrong" : id } };
+  };
+  const save = new Function("apiJson", saving + "\nreturn writeBoard;")(api);
+  const a = save("pageA", {n:1});
+  const b = save("pageA", {n:2});
+  await save("pageB", {n:3});
+  assert.deepEqual(calls, ["pageA1", "pageB3"]);
+  resume();
+  await Promise.all([a,b]);
+  assert.deepEqual(calls, ["pageA1", "pageB3", "pageA2"]);
+  await assert.rejects(save("pageA", {n:4}), /保存确认/);
+  await save("pageA", {n:5});
+  const leaving = src.slice(src.indexOf("  function flushDirtyBoardInBackground()"), src.indexOf("  async function saveCurrentBoard("));
+  assert.doesNotMatch(leaving, /keepalive:\s*true/);
+  assert.match(leaving, /writeBoard\(outgoingId, body\)/);
+});

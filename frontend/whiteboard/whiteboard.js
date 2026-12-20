@@ -10912,7 +10912,30 @@
 
   // ------------------------- 保存与载入 -------------------------
 
+  // Keep the last PUT for each page ordered, without holding up another page.
+  const boardWrites = new Map();
+  const departures = new Map();
+  let editRevision = 0;
+  let activeSave = null;
+
+  function writeBoard(id, body) {
+    const prior = boardWrites.get(id);
+    const write = (prior || Promise.resolve()).catch(() => {}).then(async () => {
+      const result = await apiJson(`/api/whiteboards/${encodeURIComponent(id)}`, {
+        method: 'PUT', body: JSON.stringify(body),
+      });
+      if (result?.board?.id !== id) throw new Error('未收到该页的保存确认');
+      return result;
+    }).finally(() => {
+      if (boardWrites.get(id) === write) boardWrites.delete(id);
+    });
+    boardWrites.set(id, write);
+    return write;
+  }
+
   function scheduleAutoSave() {
+    editRevision++;
+    state.dirty = true;
     clearTimeout(state.saveTimer);
     state.saveTimer = setTimeout(() => {
       void saveCurrentBoard({ silent: true });
@@ -10927,7 +10950,9 @@
     if (!state.dirty || !state.board?.id || !state.editor) return;
     const outgoingId = state.board.id;
     const sceneJson = serializeBoardSceneJson(state.editor);
-    const svgPromise = exportSvgTextAsync();
+    // The next page reuses and clears this editor. Capture its SVG now.
+    const svg = exportSvgText();
+    if (!svg) throw new Error('上一页导出失败，已保留当前画布');
     const tel = state.monitor
       ? (typeof state.monitor.telemetry === 'function' ? state.monitor.telemetry() : state.monitor.getTelemetry?.())
       : null;
@@ -10943,47 +10968,57 @@
       scene_json: sceneJson,
       updated_at: new Date().toISOString(),
     };
+    snapshotBoard.svg = svg;
+    const body = {
+      svg, paper_style: paperStyle, stroke_count: strokeCount,
+      stroke_timeline: strokeTimeline, archive_snapshot: 'leave',
+    };
+    if (sceneJson) body.scene_json = sceneJson;
+    editRevision++;
     state.dirty = false;
     clearTimeout(state.saveTimer);
     wbPerf.recordBackgroundSave();
-    void Promise.resolve(svgPromise)
-      .then((svg) => {
-        const body = {
-          svg,
-          paper_style: paperStyle,
-          stroke_count: strokeCount,
-          stroke_timeline: strokeTimeline,
-          archive_snapshot: 'leave',
-        };
-        if (sceneJson) body.scene_json = sceneJson;
-        if (boardCache) void boardCache.put({ ...snapshotBoard, svg });
-        return apiJson(`/api/whiteboards/${encodeURIComponent(outgoingId)}`, {
-          method: 'PUT',
-          body: JSON.stringify(body),
-          keepalive: true,
-        });
-      })
-      .then((data) => {
-        if (boardCache && data?.board) {
-          void boardCache.put({ ...snapshotBoard, ...data.board });
-        }
-      })
-      .catch(() => {
-        /* 后台静默保存失败不阻塞新画板 */
-      });
+    departures.set(outgoingId, snapshotBoard);
+    if (boardCache) void boardCache.put(snapshotBoard);
+    // Large boards exceed the browser's keepalive quota. Page switches are
+    // in-document, so use a normal PUT and track it through acknowledgement.
+    void writeBoard(outgoingId, body).then((data) => {
+      if (departures.get(outgoingId) !== snapshotBoard) return;
+      departures.delete(outgoingId);
+      if (boardCache) void boardCache.put({ ...snapshotBoard, ...data.board, svg, scene_json: sceneJson });
+    }).catch(() => {
+      if (departures.get(outgoingId) !== snapshotBoard) return;
+      if (state.board?.id === outgoingId) {
+        state.dirty = true;
+        setSaveBadge('保存失败', 'error');
+      }
+      showToast('上一页保存失败，内容暂存中。请回到该页点保存，暂勿关闭白板。', 'error', 6000);
+    });
   }
 
   async function saveCurrentBoard({ silent = false, markQuestionPlaced = false, archiveSnapshot = '', archiveLabel = '' } = {}) {
     if (!state.board || !state.editor) return false;
-    if (state.saving) return false;
+    if (state.saving) {
+      if (state.dirty) {
+        clearTimeout(state.saveTimer);
+        state.saveTimer = setTimeout(() => { void saveCurrentBoard({ silent: true }); }, 800);
+      }
+      return false;
+    }
     clearTimeout(state.saveTimer);
     clearTimeout(state.autoPlaceSaveTimer);
     state.autoPlaceSaveTimer = null;
+    const target = state.board.id;
+    const revision = editRevision;
+    const ticket = {};
+    activeSave = ticket;
+    const current = () => activeSave === ticket && target === state.board?.id && editRevision === revision;
     state.saving = true;
     setSaveBadge('正在保存…', 'dirty');
     try {
       const sceneJson = serializeBoardSceneJson(state.editor);
       const svg = await exportSvgTextAsync();
+      if (!current()) return false;
       const tel = state.monitor
         ? (typeof state.monitor.telemetry === 'function' ? state.monitor.telemetry() : state.monitor.getTelemetry?.())
         : null;
@@ -10993,6 +11028,7 @@
       // #70 Part 5: 初始自动贴题且 0 笔迹时跳过耗时的 2x PNG 二次编码，避免打开白板 500ms 后主线程掉帧
       const skipHeavyPreview = Boolean(markQuestionPlaced && strokeCount === 0);
       const previewDataUrl = skipHeavyPreview ? '' : await exportCompositedPngDataUrl();
+      if (!current()) return false;
       const body = {
         svg,
         preview_data_url: previewDataUrl,
@@ -11011,10 +11047,9 @@
         body.archive_snapshot = archiveReason;
         if (archiveLabel) body.archive_label = String(archiveLabel);
       }
-      const data = await apiJson(`/api/whiteboards/${encodeURIComponent(state.board.id)}`, {
-        method: 'PUT',
-        body: JSON.stringify(body),
-      });
+      const data = await writeBoard(target, body);
+      if (!current()) return false;
+      departures.delete(target);
       state.board = { ...state.board, ...data.board, svg, scene_json: sceneJson };
       if (boardCache) void boardCache.put(state.board);
       state.dirty = false;
@@ -11026,11 +11061,16 @@
       if (!silent) showToast('白板已保存', 'success');
       return true;
     } catch (err) {
+      if (!current()) return false;
+      state.dirty = true;
       setSaveBadge('保存失败', 'error');
       if (!silent) showToast(err.message || '保存白板失败', 'error');
       return false;
     } finally {
-      state.saving = false;
+      if (activeSave === ticket) {
+        activeSave = null;
+        state.saving = false;
+      }
     }
   }
 
@@ -11169,7 +11209,9 @@
     setSaveBadge('正在载入…');
 
     // #95 F: IndexedDB stale-while-revalidate —— 缓存命中即刻首帧出图，后台校准服务器最新版本
-    const serverPromise = apiJson(`/api/whiteboards/${encodeURIComponent(boardId)}`);
+    const readPage = () => apiJson(`/api/whiteboards/${encodeURIComponent(boardId)}`);
+    const pending = boardWrites.get(boardId);
+    const serverPromise = pending ? pending.then(readPage, readPage) : readPage();
     let hydratedCache = null;
     if (boardCache) {
       const cached = await cacheBeforeServer(boardCache.get(boardId), serverPromise);
@@ -11185,14 +11227,16 @@
     const data = await serverPromise;
     setSyncBarVisible(false);
     if (loadToken !== state.boardLoadToken) return;
-    const freshBoard = data.board;
-    if (boardCache && freshBoard) void boardCache.put(freshBoard);
+    const outgoing = departures.get(data.board?.id);
+    const freshBoard = outgoing ? { ...data.board, ...outgoing, siblings: data.board.siblings } : data.board;
+    if (boardCache && freshBoard && !outgoing) void boardCache.put(freshBoard);
 
     if (hydratedCache) {
       const newer = window.WhiteboardPerf
         ? window.WhiteboardPerf.isServerBoardNewer(hydratedCache, freshBoard)
         : true;
-      if (!newer) {
+      if (!newer && !outgoing) {
+        if (state.dirty) return;
         state.board = { ...state.board, ...freshBoard };
         state.siblings = Array.isArray(freshBoard.siblings) ? freshBoard.siblings : state.siblings;
         renderBoardSelector();
@@ -11250,14 +11294,16 @@
     const data = await serverPromise;
     setSyncBarVisible(false);
     if (loadToken !== state.boardLoadToken) return;
-    const freshBoard = data.board;
-    if (boardCache && freshBoard) void boardCache.put(freshBoard);
+    const outgoing = departures.get(data.board?.id);
+    const freshBoard = outgoing ? { ...data.board, ...outgoing, siblings: data.board.siblings } : data.board;
+    if (boardCache && freshBoard && !outgoing) void boardCache.put(freshBoard);
 
     if (hydratedCache) {
       const newer = window.WhiteboardPerf
         ? window.WhiteboardPerf.isServerBoardNewer(hydratedCache, freshBoard)
         : true;
-      if (!newer) {
+      if (!newer && !outgoing) {
+        if (state.dirty) return;
         state.board = { ...state.board, ...freshBoard };
         state.siblings = Array.isArray(freshBoard.siblings) ? freshBoard.siblings : state.siblings;
         renderBoardSelector();
@@ -11384,6 +11430,14 @@
   }
 
   async function hydrateBoard(boardData, { fromCache = false } = {}) {
+    // A last stroke can land while the next page is being fetched.
+    if (state.dirty && state.board?.id !== boardData.id) flushDirtyBoardInBackground();
+    const unsaved = departures.get(boardData.id);
+    if (unsaved) boardData = { ...boardData, ...unsaved, siblings: boardData.siblings };
+    editRevision++;
+    activeSave = null;
+    state.saving = false;
+    clearTimeout(state.saveTimer);
     const emptyShell = !state.board && !state.dirty && state.editor
       && state.editor.image?.getAllElements?.().length === 0;
     state.autoPlaceToken += 1;
@@ -11534,6 +11588,10 @@
       }, { timeout: 900 });
     }
     archiveSetBoard(boardData, { fromCache });
+    if (unsaved && departures.get(boardData.id) === unsaved && !boardWrites.has(boardData.id)) {
+      state.dirty = true;
+      setSaveBadge('保存失败，点保存重试', 'error');
+    }
     requestAnimationFrame(() => {
       wbPerf.mark('wb:interactive');
       wbPerf.flushConsoleLog();
@@ -15880,8 +15938,38 @@
       if (state.lassoBarVisible) syncLassoMagicBar();
     });
 
+    // A clean return stays on the normal navigation path. On a dirty return
+    // wait for the local PUT, then replay the original, validated back action.
+    const backLink = $('wbBackLink');
+    let returning = false;
+    backLink?.addEventListener('click', async (event) => {
+      if (event.ctrlKey || event.shiftKey || event.metaKey || event.altKey || event.button !== 0) return;
+      if (!state.dirty && !departures.size && !boardWrites.size) return;
+      event.preventDefault();
+      event.stopImmediatePropagation();
+      if (returning) return;
+      returning = true;
+      const target = state.board?.id;
+      try {
+        if (state.dirty) flushDirtyBoardInBackground();
+        setSaveBadge('正在保存…', 'dirty');
+        await Promise.allSettled([...boardWrites.values()]);
+        if (target !== state.board?.id) return;
+        if (state.dirty || departures.size || boardWrites.size) {
+          setSaveBadge('仍有未保存的板书', 'error');
+          showToast('仍有板书未保存，请检查并重试。已留在白板。', 'error');
+          return;
+        }
+        setSaveBadge('已保存', 'clean');
+        backLink.click();
+      } catch (err) {
+        showToast(err.message || '保存失败，已留在当前页', 'error');
+      } finally {
+        returning = false;
+      }
+    }, true);
     window.addEventListener('beforeunload', (evt) => {
-      if (state.dirty) {
+      if (state.dirty || departures.size || boardWrites.size) {
         evt.preventDefault();
         evt.returnValue = '';
       }
