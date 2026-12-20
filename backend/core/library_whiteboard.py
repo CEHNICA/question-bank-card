@@ -35,7 +35,7 @@ from django.utils import timezone
 from django.views.decorators.csrf import csrf_exempt
 from PIL import Image, ImageOps, UnidentifiedImageError
 
-from . import companion_client, library, library_ai_settings, library_solutions, qtypes
+from . import companion_client, library, library_ai_settings, library_solutions, qtypes, sqlite_safety
 from .models import PublishedQuestion, WhiteboardBoard
 
 logger = logging.getLogger("core.whiteboard")
@@ -509,9 +509,12 @@ def boards_view(request: HttpRequest) -> HttpResponse:
                 )
                 if existing is not None:
                     return JsonResponse({"ok": True, "created": False, "board": _board_detail_json(existing)})
+            sqlite_safety.ensure_connection_matches_disk()
             board = WhiteboardBoard.objects.create(publication=publication, title=title, paper_style=paper_style)
             if payload.get("svg"):
                 _write_svg(board, str(payload["svg"]))
+            # 新建白板后立即做非阻塞 PASSIVE checkpoint，确保磁盘主库与运行 API 即刻一致
+            sqlite_safety.maybe_passive_checkpoint(force=True)
             return JsonResponse({"ok": True, "created": True, "board": _board_detail_json(board)}, status=201)
         except WhiteboardError as exc:
             return JsonResponse({"ok": False, "error": str(exc)}, status=exc.status)
@@ -588,7 +591,10 @@ def board_detail_view(request: HttpRequest, board_id: uuid.UUID) -> HttpResponse
                 cstate["stroke_timeline"] = cleaned_tl
                 board.companion_state = cstate
                 update_fields.append("companion_state")
+            sqlite_safety.ensure_connection_matches_disk()
             board.save(update_fields=list(dict.fromkeys(update_fields)))
+            # 高频书写按 2s 节流执行非阻塞 PASSIVE checkpoint，兼顾书写流畅与主库实时一致
+            sqlite_safety.maybe_passive_checkpoint(force=False, min_interval_s=2.0)
             archive_snapshot_body: dict[str, Any] | None = None
             archive_reason_raw = str(payload.get("archive_snapshot") or "").strip().lower()
             if archive_reason_raw:
@@ -613,9 +619,12 @@ def board_detail_view(request: HttpRequest, board_id: uuid.UUID) -> HttpResponse
         rejected = _guard(request, json_body=False)
         if rejected:
             return rejected
+        sqlite_safety.ensure_connection_matches_disk()
         folder = _board_dir(board.pk)
         board.delete()
         shutil.rmtree(folder, ignore_errors=True)
+        # 删除白板后立即做非阻塞 PASSIVE checkpoint，避免删除仅停留在 WAL
+        sqlite_safety.maybe_passive_checkpoint(force=True)
         return JsonResponse({"ok": True})
 
     return HttpResponseNotAllowed(["GET", "PUT", "PATCH", "DELETE"])
@@ -848,8 +857,10 @@ def _persist_companion_state(board: WhiteboardBoard, next_state: dict[str, Any])
         merged["question_placed"] = current["question_placed"]
     if "stroke_timeline" in current and "stroke_timeline" not in merged:
         merged["stroke_timeline"] = current["stroke_timeline"]
+    sqlite_safety.ensure_connection_matches_disk()
     board.companion_state = merged
     board.save(update_fields=["companion_state", "updated_at"])
+    sqlite_safety.maybe_passive_checkpoint(force=False, min_interval_s=2.0)
 
 
 def _merge_prethink_patch(board: WhiteboardBoard, prethink: dict[str, Any]) -> None:

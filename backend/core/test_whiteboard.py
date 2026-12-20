@@ -593,8 +593,9 @@ class WhiteboardTests(TestCase):
         self.assertEqual(events, [("delta", {"text": "诶，刚坐下就开始刷题啦！"})])
 
     def test_minimax_deepseek_flash_fast_brain_uses_low_thinking(self) -> None:
+        # P1.3: DeepSeek-Flash 快脑默认极速关闭思考（仅 M3.1 强开），由 Sidecar 按场景动态开启 low 思考
         ds_cfg = companion_client._build_fast_request_config("minimax", "DeepSeek-Flash")
-        self.assertTrue(ds_cfg["thinking"])
+        self.assertFalse(ds_cfg["thinking"])
         self.assertEqual(ds_cfg["reasoning_effort"], "low")
         self.assertTrue(ds_cfg["supports_images"])
 
@@ -614,9 +615,9 @@ class WhiteboardTests(TestCase):
         self.assertIsNotNone(fast_cfg)
         assert fast_cfg is not None
         self.assertEqual(fast_cfg["model"], "DeepSeek-Flash")
-        self.assertTrue(fast_cfg["thinking"])
+        self.assertFalse(fast_cfg["thinking"])
         self.assertEqual(fast_cfg["reasoning_effort"], "low")
-        self.assertIn("DeepSeek-Flash 低思考档", label)
+        self.assertIn("DeepSeek-Flash 极速档", label)
 
         with (
             patch(
@@ -636,7 +637,7 @@ class WhiteboardTests(TestCase):
             patch("core.companion_client.get_endpoint", return_value=("http://127.0.0.1:41901", "tok")),
         ):
             _meta, exec_brains = companion_client.resolve_brains_context(include_keys=True)
-        self.assertTrue(exec_brains["fast"]["thinking"])
+        self.assertFalse(exec_brains["fast"]["thinking"])
         self.assertEqual(exec_brains["fast"]["reasoning_effort"], "low")
 
     def test_issue100_fast_fallback_reason_reports_silent_fallback_cause(self) -> None:
@@ -689,7 +690,12 @@ class WhiteboardTests(TestCase):
                 self.assertIsNone(meta["deep"])
                 self.assertIsNone(meta["fast"])
                 automatic.assert_not_called()
+            # P1.2+: 即使 source="answer"，若槽位已明确填写 provider/model 而缺 key，仍禁止静默跳 NVIDIA
             cfg["source"] = "answer"
+            self.assertEqual(companion_client._resolve_deep_config()[0], None)
+            # 只有未指定任何 provider/model 时才读取全局已就绪答题服务商
+            cfg["provider"] = ""
+            cfg["model"] = ""
             self.assertEqual(companion_client._resolve_deep_config()[0]["provider"], "nvidia")
 
     def test_issue76_deepseek_fast_routing_and_non_blocking_companion_test(self) -> None:
@@ -702,7 +708,7 @@ class WhiteboardTests(TestCase):
         self.assertIn("deepseek-reasoner", companion_client.FAST_MODEL_SUGGESTIONS["deepseek"])
         self.assertIn("deepseek-chat", intake_agent_settings.public()["models"]["deepseek"])
 
-        # 2. Official DeepSeek reasoner auto-routes fast brain to deepseek-chat non-thinking
+        # 2. 尊重用户选定的 DeepSeek 同源模型，不再私自切换模型名称或跨商漂移
         deep_ds = {
             "provider": "deepseek",
             "model": "deepseek-reasoner",
@@ -715,9 +721,9 @@ class WhiteboardTests(TestCase):
             fast_ds, label_ds = companion_client._resolve_fast_config({"fast_mode": "auto"}, deep_ds)
         self.assertIsNotNone(fast_ds)
         assert fast_ds is not None
-        self.assertEqual(fast_ds["model"], "deepseek-chat")
+        self.assertEqual(fast_ds["model"], "deepseek-reasoner")
         self.assertFalse(fast_ds["thinking"])
-        self.assertIn("DeepSeek 极速对话", label_ds)
+        self.assertIn("与慢脑同源", label_ds)
 
         # 3. Companion deep brain still resolves when key is configured even before probe passes
         unverified_intake = {

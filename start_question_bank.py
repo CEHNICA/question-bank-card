@@ -373,6 +373,83 @@ def _prepare() -> None:
     MIGRATION_MARKER.write_text(migration_hash, encoding="ascii")
     _reconcile_staged_storage()
     _relocate_local_paths()
+    _audit_and_recover_database_wal()
+
+
+def _audit_and_recover_database_wal() -> None:
+    """启动时审计主库文件身份，并在存在上次异常残留 WAL 时先温和合入主库。"""
+    if not DATABASE.is_file():
+        return
+    wal_path = Path(f"{DATABASE}-wal")
+    wal_size = wal_path.stat().st_size if wal_path.is_file() else 0
+    try:
+        st = DATABASE.stat()
+        print(
+            f"数据库身份核验：path={DATABASE} size={st.st_size} ino={st.st_ino} wal_bytes={wal_size}",
+            flush=True,
+        )
+    except OSError:
+        pass
+    if wal_size <= 0:
+        return
+    try:
+        with contextlib.closing(sqlite3.connect(DATABASE, timeout=5.0)) as conn:
+            conn.execute("PRAGMA busy_timeout=5000")
+            row = conn.execute("PRAGMA wal_checkpoint(PASSIVE)").fetchone()
+            after_size = wal_path.stat().st_size if wal_path.is_file() else 0
+            print(
+                f"启动 WAL 恢复：checkpoint(PASSIVE)={row} wal_bytes {wal_size} -> {after_size}",
+                flush=True,
+            )
+    except sqlite3.Error as exc:
+        print(f"启动 WAL 恢复跳过（将由 SQLite 自动重放）：{exc}", flush=True)
+
+
+def _request_graceful_checkpoint(url: str | None, shutdown_token: str) -> bool:
+    """在强停子进程前通知本机 runserver 执行 WAL TRUNCATE checkpoint 并释放连接。"""
+    if not url or not shutdown_token:
+        return False
+    req = urllib.request.Request(
+        url.rstrip("/") + "/api/internal/checkpoint",
+        data=b"{}",
+        method="POST",
+        headers={
+            "Content-Type": "application/json",
+            "X-Tiyouju-Shutdown-Token": shutdown_token,
+        },
+    )
+    try:
+        with urllib.request.urlopen(req, timeout=2.5) as resp:
+            body = json.loads(resp.read(4096).decode("utf-8", errors="replace"))
+            ok = bool(body.get("ok"))
+            print(
+                f"优雅停机前主库刷盘：ok={ok} mode={body.get('mode')} "
+                f"log={body.get('log_frames')} ckpt={body.get('checkpointed_frames')}",
+                flush=True,
+            )
+            return ok
+    except (urllib.error.URLError, TimeoutError, ValueError, OSError) as exc:
+        print(f"优雅停机前主库刷盘未响应（将在子进程退出后兜底合并 WAL）：{exc}", flush=True)
+        return False
+
+
+def _finalize_database_checkpoint(db_path: Path = DATABASE) -> None:
+    """在所有子进程退出后执行兜底 WAL TRUNCATE checkpoint，确保单文件 db.sqlite3 完整最新。"""
+    if not db_path.is_file():
+        return
+    wal_path = Path(f"{db_path}-wal")
+    wal_before = wal_path.stat().st_size if wal_path.is_file() else 0
+    try:
+        with contextlib.closing(sqlite3.connect(db_path, timeout=5.0)) as conn:
+            conn.execute("PRAGMA busy_timeout=5000")
+            row = conn.execute("PRAGMA wal_checkpoint(TRUNCATE)").fetchone()
+        wal_after = wal_path.stat().st_size if wal_path.is_file() else 0
+        print(
+            f"退出收尾 WAL 合并：checkpoint(TRUNCATE)={row} wal_bytes {wal_before} -> {wal_after}",
+            flush=True,
+        )
+    except sqlite3.Error as exc:
+        print(f"退出收尾 WAL 合并未完成（已保留安全 WAL 文件）：{exc}", flush=True)
 
 
 def _reconcile_staged_storage() -> tuple[int, int]:
@@ -1011,6 +1088,8 @@ def main() -> int:
     job = None
     processes: list[subprocess.Popen] = []
     logs: list[object] = []
+    service_url: str | None = None
+    shutdown_token = secrets.token_urlsafe(24)
     try:
         _prepare()
         print("\n读题服务的密钥可在题有据的“设置 → 服务与密钥”中填写。")
@@ -1026,6 +1105,7 @@ def main() -> int:
         base_env.update(_parallel_environment(base_env, credential_pools, preferences))
         # 模型角色和型号不是秘密，网页可用于状态展示；真正的密钥只交给后台工作者。
         web_env = dict(base_env)
+        web_env["QB_SHUTDOWN_TOKEN"] = shutdown_token
         web_env.update(_credential_status_environment(credential_pools))
         web_env.update(model_env)
         worker_env = _worker_credential_environment(base_env, credential_pools)
@@ -1060,6 +1140,7 @@ def main() -> int:
         del credential_pools
         port = _available_port()
         url = f"http://127.0.0.1:{port}"
+        service_url = url
         job = ChildJob()
         web_env.update(_start_companion_sidecar(base_env, job, processes, logs))
         web, log = _start(_runserver_command(port), web_env, "web.log")
@@ -1096,6 +1177,7 @@ def main() -> int:
         return 1
     finally:
         _clear_instance()
+        _request_graceful_checkpoint(service_url, shutdown_token)
         if job is not None:
             job.close()
         for process in processes:
@@ -1106,6 +1188,7 @@ def main() -> int:
             except subprocess.TimeoutExpired:
                 process.kill()
                 process.wait(timeout=3)
+        _finalize_database_checkpoint(DATABASE)
         for log in logs:
             log.close()
         instance_mutex.close()

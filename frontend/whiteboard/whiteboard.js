@@ -366,6 +366,8 @@
     memoryInteractionEpoch: 0,
     memoryDreamedEpoch: 0,
     activeThinkingCaption: '',
+    activeStageLabel: '',
+    waitingStartedAt: 0,
     brainSettings: null,
     brainEngines: [],
     intakeConfig: null,
@@ -713,7 +715,7 @@
     }
   }
 
-  async function apiStreamCompanion(url, payload, { signal, onStart, onDelta, onThinking } = {}) {
+  async function apiStreamCompanion(url, payload, { signal, onStart, onStage, onDelta, onThinking } = {}) {
     const resp = await fetch(url, {
       method: 'POST',
       signal,
@@ -770,6 +772,8 @@
       }
       if (eventName === 'start') {
         if (typeof onStart === 'function') onStart(obj || {});
+      } else if (eventName === 'stage') {
+        if (typeof onStage === 'function') onStage(obj || {});
       } else if (eventName === 'delta') {
         const piece = typeof obj?.text === 'string' ? obj.text : '';
         if (piece && typeof onDelta === 'function') onDelta(piece);
@@ -11816,6 +11820,67 @@
     state.avatarMoodUntil = Date.now() + Math.max(4_000, Number(durationMs) || 18_000);
   }
 
+  function formatWaitingElapsed(startedAt) {
+    const ts = Number(startedAt || 0);
+    if (!ts) return '';
+    const secs = Math.floor((Date.now() - ts) / 1000);
+    if (secs < 1) return '';
+    if (secs < 60) return `已等待 ${secs}s`;
+    const mins = Math.floor(secs / 60);
+    const rem = secs % 60;
+    return `已等待 ${mins}m ${String(rem).padStart(2, '0')}s`;
+  }
+
+  function syncWaitingStatusDom() {
+    if (!els.companionFeed) return;
+    const stageText = state.activeStageLabel || state.activeThinkingCaption || '正在思考你的问题…';
+    const elapsedText = formatWaitingElapsed(state.waitingStartedAt);
+    els.companionFeed.querySelectorAll('.wb-wait-stage-label').forEach((node) => {
+      node.textContent = stageText;
+    });
+    els.companionFeed.querySelectorAll('.wb-wait-elapsed').forEach((node) => {
+      node.textContent = elapsedText;
+      node.hidden = !elapsedText;
+    });
+  }
+
+  function buildWaitingStatusBubble({ label = '', forTipId = '' } = {}) {
+    const bubble = document.createElement('div');
+    bubble.className = 'wb-typing-bubble wb-deep-thinking-bubble wb-wait-bubble';
+    if (forTipId) bubble.dataset.forTipId = forTipId;
+    const text = String(label || state.activeStageLabel || state.activeThinkingCaption || '正在思考你的问题…').trim();
+    bubble.setAttribute('aria-label', text);
+
+    const dots = document.createElement('span');
+    dots.className = 'wb-thinking-dots';
+    dots.setAttribute('aria-hidden', 'true');
+    for (let i = 0; i < 3; i += 1) {
+      dots.appendChild(document.createElement('i'));
+    }
+
+    const stageSpan = document.createElement('span');
+    stageSpan.className = 'wb-typing-caption wb-wait-stage-label';
+    stageSpan.textContent = text;
+
+    const elapsedSpan = document.createElement('span');
+    elapsedSpan.className = 'wb-wait-elapsed';
+    const elapsedText = formatWaitingElapsed(state.waitingStartedAt);
+    elapsedSpan.textContent = elapsedText;
+    elapsedSpan.hidden = !elapsedText;
+
+    const stopBtn = document.createElement('button');
+    stopBtn.type = 'button';
+    stopBtn.className = 'wb-wait-stop-btn';
+    stopBtn.textContent = '停止生成';
+    stopBtn.addEventListener('click', () => {
+      abortPendingDeepThink({ removeStallTip: true });
+      showToast('已停止生成', 'info', 2000);
+    });
+
+    bubble.append(dots, stageSpan, elapsedSpan, stopBtn);
+    return bubble;
+  }
+
   function updateRhythmUI() {
     if (!state.monitor) return;
     const now = Date.now();
@@ -11828,11 +11893,10 @@
     const modelConnected = Boolean(state.companionApi && (state.companionApi.api_ready || state.companionApi.fast_brain?.ready));
     if (els.rhythmPhase) {
       if (state.companionBusy) {
-        if (state.companionBusyBrain === 'deep') {
-          els.rhythmPhase.textContent = state.activeThinkingCaption || '正在仔细思考…';
-        } else {
-          els.rhythmPhase.textContent = '正在看一眼画布…';
-        }
+        const stageText = state.activeStageLabel || state.activeThinkingCaption || (state.companionBusyBrain === 'deep' ? '正在仔细思考…' : '正在读取你的板书…');
+        const elapsed = formatWaitingElapsed(state.waitingStartedAt);
+        els.rhythmPhase.textContent = elapsed ? `${stageText}（${elapsed.replace('已等待 ', '')}）` : stageText;
+        syncWaitingStatusDom();
       } else if (!modelConnected) {
         els.rhythmPhase.textContent = '未接入模型';
       } else if (nodActive) {
@@ -11929,6 +11993,8 @@
     state.companionBusyBrain = '';
     state.companionBusyIsAuto = false;
     state.activeThinkingCaption = '';
+    state.activeStageLabel = '';
+    state.waitingStartedAt = 0;
     if (state.monitor) state.monitor.setInFlight(false);
     if (!silent) {
       renderCompanionFeed();
@@ -13102,6 +13168,17 @@
         cueBtn.addEventListener('click', () => replayVisualCues(tip.mappedVisualCues));
         actions.appendChild(cueBtn);
       }
+      if (tip.streaming) {
+        const stopStreamBtn = document.createElement('button');
+        stopStreamBtn.type = 'button';
+        stopStreamBtn.className = 'wb-inline-chip is-quiet wb-stop-stream-btn';
+        stopStreamBtn.textContent = '停止生成';
+        stopStreamBtn.addEventListener('click', () => {
+          abortPendingDeepThink({ removeStallTip: false });
+          showToast('已停止生成', 'info', 2000);
+        });
+        actions.appendChild(stopStreamBtn);
+      }
       card.appendChild(body);
       if (actions.childElementCount > 0) card.appendChild(actions);
       feed.appendChild(
@@ -13111,36 +13188,36 @@
         }),
       );
       if (tip.deepPending && !tip.streaming) {
-        const thinkBubble = document.createElement('div');
-        thinkBubble.className = 'wb-typing-bubble wb-deep-thinking-bubble';
-        thinkBubble.dataset.forTipId = tip.id;
-        thinkBubble.setAttribute('aria-label', tip.thinkingCaption || '思考中…');
-        thinkBubble.innerHTML = `<span class="wb-thinking-dots" aria-hidden="true"><i></i><i></i><i></i></span><span class="wb-typing-caption">${escapeHtml(tip.thinkingCaption || '思考中…')}</span>`;
+        const thinkBubble = buildWaitingStatusBubble({
+          label: tip.thinkingCaption || state.activeStageLabel || '正在核对这一步…',
+          forTipId: tip.id,
+        });
         feed.appendChild(wrapWithBuddyAvatar(thinkBubble, { thinking: true, continuation: true }));
       }
     });
 
     if (state.pendingUser) {
-      // 乐观上屏：点发送的瞬间就显示用户气泡（含刚发的图片/表情包）与「正在输入」
-      const pendingBubble = document.createElement('div');
-      pendingBubble.className = `wb-msg-user${state.pendingUser.imageUrl ? ' has-image' : ''}`;
-      if (state.pendingUser.imageUrl) {
-        const pImg = document.createElement('img');
-        pImg.className = 'wb-msg-user-img';
-        pImg.src = state.pendingUser.imageUrl;
-        pImg.alt = '待发送图片';
-        pendingBubble.appendChild(pImg);
+      // 乐观上屏：点发送的瞬间就显示用户气泡（含刚发的图片/表情包）与克制的真实阶段等待反馈
+      if (state.pendingUser.text || state.pendingUser.imageUrl) {
+        const pendingBubble = document.createElement('div');
+        pendingBubble.className = `wb-msg-user${state.pendingUser.imageUrl ? ' has-image' : ''}`;
+        if (state.pendingUser.imageUrl) {
+          const pImg = document.createElement('img');
+          pImg.className = 'wb-msg-user-img';
+          pImg.src = state.pendingUser.imageUrl;
+          pImg.alt = '待发送图片';
+          pendingBubble.appendChild(pImg);
+        }
+        if (state.pendingUser.text) {
+          const pText = document.createElement('span');
+          pText.textContent = state.pendingUser.text;
+          pendingBubble.appendChild(pText);
+        }
+        feed.appendChild(pendingBubble);
       }
-      if (state.pendingUser.text) {
-        const pText = document.createElement('span');
-        pText.textContent = state.pendingUser.text;
-        pendingBubble.appendChild(pText);
-      }
-      feed.appendChild(pendingBubble);
-      const typing = document.createElement('div');
-      typing.className = 'wb-typing-bubble';
-      typing.setAttribute('aria-label', '正在输入');
-      typing.innerHTML = '<span class="wb-thinking-dots" aria-hidden="true"><i></i><i></i><i></i></span>';
+      const typing = buildWaitingStatusBubble({
+        label: state.activeStageLabel || '正在读取你的板书…',
+      });
       feed.appendChild(wrapWithBuddyAvatar(typing, { thinking: true }));
     }
 
@@ -13387,6 +13464,15 @@
     state.companionBusyBrain = firstBrain;
     state.companionBusyIsAuto = isSilentAuto;
     state.activeThinkingCaption = '';
+    state.activeStageLabel = !isAuto
+      ? (trigger === 'done_check' ? '正在读取你的板书…' : '正在准备核对…')
+      : '';
+    state.waitingStartedAt = !isAuto ? Date.now() : 0;
+    if (!isAuto && !state.pendingUser) {
+      // 即使通过按钮触发（无聊天输入文本），也显示克制的真实阶段反馈与停止按钮
+      state.pendingUser = { seq, text: '', imageUrl: '' };
+      renderCompanionFeed();
+    }
     if (state.monitor) state.monitor.setInFlight(true);
     if (!isAuto && state.monitor && typeof state.monitor.extendBudget === 'function') {
       const b = state.monitor.budgetInfo ? state.monitor.budgetInfo() : null;
@@ -13515,9 +13601,20 @@
             }
             updateRhythmUI();
           },
+          onStage: (stageObj) => {
+            if (seq !== state.companionSeq) return;
+            const label = String(stageObj?.label || '').trim();
+            if (label) {
+              state.activeStageLabel = label;
+              syncWaitingStatusDom();
+              updateRhythmUI();
+            }
+          },
           onThinking: (caption) => {
             if (seq !== state.companionSeq) return;
             state.activeThinkingCaption = caption;
+            if (!state.activeStageLabel) state.activeStageLabel = caption;
+            syncWaitingStatusDom();
             updateRhythmUI();
           },
           onDelta: (piece) => {
@@ -13803,16 +13900,26 @@
               },
               {
                 signal: deepController.signal,
+                onStage: (stageObj) => {
+                  if (seq !== state.companionSeq) return;
+                  const label = String(stageObj?.label || '').trim();
+                  if (label) {
+                    state.activeStageLabel = label;
+                    if (fastTip && fastTip.deepPending && !deepStreamStarted) {
+                      fastTip.thinkingCaption = label;
+                    }
+                    syncWaitingStatusDom();
+                    updateRhythmUI();
+                  }
+                },
                 onThinking: (caption) => {
                   if (seq !== state.companionSeq) return;
                   state.activeThinkingCaption = caption;
+                  state.activeStageLabel = caption;
                   if (fastTip && fastTip.deepPending && !deepStreamStarted) {
                     fastTip.thinkingCaption = caption;
-                    const capEl = els.companionFeed?.querySelector(
-                      `.wb-deep-thinking-bubble[data-for-tip-id="${fastTip.id}"] .wb-typing-caption`,
-                    );
-                    if (capEl) capEl.textContent = caption;
                   }
+                  syncWaitingStatusDom();
                   updateRhythmUI();
                 },
                 onDelta: (piece) => {
@@ -14041,6 +14148,8 @@
               state.companionBusyBrain = '';
               state.companionBusyIsAuto = false;
               state.activeThinkingCaption = '';
+              state.activeStageLabel = '';
+              state.waitingStartedAt = 0;
               if (state.monitor) state.monitor.setInFlight(false);
               updateRhythmUI();
             }
@@ -14075,6 +14184,8 @@
         state.companionBusyBrain = '';
         state.companionBusyIsAuto = false;
         state.activeThinkingCaption = '';
+        state.activeStageLabel = '';
+        state.waitingStartedAt = 0;
         if (state.monitor) state.monitor.setInFlight(false);
         updateRhythmUI();
       }

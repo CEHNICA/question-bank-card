@@ -228,6 +228,7 @@ urlpatterns = [
     path("reader/reader.css", views._frontend("reader/reader.css", "text/css; charset=utf-8")),
     path("reader/reader.js", views._frontend("reader/reader.js", "application/javascript; charset=utf-8")),
     path("api/health", views.health),
+    path("api/internal/checkpoint", views.internal_checkpoint),
     path("api/sync/revision", views.sync_revision),
     path("api/status", views.status),
     path("api/settings/api-config", views.api_config_view),
