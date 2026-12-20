@@ -319,6 +319,8 @@
     palmReject: false,
     dirty: false,
     saving: false,
+    archiveLastSnapshotAt: 0,
+    lastArchiveSnapshotResult: null,
     saveTimer: null,
     suppressCommandEvents: false,
     companionPluginActive: false,
@@ -5958,8 +5960,9 @@
       }
     });
 
-    editor.notifier.on(EditorEventType.UndoRedoStackUpdated, () => {
+    editor.notifier.on(EditorEventType.UndoRedoStackUpdated, (evt) => {
       syncUndoRedoButtons();
+      archiveRuntime.nextCommandIsRedo = Boolean(evt && Number(evt.stackUpdateType) === 2);
     });
 
     editor.notifier.on(EditorEventType.CommandDone, (evt) => {
@@ -5974,6 +5977,9 @@
       state.unansweredGreetingCount = 0;
       const cmd = evt && evt.command;
       const isErase = Boolean(Erase && cmd instanceof Erase);
+      const wasRedo = Boolean(archiveRuntime.nextCommandIsRedo);
+      archiveRuntime.nextCommandIsRedo = false;
+      archiveRecordBoardChange(wasRedo ? 'redo' : 'done', wasRedo ? {} : { erase_command: isErase });
       if (!state.suppressStrokeTelemetry) {
         syncStrokeTimeline({ now: nowMs });
         scheduleHistoryFrameCapture({ force: isErase });
@@ -6027,6 +6033,7 @@
       syncStrokeTimeline({ now: Date.now() });
       scheduleHistoryFrameCapture({ force: true });
       if (state.monitor) state.monitor.recordUndo();
+      archiveRecordBoardChange('undo');
       updateRhythmUI();
       scheduleAutoSave();
       if (state.activeTool === 'select') setTimeout(() => syncLassoMagicBar(), 30);
@@ -10715,6 +10722,174 @@
     }
   }
 
+
+  // ------------------------- 永久思考档案：异步增量记录 -------------------------
+
+  const archiveRuntime = {
+    client: null,
+    panel: null,
+    knownEls: new Set(),
+    lastOpen: { boardId: '', at: 0 },
+    initialized: false,
+    nextCommandIsRedo: false,
+  };
+
+  function initArchiveRuntime() {
+    if (archiveRuntime.initialized) return;
+    archiveRuntime.initialized = true;
+    const api = window.WhiteboardArchive;
+    if (!api || typeof api.createArchiveClient !== 'function') return;
+    const client = api.createArchiveClient();
+    archiveRuntime.client = client;
+    try {
+      client.bindLifecycle(window);
+    } catch (_) {
+      /* ignore lifecycle binding errors */
+    }
+    archiveRuntime.panel = api.mountArchivePanel({
+      client,
+      getBoardId: () => (state.board && state.board.id) || '',
+      getBoardTitle: () => (state.board && state.board.title) || '',
+      renderMathText: (el, text) => renderMathText(el, text),
+      showToast: (message, kind) => showToast(message, kind || 'info'),
+      onJumpBoard: (boardId) => {
+        if (!boardId || boardId === ((state.board && state.board.id) || '')) return;
+        void loadBoardById(boardId);
+      },
+      onSnapshotRequest: async () => {
+        if (!state.board || !state.board.id) return false;
+        const targetId = state.board.id;
+        state.lastArchiveSnapshotResult = null;
+        // 如果此刻正有一次自动保存在进行，先等它落盘，再带手动存档标记保存一次，避免读到上一版板书。
+        for (let i = 0; i < 80 && state.saving; i += 1) {
+          await new Promise((resolve) => setTimeout(resolve, 100));
+        }
+        if (!state.board || state.board.id !== targetId) return false;
+        const ok = await saveCurrentBoard({ silent: true, archiveSnapshot: 'manual', archiveLabel: '手动存档' });
+        let result = state.lastArchiveSnapshotResult;
+        if (!ok) {
+          const resp = await fetch(`/api/whiteboards/${encodeURIComponent(targetId)}/archive/snapshot`, {
+            method: 'POST',
+            headers: { 'X-QB-Request': '1', 'Content-Type': 'application/json' },
+            body: JSON.stringify({ reason: 'manual', label: '手动存档' }),
+          }).catch(() => null);
+          if (resp) {
+            try {
+              result = await resp.json();
+            } catch (_) {
+              result = null;
+            }
+          }
+        }
+        if (result && result.duplicate) {
+          showToast('当前板书与上一张快照相同，未重复保存', 'info');
+        } else if (result && result.skipped) {
+          showToast('还没有可存档的板书', 'info');
+        } else {
+          showToast('已记下此刻板书', 'success');
+        }
+        return true;
+      },
+    });
+  }
+
+  function archiveCollectEls() {
+    try {
+      return state.editor && state.editor.image && typeof state.editor.image.getAllElements === 'function'
+        ? state.editor.image.getAllElements()
+        : [];
+    } catch (_) {
+      return [];
+    }
+  }
+
+  function archiveElementBrief(el) {
+    const brief = { kind: '' };
+    try {
+      if (el && typeof el.getId === 'function') brief.id = String(el.getId() || '').slice(0, 64);
+      if (el && typeof el.getBBox === 'function') {
+        const b = el.getBBox();
+        if (b) brief.bbox = { x: Math.round(b.x), y: Math.round(b.y), w: Math.round(b.w), h: Math.round(b.h) };
+      }
+      brief.kind = String((el && el.constructor && el.constructor.name) || '').slice(0, 32);
+    } catch (_) {
+      /* ignore element details */
+    }
+    return brief;
+  }
+
+  function archiveSyncKnownElements(reset = false) {
+    const current = archiveCollectEls();
+    const currentSet = new Set(current);
+    if (reset) {
+      archiveRuntime.knownEls = currentSet;
+      return { added: [], removed: [] };
+    }
+    const prev = archiveRuntime.knownEls || new Set();
+    const added = [];
+    const removed = [];
+    current.forEach((el) => {
+      if (!prev.has(el)) added.push(el);
+    });
+    prev.forEach((el) => {
+      if (!currentSet.has(el)) removed.push(el);
+    });
+    archiveRuntime.knownEls = currentSet;
+    return { added, removed };
+  }
+
+  function archiveRecordBoardChange(kind, extra = {}) {
+    const client = archiveRuntime.client;
+    if (!client || !state.board || !state.board.id) return;
+    const { added, removed } = archiveSyncKnownElements(false);
+    let eventKind = kind;
+    if (kind === 'done') {
+      eventKind = removed.length > 0 ? 'stroke_erase' : (added.length > 0 ? 'stroke_add' : 'board_change');
+    }
+    const payload = {
+      added: added.length,
+      removed: removed.length,
+      stroke_count: archiveCollectEls().length,
+      ...extra,
+    };
+    if (added.length > 0) payload.added_elements = added.slice(0, 16).map(archiveElementBrief);
+    if (removed.length > 0) payload.removed_elements = removed.slice(0, 16).map(archiveElementBrief);
+    if (added.length > 16) payload.added_truncated = added.length - 16;
+    if (removed.length > 16) payload.removed_truncated = removed.length - 16;
+    client.record(eventKind, payload);
+  }
+
+  function archiveSetBoard(boardData, { fromCache = false } = {}) {
+    const client = archiveRuntime.client;
+    if (!client || !boardData || !boardData.id) return;
+    const previousId = client.getBoardId();
+    if (previousId && previousId !== boardData.id) {
+      client.record('board_leave', { reason: 'switch' }, { boardId: previousId });
+      state.archiveLastSnapshotAt = 0;
+    }
+    client.setBoard(boardData.id);
+    archiveSyncKnownElements(true);
+    const now = Date.now();
+    if (archiveRuntime.lastOpen.boardId === boardData.id && now - archiveRuntime.lastOpen.at < 30000) {
+      return;
+    }
+    archiveRuntime.lastOpen = { boardId: boardData.id, at: now };
+    client.record('board_open', {
+      title: String(boardData.title || '').slice(0, 120),
+      from_cache: Boolean(fromCache),
+      stroke_count: Number(boardData.stroke_count || 0),
+      paper_style: String(boardData.paper_style || ''),
+      has_question: Boolean(boardData.question),
+    });
+    window.setTimeout(() => {
+      try {
+        archiveRuntime.panel?.refreshIfOpen?.();
+      } catch (_) {
+        /* ignore panel refresh errors */
+      }
+    }, 180);
+  }
+
   // ------------------------- 保存与载入 -------------------------
 
   function scheduleAutoSave() {
@@ -10758,6 +10933,7 @@
           paper_style: paperStyle,
           stroke_count: strokeCount,
           stroke_timeline: strokeTimeline,
+          archive_snapshot: 'leave',
         };
         if (sceneJson) body.scene_json = sceneJson;
         if (boardCache) void boardCache.put({ ...snapshotBoard, svg });
@@ -10777,7 +10953,7 @@
       });
   }
 
-  async function saveCurrentBoard({ silent = false, markQuestionPlaced = false } = {}) {
+  async function saveCurrentBoard({ silent = false, markQuestionPlaced = false, archiveSnapshot = '', archiveLabel = '' } = {}) {
     if (!state.board || !state.editor) return false;
     if (state.saving) return false;
     clearTimeout(state.saveTimer);
@@ -10806,6 +10982,15 @@
       };
       if (sceneJson) body.scene_json = sceneJson;
       if (markQuestionPlaced) body.mark_question_placed = true;
+      let archiveReason = String(archiveSnapshot || '').trim();
+      if (!archiveReason && !markQuestionPlaced && strokeCount > 0) {
+        const lastArchiveAt = Number(state.archiveLastSnapshotAt || 0);
+        if (!lastArchiveAt || Date.now() - lastArchiveAt >= 5 * 60 * 1000) archiveReason = 'periodic';
+      }
+      if (archiveReason) {
+        body.archive_snapshot = archiveReason;
+        if (archiveLabel) body.archive_label = String(archiveLabel);
+      }
       const data = await apiJson(`/api/whiteboards/${encodeURIComponent(state.board.id)}`, {
         method: 'PUT',
         body: JSON.stringify(body),
@@ -10813,6 +10998,10 @@
       state.board = { ...state.board, ...data.board, svg, scene_json: sceneJson };
       if (boardCache) void boardCache.put(state.board);
       state.dirty = false;
+      if (data && data.archive_snapshot) {
+        state.lastArchiveSnapshotResult = data.archive_snapshot;
+        if (archiveReason) state.archiveLastSnapshotAt = Date.now();
+      }
       setSaveBadge(markQuestionPlaced ? '已就绪' : '已自动保存', 'clean');
       if (!silent) showToast('白板已保存', 'success');
       return true;
@@ -11324,6 +11513,7 @@
         }
       }, { timeout: 900 });
     }
+    archiveSetBoard(boardData, { fromCache });
     requestAnimationFrame(() => {
       wbPerf.mark('wb:interactive');
       wbPerf.flushConsoleLog();
@@ -15929,6 +16119,7 @@
       }
     });
     wbPerf.mark('wb:dom:ready');
+    initArchiveRuntime();
 
     // #95 B: 壳与数据分离 —— 首帧前立刻挂好空画布壳体与纸面背景，不等网络往返
     mountEditor();

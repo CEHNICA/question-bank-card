@@ -52,6 +52,7 @@ MAX_COMPANION_FIGURE_EDGE = 1600
 MAX_COMPANION_FIGURE_BYTES = 1_800_000
 _COMPANION_FIGURE_QUALITIES = (86, 74, 62)
 
+MAX_ARCHIVE_EVENTS_PER_BATCH = 200
 VALID_PAPER_STYLES = frozenset(WhiteboardBoard.PaperStyle.values)
 
 _DATA_URL_PNG_RE = re.compile(r"^data:image/(?:png|jpeg|webp);base64,([A-Za-z0-9+/=\s]+)$", re.IGNORECASE)
@@ -588,9 +589,23 @@ def board_detail_view(request: HttpRequest, board_id: uuid.UUID) -> HttpResponse
                 board.companion_state = cstate
                 update_fields.append("companion_state")
             board.save(update_fields=list(dict.fromkeys(update_fields)))
+            archive_snapshot_body: dict[str, Any] | None = None
+            archive_reason_raw = str(payload.get("archive_snapshot") or "").strip().lower()
+            if archive_reason_raw:
+                archive_reason = archive_reason_raw if archive_reason_raw in _ARCHIVE_PAGE_SAVE_REASONS else "periodic"
+                archive_snapshot_body = _archive_push_board_snapshot(
+                    board, archive_reason, str(payload.get("archive_label") or "")
+                )
             board_data = _board_summary_json(board)
             board_data["companion_state"] = board.companion_state if isinstance(board.companion_state, dict) else {}
-            return JsonResponse({"ok": True, "board": board_data})
+            result_body: dict[str, Any] = {"ok": True, "board": board_data}
+            if archive_snapshot_body is not None:
+                result_body["archive_snapshot"] = {
+                    "stored": bool(archive_snapshot_body.get("stored")),
+                    "duplicate": bool(archive_snapshot_body.get("duplicate")),
+                    "snapshot_id": str(archive_snapshot_body.get("snapshot_id") or ""),
+                }
+            return JsonResponse(result_body)
         except WhiteboardError as exc:
             return JsonResponse({"ok": False, "error": str(exc)}, status=exc.status)
 
@@ -1593,3 +1608,526 @@ def companion_asset_view(asset_name: str) -> Callable[[HttpRequest], HttpRespons
         return JsonResponse({"ok": False, "error": "not_found"}, status=404)
 
     return _view
+
+# ---------------------------------------------------------------------------
+# Permanent Thinking Archive (P0) — open proxy to the local Companion Sidecar
+# ---------------------------------------------------------------------------
+
+_ARCHIVE_SNAPSHOT_REASONS = frozenset({"manual", "periodic", "leave", "placed", "key"})
+_ARCHIVE_EVENT_KINDS = frozenset(
+    {
+        "board_open",
+        "board_leave",
+        "page_created",
+        "stroke_add",
+        "stroke_erase",
+        "stroke_restore",
+        "board_change",
+        "undo",
+        "redo",
+        "tool_change",
+        "note_created",
+        "snapshot_requested",
+    }
+)
+_ARCHIVE_PAGE_SAVE_REASONS = frozenset({"manual", "periodic", "leave"})
+
+
+def _archive_sidecar_failure(exc: Exception) -> JsonResponse:
+    return JsonResponse(
+        {"ok": False, "engine_installed": False, "error": str(exc) or "独立伴学引擎暂不可达"},
+        status=503,
+    )
+
+
+def _archive_question_snapshot(publication: PublishedQuestion | None) -> dict[str, Any]:
+    """A compact, solution-free question snapshot stored inside the learner's archive."""
+    if publication is None:
+        return {}
+    content = publication.content if isinstance(publication.content, dict) else {}
+    pub_hex = str(publication.pk).replace("-", "")
+    tags: list[str] = []
+    for raw in str(getattr(publication, "tags_text", "") or "").split("|"):
+        tag = raw.strip()
+        if tag and tag not in tags:
+            tags.append(tag)
+    snapshot: dict[str, Any] = {
+        "short_id": f"Q-{pub_hex[:8]}",
+        "number": publication.number,
+        "display_name": publication.display_name or "",
+        "source_filename": publication.source_filename or "",
+        "question_type": publication.question_type or "other",
+        "question_type_label": qtypes.label(publication.question_type or "other"),
+    }
+    page_value = content.get("page")
+    if isinstance(page_value, (int, float, str)) and str(page_value).strip():
+        snapshot["page"] = page_value
+    if tags:
+        snapshot["tags"] = tags
+    note_text = str(getattr(publication, "note", "") or "").strip()
+    if note_text:
+        snapshot["note"] = note_text[:1000]
+    clean_content: dict[str, Any] = {}
+    if content.get("section"):
+        clean_content["section"] = content.get("section")
+    stem = content.get("stem")
+    if not stem:
+        stem = content.get("text") or ""
+    clean_content["stem"] = str(stem or "")[:40000]
+    options = content.get("options")
+    if options:
+        clean_content["options"] = options
+    snapshot["content"] = clean_content
+    return snapshot
+
+
+def _archive_question_label(board: WhiteboardBoard) -> str:
+    pub = board.publication
+    if pub is not None and pub.number:
+        return f"第 {pub.number} 题"
+    return str(board.title or "自由白板").strip()[:200] or "自由白板"
+
+
+def _archive_page_index(board: WhiteboardBoard) -> int:
+    if not board.publication_id:
+        return 1
+    ids = list(
+        WhiteboardBoard.objects.filter(publication_id=board.publication_id)
+        .order_by("created_at", "id")
+        .values_list("pk", flat=True)
+    )
+    try:
+        return ids.index(board.pk) + 1
+    except ValueError:
+        return max(1, len(ids))
+
+
+def _archive_context_for_board(board: WhiteboardBoard) -> dict[str, Any]:
+    pub_id = str(board.publication_id) if board.publication_id else ""
+    board_id = str(board.pk)
+    question_key = f"pub:{pub_id.lower()}" if pub_id else f"free:{board_id.lower()}"
+    return {
+        "board_id": board_id,
+        "publication_id": pub_id,
+        "question_key": question_key,
+        "title": str(board.title or "")[:200],
+        "question_label": _archive_question_label(board),
+        "page_index": _archive_page_index(board),
+        "started_at": board.created_at.isoformat() if board.created_at else "",
+        "updated_at": board.updated_at.isoformat() if board.updated_at else "",
+        "question_snapshot": _archive_question_snapshot(board.publication),
+        "source": "live",
+    }
+
+
+def _archive_sidecar_request(
+    method: str,
+    path: str,
+    payload: dict[str, Any] | None = None,
+    *,
+    timeout: tuple[float, float] = (2.0, 20.0),
+) -> tuple[int, dict[str, Any]]:
+    return companion_client.request_json(method.upper(), path, payload, timeout=timeout)
+
+
+def _archive_push_board_snapshot(
+    board: WhiteboardBoard, reason: str = "key", label: str = "", *, meta: dict[str, Any] | None = None
+) -> dict[str, Any] | None:
+    """Send the already-saved board files to the Sidecar archive; failures never break saving."""
+    try:
+        scene_json = _read_scene_json(board)
+        svg = _read_svg(board)
+        preview_b64 = ""
+        preview_path = _board_dir(board.pk) / "preview.png"
+        if preview_path.is_file():
+            raw_preview = preview_path.read_bytes()
+            if 0 < len(raw_preview) <= 8 * 1024 * 1024:
+                preview_b64 = base64.b64encode(raw_preview).decode("ascii")
+        if not scene_json and not svg and not preview_b64:
+            return None
+        payload = {
+            "board_id": str(board.pk),
+            "context": _archive_context_for_board(board),
+            "reason": reason if reason in _ARCHIVE_SNAPSHOT_REASONS else "key",
+            "label": str(label or "")[:120],
+            "scene_json": scene_json,
+            "svg": svg or "",
+            "preview_png_b64": preview_b64,
+            "meta": meta or {},
+        }
+        status_code, body = _archive_sidecar_request("POST", "/v1/archive/snapshots", payload, timeout=(1.0, 30.0))
+        if status_code == 200 and body.get("ok"):
+            return body
+    except (WhiteboardError, companion_client.SidecarUnavailableError, OSError):
+        logger.debug("archive snapshot push skipped", exc_info=True)
+    return None
+
+
+def board_archive_view(request: HttpRequest, board_id: uuid.UUID) -> HttpResponse:
+    """GET: question-level permanent archive (all attempts/pages) centered on this board."""
+    if request.method != "GET":
+        return HttpResponseNotAllowed(["GET"])
+    board = get_object_or_404(WhiteboardBoard.objects.select_related("publication"), pk=board_id)
+    try:
+        raw_limit = request.GET.get("limit") or "300"
+        status_code, body = _archive_sidecar_request(
+            "POST",
+            "/v1/archive/board",
+            {"board_id": str(board.pk), "context": _archive_context_for_board(board), "limit": int(raw_limit)},
+            timeout=(2.0, 20.0),
+        )
+        return JsonResponse(body, status=status_code)
+    except ValueError:
+        return JsonResponse({"ok": False, "error": "limit 必须是整数"}, status=400)
+    except companion_client.SidecarUnavailableError as exc:
+        return _archive_sidecar_failure(exc)
+
+
+@csrf_exempt
+def board_archive_events_view(request: HttpRequest, board_id: uuid.UUID) -> HttpResponse:
+    """POST: ack-based incremental board event batch (idempotent by event_id)."""
+    if request.method != "POST":
+        return HttpResponseNotAllowed(["POST"])
+    rejected = _guard(request)
+    if rejected:
+        return rejected
+    board = get_object_or_404(WhiteboardBoard.objects.select_related("publication"), pk=board_id)
+    try:
+        payload = _json_body(request)
+        events = payload.get("events")
+        if not isinstance(events, list):
+            raise WhiteboardError("events 必须是数组")
+        if len(events) > MAX_ARCHIVE_EVENTS_PER_BATCH:
+            raise WhiteboardError(f"单批事件不能超过 {MAX_ARCHIVE_EVENTS_PER_BATCH} 条", status=413)
+        cleaned = []
+        for raw in events:
+            if not isinstance(raw, dict):
+                continue
+            kind = str(raw.get("kind") or "").strip().lower()
+            if kind not in _ARCHIVE_EVENT_KINDS:
+                raise WhiteboardError(f"不支持的事件类型：{kind or '空'}")
+            cleaned.append(
+                {
+                    "event_id": str(raw.get("event_id") or "")[:160],
+                    "kind": kind,
+                    "at": raw.get("at"),
+                    "seq": raw.get("seq"),
+                    "actor": str(raw.get("actor") or "user")[:24],
+                    "payload": raw.get("payload") if isinstance(raw.get("payload"), (dict, list)) else {},
+                }
+            )
+        status_code, body = _archive_sidecar_request(
+            "POST",
+            "/v1/archive/events",
+            {"board_id": str(board.pk), "context": _archive_context_for_board(board), "events": cleaned},
+            timeout=(2.0, 20.0),
+        )
+        return JsonResponse(body, status=status_code)
+    except WhiteboardError as exc:
+        return JsonResponse({"ok": False, "error": str(exc)}, status=exc.status)
+    except companion_client.SidecarUnavailableError as exc:
+        return _archive_sidecar_failure(exc)
+
+
+@csrf_exempt
+def board_archive_snapshot_view(request: HttpRequest, board_id: uuid.UUID) -> HttpResponse:
+    """POST: snapshot the board files currently saved on disk into the archive."""
+    if request.method != "POST":
+        return HttpResponseNotAllowed(["POST"])
+    rejected = _guard(request)
+    if rejected:
+        return rejected
+    board = get_object_or_404(WhiteboardBoard.objects.select_related("publication"), pk=board_id)
+    try:
+        payload = _json_body(request) if request.body else {}
+        reason = str(payload.get("reason") or "manual").strip().lower()
+        if reason not in _ARCHIVE_SNAPSHOT_REASONS:
+            reason = "manual"
+        label = str(payload.get("label") or "")[:120]
+        context = _archive_context_for_board(board)
+        scene_json = _read_scene_json(board)
+        svg = _read_svg(board)
+        preview_b64 = ""
+        preview_path = _board_dir(board.pk) / "preview.png"
+        if preview_path.is_file():
+            raw_preview = preview_path.read_bytes()
+            if 0 < len(raw_preview) <= 8 * 1024 * 1024:
+                preview_b64 = base64.b64encode(raw_preview).decode("ascii")
+        if not scene_json and not svg and not preview_b64:
+            return JsonResponse({"ok": True, "stored": False, "skipped": True, "reason": "empty_board"})
+        status_code, body = _archive_sidecar_request(
+            "POST",
+            "/v1/archive/snapshots",
+            {
+                "board_id": str(board.pk),
+                "context": context,
+                "reason": reason,
+                "label": label,
+                "scene_json": scene_json,
+                "svg": svg or "",
+                "preview_png_b64": preview_b64,
+            },
+            timeout=(2.0, 30.0),
+        )
+        body["snapshot_notice"] = "已记录此刻板书" if body.get("stored") else ("与上一张相同，未重复保存" if body.get("duplicate") else "未保存")
+        return JsonResponse(body, status=status_code)
+    except WhiteboardError as exc:
+        return JsonResponse({"ok": False, "error": str(exc)}, status=exc.status)
+    except companion_client.SidecarUnavailableError as exc:
+        return _archive_sidecar_failure(exc)
+
+
+@csrf_exempt
+def board_archive_note_view(request: HttpRequest, board_id: uuid.UUID) -> HttpResponse:
+    """POST: add a learner-authored note (inspiration / question / private thought)."""
+    if request.method != "POST":
+        return HttpResponseNotAllowed(["POST"])
+    rejected = _guard(request)
+    if rejected:
+        return rejected
+    board = get_object_or_404(WhiteboardBoard.objects.select_related("publication"), pk=board_id)
+    try:
+        payload = _json_body(request)
+        kind = str(payload.get("kind") or "thought").strip().lower()
+        if kind not in {"inspiration", "question", "private", "thought"}:
+            kind = "thought"
+        note = {
+            "kind": kind,
+            "text": str(payload.get("text") or ""),
+            "private": bool(payload.get("private")) or kind == "private",
+            "at": payload.get("at"),
+        }
+        status_code, body = _archive_sidecar_request(
+            "POST",
+            "/v1/archive/notes",
+            {"board_id": str(board.pk), "context": _archive_context_for_board(board), "note": note},
+            timeout=(2.0, 15.0),
+        )
+        return JsonResponse(body, status=status_code)
+    except WhiteboardError as exc:
+        return JsonResponse({"ok": False, "error": str(exc)}, status=exc.status)
+    except companion_client.SidecarUnavailableError as exc:
+        return _archive_sidecar_failure(exc)
+
+
+@csrf_exempt
+def board_archive_note_item_view(request: HttpRequest, board_id: uuid.UUID, note_id: str) -> HttpResponse:
+    """PATCH/PUT: edit a note; DELETE: remove it from the archive (whiteboard erasing is different)."""
+    if request.method not in {"PATCH", "PUT", "DELETE"}:
+        return HttpResponseNotAllowed(["PATCH", "PUT", "DELETE"])
+    rejected = _guard(request, json_body=request.method != "DELETE")
+    if rejected:
+        return rejected
+    get_object_or_404(WhiteboardBoard, pk=board_id)
+    try:
+        payload = _json_body(request) if request.body else {}
+        payload = dict(payload)
+        payload["board_id"] = str(board_id)
+        method = "DELETE" if request.method == "DELETE" else "PATCH"
+        status_code, body = _archive_sidecar_request(
+            method, f"/v1/archive/notes/{urllib.parse.quote(note_id, safe='')}", payload, timeout=(2.0, 15.0)
+        )
+        return JsonResponse(body, status=status_code)
+    except WhiteboardError as exc:
+        return JsonResponse({"ok": False, "error": str(exc)}, status=exc.status)
+    except companion_client.SidecarUnavailableError as exc:
+        return _archive_sidecar_failure(exc)
+
+
+def archive_search_view(request: HttpRequest) -> HttpResponse:
+    """GET: local full-text search across all questions (messages + notes)."""
+    if request.method != "GET":
+        return HttpResponseNotAllowed(["GET"])
+    q = str(request.GET.get("q") or "")[:100]
+    raw_limit = request.GET.get("limit") or "50"
+    board_id = str(request.GET.get("board_id") or "").strip()
+    question_key = str(request.GET.get("question_key") or "").strip()
+    try:
+        limit = max(1, min(200, int(raw_limit)))
+    except ValueError:
+        limit = 50
+    try:
+        status_code, body = _archive_sidecar_request(
+            "POST",
+            "/v1/archive/search",
+            {"q": q, "limit": limit, "board_id": board_id, "question_key": question_key},
+            timeout=(2.0, 15.0),
+        )
+        return JsonResponse(body, status=status_code)
+    except companion_client.SidecarUnavailableError as exc:
+        return _archive_sidecar_failure(exc)
+
+
+def archive_status_view(request: HttpRequest) -> HttpResponse:
+    if request.method != "GET":
+        return HttpResponseNotAllowed(["GET"])
+    try:
+        status_code, body = _archive_sidecar_request("GET", "/v1/archive/status", None, timeout=(2.0, 10.0))
+        return JsonResponse(body, status=status_code)
+    except companion_client.SidecarUnavailableError as exc:
+        return _archive_sidecar_failure(exc)
+
+
+def archive_backups_view(request: HttpRequest) -> HttpResponse:
+    if request.method != "GET":
+        return HttpResponseNotAllowed(["GET"])
+    try:
+        status_code, body = _archive_sidecar_request("GET", "/v1/archive/backups", None, timeout=(2.0, 10.0))
+        return JsonResponse(body, status=status_code)
+    except companion_client.SidecarUnavailableError as exc:
+        return _archive_sidecar_failure(exc)
+
+
+@csrf_exempt
+def archive_backup_view(request: HttpRequest) -> HttpResponse:
+    if request.method != "POST":
+        return HttpResponseNotAllowed(["POST"])
+    rejected = _guard(request)
+    if rejected:
+        return rejected
+    try:
+        payload = _json_body(request) if request.body else {}
+        status_code, body = _archive_sidecar_request(
+            "POST", "/v1/archive/backup", {"label": str(payload.get("label") or "manual")}, timeout=(2.0, 30.0)
+        )
+        return JsonResponse(body, status=status_code)
+    except WhiteboardError as exc:
+        return JsonResponse({"ok": False, "error": str(exc)}, status=exc.status)
+    except companion_client.SidecarUnavailableError as exc:
+        return _archive_sidecar_failure(exc)
+
+
+@csrf_exempt
+def archive_restore_view(request: HttpRequest) -> HttpResponse:
+    if request.method != "POST":
+        return HttpResponseNotAllowed(["POST"])
+    rejected = _guard(request)
+    if rejected:
+        return rejected
+    try:
+        payload = _json_body(request)
+        status_code, body = _archive_sidecar_request(
+            "POST",
+            "/v1/archive/restore",
+            {"name": str(payload.get("name") or ""), "confirm": payload.get("confirm")},
+            timeout=(2.0, 60.0),
+        )
+        return JsonResponse(body, status=status_code)
+    except WhiteboardError as exc:
+        return JsonResponse({"ok": False, "error": str(exc)}, status=exc.status)
+    except companion_client.SidecarUnavailableError as exc:
+        return _archive_sidecar_failure(exc)
+
+
+def archive_export_view(request: HttpRequest, board_id: uuid.UUID) -> HttpResponse:
+    """GET: download a self-contained Markdown + snapshots ZIP for this question's archive."""
+    if request.method != "GET":
+        return HttpResponseNotAllowed(["GET"])
+    board = get_object_or_404(WhiteboardBoard.objects.select_related("publication"), pk=board_id)
+    pub_id = str(board.publication_id) if board.publication_id else ""
+    question_key = f"pub:{pub_id.lower()}" if pub_id else f"free:{str(board.pk).lower()}"
+    try:
+        status_code, raw, content_type, _cache = companion_client.request_bytes(
+            "/v1/archive/export?question_key=" + urllib.parse.quote(question_key, safe=""), timeout=(3.0, 60.0)
+        )
+    except companion_client.SidecarUnavailableError as exc:
+        return _archive_sidecar_failure(exc)
+    if status_code != 200:
+        try:
+            error_body = json.loads(raw.decode("utf-8"))
+        except (ValueError, UnicodeDecodeError):
+            error_body = {"ok": False, "error": f"导出失败（HTTP {status_code}）"}
+        return JsonResponse(error_body, status=status_code)
+    stamp = timezone.localtime(timezone.now()).strftime("%Y%m%d-%H%M%S")
+    fallback_name = f"thinking-archive-{stamp}.zip"
+    encoded_name = urllib.parse.quote(f"思考档案-{_archive_question_label(board)}-{stamp}.zip", safe="")
+    resp = HttpResponse(raw, content_type=content_type or "application/zip")
+    resp["Content-Disposition"] = f"attachment; filename=\"{fallback_name}\"; filename*=UTF-8''{encoded_name}"
+    resp["Cache-Control"] = "no-store"
+    return resp
+
+
+def archive_snapshot_file_view(request: HttpRequest, snapshot_id: str, variant: str) -> HttpResponse:
+    if request.method != "GET":
+        return HttpResponseNotAllowed(["GET"])
+    if variant not in {"preview", "svg", "scene"} or not re.match(r"^[A-Za-z0-9_\-]{1,80}$", snapshot_id):
+        return JsonResponse({"ok": False, "error": "not_found"}, status=404)
+    try:
+        status_code, raw, mime, _cache = companion_client.request_bytes(
+            f"/v1/archive/snapshots/{urllib.parse.quote(snapshot_id, safe='')}/{variant}", timeout=(2.0, 20.0)
+        )
+    except companion_client.SidecarUnavailableError as exc:
+        return _archive_sidecar_failure(exc)
+    if status_code != 200:
+        return JsonResponse({"ok": False, "error": "未找到对应的板书快照"}, status=status_code)
+    resp = HttpResponse(raw, content_type=mime)
+    resp["Cache-Control"] = "private, max-age=3600"
+    return resp
+
+
+def migrate_whiteboards_to_archive(*, batch_size: int = 4) -> dict[str, Any]:
+    """Import all existing whiteboards (scene, tips, short transcript) into the permanent archive."""
+    boards = list(WhiteboardBoard.objects.select_related("publication").order_by("created_at", "id"))
+    bundles: list[dict[str, Any]] = []
+    for board in boards:
+        context = _archive_context_for_board(board)
+        scene_json = _read_scene_json(board)
+        svg = _read_svg(board)
+        preview_b64 = ""
+        preview_path = _board_dir(board.pk) / "preview.png"
+        if preview_path.is_file():
+            raw_preview = preview_path.read_bytes()
+            if 0 < len(raw_preview) <= 8 * 1024 * 1024:
+                preview_b64 = base64.b64encode(raw_preview).decode("ascii")
+        bundles.append(
+            {
+                "board_id": str(board.pk),
+                "publication_id": str(board.publication_id) if board.publication_id else "",
+                "question_key": context["question_key"],
+                "title": board.title,
+                "question_label": context["question_label"],
+                "page_index": context["page_index"],
+                "created_at": context["started_at"],
+                "updated_at": context["updated_at"],
+                "question_snapshot": context["question_snapshot"],
+                "companion_state": dict(board.companion_state) if isinstance(board.companion_state, dict) else {},
+                "scene_json": scene_json,
+                "svg": svg or "",
+                "preview_png_b64": preview_b64,
+                "stroke_count": int(board.stroke_count or 0),
+            }
+        )
+    totals: dict[str, int] = {}
+    backups: list[str] = []
+    step = max(1, int(batch_size))
+    for start in range(0, len(bundles), step):
+        batch = bundles[start : start + step]
+        status_code, body = _archive_sidecar_request(
+            "POST", "/v1/archive/migrate/legacy", {"boards": batch}, timeout=(5.0, 180.0)
+        )
+        if status_code != 200 or not body.get("ok"):
+            raise WhiteboardError(str(body.get("error") or "历史记录迁入失败"), status=status_code or 500)
+        for key, value in (body.get("totals") or {}).items():
+            try:
+                totals[key] = totals.get(key, 0) + int(value)
+            except (TypeError, ValueError):
+                continue
+        pre_backup = str(body.get("pre_migrate_backup") or "")
+        if pre_backup and pre_backup not in backups:
+            backups.append(pre_backup)
+    return {"ok": True, "boards": len(bundles), "totals": totals, "backups": backups}
+
+
+@csrf_exempt
+def archive_migrate_legacy_view(request: HttpRequest) -> HttpResponse:
+    if request.method != "POST":
+        return HttpResponseNotAllowed(["POST"])
+    rejected = _guard(request)
+    if rejected:
+        return rejected
+    try:
+        return JsonResponse(migrate_whiteboards_to_archive())
+    except WhiteboardError as exc:
+        return JsonResponse({"ok": False, "error": str(exc)}, status=exc.status)
+    except companion_client.SidecarUnavailableError as exc:
+        return _archive_sidecar_failure(exc)
