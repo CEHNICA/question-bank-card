@@ -6104,7 +6104,8 @@ def export_docx_view(request):
     rejected = _guard(request)
     if rejected:
         return rejected
-    if request.META.get("REMOTE_ADDR") not in {"127.0.0.1", "::1"}:
+    # 本机页面，或局域网里已配对的手机 / 平板（LanAccessMiddleware 验过凭据才挂 request.lan_device）
+    if request.META.get("REMOTE_ADDR") not in {"127.0.0.1", "::1"} and not getattr(request, "lan_device", None):
         return JsonResponse({"error": "导出需从本机题库页面发起"}, status=403)
     try:
         payload = _body(request, limit=MAX_BODY)

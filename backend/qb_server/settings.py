@@ -9,7 +9,12 @@ _IN_TEST = any(arg in {"test", "pytest"} for arg in sys.argv)
 TESTING = _IN_TEST
 SECRET_KEY = os.environ.get("QB_DJANGO_SECRET_KEY", "local-only-question-bank-card")
 DEBUG = os.environ.get("QB_DEBUG", "0") == "1"
-ALLOWED_HOSTS = ["127.0.0.1", "localhost", "testserver"]
+# 局域网访问：服务固定监听 0.0.0.0（见 start_question_bank.py），非回环请求统一由
+# qb_server.lan.LanAccessMiddleware 把关：来源网段、Host（只认 IP 字面量 / localhost /
+# *.ts.net）、配对凭据、接口白名单。Django 自己的 ALLOWED_HOSTS 不再二次限制，否则
+# 手机用局域网 IP 访问时会被 400 拦在中间件之前。设 QB_LAN=0 可退回只认本机 Host。
+LAN_ACCESS_ENABLED = os.environ.get("QB_LAN", "1").strip().lower() not in {"0", "false", "off"}
+ALLOWED_HOSTS = ["*"] if LAN_ACCESS_ENABLED else ["127.0.0.1", "localhost", "testserver"]
 INSTALLED_APPS = ["django.contrib.contenttypes", "core"]
 # 1.26.36（性能）：这三行中间件是补上来的，缺了它们这个软件会一直卡。
 # GZip：以前没开，/api/papers/<id> 那 2.7 MB 的试卷详情全是明文传输
@@ -17,7 +22,9 @@ INSTALLED_APPS = ["django.contrib.contenttypes", "core"]
 # ConditionalGet：配合静态资源的 ETag，浏览器手上已有的文件能变成一次 304，
 #       而不是每次开窗口重下 1.2 MB（app.js 483 KB + katex 266 KB + library.js 430 KB…）。
 # 顺序照 Django 文档：GZip 在 Common 前面，ConditionalGet 在 Common 后面。
+# LanAccessMiddleware 必须排第一：非回环请求先在这儿分诊，没放行的连视图都到不了。
 MIDDLEWARE = [
+    "qb_server.lan.LanAccessMiddleware",
     "qb_server.cors.LocalCorsMiddleware",
     "django.middleware.security.SecurityMiddleware",
     "django.middleware.gzip.GZipMiddleware",

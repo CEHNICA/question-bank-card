@@ -22,8 +22,9 @@ const boardAt = markup.indexOf('id="assistantWorkbench"');
 const listAt = markup.indexOf('id="libraryList"');
 assert.ok(boardAt > -1 && boardAt < listAt, "工作台住在题目列表上面，不是页面最后");
 // 工作台不能是另一个页面：仓库里不该多出一个只放它的 HTML。
+// pair.html 是局域网配对页（手机扫码后打开），和助手工作台无关。
 const pages = fs.readdirSync(__dirname).filter((name) => name.endsWith(".html")).sort();
-assert.deepEqual(pages, ["index.html", "library.html", "practice.html"], "页面就这三张，别为工作台再开一张");
+assert.deepEqual(pages, ["index.html", "library.html", "pair.html", "practice.html"], "页面就这几张，别为工作台再开一张");
 
 // ── 二、真的把它画出来 ──
 class FakeNode {

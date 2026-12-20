@@ -75,5 +75,10 @@ assert.ok(!/new\s+Function\s*\(/.test(source), "界面桥不能动态构造脚�
 assert.ok(!source.includes("XMLHttpRequest"), "当前页面只用 fetch；新增 XHR 时要同步补记录");
 assert.ok(source.includes('data-qb-agent-ui'), "Agent 在场提示必须标记出来，不能混进界面快照");
 assert.ok(source.includes("qb-agent-highlight"), "AI 看向某个控件时要有可见高亮");
+// 局域网设备（手机 / 平板）打开题库页时服务端答 403 local_only：界面桥要停下来，
+// 不能每两秒重试注册，白白耗电、刷日志。
+assert.ok(source.includes("let bridgeUnavailable = false;"), "界面桥要记住「服务端说不能用」");
+assert.ok(/if \(response\.status === 403\) \{[^}]*bridgeUnavailable = true;/.test(source), "收到 403 就停止注册重试");
+assert.ok(source.includes("if (bridgeUnavailable) return;"), "已停用后不再排注册定时器");
 
 console.log("UI bridge: helpers, page wiring, and no-eval guard: OK");

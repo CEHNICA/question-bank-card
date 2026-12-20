@@ -22,6 +22,7 @@
 <link rel="stylesheet" href="/tug-theme.css">
 <link rel="stylesheet" href="/static/plugins.css?v=3">
 <link rel="stylesheet" href="/static/feedback.css?v=1">
+<link rel="stylesheet" href="/static/lan-access-settings.css?v=1">
 <script>
 (function () {
   if (location.pathname === "/settings") {
@@ -140,6 +141,7 @@
         <button type="button" role="tab" data-settings-tab="settingsGeneral" aria-selected="true">API 配置</button>
         <button type="button" role="tab" data-settings-tab="settingsDisplay" aria-selected="false">显示与导出</button>
         <button type="button" role="tab" data-settings-tab="settingsTransfer" aria-selected="false">数据备份与迁移</button>
+        <button type="button" role="tab" data-settings-tab="settingsLan" aria-selected="false">局域网访问</button>
         <button type="button" role="tab" data-settings-tab="settingsPlugins" aria-selected="false">扩展</button>
         <button type="button" role="tab" data-settings-tab="settingsReview" aria-selected="false">帮助</button>
         <button type="button" role="tab" data-settings-tab="settingsFeedback" aria-selected="false">反馈</button>
@@ -188,6 +190,9 @@
         </div>
         <div id="settingsTransfer" class="settings-page" role="tabpanel" hidden>
           <div id="transferSettingsMount"></div>
+        </div>
+        <div id="settingsLan" class="settings-page" role="tabpanel" hidden>
+          <div id="lanAccessSettingsMount"></div>
         </div>
         <div id="settingsPlugins" class="settings-page" role="tabpanel" hidden>
           <div id="pluginsSettingsMount"></div>
@@ -1111,6 +1116,7 @@
   <script src="/static/api-settings.js" defer></script>
   <script src="/static/library-ai-settings.js" defer></script>
   <script src="/static/export-settings.js" defer></script>
+  <script src="/static/lan-access-settings.js" defer></script>
   <script src="/static/library-transfer.js" defer></script>
   <script src="/static/assistant-connect.js" defer></script>
   <script src="/static/companion-plugin-settings.js?v=2" defer></script>

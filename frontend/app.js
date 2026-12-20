@@ -8627,7 +8627,7 @@ if (typeof window !== "undefined" && typeof document !== "undefined") {
     requestAnimationFrame(action);
   }
 
-  const SETTINGS_HASHES = { settingsGeneral: "services", settingsDisplay: "display", settingsTransfer: "transfer", settingsPlugins: "plugins", settingsReview: "help", settingsFeedback: "feedback", settingsAbout: "about" };
+  const SETTINGS_HASHES = { settingsGeneral: "services", settingsDisplay: "display", settingsTransfer: "transfer", settingsLan: "lan", settingsPlugins: "plugins", settingsReview: "help", settingsFeedback: "feedback", settingsAbout: "about" };
   function settingsTabFromHash() {
     const hash = window.location.hash.slice(1);
     if (Object.hasOwn(SETTINGS_HASHES, hash)) return hash;
@@ -8639,6 +8639,7 @@ if (typeof window !== "undefined" && typeof document !== "undefined") {
     settingsGeneral: "配置整卷自动切题、看图读题和生成答案所用的服务。",
     settingsDisplay: "只改这台电脑上的显示和导出，不改题库里的题。",
     settingsTransfer: "换电脑、备份，或者把两台电脑的题库并到一起，都在这里。备份不联网，也不上传。",
+    settingsLan: "让同一 Wi-Fi 下的手机、平板用浏览器看题库、搜题、组卷和导出；默认关闭，只在这台电脑上能开。",
     settingsPlugins: "按需开启或免费安装官方扩展模块；未启用的插件不占用界面空间。",
     settingsReview: "先挑一种切题方式，别的随时能换。",
     settingsFeedback: "随手把有问题的界面截进反馈箱，攒好后统一写几句说明发给作者或导出发给其他人。",
@@ -8670,6 +8671,7 @@ if (typeof window !== "undefined" && typeof document !== "undefined") {
       }
     }
     if (id === "settingsTransfer") void window.LibraryTransfer?.refresh?.();
+    if (id === "settingsLan") void window.LanAccessSettings?.mount?.($("lanAccessSettingsMount"));
     if (id === "settingsPlugins") window.TugPlugins?.mount?.($("pluginsSettingsMount"));
     if (id === "settingsReview") void window.AssistantConnect?.mount?.($("settingsAiConnectMount"));
     if (id === "settingsFeedback") window.TugFeedback?.mount?.($("feedbackSettingsMount"));

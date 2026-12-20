@@ -278,7 +278,12 @@ def deliver(request, response, data: bytes, filename: str, *, count: int, pages:
     On a native save error return the already validated original attachment so
     the caller can download it without rendering again or losing the result.
     """
-    if request.headers.get("X-QB-Export-Delivery") != "configured" or not desktop_capable():
+    # 局域网里配对的手机 / 平板一律走浏览器下载：不许借这个头把文件写进电脑的导出目录。
+    if (
+        request.headers.get("X-QB-Export-Delivery") != "configured"
+        or not desktop_capable()
+        or getattr(request, "lan_device", None)
+    ):
         return response
     rejected = _guard(request, mutation=True)
     if rejected:

@@ -40,6 +40,9 @@
   let booted = false;
   let registered = false;
   let registering = false;
+  // 服务端明确说这页不能用界面桥（403，如手机 / 平板经局域网打开题库页）就停下来，
+  // 不再每两秒重试注册。
+  let bridgeUnavailable = false;
   let tabId = "";
   let revision = 0;
   let lastSnapshot = null;
@@ -1130,11 +1133,12 @@
   // ---------------------------------------------------------------- 与 Django 通信
 
   function scheduleRegister(delay = 1000) {
+    if (bridgeUnavailable) return;
     setTimeout(() => { void register(); }, Math.max(100, delay));
   }
 
   async function register() {
-    if (registering) return;
+    if (registering || bridgeUnavailable) return;
     registering = true;
     try {
       const response = await postJSON("/api/ui/page/register", {
@@ -1146,6 +1150,12 @@
         ready: document.readyState === "complete",
         viewport: { w: innerWidth, h: innerHeight, dpr: devicePixelRatio || 1 },
       });
+      if (response.status === 403) {
+        // 403 = 这页不准用界面桥（局域网设备打开 /library 时服务端答 local_only）。
+        // 重试也不会变，停掉注册。
+        bridgeUnavailable = true;
+        return;
+      }
       if (!response.ok) throw new Error("register " + response.status);
       registered = true;
       pollDelay = 50;
