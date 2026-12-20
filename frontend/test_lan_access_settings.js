@@ -23,6 +23,7 @@ assert.match(urls, /static\/lan-access-settings\.css/, "样式表路由存在");
 assert.match(css, /\.lan-qr\s*\{[^}]*width:\s*132px/, "二维码有固定尺寸");
 assert.match(css, /\.lan-access-code\s*\{[^}]*font-variant-numeric:\s*tabular-nums/, "配对码等宽数字");
 assert.doesNotMatch(source, /localStorage|sessionStorage|document\.cookie/, "设置页不把设备凭据写进浏览器存储");
+assert.match(source, /手写白板/, "设置页的说明里写明局域网也能写手写白板");
 // 手机配对成功要进 Eagle 工作台（现行界面）；经典题库页 /library 早已废弃，不该再让手机落进去。
 const pair = fs.readFileSync(path.join(__dirname, "pair.html"), "utf8");
 assert.match(pair, /window\.location\.replace\("\/eagle"\)/, "配对成功后进 Eagle 工作台");

@@ -761,6 +761,8 @@ _LIBRARY_SOLUTION_IMAGE = re.compile(rf"^/api/library/{_UUID}/solution-images/{_
 _LIBRARY_EVIDENCE = re.compile(rf"^/api/library/{_UUID}/evidence/[A-Za-z0-9_.-]+$")
 _DOCUMENT_PAGE = re.compile(rf"^/api/documents/{_UUID}/pages/\d+/preview$")
 _DRAFT_ITEM = re.compile(rf"^/api/library/drafts/{_UUID}$")
+_WHITEBOARD_ITEM = re.compile(rf"^/api/whiteboards/{_UUID}$")
+_WHITEBOARD_PREVIEW = re.compile(rf"^/api/whiteboards/{_UUID}/preview\.png$")
 
 #: 免凭据就能打开的路径（静态配对页）
 PUBLIC_PATHS = frozenset({"/pair"})
@@ -777,32 +779,37 @@ def is_public(method: str, path: str) -> bool:
 
 
 def request_allowed(method: str, path: str) -> bool:
-    """已配对的局域网设备能做什么：看题库、搜题、勾选、组卷、导出 Word / PDF。
+    """已配对的局域网设备能做什么：看题库、搜题、勾选、组卷、导出 Word / PDF，以及在平板/手机上写白板。
 
-    设置、凭据、更新、备份、剪贴板、AI 答题这些本机专属接口一律不在名单里。
+    设置、凭据、更新、备份、剪贴板、AI 答题、白板 AI 伴侣这些本机专属接口一律不在名单里。
     """
     method = (method or "").upper()
     path = path or "/"
     if method in {"GET", "HEAD"}:
-        # 题库工作台（Eagle 现代视图）及它的排版预览 iframe；/library 经典页早已废弃，不再对局域网开放
-        if path in {"/eagle", "/eagle/", "/eagle-print-preview.html"}:
+        # 题库工作台（Eagle 现代视图）及它的排版预览 iframe、手写白板；/library 经典页早已废弃，不再对局域网开放
+        if path in {"/eagle", "/eagle/", "/eagle-print-preview.html", "/whiteboard", "/whiteboard/"}:
             return True
         if _STATIC_PATH.match(path) and ".." not in path and _STATIC_EXT.search(path):
             return True
         if path in {"/api/health", "/api/library", "/api/library/folders", "/api/library/tags", "/api/library/tag-groups",
-                    "/api/papers", "/api/sync/revision", "/api/lan/device"}:
+                    "/api/papers", "/api/sync/revision", "/api/lan/device", "/api/whiteboards"}:
             return True
         if path in {"/api/library/drafts"} or _DRAFT_ITEM.match(path):
             return True
         if any(
             pattern.match(path)
             for pattern in (_LIBRARY_ITEM, _LIBRARY_SOLUTION, _LIBRARY_IMAGE, _LIBRARY_SOLUTION_IMAGE,
-                            _LIBRARY_EVIDENCE, _DOCUMENT_PAGE)
+                            _LIBRARY_EVIDENCE, _DOCUMENT_PAGE, _WHITEBOARD_ITEM, _WHITEBOARD_PREVIEW)
         ):
             return True
         return False
-    if method in {"POST", "PUT", "DELETE"}:
+    if method in {"POST", "PUT", "PATCH", "DELETE"}:
         if path in {"/api/library/batch", "/api/library/export-docx", "/api/library/export-pdf", "/api/library/drafts"}:
+            return True
+        # 白板：平板/手机可以新建、保存、删除自己的画板；AI 伴侣、存为解析图等仍只限本机
+        if method == "POST" and path == "/api/whiteboards":
+            return True
+        if method in {"PUT", "PATCH", "DELETE"} and _WHITEBOARD_ITEM.match(path):
             return True
         return bool(_DRAFT_ITEM.match(path))
     return False

@@ -361,6 +361,19 @@ class AddressAndRuleTests(SimpleTestCase):
             ("GET", f"/api/documents/{QUESTION}/pages/3/preview"),
             ("POST", "/api/library/export-docx"),
             ("POST", "/api/library/export-pdf"),
+            # 手写白板：平板 / 手机可看、可写、可存
+            ("GET", "/whiteboard"),
+            ("GET", "/whiteboard/"),
+            ("GET", "/whiteboard.js"),
+            ("GET", "/whiteboard-ink-engine.js"),
+            ("GET", "/whiteboard/whiteboard.css"),
+            ("GET", "/api/whiteboards"),
+            ("POST", "/api/whiteboards"),
+            ("GET", f"/api/whiteboards/{QUESTION}"),
+            ("PUT", f"/api/whiteboards/{QUESTION}"),
+            ("PATCH", f"/api/whiteboards/{QUESTION}"),
+            ("DELETE", f"/api/whiteboards/{QUESTION}"),
+            ("GET", f"/api/whiteboards/{QUESTION}/preview.png"),
         ]
         for method, path in allowed:
             with self.subTest(method=method, path=path):
@@ -395,6 +408,18 @@ class AddressAndRuleTests(SimpleTestCase):
             ("GET", "/api/lan/settings"),
             ("PUT", "/api/library"),
             ("GET", f"/api/library/{QUESTION}/solution-images/not-a-uuid"),
+            # 白板里的 AI 伴侣、存为解析图、上传贴纸、监控投屏页面都只限本机
+            ("GET", "/api/whiteboards/companion/status"),
+            ("GET", "/api/whiteboards/companion/settings"),
+            ("GET", "/api/whiteboards/companion/avatar"),
+            ("POST", f"/api/whiteboards/{QUESTION}/companion/check"),
+            ("POST", f"/api/whiteboards/{QUESTION}/companion/prethink"),
+            ("POST", f"/api/whiteboards/{QUESTION}/save-solution-image"),
+            ("GET", "/api/whiteboards/companion/monitor/stream"),
+            ("GET", "/whiteboard/monitor"),
+            ("POST", f"/api/whiteboards/{QUESTION}"),
+            ("GET", "/api/whiteboards/not-a-uuid"),
+            ("GET", f"/api/whiteboards/{QUESTION}/preview.png/extra"),
         ]
         for method, path in denied:
             with self.subTest(method=method, path=path):
@@ -594,6 +619,50 @@ class LanGatewayTests(LanStateTestCase, TestCase):
         device = self.lan("get", "/api/lan/device")
         self.assertEqual(device.status_code, 200)
         self.assertEqual(device.json()["device"]["name"], "测试手机")
+
+    def test_paired_tablet_can_open_write_and_save_a_whiteboard(self):
+        """平板 / 手机在局域网里能开白板、落笔保存；AI 伴侣和存为解析图仍只限本机。"""
+        self.enable()
+        self.assertEqual(self.pair_phone(name="测试平板").status_code, 200)
+        page = self.lan("get", "/whiteboard")
+        self.assertEqual(page.status_code, 200)
+        self.assertEqual(page["Content-Type"].split(";")[0], "text/html")
+        self.assertEqual(self.lan("get", "/whiteboard.js").status_code, 200)
+        listed = self.lan("get", "/api/whiteboards?standalone=1")
+        self.assertEqual(listed.status_code, 200)
+        self.assertTrue(listed.json()["ok"])
+        created = self.lan(
+            "post", "/api/whiteboards", data=json.dumps({"publication_id": None, "paper_style": "grid"}),
+            content_type="application/json", HTTP_X_QB_REQUEST="1",
+        )
+        self.assertEqual(created.status_code, 201, created.content[:200])
+        board_id = created.json()["board"]["id"]
+        saved = self.lan(
+            "put", f"/api/whiteboards/{board_id}",
+            data=json.dumps({"title": "平板随笔", "stroke_count": 3,
+                             "svg": "<svg xmlns='http://www.w3.org/2000/svg'></svg>"}),
+            content_type="application/json", HTTP_X_QB_REQUEST="1",
+        )
+        self.assertEqual(saved.status_code, 200, saved.content[:200])
+        self.assertEqual(saved.json()["board"]["title"], "平板随笔")
+        fetched = self.lan("get", f"/api/whiteboards/{board_id}")
+        self.assertEqual(fetched.status_code, 200)
+        self.assertEqual(fetched.json()["board"]["stroke_count"], 3)
+        self.assertEqual(self.lan("get", f"/api/whiteboards/{board_id}/preview.png").status_code, 404,
+                         "没画过预览图的板走到视图自己报 404，而不是被网关 403")
+        removed = self.lan("delete", f"/api/whiteboards/{board_id}", HTTP_X_QB_REQUEST="1")
+        self.assertEqual(removed.status_code, 200)
+        for method, path in (
+            ("get", "/api/whiteboards/companion/status"),
+            ("get", "/api/whiteboards/companion/settings"),
+            ("post", f"/api/whiteboards/{board_id}/save-solution-image"),
+            ("get", "/whiteboard/monitor"),
+        ):
+            with self.subTest(path=path):
+                extra = {"HTTP_X_QB_REQUEST": "1", "content_type": "application/json"} if method == "post" else {}
+                response = self.lan(method, path, **extra)
+                self.assertEqual(response.status_code, 403)
+                self.assertIn("局域网访问只开放", response.json()["error"])
 
     def test_paired_phone_is_still_shut_out_of_local_only_features(self):
         self.enable()

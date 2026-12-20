@@ -1,7 +1,7 @@
 (() => {
   "use strict";
   // 设置 → 局域网访问：开关、地址与二维码、配对码倒计时、已配对设备。
-  // 接口都只认本机回环 + X-QB-Request + JSON；手机 / 平板只走 /pair 和 /library。
+  // 接口都只认本机回环 + X-QB-Request + JSON；手机 / 平板只走 /pair、/eagle 和手写白板。
   const API = "/api/lan";
   const POLL_MS = 20000;
   const TICK_MS = 1000;
@@ -22,7 +22,7 @@
     <div class="lan-access-head">
       <div class="lan-access-copy">
         <h3 id="lanAccessTitle">局域网访问</h3>
-        <p class="settings-description">让连在同一个 Wi-Fi 下的手机、平板用浏览器看题库、搜题、勾选组卷，并把试卷导出成 Word 或 PDF 下载。默认关闭；开关和配对码只在这台电脑的设置页里显示，手机、平板改不了。</p>
+        <p class="settings-description">让连在同一个 Wi-Fi 下的手机、平板用浏览器看题库、搜题、勾选组卷，把试卷导出成 Word 或 PDF 下载，还能在平板或手机上直接写手写白板（自动存回电脑）。默认关闭；开关和配对码只在这台电脑的设置页里显示，手机、平板改不了。</p>
       </div>
       <label class="lan-switch" for="lanAccessToggle">
         <input id="lanAccessToggle" type="checkbox" role="switch" disabled>
@@ -64,8 +64,8 @@
     <details class="lan-access-help">
       <summary>能做什么、不能做什么</summary>
       <ul class="lan-access-rules">
-        <li><strong>能用：</strong>浏览和搜索题库、看题与解析、勾选题目进试卷篮、组卷、把试卷导出成 Word / PDF 下载到手机里。</li>
-        <li><strong>不能碰：</strong>设置、API 密钥、备份迁移、更新、剪贴板、AI 生成这些本机功能，局域网设备一律进不来。</li>
+        <li><strong>能用：</strong>浏览和搜索题库、看题与解析、勾选题目进试卷篮、组卷、把试卷导出成 Word / PDF 下载到手机里；在平板或手机上打开手写白板（Eagle 主菜单 → 手写白板）落笔演草，自动存回电脑，和电脑端共用同一批草稿。</li>
+        <li><strong>不能碰：</strong>设置、API 密钥、备份迁移、更新、剪贴板、AI 生成、白板里的 AI 伴学与「存为解析配图」这些本机功能，局域网设备一律进不来。</li>
         <li><strong>凭据：</strong>设备凭据存在那台手机的浏览器里，电脑上只留 SHA-256 摘要；在下面「移除」或关掉开关，设备就进不来了。</li>
         <li><strong>手机打不开时：</strong>先确认手机和电脑连的是同一个 Wi-Fi；Windows 第一次开启时防火墙会弹窗，请点「允许」（或放行 Python 在「专用网络」上的访问）。</li>
       </ul>
