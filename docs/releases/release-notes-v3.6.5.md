@@ -23,4 +23,4 @@
 
 - 主仓新增 `backend/core/test_ai_safety_unavailable.py`，覆盖审核类 503 文案与 `provider/model` 透出、短退避重试、兜底冷却及新版 Sidecar 文案保留。
 - 闭源伴学仓库新增 `tests/test_llm_transient.py`（6 项），覆盖同步/流式审核 503 分类、退避重试与普通 503 文案。
-- 发版前复核前后端、官网版本检查与闭源仓库测试门禁。
+- 发版前复核前后端、官网版本检查、`ruff` / `ruff format` / `mypy`（121 文件）与闭源仓库测试门禁。

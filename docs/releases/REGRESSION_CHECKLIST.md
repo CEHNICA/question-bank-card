@@ -178,7 +178,7 @@
 
 ## 七、v3.6.5 回归项（2026-12-19）
 
-门禁基线（v3.6.5）：主仓后端 `manage.py test core --noinput` **3782 通过 / 12 跳过 / 0 失败**；前端 `node --test frontend/test_*.js` **968 通过 / 0 失败 / 0 跳过**；官网 `node --test website/test_version_inject.mjs` **13/13**、`check_hero_copy.py` ALL CHECKS PASSED；`ruff` / `ruff format` 通过。闭源伴学仓库 Python unittest **37/37**、JS `node --test tests/test_*.js` **5/5**、`ruff check` 通过。
+门禁基线（v3.6.5）：主仓后端 `manage.py test core --noinput` **3782 通过 / 12 跳过 / 0 失败**；前端 `node --test frontend/test_*.js` **968 通过 / 0 失败 / 0 跳过**；官网 `node --test website/test_version_inject.mjs` **13/13**、`check_hero_copy.py` ALL CHECKS PASSED；`ruff` / `ruff format` / `mypy`（121 文件）通过。闭源伴学仓库 Python unittest **37/37**、JS `node --test tests/test_*.js` **5/5**、`ruff check` 通过。
 
 ### G1 AI 伴学 503 审核节点不可用与白板进出卡顿
 

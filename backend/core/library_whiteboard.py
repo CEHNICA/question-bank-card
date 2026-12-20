@@ -688,10 +688,8 @@ def _format_sse(event: str, data: dict[str, Any]) -> str:
     return f"event: {event}\ndata: {json.dumps(data, ensure_ascii=False)}\n\n"
 
 
-def _humanize_sidecar_errors(payload: object) -> object:
+def _humanize_sidecar_errors(payload: dict[str, Any]) -> dict[str, Any]:
     """Sidecar 会把上游错误原文直接透传：只把「审核节点 503」翻成人话，其余原样。"""
-    if not isinstance(payload, dict):
-        return payload
     for key in ("error", "message", "detail"):
         value = payload.get(key)
         if isinstance(value, str) and value:
