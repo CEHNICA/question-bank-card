@@ -746,7 +746,7 @@
         answer_space: answerSpace,
         student_info: document.getElementById('exportStudentInfo')?.checked !== false,
         pagination: pagination === 'keep' ? 'keep' : 'compact',
-        option_layout: ['auto', 'four', 'two', 'vertical'].includes(optionLayout) ? optionLayout : 'auto',
+        option_layout: ['auto', 'four', 'two', 'vertical', 'tab'].includes(optionLayout) ? optionLayout : 'auto',
         figure_align: figureAlign,
         group_mode: groupMode,
         paper_spec: paperSpec,

@@ -7,7 +7,8 @@
   "use strict";
   const MM = 96 / 25.4;
   const PAGE_WIDTH = 210 * MM, BODY_WIDTH = 178 * MM, BODY_HEIGHT = 261 * MM;
-  const choices = new Set(["auto", "single_row", "four", "two", "vertical"]);
+  // tab 是 Word 导出方式（制表位对齐，不建表格，兼容 EE）；预览按 auto 排，所以 requestedColumns 返回 0。
+  const choices = new Set(["auto", "single_row", "four", "two", "vertical", "tab"]);
   // 留白统一用毫米数。旧草稿存的是 none/small/medium/large，这里继续认。
   const writingSpace = Object.freeze({ none: 0, small: 12, medium: 30, large: 60 });
   const SPACE_MAX = 200;

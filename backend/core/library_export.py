@@ -4393,6 +4393,118 @@ def _option_columns(item, options, *, text_width_mm=178):
     return 1
 
 
+def _tab_option_columns(item, options, *, text_width_mm=178):
+    """「制表位对齐（兼容 EE）」排几栏：放得下才排多栏，放不下就退竖排（1）。
+
+    EE 导入 Word 时会把 ``<w:tbl>`` 当表格接管并套上默认边框 —— Word 里
+    ``w:tblBorders = nil`` 只是不画线，表格对象还在。制表位这条路一个表格都
+    不用：整行一个段落，栏与栏之间是 ``\\t``。竖排（单栏）也是纯段落，
+    所以放不下的题退回竖排，对 EE 同样安全。
+
+    只要有一个选项带图、带嵌套表、多段、换行 / 制表符、独立公式块或
+    转换不了的公式，就整道题退竖排 —— 混排（有的栏是制表位、有的是图）
+    会算不准栏宽。
+    """
+    values = item["content"].get("options") or {}
+    letters = [
+        key
+        for key in "ABCDEFGH"
+        if str(values.get(key) or "").strip() or any(image["slot"] == key for image in item["images"])
+    ]
+    if len(letters) < 2:
+        return 1
+    em_mm = options["font_size"] * 25.4 / 72.0
+    widths = {}
+    for letter in letters:
+        if any(image["slot"] == letter for image in item["images"]):
+            return 1
+        blocks = item["fields"].get(f"options.{letter}", [])
+        if blocks and (len(blocks) != 1 or blocks[0]["type"] != "text"):
+            return 1
+        width = _option_label_indent_mm(letter, options["font_size"])
+        for segment in blocks[0]["segments"] if blocks else []:
+            if segment.get("display") or segment.get("displayGroup"):
+                return 1
+            if segment["type"] == "math":
+                if segment.get("omml") is None:
+                    return 1
+                extent = _math_extent(segment["omml"])
+                if extent[1] > 2.6:
+                    return 1
+                width += extent[0] * em_mm
+            elif segment["type"] == "text":
+                raw = segment["raw"]
+                if any(ch in raw for ch in "\r\n\t"):
+                    return 1
+                width += _text_em(raw) * em_mm
+            elif segment["type"] != "delimiter":
+                width += 4.5 * em_mm
+        widths[letter] = width
+    # 栏数先听预览 / 选项的（跟 auto 一样），放不下再往下降：4 → 2 → 竖排。
+    preferred = _option_columns(item, options, text_width_mm=text_width_mm)
+    candidates = []
+    for count in (preferred, 2):
+        if count > 1 and count not in candidates:
+            candidates.append(count)
+    for count in candidates:
+        column_mm = _option_column_width_mm(count, text_width_mm)
+        # 留 1 毫米余量：估宽已经偏保守，Word 的字体度量还会再差一点。
+        # 超出去的那一栏 Word 会把折行甩到下一栏上，不如退一档。
+        if max(widths.values()) <= column_mm - 1.0:
+            return count
+    return 1
+
+
+def _write_tab_options(document, item, size, columns, *, text_width_mm=178, base_indent_mm=0.0):
+    """把选择题选项写成纯段落：标签 + 制表位对齐各栏，全程不建表格。
+
+    布局照抄预览里的 ``.qb-options``：选项区左边缩进 2em，每栏宽
+    ``_option_column_width_mm``，栏间 2em 间隙；每个选项的标签落在栏首，
+    正文落在「栏首 + 标签宽 + 0.3em」那一列，选项之间用一个 ``\\t`` 跳到
+    下一栏的栏首。段落的制表位按位置升序登记，所以每个 ``\\t`` 都落在
+    下一个还没用过的位置上。
+
+    调用前 ``_tab_option_columns`` 已经确认这道题每个选项都放得进一栏
+    （没有图、表、多段、换行），这里不用再做块级排版。
+    """
+    from docx.shared import Mm, Pt
+
+    letters = [
+        key
+        for key in "ABCDEFGH"
+        if f"options.{key}" in item["fields"] or any(image["slot"] == key for image in item["images"])
+    ]
+    columns = max(1, int(columns or 1))
+    base_indent = float(base_indent_mm or 0.0)
+    avail_text_width_mm = text_width_mm - base_indent
+    column_mm = _option_column_width_mm(columns, avail_text_width_mm)
+    stride = column_mm + OPTION_COLUMN_GAP_MM
+    list_left = base_indent + OPTION_LIST_INDENT_MM
+
+    for start in range(0, len(letters), columns):
+        row = letters[start : start + columns]
+        paragraph = document.add_paragraph()
+        fmt = paragraph.paragraph_format
+        fmt.left_indent = Mm(list_left)
+        fmt.first_line_indent = Mm(0)
+        _line_spacing(paragraph, size * LINE_SPACING)
+        # 段后距跟竖排选项一致（预览 .qb-options 的行距 0.1em），
+        # 不继承 Normal 的 3 磅，否则每一行都比竖排胖一截。
+        fmt.space_after = Pt(size * PREVIEW_OPTION_ROW_GAP_EM)
+        for index, letter in enumerate(row):
+            column_start = list_left + index * stride
+            # 标签 → 正文的制表位；栏尾再给下一栏的栏首留一个。
+            fmt.tab_stops.add_tab_stop(Mm(column_start + _option_label_indent_mm(letter, size)))
+            if index < len(row) - 1:
+                fmt.tab_stops.add_tab_stop(Mm(column_start + stride))
+            _font(paragraph.add_run(letter + "."), size)
+            _font(paragraph.add_run("\t"), size)
+            for block in item["fields"].get(f"options.{letter}", []):
+                _write_segments(paragraph, block.get("segments") or [], size)
+            if index < len(row) - 1:
+                _font(paragraph.add_run("\t"), size)
+
+
 def _write_compact_options(document, item, size, columns, *, text_width_mm=178, figures=None, base_indent_mm=0.0):
     from docx.oxml import OxmlElement
     from docx.oxml.ns import qn
@@ -5681,8 +5793,23 @@ def _document(captured, title, options, mode):
                             text_width_mm=eff_text_width_mm,
                         )
                         block_fig_cursor += blk_only_count
+            requested_layout = options.get("option_overrides", {}).get(
+                item["id"], options.get("option_layout", "auto")
+            )
             columns = _option_columns(item, options, text_width_mm=eff_text_width_mm) if not image_body else 1
-            if columns > 1:
+            if not image_body and requested_layout == "tab":
+                # 「制表位对齐（兼容 EE）」：一个表格都不建，放不下就退竖排。
+                columns = _tab_option_columns(item, options, text_width_mm=eff_text_width_mm)
+            if columns > 1 and requested_layout == "tab":
+                _write_tab_options(
+                    document,
+                    item,
+                    size,
+                    columns,
+                    text_width_mm=text_width_mm,
+                    base_indent_mm=base_indent_mm,
+                )
+            elif columns > 1:
                 _write_compact_options(
                     document,
                     item,
