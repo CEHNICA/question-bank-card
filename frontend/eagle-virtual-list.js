@@ -191,8 +191,8 @@
       typeof options.isAnalysisExpanded === "function" ? Boolean(options.isAnalysisExpanded(q.id)) : false;
     const renderCardHtml = (q, mode) =>
       typeof options.renderItemHtml === "function" ? options.renderItemHtml(q, mode) : "";
-    const runKaTeX = (el) => {
-      if (typeof options.triggerKaTeX === "function") options.triggerKaTeX(el);
+    const runKaTeX = (el, scope) => {
+      if (typeof options.triggerKaTeX === "function") options.triggerKaTeX(el, scope || el);
     };
     const onPositionChange = (currentOneBased, total) => {
       if (typeof options.onPositionChange === "function") {
@@ -329,15 +329,17 @@
       const needStemMath = Boolean(stemEl && cachedStem === null);
       const needAnaMath = Boolean(expanded && anaBox && cachedAna === null);
 
-      if (needStemMath || needAnaMath) {
-        runKaTeX(cardEl);
-        if (needStemMath && stemEl && stemKey) {
-          formulaCache.set(stemKey, stemEl.innerHTML);
-        }
-        if (needAnaMath && anaBox && anaKey) {
-          anaBox.dataset.katexDone = "true";
-          formulaCache.set(anaKey, anaBox.innerHTML);
-        }
+      // 只排真正要显示的容器：整张卡片交给 renderMathInElement 时，折叠的解析框
+      // 还挂在离屏/脱离文档的子树上，getComputedStyle 看不出 hidden，会把里面的
+      // 公式全排一遍（实测单卡多出上千个 KaTeX 节点，挂载时量高直接卡掉 300ms）。
+      if (needStemMath && stemEl) {
+        runKaTeX(cardEl, stemEl);
+        if (stemKey) formulaCache.set(stemKey, stemEl.innerHTML);
+      }
+      if (needAnaMath && anaBox) {
+        runKaTeX(cardEl, anaBox);
+        anaBox.dataset.katexDone = "true";
+        if (anaKey) formulaCache.set(anaKey, anaBox.innerHTML);
       }
     }
 

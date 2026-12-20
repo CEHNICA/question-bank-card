@@ -5394,8 +5394,8 @@ $("selectedViewCount").textContent = String(state.basket.length);
         .filter(([, value]) => value !== null)),
       student_info: options.student_info !== false,
       pagination: options.pagination === "keep" ? "keep" : "compact",
-      option_layout: ["auto", "four", "two", "vertical"].includes(options.option_layout) ? options.option_layout : "auto",
-      option_overrides: Object.fromEntries(Object.entries(options.option_overrides || {}).filter(([, value]) => ["auto", "four", "two", "vertical"].includes(value))),
+      option_layout: ["auto", "four", "two", "vertical", "tab"].includes(options.option_layout) ? options.option_layout : "auto",
+      option_overrides: Object.fromEntries(Object.entries(options.option_overrides || {}).filter(([, value]) => ["auto", "four", "two", "vertical", "tab"].includes(value))),
       question_breaks: Array.isArray(options.question_breaks) ? [...new Set(options.question_breaks.filter(id => typeof id === "string"))] : [],
       figure_align: figureAlign,
       figure_overrides: normalizeFigureOverrides(options.figure_overrides),
@@ -6560,7 +6560,7 @@ if (ui.printOrigin.checked && origin) (block.querySelector(".qb-stem-body") || b
     });
     const optionLayout = node("select", "print-single-layout");
     optionLayout.setAttribute("aria-label", `第 ${number} 题选项排版`);
-    [["", "跟随全卷"], ["auto", "自动排版"], ["four", "一行四个"], ["two", "两行两个"], ["vertical", "四个选项竖排"]].forEach(([value, label]) => {
+    [["", "跟随全卷"], ["auto", "自动排版"], ["four", "一行四个"], ["two", "两行两个"], ["vertical", "四个选项竖排"], ["tab", "制表位对齐（兼容 EE）"]].forEach(([value, label]) => {
       const choice = node("option", "", label); choice.value = value; optionLayout.append(choice);
     });
     optionLayout.value = printState.optionOverrides[item.id] || "";

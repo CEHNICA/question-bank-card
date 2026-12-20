@@ -54,6 +54,14 @@ class LibrarySourceTests(TestCase):
     def detail(self, publication=None, **params):
         return Client().get(f"/api/library/{(publication or self.first).id}", params)
 
+    def test_light_detail_only_returns_link_metadata(self):
+        # 右栏对齐链接只需要 links / 名称 / 备注：轻量接口不要算同源检索和整套详情。
+        body = self.detail(light="1").json()
+        self.assertEqual(set(body), {"publication"})
+        self.assertEqual(set(body["publication"]), {"id", "links", "display_name", "note"})
+        self.assertEqual(body["publication"]["id"], str(self.first.id))
+        self.assertEqual(body["publication"]["links"], [])
+
     def test_prose_layout_matches_but_each_source_keeps_its_own_history(self):
         second = self.publication(stem="若$x+1=3$, 求$x$的值.()", origin="另一份资料的题源")
         old = self.publication(question=second.question, content=second.content, version=2, status="superseded")

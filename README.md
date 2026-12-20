@@ -64,7 +64,7 @@
 
 <p align="right"><sub>所有截图均采自本机实跑环境，隐私脱敏说明见 <a href="docs/assets/screenshots/README.md">截图与演示说明</a>。</sub></p>
 
-## 核心能力 · `v3.6.4`
+## 核心能力 · `v3.6.5`
 
 <table>
   <tr>
@@ -77,7 +77,7 @@
     <td width="50%" valign="top">
       <h3>2. <code>/eagle</code> 万题级档案工作台</h3>
       <p>
-        内置连续虚拟滚动、KaTeX 缓存与 SQLite FTS5 全文检索，上万道题依旧秒开秒搜。<code>v3.6.0</code> 新增<strong>卡片 / 紧凑速览</strong>双视图切换、改标签/评星/答案原位锚定不跳顶、双击 Quick Look 放大审题，以及全站统一 <code>Ctrl+Z</code> 撤销服务；<code>v3.6.1</code> 补齐紧凑视图选中绿框与行内「展开」就地题卡，并支持 CLI / MCP 将清稿图写回题卡配图；<code>v3.6.2</code> 补上录题卡住时的进度与可点出口（停滞提示、跳过等待改为手工切题、文字模型提醒与「复制诊断信息」）；<code>v3.6.3</code> 选配图菜单新增「解析」（快捷键 <code>P</code>），并合入 MCP / CLI 工具分层、批量改草稿题、仅收档、清稿图暂存审阅与资料级交接单；<code>v3.6.4</code> 修复空选项 <code>D.</code>、欢迎页叠层、白板返回闪跳并新增伴学提示左手快捷键 <code>Q / W</code>，同时加固 P2 真模型工作台与无锚点解析配图同步。
+        内置连续虚拟滚动、KaTeX 缓存与 SQLite FTS5 全文检索，上万道题依旧秒开秒搜。<code>v3.6.0</code> 新增<strong>卡片 / 紧凑速览</strong>双视图切换、改标签/评星/答案原位锚定不跳顶、双击 Quick Look 放大审题，以及全站统一 <code>Ctrl+Z</code> 撤销服务；<code>v3.6.1</code> 补齐紧凑视图选中绿框与行内「展开」就地题卡，并支持 CLI / MCP 将清稿图写回题卡配图；<code>v3.6.2</code> 补上录题卡住时的进度与可点出口（停滞提示、跳过等待改为手工切题、文字模型提醒与「复制诊断信息」）；<code>v3.6.3</code> 选配图菜单新增「解析」（快捷键 <code>P</code>），并合入 MCP / CLI 工具分层、批量改草稿题、仅收档、清稿图暂存审阅与资料级交接单；<code>v3.6.4</code> 修复空选项 <code>D.</code>、欢迎页叠层、白板返回闪跳并新增伴学提示左手快捷键 <code>Q / W</code>，同时加固 P2 真模型工作台与无锚点解析配图同步；<code>v3.6.5</code> 单独区分内容安全审核 503 提示并透出服务商/模型、压缩伴学题图，同时优化进入白板与返回题库的卡顿。
       </p>
     </td>
   </tr>
@@ -112,8 +112,8 @@ flowchart LR
 
 ### 1. Windows 安装与启动
 
-- **图形安装版（推荐）**：前往 [题有据官网](https://tiyouju.com) 或 [GitHub Releases](https://github.com/CEHNICA/question-bank-card/releases/latest) 下载 `TiYouJu-Setup-3.6.4.exe`（当前用户安装、无需管理员、支持覆盖升级，卸载保留本地题库）。
-- **免安装便携版**：下载 `QuestionBankCard-3.6.4-portable.zip` 解压即用，与安装版共用本机用户数据目录。
+- **图形安装版（推荐）**：前往 [题有据官网](https://tiyouju.com) 或 [GitHub Releases](https://github.com/CEHNICA/question-bank-card/releases/latest) 下载 `TiYouJu-Setup-3.6.5.exe`（当前用户安装、无需管理员、支持覆盖升级，卸载保留本地题库）。
+- **免安装便携版**：下载 `QuestionBankCard-3.6.5-portable.zip` 解压即用，与安装版共用本机用户数据目录。
 - **PowerShell 一行安装**：
 
 ```powershell
@@ -163,7 +163,7 @@ irm https://github.com/CEHNICA/question-bank-card/releases/latest/download/insta
 .\dev.ps1 -Task check
 
 # 本地构建隔离打包目录与 Inno Setup 安装包（需与 backend/core/version.py 一致）
-.\dev.ps1 -Task build -Version 3.6.4
+.\dev.ps1 -Task build -Version 3.6.5
 ```
 
 更多说明见 [开发环境说明](docs/开发环境.md) 与 [CONTRIBUTING.md](CONTRIBUTING.md)。
@@ -171,10 +171,11 @@ irm https://github.com/CEHNICA/question-bank-card/releases/latest/download/insta
 </details>
 
 <details>
-<summary><strong>近期里程碑版本速查（v3.6.4 → v2.0.0）</strong></summary>
+<summary><strong>近期里程碑版本速查（v3.6.5 → v2.0.0）</strong></summary>
 
 <br />
 
+- **v3.6.5** — AI 伴学 503 审核节点不可用提示不再误报「上游繁忙」并透出服务商/模型、题图发送前压缩；优化进入白板与返回题库卡顿；闭源伴学引擎同步升级 `3.5.5`
 - **v3.6.4** — 修复 3 选项题空 `D.`（#119）、欢迎页叠层（#120）、白板返回闪跳（#121），伴学提示新增左手快捷键 `Q / W`（#122）并加固 P2 工作台与解析配图同步
 - **v3.6.3** — 选配图菜单新增「解析」（快捷键 `P`）；AI 助手 CLI / MCP 工具分层、批量改草稿题、仅收档、清稿图暂存审阅与资料级交接单
 - **v3.6.2** — 录题卡住时给出可点的出口与停滞提示、文字模型提前讲清后果、录题助手新增「复制诊断信息」
@@ -195,7 +196,7 @@ irm https://github.com/CEHNICA/question-bank-card/releases/latest/download/insta
 
 <br />
 
-当前公开的 `3.6.4` 安装包尚未数字签名。仓库已预留 SignPath 接口，但配置接口不等于已获得签名证书。详细构建与签名策略见 [CODE_SIGNING_POLICY.md](CODE_SIGNING_POLICY.md) 与 [PRIVACY.md](PRIVACY.md)。
+当前公开的 `3.6.5` 安装包尚未数字签名。仓库已预留 SignPath 接口，但配置接口不等于已获得签名证书。详细构建与签名策略见 [CODE_SIGNING_POLICY.md](CODE_SIGNING_POLICY.md) 与 [PRIVACY.md](PRIVACY.md)。
 
 提交公开 Issue 或讨论时，请勿附带真实学生姓名 / 手写隐私信息、本地题库 `.sqlite3`、运行日志或任何 API 密钥。
 

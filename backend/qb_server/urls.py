@@ -7,6 +7,7 @@ from core import (
     export_preferences,
     feedback_views,
     knowledge_graph_views,
+    lan_views,
     library_browse,
     library_clipboard,
     library_drafts,
@@ -34,6 +35,8 @@ from core import (
 urlpatterns = [
     path("", views.index_page),
     path("library", views.library_page),
+    # 局域网配对页：手机 / 平板扫电脑上的二维码打开，输入配对码后跳到 /library
+    path("pair", views.pair_page),
     path("eagle", views._page("eagle/index.html")),
     path("eagle/", views._page("eagle/index.html")),
     path("preview.html", views._page("eagle/index.html")),
@@ -153,6 +156,11 @@ urlpatterns = [
     path("static/whiteboard-stickers.js", library_whiteboard.companion_asset_view("whiteboard-stickers.js")),
     path("static/library-ai-settings.js", views.library_ai_script),
     path("static/export-settings.js", views.export_settings_script),
+    path("static/lan-access-settings.js", views.lan_access_script),
+    path(
+        "static/lan-access-settings.css",
+        views._frontend("lan-access-settings.css", "text/css; charset=utf-8"),
+    ),
     path("static/library-transfer.js", views.library_transfer_script),
     path(
         "static/assistant-connect.js", views._frontend("assistant-connect.js", "application/javascript; charset=utf-8")
@@ -223,6 +231,14 @@ urlpatterns = [
     path("reader/reader.css", views._frontend("reader/reader.css", "text/css; charset=utf-8")),
     path("reader/reader.js", views._frontend("reader/reader.js", "application/javascript; charset=utf-8")),
     path("api/health", views.health),
+    # 局域网访问：前四条只认本机（设置页），pair / device 是给同一 Wi-Fi 下的手机 / 平板用的
+    path("api/lan/settings", lan_views.settings_view),
+    path("api/lan/enable", lan_views.enable_view),
+    path("api/lan/disable", lan_views.disable_view),
+    path("api/lan/pairing-code", lan_views.pairing_code_view),
+    path("api/lan/devices/<str:device_id>/remove", lan_views.device_remove_view),
+    path("api/lan/pair", lan_views.pair_view),
+    path("api/lan/device", lan_views.device_view),
     path("api/sync/revision", views.sync_revision),
     path("api/status", views.status),
     path("api/settings/api-config", views.api_config_view),

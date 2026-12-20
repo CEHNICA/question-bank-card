@@ -220,7 +220,7 @@
 
     const layout = node("select", "print-single-layout");
     layout.setAttribute("aria-label", `第 ${number} 题选项排版`);
-    [["", "跟随全卷"], ["auto", "自动排版"], ["single_row", "单行横排"], ["four", "一行四个"], ["two", "两行两个"], ["vertical", "单列竖排"]]
+    [["", "跟随全卷"], ["auto", "自动排版"], ["single_row", "单行横排"], ["four", "一行四个"], ["two", "两行两个"], ["vertical", "单列竖排"], ["tab", "制表位对齐（兼容 EE）"]]
       .forEach(([value, label]) => { const choice = node("option", "", label); choice.value = value; layout.append(choice); });
     layout.value = options.option_overrides[item.id] || "";
     const figures = Array.isArray(item.content && item.content.figures) ? item.content.figures : [];

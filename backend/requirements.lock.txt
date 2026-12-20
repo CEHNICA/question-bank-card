@@ -17,6 +17,7 @@ pywebview==5.4; platform_system == "Windows"
 pywin32==312; platform_system == "Windows"
 python-docx==1.2.0
 requests==2.34.2
+segno==1.6.6
 sqlparse==0.6.0
 tzdata==2026.4
 typing_extensions==4.16.0

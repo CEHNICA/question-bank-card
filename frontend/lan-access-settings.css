@@ -1,0 +1,60 @@
+/* 局域网访问设置区（设置 → 局域网访问）。单独一份，方便整块回退。 */
+.lan-access-head { display: flex; justify-content: space-between; align-items: flex-start; gap: 18px; flex-wrap: wrap; }
+.lan-access-copy { min-width: min(100%, 320px); flex: 1 1 320px; }
+.lan-access-head h3 { margin: 0 0 4px; font-size: 16px; }
+.lan-switch { display: inline-flex; align-items: center; gap: 8px; cursor: pointer; user-select: none; font-size: 13px; color: var(--ink-2); white-space: nowrap; padding-top: 2px; }
+.lan-switch input[type="checkbox"] {
+  appearance: none; -webkit-appearance: none; flex: none; position: relative; margin: 0;
+  width: 42px; height: 24px; border: 0; border-radius: 999px; background: var(--line-strong);
+  cursor: pointer; transition: background .15s ease; accent-color: var(--accent);
+}
+.lan-switch input[type="checkbox"]::after {
+  content: ""; position: absolute; top: 3px; left: 3px; width: 18px; height: 18px; border-radius: 50%;
+  background: #fff; box-shadow: 0 1px 2px rgba(0, 0, 0, .25); transition: transform .15s ease;
+}
+.lan-switch input[type="checkbox"]:checked { background: var(--accent); }
+.lan-switch input[type="checkbox"]:checked::after { transform: translateX(18px); }
+.lan-switch input[type="checkbox"]:focus-visible { outline: 2px solid var(--accent-ring); outline-offset: 2px; }
+.lan-switch input[type="checkbox"]:disabled { opacity: .55; cursor: default; }
+.lan-switch-text { min-width: 3em; font-weight: 600; }
+.lan-access-state { margin: 12px 0 0; font-size: 13px; font-weight: 600; color: var(--ink-2); }
+.lan-access-state[data-tone="on"] { color: var(--accent-dark, #174f46); }
+.lan-access-state[data-tone="off"] { color: var(--muted); }
+.lan-access-state[data-tone="error"] { color: var(--red); }
+.lan-access-message { margin: 8px 0 0; font-size: 12.5px; line-height: 1.55; color: var(--ink-2); }
+.lan-access-message[data-tone="error"] { color: var(--red); }
+.lan-access-pairing, .lan-access-devices-block { margin-top: 16px; padding-top: 14px; border-top: 1px solid var(--line); }
+.lan-access-pairing h4, .lan-access-devices-head h4 { margin: 0; font-size: 13.5px; }
+.lan-access-pairing > .settings-footnote { margin: 4px 0 10px; }
+.lan-access-addresses { display: grid; gap: 10px; margin: 0 0 12px; }
+.lan-access-addresses > .settings-footnote { margin: 0; }
+.lan-address { display: flex; gap: 14px; align-items: center; padding: 10px 12px; border: 1px solid var(--line); border-radius: 12px; background: var(--surface-2); }
+.lan-qr { flex: none; width: 132px; height: 132px; padding: 4px; border-radius: 10px; background: #fff; border: 1px solid var(--line); box-sizing: content-box; }
+.lan-qr svg { display: block; width: 100%; height: 100%; }
+.lan-address-info { display: grid; gap: 4px; min-width: 0; }
+.lan-address-kind { justify-self: start; padding: 1px 8px; border-radius: 999px; background: var(--accent-soft); color: var(--accent-dark, #174f46); font-size: 11.5px; font-weight: 600; }
+.lan-address-url { font-family: var(--mono); font-size: 14px; font-weight: 600; color: var(--ink); word-break: break-all; }
+.lan-address-name { color: var(--muted); font-size: 12px; word-break: break-word; }
+.lan-access-code-row { display: flex; justify-content: space-between; align-items: center; gap: 14px; flex-wrap: wrap; padding: 12px 14px; border: 1px solid var(--line); border-radius: 12px; background: var(--surface); }
+.lan-access-code-box { display: flex; align-items: baseline; gap: 10px; flex-wrap: wrap; }
+.lan-access-code-label { color: var(--muted); font-size: 12.5px; }
+.lan-access-code { font-family: var(--mono); font-size: 30px; letter-spacing: .12em; line-height: 1; color: var(--ink); font-variant-numeric: tabular-nums; }
+.lan-access-countdown { color: var(--muted); font-size: 12px; font-variant-numeric: tabular-nums; }
+.lan-access-code-actions { display: flex; gap: 8px; flex-wrap: wrap; }
+.lan-access-pairing #lanAccessAttempts { margin: 8px 0 0; }
+.lan-access-devices-head { display: flex; align-items: baseline; gap: 8px; margin-bottom: 6px; }
+.lan-access-devices-block > .settings-footnote { margin: 4px 0 0; }
+.lan-access-devices { list-style: none; margin: 6px 0 0; padding: 0; display: grid; gap: 6px; }
+.lan-device { display: flex; justify-content: space-between; align-items: center; gap: 12px; padding: 8px 12px; border-radius: 10px; background: var(--surface-2); }
+.lan-device-main { display: grid; gap: 2px; min-width: 0; }
+.lan-device-name { font-size: 13.5px; overflow-wrap: anywhere; }
+.lan-device-meta { color: var(--muted); font-size: 12px; }
+.lan-device-remove { flex: none; }
+.lan-access-help { margin-top: 16px; padding-top: 12px; border-top: 1px solid var(--line); font-size: 12.5px; color: var(--ink-2); }
+.lan-access-help summary { cursor: pointer; font-weight: 600; color: var(--ink-2); }
+.lan-access-rules { margin: 8px 0 0; padding-left: 18px; display: grid; gap: 5px; line-height: 1.6; }
+.lan-access-rules strong { color: var(--ink); }
+@media (max-width: 560px) {
+  .lan-address { flex-direction: column; align-items: flex-start; }
+  .lan-access-code { font-size: 26px; }
+}

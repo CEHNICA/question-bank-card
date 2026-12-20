@@ -430,8 +430,8 @@ def _print_options(value, defaults=None, *, ids=None) -> dict:
         raise DraftError("答题留白只能是 auto 或 0 到 200 之间的毫米数")
     if "pagination" in value and value["pagination"] not in ("compact", "keep"):
         raise DraftError("分页只能选紧凑排版或尽量整题同页")
-    if "option_layout" in value and value["option_layout"] not in ("auto", "single_row", "four", "two", "vertical"):
-        raise DraftError("选项排版只能选 auto、single_row、four、two、vertical")
+    if "option_layout" in value and value["option_layout"] not in ("auto", "single_row", "four", "two", "vertical", "tab"):
+        raise DraftError("选项排版只能选 auto、single_row、four、two、vertical、tab")
     if "answer_layout" in value and value["answer_layout"] not in ("inline", "appendix"):
         raise DraftError("答案位置只能选 inline 或 appendix")
     if "figure_align" in value and value["figure_align"] not in FIGURE_ALIGNMENTS:
@@ -489,9 +489,9 @@ def _print_options(value, defaults=None, *, ids=None) -> dict:
     if (
         not isinstance(overrides, dict)
         or len(overrides) > 500
-        or any(mode not in ("auto", "single_row", "four", "two", "vertical") for mode in overrides.values())
+        or any(mode not in ("auto", "single_row", "four", "two", "vertical", "tab") for mode in overrides.values())
     ):
-        raise DraftError("单题选项排版应为题目编号到 auto、single_row、four、two、vertical 的映射，最多 500 题")
+        raise DraftError("单题选项排版应为题目编号到 auto、single_row、four、two、vertical、tab 的映射，最多 500 题")
     spaces = result["answer_space_overrides"]
     if not isinstance(spaces, dict) or len(spaces) > 500:
         raise DraftError("单题留白应为题目编号到留白毫米的映射，最多500题")

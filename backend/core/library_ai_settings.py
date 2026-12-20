@@ -1235,6 +1235,9 @@ def humanize_upstream_message(message: object) -> str:
     text = str(message or "").strip()
     if not text or not _looks_like_moderation_outage(text):
         return text
+    if "这与额度" in text or "与本题耗时都无关" in text:
+        # 新版本闭源 Sidecar 已自带「服务商 · 模型」的人类文案，保留它别洗掉模型信息。
+        return text
     return "上游的内容安全审核服务暂时不可用（HTTP 503），这与额度、与本题耗时都无关；可稍后重试，或临时换一个模型。"
 
 
