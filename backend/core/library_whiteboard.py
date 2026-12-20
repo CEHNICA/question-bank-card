@@ -1770,6 +1770,21 @@ def board_archive_view(request: HttpRequest, board_id: uuid.UUID) -> HttpRespons
         return HttpResponseNotAllowed(["GET"])
     board = get_object_or_404(WhiteboardBoard.objects.select_related("publication"), pk=board_id)
     try:
+        if request.GET.get("replay") == "1":
+            try:
+                cursor = int(request.GET.get("cursor") or "0")
+                end = int(request.GET.get("end") or "0")
+                if not (0 <= cursor <= end < 2**63):
+                    raise ValueError
+            except ValueError:
+                return JsonResponse({"ok": False, "error": "回放位置无效"}, status=400)
+            status_code, body = _archive_sidecar_request(
+                "POST", "/v1/archive/replay",
+                {"board_id": str(board.pk), "cursor": cursor, "end": end}, timeout=(2.0, 20.0),
+            )
+            response = JsonResponse(body, status=status_code, json_dumps_params={"ensure_ascii": False})
+            response["Cache-Control"] = "private, no-store"
+            return response
         raw_limit = request.GET.get("limit") or "300"
         status_code, body = _archive_sidecar_request(
             "POST",

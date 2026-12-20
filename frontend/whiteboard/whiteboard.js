@@ -10750,6 +10750,33 @@
     } catch (_) {
       /* ignore lifecycle binding errors */
     }
+    window.WhiteboardReplay?.mount({
+      getBoard: () => state.board,
+      freeze: () => serializeBoardSceneJson(state.editor),
+      flush: () => client.retry(),
+      renderMath: renderMathText,
+      async branch(original, scene, svg, at) {
+        if (state.board?.id !== original.id || state.saving) throw Error('请等当前白板保存完成再试');
+        if (state.dirty && !(await saveCurrentBoard({ silent:true }))) throw Error('请先保存当前白板');
+        if (state.board?.id !== original.id) throw Error('原页已切换，请重新打开回放');
+        const created = await apiJson('/api/whiteboards', {
+          method:'POST', body:JSON.stringify({
+            publication_id:original.publication_id || null, ensure_latest:false,
+            paper_style:original.paper_style, title:'重新探索 · '+new Date(at).toLocaleString('zh-CN'),
+          }),
+        });
+        const id = created.board?.id;
+        if (!created.created || !id || id===original.id) throw Error('没有确认新页，原页已保留');
+        try {
+          await writeBoard(id, {scene_json:scene, svg, stroke_count:0, mark_question_placed:true,
+            archive_snapshot:'manual', archive_label:'重新探索的起点'});
+        } catch (_) { throw Error('新页已创建，复制板书未成功。原页已保留。'); }
+        client.record('page_created', {from_board:original.id, from_at:at}, {boardId:id});
+        archiveRuntime.panel?.close();
+        await loadBoardById(id);
+        showToast('已在新草稿中继续，原页已保留','success');
+      },
+    });
     archiveRuntime.panel = api.mountArchivePanel({
       client,
       getBoardId: () => (state.board && state.board.id) || '',

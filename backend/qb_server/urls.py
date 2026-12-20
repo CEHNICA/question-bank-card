@@ -198,6 +198,7 @@ urlpatterns = [
     path(
         "whiteboard-perf.js", views._frontend("whiteboard/whiteboard-perf.js", "application/javascript; charset=utf-8")
     ),
+    path("whiteboard-replay.js", views._frontend("whiteboard/whiteboard-replay.js", "application/javascript; charset=utf-8")),
     path("whiteboard.js", views._frontend("whiteboard/whiteboard.js", "application/javascript; charset=utf-8")),
     path(
         "whiteboard-archive.js",

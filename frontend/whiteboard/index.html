@@ -54,7 +54,8 @@
   <script defer src="/whiteboard-ink-engine.js?v=2"></script>
   <script defer src="/whiteboard-perf.js?v=1"></script>
   <script defer src="/whiteboard-archive.js?v=2"></script>
-  <script defer src="/whiteboard.js?v=15"></script>
+  <script defer src="/whiteboard-replay.js?v=1"></script>
+  <script defer src="/whiteboard.js?v=16"></script>
 </head>
 <body>
   <div class="wb-app">
@@ -1075,6 +1076,36 @@
   </div>
 
   <!-- 永久思考档案抽屉：原话、老师回答、板书快照、我的笔记；私念只留在本机 -->
+  <dialog id="wbReplayDialog" aria-labelledby="wbReplayTitle">
+    <header>
+      <div><strong id="wbReplayTitle"></strong><small id="wbReplayHint"></small></div>
+      <button id="wbReplayZoom" type="button" aria-pressed="false">放大板书</button>
+      <button id="wbReplayClose" type="button" aria-label="关闭时间轴" autofocus>×</button>
+    </header>
+    <section class="wb-replay-stage" aria-label="板书回放">
+      <img alt="这一步的板书" id="wbReplayImage" hidden>
+      <div id="wbReplayEmpty"></div>
+    </section>
+    <section class="wb-replay-info">
+      <div><strong id="wbReplayKind"></strong> <time id="wbReplayWhen"></time></div>
+      <div id="wbReplayText"></div>
+    </section>
+    <fieldset id="wbReplayControls">
+      <div><input type="range" id="wbReplayRange" aria-label="拖动查看思考步骤" min="0" max="1" step="1"><output id="wbReplayStep"></output></div>
+      <div class="wb-replay-row">
+        <button id="wbReplayPrev" aria-label="上一步">‹</button>
+        <button id="wbReplayPlay">播放</button>
+        <button id="wbReplayNext" aria-label="下一步">›</button>
+        <select id="wbReplaySpeed" aria-label="播放速度">
+          <option value="0.5">0.5×</option><option value="1" selected>1×</option>
+          <option value="2">2×</option><option value="4">4×</option>
+        </select>
+        <label><input id="wbReplaySkip" type="checkbox" checked> 跳过停顿</label>
+        <select id="wbReplayJump" aria-label="跳转关键记录"></select>
+        <button id="wbReplayBranch" disabled>从这里新建草稿</button>
+      </div>
+    </fieldset>
+  </dialog>
   <aside id="wbArchivePanel" class="wb-archive" role="dialog" aria-label="思考档案" hidden>
     <header class="wb-archive-head">
       <div class="wb-archive-title-wrap">
@@ -1090,6 +1121,9 @@
       </div>
     </header>
     <div class="wb-archive-tools">
+      <button type="button" class="wb-replay-open" id="wbReplayOpen">
+        <span aria-hidden="true">▶</span> 回看本页思考过程 <small>笔迹 · 对话 · 快照</small>
+      </button>
       <section class="wb-archive-note-box" aria-label="记录一条想法">
         <div class="wb-archive-note-top">
           <span class="wb-archive-note-label">记下此刻的想法</span>

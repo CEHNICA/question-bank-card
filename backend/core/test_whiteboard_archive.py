@@ -108,6 +108,9 @@ class _ArchiveMockSidecar:
                     self._send_json(200, {"ok": True, "accepted_ids": ids, "inserted": len(ids), "duplicates": 0,
                                           "rejected": []})
                     return
+                if path == "/v1/archive/replay":
+                    self._send_json(200, {"ok": True, "board_id": body["board_id"], "events": []})
+                    return
                 if path == "/v1/archive/board":
                     self._send_json(200, {"ok": True, "registered": True, "current_board_id": body.get("board_id"),
                                           "counts": {"messages": 2}, "attempts": [], "timeline": []})
@@ -270,6 +273,17 @@ class WhiteboardArchiveProxyTests(TestCase):
         self.assertEqual(resp2.status_code, 200)
         self.assertNotIn("archive_snapshot", resp2.json())
         self.assertEqual(len(mock.find("POST", "/v1/archive/snapshots")), before)
+
+    def test_replay_only_for_requested_page(self) -> None:
+        mock = self._use_mock()
+        url = f"/api/whiteboards/{self.board.pk}/archive?replay=1"
+        self.assertEqual(self.client.get(url + "&cursor=-1").status_code, 400)
+        self.assertEqual(self.client.get(url + "&cursor=5&end=3").status_code, 400)
+        detail = self.client.get(url + "&cursor=2&end=7")
+        self.assertEqual(detail.status_code, 200)
+        self.assertIn("no-store", detail["Cache-Control"])
+        self.assertEqual(mock.find("POST", "/v1/archive/replay"), [
+            {"board_id": str(self.board.pk), "cursor": 2, "end": 7}])
 
     def test_archive_board_notes_search_export_and_snapshot_file_proxy(self) -> None:
         mock = self._use_mock()
