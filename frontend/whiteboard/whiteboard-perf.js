@@ -301,6 +301,34 @@
     return false;
   }
 
+  function installElementListCache(image) {
+    if (!image || typeof image.getAllElements !== 'function' || image.__wbElementListCacheInstalled) return;
+    image.__wbElementListCacheInstalled = true;
+    const rawGetAllElements = image.getAllElements.bind(image);
+    let cached = null;
+    image.getAllElements = function () {
+      if (!cached) cached = rawGetAllElements();
+      return cached;
+    };
+    for (const hookName of ['onElementAdded', 'onDestroyElement']) {
+      const original = image[hookName];
+      if (typeof original !== 'function') continue;
+      image[hookName] = function () {
+        cached = null;
+        return original.apply(this, arguments);
+      };
+    }
+    // loadFromSVG/loadSaveData 等直接走队列或 addComponentDirectly，也会经过 onElementAdded；
+    // 这里再包一层 queueRerenderOf 防止仅在重排 zIndex 时漏掉失效。
+    if (typeof image.queueRerenderOf === 'function') {
+      const originalQueue = image.queueRerenderOf;
+      image.queueRerenderOf = function () {
+        cached = null;
+        return originalQueue.apply(this, arguments);
+      };
+    }
+  }
+
   return {
     STAGE_ORDER,
     BUDGET_MS,
@@ -308,5 +336,6 @@
     scheduleIdleTask,
     createBoardCache,
     isServerBoardNewer,
+    installElementListCache,
   };
 });
