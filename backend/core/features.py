@@ -76,7 +76,7 @@ DEFAULTS = {**{key: spec["default"] for key, spec in FEATURES.items()}, "double_
 PUBLIC_KEYS = frozenset(FEATURES)
 
 _lock = threading.Lock()
-_cache: dict = {"path": None, "mtime": None, "values": None}
+_cache: dict = {"path": None, "sig": None, "values": None}
 
 
 class FeatureError(ValueError):
@@ -102,13 +102,16 @@ def load() -> dict[str, bool]:
     """Current switches; unknown keys and non-boolean values fall back to the defaults."""
     target = path()
     try:
-        mtime = target.stat().st_mtime_ns
+        st = target.stat()
+        # Windows mtime granularity (~15ms) lets two consecutive writes share the same
+        # st_mtime_ns; include size and inode so rapid updates/corruption bust the cache.
+        sig: tuple[int, int, int] | None = (st.st_mtime_ns, st.st_size, st.st_ino)
     except OSError:
-        mtime = None
+        sig = None
     with _lock:
-        if _cache["path"] == target and _cache["mtime"] == mtime and _cache["values"] is not None:
+        if _cache["path"] == target and _cache["sig"] == sig and _cache["values"] is not None:
             return dict(_cache["values"])
-    stored = _read(target) if mtime is not None else {}
+    stored = _read(target) if sig is not None else {}
     values: dict[str, bool] = {
         key: bool(stored[key]) if isinstance(stored.get(key), bool) else bool(default)
         for key, default in DEFAULTS.items()
@@ -116,7 +119,7 @@ def load() -> dict[str, bool]:
     values["double_read"] = False
     values["auto_backup"] = False
     with _lock:
-        _cache.update(path=target, mtime=mtime, values=dict(values))
+        _cache.update(path=target, sig=sig, values=dict(values))
     return values
 
 
@@ -148,7 +151,7 @@ def save(changes) -> dict[str, bool]:
             pass
         raise
     with _lock:
-        _cache.update(path=None, mtime=None, values=None)
+        _cache.update(path=None, sig=None, values=None)
     return load()
 
 

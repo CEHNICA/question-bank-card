@@ -9,6 +9,7 @@ import tempfile
 import threading
 import urllib.parse
 import zipfile
+from datetime import timedelta
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from typing import Any
@@ -435,6 +436,10 @@ class WhiteboardArchiveProxyTests(TestCase):
     def test_legacy_migration_collects_all_boards_with_scene_and_companion_state(self) -> None:
         mock = self._use_mock()
         second = WhiteboardBoard.objects.create(publication=self.pub, title="重做 2 · 12-19", paper_style="grid")
+        # Fast Windows runners can create both rows inside the same timestamp tick,
+        # falling back to random UUID ordering and flipping page_index.
+        WhiteboardBoard.objects.filter(pk=self.board.pk).update(created_at=second.created_at - timedelta(seconds=60))
+        self.board.refresh_from_db(fields=["created_at"])
         folder = library_whiteboard._board_dir(self.board.pk)
         folder.mkdir(parents=True, exist_ok=True)
         (folder / "scene.json").write_text(json.dumps({"version": 1, "elements": [{"id": "e1"}]}), encoding="utf-8")
