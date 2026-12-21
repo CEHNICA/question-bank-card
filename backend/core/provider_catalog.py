@@ -7,7 +7,10 @@
 
 from __future__ import annotations
 
+import copy
+import json
 import re
+import threading
 import uuid
 
 from .version import APP_VERSION
@@ -357,6 +360,9 @@ PROVIDER_NAMES = {
     **{key: spec["label"] for key, spec in VISION.items()},
     **{key: spec["label"] for key, spec in ANSWER_ONLY_SERVICES.items()},
 }
+# 启动器与命令行展示用；远端目录刷新时保持同一个 dict 就地更新，旧引用也能看到新默认模型。
+ENGINE_NAMES = {spec["engine"]: f"{spec['label']} {spec['default_model'].split('/')[-1]}" for spec in VISION.values()}
+ENGINE_NAMES[ASSISTANT_ENGINE] = "AI 助手（MinerU 文字做初稿）"
 
 # 模型路由与 ID 校验的唯一纯 Python 定义，供 credential_store 与 preferences 共用。
 DEFAULT_MODEL_ROLES = {"primary_engine": "minimax_m3", "checker_engine": "auto", "arbiter_engine": "primary"}
@@ -369,15 +375,16 @@ MODEL_ROLE_CHOICES = {
 # 旧偏好文件里还存着这些模型名，读取时自动迁到当前默认，免得升级后仍打旧模型。
 RETIRED_VISION_MODELS: dict[str, frozenset[str]] = {
     "modelscope": frozenset(
-        {
-            "Qwen/Qwen3.5-35B-A3B",
-            "Qwen/Qwen3.5-122B-A10B",
-            "Qwen/Qwen3.5-397B-A17B",
-            "Qwen/Qwen3.5-27B",
-        }
-    ),
+        {"Qwen/Qwen3.5-35B-A3B", "Qwen/Qwen3.5-122B-A10B", "Qwen/Qwen3.5-397B-A17B", "Qwen/Qwen3.5-27B"}
+    )
 }
 DEFAULT_VISION_MODELS: dict[str, str] = {key: str(spec["default_model"]) for key, spec in VISION.items()}
+# 下架模型 -> 替代模型（空串表示走该服务当前默认模型）。远端目录里的 retired_models
+# 会并入这里；旧版本内置的下架记录永久保留，不会被远端遗漏“复活”。
+RETIRED_MODEL_REPLACEMENTS: dict[str, dict[str, str]] = {
+    provider: dict.fromkeys(retired, DEFAULT_VISION_MODELS[provider])
+    for provider, retired in RETIRED_VISION_MODELS.items()
+}
 MODEL_ID = re.compile(r"[A-Za-z0-9][A-Za-z0-9._:/+\-]{0,159}")
 
 
@@ -481,3 +488,293 @@ def catalog_payload() -> dict[str, object]:
         "vision_order": list(VISION_ORDER),
         "answer_order": list(ANSWER_ORDER),
     }
+
+
+# ---------------------------------------------------------------------------
+# 可刷新的远端模型目录（overlay）
+#
+# 内置常量是安装包自带的基线快照；官网 /api/model-catalog 下发的新模型/下架
+# 记录由 apply_catalog_overlay() 就地覆盖到上述全局字典和列表中。所有派生
+# 常量（preferences / credential_store / library_ai_settings 等）共享同一份
+# 对象引用，因此刷新后无需重启即可生效。
+# ---------------------------------------------------------------------------
+
+_BUNDLED_STATE: dict[str, object] = {}
+_CATALOG_LOCK = threading.RLock()
+
+
+def _snapshot_bundled_catalog() -> None:
+    if _BUNDLED_STATE:
+        return
+    _BUNDLED_STATE.update(
+        {
+            "vision": copy.deepcopy(VISION),
+            "answer_only": copy.deepcopy(ANSWER_ONLY_SERVICES),
+            "answer_defaults": copy.deepcopy(ANSWER_DEFAULTS),
+            "answer_suggested": copy.deepcopy(ANSWER_SUGGESTED_MODELS),
+            "fast": copy.deepcopy(FAST_MODEL_SUGGESTIONS),
+            "metadata": copy.deepcopy(MODEL_METADATA),
+            "retired": copy.deepcopy(RETIRED_MODEL_REPLACEMENTS),
+            "engine_names": dict(ENGINE_NAMES),
+        }
+    )
+
+
+def catalog_fingerprint() -> str:
+    """用于判断一次刷新是否真的改了模型目录。"""
+    return json.dumps(catalog_payload(), ensure_ascii=False, sort_keys=True, default=str)
+
+
+def _update_legacy_constants() -> None:
+    global MINIMAX_ANSWER_MODEL, NVIDIA_ANSWER_MODEL, GEMINI_DEFAULT_MODEL, OPENCODE_GO_ANSWER_MODEL
+    MINIMAX_ANSWER_MODEL = str(ANSWER_DEFAULTS["minimax"]["model"])
+    NVIDIA_ANSWER_MODEL = str(ANSWER_DEFAULTS["nvidia"]["model"])
+    GEMINI_DEFAULT_MODEL = str(VISION["gemini"]["default_model"])
+    OPENCODE_GO_ANSWER_MODEL = str(ANSWER_DEFAULTS["opencode_go"]["model"])
+
+
+def _sync_engine_names() -> None:
+    engine_names = {
+        spec["engine"]: f"{spec['label']} {spec['default_model'].split('/')[-1]}" for spec in VISION.values()
+    }
+    engine_names[ASSISTANT_ENGINE] = "AI 助手（MinerU 文字做初稿）"
+    ENGINE_NAMES.clear()
+    ENGINE_NAMES.update(engine_names)
+
+
+def _reset_to_bundled_catalog() -> None:
+    base = _BUNDLED_STATE
+    for key, saved in base["vision"].items():
+        spec = VISION[key]
+        spec["default_model"] = saved["default_model"]
+        spec["note"] = saved["note"]
+        spec["suggested"][:] = saved["suggested"]
+        spec["free_models"][:] = saved["free_models"]
+    for key, saved in base["answer_only"].items():
+        spec = ANSWER_ONLY_SERVICES[key]
+        spec["default_model"] = saved["default_model"]
+        spec["note"] = saved["note"]
+        if isinstance(saved.get("suggested"), list):
+            if isinstance(spec.get("suggested"), list):
+                spec["suggested"][:] = saved["suggested"]
+            else:
+                spec["suggested"] = list(saved["suggested"])
+    for key, saved in base["answer_defaults"].items():
+        ANSWER_DEFAULTS[key]["model"] = saved["model"]
+    for key in list(ANSWER_SUGGESTED_MODELS):
+        if key not in base["answer_suggested"]:
+            del ANSWER_SUGGESTED_MODELS[key]
+    for key, saved in base["answer_suggested"].items():
+        ANSWER_SUGGESTED_MODELS.setdefault(key, [])[:] = saved
+    for key in list(FAST_MODEL_SUGGESTIONS):
+        if key not in base["fast"]:
+            del FAST_MODEL_SUGGESTIONS[key]
+    for key, saved in base["fast"].items():
+        FAST_MODEL_SUGGESTIONS.setdefault(key, [])[:] = saved
+    MODEL_METADATA.clear()
+    MODEL_METADATA.update(copy.deepcopy(base["metadata"]))
+    RETIRED_MODEL_REPLACEMENTS.clear()
+    RETIRED_MODEL_REPLACEMENTS.update(copy.deepcopy(base["retired"]))
+    RETIRED_VISION_MODELS.clear()
+    RETIRED_VISION_MODELS.update({key: frozenset(values) for key, values in RETIRED_MODEL_REPLACEMENTS.items()})
+    for key in DEFAULT_VISION_MODELS:
+        DEFAULT_VISION_MODELS[key] = str(VISION[key]["default_model"])
+    _sync_engine_names()
+    _update_legacy_constants()
+
+
+def _overlay_model_list(raw: object) -> list[str] | None:
+    if not isinstance(raw, (list, tuple)):
+        return None
+    result: list[str] = []
+    for item in raw:
+        if is_valid_model_id(item) and item not in result:
+            result.append(str(item))
+    return result[:32]
+
+
+def _repair_retired_default(provider: str, current: str, baseline: str) -> str:
+    retired = RETIRED_MODEL_REPLACEMENTS.get(provider, {})
+    for candidate in (current, baseline):
+        if candidate and candidate not in retired:
+            return candidate
+        replacement = retired.get(candidate, "")
+        if replacement and replacement not in retired and is_valid_model_id(replacement):
+            return replacement
+    return baseline
+
+
+def apply_catalog_overlay(document: object) -> bool:
+    """用远端目录覆盖内置基线；传 None 恢复为安装包内置目录。
+
+    返回模型目录内容是否发生变化。该函数不联网、不读写磁盘，可在任意线程调用。
+    """
+    _snapshot_bundled_catalog()
+    before = catalog_fingerprint()
+    with _CATALOG_LOCK:
+        _reset_to_bundled_catalog()
+        providers = document.get("providers") if isinstance(document, dict) else None
+        if isinstance(providers, dict):
+            for provider, entry in providers.items():
+                if not isinstance(provider, str) or not isinstance(entry, dict):
+                    continue
+                if provider not in VISION and provider not in ANSWER_ONLY_SERVICES and provider not in ANSWER_DEFAULTS:
+                    continue
+                retired_raw = entry.get("retired_models")
+                if isinstance(retired_raw, dict):
+                    target = RETIRED_MODEL_REPLACEMENTS.setdefault(provider, {})
+                    for old, new in retired_raw.items():
+                        if not is_valid_model_id(old):
+                            continue
+                        replacement = str(new).strip() if isinstance(new, str) else ""
+                        if replacement and (not is_valid_model_id(replacement) or replacement == old):
+                            continue
+                        target[str(old)] = replacement
+                if provider in VISION:
+                    spec = VISION[provider]
+                    default = entry.get("reading_default_model")
+                    if isinstance(default, str) and default and is_valid_model_id(default):
+                        spec["default_model"] = default
+                    suggested = _overlay_model_list(entry.get("reading_suggested_models"))
+                    if suggested is not None:
+                        spec["suggested"][:] = suggested
+                    free = _overlay_model_list(entry.get("reading_free_models"))
+                    if free is not None:
+                        spec["free_models"][:] = free
+                if provider in ANSWER_DEFAULTS:
+                    default = entry.get("answer_default_model")
+                    if isinstance(default, str) and default and is_valid_model_id(default):
+                        ANSWER_DEFAULTS[provider]["model"] = default
+                        if provider in ANSWER_ONLY_SERVICES:
+                            ANSWER_ONLY_SERVICES[provider]["default_model"] = default
+                    suggested = _overlay_model_list(entry.get("answer_suggested_models"))
+                    if suggested is not None:
+                        ANSWER_SUGGESTED_MODELS.setdefault(provider, [])[:] = suggested
+                        if provider in ANSWER_ONLY_SERVICES and isinstance(
+                            ANSWER_ONLY_SERVICES[provider].get("suggested"), list
+                        ):
+                            ANSWER_ONLY_SERVICES[provider]["suggested"][:] = suggested
+                fast = _overlay_model_list(entry.get("fast_models"))
+                if fast is not None:
+                    FAST_MODEL_SUGGESTIONS.setdefault(provider, [])[:] = fast
+                metadata_raw = entry.get("model_metadata")
+                if isinstance(metadata_raw, dict):
+                    merged = dict(MODEL_METADATA.get(provider, {}))
+                    for model_id, meta in metadata_raw.items():
+                        if not is_valid_model_id(model_id) or not isinstance(meta, dict):
+                            continue
+                        clean = {
+                            field: meta[field] for field in ("label", "context", "thinking", "note") if field in meta
+                        }
+                        if clean:
+                            merged[str(model_id)] = clean
+                    MODEL_METADATA[provider] = merged
+        # 下架模型不再出现在任何推荐列表里，默认模型也不能指向下架模型。
+        for provider, replacements in RETIRED_MODEL_REPLACEMENTS.items():
+            retired = set(replacements)
+            if not retired:
+                continue
+            if provider in VISION:
+                spec = VISION[provider]
+                spec["suggested"][:] = [model for model in spec["suggested"] if model not in retired]
+                spec["free_models"][:] = [model for model in spec["free_models"] if model not in retired]
+            if provider in ANSWER_SUGGESTED_MODELS:
+                ANSWER_SUGGESTED_MODELS[provider][:] = [
+                    model for model in ANSWER_SUGGESTED_MODELS[provider] if model not in retired
+                ]
+            if provider in FAST_MODEL_SUGGESTIONS:
+                FAST_MODEL_SUGGESTIONS[provider][:] = [
+                    model for model in FAST_MODEL_SUGGESTIONS[provider] if model not in retired
+                ]
+            if provider in ANSWER_ONLY_SERVICES and isinstance(ANSWER_ONLY_SERVICES[provider].get("suggested"), list):
+                ANSWER_ONLY_SERVICES[provider]["suggested"][:] = [
+                    model for model in ANSWER_ONLY_SERVICES[provider]["suggested"] if model not in retired
+                ]
+        for key, saved in _BUNDLED_STATE["vision"].items():
+            VISION[key]["default_model"] = _repair_retired_default(
+                key, str(VISION[key]["default_model"]), str(saved["default_model"])
+            )
+        for key, saved in _BUNDLED_STATE["answer_defaults"].items():
+            ANSWER_DEFAULTS[key]["model"] = _repair_retired_default(
+                key, str(ANSWER_DEFAULTS[key]["model"]), str(saved["model"])
+            )
+            if key in ANSWER_ONLY_SERVICES and str(saved["model"]):
+                ANSWER_ONLY_SERVICES[key]["default_model"] = str(ANSWER_DEFAULTS[key]["model"])
+        RETIRED_VISION_MODELS.clear()
+        RETIRED_VISION_MODELS.update({key: frozenset(values) for key, values in RETIRED_MODEL_REPLACEMENTS.items()})
+        for key in DEFAULT_VISION_MODELS:
+            DEFAULT_VISION_MODELS[key] = str(VISION[key]["default_model"])
+        _sync_engine_names()
+        _update_legacy_constants()
+        return catalog_fingerprint() != before
+
+
+def reset_catalog_to_bundled() -> None:
+    apply_catalog_overlay(None)
+
+
+def bundled_retired_models() -> dict[str, set[str]]:
+    """安装包内置基线登记的下架模型（校验远端目录时合并使用）。"""
+    _snapshot_bundled_catalog()
+    return {provider: set(mapping) for provider, mapping in _BUNDLED_STATE["retired"].items()}
+
+
+def bundled_default_model(provider: str, *, purpose: str = "reading") -> str:
+    """安装包内置基线里的默认模型（校验远端目录时使用，不受已应用 overlay 影响）。"""
+    _snapshot_bundled_catalog()
+    if purpose == "answer":
+        return str(_BUNDLED_STATE["answer_defaults"].get(provider, {}).get("model") or "")
+    return str(_BUNDLED_STATE["vision"].get(provider, {}).get("default_model") or "")
+
+
+def default_model(provider: str, *, purpose: str = "reading") -> str:
+    if purpose == "answer":
+        return str(ANSWER_DEFAULTS.get(provider, {}).get("model") or "")
+    return str(VISION.get(provider, {}).get("default_model") or "")
+
+
+def suggested_models(provider: str, *, purpose: str = "reading") -> list[str]:
+    if purpose == "answer":
+        values = ANSWER_SUGGESTED_MODELS.get(provider) or FAST_MODEL_SUGGESTIONS.get(provider) or []
+    else:
+        values = VISION.get(provider, {}).get("suggested") or []
+    return [str(item) for item in values]
+
+
+def migration_target(provider: str, model: object, *, purpose: str = "reading") -> str | None:
+    """返回下架模型的迁移目标；模型未登记为下架时返回 None。"""
+    if not isinstance(model, str) or not model:
+        return None
+    replacements = RETIRED_MODEL_REPLACEMENTS.get(provider) or {}
+    if model not in replacements:
+        return None
+    replacement = replacements.get(model) or ""
+    if replacement and is_valid_model_id(replacement) and replacement != model:
+        return replacement
+    default = default_model(provider, purpose=purpose)
+    if default and default != model and default not in replacements:
+        return default
+    for candidate in suggested_models(provider, purpose=purpose):
+        if candidate and candidate != model and candidate not in replacements:
+            return candidate
+    return ""
+
+
+def replacement_model(provider: str, model: object, *, purpose: str = "reading") -> str:
+    """模型调用报“不存在/已下线”时的同服务替代模型（同服务内重试一次用）。"""
+    if not isinstance(model, str) or not model:
+        return ""
+    target = migration_target(provider, model, purpose=purpose)
+    if target:
+        return target
+    retired = RETIRED_MODEL_REPLACEMENTS.get(provider) or {}
+    default = default_model(provider, purpose=purpose)
+    candidates = [default, *suggested_models(provider, purpose=purpose)]
+    for candidate in candidates:
+        if candidate and candidate != model and candidate not in retired and is_valid_model_id(candidate):
+            return candidate
+    return ""
+
+
+# 内置基线快照（在模块定义末尾调用）。
+_snapshot_bundled_catalog()

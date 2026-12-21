@@ -1491,6 +1491,28 @@ body:has(#settingsHome:not([hidden]):not(.is-modal-overlay)) {
 }
 
 /* — API 配置顶部快捷定位栏 + 缺 Key 一键跳转 + 锚点高亮 — */
+.api-catalog-bar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px 10px;
+  margin-top: 8px;
+  padding: 7px 10px;
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  background: var(--surface-2);
+}
+.api-catalog-status {
+  min-width: 0;
+  color: var(--ink-2);
+  font-size: 12px;
+  line-height: 1.5;
+  overflow-wrap: anywhere;
+}
+.api-catalog-refresh {
+  flex: none;
+}
 .api-quick-nav {
   display: flex;
   flex-wrap: wrap;

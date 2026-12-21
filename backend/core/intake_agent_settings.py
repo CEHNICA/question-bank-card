@@ -78,6 +78,15 @@ def load() -> dict:
     base_url = str(config.get("base_url") or defaults["base_url"]).rstrip("/")
     supports_images = bool(config.get("supports_images", defaults.get("supports_images", True)))
     thinking = bool(config.get("thinking", defaults.get("thinking", True)))
+    migrated = False
+    target = provider_catalog.migration_target(provider, model, purpose="answer")
+    if target and target != model:
+        model = target
+        migrated = True
+        if model in provider_catalog.MINIMAX_TEXT_MODELS:
+            supports_images = False
+        if model in NO_GENERIC_THINKING:
+            thinking = False
     if model in NO_GENERIC_THINKING:
         thinking = False
     key_status = ai.saved_key_status().get(provider, {})
@@ -90,10 +99,14 @@ def load() -> dict:
         "supports_images": supports_images,
         "thinking": thinking,
         "reasoning_effort": "high",
-        "verified": config.get("verified") is True,
-        "verified_at": str(config.get("verified_at") or ""),
-        "resolved_model": str(config.get("resolved_model") or ""),
-        "unverified_reason": str(config.get("unverified_reason") or ""),
+        "verified": config.get("verified") is True and not migrated,
+        "verified_at": ("" if migrated else str(config.get("verified_at") or "")),
+        "resolved_model": ("" if migrated else str(config.get("resolved_model") or "")),
+        "unverified_reason": (
+            "原模型已下架，已自动切换到新默认模型，请重新测试连接。"
+            if migrated
+            else str(config.get("unverified_reason") or "")
+        ),
         "source": "agent" if _read() else "answer",
         "key_configured": key_configured,
     }

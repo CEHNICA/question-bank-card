@@ -1,6 +1,7 @@
 import { injectVersion } from "./lib/version.mjs";
 import { inlineHomepageAssets } from "./lib/inline.mjs";
 import { buildPan123DirectUrl, getPan123Config, shouldPreferPan123 } from "./lib/pan123.mjs";
+import { serveModelCatalog } from "./lib/model-catalog.mjs";
 
 const GITHUB_REPO = "CEHNICA/question-bank-card";
 const LATEST_RELEASE_PAGE = `https://github.com/${GITHUB_REPO}/releases/latest`;
@@ -738,6 +739,10 @@ export default {
   async fetch(request, env, ctx) {
     const url = new URL(request.url);
     const { pathname } = url;
+
+    if (pathname === "/api/model-catalog") {
+      return serveModelCatalog(request, env);
+    }
 
     if (pathname === "/api/latest-release" && request.method === "GET") {
       try {

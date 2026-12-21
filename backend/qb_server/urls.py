@@ -250,6 +250,7 @@ urlpatterns = [
     path("api/status", views.status),
     path("api/settings/api-config", views.api_config_view),
     path("api/settings/api-config/test", views.api_config_test_view),
+    path("api/settings/model-catalog/refresh", views.model_catalog_refresh_view),
     path("api/settings/api-config/key/reveal", api_key_reveal.unified_reveal_view),
     path("api/settings/credentials", views.credential_settings_view),
     path("api/settings/credentials/test", views.credential_connection_test_view),

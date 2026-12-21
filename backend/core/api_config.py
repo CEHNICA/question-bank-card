@@ -18,6 +18,7 @@ from . import (
     library,
     library_ai_settings,
     library_whiteboard,
+    model_catalog,
     preferences,
     provider_catalog,
     reader_test,
@@ -77,6 +78,7 @@ def _reading_snapshot() -> dict[str, Any]:
 def public_payload(*, include_backlog: bool = True) -> dict[str, Any]:
     """返回统一 API 配置页面所需的非涉密完整状态视图（不触发凭据解密）。"""
 
+    model_catalog.ensure_loaded()
     library_ai_settings.migrate_legacy_keys_to_unified()
     credentials = credential_settings.public_all_environment_status()
     answering = dict(library_ai_settings.public_status())
@@ -84,12 +86,28 @@ def public_payload(*, include_backlog: bool = True) -> dict[str, Any]:
         answering["backlog"] = library.generation_backlog()
     return {
         "catalog": provider_catalog.catalog_payload(),
+        "catalog_status": model_catalog.status(),
         "max_accounts": credential_settings.MAX_ACCOUNT_POOL_SIZE,
         "credentials": credentials,
         "reading": _reading_snapshot(),
         "answering": answering,
         "companion": library_whiteboard.companion_settings_payload(),
         "features": features.describe(),
+    }
+
+
+def refresh_model_catalog() -> dict[str, Any]:
+    """显式刷新官网模型目录；失败抛 ApiConfigError，已有目录保持不变。"""
+    try:
+        result = model_catalog.refresh_catalog(force=True)
+    except model_catalog.ModelCatalogError as exc:
+        raise ApiConfigError(str(exc), status_code=502) from None
+    return {
+        "ok": True,
+        "changed": bool(result.get("changed")),
+        "message": str(result.get("message") or "模型目录已更新"),
+        "catalog_status": model_catalog.status(),
+        "state": public_payload(),
     }
 
 

@@ -135,6 +135,10 @@ function makeSandbox(pathname = "/") {
     answering: { mode: "assistant", provider: "deepseek", features: { ai_answer: false, knowledge_tags: false }, on_intake: { answer: false }, backlog: { missing_answer: 3 } },
   };
   const requests = [];
+  let fetchResponder = null;
+  const setFetchResponder = (fn) => {
+    fetchResponder = fn;
+  };
   const sandbox = {
     window: windowObj,
     document,
@@ -143,15 +147,19 @@ function makeSandbox(pathname = "/") {
     CustomEvent: class { constructor(type, init) { this.type = type; this.detail = init?.detail; } },
     setTimeout,
     clearTimeout,
-    fetch: async (url) => {
+    fetch: async (url, init) => {
       requests.push(url);
+      if (fetchResponder) {
+        const custom = await fetchResponder(url, init);
+        if (custom) return custom;
+      }
       return { ok: true, status: 200, text: async () => JSON.stringify(samplePayload) };
     },
   };
   windowObj.setTimeout = setTimeout;
   windowObj.clearTimeout = clearTimeout;
   vm.runInNewContext(apiJs + "\n" + compatJs, sandbox);
-  return { sandbox, windowObj, document, byId, requests };
+  return { sandbox, windowObj, document, byId, requests, samplePayload, setFetchResponder };
 }
 
 (async () => {
@@ -253,6 +261,51 @@ function makeSandbox(pathname = "/") {
     assert.equal(dirtyBox.windowObj.APISettings.hasUnsavedChanges(), true, `${labelKeyword} toggle triggers dirty`);
     await resetDirty();
   }
+
+  // 5. 模型目录状态栏与手动刷新：刷新不覆盖未保存草稿，成功后展示官网最新状态
+  const catalogBox = makeSandbox("/");
+  await catalogBox.windowObj.APISettings.open();
+  const catalogStatusBefore = catalogBox.byId.get("apiCatalogStatus");
+  const catalogBtn = catalogBox.byId.get("apiCatalogRefresh");
+  assert.ok(catalogStatusBefore, "catalog status bar is rendered");
+  assert.match(catalogStatusBefore.textContent, /模型目录：安装包内置/, "default source is bundled");
+  assert.ok(catalogBtn && !catalogBtn.disabled, "refresh catalog button is enabled");
+  const catalogReadingInput = walkNodes(catalogBox.byId.get("apiSettingsReadingPanel"), (n) => n.tagName === "INPUT" && n.attributes.list === "apiReadingModels-modelscope")[0];
+  catalogReadingInput.value = "Qwen/Dirty-Unsaved";
+  triggerNode(catalogReadingInput, "input");
+  assert.equal(catalogBox.windowObj.APISettings.hasUnsavedChanges(), true, "draft dirty before refreshing catalog");
+  const refreshedPayload = JSON.parse(JSON.stringify(catalogBox.samplePayload));
+  refreshedPayload.catalog_status = { source: "remote", updated_at: "2026-12-22T01:02:03Z", stale: false, refreshing: false, last_error: "" };
+  refreshedPayload.catalog.services = refreshedPayload.catalog.services.map((spec) => spec.key === "modelscope"
+    ? { ...spec, reading_default_model: "Qwen/Qwen4-Plus", reading_suggested_models: ["Qwen/Qwen4-Plus"] }
+    : spec);
+  let refreshCalls = 0;
+  catalogBox.setFetchResponder(async (url, init) => {
+    if (url !== "/api/settings/model-catalog/refresh") return null;
+    refreshCalls += 1;
+    assert.equal(init.method, "POST", "catalog refresh uses POST");
+    return {
+      ok: true,
+      status: 200,
+      text: async () => JSON.stringify({
+        ok: true,
+        changed: true,
+        message: "模型目录已更新",
+        catalog_status: refreshedPayload.catalog_status,
+        state: refreshedPayload,
+      }),
+    };
+  });
+  triggerNode(catalogBtn, "click");
+  for (let i = 0; i < 12; i += 1) await Promise.resolve();
+  assert.equal(refreshCalls, 1, "refresh button hits /api/settings/model-catalog/refresh once");
+  const catalogStatusAfter = catalogBox.byId.get("apiCatalogStatus");
+  assert.match(catalogStatusAfter.textContent, /模型目录：官网最新/, "status shows remote source after refresh");
+  assert.match(catalogStatusAfter.textContent, /更新于/, "status shows update time");
+  assert.equal(catalogBox.windowObj.APISettings.hasUnsavedChanges(), true, "unsaved draft remains dirty after refresh");
+  const catalogReadingInputAfter = walkNodes(catalogBox.byId.get("apiSettingsReadingPanel"), (n) => n.tagName === "INPUT" && n.attributes.list === "apiReadingModels-modelscope")[0];
+  assert.equal(catalogReadingInputAfter.value, "Qwen/Dirty-Unsaved", "unsaved draft value is preserved");
+  assert.match(catalogBox.windowObj.APISettings._test.state.lastStatusMessage, /未保存的改动已保留/, "status explains draft was kept");
 
   console.log("unified API settings window checks: OK");
 })();

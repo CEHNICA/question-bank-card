@@ -455,8 +455,13 @@ def _resolve_fast_config(
 
     if prefs.get("fast_mode") == "custom" and prefs.get("fast_provider") and prefs.get("fast_model"):
         prov = str(prefs["fast_provider"])
+        model = str(prefs["fast_model"])
+        if prov in provider_catalog.ANSWER_DEFAULTS:
+            target = provider_catalog.migration_target(prov, model, purpose="answer")
+            if target and target != model:
+                model = target
         if prov in provider_catalog.ANSWER_DEFAULTS and key_states.get(prov, {}).get("configured") is True:
-            return _build_fast_request_config(prov, str(prefs["fast_model"])), "自定义快脑"
+            return _build_fast_request_config(prov, model), "自定义快脑"
 
     if deep_config is not None:
         deep_prov = str(deep_config.get("provider") or "")

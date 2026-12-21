@@ -19,9 +19,10 @@ from . import provider_catalog
 from .account_pool import DEFAULT_MINIMAX_PLAN, MINIMAX_PLANS
 
 DEFAULTS = dict(provider_catalog.DEFAULT_MODEL_ROLES)
-DEFAULT_MODELS = dict(provider_catalog.DEFAULT_VISION_MODELS)
-SUGGESTED_MODELS = {key: list(spec["suggested"]) for key, spec in provider_catalog.VISION.items()}
-FREE_MODELS = {key: list(spec["free_models"]) for key, spec in provider_catalog.VISION.items()}
+# 共享同一份对象引用：远端模型目录刷新后就地更新，所有派生常量立即看到新默认/推荐。
+DEFAULT_MODELS = provider_catalog.DEFAULT_VISION_MODELS
+SUGGESTED_MODELS = {key: spec["suggested"] for key, spec in provider_catalog.VISION.items()}
+FREE_MODELS = {key: spec["free_models"] for key, spec in provider_catalog.VISION.items()}
 _ENGINES = set(provider_catalog.ENGINES)
 CHOICES = {
     # "assistant": no vision model; MinerU's text is the draft and an AI assistant checks it.
@@ -84,8 +85,9 @@ def normalize_models(values, *, defaults: dict[str, str] | None = None) -> dict[
         value = values.get(provider, fallback[provider])
         if not isinstance(value, str) or MODEL_ID.fullmatch(value) is None or "://" in value:
             return None
-        if value in provider_catalog.RETIRED_VISION_MODELS.get(provider, ()):
-            value = fallback[provider]
+        migrated = provider_catalog.migration_target(provider, value)
+        if migrated is not None:
+            value = migrated if migrated and provider_catalog.is_valid_model_id(migrated) else DEFAULT_MODELS[provider]
         result[provider] = value
     return result
 

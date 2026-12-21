@@ -266,3 +266,11 @@ class CoreConfig(AppConfig):
         else:
             threading.Thread(target=_run_startup_sweeps, name="qb-startup-sweep", daemon=True).start()
             _start_lan_listener_async()
+            from core import model_catalog
+
+            # 先用本地缓存恢复 last-known-good，再后台向官网要最新目录；不阻塞首屏。
+            try:
+                model_catalog.bootstrap()
+            except Exception:
+                pass
+            model_catalog.ensure_fresh_async()

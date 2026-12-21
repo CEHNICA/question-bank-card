@@ -31,6 +31,7 @@
     loading: false,
     saving: false,
     testingTarget: "", // "" | "reading:<svc>" | "answering"
+    catalogRefreshing: false,
     closing: false,
     closeTask: null,
     returnFocus: null,
@@ -286,7 +287,84 @@
   }
 
   function isMutating() {
-    return Boolean(state.saving || state.testingTarget);
+    return Boolean(state.saving || state.testingTarget || state.catalogRefreshing);
+  }
+
+  function formatCatalogTime(value) {
+    const text = String(value || "").trim();
+    if (!text) return "";
+    const date = new Date(text);
+    if (Number.isNaN(date.getTime())) return text;
+    try {
+      return date.toLocaleString("zh-CN", {
+        hour12: false,
+        month: "2-digit",
+        day: "2-digit",
+        hour: "2-digit",
+        minute: "2-digit",
+      });
+    } catch {
+      return text;
+    }
+  }
+
+  function catalogStatusText(info) {
+    const data = info && typeof info === "object" ? info : {};
+    const sourceLabels = { remote: "官网最新", cache: "本地缓存", bundled: "安装包内置" };
+    let text = `模型目录：${sourceLabels[data.source] || "安装包内置"}`;
+    const time = formatCatalogTime(data.updated_at || data.fetched_at);
+    if (time) text += ` · 更新于 ${time}`;
+    if (data.refreshing) text += " · 正在刷新";
+    else if (data.stale && data.source !== "bundled") text += " · 待刷新";
+    if (data.last_error) text += " · 上次刷新失败";
+    return text;
+  }
+
+  async function refreshModelCatalog() {
+    if (state.catalogRefreshing) return false;
+    const hadDraft = hasUnsavedChanges();
+    state.catalogRefreshing = true;
+    state.lastStatusMessage = "正在从官网刷新模型目录…";
+    state.lastStatusTone = "";
+    renderContent();
+    try {
+      const result = await requestJson("/api/settings/model-catalog/refresh", {
+        method: "POST",
+        timeoutMs: TEST_REQUEST_TIMEOUT_MS,
+      });
+      if (result.state) {
+        state.serverData = result.state;
+        updateStepTracks(result.state);
+        if (!hadDraft) {
+          state.draft = cloneDraftFromServer(result.state);
+          state.baselineSignature = draftDirtySignature(state.draft);
+        }
+      }
+      const baseMessage = result.message || "模型目录已是最新";
+      state.lastStatusMessage = hadDraft
+        ? `${baseMessage}；未保存的改动已保留，请核对所选模型。`
+        : baseMessage;
+      state.lastStatusTone = "is-success";
+      showToast(baseMessage, "success");
+      return true;
+    } catch (error) {
+      state.lastStatusMessage = error.message || "模型目录刷新失败";
+      state.lastStatusTone = "is-error";
+      if (state.serverData) {
+        state.serverData = {
+          ...state.serverData,
+          catalog_status: {
+            ...(state.serverData.catalog_status || {}),
+            last_error: state.lastStatusMessage,
+          },
+        };
+      }
+      showToast(state.lastStatusMessage, "error");
+      return false;
+    } finally {
+      state.catalogRefreshing = false;
+      renderContent();
+    }
   }
 
   function hideSecretEntry(entryKey) {
@@ -1615,6 +1693,22 @@
     const body = createEl("div", "credential-body");
     const intro = createEl("header", "api-settings-intro");
     intro.append(createEl("h2", "", "API 配置"), createEl("p", "", "粘贴密钥按回车即可保存，全部密钥仅加密存于本机。"));
+    const catalogInfo = state.serverData.catalog_status || {};
+    const catalogBar = createEl("div", "api-catalog-bar");
+    const catalogStatus = createEl("span", "api-catalog-status", catalogStatusText(catalogInfo));
+    catalogStatus.id = "apiCatalogStatus";
+    if (catalogInfo.last_error) {
+      catalogStatus.title = `上次刷新失败：${catalogInfo.last_error}`;
+    }
+    const catalogBtn = createEl("button", "button small api-catalog-refresh", state.catalogRefreshing ? "正在刷新…" : "刷新模型目录");
+    catalogBtn.id = "apiCatalogRefresh";
+    catalogBtn.type = "button";
+    catalogBtn.disabled = isMutating() || Boolean(catalogInfo.refreshing);
+    catalogBtn.addEventListener("click", () => {
+      void refreshModelCatalog();
+    });
+    catalogBar.append(catalogStatus, catalogBtn);
+    intro.append(catalogBar);
     const main = createEl("div", "api-purpose-grid");
     main.append(
       buildReadingSection(state.serverData, state.draft, refs),
@@ -2044,6 +2138,7 @@
     open,
     close: requestModalClose,
     refresh: loadConfig,
+    refreshCatalog: refreshModelCatalog,
     save,
     discard,
     prepareLeave,

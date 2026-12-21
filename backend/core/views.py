@@ -6329,12 +6329,35 @@ def api_config_view(request):
     if request.META.get("REMOTE_ADDR", "") not in {"127.0.0.1", "::1"}:
         return _error("API 与密钥设置只能在本机使用", 403)
     if request.method == "GET":
+        from . import model_catalog
+
+        model_catalog.ensure_loaded()
+        model_catalog.ensure_fresh_async()
         return JsonResponse(api_config.public_payload())
     rejected = _guard(request)
     if rejected:
         return rejected
     try:
         return JsonResponse(api_config.save_payload(_body(request)))
+    except api_config.ApiConfigError as exc:
+        return _error(str(exc), exc.status_code)
+
+
+@csrf_exempt
+def model_catalog_refresh_view(request):
+    """手动刷新官网模型目录（仅本机 POST）。失败时保留 last-known-good。"""
+
+    from . import api_config
+
+    if request.method != "POST":
+        return HttpResponseNotAllowed(["POST"])
+    if request.META.get("REMOTE_ADDR", "") not in {"127.0.0.1", "::1"}:
+        return _error("模型目录刷新只能在本机使用", 403)
+    rejected = _guard(request)
+    if rejected:
+        return rejected
+    try:
+        return JsonResponse(api_config.refresh_model_catalog())
     except api_config.ApiConfigError as exc:
         return _error(str(exc), exc.status_code)
 

@@ -1,0 +1,217 @@
+{
+  "schema_version": 1,
+  "updated_at": "2026-12-21T09:42:59Z",
+  "providers": {
+    "modelscope": {
+      "reading_default_model": "Qwen/Qwen4-35B-A3B",
+      "reading_suggested_models": [
+        "Qwen/Qwen4-35B-A3B",
+        "Qwen/Qwen3.8-Flash-Next",
+        "Qwen/Qwen3.8-27B"
+      ],
+      "reading_free_models": [
+        "Qwen/Qwen4-35B-A3B",
+        "Qwen/Qwen3.8-Flash-Next",
+        "Qwen/Qwen3.8-27B"
+      ],
+      "answer_default_model": "Qwen/Qwen4-35B-A3B",
+      "answer_suggested_models": [
+        "Qwen/Qwen4-35B-A3B",
+        "Qwen/Qwen3.8-Flash-Next",
+        "Qwen/Qwen3.8-27B"
+      ],
+      "fast_models": [
+        "Qwen/Qwen4-35B-A3B",
+        "Qwen/Qwen3.8-Flash-Next",
+        "Qwen/Qwen3.8-27B"
+      ],
+      "retired_models": {
+        "Qwen/Qwen3.5-27B": "Qwen/Qwen4-35B-A3B",
+        "Qwen/Qwen3.5-397B-A17B": "Qwen/Qwen4-35B-A3B",
+        "Qwen/Qwen3.5-35B-A3B": "Qwen/Qwen4-35B-A3B",
+        "Qwen/Qwen3.5-122B-A10B": "Qwen/Qwen4-35B-A3B"
+      }
+    },
+    "minimax": {
+      "reading_default_model": "MiniMax-M3",
+      "reading_suggested_models": [
+        "MiniMax-M3.1-Flash-Preview",
+        "MiniMax-M3",
+        "DeepSeek-Flash",
+        "MiniMax-M4"
+      ],
+      "reading_free_models": [],
+      "answer_default_model": "MiniMax-M4",
+      "answer_suggested_models": [
+        "MiniMax-M4",
+        "MiniMax-M3",
+        "DeepSeek-Flash"
+      ],
+      "fast_models": [
+        "DeepSeek-Flash",
+        "MiniMax-M3",
+        "MiniMax-M4"
+      ],
+      "model_metadata": {
+        "MiniMax-M3.1-Flash-Preview": {
+          "label": "M3.1 Flash Preview",
+          "context": 1000000,
+          "thinking": "required",
+          "note": "原生多模态 / 1M 上下文；思考不可关闭"
+        },
+        "MiniMax-M3": {
+          "label": "MiniMax-M3",
+          "context": 1000000,
+          "thinking": "optional",
+          "note": "均衡速度与精度；思考可开关"
+        },
+        "DeepSeek-Flash": {
+          "label": "DeepSeek-Flash",
+          "context": 256000,
+          "thinking": "optional",
+          "note": "低延迟极速档"
+        },
+        "MiniMax-M4": {
+          "label": "MiniMax-M4",
+          "context": 1000000,
+          "thinking": "optional",
+          "note": "主力解题与深度推理模型"
+        }
+      }
+    },
+    "siliconflow": {
+      "reading_default_model": "Qwen/Qwen3-VL-32B-Instruct",
+      "reading_suggested_models": [
+        "Qwen/Qwen3-VL-30B-A3B-Instruct",
+        "Qwen/Qwen3-VL-30B-A3B-Thinking",
+        "Qwen/Qwen3-VL-32B-Instruct"
+      ],
+      "reading_free_models": [],
+      "answer_default_model": "Qwen/Qwen3-VL-32B-Instruct",
+      "answer_suggested_models": [
+        "Qwen/Qwen3-VL-32B-Instruct",
+        "Qwen/Qwen3-VL-30B-A3B-Thinking",
+        "Qwen/Qwen3-VL-30B-A3B-Instruct"
+      ],
+      "fast_models": [
+        "Qwen/Qwen3-VL-30B-A3B-Instruct",
+        "Qwen/Qwen3-VL-32B-Instruct"
+      ]
+    },
+    "nvidia": {
+      "reading_default_model": "nvidia/nemotron-3.5-super-vl-120b-a12b",
+      "reading_suggested_models": [
+        "nvidia/nemotron-3.5-super-vl-120b-a12b",
+        "nvidia/nemotron-3-nano-omni-30b-a3b-reasoning"
+      ],
+      "reading_free_models": [
+        "nvidia/nemotron-3.5-super-vl-120b-a12b",
+        "nvidia/nemotron-3-nano-omni-30b-a3b-reasoning"
+      ],
+      "answer_default_model": "nvidia/nemotron-3.5-super-vl-120b-a12b",
+      "answer_suggested_models": [
+        "nvidia/nemotron-3.5-super-vl-120b-a12b",
+        "nvidia/nemotron-3-ultra-550b-a55b",
+        "nvidia/nemotron-3.5-lightning-30b-a3b"
+      ],
+      "fast_models": [
+        "nvidia/nemotron-3-nano-omni-30b-a3b-reasoning",
+        "nvidia/nemotron-3.5-super-vl-120b-a12b"
+      ]
+    },
+    "gemini": {
+      "reading_default_model": "gemini-2.5-flash",
+      "reading_suggested_models": [
+        "gemini-2.5-flash",
+        "gemini-2.5-flash-lite",
+        "gemini-2.5-pro"
+      ],
+      "reading_free_models": [
+        "gemini-2.5-flash",
+        "gemini-2.5-flash-lite"
+      ],
+      "answer_default_model": "gemini-2.5-flash",
+      "answer_suggested_models": [
+        "gemini-2.5-flash",
+        "gemini-2.5-flash-lite",
+        "gemini-2.5-pro"
+      ],
+      "fast_models": [
+        "gemini-2.5-flash-lite",
+        "gemini-2.5-flash"
+      ]
+    },
+    "zhipu": {
+      "reading_default_model": "glm-4.6v-flash",
+      "reading_suggested_models": [
+        "glm-4.6v-flash",
+        "glm-4.1v-thinking-flash"
+      ],
+      "reading_free_models": [
+        "glm-4.6v-flash",
+        "glm-4.1v-thinking-flash"
+      ],
+      "answer_default_model": "glm-4.5-flash",
+      "answer_suggested_models": [
+        "glm-4.5-flash",
+        "glm-4-flash-250414",
+        "glm-4.6v-flash"
+      ],
+      "fast_models": [
+        "glm-4.6v-flash"
+      ]
+    },
+    "opencode_go": {
+      "reading_default_model": "deepseek-v4.1-flash",
+      "reading_suggested_models": [
+        "deepseek-v4.1-flash",
+        "minimax-m3",
+        "qwen3.8-flash",
+        "glm-5.3-flash",
+        "gemini-4-argon"
+      ],
+      "reading_free_models": [
+        "minimax-m3.1-flash-free",
+        "step-5-preview-free",
+        "longcat-2.5-free"
+      ],
+      "answer_default_model": "deepseek-v4.1-flash",
+      "answer_suggested_models": [
+        "deepseek-v4.1-flash",
+        "minimax-m3",
+        "qwen3.8-flash",
+        "glm-5.3-flash",
+        "gemini-4-argon"
+      ],
+      "fast_models": [
+        "minimax-m3",
+        "qwen3.8-flash",
+        "glm-5.3-flash",
+        "gemini-4-argon",
+        "deepseek-v4.1-flash"
+      ]
+    },
+    "deepseek": {
+      "answer_default_model": "deepseek-v4-pro",
+      "answer_suggested_models": [
+        "deepseek-chat",
+        "deepseek-reasoner",
+        "deepseek-v4-pro"
+      ],
+      "fast_models": [
+        "deepseek-chat",
+        "deepseek-reasoner",
+        "deepseek-v4-pro"
+      ]
+    },
+    "openrouter": {
+      "answer_default_model": "openrouter/free",
+      "answer_suggested_models": [
+        "openrouter/free"
+      ],
+      "fast_models": [
+        "openrouter/free"
+      ]
+    }
+  }
+}

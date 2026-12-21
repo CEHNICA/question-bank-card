@@ -52,15 +52,14 @@ VISION_SERVICES = tuple(provider_catalog.VISION)
 
 MINIMAX_MODEL = provider_catalog.VISION["minimax"]["default_model"]
 SILICONFLOW_MODEL = provider_catalog.VISION["siliconflow"]["default_model"]
-DEFAULT_MODEL_IDS = dict(provider_catalog.DEFAULT_VISION_MODELS)
+# 与 provider_catalog 共享同一份对象引用，远端目录刷新后自动生效。
+DEFAULT_MODEL_IDS = provider_catalog.DEFAULT_VISION_MODELS
 MODEL_ID = provider_catalog.MODEL_ID
 DEFAULT_MODEL_PREFERENCES = dict(provider_catalog.DEFAULT_MODEL_ROLES)
 MODEL_PREFERENCE_CHOICES = {
     key: tuple(choices) for key, choices in provider_catalog.MODEL_ROLE_CHOICES.items()
 }
-ENGINE_NAMES = {spec["engine"]: f"{spec['label']} {spec['default_model'].split('/')[-1]}"
-                for spec in provider_catalog.VISION.values()}
-ENGINE_NAMES[provider_catalog.ASSISTANT_ENGINE] = "AI 助手（MinerU 文字做初稿）"
+ENGINE_NAMES = provider_catalog.ENGINE_NAMES
 MODEL_ENVIRONMENT_KEYS = frozenset({
     "QB_PRIMARY_ENGINE", "QB_CHECKER_ENGINE", "QB_ARBITER_ENGINE", "QB_MODEL_PREFERENCES_FILE",
     *(provider_catalog.model_environment(provider) for provider in VISION_SERVICES),
@@ -107,8 +106,10 @@ def normalize_model_ids(values: Mapping[str, object] | None) -> dict[str, str]:
         if (not isinstance(value, str) or MODEL_ID.fullmatch(value) is None
                 or "://" in value or value.startswith("/")):
             result[provider] = default
-        elif value in provider_catalog.RETIRED_VISION_MODELS.get(provider, ()):
-            result[provider] = default
+            continue
+        migrated = provider_catalog.migration_target(provider, value)
+        if migrated is not None:
+            result[provider] = migrated if migrated and provider_catalog.is_valid_model_id(migrated) else default
         else:
             result[provider] = value
     return result

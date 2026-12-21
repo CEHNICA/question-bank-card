@@ -78,6 +78,10 @@ class ReaderError(RuntimeError):
     """可以直接给用户看的失败原因（不含密钥、不含原始返回）。"""
 
 
+class ReaderModelUnavailable(ReaderError):
+    """上游明确说模型 ID 不存在/已下线；同服务内可尝试目录给出的替代模型一次。"""
+
+
 class ReaderUnavailable(ReaderError):
     """The service could not answer now (rate limit, outage, no working key).
 
@@ -107,6 +111,11 @@ _MODEL_NOT_FOUND_TOKENS = (
     "unknown model",
     "model is unavailable",
     "not available",
+    "has no provider supported",
+    "no provider supported",
+    "model_not_found",
+    "model is not supported",
+    "invalid model",
 )
 
 
@@ -1249,6 +1258,38 @@ def fallback_engines(engine: Engine) -> list[Engine]:
     ]
 
 
+def _model_replacement(engine: Engine) -> Engine | None:
+    """只对目录明确登记为已下架的模型做同服务自愈，不猜用户写错的模型 ID。"""
+    target = provider_catalog.migration_target(engine.provider, engine.model, purpose="reading")
+    if not target or target == engine.model or not provider_catalog.is_valid_model_id(target):
+        return None
+    return Engine(engine.provider, target)
+
+
+def _chat_once_healing(
+    engine: Engine, prompt: str, image_urls: list[str], max_tokens: int = 3000
+) -> tuple[str, Engine]:
+    try:
+        return _chat_once(engine, prompt, image_urls, max_tokens), engine
+    except ReaderModelUnavailable:
+        replacement = _model_replacement(engine)
+        if replacement is None:
+            raise
+        return _chat_once(replacement, prompt, image_urls, max_tokens), replacement
+
+
+def _chat_hedged_healing(
+    engine: Engine, prompt: str, image_urls: list[str], max_tokens: int = 3000
+) -> tuple[str, Engine]:
+    try:
+        return _chat_hedged(engine, prompt, image_urls, max_tokens), engine
+    except ReaderModelUnavailable:
+        replacement = _model_replacement(engine)
+        if replacement is None:
+            raise
+        return _chat_hedged(replacement, prompt, image_urls, max_tokens), replacement
+
+
 def chat(engine: Engine, prompt: str, image_urls: list[str], max_tokens: int = 3000) -> str:
     """One model answer.  When the service is unavailable (persistent rate
     limits, an outage, a used-up free quota, no working key), the other
@@ -1261,13 +1302,13 @@ def chat(engine: Engine, prompt: str, image_urls: list[str], max_tokens: int = 3
         # A person chose this reader for one small crop. Neither duplicate
         # hedges nor another configured/paid service are implicitly authorised.
         _check_request()
-        text = _chat_once(engine, prompt, image_urls, max_tokens)
+        text, used = _chat_once_healing(engine, prompt, image_urls, max_tokens)
         _check_request()
-        _ANSWERED_BY.set(engine)
+        _ANSWERED_BY.set(used)
         return text
     if not _fallback_enabled():
-        text = _chat_hedged(engine, prompt, image_urls, max_tokens)
-        _ANSWERED_BY.set(engine)
+        text, used = _chat_hedged_healing(engine, prompt, image_urls, max_tokens)
+        _ANSWERED_BY.set(used)
         return text
     # A service that just failed rests a few minutes (account_pool.rest_provider)
     # and is not asked meanwhile: the rest of the paper goes to another service,
@@ -1281,14 +1322,14 @@ def chat(engine: Engine, prompt: str, image_urls: list[str], max_tokens: int = 3
             errors[candidate.provider] = type(last)(str(last))
             continue
         try:
-            text = _chat_hedged(candidate, prompt, image_urls, max_tokens)
+            text, used = _chat_hedged_healing(candidate, prompt, image_urls, max_tokens)
         except ReaderUnavailable as error:
             errors[candidate.provider] = error
             _REST_ERRORS[candidate.provider] = error
             rest_provider(candidate.provider)
             continue
-        provider_answered(candidate.provider)
-        _ANSWERED_BY.set(candidate)
+        provider_answered(used.provider)
+        _ANSWERED_BY.set(used)
         return text
     # Nobody could answer: report the asked service's reason (a used-up
     # MiniMax plan pauses the paper, see pipeline).
@@ -1530,7 +1571,7 @@ def _chat_once(
     if response.status_code != 200:
         detail = library_ai_settings._upstream_error_detail(response)
         if _is_model_not_found(response.status_code, detail):
-            raise ReaderError(
+            raise ReaderModelUnavailable(
                 f"{name} 模型「{engine.model}」在该渠道不可用：模型 ID 不存在或已下线，"
                 f"请回到模型配置从推荐模型列表重选（HTTP {response.status_code}"
                 + (f"，{detail}" if detail else "")

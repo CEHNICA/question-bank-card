@@ -45,8 +45,9 @@ def _is_minimax_m31(model: object) -> bool:
     return text.startswith("MiniMax-M3.1")
 
 
-# 各解题服务商的默认端点/模型目录统一由 provider_catalog 提供
-DEFAULTS = {key: dict(value) for key, value in provider_catalog.ANSWER_DEFAULTS.items()}
+# 各解题服务商的默认端点/模型目录统一由 provider_catalog 提供。
+# 直接共享 ANSWER_DEFAULTS 的子字典引用（远端目录刷新就地更新 model 字段）。
+DEFAULTS = provider_catalog.ANSWER_DEFAULTS
 ENDPOINT_ID = re.compile(r"ep-[A-Za-z0-9][A-Za-z0-9_-]{3,150}\Z")
 FEATURE_KEYS = {"knowledge_tags", "ai_answer"}
 # 「入库时生成」的每一项对应哪个功能开关。library_jobs.FEATURE_OF 说的是同一件事
@@ -190,6 +191,18 @@ def _recovery_path() -> Path:
     return path().with_name(f"{path().stem}.recovery-pending")
 
 
+def _migrate_retired_answer_model(provider: object, model: object) -> tuple[str, bool]:
+    """把已下架的旧模型迁移到目录给出的替代模型（没有可用替代则原样保留）。"""
+    name = str(provider or "")
+    value = str(model or "")
+    if not value or name not in provider_catalog.ANSWER_DEFAULTS:
+        return value, False
+    target = provider_catalog.migration_target(name, value, purpose="answer")
+    if target and target != value:
+        return target, True
+    return value, False
+
+
 def _load() -> dict:
     try:
         value = json.loads(path().read_text(encoding="utf-8"))
@@ -240,6 +253,30 @@ def _load() -> dict:
         if isinstance(profiles, dict)
         else {}
     )
+    # 目录刷新后旧模型可能已下架：读配置时自动迁移到替代模型/新默认，并要求重新测试。
+    migrated_model, migrated = _migrate_retired_answer_model(provider, config.get("model"))
+    if migrated:
+        config["model"] = migrated_model
+        config.update(
+            verified=False,
+            verified_at="",
+            resolved_model="",
+            unverified_reason="原模型已下架，已自动切换到新默认模型，请重新测试连接。",
+        )
+    for name, profile in config["provider_profiles"].items():
+        if not isinstance(profile, dict):
+            continue
+        if "model" in profile:
+            updated_model, changed = _migrate_retired_answer_model(name, profile.get("model"))
+            if changed:
+                profile["model"] = updated_model
+                if name == provider:
+                    config.update(
+                        verified=False,
+                        verified_at="",
+                        resolved_model="",
+                        unverified_reason="原模型已下架，已自动切换到新默认模型，请重新测试连接。",
+                    )
     if legacy:
         config["key_states"]["doubao"] = {
             "revision": config["key_revision"],
@@ -1969,7 +2006,8 @@ def intake_request(
         request_config = config
         no_generic_thinking = config.get("model") in {"gemini-4-argon"}
         if (fast or no_generic_thinking) and not (
-            config.get("provider") == "minimax" and config.get("model") == MINIMAX_MODEL
+            config.get("provider") == "minimax"
+            and config.get("model") == provider_catalog.ANSWER_DEFAULTS["minimax"]["model"]
         ):
             request_config = {**config, "thinking": False}
         with _provider_gate(request_config):
