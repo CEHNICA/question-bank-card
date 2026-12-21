@@ -3,6 +3,8 @@
 from __future__ import annotations
 
 import hashlib
+import hmac
+import os
 import re
 import time
 from pathlib import Path
@@ -16,6 +18,7 @@ from django.http import (
     HttpResponseNotModified,
     JsonResponse,
 )
+from django.views.decorators.csrf import csrf_exempt
 
 FRONTEND = settings.FRONTEND_ROOT
 _ASSET_SUFFIXES = {".js", ".css", ".png", ".woff2", ".woff", ".ttf"}
@@ -226,3 +229,35 @@ def whiteboard_avatar_asset(request, asset: str):
 
 def health(request):
     return JsonResponse({"ok": True, "app": "question-bank-card"})
+
+
+@csrf_exempt
+def internal_checkpoint(request):
+    """供桌面启动器在关闭服务前调用的本机鉴权 WAL Checkpoint 接口。
+
+    仅接受本机回环请求且请求头 ``X-Tiyouju-Shutdown-Token`` 必须与启动器注入的
+    ``QB_SHUTDOWN_TOKEN`` 恒等（使用常量时间比较），防止外部或浏览器脚本误触。
+    """
+    if request.method != "POST":
+        return HttpResponseNotAllowed(["POST"])
+    remote = str(request.META.get("REMOTE_ADDR") or "").strip()
+    if remote not in {"127.0.0.1", "::1", "localhost"}:
+        return JsonResponse({"ok": False, "error": "forbidden"}, status=403)
+    expected = str(os.environ.get("QB_SHUTDOWN_TOKEN") or "").strip()
+    provided = str(request.headers.get("X-Tiyouju-Shutdown-Token") or "").strip()
+    if not expected or not provided or not hmac.compare_digest(expected, provided):
+        return JsonResponse({"ok": False, "error": "unauthorized"}, status=403)
+
+    from django.db import connection
+
+    from . import sqlite_safety
+
+    sqlite_safety.ensure_connection_matches_disk(connection)
+    result = sqlite_safety.checkpoint_django_connection(connection, mode="TRUNCATE")
+    # 停机前主动释放连接，协助 SQLite 正常卸载 WAL/SHM 映射
+    try:
+        connection.close()
+    except Exception:  # noqa: BLE001
+        pass
+    status_code = 200 if result.get("ok") else 500
+    return JsonResponse(result, status=status_code)

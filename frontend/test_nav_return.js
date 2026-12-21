@@ -7,6 +7,29 @@ const path = require("node:path");
 
 const NavReturn = require("./nav-return.js");
 
+test("Whiteboard traverses history only for the exact intended Eagle URL", () => {
+  const old = global.window;
+  const origin = "http://127.0.0.1:8768";
+  const location = { origin, pathname: "/whiteboard", search: "?from=%2Feagle%3Fx%3D1", href: origin + "/whiteboard" };
+  let count = 0;
+  const previous = { url: origin + "/eagle?x=1" };
+  global.window = { location, history: { back() { count++; } },
+    navigation: { currentEntry: { index: 1 }, entries: () => [previous, {}] } };
+  try {
+    NavReturn.go({ storage: null });
+    assert.equal(count, 1);
+    for (const url of [origin + "/eagle?x=2", origin + "/whiteboard", "https://example.org/eagle?x=1"]) {
+      previous.url = url;
+      NavReturn.go({ storage: null });
+      assert.equal(location.href, "/eagle?x=1");
+      assert.equal(count, 1);
+    }
+  } finally {
+    if (old === undefined) delete global.window;
+    else global.window = old;
+  }
+});
+
 function makeMemoryStorage() {
   const map = new Map();
   return {

@@ -4,6 +4,32 @@
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
   <title>题有据 · 白板</title>
+  <script>
+    // Overlap the requested board with js-draw loading. Never create a new
+    // page speculatively, or guess the active question for multi-question URLs.
+    (function () {
+      if (document.prerendering || document.visibilityState !== 'visible') return;
+      const params = new URLSearchParams(location.search);
+      const board = (params.get('board') || '').trim();
+      const qid = (params.get('qid') || params.get('publication_id') || '').trim();
+      const uuid = /^[a-f0-9]{8}-(?:[a-f0-9]{4}-){3}[a-f0-9]{12}$/i;
+      let url, body;
+      if (uuid.test(board)) {
+        url = '/api/whiteboards/' + encodeURIComponent(board);
+      } else if (!board && uuid.test(qid) && !params.has('qids') && !params.has('qqueue')
+          && params.get('new') !== '1' && document.referrer.split('?')[0] === location.origin + '/eagle') {
+        let style = 'blank';
+        try { style = localStorage.getItem('tiyouju_wb_paper_style_v1') || style; } catch (_) {}
+        url = '/api/whiteboards';
+        body = JSON.stringify({ publication_id: qid, ensure_latest: true, paper_style: style });
+      } else return;
+      const headers = { 'X-QB-Request': '1' };
+      if (body) headers['Content-Type'] = 'application/json';
+      const pending = fetch(url, { method: body ? 'POST' : 'GET', body, headers });
+      pending.catch(() => {}); // apiJson reports the original error without resending a POST.
+      window.wbInitialRead = { url, body, pending };
+    })();
+  </script>
   <link rel="icon" type="image/x-icon" href="/favicon.ico">
   <link rel="icon" type="image/png" href="/favicon.png">
   <link rel="stylesheet" href="/vendor/katex/katex.min.css">
@@ -18,41 +44,18 @@
   <link rel="stylesheet" href="/qb-card.css?v=1">
   <link rel="stylesheet" href="/tug-theme.css">
   <link rel="stylesheet" href="/api-redesign.css?v=8">
-  <link rel="stylesheet" href="/static/plugins.css?v=3">
+  <link rel="stylesheet" href="/static/plugins.css?v=4">
   <link rel="stylesheet" href="/static/feedback.css?v=1">
-  <link rel="stylesheet" href="/whiteboard.css?v=8">
+  <link rel="stylesheet" href="/whiteboard.css?v=9">
   <script defer src="/static/plugins.js?v=2"></script>
   <script defer src="/static/feedback.js?v=1"></script>
   <script defer src="/whiteboard-companion.js?v=4"></script>
   <script defer src="/whiteboard-stickers.js"></script>
   <script defer src="/whiteboard-ink-engine.js?v=2"></script>
   <script defer src="/whiteboard-perf.js?v=1"></script>
-  <script defer src="/whiteboard.js?v=15"></script>
-  <style>
-    .wb-codex-bar {display:flex;align-items:center;flex-wrap:wrap;gap:6px;padding:0 1px;font-size:12px;color:#695546}
-    .wb-codex-bar select {max-width:100%;padding:4px 7px;border:1px solid #c1dbce;border-radius:10px;background:#f0f9f4;color:#185b43;font:inherit;font-weight:600}
-    .wb-codex-bar button {border:0;background:transparent;color:#685543;cursor:pointer;font:inherit}
-    .wb-codex-bar #wbCodexStop {margin-left:auto;background:#fff0ec;color:#972e12;padding:3px 8px;border-radius:9px}
-    .wb-codex-bar button[hidden], #wbCodexHelp[hidden] {display:none!important}
-    #wbCodexHelp {color:#735b4a;font-size:11px;line-height:1.5;padding:0 2px}
-    .wb-codex-author {display:block;color:#166046;font:600 11px/1.6 system-ui;margin-bottom:5px}
-    .wb-journal-tools {display:flex; gap:6px; align-items:center; flex-wrap:wrap}
-    .wb-journal-tools small {font-size:11px;color:#796351;margin-left:auto}
-    #wbJournal {box-sizing:border-box; width:min(610px,94vw); max-height:88vh; overflow:auto;
-      border:1px solid #e6d8c7; border-radius:20px; color:#38291e; background:#fffdf9;
-      padding:22px; box-shadow:0 18px 70px #38291e30; font:14px/1.65 system-ui}
-    #wbJournal::backdrop {background:#31241b4d}
-    #wbJournal header, #wbJournal footer {display:flex; align-items:center; justify-content:space-between; gap:8px; flex-wrap:wrap}
-    #wbJournal strong {font-size:18px}
-    #wbJournal p {color:#786458; margin:8px 0; font-size:12px}
-    #wbJournal textarea {font:inherit; width:100%; padding:12px; box-sizing:border-box; border:1px solid #decfbe; border-radius:12px; resize:vertical}
-    #wbJournal button {padding:6px 12px; border-radius:20px; background:#f4ede4; color:#593d2b; border:none; cursor:pointer; font:inherit}
-    #wbJournal #wbThoughtSave {background:#88441e;color:white}
-    #wbJournal button:disabled {opacity:.6;cursor:wait}
-    #wbJournal article {border-top:1px solid #e6d8c7; padding:12px 0; white-space:pre-wrap; overflow-wrap:anywhere}
-    #wbJournal article small {display:block; color:#83634b; margin-bottom:4px}
-    #wbJournal img {display:block; max-width:100%; margin-top:8px; border-radius:8px}
-  </style>
+  <script defer src="/whiteboard-archive.js?v=2"></script>
+  <script defer src="/whiteboard-replay.js?v=1"></script>
+  <script defer src="/whiteboard.js?v=16"></script>
 </head>
 <body>
   <div class="wb-app">
@@ -651,6 +654,13 @@
 
           <!-- 右上角轻浮胶囊：保存点 + 更多设置 + 伴学开关 -->
           <div class="wb-float-pill wb-float-right">
+            <button id="wbArchiveBtn" type="button" class="wb-icon-btn wb-archive-btn" aria-expanded="false" aria-controls="wbArchivePanel" data-tip="思考档案 · 原话、板书与笔记永久留存" aria-label="打开思考档案">
+              <svg viewBox="0 0 20 20" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.55" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                <path d="M4.2 4.2c2.2-.6 4.2-.2 5.8 1.1 1.6-1.3 3.6-1.7 5.8-1.1v10.6c-2.2-.6-4.2-.2-5.8 1.1-1.6-1.3-3.6-1.7-5.8-1.1V4.2Z"/>
+                <path d="M10 5.3v10.6"/>
+              </svg>
+              <span id="wbArchiveDot" class="wb-archive-dot" aria-hidden="true" hidden></span>
+            </button>
             <span id="wbSaveBadge" class="wb-save-dot" data-tip="已自动保存" aria-label="保存状态"></span>
             <div class="wb-dropdown-wrap">
               <button id="wbExportMenuBtn" type="button" class="wb-icon-btn" aria-expanded="false" aria-haspopup="menu" data-tip="页面、底纹与导出" aria-label="更多选项">
@@ -730,7 +740,7 @@
       <div id="wbResizer" class="wb-resizer" role="separator" aria-orientation="vertical" aria-label="拖动调整伴学宽度" hidden></div>
 
       <!-- 右侧：橘叶窗台 · 伴学同伴空间（默认隐藏，仅安装并启用伴学插件后展开） -->
-      <aside id="wbCompanionPanel" class="wb-companion" data-mood="calm" data-persona="lively" aria-label="右侧伴学助手" hidden>
+      <aside id="wbCompanionPanel" class="wb-companion" data-mood="calm" data-persona="custom" aria-label="右侧伴学助手" hidden>
         <header class="wb-companion-hero">
           <div class="wb-hero-top">
             <div class="wb-hero-identity">
@@ -785,17 +795,14 @@
                   <path class="wb-buddy-heart" d="M37.0 17.8C37.0 16.4 38.1 15.4 39.4 15.4C40.2 15.4 40.9 15.8 41.3 16.4C41.7 15.8 42.4 15.4 43.2 15.4C44.5 15.4 45.6 16.4 45.6 17.8C45.6 19.9 43.0 21.5 41.3 22.6C39.6 21.5 37.0 19.9 37.0 17.8Z" fill="#FB7185"/>
                   <circle class="wb-buddy-spark" cx="38.5" cy="15.5" r="2.3" fill="#22B573"/>
                 </svg>
-                <img id="wbHeroAvatarImg" class="wb-avatar-img" src="/whiteboard/avatars/lively.webp?v=1" data-avatar-preset="lively" alt="" aria-hidden="true">
+                <img id="wbHeroAvatarImg" class="wb-avatar-img" src="/whiteboard/avatars/gentle.webp?v=1" data-avatar-preset="gentle" alt="" aria-hidden="true">
                 <span class="wb-avatar-edit-badge" aria-hidden="true">✎</span>
                 <span id="wbCompanionDot" class="wb-status-dot is-calm" aria-hidden="true"></span>
               </button>
               <input id="wbAvatarFileInput" type="file" accept="image/png,image/jpeg,image/webp,image/gif" hidden>
               <div class="wb-hero-meta">
-                <button id="wbPersonaPill" type="button" class="wb-persona-pill" aria-expanded="false" data-tip="切换伴学性格">
-                  <span id="wbPersonaPillText">活泼同桌</span>
-                  <svg viewBox="0 0 12 12" width="11" height="11" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-                    <path d="M3 4.5 6 7.5l3-3"/>
-                  </svg>
+                <button id="wbPersonaPill" type="button" class="wb-persona-pill" aria-haspopup="dialog" data-tip="查看和编辑教学约定">
+                  <span id="wbPersonaPillText">随堂老师</span>
                 </button>
                 <button id="wbBrainBtn" type="button" class="wb-brain-pill" aria-expanded="false" data-tip="切换快脑 / 慢脑模型与 API 配置" aria-label="切换快脑慢脑模型">
                   <span id="wbBrainPillText">双脑</span>
@@ -807,8 +814,8 @@
             </div>
             <div class="wb-companion-head-actions">
               <div id="wbCompanionModeSeg" class="wb-segmented is-xs" role="group" aria-label="伴学模式">
-                <button type="button" data-mode="manual" class="is-active" data-tip="只在你提问或点击时查看，不自动调用模型">手动</button>
-                <button type="button" data-mode="restrained" data-tip="允许后台预思考和观察，停笔后按需巡检，点开才看提示">自主</button>
+                <button type="button" data-mode="manual" class="is-active" data-tip="仅主动点击或提问时查看">手动</button>
+                <button type="button" data-mode="restrained" data-tip="由大模型自主判断何时静默、点头、落锚点与回看">自主</button>
               </div>
               <button id="wbSnoozeBtn" type="button" class="wb-icon-btn is-xs" data-tip="免打扰 5 分钟" aria-label="免打扰 5 分钟">
                 <svg viewBox="0 0 16 16" width="13.5" height="13.5" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
@@ -817,7 +824,7 @@
                   <path class="wb-bell-slash" d="M2.5 2.5 13.5 13.5"/>
                 </svg>
               </button>
-              <button id="wbCompanionSettingsBtn" type="button" class="wb-icon-btn is-xs" data-tip="伴学插件设置（记忆、人设、用量与专用密钥）" aria-label="伴学插件设置">
+              <button id="wbCompanionSettingsBtn" type="button" class="wb-icon-btn is-xs" data-tip="伴学插件设置（教学约定、记忆、模型与用量）" aria-label="伴学插件设置">
                 <svg viewBox="0 0 16 16" width="13.5" height="13.5" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
                   <circle cx="8" cy="8" r="2.2"/>
                   <path d="M13 8a5 5 0 0 0-.08-.85l1.2-.93-1.15-2-1.42.56a5 5 0 0 0-1.47-.85L9.85 2.4h-2.3l-.23 1.53a5 5 0 0 0-1.47.85l-1.42-.56-1.15 2 1.2.93a5 5 0 0 0 0 1.7l-1.2.93 1.15 2 1.42-.56a5 5 0 0 0 1.47.85l.23 1.53h2.3l.23-1.53a5 5 0 0 0 1.47-.85l1.42.56 1.15-2-1.2-.93c.05-.28.08-.56.08-.85Z"/>
@@ -847,43 +854,13 @@
         <div id="wbAvatarPopover" class="wb-avatar-drawer" hidden>
           <div class="wb-avatar-drawer-head">
             <span>伴学头像</span>
-            <span id="wbAvatarModeBadge" class="wb-avatar-mode-badge">随人设自动切换</span>
-          </div>
-          <div id="wbAvatarPresetGrid" class="wb-avatar-preset-grid" role="radiogroup" aria-label="精选人设头像">
-            <button type="button" class="wb-avatar-preset-item" data-avatar-preset="gentle" role="radio" aria-checked="false">
-              <span class="wb-avatar-preset-thumb">
-                <img src="/whiteboard/avatars/gentle.webp?v=1" data-avatar-preset="gentle" alt="温柔学姐" loading="lazy">
-                <span class="wb-avatar-preset-check" aria-hidden="true">✓</span>
-              </span>
-              <span class="wb-avatar-preset-name">温柔学姐</span>
-            </button>
-            <button type="button" class="wb-avatar-preset-item" data-avatar-preset="lively" role="radio" aria-checked="false">
-              <span class="wb-avatar-preset-thumb">
-                <img src="/whiteboard/avatars/lively.webp?v=1" data-avatar-preset="lively" alt="活泼同桌" loading="lazy">
-                <span class="wb-avatar-preset-check" aria-hidden="true">✓</span>
-              </span>
-              <span class="wb-avatar-preset-name">活泼同桌</span>
-            </button>
-            <button type="button" class="wb-avatar-preset-item" data-avatar-preset="mentor" role="radio" aria-checked="false">
-              <span class="wb-avatar-preset-thumb">
-                <img src="/whiteboard/avatars/mentor.webp?v=1" data-avatar-preset="mentor" alt="沉稳名师" loading="lazy">
-                <span class="wb-avatar-preset-check" aria-hidden="true">✓</span>
-              </span>
-              <span class="wb-avatar-preset-name">沉稳名师</span>
-            </button>
-            <button type="button" class="wb-avatar-preset-item" data-avatar-preset="minimal" role="radio" aria-checked="false">
-              <span class="wb-avatar-preset-thumb">
-                <img src="/whiteboard/avatars/minimal.webp?v=1" data-avatar-preset="minimal" alt="极简安静" loading="lazy">
-                <span class="wb-avatar-preset-check" aria-hidden="true">✓</span>
-              </span>
-              <span class="wb-avatar-preset-name">极简安静</span>
-            </button>
+            <span id="wbAvatarModeBadge" class="wb-avatar-mode-badge">默认头像</span>
           </div>
           <div class="wb-avatar-drawer-actions">
             <button id="wbUploadAvatarBtn" type="button" class="wb-avatar-action-btn is-primary">上传自定义图片…</button>
-            <button id="wbResetAvatarBtn" type="button" class="wb-avatar-action-btn">跟随当前人设</button>
+            <button id="wbResetAvatarBtn" type="button" class="wb-avatar-action-btn">恢复默认头像</button>
           </div>
-          <div class="wb-avatar-drawer-hint">默认随人设自动匹配，也可固定心仪头像或上传 PNG/JPG/WebP（≤ 4 MB）</div>
+          <div class="wb-avatar-drawer-hint">可上传 PNG/JPG/WebP（≤ 4 MB）</div>
         </div>
 
         <!-- 快脑 / 慢脑快捷选择浮层 -->
@@ -961,59 +938,6 @@
           </div>
         </div>
 
-        <!-- 伴学性格轻量选择抽屉 -->
-        <div id="wbPersonaPopover" class="wb-persona-drawer" hidden>
-          <div class="wb-persona-drawer-head">
-            <span>选择伴学性格</span>
-            <a class="wb-persona-settings-link" href="/settings#apiIntakeTitle">模型配置 →</a>
-          </div>
-          <div id="wbPersonaOptions" class="wb-persona-list" role="radiogroup" aria-label="伴学性格">
-            <button type="button" class="wb-persona-option is-active" data-persona="lively" role="radio" aria-checked="true">
-              <img class="wb-persona-opt-avatar" src="/whiteboard/avatars/lively.webp?v=1" data-avatar-preset="lively" alt="" aria-hidden="true" loading="lazy">
-              <span class="wb-persona-opt-body">
-                <span class="wb-persona-opt-title">活泼同桌</span>
-                <span class="wb-persona-opt-desc">轻松有梗、爱打气，像一起刷题的好朋友</span>
-              </span>
-            </button>
-            <button type="button" class="wb-persona-option" data-persona="gentle" role="radio" aria-checked="false">
-              <img class="wb-persona-opt-avatar" src="/whiteboard/avatars/gentle.webp?v=1" data-avatar-preset="gentle" alt="" aria-hidden="true" loading="lazy">
-              <span class="wb-persona-opt-body">
-                <span class="wb-persona-opt-title">温柔学姐</span>
-                <span class="wb-persona-opt-desc">耐心轻声鼓励，卡壳时陪你慢慢理顺</span>
-              </span>
-            </button>
-            <button type="button" class="wb-persona-option" data-persona="mentor" role="radio" aria-checked="false">
-              <img class="wb-persona-opt-avatar" src="/whiteboard/avatars/mentor.webp?v=1" data-avatar-preset="mentor" alt="" aria-hidden="true" loading="lazy">
-              <span class="wb-persona-opt-body">
-                <span class="wb-persona-opt-title">沉稳名师</span>
-                <span class="wb-persona-opt-desc">条理清晰、直指要害，点拨精准稳重</span>
-              </span>
-            </button>
-            <button type="button" class="wb-persona-option" data-persona="minimal" role="radio" aria-checked="false">
-              <img class="wb-persona-opt-avatar" src="/whiteboard/avatars/minimal.webp?v=1" data-avatar-preset="minimal" alt="" aria-hidden="true" loading="lazy">
-              <span class="wb-persona-opt-body">
-                <span class="wb-persona-opt-title">极简安静</span>
-                <span class="wb-persona-opt-desc">惜字如金，只给最精炼的一句话</span>
-              </span>
-            </button>
-            <button type="button" class="wb-persona-option" data-persona="custom" role="radio" aria-checked="false">
-              <span class="wb-persona-opt-avatar is-custom-badge" aria-hidden="true">✦</span>
-              <span class="wb-persona-opt-body">
-                <span class="wb-persona-opt-title">自定义性格</span>
-                <span id="wbCustomPersonaPreview" class="wb-persona-opt-desc">写一句话，定制专属称呼和说话风格</span>
-              </span>
-            </button>
-          </div>
-          <div id="wbCustomPersonaBox" class="wb-custom-persona-box" hidden>
-            <input id="wbCustomPersonaName" type="text" class="wb-custom-persona-input" maxlength="16" placeholder="称呼（如：毒舌学长、高冷猫娘）" aria-label="自定义性格称呼">
-            <textarea id="wbCustomPersonaPrompt" class="wb-custom-persona-textarea" rows="2" maxlength="240" placeholder="一句话性格和说话风格（如：数学满分的傲娇学长，嘴硬心软爱吐槽）" aria-label="自定义性格描述"></textarea>
-            <div class="wb-custom-persona-foot">
-              <span class="wb-custom-persona-hint">只调整伴学语气</span>
-              <button id="wbSaveCustomPersonaBtn" type="button" class="wb-btn is-xs is-active">应用</button>
-            </div>
-          </div>
-        </div>
-
         <div id="wbCompanionFeed" class="wb-companion-feed" aria-live="polite">
           <div id="wbCalmEmpty" class="wb-calm-card">
             <div class="wb-calm-title">随时都在，放心算你的</div>
@@ -1031,21 +955,6 @@
           </div>
 
           <div id="wbComposerBox" class="wb-composer">
-            <div class="wb-codex-bar">
-              <select id="wbTutorRoute" aria-label="伴学引擎">
-                <option value="hybrid">快脑 + Codex</option>
-                <option value="codex">仅 Codex</option>
-                <option value="native">原伴学设置</option>
-              </select>
-              <button id="wbCodexStatus" type="button" title="检查本机连接，不调用模型" aria-live="polite">检查连接</button>
-              <button id="wbCodexStop" type="button" hidden>停止</button>
-            </div>
-            <div id="wbCodexHelp"></div>
-            <div class="wb-journal-tools">
-              <button type="button" id="wbExplain" class="wb-inline-chip is-primary" data-tip="发送输入框里的问题并要求详讲。留空时详讲上一条回复">展开讲</button>
-              <button type="button" id="wbJournalOpen" class="wb-inline-chip" data-tip="记录想法、保留板书和导出本题记录，不发送给模型">记想法</button>
-              <small>对话文字存本机</small>
-            </div>
             <div id="wbAskAttachment" class="wb-composer-attach" hidden>
               <img id="wbAskAttachPreview" class="wb-attach-thumb" alt="待发送图片预览">
               <div class="wb-attach-meta">
@@ -1056,22 +965,22 @@
               </div>
               <button id="wbAskAttachClearBtn" type="button" class="wb-attach-clear" aria-label="移除待发图片" data-tip="移除图片" data-tip-pos="top">×</button>
             </div>
-            <textarea id="wbAskInput" rows="1" placeholder="跟活泼同桌聊聊这题，也可粘贴或发图…（按 C 聚焦）"></textarea>
+            <textarea id="wbAskInput" rows="1" placeholder="跟随堂老师聊聊这题，也可粘贴或发图…（按 C 聚焦）"></textarea>
             <div class="wb-composer-bar">
               <div class="wb-composer-left">
-                <button id="wbDoneCheckBtn" type="button" class="wb-action-primary" data-tip="按我的思路检查全过程，停止本页自动巡检" data-tip-pos="top">
+                <button id="wbDoneCheckBtn" type="button" class="wb-action-primary" data-tip="我做完了，帮我检查一下" data-tip-pos="top">
                   <svg viewBox="0 0 16 16" width="13" height="13" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
                     <circle cx="8" cy="8" r="6"/>
                     <path d="m5.5 8.1 1.7 1.7 3.4-3.5"/>
                   </svg>
                   <span>我做完了</span>
                 </button>
-                <button id="wbManualCheckBtn" type="button" class="wb-tools-trigger wb-manual-check-btn" data-tip="看一眼画布，只核对当前步骤，不提示下一步" data-tip-pos="top">
+                <button id="wbManualCheckBtn" type="button" class="wb-tools-trigger wb-manual-check-btn" data-tip="随时看看当前画布进度" data-tip-pos="top">
                   <svg viewBox="0 0 16 16" width="12.5" height="12.5" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
                     <path d="M1.5 8s2.5-4.5 6.5-4.5S14.5 8 14.5 8s-2.5 4.5-6.5 4.5S1.5 8 1.5 8Z"/>
                     <circle cx="8" cy="8" r="2"/>
                   </svg>
-                  <span>只核这步</span>
+                  <span>看一眼画布</span>
                 </button>
                 <button id="wbToolsToggleBtn" type="button" class="wb-tools-trigger is-icon-only" aria-haspopup="menu" aria-expanded="false" aria-controls="wbToolsPopover" aria-label="更多点拨与参考解析" data-tip="分阶点拨与参考解析" data-tip-pos="top">
                   <svg class="wb-tools-chevron" viewBox="0 0 12 12" width="12" height="12" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
@@ -1166,19 +1075,89 @@
     </div>
   </div>
 
+  <!-- 永久思考档案抽屉：原话、老师回答、板书快照、我的笔记；私念只留在本机 -->
+  <dialog id="wbReplayDialog" aria-labelledby="wbReplayTitle">
+    <header>
+      <div><strong id="wbReplayTitle"></strong><small id="wbReplayHint"></small></div>
+      <button id="wbReplayZoom" type="button" aria-pressed="false">放大板书</button>
+      <button id="wbReplayClose" type="button" aria-label="关闭时间轴" autofocus>×</button>
+    </header>
+    <section class="wb-replay-stage" aria-label="板书回放">
+      <img alt="这一步的板书" id="wbReplayImage" hidden>
+      <div id="wbReplayEmpty"></div>
+    </section>
+    <section class="wb-replay-info">
+      <div><strong id="wbReplayKind"></strong> <time id="wbReplayWhen"></time></div>
+      <div id="wbReplayText"></div>
+    </section>
+    <fieldset id="wbReplayControls">
+      <div><input type="range" id="wbReplayRange" aria-label="拖动查看思考步骤" min="0" max="1" step="1"><output id="wbReplayStep"></output></div>
+      <div class="wb-replay-row">
+        <button id="wbReplayPrev" aria-label="上一步">‹</button>
+        <button id="wbReplayPlay">播放</button>
+        <button id="wbReplayNext" aria-label="下一步">›</button>
+        <select id="wbReplaySpeed" aria-label="播放速度">
+          <option value="0.5">0.5×</option><option value="1" selected>1×</option>
+          <option value="2">2×</option><option value="4">4×</option>
+        </select>
+        <label><input id="wbReplaySkip" type="checkbox" checked> 跳过停顿</label>
+        <select id="wbReplayJump" aria-label="跳转关键记录"></select>
+        <button id="wbReplayBranch" disabled>从这里新建草稿</button>
+      </div>
+    </fieldset>
+  </dialog>
+  <aside id="wbArchivePanel" class="wb-archive" role="dialog" aria-label="思考档案" hidden>
+    <header class="wb-archive-head">
+      <div class="wb-archive-title-wrap">
+        <strong class="wb-archive-title">思考档案</strong>
+        <span id="wbArchiveSubtitle" class="wb-archive-sub"></span>
+      </div>
+      <div class="wb-archive-head-actions">
+        <span id="wbArchiveStatus" class="wb-archive-status" data-state="ok">档案已保存</span>
+        <button id="wbArchiveSnapshotBtn" type="button" class="wb-archive-mini-btn" data-tip="把此刻保存的板书记入档案">记下此刻</button>
+        <button id="wbArchiveExportBtn" type="button" class="wb-archive-mini-btn" data-tip="导出原话、回答、笔记和板书，默认排除私念">导出</button>
+        <button id="wbArchiveRefreshBtn" type="button" class="wb-archive-mini-btn" aria-label="刷新档案">刷新</button>
+        <button id="wbArchiveCloseBtn" type="button" class="wb-archive-close" aria-label="关闭思考档案">×</button>
+      </div>
+    </header>
+    <div class="wb-archive-tools">
+      <button type="button" class="wb-replay-open" id="wbReplayOpen">
+        <span aria-hidden="true">▶</span> 回看本页思考过程 <small>笔迹 · 对话 · 快照</small>
+      </button>
+      <section class="wb-archive-note-box" aria-label="记录一条想法">
+        <div class="wb-archive-note-top">
+          <span class="wb-archive-note-label">记下此刻的想法</span>
+          <select id="wbArchiveNoteKind" class="wb-archive-select" aria-label="笔记类型">
+            <option value="inspiration">灵感</option>
+            <option value="question">疑问</option>
+            <option value="thought">随记</option>
+            <option value="private">私念</option>
+          </select>
+          <label class="wb-archive-private-toggle" data-tip="只保存在本机档案，绝不发送给老师或模型">
+            <input id="wbArchiveNotePrivate" type="checkbox">
+            <span>仅本机</span>
+          </label>
+          <button id="wbArchiveNoteSaveBtn" type="button" class="wb-archive-save-btn">记入档案</button>
+        </div>
+        <textarea id="wbArchiveNoteInput" class="wb-archive-note-input" rows="2" placeholder="例如：为什么这里能取等？ / 换基之后条件变对称了…（Ctrl+Enter 记下）"></textarea>
+      </section>
+      <section class="wb-archive-search-box" aria-label="搜索思考档案">
+        <input id="wbArchiveSearchInput" class="wb-archive-search-input" type="search" placeholder="在所有题目里搜索原话、老师回答与笔记…">
+        <button id="wbArchiveSearchBtn" type="button" class="wb-archive-mini-btn">搜索</button>
+      </section>
+      <label class="wb-archive-private-toggle">
+        <input id="wbArchiveIncludePrivate" type="checkbox" autocomplete="off">
+        <span>本次导出包含私念（默认只导出对话、普通笔记和板书）</span>
+      </label>
+      <div id="wbArchiveSearchResults" class="wb-archive-search-results" hidden></div>
+    </div>
+    <div id="wbArchiveBody" class="wb-archive-body">
+      <div id="wbArchiveSummary" class="wb-archive-summary"></div>
+      <div id="wbArchiveTimeline" class="wb-archive-timeline"></div>
+    </div>
+  </aside>
+
   <div id="wbTooltip" class="wb-tooltip" role="tooltip" aria-hidden="true"></div>
   <div id="wbToast" class="wb-toast" role="status" aria-live="polite"></div>
-  <dialog id="wbJournal" aria-labelledby="wbJournalTitle">
-    <header><strong id="wbJournalTitle">本题思考记录</strong><button type="button" id="wbJournalClose">关闭</button></header>
-    <p>新提问和回复自动记录为文字。这里的笔记和快照只存在当前设备的浏览器中，不发给模型。清理缓存或更换入口前请导出。</p>
-    <textarea id="wbThought" rows="3" placeholder="我最初猜想……后来发现……下次遇到什么条件会想到它？" aria-label="我的想法"></textarea>
-    <footer>
-      <label><input type="checkbox" id="wbThoughtImage" checked> 附可见板书</label>
-      <button type="button" id="wbJournalExport">导出 Markdown</button>
-      <button type="button" id="wbThoughtSave">存到本题</button>
-    </footer>
-    <p id="wbJournalStatus" role="status"></p>
-    <section id="wbJournalList"></section>
-  </dialog>
 </body>
 </html>

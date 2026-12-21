@@ -1233,7 +1233,7 @@
   margin-bottom: 14px;
 }
 
-/* ==================== 卡片 1：双脑与性格 ==================== */
+/* ==================== 模型与分工 ==================== */
 .tug-comp-control-group {
   display: flex;
   flex-direction: column;
@@ -1281,7 +1281,7 @@
 }
 
 /* 凹槽式分段胶囊（响应策略 / 快脑模式） */
-.tug-companion-settings-root .api-seg-pills:not(.tug-persona-grid) {
+.tug-companion-settings-root .api-seg-pills {
   display: inline-flex;
   flex-wrap: wrap;
   align-items: center;
@@ -1294,7 +1294,7 @@
   background: #e9f0ed;
 }
 
-.tug-companion-settings-root .api-seg-pills:not(.tug-persona-grid) .api-seg-pill {
+.tug-companion-settings-root .api-seg-pills .api-seg-pill {
   height: 28px;
   padding: 0 12px;
   border: 0;
@@ -1309,12 +1309,12 @@
   transition: background-color 0.14s var(--comp-ease), color 0.14s var(--comp-ease), box-shadow 0.14s var(--comp-ease);
 }
 
-.tug-companion-settings-root .api-seg-pills:not(.tug-persona-grid) .api-seg-pill:hover:not(:disabled):not(.is-active) {
+.tug-companion-settings-root .api-seg-pills .api-seg-pill:hover:not(:disabled):not(.is-active) {
   color: var(--comp-ink);
   background: rgba(255, 255, 255, 0.55);
 }
 
-.tug-companion-settings-root .api-seg-pills:not(.tug-persona-grid) .api-seg-pill.is-active {
+.tug-companion-settings-root .api-seg-pills .api-seg-pill.is-active {
   background: var(--comp-surface);
   color: var(--comp-pine-deep);
   font-weight: 650;
@@ -1408,118 +1408,90 @@
   color: var(--comp-muted);
 }
 
-/* 人设卡片选择器 */
-.tug-persona-block {
+/* 单一老师的教学约定 */
+.tug-companion-main > [hidden] { display: none !important; }
+.tug-companion-main > .tug-companion-settings-card { flex-shrink: 0; }
+.tug-companion-main .teacher-profile {
+  gap: 20px;
+  padding: clamp(16px, 2.5vw, 26px);
+  min-height: 100%;
+}
+.teacher-identity, .teacher-guidance-head, .teacher-footer {
   display: flex;
-  flex-direction: column;
-  gap: 9px;
-}
-
-.tug-persona-block-head {
-  display: flex;
-  align-items: baseline;
-  justify-content: space-between;
-  flex-wrap: wrap;
-  gap: 4px 10px;
-}
-
-.tug-companion-settings-root #apiCompanionPersona.tug-persona-grid {
-  display: grid;
-  grid-template-columns: repeat(auto-fit, minmax(112px, 1fr));
-  align-items: stretch;
-  gap: 8px;
-  width: 100%;
-  min-width: 0;
-  padding: 0;
-  border: 0;
-  background: transparent;
-}
-
-.tug-companion-settings-root #apiCompanionPersona .api-seg-pill.tug-persona-card {
-  position: relative;
-  display: flex;
-  flex-direction: column;
-  align-items: flex-start;
-  justify-content: center;
-  gap: 5px;
-  height: auto;
-  min-height: 64px;
-  padding: 11px 11px;
-  border-radius: 11px;
-  border: 1px solid var(--comp-line-strong);
-  background: var(--comp-surface);
-  color: var(--comp-ink);
-  font-family: inherit;
-  text-align: left;
-  cursor: pointer;
-  white-space: normal;
-  transition:
-    border-color 0.15s var(--comp-ease),
-    background-color 0.15s var(--comp-ease),
-    box-shadow 0.15s var(--comp-ease),
-    transform 0.14s var(--comp-ease);
-}
-
-.tug-companion-settings-root #apiCompanionPersona .api-seg-pill.tug-persona-card:hover:not(:disabled) {
-  border-color: rgba(14, 124, 92, 0.42);
-  background: #fbfefd;
-  transform: translateY(-1px);
-  box-shadow: 0 4px 12px -6px rgba(20, 28, 26, 0.14);
-}
-
-.tug-companion-settings-root #apiCompanionPersona .api-seg-pill.tug-persona-card.is-active {
-  border-color: var(--comp-pine);
-  background: linear-gradient(155deg, #effaf5 0%, #ffffff 100%);
-  box-shadow:
-    0 0 0 1px var(--comp-pine),
-    0 6px 14px -8px rgba(14, 124, 92, 0.34);
-}
-
-.tug-companion-settings-root #apiCompanionPersona .api-seg-pill.tug-persona-card.is-active::after {
-  content: "";
-  position: absolute;
-  top: 9px;
-  right: 9px;
-  width: 15px;
-  height: 15px;
-  border-radius: 50%;
-  background-color: var(--comp-pine);
-  background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16' fill='none'%3E%3Cpath d='M4 8.3l2.6 2.6L12 5.4' stroke='%23ffffff' stroke-width='2.1' stroke-linecap='round' stroke-linejoin='round'/%3E%3C/svg%3E");
-  background-repeat: no-repeat;
-  background-position: center;
-  background-size: 11px 11px;
-}
-
-.tug-persona-card-top {
-  display: inline-flex;
   align-items: center;
-  gap: 6px;
-  padding-right: 16px;
+  gap: 16px;
 }
-
-.tug-persona-dot {
-  width: 8px;
-  height: 8px;
+.teacher-identity {
+  padding-bottom: 18px;
+  border-bottom: 1px solid var(--comp-line);
+}
+.teacher-photo {
+  width: 64px;
+  height: 64px;
+  object-fit: cover;
   border-radius: 50%;
-  flex-shrink: 0;
+  box-shadow: 0 0 0 3px white, 0 0 0 4px var(--comp-pine-line);
 }
-
-.tug-persona-name {
-  font-size: 13px;
+.teacher-name, .teacher-guidance {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+  gap: 6px;
+  font-size: 12px;
+  color: var(--comp-muted);
+}
+.teacher-profile .teacher-name input {
+  width: 100%;
+  font: inherit;
+  font-size: 20px;
   font-weight: 650;
   color: var(--comp-ink);
-  line-height: 1.25;
+  background: transparent;
+  border: 1px solid transparent;
+  border-radius: 6px;
+  padding: 3px 6px;
+  margin-left: -7px;
 }
-
-.tug-companion-settings-root .tug-persona-card.is-active .tug-persona-name {
+.teacher-profile .teacher-name input:hover { border-color: var(--comp-line); }
+.teacher-guidance { flex: 1; gap: 10px; }
+.teacher-guidance-head { justify-content: space-between; }
+.teacher-guidance-head strong { font-size: 15px; color: var(--comp-ink); }
+.teacher-guidance-head small { font-size: 12px; font-variant-numeric: tabular-nums; }
+.teacher-profile .teacher-guidance textarea {
+  font: inherit;
+  font-size: 14px;
+  line-height: 1.95;
+  width: 100%;
+  flex: 1;
+  min-height: 15em;
+  resize: vertical;
+  color: var(--comp-ink-2);
+  background: var(--comp-surface-soft);
+  border: 1px solid var(--comp-line);
+  border-radius: 10px;
+  padding: 14px 16px;
+}
+.teacher-profile :is(textarea, input):focus-visible {
+  background: var(--comp-surface);
+  outline: 2px solid var(--comp-pine);
+  outline-offset: 1px;
+}
+.teacher-footer { justify-content: space-between; flex-wrap: wrap; }
+.teacher-footer .button { margin-left: auto; min-height: 36px; padding-inline: 18px; }
+.teacher-model {
+  display: grid;
+  min-width: 0;
+  gap: 4px;
+  padding: 10px 12px;
+  background: var(--comp-pine-soft);
+  border-radius: 9px;
+  font-size: 12px;
   color: var(--comp-pine-deep);
+  overflow-wrap: anywhere;
 }
-
-.tug-persona-tag {
-  font-size: 11px;
-  color: var(--comp-muted);
-  line-height: 1.35;
-}
+.teacher-model.is-fallback { background: #fff6e3; color: var(--comp-amber-deep); }
+.teacher-model small { font-size: 12px; }
+.tug-companion-dialog .tug-companion-nav-list { overflow: auto; min-height: 0; }
 
 /* 通用表单网格与操作区 */
 .tug-companion-row {
@@ -2179,13 +2151,28 @@
     padding: 14px;
   }
 
-  .tug-companion-settings-root #apiCompanionPersona.tug-persona-grid {
-    grid-template-columns: repeat(2, minmax(0, 1fr));
-  }
-
   .tug-usage-kpi-grid {
     grid-template-columns: 1fr;
   }
+}
+
+@media (max-width: 540px) {
+  .tug-companion-dialog .tug-dialog-version-pill,
+  .tug-companion-dialog .tug-plugin-dialog-emblem,
+  .tug-companion-dialog .tug-companion-nav-icon { display: none; }
+  .tug-companion-dialog .tug-plugin-dialog-title { white-space: nowrap; }
+  .tug-companion-dialog .tug-companion-nav-list {
+    display: grid;
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+    width: 100%;
+    gap: 3px;
+  }
+  .tug-companion-dialog .tug-companion-nav-btn {
+    justify-content: center;
+    padding-inline: 4px;
+  }
+  .tug-companion-dialog .tug-companion-nav-label { font-size: 12px; }
+  .teacher-profile .teacher-guidance textarea { min-height: 11em; }
 }
 
 @media (prefers-reduced-motion: reduce) {

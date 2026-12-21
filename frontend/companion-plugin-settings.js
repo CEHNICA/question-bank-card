@@ -47,7 +47,7 @@
     usageStatusTone: "",
     usageDetailsOpen: false,
     loadError: "",
-    activeSection: "brain",
+    activeSection: "teacher",
     mainScrollEl: null,
     livePill: null,
     versionBadge: null,
@@ -57,7 +57,6 @@
     pluginUpdateMessage: "",
     pluginUpdateTone: "",
     navButtons: [],
-    navClickLockUntil: 0,
   };
 
   const SECTION_ICONS = {
@@ -77,14 +76,6 @@
       '<svg viewBox="0 0 16 16" width="15" height="15" fill="none" stroke="currentColor" stroke-width="1.85" stroke-linecap="round" aria-hidden="true"><path d="m4 4 8 8M12 4l-8 8"/></svg>',
     emblem:
       '<svg viewBox="0 0 28 28" width="22" height="22" fill="none" aria-hidden="true"><circle cx="14" cy="15.2" r="8.2" fill="url(#tugCompOrg)"/><path d="M14 7.2c.6-2 2.1-3.1 4-3.2-.3 1.9-1.5 3.1-3.4 3.4" fill="#0e7c5c"/><path d="M14 7.2c-.3-1.4-.9-2.4-1.8-3" stroke="#095f46" stroke-width="1.5" stroke-linecap="round"/><circle cx="11.2" cy="14.5" r="1.15" fill="#141c1a"/><circle cx="16.8" cy="14.5" r="1.15" fill="#141c1a"/><path d="M11.6 17.5c.75.95 1.55 1.35 2.4 1.35s1.65-.4 2.4-1.35" stroke="#141c1a" stroke-width="1.45" stroke-linecap="round"/><circle cx="22.4" cy="7.4" r="2.1" fill="#10b981"/><defs><linearGradient id="tugCompOrg" x1="8" y1="8" x2="21" y2="23" gradientUnits="userSpaceOnUse"><stop stop-color="#ffb85c"/><stop offset="1" stop-color="#f28422"/></linearGradient></defs></svg>',
-  };
-
-  const PERSONA_META = {
-    lively: { tag: "元气轻快 · 会接梗", color: "#f59e0b" },
-    gentle: { tag: "细腻耐心 · 善鼓励", color: "#ec4899" },
-    mentor: { tag: "条理清晰 · 拆步骤", color: "#0e7c5c" },
-    minimal: { tag: "安静克制 · 少打扰", color: "#64748b" },
-    custom: { tag: "自定称呼与风格", color: "#7c3aed" },
   };
 
   const DUAL_MODE_LABELS = {
@@ -290,7 +281,7 @@
       fast_mode: fastMode,
       fast_provider: fastMode === "custom" ? String(src.fast_provider || "").trim() : "",
       fast_model: fastMode === "custom" ? String(src.fast_model || "").trim() : "",
-      persona: String(src.persona || "lively"),
+      persona: "custom",
       custom_persona_name: String(src.custom_persona_name || ""),
       custom_persona_prompt: String(src.custom_persona_prompt || ""),
     });
@@ -332,13 +323,15 @@
 
   function syncDirtyUi() {
     const dirty = hasUnsavedChanges();
+    const teacherState = document.getElementById("teacherSaveState");
+    if (teacherState) teacherState.textContent = hasUnsavedBrainChanges() ? "有未保存的修改" : "";
     const tag = document.getElementById("apiFastDirtyTag");
     if (tag) tag.hidden = !dirty;
     const btn = document.getElementById("apiFastApplyBtn");
     if (btn) {
       btn.className = `button small primary${dirty ? " is-dirty" : ""}`;
       if (!state.fastBusy) {
-        btn.textContent = dirty ? "保存未落盘修改" : "保存双脑与性格";
+        btn.textContent = dirty ? "保存修改" : "保存模型设置";
       }
     }
   }
@@ -361,7 +354,7 @@
       fast_mode: s.fast_mode || "auto",
       fast_provider: s.fast_provider || "",
       fast_model: s.fast_model || "",
-      persona: s.persona || "lively",
+      persona: "custom",
       custom_persona_name: s.custom_persona_name || "",
       custom_persona_prompt: s.custom_persona_prompt || "",
     };
@@ -388,9 +381,11 @@
     render();
     try {
       const data = await requestJson("/api/whiteboards/companion/settings");
+      const editedTeacher = pendingTeacherEdits();
       state.data = data;
       state.intakeData = data?.intake || state.intakeData;
       syncDraftFromServer(state.data, state.intakeData);
+      Object.assign(state.draft, editedTeacher);
     } catch (error) {
       state.data = null;
       state.draft = null;
@@ -402,14 +397,14 @@
   }
 
   async function saveSlowBrain({ silent = false, rollbackOnError = false } = {}) {
-    if (state.slowBusy) return;
+    if (state.slowBusy) return false;
     const provider = String(state.slowDraft?.provider || "").trim();
     const model = String(state.slowDraft?.model || "").trim();
     if (!provider || !model) {
       state.slowMessage = "请选择慢脑服务商并填写模型 ID";
       state.slowTone = "is-error";
       render();
-      return;
+      return false;
     }
     state.slowBusy = true;
     state.slowMessage = "正在保存慢脑模型…";
@@ -425,18 +420,22 @@
         provider: res?.config?.provider || provider,
         model: res?.config?.model || model,
       };
-      // 同步刷新伴学运行态（非阻塞：即使未做测试，伴学也可立即使用该慢脑）
+      let actual;
       try {
         const refreshed = await requestJson("/api/whiteboards/companion/settings");
-        if (state.data && refreshed?.status) state.data.status = refreshed.status;
-      } catch (_) { /* ignore */ }
-      state.dirtyCustom = false;
-      state.slowMessage = `慢脑已切换为 ${model}`;
-      state.slowTone = "is-success";
-      if (!silent) notify(`慢脑已切换为 ${model}`, "success");
+        if (state.data && refreshed?.status) {
+          state.data.status = refreshed.status;
+          actual = refreshed.status.deep_brain;
+        }
+      } catch (_) { /* 保存成功，但尚不能确认运行中的模型。 */ }
+      const confirmed = actual?.ready && actual.provider === provider && actual.model === model;
+      state.slowMessage = confirmed ? `慢脑已切换为 ${model}` : "已保存选择，尚未确认切换生效";
+      state.slowTone = confirmed ? "is-success" : "";
+      if (!silent) notify(state.slowMessage, confirmed ? "success" : "info");
       if (typeof window !== "undefined") {
         window.dispatchEvent(new CustomEvent("tug:companion-settings-changed", { detail: { status: state.data?.status } }));
       }
+      return true;
     } catch (error) {
       if (rollbackOnError && state.intakeData?.config) {
         state.slowDraft = {
@@ -447,6 +446,7 @@
       state.slowMessage = error.message || "保存慢脑模型失败";
       state.slowTone = "is-error";
       notify(state.slowMessage, "error");
+      return false;
     } finally {
       state.slowBusy = false;
       render();
@@ -523,12 +523,22 @@
     }
   }
 
+  function pendingTeacherEdits() {
+    const changes = {};
+    for (const key of ["custom_persona_name", "custom_persona_prompt"]) {
+      if (state.draft && state.draft[key] !== (state.data?.settings?.[key] || "")) {
+        changes[key] = state.draft[key];
+      }
+    }
+    return changes;
+  }
+
   async function saveBrainAndPersona({ silent = false, rollbackOnError = false } = {}) {
     if (!state.draft || state.fastBusy) return false;
     clearPendingAutoSave();
     const comp = state.draft;
     state.fastBusy = true;
-    state.fastMessage = silent ? "正在自动保存…" : "正在保存伴学模型与性格…";
+    state.fastMessage = silent ? "正在自动保存…" : "正在保存伴学设置…";
     state.fastTone = "";
     render();
     try {
@@ -539,8 +549,8 @@
           fast_mode: comp.fast_mode || "auto",
           fast_provider: comp.fast_mode === "custom" ? comp.fast_provider || "" : "",
           fast_model: comp.fast_mode === "custom" ? comp.fast_model || "" : "",
-          persona: comp.persona || "lively",
-          custom_persona_name: comp.custom_persona_name || "",
+          persona: "custom",
+          custom_persona_name: comp.custom_persona_name.trim() || "随堂老师",
           custom_persona_prompt: comp.custom_persona_prompt || "",
         },
       });
@@ -550,12 +560,7 @@
       }
       // 成功后以服务端清洗过的真实结果重同步草稿，消除草稿漂移。
       syncDraftFromServer(state.data, state.intakeData);
-      const savedDraft = state.draft || comp;
-      const summary =
-        savedDraft.fast_mode === "custom" && savedDraft.fast_model
-          ? `已生效 · ${savedDraft.fast_model}`
-          : "已保存并生效";
-      state.fastMessage = summary;
+      state.fastMessage = state.activeSection === "teacher" ? "教学约定已保存" : "模型设置已保存";
       state.fastTone = "is-success";
       if (!silent) notify("已保存伴学插件设置", "success");
       if (typeof window !== "undefined") {
@@ -565,7 +570,9 @@
     } catch (error) {
       // 轻控件乐观更新失败时必须回滚 UI 到服务端真实值，绝不留假的 is-active 状态。
       if (rollbackOnError && state.data) {
+        const editedTeacher = pendingTeacherEdits();
         syncDraftFromServer(state.data, state.intakeData);
+        Object.assign(state.draft, editedTeacher);
       }
       state.fastMessage = error.message || "保存伴学配置失败";
       state.fastTone = "is-error";
@@ -1103,7 +1110,7 @@
         method: "PUT",
         body: { persona_modes: { [personaKey]: mode } },
       });
-      applyUpdatedStickers(res.stickers, "已保存人设贴纸策略", "is-success");
+      applyUpdatedStickers(res.stickers, "已保存老师的贴纸设置", "is-success");
     } catch (error) {
       state.stickerStatusMessage = error.message || "更新贴纸策略失败";
       state.stickerStatusTone = "is-error";
@@ -1224,18 +1231,80 @@
     }
   }
 
+  function slowModelMismatch() {
+    const config = state.intakeData?.config;
+    const live = state.data?.status?.deep_brain;
+    return state.draft?.dual_mode !== "fast_only" && live?.ready && config?.model &&
+      (live.provider !== config.provider || live.model !== config.model);
+  }
+
+  function buildTeacherCard() {
+    const draft = state.draft;
+    const card = createEl("section", "tug-companion-settings-card teacher-profile");
+    card.id = "companionTeacherPanel";
+    const identity = createEl("div", "teacher-identity");
+    const photo = createEl("img", "teacher-photo");
+    photo.alt = "";
+    const avatar = state.data.status?.avatar_url;
+    photo.src = avatar?.startsWith("/api/whiteboards/companion/avatar") ? avatar : "/whiteboard/avatars/gentle.webp?v=1";
+    const name = createEl("label", "teacher-name");
+    const input = createEl("input");
+    input.id = "apiCustomPersonaName";
+    input.type = "text";
+    input.maxLength = 16;
+    input.value = draft.custom_persona_name || "随堂老师";
+    input.disabled = state.fastBusy;
+    input.addEventListener("input", () => {
+      draft.custom_persona_name = input.value;
+      syncDirtyUi();
+    });
+    name.append(createEl("span", "", "老师的称呼"), input);
+    identity.append(photo, name);
+    const field = createEl("label", "teacher-guidance");
+    const heading = createEl("span", "teacher-guidance-head");
+    const count = createEl("small");
+    heading.append(createEl("strong", "", "教学约定"), count);
+    const prompt = createEl("textarea");
+    prompt.id = "apiCustomPersonaPrompt";
+    prompt.placeholder = "写下你希望老师怎样核对、讲解和复盘。";
+    prompt.maxLength = 240;
+    prompt.rows = 7;
+    prompt.value = draft.custom_persona_prompt || "";
+    prompt.disabled = state.fastBusy;
+    const updateCount = () => { count.textContent = `${prompt.value.length} / 240`; };
+    updateCount();
+    prompt.addEventListener("input", () => {
+      draft.custom_persona_prompt = prompt.value;
+      updateCount();
+      syncDirtyUi();
+    });
+    field.append(heading, prompt);
+    const footer = createEl("div", "teacher-footer");
+    const feedback = createEl("span", "settings-save-result " + (state.fastTone || ""),
+      state.fastTone === "is-error" || state.fastBusy ? state.fastMessage : hasUnsavedBrainChanges() ? "有未保存的修改" : state.fastMessage || "");
+    feedback.id = "teacherSaveState";
+    feedback.setAttribute("role", "status");
+    const save = createEl("button", "button primary", state.fastBusy ? "保存中…" : "保存教学约定");
+    save.id = "saveTeacher";
+    save.type = "button";
+    save.disabled = state.fastBusy;
+    save.addEventListener("click", () => {
+      if (!prompt.value.trim()) {
+        feedback.textContent = "请先写下教学约定";
+        prompt.focus();
+        return;
+      }
+      void saveBrainAndPersona();
+    });
+    footer.append(feedback, save);
+    card.append(identity, field, footer);
+    return card;
+  }
+
   function buildBrainAndPersonaCard() {
     const comp = state.draft;
     const data = state.data || {};
     const engines = Array.isArray(data.engines) ? data.engines : [];
-    const personas = Array.isArray(data.personas) && data.personas.length
-      ? data.personas
-      : [
-          { key: "lively", label: "活泼同桌" },
-          { key: "gentle", label: "温柔学姐" },
-          { key: "mentor", label: "沉稳名师" },
-          { key: "minimal", label: "极简安静" },
-        ];
     const fastInfo = data.status?.fast_brain || {};
     const deepInfo = data.status?.deep_brain || {};
 
@@ -1247,8 +1316,8 @@
       data.status?.api_ready ? "模型已就绪" : "待配置模型"
     );
     card.append(
-      createSectionHead("brain", "伴学双脑与性格", statusBadge, {
-        subtitle: "默认直接复用「设置 → API 配置」中的密钥与推理模型；也可在此指定快脑模型或调整伴学性格。",
+      createSectionHead("brain", "模型与分工", statusBadge, {
+        subtitle: "快脑负责即时核对，慢脑负责推导和复盘。菜单中选择的模型可能暂未生效。",
       })
     );
 
@@ -1258,7 +1327,7 @@
     const modeMeta = createEl("div", "tug-brain-label-wrap");
     modeMeta.append(
       createEl("span", "api-brain-label", "响应策略"),
-      createEl("small", "tug-brain-sublabel", "快脑即时盯盘 · 慢脑深度推导")
+      createEl("small", "tug-brain-sublabel", "选择需要启用的模型")
     );
     modeRow.append(modeMeta);
     const modeSeg = createEl("div", "api-seg-pills");
@@ -1281,7 +1350,7 @@
       const fastMeta = createEl("div", "tug-brain-label-wrap");
       fastMeta.append(
         createEl("span", "api-brain-label", "快脑模型"),
-        createEl("small", "tug-brain-sublabel", "负责实时看画布与轻快点拨")
+        createEl("small", "tug-brain-sublabel", "查看画布并核对当前步骤")
       );
       fastSrcRow.append(fastMeta);
       const srcSeg = createEl("div", "api-seg-pills");
@@ -1471,10 +1540,18 @@
       const slowMeta = createEl("div", "tug-brain-label-wrap");
       slowMeta.append(
         createEl("span", "api-brain-label", "慢脑模型"),
-        createEl("small", "tug-brain-sublabel", "负责深度推导与预思考（与主设置推理引擎同步，选完自动保存）")
+        createEl("small", "tug-brain-sublabel", "与主设置的推理引擎同步，选择后自动保存")
       );
       slowRow.append(slowMeta);
       controlGroup.append(slowRow);
+      const mismatch = slowModelMismatch();
+      const actual = createEl("div", "teacher-model" + (mismatch ? " is-fallback" : ""));
+      actual.append(createEl("strong", "", mismatch ? "慢脑正在使用其他模型" : "当前慢脑"),
+        createEl("span", "", deepInfo.ready ? [deepInfo.provider_label || deepInfo.provider, deepInfo.model].filter(Boolean).join(" · ") : "尚未就绪"));
+      if (mismatch) {
+        actual.append(createEl("small", "", `下方保存的选择尚未生效。当前来源为${deepInfo.source_label || data.status?.source_label || "其他配置"}。`));
+      }
+      controlGroup.append(actual);
 
       if (intakeEngines.length) {
         const slowFields = createEl("div", "tug-companion-fields tug-comp-inset-fields");
@@ -1552,83 +1629,12 @@
 
     card.append(controlGroup);
 
-    const personaBlock = createEl("div", "tug-persona-block");
-    const personaHead = createEl("div", "tug-persona-block-head");
-    personaHead.append(
-      createEl("span", "api-brain-label", "伴学性格"),
-      createEl("small", "tug-brain-sublabel", "决定白板伴学的称呼、语气与点拨风格")
-    );
-    personaBlock.append(personaHead);
-    const personaSeg = createEl("div", "api-seg-pills tug-persona-grid");
-    personaSeg.id = "apiCompanionPersona";
-    for (const p of [...personas, { key: "custom", label: "自定义" }]) {
-      const meta = PERSONA_META[p.key] || { tag: "伴学风格", color: "#0e7c5c" };
-      const isSelected = comp.persona === p.key;
-      const btn = createEl("button", `api-seg-pill tug-persona-card${isSelected ? " is-active" : ""}`);
-      btn.type = "button";
-      btn.disabled = state.fastBusy;
-      const top = createEl("span", "tug-persona-card-top");
-      const dot = createEl("span", "tug-persona-dot");
-      dot.setAttribute("style", `background:${meta.color}`);
-      top.append(dot, createEl("span", "tug-persona-name", p.label));
-      btn.append(top, createEl("span", "tug-persona-tag", meta.tag));
-      btn.addEventListener("click", () => {
-        comp.persona = p.key;
-        if (p.key !== "custom") {
-          void saveBrainAndPersona({ silent: true, rollbackOnError: true });
-        } else {
-          state.dirtyCustom = true;
-          render();
-        }
-      });
-      personaSeg.append(btn);
-    }
-    personaBlock.append(personaSeg);
-
-    if (comp.persona === "custom") {
-      const fields = createEl("div", "tug-companion-fields tug-comp-inset-fields");
-      const nameLabel = createEl("label", "tug-companion-field");
-      nameLabel.append(createEl("span", "", "自定义称呼"));
-      const nameInput = createEl("input");
-      nameInput.id = "apiCustomPersonaName";
-      nameInput.type = "text";
-      nameInput.maxLength = 16;
-      nameInput.placeholder = "如：毒舌学长、高冷猫娘";
-      nameInput.value = comp.custom_persona_name || "";
-      nameInput.disabled = state.fastBusy;
-      nameInput.addEventListener("input", () => {
-        comp.custom_persona_name = nameInput.value;
-        state.dirtyCustom = true;
-        syncDirtyUi();
-      });
-      nameLabel.append(nameInput);
-
-      const promptLabel = createEl("label", "tug-companion-field");
-      promptLabel.append(createEl("span", "", "性格描述"));
-      const promptInput = createEl("input");
-      promptInput.id = "apiCustomPersonaPrompt";
-      promptInput.type = "text";
-      promptInput.maxLength = 240;
-      promptInput.placeholder = "一句话描述性格和说话风格";
-      promptInput.value = comp.custom_persona_prompt || "";
-      promptInput.disabled = state.fastBusy;
-      promptInput.addEventListener("input", () => {
-        comp.custom_persona_prompt = promptInput.value;
-        state.dirtyCustom = true;
-        syncDirtyUi();
-      });
-      promptLabel.append(promptInput);
-      fields.append(nameLabel, promptLabel);
-      personaBlock.append(fields);
-    }
-    card.append(personaBlock);
-
     const actions = createEl("div", "tug-companion-actions tug-card-footer-actions");
     const dirty = hasUnsavedChanges();
     const saveBtn = createEl(
       "button",
       `button small primary${dirty ? " is-dirty" : ""}`,
-      state.fastBusy ? "保存中…" : dirty ? "保存未落盘修改" : "保存双脑与性格"
+      state.fastBusy ? "保存中…" : dirty ? "保存修改" : "保存模型设置"
     );
     saveBtn.id = "apiFastApplyBtn";
     saveBtn.type = "button";
@@ -1822,7 +1828,22 @@
     if (mode !== "active" && item.kind_label) {
       meta.append(createEl("span", "api-memory-chip", item.kind_label));
     }
+    if (item.origin === "ai_inference") {
+      meta.append(createEl("span", "api-memory-chip", "AI 推断"));
+    } else if (item.origin === "manual" || item.origin === "user_statement") {
+      meta.append(createEl("span", "api-memory-chip", "本人设定"));
+    }
     main.append(meta);
+    if (Array.isArray(item.evidence) && item.evidence.length > 0) {
+      const ev = item.evidence[0];
+      const parts = [];
+      if (ev.question_label) parts.push(ev.question_label);
+      if (ev.date) parts.push(ev.date);
+      if (ev.quote) parts.push(`「${ev.quote.slice(0, 48)}」`);
+      if (parts.length) {
+        main.append(createEl("div", "settings-footnote", `证据：${parts.join(" · ")}`));
+      }
+    }
 
     const ops = createEl("div", "api-memory-item-ops");
     if (mode === "cold") {
@@ -1876,6 +1897,7 @@
     const activeItems = Array.isArray(mem.active_items) ? mem.active_items : [];
     const candidateItems = Array.isArray(mem.candidate_items) ? mem.candidate_items : [];
     const coldItems = Array.isArray(mem.cold_items) ? mem.cold_items : [];
+    const suppressedItems = Array.isArray(mem.suppressed_items) ? mem.suppressed_items : [];
     const pendingCount = Number(mem.pending_count || 0);
     const badgeTone = mem.recording_paused ? "is-pending" : activeItems.length ? "is-ready" : "";
     const badgeText = mem.recording_paused
@@ -1997,6 +2019,49 @@
       section.append(archiveDetails);
     }
 
+    if (suppressedItems.length) {
+      const supDetails = createEl("details", "settings-advanced tug-comp-disclosure api-memory-archive");
+      supDetails.append(createDisclosureSummary(`已纠正/删除的 AI 判断（${suppressedItems.length}，不会再生效）`));
+      const supBody = createEl("div", "api-memory-groups");
+      for (const sup of suppressedItems) {
+        const sRow = createEl("div", "api-memory-item");
+        const sMain = createEl("div", "api-memory-item-main");
+        const label = sup.reason === "corrected" ? "已纠正" : "已删除";
+        sMain.append(createEl("div", "api-memory-item-text", `${sup.text}${sup.replacement ? ` → ${sup.replacement}` : ""}`));
+        const sMeta = createEl("div", "api-memory-item-meta");
+        sMeta.append(createEl("span", "api-memory-chip", label));
+        if (sup.at) sMeta.append(createEl("span", "api-memory-chip", String(sup.at).slice(0, 10)));
+        sMain.append(sMeta);
+        const sOps = createEl("div", "api-memory-item-ops");
+        const undoBtn = createEl("button", "button small quiet", "撤销抑制");
+        undoBtn.type = "button";
+        undoBtn.disabled = state.memoryBusy;
+        undoBtn.addEventListener("click", () => {
+          void (async () => {
+            state.memoryBusy = true;
+            render();
+            try {
+              const res = await requestJson(`/api/whiteboards/companion/memory/suppressed/${encodeURIComponent(sup.id)}`, { method: "DELETE" });
+              if (state.data && res.memory) state.data.memory = res.memory;
+              state.memoryStatusMessage = "已撤销抑制记录";
+              state.memoryStatusTone = "is-success";
+            } catch (err) {
+              state.memoryStatusMessage = err.message || "撤销抑制失败";
+              state.memoryStatusTone = "is-error";
+            } finally {
+              state.memoryBusy = false;
+              render();
+            }
+          })();
+        });
+        sOps.append(undoBtn);
+        sRow.append(sMain, sOps);
+        supBody.append(sRow);
+      }
+      supDetails.append(supBody);
+      section.append(supDetails);
+    }
+
     const actions = createEl("div", "api-memory-actions");
     const dreamBtn = createEl(
       "button",
@@ -2062,13 +2127,9 @@
     );
 
     const modeGrid = createEl("div", "api-sticker-persona-grid");
-    for (const [pkey, plabel] of [
-      ["lively", "活泼同桌"],
-      ["gentle", "温柔学姐"],
-      ["mentor", "沉稳名师"],
-      ["minimal", "极简安静"],
-      ["custom", "自定义性格"],
-    ]) {
+    {
+      const pkey = "custom";
+      const plabel = "老师的贴纸";
       const row = createEl("label", "api-sticker-persona-row");
       row.append(createEl("span", "", plabel));
       const sel = createEl("select");
@@ -2084,7 +2145,7 @@
         opt.value = mval;
         sel.append(opt);
       }
-      sel.value = modes[pkey] || (pkey === "minimal" ? "off" : "mixed");
+      sel.value = modes[pkey] || "mixed";
       sel.addEventListener("change", () => {
         void updateStickerPersonaMode(pkey, sel.value);
       });
@@ -2339,7 +2400,10 @@
       state.livePill.textContent = "引擎未连接";
       return;
     }
-    if (status.api_ready) {
+    if (slowModelMismatch()) {
+      state.livePill.className = "tug-dialog-live-pill is-warn";
+      state.livePill.textContent = "慢脑与选择不一致";
+    } else if (status.api_ready) {
       const modeLbl = DUAL_MODE_LABELS[state.draft?.dual_mode || status.dual_mode || "dual"] || "双脑协作";
       state.livePill.className = "tug-dialog-live-pill is-ready";
       state.livePill.textContent = `${modeLbl} · 已就绪`;
@@ -2354,6 +2418,7 @@
     for (const entry of state.navButtons || []) {
       if (!entry || !entry.btn) continue;
       const isOn = entry.key === activeKey;
+      entry.card.hidden = !isOn;
       entry.btn.className = `tug-companion-nav-btn${isOn ? " is-active" : ""}`;
       entry.btn.setAttribute("aria-current", isOn ? "true" : "false");
     }
@@ -2378,11 +2443,8 @@
       );
       btn.append(copy);
       btn.addEventListener("click", () => {
-        state.navClickLockUntil = Date.now() + 450;
         syncNavActiveVisual(sec.key);
-        if (sec.card && typeof sec.card.scrollIntoView === "function") {
-          sec.card.scrollIntoView({ behavior: "smooth", block: "start" });
-        }
+        if (state.mainScrollEl) state.mainScrollEl.scrollTop = 0;
       });
       state.navButtons.push({ key: sec.key, btn, card: sec.card });
       list.append(btn);
@@ -2490,12 +2552,7 @@
     const memCard = buildMemoryCard();
     const stkCard = buildStickersCard();
 
-    const personas = Array.isArray(state.data.personas) ? state.data.personas : [];
-    const activePersonaObj = personas.find((p) => p.key === state.draft.persona);
-    const activePersonaLabel =
-      state.draft.persona === "custom"
-        ? state.draft.custom_persona_name || "自定义人设"
-        : activePersonaObj?.label || "活泼同桌";
+    const teacherName = state.draft.custom_persona_name || "随堂老师";
     const ovConfigured = Boolean(state.data.override_key?.configured);
     const todayTokens = state.data.usage?.today?.total_tokens;
     const memObj = state.data.memory;
@@ -2505,48 +2562,18 @@
       : 0;
 
     const sections = [
-      {
-        key: "brain",
-        icon: "brain",
-        label: "双脑与性格",
-        sub: `${activePersonaLabel} · ${DUAL_MODE_LABELS[state.draft.dual_mode] || "双脑"}`,
-        card: brainCard,
-      },
-      {
-        key: "override",
-        icon: "key",
-        label: "专用 API 密钥",
-        sub: ovConfigured ? `已覆盖 · ${state.data.override_key.provider}` : "默认共用底座",
-        card: overrideCard,
-      },
-    ];
-    if (usageCard) {
-      sections.push({
-        key: "usage",
-        icon: "usage",
-        label: "用量账单",
-        sub: Number(todayTokens || 0) > 0 ? `今日 ${formatTokenCount(todayTokens)}` : "Token 透明统计",
-        card: usageCard,
-      });
-    }
-    if (memCard) {
-      sections.push({
-        key: "memory",
-        icon: "memory",
-        label: "长期记忆",
-        sub: memObj?.recording_paused ? "已暂停记录" : activeMemCount ? `已记住 ${activeMemCount} 条` : "待积累",
-        card: memCard,
-      });
-    }
-    if (stkCard) {
-      sections.push({
-        key: "stickers",
-        icon: "stickers",
-        label: "表情与贴纸",
-        sub: customStickerCount ? `8 内置 · ${customStickerCount} 自定义` : "8 张动态小橘子",
-        card: stkCard,
-      });
-    }
+      { key: "teacher", icon: "emblem", label: "我的老师", sub: teacherName, card: buildTeacherCard() },
+      { key: "memory", icon: "memory", label: "长期记忆",
+        sub: memObj?.recording_paused ? "已暂停记录" : `已记住 ${activeMemCount} 条`, card: memCard },
+      { key: "brain", icon: "brain", label: "模型与分工",
+        sub: slowModelMismatch() ? "慢脑与选择不一致" : DUAL_MODE_LABELS[state.draft.dual_mode] || "双脑协作", card: brainCard },
+      { key: "usage", icon: "usage", label: "用量账单",
+        sub: todayTokens ? `今日 ${formatTokenCount(todayTokens)}` : "查看调用记录", card: usageCard },
+      { key: "stickers", icon: "stickers", label: "表情与贴纸",
+        sub: `8 张内置 · ${customStickerCount} 张自定义`, card: stkCard },
+      { key: "override", icon: "key", label: "专用 API 密钥",
+        sub: ovConfigured ? state.data.override_key.provider : "使用主程序密钥", card: overrideCard },
+    ].filter((section) => section.card);
     if (!sections.some((s) => s.key === state.activeSection)) {
       state.activeSection = sections[0]?.key || "brain";
     }
@@ -2555,45 +2582,8 @@
     const navEl = buildSectionNav(sections);
     const mainCol = createEl("div", "tug-companion-main");
     for (const sec of sections) {
+      sec.card.hidden = sec.key !== state.activeSection;
       mainCol.append(sec.card);
-    }
-
-    if (typeof mainCol.addEventListener === "function") {
-      let rafPending = false;
-      mainCol.addEventListener("scroll", () => {
-        if (rafPending) return;
-        rafPending = true;
-        const sync = () => {
-          rafPending = false;
-          if (Date.now() < state.navClickLockUntil) return;
-          if (!mainCol || typeof mainCol.getBoundingClientRect !== "function") return;
-          const atBottom =
-            typeof mainCol.scrollTop === "number" &&
-            typeof mainCol.clientHeight === "number" &&
-            typeof mainCol.scrollHeight === "number" &&
-            mainCol.scrollHeight > mainCol.clientHeight + 8 &&
-            mainCol.scrollTop + mainCol.clientHeight >= mainCol.scrollHeight - 18;
-          let currentKey = atBottom ? sections[sections.length - 1]?.key || "brain" : sections[0]?.key || "brain";
-          if (!atBottom) {
-            const topEdge = mainCol.getBoundingClientRect().top + 56;
-            for (const sec of sections) {
-              if (sec.card && typeof sec.card.getBoundingClientRect === "function") {
-                if (sec.card.getBoundingClientRect().top <= topEdge) {
-                  currentKey = sec.key;
-                }
-              }
-            }
-          }
-          if (currentKey !== state.activeSection) {
-            syncNavActiveVisual(currentKey);
-          }
-        };
-        if (typeof window !== "undefined" && typeof window.requestAnimationFrame === "function") {
-          window.requestAnimationFrame(sync);
-        } else {
-          sync();
-        }
-      });
     }
 
     layout.append(navEl, mainCol);
@@ -2618,9 +2608,9 @@
     emblem.setAttribute("aria-hidden", "true");
     emblem.innerHTML = SECTION_ICONS.emblem;
     const titleWrap = createEl("div", "tug-plugin-dialog-title-wrap");
-    const title = createEl("h2", "tug-plugin-dialog-title", "白板伴学助手 · 插件设置");
+    const title = createEl("h2", "tug-plugin-dialog-title", "伴学设置");
     title.id = "companionPluginSettingsTitle";
-    const sub = createEl("p", "tug-plugin-dialog-sub", "快慢脑偏好、可选专用密钥、透明用量账单与长期伴学记忆均由伴学插件独立管理。");
+    const sub = createEl("p", "tug-plugin-dialog-sub", "在这里调整老师的讲解方式，查看记忆和模型用量。");
     titleWrap.append(title, sub);
     headLeft.append(emblem, titleWrap);
 
@@ -2657,6 +2647,9 @@
   }
 
   function openModal() {
+    state.activeSection = "teacher";
+    state.fastMessage = "";
+    state.fastTone = "";
     ensureBeforeUnloadGuard();
     const dialog = ensureDialog();
     if (typeof dialog.showModal === "function") {
@@ -2671,11 +2664,11 @@
   }
 
   function closeModal() {
-    if (!state.dialog) return;
+    if (!state.dialog || state.fastBusy || state.slowBusy) return;
     clearPendingAutoSave();
     if (hasUnsavedChanges() && !state.fastBusy) {
       const saveFirst = typeof window.confirm === "function"
-        ? window.confirm("当前伴学双脑或性格修改尚未保存，点击「确定」立即保存并关闭，点击「取消」放弃修改。")
+        ? window.confirm("当前伴学设置尚未保存，点击「确定」立即保存并关闭，点击「取消」放弃修改。")
         : false;
       if (saveFirst) {
         void Promise.all([
@@ -2683,7 +2676,8 @@
           hasUnsavedSlowChanges() && state.slowDraft?.provider && state.slowDraft?.model
             ? saveSlowBrain({ silent: true })
             : Promise.resolve(),
-        ]).finally(() => {
+        ]).then((results) => {
+          if (results.includes(false)) return;
           state.dirtyCustom = false;
           if (typeof state.dialog?.close === "function" && state.dialog.open) state.dialog.close();
           else state.dialog?.removeAttribute("open");

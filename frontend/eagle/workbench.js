@@ -2295,7 +2295,7 @@
       // #121: 从白板 / 阅读器 / 知识图谱 / 设置返回时，先窥探返回快照；存在待恢复视图时
       // 先延迟默认首屏绘制，避免先闪出「全部题目 + 第 1 题」再二次跳转。
       const peekedNavView = window.NavReturn?.peekViewState ? window.NavReturn.peekViewState('eagle') : null;
-      const saved = performance.getEntriesByType('navigation')[0]?.type === 'back_forward' && history.state?.eagleReading;
+      const saved = !peekedNavView && performance.getEntriesByType('navigation')[0]?.type === 'back_forward' && history.state?.eagleReading;
       const deferInitialRender = Boolean((peekedNavView && !saved) || saved);
       const deferBackgroundPrefetch = Boolean(peekedNavView);
       if (deferBackgroundPrefetch && peekedNavView.filters && peekedNavView.filters.paperId) {
@@ -2757,7 +2757,9 @@
     if (typeof window !== 'undefined' && typeof window.addEventListener === 'function') {
       window.addEventListener('pageshow', (ev) => {
         if (!ev || !ev.persisted) return;
+        window.NavReturn?.consumeViewState?.('eagle');
         whiteboardBoardsCache.clear();
+        void checkEagleExternalSync({ force: true });
         if (typeof questionsData !== 'undefined' && Array.isArray(questionsData) && currentActiveQuestionId) {
           const curr = questionsData.find((item) => String(item.id) === String(currentActiveQuestionId));
           if (curr) renderInspectorWhiteboardBox(curr);
@@ -4095,15 +4097,18 @@
       if (sentinel) sentinel.innerText = '正在载入题库数据与入库项目...';
 
       try {
+        const pending = window.eagleFirstReads;
+        delete window.eagleFirstReads;
+        const firstRead = async (url, options) => (await pending?.get(url)) || fetch(url, options);
         const [papersRes, tagsRes, libFirstRes] = await Promise.all([
           // 题库要看全部来源卷：录入页「归档」只是藏进录入列表，不等于从题库撤题。
           // slim=1：侧栏只要 id/名称/总题数/已入库数，别把每份资料的结构、页表和
           // 逐卡判定算一遍传过来（509 题的教材一份就够首屏卡半秒）。
-          fetch(`${API_BASE}/api/papers?archived=1&slim=1`, {
+          firstRead(`${API_BASE}/api/papers?archived=1&slim=1`, {
             headers: { 'X-QB-Request': '1', 'Referer': window.location.href },
             cache: 'no-store'
           }),
-          fetch(`${API_BASE}/api/library/tags`, {
+          firstRead(`${API_BASE}/api/library/tags`, {
             headers: { 'X-QB-Request': '1', 'Referer': window.location.href },
             cache: 'no-store'
           }),
@@ -4116,12 +4121,13 @@
           // slim=1：列表只用得上题干、选项、配图、页码和标签名。配图核验快照
           // （真库 810 道题合计 37 万字节）和标签上的 AI 理由列表一个字节都不读，
           // 展开一道题时按 publication_id 另拉详情补齐。
-          fetch(`${API_BASE}/api/library?bulk=1&limit=${LIBRARY_FIRST_BATCH}&offset=0&slim=1&sort=display`, {
+          firstRead(`${API_BASE}/api/library?bulk=1&limit=${LIBRARY_FIRST_BATCH}&offset=0&slim=1&sort=display`, {
             headers: { 'X-QB-Request': '1', 'Referer': window.location.href },
             cache: 'no-store'
-          })
+          }),
+          loadFoldersFromServer({ rerender: false }),
+          refreshLibraryTrashSummary()
         ]);
-        await loadFoldersFromServer({ rerender: false });
         void loadPersonalTagGroups();
 
         // 1. 处理入库项目 (Papers)
@@ -4222,8 +4228,6 @@
 
           updateSmartFolderCounts();
           updateFavoritesBadge();
-          // 首屏只要徽标上的数字，别把 331 KB 的回收站明细拖回来。
-          await refreshLibraryTrashSummary();
           // 录入归档 ≠ 题库下架：已入库题必须继续留在题库，不能按 archived 试卷剔掉。
           libraryFilterSignature = JSON.stringify(filterState);
           if (!deferRender) {

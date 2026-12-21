@@ -148,30 +148,41 @@ _WAL_INITIALIZED_PATHS: set[str] = set()
 
 
 def _tune_sqlite(sender, connection, **kwargs):
-    """把 SQLite 的内存映射和页缓存调大，并开启 WAL 并发模式。
+    """配置 SQLite 的 WAL 并发、持久性、锁等待、主动 Checkpoint 阈值与缓存。
 
-    1.26.36（性能）：题库列表一页 100 道、那份 323 页卷子的详情 762 道，
-    都要反复读同一批行。SQLite 默认页缓存只有 2 MB（-2000），这些行一遍遍从磁盘
-    读出来；mmap 让它直接映射文件、页缓存给到 64 MB，翻页和列表查询明显快。
-    开启 WAL 模式与 NORMAL 同步：读写互不阻塞，外部助手写提案不卡前端看题。
+    设计说明（P0 数据库一致性加固）：
+    - ``journal_mode=WAL`` + ``synchronous=FULL``：保持读写并发的同时确保已提交事务
+      经 fsync 落盘，防止异常断电或进程强杀回退写入；
+    - ``busy_timeout=30000``：避免 ``run_worker`` 与 ``runserver`` 并发写入时触发
+      ``sqlite3.OperationalError: database is locked``；
+    - ``wal_autocheckpoint=100``（约 400 KB）：相比 SQLite 默认 1000 页（约 4 MB），
+      将新写入滞留在 ``-wal`` 的窗口缩小 10 倍，大幅降低主库文件与运行态脱节的风险；
+    - ``mmap_size=67108864``（64 MB）+ ``cache_size=-65536``（64 MB）：在维持题库高速
+      翻页的同时，避免过大内存映射在 Windows 下放大文件句柄滞留问题；
+    - 记录底层文件身份 ``(st_dev, st_ino)``，供关键写路径检测磁盘文件被外部替换。
     """
     if connection.vendor != "sqlite":
         return
+    from core import sqlite_safety
+
     db_name = str(connection.settings_dict.get("NAME") or "")
     need_wal = db_name != ":memory:"
     if need_wal:
+        sqlite_safety.record_database_identity(db_name)
         with _WAL_INITIALIZED_LOCK:
             need_wal = db_name not in _WAL_INITIALIZED_PATHS
     with connection.cursor() as cursor:
         try:
+            cursor.execute("PRAGMA busy_timeout=30000")
             if need_wal:
                 cursor.execute("PRAGMA journal_mode=WAL")
                 with _WAL_INITIALIZED_LOCK:
                     _WAL_INITIALIZED_PATHS.add(db_name)
-            cursor.execute("PRAGMA synchronous=NORMAL")
-        except Exception:
-            pass
-        cursor.execute("PRAGMA mmap_size=268435456")  # 256 MB
+            cursor.execute("PRAGMA synchronous=FULL")
+            cursor.execute("PRAGMA wal_autocheckpoint=100")
+        except Exception as exc:  # noqa: BLE001
+            logger.warning("SQLite WAL/同步参数配置未完全生效：%s", exc)
+        cursor.execute("PRAGMA mmap_size=67108864")  # 64 MB
         cursor.execute("PRAGMA cache_size=-65536")  # 64 MB
         cursor.execute("PRAGMA temp_store=MEMORY")
 

@@ -196,13 +196,16 @@ def _checksum_for_installer(text: str) -> str:
 
 
 def _backup_database() -> None:
+    """升级安装前对主库做 SQLite 在线备份（合并 WAL 并校验完整性，禁止直接拷贝单文件）。"""
+    from . import sqlite_safety
+
     database = Path(settings.DATABASES["default"]["NAME"])
     if not database.is_file():
         return
     folder = database.parent / "backups"
     folder.mkdir(parents=True, exist_ok=True)
     destination = folder / f"before-update-{datetime.now():%Y%m%d-%H%M%S}.sqlite3"
-    shutil.copy2(database, destination)
+    sqlite_safety.online_sqlite_backup(database, destination)
     old_snapshots = sorted(folder.glob("before-*.sqlite3"), key=lambda p: p.stat().st_mtime, reverse=True)
     for stale in old_snapshots[3:]:
         stale.unlink(missing_ok=True)

@@ -247,17 +247,15 @@ function makeSandbox({ stickersEnabled = false } = {}) {
 
   assert.ok(byId.get("apiCompanionStickerPanel"), "显式开启表情包系统时应渲染伴学表情与贴纸卡片");
   assert.equal(byId.get("apiCompanionStickerBadge").textContent, "8 张小橘子 · 1 张自定义");
-  assert.equal(byId.get("apiStickerMode-minimal").value, "off", "极简安静默认关闭贴纸");
-
-  // 切换活泼同桌策略为仅内置小橘子
-  const livelySel = byId.get("apiStickerMode-lively");
-  livelySel.value = "builtin";
-  await livelySel.trigger("change");
+  for (const key of ["minimal", "mentor", "gentle", "lively"]) assert.ok(!byId.get("apiStickerMode-" + key));
+  const teacherSelect = byId.get("apiStickerMode-custom");
+  teacherSelect.value = "builtin";
+  await teacherSelect.trigger("change");
   await flush();
   assert.ok(
-    calls.some((c) => c.url === "/api/whiteboards/companion/stickers" && c.method === "PUT" && c.body.persona_modes.lively === "builtin")
+    calls.some((c) => c.url === "/api/whiteboards/companion/stickers" && c.method === "PUT" && c.body.persona_modes.custom === "builtin")
   );
-  assert.equal(byId.get("apiStickerMode-lively").value, "builtin");
+  assert.equal(byId.get("apiStickerMode-custom").value, "builtin");
 
   console.log("companion stickers A+B+C UI checks: OK");
 })();

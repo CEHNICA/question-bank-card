@@ -4,6 +4,57 @@
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
   <title>题有据 · 题库工作台</title>
+  <script>
+    // Start the three read-only requests while the browser parses the workbench.
+    // Consume once, by exact URL. Local difficulty migration must finish first.
+    try {
+      if (!localStorage.getItem('qb-difficulty-overrides')) {
+        const first = window.eagleFirstReads = new Map();
+        const urls = [
+          '/api/library?bulk=1&limit=150&offset=0&slim=1&sort=display',
+          '/api/library/tags',
+          '/api/papers?archived=1&slim=1'
+        ];
+        const opts = { headers: { 'X-QB-Request': '1' }, cache: 'no-store' };
+        const key = 'qb-eagle-first-v1';
+        const returning = performance.getEntriesByType('navigation')[0]?.type === 'back_forward'
+          || document.referrer.startsWith(location.origin + '/whiteboard');
+        let saved;
+        try {
+          if (returning) saved = JSON.parse(sessionStorage.getItem(key) || 'null');
+          if (!saved?.revision || Date.now() - saved.time > 900000 || saved.rows?.length !== urls.length) saved = null;
+        } catch (_) { saved = null; }
+        const signature = () => fetch('/api/sync/revision', opts).then(r => r.ok ? r.json() : null)
+          .then(data => data?.combined || '').catch(() => '');
+        const stamp = signature();
+        // Share a short-lived, per-tab cache only across a verified, unchanged
+        // return. Every other load still starts the original requests immediately.
+        const copies = [];
+        const rows = urls.map(async (url, i) => {
+          if (saved && await stamp === saved.revision && typeof saved.rows[i] === 'string') {
+            return new Response(saved.rows[i], {headers: {'Content-Type':'application/json'}});
+          }
+          const res = await fetch(url, opts);
+          if (res.ok) copies[i] = res.clone().text().catch(() => '');
+          return res;
+        });
+        urls.forEach((url, i) => first.set(url, rows[i].catch(() => null)));
+        Promise.all(rows).then(async () => {
+          if (copies.length !== urls.length) return;
+          const revision = await stamp;
+          const text = await Promise.all(copies);
+          if (!revision || text.some(t => !t) || text.reduce((n,t) => n+t.length,0) > 1200000) return;
+          if (revision !== await signature()) return;
+          const store = () => {
+            try { sessionStorage.setItem(key, JSON.stringify({time: Date.now(), revision, rows:text})); }
+            catch (_) { /* quota or private session, retain normal network path */ }
+          };
+          if (window.requestIdleCallback) requestIdleCallback(store, {timeout:1200});
+          else setTimeout(store, 250);
+        }).catch(() => {});
+      }
+    } catch (_) { /* storage unavailable, use regular reads */ }
+  </script>
   <!-- 任务栏 / Edge --app 窗口图标：必须挂 favicon，否则掉成浏览器默认图标 -->
   <link rel="icon" type="image/x-icon" href="/favicon.ico?v=brand-tug-12658">
   <link rel="icon" type="image/png" href="/favicon.png?v=brand-tug-12658">

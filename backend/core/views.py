@@ -1154,6 +1154,7 @@ from .system_views import (  # noqa: F401
     favicon_ico,
     health,
     index_page,
+    internal_checkpoint,
     js_draw_asset,
     katex_asset,
     lan_access_script,

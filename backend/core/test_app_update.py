@@ -75,7 +75,14 @@ class OfficialUpdateTests(SimpleTestCase):
         self.tmp = tempfile.TemporaryDirectory()
         self.root = Path(self.tmp.name)
         self.database = self.root / "db.sqlite3"
-        self.database.write_bytes(b"sqlite-placeholder")
+        import contextlib
+        import sqlite3
+
+        with contextlib.closing(sqlite3.connect(self.database)) as conn:
+            conn.execute("PRAGMA journal_mode=WAL")
+            conn.execute("CREATE TABLE sample (id INTEGER PRIMARY KEY, val TEXT)")
+            conn.execute("INSERT INTO sample (val) VALUES ('base')")
+            conn.commit()
         self.settings = override_settings(
             DATA_ROOT=self.root / "data",
             DATABASES={"default": {"ENGINE": "django.db.backends.sqlite3", "NAME": str(self.database)}},

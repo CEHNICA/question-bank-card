@@ -267,17 +267,20 @@
               cached_at: snapshot.cached_at,
             });
           }
-          // LRU trim so cache never grows unbounded
-          const allReq = store.getAll();
-          allReq.onsuccess = () => {
-            const rows = Array.isArray(allReq.result) ? allReq.result : [];
-            if (rows.length > IDB_MAX_ENTRIES) {
-              rows.sort((a, b) => (a.cached_at || 0) - (b.cached_at || 0));
-              rows.slice(0, rows.length - IDB_MAX_ENTRIES).forEach((old) => {
-                if (old?.id && old.id !== snapshot.id) store.delete(old.id);
-              });
-            }
+          // Keep recency in the same transaction. Read only keys, never the
+          // entire set of SVGs and scene snapshots, including on older caches.
+          const meta = tx.objectStore(IDB_META_STORE);
+          const lru = meta.get('recentBoards');
+          const keys = store.getAllKeys();
+          keys.onsuccess = () => {
+            const remaining = new Set(keys.result);
+            remaining.delete(snapshot.id);
+            const known = (lru.result?.ids || []).filter(id => remaining.delete(id));
+            const ids = [...remaining, ...known, snapshot.id];
+            while (ids.length > IDB_MAX_ENTRIES) store.delete(ids.shift());
+            meta.put({ key: 'recentBoards', ids });
           };
+          tx.onabort = () => resolve(false);
           tx.oncomplete = () => resolve(true);
           tx.onerror = () => resolve(false);
         } catch (_) {

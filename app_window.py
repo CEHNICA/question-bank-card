@@ -2257,6 +2257,8 @@ def _main(arguments: list[str] | None = None) -> int:
     processes: list[subprocess.Popen] = []
     logs: list[object] = []
     configure_reason: str | None = None
+    service_url_box: list[str | None] = [None]
+    shutdown_token = launcher.secrets.token_urlsafe(24)
     try:
         splash = Splash()
 
@@ -2289,6 +2291,7 @@ def _main(arguments: list[str] | None = None) -> int:
             base_env.update(launcher._parallel_environment(base_env, credential_pools, preferences))
             # 模型角色和型号可供网页展示；三类密钥仍只交给后台工作者。
             web_env = dict(base_env)
+            web_env["QB_SHUTDOWN_TOKEN"] = shutdown_token
             # Native export delivery is available only to the desktop-owned
             # loopback service; console/browser deployments keep attachments.
             # This is a capability flag, never a credential or browser token.
@@ -2305,6 +2308,7 @@ def _main(arguments: list[str] | None = None) -> int:
             ui.say("正在启动后台服务…")
             port = launcher._available_port()
             url = f"http://127.0.0.1:{port}"
+            service_url_box[0] = url
             job = launcher.ChildJob()
             web_env.update(launcher._start_companion_sidecar(base_env, job, processes, logs))
             web, log = launcher._start(launcher._runserver_command(port), web_env, "web.log")
@@ -2355,6 +2359,7 @@ def _main(arguments: list[str] | None = None) -> int:
         return 0
     finally:
         launcher._clear_instance()
+        launcher._request_graceful_checkpoint(service_url_box[0], shutdown_token)
         if job is not None:
             job.close()
         for process in processes:
@@ -2365,6 +2370,7 @@ def _main(arguments: list[str] | None = None) -> int:
             except subprocess.TimeoutExpired:
                 process.kill()
                 process.wait(timeout=3)
+        launcher._finalize_database_checkpoint(launcher.DATABASE)
         for log in logs:
             log.close()
         instance_mutex.close()

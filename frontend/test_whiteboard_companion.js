@@ -391,65 +391,20 @@ describe("内置白板前端壳层与 Sidecar 伴学协议对接测试", () => {
     assert.match(resOpt.answer_zone_detail, /选项 D/);
   });
 
-  it("12. 四套人设插画头像资产、浮层一键切换与随人设自动匹配", () => {
+  it("12. 白板只保留随堂老师，允许自定义头像并支持离线回退", () => {
     const html = fs.readFileSync(path.join(__dirname, "whiteboard", "index.html"), "utf8");
     const js = fs.readFileSync(path.join(__dirname, "whiteboard", "whiteboard.js"), "utf8");
-    const urlsPy = fs.readFileSync(path.join(__dirname, "..", "backend", "qb_server", "urls.py"), "utf8");
-
-    assert.match(urlsPy, /whiteboard\/avatars\/<path:asset>/, "Django urls.py 应暴露人设头像静态路由");
-    assert.match(html, /id="wbAvatarPresetGrid"/, "头像浮层应包含精选人设头像网格");
-    assert.match(html, /id="wbAvatarModeBadge"/, "头像浮层应展示当前头像模式徽标");
-
-    for (const key of ["gentle", "lively", "mentor", "minimal"]) {
-      const filePath = path.join(__dirname, "whiteboard", "avatars", `${key}.webp`);
-      assert.ok(fs.existsSync(filePath), `应存在内置人设头像文件 ${key}.webp`);
-      assert.ok(fs.statSync(filePath).size > 2000, `${key}.webp 文件应为有效 WebP 图片`);
-      assert.ok(html.includes(`/whiteboard/avatars/${key}.webp`), `HTML 应引用 ${key}.webp`);
-    }
-
-    const helpers = [
-      "const PRESET_AVATAR_META = { gentle: { label: '温柔学姐', url: '/whiteboard/avatars/gentle.webp?v=1' }, lively: { label: '活泼同桌', url: '/whiteboard/avatars/lively.webp?v=1' }, mentor: { label: '沉稳名师', url: '/whiteboard/avatars/mentor.webp?v=1' }, minimal: { label: '极简安静', url: '/whiteboard/avatars/minimal.webp?v=1' } };",
-      "const PRESET_AVATAR_FALLBACK_DATA = { gentle: 'data:image/webp;base64,AAA', lively: 'data:image/webp;base64,BBB', mentor: 'data:image/webp;base64,CCC', minimal: 'data:image/webp;base64,DDD' };",
-      "const state = { avatarPreset: 'auto', useInlinePresetAvatars: false, companionApi: { persona: 'gentle', avatar_url: '' } };",
-      "function activePersonaKey() { return state.companionApi.persona; }",
-      functionSource(js, "normalizeAvatarPreset"),
-      functionSource(js, "resolvePresetAvatarKey"),
-      functionSource(js, "presetAvatarUrl"),
-      functionSource(js, "activeCustomAvatarUrl"),
-      functionSource(js, "activeAvatarInfo"),
-    ].join("\n");
-    const ctx = { String, Boolean };
-    vm.runInNewContext(helpers, ctx);
-
-    // 1. 默认自动跟随当前人设
-    let info = ctx.activeAvatarInfo();
-    assert.equal(info.mode, "auto");
-    assert.equal(info.presetKey, "gentle");
-    assert.equal(info.url, "/whiteboard/avatars/gentle.webp?v=1");
-
-    // 2. 切换人设自动切对应插画
-    vm.runInNewContext("state.companionApi.persona = 'mentor';", ctx);
-    info = ctx.activeAvatarInfo();
-    assert.equal(info.mode, "auto");
-    assert.equal(info.presetKey, "mentor");
-
-    // 3. 手动固定某个精选头像
-    vm.runInNewContext("state.avatarPreset = 'minimal';", ctx);
-    info = ctx.activeAvatarInfo();
-    assert.equal(info.mode, "preset");
-    assert.equal(info.presetKey, "minimal");
-
-    // 4. --noreload 兜底模式切至内联 WebP
-    vm.runInNewContext("state.useInlinePresetAvatars = true;", ctx);
-    info = ctx.activeAvatarInfo();
-    assert.equal(info.url, "data:image/webp;base64,DDD");
-
-    // 5. 自定义上传头像优先级最高
-    vm.runInNewContext("state.companionApi.avatar_url = '/api/whiteboards/companion/avatar/file?v=9';", ctx);
-    info = ctx.activeAvatarInfo();
-    assert.equal(info.mode, "custom");
-    assert.equal(info.presetKey, null);
-    assert.equal(info.url, "/api/whiteboards/companion/avatar/file?v=9");
+    assert.doesNotMatch(html + js, /wbAvatarPresetGrid|wbPersonaPopover|活泼同桌|温柔学姐|沉稳名师|极简安静/);
+    assert.match(html, /id="wbPersonaPillText">随堂老师/);
+    assert.match(html, /id="wbUploadAvatarBtn"/);
+    assert.ok(fs.statSync(path.join(__dirname, "whiteboard/avatars/gentle.webp")).size > 2000);
+    const ctx = { state: {companionApi: {}}, PRESET_AVATAR_FALLBACK_DATA: {gentle: "data:image/webp;base64,AAA"} };
+    vm.runInNewContext([functionSource(js, "activeCustomAvatarUrl"), functionSource(js, "activeAvatarInfo")].join("\n"), ctx);
+    assert.equal(ctx.activeAvatarInfo().url, "/whiteboard/avatars/gentle.webp?v=1");
+    ctx.state.useInlinePresetAvatars = true;
+    assert.equal(ctx.activeAvatarInfo().url, ctx.PRESET_AVATAR_FALLBACK_DATA.gentle);
+    ctx.state.companionApi.avatar_url = "/api/whiteboards/companion/avatar/file?v=9";
+    assert.equal(ctx.activeAvatarInfo().url, ctx.state.companionApi.avatar_url);
   });
 
   it("13. 文件夹右键支持「去白板做题」，白板兼容无 PageUp 键盘翻题并优化重开流畅度", () => {
