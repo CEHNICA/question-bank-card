@@ -98,14 +98,13 @@ class SqliteSafetyUnitTests(SimpleTestCase):
         self.assertTrue(result["quick_check_ok"])
         self.assertEqual(result["wal_bytes_after"], 0)
 
-        with contextlib.closing(
-            sqlite3.connect(f"{self.db_path.as_uri()}?mode=ro&immutable=1", uri=True)
-        ) as imm_conn:
+        with contextlib.closing(sqlite3.connect(f"{self.db_path.as_uri()}?mode=ro&immutable=1", uri=True)) as imm_conn:
             rows = dict(imm_conn.execute("SELECT id, strokes FROM boards").fetchall())
         self.assertEqual(rows, {"b1": 10, "b4": 321})
 
     def test_detect_external_file_replacement_closes_stale_connection(self):
         """磁盘 db.sqlite3 被外部替换（inode 变更）时，应主动关闭旧连接以防视图分裂。"""
+
         class _FakeConn:
             vendor = "sqlite"
             closed = False
@@ -139,24 +138,22 @@ class InternalCheckpointEndpointTests(TestCase):
             resp_missing = self.client.post("/api/internal/checkpoint")
             self.assertEqual(resp_missing.status_code, 403)
 
-            resp_wrong = self.client.post(
-                "/api/internal/checkpoint",
-                HTTP_X_TIYOUJU_SHUTDOWN_TOKEN="wrong-token",
-            )
+            resp_wrong = self.client.post("/api/internal/checkpoint", HTTP_X_TIYOUJU_SHUTDOWN_TOKEN="wrong-token")
             self.assertEqual(resp_wrong.status_code, 403)
 
-            resp_ok = self.client.post(
-                "/api/internal/checkpoint",
-                HTTP_X_TIYOUJU_SHUTDOWN_TOKEN="secret-token-xyz",
-            )
+            resp_ok = self.client.post("/api/internal/checkpoint", HTTP_X_TIYOUJU_SHUTDOWN_TOKEN="secret-token-xyz")
             self.assertEqual(resp_ok.status_code, 200)
             self.assertTrue(resp_ok.json()["ok"])
 
     def test_whiteboard_create_save_delete_triggers_safety_hooks(self):
         """白板创建、保存、删除正常执行并调用一致性检查与被动 checkpoint。"""
         with (
-            patch.object(sqlite_safety, "ensure_connection_matches_disk", wraps=sqlite_safety.ensure_connection_matches_disk) as m_ident,
-            patch.object(sqlite_safety, "maybe_passive_checkpoint", wraps=sqlite_safety.maybe_passive_checkpoint) as m_ckpt,
+            patch.object(
+                sqlite_safety, "ensure_connection_matches_disk", wraps=sqlite_safety.ensure_connection_matches_disk
+            ) as m_ident,
+            patch.object(
+                sqlite_safety, "maybe_passive_checkpoint", wraps=sqlite_safety.maybe_passive_checkpoint
+            ) as m_ckpt,
         ):
             r_create = self.client.post(
                 "/api/whiteboards",

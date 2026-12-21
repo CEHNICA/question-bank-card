@@ -220,4 +220,48 @@ function createFakeDom({ readyState = "loading", throwStorage = false, documentM
   assert.match(elements.get("folderTreeContainer").innerHTML, /WebView2/);
 }
 
+// 4. Verify the ES5 prefetch script actually populates window.eagleFirstReads in a modern DOM
+//    and dispatches all three initial reads immediately on cold start without waiting for revision.
+{
+  const inlineScripts = extractInlineScripts(EAGLE_HTML);
+  const requested = [];
+  let resolveRevision;
+  const revisionPending = new Promise((resolve) => {
+    resolveRevision = resolve;
+  });
+  const { ctx } = createFakeDom({ readyState: "loading" });
+  ctx.Map = Map;
+  ctx.Promise = Promise;
+  ctx.Response = typeof Response === "function" ? Response : undefined;
+  ctx.fetch = (url) => {
+    const target = String(url);
+    requested.push(target);
+    if (target === "/api/sync/revision") {
+      return revisionPending;
+    }
+    return Promise.resolve({
+      ok: true,
+      clone() {
+        return { text: () => Promise.resolve("{}") };
+      },
+      json: () => Promise.resolve({}),
+    });
+  };
+  vm.runInContext(inlineScripts[0], ctx);
+  assert.ok(ctx.eagleFirstReads instanceof Map, "ES5 prefetch script must populate window.eagleFirstReads");
+  assert.equal(ctx.eagleFirstReads.size, 3, "ES5 prefetch script must queue all three initial reads");
+  assert.ok(requested.includes("/api/sync/revision"), "ES5 prefetch script must check /api/sync/revision");
+  for (const url of [
+    "/api/library?bulk=1&limit=150&offset=0&slim=1&sort=display",
+    "/api/library/tags",
+    "/api/papers?archived=1&slim=1",
+  ]) {
+    assert.ok(requested.includes(url), `cold start must request ${url} immediately without waiting for revision`);
+  }
+  resolveRevision({
+    ok: true,
+    json: () => Promise.resolve({ combined: "rev-1" }),
+  });
+}
+
 console.log("PASS test_eagle_boot_resilience.js");

@@ -189,6 +189,7 @@ class DistributionLicenseTests(unittest.TestCase):
             "PyMuPDF-MuPDF-1.28.2",
             "pywin32-312",
             "requests-2.34.2",
+            "segno-1.6.6",
             "KaTeX-0.18.9",
             "js-draw-1.33.0",
             "PyInstaller-6.22.3",

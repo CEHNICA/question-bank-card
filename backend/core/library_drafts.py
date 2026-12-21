@@ -430,7 +430,14 @@ def _print_options(value, defaults=None, *, ids=None) -> dict:
         raise DraftError("答题留白只能是 auto 或 0 到 200 之间的毫米数")
     if "pagination" in value and value["pagination"] not in ("compact", "keep"):
         raise DraftError("分页只能选紧凑排版或尽量整题同页")
-    if "option_layout" in value and value["option_layout"] not in ("auto", "single_row", "four", "two", "vertical", "tab"):
+    if "option_layout" in value and value["option_layout"] not in (
+        "auto",
+        "single_row",
+        "four",
+        "two",
+        "vertical",
+        "tab",
+    ):
         raise DraftError("选项排版只能选 auto、single_row、four、two、vertical、tab")
     if "answer_layout" in value and value["answer_layout"] not in ("inline", "appendix"):
         raise DraftError("答案位置只能选 inline 或 appendix")

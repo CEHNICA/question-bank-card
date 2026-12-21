@@ -18,7 +18,7 @@ from typing import Any
 
 import requests
 
-from . import intake_agent_settings, library_ai_settings, preferences, provider_catalog
+from . import intake_agent_settings, library_ai_settings, provider_catalog
 
 _LOCK = threading.Lock()
 _OVERRIDE_URL: str | None = None
@@ -398,8 +398,7 @@ def _build_fast_request_config(
     # NOTE: 仅 MiniMax M3.1 强制开启低思考；DeepSeek-Flash 在快脑下实测关闭思考后 ~1.5s 秒回，
     # 且不会出现 reasoning_tokens 烧光正文预算的问题（深推理任务直路由慢脑开启自适应思考）。
     force_thinking = provider == "minimax" and (
-        library_ai_settings._is_minimax_m31(model)
-        or library_ai_settings._is_minimax_m31(resolved_model)
+        library_ai_settings._is_minimax_m31(model) or library_ai_settings._is_minimax_m31(resolved_model)
     )
     out: dict[str, Any] = {
         "provider": provider,

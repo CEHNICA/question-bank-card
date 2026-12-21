@@ -538,10 +538,9 @@ def _runserver_command(port: int) -> list[str]:
     等这几十道检查跑完才出来。检查本身由测试与发布流水线保证；源码模式仍然
     保留检查，方便开发时立刻看到配置错误。
     """
-    args = ["runserver", f"0.0.0.0:{port}", "--noreload"]
-    # 监听所有网卡是为了「局域网访问」：手机 / 平板在同一 Wi-Fi 下才能连进来。
-    # 开关默认关闭，非回环请求由 qb_server.lan.LanAccessMiddleware 一律 403，
-    # 只有配对过的设备在白名单接口上才放行（见 backend/qb_server/lan.py）。
+    args = ["runserver", f"127.0.0.1:{port}", "--noreload"]
+    # 默认仅监听本机回环地址，确保局域网访问关闭时 OS 内核层零非回环暴露。
+    # 用户在设置页开启局域网访问后，由 backend/core/lan_server.py 按需绑定真实局域网 / Tailscale 网卡。
     if FROZEN:
         args.append("--skip-checks")
     return args
@@ -669,13 +668,11 @@ def _clear_instance() -> None:
 
 
 def _available_port() -> int:
-    # 按 runserver 实际监听的地址试：绑 0.0.0.0，只绑 127.0.0.1 试出来的空闲端口
-    # 到 runserver 那儿可能被别的网卡上的进程占着。Windows 上 0.0.0.0 与 127.0.0.1
-    # 的绑定互不冲突，所以候选端口要两种情况都空才算空——先试 0.0.0.0 就行。
+    # 默认主服务仅监听 127.0.0.1；按实际监听地址探测可用端口。
     for candidate in (PREFERRED_PORT, 0):
         with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as listener:
             try:
-                listener.bind(("0.0.0.0", candidate))
+                listener.bind(("127.0.0.1", candidate))
             except OSError:
                 continue
             return int(listener.getsockname()[1])
@@ -1147,6 +1144,9 @@ def main() -> int:
         port = _available_port()
         url = f"http://127.0.0.1:{port}"
         service_url = url
+        web_env["QB_SERVER_PORT"] = str(port)
+        if os.environ.get("QB_LAN", "1").strip().lower() not in {"0", "false", "off"}:
+            web_env["QB_LAN_DYNAMIC"] = "1"
         job = ChildJob()
         web_env.update(_start_companion_sidecar(base_env, job, processes, logs))
         web, log = _start(_runserver_command(port), web_env, "web.log")

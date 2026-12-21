@@ -9,13 +9,13 @@ from __future__ import annotations
 
 import hashlib
 import json
+import re
 import shutil
 import tempfile
 from pathlib import Path
 from unittest import mock
 
 from django.test import SimpleTestCase, TestCase, override_settings
-
 from qb_server import lan as lan_middleware
 
 from . import lan_access, lan_views
@@ -285,8 +285,19 @@ class ThrottleTests(SimpleTestCase):
 
 class AddressAndRuleTests(SimpleTestCase):
     def test_private_and_tailscale_sources_are_allowed_public_ones_are_not(self):
-        for address in ("127.0.0.1", "::1", "192.168.1.20", "10.0.0.8", "172.16.5.4", "172.31.255.1",
-                        "169.254.10.10", "100.101.102.103", "fd7a:115c:a1e0::1", "fe80::1", "::ffff:192.168.1.9"):
+        for address in (
+            "127.0.0.1",
+            "::1",
+            "192.168.1.20",
+            "10.0.0.8",
+            "172.16.5.4",
+            "172.31.255.1",
+            "169.254.10.10",
+            "100.101.102.103",
+            "fd7a:115c:a1e0::1",
+            "fe80::1",
+            "::ffff:192.168.1.9",
+        ):
             with self.subTest(address=address):
                 self.assertTrue(lan_access.is_allowed_source(address))
         for address in ("", "8.8.8.8", "203.0.113.5", "172.32.0.1", "192.0.2.1", "not-an-ip", "2001:db8::1"):
@@ -294,12 +305,30 @@ class AddressAndRuleTests(SimpleTestCase):
                 self.assertFalse(lan_access.is_allowed_source(address))
 
     def test_host_header_only_accepts_ip_literals_localhost_and_tailscale_names(self):
-        for host in ("192.168.1.5", "192.168.1.5:8768", "10.0.0.2:8768", "[fd7a:115c::1]:8768", "[::1]:8768",
-                     "localhost", "localhost:8768", "mybox.tail1234.ts.net", "mybox.tail1234.ts.net:8768"):
+        for host in (
+            "192.168.1.5",
+            "192.168.1.5:8768",
+            "10.0.0.2:8768",
+            "[fd7a:115c::1]:8768",
+            "[::1]:8768",
+            "localhost",
+            "localhost:8768",
+            "mybox.tail1234.ts.net",
+            "mybox.tail1234.ts.net:8768",
+        ):
             with self.subTest(host=host):
                 self.assertTrue(lan_access.host_is_allowed(host))
-        for host in ("", "evil.example", "192.168.1.5.evil.example", "ts.net", ".ts.net", "localhost.evil.example",
-                     "user@localhost", "localhost:bad", "[::1"):
+        for host in (
+            "",
+            "evil.example",
+            "192.168.1.5.evil.example",
+            "ts.net",
+            ".ts.net",
+            "localhost.evil.example",
+            "user@localhost",
+            "localhost:bad",
+            "[::1",
+        ):
             with self.subTest(host=host):
                 self.assertFalse(lan_access.host_is_allowed(host))
 
@@ -377,7 +406,24 @@ class AddressAndRuleTests(SimpleTestCase):
         ]
         for method, path in allowed:
             with self.subTest(method=method, path=path):
-                self.assertTrue(lan_access.request_allowed(method, path))
+                if (method == "POST" and path == "/api/whiteboards") or (
+                    method in {"PUT", "PATCH"} and path.startswith("/api/whiteboards/")
+                ):
+                    self.assertFalse(
+                        lan_access.request_allowed(method, path, whiteboard_write=False),
+                        "默认只读模式下不应允许写入白板",
+                    )
+                    self.assertTrue(lan_access.request_allowed(method, path, whiteboard_write=True))
+                elif method == "DELETE" and path.startswith("/api/whiteboards/"):
+                    self.assertFalse(
+                        lan_access.request_allowed(method, path, whiteboard_write=False), "删除白板始终仅限电脑端"
+                    )
+                    self.assertFalse(
+                        lan_access.request_allowed(method, path, whiteboard_write=True),
+                        "开启手写协作后删除白板仍仅限电脑端",
+                    )
+                else:
+                    self.assertTrue(lan_access.request_allowed(method, path))
         denied = [
             ("GET", "/"),
             ("GET", "/settings"),
@@ -417,9 +463,15 @@ class AddressAndRuleTests(SimpleTestCase):
             ("POST", f"/api/whiteboards/{QUESTION}/save-solution-image"),
             ("GET", "/api/whiteboards/companion/monitor/stream"),
             ("GET", "/whiteboard/monitor"),
+            ("GET", "/whiteboard-monitor.js"),
+            ("GET", "/whiteboard-monitor.css"),
+            ("GET", "/static/companion-plugin-settings.js"),
+            ("DELETE", f"/api/whiteboards/{QUESTION}"),
             ("POST", f"/api/whiteboards/{QUESTION}"),
             ("GET", "/api/whiteboards/not-a-uuid"),
             ("GET", f"/api/whiteboards/{QUESTION}/preview.png/extra"),
+            ("GET", "/api/whiteboards/archive/status"),
+            ("POST", f"/api/whiteboards/{QUESTION}/archive/events"),
         ]
         for method, path in denied:
             with self.subTest(method=method, path=path):
@@ -448,7 +500,10 @@ class AddressAndRuleTests(SimpleTestCase):
 class LanViewTests(LanStateTestCase):
     def test_settings_payload_has_addresses_qr_and_countdown(self):
         self.client.post(
-            "/api/lan/enable", data="{}", content_type="application/json", HTTP_X_QB_REQUEST="1",
+            "/api/lan/enable",
+            data="{}",
+            content_type="application/json",
+            HTTP_X_QB_REQUEST="1",
             HTTP_HOST="127.0.0.1:8768",
         )
         adapters = [
@@ -478,8 +533,12 @@ class LanViewTests(LanStateTestCase):
         for method, path in (("GET", "/api/lan/settings"), ("POST", "/api/lan/enable"), ("POST", "/api/lan/disable")):
             with self.subTest(path=path):
                 response = getattr(self.client, method.lower())(
-                    path, data="{}" if method == "POST" else None, content_type="application/json",
-                    HTTP_X_QB_REQUEST="1", REMOTE_ADDR="192.168.10.50", HTTP_HOST="192.168.10.5:8768",
+                    path,
+                    data="{}" if method == "POST" else None,
+                    content_type="application/json",
+                    HTTP_X_QB_REQUEST="1",
+                    REMOTE_ADDR="192.168.10.50",
+                    HTTP_HOST="192.168.10.5:8768",
                 )
                 self.assertEqual(response.status_code, 403)
 
@@ -510,8 +569,13 @@ class LanGatewayTests(LanStateTestCase, TestCase):
     def pair_phone(self, *, name="测试手机", **extra):
         code = extra.pop("code", None) or lan_access.describe_settings()["pairing"]["code"]
         return self.lan(
-            "post", "/api/lan/pair", data=json.dumps({"code": code, "name": name}), content_type="application/json",
-            HTTP_X_QB_REQUEST="1", HTTP_USER_AGENT=GOOD_UA, **extra,
+            "post",
+            "/api/lan/pair",
+            data=json.dumps({"code": code, "name": name}),
+            content_type="application/json",
+            HTTP_X_QB_REQUEST="1",
+            HTTP_USER_AGENT=GOOD_UA,
+            **extra,
         )
 
     def test_loopback_requests_pass_untouched(self):
@@ -577,11 +641,21 @@ class LanGatewayTests(LanStateTestCase, TestCase):
         body = json.dumps({"code": code, "name": "手机"})
         no_header = self.lan("post", "/api/lan/pair", data=body, content_type="application/json")
         self.assertEqual(no_header.status_code, 403)
-        form = self.lan("post", "/api/lan/pair", data="code=123456", content_type="application/x-www-form-urlencoded",
-                        HTTP_X_QB_REQUEST="1")
+        form = self.lan(
+            "post",
+            "/api/lan/pair",
+            data="code=123456",
+            content_type="application/x-www-form-urlencoded",
+            HTTP_X_QB_REQUEST="1",
+        )
         self.assertEqual(form.status_code, 415)
-        wrong = self.lan("post", "/api/lan/pair", data=json.dumps({"code": _wrong_for(code), "name": "手机"}),
-                         content_type="application/json", HTTP_X_QB_REQUEST="1")
+        wrong = self.lan(
+            "post",
+            "/api/lan/pair",
+            data=json.dumps({"code": _wrong_for(code), "name": "手机"}),
+            content_type="application/json",
+            HTTP_X_QB_REQUEST="1",
+        )
         self.assertEqual(wrong.status_code, 400)
         self.assertIn("不正确", wrong.json()["error"])
         self.assertEqual(len(lan_access.describe_settings()["devices"]), 0)
@@ -612,7 +686,10 @@ class LanGatewayTests(LanStateTestCase, TestCase):
         self.assertEqual(drafts.status_code, 200)
         self.assertIn("drafts", drafts.json())
         export = self.lan(
-            "post", "/api/library/export-docx", data=json.dumps({"ids": []}), content_type="application/json",
+            "post",
+            "/api/library/export-docx",
+            data=json.dumps({"ids": []}),
+            content_type="application/json",
             HTTP_X_QB_REQUEST="1",
         )
         self.assertNotIn(export.status_code, {401, 403}, "配对的手机应能走到导出视图（内容为空由视图自己报错）")
@@ -621,48 +698,224 @@ class LanGatewayTests(LanStateTestCase, TestCase):
         self.assertEqual(device.json()["device"]["name"], "测试手机")
 
     def test_paired_tablet_can_open_write_and_save_a_whiteboard(self):
-        """平板 / 手机在局域网里能开白板、落笔保存；AI 伴侣和存为解析图仍只限本机。"""
+        """平板 / 手机默认只读查看白板；开启手写协作后可新建并修改自己的演草页，删除始终仅限电脑端。"""
+        from unittest.mock import patch
+
+        from .models import WhiteboardBoard
+
         self.enable()
-        self.assertEqual(self.pair_phone(name="测试平板").status_code, 200)
+        device_a = self.pair_phone(name="测试平板 A").json()["device"]
         page = self.lan("get", "/whiteboard")
         self.assertEqual(page.status_code, 200)
         self.assertEqual(page["Content-Type"].split(";")[0], "text/html")
-        self.assertEqual(self.lan("get", "/whiteboard.js").status_code, 200)
+        self.assertIn(b'data-qb-lan="1"', page.content)
+        self.assertIn(b'data-qb-lan-write="0"', page.content)
+        # 确保不影响共享模板缓存与本机访问
+        desktop_page = self.client.get("/whiteboard/")
+        self.assertNotIn(b"data-qb-lan", desktop_page.content)
+        self.assertEqual(self.client.get("/whiteboard/").content, desktop_page.content)
+        eagle_lan = self.lan("get", "/eagle")
+        self.assertIn(b'data-qb-lan="1"', eagle_lan.content)
+        self.assertNotIn(b"data-qb-lan", self.client.get("/eagle").content)
+
+        # 白板页引用的每个脚本 / 样式（含合并进来的档案、回放、性能模块）都必须放行，否则平板上白板会缺功能
+        refs = re.findall(r'(?:src|href)="(/[^"]+\.(?:js|css)(?:\?[^"]*)?)"', page.content.decode("utf-8"))
+        self.assertTrue(refs, "白板页应引用静态脚本 / 样式")
+        for ref in refs:
+            with self.subTest(asset=ref):
+                self.assertEqual(
+                    self.lan("get", ref).status_code, 200, f"局域网配对后应能取到白板页引用的静态资源：{ref}"
+                )
+
+        # 局域网请求伴学脚本只返回开源空桩，绝不尝试拉起闭源 Sidecar
+        with patch("core.plugins.ensure_companion_running") as ensure_mock:
+            stub_resp = self.lan("get", "/whiteboard-companion.js?v=4")
+            self.assertEqual(stub_resp.status_code, 200)
+            self.assertEqual(self.lan("get", "/whiteboard-stickers.js").status_code, 200)
+            ensure_mock.assert_not_called()
+        for blocked_asset in (
+            "/whiteboard-monitor.js",
+            "/whiteboard-monitor.css",
+            "/static/companion-plugin-settings.js",
+        ):
+            self.assertEqual(self.lan("get", blocked_asset).status_code, 403)
+
+        # 默认只读模式下，禁止新建/修改/删除白板
+        extra = {"content_type": "application/json", "HTTP_X_QB_REQUEST": "1"}
+        ro_create = self.lan("post", "/api/whiteboards", data=json.dumps({"paper_style": "grid"}), **extra)
+        self.assertEqual(ro_create.status_code, 403)
+        self.assertEqual(ro_create.json().get("code"), "lan_read_only")
+
+        # 电脑端新建白板并写入合成私有伴学数据
+        desktop_board = self.client.post("/api/whiteboards", data=json.dumps({"title": "电脑原稿"}), **extra).json()[
+            "board"
+        ]
+        desktop_id = desktop_board["id"]
+        fields = {"question_placed": True, "stroke_timeline": []}
+        private = {
+            **fields,
+            "tips": [{"suggestion": "local-only-tip"}],
+            "blackboard": {
+                "prethink": {"verified_solution": "local-only-solution"},
+                "problem_state": {"student_method": "local-only-method"},
+            },
+        }
+        WhiteboardBoard.objects.filter(pk=desktop_id).update(companion_state=private)
+
+        # 只读模式下可查看但看不到伴学私有字段，也不能改或删
         listed = self.lan("get", "/api/whiteboards?standalone=1")
         self.assertEqual(listed.status_code, 200)
         self.assertTrue(listed.json()["ok"])
+        fetched_desktop = self.lan("get", f"/api/whiteboards/{desktop_id}")
+        self.assertEqual(fetched_desktop.status_code, 200)
+        self.assertEqual(fetched_desktop.json()["board"]["companion_state"], fields)
+        self.assertTrue(fetched_desktop.json()["board"]["lan_access"]["read_only"])
+        self.assertFalse(fetched_desktop.json()["board"]["lan_access"]["can_delete"])
+        self.assertEqual(
+            self.lan("put", f"/api/whiteboards/{desktop_id}", data='{"stroke_count":9}', **extra).status_code, 403
+        )
+        self.assertEqual(self.lan("delete", f"/api/whiteboards/{desktop_id}", HTTP_X_QB_REQUEST="1").status_code, 403)
+
+        # 开启手写协作开关（仅本机允许操作）
+        self.assertEqual(
+            self.lan("post", "/api/lan/whiteboard-write", data='{"enabled":true}', **extra).status_code, 403
+        )
+        toggle = self.client.post("/api/lan/whiteboard-write", data='{"enabled":true}', **extra)
+        self.assertEqual(toggle.status_code, 200)
+        self.assertTrue(toggle.json()["whiteboardWriteEnabled"])
+        self.assertIn(b'data-qb-lan-write="1"', self.lan("get", "/whiteboard/").content)
+        self.assertTrue(self.lan("get", "/api/lan/device").json()["whiteboardWriteEnabled"])
+
+        # 开启后仍保护电脑端已有白板
+        prot = self.lan("put", f"/api/whiteboards/{desktop_id}", data='{"stroke_count":9}', **extra)
+        self.assertEqual(prot.status_code, 403)
+        self.assertEqual(prot.json().get("code"), "lan_board_protected")
+        self.assertEqual(self.lan("delete", f"/api/whiteboards/{desktop_id}", HTTP_X_QB_REQUEST="1").status_code, 403)
+
+        # 平板 A 新建自己的白板并写入/读取，不含私有伴学字段和 _lan_origin
         created = self.lan(
-            "post", "/api/whiteboards", data=json.dumps({"publication_id": None, "paper_style": "grid"}),
-            content_type="application/json", HTTP_X_QB_REQUEST="1",
+            "post", "/api/whiteboards", data=json.dumps({"publication_id": None, "paper_style": "grid"}), **extra
         )
         self.assertEqual(created.status_code, 201, created.content[:200])
         board_id = created.json()["board"]["id"]
-        saved = self.lan(
-            "put", f"/api/whiteboards/{board_id}",
-            data=json.dumps({"title": "平板随笔", "stroke_count": 3,
-                             "svg": "<svg xmlns='http://www.w3.org/2000/svg'></svg>"}),
-            content_type="application/json", HTTP_X_QB_REQUEST="1",
+        self.assertTrue(created.json()["board"]["lan_access"]["can_write"])
+        self.assertFalse(created.json()["board"]["lan_access"]["can_delete"])
+        self.assertNotIn("_lan_origin", created.json()["board"]["companion_state"])
+
+        # 模拟本机后来在该平板白板上追加了伴学记录，平板保存和读取仍须隔离且不破坏本机原记录
+        merged_private = {
+            "_lan_origin": {
+                "device_id": device_a["id"],
+                "device_name": "测试平板 A",
+                "created_at": "2026-12-20T00:00:00+00:00",
+            },
+            **private,
+        }
+        WhiteboardBoard.objects.filter(pk=board_id).update(companion_state=merged_private)
+        for method in ("get", "patch", "put"):
+            args = (
+                {}
+                if method == "get"
+                else {
+                    "data": json.dumps(
+                        {
+                            "title": "平板随笔",
+                            "stroke_count": 3,
+                            "svg": "<svg xmlns='http://www.w3.org/2000/svg'></svg>",
+                        }
+                    ),
+                    **extra,
+                }
+            )
+            resp = self.lan(method, f"/api/whiteboards/{board_id}", **args)
+            self.assertEqual(resp.status_code, 200, resp.content[:200])
+            self.assertEqual(resp.json()["board"]["companion_state"], fields)
+            self.assertNotIn(b"local-only", resp.content)
+            self.assertNotIn(b"_lan_origin", resp.content)
+        self.assertEqual(WhiteboardBoard.objects.get(pk=board_id).companion_state, merged_private)
+        self.assertIn(b"local-only-tip", self.client.get(f"/api/whiteboards/{board_id}").content)
+        self.assertEqual(
+            self.lan("get", f"/api/whiteboards/{board_id}/preview.png").status_code,
+            404,
+            "没画过预览图的板走到视图自己报 404，而不是被网关 403",
         )
-        self.assertEqual(saved.status_code, 200, saved.content[:200])
-        self.assertEqual(saved.json()["board"]["title"], "平板随笔")
-        fetched = self.lan("get", f"/api/whiteboards/{board_id}")
-        self.assertEqual(fetched.status_code, 200)
-        self.assertEqual(fetched.json()["board"]["stroke_count"], 3)
-        self.assertEqual(self.lan("get", f"/api/whiteboards/{board_id}/preview.png").status_code, 404,
-                         "没画过预览图的板走到视图自己报 404，而不是被网关 403")
-        removed = self.lan("delete", f"/api/whiteboards/{board_id}", HTTP_X_QB_REQUEST="1")
-        self.assertEqual(removed.status_code, 200)
+        # 删除自己的白板仍限制在电脑端
+        self.assertEqual(self.lan("delete", f"/api/whiteboards/{board_id}", HTTP_X_QB_REQUEST="1").status_code, 403)
+        self.assertEqual(
+            self.lan("delete", f"/api/whiteboards/{board_id}", HTTP_X_QB_REQUEST="1").json().get("code"),
+            "lan_delete_forbidden",
+        )
+
+        # 配对第二台设备 B：也不能覆盖设备 A 的白板
+        token_b = self.pair_phone(name="测试平板 B").json()["token"]
+        self.assertEqual(
+            self.lan(
+                "put",
+                f"/api/whiteboards/{board_id}",
+                data='{"stroke_count":99}',
+                HTTP_AUTHORIZATION=f"Bearer {token_b}",
+                **extra,
+            ).status_code,
+            403,
+        )
+
+        # 伴学 / 档案 / 存为解析图 / 监控接口一律拒绝，档案接口带 local_only
         for method, path in (
             ("get", "/api/whiteboards/companion/status"),
             ("get", "/api/whiteboards/companion/settings"),
             ("post", f"/api/whiteboards/{board_id}/save-solution-image"),
             ("get", "/whiteboard/monitor"),
+            ("post", "/api/internal/checkpoint"),
+            ("get", "/api/whiteboards/archive/status"),
+            ("post", f"/api/whiteboards/{board_id}/archive/events"),
         ):
             with self.subTest(path=path):
-                extra = {"HTTP_X_QB_REQUEST": "1", "content_type": "application/json"} if method == "post" else {}
-                response = self.lan(method, path, **extra)
+                opts = {"HTTP_X_QB_REQUEST": "1", "content_type": "application/json"} if method == "post" else {}
+                response = self.lan(method, path, **opts)
                 self.assertEqual(response.status_code, 403)
-                self.assertIn("局域网访问只开放", response.json()["error"])
+                if "/archive" in path:
+                    self.assertEqual(response.json().get("code"), "local_only")
+                else:
+                    self.assertIn("局域网访问只开放", response.json()["error"])
+
+    def test_lan_backup_excludes_pairing_state(self):
+        from . import library_transfer
+
+        self.assertIn(lan_access.STATE_FILENAME, library_transfer.SKIP_NAMES)
+
+    def test_lan_server_starts_only_when_enabled_and_stops_immediately(self):
+        import urllib.error
+        import urllib.request
+
+        from django.core.handlers.wsgi import WSGIHandler
+
+        from . import lan_server
+
+        self.addCleanup(lan_server.stop)
+        lan_server.stop()
+        # 构造一个最小 WSGI 应用经 LanAccessMiddleware 校验
+        with mock.patch.object(lan_server, "get_wsgi_application", return_value=WSGIHandler()):
+            # 默认关闭：不会启动监听
+            st_off = lan_server.sync(0, force=True, bind_addresses=["127.0.0.1"])
+            self.assertFalse(st_off["active"])
+            # 找一个临时空闲端口，模拟开启后在指定地址动态启动
+            import socket
+
+            with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as probe:
+                probe.bind(("127.0.0.1", 0))
+                port = probe.getsockname()[1]
+            self.enable()
+            st_on = lan_server.sync(port, force=True, bind_addresses=["127.0.0.1"])
+            self.assertTrue(st_on["active"])
+            self.assertEqual(st_on["addresses"], [{"ip": "127.0.0.1", "port": port}])
+            with urllib.request.urlopen(f"http://127.0.0.1:{port}/api/health", timeout=3) as resp:
+                self.assertEqual(resp.status, 200)
+            # 关闭后立即停止监听并拒绝连接
+            lan_access.disable()
+            st_after = lan_server.stop()
+            self.assertFalse(st_after["active"])
+            with self.assertRaises((urllib.error.URLError, ConnectionRefusedError, OSError)):
+                urllib.request.urlopen(f"http://127.0.0.1:{port}/api/health", timeout=1)
 
     def test_paired_phone_is_still_shut_out_of_local_only_features(self):
         self.enable()
@@ -720,16 +973,16 @@ class LanGatewayTests(LanStateTestCase, TestCase):
         self.assertEqual(blocked.status_code, 429)
         self.assertIn("Retry-After", blocked.headers)
         self.assertIn("尝试次数过多", blocked.json()["error"])
-        other = self.lan("get", "/api/health", REMOTE_ADDR="192.168.10.51",
-                         HTTP_AUTHORIZATION="Bearer " + "0" * 64)
+        other = self.lan("get", "/api/health", REMOTE_ADDR="192.168.10.51", HTTP_AUTHORIZATION="Bearer " + "0" * 64)
         self.assertEqual(other.status_code, 401, "封的是这个地址，不连坐别的设备")
 
     def test_disabling_cuts_access_and_enabling_again_keeps_the_phone_paired(self):
         self.enable()
         self.assertEqual(self.pair_phone().status_code, 200)
         self.assertEqual(self.lan("get", "/api/health").status_code, 200)
-        disabled = self.client.post("/api/lan/disable", data="{}", content_type="application/json",
-                                    HTTP_X_QB_REQUEST="1")
+        disabled = self.client.post(
+            "/api/lan/disable", data="{}", content_type="application/json", HTTP_X_QB_REQUEST="1"
+        )
         self.assertEqual(disabled.status_code, 200)
         cut = self.lan("get", "/api/health")
         self.assertEqual(cut.status_code, 403)
@@ -741,7 +994,9 @@ class LanGatewayTests(LanStateTestCase, TestCase):
         self.enable()
         pair = self.pair_phone().json()
         removed = self.client.post(
-            f"/api/lan/devices/{pair['device']['id']}/remove", data="{}", content_type="application/json",
+            f"/api/lan/devices/{pair['device']['id']}/remove",
+            data="{}",
+            content_type="application/json",
             HTTP_X_QB_REQUEST="1",
         )
         self.assertEqual(removed.status_code, 200)

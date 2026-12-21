@@ -137,10 +137,7 @@ class TabOptionExportTests(ExportFixture, TestCase):
 
     def _choice(self, options=None):
         return self.publication(
-            stem="下列说法正确的是（　　）",
-            kind="single_choice",
-            answer="A",
-            options=dict(options or FOUR_OPTIONS),
+            stem="下列说法正确的是（　　）", kind="single_choice", answer="A", options=dict(options or FOUR_OPTIONS)
         )
 
     def _export(self, publications, print_options):
@@ -200,7 +197,7 @@ class TabOptionExportTests(ExportFixture, TestCase):
         self.assertEqual(run_text(option_row_paragraphs(root)[0]).count("\t"), 7)
 
     def test_medium_options_drop_to_two_columns_on_two_rows(self):
-        medium = {key: MEDIUM for key in "ABCD"}
+        medium = dict.fromkeys("ABCD", MEDIUM)
         root, _data = self._export(self._choice(medium), {"option_layout": "tab"})
         self.assertEqual(list(root.iter(W + "tbl")), [])
         rows = [run_text(p) for p in option_row_paragraphs(root)]
@@ -209,7 +206,7 @@ class TabOptionExportTests(ExportFixture, TestCase):
             self.assertEqual(len(tab_stops_twips(paragraph)), 3, "两栏一行：2 个正文位 + 1 个跳栏位")
 
     def test_long_options_fall_back_to_vertical_without_any_table(self):
-        long_options = {key: LONG for key in "ABCD"}
+        long_options = dict.fromkeys("ABCD", LONG)
         root, _data = self._export(self._choice(long_options), {"option_layout": "tab"})
         self.assertEqual(list(root.iter(W + "tbl")), [], "退回竖排也不能冒出表格")
         for paragraph in body_paragraphs(root):

@@ -125,6 +125,7 @@ hiddenimports = [
     "docx",
     "mathml2omml",
     "lxml.etree",
+    "segno",
     "PIL.Image",
     "PIL.ImageTk",
     "pythoncom",
@@ -147,6 +148,7 @@ hiddenimports = [
 
 # Django discovers contenttypes and its migrations at runtime.
 hiddenimports += collect_submodules("django.contrib.contenttypes")
+hiddenimports += collect_submodules("segno")
 
 version_file = BUILD_ROOT / "version_info.txt"
 

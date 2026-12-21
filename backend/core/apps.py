@@ -1,4 +1,5 @@
 import logging
+import os
 import shutil
 import sys
 import tempfile
@@ -214,6 +215,39 @@ def _start_background_work() -> None:
     # 而且判定结果现在会落盘复用（core/verdict_cache.py），第二次打开本来就快。
 
 
+_LAN_AUTOSTART_DONE = False
+
+
+def _start_lan_listener_async() -> None:
+    """若上次退出前已开启局域网访问，则在后台异步恢复动态局域网监听（不拖慢冷启动）。"""
+    global _LAN_AUTOSTART_DONE
+    if _LAN_AUTOSTART_DONE:
+        return
+    if any(arg in {"test", "pytest"} for arg in sys.argv):
+        return
+    if os.environ.get("QB_LAN_DYNAMIC", "").strip().lower() not in {"1", "true", "yes", "on"}:
+        return
+    try:
+        port = int(str(os.environ.get("QB_SERVER_PORT") or "").strip() or "0")
+    except ValueError:
+        return
+    if not (0 < port < 65536):
+        return
+    _LAN_AUTOSTART_DONE = True
+
+    def _boot() -> None:
+        try:
+            from core import lan_server
+
+            lan_server.sync_if_enabled(port)
+        except Exception as exc:  # noqa: BLE001
+            logger.warning("异步恢复局域网监听失败：%s", exc)
+
+    timer = threading.Timer(0.2, _boot)
+    timer.daemon = True
+    timer.start()
+
+
 class CoreConfig(AppConfig):
     default_auto_field = "django.db.models.BigAutoField"
     name = "core"
@@ -231,3 +265,4 @@ class CoreConfig(AppConfig):
             _run_startup_sweeps()
         else:
             threading.Thread(target=_run_startup_sweeps, name="qb-startup-sweep", daemon=True).start()
+            _start_lan_listener_async()

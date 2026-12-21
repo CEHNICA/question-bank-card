@@ -15,14 +15,11 @@ class CompanionReliabilityDjangoTests(TestCase):
     def test_persist_companion_state_invalidates_stale_vision_when_board_mutated_during_wait(self) -> None:
         """在伴学生成期间若用户修改了画布（stroke_count 变化），旧图核验结果必须自动标 stale 且不覆盖新时间轴。"""
         board = WhiteboardBoard.objects.create(
-            title="并发修改测试页",
-            stroke_count=100,
-            companion_state={"stroke_timeline": [{"id": "s1"}, {"id": "s2"}]},
+            title="并发修改测试页", stroke_count=100, companion_state={"stroke_timeline": [{"id": "s1"}, {"id": "s2"}]}
         )
         # 模拟生成期间前端又画了 15 笔并保存了更新后的 stroke_timeline
         WhiteboardBoard.objects.filter(pk=board.pk).update(
-            stroke_count=115,
-            companion_state={"stroke_timeline": [{"id": "s1"}, {"id": "s2"}, {"id": "s3"}]},
+            stroke_count=115, companion_state={"stroke_timeline": [{"id": "s1"}, {"id": "s2"}, {"id": "s3"}]}
         )
         incoming_state = {
             "stroke_timeline": [{"id": "s1"}, {"id": "s2"}],
@@ -30,8 +27,18 @@ class CompanionReliabilityDjangoTests(TestCase):
                 "problem_state": {
                     "board_version": {"vision_verified": True, "stroke_count": 100, "snapshot_sha256": "oldsha"},
                     "verified_facts": [
-                        {"fact": "题干条件 x>y>=0", "source_type": "question_condition", "scope": "question", "status": "active"},
-                        {"fact": "第 1 行板书正确", "source_type": "derived_conclusion", "scope": "board", "status": "active"},
+                        {
+                            "fact": "题干条件 x>y>=0",
+                            "source_type": "question_condition",
+                            "scope": "question",
+                            "status": "active",
+                        },
+                        {
+                            "fact": "第 1 行板书正确",
+                            "source_type": "derived_conclusion",
+                            "scope": "board",
+                            "status": "active",
+                        },
                     ],
                     "unverified_hypotheses": ["旧推测"],
                 }

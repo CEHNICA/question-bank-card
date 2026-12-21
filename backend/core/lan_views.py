@@ -11,11 +11,12 @@
 
 from __future__ import annotations
 
+import os
 from functools import lru_cache
 
 from django.http import HttpResponseNotAllowed, JsonResponse
 
-from . import lan_access
+from . import lan_access, lan_server
 
 
 def _no_store(response):
@@ -42,9 +43,7 @@ def _qr_svg(text: str) -> str:
     except Exception:  # noqa: BLE001 - 没装 segno 时不给二维码，地址和配对码照样能用
         return ""
     try:
-        return segno.make(text, error="m").svg_inline(
-            scale=5, border=2, dark="#111827", light="#ffffff", omitsize=True
-        )
+        return segno.make(text, error="m").svg_inline(scale=5, border=2, dark="#111827", light="#ffffff", omitsize=True)
     except Exception:  # noqa: BLE001
         return ""
 
@@ -77,9 +76,19 @@ def _address_payload(request, pairing) -> list[dict]:
     return entries
 
 
+def _resolve_listen_port(request) -> int:
+    raw = (os.environ.get("QB_SERVER_PORT") or "").strip() or _port(request)
+    try:
+        value = int(raw)
+    except (TypeError, ValueError):
+        return 0
+    return value if 0 < value < 65536 else 0
+
+
 def _settings_payload(request) -> dict:
     payload = lan_access.describe_settings()
     payload["addresses"] = _address_payload(request, payload.get("pairing"))
+    payload["listening"] = lan_server.status()
     return payload
 
 
@@ -89,6 +98,8 @@ def settings_view(request):
     rejected = _local_only(request)
     if rejected:
         return rejected
+    if lan_access.is_enabled():
+        lan_server.sync(_resolve_listen_port(request))
     return _no_store(JsonResponse(_settings_payload(request)))
 
 
@@ -111,6 +122,7 @@ def enable_view(request):
     if rejected:
         return rejected
     lan_access.enable()
+    lan_server.sync(_resolve_listen_port(request))
     return _no_store(JsonResponse(_settings_payload(request)))
 
 
@@ -121,6 +133,23 @@ def disable_view(request):
     if rejected:
         return rejected
     lan_access.disable()
+    lan_server.stop()
+    return _no_store(JsonResponse(_settings_payload(request)))
+
+
+def whiteboard_write_view(request):
+    """仅本机：切换是否允许局域网已配对设备新建并修改本设备创建的白板。"""
+    if request.method != "POST":
+        return HttpResponseNotAllowed(["POST"])
+    rejected = _mutation_guard(request)
+    if rejected:
+        return rejected
+    from .views import _body
+
+    payload = _body(request, limit=1_000)
+    if not isinstance(payload, dict) or not isinstance(payload.get("enabled"), bool):
+        return _error("请明确指定是否开启手写协作。", 400)
+    lan_access.set_whiteboard_write(payload["enabled"])
     return _no_store(JsonResponse(_settings_payload(request)))
 
 
@@ -163,10 +192,7 @@ def pair_view(request):
     remote = (request.META.get("REMOTE_ADDR") or "").strip()
     try:
         result = lan_access.pair(
-            payload.get("code"),
-            payload.get("name", ""),
-            ip=remote,
-            user_agent=request.headers.get("User-Agent", ""),
+            payload.get("code"), payload.get("name", ""), ip=remote, user_agent=request.headers.get("User-Agent", "")
         )
     except lan_access.LanError as error:
         response = _error(error.message, error.status, **error.extra)
@@ -192,5 +218,9 @@ def device_view(request):
         return HttpResponseNotAllowed(["GET"])
     device = getattr(request, "lan_device", None)
     if not device:
-        return _error("还没有配对这台设备。", 401, **{"unpaired": True})
-    return _no_store(JsonResponse({"device": device, "enabled": True}))
+        return _error("还没有配对这台设备。", 401, unpaired=True)
+    return _no_store(
+        JsonResponse(
+            {"device": device, "enabled": True, "whiteboardWriteEnabled": lan_access.is_whiteboard_write_enabled()}
+        )
+    )

@@ -26,12 +26,11 @@ SOURCE_DENIED = "当前网络不允许访问题有据，请从本机题有据页
 HOST_DENIED = "当前地址不允许访问题有据，请用电脑上显示的局域网地址打开。"
 DISABLED = "电脑端还没有开启局域网访问，请在电脑上打开 题有据 → 设置 → 局域网访问 开启。"
 UNPAIRED = "请先用配对码连接电脑上的题有据。"
-NOT_ALLOWED = "局域网访问只开放浏览题库、组卷、导出和手写白板；这项功能请在电脑上操作。"
+NOT_ALLOWED = "局域网访问只开放浏览题库、组卷、导出和受控白板访问；这项功能请在电脑上操作。"
+LAN_READ_ONLY = "当前局域网访问为白板只读模式；如需在手机/平板上手写保存，请在电脑端「设置 → 局域网访问」开启手写协作。"
+LAN_DELETE_FORBIDDEN = "删除白板仅限在电脑端操作，以保护已有演草记录。"
 
-_DOMAIN_HOST = re.compile(
-    r"^[a-z0-9](?:[a-z0-9-]*[a-z0-9])?(?:\.[a-z0-9](?:[a-z0-9-]*[a-z0-9])?)*$",
-    re.IGNORECASE,
-)
+_DOMAIN_HOST = re.compile(r"^[a-z0-9](?:[a-z0-9-]*[a-z0-9])?(?:\.[a-z0-9](?:[a-z0-9-]*[a-z0-9])?)*$", re.IGNORECASE)
 _LOCAL_HOSTNAMES = frozenset({"localhost", "testserver"})
 
 
@@ -44,8 +43,8 @@ def _json(payload: dict, status: int) -> JsonResponse:
 def _notice_page(title: str, message: str, status: int) -> HttpResponse:
     """给手机浏览器直接打开页面时看的简短说明页。"""
     body = (
-        "<!doctype html><html lang=\"zh-CN\"><head><meta charset=\"utf-8\">"
-        "<meta name=\"viewport\" content=\"width=device-width, initial-scale=1\">"
+        '<!doctype html><html lang="zh-CN"><head><meta charset="utf-8">'
+        '<meta name="viewport" content="width=device-width, initial-scale=1">'
         f"<title>{title}</title>"
         "<style>body{margin:0;min-height:100vh;display:grid;place-items:center;background:#f5f7fa;"
         "font-family:-apple-system,BlinkMacSystemFont,'Segoe UI','PingFang SC','Microsoft YaHei',sans-serif;color:#1f2937}"
@@ -93,6 +92,9 @@ def _loopback_host_verdict(raw_host: str) -> str:
     except ValueError:
         return "reject" if _DOMAIN_HOST.match(name) else "pass"
     return "ok" if parsed.is_loopback or parsed.is_unspecified else "reject"
+
+
+_ARCHIVE_API_RE = re.compile(r"^/api/whiteboards/(?:archive/|[^/]+/archive(?:/|$))")
 
 
 def _token_from(request) -> str:
@@ -151,11 +153,15 @@ class LanAccessMiddleware:
                 return response
             return _json({"unpaired": True, "error": UNPAIRED}, 401)
 
-        if not lan_access.request_allowed(method, path):
-            if path.startswith("/api/ui/"):
-                # 界面桥只给本机 CLI / MCP 用：回一个带 code 的 403（和 ui_bridge_views 的
-                # local_only 一致），页面脚本 ui-bridge.js 看到就停止重试，别每两秒打一次。
-                return _json({"error": "界面桥只能在本机使用。", "code": "local_only"}, 403)
+        write_enabled = lan_access.is_whiteboard_write_enabled()
+        if not lan_access.request_allowed(method, path, whiteboard_write=write_enabled):
+            if path.startswith("/api/ui/") or _ARCHIVE_API_RE.match(path):
+                # 界面桥与思考档案只给本机使用：返回 code=local_only，让前端立即停止重试。
+                return _json({"error": "该功能仅限本机使用。", "code": "local_only"}, 403)
+            if lan_access.is_whiteboard_delete_path(method, path):
+                return _json({"error": LAN_DELETE_FORBIDDEN, "code": "lan_delete_forbidden"}, 403)
+            if lan_access.is_whiteboard_write_path(method, path) and not write_enabled:
+                return _json({"error": LAN_READ_ONLY, "code": "lan_read_only"}, 403)
             return _json({"error": NOT_ALLOWED}, 403)
 
         request.lan_device = device

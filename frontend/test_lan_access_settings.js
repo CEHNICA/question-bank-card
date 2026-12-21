@@ -24,6 +24,9 @@ assert.match(css, /\.lan-qr\s*\{[^}]*width:\s*132px/, "二维码有固定尺寸"
 assert.match(css, /\.lan-access-code\s*\{[^}]*font-variant-numeric:\s*tabular-nums/, "配对码等宽数字");
 assert.doesNotMatch(source, /localStorage|sessionStorage|document\.cookie/, "设置页不把设备凭据写进浏览器存储");
 assert.match(source, /手写白板/, "设置页的说明里写明局域网也能写手写白板");
+assert.match(source, /id="lanWhiteboardWriteToggle"/, "设置页提供独立的手写协作子开关");
+assert.match(source, /删除已有白板一律仅限在电脑端操作/, "设置页写明删除白板仅限电脑端");
+assert.match(source, /可信的家庭或教室 Wi-Fi/, "设置页写明共享风险提醒");
 // 手机配对成功要进 Eagle 工作台（现行界面）；经典题库页 /library 早已废弃，不该再让手机落进去。
 const pair = fs.readFileSync(path.join(__dirname, "pair.html"), "utf8");
 assert.match(pair, /window\.location\.replace\("\/eagle"\)/, "配对成功后进 Eagle 工作台");
@@ -241,6 +244,18 @@ function setup() {
   assert.equal(off.get("lanAccessDevicesEmpty").hidden, false);
 
   // 6. 关掉开关：POST /api/lan/disable；已配对设备仍在，但标明暂时进不来
+  // 5b. 手写协作子开关：开启后调用 POST /api/lan/whiteboard-write
+  off.respond((request) => {
+    assert.equal(request.url, "/api/lan/whiteboard-write");
+    assert.equal(request.method, "POST");
+    assert.deepEqual(request.payload, { enabled: true });
+    return { body: enabledPayload({ whiteboardWriteEnabled: true, devices: [devices[1]] }) };
+  });
+  await off.act(() => off.get("lanWhiteboardWriteToggle").change(true));
+  assert.equal(off.get("lanWhiteboardWriteToggle").checked, true);
+  assert.equal(off.get("lanWhiteboardWriteText").textContent, "可手写");
+  assert.match(off.get("lanAccessMessage").textContent, /已开启手写协作/);
+
   const paired = [{ id: "d2bb", name: "手机", pairedAt: "", lastSeenAt: "" }];
   off.respond((request) => {
     assert.equal(request.url, "/api/lan/disable");

@@ -5793,21 +5793,14 @@ def _document(captured, title, options, mode):
                             text_width_mm=eff_text_width_mm,
                         )
                         block_fig_cursor += blk_only_count
-            requested_layout = options.get("option_overrides", {}).get(
-                item["id"], options.get("option_layout", "auto")
-            )
+            requested_layout = options.get("option_overrides", {}).get(item["id"], options.get("option_layout", "auto"))
             columns = _option_columns(item, options, text_width_mm=eff_text_width_mm) if not image_body else 1
             if not image_body and requested_layout == "tab":
                 # 「制表位对齐（兼容 EE）」：一个表格都不建，放不下就退竖排。
                 columns = _tab_option_columns(item, options, text_width_mm=eff_text_width_mm)
             if columns > 1 and requested_layout == "tab":
                 _write_tab_options(
-                    document,
-                    item,
-                    size,
-                    columns,
-                    text_width_mm=text_width_mm,
-                    base_indent_mm=base_indent_mm,
+                    document, item, size, columns, text_width_mm=text_width_mm, base_indent_mm=base_indent_mm
                 )
             elif columns > 1:
                 _write_compact_options(

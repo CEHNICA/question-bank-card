@@ -116,6 +116,31 @@ body {
   background-color: var(--wb-paper);
 }
 
+.wb-lan-readonly-bar {
+  position: absolute;
+  top: 66px;
+  left: 50%;
+  transform: translateX(-50%);
+  z-index: 28;
+  display: inline-flex;
+  align-items: center;
+  gap: 10px;
+  max-width: min(92vw, 680px);
+  padding: 7px 14px;
+  border-radius: 999px;
+  background: rgba(255, 251, 235, 0.96);
+  border: 1px solid #f59e0b;
+  color: #78350f;
+  font-size: 12.5px;
+  font-weight: 600;
+  box-shadow: 0 6px 20px rgba(15, 23, 42, 0.12);
+}
+.wb-lan-readonly-bar[hidden] {
+  display: none;
+}
+.wb-lan-readonly-text {
+  line-height: 1.4;
+}
 .wb-sync-bar {
   position: absolute;
   top: 0;

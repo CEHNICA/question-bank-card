@@ -67,12 +67,17 @@ def ensure_connection_matches_disk(django_conn: Any | None = None) -> bool:
     若外部操作替换了 ``db.sqlite3``（inode 变化），立即关闭旧连接并返回 ``False``，
     促使下一次数据库访问重新打开磁盘最新文件，避免运行进程与磁盘长期分裂。
     """
+    conn: Any
     if django_conn is None:
-        from django.db import connection as django_conn  # 延迟导入，便于非 Django 脚本复用
+        from django.db import connection  # 延迟导入，便于非 Django 脚本复用
 
-    if getattr(django_conn, "vendor", "") != "sqlite":
+        conn = connection
+    else:
+        conn = django_conn
+
+    if getattr(conn, "vendor", "") != "sqlite":
         return True
-    db_name = str(django_conn.settings_dict.get("NAME") or "").strip()
+    db_name = str(conn.settings_dict.get("NAME") or "").strip()
     if not db_name or db_name == ":memory:":
         return True
 
@@ -96,43 +101,42 @@ def ensure_connection_matches_disk(django_conn: Any | None = None) -> bool:
         current_ident,
     )
     try:
-        django_conn.close()
+        conn.close()
     except Exception as exc:  # noqa: BLE001
         logger.warning("关闭已失效 SQLite 连接时出现异常：%s", exc)
     return False
 
 
-def checkpoint_django_connection(
-    django_conn: Any | None = None,
-    *,
-    mode: str = "PASSIVE",
-) -> dict[str, Any]:
+def checkpoint_django_connection(django_conn: Any | None = None, *, mode: str = "PASSIVE") -> dict[str, Any]:
     """对 Django 默认 SQLite 连接执行指定模式的 WAL checkpoint。"""
     safe_mode = str(mode or "PASSIVE").strip().upper()
     if safe_mode not in _VALID_CHECKPOINT_MODES:
         raise ValueError(f"Unsupported checkpoint mode: {mode}")
 
+    conn: Any
     if django_conn is None:
-        from django.db import connection as django_conn
+        from django.db import connection
 
-    if getattr(django_conn, "vendor", "") != "sqlite":
+        conn = connection
+    else:
+        conn = django_conn
+
+    if getattr(conn, "vendor", "") != "sqlite":
         return {"ok": True, "skipped": True, "reason": "non-sqlite"}
 
-    db_name = str(django_conn.settings_dict.get("NAME") or "").strip()
+    db_name = str(conn.settings_dict.get("NAME") or "").strip()
     if not db_name or db_name == ":memory:":
         return {"ok": True, "skipped": True, "reason": "memory"}
 
     # NOTE: 事务尚未提交时不能主动 checkpoint，避免干扰调用方原子事务。
-    if getattr(django_conn, "in_atomic_block", False):
+    if getattr(conn, "in_atomic_block", False):
         return {"ok": True, "skipped": True, "reason": "in_atomic_block"}
 
     try:
-        with django_conn.cursor() as cursor:
+        with conn.cursor() as cursor:
             cursor.execute(f"PRAGMA wal_checkpoint({safe_mode})")
             row = cursor.fetchone()
-        busy, log_frames, checkpointed = (
-            (int(row[0]), int(row[1]), int(row[2])) if row and len(row) >= 3 else (0, 0, 0)
-        )
+        busy, log_frames, checkpointed = (int(row[0]), int(row[1]), int(row[2])) if row and len(row) >= 3 else (0, 0, 0)
         return {
             "ok": True,
             "mode": safe_mode,
@@ -146,22 +150,24 @@ def checkpoint_django_connection(
 
 
 def maybe_passive_checkpoint(
-    django_conn: Any | None = None,
-    *,
-    force: bool = False,
-    min_interval_s: float = 2.0,
+    django_conn: Any | None = None, *, force: bool = False, min_interval_s: float = 2.0
 ) -> dict[str, Any] | None:
     """写入后执行轻量非阻塞 ``PASSIVE`` checkpoint（高频写入自动节流）。
 
     ``PASSIVE`` 模式永不阻塞并发读写者；白板新建/删除传 ``force=True`` 立即合入，
     连续高频保存笔迹按 ``min_interval_s`` 节流合入，兼顾流畅书写与主文件实时一致。
     """
+    conn: Any
     if django_conn is None:
-        from django.db import connection as django_conn
+        from django.db import connection
 
-    if getattr(django_conn, "vendor", "") != "sqlite":
+        conn = connection
+    else:
+        conn = django_conn
+
+    if getattr(conn, "vendor", "") != "sqlite":
         return None
-    db_name = str(django_conn.settings_dict.get("NAME") or "").strip()
+    db_name = str(conn.settings_dict.get("NAME") or "").strip()
     if not db_name or db_name == ":memory:":
         return None
 
@@ -172,7 +178,7 @@ def maybe_passive_checkpoint(
             return None
         _LAST_CHECKPOINT_TS[db_name] = now
 
-    return checkpoint_django_connection(django_conn, mode="PASSIVE")
+    return checkpoint_django_connection(conn, mode="PASSIVE")
 
 
 def online_sqlite_backup(source: Path, destination: Path, *, timeout: float = 15.0) -> Path:
@@ -208,11 +214,7 @@ def online_sqlite_backup(source: Path, destination: Path, *, timeout: float = 15
 
 
 def checkpoint_database_file(
-    db_path: Path | str,
-    *,
-    mode: str = "TRUNCATE",
-    timeout: float = 5.0,
-    verify_quick_check: bool = False,
+    db_path: Path | str, *, mode: str = "TRUNCATE", timeout: float = 5.0, verify_quick_check: bool = False
 ) -> dict[str, Any]:
     """对指定磁盘 SQLite 文件独立执行 WAL checkpoint（用于启动恢复与退出收尾）。"""
     safe_mode = str(mode or "TRUNCATE").strip().upper()
@@ -240,7 +242,7 @@ def checkpoint_database_file(
                 quick_ok = quick_row == ("ok",)
         wal_after = wal_path.stat().st_size if wal_path.is_file() else 0
         return {
-            "ok": True if quick_ok is not False else False,
+            "ok": quick_ok is not False,
             "mode": safe_mode,
             "journal_mode": journal_mode,
             "busy": busy,
@@ -252,9 +254,4 @@ def checkpoint_database_file(
         }
     except sqlite3.Error as exc:
         logger.warning("磁盘主库 checkpoint(%s) 失败（path=%s）：%s", safe_mode, path, exc)
-        return {
-            "ok": False,
-            "mode": safe_mode,
-            "wal_bytes_before": wal_before,
-            "error": str(exc),
-        }
+        return {"ok": False, "mode": safe_mode, "wal_bytes_before": wal_before, "error": str(exc)}

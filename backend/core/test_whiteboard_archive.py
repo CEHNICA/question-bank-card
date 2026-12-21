@@ -105,15 +105,25 @@ class _ArchiveMockSidecar:
                 parent.requests.append(("POST", path, body))
                 if path == "/v1/archive/events":
                     ids = [str(e.get("event_id") or "") for e in body.get("events") or []]
-                    self._send_json(200, {"ok": True, "accepted_ids": ids, "inserted": len(ids), "duplicates": 0,
-                                          "rejected": []})
+                    self._send_json(
+                        200, {"ok": True, "accepted_ids": ids, "inserted": len(ids), "duplicates": 0, "rejected": []}
+                    )
                     return
                 if path == "/v1/archive/replay":
                     self._send_json(200, {"ok": True, "board_id": body["board_id"], "events": []})
                     return
                 if path == "/v1/archive/board":
-                    self._send_json(200, {"ok": True, "registered": True, "current_board_id": body.get("board_id"),
-                                          "counts": {"messages": 2}, "attempts": [], "timeline": []})
+                    self._send_json(
+                        200,
+                        {
+                            "ok": True,
+                            "registered": True,
+                            "current_board_id": body.get("board_id"),
+                            "counts": {"messages": 2},
+                            "attempts": [],
+                            "timeline": [],
+                        },
+                    )
                     return
                 if path == "/v1/archive/notes":
                     self._send_json(201, {"ok": True, "note": {"note_id": "note_1", **(body.get("note") or {})}})
@@ -132,12 +142,18 @@ class _ArchiveMockSidecar:
                     return
                 if path == "/v1/archive/migrate/legacy":
                     boards = body.get("boards") or []
-                    self._send_json(200, {
-                        "ok": True,
-                        "totals": {"boards_processed": len(boards), "messages_inserted": len(boards) * 2,
-                                   "snapshots_inserted": len(boards)},
-                        "pre_migrate_backup": "companion-archive-pre-migrate.sqlite3",
-                    })
+                    self._send_json(
+                        200,
+                        {
+                            "ok": True,
+                            "totals": {
+                                "boards_processed": len(boards),
+                                "messages_inserted": len(boards) * 2,
+                                "snapshots_inserted": len(boards),
+                            },
+                            "pre_migrate_backup": "companion-archive-pre-migrate.sqlite3",
+                        },
+                    )
                     return
                 self._send_json(404, {"ok": False, "error": "not_found"})
 
@@ -157,8 +173,13 @@ class _ArchiveMockSidecar:
                 body = self._read_json()
                 parent.requests.append(("DELETE", self.path, body))
                 if self.path.startswith("/v1/archive/notes/"):
-                    self._send_json(200, {"ok": True, "note": {"note_id": self.path.rsplit("/", 1)[-1],
-                                                               "deleted_at": "2026-12-20T00:00:00Z"}})
+                    self._send_json(
+                        200,
+                        {
+                            "ok": True,
+                            "note": {"note_id": self.path.rsplit("/", 1)[-1], "deleted_at": "2026-12-20T00:00:00Z"},
+                        },
+                    )
                     return
                 self._send_json(404, {"ok": False, "error": "not_found"})
 
@@ -190,14 +211,22 @@ class WhiteboardArchiveProxyTests(TestCase):
 
         self.paper = Paper.objects.create(filename="测试数学卷.pdf", status="done")
         self.question = Question.objects.create(
-            paper=self.paper, number=6, stem="已知正实数 $x,y$ 满足 $1/x+1/y=2$。",
-            question_type="free_response", state="approved",
+            paper=self.paper,
+            number=6,
+            stem="已知正实数 $x,y$ 满足 $1/x+1/y=2$。",
+            question_type="free_response",
+            state="approved",
         )
         self.pub = PublishedQuestion.objects.create(
-            paper=self.paper, question=self.question, source_filename=self.paper.filename, number=6,
+            paper=self.paper,
+            question=self.question,
+            source_filename=self.paper.filename,
+            number=6,
             question_type="free_response",
             content={"stem": "已知正实数 $x,y$ 满足 $1/x+1/y=2$。", "options": {}, "section": "第11节 基本量法"},
-            content_hash="b" * 64, version=1, status=PublishedQuestion.Status.PUBLISHED,
+            content_hash="b" * 64,
+            version=1,
+            status=PublishedQuestion.Status.PUBLISHED,
             tags_text="|基本量法|最值|",
         )
         self.board = WhiteboardBoard.objects.create(publication=self.pub, title="草稿 1 · 12-19", paper_style="blank")
@@ -212,8 +241,13 @@ class WhiteboardArchiveProxyTests(TestCase):
         mock = self._use_mock()
         body = {
             "events": [
-                {"event_id": "ev-1", "kind": "stroke_add", "at": "2026-12-19T10:00:01Z", "seq": 1,
-                 "payload": {"count": 1}},
+                {
+                    "event_id": "ev-1",
+                    "kind": "stroke_add",
+                    "at": "2026-12-19T10:00:01Z",
+                    "seq": 1,
+                    "payload": {"count": 1},
+                },
                 {"event_id": "ev-2", "kind": "undo", "at": "2026-12-19T10:00:03Z", "seq": 2, "payload": {}},
             ]
         }
@@ -238,8 +272,9 @@ class WhiteboardArchiveProxyTests(TestCase):
         self.assertEqual(ctx["question_snapshot"]["tags"], ["基本量法", "最值"])
         self.assertNotIn("reference_solution", ctx["question_snapshot"])
 
-        bad = self.client.post(url, data=json.dumps({"events": [{"kind": "evil_kind"}]}),
-                               content_type="application/json", **self.hdr)
+        bad = self.client.post(
+            url, data=json.dumps({"events": [{"kind": "evil_kind"}]}), content_type="application/json", **self.hdr
+        )
         self.assertEqual(bad.status_code, 400)
 
     def test_put_save_with_archive_snapshot_flag_pushes_saved_board_files(self) -> None:
@@ -282,8 +317,9 @@ class WhiteboardArchiveProxyTests(TestCase):
         detail = self.client.get(url + "&cursor=2&end=7")
         self.assertEqual(detail.status_code, 200)
         self.assertIn("no-store", detail["Cache-Control"])
-        self.assertEqual(mock.find("POST", "/v1/archive/replay"), [
-            {"board_id": str(self.board.pk), "cursor": 2, "end": 7}])
+        self.assertEqual(
+            mock.find("POST", "/v1/archive/replay"), [{"board_id": str(self.board.pk), "cursor": 2, "end": 7}]
+        )
 
     def test_archive_board_notes_search_export_and_snapshot_file_proxy(self) -> None:
         mock = self._use_mock()
@@ -298,7 +334,8 @@ class WhiteboardArchiveProxyTests(TestCase):
         created = self.client.post(
             f"/api/whiteboards/{board_id}/archive/notes",
             data=json.dumps({"kind": "inspiration", "text": "换基之后更对称", "private": False}),
-            content_type="application/json", **self.hdr,
+            content_type="application/json",
+            **self.hdr,
         )
         self.assertEqual(created.status_code, 201)
         self.assertEqual(created.json()["note"]["text"], "换基之后更对称")
@@ -309,13 +346,16 @@ class WhiteboardArchiveProxyTests(TestCase):
         patched = self.client.patch(
             f"/api/whiteboards/{board_id}/archive/notes/note_1",
             data=json.dumps({"text": "改过的灵感", "kind": "question"}),
-            content_type="application/json", **self.hdr,
+            content_type="application/json",
+            **self.hdr,
         )
         self.assertEqual(patched.status_code, 200)
         self.assertEqual(patched.json()["note"]["text"], "改过的灵感")
         deleted = self.client.delete(
-            f"/api/whiteboards/{board_id}/archive/notes/note_1", data=json.dumps({}),
-            content_type="application/json", **self.hdr,
+            f"/api/whiteboards/{board_id}/archive/notes/note_1",
+            data=json.dumps({}),
+            content_type="application/json",
+            **self.hdr,
         )
         self.assertEqual(deleted.status_code, 200)
         self.assertTrue(deleted.json()["note"]["deleted_at"])
@@ -330,13 +370,20 @@ class WhiteboardArchiveProxyTests(TestCase):
         backups = self.client.get("/api/whiteboards/archive/backups")
         self.assertEqual(backups.status_code, 200)
         self.assertEqual(backups.json()["backups"][0]["name"], "b1.sqlite3")
-        backup = self.client.post("/api/whiteboards/archive/backup", data=json.dumps({"label": "unit"}),
-                                  content_type="application/json", **self.hdr)
+        backup = self.client.post(
+            "/api/whiteboards/archive/backup",
+            data=json.dumps({"label": "unit"}),
+            content_type="application/json",
+            **self.hdr,
+        )
         self.assertEqual(backup.status_code, 200)
         self.assertEqual(backup.json()["name"], "companion-archive-test.sqlite3")
-        restore = self.client.post("/api/whiteboards/archive/restore",
-                                   data=json.dumps({"name": backup.json()["name"], "confirm": True}),
-                                   content_type="application/json", **self.hdr)
+        restore = self.client.post(
+            "/api/whiteboards/archive/restore",
+            data=json.dumps({"name": backup.json()["name"], "confirm": True}),
+            content_type="application/json",
+            **self.hdr,
+        )
         self.assertEqual(restore.status_code, 200)
         self.assertTrue(restore.json()["ok"])
 
@@ -347,11 +394,13 @@ class WhiteboardArchiveProxyTests(TestCase):
         self.assertIn("filename*=UTF-8''", exported["Content-Disposition"])
         with zipfile.ZipFile(io.BytesIO(exported.content)) as zf:
             self.assertIn("思考档案.md", zf.namelist())
-        self.assertEqual(mock.export_hits[-1], "question_key=" + urllib.parse.quote(f"pub:{str(self.pub.pk).lower()}", safe=""))
+        self.assertEqual(
+            mock.export_hits[-1], "question_key=" + urllib.parse.quote(f"pub:{str(self.pub.pk).lower()}", safe="")
+        )
         self.client.get(f"/api/whiteboards/{board_id}/archive/export?include_private=1")
         self.assertTrue(mock.export_hits[-1].endswith("&include_private=1"))
 
-        snap = self.client.get(f"/api/whiteboards/archive/snapshots/snp_1/preview")
+        snap = self.client.get("/api/whiteboards/archive/snapshots/snp_1/preview")
         self.assertEqual(snap.status_code, 200)
         self.assertEqual(snap["Content-Type"], "image/png")
         self.assertTrue(snap.content.startswith(b"\x89PNG"))
@@ -361,7 +410,8 @@ class WhiteboardArchiveProxyTests(TestCase):
         snap_manual = self.client.post(
             f"/api/whiteboards/{board_id}/archive/snapshot",
             data=json.dumps({"reason": "manual", "label": "记下此刻"}),
-            content_type="application/json", **self.hdr,
+            content_type="application/json",
+            **self.hdr,
         )
         # No files on disk yet for this brand-new board.
         self.assertEqual(snap_manual.status_code, 200)
@@ -373,7 +423,8 @@ class WhiteboardArchiveProxyTests(TestCase):
         resp = self.client.post(
             f"/api/whiteboards/{free_board.pk}/archive/events",
             data=json.dumps({"events": [{"event_id": "f1", "kind": "board_open", "seq": 1}]}),
-            content_type="application/json", **self.hdr,
+            content_type="application/json",
+            **self.hdr,
         )
         self.assertEqual(resp.status_code, 200)
         ctx = mock.find("POST", "/v1/archive/events")[-1]["context"]
@@ -387,18 +438,30 @@ class WhiteboardArchiveProxyTests(TestCase):
         folder = library_whiteboard._board_dir(self.board.pk)
         folder.mkdir(parents=True, exist_ok=True)
         (folder / "scene.json").write_text(json.dumps({"version": 1, "elements": [{"id": "e1"}]}), encoding="utf-8")
-        (folder / "scene.svg").write_text('<svg xmlns="http://www.w3.org/2000/svg"><path d="M0 0"/></svg>', encoding="utf-8")
+        (folder / "scene.svg").write_text(
+            '<svg xmlns="http://www.w3.org/2000/svg"><path d="M0 0"/></svg>', encoding="utf-8"
+        )
         (folder / "preview.png").write_bytes(b"\x89PNG\r\n\x1a\npreview")
         self.board.companion_state = {
             "question_placed": True,
-            "tips": [{"id": "t1", "at": "2026-12-19T10:00:00Z", "turn_id": 1, "user_message": "第一句话",
-                      "suggestion": "老师在。", "brain": "fast", "trigger": "user_question"}],
+            "tips": [
+                {
+                    "id": "t1",
+                    "at": "2026-12-19T10:00:00Z",
+                    "turn_id": 1,
+                    "user_message": "第一句话",
+                    "suggestion": "老师在。",
+                    "brain": "fast",
+                    "trigger": "user_question",
+                }
+            ],
             "blackboard": {"transcript": [{"role": "user", "text": "第一句话", "at": "2026-12-19T10:00:00Z"}]},
         }
         self.board.save(update_fields=["companion_state"])
 
-        resp = self.client.post("/api/whiteboards/archive/migrate-legacy", data="{}",
-                                content_type="application/json", **self.hdr)
+        resp = self.client.post(
+            "/api/whiteboards/archive/migrate-legacy", data="{}", content_type="application/json", **self.hdr
+        )
         self.assertEqual(resp.status_code, 200)
         data = resp.json()
         self.assertTrue(data["ok"])
@@ -428,7 +491,8 @@ class WhiteboardArchiveProxyTests(TestCase):
         resp2 = self.client.post(
             f"/api/whiteboards/{self.board.pk}/archive/events",
             data=json.dumps({"events": [{"event_id": "x", "kind": "board_open"}]}),
-            content_type="application/json", **self.hdr,
+            content_type="application/json",
+            **self.hdr,
         )
         self.assertEqual(resp2.status_code, 503)
         self.assertFalse(resp2.json()["engine_installed"])

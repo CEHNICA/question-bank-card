@@ -670,8 +670,15 @@ class WhiteboardTests(TestCase):
         )
 
     def test_explicit_deep_model_never_falls_through_to_verified_answer(self) -> None:
-        cfg = dict(source="agent", provider="minimax", model="DeepSeek-Flash",
-                   base_url="https://example.invalid", key_configured=True, verified=False, ready=False)
+        cfg = {
+            "source": "agent",
+            "provider": "minimax",
+            "model": "DeepSeek-Flash",
+            "base_url": "https://example.invalid",
+            "key_configured": True,
+            "verified": False,
+            "ready": False,
+        }
         with (
             patch("core.intake_agent_settings.load", return_value=cfg),
             patch("core.library_ai_settings.public_status", return_value={"api_ready": True}),

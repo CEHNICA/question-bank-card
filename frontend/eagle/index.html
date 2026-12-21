@@ -7,53 +7,101 @@
   <script>
     // Start the three read-only requests while the browser parses the workbench.
     // Consume once, by exact URL. Local difficulty migration must finish first.
-    try {
-      if (!localStorage.getItem('qb-difficulty-overrides')) {
-        const first = window.eagleFirstReads = new Map();
-        const urls = [
-          '/api/library?bulk=1&limit=150&offset=0&slim=1&sort=display',
-          '/api/library/tags',
-          '/api/papers?archived=1&slim=1'
-        ];
-        const opts = { headers: { 'X-QB-Request': '1' }, cache: 'no-store' };
-        const key = 'qb-eagle-first-v1';
-        const returning = performance.getEntriesByType('navigation')[0]?.type === 'back_forward'
-          || document.referrer.startsWith(location.origin + '/whiteboard');
-        let saved;
-        try {
-          if (returning) saved = JSON.parse(sessionStorage.getItem(key) || 'null');
-          if (!saved?.revision || Date.now() - saved.time > 900000 || saved.rows?.length !== urls.length) saved = null;
-        } catch (_) { saved = null; }
-        const signature = () => fetch('/api/sync/revision', opts).then(r => r.ok ? r.json() : null)
-          .then(data => data?.combined || '').catch(() => '');
-        const stamp = signature();
-        // Share a short-lived, per-tab cache only across a verified, unchanged
-        // return. Every other load still starts the original requests immediately.
-        const copies = [];
-        const rows = urls.map(async (url, i) => {
-          if (saved && await stamp === saved.revision && typeof saved.rows[i] === 'string') {
-            return new Response(saved.rows[i], {headers: {'Content-Type':'application/json'}});
+    // Keep strictly ES5-compatible so IE11/legacy WebView runs boot watchdog cleanly.
+    (function () {
+      try {
+        if (typeof Map !== 'function' || typeof fetch !== 'function' || typeof Promise !== 'function') return;
+        if (!localStorage.getItem('qb-difficulty-overrides')) {
+          var first = window.eagleFirstReads = new Map();
+          var urls = [
+            '/api/library?bulk=1&limit=150&offset=0&slim=1&sort=display',
+            '/api/library/tags',
+            '/api/papers?archived=1&slim=1'
+          ];
+          var opts = { headers: { 'X-QB-Request': '1' }, cache: 'no-store' };
+          var key = 'qb-eagle-first-v1';
+          var navEntries = performance && typeof performance.getEntriesByType === 'function'
+            ? performance.getEntriesByType('navigation')
+            : [];
+          var navType = navEntries && navEntries[0] ? navEntries[0].type : '';
+          var wbPrefix = String(location.origin || '') + '/whiteboard';
+          var returning = navType === 'back_forward'
+            || String(document.referrer || '').indexOf(wbPrefix) === 0;
+          var saved = null;
+          try {
+            if (returning) saved = JSON.parse(sessionStorage.getItem(key) || 'null');
+            if (!saved || !saved.revision || Date.now() - saved.time > 900000
+                || !saved.rows || saved.rows.length !== urls.length) {
+              saved = null;
+            }
+          } catch (_) { saved = null; }
+          function signature() {
+            return fetch('/api/sync/revision', opts).then(function (r) {
+              return r.ok ? r.json() : null;
+            }).then(function (data) {
+              return data && data.combined ? data.combined : '';
+            }).catch(function () { return ''; });
           }
-          const res = await fetch(url, opts);
-          if (res.ok) copies[i] = res.clone().text().catch(() => '');
-          return res;
-        });
-        urls.forEach((url, i) => first.set(url, rows[i].catch(() => null)));
-        Promise.all(rows).then(async () => {
-          if (copies.length !== urls.length) return;
-          const revision = await stamp;
-          const text = await Promise.all(copies);
-          if (!revision || text.some(t => !t) || text.reduce((n,t) => n+t.length,0) > 1200000) return;
-          if (revision !== await signature()) return;
-          const store = () => {
-            try { sessionStorage.setItem(key, JSON.stringify({time: Date.now(), revision, rows:text})); }
-            catch (_) { /* quota or private session, retain normal network path */ }
-          };
-          if (window.requestIdleCallback) requestIdleCallback(store, {timeout:1200});
-          else setTimeout(store, 250);
-        }).catch(() => {});
-      }
-    } catch (_) { /* storage unavailable, use regular reads */ }
+          var stamp = signature();
+          // Share a short-lived, per-tab cache only across a verified, unchanged
+          // return. Every other load still starts the original requests immediately.
+          var copies = new Array(urls.length);
+          var copiedFlags = new Array(urls.length);
+          var copiedCount = 0;
+          function loadNetwork(url, i) {
+            return fetch(url, opts).then(function (res) {
+              if (res && res.ok) {
+                if (!copiedFlags[i]) {
+                  copiedFlags[i] = true;
+                  copiedCount += 1;
+                }
+                copies[i] = res.clone().text().catch(function () { return ''; });
+              }
+              return res;
+            });
+          }
+          var canReuseCache = !!(saved && typeof Response === 'function');
+          var rows = urls.map(function (url, i) {
+            if (canReuseCache && typeof saved.rows[i] === 'string') {
+              return stamp.then(function (revision) {
+                if (revision && revision === saved.revision) {
+                  return new Response(saved.rows[i], { headers: { 'Content-Type': 'application/json' } });
+                }
+                return loadNetwork(url, i);
+              });
+            }
+            return loadNetwork(url, i);
+          });
+          urls.forEach(function (url, i) {
+            first.set(url, rows[i].catch(function () { return null; }));
+          });
+          Promise.all(rows).then(function () {
+            if (copiedCount !== urls.length) return null;
+            return Promise.all([stamp, Promise.all(copies)]).then(function (pair) {
+              var revision = pair[0];
+              var text = pair[1];
+              if (!revision) return null;
+              var totalLen = 0;
+              for (var j = 0; j < text.length; j += 1) {
+                if (!text[j]) return null;
+                totalLen += text[j].length;
+              }
+              if (totalLen > 1200000) return null;
+              return signature().then(function (latestRev) {
+                if (revision !== latestRev) return;
+                function store() {
+                  try {
+                    sessionStorage.setItem(key, JSON.stringify({ time: Date.now(), revision: revision, rows: text }));
+                  } catch (_) { /* quota or private session, retain normal network path */ }
+                }
+                if (window.requestIdleCallback) window.requestIdleCallback(store, { timeout: 1200 });
+                else setTimeout(store, 250);
+              });
+            });
+          }).catch(function () {});
+        }
+      } catch (_) { /* storage unavailable, use regular reads */ }
+    })();
   </script>
   <!-- 任务栏 / Edge --app 窗口图标：必须挂 favicon，否则掉成浏览器默认图标 -->
   <link rel="icon" type="image/x-icon" href="/favicon.ico?v=brand-tug-12658">

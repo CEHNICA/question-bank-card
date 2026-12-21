@@ -33,7 +33,7 @@ import threading
 import time
 import uuid
 from collections import deque
-from datetime import datetime, timezone
+from datetime import UTC, datetime
 from pathlib import Path
 
 from django.conf import settings
@@ -41,23 +41,23 @@ from django.conf import settings
 # ---------------------------------------------------------------- 常量
 
 DEVICE_COOKIE = "qb_lan_token"
-COOKIE_MAX_AGE = 180 * 24 * 3600          # 180 天
+COOKIE_MAX_AGE = 180 * 24 * 3600  # 180 天
 DEVICE_NAME_LIMIT = 40
 MAX_DEVICES = 50
 
-PAIRING_CODE_LIFETIME_SECONDS = 10 * 60   # 10 分钟
-PAIRING_CODE_ATTEMPTS = 5                 # 连错 5 次换码
+PAIRING_CODE_LIFETIME_SECONDS = 10 * 60  # 10 分钟
+PAIRING_CODE_ATTEMPTS = 5  # 连错 5 次换码
 
-THROTTLE_LIMIT = 10                       # 10 次失败
-THROTTLE_WINDOW_SECONDS = 10 * 60         # 在 10 分钟内
-THROTTLE_BLOCK_SECONDS = 10 * 60          # 封 10 分钟
+THROTTLE_LIMIT = 10  # 10 次失败
+THROTTLE_WINDOW_SECONDS = 10 * 60  # 在 10 分钟内
+THROTTLE_BLOCK_SECONDS = 10 * 60  # 封 10 分钟
 _THROTTLE_MAX_ENTRIES = 1024
 
 STATE_FILENAME = "lan-access.json"
 _STATE_VERSION = 1
-_LAST_SEEN_TOUCH_SECONDS = 60             # 「最近在线」最多每分钟落一次盘
+_LAST_SEEN_TOUCH_SECONDS = 60  # 「最近在线」最多每分钟落一次盘
 
-TOKEN_BYTES = 32                          # 256 位随机凭据
+TOKEN_BYTES = 32  # 256 位随机凭据
 _TOKEN_PATTERN = re.compile(r"^[0-9a-f]{64}$")
 
 ALLOWED_NETWORKS = tuple(
@@ -122,7 +122,7 @@ def is_allowed_source(address) -> bool:
         return False
     if getattr(parsed, "scope_id", None):
         parsed = type(parsed)(str(parsed).split("%", 1)[0])
-    if getattr(parsed, "ipv4_mapped", None):
+    if isinstance(parsed, ipaddress.IPv6Address) and parsed.ipv4_mapped is not None:
         parsed = parsed.ipv4_mapped
     return any(parsed.version == network.version and parsed in network for network in ALLOWED_NETWORKS)
 
@@ -199,7 +199,7 @@ def _fallback_adapters() -> list[dict]:
     addresses: set[str] = set()
     with contextlib.suppress(OSError):
         for info in socket.getaddrinfo(socket.gethostname(), None, socket.AF_INET):
-            addresses.add(info[4][0])
+            addresses.add(str(info[4][0]))
     with contextlib.suppress(OSError):
         probe = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
         try:
@@ -298,8 +298,14 @@ def _system_adapters() -> list[dict]:
 class FailureThrottle:
     """按地址记失败次数；窗口内到上限就封一段时间。内存态，进程重启即清空。"""
 
-    def __init__(self, *, limit: int = THROTTLE_LIMIT, window_seconds: int = THROTTLE_WINDOW_SECONDS,
-                 block_seconds: int = THROTTLE_BLOCK_SECONDS, max_entries: int = _THROTTLE_MAX_ENTRIES):
+    def __init__(
+        self,
+        *,
+        limit: int = THROTTLE_LIMIT,
+        window_seconds: int = THROTTLE_WINDOW_SECONDS,
+        block_seconds: int = THROTTLE_BLOCK_SECONDS,
+        max_entries: int = _THROTTLE_MAX_ENTRIES,
+    ):
         self.limit = limit
         self.window_seconds = window_seconds
         self.block_seconds = block_seconds
@@ -393,7 +399,13 @@ def state_path() -> Path:
 
 
 def _empty_state() -> dict:
-    return {"version": _STATE_VERSION, "enabled": False, "devices": [], "pairing": None}
+    return {
+        "version": _STATE_VERSION,
+        "enabled": False,
+        "whiteboardWriteEnabled": False,
+        "devices": [],
+        "pairing": None,
+    }
 
 
 def _clean_state(raw) -> dict:
@@ -401,6 +413,7 @@ def _clean_state(raw) -> dict:
     if not isinstance(raw, dict):
         return state
     state["enabled"] = bool(raw.get("enabled"))
+    state["whiteboardWriteEnabled"] = bool(raw.get("whiteboardWriteEnabled"))
     devices = raw.get("devices")
     if isinstance(devices, list):
         for item in devices:
@@ -505,7 +518,7 @@ def _mutate(change):
 
 
 def _iso(timestamp: float) -> str:
-    return datetime.fromtimestamp(timestamp, tz=timezone.utc).isoformat(timespec="seconds")
+    return datetime.fromtimestamp(timestamp, tz=UTC).isoformat(timespec="seconds")
 
 
 def _from_iso(text: str) -> float:
@@ -560,6 +573,7 @@ def _public_settings(state: dict, now: float) -> dict:
         }
     return {
         "enabled": bool(state.get("enabled")),
+        "whiteboardWriteEnabled": bool(state.get("whiteboardWriteEnabled")),
         "devices": [_public_device(device) for device in state.get("devices", [])],
         "pairing": pairing,
     }
@@ -604,6 +618,7 @@ def describe_settings() -> dict:
     if state.get("enabled"):
         pairing = state.get("pairing")
         if not pairing or pairing["expiresAt"] <= now:
+
             def rotate(current):
                 if current.get("enabled"):
                     _ensure_pairing(current, now)
@@ -615,6 +630,24 @@ def describe_settings() -> dict:
 
 def is_enabled() -> bool:
     return bool(_load().get("enabled"))
+
+
+def is_whiteboard_write_enabled() -> bool:
+    """局域网设备是否获准新建并修改本设备创建的白板（默认关闭，仅只读）。"""
+    state = _load()
+    return bool(state.get("enabled") and state.get("whiteboardWriteEnabled"))
+
+
+def set_whiteboard_write(enabled: bool) -> dict:
+    """切换局域网手写白板协作开关（设备列表与总开关保持不变）。"""
+    now = time.time()
+    want = bool(enabled)
+
+    def apply(state):
+        state["whiteboardWriteEnabled"] = want
+        return state
+
+    return _public_settings(_mutate(apply), now)
 
 
 def enable() -> dict:
@@ -770,6 +803,12 @@ PUBLIC_PATHS = frozenset({"/pair"})
 PUBLIC_API = frozenset({("POST", "/api/lan/pair")})
 
 
+#: 禁止局域网设备拉取的本机伴学 / 监控静态资源（避免被静态扩展名通配放行）
+_DENIED_LAN_STATIC = frozenset(
+    {"/whiteboard-monitor.js", "/whiteboard-monitor.css", "/static/companion-plugin-settings.js"}
+)
+
+
 def is_public(method: str, path: str) -> bool:
     method = (method or "").upper()
     path = path or "/"
@@ -778,38 +817,69 @@ def is_public(method: str, path: str) -> bool:
     return (method, path) in PUBLIC_API
 
 
-def request_allowed(method: str, path: str) -> bool:
-    """已配对的局域网设备能做什么：看题库、搜题、勾选、组卷、导出 Word / PDF，以及在平板/手机上写白板。
+def is_whiteboard_delete_path(method: str, path: str) -> bool:
+    return (method or "").upper() == "DELETE" and bool(_WHITEBOARD_ITEM.match(path or "/"))
 
-    设置、凭据、更新、备份、剪贴板、AI 答题、白板 AI 伴侣这些本机专属接口一律不在名单里。
+
+def is_whiteboard_write_path(method: str, path: str) -> bool:
+    method = (method or "").upper()
+    path = path or "/"
+    return (method == "POST" and path == "/api/whiteboards") or (
+        method in {"PUT", "PATCH"} and bool(_WHITEBOARD_ITEM.match(path))
+    )
+
+
+def request_allowed(method: str, path: str, *, whiteboard_write: bool = False) -> bool:
+    """已配对的局域网设备能做什么：看题库、搜题、勾选、组卷、导出 Word / PDF，以及按授权访问白板。
+
+    - 白板默认只读（可查看与投射），仅在 ``whiteboard_write=True`` 时允许新建与修改本设备创建的白板；
+    - 删除任何白板始终仅限电脑端；
+    - 设置、凭据、更新、备份、剪贴板、AI 答题、白板 AI 伴学、思考档案与监控页面一律不在名单里。
     """
     method = (method or "").upper()
     path = path or "/"
+    if path in _DENIED_LAN_STATIC:
+        return False
     if method in {"GET", "HEAD"}:
         # 题库工作台（Eagle 现代视图）及它的排版预览 iframe、手写白板；/library 经典页早已废弃，不再对局域网开放
         if path in {"/eagle", "/eagle/", "/eagle-print-preview.html", "/whiteboard", "/whiteboard/"}:
             return True
         if _STATIC_PATH.match(path) and ".." not in path and _STATIC_EXT.search(path):
             return True
-        if path in {"/api/health", "/api/library", "/api/library/folders", "/api/library/tags", "/api/library/tag-groups",
-                    "/api/papers", "/api/sync/revision", "/api/lan/device", "/api/whiteboards"}:
+        if path in {
+            "/api/health",
+            "/api/library",
+            "/api/library/folders",
+            "/api/library/tags",
+            "/api/library/tag-groups",
+            "/api/papers",
+            "/api/sync/revision",
+            "/api/lan/device",
+            "/api/whiteboards",
+        }:
             return True
         if path in {"/api/library/drafts"} or _DRAFT_ITEM.match(path):
             return True
-        if any(
+        return any(
             pattern.match(path)
-            for pattern in (_LIBRARY_ITEM, _LIBRARY_SOLUTION, _LIBRARY_IMAGE, _LIBRARY_SOLUTION_IMAGE,
-                            _LIBRARY_EVIDENCE, _DOCUMENT_PAGE, _WHITEBOARD_ITEM, _WHITEBOARD_PREVIEW)
-        ):
-            return True
-        return False
+            for pattern in (
+                _LIBRARY_ITEM,
+                _LIBRARY_SOLUTION,
+                _LIBRARY_IMAGE,
+                _LIBRARY_SOLUTION_IMAGE,
+                _LIBRARY_EVIDENCE,
+                _DOCUMENT_PAGE,
+                _WHITEBOARD_ITEM,
+                _WHITEBOARD_PREVIEW,
+            )
+        )
     if method in {"POST", "PUT", "PATCH", "DELETE"}:
         if path in {"/api/library/batch", "/api/library/export-docx", "/api/library/export-pdf", "/api/library/drafts"}:
             return True
-        # 白板：平板/手机可以新建、保存、删除自己的画板；AI 伴侣、存为解析图等仍只限本机
-        if method == "POST" and path == "/api/whiteboards":
-            return True
-        if method in {"PUT", "PATCH", "DELETE"} and _WHITEBOARD_ITEM.match(path):
-            return True
+        # 白板：删除始终仅限电脑端；新建与保存仅在显式开启「手写协作」后放行（视图层还会校验归属）
+        if is_whiteboard_delete_path(method, path):
+            return False
+        if is_whiteboard_write_path(method, path):
+            return bool(whiteboard_write)
         return bool(_DRAFT_ITEM.match(path))
     return False

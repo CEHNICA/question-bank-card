@@ -96,6 +96,7 @@ SKIP_NAMES = {
     "library-drafts.lock",
     "library-usage.lock",
     "companion-override-key.dat",
+    "lan-access.json",
     "state.json",
 }
 

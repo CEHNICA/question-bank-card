@@ -106,6 +106,7 @@
     let retryAt = 0;
     let lastError = '';
     let unreadable = false;
+    let blockedPermanent = false;
     const volatile = new Set();
     let database = null;
     let opening = false;
@@ -237,7 +238,8 @@
         flushing: Boolean(flushing),
         boardId: currentBoardId,
         lastError,
-        retrying: retryAt > now(),
+        retrying: !blockedPermanent && retryAt > now(),
+        blocked: blockedPermanent,
         persistFailed: unreadable || volatile.size > 0,
         unreadable,
         volatile: volatile.size,
@@ -294,7 +296,7 @@
     }
 
     function scheduleFlush(delayMs) {
-      if (!autoTimer) return;
+      if (!autoTimer || blockedPermanent) return;
       if (timer !== null) clearTimeoutFn(timer);
       const wait = Math.max(0, Number(delayMs) || 0);
       timer = setTimeoutFn(() => {
@@ -341,6 +343,7 @@
 
     async function flush() {
       await ready;
+      if (blockedPermanent) return { ok: false, pending: outbox.length, blocked: true, error: lastError };
       if (flushing && flushPromise) return flushPromise;
       if (!outbox.length) return { ok: true, pending: 0 };
       if (!fetchImpl) {
@@ -389,7 +392,19 @@
               data = {};
             }
             if (!resp.ok || data?.ok !== true || !Array.isArray(data.accepted_ids)) {
-              throw new Error(data?.error || '未收到有效的保存确认');
+              const errMsg = data?.error || '未收到有效的保存确认';
+              if (resp.status === 403 && (data?.code === 'local_only' || /仅限本机|局域网/.test(errMsg))) {
+                // 服务端明确拒绝非本机访问思考档案：永久停止自动重试，同时保留原有队列不丢失。
+                blockedPermanent = true;
+                if (timer !== null) {
+                  clearTimeoutFn(timer);
+                  timer = null;
+                }
+                const stopErr = new Error(errMsg);
+                stopErr.permanent = true;
+                throw stopErr;
+              }
+              throw new Error(errMsg);
             }
             const accepted = new Set(data.accepted_ids);
             const rejected = new Set((data.rejected || []).map(r => r?.event_id));
@@ -414,6 +429,11 @@
           return { ok: true, pending: outbox.length };
         } catch (err) {
           lastError = String((err && err.message) || err || '档案同步失败');
+          if (err && err.permanent) {
+            retryDelay = 0;
+            retryAt = 0;
+            return { ok: false, pending: outbox.length, blocked: true, error: lastError };
+          }
           retryDelay = Math.min(MAX_RETRY_DELAY_MS, retryDelay ? retryDelay * 2 : 1500);
           retryAt = now() + retryDelay;
           scheduleFlush(retryDelay);
@@ -429,7 +449,7 @@
 
     function flushOnExit() {
       // Keepalive delivery is best-effort; outbox entries remain until a later ack so nothing is lost.
-      if (!fetchImpl || !outbox.length) return;
+      if (!fetchImpl || !outbox.length || blockedPermanent) return;
       try {
         const batch = pickBatch().slice(0, 30);
         const boardId = batch[0].board_id;
@@ -454,6 +474,7 @@
       if (lifecycleBound || !win || typeof win.addEventListener !== 'function') return;
       lifecycleBound = true;
       win.addEventListener('online', () => {
+        if (blockedPermanent) return;
         retryAt = 0;
         void flush();
       });
@@ -467,7 +488,7 @@
       }
       if (win.document && typeof win.document.addEventListener === 'function') {
         win.document.addEventListener('visibilitychange', () => {
-          if (win.document.visibilityState === 'hidden') {
+          if (win.document.visibilityState === 'hidden' && !blockedPermanent) {
             flushOnExit();
             void flush();
           }
@@ -546,7 +567,6 @@
     if (!panelEl || !btnEl) return null;
     const subtitleEl = $('wbArchiveSubtitle');
     const statusEl = $('wbArchiveStatus');
-    const bodyEl = $('wbArchiveBody');
     const summaryEl = $('wbArchiveSummary');
     const timelineEl = $('wbArchiveTimeline');
     const noteKindEl = $('wbArchiveNoteKind');
@@ -741,7 +761,7 @@
         return;
       }
       if (item.type === 'event') {
-        let label = EVENT_LABELS[item.kind] || '';
+        const label = EVENT_LABELS[item.kind] || '';
         if (!label) return;
         const node = make('div', 'wb-archive-event');
         if (item.kind === 'legacy_import') {
@@ -752,10 +772,6 @@
         }
         container.append(node);
       }
-    }
-
-    function renderNoteItem(container, item) {
-      appendTimelineItem(container, item);
     }
 
     function renderArchive(data) {

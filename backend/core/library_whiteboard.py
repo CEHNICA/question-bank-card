@@ -35,7 +35,7 @@ from django.utils import timezone
 from django.views.decorators.csrf import csrf_exempt
 from PIL import Image, ImageOps, UnidentifiedImageError
 
-from . import companion_client, library, library_ai_settings, library_solutions, qtypes, sqlite_safety
+from . import companion_client, lan_access, library, library_ai_settings, library_solutions, qtypes, sqlite_safety
 from .models import PublishedQuestion, WhiteboardBoard
 
 logger = logging.getLogger("core.whiteboard")
@@ -425,13 +425,66 @@ def _board_summary_json(board: WhiteboardBoard) -> dict[str, Any]:
     }
 
 
-def _board_detail_json(board: WhiteboardBoard, *, include_question: bool = True) -> dict[str, Any]:
+def _lan_board_metadata(board: WhiteboardBoard) -> dict[str, Any]:
+    """局域网设备字段白名单：只返回题面放置标记与笔迹时间线，绝不泄露伴学对话、记忆、预思考或归属元数据。"""
+    state = board.companion_state if isinstance(board.companion_state, dict) else {}
+    out: dict[str, Any] = {}
+    if "question_placed" in state:
+        out["question_placed"] = bool(state["question_placed"])
+    if isinstance(state.get("stroke_timeline"), list):
+        out["stroke_timeline"] = state["stroke_timeline"]
+    return out
+
+
+def _is_lan_board_owner(board: WhiteboardBoard, lan_device: dict[str, Any] | None) -> bool:
+    """仅当白板由当前局域网设备创建时返回 True；电脑端与其他设备的白板一律受保护。"""
+    if not lan_device:
+        return False
+    device_id = str(lan_device.get("id") or "").strip()
+    if not device_id:
+        return False
+    state = board.companion_state if isinstance(board.companion_state, dict) else {}
+    origin = state.get("_lan_origin")
+    if not isinstance(origin, dict):
+        return False
+    return str(origin.get("device_id") or "").strip() == device_id
+
+
+def _lan_board_permissions(board: WhiteboardBoard, lan_device: dict[str, Any] | None) -> dict[str, Any]:
+    write_enabled = lan_access.is_whiteboard_write_enabled()
+    is_owner = _is_lan_board_owner(board, lan_device)
+    can_write = bool(write_enabled and is_owner)
+    if can_write:
+        reason = ""
+    elif not write_enabled:
+        reason = "当前局域网访问为白板只读模式；如需手写保存，请在电脑端「设置 → 局域网访问」开启手写协作。"
+    else:
+        reason = "这张白板由电脑端或其他设备创建，受保护不可直接修改；请点「+ 新页」新建自己的演草页。"
+    return {
+        "read_only": not can_write,
+        "can_write": can_write,
+        "can_create": write_enabled,
+        "can_delete": False,
+        "is_owner": is_owner,
+        "reason": reason,
+    }
+
+
+def _board_detail_json(
+    board: WhiteboardBoard,
+    *,
+    include_question: bool = True,
+    lan: bool = False,
+    lan_device: dict[str, Any] | None = None,
+) -> dict[str, Any]:
     data = _board_summary_json(board)
     data["svg"] = _read_svg(board)
     scene_json = _read_scene_json(board)
     if scene_json is not None:
         data["scene_json"] = scene_json
-    data["companion_state"] = _public_companion_state(board.companion_state)
+    data["companion_state"] = _lan_board_metadata(board) if lan else _public_companion_state(board.companion_state)
+    if lan:
+        data["lan_access"] = _lan_board_permissions(board, lan_device)
     if include_question:
         pub = board.publication
         data["question"] = _question_payload_for_whiteboard(pub)
@@ -491,6 +544,17 @@ def boards_view(request: HttpRequest) -> HttpResponse:
         return JsonResponse({"ok": True, "count": len(items), "boards": items})
 
     if request.method == "POST":
+        lan_device = getattr(request, "lan_device", None)
+        lan = bool(lan_device)
+        if lan and not lan_access.is_whiteboard_write_enabled():
+            return JsonResponse(
+                {
+                    "ok": False,
+                    "code": "lan_read_only",
+                    "error": "当前局域网访问为白板只读模式；如需在手机/平板上手写保存，请在电脑端「设置 → 局域网访问」开启手写协作。",
+                },
+                status=403,
+            )
         rejected = _guard(request)
         if rejected:
             return rejected
@@ -502,20 +566,42 @@ def boards_view(request: HttpRequest) -> HttpResponse:
                 raise WhiteboardError("纸张底纹只能是 blank、grid、dot 或 ruled")
             title = str(payload.get("title") or "").strip()[:MAX_TITLE_CHARS] or _default_board_title(publication)
             if bool(payload.get("ensure_latest")) and publication is not None:
-                existing = (
-                    WhiteboardBoard.objects.filter(publication_id=publication.pk)
-                    .order_by("-updated_at", "-created_at")
-                    .first()
+                candidates = list(
+                    WhiteboardBoard.objects.filter(publication_id=publication.pk).order_by("-updated_at", "-created_at")
                 )
+                existing: WhiteboardBoard | None = None
+                if lan:
+                    # 局域网优先续写当前设备自己的草稿页；若本题已有电脑端/其他设备白板则只读展示，避免误建空页。
+                    existing = next((row for row in candidates if _is_lan_board_owner(row, lan_device)), None)
+                if existing is None and candidates:
+                    existing = candidates[0]
                 if existing is not None:
-                    return JsonResponse({"ok": True, "created": False, "board": _board_detail_json(existing)})
+                    return JsonResponse(
+                        {
+                            "ok": True,
+                            "created": False,
+                            "board": _board_detail_json(existing, lan=lan, lan_device=lan_device),
+                        }
+                    )
+            initial_state: dict[str, Any] = {}
+            if lan and lan_device:
+                initial_state["_lan_origin"] = {
+                    "device_id": str(lan_device.get("id") or ""),
+                    "device_name": str(lan_device.get("name") or "")[:40],
+                    "created_at": timezone.now().isoformat(),
+                }
             sqlite_safety.ensure_connection_matches_disk()
-            board = WhiteboardBoard.objects.create(publication=publication, title=title, paper_style=paper_style)
+            board = WhiteboardBoard.objects.create(
+                publication=publication, title=title, paper_style=paper_style, companion_state=initial_state
+            )
             if payload.get("svg"):
                 _write_svg(board, str(payload["svg"]))
             # 新建白板后立即做非阻塞 PASSIVE checkpoint，确保磁盘主库与运行 API 即刻一致
             sqlite_safety.maybe_passive_checkpoint(force=True)
-            return JsonResponse({"ok": True, "created": True, "board": _board_detail_json(board)}, status=201)
+            return JsonResponse(
+                {"ok": True, "created": True, "board": _board_detail_json(board, lan=lan, lan_device=lan_device)},
+                status=201,
+            )
         except WhiteboardError as exc:
             return JsonResponse({"ok": False, "error": str(exc)}, status=exc.status)
 
@@ -525,12 +611,33 @@ def boards_view(request: HttpRequest) -> HttpResponse:
 @csrf_exempt
 def board_detail_view(request: HttpRequest, board_id: uuid.UUID) -> HttpResponse:
     """GET: load board + question. PUT/PATCH: save scene/meta. DELETE: delete board."""
+    lan_device = getattr(request, "lan_device", None)
+    lan = bool(lan_device)
     board = get_object_or_404(WhiteboardBoard.objects.select_related("publication"), pk=board_id)
 
     if request.method == "GET":
-        return JsonResponse({"ok": True, "board": _board_detail_json(board)})
+        return JsonResponse({"ok": True, "board": _board_detail_json(board, lan=lan, lan_device=lan_device)})
 
     if request.method in {"PUT", "PATCH"}:
+        if lan:
+            if not lan_access.is_whiteboard_write_enabled():
+                return JsonResponse(
+                    {
+                        "ok": False,
+                        "code": "lan_read_only",
+                        "error": "当前局域网访问为白板只读模式；如需在手机/平板上手写保存，请在电脑端「设置 → 局域网访问」开启手写协作。",
+                    },
+                    status=403,
+                )
+            if not _is_lan_board_owner(board, lan_device):
+                return JsonResponse(
+                    {
+                        "ok": False,
+                        "code": "lan_board_protected",
+                        "error": "这张白板由电脑端或其他设备创建，受保护不可直接修改；请点「+ 新页」新建自己的演草页。",
+                    },
+                    status=403,
+                )
         rejected = _guard(request)
         if rejected:
             return rejected
@@ -603,7 +710,13 @@ def board_detail_view(request: HttpRequest, board_id: uuid.UUID) -> HttpResponse
                     board, archive_reason, str(payload.get("archive_label") or "")
                 )
             board_data = _board_summary_json(board)
-            board_data["companion_state"] = board.companion_state if isinstance(board.companion_state, dict) else {}
+            board_data["companion_state"] = (
+                _lan_board_metadata(board)
+                if lan
+                else (board.companion_state if isinstance(board.companion_state, dict) else {})
+            )
+            if lan:
+                board_data["lan_access"] = _lan_board_permissions(board, lan_device)
             result_body: dict[str, Any] = {"ok": True, "board": board_data}
             if archive_snapshot_body is not None:
                 result_body["archive_snapshot"] = {
@@ -616,6 +729,15 @@ def board_detail_view(request: HttpRequest, board_id: uuid.UUID) -> HttpResponse
             return JsonResponse({"ok": False, "error": str(exc)}, status=exc.status)
 
     if request.method == "DELETE":
+        if lan:
+            return JsonResponse(
+                {
+                    "ok": False,
+                    "code": "lan_delete_forbidden",
+                    "error": "删除白板仅限在电脑端操作，以保护已有演草记录。",
+                },
+                status=403,
+            )
         rejected = _guard(request, json_body=False)
         if rejected:
             return rejected
@@ -834,10 +956,7 @@ def _collect_raw_prethink_figures(publication: PublishedQuestion | None) -> list
 
 
 def _persist_companion_state(
-    board: WhiteboardBoard,
-    next_state: dict[str, Any],
-    *,
-    expected_stroke_count: int | None = None,
+    board: WhiteboardBoard, next_state: dict[str, Any], *, expected_stroke_count: int | None = None
 ) -> None:
     """Atomically save updated companion_state while preserving concurrent prethink and guarding board edits."""
     board.refresh_from_db(fields=["companion_state", "stroke_count", "updated_at"])
@@ -1128,11 +1247,7 @@ def companion_check_view(request: HttpRequest, board_id: uuid.UUID) -> HttpRespo
                         if ev_name == "_state":
                             next_state = ev_data.get("companion_state")
                             if isinstance(next_state, dict):
-                                _persist_companion_state(
-                                    board,
-                                    next_state,
-                                    expected_stroke_count=initial_stroke_count,
-                                )
+                                _persist_companion_state(board, next_state, expected_stroke_count=initial_stroke_count)
                             continue
                         if ev_name in {"done", "error"}:
                             saw_terminal = True
@@ -1686,6 +1801,16 @@ def companion_asset_view(asset_name: str) -> Callable[[HttpRequest], HttpRespons
     def _view(request: HttpRequest) -> HttpResponse:
         if request.method != "GET":
             return HttpResponseNotAllowed(["GET"])
+        # 局域网设备严禁触发闭源 Sidecar 拉起或代理任何伴学/监控脚本；仅对白板主页面依赖的两份脚本返回开源空桩。
+        if getattr(request, "lan_device", None):
+            if asset_name in {"whiteboard-companion.js", "whiteboard-stickers.js"}:
+                stub = companion_client.unavailable_js_stub(asset_name)
+                if stub is not None:
+                    raw, mime = stub
+                    resp = HttpResponse(raw, status=200, content_type=mime)
+                    resp["Cache-Control"] = "no-store"
+                    return resp
+            return JsonResponse({"ok": False, "error": "该功能仅限本机使用"}, status=403)
         from . import plugins
 
         if not companion_client.has_test_override() and plugins.is_companion_enabled():
@@ -1714,6 +1839,7 @@ def companion_asset_view(asset_name: str) -> Callable[[HttpRequest], HttpRespons
 
     return _view
 
+
 # ---------------------------------------------------------------------------
 # Permanent Thinking Archive (P0) — open proxy to the local Companion Sidecar
 # ---------------------------------------------------------------------------
@@ -1741,8 +1867,7 @@ _ARCHIVE_PAGE_SAVE_REASONS = frozenset({"manual", "periodic", "leave"})
 
 def _archive_sidecar_failure(exc: Exception) -> JsonResponse:
     return JsonResponse(
-        {"ok": False, "engine_installed": False, "error": str(exc) or "独立伴学引擎暂不可达"},
-        status=503,
+        {"ok": False, "engine_installed": False, "error": str(exc) or "独立伴学引擎暂不可达"}, status=503
     )
 
 
@@ -1827,11 +1952,7 @@ def _archive_context_for_board(board: WhiteboardBoard) -> dict[str, Any]:
 
 
 def _archive_sidecar_request(
-    method: str,
-    path: str,
-    payload: dict[str, Any] | None = None,
-    *,
-    timeout: tuple[float, float] = (2.0, 20.0),
+    method: str, path: str, payload: dict[str, Any] | None = None, *, timeout: tuple[float, float] = (2.0, 20.0)
 ) -> tuple[int, dict[str, Any]]:
     return companion_client.request_json(method.upper(), path, payload, timeout=timeout)
 
@@ -1884,8 +2005,10 @@ def board_archive_view(request: HttpRequest, board_id: uuid.UUID) -> HttpRespons
             except ValueError:
                 return JsonResponse({"ok": False, "error": "回放位置无效"}, status=400)
             status_code, body = _archive_sidecar_request(
-                "POST", "/v1/archive/replay",
-                {"board_id": str(board.pk), "cursor": cursor, "end": end}, timeout=(2.0, 20.0),
+                "POST",
+                "/v1/archive/replay",
+                {"board_id": str(board.pk), "cursor": cursor, "end": end},
+                timeout=(2.0, 20.0),
             )
             response = JsonResponse(body, status=status_code, json_dumps_params={"ensure_ascii": False})
             response["Cache-Control"] = "private, no-store"
@@ -1990,7 +2113,11 @@ def board_archive_snapshot_view(request: HttpRequest, board_id: uuid.UUID) -> Ht
             },
             timeout=(2.0, 30.0),
         )
-        body["snapshot_notice"] = "已记录此刻板书" if body.get("stored") else ("与上一张相同，未重复保存" if body.get("duplicate") else "未保存")
+        body["snapshot_notice"] = (
+            "已记录此刻板书"
+            if body.get("stored")
+            else ("与上一张相同，未重复保存" if body.get("duplicate") else "未保存")
+        )
         return JsonResponse(body, status=status_code)
     except WhiteboardError as exc:
         return JsonResponse({"ok": False, "error": str(exc)}, status=exc.status)
@@ -2149,7 +2276,8 @@ def archive_export_view(request: HttpRequest, board_id: uuid.UUID) -> HttpRespon
     question_key = f"pub:{pub_id.lower()}" if pub_id else f"free:{str(board.pk).lower()}"
     try:
         status_code, raw, content_type, _cache = companion_client.request_bytes(
-            "/v1/archive/export?question_key=" + urllib.parse.quote(question_key, safe="")
+            "/v1/archive/export?question_key="
+            + urllib.parse.quote(question_key, safe="")
             + ("&include_private=1" if request.GET.get("include_private") == "1" else ""),
             timeout=(3.0, 60.0),
         )

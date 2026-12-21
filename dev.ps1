@@ -158,6 +158,8 @@ switch ($Task) {
       $companionProc = Start-Process -FilePath $python -WorkingDirectory $companionRepo -ArgumentList @("-m", "tiyouju_companion", "--host", "127.0.0.1", "--port", "$compPort", "--data-root", $companionDataRoot, "--dev-monitor") -NoNewWindow -PassThru
     }
     try {
+      $env:QB_SERVER_PORT = "8768"
+      $env:QB_LAN_DYNAMIC = "1"
       & $python (Join-Path $Repo "backend\manage.py") runserver 127.0.0.1:8768
     } finally {
       if ($null -ne $companionProc -and -not $companionProc.HasExited) {

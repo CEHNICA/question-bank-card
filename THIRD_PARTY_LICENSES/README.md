@@ -19,6 +19,7 @@
 | pywin32 | 312 | `pywin32-312/` |
 | python-docx | 1.2.0 | `python-docx-1.2.0/` |
 | requests | 2.34.2 | `requests-2.34.2/` |
+| segno | 1.6.6 | `segno-1.6.6/` |
 | sqlparse | 0.6.0 | `sqlparse-0.6.0/` |
 | tzdata | 2026.4 | `tzdata-2026.4/` |
 | typing_extensions | 4.16.0 | `typing_extensions-4.16.0/` |

@@ -1529,6 +1529,10 @@
   function init() {
     if (state.initialized || !root.document) return;
     state.initialized = true;
+    // 局域网设备无法调用本机反馈接口，跳过初始化请求并避免多余 403。
+    if (root.document.documentElement?.dataset?.qbLan === "1") {
+      return;
+    }
     mountTriggers();
     root.addEventListener("keydown", onGlobalKeyDown, true);
     root.document.addEventListener("paste", onGlobalPaste);

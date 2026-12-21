@@ -23,7 +23,11 @@
 .lan-access-state[data-tone="error"] { color: var(--red); }
 .lan-access-message { margin: 8px 0 0; font-size: 12.5px; line-height: 1.55; color: var(--ink-2); }
 .lan-access-message[data-tone="error"] { color: var(--red); }
-.lan-access-pairing, .lan-access-devices-block { margin-top: 16px; padding-top: 14px; border-top: 1px solid var(--line); }
+.lan-access-pairing, .lan-access-devices-block, .lan-sub-setting { margin-top: 16px; padding-top: 14px; border-top: 1px solid var(--line); }
+.lan-sub-setting { display: flex; justify-content: space-between; align-items: flex-start; gap: 16px; flex-wrap: wrap; }
+.lan-sub-setting-copy { min-width: min(100%, 280px); flex: 1 1 280px; }
+.lan-sub-setting-copy strong { display: block; font-size: 13.5px; color: var(--ink); }
+.lan-sub-setting-copy .settings-footnote { margin: 4px 0 0; }
 .lan-access-pairing h4, .lan-access-devices-head h4 { margin: 0; font-size: 13.5px; }
 .lan-access-pairing > .settings-footnote { margin: 4px 0 10px; }
 .lan-access-addresses { display: grid; gap: 10px; margin: 0 0 12px; }

@@ -101,8 +101,8 @@ test("P0 档案客户端：事件入队、去重确认并清空 outbox", async (
 
 test("P0 档案客户端：断网/失败保留 outbox，指数退避，重启后补发不丢", async () => {
   const storage = memoryStorage();
-  let now = 10000;
-  let mode = "fail";
+  const now = 10000;
+  const mode = "fail";
   const calls = [];
   const client = Archive.createArchiveClient({
     storage,
@@ -239,4 +239,49 @@ test("P0 档案客户端：存储满时明确报警，8001 条积压不丢弃", 
   assert.equal(c.status().persistFailed, true);
   assert.equal(c.pendingCount(), 8001);
   assert.equal(c.status().dropped, 0);
+});
+
+test("P0-3 局域网隔离：收到 403 local_only 时停止自动重试并保留已有 outbox", async () => {
+  const storage = memoryStorage();
+  const scheduled = [];
+  let calls = 0;
+  const client = Archive.createArchiveClient({
+    storage,
+    autoTimer: true,
+    now: () => 10000,
+    setTimeout: (fn, delay) => {
+      scheduled.push({ fn, delay });
+      return scheduled.length;
+    },
+    clearTimeout: () => {},
+    fetchImpl: async () => {
+      calls += 1;
+      return jsonResponse(403, { ok: false, code: "local_only", error: "该功能仅限本机使用。" });
+    },
+  });
+  client.setBoard("board-lan-1");
+  client.record("board_open", { title: "合成" });
+  client.record("stroke_add", { id: "s1" });
+  assert.equal(client.pendingCount(), 2);
+
+  const first = await client.flush();
+  assert.equal(first.ok, false);
+  assert.equal(first.blocked, true);
+  assert.equal(calls, 1);
+  assert.equal(client.status().pending, 2);
+  assert.equal(client.status().retrying, false);
+  assert.equal(client.status().blocked, true);
+
+  // 即使后续再次触发 flush 或 flushOnExit，也不再发出必然被拒的请求，且不清空队列
+  const second = await client.flush();
+  assert.equal(second.blocked, true);
+  client.flushOnExit();
+  assert.equal(calls, 1);
+  assert.equal(client.pendingCount(), 2);
+});
+
+test("P0-3 局域网隔离：whiteboard.js 在 data-qb-lan=1 下不启动档案客户端并移除入口", () => {
+  const js = fs.readFileSync(path.join(root, "frontend/whiteboard/whiteboard.js"), "utf8");
+  assert.match(js, /document\.documentElement\?\.dataset\?\.qbLan === '1'/);
+  assert.match(js, /document\.getElementById\('wbArchiveBtn'\)\?\.remove\(\);/);
 });

@@ -100,16 +100,14 @@ class LauncherTests(unittest.TestCase):
         with patch.object(launcher, "FROZEN", False):
             self.assertNotIn("--skip-checks", launcher._runserver_command(8768))
 
-    def test_desktop_web_server_listens_on_all_interfaces_for_lan_access(self):
-        """局域网访问要靠手机连进来：服务得监听 0.0.0.0，而不是只绑 127.0.0.1。
-
-        开关默认关闭，非回环请求在 qb_server.lan.LanAccessMiddleware 里先被 403 挡住。
-        """
-        self.assertIn("0.0.0.0:8768", launcher._runserver_command(8768))
+    def test_desktop_web_server_binds_loopback_by_default(self):
+        """默认只监听 127.0.0.1；局域网监听由后端 lan_server 在开启开关后按需启动。"""
+        self.assertIn("127.0.0.1:8768", launcher._runserver_command(8768))
+        self.assertNotIn("0.0.0.0", " ".join(launcher._runserver_command(8768)))
         with patch.object(launcher, "socket") as fake_socket:
-            fake_socket.socket.return_value.__enter__.return_value.getsockname.return_value = ("0.0.0.0", 8768)
+            fake_socket.socket.return_value.__enter__.return_value.getsockname.return_value = ("127.0.0.1", 8768)
             self.assertEqual(launcher._available_port(), 8768)
-            fake_socket.socket.return_value.__enter__.return_value.bind.assert_called_once_with(("0.0.0.0", 8768))
+            fake_socket.socket.return_value.__enter__.return_value.bind.assert_called_once_with(("127.0.0.1", 8768))
 
     def run_main(
         self,

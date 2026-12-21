@@ -465,7 +465,67 @@
     lastStageWidth: 0,
     lastAutoScale: 1,
     resizingPanel: false,
+    boardReadOnly: false,
   };
+
+  function isLanDevice() {
+    return Boolean(document.documentElement?.dataset?.qbLan === '1');
+  }
+
+  function isLanWriteEnabled() {
+    return isLanDevice() && document.documentElement?.dataset?.qbLanWrite === '1';
+  }
+
+  function isCurrentBoardReadOnly() {
+    if (!isLanDevice()) return false;
+    if (!state.board) return !isLanWriteEnabled();
+    if (state.board.lan_access && typeof state.board.lan_access.read_only === 'boolean') {
+      return state.board.lan_access.read_only;
+    }
+    return !isLanWriteEnabled();
+  }
+
+  function syncLanReadOnlyUI() {
+    const lan = isLanDevice();
+    const canCreate = !lan || isLanWriteEnabled();
+    const readOnly = isCurrentBoardReadOnly();
+    state.boardReadOnly = readOnly;
+
+    if (els.lanReadOnlyBar) {
+      els.lanReadOnlyBar.hidden = !readOnly;
+      if (readOnly && els.lanReadOnlyText) {
+        const reason = state.board?.lan_access?.reason
+          || (!canCreate
+            ? '局域网只读查看模式 · 如需手写请在电脑设置中开启「局域网手写协作」'
+            : '已有白板受保护（只读）· 可新建本设备演草页后同步回电脑');
+        els.lanReadOnlyText.textContent = reason;
+      }
+      if (els.lanNewDraftBtn) {
+        els.lanNewDraftBtn.hidden = !(readOnly && canCreate);
+      }
+    }
+
+    if (els.newBoardBtn) els.newBoardBtn.disabled = !canCreate;
+    if (els.saveBtn) els.saveBtn.disabled = readOnly;
+    if (els.clearCanvasBtn) els.clearCanvasBtn.disabled = readOnly;
+    if (els.undoBtn && readOnly) els.undoBtn.disabled = true;
+    if (els.redoBtn && readOnly) els.redoBtn.disabled = true;
+    if (els.stampQuestionBtn) els.stampQuestionBtn.disabled = readOnly;
+    if (els.insertImageBtn) els.insertImageBtn.disabled = readOnly;
+
+    // 保留平移缩放、激光笔指引、下载 PNG/SVG、查看题面；仅禁用写入类工具。
+    document.querySelectorAll('#wbToolDock [data-tool]').forEach((btn) => {
+      const tool = btn.getAttribute('data-tool') || '';
+      const allowedReadOnly = tool === 'pan' || tool === 'laser';
+      if (lan) btn.disabled = readOnly && !allowedReadOnly;
+    });
+    if (readOnly) {
+      if (state.activeTool !== 'pan' && state.activeTool !== 'laser') {
+        try { selectTool('pan'); } catch (_) { /* editor 尚未挂载时忽略 */ }
+      }
+      setSaveBadge('只读模式', 'clean');
+    }
+  }
 
   const els = {};
 
@@ -10892,6 +10952,11 @@
   function initArchiveRuntime() {
     if (archiveRuntime.initialized) return;
     archiveRuntime.initialized = true;
+    // 局域网设备只保存白板，不启动仅限本机的思考档案客户端，也不向被拒绝的接口排队重试。
+    if (document.documentElement?.dataset?.qbLan === '1') {
+      document.getElementById('wbArchiveBtn')?.remove();
+      return;
+    }
     const api = window.WhiteboardArchive;
     if (!api || typeof api.createArchiveClient !== 'function') return;
     const client = api.createArchiveClient();
@@ -10948,7 +11013,7 @@
         }
         if (!state.board || state.board.id !== targetId) return false;
         const ok = await saveCurrentBoard({ silent: true, archiveSnapshot: 'manual', archiveLabel: '手动存档' });
-        let result = state.lastArchiveSnapshotResult;
+        const result = state.lastArchiveSnapshotResult;
         if (!ok || state.board?.id !== targetId || !result) {
           showToast('尚未确认这次板书快照，请稍后重试', 'error');
           return false;
@@ -11112,6 +11177,7 @@
   }
 
   function scheduleAutoSave() {
+    if (state.boardReadOnly || isCurrentBoardReadOnly()) return;
     editRevision++;
     state.dirty = true;
     clearTimeout(state.saveTimer);
@@ -11126,6 +11192,10 @@
 
   function flushDirtyBoardInBackground() {
     if (!state.dirty || !state.board?.id || !state.editor) return;
+    if (state.boardReadOnly || isCurrentBoardReadOnly()) {
+      state.dirty = false;
+      return;
+    }
     const outgoingId = state.board.id;
     const sceneJson = serializeBoardSceneJson(state.editor);
     // The next page reuses and clears this editor. Capture its SVG now.
@@ -11176,6 +11246,10 @@
 
   async function saveCurrentBoard({ silent = false, markQuestionPlaced = false, archiveSnapshot = '', archiveLabel = '' } = {}) {
     if (!state.board || !state.editor) return false;
+    if (state.boardReadOnly || isCurrentBoardReadOnly()) {
+      if (!silent) showToast(state.board?.lan_access?.reason || '当前白板为只读模式，无法修改。', 'info');
+      return false;
+    }
     if (state.saving) {
       if (state.dirty) {
         clearTimeout(state.saveTimer);
@@ -11452,6 +11526,24 @@
     setSaveBadge('正在打开…');
 
     const paperStylePref = readPref(STORAGE_KEYS.paperStyle, 'blank');
+    // 局域网只读模式：仅读取已有白板展示，绝不发起会被 403 拒绝的 POST 创建请求。
+    if (isLanDevice() && !isLanWriteEnabled() && !forceNew) {
+      const query = publicationId ? `?publication_id=${encodeURIComponent(publicationId)}` : '?standalone=1';
+      const listData = await apiJson(`/api/whiteboards${query}`);
+      if (loadToken !== state.boardLoadToken) return;
+      const boards = Array.isArray(listData.boards) ? listData.boards : [];
+      if (boards.length > 0) {
+        await loadBoardById(boards[boards.length - 1].id);
+        return;
+      }
+      state.board = null;
+      state.siblings = [];
+      state.dirty = false;
+      syncLanReadOnlyUI();
+      setSaveBadge('暂无白板（只读）', 'clean');
+      showToast('这道题目前还没有白板；如需新建并手写，请在电脑端开启「局域网手写协作」。', 'info', 4200);
+      return;
+    }
     const serverPromise = apiJson('/api/whiteboards', {
       method: 'POST',
       body: JSON.stringify({
@@ -11736,7 +11828,7 @@
     if (els.stampQuestionBtn) {
       els.stampQuestionBtn.textContent = alreadyPlaced || elements.length > 0 || isFreshEmpty ? '再贴一份' : '贴入画布';
     }
-    if (boardData.question && isFreshEmpty && !fromCache) {
+    if (boardData.question && isFreshEmpty && !fromCache && !isCurrentBoardReadOnly()) {
       const expectedToken = state.autoPlaceToken;
       requestAnimationFrame(() => {
         if (state.autoPlaceToken === expectedToken) {
@@ -11744,6 +11836,7 @@
         }
       });
     }
+    syncLanReadOnlyUI();
 
     // 更新浏览器地址栏：首次打开用 replaceState，切到另一块白板时用 pushState 让浏览器后退键可逐级返回。
     try {
@@ -15500,6 +15593,12 @@
       els.exportMenu.hidden = true;
       void saveAsSolutionImage();
     });
+    if (els.lanNewDraftBtn) {
+      els.lanNewDraftBtn.addEventListener('click', () => {
+        if (!isLanWriteEnabled()) return;
+        void openOrCreateForQuestion(state.board?.publication_id || null, { forceNew: true });
+      });
+    }
     els.deleteBoardBtn.addEventListener('click', () => {
       els.exportMenu.hidden = true;
       void deleteCurrentBoard();
@@ -16451,6 +16550,11 @@
     els.exportSvgBtn = $('wbExportSvgBtn');
     els.saveSolutionImgBtn = $('wbSaveSolutionImgBtn');
     els.deleteBoardBtn = $('wbDeleteBoardBtn');
+    els.feedbackSnapBtn = $('wbFeedbackSnapBtn');
+    els.insertImageBtn = $('wbInsertImageBtn');
+    els.lanReadOnlyBar = $('wbLanReadOnlyBar');
+    els.lanReadOnlyText = $('wbLanReadOnlyText');
+    els.lanNewDraftBtn = $('wbLanNewDraftBtn');
     els.toggleCompanionBtn = $('wbToggleCompanionBtn');
     els.closeCompanionBtn = $('wbCloseCompanionBtn');
     els.topCompanionDot = $('wbTopCompanionDot');
@@ -16606,6 +16710,15 @@
     });
     wbPerf.mark('wb:dom:ready');
     initArchiveRuntime();
+    if (isLanDevice()) {
+      // 局域网设备上移除仅限本机的入口，避免出现点击必 403 的按钮噪音。
+      els.deleteBoardBtn?.remove();
+      els.saveSolutionImgBtn?.remove();
+      els.feedbackSnapBtn?.remove();
+      document.querySelector('[data-lasso-action="save-solution-fig"]')?.remove();
+      applyCompanionPluginAvailability(false);
+    }
+    syncLanReadOnlyUI();
 
     // #95 B: 壳与数据分离 —— 首帧前立刻挂好空画布壳体与纸面背景，不等网络往返
     mountEditor();
@@ -16624,8 +16737,10 @@
       setupLassoMagicBar();
       setupPhotoResizeInteractions();
       setupQuestionMarkGestureTracker();
-      startCompanionTicker();
-      void refreshCompanionApiStatus();
+      if (!isLanDevice()) {
+        startCompanionTicker();
+        void refreshCompanionApiStatus();
+      }
     }, { timeout: 600, fallbackDelay: 32 });
 
     const params = new URLSearchParams(window.location.search);
@@ -16668,6 +16783,10 @@
         const list = await apiJson('/api/whiteboards?standalone=1');
         if (Array.isArray(list.boards) && list.boards.length > 0 && !forceNew) {
           await loadBoardById(list.boards[0].id);
+        } else if (isLanDevice() && !isLanWriteEnabled()) {
+          syncLanReadOnlyUI();
+          setSaveBadge('暂无白板（只读）', 'clean');
+          showToast('目前还没有自由白板；如需新建并手写，请在电脑端开启「局域网手写协作」。', 'info', 4200);
         } else {
           await openOrCreateForQuestion(null, { forceNew: true });
         }

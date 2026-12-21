@@ -18,6 +18,8 @@
         url = '/api/whiteboards/' + encodeURIComponent(board);
       } else if (!board && uuid.test(qid) && !params.has('qids') && !params.has('qqueue')
           && params.get('new') !== '1' && document.referrer.split('?')[0] === location.origin + '/eagle') {
+        // 局域网只读模式下不发起推测性 POST 创建请求，避免无谓的 403。
+        if (document.documentElement.dataset.qbLan === '1' && document.documentElement.dataset.qbLanWrite !== '1') return;
         let style = 'blank';
         try { style = localStorage.getItem('tiyouju_wb_paper_style_v1') || style; } catch (_) {}
         url = '/api/whiteboards';
@@ -64,6 +66,10 @@
       <section class="wb-left-stage" aria-label="白板画布区域">
         <div id="wbCanvasStage" class="wb-canvas-stage paper-blank">
           <div id="wbSyncBar" class="wb-sync-bar" aria-hidden="true" hidden></div>
+          <div id="wbLanReadOnlyBar" class="wb-lan-readonly-bar" role="status" aria-live="polite" hidden>
+            <span id="wbLanReadOnlyText" class="wb-lan-readonly-text"></span>
+            <button id="wbLanNewDraftBtn" type="button" class="wb-btn is-xs" hidden>新建本设备演草页</button>
+          </div>
           <div id="wbCanvasHost" class="wb-canvas-host" aria-label="手写白板画布"></div>
           <svg id="wbCueOverlay" class="wb-cue-overlay" aria-hidden="true"></svg>
           <canvas id="wbLaserCanvas" class="wb-laser-canvas" aria-hidden="true"></canvas>

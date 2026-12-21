@@ -157,10 +157,7 @@ urlpatterns = [
     path("static/library-ai-settings.js", views.library_ai_script),
     path("static/export-settings.js", views.export_settings_script),
     path("static/lan-access-settings.js", views.lan_access_script),
-    path(
-        "static/lan-access-settings.css",
-        views._frontend("lan-access-settings.css", "text/css; charset=utf-8"),
-    ),
+    path("static/lan-access-settings.css", views._frontend("lan-access-settings.css", "text/css; charset=utf-8")),
     path("static/library-transfer.js", views.library_transfer_script),
     path(
         "static/assistant-connect.js", views._frontend("assistant-connect.js", "application/javascript; charset=utf-8")
@@ -206,7 +203,10 @@ urlpatterns = [
     path(
         "whiteboard-perf.js", views._frontend("whiteboard/whiteboard-perf.js", "application/javascript; charset=utf-8")
     ),
-    path("whiteboard-replay.js", views._frontend("whiteboard/whiteboard-replay.js", "application/javascript; charset=utf-8")),
+    path(
+        "whiteboard-replay.js",
+        views._frontend("whiteboard/whiteboard-replay.js", "application/javascript; charset=utf-8"),
+    ),
     path("whiteboard.js", views._frontend("whiteboard/whiteboard.js", "application/javascript; charset=utf-8")),
     path(
         "whiteboard-archive.js",
@@ -241,6 +241,7 @@ urlpatterns = [
     path("api/lan/enable", lan_views.enable_view),
     path("api/lan/disable", lan_views.disable_view),
     path("api/lan/pairing-code", lan_views.pairing_code_view),
+    path("api/lan/whiteboard-write", lan_views.whiteboard_write_view),
     path("api/lan/devices/<str:device_id>/remove", lan_views.device_remove_view),
     path("api/lan/pair", lan_views.pair_view),
     path("api/lan/device", lan_views.device_view),
@@ -497,8 +498,7 @@ urlpatterns = [
     path("api/whiteboards/<uuid:board_id>/archive/snapshot", library_whiteboard.board_archive_snapshot_view),
     path("api/whiteboards/<uuid:board_id>/archive/notes", library_whiteboard.board_archive_note_view),
     path(
-        "api/whiteboards/<uuid:board_id>/archive/notes/<str:note_id>",
-        library_whiteboard.board_archive_note_item_view,
+        "api/whiteboards/<uuid:board_id>/archive/notes/<str:note_id>", library_whiteboard.board_archive_note_item_view
     ),
     path("api/whiteboards/<uuid:board_id>/archive/export", library_whiteboard.archive_export_view),
     path("api/whiteboards/<uuid:board_id>", library_whiteboard.board_detail_view),

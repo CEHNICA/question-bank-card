@@ -22,7 +22,7 @@
     <div class="lan-access-head">
       <div class="lan-access-copy">
         <h3 id="lanAccessTitle">局域网访问</h3>
-        <p class="settings-description">让连在同一个 Wi-Fi 下的手机、平板用浏览器看题库、搜题、勾选组卷，把试卷导出成 Word 或 PDF 下载，还能在平板或手机上直接写手写白板（自动存回电脑）。默认关闭；开关和配对码只在这台电脑的设置页里显示，手机、平板改不了。</p>
+        <p class="settings-description">让连在同一个 Wi-Fi 下的手机、平板用浏览器看题库、搜题、勾选组卷，把试卷导出成 Word 或 PDF 下载，并默认只读查看手写白板；如需在平板或手机上手写并同步回电脑，请单独开启下方的「手写协作」。默认关闭，关闭时不监听局域网网卡；开关和配对码只在这台电脑上管理。</p>
       </div>
       <label class="lan-switch" for="lanAccessToggle">
         <input id="lanAccessToggle" type="checkbox" role="switch" disabled>
@@ -34,6 +34,17 @@
     <p id="lanAccessMessage" class="lan-access-message" role="status" aria-live="polite" hidden></p>
     <div id="lanAccessRetryRow" class="settings-form-actions" hidden>
       <button id="lanAccessRetry" type="button" class="button">重试读取</button>
+    </div>
+    <div id="lanWhiteboardWriteRow" class="lan-sub-setting" hidden>
+      <div class="lan-sub-setting-copy">
+        <strong>允许局域网设备手写白板</strong>
+        <p id="lanWhiteboardWriteHint" class="settings-footnote">当前为只读查看模式；开启后，已配对的平板或手机可新建自己的演草页并自动同步回电脑（电脑端已有白板受保护不可覆盖，删除仅限电脑端）。</p>
+      </div>
+      <label class="lan-switch" for="lanWhiteboardWriteToggle">
+        <input id="lanWhiteboardWriteToggle" type="checkbox" role="switch" disabled>
+        <span class="lan-switch-track" aria-hidden="true"></span>
+        <span id="lanWhiteboardWriteText" class="lan-switch-text">只读</span>
+      </label>
     </div>
     <div id="lanAccessPairing" class="lan-access-pairing" hidden>
       <h4>用手机扫码配对</h4>
@@ -64,10 +75,11 @@
     <details class="lan-access-help">
       <summary>能做什么、不能做什么</summary>
       <ul class="lan-access-rules">
-        <li><strong>能用：</strong>浏览和搜索题库、看题与解析、勾选题目进试卷篮、组卷、把试卷导出成 Word / PDF 下载到手机里；在平板或手机上打开手写白板（Eagle 主菜单 → 手写白板）落笔演草，自动存回电脑，和电脑端共用同一批草稿。</li>
-        <li><strong>不能碰：</strong>设置、API 密钥、备份迁移、更新、剪贴板、AI 生成、白板里的 AI 伴学与「存为解析配图」这些本机功能，局域网设备一律进不来。</li>
-        <li><strong>凭据：</strong>设备凭据存在那台手机的浏览器里，电脑上只留 SHA-256 摘要；在下面「移除」或关掉开关，设备就进不来了。</li>
-        <li><strong>手机打不开时：</strong>先确认手机和电脑连的是同一个 Wi-Fi；Windows 第一次开启时防火墙会弹窗，请点「允许」（或放行 Python 在「专用网络」上的访问）。</li>
+        <li><strong>能用：</strong>浏览和搜索题库、看题与解析、勾选题目进试卷篮、组卷、把试卷导出成 Word / PDF 下载到手机里；默认只读查看手写白板（Eagle 主菜单 → 手写白板）。开启「允许局域网设备手写白板」后，已配对设备可以新建自己的演草页并同步回电脑。</li>
+        <li><strong>受保护：</strong>电脑端及其他设备已有的白板不能被覆盖修改；删除已有白板一律仅限在电脑端操作。</li>
+        <li><strong>不能碰：</strong>设置、API 密钥、备份迁移、更新、剪贴板、AI 生成、白板里的 AI 伴学、思考档案、工作记忆、预思考答案与「存为解析配图」这些本机数据与功能，局域网设备一律进不来，也不会随白板响应传出。</li>
+        <li><strong>共享范围与风险：</strong>请仅在可信的家庭或教室 Wi-Fi（或个人 Tailscale 网络）下开启；设备凭据存在手机浏览器里，电脑上只留 SHA-256 摘要。不用时及时在下方「移除」设备或关闭开关，监听端口会立即关闭且对方立即失去访问权限。</li>
+        <li><strong>手机打不开时：</strong>先确认手机和电脑连的是同一个 Wi-Fi；Windows 第一次开启局域网访问时防火墙可能会弹窗，请点「允许」（或放行 Python 在「专用网络」上的访问）。</li>
       </ul>
     </details>
   </section>`;
@@ -183,6 +195,23 @@
     const toggleText = $("lanAccessToggleText");
     if (toggleText) toggleText.textContent = enabled ? "已开启" : "未开启";
 
+    const wbWriteEnabled = Boolean(current && current.whiteboardWriteEnabled === true);
+    const wbWriteRow = $("lanWhiteboardWriteRow");
+    if (wbWriteRow) wbWriteRow.hidden = !enabled;
+    const wbWriteToggle = $("lanWhiteboardWriteToggle");
+    if (wbWriteToggle) {
+      wbWriteToggle.checked = wbWriteEnabled;
+      wbWriteToggle.disabled = busy || readFailed || !enabled;
+    }
+    const wbWriteText = $("lanWhiteboardWriteText");
+    if (wbWriteText) wbWriteText.textContent = wbWriteEnabled ? "可手写" : "只读";
+    const wbWriteHint = $("lanWhiteboardWriteHint");
+    if (wbWriteHint) {
+      wbWriteHint.textContent = wbWriteEnabled
+        ? "已允许手写协作：已配对设备可新建自己的演草页并同步回电脑；电脑端及其他设备已有白板仍受保护不可覆盖，删除仅限电脑端。"
+        : "当前为只读查看模式；开启后，已配对的平板或手机可新建自己的演草页并自动同步回电脑（电脑端已有白板受保护不可覆盖，删除仅限电脑端）。";
+    }
+
     const state = $("lanAccessState");
     if (state) {
       state.textContent = !current
@@ -297,6 +326,30 @@
     }
   }
 
+  async function toggleWhiteboardWrite() {
+    const node = $("lanWhiteboardWriteToggle");
+    if (!node || busy || readFailed || !current || !current.enabled) { render(); return; }
+    const want = node.checked;
+    busy = true;
+    message = "";
+    messageKind = "info";
+    render();
+    try {
+      const body = accept(await request(`${API}/whiteboard-write`, { enabled: want }));
+      apply(body);
+      message = want
+        ? "已开启手写协作：已配对设备可新建自己的演草页并同步回电脑（已有白板受保护，删除仅限电脑端）。"
+        : "已切回白板只读模式：手机和平板现在只能查看白板，不能新建或修改。";
+      readFailed = false;
+    } catch (error) {
+      message = error.message;
+      messageKind = "error";
+    } finally {
+      busy = false;
+      render();
+    }
+  }
+
   async function refreshCode() {
     if (!host || busy || readFailed || !current || !current.enabled) return;
     busy = true;
@@ -376,6 +429,8 @@
   function bind() {
     const toggleNode = $("lanAccessToggle");
     if (toggleNode) toggleNode.addEventListener("change", () => { void toggle(); });
+    const wbWriteNode = $("lanWhiteboardWriteToggle");
+    if (wbWriteNode) wbWriteNode.addEventListener("change", () => { void toggleWhiteboardWrite(); });
     const refreshButton = $("lanAccessRefreshCode");
     if (refreshButton) refreshButton.addEventListener("click", () => { void refreshCode(); });
     const reloadButton = $("lanAccessReload");
