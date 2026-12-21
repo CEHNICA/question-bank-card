@@ -723,7 +723,10 @@ def _build_tree(state: dict, *, select_folder_id: str | None = None) -> dict:
         pub_rows = list(publications.order_by().values(*fields))
         rows_iter = pub_rows
     pubs_by_paper: dict[str, list[dict]] = {}
+    # 计数与列表同口径：只统计当前仍存在（已发布）的题，失效的旧引用不计入。
+    published_ids: set[str] = set()
     for row in rows_iter:
+        published_ids.add(str(row["id"]))
         pid = str(row["paper_id"]) if row["paper_id"] else ""
         if pid:
             if select_folder_id is None:
@@ -821,7 +824,7 @@ def _build_tree(state: dict, *, select_folder_id: str | None = None) -> dict:
             "name": paper.display_name,
             "material_type": paper.material_type,
             "custom_tree": doc_id in custom_tree_set,
-            "folder_count": len(subtree_qids(doc_id, document=True)),
+            "folder_count": len(subtree_qids(doc_id, document=True) & published_ids),
             "sort_mode": sort_modes.get(node_id, ""),
             "sort_order": placement.get("sortOrder"),
             "effective_parent": doc_effective_parent.get(doc_id),
@@ -837,7 +840,7 @@ def _build_tree(state: dict, *, select_folder_id: str | None = None) -> dict:
             "node_id": node_id,
             "name": item["name"],
             "parent_id": item.get("parentId"),
-            "direct_count": len(item.get("questionIds") or []),
+            "direct_count": len({str(qid) for qid in (item.get("questionIds") or [])} & published_ids),
             "count": 0,
             "question_ids": list(item.get("questionIds") or []),
             "sort_mode": sort_modes.get(node_id, ""),
@@ -854,7 +857,7 @@ def _build_tree(state: dict, *, select_folder_id: str | None = None) -> dict:
             brief = build_placed_doc_brief(doc_id, set(next_seen))
             if brief is not None:
                 placed_docs.append(brief)
-        node["count"] = len(subtree_qids(item["id"]))
+        node["count"] = len(subtree_qids(item["id"]) & published_ids)
         node["children"] = _sort_manual_items(kids, node_id)
         node["placed_docs"] = _sort_manual_items(placed_docs, node_id)
         return node
@@ -883,7 +886,7 @@ def _build_tree(state: dict, *, select_folder_id: str | None = None) -> dict:
             "material_type": paper.material_type,
             "status": paper.status,
             "published": len(pub_list),
-            "folder_count": max(published_count, len(subtree_qids(pid, document=True))),
+            "folder_count": max(published_count, len(subtree_qids(pid, document=True) & published_ids)),
             "sort_mode": sort_modes.get(node_id, ""),
             "sort_order": placement.get("sortOrder") if isinstance(placement, dict) else None,
             "custom_tree": is_custom_tree,

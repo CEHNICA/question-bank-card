@@ -630,3 +630,34 @@ class LibraryFoldersAndTagGroupsTests(LiveServerTestCase):
         pub_queries = [q for q in folder_queries if '"core_publishedquestion"' in q["sql"]]
         self.assertEqual(len(pub_queries), 1)
         self.assertEqual(set(ids), {str(self.q1.pk), str(self.q3.pk)})
+
+    def test_tree_counts_only_existing_questions_matching_folder_scope(self):
+        """旧教材删除后留下的失效题号引用：树计数只算仍在库的题，与按文件夹筛选结果一致。"""
+        stale_a = "00000000-0000-0000-0000-000000000001"
+        stale_b = "00000000-0000-0000-0000-000000000002"
+        state = library_folders._load_unlocked()
+        state["user_folders"].extend(
+            [
+                {
+                    "id": "uf_stale_root",
+                    "name": "旧章节",
+                    "parentId": None,
+                    "questionIds": [str(self.q1.pk), stale_a],
+                },
+                {
+                    "id": "uf_stale_child",
+                    "name": "旧小节",
+                    "parentId": "uf_stale_root",
+                    "questionIds": [stale_b],
+                },
+            ]
+        )
+        library_folders._save_unlocked(state)
+
+        tree = library_folders.overview()["tree"]
+        folder = next(f for f in tree["user_folders"] if f["id"] == "uf_stale_root")
+        self.assertEqual(folder["direct_count"], 1)
+        self.assertEqual(folder["count"], 1)
+        self.assertEqual(folder["children"][0]["count"], 0)
+        self.assertEqual(library_folders.folder_question_ids("uf_stale_root"), [str(self.q1.pk)])
+        self.assertEqual(library_folders.folder_question_ids("uf_stale_child"), [])
