@@ -3280,6 +3280,10 @@ if (typeof window !== "undefined" && typeof document !== "undefined") {
     if (summary.pending) cutReadingErrors.delete(paper.id);
     if (!summary.pending) cutReadingStopErrors.delete(paper.id);
     const stage = directImageReview.has(paper.id) && !summary.pending ? 3 : summary.stage;
+    // 单张完整照片、手工卷、还没有任何题卡：给一个整图 AI 识读入口（与后端 single_image_read 准入一致）。
+    const singlePhoto = Boolean(paper) && paper.kind === "image" && Array.isArray(paper.pages) && paper.pages.length === 1
+      && paper.parse_mode === "manual" && !(paper.processing_plan || {}).cut_only && !(paper.processing_plan || {}).scan_only
+      && !paper.demo && ["ready", "failed"].includes(paper.status) && !(state.questions || []).length;
     // 1.25.44：全部入库以后，下面的绿条已经写「全部 N 题已处理完 · 下一份」，
     // 步骤卡里再摆一颗「开始审核」就是两个“下一步”在打架。全部做完就不摆它；
     // 「继续切题与校正」保留 —— 还要从原卷补题时，那是入口。
@@ -3306,7 +3310,9 @@ if (typeof window !== "undefined" && typeof document !== "undefined") {
     $("cutReadingDetail").textContent = allSettled
       ? "录入已完成。卷还留在左侧列表，需要时再自行归档；要继续从原卷补题用「继续切题与校正」，要看已入库的题去题库工作台。"
       : stage === 1
-      ? "框出完整题目，跨页或跨栏可以添加多个片段。切题只保存原图范围，不调用 AI。"
+      ? (singlePhoto
+        ? "整图 AI 识读会把这张照片整张发给看图读题模型，先出待核对题卡，不自动入库；也可以手工框题，切题只保存原图范围。"
+        : "框出完整题目，跨页或跨栏可以添加多个片段。切题只保存原图范围，不调用 AI。")
       : summary.pending ? "AI 直接读取已保存的题目范围，无需重新框选。识读成功后文字会显示在原图旁，接着核对配图并审核。"
         : stage === 2 ? "题目范围已保存，尚未提交识读。你可以主动识读未完成题目，也可以直接原图审核或继续切题与校正。"
           : "检查文字是否完整、题型及配图是否正确。读错可编辑或重读这题；标签与参考答案仍默认关闭。";
@@ -3315,8 +3321,24 @@ if (typeof window !== "undefined" && typeof document !== "undefined") {
     actions.replaceChildren();
     const notReady = readerUnavailable();
     const configFailure = latestReaderConfigFailure();
+    if (stage === 1 && singlePhoto) {
+      // 局域网拍照默认只建手工卷；在电脑上点这里才把整张照片交给看图模型识读。
+      const awaiting = typeof singleImageReads !== "undefined" && singleImageReads.has(paper.id);
+      const aiRead = button(awaiting ? "正在提交整图识读……" : "整图 AI 识读这张照片", "primary",
+        () => { void singleImageAiRead(); },
+        "把这张照片整张发给看图读题模型识读（会使用模型额度），先出待核对题卡，不自动入库");
+      aiRead.disabled = awaiting || manualSwitches.has(paper.id) || aiCutContinuations.has(paper.id)
+        || paper.status !== "ready" || paperReadSubmissionPending(paper.id) || Boolean(notReady);
+      if (notReady) {
+        aiRead.title = "先在“设置 → API 配置”里填好密钥，再回来整图识读。";
+        cutReadingErrors.set(state.paperId, readerUnavailableSentence(notReady));
+      } else if (paper.status !== "ready" && paper.status !== "failed") {
+        aiRead.title = "请先等当前处理结束或恢复这份资料，再整图识读。";
+      }
+      actions.append(aiRead);
+    }
     if (stage === 1) {
-      const cut = button(manualSwitches.has(paper.id) ? "正在准备原卷…" : "开始切题与校正", "primary", openManualCut,
+      const cut = button(manualSwitches.has(paper.id) ? "正在准备原卷…" : "开始切题与校正", singlePhoto ? "" : "primary", openManualCut,
         "在同一原卷画布中框选题目、调框和改题号；完成后由你选择识读或直接审核");
       cut.disabled = manualSwitches.has(paper.id) || aiCutContinuations.has(paper.id);
       actions.append(cut);
@@ -4670,10 +4692,14 @@ if (typeof window !== "undefined" && typeof document !== "undefined") {
         // 录题助手正在后台跑时不走这条：下面统一按「题卡还没生成」给出进度和出口，
         // 不再同时递一个「开始切题与校正」，免得两条路一起写同一份题卡。
         const hasStageCard = QBCutReading.showCutReadingStage(state.paper, QBCutReading.cutReadingSummary(state.questions));
+        const photoStage = state.paper?.kind === "image" && state.paper?.pages?.length === 1
+          && state.paper?.parse_mode === "manual" && !state.paper?.demo;
         empty.append(
           el("strong", "", hasStageCard ? "左侧可直接翻页浏览原卷" : "原卷已保存"),
           el("span", "", hasStageCard
-            ? "点击上方「开始切题与校正」或画布工具栏「切题与校正」即可框选题目，完成后可自行选择 AI 识读或原图审核。"
+            ? (photoStage
+              ? "点上方「整图 AI 识读这张照片」可把整张照片交给看图读题模型识读，先出待核对题卡；也可以点「开始切题与校正」手工框题。"
+              : "点击上方「开始切题与校正」或画布工具栏「切题与校正」即可框选题目，完成后可自行选择 AI 识读或原图审核。")
             : "框出题目范围，跨栏或跨页可以继续添加片段。完成后可主动选择 AI 识读或直接原图审核。")
         );
         if (!hasStageCard) {
@@ -12331,6 +12357,57 @@ if (typeof window !== "undefined" && typeof document !== "undefined") {
   }
 
   const aiCutContinuations = new Set();
+  const singleImageReads = new Set();
+
+  // 一张完整照片、当前是手工卷、还没有任何题卡：可以整图交给看图模型识读。
+  // 与后端 single_image_read 的准入条件保持一致；是否需要明确授权由确认框和后端各自把关。
+  function singlePageImageManual(paper) {
+    if (!paper || paper.kind !== "image" || !Array.isArray(paper.pages) || paper.pages.length !== 1) return false;
+    const plan = paper.processing_plan || {};
+    return paper.parse_mode === "manual" && !plan.cut_only && !plan.scan_only && !paper.demo
+      && ["ready", "failed"].includes(paper.status);
+  }
+
+  async function singleImageAiRead() {
+    const paper = state.paper, id = state.paperId;
+    if (!id || paper?.id !== id || singleImageReads.has(id) || manualSwitches.has(id) || aiCutContinuations.has(id)
+      || !singlePageImageManual(paper) || (state.questions || []).length) return false;
+    if (paperReadSubmissionPending(id)) {
+      toast("已有题目正在识读，请先等待或停止本次识读，再整图识读这张照片。", "error");
+      return false;
+    }
+    const revision = Number(paper.processing_plan?.revision) || 0;
+    singleImageReads.add(id); renderManualEntryState();
+    try {
+      const confirmed = await confirmDialog({
+        title: "整图 AI 识读这张照片？",
+        text: "这会把整张照片发给已配置的看图读题模型，可能使用你的模型额度；不是本机离线识别。\n\n读完先出待核对题卡，不会自动入库。识读没完成时会退回手工切题并保留原图，已保存的内容不会被覆盖。",
+        ok: "开始整图识读", cancel: "先不识别", focusCancel: true
+      });
+      if (!confirmed || state.paperId !== id) return false;
+      if ((Number(state.paper?.processing_plan?.revision) || 0) !== revision) {
+        throw new Error("原卷处理状态已经变化，请先查看最新状态再试。");
+      }
+      newUploadReadContinuations.delete(id);
+      const data = await QBRegionWait.boundedRequest(signal => api(`/api/papers/${id}/single-image-read`, {
+        method: "POST", signal, body: { revision, allow_cloud: true, expected_mode: "manual" }
+      }), { timeoutMs: 30000 });
+      if (state.paperId !== id) return false;
+      if (data.paper?.id !== id || data.paper.parse_mode !== "vision_direct"
+        || !["reading", "ready"].includes(data.paper.status)) {
+        throw new Error("整图 AI 识读的结果尚未确认，请查看最新处理状态；原图和已有内容保留。");
+      }
+      updatePaperFromResponse(data.paper); renderPaper();
+      toast(data.message || "已开始整图 AI 识读：读完先出待核对题卡，不会自动入库。", "success");
+      void refreshPaper(); void loadPapers();
+      return true;
+    } catch (error) {
+      if (state.paperId !== id) return false;
+      toast(error.name === "TimeoutError" ? "提交结果尚未确认，原图和已有内容保留。请查看最新处理状态后再试。"
+        : `未能整图 AI 识读：${error.message}`, "error");
+      void refreshPaper(); return false;
+    } finally { singleImageReads.delete(id); renderManualEntryState(); }
+  }
 
   async function continueAiCut() {
     const paper = state.paper, id = state.paperId;

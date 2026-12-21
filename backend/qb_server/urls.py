@@ -312,6 +312,7 @@ urlpatterns = [
     path("api/papers/<uuid:paper_id>/pages", views.paper_page_index),
     path("api/papers/<uuid:paper_id>/processing", views.paper_processing),
     path("api/papers/<uuid:paper_id>/continue-ai-cut", views.paper_continue_ai_cut),
+    path("api/papers/<uuid:paper_id>/single-image-read", views.paper_single_image_read),
     path("api/papers/<uuid:paper_id>/retry", views.paper_retry),
     path("api/papers/<uuid:paper_id>/reparse", views.paper_reparse),
     path("api/papers/<uuid:paper_id>/stop", views.paper_stop),

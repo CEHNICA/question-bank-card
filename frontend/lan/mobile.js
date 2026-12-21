@@ -66,7 +66,7 @@
       if (access.device && access.device.id !== data.device.id) { location.reload(); return; }
       access = data;
       $('connect').textContent = '已连接';
-      $('connect').onclick = connect;
+      $('connect').onclick = start;
       tutorTab.hidden = phone || !access.tutorAvailable;
       document.querySelectorAll('.askHere').forEach(b => { b.hidden = tutorTab.hidden; });
       $('save').hidden = phone || !access.whiteboardWriteEnabled;
@@ -111,6 +111,88 @@
     $('questionToggle').textContent = show ? '收起题目' : '展开题目';
     $('questionToggle').setAttribute('aria-expanded', String(show));
   }
+  // 详情里要看到参考答案与解析：和电脑题库相同口径，优先用已保存的解析版本，
+  // 没有时退回题面里的答案/解析；两者都没有时说明还没录入。
+  function answerOf(q) {
+    const text = value => String(value ?? '').trim();
+    const solution = q && q.solution;
+    if (solution && (text(solution.answer) || text(solution.analysis) || (solution.figures || []).length)) {
+      return {answer:text(solution.answer), analysis:text(solution.analysis), figures:solution.figures || []};
+    }
+    const content = (q && q.content) || {};
+    return {answer:text(content.answer), analysis:text(content.analysis), figures:[]};
+  }
+  function answerFigureUrl(q, fig) {
+    const file = typeof fig === 'string' ? fig : (fig?.file || fig?.name || '');
+    if (!file) return '';
+    return `/api/library/${q.id}/figures/${encodeURIComponent(file)}`;
+  }
+  // 题面里 slot/position 指向答案或解析的配图（QBCard 只画题干与选项，不画答案区）。
+  function answerContentFigures(q) {
+    const figures = Array.isArray(q?.content?.figures) ? q.content.figures : [];
+    return figures.filter(fig => fig && !fig.missing && (
+      ['answer', 'analysis'].includes(String(fig.position || '').toLowerCase()) ||
+      ['answer', 'analysis'].includes(String(fig.slot || '').toLowerCase()) ||
+      String(fig.anchor_host || '').toLowerCase() === 'analysis'
+    ));
+  }
+  function openZoom(src) {
+    if (!src) return;
+    $('zoomImg').src = src;
+    if (!$('zoom').open) $('zoom').showModal();
+  }
+  function openDetail(q) {
+    const body = $('detailBody');
+    const source = q.source_filename || '题库';
+    $('detailTitle').textContent = `${source} · 第 ${q.number ?? '?'} 题`;
+    const card = question(q);
+    card.classList.add('detailCard');
+    card.querySelectorAll('img').forEach(img => { img.onclick = () => openZoom(img.src); });
+    const box = document.createElement('div');
+    box.className = 'answerBox';
+    const sol = answerOf(q);
+    const addText = (title, value) => {
+      if (!value) return;
+      const head = document.createElement('h3');
+      head.textContent = title;
+      const text = document.createElement('div');
+      text.className = 'answerText';
+      math(text, value);
+      box.append(head, text);
+    };
+    addText('答案', sol.answer);
+    addText('解析', sol.analysis);
+    const figures = [
+      ...sol.figures.map(fig => ({url: fig.url || (fig.id && q.id ? `/api/library/${q.id}/solution-images/${encodeURIComponent(fig.id)}` : ''), alt: '答案配图'})),
+      ...answerContentFigures(q).map(fig => ({url: answerFigureUrl(q, fig), alt: '解析配图'})),
+    ].filter(fig => fig.url);
+    if (figures.length) {
+      const head = document.createElement('h3');
+      head.textContent = '答案图示';
+      box.append(head);
+      for (const fig of figures) {
+        const img = document.createElement('img');
+        img.className = 'answerFig';
+        img.loading = 'lazy';
+        img.alt = fig.alt;
+        img.src = fig.url;
+        img.onclick = () => openZoom(fig.url);
+        box.append(img);
+      }
+    }
+    if (!sol.answer && !sol.analysis && !figures.length) {
+      const empty = document.createElement('div');
+      empty.className = 'answerEmpty';
+      empty.textContent = '这道题还没有录入参考答案与解析。';
+      box.append(empty);
+    }
+    body.replaceChildren(card, box);
+    body.scrollTop = 0;
+    if (!$('detail').open) $('detail').showModal();
+  }
+  $('detailClose').onclick = () => $('detail').close();
+  $('zoomClose').onclick = () => $('zoom').close();
+  $('zoom').onclick = event => { if (event.target === $('zoom')) $('zoom').close(); };
   function select(q) {
     const key = 'tyj.ink.1.' + access.device.id + '.' + (q?.id || 'empty');
     if (target === key) return;
@@ -134,11 +216,19 @@
     resize();
   }
   const label = q => q ? (q.source_filename || '题库') + ' · 第 ' + q.number + ' 题' : '空白练习';
+  let loadingMore = false;
   async function load(append = false) {
+    if (append && loadingMore) return;
     const id = ++searchId;
     const offset = append ? $('cards').childElementCount : 0;
-    $('more').hidden = true;
-    $('libraryCount').textContent = '正在读题…';
+    if (append) {
+      loadingMore = true;
+      $('more').textContent = '正在加载…';
+    } else {
+      loadingMore = false;
+      $('more').hidden = true;
+      $('libraryCount').textContent = '正在读题…';
+    }
     try {
       const data = await api('/api/library?bulk=1&limit=16&sort=display&offset=' + offset +
         '&q=' + encodeURIComponent($('search').value.trim()) + scopeQuery());
@@ -158,15 +248,53 @@
           actions.append(askHere,open);
           article.append(actions);
         }
+        const sol = answerOf(q);
+        const hint = document.createElement('span');
+        hint.className = 'cardHint';
+        hint.textContent = (sol.answer || sol.analysis || sol.figures.length) ? '点按查看答案与解析 ›' : '点按查看详情 ›';
+        article.append(hint);
+        // 手机上没有「写一写 / 问老师」按钮，点题卡就是打开详情；点题图先放大看原图。
+        article.onclick = event => {
+          if (event.target.closest('button')) return;
+          const img = event.target.closest('img');
+          if (img && img.src) { openZoom(img.src); return; }
+          openDetail(q);
+        };
+        if (phone) {
+          article.tabIndex = 0;
+          article.setAttribute('role', 'button');
+          article.setAttribute('aria-label', `第 ${q.number ?? ''} 题，点按查看答案与解析`);
+          article.onkeydown = event => {
+            if (event.target === article && (event.key === 'Enter' || event.key === ' ')) {
+              event.preventDefault();
+              openDetail(q);
+            }
+          };
+        }
         $('cards').append(article);
       }
       const count = $('cards').childElementCount;
       $('libraryCount').textContent = count ? '共 ' + data.total + ' 道题 · 已显示 ' + count + ' 道' :
         ($('search').value ? '没找到相关题目，换个关键词试试。' : '题库暂无题目。');
-      $('more').hidden = !data.items.length || count >= data.total;
+      const more = data.items.length > 0 && count < data.total;
+      $('more').textContent = '加载更多';
+      $('more').hidden = !more;
     } catch (e) {
-      if (id === searchId) { $('libraryCount').textContent = '读取失败，请点刷新。'; showError(e); }
+      if (id === searchId) {
+        $('libraryCount').textContent = '读取失败，请点右上角「已连接」重连。';
+        if (append) $('more').textContent = '加载更多（点按重试）';
+        showError(e);
+      }
+    } finally {
+      if (id === searchId) loadingMore = false;
     }
+  }
+  // 滚到列表底部附近就自动加载下一批，不再让人翻完 16 张卡才找到「加载更多」。
+  if ('IntersectionObserver' in window) {
+    const moreObserver = new IntersectionObserver(entries => {
+      if (entries.some(entry => entry.isIntersecting) && !$('more').hidden && !loadingMore) void load(true);
+    }, {root: $('library'), rootMargin: '600px 0px'});
+    moreObserver.observe($('more'));
   }
   function go(next) {
     if (!access.device || (next === 'board' && phone) || (next === 'tutor' && tutorTab.hidden)) return;
@@ -183,12 +311,11 @@
   }
   nav.forEach(b => { b.onclick = () => go(b.dataset.view); });
   $('search').oninput = () => {
-    ++searchId;
     clearTimeout(searchTimer);
     searchTimer = setTimeout(() => load(), 260);
   };
+  $('search').addEventListener('search', () => { clearTimeout(searchTimer); void load(); });
   $('more').onclick = () => load(true);
-  $('refresh').onclick = async () => { if (await connect()) await load(); };
   $('questionToggle').onclick = () => showQuestion($('problem').hidden);
   $('blank').onclick = () => select(null);
   $('toBoard').onclick = () => go(phone ? 'library' : 'board');
@@ -433,6 +560,10 @@
     $('cards').replaceChildren();
     void load();
   }
+  const folderCount = node => {
+    const value = node.folder_count ?? node.count;
+    return typeof value === 'number' ? value : null;
+  };
   function renderFolders() {
     const box = $('folderList');
     const term = $('findFolder').value.trim().toLowerCase();
@@ -441,17 +572,39 @@
     if (!tree) return;
     const docs = [...tree.papers, ...tree.books];
     const byId = new Map(docs.map(doc => [doc.id,doc]));
+    // 电脑上的文件夹树同时带各级计数：自己的题 + 子文件夹里的题。子树总量为 0
+    // 的文件夹（比如只剩空壳的章节）在日常选文件夹时直接藏起来，搜索时才显示。
+    const subtreeCount = (raw, depth = 0) => {
+      if (!raw || depth > 32) return 0;
+      const node = byId.get(raw.id) || raw;
+      const own = folderCount(node) || 0;
+      const kids = [...(node.children || node.subfolders || []), ...(node.placed_docs || []), ...(node.sections || [])];
+      const kidTotal = kids.reduce((sum, child) => sum + (child && child.id !== raw.id ? subtreeCount(child, depth + 1) : 0), 0);
+      return Math.max(own, kidTotal);
+    };
     function render(parent, raw, ancestors = [], book = null) {
       const node = byId.get(raw.id) || raw;
+      if (!term && subtreeCount(raw) === 0) return;
       const path = [...ancestors,node.name].join(' / ');
       const chapter = book ? (book.section ? {...book,sub:node.name} : {...book,section:node.name}) : null;
       const item = {...(chapter || {id:node.node_id?.startsWith('userfolder:') ? node.id : node.node_id}),path};
       const children = [...(node.children || node.subfolders || []),...(node.placed_docs || [])];
       const sections = node.sections || [];
-      const count = node.folder_count ?? node.count;
+      const count = folderCount(node);
       const row = document.createElement('div');
       row.className = 'folderRow';
-      const selectFolder = button((term ? path : node.name) + (count == null ? '' : '  ·  ' + count),() => chooseFolder(item));
+      const selectFolder = button('',() => chooseFolder(item));
+      const name = document.createElement('span');
+      name.className = 'fname';
+      name.textContent = term ? path : node.name;
+      selectFolder.append(name);
+      if (count != null) {
+        const badge = document.createElement('span');
+        badge.className = 'fcount';
+        badge.textContent = count + ' 题';
+        selectFolder.append(badge);
+      }
+      selectFolder.setAttribute('aria-label', (term ? path : node.name) + (count == null ? '' : `，${count} 题`));
       const branch = document.createElement('div');
       branch.className = 'branches';
       branch.hidden = !term;

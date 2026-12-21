@@ -20,13 +20,13 @@
 </head>
 <body>
 <header><h1><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M5 4h14v16H5zM9 9h6m-6 4 2 2 4-4"/></svg>题有据</h1>
-  <div class="row"><button id="install" aria-label="添加到桌面或全屏显示">桌面</button>
-  <button id="connect" aria-label="刷新连接状态">连接中</button></div>
+  <div class="row"><button id="connect" aria-label="连接状态，点按刷新连接" title="点按刷新连接">连接中</button>
+  <button id="install" aria-label="更多：添加到桌面、全屏显示、从相册上传" title="更多">更多</button></div>
 </header>
 <div id="notice" role="status" hidden></div>
 <main>
   <section id="library" aria-label="题库">
-    <div class="search"><button id="folder" aria-label="打开文件夹"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3 6V4h7l2 3h9v13H3zM3 10h18"/></svg>文件夹</button><input type="search" id="search" placeholder="搜索题目" aria-label="搜索题库" enterkeyhint="search"><button id="refresh">刷新</button></div>
+    <div class="search"><button id="folder" aria-label="打开文件夹"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3 6V4h7l2 3h9v13H3zM3 10h18"/></svg>文件夹</button><input type="search" id="search" placeholder="搜索题目" aria-label="搜索题库" enterkeyhint="search"></div>
     <button id="scope" hidden></button>
     <div id="libraryCount" class="meta" aria-live="polite"></div>
     <div id="cards"></div>
@@ -83,11 +83,17 @@
   <div class="row"><button id="retryPhoto" hidden>重新上传</button><button id="choosePhoto">从相册选择</button><button id="another" class="primary">再拍一张</button></div>
 </dialog>
 <dialog id="appMenu">
-  <div class="row"><h2>添加到桌面</h2><button id="appClose">关闭</button></div>
+  <div class="row"><h2>手机端设置</h2><button id="appClose">关闭</button></div>
+  <h3>添加到桌面</h3>
   <p id="appHint"></p>
   <p>桌面图标连接这台电脑。电脑需要运行题有据并开启局域网。首次打开如提示配对，请重新输入电脑上的配对码。</p>
   <div class="row"><button id="fullscreen" hidden>全屏显示</button><button id="addApp" hidden class="primary">安装应用</button></div>
   <hr><button id="album">从相册选题并上传到电脑</button>
 </dialog>
+<dialog id="detail" aria-label="题目详情">
+  <div class="row"><h2 id="detailTitle">题目详情</h2><button id="detailClose">关闭</button></div>
+  <div id="detailBody"></div>
+</dialog>
+<dialog id="zoom" aria-label="查看大图"><button id="zoomClose" aria-label="关闭大图">关闭</button><img id="zoomImg" alt="题目大图"></dialog>
 </body>
 </html>

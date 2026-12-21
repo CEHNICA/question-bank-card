@@ -5237,6 +5237,13 @@ def paper_continue_ai_cut(request, paper_id):
 
 
 @csrf_exempt
+def paper_single_image_read(request, paper_id):
+    from . import single_image_read
+
+    return single_image_read.start(request, paper_id)
+
+
+@csrf_exempt
 def paper_processing(request, paper_id):
     if request.method != "POST":
         return HttpResponseNotAllowed(["POST"])
