@@ -1741,7 +1741,7 @@ class PerServiceKeyTests(IndependentAISettingsTests):
             ms_ok = mock.Mock(
                 status_code=200,
                 json=lambda: {
-                    "model": "Qwen/Qwen3.5-35B-A3B",
+                    "model": "Qwen/Qwen4-35B-A3B",
                     "choices": [
                         {"finish_reason": "stop", "message": {"content": "魔搭图文解答", "reasoning_content": "ok"}}
                     ],
@@ -1752,7 +1752,7 @@ class PerServiceKeyTests(IndependentAISettingsTests):
                 "带图题目", ["data:image/png;base64,QUJD"], kind=None, explicit_api=True
             )
             self.assertEqual(img_text, "魔搭图文解答")
-            self.assertEqual(img_engine, "modelscope API · Qwen/Qwen3.5-35B-A3B")
+            self.assertEqual(img_engine, "modelscope API · Qwen/Qwen4-35B-A3B")
 
     def test_nvidia_nim_reasoning_formats_and_transient_or_per_question_failures_preserve_verified(self):
         service.save(

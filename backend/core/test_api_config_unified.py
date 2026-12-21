@@ -96,7 +96,7 @@ class UnifiedApiConfigTests(TestCase):
                     },
                     "reading": {
                         "primary": "modelscope_qwen",
-                        "models": {"modelscope": "Qwen/Qwen3.5-35B-A3B"},
+                        "models": {"modelscope": "Qwen/Qwen4-35B-A3B"},
                         "plans": {"minimax": "plus"},
                     },
                     "answering": {

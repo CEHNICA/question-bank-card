@@ -48,7 +48,7 @@ class FreeProviderTests(SimpleTestCase):
     def test_a_teacher_with_only_the_free_key_reads_with_it(self):
         with keys(modelscope=1):
             primary, checker = readers.primary_engine(), readers.checker_engine()
-            self.assertEqual((primary.provider, primary.model), ("modelscope", "Qwen/Qwen3.5-35B-A3B"))
+            self.assertEqual((primary.provider, primary.model), ("modelscope", "Qwen/Qwen4-35B-A3B"))
             self.assertEqual(checker.provider, "modelscope")  # nobody else: read twice
         with keys(modelscope=1, siliconflow=1):
             self.assertEqual(readers.primary_engine().provider, "modelscope")
@@ -71,7 +71,7 @@ class FreeProviderTests(SimpleTestCase):
             return _Response(200)
 
         with keys(modelscope=1), mock.patch.object(readers, "_post", side_effect=post):
-            readers.chat(readers.Engine("modelscope", "Qwen/Qwen3.5-35B-A3B"), "读题", ["data:image/jpeg;base64,QUJD"])
+            readers.chat(readers.Engine("modelscope", "Qwen/Qwen4-35B-A3B"), "读题", ["data:image/jpeg;base64,QUJD"])
         ((url, key, payload),) = sent
         self.assertEqual((url, key), (readers.MODELSCOPE_URL, "modelscope-key"))
         self.assertIs(payload["enable_thinking"], False)
@@ -87,7 +87,7 @@ class FreeProviderTests(SimpleTestCase):
 
         with keys(modelscope=1), mock.patch.object(readers, "_post", side_effect=post):
             text = readers.chat(
-                readers.Engine("modelscope", "Qwen/Qwen3.5-35B-A3B"), "读题", ["data:image/png;base64,QUJD"]
+                readers.Engine("modelscope", "Qwen/Qwen4-35B-A3B"), "读题", ["data:image/png;base64,QUJD"]
             )
         self.assertEqual(text, "好")
         self.assertIn("enable_thinking", sent[0])
@@ -119,7 +119,7 @@ class FreeProviderTests(SimpleTestCase):
             return _Response(503) if url == readers.MODELSCOPE_URL else _Response(200, text="【题干】硅基流动读的")
 
         with keys(modelscope=1, siliconflow=1), mock.patch.object(readers, "_post", side_effect=post):
-            engine = readers.Engine("modelscope", "Qwen/Qwen3.5-35B-A3B")
+            engine = readers.Engine("modelscope", "Qwen/Qwen4-35B-A3B")
             text = readers.chat(engine, "读题", ["data:image/png;base64,QUJD"])
             self.assertEqual(text, "【题干】硅基流动读的")
             self.assertEqual(readers.answered_by(engine).provider, "siliconflow")
@@ -138,7 +138,7 @@ class FreeProviderTests(SimpleTestCase):
             return _Response(503) if url == readers.MODELSCOPE_URL else _Response(200, text="好")
 
         image = ["data:image/png;base64,QUJD"]
-        engine = readers.Engine("modelscope", "Qwen/Qwen3.5-35B-A3B")
+        engine = readers.Engine("modelscope", "Qwen/Qwen4-35B-A3B")
         with keys(modelscope=1, siliconflow=1), mock.patch.object(readers, "_post", side_effect=post):
             readers.chat(engine, "读题", image)
             self.assertEqual((calls[0], calls[-1]), (readers.MODELSCOPE_URL, readers.SILICONFLOW_URL))
@@ -163,7 +163,7 @@ class FreeProviderTests(SimpleTestCase):
             return _Response(503)
 
         image = ["data:image/png;base64,QUJD"]
-        engine = readers.Engine("modelscope", "Qwen/Qwen3.5-35B-A3B")
+        engine = readers.Engine("modelscope", "Qwen/Qwen4-35B-A3B")
         with keys(modelscope=1), mock.patch.object(readers, "_post", side_effect=post):
             with self.assertRaises(readers.ReaderUnavailable):
                 readers.chat(engine, "读题", image)
@@ -185,7 +185,7 @@ class FreeProviderTests(SimpleTestCase):
             return _Response(200, text="好")
 
         with keys(modelscope=1, siliconflow=1), mock.patch.object(readers, "_post", side_effect=post):
-            readers.chat(readers.Engine("modelscope", "Qwen/Qwen3.5-35B-A3B"), "读题", ["data:image/png;base64,QUJD"])
+            readers.chat(readers.Engine("modelscope", "Qwen/Qwen4-35B-A3B"), "读题", ["data:image/png;base64,QUJD"])
         self.assertEqual(calls.count(readers.MODELSCOPE_URL), readers.RATE_LIMIT_ROUNDS)
         self.assertEqual(calls[-1], readers.SILICONFLOW_URL)
 
@@ -198,7 +198,7 @@ class FreeProviderTests(SimpleTestCase):
 
         with keys(modelscope=1, siliconflow=1), mock.patch.object(readers, "_post", side_effect=post):
             with self.assertRaises(readers.ReaderError) as caught:
-                readers.chat(readers.Engine("modelscope", "Qwen/Qwen3.5-35B-A3B"), "读题", ["data:,"])
+                readers.chat(readers.Engine("modelscope", "Qwen/Qwen4-35B-A3B"), "读题", ["data:,"])
         self.assertNotIsInstance(caught.exception, readers.ReaderUnavailable)
         self.assertEqual(set(calls), {readers.MODELSCOPE_URL})
 

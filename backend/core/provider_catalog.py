@@ -132,9 +132,9 @@ VISION = {
     "modelscope": {
         "label": "魔搭",
         "engine": "modelscope_qwen",
-        "default_model": "Qwen/Qwen3.5-35B-A3B",
-        "suggested": ["Qwen/Qwen3.5-35B-A3B", "Qwen/Qwen3.5-122B-A10B", "Qwen/Qwen3.5-397B-A17B", "Qwen/Qwen3.5-27B"],
-        "free_models": ["Qwen/Qwen3.5-35B-A3B", "Qwen/Qwen3.5-122B-A10B", "Qwen/Qwen3.5-397B-A17B", "Qwen/Qwen3.5-27B"],
+        "default_model": "Qwen/Qwen4-35B-A3B",
+        "suggested": ["Qwen/Qwen4-35B-A3B", "Qwen/Qwen3.8-Flash-Next", "Qwen/Qwen3.8-27B"],
+        "free_models": ["Qwen/Qwen4-35B-A3B", "Qwen/Qwen3.8-Flash-Next", "Qwen/Qwen3.8-27B"],
         "credential": ("modelscope_key", "modelscope_keys"),
         "environment": ("MODELSCOPE_API_KEY", "MODELSCOPE_API_KEYS_JSON"),
         "concurrency": (1, 2),
@@ -340,7 +340,7 @@ ANSWER_SUGGESTED_MODELS: dict[str, list[str]] = {
 
 FAST_MODEL_SUGGESTIONS: dict[str, list[str]] = {
     "minimax": list(MINIMAX_FAST_SUGGESTED),
-    "modelscope": ["Qwen/Qwen3.5-35B-A3B", "Qwen/Qwen3.5-27B"],
+    "modelscope": ["Qwen/Qwen4-35B-A3B", "Qwen/Qwen3.8-Flash-Next", "Qwen/Qwen3.8-27B"],
     "siliconflow": ["Qwen/Qwen3-VL-30B-A3B-Instruct", "Qwen/Qwen3-VL-32B-Instruct"],
     "gemini": ["gemini-2.5-flash-lite", "gemini-2.5-flash"],
     "zhipu": ["glm-4.6v-flash"],
@@ -364,6 +364,18 @@ MODEL_ROLE_CHOICES = {
     "primary_engine": frozenset((*ENGINES, ASSISTANT_ENGINE)),
     "checker_engine": frozenset(("auto", *ENGINES)),
     "arbiter_engine": frozenset(("primary", "checker", *ENGINES)),
+}
+# 魔搭已下线的推理模型：2026-12 起 API 直接返回 400 “has no provider supported”。
+# 旧偏好文件里还存着这些模型名，读取时自动迁到当前默认，免得升级后仍打旧模型。
+RETIRED_VISION_MODELS: dict[str, frozenset[str]] = {
+    "modelscope": frozenset(
+        {
+            "Qwen/Qwen3.5-35B-A3B",
+            "Qwen/Qwen3.5-122B-A10B",
+            "Qwen/Qwen3.5-397B-A17B",
+            "Qwen/Qwen3.5-27B",
+        }
+    ),
 }
 DEFAULT_VISION_MODELS: dict[str, str] = {key: str(spec["default_model"]) for key, spec in VISION.items()}
 MODEL_ID = re.compile(r"[A-Za-z0-9][A-Za-z0-9._:/+\-]{0,159}")

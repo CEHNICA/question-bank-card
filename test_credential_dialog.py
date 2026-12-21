@@ -193,6 +193,18 @@ class ModelPreferenceStoreTests(unittest.TestCase):
             # Services added later read with their default model.
             self.assertEqual({key: stored["models"][key] for key in models}, models)
 
+    def test_retired_modelscope_model_ids_migrate_to_current_default(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            path = Path(temporary) / "model-preferences.json"
+            path.write_text(
+                '{"version":2,"roles":{"primary_engine":"modelscope_qwen",'
+                '"checker_engine":"auto","arbiter_engine":"primary"},'
+                '"models":{"modelscope":"Qwen/Qwen3.5-397B-A17B"}}',
+                encoding="utf-8",
+            )
+            stored = load_model_configuration(path)
+        self.assertEqual(stored["models"]["modelscope"], "Qwen/Qwen4-35B-A3B")
+
     def test_environment_contract_contains_only_allowlisted_nonsecrets(self):
         with tempfile.TemporaryDirectory() as temporary, patch.dict(
             os.environ, {"LOCALAPPDATA": temporary}

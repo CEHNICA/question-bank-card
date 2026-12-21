@@ -84,6 +84,8 @@ def normalize_models(values, *, defaults: dict[str, str] | None = None) -> dict[
         value = values.get(provider, fallback[provider])
         if not isinstance(value, str) or MODEL_ID.fullmatch(value) is None or "://" in value:
             return None
+        if value in provider_catalog.RETIRED_VISION_MODELS.get(provider, ()):
+            value = fallback[provider]
         result[provider] = value
     return result
 

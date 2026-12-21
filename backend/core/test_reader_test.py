@@ -148,7 +148,7 @@ class ReaderConnectionCallTests(TestCase):
         ok_200 = self._response(200, {"choices": [{"message": {"content": "【答案】2"}}]})
         with (
             mock.patch.object(reader_test.credential_settings, "reveal_saved_key", return_value="ms-offline-key"),
-            mock.patch.object(reader_test, "_saved_model", return_value="Qwen/Qwen3.5-35B-A3B"),
+            mock.patch.object(reader_test, "_saved_model", return_value="Qwen/Qwen4-35B-A3B"),
             mock.patch.object(reader_test.requests, "post", side_effect=[err_400, ok_200]) as post,
         ):
             result = reader_test.test_reading_connection("modelscope")
@@ -175,7 +175,7 @@ class ReaderConnectionCallTests(TestCase):
         }
         with (
             mock.patch.object(reader_test.credential_settings, "reveal_saved_key", return_value="ms-offline-key"),
-            mock.patch.object(reader_test, "_saved_model", return_value="Qwen/Qwen3.5-35B-A3B"),
+            mock.patch.object(reader_test, "_saved_model", return_value="Qwen/Qwen4-35B-A3B"),
             mock.patch.object(reader_test.requests, "post", return_value=self._response(200, thinking_body)),
         ):
             result = reader_test.test_reading_connection("modelscope")
@@ -223,9 +223,9 @@ class ReaderConnectionCallTests(TestCase):
             pref_file = Path(tmp) / "prefs.json"
             with mock.patch.dict(os.environ, {"QB_MODEL_PREFERENCES_FILE": str(pref_file)}):
                 preferences.save_configuration(
-                    dict(preferences.DEFAULTS), {**preferences.DEFAULT_MODELS, "modelscope": "Qwen/Qwen3.5-122B-A10B"}
+                    dict(preferences.DEFAULTS), {**preferences.DEFAULT_MODELS, "modelscope": "Qwen/Qwen3.8-27B"}
                 )
-                self.assertEqual(reader_test._saved_model("modelscope"), "Qwen/Qwen3.5-122B-A10B")
+                self.assertEqual(reader_test._saved_model("modelscope"), "Qwen/Qwen3.8-27B")
 
     def test_modelscope_email_verification_error_returns_clear_chinese_guidance(self):
         err_401 = self._response(
@@ -238,7 +238,7 @@ class ReaderConnectionCallTests(TestCase):
         )
         with (
             mock.patch.object(reader_test.credential_settings, "reveal_saved_key", return_value="ms-secret-key"),
-            mock.patch.object(reader_test, "_saved_model", return_value="Qwen/Qwen3.5-35B-A3B"),
+            mock.patch.object(reader_test, "_saved_model", return_value="Qwen/Qwen4-35B-A3B"),
             mock.patch.object(reader_test.requests, "post", return_value=err_401),
         ):
             result = reader_test.test_reading_connection("modelscope")
@@ -263,7 +263,7 @@ class ReaderConnectionCallTests(TestCase):
             with (
                 self.subTest(reply=reply),
                 mock.patch.object(reader_test.credential_settings, "reveal_saved_key", return_value="ms-offline-key"),
-                mock.patch.object(reader_test, "_saved_model", return_value="Qwen/Qwen3.5-35B-A3B"),
+                mock.patch.object(reader_test, "_saved_model", return_value="Qwen/Qwen4-35B-A3B"),
                 mock.patch.object(
                     reader_test.requests,
                     "post",
@@ -277,7 +277,7 @@ class ReaderConnectionCallTests(TestCase):
         unclosed = {"choices": [{"finish_reason": "length", "message": {"content": "<think>让我数一下图中圆点"}}]}
         with (
             mock.patch.object(reader_test.credential_settings, "reveal_saved_key", return_value="ms-offline-key"),
-            mock.patch.object(reader_test, "_saved_model", return_value="Qwen/Qwen3.5-35B-A3B"),
+            mock.patch.object(reader_test, "_saved_model", return_value="Qwen/Qwen4-35B-A3B"),
             mock.patch.object(reader_test.requests, "post", return_value=self._response(200, unclosed)),
         ):
             result = reader_test.test_reading_connection("modelscope")
@@ -288,7 +288,7 @@ class ReaderConnectionCallTests(TestCase):
         body = {"choices": [{"message": {"content": "无法看图 sk-secret-abc ms-my-secret-token"}}]}
         with (
             mock.patch.object(reader_test.credential_settings, "reveal_saved_key", return_value="ms-my-secret-token"),
-            mock.patch.object(reader_test, "_saved_model", return_value="Qwen/Qwen3.5-35B-A3B"),
+            mock.patch.object(reader_test, "_saved_model", return_value="Qwen/Qwen4-35B-A3B"),
             mock.patch.object(reader_test.requests, "post", return_value=self._response(200, body)),
         ):
             result = reader_test.test_reading_connection("modelscope")

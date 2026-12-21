@@ -289,7 +289,7 @@ class LauncherTests(unittest.TestCase):
         self.assertEqual(web["QB_MODELSCOPE_CONFIGURED"], "1")
         self.assertEqual(worker["QB_MODELSCOPE_CONFIGURED"], "1")
         self.assertEqual(worker["QB_MINIMAX_CONFIGURED"], "0")
-        self.assertIn("主读 魔搭 Qwen3.5-35B-A3B；复核 魔搭 Qwen3.5-35B-A3B", environments["_stdout"])
+        self.assertIn("主读 魔搭 Qwen4-35B-A3B；复核 魔搭 Qwen4-35B-A3B", environments["_stdout"])
         self.assertEqual(worker["QB_PARALLEL"], "2")
 
     def test_assistant_reading_needs_no_reading_key(self):

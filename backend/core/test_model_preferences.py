@@ -59,6 +59,23 @@ class ModelPreferenceTests(SimpleTestCase):
         self.assertEqual(loaded["roles"]["primary_engine"], "siliconflow_qwen3")
         self.assertEqual(loaded["models"], preferences.DEFAULT_MODELS)
 
+    def test_retired_modelscope_models_migrate_to_current_default(self):
+        # 魔搭已下线 Qwen3.5 系列（API 返回 has no provider supported）。
+        # 老配置里保存的旧模型名读取时要自动迁到当前默认模型。
+        self.path.write_text(
+            json.dumps(
+                {
+                    "version": 2,
+                    "roles": dict(preferences.DEFAULTS),
+                    "models": {**preferences.DEFAULT_MODELS, "modelscope": "Qwen/Qwen3.5-35B-A3B"},
+                }
+            ),
+            encoding="utf-8",
+        )
+        with self.env():
+            loaded = preferences.load_configuration()
+        self.assertEqual(loaded["models"]["modelscope"], "Qwen/Qwen4-35B-A3B")
+
     def test_worker_keeps_active_paper_stable_and_applies_save_to_next_paper(self):
         old_models = {"minimax": "MiniMax-old", "siliconflow": "Qwen/old"}
         new_models = {"minimax": "MiniMax-new", "siliconflow": "Qwen/new"}

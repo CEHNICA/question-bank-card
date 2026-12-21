@@ -107,6 +107,8 @@ def normalize_model_ids(values: Mapping[str, object] | None) -> dict[str, str]:
         if (not isinstance(value, str) or MODEL_ID.fullmatch(value) is None
                 or "://" in value or value.startswith("/")):
             result[provider] = default
+        elif value in provider_catalog.RETIRED_VISION_MODELS.get(provider, ()):
+            result[provider] = default
         else:
             result[provider] = value
     return result

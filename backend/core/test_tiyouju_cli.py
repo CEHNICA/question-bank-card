@@ -165,7 +165,7 @@ class TiyoujuCliTests(LiveServerTestCase):
             seen.append(service)
             if service == "minimax":
                 return {"ok": True, "model": "MiniMax-M3", "message": "连接正常"}
-            return {"ok": False, "model": "Qwen/Qwen3.5-35B-A3B", "message": "这家服务商拒绝了这次请求"}
+            return {"ok": False, "model": "Qwen/Qwen4-35B-A3B", "message": "这家服务商拒绝了这次请求"}
 
         with mock.patch.object(reader_test, "test_reading_connection", side_effect=fake):
             code, good = run_json("provider-check", "minimax")
