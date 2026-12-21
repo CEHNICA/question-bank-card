@@ -109,12 +109,21 @@ if ($Draft) {
 Say "发布完成：$url"
 Say "共 $($files.Count) 个附件，合计 $([math]::Round(($files | Measure-Object Length -Sum).Sum / 1MB, 1)) MB"
 
-# 自动同步大包到 123 云盘直链空间（未配 PAN123_WEBDAV_USER/PASS 时自动跳过；失败不阻断已完成的发布）。
+# 自动同步大包到 123 云盘直链空间（优先环境变量，缺失时回退 rclone [123pan] 配置；仍未配置则自动跳过；失败不阻断已完成的发布）。
 if (-not $SkipPan123) {
     $uploadScript = Join-Path $Repo 'packaging\upload-123pan.py'
     if (Test-Path $uploadScript) {
         try {
-            Say '同步安装包到 123 云盘直链空间（如已配置 WebDAV 环境变量）'
+            . (Join-Path $PSScriptRoot 'pan123-credentials.ps1')
+            $pan123Source = '环境变量'
+            if ((-not $env:PAN123_WEBDAV_USER -or -not $env:PAN123_WEBDAV_PASS) -and (Import-Pan123RcloneCredentials)) {
+                $pan123Source = 'rclone 配置 [123pan]'
+            }
+            if ($env:PAN123_WEBDAV_USER -and $env:PAN123_WEBDAV_PASS) {
+                Say "同步安装包到 123 云盘直链空间（凭据来源：$pan123Source）"
+            } else {
+                Say '同步安装包到 123 云盘直链空间（未配置 WebDAV 环境变量或 rclone [123pan] 凭据，将自动跳过）'
+            }
             & $EssentialsPython $uploadScript --release-dir $Assets --installer-only --keep-versions 3 --retries 2 --skip-if-unconfigured
             if ($LASTEXITCODE -ne 0) {
                 Say "123 云盘同步失败（退出码 $LASTEXITCODE，不影响发布，官网会自动回落 R2）。"

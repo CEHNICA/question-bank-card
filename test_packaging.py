@@ -637,3 +637,43 @@ catch {{ Write-Output $_.Exception.Message; exit 9 }}
         result = self.run_case("1.10.13", release="1.10.13", cli="1.10.13")
         self.assertEqual(result.returncode, 0, result.stdout)
         self.assertIn("尚不支持 assistant-setup", result.stdout)
+
+
+class Pan123RcloneFallbackTests(unittest.TestCase):
+    @unittest.skipUnless(os.name == "nt", "Windows packaging helper")
+    def test_release_script_falls_back_to_rclone_123pan_credentials(self):
+        root = Path(__file__).resolve().parent
+        release_script = (root / "packaging" / "release-local.ps1").read_text(encoding="utf-8")
+        self.assertIn("pan123-credentials.ps1", release_script)
+        self.assertIn("Import-Pan123RcloneCredentials", release_script)
+        helper = root / "packaging" / "pan123-credentials.ps1"
+        with tempfile.TemporaryDirectory() as tmp:
+            config = Path(tmp) / "rclone.conf"
+            config.write_text(
+                "[gdrive]\ntype = drive\n\n"
+                "[123pan]\ntype = webdav\nurl = https://webdav.123pan.cn/webdav\n"
+                "user = 13800000000\npass = plain-app-password\n",
+                encoding="utf-8",
+            )
+            command = (
+                "$ErrorActionPreference = 'Stop'\n"
+                f". '{helper}'\n"
+                "Remove-Item Env:PAN123_WEBDAV_USER, Env:PAN123_WEBDAV_PASS, Env:PAN123_WEBDAV_URL -ErrorAction SilentlyContinue\n"
+                f"$ok = Import-Pan123RcloneCredentials -ConfigPath '{config}' -RcloneExe 'C:\\nonexistent\\rclone.exe'\n"
+                "if (-not $ok) { exit 3 }\n"
+                "if ($env:PAN123_WEBDAV_USER -ne '13800000000') { exit 4 }\n"
+                "if ($env:PAN123_WEBDAV_PASS -ne 'plain-app-password') { exit 5 }\n"
+                "if ($env:PAN123_WEBDAV_URL -ne 'https://webdav.123pan.cn/webdav') { exit 6 }\n"
+                "Write-Output 'ok'\n"
+            )
+            encoded = base64.b64encode(command.encode("utf-16le")).decode("ascii")
+            result = subprocess.run(
+                ["powershell", "-NoProfile", "-NonInteractive", "-EncodedCommand", encoded],
+                stdout=subprocess.PIPE,
+                stderr=subprocess.STDOUT,
+                encoding="utf-8",
+                errors="replace",
+                timeout=45,
+            )
+            self.assertEqual(result.returncode, 0, result.stdout)
+            self.assertIn("ok", result.stdout)
