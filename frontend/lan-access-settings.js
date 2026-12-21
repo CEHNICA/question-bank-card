@@ -183,9 +183,16 @@
   function render() {
     if (!host) return;
     const enabled = Boolean(current && current.enabled === true);
-    const pairing = enabled && current.pairing ? current.pairing : null;
     const devices = current && Array.isArray(current.devices) ? current.devices : [];
-    const addresses = enabled && Array.isArray(current.addresses) ? current.addresses : [];
+    const candidates = enabled && Array.isArray(current.addresses) ? current.addresses : [];
+    // Older servers did not report listener status. On current servers only
+    // advertise the exact IP and port that successfully bound.
+    const listening = current?.listening;
+    const addresses = !listening ? candidates : candidates.filter((entry) =>
+      listening.active && listening.addresses?.some(({ ip, port }) =>
+        ip === entry.ip && entry.url === `http://${ip}${port === 80 ? "" : ":" + port}/pair`));
+    const unavailable = enabled && Boolean(listening) && !addresses.length;
+    const pairing = enabled && !unavailable && !readFailed ? current.pairing : null;
 
     const toggle = $("lanAccessToggle");
     if (toggle) {
@@ -219,28 +226,37 @@
         : enabled
           ? (devices.length ? `已开启 · 已配对 ${devices.length} 台设备` : "已开启 · 还没有设备配对")
           : "未开启 · 题库只在这台电脑上能看";
-      state.dataset.tone = readFailed ? "error" : enabled ? "on" : "off";
+      if (unavailable) state.textContent = "开关已打开 · 暂时无法连接";
+      state.dataset.tone = readFailed || unavailable ? "error" : enabled ? "on" : "off";
     }
 
     const messageNode = $("lanAccessMessage");
     if (messageNode) {
-      messageNode.hidden = !message;
-      messageNode.textContent = message;
-      messageNode.dataset.tone = messageKind || "info";
+      const warning = unavailable && !readFailed && messageKind !== "error"
+        ? (candidates.length
+          ? "电脑还没有在局域网地址上监听。请点「重试读取」，仍无法连接时请重启题有据。"
+          : "没有找到局域网地址。请连接 Wi-Fi 或网线，再点「重试读取」。")
+        : "";
+      messageNode.hidden = !warning && !message;
+      messageNode.textContent = warning || message;
+      messageNode.dataset.tone = warning ? "error" : messageKind || "info";
     }
     const retryRow = $("lanAccessRetryRow");
-    if (retryRow) retryRow.hidden = !readFailed;
+    if (retryRow) retryRow.hidden = !readFailed && !unavailable;
 
     const pairingBox = $("lanAccessPairing");
     if (pairingBox) pairingBox.hidden = !pairing;
-    if (pairing) {
-      const addressBox = $("lanAccessAddresses");
+    const addressBox = $("lanAccessAddresses");
+    const codeNode = $("lanAccessCode");
+    if (!pairing) {
+      if (addressBox) addressBox.innerHTML = "";
+      if (codeNode) codeNode.textContent = "";
+    } else {
       if (addressBox) {
         addressBox.innerHTML = addresses.length
           ? addresses.map(addressHtml).join("")
           : `<p class="settings-footnote">没有找到可用的局域网地址。请确认这台电脑已经连上 Wi-Fi 或网线，再点「刷新地址」。</p>`;
       }
-      const codeNode = $("lanAccessCode");
       if (codeNode) codeNode.textContent = formatCode(pairing.code);
       const countdown = $("lanAccessCountdown");
       if (countdown) {
@@ -269,7 +285,7 @@
     }
     const empty = $("lanAccessDevicesEmpty");
     if (empty) {
-      empty.hidden = !enabled || devices.length > 0;
+      empty.hidden = !enabled || unavailable || devices.length > 0;
       empty.textContent = "还没有设备配对。手机扫码并输入配对码后，这里会出现它的名字。";
     }
     const list = $("lanAccessDevices");
@@ -442,7 +458,7 @@
     const reloadButton = $("lanAccessReload");
     if (reloadButton) reloadButton.addEventListener("click", () => { void refresh(); });
     const retryButton = $("lanAccessRetry");
-    if (retryButton) retryButton.addEventListener("click", () => { if (readFailed) void refresh(); });
+    if (retryButton) retryButton.addEventListener("click", () => { void refresh(); });
     const list = $("lanAccessDevices");
     if (list) list.addEventListener("click", (event) => {
       const id = deviceIdFromEvent(event);

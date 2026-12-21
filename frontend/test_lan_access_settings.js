@@ -131,6 +131,29 @@ function setup() {
   assert.equal(probe.window.LanAccessSettings.formatClock(0), "0:00");
   assert.equal(probe.window.LanAccessSettings.formatClock(-5), "0:00");
 
+  const binding = setup();
+  const candidate = enabledPayload().addresses[0];
+  const payload = (addresses) => enabledPayload({
+    listening: { active: !!addresses.length, addresses },
+    addresses: [candidate, { ip: "192.168.10.6", url: "http://192.168.10.6:8768/pair" }],
+  });
+  binding.respond(() => ({ body: payload([]) }));
+  await binding.mount();
+  assert.equal(binding.get("lanAccessToggle").checked, true);
+  assert.equal(binding.get("lanAccessPairing").hidden, true);
+  assert.equal(binding.get("lanAccessRetryRow").hidden, false);
+  assert.match(binding.get("lanAccessMessage").textContent, /监听/);
+  binding.respond(() => ({ body: payload([{ ip: candidate.ip, port: 8768 }]) }));
+  await binding.act(() => binding.get("lanAccessRetry").fire("click"));
+  assert.equal(binding.get("lanAccessPairing").hidden, false);
+  assert.match(binding.get("lanAccessAddresses").innerHTML, /192\.168\.10\.5/);
+  assert.doesNotMatch(binding.get("lanAccessAddresses").innerHTML, /192\.168\.10\.6/);
+  binding.respond(() => ({ body: payload([{ ip: candidate.ip, port: 8771 }]) }));
+  await binding.act(() => binding.get("lanAccessReload").fire("click"));
+  assert.equal(binding.get("lanAccessPairing").hidden, true);
+  assert.equal(binding.get("lanAccessAddresses").innerHTML, "");
+  assert.equal(binding.get("lanAccessCode").textContent, "");
+
   // 2. 打开设置页：默认关闭，只发一条 GET /api/lan/settings
   const off = setup();
   await off.mount();

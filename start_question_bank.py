@@ -531,6 +531,13 @@ def _migrations_already_applied() -> bool:
     return expected <= applied
 
 
+def _configure_lan_environment(web_env: dict[str, str], port: int) -> None:
+    """Both launchers use dynamic listeners, gated by the saved LAN switch."""
+    web_env["QB_SERVER_PORT"] = str(port)
+    mode = web_env.get("QB_LAN", os.environ.get("QB_LAN", "1")).strip().lower()
+    web_env["QB_LAN_DYNAMIC"] = "0" if mode in {"0", "false", "off"} else "1"
+
+
 def _runserver_command(port: int) -> list[str]:
     """桌面版启动参数。
 
@@ -1144,9 +1151,7 @@ def main() -> int:
         port = _available_port()
         url = f"http://127.0.0.1:{port}"
         service_url = url
-        web_env["QB_SERVER_PORT"] = str(port)
-        if os.environ.get("QB_LAN", "1").strip().lower() not in {"0", "false", "off"}:
-            web_env["QB_LAN_DYNAMIC"] = "1"
+        _configure_lan_environment(web_env, port)
         job = ChildJob()
         web_env.update(_start_companion_sidecar(base_env, job, processes, logs))
         web, log = _start(_runserver_command(port), web_env, "web.log")

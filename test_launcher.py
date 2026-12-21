@@ -19,6 +19,24 @@ import start_question_bank as launcher
 
 
 class LauncherTests(unittest.TestCase):
+    def test_lan_uses_actual_port_and_respects_opt_out(self):
+        with patch.dict(os.environ, {"QB_LAN": "1"}):
+            env = {"QB_SERVER_PORT": "8768"}
+            launcher._configure_lan_environment(env, 8771)
+            self.assertEqual(env, {"QB_SERVER_PORT": "8771", "QB_LAN_DYNAMIC": "1"})
+            for value in ("0", "false", " OFF "):
+                env["QB_LAN"] = value
+                launcher._configure_lan_environment(env, 8771)
+                self.assertEqual(env["QB_LAN_DYNAMIC"], "0")
+
+    def test_desktop_and_console_both_configure_lan_before_web_start(self):
+        for filename in ("app_window.py", "start_question_bank.py"):
+            source = Path(__file__).with_name(filename).read_text(encoding="utf-8")
+            with self.subTest(filename=filename):
+                port = source.index("port = " + ("launcher." if filename == "app_window.py" else "") + "_available_port()")
+                setup = source.index("_configure_lan_environment(web_env, port)", port)
+                self.assertLess(setup, source.index("web, log = ", port))
+
     def test_mineru_precheck_does_not_contact_undocumented_api(self):
         with patch.object(launcher.urllib.request, "urlopen") as network:
             self.assertIsNone(launcher._mineru_token_validity("test-token"))
