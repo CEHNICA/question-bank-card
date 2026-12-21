@@ -3,7 +3,7 @@
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="docs/assets/brand/readme-hero-dark.svg" />
   <source media="(prefers-color-scheme: light)" srcset="docs/assets/brand/readme-hero-light.svg" />
-  <img alt="题有据 TiYouJu — 把零散试卷，留成有据可查的数学历史" src="docs/assets/brand/readme-hero-light.svg" width="100%" />
+  <img alt="题有据 TiYouJu — 题有据，思有迹，岁月可回望。" src="docs/assets/brand/readme-hero-light.svg" width="100%" />
 </picture>
 
 <br />
@@ -21,15 +21,23 @@
   <a href="https://github.com/CEHNICA/question-bank-card/releases">Releases</a> ·
   <a href="docs/快速上手与常见问题.md">快速上手 & FAQ</a> ·
   <a href="docs/快捷键速查.md">快捷键速查</a> ·
-  <a href="CHANGELOG.md">更新记录</a>
+  <a href="CHANGELOG.md">更新记录</a> ·
+  <a href="PHILOSOPHY.md">设计哲学</a>
 </p>
 
 </div>
 
-> [!NOTE]
-> **为什么做「题有据」？**
-> 它不是一个催着你天天拼卷子的流水线组卷工具，而是一座**本地优先的个人数学历史档案库**。
-> Word、PDF、拍照卷收进本机，每道题都留住原卷出处、真实手写演算与变式脉络，经人工核验后长期沉淀；需要讲题、复盘或带走一份清晰讲义时，随时按需调取。
+**题有据**是一座本地优先的个人数学档案库。把 Word、PDF 和拍下的试卷收进电脑，日后翻到同一道题，仍能找到它在原卷上的位置，读到自己历次留下的手写演算。
+
+### 写给多年以后的你
+
+十年后，你又遇见那道几何题。这一次，你一眼就看出了该连哪两个点。
+
+翻开旧卷，才发现当年的你也画过这条线，后来又把它划掉了。图旁有一行小字，挤在页边。
+
+> 如果把这个点移到圆的另一边呢？
+
+你拿起笔，沿着圆弧，把那个点往前挪了挪。
 
 ## 真实界面一览
 
@@ -69,13 +77,13 @@
 <table>
   <tr>
     <td width="50%" valign="top">
-      <h3>1. 原卷证据与多源历史归档</h3>
+      <h3>拾遗 · 原卷证据与多源历史归档</h3>
       <p>
         支持 <code>.docx / .doc</code> 双轨直读（免 OCR 提取 OMML / MathType 公式与答案）以及 PDF / 拍照卷切题。纯本机毫秒级离线查重：同一道题在不同年份、不同学生卷子上反复出现时，题库只保留唯一干净题卡，历次原卷与手写演算全部沉淀进「核验证据」多标签栏。
       </p>
     </td>
     <td width="50%" valign="top">
-      <h3>2. <code>/eagle</code> 万题级档案工作台</h3>
+      <h3>回望 · <code>/eagle</code> 万题级档案工作台</h3>
       <p>
         内置连续虚拟滚动、KaTeX 缓存与 SQLite FTS5 全文检索，上万道题依旧秒开秒搜。<code>v3.6.0</code> 新增<strong>卡片 / 紧凑速览</strong>双视图切换、改标签/评星/答案原位锚定不跳顶、双击 Quick Look 放大审题，以及全站统一 <code>Ctrl+Z</code> 撤销服务；<code>v3.6.1</code> 补齐紧凑视图选中绿框与行内「展开」就地题卡，并支持 CLI / MCP 将清稿图写回题卡配图；<code>v3.6.2</code> 补上录题卡住时的进度与可点出口（停滞提示、跳过等待改为手工切题、文字模型提醒与「复制诊断信息」）；<code>v3.6.3</code> 选配图菜单新增「解析」（快捷键 <code>P</code>），并合入 MCP / CLI 工具分层、批量改草稿题、仅收档、清稿图暂存审阅与资料级交接单；<code>v3.6.4</code> 修复空选项 <code>D.</code>、欢迎页叠层、白板返回闪跳并新增伴学提示左手快捷键 <code>Q / W</code>，同时加固 P2 真模型工作台与无锚点解析配图同步；<code>v3.6.5</code> 单独区分内容安全审核 503 提示并透出服务商/模型、压缩伴学题图，同时优化进入白板与返回题库的卡顿。
       </p>
@@ -83,13 +91,13 @@
   </tr>
   <tr>
     <td width="50%" valign="top">
-      <h3>3. 手写白板、参数化几何与 OneNote</h3>
+      <h3>落笔 · 手写白板、参数化几何与 OneNote</h3>
       <p>
         内置全屏手写白板，适配 Wacom / 绘王 / XP-Pen / Surface 等数位板压感与矢量套索剪贴板；支持参数化几何图形（拖动端点、圆内接多边形吸附、向量箭头与手写 <code>✓ / ×</code> 批改），并支持与 OneNote 做题页双向深链回跳。
       </p>
     </td>
     <td width="50%" valign="top">
-      <h3>4. AI 助手 CLI / MCP 协同与按需导出</h3>
+      <h3>问道 · AI 助手 CLI / MCP 协同与按需导出</h3>
       <p>
         内置 <code>tiyouju</code> CLI 与 MCP 工具链（含配图版式与排版自检），可交由豆包、Claude Code、Codex、Cursor 辅助整理与伴学点拨，但 AI 永远无法越过人工核验覆盖已归档题面。需要带走资料时支持 Markdown 单题复制与 A4 / A3 双栏 PDF / Word 一致导出。
       </p>
@@ -205,3 +213,8 @@ irm https://github.com/CEHNICA/question-bank-card/releases/latest/download/insta
 ## 反馈、贡献与许可
 
 [提交 Issue](https://github.com/CEHNICA/question-bank-card/issues) · [参与贡献](CONTRIBUTING.md) · [安全报告](SECURITY.md) · [隐私政策](PRIVACY.md) · [AGPL-3.0 许可证](LICENSE)
+
+
+---
+
+<p align="center">倘若有一天，题有据也成为了历史，愿你依然能够打开自己的历史。</p>
