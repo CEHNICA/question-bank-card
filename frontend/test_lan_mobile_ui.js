@@ -60,4 +60,24 @@ const lanAccess = fs.readFileSync(path.join(__dirname, "..", "backend", "core", 
 assert.match(lanAccess, /_LIBRARY_IMAGE = re\.compile\(rf"\^\/api\/library\/\{_UUID\}\/\(\?:figures\|question-images\)\/\[A-Za-z0-9_\.-\]\+\$"\)/, "局域网允许读题图与配图");
 assert.match(lanAccess, /_LIBRARY_SOLUTION_IMAGE = re\.compile\(rf"\^\/api\/library\/\{_UUID\}\/solution-images\/\{_UUID\}\$"\)/, "局域网允许读解析配图");
 assert.match(app, /function readerUnavailable\(\)/, "桌面端读题不可用判定仍在（本测试顺带确认脚本未被破坏）");
+
+// ---- 平板：详情居中卡片、竖屏两列、白板页让出底栏、详情内可直接写/问 ----
+assert.match(js, /document\.documentElement\.dataset\.device = phone \? 'phone' : 'tablet';/, "按设备标记 phone/tablet 供样式区分");
+assert.match(html, /<body data-page="library">/, "初始页面标记为题库，供平板样式隐藏底栏");
+assert.match(html, /<button id="boardBack" hidden aria-label="返回题库">‹ 题库<\/button>/, "平板白板页有返回题库入口");
+assert.match(html, /<div class="row" id="detailActions" hidden><button id="detailAsk">问老师<\/button><button id="detailBoard" class="primary">写一写<\/button><\/div>/, "平板详情底部有问老师/写一写操作栏");
+assert.match(js, /\$\('boardBack'\)\.hidden = phone;/, "手机没有白板页，不显示返回题库");
+assert.match(js, /\$\('boardBack'\)\.onclick = \(\) => go\('library'\);/, "白板返回题库可用");
+assert.match(js, /\$\('detailActions'\)\.hidden = phone;/, "手机详情仍保持全屏阅读，不显示底部操作栏");
+assert.match(js, /\$\('detailAsk'\)\.hidden = phone \|\| tutorTab\.hidden;/, "未开启伴学时详情不显示问老师");
+assert.match(js, /\$\('detailBoard'\)\.onclick = \(\) => \{/, "详情里可直接进入写一写");
+assert.match(js, /\$\('detailAsk'\)\.onclick = \(\) => \{/, "详情里可直接进入问老师");
+assert.match(js, /if \(phone\) article\.append\(hint\);\s*\n\s*else actions\.prepend\(hint\);/, "平板把「点按查看详情」与操作按钮放在同一行");
+assert.match(js, /document\.body\.dataset\.page = next;/, "切换页面时同步 body[data-page]");
+assert.match(css, /@media \(min-width:900px\) \{\s*\n\s*#board:has\(#problem:not\(\[hidden\]\)\) \{ display:grid/, "只有横屏宽平板（≥900px）白板才左右分栏");
+assert.match(css, /html\[data-device=tablet\] #cards \{ grid-template-columns:repeat\(auto-fill,minmax\(min\(100%,340px\),1fr\)\) \}/, "竖屏平板题卡可排两列");
+assert.match(css, /html\[data-device=tablet\] #detail \{[^}]*width:min\(92vw,840px\);[^}]*height:fit-content;[^}]*max-height:88dvh;[^}]*margin:auto;/, "平板题目详情是居中的内容高度卡片");
+assert.match(css, /html\[data-device=tablet\] #detailBody \{[^}]*flex:0 1 auto;/, "平板详情正文按内容收缩，超出才滚动");
+assert.match(css, /html\[data-device=tablet\] body\[data-page=board\] nav \{ display:none \}/, "平板白板页隐藏底部导航把高度让给书写区");
+assert.match(css, /html\[data-device=phone\] #detailActions \{ display:none \}/, "手机样式兜底隐藏详情底部操作栏");
 console.log("lan mobile UI checks passed");

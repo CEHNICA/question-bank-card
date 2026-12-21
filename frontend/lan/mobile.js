@@ -7,8 +7,11 @@
   // or after the on-screen keyboard opens. This is a layout choice only.
   const phone = /iPhone|iPod|Windows Phone|Android.*Mobile/i.test(navigator.userAgent) ||
     Math.min(screen.width || innerWidth, screen.height || innerHeight) < 600;
+  // 平板沿用同一份页面，但题目详情收成居中卡片、题卡排两列、白板页让出底栏高度。
+  document.documentElement.dataset.device = phone ? 'phone' : 'tablet';
   const boardTab = document.querySelector('[data-view=board]');
   boardTab.hidden = phone;
+  $('boardBack').hidden = phone;
   $('attachment').hidden = phone;
   $('toBoard').textContent = phone ? '回到题库' : '回到白板';
   const canvas = $('ink');
@@ -141,10 +144,14 @@
     $('zoomImg').src = src;
     if (!$('zoom').open) $('zoom').showModal();
   }
+  let detailQuestion = null;
   function openDetail(q) {
+    detailQuestion = q;
     const body = $('detailBody');
     const source = q.source_filename || '题库';
     $('detailTitle').textContent = `${source} · 第 ${q.number ?? '?'} 题`;
+    $('detailActions').hidden = phone;
+    $('detailAsk').hidden = phone || tutorTab.hidden;
     const card = question(q);
     card.classList.add('detailCard');
     card.querySelectorAll('img').forEach(img => { img.onclick = () => openZoom(img.src); });
@@ -191,6 +198,17 @@
     if (!$('detail').open) $('detail').showModal();
   }
   $('detailClose').onclick = () => $('detail').close();
+  // 平板在详情里看完答案可以直接接着写或问老师，不必先关掉详情再找按钮。
+  $('detailBoard').onclick = () => {
+    const q = detailQuestion;
+    $('detail').close();
+    if (q) { select(q); go('board'); }
+  };
+  $('detailAsk').onclick = () => {
+    const q = detailQuestion;
+    $('detail').close();
+    if (q && !tutorTab.hidden) { select(q); go('tutor'); }
+  };
   $('zoomClose').onclick = () => $('zoom').close();
   $('zoom').onclick = event => { if (event.target === $('zoom')) $('zoom').close(); };
   function select(q) {
@@ -252,7 +270,8 @@
         const hint = document.createElement('span');
         hint.className = 'cardHint';
         hint.textContent = (sol.answer || sol.analysis || sol.figures.length) ? '点按查看答案与解析 ›' : '点按查看详情 ›';
-        article.append(hint);
+        if (phone) article.append(hint);
+        else actions.prepend(hint);
         // 手机上没有「写一写 / 问老师」按钮，点题卡就是打开详情；点题图先放大看原图。
         article.onclick = event => {
           if (event.target.closest('button')) return;
@@ -300,6 +319,7 @@
     if (!access.device || (next === 'board' && phone) || (next === 'tutor' && tutorTab.hidden)) return;
     finish();
     page = next;
+    document.body.dataset.page = next;
     for (const b of nav) {
       const view = b.dataset.view;
       $(view).hidden = next !== view;
@@ -317,6 +337,7 @@
   $('search').addEventListener('search', () => { clearTimeout(searchTimer); void load(); });
   $('more').onclick = () => load(true);
   $('questionToggle').onclick = () => showQuestion($('problem').hidden);
+  $('boardBack').onclick = () => go('library');
   $('blank').onclick = () => select(null);
   $('toBoard').onclick = () => go(phone ? 'library' : 'board');
 

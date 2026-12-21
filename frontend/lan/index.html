@@ -18,7 +18,7 @@
   <script defer src="/qb-card.js"></script>
   <script defer src="/lan/mobile.js"></script>
 </head>
-<body>
+<body data-page="library">
 <header><h1><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M5 4h14v16H5zM9 9h6m-6 4 2 2 4-4"/></svg>题有据</h1>
   <div class="row"><button id="connect" aria-label="连接状态，点按刷新连接" title="点按刷新连接">连接中</button>
   <button id="install" aria-label="更多：添加到桌面、全屏显示、从相册上传" title="更多">更多</button></div>
@@ -33,7 +33,7 @@
     <button id="more" hidden>加载更多</button>
   </section>
   <section id="board" hidden aria-label="白板写作">
-    <aside><div class="row"><button id="questionToggle" aria-expanded="true">收起题目</button>
+    <aside><div class="row"><button id="boardBack" hidden aria-label="返回题库">‹ 题库</button><button id="questionToggle" aria-expanded="true">收起题目</button>
       <button id="pages">电脑白板</button><button id="blank">空白练习</button></div>
       <div id="problem"></div>
     </aside>
@@ -93,6 +93,7 @@
 <dialog id="detail" aria-label="题目详情">
   <div class="row"><h2 id="detailTitle">题目详情</h2><button id="detailClose">关闭</button></div>
   <div id="detailBody"></div>
+  <div class="row" id="detailActions" hidden><button id="detailAsk">问老师</button><button id="detailBoard" class="primary">写一写</button></div>
 </dialog>
 <dialog id="zoom" aria-label="查看大图"><button id="zoomClose" aria-label="关闭大图">关闭</button><img id="zoomImg" alt="题目大图"></dialog>
 </body>
