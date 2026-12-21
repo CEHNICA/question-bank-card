@@ -2615,3 +2615,37 @@ button {
     transform: none !important;
   }
 }
+
+/* 时间与思考 */
+.hero h1, .memory h2, .memory blockquote, .wish {
+  font-family: "Songti SC", SimSun, "Noto Serif CJK SC", serif;
+  letter-spacing: .035em;
+}
+.hero .hero-accent-line { background: none; -webkit-text-fill-color: #24634f; }
+.memory {
+  position: relative;
+  background: radial-gradient(ellipse at 74% 35%, #214a41, #102c29 68%);
+  color: #faf9f6;
+  padding: clamp(56px, 8vw, 112px) 0;
+}
+.memory .container { display: grid; grid-template-columns: 1.15fr 1fr; align-items: center; gap: 36px; }
+.memory small { color: #edc684; letter-spacing: .25em; }
+.memory h2 { font-size: clamp(23px, 3vw, 42px); margin: 20px 0 32px; }
+.memory p { line-height: 2; margin-top: 16px; color: #d4e6df; }
+.memory blockquote { color: #edc684; font-size: clamp(17px, 2vw, 26px); margin: 20px 0; }
+.sketch { display: flex; flex-direction: column-reverse; align-items: center; text-align: center; }
+.sketch svg { width: min(100%, 390px); height: auto; }
+.sketch details { min-height: 124px; max-width: 360px; }
+.sketch summary { cursor: pointer; padding: 10px 20px; color: #edc684; border: 1px solid #edc68480; border-radius: 30px; width: fit-content; margin: auto; }
+.sketch details p { font-size: 14px; }
+.sketch details:not([open]) span:last-child, .sketch details[open] span:first-child { display: none; }
+.sketch .draft { opacity: 0; }
+.sketch details[open] + svg .draft { opacity: 1; }
+@media (prefers-reduced-motion: no-preference) {
+  .sketch .draft { transition: opacity .45s; }
+}
+.memory .wish { text-align: center; margin: 44px 16px 0; font-size: clamp(17px, 2vw, 24px); }
+@media (max-width: 800px) {
+  .memory .container { grid-template-columns: 1fr; }
+  .memory .wish { margin-top: 12px; }
+}
