@@ -37,6 +37,18 @@
     b.onclick = fn;
     return b;
   };
+  const icon = d => {
+    const svg = document.createElementNS('http://www.w3.org/2000/svg','svg');
+    svg.setAttribute('viewBox','0 0 24 24');
+    svg.setAttribute('aria-hidden','true');
+    svg.setAttribute('class','fico');
+    const p = document.createElementNS('http://www.w3.org/2000/svg','path');
+    p.setAttribute('d',d);
+    svg.append(p);
+    return svg;
+  };
+  const ICON_FOLDER = 'M3 7a2 2 0 0 1 2-2h5l2 3h7a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z';
+  const ICON_ALL = 'M4 4h6v6H4zM14 4h6v6h-6zM4 14h6v6H4zM14 14h6v6h-6z';
   async function api(path, body) {
     const controller = new AbortController();
     const multipart = body instanceof FormData;
@@ -297,6 +309,7 @@
             inline.hidden = !show;
             toggle.textContent = show ? '收起解析' : '查看解析';
             toggle.setAttribute('aria-expanded', String(show));
+            scheduleCardsLayout();
           });
           toggle.className = 'detailToggle';
           toggle.setAttribute('aria-expanded', 'false');
@@ -330,6 +343,7 @@
       const more = data.items.length > 0 && count < data.total;
       $('more').textContent = '加载更多';
       $('more').hidden = !more;
+      scheduleCardsLayout();
     } catch (e) {
       if (id === searchId) {
         $('libraryCount').textContent = '读取失败，请点右上角「已连接」重连。';
@@ -347,6 +361,55 @@
     }, {root: $('library'), rootMargin: '600px 0px'});
     moreObserver.observe($('more'));
   }
+  // 横屏平板题卡瀑布流：两到三列，每张卡按实际高度放进当前最矮的一列，
+  // 展开解析、图片加载或收起侧栏后都会重新排一次。手机和竖屏仍用 CSS 网格。
+  function cardsAreWaterfall() {
+    return !phone && matchMedia('(min-width:900px)').matches;
+  }
+  let cardLayoutFrame = 0;
+  function layoutCards() {
+    const box = $('cards');
+    const cards = [...box.children].filter(el => el.tagName === 'ARTICLE');
+    if (!cardsAreWaterfall() || !cards.length) {
+      box.classList.remove('masonry');
+      box.style.height = '';
+      for (const card of cards) { card.style.width = ''; card.style.transform = ''; }
+      return;
+    }
+    const width = box.clientWidth;
+    if (width <= 0) return;
+    const gap = 14;
+    const cols = Math.max(2, Math.min(3, Math.floor((width + gap) / 344)));
+    const cardWidth = (width - gap * (cols - 1)) / cols;
+    box.classList.add('masonry');
+    for (const card of cards) card.style.width = cardWidth + 'px';
+    const heights = cards.map(card => card.getBoundingClientRect().height);
+    const colY = new Array(cols).fill(0);
+    cards.forEach((card, index) => {
+      let col = 0;
+      for (let c = 1; c < cols; c++) if (colY[c] < colY[col] - 0.5) col = c;
+      card.style.transform = `translate(${(col * (cardWidth + gap)).toFixed(2)}px, ${colY[col].toFixed(2)}px)`;
+      colY[col] += heights[index] + gap;
+    });
+    box.style.height = (Math.max(...colY) - gap).toFixed(2) + 'px';
+  }
+  function scheduleCardsLayout() {
+    if (cardLayoutFrame) return;
+    cardLayoutFrame = requestAnimationFrame(() => { cardLayoutFrame = 0; layoutCards(); });
+  }
+  const cardResize = 'ResizeObserver' in window ? new ResizeObserver(scheduleCardsLayout) : null;
+  if (cardResize) cardResize.observe($('cards'));
+  if ('MutationObserver' in window) {
+    new MutationObserver(records => {
+      for (const record of records) {
+        for (const node of record.addedNodes) if (node.nodeType === 1 && node.tagName === 'ARTICLE') cardResize?.observe(node);
+        for (const node of record.removedNodes) if (node.nodeType === 1 && node.tagName === 'ARTICLE') cardResize?.unobserve(node);
+      }
+      scheduleCardsLayout();
+    }).observe($('cards'), { childList: true });
+  }
+  addEventListener('resize', scheduleCardsLayout);
+  matchMedia('(min-width:900px)').addEventListener?.('change', scheduleCardsLayout);
   function go(next) {
     if (!access.device || (next === 'board' && phone) || (next === 'tutor' && tutorTab.hidden)) return;
     finish();
@@ -620,7 +683,9 @@
   };
   // 弹层（手机/竖屏）和左侧常驻栏（横屏平板）共用同一份桌面文件夹树与渲染逻辑。
   function renderFolderTree(box, term) {
+    const side = box.id === 'sideFolderList';
     const all = button('全部题目', () => chooseFolder(null));
+    if (side) all.prepend(icon(ICON_ALL));
     if (!scope) { all.classList.add('allSelected'); all.setAttribute('aria-current', 'true'); }
     box.replaceChildren(all);
     const tree = folderTree;
@@ -651,6 +716,8 @@
       const selected = Boolean(scope && scope.path === path);
       if (selected) row.classList.add('selected');
       const selectFolder = button('',() => chooseFolder(item));
+      if (side) selectFolder.prepend(icon(ICON_FOLDER));
+      selectFolder.title = term ? path : node.name;
       const name = document.createElement('span');
       name.className = 'fname';
       name.textContent = term ? path : node.name;
@@ -709,11 +776,12 @@
     renderFolders();
     return folderTree;
   }
-  $('sideToggle').onclick = () => document.body.classList.add('side-collapsed');
+  $('sideToggle').onclick = () => { document.body.classList.add('side-collapsed'); scheduleCardsLayout(); };
   $('folder').onclick = async () => {
     // 横屏平板左侧已常驻文件夹栏；收起后再点「文件夹」把它展开，手机/竖屏仍开弹层。
     if (!phone && matchMedia('(min-width:900px)').matches) {
       document.body.classList.remove('side-collapsed');
+      scheduleCardsLayout();
       if (!folderTree) {
         $('sideFolderList').textContent = '正在读取电脑文件夹…';
         try { await loadFolderTree(); } catch(e) { $('sideFolderList').textContent = e.message; }
@@ -843,6 +911,7 @@
       if (id) void viewBoard(id);
     }
     await load();
+    scheduleCardsLayout();
     if (!phone) {
       $('sideFolderList').textContent = '正在读取文件夹…';
       void loadFolderTree().catch(e => { $('sideFolderList').textContent = e.message; });
