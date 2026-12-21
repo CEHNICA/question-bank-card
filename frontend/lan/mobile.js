@@ -49,6 +49,7 @@
   };
   const ICON_FOLDER = 'M3 7a2 2 0 0 1 2-2h5l2 3h7a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z';
   const ICON_ALL = 'M4 4h6v6H4zM14 4h6v6h-6zM4 14h6v6H4zM14 14h6v6h-6z';
+  const ICON_RECENT = 'M12 7v5l3.2 2M21 12a9 9 0 1 1-18 0 9 9 0 0 1 18 0z';
   async function api(path, body) {
     const controller = new AbortController();
     const multipart = body instanceof FormData;
@@ -118,6 +119,7 @@
     } catch {
       math(el, q.content?.stem || q.display_name || '暂无题面');
     }
+    el.querySelectorAll('img').forEach(img => { img.loading = 'lazy'; img.decoding = 'async'; });
     return el;
   }
   function showQuestion(show) {
@@ -151,9 +153,46 @@
       String(fig.anchor_host || '').toLowerCase() === 'analysis'
     ));
   }
+  // 题图大图查看：双指缩放、双击放大/还原、放大后单指拖动平移。
+  let zoomScale = 1, zoomX = 0, zoomY = 0;
+  let zoomGesture = null, lastZoomTap = 0;
+  const zoomPointers = new Map();
+  const zoomCenter = () => ({x: innerWidth / 2, y: innerHeight / 2});
+  function clampZoom() {
+    const img = $('zoomImg');
+    if (!img.naturalWidth || zoomScale <= 1) { if (zoomScale <= 1) { zoomScale = 1; zoomX = zoomY = 0; } return; }
+    const fit = Math.min(1, innerWidth / img.naturalWidth, innerHeight / img.naturalHeight);
+    const baseW = img.naturalWidth * fit, baseH = img.naturalHeight * fit;
+    const maxX = Math.max(0, (baseW * zoomScale) / 2 - innerWidth * 0.25);
+    const maxY = Math.max(0, (baseH * zoomScale) / 2 - innerHeight * 0.25);
+    zoomX = Math.max(-maxX, Math.min(maxX, zoomX));
+    zoomY = Math.max(-maxY, Math.min(maxY, zoomY));
+  }
+  function applyZoom() {
+    $('zoomImg').style.transform = zoomScale === 1 ? '' : `translate(${zoomX.toFixed(2)}px, ${zoomY.toFixed(2)}px) scale(${zoomScale.toFixed(4)})`;
+    $('zoomImg').classList.toggle('zoomed', zoomScale > 1.01);
+  }
+  function resetZoom() {
+    zoomScale = 1; zoomX = zoomY = 0; zoomGesture = null; zoomPointers.clear(); lastZoomTap = 0;
+    applyZoom();
+    $('zoomHint').hidden = false;
+  }
+  function zoomAt(clientX, clientY, nextScale) {
+    const c = zoomCenter();
+    const clamped = Math.max(1, Math.min(6, nextScale));
+    const px = (clientX - c.x - zoomX) / zoomScale;
+    const py = (clientY - c.y - zoomY) / zoomScale;
+    zoomScale = clamped;
+    zoomX = clientX - c.x - px * clamped;
+    zoomY = clientY - c.y - py * clamped;
+    clampZoom();
+    applyZoom();
+    $('zoomHint').hidden = zoomScale > 1.01;
+  }
   function openZoom(src) {
     if (!src) return;
     $('zoomImg').src = src;
+    resetZoom();
     if (!$('zoom').open) $('zoom').showModal();
   }
   function answerFigures(q, sol) {
@@ -213,7 +252,7 @@
     $('detailAsk').hidden = phone || tutorTab.hidden;
     const card = question(q);
     card.classList.add('detailCard');
-    card.querySelectorAll('img').forEach(img => { img.onclick = () => openZoom(img.src); });
+    card.querySelectorAll('img').forEach(img => { img.loading = 'eager'; img.onclick = () => openZoom(img.src); });
     body.replaceChildren(card, buildAnswerBox(q));
     body.scrollTop = 0;
     if (!$('detail').open) $('detail').showModal();
@@ -232,6 +271,80 @@
   };
   $('zoomClose').onclick = () => $('zoom').close();
   $('zoom').onclick = event => { if (event.target === $('zoom')) $('zoom').close(); };
+  $('zoom').addEventListener('close', resetZoom);
+  {
+    const img = $('zoomImg');
+    img.addEventListener('pointerdown', e => {
+      if (!img.src) return;
+      e.preventDefault();
+      try { img.setPointerCapture(e.pointerId); } catch { /* 某些浏览器不支持捕获 */ }
+      zoomPointers.set(e.pointerId, {x:e.clientX, y:e.clientY});
+      if (zoomPointers.size === 1) {
+        zoomGesture = {type:'tap', startX:e.clientX, startY:e.clientY, time:performance.now(), moved:false, tx:zoomX, ty:zoomY, lastX:e.clientX, lastY:e.clientY};
+      } else if (zoomPointers.size === 2) {
+        const pts = [...zoomPointers.values()];
+        const dist = Math.hypot(pts[0].x - pts[1].x, pts[0].y - pts[1].y) || 1;
+        zoomGesture = {type:'pinch', dist, mid:{x:(pts[0].x + pts[1].x) / 2, y:(pts[0].y + pts[1].y) / 2}, scale:zoomScale, tx:zoomX, ty:zoomY};
+        $('zoomHint').hidden = true;
+      }
+    });
+    img.addEventListener('pointermove', e => {
+      if (!zoomPointers.has(e.pointerId)) return;
+      zoomPointers.set(e.pointerId, {x:e.clientX, y:e.clientY});
+      if (zoomPointers.size === 2 && zoomGesture?.type === 'pinch') {
+        const pts = [...zoomPointers.values()];
+        const dist = Math.hypot(pts[0].x - pts[1].x, pts[0].y - pts[1].y) || 1;
+        const mid = {x:(pts[0].x + pts[1].x) / 2, y:(pts[0].y + pts[1].y) / 2};
+        const c = zoomCenter();
+        const nextScale = Math.max(1, Math.min(6, zoomGesture.scale * dist / zoomGesture.dist));
+        const bx = (zoomGesture.mid.x - c.x - zoomGesture.tx) / zoomGesture.scale;
+        const by = (zoomGesture.mid.y - c.y - zoomGesture.ty) / zoomGesture.scale;
+        zoomScale = nextScale;
+        zoomX = mid.x - c.x - bx * zoomScale;
+        zoomY = mid.y - c.y - by * zoomScale;
+        clampZoom();
+        applyZoom();
+      } else if (zoomPointers.size === 1 && zoomGesture) {
+        if (zoomGesture.type === 'tap') {
+          const dx = e.clientX - zoomGesture.startX, dy = e.clientY - zoomGesture.startY;
+          if (Math.hypot(dx, dy) > 6) {
+            zoomGesture.type = 'drag';
+            zoomGesture.tx = zoomX; zoomGesture.ty = zoomY;
+            zoomGesture.lastX = e.clientX; zoomGesture.lastY = e.clientY;
+            zoomGesture.moved = true;
+          }
+        } else if (zoomGesture.type === 'drag' && zoomScale > 1.01) {
+          zoomX = zoomGesture.tx + (e.clientX - zoomGesture.lastX);
+          zoomY = zoomGesture.ty + (e.clientY - zoomGesture.lastY);
+          clampZoom();
+          applyZoom();
+          $('zoomHint').hidden = true;
+        }
+      }
+    });
+    const endZoomPointer = e => {
+      if (!zoomPointers.has(e.pointerId)) return;
+      zoomPointers.delete(e.pointerId);
+      if (zoomPointers.size === 1) {
+        const [p] = [...zoomPointers.values()];
+        zoomGesture = {type:'drag', tx:zoomX, ty:zoomY, lastX:p.x, lastY:p.y};
+        return;
+      }
+      if (zoomPointers.size === 0) {
+        if (e.type === 'pointerup' && zoomGesture?.type === 'tap' && !zoomGesture.moved && performance.now() - zoomGesture.time < 260) {
+          const now = performance.now();
+          if (now - lastZoomTap < 330) {
+            zoomAt(e.clientX, e.clientY, zoomScale > 1.01 ? 1 : 2.5);
+            lastZoomTap = 0;
+          } else lastZoomTap = now;
+        }
+        zoomGesture = null;
+      }
+    };
+    img.addEventListener('pointerup', endZoomPointer);
+    img.addEventListener('pointercancel', endZoomPointer);
+    img.addEventListener('dblclick', e => e.preventDefault());
+  }
   function select(q) {
     const key = 'tyj.ink.1.' + access.device.id + '.' + (q?.id || 'empty');
     if (target === key) return;
@@ -256,6 +369,7 @@
   }
   const label = q => q ? (q.source_filename || '题库') + ' · 第 ' + q.number + ' 题' : '空白练习';
   let loadingMore = false;
+  let loadedQuestions = [];
   async function load(append = false) {
     if (append && loadingMore) return;
     const id = ++searchId;
@@ -272,8 +386,10 @@
       const data = await api('/api/library?bulk=1&limit=16&sort=display&offset=' + offset +
         '&q=' + encodeURIComponent($('search').value.trim()) + scopeQuery());
       if (id !== searchId) return;
-      if (!append) { $('cards').replaceChildren(); $('library').scrollTop = 0; }
+      const scrollBefore = append ? $('library').scrollTop : 0;
+      if (!append) { $('cards').replaceChildren(); $('library').scrollTop = 0; loadedQuestions = []; }
       for (const q of data.items) {
+        loadedQuestions.push(q);
         const article = document.createElement('article');
         const actions = document.createElement('div');
         actions.className = 'actions';
@@ -344,6 +460,7 @@
       $('more').textContent = '加载更多';
       $('more').hidden = !more;
       scheduleCardsLayout();
+      if (append) requestAnimationFrame(() => { $('library').scrollTop = scrollBefore; });
     } catch (e) {
       if (id === searchId) {
         $('libraryCount').textContent = '读取失败，请点右上角「已连接」重连。';
@@ -361,10 +478,10 @@
     }, {root: $('library'), rootMargin: '600px 0px'});
     moreObserver.observe($('more'));
   }
-  // 横屏平板题卡瀑布流：两到三列，每张卡按实际高度放进当前最矮的一列，
-  // 展开解析、图片加载或收起侧栏后都会重新排一次。手机和竖屏仍用 CSS 网格。
+  // 平板题卡瀑布流：横屏两到三列、竖屏/分屏两列，每张卡按实际高度放进当前最矮的一列，
+  // 展开解析、图片加载或收起侧栏后都会重新排一次。手机仍用单列 CSS 网格。
   function cardsAreWaterfall() {
-    return !phone && matchMedia('(min-width:900px)').matches;
+    return !phone && innerWidth >= 600;
   }
   let cardLayoutFrame = 0;
   function layoutCards() {
@@ -410,9 +527,11 @@
   }
   addEventListener('resize', scheduleCardsLayout);
   matchMedia('(min-width:900px)').addEventListener?.('change', scheduleCardsLayout);
+  matchMedia('(min-width:600px)').addEventListener?.('change', scheduleCardsLayout);
   function go(next) {
     if (!access.device || (next === 'board' && phone) || (next === 'tutor' && tutorTab.hidden)) return;
     finish();
+    if (next !== 'board') setBoardFocus(false);
     page = next;
     document.body.dataset.page = next;
     for (const b of nav) {
@@ -422,14 +541,21 @@
       else b.removeAttribute('aria-current');
     }
     if (next === 'board') resize();
+    if (next === 'library') scheduleCardsLayout();
     if (next === 'tutor') renderChat();
   }
   nav.forEach(b => { b.onclick = () => go(b.dataset.view); });
   $('search').oninput = () => {
     clearTimeout(searchTimer);
     searchTimer = setTimeout(() => load(), 260);
+    clearTimeout(folderSearchTimer);
+    folderSearchTimer = setTimeout(renderFolders, 100);
   };
-  $('search').addEventListener('search', () => { clearTimeout(searchTimer); void load(); });
+  $('search').addEventListener('search', () => {
+    clearTimeout(searchTimer); clearTimeout(folderSearchTimer);
+    renderFolders();
+    void load();
+  });
   $('more').onclick = () => load(true);
   $('questionToggle').onclick = () => showQuestion($('problem').hidden);
   $('boardBack').onclick = () => go('library');
@@ -501,6 +627,10 @@
       }));
       if (before !== strokes.length) redraw();
     } else {
+      if (ev.pointerType === 'pen' && ev.pressure > 0 && ev.type !== 'pointerup') {
+        const pressure = Math.max(0.2, Math.min(1, ev.pressure));
+        active.stroke.width = Math.round(widths[size] * (0.55 + pressure * 0.9) * 100) / 100;
+      }
       const points = active.stroke.points;
       const last = points[points.length-1];
       if (last && last[0] === x && last[1] === y) return;
@@ -509,7 +639,12 @@
     }
   }
   canvas.onpointerdown = e => {
-    if (active || !target || (penOnly && e.pointerType !== 'pen')) return;
+    if (active || !target) return;
+    if (e.pointerType === 'pen' && !penOnly) {
+      setPenOnly(true);
+      say('已识别手写笔，自动忽略手掌触摸。');
+    }
+    if (penOnly && e.pointerType !== 'pen') return;
     e.preventDefault();
     canvas.setPointerCapture(e.pointerId);
     active = {id:e.pointerId,erase:erasing || e.button === 5,
@@ -538,24 +673,79 @@
   }
   $('pen').onclick = () => tool(false);
   $('eraser').onclick = () => tool(true);
-  $('undo').onclick = () => { if (strokes.length) { redo.push(strokes.pop()); redraw(); store(); } };
-  $('redo').onclick = () => { if (redo.length) { strokes.push(redo.pop()); redraw(); store(); } };
+  function setPenOnly(on) {
+    penOnly = Boolean(on);
+    $('stylus').setAttribute('aria-pressed', String(penOnly));
+    $('pen').textContent = penOnly ? '手写笔' : '笔';
+  }
+  const colorNames = ['墨黑','蓝色','红色'];
+  const sizeNames = ['细笔','中笔','粗笔'];
+  function setColor(index) {
+    color = ((index % colors.length) + colors.length) % colors.length;
+    $('pen').style.color = $('color').style.color = colors[color];
+    $('color').textContent = colorNames[color];
+    document.querySelectorAll('.swatch').forEach(b => b.setAttribute('aria-pressed', String(Number(b.dataset.color) === color)));
+    tool(false);
+  }
+  function setSize(index) {
+    size = ((index % 3) + 3) % 3;
+    $('size').textContent = sizeNames[size];
+    document.querySelectorAll('.sizeDot').forEach(b => b.setAttribute('aria-pressed', String(Number(b.dataset.size) === size)));
+    tool(false);
+  }
+  // 撤销/重做：轻点一次，长按约 0.4 秒后连续执行。
+  function repeatPress(el, fn) {
+    let delay = 0, interval = 0, fired = false;
+    const stop = () => { clearTimeout(delay); clearInterval(interval); delay = interval = 0; };
+    el.addEventListener('pointerdown', e => {
+      if (e.button > 0) return;
+      fired = false;
+      stop();
+      delay = setTimeout(() => { fired = true; fn(); interval = setInterval(fn, 110); }, 420);
+    });
+    ['pointerup','pointercancel','pointerleave'].forEach(name => el.addEventListener(name, stop));
+    el.addEventListener('click', e => {
+      if (fired) { e.preventDefault(); fired = false; return; }
+      fn();
+    });
+  }
+  repeatPress($('undo'), () => { if (strokes.length) { redo.push(strokes.pop()); redraw(); store(); } });
+  repeatPress($('redo'), () => { if (redo.length) { strokes.push(redo.pop()); redraw(); store(); } });
+  document.querySelectorAll('.swatch').forEach(b => { b.onclick = () => setColor(Number(b.dataset.color)); });
+  document.querySelectorAll('.sizeDot').forEach(b => { b.onclick = () => setSize(Number(b.dataset.size)); });
+  setColor(0);
+  setSize(1);
   $('options').onclick = () => {
     $('penOptions').hidden = !$('penOptions').hidden;
     $('options').setAttribute('aria-expanded',String(!$('penOptions').hidden));
   };
-  $('stylus').onclick = () => {
-    penOnly = !penOnly;
-    $('stylus').setAttribute('aria-pressed',String(penOnly));
-    $('pen').textContent = penOnly ? '手写笔' : '笔';
-  };
-  $('color').onclick = () => {
-    color = (color + 1) % colors.length;
-    $('pen').style.color = $('color').style.color = colors[color];
-    $('color').textContent = ['墨黑','蓝色','红色'][color];
-    tool(false);
-  };
-  $('size').onclick = () => { size = (size+1)%3; $('size').textContent = ['细笔','中笔','粗笔'][size]; tool(false); };
+  $('stylus').onclick = () => setPenOnly(!penOnly);
+  $('color').onclick = () => setColor((color + 1) % colors.length);
+  $('size').onclick = () => setSize((size + 1) % 3);
+  function setBoardFocus(on) {
+    const active = Boolean(on);
+    document.body.classList.toggle('board-focus', active);
+    $('focusBoard').setAttribute('aria-pressed', String(active));
+    $('focusBoard').textContent = active ? '退出专注' : '专注书写';
+    if (page === 'board') requestAnimationFrame(() => { resize(); scheduleCardsLayout(); });
+  }
+  $('focusBoard').onclick = () => setBoardFocus(!document.body.classList.contains('board-focus'));
+  // 白板左侧边缘（题目栏）向右滑：返回题库。
+  let boardEdgeSwipe = null;
+  $('board').addEventListener('touchstart', e => {
+    if (page !== 'board' || e.touches.length !== 1) { boardEdgeSwipe = null; return; }
+    const t = e.touches[0];
+    const edgeTarget = e.target.closest('#board > aside') || e.target === $('board');
+    boardEdgeSwipe = t.clientX <= 24 && edgeTarget ? {x:t.clientX, y:t.clientY} : null;
+  }, {passive:true});
+  $('board').addEventListener('touchend', e => {
+    if (!boardEdgeSwipe) return;
+    const t = e.changedTouches[0];
+    const dx = t.clientX - boardEdgeSwipe.x, dy = Math.abs(t.clientY - boardEdgeSwipe.y);
+    boardEdgeSwipe = null;
+    if (dx > 80 && dy < 50) go('library');
+  }, {passive:true});
+  $('board').addEventListener('touchcancel', () => { boardEdgeSwipe = null; }, {passive:true});
   $('clear').onclick = () => {
     if (strokes.length && window.confirm('清空当前设备的这页草稿？电脑白板不受影响。')) {
       redo = strokes.slice().reverse(); strokes = []; resize(); store();
@@ -661,20 +851,36 @@
   });
   // The same folder tree and membership rules as the desktop. Filtering and
   // pagination stay on the computer, including descendants and moved papers.
-  let scope = null, folderTree = null;
+  let scope = null, folderTree = null, folderSearchTimer;
+  const RECENT_KEY = 'tyj.recentFolders.1';
+  const collapsedGroups = new Set();
+  let recentFolders = [];
+  try {
+    const stored = JSON.parse(localStorage.getItem(RECENT_KEY) || '[]');
+    if (Array.isArray(stored)) recentFolders = stored.filter(r => r && typeof r.path === 'string').slice(0,5);
+  } catch { recentFolders = []; }
+  function rememberFolder(value) {
+    if (!value || !value.path) return;
+    const item = {id:value.id, path:value.path, section:value.section || '', sub:value.sub || ''};
+    recentFolders = [item, ...recentFolders.filter(r => r.path !== item.path)].slice(0,5);
+    try { localStorage.setItem(RECENT_KEY, JSON.stringify(recentFolders)); } catch { /* 私密窗口等存储不可用时仅本次会话有效 */ }
+  }
   const scopeQuery = () => scope ? '&' + new URLSearchParams({
     mobile_folder:scope.id, mobile_section:scope.section || '', mobile_subsection:scope.sub || ''
   }) : '';
   function chooseFolder(value) {
+    if (value && value.path) rememberFolder(value);
     scope = value;
     $('scope').hidden = !scope;
     $('scope').textContent = scope ? scope.path + '  ×' : '';
     $('scope').title = '清除文件夹筛选';
     $('search').value = '';
     clearTimeout(searchTimer);
+    clearTimeout(folderSearchTimer);
     $('folders').close();
     renderFolders();
     $('cards').replaceChildren();
+    loadedQuestions = [];
     void load();
   }
   const folderCount = node => {
@@ -751,25 +957,74 @@
       }
       if (branch.childElementCount) parent.append(branch);
     }
-    const group = (title,nodes) => {
+    const recentRow = recent => {
+      const row = document.createElement('div');
+      row.className = 'folderRow';
+      const selected = Boolean(scope && scope.path === recent.path);
+      if (selected) row.classList.add('selected');
+      const btn = button('', () => chooseFolder(recent));
+      if (side) btn.prepend(icon(ICON_RECENT));
+      btn.title = recent.path;
+      const name = document.createElement('span');
+      name.className = 'fname';
+      name.textContent = recent.path.split(' / ').pop();
+      btn.append(name);
+      btn.setAttribute('aria-label', '最近打开：' + recent.path);
+      if (selected) btn.setAttribute('aria-current', 'true');
+      row.append(btn);
+      return row;
+    };
+    const addSection = (title, key, fill) => {
       const el = document.createElement('section');
       el.className = 'group';
-      nodes.forEach(node => render(el,node));
+      fill(el);
       if (!el.childElementCount) return;
+      const collapsed = !term && collapsedGroups.has(key);
+      el.hidden = collapsed;
       const head = document.createElement('h3');
-      head.textContent = title;
-      box.append(head,el);
+      head.className = 'group-' + key;
+      head.setAttribute('role', 'button');
+      head.tabIndex = 0;
+      head.setAttribute('aria-expanded', String(!collapsed));
+      const label = document.createElement('span');
+      label.textContent = title;
+      const line = document.createElement('span');
+      line.className = 'gline';
+      const chev = document.createElement('span');
+      chev.className = 'gchev';
+      chev.setAttribute('aria-hidden', 'true');
+      chev.textContent = '▾';
+      head.append(label, line, chev);
+      const apply = () => {
+        const hide = !term && collapsedGroups.has(key);
+        el.hidden = hide;
+        head.setAttribute('aria-expanded', String(!hide));
+      };
+      const toggle = () => {
+        if (term) return;
+        if (collapsedGroups.has(key)) collapsedGroups.delete(key);
+        else collapsedGroups.add(key);
+        apply();
+      };
+      head.onclick = toggle;
+      head.onkeydown = event => {
+        if (event.key === 'Enter' || event.key === ' ') { event.preventDefault(); toggle(); }
+      };
+      box.append(head, el);
     };
-    group('我的文件夹',[...tree.user_folders,...tree.root_placed_docs]);
-    for (const [key,name] of [['papers','试卷'],['books','教辅']]) {
+    if (side && !term && recentFolders.length) {
+      addSection('最近打开', 'recent', el => recentFolders.forEach(item => el.append(recentRow(item))));
+    }
+    addSection('我的文件夹', 'user', el => [...tree.user_folders, ...tree.root_placed_docs].forEach(node => render(el, node)));
+    for (const [key, name] of [['papers','试卷'], ['books','教辅']]) {
       const roots = docs.filter(doc => doc.effective_parent === 'group:' + key && (doc.folder_count || doc.subfolders?.length));
-      group(name,[...tree[key+'_group_subfolders'],...roots]);
+      addSection(name, key, el => [...tree[key+'_group_subfolders'], ...roots].forEach(node => render(el, node)));
     }
     if (box.childElementCount === 1) box.append(term ? '没有匹配的文件夹。' : '电脑上暂无文件夹。');
   }
   function renderFolders() {
     renderFolderTree($('folderList'), $('findFolder').value.trim().toLowerCase());
-    renderFolderTree($('sideFolderList'), '');
+    renderFolderTree($('sideFolderList'), $('search').value.trim().toLowerCase());
   }
   async function loadFolderTree() {
     folderTree = (await api('/api/library/folders')).tree;
@@ -788,7 +1043,7 @@
       }
       return;
     }
-    $('findFolder').value = '';
+    $('findFolder').value = $('search').value.trim();
     $('folders').showModal();
     $('folderList').textContent = '正在读取电脑文件夹…';
     try { await loadFolderTree(); } catch(e) { $('folderList').textContent = e.message; }
@@ -901,6 +1156,44 @@
   };
   $('dismissPhoto').onclick = () => $('receive').close();
   $('retryPhoto').onclick = () => uploadPhoto(selectedFile);
+
+  // 键盘快捷键：Esc 关详情/退出专注/返回题库，左右方向键切题，空格与 PageUp/PageDown 翻页。
+  document.addEventListener('keydown', event => {
+    if (event.defaultPrevented || event.ctrlKey || event.metaKey || event.altKey) return;
+    const el = event.target;
+    const tag = el?.tagName;
+    if (tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT' || el?.isContentEditable) {
+      if (event.key === 'Escape') el.blur();
+      return;
+    }
+    if (event.key === 'Escape') {
+      if (document.querySelector('dialog[open]')) return; // 浏览器原生关闭对话框；大图会在 close 事件里复位缩放
+      if (document.body.classList.contains('board-focus')) { event.preventDefault(); setBoardFocus(false); return; }
+      if (page === 'board') { event.preventDefault(); go('library'); }
+      return;
+    }
+    if ($('detail').open && detailQuestion && (event.key === 'ArrowLeft' || event.key === 'ArrowRight')) {
+      const index = loadedQuestions.findIndex(q => q.id === detailQuestion.id);
+      if (index < 0) return;
+      const next = loadedQuestions[index + (event.key === 'ArrowRight' ? 1 : -1)];
+      if (next) { event.preventDefault(); openDetail(next); }
+      return;
+    }
+    if (event.key === ' ' || event.key === 'PageDown' || event.key === 'PageUp') {
+      if (event.key === ' ' && (tag === 'BUTTON' || tag === 'A' || tag === 'SUMMARY')) return;
+      if ($('zoom').open) return;
+      const up = event.key === 'PageUp' || event.shiftKey;
+      if ($('detail').open) {
+        if (event.key === ' ' && tag === 'BUTTON') return;
+        event.preventDefault();
+        $('detailBody').scrollBy({top:(up ? -1 : 1) * $('detailBody').clientHeight * 0.85, behavior:'smooth'});
+        return;
+      }
+      if (document.querySelector('dialog[open]') || page !== 'library') return;
+      event.preventDefault();
+      $('library').scrollBy({top:(up ? -1 : 1) * $('library').clientHeight * 0.85, behavior:'smooth'});
+    }
+  });
 
   async function start() {
     if (!await connect()) return;

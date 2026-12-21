@@ -30,7 +30,7 @@
       <div class="sideHead"><h3><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3 7a2 2 0 0 1 2-2h5l2 3h7a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z"/></svg>文件夹</h3><button id="sideToggle" type="button" aria-label="收起文件夹栏" title="收起文件夹栏">‹</button></div>
       <div id="sideFolderList" class="folderList"></div>
     </aside>
-    <div class="search"><button id="folder" aria-label="打开文件夹"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3 6V4h7l2 3h9v13H3zM3 10h18"/></svg>文件夹</button><input type="search" id="search" placeholder="搜索题目" aria-label="搜索题库" enterkeyhint="search"></div>
+    <div class="search"><button id="folder" aria-label="打开文件夹"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3 6V4h7l2 3h9v13H3zM3 10h18"/></svg>文件夹</button><input type="search" id="search" placeholder="搜索题目或文件夹" aria-label="搜索题库与文件夹" enterkeyhint="search"></div>
     <button id="scope" hidden></button>
     <div id="libraryCount" class="meta" aria-live="polite"></div>
     <div id="cards"></div>
@@ -44,8 +44,11 @@
     <div class="writing">
       <div class="tools">
         <button id="pen" aria-pressed="true">笔</button><button id="eraser" aria-pressed="false">擦除</button>
+        <span class="brushGroup" role="group" aria-label="笔色"><button class="swatch" data-color="0" aria-label="墨黑" aria-pressed="true"></button><button class="swatch" data-color="1" aria-label="蓝色" aria-pressed="false"></button><button class="swatch" data-color="2" aria-label="红色" aria-pressed="false"></button></span>
+        <span class="brushGroup" role="group" aria-label="笔粗细"><button class="sizeDot" data-size="0" aria-label="细笔" aria-pressed="false"></button><button class="sizeDot" data-size="1" aria-label="中笔" aria-pressed="true"></button><button class="sizeDot" data-size="2" aria-label="粗笔" aria-pressed="false"></button></span>
         <button id="undo" aria-label="撤销">↶</button><button id="redo" aria-label="重做">↷</button>
         <button id="options" aria-expanded="false">更多</button>
+        <button id="focusBoard" aria-pressed="false">专注书写</button>
       </div>
       <div class="row" id="penOptions" hidden>
         <button id="color">换笔色</button><button id="size">中笔</button><button id="stylus" aria-pressed="false">仅手写笔</button>
@@ -99,6 +102,6 @@
   <div id="detailBody"></div>
   <div class="row" id="detailActions" hidden><button id="detailAsk">问老师</button><button id="detailBoard" class="primary">写一写</button></div>
 </dialog>
-<dialog id="zoom" aria-label="查看大图"><button id="zoomClose" aria-label="关闭大图">关闭</button><img id="zoomImg" alt="题目大图"></dialog>
+<dialog id="zoom" aria-label="查看大图"><button id="zoomClose" aria-label="关闭大图">关闭</button><span id="zoomHint" aria-hidden="true">双指缩放 · 双击放大 · 拖动平移</span><img id="zoomImg" alt="题目大图"></dialog>
 </body>
 </html>
