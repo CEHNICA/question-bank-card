@@ -62,7 +62,7 @@
   </tr>
 </table>
 
-## Core Capabilities · `v3.7.1`
+## Core Capabilities · `v3.7.2`
 
 <table>
   <tr>
@@ -108,7 +108,7 @@ flowchart LR
 
 ## Quick Start
 
-1. **Install on Windows 10 / 11**: Download `TiYouJu-Setup-3.7.1.exe` (recommended, per-user, no admin required) or `QuestionBankCard-3.7.1-portable.zip` from [tiyouju.com](https://tiyouju.com) or [GitHub Releases](https://github.com/CEHNICA/question-bank-card/releases/latest), or run:
+1. **Install on Windows 10 / 11**: Download `TiYouJu-Setup-3.7.2.exe` (recommended, per-user, no admin required) or `QuestionBankCard-3.7.2-portable.zip` from [tiyouju.com](https://tiyouju.com) or [GitHub Releases](https://github.com/CEHNICA/question-bank-card/releases/latest), or run:
 
 ```powershell
 irm https://github.com/CEHNICA/question-bank-card/releases/latest/download/install.ps1 | iex
@@ -132,7 +132,7 @@ TiYouJu binds only to localhost (`127.0.0.1`) by default; non-loopback LAN liste
 
 ```powershell
 .\dev.ps1 -Task check
-.\dev.ps1 -Task build -Version 3.7.1
+.\dev.ps1 -Task build -Version 3.7.2
 ```
 
 </details>
@@ -142,7 +142,7 @@ TiYouJu binds only to localhost (`127.0.0.1`) by default; non-loopback LAN liste
 
 <br />
 
-Public `3.7.1` installers are currently unsigned. See [CODE_SIGNING_POLICY.md](CODE_SIGNING_POLICY.md) and [PRIVACY.md](PRIVACY.md) for signing roadmap and verification details. Never attach real student PII, `.sqlite3` databases, or API keys to public issues.
+Public `3.7.2` installers are currently unsigned. See [CODE_SIGNING_POLICY.md](CODE_SIGNING_POLICY.md) and [PRIVACY.md](PRIVACY.md) for signing roadmap and verification details. Never attach real student PII, `.sqlite3` databases, or API keys to public issues.
 
 </details>
 

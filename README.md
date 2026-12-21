@@ -72,7 +72,7 @@
 
 <p align="right"><sub>所有截图均采自本机实跑环境，隐私脱敏说明见 <a href="docs/assets/screenshots/README.md">截图与演示说明</a>。</sub></p>
 
-## 核心能力 · `v3.7.1`
+## 核心能力 · `v3.7.2`
 
 <table>
   <tr>
@@ -120,8 +120,8 @@ flowchart LR
 
 ### 1. Windows 安装与启动
 
-- **图形安装版（推荐）**：前往 [题有据官网](https://tiyouju.com) 或 [GitHub Releases](https://github.com/CEHNICA/question-bank-card/releases/latest) 下载 `TiYouJu-Setup-3.7.1.exe`（当前用户安装、无需管理员、支持覆盖升级，卸载保留本地题库）。
-- **免安装便携版**：下载 `QuestionBankCard-3.7.1-portable.zip` 解压即用，与安装版共用本机用户数据目录。
+- **图形安装版（推荐）**：前往 [题有据官网](https://tiyouju.com) 或 [GitHub Releases](https://github.com/CEHNICA/question-bank-card/releases/latest) 下载 `TiYouJu-Setup-3.7.2.exe`（当前用户安装、无需管理员、支持覆盖升级，卸载保留本地题库）。
+- **免安装便携版**：下载 `QuestionBankCard-3.7.2-portable.zip` 解压即用，与安装版共用本机用户数据目录。
 - **PowerShell 一行安装**：
 
 ```powershell
@@ -171,7 +171,7 @@ irm https://github.com/CEHNICA/question-bank-card/releases/latest/download/insta
 .\dev.ps1 -Task check
 
 # 本地构建隔离打包目录与 Inno Setup 安装包（需与 backend/core/version.py 一致）
-.\dev.ps1 -Task build -Version 3.7.1
+.\dev.ps1 -Task build -Version 3.7.2
 ```
 
 更多说明见 [开发环境说明](docs/开发环境.md) 与 [CONTRIBUTING.md](CONTRIBUTING.md)。
@@ -206,7 +206,7 @@ irm https://github.com/CEHNICA/question-bank-card/releases/latest/download/insta
 
 <br />
 
-当前公开的 `3.7.1` 安装包尚未数字签名。仓库已预留 SignPath 接口，但配置接口不等于已获得签名证书。详细构建与签名策略见 [CODE_SIGNING_POLICY.md](CODE_SIGNING_POLICY.md) 与 [PRIVACY.md](PRIVACY.md)。
+当前公开的 `3.7.2` 安装包尚未数字签名。仓库已预留 SignPath 接口，但配置接口不等于已获得签名证书。详细构建与签名策略见 [CODE_SIGNING_POLICY.md](CODE_SIGNING_POLICY.md) 与 [PRIVACY.md](PRIVACY.md)。
 
 提交公开 Issue 或讨论时，请勿附带真实学生姓名 / 手写隐私信息、本地题库 `.sqlite3`、运行日志或任何 API 密钥。
 
