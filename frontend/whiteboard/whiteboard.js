@@ -12123,7 +12123,6 @@
   function syncPersonaUI() {
     const displayLabel = String(state.companionApi?.custom_persona_name || '').trim() || TEACHER_COPY.label;
     if (els.personaPillText) els.personaPillText.textContent = displayLabel;
-    if (els.askInput) els.askInput.placeholder = `跟${displayLabel}聊聊这题…（按 C 聚焦）`;
     syncAvatarUI();
   }
 
@@ -12254,26 +12253,8 @@
   function syncBrainPillUI() {
     if (!els.brainBtn) return;
     const api = state.companionApi || {};
-    const dualMode = String(api.dual_mode || 'dual');
-    const pillLabel = dualMode === 'fast_only'
-      ? '仅快脑'
-      : dualMode === 'deep_only'
-        ? '仅慢脑'
-        : '双脑';
-    if (els.brainPillText) {
-      els.brainPillText.textContent = pillLabel;
-    }
-    const fastReady = Boolean(api.fast_brain?.ready);
-    const slowReady = Boolean(api.deep_brain?.ready);
-    const isUnready = !api.api_ready;
-    els.brainBtn.classList.toggle('is-unready', isUnready);
-    const fastDesc = dualMode === 'deep_only'
-      ? '已关闭'
-      : (fastReady && api.fast_brain?.model ? api.fast_brain.model : '未就绪');
-    const slowDesc = dualMode === 'fast_only'
-      ? '已关闭'
-      : (slowReady && api.deep_brain?.model ? api.deep_brain.model : '未测通');
-    els.brainBtn.dataset.tip = `快脑：${fastDesc} · 慢脑：${slowDesc}（点击切换）`;
+    els.brainBtn.classList.toggle('is-unready', !api.api_ready);
+    els.brainBtn.dataset.tip = api.api_ready ? '模型设置' : '请配置伴学模型';
   }
 
   const WB_CUSTOM_MODEL_OPT = '__custom__';
@@ -13184,17 +13165,6 @@
         renderCompanionRichText(sg, msgText);
       }
       body.appendChild(sg);
-
-      if (!tip.streaming && !tip.isLocalSystem && (tip.routeModel || tip.routeBrainLabel)) {
-        const routeMetaEl = document.createElement('div');
-        routeMetaEl.className = 'wb-tip-route-meta';
-        const parts = [];
-        if (tip.routeBrainLabel) parts.push(tip.routeBrainLabel);
-        if (tip.routeModel) parts.push(tip.routeModel);
-        routeMetaEl.textContent = parts.join(' · ');
-        if (tip.routeReason) routeMetaEl.title = tip.routeReason;
-        body.appendChild(routeMetaEl);
-      }
 
       if (isCompanionStickersEnabled() && !tip.streaming && !tip.deepPending && tip.sticker && window.WhiteboardStickers) {
         const stickerEl = window.WhiteboardStickers.createStickerElement(tip.sticker);

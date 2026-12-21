@@ -260,6 +260,10 @@
         state.statusText = `${pluginName || pluginId} 发现新版 v${res.latest_version}，点击「更新至 v${res.latest_version}」即可在线升级（数据自动保留）`;
         state.statusTone = "is-success";
         setCardStatus(pluginId, `发现新版 v${res.latest_version}，点击上方按钮即可在线更新（个人数据自动保留）`, "is-success");
+      } else if (res.local_newer) {
+        state.statusText = `本机 v${res.current_version} 领先云端 v${res.latest_version}，无需更新`;
+        state.statusTone = "is-success";
+        setCardStatus(pluginId, state.statusText, "is-success");
       } else if (!res.download_available) {
         state.statusText = "官方云端暂未提供该插件的在线更新包，可通过「导入更新包」手动升级";
         state.statusTone = "";

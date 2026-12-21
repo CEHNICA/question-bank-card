@@ -328,6 +328,12 @@ class PluginSystemTests(TestCase):
                 after_chk = self.client.get(f"/api/plugins/{plugins.PLUGIN_COMPANION}/check-update")
             self.assertEqual(after_chk.status_code, 200)
             self.assertFalse(after_chk.json()["has_update"])
+            self.assertFalse(after_chk.json()["local_newer"])
+            catalog_payload["plugins"][0]["version"] = "3.5.0"
+            with mock.patch.object(plugins, "_fetch_online_plugin_catalog", return_value=catalog_payload):
+                ahead = self.client.get(f"/api/plugins/{plugins.PLUGIN_COMPANION}/check-update").json()
+            self.assertTrue(ahead["local_newer"])
+            self.assertFalse(ahead["has_update"])
 
     def test_plugin_versions_whiteboard_settings_and_external_sidecar_stop_for_upgrade(self) -> None:
         with override_settings(DATA_ROOT=self.data_root, PLUGINS_ROOT=self.plugins_root):

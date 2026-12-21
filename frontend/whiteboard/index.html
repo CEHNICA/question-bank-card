@@ -48,16 +48,16 @@
   <link rel="stylesheet" href="/api-redesign.css?v=8">
   <link rel="stylesheet" href="/static/plugins.css?v=4">
   <link rel="stylesheet" href="/static/feedback.css?v=1">
-  <link rel="stylesheet" href="/whiteboard.css?v=9">
-  <script defer src="/static/plugins.js?v=2"></script>
+  <link rel="stylesheet" href="/whiteboard.css?v=10">
+  <script defer src="/static/plugins.js?v=3"></script>
   <script defer src="/static/feedback.js?v=1"></script>
   <script defer src="/whiteboard-companion.js?v=4"></script>
   <script defer src="/whiteboard-stickers.js"></script>
   <script defer src="/whiteboard-ink-engine.js?v=2"></script>
   <script defer src="/whiteboard-perf.js?v=1"></script>
-  <script defer src="/whiteboard-archive.js?v=2"></script>
+  <script defer src="/whiteboard-archive.js?v=3"></script>
   <script defer src="/whiteboard-replay.js?v=1"></script>
-  <script defer src="/whiteboard.js?v=16"></script>
+  <script defer src="/whiteboard.js?v=17"></script>
 </head>
 <body>
   <div class="wb-app">
@@ -810,8 +810,8 @@
                 <button id="wbPersonaPill" type="button" class="wb-persona-pill" aria-haspopup="dialog" data-tip="查看和编辑教学约定">
                   <span id="wbPersonaPillText">随堂老师</span>
                 </button>
-                <button id="wbBrainBtn" type="button" class="wb-brain-pill" aria-expanded="false" data-tip="切换快脑 / 慢脑模型与 API 配置" aria-label="切换快脑慢脑模型">
-                  <span id="wbBrainPillText">双脑</span>
+                <button id="wbBrainBtn" type="button" class="wb-brain-pill" aria-expanded="false" data-tip="模型设置" aria-label="模型设置">
+                  <span id="wbBrainPillText">模型</span>
                   <svg viewBox="0 0 12 12" width="10" height="10" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
                     <path d="M3 4.5 6 7.5l3-3"/>
                   </svg>
@@ -971,17 +971,17 @@
               </div>
               <button id="wbAskAttachClearBtn" type="button" class="wb-attach-clear" aria-label="移除待发图片" data-tip="移除图片" data-tip-pos="top">×</button>
             </div>
-            <textarea id="wbAskInput" rows="1" placeholder="跟随堂老师聊聊这题，也可粘贴或发图…（按 C 聚焦）"></textarea>
+            <textarea id="wbAskInput" rows="1" aria-label="和随堂老师聊聊这道题" aria-keyshortcuts="C" placeholder="写下你的想法…（按 C 聚焦）"></textarea>
             <div class="wb-composer-bar">
               <div class="wb-composer-left">
-                <button id="wbDoneCheckBtn" type="button" class="wb-action-primary" data-tip="我做完了，帮我检查一下" data-tip-pos="top">
+                <button id="wbDoneCheckBtn" aria-label="我做完了" type="button" class="wb-action-primary" data-tip="我做完了，帮我检查一下" data-tip-pos="top">
                   <svg viewBox="0 0 16 16" width="13" height="13" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
                     <circle cx="8" cy="8" r="6"/>
                     <path d="m5.5 8.1 1.7 1.7 3.4-3.5"/>
                   </svg>
                   <span>我做完了</span>
                 </button>
-                <button id="wbManualCheckBtn" type="button" class="wb-tools-trigger wb-manual-check-btn" data-tip="随时看看当前画布进度" data-tip-pos="top">
+                <button id="wbManualCheckBtn" aria-label="看一眼画布" type="button" class="wb-tools-trigger wb-manual-check-btn" data-tip="随时看看当前画布进度" data-tip-pos="top">
                   <svg viewBox="0 0 16 16" width="12.5" height="12.5" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
                     <path d="M1.5 8s2.5-4.5 6.5-4.5S14.5 8 14.5 8s-2.5 4.5-6.5 4.5S1.5 8 1.5 8Z"/>
                     <circle cx="8" cy="8" r="2"/>

@@ -13,6 +13,7 @@ from datetime import timedelta
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from typing import Any
+from unittest.mock import patch
 
 from django.test import TestCase, override_settings
 from PIL import Image
@@ -200,6 +201,18 @@ class _ArchiveMockSidecar:
 
 
 class WhiteboardArchiveProxyTests(TestCase):
+    def test_legacy_engine_needs_upgrade_without_masking_specific_errors(self) -> None:
+        with patch.object(companion_client, "request_json", return_value=(404, {"ok": False, "error": "not_found"})):
+            response = self.client.get("/api/whiteboards/archive/status")
+            self.assertEqual(response.status_code, 503)
+            self.assertEqual(response.json()["code"], "archive_upgrade_required")
+            self.assertIn("检查更新", response.json()["error"])
+        missing = {"ok": False, "error": "note_not_found"}
+        with patch.object(companion_client, "request_json", return_value=(404, missing)):
+            self.assertEqual(
+                library_whiteboard._archive_sidecar_request("DELETE", "/v1/archive/notes/1", {}), (404, missing)
+            )
+
     def setUp(self) -> None:
         self._tmp = tempfile.TemporaryDirectory()
         self.addCleanup(self._tmp.cleanup)

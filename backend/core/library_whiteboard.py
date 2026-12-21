@@ -1954,7 +1954,16 @@ def _archive_context_for_board(board: WhiteboardBoard) -> dict[str, Any]:
 def _archive_sidecar_request(
     method: str, path: str, payload: dict[str, Any] | None = None, *, timeout: tuple[float, float] = (2.0, 20.0)
 ) -> tuple[int, dict[str, Any]]:
-    return companion_client.request_json(method.upper(), path, payload, timeout=timeout)
+    status, data = companion_client.request_json(method.upper(), path, payload, timeout=timeout)
+    # Older companion engines return a generic 404 for every unknown archive route.
+    # Keep specific errors (e.g. a missing note) distinct from a missing API.
+    if status == 404 and data.get("error") == "not_found":
+        return 503, {
+            "ok": False,
+            "code": "archive_upgrade_required",
+            "error": "当前伴学插件未提供档案接口。请在「插件 → 白板伴学助手」中检查更新，更新后点「重试」。请勿清理本机缓存。",
+        }
+    return status, data
 
 
 def _archive_push_board_snapshot(

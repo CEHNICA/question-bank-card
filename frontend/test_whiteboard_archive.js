@@ -30,7 +30,7 @@ test("P0 档案：白板页面/样式/脚本已接入思考档案按钮与抽屉
   const css = fs.readFileSync(path.join(root, "frontend/whiteboard/whiteboard.css"), "utf8");
   const js = fs.readFileSync(path.join(root, "frontend/whiteboard/whiteboard.js"), "utf8");
   const archiveJs = fs.readFileSync(path.join(root, "frontend/whiteboard/whiteboard-archive.js"), "utf8");
-  assert.match(html, /<script defer src="\/whiteboard-archive\.js\?v=2"><\/script>/);
+  assert.match(html, /<script defer src="\/whiteboard-archive\.js\?v=3"><\/script>/);
   assert.match(html, /<button id="wbArchiveBtn"/);
   assert.match(html, /<aside id="wbArchivePanel"[^>]*hidden>/);
   assert.match(html, /id="wbArchiveNoteInput"/);
@@ -284,4 +284,37 @@ test("P0-3 局域网隔离：whiteboard.js 在 data-qb-lan=1 下不启动档案�
   const js = fs.readFileSync(path.join(root, "frontend/whiteboard/whiteboard.js"), "utf8");
   assert.match(js, /document\.documentElement\?\.dataset\?\.qbLan === '1'/);
   assert.match(js, /document\.getElementById\('wbArchiveBtn'\)\?\.remove\(\);/);
+});
+
+test("聊天和档案不展示模型路径，保留内部调度与设置入口", () => {
+  const src = name => fs.readFileSync(path.join(root, "frontend/whiteboard", name), "utf8");
+  assert.doesNotMatch(src("whiteboard.js"), /wb-tip-route-meta|routeMetaEl|brainPillText\.textContent = pillLabel/);
+  assert.doesNotMatch(src("whiteboard-archive.js"), /wb-archive-model|brainLabel/);
+  assert.match(src("index.html"), /id="wbBrainPillText">模型</);
+  assert.match(src("whiteboard.js"), /routeModel: String\(data.model/);
+});
+
+test("旧插件不支持档案时保留两条记录，升级后按原事件 ID 重试", async () => {
+  let upgraded = false;
+  const received = [];
+  const client = Archive.createArchiveClient({
+    storage: memoryStorage(), autoTimer: false,
+    fetchImpl: async (_url, init) => {
+      const ids = JSON.parse(init.body).events.map(e => e.event_id);
+      received.push(ids);
+      return upgraded
+        ? jsonResponse(200, { ok: true, accepted_ids: ids })
+        : jsonResponse(503, { ok: false, code: "archive_upgrade_required", error: "请检查更新" });
+    },
+  });
+  client.setBoard("test-board");
+  client.record("board_open", {});
+  client.record("user_message", { text: "想法" });
+  assert.equal((await client.flush()).ok, false);
+  assert.equal(client.pendingCount(), 2);
+  assert.match(client.status().lastError, /检查更新/);
+  upgraded = true;
+  assert.equal((await client.retry()).ok, true);
+  assert.deepEqual(received[1], received[0]);
+  assert.equal(client.pendingCount(), 0);
 });

@@ -1016,8 +1016,8 @@ def check_plugin_update(plugin_id: str) -> dict[str, Any]:
     notes = str(entry.get("notes") or entry.get("release_notes") or "").strip()
 
     has_update = False
+    cmp_ver = _compare_versions(current_version, latest_version) if installed else None
     if installed:
-        cmp_ver = _compare_versions(current_version, latest_version)
         if cmp_ver is not None:
             has_update = cmp_ver > 0 or bool(cmp_ver == 0 and latest_sha and current_sha and latest_sha != current_sha)
         elif latest_sha and current_sha:
@@ -1033,6 +1033,7 @@ def check_plugin_update(plugin_id: str) -> dict[str, Any]:
         "current_version": current_version,
         "latest_version": latest_version,
         "has_update": has_update,
+        "local_newer": cmp_ver is not None and cmp_ver < 0,
         "download_available": True,
         "source": current_source,
         "notes": notes,

@@ -404,6 +404,7 @@
                 stopErr.permanent = true;
                 throw stopErr;
               }
+              if (data.code === 'archive_upgrade_required') retryDelay = MAX_RETRY_DELAY_MS;
               throw new Error(errMsg);
             }
             const accepted = new Set(data.accepted_ids);
@@ -639,14 +640,12 @@
         const isUser = item.role === 'user';
         const node = make('article', `wb-archive-item ${isUser ? 'is-user' : 'is-assistant'}`);
         const head = make('div', 'wb-archive-item-head');
-        const brainLabel = item.brain === 'fast' ? '快脑' : (item.brain === 'deep' ? '推理脑' : '');
-        const roleText = isUser ? '我 · 原话' : `随堂老师 · AI${brainLabel ? `（${brainLabel}）` : ''}`;
+        const roleText = isUser ? '我 · 原话' : '随堂老师 · AI';
         head.append(make('span', 'wb-archive-role', roleText));
         if (!isUser) {
           const statusLabel = STATUS_LABELS[item.status] || item.status || '';
           const badge = make('span', `wb-archive-badge is-${item.status || 'completed'}`, statusLabel);
           head.append(badge);
-          if (item.model) head.append(make('span', 'wb-archive-model', item.model));
         }
         head.append(make('time', 'wb-archive-time', formatTime(item.at)));
         node.append(head);
