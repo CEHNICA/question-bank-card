@@ -420,14 +420,26 @@
           opt.value = slot;
           select.append(opt);
         });
-        select.value = fig.slot || "stem";
-        select.addEventListener("change", () => {
+        // 「解析图」不是题干也不是选项：选中后这张图搬到解析处，只在答案解析里出现。
+        const analysisOpt = node("option", "", "解析图");
+        analysisOpt.value = "analysis";
+        select.append(analysisOpt);
+        const hostAnalysis = fig.slot === "stem" && fig.anchor_host === "analysis";
+        select.value = hostAnalysis ? "analysis" : (fig.slot || "stem");
+        select.title = "题干 / 选项 A–H / 解析图；选「解析图」这张图会从题面移到解析处";
+        select.addEventListener("change", async () => {
+          if (select.value === "analysis") {
+            const moved = await moveFigureToSolution(fig);
+            if (!moved) select.value = hostAnalysis ? "analysis" : (fig.slot || "stem");
+            return;
+          }
           fig.slot = select.value;
           if (fig.slot !== "stem") {
             fig.anchor = "";
             fig.row_group = "";
             fig.align = "";
           }
+          if (fig.anchor_host === "analysis") fig.anchor_host = "stem";
           if (OPTION_KEYS.includes(fig.slot)) optionEditor?.ensureKeyVisible(fig.slot);
           optionEditor?.updateFigures((record.questionFigures || []).filter((item) => !item.removed));
           renderQuestionFigures();
@@ -1293,6 +1305,62 @@
           notify(error.message, "error");
           controls.cropSave.disabled = false;
         }
+      } finally {
+        if (requestEpoch === epoch) {
+          uploading = false;
+          syncQuestionEditability();
+        }
+      }
+    }
+
+    /**
+     * 把一张已经挂在题干/选项上的配图改判为「解析图」。
+     *
+     * AGENTS 里写明解析图归属于答案解析记录，所以这里不是改字段，而是把图片
+     * 搬到解析处：取到图片字节后走既有的 /solution-images 上传，再从题目配图
+     * 列表里摘掉它。保存后 Word/PDF 会把这张图排在解析段落，题面不再出现。
+     */
+    async function moveFigureToSolution(fig) {
+      if (!record || !record.questionEditable || controls?.modeSelect?.value === "source_image"
+        || saving || uploading || loading) return false;
+      const targetRecord = record;
+      const requestToken = token;
+      const requestEpoch = epoch;
+      const src = String(fig.url || "");
+      if (!src) {
+        notify("这张图还没有可用的图片地址，先保存一次或在原卷重新裁图，再改成解析图。", "error");
+        return false;
+      }
+      uploading = true;
+      syncQuestionEditability();
+      try {
+        const response = await fetch(src, { credentials: "same-origin" });
+        if (!response.ok) throw new Error("读取这张配图失败，请刷新后重试");
+        const blob = await response.blob();
+        if (!/image\/(png|jpeg|webp)/.test(blob.type)) throw new Error("这张图不是 PNG/JPEG/WebP，暂时不能改成解析图");
+        const type = blob.type === "image/jpeg" ? "image/jpeg" : (blob.type === "image/webp" ? "image/webp" : "image/png");
+        const name = type === "image/jpeg" ? "解析图.jpg" : (type === "image/webp" ? "解析图.webp" : "解析图.png");
+        const form = new FormData();
+        form.append("image", new File([blob], name, { type }), name);
+        const body = await api(`/api/library/${encodeURIComponent(targetRecord.id)}/solution-images`, {
+          method: "POST",
+          headers: { "X-QB-Request": "1" },
+          body: form
+        });
+        if (requestToken !== token || !dialog?.open || record !== targetRecord) return false;
+        const added = S.figuresOf({ figures: [body.figure] }).map((fig2) => ({ ...fig2, position: "after" }));
+        targetRecord.solutionValue.figures.push(...added);
+        const at = (targetRecord.questionFigures || []).indexOf(fig);
+        if (at >= 0) targetRecord.questionFigures.splice(at, 1);
+        optionEditor?.updateFigures((targetRecord.questionFigures || []).filter((item) => !item.removed));
+        renderQuestionFigures();
+        renderSolutionFigures();
+        refreshAllSync();
+        notify("已改成解析配图：这张图只在解析处出现，点保存后生效。", "success");
+        return true;
+      } catch (error) {
+        if (requestEpoch === epoch && dialog?.open) notify(error.message || "改成解析配图失败", "error");
+        return false;
       } finally {
         if (requestEpoch === epoch) {
           uploading = false;
