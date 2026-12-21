@@ -5,6 +5,35 @@
   const SLOW_REQUEST_TIMEOUT_MS = 65000;
 
   const CUSTOM_MODEL_SENTINEL = "__custom__";
+  const TUTOR_ROUTE_KEY = "tiyouju_wb_tutor_v1";
+  const TUTOR_ROUTE_LABELS = {
+    native: "随堂老师",
+    hybrid: "随堂老师 + Codex",
+    codex: "仅 Codex",
+  };
+
+  function readTutorRoute() {
+    try {
+      const saved = localStorage.getItem(TUTOR_ROUTE_KEY);
+      return Object.prototype.hasOwnProperty.call(TUTOR_ROUTE_LABELS, saved) ? saved : "native";
+    } catch (_) {
+      return "native";
+    }
+  }
+
+  function writeTutorRoute(route) {
+    if (!Object.prototype.hasOwnProperty.call(TUTOR_ROUTE_LABELS, route)) return;
+    try {
+      localStorage.setItem(TUTOR_ROUTE_KEY, route);
+    } catch (_) {
+      /* storage unavailable: still notify the current board */
+    }
+    try {
+      window.dispatchEvent(new CustomEvent("tiyouju-tutor-route", { detail: route }));
+    } catch (_) {
+      /* older clients read the preference on next open */
+    }
+  }
 
   const state = {
     host: null,
@@ -1321,6 +1350,32 @@
     );
 
     const controlGroup = createEl("div", "tug-comp-control-group");
+
+    const tutorRow = createEl("div", "api-brain-control-row");
+    const tutorMeta = createEl("div", "tug-brain-label-wrap");
+    tutorMeta.append(
+      createEl("span", "api-brain-label", "讲解方式"),
+      createEl("small", "tug-brain-sublabel", "主动提问与「我做完了」由谁讲解；Codex 需先启动本机桥接，未连接时由随堂老师继续")
+    );
+    tutorRow.append(tutorMeta);
+    const tutorSeg = createEl("div", "api-seg-pills");
+    tutorSeg.id = "companionTutorRoute";
+    const tutorButtons = [];
+    let activeRoute = readTutorRoute();
+    for (const [val, label] of Object.entries(TUTOR_ROUTE_LABELS)) {
+      const btn = createEl("button", `api-seg-pill${activeRoute === val ? " is-active" : ""}`, label);
+      btn.type = "button";
+      btn.dataset.tutorRoute = val;
+      btn.addEventListener("click", () => {
+        activeRoute = val;
+        for (const item of tutorButtons) item.classList.toggle("is-active", item.dataset.tutorRoute === val);
+        writeTutorRoute(val);
+      });
+      tutorButtons.push(btn);
+      tutorSeg.append(btn);
+    }
+    tutorRow.append(tutorSeg);
+    controlGroup.append(tutorRow);
 
     const modeRow = createEl("div", "api-brain-control-row");
     const modeMeta = createEl("div", "tug-brain-label-wrap");

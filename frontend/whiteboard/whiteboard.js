@@ -364,6 +364,7 @@
     unansweredAutoTips: 0,
     prethinkAttempts: new Set(),
     tutorRoute: 'native',
+    codexConnected: null,
     companionReviewRequested: false,
     companionRetry: null,
     lastSentStrokeSnapshot: null,
@@ -12841,7 +12842,7 @@
     if (_companionSettingsLoadPromise) return _companionSettingsLoadPromise;
     _companionSettingsLoadPromise = new Promise((resolve) => {
       const script = document.createElement('script');
-      script.src = '/static/companion-plugin-settings.js?v=3';
+      script.src = '/static/companion-plugin-settings.js?v=4';
       script.async = true;
       script.onload = () => resolve(window.CompanionPluginSettings || null);
       script.onerror = () => {
@@ -13580,9 +13581,10 @@
   const CODEX_CLIENT = 'tiyouju-whiteboard-v1';
   const CODEX_MODE_KEY = 'tiyouju_wb_tutor_v1';
 
-  function wantsCodex(mode, trigger, message, detailed, lastBrain) {
+  function wantsCodex(mode, trigger, message, detailed, lastBrain, codexConnected = true) {
     if (!mode || mode === 'native' || trigger.startsWith('auto_')) return false;
     if (mode === 'codex') return true;
+    if (mode === 'hybrid' && codexConnected !== true) return false;
     if (trigger === 'done_check') return true;
     if (trigger !== 'user_question') return false;
     return detailed || /为什么|为啥|比较|对比|详[细解]|展开讲|没[听看]懂|反例|完整解|你.{0,5}(错了|不对)|重新核|复盘|证明|深入|等价|讲透|codex/i.test(message)
@@ -13612,9 +13614,11 @@
       });
       const info = await resp.json();
       if (!resp.ok || info.app !== CODEX_CLIENT || !info.installed) throw new Error();
+      state.codexConnected = true;
       status.textContent = info.busy ? '服务忙 · 刷新' : '本机已连接';
       return true;
     } catch (_) {
+      state.codexConnected = false;
       status.textContent = '未连接 · 重查';
       return false;
     }
@@ -13712,6 +13716,7 @@
       state.tutorRoute = route.value;
       $('wbTutorSummary').textContent = route.selectedOptions[0].textContent;
       if (route.value === 'codex') stopAutoObservation();
+      if (route.value !== 'native') void codexHealth();
       const api = state.companionApi || {};
       if (els.apiNotice) els.apiNotice.hidden = route.value === 'codex' || Boolean(api.api_ready && api.vision_ready);
       syncBrainPillUI();
@@ -13722,9 +13727,16 @@
       writePref(CODEX_MODE_KEY, route.value);
       applyRoute();
     });
+    window.addEventListener('tiyouju-tutor-route', (evt) => {
+      const next = evt?.detail;
+      if (!['native', 'hybrid', 'codex'].includes(next)) return;
+      route.value = next;
+      applyRoute();
+    });
     $('wbTutorOptions').onclick = () => {
       toggleToolsPopover(false);
       $('wbTutorDialog').showModal();
+      if (route.value !== 'native') void codexHealth();
     };
     $('wbCodexStatus').onclick = () => void codexHealth();
     $('wbExplain').onclick = () => {
@@ -13809,7 +13821,13 @@
       }
     }
     const lessonBoard = state.board;
-    const useCodex = !teachSticker && wantsCodex(state.tutorRoute, trigger, userMessage, detailed, state.companionTips.at(-1)?.brain);
+    const lastBrain = state.companionTips.at(-1)?.brain;
+    const codexWanted = !teachSticker && wantsCodex(state.tutorRoute, trigger, userMessage, detailed, lastBrain);
+    const useCodex = !teachSticker && wantsCodex(state.tutorRoute, trigger, userMessage, detailed, lastBrain, state.codexConnected);
+    if (codexWanted && !useCodex) {
+      showToast('未连接 Codex 伴学，本次由随堂老师继续。', 'info', 2600);
+      void codexHealth();
+    }
     const retry = (reason) => {
       if (isAuto || state.board?.id !== boardId || state.companionSeq !== seq) return;
       state.companionRetry = { boardId, options: { trigger, hintLevel, userMessage, detailed, userImageDataUrl, teachSticker, blankPrompt, gesture } };

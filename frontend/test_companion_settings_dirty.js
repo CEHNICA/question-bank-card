@@ -144,6 +144,12 @@ function makeSandbox(fetchHandler) {
     },
   };
 
+  const storage = new Map();
+  const localStorage = {
+    getItem: (key) => (storage.has(key) ? storage.get(key) : null),
+    setItem: (key, value) => { storage.set(key, String(value)); },
+  };
+
   const windowObj = {
     location: { pathname: "/whiteboard", search: "" },
     setTimeout,
@@ -169,6 +175,7 @@ function makeSandbox(fetchHandler) {
   const sandbox = {
     window: windowObj,
     document,
+    localStorage,
     AbortController,
     CustomEvent: class { constructor(type, init) { this.type = type; this.detail = init?.detail; } },
     setTimeout,
@@ -180,6 +187,7 @@ function makeSandbox(fetchHandler) {
     CPS: windowObj.CompanionPluginSettings,
     document,
     windowObj,
+    storage,
     toasts,
     confirms,
   };
@@ -403,5 +411,23 @@ test("#100 伴学双脑：即时保存、失败回滚、脏守卫与回落提示
     assert.equal(puts[0].persona, "custom");
     assert.equal(puts[0].custom_persona_prompt, prompt.value);
     assert.equal(CPS.hasUnsavedChanges(), false);
+  });
+  await t.test("讲解方式出现在伴学设置并与白板共用偏好", async () => {
+    const current = createPayload();
+    const { CPS, document, storage } = makeSandbox(async () => ({
+      ok: true, status: 200, text: async () => JSON.stringify(current),
+    }));
+    CPS.openModal();
+    await flush();
+    const get = (id) => document.getElementById(id);
+    const nav = (key) => findAll(get("companionPluginSettingsDialog"), el => el.dataset?.section === key)[0].trigger("click");
+    nav("brain");
+    const panel = get("companionPluginBrainPanel");
+    const labels = findAll(panel, el => el.tagName === "BUTTON" &&
+      ["随堂老师", "随堂老师 + Codex", "仅 Codex"].includes(el.textContent)).map(el => el.textContent);
+    assert.deepEqual(labels, ["随堂老师", "随堂老师 + Codex", "仅 Codex"]);
+    const hybrid = findAll(panel, el => el.tagName === "BUTTON" && el.textContent === "随堂老师 + Codex")[0];
+    hybrid.trigger("click");
+    assert.equal(storage.get("tiyouju_wb_tutor_v1"), "hybrid");
   });
 });

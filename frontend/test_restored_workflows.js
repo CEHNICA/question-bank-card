@@ -92,4 +92,7 @@ test('Codex 仅主动切换后用于指定讲解，不参与自动巡检', () =>
   assert.equal(ctx.wantsCodex('hybrid','user_question','核对一下'),false);
   assert.equal(ctx.wantsCodex('hybrid','user_question','为什么'),true);
   assert.equal(ctx.wantsCodex('hybrid','done_check',''),true);
+  assert.equal(ctx.wantsCodex('hybrid','done_check','',false,'',false),false);
+  assert.equal(ctx.wantsCodex('hybrid','user_question','为什么',true,'',false),false);
+  assert.equal(ctx.wantsCodex('codex','done_check','',false,'',false),true);
 });
