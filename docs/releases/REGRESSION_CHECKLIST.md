@@ -185,7 +185,40 @@
 - **自动化证据**：`backend/core/test_app_version.py` / `test_app_update.py` / `test_ai_safety_unavailable.py` / `test_library_sources.py` 共 **42/42**；闭源仓库 `tests/test_llm_transient.py` 随全量 **37 项**通过。
 - **改动要点**：审核类 503 单独归类并透出「服务商 · 模型」、同 Key 退避 2s 重试一次、题图发送前等比压缩；题库批量序列化减负、单题详情 `?light=1` 轻量返回、虚拟列表仅排版题干与已展开解析区、从白板返回并行预取资料首屏并去除重复筛选。
 
-## 八、发版签核步骤
+## 八、v3.7.0 回归项（2026-12-20）
+
+门禁基线（v3.7.0）：主仓后端 `manage.py test core`（串行，`QB_EXPORT_BROWSER_TEST=1`）**3863 通过 / 0 跳过 / 0 失败**；前端 `npm test`（`node --test frontend/test_*.js`）**986 通过 / 0 失败 / 0 跳过**；桌面外壳单元测试（12 模块）**221 通过 / 2 跳过 / 0 失败**；官网 `node --test website/test_*.mjs` **13/13**、`python website/tools/check_hero_copy.py` ALL CHECKS PASSED；community `typecheck` / `test`（**64 通过 / 0 失败 / 0 跳过**）/ `build` 全过；`ruff check` / `ruff format --check`（599 文件）/ `mypy`（125 文件）/ `eslint` / `tsc` / `manage.py check` / `makemigrations --check --dry-run` 全过。
+
+### H1 局域网扫码配对、按需监听与白板隐私/写权限隔离
+
+- **自动化证据**：
+  - `backend/core/test_lan_access.py` —— 默认关闭、6 位一次性配对码与限速、设备撤销立即 401、白板默认只读（403 `lan_read_only`）、删除一律仅限电脑端（403 `lan_delete_forbidden`）、电脑端/其他设备白板写保护（403 `lan_board_protected`）、严格元数据白名单隔离（不泄漏伴学状态/工作记忆/预思考答案/设置/密钥）、伴学脚本对局域网返回空桩或 403 且不启动本机服务、`lan-access.json` 排除出题库备份。
+  - `test_launcher.py` —— 主进程恢复仅绑定 `127.0.0.1`，开启局域网后按需监听真实局域网/Tailscale IPv4，关闭后立即停止监听。
+  - `frontend/test_lan_access_settings.js` —— 总开关、「允许局域网设备手写白板」子开关、共享范围与 Wi-Fi 风险说明、设备管理 UI。
+  - `frontend/test_whiteboard_archive.js` —— 配对设备不启动仅限本机的思考档案客户端；收到局域网拒绝后停止退避重试且保留已有历史队列。
+- **手动冒烟**：
+  1. 新安装或升级后确认「设置 → 局域网访问」默认关闭，关闭时不监听局域网网卡。
+  2. 开启后扫码配对：浏览、搜题、组卷及 Word/PDF 浏览器下载正常，不会写入电脑本地导出目录。
+  3. 默认只读打开电脑端已有白板：可查看与导出 PNG/SVG，工具栏显示只读提示条，无档案/删除/伴学入口。
+  4. 开启「允许局域网设备手写白板」后，在受保护白板点「新建本设备演草页」书写并同步回电脑；原电脑白板不可被覆盖或删除，且本机伴学记录完整保留。
+  5. 电脑端撤销设备授权后平板刷新立即失效；关闭总开关后局域网地址立即拒绝连接。
+
+### H2 Word 选择题制表位对齐（兼容 EE）
+
+- **自动化证据**：`backend/core/test_library_export_tab_options.py` —— 制表位对齐模式不生成无边框表格、短/中/长选项自动四栏/两栏/竖排、超长/配图/多行/嵌套表格保守回退竖排，不影响原有自动排版模式。
+- **手动冒烟**：在导出弹窗勾选「制表位对齐（兼容 EE）」导出含短选项、长选项与配图选项的选择题 Word 文档，核对无多余边框且排版整齐。
+
+### H3 白板思考记录与回放、Eagle ES5 首屏预取及 SQLite 持久化加固
+
+- **自动化证据**：
+  - `backend/core/test_whiteboard_archive.py`、`backend/core/test_whiteboard.py`、`backend/core/test_companion_reliability.py`、`frontend/test_whiteboard_replay.js`、`frontend/test_whiteboard_perf.js` —— 增量保存、周期快照、只读历史回放、分支新建、切题取消在途请求防串题。
+  - `frontend/test_eagle_boot_resilience.js` —— 内联首屏预取脚本严格保持 ES5 兼容，且冷启动时三条首屏读请求立即并行发出、不串行等待 `/api/sync/revision`。
+  - `backend/core/test_sqlite_safety.py` —— 统一在线备份（WAL 合并与完整性校验）、轻量非阻塞 checkpoint 与退出收尾。
+- **手动冒烟**：
+  1. 在电脑端白板书写后切题、返回题库并重开白板，确认笔迹与思考记录完整保留、历史回放正常。
+  2. 升级旧版数据目录后启动，确认原有题库、草稿与白板记录完整可读。
+
+## 九、发版签核步骤
 
 1. 跑通第一节全部自动化门禁，记录通过 / 跳过数与已知环境性失败。
 2. 按第二节矩阵逐条手动冒烟，把本文件里的「手动冒烟」勾完；未通过项不带入发布。
