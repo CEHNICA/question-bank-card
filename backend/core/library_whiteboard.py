@@ -833,9 +833,14 @@ def _collect_raw_prethink_figures(publication: PublishedQuestion | None) -> list
     return urls
 
 
-def _persist_companion_state(board: WhiteboardBoard, next_state: dict[str, Any]) -> None:
-    """Atomically save updated companion_state while preserving any concurrent prethink."""
-    board.refresh_from_db(fields=["companion_state"])
+def _persist_companion_state(
+    board: WhiteboardBoard,
+    next_state: dict[str, Any],
+    *,
+    expected_stroke_count: int | None = None,
+) -> None:
+    """Atomically save updated companion_state while preserving concurrent prethink and guarding board edits."""
+    board.refresh_from_db(fields=["companion_state", "stroke_count", "updated_at"])
     current = dict(board.companion_state) if isinstance(board.companion_state, dict) else {}
     merged = dict(next_state)
     raw_cur_bb = current.get("blackboard")
@@ -853,10 +858,36 @@ def _persist_companion_state(board: WhiteboardBoard, next_state: dict[str, Any])
     if not has_next_pt and has_cur_pt:
         next_bb["prethink"] = cur_pt
         merged["blackboard"] = next_bb
+    # P1.4 并发防污染保护：若生成期间画布已被修改（笔数发生变化），禁止把旧图核验结果盖章到新画布版本上
+    if expected_stroke_count is not None and int(board.stroke_count or 0) != int(expected_stroke_count):
+        ps_raw = next_bb.get("problem_state")
+        if isinstance(ps_raw, dict):
+            ps_mut = dict(ps_raw)
+            bv = dict(ps_mut.get("board_version") or {})
+            bv["vision_verified"] = False
+            bv["stroke_count"] = int(board.stroke_count or 0)
+            ps_mut["board_version"] = bv
+            vfacts = []
+            for item in ps_mut.get("verified_facts") or []:
+                if not isinstance(item, dict):
+                    continue
+                cloned = dict(item)
+                if cloned.get("source_type") != "question_condition" and cloned.get("scope") != "question":
+                    if cloned.get("status", "active") == "active":
+                        cloned["status"] = "stale"
+                        cloned["stale"] = True
+                vfacts.append(cloned)
+            ps_mut["verified_facts"] = vfacts
+            ps_mut["unverified_hypotheses"] = []
+            next_bb["problem_state"] = ps_mut
+            merged["blackboard"] = next_bb
     if "question_placed" in current and "question_placed" not in merged:
         merged["question_placed"] = current["question_placed"]
-    if "stroke_timeline" in current and "stroke_timeline" not in merged:
-        merged["stroke_timeline"] = current["stroke_timeline"]
+    if "stroke_timeline" in current:
+        cur_tl = current.get("stroke_timeline")
+        next_tl = merged.get("stroke_timeline")
+        if isinstance(cur_tl, list) and (not isinstance(next_tl, list) or len(cur_tl) >= len(next_tl)):
+            merged["stroke_timeline"] = cur_tl
     sqlite_safety.ensure_connection_matches_disk()
     board.companion_state = merged
     board.save(update_fields=["companion_state", "updated_at"])
@@ -1028,6 +1059,30 @@ def companion_test_view(request: HttpRequest) -> HttpResponse:
 
 
 @csrf_exempt
+def companion_cancel_view(request: HttpRequest, board_id: uuid.UUID) -> HttpResponse:
+    """立即通知伴学 Sidecar 中止指定 request_id 的在途上游模型请求。"""
+    if request.method != "POST":
+        return HttpResponseNotAllowed(["POST"])
+    rejected = _guard(request)
+    if rejected:
+        return rejected
+    try:
+        payload = _json_body(request)
+    except WhiteboardError as exc:
+        return JsonResponse({"ok": False, "error": str(exc)}, status=exc.status)
+    req_id = str(payload.get("request_id") or "").strip()[:80]
+    if not req_id:
+        return JsonResponse({"ok": True, "cancelled": False, "reason": "missing_request_id"})
+    try:
+        status_code, body = companion_client.request_json(
+            "POST", "/v1/check/cancel", {"request_id": req_id, "board_id": str(board_id)}, timeout=(3, 5)
+        )
+        return JsonResponse(body if isinstance(body, dict) else {"ok": True}, status=status_code)
+    except companion_client.SidecarUnavailableError:
+        return JsonResponse({"ok": True, "cancelled": False, "reason": "sidecar_unavailable"})
+
+
+@csrf_exempt
 def companion_check_view(request: HttpRequest, board_id: uuid.UUID) -> HttpResponse:
     """Proxy whiteboard companion check (sync JSON or SSE streaming) to the closed-source Sidecar."""
     if request.method != "POST":
@@ -1036,8 +1091,12 @@ def companion_check_view(request: HttpRequest, board_id: uuid.UUID) -> HttpRespo
     if rejected:
         return rejected
     board = get_object_or_404(WhiteboardBoard.objects.select_related("publication"), pk=board_id)
+    initial_stroke_count = int(board.stroke_count or 0)
     try:
         payload = _json_body(request)
+        if payload.get("stream") is True and not str(payload.get("request_id") or "").strip():
+            payload["request_id"] = f"req_{uuid.uuid4().hex[:14]}"
+        req_id = str(payload.get("request_id") or "").strip()
         brains_meta, brains_exec = companion_client.resolve_brains_context(include_keys=True)
         sidecar_req = {
             "board": _board_context_payload(board),
@@ -1063,16 +1122,33 @@ def companion_check_view(request: HttpRequest, board_id: uuid.UUID) -> HttpRespo
                 return JsonResponse(_humanize_sidecar_errors(err_body), status=int(upstream.status_code))
 
             def _proxy_sse() -> Iterator[str]:
+                saw_terminal = False
                 try:
                     for ev_name, ev_data in companion_client.iter_sse_events(upstream):
                         if ev_name == "_state":
                             next_state = ev_data.get("companion_state")
                             if isinstance(next_state, dict):
-                                _persist_companion_state(board, next_state)
+                                _persist_companion_state(
+                                    board,
+                                    next_state,
+                                    expected_stroke_count=initial_stroke_count,
+                                )
                             continue
+                        if ev_name in {"done", "error"}:
+                            saw_terminal = True
                         yield _format_sse(ev_name, _humanize_sidecar_errors(ev_data))
                 finally:
                     upstream.close()
+                    if not saw_terminal and req_id:
+                        try:
+                            companion_client.request_json(
+                                "POST",
+                                "/v1/check/cancel",
+                                {"request_id": req_id, "board_id": str(board_id)},
+                                timeout=(2, 3),
+                            )
+                        except Exception:  # noqa: BLE001
+                            pass
 
             request.META["HTTP_ACCEPT_ENCODING"] = ""
             stream_resp = StreamingHttpResponse(_proxy_sse(), content_type="text/event-stream; charset=utf-8")
@@ -1083,7 +1159,7 @@ def companion_check_view(request: HttpRequest, board_id: uuid.UUID) -> HttpRespo
         status_code, body = companion_client.request_json("POST", "/v1/check", sidecar_req)
         next_state = body.pop("_state_update", None)
         if status_code == 200 and isinstance(next_state, dict):
-            _persist_companion_state(board, next_state)
+            _persist_companion_state(board, next_state, expected_stroke_count=initial_stroke_count)
         return JsonResponse(_humanize_sidecar_errors(body), status=status_code)
     except WhiteboardError as exc:
         return JsonResponse({"ok": False, "error": str(exc)}, status=exc.status)

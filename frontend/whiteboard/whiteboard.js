@@ -11375,6 +11375,10 @@
   async function loadBoardById(boardId) {
     const isSwitch = Boolean(state.board?.id);
     if (isSwitch) wbPerf.resetForSwitch();
+    if (state.board?.id && state.board.id !== boardId) {
+      // P1.4 切题防串台：离开旧白板第一时刻即中止旧题在途伴学流并通知后端掐断上游请求
+      abortPendingDeepThink({ removeStallTip: true, silent: true });
+    }
     const loadToken = (state.boardLoadToken += 1);
     clearTimeout(state.autoPlaceSaveTimer);
     state.autoPlaceSaveTimer = null;
@@ -11955,6 +11959,23 @@
 
   function abortPendingDeepThink({ removeStallTip = false, silent = false } = {}) {
     state.pendingUser = null;
+    const activeReqId = String(state.activeCompanionRequestId || '').trim();
+    const activeBoardId = String(state.activeCompanionBoardId || state.board?.id || '').trim();
+    state.activeCompanionRequestId = '';
+    state.activeCompanionBoardId = '';
+    if (activeReqId && activeBoardId) {
+      // 同步通知 Django 与伴学 Sidecar 立即强杀在途上游模型 HTTP 连接，避免停止后继续烧算力或写入记忆
+      try {
+        void fetch(`/api/whiteboards/${encodeURIComponent(activeBoardId)}/companion/cancel`, {
+          method: 'POST',
+          keepalive: true,
+          headers: { 'X-QB-Request': '1', 'Content-Type': 'application/json' },
+          body: JSON.stringify({ request_id: activeReqId }),
+        }).catch(() => {});
+      } catch (_) {
+        /* ignore cancel network error */
+      }
+    }
     if (state.fastAbortController) {
       try {
         state.fastAbortController.abort();
@@ -13438,6 +13459,9 @@
     const seq = ++state.companionSeq;
     const turnId = ++state.companionTurnId;
     const boardId = state.board.id;
+    const requestId = 'req_' + (window.crypto?.randomUUID?.()?.replace(/-/g, '').slice(0, 14) || (Date.now().toString(36) + Math.random().toString(36).slice(2, 8)));
+    state.activeCompanionRequestId = requestId;
+    state.activeCompanionBoardId = boardId;
     const archiveSendId = 'send-' + (window.crypto?.randomUUID?.() || Date.now() + '-' + Math.random().toString(36).slice(2));
     if (!isAuto && userMessage.trim()) {
       archiveRuntime.client?.record('user_message', {
@@ -13561,6 +13585,7 @@
       const data = await apiStreamCompanion(
         `/api/whiteboards/${encodeURIComponent(boardId)}/companion/check`,
         {
+          request_id: requestId,
           trigger,
           hint_level: hintLevel,
           brain: firstBrain,
@@ -13583,7 +13608,8 @@
         {
           signal: fastController.signal,
           onStart: (meta) => {
-            if (seq !== state.companionSeq) return;
+            if (seq !== state.companionSeq || !state.board || state.board.id !== boardId) return;
+            if (meta?.request_id) state.activeCompanionRequestId = String(meta.request_id);
             const actualBrain = meta?.brain === 'deep' ? 'deep' : (meta?.brain === 'fast' ? 'fast' : firstBrain);
             resolvedBrain = actualBrain;
             state.companionBusyBrain = actualBrain;
@@ -13602,7 +13628,7 @@
             updateRhythmUI();
           },
           onStage: (stageObj) => {
-            if (seq !== state.companionSeq) return;
+            if (seq !== state.companionSeq || !state.board || state.board.id !== boardId) return;
             const label = String(stageObj?.label || '').trim();
             if (label) {
               state.activeStageLabel = label;
@@ -13611,7 +13637,7 @@
             }
           },
           onThinking: (caption) => {
-            if (seq !== state.companionSeq) return;
+            if (seq !== state.companionSeq || !state.board || state.board.id !== boardId) return;
             state.activeThinkingCaption = caption;
             if (!state.activeStageLabel) state.activeStageLabel = caption;
             syncWaitingStatusDom();
@@ -13662,7 +13688,14 @@
         },
       );
       if (state.fastAbortController === fastController) state.fastAbortController = null;
+      if (state.activeCompanionRequestId === requestId) {
+        state.activeCompanionRequestId = '';
+        state.activeCompanionBoardId = '';
+      }
       if (seq !== state.companionSeq || !state.board || state.board.id !== boardId) return;
+
+      const latestStrokeCount = Number(state.monitor ? state.monitor.telemetry(Date.now()).stroke_count : telemetry.stroke_count || 0);
+      const boardMutatedDuringWait = latestStrokeCount !== Number(telemetry.stroke_count || 0);
 
       const now = Date.now();
       if (state.monitor) {
@@ -13689,7 +13722,7 @@
       );
       const thinkingCaption = String(res.thinking_caption || '').trim() || '思考中…';
 
-      if (!shouldHandoff && !data.skipped) {
+      if (!shouldHandoff && !data.skipped && !boardMutatedDuringWait) {
         if (snapshot) {
           state.lastCheckedSnapshot = await downscaleDataUrl(snapshot, 720);
         }

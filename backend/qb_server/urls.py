@@ -489,6 +489,7 @@ urlpatterns = [
     path("api/whiteboards/<uuid:board_id>/preview.png", library_whiteboard.board_preview_view),
     path("api/whiteboards/<uuid:board_id>/save-solution-image", library_whiteboard.save_as_solution_image_view),
     path("api/whiteboards/<uuid:board_id>/companion/check", library_whiteboard.companion_check_view),
+    path("api/whiteboards/<uuid:board_id>/companion/cancel", library_whiteboard.companion_cancel_view),
     path("api/whiteboards/<uuid:board_id>/companion/prethink", library_whiteboard.companion_prethink_view),
     path("api/deep-link", library_onenote.deep_link_view),
     path("api/open-external", library_onenote.open_external_view),
