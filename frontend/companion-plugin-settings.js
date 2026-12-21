@@ -21,8 +21,9 @@
     fastTestBusy: false,
     fastTestMessage: "",
     fastTestTone: "",
-    dirtyCustom: false,
-    autoSaveTimer: 0,
+    savingTeacher: false,
+    teacherMessage: "",
+    teacherTone: "",
     beforeUnloadBound: false,
     overrideDraft: { provider: "", model: "", base_url: "", api_key: "" },
     fastBusy: false,
@@ -230,7 +231,7 @@
       if (select.value === CUSTOM_MODEL_SENTINEL) {
         input.hidden = false;
         input.focus();
-        if (typeof onCustomInput === "function") onCustomInput(input.value.trim());
+        input.select?.();
       } else {
         input.hidden = true;
         input.value = select.value;
@@ -240,18 +241,19 @@
     input.addEventListener("input", () => {
       if (typeof onCustomInput === "function") onCustomInput(input.value.trim());
     });
+    // Saving rebuilds the dialog. Do not commit an old preset or a half-typed model ID.
+    function commitModelId() {
+      const value = input.value.trim();
+      if (!input.hidden && value !== val && typeof onCustomCommit === "function") onCustomCommit(value);
+    }
     input.addEventListener("keydown", (evt) => {
       if (evt.isComposing || evt.keyCode === 229) return;
       if (evt.key === "Enter") {
         evt.preventDefault();
-        if (typeof onCustomCommit === "function") onCustomCommit(input.value.trim());
+        commitModelId();
       }
     });
-    input.addEventListener("blur", () => {
-      if (!input.hidden && typeof onCustomCommit === "function") {
-        onCustomCommit(input.value.trim());
-      }
-    });
+    input.addEventListener("blur", commitModelId);
 
     row.append(select);
     if (testButton) row.append(testButton);
@@ -273,24 +275,21 @@
     return label;
   }
 
-  function normalizeBrainSignature(obj) {
+  function modelFields(obj) {
     const src = obj && typeof obj === "object" ? obj : {};
     const fastMode = String(src.fast_mode || "auto");
-    return JSON.stringify({
+    return {
       dual_mode: String(src.dual_mode || "dual"),
       fast_mode: fastMode,
       fast_provider: fastMode === "custom" ? String(src.fast_provider || "").trim() : "",
       fast_model: fastMode === "custom" ? String(src.fast_model || "").trim() : "",
-      persona: "custom",
-      custom_persona_name: String(src.custom_persona_name || ""),
-      custom_persona_prompt: String(src.custom_persona_prompt || ""),
-    });
+    };
   }
 
   function hasUnsavedBrainChanges() {
     if (!state.draft || !state.data) return false;
     const saved = state.data.settings && typeof state.data.settings === "object" ? state.data.settings : {};
-    return normalizeBrainSignature(state.draft) !== normalizeBrainSignature(saved);
+    return JSON.stringify(modelFields(state.draft)) !== JSON.stringify(modelFields(saved));
   }
 
   function hasUnsavedSlowChanges() {
@@ -303,28 +302,18 @@
   }
 
   function hasUnsavedChanges() {
-    return Boolean(state.dirtyCustom || hasUnsavedBrainChanges() || hasUnsavedSlowChanges());
-  }
-
-  function clearPendingAutoSave() {
-    if (state.autoSaveTimer) {
-      window.clearTimeout(state.autoSaveTimer);
-      state.autoSaveTimer = 0;
-    }
-  }
-
-  function scheduleDebouncedBrainSave() {
-    clearPendingAutoSave();
-    state.autoSaveTimer = window.setTimeout(() => {
-      state.autoSaveTimer = 0;
-      void saveBrainAndPersona({ silent: true, rollbackOnError: false });
-    }, 300);
+    return hasUnsavedTeacherChanges() || hasUnsavedBrainChanges() || hasUnsavedSlowChanges();
   }
 
   function syncDirtyUi() {
-    const dirty = hasUnsavedChanges();
+    const dirty = hasUnsavedBrainChanges() || hasUnsavedSlowChanges();
     const teacherState = document.getElementById("teacherSaveState");
-    if (teacherState) teacherState.textContent = hasUnsavedBrainChanges() ? "有未保存的修改" : "";
+    if (teacherState && hasUnsavedTeacherChanges()) {
+      teacherState.textContent = "有未保存的修改";
+      teacherState.className = "settings-save-result";
+    } else if (teacherState) {
+      teacherState.textContent = "";
+    }
     const tag = document.getElementById("apiFastDirtyTag");
     if (tag) tag.hidden = !dirty;
     const btn = document.getElementById("apiFastApplyBtn");
@@ -347,14 +336,12 @@
   }
 
   function syncDraftFromServer(data, intakeData = null) {
-    clearPendingAutoSave();
     const s = data?.settings && typeof data.settings === "object" ? data.settings : {};
     state.draft = {
       dual_mode: s.dual_mode || "dual",
       fast_mode: s.fast_mode || "auto",
       fast_provider: s.fast_provider || "",
       fast_model: s.fast_model || "",
-      persona: "custom",
       custom_persona_name: s.custom_persona_name || "",
       custom_persona_prompt: s.custom_persona_prompt || "",
     };
@@ -372,7 +359,6 @@
       base_url: ov.base_url || "",
       api_key: "",
     };
-    state.dirtyCustom = false;
   }
 
   async function loadCompanionSettings() {
@@ -533,53 +519,71 @@
     return changes;
   }
 
-  async function saveBrainAndPersona({ silent = false, rollbackOnError = false } = {}) {
+  function hasUnsavedTeacherChanges() {
+    return Object.keys(pendingTeacherEdits()).length > 0;
+  }
+
+  // The engine accepts partial updates. Keep unsaved edits and unrelated key/slow-model drafts local.
+  function syncSavedFields({ saveModel, saveTeacher }) {
+    const saved = state.data?.settings;
+    if (!saved || !state.draft) return;
+    if (saveModel) Object.assign(state.draft, modelFields(saved));
+    if (saveTeacher) {
+      state.draft.custom_persona_name = saved.custom_persona_name || "";
+      state.draft.custom_persona_prompt = saved.custom_persona_prompt || "";
+    }
+  }
+
+  async function saveCompanionSettings({ silent = false, rollbackOnError = false, saveModel = true, saveTeacher = false } = {}) {
     if (!state.draft || state.fastBusy) return false;
-    clearPendingAutoSave();
     const comp = state.draft;
+    const body = saveModel ? modelFields(comp) : {};
+    if (saveTeacher) {
+      if (!comp.custom_persona_prompt.trim()) {
+        syncNavActiveVisual("teacher");
+        state.teacherTone = "is-error";
+        state.teacherMessage = "请先写下教学约定";
+        render();
+        document.getElementById("apiCustomPersonaPrompt")?.focus();
+        return false;
+      }
+      Object.assign(body, {
+        persona: "custom",
+        custom_persona_name: comp.custom_persona_name.trim() || "随堂老师",
+        custom_persona_prompt: comp.custom_persona_prompt.trim(),
+      });
+    }
     state.fastBusy = true;
-    state.fastMessage = silent ? "正在自动保存…" : "正在保存伴学设置…";
-    state.fastTone = "";
+    state.savingTeacher = saveTeacher;
+    const messageKey = saveTeacher ? "teacherMessage" : "fastMessage";
+    const toneKey = saveTeacher ? "teacherTone" : "fastTone";
+    state[messageKey] = silent ? "正在自动保存…" : "正在保存伴学设置…";
+    state[toneKey] = "";
     render();
     try {
-      const res = await requestJson("/api/whiteboards/companion/settings", {
-        method: "PUT",
-        body: {
-          dual_mode: comp.dual_mode || "dual",
-          fast_mode: comp.fast_mode || "auto",
-          fast_provider: comp.fast_mode === "custom" ? comp.fast_provider || "" : "",
-          fast_model: comp.fast_mode === "custom" ? comp.fast_model || "" : "",
-          persona: "custom",
-          custom_persona_name: comp.custom_persona_name.trim() || "随堂老师",
-          custom_persona_prompt: comp.custom_persona_prompt || "",
-        },
-      });
+      const res = await requestJson("/api/whiteboards/companion/settings", { method: "PUT", body });
       if (state.data) {
         if (res.settings) state.data.settings = res.settings;
         if (res.status) state.data.status = res.status;
       }
-      // 成功后以服务端清洗过的真实结果重同步草稿，消除草稿漂移。
-      syncDraftFromServer(state.data, state.intakeData);
-      state.fastMessage = state.activeSection === "teacher" ? "教学约定已保存" : "模型设置已保存";
-      state.fastTone = "is-success";
-      if (!silent) notify("已保存伴学插件设置", "success");
+      syncSavedFields({ saveModel, saveTeacher });
+      state[messageKey] = saveTeacher ? "教学约定已保存" : "模型设置已保存";
+      state[toneKey] = "is-success";
+      if (!silent) notify(state[messageKey], "success");
       if (typeof window !== "undefined") {
         window.dispatchEvent(new CustomEvent("tug:companion-settings-changed", { detail: res }));
       }
       return true;
     } catch (error) {
       // 轻控件乐观更新失败时必须回滚 UI 到服务端真实值，绝不留假的 is-active 状态。
-      if (rollbackOnError && state.data) {
-        const editedTeacher = pendingTeacherEdits();
-        syncDraftFromServer(state.data, state.intakeData);
-        Object.assign(state.draft, editedTeacher);
-      }
-      state.fastMessage = error.message || "保存伴学配置失败";
-      state.fastTone = "is-error";
-      notify(state.fastMessage, "error");
+      if (rollbackOnError) syncSavedFields({ saveModel, saveTeacher });
+      state[messageKey] = error.message || "保存伴学配置失败";
+      state[toneKey] = "is-error";
+      notify(state[messageKey], "error");
       return false;
     } finally {
       state.fastBusy = false;
+      state.savingTeacher = false;
       render();
     }
   }
@@ -1280,21 +1284,16 @@
     });
     field.append(heading, prompt);
     const footer = createEl("div", "teacher-footer");
-    const feedback = createEl("span", "settings-save-result " + (state.fastTone || ""),
-      state.fastTone === "is-error" || state.fastBusy ? state.fastMessage : hasUnsavedBrainChanges() ? "有未保存的修改" : state.fastMessage || "");
+    const feedback = createEl("span", "settings-save-result " + state.teacherTone,
+      state.teacherTone === "is-error" || state.savingTeacher ? state.teacherMessage : hasUnsavedTeacherChanges() ? "有未保存的修改" : state.teacherMessage);
     feedback.id = "teacherSaveState";
     feedback.setAttribute("role", "status");
-    const save = createEl("button", "button primary", state.fastBusy ? "保存中…" : "保存教学约定");
+    const save = createEl("button", "button primary", state.savingTeacher ? "保存中…" : "保存教学约定");
     save.id = "saveTeacher";
     save.type = "button";
     save.disabled = state.fastBusy;
     save.addEventListener("click", () => {
-      if (!prompt.value.trim()) {
-        feedback.textContent = "请先写下教学约定";
-        prompt.focus();
-        return;
-      }
-      void saveBrainAndPersona();
+      void saveCompanionSettings({ saveTeacher: true, saveModel: false });
     });
     footer.append(feedback, save);
     card.append(identity, field, footer);
@@ -1338,7 +1337,7 @@
       btn.disabled = state.fastBusy;
       btn.addEventListener("click", () => {
         comp.dual_mode = val;
-        void saveBrainAndPersona({ silent: true, rollbackOnError: true });
+        void saveCompanionSettings({ silent: true, rollbackOnError: true });
       });
       modeSeg.append(btn);
     }
@@ -1367,7 +1366,7 @@
           }
           const pickedEng = engines.find((e) => e.provider === comp.fast_provider);
           if (val === "auto" || (comp.fast_provider && comp.fast_model && pickedEng?.configured)) {
-            void saveBrainAndPersona({ silent: true, rollbackOnError: true });
+            void saveCompanionSettings({ silent: true, rollbackOnError: true });
           } else {
             render();
           }
@@ -1399,7 +1398,7 @@
           comp.fast_model = eng?.models?.[0] || "";
           state.fastTestMessage = "";
           if (eng?.configured && comp.fast_model) {
-            void saveBrainAndPersona({ silent: true, rollbackOnError: true });
+            void saveCompanionSettings({ silent: true, rollbackOnError: true });
           } else {
             render();
           }
@@ -1428,21 +1427,18 @@
           onPresetSelect: (modelId) => {
             comp.fast_model = modelId;
             state.fastTestMessage = "";
-            if (activeEng?.configured) void saveBrainAndPersona({ silent: true, rollbackOnError: true });
+            if (activeEng?.configured) void saveCompanionSettings({ silent: true, rollbackOnError: true });
             else {
-              state.dirtyCustom = true;
               render();
             }
           },
           onCustomInput: (modelId) => {
             comp.fast_model = modelId;
-            state.dirtyCustom = true;
             syncDirtyUi();
-            if (modelId && activeEng?.configured) scheduleDebouncedBrainSave();
           },
           onCustomCommit: (modelId) => {
             comp.fast_model = modelId;
-            if (modelId && activeEng?.configured) void saveBrainAndPersona({ silent: true, rollbackOnError: false });
+            if (modelId && activeEng?.configured) void saveCompanionSettings({ silent: true, rollbackOnError: false });
           },
         });
         fmLabel.append(fastModelCombo);
@@ -1608,7 +1604,6 @@
           },
           onCustomInput: (modelId) => {
             state.slowDraft.model = modelId;
-            state.dirtyCustom = true;
             syncDirtyUi();
           },
           onCustomCommit: (modelId) => {
@@ -1630,17 +1625,17 @@
     card.append(controlGroup);
 
     const actions = createEl("div", "tug-companion-actions tug-card-footer-actions");
-    const dirty = hasUnsavedChanges();
+    const dirty = hasUnsavedBrainChanges() || hasUnsavedSlowChanges();
     const saveBtn = createEl(
       "button",
       `button small primary${dirty ? " is-dirty" : ""}`,
-      state.fastBusy ? "保存中…" : dirty ? "保存修改" : "保存模型设置"
+      state.fastBusy && !state.savingTeacher ? "保存中…" : dirty ? "保存修改" : "保存模型设置"
     );
     saveBtn.id = "apiFastApplyBtn";
     saveBtn.type = "button";
     saveBtn.disabled = state.fastBusy;
     saveBtn.addEventListener("click", () => {
-      void saveBrainAndPersona({ silent: false, rollbackOnError: false });
+      void saveCompanionSettings({ silent: false, rollbackOnError: false });
       if (state.slowDraft?.provider && state.slowDraft?.model && hasUnsavedSlowChanges()) {
         void saveSlowBrain({ silent: true, rollbackOnError: false });
       }
@@ -2648,6 +2643,8 @@
 
   function openModal() {
     state.activeSection = "teacher";
+    state.teacherMessage = "";
+    state.teacherTone = "";
     state.fastMessage = "";
     state.fastTone = "";
     ensureBeforeUnloadGuard();
@@ -2665,27 +2662,26 @@
 
   function closeModal() {
     if (!state.dialog || state.fastBusy || state.slowBusy) return;
-    clearPendingAutoSave();
     if (hasUnsavedChanges() && !state.fastBusy) {
       const saveFirst = typeof window.confirm === "function"
         ? window.confirm("当前伴学设置尚未保存，点击「确定」立即保存并关闭，点击「取消」放弃修改。")
         : false;
       if (saveFirst) {
         void Promise.all([
-          hasUnsavedBrainChanges() || state.dirtyCustom ? saveBrainAndPersona({ silent: true }) : Promise.resolve(true),
-          hasUnsavedSlowChanges() && state.slowDraft?.provider && state.slowDraft?.model
+          hasUnsavedBrainChanges() || hasUnsavedTeacherChanges()
+            ? saveCompanionSettings({ silent: true, saveModel: hasUnsavedBrainChanges(), saveTeacher: hasUnsavedTeacherChanges() })
+            : Promise.resolve(true),
+          hasUnsavedSlowChanges()
             ? saveSlowBrain({ silent: true })
             : Promise.resolve(),
         ]).then((results) => {
           if (results.includes(false)) return;
-          state.dirtyCustom = false;
           if (typeof state.dialog?.close === "function" && state.dialog.open) state.dialog.close();
           else state.dialog?.removeAttribute("open");
         });
         return;
       }
       if (state.data) syncDraftFromServer(state.data, state.intakeData);
-      state.dirtyCustom = false;
     }
     if (typeof state.dialog.close === "function" && state.dialog.open) {
       state.dialog.close();

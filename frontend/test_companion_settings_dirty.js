@@ -221,6 +221,8 @@ test("#100 伴学双脑：即时保存、失败回滚、脏守卫与回落提示
     await flush();
 
     assert.equal(puts.length, 1, "点选自定义立即 PUT 保存");
+    assert.deepEqual(Object.keys(puts[0]).sort(), ["dual_mode", "fast_mode", "fast_model", "fast_provider"],
+      "空白教学约定不能触发旧版插件的自定义性格必填校验");
     assert.equal(puts[0].fast_mode, "custom");
     assert.equal(puts[0].fast_provider, "minimax");
     assert.equal(CPS.hasUnsavedChanges(), false, "保存后草稿与服务端一致");
@@ -232,6 +234,58 @@ test("#100 伴学双脑：即时保存、失败回滚、脏守卫与回落提示
     await flush();
     assert.equal(puts.length, 2);
     assert.equal(CPS.hasUnsavedChanges(), false);
+  });
+
+  await t.test("编辑模型 ID 不提前保存，自动保存与回滚都不覆盖教学约定草稿", async () => {
+    const current = createPayload();
+    const puts = [];
+    let reject = false;
+    const { CPS, document } = makeSandbox(async (_url, opts = {}) => {
+      if (opts.method === "PUT") {
+        const body = JSON.parse(opts.body);
+        puts.push(body);
+        if (reject || (body.persona === "custom" && !body.custom_persona_prompt)) {
+          return { ok: false, status: 400, text: async () => JSON.stringify({ error: "保存失败" }) };
+        }
+        Object.assign(current.settings, body);
+      }
+      return { ok: true, status: 200, text: async () => JSON.stringify(current) };
+    });
+    CPS.openModal();
+    await flush();
+    const get = (id) => document.getElementById(id);
+    const click = async (label) => {
+      findAll(get("companionPluginBrainPanel"), el => el.tagName === "BUTTON" && el.textContent === label)[0].trigger("click");
+      await flush();
+    };
+    const prompt = get("apiCustomPersonaPrompt");
+    prompt.value = "先让我独立思考";
+    prompt.trigger("input");
+    await click("自定义");
+    assert.ok(get("apiFastModelSelect"));
+    assert.equal(get("apiCustomPersonaPrompt").value, prompt.value);
+    assert.equal(current.settings.custom_persona_prompt, "");
+    assert.equal(CPS.hasUnsavedChanges(), true);
+    const select = get("apiFastModelSelect");
+    select.value = "__custom__";
+    select.trigger("change");
+    const field = get("apiFastModelInput");
+    assert.equal(field.hidden, false);
+    field.value = "my-model";
+    field.trigger("input");
+    await new Promise(resolve => setTimeout(resolve, 350));
+    assert.equal(puts.length, 1, "输到一半停顿不能提交模型并销毁输入框");
+    field.trigger("keydown", { key: "Enter", isComposing: true });
+    assert.equal(puts.length, 1);
+    field.trigger("keydown", { key: "Enter" });
+    await flush();
+    assert.equal(puts[1].fast_model, "my-model");
+    reject = true;
+    await click("仅慢脑");
+    assert.equal(get("apiCustomPersonaPrompt").value, prompt.value);
+    assert.equal(current.settings.custom_persona_prompt, "");
+    assert.match(get("teacherSaveState").textContent, /未保存/);
+    assert.equal(CPS.hasUnsavedChanges(), true);
   });
 
   await t.test("2. 选择未配密钥的服务商时立即显示黄色回落提示「自定义未生效」", async () => {
@@ -304,7 +358,8 @@ test("#100 伴学双脑：即时保存、失败回滚、脏守卫与回落提示
 
     assert.equal(CPS.hasUnsavedChanges(), true, "改动自定义称呼应触发 hasUnsavedChanges");
     const dirtyTag = document.getElementById("apiFastDirtyTag");
-    assert.equal(dirtyTag.hidden, false, "显示「有未保存的改动」标签");
+    assert.equal(dirtyTag.hidden, true, "修改称呼不应把模型设置标记为未保存");
+    assert.match(document.getElementById("teacherSaveState").textContent, /未保存/, "教学约定页提示尚未保存");
 
     const unloadEv = windowObj.triggerWindow("beforeunload");
     assert.equal(unloadEv.defaultPrevented, true, "未保存时 beforeunload 必须拦截");
@@ -344,6 +399,7 @@ test("#100 伴学双脑：即时保存、失败回滚、脏守卫与回落提示
     get("saveTeacher").trigger("click");
     await flush();
     assert.equal(puts.length, 1);
+    assert.deepEqual(Object.keys(puts[0]).sort(), ["custom_persona_name", "custom_persona_prompt", "persona"]);
     assert.equal(puts[0].persona, "custom");
     assert.equal(puts[0].custom_persona_prompt, prompt.value);
     assert.equal(CPS.hasUnsavedChanges(), false);
