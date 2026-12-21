@@ -4259,17 +4259,30 @@
       triggerFxRipple(lastPt.x, lastPt.y, cfg.color || '#157a5e');
     };
 
+    const scheduleHoldCheck = (delayMs) => {
+      if (!session || session.holdTimer) return;
+      session.holdTimer = setTimeout(() => {
+        if (!session || session.snapped) return;
+        const remaining = (session.holdDelayMs || 750) - (Date.now() - (session.lastHoldMoveAt || 0));
+        if (remaining > 0) {
+          session.holdTimer = null;
+          scheduleHoldCheck(remaining);
+          return;
+        }
+        session.holdTimer = null;
+        triggerHoldRecognition();
+      }, Math.max(0, delayMs));
+    };
     const armHoldTimer = (originPt) => {
       if (!session || session.snapped || session.rulerMode || session.shiftLine) return;
       const cfg = state.penConfigs[penIndex];
       if (!cfg || !cfg.autocorrect || cfg.shape !== 'freehand') return;
-      if (session.holdTimer) clearTimeout(session.holdTimer);
       session.holdOrigin = originPt ? { ...originPt } : { ...session.lastScreenPt };
-      const delayMs = Math.max(400, Number(state.holdDelayMs) || 750);
-      session.holdTimer = setTimeout(() => {
-        if (!session || session.snapped) return;
-        triggerHoldRecognition();
-      }, delayMs);
+      session.lastHoldMoveAt = Date.now();
+      session.holdDelayMs = Math.max(400, Number(state.holdDelayMs) || 750);
+      // 连续书写时只更新“最后一次移动”时间，定时器到点后再按剩余停顿续约，
+      // 避免每次 pointermove 都 clearTimeout + setTimeout。
+      scheduleHoldCheck(session.holdDelayMs);
     };
 
     // 原始 DOM pointermove 回调：绕过防抖弹簧滞后，用 7px 严格静止半径防止慢画三角函数/曲线误触发
@@ -6682,10 +6695,12 @@
       state.lastStrokeKinematics && now - state.lastStrokeKinematics.endedAt <= 2500
         ? state.lastStrokeKinematics
         : null;
+    // 普通落笔只新增笔迹，旧元素几何不变；只为新元素测量，同长度变化（移动/缩放/撤销重做）仍全量刷新。
+    const addedElements = activeEls.length > state.strokeMetaMap.size;
     activeEls.forEach((el) => {
-      const bbox = safeElementBBox(el) || { x: 0, y: 0, w: 0, h: 0 };
       const existing = state.strokeMetaMap.get(el);
       if (!existing) {
+        const bbox = safeElementBBox(el) || { x: 0, y: 0, w: 0, h: 0 };
         state.strokeSeq += 1;
         state.strokeMetaMap.set(el, {
           seq: state.strokeSeq,
@@ -6696,11 +6711,13 @@
           hesitant: Boolean(recentKin && recentKin.hesitant),
           durationMs: recentKin ? recentKin.durationMs : 0,
         });
-      } else {
-        existing.bbox = bbox;
-        if (!Array.isArray(existing.pathStrings) || existing.pathStrings.length === 0) {
-          existing.pathStrings = extractElementPathStrings(el);
-        }
+        return;
+      }
+      if (addedElements) return;
+      const bbox = safeElementBBox(el) || { x: 0, y: 0, w: 0, h: 0 };
+      existing.bbox = bbox;
+      if (!Array.isArray(existing.pathStrings) || existing.pathStrings.length === 0) {
+        existing.pathStrings = extractElementPathStrings(el);
       }
     });
   }
@@ -10956,6 +10973,7 @@
     client: null,
     panel: null,
     knownEls: new Map(),
+    lastEls: null,
     loadedVersions: new WeakMap(),
     lastOpen: { boardId: '', at: 0 },
     initialized: false,
@@ -11076,6 +11094,29 @@
     const added = [], removed = [], changed = [];
     const inplace = !reset && current.length === prev.size && current.every(el => prev.has(el));
     try {
+      const last = archiveRuntime.lastEls;
+      if (!reset && Array.isArray(last) && prev.size === last.length && current.length > last.length) {
+        let appendOnly = true;
+        for (let i = 0; i < last.length; i += 1) {
+          if (current[i] !== last[i]) {
+            appendOnly = false;
+            break;
+          }
+        }
+        if (appendOnly) {
+          const addedFast = [];
+          const pendingVersions = [];
+          for (let i = last.length; i < current.length; i += 1) {
+            const el = current[i];
+            const value = archiveVersion(el);
+            pendingVersions.push([el, value]);
+            addedFast.push(JSON.parse(value));
+          }
+          for (const [el, value] of pendingVersions) prev.set(el, value);
+          archiveRuntime.lastEls = current;
+          return { added: addedFast, removed: [], changed: [] };
+        }
+      }
       for (const el of current) {
         const old = prev.get(el);
         const value = reset ? archiveVersion(el, archiveRuntime.loadedVersions.get(el))
@@ -11092,9 +11133,11 @@
       }
       if (reset) archiveRuntime.loadedVersions = new WeakMap();
       archiveRuntime.knownEls = next;
+      archiveRuntime.lastEls = current;
       return { added, removed, changed };
     } catch (_) {
       if (reset) archiveRuntime.knownEls = new Map();
+      archiveRuntime.lastEls = null;
       showToast('部分图形无法记录，请保留白板并手动存档', 'error');
       return null;
     }
