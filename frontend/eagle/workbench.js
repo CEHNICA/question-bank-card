@@ -2356,6 +2356,7 @@
           await fetchMissingLibraryQuestionsByIds([saved.position.active, saved.position.anchor.questionId]);
         }
         document.getElementById('globalSearchInput').value = filterState.keyword || '';
+        if (folderTreeState) folderTreeState.search = String(filterState.keyword || '').trim().toLowerCase();
         syncFilterDropdownStates();
         renderFolderTree();
         applyFilters();
@@ -6714,10 +6715,13 @@
         showToast('未找到该题所属文件夹', 'info');
         return false;
       }
-      if (folderTreeState.search) {
-        folderTreeState.search = '';
-        const searchEl = document.getElementById('treeSearchInput');
-        if (searchEl) searchEl.value = '';
+      if (folderTreeState.search || filterState.keyword) {
+        if (typeof clearUnifiedSearchKeyword === 'function') clearUnifiedSearchKeyword();
+        else {
+          folderTreeState.search = '';
+          const searchEl = document.getElementById('treeSearchInput');
+          if (searchEl) searchEl.value = '';
+        }
       }
       if (typeof expandFolderAncestors === 'function') expandFolderAncestors(targetNodeId);
       renderFolderTree();
@@ -9686,9 +9690,12 @@
       if (folderTreeState.search) {
         if (typeof renderFolderTree === 'function') renderFolderTree();
         if (!document.getElementById('ftree-' + nodeId)) {
-          folderTreeState.search = '';
-          const searchEl = document.getElementById('treeSearchInput');
-          if (searchEl) searchEl.value = '';
+          if (typeof clearUnifiedSearchKeyword === 'function') clearUnifiedSearchKeyword();
+          else {
+            folderTreeState.search = '';
+            const searchEl = document.getElementById('treeSearchInput');
+            if (searchEl) searchEl.value = '';
+          }
           if (typeof renderFolderTree === 'function') renderFolderTree();
         }
       } else if (!document.getElementById('ftree-' + nodeId) && typeof renderFolderTree === 'function') {
@@ -9748,10 +9755,13 @@
      */
     function navigateToInspectorFolderNode(nodeId) {
       if (!nodeId) return;
-      if (folderTreeState.search) {
-        folderTreeState.search = '';
-        const searchEl = document.getElementById('treeSearchInput');
-        if (searchEl) searchEl.value = '';
+      if (folderTreeState.search || filterState.keyword) {
+        if (typeof clearUnifiedSearchKeyword === 'function') clearUnifiedSearchKeyword();
+        else {
+          folderTreeState.search = '';
+          const searchEl = document.getElementById('treeSearchInput');
+          if (searchEl) searchEl.value = '';
+        }
       }
       if (typeof expandFolderAncestors === 'function') expandFolderAncestors(nodeId);
       if (typeof renderFolderTree === 'function') renderFolderTree();
@@ -9769,10 +9779,13 @@
      */
     function navigateToInspectorBookTarget(bookId, chapterKey, sectionName) {
       if (!bookId) return;
-      if (folderTreeState.search) {
-        folderTreeState.search = '';
-        const searchEl = document.getElementById('treeSearchInput');
-        if (searchEl) searchEl.value = '';
+      if (folderTreeState.search || filterState.keyword) {
+        if (typeof clearUnifiedSearchKeyword === 'function') clearUnifiedSearchKeyword();
+        else {
+          folderTreeState.search = '';
+          const searchEl = document.getElementById('treeSearchInput');
+          if (searchEl) searchEl.value = '';
+        }
       }
       const bookNodeId = 'book:' + bookId;
       if (typeof expandFolderAncestors === 'function') expandFolderAncestors(bookNodeId);
@@ -11088,7 +11101,7 @@
         input.placeholder = '在「OneNote 笔记」中搜索…';
         return;
       }
-      input.placeholder = '';
+      input.placeholder = '搜索题目或文件夹';
     }
 
     function filterByChapter(chapName) {
@@ -16353,11 +16366,38 @@
       applyFilters();
     }
 
-    function clearKeywordFilter() {
+    let folderTreeKeywordTimer = null;
+    // 顶栏搜索与左侧文件夹树共用同一个关键词：输入「必修」时，题目和文件夹同时收窄。
+    function syncFolderTreeKeyword(keyword, { immediate = false } = {}) {
+      const next = String(keyword || '').trim().toLowerCase();
+      const apply = () => {
+        folderTreeKeywordTimer = null;
+        if (folderTreeState.search === next) return;
+        folderTreeState.search = next;
+        if (typeof renderFolderTree === 'function') renderFolderTree();
+      };
+      if (folderTreeKeywordTimer) {
+        clearTimeout(folderTreeKeywordTimer);
+        folderTreeKeywordTimer = null;
+      }
+      if (immediate) {
+        apply();
+      } else {
+        folderTreeKeywordTimer = setTimeout(apply, 90);
+      }
+    }
+
+    function clearUnifiedSearchKeyword() {
       filterState.keyword = '';
       resetServerLibrarySearchState();
       const input = document.getElementById('globalSearchInput');
       if (input) input.value = '';
+      if (typeof window.__syncEagleSearchClearUI === 'function') window.__syncEagleSearchClearUI();
+      syncFolderTreeKeyword('', { immediate: true });
+    }
+
+    function clearKeywordFilter() {
+      clearUnifiedSearchKeyword();
       applyFilters();
     }
 
@@ -16642,12 +16682,7 @@
           syncExcludeUsedSelectUi();
           break;
         case 'keyword':
-          filterState.keyword = '';
-          resetServerLibrarySearchState();
-          {
-            const input = document.getElementById('globalSearchInput');
-            if (input) input.value = '';
-          }
+          clearUnifiedSearchKeyword();
           break;
         case 'group':
           if (val === 'tag') {
@@ -16712,9 +16747,12 @@
       syncExcludeUsedSelectUi();
       resetServerLibrarySearchState();
       folderTreeState.activeId = 'all';
+      folderTreeState.search = '';
+      if (folderTreeKeywordTimer) { clearTimeout(folderTreeKeywordTimer); folderTreeKeywordTimer = null; }
 
       const searchInput = document.getElementById('globalSearchInput');
       if (searchInput) searchInput.value = '';
+      if (typeof window.__syncEagleSearchClearUI === 'function') window.__syncEagleSearchClearUI();
 
       document.querySelectorAll('.sf-item').forEach(el => el.className = 'sf-item flex items-center justify-between px-2.5 py-1.5 rounded-md text-slate-600 hover:bg-slate-100 transition-colors cursor-pointer text-xs');
       document.getElementById('sf_all')?.classList.add('bg-emerald-50', 'text-emerald-900', 'font-semibold');
@@ -17427,6 +17465,7 @@
         const commitSearch = (val) => {
           syncSearchClearUI();
           filterState.keyword = val;
+          syncFolderTreeKeyword(val, { immediate: !val });
           if (localSearchDebounceTimer) {
             clearTimeout(localSearchDebounceTimer);
             localSearchDebounceTimer = null;

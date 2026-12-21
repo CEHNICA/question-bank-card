@@ -109,14 +109,15 @@ test('Eagle 7大核心Bug修复综合验证套件', async (t) => {
     );
     assert.match(
       content,
-      /aria-label="搜索题目、名称、标签、文件夹"/,
-      '搜索框无障碍标签要写明能搜详情字段'
+      /aria-label="搜索题目、文件夹、标签与详情字段"/,
+      '搜索框无障碍标签要写明能搜详情字段和文件夹'
     );
     assert.match(
       content,
-      /title="搜索题干、名称、标签"/,
-      '搜索框不写占位汉字，说明留在悬停提示里'
+      /title="搜索题目、文件夹、标签与详情字段，按 \/ 聚焦"/,
+      '悬停提示写明题干、文件夹与详情字段都能搜'
     );
+    assert.match(content, /placeholder="搜索题目或文件夹"/, '占位文案说明同一个搜索框也筛文件夹');
     assert.doesNotMatch(content, /placeholder="搜索题干、名称、标签…"/);
   });
 

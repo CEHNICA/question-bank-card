@@ -17,10 +17,16 @@
   const canvas = $('ink');
   const ctx = canvas.getContext('2d');
   let access = {}, current = null, page = 'library', searchId = 0, searchTimer;
-  let target = '', strokes = [], redo = [], active = null, ratio = 1;
+  let target = '', strokes = [], undoStack = [], redoStack = [], active = null, ratio = 1;
   let erasing = false, penOnly = false, color = 0, size = 1, saving = false;
-  const colors = ['#18332e','#1265ae','#bc4332'];
+  let toolMode = 'pen', autoShape = true, scratchErase = true, paperStyle = 'dot';
+  let inkEngineObj = window.WhiteboardInkEngine || null, inkEngineLoading = false;
+  // 与电脑端白板同源的笔色、粗细和荧光笔参数。
+  const colors = ['#1c242b','#2255cc','#c93b2b','#157a5e'];
   const widths = [1.6,2.6,4.2];
+  const highWidths = [14,24,38];
+  const colorNames = ['墨黑','蓝色','红色','松绿'];
+  const shapeNames = {line:'直线',arrow:'箭头',circle:'圆',ellipse:'椭圆',triangle:'三角形',rect:'矩形',square:'正方形',diamond:'菱形',parallelogram:'平行四边形',trapezoid:'梯形',arc:'圆弧',check:'对勾',cross:'叉',axes:'坐标系',inscribedPolygon:'内接多边形'};
   const chats = new Map();
   const volatileDrafts = new Map();
   let noticeTimer;
@@ -352,10 +358,12 @@
     target = key;
     current = q;
     strokes = [];
-    redo = [];
+    undoStack = [];
+    redoStack = [];
     $('message').value = '';
     $('reference').open = false;
     if (phone) return;
+    loadInkEngine();
     try {
       const stored = JSON.parse(localStorage.getItem(key) || '[]');
       if (Array.isArray(stored)) strokes = stored;
@@ -540,7 +548,7 @@
       if (next === view) b.setAttribute('aria-current','page');
       else b.removeAttribute('aria-current');
     }
-    if (next === 'board') resize();
+    if (next === 'board') { resize(); loadInkEngine(); }
     if (next === 'library') scheduleCardsLayout();
     if (next === 'tutor') renderChat();
   }
@@ -563,16 +571,36 @@
   $('toBoard').onclick = () => go(phone ? 'library' : 'board');
 
   // Store pen coordinates independently of the current CSS pixels and pixel density.
+  function strokeLists(stroke) {
+    return Array.isArray(stroke.paths) && stroke.paths.length ? stroke.paths : [stroke.points || []];
+  }
+  // 图形规整与乱划擦除直接复用电脑端白板的纯算法引擎；等进入白板时再加载，不拖慢题库首屏。
+  function loadInkEngine() {
+    if (inkEngineObj || inkEngineLoading || typeof document === 'undefined') return;
+    inkEngineLoading = true;
+    const script = document.createElement('script');
+    script.src = '/whiteboard-ink-engine.js';
+    script.async = true;
+    script.onload = () => { inkEngineObj = window.WhiteboardInkEngine || null; inkEngineLoading = false; };
+    script.onerror = () => { inkEngineLoading = false; };
+    document.head.append(script);
+  }
   function paint(c, stroke) {
+    c.save();
     c.strokeStyle = stroke.color;
     c.lineWidth = stroke.width;
     c.lineCap = c.lineJoin = 'round';
-    c.beginPath();
-    const [x,y] = stroke.points[0];
-    c.moveTo(x,y);
-    c.lineTo(x + 0.01,y);
-    for (const point of stroke.points) c.lineTo(point[0],point[1]);
-    c.stroke();
+    if (stroke.alpha != null) c.globalAlpha = stroke.alpha;
+    for (const pts of strokeLists(stroke)) {
+      if (!pts.length) continue;
+      c.beginPath();
+      const [x,y] = pts[0];
+      c.moveTo(x,y);
+      c.lineTo(x + 0.01,y);
+      for (const point of pts) c.lineTo(point[0],point[1]);
+      c.stroke();
+    }
+    c.restore();
   }
   function redraw() {
     ctx.resetTransform();
@@ -582,9 +610,12 @@
   }
   function bounds() {
     let w = 1, h = 1;
-    for (const s of strokes) for (const [x,y] of s.points) {
-      w = Math.max(w,x + 5);
-      h = Math.max(h,y + 5);
+    for (const s of strokes) {
+      const pad = Math.max(5, (Number(s.width) || 0) / 2 + 1);
+      for (const pts of strokeLists(s)) for (const [x,y] of pts) {
+        w = Math.max(w,x + pad);
+        h = Math.max(h,y + pad);
+      }
     }
     return {w,h};
   }
@@ -600,34 +631,48 @@
   }
   new ResizeObserver(resize).observe(canvas);
   function refreshTools() {
-    $('undo').disabled = !strokes.length;
-    $('redo').disabled = !redo.length;
+    $('undo').disabled = !undoStack.length;
+    $('redo').disabled = !redoStack.length;
     $('save').disabled = saving || !strokes.length;
     $('saved').textContent = strokes.length ? strokes.length + ' 笔 · 设备草稿' : '在此书写 · 草稿留在此浏览器';
     $('attach').disabled = !strokes.length;
     if (!strokes.length) $('attach').checked = false;
+  }
+  function pushUndo(snapshot) {
+    undoStack.push(snapshot);
+    redoStack = [];
   }
   function store() {
     refreshTools();
     try { localStorage.setItem(target, JSON.stringify(strokes)); volatileDrafts.delete(target); }
     catch { volatileDrafts.set(target, strokes); $('saved').textContent = '未保存 · 设备存储不足'; say('草稿只在内存中，请勿切题或刷新。'); }
   }
+  function armShapeHold() {
+    if (!active || active.snapped || active.erase || active.stroke.highlighter || !autoShape || !inkEngineObj) return;
+    clearTimeout(active.holdTimer);
+    // 与电脑端一致：笔停住约半秒再抬起，才把这一笔规整成标准图形，正常连笔写字不受影响。
+    active.holdTimer = setTimeout(() => {
+      if (!active || active.snapped) return;
+      if (tryAutoShape(active.stroke)) active.snapped = true;
+    }, 480);
+  }
   function addPoint(ev) {
+    if (active.snapped) return;
     const r = canvas.getBoundingClientRect();
     const x = Math.round(Math.max(0,Math.min(r.width,ev.clientX-r.left))*canvas.width/r.width/ratio*10)/10;
     const y = Math.round(Math.max(0,Math.min(r.height,ev.clientY-r.top))*canvas.height/r.height/ratio*10)/10;
     if (active.erase) {
       const radius = 12*canvas.width/r.width/ratio;
       const before = strokes.length;
-      strokes = strokes.filter(s => !s.points.some(([a,b],i) => {
-        const [u,v] = s.points[i-1] || [a,b];
+      strokes = strokes.filter(s => !strokeLists(s).some(pts => pts.some(([a,b],i) => {
+        const [u,v] = pts[i-1] || [a,b];
         const dx = a-u, dy = b-v;
         const t = Math.max(0,Math.min(1,((x-u)*dx + (y-v)*dy)/(dx*dx + dy*dy || 1)));
         return Math.hypot(x-u-t*dx,y-v-t*dy) < radius;
-      }));
-      if (before !== strokes.length) redraw();
+      })));
+      if (before !== strokes.length) { active.erased = true; redraw(); }
     } else {
-      if (ev.pointerType === 'pen' && ev.pressure > 0 && ev.type !== 'pointerup') {
+      if (!active.stroke.highlighter && ev.pointerType === 'pen' && ev.pressure > 0 && ev.type !== 'pointerup') {
         const pressure = Math.max(0.2, Math.min(1, ev.pressure));
         active.stroke.width = Math.round(widths[size] * (0.55 + pressure * 0.9) * 100) / 100;
       }
@@ -636,6 +681,7 @@
       if (last && last[0] === x && last[1] === y) return;
       points.push([x,y]);
       paint(ctx,{...active.stroke,points:last ? [last,[x,y]] : [[x,y]]});
+      armShapeHold();
     }
   }
   canvas.onpointerdown = e => {
@@ -647,8 +693,13 @@
     if (penOnly && e.pointerType !== 'pen') return;
     e.preventDefault();
     canvas.setPointerCapture(e.pointerId);
-    active = {id:e.pointerId,erase:erasing || e.button === 5,
-      stroke:{points:[],color:colors[color],width:widths[size]}};
+    const eraseThis = erasing || e.button === 5;
+    const mode = eraseThis ? 'eraser' : toolMode;
+    const stroke = mode === 'highlighter'
+      ? {points:[],color:'#eab308',width:highWidths[size],alpha:0.36,highlighter:true}
+      : {points:[],color:colors[color],width:widths[size]};
+    const before = strokes.slice();
+    active = {id:e.pointerId,erase:eraseThis,startedAt:performance.now(),before,erased:false,stroke};
     if (!active.erase) strokes.push(active.stroke);
     addPoint(e);
   };
@@ -657,42 +708,129 @@
     const points = e.getCoalescedEvents?.();
     for (const point of points?.length ? points : [e]) addPoint(point);
   };
+  function strokeTouchesBox(stroke, box, pad) {
+    const minX = box.minX - pad, maxX = box.maxX + pad, minY = box.minY - pad, maxY = box.maxY + pad;
+    for (const pts of strokeLists(stroke)) {
+      for (let i = 0; i < pts.length; i += 1) {
+        const [x,y] = pts[i];
+        if (x >= minX && x <= maxX && y >= minY && y <= maxY) return true;
+        if (!i) continue;
+        const [px,py] = pts[i-1];
+        for (let k = 1; k < 4; k += 1) {
+          const sx = px + (x - px) * k / 4, sy = py + (y - py) * k / 4;
+          if (sx >= minX && sx <= maxX && sy >= minY && sy <= maxY) return true;
+        }
+      }
+    }
+    return false;
+  }
+  // 电脑端同源「划拉擦除」：在笔迹上来回涂抹时删掉碰到的笔画，撤销可逐笔恢复。
+  function tryScratchErase(stroke, durationMs) {
+    if (!inkEngineObj || !scratchErase || stroke.points.length < 8) return false;
+    const res = inkEngineObj.detectScratchEraseGesture(stroke.points.map(([x,y]) => ({x,y})), {durationMs});
+    if (!res?.detected) return false;
+    const hit = strokes.filter(s => s !== stroke && strokeTouchesBox(s, res.coreBBox, 8));
+    strokes = strokes.filter(s => s !== stroke && !hit.includes(s));
+    redraw();
+    if (hit.length) say('已划拉擦除 ' + hit.length + ' 笔，可点撤销恢复。');
+    return true;
+  }
+  // 电脑端同源图形规整：直线、箭头、圆、椭圆、三角、矩形、梯形、坐标系等。
+  function tryAutoShape(stroke) {
+    if (!inkEngineObj || !autoShape || stroke.points.length < 4) return false;
+    const rec = inkEngineObj.recognizeShape(stroke.points.map(([x,y]) => ({x,y})), {minDimPx:18});
+    if (!rec) return false;
+    const subs = inkEngineObj.buildShapeSubpaths(rec, {});
+    const paths = subs.map(sp => (sp.points || []).map(p => [Math.round(p.x * 10) / 10, Math.round(p.y * 10) / 10]))
+      .filter(pts => pts.length >= 2);
+    if (!paths.length) return false;
+    stroke.paths = paths;
+    stroke.shape = rec.kind;
+    redraw();
+    if (rec.kind !== 'line') say('已规整为' + (shapeNames[rec.kind] || '图形') + '；停笔即可规整，可在顶部关闭「规整」。');
+    return true;
+  }
   function finish(e) {
     if (!active || (e && e.pointerId !== active.id)) return;
-    if (e?.type === 'pointerup') addPoint(e);
+    const done = active;
+    const endedByUp = e?.type === 'pointerup';
+    const ended = Boolean(e);
+    if (endedByUp) addPoint(e);
+    clearTimeout(done.holdTimer);
     active = null;
-    redo = [];
+    if (endedByUp && !done.snapped && !done.erase && !done.stroke.highlighter) {
+      tryScratchErase(done.stroke, Math.max(0, performance.now() - done.startedAt));
+    }
+    // 以整页快照记录撤销：普通笔迹、橡皮擦、划拉擦除、清空都能完整撤销/重做。
+    if (ended && (done.erase ? done.erased : true)) pushUndo(done.before);
     store();
   }
   canvas.onpointerup = canvas.onpointercancel = canvas.onlostpointercapture = finish;
   window.addEventListener('pagehide', () => finish());
-  function tool(erase) {
-    erasing = erase;
-    $('eraser').setAttribute('aria-pressed',String(erase));
-    $('pen').setAttribute('aria-pressed',String(!erase));
+  function setTool(mode) {
+    toolMode = mode === 'eraser' || mode === 'highlighter' ? mode : 'pen';
+    erasing = toolMode === 'eraser';
+    $('eraser').setAttribute('aria-pressed',String(erasing));
+    $('highlighter').setAttribute('aria-pressed',String(toolMode === 'highlighter'));
+    $('pen').setAttribute('aria-pressed',String(toolMode === 'pen'));
+    $('pen').style.color = toolMode === 'pen' ? colors[color] : '';
   }
-  $('pen').onclick = () => tool(false);
-  $('eraser').onclick = () => tool(true);
+  $('pen').onclick = () => setTool('pen');
+  $('eraser').onclick = () => setTool('eraser');
+  $('highlighter').onclick = () => setTool(toolMode === 'highlighter' ? 'pen' : 'highlighter');
   function setPenOnly(on) {
     penOnly = Boolean(on);
     $('stylus').setAttribute('aria-pressed', String(penOnly));
     $('pen').textContent = penOnly ? '手写笔' : '笔';
   }
-  const colorNames = ['墨黑','蓝色','红色'];
   const sizeNames = ['细笔','中笔','粗笔'];
   function setColor(index) {
     color = ((index % colors.length) + colors.length) % colors.length;
-    $('pen').style.color = $('color').style.color = colors[color];
+    $('color').style.color = colors[color];
     $('color').textContent = colorNames[color];
     document.querySelectorAll('.swatch').forEach(b => b.setAttribute('aria-pressed', String(Number(b.dataset.color) === color)));
-    tool(false);
+    setTool('pen');
   }
   function setSize(index) {
     size = ((index % 3) + 3) % 3;
     $('size').textContent = sizeNames[size];
     document.querySelectorAll('.sizeDot').forEach(b => b.setAttribute('aria-pressed', String(Number(b.dataset.size) === size)));
-    tool(false);
+    if (toolMode === 'eraser') setTool('pen');
   }
+  // 电脑端同源纸张底纹、图形规整、划拉擦除开关（记在本机浏览器）。
+  const paperStyles = [['dot','点阵'],['grid','方格'],['ruled','横线'],['blank','空白']];
+  function applyPaper(style, persist = true) {
+    paperStyle = paperStyles.some(p => p[0] === style) ? style : 'dot';
+    $('paper').className = 'paper-' + paperStyle;
+    $('paperStyle').textContent = '底纹：' + paperStyles.find(p => p[0] === paperStyle)[1];
+    if (persist) try { localStorage.setItem('tyj.boardPaper.1', paperStyle); } catch {}
+  }
+  function setAutoShape(on, quiet = false) {
+    autoShape = Boolean(on);
+    $('autoShape').setAttribute('aria-pressed', String(autoShape));
+    try { localStorage.setItem('tyj.boardAutoShape.1', autoShape ? '1' : '0'); } catch {}
+    if (!quiet) say(autoShape ? '图形规整已开启：画完停笔半秒，直线、圆、三角、矩形、箭头自动变工整。' : '图形规整已关闭，保持原始手写。');
+  }
+  function setScratchErase(on, quiet = false) {
+    scratchErase = Boolean(on);
+    $('scratchErase').setAttribute('aria-pressed', String(scratchErase));
+    try { localStorage.setItem('tyj.boardScratch.1', scratchErase ? '1' : '0'); } catch {}
+    if (!quiet) say(scratchErase ? '划拉擦除已开启：在笔迹上来回划拉即可擦掉。' : '划拉擦除已关闭。');
+  }
+  try {
+    autoShape = localStorage.getItem('tyj.boardAutoShape.1') !== '0';
+    scratchErase = localStorage.getItem('tyj.boardScratch.1') !== '0';
+    paperStyle = localStorage.getItem('tyj.boardPaper.1') || 'dot';
+  } catch {}
+  setAutoShape(autoShape, true);
+  setScratchErase(scratchErase, true);
+  applyPaper(paperStyle, false);
+  $('autoShape').onclick = () => setAutoShape(!autoShape);
+  $('scratchErase').onclick = () => setScratchErase(!scratchErase);
+  $('paperStyle').onclick = () => {
+    const i = paperStyles.findIndex(p => p[0] === paperStyle);
+    applyPaper(paperStyles[(i + 1) % paperStyles.length][0]);
+  };
   // 撤销/重做：轻点一次，长按约 0.4 秒后连续执行。
   function repeatPress(el, fn) {
     let delay = 0, interval = 0, fired = false;
@@ -709,8 +847,8 @@
       fn();
     });
   }
-  repeatPress($('undo'), () => { if (strokes.length) { redo.push(strokes.pop()); redraw(); store(); } });
-  repeatPress($('redo'), () => { if (redo.length) { strokes.push(redo.pop()); redraw(); store(); } });
+  repeatPress($('undo'), () => { if (undoStack.length) { redoStack.push(strokes.slice()); strokes = undoStack.pop(); redraw(); store(); } });
+  repeatPress($('redo'), () => { if (redoStack.length) { undoStack.push(strokes.slice()); strokes = redoStack.pop(); redraw(); store(); } });
   document.querySelectorAll('.swatch').forEach(b => { b.onclick = () => setColor(Number(b.dataset.color)); });
   document.querySelectorAll('.sizeDot').forEach(b => { b.onclick = () => setSize(Number(b.dataset.size)); });
   setColor(0);
@@ -748,7 +886,7 @@
   $('board').addEventListener('touchcancel', () => { boardEdgeSwipe = null; }, {passive:true});
   $('clear').onclick = () => {
     if (strokes.length && window.confirm('清空当前设备的这页草稿？电脑白板不受影响。')) {
-      redo = strokes.slice().reverse(); strokes = []; resize(); store();
+      pushUndo(strokes.slice()); strokes = []; resize(); store();
     }
   };
   function snapshot() {
@@ -764,8 +902,9 @@
   $('save').onclick = async () => {
     if (!strokes.length || saving || !access.whiteboardWriteEnabled) return;
     const {w,h} = bounds();
-    const paths = strokes.map(s => '<path stroke="' + s.color + '" stroke-width="' + s.width +
-      '" fill="none" stroke-linecap="round" stroke-linejoin="round" d="M' + s.points.join(' L') + ' l0.01 0"/>');
+    const paths = strokes.map(s => strokeLists(s).map(pts => '<path stroke="' + s.color + '" stroke-width="' + s.width +
+      '"' + (s.alpha != null ? ' stroke-opacity="' + s.alpha + '"' : '') +
+      ' fill="none" stroke-linecap="round" stroke-linejoin="round" d="M' + pts.map(p => p.join(' ')).join(' L') + ' l0.01 0"/>').join(''));
     const svg = '<svg xmlns="http://www.w3.org/2000/svg" width="'+w+'" height="'+h+'" viewBox="0 0 '+w+' '+h+'">' + paths.join('') + '</svg>';
     saving = true;
     refreshTools();

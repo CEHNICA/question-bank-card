@@ -158,4 +158,19 @@ assert.match(css, /html\[data-device=tablet\] body\.side-collapsed #sideFolders 
 assert.match(css, /html\[data-device=tablet\] body\.side-collapsed \.search #folder \{ display:flex \}/, "收起后搜索栏出现「文件夹」按钮");
 assert.match(css, /html\[data-device=tablet\] #cards \.actions \.detailToggle \{ display:inline-flex;[^}]*margin-right:auto/, "横屏平板题卡底部显示「查看解析」并靠左");
 assert.match(css, /html\[data-device=tablet\] #cards \.actions \.cardHint \{ display:none \}/, "横屏平板不再显示文字版点按提示");
+// ---- 3.7.3.11 平板白板移植电脑端成果：图形规整、划拉擦除、荧光笔、纸张底纹 ----
+assert.match(html, /<button id="highlighter" aria-pressed="false"[^>]*>荧光<\/button>/, "白板有荧光笔");
+assert.match(html, /<button id="autoShape" aria-pressed="true"/, "白板有图形规整开关");
+assert.match(html, /<button id="scratchErase" aria-pressed="true"/, "白板有划拉擦除开关");
+assert.match(html, /<button id="paperStyle"[^>]*>底纹：点阵<\/button>/, "白板可切换纸张底纹");
+assert.match(html, /<button class="swatch" data-color="3" aria-label="松绿"/, "笔色补齐电脑端松绿笔");
+assert.match(js, /script\.src = '\/whiteboard-ink-engine\.js'/, "白板按需加载电脑端同源笔迹算法引擎");
+assert.match(js, /inkEngineObj\.recognizeShape\(/, "图形规整直接调用电脑端 recognizeShape");
+assert.match(js, /inkEngineObj\.detectScratchEraseGesture\(/, "乱划擦除直接调用电脑端手势识别");
+assert.match(js, /active\.holdTimer = setTimeout\(\(\) => \{\s*\n\s*if \(!active \|\| active\.snapped\) return;\s*\n\s*if \(tryAutoShape\(active\.stroke\)\) active\.snapped = true;\s*\n\s*\}, 480\)/, "图形规整遵循电脑端停笔约半秒再规整，不打断正常连笔");
+assert.match(js, /const highWidths = \[14,24,38\];/, "荧光笔沿用电脑端三档宽度");
+assert.match(js, /const paperStyles = \[\['dot','点阵'\],\['grid','方格'\],\['ruled','横线'\],\['blank','空白'\]\];/, "纸张底纹与电脑端一致：点阵/方格/横线/空白");
+assert.match(css, /#paper\.paper-grid \{/, "方格纸底纹样式存在");
+assert.match(css, /#paper\.paper-ruled \{/, "横线纸底纹样式存在");
+assert.match(css, /\.tools button\.swatch\[data-color="3"\] \{ background:#157a5e \}/, "松绿笔色与电脑端一致");
 console.log("lan mobile UI checks passed");

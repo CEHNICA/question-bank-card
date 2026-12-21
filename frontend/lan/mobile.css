@@ -52,9 +52,10 @@ aside button,.tools button,#penOptions button { padding:7px 10px }
 #undo,#redo { font:22px/1 system-ui }
 .tools .brushGroup { display:flex; align-items:center; gap:5px; padding:0 3px; flex-shrink:0 }
 .tools button.swatch { width:28px; min-width:28px; height:28px; min-height:28px; padding:0; border-radius:50%; border:2px solid white; box-shadow:0 0 0 1px #cbd9d2; flex:0 0 auto }
-.tools button.swatch[data-color="0"] { background:#18332e }
-.tools button.swatch[data-color="1"] { background:#1265ae }
-.tools button.swatch[data-color="2"] { background:#bc4332 }
+.tools button.swatch[data-color="0"] { background:#1c242b }
+.tools button.swatch[data-color="1"] { background:#2255cc }
+.tools button.swatch[data-color="2"] { background:#c93b2b }
+.tools button.swatch[data-color="3"] { background:#157a5e }
 .tools button.swatch[aria-pressed=true] { box-shadow:0 0 0 2px white,0 0 0 4px var(--green); border-color:white; color:inherit }
 .tools button.sizeDot { width:34px; min-width:34px; height:34px; min-height:34px; padding:0; border-radius:10px; display:flex; align-items:center; justify-content:center; flex:0 0 auto; background:white; border:1px solid var(--line) }
 .tools button.sizeDot::before { content:""; border-radius:50%; background:#315247; display:block }
@@ -69,7 +70,11 @@ html[data-device=tablet] body.board-focus #board > aside { display:none }
 html[data-device=tablet] body.board-focus #board,
 html[data-device=tablet] body.board-focus #board:has(#problem:not([hidden])) { display:flex; flex-direction:column; gap:7px; padding:8px 12px 14px }
 html[data-device=tablet] body.board-focus .writing { flex:1; min-height:0 }
-#paper { flex:1; min-height:140px; border:1px solid #d8e4dc; border-radius:14px; overflow:hidden; background:radial-gradient(#c6d6ce .9px,transparent 1px) 0 0 / 20px 20px white }
+#paper { flex:1; min-height:140px; border:1px solid #d8e4dc; border-radius:14px; overflow:hidden; background-color:#fff }
+#paper.paper-dot { background-image:radial-gradient(rgba(22,32,28,.145) 1px,transparent 1px); background-size:24px 24px }
+#paper.paper-grid { background-image:linear-gradient(to right,rgba(21,122,94,.075) 1px,transparent 1px),linear-gradient(to bottom,rgba(21,122,94,.075) 1px,transparent 1px); background-size:28px 28px }
+#paper.paper-ruled { background-image:repeating-linear-gradient(to bottom,transparent 0px,transparent 31px,rgba(21,122,94,.12) 31px,rgba(21,122,94,.12) 32px) }
+#paper.paper-blank { background-image:none }
 canvas { width:100%; height:100%; display:block; touch-action:none; user-select:none; -webkit-user-select:none; -webkit-touch-callout:none }
 .save { gap:10px }
 #tutor { max-width:760px; margin:auto; display:flex; flex-direction:column; gap:8px }

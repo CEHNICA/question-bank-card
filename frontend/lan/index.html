@@ -43,18 +43,18 @@
     </aside>
     <div class="writing">
       <div class="tools">
-        <button id="pen" aria-pressed="true">笔</button><button id="eraser" aria-pressed="false">擦除</button>
-        <span class="brushGroup" role="group" aria-label="笔色"><button class="swatch" data-color="0" aria-label="墨黑" aria-pressed="true"></button><button class="swatch" data-color="1" aria-label="蓝色" aria-pressed="false"></button><button class="swatch" data-color="2" aria-label="红色" aria-pressed="false"></button></span>
+        <button id="pen" aria-pressed="true">笔</button><button id="highlighter" aria-pressed="false" title="荧光笔：半透明荧光底色，划重点不挡字">荧光</button><button id="eraser" aria-pressed="false">擦除</button><button id="autoShape" aria-pressed="true" title="电脑端同源图形规整：画完停笔约半秒，直线、箭头、圆、三角、矩形、坐标系等自动变工整">规整</button>
+        <span class="brushGroup" role="group" aria-label="笔色"><button class="swatch" data-color="0" aria-label="墨黑" aria-pressed="true"></button><button class="swatch" data-color="1" aria-label="蓝色" aria-pressed="false"></button><button class="swatch" data-color="2" aria-label="红色" aria-pressed="false"></button><button class="swatch" data-color="3" aria-label="松绿" aria-pressed="false"></button></span>
         <span class="brushGroup" role="group" aria-label="笔粗细"><button class="sizeDot" data-size="0" aria-label="细笔" aria-pressed="false"></button><button class="sizeDot" data-size="1" aria-label="中笔" aria-pressed="true"></button><button class="sizeDot" data-size="2" aria-label="粗笔" aria-pressed="false"></button></span>
         <button id="undo" aria-label="撤销">↶</button><button id="redo" aria-label="重做">↷</button>
         <button id="options" aria-expanded="false">更多</button>
         <button id="focusBoard" aria-pressed="false">专注书写</button>
       </div>
       <div class="row" id="penOptions" hidden>
-        <button id="color">换笔色</button><button id="size">中笔</button><button id="stylus" aria-pressed="false">仅手写笔</button>
+        <button id="color">换笔色</button><button id="size">中笔</button><button id="paperStyle" aria-label="切换纸张底纹">底纹：点阵</button><button id="scratchErase" aria-pressed="true" title="电脑端同源乱划擦除：在笔迹上来回划拉即可擦掉，可撤销">划拉擦除</button><button id="stylus" aria-pressed="false">仅手写笔</button>
         <button id="clear">清空</button>
       </div>
-      <div id="paper"><canvas id="ink" aria-label="书写区"></canvas></div>
+      <div id="paper" class="paper-dot"><canvas id="ink" aria-label="书写区"></canvas></div>
       <div class="row save"><span id="saved" class="meta" role="status"></span><button id="save">保存到电脑</button></div>
     </div>
   </section>
