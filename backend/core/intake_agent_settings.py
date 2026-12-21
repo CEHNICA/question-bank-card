@@ -127,12 +127,32 @@ def public() -> dict:
                 "label": provider_catalog.PROVIDER_NAMES.get(provider, provider),
                 "available": configured,
                 "default_model": defaults["model"],
+                "base_url": defaults["base_url"],
+                "allows_custom_base_url": provider == "custom",
                 "supports_images": bool(defaults.get("supports_images", True)),
                 "models": choices,
             }
         )
     engines.sort(key=lambda item: (item["provider"] != config["provider"], not item["available"], item["label"]))
     return {"config": config, "engines": engines, "models": models}
+
+
+def _resolve_base_url(provider: str, payload: dict, defaults: dict, previous: dict) -> str:
+    """只允许「其他兼容服务（中转站）」自带接口地址；官方服务固定官方地址。"""
+    if provider != "custom":
+        return defaults["base_url"]
+    raw = payload.get("base_url")
+    if isinstance(raw, str) and raw.strip():
+        candidate = raw
+    elif previous.get("provider") == "custom" and isinstance(previous.get("base_url"), str):
+        candidate = previous["base_url"]
+    else:
+        candidate = ""
+    if not str(candidate).strip():
+        raise ai.SettingsError(
+            "请填写中转站（其他兼容服务）的接口地址（Base URL），例如 https://你的中转站域名/v1。"
+        )
+    return ai._base_url(candidate, provider)
 
 
 def save(payload: dict) -> dict:
@@ -146,7 +166,12 @@ def save(payload: dict) -> dict:
         raise ai.SettingsError("请填写有效的模型 ID。")
     defaults = provider_catalog.ANSWER_DEFAULTS[provider]
     previous = _read()
-    same = previous.get("provider") == provider and previous.get("model") == model
+    base_url = _resolve_base_url(provider, payload, defaults, previous)
+    same = (
+        previous.get("provider") == provider
+        and previous.get("model") == model
+        and str(previous.get("base_url") or "").rstrip("/") == base_url
+    )
     supports_images = bool(defaults.get("supports_images", True))
     if provider == "minimax" and model in ai.MINIMAX_TEXT_MODELS:
         supports_images = False
@@ -157,7 +182,7 @@ def save(payload: dict) -> dict:
         "version": VERSION,
         "provider": provider,
         "model": model,
-        "base_url": defaults["base_url"],
+        "base_url": base_url,
         "supports_images": supports_images,
         "thinking": thinking,
         "reasoning_effort": "high",

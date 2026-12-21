@@ -49,9 +49,32 @@ window.QBIntakeAgent = {
     const budget = el("Budget");
     const modelInput = el("Model");
     const engineSelect = el("Engine");
+    const baseUrlRow = el("BaseUrlRow");
+    const baseUrlInput = el("BaseUrl");
+    // 中转站地址归一化：去尾部斜杠与误粘贴的 /chat/completions，只填域名时补 /v1。
+    function normalizeRelayBaseUrl(raw) {
+      let value = String(raw || "").trim();
+      if (!value) return "";
+      value = value
+        .replace(/\/+$/, "")
+        .replace(/\/chat\/completions$/i, "")
+        .replace(/\/+$/, "");
+      const match = /^https?:\/\/[^/]+(\/.*)?$/i.exec(value);
+      if (match && (!match[1] || match[1] === "/")) value += "/v1";
+      return value;
+    }
+    function syncBaseUrlRow(provider) {
+      if (!baseUrlRow || !baseUrlInput) return;
+      const custom = provider === "custom";
+      baseUrlRow.hidden = !custom;
+      if (!custom) baseUrlInput.value = "";
+    }
     function setBusy(value) {
       busy = value;
-      for (const key of ["Pause", "Stop", "Start", "Review", "SaveModel"]) el(key).disabled = busy;
+      for (const key of ["Pause", "Stop", "Start", "Review", "SaveModel", "BaseUrl"]) {
+        const node = el(key);
+        if (node) node.disabled = busy;
+      }
     }
 
     function engineEntry(provider) {
@@ -87,6 +110,7 @@ window.QBIntakeAgent = {
       );
       status.dataset.state = config.key_configured ? (config.ready ? (config.vision ? "ok" : "") : "") : "error";
       if (!config.key_configured) text("ModelStatus", "这个引擎还没有可用的 Key，请先在「API 配置」里填写。");
+      else if (config.provider === "custom" && !config.base_url) text("ModelStatus", "请填写中转站接口地址（Base URL），再点「保存并测试」。");
       else if (!config.ready) text("ModelStatus", "模型已填写，尚未测试。点「保存并测试」。");
       else if (visionMissing) text("ModelStatus", "原卷有页面缺少文字层，而当前模型不能看图：请在「API 配置」里换用支持看图的模型。");
       else {
@@ -117,6 +141,8 @@ window.QBIntakeAgent = {
       engineSelect.value = current;
       fillModels(current);
       modelInput.value = config.model;
+      syncBaseUrlRow(current);
+      if (baseUrlInput && current === "custom") baseUrlInput.value = config.base_url || "";
       syncModelStatus();
     }
 
@@ -460,25 +486,51 @@ window.QBIntakeAgent = {
       const entry = engineEntry(engineSelect.value);
       fillModels(engineSelect.value);
       modelInput.value = entry?.default_model || "";
+      syncBaseUrlRow(engineSelect.value);
       if (config) {
-        config = { ...config, provider: engineSelect.value, model: modelInput.value, verified: false, ready: false };
+        config = {
+          ...config,
+          provider: engineSelect.value,
+          model: modelInput.value,
+          base_url: engineSelect.value === "custom" ? baseUrlInput.value.trim() : "",
+          verified: false,
+          ready: false,
+        };
       }
       const status = el("ModelStatus");
       status.dataset.state = entry?.available ? "" : "error";
-      text("ModelStatus", entry?.available ? "模型已切换，尚未测试。点「保存并测试」。" : "这个引擎还没有可用的 Key，请先去「API 配置」填写。");
+      text(
+        "ModelStatus",
+        entry?.available
+          ? engineSelect.value === "custom"
+            ? "请填写中转站接口地址和模型名，再点「保存并测试」。"
+            : "模型已切换，尚未测试。点「保存并测试」。"
+          : "这个引擎还没有可用的 Key，请先去「API 配置」填写。"
+      );
       syncModelStatus();
       pricing();
     };
+    if (baseUrlInput) {
+      baseUrlInput.onblur = () => {
+        const normalized = normalizeRelayBaseUrl(baseUrlInput.value);
+        if (normalized !== baseUrlInput.value) baseUrlInput.value = normalized;
+      };
+    }
     el("SaveModel").onclick = async () => {
       if (busy) return;
       setBusy(true);
       const status = el("ModelStatus");
       status.dataset.state = "";
       text("ModelStatus", "正在测试连接…");
+      let baseUrl = "";
+      if (engineSelect.value === "custom" && baseUrlInput) {
+        baseUrlInput.value = normalizeRelayBaseUrl(baseUrlInput.value);
+        baseUrl = baseUrlInput.value.trim();
+      }
       try {
         const result = await api("/api/intake-agent/config", {
           method: "POST",
-          body: { action: "test", provider: engineSelect.value, model: modelInput.value.trim() },
+          body: { action: "test", provider: engineSelect.value, model: modelInput.value.trim(), base_url: baseUrl },
         });
         config = result.config;
         engines = result.engines || engines;

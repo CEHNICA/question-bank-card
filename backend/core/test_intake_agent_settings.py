@@ -6,7 +6,7 @@ from unittest.mock import patch
 
 from django.test import SimpleTestCase
 
-from . import intake_agent_settings as settings, library_ai_settings as ai
+from . import intake_agent_settings as settings, library_ai_settings as ai, provider_catalog
 
 
 class IntakeAgentSettingsTests(SimpleTestCase):
@@ -67,3 +67,61 @@ class IntakeAgentSettingsTests(SimpleTestCase):
         config = settings.load()
         self.assertFalse(config["verified"])
         self.assertIn("boom", config["unverified_reason"])
+
+    def test_custom_relay_requires_and_keeps_its_base_url(self):
+        self.keys["custom"] = {"configured": True, "count": 1}
+        with self.assertRaises(ai.SettingsError):
+            settings.save({"provider": "custom", "model": "deepseek-chat"})
+        config = settings.save(
+            {
+                "provider": "custom",
+                "model": "deepseek-chat",
+                "base_url": "https://relay.example.com/v1/chat/completions",
+            }
+        )
+        self.assertEqual(config["base_url"], "https://relay.example.com/v1")
+        self.assertTrue(config["key_configured"])
+        self.assertTrue(config["token"])
+        self.assertEqual(settings.load()["base_url"], "https://relay.example.com/v1")
+        public = settings.public()
+        engine = next(item for item in public["engines"] if item["provider"] == "custom")
+        self.assertTrue(engine["allows_custom_base_url"])
+        self.assertEqual(engine["base_url"], "")
+
+    def test_official_engine_ignores_any_supplied_base_url(self):
+        config = settings.save(
+            {
+                "provider": "opencode_go",
+                "model": "deepseek-v4.1-flash",
+                "base_url": "https://relay.example.com/v1",
+            }
+        )
+        self.assertEqual(config["base_url"], provider_catalog.ANSWER_DEFAULTS["opencode_go"]["base_url"])
+
+    def test_changing_relay_url_requires_a_new_test(self):
+        self.keys["custom"] = {"configured": True, "count": 1}
+        with (
+            patch.object(settings, "_probe", return_value=("【答案】2", {"model": "m", "thinking": True}, False)),
+            patch.object(settings.ai, "_matches_probe_answer", return_value=True),
+            patch.object(settings.ai, "_needs_reasoning_evidence", return_value=False),
+        ):
+            verified = settings.test(
+                {"provider": "custom", "model": "deepseek-chat", "base_url": "https://relay.example.com/v1"}
+            )
+        self.assertTrue(verified["ready"])
+        changed = settings.save(
+            {"provider": "custom", "model": "deepseek-chat", "base_url": "https://relay2.example.com/v1"}
+        )
+        self.assertEqual(changed["base_url"], "https://relay2.example.com/v1")
+        self.assertFalse(changed["verified"])
+        self.assertFalse(changed["ready"])
+
+    def test_relay_probe_actually_uses_the_saved_base_url(self):
+        self.keys["custom"] = {"configured": True, "count": 1}
+        config = settings.save(
+            {"provider": "custom", "model": "deepseek-chat", "base_url": "https://relay.example.com/v1"}
+        )
+        with patch.object(settings.ai, "_request", return_value=("【答案】2", {"model": "m", "thinking": True})) as req:
+            settings._probe(config)
+        self.assertEqual(req.call_args.args[0]["base_url"], "https://relay.example.com/v1")
+        self.assertEqual(req.call_args.args[0]["provider"], "custom")

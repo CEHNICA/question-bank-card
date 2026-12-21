@@ -156,6 +156,24 @@
       .filter(Boolean);
   }
 
+  /**
+   * 归一化中转站 / 其他兼容服务的接口地址：
+   * 去掉末尾斜杠与误粘贴的 /chat/completions；只填了域名时自动补 /v1。
+   * @param {string} raw 用户输入的地址
+   * @returns {string}
+   */
+  function normalizeRelayBaseUrl(raw) {
+    let value = String(raw || "").trim();
+    if (!value) return "";
+    value = value
+      .replace(/\/+$/, "")
+      .replace(/\/chat\/completions$/i, "")
+      .replace(/\/+$/, "");
+    const match = /^https?:\/\/[^/]+(\/.*)?$/i.exec(value);
+    if (match && (!match[1] || match[1] === "/")) value += "/v1";
+    return value;
+  }
+
   function cloneDraftFromServer(data) {
     const reading = data.reading || {};
     const answering = data.answering || {};
@@ -886,7 +904,26 @@
     modelInput.setAttribute("list", "intakeModelList");
     modelInput.setAttribute("autocomplete", "off");
     modelRow.append(modelInput, datalist);
-    slowFields.append(engineRow, modelRow);
+
+    // 只有「其他兼容服务（中转站）」才需要自己填接口地址；官方服务固定走官方地址。
+    const baseUrlRow = createEl("label", "model-id-field");
+    baseUrlRow.append(createEl("span", "", "接口地址（Base URL）"));
+    const baseUrlInput = createEl("input");
+    baseUrlInput.id = "intakeBaseUrlInput";
+    baseUrlInput.type = "text";
+    baseUrlInput.setAttribute("autocomplete", "off");
+    baseUrlInput.spellcheck = false;
+    baseUrlInput.placeholder = "例如 https://你的中转站域名/v1";
+    baseUrlInput.addEventListener("blur", () => {
+      const normalized = normalizeRelayBaseUrl(baseUrlInput.value);
+      if (normalized !== baseUrlInput.value) baseUrlInput.value = normalized;
+      if (state.intakeConfig && (state.intakeConfig.provider || "") === "custom") {
+        state.intakeConfig = { ...state.intakeConfig, base_url: normalized };
+      }
+    });
+    baseUrlRow.append(baseUrlInput);
+    baseUrlRow.hidden = true;
+    slowFields.append(engineRow, modelRow, baseUrlRow);
 
     const testBtn = createEl("button", "button small", "保存并测试");
     testBtn.type = "button";
@@ -907,12 +944,15 @@
 
     slowCol.append(slowFields, actions);
     grid.append(slowCol);
-    refs.intake = { select, modelInput, datalist, testBtn, jumpKeyBtn, badge, status };
+    refs.intake = { select, modelInput, datalist, baseUrlRow, baseUrlInput, testBtn, jumpKeyBtn, badge, status };
 
     select.addEventListener("change", () => {
       const entry = (state.intakeEngines || []).find((item) => item.provider === select.value);
       if (entry) modelInput.value = entry.default_model || "";
       fillIntakeModelList(select.value);
+      const custom = select.value === "custom";
+      if (baseUrlRow) baseUrlRow.hidden = !custom;
+      if (!custom && baseUrlInput) baseUrlInput.value = "";
       updateIntakeStatus();
     });
     testBtn.addEventListener("click", () => { void testIntakeEngine(); });
@@ -946,6 +986,9 @@
     }));
     refs.select.value = state.intakeConfig.provider;
     refs.modelInput.value = state.intakeConfig.model || "";
+    const custom = state.intakeConfig.provider === "custom";
+    if (refs.baseUrlRow) refs.baseUrlRow.hidden = !custom;
+    if (refs.baseUrlInput) refs.baseUrlInput.value = custom ? (state.intakeConfig.base_url || "") : "";
     fillIntakeModelList(state.intakeConfig.provider, refs);
     updateIntakeStatus(refs);
   }
@@ -961,6 +1004,8 @@
         ? Boolean(selectedEng.available)
         : Boolean(config?.key_configured);
     const sameProvider = Boolean(config && selectedProv === config.provider);
+    const baseUrlValue = refs.baseUrlInput ? normalizeRelayBaseUrl(refs.baseUrlInput.value) : "";
+    const needsBaseUrl = selectedProv === "custom" && !baseUrlValue;
     if (message) {
       refs.status.textContent = message;
       refs.status.className = `settings-save-result ${tone}`;
@@ -968,6 +1013,9 @@
       refs.status.textContent = "";
     } else if (!hasKey) {
       refs.status.textContent = "这个引擎还没有可用的 Key，请先填写。";
+      refs.status.className = "settings-save-result is-error";
+    } else if (needsBaseUrl) {
+      refs.status.textContent = "请填写中转站接口地址（Base URL），例如 https://你的中转站域名/v1。";
       refs.status.className = "settings-save-result is-error";
     } else if (!sameProvider || !config.ready) {
       refs.status.textContent = "模型已填写，尚未测试。点「保存并测试」。";
@@ -984,8 +1032,14 @@
       }
     }
     if (refs.badge) {
-      refs.badge.textContent = !config ? "正在查看…" : (sameProvider && config.ready) ? "已测试" : hasKey ? "未测试" : "缺 Key";
-      refs.badge.className = `api-state ${sameProvider && config?.ready ? "is-ok" : config && !hasKey ? "is-error" : ""}`.trim();
+      refs.badge.textContent = !config
+        ? "正在查看…"
+        : (sameProvider && config.ready)
+          ? "已测试"
+          : hasKey
+            ? (needsBaseUrl ? "缺地址" : "未测试")
+            : "缺 Key";
+      refs.badge.className = `api-state ${sameProvider && config?.ready ? "is-ok" : config && (!hasKey || needsBaseUrl) ? "is-error" : ""}`.trim();
     }
   }
 
@@ -1008,15 +1062,25 @@
   async function testIntakeEngine() {
     const refs = state.dom?.intake;
     if (!refs || isMutating()) return;
+    const isCustom = refs.select.value === "custom";
+    if (isCustom && refs.baseUrlInput) {
+      refs.baseUrlInput.value = normalizeRelayBaseUrl(refs.baseUrlInput.value);
+    }
     state.testingTarget = "intake";
     refs.testBtn.disabled = true;
     refs.select.disabled = true;
     refs.modelInput.disabled = true;
+    if (refs.baseUrlInput) refs.baseUrlInput.disabled = true;
     updateIntakeStatus(refs, "正在测试连接…");
     try {
       const payload = await requestJson("/api/intake-agent/config", {
         method: "POST",
-        body: { action: "test", provider: refs.select.value, model: refs.modelInput.value.trim() },
+        body: {
+          action: "test",
+          provider: refs.select.value,
+          model: refs.modelInput.value.trim(),
+          base_url: isCustom && refs.baseUrlInput ? refs.baseUrlInput.value.trim() : "",
+        },
         timeoutMs: 120000,
       });
       state.intakeConfig = payload.config || null;
@@ -1031,6 +1095,7 @@
       refs.testBtn.disabled = false;
       refs.select.disabled = false;
       refs.modelInput.disabled = false;
+      if (refs.baseUrlInput) refs.baseUrlInput.disabled = false;
     }
   }
 
@@ -1256,16 +1321,32 @@
       baseInput.autocomplete = "off";
       baseInput.spellcheck = false;
       baseInput.value = profile.base_url;
-      baseInput.placeholder = ans.provider === "custom" ? "例如 https://api.example.com/v1" : "";
+      baseInput.placeholder = ans.provider === "custom" ? "例如 https://你的中转站域名/v1" : "";
       baseInput.readOnly = ans.provider !== "custom";
       baseInput.disabled = isMutating();
       baseInput.addEventListener("input", () => {
         profile.base_url = baseInput.value.trim();
         syncDirtyIndicator();
       });
+      baseInput.addEventListener("blur", () => {
+        if (ans.provider !== "custom") return;
+        const normalized = normalizeRelayBaseUrl(baseInput.value);
+        if (normalized !== baseInput.value) baseInput.value = normalized;
+        if (profile.base_url !== normalized) {
+          profile.base_url = normalized;
+          syncDirtyIndicator();
+        }
+      });
       bindEnterToSave(baseInput);
       baseField.append(baseInput);
       advanced.append(baseField);
+      if (ans.provider === "custom") {
+        advanced.append(createEl(
+          "p",
+          "settings-footnote api-relay-hint",
+          "用中转站：接口地址通常以 /v1 结尾（不要带 /chat/completions）；密钥填中转站发给你的 Key，与官方 Key 不通用。"
+        ));
+      }
 
       const capsBox = createEl("div", "api-answering-switches");
       const defaultThinkingHint = "关闭可加快响应；部分仅支持思考的模型需保持开启";
@@ -1975,6 +2056,7 @@
     // 仅供前端单元测试检查核心逻辑
     _test: {
       parseAccountsInput,
+      normalizeRelayBaseUrl,
       draftDirtySignature,
       cloneDraftFromServer,
       state,
