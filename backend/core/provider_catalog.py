@@ -12,6 +12,7 @@ import json
 import re
 import threading
 import uuid
+from typing import TypedDict
 
 from .version import APP_VERSION
 
@@ -118,8 +119,25 @@ MODEL_METADATA: dict[str, dict[str, dict[str, object]]] = {
     }
 }
 
+
 # 视觉读题服务定义（保留原有 engine 键以兼容既有的模型偏好文件）。
-VISION = {
+class _Service(TypedDict, total=False):
+    label: str
+    engine: str
+    default_model: str
+    suggested: list[str]
+    free_models: list[str]
+    credential: tuple[str, str]
+    environment: tuple[str, str]
+    concurrency: tuple[int, int]
+    signup: str
+    note: str
+    base_url: str
+    supports_images: bool
+    thinking: bool
+
+
+VISION: dict[str, _Service] = {
     "minimax": {
         "label": "MiniMax",
         "engine": "minimax_m3",
@@ -224,7 +242,7 @@ MINERU = {
 SERVICES = ("mineru", "minimax", "modelscope", "siliconflow")
 
 # 仅用于正式题库补充标签/参考答案的服务商。
-ANSWER_ONLY_SERVICES = {
+ANSWER_ONLY_SERVICES: dict[str, _Service] = {
     "deepseek": {
         "label": "DeepSeek",
         "credential": ("deepseek_key", "deepseek_keys"),
@@ -499,7 +517,19 @@ def catalog_payload() -> dict[str, object]:
 # 对象引用，因此刷新后无需重启即可生效。
 # ---------------------------------------------------------------------------
 
-_BUNDLED_STATE: dict[str, object] = {}
+
+class _BundledState(TypedDict, total=False):
+    vision: dict[str, _Service]
+    answer_only: dict[str, _Service]
+    answer_defaults: dict[str, dict[str, object]]
+    answer_suggested: dict[str, list[str]]
+    fast: dict[str, list[str]]
+    metadata: dict[str, dict[str, dict[str, object]]]
+    retired: dict[str, dict[str, str]]
+    engine_names: dict[str, str]
+
+
+_BUNDLED_STATE: _BundledState = {}
 _CATALOG_LOCK = threading.RLock()
 
 
@@ -559,18 +589,18 @@ def _reset_to_bundled_catalog() -> None:
                 spec["suggested"][:] = saved["suggested"]
             else:
                 spec["suggested"] = list(saved["suggested"])
-    for key, saved in base["answer_defaults"].items():
-        ANSWER_DEFAULTS[key]["model"] = saved["model"]
+    for key, defaults in base["answer_defaults"].items():
+        ANSWER_DEFAULTS[key]["model"] = defaults["model"]
     for key in list(ANSWER_SUGGESTED_MODELS):
         if key not in base["answer_suggested"]:
             del ANSWER_SUGGESTED_MODELS[key]
-    for key, saved in base["answer_suggested"].items():
-        ANSWER_SUGGESTED_MODELS.setdefault(key, [])[:] = saved
+    for key, suggestions in base["answer_suggested"].items():
+        ANSWER_SUGGESTED_MODELS.setdefault(key, [])[:] = suggestions
     for key in list(FAST_MODEL_SUGGESTIONS):
         if key not in base["fast"]:
             del FAST_MODEL_SUGGESTIONS[key]
-    for key, saved in base["fast"].items():
-        FAST_MODEL_SUGGESTIONS.setdefault(key, [])[:] = saved
+    for key, suggestions in base["fast"].items():
+        FAST_MODEL_SUGGESTIONS.setdefault(key, [])[:] = suggestions
     MODEL_METADATA.clear()
     MODEL_METADATA.update(copy.deepcopy(base["metadata"]))
     RETIRED_MODEL_REPLACEMENTS.clear()
@@ -694,11 +724,11 @@ def apply_catalog_overlay(document: object) -> bool:
             VISION[key]["default_model"] = _repair_retired_default(
                 key, str(VISION[key]["default_model"]), str(saved["default_model"])
             )
-        for key, saved in _BUNDLED_STATE["answer_defaults"].items():
+        for key, defaults in _BUNDLED_STATE["answer_defaults"].items():
             ANSWER_DEFAULTS[key]["model"] = _repair_retired_default(
-                key, str(ANSWER_DEFAULTS[key]["model"]), str(saved["model"])
+                key, str(ANSWER_DEFAULTS[key]["model"]), str(defaults["model"])
             )
-            if key in ANSWER_ONLY_SERVICES and str(saved["model"]):
+            if key in ANSWER_ONLY_SERVICES and str(defaults["model"]):
                 ANSWER_ONLY_SERVICES[key]["default_model"] = str(ANSWER_DEFAULTS[key]["model"])
         RETIRED_VISION_MODELS.clear()
         RETIRED_VISION_MODELS.update({key: frozenset(values) for key, values in RETIRED_MODEL_REPLACEMENTS.items()})

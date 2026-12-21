@@ -90,11 +90,7 @@ class IntakeAgentSettingsTests(SimpleTestCase):
 
     def test_official_engine_ignores_any_supplied_base_url(self):
         config = settings.save(
-            {
-                "provider": "opencode_go",
-                "model": "deepseek-v4.1-flash",
-                "base_url": "https://relay.example.com/v1",
-            }
+            {"provider": "opencode_go", "model": "deepseek-v4.1-flash", "base_url": "https://relay.example.com/v1"}
         )
         self.assertEqual(config["base_url"], provider_catalog.ANSWER_DEFAULTS["opencode_go"]["base_url"])
 

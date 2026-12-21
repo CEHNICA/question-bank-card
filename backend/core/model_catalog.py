@@ -300,7 +300,9 @@ def normalize_document(raw: object) -> dict[str, object]:
     bundled_retired = provider_catalog.bundled_retired_models()
     for provider, item in cleaned_providers.items():
         retired = set(bundled_retired.get(provider, set()))
-        retired.update((item.get("retired_models") or {}).keys())
+        replacements = item.get("retired_models")
+        if isinstance(replacements, dict):
+            retired.update(replacements)
         if not retired:
             continue
         for purpose, field in (("reading", "reading_default_model"), ("answer", "answer_default_model")):

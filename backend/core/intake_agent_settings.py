@@ -162,9 +162,7 @@ def _resolve_base_url(provider: str, payload: dict, defaults: dict, previous: di
     else:
         candidate = ""
     if not str(candidate).strip():
-        raise ai.SettingsError(
-            "请填写中转站（其他兼容服务）的接口地址（Base URL），例如 https://你的中转站域名/v1。"
-        )
+        raise ai.SettingsError("请填写中转站（其他兼容服务）的接口地址（Base URL），例如 https://你的中转站域名/v1。")
     return ai._base_url(candidate, provider)
 
 

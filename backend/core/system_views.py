@@ -91,6 +91,7 @@ def _etag_for(path: Path) -> str:
 
 def _page(name: str):
     original_name = name
+
     def view(request):
         if request.method != "GET":
             return HttpResponseNotAllowed(["GET"])
