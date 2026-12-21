@@ -62,6 +62,24 @@ test("窄屏展开的题目属性栏不许把正文挤成一条缝", async (t) =
     );
   });
 
+  await t.test("6. 768–1100px 档右栏未展开时不该占宽成空白条", () => {
+    const fallback = html.match(
+      /#rightInspectorPane:not\(\.collapsed\):not\(\.force-open\) \{[\s\S]{0,300}?\}/
+    );
+    assert.ok(fallback, "应能找到展开态的宽度兜底规则");
+    const before = html.slice(0, html.indexOf(fallback[0]));
+    assert.ok(
+      /@media \(min-width: 1101px\) \{[^{}]*$/.test(before),
+      "min-width 兜底只能写在 min-width:1101px 里；漏到 ≤1100px 会把隐藏内容的右栏撑成空白条"
+    );
+    const narrow = html.match(
+      /@media \(max-width: 1100px\) \{\s*\/\*[^*]*\*\/\s*#rightInspectorPane:not\(\.force-open\) \{[\s\S]{0,300}?\}/
+    );
+    assert.ok(narrow, "≤1100px 未展开态应有专门的 0 宽规则");
+    assert.ok(/min-width:\s*0/.test(narrow[0]), "未展开态必须把 min-width 压回 0");
+    assert.ok(/width:\s*0/.test(narrow[0]), "未展开态必须 0 宽");
+  });
+
   await t.test("5. 点抽屉外面的正文要把抽屉收回去", () => {
     // 页面里有多处 document click 捕获监听（左栏抽屉也有一个），
     // 必须按内容挑出「属性栏」这一个，别靠出现顺序。

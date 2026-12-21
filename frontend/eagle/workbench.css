@@ -134,11 +134,16 @@
       min-width: 0;
       transition: width .15s ease;
     }
-    /* 展开态的宽度兜底，理由同左栏/浮层：width 声明可能被布局算回 1px。 */
-    #rightInspectorPane:not(.collapsed):not(.force-open) {
-      min-width: 240px;
-      min-width: var(--inspector-width);
-      min-width: min(var(--inspector-width), 85vw);
+    /* 展开态的宽度兜底，理由同左栏/浮层：width 声明可能被布局算回 1px。
+       只在宽屏生效：768–1100 这一档右栏平时是 0 宽浮层，min-width 若漏到
+       这里会把已隐藏内容的右栏硬撑成 240px 空白条（#rightInspectorPane
+       的 :not(.collapsed):not(.force-open) 特异性高于媒体查询里的 width:0）。 */
+    @media (min-width: 1101px) {
+      #rightInspectorPane:not(.collapsed):not(.force-open) {
+        min-width: 240px;
+        min-width: var(--inspector-width);
+        min-width: min(var(--inspector-width), 85vw);
+      }
     }
     #rightInspectorPane.collapsed { width: 0; max-width: 0; min-width: 0; border-left-width: 0; overflow: hidden; }
     #rightInspectorPane.collapsed #inspectorBody,
@@ -226,8 +231,14 @@
     }
     #leftFolderSidebar.collapsed #sidebarResizeHandle { display: none; }
     @media (max-width: 1100px) {
-      /* 属性栏头的收起箭头已去掉，收起态在窄屏不留 3rem 空条：要么浮层展开，要么 0 宽 */
-      #rightInspectorPane { width: 0; }
+      /* 属性栏头的收起箭头已去掉，收起态在窄屏不留空条：要么浮层展开，要么 0 宽 */
+      #rightInspectorPane:not(.force-open) {
+        width: 0;
+        min-width: 0;
+        max-width: 0;
+        border-left-width: 0;
+        overflow: hidden;
+      }
       #rightInspectorPane #inspectorBody,
       #rightInspectorPane #inspectorHead,
       #rightInspectorPane #rightInspectorHead { display: none; }
