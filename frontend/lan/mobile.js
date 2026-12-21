@@ -144,20 +144,19 @@
     $('zoomImg').src = src;
     if (!$('zoom').open) $('zoom').showModal();
   }
-  let detailQuestion = null;
-  function openDetail(q) {
-    detailQuestion = q;
-    const body = $('detailBody');
-    const source = q.source_filename || '题库';
-    $('detailTitle').textContent = `${source} · 第 ${q.number ?? '?'} 题`;
-    $('detailActions').hidden = phone;
-    $('detailAsk').hidden = phone || tutorTab.hidden;
-    const card = question(q);
-    card.classList.add('detailCard');
-    card.querySelectorAll('img').forEach(img => { img.onclick = () => openZoom(img.src); });
+  function answerFigures(q, sol) {
+    return [
+      ...sol.figures.map(fig => ({url: fig.url || (fig.id && q.id ? `/api/library/${q.id}/solution-images/${encodeURIComponent(fig.id)}` : ''), alt: '答案配图'})),
+      ...answerContentFigures(q).map(fig => ({url: answerFigureUrl(q, fig), alt: '解析配图'})),
+    ].filter(fig => fig.url);
+  }
+  function hasAnswer(q, sol = answerOf(q)) {
+    return Boolean(sol.answer || sol.analysis || answerFigures(q, sol).length);
+  }
+  // 电脑端的「查看解析」在题卡里就地展开；平板横屏也复用这个答案盒子。
+  function buildAnswerBox(q, sol = answerOf(q)) {
     const box = document.createElement('div');
     box.className = 'answerBox';
-    const sol = answerOf(q);
     const addText = (title, value) => {
       if (!value) return;
       const head = document.createElement('h3');
@@ -169,10 +168,7 @@
     };
     addText('答案', sol.answer);
     addText('解析', sol.analysis);
-    const figures = [
-      ...sol.figures.map(fig => ({url: fig.url || (fig.id && q.id ? `/api/library/${q.id}/solution-images/${encodeURIComponent(fig.id)}` : ''), alt: '答案配图'})),
-      ...answerContentFigures(q).map(fig => ({url: answerFigureUrl(q, fig), alt: '解析配图'})),
-    ].filter(fig => fig.url);
+    const figures = answerFigures(q, sol);
     if (figures.length) {
       const head = document.createElement('h3');
       head.textContent = '答案图示';
@@ -193,7 +189,20 @@
       empty.textContent = '这道题还没有录入参考答案与解析。';
       box.append(empty);
     }
-    body.replaceChildren(card, box);
+    return box;
+  }
+  let detailQuestion = null;
+  function openDetail(q) {
+    detailQuestion = q;
+    const body = $('detailBody');
+    const source = q.source_filename || '题库';
+    $('detailTitle').textContent = `${source} · 第 ${q.number ?? '?'} 题`;
+    $('detailActions').hidden = phone;
+    $('detailAsk').hidden = phone || tutorTab.hidden;
+    const card = question(q);
+    card.classList.add('detailCard');
+    card.querySelectorAll('img').forEach(img => { img.onclick = () => openZoom(img.src); });
+    body.replaceChildren(card, buildAnswerBox(q));
     body.scrollTop = 0;
     if (!$('detail').open) $('detail').showModal();
   }
@@ -267,16 +276,39 @@
           article.append(actions);
         }
         const sol = answerOf(q);
+        const answerExists = hasAnswer(q, sol);
         const hint = document.createElement('span');
         hint.className = 'cardHint';
-        hint.textContent = (sol.answer || sol.analysis || sol.figures.length) ? '点按查看答案与解析 ›' : '点按查看详情 ›';
+        hint.textContent = answerExists ? '点按查看答案与解析 ›' : '点按查看详情 ›';
         if (phone) article.append(hint);
-        else actions.prepend(hint);
+        else {
+          // 横屏平板借鉴电脑端题卡：底部「查看解析」直接在卡内展开答案与解析。
+          let inline = null;
+          const toggle = button(answerExists ? '查看解析' : '查看详情', () => {
+            if (!answerExists) { openDetail(q); return; }
+            if (!inline) {
+              inline = document.createElement('div');
+              inline.className = 'inlineAnswer';
+              inline.hidden = true;
+              inline.append(buildAnswerBox(q, sol));
+              article.insertBefore(inline, actions);
+            }
+            const show = inline.hidden;
+            inline.hidden = !show;
+            toggle.textContent = show ? '收起解析' : '查看解析';
+            toggle.setAttribute('aria-expanded', String(show));
+          });
+          toggle.className = 'detailToggle';
+          toggle.setAttribute('aria-expanded', 'false');
+          actions.prepend(hint);
+          actions.prepend(toggle);
+        }
         // 手机上没有「写一写 / 问老师」按钮，点题卡就是打开详情；点题图先放大看原图。
         article.onclick = event => {
           if (event.target.closest('button')) return;
           const img = event.target.closest('img');
           if (img && img.src) { openZoom(img.src); return; }
+          if (event.target.closest('.inlineAnswer')) return;
           openDetail(q);
         };
         if (phone) {
@@ -578,6 +610,7 @@
     $('search').value = '';
     clearTimeout(searchTimer);
     $('folders').close();
+    renderFolders();
     $('cards').replaceChildren();
     void load();
   }
@@ -585,10 +618,11 @@
     const value = node.folder_count ?? node.count;
     return typeof value === 'number' ? value : null;
   };
-  function renderFolders() {
-    const box = $('folderList');
-    const term = $('findFolder').value.trim().toLowerCase();
-    box.replaceChildren(button('全部题目', () => chooseFolder(null)));
+  // 弹层（手机/竖屏）和左侧常驻栏（横屏平板）共用同一份桌面文件夹树与渲染逻辑。
+  function renderFolderTree(box, term) {
+    const all = button('全部题目', () => chooseFolder(null));
+    if (!scope) { all.classList.add('allSelected'); all.setAttribute('aria-current', 'true'); }
+    box.replaceChildren(all);
     const tree = folderTree;
     if (!tree) return;
     const docs = [...tree.papers, ...tree.books];
@@ -614,6 +648,8 @@
       const count = folderCount(node);
       const row = document.createElement('div');
       row.className = 'folderRow';
+      const selected = Boolean(scope && scope.path === path);
+      if (selected) row.classList.add('selected');
       const selectFolder = button('',() => chooseFolder(item));
       const name = document.createElement('span');
       name.className = 'fname';
@@ -626,6 +662,7 @@
         selectFolder.append(badge);
       }
       selectFolder.setAttribute('aria-label', (term ? path : node.name) + (count == null ? '' : `，${count} 题`));
+      if (selected) selectFolder.setAttribute('aria-current', 'true');
       const branch = document.createElement('div');
       branch.className = 'branches';
       branch.hidden = !term;
@@ -663,14 +700,30 @@
     }
     if (box.childElementCount === 1) box.append(term ? '没有匹配的文件夹。' : '电脑上暂无文件夹。');
   }
+  function renderFolders() {
+    renderFolderTree($('folderList'), $('findFolder').value.trim().toLowerCase());
+    renderFolderTree($('sideFolderList'), '');
+  }
+  async function loadFolderTree() {
+    folderTree = (await api('/api/library/folders')).tree;
+    renderFolders();
+    return folderTree;
+  }
+  $('sideToggle').onclick = () => document.body.classList.add('side-collapsed');
   $('folder').onclick = async () => {
+    // 横屏平板左侧已常驻文件夹栏；收起后再点「文件夹」把它展开，手机/竖屏仍开弹层。
+    if (!phone && matchMedia('(min-width:900px)').matches) {
+      document.body.classList.remove('side-collapsed');
+      if (!folderTree) {
+        $('sideFolderList').textContent = '正在读取电脑文件夹…';
+        try { await loadFolderTree(); } catch(e) { $('sideFolderList').textContent = e.message; }
+      }
+      return;
+    }
     $('findFolder').value = '';
     $('folders').showModal();
     $('folderList').textContent = '正在读取电脑文件夹…';
-    try {
-      folderTree = (await api('/api/library/folders')).tree;
-      renderFolders();
-    } catch(e) { $('folderList').textContent = e.message; }
+    try { await loadFolderTree(); } catch(e) { $('folderList').textContent = e.message; }
   };
   $('scope').onclick = () => chooseFolder(null);
   $('findFolder').oninput = renderFolders;
@@ -790,6 +843,10 @@
       if (id) void viewBoard(id);
     }
     await load();
+    if (!phone) {
+      $('sideFolderList').textContent = '正在读取文件夹…';
+      void loadFolderTree().catch(e => { $('sideFolderList').textContent = e.message; });
+    }
   }
   void start();
 })();

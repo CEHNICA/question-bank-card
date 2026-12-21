@@ -26,6 +26,10 @@
 <div id="notice" role="status" hidden></div>
 <main>
   <section id="library" aria-label="题库">
+    <aside id="sideFolders" aria-label="题库文件夹">
+      <div class="sideHead"><h3>文件夹</h3><button id="sideToggle" type="button" aria-label="收起文件夹栏" title="收起文件夹栏">‹</button></div>
+      <div id="sideFolderList" class="folderList"></div>
+    </aside>
     <div class="search"><button id="folder" aria-label="打开文件夹"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3 6V4h7l2 3h9v13H3zM3 10h18"/></svg>文件夹</button><input type="search" id="search" placeholder="搜索题目" aria-label="搜索题库" enterkeyhint="search"></div>
     <button id="scope" hidden></button>
     <div id="libraryCount" class="meta" aria-live="polite"></div>
@@ -74,7 +78,7 @@
 <dialog id="folders">
   <div class="row"><h2>文件夹</h2><button id="folderClose">关闭</button></div>
   <input id="findFolder" type="search" placeholder="查找文件夹、试卷或教辅" aria-label="查找文件夹">
-  <div id="folderList"></div>
+  <div id="folderList" class="folderList"></div>
 </dialog>
 <dialog id="receive">
   <div class="row"><h2>拍照录题</h2><button id="dismissPhoto">关闭</button></div>

@@ -52,7 +52,7 @@ assert.match(js, /const subtreeCount = \(raw, depth = 0\) => \{/, "按子树总�
 assert.match(js, /if \(!term && subtreeCount\(raw\) === 0\) return;/, "不搜索时隐藏 0 题空文件夹");
 assert.match(js, /badge\.className = 'fcount';/, "题数以次要样式跟在名称后面");
 assert.match(css, /\.fcount\s*\{[^}]*color:\s*#667d74/, "题数字号更小、颜色更浅");
-assert.match(css, /#folderList button\s*\{[^}]*min-height:\s*40px/, "文件夹行更紧凑");
+assert.match(css, /\.folderList button\s*\{[^}]*min-height:\s*40px/, "文件夹行更紧凑（弹层与侧栏共用）");
 assert.match(js, /selectFolder\.setAttribute\('aria-label'/, "文件夹按钮有包含题数的完整读屏名称");
 
 // ---- 局域网白名单里要有手机详情用到的接口（防止详情在局域网被 403） ----
@@ -72,7 +72,8 @@ assert.match(js, /\$\('detailActions'\)\.hidden = phone;/, "手机详情仍保�
 assert.match(js, /\$\('detailAsk'\)\.hidden = phone \|\| tutorTab\.hidden;/, "未开启伴学时详情不显示问老师");
 assert.match(js, /\$\('detailBoard'\)\.onclick = \(\) => \{/, "详情里可直接进入写一写");
 assert.match(js, /\$\('detailAsk'\)\.onclick = \(\) => \{/, "详情里可直接进入问老师");
-assert.match(js, /if \(phone\) article\.append\(hint\);\s*\n\s*else actions\.prepend\(hint\);/, "平板把「点按查看详情」与操作按钮放在同一行");
+assert.match(js, /if \(phone\) article\.append\(hint\);\s*\n\s*else \{/, "手机把提示放卡底；平板把提示与操作按钮放在同一行");
+assert.match(js, /actions\.prepend\(hint\);\s*\n\s*actions\.prepend\(toggle\);/, "平板题卡操作行依次是查看解析、提示、问老师、写一写");
 assert.match(js, /document\.body\.dataset\.page = next;/, "切换页面时同步 body[data-page]");
 assert.match(css, /@media \(min-width:900px\) \{\s*\n\s*#board:has\(#problem:not\(\[hidden\]\)\) \{ display:grid/, "只有横屏宽平板（≥900px）白板才左右分栏");
 assert.match(css, /html\[data-device=tablet\] #cards \{ grid-template-columns:repeat\(auto-fill,minmax\(min\(100%,340px\),1fr\)\) \}/, "竖屏平板题卡可排两列");
@@ -80,4 +81,31 @@ assert.match(css, /html\[data-device=tablet\] #detail \{[^}]*width:min\(92vw,840
 assert.match(css, /html\[data-device=tablet\] #detailBody \{[^}]*flex:0 1 auto;/, "平板详情正文按内容收缩，超出才滚动");
 assert.match(css, /html\[data-device=tablet\] body\[data-page=board\] nav \{ display:none \}/, "平板白板页隐藏底部导航把高度让给书写区");
 assert.match(css, /html\[data-device=phone\] #detailActions \{ display:none \}/, "手机样式兜底隐藏详情底部操作栏");
+
+// ---- 横屏平板借鉴电脑端：顶部横向导航、左侧常驻文件夹栏（可收起）、题卡内展开解析 ----
+assert.match(html, /<aside id="sideFolders" aria-label="题库文件夹">/, "题库页有左侧文件夹栏容器");
+assert.match(html, /<div class="sideHead"><h3>文件夹<\/h3><button id="sideToggle"[^>]*>‹<\/button><\/div>/, "文件夹栏有标题和收起按钮");
+assert.match(html, /<div id="sideFolderList" class="folderList"><\/div>/, "侧栏文件夹树独立于弹层");
+assert.match(js, /function buildAnswerBox\(q, sol = answerOf\(q\)\)/, "答案区抽成可复用构建函数");
+assert.match(js, /body\.replaceChildren\(card, buildAnswerBox\(q\)\)/, "题目详情复用答案区构建函数");
+assert.match(js, /inline\.className = 'inlineAnswer';/, "横屏题卡内联答案区");
+assert.match(js, /toggle\.className = 'detailToggle';/, "题卡底部查看解析按钮");
+assert.match(js, /toggle\.textContent = show \? '收起解析' : '查看解析';/, "内联解析可收起");
+assert.match(js, /if \(event\.target\.closest\('\.inlineAnswer'\)\) return;/, "点内联解析不误开居中详情");
+assert.match(js, /function renderFolderTree\(box, term\)/, "文件夹树可渲染到侧栏或弹层");
+assert.match(js, /renderFolderTree\(\$\('sideFolderList'\), ''\)/, "侧栏始终显示完整文件夹树，不受弹层搜索影响");
+assert.match(js, /\$\('sideToggle'\)\.onclick = \(\) => document\.body\.classList\.add\('side-collapsed'\)/, "侧栏可收起");
+assert.match(js, /document\.body\.classList\.remove\('side-collapsed'\)/, "收起后点「文件夹」重新展开侧栏");
+assert.match(js, /all\.classList\.add\('allSelected'\)/, "未选文件夹时高亮「全部题目」");
+assert.match(css, /(?:^|\n)#sideFolders \{ display:none \}/, "手机和竖屏默认不显示侧栏");
+assert.match(css, /@media \(min-width:900px\) \{\s*\n\s*html\[data-device=tablet\] nav \{ order:1;/, "横屏平板把导航条移到题头下方");
+assert.match(css, /html\[data-device=tablet\] nav button \{ flex:0 0 auto; flex-direction:row;/, "横屏平板导航改为横向标签");
+assert.match(css, /html\[data-device=tablet\] #library \{ display:grid; grid-template-columns:236px minmax\(0,1fr\);/, "横屏平板题库页左侧常驻文件栏、右侧题卡");
+assert.match(css, /html\[data-device=tablet\] #sideFolders \{ display:flex;/, "横屏平板显示左侧文件栏");
+assert.match(css, /html\[data-device=tablet\] #cards \{ grid-template-columns:minmax\(0,1fr\) \}/, "横屏平板题卡像电脑端一样单列宽卡");
+assert.match(css, /html\[data-device=tablet\] body\.side-collapsed #cards \{ grid-template-columns:repeat\(auto-fill,minmax\(min\(100%,420px\),1fr\)\) \}/, "收起侧栏后题卡自动恢复两列");
+assert.match(css, /html\[data-device=tablet\] body\.side-collapsed #sideFolders \{ display:none \}/, "收起后隐藏侧栏");
+assert.match(css, /html\[data-device=tablet\] body\.side-collapsed \.search #folder \{ display:flex \}/, "收起后搜索栏出现「文件夹」按钮");
+assert.match(css, /html\[data-device=tablet\] #cards \.actions \.detailToggle \{ display:inline-flex;[^}]*margin-right:auto/, "横屏平板题卡底部显示「查看解析」并靠左");
+assert.match(css, /html\[data-device=tablet\] #cards \.actions \.cardHint \{ display:none \}/, "横屏平板不再显示文字版点按提示");
 console.log("lan mobile UI checks passed");

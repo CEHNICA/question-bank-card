@@ -117,15 +117,15 @@ summary { padding:10px 12px; color:var(--green); cursor:pointer; font-size:14px 
 #folders>.row:first-child { position:sticky; top:0; z-index:2 }
 #appMenu h3 { margin:2px 0 6px; font-size:15px; color:var(--green) }
 #findFolder { width:100%; margin-bottom:10px }
-#folderList h3 { color:var(--green); margin:14px 0 4px; font-size:14px }
-#folderList .group { height:auto; padding:0; overflow:visible }
-#folderList button { display:flex; align-items:baseline; gap:6px; width:100%; text-align:left; overflow-wrap:anywhere; font-size:15px; padding:6px 10px; min-height:40px; line-height:1.45 }
-#folderList .fname { min-width:0; flex:0 1 auto }
-#folderList .fcount { flex:none; color:#667d74; font-size:13px; font-weight:500; white-space:nowrap }
+.folderList h3 { color:var(--green); margin:14px 0 4px; font-size:14px }
+.folderList .group { height:auto; padding:0; overflow:visible }
+.folderList button { display:flex; align-items:baseline; gap:6px; width:100%; text-align:left; overflow-wrap:anywhere; font-size:15px; padding:6px 10px; min-height:40px; line-height:1.45 }
+.folderList .fname { min-width:0; flex:0 1 auto }
+.folderList .fcount { flex:none; color:#667d74; font-size:13px; font-weight:500; white-space:nowrap }
 .folderRow { display:flex; border-bottom:1px solid var(--line); align-items:center }
 .folderRow button { border:0; font-weight:500 }
-#folderList [aria-expanded] { flex:none; width:40px; min-height:40px; color:var(--green); font-size:22px; text-align:center; padding:0; justify-content:center }
-#folderList [aria-expanded=true] { transform:rotate(90deg) }
+.folderList [aria-expanded] { flex:none; width:40px; min-height:40px; color:var(--green); font-size:22px; text-align:center; padding:0; justify-content:center }
+.folderList [aria-expanded=true] { transform:rotate(90deg) }
 .branches { padding-left:10px; border-left:2px solid var(--wash); margin-left:8px }
 .branches .branches { padding-left:6px; margin-left:4px }
 #receipt { color:var(--green); font-size:19px; font-weight:650; line-height:1.6 }
@@ -188,3 +188,42 @@ html[data-device=tablet] #detailBody .detailCard .question { padding:16px 18px; 
 html[data-device=tablet] #detailActions { padding:12px 20px; justify-content:flex-start }
 html[data-device=tablet] #detailActions #detailBoard { margin-left:auto }
 html[data-device=phone] #detailActions { display:none }
+#sideFolders { display:none }
+.detailToggle { display:none }
+.inlineAnswer { border-top:1px solid var(--line); padding:12px 12px 2px; background:white }
+.inlineAnswer .answerBox { margin-top:0; border:0; padding:0; border-radius:0 }
+.folderList .folderRow.selected button:not([aria-expanded]) { background:var(--wash); color:var(--green); border-radius:10px }
+
+/* 横屏平板（≥900px）：借鉴电脑端题库工作台——顶部横向导航、左侧常驻文件夹栏、题卡内展开解析 */
+@media (min-width:900px) {
+  html[data-device=tablet] nav { order:1; justify-content:flex-start; gap:8px; padding:6px var(--gap); background:white; border-top:0; border-bottom:1px solid var(--line) }
+  html[data-device=tablet] main { order:2 }
+  html[data-device=tablet] nav button { flex:0 0 auto; flex-direction:row; gap:7px; min-height:40px; padding:6px 16px; border-radius:12px; font-size:15px }
+  html[data-device=tablet] #library { display:grid; grid-template-columns:236px minmax(0,1fr); column-gap:16px; padding-left:0 }
+  html[data-device=tablet] #library > :not(#sideFolders) { grid-column:2 }
+  html[data-device=tablet] #sideFolders { display:flex; flex-direction:column; grid-column:1; grid-row:1 / span 6; position:sticky; top:0; align-self:start; max-height:calc(100dvh - 160px); overflow:auto; padding:10px 10px 16px 0; border-right:1px solid var(--line) }
+  html[data-device=tablet] #cards { grid-template-columns:minmax(0,1fr) }
+  html[data-device=tablet] .sideHead { display:flex; align-items:center; justify-content:space-between; gap:6px; padding:0 0 6px 2px }
+  html[data-device=tablet] .sideHead h3 { margin:0; font-size:14px; color:var(--green) }
+  html[data-device=tablet] .sideHead button { width:32px; min-height:32px; padding:0; border-radius:9px; color:var(--green); background:transparent; border-color:transparent }
+  html[data-device=tablet] #sideFolderList { padding:0 6px 8px 0 }
+  html[data-device=tablet] #sideFolderList button { background:transparent; border:0; border-radius:8px; min-height:36px; padding:4px 8px; font-size:14px; font-weight:500 }
+  html[data-device=tablet] #sideFolderList .folderRow { border-bottom:0 }
+  html[data-device=tablet] #sideFolderList > button { width:100%; justify-content:flex-start; margin-bottom:2px }
+  html[data-device=tablet] #sideFolderList > button.allSelected { background:var(--wash); color:var(--green) }
+  html[data-device=tablet] #sideFolderList .folderRow button:not([aria-expanded]):hover { background:rgba(0,0,0,.035) }
+  html[data-device=tablet] #sideFolderList .folderRow.selected button:not([aria-expanded]) { background:var(--wash); color:var(--green) }
+  html[data-device=tablet] #sideFolderList [aria-expanded] { width:32px; min-height:36px; font-size:18px }
+  html[data-device=tablet] #sideFolderList .fcount { font-size:12px }
+  html[data-device=tablet] #sideFolderList .branches { margin-left:6px; padding-left:8px; border-left:1px solid var(--line) }
+  html[data-device=tablet] .search #folder { display:none }
+  html[data-device=tablet] body.side-collapsed #library { grid-template-columns:minmax(0,1fr); padding-left:var(--gap) }
+  html[data-device=tablet] body.side-collapsed #library > :not(#sideFolders) { grid-column:1 }
+  html[data-device=tablet] body.side-collapsed #sideFolders { display:none }
+  html[data-device=tablet] body.side-collapsed #cards { grid-template-columns:repeat(auto-fill,minmax(min(100%,420px),1fr)) }
+  html[data-device=tablet] body.side-collapsed .search #folder { display:flex }
+  html[data-device=tablet] #cards .actions .detailToggle { display:inline-flex; align-items:center; margin-right:auto; background:white; border-color:var(--line) }
+  html[data-device=tablet] #cards .actions .detailToggle[aria-expanded=true] { background:var(--wash); color:var(--green); border-color:transparent }
+  html[data-device=tablet] #cards .actions .cardHint { display:none }
+}
+
