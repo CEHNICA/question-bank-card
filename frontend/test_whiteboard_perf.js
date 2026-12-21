@@ -173,3 +173,45 @@ test("board PUTs are ordered per page, reject wrong acknowledgements and recover
   assert.doesNotMatch(leaving, /keepalive:\s*true/);
   assert.match(leaving, /writeBoard\(outgoingId, body\)/);
 });
+
+test("白板元素列表缓存：重复读取复用，增删与重排后失效", () => {
+  let listCalls = 0;
+  let added = 0;
+  const image = {
+    items: ["a"],
+    getAllElements() {
+      listCalls += 1;
+      return this.items.slice();
+    },
+    onElementAdded() { added += 1; },
+    onDestroyElement() { added -= 1; },
+    queueRerenderOf() {},
+  };
+  WhiteboardPerf.installElementListCache(image);
+  WhiteboardPerf.installElementListCache(image);
+  assert.deepEqual(image.getAllElements(), ["a"]);
+  assert.deepEqual(image.getAllElements(), ["a"]);
+  assert.equal(listCalls, 1, "同一版本元素列表只遍历一次");
+  image.items.push("b");
+  image.onElementAdded("b");
+  assert.deepEqual(image.getAllElements(), ["a", "b"]);
+  assert.equal(listCalls, 2, "新增元素后重新遍历");
+  assert.equal(added, 1, "原有钩子仍被调用");
+  image.items = ["b", "a"];
+  image.queueRerenderOf({});
+  assert.deepEqual(image.getAllElements(), ["b", "a"]);
+  assert.equal(listCalls, 3, "重排 zIndex 后重新遍历");
+  image.items = [];
+  image.onDestroyElement("a");
+  assert.deepEqual(image.getAllElements(), []);
+  assert.equal(listCalls, 4, "删除元素后重新遍历");
+});
+
+test("书写过程复用 pointerdown 测得的舞台矩形，抬笔/取消/窗口缩放后失效", () => {
+  const wbJs = fs.readFileSync(path.join(root, "frontend/whiteboard/whiteboard.js"), "utf8");
+  assert.match(wbJs, /tracker\.rect = els\.canvasStage\.getBoundingClientRect\(\)/);
+  assert.match(wbJs, /const rect = tracker\.rect \|\| els\.canvasStage\.getBoundingClientRect\(\)/);
+  assert.match(wbJs, /const rect = state\.gestureTracker\?\.rect \|\| els\.canvasStage\.getBoundingClientRect\(\)/);
+  assert.match(wbJs, /tracker\.rect = null;/);
+  assert.match(wbJs, /window\.addEventListener\('resize', \(\) => \{ tracker\.rect = null; \}/);
+});

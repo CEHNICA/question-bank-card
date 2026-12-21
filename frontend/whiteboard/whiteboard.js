@@ -6081,6 +6081,15 @@
         description: '离线数学手写白板（基于 MIT 开源引擎 js-draw）',
       },
     });
+    // #95 C: 复用 Editor 的同时缓存 getAllElements() 结果：该调用会遍历整棵元素树并排序，
+    // 一次落笔会在 CommandDone/存档/激光定位等多处重复调用；在增删元素或重排时失效即可。
+    try {
+      if (typeof window.WhiteboardPerf?.installElementListCache === 'function') {
+        window.WhiteboardPerf.installElementListCache(editor.image);
+      }
+    } catch (_) {
+      /* 旧版 perf 脚本或异常时保持原始 getAllElements 行为 */
+    }
     // 使用题有据定制悬浮工具台，不再挂载 js-draw 默认工具栏与移动弹窗
     // #70 Part 2: 修复 Windows HiDPI（125%/150%/200%）下 js-draw RenderingCache 把
     // maxScale 钳死在 Math.max(1, 1.3/dpr) 导致 2 次打开白板后题卡与笔迹退化为 1× 模糊瓦片的问题，
@@ -12915,7 +12924,7 @@
     if (!els.canvasHost || !window.WhiteboardCompanion?.analyzeStroke) return;
     const tracker = state.gestureTracker;
     const getRelPos = (evt) => {
-      const rect = els.canvasStage.getBoundingClientRect();
+      const rect = tracker.rect || els.canvasStage.getBoundingClientRect();
       return { x: evt.clientX - rect.left, y: evt.clientY - rect.top };
     };
 
@@ -12925,6 +12934,7 @@
       clearManualGestureChip();
       if (!String(state.activeTool || '').startsWith('pen-')) return;
       if (evt.pointerType === 'mouse' && evt.button !== 0) return;
+      tracker.rect = els.canvasStage.getBoundingClientRect();
       tracker.pointerId = evt.pointerId;
       tracker.startedAt = Date.now();
       tracker.lastMoveAt = tracker.startedAt;
@@ -12956,6 +12966,7 @@
       const pauseCount = tracker.pauseCount || 0;
       tracker.pointerId = null;
       tracker.points = [];
+      tracker.rect = null;
 
       const now = Date.now();
       if (now - (state.lastConsumedInkAt || 0) < 420) return;
@@ -13009,7 +13020,9 @@
     els.canvasHost.addEventListener('pointercancel', () => {
       tracker.pointerId = null;
       tracker.points = [];
+      tracker.rect = null;
     }, { passive: true });
+    window.addEventListener('resize', () => { tracker.rect = null; }, { passive: true });
   }
 
   function buddyAvatarMarkup(size = 26) {
@@ -15604,7 +15617,7 @@
         }
       }
       if (!state.activePenRawMove || !els.canvasStage) return;
-      const rect = els.canvasStage.getBoundingClientRect();
+      const rect = state.gestureTracker?.rect || els.canvasStage.getBoundingClientRect();
       state.activePenRawMove({ x: evt.clientX - rect.left, y: evt.clientY - rect.top });
     }, { passive: true });
 
