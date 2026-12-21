@@ -255,6 +255,34 @@
       }
     }
 
+    /**
+     * 题干速览气泡里的数学公式排版。
+     *
+     * 紧凑行、试题篮的题干在 data-tip-title 里放的是 LaTeX 源码（$...$），
+     * 气泡正文先用 textContent 写入（不把题干当 HTML 注入），再让 KaTeX 只接管
+     * 数学段；不传 data-tip-math 的气泡（文件夹名、来源等）完全不受影响。
+     */
+    function renderEagleTipMath(el) {
+      if (!el || typeof window.renderMathInElement !== 'function') return;
+      try {
+        window.renderMathInElement(el, {
+          delimiters: [
+            { left: '$$', right: '$$', display: true },
+            { left: '\\[', right: '\\]', display: true },
+            { left: '$', right: '$', display: false },
+            { left: '\\(', right: '\\)', display: false }
+          ],
+          throwOnError: false,
+          errorColor: '#dc2626',
+          strict: false,
+          trust: true,
+          macros: Object.assign({}, (window.QBRender && window.QBRender.KATEX_MACROS) || {})
+        });
+      } catch (err) {
+        console.warn('KaTeX tip render error:', err);
+      }
+    }
+
     function showEagleHoverTip(anchor) {
       if (!anchor) return false;
       if (anchor.getAttribute('data-no-tip') === '1' || (anchor.closest && anchor.closest('[data-no-tip="1"]'))) {
@@ -290,9 +318,11 @@
       const tip = ensureEagleHoverTipEl();
       const titleEl = tip.querySelector('.eagle-hover-tip-title');
       const bodyEl = tip.querySelector('.eagle-hover-tip-body');
+      // 题干速览带 LaTeX 源码：整段放进正文层按正文样式排公式，不用标题的粗体。
+      const mathTip = anchor.getAttribute('data-tip-math') === '1';
       if (titleEl) {
         // 只有一行原生 title 时，放进正文更像说明气泡；有独立 title/body 时保持分层。
-        if (!body && !(anchor.getAttribute('data-tip-title') || '').trim()) {
+        if ((mathTip && !body && title) || (!body && !(anchor.getAttribute('data-tip-title') || '').trim())) {
           titleEl.textContent = '';
           titleEl.style.display = 'none';
           body = title;
@@ -305,6 +335,10 @@
       if (bodyEl) {
         bodyEl.textContent = body;
         bodyEl.style.display = body ? '' : 'none';
+        // 先 textContent 写入（不把题干当 HTML 注入），再让 KaTeX 只接管数学段。
+        const mathBody = mathTip && Boolean(body);
+        bodyEl.classList.toggle('eagle-hover-tip-math', mathBody);
+        if (mathBody) renderEagleTipMath(bodyEl);
       }
       const rect = anchor.getBoundingClientRect();
       tip.style.left = '0px';

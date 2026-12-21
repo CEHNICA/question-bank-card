@@ -426,7 +426,7 @@
                 <span class="text-amber-500 font-bold">${q.difficultyStars > 0 ? '★'.repeat(q.difficultyStars) : ''}</span>
                 ${renderUsageBadgeHtml(q)}
               </div>
-              <p class="truncate text-slate-600 text-xs font-serif min-w-0"${q.isSourceImage ? '' : ` data-tip-title="${escapeHtml((q.rawStem || '').replace(/\n+/g, ' '))}" data-tip-when-truncated="1"`}>${inlineStemPreview(q)}</p>
+              <p class="truncate text-slate-600 text-xs font-serif min-w-0"${q.isSourceImage ? '' : ` data-tip-title="${escapeHtml((q.rawStem || '').replace(/\n+/g, ' '))}" data-tip-when-truncated="1" data-tip-math="1"`}>${inlineStemPreview(q)}</p>
             </div>
           </div>
           <div class="flex items-center gap-1 shrink-0">

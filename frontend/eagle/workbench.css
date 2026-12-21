@@ -1575,6 +1575,17 @@
     #eagleHoverTip .eagle-hover-tip-body {
       color: #475569;
     }
+    /* 题干速览里的 KaTeX 公式：行高放宽一点，别让分式/下标贴住上下行 */
+    #eagleHoverTip .eagle-hover-tip-body.eagle-hover-tip-math {
+      font-size: 12px;
+      line-height: 1.85;
+    }
+    #eagleHoverTip .eagle-hover-tip-body.eagle-hover-tip-math .katex {
+      font-size: 1.04em;
+    }
+    #eagleHoverTip .eagle-hover-tip-body.eagle-hover-tip-math .katex-display {
+      margin: 0.35em 0;
+    }
     #eagleHoverTip .eagle-hover-tip-arrow {
       position: absolute;
       width: 10px;
