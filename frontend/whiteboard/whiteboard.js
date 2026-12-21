@@ -6159,7 +6159,7 @@
     applySelectConfig();
     applyTextConfig();
 
-    editor.notifier.on(EditorEventType.ViewportChanged, () => {
+    const syncViewportOverlays = () => {
       repositionSpatialPins();
       repositionVisualCues();
       if (state.lassoBarVisible) syncLassoMagicBar();
@@ -6173,7 +6173,12 @@
       if (state.armedShapeMoveEntry || (state.lastSnappedEntry && els.snapPill && !els.snapPill.hidden)) {
         ensureLaserLoop();
       }
-    });
+    };
+    // 平移/缩放手势里 ViewportChanged 可能一轮触发多次；每帧只同步一次 DOM 覆盖层，避免重复读 bbox/布局。
+    const scheduleViewportOverlaySync = window.WhiteboardPerf?.createRafCoalescer
+      ? window.WhiteboardPerf.createRafCoalescer(syncViewportOverlays)
+      : syncViewportOverlays;
+    editor.notifier.on(EditorEventType.ViewportChanged, scheduleViewportOverlaySync);
 
     editor.notifier.on(EditorEventType.UndoRedoStackUpdated, (evt) => {
       syncUndoRedoButtons();
@@ -6673,10 +6678,13 @@
       state.lastStrokeKinematics && now - state.lastStrokeKinematics.endedAt <= 2500
         ? state.lastStrokeKinematics
         : null;
+    // 普通落笔只新增笔迹，旧笔迹包围盒不变：新增时只测量新元素，避免每一笔都对整页笔画 O(n) 取 bbox。
+    // 同长度变化（移动/缩放/撤销重做）仍全量刷新，保证几何元数据不过期。
+    const addedElements = activeEls.length > state.strokeMetaMap.size;
     activeEls.forEach((el) => {
-      const bbox = safeElementBBox(el) || { x: 0, y: 0, w: 0, h: 0 };
       const existing = state.strokeMetaMap.get(el);
       if (!existing) {
+        const bbox = safeElementBBox(el) || { x: 0, y: 0, w: 0, h: 0 };
         state.strokeSeq += 1;
         state.strokeMetaMap.set(el, {
           seq: state.strokeSeq,
@@ -6687,11 +6695,13 @@
           hesitant: Boolean(recentKin && recentKin.hesitant),
           durationMs: recentKin ? recentKin.durationMs : 0,
         });
-      } else {
-        existing.bbox = bbox;
-        if (!Array.isArray(existing.pathStrings) || existing.pathStrings.length === 0) {
-          existing.pathStrings = extractElementPathStrings(el);
-        }
+        return;
+      }
+      if (addedElements) return;
+      const bbox = safeElementBBox(el) || { x: 0, y: 0, w: 0, h: 0 };
+      existing.bbox = bbox;
+      if (!Array.isArray(existing.pathStrings) || existing.pathStrings.length === 0) {
+        existing.pathStrings = extractElementPathStrings(el);
       }
     });
   }
@@ -15567,6 +15577,14 @@
       } else if (evt.pointerType === 'mouse' && Date.now() - (state.lastPenActivityAt || 0) < 320) {
         return;
       }
+      if (evt.buttons !== 0) {
+        // 正在落笔/擦除/拖动：跳过悬停命中与 lastPointerCanvas 的逐点布局读取。
+        if (state.activePenRawMove && els.canvasStage) {
+          const rect = els.canvasStage.getBoundingClientRect();
+          state.activePenRawMove({ x: evt.clientX - rect.left, y: evt.clientY - rect.top });
+        }
+        return;
+      }
       if (state.editor?.viewport && window.jsdraw?.Vec2) {
         const sp = getCanvasHitPointFromClient(evt.clientX, evt.clientY);
         if (sp) {
@@ -15575,33 +15593,31 @@
         }
       }
       if (state.paramHandleDrag?.active || state.shapeDrag?.active || state.imageDrag?.active || state.cardFigDrag?.active) return;
-      if (evt.buttons === 0) {
-        const paramHover = Boolean(hitParametricHandleAtClient(evt.clientX, evt.clientY));
-        els.canvasStage?.classList.toggle('is-param-handle-hover', paramHover);
-        const screenPt = getCanvasHitPointFromClient(evt.clientX, evt.clientY);
-        const movable = getActiveMovableShapeEntry();
-        let moveHover = false;
-        if (movable && screenPt && isScreenPointOnShapeEntry(screenPt, movable)) {
+      const paramHover = Boolean(hitParametricHandleAtClient(evt.clientX, evt.clientY));
+      els.canvasStage?.classList.toggle('is-param-handle-hover', paramHover);
+      const screenPt = getCanvasHitPointFromClient(evt.clientX, evt.clientY);
+      const movable = getActiveMovableShapeEntry();
+      let moveHover = false;
+      if (movable && screenPt && isScreenPointOnShapeEntry(screenPt, movable)) {
+        moveHover = true;
+      }
+      if (state.activeTool !== 'select' && screenPt) {
+        const hitImg = findStandaloneImageAtScreenPoint(screenPt);
+        if (state.activeImageOverlay?.armedMove && hitImg === state.activeImageOverlay.element) {
           moveHover = true;
         }
-        if (state.activeTool !== 'select' && screenPt) {
-          const hitImg = findStandaloneImageAtScreenPoint(screenPt);
-          if (state.activeImageOverlay?.armedMove && hitImg === state.activeImageOverlay.element) {
-            moveHover = true;
-          }
-          if (!state.activeImageOverlay || !state.activeImageOverlay.showPill) {
-            if (hitImg) {
-              if (!state.activeImageOverlay || state.activeImageOverlay.element !== hitImg) {
-                selectCanvasImage(hitImg, { showPill: false, subtle: true, armedMove: false });
-              }
-            } else if (state.activeImageOverlay?.subtle) {
-              clearCanvasImageOverlay();
+        if (!state.activeImageOverlay || !state.activeImageOverlay.showPill) {
+          if (hitImg) {
+            if (!state.activeImageOverlay || state.activeImageOverlay.element !== hitImg) {
+              selectCanvasImage(hitImg, { showPill: false, subtle: true, armedMove: false });
             }
+          } else if (state.activeImageOverlay?.subtle) {
+            clearCanvasImageOverlay();
           }
         }
-        if (moveHover !== Boolean(els.canvasStage?.classList.contains('is-shape-move-hover'))) {
-          setShapeMoveHover(moveHover);
-        }
+      }
+      if (moveHover !== Boolean(els.canvasStage?.classList.contains('is-shape-move-hover'))) {
+        setShapeMoveHover(moveHover);
       }
       if (!state.activePenRawMove || !els.canvasStage) return;
       const rect = els.canvasStage.getBoundingClientRect();

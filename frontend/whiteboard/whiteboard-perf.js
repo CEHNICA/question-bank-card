@@ -301,6 +301,25 @@
     return false;
   }
 
+  function createRafCoalescer(fn, scheduleFrame) {
+    if (typeof fn !== 'function') return () => {};
+    const schedule = typeof scheduleFrame === 'function'
+      ? scheduleFrame
+      : (cb) => {
+        if (root && typeof root.requestAnimationFrame === 'function') return root.requestAnimationFrame(cb);
+        return setTimeout(cb, 16);
+      };
+    let pending = false;
+    return function scheduleCoalescedRun() {
+      if (pending) return;
+      pending = true;
+      schedule(() => {
+        pending = false;
+        fn();
+      });
+    };
+  }
+
   return {
     STAGE_ORDER,
     BUDGET_MS,
@@ -308,5 +327,6 @@
     scheduleIdleTask,
     createBoardCache,
     isServerBoardNewer,
+    createRafCoalescer,
   };
 });
