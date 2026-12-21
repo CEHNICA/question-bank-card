@@ -25,6 +25,7 @@ from .assistant import (
     show_stage_figure,
     show_workbench,
 )
+from .capabilities import cmd_capabilities, cmd_lan_status
 from .core import DEFAULT_AGENT, FILTERS, TYPES, VERSION
 from .folders import SORT_MODES, cmd_folders, show_folders
 from .ingest import (
@@ -110,6 +111,7 @@ from .startup import (
     CHECKERS,
     PLANS,
     READERS,
+    SKILL_TOPICS,
     cmd_assistant_setup,
     cmd_config,
     cmd_mcp_config,
@@ -223,6 +225,11 @@ def build_parser() -> argparse.ArgumentParser:
     )
     sub = parser.add_subparsers(dest="command", metavar="命令")
 
+    discovery = sub.add_parser("capabilities", parents=[common], help="查版本、实际可用命令和 MCP 工具")
+    discovery.add_argument("--query", default="", help="按关键词查询说明和参数")
+    discovery.add_argument("--profile", choices=MCP_PROFILES, help="按 MCP 档位筛选工具")
+    discovery.add_argument("--offline", action="store_true", help="只查本地工具清单，不连接主程序")
+    sub.add_parser("lan-status", parents=[common], help="只读检查局域网监听和白板协作，不显示配对码")
     sub.add_parser("status", parents=[common], help="看软件是否在运行、密钥是否填好")
     config = sub.add_parser("config", parents=[common], help="看或改读题方式（不碰密钥；改之前先问使用者）")
     config.add_argument(
@@ -245,7 +252,9 @@ def build_parser() -> argparse.ArgumentParser:
     finish.add_argument("--desktop", choices=["show", "hide"], help="使用者选择后显示或隐藏题有据自己的桌面图标")
     skill = sub.add_parser("skill", parents=[common], help="输出与当前安装版一致的 AI Agent 接管指南")
     skill.add_argument(
-        "--topic", choices=["onenote-review"], help="输出 OneNote 批改、eli5 个性化讲解与同页追加的离线技能"
+        "--topic",
+        choices=list(SKILL_TOPICS),
+        help="只读指定主题。start 为导航，connect 为版本与连接，onenote-review 为批改",
     )
     agents = sub.add_parser(
         "setup-agents", parents=[common], help="自动同步技能、MCP 到本机国际与国内 AI Agent 并配置 PATH"
@@ -847,6 +856,8 @@ def build_parser() -> argparse.ArgumentParser:
 
 
 COMMANDS = {
+    "capabilities": cmd_capabilities,
+    "lan-status": cmd_lan_status,
     "status": cmd_status,
     "config": cmd_config,
     "provider-check": cmd_provider_check,

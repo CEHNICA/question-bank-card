@@ -3,6 +3,17 @@ name: tiyouju
 description: 安装和操作题有据 Windows 本机软件，把数学试卷、题目整理成可追溯题库。用于安装升级、处理试卷、核对题卡、整理题库，以及在关联 OneNote 写入和排版解答、批改手写步骤；显式要求审代码或介绍项目时先按该要求工作。
 ---
 
+## 按任务读取
+
+用 `tiyouju skill --topic start` 或 MCP `skill_guide` 获取本页。输入 `tiyouju skill --help` 查看本机主题。一次只读需要的指南，例如接入与故障用 `connect`，录题用 `intake`，整理题库用 `library`，单题处理用 `question`，批改用 `onenote-review`。不传 CLI 主题仍可获取完整手册。
+
+## 先匹配本机版本
+
+- 联机操作优先使用已连接的 MCP 或本机 CLI。遇到版本差异、工具缺失或接手新环境，先跑 `tiyouju capabilities --json`，或调用 MCP `capabilities`。不要用发布号推断插件版本。主程序未启动可用 `--offline` 仅查看命令。
+- 按任务搜索，例如 `tiyouju capabilities --query 局域网 --json`。MCP 用 `capabilities` 的 `query`。旧版没有此命令时回退到 `tiyouju --version`、`tiyouju --help`、`tiyouju status --json` 以及 MCP 实际的工具列表。
+- 诊断平板连接用 `tiyouju lan-status --json` 或 `lan_status`。配对码、二维码、设备令牌留在电脑设置页。用户明确要求共享后才能开启。白板手写单独授权。
+- 白板以先独立思考、沿原思路核对为默认。明确要求时再给完整解法。旧记录备份、私念导入和 Codex 讲解见[助手操作](references/assistant-operations.md)，不得擅自读取、导出或上传私人档案。
+
 ## 收到题号时
 
 - 问题意、提示、解法或选项时，用 `tiyouju locate <题号> --json`（MCP `locate_question`）读取题库题干和选项。题面依赖配图时查看返回的原图。

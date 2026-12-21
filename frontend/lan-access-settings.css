@@ -62,3 +62,11 @@
   .lan-address { flex-direction: column; align-items: flex-start; }
   .lan-access-code { font-size: 26px; }
 }
+html[data-qb-lan="1"] [data-pref-tab="lan"] { display: none !important; }
+#eaglePrefPaneLan { min-width: 0; overflow-wrap: anywhere; }
+#eaglePrefPaneLan .lan-access { padding: 18px; background: white; border-radius: 14px; }
+#eaglePrefPaneLan .settings-footnote { line-height: 1.65; color: #536d66; font-size: 13px; }
+
+.lan-access [hidden] { display: none !important; }
+#eaglePrefPaneLan .lan-access-head h3 { font-weight: 650; }
+#eaglePrefPaneLan .settings-description { color: #526965; line-height: 1.65; font-size: 14px; margin: 8px 0 0; }

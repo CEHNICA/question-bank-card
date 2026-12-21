@@ -353,9 +353,32 @@ def cmd_skill_pack(_client, args) -> dict:
         raise CliError(str(error), EXIT_NEEDS_USER) from error
 
 
+SKILL_TOPICS = {
+    "start": "SKILL.md",
+    "connect": "references/assistant-operations.md",
+    "intake": "references/intake-review.md",
+    "library": "references/library-operations.md",
+    "question": "references/question-workflow.md",
+    "figures": "references/figure-restoration.md",
+    "book": "references/book-structure.md",
+    "commands": "references/commands.md",
+    "install": "references/install-finish.md",
+    "onenote-review": "references/onenote-review/SKILL.md",
+}
+
+
 def cmd_skill(_client, _args) -> dict:
     """输出与当前安装版本完全一致的 AI Agent 接管指南（对应 ego-browser skill）。"""
-    if getattr(_args, "topic", None) == "onenote-review":
+    topic = getattr(_args, "topic", None)
+    if topic and (not isinstance(topic, str) or topic not in SKILL_TOPICS):
+        raise CliError("未知技能主题，请用 tiyouju skill --help 查看支持的主题。")
+    if topic and topic != "onenote-review":
+        try:
+            content = (setup.bundled_skill() / SKILL_TOPICS[topic]).read_text(encoding="utf-8")
+        except OSError as error:
+            raise CliError("当前安装的技能包不完整，请更新软件。", EXIT_NEEDS_USER) from error
+        return {"version": VERSION, "topic": topic, "guide": content}
+    if topic == "onenote-review":
         root = setup.bundled_skill() / "references" / "onenote-review"
         try:
             parts = [

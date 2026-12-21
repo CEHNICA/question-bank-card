@@ -362,6 +362,10 @@
     lastCompanionSpokenAt: 0,
     strokesAtLastCompanionTip: null,
     unansweredAutoTips: 0,
+    prethinkAttempts: new Set(),
+    tutorRoute: 'native',
+    companionReviewRequested: false,
+    companionRetry: null,
     lastSentStrokeSnapshot: null,
     memoryInteractionEpoch: 0,
     memoryDreamedEpoch: 0,
@@ -11424,7 +11428,22 @@
     els.nextQuestionBtn.disabled = state.questionIndex >= total - 1;
   }
 
+  function canObserveBoard() {
+    return Boolean(state.tutorRoute !== 'codex' && !isLanDevice() &&
+      state.companionPluginActive && state.companionOpen && state.board &&
+      !document.hidden && state.monitor?.getMode?.() === 'restrained' &&
+      !state.monitor.isSnoozed?.() && !state.companionReviewRequested && !state.companionRetry);
+  }
+
+  function stopAutoObservation() {
+    cancelPendingGreeting();
+    cancelPendingPrethink();
+    clearGesturePending();
+    if (state.companionBusy && state.companionBusyIsAuto) abortPendingDeepThink({ silent: true });
+  }
+
   function triggerSilentDream(trigger = 'idle', boardIdOverride = '') {
+    if (!canObserveBoard()) return;
     const targetBoardId = boardIdOverride || state.board?.id || '';
     if (!targetBoardId) return;
     if (state.memoryInteractionEpoch <= state.memoryDreamedEpoch) return;
@@ -11617,7 +11636,7 @@
 
   function scheduleBoardGreeting(boardData) {
     cancelPendingGreeting();
-    if (!state.companionPluginActive) return;
+    if (!canObserveBoard()) return;
     if (!boardData || !boardData.id) return;
     const apiReady = Boolean(state.companionApi && (state.companionApi.api_ready || state.companionApi.fast_brain?.ready));
     const personaKey = String(state.companionApi?.persona || state.companionApi?.persona?.key || 'lively');
@@ -11642,7 +11661,7 @@
     const targetBoardId = boardData.id;
     state.greetingTimer = setTimeout(() => {
       state.greetingTimer = null;
-      if (!state.board || state.board.id !== targetBoardId) return;
+      if (!canObserveBoard() || state.board.id !== targetBoardId) return;
       const curApiReady = Boolean(state.companionApi && (state.companionApi.api_ready || state.companionApi.fast_brain?.ready));
       const curPersona = String(state.companionApi?.persona || state.companionApi?.persona?.key || 'lively');
       const curHasTips = Boolean(state.companionTips && state.companionTips.length > 0);
@@ -11668,8 +11687,9 @@
   }
 
   function scheduleSilentPrethink(boardData) {
+    if (state.prethinkAbortController) return;
     cancelPendingPrethink();
-    if (!state.companionPluginActive) return;
+    if (!canObserveBoard()) return;
     if (!boardData || !boardData.id || !boardData.publication_id) return;
     if (boardData.companion_state?.blackboard?.prethink?.ready) return;
     if (!state.companionApi?.api_ready || state.companionApi?.dual_mode === 'fast_only') return;
@@ -11678,8 +11698,10 @@
     // 600ms 轻防抖：快速连翻多题时不浪费慢脑额度，停下看题的瞬间潜意识慢脑立刻启动后台推演与验算答案
     state.prethinkTimer = setTimeout(() => {
       state.prethinkTimer = null;
-      if (!state.board || state.board.id !== targetBoardId) return;
+      if (!canObserveBoard() || state.board.id !== targetBoardId) return;
       if (!state.companionApi?.api_ready || state.companionApi?.dual_mode === 'fast_only') return;
+      if (state.prethinkAttempts.has(targetBoardId) || state.companionBusy) return;
+      state.prethinkAttempts.add(targetBoardId);
       const controller = new AbortController();
       state.prethinkAbortController = controller;
       void fetch(`/api/whiteboards/${encodeURIComponent(targetBoardId)}/companion/prethink`, {
@@ -11722,6 +11744,8 @@
     abortPendingDeepThink({ removeStallTip: false, silent: true });
     clearGesturePending();
     state.board = boardData;
+    state.companionReviewRequested = false;
+    clearLessonRetry();
     state.memoryInteractionEpoch = 0;
     state.memoryDreamedEpoch = 0;
     state.companionTurnId = Number(boardData.companion_state?.blackboard?.latest_turn_id || 0);
@@ -11863,6 +11887,7 @@
       }, { timeout: 900 });
     }
     archiveSetBoard(boardData, { fromCache });
+    if (!isLanDevice()) void loadLocalHistory(boardData);
     if (unsaved && departures.get(boardData.id) === unsaved && !boardWrites.has(boardData.id)) {
       state.dirty = true;
       setSaveBadge('保存失败，点保存重试', 'error');
@@ -11877,6 +11902,7 @@
 
   function setCompanionMode(mode) {
     const normalized = (state.monitor && typeof state.monitor.setMode === 'function' ? state.monitor.setMode(mode) : null) || 'manual';
+    if (normalized === 'manual') stopAutoObservation();
     writePref(STORAGE_KEYS.companionMode, normalized);
     if (els.companionModeSeg) {
       els.companionModeSeg.querySelectorAll('button[data-mode]').forEach((btn) => {
@@ -11994,6 +12020,8 @@
         const elapsed = formatWaitingElapsed(state.waitingStartedAt);
         els.rhythmPhase.textContent = elapsed ? `${stageText}（${elapsed.replace('已等待 ', '')}）` : stageText;
         syncWaitingStatusDom();
+      } else if (state.tutorRoute === 'codex') {
+        els.rhythmPhase.textContent = 'Codex · 按需讲解';
       } else if (!modelConnected) {
         els.rhythmPhase.textContent = '未接入模型';
       } else if (nodActive) {
@@ -12001,7 +12029,9 @@
       } else {
         els.rhythmPhase.textContent = info.label || '手动模式';
       }
-      if (!modelConnected && !state.companionBusy) {
+      if (state.tutorRoute === 'codex') {
+        els.rhythmPhase.setAttribute('data-tip', '仅处理主动提问，使用本机 Codex 桥接服务');
+      } else if (!modelConnected && !state.companionBusy) {
         els.rhythmPhase.setAttribute('data-tip', '尚未配置并测通伴学模型，请先前往设置接入');
       } else if (state.monitor.getMode() === 'restrained' && info.budget) {
         const nextHint = sched && sched.hasSchedule && sched.secondsUntilNext !== null
@@ -12253,8 +12283,8 @@
   function syncBrainPillUI() {
     if (!els.brainBtn) return;
     const api = state.companionApi || {};
-    els.brainBtn.classList.toggle('is-unready', !api.api_ready);
-    els.brainBtn.dataset.tip = api.api_ready ? '模型设置' : '请配置伴学模型';
+    els.brainBtn.classList.toggle('is-unready', state.tutorRoute !== 'codex' && !api.api_ready);
+    els.brainBtn.dataset.tip = state.tutorRoute === 'codex' || api.api_ready ? '模型设置' : '请配置伴学模型';
   }
 
   const WB_CUSTOM_MODEL_OPT = '__custom__';
@@ -12726,6 +12756,7 @@
     if (els.companionDivider) els.companionDivider.hidden = !active;
 
     if (!active) {
+      stopAutoObservation();
       state.companionOpen = false;
       if (els.companionPanel) els.companionPanel.hidden = true;
       if (els.resizer) els.resizer.hidden = true;
@@ -12768,7 +12799,7 @@
     if (els.askAttachTeachBtn) {
       els.askAttachTeachBtn.hidden = !isCompanionStickersEnabled();
     }
-    if (!data?.api_ready || !data?.vision_ready) {
+    if (state.tutorRoute !== 'codex' && (!data?.api_ready || !data?.vision_ready)) {
       els.apiNotice.hidden = false;
       els.apiNoticeText.textContent = data?.api_ready ? '当前模型不支持看图' : '未配伴学模型';
       els.apiNotice.title = data?.reason || '请在「设置 → API 配置」或伴学插件设置中配置看图模型';
@@ -12956,11 +12987,12 @@
 
         const isAutoMode = Boolean(state.monitor && state.monitor.getMode() === 'restrained');
         const hasAnyBrain = Boolean(state.companionApi.api_ready || state.companionApi.fast_brain?.ready);
-        if (isAutoMode && hasAnyBrain && now - tracker.lastTriggeredAt >= 4000) {
+        if (state.tutorRoute === 'native' && canObserveBoard() && isAutoMode && hasAnyBrain && now - tracker.lastTriggeredAt >= 4000) {
           if (els.rhythmPhase) els.rhythmPhase.textContent = '收到你的小问号…';
           clearTimeout(tracker.pendingTimer);
           tracker.pendingTimer = setTimeout(() => {
             tracker.pendingTimer = null;
+            if (!canObserveBoard() || state.tutorRoute !== 'native') return;
             tracker.lastTriggeredAt = Date.now();
             toggleCompanionPanel(true);
             void requestCompanionCheck({ trigger: 'gesture_question', hintLevel: 1, gesture });
@@ -13145,6 +13177,7 @@
         dismissBtn.addEventListener('click', () => {
           tip.dismissed = true;
           if (state.monitor) state.monitor.snooze(5 * 60_000);
+        stopAutoObservation();
           renderCompanionFeed();
           updateRhythmUI();
         });
@@ -13492,7 +13525,270 @@
     }
   }
 
+  let journalDB;
+  function journalKey(board) {
+    return board.publication_id ? 'question:' + board.publication_id : 'board:' + board.id;
+  }
+
+  function openJournalDB() {
+    if (!journalDB) {
+      journalDB = new Promise((resolve, reject) => {
+        const req = indexedDB.open('tiyouju-study-journal', 1);
+        req.onupgradeneeded = () => {
+          const store = req.result.createObjectStore('events', { autoIncrement: true });
+          store.createIndex('topic', 'topic');
+        };
+        req.onsuccess = () => resolve(req.result);
+        req.onerror = () => reject(req.error);
+      }).catch((err) => {
+        journalDB = null;
+        throw err;
+      });
+    }
+    return journalDB;
+  }
+
+  async function addJournalEvent(board, role, text, turn = null) {
+    const entry = { topic: journalKey(board), board: board.id, at: new Date().toISOString(), role, text, turn };
+    const db = await openJournalDB();
+    await new Promise((resolve, reject) => {
+      const tx = db.transaction('events', 'readwrite');
+      tx.oncomplete = resolve;
+      tx.onabort = () => reject(tx.error);
+      const req = tx.objectStore('events').add(entry);
+      req.onsuccess = () => { entry.key = req.result; };
+    });
+    return entry;
+  }
+  async function journalEvents(board) {
+    const db = await openJournalDB();
+    return new Promise((resolve, reject) => {
+      const rows = [];
+      const req = db.transaction('events').objectStore('events').index('topic').openCursor(journalKey(board));
+      req.onsuccess = () => {
+        const cursor = req.result;
+        if (!cursor) return resolve(rows);
+        rows.push({ ...cursor.value, key: cursor.primaryKey });
+        cursor.continue();
+      };
+      req.onerror = () => reject(req.error);
+    });
+  }
+
+
+  const CODEX_BRIDGE = 'http://127.0.0.1:18768';
+  const CODEX_CLIENT = 'tiyouju-whiteboard-v1';
+  const CODEX_MODE_KEY = 'tiyouju_wb_tutor_v1';
+
+  function wantsCodex(mode, trigger, message, detailed, lastBrain) {
+    if (!mode || mode === 'native' || trigger.startsWith('auto_')) return false;
+    if (mode === 'codex') return true;
+    if (trigger === 'done_check') return true;
+    if (trigger !== 'user_question') return false;
+    return detailed || /为什么|为啥|比较|对比|详[细解]|展开讲|没[听看]懂|反例|完整解|你.{0,5}(错了|不对)|重新核|复盘|证明|深入|等价|讲透|codex/i.test(message)
+      || (lastBrain === 'codex' && /^(继续|那|可是|所以|但是|刚才|这个|这一步|上面|再|还有|怎么|能否|换个|不对)/.test(message));
+  }
+
+  async function restoreCodexTurns(board, seq, rows) {
+    try {
+      if (state.board?.id !== board.id || seq !== state.companionSeq) return;
+      const turns = rows.filter((r) => r.board === board.id && r.turn?.brain === 'codex').slice(-12);
+      if (!turns.length) return;
+      const seen = new Set(state.companionTips.map(item => item.id));
+      const saved = turns.filter(r => !seen.has(r.turn.id)).map((r) => ({
+        ...r.turn, at: r.at, suggestion: r.text, collapsed: false, dismissed: false,
+      }));
+      state.companionTips = [...state.companionTips, ...saved].sort((a, b) =>
+        (Date.parse(a.at) || 0) - (Date.parse(b.at) || 0));
+      renderCompanionFeed();
+    } catch (_) { /* 记录不可用不阻断白板 */ }
+  }
+
+  async function codexHealth() {
+    const status = $('wbCodexStatus');
+    try {
+      const resp = await fetch(CODEX_BRIDGE + '/health', {
+        cache: 'no-store', credentials: 'omit', redirect: 'error', signal: AbortSignal.timeout(2500),
+      });
+      const info = await resp.json();
+      if (!resp.ok || info.app !== CODEX_CLIENT || !info.installed) throw new Error();
+      status.textContent = info.busy ? '服务忙 · 刷新' : '本机已连接';
+      return true;
+    } catch (_) {
+      status.textContent = '未连接 · 重查';
+      return false;
+    }
+  }
+
+  async function askCodex(board, payload, signal) {
+    if (isLanDevice()) throw new Error('仅限电脑端使用 Codex');
+    if (!await codexHealth()) throw new Error('未连接 Codex，请运行「题有据 · Codex 伴学」后重试。');
+    if (signal.aborted) throw new DOMException('已取消', 'AbortError');
+    const content = board.question?.content || {};
+    const history = state.companionTips.filter((item) => !item.dismissed && !item.streaming &&
+      !item.is_bridge && !item.collapsed && !item.trigger?.startsWith('auto_') && item.suggestion)
+      .slice(-4).map((item) => ({
+        student: String(item.user_message || '').slice(0, 1200),
+        tutor: String(item.suggestion).slice(0, 2300),
+      }));
+    const data = {
+      id: crypto.randomUUID(),
+      action: payload.action, message: payload.message, level: payload.level, gesture: payload.gesture,
+      stem: String(content.stem || '').slice(0, 7000),
+      options: JSON.stringify(content.options || []).slice(0, 3500),
+      history, board: payload.snapshot, closeup: payload.closeup, attachment: payload.attachment,
+    };
+    if (!data.board && !data.attachment && data.action !== 'user_question' && data.action !== 'explain') {
+      throw new Error('未获取到板书，请检查白板后重试。');
+    }
+    let result;
+    try {
+      const resp = await fetch(CODEX_BRIDGE + '/lesson', {
+        method: 'POST', credentials: 'omit', redirect: 'error', signal,
+        headers: { 'Content-Type': 'application/json', 'X-TYJ-Client': CODEX_CLIENT },
+        body: JSON.stringify(data),
+      });
+      result = await resp.json();
+      if (!resp.ok) throw new Error(result.error || 'Codex 核对未完成。');
+    } catch (err) {
+      if (err instanceof TypeError) throw new Error('本机 Codex 服务中断，请重新启动后重试。');
+      throw err;
+    }
+    if (result.app !== CODEX_CLIENT || !result.answer?.trim()) throw new Error('Codex 未返回有效正文。');
+    $('wbCodexStatus').textContent = '本机已连接';
+    return { result: { should_speak: true, action: 'soft_whisper', suggestion: result.answer } };
+  }
+
+  function clearLessonRetry() {
+    state.companionRetry = null;
+    $('wbRetryRow').hidden = true;
+    $('wbRetryText').textContent = '';
+  }
+
+  async function copyLocalText(board, row) {
+    const text = '【' + row.role + '】\n' + row.text;
+    const response = await fetch('/api/whiteboards/' + encodeURIComponent(board.id) + '/archive/notes', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', 'X-QB-Request': '1' },
+      body: JSON.stringify({ kind: 'private', private: true, at: row.at,
+        journal_key: String(row.at) + ':' + row.key, text }),
+    });
+    const data = await response.json();
+    if (response.ok && data.ok !== false) return true;
+    if (data.error === '笔记编号已存在') return false;
+    throw new Error(data.error || '无法写入思考档案');
+  }
+
+  async function saveCodexTurn(board, turn, text) {
+    try {
+      const row = await addJournalEvent(board, 'Codex 详解', text, turn);
+      if (state.board?.id === board.id) $('wbLegacyBtn').hidden = false;
+      await copyLocalText(board, row);
+    } catch (err) {
+      showToast('Codex 记录未完整保存，请备份本页回答。' + err.message, 'error', 5000);
+    }
+  }
+
+  async function loadLocalHistory(board) {
+    $('wbLegacyBtn').hidden = true;
+    $('wbLegacyDialog').close();
+    try {
+      const rows = await journalEvents(board);
+      if (state.board !== board) return;
+      $('wbLegacyBtn').hidden = rows.length === 0;
+      await restoreCodexTurns(board, state.companionSeq, rows);
+    } catch (_) {
+      // An unavailable browser store must not block the board or suppress a manual retry.
+      if (state.board === board) $('wbLegacyBtn').hidden = false;
+    }
+  }
+
+  function setupTutorOptions(sendQuestion) {
+    if (isLanDevice()) return;
+    const route = $('wbTutorRoute');
+    const saved = readPref(CODEX_MODE_KEY, 'native');
+    route.value = ['codex', 'hybrid'].includes(saved) ? saved : 'native';
+    function applyRoute() {
+      state.tutorRoute = route.value;
+      $('wbTutorSummary').textContent = route.selectedOptions[0].textContent;
+      if (route.value === 'codex') stopAutoObservation();
+      const api = state.companionApi || {};
+      if (els.apiNotice) els.apiNotice.hidden = route.value === 'codex' || Boolean(api.api_ready && api.vision_ready);
+      syncBrainPillUI();
+      updateRhythmUI();
+    }
+    applyRoute();
+    route.addEventListener('change', () => {
+      writePref(CODEX_MODE_KEY, route.value);
+      applyRoute();
+    });
+    $('wbTutorOptions').onclick = () => {
+      toggleToolsPopover(false);
+      $('wbTutorDialog').showModal();
+    };
+    $('wbCodexStatus').onclick = () => void codexHealth();
+    $('wbExplain').onclick = () => {
+      toggleToolsPopover(false);
+      sendQuestion(true);
+    };
+    $('wbRetryCancel').onclick = clearLessonRetry;
+    $('wbRetry').onclick = () => {
+      const retry = state.companionRetry;
+      clearLessonRetry();
+      if (retry && retry.boardId === state.board?.id) void requestCompanionCheck(retry.options);
+    };
+    document.addEventListener('visibilitychange', () => {
+      if (document.hidden) stopAutoObservation();
+    });
+    $('wbLegacyClose').onclick = () => $('wbLegacyDialog').close();
+    $('wbLegacyBtn').onclick = async () => {
+      const board = state.board;
+      if (!board) return;
+      const dialog = $('wbLegacyDialog');
+      const status = $('wbLegacyStatus');
+      const copy = $('wbLegacyImport');
+      const backup = $('wbLegacyBackup');
+      const list = $('wbLegacyList');
+      status.textContent = '正在读取…';
+      list.textContent = '';
+      copy.disabled = backup.disabled = true;
+      dialog.showModal();
+      try {
+        const rows = await journalEvents(board);
+        if (state.board !== board || !dialog.open) return;
+        const matching = rows.filter(r => r.board === board.id && r.text);
+        list.textContent = rows.map(r => [r.at, r.role, r.text, r.image ? '（含图片）' : ''].join(' ')).join('\n\n');
+        status.textContent = '本题 ' + rows.length + ' 条，本页可导入 ' + matching.length + ' 条。';
+        backup.disabled = !rows.length;
+        copy.disabled = !matching.length;
+        backup.onclick = () => {
+          const a = document.createElement('a');
+          a.download = '题有据-本题旧记录-' + board.id + '.json';
+          a.href = URL.createObjectURL(new Blob([JSON.stringify(rows)], { type: 'application/json' }));
+          a.click();
+          setTimeout(() => URL.revokeObjectURL(a.href), 30000);
+        };
+        copy.onclick = async () => {
+          copy.disabled = true;
+          let created = 0, skipped = 0, failed = 0;
+          for (const row of matching) {
+            if (!dialog.open || state.board !== board) return;
+            try {
+              if (await copyLocalText(board, row)) created++;
+              else skipped++;
+            } catch (_) { failed++; }
+          }
+          if (state.board !== board) return;
+          status.textContent = '已导入 ' + created + ' 条，已存在 ' + skipped + ' 条，失败 ' + failed + ' 条。原记录已保留。';
+          copy.disabled = false;
+          if (created) void archiveRuntime.drawer?.refresh?.();
+        };
+      } catch (_) { status.textContent = '无法读取当前浏览器的旧记录，请检查本地存储权限。'; }
+    };
+  }
+
   async function requestCompanionCheck({
+    detailed = false,
     trigger = 'manual_check',
     hintLevel = 1,
     userMessage = '',
@@ -13504,7 +13800,22 @@
     if (!state.board) return;
     const isAuto = trigger.startsWith('auto_');
     const isSilentAuto = isAuto && trigger !== 'auto_greeting';
-    if (isAuto && state.companionBusy) return;
+    if (isLanDevice() || (isAuto && (!canObserveBoard() || state.companionBusy))) return;
+    if (!isAuto) {
+      clearLessonRetry();
+      if (trigger === 'done_check') {
+        state.companionReviewRequested = true;
+        stopAutoObservation();
+      }
+    }
+    const lessonBoard = state.board;
+    const useCodex = !teachSticker && wantsCodex(state.tutorRoute, trigger, userMessage, detailed, state.companionTips.at(-1)?.brain);
+    const retry = (reason) => {
+      if (isAuto || state.board?.id !== boardId || state.companionSeq !== seq) return;
+      state.companionRetry = { boardId, options: { trigger, hintLevel, userMessage, detailed, userImageDataUrl, teachSticker, blankPrompt, gesture } };
+      $('wbRetryText').textContent = reason || '本次讲解未完成';
+      $('wbRetryRow').hidden = false;
+    };
     const dualMode = state.companionApi.dual_mode || 'dual';
     const fastReady = Boolean(state.companionApi.fast_brain?.ready);
     const deepReady = Boolean(state.companionApi.deep_brain?.ready);
@@ -13523,7 +13834,7 @@
     const turnId = ++state.companionTurnId;
     const boardId = state.board.id;
     const requestId = 'req_' + (window.crypto?.randomUUID?.()?.replace(/-/g, '').slice(0, 14) || (Date.now().toString(36) + Math.random().toString(36).slice(2, 8)));
-    state.activeCompanionRequestId = requestId;
+    state.activeCompanionRequestId = useCodex ? '' : requestId;
     state.activeCompanionBoardId = boardId;
     const archiveSendId = 'send-' + (window.crypto?.randomUUID?.() || Date.now() + '-' + Math.random().toString(36).slice(2));
     if (!isAuto && userMessage.trim()) {
@@ -13531,7 +13842,8 @@
         text: userMessage, turn_id: turnId, trigger, has_image: Boolean(userImageDataUrl),
       }, { eventId: archiveSendId, boardId });
     }
-    const firstBrain = (dualMode === 'deep_only' || !fastReady) ? 'deep' : 'fast';
+    const preferDeep = detailed && dualMode === 'dual' && deepReady;
+    const firstBrain = useCodex ? 'codex' : (preferDeep || dualMode === 'deep_only' || !fastReady) ? 'deep' : 'fast';
     let resolvedBrain = firstBrain;
     let routeMetaInfo = { brainLabel: '', model: '', provider: '', reason: '' };
     if ((userMessage || userImageDataUrl) && !isAuto) {
@@ -13549,7 +13861,7 @@
     state.fastAbortController = fastController;
     state.companionBusy = true;
     state.companionBusyBrain = firstBrain;
-    state.companionBusyIsAuto = isSilentAuto;
+    state.companionBusyIsAuto = isAuto;
     state.activeThinkingCaption = '';
     state.activeStageLabel = !isAuto
       ? (trigger === 'done_check' ? '正在读取你的板书…' : '正在准备核对…')
@@ -13645,7 +13957,13 @@
         }
       }
 
-      const data = await apiStreamCompanion(
+      if (fastController.signal.aborted || state.companionSeq !== seq || state.board?.id !== boardId ||
+          (isAuto && !canObserveBoard())) return;
+      const explanation = '沿原思路展开讲清依据、条件和边界，不补做未要求的小问。';
+      const data = useCodex ? await askCodex(lessonBoard, {
+        action: detailed ? 'explain' : trigger, message: userMessage, level: hintLevel,
+        gesture: payloadGesture, snapshot, closeup: recentCloseupSnapshot, attachment: userImageDataUrl,
+      }, fastController.signal) : await apiStreamCompanion(
         `/api/whiteboards/${encodeURIComponent(boardId)}/companion/check`,
         {
           request_id: requestId,
@@ -13654,7 +13972,8 @@
           brain: firstBrain,
           turn_id: turnId,
           archive_send_id: archiveSendId,
-          user_message: userMessage,
+          user_message: userMessage || (detailed ? '请展开讲上一条回答。' : ''),
+          deep_focus: detailed ? explanation : '',
           user_image_data_url: userImageDataUrl,
           teach_sticker: Boolean(isCompanionStickersEnabled() && teachSticker),
           gesture: payloadGesture,
@@ -13774,7 +14093,7 @@
         state.lastGreetingAt = now;
         state.unansweredGreetingCount = Number(state.unansweredGreetingCount || 0) + 1;
       }
-      const actualFinalBrain = data.brain === 'deep' ? 'deep' : (data.brain === 'fast' ? 'fast' : resolvedBrain);
+      const actualFinalBrain = useCodex ? 'codex' : data.brain === 'deep' ? 'deep' : (data.brain === 'fast' ? 'fast' : resolvedBrain);
       resolvedBrain = actualFinalBrain;
       const shouldHandoff = Boolean(
         actualFinalBrain === 'fast' &&
@@ -13787,7 +14106,9 @@
 
       if (!shouldHandoff && !data.skipped && !boardMutatedDuringWait) {
         if (snapshot) {
-          state.lastCheckedSnapshot = await downscaleDataUrl(snapshot, 720);
+          const scaled = await downscaleDataUrl(snapshot, 720);
+          if (seq !== state.companionSeq || state.board?.id !== boardId) return;
+          state.lastCheckedSnapshot = scaled;
         }
         markCapturedStrokesSeen();
       }
@@ -13844,7 +14165,7 @@
           renderCompanionFeed();
         }
       } else if ((res.should_speak || shouldHandoff) && hasCardText) {
-        const finalCollapsed = shouldHandoff
+        const finalCollapsed = shouldHandoff || useCodex
           ? false
           : window.WhiteboardCompanion.shouldStartCollapsed({
               trigger,
@@ -13921,6 +14242,10 @@
           state.companionTips.push(tip);
         }
         renderCompanionFeed();
+        if (useCodex && tip) {
+          const turn = { id: tipId, brain: 'codex', user_message: userMessage, trigger, hint_level: hintLevel };
+          void saveCodexTurn(lessonBoard, turn, res.suggestion);
+        }
         if (!shouldHandoff && res.should_speak) {
           const curStrokes = state.monitor ? state.monitor.telemetry(now).stroke_count : telemetry.stroke_count || 0;
           recordCompanionSpoken({ nowMs: now, strokeCount: curStrokes, isAuto });
@@ -13940,7 +14265,7 @@
       }
       if (!shouldHandoff) {
         if (res.avatar_mood) setTransientAvatarMood(res.avatar_mood);
-        state.memoryInteractionEpoch += 1;
+        if (!useCodex) state.memoryInteractionEpoch += 1;
         if (action === 'celebrate_wrap' || res.status === 'completed') {
           triggerSilentDream('wrap_up', boardId);
         }
@@ -13949,9 +14274,10 @@
 
       // Stage 2：快脑判断需要认真推演时，后台接力推理脑并以紧邻新气泡流式续说（绝不撤回或覆写第一条气泡）
       if (shouldHandoff) {
+        if (seq !== state.companionSeq || state.board?.id !== boardId || (isAuto && !canObserveBoard())) return;
         handoffStarted = true;
         state.companionBusyBrain = 'deep';
-        state.companionBusyIsAuto = isSilentAuto;
+        state.companionBusyIsAuto = isAuto;
         state.activeThinkingCaption = thinkingCaption;
         state.deepStartedStrokeCount = Number(
           state.monitor ? state.monitor.telemetry(Date.now()).stroke_count : telemetry.stroke_count || 0,
@@ -14234,6 +14560,7 @@
               }
               renderCompanionFeed();
               if (!isAuto) {
+                retry(err.message);
                 showToast(err.message || '深入核查暂时未完成，可稍后再试', 'error', 3400);
               }
             }
@@ -14263,6 +14590,7 @@
         renderCompanionFeed();
       }
       if (!isAuto) {
+        retry(err.message);
         showToast(err.message || '伴学助手暂时不可用', 'error', 3600);
       }
       if (state.monitor) {
@@ -14292,7 +14620,7 @@
     clearInterval(state.tickTimer);
     state.tickTimer = setInterval(() => {
       updateRhythmUI();
-      if (!state.companionPluginActive || !state.monitor || state.companionBusy || !state.board) return;
+      if (!canObserveBoard() || state.companionBusy) return;
       const tel = typeof state.monitor.telemetry === 'function'
         ? state.monitor.telemetry(Date.now())
         : state.monitor.getTelemetry?.(Date.now());
@@ -14302,6 +14630,7 @@
       ) {
         triggerSilentDream('idle', state.board.id);
       }
+      if (state.unansweredAutoTips >= 2 || Number(tel?.stroke_delta || 0) <= 0) return;
       const decision = typeof state.monitor.evaluateTick === 'function' ? state.monitor.evaluateTick(Date.now()) : null;
       if (decision) {
         void requestCompanionCheck({
@@ -14630,6 +14959,7 @@
     }
     const next = typeof forceOpen === 'boolean' ? forceOpen : !state.companionOpen;
     state.companionOpen = next;
+    if (!next) stopAutoObservation();
     els.companionPanel.hidden = !next;
     els.resizer.hidden = !next;
     els.toggleCompanionBtn.classList.toggle('is-active', next);
@@ -15635,6 +15965,7 @@
         showToast('已恢复伴学轻巡检', 'info', 1800);
       } else {
         state.monitor.snooze(5 * 60_000);
+        stopAutoObservation();
         showToast('已开启免打扰 5 分钟，专心做题吧', 'info', 2200);
       }
       updateRhythmUI();
@@ -16015,10 +16346,10 @@
       });
       observer.observe(els.composerBox);
     }
-    const sendQuestion = () => {
+    const sendQuestion = (detailed = false) => {
       const text = String(els.askInput.value || '');
       const att = state.chatAttachment;
-      if ((!text.trim() && !att) || !state.board) return;
+      if ((!text.trim() && !att && !detailed) || !state.board) return;
       if (text.length > 200000) {
         showToast('这段原话超过 20 万字，请分段发送。内容已保留在输入框。', 'error');
         return;
@@ -16034,12 +16365,13 @@
       void requestCompanionCheck({
         trigger: 'user_question',
         hintLevel: 2,
-        userMessage: text,
+        userMessage: text, detailed,
         userImageDataUrl: att ? att.dataUrl : '',
         teachSticker: wantsTeach,
       });
     };
-    els.askSendBtn.addEventListener('click', sendQuestion);
+    els.askSendBtn.addEventListener('click', () => sendQuestion());
+    setupTutorOptions(sendQuestion);
     els.askInput.addEventListener('input', autoGrowAskInput);
     els.askInput.addEventListener('paste', (evt) => {
       const items = evt.clipboardData && evt.clipboardData.items;

@@ -22,7 +22,7 @@
     <div class="lan-access-head">
       <div class="lan-access-copy">
         <h3 id="lanAccessTitle">局域网访问</h3>
-        <p class="settings-description">让连在同一个 Wi-Fi 下的手机、平板用浏览器看题库、搜题、勾选组卷，把试卷导出成 Word 或 PDF 下载，并默认只读查看手写白板；如需在平板或手机上手写并同步回电脑，请单独开启下方的「手写协作」。默认关闭，关闭时不监听局域网网卡；开关和配对码只在这台电脑上管理。</p>
+        <p class="settings-description">让同一 Wi-Fi 下的手机、平板扫码查题、组卷和导出 Word 或 PDF。手写白板默认只读，开启访问后可单独允许手写。</p>
       </div>
       <label class="lan-switch" for="lanAccessToggle">
         <input id="lanAccessToggle" type="checkbox" role="switch" disabled>
@@ -392,7 +392,12 @@
     return (holder.dataset && holder.dataset.deviceId) || (typeof holder.getAttribute === "function" && holder.getAttribute("data-device-id")) || "";
   }
 
+  function panelHidden() {
+    return host && typeof host.getClientRects === "function" && !host.getClientRects().length;
+  }
+
   function tick() {
+    if (panelHidden()) return;
     if (!host || !current || !current.enabled || !current.pairing || busy) return;
     const countdown = $("lanAccessCountdown");
     const left = leftSeconds();
@@ -411,6 +416,7 @@
   }
 
   function poll() {
+    if (panelHidden()) return;
     if (!host || busy || !current || !current.enabled) return;
     if (typeof document !== "undefined" && document.hidden) return;
     void refresh({ quiet: true });

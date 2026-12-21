@@ -660,6 +660,15 @@ class LanGatewayTests(LanStateTestCase, TestCase):
         self.assertIn("不正确", wrong.json()["error"])
         self.assertEqual(len(lan_access.describe_settings()["devices"]), 0)
 
+    def test_discovery_is_desktop_only_and_never_pairs(self):
+        response = self.client.get("/api/assistant/capabilities")
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(set(response.json()["lan"]), {"enabled", "listening", "whiteboard_write"})
+        self.assertFalse(response.json()["lan"]["enabled"])
+        self.enable()
+        self.pair_phone()
+        self.assertEqual(self.lan("get", "/api/assistant/capabilities").status_code, 403)
+
     def test_paired_phone_can_browse_search_open_basket_and_export(self):
         self.enable()
         paired = self.pair_phone()

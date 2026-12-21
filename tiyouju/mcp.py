@@ -27,6 +27,7 @@ from .assistant import (
     cmd_whereami,
     cmd_workbench,
 )
+from .capabilities import cmd_lan_status, discover
 from .core import FILTERS, TYPES, VERSION, Client, CliError, card_summary, find_paper
 from .folders import SORT_MODES
 from .ingest import (
@@ -66,7 +67,7 @@ from .library import (
     resolve_publication_id,
 )
 from .scanning import cmd_blocks, cmd_confirm_structure, cmd_layout, cmd_pages, cmd_read_cuts
-from .startup import CHECKERS, PLANS, READERS, cmd_config, cmd_start, cmd_status
+from .startup import CHECKERS, PLANS, READERS, SKILL_TOPICS, cmd_config, cmd_skill, cmd_start, cmd_status
 from .ui import ui_get, ui_post
 
 # ---------------------------------------------------------------- MCP（给支持 MCP 的 AI 用）
@@ -74,6 +75,9 @@ from .ui import ui_get, ui_post
 MCP_PROFILES = ("core", "full")
 MCP_CORE_TOOL_NAMES = frozenset(
     {
+        "capabilities",
+        "lan_status",
+        "skill_guide",
         "status",
         "upload_paper",
         "wait_paper",
@@ -115,7 +119,16 @@ def mcp_tools_for_profile(profile: str | None = None) -> list[tuple[str, str, di
     return [tool for tool in MCP_TOOLS if tool[0] in MCP_CORE_TOOL_NAMES]
 
 
+CORE_INSTRUCTIONS = (
+    "题有据。按需用 capabilities 查询当前工具和版本，skill_guide 按主题读取本机操作指南。"
+    "读题用 locate_question，批改用 read_onenote_note，录题前先读 intake。"
+    "先按学生原思路核对，只有明确要求时给完整解法。云端上传、写回、发布或开启共享需明确授权。"
+    "不要索取密钥或配对码。AI 审核和修改提案不能冒充人工确认。"
+)
+
+
 MCP_INSTRUCTIONS = (
+    "遇到版本差异先用 capabilities 按当前档位查找可用工具。lan_status 只读检查局域网，不能代开共享。\n"
     "题有据：把扫描/拍照的数学试卷变成核对过的题库。支持两条录题路线：\n"
     '1) 普通试卷先判断资料类型（upload 的 material_type=auto 按页数区分试卷/教材，structure 的 page_ranges/signals 看题号是否连续；题号重启进 needs_grouping，讲义/知识点总结会被 classify_numbering 拒绝），是普通试卷就直接按题号一次切完、不要逐题划框：upload_paper(parse_mode="mineru", cut_only=true, allow_cloud=true，需用户明确云授权；MinerU 切题模式不需要看图读题密钥) → wait_paper → '
     "list_cards(filter=todo) 分流（跨页 cross_page/双栏/漏切 flags/配图 figure_status/试卷级 paper.notes）→ 只修有问题的题（edit_question_layout / cut_questions replace_scope / set_figures）→ "
@@ -158,6 +171,17 @@ PAPER = {"type": "string", "description": "试卷：编号（前 8 位即可）�
 CARD = {"type": "string", "description": '题号，例如 "9"；题号重复时用 "#题卡编号"'}
 
 MCP_TOOLS = [
+    (
+        "skill_guide",
+        "按主题读安装版操作指南。start 导航，connect 版本与局域网，intake 录题，library 题库，onenote-review 批改。",
+        _schema({"topic": {"type": "string", "enum": list(SKILL_TOPICS)}}),
+    ),
+    (
+        "capabilities",
+        "核对主程序、插件、CLI 版本。按关键词查本档位命令和工具参数。",
+        _schema({"query": {"type": "string", "maxLength": 100}}),
+    ),
+    ("lan_status", "只读检查局域网监听、手写白板权限和本机设置入口，不返回配对码。", _schema({})),
     ("status", "看题有据是否在运行、密钥是否填好、有多少试卷。", _schema({})),
     ("start_app", "题有据没开时把它打开。", _schema({})),
     (
@@ -1208,9 +1232,20 @@ def _ns(**values) -> argparse.Namespace:
     return argparse.Namespace(**{**defaults, **values})
 
 
-def mcp_call(client: Client, name: str, arguments: dict) -> tuple[dict | list, list[str]]:
+def mcp_call(
+    client: Client, name: str, arguments: dict, *, profile: str | None = None
+) -> tuple[dict | list, list[str]]:
     """Run one tool; return (result, image paths to attach)."""
     a = arguments or {}
+    if name == "skill_guide":
+        topic = a.get("topic", "start")
+        if not isinstance(topic, str) or topic not in SKILL_TOPICS:
+            raise CliError("请选择已注册的技能主题。")
+        return cmd_skill(None, _ns(topic=topic)), []
+    if name == "capabilities":
+        return discover(client, profile, a.get("query", "")), []
+    if name == "lan_status":
+        return cmd_lan_status(client, _ns()), []
     if name == "status":
         return cmd_status(client, _ns()), []
     if name == "start_app":
@@ -1792,7 +1827,7 @@ def mcp_handle(client: Client, message: dict, *, profile: str | None = None) -> 
                 "protocolVersion": params.get("protocolVersion") or "2025-06-18",
                 "capabilities": {"tools": {"listChanged": False}},
                 "serverInfo": {"name": "tiyouju", "title": "题有据", "version": VERSION},
-                "instructions": MCP_INSTRUCTIONS,
+                "instructions": CORE_INSTRUCTIONS if resolve_mcp_profile(profile) == "core" else MCP_INSTRUCTIONS,
             },
         )
     if method == "ping":
@@ -1810,7 +1845,7 @@ def mcp_handle(client: Client, message: dict, *, profile: str | None = None) -> 
     if method == "tools/call":
         name = params.get("name", "")
         try:
-            result, image_paths = mcp_call(client, name, params.get("arguments") or {})
+            result, image_paths = mcp_call(client, name, params.get("arguments") or {}, profile=profile)
         except CliError as error:
             if error.error_code or error.details:
                 err_obj = {"error": str(error)}

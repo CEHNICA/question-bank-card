@@ -247,6 +247,7 @@ urlpatterns = [
     path("api/lan/device", lan_views.device_view),
     path("api/internal/checkpoint", views.internal_checkpoint),
     path("api/sync/revision", views.sync_revision),
+    path("api/assistant/capabilities", views.assistant_capabilities),
     path("api/status", views.status),
     path("api/settings/api-config", views.api_config_view),
     path("api/settings/api-config/test", views.api_config_test_view),

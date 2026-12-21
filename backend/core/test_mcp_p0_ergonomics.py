@@ -16,6 +16,29 @@ import tiyouju_cli as cli  # noqa: E402
 
 
 class McpProfileTests(TestCase):
+    def test_dynamic_capabilities_match_live_profiles_and_strip_secrets(self):
+        from tiyouju.capabilities import cmd_lan_status, discover
+
+        client = mock.Mock(url="http://127.0.0.1:8768")
+        client.get.return_value = {
+            "app_version": "old",
+            "schema_version": 1,
+            "lan": {"pairing": "secret", "enabled": True, "listening": False},
+        }
+        self.assertNotIn("secret", str(cmd_lan_status(client, None)))
+        for profile in ["full", "core"]:
+            result = discover(client, profile)
+            self.assertEqual(set(result["commands"]), set(cli.build_parser()._subparsers._group_actions[0].choices))
+            self.assertEqual(result["tools"], [name for name, _, _ in cli.mcp_tools_for_profile(profile)])
+            self.assertFalse(result["runtime"]["version_match"])
+            self.assertNotIn("secret", str(result))
+            matches = {tool["name"] for tool in discover(None, profile, "局域网")["tools"]}
+            self.assertIn("lan_status", matches)
+            self.assertIn("skill_guide", matches)
+            self.assertEqual([s["name"] for s in discover(None, profile, "lan_status")["tools"]], ["lan_status"])
+        client.get.side_effect = [cli.CliError("404"), {"app_version": "old"}]
+        self.assertEqual(discover(client)["runtime"]["state"], "unverified")
+
     def test_core_profile_is_default_and_subset_of_all_tools(self):
         all_names = {name for name, _, _ in cli.MCP_TOOLS}
         self.assertTrue(all_names >= cli.MCP_CORE_TOOL_NAMES)

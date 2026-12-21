@@ -2154,6 +2154,13 @@ def board_archive_note_view(request: HttpRequest, board_id: uuid.UUID) -> HttpRe
             "private": bool(payload.get("private")) or kind == "private",
             "at": payload.get("at"),
         }
+        # Stable IDs make explicit journal imports safe to retry after a lost response.
+        if payload.get("journal_key") and note["private"]:
+            import hashlib
+
+            key = str(payload["journal_key"])[:128]
+            digest = hashlib.sha256(f"{board.pk}|{key}|{note['text']}".encode()).hexdigest()
+            note["note_id"] = "journal_" + digest
         status_code, body = _archive_sidecar_request(
             "POST",
             "/v1/archive/notes",

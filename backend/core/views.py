@@ -1277,6 +1277,35 @@ def sync_revision(request):
     return response
 
 
+def assistant_capabilities(request):
+    """Read-only desktop facts. Never create pairing codes or start a sidecar."""
+    from . import lan_access, lan_server, plugins
+
+    if request.method != "GET" or getattr(request, "lan_device", None):
+        return JsonResponse({"error": "local_only"}, status=403)
+    enabled = lan_access.is_enabled()
+    listening = bool(lan_server.status()["active"])
+    companion = "tiyouju-companion"
+    response = JsonResponse(
+        {
+            "schema_version": 1,
+            "app_version": APP_VERSION,
+            "lan": {
+                "enabled": enabled,
+                "listening": listening,
+                "whiteboard_write": enabled and lan_access.is_whiteboard_write_enabled(),
+            },
+            "companion": {
+                "enabled": plugins.is_companion_enabled(),
+                "installed_version": plugins.get_plugin_version(companion),
+            },
+            "features": ["eagle_lan", "word_tab_options", "whiteboard_journal", "optional_codex_bridge"],
+        }
+    )
+    response["Cache-Control"] = "no-store"
+    return response
+
+
 def status(request):
     try:
         applied_preferences = preferences.load_applied_configuration()

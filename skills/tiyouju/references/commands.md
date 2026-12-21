@@ -80,7 +80,10 @@ OneNote 步骤批改与同页追加建议见 [专项技能](onenote-review/SKILL
 | `handoff --paper-id <UUID>` | 读取资料级交接单：汇总待审草稿题、存疑项、暂存清稿图与待核对提案（只读） |
 | `whereami` | 问一句：老师此刻在看哪道题、有没有没保存的改动；你刚提的改动有没有被否决 |
 | `folders <list\|create\|rename\|move\|delete\|add\|remove\|sort\|reorder\|apply-tree\|custom-tree\|set-section\|paper\|tag-group\|undo>` | 直接查看和整理「我的文件夹」、资料节点位置（`paper:`/`book:` 自由归组）、书本纯数据驱动自定义目录（最多 8 层）、同级手动排序、整树 JSON 原子提交、教材章节目录（`section`）及标签个人分组，支持撤销并与前端双向同步 |
-| `mcp [--profile core\|full]` | 作为 stdio MCP 服务器运行（默认 `core` 仅暴露 20 个核心工具，`full` 暴露全部工具；也可用 `TIYOUJU_MCP_PROFILE` 指定；`tools/call` 始终兼容全部工具） |
+| `skill --topic 主题` | 与 MCP `skill_guide` 共用本机主题。用 `skill --help` 查主题名 |
+| `capabilities [--offline] [--profile core\|full] [--query 关键词] --json` | 从实际注册表查询命令及用法、MCP 工具及参数，联机时还检查主程序与插件 |
+| `lan-status --json` | 只读查看局域网开关、实际监听、手写授权和本机设置地址，不生成配对码 |
+| `mcp [--profile core\|full]` | 作为 stdio MCP 服务器运行（默认 `core` 仅暴露 已注册的核心工具，`full` 暴露全部工具；也可用 `TIYOUJU_MCP_PROFILE` 指定；`tools/call` 始终兼容全部工具） |
 
 ## 组卷导出（软件界面）
 
@@ -324,7 +327,7 @@ tiyouju layout undo latest --json
 
 ## MCP 工具
 
-`tiyouju mcp` 默认以 `--profile core` 运行，`tools/list` 仅暴露高频核心 20 个工具以降低上下文占用；需要列出全部工具时传 `tiyouju mcp --profile full` 或设置环境变量 `TIYOUJU_MCP_PROFILE=full`（无论何种 profile，`tools/call` 均向后兼容全部工具）：
+`tiyouju mcp` 默认以 `--profile core` 运行，`tools/list` 仅暴露已注册的高频工具以降低上下文占用；需要列出全部工具时传 `tiyouju mcp --profile full` 或设置环境变量 `TIYOUJU_MCP_PROFILE=full`（无论何种 profile，`tools/call` 均向后兼容全部工具）：
 
 - `status`、`start_app`、`list_papers`
 - `configure_reading(reader, checker, minimax_plan)`：同 `config`，不传参数只看现状

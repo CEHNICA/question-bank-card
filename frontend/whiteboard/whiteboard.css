@@ -5940,3 +5940,15 @@ body {
 .wb-replay-stage.is-zoomed { display:block;overflow:auto;overscroll-behavior:contain }
 .wb-replay-stage.is-zoomed #wbReplayImage { position:static;display:block;width:max(100%,1150px);
   max-width:none;height:auto;object-fit:initial }
+
+.wb-tutor-dialog { box-sizing:border-box; width:min(460px,94vw); max-height:84vh; border:1px solid #d3e5de; background:#fff; color:#2c4540; border-radius:18px; padding:22px; box-shadow:0 12px 46px #102f2630; }
+.wb-tutor-dialog::backdrop { background:#16333155; }
+.wb-tutor-dialog h3 { margin:0 0 16px; }
+.wb-tutor-dialog p, #wbLegacyList { font-size:14px; line-height:1.65; color:#596d67; overflow-wrap:anywhere; }
+#wbLegacyList { white-space:pre-wrap; max-height:38vh; overflow:auto; }
+.wb-tutor-dialog select { display:block; width:100%; margin-top:8px; padding:9px; border:1px solid #cadad5; border-radius:10px; background:white; color:inherit; }
+.wb-tutor-dialog button, .wb-retry-row button { border:0; border-radius:10px; padding:8px 10px; color:#09674e; background:#e8f6ef; cursor:pointer; margin:4px 0; }
+.wb-tutor-dialog button:disabled { opacity:.5; cursor:default; }
+.wb-retry-row { font-size:13px; color:#73512e; padding:4px; overflow-wrap:anywhere; }
+.wb-retry-row span { display:block; max-height:4em; overflow:auto; }
+.wb-tools-popover { max-height: min(70vh,440px); overflow:auto; }

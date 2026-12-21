@@ -125,6 +125,7 @@
   <link rel="stylesheet" href="/eagle/workbench.css">
   <!-- 晨光松翠浅色主题层：独立文件，删掉这一行即回退原样式。 -->
   <link rel="stylesheet" href="/tug-theme.css">
+  <link rel="stylesheet" href="/static/lan-access-settings.css?v=2">
   <link rel="stylesheet" href="/static/plugins.css?v=3">
   <link rel="stylesheet" href="/static/feedback.css?v=1">
   <script>
@@ -1865,6 +1866,7 @@
           <button type="button" role="tab" class="eagle-pref-nav-btn" data-pref-tab="general" aria-selected="true" onclick="switchEaglePrefTab('general')">🔑 API 配置</button>
           <button type="button" role="tab" class="eagle-pref-nav-btn" data-pref-tab="display" aria-selected="false" onclick="switchEaglePrefTab('display')">🎨 显示与导出</button>
           <button type="button" role="tab" class="eagle-pref-nav-btn" data-pref-tab="transfer" aria-selected="false" onclick="switchEaglePrefTab('transfer')">💾 备份与迁移</button>
+          <button type="button" role="tab" class="eagle-pref-nav-btn" data-pref-tab="lan" aria-selected="false" onclick="switchEaglePrefTab('lan')">📶 局域网访问</button>
           <button type="button" role="tab" class="eagle-pref-nav-btn" data-pref-tab="plugins" aria-selected="false" onclick="switchEaglePrefTab('plugins')">🧩 扩展中心</button>
           <button type="button" role="tab" class="eagle-pref-nav-btn" data-pref-tab="help" aria-selected="false" onclick="switchEaglePrefTab('help')">📖 帮助与快捷键</button>
           <button type="button" role="tab" class="eagle-pref-nav-btn" data-pref-tab="feedback" aria-selected="false" onclick="switchEaglePrefTab('feedback')">📮 反馈箱</button>
@@ -1958,6 +1960,7 @@
           <div id="eaglePrefPaneTransfer" data-pref-pane="transfer" class="hidden space-y-4">
             <div id="eaglePrefTransferMount"></div>
           </div>
+          <div id="eaglePrefPaneLan" data-pref-pane="lan" class="hidden space-y-4"></div>
           <div id="eaglePrefPanePlugins" data-pref-pane="plugins" class="hidden space-y-4">
             <div id="eaglePrefPluginsMount"></div>
           </div>
@@ -2743,6 +2746,7 @@
   <script src="/library-answer-editor.js" defer></script>
   <script src="/eagle-solution-editor.js" defer></script>
   <script src="/static/api-settings.js" defer></script>
+  <script src="/static/lan-access-settings.js" defer></script>
   <script src="/static/export-settings.js" defer></script>
   <script src="/static/library-transfer.js" defer></script>
   <script src="/static/assistant-connect.js" defer></script>

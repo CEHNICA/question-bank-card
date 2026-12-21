@@ -960,6 +960,11 @@
             <a href="/settings#apiIntakeTitle">去设置 →</a>
           </div>
 
+          <div id="wbRetryRow" class="wb-retry-row" hidden>
+            <span id="wbRetryText" role="status"></span>
+            <button type="button" id="wbRetry">用当前画布重试</button>
+            <button type="button" id="wbRetryCancel">取消</button>
+          </div>
           <div id="wbComposerBox" class="wb-composer">
             <div id="wbAskAttachment" class="wb-composer-attach" hidden>
               <img id="wbAskAttachPreview" class="wb-attach-thumb" alt="待发送图片预览">
@@ -1031,6 +1036,14 @@
       <span class="wb-tools-item-desc">重点查笔误</span>
     </button>
     <div class="wb-tools-sep" role="separator"></div>
+    <button type="button" id="wbExplain" class="wb-tools-item" role="menuitem">
+      <span class="wb-tools-item-main">展开讲</span>
+      <span class="wb-tools-item-desc">沿原思路讲清依据</span>
+    </button>
+    <button type="button" id="wbTutorOptions" class="wb-tools-item" role="menuitem">
+      <span class="wb-tools-item-main">讲解方式</span>
+      <span class="wb-tools-item-desc" id="wbTutorSummary">随堂老师</span>
+    </button>
     <button id="wbRevealSolutionBtn" type="button" class="wb-action-secondary wb-tools-item" role="menuitem">
       <span class="wb-tools-item-main">参考解析</span>
       <span class="wb-tools-item-desc">核对官方解法</span>
@@ -1112,6 +1125,30 @@
       </div>
     </fieldset>
   </dialog>
+  <dialog id="wbLegacyDialog" class="wb-tutor-dialog">
+    <h3>本题旧记录</h3>
+    <p>仅来自当前浏览器。可先完整备份，再将本页文字复制为本机私念。图片留在原记录和备份中。</p>
+    <div id="wbLegacyList"></div>
+    <button type="button" id="wbLegacyBackup">完整备份本题</button>
+    <button type="button" id="wbLegacyImport">导入本页文字</button>
+    <button type="button" id="wbLegacyClose">关闭</button>
+    <p id="wbLegacyStatus" role="status"></p>
+  </dialog>
+  <dialog id="wbTutorDialog" class="wb-tutor-dialog">
+    <form method="dialog">
+      <h3>讲解方式</h3>
+      <label>主动提问时使用
+        <select id="wbTutorRoute">
+          <option value="native">随堂老师</option>
+          <option value="hybrid">随堂老师 + Codex 详讲与复盘</option>
+          <option value="codex">仅 Codex</option>
+        </select>
+      </label>
+      <p>Codex 需要单独启动本机桥接服务。仅在你主动请求时传入题面、板书、附件和本页最近四轮对话。连接失败时不会自动换用其他模型。</p>
+      <button id="wbCodexStatus" type="button">检查本机连接</button>
+      <button value="close">完成</button>
+    </form>
+  </dialog>
   <aside id="wbArchivePanel" class="wb-archive" role="dialog" aria-label="思考档案" hidden>
     <header class="wb-archive-head">
       <div class="wb-archive-title-wrap">
@@ -1121,6 +1158,7 @@
       <div class="wb-archive-head-actions">
         <span id="wbArchiveStatus" class="wb-archive-status" data-state="ok">档案已保存</span>
         <button id="wbArchiveSnapshotBtn" type="button" class="wb-archive-mini-btn" data-tip="把此刻保存的板书记入档案">记下此刻</button>
+        <button type="button" id="wbLegacyBtn" class="wb-archive-mini-btn" hidden>旧记录</button>
         <button id="wbArchiveExportBtn" type="button" class="wb-archive-mini-btn" data-tip="导出原话、回答、笔记和板书，默认排除私念">导出</button>
         <button id="wbArchiveRefreshBtn" type="button" class="wb-archive-mini-btn" aria-label="刷新档案">刷新</button>
         <button id="wbArchiveCloseBtn" type="button" class="wb-archive-close" aria-label="关闭思考档案">×</button>

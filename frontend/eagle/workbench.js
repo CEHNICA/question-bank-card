@@ -5179,6 +5179,7 @@
     const EAGLE_PREF_LEADS = {
       general: '配置整卷自动切题、看图读题和生成答案所用的服务。',
       display: '控制默认导出目录和题面整理显示，改动只影响这台电脑。',
+      lan: '手机或平板扫码访问题库，手写协作可单独开启。',
       transfer: '支持本机轻量还原点与手动导出到自选文件夹；合并恢复只增不减，不删原有题库。',
       plugins: '按需开启或免费安装扩展模块；未启用的插件不占用主界面空间。',
       help: '常用快捷键、工作台使用指南与完整练习入口。',
@@ -5240,6 +5241,10 @@
             });
           });
         }
+      } else if (tab === 'lan' && document.documentElement.dataset.qbLan !== '1') {
+        const host = document.getElementById('eaglePrefPaneLan');
+        if (window.LanAccessSettings) void window.LanAccessSettings.mount(host);
+        else host.textContent = '局域网设置加载失败，请刷新页面后重试。';
       } else if (tab === 'transfer') {
         const trHost = document.getElementById('eaglePrefTransferMount');
         if (trHost && window.LibraryTransfer && typeof window.LibraryTransfer.mount === 'function') {

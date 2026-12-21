@@ -1,3 +1,17 @@
+## 版本与入口
+
+| 要办的事 | CLI | MCP |
+|---|---|---|
+| 发现本机能力 | `tiyouju capabilities --json` | `capabilities` |
+| 查工具参数 | `tiyouju capabilities --profile full --query locate --json` | `capabilities` 传 `query`，只列当前档位 |
+| 诊断局域网 | `tiyouju lan-status --json` | `lan_status` |
+
+`runtime.state` 为 `offline` 时只提供工具清单，`not_running` 表示主程序未响应，`unverified` 表示主程序不支持当前诊断或响应异常。后两种情况下先用 status 和 --help 核实，不能声称功能已启用。即使版本相同也以主程序返回的 features 为准。插件 installed_version 来自安装信息，不代表模型在线。发现档位缺少工具时使用已列出的 CLI，或切到 full 重连。旧版本缺少 capabilities 时，先查 --help 和 tools/list。
+
+- 电脑题库 → 偏好设置 → 局域网访问。总开关和实际监听需同时生效。已配对设备默认只读，允许手写后只能修改自己创建的演草页。电脑端保留删除权限。不可在对话中粘贴配对信息。
+- 白板 → 输入框上箭头菜单 → 展开讲或讲解方式。默认随堂老师。只有用户选择 Codex 并启动本机桥接后才使用。连接失败先检查本机服务，不能自动换模型。
+- 思考档案 → 旧记录仅在当前浏览器有对应内容时出现。先完整备份，再按需把本页文字导入私念。图片仍在原库及备份内。换电脑或浏览器后看不到旧记录不代表已删除。当前 CLI/MCP 不提供读取私念或启动 Codex 的命令。
+
 ## 快速接入
 
 把 PDF、Word、照片中的数学题整理成题卡，逐题对照原卷截图核对文字和配图，确认后入库。通过附带的 `tiyouju.exe` 命令行或 `tiyouju.exe mcp` 操作；默认程序目录为 `%LOCALAPPDATA%\Programs\QuestionBankCard\`。

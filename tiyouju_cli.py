@@ -242,7 +242,7 @@ def main(argv: list[str] | None = None) -> int:
     offline_commands = {"assistant-setup", "setup-agents", "mcp-config", "skill-pack", "skill"}
     client = (
         None
-        if args.command in offline_commands
+        if args.command in offline_commands or (args.command == "capabilities" and args.offline)
         else Client(agent=" ".join(str(args.agent).split())[:40] or DEFAULT_AGENT)
     )
     if args.command == "mcp":
