@@ -1,64 +1,27 @@
-<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1280 340" width="1280" height="340" fill="none">
-  <defs>
-    <linearGradient id="bgD" x1="0" y1="0" x2="1280" y2="340" gradientUnits="userSpaceOnUse">
-      <stop offset="0%" stop-color="#0b1210"/>
-      <stop offset="55%" stop-color="#0f1916"/>
-      <stop offset="100%" stop-color="#11241e"/>
-    </linearGradient>
-    <linearGradient id="markD" x1="0" y1="0" x2="56" y2="56" gradientUnits="userSpaceOnUse">
-      <stop offset="0%" stop-color="#10b981"/>
-      <stop offset="100%" stop-color="#059669"/>
-    </linearGradient>
-    <pattern id="gridD" width="32" height="32" patternUnits="userSpaceOnUse">
-      <path d="M 32 0 L 0 0 0 32" fill="none" stroke="#34d399" stroke-opacity="0.055" stroke-width="1"/>
-    </pattern>
-  </defs>
-
-  <rect width="1280" height="340" rx="18" fill="url(#bgD)"/>
-  <rect width="1280" height="340" rx="18" fill="url(#gridD)"/>
-  <rect x="0.75" y="0.75" width="1278.5" height="338.5" rx="17.25" stroke="#1f352e" stroke-width="1.5"/>
-
-  <g opacity="0.9">
-    <circle cx="1068" cy="170" r="108" stroke="#34d399" stroke-opacity="0.2" stroke-width="1.5" stroke-dasharray="5 5"/>
-    <circle cx="1068" cy="170" r="68" stroke="#10b981" stroke-opacity="0.26" stroke-width="1.2"/>
-    <polygon points="1068,64 1160,224 976,224" fill="#10b981" fill-opacity="0.06" stroke="#34d399" stroke-opacity="0.42" stroke-width="1.5"/>
-    <line x1="940" y1="170" x2="1196" y2="170" stroke="#34d399" stroke-opacity="0.16" stroke-width="1"/>
-    <line x1="1068" y1="44" x2="1068" y2="296" stroke="#34d399" stroke-opacity="0.16" stroke-width="1"/>
-    <circle cx="1068" cy="64" r="4" fill="#34d399"/>
-    <circle cx="1160" cy="224" r="4" fill="#34d399"/>
-    <circle cx="976" cy="224" r="4" fill="#34d399"/>
-    <text x="1077" y="61" fill="#6ee7b7" fill-opacity="0.8" font-family="Georgia, serif" font-style="italic" font-size="14">A</text>
-    <text x="1169" y="232" fill="#6ee7b7" fill-opacity="0.8" font-family="Georgia, serif" font-style="italic" font-size="14">B</text>
-    <text x="957" y="232" fill="#6ee7b7" fill-opacity="0.8" font-family="Georgia, serif" font-style="italic" font-size="14">C</text>
-    <text x="1080" y="160" fill="#94a8a0" fill-opacity="0.7" font-family="Georgia, serif" font-style="italic" font-size="13">f(x) = x ln x</text>
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1280 340" width="1280" height="340">
+  <title>题有据，思有迹，岁月可回望。</title>
+  <rect width="1280" height="340" rx="16" fill="#122725"/>
+  <g fill="#f4f0e5" font-family="Songti SC, SimSun, Noto Serif CJK SC, serif">
+    <text x="78" y="65" font-family="Georgia, serif" font-size="19" letter-spacing="6">TIYOUJU</text>
+    <text x="74" y="163" font-size="78" font-weight="bold" letter-spacing="9">题有据</text>
+    <text x="78" y="231" font-size="38" letter-spacing="3">题有据，思有迹，岁月可回望。</text>
+    <path stroke="#dcb779" stroke-width="2" d="M80 283h54"/>
+    <text x="156" y="290" font-size="22" letter-spacing="2">愿每一次思考，都能抵达未来。</text>
   </g>
-
-  <g transform="translate(72, 68)">
-    <rect width="54" height="54" rx="14" fill="url(#markD)"/>
-    <text x="27" y="37" text-anchor="middle" fill="#06281e" font-family="Noto Sans CJK SC, PingFang SC, Microsoft YaHei, sans-serif" font-weight="700" font-size="27">题</text>
-  </g>
-
-  <text x="146" y="92" fill="#34d399" font-family="Noto Sans CJK SC, -apple-system, BlinkMacSystemFont, sans-serif" font-weight="600" font-size="13" letter-spacing="2">TIYOUJU · PERSONAL MATH ARCHIVE</text>
-  <text x="146" y="122" fill="#f0f7f4" font-family="Noto Sans CJK SC, PingFang SC, Microsoft YaHei, sans-serif" font-weight="700" font-size="34">题有据</text>
-  <text x="262" y="120" fill="#8ca39a" font-family="-apple-system, BlinkMacSystemFont, Segoe UI, sans-serif" font-weight="500" font-size="20">TiYouJu</text>
-
-  <text x="72" y="182" fill="#f0f7f4" font-family="Noto Sans CJK SC, PingFang SC, Microsoft YaHei, sans-serif" font-weight="600" font-size="24">把零散试卷，留成有据可查的数学历史</text>
-  <text x="72" y="218" fill="#9fb5ac" font-family="Noto Sans CJK SC, PingFang SC, Microsoft YaHei, sans-serif" font-weight="400" font-size="16">本地优先的个人数学历史档案库 · 留存原卷出处、真实手写演算与演变脉络。</text>
-
-  <g transform="translate(72, 254)" font-family="Noto Sans CJK SC, -apple-system, sans-serif" font-size="12.5" font-weight="500">
-    <rect x="0" y="0" width="76" height="30" rx="15" fill="#064e3b" stroke="#059669"/>
-    <text x="38" y="19.5" text-anchor="middle" fill="#6ee7b7">v3.7.0</text>
-
-    <rect x="88" y="0" width="124" height="30" rx="15" fill="#13221d" stroke="#233d34"/>
-    <text x="150" y="19.5" text-anchor="middle" fill="#c7dad2">原卷多源证据</text>
-
-    <rect x="224" y="0" width="128" height="30" rx="15" fill="#13221d" stroke="#233d34"/>
-    <text x="288" y="19.5" text-anchor="middle" fill="#c7dad2">/eagle 万题检索</text>
-
-    <rect x="364" y="0" width="142" height="30" rx="15" fill="#13221d" stroke="#233d34"/>
-    <text x="435" y="19.5" text-anchor="middle" fill="#c7dad2">手写白板与几何</text>
-
-    <rect x="518" y="0" width="126" height="30" rx="15" fill="#13221d" stroke="#233d34"/>
-    <text x="581" y="19.5" text-anchor="middle" fill="#c7dad2">CLI / MCP 协同</text>
+  <g transform="translate(1030 170)" fill="none" stroke="#f4f0e5">
+    <circle r="130" stroke-width="1.6"/>
+    <circle r="150" stroke-dasharray="1 6.854" opacity=".45"/>
+    <path d="M-270 0H210M0-160V160" opacity=".2"/>
+    <path d="M-120 50L-50-120L120 50" stroke-dasharray="6 6" opacity=".5"/>
+    <path d="M-120 50L78-104L120 50Z" stroke-width="2"/>
+    <path d="M-50-120A130 130 0 0 1 78-104" stroke="#dcb779" stroke-width="4"/>
+    <g fill="#dcb779" stroke="#122725" stroke-width="2">
+      <circle cx="-120" cy="50" r="6"/><circle cx="120" cy="50" r="6"/>
+      <circle cx="-50" cy="-120" r="6"/><circle cx="78" cy="-104" r="7"/>
+    </g>
+    <g stroke="none" fill="#f4f0e5" font-family="Georgia, serif" font-style="italic" font-size="22">
+      <text x="-143" y="78">A</text><text x="125" y="78">B</text>
+      <text x="-75" y="-132">P</text><text x="92" y="-115">P′</text>
+    </g>
   </g>
 </svg>
