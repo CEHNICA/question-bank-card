@@ -1,0 +1,100 @@
+* { box-sizing:border-box; min-width:0 }
+[hidden] { display:none !important }
+:root { --green:#096b52; --line:#dce6e1; --wash:#e6f3ed; --gap:clamp(10px,3vw,22px); color:#20352f; background:#f6f8f6; font:16px/1.5 system-ui,"Microsoft YaHei",sans-serif }
+body { margin:0 auto; height:100vh; height:100dvh; max-width:1220px; padding:env(safe-area-inset-top) env(safe-area-inset-right) env(safe-area-inset-bottom) env(safe-area-inset-left); display:flex; flex-direction:column; overflow:hidden }
+button,input,textarea { font:inherit; color:inherit; border:1px solid var(--line); background:white; border-radius:12px; padding:9px 13px; min-height:44px }
+button { font-size:14px; font-weight:600; cursor:pointer; touch-action:manipulation; flex-shrink:0 }
+button:active,button[aria-pressed=true],#connect { background:var(--wash); color:var(--green); border-color:transparent }
+button:disabled { opacity:.5; cursor:default }
+button.primary,#save { background:var(--green); color:white; border:0 }
+header,.row,nav,.tools,.search { display:flex; align-items:center; flex-wrap:wrap; gap:7px }
+header,.row { justify-content:space-between }
+header { padding:6px var(--gap); flex:none }
+h1,h2,p { margin:0 }
+h1,h2 { display:flex; align-items:center; gap:8px; font-size:19px; letter-spacing:.03em }
+svg { width:22px; height:22px; fill:none; stroke:currentColor; stroke-width:1.8; stroke-linecap:round; stroke-linejoin:round }
+h1 svg { background:var(--green); color:#fff; border-radius:9px; padding:4px; width:31px; height:31px }
+#connect { font-weight:500; font-size:13px; min-height:40px; border-radius:30px }
+#connect::before { content:""; display:inline-block; width:7px; height:7px; border-radius:50%; background:currentColor; margin-right:7px }
+#notice { background:#fff1da; color:#764322; padding:7px var(--gap); font-size:14px; max-height:20vh; overflow:auto }
+main { flex:1; min-height:0 }
+section { height:100%; overflow:auto; padding:0 var(--gap) 12px; overscroll-behavior:contain }
+nav { flex:none; background:white; border-top:1px solid var(--line); padding:6px 8px; justify-content:center; flex-wrap:nowrap; gap:4px }
+nav button { display:flex; flex:1; max-width:240px; align-items:center; justify-content:center; flex-direction:column; gap:2px; color:#536b62; border:0; padding:6px 0; font-size:13px }
+nav [aria-current] { color:var(--green); background:var(--wash) }
+.search { position:sticky; top:0; background:#f6f8f6; padding:7px 0; z-index:2; flex-wrap:nowrap }
+.search input, .save span { flex:1 }
+.meta,#permission { color:#546a61; font-size:13px; overflow-wrap:anywhere }
+#libraryCount { padding:5px 1px 12px }
+#cards { display:grid; grid-template-columns:repeat(auto-fill,minmax(min(100%,420px),1fr)); gap:14px; align-items:start }
+article,#problem,#ask,.bubble { background:white; border:1px solid var(--line); border-radius:17px; overflow:hidden; box-shadow:0 3px 8px #10392606 }
+article .actions { padding:6px 12px 12px; display:flex; justify-content:end; flex-wrap:wrap; gap:8px }
+.question { overflow:auto; padding:12px; line-height:1.8 }
+.question .qb-card { width:100% !important; max-width:100%; padding:0; border:0; box-shadow:none; font-size:16px; overflow-wrap:anywhere }
+.question .qb-options { grid-template-columns:minmax(0,1fr) !important }
+.question .short-choices .qb-options { grid-template-columns:repeat(2,minmax(0,1fr)) !important }
+.question .qb-option-body { overflow-x:auto }
+.question .qb-card-body { padding:10px 8px }
+.question .qb-card-head { padding:7px 8px }
+.question .qb-card-source { min-width:0; overflow:hidden; text-overflow:ellipsis; white-space:nowrap }
+.question .qb-card-head-left { flex-shrink:0 }
+.question img { max-width:100% !important; height:auto }
+.katex-display { overflow:auto hidden; padding:3px 0 }
+#more { display:block; margin:16px auto }
+#board { display:flex; flex-direction:column; gap:7px }
+aside { flex:none }
+aside .row { justify-content:start; gap:5px }
+aside button,.tools button,#penOptions button { padding:7px 10px }
+#problem { max-height:29dvh; overflow:auto; margin-top:6px }
+.writing { flex:1; min-height:245px; display:flex; flex-direction:column; gap:6px }
+.tools { flex-wrap:wrap; gap:5px }
+.tools button { min-width:44px; flex:1 0 auto }
+#undo,#redo { font:22px/1 system-ui }
+#penOptions { justify-content:start }
+#paper { flex:1; min-height:140px; border:1px solid #d8e4dc; border-radius:14px; overflow:hidden; background:radial-gradient(#c6d6ce .9px,transparent 1px) 0 0 / 20px 20px white }
+canvas { width:100%; height:100%; display:block; touch-action:none; user-select:none; -webkit-user-select:none; -webkit-touch-callout:none }
+.save { gap:10px }
+#tutor { max-width:760px; margin:auto; display:flex; flex-direction:column; gap:8px }
+#dialogue { flex:1; overflow:auto; min-height:60px }
+.bubble { padding:12px 16px; margin:8px 0; max-width:93%; line-height:1.75; overflow:auto; white-space:pre-wrap; overflow-wrap:anywhere }
+.mine { margin-left:auto; background:var(--wash); width:fit-content }
+#ask { padding:12px; flex:none }
+#message { display:block; width:100%; border:0; resize:vertical; max-height:25vh; padding:8px 2px }
+label { display:flex; align-items:center; font-size:14px }
+input[type=checkbox] { width:19px; margin:0 6px; accent-color:var(--green) }
+#ask button { min-width:78px }
+dialog { width:min(94vw,900px); max-height:88dvh; border:0; padding:15px; border-radius:20px; color:inherit }
+dialog::backdrop { background:#10262070 }
+dialog .row { position:sticky; top:-15px; background:white; padding:10px 0 }
+#boards button { display:block; width:100%; margin:8px 0; text-align:left; overflow-wrap:anywhere }
+#boards img { max-width:100%; height:auto }
+@media (min-width:760px) {
+  nav button { flex-direction:row; gap:8px; font-size:15px }
+  #board:has(#problem:not([hidden])) { display:grid; grid-template-columns:minmax(280px,35%) minmax(0,1fr); grid-template-rows:minmax(0,1fr); gap:16px }
+  #problem { max-height:calc(100% - 60px) }
+  aside { overflow:auto }
+  .tools button { flex:0 0 auto; padding-inline:16px }
+}
+@media (max-height:670px) and (max-width:759px) {
+  #board #problem { max-height:21dvh }
+  #board .writing { min-height:200px }
+  #paper { min-height:100px }
+  #notice { font-size:12px; padding:4px var(--gap) }
+}
+@media (max-height:540px) {
+  header { display:none }
+  nav button { flex-direction:row; gap:5px; min-height:38px }
+  #board { padding-top:4px }
+  #board aside .row button,.tools button,#save { min-height:36px; padding:5px 9px }
+  #tutor { padding-top:6px }
+  #ask { padding:6px 10px }
+}
+
+.actions:not(:has(button:not([hidden]))) { display:none }
+#reference { flex:none; max-height:30dvh; overflow:auto; border-radius:12px; background:white }
+summary { padding:10px 12px; color:var(--green); cursor:pointer; font-size:14px }
+#ask .row:has(label[hidden]) { justify-content:flex-end }
+@media (max-height:540px) {
+  #tutor #subject, #tutor #permission:has(+ textarea:focus) { display:none }
+  #tutor #ask { padding-block:4px }
+}

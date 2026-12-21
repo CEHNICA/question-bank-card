@@ -90,10 +90,15 @@ def _etag_for(path: Path) -> str:
 
 
 def _page(name: str):
+    original_name = name
     def view(request):
         if request.method != "GET":
             return HttpResponseNotAllowed(["GET"])
         version = _asset_version()
+        name = original_name
+        lan_page = name in {"whiteboard/index.html", "eagle/index.html"} and getattr(request, "lan_device", None)
+        if lan_page:
+            name = "lan/index.html"
         page_path = FRONTEND / name
         try:
             stat = page_path.stat()
@@ -111,7 +116,7 @@ def _page(name: str):
             text = _ASSET_URL_RE.sub(lambda match: f"{match.group(1)}{match.group(2)}?v={version}{match.group(4)}", raw)
             _page_html_cache[name] = (cache_key, text)
         # 在共享模板缓存之外标记局域网设备与白板写入权限，不影响下一次本机访问。
-        if name in {"whiteboard/index.html", "eagle/index.html"} and getattr(request, "lan_device", None):
+        if lan_page:
             from . import lan_access
 
             write_flag = "1" if lan_access.is_whiteboard_write_enabled() else "0"

@@ -591,11 +591,21 @@ def boards_view(request: HttpRequest) -> HttpResponse:
                     "created_at": timezone.now().isoformat(),
                 }
             sqlite_safety.ensure_connection_matches_disk()
-            board = WhiteboardBoard.objects.create(
+            board = WhiteboardBoard(
                 publication=publication, title=title, paper_style=paper_style, companion_state=initial_state
             )
+            # Materialize the new page only after validating the uploaded drawing.
             if payload.get("svg"):
+                if lan:
+                    count = payload.get("stroke_count", 0)
+                    if type(count) is not int or not 0 <= count <= 1_000_000:
+                        raise WhiteboardError("笔迹计数必须是非负整数")
+                    board.stroke_count = count
+                    if payload.get("preview_data_url"):
+                        _write_preview_png(board, str(payload["preview_data_url"]))
+                        board.has_preview = True
                 _write_svg(board, str(payload["svg"]))
+            board.save(force_insert=True)
             # 新建白板后立即做非阻塞 PASSIVE checkpoint，确保磁盘主库与运行 API 即刻一致
             sqlite_safety.maybe_passive_checkpoint(force=True)
             return JsonResponse(

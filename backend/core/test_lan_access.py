@@ -578,6 +578,38 @@ class LanGatewayTests(LanStateTestCase, TestCase):
             **extra,
         )
 
+    def test_mobile_workspace_and_tutor_consent(self):
+        self.enable()
+        self.pair_phone()
+        for path in ["/eagle", "/whiteboard"]:
+            mobile = self.lan("get", path).content
+            self.assertIn(b"/lan/mobile.js", mobile)
+            self.assertNotIn(b"/eagle/workbench.js", mobile)
+            self.assertNotIn(b"/lan/mobile.js", self.client.get(path).content)
+        extra = {"content_type": "application/json", "HTTP_X_QB_REQUEST": "1"}
+        ask = "/api/lan/tutor"
+        switch = "/api/lan/tutor-access"
+        payload = json.dumps({"message": "why", "model": "ignored"})
+        self.assertEqual(self.lan("post", ask, data=payload, **extra).status_code, 403)
+        self.assertEqual(self.lan("post", switch, data='{"enabled":true}', **extra).status_code, 403)
+        with mock.patch("core.lan_views._tutor_available", return_value=True):
+            self.assertEqual(self.client.post(switch, data='{"enabled":true}', **extra).status_code, 200)
+            self.assertTrue(self.lan("get", "/api/lan/device").json()["tutorEnabled"])
+            cfg = {"provider": "minimax", "base_url": "https://example.invalid/v1", "model": "selected",
+                   "api_keys": ["test-key"], "thinking": False}
+            with (
+                mock.patch("core.companion_client.resolve_brains_context", return_value=({}, {"deep": cfg})),
+                mock.patch("core.lan_views.requests.post") as send,
+            ):
+                send.return_value.status_code = 200
+                send.return_value.json.return_value = {"choices": [{"message": {"content": "answer"}}], "private": 1}
+                self.assertEqual(self.lan("post", ask, data=payload, **extra).json(), {"answer": "answer"})
+                self.assertEqual(send.call_args.kwargs["json"]["model"], "selected")
+            self.assertEqual(self.lan("get", "/api/whiteboards/companion/settings").status_code, 403)
+            lan_access.disable()
+            self.enable()
+            self.assertFalse(lan_access.is_tutor_enabled())
+
     def test_loopback_requests_pass_untouched(self):
         self.assertEqual(self.client.get("/api/health", HTTP_HOST="127.0.0.1:8768").status_code, 200)
         self.assertEqual(self.client.get("/library", HTTP_HOST="127.0.0.1:8768").status_code, 200)

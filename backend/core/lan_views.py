@@ -12,11 +12,17 @@
 from __future__ import annotations
 
 import os
+import re
+import threading
+import time
+import uuid
+from collections import deque
 from functools import lru_cache
 
+import requests
 from django.http import HttpResponseNotAllowed, JsonResponse
 
-from . import lan_access, lan_server
+from . import lan_access, lan_server, plugins
 
 
 def _no_store(response):
@@ -89,6 +95,7 @@ def _settings_payload(request) -> dict:
     payload = lan_access.describe_settings()
     payload["addresses"] = _address_payload(request, payload.get("pairing"))
     payload["listening"] = lan_server.status()
+    payload["tutorAvailable"] = _tutor_available()
     return payload
 
 
@@ -221,6 +228,109 @@ def device_view(request):
         return _error("还没有配对这台设备。", 401, unpaired=True)
     return _no_store(
         JsonResponse(
-            {"device": device, "enabled": True, "whiteboardWriteEnabled": lan_access.is_whiteboard_write_enabled()}
+            {
+                "device": device,
+                "enabled": True,
+                "whiteboardWriteEnabled": lan_access.is_whiteboard_write_enabled(),
+                "tutorAvailable": _tutor_available(),
+                "tutorEnabled": lan_access.is_tutor_enabled(),
+            }
         )
     )
+
+
+def _tutor_available() -> bool:
+    return plugins.is_companion_enabled() and plugins.is_plugin_installed(plugins.PLUGIN_COMPANION)
+
+
+def tutor_access_view(request):
+    if request.method != "POST":
+        return HttpResponseNotAllowed(["POST"])
+    rejected = _mutation_guard(request)
+    if rejected:
+        return rejected
+    from .views import _body
+
+    payload = _body(request, limit=1000) or {}
+    if not isinstance(payload.get("enabled"), bool):
+        return _error("请明确指定是否允许使用伴学助手。", 400)
+    if payload["enabled"] and (not lan_access.is_enabled() or not _tutor_available()):
+        return _error("请先开启局域网访问并启用白板伴学插件。", 409)
+    lan_access.set_tutor(payload["enabled"])
+    return _no_store(JsonResponse(_settings_payload(request)))
+
+
+# Never relay /v1/check to a LAN peer. Its state, archive and personal memory
+# belong to the desktop owner. Use only the plugin's server-side model settings.
+_tutor_lock = threading.Lock()
+_tutor_requests: deque[float] = deque()
+
+
+def tutor_view(request):
+    from . import companion_client, library_ai_settings, views
+    from .models import PublishedQuestion
+
+    if request.method != "POST":
+        return HttpResponseNotAllowed(["POST"])
+    if not getattr(request, "lan_device", None) or not lan_access.is_tutor_enabled() or not _tutor_available():
+        return _error("请在电脑的局域网设置中允许使用伴学助手。", 403)
+    rejected = views._guard(request)
+    if rejected:
+        return rejected
+    data = views._body(request, limit=1_800_000) or {}
+    message = data.get("message")
+    if not isinstance(message, str) or not message.strip() or len(message) > 1600:
+        return _error("请输入 1 到 1600 字的问题。", 400)
+    snapshot = data.get("snapshot", "")
+    if not isinstance(snapshot, str) or (
+        snapshot and not re.fullmatch(r"data:image/png;base64,iVBORw0KGgo[A-Za-z0-9+/=]+", snapshot)
+    ):
+        return _error("请重新选择白板截图。", 400)
+    context = ""
+    if data.get("publication_id"):
+        try:
+            uid = uuid.UUID(str(data["publication_id"]))
+        except ValueError:
+            return _error("请选择有效的题目。", 400)
+        pub = PublishedQuestion.objects.filter(pk=uid, status=PublishedQuestion.Status.PUBLISHED).first()
+        if not pub:
+            return _error("这道题已不在题库中。", 404)
+        context = str(pub.content.get("stem") or "")[:6000] + str(pub.content.get("options") or "")[:2400]
+    if not _tutor_lock.acquire(blocking=False):
+        return _error("老师正在回答，请稍后再试。", 429)
+    try:
+        now = time.monotonic()
+        while _tutor_requests and _tutor_requests[0] < now - 60:
+            _tutor_requests.popleft()
+        if len(_tutor_requests) >= 8:
+            return _error("提问较多，请稍后再试。", 429)
+        _tutor_requests.append(now)
+        _, brains = companion_client.resolve_brains_context(include_keys=True)
+        cfg = brains.get("deep") or {}
+        keys = cfg.get("api_keys") or []
+        if not keys:
+            return _error("请在电脑端检查伴学模型和密钥。", 503)
+        if snapshot and not cfg.get("supports_images"):
+            return _error("当前模型只支持文字，请取消附上笔迹，或在电脑上选择看图模型。", 400)
+        prompt = (
+            "你是随堂老师。帮助学生沿原思路核对，指出理由和下一步，明确要求时才给完整解法。"
+            "只依据本次题干、选项、提问和附带的笔迹，缺少图示时先说明。公式用 $ 包裹。"
+            f"\n题面：{context}\n学生：{message.strip()}"
+        )
+        body = library_ai_settings._build_chat_payload(cfg, prompt, [snapshot] if snapshot else [], 3000)
+        response = requests.post(
+            cfg["base_url"].rstrip("/") + "/chat/completions",
+            headers={**cfg.get("extra_headers", {}), "Authorization": f"Bearer {keys[0]}"},
+            json=body,
+            timeout=(6, 90),
+            allow_redirects=False,
+        )
+        if response.status_code == 200:
+            answer, _ = library_ai_settings._response_content(response.json()["choices"][0]["message"])
+            if answer and lan_access.is_tutor_enabled() and _tutor_available():
+                return _no_store(JsonResponse({"answer": answer}))
+    except Exception:  # Never send raw provider failures or credentials to a paired device.
+        return _error("伴学暂时无法回复，请检查电脑端模型连接后重试。", 502)
+    finally:
+        _tutor_lock.release()
+    return _error("没有收到可用回答，请检查电脑端模型和授权。", 502)

@@ -403,6 +403,7 @@ def _empty_state() -> dict:
         "version": _STATE_VERSION,
         "enabled": False,
         "whiteboardWriteEnabled": False,
+        "tutorEnabled": False,
         "devices": [],
         "pairing": None,
     }
@@ -414,6 +415,7 @@ def _clean_state(raw) -> dict:
         return state
     state["enabled"] = bool(raw.get("enabled"))
     state["whiteboardWriteEnabled"] = bool(raw.get("whiteboardWriteEnabled"))
+    state["tutorEnabled"] = raw.get("tutorEnabled") is True
     devices = raw.get("devices")
     if isinstance(devices, list):
         for item in devices:
@@ -574,6 +576,7 @@ def _public_settings(state: dict, now: float) -> dict:
     return {
         "enabled": bool(state.get("enabled")),
         "whiteboardWriteEnabled": bool(state.get("whiteboardWriteEnabled")),
+        "tutorEnabled": bool(state.get("tutorEnabled")),
         "devices": [_public_device(device) for device in state.get("devices", [])],
         "pairing": pairing,
     }
@@ -632,6 +635,19 @@ def is_enabled() -> bool:
     return bool(_load().get("enabled"))
 
 
+def is_tutor_enabled() -> bool:
+    state = _load()
+    return bool(state.get("enabled") and state.get("tutorEnabled"))
+
+
+def set_tutor(enabled: bool) -> None:
+    def apply(state):
+        state["tutorEnabled"] = enabled and state["enabled"]
+        return state
+
+    _mutate(apply)
+
+
 def is_whiteboard_write_enabled() -> bool:
     """局域网设备是否获准新建并修改本设备创建的白板（默认关闭，仅只读）。"""
     state = _load()
@@ -666,6 +682,7 @@ def disable() -> dict:
 
     def apply(state):
         state["enabled"] = False
+        state["tutorEnabled"] = False
         state["pairing"] = None
         return state
 
@@ -873,6 +890,8 @@ def request_allowed(method: str, path: str, *, whiteboard_write: bool = False) -
                 _WHITEBOARD_PREVIEW,
             )
         )
+    if method == "POST" and path == "/api/lan/tutor":
+        return is_tutor_enabled()
     if method in {"POST", "PUT", "PATCH", "DELETE"}:
         if path in {"/api/library/batch", "/api/library/export-docx", "/api/library/export-pdf", "/api/library/drafts"}:
             return True
