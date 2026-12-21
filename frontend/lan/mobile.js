@@ -1,7 +1,7 @@
 (() => {
   'use strict';
   const $ = id => document.getElementById(id);
-  const nav = document.querySelectorAll('nav button');
+  const nav = document.querySelectorAll('nav button[data-view]');
   const tutorTab = document.querySelector('[data-view=tutor]');
   // Use the physical screen's short edge, not the viewport after rotation
   // or after the on-screen keyboard opens. This is a layout choice only.
@@ -36,12 +36,13 @@
   };
   async function api(path, body) {
     const controller = new AbortController();
-    const timer = setTimeout(() => controller.abort(), path === '/api/lan/tutor' ? 105000 : 20000);
+    const multipart = body instanceof FormData;
+    const timer = setTimeout(() => controller.abort(), multipart || path === '/api/lan/tutor' ? 105000 : 20000);
     try {
       const response = await fetch(path, {
         method:body ? 'POST' : 'GET', credentials:'same-origin', cache:'no-store',
-        headers:{'X-QB-Request':'1','Content-Type':'application/json'},
-        body:body ? JSON.stringify(body) : undefined, signal:controller.signal,
+        headers:multipart ? {'X-QB-Request':'1'} : {'X-QB-Request':'1','Content-Type':'application/json'},
+        body:multipart ? body : body ? JSON.stringify(body) : undefined, signal:controller.signal,
       });
       if (response.status === 401) {
         $('connect').textContent = '重新配对';
@@ -66,8 +67,7 @@
       access = data;
       $('connect').textContent = '已连接';
       $('connect').onclick = connect;
-      tutorTab.hidden = !access.tutorAvailable;
-      document.querySelector('nav').hidden = phone && tutorTab.hidden;
+      tutorTab.hidden = phone || !access.tutorAvailable;
       document.querySelectorAll('.askHere').forEach(b => { b.hidden = tutorTab.hidden; });
       $('save').hidden = phone || !access.whiteboardWriteEnabled;
       $('ask').querySelector('button').disabled = !access.tutorEnabled || pending;
@@ -141,7 +141,7 @@
     $('libraryCount').textContent = '正在读题…';
     try {
       const data = await api('/api/library?bulk=1&limit=16&sort=display&offset=' + offset +
-        '&q=' + encodeURIComponent($('search').value.trim()));
+        '&q=' + encodeURIComponent($('search').value.trim()) + scopeQuery());
       if (id !== searchId) return;
       if (!append) { $('cards').replaceChildren(); $('library').scrollTop = 0; }
       for (const q of data.items) {
@@ -153,10 +153,11 @@
         const askHere = button('问老师', () => { select(q); go('tutor'); });
         askHere.className = 'askHere';
         askHere.hidden = tutorTab.hidden;
-        actions.append(askHere);
-        if (!phone) actions.append(open);
-        else askHere.classList.add('primary');
-        article.append(question(q), actions);
+        article.append(question(q));
+        if (!phone) {
+          actions.append(askHere,open);
+          article.append(actions);
+        }
         $('cards').append(article);
       }
       const count = $('cards').childElementCount;
@@ -415,6 +416,197 @@
     if (!document.hidden) void connect();
     else finish();
   });
+  // The same folder tree and membership rules as the desktop. Filtering and
+  // pagination stay on the computer, including descendants and moved papers.
+  let scope = null, folderTree = null;
+  const scopeQuery = () => scope ? '&' + new URLSearchParams({
+    mobile_folder:scope.id, mobile_section:scope.section || '', mobile_subsection:scope.sub || ''
+  }) : '';
+  function chooseFolder(value) {
+    scope = value;
+    $('scope').hidden = !scope;
+    $('scope').textContent = scope ? scope.path + '  ×' : '';
+    $('scope').title = '清除文件夹筛选';
+    $('search').value = '';
+    clearTimeout(searchTimer);
+    $('folders').close();
+    $('cards').replaceChildren();
+    void load();
+  }
+  function renderFolders() {
+    const box = $('folderList');
+    const term = $('findFolder').value.trim().toLowerCase();
+    box.replaceChildren(button('全部题目', () => chooseFolder(null)));
+    const tree = folderTree;
+    if (!tree) return;
+    const docs = [...tree.papers, ...tree.books];
+    const byId = new Map(docs.map(doc => [doc.id,doc]));
+    function render(parent, raw, ancestors = [], book = null) {
+      const node = byId.get(raw.id) || raw;
+      const path = [...ancestors,node.name].join(' / ');
+      const chapter = book ? (book.section ? {...book,sub:node.name} : {...book,section:node.name}) : null;
+      const item = {...(chapter || {id:node.node_id?.startsWith('userfolder:') ? node.id : node.node_id}),path};
+      const children = [...(node.children || node.subfolders || []),...(node.placed_docs || [])];
+      const sections = node.sections || [];
+      const count = node.folder_count ?? node.count;
+      const row = document.createElement('div');
+      row.className = 'folderRow';
+      const selectFolder = button((term ? path : node.name) + (count == null ? '' : '  ·  ' + count),() => chooseFolder(item));
+      const branch = document.createElement('div');
+      branch.className = 'branches';
+      branch.hidden = !term;
+      if (children.length || sections.length) {
+        const toggle = button('›',() => {
+          branch.hidden = !branch.hidden;
+          toggle.setAttribute('aria-expanded',String(!branch.hidden));
+        });
+        toggle.setAttribute('aria-label','展开或收起' + node.name);
+        toggle.setAttribute('aria-expanded',String(!branch.hidden));
+        row.append(toggle);
+      }
+      row.append(selectFolder);
+      if (!term || path.toLowerCase().includes(term)) parent.append(row);
+      const next = [...ancestors,node.name];
+      if (next.length < 32) {
+        children.forEach(child => render(branch,child,next,chapter));
+        sections.forEach(section => render(branch,section,next,{id:node.node_id}));
+      }
+      if (branch.childElementCount) parent.append(branch);
+    }
+    const group = (title,nodes) => {
+      const el = document.createElement('section');
+      el.className = 'group';
+      nodes.forEach(node => render(el,node));
+      if (!el.childElementCount) return;
+      const head = document.createElement('h3');
+      head.textContent = title;
+      box.append(head,el);
+    };
+    group('我的文件夹',[...tree.user_folders,...tree.root_placed_docs]);
+    for (const [key,name] of [['papers','试卷'],['books','教辅']]) {
+      const roots = docs.filter(doc => doc.effective_parent === 'group:' + key && (doc.folder_count || doc.subfolders?.length));
+      group(name,[...tree[key+'_group_subfolders'],...roots]);
+    }
+    if (box.childElementCount === 1) box.append(term ? '没有匹配的文件夹。' : '电脑上暂无文件夹。');
+  }
+  $('folder').onclick = async () => {
+    $('findFolder').value = '';
+    $('folders').showModal();
+    $('folderList').textContent = '正在读取电脑文件夹…';
+    try {
+      folderTree = (await api('/api/library/folders')).tree;
+      renderFolders();
+    } catch(e) { $('folderList').textContent = e.message; }
+  };
+  $('scope').onclick = () => chooseFolder(null);
+  $('findFolder').oninput = renderFolders;
+  $('folderClose').onclick = () => $('folders').close();
+
+  let installPrompt = null;
+  window.addEventListener('beforeinstallprompt', event => {
+    event.preventDefault();
+    installPrompt = event;
+    $('addApp').hidden = false;
+  });
+  $('install').onclick = () => {
+    const apple = /iPhone|iPad|iPod/i.test(navigator.userAgent) ||
+      (navigator.platform === 'MacIntel' && navigator.maxTouchPoints > 1);
+    const standalone = navigator.standalone || matchMedia('(display-mode: standalone)').matches;
+    $('appHint').textContent = standalone ? '正在以独立窗口运行。' : apple
+      ? '用 Safari 打开，点「分享」→「添加到主屏幕」，如有「作为网页 App 打开」请开启。'
+      : '在浏览器菜单选择「添加到主屏幕」或「安装应用」。当前局域网地址可能只支持快捷方式，有地址栏时可在这里开启全屏。';
+    $('addApp').hidden = !installPrompt || standalone;
+    $('fullscreen').hidden = !document.fullscreenEnabled;
+    $('fullscreen').textContent = document.fullscreenElement ? '退出全屏' : '全屏显示';
+    $('appMenu').showModal();
+  };
+  $('appClose').onclick = () => $('appMenu').close();
+  $('addApp').onclick = async () => {
+    if (!installPrompt) return;
+    const prompt = installPrompt;
+    installPrompt = null;
+    $('appMenu').close();
+    try { await prompt.prompt(); } catch { say('请用浏览器菜单添加到主屏幕。'); }
+  };
+  $('fullscreen').onclick = async () => {
+    $('appMenu').close();
+    try {
+      if (document.fullscreenElement) await document.exitFullscreen();
+      else await document.documentElement.requestFullscreen();
+    } catch { say('浏览器未允许全屏，请用系统菜单添加到桌面。'); }
+  };
+  let selectedFile = null, sending = false;
+  function photoNotice(text,detail = '',retry = false) {
+    $('receipt').textContent = text;
+    $('filename').textContent = detail;
+    $('retryPhoto').hidden = !retry;
+    $('another').disabled = $('choosePhoto').disabled = sending;
+    if (!$('receive').open) $('receive').showModal();
+  }
+  function pickPhoto(input) {
+    if (sending) return;
+    $('appMenu').close();
+    $('receive').close();
+    if (!access.photoEnabled) {
+      photoNotice('电脑还没有允许拍照录题','请在电脑「局域网访问」开启拍照录题，返回后点右上角刷新连接。');
+      $('choosePhoto').disabled = $('another').disabled = true;
+      return;
+    }
+    input.value = '';
+    input.click();
+  }
+  async function normalize(file) {
+    const img = new Image();
+    const url = URL.createObjectURL(file);
+    try {
+      img.src = url;
+      await img.decode();
+      const factor = Math.min(1, 3200 / Math.max(img.naturalWidth,img.naturalHeight));
+      const output = document.createElement('canvas');
+      output.width = Math.max(1,Math.round(img.naturalWidth * factor));
+      output.height = Math.max(1,Math.round(img.naturalHeight * factor));
+      const brush = output.getContext('2d');
+      brush.fillStyle = 'white';
+      brush.fillRect(0,0,output.width,output.height);
+      brush.drawImage(img,0,0,output.width,output.height);
+      const blob = await new Promise(resolve => output.toBlob(resolve,'image/jpeg',0.94));
+      if (!blob) throw new Error();
+      return blob;
+    } catch {
+      throw new Error('无法打开照片，请改用 JPEG 或 PNG 图片。');
+    } finally { URL.revokeObjectURL(url); }
+  }
+  async function uploadPhoto(file) {
+    if (!file || sending) return;
+    selectedFile = file;
+    sending = true;
+    $('capture').disabled = true;
+    photoNotice('正在上传到电脑…','请保持页面打开，等待电脑确认。');
+    try {
+      const form = new FormData();
+      form.append('photo',await normalize(file),'photo.jpg');
+      const receipt = await api('/api/lan/photo',form);
+      if (!receipt.received) throw new Error('还没有收到电脑确认。');
+      selectedFile = null;
+      const result = receipt.duplicate ? '电脑已有这张照片，未重复录入' : '已上传到电脑';
+      photoNotice(result,receipt.filename + ' · ' + (receipt.archived ? '请在已归档任务中查看' :
+        receipt.needs_attention ? '原图已保存，请在电脑端检查' : '请到电脑「录入题目」查看并框题'));
+    } catch(e) { photoNotice('未确认上传成功',e.message,true); }
+    finally {
+      sending = false;
+      $('capture').disabled = $('choosePhoto').disabled = $('another').disabled = false;
+    }
+  }
+  $('capture').onclick = $('another').onclick = () => pickPhoto($('cameraFile'));
+  $('album').onclick = $('choosePhoto').onclick = () => pickPhoto($('albumFile'));
+  $('cameraFile').onchange = $('albumFile').onchange = e => {
+    const file = e.target.files[0];
+    e.target.value = '';
+    void uploadPhoto(file);
+  };
+  $('dismissPhoto').onclick = () => $('receive').close();
+  $('retryPhoto').onclick = () => uploadPhoto(selectedFile);
+
   async function start() {
     if (!await connect()) return;
     if (phone && /^\/whiteboard\/?$/.test(location.pathname)) history.replaceState(null,'','/eagle');

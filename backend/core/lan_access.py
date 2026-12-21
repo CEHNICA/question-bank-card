@@ -404,6 +404,7 @@ def _empty_state() -> dict:
         "enabled": False,
         "whiteboardWriteEnabled": False,
         "tutorEnabled": False,
+        "photoEnabled": False,
         "devices": [],
         "pairing": None,
     }
@@ -416,6 +417,7 @@ def _clean_state(raw) -> dict:
     state["enabled"] = bool(raw.get("enabled"))
     state["whiteboardWriteEnabled"] = bool(raw.get("whiteboardWriteEnabled"))
     state["tutorEnabled"] = raw.get("tutorEnabled") is True
+    state["photoEnabled"] = raw.get("photoEnabled") is True
     devices = raw.get("devices")
     if isinstance(devices, list):
         for item in devices:
@@ -577,6 +579,7 @@ def _public_settings(state: dict, now: float) -> dict:
         "enabled": bool(state.get("enabled")),
         "whiteboardWriteEnabled": bool(state.get("whiteboardWriteEnabled")),
         "tutorEnabled": bool(state.get("tutorEnabled")),
+        "photoEnabled": bool(state.get("photoEnabled")),
         "devices": [_public_device(device) for device in state.get("devices", [])],
         "pairing": pairing,
     }
@@ -635,6 +638,19 @@ def is_enabled() -> bool:
     return bool(_load().get("enabled"))
 
 
+def is_photo_enabled() -> bool:
+    state = _load()
+    return bool(state.get("enabled") and state.get("photoEnabled"))
+
+
+def set_photo(enabled: bool) -> None:
+    def apply(state):
+        state["photoEnabled"] = enabled and state["enabled"]
+        return state
+
+    _mutate(apply)
+
+
 def is_tutor_enabled() -> bool:
     state = _load()
     return bool(state.get("enabled") and state.get("tutorEnabled"))
@@ -683,6 +699,7 @@ def disable() -> dict:
     def apply(state):
         state["enabled"] = False
         state["tutorEnabled"] = False
+        state["photoEnabled"] = False
         state["pairing"] = None
         return state
 
@@ -815,7 +832,7 @@ _WHITEBOARD_ITEM = re.compile(rf"^/api/whiteboards/{_UUID}$")
 _WHITEBOARD_PREVIEW = re.compile(rf"^/api/whiteboards/{_UUID}/preview\.png$")
 
 #: 免凭据就能打开的路径（静态配对页）
-PUBLIC_PATHS = frozenset({"/pair"})
+PUBLIC_PATHS = frozenset({"/pair", "/lan/app.webmanifest", "/lan/icon-192.png", "/lan/icon-512.png"})
 #: 免凭据就能调用的接口
 PUBLIC_API = frozenset({("POST", "/api/lan/pair")})
 
@@ -890,6 +907,8 @@ def request_allowed(method: str, path: str, *, whiteboard_write: bool = False) -
                 _WHITEBOARD_PREVIEW,
             )
         )
+    if method == "POST" and path == "/api/lan/photo":
+        return is_photo_enabled()
     if method == "POST" and path == "/api/lan/tutor":
         return is_tutor_enabled()
     if method in {"POST", "PUT", "PATCH", "DELETE"}:

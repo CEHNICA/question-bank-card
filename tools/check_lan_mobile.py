@@ -45,12 +45,19 @@ def run(ip, plugin, python):
 
         assert start("migrate", "--noinput").wait(timeout=90) == 0
         seed = """import django,sys;django.setup()
-from core.models import PublishedQuestion
+from core.models import PublishedQuestion, Paper
+from core import library_folders
+book = Paper.objects.create(filename="数学教材.pdf",kind="pdf",material_type=Paper.MaterialType.BOOK,sha256="a"*64,status="ready")
+qids=[]
 for i in range(1,21):
  text='圆锥曲线' if i==1 else '函数与方程'
  stem=text+'：已知 $f(x)=x^2+2x+1$，求 $f('+str(i)+')$ 的值。'
- PublishedQuestion.objects.create(number=i,version=1,source_filename='高中数学练习题选编与模拟考试真题汇编.pdf',question_type="single",content_hash=str(i),search_text=stem,content={'stem':stem,'options':{'A':'$x^2$','B':'$-1$','C':'$2$','D':'$3$'}})
- """
+ pub=PublishedQuestion.objects.create(paper=book,number=i,version=1,source_filename='高中数学练习题选编与模拟考试真题汇编.pdf',question_type="single",content_hash=str(i),search_text=stem,content={'section':'第一章 · 函数' if i<8 else '第二章 · 方程','stem':stem,'options':{'A':'$x^2$','B':'$-1$','C':'$2$','D':'$3$'}})
+ qids.append(str(pub.id))
+state=library_folders._empty_state()
+state["user_folders"]=[{"name":"数学","id":"qa","questionIds":[]},{"id":"qa-1","name":"错题","parentId":"qa","questionIds":qids[:2]}]
+library_folders._save_unlocked(state)
+"""
         sp.run([python, "-c", seed], cwd=root / "backend", env=env, check=True)
 
         s = start("runserver", url.split("//")[1], "--noreload")
@@ -102,7 +109,8 @@ for i in range(1,21):
                 assert install.ok
                 assert c.post(endpoint + "toggle", json={"enabled": True}, timeout=30).ok
                 p.locator("#connect").click()
-                p.locator("[data-view=tutor]").wait_for()
+                assert not p.locator("[data-view=tutor]").is_visible()
+                assert not p.locator(".askHere").count()
                 shot("lib")
                 assert p.locator("article").count() == 16
                 p.locator("#more").click()
@@ -116,10 +124,40 @@ for i in range(1,21):
 
                 assert not p.locator("[data-view=board]").is_visible()
                 assert not p.get_by_text("写一写", exact=True).count()
-                choose()
-                assert not p.locator("#attach").is_visible()
-                assert p.locator("#toBoard").inner_text() == "回到题库"
-                p.locator("#toBoard").click()
+                p.locator("#folder").click()
+                p.locator("[aria-label='展开或收起数学']").click()
+                shot("folders")
+                p.get_by_text("错题", exact=False).first.click()
+                p.wait_for_function("document.querySelectorAll('article').length===2")
+                p.locator("#search").fill("圆锥曲线")
+                p.wait_for_function("document.querySelectorAll('article').length===1")
+                p.locator("#folder").click()
+                p.locator("[aria-label^='展开或收起数学教材']").first.click()
+                p.get_by_text("第一章", exact=False).first.click()
+                p.wait_for_function("document.querySelectorAll('article').length===7")
+                p.locator("#scope").click()
+                p.locator("#install").click()
+                shot("install")
+                p.locator("#appClose").click()
+                p.locator("#capture").click()
+                assert "没有允许" in p.locator("#receipt").inner_text()
+                p.locator("#dismissPhoto").click()
+                assert c.post(url + "/api/lan/photo-access", json={"enabled": True}).ok
+                with p.expect_response("**/api/lan/device"):
+                    p.locator("#connect").click()
+
+                def take_photo(expect):
+                    assert p.locator("#cameraFile").get_attribute("capture") == "environment"
+                    with p.expect_file_chooser() as chooser:
+                        p.locator("#capture").click()
+                    with p.expect_response("**/api/lan/photo", timeout=30000) as transfer:
+                        chooser.value.set_files(qa / "mobile-lib.png")
+                    assert transfer.value.ok, transfer.value.status
+                    p.get_by_text(expect, exact=True).wait_for()
+                    shot("upload" if transfer.value.status == 201 else "duplicate")
+                    p.locator("#dismissPhoto").click()
+
+                take_photo("已上传到电脑")
                 p.set_viewport_size({"width": 844, "height": 390})
                 p.goto(host + "/whiteboard", wait_until="domcontentloaded")
                 p.locator("article").first.wait_for()
@@ -130,6 +168,8 @@ for i in range(1,21):
                 p.set_viewport_size({"width": 820, "height": 1180})
                 p.reload()
                 p.locator("[data-view=board]").wait_for()
+                p.locator("[data-view=tutor]").wait_for()
+                take_photo("电脑已有这张照片，未重复录入")
                 choose()
                 shot("board")
                 assert not p.locator("#save").is_visible()
@@ -177,16 +217,13 @@ for i in range(1,21):
                 shot("tablet-tutor")
                 p.set_viewport_size({"width": 390, "height": 844})
                 p.goto(host + "/eagle")
-                p.locator("article button.primary").first.wait_for()
-                choose()
-                assert not p.locator("#attachment").is_visible()
+                p.locator("article").first.wait_for()
+                assert not p.locator("[data-view=tutor]").is_visible()
                 assert not p.locator("[data-view=board]").is_visible()
-                p.locator("#message").fill("下一步怎么做？")
-                p.locator("#ask button").click()
-                p.locator(".bubble:not(.mine)").first.wait_for()
-                shot("tutor")
-                p.set_viewport_size({"width": 320, "height": 418})
-                shot("keyboard")
+                assert not p.locator(".askHere").count()
+                p.set_viewport_size({"width": 320, "height": 568})
+                shot("small")
+                assert p.evaluate("document.documentElement.scrollWidth<=innerWidth")
                 assert not errors, errors
                 b.close()
                 print("PASS mobile pairing with temporary data")

@@ -11,8 +11,11 @@
 
 from __future__ import annotations
 
+import io
+import json
 import os
 import re
+import shutil
 import threading
 import time
 import uuid
@@ -20,7 +23,11 @@ from collections import deque
 from functools import lru_cache
 
 import requests
-from django.http import HttpResponseNotAllowed, JsonResponse
+from django.conf import settings
+from django.core.files.uploadedfile import SimpleUploadedFile
+from django.http import HttpResponse, HttpResponseNotAllowed, JsonResponse
+from django.utils import timezone
+from PIL import Image, ImageOps
 
 from . import lan_access, lan_server, plugins
 
@@ -234,6 +241,7 @@ def device_view(request):
                 "whiteboardWriteEnabled": lan_access.is_whiteboard_write_enabled(),
                 "tutorAvailable": _tutor_available(),
                 "tutorEnabled": lan_access.is_tutor_enabled(),
+                "photoEnabled": lan_access.is_photo_enabled(),
             }
         )
     )
@@ -334,3 +342,120 @@ def tutor_view(request):
     finally:
         _tutor_lock.release()
     return _error("没有收到可用回答，请检查电脑端模型和授权。", 502)
+
+
+def manifest_view(request):
+    """Public metadata only. No pairing codes, desktop paths or device IDs."""
+    return JsonResponse(
+        {
+            "name": "题有据",
+            "short_name": "题有据",
+            "lang": "zh-CN",
+            "start_url": "/eagle",
+            "id": "/eagle",
+            "scope": "/",
+            "display": "standalone",
+            "background_color": "#f6f8f6",
+            "theme_color": "#096b52",
+            "icons": [
+                {"src": f"/lan/icon-{size}.png", "sizes": f"{size}x{size}", "type": "image/png"} for size in (192, 512)
+            ],
+        },
+        content_type="application/manifest+json",
+    )
+
+
+@lru_cache(maxsize=2)
+def _icon(size):
+    with Image.open(settings.FRONTEND_ROOT / "app-icon-256.png") as image:
+        buffer = io.BytesIO()
+        image.convert("RGBA").resize((size, size), Image.Resampling.LANCZOS).save(buffer, "PNG")
+        return buffer.getvalue()
+
+
+def icon_view(request, size):
+    return HttpResponse(_icon(size), content_type="image/png")
+
+
+def photo_access_view(request):
+    from .views import _body
+
+    if request.method != "POST":
+        return HttpResponseNotAllowed(["POST"])
+    rejected = _mutation_guard(request)
+    if rejected:
+        return rejected
+    data = _body(request, limit=1000) or {}
+    if not isinstance(data.get("enabled"), bool):
+        return _error("请指定是否允许拍照录题。", 400)
+    if data["enabled"] and not lan_access.is_enabled():
+        return _error("请先开启局域网访问。", 409)
+    lan_access.set_photo(data["enabled"])
+    return _no_store(JsonResponse(_settings_payload(request)))
+
+
+_photo_lock = threading.Lock()
+_photo_requests: deque[float] = deque()
+
+
+def photo_view(request):
+    """Receive one paired-device photo into the desktop manual intake queue."""
+    from . import views
+    from .models import Paper
+
+    if request.method != "POST":
+        return HttpResponseNotAllowed(["POST"])
+    if not getattr(request, "lan_device", None) or not lan_access.is_photo_enabled():
+        return _error("请在电脑上允许拍照录题。", 403)
+    if request.headers.get("X-QB-Request") != "1" or request.content_type != "multipart/form-data":
+        return _error("请使用拍照录题页面上传。", 400)
+    length = request.META.get("CONTENT_LENGTH", "")
+    if not length.isdigit() or not 0 < int(length) <= 10 * 1024 * 1024:
+        return _error("照片过大，请重新拍摄或选择小于 10 MB 的图片。", 413)
+    if not _photo_lock.acquire(blocking=False):
+        return _error("电脑正在接收另一张照片，请稍后重试。", 429)
+    try:
+        now = time.monotonic()
+        while _photo_requests and _photo_requests[0] < now - 60:
+            _photo_requests.popleft()
+        if len(_photo_requests) >= 15:
+            return _error("上传较频繁，请稍后重试。", 429)
+        _photo_requests.append(now)
+        if request.POST or set(request.FILES) != {"photo"} or len(request.FILES.getlist("photo")) != 1:
+            return _error("请一次上传一张照片。", 400)
+        try:
+            with Image.open(request.FILES["photo"], formats=["JPEG", "PNG", "WEBP"]) as source:
+                if source.width * source.height > 20_000_000 or max(source.size) > 6500:
+                    return _error("照片尺寸过大，请缩小后重试。", 413)
+                image = ImageOps.exif_transpose(source).convert("RGB")
+                image.thumbnail((3200, 3200), Image.Resampling.LANCZOS)
+                image.info.clear()
+                buf = io.BytesIO()
+                image.save(buf, "JPEG", quality=94, subsampling=0)
+        except (OSError, ValueError, SyntaxError, Image.DecompressionBombError):
+            return _error("无法读取这张照片，请重新拍摄或选择 JPEG、PNG 图片。", 400)
+        if shutil.disk_usage(settings.DATA_ROOT).free < 512 * 1024 * 1024:
+            return _error("电脑磁盘空间不足，照片未保存。", 507)
+        if not lan_access.is_photo_enabled():
+            return _error("电脑已关闭拍照录题。", 403)
+        name = timezone.localtime().strftime("拍照录题-%Y%m%d-%H%M%S.jpg")
+        upload = SimpleUploadedFile(name, buf.getvalue(), content_type="image/jpeg")
+        result = views._upload_photos(request, [upload], parse_mode="manual")
+        if result.status_code not in (200, 201):
+            return _error("电脑未能保存照片，请重试。", 422)
+        receipt = json.loads(result.content)
+        paper = receipt["paper"]
+        return _no_store(
+            JsonResponse(
+                {
+                    "received": True,
+                    "filename": paper["filename"],
+                    "duplicate": bool(receipt.get("duplicate")),
+                    "archived": bool(receipt.get("archived")),
+                    "needs_attention": paper["status"] == Paper.Status.FAILED,
+                },
+                status=result.status_code,
+            )
+        )
+    finally:
+        _photo_lock.release()

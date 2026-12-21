@@ -688,7 +688,8 @@ def _build_tree(state: dict, *, select_folder_id: str | None = None) -> dict:
 
     known_uf_ids = {item["id"] for item in user_folders}
     uf_by_id = {item["id"]: item for item in user_folders}
-    if select_folder_id is not None and select_folder_id not in uf_by_id:
+    selecting_doc = bool(select_folder_id and select_folder_id.startswith(("paper:", "book:")))
+    if select_folder_id is not None and not selecting_doc and select_folder_id not in uf_by_id:
         raise FolderError("找不到指定文件夹", 404)
 
     if select_folder_id is not None:
@@ -778,7 +779,13 @@ def _build_tree(state: dict, *, select_folder_id: str | None = None) -> dict:
         return _subtree_qids(node_id, document=document, visiting=set())[0]
 
     if select_folder_id is not None:
-        selected = subtree_qids(select_folder_id)
+        if selecting_doc:
+            doc_id = select_folder_id.split(":", 1)[1]
+            if doc_id not in doc_types or _doc_node_id(doc_id, doc_types) != select_folder_id:
+                raise FolderError("找不到指定资料", 404)
+            selected = subtree_qids(doc_id, document=True)
+        else:
+            selected = subtree_qids(select_folder_id)
         rows = sorted(
             (row for row in pub_rows if str(row["id"]) in selected), key=lambda row: (row["number"], str(row["id"]))
         )

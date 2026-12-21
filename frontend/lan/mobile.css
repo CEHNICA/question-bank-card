@@ -98,3 +98,35 @@ summary { padding:10px 12px; color:var(--green); cursor:pointer; font-size:14px 
   #tutor #subject, #tutor #permission:has(+ textarea:focus) { display:none }
   #tutor #ask { padding-block:4px }
 }
+
+#folder { display:flex; align-items:center; gap:6px; padding-inline:10px; color:var(--green) }
+#folder svg { width:19px }
+#capture { background:var(--green); color:white }
+#scope { max-width:100%; white-space:normal; text-align:left; overflow-wrap:anywhere; color:var(--green); background:var(--wash); border:0; margin-bottom:7px }
+#install { min-height:40px; background:transparent; border:0; padding:6px; color:var(--green) }
+#folders,#appMenu,#receive { width:min(94vw,530px); padding:0 16px 18px }
+#folders>.row,#appMenu>.row,#receive>.row { position:static; padding-block:14px; gap:6px }
+#folders>.row:first-child { position:sticky; top:0; z-index:2 }
+#findFolder { width:100%; margin-bottom:10px }
+#folderList h3 { color:var(--green); margin:16px 0 5px; font-size:14px }
+#folderList .group { height:auto; padding:0; overflow:visible }
+#folderList button { display:block; width:100%; text-align:left; overflow-wrap:anywhere; font-size:15px }
+.folderRow { display:flex; border-bottom:1px solid var(--line); align-items:center }
+.folderRow button { border:0; font-weight:500 }
+#folderList [aria-expanded] { width:42px; color:var(--green); font-size:24px; text-align:center; padding:0 }
+#folderList [aria-expanded=true] { transform:rotate(90deg) }
+.branches { padding-left:12px; border-left:2px solid var(--wash) }
+.branches .branches .branches { padding-left:4px }
+#receipt { color:var(--green); font-size:19px; font-weight:650; line-height:1.6 }
+#filename,#appMenu p { color:#4f655e; margin:10px 0; font-size:15px; line-height:1.7; overflow-wrap:anywhere }
+#appMenu hr { border:0; border-top:1px solid var(--line); margin-bottom:16px }
+#appMenu #album { width:100% }
+@media (max-height:540px) {
+  body:has(#library:not([hidden])) header { display:flex; padding-block:0 }
+  #library .search { position:static }
+}
+@media (max-width:360px) {
+  #folder { padding-inline:7px }
+  #folder svg { display:none }
+  .search input { padding-inline:8px }
+}

@@ -578,6 +578,82 @@ class LanGatewayTests(LanStateTestCase, TestCase):
             **extra,
         )
 
+    def test_paired_mobile_photos_create_manual_tasks_once(self):
+        from io import BytesIO
+
+        from django.core.files.uploadedfile import SimpleUploadedFile
+        from PIL import Image
+
+        from .models import Paper
+
+        buf = BytesIO()
+        Image.new("RGB", (720, 1024), "white").save(buf, "PNG")
+
+        def send(content, **fields):
+            return self.lan(
+                "post",
+                "/api/lan/photo",
+                HTTP_X_QB_REQUEST="1",
+                data={"photo": SimpleUploadedFile("mobile.png", content, content_type="image/png"), **fields},
+            )
+
+        self.enable()
+        self.assertEqual(send(buf.getvalue()).status_code, 401)
+        self.pair_phone()
+        self.assertEqual(send(buf.getvalue()).status_code, 403)
+        extra = {"content_type": "application/json", "HTTP_X_QB_REQUEST": "1"}
+        switch = "/api/lan/photo-access"
+        self.assertEqual(self.lan("post", switch, data='{"enabled":true}', **extra).status_code, 403)
+        self.assertEqual(self.client.post(switch, data='{"enabled":true}', **extra).status_code, 200)
+        self.assertTrue(self.lan("get", "/api/lan/device").json()["photoEnabled"])
+        self.assertEqual(send(b"not-photo").status_code, 400)
+        self.assertEqual(send(buf.getvalue(), allow_cloud="1").status_code, 400)
+        self.assertFalse(Paper.objects.exists())
+        result = send(buf.getvalue())
+        self.assertEqual(result.status_code, 201, result.content[:200])
+        self.assertTrue(result.json()["received"])
+        self.assertFalse(result.json()["needs_attention"])
+        self.assertTrue(send(buf.getvalue()).json()["duplicate"])
+        paper = Paper.objects.get()
+        self.assertEqual(paper.processing_plan["mode"], "manual")
+        self.assertTrue(Path(paper.source_path).is_file())
+        self.assertEqual(len(paper.pages), 1)
+        lan_access.disable()
+        self.enable()
+        self.assertFalse(lan_access.is_photo_enabled())
+
+    def test_folder_scope_and_app_metadata(self):
+        from . import library_folders
+        from .models import PublishedQuestion
+
+        self.enable()
+        manifest = self.lan("get", "/lan/app.webmanifest")
+        self.assertEqual(json.loads(manifest.content)["start_url"], "/eagle")
+        self.assertEqual(self.lan("get", "/lan/icon-192.png").status_code, 200)
+        self.pair_phone()
+        for i in range(1, 4):
+            pub = PublishedQuestion.objects.create(
+                number=i,
+                version=1,
+                source_filename="qa",
+                question_type="single",
+                content_hash=str(i),
+                search_text=f"demo{i}",
+                content={"stem": f"demo{i}"},
+            )
+        state = library_folders._empty_state()
+        state["user_folders"] = [
+            {"id": "parent", "name": "集合", "questionIds": []},
+            {"id": "child", "name": "子集", "parentId": "parent", "questionIds": [str(pub.id)]},
+        ]
+        with mock.patch.object(library_folders, "_load_unlocked", return_value=state):
+            url = "/api/library?bulk=1&mobile_folder=parent"
+            result = self.lan("get", url).json()
+            self.assertEqual(result["total"], 1)
+            self.assertEqual(result["items"][0]["id"], str(pub.id))
+            self.assertEqual(self.lan("get", url + "&q=absent").json()["total"], 0)
+            self.assertEqual(self.lan("get", url + "x").status_code, 404)
+
     def test_mobile_workspace_and_tutor_consent(self):
         self.enable()
         self.pair_phone()
@@ -595,8 +671,13 @@ class LanGatewayTests(LanStateTestCase, TestCase):
         with mock.patch("core.lan_views._tutor_available", return_value=True):
             self.assertEqual(self.client.post(switch, data='{"enabled":true}', **extra).status_code, 200)
             self.assertTrue(self.lan("get", "/api/lan/device").json()["tutorEnabled"])
-            cfg = {"provider": "minimax", "base_url": "https://example.invalid/v1", "model": "selected",
-                   "api_keys": ["test-key"], "thinking": False}
+            cfg = {
+                "provider": "minimax",
+                "base_url": "https://example.invalid/v1",
+                "model": "selected",
+                "api_keys": ["test-key"],
+                "thinking": False,
+            }
             with (
                 mock.patch("core.companion_client.resolve_brains_context", return_value=({}, {"deep": cfg})),
                 mock.patch("core.lan_views.requests.post") as send,

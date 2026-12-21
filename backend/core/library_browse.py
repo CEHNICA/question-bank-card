@@ -828,6 +828,26 @@ def library_list(request):
         rows = library_rows(request.GET)
     # 1.25.31：只取指定的几道题。后台刷新任务进度时用它，只读有任务的那几行，
     # 不再把屏上几百道题整屏重读一遍。编号先校验，非法值直接 400，不交给 ORM。
+    folder = request.GET.get("mobile_folder", "").strip()
+    if folder:
+        from . import library_folders
+
+        try:
+            ids_in_folder = library_folders.folder_question_ids(folder)
+        except library_folders.FolderError as exc:
+            return json_response({"error": str(exc)}, status=exc.status)
+        rows = rows.filter(pk__in=ids_in_folder)
+        section = request.GET.get("mobile_section", "")
+        if section and folder.startswith("book:"):
+            subsection = request.GET.get("mobile_subsection", "")
+            matching = []
+            for pk, raw in rows.values_list("pk", "content__section"):
+                group, sub, compound = library_folders._parse_book_section_parts(raw)
+                title = group if compound else (sub or "（未标注小节）")
+                child = sub if compound else "（未标注栏目）"
+                if title == section and (not subsection or child == subsection):
+                    matching.append(pk)
+            rows = rows.filter(pk__in=matching)
     wanted_param = request.GET.get("ids", "").strip()
     if wanted_param:
         try:
