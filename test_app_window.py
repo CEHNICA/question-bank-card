@@ -1488,24 +1488,26 @@ class BrowserCacheTests(unittest.TestCase):
             with Image.open(app_window.ROOT / rel) as png:
                 _assert_transparent_corners(png, rel)
 
-    def test_brand_icons_use_pine_green_rebrand_mark(self):
-        """软件、任务栏与全端图标必须是松绿底米白试卷的新标识，不能回退到旧绿底对勾。"""
+    def test_brand_icons_use_green_check_mark(self):
+        """软件、任务栏与全端图标必须是绿底试卷白色对勾的新标识，不能回退成深松绿旧标。"""
         import io
         import struct
 
         from PIL import Image
 
-        def _assert_pine_mark(im: Image.Image, label: str) -> None:
+        def _assert_green_check_mark(im: Image.Image, label: str) -> None:
             rgba = im.convert("RGBA")
             w, h = rgba.size
 
-            def _near(pixel, expected, tolerance=16) -> bool:
+            def _near(pixel, expected, tolerance=24) -> bool:
                 return all(abs(int(pixel[i]) - expected[i]) <= tolerance for i in range(3))
 
             top = rgba.getpixel((w // 2, int(h * 0.15)))
-            paper = rgba.getpixel((int(w * 0.30), int(h * 0.30)))
-            self.assertTrue(_near(top, (22, 63, 58)), f"{label} 顶部应为松绿品牌底 #163f3a，实际 {top}")
-            self.assertTrue(_near(paper, (255, 244, 220)), f"{label} 试卷应为米白 #fff4dc，实际 {paper}")
+            paper = rgba.getpixel((int(w * 0.50), int(h * 0.68)))
+            check = rgba.getpixel((int(w * 0.52), int(h * 0.50)))
+            self.assertTrue(_near(top, (16, 174, 125)), f"{label} 顶部应为亮绿品牌底，实际 {top}")
+            self.assertTrue(_near(paper, (189, 237, 215)), f"{label} 试卷应为浅绿白底，实际 {paper}")
+            self.assertTrue(_near(check, (255, 255, 255)), f"{label} 对勾应为白色，实际 {check}")
 
         for rel in (
             "assets/app-icon.png",
@@ -1516,7 +1518,7 @@ class BrowserCacheTests(unittest.TestCase):
             "skills/tiyouju/assets/logo.png",
         ):
             with Image.open(app_window.ROOT / rel) as png:
-                _assert_pine_mark(png, rel)
+                _assert_green_check_mark(png, rel)
 
         ico_bytes = (app_window.ASSETS / "app.ico").read_bytes()
         _, _, count = struct.unpack_from("<HHH", ico_bytes, 0)
@@ -1528,7 +1530,7 @@ class BrowserCacheTests(unittest.TestCase):
                 largest = (frame_size[0], ico_bytes[offset : offset + size])
         self.assertIsNotNone(largest)
         with Image.open(io.BytesIO(largest[1])) as frame:
-            _assert_pine_mark(frame, "assets/app.ico[256]")
+            _assert_green_check_mark(frame, "assets/app.ico[256]")
 
     def test_load_splash_icon_resamples_high_dpi_without_crude_subsample(self):
         captured = {}
