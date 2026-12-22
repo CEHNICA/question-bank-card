@@ -233,6 +233,9 @@ test("最近浏览按 7/30/60 天与翻旧账时间窗过滤，不再受 30 条�
   ctx.filterState.smartFilter = "recent";
   ctx.filterState.recentWindow = "30d";
   ctx.filterState.keyword = "不会";
+  // 新逻辑：关键词命中由服务端全库搜索给出，再叠加时间窗/收藏等客户端筛选。
+  ctx.serverSearchActive = true;
+  ctx.serverSearchItems = qs.filter(q => String(q.rawStem || '').includes('不会'));
   const hit30 = ctx.computeFilteredQuestions();
   assert.equal(hit30.length, 5);
   assert.ok(hit30[0].lastViewedMs >= hit30[hit30.length - 1].lastViewedMs, "近 N 天应按最近浏览倒序");
@@ -263,6 +266,8 @@ test("芯片顺序「范围在前、搜索在后」，点 × 只移除最近浏�
   ctx.filterState.recentWindow = "30d";
   ctx.filterState.keyword = "不会";
   ctx.folderTreeState.activeId = "smart:recent";
+  ctx.serverSearchActive = true;
+  ctx.serverSearchItems = qs.slice();
 
   ctx.renderInlineActiveChips();
   const chipsHtml = ctx._elements.inlineActiveChipsContainer.innerHTML;

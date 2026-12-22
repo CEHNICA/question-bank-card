@@ -61,6 +61,8 @@
     let serverSearchEngine = '';
     let serverSearchLoading = false;
     let serverSearchDebounceTimer = null;
+    let serverSearchAbortController = null;
+    let serverSearchRequestSignature = '';
 
     let currentActiveQuestionId = null;
     const selectedQuestionIds = new Set();
@@ -2356,7 +2358,6 @@
           await fetchMissingLibraryQuestionsByIds([saved.position.active, saved.position.anchor.questionId]);
         }
         document.getElementById('globalSearchInput').value = filterState.keyword || '';
-        if (folderTreeState) folderTreeState.search = String(filterState.keyword || '').trim().toLowerCase();
         syncFilterDropdownStates();
         renderFolderTree();
         applyFilters();
@@ -4026,9 +4027,6 @@
         } else {
           applyFilters({ preserveQuestionPosition: true });
         }
-        if (reloadLibrary && filterState.keyword && filterState.keyword.trim() && typeof runServerLibrarySearch === 'function') {
-          void runServerLibrarySearch(filterState.keyword);
-        }
         renderInlineActiveChips();
         syncFilterDropdownStates();
         renderRightInspector();
@@ -4332,6 +4330,10 @@
         clearTimeout(serverSearchDebounceTimer);
         serverSearchDebounceTimer = null;
       }
+      if (serverSearchAbortController) {
+        serverSearchAbortController.abort();
+        serverSearchAbortController = null;
+      }
       serverSearchToken += 1;
       serverSearchActive = false;
       serverSearchTotal = 0;
@@ -4339,6 +4341,7 @@
       serverSearchItems = [];
       serverSearchEngine = '';
       serverSearchLoading = false;
+      serverSearchRequestSignature = '';
     }
 
     function buildServerLibraryFilterParams(keyword) {
@@ -4392,6 +4395,31 @@
       return false;
     }
 
+    function scheduleServerLibrarySearch(keyword, { delay = 160 } = {}) {
+      const q = String(keyword || '').trim();
+      if (!q) return;
+      if (serverSearchDebounceTimer) clearTimeout(serverSearchDebounceTimer);
+      if (serverSearchAbortController) {
+        serverSearchAbortController.abort();
+        serverSearchAbortController = null;
+        serverSearchToken += 1;
+      }
+      serverSearchRequestSignature = buildServerLibraryFilterParams(q).toString();
+      serverSearchLoading = true;
+      serverSearchDebounceTimer = setTimeout(() => {
+        serverSearchDebounceTimer = null;
+        void runServerLibrarySearch(q);
+      }, delay);
+    }
+
+    function maybeScheduleServerSearch() {
+      const q = String(filterState.keyword || '').trim();
+      if (!q) return;
+      const signature = buildServerLibraryFilterParams(q).toString();
+      if (serverSearchRequestSignature === signature && (serverSearchLoading || serverSearchActive)) return;
+      scheduleServerLibrarySearch(q);
+    }
+
     async function runServerLibrarySearch(keyword, { append = false } = {}) {
       const q = String(keyword || '').trim();
       if (!q) {
@@ -4402,9 +4430,21 @@
       if (append && (serverSearchLoading || serverSearchNextOffset === null)) return;
       const token = append ? serverSearchToken : ++serverSearchToken;
       const offset = append ? (serverSearchNextOffset || 0) : 0;
+      const params = buildServerLibraryFilterParams(q);
+      const extra = params.toString();
+      const signature = extra;
+      if (!append) {
+        if (serverSearchDebounceTimer) {
+          clearTimeout(serverSearchDebounceTimer);
+          serverSearchDebounceTimer = null;
+        }
+        if (serverSearchAbortController) serverSearchAbortController.abort();
+        serverSearchRequestSignature = signature;
+      }
+      const controller = typeof AbortController === 'function' ? new AbortController() : null;
+      serverSearchAbortController = controller;
       serverSearchLoading = true;
       try {
-        const extra = buildServerLibraryFilterParams(q).toString();
         const recentOlder = parseRecentWindowSpec(resolveRecentWindowKey(filterState.recentWindow)).mode === 'older';
         const recentSortParam = filterState.recentOnlyOneNote
           ? (recentOlder ? 'onenote_asc' : 'onenote_desc')
@@ -4413,9 +4453,10 @@
           ? `${API_BASE}/api/library?sort=${recentSortParam}&bulk=1&limit=200&offset=${offset}&slim=1${extra ? '&' + extra : ''}`
           : `${API_BASE}/api/library?bulk=1&limit=200&offset=${offset}&slim=1&sort=display${extra ? '&' + extra : ''}`;
         const res = await fetch(url, {
-          headers: { 'X-QB-Request': '1', 'Referer': window.location.href }
+          headers: { 'X-QB-Request': '1', 'Referer': window.location.href },
+          signal: controller ? controller.signal : undefined,
         });
-        if (!res.ok) return;
+        if (!res.ok) throw new Error(`HTTP ${res.status}`);
         const data = await res.json();
         if (token !== serverSearchToken || filterState.keyword.trim() !== q) return;
         const rawItems = Array.isArray(data.items) ? data.items : [];
@@ -4439,27 +4480,49 @@
         serverSearchTotal = Number(data.total) || serverSearchItems.length;
         serverSearchNextOffset = data.has_more ? data.next_offset : null;
         serverSearchEngine = data.search_engine || '';
+        serverSearchRequestSignature = signature;
+        serverSearchLoading = false;
         void backfillAiAnswersFromJobs(converted);
 
-        filteredQuestions = computeFilteredQuestions();
-        const countEl = document.getElementById('matchedQuestionCount');
-        if (countEl) {
-          const clientNarrowed = hasClientOnlyLibraryFilters(filterState);
-          countEl.innerText = String(clientNarrowed ? filteredQuestions.length : Math.max(filteredQuestions.length, serverSearchTotal));
+        if (append) {
+          filteredQuestions = computeFilteredQuestions();
+          renderedQuestionCount = filteredQuestions.length;
+          if (typeof eagleVirtualList !== 'undefined') {
+            eagleVirtualList.setItems(filteredQuestions, currentViewMode, {
+              resetScroll: false,
+              forceRemount: false,
+            });
+          }
+          const countEl = document.getElementById('matchedQuestionCount');
+          if (countEl) countEl.innerText = String(libraryEffectiveTotal());
+          updateChunkSentinelStatus();
+          updateBatchActionBar();
+        } else {
+          applyFilters();
         }
-        renderedQuestionCount = filteredQuestions.length;
-        if (typeof eagleVirtualList !== 'undefined') {
-          eagleVirtualList.setItems(filteredQuestions, currentViewMode, {
-            resetScroll: !append,
-            forceRemount: !append
-          });
-        }
-        updateChunkSentinelStatus();
-        updateBatchActionBar();
       } catch (err) {
-        console.warn('Server FTS search fallback:', err);
+        if (err && err.name === 'AbortError') return;
+        console.warn('Server FTS search failed:', err);
+        if (token === serverSearchToken) {
+          serverSearchLoading = false;
+          if (append) {
+            showToast('加载更多失败，请稍后重试', 'error');
+            return;
+          }
+          serverSearchActive = true;
+          serverSearchItems = [];
+          serverSearchTotal = 0;
+          serverSearchNextOffset = null;
+          serverSearchEngine = '';
+          serverSearchRequestSignature = signature;
+          showToast('搜索失败，请稍后重试', 'error');
+          applyFilters();
+        }
       } finally {
-        serverSearchLoading = false;
+        if (token === serverSearchToken && serverSearchAbortController === controller) {
+          serverSearchAbortController = null;
+          serverSearchLoading = false;
+        }
       }
     }
 
@@ -4626,8 +4689,7 @@
         return;
       }
       if (serverSearchActive && filterState.keyword.trim()) {
-        const badge = serverSearchEngine === 'fts5' ? '⚡ 全库 FTS5 秒搜' : '全库检索';
-        sentinel.innerHTML = `<div class="inline-flex items-center gap-2 text-xs text-slate-500"><span>${badge}命中 <strong>${serverSearchTotal}</strong> 题，当前展示 ${filteredQuestions.length} 题</span>${serverSearchNextOffset !== null ? '<button type="button" onclick="loadMoreServerSearchResults()" class="px-2 py-0.5 rounded bg-emerald-50 text-emerald-700 border border-emerald-200 hover:bg-emerald-100 cursor-pointer font-medium">加载更多命中</button>' : ''}</div>`;
+        sentinel.innerHTML = `<div class="inline-flex items-center gap-2 text-xs text-slate-500"><span>找到 <strong>${serverSearchTotal}</strong> 题${serverSearchNextOffset !== null ? `，已显示 ${filteredQuestions.length} 题` : ''}</span>${serverSearchNextOffset !== null ? '<button type="button" onclick="loadMoreServerSearchResults()" class="px-2 py-0.5 rounded bg-emerald-50 text-emerald-700 border border-emerald-200 hover:bg-emerald-100 cursor-pointer font-medium">加载更多</button>' : ''}</div>`;
         return;
       }
       if (folderNodeLoading) {
@@ -4686,6 +4748,11 @@
 
     /** 列表对外报的总题数：后台补拉或目录补拉没完时先报预期口径，免得数字先闪成 1。 */
     function libraryEffectiveTotal() {
+      if (serverSearchActive && filterState.keyword.trim()) {
+        return hasClientOnlyLibraryFilters(filterState)
+          ? filteredQuestions.length
+          : Math.max(filteredQuestions.length, serverSearchTotal);
+      }
       const pristine = JSON.stringify(filterState) === libraryFilterSignature;
       const base = (libraryBackgroundPending && pristine) ? libraryTotalCount : filteredQuestions.length;
       if ((typeof folderNodeLoading !== 'undefined' && folderNodeLoading) || libraryBackgroundPending) {
@@ -8082,21 +8149,14 @@
      */
     function computeFilteredQuestions() {
       const membershipCache = buildFilterMembershipCache(filterState);
-      let list = questionsData.filter(q => questionMatchesFilterSpec(q, filterState, membershipCache));
-      if (serverSearchActive && filterState.keyword && serverSearchItems.length) {
+      const hasKeyword = Boolean(String(filterState.keyword || '').trim());
+      if (hasKeyword) {
+        if (!serverSearchActive) return [];
         const nonKeywordSpec = Object.assign({}, filterState, { keyword: '' });
-        const byId = new Map();
-        serverSearchItems.forEach(q => {
-          if (questionMatchesFilterSpec(q, nonKeywordSpec, membershipCache)) {
-            byId.set(String(q.id), q);
-          }
-        });
-        list.forEach(q => {
-          if (!byId.has(String(q.id))) byId.set(String(q.id), q);
-        });
-        list = Array.from(byId.values());
+        const list = serverSearchItems.filter(q => questionMatchesFilterSpec(q, nonKeywordSpec, membershipCache));
+        return sortQuestionsForSpec(list, filterState);
       }
-
+      const list = questionsData.filter(q => questionMatchesFilterSpec(q, filterState, membershipCache));
       return sortQuestionsForSpec(list, filterState);
     }
 
@@ -8192,13 +8252,16 @@
       if (!isHomeActive) container.classList.remove('hidden');
       // 筛选 / 重载后紧凑行的就地展开态一并清空，避免残留把已不在列表的题当成展开。
       compactExpandedQuestionIds.clear();
+      maybeScheduleServerSearch();
       filteredQuestions = computeFilteredQuestions();
 
       // 后台还在补拉时，命中数先按整库口径报（就是服务端给的总数），
       // 免得数字从 150 跳到 810 闪一下。用户中途改了筛选就按命中数报。
       const countEl = document.getElementById('matchedQuestionCount');
       if (countEl) {
-        countEl.innerText = String(libraryEffectiveTotal());
+        countEl.innerText = serverSearchLoading && filterState.keyword.trim()
+          ? '…'
+          : String(libraryEffectiveTotal());
       }
 
       renderedQuestionCount = 0;
@@ -8243,6 +8306,10 @@
       const container = document.getElementById('questionListContainer');
       const sentinel = document.getElementById('chunkSentinel');
 
+      if (filteredQuestions.length === 0 && serverSearchLoading && filterState.keyword.trim()) {
+        if (sentinel) sentinel.innerHTML = '<div class="py-4 text-center text-xs text-slate-400">正在搜索…</div>';
+        return;
+      }
       if (filteredQuestions.length === 0) {
         if (sentinel) {
           if (folderNodeLoading) {
@@ -10927,13 +10994,6 @@
       if (typeof renderFolderTree === 'function') renderFolderTree();
       if (typeof updateFavoritesBadge === 'function') updateFavoritesBadge();
       applyFilters();
-      if (filterState.keyword && typeof runServerLibrarySearch === 'function' && (
-        (typeof libraryOnDemandMode !== 'undefined' && libraryOnDemandMode) ||
-        (typeof libraryBackgroundPending !== 'undefined' && libraryBackgroundPending) ||
-        (typeof libraryTotalCount !== 'undefined' && questionsData.length < libraryTotalCount)
-      )) {
-        void runServerLibrarySearch(filterState.keyword);
-      }
     }
 
     function setRecentWindow(windowKey) {
@@ -10948,13 +11008,6 @@
       applyFilters();
       if (typeof ensureRecentViewedLoaded === 'function') {
         void ensureRecentViewedLoaded(clean, { onlyOneNote: Boolean(filterState.recentOnlyOneNote) });
-      }
-      if (filterState.keyword && typeof runServerLibrarySearch === 'function' && (
-        (typeof libraryOnDemandMode !== 'undefined' && libraryOnDemandMode) ||
-        (typeof libraryBackgroundPending !== 'undefined' && libraryBackgroundPending) ||
-        (typeof libraryTotalCount !== 'undefined' && questionsData.length < libraryTotalCount)
-      )) {
-        void runServerLibrarySearch(filterState.keyword);
       }
     }
 
@@ -10975,13 +11028,6 @@
       }
       if (typeof ensureRecentViewedLoaded === 'function') {
         void ensureRecentViewedLoaded(activeWin, { onlyOneNote: Boolean(filterState.recentOnlyOneNote) });
-      }
-      if (filterState.keyword && typeof runServerLibrarySearch === 'function' && (
-        (typeof libraryOnDemandMode !== 'undefined' && libraryOnDemandMode) ||
-        (typeof libraryBackgroundPending !== 'undefined' && libraryBackgroundPending) ||
-        (typeof libraryTotalCount !== 'undefined' && questionsData.length < libraryTotalCount)
-      )) {
-        void runServerLibrarySearch(filterState.keyword);
       }
     }
 
@@ -11101,7 +11147,7 @@
         input.placeholder = '在「OneNote 笔记」中搜索…';
         return;
       }
-      input.placeholder = '搜索题目或文件夹';
+      input.placeholder = '搜索题目、答案、解析、标签…';
     }
 
     function filterByChapter(chapName) {
@@ -13926,13 +13972,6 @@
       if (filterState.smartFilter === 'recent' && typeof ensureRecentViewedLoaded === 'function') {
         void ensureRecentViewedLoaded(filterState.recentWindow, { onlyOneNote: Boolean(filterState.recentOnlyOneNote) });
       }
-      if (filterState.keyword && typeof runServerLibrarySearch === 'function' && (
-        (typeof libraryOnDemandMode !== 'undefined' && libraryOnDemandMode) ||
-        (typeof libraryBackgroundPending !== 'undefined' && libraryBackgroundPending) ||
-        (typeof libraryTotalCount !== 'undefined' && questionsData.length < libraryTotalCount)
-      )) {
-        void runServerLibrarySearch(filterState.keyword);
-      }
     }
 
     // ===== 教材版本虚拟文件夹树（教材 -> 章 -> 小节）=====
@@ -16027,13 +16066,6 @@
       if (filterState.smartFilter === 'recent' && typeof ensureRecentViewedLoaded === 'function') {
         void ensureRecentViewedLoaded(filterState.recentWindow, { onlyOneNote: Boolean(filterState.recentOnlyOneNote) });
       }
-      if (filterState.keyword && typeof runServerLibrarySearch === 'function' && (
-        (typeof libraryOnDemandMode !== 'undefined' && libraryOnDemandMode) ||
-        (typeof libraryBackgroundPending !== 'undefined' && libraryBackgroundPending) ||
-        (typeof libraryTotalCount !== 'undefined' && questionsData.length < libraryTotalCount)
-      )) {
-        void runServerLibrarySearch(filterState.keyword);
-      }
       if (typeof settleFolderKeyboardAfterApply === 'function') settleFolderKeyboardAfterApply();
     }
 
@@ -16371,26 +16403,7 @@
       applyFilters();
     }
 
-    let folderTreeKeywordTimer = null;
-    // 顶栏搜索与左侧文件夹树共用同一个关键词：输入「必修」时，题目和文件夹同时收窄。
-    function syncFolderTreeKeyword(keyword, { immediate = false } = {}) {
-      const next = String(keyword || '').trim().toLowerCase();
-      const apply = () => {
-        folderTreeKeywordTimer = null;
-        if (folderTreeState.search === next) return;
-        folderTreeState.search = next;
-        if (typeof renderFolderTree === 'function') renderFolderTree();
-      };
-      if (folderTreeKeywordTimer) {
-        clearTimeout(folderTreeKeywordTimer);
-        folderTreeKeywordTimer = null;
-      }
-      if (immediate) {
-        apply();
-      } else {
-        folderTreeKeywordTimer = setTimeout(apply, 90);
-      }
-    }
+
 
     function clearUnifiedSearchKeyword() {
       filterState.keyword = '';
@@ -16398,7 +16411,6 @@
       const input = document.getElementById('globalSearchInput');
       if (input) input.value = '';
       if (typeof window.__syncEagleSearchClearUI === 'function') window.__syncEagleSearchClearUI();
-      syncFolderTreeKeyword('', { immediate: true });
     }
 
     function clearKeywordFilter() {
@@ -16753,7 +16765,6 @@
       resetServerLibrarySearchState();
       folderTreeState.activeId = 'all';
       folderTreeState.search = '';
-      if (folderTreeKeywordTimer) { clearTimeout(folderTreeKeywordTimer); folderTreeKeywordTimer = null; }
 
       const searchInput = document.getElementById('globalSearchInput');
       if (searchInput) searchInput.value = '';
@@ -17605,34 +17616,33 @@
         window.__syncEagleSearchClearUI = syncSearchClearUI;
         syncSearchClearUI();
 
-        let localSearchDebounceTimer = null;
         let searchComposing = false;
         const commitSearch = (val) => {
           syncSearchClearUI();
           filterState.keyword = val;
-          syncFolderTreeKeyword(val, { immediate: !val });
-          if (localSearchDebounceTimer) {
-            clearTimeout(localSearchDebounceTimer);
-            localSearchDebounceTimer = null;
-          }
           if (serverSearchDebounceTimer) {
             clearTimeout(serverSearchDebounceTimer);
             serverSearchDebounceTimer = null;
           }
+          if (serverSearchAbortController) {
+            serverSearchAbortController.abort();
+            serverSearchAbortController = null;
+          }
+          serverSearchToken += 1;
           if (!val) {
             resetServerLibrarySearchState();
             applyFilters();
             return;
           }
-          localSearchDebounceTimer = setTimeout(() => {
-            localSearchDebounceTimer = null;
-            applyFilters();
-          }, 80);
-          if (libraryOnDemandMode || libraryBackgroundPending || questionsData.length < libraryTotalCount) {
-            serverSearchDebounceTimer = setTimeout(() => {
-              void runServerLibrarySearch(val);
-            }, 180);
-          }
+          // 上一关键词的结果先失效，等新的全库搜索回来再换列表；输入期间旧画面保持不动。
+          serverSearchActive = false;
+          serverSearchTotal = 0;
+          serverSearchNextOffset = null;
+          serverSearchItems = [];
+          serverSearchEngine = '';
+          serverSearchRequestSignature = '';
+          serverSearchLoading = false;
+          scheduleServerLibrarySearch(val);
         };
         if (clearSearchBtn) {
           clearSearchBtn.addEventListener('click', (ev) => {
