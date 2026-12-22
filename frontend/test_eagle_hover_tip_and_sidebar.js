@@ -1,10 +1,13 @@
 "use strict";
 // 左侧空状态别再堆说明文案；文件夹/考题属性悬浮统一走自定义气泡。
 const assert = require("node:assert/strict");
+const fs = require("node:fs");
+const path = require("node:path");
 const { describe, it } = require("node:test");
 const { eagleSource } = require("./test_eagle_source");
 
 const html = eagleSource();
+const tugThemeCss = fs.readFileSync(path.join(__dirname, "tug-theme.css"), "utf8");
 
 describe("左侧空状态与全局悬浮气泡", () => {
   it("1. 智能文件夹/文件夹空态不再塞说明假节点", () => {
@@ -80,5 +83,26 @@ describe("左侧空状态与全局悬浮气泡", () => {
     // 默认值本身不能动：左 180、右 240。
     assert.match(html, /const SIDEBAR_WIDTH_DEFAULT = 180;/);
     assert.match(html, /const INSPECTOR_WIDTH_DEFAULT = 240;/);
+  });
+
+  it("8. 窄侧栏顶部按钮不能互相覆盖：首页在默认宽度改为纯图标，右侧动作收紧", () => {
+    assert.match(html, /class="[^"]*sidebar-head-actions[^"]*"/, "右侧动作组需要独立类名供容器查询压缩");
+    assert.match(tugThemeCss, /container-name:\s*left-sidebar;/, "左侧栏应声明容器查询，随拖动宽度自适应");
+    assert.match(tugThemeCss, /@container left-sidebar \(max-width: 231px\)/, "默认 180px 侧栏应命中紧凑布局");
+    assert.match(
+      tugThemeCss,
+      /@container left-sidebar \(max-width: 231px\)[\s\S]*?#btnToggleTugHome \.tug-home-nav-label\s*\{\s*display:\s*none;/,
+      "窄栏下首页文字应隐藏，避免搜索图标压到文字上"
+    );
+    assert.match(
+      tugThemeCss,
+      /@container left-sidebar \(max-width: 177px\)/,
+      "极窄侧栏应有更紧一档的按钮尺寸"
+    );
+    assert.match(
+      tugThemeCss,
+      /@container left-sidebar \(min-width: 232px\)/,
+      "侧栏拖宽后应恢复首页文字和常规按钮尺寸"
+    );
   });
 });

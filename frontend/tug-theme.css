@@ -168,6 +168,8 @@
 
   /* 左栏：纯净浅雪白侧栏，目录一通到底 */
   #leftFolderSidebar {
+    container-type: inline-size;
+    container-name: left-sidebar;
     background: #fbfcfc !important;
     border-right-color: var(--tug-line-solid) !important;
   }
@@ -228,6 +230,61 @@
 
   #btnToggleTugHome[aria-pressed="true"]:hover {
     background: var(--tug-mint-hover) !important;
+  }
+
+  /* 默认 180px 及以下侧栏空间放不下「首页」文字 + 四个动作按钮：
+     窄栏隐藏「首页」文字改用纯图标，并收紧右侧动作按钮，避免搜索/展开图标压到首页上。
+     侧栏拖宽到 232px 以上再恢复文字和常规按钮宽度。 */
+  @container left-sidebar (max-width: 231px) {
+    #btnToggleTugHome.tug-home-nav-pill {
+      width: 28px;
+      min-width: 28px !important;
+      padding: 0 !important;
+      justify-content: center;
+    }
+    #btnToggleTugHome .tug-home-nav-label {
+      display: none;
+    }
+    #leftSidebarHead .sidebar-head-actions {
+      gap: 1px !important;
+    }
+    #leftSidebarHead .sidebar-head-actions > button {
+      width: 24px !important;
+      min-width: 24px !important;
+      padding-left: 0 !important;
+      padding-right: 0 !important;
+    }
+  }
+
+  @container left-sidebar (max-width: 177px) {
+    #leftSidebarHead > div > div:first-child {
+      gap: 2px !important;
+    }
+    #btnEagleAppMenu {
+      width: 24px !important;
+      min-width: 24px !important;
+    }
+    #btnToggleTugHome.tug-home-nav-pill {
+      width: 24px;
+      min-width: 24px !important;
+    }
+    #leftSidebarHead .sidebar-head-actions {
+      gap: 0 !important;
+    }
+    #leftSidebarHead .sidebar-head-actions > button {
+      width: 21px !important;
+      min-width: 21px !important;
+    }
+  }
+
+  @container left-sidebar (min-width: 232px) {
+    #leftSidebarHead .sidebar-head-actions {
+      gap: 2px !important;
+    }
+    #leftSidebarHead .sidebar-head-actions > button {
+      width: 26px !important;
+      min-width: 26px !important;
+    }
   }
 
   /* 侧栏树节点：轻盈圆角 + 清透薄荷激活条 */
