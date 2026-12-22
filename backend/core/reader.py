@@ -808,7 +808,7 @@ def get_question_linkage(question_id: int) -> dict[str, Any]:
         }
 
     # Unpublished draft card on the original paper (read-only preview)
-    draft_sol = None
+    draft_sol: dict[str, Any] | None = None
     if (question.answer or "").strip() or (question.analysis or "").strip():
         draft_sol = {
             "source": "origin",

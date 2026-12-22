@@ -2062,7 +2062,7 @@ def board_archive_events_view(request: HttpRequest, board_id: uuid.UUID) -> Http
             raise WhiteboardError("events 必须是数组")
         if len(events) > MAX_ARCHIVE_EVENTS_PER_BATCH:
             raise WhiteboardError(f"单批事件不能超过 {MAX_ARCHIVE_EVENTS_PER_BATCH} 条", status=413)
-        cleaned = []
+        cleaned: list[dict[str, Any]] = []
         for raw in events:
             if not isinstance(raw, dict):
                 continue
