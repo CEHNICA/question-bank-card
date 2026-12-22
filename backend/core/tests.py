@@ -65,6 +65,78 @@ class SegmentTests(TestCase):
         self.assertEqual(q5["question_type"], "free_response")
         self.assertEqual([(n, a.number) for n, a in result["missing"]], [(4, 3)])
 
+    def test_word_pdf_fragmented_single_column_stays_a_single_column(self):
+        """Word 直读转出来的 PDF：一行被拆成许多公式碎片，单栏卷不能被误切成左右两栏。
+
+        实测样本（lyh 错题整理_解析版）：Word 转 PDF 每页 300+ 个文字碎片，单栏，
+        因为一处子题号“2 ．”落在 x≈470，分栏候选 455.8 被 15% 碎片容差放行，
+        每道题的题框只剩页面左侧 38% 宽。回归：跨线比例必须按视觉行判定。
+        """
+        blocks = [
+            block(0, 0, [299.7, 66.7, 712.9, 84.5], "2026 年11 月28 日错题整理_解析版"),
+            block(1, 0, [94.8, 115.2, 194.8, 128.1], "一、填空题"),
+            block(2, 0, [94.8, 142.6, 154.4, 156.9], "1．已知"),
+            block(3, 0, [299.7, 138.0, 904.1, 152.0], "(1+x)^m + (1+x)^n = a_0 + a_1 x + … + a_{n+1} x^{n+1}"),
+            block(4, 0, [94.8, 268.2, 616.0, 282.4], "【来源】上海市杨浦区2024 届高三上学期模拟质量调研数学试题"),
+            block(5, 0, [94.8, 296.0, 535.3, 310.2], "【知识点】基本不等式求积的最大值、求指定项的系数"),
+            block(6, 0, [94.8, 322.0, 720.0, 336.0], "【分析】由题得 a₁=C_m^1+C_n^1=m+n=12，根据组合数公式求解。"),
+            block(7, 0, [94.8, 550.6, 130.0, 564.8], "2．若"),
+            block(8, 0, [320.9, 550.6, 865.8, 564.8], "（m、n 为正整数）的二项展开式中关于x 的一次项系数之和为11"),
+            block(9, 0, [94.8, 580.0, 760.0, 594.0], "【答案】25"),
+            block(10, 0, [94.8, 740.0, 154.4, 754.0], "3．设函数"),
+            block(11, 0, [94.8, 768.0, 680.0, 782.0], "【答案】由题意可知函数的定义域为全体实数，且满足条件"),
+            block(12, 0, [94.8, 796.0, 456.0, 810.0], "圆上的任意一点，A 到原点O 的距离最大为"),
+            # 句末数字“2．”单独成块：在版面上是上一块句子的结尾，不是新题号
+            block(13, 0, [470.8, 797.0, 507.1, 811.0], "2 ． "),
+            block(14, 0, [94.8, 824.0, 830.0, 838.0], "所以 a 的最小值为 1，故答案为 1。"),
+            # 混在行内的公式碎片：数量很多，但每一块都不跨 455.8
+            *[
+                block(
+                    20 + i,
+                    0,
+                    [110.0 + (i % 6) * 55.0, 176.0 + (i // 6) * 16.0, 150.0 + (i % 6) * 55.0, 189.0 + (i // 6) * 16.0],
+                    "a",
+                )
+                for i in range(48)
+            ],
+        ]
+        result = segment.segment(PAGES[:1], blocks)
+        self.assertEqual(result["layout"].splits.get(0), [])
+        self.assertEqual([q["number"] for q in result["questions"]], [1, 2, 3])
+        for q in result["questions"]:
+            self.assertGreaterEqual(q["regions"][0]["bbox"][2], 900.0)
+        q3 = result["questions"][2]
+        # 第 3 题的范围要盖到页底，不能被句末的“2．”从中间截断
+        self.assertGreaterEqual(q3["regions"][-1]["bbox"][3], 840.0)
+
+    def test_two_column_paper_with_fragmented_lines_still_splits(self):
+        """反例：真两栏卷（每栏内部也有公式碎片）仍要认出分栏线，不能被修过头。"""
+
+        def frags(seq0, x0, x1, ys):
+            out = []
+            for i, y in enumerate(ys):
+                out.append(block(seq0 + i * 3, 0, [x0, y, x1, y + 14], "文字行"))
+                out.append(block(seq0 + i * 3 + 1, 0, [x0 + 40, y + 1, x0 + 90, y + 13], "a"))
+                out.append(block(seq0 + i * 3 + 2, 0, [x0 + 100, y + 1, x0 + 150, y + 13], "b"))
+            return out
+
+        blocks = [
+            block(0, 0, [60, 40, 460, 54], "左栏顶行文字"),
+            block(1, 0, [60, 130, 130, 144], "1．已知集合 A"),
+            block(2, 0, [60, 250, 120, 264], "2．若函数 f(x)"),
+            *frags(10, 60, 460, [180, 200, 220, 290, 310]),
+            block(200, 0, [540, 60, 620, 74], "3．在三角形中"),
+            block(201, 0, [540, 190, 610, 204], "4．求数列通项"),
+            *frags(210, 540, 950, [110, 130, 150, 240, 260, 280]),
+        ]
+        result = segment.segment(PAGES[:1], blocks)
+        self.assertEqual(len(result["layout"].splits.get(0, [])), 1)
+        questions = {q["number"]: q for q in result["questions"]}
+        self.assertEqual(sorted(questions), [1, 2, 3, 4])
+        # 左栏两题的题框不越过右栏，右栏两题从分栏线之后开始
+        self.assertTrue(all(q["regions"][0]["bbox"][2] <= 530 for q in (questions[1], questions[2])))
+        self.assertTrue(all(q["regions"][0]["bbox"][0] >= 520 for q in (questions[3], questions[4])))
+
     def test_national_paper_elective_headings_end_the_previous_question(self):
         # 2024 全国甲卷第 21–23 题：选考说明和“[选修 4-4]”曾被截进第 21 题。
         blocks = [

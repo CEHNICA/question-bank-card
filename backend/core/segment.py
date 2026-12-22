@@ -556,11 +556,37 @@ def _cluster_margins(xs: list[float]) -> list[float]:
     return [min(cluster) for cluster in clusters]
 
 
+def _visual_rows(boxes: list[list[float]]) -> list[list[list[float]]]:
+    """把同一基线上的碎片并成视觉行。
+
+    Word 转出来的 PDF 一行常被拆成十几个小块（公式、上下标、标点各成一块），
+    按块数算“横跨分栏线的块不超过 15%”会被稀释成假分栏；按视觉行数算才靠得住。
+    """
+    heights = sorted(box[3] - box[1] for box in boxes if box[3] > box[1])
+    if not heights:
+        return [[box] for box in boxes]
+    tol = max(4.0, heights[len(heights) // 2] * 0.6)
+    rows: list[tuple[float, list[list[float]]]] = []
+    for box in sorted(boxes, key=lambda b: (b[1] + b[3]) / 2):
+        cy = (box[1] + box[3]) / 2
+        if rows and abs(cy - rows[-1][0]) <= tol:
+            items = rows[-1][1]
+            items.append(box)
+            rows[-1] = (sum((b[1] + b[3]) / 2 for b in items) / len(items), items)
+        else:
+            rows.append((cy, [box]))
+    return [items for _cy, items in rows]
+
+
 def _valid_split(page_idx: int, split: float, blocks: list[dict]) -> bool:
     """这条竖线真的是两栏之间的空隙吗？
 
     必须在页面中部（排除装订边距造成的"假分栏"：单栏卷的单双页左边距不同），
-    两侧都有内容，而且几乎没有文字块横跨它。
+    两侧都有内容，而且几乎没有文字行横跨它。
+
+    跨线比例按“视觉行”统计而不是按文字块：Word 直读转换出的 PDF 把一行拆成
+    很多公式/上下标小碎片，单栏卷的块数被放大后，按块数算的 15% 容差会放过
+    整页横跨的分栏线，把每道题切成左右两半。
     """
     if not 250 <= split <= 750:
         return False
@@ -573,8 +599,54 @@ def _valid_split(page_idx: int, split: float, blocks: list[dict]) -> bool:
         return False
     left = sum(1 for bbox in content if _center(bbox)[0] < split)
     right = len(content) - left
-    crossing = sum(1 for bbox in content if bbox[0] < split - 8 and bbox[2] > split + 8)
-    return left >= 1 and right >= 1 and crossing <= max(2, 0.15 * len(content))
+    rows = _visual_rows(content)
+    crossing = sum(1 for row in rows if any(box[0] < split - 8 and box[2] > split + 8 for box in row))
+    return left >= 1 and right >= 1 and crossing <= max(2, 0.15 * len(rows))
+
+
+def _demote_midline_starts(items: list[Start], blocks: list[dict], splits: dict[int, list[float]]) -> None:
+    """同一栏同一视觉行左侧还有文字的“行首题号”只是断行碎片，降级。
+
+    Word 直读转出来的 PDF 会把一行拆成多块：句末“距离最大为 2．”里的“2．”
+    单独成块时，块内看是行首，版面上却接着上一块（lyh 样本里它被当成第二栏的
+    第 2 题，把第 12 题的题框从中间截断）。按栏判行首才不会误伤真正的两栏。
+    """
+    text_blocks = [
+        b
+        for b in blocks
+        if b.get("bbox") and b.get("type") not in NON_CONTENT | FIGURE_TYPES and str(b.get("text") or "").strip()
+    ]
+    by_seq = {b.get("seq"): b for b in text_blocks if b.get("seq") is not None}
+    by_page: dict[int, list[dict]] = {}
+    for b in text_blocks:
+        by_page.setdefault(int(b["page_idx"]), []).append(b)
+    tolerances: dict[int, float] = {}
+    for page_idx, page_blocks in by_page.items():
+        heights = sorted(b["bbox"][3] - b["bbox"][1] for b in page_blocks if b["bbox"][3] > b["bbox"][1])
+        tolerances[page_idx] = max(4.0, heights[len(heights) // 2] * 0.6) if heights else 4.0
+    for item in items:
+        if not item.at_start or item.seq is None:
+            continue
+        block = by_seq.get(item.seq)
+        if block is None:
+            continue
+        bbox = block["bbox"]
+        page_splits = splits.get(item.page, [])
+        col = column_of(page_splits, (bbox[0] + bbox[2]) / 2)
+        cy = (bbox[1] + bbox[3]) / 2
+        tol = tolerances.get(item.page, 4.0)
+        for other in by_page.get(item.page, ()):
+            if other is block:
+                continue
+            ob = other["bbox"]
+            if column_of(page_splits, (ob[0] + ob[2]) / 2) != col:
+                continue
+            if abs((ob[1] + ob[3]) / 2 - cy) > tol:
+                continue
+            if ob[2] <= bbox[0] + 2.0:
+                item.at_start = False
+                item.score = min(item.score, 1.0)
+                break
 
 
 def _splits_from(starts: list[Start], pages: list[dict], blocks: list[dict]) -> dict[int, list[float]]:
@@ -870,6 +942,7 @@ def analyse(pages: list[dict], blocks: list[dict]) -> tuple[Layout, list[Start]]
     loose_blocks = _loose_block_starts(blocks, [*candidates, *unnumbered], headings)
     strong = [c for c in candidates if c.at_start and c.score >= 3]
     splits = _splits_from(strong or candidates, pages, blocks)
+    _demote_midline_starts(candidates, blocks, splits)
 
     def assign(items: list[Start]) -> None:
         for item in items:
