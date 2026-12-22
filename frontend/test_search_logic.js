@@ -76,7 +76,7 @@ let serverSearchAbortController = null;
 let serverSearchRequestSignature = '';
 `;
   const names = ["scheduleServerLibrarySearch", "maybeScheduleServerSearch", "resetServerLibrarySearchState"];
-  const code = prefix + names.map(n => functionSource(js, n)).join("\n") + "\nthis.__ctx = { get loading(){return serverSearchLoading;}, get controller(){return serverSearchAbortController;}, setController(c){serverSearchAbortController=c;} };";
+  const code = prefix + names.map(n => functionSource(js, n)).join("\n") + "\nthis.__ctx = { get loading(){return serverSearchLoading;}, get controller(){return serverSearchAbortController;}, get token(){return serverSearchToken;}, setController(c){serverSearchAbortController=c;} };";
   vm.runInNewContext(code, ctx);
   ctx.client = ctx.__ctx;
 
@@ -88,11 +88,13 @@ let serverSearchRequestSignature = '';
   ctx.client.setController(firstController);
   ctx.maybeScheduleServerSearch();
   assert.equal(timers.length, 1, "同一筛选签名不重复排队");
+  const tokenBefore = ctx.client.token;
   ctx.filterState.tagLogic = "or";
   ctx.maybeScheduleServerSearch();
   assert.equal(timers.length, 2, "筛选签名变化后重新调度");
   assert.equal(aborted, 1, "变化时取消旧请求");
   assert.equal(firstController.signal.aborted, true);
+  assert.ok(ctx.client.token > tokenBefore, "取消旧请求时同时作废旧响应令牌");
   timers[1].fn();
   void calls;
   // runServerLibrarySearch 是异步 stub，这里只验证调度器把关键字交给了它

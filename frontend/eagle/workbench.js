@@ -4402,6 +4402,7 @@
       if (serverSearchAbortController) {
         serverSearchAbortController.abort();
         serverSearchAbortController = null;
+        serverSearchToken += 1;
       }
       serverSearchRequestSignature = buildServerLibraryFilterParams(q).toString();
       serverSearchLoading = true;
