@@ -606,6 +606,15 @@ def _content_figure(figure: dict) -> dict:
     word_asset = figure.get("word_asset")
     if isinstance(word_asset, str) and word_asset:
         item["word_asset"] = word_asset
+    # 旧版公式降级图：对应题干【公式N】占位序号 + Word 给的显示尺寸（pt）。
+    # 只影响显示（行内公式还原），不参与 content_hash。
+    formula_seq = figure.get("formula_seq")
+    if isinstance(formula_seq, int) and not isinstance(formula_seq, bool) and formula_seq > 0:
+        item["formula_seq"] = formula_seq
+    for pt_key in ("display_w_pt", "display_h_pt"):
+        pt_value = figure.get(pt_key)
+        if isinstance(pt_value, (int, float)) and not isinstance(pt_value, bool) and pt_value > 0:
+            item[pt_key] = round(float(pt_value), 2)
     parts = figure_parts(figure)
     if parts:
         item["parts"] = parts

@@ -7127,7 +7127,8 @@ if (typeof window !== "undefined" && typeof document !== "undefined") {
       analysis: q.analysis,
       figures: q.figures,
       body_mode: q.body_mode,
-      question_images: q.question_images
+      question_images: q.question_images,
+      solution_figures: q.solution_figures || []
     };
   }
 

@@ -959,6 +959,32 @@ def question_json(
         has_active=job_pending,
         is_published=publication is not None,
     )
+    # 旧版公式降级成解析原图（Word 直读）：审核页展开答案与解析时按【公式N】行内还原。
+    # 只发元数据 + 取图 URL，原图字节由 question_solution_figure 按需读。
+    solution_figures = []
+    if isinstance(question.read_a, dict):
+        raw_solution_figs = question.read_a.get("solution_figures") or []
+        if isinstance(raw_solution_figs, list):
+            for sol_index, sol_item in enumerate(raw_solution_figs):
+                if not isinstance(sol_item, dict):
+                    continue
+                sol_name = sol_item.get("file")
+                sol_sha = sol_item.get("sha256")
+                if not isinstance(sol_name, str) or not re.fullmatch(r"[A-Za-z0-9_.-]{1,80}", sol_name):
+                    continue
+                sol_entry = {
+                    "url": f"/api/questions/{question.id}/solution-figures/{sol_index}?v={str(sol_sha or '')[:12]}"
+                }
+                sol_seq = sol_item.get("formula_seq")
+                if isinstance(sol_seq, int) and not isinstance(sol_seq, bool) and sol_seq > 0:
+                    sol_entry["formula_seq"] = sol_seq
+                for sol_key in ("width", "height", "display_w_pt", "display_h_pt"):
+                    sol_num = sol_item.get(sol_key)
+                    if isinstance(sol_num, (int, float)) and not isinstance(sol_num, bool) and sol_num > 0:
+                        sol_entry[sol_key] = (
+                            int(sol_num) if sol_key in ("width", "height") else round(float(sol_num), 2)
+                        )
+                solution_figures.append(sol_entry)
     return {
         "id": question.id,
         "source_key": str(question.source_key),
@@ -1012,6 +1038,7 @@ def question_json(
         "solution_figure_count": len((question.read_a or {}).get("solution_figures") or [])
         if isinstance(question.read_a, dict)
         else 0,
+        "solution_figures": solution_figures,
         "origin": question.origin,
         "links": question_links.normalize_links(question.links),
         "display_name": str(question.display_name or ""),
@@ -5201,6 +5228,31 @@ def question_figure(request, question_id, index: int):
         return _file(library.figure_file(question, index), "image/png", request, cache_control="private, no-cache")
     except (OSError, ValueError, IndexError, RuntimeError):
         return _error("原卷裁片无法生成，请检查原文件和范围", 409)
+
+
+def question_solution_figure(request, question_id, index: int):
+    """Word 直读时从解析里拆出的旧版公式原图（word-solution-figures/sol_*.png）。"""
+    if request.method != "GET":
+        return HttpResponseNotAllowed(["GET"])
+    question = _question(question_id)
+    items = (question.read_a or {}).get("solution_figures") if isinstance(question.read_a, dict) else None
+    if not isinstance(items, list) or not 0 <= index < len(items):
+        raise Http404
+    item = items[index]
+    name = item.get("file") if isinstance(item, dict) else ""
+    if not isinstance(name, str) or not re.fullmatch(r"[A-Za-z0-9_.-]{1,80}", name):
+        raise Http404
+    target = paper_dir(question.paper) / "word-solution-figures" / name
+    try:
+        data = target.read_bytes()
+    except OSError:
+        return _error("解析公式原图暂时读取不了，请重新导入原卷", 404)
+    expected = item.get("sha256")
+    if isinstance(expected, str) and expected and hashlib.sha256(data).hexdigest() != expected:
+        return _error("解析公式原图与记录不符，请重新导入原卷", 409)
+    response = HttpResponse(data, content_type="image/png")
+    response["Cache-Control"] = "private, max-age=3600"
+    return response
 
 
 def question_image(request, question_id, index: int):

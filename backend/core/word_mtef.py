@@ -290,6 +290,11 @@ class _MtefReader:
             self.u16()
 
     def read_object_list(self) -> list[str]:
+        # Structural records own a slot in a template's subobject list. Property
+        # records (SIZE, FONT_DEF, EQN_PREFS, ...) return None and must NOT occupy
+        # a slot; empty structural slots (e.g. a missing superscript) still occupy
+        # their position, so we keep "" for rec types 1-6.
+        structural = {1, 2, 3, 4, 5, 6}
         items: list[str] = []
         while self.pos < len(self.buf):
             rec_byte = self.u8()
@@ -298,8 +303,8 @@ class _MtefReader:
             if rec_type == 0:
                 break
             piece = self._dispatch(rec_type, opts)
-            if piece:
-                items.append(piece)
+            if rec_type in structural:
+                items.append(piece or "")
         return items
 
     def _join_tokens(self, tokens: list[str]) -> str:
@@ -371,14 +376,32 @@ class _MtefReader:
             self.fonts[len(self.fonts) + 1] = f"{name}:{enc}"
             return ""
         if rec_type == 18:
-            self.uint_v5()
+            # EQN_PREFS: options byte, then three arrays —
+            # sizes (dimension array), spaces (dimension array), styles.
+            # Each dimension array is a 1-byte count followed by count 16-bit values.
+            # The styles array is a 1-byte count followed by (font_def_index[, char_style]).
+            self.u8()  # options (none defined)
+            for _ in range(2):  # sizes, then spaces
+                count = self.u8()
+                if count * 2 > len(self.buf) - self.pos:
+                    # Array runs past the stream: the prefs block is malformed for
+                    # our reader. Stop here so the caller falls back to the preview
+                    # image instead of emitting a half-parsed equation.
+                    self.pos = len(self.buf)
+                    return ""
+                self.pos += count * 2
+            style_count = self.u8()
+            for _ in range(style_count):
+                if self.pos >= len(self.buf):
+                    return ""
+                font_def = self.u8()
+                if font_def and self.pos < len(self.buf):
+                    self.u8()  # char style
             return ""
         if rec_type == 19:
-            c_opts = self.u8()
-            count = 4 if (c_opts & 0x01) else 3
-            self.pos += count * 2
-            if c_opts & 0x04:
-                self.cstr()
+            # MTEF v5 ENCODING_DEF: a single null-terminated encoding name,
+            # e.g. "WinAllBasicCodePages". No option byte precedes it.
+            self.cstr()
             return ""
         if rec_type == 20:
             self.cstr()
@@ -414,16 +437,25 @@ class _MtefReader:
     def _read_char(self, opts: int) -> str:
         if opts & 0x08:
             self.skip_nudge()
-        typeface = self.sint_v5() if self.version == 5 else (self.u8() - 128)
-        mtcode = self.u16() if (self.version == 5 and not (opts & 0x02)) else 0
-        char8 = 0
-        if self.version == 3:
-            mtcode = self.u16()
-        elif not (opts & 0x04):
-            if opts & 0x10:
+        if self.version == 5:
+            # v5 typeface is a style enum / font reference byte as-is
+            # (1=TEXT,3=VARIABLE,4=LCGREEK,6=SYMBOL,11=MTEXTRA,22=EXPAND,...);
+            # unlike v3 it is NOT biased by 128.
+            typeface = self.u8()
+            mtcode = 0
+            char8 = 0
+            # 0x20 mtefOPT_CHAR_ENC_NO_MTCODE: 16-bit MTCode absent
+            if not (opts & 0x20):
+                mtcode = self.u16()
+            # 0x04: 8-bit font position; 0x10: 16-bit font position (mutually exclusive)
+            if opts & 0x04:
                 char8 = self.u8()
-            if opts & 0x20:
-                mtcode = self.u16() or mtcode
+            elif opts & 0x10:
+                char8 = self.u16()
+        else:
+            typeface = self.u8() - 128
+            mtcode = self.u16()
+            char8 = 0
         embells: list[str] = []
         if opts & 0x01:
             embells = self.read_object_list()
@@ -500,7 +532,8 @@ class _MtefReader:
         selector = self.u8()
         variation = self.u8()
         if variation & 0x80 and self.version == 5:
-            variation = (variation & 0x7F) | (self.u8() << 7)
+            # high bit means a second byte follows: (b1 & 0x7F) | (b2 << 8)
+            variation = (variation & 0x7F) | (self.u8() << 8)
         self.u8()  # template-specific options
 
         slots = self.read_object_list()
@@ -624,8 +657,48 @@ def mtef_to_latex(mtef: bytes) -> str | None:
         return None
 
 
+def _plausible_latex(latex: str) -> bool:
+    """Gate for auto-converted MTEF.
+
+    Real-world Equation 3.0 / MathType streams hit parser gaps and can yield
+    *non-empty but wrong* LaTeX (empty fences, dangling scripts, mojibake).
+    Such output is worse than keeping the original preview image, so reject
+    anything carrying an unambiguous corruption signal. When in doubt, reject:
+    the caller falls back to the formula image plus a manual-check flag.
+    """
+    s = (latex or "").strip()
+    if not s:
+        return False
+    # Bare Latin-Extended / combining marks are typical mis-decoded private
+    # glyphs; legitimate symbols are emitted as LaTeX commands, not raw chars.
+    if any(0x80 <= ord(c) <= 0x036F for c in s):
+        return False
+    # Dangling script with its base lost: a complete equation never starts with _ or ^.
+    if re.match(r"^[_^]", s):
+        return False
+    # Unbalanced braces indicate a desynced template parse.
+    if s.count("{") != s.count("}"):
+        return False
+    # Empty numerator/denominator.
+    if re.search(r"\\frac\s*\{\s*\}", s):
+        return False
+    if re.search(r"\\frac\s*\{[^{}]*\}\s*\{\s*\}", s):
+        return False
+    # Fence pair with no content at all, e.g. \left(\right), \left| \right|.
+    for m in re.finditer(r"\\left\s*[.\S](.*?)\\right\s*[.\S]", s, re.S):
+        body = m.group(1)
+        if not re.search(r"[A-Za-z0-9\u4e00-\u9fff]|\\[A-Za-z]+", body):
+            return False
+    # A lone empty bracket shell such as "()" / "[]".
+    return not re.fullmatch(r"[\s\(\)\[\]\{\}\.|\\left\\right]+", s)
+
+
 def ole_equation_to_latex(ole_bytes: bytes) -> str | None:
-    """Extract MathType / Equation 3.0 OLE binary and convert to LaTeX, or None."""
+    """Extract MathType / Equation 3.0 OLE binary and convert to LaTeX, or None.
+
+    Returns None when no *trustworthy* conversion is available; callers should
+    preserve the original formula preview and flag it for manual review.
+    """
     streams = extract_ole_streams(ole_bytes)
     if not streams:
         return None
@@ -634,12 +707,12 @@ def ole_equation_to_latex(ole_bytes: bytes) -> str | None:
         cb_hdr = struct.unpack_from("<H", eq_native, 0)[0]
         if 10 <= cb_hdr < len(eq_native):
             parsed = mtef_to_latex(eq_native[cb_hdr:])
-            if parsed:
+            if parsed and _plausible_latex(parsed):
                 return parsed
     # Fallback: scan for embedded MathType TeX comment or MTEF signature if non-standard stream name
     for payload in streams.values():
         if len(payload) >= 8 and payload[0] == 5 and b"DSMT" in payload[:20]:
             parsed = mtef_to_latex(payload)
-            if parsed:
+            if parsed and _plausible_latex(parsed):
                 return parsed
     return None

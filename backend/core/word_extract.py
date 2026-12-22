@@ -5,8 +5,10 @@ from __future__ import annotations
 import hashlib
 import html as html_lib
 import io
+import json
 import posixpath
 import re
+import sys
 import zipfile
 from pathlib import Path
 from typing import Any
@@ -1029,11 +1031,25 @@ class _NumberingResolver:
         return f"{rendered}{sep}"
 
 
-def _decode_media_to_png(raw_bytes: bytes) -> dict[str, Any] | None:
+def _decode_media_to_png(raw_bytes: bytes, suffix: str = "") -> dict[str, Any] | None:
     """Convert embedded Word raster/metafile bytes into a verified PNG asset dict."""
     try:
+        suffix = (suffix or "").lower()
+        if suffix in {".emz", ".wmz"}:
+            # Compressed metafile: gzip container around EMF/WMF.
+            import gzip
+
+            raw_bytes = gzip.decompress(raw_bytes)
+            suffix = ".emf" if suffix == ".emz" else ".wmf"
         with Image.open(io.BytesIO(raw_bytes)) as img:
-            img.load()
+            if suffix in {".wmf", ".emf"}:
+                # Metafiles default to a low logical DPI; rasterize sharply.
+                try:
+                    img.load(dpi=300)  # type: ignore[call-arg]
+                except TypeError:
+                    img.load()
+            else:
+                img.load()
             if img.width < 2 or img.height < 2:
                 return None
             if img.mode in {"RGBA", "LA"} or (img.mode == "P" and "transparency" in img.info):
@@ -1043,6 +1059,12 @@ def _decode_media_to_png(raw_bytes: bytes) -> dict[str, Any] | None:
                 rgb = bg
             else:
                 rgb = img.convert("RGB")
+            max_edge = 2000
+            if max(rgb.size) > max_edge:
+                scale = max_edge / max(rgb.size)
+                rgb = rgb.resize(
+                    (max(1, int(rgb.width * scale)), max(1, int(rgb.height * scale))), Image.Resampling.LANCZOS
+                )
             buf = io.BytesIO()
             rgb.save(buf, format="PNG", optimize=True)
             png_bytes = buf.getvalue()
@@ -1050,6 +1072,90 @@ def _decode_media_to_png(raw_bytes: bytes) -> dict[str, Any] | None:
             return {"bytes": png_bytes, "width": rgb.width, "height": rgb.height, "sha256": sha}
     except Exception:
         return None
+
+
+def _object_display_pt(obj: Any) -> tuple[float, float]:
+    """Word 给嵌入对象标的显示尺寸（pt）：优先 w:object 的 dxaOrig/dyaOrig（twips），
+    其次 <v:shape style="width:..pt;height:..pt">。拿不到返回 (0, 0)。"""
+    dxa, dya = _w_attr(obj, "dxaOrig"), _w_attr(obj, "dyaOrig")
+    try:
+        if dxa and dya:
+            w, h = float(dxa) / 20.0, float(dya) / 20.0
+            if w > 0 and h > 0:
+                return round(w, 2), round(h, 2)
+    except ValueError:
+        pass
+    shape = obj.find(f".//{{{VML_NS}}}shape")
+    style = (shape.get("style") or "") if shape is not None else ""
+    mw = re.search(r"width:\s*([\d.]+)pt", style)
+    mh = re.search(r"height:\s*([\d.]+)pt", style)
+    if mw and mh:
+        w, h = float(mw.group(1)), float(mh.group(1))
+        if w > 0 and h > 0:
+            return round(w, 2), round(h, 2)
+    return 0.0, 0.0
+
+
+def _trim_white_margins(png_bytes: bytes, threshold: int = 245, pad: int = 1) -> tuple[bytes, int, int] | None:
+    """Crop the uniform white padding around a rendered formula so the PNG is
+    only as large as its ink. Returns (png_bytes, width, height) or None."""
+    try:
+        with Image.open(io.BytesIO(png_bytes)) as src:
+            rgb = src.convert("RGB")
+        gray = rgb.convert("L")
+        mask = gray.point(lambda value: 255 if value < threshold else 0)
+        box = mask.getbbox()
+        if not box:
+            return None
+        left = max(0, box[0] - pad)
+        top = max(0, box[1] - pad)
+        right = min(rgb.width, box[2] + pad)
+        bottom = min(rgb.height, box[3] + pad)
+        cropped = rgb.crop((left, top, right, bottom))
+        buf = io.BytesIO()
+        cropped.save(buf, format="PNG", optimize=True)
+        return buf.getvalue(), cropped.width, cropped.height
+    except Exception:
+        return None
+
+
+# 每 pt 渲染成 4 像素：CSS 里 1pt = 96/72 px，相当于 3 倍屏清晰度；上限 1600px。
+_GDI_PX_PER_PT = 4.0
+_GDI_MAX_W = 1600
+_GDI_DEFAULT_W = 480
+
+_GDI_METAFILE_PS = r"""param([string]$InDir,[string]$OutDir,[int]$DefaultW=480,[string]$SizesFile="")
+Add-Type -AssemblyName System.Drawing
+$sizes = @{}
+if ($SizesFile -and (Test-Path -LiteralPath $SizesFile)) {
+  $map = Get-Content -LiteralPath $SizesFile -Raw -Encoding UTF8 | ConvertFrom-Json
+  foreach ($p in $map.PSObject.Properties) { $sizes[$p.Name] = [int]$p.Value }
+}
+Get-ChildItem -LiteralPath $InDir -File | Where-Object { $_.Extension -match '^\.(wmf|emf)$' } | ForEach-Object {
+  $mf = $null; $bmp = $null; $g = $null
+  try {
+    $mf = New-Object System.Drawing.Imaging.Metafile($_.FullName)
+    $ratio = $mf.Height / [double]$mf.Width
+    if ($ratio -le 0 -or $ratio -gt 20) { $ratio = 0.3 }
+    $w = $DefaultW
+    if ($sizes.ContainsKey($_.BaseName)) { $w = [int]$sizes[$_.BaseName] }
+    $h = [int][Math]::Max(24, [Math]::Round($w * $ratio))
+    $bmp = New-Object System.Drawing.Bitmap($w, $h)
+    $g = [System.Drawing.Graphics]::FromImage($bmp)
+    $g.Clear([System.Drawing.Color]::White)
+    $g.SmoothingMode = [System.Drawing.Drawing2D.SmoothingMode]::HighQuality
+    $g.InterpolationMode = [System.Drawing.Drawing2D.InterpolationMode]::HighQualityBicubic
+    $g.DrawImage($mf, 0, 0, $w, $h)
+    $bmp.Save((Join-Path $OutDir ($_.BaseName + '.png')), [System.Drawing.Imaging.ImageFormat]::Png)
+  } catch {
+    Write-Output ("FAIL " + $_.Name)
+  } finally {
+    if ($g) { $g.Dispose() }
+    if ($bmp) { $bmp.Dispose() }
+    if ($mf) { $mf.Dispose() }
+  }
+}
+"""
 
 
 class _DocxContentReader:
@@ -1060,18 +1166,175 @@ class _DocxContentReader:
         self._media_cache: dict[str, dict[str, Any] | None] = {}
         self.sym_warnings: list[str] = []
         self.omml_warnings: list[str] = []
+        self.ole_seq = 0
+        self._gdi_assets: dict[str, dict[str, Any]] | None = None
+        # Word 给每个公式对象标的显示尺寸（pt）：archive 路径 -> (宽pt, 高pt)。
+        # 没标尺寸的公式图退回默认宽度渲染，不再一律拉成 1600px 巨图。
+        self._meta_display: dict[str, tuple[float, float]] = {}
 
-    def _read_rel_bytes(self, r_id: str) -> tuple[str, bytes] | None:
+    def _archive_path(self, r_id: str) -> str:
         target = self.rels.get(r_id)
         if not target:
-            return None
+            return ""
         clean = target.lstrip("/")
         if not clean.startswith("word/"):
             clean = posixpath.normpath(posixpath.join("word", clean))
+        return clean
+
+    def scan_object_sizes(self, root: Any) -> None:
+        """Record the display size Word assigned to each embedded object's preview."""
+        for obj in root.iter(f"{{{WORD_NS}}}object"):
+            w_pt, h_pt = _object_display_pt(obj)
+            if w_pt <= 0 or h_pt <= 0:
+                continue
+            img_el = obj.find(f".//{{{VML_NS}}}imagedata")
+            if img_el is None:
+                continue
+            rid = _w_attr(img_el, "id")
+            path = self._archive_path(rid) if rid else ""
+            if not path:
+                continue
+            prev = self._meta_display.get(path)
+            if prev is None or w_pt > prev[0]:
+                self._meta_display[path] = (round(w_pt, 2), round(h_pt, 2))
+
+    def _read_rel_bytes(self, r_id: str) -> tuple[str, bytes] | None:
+        clean = self._archive_path(r_id)
+        if not clean:
+            return None
         try:
             return clean, self.archive.read(clean)
         except KeyError:
             return None
+
+    _META_EXTS = (".wmf", ".emf", ".emz", ".wmz")
+
+    def _gdi_render_all_metafiles(self) -> dict[str, dict[str, Any]]:
+        """Rasterize every WMF/EMF media part in one GDI+ batch (Windows only).
+
+        Equation Editor/MathType preview metafiles place glyphs incorrectly in
+        Pillow's WMF decoder, while the Windows GDI+ metafile player (the same
+        engine Word uses) reproduces them faithfully. Returns a mapping of
+        archive path -> PNG asset; empty off Windows or when unavailable.
+        """
+        if self._gdi_assets is not None:
+            return self._gdi_assets
+        assets: dict[str, dict[str, Any]] = {}
+        self._gdi_assets = assets
+        if sys.platform != "win32":
+            return assets
+
+        import gzip
+        import shutil
+        import subprocess
+        import tempfile
+
+        tmp: Path | None = None
+        try:
+            tmp = Path(tempfile.mkdtemp(prefix="qbc-wmf-"))
+            in_dir = tmp / "in"
+            out_dir = tmp / "out"
+            in_dir.mkdir()
+            out_dir.mkdir()
+
+            index_to_path: dict[str, str] = {}
+            idx = 0
+            for name in self.archive.namelist():
+                low = name.lower()
+                if not low.startswith("word/media/") or not low.endswith(self._META_EXTS):
+                    continue
+                try:
+                    raw = self.archive.read(name)
+                except KeyError:
+                    continue
+                ext = "." + low.rsplit(".", 1)[-1]
+                if ext == ".wmz":
+                    try:
+                        raw, ext = gzip.decompress(raw), ".wmf"
+                    except OSError:
+                        continue
+                elif ext == ".emz":
+                    try:
+                        raw, ext = gzip.decompress(raw), ".emf"
+                    except OSError:
+                        continue
+                base = f"m{idx}"
+                idx += 1
+                (in_dir / f"{base}{ext}").write_bytes(raw)
+                index_to_path[base] = name
+
+            if not index_to_path:
+                return assets
+
+            # 各公式按 Word 里标的显示尺寸渲染（css px 宽 = pt * 96/72，再乘 3 倍清晰度）。
+            # 没尺寸的给默认宽度，不能像以前那样统一拉成 1600 宽。
+            sizes_by_base: dict[str, int] = {}
+            for base, rel_path in index_to_path.items():
+                dims = self._meta_display.get(rel_path)
+                if dims and dims[0] > 0:
+                    px = int(round(dims[0] * _GDI_PX_PER_PT))
+                    sizes_by_base[base] = max(24, min(_GDI_MAX_W, px))
+            sizes_file = tmp / "sizes.json"
+            sizes_file.write_text(json.dumps(sizes_by_base, ensure_ascii=False), encoding="utf-8")
+
+            ps1 = tmp / "conv.ps1"
+            ps1.write_text(_GDI_METAFILE_PS, encoding="utf-8-sig")
+            powershell = shutil.which("powershell") or "powershell.exe"
+            subprocess.run(
+                [
+                    powershell,
+                    "-NoProfile",
+                    "-ExecutionPolicy",
+                    "Bypass",
+                    "-File",
+                    str(ps1),
+                    "-InDir",
+                    str(in_dir),
+                    "-OutDir",
+                    str(out_dir),
+                    "-DefaultW",
+                    str(_GDI_DEFAULT_W),
+                    "-SizesFile",
+                    str(sizes_file),
+                ],
+                capture_output=True,
+                timeout=600,
+                check=False,
+            )
+
+            for png in out_dir.glob("*.png"):
+                arc_path = index_to_path.get(png.stem)
+                if not arc_path:
+                    continue
+                data = png.read_bytes()
+                try:
+                    with Image.open(io.BytesIO(data)) as im:
+                        width, height = im.size
+                except Exception:
+                    continue
+                # 公式预览的 metafile 边界常带大片白边（单个字符也可能画在
+                # 一张瘦长画布里）；裁到有墨迹的范围，图才不会被白边撑大。
+                trimmed = _trim_white_margins(data)
+                if trimmed is not None:
+                    data, width, height = trimmed
+                asset: dict[str, Any] = {
+                    "bytes": data,
+                    "width": width,
+                    "height": height,
+                    "sha256": hashlib.sha256(data).hexdigest(),
+                }
+                dims = self._meta_display.get(arc_path)
+                if dims:
+                    asset["display_w_pt"] = dims[0]
+                    asset["display_h_pt"] = dims[1]
+                assets[arc_path] = asset
+        except Exception:
+            # GDI rendering is an enhancement; never fail the whole import.
+            return assets
+        finally:
+            if tmp is not None:
+                shutil.rmtree(tmp, ignore_errors=True)
+        return assets
 
     def _media_asset(self, r_id: str) -> tuple[dict[str, Any] | None, bool]:
         """Return (decoded_png_dict, is_unreadable_vector_metafile)."""
@@ -1082,9 +1345,17 @@ class _DocxContentReader:
         if fetched is None:
             return None, False
         path_str, raw = fetched
-        decoded = _decode_media_to_png(raw)
+        lower_path = path_str.lower()
+        suffix = "." + lower_path.rsplit(".", 1)[-1] if "." in lower_path else ""
+        is_meta = lower_path.endswith(self._META_EXTS)
+
+        decoded: dict[str, Any] | None = None
+        if is_meta and sys.platform == "win32":
+            decoded = self._gdi_render_all_metafiles().get(path_str)
+        if decoded is None:
+            decoded = _decode_media_to_png(raw, suffix)
+
         self._media_cache[r_id] = decoded
-        is_meta = path_str.lower().endswith((".wmf", ".emf", ".emz", ".wmz"))
         return decoded, (decoded is None and is_meta)
 
     def _append_image(self, state: dict[str, Any], asset: dict[str, Any]) -> None:
@@ -1142,15 +1413,30 @@ class _DocxContentReader:
                         return f"${latex}$"
                 # Fallback: preserve preview image + mark yellow flag
                 state["ole_fallback"] = True
+                self.ole_seq += 1
+                seq = self.ole_seq
+                w_pt, h_pt = _object_display_pt(container)
+                tagged = False
                 for img_el in container.findall(f".//{{{VML_NS}}}imagedata"):
                     img_rid = _w_attr(img_el, "id")
                     if img_rid:
                         asset, unreadable_meta = self._media_asset(img_rid)
                         if asset is not None:
+                            if not tagged:
+                                # 记下这是第几个【公式N】占位，以及 Word 给它的显示尺寸：
+                                # 前端据此把占位换成行内原图，不再当块级配图堆在题后。
+                                asset = {**asset, "formula_seq": seq}
+                                if w_pt > 0 and h_pt > 0:
+                                    asset["display_w_pt"] = w_pt
+                                    asset["display_h_pt"] = h_pt
+                                tagged = True
                             self._append_image(state, asset)
                         elif unreadable_meta:
                             state["unreadable_meta"] = True
-            return ""
+            # Visible inline anchor so the stem never collapses into a gap.
+            # The preview image (if decodable) is attached to this paragraph and
+            # the question carries the ole_fallback yellow flag for review.
+            return f"【公式{self.ole_seq}】"
 
         # 2. Check embedded raster images (DrawingML a:blip or VML v:imagedata)
         found_raster = False
@@ -1850,6 +2136,7 @@ def extract_docx(source: Path) -> dict[str, Any]:
             raise ValueError("DOCX 正文为空")
 
         reader = _DocxContentReader(archive, rels, _NumberingResolver(num_root, styles_root))
+        reader.scan_object_sizes(body)
         raw_body_blocks = _iter_body_blocks(body, reader)
         all_blocks = _expand_multiline_blocks(raw_body_blocks)
 

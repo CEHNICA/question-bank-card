@@ -320,7 +320,9 @@ def _prepare_word_direct(paper: Paper) -> Paper:
             group = groups_by_idx[int(q_data["group_idx"])]
 
             saved_figs: list[dict] = []
-            for f_idx, raw_fig in enumerate(q_data["figures"][:20]):
+            # 旧版公式原图是逐个占位保存的：一份卷子里单题 30+ 个公式很常见，
+            # 上限给足，否则超出部分的【公式N】占位没有图可还原。
+            for f_idx, raw_fig in enumerate(q_data["figures"][:120]):
                 fig_bytes = raw_fig.get("bytes")
                 sha = raw_fig.get("sha256")
                 if not isinstance(fig_bytes, bytes) or not isinstance(sha, str):
@@ -344,18 +346,27 @@ def _prepare_word_direct(paper: Paper) -> Paper:
                         round(min(960.0, float(r0["bbox"][2]) - 10.0), 1),
                         round(ry1, 1),
                     ]
-                saved_figs.append(
-                    {
-                        "slot": raw_fig.get("slot") or "stem",
-                        "page_idx": f_page,
-                        "bbox": f_bbox,
-                        "source": "manual",
-                        "word_asset": fname,
-                    }
-                )
+                fig_entry = {
+                    "slot": raw_fig.get("slot") or "stem",
+                    "page_idx": f_page,
+                    "bbox": f_bbox,
+                    "source": "manual",
+                    "word_asset": fname,
+                }
+                # 旧版公式（Equation 3.0/MathType）降级成原图时：记下它对应题干里的
+                # 第几个【公式N】占位和 Word 标的显示尺寸，前端才能把占位换回行内公式。
+                raw_seq = raw_fig.get("formula_seq")
+                if isinstance(raw_seq, int) and not isinstance(raw_seq, bool) and raw_seq > 0:
+                    fig_entry["formula_seq"] = raw_seq
+                for pt_key in ("display_w_pt", "display_h_pt"):
+                    raw_pt = raw_fig.get(pt_key)
+                    if isinstance(raw_pt, (int, float)) and not isinstance(raw_pt, bool) and raw_pt > 0:
+                        fig_entry[pt_key] = round(float(raw_pt), 2)
+                saved_figs.append(fig_entry)
 
             sol_fig_specs: list[dict] = []
-            for raw_sol in q_data["solution_images"][:24]:
+            # 同上：解析里的旧版公式占位也可能 30+ 个，别截断到 24 个让后面的占位没图。
+            for raw_sol in q_data["solution_images"][:120]:
                 s_bytes = raw_sol.get("bytes")
                 s_sha = raw_sol.get("sha256")
                 if not isinstance(s_bytes, bytes) or not isinstance(s_sha, str):
@@ -365,9 +376,20 @@ def _prepare_word_direct(paper: Paper) -> Paper:
                 target_sol = sol_fig_dir / sfname
                 if not target_sol.is_file():
                     target_sol.write_bytes(s_bytes)
-                sol_fig_specs.append(
-                    {"file": sfname, "sha256": s_sha, "width": int(raw_sol["width"]), "height": int(raw_sol["height"])}
-                )
+                sol_spec = {
+                    "file": sfname,
+                    "sha256": s_sha,
+                    "width": int(raw_sol["width"]),
+                    "height": int(raw_sol["height"]),
+                }
+                raw_sol_seq = raw_sol.get("formula_seq")
+                if isinstance(raw_sol_seq, int) and not isinstance(raw_sol_seq, bool) and raw_sol_seq > 0:
+                    sol_spec["formula_seq"] = raw_sol_seq
+                for pt_key in ("display_w_pt", "display_h_pt"):
+                    raw_pt = raw_sol.get(pt_key)
+                    if isinstance(raw_pt, (int, float)) and not isinstance(raw_pt, bool) and raw_pt > 0:
+                        sol_spec[pt_key] = round(float(raw_pt), 2)
+                sol_fig_specs.append(sol_spec)
 
             qtype = q_data["question_type"]
             stem = q_data["stem"]

@@ -343,6 +343,7 @@ urlpatterns = [
     path("api/questions/<int:question_id>", views.question_delete),
     path("api/questions/<int:question_id>/figure-layout", views.question_figure_layout),
     path("api/questions/<int:question_id>/figures/<int:index>", views.question_figure),
+    path("api/questions/<int:question_id>/solution-figures/<int:index>", views.question_solution_figure),
     path("api/questions/<int:question_id>/figures/upload", library_question_editor.draft_question_figure_upload),
     path("api/questions/<int:question_id>/question-images/<int:index>", views.question_image),
     path("api/questions/<int:question_id>/ocr-figures/<int:index>", views.question_ocr_figure),

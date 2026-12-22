@@ -156,6 +156,129 @@ class OmmlAndMtefUnitTests(SimpleTestCase):
         latex = word_mtef.ole_equation_to_latex(ole)
         self.assertEqual(latex, r"\frac{\alpha}{\sqrt{2}}")
 
+    def test_mtef_confidence_gate_rejects_garbled_and_empty_structures(self):
+        # Non-empty but wrong conversions must NOT replace the original image.
+        rejected = [
+            "",
+            "   ",
+            "ă",  # mis-decoded private glyph / Latin extension
+            "_2",  # dangling subscript, base lost
+            "^{3}",  # dangling superscript
+            r"\frac{}{2}",  # empty numerator
+            r"\frac{a}{}",  # empty denominator
+            r"\left(\right)",  # empty fence pair
+            r"\left[  \right]",
+            r"\frac{a}{b",  # unbalanced braces
+        ]
+        for bad in rejected:
+            with self.subTest(bad=bad):
+                self.assertFalse(word_mtef._plausible_latex(bad), bad)
+
+        accepted = [
+            "x^{2}+1",
+            r"\frac{a}{b}",
+            "f(x)",  # ordinary function call, not an empty shell
+            r"\left(\frac{1}{2}\right)",
+            r"\sqrt{2}\leqslant 3",
+        ]
+        for good in accepted:
+            with self.subTest(good=good):
+                self.assertTrue(word_mtef._plausible_latex(good), good)
+
+    def test_unparseable_ole_returns_none_rather_than_garbage(self):
+        # A valid OLE container whose Equation Native stream is truncated must
+        # yield None so the extractor keeps the preview image + placeholder.
+        ole = _build_ole2_single_stream("Equation Native", b"\x00" * 30)
+        self.assertIsNone(word_mtef.ole_equation_to_latex(ole))
+        self.assertIsNone(word_mtef.ole_equation_to_latex(b"not an ole file"))
+
+
+class WordFormulaDisplaySizeTests(SimpleTestCase):
+    """旧公式原图按 Word 的显示尺寸渲染、裁白边，并把【公式N】序号带给前端。"""
+
+    def test_object_display_pt_reads_dxa_orig_and_shape_style(self):
+        from lxml import etree
+
+        dxa_obj = etree.fromstring(
+            '<w:object xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main" '
+            'xmlns:v="urn:schemas-microsoft-com:vml" '
+            'xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships" '
+            'w:dxaOrig="4154" w:dyaOrig="337">'
+            '<v:shape style="width:207.75pt;height:16.9pt"><v:imagedata r:id="rId1"/></v:shape></w:object>'
+        )
+        self.assertEqual(word_extract._object_display_pt(dxa_obj), (207.7, 16.85))
+
+        style_obj = etree.fromstring(
+            '<w:object xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main" '
+            'xmlns:v="urn:schemas-microsoft-com:vml" '
+            'xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships">'
+            '<v:shape style="width:28.1pt;height:13.6pt"><v:imagedata r:id="rId2"/></v:shape></w:object>'
+        )
+        self.assertEqual(word_extract._object_display_pt(style_obj), (28.1, 13.6))
+
+        bare = etree.fromstring(
+            '<w:object xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main" '
+            'xmlns:v="urn:schemas-microsoft-com:vml" '
+            'xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships">'
+            '<v:shape><v:imagedata r:id="rId3"/></v:shape></w:object>'
+        )
+        self.assertEqual(word_extract._object_display_pt(bare), (0.0, 0.0))
+
+    def test_scan_object_sizes_maps_preview_media_to_word_size(self):
+        from lxml import etree
+
+        root = etree.fromstring(
+            '<w:document xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main" '
+            'xmlns:v="urn:schemas-microsoft-com:vml" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships">'
+            "<w:body><w:p><w:r>"
+            '<w:object w:dxaOrig="4154" w:dyaOrig="337"><v:shape><v:imagedata r:id="rIdA"/></v:shape></w:object>'
+            '<w:object w:dxaOrig="229" w:dyaOrig="198"><v:shape><v:imagedata r:id="rIdB"/></v:shape></w:object>'
+            "</w:r></w:p></w:body></w:document>"
+        )
+        reader = word_extract._DocxContentReader(None, {"rIdA": "media/eq1.wmf", "rIdB": "media/eq2.wmf"}, None)
+        reader.scan_object_sizes(root)
+        self.assertEqual(reader._meta_display["word/media/eq1.wmf"], (207.7, 16.85))
+        self.assertEqual(reader._meta_display["word/media/eq2.wmf"], (11.45, 9.9))
+
+    def test_trim_white_margins_crops_padding_and_keeps_ink(self):
+        buf = io.BytesIO()
+        img = Image.new("RGB", (1600, 600), (255, 255, 255))
+        for x in range(200, 600):
+            for y in range(300, 340):
+                img.putpixel((x, y), (10, 10, 10))
+        img.save(buf, format="PNG")
+        trimmed = word_extract._trim_white_margins(buf.getvalue())
+        self.assertIsNotNone(trimmed)
+        data, width, height = trimmed
+        # 400×40 的墨迹 + 四周各 1px 留白；不再保留 1600×600 的白边画布。
+        self.assertEqual((width, height), (402, 42))
+        with Image.open(io.BytesIO(data)) as out:
+            self.assertEqual(out.size, (402, 42))
+            self.assertEqual(out.getpixel((0, 0)), (255, 255, 255))
+            self.assertLess(sum(out.getpixel((200, 20))), 120)
+
+    def test_trim_white_margins_returns_none_for_blank_canvas(self):
+        buf = io.BytesIO()
+        Image.new("RGB", (64, 64), (255, 255, 255)).save(buf, format="PNG")
+        self.assertIsNone(word_extract._trim_white_margins(buf.getvalue()))
+
+    def test_content_figure_exposes_formula_display_meta_without_changing_hash(self):
+        base = {"slot": "stem", "page_idx": 0, "bbox": [1, 2, 3, 4], "source": "manual", "word_asset": "fig_x.png"}
+        shown = library._content_figure({**base, "formula_seq": 3, "display_w_pt": 207.7, "display_h_pt": 16.85})
+        self.assertEqual(shown["formula_seq"], 3)
+        self.assertEqual(shown["display_w_pt"], 207.7)
+        self.assertEqual(shown["display_h_pt"], 16.85)
+        # 显示元数据不进版本身份：加不加这些字段，内容哈希一致。
+        self.assertEqual(
+            library.content_hash({"figures": [library._content_figure(base)]}),
+            library.content_hash({"figures": [shown]}),
+        )
+        # 非法值不透出
+        bad = library._content_figure({**base, "formula_seq": True, "display_w_pt": -1, "display_h_pt": "x"})
+        self.assertNotIn("formula_seq", bad)
+        self.assertNotIn("display_w_pt", bad)
+        self.assertNotIn("display_h_pt", bad)
+
 
 class WordDirectIntakeTests(TestCase):
     def setUp(self):
@@ -418,6 +541,57 @@ class WordDirectIntakeTests(TestCase):
         self.assertIn(word_extract.FLAG_OLE_EQUATION_FALLBACK, q2.flags)
         self.assertEqual(len(q2.figures), 1)
         self.assertTrue(any("未匹配到第 2 题答案" in f for f in q2.flags), q2.flags)
+
+    def test_unparseable_ole_keeps_inline_placeholder_and_preview_image(self):
+        docx_path = self.folder / "ole_placeholder.docx"
+        doc = Document()
+        doc.add_paragraph("1. 化简古董公式：")
+        doc.save(docx_path)
+
+        preview_png = _png_bytes((30, 90, 160), (120, 40))
+        patched_path = self.folder / "ole_placeholder_patched.docx"
+        with zipfile.ZipFile(docx_path, "r") as zin, zipfile.ZipFile(patched_path, "w") as zout:
+            for item in zin.infolist():
+                raw = zin.read(item.filename)
+                if item.filename == "word/_rels/document.xml.rels":
+                    rel_str = raw.decode("utf-8").replace(
+                        "</Relationships>",
+                        '<Relationship Id="rIdOle1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/oleObject" Target="embeddings/eq1.bin"/>'
+                        '<Relationship Id="rIdImg1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/image" Target="media/eq1.png"/>'
+                        "</Relationships>",
+                    )
+                    raw = rel_str.encode("utf-8")
+                elif item.filename == "word/document.xml":
+                    doc_str = raw.decode("utf-8")
+                    snippet = (
+                        '<w:r xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main" '
+                        'xmlns:v="urn:schemas-microsoft-com:vml" '
+                        'xmlns:o="urn:schemas-microsoft-com:office:office" '
+                        'xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships">'
+                        '<w:object w:dxaOrig="2077" w:dyaOrig="168"><v:shape><v:imagedata r:id="rIdImg1"/></v:shape>'
+                        '<o:OLEObject Type="Embed" ProgID="Equation.3" r:id="rIdOle1"/></w:object></w:r>'
+                    )
+                    idx = doc_str.rfind("</w:p>")
+                    doc_str = doc_str[:idx] + snippet + doc_str[idx:]
+                    raw = doc_str.encode("utf-8")
+                zout.writestr(item, raw)
+            zout.writestr("word/embeddings/eq1.bin", b"NOT_A_VALID_OLE_STREAM")
+            zout.writestr("word/media/eq1.png", preview_png)
+
+        result = word_extract.extract_docx(patched_path)
+        self.assertTrue(result["questions"], result)
+        q = result["questions"][0]
+        # The formula position must not collapse into a blank: an inline anchor
+        # remains, the preview image is kept, and the question is flagged.
+        self.assertRegex(q.get("stem") or "", r"【公式\d+】")
+        self.assertEqual(len(q.get("figures") or []), 1)
+        self.assertIn(word_extract.FLAG_OLE_EQUATION_FALLBACK, q.get("flags", []))
+        # 降级原图带着【公式N】序号和 Word 的显示尺寸（103.85pt × 8.4pt），
+        # 前端才能把占位换回按 Word 尺寸显示的行内公式图。
+        fig = q["figures"][0]
+        self.assertEqual(fig.get("formula_seq"), 1)
+        self.assertEqual(fig.get("display_w_pt"), 103.85)
+        self.assertEqual(fig.get("display_h_pt"), 8.4)
 
     def test_legacy_doc_upload_converts_via_com_or_reports_actionable_message(self):
         real_docx = self.folder / "template.docx"

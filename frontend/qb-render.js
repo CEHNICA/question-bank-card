@@ -1054,7 +1054,9 @@
         trackSource: options.trackSource,
         sourceOffset: (options.sourceOffset || 0) + start,
         marks: marks.filter((mark) => mark.end > start && mark.start < end)
-          .map((mark) => ({ ...mark, start: mark.start - start, end: mark.end - start }))
+          .map((mark) => ({ ...mark, start: mark.start - start, end: mark.end - start })),
+        inlineFormulas: options.inlineFormulas || null,
+        resolveFormulaUrl: options.resolveFormulaUrl || null
       });
       node.append(run);
     };
@@ -1121,10 +1123,82 @@
     return latex.replace(SPOT_OPEN, `{\\textcolor{${colour}}{`).replace(SPOT_CLOSE, "}}");
   }
 
+  const INLINE_FORMULA_TOKEN = /【公式(\d+)】/g;
+
+  /*
+   * Word 旧版公式对象（Equation 3.0/MathType）没能转成 LaTeX 时，题干/解析里留着
+   * 【公式N】占位，原图随 figure 带着 formula_seq 和 Word 标的显示尺寸（pt）。
+   * 这里把占位换回行内公式图：宽 = pt × 96/72 CSS 像素，和 Word 里看到的一样大，
+   * 不再当块级配图一张张堆在题后。
+   */
+  function inlineFormulaMapFrom(figures, resolveUrl) {
+    const map = new Map();
+    (Array.isArray(figures) ? figures : []).forEach((fig) => {
+      if (!fig || typeof fig !== "object") return;
+      const seq = Number(fig.formula_seq);
+      if (!Number.isInteger(seq) || seq <= 0 || map.has(seq)) return;
+      if (!(fig.url || resolveUrl)) return;
+      map.set(seq, fig);
+    });
+    return map;
+  }
+
+  function inlineFormulaSeqsIn(texts, map) {
+    const used = new Set();
+    if (!map || !map.size) return used;
+    (Array.isArray(texts) ? texts : [texts]).forEach((text) => {
+      for (const match of String(text ?? "").matchAll(INLINE_FORMULA_TOKEN)) {
+        const seq = Number(match[1]);
+        if (map.has(seq)) used.add(seq);
+      }
+    });
+    return used;
+  }
+
+  function inlineFormulaElement(doc, seq, fig, resolveUrl) {
+    const img = doc.createElement("img");
+    img.className = "qb-inline-formula";
+    img.src = resolveUrl ? resolveUrl(fig) : fig.url;
+    img.alt = `公式${seq}`;
+    img.title = `公式${seq}（旧版公式对象原图，已按 Word 显示尺寸还原）`;
+    img.loading = "eager";
+    img.draggable = false;
+    if (img.dataset) img.dataset.formulaSeq = String(seq);
+    const wpt = Number(fig.display_w_pt);
+    const hpt = Number(fig.display_h_pt);
+    if (Number.isFinite(wpt) && wpt > 0) {
+      img.style.width = `${(wpt * 96 / 72).toFixed(2)}px`;
+      img.style.height = "auto";
+    } else if (Number.isFinite(hpt) && hpt > 0) {
+      img.style.height = `${(hpt * 96 / 72).toFixed(2)}px`;
+      img.style.width = "auto";
+    }
+    return img;
+  }
+
+  // Returns true when at least one 【公式N】 was replaced with its inline image.
+  function appendInlineFormulaText(node, doc, text, inlineFormulas, resolveUrl) {
+    if (!inlineFormulas || !inlineFormulas.size || !text.includes("【公式")) return false;
+    let cursor = 0;
+    let appended = false;
+    for (const match of text.matchAll(INLINE_FORMULA_TOKEN)) {
+      const seq = Number(match[1]);
+      const fig = inlineFormulas.get(seq);
+      if (!fig) continue;
+      if (match.index > cursor) node.append(doc.createTextNode(text.slice(cursor, match.index)));
+      node.append(inlineFormulaElement(doc, seq, fig, resolveUrl));
+      cursor = match.index + match[0].length;
+      appended = true;
+    }
+    if (!appended) return false;
+    if (cursor < text.length) node.append(doc.createTextNode(text.slice(cursor)));
+    return true;
+  }
+
   /*
    * 排版一段文字。marks 中与公式重叠的，会把整段公式包进同色框（公式无法逐字标色）。
    */
-  function renderTypesetText(node, value, { marks = [], empty = "（空）", trackSource = false, sourceOffset = 0 } = {}) {
+  function renderTypesetText(node, value, { marks = [], empty = "（空）", trackSource = false, sourceOffset = 0, inlineFormulas = null, resolveFormulaUrl = null } = {}) {
     const source = String(value ?? "");
     node.replaceChildren();
     node.classList.add("qb-typeset");
@@ -1241,6 +1315,10 @@
         run.textContent = text;
         previewSource(run, sourceOffset + segment.start, sourceOffset + segment.end, "text", previewTextOffsets(raw, text));
         node.append(run);
+        return;
+      }
+      if (!overlapping.length && inlineFormulas && inlineFormulas.size
+        && appendInlineFormulaText(node, document, text, inlineFormulas, resolveFormulaUrl)) {
         return;
       }
       if (!overlapping.length) node.append(document.createTextNode(text));
@@ -2145,6 +2223,10 @@
       return element;
     };
     const view = opts.literal ? renderLiteral : renderTypeset;
+    // 解析配图：调用方显式给了就用它；没给时退回题目数据自带的（审核页 API 的 solution_figures）。
+    const solutionFigures = Array.isArray(opts.solutionFigures)
+      ? opts.solutionFigures
+      : (Array.isArray(content.solution_figures) ? content.solution_figures : []);
     container.replaceChildren();
     container.classList.add("qb-question");
     const sourceImage = content.body_mode === "source_image";
@@ -2186,13 +2268,13 @@
       if (!pieces.length) row.append(make("p", "qb-image-error", "原图范围尚未生成，请调整范围后保存。"));
       container.append(row);
       const answerMode = opts.showAnswer || "collapsed";
-      if (answerMode !== "none" && (String(content.answer ?? "").trim() || String(content.analysis ?? "").trim() || (opts.solutionFigures || []).length || opts.showEmptyAnswer)) {
+      if (answerMode !== "none" && (String(content.answer ?? "").trim() || String(content.analysis ?? "").trim() || solutionFigures.length || opts.showEmptyAnswer)) {
         const answer = make("details", "qb-answer");
         if (answerMode === "open") answer.open = true;
         answer.append(make("summary", "", opts.answerSummary || "答案与解析"), ...answerRows(doc, content, {
           literal: opts.literal,
           trackSource: opts.trackSource,
-          solutionFigures: opts.solutionFigures,
+          solutionFigures,
           resolveSolutionUrl: opts.resolveSolutionUrl
         }));
         container.append(answer);
@@ -2203,7 +2285,15 @@
     const figureIndexMap = new Map();
     figures.forEach((fig, idx) => { if (fig && typeof fig === "object") figureIndexMap.set(fig, idx); });
     const indexOfFigure = (fig) => (figureIndexMap.has(fig) ? figureIndexMap.get(fig) : undefined);
-    const stemFigures = figures.filter((figure) => figure.slot === "stem");
+    // 行内公式图：题干/选项里出现对应的【公式N】时，占位换回原图，这张图就不再当
+    // 块级配图在题后重复出现；占位被删掉的图仍按普通配图显示，不会凭空消失。
+    const inlineFormulas = opts.literal ? new Map() : inlineFormulaMapFrom(figures, opts.resolveUrl);
+    const inlineFormulaFigures = new Set(
+      [...inlineFormulaSeqsIn([content.stem, ...Object.values(content.options || {})], inlineFormulas)]
+        .map((seq) => inlineFormulas.get(seq))
+    );
+    const blockFigures = figures.filter((figure) => !inlineFormulaFigures.has(figure));
+    const stemFigures = blockFigures.filter((figure) => figure.slot === "stem");
     const floatMode = opts.floatStemFigures;
     // 题干配图的右上/左上环绕：图放在题号之后、题干正文之前，正文自己绕过去。
     // floatStemFigures === false：纸面全部整行（向后兼容旧调用）；
@@ -2306,6 +2396,8 @@
         marks: chunkMarks,
         trackSource: opts.trackSource,
         sourceOffset: chunk.start,
+        inlineFormulas,
+        resolveFormulaUrl: opts.resolveUrl,
       });
       stem.append(stemBody);
       container.append(stem);
@@ -2331,9 +2423,15 @@
         item.append(make("span", "qb-option-label", `${key}.`));
         const body = make("span", "qb-option-body");
         if (opts.trackSource) body.dataset.qbField = key;
-        const slotFigures = figures.filter((figure) => figure.slot === key);
+        const slotFigures = blockFigures.filter((figure) => figure.slot === key);
         const empty = slotFigures.length ? "" : index < expectedCount ? "（未识读）" : "（空）";
-        view(body, options[key], { empty, marks: marks[key] || [], trackSource: opts.trackSource });
+        view(body, options[key], {
+          empty,
+          marks: marks[key] || [],
+          trackSource: opts.trackSource,
+          inlineFormulas,
+          resolveFormulaUrl: opts.resolveUrl,
+        });
         item.append(body);
         slotFigures.forEach((figure) => item.append(figureElement(figure, opts.resolveUrl, opts.figureAction, undefined, null, indexOfFigure(figure))));
         list.append(item);
@@ -2341,13 +2439,13 @@
       container.append(list);
     }
     const mode = opts.showAnswer || "collapsed";
-    if (mode !== "none" && (String(content.answer ?? "").trim() || String(content.analysis ?? "").trim() || (opts.solutionFigures || []).length || opts.showEmptyAnswer)) {
+    if (mode !== "none" && (String(content.answer ?? "").trim() || String(content.analysis ?? "").trim() || solutionFigures.length || opts.showEmptyAnswer)) {
       const box = make("details", "qb-answer");
       if (mode === "open") box.open = true;
       box.append(make("summary", "", opts.answerSummary || "答案与解析"), ...answerRows(doc, content, {
         literal: opts.literal,
         trackSource: opts.trackSource,
-        solutionFigures: opts.solutionFigures,
+        solutionFigures,
         resolveSolutionUrl: opts.resolveSolutionUrl
       }));
       container.append(box);
@@ -2381,8 +2479,14 @@
     };
     const view = literal ? renderLiteral : renderTypeset;
     const allFigs = Array.isArray(solutionFigures) ? solutionFigures.filter((item) => item && (item.url || resolveSolutionUrl)) : [];
-    const answerFigs = allFigs.filter((fig) => fig.position === "answer");
-    const figs = allFigs.filter((fig) => fig.position !== "answer");
+    // 解析里的【公式N】同样按行内原图还原；还原过的图不再作为块级解析配图重复列在末尾。
+    const inlineFormulas = literal ? new Map() : inlineFormulaMapFrom(allFigs, resolveSolutionUrl);
+    const inlineUsed = new Set(
+      [...inlineFormulaSeqsIn([content.answer, content.analysis], inlineFormulas)].map((seq) => inlineFormulas.get(seq))
+    );
+    const blockFigs = allFigs.filter((item) => !inlineUsed.has(item));
+    const answerFigs = blockFigs.filter((fig) => fig.position === "answer");
+    const figs = blockFigs.filter((fig) => fig.position !== "answer");
     const buildSolFig = (fig, altText = "答案解析配图") => {
       const box = make("figure", "solution-figure qb-solution-figure");
       const image = doc.createElement("img");
@@ -2415,7 +2519,12 @@
         answerBody.append(choiceSpan);
       } else if (String(content.answer ?? "").trim() || !answerFigs.length || literal) {
         const textSpan = make("span");
-        view(textSpan, content.answer, { empty, trackSource });
+        view(textSpan, content.answer, {
+          empty,
+          trackSource,
+          inlineFormulas,
+          resolveFormulaUrl: resolveSolutionUrl,
+        });
         answerBody.append(textSpan);
       }
       if (answerFigs.length && !literal) {
@@ -2442,14 +2551,24 @@
       } else {
         parts.forEach((part, index) => {
           const para = make("div", "solution-paragraph");
-          view(para, part.text, { trackSource, sourceOffset: part.offset });
+          view(para, part.text, {
+            trackSource,
+            sourceOffset: part.offset,
+            inlineFormulas,
+            resolveFormulaUrl: resolveSolutionUrl,
+          });
           analysisBody.append(para);
           figs.filter((fig) => fig.position === "paragraph" && fig.paragraph === index).forEach(addFig);
         });
       }
       figs.filter((fig) => fig.position === "after" || (fig.position === "paragraph" && fig.paragraph >= parts.length)).forEach(addFig);
     } else {
-      view(analysisBody, content.analysis, { empty, trackSource });
+      view(analysisBody, content.analysis, {
+        empty,
+        trackSource,
+        inlineFormulas,
+        resolveFormulaUrl: resolveSolutionUrl,
+      });
     }
     analysis.append(analysisBody);
     return [answer, analysis];
