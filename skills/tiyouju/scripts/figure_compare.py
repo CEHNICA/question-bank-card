@@ -189,7 +189,16 @@ def cmd_batch(args):
     print("saved", args.out, canvas.size)
 
 
+def configure_streams():
+    """避免 Windows 非 UTF-8 控制台在打印中文输出路径时抛 UnicodeEncodeError。"""
+    for stream in (sys.stdout, sys.stderr):
+        reconfigure = getattr(stream, "reconfigure", None)
+        if callable(reconfigure):
+            reconfigure(encoding="utf-8", errors="replace")
+
+
 def main():
+    configure_streams()
     ap = argparse.ArgumentParser(description="原图 / 清稿图对照表生成器")
     sub = ap.add_subparsers(dest="cmd", required=True)
 
