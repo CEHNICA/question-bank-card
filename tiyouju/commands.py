@@ -27,6 +27,7 @@ from .assistant import (
 )
 from .capabilities import cmd_capabilities, cmd_lan_status
 from .core import DEFAULT_AGENT, FILTERS, TYPES, VERSION
+from .figures_batch import cmd_figures_apply, cmd_figures_export, show_figures_apply, show_figures_export
 from .folders import SORT_MODES, cmd_folders, show_folders
 from .ingest import (
     cmd_approve,
@@ -149,6 +150,10 @@ SHOWERS = {
     "fix": show_fix,
     "batch-fix": show_batch_fix,
     "figures": show_figures,
+    "figures-export": show_figures_export,
+    "figures_export": show_figures_export,
+    "figures-apply": show_figures_apply,
+    "figures_apply": show_figures_apply,
     "figure_layout": show_figure_layout,
     "figure-layout": show_figure_layout,
     "layout_check": show_layout_check,
@@ -469,6 +474,32 @@ def build_parser() -> argparse.ArgumentParser:
     figures.add_argument("--from-file", help="整卷批量配图排版 JSON 文件（- 表示标准输入）；支持 layout undo 整批回滚")
     figures.add_argument("--force", action="store_true")
 
+    fig_export = sub.add_parser(
+        "figures-export",
+        aliases=["figures_export"],
+        parents=[common],
+        help="批量导出一个题库文件夹（或一道入库题）的配图，生成 manifest.json 供外部 Agent 批处理",
+    )
+    fig_export_scope = fig_export.add_mutually_exclusive_group(required=True)
+    fig_export_scope.add_argument(
+        "--folder", help="题库文件夹名称、ID 或 “上级文件夹/子文件夹” 路径，或 paper:<id>/book:<id>"
+    )
+    fig_export_scope.add_argument("--question", help="单道入库题：Q-xxxxxxxx、UUID 或定位文本")
+    fig_export.add_argument("--out", help="导出目录（默认：当前目录下 题有据配图批处理/<范围>-<时间>/）")
+
+    fig_apply = sub.add_parser(
+        "figures-apply",
+        aliases=["figures_apply"],
+        parents=[common],
+        help="把处理后的配图批量回填到题库（默认只预览；--apply 才生成新版本并替换）",
+    )
+    fig_apply.add_argument("--manifest", required=True, help="figures-export 生成的 manifest.json 路径")
+    fig_apply.add_argument("--dir", dest="from_dir", help="处理后的图片目录（默认：清单同级的 清稿/）")
+    fig_apply.add_argument(
+        "--only", action="append", metavar="编号", help="只处理指定配图标号（如 Q-xxxxxxxx-1）或题目编号，可传多次"
+    )
+    fig_apply.add_argument("--apply", action="store_true", help="真正写入题库（会生成题目新版本并保留旧版本）")
+
     fig_layout = sub.add_parser(
         "figure_layout",
         aliases=["figure-layout"],
@@ -512,6 +543,9 @@ def build_parser() -> argparse.ArgumentParser:
     library = sub.add_parser("library", parents=[common], help="在正式题库里搜题")
     library.add_argument("keywords", nargs="*")
     library.add_argument("--paper")
+    library.add_argument(
+        "--folder", help="按题库文件夹筛选（文件夹名称、ID 或 “上级文件夹/子文件夹” 路径，或 paper:<id>/book:<id>）"
+    )
     library.add_argument("--type", choices=list(TYPES))
     library.add_argument("--review", choices=["human", "ai"])
     library.add_argument("--answer", choices=["yes", "no"], help="yes 只要有答案的，no 只要原卷没答案的")
@@ -876,6 +910,10 @@ COMMANDS = {
     "fix": cmd_fix,
     "batch-fix": cmd_batch_fix,
     "figures": cmd_figures,
+    "figures-export": cmd_figures_export,
+    "figures_export": cmd_figures_export,
+    "figures-apply": cmd_figures_apply,
+    "figures_apply": cmd_figures_apply,
     "figure_layout": cmd_figure_layout,
     "figure-layout": cmd_figure_layout,
     "layout_check": cmd_layout_check,

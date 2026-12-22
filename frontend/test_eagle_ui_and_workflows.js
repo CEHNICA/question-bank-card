@@ -51,6 +51,10 @@ describe('Eagle 工作台集成美化、原卷重框重识、防误触 Ctrl 快�
     assert.match(eagleHtml, /\/api\/library\/\$\{encodeURIComponent\([^)]+\)\}\/recrop/);
     assert.match(eagleHtml, /id="qlRecropBtn"/);
     assert.match(eagleHtml, /openOriginalRecropModal\(/);
+    assert.match(eagleHtml, /#opBoxLayer\.op-boxes-hidden\s*\{\s*display: none;/);
+    assert.match(eagleHtml, /function setOpQuestionBoxesVisible\(visible\)/);
+    assert.match(eagleHtml, /setOpQuestionBoxesVisible\(false\);\s*\n\s*renderOpCropSelection\(opState\.recropRect\.bbox\);/);
+    assert.match(eagleHtml, /function clearOpRecropSelection\(\)\s*\{[\s\S]*?setOpQuestionBoxesVisible\(true\);/);
     assert.match(unifiedEditorJs, /对照原卷/);
     assert.match(unifiedEditorJs, /重框整题/);
   });

@@ -839,17 +839,20 @@
     .eagle-q-figure-anchor { float: right; clear: right; margin: 4px 0 10px 16px; max-width: min(72%, 100%); text-align: right; }
     .eagle-q-figure-anchor.is-left { float: left; clear: left; margin: 4px 16px 10px 0; text-align: left; }
     .eagle-q-figure-anchor img { max-width: 100%; max-height: 250px; width: auto; height: auto; border: 1px solid #e2e8f0; border-radius: 8px; background: #fff; padding: 4px; box-shadow: 0 1px 2px rgba(15, 23, 42, .06); }
-    .eagle-q-figure-layoutable { position: relative; }
+    /* 调整按钮锚定在图片本体上（不是整行全宽容器）：贴图片右下角，鼠标移到图片上才出现 */
+    .eagle-q-fig-media { position: relative; display: inline-block; max-width: 100%; line-height: 0; }
+    .eagle-q-figure-row .eagle-q-fig-media { display: block; width: 100%; }
     .eagle-fig-resize-chip {
       position: absolute; right: 6px; bottom: 6px; z-index: 4;
       padding: 2px 7px; border-radius: 999px; border: 1px solid rgba(15, 23, 42, 0.14);
-      background: rgba(255, 255, 255, 0.92); color: #0f172a; font-size: 10.5px; font-weight: 600;
+      background: rgba(255, 255, 255, 0.92); color: #0f172a; font-size: 10.5px; font-weight: 600; line-height: 1.5;
       box-shadow: 0 2px 6px rgba(15, 23, 42, 0.12); cursor: pointer; opacity: 0; pointer-events: none;
       transition: opacity 0.14s ease, border-color 0.14s ease;
     }
-    .eagle-q-figure-layoutable:hover .eagle-fig-resize-chip,
+    .eagle-q-fig-media:hover .eagle-fig-resize-chip,
     .eagle-fig-resize-chip:focus-visible { opacity: 1; pointer-events: auto; }
     .eagle-fig-resize-chip:hover { border-color: #059669; color: #047857; background: #ecfdf5; }
+    @media print { .eagle-fig-resize-chip { display: none !important; } }
     /* 多张题面图横排成网格，别竖着摞成一列 */
     .eagle-q-figure-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 8px; margin: 12px 0; align-items: start; justify-items: center; }
     .eagle-q-figure-grid .eagle-q-figure { margin: 0; }
@@ -2548,6 +2551,9 @@
     }
     .eagle-question-card:hover {
       box-shadow: 0 6px 18px -6px rgba(15, 23, 42, 0.08);
+    }
+    #opBoxLayer.op-boxes-hidden {
+      display: none;
     }
     #opCropOverlay {
       position: absolute;

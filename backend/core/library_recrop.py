@@ -12,7 +12,9 @@ crop boxes directly on the high-resolution source paper:
 
 from __future__ import annotations
 
+import os
 import shutil
+import time
 from copy import deepcopy
 
 from django.conf import settings
@@ -34,7 +36,7 @@ from . import (
     source_images,
 )
 from .figure_policy import figure_flag
-from .models import LibrarySolution, Paper, PublishedQuestion, Question
+from .models import LibrarySolution, Paper, PublishedQuestion, Question, RecropOcrJob
 from .pipeline import PageStore
 from .textnorm import fix_symbols
 
@@ -243,26 +245,44 @@ def replace_source_image(publication_id, payload: dict) -> dict:
         return _publish_response(new_pub, old_pub)
 
 
-def ocr_preview(publication_id, payload: dict, *, fragment: bool = False) -> dict:
-    target = payload.get("target", "stem")
-    if fragment and (not isinstance(target, str) or target not in region_reads.FIELDS):
-        raise RecropError("请选择题干或 A–H 选项作为识读位置")
-    publication = get_object_or_404(PublishedQuestion.objects.select_related("paper", "question"), pk=publication_id)
+# 桌面版网页进程拿不到 API 密钥（只有 QB_*_CONFIGURED 标记），重识任务交给
+# 后台工作者执行；网页请求在这里等待任务结果，保持原有同步 API 契约。
+_OCR_QUEUE_WAIT_SECONDS = 180.0
+_OCR_QUEUE_POLL_SECONDS = 0.15
+
+
+def _validate_ocr_request(publication: PublishedQuestion, payload: dict, *, fragment: bool) -> tuple[list[dict], str]:
     if publication.status != PublishedQuestion.Status.PUBLISHED:
         raise RecropError("这道入库题已撤回或已被新版替代，请刷新题库", 409)
     paper = publication.paper
     question = publication.question
     if paper is None or question is None:
         raise RecropError("缺少关联的原卷或题卡记录，无法重新识读", 409)
+    target = payload.get("target", "stem")
+    if fragment and (not isinstance(target, str) or target not in region_reads.FIELDS):
+        raise RecropError("请选择题干或 A–H 选项作为识读位置")
     regions = _parse_regions(paper, payload.get("regions"))
     if fragment and len(regions) != 1:
         raise RecropError("每次局部识读请在原卷上选一个区域")
+    return regions, target
+
+
+def _require_ocr_engine():
     engine = readers.primary_engine()
     if engine is None or readers.assistant_mode():
         raise RecropError(
             "本机尚未配置可用的看图读题 API：请按 Ctrl+, 打开「偏好设置 → API 配置」填写读题密钥（替换配图或保存为原图正文无需 API）。",
             409,
         )
+    return engine
+
+
+def _perform_ocr_preview(
+    publication: PublishedQuestion, regions: list[dict], *, fragment: bool, target: str, ask_figures: bool = False
+) -> dict:
+    paper = publication.paper
+    question = publication.question
+    engine = _require_ocr_engine()
     store = PageStore(paper)
     try:
         if fragment:
@@ -273,7 +293,7 @@ def ocr_preview(publication_id, payload: dict, *, fragment: bool = False) -> dic
     except (OSError, ValueError, KeyError) as error:
         raise RecropError("无法合成新框选的原卷截图，请检查原卷页面是否存在", 409) from error
     preview_data_url = imaging.jpeg_data_url(stacked, long_side=1600) if fragment else imaging.jpeg_data_url(stacked)
-    with_figures = bool(question.figures or question.figure_candidates or payload.get("with_figures"))
+    with_figures = bool(question.figures or question.figure_candidates or ask_figures)
     try:
         with readers.without_speculative_duplicates():
             if fragment:
@@ -324,6 +344,55 @@ def ocr_preview(publication_id, payload: dict, *, fragment: bool = False) -> dic
             "regions": regions,
         },
     }
+
+
+def _enqueue_and_wait_ocr(
+    publication: PublishedQuestion, regions: list[dict], *, fragment: bool, target: str, ask_figures: bool = False
+) -> dict:
+    RecropOcrJob.objects.filter(
+        publication=publication, status__in=[RecropOcrJob.Status.DONE, RecropOcrJob.Status.FAILED]
+    ).delete()
+    job = RecropOcrJob.objects.create(
+        publication=publication,
+        payload={"regions": regions, "fragment": fragment, "target": target, "with_figures": ask_figures},
+    )
+    deadline = time.monotonic() + _OCR_QUEUE_WAIT_SECONDS
+    while True:
+        row = RecropOcrJob.objects.filter(pk=job.pk).values("status", "result", "error").first()
+        if row is None:
+            raise RecropError("重新识读任务已取消，请重试", 409)
+        status = row["status"]
+        if status == RecropOcrJob.Status.DONE:
+            return row["result"] if isinstance(row["result"], dict) else {}
+        if status == RecropOcrJob.Status.FAILED:
+            raise RecropError(str(row["error"] or "重新 AI 识别失败"), 409)
+        if time.monotonic() >= deadline:
+            break
+        time.sleep(_OCR_QUEUE_POLL_SECONDS)
+    message = "后台识读服务未响应，请确认软件正在运行后重试"
+    RecropOcrJob.objects.filter(pk=job.pk, status__in=[RecropOcrJob.Status.QUEUED, RecropOcrJob.Status.RUNNING]).update(
+        status=RecropOcrJob.Status.FAILED, error=message, updated_at=timezone.now()
+    )
+    raise RecropError(message, 504)
+
+
+def ocr_preview(publication_id, payload: dict, *, fragment: bool = False) -> dict:
+    publication = get_object_or_404(PublishedQuestion.objects.select_related("paper", "question"), pk=publication_id)
+    regions, target = _validate_ocr_request(publication, payload, fragment=fragment)
+    _require_ocr_engine()
+    ask_figures = bool(payload.get("with_figures"))
+    if os.environ.get("QB_CREDENTIAL_HOT_RELOAD") == "1":
+        return _enqueue_and_wait_ocr(publication, regions, fragment=fragment, target=target, ask_figures=ask_figures)
+    return _perform_ocr_preview(publication, regions, fragment=fragment, target=target, ask_figures=ask_figures)
+
+
+def perform_ocr_job(publication: PublishedQuestion, payload: dict) -> dict:
+    """Worker-side entry point for a queued recrop OCR job (has API secrets)."""
+    fragment = bool(payload.get("fragment"))
+    regions, target = _validate_ocr_request(publication, payload, fragment=fragment)
+    return _perform_ocr_preview(
+        publication, regions, fragment=fragment, target=target, ask_figures=bool(payload.get("with_figures"))
+    )
 
 
 def apply_ocr(publication_id, payload: dict) -> dict:

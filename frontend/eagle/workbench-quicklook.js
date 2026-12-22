@@ -40,6 +40,7 @@
       if (!boxLayer || !canvas) return;
 
       boxLayer.innerHTML = '';
+      boxLayer.classList.remove('op-boxes-hidden');
       const q = opState.question;
       if (!q || opState.showingFallbackCrop) {
         canvas.classList.remove('overflow-hidden');
@@ -566,10 +567,16 @@
       syncOpRecropButtons();
     }
 
+    function setOpQuestionBoxesVisible(visible) {
+      const boxLayer = document.getElementById('opBoxLayer');
+      if (boxLayer) boxLayer.classList.toggle('op-boxes-hidden', !visible);
+    }
+
     function clearOpRecropSelection() {
       opState.recropStart = null;
       opState.recropRect = null;
       opState.recropOcrDraft = null;
+      setOpQuestionBoxesVisible(true);
       const box = document.getElementById('opCropSelection');
       if (box) box.classList.add('hidden');
       document.getElementById('opRecropClearWrap')?.classList.add('hidden');
@@ -593,6 +600,7 @@
         opState.recropStart = pt;
         opState.recropRect = null;
         opState.recropOcrDraft = null;
+        setOpQuestionBoxesVisible(true);
         document.getElementById('opRecropClearWrap')?.classList.add('hidden');
         document.getElementById('opRecropOcrDraft')?.classList.add('hidden');
         renderOpCropSelection([pt[0], pt[1], pt[0] + 2, pt[1] + 2]);
@@ -610,6 +618,7 @@
       }
       opState.recropStart = null;
       opState.recropRect = { page_idx: opState.pageIdx, bbox: [x0, y0, x1, y1] };
+      setOpQuestionBoxesVisible(false);
       renderOpCropSelection(opState.recropRect.bbox);
       document.getElementById('opRecropClearWrap')?.classList.remove('hidden');
       if (coordEl) coordEl.textContent = `第 ${opState.pageIdx + 1} 页 · [${Math.round(x0)}, ${Math.round(y0)}, ${Math.round(x1)}, ${Math.round(y1)}]`;

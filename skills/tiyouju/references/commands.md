@@ -41,6 +41,8 @@ OneNote 步骤批改与同页追加建议见 [专项技能](onenote-review/SKILL
 | `fix <试卷> <题号> [--stem 文字 \| --stem-file 文件] [--option A=内容]… [--clear-option E]… [--type T] [--origin 题源] [--section 章节] [--answer 文字] [--analysis 文字] [--force]` | 改字。没写的部分保持原样。`--stem -` 从标准输入读。只写 `--type` 时只改题型；只写 `--section` 时只改章节目录 |
 | `batch-fix <试卷> --file JSON [--force]` | 批量修改多道草稿题（单次最多 500 条）；逐条独立执行并汇总成功/失败明细，严格跳过拒绝已入库题（已入库题请用 `propose`） |
 | `figures <试卷> <题号> [--use 1[:slot],… \| --keep \| --none \| --replace-figure 1=图片 \| --add-figure stem=图片] [--caption 1=甲图]… [--width 1=62mm,2=40%] [--mode 1=wrap,2=block] [--align 1=right,2=center] [--after 1="题干句"] [--row 1=r1,2=r1] [--number 1=图3] [--span-columns 1=true] [--paper-size a4\|a3] [--columns 1\|2] [--force]` | 配图与版式。slot 是 `stem` 或 `A`–`E`（默认 `stem`）；可仅传版式参数而不重置审核；**同参重复幂等**；越界宽度与未命中锚点直接报错并返回合法区间/候选（不静默截断）。`--replace-figure N=本地图片` 用清稿图替换第 N 张配图（保留原图注/版式；草稿题直接替换，已入库题生成新版本），`--add-figure 位置=本地图片` 新增一张本地配图；两者可同次附带版式参数与 `--caption`（草稿题与已入库题均支持同次改图注）。整卷批量排版可用 `figures <试卷> --from-file layout.json`，支持 `layout undo` 整批回滚 |
+| `figures-export (--folder 文件夹 \| --question 题目编号) [--out 目录]` | 批量导出一个题库文件夹（或一道入库题）的原配图到 `原图/`，生成 `manifest.json`、空的 `清稿/` 与使用说明；只读不改题库。MCP：`export_question_figures` |
+| `figures-apply --manifest 清单.json [--dir 清稿目录] [--only 编号…] [--apply]` | 把处理后的图片批量回填题库：默认只预览，`--apply` 才替换并生成新版本（保留旧版本、原图注/槽位/版式）；未变化自动跳过，导出后题库配图有变会报冲突跳过。MCP：`apply_question_figures` |
 | `figure-layout <试卷> <题号>` | 只读读回一道题每张配图的当前版式（`index`/`slot`/`width_mm`/`mode`/`align`/`anchor`/`row_group`/`number`/`caption`）及可用锚点候选（别名 `figure_layout`） |
 | `layout-check <试卷> [--cards 1,2,3] [--paper a4\|a3] [--columns 1\|2] [--seal-line]` | 配图排版自检：与前端 `exam-layout.js` 共用同一套环绕降级阈值（栏宽 58%、剩字宽 40mm、图高 140mm），逐图报告 `wrap_downgraded`、`width_ratio`、`remaining_text_mm`、`page_break_risk`、`column_conflict` 与可执行 `suggestion`（别名 `layout_check`） |
 | `approve <试卷> <题号>…` / `approve <试卷> --green` | 打勾，记为 AI 通过。`--green` 一起通过识读完成的绿卡；仍须逐题对照原卷 |
@@ -48,7 +50,7 @@ OneNote 步骤批改与同页追加建议见 [专项技能](onenote-review/SKILL
 | `unapprove <试卷> <题号>` | 撤销 AI 打的勾。人工通过的不能撤 |
 | `reread <试卷> <题号> [--force]` | 让软件的读题模型重读一道题 |
 | `publish <试卷>` | 把通过的题入库，并列出还没通过、没入库的题 |
-| `library [关键词…] [--paper P] [--type T] [--review human\|ai] [--answer yes\|no] [--tag 知识点] [--sort S] [--offset N] [--exclude-used-days D] [--has-analysis] [--untagged] [--limit N]` | 在正式题库里分面搜题、翻页、排除近期已用题或查缺答案/未贴标题目 |
+| `library [关键词…] [--paper P] [--folder 文件夹名称或ID] [--type T] [--review human\|ai] [--answer yes\|no] [--tag 知识点] [--sort S] [--offset N] [--exclude-used-days D] [--has-analysis] [--untagged] [--limit N]` | 在正式题库里分面搜题、翻页、排除近期已用题或查缺答案/未贴标题目；`--folder` 也支持 `paper:<id>`/`book:<id>`，返回条目带 `figure_count`（配图数量） |
 | `stats [--paper P]` | 只读统计全库或指定试卷的题型、审核、答案、OneNote 笔记与草稿全景 |
 | `locate <Q-xxxxxxxx \| UUID \| 定位文本>` | 通过短码或复制定位文本秒级调出已入库题干、答案、标签与本机原卷图 |
 | `detail <Q-xxxxxxxx \| UUID \| 定位文本>` | 读取单题完整版本历史、一题多源证据、名称备注、已保存答案解析与本机原卷图 |
@@ -347,10 +349,12 @@ tiyouju layout undo latest --json
 - `clear_ai_answers(questions | paper | group_id | all, apply=false)`：批量清除 AI 参考答案，默认只预览；执行留批次
 - `regroup_questions(refs, group_id | group_title, dry_run=false)`、`undo_metadata_batch(batch_id)`：变更已入库题的题组归属（保留审核状态），或整批撤销清除/改组
 - `set_figures(paper, card, use | keep | none | replace_figure | add_figure, captions, widths, modes, aligns, anchors, rows, numbers, span_columns, paper_size, columns, from_file, items)`：处理配图与版式。单题可传 `widths`/`modes`/`aligns`/`anchors`/`rows`/`numbers`（与 UI 共用清洗语义；同参幂等；越界宽度/未命中锚点/A3 跨栏 wrap 直接报错并返回错误码与候选）；`replace_figure`（如 `{"1":"C:/clean.png"}`）用本地图片替换配图、`add_figure`（如 `{"stem":"C:/clean.png"}`）新增本地配图，可同次传 `widths`/`modes`/`aligns`/`anchors`/`rows`/`numbers`/`span_columns`/`captions` 一次生效，已入库题单次生成新版本；整卷批量可省 `card` 传 `items` 或 `from_file` 并支持 `edit_question_layout(action="undo")` 整批回滚
+- `export_question_figures(folder | question, out_dir)`：只读导出一个题库文件夹（`folder` 名称/ID 或 `paper:`/`book:`）或一道入库题的全部配图到 `out_dir` 的 `原图/`，生成 `manifest.json` 与空的 `清稿/`；不改题库
+- `apply_question_figures(manifest, from_dir, only, apply=false)`：把 `清稿/`（或 `from_dir`）里处理好的图片批量回填；默认只预览不写入，`apply=true` 才替换并给每题生成新版本（保留旧版本与原图注/槽位/版式）；`only` 可按配图编号或题目编号筛选
 - `get_figure_layout(paper, card)`：只读读回本题每张配图的 `index`/`slot`/`width_mm`/`mode`/`align`/`anchor`/`row_group`/`number`/`caption` 及锚点候选
 - `check_layout(paper, cards, paper_size, columns, seal_line)`：配图排版自检，逐图返回 `wrap_downgraded`/`width_ratio`/`remaining_text_mm`/`page_break_risk`/`column_conflict`/`suggestion`
 - `approve_cards(paper, cards | green)`、`approve_text_direct_cards(paper, apply=false)`、`unapprove_card(paper, card)`、`reread_card(paper, card)`：后者默认只预览纯文字直切题的批量 AI 通过，`apply=true` 才通过并入库
-- `publish_paper(paper)`、`library_stats(paper)`、`search_library(keywords, paper, type, review, answer, tag, sort, offset, exclude_used_days, has_analysis, untagged, limit)`
+- `publish_paper(paper)`、`library_stats(paper)`、`search_library(keywords, paper, folder, type, review, answer, tag, sort, offset, exclude_used_days, has_analysis, untagged, limit)`（`search_library` 返回带 `figure_count`）
 - `locate_question(ref)`、`get_question_detail(ref)`、`list_tags(kind)`、`scan_duplicates()`、`bind_variants(question_ids)`、`unbind_variant(question_id)`
 - `list_onenote_notes(paper, q, limit)`、`read_onenote_note(ref, include_images=true, max_pages=3)`、`open_onenote_note(ref)`、`create_onenote_note(ref)`：完整覆盖 OneNote 笔记只读总结与跳页/建页（不删不改原笔记）
 - `list_exam_usage(limit)`、`list_drafts()`、`get_draft(draft_id)`、`save_draft(title, question_ids, draft_id, print_options)`、`create_backup(dest, papers, folders)`

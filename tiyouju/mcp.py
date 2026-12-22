@@ -29,6 +29,7 @@ from .assistant import (
 )
 from .capabilities import cmd_lan_status, discover
 from .core import FILTERS, TYPES, VERSION, Client, CliError, card_summary, find_paper
+from .figures_batch import cmd_figures_apply, cmd_figures_export
 from .folders import SORT_MODES
 from .ingest import (
     card_detail,
@@ -90,6 +91,8 @@ MCP_CORE_TOOL_NAMES = frozenset(
         "fix_card",
         "batch_fix_cards",
         "set_figures",
+        "export_question_figures",
+        "apply_question_figures",
         "approve_cards",
         "publish_paper",
         "locate_question",
@@ -414,6 +417,44 @@ MCP_TOOLS = [
         ),
     ),
     (
+        "export_question_figures",
+        "批量导出一个题库文件夹（或一道入库题）的原配图到本地目录，生成 manifest.json 和 原图/、清稿/；供外部 Agent 处理后用 apply_question_figures 回填。不改题库。",
+        _schema(
+            {
+                "folder": {
+                    "type": "string",
+                    "description": "题库文件夹名称、ID 或 “上级文件夹/子文件夹” 路径，或 paper:<id>/book:<id>；与 question 二选一",
+                },
+                "question": {
+                    "type": "string",
+                    "description": "单道入库题：Q-xxxxxxxx、UUID 或定位文本；与 folder 二选一",
+                },
+                "out_dir": {
+                    "type": "string",
+                    "description": "导出目录的绝对路径（建议用独立工作目录，原图输出到其下 原图/，改好放 清稿/）",
+                },
+            },
+            ["out_dir"],
+        ),
+    ),
+    (
+        "apply_question_figures",
+        "把处理后的配图批量回填到题库：默认只预览不写入；apply=true 才上传替换并生成题目新版本（保留旧版本与原版式）。",
+        _schema(
+            {
+                "manifest": {"type": "string", "description": "export_question_figures 生成的 manifest.json 路径"},
+                "from_dir": {"type": "string", "description": "处理后的图片目录；省略用清单同级的 清稿/"},
+                "only": {
+                    "type": "array",
+                    "items": {"type": "string"},
+                    "description": "只处理指定配图标号（如 Q-xxxxxxxx-1）或题目编号；省略处理全部",
+                },
+                "apply": {"type": "boolean", "description": "默认 false 只预览；true 才真正写入题库"},
+            },
+            ["manifest"],
+        ),
+    ),
+    (
         "get_figure_layout",
         "只读读取一道题当前每张配图的版式元数据（index/slot/width_mm/mode/align/anchor/row_group/number/caption）及可用锚点候选。",
         _schema({"paper": PAPER, "card": CARD}, ["paper", "card"]),
@@ -466,6 +507,10 @@ MCP_TOOLS = [
             {
                 "keywords": {"type": "string"},
                 "paper": PAPER,
+                "folder": {
+                    "type": "string",
+                    "description": "题库文件夹名称、ID 或 “上级/子文件夹” 路径，或 paper:<id>/book:<id>；按文件夹筛选",
+                },
                 "type": {"type": "string", "enum": list(TYPES)},
                 "review": {"type": "string", "enum": ["human", "ai"]},
                 "answer": {
@@ -1357,6 +1402,20 @@ def mcp_call(
                 items=a.get("items"),
             ),
         ), []
+    if name == "export_question_figures":
+        return cmd_figures_export(
+            client, _ns(folder=a.get("folder", ""), question=a.get("question", ""), out=a.get("out_dir", ""))
+        ), []
+    if name == "apply_question_figures":
+        return cmd_figures_apply(
+            client,
+            _ns(
+                manifest=a.get("manifest", ""),
+                from_dir=a.get("from_dir"),
+                only=a.get("only") or [],
+                apply=bool(a.get("apply")),
+            ),
+        ), []
     if name == "get_figure_layout":
         return cmd_figure_layout(client, _ns(paper=a.get("paper", ""), card=a.get("card", ""))), []
     if name == "check_layout":
@@ -1397,6 +1456,7 @@ def mcp_call(
             _ns(
                 keywords=str(a.get("keywords") or "").split(),
                 paper=a.get("paper"),
+                folder=a.get("folder"),
                 type=a.get("type"),
                 review=a.get("review"),
                 answer=a.get("answer"),

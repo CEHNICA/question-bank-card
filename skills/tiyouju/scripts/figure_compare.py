@@ -87,7 +87,35 @@ def cmd_single(args):
 def cmd_batch(args):
     here = os.path.dirname(os.path.abspath(args.manifest))
     with open(args.manifest, encoding="utf-8") as f:
-        items = json.load(f)
+        payload = json.load(f)
+    if isinstance(payload, dict) and isinstance(payload.get("items"), list):
+        items = []
+        for raw in payload["items"]:
+            if not isinstance(raw, dict):
+                continue
+            clean_name = raw.get("target") or raw.get("source") or f"{raw.get('id', '')}.png"
+            title = f"第{raw.get('number')}题 · 图{raw.get('figure_number')}"
+            source_name = str(raw.get("source_filename") or "").strip()
+            caption = str(raw.get("caption") or "").strip()
+            if source_name:
+                title += f"\n{source_name}"
+            if caption:
+                title += f"\n图注：{caption}"
+            note = f"{raw.get('id', '')}\n{raw.get('slot', '')}".strip()
+            items.append(
+                {
+                    "id": raw.get("id", ""),
+                    "title": title,
+                    "orig": raw.get("source", ""),
+                    "clean": clean_name,
+                    "note": note,
+                }
+            )
+    elif isinstance(payload, list):
+        items = payload
+    else:
+        print("manifest is invalid", file=sys.stderr)
+        return 1
     if not items:
         print("manifest is empty", file=sys.stderr)
         return 1

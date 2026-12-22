@@ -30,3 +30,8 @@
 3. **排版自检与回调**：调 `tiyouju layout-check <paper> [--cards 1,2,3] [--paper a4|a3] [--columns 1|2]`（别名 `layout_check`；MCP：`check_layout`）检查是否触发环绕降级（占栏宽 > 58%、剩余文字 < 40mm 或图高 > 140mm）、跨页风险或 A3 双栏跨栏冲突；若 `issues_count > 0`，按返回的 `suggestion` 缩小宽度或改为 `mode=block` 后复检至 `ok=true`，再提交审核。
 
 完整参数与 JSON 示例见 [references/commands.md](commands.md#配图版式与排版自检闭环录题--挂图定版--自检--回调--提交)。
+
+## 按文件夹找题与批量处理配图（已入库题）
+
+- 用 `tiyouju library --folder "<文件夹名称或ID>"`（也支持 `paper:<id>`/`book:<id>`）按题库文件夹筛选；返回每条带 `figure_count`，没有配图的题一目了然。
+- 要给一个文件夹（或一道 `Q-xxxxxxxx` 题）批量清稿并替换配图：`tiyouju figures-export --folder "<文件夹>" --out <目录>` → 外部 Agent 处理 `原图/` 并保存到 `清稿/` → `figure_compare.py batch` 出对照 → 先 `tiyouju figures-apply --manifest <目录>/manifest.json` 预览，用户确认后再加 `--apply` 写回（每题生成新版本，保留旧版本与原版式）。完整流程见 [配图清稿](figure-restoration.md#批量处理一个文件夹或一道题豆包等-agent-推荐)。MCP 用 `export_question_figures` / `apply_question_figures`。

@@ -66,6 +66,7 @@ from .core import (
     type_blocked,
     user_root,
 )
+from .figures_batch import cmd_figures_apply, cmd_figures_export, show_figures_apply, show_figures_export
 from .folders import SORT_MODES, cmd_folders, show_folders
 from .ingest import (
     approval_label,
@@ -251,6 +252,8 @@ __all__ = [
     "cmd_features",
     "cmd_figure_layout",
     "cmd_figures",
+    "cmd_figures_apply",
+    "cmd_figures_export",
     "cmd_fix",
     "cmd_folders",
     "cmd_layout",
@@ -324,6 +327,8 @@ __all__ = [
     "show_drafts",
     "show_figure_layout",
     "show_figures",
+    "show_figures_apply",
+    "show_figures_export",
     "show_fix",
     "show_folders",
     "show_layout",

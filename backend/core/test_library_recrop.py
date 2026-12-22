@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import os
 import tempfile
 import uuid
 from pathlib import Path
@@ -11,8 +12,8 @@ from unittest import mock
 from django.test import Client, TestCase, override_settings
 from PIL import Image, ImageDraw
 
-from . import library, library_solutions, library_tagging
-from .models import LibrarySolution, LibraryTag, Paper, PublishedQuestion, Question
+from . import library, library_solutions, library_tagging, readers, recrop_jobs
+from .models import LibrarySolution, LibraryTag, Paper, PublishedQuestion, Question, RecropOcrJob
 
 HEADERS = {"HTTP_X_QB_REQUEST": "1"}
 
@@ -220,3 +221,98 @@ class LibraryRecropTests(TestCase):
         self.assertIn("补全之后的新题干", applied["content"]["stem"])
         self.pub.refresh_from_db()
         self.assertEqual(self.pub.status, PublishedQuestion.Status.SUPERSEDED)
+
+    @mock.patch.dict(os.environ, {"QB_CREDENTIAL_HOT_RELOAD": "1"}, clear=False)
+    @mock.patch("core.library_recrop.readers.assistant_mode", return_value=False)
+    @mock.patch("core.library_recrop.readers.primary_engine")
+    @mock.patch("core.library_recrop.readers.read_question")
+    def test_desktop_web_queues_ocr_for_worker_and_returns_preview(self, mock_read, mock_engine, _assist):
+        """桌面网页进程没有密钥：提交任务后由 worker 执行并取回预览（不再误报未配置账号）。"""
+        mock_engine.return_value = mock.MagicMock(label="MiniMax-M3")
+        mock_read.return_value = {
+            "stem": "按新框重识后的完整题干。",
+            "options": {"A": "1", "B": "2", "C": "3", "D": "4"},
+            "question_type": "single_choice",
+            "engine": "MiniMax-M3",
+            "unreadable": False,
+        }
+        region = {"page_idx": 0, "bbox": [40, 40, 950, 420]}
+        sleeps = []
+
+        def run_worker_once(_seconds):
+            sleeps.append(_seconds)
+            self.assertEqual(recrop_jobs.process_pending(), 1)
+
+        with mock.patch("core.library_recrop.time.sleep", side_effect=run_worker_once):
+            resp = self.client.post(
+                f"/api/library/{self.pub.pk}/recrop",
+                data=json.dumps({"action": "ocr_preview", "regions": [region]}),
+                content_type="application/json",
+                **HEADERS,
+            )
+        self.assertEqual(resp.status_code, 200, resp.content.decode())
+        preview = resp.json()["preview"]
+        self.assertEqual(preview["stem"], "按新框重识后的完整题干。")
+        self.assertEqual(preview["engine"], "MiniMax-M3")
+        self.assertEqual(preview["regions"], [region])
+        self.assertEqual(len(sleeps), 1)
+        self.assertEqual(mock_read.call_count, 1)
+        job = RecropOcrJob.objects.get(publication=self.pub)
+        self.assertEqual(job.status, RecropOcrJob.Status.DONE)
+        self.assertFalse(job.payload["fragment"])
+        self.assertEqual(job.payload["regions"], [region])
+
+    @mock.patch.dict(os.environ, {"QB_CREDENTIAL_HOT_RELOAD": "1"}, clear=False)
+    @mock.patch("core.library_recrop.readers.assistant_mode", return_value=False)
+    @mock.patch("core.library_recrop.readers.primary_engine")
+    @mock.patch("core.library_recrop.readers.read_question")
+    def test_desktop_web_timeout_does_not_call_ai_without_worker(self, mock_read, mock_engine, _assist):
+        mock_engine.return_value = mock.MagicMock(label="MiniMax-M3")
+        region = {"page_idx": 0, "bbox": [40, 40, 950, 420]}
+        with (
+            mock.patch("core.library_recrop._OCR_QUEUE_WAIT_SECONDS", 0.0),
+            mock.patch("core.library_recrop._OCR_QUEUE_POLL_SECONDS", 0.0),
+        ):
+            resp = self.client.post(
+                f"/api/library/{self.pub.pk}/recrop",
+                data=json.dumps({"action": "ocr_preview", "regions": [region]}),
+                content_type="application/json",
+                **HEADERS,
+            )
+        self.assertEqual(resp.status_code, 504)
+        self.assertIn("后台识读服务未响应", resp.json()["error"])
+        mock_read.assert_not_called()
+        job = RecropOcrJob.objects.get(publication=self.pub)
+        self.assertEqual(job.status, RecropOcrJob.Status.FAILED)
+        self.assertIn("后台识读服务未响应", job.error)
+
+    @mock.patch("core.library_recrop.readers.assistant_mode", return_value=False)
+    @mock.patch("core.library_recrop.readers.primary_engine")
+    @mock.patch("core.library_recrop.readers.chat", return_value="B. $2$")
+    def test_worker_processes_recrop_fragment_job(self, mock_chat, mock_engine, _assist):
+        mock_engine.return_value = mock.MagicMock(label="MiniMax-M3")
+        region = {"page_idx": 0, "bbox": [40, 40, 950, 420]}
+        job = RecropOcrJob.objects.create(
+            publication=self.pub, payload={"regions": [region], "fragment": True, "target": "B"}
+        )
+        self.assertEqual(recrop_jobs.process_pending(), 1)
+        job.refresh_from_db()
+        self.assertEqual(job.status, RecropOcrJob.Status.DONE)
+        self.assertEqual(job.result["text"], "$2$")
+        self.assertTrue(job.result["image_data_url"].startswith("data:image/jpeg;base64,"))
+        self.assertIn("选项 B", mock_chat.call_args.args[1])
+
+    @mock.patch("core.library_recrop.readers.assistant_mode", return_value=False)
+    @mock.patch("core.library_recrop.readers.primary_engine")
+    @mock.patch(
+        "core.library_recrop.readers.read_question", side_effect=readers.ReaderUnavailable("未配置 minimax 账号")
+    )
+    def test_worker_records_reader_failure_without_crashing_lane(self, _read, mock_engine, _assist):
+        mock_engine.return_value = mock.MagicMock(label="MiniMax-M3")
+        job = RecropOcrJob.objects.create(
+            publication=self.pub, payload={"regions": [{"page_idx": 0, "bbox": [40, 40, 950, 420]}], "fragment": False}
+        )
+        self.assertEqual(recrop_jobs.process_pending(), 1)
+        job.refresh_from_db()
+        self.assertEqual(job.status, RecropOcrJob.Status.FAILED)
+        self.assertEqual(job.error, "未配置 minimax 账号")

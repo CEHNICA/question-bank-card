@@ -8,7 +8,7 @@
 
 - 用户明确要求「清稿 / 优化原图 / 白底高清化 / 去掉手写涂鸦」某道题的配图。
 - 原卷配图翻拍发灰、摩尔纹重、带铅笔或红笔批注，影响组卷观感，且用户同意用清稿图替换。
-- **默认只清图、不动题库：** 清稿结果另存并出对照图供用户核对；也可用 `tiyouju stage-figure`（或 MCP `stage_figure_restoration`）先暂存到资料交接单供并排对照。用户确认要换图后才用 `figures --replace-figure` 写回（见文末「写回题库」），不要未经确认就用清稿图覆盖原配图。
+- **默认只清图、不动题库：** 清稿结果另存并出对照图供用户核对；也可用 `tiyouju stage-figure`（或 MCP `stage_figure_restoration`）先暂存到资料交接单供并排对照。用户确认要换图后才写回（见文末「写回题库」）：单题可用 `figures --replace-figure`，批量文件夹/单题可用 `figures-export` → `figures-apply --apply`，不要未经确认就用清稿图覆盖原配图。
 
 **录卷时的决策入口**：是否清稿、走哪条通道、处理范围和清稿图去向，在录卷开头的一次性确认清单里问清（见 [录卷前一次性确认清单](intake-review.md#录卷前一次性确认清单含配图清稿)），不要在切题过程中才回头问；清单确认后再按本流程执行。
 
@@ -82,13 +82,59 @@ python scripts/figure_compare.py single --orig 原图\q98_原图.png --clean 清
 python scripts/figure_compare.py batch --manifest 对照\manifest.json --out 对照\批量对照表.png
 ```
 
-- `manifest.json` 是数组：`[{"id":"第94题","title":"直三棱柱","orig":"原图\\q94_原图.png","clean":"清稿\\q94_清稿.png","note":"手写坐标已去除"}]`，路径相对 manifest 所在目录或写绝对路径。
+- `manifest.json` 有两种可用格式：旧的数组 `[{"id":"第94题","title":"直三棱柱","orig":"原图\\q94_原图.png","clean":"清稿\\q94_清稿.png","note":"手写坐标已去除"}]`，或 `figures-export` 直接生成的清单对象（含 `items`，脚本会自动取 `source`/`target` 与题号图注）；路径相对 manifest 所在目录或写绝对路径。
 - 图上只画左右对照，不涂改原图内容；标题和核对备注写在图外留白处。
 - 依赖 Pillow（`pip install pillow`）；Windows 中文字体标题优先用 `msyhbd.ttc`、正文用 `msyh.ttc`，找不到时依次退回 `simhei.ttf`、`simsun.ttc`。在技能包目录下运行上面的命令，或把 `scripts/figure_compare.py` 换成完整路径。
 
+## 批量处理一个文件夹或一道题（豆包等 Agent 推荐）
+
+当用户要「批量处理一个文件夹里的题图」或「把我某道入库题的配图重新弄一份并替换」时，用导出清单闭环，不用逐题找试卷名和题号：
+
+1. **导出原配图**（只读，不改题库）：
+
+```powershell
+# 整个题库文件夹（文件夹名称、ID、“上级文件夹/子文件夹” 路径，或 paper:<id>/book:<id>）
+tiyouju figures-export --folder "1.1 集合的概念/例题" --out "D:\配图清稿\集合例题"
+
+# 单道入库题（Q-xxxxxxxx、UUID 或定位文本）
+tiyouju figures-export --question Q-c65f1f5f --out "D:\配图清稿\第12题"
+```
+
+- 导出目录会生成 `原图/`（每张图命名为 `Q-xxxxxxxx-1.png` 这类稳定文件名）、空的 `清稿/`、`manifest.json` 和 `使用说明.txt`；`manifest.json` 记录题目、配图序号、槽位、原图哈希与路径。
+- MCP 对应 `export_question_figures`（`folder`/`question` 二选一，`out_dir` 必填）。
+
+2. **处理图片**：对 `原图/` 里的每张图按下方提示词模板单独清稿；豆包等支持上传改图的 Agent 可先 `FileBatchUpload` 上传原图拿 URL，再调用 `image_edit`，结果按相同文件名保存进 `清稿/`（`Q-xxxxxxxx-1.png` → `清稿\Q-xxxxxxxx-1.png`；`.png`/`.jpg` 等常见格式均可，文件名保持一致）。**不要覆盖 `原图/`。**
+
+3. **出对照并核对**：脚本的 `batch` 已支持直接读 `figures-export` 的 `manifest.json`：
+
+```powershell
+python scripts/figure_compare.py batch --manifest "D:\配图清稿\五年级数学\manifest.json" --out "D:\配图清稿\五年级数学\批量对照表.png"
+```
+
+逐张按下方「核对表」检查；有违规新增的按「点名复跑」重做，不交付不合格清稿。
+
+4. **先预览回填**（默认不写题库）：
+
+```powershell
+tiyouju figures-apply --manifest "D:\配图清稿\五年级数学\manifest.json"
+```
+
+会列出可替换几张、未变化几张、缺图或格式无效几张；同一题多张图会合并在一个版本里替换。MCP 对应 `apply_question_figures`（默认 `apply=false` 只预览）。只回填其中几张时可加 `--only Q-xxxxxxxx-1`（可多次）。
+
+5. **用户确认后再写回**：
+
+```powershell
+tiyouju figures-apply --manifest "D:\配图清稿\五年级数学\manifest.json" --apply
+```
+
+- 已入库题会生成新的题库版本（旧版本保留，新图冻进新版本），并保留原图注、原槽位和版式；不改题干/选项/答案。替换完成后返回每题的新 `publication_id` 和新短编号，结果同时写入清单同级的 `apply-result.json`。
+- 如果导出后题库里的配图被改过，`figures-apply` 会报「配图在导出后变了 / 已过期」并跳过该题；重新 `figures-export` 拿新清单再回填，别强写。
+- 未改动的图片（哈希与原图相同）会自动跳过，不会白白生成新版本。
+- 写回后可再用 `tiyouju detail <新编号>` 或 `tiyouju figures-export --question <新编号>` 确认新配图。
+
 ## 写回题库（用户确认后再做）
 
-用户看过对照图并明确要求把清稿图换进题卡时，用 `figures` 的本地图片换图能力：
+单题、或手头已有 `清稿\q98_清稿.png` 时，继续用 `figures` 的本地图片换图能力（文件夹/多题批量优先用上一节的 `figures-apply`）：
 
 ```powershell
 # 替换第 1 张配图（序号按 show 显示的配图顺序；保留原槽位、图注和版式）

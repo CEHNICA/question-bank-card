@@ -19,6 +19,7 @@ from core import (
     library_job_control,
     library_jobs,
     preferences,
+    recrop_jobs,
     region_reads,
 )
 from core.account_pool import lease_priority, reset_account_pools
@@ -244,6 +245,25 @@ def figure_job_lane(stop: threading.Event, interval: float = 1.0) -> None:
             stop.wait(interval)
 
 
+def recrop_job_lane(stop: threading.Event, interval: float = 0.5) -> None:
+    """重框裁剪后的 AI 重识：网页排队，这里持密钥执行，人在面板前等着。"""
+    logger = logging.getLogger("core")
+    while not stop.is_set():
+        worked = 0
+        try:
+            close_old_connections()
+            if recrop_jobs.pending():
+                if settings_pending():
+                    apply_saved_settings()
+                worked = recrop_jobs.process_pending()
+        except Exception:  # the lane must never take the worker down
+            logger.exception("recrop job lane error")
+        finally:
+            close_old_connections()
+        if not worked:
+            stop.wait(interval)
+
+
 def claim_for_main_lane(paper) -> bool:
     """The main lane takes a paper unless another lane has it or is mid-read.
 
@@ -383,6 +403,7 @@ class Command(BaseCommand):
             library_jobs.recover_interrupted()
             figure_jobs.recover_interrupted()
             region_reads.recover_interrupted()
+            recrop_jobs.recover_interrupted()
             # 题卡这一路以前没有：上一轮识读死在写结果那一步时，题卡会永远停在
             # 「正在识读」，界面上一直转圈，还没有一句能说的话。
             recover_interrupted_readings()
@@ -397,6 +418,7 @@ class Command(BaseCommand):
             threading.Thread(target=overlap_lane, args=(stop,), name="overlap-lane", daemon=True).start()
             threading.Thread(target=library_job_lane, args=(stop,), name="library-job-lane", daemon=True).start()
             threading.Thread(target=figure_job_lane, args=(stop,), name="figure-job-lane", daemon=True).start()
+            threading.Thread(target=recrop_job_lane, args=(stop,), name="recrop-job-lane", daemon=True).start()
         try:
             while True:
                 close_old_connections()
@@ -432,6 +454,10 @@ class Command(BaseCommand):
                     if region_reads.pending():
                         apply_saved_settings()
                         if region_reads.process_pending():
+                            worked = True
+                    if recrop_jobs.pending():
+                        apply_saved_settings()
+                        if recrop_jobs.process_pending():
                             worked = True
                     if once and intake_agent.process_next():
                         worked = True

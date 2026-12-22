@@ -835,6 +835,27 @@ class RegionRead(models.Model):
         ordering = ["created_at"]
 
 
+class RecropOcrJob(models.Model):
+    """重框裁剪后的 AI 重识任务：网页进程排队，后台工作者持密钥执行。"""
+
+    class Status(models.TextChoices):
+        QUEUED = "queued", "排队中"
+        RUNNING = "running", "进行中"
+        DONE = "done", "完成"
+        FAILED = "failed", "失败"
+
+    publication = models.ForeignKey(PublishedQuestion, on_delete=models.CASCADE, related_name="recrop_ocr_jobs")
+    payload = models.JSONField(default=dict, blank=True)
+    status = models.CharField(max_length=8, choices=Status.choices, default=Status.QUEUED, db_index=True)
+    result = models.JSONField(default=dict, blank=True)
+    error = models.CharField(max_length=300, blank=True, default="")
+    created_at = models.DateTimeField(auto_now_add=True)
+    updated_at = models.DateTimeField(auto_now=True)
+
+    class Meta:
+        ordering = ["created_at"]
+
+
 class FigureJob(models.Model):
     """持久化的单题后台配图任务（文字先出、配图后置过滤与绑定）。"""
 

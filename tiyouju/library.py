@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import re
 import urllib.error
 import urllib.parse
 import urllib.request
@@ -23,6 +24,8 @@ def cmd_library(client: Client, args) -> dict:
         query["q"] = " ".join(args.keywords)
     if args.paper:
         query["document"] = find_paper(client, args.paper)["id"]
+    if getattr(args, "folder", None):
+        query["mobile_folder"] = resolve_folder_ref(client, args.folder)["id"]
     if args.type:
         query["type"] = args.type
     if args.review:
@@ -38,28 +41,32 @@ def cmd_library(client: Client, args) -> dict:
     if getattr(args, "exclude_used_days", None):
         query["exclude_used_days"] = str(max(1, int(args.exclude_used_days)))
     result = client.get("/api/library?" + urllib.parse.urlencode(query))
-    items = [
-        {
-            "id": item["id"],
-            "short_id": item.get("short_id") or f"Q-{str(item['id']).replace('-', '')[:8].lower()}",
-            "source": item.get("source_filename"),
-            "number": item.get("number"),
-            "type": item.get("question_type"),
-            "version": item.get("version"),
-            "review": (item.get("review") or {}).get("source", "human"),
-            "origin": item.get("origin") or "",
-            "links": item.get("links") or [],
-            "display_name": item.get("display_name") or "",
-            "note": item.get("note") or "",
-            "section": (item.get("content") or {}).get("section", ""),
-            "stem": (item.get("content") or {}).get("stem", ""),
-            "options": (item.get("content") or {}).get("options") or {},
-            "answer": (item.get("content") or {}).get("answer", ""),
-            "tags": item.get("tags") or [],
-            "subquestions": item.get("subquestions") or 0,
-        }
-        for item in result.get("items", [])
-    ]
+    items = []
+    for item in result.get("items", []):
+        content = item.get("content") or {}
+        figures = [figure for figure in (content.get("figures") or []) if isinstance(figure, dict)]
+        items.append(
+            {
+                "id": item["id"],
+                "short_id": item.get("short_id") or f"Q-{str(item['id']).replace('-', '')[:8].lower()}",
+                "source": item.get("source_filename"),
+                "number": item.get("number"),
+                "type": item.get("question_type"),
+                "version": item.get("version"),
+                "review": (item.get("review") or {}).get("source", "human"),
+                "origin": item.get("origin") or "",
+                "links": item.get("links") or [],
+                "display_name": item.get("display_name") or "",
+                "note": item.get("note") or "",
+                "section": content.get("section", ""),
+                "stem": content.get("stem", ""),
+                "options": content.get("options") or {},
+                "answer": content.get("answer", ""),
+                "tags": item.get("tags") or [],
+                "subquestions": item.get("subquestions") or 0,
+                "figure_count": len(figures),
+            }
+        )
     return {
         "total": result.get("total", 0),
         "offset": result.get("offset", 0),
@@ -77,8 +84,9 @@ def show_library(result: dict) -> str:
         review = "（AI 审核）" if item["review"] == "ai" else ""
         origin = f"〔{item['origin']}〕" if item.get("origin") else ""
         sid = item.get("short_id") or f"Q-{str(item['id']).replace('-', '')[:8].lower()}"
+        figure_note = f"（配图 {item['figure_count']} 张）" if item.get("figure_count") else ""
         lines.append(
-            f"  [{sid}] {item['source']} 第 {item['number']} 题{review}{origin}：{first_line(item['stem'], 50)}"
+            f"  [{sid}] {item['source']} 第 {item['number']} 题{review}{origin}{figure_note}：{first_line(item['stem'], 50)}"
         )
         if item.get("tags"):
             lines.append(f"      知识点：{'、'.join(item['tags'])}")
@@ -100,6 +108,75 @@ def resolve_publication_id(client: Client, ref: str) -> str:
     if not pub_id:
         raise CliError(f"未能定位到题目：{text}")
     return pub_id
+
+
+def resolve_folder_ref(client: Client, ref: str) -> dict:
+    """把文件夹名称/ID、试卷或教材名称解析为 /api/library 的 mobile_folder 参数。
+
+    支持：
+    - 我的文件夹的原始 ID（也接受带 userfolder: 前缀）
+    - 我的文件夹名称（重名时列出候选，要求改用 ID）
+    - 试卷/教材的节点 ID：paper:<id> / book:<id>
+    - 试卷/教材的完整名称（重名时列出候选）
+    """
+    raw = str(ref or "").strip()
+    if not raw:
+        raise CliError("请提供题库文件夹名称或 ID。")
+    if raw.startswith(("paper:", "book:")):
+        return {"id": raw, "name": raw, "kind": "document"}
+    lookup = raw.split(":", 1)[1].strip() if raw.startswith("userfolder:") else raw
+    folders_payload = client.get("/api/library/folders")
+    folders = [item for item in (folders_payload.get("user_folders") or []) if isinstance(item, dict)]
+    by_id = [item for item in folders if str(item.get("id") or "") == lookup]
+    if len(by_id) == 1:
+        return {"id": str(by_id[0]["id"]), "name": str(by_id[0].get("name") or lookup), "kind": "folder"}
+    by_name = [item for item in folders if str(item.get("name") or "").strip() == lookup]
+    if len(by_name) == 1:
+        return {"id": str(by_name[0]["id"]), "name": str(by_name[0].get("name") or lookup), "kind": "folder"}
+    if len(by_name) > 1:
+        candidates = "、".join(f"{item.get('name')}（ID {item.get('id')}）" for item in by_name)
+        raise CliError(f"有多个同名文件夹：{candidates}；请改用文件夹 ID。")
+    segments = [part.strip() for part in re.split(r"[/>]+", lookup) if part.strip()]
+    if len(segments) >= 2:
+        by_id_map = {str(item.get("id") or ""): item for item in folders}
+        by_path = []
+        for item in folders:
+            chain = []
+            cursor = item
+            visited = set()
+            while isinstance(cursor, dict):
+                folder_id = str(cursor.get("id") or "")
+                if not folder_id or folder_id in visited:
+                    break
+                visited.add(folder_id)
+                chain.append(str(cursor.get("name") or "").strip())
+                cursor = by_id_map.get(str(cursor.get("parentId") or ""))
+            chain.reverse()
+            if chain[-len(segments) :] == segments:
+                by_path.append(item)
+        if len(by_path) == 1:
+            return {"id": str(by_path[0]["id"]), "name": str(by_path[0].get("name") or lookup), "kind": "folder"}
+        if len(by_path) > 1:
+            candidates = "、".join(f"{item.get('name')}（ID {item.get('id')}）" for item in by_path)
+            raise CliError(f"有多条同名文件夹路径：{candidates}；请改用文件夹 ID。")
+    paper_items = client.get("/api/papers").get("papers") or []
+    paper_matches = [
+        item for item in paper_items if isinstance(item, dict) and str(item.get("name") or "").strip() == lookup
+    ]
+    if len(paper_matches) == 1:
+        paper = paper_matches[0]
+        prefix = "book" if str(paper.get("material_type") or "") == "book" else "paper"
+        return {"id": f"{prefix}:{paper['id']}", "name": str(paper.get("name") or lookup), "kind": "document"}
+    if len(paper_matches) > 1:
+        candidates = "、".join(
+            f"{paper.get('name')}（{paper.get('material_type') or 'exam'} ID {paper.get('id')}）"
+            for paper in paper_matches
+        )
+        raise CliError(f"有多个同名试卷/教材：{candidates}；请改用 paper:<id> 或 book:<id>。")
+    raise CliError(
+        f"找不到题库文件夹“{raw}”。先用 `tiyouju folders list` 查看文件夹名称和 ID，"
+        "或按 “上级文件夹/子文件夹” 写路径，或传 paper:<id>/book:<id>。"
+    )
 
 
 def _link_payload(values) -> list[dict]:

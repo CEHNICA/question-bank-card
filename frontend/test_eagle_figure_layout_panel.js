@@ -46,7 +46,21 @@ assert.match(html, /data-figure-multi="stack"/);
 assert.match(html, /function openFigureLayoutMenu\(e, key, docId, number\)/);
 assert.match(html, /eagle-q-figure-layoutable/);
 
-// 6. 图上要能右键
-assert.match(html, /oncontextmenu="openFigureLayoutMenu\(event,/);
+// 5.1 调大小按钮只锚定图片本体：贴图片右下角，悬停图片才出现，不随整行全宽容器飘到卡片右侧
+assert.match(html, /class="eagle-q-fig-media"/);
+assert.match(html, /\.eagle-q-fig-media:hover \.eagle-fig-resize-chip/);
+assert.doesNotMatch(html, /\.eagle-q-figure-layoutable:hover \.eagle-fig-resize-chip/);
+assert.match(html, /@media print \{ \.eagle-fig-resize-chip \{ display: none !important; \} \}/);
+
+// 6. 图上要能右键/双击、点调大小按钮开菜单，但题面 HTML 会被净化器删掉所有 on* 属性，
+//    所以必须用 data-* 标记 + document 事件委托，不能依赖 inline onclick/oncontextmenu。
+assert.match(html, /data-fig-layout-key="\$\{escapeHtml\(key\)\}"/);
+assert.match(html, /data-fig-resize-chip="1"/);
+assert.match(html, /ev\.target\.closest\('\.eagle-fig-resize-chip'\)/);
+assert.match(html, /addEventListener\('contextmenu', \(ev\) => \{/);
+assert.match(html, /addEventListener\('dblclick', \(ev\) => \{/);
+assert.doesNotMatch(html, /oncontextmenu="openFigureLayoutMenu\(event,/);
+assert.doesNotMatch(html, /ondblclick="openFigureLayoutMenu\(event,/);
+assert.doesNotMatch(html, /onclick="openFigureLayoutMenu\(event,/);
 
 console.log("配图排布面板：OK");

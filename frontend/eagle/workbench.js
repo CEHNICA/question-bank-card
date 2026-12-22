@@ -553,30 +553,39 @@
       if (e) { e.preventDefault(); e.stopPropagation(); }
       const menuEl = document.getElementById('eagleContextMenu');
       if (!menuEl) return;
-      const host = e && (
-        (e.currentTarget && typeof e.currentTarget.closest === 'function' && e.currentTarget.closest('[data-pub-id]'))
-        || (e.target && typeof e.target.closest === 'function' && e.target.closest('[data-pub-id]'))
-      );
+      const pickHost = (node) => (node && typeof node.closest === 'function'
+        ? node.closest('.eagle-q-figure-layoutable[data-fig-layout-key], .eagle-q-figure-layoutable[data-pub-id], [data-pub-id]')
+        : null);
+      const host = e && (pickHost(e.currentTarget) || pickHost(e.target));
       const pubId = host?.dataset?.pubId || '';
       const figIndex = host?.dataset?.figIndex !== undefined && host.dataset.figIndex !== ''
         ? Number(host.dataset.figIndex) : -1;
+      // 题面 HTML 会过净化器（所有 on* 属性被删），入口统一走事件委托；
+      // 布局 key / 文档 / 题号从 data-* 取，兼容直接传参调用。
+      const layoutKey = key || host?.dataset?.figLayoutKey || '';
+      if (!layoutKey) return;
+      const layoutDocId = (docId != null && docId !== '') ? String(docId) : (host?.dataset?.figDocId || '');
+      const layoutNumber = (number != null && number !== '') ? String(number) : (host?.dataset?.figNumber || '');
       const q = pubId ? questionsData.find(item => String(item.id) === pubId || String(item.publicationId || '') === pubId) : null;
       const fig = (q && Array.isArray(q.rawFigures) && figIndex >= 0) ? q.rawFigures[figIndex] : null;
       const curW = (fig && fig.width_mm != null && Number.isFinite(Number(fig.width_mm)))
         ? Math.round(Number(fig.width_mm) * 10) / 10 : null;
       const sliderVal = curW != null ? Math.round(curW) : 80;
       const safePub = escapeInlineJsArg(pubId);
+      const safeKey = escapeInlineJsArg(layoutKey);
+      const safeDoc = escapeInlineJsArg(layoutDocId);
+      const safeNum = escapeInlineJsArg(layoutNumber);
 
       const store = readJsonStore(EAGLE_FIGURE_LAYOUT_KEY);
-      const current = store[key] || (fig ? figureLayoutOf(fig, docId, number) : readFigureLayoutDefault());
+      const current = store[layoutKey] || (fig ? figureLayoutOf(fig, layoutDocId, layoutNumber) : readFigureLayoutDefault());
       const items = FIGURE_LAYOUTS.map(item => `
-        <div data-ctx-item="1" onclick="setFigureLayoutForWithSync('${key}', '${item.key}', '${safePub}', ${figIndex}); hideEagleContextMenu();"
+        <div data-ctx-item="1" onclick="setFigureLayoutForWithSync('${safeKey}', '${item.key}', '${safePub}', ${figIndex}); hideEagleContextMenu();"
              class="flex items-center gap-2 px-2.5 py-1.5 rounded text-slate-700 hover:bg-emerald-50 hover:text-emerald-800 cursor-pointer transition-colors"
              title="${escapeHtml(item.hint)}">
           <span class="text-sm shrink-0">${item.key === current ? '●' : '○'}</span><span class="truncate">${item.label}</span>
         </div>`).join('');
       const multiItems = FIGURE_MULTIS.map(item => `
-        <div data-ctx-item="1" onclick="setFigureMultiFor('${docId || ''}', '${number == null ? '' : number}', '${item.key}'); hideEagleContextMenu();"
+        <div data-ctx-item="1" onclick="setFigureMultiFor('${safeDoc}', '${safeNum}', '${item.key}'); hideEagleContextMenu();"
              class="flex items-center gap-2 px-2.5 py-1.5 rounded text-slate-700 hover:bg-emerald-50 hover:text-emerald-800 cursor-pointer transition-colors"
              title="${escapeHtml(item.hint)}">
           <span class="text-sm shrink-0">${item.key === 'grid' ? '▦' : '▤'}</span><span class="truncate">多图${item.label}</span>
@@ -1610,44 +1619,50 @@
       const key = options.figKey || '';
       const pubId = options.pubId || '';
       const figIndex = Number.isInteger(options.figIndex) ? options.figIndex : -1;
-      const docArg = escapeInlineJsArg(options.docId || '');
+      const docId = options.docId || '';
       const numArg = options.number == null ? '' : String(options.number);
-      const ctxAttr = key ? ` oncontextmenu="openFigureLayoutMenu(event, '${key}', '${docArg}', '${numArg}')"` : '';
-      const dblAttr = (key && pubId && figIndex >= 0) ? ` ondblclick="openFigureLayoutMenu(event, '${key}', '${docArg}', '${numArg}')"` : '';
       const alt = `第 ${qNum} 题配图`;
       const caption = typeof f.caption === 'string' ? f.caption.trim() : '';
       const capHtml = caption ? `<div class="eagle-q-figure-caption">${escapeHtml(caption)}</div>` : '';
       const imgAttrs = 'loading="lazy" decoding="async"';
       const customW = f && f.width_mm != null && Number.isFinite(Number(f.width_mm)) && Number(f.width_mm) >= 5 && Number(f.width_mm) <= 178
         ? Math.round(Number(f.width_mm) * 10) / 10 : null;
-      const dataAttrs = (pubId && figIndex >= 0)
+      /* 题面 HTML 会过 sanitizeMathHtml（所有 on* 属性一律删除），所以这里只写 data-*，
+         点击/右键/双击统一由 setupEventListeners 里的 document 事件委托接管。 */
+      const layoutDataAttrs = key
+        ? ` data-fig-layout-key="${escapeHtml(key)}" data-fig-doc-id="${escapeHtml(docId)}" data-fig-number="${escapeHtml(numArg)}"`
+        : '';
+      const dataAttrs = ((pubId && figIndex >= 0)
         ? ` data-pub-id="${escapeHtml(pubId)}" data-fig-index="${figIndex}" data-width-mm="${customW !== null ? customW : ''}"`
-        : '';
+        : '') + layoutDataAttrs;
       const resizeChipHtml = (key && pubId && figIndex >= 0 && options.layout !== 'inline')
-        ? `<button type="button" class="eagle-fig-resize-chip" onclick="openFigureLayoutMenu(event, '${key}', '${docArg}', '${numArg}')" title="调整图片宽度与环绕（也可右键或双击图片）">⤢ ${customW !== null ? `${customW}mm` : '调大小'}</button>`
+        ? `<button type="button" class="eagle-fig-resize-chip" data-fig-resize-chip="1" title="调整图片宽度与环绕（也可右键或双击图片）" aria-haspopup="menu" aria-label="调整配图宽度与环绕，当前${customW !== null ? ` ${customW}mm` : '自动'}">⤢ ${customW !== null ? `${customW}mm` : '调大小'}</button>`
         : '';
+      /* 调整按钮只跟着图片本体走：贴住图片右下角，且只有鼠标移到图片上才浮现，
+         不再相对整行全宽容器定位，避免鼠标停在右侧空白处时卡片边上突然冒出按钮。 */
+      const mediaWrap = (imgTag) => `<span class="eagle-q-fig-media">${resizeChipHtml}${imgTag}</span>`;
       const imgStyleAttr = customW !== null ? ` style="width:${customW}mm;max-width:100%;max-height:none;height:auto;"` : '';
       const alignStyleAttr = (!options.layout || options.layout === 'block' || options.layout === 'auto') && f && (f.align === 'left' || f.align === 'center' || f.align === 'right')
         ? ` style="text-align:${f.align};"` : '';
       if (options.layout === 'inline') {
-        return `<span class="eagle-q-figure eagle-q-figure-inline eagle-q-figure-layoutable"${dataAttrs}${ctxAttr}${dblAttr}><img src="${escapeHtml(imgUrl)}" alt="${alt}" ${imgAttrs}${imgStyleAttr} /></span>`;
+        return `<span class="eagle-q-figure eagle-q-figure-inline eagle-q-figure-layoutable"${dataAttrs}><img src="${escapeHtml(imgUrl)}" alt="${alt}" ${imgAttrs}${imgStyleAttr} /></span>`;
       }
       if (options.layout === 'float') {
-        return `<div class="my-3 eagle-q-figure eagle-q-figure-anchor eagle-q-figure-layoutable"${dataAttrs}${ctxAttr}${dblAttr}>${resizeChipHtml}<img src="${escapeHtml(imgUrl)}" alt="${alt}" ${imgAttrs}${imgStyleAttr} />${capHtml}</div>`;
+        return `<div class="my-3 eagle-q-figure eagle-q-figure-anchor eagle-q-figure-layoutable"${dataAttrs}>${mediaWrap(`<img src="${escapeHtml(imgUrl)}" alt="${alt}" ${imgAttrs}${imgStyleAttr} />`)}${capHtml}</div>`;
       }
       if (options.layout === 'float-left') {
-        return `<div class="my-3 eagle-q-figure eagle-q-figure-anchor is-left eagle-q-figure-layoutable"${dataAttrs}${ctxAttr}${dblAttr}>${resizeChipHtml}<img src="${escapeHtml(imgUrl)}" alt="${alt}" ${imgAttrs}${imgStyleAttr} />${capHtml}</div>`;
+        return `<div class="my-3 eagle-q-figure eagle-q-figure-anchor is-left eagle-q-figure-layoutable"${dataAttrs}>${mediaWrap(`<img src="${escapeHtml(imgUrl)}" alt="${alt}" ${imgAttrs}${imgStyleAttr} />`)}${capHtml}</div>`;
       }
       if (options.layout === 'block') {
-        return `<div class="eagle-q-figure eagle-q-figure-block eagle-q-figure-layoutable"${alignStyleAttr}${dataAttrs}${ctxAttr}${dblAttr}>${resizeChipHtml}<img src="${escapeHtml(imgUrl)}" alt="${alt}" ${imgAttrs}${imgStyleAttr} />${capHtml}</div>`;
+        return `<div class="eagle-q-figure eagle-q-figure-block eagle-q-figure-layoutable"${alignStyleAttr}${dataAttrs}>${mediaWrap(`<img src="${escapeHtml(imgUrl)}" alt="${alt}" ${imgAttrs}${imgStyleAttr} />`)}${capHtml}</div>`;
       }
       if (options.layout === 'behind') {
-        return `<div class="eagle-q-figure eagle-q-figure-behind eagle-q-figure-layoutable"${dataAttrs}${ctxAttr}${dblAttr}>${resizeChipHtml}<img src="${escapeHtml(imgUrl)}" alt="${alt}" ${imgAttrs}${imgStyleAttr} />${capHtml}</div>`;
+        return `<div class="eagle-q-figure eagle-q-figure-behind eagle-q-figure-layoutable"${dataAttrs}>${mediaWrap(`<img src="${escapeHtml(imgUrl)}" alt="${alt}" ${imgAttrs}${imgStyleAttr} />`)}${capHtml}</div>`;
       }
       if (options.anchored) {
-        return `<div class="my-3 eagle-q-figure eagle-q-figure-anchor eagle-q-figure-layoutable"${dataAttrs}${ctxAttr}${dblAttr}>${resizeChipHtml}<img src="${escapeHtml(imgUrl)}" alt="${alt}" ${imgAttrs}${imgStyleAttr} />${capHtml}</div>`;
+        return `<div class="my-3 eagle-q-figure eagle-q-figure-anchor eagle-q-figure-layoutable"${dataAttrs}>${mediaWrap(`<img src="${escapeHtml(imgUrl)}" alt="${alt}" ${imgAttrs}${imgStyleAttr} />`)}${capHtml}</div>`;
       }
-      return `<div class="my-3 eagle-q-figure eagle-q-figure-layoutable"${alignStyleAttr}${dataAttrs}${ctxAttr}${dblAttr}>${resizeChipHtml}<img src="${escapeHtml(imgUrl)}" alt="${alt}" ${imgAttrs}${imgStyleAttr} class="${customW !== null ? 'max-w-full' : 'max-h-56 max-w-full'} inline-block rounded-lg border border-slate-200 bg-white p-1.5 shadow-2xs" />${capHtml}</div>`;
+      return `<div class="my-3 eagle-q-figure eagle-q-figure-layoutable"${alignStyleAttr}${dataAttrs}>${mediaWrap(`<img src="${escapeHtml(imgUrl)}" alt="${alt}" ${imgAttrs}${imgStyleAttr} class="${customW !== null ? 'max-w-full' : 'max-h-56 max-w-full'} inline-block rounded-lg border border-slate-200 bg-white p-1.5 shadow-2xs" />`)}${capHtml}</div>`;
     }
 
     /* 多张题面图排成网格：书上这些图本来就是横排一行，竖着摞起来会占掉大半屏，
@@ -17802,6 +17817,31 @@
           }
         });
       }
+
+      // 配图尺寸/环绕入口统一走事件委托：题面 HTML 会过 sanitizeMathHtml，
+      // 里面所有 on* 属性都会被净化器删掉，不能再靠 inline onclick/oncontextmenu。
+      document.addEventListener('click', (ev) => {
+        const chip = ev.target && typeof ev.target.closest === 'function'
+          ? ev.target.closest('.eagle-fig-resize-chip') : null;
+        if (!chip) return;
+        const host = chip.closest('.eagle-q-figure-layoutable[data-fig-layout-key]');
+        if (!host) return;
+        ev.preventDefault();
+        ev.stopPropagation();
+        openFigureLayoutMenu(ev, host.dataset.figLayoutKey || '', host.dataset.figDocId || '', host.dataset.figNumber || '');
+      }, true);
+      document.addEventListener('contextmenu', (ev) => {
+        const host = ev.target && typeof ev.target.closest === 'function'
+          ? ev.target.closest('.eagle-q-figure-layoutable[data-fig-layout-key]') : null;
+        if (!host) return;
+        openFigureLayoutMenu(ev, host.dataset.figLayoutKey || '', host.dataset.figDocId || '', host.dataset.figNumber || '');
+      }, true);
+      document.addEventListener('dblclick', (ev) => {
+        const host = ev.target && typeof ev.target.closest === 'function'
+          ? ev.target.closest('.eagle-q-figure-layoutable[data-fig-layout-key]') : null;
+        if (!host) return;
+        openFigureLayoutMenu(ev, host.dataset.figLayoutKey || '', host.dataset.figDocId || '', host.dataset.figNumber || '');
+      }, true);
 
       document.addEventListener('paste', (e) => {
         const t = e.target;
