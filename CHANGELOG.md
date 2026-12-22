@@ -3,6 +3,12 @@
 这里记录源码改动；可下载安装包的版本以 [Releases](https://github.com/CEHNICA/question-bank-card/releases) 为准。
 
 
+## 3.8.1
+
+- 修复软件图标：安装包、程序 exe、任务栏/桌面快捷方式、系统托盘与启动画面统一改用新的「松绿底 + 米白试卷 + 松绿路径」品牌图标，替换旧版绿底对勾图标。
+- 同步更新前端 favicon、官网、社区、技能包与 Open Graph 分享封面；同时修正 `docs/assets/brand/app-icon-1024.png` 底部被裁切的问题。
+- 新增图标回归检查：确认各尺寸 ICO / PNG 四角透明，并校验松绿品牌底与米白试卷配色，防止旧图标回退。
+
 ## 3.7.3
 
 - 新增官网模型目录 `https://tiyouju.com/api/model-catalog`：客户端启动与过期时自动刷新，支持本地缓存和安装包内置快照兜底，断网或接口异常仍可正常使用。
