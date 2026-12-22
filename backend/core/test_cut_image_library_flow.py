@@ -129,13 +129,13 @@ class CutImageLibraryFlowTests(TestCase):
         self.assertFalse(text_unknown.approved)
 
     def test_waiting_and_failed_auto_cards_can_recover_as_source_image(self):
-        common = dict(
-            paper=self.paper,
-            group=self.group,
-            question_type="unknown",
-            regions=[{"page_idx": 0, "bbox": [50, 50, 500, 300]}],
-            regions_auto=[{"page_idx": 0, "bbox": [50, 50, 500, 300]}],
-        )
+        common = {
+            "paper": self.paper,
+            "group": self.group,
+            "question_type": "unknown",
+            "regions": [{"page_idx": 0, "bbox": [50, 50, 500, 300]}],
+            "regions_auto": [{"page_idx": 0, "bbox": [50, 50, 500, 300]}],
+        }
         waiting = Question.objects.create(
             **common,
             number=10,
@@ -172,9 +172,7 @@ class CutImageLibraryFlowTests(TestCase):
 
             approve = self._post(f"/api/questions/{question.pk}/approve", {"approved": True})
             self.assertEqual(approve.status_code, 200, approve.content)
-            publication = PublishedQuestion.objects.get(
-                question=question, status=PublishedQuestion.Status.PUBLISHED
-            )
+            publication = PublishedQuestion.objects.get(question=question, status=PublishedQuestion.Status.PUBLISHED)
             self.assertEqual(publication.content.get("body_mode"), "source_image")
 
     def test_manual_recovery_requires_valid_region(self):
