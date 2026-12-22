@@ -462,30 +462,42 @@
                 <span id="pillBadgeTag" class="hidden min-w-[16px] h-4 px-1 rounded-full bg-emerald-500 text-white text-[10px] font-bold leading-none inline-flex items-center justify-center"></span>
                 <svg class="w-3 h-3 text-slate-400" fill="none" viewBox="0 0 24 24" stroke="currentColor"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M19 9l-7 7-7-7"/></svg>
               </button>
-              <div id="dropdownTag" onclick="event.stopPropagation()" class="hidden dropdown-menu absolute left-0 top-full mt-1.5 w-80 rounded-xl bg-white border border-slate-200 shadow-2xl p-3 z-50 space-y-2.5 text-xs">
-                <div class="flex items-center justify-between border-b border-slate-100 pb-2">
-                  <span class="font-bold text-slate-800">标签多维过滤</span>
-                  <div class="flex items-center rounded-md bg-slate-100 p-0.5 text-[11px]">
-                    <button id="dropTagAnd" onclick="setTagLogic('and')" class="px-2 py-0.5 rounded bg-white text-slate-900 font-bold shadow-2xs">AND (全含)</button>
-                    <button id="dropTagOr" onclick="setTagLogic('or')" class="px-2 py-0.5 rounded text-slate-500 hover:text-slate-800">OR (任一)</button>
-                  </div>
+              <div id="dropdownTag" onclick="event.stopPropagation()" onkeydown="if(event.key==='Escape'){event.preventDefault();event.stopPropagation();this.classList.add('hidden')}" class="hidden dropdown-menu absolute left-0 top-full mt-1.5 z-50">
+                <div class="tag-picker-head">
+                  <svg class="tag-picker-search-icon" width="15" height="15" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" aria-hidden="true"><circle cx="7" cy="7" r="4.2"/><path d="m10.2 10.2 3 3"/></svg>
+                  <input
+                    id="dropTagSearchInput"
+                    aria-label="搜索标签"
+                    oninput="renderTagFilterDropdownList()"
+                    type="text"
+                    placeholder="搜索标签"
+                    autocomplete="off"
+                  >
+                  <span class="tag-picker-logic-label">逻辑</span>
+                  <button id="dropTagAnd" type="button" onclick="setTagLogic('and')" title="同时包含（AND）" aria-label="同时包含" class="tag-picker-logic-btn is-active">
+                    <svg width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linejoin="round" aria-hidden="true"><rect x="2.5" y="2.5" width="7.5" height="7.5" rx="1.6"/><rect x="6" y="6" width="7.5" height="7.5" rx="1.6"/></svg>
+                  </button>
+                  <button id="dropTagOr" type="button" onclick="setTagLogic('or')" title="任一（OR）" aria-label="任一" class="tag-picker-logic-btn">
+                    <svg width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linejoin="round" aria-hidden="true"><rect x="2.5" y="3.5" width="5" height="9" rx="1.4"/><rect x="8.5" y="3.5" width="5" height="9" rx="1.4"/></svg>
+                  </button>
                 </div>
-                <input
-                  id="dropTagSearchInput"
-                  aria-label="搜索标签"
-                  oninput="renderTagFilterDropdownList()"
-                  type="text"
-                  placeholder="搜索标签 (按住 Alt 点击设为排除)..."
-                  class="w-full px-2.5 py-1 text-xs rounded-md border border-slate-200 bg-slate-50 focus:bg-white focus:outline-hidden focus:border-emerald-500"
-                >
-                <div class="pt-0.5 pb-1.5 border-b border-slate-100 space-y-1">
-                  <div class="flex items-center justify-between text-[10px] text-slate-400">
-                    <span class="font-bold">按打标时长筛选</span>
-                    <button type="button" onclick="setTagAgePreset('')" class="hover:text-rose-600 cursor-pointer">清除</button>
+                <div class="tag-picker-body">
+                  <div class="tag-picker-side">
+                    <button id="dropTagViewAll" type="button" onclick="setTagFilterView('all')" class="tag-picker-view-btn is-active">
+                      <span>全部</span><span id="dropTagAllCount" class="tag-picker-view-count"></span>
+                    </button>
+                    <button id="dropTagViewSelected" type="button" onclick="setTagFilterView('selected')" class="tag-picker-view-btn">
+                      <span>已选</span><span id="dropTagSelectedCount" class="tag-picker-view-count"></span>
+                    </button>
                   </div>
-                  <div id="dropTagAgeRow" class="flex flex-wrap gap-1"></div>
+                  <div id="dropTagListContainer" class="tag-picker-list"></div>
                 </div>
-                <div id="dropTagListContainer" class="max-h-56 overflow-y-auto space-y-2 pr-1"></div>
+                <div class="tag-picker-foot">
+                  <span>选择 <kbd>左键</kbd></span>
+                  <span>排除 <kbd>右键</kbd></span>
+                  <button type="button" onclick="clearTagFilters()" class="tag-picker-clear">清除</button>
+                  <span class="tag-picker-esc">关闭 <kbd>Esc</kbd></span>
+                </div>
               </div>
             </div>
 

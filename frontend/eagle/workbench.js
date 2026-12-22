@@ -16039,14 +16039,19 @@
 
 
     // ---- 死按钮修复：标签 AND / OR 逻辑切换 ----
-    function setTagLogic(logic) {
-      filterState.tagLogic = (logic === 'or') ? 'or' : 'and';
+    function syncTagLogicButtons() {
       const andBtn = document.getElementById('dropTagAnd');
       const orBtn = document.getElementById('dropTagOr');
-      const activeCls = 'px-2 py-0.5 rounded bg-white text-slate-900 font-bold shadow-2xs';
-      const idleCls = 'px-2 py-0.5 rounded text-slate-500 hover:text-slate-800';
-      if (andBtn) andBtn.className = filterState.tagLogic === 'and' ? activeCls : idleCls;
-      if (orBtn) orBtn.className = filterState.tagLogic === 'or' ? activeCls : idleCls;
+      for (const [btn, key] of [[andBtn, 'and'], [orBtn, 'or']]) {
+        if (!btn) continue;
+        btn.className = 'tag-picker-logic-btn' + (filterState.tagLogic === key ? ' is-active' : '');
+        btn.setAttribute('aria-pressed', String(filterState.tagLogic === key));
+      }
+    }
+
+    function setTagLogic(logic) {
+      filterState.tagLogic = (logic === 'or') ? 'or' : 'and';
+      syncTagLogicButtons();
       renderInlineActiveChips();
       applyFilters();
     }
@@ -16853,51 +16858,83 @@
       applyFilters();
     }
 
+    let tagFilterView = 'all';
+
+    function setTagFilterView(view) {
+      tagFilterView = view === 'selected' ? 'selected' : 'all';
+      renderTagFilterDropdownList();
+    }
+
+    function clearTagFilters() {
+      filterState.selectedTagIds = [];
+      filterState.excludedTagIds = [];
+      filterState.tagAgePreset = '';
+      renderTagAgeFilterRow();
+      renderTagFilterDropdownList();
+      updateFilterPillBadges();
+      applyFilters();
+    }
+
+    function handleTagFilterContext(tagId, e) {
+      if (e) {
+        e.preventDefault();
+        e.stopPropagation();
+      }
+      handleTagFilterClick(tagId, { altKey: true, stopPropagation() {} });
+    }
+
     function renderTagFilterDropdownList() {
       const container = document.getElementById('dropTagListContainer');
       if (!container) return;
-      // 搜索框 oninput 会进这里。分组对象只留了 id/name，拼音和别名在目录上，
-      // 不读输入框、不回目录查的话，打「空间」列表还是整份考点。
+      // 搜索框 oninput 会进这里：直接读输入框，匹配名称、别名、拼音。
       const searchEl = document.getElementById('dropTagSearchInput');
       const query = searchEl ? String(searchEl.value || '') : '';
-      const catalogueById = new Map((Array.isArray(tagCatalogue) ? tagCatalogue : []).map(t => [t.id, t]));
-      const sections = [];
-      tagGroupsData.forEach(g => {
-        const tags = (g.tags || []).filter(t => matchTagByQuery(catalogueById.get(t.id) || t, query));
-        if (!tags.length) return;
-        sections.push(`
-        <div class="mb-2">
-          <div class="text-[10px] font-bold text-slate-400 mb-1">${escapeHtml(g.name)}</div>
-          <div class="flex flex-wrap gap-1">
-            ${tags.map(t => {
-              const picked = filterState.selectedTagIds.includes(t.id);
-              const banned = filterState.excludedTagIds.includes(t.id);
-              const cls = picked
-                ? 'bg-emerald-500 border-emerald-500 text-white'
-                : (banned
-                  ? 'bg-rose-50 border-rose-300 text-rose-700 line-through'
-                  : 'bg-white border-slate-200 text-slate-700 hover:border-emerald-400');
-              const tipAttr = (!picked && !banned) ? ' title="Alt + 点击可排除该标签"' : '';
-              return `
-              <button 
-                onclick="handleTagFilterClick('${t.id}', event)"${tipAttr}
-                class="px-2 py-0.5 rounded text-[11px] border cursor-pointer transition-colors ${cls}"
-              >
-                ${escapeHtml(t.name)}
-              </button>`;
-            }).join('')}
-          </div>
-        </div>`);
+      syncTagLogicButtons();
+      const activeTags = (Array.isArray(tagCatalogue) ? tagCatalogue : []).filter(t => t && t.active !== false);
+      const sourceTags = activeTags.length ? activeTags : tagGroupsData.flatMap(g => g.tags || []);
+      const selectedIds = filterState.selectedTagIds || [];
+      const excludedIds = filterState.excludedTagIds || [];
+      const activeCount = new Set([...selectedIds, ...excludedIds]).size;
+      const allCountEl = document.getElementById('dropTagAllCount');
+      const selectedCountEl = document.getElementById('dropTagSelectedCount');
+      if (allCountEl) allCountEl.textContent = String(sourceTags.length);
+      if (selectedCountEl) selectedCountEl.textContent = String(activeCount);
+      const setViewClass = (id, on) => {
+        const el = document.getElementById(id);
+        if (!el) return;
+        el.className = 'tag-picker-view-btn' + (on ? ' is-active' : '');
+        el.setAttribute('aria-pressed', String(on));
+      };
+      setViewClass('dropTagViewAll', tagFilterView === 'all');
+      setViewClass('dropTagViewSelected', tagFilterView === 'selected');
+      const filtered = sourceTags.filter(t => {
+        if (tagFilterView === 'selected' && !selectedIds.includes(t.id) && !excludedIds.includes(t.id)) return false;
+        return matchTagByQuery(t, query);
       });
-      if (!sections.length) {
+      if (!filtered.length) {
         const q = query.trim();
-        container.innerHTML = q
-          ? `<div class="py-6 text-center text-[11px] text-slate-400">没有匹配「${escapeHtml(q)}」的标签</div>`
-          : `<div class="py-6 text-center text-[11px] text-slate-400">还没有标签</div>`;
+        const msg = q
+          ? `没有匹配「${escapeHtml(q)}」的标签`
+          : tagFilterView === 'selected' ? '还没有选择标签' : '还没有标签';
+        container.innerHTML = `<div class="tag-picker-empty">${msg}</div>`;
         return;
       }
-      container.innerHTML = sections.join('');
-
+      container.innerHTML = filtered.map(t => {
+        const picked = selectedIds.includes(t.id);
+        const banned = excludedIds.includes(t.id);
+        const count = Number(t.count ?? t.useCount ?? 0);
+        const stateCls = picked ? ' is-included' : banned ? ' is-excluded' : '';
+        const box = picked
+          ? '<span class="tag-picker-box"><svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="m3.2 8.2 3 3 6.4-6.6"/></svg></span>'
+          : banned
+            ? '<span class="tag-picker-box"><svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M3.5 8h9"/></svg></span>'
+            : '<span class="tag-picker-box"></span>';
+        return `<button type="button" data-tag-id="${t.id}" aria-pressed="${picked}" onclick="handleTagFilterClick('${t.id}', event)" oncontextmenu="handleTagFilterContext('${t.id}', event)" class="tag-picker-row${stateCls}">
+          ${box}
+          <span class="tag-picker-name">${escapeHtml(t.name)}</span>
+          <span class="tag-picker-count">${count}</span>
+        </button>`;
+      }).join('');
       triggerKaTeX(container);
     }
 
@@ -16905,8 +16942,6 @@
       if (e) e.stopPropagation();
       const alt = !!(e && e.altKey);
       if (alt) {
-        // Alt 点击 = 排除。浮层 placeholder 上一直写着这个功能，以前是死的
-        // （handleTagFilterClick 从来没读过 altKey，excludedTagIds 永远是空）。
         const wasExcluded = filterState.excludedTagIds.includes(tagId);
         filterState.excludedTagIds = filterState.excludedTagIds.filter(id => id !== tagId);
         if (!wasExcluded) filterState.excludedTagIds.push(tagId);

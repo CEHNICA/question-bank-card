@@ -54,7 +54,9 @@ test("Eagle UI places exclude-used controls inside #filterPillsPanel and keeps t
   assert.ok(panelSlice.includes('id="pillBtnUsage"'), "filterPillsPanel must include pillBtnUsage");
   assert.ok(panelSlice.includes('id="excludeUsedSelect"'), "filterPillsPanel must contain excludeUsedSelect");
   assert.ok(panelSlice.includes('id="btnUsageHistoryModal"'), "filterPillsPanel must contain btnUsageHistoryModal");
-  assert.ok(panelSlice.includes('id="dropTagAgeRow"'), "dropdownTag must include tag-age preset row");
+  assert.ok(panelSlice.includes('id="dropTagListContainer"'), "dropdownTag must include the compact tag list");
+  assert.ok(panelSlice.includes('id="dropTagSearchInput"'), "dropdownTag must include tag search");
+  assert.equal(panelSlice.includes('id="dropTagAgeRow"'), false, "tag-age presets stay in the tag context menu, not the tag picker");
 
   // 3. Card & right-inspector: left-click filters like Eagle; right-click opens menu; no hover tip
   const cardFn = extractFunctionSource(scriptSrc, "renderSingleQuestionCardHtml");
