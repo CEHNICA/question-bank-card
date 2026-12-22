@@ -638,18 +638,8 @@ class LibraryFoldersAndTagGroupsTests(LiveServerTestCase):
         state = library_folders._load_unlocked()
         state["user_folders"].extend(
             [
-                {
-                    "id": "uf_stale_root",
-                    "name": "旧章节",
-                    "parentId": None,
-                    "questionIds": [str(self.q1.pk), stale_a],
-                },
-                {
-                    "id": "uf_stale_child",
-                    "name": "旧小节",
-                    "parentId": "uf_stale_root",
-                    "questionIds": [stale_b],
-                },
+                {"id": "uf_stale_root", "name": "旧章节", "parentId": None, "questionIds": [str(self.q1.pk), stale_a]},
+                {"id": "uf_stale_child", "name": "旧小节", "parentId": "uf_stale_root", "questionIds": [stale_b]},
             ]
         )
         library_folders._save_unlocked(state)

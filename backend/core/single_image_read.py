@@ -84,7 +84,8 @@ def start(request, paper_id):
             original_digest = _check_original(paper)
             if not vision_ready:
                 raise ContinueCutConflict(
-                    _reader_unavailable_sentence(paper) or "还没有可用的看图读题模型，请先去「设置 → API 配置」填好密钥。",
+                    _reader_unavailable_sentence(paper)
+                    or "还没有可用的看图读题模型，请先去「设置 → API 配置」填好密钥。",
                     "missing_reader",
                 )
 

@@ -29,8 +29,16 @@ class SingleImageReadTests(TestCase):
         setting.enable()
         self.addCleanup(setting.disable)
 
-    def photo_paper(self, *, mode="manual", status=Paper.Status.READY, with_group=True, material_type="exam",
-                    pages=None, archived=False):
+    def photo_paper(
+        self,
+        *,
+        mode="manual",
+        status=Paper.Status.READY,
+        with_group=True,
+        material_type="exam",
+        pages=None,
+        archived=False,
+    ):
         data = jpeg_bytes()
         paper = Paper.objects.create(
             filename="拍照录题-20261221-221740.jpg",
@@ -210,12 +218,18 @@ class SingleImageReadTests(TestCase):
         self.assertFalse(paper2.questions.exists())
 
     def test_rejects_other_shapes_modes_statuses_and_stale_revision(self):
-        self.assertEqual(self.post(self.photo_paper(), {"revision": 1, "allow_cloud": True}).json()["reason"], "stale_revision")
+        self.assertEqual(
+            self.post(self.photo_paper(), {"revision": 1, "allow_cloud": True}).json()["reason"], "stale_revision"
+        )
         self.assertEqual(self.post(self.photo_paper(mode="vision_direct")).json()["reason"], "wrong_mode")
         self.assertEqual(self.post(self.photo_paper(status=Paper.Status.READING)).json()["reason"], "busy")
         self.assertEqual(self.post(self.photo_paper(archived=True)).json()["reason"], "archived")
         self.assertEqual(
-            self.post(self.photo_paper(pages=[{"page_idx": 0, "width": 400, "height": 600}, {"page_idx": 1, "width": 400, "height": 600}])).json()["reason"],
+            self.post(
+                self.photo_paper(
+                    pages=[{"page_idx": 0, "width": 400, "height": 600}, {"page_idx": 1, "width": 400, "height": 600}]
+                )
+            ).json()["reason"],
             "not_single_image",
         )
         # PDF 卷不走整图识读（只有单张完整图片可以）
