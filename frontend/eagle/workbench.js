@@ -16039,14 +16039,19 @@
 
 
     // ---- 死按钮修复：标签 AND / OR 逻辑切换 ----
-    function setTagLogic(logic) {
-      filterState.tagLogic = (logic === 'or') ? 'or' : 'and';
+    function syncTagLogicButtons() {
       const andBtn = document.getElementById('dropTagAnd');
       const orBtn = document.getElementById('dropTagOr');
-      const activeCls = 'px-2 py-0.5 rounded bg-white text-slate-900 font-bold shadow-2xs';
-      const idleCls = 'px-2 py-0.5 rounded text-slate-500 hover:text-slate-800';
-      if (andBtn) andBtn.className = filterState.tagLogic === 'and' ? activeCls : idleCls;
-      if (orBtn) orBtn.className = filterState.tagLogic === 'or' ? activeCls : idleCls;
+      for (const [btn, key] of [[andBtn, 'and'], [orBtn, 'or']]) {
+        if (!btn) continue;
+        btn.className = 'tag-picker-logic-btn' + (filterState.tagLogic === key ? ' is-active' : '');
+        btn.setAttribute('aria-pressed', String(filterState.tagLogic === key));
+      }
+    }
+
+    function setTagLogic(logic) {
+      filterState.tagLogic = (logic === 'or') ? 'or' : 'and';
+      syncTagLogicButtons();
       renderInlineActiveChips();
       applyFilters();
     }
@@ -16853,60 +16858,154 @@
       applyFilters();
     }
 
+    let tagFilterView = 'all';
+    let tagFilterApplyScheduled = false;
+
+    function scheduleTagFilterApply() {
+      if (tagFilterApplyScheduled) return;
+      const run = () => {
+        tagFilterApplyScheduled = false;
+        applyFilters();
+      };
+      if (typeof requestAnimationFrame === 'function' && typeof setTimeout === 'function') {
+        tagFilterApplyScheduled = true;
+        requestAnimationFrame(() => { setTimeout(run, 0); });
+      } else if (typeof setTimeout === 'function') {
+        tagFilterApplyScheduled = true;
+        setTimeout(run, 0);
+      } else {
+        applyFilters();
+      }
+    }
+
+    function getTagFilterSourceTags() {
+      const activeTags = (Array.isArray(tagCatalogue) ? tagCatalogue : []).filter(t => t && t.active !== false);
+      return activeTags.length ? activeTags : tagGroupsData.flatMap(g => g.tags || []);
+    }
+
+    function tagPickerBoxMarkup(picked, banned) {
+      if (picked) {
+        return '<svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="m3.2 8.2 3 3 6.4-6.6"/></svg>';
+      }
+      if (banned) {
+        return '<svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M3.5 8h9"/></svg>';
+      }
+      return '';
+    }
+
+    function syncTagPickerChrome(sourceTags = getTagFilterSourceTags()) {
+      const selectedIds = filterState.selectedTagIds || [];
+      const excludedIds = filterState.excludedTagIds || [];
+      const activeCount = new Set([...selectedIds, ...excludedIds]).size;
+      const allCountEl = document.getElementById('dropTagAllCount');
+      const selectedCountEl = document.getElementById('dropTagSelectedCount');
+      if (allCountEl) allCountEl.textContent = String(sourceTags.length);
+      if (selectedCountEl) selectedCountEl.textContent = String(activeCount);
+      const setViewClass = (id, on) => {
+        const el = document.getElementById(id);
+        if (!el) return;
+        el.className = 'tag-picker-view-btn' + (on ? ' is-active' : '');
+        el.setAttribute('aria-pressed', String(on));
+      };
+      setViewClass('dropTagViewAll', tagFilterView === 'all');
+      setViewClass('dropTagViewSelected', tagFilterView === 'selected');
+    }
+
+    function updateTagFilterRow(tagId, picked, banned, rowEl = null) {
+      const container = document.getElementById('dropTagListContainer');
+      let row = rowEl;
+      if (!row && container && typeof container.querySelectorAll === 'function') {
+        for (const candidate of container.querySelectorAll('[data-tag-id]')) {
+          if (candidate.getAttribute('data-tag-id') === String(tagId)) {
+            row = candidate;
+            break;
+          }
+        }
+      }
+      if (!row) {
+        renderTagFilterDropdownList();
+        return;
+      }
+      if (tagFilterView === 'selected' && !picked && !banned) {
+        if (typeof row.remove === 'function') row.remove();
+        syncTagPickerChrome();
+        if (container && typeof container.querySelector === 'function' && !container.querySelector('[data-tag-id]')) {
+          const q = String((document.getElementById('dropTagSearchInput') || {}).value || '').trim();
+          container.innerHTML = `<div class="tag-picker-empty">${q ? `没有匹配「${escapeHtml(q)}」的标签` : '还没有选择标签'}</div>`;
+        }
+        return;
+      }
+      row.className = 'tag-picker-row' + (picked ? ' is-included' : banned ? ' is-excluded' : '');
+      if (typeof row.setAttribute === 'function') row.setAttribute('aria-pressed', String(picked));
+      const box = typeof row.querySelector === 'function' ? row.querySelector('.tag-picker-box') : null;
+      if (box) box.innerHTML = tagPickerBoxMarkup(picked, banned);
+      syncTagPickerChrome();
+    }
+
+    function setTagFilterView(view) {
+      tagFilterView = view === 'selected' ? 'selected' : 'all';
+      renderTagFilterDropdownList();
+    }
+
+    function clearTagFilters() {
+      filterState.selectedTagIds = [];
+      filterState.excludedTagIds = [];
+      filterState.tagAgePreset = '';
+      renderTagAgeFilterRow();
+      renderTagFilterDropdownList();
+      updateFilterPillBadges();
+      applyFilters();
+    }
+
+    function handleTagFilterContext(tagId, e, rowEl = null) {
+      if (e) {
+        e.preventDefault();
+        e.stopPropagation();
+      }
+      handleTagFilterClick(tagId, { altKey: true, stopPropagation() {} }, rowEl);
+    }
+
     function renderTagFilterDropdownList() {
       const container = document.getElementById('dropTagListContainer');
       if (!container) return;
-      // 搜索框 oninput 会进这里。分组对象只留了 id/name，拼音和别名在目录上，
-      // 不读输入框、不回目录查的话，打「空间」列表还是整份考点。
+      // 搜索框 oninput 会进这里：直接读输入框，匹配名称、别名、拼音。
       const searchEl = document.getElementById('dropTagSearchInput');
       const query = searchEl ? String(searchEl.value || '') : '';
-      const catalogueById = new Map((Array.isArray(tagCatalogue) ? tagCatalogue : []).map(t => [t.id, t]));
-      const sections = [];
-      tagGroupsData.forEach(g => {
-        const tags = (g.tags || []).filter(t => matchTagByQuery(catalogueById.get(t.id) || t, query));
-        if (!tags.length) return;
-        sections.push(`
-        <div class="mb-2">
-          <div class="text-[10px] font-bold text-slate-400 mb-1">${escapeHtml(g.name)}</div>
-          <div class="flex flex-wrap gap-1">
-            ${tags.map(t => {
-              const picked = filterState.selectedTagIds.includes(t.id);
-              const banned = filterState.excludedTagIds.includes(t.id);
-              const cls = picked
-                ? 'bg-emerald-500 border-emerald-500 text-white'
-                : (banned
-                  ? 'bg-rose-50 border-rose-300 text-rose-700 line-through'
-                  : 'bg-white border-slate-200 text-slate-700 hover:border-emerald-400');
-              const tipAttr = (!picked && !banned) ? ' title="Alt + 点击可排除该标签"' : '';
-              return `
-              <button 
-                onclick="handleTagFilterClick('${t.id}', event)"${tipAttr}
-                class="px-2 py-0.5 rounded text-[11px] border cursor-pointer transition-colors ${cls}"
-              >
-                ${escapeHtml(t.name)}
-              </button>`;
-            }).join('')}
-          </div>
-        </div>`);
+      syncTagLogicButtons();
+      const sourceTags = getTagFilterSourceTags();
+      syncTagPickerChrome(sourceTags);
+      const selectedIds = filterState.selectedTagIds || [];
+      const excludedIds = filterState.excludedTagIds || [];
+      const filtered = sourceTags.filter(t => {
+        if (tagFilterView === 'selected' && !selectedIds.includes(t.id) && !excludedIds.includes(t.id)) return false;
+        return matchTagByQuery(t, query);
       });
-      if (!sections.length) {
+      if (!filtered.length) {
         const q = query.trim();
-        container.innerHTML = q
-          ? `<div class="py-6 text-center text-[11px] text-slate-400">没有匹配「${escapeHtml(q)}」的标签</div>`
-          : `<div class="py-6 text-center text-[11px] text-slate-400">还没有标签</div>`;
+        const msg = q
+          ? `没有匹配「${escapeHtml(q)}」的标签`
+          : tagFilterView === 'selected' ? '还没有选择标签' : '还没有标签';
+        container.innerHTML = `<div class="tag-picker-empty">${msg}</div>`;
         return;
       }
-      container.innerHTML = sections.join('');
-
+      container.innerHTML = filtered.map(t => {
+        const picked = selectedIds.includes(t.id);
+        const banned = excludedIds.includes(t.id);
+        const count = Number(t.count ?? t.useCount ?? 0);
+        const stateCls = picked ? ' is-included' : banned ? ' is-excluded' : '';
+        return `<button type="button" data-tag-id="${t.id}" aria-pressed="${picked}" onclick="handleTagFilterClick('${t.id}', event, this)" oncontextmenu="handleTagFilterContext('${t.id}', event, this)" class="tag-picker-row${stateCls}">
+          <span class="tag-picker-box">${tagPickerBoxMarkup(picked, banned)}</span>
+          <span class="tag-picker-name">${escapeHtml(t.name)}</span>
+          <span class="tag-picker-count">${count}</span>
+        </button>`;
+      }).join('');
       triggerKaTeX(container);
     }
 
-    function handleTagFilterClick(tagId, e) {
+    function handleTagFilterClick(tagId, e, rowEl = null) {
       if (e) e.stopPropagation();
       const alt = !!(e && e.altKey);
       if (alt) {
-        // Alt 点击 = 排除。浮层 placeholder 上一直写着这个功能，以前是死的
-        // （handleTagFilterClick 从来没读过 altKey，excludedTagIds 永远是空）。
         const wasExcluded = filterState.excludedTagIds.includes(tagId);
         filterState.excludedTagIds = filterState.excludedTagIds.filter(id => id !== tagId);
         if (!wasExcluded) filterState.excludedTagIds.push(tagId);
@@ -16917,9 +17016,12 @@
         if (!wasSelected) filterState.selectedTagIds.push(tagId);
         filterState.excludedTagIds = filterState.excludedTagIds.filter(id => id !== tagId);
       }
-      renderTagFilterDropdownList();
+      const picked = filterState.selectedTagIds.includes(tagId);
+      const banned = filterState.excludedTagIds.includes(tagId);
+      // 只更新这一行的对号/排除态，保留列表 DOM、滚动位置与 CSS 过渡；重筛题表延后一帧。
+      updateTagFilterRow(tagId, picked, banned, rowEl);
       updateFilterPillBadges();
-      applyFilters();
+      scheduleTagFilterApply();
     }
 
     // 必须与入库 question_type / 编辑弹窗 option value 一致，否则点「解答题」「填空题」会筛出 0 题
