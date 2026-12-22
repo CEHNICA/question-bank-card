@@ -505,6 +505,14 @@
           <div id="cutReadingActions" class="cut-reading-actions"></div>
           <p id="cutReadingError" class="cut-reading-error" role="status" hidden></p>
           <a id="cutReadingSettings" href="/settings#services" hidden>设置读题服务密钥</a>
+          <details id="cutCapabilityGuide" class="cut-capability-guide">
+            <summary>模型、Token、Base URL 不会填？</summary>
+            <div id="cutCapabilityStatus" class="cut-capability-status"></div>
+            <p><b>手工切题和原图入库不需要模型。</b>没有 Key 时也可以先框题、保留原卷裁片，核对后直接入库。</p>
+            <p><b>MinerU Token</b> 只用于云端自动切题；使用官方预设服务时不需要填写 Base URL。</p>
+            <p><b>看图识题 Key</b> 用于把裁片读成文字。若使用中转站或其他兼容服务，请在 API 配置里选择“自定义 / 其他兼容服务”，再填写 <code>https://你的地址/v1</code>；这里的 Key、Token、API Key 通常是同一串密钥。</p>
+            <button id="cutOpenApiSettings" type="button" class="button small">打开 API 配置</button>
+          </details>
         </section>
         <div id="processingPanel" class="processing-panel" hidden>
           <div id="processingStages" class="processing-stages" aria-label="处理阶段"></div>

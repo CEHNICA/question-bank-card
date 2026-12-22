@@ -199,6 +199,7 @@ assert.match(js, /if \(state\.paper\) renderCutReadingStage\(\)/, "Saving creden
     document: { createTextNode: (text) => text }, el: () => stageNode(),
     button: (label) => { const item = stageNode(); item.label = label; item.disabled = false; stageButtons.push(item); return item; },
     stopCutReading() {}, openManualCut() {}, focusCutReview() {}, readCutQuestions() {},
+    renderCutCapabilityGuide() {},
   };
   vm.runInNewContext(stage + "\nrenderCutReadingStage();", unlockContext);
   const retry = stageButtons.find((item) => /重新识读失败题目（1）/.test(item.label));

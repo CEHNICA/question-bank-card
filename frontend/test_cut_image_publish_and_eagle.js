@@ -23,6 +23,28 @@ test("录题页提供独立的原图批量入库入口与 MinerU 只切题选项
   assert.match(appJs, /if \(policy\?\.cutOnly === true\) form\.append\("cut_only", "1"\);/);
 });
 
+test("等待、识读中和失败题卡提供单题转原图恢复入口", () => {
+  assert.match(appJs, /function sourceImageRecoveryAvailable\(/);
+  assert.match(appJs, /function sourceImageRecoveryPanel\(/);
+  assert.match(appJs, /async function recoverQuestionToManual\(/);
+  assert.match(appJs, /\/api\/questions\/\$\{q\.id\}\/manual/);
+  assert.match(appJs, /停止识读并转原图/);
+  assert.match(appJs, /转原图核对/);
+  assert.match(appJs, /const recovery = sourceImageRecoveryPanel\(q\);/);
+  assert.match(appJs, /const recoveryAction = sourceImageRecoveryButton\(q/);
+});
+
+test("录题步骤提供模型/Token/Base URL 说明与 API 配置直达按钮", () => {
+  assert.match(indexHtml, /id="cutCapabilityGuide"/);
+  assert.match(indexHtml, /id="cutCapabilityStatus"/);
+  assert.match(indexHtml, /id="cutOpenApiSettings"/);
+  assert.match(indexHtml, /MinerU Token/);
+  assert.match(indexHtml, /自定义 \/ 其他兼容服务/);
+  assert.match(appJs, /function renderCutCapabilityGuide\(/);
+  assert.match(appJs, /renderCutCapabilityGuide\(\);/);
+  assert.match(appJs, /openSettingsOverlay\(\{ tab: "settingsGeneral" \}\)/);
+});
+
 test("Eagle 题库支持题型未定、原图筛选、空题干编辑保存与 AI 转文字升级", () => {
   assert.match(eagleHtml, /unknown:\s*'题型未定'/);
   assert.match(eagleHtml, /\{\s*code:\s*'unknown',\s*label:\s*'题型未定'\s*\}/);

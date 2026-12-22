@@ -3267,6 +3267,41 @@ if (typeof window !== "undefined" && typeof document !== "undefined") {
     panel.append(meter, text);
   }
 
+  // 录题页的“能做什么”清单。设置页表单仍由 API 配置模块负责；这里只回答
+  // 不配置模型能不能录、Token 是什么、中转站 Base URL 何时需要填。
+  function renderCutCapabilityGuide() {
+    const node = $("cutCapabilityStatus");
+    if (!node) return;
+    const status = state.status || {};
+    const reading = status.reader_readiness;
+    const mineruReady = Boolean(status.mineru);
+    const readerReady = Boolean(reading && reading.ready);
+    const rows = [
+      {
+        ready: true,
+        title: "手工切题 / 原图入库",
+        detail: "始终可用，不需要 API Key。"
+      },
+      {
+        ready: mineruReady,
+        title: "MinerU 自动切题",
+        detail: mineruReady ? "已保存 Token。" : "未配置 Token；可先手工切题，Token 就是 MinerU 密钥。"
+      },
+      {
+        ready: readerReady,
+        title: "AI 看图识题",
+        detail: readerReady
+          ? `当前可用：${reading.label || status.reader || "已配置服务"}。`
+          : "未配置看图模型；切好的原图仍可直接审核入库。"
+      }
+    ];
+    node.replaceChildren(...rows.map((row) => {
+      const line = el("div", `cut-cap-row${row.ready ? " is-ready" : ""}`);
+      line.append(el("i", "cut-cap-dot", ""), el("b", "", `${row.title}：`), el("span", "", row.detail));
+      return line;
+    }));
+  }
+
   function renderCutReadingStage() {
     const paper = state.paper;
     const host = $("cutReadingStage");
@@ -3397,6 +3432,7 @@ if (typeof window !== "undefined" && typeof document !== "undefined") {
     // 原来那条正则只认「配置/密钥」连用，会把这个链接藏掉。
     $("cutReadingSettings").hidden = !error || Boolean(stopError) || !notReady
       || !/(配置.*(?:读题|看图)|(?:读题|看图).*(?:配置|密钥)|API\s*Key|去“?设置)/i.test(error);
+    renderCutCapabilityGuide();
   }
 
   function openManualCut() {
@@ -5313,7 +5349,8 @@ if (typeof window !== "undefined" && typeof document !== "undefined") {
         else if (figureJobPending(q)) toast("配图还在后台处理中，请稍候；也可先编辑文字或手动框图");
         else if (figureBlocksApproval(q)) focusFigureReview(q);
         else if (typeBlocksApproval(q)) focusTypePicker(q);
-        else toast(q.state === "red" ? "识读失败的题需先编辑或重读，不能直接通过" : "请等待识读完成", "error");
+        else if (sourceImageRecoveryAvailable(q)) toast("可点题卡上的“转原图核对”，保留裁片后直接审核", "error");
+        else toast(q.state === "red" ? "识读失败的题需先编辑、重读或调整范围，不能直接通过" : "请等待识读完成", "error");
         break;
       case " ":
         if (onControl) return;
@@ -7209,6 +7246,8 @@ if (typeof window !== "undefined" && typeof document !== "undefined") {
       placeholder.append(el("p", "", q.state === "reading" ? "AI 正在读这道题……" : "排队等待 AI 识读……"),
         el("div", "skeleton w80"), el("div", "skeleton w60"), el("div", "skeleton w40"));
       body.append(placeholder);
+      const recovery = sourceImageRecoveryPanel(q);
+      if (recovery) body.append(recovery);
       card.append(head, source, body);
       return card;
     }
@@ -7303,6 +7342,9 @@ if (typeof window !== "undefined" && typeof document !== "undefined") {
     // 通过和撤销通过都在题号左边的方框里（也可以按 Enter / U），这里不再放
     // 一个同样作用的按钮。配图没处理好时，这里放一个去处理的按钮。
     const actions = el("div", "card-actions");
+    const hasOtherApprovalBlock = !approved && (figureBlocksApproval(q) || typeBlocksApproval(q));
+    const recoveryAction = sourceImageRecoveryButton(q, { quiet: hasOtherApprovalBlock });
+    if (recoveryAction) actions.append(recoveryAction);
     if (!approved && figureBlocksApproval(q)) {
       const blockedLabel = figureReview(q)?.status === "conflict" ? "处理配图冲突" : "处理漏图提醒";
       const fixFigures = button(blockedLabel, "primary", () => focusFigureReview(q), "", { iconName: "image", key: "Enter" });
@@ -7572,6 +7614,68 @@ if (typeof window !== "undefined" && typeof document !== "undefined") {
       }
       return true;
     } catch (error) { toast(error.message, "error"); return false; }
+  }
+
+  const manualRecoveryRequests = new Set();
+
+  function sourceImageRecoveryAvailable(q) {
+    return Boolean(q && q.id && !q.approved && !(q.publication && q.publication.up_to_date)
+      && Array.isArray(q.regions) && q.regions.length
+      && ["waiting", "reading", "red"].includes(q.state));
+  }
+
+  function sourceImageRecoveryButton(q, { quiet = false } = {}) {
+    if (!sourceImageRecoveryAvailable(q)) return null;
+    const pending = manualRecoveryRequests.has(q.id);
+    const label = pending
+      ? "正在转原图…"
+      : (q.state === "red" ? "转原图核对" : "停止识读并转原图");
+    const action = button(label, quiet ? "quiet small" : "primary", () => { void recoverQuestionToManual(q); },
+      "停止当前识读等待，保留原卷裁片和已有文字；题卡改为原图题，核对后即可勾选入库");
+    action.disabled = pending;
+    return action;
+  }
+
+  function sourceImageRecoveryPanel(q) {
+    if (!["waiting", "reading", "red"].includes(q.state) || q.approved) return null;
+    const actions = el("div", "card-actions");
+    if (q.regions?.length) {
+      const recovery = sourceImageRecoveryButton(q);
+      if (recovery) actions.append(recovery);
+    } else {
+      actions.append(button("调整切题范围", "primary", () => openPageDialog("regions", q),
+        "这道题缺少有效原卷范围；重新框选后可以按原图入库"));
+    }
+    return actions.children.length ? actions : null;
+  }
+
+  async function recoverQuestionToManual(q) {
+    if (!q?.id || manualRecoveryRequests.has(q.id)) return false;
+    if (q.edited && String(q.stem || "").trim()) {
+      const allowed = await confirmDialog({
+        title: "转为原图核对？",
+        text: "题卡将以原卷裁片作为题面，并停止当前识读任务。已经保存或人工修改的文字不会删除，之后仍可重新识读或编辑。",
+        ok: "转原图核对",
+        cancel: "再想想"
+      });
+      if (!allowed) return false;
+    }
+    manualRecoveryRequests.add(q.id);
+    try {
+      const data = await api(`/api/questions/${q.id}/manual`, {
+        method: "POST",
+        body: { body_mode: "source_image" }
+      });
+      setExpanded(q.id, true);
+      applyQuestion(data);
+      toast(`第 ${q.number} 题已转为原图核对；确认裁片、题型和配图后勾选通过`, "success");
+      return true;
+    } catch (error) {
+      toast(error.message || "转为原图题失败，请检查原卷范围后重试", "error");
+      return false;
+    } finally {
+      manualRecoveryRequests.delete(q.id);
+    }
   }
 
   // 1.12.6：取消勾 = 撤销通过 + 把题库里那版撤下来，两步都要有结果。
@@ -8897,6 +9001,10 @@ if (typeof window !== "undefined" && typeof document !== "undefined") {
     } else {
       openSettingsOverlay();
     }
+  });
+  $("cutOpenApiSettings")?.addEventListener("click", () => {
+    if (window.location.pathname === "/settings") openSettings();
+    else openSettingsOverlay({ tab: "settingsGeneral" });
   });
   $("settingsOverlayClose")?.addEventListener("click", () => { void closeSettingsOverlay(); });
   document.addEventListener("keydown", (event) => {

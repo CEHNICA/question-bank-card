@@ -128,6 +128,74 @@ class CutImageLibraryFlowTests(TestCase):
         text_unknown.refresh_from_db()
         self.assertFalse(text_unknown.approved)
 
+    def test_waiting_and_failed_auto_cards_can_recover_as_source_image(self):
+        common = dict(
+            paper=self.paper,
+            group=self.group,
+            question_type="unknown",
+            regions=[{"page_idx": 0, "bbox": [50, 50, 500, 300]}],
+            regions_auto=[{"page_idx": 0, "bbox": [50, 50, 500, 300]}],
+        )
+        waiting = Question.objects.create(
+            **common,
+            number=10,
+            body_mode="text",
+            processing_mode="auto",
+            stem="",
+            state=Question.State.WAITING,
+            ocr_pending=True,
+        )
+        failed = Question.objects.create(
+            **common,
+            number=11,
+            body_mode="text",
+            processing_mode="auto",
+            stem="读到一半的文字",
+            state=Question.State.RED,
+            error="reader failed",
+            reread_requested=True,
+        )
+
+        for question in (waiting, failed):
+            response = self._post(f"/api/questions/{question.pk}/manual", {"body_mode": "source_image"})
+            self.assertEqual(response.status_code, 200, response.content)
+            question.refresh_from_db()
+            self.assertEqual(question.body_mode, "source_image")
+            self.assertEqual(question.processing_mode, "manual")
+            self.assertEqual(question.state, Question.State.YELLOW)
+            self.assertFalse(question.ocr_pending)
+            self.assertFalse(question.reread_requested)
+            self.assertEqual(question.error, "")
+            # 已识别出的文字只隐藏为原图题，不删除学习者/模型留下的内容。
+            if question.pk == failed.pk:
+                self.assertEqual(question.stem, "读到一半的文字")
+
+            approve = self._post(f"/api/questions/{question.pk}/approve", {"approved": True})
+            self.assertEqual(approve.status_code, 200, approve.content)
+            publication = PublishedQuestion.objects.get(
+                question=question, status=PublishedQuestion.Status.PUBLISHED
+            )
+            self.assertEqual(publication.content.get("body_mode"), "source_image")
+
+    def test_manual_recovery_requires_valid_region(self):
+        broken = Question.objects.create(
+            paper=self.paper,
+            group=self.group,
+            number=12,
+            question_type="unknown",
+            body_mode="text",
+            processing_mode="auto",
+            stem="",
+            state=Question.State.RED,
+            error="bad crop",
+            regions=[],
+        )
+        response = self._post(f"/api/questions/{broken.pk}/manual", {"body_mode": "source_image"})
+        self.assertEqual(response.status_code, 400)
+        broken.refresh_from_db()
+        self.assertEqual(broken.state, Question.State.RED)
+        self.assertEqual(broken.body_mode, "text")
+
     def test_mineru_cut_only_upload_without_reader_key_and_skips_reading(self):
         upload = SimpleUploadedFile(
             "mineru-cut.pdf", _make_pdf_bytes("1. MinerU cut-only question"), content_type="application/pdf"
