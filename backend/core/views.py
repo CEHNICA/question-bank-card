@@ -5498,7 +5498,8 @@ def library_annotations(request, publication_id):
         return _error(str(error))
     publication.display_name = name
     publication.note = note
-    publication.save(update_fields=["display_name", "note"])
+    publication.search_text = library.publication_search_text(publication)
+    publication.save(update_fields=["display_name", "note", "search_text"])
     if publication.question_id:
         Question.objects.filter(pk=publication.question_id).update(display_name=name, note=note)
     return JsonResponse(_annotation_payload(publication))
@@ -5557,6 +5558,9 @@ def library_annotations_migrate(request):
             publication.links = links
             fields.append("links")
         if fields:
+            if "display_name" in fields or "note" in fields:
+                publication.search_text = library.publication_search_text(publication)
+                fields.append("search_text")
             publication.save(update_fields=fields)
             if publication.question_id:
                 Question.objects.filter(pk=publication.question_id).update(
@@ -5672,7 +5676,8 @@ def library_annotations_import(request):
                 publication.display_name = existing["name"]
                 publication.note = existing["note"]
                 publication.links = links
-                publication.save(update_fields=["display_name", "note", "links"])
+                publication.search_text = library.publication_search_text(publication)
+                publication.save(update_fields=["display_name", "note", "links", "search_text"])
                 if publication.question_id:
                     Question.objects.filter(pk=publication.question_id).update(
                         display_name=existing["name"], note=existing["note"], links=links

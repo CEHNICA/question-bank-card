@@ -56,11 +56,18 @@ class Command(BaseCommand):
             queryset = queryset.filter(source_filename__in=names)
 
         changed = []
-        for publication in queryset.only("id", "content", "extras", "search_text", "source_filename").iterator():
+        for publication in queryset.only(
+            "id", "content", "extras", "search_text", "source_filename", "display_name", "note"
+        ).iterator():
             content = dict(publication.content or {})
             for key, blank in DEFAULTS.items():
                 content.setdefault(key, blank)
-            fresh = library._search_text(content, publication.extras)
+            fresh = library._search_text(
+                content,
+                publication.extras,
+                display_name=str(publication.display_name or ""),
+                note=str(publication.note or ""),
+            )
             if fresh == (publication.search_text or ""):
                 continue
             changed.append((publication, fresh))

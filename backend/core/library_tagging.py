@@ -672,7 +672,7 @@ def _sync_projection(publication_id):
         ):
             extras.pop(key, None)
     publication.tags_text = library.tags_text(names)
-    publication.search_text = library._search_text(publication.content or {}, extras)
+    publication.search_text = library.publication_search_text(publication, extras=extras)
     PublishedQuestion.objects.filter(pk=publication.pk).update(
         extras=extras, tags_text=publication.tags_text, search_text=publication.search_text
     )

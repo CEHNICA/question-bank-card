@@ -184,3 +184,53 @@ class Stage5FtsSearchTests(TestCase):
         with connection.cursor() as cursor:
             cursor.execute("SELECT 1 FROM sqlite_master WHERE type='index' AND name='pubq_status_display'")
             self.assertIsNotNone(cursor.fetchone())
+
+    def test_saved_solution_annotations_and_qtype_enter_fts5_search(self) -> None:
+        from . import library_solutions
+
+        pub = self._pub("已知定义域上的函数性质", kind="free_response", answer="")
+        # 1. 题型中文名直接可搜
+        by_type = self.client.get("/api/library", {"q": "解答题"}, **self.headers).json()
+        self.assertIn(str(pub.id), [x["id"] for x in by_type["items"]])
+
+        # 2. 通过解析编辑器绑定正式 LibrarySolution 后，答案与解析立刻进入 FTS5
+        library_solutions.save(
+            pub,
+            {
+                "answer": "最终答案根号三",
+                "analysis": "构造换基向量后由柯西不等式得证",
+                "figures": [],
+                "base_revision": None,
+                "sync_library": True,
+            },
+        )
+        by_sol = self.client.get("/api/library", {"q": "柯西不等式得证"}, **self.headers).json()
+        self.assertEqual([x["id"] for x in by_sol["items"]], [str(pub.id)])
+        self.assertEqual(by_sol.get("search_engine"), "fts5")
+        by_ans = self.client.get("/api/library", {"q": "根号三"}, **self.headers).json()
+        self.assertEqual([x["id"] for x in by_ans["items"]], [str(pub.id)])
+
+        # 3. 写入自定义题名与思考备注后，立刻可通过 FTS5 找回；修改后旧词不再命中
+        resp = self.client.post(
+            f"/api/library/{pub.id}/annotations",
+            data=json.dumps({"name": "换基灵感原型题", "note": "当时卡在几何解释那一步"}),
+            content_type="application/json",
+            **self.headers,
+        )
+        self.assertEqual(resp.status_code, 200)
+        by_name = self.client.get("/api/library", {"q": "换基灵感原型题"}, **self.headers).json()
+        self.assertEqual([x["id"] for x in by_name["items"]], [str(pub.id)])
+        by_note = self.client.get("/api/library", {"q": "几何解释那一步"}, **self.headers).json()
+        self.assertEqual([x["id"] for x in by_note["items"]], [str(pub.id)])
+
+        resp2 = self.client.post(
+            f"/api/library/{pub.id}/annotations",
+            data=json.dumps({"name": "已复盘通过", "note": ""}),
+            content_type="application/json",
+            **self.headers,
+        )
+        self.assertEqual(resp2.status_code, 200)
+        stale = self.client.get("/api/library", {"q": "几何解释那一步"}, **self.headers).json()
+        self.assertEqual(stale["items"], [])
+        fresh = self.client.get("/api/library", {"q": "已复盘通过"}, **self.headers).json()
+        self.assertEqual([x["id"] for x in fresh["items"]], [str(pub.id)])

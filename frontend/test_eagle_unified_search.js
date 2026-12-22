@@ -25,6 +25,8 @@ assert.match(commitSearch, /scheduleServerLibrarySearch\(val\)/, "输入后统�
 const clearFn = functionSource(js, "clearUnifiedSearchKeyword");
 assert.doesNotMatch(clearFn, /syncFolderTreeKeyword/, "清空顶栏搜索不动文件夹树");
 assert.match(js, /function handleTreeSearch\(val\) \{\s*\n\s*folderTreeState\.search = \(val \|\| ''\)\.trim\(\)\.toLowerCase\(\);/s, "文件夹树保留独立搜索入口");
+assert.match(html, /id="btnToggleTreeSearch"/, "左侧栏头部提供独立的搜索文件夹按钮");
+assert.match(html, /id="treeSearchInput"[\s\S]{0,200}oninput="handleTreeSearch\(this\.value\)"/, "左侧栏提供独立的文件夹过滤输入框");
 assert.doesNotMatch(js, /folderTreeState\.search = String\(filterState\.keyword/, "恢复阅读状态时不再把关键词灌进文件夹树");
 
 const computeFn = functionSource(js, "computeFilteredQuestions");

@@ -1084,21 +1084,62 @@ def section_label(section) -> str:
     return ""
 
 
-def _search_text(content: dict, extras: dict | None = None) -> str:
+def _bound_solution_text_parts(extras: dict | None) -> list[str]:
+    """读取题目绑定的正式解析版本，让解析编辑器保存的答案与解析进入全文检索。"""
+    raw_id = str((extras or {}).get("solution_id") or "").strip()
+    if not raw_id:
+        return []
+    try:
+        sol_uuid = uuid.UUID(raw_id)
+    except (ValueError, TypeError, AttributeError):
+        return []
+    try:
+        from django.db import DatabaseError
+
+        row = LibrarySolution.objects.filter(pk=sol_uuid).values_list("answer", "analysis").first()
+    except DatabaseError:
+        return []
+    if not row:
+        return []
+    return [str(row[0] or ""), str(row[1] or "")]
+
+
+def _search_text(content: dict, extras: dict | None = None, *, display_name: str = "", note: str = "") -> str:
     options = content.get("options") or {}
     option_values = options.values() if isinstance(options, dict) else []
+    qtype_label = qtypes.TYPE_LABELS.get(str(content.get("question_type") or "").strip(), "")
+    onenote_meta = (extras or {}).get("onenote")
+    onenote_title = ""
+    if isinstance(onenote_meta, dict):
+        onenote_title = str(onenote_meta.get("title") or onenote_meta.get("page_title") or "")
     parts = [
         content.get("stem") or "",
         *option_values,
         content.get("answer") or "",
         content.get("analysis") or "",
+        *_bound_solution_text_parts(extras),
+        qtype_label,
         content.get("source_filename") or "",
         (content.get("source_group") or {}).get("title", ""),
         section_label(content.get("section")),
         str(content.get("origin") or ""),
+        onenote_title,
+        str(display_name or ""),
+        str(note or ""),
         *tags_of(extras),
     ]
     return search_key(" ".join(str(part) for part in parts))
+
+
+def publication_search_text(publication: PublishedQuestion, *, extras: dict | None = None) -> str:
+    """按统一口径为已入库题目计算全文检索文本（含正式解析、自定义题名与笔记）。"""
+    effective_extras = publication.extras if extras is None else extras
+    return _search_text(
+        publication.content or {},
+        effective_extras,
+        display_name=str(getattr(publication, "display_name", None) or ""),
+        note=str(getattr(publication, "note", None) or ""),
+    )
 
 
 def tags_of(extras: dict | None) -> list[str]:
@@ -1272,7 +1313,7 @@ def save_extras(publication: PublishedQuestion, extras: dict) -> PublishedQuesti
             extras.pop(key, None)
     publication.extras = extras
     publication.tags_text = tags_text(tags_of(extras))
-    publication.search_text = _search_text(publication.content, extras)
+    publication.search_text = publication_search_text(publication, extras=extras)
     publication.save(update_fields=["extras", "tags_text", "search_text"])
     return publication
 
@@ -1371,7 +1412,8 @@ def publish(
             if annotations["name"] != str(latest.display_name or "") or annotations["note"] != str(latest.note or ""):
                 latest.display_name = annotations["name"]
                 latest.note = annotations["note"]
-                latest.save(update_fields=["display_name", "note"])
+                latest.search_text = publication_search_text(latest)
+                latest.save(update_fields=["display_name", "note", "search_text"])
             sync_figure_display_metadata(latest, content)
             # 内容没变沿用旧快照时，审核页新打的知识点与评分仍然要落下来：
             # 老师是刚打完勾的人，不该因为“没出新版本”把标签和星扔掉。
@@ -1424,7 +1466,7 @@ def publish(
                 version=(latest.version if latest else 0) + 1,
                 content=content,
                 content_hash=digest,
-                search_text=_search_text(content, extras),
+                search_text=_search_text(content, extras, display_name=annotations["name"], note=annotations["note"]),
                 review_source=source,
                 review_agent=agent,
                 extras=extras,
@@ -1749,7 +1791,7 @@ def rename_paper(paper: Paper, name: str) -> tuple[Paper, bool]:
             publication.source_filename = paper.display_name
             publication.content = content
             publication.content_hash = new_hash
-            publication.search_text = _search_text(content, publication.extras)
+            publication.search_text = publication_search_text(publication)
         if publications:
             from . import library_fts, library_similarity
 
@@ -1820,7 +1862,7 @@ def update_published_sections(section_by_pub_id: dict[str, str]) -> tuple[int, d
                 review["approved_content_hash"] = new_hash
             pub.content = content
             pub.content_hash = new_hash
-            pub.search_text = _search_text(content, pub.extras)
+            pub.search_text = publication_search_text(pub)
             updated_publications.append(pub)
             if question is not None:
                 was_current = approval_is_current(question) and question.approved_content_hash == old_hash
@@ -1946,7 +1988,7 @@ def regroup_published(
             content["source_group"] = _group_payload(target)
             pub.content = content
             pub.content_hash = content_hash(content)
-            pub.search_text = _search_text(content, pub.extras)
+            pub.search_text = publication_search_text(pub)
             pub.save(update_fields=["content", "content_hash", "search_text"])
             if question is not None and question.group_id != target.pk:
                 question.group = target
