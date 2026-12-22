@@ -159,3 +159,39 @@ test("标签筛选弹层结构保持极简：搜索、逻辑图标、两栏列�
   assert.equal(html.includes("标签多维过滤"), false);
   assert.equal(html.includes('id="dropTagAgeRow"'), false);
 });
+
+test("标签筛选排序、无障碍提示、打标时长可见性与 Esc 关闭保障", () => {
+  const { ctx, elements, api } = harness();
+  const ageBar = makeElement("dropTagAgeActiveBar");
+  ageBar.classList = {
+    set: new Set(["hidden"]),
+    add(c) { this.set.add(c); },
+    remove(c) { this.set.delete(c); },
+    contains(c) { return this.set.has(c); },
+  };
+  elements.set("dropTagAgeActiveBar", ageBar);
+  ctx.tagAgePresetLabel = p => (p === "older_30d" ? "30 天前打标" : "");
+  ctx.tagCatalogue = [
+    { id: "zero", name: "零题预设", count: 0, active: true, aliases: [], pinyin: "ling", initials: "l", search_keys: [] },
+    { id: "hot", name: "高频考点", count: 12, active: true, aliases: [], pinyin: "gaopin", initials: "gp", search_keys: [] },
+    { id: "t1", name: "不会", count: 3, active: true, aliases: [], pinyin: "buhui", initials: "bh", search_keys: [] },
+    { id: "t2", name: "函数", count: 5, active: true, aliases: [], pinyin: "hanshu", initials: "hs", search_keys: [] },
+  ];
+
+  api.renderTagFilterDropdownList();
+  const listHtml = elements.get("dropTagListContainer").innerHTML;
+  const order = [...listHtml.matchAll(/data-tag-id="([^"]+)"/g)].map(m => m[1]);
+  assert.deepEqual(order, ["t2", "t1", "hot", "zero"], "无搜索词时：已选/排除置顶并按题数降序，0 题预设标签沉底");
+  assert.match(listHtml, /title="不会（左键选择 · 右键排除）"/);
+  assert.match(listHtml, /aria-label="函数（已排除）"/);
+  assert.equal(ageBar.classList.contains("hidden"), false, "激活打标时长筛选时在浮层内露出当前状态");
+  assert.match(ageBar.innerHTML, /30 天前打标/);
+
+  ctx.filterState.tagAgePreset = "";
+  api.renderTagFilterDropdownList();
+  assert.equal(ageBar.classList.contains("hidden"), true, "未激活打标时长时状态条保持隐藏");
+
+  // 打开标签浮层时自动聚焦搜索框，且全局 Esc 优先关闭所有打开的下拉浮层
+  assert.match(html, /if \(name === 'tag'\) \{\s*const tagSearch = document\.getElementById\('dropTagSearchInput'\);/);
+  assert.match(html, /const openDropdowns = Array\.from\(document\.querySelectorAll\('\.dropdown-menu:not\(\.hidden\)'\)\);/);
+});

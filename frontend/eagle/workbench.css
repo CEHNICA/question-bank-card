@@ -4909,6 +4909,27 @@
   font-size: 11px;
   text-align: center;
 }
+#dropdownTag .tag-picker-age-bar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 6px 12px;
+  border-top: 1px solid #f1f5f9;
+  background: #f8fafc;
+  color: #065f46;
+  font-size: 11px;
+}
+#dropdownTag .tag-picker-age-bar.hidden { display: none; }
+#dropdownTag .tag-picker-age-clear {
+  padding: 0 4px;
+  border: 0;
+  background: transparent;
+  color: #64748b;
+  font-size: 11px;
+  cursor: pointer;
+}
+#dropdownTag .tag-picker-age-clear:hover { color: #e11d48; }
 #dropdownTag .tag-picker-foot {
   display: flex;
   align-items: center;

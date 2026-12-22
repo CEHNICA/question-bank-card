@@ -2253,7 +2253,14 @@
       }
       if (name === 'date') syncDateFilterUI();
       if (name === 'usage') syncExcludeUsedSelectUi();
-      if (isHidden) drop.classList.remove('hidden');
+      if (isHidden) {
+        drop.classList.remove('hidden');
+        // 打开标签筛选浮层后自动聚焦搜索框，支持直接键入过滤并让 Esc 立刻可用。
+        if (name === 'tag') {
+          const tagSearch = document.getElementById('dropTagSearchInput');
+          if (tagSearch && typeof tagSearch.focus === 'function') tagSearch.focus();
+        }
+      }
     }
 
     function openLightboxSourceImage() {

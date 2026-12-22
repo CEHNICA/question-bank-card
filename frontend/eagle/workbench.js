@@ -16839,6 +16839,7 @@
     }
 
     function renderTagAgeFilterRow() {
+      if (typeof syncTagPickerChrome === 'function') syncTagPickerChrome();
       const row = document.getElementById('dropTagAgeRow');
       if (!row) return;
       row.innerHTML = TAG_AGE_OPTIONS.map(opt => {
@@ -16909,6 +16910,21 @@
       };
       setViewClass('dropTagViewAll', tagFilterView === 'all');
       setViewClass('dropTagViewSelected', tagFilterView === 'selected');
+      // 右键菜单激活的「按打标时长筛选」会让胶囊角标 +1；浮层内按需露出当前状态并允许就地清除，避免幽灵角标。
+      const ageBar = document.getElementById('dropTagAgeActiveBar');
+      if (ageBar) {
+        const preset = String(filterState.tagAgePreset || '').trim();
+        if (preset) {
+          const label = (typeof tagAgePresetLabel === 'function' ? tagAgePresetLabel(preset) : '') || preset;
+          ageBar.innerHTML = `<span>打标时长：${escapeHtml(label)}</span><button type="button" onclick="setTagAgePreset('')" class="tag-picker-age-clear" aria-label="清除打标时长筛选">清除</button>`;
+          if (ageBar.classList) ageBar.classList.remove('hidden');
+          else ageBar.className = 'tag-picker-age-bar';
+        } else {
+          ageBar.innerHTML = '';
+          if (ageBar.classList) ageBar.classList.add('hidden');
+          else ageBar.className = 'tag-picker-age-bar hidden';
+        }
+      }
     }
 
     function updateTagFilterRow(tagId, picked, banned, rowEl = null) {
@@ -16936,7 +16952,14 @@
         return;
       }
       row.className = 'tag-picker-row' + (picked ? ' is-included' : banned ? ' is-excluded' : '');
-      if (typeof row.setAttribute === 'function') row.setAttribute('aria-pressed', String(picked));
+      if (typeof row.setAttribute === 'function') {
+        row.setAttribute('aria-pressed', String(picked));
+        const nameEl = typeof row.querySelector === 'function' ? row.querySelector('.tag-picker-name') : null;
+        const labelBase = (nameEl && nameEl.textContent) ? String(nameEl.textContent) : '';
+        if (labelBase) {
+          row.setAttribute('aria-label', `${labelBase}${picked ? '（已选）' : banned ? '（已排除）' : ''}`);
+        }
+      }
       const box = typeof row.querySelector === 'function' ? row.querySelector('.tag-picker-box') : null;
       if (box) box.innerHTML = tagPickerBoxMarkup(picked, banned);
       syncTagPickerChrome();
@@ -16988,14 +17011,34 @@
         container.innerHTML = `<div class="tag-picker-empty">${msg}</div>`;
         return;
       }
-      container.innerHTML = filtered.map(t => {
+      // 平铺展示时优先把已激活与高频有题标签排在前面，避免大量 0 题预设标签把常用标签挤出首屏。
+      const hasQuery = Boolean(query.trim());
+      const ordered = filtered.slice().sort((a, b) => {
+        if (!hasQuery && tagFilterView === 'all') {
+          const aActive = selectedIds.includes(a.id) || excludedIds.includes(a.id) ? 1 : 0;
+          const bActive = selectedIds.includes(b.id) || excludedIds.includes(b.id) ? 1 : 0;
+          if (aActive !== bActive) return bActive - aActive;
+        }
+        const aCount = Number(a.count ?? a.useCount ?? 0);
+        const bCount = Number(b.count ?? b.useCount ?? 0);
+        if ((aCount > 0) !== (bCount > 0)) return bCount > 0 ? 1 : -1;
+        if (aCount !== bCount) return bCount - aCount;
+        return 0;
+      });
+      container.innerHTML = ordered.map(t => {
         const picked = selectedIds.includes(t.id);
         const banned = excludedIds.includes(t.id);
         const count = Number(t.count ?? t.useCount ?? 0);
         const stateCls = picked ? ' is-included' : banned ? ' is-excluded' : '';
-        return `<button type="button" data-tag-id="${t.id}" aria-pressed="${picked}" onclick="handleTagFilterClick('${t.id}', event, this)" oncontextmenu="handleTagFilterContext('${t.id}', event, this)" class="tag-picker-row${stateCls}">
+        const safeIdAttr = escapeHtml(String(t.id ?? ''));
+        const safeIdJs = typeof escapeInlineJsArg === 'function'
+          ? escapeInlineJsArg(t.id)
+          : String(t.id ?? '').replace(/\\/g, '\\\\').replace(/'/g, "\\'");
+        const safeName = escapeHtml(t.name);
+        const stateText = picked ? '（已选）' : banned ? '（已排除）' : '';
+        return `<button type="button" data-tag-id="${safeIdAttr}" aria-pressed="${picked}" aria-label="${safeName}${stateText}" title="${safeName}（左键选择 · 右键排除）" onclick="handleTagFilterClick('${safeIdJs}', event, this)" oncontextmenu="handleTagFilterContext('${safeIdJs}', event, this)" class="tag-picker-row${stateCls}">
           <span class="tag-picker-box">${tagPickerBoxMarkup(picked, banned)}</span>
-          <span class="tag-picker-name">${escapeHtml(t.name)}</span>
+          <span class="tag-picker-name">${safeName}</span>
           <span class="tag-picker-count">${count}</span>
         </button>`;
       }).join('');
@@ -17738,6 +17781,13 @@
               closeOriginalPaperModal();
               return;
             }
+          }
+          // 优先关闭打开中的筛选下拉浮层（含极简标签面板），避免焦点未落入浮层时按 Esc 无反应或误清选中态。
+          const openDropdowns = Array.from(document.querySelectorAll('.dropdown-menu:not(.hidden)'));
+          if (openDropdowns.length) {
+            e.preventDefault();
+            openDropdowns.forEach(d => d.classList.add('hidden'));
+            return;
           }
           hideEagleContextMenu();
           hideEagleAppMainMenu();
