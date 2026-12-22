@@ -54,10 +54,11 @@ function harness() {
     renderTagAgeFilterRow() {},
   };
   const names = [
-    "syncTagLogicButtons", "setTagLogic", "renderTagFilterDropdownList", "handleTagFilterClick",
-    "setTagFilterView", "clearTagFilters", "handleTagFilterContext",
+    "syncTagLogicButtons", "setTagLogic", "getTagFilterSourceTags", "tagPickerBoxMarkup",
+    "syncTagPickerChrome", "updateTagFilterRow", "scheduleTagFilterApply", "renderTagFilterDropdownList",
+    "handleTagFilterClick", "setTagFilterView", "clearTagFilters", "handleTagFilterContext",
   ];
-  const code = "let tagFilterView = 'all';\n" + names.map(name => functionSource(html, name)).join("\n");
+  const code = "let tagFilterView = 'all';\nlet tagFilterApplyScheduled = false;\n" + names.map(name => functionSource(html, name)).join("\n");
   const fn = new vm.Script(code + "\nthis.__api = { renderTagFilterDropdownList, setTagFilterView, handleTagFilterClick, handleTagFilterContext, clearTagFilters, setTagLogic };");
   fn.runInNewContext(ctx);
   return { ctx, elements, api: ctx.__api };
@@ -121,6 +122,34 @@ test("极简标签筛选：左键选择、右键排除、已选视图与清除",
   api.setTagFilterView("all");
   api.renderTagFilterDropdownList();
   assert.equal(elements.get("dropTagSelectedCount").textContent, "0");
+});
+
+test("点选标签只更新当前行，复选框立即变对号，题表筛选延后一帧", () => {
+  const { ctx, elements, api } = harness();
+  const rafQueue = [];
+  let applyCalls = 0;
+  ctx.requestAnimationFrame = cb => { rafQueue.push(cb); return rafQueue.length; };
+  ctx.setTimeout = cb => { ctx.__timer = cb; return 1; };
+  ctx.applyFilters = () => { applyCalls += 1; };
+  api.renderTagFilterDropdownList();
+  const beforeHtml = elements.get("dropTagListContainer").innerHTML;
+  const box = { innerHTML: "" };
+  const row = {
+    className: "tag-picker-row",
+    attrs: {},
+    setAttribute(k, v) { this.attrs[k] = String(v); },
+    querySelector(sel) { return sel === ".tag-picker-box" ? box : null; },
+  };
+  api.handleTagFilterClick("t3", { stopPropagation() {} }, row);
+  assert.deepEqual(Array.from(ctx.filterState.selectedTagIds), ["t1", "t3"]);
+  assert.match(row.className, /is-included/);
+  assert.match(box.innerHTML, /<svg/);
+  assert.equal(elements.get("dropTagListContainer").innerHTML, beforeHtml, "不重建整张标签列表");
+  assert.equal(applyCalls, 0, "重筛题表延后到下一帧");
+  assert.equal(rafQueue.length, 1);
+  rafQueue.shift()();
+  ctx.__timer();
+  assert.equal(applyCalls, 1);
 });
 
 test("标签筛选弹层结构保持极简：搜索、逻辑图标、两栏列表与底部提示", () => {

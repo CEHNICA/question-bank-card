@@ -4931,3 +4931,19 @@
 }
 #dropdownTag .tag-picker-clear:hover { color: #047857; }
 #dropdownTag .tag-picker-esc { flex: none; }
+
+/* 标签对号/排除号的轻量过渡：只切换现有一行，不重建整张列表 */
+#dropdownTag .tag-picker-name,
+#dropdownTag .tag-picker-count { transition: color .12s ease; }
+#dropdownTag .tag-picker-box svg { animation: tag-picker-pop .14s ease-out; }
+@keyframes tag-picker-pop {
+  from { transform: scale(.65); opacity: .4; }
+  to { transform: scale(1); opacity: 1; }
+}
+@media (prefers-reduced-motion: reduce) {
+  #dropdownTag .tag-picker-box,
+  #dropdownTag .tag-picker-box svg,
+  #dropdownTag .tag-picker-row,
+  #dropdownTag .tag-picker-name,
+  #dropdownTag .tag-picker-count { transition: none; animation: none; }
+}
