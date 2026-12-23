@@ -39,8 +39,13 @@ assert.match(
 // ---- 2. 导出 PDF 时得送回去 ----
 assert.match(
   js,
-  /preview_page_count: previewState\.pageCount/,
+  /preview_page_count: previewState\.pageCount, preview_device_pixel_ratio: window\.devicePixelRatio \|\| 1/,
   "Eagle 导出 PDF 必须把预览页数带回后台，后台才能核对是不是同一份卷"
+);
+assert.match(
+  js,
+  /preview_device_pixel_ratio: window\.devicePixelRatio \|\| 1/,
+  "Eagle 导出 PDF 必须把预览当时的缩放比例带回后台，无头浏览器才能按同一套像素取整"
 );
 
 // ---- 3. 只在真预览过、篮没换的时候才送 ----
@@ -64,7 +69,9 @@ assert.match(
 
 // ---- 5. 后台那道拒发还在，题库页那条也没被弄掉 ----
 assert.match(pdf, /previewed != pages/, "后台必须继续核对页数，不对就拒发");
+assert.match(pdf, /device_scale_factor=preview_scale/, "后台必须把预览缩放比例交给无头浏览器排版");
 assert.match(library, /preview_page_count: Number\(ui\.paper\.dataset\.pageCount\)/, "题库页也得继续带页数");
+assert.match(library, /preview_device_pixel_ratio: window\.devicePixelRatio \|\| 1/, "题库页导出 PDF 也得带预览缩放比例");
 assert.doesNotMatch(
   js,
   /ExamExport\.download\([\s\S]{0,400}?preview_page_count:\s*Number\(ui\./,

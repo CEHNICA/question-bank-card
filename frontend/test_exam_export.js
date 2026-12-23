@@ -149,17 +149,26 @@ console.log("Word export source coverage, editable formulas, tables, answer sepa
       :response();
   });
   const pages=links.length;
-  await Export.download([item],{format:"pdf",preview_page_count:4,print_options:{document:"questions"}});
+  await Export.download([item],{format:"pdf",preview_page_count:4,preview_device_pixel_ratio:1.5,print_options:{document:"questions"}});
   assert.equal(requests.at(-1).url,"/api/library/export-pdf");
   assert.equal(JSON.parse(requests.at(-1).request.body).preview_page_count,4);
+  assert.equal(JSON.parse(requests.at(-1).request.body).preview_device_pixel_ratio,1.5,"PDF 排版得知道预览当时的缩放比例");
   assert.equal(links.length,pages+1);
   await Export.download([item],{format:"pdf",print_options:{document:"questions"}});
   assert.equal(Object.hasOwn(JSON.parse(requests.at(-1).request.body),"preview_page_count"),false,"没有页数就是没有页数，不能猜一个");
-  await Export.download([item],{format:"docx",preview_page_count:4,print_options:{document:"questions"}});
+  assert.equal(Object.hasOwn(JSON.parse(requests.at(-1).request.body),"preview_device_pixel_ratio"),false,"没有缩放比例就不送");
+  await Export.download([item],{format:"docx",preview_page_count:4,preview_device_pixel_ratio:1.5,print_options:{document:"questions"}});
   assert.equal(Object.hasOwn(JSON.parse(requests.at(-1).request.body),"preview_page_count"),false,"Word 没有页数，不该带上它");
+  assert.equal(Object.hasOwn(JSON.parse(requests.at(-1).request.body),"preview_device_pixel_ratio"),false,"Word 也不用带预览缩放比例");
   for(const bad of[0,-1,2.5,"4"]){
-    await Export.download([item],{format:"pdf",preview_page_count:bad,print_options:{document:"questions"}});
+    await Export.download([item],{format:"pdf",preview_page_count:bad,preview_device_pixel_ratio:1.5,print_options:{document:"questions"}});
     assert.equal(Object.hasOwn(JSON.parse(requests.at(-1).request.body),"preview_page_count"),false,`页数 ${bad} 不该送出去`);
+    assert.equal(Object.hasOwn(JSON.parse(requests.at(-1).request.body),"preview_device_pixel_ratio"),false,"页数无效时缩放比例也不送");
+  }
+  for(const bad of[0.4,4.5,"abc",NaN]){
+    await Export.download([item],{format:"pdf",preview_page_count:4,preview_device_pixel_ratio:bad,print_options:{document:"questions"}});
+    assert.equal(JSON.parse(requests.at(-1).request.body).preview_page_count,4);
+    assert.equal(Object.hasOwn(JSON.parse(requests.at(-1).request.body),"preview_device_pixel_ratio"),false,`缩放比例 ${bad} 不该送出去`);
   }
   const multiOptItem = {
     id: "publication-ah",

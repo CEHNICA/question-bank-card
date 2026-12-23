@@ -1101,7 +1101,7 @@
           solutions: {},
           format,
           ...(format === "pdf" && previewState.pageCount > 0 && previewMatches
-            ? { preview_page_count: previewState.pageCount }
+            ? { preview_page_count: previewState.pageCount, preview_device_pixel_ratio: window.devicePixelRatio || 1 }
             : {})
         });
         if (printOpts.record_usage) {

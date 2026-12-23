@@ -713,6 +713,13 @@
         const points = boundaries(node, bodyHeightPx);
         let start = 0, continued = false;
         while (start < points.length - 1) {
+          // 上个分支把 pending 的大题标题放回队列后换了新页：新页落笔前必须先
+          // 把标题写出来，否则整道题会先排在标题前面（「9. …」跑到「二、多选题」
+          // 上方，甚至把标题拖到下一题前）。
+          if (pending.length) {
+            pending.forEach(heading => atomic(heading));
+            pending = [];
+          }
           // 换到新的一页后整道题放得下：原样放整题，不要走 slice/fragment()。
           // 切片会把完整的一道题也套上 .exam-fragment，导出端（exam-export.js /
           // library.js 的实测函数）会把它当成「跨页续片」跳过，于是这道题的

@@ -266,8 +266,45 @@ class PdfExportTests(TestCase):
                 self.assertEqual(self.post(payload).status_code, 400, bad)
             renderer.assert_not_called()
 
+    def test_pdf_renderer_uses_the_same_device_pixel_ratio_as_the_preview(self):
+        pub = self.publication()
+        payload = self.payload([pub], output_format="pdf")
+        payload["preview_page_count"] = 2
+        payload["preview_device_pixel_ratio"] = 1.5
+        with mock.patch.object(pdf, "_render", return_value=(COMPLETE, 2)) as renderer:
+            response = self.post(payload)
+        self.assertEqual(response.status_code, 200, response.content)
+        self.assertEqual(renderer.call_args.kwargs, {"device_scale_factor": 1.5})
+        # 老客户端不带缩放比例时沿用默认值，不凭空拒绝。
+        payload.pop("preview_device_pixel_ratio")
+        with mock.patch.object(pdf, "_render", return_value=(COMPLETE, 2)) as renderer:
+            self.assertEqual(self.post(payload).status_code, 200)
+        self.assertEqual(renderer.call_args.kwargs, {})
+        # 缩放比例决定无头浏览器按哪套像素取整，乱填的不拿去排版。
+        for bad in (True, 0, 0.4, 4.5, "1.5", float("nan"), [1.5]):
+            payload["preview_device_pixel_ratio"] = bad
+            with mock.patch.object(pdf, "_render") as renderer:
+                self.assertEqual(self.post(payload).status_code, 400, bad)
+            renderer.assert_not_called()
+
 
 class PdfBrowserStartupTests(SimpleTestCase):
+    def test_launch_browser_forces_preview_scale_when_given(self):
+        process = mock.Mock(pid=4321)
+        with (
+            mock.patch.object(pdf.subprocess, "Popen", return_value=process) as popen,
+            mock.patch.object(pdf, "_process_started_at", return_value=0),
+        ):
+            pdf._launch_browser(Path("msedge.exe"), Path("synthetic-profile"), 1.5)
+        flags = popen.call_args.args[0]
+        self.assertIn("--force-device-scale-factor=1.5", flags)
+        with (
+            mock.patch.object(pdf.subprocess, "Popen", return_value=process) as popen,
+            mock.patch.object(pdf, "_process_started_at", return_value=0),
+        ):
+            pdf._launch_browser(Path("msedge.exe"), Path("synthetic-profile"))
+        self.assertFalse(any(str(flag).startswith("--force-device-scale-factor") for flag in popen.call_args.args[0]))
+
     def wait_for_port(self, reads, *, polls=None, deadline=0.2):
         clock = [0.0]
         process = mock.Mock()

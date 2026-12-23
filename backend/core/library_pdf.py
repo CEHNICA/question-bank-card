@@ -11,6 +11,7 @@ import hashlib
 import html
 import json
 import logging
+import math
 import os
 import re
 import secrets
@@ -69,7 +70,7 @@ def _browser_path():
     raise word.ExportError("导出 PDF 需要本机 Microsoft Edge 或 Google Chrome；仍可导出 Word。", 503)
 
 
-def _launch_browser(executable, profile):
+def _launch_browser(executable, profile, device_scale_factor=None):
     """Keep ownership of the headless process used by PDF and Word pictures."""
     flags = [
         str(executable),
@@ -88,6 +89,10 @@ def _launch_browser(executable, profile):
         "--window-size=1280,1000",
         "--user-data-dir=" + str(profile),
     ]
+    # 预览和 PDF 必须按同一套像素取整排版：Windows 125%/150% 缩放下，
+    # 无头浏览器默认 1.0 会把每道题量高 1~2px，页数/断题位置就会和预览对不上。
+    if device_scale_factor:
+        flags.insert(-1, f"--force-device-scale-factor={float(device_scale_factor):g}")
     if os.name == "nt" and executable.name.lower() == "msedge.exe":
         # Edge's compatibility-layer relaunch exits this Popen with code 0 and
         # leaves another browser using the profile. Waiting and cleanup must own
@@ -784,7 +789,7 @@ def _validate_pdf(data, pages, page_size_mm: tuple[int, int] | None = None):
         raise word.ExportError("PDF 页数或页面尺寸不完整，请重新打开组卷后导出。", 422) from None
 
 
-def _render(document, *, measure_only=False):
+def _render(document, *, measure_only=False, device_scale_factor=None):
     page_w, page_h = _document_page_size_mm(document)
     if not _render_lock.acquire(blocking=False):
         raise word.ExportError("另一份 PDF 正在排版，请稍后重试。", 409)
@@ -797,7 +802,7 @@ def _render(document, *, measure_only=False):
             if root.parent != Path(tempfile.gettempdir()).resolve() or not root.name.startswith("tiyouju-pdf-"):
                 raise word.ExportError("PDF 临时目录未能建立，请重试。", 503)
             profile = root / "profile"
-            process = _launch_browser(executable, profile)
+            process = _launch_browser(executable, profile, device_scale_factor)
             try:
                 port = _wait_debug_port(profile, process, deadline)
                 opener = build_opener(ProxyHandler({}))
@@ -882,7 +887,7 @@ def export(payload):
     if (
         not isinstance(payload, dict)
         or set(payload)
-        - {"ids", "title", "print_options", "rendered_fields", "format", "solutions", "preview_page_count"}
+        - {"ids", "title", "print_options", "rendered_fields", "format", "solutions", "preview_page_count", "preview_device_pixel_ratio"}
         or payload.get("format", "pdf") != "pdf"
     ):
         raise word.ExportError("PDF 导出内容格式不正确")
@@ -898,11 +903,21 @@ def export(payload):
     previewed = payload.get("preview_page_count")
     if previewed is not None and (type(previewed) is not int or not 1 <= previewed <= MAX_PAGES):
         raise word.ExportError("请重新打开组卷预览后再导出 PDF")
+    preview_scale = payload.get("preview_device_pixel_ratio")
+    if preview_scale is not None and (
+        isinstance(preview_scale, bool)
+        or not isinstance(preview_scale, (int, float))
+        or not math.isfinite(preview_scale)
+        or not 0.5 <= float(preview_scale) <= 4
+    ):
+        raise word.ExportError("预览缩放比例无效，请重新打开组卷预览后再导出 PDF")
+    if preview_scale is not None:
+        preview_scale = float(preview_scale)
     captured, use_ai = word._capture(
         ids, payload.get("rendered_fields"), options, "pdf", solutions=payload.get("solutions")
     )
     document = _html_document(captured, title, options)
-    rendered = _render(document)
+    rendered = _render(document, device_scale_factor=preview_scale) if preview_scale is not None else _render(document)
     data, pages = rendered[0], rendered[1]
     word._recheck(captured, options, use_ai)
     # The teacher checked the paper on screen and is about to print this file.

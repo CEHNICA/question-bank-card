@@ -625,7 +625,7 @@
     return distinct.size > 1 ? `（${formatScore(score)} 分）` : "";
   }
 
-  async function download(items, { title, print_options, solutions, format = "docx", preview_page_count } = {}) {
+  async function download(items, { title, print_options, solutions, format = "docx", preview_page_count, preview_device_pixel_ratio } = {}) {
     if (downloading) throw new Error("正在导出，请稍候。");
     if (!Array.isArray(items) || !items.length) throw new Error("请先选题，再导出试卷。");
     if (!["docx", "split", "pdf"].includes(format)) throw new Error("请选择 PDF、Word 或分卷 Word。");
@@ -746,8 +746,12 @@
       // The PDF the teacher checked on screen is the PDF they get. Send the page
       // count the preview settled on so the server can refuse a file that would
       // not match it, instead of silently handing over a different paper.
+      const previewScale = Number(preview_device_pixel_ratio);
       const body = JSON.stringify({ ids: ordered.map((item) => item.id), title: String(title ?? "").trim() || "练习", print_options: options, rendered_fields, solutions: fixedSolutions, format,
-        ...(format === "pdf" && Number.isInteger(preview_page_count) && preview_page_count > 0 ? { preview_page_count } : {}) });
+        ...(format === "pdf" && Number.isInteger(preview_page_count) && preview_page_count > 0 ? {
+          preview_page_count,
+          ...(Number.isFinite(previewScale) && previewScale >= 0.5 && previewScale <= 4 ? { preview_device_pixel_ratio: previewScale } : {})
+        } : {}) });
       if (new TextEncoder().encode(body).byteLength > MAX_REQUEST) throw new Error("本次选题内容较多，请减少题目后分批导出。");
       const headers = { "Content-Type": "application/json", "X-QB-Request": "1" };
       // A machine preference is deliberately separate from this paper/draft.
