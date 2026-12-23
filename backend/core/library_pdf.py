@@ -887,7 +887,16 @@ def export(payload):
     if (
         not isinstance(payload, dict)
         or set(payload)
-        - {"ids", "title", "print_options", "rendered_fields", "format", "solutions", "preview_page_count", "preview_device_pixel_ratio"}
+        - {
+            "ids",
+            "title",
+            "print_options",
+            "rendered_fields",
+            "format",
+            "solutions",
+            "preview_page_count",
+            "preview_device_pixel_ratio",
+        }
         or payload.get("format", "pdf") != "pdf"
     ):
         raise word.ExportError("PDF 导出内容格式不正确")

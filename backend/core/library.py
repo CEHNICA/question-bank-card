@@ -2688,6 +2688,7 @@ def related_publication_sources(publication: PublishedQuestion) -> dict:
         PublishedQuestion.objects.filter(
             status=PublishedQuestion.Status.PUBLISHED, question_type=publication.question_type
         )
+        .select_related("question")
         .exclude(pk=publication.pk)
         .order_by("source_filename", "number", "-version", "id")
     )

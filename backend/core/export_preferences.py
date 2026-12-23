@@ -113,20 +113,17 @@ def _raise_native_windows(before_hwnds, hints, timeout=1.5):
     while time.monotonic() < deadline:
         rows = _top_level_windows()
         candidates = [
-            row for row in rows
+            row
+            for row in rows
             if row[0] not in before and row[1] and (not lowered or any(hint in row[1].lower() for hint in lowered))
         ]
         if not candidates:
             candidates = [
-                row for row in rows
-                if row[0] not in before and row[1] and row[2] in {"CabinetWClass", "ExploreWClass"}
+                row for row in rows if row[0] not in before and row[1] and row[2] in {"CabinetWClass", "ExploreWClass"}
             ]
         if not candidates and lowered:
             # Explorer reuses an existing window (tab) instead of creating a new one.
-            candidates = [
-                row for row in rows
-                if row[1] and any(hint in row[1].lower() for hint in lowered)
-            ]
+            candidates = [row for row in rows if row[1] and any(hint in row[1].lower() for hint in lowered)]
         if candidates:
             if _activate_window(candidates[0][0]):
                 return True

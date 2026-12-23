@@ -512,7 +512,13 @@ class StaticAssetTests(TestCase):
 
     def test_new_frontend_modules_are_served(self):
         """1.26.41 新增的两个脚本与统一工作台资源要能被页面取到。"""
-        for name in ("question-locator.js", "book-order.js", "approve-result.js", "qb-editor-helpers.js", "question-editor.css"):
+        for name in (
+            "question-locator.js",
+            "book-order.js",
+            "approve-result.js",
+            "qb-editor-helpers.js",
+            "question-editor.css",
+        ):
             response = self.client.get(f"/{name}")
             self.assertEqual(response.status_code, 200, name)
             self.assertTrue(b"".join(response.streaming_content).strip(), name)

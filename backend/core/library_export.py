@@ -4609,9 +4609,7 @@ def _write_tab_options(document, item, size, columns, *, text_width_mm=178, base
                 usable_mm = _option_cell_usable_mm(columns, avail_text_width_mm, size, letter)
                 # 最后一栏的图右缘原本正好顶到版心右边界（Word 取整后甚至会越界），
                 # 这里再留一点安全余量，避免 Word 把最右边的图踢到下一行。
-                fits_before_right_edge = (
-                    text_width_mm - OPTION_PICTURE_TAB_SAFETY_MM - column_start - label_indent_mm
-                )
+                fits_before_right_edge = text_width_mm - OPTION_PICTURE_TAB_SAFETY_MM - column_start - label_indent_mm
                 usable_mm = max(1.0, min(usable_mm, fits_before_right_edge))
                 measured = (figures or {}).get("measured", {}).get(letter)
                 widths = _figure_widths_for_slot(pictures[letter], letter, None, measured, text_width_mm=usable_mm)
@@ -6103,10 +6101,7 @@ def _document(captured, title, options, mode):
                 # question or add student writing space to a teacher copy.
                 _write_solution(document, item, size, "", text_width_mm=text_width_mm, base_indent_mm=base_indent_mm)
                 _question_gap(document)
-            if number > 1 and (
-                item["id"] in options["question_breaks"]
-                or item["id"] in page_start_questions
-            ):
+            if number > 1 and (item["id"] in options["question_breaks"] or item["id"] in page_start_questions):
                 if item is group[0] and section_title is not None:
                     # 这一组的分页已经在组开头处理了（垫行 + 标题），
                     # 这里再写一次就多一个空页。

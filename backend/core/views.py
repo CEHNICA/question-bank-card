@@ -5419,7 +5419,10 @@ def library_detail(request, publication_id):
     if request.method != "GET":
         return HttpResponseNotAllowed(["GET"])
     publication = get_object_or_404(
-        PublishedQuestion.objects.annotate(_whiteboard_count=models.Count("whiteboard_boards")), pk=publication_id
+        PublishedQuestion.objects.select_related("question").annotate(
+            _whiteboard_count=models.Count("whiteboard_boards")
+        ),
+        pk=publication_id,
     )
     # 右栏对齐链接只需要 links / 名称 / 备注；别为了三行字去算同源检索和整套解析，
     # 从白板返回时每道当前题都会拉一次，大接口会把返回列表拖慢半秒。

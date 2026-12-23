@@ -373,10 +373,7 @@ class TabOptionExportTests(ExportFixture, TestCase):
         for index, (letter, extent) in enumerate(zip("ABCD", extents)):
             width_mm = int(extent.get("cx")) / 36000
             right_edge_mm = (
-                export.OPTION_LIST_INDENT_MM
-                + index * stride
-                + export._option_label_indent_mm(letter, 12)
-                + width_mm
+                export.OPTION_LIST_INDENT_MM + index * stride + export._option_label_indent_mm(letter, 12) + width_mm
             )
             self.assertLessEqual(
                 right_edge_mm,

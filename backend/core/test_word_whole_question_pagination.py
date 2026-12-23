@@ -130,8 +130,7 @@ class WholeQuestionPrintOptionTests(SimpleTestCase):
 
     def test_page_starts_and_fragment_starts_are_accepted(self):
         result = library_drafts._print_options(
-            {"measured_page_starts": [OTHER], "measured_fragment_starts": {CHOICE: ["（2）"]}},
-            ids=[CHOICE, OTHER],
+            {"measured_page_starts": [OTHER], "measured_fragment_starts": {CHOICE: ["（2）"]}}, ids=[CHOICE, OTHER]
         )
         self.assertEqual(result["measured_page_starts"], [OTHER])
         self.assertEqual(result["measured_fragment_starts"], {CHOICE: ["（2）"]})
@@ -166,7 +165,9 @@ class PageStartBreakTests(SimpleTestCase):
         payload = export._document(_two(), "页首对照卷", options, "questions")
         document = Document(io.BytesIO(payload))
         second = next(p for p in document.paragraphs if p.text.startswith("2."))
-        self.assertIsNotNone(second._p.pPr.find(qn("w:pageBreakBefore")), "预览第 2 页从第 2 题开始，Word 也应在它前面分页")
+        self.assertIsNotNone(
+            second._p.pPr.find(qn("w:pageBreakBefore")), "预览第 2 页从第 2 题开始，Word 也应在它前面分页"
+        )
 
     def test_fragment_start_marker_gets_a_page_break_before_that_subquestion(self):
         document = Document()
@@ -175,7 +176,10 @@ class PageStartBreakTests(SimpleTestCase):
         document.add_paragraph("（2）第二问")
         document.add_paragraph("（3）第三问")
         export._fragment_page_breaks(document, 0, ["（2）"])
-        flags = [p._p.pPr.find(qn("w:pageBreakBefore")) is not None if p._p.pPr is not None else False for p in document.paragraphs]
+        flags = [
+            p._p.pPr.find(qn("w:pageBreakBefore")) is not None if p._p.pPr is not None else False
+            for p in document.paragraphs
+        ]
         self.assertEqual(flags, [False, False, True, False])
 
 

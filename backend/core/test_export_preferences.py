@@ -214,12 +214,15 @@ class ExportPreferenceTests(SimpleTestCase):
             mock.patch.object(preferences, "_top_level_windows", return_value=[]),
             mock.patch.object(preferences, "_raise_native_windows") as raised,
         ):
-            result = self.post({"target": "launch", "file_token": receipt["file_token"]}, "/api/export-preferences/open")
+            result = self.post(
+                {"target": "launch", "file_token": receipt["file_token"]}, "/api/export-preferences/open"
+            )
             self.assertEqual(result.status_code, 200, result.content)
             opened.assert_called_once_with(receipt["path"])
             self.assertEqual(raised.call_args.args[1][0], Path(receipt["path"]).stem)
             self.assertEqual(
-                self.post({"target": "launch"}, "/api/export-preferences/open").status_code, 409,
+                self.post({"target": "launch"}, "/api/export-preferences/open").status_code,
+                409,
                 "直接打开文件必须带本次导出的回执",
             )
 
