@@ -123,9 +123,9 @@ class PdfBrowserLaunchIntegrationTests(SimpleTestCase):
         profiles, processes = [], []
         original_launch = pdf._launch_browser
 
-        def launch(binary, profile):
+        def launch(binary, profile, device_scale_factor=None):
             profiles.append(profile)
-            process = original_launch(binary, profile)
+            process = original_launch(binary, profile, device_scale_factor)
             processes.append(process)
             return process
 
