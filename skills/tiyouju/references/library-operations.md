@@ -3,6 +3,8 @@
 题面文字和答案仍按上文走 `propose` 提案；**文件夹归档、排序、资料名/类型、教材章节目录与标签个人分组**属于组织结构，可通过 `tiyouju folders`（或对应 MCP 工具）**直接生效并支持撤销**，且会自动与题库工作台网页双向同步：
 
 - **我的文件夹与大一统自由树**：`tiyouju folders list` 查看全树；`create` / `rename` / `move` / `delete` / `add` / `remove` / `sort` / `reorder` 建夹建子夹（最多 **8 层**）、移动文件夹或把 `paper:<id>` / `book:<id>` 资料夹自由归类到任意主题夹或根目录、手动排同级先后顺序（`manual`）。
+- **文件夹并集 / 交集**：`tiyouju folders merge <来源> --into <目标>` 把来源并入目标（保留目标名称与位置，题目去重，可撤销）；`tiyouju folders intersect <来源> <目标> [--name 名称]` 新建包含两夹共同题目的同级文件夹，不改动原文件夹。对应前端拖拽文件夹行内三态：左「放入」/ 中「∩ 交集」/ 右「∪ 并集」。
+- **删除资料文件夹不连带删题**：`tiyouju folders delete-doc <paper>` 默认只归档资料文件夹、保留其中全部题目；只有显式加 `--delete-questions` 才会把该资料下已发布题目一并移入回收站。
 - **书本纯数据驱动目录与整树原子提交**：`tiyouju folders apply-tree --file tree.json [--root book:<id>] [--dry-run]` 一次性原子提交整本书或多级专题目录树（支持空目录、树内挂载资料、稳定 ID 复用、可选 `--sync-sections` 同步 `section` 且不改题面版本），并默认开启该书的纯数据驱动自定义目录接管（可用 `tiyouju folders custom-tree <paper> on|off` 单独切换）；整批提交支持单步 `tiyouju folders undo` 撤销。
 - **教材章节/小节目录**：未入库题卡可用 `tiyouju fix <paper> <n> --section "..."`；已入库教材可用 `tiyouju folders set-section` 批量按章节规整，不改动题干或审核状态。
 - **试卷/教材夹**：`tiyouju folders paper <paper> [--name 新名称] [--type exam|book]` 重命名或切换「试卷 ↔ 教材」。

@@ -870,6 +870,28 @@ def build_parser() -> argparse.ArgumentParser:
         "delete", parents=[common], help="删除我的文件夹（含子文件夹，不删正式题，可撤销）"
     )
     f_delete.add_argument("folder", help="文件夹 ID 或名称")
+    f_merge = folders_sub.add_parser(
+        "merge", parents=[common], help="并集 ∪：把来源文件夹并入目标文件夹（保留目标名称与位置，题目去重，可撤销）"
+    )
+    f_merge.add_argument("source", help="要并入的来源文件夹 ID 或名称")
+    f_merge.add_argument("--into", required=True, dest="target", help="目标文件夹 ID 或名称")
+    f_merge.add_argument("--name", help="可选：合并后的目标文件夹新名称")
+    f_intersect = folders_sub.add_parser(
+        "intersect", parents=[common], help="交集 ∩：新建包含两个文件夹共同题目的同级文件夹（不改原文件夹，可撤销）"
+    )
+    f_intersect.add_argument("source", help="来源文件夹 ID 或名称")
+    f_intersect.add_argument("target", help="目标文件夹 ID 或名称")
+    f_intersect.add_argument("--name", help="可选：交集文件夹名称（默认「来源 ∩ 目标」）")
+    f_doc_delete = folders_sub.add_parser(
+        "delete-doc",
+        aliases=["archive-doc"],
+        parents=[common],
+        help="删除试卷/教材资料文件夹（默认只删文件夹、题目保留在题库；加 --delete-questions 才把题目移入回收站）",
+    )
+    f_doc_delete.add_argument("doc", help="资料编号、latest 或名称片段")
+    f_doc_delete.add_argument(
+        "--delete-questions", action="store_true", help="同时把该资料下已发布题目移入回收站（默认不删题）"
+    )
     f_add = folders_sub.add_parser("add", parents=[common], help="将入库题目批量放入文件夹")
     f_add.add_argument("target", help="目标文件夹 ID/名称，或 paper:<id> / book:<id>")
     f_add.add_argument("questions", nargs="+", help="入库题目 UUID 或 Q-xxxxxxxx 短码")

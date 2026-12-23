@@ -651,3 +651,143 @@ class LibraryFoldersAndTagGroupsTests(LiveServerTestCase):
         self.assertEqual(folder["children"][0]["count"], 0)
         self.assertEqual(library_folders.folder_question_ids("uf_stale_root"), [str(self.q1.pk)])
         self.assertEqual(library_folders.folder_question_ids("uf_stale_child"), [])
+
+    def test_folder_merge_intersect_cli_and_safe_doc_delete(self):
+        # A: q1,q2 + 子夹 C(q3)；B: q2,q3；把教材挂到 A 下，模拟带挂载资料的并集
+        res_a = library_folders.mutate(
+            {"action": "create", "name": "A", "question_ids": [str(self.q1.pk), str(self.q2.pk)]}
+        )
+        a_id = next(f["id"] for f in res_a["user_folders"] if f["name"] == "A")
+        res_b = library_folders.mutate(
+            {"action": "create", "name": "B", "question_ids": [str(self.q2.pk), str(self.q3.pk)]}
+        )
+        b_id = next(f["id"] for f in res_b["user_folders"] if f["name"] == "B")
+        res_c = library_folders.mutate(
+            {"action": "create", "name": "C", "parent_id": a_id, "question_ids": [str(self.q3.pk)]}
+        )
+        c_id = next(f["id"] for f in res_c["user_folders"] if f["name"] == "C")
+        library_folders.mutate({"action": "move_doc", "doc_id": str(self.book.pk), "parent_id": a_id})
+
+        # CLI 并集：source A 并入 target B，保留目标名称/位置，子夹与挂载资料改挂，可撤销
+        code, merged, _ = _run_json("folders", "merge", "A", "--into", "B", "--name", "B合并")
+        self.assertEqual(code, 0, merged)
+        self.assertEqual(merged["source_id"], a_id)
+        self.assertEqual(merged["target_id"], b_id)
+        self.assertEqual(merged["question_count"], 3)
+        target = next(f for f in merged["user_folders"] if f["id"] == b_id)
+        self.assertEqual(target["name"], "B合并")
+        self.assertEqual(set(target["questionIds"]), {str(self.q1.pk), str(self.q2.pk), str(self.q3.pk)})
+        self.assertFalse(any(f["id"] == a_id for f in merged["user_folders"]))
+        self.assertEqual(next(f for f in merged["user_folders"] if f["id"] == c_id)["parentId"], b_id)
+        self.assertEqual(merged["doc_placements"][str(self.book.pk)]["parentId"], b_id)
+
+        # 撤销并集
+        code, undone, _ = _run_json("folders", "undo")
+        self.assertEqual(code, 0, undone)
+        self.assertEqual(next(f for f in undone["user_folders"] if f["id"] == c_id)["parentId"], a_id)
+        self.assertEqual(undone["doc_placements"][str(self.book.pk)]["parentId"], a_id)
+
+        # CLI 交集：A(子树含 book 的 q1,q2 + C 的 q3) ∩ B(q2,q3) = q2,q3，新建同级夹不改原夹
+        code, inter, _ = _run_json("folders", "intersect", a_id, b_id)
+        self.assertEqual(code, 0, inter)
+        created = inter["created_folder"]
+        self.assertEqual(created["name"], "A ∩ B")
+        self.assertEqual(created["parentId"], None)
+        self.assertEqual(set(created["questionIds"]), {str(self.q2.pk), str(self.q3.pk)})
+        self.assertEqual({f["name"] for f in inter["user_folders"] if f["parentId"] is None}, {"A", "B", "A ∩ B"})
+        code, undone, _ = _run_json("folders", "undo")
+        self.assertEqual(code, 0, undone)
+        self.assertFalse(any(f["name"] == "A ∩ B" for f in undone["user_folders"]))
+
+        # 后端防错：试卷/教材不能移入错配的默认分组；历史错配 placement 读取时自动归位
+        with self.assertRaises(library_folders.FolderError):
+            library_folders.mutate({"action": "move_doc", "doc_id": str(self.exam.pk), "parent_id": "group:books"})
+        state = library_folders._load_unlocked()
+        state["doc_placements"][str(self.exam.pk)] = {"parentId": "group:books"}
+        library_folders._save_unlocked(state)
+        self.assertEqual(
+            library_folders._effective_doc_parent(
+                str(self.exam.pk),
+                Paper.MaterialType.EXAM,
+                state["doc_placements"],
+                {f["id"] for f in state["user_folders"]},
+                {str(self.book.pk): "book", str(self.exam.pk): "exam"},
+            ),
+            "group:papers",
+        )
+
+        # CLI 删除资料文件夹：默认只归档文件夹，不删题
+        code, deleted, _ = _run_json("folders", "delete-doc", str(self.book.pk)[:8])
+        self.assertEqual(code, 0, deleted)
+        self.book.refresh_from_db()
+        self.assertTrue(self.book.archived)
+        self.assertEqual(deleted["withdrawn_count"], 0)
+        self.assertEqual(
+            PublishedQuestion.objects.filter(paper=self.book, status=PublishedQuestion.Status.PUBLISHED).count(), 2
+        )
+        # 显式 --delete-questions 才把题目移入回收站
+        self.book.archived = False
+        self.book.save(update_fields=["archived"])
+        code, deleted2, _ = _run_json("folders", "delete-doc", str(self.book.pk)[:8], "--delete-questions")
+        self.assertEqual(code, 0, deleted2)
+        self.assertEqual(deleted2["withdrawn_count"], 2)
+        self.assertEqual(
+            PublishedQuestion.objects.filter(paper=self.book, status=PublishedQuestion.Status.PUBLISHED).count(), 0
+        )
+
+    def test_mcp_folder_merge_intersect_and_archive_doc(self):
+        client = cli.Client(self.live_server_url, agent="测试MCP")
+        res_a = library_folders.mutate(
+            {"action": "create", "name": "MCP-A", "question_ids": [str(self.q1.pk), str(self.q2.pk)]}
+        )
+        a_id = next(f["id"] for f in res_a["user_folders"] if f["name"] == "MCP-A")
+        res_b = library_folders.mutate(
+            {"action": "create", "name": "MCP-B", "question_ids": [str(self.q2.pk), str(self.q3.pk)]}
+        )
+        b_id = next(f["id"] for f in res_b["user_folders"] if f["name"] == "MCP-B")
+
+        def call_mcp(rid, name, arguments):
+            reply = cli.mcp_handle(
+                client,
+                {"jsonrpc": "2.0", "id": rid, "method": "tools/call", "params": {"name": name, "arguments": arguments}},
+            )
+            self.assertFalse(reply["result"]["isError"], reply)
+            return json.loads(reply["result"]["content"][0]["text"])
+
+        # MCP 交集
+        inter = call_mcp(21, "manage_folder", {"action": "intersect", "source_id": a_id, "target_id": b_id})
+        created = inter["created_folder"]
+        self.assertEqual(created["name"], "MCP-A ∩ MCP-B")
+        self.assertEqual(set(created["questionIds"]), {str(self.q2.pk)})
+        # MCP 并集
+        merged = call_mcp(22, "manage_folder", {"action": "merge", "source_id": a_id, "target_id": b_id})
+        self.assertEqual(merged["target_id"], b_id)
+        self.assertFalse(any(f["id"] == a_id for f in merged["user_folders"]))
+        # MCP 删除资料文件夹：默认只归档保留题目
+        archived = call_mcp(23, "manage_folder", {"action": "archive_doc", "doc_id": str(self.book.pk)[:8]})
+        self.assertTrue(archived["archived"])
+        self.assertEqual(archived["withdrawn_count"], 0)
+        self.book.refresh_from_db()
+        self.assertTrue(self.book.archived)
+        self.assertEqual(
+            PublishedQuestion.objects.filter(paper=self.book, status=PublishedQuestion.Status.PUBLISHED).count(), 2
+        )
+        # 显式 delete_questions=true 才下架题目
+        self.book.archived = False
+        self.book.save(update_fields=["archived"])
+        archived2 = call_mcp(
+            24, "manage_folder", {"action": "archive_doc", "doc_id": str(self.book.pk), "delete_questions": True}
+        )
+        self.assertEqual(archived2["withdrawn_count"], 2)
+        self.assertEqual(
+            PublishedQuestion.objects.filter(paper=self.book, status=PublishedQuestion.Status.PUBLISHED).count(), 0
+        )
+        # 工具清单里应能看到新动作与新参数
+        listed = cli.mcp_handle(client, {"jsonrpc": "2.0", "id": 25, "method": "tools/list", "params": {}})
+        tools = {t["name"]: t for t in listed["result"]["tools"]}
+        props = tools["manage_folder"]["inputSchema"]["properties"]
+        self.assertIn("merge", props["action"]["enum"])
+        self.assertIn("intersect", props["action"]["enum"])
+        self.assertIn("archive_doc", props["action"]["enum"])
+        self.assertIn("source_id", props)
+        self.assertIn("delete_questions", props)

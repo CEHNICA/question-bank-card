@@ -145,6 +145,9 @@
       const summaryEl = document.getElementById('deleteConfirmSummary');
       const impactEl = document.getElementById('deleteConfirmImpactList');
       const btnEl = document.getElementById('deleteConfirmBtn');
+      const optWrap = document.getElementById('deleteConfirmOptionWrap');
+      const optInput = document.getElementById('deleteConfirmOption');
+      const optText = document.getElementById('deleteConfirmOptionText');
       const isDanger = config && config.tone === 'danger';
 
       if (headerEl) {
@@ -171,6 +174,22 @@
           : 'px-3.5 py-1.5 rounded-lg bg-amber-600 text-white hover:bg-amber-700 text-xs font-semibold cursor-pointer shadow-xs';
         btnEl.disabled = false;
       }
+      if (optWrap && optInput && optText) {
+        const option = config && config.option;
+        if (option && option.label) {
+          optText.innerText = option.label;
+          optInput.checked = !!option.checked;
+          optInput.disabled = false;
+          optWrap.classList.remove('hidden');
+          optWrap.classList.add('flex');
+        } else {
+          optText.innerText = '';
+          optInput.checked = false;
+          optInput.disabled = false;
+          optWrap.classList.add('hidden');
+          optWrap.classList.remove('flex');
+        }
+      }
       if (modal) modal.classList.remove('hidden');
     }
 
@@ -185,13 +204,15 @@
         return;
       }
       const action = deleteConfirmState.onConfirm;
+      const optInput = document.getElementById('deleteConfirmOption');
+      const optionChecked = !!(optInput && !optInput.disabled && optInput.checked);
       const btnEl = document.getElementById('deleteConfirmBtn');
       if (btnEl) {
         btnEl.disabled = true;
         btnEl.innerText = '处理中...';
       }
       closeDeleteConfirmModal();
-      await action();
+      await action(optionChecked);
     }
 
     function confirmDeletePaper(paperId) {
@@ -201,21 +222,30 @@
       const liveCount = Math.max(0, Number(p.published) || 0);
       const mountedSubfolders = readUserFolders().filter(u => u.parentId === ('paper:' + paperId) || u.parentId === ('book:' + paperId));
       const impacts = [
-        `将归档资料项目「${p.name}」（从左侧目录中隐藏）`,
+        `将归档资料文件夹「${p.name}」（从左侧目录中隐藏，可在回收站恢复）`,
         liveCount > 0
-          ? `该资料下有 ${liveCount} 道已发布试题，将一并从正式题库下架至回收站`
-          : '该资料当前无已发布试题'
-      ];
+          ? `默认只删除文件夹，文件夹内 ${liveCount} 道题目仍保留在「全部题库」和其他文件夹中，不会丢题`
+          : '该资料当前无已发布试题',
+        liveCount > 0
+          ? `如勾选下方选项，才会把文件夹内 ${liveCount} 道题目一并移入回收站`
+          : ''
+      ].filter(Boolean);
       if (mountedSubfolders.length > 0) {
         impacts.push(`其下的 ${mountedSubfolders.length} 个自建子文件夹会随资料一起收进「原资料已归档」，资料恢复后回到原位`);
       }
       openDeleteConfirmModal({
         tone: 'warning',
-        title: '确认删除整份试卷/教材并移入回收站',
-        summary: `确定要删除「${p.name}」吗？资料与试题将统一移入回收站，可随时恢复。`,
+        title: '删除资料文件夹',
+        summary: `确定要删除「${p.name}」这个${(p.materialType || 'exam') === 'book' ? '教材' : '试卷'}文件夹吗？`,
         impacts,
-        confirmLabel: '移入回收站',
-        onConfirm: async () => movePaperToTrash(paperId)
+        confirmLabel: '删除文件夹',
+        option: liveCount > 0
+          ? {
+              label: `同时把文件夹内 ${liveCount} 道题目移入回收站（不勾选 = 只删文件夹，题目保留）`,
+              checked: false
+            }
+          : null,
+        onConfirm: async (deleteQuestions) => movePaperToTrash(paperId, { deleteQuestions: !!deleteQuestions })
       });
     }
 
@@ -459,7 +489,7 @@
       return roots;
     }
 
-    async function executeBatchFolderTrash({ userFolderIds = [], smartFolderIds = [], paperIds = [] } = {}) {
+    async function executeBatchFolderTrash({ userFolderIds = [], smartFolderIds = [], paperIds = [], deleteQuestions = false } = {}) {
       if (userFolderIds.length || smartFolderIds.length) {
         moveLocalFoldersAndSmartsToTrash(
           userFolderIds,
@@ -473,18 +503,20 @@
       for (const paperId of paperIds) {
         try {
           await eagleApiPost(`/api/papers/${paperId}/archive`, {}, '归档试卷失败', { 'Content-Type': 'application/json', 'X-QB-Request': '1' });
-          let wData;
-          try {
-            wData = await eagleApiPost('/api/library/withdraw-batch', { document_id: paperId }, '下架试卷题目失败', { 'Content-Type': 'application/json', 'X-QB-Request': '1' });
-          } catch (withdrawError) {
-            await eagleApiPost(`/api/papers/${paperId}/restore`, {}, '恢复归档失败').catch(() => {});
-            throw withdrawError;
-          }
-          const withdrawnIds = Array.isArray(wData.withdrawn) ? wData.withdrawn.map(String) : [];
-          if (withdrawnIds.length) {
-            const qMap = readPaperTrashQidsMap();
-            qMap[paperId] = withdrawnIds;
-            writePaperTrashQidsMap(qMap);
+          if (deleteQuestions) {
+            let wData;
+            try {
+              wData = await eagleApiPost('/api/library/withdraw-batch', { document_id: paperId }, '下架试卷题目失败', { 'Content-Type': 'application/json', 'X-QB-Request': '1' });
+            } catch (withdrawError) {
+              await eagleApiPost(`/api/papers/${paperId}/restore`, {}, '恢复归档失败').catch(() => {});
+              throw withdrawError;
+            }
+            const withdrawnIds = Array.isArray(wData.withdrawn) ? wData.withdrawn.map(String) : [];
+            if (withdrawnIds.length) {
+              const qMap = readPaperTrashQidsMap();
+              qMap[paperId] = withdrawnIds;
+              writePaperTrashQidsMap(qMap);
+            }
           }
           if (filterState.folderPaperIds.includes(paperId) || filterState.paperId === paperId) {
             filterState.folderPaperIds = [];
@@ -577,6 +609,7 @@
       }
 
       const impacts = [];
+      let totalPubToTrash = 0;
       if (ufRoots.length) {
         impacts.push(
           `自建文件夹 ${ufRoots.length} 个（共 ${allUfSubtreeIds.size} 个目录，含 ${ufQuestionIds.size} 道题目引用，不会删除正式题库原题）`
@@ -590,9 +623,10 @@
           const doc = papersData.find(p => String(p.id) === String(pid));
           return sum + Math.max(0, Number(doc && doc.published) || 0);
         }, 0);
+        totalPubToTrash = totalPub;
         impacts.push(
           totalPub > 0
-            ? `试卷/教材 ${paperIds.length} 份（将归档并下架 ${totalPub} 道已入库题目至回收站，可随时恢复）`
+            ? `试卷/教材 ${paperIds.length} 份（默认只删除文件夹、保留其中 ${totalPub} 道题目；勾选下方选项才会把题目一并移入回收站）`
             : `试卷/教材 ${paperIds.length} 份（将归档隐藏，当前无已入库题目）`
         );
       }
@@ -602,34 +636,51 @@
         summary: '以下项目将统一移入回收站，后续可在回收站恢复：',
         impacts,
         confirmLabel: '移入回收站',
-        onConfirm: async () => executeBatchFolderTrash({
+        option: totalPubToTrash > 0
+          ? {
+              label: `同时把所选资料文件夹内 ${totalPubToTrash} 道题目移入回收站（不勾选 = 只删文件夹，题目保留）`,
+              checked: false
+            }
+          : null,
+        onConfirm: async (deleteQuestions) => executeBatchFolderTrash({
           userFolderIds: ufRoots.map(r => r.id),
           smartFolderIds: csfRoots.map(r => r.id),
-          paperIds
+          paperIds,
+          deleteQuestions: !!deleteQuestions
         })
       });
     }
 
-    async function movePaperToTrash(paperId) {
+    async function movePaperToTrash(paperId, options) {
       const p = papersData.find(x => x.id === paperId);
+      const deleteQuestions = !!(options && options.deleteQuestions);
       try {
-        // 先归档资料再下架题目：若资料仍在解析/识读中被拒绝归档，不会先把名下试题孤立撤进回收站。
+        // 先归档资料：默认只删文件夹、题目保留；仅当用户明确勾选时才把名下试题一并下架。
         await eagleApiPost(`/api/papers/${paperId}/archive`, {}, '归档试卷失败', { 'Content-Type': 'application/json', 'X-QB-Request': '1' });
 
-        // 按资料整批下架：后端按 paper_id 扫全部 published，不依赖本页 questionsData（X-QB-Request 已统一注入）。
-        let wData;
-        try {
-          wData = await eagleApiPost('/api/library/withdraw-batch', { document_id: paperId }, '下架试卷题目失败', { 'Content-Type': 'application/json', 'X-QB-Request': '1' });
-        } catch (withdrawError) {
-          // 撤题失败时尽量回滚刚才的归档状态，避免试卷消失但题还在库里
-          await eagleApiPost(`/api/papers/${paperId}/restore`, {}, '恢复归档失败').catch(() => {});
-          throw withdrawError;
-        }
-        const withdrawnIds = Array.isArray(wData.withdrawn) ? wData.withdrawn.map(String) : [];
-        if (withdrawnIds.length) {
+        if (deleteQuestions) {
+          // 按资料整批下架：后端按 paper_id 扫全部 published，不依赖本页 questionsData（X-QB-Request 已统一注入）。
+          let wData;
+          try {
+            wData = await eagleApiPost('/api/library/withdraw-batch', { document_id: paperId }, '下架试卷题目失败', { 'Content-Type': 'application/json', 'X-QB-Request': '1' });
+          } catch (withdrawError) {
+            // 撤题失败时尽量回滚刚才的归档状态，避免试卷消失但题还在库里
+            await eagleApiPost(`/api/papers/${paperId}/restore`, {}, '恢复归档失败').catch(() => {});
+            throw withdrawError;
+          }
+          const withdrawnIds = Array.isArray(wData.withdrawn) ? wData.withdrawn.map(String) : [];
+          if (withdrawnIds.length) {
+            const qMap = readPaperTrashQidsMap();
+            qMap[paperId] = withdrawnIds;
+            writePaperTrashQidsMap(qMap);
+          }
+        } else {
+          // 题目保留在题库/其他文件夹：清掉旧的下架记录，避免以后恢复时误操作。
           const qMap = readPaperTrashQidsMap();
-          qMap[paperId] = withdrawnIds;
-          writePaperTrashQidsMap(qMap);
+          if (qMap[paperId]) {
+            delete qMap[paperId];
+            writePaperTrashQidsMap(qMap);
+          }
         }
 
         if (filterState.folderPaperIds.includes(paperId) || filterState.paperId === paperId) {
@@ -644,7 +695,9 @@
         renderFolderTree();
         renderInlineActiveChips();
         applyFilters({ preserveQuestionPosition: true });
-        showToast(`已将「${p ? p.name : paperId}」移入回收站`, 'info');
+        showToast(deleteQuestions
+          ? `已将「${p ? p.name : paperId}」及其题目移入回收站`
+          : `已删除资料文件夹「${p ? p.name : paperId}」，题目仍保留在题库中`, 'info');
       } catch (e) {
         showToast('移入回收站失败：' + (e.message || e), 'error');
       }

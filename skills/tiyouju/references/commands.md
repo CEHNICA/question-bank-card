@@ -84,7 +84,7 @@ OneNote 步骤批改与同页追加建议见 [专项技能](onenote-review/SKILL
 | `stage-figure --file <图片> [--question-id ID \| --publication-id UUID] [--action replace\|add] [--figure-index N] [--slot stem] [--caption 图题] [--note 说明]` | 暂存一张清稿图供老师并排对照；采纳前不改动草稿或入库题面 |
 | `handoff --paper-id <UUID>` | 读取资料级交接单：汇总待审草稿题、存疑项、暂存清稿图与待核对提案（只读） |
 | `whereami` | 问一句：老师此刻在看哪道题、有没有没保存的改动；你刚提的改动有没有被否决 |
-| `folders <list\|create\|rename\|move\|delete\|add\|remove\|sort\|reorder\|apply-tree\|custom-tree\|set-section\|paper\|tag-group\|undo>` | 直接查看和整理「我的文件夹」、资料节点位置（`paper:`/`book:` 自由归组）、书本纯数据驱动自定义目录（最多 8 层）、同级手动排序、整树 JSON 原子提交、教材章节目录（`section`）及标签个人分组，支持撤销并与前端双向同步 |
+| `folders <list\|create\|rename\|move\|delete\|merge\|intersect\|delete-doc\|add\|remove\|sort\|reorder\|apply-tree\|custom-tree\|set-section\|paper\|tag-group\|undo>` | 直接查看和整理「我的文件夹」、资料节点位置（`paper:`/`book:` 自由归组）、文件夹并集/交集（`merge`/`intersect`）、删除资料文件夹（`delete-doc` 默认只删文件夹保留题）、书本纯数据驱动自定义目录（最多 8 层）、同级手动排序、整树 JSON 原子提交、教材章节目录（`section`）及标签个人分组，支持撤销并与前端双向同步 |
 | `skill --topic 主题` | 与 MCP `skill_guide` 共用本机主题：`start` 导航、`fast` 快速录卷、`export` 豆包端到端成卷、`connect` 版本与连接、`intake` 录题、`question` 逐题工作流、`figures` 配图清稿、`library` 题库、`onenote-review` 批改。用 `skill --help` 查全部主题名 |
 | `capabilities [--offline] [--profile core\|full] [--query 关键词] --json` | 从实际注册表查询命令及用法、MCP 工具及参数，联机时还检查主程序与插件 |
 | `lan-status --json` | 只读查看局域网开关、实际监听、手写授权和本机设置地址，不生成配对码 |
@@ -281,6 +281,14 @@ tiyouju folders sort section:folders manual --json             # time_desc / tim
 tiyouju folders reorder "专题一 · 三角函数" "基础篇" "提高篇" --json
 tiyouju folders delete "三角恒等变换" --json
 
+# 2.1 文件夹并集 / 交集（与前端拖拽三态一致；并集保留目标名称位置，交集新建同级文件夹）
+tiyouju folders merge "提高篇" --into "专题一 · 三角函数" --json
+tiyouju folders intersect "专题一 · 三角函数" "期中复习" --name "专题一 ∩ 期中复习" --json
+
+# 2.2 删除试卷/教材资料文件夹（默认只删文件夹，题目保留在题库；显式加 --delete-questions 才下架题目）
+tiyouju folders delete-doc <paper> --json
+tiyouju folders delete-doc <paper> --delete-questions --json
+
 # 2.5 书本自定义自由目录接管与整树原子提交（不改题目版本、支持 dry-run 与单步 undo）
 tiyouju folders custom-tree <paper> on --json                  # 启用纯数据驱动自由目录（跳过硬编码页码表）
 tiyouju folders apply-tree --file book-tree.json --root book:<uuid> --dry-run --json
@@ -389,7 +397,7 @@ tiyouju layout undo latest --json
 - `material_handoff(paper_id)`：读取某份资料的交接单（待审草稿、存疑项、暂存清稿图与待核对提案一屏汇总）
 - `where_is_the_teacher()`：问人此刻在看哪道题、有没有没保存的改动，以及我提的改动有没有被否决
 - `list_folders()`：查看全部文件夹树（我的文件夹、根目录资料、试卷夹、教材章节树/自定义目录、智能夹、排序、标签个人分组）
-- `manage_folder(action, ...)`：直接新建/重命名/移动我的文件夹或 `paper:`/`book:` 资料节点、同级手动排序(`reorder`)、切换书本自定义目录(`set_custom_tree`)、批量归档/移出题目、设置排序、撤销（最多 8 层）
+- `manage_folder(action, ...)`：直接新建/重命名/移动我的文件夹或 `paper:`/`book:` 资料节点、同级手动排序(`reorder`)、切换书本自定义目录(`set_custom_tree`)、文件夹并集(`merge`: `source_id` + `target_id`)、交集(`intersect`: `source_id` + `target_id`，可带 `name`)、删除资料文件夹(`archive_doc`: `doc_id`，默认只删文件夹不删题，`delete_questions=true` 才把题目移入回收站)、批量归档/移出题目、设置排序、撤销（最多 8 层）
 - `apply_folder_tree(tree, root, mode, takeover, set_manual_sort, sync_sections, dry_run)`：一次性原子提交整棵多级目录树（支持空目录、树内挂载资料、稳定复用 ID 及单步 `manage_folder(action="undo")` 撤销）
 - `set_question_sections(section, question_ids | items)`：批量整理已入库题目的教材章节/小节目录，直接生效且支持 `manage_folder(action="undo")` 撤销
 - `update_paper_folder(paper, name, material_type)`：重命名试卷/教材或切换 `exam` / `book`

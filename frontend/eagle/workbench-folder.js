@@ -582,14 +582,20 @@
       el.classList.remove(
         'ring-2', 'ring-emerald-400', 'ring-violet-400', 'bg-emerald-50/80',
         'ftree-drop-before', 'ftree-drop-after', 'ftree-drop-into', 'ftree-drop-tag-alt',
-        'ftree-drop-receive'
+        'ftree-drop-receive', 'ftree-drop-intersect', 'ftree-drop-union'
       );
+      try {
+        if (typeof el.querySelector === 'function') {
+          const pill = el.querySelector('.ftree-drop-ops');
+          if (pill && pill.parentNode) pill.parentNode.removeChild(pill);
+        }
+      } catch (err) {}
     }
 
     function clearAllFolderDropVisuals() {
       try {
         document.querySelectorAll(
-          '#folderTreeContainer .ftree-drop-before, #folderTreeContainer .ftree-drop-after, #folderTreeContainer .ftree-drop-into, #folderTreeContainer .ftree-drop-receive, #folderTreeContainer .ring-2'
+          '#folderTreeContainer .ftree-drop-before, #folderTreeContainer .ftree-drop-after, #folderTreeContainer .ftree-drop-into, #folderTreeContainer .ftree-drop-intersect, #folderTreeContainer .ftree-drop-union, #folderTreeContainer .ftree-drop-receive, #folderTreeContainer .ring-2'
         ).forEach(clearFolderDropVisual);
       } catch (err) {}
     }
@@ -615,13 +621,48 @@
       const isUnifiedTarget = (targetNode.type === 'userfolder' || targetNode.type === 'paper' || targetNode.type === 'book');
       if (isUnifiedSource) {
         if (!isUnifiedTarget) return 'into';
+        if (payload.folderType === 'userfolder' && targetNode.type === 'userfolder' && String(payload.itemId) !== String(targetNode.folderId)) {
+          if (!e || !el || typeof el.getBoundingClientRect !== 'function') return 'into';
+          const rect = el.getBoundingClientRect();
+          const h = Math.max(rect.height, 1);
+          const ratio = (e.clientY - rect.top) / h;
+          if (ratio < 0.28) return 'before';
+          if (ratio > 0.72) return 'after';
+          // 自建文件夹之间：行内横向三等分 → 左「放入」/ 中「∩ 交集」/ 右「∪ 并集」。
+          // 没有 clientX 的脚本/旧测试事件按原行为落入 into。
+          if (typeof e.clientX !== 'number' || !Number.isFinite(e.clientX)) return 'into';
+          const w = Math.max((rect.right - rect.left), 1);
+          const xRatio = (e.clientX - rect.left) / w;
+          if (xRatio < 1 / 3) return 'into';
+          if (xRatio < 2 / 3) return 'intersect';
+          return 'union';
+        }
         return getFolderDropZoneFromEvent(e, el);
       }
       if (payload.folderType === 'custom' && targetNode.type !== 'custom') return 'into';
       return getFolderDropZoneFromEvent(e, el);
     }
 
-    function applyFolderDropVisual(el, zone, payload, e) {
+    function ensureFolderDropOpPill(el, activeOp) {
+      if (!el || typeof el.querySelector !== 'function') return;
+      if (typeof document === 'undefined' || typeof document.createElement !== 'function') return;
+      let pill = null;
+      try { pill = el.querySelector('.ftree-drop-ops'); } catch (err) { pill = null; }
+      if (!pill) {
+        pill = document.createElement('span');
+        pill.className = 'ftree-drop-ops';
+        pill.setAttribute('aria-hidden', 'true');
+        pill.innerHTML = '<span data-op="into">放入</span><span data-op="intersect">∩ 交集</span><span data-op="union">∪ 并集</span>';
+        if (typeof el.appendChild === 'function') el.appendChild(pill);
+      }
+      if (typeof pill.querySelectorAll === 'function') {
+        pill.querySelectorAll('span[data-op]').forEach(sp => {
+          if (sp && sp.classList) sp.classList.toggle('is-active', sp.getAttribute('data-op') === activeOp);
+        });
+      }
+    }
+
+    function applyFolderDropVisual(el, zone, payload, e, targetNode) {
       clearFolderDropVisual(el);
       if (!el) return;
       if (payload && payload.kind === 'questions') {
@@ -630,6 +671,15 @@
       }
       if (payload && payload.kind === 'folder' && payload.folderType === 'tag' && e && e.altKey) {
         el.classList.add('ftree-drop-into', 'ftree-drop-tag-alt');
+        return;
+      }
+      const isUserPair = payload && payload.kind === 'folder' && payload.folderType === 'userfolder'
+        && targetNode && targetNode.type === 'userfolder';
+      if (isUserPair && (zone === 'into' || zone === 'intersect' || zone === 'union')) {
+        if (zone === 'intersect') el.classList.add('ftree-drop-intersect');
+        else if (zone === 'union') el.classList.add('ftree-drop-union');
+        else el.classList.add('ftree-drop-into');
+        ensureFolderDropOpPill(el, zone);
         return;
       }
       if (zone === 'before') el.classList.add('ftree-drop-before');
@@ -907,4 +957,147 @@
       if (typeof renderFolderTree === 'function') renderFolderTree();
       showToast(`已合并 ${selectedRoots.length} 个文件夹为「${mergedName}」（共 ${primary.questionIds.length} 题，Ctrl+Z 撤销）`, 'success');
       return primary;
+    }
+
+    function normalizeUserFolderDropId(rawId) {
+      const s = String(rawId || '').trim();
+      return s.startsWith('userfolder:') ? s.slice('userfolder:'.length) : s;
+    }
+
+    /** 拖拽「并集 ∪」：把 source 整个并入 target（题目自动去重，保留 target 名称与位置，Ctrl+Z 撤销）。 */
+    function unionUserFoldersByDrag(rawSourceId, rawTargetId) {
+      const sourceId = normalizeUserFolderDropId(rawSourceId);
+      const targetId = normalizeUserFolderDropId(rawTargetId);
+      if (!sourceId || !targetId || sourceId === targetId) return null;
+      const list = readUserFolders();
+      const source = list.find(x => String(x.id) === sourceId);
+      const target = list.find(x => String(x.id) === targetId);
+      if (!source || !target) return null;
+      if (typeof isFolderDescendantOrSelf === 'function' && isFolderDescendantOrSelf(list, source.id, target.id)) {
+        showToast('不能把上级文件夹合并进自己的子文件夹', 'warning');
+        return null;
+      }
+      if (typeof canPlaceFolderUnderParent === 'function' && !canPlaceFolderUnderParent(list, source.id, target.id, false)) {
+        showToast(`合并后文件夹总层级将超过 ${MAX_FOLDER_DEPTH} 层上限`, 'warning');
+        return null;
+      }
+      const undoToken = beginFolderUndo(`合并文件夹「${source.name}」到「${target.name}」`);
+      const qSet = new Set(Array.isArray(target.questionIds) ? target.questionIds.map(String) : []);
+      (Array.isArray(source.questionIds) ? source.questionIds : []).forEach(qid => {
+        const s = String(qid || '').trim();
+        if (s) qSet.add(s);
+      });
+      target.questionIds = Array.from(qSet);
+
+      // source 的直接子夹改挂到 target 下；source 自己被移除。
+      list.forEach(item => {
+        if (String(item.id) !== sourceId && String(item.parentId || '') === sourceId) {
+          item.parentId = targetId;
+        }
+      });
+      const nextList = list.filter(item => String(item.id) !== sourceId);
+
+      if (typeof readDocPlacements === 'function' && typeof writeDocPlacements === 'function') {
+        const placements = readDocPlacements();
+        let pChanged = false;
+        Object.keys(placements).forEach(docId => {
+          if (placements[docId] && String(placements[docId].parentId || '') === sourceId) {
+            placements[docId].parentId = targetId;
+            pChanged = true;
+          }
+        });
+        if (pChanged) writeDocPlacements(placements);
+      }
+
+      writeUserFolders(nextList);
+      commitFolderUndo(undoToken, true);
+      if (typeof folderTreeState !== 'undefined' && folderTreeState.expanded) {
+        folderTreeState.expanded.delete('userfolder:' + sourceId);
+        folderTreeState.expanded.add('userfolder:' + targetId);
+        if (typeof folderTreeState.activeId === 'string' && folderTreeState.activeId === 'userfolder:' + sourceId) {
+          folderTreeState.activeId = 'userfolder:' + targetId;
+        }
+      }
+      if (typeof expandFolderAncestors === 'function') expandFolderAncestors('userfolder:' + targetId);
+      if (typeof writeExpandedFolderNodes === 'function') writeExpandedFolderNodes();
+      if (typeof renderFolderTree === 'function') renderFolderTree();
+      showToast(`已合并「${source.name}」到「${target.name}」（共 ${target.questionIds.length} 题，Ctrl+Z 撤销）`, 'success');
+      return target;
+    }
+
+    /** 拖拽「交集 ∩」：不改动原文件夹，新建 `${source} ∩ ${target}` 放在 target 同级紧后方。 */
+    function intersectUserFoldersByDrag(rawSourceId, rawTargetId) {
+      const sourceId = normalizeUserFolderDropId(rawSourceId);
+      const targetId = normalizeUserFolderDropId(rawTargetId);
+      if (!sourceId || !targetId || sourceId === targetId) return null;
+      const list = readUserFolders();
+      const source = list.find(x => String(x.id) === sourceId);
+      const target = list.find(x => String(x.id) === targetId);
+      if (!source || !target) return null;
+      const parentId = target.parentId || null;
+      if (typeof canPlaceFolderUnderParent === 'function' && !canPlaceFolderUnderParent(list, null, parentId, false)) {
+        showToast(`文件夹层级最多支持 ${MAX_FOLDER_DEPTH} 层，无法在此处新建交集文件夹`, 'warning');
+        return null;
+      }
+      const sourceQids = typeof collectUserFolderQuestionIds === 'function'
+        ? collectUserFolderQuestionIds(sourceId, list)
+        : new Set((source.questionIds || []).map(String));
+      const targetQids = typeof collectUserFolderQuestionIds === 'function'
+        ? collectUserFolderQuestionIds(targetId, list)
+        : new Set((target.questionIds || []).map(String));
+      const common = [];
+      sourceQids.forEach(qid => { if (targetQids.has(qid)) common.push(String(qid)); });
+
+      let baseName = `${source.name} ∩ ${target.name}`;
+      if (baseName.length > 48) baseName = baseName.slice(0, 47) + '…';
+      let name = baseName;
+      let seq = 2;
+      while (list.some(f => (f.parentId || null) === parentId && String(f.name) === name)) {
+        name = `${baseName} (${seq})`;
+        seq += 1;
+        if (seq > 50) break;
+      }
+
+      const undoToken = beginFolderUndo(`取交集「${baseName}」`);
+      const created = {
+        id: 'uf_' + Date.now() + '_' + Math.random().toString(36).slice(2, 7),
+        name,
+        parentId,
+        questionIds: common,
+        createdAt: Date.now()
+      };
+      // 紧挨 target 之后：在 target 与下一个有 sortOrder 的兄弟之间取中值。
+      const ts = Number(target.sortOrder);
+      if (Number.isFinite(ts)) {
+        const siblingOrders = list
+          .filter(f => f.id !== target.id && (f.parentId || null) === parentId)
+          .map(f => Number(f.sortOrder))
+          .filter(Number.isFinite)
+          .sort((a, b) => a - b);
+        const nextOrder = siblingOrders.find(o => o > ts);
+        created.sortOrder = nextOrder !== undefined ? (ts + nextOrder) / 2 : ts + 10;
+      }
+      list.push(created);
+      writeUserFolders(list);
+      commitFolderUndo(undoToken, true);
+      if (typeof folderTreeState !== 'undefined' && folderTreeState.expanded) {
+        folderTreeState.expanded.add('section:folders');
+        if (parentId) {
+          if (typeof isSystemFolderParentId === 'function' && isSystemFolderParentId(parentId)) {
+            folderTreeState.expanded.add(parentId);
+            if (String(parentId).startsWith('paper:')) folderTreeState.expanded.add('group:papers');
+            if (String(parentId).startsWith('book:')) folderTreeState.expanded.add('group:books');
+          } else {
+            folderTreeState.expanded.add('userfolder:' + parentId);
+          }
+        }
+      }
+      if (typeof writeExpandedFolderNodes === 'function') writeExpandedFolderNodes();
+      if (typeof renderFolderTree === 'function') renderFolderTree();
+      if (common.length === 0) {
+        showToast(`两个文件夹没有共同题目，已新建空交集文件夹「${name}」（Ctrl+Z 撤销）`, 'info');
+      } else {
+        showToast(`已新建交集文件夹「${name}」（共 ${common.length} 题，Ctrl+Z 撤销）`, 'success');
+      }
+      return created;
     }

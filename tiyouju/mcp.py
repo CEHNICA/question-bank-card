@@ -1061,7 +1061,7 @@ MCP_TOOLS = [
     ),
     (
         "manage_folder",
-        "直接整理我的文件夹、智能文件夹、资料位置、手动排序、书本自定义目录接管与题目归档（最多 8 层，支持 undo 撤销）。",
+        "直接整理我的文件夹、智能文件夹、资料位置、手动排序、书本自定义目录接管与题目归档（最多 8 层，支持 undo 撤销）。merge=并集（来源并入目标）、intersect=交集（新建共同题目文件夹）、archive_doc=删除资料文件夹（默认只删文件夹不删题，delete_questions=true 才把题目移入回收站）。",
         _schema(
             {
                 "action": {
@@ -1072,6 +1072,9 @@ MCP_TOOLS = [
                         "move",
                         "move_doc",
                         "delete",
+                        "merge",
+                        "intersect",
+                        "archive_doc",
                         "add_questions",
                         "remove_questions",
                         "set_sort",
@@ -1084,11 +1087,15 @@ MCP_TOOLS = [
                         "undo",
                     ],
                 },
-                "name": {"type": "string", "description": "文件夹名称（create/rename/create_smart/rename_smart 用）"},
+                "name": {
+                    "type": "string",
+                    "description": "文件夹名称（create/rename/create_smart/rename_smart 用；merge/intersect 时可选覆盖结果名称）",
+                },
                 "folder_id": {"type": "string", "description": "目标文件夹 ID 或名称"},
+                "source_id": {"type": "string", "description": "来源文件夹 ID 或名称（merge/intersect 用）"},
                 "doc_id": {
                     "type": "string",
-                    "description": "试卷/教材 UUID 或 paper:<uuid> / book:<uuid>（move_doc / set_custom_tree 用）",
+                    "description": "试卷/教材 UUID、paper:<uuid> / book:<uuid> 或名称片段（move_doc / set_custom_tree / archive_doc 用）",
                 },
                 "parent_id": {
                     "type": "string",
@@ -1096,7 +1103,11 @@ MCP_TOOLS = [
                 },
                 "target_id": {
                     "type": "string",
-                    "description": "归档目标（folder_id、userfolder:<id>、paper:<uuid>、book:<uuid>）或排序节点 ID（global 表示全局默认）",
+                    "description": "归档目标（folder_id、userfolder:<id>、paper:<uuid>、book:<uuid>）、排序节点 ID（global 表示全局默认），或 merge/intersect 的目标文件夹 ID/名称",
+                },
+                "delete_questions": {
+                    "type": "boolean",
+                    "description": "archive_doc 时是否同时把该资料文件夹下题目移入回收站（默认 false：只删除文件夹，题目保留）",
                 },
                 "question_ids": {
                     "type": "array",
@@ -1892,6 +1903,11 @@ def mcp_call(
             if a.get("operation_id"):
                 body["operation_id"] = a["operation_id"]
             return client.post("/api/library/folders/undo", body), []
+        if action == "archive_doc":
+            body = {k: v for k, v in a.items() if v is not None}
+            if body.get("doc_id"):
+                body["doc_id"] = find_paper(client, str(body["doc_id"]))["id"]
+            return client.post("/api/library/folders", body), []
         return client.post("/api/library/folders", a), []
     if name == "apply_folder_tree":
         body = {k: v for k, v in a.items() if v is not None}

@@ -75,6 +75,26 @@ def cmd_folders(client: Client, args) -> dict:
         return client.post("/api/library/folders", payload)
     if sub == "delete":
         return client.post("/api/library/folders", {"action": "delete", "folder_id": args.folder})
+    if sub == "merge":
+        payload = {"action": "merge", "source_id": args.source, "target_id": args.target}
+        if getattr(args, "name", None):
+            payload["name"] = args.name
+        return client.post("/api/library/folders", payload)
+    if sub == "intersect":
+        payload = {"action": "intersect", "source_id": args.source, "target_id": args.target}
+        if getattr(args, "name", None):
+            payload["name"] = args.name
+        return client.post("/api/library/folders", payload)
+    if sub in {"delete-doc", "archive-doc"}:
+        paper = find_paper(client, args.doc)
+        return client.post(
+            "/api/library/folders",
+            {
+                "action": "archive_doc",
+                "doc_id": paper["id"],
+                "delete_questions": bool(getattr(args, "delete_questions", False)),
+            },
+        )
     if sub == "add":
         return client.post(
             "/api/library/folders",
@@ -238,6 +258,13 @@ def show_folders(result: dict) -> str:
         p = result["paper"]
         kind = "教材" if p.get("material_type") == "book" else "试卷"
         return f"已更新资料：{p.get('name')}（{kind}，id={short(p.get('id', ''))}）"
+    if result.get("archived") is True and result.get("doc_id"):
+        lines = [result.get("message") or "已删除资料文件夹"]
+        if result.get("withdrawn_count"):
+            lines.append(f"已移入回收站题目：{result['withdrawn_count']} 道")
+        else:
+            lines.append("文件夹内题目均保留在题库中，未删除任何题目")
+        return "\n".join(lines)
     if "groups" in result and "tree" not in result:
         lines = [result["message"]] if result.get("message") else []
         groups = result.get("groups") or []

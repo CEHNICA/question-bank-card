@@ -1233,6 +1233,10 @@
       <div class="p-4 space-y-3">
         <p id="deleteConfirmSummary" class="text-xs text-slate-700 leading-relaxed"></p>
         <ul id="deleteConfirmImpactList" class="space-y-1.5 rounded-lg border border-slate-200/80 bg-slate-50/80 p-3 text-[11px] text-slate-600"></ul>
+        <label id="deleteConfirmOptionWrap" class="hidden items-start gap-2 rounded-lg border border-amber-200 bg-amber-50/70 px-3 py-2.5 text-[11px] leading-relaxed text-amber-900 cursor-pointer select-none">
+          <input id="deleteConfirmOption" type="checkbox" class="mt-0.5 accent-amber-600 cursor-pointer">
+          <span id="deleteConfirmOptionText" class="min-w-0"></span>
+        </label>
       </div>
       <div class="flex items-center justify-end gap-2 px-4 py-3 border-t border-slate-100 bg-slate-50/70">
         <button type="button" onclick="closeDeleteConfirmModal()" class="px-3 py-1.5 rounded-lg border border-slate-200 bg-white text-slate-600 hover:bg-slate-100 font-medium cursor-pointer">取消</button>

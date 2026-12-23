@@ -1320,9 +1320,12 @@
       list.forEach(item => {
         let pid = '__root__';
         if (item.parentId) {
-          if (byId.has(item.parentId)) pid = item.parentId;
-          else if (typeof isSystemFolderParentId === 'function' && isSystemFolderParentId(item.parentId)) {
-            pid = isActiveSystemFolderParentId(item.parentId) ? item.parentId : detachedParent;
+          const parentId = typeof canonicalDocNodeParentId === 'function'
+            ? canonicalDocNodeParentId(item.parentId)
+            : item.parentId;
+          if (byId.has(parentId)) pid = parentId;
+          else if (typeof isSystemFolderParentId === 'function' && isSystemFolderParentId(parentId)) {
+            pid = isActiveSystemFolderParentId(parentId) ? parentId : detachedParent;
           }
         }
         if (!childMap.has(pid)) childMap.set(pid, []);

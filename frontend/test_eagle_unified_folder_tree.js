@@ -29,6 +29,80 @@ function fnBody(name) {
   return lines.slice(start, end + 1).join("\n");
 }
 
+function createFakeEl(tagName = "div", rect = { top: 100, left: 0, width: 200, height: 40, right: 200, bottom: 140 }) {
+  const classes = new Set();
+  const attrs = new Map();
+  let inner = "";
+  let opSpans = [];
+  const el = {
+    tagName: String(tagName).toUpperCase(),
+    children: [],
+    parentNode: null,
+    innerHTML: "",
+    getBoundingClientRect() {
+      return el.__rect || rect;
+    },
+    setAttribute(k, v) { attrs.set(String(k), String(v)); },
+    getAttribute(k) { return attrs.has(String(k)) ? attrs.get(String(k)) : null; },
+    appendChild(child) {
+      el.children.push(child);
+      child.parentNode = el;
+      return child;
+    },
+    removeChild(child) {
+      el.children = el.children.filter((c) => c !== child);
+      child.parentNode = null;
+      return child;
+    },
+    querySelector(sel) {
+      if (String(sel).includes("ftree-drop-ops")) {
+        return el.children.find((c) => String(c.className || "").includes("ftree-drop-ops")) || null;
+      }
+      return null;
+    },
+    querySelectorAll(sel) {
+      if (String(sel).includes("span[data-op]")) return opSpans;
+      return [];
+    },
+  };
+  Object.defineProperty(el, "innerHTML", {
+    get() { return inner; },
+    set(v) {
+      inner = String(v);
+      opSpans = [];
+      const re = /data-op="([^"]+)"/g;
+      let m;
+      while ((m = re.exec(inner))) {
+        const span = createFakeEl("span");
+        span.setAttribute("data-op", m[1]);
+        span.className = "";
+        opSpans.push(span);
+      }
+    },
+  });
+  el.className = "";
+  el.classList = {
+    add(...names) {
+      names.forEach((n) => classes.add(String(n)));
+      el.className = Array.from(classes).join(" ");
+    },
+    remove(...names) {
+      names.forEach((n) => classes.delete(String(n)));
+      el.className = Array.from(classes).join(" ");
+    },
+    contains(n) { return classes.has(String(n)); },
+    toggle(n, force) {
+      const key = String(n);
+      const next = force === undefined ? !classes.has(key) : !!force;
+      if (next) classes.add(key);
+      else classes.delete(key);
+      el.className = Array.from(classes).join(" ");
+      return next;
+    },
+  };
+  return el;
+}
+
 function createUnifiedTreeHarness(initialState = {}) {
   const store = new Map();
   const localStorage = {
@@ -82,6 +156,12 @@ function createUnifiedTreeHarness(initialState = {}) {
       querySelectorAll() {
         return [];
       },
+      createElement(tag) {
+        return createFakeEl(tag);
+      },
+    },
+    readDragPayload() {
+      return (context.window && context.window.__eagleDragPayload) || null;
     },
     escapeHtml(v) {
       return String(v == null ? "" : v)
@@ -155,6 +235,8 @@ function createUnifiedTreeHarness(initialState = {}) {
     textbookSectionOf: new Map(),
     filterState: { userFolderId: "", smartFilter: "", folderPaperIds: [], paperId: "" },
     toasts,
+    folderTreeContainer,
+    API_BASE: "/api",
   };
 
   const snippets = [
@@ -195,6 +277,7 @@ function createUnifiedTreeHarness(initialState = {}) {
     fnBody("writeCustomTreeDocs"),
     fnBody("isCustomTreeDoc"),
     fnBody("toggleDocCustomTree"),
+    fnBody("canonicalDocNodeParentId"),
     fnBody("getEffectiveDocParentId"),
     `var MAX_FOLDER_DEPTH = 8;`,
     fnBody("isFolderDescendantOrSelf"),
@@ -245,6 +328,7 @@ function createUnifiedTreeHarness(initialState = {}) {
       container.innerHTML = htmlOut || '';
     }`,
     fnBody("resolveQuestionTextbookLeafInfo"),
+    fnBody("togglePaperMaterialType"),
     fnBody("moveDocFolder"),
     fnBody("nextUnifiedSiblingSortOrder"),
     fnBody("reorderUnifiedSiblingNode"),
@@ -253,7 +337,13 @@ function createUnifiedTreeHarness(initialState = {}) {
     fnBody("moveUserFolderRootsToTrash"),
     fnBody("moveUserFolderToTrash"),
     fnBody("getFolderDropZoneFromEvent"),
+    fnBody("clearFolderDropVisual"),
     fnBody("resolveFolderDropZone"),
+    fnBody("ensureFolderDropOpPill"),
+    fnBody("applyFolderDropVisual"),
+    fnBody("normalizeUserFolderDropId"),
+    fnBody("unionUserFoldersByDrag"),
+    fnBody("intersectUserFoldersByDrag"),
     fnBody("canAcceptFolderDrop"),
     fnBody("handleFolderDrop"),
   ];
@@ -402,5 +492,198 @@ test("Eagle 大一统数据驱动文件夹树", async (t) => {
     assert.deepEqual(plain(ctx.readDocPlacements()), { b1: { parentId: "section:folders", sortOrder: 0 } });
     assert.deepEqual(plain(ctx.readCustomTreeDocs()), ["b1"]);
     assert.equal(ctx.libraryFoldersRevision, 9);
+  });
+
+  await t.test("5. 修复教材转类型后拖到试卷/教材分组前排序会消失", () => {
+    const docBook = {
+      id: "b1",
+      name: "教材",
+      materialType: "book",
+      published: 2,
+      createdAt: new Date("2025-05-01"),
+    };
+    const docExam = {
+      id: "p1",
+      name: "试卷",
+      materialType: "exam",
+      published: 1,
+      createdAt: new Date("2025-06-01"),
+    };
+    const ctx = createUnifiedTreeHarness({
+      papersData: [docBook, docExam],
+      questionsData: [{ id: "qb1", documentId: "b1", number: 1, section: "" }],
+      userFolders: [],
+      // 模拟历史遗留：教材转换后 placement 里还残留 group:papers
+      docPlacements: { b1: { parentId: "group:papers", sortOrder: 0 } },
+    });
+    // getEffectiveDocParentId 不再盲信错配分组，自动按当前类型归位
+    assert.equal(ctx.getEffectiveDocParentId("b1", "book", [], { b1: { parentId: "group:papers" } }), "group:books");
+    assert.equal(ctx.reorderUnifiedSiblingNode("book:b1", "paper:p1", "before"), false);
+    assert.ok(ctx.toasts.some((x) => String(x.msg).includes("不同分组")), "应提示不同分组不能交叉排序");
+    assert.equal(ctx.moveDocFolder("book:b1", "group:papers"), false);
+    ctx.renderFolderTree();
+    assert.ok(ctx.folderNodeRegistry.get("book:b1"), "教材不应再因错配分组而消失");
+    assert.ok(ctx.folderTreeContainer.innerHTML.includes("ftree-book:b1"), "教材节点应出现在渲染出的树里");
+    assert.equal(ctx.readDocPlacements().b1.parentId, "group:papers", "拒绝后不应写入更坏的 placement");
+  });
+
+  await t.test("6. 教材互转后，挂在它下面的自建子夹前缀自动迁移并正确挂到教材树", () => {
+    const docBook = {
+      id: "b1",
+      name: "教材",
+      materialType: "book",
+      published: 1,
+      createdAt: new Date("2025-05-01"),
+    };
+    const folders = [
+      { id: "uf_sub", name: "教材子夹", parentId: "paper:b1", questionIds: [], createdAt: 100 },
+    ];
+    const ctx = createUnifiedTreeHarness({
+      papersData: [docBook],
+      questionsData: [],
+      userFolders: folders,
+    });
+    const { childMap } = ctx.buildUserFolderChildMap(ctx.readUserFolders());
+    assert.ok(
+      (childMap.get("book:b1") || []).some((x) => x.id === "uf_sub"),
+      "旧 paper: 前缀应按当前教材类型归到 book:b1 下"
+    );
+    assert.equal(childMap.get("paper:b1"), undefined);
+
+    // 转换入口：paper ↔ book 后子夹 parentId 与 expanded 键一起迁移
+    const ctx2 = createUnifiedTreeHarness({
+      papersData: [{ id: "p1", name: "试卷转教材", materialType: "exam", published: 1 }],
+      questionsData: [],
+      userFolders: [{ id: "uf_sub2", name: "子夹", parentId: "paper:p1", questionIds: [], createdAt: 100 }],
+    });
+    ctx2.folderTreeState.expanded.add("paper:p1");
+    ctx2.folderTreeState.activeId = "paper:p1";
+    ctx2.window.location = { href: "http://localhost/eagle" };
+    ctx2.fetch = async () => ({ ok: true, text: async () => "" });
+    return ctx2.togglePaperMaterialType("p1").then(() => {
+      assert.equal(ctx2.papersData[0].materialType, "book");
+      assert.equal(ctx2.readUserFolders()[0].parentId, "book:p1");
+      assert.equal(ctx2.folderTreeState.expanded.has("paper:p1"), false);
+      assert.equal(ctx2.folderTreeState.expanded.has("book:p1"), true);
+      assert.equal(ctx2.folderTreeState.activeId, "book:p1");
+    });
+  });
+
+  await t.test("7. 自建文件夹拖拽三态：放入 / ∩ 交集 / ∪ 并集 + 胶囊高亮", () => {
+    const ctx = createUnifiedTreeHarness({ userFolders: [], papersData: [], questionsData: [] });
+    const el = createFakeEl("div", { top: 100, left: 0, width: 200, height: 40, right: 200, bottom: 140 });
+    const payload = { kind: "folder", folderType: "userfolder", itemId: "uf_a" };
+    const target = { type: "userfolder", id: "userfolder:uf_b", folderId: "uf_b" };
+    const zoneAt = (x, y) => ctx.resolveFolderDropZone({ clientX: x, clientY: y }, el, payload, target);
+    assert.equal(zoneAt(30, 120), "into", "左 1/3 = 放入");
+    assert.equal(zoneAt(100, 120), "intersect", "中 1/3 = 交集");
+    assert.equal(zoneAt(170, 120), "union", "右 1/3 = 并集");
+    assert.equal(zoneAt(100, 102), "before", "上沿仍是同级排前");
+    assert.equal(zoneAt(100, 138), "after", "下沿仍是同级排后");
+    const paperTarget = { type: "paper", id: "paper:p1", paperId: "p1" };
+    assert.equal(ctx.resolveFolderDropZone({ clientX: 170, clientY: 120 }, el, payload, paperTarget), "into");
+    // 没有 clientX 的旧事件回退 into
+    assert.equal(ctx.resolveFolderDropZone({ clientY: 120 }, el, payload, target), "into");
+
+    ctx.applyFolderDropVisual(el, "union", payload, {}, target);
+    assert.ok(el.classList.contains("ftree-drop-union"));
+    const pill = el.querySelector(".ftree-drop-ops");
+    assert.ok(pill, "悬停时应出现三态胶囊");
+    const active = pill.querySelectorAll("span[data-op]").filter((s) => s.classList.contains("is-active"));
+    assert.equal(active.length, 1);
+    assert.equal(active[0].getAttribute("data-op"), "union");
+    ctx.applyFolderDropVisual(el, "intersect", payload, {}, target);
+    assert.ok(el.classList.contains("ftree-drop-intersect"));
+    assert.equal(el.classList.contains("ftree-drop-union"), false);
+    assert.equal(
+      el.querySelector(".ftree-drop-ops").querySelectorAll("span[data-op]").find((s) => s.classList.contains("is-active")).getAttribute("data-op"),
+      "intersect"
+    );
+    ctx.applyFolderDropVisual(el, "before", payload, {}, target);
+    assert.ok(el.classList.contains("ftree-drop-before"));
+    assert.equal(el.querySelector(".ftree-drop-ops"), null);
+  });
+
+  await t.test("8. 并集 ∪：source 并入 target（qid 去重、子夹与挂载资料改挂、可撤销）", () => {
+    const docBook = { id: "b1", name: "教材", materialType: "book", published: 1, createdAt: new Date("2025-05-01") };
+    const folders = [
+      { id: "uf_a", name: "A", parentId: null, questionIds: ["q1", "q2"], createdAt: 100, sortOrder: 0 },
+      { id: "uf_a_child", name: "A子", parentId: "uf_a", questionIds: ["qa"], createdAt: 110, sortOrder: 0 },
+      { id: "uf_b", name: "B", parentId: null, questionIds: ["q2", "q3"], createdAt: 200, sortOrder: 10 },
+      { id: "uf_b_child", name: "B子", parentId: "uf_b", questionIds: ["qb"], createdAt: 210, sortOrder: 0 },
+    ];
+    const ctx = createUnifiedTreeHarness({
+      papersData: [docBook],
+      questionsData: [],
+      userFolders: folders,
+      docPlacements: { b1: { parentId: "uf_a", sortOrder: 0 } },
+    });
+    const merged = ctx.unionUserFoldersByDrag("uf_a", "uf_b");
+    assert.ok(merged && merged.id === "uf_b");
+    let list = ctx.readUserFolders();
+    assert.equal(list.some((f) => f.id === "uf_a"), false);
+    const target = list.find((f) => f.id === "uf_b");
+    assert.equal(target.name, "B", "并集保留目标名称");
+    assert.equal(target.sortOrder, 10, "并集保留目标位置");
+    assert.deepEqual(Array.from(target.questionIds), ["q2", "q3", "q1"]);
+    assert.equal(list.find((f) => f.id === "uf_a_child").parentId, "uf_b");
+    assert.equal(ctx.readDocPlacements().b1.parentId, "uf_b");
+    // Ctrl+Z 撤销恢复 source 与挂载关系
+    assert.equal(ctx.undoLastFolderOrganizeAction(), true);
+    list = ctx.readUserFolders();
+    assert.ok(list.some((f) => f.id === "uf_a"));
+    assert.equal(list.find((f) => f.id === "uf_a_child").parentId, "uf_a");
+    assert.equal(ctx.readDocPlacements().b1.parentId, "uf_a");
+    assert.deepEqual(Array.from(list.find((f) => f.id === "uf_b").questionIds), ["q2", "q3"]);
+  });
+
+  await t.test("9. 交集 ∩：新建 target 同级紧后的交集夹，不改原文件夹，可撤销", () => {
+    const folders = [
+      { id: "uf_a", name: "A", parentId: null, questionIds: ["q1", "q2"], createdAt: 100, sortOrder: 0 },
+      { id: "uf_a_child", name: "A子", parentId: "uf_a", questionIds: ["q4"], createdAt: 110, sortOrder: 0 },
+      { id: "uf_b", name: "B", parentId: null, questionIds: ["q2", "q3"], createdAt: 200, sortOrder: 10 },
+      { id: "uf_c", name: "C", parentId: null, questionIds: [], createdAt: 300, sortOrder: 20 },
+    ];
+    const ctx = createUnifiedTreeHarness({ userFolders: folders, papersData: [], questionsData: [] });
+    const created = ctx.intersectUserFoldersByDrag("uf_a", "uf_b");
+    assert.ok(created);
+    assert.equal(created.name, "A ∩ B");
+    assert.equal(created.parentId, null);
+    assert.deepEqual(Array.from(created.questionIds), ["q2"]);
+    assert.equal(created.sortOrder, 15, "排在 target(10) 与下一个兄弟(20) 之间");
+    const list = ctx.readUserFolders();
+    assert.equal(list.length, 5);
+    assert.deepEqual(Array.from(list.find((f) => f.id === "uf_a").questionIds), ["q1", "q2"]);
+    assert.deepEqual(Array.from(list.find((f) => f.id === "uf_b").questionIds), ["q2", "q3"]);
+    assert.equal(ctx.undoLastFolderOrganizeAction(), true);
+    assert.equal(ctx.readUserFolders().some((f) => f.name === "A ∩ B"), false);
+  });
+
+  await t.test("10. handleFolderDrop 按三态路由：并集吃下 source，交集新建文件夹", () => {
+    const folders = [
+      { id: "uf_a", name: "A", parentId: null, questionIds: ["q1", "q2"], createdAt: 100, sortOrder: 0 },
+      { id: "uf_b", name: "B", parentId: null, questionIds: ["q2", "q3"], createdAt: 200, sortOrder: 10 },
+    ];
+    const ctx = createUnifiedTreeHarness({ userFolders: folders, papersData: [], questionsData: [] });
+    ctx.renderFolderTree();
+    assert.ok(ctx.folderNodeRegistry.get("userfolder:uf_b"));
+    const el = createFakeEl("div", { top: 100, left: 0, width: 200, height: 40, right: 200, bottom: 140 });
+    const makeEvt = (x, y) => ({
+      clientX: x,
+      clientY: y,
+      preventDefault() {},
+      stopPropagation() {},
+      dataTransfer: {},
+    });
+    // 先拖 uf_a 到 uf_b 中间 → 交集
+    ctx.window.__eagleDragPayload = { kind: "folder", folderType: "userfolder", itemId: "uf_a" };
+    ctx.handleFolderDrop(makeEvt(100, 120), "userfolder:uf_b", el);
+    assert.ok(ctx.readUserFolders().some((f) => f.name === "A ∩ B"));
+    // 再拖 uf_a 到 uf_b 右侧 → 并集
+    ctx.window.__eagleDragPayload = { kind: "folder", folderType: "userfolder", itemId: "uf_a" };
+    ctx.handleFolderDrop(makeEvt(170, 120), "userfolder:uf_b", el);
+    const list = ctx.readUserFolders();
+    assert.equal(list.some((f) => f.id === "uf_a"), false);
+    assert.ok(list.find((f) => f.id === "uf_b").questionIds.includes("q1"));
   });
 });

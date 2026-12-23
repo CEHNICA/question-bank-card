@@ -205,9 +205,10 @@ test("2. 空文件夹免弹窗直删带撤销；混合非空夹+试卷走分类�
   assert.equal(modals.length, 1);
   assert.match(modals[0].title, /所选 2 项/);
   assert.ok(modals[0].impacts.some((line) => line.includes("自建文件夹 1 个") && line.includes("2 道题目引用")));
-  assert.ok(modals[0].impacts.some((line) => line.includes("试卷/教材 1 份") && line.includes("5 道已入库题目")));
-  modals[0].onConfirm();
-  assert.deepEqual(plain(batchExecuted), { userFolderIds: ["full1"], smartFolderIds: [], paperIds: ["p1"] });
+  assert.ok(modals[0].impacts.some((line) => line.includes("试卷/教材 1 份") && line.includes("保留其中 5 道题目")));
+  assert.ok(modals[0].option && modals[0].option.checked === false, "默认不勾选删题");
+  modals[0].onConfirm(false);
+  assert.deepEqual(plain(batchExecuted), { userFolderIds: ["full1"], smartFolderIds: [], paperIds: ["p1"], deleteQuestions: false });
 });
 
 test("3. 精简 SVG 右键菜单与新增批量操作（多选/合并/清空/清理空夹/去录题页）", () => {

@@ -523,6 +523,43 @@
       box-shadow: inset 0 0 0 1.5px rgba(16, 185, 129, 0.55);
       background: rgba(236, 253, 245, 0.72);
     }
+    /* 自建文件夹互拖：左放入 / 中 ∩ 交集 / 右 ∪ 并集 */
+    #folderTreeContainer .ftree-drop-intersect {
+      box-shadow: inset 0 0 0 1.5px rgba(139, 92, 246, 0.6);
+      background: rgba(245, 243, 255, 0.82);
+    }
+    #folderTreeContainer .ftree-drop-union {
+      box-shadow: inset 0 0 0 1.5px rgba(37, 99, 235, 0.55);
+      background: rgba(239, 246, 255, 0.82);
+    }
+    #folderTreeContainer .ftree-drop-ops {
+      position: absolute;
+      left: 50%;
+      top: 50%;
+      transform: translate(-50%, -50%);
+      display: inline-flex;
+      align-items: center;
+      gap: 2px;
+      padding: 2px;
+      border-radius: 8px;
+      background: rgba(255, 255, 255, 0.97);
+      border: 1px solid #e2e8f0;
+      box-shadow: 0 2px 8px rgba(15, 23, 42, 0.12);
+      pointer-events: none;
+      z-index: 3;
+      font-size: 10px;
+      line-height: 1;
+      white-space: nowrap;
+    }
+    #folderTreeContainer .ftree-drop-ops span {
+      padding: 3px 6px;
+      border-radius: 6px;
+      color: #64748b;
+      font-weight: 600;
+    }
+    #folderTreeContainer .ftree-drop-ops span.is-active[data-op="into"] { background: #d1fae5; color: #047857; }
+    #folderTreeContainer .ftree-drop-ops span.is-active[data-op="intersect"] { background: #ede9fe; color: #6d28d9; }
+    #folderTreeContainer .ftree-drop-ops span.is-active[data-op="union"] { background: #dbeafe; color: #1d4ed8; }
     #folderTreeContainer .ftree-dragging { opacity: 0.45; }
     #folderTreeContainer .ftree-kbd-cursor:focus-visible {
       outline: 2px solid #94a3b8;

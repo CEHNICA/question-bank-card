@@ -18,6 +18,7 @@ from copy import deepcopy
 from pathlib import Path
 
 from django.conf import settings
+from django.db import transaction
 from django.db.models import Case, Count, F, Func, TextField, Value, When
 from django.http import HttpResponseNotAllowed, JsonResponse
 from django.utils import timezone
@@ -374,7 +375,7 @@ def _effective_doc_parent(
     if pid in {"__root__", "root", "section:folders"}:
         return "section:folders"
     if pid in {"group:papers", "group:books"}:
-        return pid
+        return pid if pid == default_parent else default_parent
     if pid.startswith("userfolder:"):
         pid = pid.removeprefix("userfolder:")
     if pid in valid_uf_ids:
@@ -1054,6 +1055,8 @@ def _mutate_move_doc(
     stored_parent, check_parent = _resolve_doc_move_target(payload.get("parent_id"), state["user_folders"])
     if not check_parent:
         check_parent = default_group
+    if check_parent in {"group:papers", "group:books"} and check_parent != default_group:
+        raise FolderError("试卷和教材分属不同分组，不能移入对方的默认分组")
 
     if stored_parent == default_group:
         stored_parent = None
@@ -1560,6 +1563,29 @@ def _mutate_apply_tree(state: dict, payload: dict, doc_types: dict[str, str], be
     return ({"summary": stats, "root": root_sort_key, "mode": mode, "takeover": takeover, "message": summary_text}, op)
 
 
+def _folder_question_ids_in_state(state: dict, folder_id: str) -> set[str]:
+    """指定文件夹子树（含子夹与挂载资料）里的全部已发布题目 ID。"""
+    return {str(x) for x in _build_tree(state, select_folder_id=folder_id)["ids"]}
+
+
+def _unique_user_folder_sibling_name(state: dict, parent_id: str | None, base: str) -> str:
+    trimmed = base[:MAX_NAME_LEN]
+    names = {
+        str(item.get("name") or "")
+        for item in state["user_folders"]
+        if (item.get("parentId") or None) == (parent_id or None)
+    }
+    if trimmed not in names:
+        return trimmed
+    seq = 2
+    while True:
+        suffix = f" ({seq})"
+        candidate = trimmed[: max(1, MAX_NAME_LEN - len(suffix))] + suffix
+        if candidate not in names:
+            return candidate
+        seq += 1
+
+
 def mutate(payload: dict) -> dict:
     if not isinstance(payload, dict):
         raise FolderError("请求格式必须是 JSON 对象")
@@ -1663,6 +1689,162 @@ def mutate(payload: dict) -> dict:
             message, op_record, changed = _mutate_move_doc(state, payload, doc_types, before)
             if not changed:
                 return overview() | {"message": message, "changed": False}
+
+        elif action == "merge":
+            source_raw = payload.get("source_id") or payload.get("source") or ""
+            target_raw = payload.get("target_id") or payload.get("into") or payload.get("target") or ""
+            source = _find_user_folder(state["user_folders"], str(source_raw))
+            target = _find_user_folder(state["user_folders"], str(target_raw))
+            if source["id"] == target["id"]:
+                raise FolderError("不能把文件夹合并到它自己")
+            doc_types = _paper_type_map()
+            if _is_descendant_or_self(
+                state["user_folders"],
+                source["id"],
+                target["id"],
+                doc_placements=state["doc_placements"],
+                doc_types=doc_types,
+            ):
+                raise FolderError("不能把上级文件夹合并进自己的子文件夹")
+            height_below = max(
+                0,
+                _subtree_height(
+                    state["user_folders"], source["id"], doc_placements=state["doc_placements"], doc_types=doc_types
+                )
+                - 1,
+            )
+            if (
+                _parent_depth(
+                    target["id"], state["user_folders"], doc_placements=state["doc_placements"], doc_types=doc_types
+                )
+                + height_below
+                > MAX_FOLDER_DEPTH
+            ):
+                raise FolderError(f"合并后文件夹总层级将超过 {MAX_FOLDER_DEPTH} 层上限")
+            if payload.get("name") is not None:
+                new_name = _clean_name(payload.get("name"))
+                if new_name != target["name"]:
+                    target["name"] = new_name
+            source_id = source["id"]
+            target_id = target["id"]
+            existing_qids = [str(q) for q in (target.get("questionIds") or [])]
+            seen_qids = set(existing_qids)
+            for qid in source.get("questionIds") or []:
+                s = str(qid)
+                if s and s not in seen_qids:
+                    seen_qids.add(s)
+                    existing_qids.append(s)
+            target["questionIds"] = existing_qids
+            for item in state["user_folders"]:
+                if item["id"] != source_id and (item.get("parentId") or None) == source_id:
+                    item["parentId"] = target_id
+            state["user_folders"] = [item for item in state["user_folders"] if item["id"] != source_id]
+            state["sort_modes"].pop(f"userfolder:{source_id}", None)
+            for entry in state["doc_placements"].values():
+                if isinstance(entry, dict) and (entry.get("parentId") or None) == source_id:
+                    entry["parentId"] = target_id
+            merged_qids = _folder_question_ids_in_state(state, target_id)
+            op_record = _record_history(state, "merge", f"合并文件夹「{source['name']}」到「{target['name']}」", before)
+            extra_response = {"source_id": source_id, "target_id": target_id, "question_count": len(merged_qids)}
+            message = f"已合并「{source['name']}」到「{target['name']}」（共 {len(merged_qids)} 题）"
+
+        elif action == "intersect":
+            source_raw = payload.get("source_id") or payload.get("source") or ""
+            target_raw = payload.get("target_id") or payload.get("target") or ""
+            source = _find_user_folder(state["user_folders"], str(source_raw))
+            target = _find_user_folder(state["user_folders"], str(target_raw))
+            if source["id"] == target["id"]:
+                raise FolderError("不能对同一个文件夹取交集")
+            doc_types = _paper_type_map()
+            parent_id = target.get("parentId") or None
+            if (
+                _parent_depth(
+                    parent_id, state["user_folders"], doc_placements=state["doc_placements"], doc_types=doc_types
+                )
+                + 1
+                > MAX_FOLDER_DEPTH
+            ):
+                raise FolderError(f"文件夹层级最多支持 {MAX_FOLDER_DEPTH} 层，无法在此处新建交集文件夹")
+            if len(state["user_folders"]) >= MAX_FOLDERS:
+                raise FolderError(f"自建文件夹最多支持 {MAX_FOLDERS} 个")
+            common_qids = sorted(
+                _folder_question_ids_in_state(state, source["id"]) & _folder_question_ids_in_state(state, target["id"])
+            )
+            explicit_name = payload.get("name")
+            if explicit_name is not None and str(explicit_name).strip():
+                name = _clean_name(explicit_name)
+            else:
+                base_name = f"{source['name']} ∩ {target['name']}"
+                if len(base_name) > 60:
+                    base_name = base_name[:59] + "…"
+                name = _unique_user_folder_sibling_name(state, parent_id, base_name)
+            new_folder: dict[str, object] = {
+                "id": _gen_id("uf"),
+                "name": name,
+                "parentId": parent_id,
+                "questionIds": common_qids,
+                "createdAt": int(time.time() * 1000),
+            }
+            ts_raw = target.get("sortOrder")
+            if ts_raw is not None:
+                try:
+                    ts = float(ts_raw)
+                except (TypeError, ValueError):
+                    ts = None
+                if ts is not None:
+                    siblings_orders = []
+                    for item in state["user_folders"]:
+                        if item["id"] == target["id"] or (item.get("parentId") or None) != parent_id:
+                            continue
+                        try:
+                            siblings_orders.append(float(item.get("sortOrder")))
+                        except (TypeError, ValueError):
+                            continue
+                    next_orders = [o for o in siblings_orders if o > ts]
+                    new_folder["sortOrder"] = (ts + min(next_orders)) / 2 if next_orders else ts + 10
+            state["user_folders"].append(new_folder)
+            op_record = _record_history(state, "intersect", f"取交集「{source['name']} ∩ {target['name']}」", before)
+            extra_response = {"created_folder": new_folder, "question_count": len(common_qids)}
+            message = f"已新建交集文件夹「{name}」（共 {len(common_qids)} 题）"
+
+        elif action == "archive_doc":
+            raw_doc = payload.get("doc_id") or payload.get("paper_id") or ""
+            paper = _resolve_doc_paper(str(raw_doc))
+            if paper.status in {
+                Paper.Status.QUEUED,
+                Paper.Status.PARSING,
+                Paper.Status.SEGMENTING,
+                Paper.Status.READING,
+            }:
+                raise FolderError("任务正在处理中，完成或失败后再删除文件夹")
+            delete_questions = bool(payload.get("delete_questions"))
+            was_archived = bool(paper.archived)
+            withdrawn: list[str] = []
+            with transaction.atomic():
+                paper.archived = True
+                paper.save(update_fields=["archived", "updated_at"])
+                if delete_questions:
+                    rows = list(
+                        PublishedQuestion.objects.filter(
+                            paper_id=paper.pk, status=PublishedQuestion.Status.PUBLISHED
+                        ).order_by("number", "id")
+                    )
+                    for publication in rows:
+                        library.withdraw(publication)
+                        withdrawn.append(str(publication.pk))
+            extra_response = {
+                "doc_id": str(paper.pk),
+                "archived": True,
+                "already_archived": was_archived,
+                "delete_questions": delete_questions,
+                "withdrawn": withdrawn,
+                "withdrawn_count": len(withdrawn),
+            }
+            message = (
+                f"已删除资料文件夹「{paper.display_name}」，并移入回收站 {len(withdrawn)} 道题目"
+                if delete_questions
+                else f"已删除资料文件夹「{paper.display_name}」，题目保留在题库中"
+            )
 
         elif action == "delete":
             target = _find_user_folder(state["user_folders"], payload.get("folder_id") or "")

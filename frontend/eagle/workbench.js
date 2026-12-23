@@ -7469,6 +7469,27 @@
           return;
         }
         paper.materialType = nextType;
+        // 资料从试卷↔教材互转后，节点前缀要从 paper: 变成 book:（或反向）。
+        // 挂在它下面的自建子夹 parentId 如果不跟着迁移，教材树就会把它们当成
+        // “父资料已失效”的游离节点，表现就是子夹/教材文件夹凭空消失。
+        const oldParentNodeId = (nextType === 'book' ? 'paper:' : 'book:') + String(paperId);
+        const newParentNodeId = (nextType === 'book' ? 'book:' : 'paper:') + String(paperId);
+        const ufList = typeof readUserFolders === 'function' ? readUserFolders() : [];
+        let ufChanged = false;
+        ufList.forEach(f => {
+          if (f && String(f.parentId || '') === oldParentNodeId) {
+            f.parentId = newParentNodeId;
+            ufChanged = true;
+          }
+        });
+        if (ufChanged && typeof writeUserFolders === 'function') writeUserFolders(ufList);
+        if (typeof folderTreeState !== 'undefined' && folderTreeState.expanded) {
+          if (folderTreeState.expanded.has(oldParentNodeId)) {
+            folderTreeState.expanded.delete(oldParentNodeId);
+            folderTreeState.expanded.add(newParentNodeId);
+          }
+          if (folderTreeState.activeId === oldParentNodeId) folderTreeState.activeId = newParentNodeId;
+        }
         renderFolderTree();
         sortAndRenderPapers(currentPaperSort);
         showToast(nextType === 'book' ? '已转为教材版本文件夹' : '已转为试卷文件夹', 'success');
@@ -12650,6 +12671,18 @@
       return !currently;
     }
 
+    function canonicalDocNodeParentId(parentId, preloadedDocs, preloadedFolders, preloadedPlacements) {
+      const pid = (parentId === undefined || parentId === null) ? '' : String(parentId).trim();
+      if (!pid.startsWith('paper:') && !pid.startsWith('book:')) return pid;
+      const docId = pid.slice(pid.indexOf(':') + 1);
+      if (!docId) return pid;
+      const docs = preloadedDocs || (typeof papersData !== 'undefined' ? papersData : []);
+      const doc = docs.find(p => String(p.id) === docId);
+      if (!doc) return pid;
+      const prefix = (doc.materialType || 'exam') === 'book' ? 'book:' : 'paper:';
+      return prefix + docId;
+    }
+
     function getEffectiveDocParentId(docId, materialType, preloadedFolders, preloadedPlacements) {
       const defaultParent = (materialType === 'book') ? 'group:books' : 'group:papers';
       if (!docId) return defaultParent;
@@ -12658,7 +12691,9 @@
       const rawPid = entry && entry.parentId ? String(entry.parentId).trim() : '';
       if (!rawPid) return defaultParent;
       if (rawPid === '__root__' || rawPid === 'root' || rawPid === 'section:folders') return 'section:folders';
-      if (rawPid === 'group:papers' || rawPid === 'group:books') return rawPid;
+      // 分组 id 只信任与当前资料类型匹配的那个：教材互转后旧 placement 里可能还留着
+      // group:papers，之前直接返回旧分组会导致教材树找不到它（“拖一下就消失”）。
+      if (rawPid === 'group:papers' || rawPid === 'group:books') return defaultParent;
       const cleanUf = rawPid.startsWith('userfolder:') ? rawPid.slice('userfolder:'.length) : rawPid;
       const folders = preloadedFolders || (typeof readUserFolders === 'function' ? readUserFolders() : []);
       if (folders.some(f => String(f.id) === cleanUf)) return cleanUf;
@@ -12686,6 +12721,13 @@
       let cursor = targetParentId;
       while (cursor && !visited.has(cursor)) {
         if (cursor === sourceId) return true;
+        // 同一份资料的 paper:/book: 前缀在互转后会变化，按 docId 等价比较，避免漏判成环。
+        if (typeof cursor === 'string' && typeof sourceId === 'string'
+          && (cursor.startsWith('paper:') || cursor.startsWith('book:'))
+          && (sourceId.startsWith('paper:') || sourceId.startsWith('book:'))
+          && cursor.slice(cursor.indexOf(':') + 1) === sourceId.slice(sourceId.indexOf(':') + 1)) {
+          return true;
+        }
         visited.add(cursor);
         if (typeof cursor === 'string' && (cursor.startsWith('paper:') || cursor.startsWith('book:'))) {
           if (typeof getEffectiveDocParentId === 'function' && placements) {
@@ -13485,10 +13527,18 @@
         storedParent = 'section:folders';
         checkParent = 'section:folders';
       } else if (rawTarget === 'group:papers' || rawTarget === 'group:books') {
-        storedParent = (rawTarget === defaultGroup) ? null : rawTarget;
-        checkParent = rawTarget;
+        if (rawTarget !== defaultGroup) {
+          showToast('试卷和教材分属不同分组，不能直接移入对方的默认分组', 'warning');
+          return false;
+        }
+        storedParent = null;
+        checkParent = defaultGroup;
       } else if (rawTarget.startsWith('paper:') || rawTarget.startsWith('book:')) {
         if (rawTarget === docNodeId) return false;
+        if (isFolderDescendantOrSelf(list, docNodeId, rawTarget)) {
+          showToast('不能将资料移动到自身或其子文件夹下', 'warning');
+          return false;
+        }
         storedParent = rawTarget;
         checkParent = rawTarget;
       } else {
@@ -13601,6 +13651,11 @@
         const mDocId = movedTreeId.slice(movedTreeId.indexOf(':') + 1);
         const mDoc = docs.find(p => String(p.id) === mDocId);
         if (!mDoc) return false;
+        const movedDefaultGroup = (mDoc.materialType || 'exam') === 'book' ? 'group:books' : 'group:papers';
+        if ((targetParentKey === 'group:papers' || targetParentKey === 'group:books') && movedDefaultGroup !== targetParentKey) {
+          showToast('试卷和教材分属不同分组，不能交叉排序；请先把它们转为同一种类型，或拖到某个具体文件夹里', 'warning');
+          return false;
+        }
         if (targetParentKey !== 'section:folders' && isFolderDescendantOrSelf(list, movedTreeId, targetParentKey)) {
           showToast('不能将资料移动到自身或其子文件夹下', 'warning');
           return false;
@@ -15341,6 +15396,17 @@
           const movedTreeId = isDoc
             ? (payload.nodeId || (payload.folderType + ':' + payload.itemId))
             : payload.itemId;
+          if ((dropZone === 'union' || dropZone === 'intersect')
+            && payload.folderType === 'userfolder' && targetNode.type === 'userfolder') {
+            if (!targetNode.folderId || String(targetNode.folderId) === String(payload.itemId)) return false;
+            if (dropZone === 'union') {
+              if (isFolderDescendantOrSelf(list, payload.itemId, targetNode.folderId)) return false;
+              return canPlaceFolderUnderParent(list, payload.itemId, targetNode.folderId, false);
+            }
+            const targetFolder = list.find(x => String(x.id) === String(targetNode.folderId));
+            if (!targetFolder) return false;
+            return canPlaceFolderUnderParent(list, null, targetFolder.parentId || null, false);
+          }
           if (dropZone === 'before' || dropZone === 'after') {
             if (targetNode.type !== 'userfolder' && targetNode.type !== 'paper' && targetNode.type !== 'book') return false;
             const targetTreeId = targetNode.type === 'userfolder' ? targetNode.folderId : targetNode.id;
@@ -15419,7 +15485,7 @@
         else if (payload.folderType === 'tag' && e.altKey) e.dataTransfer.dropEffect = 'copy';
         else e.dataTransfer.dropEffect = 'move';
       }
-      applyFolderDropVisual(el, zone, payload, e);
+      applyFolderDropVisual(el, zone, payload, e, targetNode);
     }
 
     function handleFolderDrop(e, targetNodeId, el) {
@@ -15448,7 +15514,11 @@
           const addOnly = !!(e && e.altKey);
           reparentTagByDrop(payload.itemId, targetNode.tagId, addOnly);
         } else if (payload.folderType === 'userfolder') {
-          if (zone === 'before' || zone === 'after') {
+          if (zone === 'union' && typeof unionUserFoldersByDrag === 'function') {
+            unionUserFoldersByDrag(payload.itemId, targetNode.folderId);
+          } else if (zone === 'intersect' && typeof intersectUserFoldersByDrag === 'function') {
+            intersectUserFoldersByDrag(payload.itemId, targetNode.folderId);
+          } else if (zone === 'before' || zone === 'after') {
             const anchorTreeId = targetNode.type === 'userfolder' ? targetNode.folderId : targetNode.id;
             if (targetNode.type === 'userfolder' && typeof reorderUserFolderAmongSiblings === 'function' && typeof getEffectiveDocParentId !== 'function') {
               reorderUserFolderAmongSiblings(payload.itemId, targetNode.folderId, zone);
