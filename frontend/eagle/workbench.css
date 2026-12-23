@@ -4476,6 +4476,8 @@
     #basketExportModal .bkm-btn-soft:hover { background: #d1fae5; }
     #basketExportModal .bkm-btn-warn { background: #fffbeb; border-color: #fde68a; color: #92400e; }
     #basketExportModal .bkm-btn-warn:hover { background: #fef3c7; }
+    #exportOpenFolderRow { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+    #exportOpenFolderRow.hidden { display: none; }
     #basketExportModal .cwe-close {
       width: 32px; height: 32px; min-width: 32px; padding: 0; border: 0; border-radius: 8px;
       background: transparent; color: #94a3b8; font-size: 16px; line-height: 1;

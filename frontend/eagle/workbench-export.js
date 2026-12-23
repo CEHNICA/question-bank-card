@@ -798,24 +798,37 @@
 
     function clearAllBasket() {
       if (basketQuestionIds.size === 0) return;
-      if (!confirm('确定要清空试题篮中的全部试题吗？')) return;
+      const count = basketQuestionIds.size;
+      // 不用浏览器原生 confirm（那块系统灰框和整套工作台风格割裂，截图里很突兀）。
+      // 复用工作台已有的统一确认弹窗：标题、影响说明、主按钮都跟着工作台样式走。
+      openDeleteConfirmModal({
+        title: '清空试题篮？',
+        summary: `确定要清空试题篮中的全部 ${count} 道题吗？`,
+        impacts: [
+          '只清空这次组卷已选的题目；题库里的题目不会删除',
+          '已导出的 Word / PDF 文件不受影响',
+          '清空后要重新选题，才能继续组卷导出'
+        ],
+        confirmLabel: '清空试题篮',
+        onConfirm: () => {
+          basketQuestionIds.clear();
+          basketQuestionScores = {};
+          currentUsageBatchKey = '';
+          try {
+            localStorage.setItem('qb-basket', JSON.stringify([]));
+          } catch (e) {}
 
-      basketQuestionIds.clear();
-      basketQuestionScores = {};
-      currentUsageBatchKey = '';
-      try {
-        localStorage.setItem('qb-basket', JSON.stringify([]));
-      } catch (e) {}
+          updateBasketBadges();
+          renderBasketModalList();
 
-      updateBasketBadges();
-      renderBasketModalList();
+          document.querySelectorAll('[id^="btn_basket_"]').forEach(btn => {
+            btn.className = 'px-2.5 py-1 rounded font-medium transition-all bg-emerald-50 text-emerald-700 hover:bg-emerald-100 cursor-pointer';
+            btn.innerText = '+ 试题篮';
+          });
 
-      document.querySelectorAll('[id^="btn_basket_"]').forEach(btn => {
-        btn.className = 'px-2.5 py-1 rounded font-medium transition-all bg-emerald-50 text-emerald-700 hover:bg-emerald-100 cursor-pointer';
-        btn.innerText = '+ 试题篮';
+          showToast('试题篮已清空', 'info');
+        }
       });
-
-      showToast('试题篮已清空', 'info');
     }
 
     // ================= B4 组卷导出：真链（后端 docx / pdf 排版引擎） =================
@@ -947,11 +960,41 @@
       return items;
     }
 
-    // 导出完成后只保留顶栏状态条这一个「打开文件夹」入口，避免重复按钮。
+    // 导出完成后在顶栏状态条给两个并列入口：直接打开文件 / 打开所在文件夹并选中文件。
     let lastSavedExport = null;
     function setExportOpenFolderVisible(visible) {
       const row = document.getElementById('exportOpenFolderRow');
       if (row) row.classList.toggle('hidden', !visible);
+      if (visible && lastSavedExport) {
+        const btn = document.getElementById('exportOpenFileBtn');
+        if (btn) {
+          const ext = String(lastSavedExport.filename || '').split('.').pop().toLowerCase();
+          btn.textContent = ext === 'docx' ? '📝 打开 Word'
+            : ext === 'pdf' ? '📄 打开 PDF'
+              : ext === 'zip' ? '📦 打开压缩包' : '📄 打开文件';
+        }
+      }
+    }
+
+    async function openBasketExportFile(btn) {
+      const token = lastSavedExport?.file_token;
+      if (!token) {
+        showToast('导出记录已过期，请重新导出后再直接打开', 'error');
+        return;
+      }
+      if (btn) btn.disabled = true;
+      try {
+        const data = await eagleApiPost(
+          '/api/export-preferences/open',
+          { target: 'launch', file_token: token },
+          '打不开导出的文件，请检查文件是否还在。'
+        );
+        if (!data?.opened) throw new Error('这个文件打不开，请检查是否还在导出文件夹里。');
+      } catch (error) {
+        showToast((error && error.message) || '打不开导出的文件', 'error');
+      } finally {
+        if (btn) btn.disabled = false;
+      }
     }
 
     // 文件走了浏览器下载（没设导出目录，或目录写入失败回退）：页面不知道文件落在哪，
@@ -974,7 +1017,7 @@
               { target: 'file', file_token: token },
               '打不开导出位置，请检查文件是否还在。'
             );
-            lastSavedExport = null; // 回执一次性使用；再次点击走下面的目录打开
+            // 回执在有效期内可复用：点完文件夹还能接着点「打开文件」。
           } catch (_) { data = null; }
         }
         if (!data?.opened) {

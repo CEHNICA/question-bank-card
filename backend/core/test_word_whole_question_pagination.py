@@ -128,6 +128,56 @@ class WholeQuestionPrintOptionTests(SimpleTestCase):
         with self.assertRaises(library_drafts.DraftError):
             library_drafts._print_options({"measured_whole_questions": [OTHER]}, ids=[CHOICE])
 
+    def test_page_starts_and_fragment_starts_are_accepted(self):
+        result = library_drafts._print_options(
+            {"measured_page_starts": [OTHER], "measured_fragment_starts": {CHOICE: ["（2）"]}},
+            ids=[CHOICE, OTHER],
+        )
+        self.assertEqual(result["measured_page_starts"], [OTHER])
+        self.assertEqual(result["measured_fragment_starts"], {CHOICE: ["（2）"]})
+        self.assertEqual(library_drafts._print_options({})["measured_page_starts"], [])
+        self.assertEqual(library_drafts._print_options({})["measured_fragment_starts"], {})
+
+    def test_bad_page_starts_and_fragment_starts_are_rejected(self):
+        for bad in ("abc", {"x": True}, [CHOICE, CHOICE], ["not-a-uuid"]):
+            with self.subTest(bad=bad):
+                with self.assertRaises(library_drafts.DraftError):
+                    library_drafts._print_options({"measured_page_starts": bad})
+        for bad in ([], {"x": "（2）"}, {CHOICE: "（2）"}, {CHOICE: [" "]}, {CHOICE: ["x" * 21]}):
+            with self.subTest(bad=bad):
+                with self.assertRaises(library_drafts.DraftError):
+                    library_drafts._print_options({"measured_fragment_starts": bad})
+        with self.assertRaises(library_drafts.DraftError):
+            library_drafts._print_options({"measured_fragment_starts": {OTHER: ["（2）"]}}, ids=[CHOICE])
+
+
+class PageStartBreakTests(SimpleTestCase):
+    def test_page_start_question_gets_a_page_break_before_it(self):
+        options = library_drafts._print_options(
+            {
+                "document": "questions",
+                "answer_space": 0,
+                "measured_whole_questions": [CHOICE, OTHER],
+                "measured_page_starts": [OTHER],
+            },
+            {"answer_layout": "appendix", "student_info": False},
+            ids=[CHOICE, OTHER],
+        )
+        payload = export._document(_two(), "页首对照卷", options, "questions")
+        document = Document(io.BytesIO(payload))
+        second = next(p for p in document.paragraphs if p.text.startswith("2."))
+        self.assertIsNotNone(second._p.pPr.find(qn("w:pageBreakBefore")), "预览第 2 页从第 2 题开始，Word 也应在它前面分页")
+
+    def test_fragment_start_marker_gets_a_page_break_before_that_subquestion(self):
+        document = Document()
+        document.add_paragraph("19. 题干")
+        document.add_paragraph("（1）第一问")
+        document.add_paragraph("（2）第二问")
+        document.add_paragraph("（3）第三问")
+        export._fragment_page_breaks(document, 0, ["（2）"])
+        flags = [p._p.pPr.find(qn("w:pageBreakBefore")) is not None if p._p.pPr is not None else False for p in document.paragraphs]
+        self.assertEqual(flags, [False, False, True, False])
+
 
 class WholeQuestionPaginationTests(SimpleTestCase):
     """整题同页：题目内容链成同页，答题留白不进链；名单外的题保持紧凑可拆。"""

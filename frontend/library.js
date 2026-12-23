@@ -6840,8 +6840,8 @@ if (ui.printOrigin.checked && origin) (block.querySelector(".qb-stem-body") || b
           renderExportStatus({
             text: `已导出 ${count} 道题${warning}`, path: result.path,
             actions: [
-              exportAction("打开文件", `用默认程序打开 ${result.filename}`, () => openExported("file", result.file_token)),
-              exportAction("打开文件夹", "打开导出文件夹", () => openExported("directory"))
+              exportAction("打开文件", `用默认程序打开 ${result.filename}`, () => openExported("launch", result.file_token)),
+              exportAction("打开文件夹", "打开导出文件夹并选中该文件", () => openExported("file", result.file_token).catch(() => openExported("directory")))
             ]
           });
           toast("文件已保存到设置的文件夹", "success");

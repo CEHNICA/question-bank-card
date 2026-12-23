@@ -3130,6 +3130,10 @@ OPTION_LABEL_GAP_MM = 0.3 * PREVIEW_EM_MM  # 1.27
 # Chrome 实测「A.」4.11 毫米、「B.」3.88 毫米，与 (advance + 0.25em) 逐个对得上。
 OPTION_LABEL_EM = {"A": 0.722, "B": 0.667, "C": 0.667, "D": 0.722, "E": 0.611}
 OPTION_PERIOD_EM = 0.25
+# 制表位行里的纯图选项：Word 会把制表位和图片宽各自按 twip 取整，右缘正好贴死
+# 178 mm 版心时（实测 4 图 D 选项：8354 + 1738 = 10092 twips），Word 判定放不下
+# 就把第 4 张图挤到下一行。给右缘留 0.35 mm 余量，图仍按栏宽收口，但绝不顶边。
+OPTION_PICTURE_TAB_SAFETY_MM = 0.35
 
 
 def _option_column_width_mm(columns, text_width_mm=PREVIEW_TEXT_WIDTH_MM):
@@ -4459,6 +4463,8 @@ def _tab_option_columns(item, options, *, text_width_mm=178):
     ]
     if len(letters) < 2:
         return 1
+    measured_columns = (options.get("option_columns") or {}).get(item["id"])
+    preview_chose_columns = type(measured_columns) is int and measured_columns > 1
     em_mm = options["font_size"] * 25.4 / 72.0
     widths = {}
     for letter in letters:
@@ -4477,7 +4483,10 @@ def _tab_option_columns(item, options, *, text_width_mm=178):
                 if segment.get("omml") is None:
                     return 1
                 extent = _math_extent(segment["omml"])
-                if extent[1] > 2.6:
+                # 预览已经实测排成两栏的题（比如带分式的函数选项）：屏幕上的分式
+                # 就是两栏一行，只要宽度还放得下，Word 也照两栏排；否则会无端
+                # 退成竖排四行，跟预览差一大截。高度保护只留给没有实测栏数的题。
+                if extent[1] > 2.6 and not preview_chose_columns:
                     return 1
                 width += extent[0] * em_mm
             elif segment["type"] == "text":
@@ -4594,9 +4603,16 @@ def _write_tab_options(document, item, size, columns, *, text_width_mm=178, base
                 if layer >= len(pictures[letter]):
                     continue
                 column_start = list_left + index * stride
-                pfmt.tab_stops.add_tab_stop(Mm(column_start + _option_label_indent_mm(letter, size)))
+                label_indent_mm = _option_label_indent_mm(letter, size)
+                pfmt.tab_stops.add_tab_stop(Mm(column_start + label_indent_mm))
                 _font(picture_paragraph.add_run("\t"), size)
                 usable_mm = _option_cell_usable_mm(columns, avail_text_width_mm, size, letter)
+                # 最后一栏的图右缘原本正好顶到版心右边界（Word 取整后甚至会越界），
+                # 这里再留一点安全余量，避免 Word 把最右边的图踢到下一行。
+                fits_before_right_edge = (
+                    text_width_mm - OPTION_PICTURE_TAB_SAFETY_MM - column_start - label_indent_mm
+                )
+                usable_mm = max(1.0, min(usable_mm, fits_before_right_edge))
                 measured = (figures or {}).get("measured", {}).get(letter)
                 widths = _figure_widths_for_slot(pictures[letter], letter, None, measured, text_width_mm=usable_mm)
                 paper = min(widths[layer], usable_mm)
@@ -5149,6 +5165,29 @@ def _question_page_break(document, start):
         first.get_or_add_pPr().append(OxmlElement("w:pageBreakBefore"))
 
 
+def _fragment_page_breaks(document, start, markers):
+    """在长题内部指定小问（如「（2）」）的段落前硬分页，照预览的续页起点走。"""
+    from docx.oxml import OxmlElement
+    from docx.oxml.ns import qn
+
+    remaining = list(markers or [])
+    if not remaining:
+        return
+    for element in list(document._element.body)[start:]:
+        if element.tag != qn("w:p"):
+            continue
+        text = "".join(node.text or "" for node in element.iter(qn("w:t"))).strip()
+        for marker in remaining:
+            if text.startswith(marker):
+                props = element.get_or_add_pPr()
+                if props.find(qn("w:pageBreakBefore")) is None:
+                    props.append(OxmlElement("w:pageBreakBefore"))
+                remaining.remove(marker)
+                break
+        if not remaining:
+            return
+
+
 def _page_top_space(document, points=PREVIEW_PAGE_TOP_SPACE_PT):
     """在页首补回预览那一段外边距（.print-section 的 margin-top 12px）。
 
@@ -5533,6 +5572,9 @@ def _document(captured, title, options, mode):
     measured_tables = options.get("measured_table_offsets") or {}
     # 预览里整道题排在同一页的题目编号：Word 要把题目内容链成同页（整题不拆）。
     whole_questions = set(options.get("measured_whole_questions") or ())
+    # 预览里每张新页的第一道整题：Word 字体度量和浏览器略有差别，同一道题可能
+    # 挤回上一页（整卷比预览少一页）。在名单里的题前硬分页，纸面和预览同页起。
+    page_start_questions = set(options.get("measured_page_starts") or ())
     group_mode = options.get("group_mode", "by_type")
     handout_map: dict[str, dict] = {}
     if group_mode == "handout_tree" and captured:
@@ -5550,7 +5592,14 @@ def _document(captured, title, options, mode):
         # Word 这边原来把分页写在标题自己身上（page_break_before），页首的段前距
         # 照样被 Word 吃掉，标题比预览高 2.291 毫米（实测 _probe105.py）。
         # 现在改成：组开头先垫一个带分页的垫行，标题跟着它，段前距归零。
-        group_starts_page = mode != "answers" and number > 0 and group[0]["id"] in options["question_breaks"]
+        group_starts_page = (
+            mode != "answers"
+            and number > 0
+            and (
+                group[0]["id"] in options["question_breaks"]
+                or (group[0]["id"] in page_start_questions and name is not None)
+            )
+        )
         # 前一块在预览里的下外边距 —— 大题标题的段前距要把它加上（见下面）。
         # 第一组的前一块是考生信息行（.print-info 的 margin-bottom 22px），
         # 之后每一组的前一块都是上一组的最后一道题（.print-question 的 8pt）。
@@ -6046,12 +6095,18 @@ def _document(captured, title, options, mode):
             # 它必须跟住下面那块续页留白，不然会被留在上一页页底。
             for label in continuation_labels:
                 label.paragraph_format.keep_with_next = True
+            fragment_markers = (options.get("measured_fragment_starts") or {}).get(item["id"]) or []
+            if fragment_markers:
+                _fragment_page_breaks(document, unit_start, fragment_markers)
             if inline_answers and _has_selected_answers([item]):
                 # A long solution may cross pages; never keep it with the entire
                 # question or add student writing space to a teacher copy.
                 _write_solution(document, item, size, "", text_width_mm=text_width_mm, base_indent_mm=base_indent_mm)
                 _question_gap(document)
-            if number > 1 and item["id"] in options["question_breaks"]:
+            if number > 1 and (
+                item["id"] in options["question_breaks"]
+                or item["id"] in page_start_questions
+            ):
                 if item is group[0] and section_title is not None:
                     # 这一组的分页已经在组开头处理了（垫行 + 标题），
                     # 这里再写一次就多一个空页。

@@ -1586,12 +1586,19 @@
         </div>
         <div id="exportOpenFolderRow" class="hidden">
           <button
+            id="exportOpenFileBtn"
+            type="button"
+            onclick="openBasketExportFile(this)"
+            class="bkm-btn bkm-btn-primary"
+            title="用默认程序直接打开刚才导出的 Word / PDF 文件"
+          >📄 打开文件</button>
+          <button
             id="exportOpenFolderBtn"
             type="button"
             onclick="openBasketExportFolder(this)"
             class="bkm-btn bkm-btn-soft"
-            title="打开保存导出文件的文件夹"
-          >📂 打开文件夹</button>
+            title="打开保存导出文件的文件夹，并选中这个文件"
+          >📂 打开所在文件夹</button>
         </div>
       </div>
 

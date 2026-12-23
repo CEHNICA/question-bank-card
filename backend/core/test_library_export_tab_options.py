@@ -370,8 +370,46 @@ class TabOptionExportTests(ExportFixture, TestCase):
         extent_ns = "{http://schemas.openxmlformats.org/drawingml/2006/wordprocessingDrawing}extent"
         extents = picture.findall(".//" + extent_ns)
         self.assertEqual(len(extents), 4)
-        for extent in extents:
-            self.assertAlmostEqual(
-                int(extent.get("cx")) / 36000, 30.65, delta=0.05, msg="图宽应被正文列收口到预览实测的 30.65 毫米"
+        for index, (letter, extent) in enumerate(zip("ABCD", extents)):
+            width_mm = int(extent.get("cx")) / 36000
+            right_edge_mm = (
+                export.OPTION_LIST_INDENT_MM
+                + index * stride
+                + export._option_label_indent_mm(letter, 12)
+                + width_mm
             )
+            self.assertLessEqual(
+                right_edge_mm,
+                178.0 - export.OPTION_PICTURE_TAB_SAFETY_MM + 0.05,
+                f"{letter} 图右缘离版心边界要留安全余量，Word 才不会把它挤到下一行",
+            )
+            if letter == "D":
+                self.assertAlmostEqual(
+                    width_mm,
+                    export._option_cell_usable_mm(4, 178.0, 12, letter) - export.OPTION_PICTURE_TAB_SAFETY_MM,
+                    delta=0.05,
+                    msg="最右一栏的图要收一点宽度，避免取整后正好顶死 178 毫米版心",
+                )
+            else:
+                self.assertAlmostEqual(
+                    width_mm, 30.65, delta=0.05, msg=f"{letter} 图宽应被正文列收口到预览实测的 30.65 毫米"
+                )
         self.assertEqual(order_problems(data, PARAGRAPH_CONTAINERS), [], "制表位和段落属性要符合 schema 顺序")
+
+    def test_fraction_options_measured_as_two_columns_stay_two_columns(self):
+        """预览实测两栏的分式选项（如第 10 题）Word 不能因为公式高就退成竖排。"""
+        math_ns = "http://schemas.openxmlformats.org/officeDocument/2006/math"
+        fraction = etree.fromstring(
+            f'<m:oMath xmlns:m="{math_ns}"><m:f><m:num><m:r><m:t>1</m:t></m:r></m:num>'
+            "<m:den><m:rad><m:e><m:sSup><m:e><m:r><m:t>x</m:t></m:r></m:e>"
+            "<m:sup><m:r><m:t>2</m:t></m:r></m:sup></m:sSup></m:e></m:rad></m:den></m:f></m:oMath>"
+        )
+        segments = [{"type": "math", "raw": "1/√(x²)", "omml": fraction}]
+        fields = {f"options.{key}": [{"type": "text", "segments": segments}] for key in "ABCD"}
+        question = item(fields=fields)
+        self.assertEqual(export._tab_option_columns(question, options_for()), 1, "没有实测栏数时高度保护仍退竖排")
+        self.assertEqual(
+            export._tab_option_columns(question, options_for(option_columns={question["id"]: 2})),
+            2,
+            "预览实测两栏的分式选项，宽度放得下就照预览排两栏",
+        )

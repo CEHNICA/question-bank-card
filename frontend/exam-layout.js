@@ -687,11 +687,27 @@
           return;
         }
         const h = height(node.cloneNode(true));
-        const pendingHeight = pending.reduce((sum, heading) => sum + height(heading.cloneNode(true)), 0);
+        const pendingBatch = pending.slice();
+        const pendingHeights = pendingBatch.map(heading => height(heading.cloneNode(true)));
+        const pendingHeight = pendingHeights.reduce((sum, value) => sum + value, 0);
         const full = !node.matches(".print-answer-row") && keepWhole(h, bodyHeightPx - pendingHeight, options.pagination);
         const minimum = full ? h : Math.min(h, 62);
         if (used && (forceBreak || used + pendingHeight + minimum > bodyHeightPx + .5)) newPage();
         pending.forEach(heading => atomic(heading)); pending = [];
+        // 大题标题先跟着「下一题的开头」排在页底试分页；如果下面发现这道题其实要整道
+        // 挪到下一页（页底只够一小截尾巴、孤零零的），得把刚放下的标题一起带过去，
+        // 不能把「二、多选题」这种标题单独留在上一页页脚。
+        let pendingFlushed = pendingBatch.length > 0;
+        const restorePendingHeadings = () => {
+          if (!pendingFlushed) return;
+          pendingFlushed = false;
+          for (let i = pendingBatch.length - 1; i >= 0; i--) {
+            const heading = pendingBatch[i];
+            if (heading.parentNode === body) body.removeChild(heading);
+            used -= pendingHeights[i];
+          }
+          pending = pendingBatch.concat(pending);
+        };
         if (h <= bodyHeightPx - used + .5) { add(node, h); return; }
         probe.replaceChildren(node);
         const points = boundaries(node, bodyHeightPx);
@@ -711,11 +727,16 @@
             if (size <= bodyHeightPx - used + .5) { best = middle; bestHeight = size; low = middle + 1; }
             else high = middle - 1;
           }
-          if ((best === start || (!continued && bestHeight < 42)) && used) { newPage(); continue; }
+          if ((best === start || (!continued && bestHeight < 42)) && used) {
+            if (!continued) restorePendingHeadings();
+            newPage();
+            continue;
+          }
           if (best === start) throw new Error(`${describe(node)}有完整公式或图表无法放进 A4，请调整字号或导出 Word 排版`);
           // 别把一小截尾巴（不到三行、单独一小问）甩到下一页：整道题在新的一页放得下，就整道挪过去。
           if (!continued && best < points.length - 1 && used && h <= bodyHeightPx + .5
               && height(fragment(node, points, best, points.length - 1, true)) < ORPHAN_MIN) {
+            restorePendingHeadings();
             newPage();
             continue;
           }

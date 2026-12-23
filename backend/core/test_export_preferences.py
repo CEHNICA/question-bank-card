@@ -168,13 +168,15 @@ class ExportPreferenceTests(SimpleTestCase):
             list(self.folder.iterdir()), [], "A partial file is removed without changing any existing document"
         )
 
-    def test_open_only_server_issued_unchanged_file_and_token_is_once(self):
+    def test_open_only_server_issued_unchanged_file_and_token_is_reusable(self):
         preferences.save({"directory": str(self.folder)})
         receipt = json.loads(self.delivery().content)
         with (
             mock.patch.object(preferences.os, "startfile", create=True) as opened,
             mock.patch.object(preferences.os, "name", "nt"),
             mock.patch.object(preferences.subprocess, "Popen") as explorer,
+            mock.patch.object(preferences, "_top_level_windows", return_value=[]),
+            mock.patch.object(preferences, "_raise_native_windows") as raised,
         ):
             result = self.post({"target": "file", "file_token": receipt["file_token"]}, "/api/export-preferences/open")
             self.assertEqual(result.status_code, 200)
@@ -183,12 +185,15 @@ class ExportPreferenceTests(SimpleTestCase):
             self.assertIn("explorer.exe /select,", command)
             self.assertIn(receipt["path"], command)
             opened.assert_not_called()
+            self.assertEqual(raised.call_count, 1)
             self.assertEqual(
                 self.post(
                     {"target": "file", "file_token": receipt["file_token"]}, "/api/export-preferences/open"
                 ).status_code,
-                409,
+                200,
+                "回执在有效期内可复用：点完所在文件夹还能接着点打开文件",
             )
+            explorer.assert_called()
         receipt = json.loads(self.delivery().content)
         Path(receipt["path"]).write_bytes(b"changed document")
         with mock.patch.object(preferences.os, "startfile", create=True) as opened:
@@ -200,9 +205,31 @@ class ExportPreferenceTests(SimpleTestCase):
             )
             opened.assert_not_called()
 
+    def test_open_launch_uses_default_app_on_the_exported_file(self):
+        preferences.save({"directory": str(self.folder)})
+        receipt = json.loads(self.delivery().content)
+        with (
+            mock.patch.object(preferences.os, "startfile", create=True) as opened,
+            mock.patch.object(preferences.os, "name", "nt"),
+            mock.patch.object(preferences, "_top_level_windows", return_value=[]),
+            mock.patch.object(preferences, "_raise_native_windows") as raised,
+        ):
+            result = self.post({"target": "launch", "file_token": receipt["file_token"]}, "/api/export-preferences/open")
+            self.assertEqual(result.status_code, 200, result.content)
+            opened.assert_called_once_with(receipt["path"])
+            self.assertEqual(raised.call_args.args[1][0], Path(receipt["path"]).stem)
+            self.assertEqual(
+                self.post({"target": "launch"}, "/api/export-preferences/open").status_code, 409,
+                "直接打开文件必须带本次导出的回执",
+            )
+
     def test_open_directory_uses_only_saved_choice_and_rejects_arbitrary_path(self):
         preferences.save({"directory": str(self.folder)})
-        with mock.patch.object(preferences.os, "startfile", create=True) as opened:
+        with (
+            mock.patch.object(preferences.os, "startfile", create=True) as opened,
+            mock.patch.object(preferences, "_top_level_windows", return_value=[]),
+            mock.patch.object(preferences, "_raise_native_windows"),
+        ):
             self.assertEqual(self.post({"target": "directory"}, "/api/export-preferences/open").status_code, 200)
             opened.assert_called_once_with(str(self.folder))
             self.assertEqual(

@@ -32,6 +32,133 @@ _RECEIPT_SECONDS = 3600
 _RESERVED = re.compile(r"(?:CON|PRN|AUX|NUL|COM[1-9]|LPT[1-9])(?:\.|$)", re.I)
 
 
+def _top_level_windows():
+    """Visible top-level windows (hwnd, title, class) on Windows; [] elsewhere."""
+    if os.name != "nt":
+        return []
+    try:
+        import ctypes
+        from ctypes import wintypes
+
+        user32 = ctypes.windll.user32
+        rows = []
+        enum_proc = ctypes.WINFUNCTYPE(wintypes.BOOL, wintypes.HWND, wintypes.LPARAM)
+
+        def callback(hwnd, _lparam):
+            if not user32.IsWindowVisible(hwnd):
+                return True
+            length = user32.GetWindowTextLengthW(hwnd)
+            if length <= 0:
+                return True
+            title = ctypes.create_unicode_buffer(length + 1)
+            user32.GetWindowTextW(hwnd, title, length + 1)
+            klass = ctypes.create_unicode_buffer(128)
+            user32.GetClassNameW(hwnd, klass, 128)
+            rows.append((int(hwnd), title.value, klass.value))
+            return True
+
+        user32.EnumWindows(enum_proc(callback), 0)
+        return rows
+    except Exception:
+        return []
+
+
+def _activate_window(hwnd):
+    """Bring a window to the foreground; the bridge has no foreground rights itself."""
+    if os.name != "nt":
+        return False
+    try:
+        import ctypes
+        from ctypes import wintypes
+
+        user32 = ctypes.windll.user32
+        kernel32 = ctypes.windll.kernel32
+        user32.IsIconic.argtypes = [wintypes.HWND]
+        user32.ShowWindowAsync.argtypes = [wintypes.HWND, ctypes.c_int]
+        user32.GetForegroundWindow.restype = wintypes.HWND
+        user32.GetWindowThreadProcessId.argtypes = [wintypes.HWND, ctypes.POINTER(wintypes.DWORD)]
+        user32.GetWindowThreadProcessId.restype = wintypes.DWORD
+        user32.AttachThreadInput.argtypes = [wintypes.DWORD, wintypes.DWORD, wintypes.BOOL]
+        user32.BringWindowToTop.argtypes = [wintypes.HWND]
+        user32.SetForegroundWindow.argtypes = [wintypes.HWND]
+        handle = wintypes.HWND(int(hwnd))
+        user32.ShowWindowAsync(handle, 9 if user32.IsIconic(handle) else 5)
+        foreground = user32.GetForegroundWindow()
+        foreground_tid = 0
+        if foreground:
+            foreground_tid = user32.GetWindowThreadProcessId(foreground, None)
+        current_tid = kernel32.GetCurrentThreadId()
+        attached = False
+        if foreground_tid and foreground_tid != current_tid:
+            attached = bool(user32.AttachThreadInput(current_tid, foreground_tid, True))
+        # Fake Alt key: unlocks SetForegroundWindow under Windows foreground lock.
+        user32.keybd_event(0x12, 0, 0, 0)
+        user32.keybd_event(0x12, 0, 2, 0)
+        user32.BringWindowToTop(handle)
+        ok = bool(user32.SetForegroundWindow(handle))
+        if attached:
+            user32.AttachThreadInput(current_tid, foreground_tid, False)
+        return ok
+    except Exception:
+        return False
+
+
+def _raise_native_windows(before_hwnds, hints, timeout=1.5):
+    """Find the Explorer/Word/PDF window we just opened and bring it to the front."""
+    if os.name != "nt":
+        return False
+    before = set(before_hwnds or ())
+    lowered = [str(hint).strip().lower() for hint in hints if str(hint or "").strip()]
+    deadline = time.monotonic() + timeout
+    while time.monotonic() < deadline:
+        rows = _top_level_windows()
+        candidates = [
+            row for row in rows
+            if row[0] not in before and row[1] and (not lowered or any(hint in row[1].lower() for hint in lowered))
+        ]
+        if not candidates:
+            candidates = [
+                row for row in rows
+                if row[0] not in before and row[1] and row[2] in {"CabinetWClass", "ExploreWClass"}
+            ]
+        if not candidates and lowered:
+            # Explorer reuses an existing window (tab) instead of creating a new one.
+            candidates = [
+                row for row in rows
+                if row[1] and any(hint in row[1].lower() for hint in lowered)
+            ]
+        if candidates:
+            if _activate_window(candidates[0][0]):
+                return True
+        time.sleep(0.06)
+    return False
+
+
+def _open_native(target, *, select=False, launch=False):
+    """Open a validated local path and bring the opened window in front of the bridge.
+
+    ``select``: Explorer with the file highlighted (folder + file).
+    ``launch``: open the file with its default app (Word / PDF viewer).
+    otherwise: open the directory.
+    """
+    before = {row[0] for row in _top_level_windows()} if os.name == "nt" else set()
+    if select and os.name == "nt":
+        subprocess.Popen(f'explorer.exe /select,"{str(target)}"')
+    elif os.name == "nt":
+        os.startfile(str(target))  # Native association; no shell command or supplied URL.
+    else:
+        os.startfile(str(target))  # pragma: no cover - tests patch this
+    if os.name == "nt":
+        if select:
+            hints = [target.name, target.parent.name]
+        elif launch:
+            hints = [target.stem, target.name]
+        else:
+            hints = [target.name]
+        _raise_native_windows(before, hints)
+    return True
+
+
 class ExportPreferenceError(ValueError):
     pass
 
@@ -327,7 +454,7 @@ def open_export_view(request):
     if (
         not isinstance(value, dict)
         or set(value) - {"target", "file_token"}
-        or value.get("target") not in {"directory", "file"}
+        or value.get("target") not in {"directory", "file", "launch"}
     ):
         return JsonResponse({"error": "打开导出位置的请求格式不正确。"}, status=400)
     try:
@@ -336,24 +463,30 @@ def open_export_view(request):
             if not isinstance(token, str):
                 raise ExportPreferenceError("这个导出记录不可用，请重新导出。")
             with _lock:
-                receipt = _receipts.pop(token, None)
-            if not receipt or time.monotonic() - receipt[0] > _RECEIPT_SECONDS:
+                receipt = _receipts.get(token)
+                if receipt and time.monotonic() - receipt[0] > _RECEIPT_SECONDS:
+                    _receipts.pop(token, None)
+                    receipt = None
+            if not receipt:
                 raise ExportPreferenceError("这个导出记录已过期，请在导出目录中打开文件。")
             path = receipt[1]
             if path.resolve(strict=True) != path or _fingerprint(path) != receipt[2]:
                 raise ExportPreferenceError("导出文件已移动或修改，请在文件夹中确认后再打开。")
-            target = path if value["target"] == "file" else path.parent
+            target = path.parent if value["target"] == "directory" else path
         elif value["target"] == "directory":
             target = _directory(_read()["directory"])
             if target is None:
                 raise ExportPreferenceError("请先设置导出目录。")
         else:
             raise ExportPreferenceError("打开文件需要本次导出的记录。")
-        if value["target"] == "file" and os.name == "nt":
-            # Open Explorer at the containing folder with the exported file selected/highlighted.
-            subprocess.Popen(f'explorer.exe /select,"{str(target)}"')
+        if value["target"] == "file":
+            # “打开所在文件夹并选中文件”（不是用默认程序打开文件）
+            _open_native(target, select=True)
+        elif value["target"] == "launch":
+            # 直接用默认程序打开刚刚导出的 Word / PDF
+            _open_native(target, launch=True)
         else:
-            os.startfile(str(target))  # Native association; no shell command or supplied URL.
+            _open_native(target)
     except (ExportPreferenceError, OSError, ValueError) as error:
         return JsonResponse(
             {

@@ -207,6 +207,51 @@
     return whole;
   }
 
+  // 预览某页是从上一道题的后半截（「19.（续）」）开始时，记下这一页从哪个小问
+  // 开头（例如「（2）」）。Word 在长题里是连续段落流，比预览多挤一个小问就会
+  // 把（3）甩到下一页；记下小问标记，导出时在这个小问段落前硬分页。
+  function measureFragmentStarts(paper) {
+    const pages = Array.from(paper.querySelectorAll(".exam-page"));
+    if (pages.some(page => page.classList.contains("is-a3-2col"))) return {};
+    const starts = {};
+    for (let index = 1; index < pages.length; index++) {
+      const body = pages[index].querySelector(".exam-page-body");
+      const child = body?.firstElementChild;
+      if (!child || !child.matches(".print-question.exam-fragment")) continue;
+      const id = child.dataset.questionId;
+      if (!id) continue;
+      const text = (child.innerText || "").slice(0, 120);
+      const match = text.match(/（\s*\d+\s*）/) || text.match(/\(\s*\d+\s*\)/);
+      if (!match) continue;
+      const marker = match[0].replace(/\s+/g, "");
+      (starts[id] = starts[id] || []).push(marker);
+    }
+    return starts;
+  }
+
+  // 预览里每一页是从哪道题（或哪个大题标题 + 第一道题）开始的。
+  // Word 的字体度量和浏览器不完全一样，同一份卷子会自己多挤 / 少挤几毫米，分页
+  // 于是比预览早一题或晚一题（实测：预览 4 页、Word 3 页，第 9 题在 Word 里
+  // 挤回了第 1 页）。把预览的页首记下来，Word 在这些题前硬分页 —— 老师核对的是
+  // 屏幕上的那一份，纸上必须从同一道题开始新一页。
+  // 页首是上一道题的「答题区（续）」片时不记：那是同一道题的后半截，Word 靠
+  // measured_answer_splits 自己续页，不在这里硬插分页。
+  function measurePageStarts(paper) {
+    const pages = Array.from(paper.querySelectorAll(".exam-page"));
+    if (pages.some(page => page.classList.contains("is-a3-2col"))) return [];
+    const starts = [];
+    for (let index = 1; index < pages.length; index++) {
+      const body = pages[index].querySelector(".exam-page-body");
+      if (!body) continue;
+      let child = body.firstElementChild;
+      while (child && child.matches(".print-section")) child = child.nextElementSibling;
+      if (!child || !child.matches(".print-question") || child.classList.contains("exam-fragment")) continue;
+      const id = child.dataset.questionId;
+      if (id) starts.push(id);
+    }
+    return starts;
+  }
+
   // 预览里每张图在纸面上实际有多宽（毫米）。预览页是 CSS transform 缩放过的，
   // 量到的矩形是缩放后的尺寸，要除掉缩放系数才是纸面宽度。
   function measureFigureWidths(paper) {
@@ -313,6 +358,12 @@
     if (!Object.hasOwn(options, "measured_table_offsets")) options.measured_table_offsets = measureTableOffsets(paper);
     if (!Object.hasOwn(options, "measured_answer_splits")) options.measured_answer_splits = measureAnswerSpaceSplits(paper);
     if (!Object.hasOwn(options, "measured_whole_questions")) options.measured_whole_questions = measureWholeQuestions(paper);
+    if (!Object.hasOwn(options, "measured_page_starts") && typeof measurePageStarts === "function") {
+      options.measured_page_starts = measurePageStarts(paper);
+    }
+    if (!Object.hasOwn(options, "measured_fragment_starts") && typeof measureFragmentStarts === "function") {
+      options.measured_fragment_starts = measureFragmentStarts(paper);
+    }
     return options;
   }
 
@@ -665,6 +716,24 @@
         options.measured_whole_questions = Array.from(new Set(
           values.filter(id => typeof id === "string" && selectedIds.has(id))
         ));
+      }
+      if (options.measured_page_starts !== undefined) {
+        const values = Array.isArray(options.measured_page_starts) ? options.measured_page_starts : [];
+        options.measured_page_starts = Array.from(new Set(
+          values.filter(id => typeof id === "string" && selectedIds.has(id))
+        ));
+      }
+      if (options.measured_fragment_starts !== undefined) {
+        const source = options.measured_fragment_starts;
+        const kept = {};
+        if (source && typeof source === "object" && !Array.isArray(source)) {
+          for (const [id, markers] of Object.entries(source)) {
+            if (!selectedIds.has(id) || !Array.isArray(markers)) continue;
+            const clean = markers.filter(marker => typeof marker === "string" && marker.trim() && marker.length <= 20).slice(0, 50);
+            if (clean.length) kept[id] = clean;
+          }
+        }
+        options.measured_fragment_starts = kept;
       }
       if (options.answer_space_overrides) options.answer_space_overrides = Object.fromEntries(Object.entries(options.answer_space_overrides)
         .filter(([id, value]) => selectedIds.has(id)

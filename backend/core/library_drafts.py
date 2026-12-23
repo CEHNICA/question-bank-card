@@ -62,6 +62,14 @@ PRINT_DEFAULTS = {
     # Word 排版是静态的、不知道预览怎么分的页，只能照这份实测名单把整题内容的
     # 段落链成同页（keepNext/keepLines）；名单里没有的题仍按紧凑流程可拆。
     "measured_whole_questions": [],
+    # 预览里每张新页从哪道题（或大题标题 + 第一道题）开始：Word 的字体度量和浏览器
+    # 有细微差别，同一道题可能多挤回上一页，导致 Word 少一页。Word 在这些题前硬分页，
+    # 保证纸面和老师核对过的预览从同一道题起新页。
+    "measured_page_starts": [],
+    # 预览里某页从上一题的后半截开始时，记下它从哪个小问（如「（2）」）起头：
+    # 题目编号 → ["（2）", …]。Word 在长题里比预览多挤一个小问时，在这个小问
+    # 段落前硬分页，续页从同一个小问开始。
+    "measured_fragment_starts": {},
     "question_breaks": [],
     "answer_layout": "inline",
     "answer_space_overrides": {},
@@ -630,6 +638,35 @@ def _print_options(value, defaults=None, *, ids=None) -> dict:
         raise DraftError("整题同页实测名单的题目编号不正确：" + str(error)) from None
     if len(whole_keys) != len(whole_questions):
         raise DraftError("整题同页实测名单的题目编号不能重复")
+    # 预览页首题目名单：只收当前选中的题目编号，不许重复。
+    page_starts = result["measured_page_starts"]
+    if not isinstance(page_starts, list) or len(page_starts) > 500:
+        raise DraftError("预览页首题目名单应为题目编号列表，最多 500 题")
+    try:
+        page_start_keys = normalize_ids(page_starts)
+    except BrowseError as error:
+        raise DraftError("预览页首题目名单的题目编号不正确：" + str(error)) from None
+    if len(page_start_keys) != len(page_starts):
+        raise DraftError("预览页首题目名单的题目编号不能重复")
+    fragments = result["measured_fragment_starts"]
+    if not isinstance(fragments, dict) or len(fragments) > 500:
+        raise DraftError("预览续页小问起点应为题目编号到小问标记的映射，最多 500 题")
+    fragments_clean = {}
+    for question, markers in fragments.items():
+        if not isinstance(markers, list) or len(markers) > 50:
+            raise DraftError("每题最多记录 50 个续页小问起点")
+        cleaned_markers = []
+        for marker in markers:
+            if not isinstance(marker, str) or not marker.strip() or len(marker) > 20:
+                raise DraftError("续页小问起点只能是 1 到 20 个字的小问标记")
+            cleaned_markers.append(marker.strip())
+        fragments_clean[question] = cleaned_markers
+    try:
+        fragment_keys = normalize_ids(list(fragments))
+    except BrowseError as error:
+        raise DraftError("预览续页小问起点的题目编号不正确：" + str(error)) from None
+    if len(fragment_keys) != len(fragments):
+        raise DraftError("预览续页小问起点的题目编号不能重复")
     if (
         selected is not None
         and (
@@ -642,6 +679,8 @@ def _print_options(value, defaults=None, *, ids=None) -> dict:
             | set(table_keys)
             | set(split_keys)
             | set(whole_keys)
+            | set(page_start_keys)
+            | set(fragment_keys)
             | set(qscore_keys)
         )
         - selected
@@ -657,6 +696,8 @@ def _print_options(value, defaults=None, *, ids=None) -> dict:
     result["measured_table_offsets"] = dict(zip(table_keys, tables_clean.values()))
     result["measured_answer_splits"] = dict(zip(split_keys, splits_clean.values()))
     result["measured_whole_questions"] = whole_keys
+    result["measured_page_starts"] = page_start_keys
+    result["measured_fragment_starts"] = dict(zip(fragment_keys, fragments_clean.values()))
     return result
 
 
