@@ -9172,7 +9172,10 @@ if (typeof window !== "undefined" && typeof document !== "undefined") {
         $("updateCheckButton").disabled = state.checkDisabled;
         $("updateCheckButton").textContent = state.checking ? "正在检查…" : "检查更新";
         line.textContent = state.message;
-        setFloatStatus(state.message, state.error);
+        const floatProgress = $("updateFloatProgress");
+        const duplicateStage = !state.error && floatProgress && !floatProgress.hidden
+          && state.progress?.stage_label && state.message === state.progress.stage_label;
+        setFloatStatus(duplicateStage ? "" : state.message, state.error);
       }
     });
     const runInstall = () => controller.start();

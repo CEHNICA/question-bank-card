@@ -4948,6 +4948,7 @@ body.split-canvas-fullscreen-open {
   right: 20px;
   bottom: 20px;
   z-index: 9500;
+  box-sizing: border-box;
   width: min(372px, calc(100vw - 24px));
   padding: 16px 18px;
   border-radius: 14px;
@@ -4956,8 +4957,12 @@ body.split-canvas-fullscreen-open {
   color: #0f172a;
   box-shadow: 0 20px 44px -12px rgba(15, 23, 42, 0.22), 0 4px 12px rgba(16, 185, 129, 0.12);
   display: grid;
+  grid-template-columns: minmax(0, 1fr);
   gap: 10px;
   animation: updateFloatIn 0.22s cubic-bezier(0.16, 1, 0.3, 1);
+}
+.update-float-card > * {
+  min-width: 0;
 }
 .update-float-card[hidden] {
   display: none;
@@ -5014,20 +5019,33 @@ body.split-canvas-fullscreen-open {
   font-size: 12.5px;
   color: #475569;
   line-height: 1.5;
+  overflow-wrap: anywhere;
 }
 .update-float-list {
   margin: 0;
-  padding: 10px 12px 10px 26px;
+  padding: 10px 12px 16px 26px;
   border-radius: 10px;
-  background: #f8fafc;
   border: 1px solid #e2e8f0;
   font-size: 12px;
   color: #334155;
   line-height: 1.6;
-  max-height: 148px;
+  max-height: min(220px, 34vh);
   overflow-y: auto;
+  overscroll-behavior: contain;
+  scrollbar-width: thin;
+  scrollbar-color: #cbd5e1 transparent;
+  overflow-wrap: anywhere;
   display: grid;
   gap: 4px;
+  background:
+    linear-gradient(#f8fafc 30%, rgba(248, 250, 252, 0)) center top,
+    linear-gradient(rgba(248, 250, 252, 0), #f8fafc 70%) center bottom,
+    radial-gradient(farthest-side at 50% 0, rgba(100, 116, 139, 0.28), rgba(0, 0, 0, 0)) center top,
+    radial-gradient(farthest-side at 50% 100%, rgba(100, 116, 139, 0.28), rgba(0, 0, 0, 0)) center bottom;
+  background-color: #f8fafc;
+  background-repeat: no-repeat;
+  background-size: 100% 28px, 100% 28px, 100% 10px, 100% 10px;
+  background-attachment: local, local, scroll, scroll;
 }
 .update-float-list[hidden] {
   display: none;
@@ -5038,15 +5056,18 @@ body.split-canvas-fullscreen-open {
   color: #047857;
   font-weight: 600;
   line-height: 1.5;
+  overflow-wrap: anywhere;
 }
 .update-float-status.is-error {
   color: #b91c1c;
 }
 .update-float-actions {
   display: flex;
+  flex-wrap: wrap;
   align-items: center;
   gap: 8px;
   padding-top: 2px;
+  min-width: 0;
 }
 .update-float-actions .button {
   min-height: 32px;
@@ -5059,12 +5080,17 @@ body.split-canvas-fullscreen-open {
 }
 .update-progress-box {
   display: grid;
+  grid-template-columns: minmax(0, 1fr);
   gap: 6px;
   padding: 10px 12px;
   border-radius: 10px;
   background: #f8fafc;
   border: 1px solid #e2e8f0;
   margin: 8px 0;
+  min-width: 0;
+}
+.update-progress-box > * {
+  min-width: 0;
 }
 .update-progress-box[hidden] {
   display: none;
@@ -5074,9 +5100,14 @@ body.split-canvas-fullscreen-open {
   align-items: baseline;
   justify-content: space-between;
   gap: 8px;
+  min-width: 0;
   font-size: 12px;
   font-weight: 600;
   color: #0f172a;
+}
+.update-progress-head > span {
+  min-width: 0;
+  overflow-wrap: anywhere;
 }
 .update-progress-head strong {
   color: #047857;
@@ -5110,9 +5141,14 @@ body.split-canvas-fullscreen-open {
   align-items: center;
   justify-content: space-between;
   gap: 8px;
+  min-width: 0;
   font-size: 11px;
   color: #64748b;
   font-variant-numeric: tabular-nums;
+}
+.update-progress-meta > span {
+  min-width: 0;
+  overflow-wrap: anywhere;
 }
 @media (max-width: 540px) {
   .update-float-card { right: 12px; bottom: 12px; padding: 14px; }
