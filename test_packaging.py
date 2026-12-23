@@ -164,7 +164,12 @@ class BundleAuditTests(unittest.TestCase):
         build = (root / "packaging" / "build.ps1").read_text(encoding="utf-8")
         self.assertIn('$cliVersion.Trim() -ne "tiyouju $Version"', build)
         installer = (root / "packaging" / "installer.iss").read_text(encoding="utf-8")
-        self.assertIn('Type: files; Name: "{app}\\tiyouju.exe"', installer)
+        # 覆盖安装不再整目录删除 _internal（中断会留下半残运行时）；改为安装前
+        # 把旧入口改名 .updating，装完校验运行时并清理残留。
+        self.assertNotIn('Type: filesandordirs; Name: "{app}\\_internal"', installer)
+        self.assertIn('Type: files; Name: "{app}\\tiyouju.exe.updating"', installer)
+        self.assertIn("ParkExecutable('tiyouju.exe')", installer)
+        self.assertIn("procedure VerifyInstalledRuntime", installer)
 
     def test_installer_must_be_a_realistic_windows_executable(self):
         with tempfile.TemporaryDirectory() as tmp:
